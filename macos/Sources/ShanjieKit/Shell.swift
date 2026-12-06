@@ -241,6 +241,7 @@ public final class MemorySpacingStore: SpacingStore {
 @MainActor
 public protocol EnglishStore: AnyObject {
     var english: Bool? { get set }
+    var englishRawPreedit: Bool? { get set }
     /// The choice under it (docs/spec/english-mixed.md §11): a key typed over the symbol already in its column is English
     /// (`ok`, `rust`, `gta6`). `nil` means never chosen, which is false (docs/spec/english-mixed.md §10.1; true earlier).
     var englishOverwrite: Bool? { get set }
@@ -256,11 +257,13 @@ public protocol EnglishStore: AnyObject {
 @MainActor
 public final class MemoryEnglishStore: EnglishStore {
     public var english: Bool?
+    public var englishRawPreedit: Bool?
     public var englishOverwrite: Bool?
     public var englishKeyOrder: Bool?
     public var englishReversalGuard: Bool?
-    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil) {
+    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil, rawPreedit: Bool? = nil) {
         self.english = english
+        self.englishRawPreedit = rawPreedit
         self.englishOverwrite = overwrite
         self.englishKeyOrder = keyOrder
         self.englishReversalGuard = reversalGuard
@@ -645,10 +648,15 @@ public final class Shell {
 
     /// docs/spec/prediction.md §9.2: at most one syllable on screen, a run of zhuyin symbols and tones counting as one and
     /// every other character as one ("ㄘㄜ", "測" and "" are; "測ㄕ" is not).
-    static func singleSyllable(_ preedit: String) -> Bool {
+    static func singleSyllable(_ preedit: String, unfinished: NSRange? = nil) -> Bool {
+        var text = preedit
+        if let unfinished, unfinished.length > 0, let range = Range(unfinished, in: text) {
+            // A core-reported unfinished unit counts once, even when raw-key display shows several letters.
+            text.replaceSubrange(range, with: "字")
+        }
         var count = 0
         var inZhuyin = false
-        for u in preedit.unicodeScalars {
+        for u in text.unicodeScalars {
             let zhuyin: Bool
             switch u.value {
             case 0x3105...0x3129, 0x02CA, 0x02C7, 0x02CB, 0x02D9: zhuyin = true
@@ -703,6 +711,7 @@ public final class Shell {
     /// zhen-mixed: the experimental English window (default on since docs/spec/english-mixed.md §1.1, §11; absent in the store is on, a saved off stays off); sent to every engine `build()` makes. Unlike the abbreviation
     /// switch it ships (the app shows it).
     private(set) var englishOn = false
+    private(set) var englishRawPreeditOn = false
     /// docs/spec/english-mixed.md §11: whether a key typed over the symbol already in its column is English (default false since
     /// docs/spec/english-mixed.md §10.1: `UserDefaults` key `englishOverwrite`, absent is false); sent to every
     /// engine `build()` makes. Only matters while `englishOn`.
@@ -1005,6 +1014,8 @@ public final class Shell {
     /// The 中英混打（實驗） menu item and settings toggle, likewise: the standard layout (the core records no
     /// shadow in the Eten layout, docs/spec/english-mixed.md §1.2, so the switch would do nothing there). The checkmark still shows the choice.
     var englishEnabled: Bool { mode == .standard }
+    /// docs/spec/english-mixed.md §17: raw-key display needs the shadow record (standard layout, English mixing on, abbreviation off).
+    var englishRawPreeditEnabled: Bool { englishEnabled && englishOn && !abbreviationOn }
     /// The adjacent-key checkbox of 模糊輸入: the core's neighbour table is the standard layout's keyboard, so bit 4 does nothing
     /// in the Eten layout and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
     var fuzzyAdjacentEnabled: Bool { mode == .standard }
@@ -1215,6 +1226,7 @@ public final class Shell {
         self.spacingStore = spacingStore
         spacingOn = spacingStore.spacing == true
         self.englishStore = englishStore
+        englishRawPreeditOn = englishStore.englishRawPreedit ?? false
         englishOn = englishStore.english ?? true // docs/spec/english-mixed.md §1.1, §11: on unless the person turned it off (a saved value wins)
         englishOverwriteOn = englishStore.englishOverwrite ?? false // docs/spec/english-mixed.md §10.1: was true
         englishKeyOrderOn = englishStore.englishKeyOrder ?? true // zhen-revert: was false; a saved false stays false
@@ -1309,6 +1321,10 @@ public final class Shell {
 
     func applyAbbreviation(_ on: Bool) {
         if let o = owner { o.applyAbbreviation(on) } else { dropOnFailure(setAbbreviation(on)) }
+    }
+
+    func applyEnglishRawPreedit(_ on: Bool) {
+        if let o = owner { o.applyEnglishRawPreedit(on) } else { dropOnFailure(setEnglishRawPreedit(on)) }
     }
 
     func applyEnglish(_ on: Bool) {
@@ -1455,6 +1471,14 @@ public final class Shell {
         abbreviationStore.abbreviation = on
         defer { changed() }
         return engine?.setAbbreviation(on)
+    }
+
+    /// Display-only preference; update the current owner without settling the composition.
+    func setEnglishRawPreedit(_ on: Bool) -> CoreResult? {
+        englishRawPreeditOn = on
+        englishStore.englishRawPreedit = on
+        defer { changed() }
+        return engine?.setEnglishRawPreedit(on)
     }
 
     /// The menu's choice (docs/spec/english-mixed.md §1.1, §11): stored, and sent to the engine; the snapshot is for the caller to show (turning
@@ -1894,6 +1918,9 @@ public final class Shell {
         // And the English mixing switch, every time: a rebuilt engine (layout, word pack) starts with the core's default, off.
         if case .failed(let c) = e.setEnglish(englishOn) {
             Log.shell.error("shanjie_engine_set_english failed, code \(c)")
+        }
+        if case .failed(let c) = e.setEnglishRawPreedit(englishRawPreeditOn) {
+            Log.shell.error("shanjie_engine_set_english_raw_preedit failed, code \(c)")
         }
         // And the overwrite choice (docs/spec/english-mixed.md §11), every time for the same reason.
         if case .failed(let c) = e.setEnglishOverwrite(englishOverwriteOn) {
@@ -2449,6 +2476,14 @@ public final class Session {
         }
     }
 
+    func applyEnglishRawPreedit(_ on: Bool) {
+        switch shell.setEnglishRawPreedit(on) {
+        case .ok(let o)? where shell.owner === self: apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
     /// The menu's 中英混打 switch: the snapshot is shown, if this session owns the composition.
     func applyEnglish(_ on: Bool) {
         switch shell.setEnglish(on) {
@@ -2784,8 +2819,10 @@ public final class Session {
 
     /// docs/spec/prediction.md §9.2, §9.4: a passive prediction row for the first syllable, in a browser, is not shown.
     private func hidesFirstSyllableRow(_ o: CoreOutput) -> Bool {
-        o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
-            && bundle.map(Shell.browserApps.contains) == true && Shell.singleSyllable(o.preedit)
+        guard o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
+            && bundle.map(Shell.browserApps.contains) == true else { return false }
+        let unfinished = shell.engine?.unfinishedSpan().map { NSRange(location: $0.start, length: $0.length) }
+        return Shell.singleSyllable(o.preedit, unfinished: unfinished)
     }
 
     /// docs/spec/macos-shell.md §4 and docs/spec/english-mixed.md §4.6: the preedit with a single underline, and a thick one over the open English run

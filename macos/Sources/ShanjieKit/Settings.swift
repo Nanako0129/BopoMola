@@ -89,6 +89,10 @@ public final class SettingsModel: ObservableObject {
     /// the menu item (false: the toggle is greyed, the setting kept).
     @Published public private(set) var english = false
     @Published public private(set) var englishEnabled = true
+    @Published public private(set) var englishRawPreedit = false
+    @Published public private(set) var englishRawPreeditEnabled = false
+    public static let englishRawPreeditTitle = "未完成音節顯示原始按鍵"
+    public static let englishRawPreeditNote = "先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字與刪除規則。Enter 或離開輸入欄位時送出畫面上的文字。"
     /// The 模糊輸入 flags (docs/spec/decoder.md §6.1): bits 0-3 the four sound pairs, bit 4 the adjacent-key slips, bit 5 the one-symbol typos, as
     /// `shanjie_engine_set_fuzzy`. `fuzzyAdjacentEnabled` is false in the Eten layout, which greys the adjacent-key checkbox (the
     /// value is kept).
@@ -196,6 +200,8 @@ public final class SettingsModel: ObservableObject {
         spacing = shell.spacingOn
         english = shell.englishOn
         englishEnabled = shell.englishEnabled
+        englishRawPreedit = shell.englishRawPreeditOn
+        englishRawPreeditEnabled = shell.englishRawPreeditEnabled
         fuzzyFlags = shell.fuzzyFlags
         fuzzyAdjacentEnabled = shell.fuzzyAdjacentEnabled
         tone3 = shell.tone3On
@@ -265,6 +271,7 @@ public final class SettingsModel: ObservableObject {
     public func setSpacing(_ on: Bool) { shell.setSpacing(on) }
     public func setBrowserFirstSyllable(_ on: Bool) { shell.setBrowserFirstSyllable(on) }
     public func setEnglish(_ on: Bool) { shell.applyEnglish(on) }
+    public func setEnglishRawPreedit(_ on: Bool) { shell.applyEnglishRawPreedit(on) }
     /// One checkbox of 模糊輸入: `bit` is a bit of the flags (0-3 the pairs, 4 the adjacent-key slips, 5 the one-symbol typos).
     public func setFuzzy(bit: Int, _ on: Bool) {
         precondition((0..<6).contains(bit))

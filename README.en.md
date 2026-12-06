@@ -117,6 +117,8 @@ On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 m
 
 ---
 
+The optional macOS “未完成音節顯示原始按鍵” setting (off by default) shows raw keys before a syllable is completed, while keeping the existing Chinese conversion and candidate rules. Enter or leaving the input field commits the visible text. It applies to English mixing with the standard layout; see the [mixing specification](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵).
+
 ## Installation
 
 ### macOS

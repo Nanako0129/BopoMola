@@ -1055,6 +1055,61 @@ pub unsafe extern "C" fn shanjie_engine_set_english_overwrite(
     rc
 }
 
+/// docs/spec/english-mixed.md §17: display unfinished syllables as raw keys. Default 0; parsing is unchanged.
+/// Returns the snapshot; Enter and reset(Commit) send what is shown. Invalid values leave state unchanged.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_english_raw_preedit(
+    engine: *mut ShanjieEngine,
+    enabled: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if enabled > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_english_raw_preedit(enabled == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// Read-only displayed unfinished-syllable range; no change to the output structure or engine state.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `start` and `len` are NULL or writable for one u32 each.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_unfinished_span(engine: *const ShanjieEngine, start: *mut u32, len: *mut u32) -> i32 {
+    guard(|| {
+        // SAFETY: non-NULL output pointers are writable under the caller contract, including on error.
+        unsafe {
+            if !start.is_null() { start.write(0); }
+            if !len.is_null() { len.write(0); }
+        }
+        if engine.is_null() || start.is_null() || len.is_null() { return SHANJIE_ERR_NULL; }
+        // SAFETY: live handle on its owning thread; the query only reads state.
+        let span = unsafe { &(*engine).0 }.unfinished_span();
+        // SAFETY: output pointers checked above.
+        unsafe { start.write(span.0); len.write(span.1); }
+        SHANJIE_OK
+    })
+}
+
 /// Fuzzy input (docs/spec/decoder.md §6.2): `flags` bits 0-3 are the sound pairs, bit 4 the adjacent-key slips; any
 /// other bit is 2 with the state unchanged. Codes and snapshot as `shanjie_engine_set_english`.
 ///
@@ -2976,6 +3031,29 @@ mod tests {
         let e = new_engine(&dir, 0);
         // set_english codes, like set_abbreviation.
         let mut o: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_english_raw_preedit(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null());
+        assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, 1, ptr::null_mut()) } == 1);
+        assert!(set_english(e, 1) == 0);
+        assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, 1, &mut o) } == 0 && !o.is_null());
+        unsafe { shanjie_output_free(o) };
+        assert!(type_out(e, "v").2 == "v");
+        let (mut start, mut len) = (42, 42);
+        assert!(unsafe { shanjie_engine_unfinished_span(e, &mut start, &mut len) } == 0 && (start, len) == (0, 1));
+        assert!(unsafe { shanjie_engine_unfinished_span(ptr::null(), &mut start, &mut len) } == 1 && (start, len) == (0, 0));
+        len = 42;
+        assert!(unsafe { shanjie_engine_unfinished_span(e, ptr::null_mut(), &mut len) } == 1 && len == 0);
+        start = 42;
+        assert!(unsafe { shanjie_engine_unfinished_span(e, &mut start, ptr::null_mut()) } == 1 && start == 0);
+        for v in [2, u32::MAX] {
+            o = sentinel();
+            assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, v, &mut o) } == 2 && o.is_null());
+        }
+        assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, 0, &mut o) } == 0);
+        assert!(unsafe { CStr::from_ptr((*o).preedit).to_bytes() } == "ㄒ".as_bytes(), "invalid settings did not change the syllable");
+        unsafe { shanjie_output_free(o) };
+        assert!(unsafe { shanjie_engine_reset(e, 1, &mut o) } == 0);
+        unsafe { shanjie_output_free(o) };
+        o = sentinel();
         assert!(unsafe { shanjie_engine_set_english(e, 1, ptr::null_mut()) } == 1, "set_english out NULL");
         assert!(unsafe { shanjie_engine_set_english(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "set_english engine NULL");
         for v in [2, u32::MAX] {
