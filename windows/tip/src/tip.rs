@@ -25,6 +25,8 @@ use crate::keys::{self, map_key, may_eat, may_eat_either, Key, Mods};
 #[cfg(windows)]
 use crate::langbar::{self, LangBarButton, LearningPause};
 #[cfg(windows)]
+use crate::layout_retry::{BeginRetry, CompAnchorCache, LayoutRetryGate};
+#[cfg(windows)]
 use crate::leftctx;
 #[cfg(windows)]
 use crate::modehint;
@@ -73,10 +75,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 #[cfg(windows)]
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, IEnumTfDisplayAttributeInfo, ITfCategoryMgr, ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfCompartmentMgr, ITfComposition, ITfCompositionSink,
-    ITfCompositionSink_Impl, ITfContext, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfFnConfigure, ITfFnConfigure_Impl, ITfFunction,
-    ITfFunctionProvider, ITfFunctionProvider_Impl, ITfFunction_Impl, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr, ITfSource,
-    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfTextInputProcessor_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
-    ITfUIElementMgr, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, TF_TMAE_SECUREMODE,
+    ITfCompositionSink_Impl, ITfContext, ITfContextView, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfFnConfigure, ITfFnConfigure_Impl,
+    ITfFunction, ITfFunctionProvider, ITfFunctionProvider_Impl, ITfFunction_Impl, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr,
+    ITfSource, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfTextInputProcessor_Impl, ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
+    ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, ITfUIElementMgr, TfLayoutCode, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+    GUID_PROP_ATTRIBUTE, TF_LC_CHANGE, TF_LC_DESTROY, TF_TMAE_SECUREMODE,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow, KillTimer, SetTimer, USER_TIMER_MINIMUM};
@@ -684,6 +687,13 @@ const SHOW_RATE_LIMIT: Duration = Duration::from_secs(2);
 static LAST_SHOW: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[cfg(windows)]
+/// Pending `ITfTextLayoutSink::OnLayoutChange` anchor retry state (R2: omits `Debug`; owns `cand::Show` which zeroes on `Drop`).
+struct LayoutRetry {
+    gate: LayoutRetryGate,
+    show: cand::Show,
+}
+
+#[cfg(windows)]
 #[implement(
     ITfTextInputProcessorEx,
     ITfThreadMgrEventSink,
@@ -691,6 +701,7 @@ static LAST_SHOW: Mutex<Option<Instant>> = Mutex::new(None);
     ITfKeyEventSink,
     ITfCompositionSink,
     ITfCompartmentEventSink,
+    ITfTextLayoutSink,
     ITfDisplayAttributeProvider,
     ITfFunctionProvider,
     ITfFnConfigure
@@ -750,6 +761,22 @@ pub struct TextService {
     pending_key_meta: RefCell<Option<PendingKeyMeta>>,
     /// Context associated with an in-flight `PendingKey`, enabling async reap, new-comp creation, and focus `Release` when `comp` is `None`.
     pending_ctx: RefCell<Option<ITfContext>>,
+    /// Last usable anchor rectangle for the open composition (zero text, zero COM references).
+    last_anchor: RefCell<CompAnchorCache>,
+    /// `ITfSource` of the composition context subscribed for `ITfTextLayoutSink` and its advise cookie.
+    layout_source: RefCell<Option<ITfSource>>,
+    layout_cookie: Cell<Option<u32>>,
+    /// Canonical `IUnknown` integer keys for the advised context and its document manager (no COM refs held).
+    layout_ctx_key: Cell<Option<usize>>,
+    layout_doc_mgr_key: Cell<Option<usize>>,
+    /// Set on `TF_LC_DESTROY` so `LAYOUT_UNADVISE_TIMER` unadvises even if the host didn't terminate `comp`.
+    layout_destroy_pending: Cell<bool>,
+    /// Monotonic request ID generator for `OnLayoutChange` -> `ASYNC_READ` retries (prevents stale queued reads from mutating newer gates).
+    layout_retry_seq: Cell<u64>,
+    /// Armed `OnLayoutChange` -> `ASYNC_READ` anchor retry state (zero `Debug`; drops/zeroes `cand::Show`).
+    layout_retry: RefCell<Option<LayoutRetry>>,
+    #[cfg(test)]
+    drop_flag: RefCell<Option<Rc<Cell<bool>>>>,
 }
 
 #[cfg(windows)]
@@ -760,6 +787,8 @@ thread_local! {
     static PRESENT_TIMER: RefCell<Option<(usize, ComObject<TextService>)>> = const { RefCell::new(None) };
     /// UI thread one-shot 100 ms timer for hiding a retained inert passive prediction row.
     static INERTIA_TIMER: RefCell<Option<(usize, ComObject<TextService>)>> = const { RefCell::new(None) };
+    /// UI thread one-shot timer for unadvising `ITfTextLayoutSink` outside edit sessions and `OnLayoutChange(TF_LC_DESTROY)`.
+    static LAYOUT_UNADVISE_TIMER: RefCell<Option<(usize, ComObject<TextService>)>> = const { RefCell::new(None) };
 }
 
 /// The poll timer (a thread timer: it runs on this UI thread, from the host app's message loop, never inside a key's exchange). A timer whose instance is
@@ -840,6 +869,35 @@ unsafe extern "system" fn inertia_timer(_hwnd: HWND, _msg: u32, id: usize, _time
     );
 }
 
+#[cfg(windows)]
+unsafe extern "system" fn layout_unadvise_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+    guard::run(
+        (),
+        || {
+            // SAFETY: a timer of this thread.
+            unsafe {
+                let _ = KillTimer(None, id);
+            }
+            let svc = LAYOUT_UNADVISE_TIMER
+                .try_with(|cell| {
+                    cell.try_borrow_mut().ok().and_then(|mut slot| {
+                        if slot.as_ref().is_some_and(|(timer, _)| *timer == id) {
+                            slot.take().map(|(_, svc)| svc)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .ok()
+                .flatten();
+            if let Some(svc) = svc {
+                svc.flush_layout_unadvise();
+            }
+        },
+        || {},
+    );
+}
+
 /// What one asynchronous edit session of the poll timer sees of TSF and the pipe (`poll::Port`).
 #[cfg(windows)]
 struct PollSession<'a> {
@@ -878,18 +936,23 @@ impl poll::Port for PollSession<'_> {
         if !changed {
             return WriteOutcome::Unchanged;
         }
-        if let Err(e) = doc::apply_snapshot(self.ec, &c, self.svc.atoms(), out) {
-            timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::POLL_REPLACE, e.code().0 as u32 as u64);
-            return WriteOutcome::Failed;
+        match doc::apply_snapshot(self.ec, &c, self.svc.atoms(), out) {
+            Ok(hl_applied) => {
+                *self.svc.last_preedit.borrow_mut() = (out.preedit.clone(), out.cursor_utf16, if hl_applied { hl } else { None });
+                self.svc.clear_layout_retry();
+                WriteOutcome::Changed
+            }
+            Err(e) => {
+                timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::POLL_REPLACE, e.code().0 as u32 as u64);
+                WriteOutcome::Failed
+            }
         }
-        *self.svc.last_preedit.borrow_mut() = (out.preedit.clone(), out.cursor_utf16, hl);
-        WriteOutcome::Changed
     }
     fn on_snapshot(&mut self, out: &Out) {
         self.svc.page_keys_open.set(keys::page_keys_open(out));
         self.svc.sel_open.set(out.candidate_selected >= 0);
-        let action = match self.svc.comp.borrow().as_ref() {
-            Some(c) => capture_action(self.ec, &c.ctx, &self.svc.comp, out, self.t_out.get(), false),
+        let action = match self.svc.comp.borrow().as_ref().map(|c| c.ctx.clone()) {
+            Some(ctx) => capture_action(self.ec, &ctx, &self.svc.comp, &self.svc.last_anchor, out, self.t_out.get(), false),
             None => poll::row_action_for(out, None),
         };
         self.svc.schedule_poll_action(self.expected_ui_gen, action);
@@ -903,6 +966,8 @@ impl poll::Port for PollSession<'_> {
     fn give_up(&mut self) {
         let open = self.svc.comp.borrow_mut().take();
         *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+        self.svc.clear_anchor_cache();
+        self.svc.clear_layout_retry();
         if let Some(c) = open {
             let _ = doc::end_composition(self.ec, &c);
         }
@@ -916,6 +981,7 @@ impl poll::Port for PollSession<'_> {
             pr.clear_inertia();
         }
         cand::hide_later();
+        self.svc.schedule_layout_unadvise();
     }
     fn record(&mut self, event: u32, a: u64, b: u64) {
         timing::record(event, a, b);
@@ -955,12 +1021,85 @@ impl TextService {
             presentation: RefCell::new(Presentation::default()),
             pending_key_meta: RefCell::new(None),
             pending_ctx: RefCell::new(None),
+            last_anchor: RefCell::new(CompAnchorCache::default()),
+            layout_source: RefCell::new(None),
+            layout_cookie: Cell::new(None),
+            layout_ctx_key: Cell::new(None),
+            layout_doc_mgr_key: Cell::new(None),
+            layout_destroy_pending: Cell::new(false),
+            layout_retry_seq: Cell::new(0),
+            layout_retry: RefCell::new(None),
+            #[cfg(test)]
+            drop_flag: RefCell::new(None),
         }
     }
 
     fn clear_pending_key_meta(&self) {
         let _old_meta = self.pending_key_meta.try_borrow_mut().ok().and_then(|mut s| s.take());
         let _old_ctx = self.pending_ctx.try_borrow_mut().ok().and_then(|mut c| c.take());
+    }
+
+    fn clear_anchor_cache(&self) {
+        if let Ok(mut c) = self.last_anchor.try_borrow_mut() {
+            c.clear();
+        }
+    }
+
+    fn next_layout_retry_req_id(&self) -> u64 {
+        let next = self.layout_retry_seq.get().wrapping_add(1);
+        let id = if next == 0 { 1 } else { next };
+        self.layout_retry_seq.set(id);
+        id
+    }
+
+    fn record_last_preedit(&self, out: &Out, hl_applied: bool) {
+        if out.preedit.is_empty() && out.candidate_selected < 0 {
+            *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+        } else {
+            let hl = if hl_applied { doc::highlight_span(out) } else { None };
+            *self.last_preedit.borrow_mut() = (out.preedit.clone(), out.cursor_utf16, hl);
+        }
+    }
+
+    fn clear_layout_retry(&self) {
+        if let Ok(mut slot) = self.layout_retry.try_borrow_mut() {
+            let _old = slot.take();
+        }
+    }
+
+    fn compute_doc_edit_plan(&self, ctx: &ITfContext, out: &Out) -> crate::layout_retry::DocEditPlan {
+        let comp = self.comp.borrow();
+        let had_existing_comp = comp.is_some();
+        let same_ctx = comp.as_ref().is_some_and(|c| same_com_identity(&c.ctx, ctx));
+        drop(comp);
+        let has_commit = !out.commit.is_empty();
+        let next_hl = doc::highlight_span(out);
+        let prev = self.last_preedit.borrow();
+        crate::layout_retry::plan_preedit_edit(
+            had_existing_comp,
+            same_ctx,
+            has_commit,
+            (&prev.0, prev.1, prev.2),
+            (&out.preedit, out.cursor_utf16, next_hl),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_doc(
+        &self,
+        ec: u32,
+        ctx: &ITfContext,
+        sink: &ITfCompositionSink,
+        atoms: doc::Atoms,
+        out: &Out,
+        spacing_on: bool,
+        last_kind: &mut LastCharKind,
+    ) -> Result<bool> {
+        if !out.commit.is_empty() || out.preedit.is_empty() {
+            self.clear_anchor_cache();
+        }
+        let plan = self.compute_doc_edit_plan(ctx, out);
+        doc::apply(ec, ctx, &self.comp, sink, atoms, out, plan, spacing_on, last_kind)
     }
 }
 
@@ -971,6 +1110,12 @@ impl Drop for TextService {
         if let Ok(mut slot) = self.langbar.try_borrow_mut() {
             if let Some(btn) = slot.take() {
                 btn.detach();
+            }
+        }
+        #[cfg(test)]
+        if let Ok(mut f) = self.drop_flag.try_borrow_mut() {
+            if let Some(flag) = f.take() {
+                flag.set(true);
             }
         }
         crate::dll::OBJECTS.fetch_sub(1, Ordering::AcqRel);
@@ -984,13 +1129,18 @@ fn ctx_id(ctx: &ITfContext) -> u64 {
     ctx.as_raw() as usize as u64
 }
 
+/// Canonical COM identity integer key via `QueryInterface(IID_IUnknown)` (falls back to raw pointer if QI fails).
+#[cfg(windows)]
+pub(crate) fn com_identity_key<T: Interface>(obj: &T) -> usize {
+    obj.cast::<IUnknown>()
+        .map(|u| u.as_raw() as usize)
+        .unwrap_or_else(|_| obj.as_raw() as usize)
+}
+
 /// Canonical COM object identity comparison via `QueryInterface(IID_IUnknown)` (falls back to raw pointer if QI fails).
 #[cfg(windows)]
 fn same_com_identity<T: Interface>(a: &T, b: &T) -> bool {
-    match (a.cast::<IUnknown>(), b.cast::<IUnknown>()) {
-        (Ok(ua), Ok(ub)) => ua.as_raw() == ub.as_raw(),
-        _ => a.as_raw() == b.as_raw(),
-    }
+    com_identity_key(a) == com_identity_key(b)
 }
 
 /// Ends a composition the host no longer backs: in this edit session when it lives in `ctx`, else in its own context later.
@@ -1097,6 +1247,7 @@ struct RealPendingKeyPort<'a> {
     spacing_on: bool,
     suppress_cand: Cell<bool>,
     privacy_sampled: Cell<bool>,
+    last_hl_applied: Cell<bool>,
 }
 
 #[cfg(windows)]
@@ -1113,6 +1264,7 @@ impl<'a> RealPendingKeyPort<'a> {
             spacing_on,
             suppress_cand: Cell::new(false),
             privacy_sampled: Cell::new(false),
+            last_hl_applied: Cell::new(true),
         }
     }
 
@@ -1158,6 +1310,8 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn end_stale_comp(&mut self) {
         let stale = self.svc.comp.borrow_mut().take();
         *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+        self.svc.clear_anchor_cache();
+        self.svc.clear_layout_retry();
         if let Some(s) = stale {
             end_stale(self.ec, self.ctx, self.tid, s);
         }
@@ -1165,6 +1319,8 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn end_comp_on_apply_err(&mut self) {
         let open = self.svc.comp.borrow_mut().take();
         *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+        self.svc.clear_anchor_cache();
+        self.svc.clear_layout_retry();
         if let Some(c) = open {
             let _ = doc::end_composition(self.ec, &c);
         }
@@ -1174,9 +1330,10 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     }
     fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), u32> {
         let mut kind = self.svc.last_char_kind.get();
-        match doc::apply(self.ec, self.ctx, &self.svc.comp, self.sink, self.atoms, out, self.spacing_on, &mut kind) {
-            Ok(()) => {
+        match self.svc.apply_doc(self.ec, self.ctx, self.sink, self.atoms, out, self.spacing_on, &mut kind) {
+            Ok(hl_applied) => {
                 self.svc.last_char_kind.set(kind);
+                self.last_hl_applied.set(hl_applied);
                 Ok(())
             }
             Err(e) => Err(e.code().0 as u32),
@@ -1184,7 +1341,7 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     }
     fn doc_apply_empty_escape(&mut self) -> bool {
         let mut kind = self.svc.last_char_kind.get();
-        let ok = doc::apply(self.ec, self.ctx, &self.svc.comp, self.sink, self.atoms, &empty_out(), false, &mut kind).is_ok();
+        let ok = self.svc.apply_doc(self.ec, self.ctx, self.sink, self.atoms, &empty_out(), false, &mut kind).is_ok();
         if !ok {
             self.end_stale_comp();
         }
@@ -1214,17 +1371,13 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
         self.svc.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
     }
     fn update_last_preedit(&mut self, out: &Out) {
-        if out.preedit.is_empty() && out.candidate_selected < 0 {
-            *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-        } else {
-            *self.svc.last_preedit.borrow_mut() = (out.preedit.clone(), out.cursor_utf16, doc::highlight_span(out));
-        }
+        self.svc.record_last_preedit(out, self.last_hl_applied.get());
     }
     fn capture_ui_action(&mut self, out: &Out, t_out: u64) -> RowAction<PopupShow> {
         if !self.privacy_sampled.get() {
             let _ = self.sample_privacy_once();
         }
-        capture_action(self.ec, self.ctx, &self.svc.comp, out, t_out, self.suppress_cand.get())
+        capture_action(self.ec, self.ctx, &self.svc.comp, &self.svc.last_anchor, out, t_out, self.suppress_cand.get())
     }
     fn now_us(&self) -> u64 {
         timing::now_us()
@@ -1260,22 +1413,37 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
 }
 
 #[cfg(windows)]
-fn capture_action(ec: u32, ctx: &ITfContext, comp_slot: &CompSlot, out: &Out, t_out: u64, suppress_cand: bool) -> RowAction<PopupShow> {
+fn capture_action(
+    ec: u32,
+    ctx: &ITfContext,
+    comp_slot: &CompSlot,
+    last_anchor: &RefCell<CompAnchorCache>,
+    out: &Out,
+    t_out: u64,
+    suppress_cand: bool,
+) -> RowAction<PopupShow> {
     if suppress_cand {
         return RowAction::Hide;
     }
     let cfg = client::config().unwrap_or_default();
     if !out.candidates.is_empty() {
-        let show = comp_slot
-            .borrow()
+        let comp = comp_slot.borrow().clone();
+        let show = comp
             .as_ref()
-            .and_then(|c| cand::capture(ec, ctx, &c.composition, out, &cfg, t_out, false))
+            .and_then(|c| {
+                let mut cache = *last_anchor.borrow();
+                let res = cand::capture(ec, ctx, &c.composition, out, &cfg, t_out, false, &mut cache);
+                if comp_slot.borrow().as_ref().is_some_and(|cur| same_com_identity(&cur.composition, &c.composition)) {
+                    *last_anchor.borrow_mut() = cache;
+                }
+                res
+            })
             .map(PopupShow::Cand);
         return poll::row_action_for(out, show);
     }
     if out.english_run_utf16_len > 0 {
-        let hint = comp_slot
-            .borrow()
+        let comp = comp_slot.borrow().clone();
+        let hint = comp
             .as_ref()
             .and_then(|c| cand::capture_hint(ec, ctx, &c.composition, t_out, false));
         if let Some(h) = hint {
@@ -1377,6 +1545,8 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
     fn end_stale_comp(&mut self) {
         let stale = self.svc.comp.borrow_mut().take();
         *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+        self.svc.clear_anchor_cache();
+        self.svc.clear_layout_retry();
         if let Some(s) = stale {
             end_stale(self.ec, self.ctx, self.tid, s);
         }
@@ -1386,14 +1556,10 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
     }
     fn apply_out(&mut self, out: &Out) -> bool {
         let mut kind = self.svc.last_char_kind.get();
-        match doc::apply(self.ec, self.ctx, &self.svc.comp, self.sink, self.atoms, out, self.spacing_on, &mut kind) {
-            Ok(()) => {
+        match self.svc.apply_doc(self.ec, self.ctx, self.sink, self.atoms, out, self.spacing_on, &mut kind) {
+            Ok(hl_applied) => {
                 self.svc.last_char_kind.set(kind);
-                if out.preedit.is_empty() && out.candidate_selected < 0 {
-                    *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                } else {
-                    *self.svc.last_preedit.borrow_mut() = (out.preedit.clone(), out.cursor_utf16, doc::highlight_span(out));
-                }
+                self.svc.record_last_preedit(out, hl_applied);
                 true
             }
             Err(e) => {
@@ -1406,7 +1572,12 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
     fn capture_cand(&mut self, out: &Out, t_out: u64) -> Option<cand::Show> {
         let comp = self.svc.comp.borrow().clone()?;
         let cfg = client::config().unwrap_or_default();
-        cand::capture(self.ec, self.ctx, &comp.composition, out, &cfg, t_out, false)
+        let mut cache = *self.svc.last_anchor.borrow();
+        let res = cand::capture(self.ec, self.ctx, &comp.composition, out, &cfg, t_out, false, &mut cache);
+        if self.svc.comp.borrow().as_ref().is_some_and(|cur| same_com_identity(&cur.composition, &comp.composition)) {
+            *self.svc.last_anchor.borrow_mut() = cache;
+        }
+        res
     }
     fn capture_hint(&mut self, _out: &Out, t_out: u64) -> Option<cand::HintShow> {
         let comp = self.svc.comp.borrow().clone()?;
@@ -1422,6 +1593,8 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
     fn on_apply_err(&mut self) {
         let open = self.svc.comp.borrow_mut().take();
         *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+        self.svc.clear_anchor_cache();
+        self.svc.clear_layout_retry();
         if let Some(c) = open {
             let _ = doc::end_composition(self.ec, &c);
         }
@@ -1437,6 +1610,7 @@ trait SetAsciiOuterPort {
     fn apply_ui(&self, page_keys_open: bool, sel_open: bool, action: RowAction<PopupShow>);
     fn key_answered(&self, pending: bool, pred_pending: bool, t_out: u64);
     fn poll_sync(&self);
+    fn sync_layout_sink(&self);
 }
 
 #[cfg(windows)]
@@ -1444,6 +1618,7 @@ fn finish_set_ascii<P: SetAsciiOuterPort>(port: &P, granted_ok: bool, o: Outcome
     if o.pass {
         port.cand_closed();
         port.poll_ended();
+        port.sync_layout_sink();
         return None;
     }
     if o.ran {
@@ -1454,6 +1629,7 @@ fn finish_set_ascii<P: SetAsciiOuterPort>(port: &P, granted_ok: bool, o: Outcome
         }
         port.key_answered(o.pending && granted_ok, o.pred_pending && granted_ok, o.t_out);
         port.poll_sync();
+        port.sync_layout_sink();
     }
     o.mode_hint.filter(|_| granted_ok)
 }
@@ -1478,6 +1654,9 @@ impl SetAsciiOuterPort for TextService_Impl {
     fn poll_sync(&self) {
         TextService_Impl::poll_sync(self);
     }
+    fn sync_layout_sink(&self) {
+        self.sync_layout_sink_for_comp();
+    }
 }
 
 #[cfg(windows)]
@@ -1488,12 +1667,17 @@ impl TextService_Impl {
             self.clear_pending_key_meta();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
             let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
+            self.clear_anchor_cache();
+            self.clear_layout_retry();
             let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
             let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
             self.last_char_kind.set(LastCharKind::Unknown);
             self.cand_closed();
             modehint::hide();
             self.poll_ended();
+            if self.layout_source.try_borrow().ok().is_some_and(|s| s.is_some()) {
+                self.schedule_layout_unadvise();
+            }
         })
     }
 
@@ -1504,12 +1688,17 @@ impl TextService_Impl {
             client::reset_after_panic();
             drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
             let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
+            self.clear_anchor_cache();
+            self.clear_layout_retry();
             let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
             let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
             self.last_char_kind.set(LastCharKind::Unknown);
             self.cand_closed();
             modehint::hide();
             self.poll_ended();
+            if self.layout_source.try_borrow().ok().is_some_and(|s| s.is_some()) {
+                self.schedule_layout_unadvise();
+            }
         });
         Ok(eaten.into())
     }
@@ -1553,33 +1742,355 @@ impl TextService_Impl {
         });
     }
 
-    fn invalidate_presentation(&self) {
-        self.kill_present_timer();
-        if let Ok(mut pr) = self.presentation.try_borrow_mut() {
-            pr.invalidate();
-        }
+    fn kill_layout_unadvise_timer(&self) {
+        let _ = LAYOUT_UNADVISE_TIMER.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                if let Some((id, _)) = slot.take() {
+                    // SAFETY: a thread timer set by this thread.
+                    unsafe {
+                        let _ = KillTimer(None, id);
+                    }
+                }
+            }
+        });
     }
 
-    fn schedule_poll_action(&self, expected_gen: u64, action: RowAction<PopupShow>) {
-        let scheduled = self.presentation.try_borrow_mut().is_ok_and(|mut pr| pr.schedule(expected_gen, action));
-        if !scheduled {
+    fn schedule_layout_unadvise(&self) {
+        if !self.layout_source.try_borrow().ok().is_some_and(|s| s.is_some()) {
             return;
         }
-        let _ = PRESENT_TIMER.try_with(|cell| {
+        let _ = LAYOUT_UNADVISE_TIMER.try_with(|cell| {
             let Ok(mut slot) = cell.try_borrow_mut() else { return };
             let existing = slot.as_ref().map_or(0, |(id, _)| *id);
-            // SAFETY: thread timer (`SetTimer(None, ...)` works even before any popup `HWND` exists).
-            let id = unsafe { SetTimer(None, existing, USER_TIMER_MINIMUM, Some(present_timer)) };
+            // SAFETY: thread timer (`SetTimer(None, ...)` needs no `HWND`); procedure is guarded and DLL stays loaded.
+            let id = unsafe { SetTimer(None, existing, USER_TIMER_MINIMUM, Some(layout_unadvise_timer)) };
             if id != 0 {
                 *slot = Some((id, self.to_object()));
             }
         });
     }
 
+    fn flush_layout_unadvise(&self) {
+        let still_needed = !self.layout_destroy_pending.get()
+            && self
+                .comp
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| Some(com_identity_key(&c.ctx)) == self.layout_ctx_key.get());
+        if !still_needed {
+            self.unadvise_layout_sink();
+        }
+    }
+
+    fn unadvise_layout_sink(&self) {
+        self.kill_layout_unadvise_timer();
+        self.layout_destroy_pending.set(false);
+        let src = self.layout_source.borrow_mut().take();
+        let cookie = self.layout_cookie.take();
+        self.layout_ctx_key.set(None);
+        self.layout_doc_mgr_key.set(None);
+        if let (Some(src), Some(cookie)) = (src, cookie) {
+            // SAFETY: live `ITfSource` on `ITfContext`; zero `RefCell` borrows held across `UnadviseSink`.
+            unsafe {
+                let _ = src.UnadviseSink(cookie);
+            }
+        }
+    }
+
+    fn sync_layout_sink_for_comp(&self) {
+        let comp = self.comp.borrow().clone();
+        let Some(c) = comp else {
+            self.unadvise_layout_sink();
+            return;
+        };
+        self.kill_layout_unadvise_timer();
+        let destroy_pending = self.layout_destroy_pending.replace(false);
+        let want_ctx_key = com_identity_key(&c.ctx);
+        if !destroy_pending
+            && self.layout_ctx_key.get() == Some(want_ctx_key)
+            && self.layout_source.borrow().is_some()
+            && self.layout_cookie.get().is_some()
+        {
+            return;
+        }
+        self.unadvise_layout_sink();
+        let Ok(src) = c.ctx.cast::<ITfSource>() else {
+            return;
+        };
+        let Ok(sink) = self.to_interface::<ITfTextLayoutSink>().cast::<IUnknown>() else {
+            return;
+        };
+        // SAFETY: live `ITfSource` and `ITfTextLayoutSink`; zero `RefCell` borrows held across `AdviseSink`.
+        let Ok(cookie) = (unsafe { src.AdviseSink(&ITfTextLayoutSink::IID, &sink) }) else {
+            return;
+        };
+        // SAFETY: live `ITfContext`; zero `RefCell` borrows held.
+        let doc_mgr_key = unsafe { c.ctx.GetDocumentMgr() }.ok().map(|dm| com_identity_key(&dm));
+        let still_same = self
+            .comp
+            .borrow()
+            .as_ref()
+            .is_some_and(|cur| com_identity_key(&cur.ctx) == want_ctx_key);
+        if !still_same {
+            // SAFETY: live `ITfSource`; zero `RefCell` borrows held.
+            unsafe {
+                let _ = src.UnadviseSink(cookie);
+            }
+            return;
+        }
+        if self.layout_source.borrow().is_some() {
+            self.unadvise_layout_sink();
+        }
+        *self.layout_source.borrow_mut() = Some(src);
+        self.layout_cookie.set(Some(cookie));
+        self.layout_ctx_key.set(Some(want_ctx_key));
+        self.layout_doc_mgr_key.set(doc_mgr_key);
+    }
+
+    fn on_layout_change(&self, pic: Ref<'_, ITfContext>, lcode: TfLayoutCode, _pview: Ref<'_, ITfContextView>) -> Result<()> {
+        if lcode == TF_LC_DESTROY {
+            if pic.ok().is_ok_and(|p| self.layout_ctx_key.get() == Some(com_identity_key(p))) {
+                self.clear_layout_retry();
+                self.layout_destroy_pending.set(true);
+                self.schedule_layout_unadvise();
+            }
+            return Ok(());
+        }
+        if lcode != TF_LC_CHANGE || !self.active.get() {
+            return Ok(());
+        }
+        let Ok(pic_ctx) = pic.ok() else {
+            return Ok(());
+        };
+        let req_info = {
+            let comp_guard = self.comp.borrow();
+            let Some(comp) = comp_guard.as_ref() else {
+                drop(comp_guard);
+                self.clear_layout_retry();
+                return Ok(());
+            };
+            if !same_com_identity(pic_ctx, &comp.ctx) {
+                return Ok(());
+            }
+            let comp_key = com_identity_key(&comp.composition);
+            let ctx_key = com_identity_key(&comp.ctx);
+            let ctx = comp.ctx.clone();
+            drop(comp_guard);
+
+            let ui_gen = self.presentation.borrow().generation();
+            let mut retry_slot = self.layout_retry.borrow_mut();
+            let Some(retry) = retry_slot.as_mut() else {
+                return Ok(());
+            };
+            let req_id = self.next_layout_retry_req_id();
+            match retry.gate.try_begin(ui_gen, comp_key, ctx_key, req_id) {
+                BeginRetry::Start => Some((ctx, ui_gen, comp_key, ctx_key, req_id)),
+                BeginRetry::BusyOrExhausted => None,
+                BeginRetry::Stale => {
+                    let _old = retry_slot.take();
+                    None
+                }
+            }
+        };
+        let Some((ctx, ui_gen, comp_key, ctx_key, req_id)) = req_info else {
+            return Ok(());
+        };
+        let svc = self.to_object();
+        // Zero `RefCell` borrows held across `RequestEditSession` (guards synchronous `TF_ES_ASYNCDONTCARE` re-entrancy).
+        let asked = doc::request(&ctx, self.tid.get(), doc::ASYNC_READ, move |ec| {
+            svc.layout_retry_session(ec, ui_gen, comp_key, ctx_key, req_id);
+            Ok(())
+        });
+        if asked.is_err() {
+            let mut retry_slot = self.layout_retry.borrow_mut();
+            if let Some(retry) = retry_slot.as_mut() {
+                if retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id) && retry.gate.finish_failed_attempt(req_id) {
+                    let _old = retry_slot.take();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn layout_retry_session(&self, ec: u32, ui_gen: u64, comp_key: usize, ctx_key: usize, req_id: u64) {
+        if !self.active.get() {
+            self.clear_layout_retry();
+            return;
+        }
+        let (comp, anchor_span) = {
+            if self.presentation.borrow().generation() != ui_gen {
+                // Stale read from an earlier UI generation: do NOT clear a newer generation's `LayoutRetry`.
+                return;
+            }
+            let comp_guard = self.comp.borrow();
+            let Some(c) = comp_guard.as_ref() else {
+                drop(comp_guard);
+                self.clear_layout_retry();
+                return;
+            };
+            if com_identity_key(&c.composition) != comp_key || com_identity_key(&c.ctx) != ctx_key {
+                // Stale read for an older composition/context: do NOT clear the newer composition's `LayoutRetry`.
+                return;
+            }
+            let c_cloned = c.clone();
+            drop(comp_guard);
+
+            let retry_guard = self.layout_retry.borrow();
+            let Some(retry) = retry_guard.as_ref() else {
+                return;
+            };
+            if !retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id) {
+                return;
+            }
+            (c_cloned, retry.show.anchor_span)
+        };
+
+        // Re-check privacy gate inside `ASYNC_READ` before touching `GetTextExt` or keeping any fallback popup.
+        // SAFETY: `comp.ctx` is a live `ITfContext` inside edit session `ec`.
+        let edit_blocked = unsafe { crate::privacy_gate::classify_context_edit(&comp.ctx) } == crate::privacy_gate::HwndEditKind::Password;
+        let range = if !edit_blocked {
+            // SAFETY: live composition inside edit session `ec`.
+            unsafe { comp.composition.GetRange().ok() }
+        } else {
+            None
+        };
+        let range_blocked = range.as_ref().is_some_and(|r| {
+            // SAFETY: live interfaces inside edit session `ec`.
+            unsafe { crate::privacy_gate::sample_range(ec, &comp.ctx, r, false).suppress_cand }
+        });
+        if edit_blocked || range_blocked {
+            // Immediately zero D2D & UILess candidate copies and disable click handlers before deferred Hide timer runs.
+            cand::clear_interactive_and_zero_now();
+            self.clear_layout_retry();
+            self.clear_anchor_cache();
+            if !self.schedule_poll_action(ui_gen, RowAction::Hide) {
+                cand::hide_later();
+            }
+            return;
+        }
+
+        let mut queried: Option<(crate::candlayout::Rect, HWND)> = None;
+        if let Some(range_ref) = range.as_ref() {
+            // SAFETY: live interfaces inside edit session `ec`.
+            if let Ok(view) = unsafe { comp.ctx.GetActiveView() } {
+                let mut r = windows::Win32::Foundation::RECT::default();
+                let mut clipped = BOOL(0);
+                if let Some((start, len)) = anchor_span {
+                    // SAFETY: live `ec` and `range_ref`.
+                    if let Some(sub) = unsafe { doc::sub_range(ec, range_ref, start, len) } {
+                        // SAFETY: live interfaces inside edit session `ec`.
+                        if unsafe { view.GetTextExt(ec, &sub, &mut r, &mut clipped) }.is_ok()
+                            && crate::candlayout::rect_usable(r.left, r.top, r.right, r.bottom)
+                        {
+                            // SAFETY: live view interface.
+                            queried = Some((
+                                crate::candlayout::Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+                                unsafe { view.GetWnd() }.unwrap_or_default(),
+                            ));
+                        }
+                    }
+                }
+                if queried.is_none() {
+                    r = windows::Win32::Foundation::RECT::default();
+                    clipped = BOOL(0);
+                    // SAFETY: live interfaces inside edit session `ec`.
+                    if unsafe { view.GetTextExt(ec, range_ref, &mut r, &mut clipped) }.is_ok()
+                        && crate::candlayout::rect_usable(r.left, r.top, r.right, r.bottom)
+                    {
+                        // SAFETY: live view interface.
+                        queried = Some((
+                            crate::candlayout::Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+                            unsafe { view.GetWnd() }.unwrap_or_default(),
+                        ));
+                    }
+                }
+            }
+        }
+
+        if !self.active.get() || self.comp.borrow().is_none() {
+            self.clear_layout_retry();
+            return;
+        }
+        let still_same = self.presentation.borrow().generation() == ui_gen
+            && self.comp.borrow().as_ref().is_some_and(|c| {
+                com_identity_key(&c.composition) == comp_key && com_identity_key(&c.ctx) == ctx_key
+            });
+        if !still_same {
+            // Do not clear a newer generation's or composition's `LayoutRetry`.
+            return;
+        }
+
+        if let Some((new_rect, owner)) = queried {
+            let taken = {
+                let mut retry_slot = self.layout_retry.borrow_mut();
+                if retry_slot.as_ref().is_some_and(|r| r.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id)) {
+                    retry_slot.take()
+                } else {
+                    None
+                }
+            };
+            let Some(mut retry) = taken else {
+                return;
+            };
+            self.last_anchor.borrow_mut().record(comp_key, ctx_key, new_rect, owner.0 as usize);
+            if retry.gate.should_redraw(new_rect) {
+                retry.show.rect = Some(windows::Win32::Foundation::RECT {
+                    left: new_rect.left,
+                    top: new_rect.top,
+                    right: new_rect.right,
+                    bottom: new_rect.bottom,
+                });
+                retry.show.owner = owner;
+                retry.show.needs_layout_retry = false;
+                let _ = self.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(retry.show))));
+            }
+        } else {
+            let mut retry_slot = self.layout_retry.borrow_mut();
+            if let Some(retry) = retry_slot.as_mut() {
+                if retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id) && retry.gate.finish_failed_attempt(req_id) {
+                    let _old = retry_slot.take();
+                }
+            }
+        }
+    }
+
+    fn invalidate_presentation(&self) {
+        self.kill_present_timer();
+        self.clear_layout_retry();
+        if let Ok(mut pr) = self.presentation.try_borrow_mut() {
+            pr.invalidate();
+        }
+    }
+
+    fn schedule_poll_action(&self, expected_gen: u64, action: RowAction<PopupShow>) -> bool {
+        let scheduled = self.presentation.try_borrow_mut().is_ok_and(|mut pr| pr.schedule(expected_gen, action));
+        if !scheduled {
+            return false;
+        }
+        // Invalidate any armed `LayoutRetry` from an older same-generation snapshot so an in-flight retry
+        // cannot overwrite the newer `pending` action in `Presentation`.
+        self.clear_layout_retry();
+        PRESENT_TIMER
+            .try_with(|cell| {
+                let Ok(mut slot) = cell.try_borrow_mut() else { return false };
+                let existing = slot.as_ref().map_or(0, |(id, _)| *id);
+                // SAFETY: thread timer (`SetTimer(None, ...)` works even before any popup `HWND` exists).
+                let id = unsafe { SetTimer(None, existing, USER_TIMER_MINIMUM, Some(present_timer)) };
+                if id != 0 {
+                    *slot = Some((id, self.to_object()));
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false)
+    }
+
     fn flush_presentation(&self) {
         let due = self.presentation.try_borrow_mut().ok().and_then(|mut pr| pr.take_due());
         if let Some(action) = due {
             self.apply_row_action(action);
+            self.sync_layout_sink_for_comp();
         }
     }
 
@@ -1604,6 +2115,7 @@ impl TextService_Impl {
     }
 
     fn apply_row_action(&self, action: RowAction<PopupShow>) {
+        self.clear_layout_retry();
         let effect = match self.presentation.try_borrow_mut() {
             Ok(mut pr) => pr.resolve(action, cand::is_passive_shown(), client::now_ms()),
             Err(_) => return,
@@ -1611,12 +2123,38 @@ impl TextService_Impl {
         match effect {
             ApplyEffect::Show(PopupShow::Cand(show)) => {
                 self.kill_inertia_timer();
+                let comp_keys = self
+                    .comp
+                    .borrow()
+                    .as_ref()
+                    .map(|c| (com_identity_key(&c.composition), com_identity_key(&c.ctx)));
+                let ui_gen = self.presentation.borrow().generation();
+                let shown_rect = show.rect.map(|r| crate::candlayout::Rect {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                });
                 let svc = self.to_object();
                 let cb: cand::ActionCb = Rc::new(move |act| {
                     svc.handle_cand_action(act);
                 });
                 let mgr = self.ui_elem_mgr();
-                cand::present_ui(mgr.as_ref(), show, Some(cb));
+                if let Some(retry_show) = cand::present_ui(mgr.as_ref(), show, Some(cb)) {
+                    if let Some((comp_key, ctx_key)) = comp_keys {
+                        let still_valid = self.active.get()
+                            && self.presentation.borrow().generation() == ui_gen
+                            && self.comp.borrow().as_ref().is_some_and(|c| {
+                                com_identity_key(&c.composition) == comp_key && com_identity_key(&c.ctx) == ctx_key
+                            });
+                        if still_valid {
+                            *self.layout_retry.borrow_mut() = Some(LayoutRetry {
+                                gate: LayoutRetryGate::new(ui_gen, comp_key, ctx_key, shown_rect),
+                                show: retry_show,
+                            });
+                        }
+                    }
+                }
             }
             ApplyEffect::Show(PopupShow::Hint(hint)) => {
                 self.kill_inertia_timer();
@@ -1740,8 +2278,11 @@ impl TextService_Impl {
         }
         let Some(ctx) = comp.as_ref().map(|c| c.ctx.clone()).or_else(|| self.pending_ctx.borrow().clone()) else {
             self.clear_pending_key_meta();
+            self.clear_anchor_cache();
+            self.clear_layout_retry();
             client::transfer_pending_to_late();
             self.poll_ended();
+            self.schedule_layout_unadvise();
             return;
         };
         let sink: ITfCompositionSink = self.to_interface();
@@ -1755,7 +2296,12 @@ impl TextService_Impl {
             &sink,
             self.cjk_spacing_active(),
         );
-        match process_pending_timer_reap(&mut port) {
+        let outcome = process_pending_timer_reap(&mut port);
+        self.finish_pending_key_reap(expected_ui_gen, outcome);
+    }
+
+    fn finish_pending_key_reap(&self, expected_ui_gen: u64, outcome: TimerReapOutcome<PopupShow>) {
+        match outcome {
             TimerReapOutcome::Applied(applied) => {
                 self.page_keys_open.set(applied.page_keys_open);
                 self.sel_open.set(applied.sel_open);
@@ -1766,6 +2312,9 @@ impl TextService_Impl {
                 }
                 self.poll_sync();
                 if !comp_open {
+                    self.clear_anchor_cache();
+                    self.clear_layout_retry();
+                    self.schedule_layout_unadvise();
                     self.sync_openclose_if_idle_ascii();
                 }
             }
@@ -1780,8 +2329,11 @@ impl TextService_Impl {
                 if let Ok(mut pr) = self.presentation.try_borrow_mut() {
                     pr.clear_inertia();
                 }
+                self.clear_anchor_cache();
+                self.clear_layout_retry();
                 cand::hide_later();
                 self.poll_ended();
+                self.schedule_layout_unadvise();
                 self.sync_openclose_if_idle_ascii();
             }
             TimerReapOutcome::NoPending => {
@@ -1789,6 +2341,9 @@ impl TextService_Impl {
                     p.clear_pending_key();
                 }
                 self.poll_sync();
+                if self.comp.borrow().is_none() {
+                    self.schedule_layout_unadvise();
+                }
             }
         }
     }
@@ -1804,6 +2359,7 @@ impl TextService_Impl {
         self.page_keys_open.set(false);
         self.sel_open.set(false);
         self.invalidate_presentation();
+        self.clear_layout_retry();
         self.kill_inertia_timer();
         if let Ok(mut pr) = self.presentation.try_borrow_mut() {
             pr.clear_inertia();
@@ -2286,6 +2842,7 @@ impl TextService_Impl {
     }
 
     fn unadvise(&self) {
+        self.unadvise_layout_sink();
         // Take BOTH `openclose_source` and `openclose_cookie` out of their cells BEFORE `UnadviseSink` (zero `RefCell` borrows held).
         let oc_src = self.openclose_source.borrow_mut().take();
         let oc_cookie = self.openclose_cookie.take();
@@ -2334,6 +2891,8 @@ impl TextService_Impl {
         let open = self.comp.borrow_mut().take();
         let pending_ctx = self.pending_ctx.borrow_mut().take();
         *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+        self.clear_anchor_cache();
+        self.clear_layout_retry();
         let release_ctx = open.as_ref().map(|c| ctx_id(&c.ctx)).or_else(|| pending_ctx.as_ref().map(ctx_id));
         process_focus_transfer(&mut WinFocusPort(self), release_ctx);
         if let Some(c) = open {
@@ -2341,11 +2900,14 @@ impl TextService_Impl {
         }
         self.cand_closed();
         self.poll_ended();
+        self.unadvise_layout_sink();
     }
 
     fn deactivate(&self) -> Result<()> {
         self.guarded(|| {
             self.end_own_composition();
+            self.clear_anchor_cache();
+            self.clear_layout_retry();
             self.shift_tap.borrow_mut().interrupt();
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
@@ -2353,6 +2915,7 @@ impl TextService_Impl {
             cand::destroy();
             self.kill_present_timer();
             self.kill_inertia_timer();
+            self.kill_layout_unadvise_timer();
             modehint::destroy();
             self.unadvise();
             client::close();
@@ -2623,6 +3186,7 @@ impl TextService_Impl {
             }
             self.cand_closed();
             self.poll_ended();
+            self.sync_layout_sink_for_comp();
             self.sync_openclose_if_idle_ascii();
             return Ok(true);
         }
@@ -2690,6 +3254,7 @@ impl TextService_Impl {
             if let Err(e) = &granted {
                 timing::diag_value(timing::EV_KEY_SESSION_REFUSED, e.code().0 as u32 as u64);
                 self.poll_sync();
+                self.sync_layout_sink_for_comp();
                 return Ok(false);
             }
             let o = outcome.take();
@@ -2707,11 +3272,13 @@ impl TextService_Impl {
                 }
                 self.poller.borrow_mut().enter_pending_key(client::now_ms());
                 self.poll_sync();
+                self.sync_layout_sink_for_comp();
                 return Ok(true);
             }
             if o.pass {
                 self.cand_closed();
                 self.poll_ended();
+                self.sync_layout_sink_for_comp();
                 self.sync_openclose_if_idle_ascii();
                 return Ok(o.eaten);
             }
@@ -2730,11 +3297,13 @@ impl TextService_Impl {
                 let comp_open = self.comp.borrow().is_some();
                 self.poller.borrow_mut().key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
                 self.poll_sync();
+                self.sync_layout_sink_for_comp();
                 if !comp_open {
                     self.sync_openclose_if_idle_ascii();
                 }
             } else if o.eaten {
                 self.poll_ended();
+                self.sync_layout_sink_for_comp();
                 self.sync_openclose_if_idle_ascii();
             }
             return Ok(o.eaten);
@@ -2864,6 +3433,8 @@ impl TextService_Impl {
                     // docs/spec/windows-tip.md §5.6, first row: with a composition open, the host's state for it is gone or out of reach.
                     // The composition ends here (underline off, the text stays) and the key is eaten. Without one the key goes to the app.
                     svc.last_char_kind.set(LastCharKind::Unknown);
+                    svc.clear_anchor_cache();
+                    svc.clear_layout_retry();
                     let open = svc.comp.borrow_mut().take();
                     *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
                     if let Some(c) = open {
@@ -2877,6 +3448,8 @@ impl TextService_Impl {
             // A composition this instance left open while another owner took the engine is stale: end it before anything else.
             if out.took_over {
                 svc.last_char_kind.set(LastCharKind::Unknown);
+                svc.clear_anchor_cache();
+                svc.clear_layout_retry();
                 let stale = svc.comp.borrow_mut().take();
                 *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
                 if let Some(s) = stale {
@@ -2888,8 +3461,8 @@ impl TextService_Impl {
                 return Ok(());
             }
             let mut kind = svc.last_char_kind.get();
-            match doc::apply(ec, &ctx2, &svc.comp, &sink, atoms, &out, spacing_on, &mut kind) {
-                Ok(()) => {
+            match svc.apply_doc(ec, &ctx2, &sink, atoms, &out, spacing_on, &mut kind) {
+                Ok(hl_applied) => {
                     let eaten = if let Some(ch) = passthrough_commit_char(composing_before, &out, vk, mods) {
                         let res = if spacing_on && kind == LastCharKind::Han && cjk_spacing::strict_ascii_alnum(vk, mods).is_some() {
                             doc::insert_spaced_ascii(ec, &ctx2, ch, &mut kind)
@@ -2913,15 +3486,11 @@ impl TextService_Impl {
                         out.handled
                     };
                     svc.last_char_kind.set(kind);
-                    if out.preedit.is_empty() && out.candidate_selected < 0 {
-                        *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                    } else {
-                        *svc.last_preedit.borrow_mut() = (out.preedit.clone(), out.cursor_utf16, doc::highlight_span(&out));
-                    }
+                    svc.record_last_preedit(&out, hl_applied);
                     // The text rectangle can only be read inside this session; the window itself is touched after it (docs/spec/windows-tip.md §3.15).
                     let page_keys_open = keys::page_keys_open(&out);
                     let sel_open = out.candidate_selected >= 0;
-                    let action = capture_action(ec, &ctx2, &svc.comp, &out, t_out, privacy.suppress_cand);
+                    let action = capture_action(ec, &ctx2, &svc.comp, &svc.last_anchor, &out, t_out, privacy.suppress_cand);
                     let mode_hint = if should_show_post_key_idle_hint(idle_due, client::last_config(), privacy.blocks_hint()) {
                         let hint_comp = svc.comp.borrow().clone();
                         modehint::capture_from_context(ec, &ctx2, hint_comp.as_ref().map(|c| &c.composition))
@@ -2946,6 +3515,8 @@ impl TextService_Impl {
                     // The document and the engine disagree now: drop both sides.
                     timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::KEY_DOWN, e.code().0 as u32 as u64);
                     svc.last_char_kind.set(LastCharKind::Unknown);
+                    svc.clear_anchor_cache();
+                    svc.clear_layout_retry();
                     let open = svc.comp.borrow_mut().take();
                     *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
                     if let Some(c) = open {
@@ -2965,12 +3536,15 @@ impl TextService_Impl {
                 cand::prewarm();
                 self.poller.borrow_mut().enter_pending_key(client::now_ms());
                 self.poll_sync();
+                self.sync_layout_sink_for_comp();
                 return Ok(true);
             }
             self.clear_pending_key_meta();
+            self.clear_anchor_cache();
             client::transfer_pending_to_late();
             self.cand_closed();
             self.poll_ended();
+            self.sync_layout_sink_for_comp();
             return Ok(false);
         }
         // The candidate window / prediction bar follows the answer, outside the edit session.
@@ -2998,19 +3572,25 @@ impl TextService_Impl {
                 // The job did not finish (a panic in it): same cleanup.
                 self.comp.borrow_mut().take();
                 *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                self.clear_anchor_cache();
+                self.clear_layout_retry();
                 self.last_char_kind.set(LastCharKind::Unknown);
                 client::release(me);
             }
             let comp_open = granted.is_ok() && self.comp.borrow().is_some();
             self.poller.borrow_mut().key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
             self.poll_sync();
+            self.sync_layout_sink_for_comp();
             if !comp_open {
                 self.sync_openclose_if_idle_ascii();
             }
         } else if o.eaten {
             // The composition was ended because the host was out of reach (§5.6).
             self.poll_ended();
+            self.sync_layout_sink_for_comp();
             self.sync_openclose_if_idle_ascii();
+        } else if granted.is_err() {
+            self.sync_layout_sink_for_comp();
         }
         Ok(o.eaten && granted.is_ok())
     }
@@ -3046,6 +3626,7 @@ impl TextService_Impl {
                                 client::transfer_pending_to_late();
                                 self.cand_closed();
                                 self.poll_ended();
+                                self.sync_layout_sink_for_comp();
                                 timing::record(timing::EV_PENDING_KEY, timing::pending_key_ev::PICK_DISCARD, 1);
                                 return;
                             };
@@ -3097,18 +3678,21 @@ impl TextService_Impl {
                                     let comp_open = self.comp.borrow().is_some();
                                     self.poller.borrow_mut().key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
                                     self.poll_sync();
+                                    self.sync_layout_sink_for_comp();
                                     if !comp_open {
                                         self.sync_openclose_if_idle_ascii();
                                     }
                                 } else if o.pass {
                                     self.cand_closed();
                                     self.poll_ended();
+                                    self.sync_layout_sink_for_comp();
                                     self.sync_openclose_if_idle_ascii();
                                 } else {
                                     if let Ok(mut p) = self.poller.try_borrow_mut() {
                                         p.clear_pending_key();
                                     }
                                     self.poll_sync();
+                                    self.sync_layout_sink_for_comp();
                                 }
                             }
                             return;
@@ -3127,6 +3711,7 @@ impl TextService_Impl {
                 let Some(ctx) = self.comp.borrow().as_ref().map(|c| c.ctx.clone()) else {
                     self.cand_closed();
                     self.poll_ended();
+                    self.sync_layout_sink_for_comp();
                     return;
                 };
                 let me = ctx_id(&ctx);
@@ -3186,6 +3771,8 @@ impl TextService_Impl {
                         }
                         Reply::Pass => {
                             svc.last_char_kind.set(LastCharKind::Unknown);
+                            svc.clear_anchor_cache();
+                            svc.clear_layout_retry();
                             let open = svc.comp.borrow_mut().take();
                             *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
                             if let Some(c) = open {
@@ -3197,6 +3784,8 @@ impl TextService_Impl {
                     };
                     if out.took_over {
                         svc.last_char_kind.set(LastCharKind::Unknown);
+                        svc.clear_anchor_cache();
+                        svc.clear_layout_retry();
                         let stale = svc.comp.borrow_mut().take();
                         *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
                         if let Some(s) = stale {
@@ -3227,17 +3816,13 @@ impl TextService_Impl {
                         return Ok(());
                     }
                     let mut kind = svc.last_char_kind.get();
-                    match doc::apply(ec, &ctx2, &svc.comp, &sink, atoms, &out, spacing_on, &mut kind) {
-                        Ok(()) => {
+                    match svc.apply_doc(ec, &ctx2, &sink, atoms, &out, spacing_on, &mut kind) {
+                        Ok(hl_applied) => {
                             svc.last_char_kind.set(kind);
-                            if out.preedit.is_empty() && out.candidate_selected < 0 {
-                                *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
-                            } else {
-                                *svc.last_preedit.borrow_mut() = (out.preedit.clone(), out.cursor_utf16, doc::highlight_span(&out));
-                            }
+                            svc.record_last_preedit(&out, hl_applied);
                             let page_keys_open = keys::page_keys_open(&out);
                             let sel_open = out.candidate_selected >= 0;
-                            let action = capture_action(ec, &ctx2, &svc.comp, &out, t_out, privacy.suppress_cand);
+                            let action = capture_action(ec, &ctx2, &svc.comp, &svc.last_anchor, &out, t_out, privacy.suppress_cand);
                             o2.set(Outcome {
                                 ran: true,
                                 eaten: out.handled,
@@ -3254,6 +3839,8 @@ impl TextService_Impl {
                         Err(e) => {
                             timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::CAND_ACTION, e.code().0 as u32 as u64);
                             svc.last_char_kind.set(LastCharKind::Unknown);
+                            svc.clear_anchor_cache();
+                            svc.clear_layout_retry();
                             let open = svc.comp.borrow_mut().take();
                             *svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
                             if let Some(c) = open {
@@ -3269,12 +3856,15 @@ impl TextService_Impl {
                     if granted.is_ok() {
                         self.poller.borrow_mut().enter_pending_key(client::now_ms());
                         self.poll_sync();
+                        self.sync_layout_sink_for_comp();
                         return;
                     }
                     self.clear_pending_key_meta();
+                    self.clear_anchor_cache();
                     client::transfer_pending_to_late();
                     self.cand_closed();
                     self.poll_ended();
+                    self.sync_layout_sink_for_comp();
                     return;
                 }
                 if o.ran || o.eaten {
@@ -3292,18 +3882,24 @@ impl TextService_Impl {
                     if granted.is_err() {
                         self.comp.borrow_mut().take();
                         *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                        self.clear_anchor_cache();
+                        self.clear_layout_retry();
                         self.last_char_kind.set(LastCharKind::Unknown);
                         client::release(me);
                     }
                     let comp_open = granted.is_ok() && self.comp.borrow().is_some();
                     self.poller.borrow_mut().key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
                     self.poll_sync();
+                    self.sync_layout_sink_for_comp();
                     if !comp_open {
                         self.sync_openclose_if_idle_ascii();
                     }
                 } else if o.eaten {
                     self.poll_ended();
+                    self.sync_layout_sink_for_comp();
                     self.sync_openclose_if_idle_ascii();
+                } else {
+                    self.sync_layout_sink_for_comp();
                 }
             },
             || {
@@ -3311,12 +3907,17 @@ impl TextService_Impl {
                 client::reset_after_panic();
                 drop(self.comp.try_borrow_mut().map(|mut c| c.take()));
                 let _ = self.last_preedit.try_borrow_mut().map(|mut p| *p = (Vec::new(), 0, None));
+                self.clear_anchor_cache();
+                self.clear_layout_retry();
                 let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
                 let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
                 self.last_char_kind.set(LastCharKind::Unknown);
                 self.cand_closed();
                 modehint::hide();
                 self.poll_ended();
+                if self.layout_source.try_borrow().ok().is_some_and(|s| s.is_some()) {
+                    self.schedule_layout_unadvise();
+                }
             },
         );
     }
@@ -3338,6 +3939,8 @@ impl TextService_Impl {
             };
             if let Some(c) = open {
                 *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                self.clear_anchor_cache();
+                self.clear_layout_retry();
                 // The window goes with the composition; this runs inside an edit session, so the window hides a moment later from its own timer (cand.rs).
                 self.page_keys_open.set(false);
                 self.sel_open.set(false);
@@ -3348,6 +3951,7 @@ impl TextService_Impl {
                 }
                 cand::hide_later();
                 self.poll_ended();
+                self.schedule_layout_unadvise();
                 // The app ended it; the text is already in the document as displayed. Only the underline and the host's state are left.
                 // SAFETY: live interfaces; best effort.
                 unsafe {
@@ -3422,7 +4026,9 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     fn OnUninitDocumentMgr(&self, pdim: Ref<'_, ITfDocumentMgr>) -> Result<()> {
         self.guarded(|| {
             let mut removed_ascii = false;
+            let mut matches_layout_doc_mgr = false;
             if let Ok(d) = pdim.ok() {
+                matches_layout_doc_mgr = self.layout_doc_mgr_key.get() == Some(com_identity_key(d));
                 self.seen_dims.borrow_mut().retain(|x| !same_com_identity(x, d));
                 {
                     let mut dims = self.ascii_dims.borrow_mut();
@@ -3439,6 +4045,20 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             }
             if removed_ascii {
                 self.sync_langbar_icon(false);
+            }
+            if matches_layout_doc_mgr {
+                self.clear_anchor_cache();
+                self.clear_layout_retry();
+                let comp_matches_layout = self
+                    .comp
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|c| self.layout_ctx_key.get() == Some(com_identity_key(&c.ctx)));
+                if comp_matches_layout {
+                    self.end_own_composition();
+                } else {
+                    self.unadvise_layout_sink();
+                }
             }
             Ok(())
         })
@@ -3486,8 +4106,36 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     fn OnPushContext(&self, _pic: Ref<'_, ITfContext>) -> Result<()> {
         Ok(())
     }
-    fn OnPopContext(&self, _pic: Ref<'_, ITfContext>) -> Result<()> {
-        Ok(())
+    fn OnPopContext(&self, pic: Ref<'_, ITfContext>) -> Result<()> {
+        self.guarded(|| {
+            let Ok(ctx) = pic.ok() else {
+                return Ok(());
+            };
+            let popped_key = com_identity_key(ctx);
+            let matches_layout = self.layout_ctx_key.get() == Some(popped_key);
+            let matches_comp = self
+                .comp
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| com_identity_key(&c.ctx) == popped_key);
+            if matches_layout || matches_comp {
+                self.clear_anchor_cache();
+                self.clear_layout_retry();
+                if matches_comp {
+                    self.end_own_composition();
+                } else {
+                    self.unadvise_layout_sink();
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(windows)]
+impl ITfTextLayoutSink_Impl for TextService_Impl {
+    fn OnLayoutChange(&self, pic: Ref<'_, ITfContext>, lcode: TfLayoutCode, pview: Ref<'_, ITfContextView>) -> Result<()> {
+        self.guarded(|| self.on_layout_change(pic, lcode, pview))
     }
 }
 
@@ -4961,6 +5609,7 @@ mod tests {
             fn poll_sync(&self) {
                 self.poll_sync_called.set(true);
             }
+            fn sync_layout_sink(&self) {}
         }
 
         fn base_out() -> Out {
@@ -5081,22 +5730,127 @@ mod tests {
             }
         }
 
-        #[implement(ITfContext)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum AsyncReadMode {
+            DefaultErr,
+            ErrFail,
+            SyncInvoke(u32),
+            Queue,
+        }
+
+        #[implement(ITfContext, ITfSource)]
         struct MockContext {
             dim: ITfDocumentMgr,
             sync_read_requests: Cell<u32>,
+            advise_count: Cell<u32>,
+            unadvise_count: Cell<u32>,
+            next_cookie: Cell<u32>,
+            sinks: RefCell<Vec<(u32, ITfTextLayoutSink)>>,
+            view: RefCell<Option<ITfContextView>>,
+            input_scope_prop: RefCell<Option<ITfReadOnlyProperty>>,
+            async_read_mode: Cell<AsyncReadMode>,
+            async_read_requests: Cell<u32>,
+            queued_reads: RefCell<Vec<ITfEditSession>>,
         }
 
         impl MockContext {
             fn new(dim: ITfDocumentMgr) -> Self {
-                Self { dim, sync_read_requests: Cell::new(0) }
+                Self {
+                    dim,
+                    sync_read_requests: Cell::new(0),
+                    advise_count: Cell::new(0),
+                    unadvise_count: Cell::new(0),
+                    next_cookie: Cell::new(1),
+                    sinks: RefCell::new(Vec::new()),
+                    view: RefCell::new(None),
+                    input_scope_prop: RefCell::new(None),
+                    async_read_mode: Cell::new(AsyncReadMode::DefaultErr),
+                    async_read_requests: Cell::new(0),
+                    queued_reads: RefCell::new(Vec::new()),
+                }
+            }
+
+            fn run_next_queued_read(&self, ec: u32) -> bool {
+                let es = {
+                    let mut q = self.queued_reads.borrow_mut();
+                    if q.is_empty() { None } else { Some(q.remove(0)) }
+                };
+                if let Some(es) = es {
+                    // SAFETY: live queued edit session in test.
+                    let _ = unsafe { es.DoEditSession(ec) };
+                    true
+                } else {
+                    false
+                }
+            }
+
+            fn fire_layout_change(&self, self_ctx: &ITfContext, code: TfLayoutCode) -> Result<()> {
+                let sinks: Vec<ITfTextLayoutSink> = self.sinks.borrow().iter().map(|(_, s)| s.clone()).collect();
+                let view = self.view.borrow().clone();
+                for s in sinks {
+                    // SAFETY: live sink and context in test.
+                    unsafe {
+                        match view.as_ref() {
+                            Some(v) => s.OnLayoutChange(self_ctx, code, v)?,
+                            None => s.OnLayoutChange(self_ctx, code, None)?,
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        impl windows::Win32::UI::TextServices::ITfSource_Impl for MockContext_Impl {
+            fn AdviseSink(&self, riid: *const GUID, punk: Ref<'_, IUnknown>) -> Result<u32> {
+                if riid.is_null() {
+                    return Err(Error::from(E_INVALIDARG));
+                }
+                // SAFETY: caller passes valid GUID pointer in test.
+                if unsafe { *riid } != ITfTextLayoutSink::IID {
+                    return Err(Error::from(E_NOINTERFACE));
+                }
+                let sink: ITfTextLayoutSink = punk.ok()?.cast()?;
+                let cookie = self.next_cookie.get();
+                self.next_cookie.set(cookie + 1);
+                self.advise_count.set(self.advise_count.get() + 1);
+                self.sinks.borrow_mut().push((cookie, sink));
+                Ok(cookie)
+            }
+
+            fn UnadviseSink(&self, dwcookie: u32) -> Result<()> {
+                let mut sinks = self.sinks.borrow_mut();
+                if let Some(pos) = sinks.iter().position(|(c, _)| *c == dwcookie) {
+                    sinks.remove(pos);
+                    self.unadvise_count.set(self.unadvise_count.get() + 1);
+                    Ok(())
+                } else {
+                    Err(Error::from(E_INVALIDARG))
+                }
             }
         }
 
         impl ITfContext_Impl for MockContext_Impl {
-            fn RequestEditSession(&self, _tid: u32, _pes: Ref<'_, ITfEditSession>, dwflags: TF_CONTEXT_EDIT_CONTEXT_FLAGS) -> Result<HRESULT> {
+            fn RequestEditSession(&self, _tid: u32, pes: Ref<'_, ITfEditSession>, dwflags: TF_CONTEXT_EDIT_CONTEXT_FLAGS) -> Result<HRESULT> {
                 if dwflags == doc::SYNC_READ {
                     self.sync_read_requests.set(self.sync_read_requests.get() + 1);
+                }
+                if dwflags == doc::ASYNC_READ {
+                    self.async_read_requests.set(self.async_read_requests.get() + 1);
+                    match self.async_read_mode.get() {
+                        AsyncReadMode::DefaultErr => return Err(Error::from(E_NOTIMPL)),
+                        AsyncReadMode::ErrFail => return Err(Error::from(windows::Win32::Foundation::E_FAIL)),
+                        AsyncReadMode::SyncInvoke(ec) => {
+                            let es = pes.ok()?;
+                            // SAFETY: live edit session invoking synchronously per TF_ES_ASYNCDONTCARE.
+                            unsafe { es.DoEditSession(ec)? };
+                            return Ok(windows::Win32::Foundation::S_OK);
+                        }
+                        AsyncReadMode::Queue => {
+                            let es = pes.ok()?;
+                            self.queued_reads.borrow_mut().push(es.clone());
+                            return Ok(windows::Win32::Foundation::S_OK);
+                        }
+                    }
                 }
                 Err(Error::from(E_NOTIMPL))
             }
@@ -5116,7 +5870,7 @@ mod tests {
                 Err(Error::from(E_NOTIMPL))
             }
             fn GetActiveView(&self) -> Result<ITfContextView> {
-                Err(Error::from(E_NOTIMPL))
+                self.view.borrow().clone().ok_or_else(|| Error::from(E_NOTIMPL))
             }
             fn EnumViews(&self) -> Result<IEnumTfContextViews> {
                 Err(Error::from(E_NOTIMPL))
@@ -5127,7 +5881,13 @@ mod tests {
             fn GetProperty(&self, _guidprop: *const GUID) -> Result<ITfProperty> {
                 Err(Error::from(E_NOTIMPL))
             }
-            fn GetAppProperty(&self, _guidprop: *const GUID) -> Result<ITfReadOnlyProperty> {
+            fn GetAppProperty(&self, guidprop: *const GUID) -> Result<ITfReadOnlyProperty> {
+                // SAFETY: caller passes valid GUID pointer in test.
+                if !guidprop.is_null() && unsafe { *guidprop } == windows::Win32::UI::TextServices::GUID_PROP_INPUTSCOPE {
+                    if let Some(prop) = self.input_scope_prop.borrow().clone() {
+                        return Ok(prop);
+                    }
+                }
                 Err(Error::from(E_NOTIMPL))
             }
             fn TrackProperties(&self, _prgprop: *const *const GUID, _cprop: u32, _prgappprop: *const *const GUID, _cappprop: u32) -> Result<ITfReadOnlyProperty> {
@@ -5489,6 +6249,658 @@ mod tests {
             assert_eq!(svc_off.OnTestKeyDown(Ref::from(&ctx_off), WPARAM(0x41), LPARAM(0)).unwrap(), FALSE);
             assert_eq!(ctx_off_obj.sync_read_requests.get(), 0, "shift_toggle == false must not fire idle_hint");
             assert!(svc_off.idle_hint.borrow().last_typing_ms().is_some());
+        }
+
+        #[implement(ITfRange)]
+        struct MockRange {
+            ctx: ITfContext,
+        }
+
+        impl windows::Win32::UI::TextServices::ITfRange_Impl for MockRange_Impl {
+            fn GetText(&self, _ec: u32, _dwflags: u32, _pchtext: windows_core::PWSTR, _cchmax: u32, pcch: *mut u32) -> Result<()> {
+                if !pcch.is_null() {
+                    // SAFETY: valid out pointer.
+                    unsafe { *pcch = 0 };
+                }
+                Ok(())
+            }
+            fn SetText(&self, _ec: u32, _dwflags: u32, _pchtext: &PCWSTR, _cch: i32) -> Result<()> {
+                Ok(())
+            }
+            fn GetFormattedText(&self, _ec: u32) -> Result<windows::Win32::System::Com::IDataObject> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetEmbedded(&self, _ec: u32, _rguidservice: *const GUID, _riid: *const GUID) -> Result<IUnknown> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn InsertEmbedded(&self, _ec: u32, _dwflags: u32, _pdataobject: Ref<'_, windows::Win32::System::Com::IDataObject>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn ShiftStart(&self, _ec: u32, cchreq: i32, pcch: *mut i32, _phalt: *const windows::Win32::UI::TextServices::TF_HALTCOND) -> Result<()> {
+                if !pcch.is_null() {
+                    // SAFETY: valid out pointer.
+                    unsafe { *pcch = cchreq };
+                }
+                Ok(())
+            }
+            fn ShiftEnd(&self, _ec: u32, cchreq: i32, pcch: *mut i32, _phalt: *const windows::Win32::UI::TextServices::TF_HALTCOND) -> Result<()> {
+                if !pcch.is_null() {
+                    // SAFETY: valid out pointer.
+                    unsafe { *pcch = cchreq };
+                }
+                Ok(())
+            }
+            fn ShiftStartToRange(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<()> {
+                Ok(())
+            }
+            fn ShiftEndToRange(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<()> {
+                Ok(())
+            }
+            fn ShiftStartRegion(&self, _ec: u32, _dir: windows::Win32::UI::TextServices::TfShiftDir) -> Result<BOOL> {
+                Ok(FALSE)
+            }
+            fn ShiftEndRegion(&self, _ec: u32, _dir: windows::Win32::UI::TextServices::TfShiftDir) -> Result<BOOL> {
+                Ok(FALSE)
+            }
+            fn IsEmpty(&self, _ec: u32) -> Result<BOOL> {
+                Ok(FALSE)
+            }
+            fn Collapse(&self, _ec: u32, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<()> {
+                Ok(())
+            }
+            fn IsEqualStart(&self, _ec: u32, _pwith: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<BOOL> {
+                Ok(FALSE)
+            }
+            fn IsEqualEnd(&self, _ec: u32, _pwith: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<BOOL> {
+                Ok(FALSE)
+            }
+            fn CompareStart(&self, _ec: u32, _pwith: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<i32> {
+                Ok(0)
+            }
+            fn CompareEnd(&self, _ec: u32, _pwith: Ref<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<i32> {
+                Ok(0)
+            }
+            fn AdjustForInsert(&self, _ec: u32, _cch: u32) -> Result<BOOL> {
+                Ok(FALSE)
+            }
+            fn GetGravity(
+                &self,
+                _pgstart: *mut windows::Win32::UI::TextServices::TfGravity,
+                _pgend: *mut windows::Win32::UI::TextServices::TfGravity,
+            ) -> Result<()> {
+                Ok(())
+            }
+            fn SetGravity(
+                &self,
+                _ec: u32,
+                _gstart: windows::Win32::UI::TextServices::TfGravity,
+                _gend: windows::Win32::UI::TextServices::TfGravity,
+            ) -> Result<()> {
+                Ok(())
+            }
+            fn Clone(&self) -> Result<ITfRange> {
+                Ok(ComObject::new(MockRange { ctx: self.ctx.clone() }).to_interface())
+            }
+            fn GetContext(&self) -> Result<ITfContext> {
+                Ok(self.ctx.clone())
+            }
+        }
+
+        #[implement(ITfComposition)]
+        struct MockComposition {
+            range: ITfRange,
+        }
+
+        impl windows::Win32::UI::TextServices::ITfComposition_Impl for MockComposition_Impl {
+            fn GetRange(&self) -> Result<ITfRange> {
+                Ok(self.range.clone())
+            }
+            fn ShiftStart(&self, _ecwrite: u32, _pnewstart: Ref<'_, ITfRange>) -> Result<()> {
+                Ok(())
+            }
+            fn ShiftEnd(&self, _ecwrite: u32, _pnewend: Ref<'_, ITfRange>) -> Result<()> {
+                Ok(())
+            }
+            fn EndComposition(&self, _ecwrite: u32) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        #[implement(ITfContextView)]
+        struct MockContextView {
+            wnd: Cell<HWND>,
+            rect: Cell<Option<RECT>>,
+            get_text_ext_calls: Cell<u32>,
+        }
+
+        impl MockContextView {
+            fn new(wnd: HWND, rect: Option<RECT>) -> Self {
+                Self { wnd: Cell::new(wnd), rect: Cell::new(rect), get_text_ext_calls: Cell::new(0) }
+            }
+        }
+
+        impl windows::Win32::UI::TextServices::ITfContextView_Impl for MockContextView_Impl {
+            fn GetRangeFromPoint(&self, _ec: u32, _ppt: *const windows::Win32::Foundation::POINT, _dwflags: u32) -> Result<ITfRange> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetTextExt(&self, _ec: u32, _prange: Ref<'_, ITfRange>, prc: *mut RECT, pfclipped: *mut BOOL) -> Result<()> {
+                self.get_text_ext_calls.set(self.get_text_ext_calls.get() + 1);
+                if let Some(r) = self.rect.get() {
+                    if !prc.is_null() {
+                        // SAFETY: valid out pointer.
+                        unsafe { *prc = r };
+                    }
+                    if !pfclipped.is_null() {
+                        // SAFETY: valid out pointer.
+                        unsafe { *pfclipped = FALSE };
+                    }
+                    Ok(())
+                } else {
+                    const TF_E_NOLAYOUT: i32 = 0x8004_0206u32 as i32;
+                    Err(Error::from_hresult(HRESULT(TF_E_NOLAYOUT)))
+                }
+            }
+            fn GetScreenExt(&self) -> Result<RECT> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetWnd(&self) -> Result<HWND> {
+                Ok(self.wnd.get())
+            }
+        }
+
+        #[implement(windows::Win32::UI::TextServices::ITfInputScope)]
+        struct MockInputScope {
+            code: windows::Win32::UI::TextServices::InputScope,
+        }
+
+        impl windows::Win32::UI::TextServices::ITfInputScope_Impl for MockInputScope_Impl {
+            fn GetInputScopes(&self, pprginputscopes: *mut *mut windows::Win32::UI::TextServices::InputScope, pc_count: *mut u32) -> Result<()> {
+                // SAFETY: allocates 1 InputScope via CoTaskMemAlloc as required by TSF.
+                unsafe {
+                    let p = windows::Win32::System::Com::CoTaskMemAlloc(std::mem::size_of::<windows::Win32::UI::TextServices::InputScope>())
+                        .cast::<windows::Win32::UI::TextServices::InputScope>();
+                    if p.is_null() {
+                        return Err(Error::from(windows::Win32::Foundation::E_OUTOFMEMORY));
+                    }
+                    *p = self.code;
+                    *pprginputscopes = p;
+                    *pc_count = 1;
+                }
+                Ok(())
+            }
+            fn GetPhrase(&self, _ppbstrphrases: *mut *mut BSTR, _pc_count: *mut u32) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetRegularExpression(&self) -> Result<BSTR> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetSRGS(&self) -> Result<BSTR> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetXML(&self) -> Result<BSTR> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        #[implement(ITfReadOnlyProperty)]
+        struct MockReadOnlyProp {
+            ctx: ITfContext,
+            scope: IUnknown,
+        }
+
+        impl windows::Win32::UI::TextServices::ITfReadOnlyProperty_Impl for MockReadOnlyProp_Impl {
+            fn GetType(&self) -> Result<GUID> {
+                Ok(windows::Win32::UI::TextServices::GUID_PROP_INPUTSCOPE)
+            }
+            fn GetContext(&self) -> Result<ITfContext> {
+                Ok(self.ctx.clone())
+            }
+            fn EnumRanges(
+                &self,
+                _ec: u32,
+                _ppenum: OutRef<'_, windows::Win32::UI::TextServices::IEnumTfRanges>,
+                _prange: Ref<'_, ITfRange>,
+            ) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetValue(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<VARIANT> {
+                Ok(VARIANT::from(self.scope.clone()))
+            }
+        }
+
+        struct TestHwndGuard(HWND);
+        impl Drop for TestHwndGuard {
+            fn drop(&mut self) {
+                if !self.0 .0.is_null() {
+                    // SAFETY: test-created window on current thread.
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0);
+                    }
+                }
+            }
+        }
+
+        fn create_test_edit_hwnd(password: bool) -> TestHwndGuard {
+            use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, ES_PASSWORD, WS_POPUP};
+            let cls: Vec<u16> = "Edit".encode_utf16().chain([0]).collect();
+            let style = if password { WS_POPUP | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_PASSWORD as u32) } else { WS_POPUP };
+            // SAFETY: creates a hidden Edit control on the current thread.
+            let hwnd = unsafe { CreateWindowExW(Default::default(), PCWSTR(cls.as_ptr()), PCWSTR::null(), style, 0, 0, 100, 24, None, None, None, None) }.expect("CreateWindowExW Edit");
+            TestHwndGuard(hwnd)
+        }
+
+        fn pump_thread_timers_until(done: impl Fn() -> bool, max_ms: u64) {
+            use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
+            let start = Instant::now();
+            while !done() && start.elapsed() < Duration::from_millis(max_ms) {
+                let mut msg = MSG::default();
+                // SAFETY: standard current-thread message pump.
+                unsafe {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn cand_out() -> Out {
+            let mut o = empty_out();
+            o.preedit = "測試".encode_utf16().collect();
+            o.cursor_utf16 = 2;
+            o.candidate_selected = 0;
+            o.candidate_total = 2;
+            o.candidate_vertical = 1;
+            o.active_span_utf16_start = 0;
+            o.active_span_utf16_len = 2;
+            o.candidates = vec!["測試".encode_utf16().collect(), "策士".encode_utf16().collect()];
+            o
+        }
+
+        /// AC-2(2): verifies password `InputScope` and `ES_PASSWORD` block `cand::capture` without reading
+        /// pre-populated `CompAnchorCache` or `GetGUIThreadInfo`, verifies `hwnd_is_edit_password(hwndCaret)`,
+        /// and verifies `ASYNC_READ` privacy re-check clears cache, drops `LayoutRetry`, and schedules `Hide`.
+        #[test]
+        fn password_and_pin_blocks_anchor_cache_gui_caret_layout_retry_and_async_read() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx_obj = ComObject::new(MockContext::new(dim));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+            let comp: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
+            let comp_key = com_identity_key(&comp);
+            let ctx_key = com_identity_key(&ctx);
+
+            let out = cand_out();
+            let cfg = ClientConfig::default();
+            let cached_rect = crate::candlayout::Rect { left: 120, top: 240, right: 136, bottom: 264 };
+
+            // 1. Pre-filled CompAnchorCache + IS_PASSWORD InputScope -> cand::capture returns None and never touches view/cache.
+            let pw_scope: IUnknown = ComObject::new(MockInputScope { code: windows::Win32::UI::TextServices::IS_PASSWORD }).to_interface::<windows::Win32::UI::TextServices::ITfInputScope>().cast().unwrap();
+            let pw_prop: ITfReadOnlyProperty = ComObject::new(MockReadOnlyProp { ctx: ctx.clone(), scope: pw_scope }).to_interface();
+            let view_obj = ComObject::new(MockContextView::new(HWND::default(), None));
+            *ctx_obj.view.borrow_mut() = Some(view_obj.to_interface());
+            *ctx_obj.input_scope_prop.borrow_mut() = Some(pw_prop.clone());
+
+            let mut cache = CompAnchorCache::default();
+            cache.record(comp_key, ctx_key, cached_rect, 0);
+            assert!(cand::capture(1, &ctx, &comp, &out, &cfg, 0, false, &mut cache).is_none());
+            assert_eq!(view_obj.get_text_ext_calls.get(), 0, "password InputScope must block before GetTextExt / cache / GetGUIThreadInfo");
+
+            // 2. Pre-filled CompAnchorCache + Win32 Edit ES_PASSWORD HWND -> cand::capture returns None, no cache/GetGUIThreadInfo.
+            *ctx_obj.input_scope_prop.borrow_mut() = None;
+            let pw_edit = create_test_edit_hwnd(true);
+            let normal_edit = create_test_edit_hwnd(false);
+            view_obj.wnd.set(pw_edit.0);
+            assert!(cand::capture(1, &ctx, &comp, &out, &cfg, 0, false, &mut cache).is_none());
+            assert_eq!(view_obj.get_text_ext_calls.get(), 0, "ES_PASSWORD HWND must block before GetTextExt / cache / GetGUIThreadInfo");
+
+            // 3. Direct GetGUIThreadInfo caret guard: hwnd_is_edit_password(hwndCaret) rejects ES_PASSWORD, allows normal Edit.
+            // SAFETY: no preconditions.
+            let tid = unsafe { GetCurrentThreadId() };
+            let mut gui = windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO {
+                cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::GUITHREADINFO>() as u32,
+                hwndCaret: pw_edit.0,
+                rcCaret: RECT { left: 10, top: 20, right: 12, bottom: 38 },
+                ..Default::default()
+            };
+            assert!(matches!(cand::gui_thread_caret_from_info(tid, &gui), cand::GuiCaret::PasswordBlocked));
+            gui.hwndCaret = normal_edit.0;
+            assert!(matches!(cand::gui_thread_caret_from_info(tid, &gui), cand::GuiCaret::Hit(_, h) if h == normal_edit.0));
+
+            // 4. Fallback via CompAnchorCache mounts LayoutRetry, then ASYNC_READ re-check hits privacy_gate:
+            //    must clear CompAnchorCache, drop/zero LayoutRetry, and schedule RowAction::Hide!
+            view_obj.wnd.set(normal_edit.0);
+            let svc = ComObject::new(TextService::new());
+            svc.active.set(true);
+            *svc.comp.borrow_mut() = Some(Comp { composition: comp.clone(), ctx: ctx.clone() });
+            svc.last_anchor.borrow_mut().record(comp_key, ctx_key, cached_rect, normal_edit.0 .0 as usize);
+            let show = cand::capture(1, &ctx, &comp, &out, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut())
+                .expect("fallback from CompAnchorCache succeeds on non-password context");
+            assert!(show.needs_layout_retry);
+            svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(show))));
+            svc.sync_layout_sink_for_comp();
+            assert!(svc.layout_retry.borrow().is_some(), "LayoutRetry must be armed");
+
+            // Toggle InputScope to IS_PASSWORD before OnLayoutChange triggers ASYNC_READ.
+            *ctx_obj.input_scope_prop.borrow_mut() = Some(pw_prop);
+            ctx_obj.async_read_mode.set(AsyncReadMode::SyncInvoke(7));
+            ctx_obj.fire_layout_change(&ctx, TF_LC_CHANGE).unwrap();
+
+            assert!(svc.layout_retry.borrow().is_none(), "ASYNC_READ privacy block must drop/zero LayoutRetry");
+            assert!(svc.last_anchor.borrow().is_empty(), "ASYNC_READ privacy block must clear CompAnchorCache");
+            assert!(
+                cand::interactive_cache_empty_for_test(),
+                "ASYNC_READ privacy block must immediately clear D2D candidate copy & click state before timer runs"
+            );
+            let due = svc.presentation.borrow_mut().take_due();
+            assert!(matches!(due, Some(RowAction::Hide)), "ASYNC_READ privacy block must schedule RowAction::Hide");
+
+            svc.deactivate().unwrap();
+            cand::destroy();
+        }
+
+        /// AC-3(a): verifies `ITfSource` advise/unadvise parity and zero `TextService` drop/COM leak across
+        /// `end_own_composition`, `OnPopContext` (hit/miss), `OnUninitDocumentMgr` (hit/miss), `composition_terminated`
+        /// (`LAYOUT_UNADVISE_TIMER`), `PollSession::give_up`, `pending_key_session`, `TF_LC_DESTROY`, panic, `Deactivate`,
+        /// plus sync `ASYNC_READ` re-entrancy, `doc::request` `Err` `in_flight` rollback, and `needs_layout_retry == false` stop.
+        #[test]
+        fn layout_sink_lifecycle_reentrancy_rollback_and_zero_leak() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let normal_edit = create_test_edit_hwnd(false);
+            let out = cand_out();
+            let cfg = ClientConfig::default();
+
+            let make_env = || {
+                let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                let ctx_obj = ComObject::new(MockContext::new(dim.clone()));
+                let ctx: ITfContext = ctx_obj.to_interface();
+                let view_obj = ComObject::new(MockContextView::new(normal_edit.0, None));
+                *ctx_obj.view.borrow_mut() = Some(view_obj.to_interface());
+                let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+                let comp: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
+                let svc = ComObject::new(TextService::new());
+                let dropped = Rc::new(Cell::new(false));
+                *svc.drop_flag.borrow_mut() = Some(dropped.clone());
+                svc.active.set(true);
+                (dim, ctx_obj, ctx, view_obj, comp, svc, dropped)
+            };
+
+            let arm_retry = |svc: &ComObject<TextService>, ctx: &ITfContext, comp: &ITfComposition| {
+                *svc.comp.borrow_mut() = Some(Comp { composition: comp.clone(), ctx: ctx.clone() });
+                let show = cand::capture(1, ctx, comp, &out, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut()).expect("Fallback C");
+                assert!(show.needs_layout_retry && show.rect.is_none());
+                svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(show))));
+                svc.sync_layout_sink_for_comp();
+                assert!(svc.layout_retry.borrow().is_some());
+            };
+
+            // 1. OnPopContext (miss background vs hit), OnUninitDocumentMgr (miss background vs hit), end_own_composition.
+            {
+                let (dim, ctx_obj, ctx, _view, comp, svc, dropped) = make_env();
+                let bg_dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                let bg_ctx_obj = ComObject::new(MockContext::new(bg_dim.clone()));
+                let bg_ctx: ITfContext = bg_ctx_obj.to_interface();
+
+                arm_retry(&svc, &ctx, &comp);
+                assert_eq!(ctx_obj.advise_count.get(), 1);
+                assert_eq!(ctx_obj.sinks.borrow().len(), 1);
+
+                // Background pop & uninit do NOT disturb foreground sink or composition.
+                svc.OnPopContext(Ref::from(&bg_ctx)).unwrap();
+                svc.OnUninitDocumentMgr(Ref::from(&bg_dim)).unwrap();
+                assert_eq!(ctx_obj.unadvise_count.get(), 0);
+                assert!(svc.comp.borrow().is_some() && svc.layout_retry.borrow().is_some());
+
+                // Matching OnPopContext cleans up and unadvises.
+                svc.OnPopContext(Ref::from(&ctx)).unwrap();
+                assert_eq!(ctx_obj.unadvise_count.get(), 1);
+                assert!(ctx_obj.sinks.borrow().is_empty() && svc.comp.borrow().is_none() && svc.layout_retry.borrow().is_none());
+
+                // Re-arm and test matching OnUninitDocumentMgr.
+                arm_retry(&svc, &ctx, &comp);
+                assert_eq!(ctx_obj.advise_count.get(), 2);
+                svc.OnUninitDocumentMgr(Ref::from(&dim)).unwrap();
+                assert_eq!(ctx_obj.unadvise_count.get(), 2);
+                assert!(ctx_obj.sinks.borrow().is_empty() && svc.comp.borrow().is_none());
+
+                // Re-arm and test end_own_composition.
+                arm_retry(&svc, &ctx, &comp);
+                assert_eq!(ctx_obj.advise_count.get(), 3);
+                svc.end_own_composition();
+                assert_eq!(ctx_obj.unadvise_count.get(), 3);
+
+                svc.deactivate().unwrap();
+                drop(svc);
+                assert!(dropped.get(), "TextService dropped with zero COM cycle");
+            }
+
+            // 2. Session-internal exits using LAYOUT_UNADVISE_TIMER: composition_terminated, PollSession::give_up,
+            //    pending_key_session failure, TF_LC_DESTROY, and guarded panic.
+            {
+                let (_dim, ctx_obj, ctx, _view, comp, svc, dropped) = make_env();
+
+                // (a) composition_terminated
+                arm_retry(&svc, &ctx, &comp);
+                svc.composition_terminated(1, Ref::from(&comp)).unwrap();
+                assert!(svc.layout_retry.borrow().is_none());
+                pump_thread_timers_until(|| ctx_obj.unadvise_count.get() == 1, 1000);
+                assert_eq!(ctx_obj.unadvise_count.get(), 1, "composition_terminated must unadvise via timer");
+
+                // (b) PollSession::give_up
+                arm_retry(&svc, &ctx, &comp);
+                {
+                    let mut port = PollSession { ec: 1, svc: &svc, expected_ui_gen: svc.presentation.borrow().generation(), t_out: Cell::new(0) };
+                    <PollSession<'_> as poll::Port>::give_up(&mut port);
+                }
+                assert!(svc.layout_retry.borrow().is_none());
+                pump_thread_timers_until(|| ctx_obj.unadvise_count.get() == 2, 1000);
+                assert_eq!(ctx_obj.unadvise_count.get(), 2, "PollSession::give_up must unadvise via timer");
+
+                // (c) pending_key_session failure (TimerReapOutcome::Failed after end_stale_comp)
+                arm_retry(&svc, &ctx, &comp);
+                drop(svc.comp.borrow_mut().take());
+                svc.finish_pending_key_reap(svc.presentation.borrow().generation(), TimerReapOutcome::Failed);
+                assert!(svc.layout_retry.borrow().is_none());
+                pump_thread_timers_until(|| ctx_obj.unadvise_count.get() == 3, 1000);
+                assert_eq!(ctx_obj.unadvise_count.get(), 3, "pending_key_session failure must unadvise via timer");
+
+                // (d) pending_key_session missing-context exit (comp == None && pending_ctx == None)
+                arm_retry(&svc, &ctx, &comp);
+                drop(svc.comp.borrow_mut().take());
+                svc.poller.borrow_mut().enter_pending_key(100);
+                let req = svc.poller.borrow_mut().tick_pending_key(10_000, None).unwrap();
+                svc.pending_key_session(1, req, svc.presentation.borrow().generation());
+                assert!(svc.layout_retry.borrow().is_none());
+                pump_thread_timers_until(|| ctx_obj.unadvise_count.get() == 4, 1000);
+                assert_eq!(ctx_obj.unadvise_count.get(), 4, "pending_key_session missing-context exit must unadvise via timer");
+
+                // (e) TF_LC_DESTROY (matching context unadvises; unrelated context ignored)
+                arm_retry(&svc, &ctx, &comp);
+                let other_dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                let other_ctx: ITfContext = ComObject::new(MockContext::new(other_dim)).to_interface();
+                ctx_obj.fire_layout_change(&other_ctx, TF_LC_DESTROY).unwrap();
+                assert!(svc.layout_retry.borrow().is_some(), "unrelated TF_LC_DESTROY must be ignored");
+                ctx_obj.fire_layout_change(&ctx, TF_LC_DESTROY).unwrap();
+                assert!(svc.layout_retry.borrow().is_none());
+                pump_thread_timers_until(|| ctx_obj.unadvise_count.get() == 5, 1000);
+                assert_eq!(ctx_obj.unadvise_count.get(), 5, "TF_LC_DESTROY must unadvise via timer");
+
+                // (e2) TF_LC_DESTROY followed by sync_layout_sink_for_comp before timer fires must unadvise old cookie and re-advise.
+                arm_retry(&svc, &ctx, &comp);
+                let prev_adv = ctx_obj.advise_count.get();
+                let prev_unadv = ctx_obj.unadvise_count.get();
+                ctx_obj.fire_layout_change(&ctx, TF_LC_DESTROY).unwrap();
+                svc.sync_layout_sink_for_comp();
+                assert_eq!(ctx_obj.unadvise_count.get(), prev_unadv + 1, "sync after TF_LC_DESTROY must unadvise destroyed sink");
+                assert_eq!(ctx_obj.advise_count.get(), prev_adv + 1, "sync after TF_LC_DESTROY must re-advise new sink");
+                assert_eq!(ctx_obj.sinks.borrow().len(), 1);
+                svc.unadvise_layout_sink();
+
+                // (f) guarded panic cleanup
+                arm_retry(&svc, &ctx, &comp);
+                let panicked = svc.guarded(|| -> Result<()> { panic!("simulated panic") });
+                assert!(panicked.is_err());
+                assert!(svc.layout_retry.borrow().is_none());
+                let expect_unadv = ctx_obj.advise_count.get();
+                pump_thread_timers_until(|| ctx_obj.unadvise_count.get() == expect_unadv, 1000);
+                assert_eq!(ctx_obj.unadvise_count.get(), expect_unadv, "panic cleanup must unadvise via timer");
+
+                svc.deactivate().unwrap();
+                cand::destroy();
+                drop(svc);
+                assert!(dropped.get(), "TextService dropped with zero COM cycle after timer exits");
+            }
+
+            // 3. OnLayoutChange Err rollback, sync ASYNC_READ re-entrancy (zero BorrowMutError), and needs_layout_retry == false stop.
+            {
+                let (_dim, ctx_obj, ctx, view_obj, comp, svc, dropped) = make_env();
+                arm_retry(&svc, &ctx, &comp);
+
+                // (a) doc::request Err rolls back in_flight without exhausting (< 3).
+                ctx_obj.async_read_mode.set(AsyncReadMode::ErrFail);
+                ctx_obj.fire_layout_change(&ctx, TF_LC_CHANGE).unwrap();
+                {
+                    let guard = svc.layout_retry.borrow();
+                    let retry = guard.as_ref().expect("retry remains after 1st request Err");
+                    assert!(!retry.gate.in_flight(), "in_flight MUST roll back on doc::request Err");
+                    assert_eq!(retry.gate.attempts, 1);
+                }
+
+                // (b) 2nd attempt: synchronous re-entrant ASYNC_READ succeeds and updates rect, owner, needs_layout_retry=false.
+                let real_rect = RECT { left: 300, top: 420, right: 316, bottom: 444 };
+                view_obj.rect.set(Some(real_rect));
+                ctx_obj.async_read_mode.set(AsyncReadMode::SyncInvoke(9));
+                ctx_obj.fire_layout_change(&ctx, TF_LC_CHANGE).unwrap();
+                assert!(svc.layout_retry.borrow().is_none(), "LayoutRetry taken on successful ASYNC_READ");
+                assert_eq!(
+                    svc.last_anchor.borrow().get(com_identity_key(&comp), com_identity_key(&ctx)),
+                    Some((crate::candlayout::Rect { left: 300, top: 420, right: 316, bottom: 444 }, normal_edit.0 .0 as usize))
+                );
+
+                // Flush scheduled PRESENT_TIMER -> applies updated Show with needs_layout_retry == false -> no loop!
+                svc.flush_presentation();
+                assert!(svc.layout_retry.borrow().is_none(), "needs_layout_retry == false must NOT re-arm LayoutRetry");
+                let prev_reqs = ctx_obj.async_read_requests.get();
+                ctx_obj.fire_layout_change(&ctx, TF_LC_CHANGE).unwrap();
+                assert_eq!(ctx_obj.async_read_requests.get(), prev_reqs, "no further ASYNC_READ after retry succeeded");
+
+                svc.deactivate().unwrap();
+                assert_eq!(ctx_obj.advise_count.get(), ctx_obj.unadvise_count.get());
+                assert!(ctx_obj.sinks.borrow().is_empty());
+                cand::destroy();
+                drop(svc);
+                assert!(dropped.get(), "TextService dropped with zero COM cycle");
+            }
+        }
+
+        /// Regression tests for queued `ASYNC_READ` race conditions:
+        /// 1. Same-gen `schedule_poll_action` invalidates prior `LayoutRetry` so stale A cannot overwrite pending B.
+        /// 2. FIFO queued old read #1 failing does not clear newer read #2's `active_req_id` on same `(ui_gen, comp, ctx)`.
+        /// 3. Stale `ui_gen` read does not wipe a newer generation's `LayoutRetry`.
+        #[test]
+        fn layout_retry_queued_reads_stale_gen_and_same_gen_poll_invalidation() {
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let normal_edit = create_test_edit_hwnd(false);
+            let cfg = ClientConfig::default();
+
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx_obj = ComObject::new(MockContext::new(dim));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            let view_obj = ComObject::new(MockContextView::new(normal_edit.0, None));
+            *ctx_obj.view.borrow_mut() = Some(view_obj.to_interface());
+            let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+            let comp: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
+            let svc = ComObject::new(TextService::new());
+            svc.active.set(true);
+            *svc.comp.borrow_mut() = Some(Comp { composition: comp.clone(), ctx: ctx.clone() });
+
+            let mut out_a = cand_out();
+            out_a.candidates = vec!["舊".encode_utf16().collect()];
+            let mut out_b = cand_out();
+            out_b.candidates = vec!["新".encode_utf16().collect()];
+
+            // 1. Same-gen schedule_poll_action invalidates armed LayoutRetry A so queued read A cannot overwrite B.
+            let show_a = cand::capture(1, &ctx, &comp, &out_a, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut()).expect("A");
+            svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(show_a))));
+            svc.sync_layout_sink_for_comp();
+            ctx_obj.async_read_mode.set(AsyncReadMode::Queue);
+            ctx_obj.fire_layout_change(&ctx, TF_LC_CHANGE).unwrap();
+            assert_eq!(ctx_obj.queued_reads.borrow().len(), 1);
+
+            let ui_gen = svc.presentation.borrow().generation();
+            let show_b = cand::capture(1, &ctx, &comp, &out_b, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut()).expect("B");
+            assert!(svc.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(show_b)))));
+            assert!(svc.layout_retry.borrow().is_none(), "scheduling newer same-gen snapshot must clear old LayoutRetry");
+
+            // Now let A's queued ASYNC_READ run with a valid rect: it MUST NOT overwrite pending B.
+            view_obj.rect.set(Some(RECT { left: 200, top: 300, right: 216, bottom: 324 }));
+            assert!(ctx_obj.run_next_queued_read(11));
+            match svc.presentation.borrow_mut().take_due() {
+                Some(RowAction::Replace(Some(PopupShow::Cand(s)))) => {
+                    assert_eq!(s.items, vec!["新".encode_utf16().collect::<Vec<u16>>()], "pending B must not be overwritten by stale A");
+                }
+                _ => panic!("expected pending B to remain intact"),
+            }
+
+            // 2. Old queued read #1 fails before new read #2 on same (ui_gen, comp_key, ctx_key):
+            //    #1 must NOT clear #2's active_req_id; #2 still queries and succeeds.
+            svc.clear_anchor_cache();
+            view_obj.rect.set(None);
+            let show_a2 = cand::capture(1, &ctx, &comp, &out_a, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut()).expect("A2");
+            svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(show_a2))));
+            ctx_obj.fire_layout_change(&ctx, TF_LC_CHANGE).unwrap(); // queues read #1
+
+            let show_b2 = cand::capture(1, &ctx, &comp, &out_b, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut()).expect("B2");
+            svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(show_b2)))); // same ui_gen!
+            ctx_obj.fire_layout_change(&ctx, TF_LC_CHANGE).unwrap(); // queues read #2
+            assert_eq!(ctx_obj.queued_reads.borrow().len(), 2);
+
+            // Execute read #1 while rect is None (fails): must NOT clear #2's in_flight state.
+            assert!(ctx_obj.run_next_queued_read(12));
+            assert!(svc.layout_retry.borrow().as_ref().is_some_and(|r| r.gate.in_flight()), "stale read #1 must not clear #2 in_flight");
+
+            // Now set a valid rect and execute read #2: #2 must succeed and schedule redraw of B2.
+            let real_rect = RECT { left: 310, top: 410, right: 326, bottom: 434 };
+            view_obj.rect.set(Some(real_rect));
+            assert!(ctx_obj.run_next_queued_read(13));
+            assert!(svc.layout_retry.borrow().is_none(), "read #2 must take and finish LayoutRetry");
+            match svc.presentation.borrow_mut().take_due() {
+                Some(RowAction::Replace(Some(PopupShow::Cand(s)))) => {
+                    assert_eq!(s.items, vec!["新".encode_utf16().collect::<Vec<u16>>()]);
+                    assert_eq!(s.rect, Some(real_rect));
+                    assert!(!s.needs_layout_retry);
+                }
+                _ => panic!("read #2 must schedule updated Show for B2"),
+            }
+
+            // 3. Stale ui_gen read must NOT clear a newer generation's LayoutRetry.
+            svc.clear_anchor_cache();
+            view_obj.rect.set(None);
+            let show_g1 = cand::capture(1, &ctx, &comp, &out_a, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut()).expect("G1");
+            svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(show_g1))));
+            ctx_obj.fire_layout_change(&ctx, TF_LC_CHANGE).unwrap(); // queues stale gen read
+            svc.invalidate_presentation(); // bumps ui_gen
+            let show_g2 = cand::capture(1, &ctx, &comp, &out_b, &cfg, 0, false, &mut *svc.last_anchor.borrow_mut()).expect("G2");
+            svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(show_g2))));
+            assert!(svc.layout_retry.borrow().is_some());
+            assert!(ctx_obj.run_next_queued_read(14)); // runs stale gen read
+            assert!(svc.layout_retry.borrow().is_some(), "stale ui_gen read must NOT clear newer generation's LayoutRetry");
+
+            // 4. Failed active-highlight SetValue (hl_applied == false) keeps attrs retriable without rewriting text.
+            let mut hl_out = cand_out();
+            hl_out.active_span_utf16_start = 0;
+            hl_out.active_span_utf16_len = 1;
+            svc.record_last_preedit(&hl_out, false);
+            let retry_plan = svc.compute_doc_edit_plan(&ctx, &hl_out);
+            assert!(!retry_plan.set_text && retry_plan.set_attrs && !retry_plan.set_caret, "failed highlight must retry attrs only");
+            svc.record_last_preedit(&hl_out, true);
+            let steady_plan = svc.compute_doc_edit_plan(&ctx, &hl_out);
+            assert!(!steady_plan.set_text && !steady_plan.set_attrs && !steady_plan.set_caret, "applied highlight skips attrs");
+
+            svc.deactivate().unwrap();
+            cand::destroy();
         }
     }
 }

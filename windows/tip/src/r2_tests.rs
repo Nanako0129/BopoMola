@@ -141,6 +141,8 @@ fn child_candidate_window() {
             key_scheme: 1,
             show_settings: false,
             t_out: 0,
+            needs_layout_retry: false,
+            anchor_span: None,
         });
         let Some((hwnd, shown)) = cand::window_for_test() else {
             eprintln!("check failed: no candidate window was made");
@@ -180,6 +182,8 @@ fn child_candidate_window() {
         key_scheme: 1,
         show_settings: false,
         t_out: 0,
+        needs_layout_retry: false,
+        anchor_span: None,
     };
     let assert_cleared = |what: &str| {
         let retained = mgr_obj.retained.borrow();
@@ -195,24 +199,24 @@ fn child_candidate_window() {
     };
 
     // Path 1: hide()
-    cand::present_ui(Some(&mgr), make_show(), None);
+    assert!(cand::present_ui(Some(&mgr), make_show(), None).is_none());
     assert!(uielem::active_element_for_test().is_some());
     cand::hide();
     assert_cleared("hide");
 
     // Path 2: hide_later() (synchronous clear BEFORE timer fires!)
-    cand::present_ui(Some(&mgr), make_show(), None);
+    assert!(cand::present_ui(Some(&mgr), make_show(), None).is_none());
     cand::hide_later();
     assert_cleared("hide_later");
     cand::hide();
 
     // Path 3: destroy()
-    cand::present_ui(Some(&mgr), make_show(), None);
+    assert!(cand::present_ui(Some(&mgr), make_show(), None).is_none());
     cand::destroy();
     assert_cleared("destroy");
 
     // Path 4: caught panic cleanup
-    cand::present_ui(Some(&mgr), make_show(), None);
+    assert!(cand::present_ui(Some(&mgr), make_show(), None).is_none());
     let r: Result<()> = guard::com_with(|| -> Result<()> { panic!("{MARKER}") }, || {
         cand::hide();
     });
@@ -348,7 +352,7 @@ fn child_modehint_and_cjk_spacing_and_break_hint() {
     let mgr_obj = R2MockMgr::new();
     let mgr: ITfUIElementMgr = mgr_obj.to_interface();
     let marker_u16_cand: Vec<u16> = MARKER.encode_utf16().collect();
-    cand::present_ui(
+    let _ = cand::present_ui(
         Some(&mgr),
         cand::Show {
             rect: Some(rect),
@@ -363,6 +367,8 @@ fn child_modehint_and_cjk_spacing_and_break_hint() {
             key_scheme: 1,
             show_settings: false,
             t_out: 0,
+            needs_layout_retry: false,
+            anchor_span: None,
         },
         None,
     );
@@ -408,4 +414,69 @@ fn r2_modehint_break_hint_and_cjk_spacing_never_leak_text() {
     assert!(exit == 0, "modehint/cjk_spacing child failed under the debugger");
     assert!(contains(&dbg, RAN), "child really ran");
     assert!(!contains(&dbg, MARKER), "marker reached the debug output");
+}
+
+/// WIN-CAND-NOLAYOUT R2 check: exercises `present_ui` returning `Some(Show)` on `DrawD2D && needs_layout_retry`,
+/// `None` on `HostDraws && needs_layout_retry`, and `Drop` zeroing (including panic unwind).
+#[test]
+fn child_present_ui_retry_zeroing() {
+    if !is_child("child_present_ui_retry_zeroing") {
+        return;
+    }
+    debug_string(RAN);
+    let marker: Vec<u16> = MARKER.encode_utf16().collect();
+    let rect = RECT { left: 100, top: 100, right: 160, bottom: 124 };
+    let make_retry_show = |with_rect: Option<RECT>| cand::Show {
+        rect: with_rect,
+        owner: HWND::default(),
+        doc_mgr: None,
+        items: vec![marker.clone(), marker.clone()],
+        selected: Some(0),
+        mode: Mode::VerticalCand,
+        columns: 0,
+        candidate_first: 0,
+        candidate_total: 2,
+        key_scheme: 1,
+        show_settings: false,
+        t_out: 0,
+        needs_layout_retry: true,
+        anchor_span: Some((0, 1)),
+    };
+
+    // 1. HostDraws (`bshow == FALSE`): present_ui must drop/zero `Show` immediately and return None.
+    let mgr_obj = R2MockMgr::new();
+    let mgr: ITfUIElementMgr = mgr_obj.to_interface();
+    assert!(cand::present_ui(Some(&mgr), make_retry_show(Some(rect)), None).is_none());
+    cand::hide();
+
+    // 2. DrawD2D (no UIElementMgr) with fallback rect: present_ui returns Some(Show), then Drop zeroes it.
+    let returned = cand::present_ui(None, make_retry_show(Some(rect)), None).expect("DrawD2D && needs_layout_retry returns Some(Show)");
+    assert!(returned.needs_layout_retry);
+    assert_eq!(returned.anchor_span, Some((0, 1)));
+    drop(returned);
+    cand::hide();
+
+    // 3. DrawD2D with Fallback C (rect: None): returns Some(Show) without leaking marker, then panic drops & zeroes it.
+    let returned_none = cand::present_ui(None, make_retry_show(None), None).expect("Fallback C DrawD2D returns Some(Show)");
+    let r: Result<()> = guard::com_with(
+        || -> Result<()> {
+            let _held = returned_none;
+            panic!("{MARKER}");
+        },
+        || cand::hide(),
+    );
+    assert!(r.is_err());
+    cand::destroy();
+}
+
+#[test]
+fn r2_present_ui_retry_show_drop_never_leaks_text() {
+    let (ok, out, err) = run_child("child_present_ui_retry_zeroing");
+    assert!(ok, "present_ui retry child failed: {err}");
+    assert!(out.contains("1 passed"), "child actually ran");
+    assert!(!out.contains(MARKER) && !err.contains(MARKER), "candidate text leaked to stdout or stderr");
+    let (exit, dbg) = run_under_debugger("child_present_ui_retry_zeroing");
+    assert!(exit == 0, "present_ui retry child failed under debugger");
+    assert!(contains(&dbg, RAN), "child really ran");
+    assert!(!contains(&dbg, MARKER), "candidate text leaked to debug output");
 }
