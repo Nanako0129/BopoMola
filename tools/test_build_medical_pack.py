@@ -121,7 +121,7 @@ class Domain(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def run_domain(self, cands, call=None, cdom=None, wiki=None, x=None, c2dom=None, base_over=None, hard=frozenset(), packwords=frozenset(), classes=None, tag="medical",
-                   pins=frozenset(), collisions=(), exclude=frozenset(), dec=None, skip=frozenset(), readings_tsv=None, info=None):
+                   pins=frozenset(), collisions=(), exclude=frozenset(), dec=None, skip=frozenset(), readings_tsv=None, info=None, dec_alt=None):
         """T.build_domain on small fixtures. cands: {word: source or set of sources}; call/cdom: {word: (articles, boards)}; x: {word or (word, reading): (chat X, formal first)}, default
         ('？' + word, '？' + word); c2dom: the second domain-tree counts (default 1 article for every X)."""
         cands = {w: ({v} if isinstance(v, str) else set(v)) for w, v in cands.items()}
@@ -133,7 +133,7 @@ class Domain(unittest.TestCase):
             coll = os.path.join(d, f"{tag}-collisions.tsv")
             put(coll, "".join("\t".join(r) + "\n" for r in collisions))
             return T.build_domain(tag, cands, call, cdom, wiki, table, c2dom, dec or Dec(), base_over, hard, packwords, classes or {}, readings=M.fake_readings, collisions_tsv=coll,
-                                  readings_tsv=readings_tsv, sc=M.SC, info=info, exclude=exclude, pins=pins, boost_skip=skip)
+                                  readings_tsv=readings_tsv, sc=M.SC, info=info, exclude=exclude, pins=pins, boost_skip=skip, decode_alt=dec_alt)
 
     @staticmethod
     def adds(files, tag="medical"):
@@ -275,6 +275,24 @@ class Boost(Domain):
             return ["新鈔" if w == "心超" and prof == "chat" else "？" + w for w, _ in pairs]
         self.run_domain({"心超": "forum"}, cdom={"心超": (8, 3)}, x={"心超": ("新鈔", "新鈔")}, base_over=self.BASE, dec=dec)
         self.assertTrue(seen and all(f"心超\t{R1}\tbase" in t for t in seen))
+
+    def test_a_displacement_only_the_second_combination_sees_is_disposed_of_too(self):
+        """legal-pack contract §2: collisions are detected with the medical pack on (decode) and with the default mask alone (decode_alt); a type (c)
+        displacement that only the second one sees drops the word all the same, and without decode_alt the same build keeps it."""
+        kw = dict(cdom={"心超": (8, 3)}, x={"心超": ("新鈔", "新鈔")}, base_over={**self.BASE, "別的詞": frozenset({"q"})}, pins=frozenset())
+        main = Dec(off={("chat", "心超"): "新鈔"})                                      # the X it beat in chat: exempt
+        files, m, col, dropped, unread, ldrop = self.run_domain({"心超": "forum"}, dec=main, **kw)
+        self.assertEqual((self.boosts(files), ldrop), ({(R1, "心超")}, []))
+        seen = []
+        alt = Dec(off={("chat", "心超"): "新鈔", ("formal", "心超"): "別的詞"}, seen=seen)
+        files, m, col, dropped, unread, ldrop = self.run_domain({"心超": "forum"}, dec=main, dec_alt=alt, **kw)
+        self.assertEqual((self.boosts(files), ldrop), (set(), [(R1, "心超", "別的詞", "formal")]))
+        self.assertEqual(sorted(set(seen)), [("chat", False), ("chat", True), ("formal", False), ("formal", True)])
+
+    def test_the_legal_pack_names_its_second_combination(self):
+        self.assertEqual(T.DOMAIN["legal"]["decode_alt"], ("acg", "it", "meme", "beauty"))
+        self.assertEqual(T.DOMAIN["legal"]["decode"], ("acg", "it", "meme", "beauty", "medical"))
+        self.assertNotIn("decode_alt", T.DOMAIN["medical"])
 
     def test_a_boost_word_that_pushes_another_existing_word_off_first_is_taken_off_unless_that_is_its_x(self):
         cdom = {"心超": (8, 3)}
@@ -569,7 +587,7 @@ class DomainPipeline(unittest.TestCase):
                       mock.patch.object(T, "pack_words", lambda tag=None: frozenset()), mock.patch.object(B, "make_readings", M.fake_readings),
                       mock.patch.object(B, "scores", lambda base: dict(M.SC)), mock.patch.object(B, "base_lexicon", lambda: None),
                       mock.patch.object(T, "simp_only", lambda: frozenset()), mock.patch.object(T, "reading_tables", lambda: (frozenset(), {})),
-                      mock.patch.object(T, "domain_decoder", lambda tag: Dec(off=self.OFF)), mock.patch.object(T, "PACKS", self.packs),
+                      mock.patch.object(T, "domain_decoder", lambda tag, names=None: Dec(off=self.OFF)), mock.patch.object(T, "PACKS", self.packs),
                       mock.patch.object(T, "WORD_BOOST_TSV", os.path.join(t, "none-word-boost.tsv")), mock.patch.object(T, "MIN_WORDS_DOMAIN", 1)):
             patch.start()
             self.addCleanup(patch.stop)
