@@ -1,26 +1,28 @@
-//! The four exports and their Windows calls (`AskKeep`, `KillHost`, `DeleteSettings`, `DeleteMemory`).
+//! The five exports and their Windows calls (`AskKeep`, `KillHost`, `InstallTipLayout`, `DeleteSettings`, `DeleteMemory`).
 //! Every export runs inside `guarded`: a silent panic hook installed on first entry (not in `DllMain`,
 //! which this DLL does not define), `catch_unwind`, and the export's own failure value. Nothing here prints;
-//! what each action did goes to the MSI log (`log`), in fixed ASCII words and numbers (never paths or usernames).
+//! what each action did goes to the MSI log (`log`), in fixed ASCII words and numbers (never paths, usernames, or SIDs).
 //!
 //! Imports: strictly the 6-DLL allowlist `msi, kernel32, user32, advapi32, imm32, ntdll` (scripts/windows/check-msi.ps1).
-//! No `shell32.dll`, no `ole32.dll`, no `comctl32.dll`, and no `HRESULT::ok()`/`?` on an `HRESULT` (which asks
-//! `oleaut32.dll` for `IErrorInfo`). `SetDefaultDllDirectories` is never called (it would affect the CA host process).
+//! No `shell32.dll`, no `ole32.dll`, no `comctl32.dll`, no static/delay-load `input.dll`, and no `HRESULT::ok()`/`?` on an
+//! `HRESULT` (which asks `oleaut32.dll` for `IErrorInfo`). `SetDefaultDllDirectories` is never called (it would affect the CA
+//! host process); `InstallTipLayout` dynamically loads System32 `input.dll` via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)`.
 use crate::{
-    answer, build_ask_keep_template, expand_profile_image_path, is_host_path, memory_timing_dir, parse_pid, same_path, settings_layers, token, Answer, CANCEL_BUTTON, ID_KEEP_MEMORY,
-    ID_KEEP_SETTINGS, UNINSTALL_BUTTON,
+    answer, build_ask_keep_template, expand_profile_image_path, is_host_path, memory_timing_dir, parse_pid, release_tip_layout_string, same_path, settings_layers, token, Answer, CANCEL_BUTTON,
+    ID_KEEP_MEMORY, ID_KEEP_SETTINGS, UNINSTALL_BUTTON,
 };
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::Once;
-use windows::core::{w, HRESULT, PCWSTR, PWSTR};
+use windows::core::{s, w, BOOL, HRESULT, PCWSTR, PWSTR};
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows::Wdk::Storage::FileSystem::{NtOpenFile, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT};
 use windows::Wdk::System::Registry::NtDeleteKey;
 use windows::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_INSTALL_USEREXIT, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOT_SUPPORTED, ERROR_NO_MORE_ITEMS, ERROR_NO_TOKEN, ERROR_SUCCESS,
-    HANDLE, HINSTANCE, HLOCAL, HMODULE, HWND, LPARAM, NTSTATUS, OBJ_CASE_INSENSITIVE, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, UNICODE_STRING, WIN32_ERROR, WPARAM,
+    CloseHandle, FreeLibrary, GetLastError, LocalFree, ERROR_INSTALL_USEREXIT, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOT_SUPPORTED, ERROR_NO_MORE_ITEMS,
+    ERROR_NO_TOKEN, ERROR_SUCCESS, HANDLE, HINSTANCE, HLOCAL, HMODULE, HWND, LPARAM, NTSTATUS, OBJ_CASE_INSENSITIVE, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, UNICODE_STRING,
+    WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY};
@@ -35,9 +37,11 @@ use windows::Win32::System::ApplicationInstallationAndServicing::{
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
-use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LoadLibraryExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenCurrentUser, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_READ, REG_OPTION_OPEN_LINK,
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenCurrentUser, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_READ, REG_OPTION_OPEN_LINK,
     REG_SAM_FLAGS, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::StationsAndDesktops::{GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS};
@@ -1041,4 +1045,149 @@ fn delete_memory(h: MSIHANDLE) -> u32 {
 
     log(h, &format!("DeleteMemory: done del={del} absent={absent} rejected={rejected} skipped={skipped}"));
     ERROR_SUCCESS.0
+}
+
+// ---- InstallTipLayout (WIN-INSTALL-LAYOUT-TIP) ----
+
+/// Returns the installing user's SID string (`S-1-5-...`) iff:
+/// - Both process token and (when present) thread token are readable.
+/// - Neither is a service account (`SYSTEM`, `LocalService`, `NetworkService`).
+/// - Neither is a restricted token (`!restricted`) or an AppContainer token (`app_container.is_none()`).
+/// - When a thread token is present, its `TokenUser` SID matches the process token's `TokenUser` SID (`t.user == p.user`).
+/// - `token::sid_string` yields a non-empty string of ASCII alphanumeric characters and `-`.
+fn install_user_sid() -> Option<String> {
+    let ok = |f: &token::Facts| !token::is_service_account(&f.user) && !f.restricted && f.app_container.is_none();
+    let p = token::process_facts()?;
+    if !ok(&p) {
+        return None;
+    }
+    let user_sid = match thread_facts()? {
+        Some(t) => {
+            if !ok(&t) || t.user != p.user {
+                return None;
+            }
+            t.user
+        }
+        None => p.user,
+    };
+    let sid_str = token::sid_string(&user_sid)?;
+    if sid_str.is_empty() || !sid_str.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    Some(sid_str)
+}
+
+/// Returns `true` iff `HKEY_USERS\<sid>` is currently loaded and openable with `KEY_QUERY_VALUE`.
+/// Rejects non-SID strings (including `.DEFAULT`) and never falls back to `HKEY_USERS\.DEFAULT`.
+fn user_hive_loaded(sid: &str) -> bool {
+    if sid.is_empty() || !sid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return false;
+    }
+    let sid_w = wide(sid);
+    let mut k = HKEY::default();
+    // SAFETY: `sid_w` is NUL-terminated; `k` is closed immediately on success.
+    let rc = unsafe { RegOpenKeyExW(HKEY_USERS, PCWSTR(sid_w.as_ptr()), Some(0), KEY_QUERY_VALUE, &mut k) };
+    if rc == ERROR_SUCCESS {
+        close(k);
+        true
+    } else {
+        false
+    }
+}
+
+/// Deferred, impersonated, `TerminalServerAware="yes"`, `Return="ignore"`, scheduled right after `Register`
+/// on first-time install only (`NOT Installed AND NOT WIX_UPGRADE_DETECTED`).
+/// Verifies the installing user's token and loaded `HKEY_USERS\<SID>` hive, then dynamically loads System32
+/// `input.dll` (`LOAD_LIBRARY_SEARCH_SYSTEM32`) and calls `InstallLayoutOrTip("0x0404:{CLSID}{Profile}", 0)`.
+/// Keeps `input.dll` mapped for the short-lived MSI CA host lifetime after invoking `InstallLayoutOrTip`.
+/// Logs fixed ASCII tokens and numeric error codes only; always returns `ERROR_SUCCESS`.
+#[no_mangle]
+pub extern "system" fn InstallTipLayout(h: MSIHANDLE) -> u32 {
+    guarded(h, "InstallTipLayout", ERROR_SUCCESS.0, install_tip_layout)
+}
+
+fn install_tip_layout(h: MSIHANDLE) -> u32 {
+    let Some(sid) = install_user_sid() else {
+        log(h, "InstallTipLayout: skip-token");
+        return ERROR_SUCCESS.0;
+    };
+    if !user_hive_loaded(&sid) {
+        log(h, "InstallTipLayout: skip-hive");
+        return ERROR_SUCCESS.0;
+    }
+
+    // SAFETY: `w!("input.dll")` is a static NUL-terminated UTF-16 literal; `LOAD_LIBRARY_SEARCH_SYSTEM32`
+    // restricts DLL resolution to System32 without modifying the CA host process search path.
+    let lib = match unsafe { LoadLibraryExW(w!("input.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+        Ok(m) => m,
+        Err(e) => {
+            let code = e.code().0 as u32;
+            let err = if (code & 0xFFFF_0000) == 0x8007_0000 { code & 0xFFFF } else { code };
+            log(h, &format!("InstallTipLayout: load-err {err}"));
+            return ERROR_SUCCESS.0;
+        }
+    };
+
+    // SAFETY: `lib` is a live HMODULE loaded above; `s!("InstallLayoutOrTip")` is a static NUL-terminated ASCII literal.
+    let Some(proc) = (unsafe { GetProcAddress(lib, s!("InstallLayoutOrTip")) }) else {
+        // SAFETY: reads the calling thread's last error before `FreeLibrary` can overwrite it.
+        let err = unsafe { GetLastError() }.0;
+        // SAFETY: `lib` was loaded above and `InstallLayoutOrTip` was never invoked, so unloading is safe.
+        unsafe {
+            let _ = FreeLibrary(lib);
+        }
+        log(h, &format!("InstallTipLayout: proc-err {err}"));
+        return ERROR_SUCCESS.0;
+    };
+
+    // SAFETY: `InstallLayoutOrTip` in System32 `input.dll` has ABI `BOOL WINAPI InstallLayoutOrTip(LPCWSTR psz, DWORD dwFlags)`.
+    let func = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(PCWSTR, u32) -> BOOL>(proc) };
+    let layout_w = wide(&release_tip_layout_string());
+    // SAFETY: `layout_w` is NUL-terminated UTF-16 and stays alive across the synchronous call.
+    // `lib` is intentionally kept mapped until the short-lived MSI CA host exits (no `FreeLibrary` after calling
+    // `InstallLayoutOrTip`, avoiding async WinRT/RPC callback AVs on Win11 during module unload).
+    let ok = unsafe { func(PCWSTR(layout_w.as_ptr()), 0) };
+    if ok.as_bool() {
+        log(h, "InstallTipLayout: ok");
+    } else {
+        // SAFETY: reads the calling thread's last Win32 error set by `InstallLayoutOrTip`.
+        let err = unsafe { GetLastError() }.0;
+        log(h, &format!("InstallTipLayout: call-err {err}"));
+    }
+    ERROR_SUCCESS.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format_guid_braced;
+    use shanjie_win_proto::ids::RELEASE;
+    use windows::core::GUID;
+
+    #[test]
+    fn format_guid_braced_matches_windows_guid_debug() {
+        assert_eq!(format_guid_braced(RELEASE.clsid), format!("{{{:?}}}", GUID::from_u128(RELEASE.clsid)));
+        assert_eq!(format_guid_braced(RELEASE.profile), format!("{{{:?}}}", GUID::from_u128(RELEASE.profile)));
+    }
+
+    #[test]
+    fn user_hive_loaded_rejects_unloaded_and_accepts_current_user() {
+        assert!(!user_hive_loaded("S-1-5-21-0-0-0-999999"), "unloaded fake SID must be rejected");
+        assert!(!user_hive_loaded(".DEFAULT"), ".DEFAULT must never be accepted as a user SID");
+        if let Some(sid) = install_user_sid() {
+            assert!(user_hive_loaded(&sid), "loaded hive for current install_user_sid must be openable");
+        }
+    }
+
+    #[test]
+    fn system32_input_dll_exports_install_layout_or_tip() {
+        // SAFETY: static NUL-terminated UTF-16 literal; restricted to System32; freed below without invoking the export.
+        let lib = unsafe { LoadLibraryExW(w!("input.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.expect("System32 input.dll must load");
+        // SAFETY: `lib` is a valid HMODULE loaded above; static NUL-terminated ASCII literal.
+        let proc = unsafe { GetProcAddress(lib, s!("InstallLayoutOrTip")) };
+        // SAFETY: `lib` was loaded above and `InstallLayoutOrTip` was never invoked.
+        let freed = unsafe { FreeLibrary(lib) };
+        assert!(proc.is_some(), "input.dll must export InstallLayoutOrTip");
+        assert!(freed.is_ok(), "FreeLibrary(input.dll) must succeed cleanly");
+    }
 }

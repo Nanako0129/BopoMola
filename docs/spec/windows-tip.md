@@ -857,7 +857,12 @@ Windows 版標點候選註記（`docs/spec/keys-and-composition.md` §8.3）：W
 ### 6.3 註冊與輸入法清單
 
 - 註冊：系統身分的延後動作，用 System32 的 `regsvr32 /s "<DLL>"` 對裝好的 DLL 呼叫 `DllRegisterServer`（§3.2）；解除安裝用 `regsvr32 /s /u`。不直接寫 TSF 的登錄；`regsvr32` 是視窗子系統程式，一律帶 `/s`。
-- **不替使用者加進輸入法清單**，不呼叫 `InstallLayoutOrTip`。量到（開發版 DLL 以系統管理員身分 `regsvr32`，設定檔註冊成預設啟用）：
+- **首次安裝將善解正式版加入安裝者本人的鍵盤清單（`InstallTipLayout`）**：
+  - 首次安裝（`NOT Installed AND NOT WIX_UPGRADE_DETECTED`）在 `Register` 完成後，以安裝者本人身分（`Execute="deferred"`、`Impersonate="yes"`、`TerminalServerAware="yes"`、`Return="ignore"`）執行 `installer-ca.dll!InstallTipLayout`，確認安裝者權杖與 `HKEY_USERS\<SID>` 已掛載後，動態載入 System32 `input.dll` 呼叫 `InstallLayoutOrTip("0x0404:{CFF5E6BC-DCCE-4B58-8B53-FD7E67C8D182}{0D7B85A2-A8B7-44DB-9A6D-92A5534F0FD9}", 0)`（§6.8）。這麼做是為了讓善解直接出現在安裝者的「設定 → 語言選項 → 已安裝的鍵盤」清單：先前只靠 `bEnabledByDefault = true` 而未呼叫 `InstallLayoutOrTip` 時，若使用者刪除微軟注音導致清單變空，重開機後工作列輸入法區與 `Win+Space` 會失效。實機 VM 驗收（首次安裝、刪微軟注音重開機、升級不重加、解除安裝與 `SYSTEM` 守門）：待驗收。
+  - **升級與修復不重做**：升級（`WIX_UPGRADE_DETECTED` 有值）與修復／維護（`Installed` 有值）不執行 `InstallTipLayout`；若使用者安裝後手動從鍵盤清單移除善解，升級不會重新加回。
+  - **解除安裝與安裝失敗 rollback 不呼叫 `ILOT_UNINSTALL`**：解除安裝與 rollback 一律不呼叫 `InstallLayoutOrTip(..., ILOT_UNINSTALL)`，避免移除繁體中文最後一個鍵盤時造成 Windows 系統語言／鍵盤列異常切回英文；`DllUnregisterServer` 維持乾淨取消註冊（清除 `CTF\TIP\{CLSID}` 與 `CLSID\{CLSID}`）。
+  - **同機其他帳號**：`DllRegisterServer` 仍保留 `bEnabledByDefault = true`（不改其他帳號既有可切換性）；其他帳號若要把善解列進自己的「已安裝的鍵盤」清單，或沒有繁體中文語言的帳號沒看到善解時，仍由使用者於 Windows 設定自行「新增鍵盤」（說明在 `docs/windows/install.md`）。
+- **只註冊（未呼叫 `InstallLayoutOrTip`）之歷史量測對照**（開發版 DLL 以系統管理員身分 `regsvr32`，設定檔註冊成預設啟用）：
 
   | 時點 | `IsEnabledLanguageProfile` | `GetProfile` 的旗標 | `EnumEnabledLayoutOrTip` 那一列的旗標 | 切換清單 |
   |---|---|---|---|---|
@@ -865,7 +870,7 @@ Windows 版標點候選註記（`docs/spec/keys-and-composition.md` §8.3）：W
   | `InstallLayoutOrTip` 加入後 | 1 | 0x3 | 0x0 | 有 |
   | `InstallLayoutOrTip` 拿掉後 | 0 | 0x3 | 0x2 | 沒有 |
 
-  只註冊、還沒加入之前，善解已經在這位使用者的切換清單裡，Win+Space 切得過去。MSI 以系統身分註冊時結果相同（真的 MSI，測試 VM 驗收符合：裝完切換清單有善解，重新登入後直接打得出字；I1、I3）。其他使用者也一樣（真的 MSI，測試 VM，2026-11-21，MSI 0.0.261／0.0.262，U7）：裝好之後才第一次登入的第二個帳號（一般使用者），按一次 Win+Space 就切到善解（工作列從微軟注音的「英 ㄅ」變成「繁體」），在「執行」對話框打得出「測試」；完整介面升級之後再登入，同樣切得過去、打得出字。安裝程式不碰任何使用者的清單。解除安裝後正式版的 CLSID、InprocServer32 與 zh-TW 設定檔鍵不在，重開機後也不在（同一時段，D1）；`HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID}` 與兩個子鍵卻留著（那時的取消註冊沒呼叫 `Unregister`，§3.2）；修正後的 MSI 0.0.264 在第 5 時段量到解除安裝與重開機後這個鍵也不在（U6）；切換清單本身沒有直接讀到：驗收工具讀的兩個值（`Get-WinUserLanguageList` 的清單裡有沒有這個設定檔、`IsEnabledLanguageProfile`）在沒裝的乾淨機器、裝好之後、連從沒註冊過的設定檔都是同一組答案（不在清單、enabled=1），分不出裝了沒有，所以清單以 Win+Space 切得過去、打得出字為準。沒有繁體中文語言的帳號沒量；清單裡沒看到善解時，使用者要自己加（說明在 `docs/windows/install.md`）。
+  先前尚未加入 `InstallTipLayout` 的 MSI 以系統身分只註冊時，善解即已出現在切換清單裡，Win+Space 切得過去（真的 MSI，測試 VM 驗收符合：裝完切換清單有善解，重新登入後直接打得出字；I1、I3）。其他使用者也一樣（真的 MSI，測試 VM，2026-11-21，MSI 0.0.261／0.0.262，U7）：裝好之後才第一次登入的第二個帳號（一般使用者），按一次 Win+Space 就切到善解（工作列從微軟注音的「英 ㄅ」變成「繁體」），在「執行」對話框打得出「測試」；完整介面升級之後再登入，同樣切得過去、打得出字。解除安裝後正式版的 CLSID、InprocServer32 與 zh-TW 設定檔鍵不在，重開機後也不在（同一時段，D1）；`HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID}` 與兩個子鍵卻留著（那時的取消註冊沒呼叫 `Unregister`，§3.2）；修正後的 MSI 0.0.264 在第 5 時段量到解除安裝與重開機後這個鍵也不在（U6）。沒有繁體中文語言的帳號沒量。
 
 ### 6.4 登入時預先啟動，與裝完不用登出
 
@@ -921,21 +926,23 @@ DLL 幾乎一定被 explorer 等程序載著。設定：Property 表 `MSIRESTART
 | `KillHost` | DLL，延後，系統 | `Unregister` 之後、`RemoveFiles` 之前 | `REMOVE="ALL" OR REINSTALL<>""`（升級移除舊版時、修復時也做） | 忽略 |
 | `RegisterRollback` | `regsvr32 /s /u "[#DLL]"`，rollback，系統 | `Register` 之前 | `NOT Installed AND NOT WIX_UPGRADE_DETECTED` | 忽略 |
 | `Register` | `regsvr32 /s "[#DLL]"`，延後，系統 | `InstallFiles` 之後 | `NOT REMOVE="ALL"`（安裝、修復、升級裝新版時） | **中止並 rollback**（註冊失敗而安裝照樣成功，就是裝了卻沒有輸入法） |
+| `InstallTipLayout` | DLL `installer-ca`，延後，模擬、`TerminalServerAware` | `Register` 之後 | `NOT Installed AND NOT WIX_UPGRADE_DETECTED`（僅首次安裝；升級、修復、移除略過） | 忽略 |
 | `DeleteSettings` | DLL，延後，模擬、`TerminalServerAware` | `DeleteMemory` 之前 | `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPSETTINGS="0"` | 忽略 |
 | `DeleteMemory` | DLL，延後，模擬、`TerminalServerAware` | `DeleteSettings` 之後、`InstallFinalize` 之前（最後一個延後動作） | `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPMEMORY="0"` | 忽略 |
 | `StartHost` | 執行檔型（type 34），不等待 | 不在序列裡；只由完成頁的「完成」鈕觸發（§6.4） | `NOT Installed` | 忽略（不等待） |
 
-- 序列裡這幾段各自連續：`InstallValidate`、`AskKeep`、`SetKEEPSETTINGS`、`SetKEEPMEMORY`；`UnregisterRollback`、`Unregister`、`SetKillHost`、`KillHost`、`RemoveFiles`；`InstallFiles`、`RegisterRollback`、`Register`；`DeleteSettings`、`DeleteMemory`、`InstallFinalize`（`check-msi.ps1` 核對）。
+- 序列裡這幾段各自連續：`InstallValidate`、`AskKeep`、`SetKEEPSETTINGS`、`SetKEEPMEMORY`；`UnregisterRollback`、`Unregister`、`SetKillHost`、`KillHost`、`RemoveFiles`；`InstallFiles`、`RegisterRollback`、`Register`、`InstallTipLayout`；`DeleteSettings`、`DeleteMemory`、`InstallFinalize`（`check-msi.ps1` 核對）。
 - **都排在 `InstallValidate` 之後**：量到走「修改 → 移除」時，`InstallValidate` 之前 `REMOVE` 是功能名（`Main`），之後才是 `ALL`。
 - `regsvr32` 的路徑是 `"[System64Folder]regsvr32.exe"`；`[#檔案 Id]` 在移除時解得出路徑（量到：移除時 `DllUnregisterServer` 有被呼叫）。
 - `KillHost` 沒有 rollback：解除安裝失敗還原後，一般桌面程式下一鍵會重新啟動常駐程序；有套件身分的 App 要等重新登入。已知限制。
+- `InstallTipLayout` 沒有 rollback，解除安裝路徑亦不呼叫 `ILOT_UNINSTALL`（§6.3）。
 - `DeleteSettings` 與 `DeleteMemory` 都沒有 rollback：`DeleteMemory` 接在 `DeleteSettings` 之後，是最後一個延後動作；不用 commit 型動作（系統政策關掉 rollback 時 commit 動作不會跑）。
 - **通則**：
   - 任何自訂動作都不執行主控台程式。
   - 系統身分的動作不讀、不寫、不刪使用者可寫的位置。
   - 除了 `StartHost`（由完成頁的一個按鈕觸發）之外，自訂動作只排在 `InstallExecuteSequence`；`InstallUISequence` 沒有自訂動作。
   - 延後動作的參數只有安裝好的檔案路徑；不帶其他路徑或鍵名。
-  - 「模擬」的動作實際是誰，看誰啟動安裝（量到：雙擊安裝、`/qb`、`/passive`、修復是使用者、Medium；設定頁「解除安裝」與已提升的命令列是使用者、High；系統身分的排程工作是 SYSTEM；模擬動作沒有執行緒權杖，跑在以使用者權杖啟動的自訂動作宿主裡，`RegOpenCurrentUser` 寫到互動使用者的 hive）。所以 `DeleteSettings` 與 `DeleteMemory` 發現自己的權杖是 SYSTEM、LocalService 或 NetworkService 時什麼都不做。
+  - 「模擬」的動作實際是誰，看誰啟動安裝（量到：雙擊安裝、`/qb`、`/passive`、修復是使用者、Medium；設定頁「解除安裝」與已提升的命令列是使用者、High；系統身分的排程工作是 SYSTEM；模擬動作沒有執行緒權杖，跑在以使用者權杖啟動的自訂動作宿主裡，`RegOpenCurrentUser` 寫到互動使用者的 hive）。所以 `DeleteSettings` 與 `DeleteMemory` 發現自己的權杖是 SYSTEM、LocalService 或 NetworkService 時什麼都不做；`InstallTipLayout` 另拒絕受限／AppContainer 權杖、行程與執行緒 SID 不符，以及 `HKEY_USERS\<SID>` 未掛載之無頭情境（絕不退回 `HKEY_USERS\.DEFAULT`，§6.8）。
   - 自訂動作 DLL 在執行序列從 `C:\Windows\Installer\MSI*.tmp` 載入（量到），在介面序列從 `%TEMP%` 載入（量到）。真的 MSI（測試 VM，2026-11-21，MSI 0.0.261／0.0.262，S1）：未提升的 `/x /passive` 問話出現時，載著自訂動作 DLL 的是使用者身分、High 的 msiexec，DLL 在 `C:\Windows\Installer\MSI*.tmp`，那個程序沒有載入 `shanjie_tip.dll`；log 記 `AskKeep: front already`，勾著不動解除安裝，結束碼 0、設定保留。
 
 ### 6.7 解除安裝的兩個選項
@@ -970,24 +977,28 @@ DLL 幾乎一定被 explorer 等程序載著。設定：Property 表 `MSIRESTART
 
 ### 6.8 `installer-ca`（自訂動作的 DLL）
 
-Rust、`cdylib`、靜態 CRT，四個匯出函式（`windows/installer-ca`）：
+Rust、`cdylib`、靜態 CRT，五個匯出函式（`windows/installer-ca`）：
 
 | 匯出 | 做什麼 | 參數 |
 |---|---|---|
 | `AskKeep` | 問話（雙勾原生對話框），寫 `KEEPSETTINGS` 與 `KEEPMEMORY` | 沒有（讀寫 MSI 屬性） |
 | `KillHost` | 結束正式版的常駐程序 | 常駐程序的完整路徑（`CustomActionData`，必須是 `X:\…\shanjie-host.exe`，否則什麼都不結束） |
+| `InstallTipLayout` | 首次安裝時呼叫 System32 `input.dll!InstallLayoutOrTip` 將善解正式版加入安裝者鍵盤清單 | 沒有 |
 | `DeleteSettings` | 刪 `HKCU\Software\Shanjie` | 沒有 |
 | `DeleteMemory` | 刪使用者的 `%LOCALAPPDATA%\Shanjie\learning`（白名單三檔）與 `host.lock` | 沒有 |
 
-- 每個匯出函式都包 `catch_unwind`，panic hook 在第一次進入時裝（什麼都不印；DLL 沒有 `DllMain`）。`KillHost`、`DeleteSettings`、`DeleteMemory` 出錯時記進 MSI 的 log、回成功，不讓解除安裝因為它們失敗。log 只有固定的 ASCII 字與數字，絕不記錄路徑、使用者名或 SID。
-- **本機驗證**：這個 crate 是 workspace 成員，在 macOS 與 Linux 上編成空的（和 `shanjie-host` 同一個做法），純規則（`DLGTEMPLATE` 對齊與控制項、對話框回答四組合、`ProfileImagePath` 展開與拒絕、路徑比較、設定機碼與記憶目錄層）的測試在 CI 的 Linux `debug` job 跑（本機 macOS 的 `make test-rust` 也跑）；`windows-msi` job 另跑 Windows 的那一份。
+- 每個匯出函式都包 `catch_unwind`，panic hook 在第一次進入時裝（什麼都不印；DLL 沒有 `DllMain`）。`KillHost`、`InstallTipLayout`、`DeleteSettings`、`DeleteMemory` 出錯時記進 MSI 的 log、回成功，不讓安裝或解除安裝因為它們失敗。log 只有固定的 ASCII 字與數字，不含 `[` 或 `{`，絕不記錄路徑、使用者名或 SID。
+- **本機驗證**：這個 crate 是 workspace 成員，在 macOS 與 Linux 上編成空的（和 `shanjie-host` 同一個做法），純規則（`DLGTEMPLATE` 對齊與控制項、對話框回答四組合、`ProfileImagePath` 展開與拒絕、路徑比較、設定機碼與記憶目錄層、GUID 與 `InstallLayoutOrTip` 字串格式）的測試在 CI 的 Linux `debug` job 跑（本機 macOS 的 `make test-rust` 也跑）；`windows-msi` job 另跑 Windows 的那一份（含 `format_guid_braced` 與 `GUID::from_u128` 一致性、`user_hive_loaded` 拒絕未掛載假 SID 與 `.DEFAULT`、以及 System32 `input.dll` 動態解析）。
 - **`AskKeep`**：
   - 以純 Rust 建構 4-byte 對齊之記憶體內 `DLGTEMPLATE` 搭配 `DialogBoxIndirectParamW`（`user32.dll`，不需 `comctl32.dll` 執行時載入）：標題「善解輸入法」、靜態說明文字、兩個預設勾選之 `BS_AUTOCHECKBOX`（「保留設定」、「保留選字記憶」）、兩顆按鈕（「解除安裝」、「取消」），無輸入框、無超連結、不呼叫 `ShellExecute`。
   - 狀態存於 `thread_local!`（以 `HWND` 比對、不放原始指標進視窗資料），`DlgProc` 外包 `catch_unwind`；呼叫前啟用 DLL 內嵌的 ComCtl v6 manifest（資源 2）啟用內容使原生控制項套用現代外觀，建立時以 `ImmAssociateContextEx(hwnd, NULL, IACE_CHILDREN)` 關閉輸入法，並保留計時器觸發之 `CLIENTPROCESSID`＋500 ms `WM_NULL` 探測＋`AttachThreadInput` 前景機制。任何失敗或 panic 一律 fail-closed 保留兩者（不改寫屬性，由 `SetKEEPSETTINGS`／`SetKEEPMEMORY` 正規化為 `1`）。
   - 權杖是 SYSTEM、LocalService、NetworkService，在工作階段 0，或視窗站不是互動的：不顯示，都保留。只有使用者按「取消」／Esc／關閉鈕才回 `ERROR_INSTALL_USEREXIT`。
+- **`InstallTipLayout`**：
+  - 嚴格權杖與已掛載 hive 雙重守門：先由 `install_user_sid()` 同時檢查行程權杖與（若有）執行緒權杖——兩者須可讀、皆非服務帳號（SYSTEM／LocalService／NetworkService）、非受限（`!restricted`）、非 AppContainer（`app_container.is_none()`），且若有執行緒權杖須與行程權杖 `TokenUser` SID 一致，SID 字串僅允許 ASCII 英數字與 `-`；不符即記 `InstallTipLayout: skip-token` 並回 `ERROR_SUCCESS`。接著由 `user_hive_loaded()` 以 `RegOpenKeyExW(HKEY_USERS, <sid>, KEY_QUERY_VALUE)` 驗證該使用者的登錄 hive 已掛載並立刻 `RegCloseKey`（不接受 `.DEFAULT` 或非 SID 字串）；未掛載即記 `InstallTipLayout: skip-hive` 並回 `ERROR_SUCCESS`，徹底杜絕無頭情境靜默退回 `HKEY_USERS\.DEFAULT`。
+  - 動態載入與呼叫：以 `LoadLibraryExW("input.dll", None, LOAD_LIBRARY_SEARCH_SYSTEM32)` 僅從 System32 載入 `input.dll`（不靜態連結、不 delay-load、不呼叫 `SetDefaultDllDirectories`），再以 `GetProcAddress("InstallLayoutOrTip")` 取得函式位址；若取址失敗則呼叫 `FreeLibrary` 釋放並記 `proc-err N`；取址成功則以顯式函式指標型別呼叫 `InstallLayoutOrTip("0x0404:{CFF5E6BC-DCCE-4B58-8B53-FD7E67C8D182}{0D7B85A2-A8B7-44DB-9A6D-92A5534F0FD9}", 0)`（字串由 `release_tip_layout_string()` 自 `RELEASE.clsid`／`RELEASE.profile` 組合），並於呼叫後保留 `input.dll` 映射至短命的 MSI CA 宿主結束（不立刻 `FreeLibrary`，避免系統非同步回呼於卸載後引發崩潰）。日誌僅記固定 ASCII 狀態與數字錯誤碼（`ok`、`skip-token`、`skip-hive`、`load-err N`、`proc-err N`、`call-err N`），一律回 `ERROR_SUCCESS`。
 - **`DeleteSettings`**：用 `RegOpenCurrentUser` 開使用者的 hive，路徑是名稱表的常數（`Software\Shanjie`）；不跟隨登錄連結：每一層都用 `REG_OPTION_OPEN_LINK` 開出 handle，是連結就只刪連結本身；往下列舉與刪除（`NtDeleteKey`）都經過同一個 handle，不先查名稱再刪；不用 `RegDeleteTree`。往下最多 32 層、每層最多 4096 個子機碼，超過的留著、log 記「not all deleted」（程式只寫一層）。行程權杖或（若有）執行緒權杖是 SYSTEM、LocalService、NetworkService，或查不到權杖時，什麼都不做（量到：SYSTEM 身分的排程工作裡，模擬動作就是 SYSTEM，§6.6）。連結的行為（真的 MSI，測試 VM 驗收符合，L1）：`HKCU\Software\Shanjie` 本身是連結、或連結放在子機碼時，以 `KEEPSETTINGS=0` 解除安裝後被指向的機碼與值都還在。
 - **`DeleteMemory`**：維持 6-DLL 靜態匯入白名單，不連結 `shell32.dll` 或 `ole32.dll`。拒絕 SYSTEM／LocalService／NetworkService 或不可讀權杖並取 `TokenUser` SID；以 `RegGetValueW(..., RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND)` 讀取 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<user_sid>\ProfileImagePath`，僅對開頭 `%SystemDrive%` 用 `GetSystemWindowsDirectoryW` 前兩字元展開（拒絕其他 `%`、`..`、`.`、`/`、NUL、UNC 或裸磁碟機根目錄）。以 `ntdll::NtOpenFile` 逐層開啟 `\??\<profile_root>` → `AppData` → `Local` → `Shanjie` → `learning`（皆帶 `FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT`；`Shanjie` 與 `learning` 另帶 `DELETE` 且不含 `FILE_SHARE_DELETE` 釘住），每層（含 profile root）驗證 `FILE_TYPE_DISK`、`DIRECTORY`、`!REPARSE_POINT`，`Shanjie` 與 `learning` 嚴格驗證 `Owner SID == TokenUser`（不接受 SYSTEM 或 Administrators）。於釘住目錄 handle 下對固定四檔（`learning.tsv`、`learning.tsv.tmp`、`learning.tsv.corrupt`、`host.lock`）以 `NtOpenFile(..., FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT)` 驗 `FILE_TYPE_DISK`、`!DIRECTORY`、`!REPARSE_POINT`、`nNumberOfLinks == 1` 與嚴格 `Owner == TokenUser` 後以 `FileDispositionInfoEx`（退回 `FileDispositionInfo`）刪除，再透過釘住 handle 嘗試移除空的 `learning` 與 `Shanjie`。
-- **載入 DLL 的規則**：沒有 delay-load；不呼叫 `SetDefaultDllDirectories`（它改的是自訂動作宿主整個程序的狀態）。靜態匯入只能是 `msi`、`kernel32`、`user32`、`advapi32`、`imm32`、`ntdll` 與 API set（`check-msi.ps1` 寫死這份名單）。
+- **載入 DLL 的規則**：沒有 delay-load；不呼叫 `SetDefaultDllDirectories`（它改的是自訂動作宿主整個程序的狀態）。靜態匯入只能是 `msi`、`kernel32`、`user32`、`advapi32`、`imm32`、`ntdll` 與 API set（`check-msi.ps1` 寫死這份名單，絕不靜態連結 `input.dll`、`oleaut32.dll` 或 `ole32.dll`）；唯一執行期動態載入為 `InstallTipLayout` 經 `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` 載入 System32 `input.dll`。
 
 ### 6.9 建置與 CI 的核對
 
@@ -1004,7 +1015,7 @@ Rust、`cdylib`、靜態 CRT，四個匯出函式（`windows/installer-ca`）：
   - Binary 表的 `WixUI_Bmp_Banner`、`WixUI_Bmp_Dialog` 兩列（`dark -x` 解出）的 SHA-256 必須等於 `windows/installer/assets/banner.bmp`、`dialog.bmp`，不符失敗於 `FAIL [Binary]`；Binary 表仍只能有 `InstallerCa` 一個程式（MZ）。
   - 檔案清單嚴格核對 §6.2 核心清單（含 `shanjie-settings.exe`、`shanjie-maintain.exe`、全部 14 個詞包檔、`data\models.tsv` 與 `data\lexicon\english.tsv`）與模組化 WinUI 3 payload：WinUI 3 檔案僅允許位於 `InstallDir` 根或白名單子目錄（`zh-TW\`、`zh-Hant\`、`en-US\`、`Microsoft.UI.Xaml\`），必須包含非空 `Microsoft.UI.Xaml.dll`、`shanjie-settings.pri` 與 `zh-TW\` 資源檔，並嚴格拒收非模組化膨脹／偵錯檔（`onnxruntime.dll`、`DirectML.dll`、`*Widgets*`、`*AppSdk.AI*`、`*WindowsAppSDK.AI*`、`*.pdb`、`*.lib`、`*.exp`、`*.ilk`、`*.pri.xml`、`*.recipe`、`*.lastcodeanalysissucceeded`）；模型與 `colloquial-attribution.tsv` 的雜湊符合 `data/*.sha256`；`data\models.tsv` 與 repo 逐位元組相同且每列雜湊符合 `data\*.sha256`；署名檔第一段的檔名剛好是 `build-app.sh` 那一段列的全部 23 個檔名，且內文保留 `packs/meme-add.tsv:` 署名段落（含 Fandom 迷因 Wiki／PTT 鄉民百科／Wikipedia 署名）。
   - MSI `Product/@Name` 必須等於 `'善解輸入法'`；DLL、`shanjie-host.exe`、`shanjie-settings.exe`、`shanjie-maintain.exe` 與 `Binary/InstallerCa` 以 `dumpbin /headers` 核對 PE machine header 皆符合 `$Arch`（`x64` 為 `8664`、`arm64` 為 `AA64`，不符失敗於 `FAIL [Arch]`）；四個已安裝 PE 沒有 C 執行階段的匯入，且五個自建 PE（含 `installer-ca.dll`）經 `dumpbin /dependents` 與 `/imports` 皆無 delay-load 匯入；`shanjie_tip.dll`、`shanjie-host.exe`、`shanjie-maintain.exe` 與 `installer-ca.dll` 嚴禁任何網路 DLL（`winhttp.dll`、`wininet.dll`、`ws2_32.dll`、`wsock32.dll`、`dnsapi.dll`、`urlmon.dll`、`iphlpapi.dll`、`mswsock.dll`、`cryptnet.dll`、`httpapi.dll`、`webservices.dll`、`secur32.dll`、`schannel.dll`、`wintrust.dll`、`api-ms-win-*winhttp*`、`api-ms-win-net-*`），僅 `shanjie-settings.exe` 可匯入 `winhttp.dll`；`shanjie_tip.dll` 與 `shanjie-host.exe` 另嚴禁 `comctl32.dll` 與 `ShellExecute*`（`ShellExecute[AW]`／`ShellExecuteEx[AW]`）匯入；`shanjie-maintain.exe` 另受 S1 6-DLL 靜態匯入白名單（`kernel32`、`user32`、`gdi32`、`advapi32`、`ntdll`、`comctl32` 與非 CRT／非網路 `api-ms-win-core-*`）及 `/DYNAMICBASE`、`/HIGHENTROPYVA`、`/NXCOMPAT` 旗標約束；三個 exe 都是視窗子系統（`dumpbin /headers`）；`SjMarkTiming`、`SjMarkUpdateTest` 與 `SjMarkTestFail` 在五個 PE 皆不存在、`SjMarkReleaseIds` 在四個已安裝二進位檔都存在；五個 PE 的 `FileVersionInfo`（`ProductName`、`ProductVersion`、`FileVersion` 及數值 `FileMajor.Minor.Build`、`ProductMajor.Minor.Build`）皆與 MSI `Product/@Name`（`'善解輸入法'`）、`Product/@Version` 一致（Rust 端由零 `rc.exe` 依賴的純 Rust UTF-16LE `.res` 產生器 `windows/proto/src/winres.rs` 嵌入，`shanjie-settings.exe` 由 `windows/settings-ui/app.rc` 嵌入）；`ShanjieResourceReader` 以 Win32 `LoadLibraryExW(LOAD_LIBRARY_AS_DATAFILE)` 與 `FindResourceW(RT_MANIFEST = 24, ID = 1)` 讀出 `shanjie-settings.exe` 與 `shanjie-maintain.exe` 的內嵌 manifest XML，驗證 `requestedExecutionLevel level="asInvoker" uiAccess="false"` 與 ComCtl v6（`6.0.0.0`）相依，並對 `shanjie-maintain.exe` 另驗 `PerMonitorV2`、Win10/11 `supportedOS` 及禁止含 `RT_RCDATA` ID 101。
-  - `installer-ca.dll` 是 Binary 表裡唯一的 DLL；PE machine header 符合 `$Arch`；靜態匯入在 §6.8 的名單內、沒有 delay-load 與網路 DLL；四個匯出（`AskKeep`、`KillHost`、`DeleteSettings`、`DeleteMemory`）都在；沒有 `SjMarkTiming`、`SjMarkUpdateTest` 與 `SjMarkTestFail`。
+  - `installer-ca.dll` 是 Binary 表裡唯一的 DLL；PE machine header 符合 `$Arch`；靜態匯入在 §6.8 的名單內、沒有 delay-load 與網路 DLL；五個匯出（`AskKeep`、`KillHost`、`InstallTipLayout`、`DeleteSettings`、`DeleteMemory`）都在；沒有 `SjMarkTiming`、`SjMarkUpdateTest` 與 `SjMarkTestFail`。
   - 自訂動作：Id、種類、命令列或匯出名、執行方式（立即、延後、rollback、模擬、`TerminalServerAware`、不等待）、失敗時、排的位置與條件，逐列等於 §6.6 的表；沒有表以外的自訂動作；從對話框觸發的動作剛好一個（`ExitDialog`、`Finish`、`DoAction`、`StartHost`、條件 `NOT Installed`）；`InstallUISequence` 等其他序列沒有自訂動作。
   - Package 與 Directory 封閉白名單：MSI Summary Information Stream `PID_TEMPLATE`（`Property(7)`）的平台前綴必須符合 `$Arch`（`x64` 對 `x64`、`arm64` 對 `Arm64`，不符失敗於 `FAIL [Arch]`）且語系為 `1028`（不符失敗於 `FAIL [Package]`），反組譯 XML 的 `Package` 若有 `Platforms`/`Platform` 亦須等於 `$Arch`（不符失敗於 `FAIL [Arch]`）；`InstallPrivileges` 缺省（WiX 3.14 `dark.exe` 省略預設 `elevated`）或為 `elevated`（拒收 `limited`）、`InstallScope` 非 `perUser`；核心 `Directory` 僅允許 `TARGETDIR`（`SourceDir`）、`ProgramFiles64Folder`、`ProgramMenuFolder`（為 `TARGETDIR` 直接子項、無 `Name` 覆寫、零子 `Directory`、零子 `Component`）、`InstallDir`（`Shanjie`，Id 含小寫）及其下 `DataDir`/`LexiconDir`/`PacksDir`/`LmDir`/`LicensesDir`；其餘 `Directory` 僅允許位於 `InstallDir` 下且相對路徑符合 `zh-TW`、`zh-Hant`、`en-US`、`Microsoft.UI.Xaml`（及其子目錄），其餘語系目錄（如 `ja-JP`、`de-DE`、`fr-FR`）一律拒收。對話框有 `FilesInUse`；沒有授權頁、瀏覽、功能樹、`MsiRMFilesInUse`、`MaintenanceTypeDlg`，沒有 `SelectionTree` 等控制項；完成頁那句只在 `NOT Installed` 時顯示。
   - 全 Component 範疇與 KeyPath 稽核：每個 `Component` 皆位於 `InstallDir` 子樹下、明確具 `Win64="yes"`、元件本身不設 `KeyPath="yes"`、`CRun`／`CArp` 以外無 `RegistryValue`/`RegistryKey`、`CSettings` 以外無 `Shortcut`、非 `CRun`/`CArp` 元件恰含 1 個 `<File KeyPath="yes">`（`CRun`/`CArp` 的列數與內容由 `[Registry]` 檢查、`CSettings` 的捷徑由 `[Shortcut]` 檢查，不跨區重疊報錯）。

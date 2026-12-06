@@ -149,6 +149,8 @@
     <CustomAction Id="Unregister" Directory="InstallDir" ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s /u &quot;[#FTipDll]&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="RegisterRollback" Directory="InstallDir" ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s /u &quot;[#FTipDll]&quot;" Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="Register" Directory="InstallDir" ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s &quot;[#FTipDll]&quot;" Execute="deferred" Impersonate="no" Return="check" />
+    <!-- First-time install only: add the release TIP to the installing user's keyboard list via System32 input.dll!InstallLayoutOrTip (WIN-INSTALL-LAYOUT-TIP). -->
+    <CustomAction Id="InstallTipLayout" BinaryKey="InstallerCa" DllEntry="InstallTipLayout" Execute="deferred" Impersonate="yes" TerminalServerAware="yes" Return="ignore" />
 
     <!-- Ends the running release hosts; its only parameter is the installed host's path. Also on a repair: a repair replaces the running
          shanjie-host.exe by moving it to C:\Config.Msi, after which its image path no longer matches and a later uninstall could not end it
@@ -172,6 +174,7 @@
       <Custom Action="KillHost" Before="RemoveFiles">REMOVE="ALL" OR REINSTALL&lt;&gt;""</Custom>
       <Custom Action="RegisterRollback" Before="Register">NOT Installed AND NOT WIX_UPGRADE_DETECTED</Custom>
       <Custom Action="Register" After="InstallFiles">NOT REMOVE="ALL"</Custom>
+      <Custom Action="InstallTipLayout" After="Register">NOT Installed AND NOT WIX_UPGRADE_DETECTED</Custom>
       <Custom Action="DeleteSettings" Before="DeleteMemory">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPSETTINGS="0"</Custom>
       <Custom Action="DeleteMemory" Before="InstallFinalize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPMEMORY="0"</Custom>
     </InstallExecuteSequence>

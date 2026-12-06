@@ -631,7 +631,7 @@ public static class ShanjieResourceReader {
     }
 }
 
-# installer-ca.dll: the only DLL in the Binary table; its static imports in the list; no delay-load; the four exports.
+# installer-ca.dll: the only DLL in the Binary table; its static imports in the list; no delay-load; the five exports.
 Section 'Binary table and installer-ca.dll'
 $allowedImports = @('msi.dll', 'kernel32.dll', 'user32.dll', 'advapi32.dll', 'imm32.dll', 'ntdll.dll')
 $caPath = $null
@@ -672,7 +672,7 @@ else {
     if ($caImports -match '(?i)delay load') { Fail 'Binary' 'installer-ca.dll has delay-loaded imports' }
     Check-NetworkDlls 'Binary' 'installer-ca.dll' $deps $caImports $false
     $exports = Invoke-Dumpbin '/exports' $caPath
-    foreach ($e in 'AskKeep', 'KillHost', 'DeleteSettings', 'DeleteMemory') { if (-not ($exports -match "\s$e(\s|$)")) { Fail 'Binary' "installer-ca.dll does not export $e" } }
+    foreach ($e in 'AskKeep', 'KillHost', 'InstallTipLayout', 'DeleteSettings', 'DeleteMemory') { if (-not ($exports -match "\s$e(\s|$)")) { Fail 'Binary' "installer-ca.dll does not export $e" } }
     if ($exports -match '\sSjMarkTiming(\s|$)') { Fail 'Binary' 'installer-ca.dll exports SjMarkTiming (a timing build)' }
     if ($exports -match '\sSjMarkUpdateTest(\s|$)') { Fail 'Binary' 'installer-ca.dll exports SjMarkUpdateTest (an update-test build)' }
     if ($exports -match '\sSjMarkTestFail(\s|$)') { Fail 'Binary' 'installer-ca.dll exports SjMarkTestFail (a test-fail build)' }
@@ -696,6 +696,7 @@ $expectedCa = [ordered]@{
     KillHost           = @{ BinaryKey = 'InstallerCa'; DllEntry = 'KillHost'; Execute = 'deferred'; Impersonate = 'no'; Return = 'ignore' }
     RegisterRollback   = @{ Directory = $installId; ExeCommand = "$regsvr /s /u `"[#FTipDll]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
     Register           = @{ Directory = $installId; ExeCommand = "$regsvr /s `"[#FTipDll]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'check' }
+    InstallTipLayout   = @{ BinaryKey = 'InstallerCa'; DllEntry = 'InstallTipLayout'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     DeleteSettings     = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteSettings'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     DeleteMemory       = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteMemory'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     StartHost          = @{ Directory = $installId; ExeCommand = '"[#FHost]" --resident --logon'; Return = 'asyncNoWait' }
@@ -746,6 +747,7 @@ $expectedConditions = [ordered]@{
     KillHost           = 'REMOVE="ALL" OR REINSTALL<>""'
     RegisterRollback   = 'NOT Installed AND NOT WIX_UPGRADE_DETECTED'
     Register           = 'NOT REMOVE="ALL"'
+    InstallTipLayout   = 'NOT Installed AND NOT WIX_UPGRADE_DETECTED'
     DeleteSettings     = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPSETTINGS="0"'
     DeleteMemory       = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPMEMORY="0"'
 }
@@ -761,7 +763,7 @@ $order = @($exec | ForEach-Object Name)
 foreach ($chain in @(
         @('InstallValidate', 'AskKeep', 'SetKEEPSETTINGS', 'SetKEEPMEMORY'),
         @('UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles'),
-        @('InstallFiles', 'RegisterRollback', 'Register'),
+        @('InstallFiles', 'RegisterRollback', 'Register', 'InstallTipLayout'),
         @('DeleteSettings', 'DeleteMemory', 'InstallFinalize'))) {
     $i = [array]::IndexOf($order, $chain[0])
     for ($k = 1; $k -lt $chain.Count; $k++) {
