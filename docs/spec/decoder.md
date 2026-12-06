@@ -21,7 +21,7 @@
 ### 1.2 載入順序與失敗
 
 - 詞庫依序讀基底、`overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`、選用詞包、（評測用的額外疊加層），接在基底後面，同讀音的列最後一起穩定排序（高分在前）。上述每個檔缺檔或讀不了都是載入失敗（C ABI 回傳 3）；唯一例外是選用詞包的檔缺檔時當作沒有那個詞包。
-- `Engine::load_lm` 另外要求：`classes.sjc`（缺檔、魔數、模型雜湊、長度、機率範圍任一不符就失敗）、`std-exempt.tsv`、`variant-order.tsv`（再讀一次）、`overlay-add.tsv` 與 `names-add.tsv`（再讀一次，逐行串流、不留文字，§2.5）、`mcbpmf-data.txt`（建讀音表，逐行串流，§5）。`kn.sjkn`、兩張 trigram 表是選用的：路徑不存在就是關閉，路徑存在（含壞掉的符號連結）卻讀不了或和模型不符就是載入失敗，不會靜默略過。App 的載入（`Engine::load_lm`）兩張 trigram 表都讀，所以任一張壞掉都讓整個載入失敗；評測 CLI 只讀該設定自己的那張（`--no-tri` 都不讀、`--no-kn` 不讀 `kn.sjkn`、`--no-classes` 不讀 `classes.sjc`）。
+- `Engine::load_lm` 另外要求：`classes.sjc`（缺檔、魔數、模型雜湊、長度、機率範圍任一不符就失敗）、`std-exempt.tsv`、`variant-order.tsv`（再讀一次）、`overlay-add.tsv` 與 `names-add.tsv`（再讀一次，逐行串流、不留文字，§2.5；資料夾裡有 `predidx-core.sjpi` 時封頂後的分數從那個檔映射，`load_lm` 不讀這兩個檔，`docs/spec/prediction-index-binary.md` §5）、`mcbpmf-data.txt`（建讀音表，逐行串流，§5）。`kn.sjkn`、兩張 trigram 表是選用的：路徑不存在就是關閉，路徑存在（含壞掉的符號連結）卻讀不了或和模型不符就是載入失敗，不會靜默略過。App 的載入（`Engine::load_lm`）兩張 trigram 表都讀，所以任一張壞掉都讓整個載入失敗；評測 CLI 只讀該設定自己的那張（`--no-tri` 都不讀、`--no-kn` 不讀 `kn.sjkn`、`--no-classes` 不讀 `classes.sjc`）。
 - `word-boost.tsv`（§4.8）是選用的：缺檔時那一項關閉、不回錯誤；檔案在而有一列不成立，建立引擎就失敗（C ABI 回傳 3）。只在建立引擎時讀，`load_lm` 不再讀。
 - 沒有載入語言模型時，組字區走 `decode_beam`（只用詞庫分數，光束 64）；語言模型一旦載入，所有路徑都走 §4。
 
@@ -71,7 +71,7 @@
   - 處置讀音＝詞包碰撞表中有指定第一名（`first_named`）的讀音，加上讓位清單 `acg-yield.tsv` 的讀音；處置讀音上的每個詞包字串是候選強制詞，以字串封閉（同字串在別的讀音上的列也標）。
   - 排第一（`first_named`）、通語認得（凍結次數 > 0）、而且封頂分數 `log10(c/N)` ≥ `S_len − 0.5` 的字串不強制，保留通語統計；它若在別的處置讀音上排在後面，照樣強制。強制列排在「沒強制的第一名封頂後的分數」之下。
 - 詞包列的分級分數（`build_acg_pack.py regrade`）：`g(w) = max(S_len, log10(c(w)/N) + B)`，`S_len` 依字數（基底同字數詞條分數的第 25 百分位；2 字 −7.17、3 字 −7.04、4 字 −6.61），`c`、`N` 取自凍結次數表 `acg-counts.tsv`（只有子命令 `freeze-counts` 會寫，檔雜湊釘在工具裡；一般建置只讀它，不看 `data/lm` 是哪一版），不在表裡的詞一律 `S_len`；`B` = 0（出貨值）。同一讀音內先依處置名次、再依原分數排，第 i 列 = `min(分級值, 第 i−1 列 − TIE)`（`TIE` = 1e-6），所以分級只會整個讀音一起抬高或壓低，不改讀音內先後。原本相對 `S_len` 的差距只可能是 0、0.5（「一」「不」變調列）、3.0（`NEW_BEHIND_SHIPPED`：新詞在已出貨詞的讀音上只當候選）、3.5；重算時變調列減 0.5，扣過 3.0 的列再扣 3.0（處置第一名不扣），讓位清單上的（讀音, 詞）再扣 3.0。`regrade` 不改任何列的讀音與詞，只換分數。
-- 封頂的輸入（`Engine::install_lm`，`CappedCore::with_word_masks`，再由 `CappedLexicon::layered` 疊上詞包層）：`overlay-add.tsv` 與 `names-add.tsv` 各逐行（以 `\n` 或 `\r\n` 結尾，行尾處理同 `str::lines`）串流讀進同一個緩衝，第 2 欄的詞記成主詞庫詞索引（`by_word`）上的位元遮罩；詞包的詞、強制與動漫詞包的判斷由詞包層自己記著（`ROW_PACK`、`ROW_EXEMPT`、`ROW_FORCED`，`docs/spec/lexicon-and-packs.md` §1.4、§1.5），不再與遮罩取聯集。檔案缺或不是 UTF-8 是載入失敗（C ABI 回 3）。結果與把這些檔與詞包文字交給 `CappedLexicon::with_packs` 逐項相同（查詢層級：每個讀音的封頂條目與分數、降權、強制詞；`core/tests/pack_layer.rs`、`core/src/lm.rs` 的測試）；建好封頂詞庫之後，遮罩與降權表隨即釋放，不留到讀音表與預測索引建置之時。
+- 封頂的輸入（`Engine::install_lm`，`CappedCore::with_word_masks`，再由 `CappedLexicon::layered` 疊上詞包層）：`overlay-add.tsv` 與 `names-add.tsv` 各逐行（以 `\n` 或 `\r\n` 結尾，行尾處理同 `str::lines`）串流讀進同一個緩衝，第 2 欄的詞記成主詞庫詞索引（`by_word`）上的位元遮罩；詞包的詞、強制與動漫詞包的判斷由詞包層自己記著（`ROW_PACK`、`ROW_EXEMPT`、`ROW_FORCED`，`docs/spec/lexicon-and-packs.md` §1.4、§1.5），不再與遮罩取聯集。檔案缺或不是 UTF-8 是載入失敗（C ABI 回 3）。結果與把這些檔與詞包文字交給 `CappedLexicon::with_packs` 逐項相同（查詢層級：每個讀音的封頂條目與分數、降權、強制詞；`core/tests/pack_layer.rs`、`core/src/lm.rs` 的測試）；建好封頂詞庫之後，遮罩與降權表隨即釋放，不留到讀音表與預測索引建置之時。資料夾裡有 `predidx-core.sjpi` 時，主詞庫這一步改成從那個檔映射建檔時算好的封頂結果（建檔用的就是上面這段程式，兩條路逐欄位相同），不讀這兩個檔、不建遮罩；降權表照舊在載入時從映射的條目解析（`docs/spec/prediction-index-binary.md` §5）。
 - 關閉詞包時全部行為與沒有這個機制逐位元組相同。
 - 取捨：強制詞才當未知詞，因為通語認得的名字（出現上百次）當成未知會丟掉它自己的二元組與接續機率，詞包加分補不回；而同音名字的順序要由詞包的分數排定時，詞包詞不能被通語的統計蓋過。
 

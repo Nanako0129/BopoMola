@@ -339,6 +339,17 @@ impl Legal {
         self.prefixes.contains(s) || self.under.as_ref().is_some_and(|u| u.has_prefix(s))
     }
 
+    /// An estimate of the heap bytes of this part's two sets (`core_size` prints them): hashbrown's buckets (the next power of two of
+    /// len·8/7, one control byte and one `String` each, plus 16) and the strings' bytes.
+    #[cfg(test)]
+    pub(crate) fn set_bytes(&self) -> [(&'static str, usize); 2] {
+        let bytes = |s: &HashSet<String>| {
+            let buckets = if s.is_empty() { 0 } else { (s.capacity() * 8 / 7).next_power_of_two().max(4) };
+            buckets * (std::mem::size_of::<String>() + 1) + 16 + s.iter().map(|k| k.capacity()).sum::<usize>()
+        };
+        [("legal.prefixes (estimate)", bytes(&self.prefixes)), ("legal.han (estimate)", bytes(&self.han))]
+    }
+
     /// `new` as it was written before the syllable cache (each syllable's prefixes and string redone at every reading), kept for the test that builds both ways.
     #[cfg(test)]
     pub(crate) fn new_each<'a>(readings: impl Iterator<Item = (Vec<&'a str>, Vec<(&'a str, f64)>)>) -> Legal {

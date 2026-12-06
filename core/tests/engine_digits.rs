@@ -45,12 +45,11 @@ fn shared() -> &'static Shared {
         let dir = root().join("data/lexicon");
         let (lex, pack_text) = load_lexicon_packs(&dir, None).unwrap();
         let overlay = capping_overlay(&dir, &pack_text).unwrap();
-        // The mapped run (`root`): capped the engine's way, over the core with the mapped index, as `load_lm` does.
+        // The mapped run (`root`): the capped core `load_lm` gets (`load_capped_core`), which with predidx-core.sjpi in the folder is the
+        // file's (its capped entries and its index mapped, the overlay files not read to cap it).
         let capped = if dir.join(PREDIDX_BIN_FILE).exists() {
-            let core_lex = lex.core_view();
-            let core = capped_core_streamed(&core_lex, &dir, &lm, None).unwrap();
-            attach_predidx(&core_lex, &core, &dir, &lm).unwrap();
-            assert_eq!(core.index_source(), "mmap");
+            let core = load_capped_core(&lex.core_view(), &dir, &lm, None).unwrap();
+            assert_eq!((core.source(), core.index_source()), ("mmap", "mmap"));
             Arc::new(CappedLexicon::layered(lex.clone(), Arc::new(core), &lm, None).unwrap())
         } else {
             Arc::new(CappedLexicon::new(lex.clone(), &overlay, &lm, None).unwrap())

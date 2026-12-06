@@ -1,7 +1,8 @@
 //! docs/spec/prediction-index-binary.md §5–§7: `shanjie-eval predidx build` builds the same file twice; `--pred-row-dump` with
-//! `--lexicon-bin --predidx-bin` writes the same rows as without them and says `predidx: source=mmap` on stderr where the run without says
-//! `source=text`; every refusal (another lexicon's file, a damaged file, no `--lexicon-bin`, the decode route, `--predict`, a folder without
-//! `lexicon-core.sjlx`) ends with a nonzero status that is not a panic's and names its reason.
+//! `--lexicon-bin --predidx-bin` writes the same rows as without them and says `predidx: source=mmap` and `capped: source=mmap` on stderr
+//! where the run without says `source=text`; every refusal (another lexicon's file, a damaged file, no `--lexicon-bin`, the decode route, `--predict`, a folder without
+//! `lexicon-core.sjlx`, a file of format version 1, a folder whose overlay-add.tsv is no longer the one its `lexicon-core.sjlx` was built from) ends with a nonzero status
+//! that is not a panic's and names its reason.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -90,7 +91,7 @@ fn the_mapped_index_changes_no_prediction_row_and_the_build_is_reproducible() {
         }
         let o = eval(&args);
         assert!(o.status.success(), "{source}: {}", text(&o.stderr));
-        for line in [format!("lexicon: source={source}"), format!("predidx: source={source}")] {
+        for line in [format!("lexicon: source={source}"), format!("predidx: source={source}"), format!("capped: source={source}")] {
             assert!(text(&o.stderr).lines().any(|l| l == line), "stderr says {line}: {}", text(&o.stderr));
         }
         outs.push(std::fs::read(&out).unwrap());
@@ -99,11 +100,11 @@ fn the_mapped_index_changes_no_prediction_row_and_the_build_is_reproducible() {
     // The mapped lexicon alone: the index is built, the rows the same again.
     let out = d.join("dump-lexicon-only");
     let o = eval(&["--pred-row-dump", s(&out), "--rows", s(&rows), "--lm", s(&lm), "--lexicon-bin", s(&bin)]);
-    assert!(o.status.success() && text(&o.stderr).lines().any(|l| l == "predidx: source=text"), "{}", text(&o.stderr));
+    assert!(o.status.success() && ["predidx: source=text", "capped: source=text"].iter().all(|want| text(&o.stderr).lines().any(|l| l == *want)), "{}", text(&o.stderr));
     assert!(std::fs::read(&out).unwrap() == outs[0]);
     // The replay reads the same two files.
     let o = Command::new(env!("CARGO_BIN_EXE_shanjie-replay")).args(["--rows", s(&rows), "--no-tinylm", "--no-colloquial", "--pred", "--lexicon-bin", s(&bin), "--predidx-bin", s(&a)]).output().unwrap();
-    assert!(o.status.success() && text(&o.stderr).lines().any(|l| l == "predidx: source=mmap"), "replay: {}", text(&o.stderr));
+    assert!(o.status.success() && ["predidx: source=mmap", "capped: source=mmap"].iter().all(|want| text(&o.stderr).lines().any(|l| l == *want)), "replay: {}", text(&o.stderr));
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -132,6 +133,11 @@ fn every_refusal_names_its_reason_and_none_is_a_panic() {
     refused("a damaged file, the replay", &o, "bad predidx-core.sjpi (Hash)");
     std::fs::write(&bad, &b[..100]).unwrap();
     refused("a cut file", &dump(&["--lexicon-bin", s(&bin), "--predidx-bin", s(&bad)]), "bad predidx-core.sjpi (Size)");
+    // A file of format version 1 (the version field of a good file set back): refused for its version.
+    let mut v1 = std::fs::read(&good).unwrap();
+    v1[8] = 1;
+    std::fs::write(&bad, &v1).unwrap();
+    refused("a version 1 file", &dump(&["--lexicon-bin", s(&bin), "--predidx-bin", s(&bad)]), "bad predidx-core.sjpi (Version)");
     // The flag's own rules.
     refused("without --lexicon-bin", &dump(&["--predidx-bin", s(&good)]), "--predidx-bin needs --lexicon-bin");
     let o = Command::new(env!("CARGO_BIN_EXE_shanjie-replay")).args(["--rows", s(&rows), "--no-tinylm", "--predidx-bin", s(&good)]).output().unwrap();
@@ -149,6 +155,16 @@ fn every_refusal_names_its_reason_and_none_is_a_panic() {
     let o = eval(&["predidx", "build", "--lexicon", s(&dir), "--lm", s(&d.join("missing.sjlm")), "--out", s(&d.join("x.sjpi"))]);
     refused("a missing model", &o, "cannot load ");
     refused("no --out", &eval(&["predidx", "build", "--lexicon", s(&dir), "--lm", s(&lm())]), "usage: shanjie-eval predidx build");
+    // overlay-add.tsv changed after `lexbin build`, its size kept (one digit of the last row's score): the capped scores would be read from
+    // a file the lexicon file was not built from, so the build holds the sources against their SHA-256 and refuses.
+    let swapped = folder(&d, "swapped", "");
+    let overlay = swapped.join("overlay-add.tsv");
+    let mut text = std::fs::read(&overlay).unwrap();
+    let at = text.iter().rposition(u8::is_ascii_digit).unwrap();
+    text[at] = if text[at] == b'9' { b'8' } else { text[at] + 1 };
+    std::fs::write(&overlay, &text).unwrap();
+    assert_eq!(std::fs::metadata(&overlay).unwrap().len(), std::fs::metadata(dir.join("overlay-add.tsv")).unwrap().len(), "premise: the size is kept");
+    refused("overlay-add.tsv changed, the same size", &build(&swapped, &d.join("x.sjpi")), "lexicon-core.sjlx was not built from this overlay-add.tsv (SHA-256 differs)");
     assert!(!d.join("x.sjpi").exists(), "a refused build writes nothing");
     std::fs::remove_dir_all(&d).unwrap();
 }
