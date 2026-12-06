@@ -963,7 +963,7 @@ struct Cands {
     /// docs/spec/english-mixed.md §7.7: the last item is not a lexicon entry but the other reading of digit keys (the digits of a syllable
     /// that just closed, or the syllable of the last digit tokens). Judged by the item's index, never by a length field.
     dalt: Option<DigitAlt>,
-    /// docs/contracts/win-fix-e.md §3.1: locked starting syllable index for `key_scheme == 1` (`None` uses the legacy cursor-left range).
+    /// contract win-fix-e §3.1: locked starting syllable index for `key_scheme == 1` (`None` uses the legacy cursor-left range).
     anchor_start: Option<usize>,
 }
 
@@ -7813,7 +7813,7 @@ mod pool_recur_tests {
     }
 }
 
-/// ITEM-G2 step 1 (docs/contracts/item-g-lexicon-mmap.md §3.3): the bytes of every `Core` field of the shipped core, and whether the engine of
+/// ITEM-G2 step 1 (contract item-g-lexicon-mmap §3.3): the bytes of every `Core` field of the shipped core, and whether the engine of
 /// `pack_switch_bench memory` (mask 29, the models, the rerank on) has built the fuzzy tables. Prints only.
 #[cfg(test)]
 mod core_size {
