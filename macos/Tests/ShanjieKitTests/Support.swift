@@ -100,10 +100,16 @@ enum TestData {
     /// bundled boost table does not depend on the generated file. Without it the n-gram's first candidate for ㄒㄧㄣ ㄔㄠ is 新鈔. Typed as `medicalBoostKeys`.
     static let medicalBoostRow = "心超\tㄒㄧㄣ ㄔㄠ\tbase\tpin; X=新鈔\n"
     static let medicalBoostKeys = "vup tl "
+    /// The legal pack's one row, a made-up word the base lexicon cannot spell (same arrangement as `medicalPackRow`). Typed as `legalPackKeys`.
+    static let legalPackRow = "ㄆㄨˇ-ㄋㄚˋ-ㄙㄨˋ-ㄩㄢˋ\t普納訴願\t-6.60980192\tlegal\n"
+    static let legalPackKeys = "qj3s84nj4m04"
+    /// The legal pack's word-boost row for 公證 (a base-lexicon pair that loses to 公正 under the n-gram), written like `medicalBoostRow`. Typed as `legalBoostKeys`.
+    static let legalBoostRow = "公證\tㄍㄨㄥ ㄓㄥˋ\tbase\tpin; X=公正\n"
+    static let legalBoostKeys = "ej/ 5/4"
 
     /// Adds Resources/packs/acg-add.tsv (a symlink to the repo's pack) like the app bundle has it. Opt-in: tests
     /// that write their own pack file into `packs` must not get a link through which they would overwrite the repo's.
-    static func addBundledPack(to dir: URL, itPack: Bool = true, beautyPack: Bool = true, memePack: Bool = true, medicalPack: Bool = false) throws {
+    static func addBundledPack(to dir: URL, itPack: Bool = true, beautyPack: Bool = true, memePack: Bool = true, medicalPack: Bool = false, legalPack: Bool = false) throws {
         let packs = dir.appendingPathComponent("packs", isDirectory: true)
         try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
         // The IT+AI pack's one row (the selftest word, core/tests/engine_pack.rs): a real file, so the test does not depend on the generated data/packs/it-add.tsv.
@@ -114,6 +120,10 @@ enum TestData {
         if medicalPack {
             try medicalPackRow.write(to: packs.appendingPathComponent("medical-add.tsv"), atomically: true, encoding: .utf8)
             try medicalBoostRow.write(to: packs.appendingPathComponent("medical-boost.tsv"), atomically: true, encoding: .utf8)
+        }
+        if legalPack {
+            try legalPackRow.write(to: packs.appendingPathComponent("legal-add.tsv"), atomically: true, encoding: .utf8)
+            try legalBoostRow.write(to: packs.appendingPathComponent("legal-boost.tsv"), atomically: true, encoding: .utf8)
         }
         try FileManager.default.createSymbolicLink(at: packs.appendingPathComponent("acg-add.tsv"),
                                                    withDestinationURL: repo.appendingPathComponent("data/packs/acg-add.tsv"))

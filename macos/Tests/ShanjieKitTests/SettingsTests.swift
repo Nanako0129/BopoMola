@@ -18,7 +18,7 @@ final class SettingsTests: XCTestCase {
         var model: SettingsModel
         var controller: Controller
         var layout: MemoryLayoutStore, demote: MemoryDemoteStore, prediction: MemoryPredictionStore, abbreviation: MemoryAbbreviationStore, english: MemoryEnglishStore
-        var acg: MemoryAcgPackStore, quote: MemoryQuotePackStore, tint: MemoryGlassTintStore, beauty: MemoryBeautyPackStore, meme: MemoryMemePackStore, medical: MemoryMedicalPackStore
+        var acg: MemoryAcgPackStore, quote: MemoryQuotePackStore, tint: MemoryGlassTintStore, beauty: MemoryBeautyPackStore, meme: MemoryMemePackStore, medical: MemoryMedicalPackStore, legal: MemoryLegalPackStore
         var dialogs: FakeDialogs
         var shift: MemoryShiftToggleStore
     }
@@ -26,13 +26,13 @@ final class SettingsTests: XCTestCase {
     private func rig(secure: Bool = false, learning: URL? = nil, savedQuote: Bool? = nil) -> Rig {
         let shift = MemoryShiftToggleStore()
         let layout = MemoryLayoutStore(), demote = MemoryDemoteStore(), prediction = MemoryPredictionStore(), abbreviation = MemoryAbbreviationStore()
-        let acg = MemoryAcgPackStore(), quote = MemoryQuotePackStore(savedQuote), beauty = MemoryBeautyPackStore(), meme = MemoryMemePackStore(), medical = MemoryMedicalPackStore(), tint = MemoryGlassTintStore(), dialogs = FakeDialogs(), english = MemoryEnglishStore(false)  // saved off: the default is on (docs/spec/english-mixed.md §1.1, §11), the tests below start from off
+        let acg = MemoryAcgPackStore(), quote = MemoryQuotePackStore(savedQuote), beauty = MemoryBeautyPackStore(), meme = MemoryMemePackStore(), medical = MemoryMedicalPackStore(), legal = MemoryLegalPackStore(), tint = MemoryGlassTintStore(), dialogs = FakeDialogs(), english = MemoryEnglishStore(false)  // saved off: the default is on (docs/spec/english-mixed.md §1.1, §11), the tests below start from off
         let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { secure }, layoutStore: layout,
                           learningDirectory: learning, dialogs: dialogs, demoteStore: demote, predictionStore: prediction, abbreviationStore: abbreviation, englishStore: english,
-                          acgPackStore: acg, quotePackStore: quote, glassTintStore: tint, candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), beautyPackStore: beauty, memePackStore: meme, medicalPackStore: medical, shiftToggleStore: shift)
+                          acgPackStore: acg, quotePackStore: quote, glassTintStore: tint, candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), beautyPackStore: beauty, memePackStore: meme, medicalPackStore: medical, legalPackStore: legal, shiftToggleStore: shift)
         XCTAssertNotNil(shell.engine)
         return Rig(shell: shell, model: SettingsModel(shell: shell), controller: Controller(shell),
-                   layout: layout, demote: demote, prediction: prediction, abbreviation: abbreviation, english: english, acg: acg, quote: quote, tint: tint, beauty: beauty, meme: meme, medical: medical, dialogs: dialogs, shift: shift)
+                   layout: layout, demote: demote, prediction: prediction, abbreviation: abbreviation, english: english, acg: acg, quote: quote, tint: tint, beauty: beauty, meme: meme, medical: medical, legal: legal, dialogs: dialogs, shift: shift)
     }
 
     private func item(_ r: Rig, _ a: MenuEntry.Action) -> MenuEntry? { r.controller.session.menu.first { $0.action == a } }
@@ -451,6 +451,44 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(r.shell.packMask, 29)
         XCTAssertNil(line())
         XCTAssertNotEqual(typed(r), "普納藥針", "off again")
+    }
+
+    /// docs/spec/lexicon-and-packs.md §4.2: the same for `legalPack`: off when never set, the window switch stores the choice and takes only its own bit (64), the menu line and the typed result follow.
+    func testLegalPackSwitchFromTheWindowReachesStoreMaskAndTypedResult() throws {
+        let packs = resources.appendingPathComponent("packs")
+        try FileManager.default.createDirectory(at: packs, withIntermediateDirectories: true)
+        try TestData.legalPackRow.write(to: packs.appendingPathComponent("legal-add.tsv"), atomically: true, encoding: .utf8)
+        let typed = { (r: Rig) -> String in
+            r.controller.session.activate()
+            r.controller.type(TestData.legalPackKeys)
+            let marked = r.controller.client.marked
+            r.controller.press(Keys.esc)
+            return marked
+        }
+        let r = rig()
+        let before = r.shell.engine
+        let line = { r.controller.session.menu.packLines }
+        XCTAssertNil(r.legal.legalPack)
+        XCTAssertFalse(r.model.legalPack, "default off")
+        XCTAssertEqual(r.shell.packMask, 29, "an unset legalPack is not in the mask")
+        XCTAssertNil(line())
+        XCTAssertNotEqual(typed(r), "普納訴願", "off: the base lexicon cannot spell the word")
+        r.model.setLegalPack(true)
+        XCTAssertEqual(r.legal.legalPack, true)
+        XCTAssertTrue(r.model.legalPack)
+        XCTAssertTrue(r.shell.engine !== before, "no rebuild")
+        XCTAssertEqual(r.shell.packMask, 29 | CoreEngine.packLegal, "only its own bit is added")
+        XCTAssertEqual(line(), ["法律與法規詞"], "the menu line follows the switch")
+        XCTAssertEqual(typed(r), "普納訴願", "on: the rebuilt engine got the pack")
+        let again = r.shell.engine
+        r.model.setLegalPack(true)
+        XCTAssertTrue(r.shell.engine === again, "the same value must not rebuild")
+        r.model.setLegalPack(false)
+        XCTAssertEqual(r.legal.legalPack, false)
+        XCTAssertFalse(r.model.legalPack)
+        XCTAssertEqual(r.shell.packMask, 29)
+        XCTAssertNil(line())
+        XCTAssertNotEqual(typed(r), "普納訴願", "off again")
     }
 
     /// docs/spec/lexicon-and-packs.md §4.2: the window shows the grey data-date line under the switch, also with the pack off; the menu does not.

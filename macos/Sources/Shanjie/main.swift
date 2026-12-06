@@ -218,6 +218,15 @@ final class DefaultsMedicalPackStore: MedicalPackStore {
     }
 }
 
+/// The "法律與法規詞" switch (docs/spec/lexicon-and-packs.md §4.2), key `legalPack` in the same domain; absent means **off**.
+@MainActor
+final class DefaultsLegalPackStore: LegalPackStore {
+    var legalPack: Bool? {
+        get { UserDefaults.standard.object(forKey: "legalPack") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "legalPack") }
+    }
+}
+
 /// The 單按 Shift 切換中英 switch (docs/spec/keys-and-composition.md §9.1), key `shiftToggle` in the same domain; absent means off (docs/spec/english-mixed.md §10.1; on before that).
 @MainActor
 final class DefaultsShiftToggleStore: ShiftToggleStore {
@@ -388,7 +397,7 @@ func runServer() -> Never {
         rerankStore: DefaultsRerankStore(), rerankRunner: QueueRerankRunner(),
         profileModeStore: DefaultsProfileModeStore(), appProfileStore: DefaultsAppProfileStore(), packBuilder: QueuePackBuilder(), fuzzyStore: DefaultsFuzzyStore(),
         // 可省略韻母 is offered (default off); the constant is in ShanjieKit so the tests can read the value the app passes.
-        showsAbbreviation: Shell.shipsAbbreviation, spacingStore: DefaultsSpacingStore(), itPackStore: DefaultsItPackStore(), beautyPackStore: DefaultsBeautyPackStore(), memePackStore: DefaultsMemePackStore(), medicalPackStore: DefaultsMedicalPackStore(),
+        showsAbbreviation: Shell.shipsAbbreviation, spacingStore: DefaultsSpacingStore(), itPackStore: DefaultsItPackStore(), beautyPackStore: DefaultsBeautyPackStore(), memePackStore: DefaultsMemePackStore(), medicalPackStore: DefaultsMedicalPackStore(), legalPackStore: DefaultsLegalPackStore(),
         shiftToggleStore: DefaultsShiftToggleStore(), shiftHint: ShiftHintAdapter(),
         englishNoticeStore: DefaultsEnglishNoticeStore(), englishNotice: EnglishNoticeAdapter(), diagLogStore: DefaultsDiagLogStore(),
         // docs/spec/macos-shell.md §13.1: the only place the real counter is passed; no permission needed.

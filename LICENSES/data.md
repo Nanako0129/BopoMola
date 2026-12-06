@@ -56,6 +56,8 @@
 | `data/packs/beauty-exclude.tsv` | 人工審後剔除的字串與剔除類別。建置輸入 | CC0 | — |
 | `data/packs/medical-add.tsv`、`data/packs/medical-boost.tsv`、`data/packs/medical-sources.tsv`、`data/packs/medical.json` | 由 `tools/build_meme_pack.py --pack medical` 產生（`docs/spec/lexicon-and-packs.md` §10）：只收詞（字串）與讀音，不收定義、說明或內文。候選來源：國家教育研究院醫學、中醫等學術名詞資料集的中文名稱；衛生福利部食品藥物管理署「全部藥品許可證資料集」有效許可證的中文品名；中文維基醫學相關分類的條目標題；台灣公開論壇（論壇 A）醫療討論區挖出的字串；外部語言模型建議的字串；`medical-manual.tsv`。收錄依論壇 A 的用量，每個詞的來源代號在 `medical-sources.tsv`；`medical.json` 記版號、各來源與下載檔、計數檔的雜湊。原始下載不進 repo。隨 App 內附，設定裡可開關（預設關）；`medical-boost.tsv` 是開著時才讀的詞包加分表 | **CC BY-SA 4.0**；國家教育研究院與衛生福利部食品藥物管理署的資料依政府資料開放授權條款第 1 版釋出（https://data.gov.tw/license ） | Wikipedia 貢獻者；國家教育研究院；衛生福利部食品藥物管理署。標示寫進 App 的 `Resources/LICENSES/CC-BY-SA-4.0-attribution.txt` |
 | `data/packs/medical-manual.tsv`、`data/packs/medical-collisions.tsv`、`data/packs/medical-readings.tsv`、`data/packs/medical-exclude.tsv` | 醫學詞包的手寫清單（詞、類別、備註、可選的指定標記）、同音衝突的處置、人工確認過的讀音（詞、讀音、依據）與人工審後剔除的字串與剔除類別。建置輸入 | CC0 | — |
+| `data/packs/legal-add.tsv`、`data/packs/legal-boost.tsv`、`data/packs/legal-sources.tsv`、`data/packs/legal.json` | 由 `tools/build_meme_pack.py --pack legal` 產生（`docs/spec/lexicon-and-packs.md` §10）：只收詞（字串）與讀音，不收定義、說明或內文。候選來源：法務部「中文法規_法律資料檔」與「中文法規_命令資料檔」裡現行法規的名稱與條文用語；中文維基法律相關分類的條目標題；台灣公開論壇（論壇 A）法律討論區挖出的字串；外部語言模型建議的字串。收錄依論壇 A 的用量，每個詞的來源代號在 `legal-sources.tsv`；`legal.json` 記版號、各來源與下載檔、計數檔的雜湊。原始下載不進 repo。隨 App 內附，設定裡可開關（預設關）；`legal-boost.tsv` 是開著時才讀的詞包加分表 | **CC BY-SA 4.0**；法務部的資料依政府資料開放授權條款第 1 版釋出（https://data.gov.tw/license ） | Wikipedia 貢獻者；法務部。標示寫進 App 的 `Resources/LICENSES/CC-BY-SA-4.0-attribution.txt` |
+| `data/packs/legal-collisions.tsv`、`data/packs/legal-readings.tsv`、`data/packs/legal-exclude.tsv` | 法律詞包的同音衝突處置、人工確認過的讀音（詞、讀音、依據）與分類及人工審後剔除的字串與剔除類別。建置輸入 | CC0 | — |
 
 ## 模型檔（不在 git，GitHub Release 附件）
 
@@ -97,6 +99,7 @@
 | `eval/dev/meme/words.txt`、`words-all.txt`、`embedded.txt` | 迷因詞包本身的檢查集：`words.txt` 從 `meme-add.tsv` 抽詞（固定種子 20261025，不到 60 個就全收），`words-all.txt` 是詞包全部的詞，`embedded.txt` 是把每個詞嵌進固定前後文的句子，一列一詞或一句，讀音取自建置用的讀音 | CC BY-SA 4.0，與 `meme-add.tsv` 相同 | 迷因 Wiki 貢獻者、PTT 鄉民百科貢獻者（Fandom）、Wikipedia 貢獻者 |
 | `eval/dev/beauty/words.txt` | 美妝詞包本身的檢查集：從 `beauty-add.tsv` 抽 60 個詞（固定種子 20261108），一列一詞、沒有前文，讀音取自建置用的讀音 | CC0 | — |
 | `eval/dev/medical/words.txt`、`words-all.txt`、`examples.txt` | 醫學詞包本身的檢查集：`words.txt` 從詞包依四類比例抽 60 個詞（固定種子 20261207），`words-all.txt` 是詞包全部的列的詞加加分表全部的詞，`examples.txt` 是五個指定詞；一列一詞、沒有前文，讀音取自建置用的讀音 | CC BY-SA 4.0，與 `medical-add.tsv` 相同 | Wikipedia 貢獻者；國家教育研究院；衛生福利部食品藥物管理署 |
+| `eval/dev/legal/words.txt`、`words-all.txt`、`examples.txt` | 法律詞包本身的檢查集：`words.txt` 從詞包依四類比例抽 60 個詞（固定種子 20261208），`words-all.txt` 是詞包全部的列的詞加加分表全部的詞，`examples.txt` 是照 `words.txt` 順序挑出的三個例子（出貨設定下不開詞包時錯、開了對）；一列一詞、沒有前文，讀音取自建置用的讀音 | CC BY-SA 4.0，與 `legal-add.tsv` 相同 | Wikipedia 貢獻者；法務部 |
 | `eval/dev/acg/*.txt` | Wikidata 的 zh-tw 標籤（作品名、角色、角色名片段，sitelink 數最多者），讀音由 `tools/readings.py` 產生 | CC0（Wikidata 的資料授權） | — |
 | `eval/dev/acg/recent.txt` | 2026 年作品與角色名 23 個的中文維基百科條目，逐一對照條目確認；讀音由 `tools/readings.py` 產生 | **CC BY-SA 4.0** | Wikipedia 貢獻者 |
 | `eval/dev/acg/interpunct.txt` | 動漫詞包的檢查集：從含間隔號、角色列表條目整頁的角色名依作品分層抽 40 個（固定種子 20261010；`tools/readings.py` 標 CHECK、讀音有疑義的詞不抽），加 5 個指定詞共 45 列；名字取自中文維基百科的角色列表條目（revision 記在 `acg-sources.tsv`），讀音由 `tools/readings.py` 產生 | **CC BY-SA 4.0** | Wikipedia 貢獻者 |
