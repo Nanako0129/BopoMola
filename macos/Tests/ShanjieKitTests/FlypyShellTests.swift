@@ -1,0 +1,111 @@
+import AppKit
+import XCTest
+@testable import ShanjieKit
+
+/// Flypy (小鶴雙拼) integration inside `ShanjieKit`: menu selection, SettingsModel toggles,
+/// key dispatch / Space commit / Enter raw ASCII commit, and rerank wait rules.
+@MainActor
+final class FlypyShellTests: XCTestCase {
+    private var resources: URL!
+
+    override func setUp() async throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("shanjie-flypy-res-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        if fm.fileExists(atPath: dir.path) {
+            try? fm.removeItem(at: dir)
+        }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let repoLex = TestData.repo.appendingPathComponent("data/lexicon", isDirectory: true)
+        for name in ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv", "rerank-protect.tsv"] {
+            let src = repoLex.appendingPathComponent(name)
+            if fm.fileExists(atPath: src.path) {
+                try fm.createSymbolicLink(at: dir.appendingPathComponent(name), withDestinationURL: src)
+            } else if name == "demote.tsv" {
+                try Data().write(to: dir.appendingPathComponent(name))
+            }
+        }
+        resources = dir
+    }
+
+    override func tearDown() async throws {
+        if let dir = resources {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    private func makeShell(layout: String? = "flypy") -> (Shell, MemoryLayoutStore) {
+        let layoutStore = MemoryLayoutStore(layout)
+        let shell = Shell(
+            resources: resources,
+            panel: FakePanel(),
+            isSecureInput: { false },
+            layoutStore: layoutStore,
+            learningDirectory: nil,
+            dialogs: FakeDialogs(),
+            demoteStore: MemoryDemoteStore(),
+            predictionStore: MemoryPredictionStore(),
+            abbreviationStore: MemoryAbbreviationStore(),
+            englishStore: MemoryEnglishStore(overwrite: true),
+            acgPackStore: MemoryAcgPackStore(),
+            quotePackStore: MemoryQuotePackStore(),
+            glassTintStore: MemoryGlassTintStore(),
+            candidateOrientationStore: MemoryCandidateOrientationStore(),
+            rerankStore: MemoryRerankStore(),
+            rerankRunner: HeldRerankRunner(),
+            profileModeStore: MemoryProfileModeStore(),
+            appProfileStore: MemoryAppProfileStore(),
+            fuzzyStore: MemoryFuzzyStore(),
+            spacingStore: MemorySpacingStore()
+        )
+        XCTAssertNotNil(shell.engine)
+        return (shell, layoutStore)
+    }
+
+    func testMenuAndSettingsModelExposeFlypyAndDisableZhuyinOnlyToggles() {
+        let (shell, layoutStore) = makeShell(layout: nil)
+        let controller = Controller(shell)
+        let model = SettingsModel(shell: shell)
+
+        XCTAssertEqual(shell.layout, .standard)
+        XCTAssertTrue(model.englishEnabled)
+        XCTAssertTrue(model.fuzzyAdjacentEnabled)
+        XCTAssertTrue(model.fuzzyOneSymEnabled)
+        XCTAssertTrue(model.abbreviationEnabled)
+
+        XCTAssertTrue(controller.session.menu.contains { $0.title == "小鶴雙拼" && $0.action == .layout(.flypy) && !$0.checked })
+
+        controller.session.perform(.layout(.flypy))
+        XCTAssertEqual(shell.layout, .flypy)
+        XCTAssertEqual(layoutStore.layout, "flypy")
+        XCTAssertTrue(controller.session.menu.contains { $0.action == .layout(.flypy) && $0.checked })
+
+        XCTAssertFalse(model.englishEnabled, "中英混打 disabled in Flypy")
+        XCTAssertFalse(model.fuzzyAdjacentEnabled, "鄰鍵打錯 disabled in Flypy")
+        XCTAssertFalse(model.fuzzyOneSymEnabled, "單一注音打錯 disabled in Flypy")
+        XCTAssertFalse(model.abbreviationEnabled, "可省略韻母 disabled in Flypy")
+        let abbrEntry = controller.session.menu.first { $0.action == .toggleAbbreviation }
+        XCTAssertEqual(abbrEntry?.enabled, false)
+    }
+
+    func testFlypyTypingSpaceCommitAndEnterRawAscii() {
+        let (shell, _) = makeShell(layout: "flypy")
+        let controller = Controller(shell)
+        controller.session.activate()
+
+        controller.type("nihc")
+        XCTAssertEqual(controller.client.marked, "你好")
+        XCTAssertTrue(controller.panel.visible)
+        XCTAssertEqual(controller.panel.items.first, "你好")
+        XCTAssertEqual(controller.panel.selected, 0)
+
+        controller.press(Keys.space)
+        XCTAssertEqual(controller.client.text, "你好")
+        XCTAssertEqual(controller.client.marked, "")
+        XCTAssertFalse(controller.panel.visible)
+
+        controller.type("nihc")
+        controller.press(Keys.enter)
+        XCTAssertEqual(controller.client.text, "你好nihc")
+        XCTAssertEqual(controller.client.marked, "")
+    }
+}

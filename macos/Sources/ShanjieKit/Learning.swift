@@ -315,11 +315,12 @@ extension Session {
         }
         items.append(MenuEntry(title: "標準鍵盤", action: .layout(.standard), checked: layout == .standard))
         items.append(MenuEntry(title: "倚天鍵盤", action: .layout(.eten), checked: layout == .eten))
+        items.append(MenuEntry(title: "小鶴雙拼", action: .layout(.flypy), checked: layout == .flypy))
         items.append(MenuEntry(title: T.demote, action: .toggleDemote, checked: shell.demoteOn))
         items.append(MenuEntry(title: T.prediction, action: .togglePrediction, checked: shell.predictionOn))
-        // Greyed while the prediction row is off: the units it makes can only be resolved from the row (docs/spec/prediction.md §6).
+        // Greyed while the prediction row is off or in Flypy: the units it makes are Zhuyin-only (docs/spec/prediction.md §6).
         if shell.showsAbbreviation {
-            items.append(MenuEntry(title: T.abbreviation, action: .toggleAbbreviation, checked: shell.abbreviationOn, enabled: shell.predictionOn))
+            items.append(MenuEntry(title: T.abbreviation, action: .toggleAbbreviation, checked: shell.abbreviationOn, enabled: shell.abbreviationEnabled))
         }
         // docs/spec/english-mixed.md §1.1, §11: after 即時預測 and before 語意校正, where 可省略韻母 sits (shown in the app; a shell built with
         // showsAbbreviation false has it follow 即時預測 directly); greyed (checkmark kept) when the layout is Eten.

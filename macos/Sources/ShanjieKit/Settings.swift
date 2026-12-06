@@ -94,6 +94,8 @@ public final class SettingsModel: ObservableObject {
     /// value is kept).
     @Published public private(set) var fuzzyFlags: UInt32 = 0
     @Published public private(set) var fuzzyAdjacentEnabled = true
+    @Published public private(set) var fuzzyOneSymEnabled = true
+    @Published public private(set) var abbreviationEnabled = true
     /// The 變調與口語讀音 checkbox in the same section (docs/spec/decoder.md §6.6: third-tone and colloquial sandhi, one switch), default on.
     @Published public private(set) var tone3 = true
     /// The checkbox's title and the sentence about it in the section's note (the settings window shows both; Tone3ShellTests pins them).
@@ -198,6 +200,8 @@ public final class SettingsModel: ObservableObject {
         englishEnabled = shell.englishEnabled
         fuzzyFlags = shell.fuzzyFlags
         fuzzyAdjacentEnabled = shell.fuzzyAdjacentEnabled
+        fuzzyOneSymEnabled = shell.fuzzyOneSymEnabled
+        abbreviationEnabled = shell.abbreviationEnabled
         tone3 = shell.tone3On
         englishOverwrite = shell.englishOverwriteOn
         englishOverwriteEnabled = shell.englishOverwriteEnabled

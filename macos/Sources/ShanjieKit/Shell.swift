@@ -148,8 +148,15 @@ public protocol CandidatePanel: AnyObject {
 public enum InputMode: String, Sendable {
     case standard
     case eten
+    case flypy
 
-    var layout: UInt32 { self == .standard ? 0 : 1 }
+    var layout: UInt32 {
+        switch self {
+        case .standard: 0
+        case .eten: 1
+        case .flypy: 2
+        }
+    }
 }
 
 /// Where the chosen layout is kept (docs/spec/macos-shell.md §7): the raw value of an `InputMode`. The app keeps
@@ -1006,8 +1013,11 @@ public final class Shell {
     /// shadow in the Eten layout, docs/spec/english-mixed.md §1.2, so the switch would do nothing there). The checkmark still shows the choice.
     var englishEnabled: Bool { mode == .standard }
     /// The adjacent-key checkbox of 模糊輸入: the core's neighbour table is the standard layout's keyboard, so bit 4 does nothing
-    /// in the Eten layout and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
+    /// in the Eten or Flypy layout and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
     var fuzzyAdjacentEnabled: Bool { mode == .standard }
+    /// The one-symbol typo checkbox and abbreviation composer only apply to Zhuyin layouts (`standard` / `eten`).
+    var fuzzyOneSymEnabled: Bool { mode != .flypy }
+    var abbreviationEnabled: Bool { mode != .flypy && predictionOn }
     /// The 重打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
     var englishOverwriteEnabled: Bool { englishEnabled && englishOn }
     /// The 依按鍵順序判斷英文 choice is greyed on the same condition as the overwrite choice.
@@ -1050,6 +1060,8 @@ public final class Shell {
     /// The `selected` of what the panel shows now (-1: no candidate window and no entered prediction row, also after it hid).
     /// Enter does not wait for a rerank while it is >= 0: the core applies none then (docs/spec/keys-and-composition.md §7.3).
     private(set) var candidateSelected = -1
+    private(set) var candidateFirst = 0
+    private(set) var candidateColumns = 0
     var verticalOpen: Bool { shownVertical == VerticalLayout.candidates }
     /// Posted (object: this shell) after any setting changes, from the menu or the settings window;
     /// the window's model re-reads on it (docs/spec/macos-shell.md §9.3).
@@ -1633,7 +1645,7 @@ public final class Shell {
     func waitForRerank(session: Session) {
         func mine(_ s: Session?, _ e: CoreEngine?) -> Bool { s === session && e != nil && e === engine }
         func relevant() -> Bool {
-            rerankOn && composing && candidateSelected < 0
+            rerankOn && composing && (mode == .flypy ? (candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0) : candidateSelected < 0)
                 && (rerankRunning.map { mine($0.session, $0.engine) } ?? false || rerankPending.map { mine($0.session, $0.engine) } ?? false)
         }
 #if SHANJIE_TIMING
@@ -2069,6 +2081,8 @@ public final class Shell {
         let notes = list.map { names[$0] }
         shownVertical = vertical
         candidateSelected = selected
+        candidateFirst = first
+        candidateColumns = columns
         hintShown = false
         rowShown = selected < 0 && !list.isEmpty
         endPredWait()
@@ -2084,6 +2098,8 @@ public final class Shell {
     func showHint(lineRect: NSRect?, appearance: NSAppearance?, level: Int) {
         shownVertical = candidateVertical ? VerticalLayout.predictions : 0
         candidateSelected = -1
+        candidateFirst = 0
+        candidateColumns = 0
         hintShown = true
         rowShown = false
         endPredWait()
@@ -2098,6 +2114,8 @@ public final class Shell {
         hintShown = false
         shownVertical = 0
         candidateSelected = -1
+        candidateFirst = 0
+        candidateColumns = 0
         rowShown = false
         endPredWait()
         panel.hide()
@@ -2208,8 +2226,8 @@ public final class Session {
             return false
         }
         // docs/spec/keys-and-composition.md §7.3: after claim/applyProfile/syncAscii (a profile change would stale the job), right before
-        // the Enter reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
-        if key.kind == KeyMap.enter { shell.waitForRerank(session: self) }
+        // the commit key (Space in Flypy, Enter otherwise) reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
+        if key.kind == (shell.mode == .flypy ? KeyMap.space : KeyMap.enter) { shell.waitForRerank(session: self) }
         return send(key)
     }
 
