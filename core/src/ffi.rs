@@ -241,6 +241,7 @@ pub unsafe extern "C" fn shanjie_engine_new_packs(
         let layout = match layout {
             0 => Layout::Standard,
             1 => Layout::Eten,
+            2 => Layout::Flypy,
             _ => return SHANJIE_ERR_INVALID,
         };
         if packs & !PACK_ALL != 0 {
@@ -317,6 +318,7 @@ pub unsafe extern "C" fn shanjie_engine_new_shared(
         let layout = match layout {
             0 => Layout::Standard,
             1 => Layout::Eten,
+            2 => Layout::Flypy,
             _ => return SHANJIE_ERR_INVALID,
         };
         if packs & !PACK_ALL != 0 {
@@ -2143,7 +2145,7 @@ mod tests {
         assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 0, ptr::null_mut()) } == 1, "new out NULL");
         assert!(unsafe { shanjie_engine_new(ptr::null(), 0, &mut e) } == 1 && e.is_null(), "new dir NULL");
         e = sentinel();
-        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 2, &mut e) } == 2 && e.is_null(), "new layout");
+        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 3, &mut e) } == 2 && e.is_null(), "new layout");
         e = sentinel();
         assert!(unsafe { shanjie_engine_new(bad_utf8.as_ptr(), 0, &mut e) } == 2 && e.is_null(), "new non-UTF-8");
         e = sentinel();
@@ -3911,7 +3913,7 @@ mod tests {
         assert!(call(ptr::null(), 0, pk.as_ptr(), 1) == (1, ptr::null_mut()), "shared NULL");
         assert!(call(sh, 0, ptr::null(), 1) == (1, ptr::null_mut()), "packs_dir NULL with a mask");
         assert!(unsafe { shanjie_engine_new_shared(sh, 0, pk.as_ptr(), 1, ptr::null_mut()) } == 1, "out NULL");
-        assert!(call(sh, 2, pk.as_ptr(), 1) == (2, ptr::null_mut()), "layout 2");
+        assert!(call(sh, 3, pk.as_ptr(), 1) == (2, ptr::null_mut()), "layout 3");
         assert!(call(sh, 0, pk.as_ptr(), 128) == (2, ptr::null_mut()), "an unknown mask bit (the first one above the legal pack's 64)");
         assert!(call(sh, 0, pk.as_ptr(), PACK_ALL | 128) == (2, ptr::null_mut()), "an unknown mask bit beside the known ones");
         let bad_utf8 = CString::new(vec![0xffu8, 0xfe]).unwrap();
@@ -4061,6 +4063,58 @@ mod tests {
     fn half_punct_through_the_c_abi() {
         let (ok, out, err) = run_child("child_half_punct", false);
         assert!(ok, "half_punct child failed: {out}{err}");
+        assert!(out.contains("1 passed"), "child test actually ran");
+        assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
+    }
+
+    #[test]
+    fn child_flypy() {
+        if !is_child("child_flypy") {
+            return;
+        }
+        let dir = tiny_dir(
+            "flypy",
+            "\
+ㄋㄧˇ 你 -1.5
+ㄏㄠˇ 好 -1.4
+ㄋㄧˇ-ㄏㄠˇ 你好 -1.0
+".as_bytes(),
+        );
+        let dir_c = CString::new(dir.to_str().unwrap()).unwrap();
+        let mut e: *mut ShanjieEngine = ptr::null_mut();
+        assert_eq!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 2, &mut e) }, 0);
+        assert!(!e.is_null());
+
+        let send_k = |ch: char, kind: u32| -> (i32, String, String, i32) {
+            let mut o: *mut ShanjieOutput = ptr::null_mut();
+            let k = ShanjieKey { kind, ch: ch as u32, modifiers: 0 };
+            let rc = unsafe { shanjie_engine_key(e, k, &mut o) };
+            assert_eq!(rc, 0);
+            assert!(!o.is_null());
+            let out = unsafe { &*o };
+            let pre = unsafe { CStr::from_ptr(out.preedit) }.to_string_lossy().into_owned();
+            let commit = unsafe { CStr::from_ptr(out.commit) }.to_string_lossy().into_owned();
+            let sel = out.candidate_selected;
+            unsafe { shanjie_output_free(o) };
+            (rc, pre, commit, sel)
+        };
+
+        for ch in ['n', 'i', 'h', 'c'] {
+            assert_eq!(send_k(ch, CHAR).0, 0);
+        }
+        let (rc, pre, commit, _) = send_k(' ', SPACE);
+        assert_eq!(rc, 0);
+        assert!(pre.is_empty());
+        assert_eq!(commit, "你好");
+
+        unsafe { shanjie_engine_free(e) };
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn flypy_through_the_c_abi() {
+        let (ok, out, err) = run_child("child_flypy", false);
+        assert!(ok, "flypy child failed: {out}{err}");
         assert!(out.contains("1 passed"), "child test actually ran");
         assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
     }
