@@ -8,6 +8,7 @@ pub mod english_auto;
 pub mod english_next;
 pub mod eval;
 pub mod ffi;
+pub mod flypy;
 pub mod fuzzy;
 pub mod learn;
 pub mod learn_store;
@@ -115,6 +116,8 @@ pub struct Lexicon {
     /// Fuzzy input tables (docs/spec/decoder.md §6.2), built once, at the first lookup that needs them (`tol`): a
     /// lexicon that is only ever read without fuzzy input never builds them.
     tol: OnceLock<fuzzy::Tolerance>,
+    /// Lazy toneless Bopomofo index for Xiaohe Shuangpin (`flypy`), built once on first Flypy lookup.
+    toneless: OnceLock<flypy::TonelessIndex>,
 }
 
 /// A core's tables as the builder makes them (layout in docs/spec/lexicon-and-packs.md §1.3): syllables are interned ids; readings are sorted
@@ -1076,7 +1079,7 @@ fn bit(bits: &[u64], p: usize) -> bool {
 impl Lexicon {
     /// The lexicon of a core alone (no layer).
     fn over(core: Arc<Core>) -> Lexicon {
-        Lexicon { max_len: core.max_len, manual: Arc::new(core.manual.clone()), core, layer: None, tol: OnceLock::new() }
+        Lexicon { max_len: core.max_len, manual: Arc::new(core.manual.clone()), core, layer: None, tol: OnceLock::new(), toneless: OnceLock::new() }
     }
 
     /// This lexicon without its layer (the same core, shared; no rerank-protect rows).
@@ -1358,7 +1361,7 @@ impl Lexicon {
         if !new_names.is_empty() {
             l.syl_names = core.syl_names.iter().cloned().chain(new_names).collect();
         }
-        Ok(Lexicon { max_len, core: self.core.clone(), layer: Some(l), manual: Arc::new(manual), tol: OnceLock::new() })
+        Ok(Lexicon { max_len, core: self.core.clone(), layer: Some(l), manual: Arc::new(manual), tol: OnceLock::new(), toneless: OnceLock::new() })
     }
 
     /// How many entries the layer holds (0 without one), and of them how many are copies of core entries.
@@ -1539,6 +1542,29 @@ impl Lexicon {
         let ids: Vec<u32> = syls.iter().map(|s| c.syl_ids.get(s).or_else(|| c.colloq_syls.get(s)).copied().unwrap_or(u32::MAX)).collect();
         let i = search(c.n_colloq(), |i| c.key_of(&c.colloq_reading(i)).cmp_ids(&ids)).ok()?;
         Some(c.colloq_range_of(i))
+    }
+    /// Lazy toneless index for Flypy (Xiaohe Shuangpin), built once on first lookup.
+    pub fn toneless(&self) -> &flypy::TonelessIndex {
+        self.toneless.get_or_init(|| flypy::TonelessIndex::build(self))
+    }
+    pub(crate) fn reading_key_names(&self, r: usize) -> Vec<String> {
+        let names = self.syl_names();
+        self.key_of(r).iter().map(|s| names[s as usize].clone()).collect()
+    }
+    pub(crate) fn n_colloq(&self) -> usize {
+        self.core.n_colloq()
+    }
+    pub(crate) fn colloq_entry(&self, i: usize) -> (Vec<String>, std::ops::Range<usize>) {
+        let c = &self.core;
+        let name = |s: u32| {
+            c.syl_names
+                .get(s as usize)
+                .cloned()
+                .or_else(|| c.colloq_syls.iter().find(|&(_, &id)| id == s).map(|(n, _)| n.clone()))
+                .expect("a colloquial syllable")
+        };
+        let key = c.key_of(&c.colloq_reading(i)).iter().map(name).collect();
+        (key, c.colloq_range_of(i))
     }
     /// Whether `w` came in through overlay-add.tsv or an enabled pack and mcbpmf-data.txt lacks it: the words the colloquial term's k counts
     /// (`colloquial::Colloquial::k`). Sandhi, names and `--extra-overlay` rows do not count. The layer's own table first, then the core's.
@@ -2195,6 +2221,247 @@ pub fn decode_beam(
         return Err(Error::NoPath { len: n });
     }
     Ok(out.into_iter().map(|(s, _, w)| (s, w)).collect())
+}
+
+/// Unigram beam decoder over complete Flypy (`Full`) segments (used when no LM is loaded).
+/// Each item in a winning path carries `(word, span_len, toned_reading, is_fuzzy_sound)`.
+pub fn decode_beam_toneless(
+    lex: &Lexicon,
+    segs: &[flypy::FlySeg],
+    beam: usize,
+    colloq: bool,
+    fuzzy: u32,
+) -> Result<Vec<(f64, Vec<(String, usize, Vec<String>, bool)>)>, Error> {
+    let n = segs.len();
+    if n == 0 {
+        return Err(Error::NoPath { len: 0 });
+    }
+    let tl = lex.toneless();
+    let sound_mask = fuzzy & fuzzy::FUZZY_SOUND;
+    let mut hyps: Vec<Vec<(f64, String, Vec<(String, usize, Vec<String>, bool)>)>> = vec![Vec::new(); n + 1];
+    hyps[0].push((0.0, String::new(), Vec::new()));
+
+    for i in 1..=n {
+        let mut cand: Vec<(f64, String, Vec<(String, usize, Vec<String>, bool)>)> = Vec::new();
+        let mut idx: HashMap<String, usize> = HashMap::new();
+        for l in 1..=lex.max_len.min(i) {
+            if hyps[i - l].is_empty() {
+                continue;
+            }
+            let combos = tl.span_body_combos(&segs[i - l..i]);
+            if combos.is_empty() {
+                continue;
+            }
+            let mut exact_words: HashSet<&str> = HashSet::new();
+            let mut exact_entries: Vec<(&str, f64, Vec<String>, bool)> = Vec::new();
+            let mut seen_pair: HashSet<(&str, Vec<String>)> = HashSet::new();
+
+            for combo in &combos {
+                for &sid in tl.find_exact(combo) {
+                    if sid.is_colloq() && !colloq {
+                        continue;
+                    }
+                    let (reading, range) = if sid.is_colloq() {
+                        lex.colloq_entry(sid.id())
+                    } else {
+                        (lex.reading_key_names(sid.id()), lex.range(sid.id()))
+                    };
+                    for p in range.take(PER_KEY) {
+                        let word = lex.word(p);
+                        if seen_pair.insert((word, reading.clone())) {
+                            exact_entries.push((word, lex.ent(p).score, reading.clone(), false));
+                        }
+                    }
+                }
+            }
+            exact_entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            exact_entries.truncate(PER_KEY * 2);
+            for &(w, ..) in &exact_entries {
+                exact_words.insert(w);
+            }
+
+            let mut fuzzy_entries: Vec<(&str, f64, Vec<String>, bool)> = Vec::new();
+            if sound_mask != 0 {
+                let mut f_seen: HashSet<&str> = HashSet::new();
+                for combo in &combos {
+                    for fcombo in tl.span_fuzzy_combos(combo, sound_mask) {
+                        for &sid in tl.find_exact(&fcombo) {
+                            if sid.is_colloq() {
+                                continue;
+                            }
+                            let (reading, range) = (lex.reading_key_names(sid.id()), lex.range(sid.id()));
+                            for p in range.take(PER_KEY) {
+                                let word = lex.word(p);
+                                if !exact_words.contains(word) && f_seen.insert(word) {
+                                    fuzzy_entries.push((word, lex.ent(p).score - fuzzy::DELTA_SOUND, reading.clone(), true));
+                                }
+                            }
+                        }
+                    }
+                }
+                fuzzy_entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                fuzzy_entries.truncate(PER_KEY);
+            }
+
+            for (word, lp, reading, sound) in exact_entries.into_iter().chain(fuzzy_entries) {
+                for (s, surf, ws) in &hyps[i - l] {
+                    let sc = s + lp;
+                    let surface = format!("{surf}{word}");
+                    match idx.get(&surface) {
+                        Some(&p) if !(sc > cand[p].0) => {}
+                        found => {
+                            let mut nw = ws.clone();
+                            nw.push((word.to_string(), l, reading.clone(), sound));
+                            match found {
+                                Some(&p) => cand[p] = (sc, surface, nw),
+                                None => {
+                                    idx.insert(surface.clone(), cand.len());
+                                    cand.push((sc, surface, nw));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cand.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        cand.truncate(beam);
+        hyps[i] = cand;
+    }
+    let out = std::mem::take(&mut hyps[n]);
+    if out.is_empty() {
+        return Err(Error::NoPath { len: n });
+    }
+    Ok(out.into_iter().map(|(s, _, w)| (s, w)).collect())
+}
+
+impl Lexicon {
+    /// Unigram candidate list for Flypy without a loaded LM: longer spans first (`l = n..=1`),
+    /// or single-key matches (`incomplete_key`) when no complete segments exist.
+    pub fn toneless_candidates(
+        &self,
+        segs: &[flypy::FlySeg],
+        incomplete_key: Option<char>,
+        colloq: bool,
+        fuzzy: u32,
+        new_words: &[(&[String], &str, f64)],
+    ) -> Vec<flypy::TonelessCand> {
+        let tl = self.toneless();
+        let sound_mask = fuzzy & fuzzy::FUZZY_SOUND;
+        let mut out = Vec::new();
+        let mut seen: HashSet<(String, usize)> = HashSet::new();
+
+        if let Some(key) = incomplete_key {
+            let mut single = Vec::new();
+            for &bid in tl.first_key_bodies(key) {
+                for &sid in tl.find_exact(&[bid]) {
+                    if sid.is_colloq() && !colloq {
+                        continue;
+                    }
+                    let (reading, range) = if sid.is_colloq() {
+                        self.colloq_entry(sid.id())
+                    } else {
+                        (self.reading_key_names(sid.id()), self.range(sid.id()))
+                    };
+                    for p in range.take(PER_KEY) {
+                        let w = self.word(p);
+                        single.push(flypy::TonelessCand {
+                            word: w.to_string(),
+                            span_len: 1,
+                            reading: reading.clone(),
+                            score: self.ent(p).score,
+                            learned_new: false,
+                        });
+                    }
+                }
+            }
+            single.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+            for c in single {
+                if seen.insert((c.word.clone(), c.span_len)) {
+                    out.push(c);
+                }
+            }
+            return out;
+        }
+
+        let n = segs.len();
+        let max_l = self.max_len.max(new_words.iter().map(|(r, ..)| r.len()).max().unwrap_or(0));
+        for l in (1..=n.min(max_l)).rev() {
+            let combos = tl.span_body_combos(&segs[..l]);
+            let mut span_items: Vec<flypy::TonelessCand> = Vec::new();
+            for combo in &combos {
+                for &sid in tl.find_exact(combo) {
+                    if sid.is_colloq() && !colloq {
+                        continue;
+                    }
+                    let (reading, range) = if sid.is_colloq() {
+                        self.colloq_entry(sid.id())
+                    } else {
+                        (self.reading_key_names(sid.id()), self.range(sid.id()))
+                    };
+                    for p in range {
+                        span_items.push(flypy::TonelessCand {
+                            word: self.word(p).to_string(),
+                            span_len: l,
+                            reading: reading.clone(),
+                            score: self.ent(p).score,
+                            learned_new: false,
+                        });
+                    }
+                }
+            }
+            for &(reading, word, wt) in new_words {
+                if reading.len() != l {
+                    continue;
+                }
+                if let Some(bids) = tl.reading_bodies(reading) {
+                    if combos.contains(&bids) && !self.has_with(reading, word, colloq) {
+                        span_items.push(flypy::TonelessCand {
+                            word: word.to_string(),
+                            span_len: l,
+                            reading: reading.to_vec(),
+                            score: crate::learn::newword_score(wt),
+                            learned_new: true,
+                        });
+                    }
+                }
+            }
+            if sound_mask != 0 {
+                let exact_words: HashSet<&str> = span_items.iter().map(|c| c.word.as_str()).collect();
+                let mut f_items = Vec::new();
+                for combo in &combos {
+                    for fcombo in tl.span_fuzzy_combos(combo, sound_mask) {
+                        for &sid in tl.find_exact(&fcombo) {
+                            if sid.is_colloq() {
+                                continue;
+                            }
+                            let reading = self.reading_key_names(sid.id());
+                            for p in self.range(sid.id()) {
+                                let w = self.word(p);
+                                if !exact_words.contains(w) {
+                                    f_items.push(flypy::TonelessCand {
+                                        word: w.to_string(),
+                                        span_len: l,
+                                        reading: reading.clone(),
+                                        score: self.ent(p).score - fuzzy::DELTA_SOUND,
+                                        learned_new: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                span_items.extend(f_items);
+            }
+            span_items.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+            for c in span_items {
+                if seen.insert((c.word.clone(), c.span_len)) {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
