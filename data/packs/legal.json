@@ -1,0 +1,182 @@
+{
+ "bonus": 3.0,
+ "boost": {
+  "rows": 43,
+  "sha256": "ef96af0dc67889f189420df16df41cf9dd6441c15fa0a89e137929a88930f96b"
+ },
+ "boost_rows": 43,
+ "candidate_files": {
+  "A-legal-av.tsv": "8460c064a09d2479b829c3f06b254e193ae0457819e1e640d50dabc88a037ea0",
+  "model-legal.tsv": "87cbcd7939adc7d791884b61c916e633ce511b3efbad5c1fb271453fd14100ae",
+  "moj.tsv": "f55e44ef48fe7eb373b205b920384a6629d88c214253ac2c8290610efd484cf8",
+  "mojtext-spec.tsv": "f5571114b2dd7a61b91ce82739dd47b673f4df4a333670a814e5e7f0cbeb573d",
+  "wiki-legal.tsv": "2521d4700711faf7a3b6f74ae93cf97934d45fc22c95a833934c55e8e5539ca0"
+ },
+ "candidate_stats": {
+  "candidates": 19020,
+  "dropped_mainland": 3,
+  "lines": 19955
+ },
+ "classes": {
+  "口語": 35,
+  "法規名稱與簡稱": 51,
+  "程序用語": 71,
+  "術語": 174
+ },
+ "classes_file": {
+  "sha256": "cf63ac877b621d2757550cb40b2c2818bdb981784550da8247f3fd39cdc27d98",
+  "strings": 1880
+ },
+ "classes_other": {},
+ "counts_all": {
+  "candidates": {
+   "input_sha256": "896125604d33633d4d3f7b33d67b49df214b56af86d7fce8df8d434794d98c6f",
+   "sha256": "8d593bcd578d7bb126151964bb30cc0a5b36833b1cb93e88c504efbbcc54e2bc",
+   "tool_commit": "83d542e783b5e5ba1e2c3fd5fa276ea129e16197",
+   "tree_sha256": "305034b59a3439b8ac4a4b3ac7689ce1ad09207a8273b689c5ec60ce8ff75b57"
+  },
+  "x": {
+   "input_sha256": "014dd5af0258a4f5c7b24e820db47fcb0fa276ae2c1b5e005ef25b02aac728f7",
+   "sha256": "4fa9762ea131fe829f0bca141a3a42402e946da9769fe0d4755947a80ffdcf58",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
+   "tree_sha256": "305034b59a3439b8ac4a4b3ac7689ce1ad09207a8273b689c5ec60ce8ff75b57"
+  }
+ },
+ "counts_domain": {
+  "candidates": {
+   "input_sha256": "896125604d33633d4d3f7b33d67b49df214b56af86d7fce8df8d434794d98c6f",
+   "sha256": "d297da7b561b94e2be8469cada3abf69a076eadd499d5ad34cb1b16ea409b92b",
+   "tool_commit": "83d542e783b5e5ba1e2c3fd5fa276ea129e16197",
+   "tree_sha256": "185b9c022efe845268da184eb82f89178abddc4fdb07d1155525427e97bada8f"
+  },
+  "x": {
+   "input_sha256": "014dd5af0258a4f5c7b24e820db47fcb0fa276ae2c1b5e005ef25b02aac728f7",
+   "sha256": "0edaedb3fe887757b14ec2d09b5928d3f711b2300e093703ebfa3726633cb379",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
+   "tree_sha256": "185b9c022efe845268da184eb82f89178abddc4fdb07d1155525427e97bada8f"
+  }
+ },
+ "downloads": [
+  {
+   "bytes": 6065884,
+   "dataset": "法務部 中文法規_法律資料檔 (data.gov.tw dataset 18289)",
+   "fetched": "2026-12-05",
+   "file": "moj-law.zip",
+   "license": "政府資料開放授權條款第 1 版 (https://data.gov.tw/license)",
+   "sha256": "b4b409fe84736cdc187a9ac3ed25605b5e93a8d72f90ba063d29b5950f223cbf",
+   "url": "https://sendlaw.moj.gov.tw/PublicData/GetFile.ashx?DType=XML&AuData=CF"
+  },
+  {
+   "bytes": 25229908,
+   "dataset": "法務部 中文法規_命令資料檔 (data.gov.tw dataset 18290)",
+   "fetched": "2026-12-05",
+   "file": "moj-order.zip",
+   "license": "政府資料開放授權條款第 1 版 (https://data.gov.tw/license)",
+   "sha256": "081898205d72487aa9ab6b57e3115a82e9155a77d4fc18457f9f2f81d2f624b7",
+   "url": "https://sendlaw.moj.gov.tw/PublicData/GetFile.ashx?DType=XML&AuData=CM"
+  }
+ ],
+ "dropped_unreadable": 1,
+ "exclude": {
+  "sha256": "724e146bb48548644a81f2302c1b276835773c442416f42c63ddd3718f7842a5",
+  "strings": 1502
+ },
+ "exclude_private": {
+  "sha256": "a79f31d1ddab4c4f604ba984bca32c3d236f435a0fb9b282ed51c06cf6794150",
+  "strings": 23
+ },
+ "files": {
+  "legal-add.tsv": {
+   "bytes": 20066,
+   "lines": 295,
+   "sha256": "6b7e49870ec8b2407490cb447b9a14a9c36d3172b49e652ae29de0ea6d364461"
+  },
+  "legal-boost.tsv": {
+   "bytes": 2970,
+   "lines": 45,
+   "sha256": "ef96af0dc67889f189420df16df41cf9dd6441c15fa0a89e137929a88930f96b"
+  },
+  "legal-sources.tsv": {
+   "bytes": 13966,
+   "lines": 289,
+   "sha256": "3082c4e1c0acf2f6ca8c801aade18369011b51919a1af813abf7fe9fddab0510"
+  }
+ },
+ "legal_x": {
+  "legal-x-decode.tsv": "80105c515a19a867170ca79f257b81ca6513e7de112eaf0f0d31a9848d0e8766",
+  "legal-x-strings.txt": "014dd5af0258a4f5c7b24e820db47fcb0fa276ae2c1b5e005ef25b02aac728f7"
+ },
+ "mainland": {
+  "sha256": "aa71018d4e80281b69dbfc3507fe5608f4dedd077bf2c27b87d20bed9c1a920f",
+  "strings": 1648
+ },
+ "reading_paths": {
+  "dictionary": 3,
+  "heteronym": 179,
+  "single": 106
+ },
+ "readings_overridden": 11,
+ "rows": 295,
+ "sources": {
+  "A": 169,
+  "model": 120,
+  "moj": 13,
+  "mojtext": 16,
+  "wiki": 65
+ },
+ "stages": {
+  "admitted": 9260,
+  "below_threshold": 6839,
+  "boost_candidates": 2896,
+  "boost_dropped_by_c_rule": 41,
+  "candidates": 19020,
+  "dedupe_packs": 8,
+  "dedupe_sandhi_names": 16,
+  "dropped_already_right": 7237,
+  "dropped_boost_listed": 0,
+  "dropped_boost_x_not_fewer": 119,
+  "dropped_boost_x_not_fewer_wiki": 26,
+  "dropped_boost_x_other_pack": 1,
+  "dropped_by_c_rule": 48,
+  "dropped_same_reading": 31,
+  "dropped_x_not_fewer": 158,
+  "dropped_x_not_fewer_wiki": 43,
+  "dropped_x_other_pack": 2,
+  "excluded_by_exclude": 1525,
+  "excluded_by_legal_collisions_tsv": 3,
+  "passed_all_tree": 10893,
+  "passed_domain_tree": 8078,
+  "passed_pin_only": 0,
+  "passed_wiki": 3036,
+  "pinned": 0,
+  "unreadable": 1
+ },
+ "thresholds": {
+  "all_tree": [
+   3,
+   10
+  ],
+  "domain_tree": [
+   2,
+   5
+  ],
+  "wiki": 50
+ },
+ "unresolved_collision_readings": 0,
+ "version": "6b7e4987",
+ "wiki_counts": [
+  {
+   "candidates_sha256": "896125604d33633d4d3f7b33d67b49df214b56af86d7fce8df8d434794d98c6f",
+   "dump_sha256": "5db9052efe9ca97aa3da05ffe5b2f12c8ffe5e040f0a9d1ced82ec2fda5d7e2f",
+   "sha256": "14e7cc6a7eefdc7fac38c90bdca854ac807a453db34e84321aaf10e32afc2524",
+   "tool_commit": ""
+  },
+  {
+   "candidates_sha256": "014dd5af0258a4f5c7b24e820db47fcb0fa276ae2c1b5e005ef25b02aac728f7",
+   "dump_sha256": "5db9052efe9ca97aa3da05ffe5b2f12c8ffe5e040f0a9d1ced82ec2fda5d7e2f",
+   "sha256": "001429078eb4ad113121a84e96b151ab7d9eabb379bb5a3547a6e3358098e21d",
+   "tool_commit": ""
+  }
+ ],
+ "words": 288
+}
