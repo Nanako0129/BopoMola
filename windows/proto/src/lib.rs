@@ -45,7 +45,9 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// while preserving `T_PAGE (0x0B / 11)`. A PROTO 5 host answers a PROTO 6 `Hello` with `Refuse { 1 }`, and vice versa.
 /// 7 (WIN-SHIFT-TOGGLE): extends `ClientConfig` to 22 fixed-width fields (`shift_toggle`, `shift_side` after `english`).
 /// A PROTO 6 host answers a PROTO 7 `Hello` with `Refuse { 1 }`, and vice versa.
-pub const PROTO: u16 = 7;
+/// 8 (FLYPY): extends `ClientConfig.layout` to `0..=2` (`2` = 小鶴雙拼) and `MenuAction` to `0..=11` (`11` = `SetLayoutFlypy`).
+/// A PROTO 7 host answers a PROTO 8 `Hello` with `Refuse { 1 }`, and vice versa.
+pub const PROTO: u16 = 8;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -127,10 +129,11 @@ pub enum MenuAction {
     OpenSettings = 8,
     OpenClearLearning = 9,
     OpenUpdatePage = 10,
+    SetLayoutFlypy = 11,
 }
 
 impl MenuAction {
-    pub const MAX: u8 = 10;
+    pub const MAX: u8 = 11;
 
     pub const fn from_u8(v: u8) -> Option<Self> {
         match v {
@@ -145,6 +148,7 @@ impl MenuAction {
             8 => Some(Self::OpenSettings),
             9 => Some(Self::OpenClearLearning),
             10 => Some(Self::OpenUpdatePage),
+            11 => Some(Self::SetLayoutFlypy),
             _ => None,
         }
     }
@@ -180,7 +184,7 @@ pub struct ClientConfig {
     pub config_gen: u64,
     /// 0 Mac / 1 Microsoft Zhuyin.
     pub key_scheme: u8,
-    /// 0 Standard / 1 ETen.
+    /// 0 Standard / 1 ETen / 2 Flypy.
     pub layout: u8,
     /// 0 Apple / 1 McBopomofo.
     pub punct_layout: u8,
@@ -571,7 +575,7 @@ impl<'a> Dec<'a> {
     fn config(&mut self) -> Option<ClientConfig> {
         let config_gen = self.u64()?;
         let key_scheme = self.u8().filter(|&v| v <= 1)?;
-        let layout = self.u8().filter(|&v| v <= 1)?;
+        let layout = self.u8().filter(|&v| v <= 2)?;
         let punct_layout = self.u8().filter(|&v| v <= 1)?;
         let half_punct_mask = self.u32().filter(|&v| v <= settings::HALF_PUNCT_ALL_MASK)?;
         let english = self.flag()?;
@@ -849,9 +853,16 @@ pub fn out_ok(o: &Out) -> bool {
 }
 
 /// The client's checks of the `Out` inside a `Polled` snapshot, beyond `out_ok` (WIN-W1 §1.2):
-/// ran, no core error, no takeover, empty commit, non-empty preedit, and `candidate_selected == -1` (allows passive prediction row).
+/// ran, no core error, no takeover, empty commit, non-empty preedit, and either `candidate_selected == -1`
+/// (Standard/ETen passive prediction or closed window) or top-of-page unexpanded candidate bar (Flypy).
 pub fn snapshot_ok(o: &Out) -> bool {
-    out_ok(o) && o.ran && !o.core_error && !o.took_over && o.commit.is_empty() && !o.preedit.is_empty() && o.candidate_selected == -1
+    out_ok(o)
+        && o.ran
+        && !o.core_error
+        && !o.took_over
+        && o.commit.is_empty()
+        && !o.preedit.is_empty()
+        && (o.candidate_selected == -1 || (o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0))
 }
 
 /// One candidate text of `out_ok`.
@@ -1078,16 +1089,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_7_version_and_refuse_and_pushed() {
-        assert!(PROTO == 7);
+    fn proto_8_version_and_refuse_and_pushed() {
+        assert!(PROTO == 8);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 7, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 8, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 7 client reads older Refuse { 1 }.
-        for old_proto in [4u16, 5u16, 6u16] {
+        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 8 client reads older Refuse { 1 }.
+        for old_proto in [4u16, 5u16, 6u16, 7u16] {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1136,9 +1147,12 @@ mod tests {
     fn client_config_rejects_every_out_of_range_field() {
         let base = cfg();
         assert!(decode_server(&encode_server(1, &ServerMsg::Config(base)).unwrap()).is_some());
+        let mut flypy_cfg = base;
+        flypy_cfg.layout = 2;
+        assert!(decode_server(&encode_server(1, &ServerMsg::Config(flypy_cfg)).unwrap()).is_some());
         let bad: [fn(&mut ClientConfig); 13] = [
             |c| c.key_scheme = 2,
-            |c| c.layout = 2,
+            |c| c.layout = 3,
             |c| c.punct_layout = 2,
             |c| c.half_punct_mask = 0x0800_0000,
             |c| c.shift_side = 3,
@@ -1269,6 +1283,28 @@ mod tests {
         snap_pred.candidate_total = 1;
         snap_pred.candidate_vertical = 2;
         assert!(snapshot_ok(&snap_pred));
+
+        // snapshot_ok allows Flypy top-of-page unexpanded candidate bar, and rejects shifted selection / page / grid.
+        let mut snap_flypy = snapshot();
+        snap_flypy.candidates = vec![w("你好"), w("擬好")];
+        snap_flypy.candidate_selected = 0;
+        snap_flypy.candidate_first = 0;
+        snap_flypy.candidate_total = 2;
+        snap_flypy.candidate_vertical = 1;
+        snap_flypy.candidate_columns = 0;
+        assert!(snapshot_ok(&snap_flypy));
+        for bad_sel in [1, -2] {
+            let mut s = snap_flypy.clone();
+            s.candidate_selected = bad_sel;
+            assert!(!snapshot_ok(&s), "snapshot_ok must reject candidate_selected={bad_sel}");
+        }
+        let mut bad_first = snap_flypy.clone();
+        bad_first.candidate_first = 1;
+        bad_first.candidate_total = 3;
+        assert!(!snapshot_ok(&bad_first), "snapshot_ok must reject candidate_first != 0");
+        let mut bad_cols = snap_flypy.clone();
+        bad_cols.candidate_columns = 3;
+        assert!(!snapshot_ok(&bad_cols), "snapshot_ok must reject expanded candidate_columns != 0");
     }
 
     #[test]
