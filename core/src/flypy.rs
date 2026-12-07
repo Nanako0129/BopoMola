@@ -47,12 +47,16 @@ pub fn initial_bopo(c: char) -> Option<&'static str> {
 }
 
 /// Maps a 2-key Xiaohe Shuangpin pair `(first, second)` to its toneless Bopomofo body(ies).
-/// Verified against every Mandarin spoken syllable in `data/lexicon` (412 valid pairs).
+/// Verified against every Mandarin spoken syllable in `data/lexicon` (412 canonical pairs
+/// plus 6 non-colliding zero-initial compatibility aliases: `ac`/`ad`/`aj`/`ef`/`ew`/`oz`).
 pub fn parse_syllable(first: char, second: char) -> Option<&'static [&'static str]> {
     match (first.to_ascii_lowercase(), second.to_ascii_lowercase()) {
         ('a', 'a') => Some(&["ㄚ"]),
+        ('a', 'c') => Some(&["ㄠ"]),
+        ('a', 'd') => Some(&["ㄞ"]),
         ('a', 'h') => Some(&["ㄤ"]),
         ('a', 'i') => Some(&["ㄞ"]),
+        ('a', 'j') => Some(&["ㄢ"]),
         ('a', 'n') => Some(&["ㄢ"]),
         ('a', 'o') => Some(&["ㄠ"]),
         ('b', 'a') => Some(&["ㄅㄚ"]),
@@ -111,10 +115,12 @@ pub fn parse_syllable(first: char, second: char) -> Option<&'static [&'static st
         ('d', 'y') => Some(&["ㄉㄨㄣ"]),
         ('d', 'z') => Some(&["ㄉㄡ"]),
         ('e', 'e') => Some(&["ㄜ", "ㄝ"]),
+        ('e', 'f') => Some(&["ㄣ"]),
         ('e', 'g') => Some(&["ㄥ"]),
         ('e', 'i') => Some(&["ㄟ"]),
         ('e', 'n') => Some(&["ㄣ"]),
         ('e', 'r') => Some(&["ㄦ"]),
+        ('e', 'w') => Some(&["ㄟ"]),
         ('f', 'a') => Some(&["ㄈㄚ"]),
         ('f', 'f') => Some(&["ㄈㄣ"]),
         ('f', 'g') => Some(&["ㄈㄥ"]),
@@ -285,6 +291,7 @@ pub fn parse_syllable(first: char, second: char) -> Option<&'static [&'static st
         ('n', 'z') => Some(&["ㄋㄡ"]),
         ('o', 'o') => Some(&["ㄛ"]),
         ('o', 'u') => Some(&["ㄡ"]),
+        ('o', 'z') => Some(&["ㄡ"]),
         ('p', 'a') => Some(&["ㄆㄚ"]),
         ('p', 'b') => Some(&["ㄆㄧㄣ"]),
         ('p', 'c') => Some(&["ㄆㄠ"]),
@@ -1090,5 +1097,64 @@ mod tests {
         let zsgo = segment("zsgo");
         assert!(idx.span_body_combos(&zsgo).is_empty());
         assert_eq!(idx.span_fuzzy_indexed(&zsgo, 1 << 1), vec![vec![zhong, guo]]);
+    }
+
+    #[test]
+    fn zero_initial_compat_aliases_match_canonical_pairs() {
+        let cases = [
+            (('a', 'c'), ('a', 'o'), "ㄠ"),
+            (('a', 'd'), ('a', 'i'), "ㄞ"),
+            (('a', 'j'), ('a', 'n'), "ㄢ"),
+            (('e', 'f'), ('e', 'n'), "ㄣ"),
+            (('e', 'w'), ('e', 'i'), "ㄟ"),
+            (('o', 'z'), ('o', 'u'), "ㄡ"),
+        ];
+        for ((a1, a2), (c1, c2), expected) in cases {
+            assert_eq!(parse_syllable(a1, a2), Some([expected].as_slice()));
+            assert_eq!(parse_syllable(a1.to_ascii_uppercase(), a2.to_ascii_uppercase()), Some([expected].as_slice()));
+            assert_eq!(parse_syllable(a1, a2), parse_syllable(c1, c2));
+        }
+
+        let mut total_pairs = 0usize;
+        for a in 'a'..='z' {
+            for b in 'a'..='z' {
+                if parse_syllable(a, b).is_some() {
+                    total_pairs += 1;
+                }
+            }
+        }
+        assert_eq!(total_pairs, 418);
+
+        let segs = segment("acadajefewoz");
+        assert_eq!(segs.len(), 6);
+        let expected_bodies = ["ㄠ", "ㄞ", "ㄢ", "ㄣ", "ㄟ", "ㄡ"];
+        let mut raw = String::new();
+        for (seg, body) in segs.iter().zip(expected_bodies) {
+            assert!(seg.is_full());
+            assert_eq!(seg.bodies(), &[body]);
+            seg.push_raw_to(&mut raw);
+        }
+        assert_eq!(raw, "acadajefewoz");
+
+        let text = "\
+ㄠˋ 奧 -1.0
+ㄞˋ 愛 -1.0
+ㄢ 安 -1.0
+ㄣ 恩 -1.0
+ㄟ 欸 -1.0
+ㄡ 歐 -1.0
+";
+        let lex = Lexicon::parse(text).unwrap();
+        let idx = TonelessIndex::build(&lex);
+        for key in ['a', 'e', 'o'] {
+            let bodies = idx.first_key_bodies(key);
+            let mut deduped = bodies.to_vec();
+            deduped.sort_unstable();
+            deduped.dedup();
+            assert_eq!(bodies, deduped.as_slice());
+        }
+        assert_eq!(idx.first_key_bodies('a').len(), 3);
+        assert_eq!(idx.first_key_bodies('e').len(), 2);
+        assert_eq!(idx.first_key_bodies('o').len(), 1);
     }
 }

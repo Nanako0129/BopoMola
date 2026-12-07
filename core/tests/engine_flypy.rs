@@ -472,3 +472,69 @@ fn flypy_new_word_creation_reuse_and_boundaries() {
     assert_eq!(paused_comm.commit, "板空");
     assert_eq!(e.learner().new_word_day(&reading_bk, "板空"), None);
 }
+
+#[test]
+fn zero_initial_compat_aliases_decode_like_canonical_and_keep_raw_keys() {
+    let pairs = [
+        ("ac", "ao"),
+        ("ad", "ai"),
+        ("aj", "an"),
+        ("ef", "en"),
+        ("ew", "ei"),
+        ("oz", "ou"),
+    ];
+    for (alias, canonical) in pairs {
+        let mut e_alias = flypy();
+        let mut e_canon = flypy();
+        let o_alias = typ(&mut e_alias, alias);
+        let o_canon = typ(&mut e_canon, canonical);
+        assert!(o_alias.handled);
+        assert!(!o_alias.candidates.is_empty(), "{alias} should produce candidates");
+        assert_eq!(o_alias.preedit, o_canon.preedit, "preedit mismatch for {alias} vs {canonical}");
+        assert_eq!(o_alias.candidates, o_canon.candidates, "candidates mismatch for {alias} vs {canonical}");
+
+        let c_alias = e_alias.key(Key::new(KeyKind::Space)).unwrap();
+        let c_canon = e_canon.key(Key::new(KeyKind::Space)).unwrap();
+        assert_eq!(c_alias.commit, c_canon.commit, "space commit mismatch for {alias} vs {canonical}");
+
+        let _ = typ(&mut e_alias, alias);
+        let raw = e_alias.key(Key::new(KeyKind::Enter)).unwrap();
+        assert_eq!(raw.commit, alias, "Enter must commit typed raw keys {alias}");
+    }
+
+    // Multi-syllable word: "ajqr" decodes identically to "anqr" ("安全"), while Enter preserves "ajqr".
+    let mut e_aj = flypy();
+    let mut e_an = flypy();
+    let o_aj = typ(&mut e_aj, "ajqr");
+    let o_an = typ(&mut e_an, "anqr");
+    assert_eq!(o_aj.preedit, "安全");
+    assert_eq!(o_aj.preedit, o_an.preedit);
+    assert_eq!(o_aj.candidates, o_an.candidates);
+    let raw_aj = e_aj.key(Key::new(KeyKind::Enter)).unwrap();
+    assert_eq!(raw_aj.commit, "ajqr");
+
+    // Fuzzy-sound rescue (bit 0: ㄣ/ㄥ): "ef" rescues "ㄥ" identically to "en".
+    let lex_fz = Arc::new(Lexicon::parse("ㄣ 恩 -6.5\nㄥ 鞥 -1.0\n").unwrap());
+    let mut e_fz_ef = Engine::with_lexicon(lex_fz.clone(), Layout::Flypy);
+    let mut e_fz_en = Engine::with_lexicon(lex_fz, Layout::Flypy);
+    e_fz_ef.set_fuzzy(1 << 0).unwrap();
+    e_fz_en.set_fuzzy(1 << 0).unwrap();
+    let o_fz_ef = typ(&mut e_fz_ef, "ef");
+    let o_fz_en = typ(&mut e_fz_en, "en");
+    assert_eq!(o_fz_ef.preedit, "鞥");
+    assert_eq!(o_fz_ef.preedit, o_fz_en.preedit);
+    assert_eq!(o_fz_ef.candidates, o_fz_en.candidates);
+
+    let mut e_real_plain = flypy();
+    let o_real_plain = typ(&mut e_real_plain, "ef");
+    let mut e_real_ef = flypy();
+    let mut e_real_en = flypy();
+    e_real_ef.set_fuzzy(1 << 0).unwrap();
+    e_real_en.set_fuzzy(1 << 0).unwrap();
+    let o_real_ef = typ(&mut e_real_ef, "ef");
+    let o_real_en = typ(&mut e_real_en, "en");
+    assert!(o_real_ef.total > o_real_plain.total);
+    assert_eq!(o_real_ef.total, o_real_en.total);
+    assert_eq!(o_real_ef.preedit, o_real_en.preedit);
+    assert_eq!(o_real_ef.candidates, o_real_en.candidates);
+}
