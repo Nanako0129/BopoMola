@@ -76,7 +76,7 @@ for lp in "zh-Hant|$NAME_ZH" "en|$NAME_EN"; do
   done
 done
 for f in mcbpmf-data.txt overlay-add.tsv sandhi-add.tsv names-add.tsv lexicon-core.sjlx predidx-core.sjpi bigram.sjli demote.tsv variant-order.tsv std-exempt.tsv rerank-protect.tsv word-boost.tsv digits.tsv mixed-words.tsv english.tsv models.tsv shanjie.tiff \
-         packs/acg-add.tsv packs/acg-sources.tsv packs/acg.json packs/it-add.tsv packs/it-sources.tsv packs/it.json packs/beauty-add.tsv packs/beauty-sources.tsv packs/beauty.json packs/meme-add.tsv packs/meme-sources.tsv packs/meme.json packs/medical-add.tsv packs/medical-boost.tsv packs/medical-sources.tsv packs/medical.json packs/quotes-add.tsv packs/quotes.json LICENSES/LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/CC-BY-SA-4.0-attribution.txt \
+         packs/acg-add.tsv packs/acg-sources.tsv packs/acg.json packs/it-add.tsv packs/it-sources.tsv packs/it.json packs/beauty-add.tsv packs/beauty-sources.tsv packs/beauty.json packs/meme-add.tsv packs/meme-sources.tsv packs/meme.json packs/medical-add.tsv packs/medical-boost.tsv packs/medical-protect.tsv packs/medical-sources.tsv packs/medical.json packs/quotes-add.tsv packs/quotes.json LICENSES/LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/CC-BY-SA-4.0-attribution.txt \
          LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/Sparkle-MIT.txt LICENSES/colloquial-attribution.tsv LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt; do
   [ -s "$R/$f" ] || fail "Resources/$f is missing or empty"
 done
@@ -137,13 +137,13 @@ for manifest, required in (("acg.json", "acg-add.tsv"), ("quotes.json", "quotes-
         if hashlib.sha256(data).hexdigest() != meta["sha256"] or len(data) != meta["bytes"]:
             sys.exit(name + " does not match " + manifest)
 PY
-# The medical pack (docs/spec/lexicon-and-packs.md §4.4): off until chosen but always bundled (the list above requires its four files). medical.json must list
-# medical-add.tsv and medical-boost.tsv, and every file it lists must match.
+# The medical pack (docs/spec/lexicon-and-packs.md §4.4): off until chosen but always bundled (the list above requires its five files). medical.json must list
+# medical-add.tsv, medical-boost.tsv and medical-protect.tsv, and every file it lists must match.
 python3 - "$R/packs" <<'PY' || fail "packs/medical.json does not match the medical pack files"
 import hashlib, json, os, sys
 d = sys.argv[1]
 files = json.load(open(os.path.join(d, "medical.json"), encoding="utf-8"))["files"]
-for required in ("medical-add.tsv", "medical-boost.tsv"):
+for required in ("medical-add.tsv", "medical-boost.tsv", "medical-protect.tsv"):
     if required not in files:
         sys.exit(required + " is not in medical.json")
 for name, meta in files.items():

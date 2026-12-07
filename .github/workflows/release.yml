@@ -175,7 +175,7 @@ jobs:
   # of two data files (appcast.xml and this tag's release notes) that are only read.
   sign:
     needs: build
-    runs-on: xcode-27
+    runs-on: macos-26
     # Two notarizations (the input method, then the installer) can each wait a long time.
     timeout-minutes: 150
     environment: release
@@ -614,7 +614,7 @@ jobs:
   # (docs/spec/install-and-update.md §7.6).
   sign-windows-feed:
     needs: [build, build-windows]
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 20
     environment: release
     permissions:

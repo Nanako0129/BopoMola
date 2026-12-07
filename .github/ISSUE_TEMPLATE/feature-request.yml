@@ -1,0 +1,48 @@
+name: 功能建議
+description: 提出單一明確的功能建議或設計討論（改動行為前請先討論）
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        一篇 issue 只討論**一個**主題。提交前請先看過 `docs/spec/`、[路線圖](https://bopomola.dev/roadmap) 與既有 issue，確認這不是已知取捨或已有設計。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 適用平台
+      options:
+        - macOS
+        - Windows
+        - 跨平台（核心／詞庫／規格）
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 目前使用環境與善解版本
+      description: 例如「macOS 27.2.1，善解 v1.0.0」或「Windows 11 25H2，善解 v1.0.0」。
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 實際遇到的使用情境與痛點
+      description: 說明你在實際打字時遇到什麼具體不便；若涉及效能或架構主張，請附實測數據或可感知的影響，不要只根據讀原始碼或 release notes 提出臆測。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建議做法與不做的範圍
+      description: 說明你想達成的效果、怎麼驗證它有效，以及哪些行為不應該被改動。
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 送出前確認
+      options:
+        - label: 這篇 issue 只討論單一主題，且我已先確認過 docs/spec/、路線圖與既有 issue。
+          required: true
+        - label: 若有使用 AI 輔助撰寫，我已親自核對所有陳述、情境與數據皆屬實。
+          required: true

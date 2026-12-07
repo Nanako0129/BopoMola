@@ -55,6 +55,7 @@
 | `data/packs/beauty-collisions.tsv`、`data/packs/beauty-readings.tsv` | 美妝詞包同音衝突的處置與人工確認過的讀音。建置輸入 | CC0 | — |
 | `data/packs/beauty-exclude.tsv` | 人工審後剔除的字串與剔除類別。建置輸入 | CC0 | — |
 | `data/packs/medical-add.tsv`、`data/packs/medical-boost.tsv`、`data/packs/medical-sources.tsv`、`data/packs/medical.json` | 由 `tools/build_meme_pack.py --pack medical` 產生（`docs/spec/lexicon-and-packs.md` §10）：只收詞（字串）與讀音，不收定義、說明或內文。候選來源：國家教育研究院醫學、中醫等學術名詞資料集的中文名稱；衛生福利部食品藥物管理署「全部藥品許可證資料集」有效許可證的中文品名；中文維基醫學相關分類的條目標題；台灣公開論壇（論壇 A）醫療討論區挖出的字串；外部語言模型建議的字串；`medical-manual.tsv`。收錄依論壇 A 的用量，每個詞的來源代號在 `medical-sources.tsv`；`medical.json` 記版號、各來源與下載檔、計數檔的雜湊。原始下載不進 repo。隨 App 內附，設定裡可開關（預設關）；`medical-boost.tsv` 是開著時才讀的詞包加分表 | **CC BY-SA 4.0**；國家教育研究院與衛生福利部食品藥物管理署的資料依政府資料開放授權條款第 1 版釋出（https://data.gov.tw/license ） | Wikipedia 貢獻者；國家教育研究院；衛生福利部食品藥物管理署。標示寫進 App 的 `Resources/LICENSES/CC-BY-SA-4.0-attribution.txt` |
+| `data/packs/medical-protect.tsv` | 由 `tools/build_meme_pack.py --pack medical` 產生（`docs/spec/lexicon-and-packs.md` §2.12、§10）：詞包開著時才讀的重排保護表，只列 `medical-manual.tsv` 收進來的指定詞的字串與讀音，備註欄記被它擠下的詞形，沒有定義與說明內文。隨 App 內附 | CC0 | — |
 | `data/packs/medical-manual.tsv`、`data/packs/medical-collisions.tsv`、`data/packs/medical-readings.tsv`、`data/packs/medical-exclude.tsv` | 醫學詞包的手寫清單（詞、類別、備註、可選的指定標記）、同音衝突的處置、人工確認過的讀音（詞、讀音、依據）與人工審後剔除的字串與剔除類別。建置輸入 | CC0 | — |
 
 ## 模型檔（不在 git，GitHub Release 附件）

@@ -345,7 +345,7 @@
 
 ## 7. 手動詞保護
 
-- 手動詞＝`overlay-add.tsv` 第 4 欄標籤是 `manual` 的列（由 `tools/build_overlay.py` 從 `overlay-manual.tsv` 接在後面，分數為該字數的 `S_len + MANUAL_BONUS`，`MANUAL_BONUS` = 0.75）。`Lexicon` 讀疊加層時收成 `ManualSet`（詞的字，讀音音節序列）；字數不等於音節數的列不收；其他標籤不收。另外 `data/lexicon/rerank-protect.tsv` 的詞（`docs/spec/lexicon-and-packs.md` §2.12，基底詞也可以）在載入詞庫時併進同一份 `ManualSet`，所以保護集合 = 手動詞加上重排保護詞；它們不改分數也不加詞條。引擎與評測 CLI 共用同一份。
+- 手動詞＝`overlay-add.tsv` 第 4 欄標籤是 `manual` 的列（由 `tools/build_overlay.py` 從 `overlay-manual.tsv` 接在後面，分數為該字數的 `S_len + MANUAL_BONUS`，`MANUAL_BONUS` = 0.75）。`Lexicon` 讀疊加層時收成 `ManualSet`（詞的字，讀音音節序列）；字數不等於音節數的列不收；其他標籤不收。另外 `data/lexicon/rerank-protect.tsv` 的詞（`docs/spec/lexicon-and-packs.md` §2.12，基底詞也可以）在載入詞庫時併進同一份 `ManualSet`，所以保護集合 = 手動詞加上重排保護詞，再加上每個載入的詞包自己的 `<詞包>-protect.tsv`（`docs/spec/lexicon-and-packs.md` §2.12，只在詞包載入時讀）；它們不改分數也不加詞條。引擎與評測 CLI 共用同一份。
 - 規則：語意校正某一段的 n-gram 第一名若在某個位置以那個手動詞的音節序列、字面上含有該手動詞，這一段就保護它；候選若沒有在同樣位置保有每一個被保護的手動詞，就在選擇時被遮掉（不能被選）。門檻（τ）與所有分數仍用完整清單算；第一名永遠保有，所以至少有一個可選。遮罩函式只有一個：`tinylm::manual_mask`，由引擎建重排工作時與評測 CLI 建池時各呼叫一次（照解碼器的順序、以解碼器的第一名為保護的基準），結果交給重排函式（`TinyLm::rerank`、`rerank_colloquial`，含 `guarded_pick` 的退回路徑；退回時也只能退到保有的候選），評測 CLI 的 `--tinylm-scores` 寫的也是它。
 - 前文重現的加重（`docs/spec/semantic-rerank.md` §3.1.1）不重排會拿掉它們的候選到第一名：遮罩照舊對解碼器的第一名算，重排時跟著候選換位置；重排後的第一名是會被遮罩的候選時，那一段不重排。所以前文的加分不會推翻手動詞與重排保護詞的保證。
 - 音節序列用第一名路徑實際用的讀音（`Lexicon::path_readings_with_fuzzy`，帶 §6.6 的位置表與解碼用的旗標，只轉送位元 4、5，位元 0–3 不進手動詞遮罩；`path_readings` 是旗標 0 的同名介面、簽名不變）：鄰鍵與單一注音輸入把詞庫沒有的音節讀成替代讀音、三聲變調或輕聲來源讀成詞庫讀音時，用那個詞庫讀音，所以手動詞經由容錯或變調成為第一名時也受保護。

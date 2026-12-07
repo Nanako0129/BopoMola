@@ -1655,7 +1655,7 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
 
 /// `load_lexicon_split` over an always-on lexicon that is already loaded (`core`: a lexicon without a layer; `None` reads it): the packs' rows and the
 /// evaluation-only extra rows become a layer over it (`Lexicon::with_layer_parts`: the `PACK_OOV` prefix of the pack text as `PackOov` rows, the
-/// rest as `PackOther`, the extra file as `Extra`), then the rerank-protect rows are checked against the whole. A colloquial row among the packs'
+/// rest as `PackOther`, the extra file as `Extra`), then the rerank-protect rows and each loaded pack's `<pack>-protect.tsv` are checked against the whole. A colloquial row among the packs'
 /// rows fails the load, naming the pack file and the row in it (`pack_row_site`).
 fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Path, u32)>, extra_file: Option<&Path>, names: bool) -> Result<(Arc<Lexicon>, String), LoadError> {
     let loaded;
@@ -1693,7 +1693,23 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
     }
     // Required too (docs/spec/lexicon-and-packs.md §2.12): the rerank-protect words join the manual mask; missing or malformed is a load failure.
     let protect = read_file(data_dir.join(RERANK_PROTECT_FILE))?;
-    let lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { path: data_dir.join(RERANK_PROTECT_FILE), detail })?;
+    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { path: data_dir.join(RERANK_PROTECT_FILE), detail })?;
+    // Each loaded pack's own protect table (`<pack>-protect.tsv`, docs/spec/lexicon-and-packs.md §2.12), in `PACK_FILES` order: optional like
+    // `<pack>-boost.tsv`, read only for a pack whose bit is set and whose `-add.tsv` is there, so with the packs off nothing here runs.
+    if let Some((pdir, mask)) = packs {
+        for (bit, add_file) in PACK_FILES {
+            if mask & bit == 0 || !pdir.join(add_file).is_file() {
+                continue;
+            }
+            let path = pdir.join(add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX));
+            let text = match read_file(path.clone()) {
+                Ok(t) => t,
+                Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
+                Err(e) => return Err(e),
+            };
+            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { path, detail })?;
+        }
+    }
     crate::lap!("lex_protect");
     Ok((Arc::new(lex), extra))
 }
@@ -1701,6 +1717,10 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
 /// The rerank-protect list in the data directory (docs/spec/lexicon-and-packs.md §2.12): words the rerank may not take out of the n-gram's
 /// first choice, with no score change.
 pub const RERANK_PROTECT_FILE: &str = "rerank-protect.tsv";
+
+/// A pack's own protect table beside its `-add.tsv` in the packs directory (`medical-protect.tsv`, …; docs/spec/lexicon-and-packs.md §2.12):
+/// the same rows and checks as `RERANK_PROTECT_FILE`, read only while that pack is loaded, optional.
+pub const PACK_PROTECT_SUFFIX: &str = "-protect.tsv";
 
 /// The text `CappedLexicon::with_packs` takes as its overlay: `overlay-add.tsv` and `names-add.tsv` (read here, as `load_lm` always
 /// did for the first), then the packs' rows `load_lexicon_packs` returned (no sandhi rows). Its words are capped at their corpus

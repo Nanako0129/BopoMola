@@ -109,6 +109,9 @@ enum TestData {
     /// bundled boost table does not depend on the generated file. Without it the n-gram's first candidate for ㄒㄧㄣ ㄔㄠ is 新鈔. Typed as `medicalBoostKeys`.
     static let medicalBoostRow = "心超\tㄒㄧㄣ ㄔㄠ\tbase\tpin; X=新鈔\n"
     static let medicalBoostKeys = "vup tl "
+    /// The medical pack's protect row for the fixture word of `medicalPackRow` (fixture, so the tests do not depend on the generated data/packs/medical-protect.tsv;
+    /// docs/spec/lexicon-and-packs.md §2.12: read only while the pack is loaded).
+    static let medicalProtectRow = "普納藥針\tㄆㄨˇ ㄋㄚˋ ㄧㄠˋ ㄓㄣ\tpin\n"
 
     /// Adds Resources/packs/acg-add.tsv (a symlink to the repo's pack) like the app bundle has it. Opt-in: tests
     /// that write their own pack file into `packs` must not get a link through which they would overwrite the repo's.
@@ -119,10 +122,11 @@ enum TestData {
         if itPack { try itPackRow.write(to: packs.appendingPathComponent("it-add.tsv"), atomically: true, encoding: .utf8) }
         if beautyPack { try beautySelftestRow.write(to: packs.appendingPathComponent("beauty-add.tsv"), atomically: true, encoding: .utf8) }
         if memePack { try memeSelftestRow.write(to: packs.appendingPathComponent("meme-add.tsv"), atomically: true, encoding: .utf8) }
-        // The medical pack, as scripts/build-app.sh bundles it: the add table (a fixture row) and the word-boost table (the real 心超 row).
+        // The medical pack, as scripts/build-app.sh bundles it: the add table (a fixture row), the word-boost table (the real 心超 row) and the protect table (a fixture row).
         if medicalPack {
             try medicalPackRow.write(to: packs.appendingPathComponent("medical-add.tsv"), atomically: true, encoding: .utf8)
             try medicalBoostRow.write(to: packs.appendingPathComponent("medical-boost.tsv"), atomically: true, encoding: .utf8)
+            try medicalProtectRow.write(to: packs.appendingPathComponent("medical-protect.tsv"), atomically: true, encoding: .utf8)
         }
         try FileManager.default.createSymbolicLink(at: packs.appendingPathComponent("acg-add.tsv"),
                                                    withDestinationURL: repo.appendingPathComponent("data/packs/acg-add.tsv"))

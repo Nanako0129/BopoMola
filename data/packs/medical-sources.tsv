@@ -85,12 +85,14 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腸漏症	專有名詞	A	120	16	82	8	single	
 益力壯	藥名	A	122	17	81	6	single	
 妙利散	藥名	A	161	22	80	7	heteronym	
+利福全	藥名	A,manual,model,tfda	107	14	78	4	single	pin
 桂格完膳	藥名	A	136	19	77	6	single	
 抗過敏藥	藥名	A	138	38	76	10	heteronym	
 肺結節	專有名詞	A,model	122	18	76	5	heteronym	
 公醫制	專有名詞	A	115	17	75	3	heteronym	
 化放療	專有名詞	A	89	10	75	3	heteronym	
 來復易	藥名	A	208	20	74	3	heteronym	
+贊安諾	藥名	A,manual,model,tfda	189	32	72	6	single	pin
 思樂康	藥名	A,model,tfda	93	15	72	7	heteronym	
 口內膏	藥名	A,model,tfda	188	38	70	10	single	
 重症科	專有名詞	A	131	18	70	7	heteronym	
@@ -508,6 +510,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 落健	藥名	model	417	65	12	7	heteronym	
 唇炎	專有名詞	wiki	141	21	12	6	single	
 自體血小板	專有名詞	model	67	24	12	4	heteronym	
+苯二氮平	藥名	manual	57	17	12	4	single	pin
 普拿疼加強錠	藥名	model	48	22	12	5	heteronym	
 輸尿管鏡	專有名詞	A,model	36	10	12	3	single	
 天王補心丹	藥名	wiki	34	14	12	4	heteronym	
@@ -1146,6 +1149,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 傳染性軟疣	專有名詞	model	10	4	3	3	heteronym	
 足陽明胃經	專有名詞	naer	8	6	3	3	heteronym	
 戊二醛	藥名	wiki	5	3	3	1	single	
+益斯得	藥名	manual,tfda	4	2	3	1	heteronym	pin
 伊馬替尼	藥名	tfda,wiki	3	2	3	2	single	
 蜘蛛網膜下腔出血	專有名詞	model	30	11	2	2	heteronym	
 火邪	專有名詞	naer	28	12	2	2	single	
@@ -1164,6 +1168,8 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 骨軟骨炎	專有名詞	wiki	11	7	2	1	heteronym	
 複方甘草	藥名	tfda	10	9	2	2	single	
 嗜中性白血球低下	專有名詞	wiki	4	3	2	1	heteronym	
+樂比克	藥名	manual,tfda	3	3	2	2	heteronym	pin
+蘇拉通	藥名	manual,tfda	3	2	2	1	single	pin
 環磷醯胺	藥名	tfda,wiki	2	1	2	1	heteronym	
 亡陰	專有名詞	naer	139	26	1	1	heteronym	
 和解法	專有名詞	naer	138	50	1	1	heteronym	
@@ -1218,4 +1224,5 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 氟康唑	藥名	model,tfda,wiki	0	0	0	0	single	
 流式細胞術	專有名詞	wiki	0	0	0	0	single	
 無長突細胞	專有名詞	wiki	0	0	0	0	heteronym	
+迪維舒	藥名	manual,tfda	0	0	0	0	single	pin
 鞘膜積液	專有名詞	wiki	0	0	0	0	heteronym	
