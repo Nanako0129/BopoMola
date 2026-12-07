@@ -220,11 +220,7 @@ fn esc_incomplete_key_invalid_pair_and_reset_modes() {
     assert!(r_disc.commit.is_empty() && r_disc.preedit.is_empty());
 }
 
-#[test]
-fn effective_fuzzy_strips_non_sound_bits_and_learning_forgets() {
-    assert_eq!(effective_fuzzy_for(Layout::Flypy, FUZZY_ALL), FUZZY_SOUND);
-
-    // Build a small in-memory SJLM0001 model so LM learning and fuzzy-sound rescue run end-to-end.
+fn small_lm() -> Arc<core::lm::Lm> {
     let mut lm_bytes = b"SJLM0001".to_vec();
     lm_bytes.extend(4u32.to_le_bytes());
     lm_bytes.extend(10u64.to_le_bytes());
@@ -254,7 +250,15 @@ fn effective_fuzzy_strips_non_sound_bits_and_learning_forgets() {
     for c in [3u32, 2, 2] {
         lm_bytes.extend(c.to_le_bytes());
     }
-    let lm = Arc::new(core::lm::Lm::parse(&lm_bytes).unwrap());
+    Arc::new(core::lm::Lm::parse(&lm_bytes).unwrap())
+}
+
+#[test]
+fn effective_fuzzy_strips_non_sound_bits_and_learning_forgets() {
+    assert_eq!(effective_fuzzy_for(Layout::Flypy, FUZZY_ALL), FUZZY_SOUND);
+
+    // Build a small in-memory SJLM0001 model so LM learning and fuzzy-sound rescue run end-to-end.
+    let lm = small_lm();
 
     // Cross-tone learning and Cmd+Backspace forget on a small synthetic lexicon.
     let lex_text = "\
@@ -294,4 +298,177 @@ fn effective_fuzzy_strips_non_sound_bits_and_learning_forgets() {
     let fz = typ(&mut e, "vs");
     assert_eq!(fz.preedit, "宗");
     assert_eq!(fz.candidates[0], "宗");
+}
+
+#[test]
+fn undecodable_tail_preserves_prefix_and_raw_keys_in_both_modes() {
+    let lex_text = "ㄋㄧˇ 你 -1.5\n";
+    let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+    let lm = small_lm();
+
+    for with_lm in [false, true] {
+        let mut e = Engine::with_lexicon(lex.clone(), Layout::Flypy);
+        if with_lm {
+            let capped = Arc::new(core::lm::CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
+            e.set_lm(lm.clone(), capped);
+        }
+
+        let o = typ(&mut e, "nihc");
+        assert!(o.handled);
+        assert_eq!(o.preedit, "你hc");
+        assert_eq!(o.candidates.first().map(String::as_str), Some("你"));
+
+        let raw = e.key(Key::new(KeyKind::Enter)).unwrap();
+        assert_eq!(raw.commit, "nihc");
+        assert!(raw.preedit.is_empty());
+
+        // Confirming decoded prefix leaves undecodable tail raw; Enter still commits full raw keys.
+        let _ = typ(&mut e, "nihc");
+        let after_sp = e.key(Key::new(KeyKind::Space)).unwrap();
+        assert_eq!(after_sp.preedit, "你hc");
+        assert!(after_sp.commit.is_empty());
+        assert!(after_sp.candidates.is_empty());
+        let raw2 = e.key(Key::new(KeyKind::Enter)).unwrap();
+        assert_eq!(raw2.commit, "nihc");
+
+        // Backspace trims trailing raw key, then Enter commits "nih".
+        let _ = typ(&mut e, "nihc");
+        let b1 = e.key(Key::new(KeyKind::Backspace)).unwrap();
+        assert_eq!(b1.preedit, "你h");
+        let raw3 = e.key(Key::new(KeyKind::Enter)).unwrap();
+        assert_eq!(raw3.commit, "nih");
+
+        // All-undecodable syntactically valid pair stays raw without clearing or erroring.
+        let only_bad = typ(&mut e, "hc");
+        assert!(only_bad.handled);
+        assert_eq!(only_bad.preedit, "hc");
+        assert!(only_bad.candidates.is_empty());
+        let raw4 = e.key(Key::new(KeyKind::Enter)).unwrap();
+        assert_eq!(raw4.commit, "hc");
+    }
+}
+
+#[test]
+fn learning_pause_and_clear_drop_flypy_pending_picks() {
+    let lm = small_lm();
+    let lex_text = "\
+ㄋㄧˇ 你 -1.5
+ㄋㄧˋ 逆 -2.5
+ㄏㄠˇ 好 -1.4
+";
+    let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+    let capped = Arc::new(core::lm::CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+    e.set_lm(lm, capped);
+    e.set_demote(false).unwrap();
+    e.set_today(Some(100));
+
+    // 1. Re-pick while learning is off, then re-enable learning before commit: must not learn.
+    e.set_learning(false);
+    let o = typ(&mut e, "nihc");
+    let idx = o.candidates.iter().position(|w| w == "逆").unwrap();
+    let _ = e.pick(idx).unwrap().unwrap();
+    e.set_learning(true);
+    let c = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert_eq!(c.commit, "逆好");
+    assert!(e.learner().is_empty());
+
+    // 2. Re-pick while learning is on, pause mid-composition, then re-enable before commit: must not learn.
+    let o = typ(&mut e, "nihc");
+    let idx = o.candidates.iter().position(|w| w == "逆").unwrap();
+    let _ = e.pick(idx).unwrap().unwrap();
+    e.set_learning(false);
+    e.set_learning(true);
+    let c2 = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert_eq!(c2.commit, "逆好");
+    assert!(e.learner().is_empty());
+
+    // 3. Re-pick while learning is on, call learning_clear() mid-composition, then commit: must not learn.
+    let o = typ(&mut e, "nihc");
+    let idx = o.candidates.iter().position(|w| w == "逆").unwrap();
+    let _ = e.pick(idx).unwrap().unwrap();
+    let _ = e.learning_clear();
+    let c3 = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert_eq!(c3.commit, "逆好");
+    assert!(e.learner().is_empty());
+}
+
+#[test]
+fn flypy_new_word_creation_reuse_and_boundaries() {
+    let lm = small_lm();
+    let lex_text = "\
+ㄅㄢˇ 板 -2.0
+ㄅㄢˋ 半 -1.0
+ㄎㄨㄥ 空 -1.4
+ㄎㄨㄥˇ 孔 -2.0
+";
+    let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+    let capped = Arc::new(core::lm::CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+    e.set_lm(lm, capped);
+    e.set_demote(false).unwrap();
+    e.set_learning(true);
+    e.set_today(Some(100));
+
+    // 1. Re-pick "板" and Space-commit "空": creates new word "板空" under ["ㄅㄢˇ", "ㄎㄨㄥ"].
+    let o = typ(&mut e, "bjks");
+    assert_eq!(o.preedit, "半空");
+    let idx = o.candidates.iter().position(|w| w == "板").unwrap();
+    let after_pick = e.pick(idx).unwrap().unwrap();
+    assert_eq!(after_pick.preedit, "板空");
+    let committed = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert_eq!(committed.commit, "板空");
+    let reading_bk = vec!["ㄅㄢˇ".to_string(), "ㄎㄨㄥ".to_string()];
+    assert_eq!(e.learner().new_word_day(&reading_bk, "板空"), Some(100));
+
+    // 2. Re-typing "bjks" surfaces "板空" in candidates and Space commits it; use_new updates day on day 101.
+    e.set_today(Some(101));
+    let o2 = typ(&mut e, "bjks");
+    assert!(o2.candidates.iter().any(|w| w == "板空"));
+    assert_eq!(o2.preedit, "板空");
+    let c2 = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert_eq!(c2.commit, "板空");
+    assert_eq!(e.learner().new_word_day(&reading_bk, "板空"), Some(101));
+
+    // 3. Cmd+Backspace forgets the new word record.
+    let o3 = typ(&mut e, "bjks");
+    assert_eq!(o3.candidates[0], "板空");
+    let after_forget = e.key(Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_COMMAND }).unwrap();
+    assert!(!after_forget.candidates.iter().any(|w| w == "板空"));
+    assert_eq!(e.learner().new_word_day(&reading_bk, "板空"), None);
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    // 4. Picking a character that matches the screen text ("半") + punctuation does not create a new word.
+    let o4 = typ(&mut e, "bjks");
+    let idx4 = o4.candidates.iter().position(|w| w == "半").unwrap();
+    let _ = e.pick(idx4).unwrap().unwrap();
+    let o4_c = e.key(plain(',')).unwrap();
+    assert_eq!(o4_c.commit, "半空，");
+    assert_eq!(e.learner().new_word_day(&["ㄅㄢˋ".into(), "ㄎㄨㄥ".into()], "半空"), None);
+
+    // 5. Punctuation commit with an actual re-pick ("半" -> "板") learns "板空".
+    let o5 = typ(&mut e, "bjks");
+    let idx5 = o5.candidates.iter().position(|w| w == "板").unwrap();
+    let _ = e.pick(idx5).unwrap().unwrap();
+    let p_comm = e.key(plain(',')).unwrap();
+    assert_eq!(p_comm.commit, "板空，");
+    assert_eq!(e.learner().new_word_day(&reading_bk, "板空"), Some(101));
+    let _ = e.learning_clear();
+
+    // 6. Enter raw ASCII commit and paused learning never create a new word.
+    let o6 = typ(&mut e, "bjks");
+    let idx6 = o6.candidates.iter().position(|w| w == "板").unwrap();
+    let _ = e.pick(idx6).unwrap().unwrap();
+    let raw = e.key(Key::new(KeyKind::Enter)).unwrap();
+    assert_eq!(raw.commit, "bjks");
+    assert_eq!(e.learner().new_word_day(&reading_bk, "板空"), None);
+
+    let o7 = typ(&mut e, "bjks");
+    let idx7 = o7.candidates.iter().position(|w| w == "板").unwrap();
+    let _ = e.pick(idx7).unwrap().unwrap();
+    e.set_learning(false);
+    e.set_learning(true);
+    let paused_comm = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert_eq!(paused_comm.commit, "板空");
+    assert_eq!(e.learner().new_word_day(&reading_bk, "板空"), None);
 }

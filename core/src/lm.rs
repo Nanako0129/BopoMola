@@ -2771,9 +2771,11 @@ struct TonelessItem<'a> {
     range: std::ops::Range<usize>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn toneless_span_items<'a, 'f>(
     lex: &'a CappedLexicon,
-    combos: &[Vec<u16>],
+    combos: Vec<Vec<u16>>,
+    span_segs: &[crate::flypy::FlySeg],
     l: usize,
     learn: Option<&Learner>,
     fresh_entries: &[(&[String], &'f str, f64)],
@@ -2789,8 +2791,9 @@ where
     let tl = base.toneless();
     let sound_mask = fuzzy & crate::fuzzy::FUZZY_SOUND;
     let mut out: Vec<TonelessItem<'f>> = Vec::new();
+    let mut exact_words: HashSet<&str> = HashSet::new();
 
-    for combo in combos {
+    for combo in &combos {
         let sids = tl.find_exact(combo);
         let mut best = f64::NEG_INFINITY;
         let mut any_non_colloq = false;
@@ -2843,7 +2846,6 @@ where
         }
 
         let mut seen_pair: HashSet<(&str, Vec<String>)> = HashSet::new();
-        let mut exact_words: HashSet<&str> = HashSet::new();
         for (p, lp0, r_span, range, is_colloq) in pooled {
             let word = lex.word_of(&lex.cent(p));
             if seen_pair.insert((word, r_span.clone())) {
@@ -2890,70 +2892,70 @@ where
                 }
             }
         }
+    }
 
-        if (NEWWORD_MIN..=NEWWORD_MAX).contains(&l) {
-            for &(reading, word, wt) in fresh_entries {
-                if reading.len() == l && tl.reading_bodies(reading).as_deref() == Some(combo.as_slice()) && !base.has_with(reading, word, colloq) {
-                    out.push(TonelessItem {
-                        pos: None,
-                        extra: false,
-                        pen: 0.0,
-                        sound: false,
-                        word,
-                        lp0: newword_score(wt),
-                        best: 0.0,
-                        r_span: reading.to_vec(),
-                        range: 0..0,
-                    });
+    if (NEWWORD_MIN..=NEWWORD_MAX).contains(&l) {
+        for &(reading, word, wt) in fresh_entries {
+            if crate::flypy::reading_matches_segs(reading, span_segs) && !base.has_with(reading, word, colloq) {
+                out.push(TonelessItem {
+                    pos: None,
+                    extra: false,
+                    pen: 0.0,
+                    sound: false,
+                    word,
+                    lp0: newword_score(wt),
+                    best: 0.0,
+                    r_span: reading.to_vec(),
+                    range: 0..0,
+                });
+            }
+        }
+    }
+
+    if sound_mask != 0 {
+        let mut f_best: HashMap<&str, (usize, f64, Vec<String>, std::ops::Range<usize>)> = HashMap::new();
+        for fcombo in tl.span_fuzzy_indexed(span_segs, sound_mask) {
+            for &sid in tl.find_exact(&fcombo) {
+                if sid.is_colloq() {
+                    continue;
+                }
+                let (r_span, range) = (base.reading_key_names(sid.id()), base.range(sid.id()));
+                let r_iter = match cap_exact {
+                    Some(_) => range.clone().take(PER_KEY),
+                    None => range.clone().take(usize::MAX),
+                };
+                for p in r_iter {
+                    let e = lex.cent(p);
+                    let w = lex.word_of(&e);
+                    if exact_words.contains(w) {
+                        continue;
+                    }
+                    let lp0 = e.score;
+                    let replace = f_best.get(w).is_none_or(|e| lp0 > e.1);
+                    if replace {
+                        f_best.insert(w, (p, lp0, r_span.clone(), range.clone()));
+                    }
                 }
             }
         }
-
-        if sound_mask != 0 {
-            let mut f_best: HashMap<&str, (usize, f64, Vec<String>, std::ops::Range<usize>)> = HashMap::new();
-            for fcombo in tl.span_fuzzy_combos(combo, sound_mask) {
-                for &sid in tl.find_exact(&fcombo) {
-                    if sid.is_colloq() {
-                        continue;
-                    }
-                    let (r_span, range) = (base.reading_key_names(sid.id()), base.range(sid.id()));
-                    let r_iter = match cap_exact {
-                        Some(_) => range.clone().take(PER_KEY),
-                        None => range.clone().take(usize::MAX),
-                    };
-                    for p in r_iter {
-                        let e = lex.cent(p);
-                        let w = lex.word_of(&e);
-                        if exact_words.contains(w) {
-                            continue;
-                        }
-                        let lp0 = e.score;
-                        let replace = f_best.get(w).is_none_or(|e| lp0 > e.1);
-                        if replace {
-                            f_best.insert(w, (p, lp0, r_span.clone(), range.clone()));
-                        }
-                    }
-                }
-            }
-            let mut fuzzy_list: Vec<_> = f_best.into_iter().collect();
-            fuzzy_list.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
-            if let Some(cap) = cap_exact {
-                fuzzy_list.truncate(cap);
-            }
-            for (word, (p, lp0, r_span, range)) in fuzzy_list {
-                let r_best = if range.is_empty() { 0.0 } else { lex.cent(range.start).score };
-                out.push(TonelessItem {
-                    pos: Some(p),
-                    extra: false,
-                    pen: delta_sound,
-                    sound: true,
-                    word,
-                    lp0,
-                    best: r_best,
-                    r_span,
-                    range,
-                });
-            }
+        let mut fuzzy_list: Vec<_> = f_best.into_iter().collect();
+        fuzzy_list.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+        if let Some(cap) = cap_exact {
+            fuzzy_list.truncate(cap);
+        }
+        for (word, (p, lp0, r_span, range)) in fuzzy_list {
+            let r_best = if range.is_empty() { 0.0 } else { lex.cent(range.start).score };
+            out.push(TonelessItem {
+                pos: Some(p),
+                extra: false,
+                pen: delta_sound,
+                sound: true,
+                word,
+                lp0,
+                best: r_best,
+                r_span,
+                range,
+            });
         }
     }
     out
@@ -3039,13 +3041,11 @@ pub fn decode_segment_toneless<'a>(
             if hyps[i - l].is_empty() {
                 continue;
             }
-            let combos = tl.span_body_combos(&segs[i - l..i]);
-            if combos.is_empty() {
-                continue;
-            }
+            let span_segs = &segs[i - l..i];
             let items = toneless_span_items(
                 lex,
-                &combos,
+                tl.span_body_combos(span_segs),
+                span_segs,
                 l,
                 learn.map(|ln| ln.learner),
                 &fresh_entries,
@@ -3054,6 +3054,9 @@ pub fn decode_segment_toneless<'a>(
                 colloq,
                 Some(PER_KEY * 2),
             );
+            if items.is_empty() {
+                continue;
+            }
             for item in items {
                 let p = item.pos;
                 let dl = if demote && p.is_some() { lex.deltas_in(&item.range) } else { &[] };
@@ -3305,7 +3308,7 @@ impl CappedLexicon {
 
         if let Some(key) = incomplete_key {
             let combos: Vec<Vec<u16>> = tl.first_key_bodies(key).iter().map(|&id| vec![id]).collect();
-            let items = toneless_span_items(self, &combos, 1, None, &[], 0, delta_sound, colloq, None);
+            let items = toneless_span_items(self, combos, &[], 1, None, &[], 0, delta_sound, colloq, None);
             let mut scored: Vec<(crate::flypy::TonelessCand, bool)> = items
                 .iter()
                 .map(|it| {
@@ -3334,13 +3337,11 @@ impl CappedLexicon {
         let n = segs.len();
         let max_span = base.max_len.max(NEWWORD_MAX).min(n);
         for l in (1..=max_span).rev() {
-            let combos = tl.span_body_combos(&segs[..l]);
-            if combos.is_empty() {
-                continue;
-            }
+            let span_segs = &segs[..l];
             let items = toneless_span_items(
                 self,
-                &combos,
+                tl.span_body_combos(span_segs),
+                span_segs,
                 l,
                 learner.map(|x| x.0),
                 new_words,
@@ -3349,6 +3350,9 @@ impl CappedLexicon {
                 colloq,
                 None,
             );
+            if items.is_empty() {
+                continue;
+            }
             let mut scored: Vec<(crate::flypy::TonelessCand, bool)> = items
                 .iter()
                 .map(|it| {

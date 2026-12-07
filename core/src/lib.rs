@@ -2248,8 +2248,14 @@ pub fn decode_beam_toneless(
             if hyps[i - l].is_empty() {
                 continue;
             }
-            let combos = tl.span_body_combos(&segs[i - l..i]);
-            if combos.is_empty() {
+            let span_segs = &segs[i - l..i];
+            let combos = tl.span_body_combos(span_segs);
+            let fuzzy_combos = if sound_mask != 0 {
+                tl.span_fuzzy_indexed(span_segs, sound_mask)
+            } else {
+                Vec::new()
+            };
+            if combos.is_empty() && fuzzy_combos.is_empty() {
                 continue;
             }
             let mut exact_words: HashSet<&str> = HashSet::new();
@@ -2281,20 +2287,18 @@ pub fn decode_beam_toneless(
             }
 
             let mut fuzzy_entries: Vec<(&str, f64, Vec<String>, bool)> = Vec::new();
-            if sound_mask != 0 {
+            if !fuzzy_combos.is_empty() {
                 let mut f_seen: HashSet<&str> = HashSet::new();
-                for combo in &combos {
-                    for fcombo in tl.span_fuzzy_combos(combo, sound_mask) {
-                        for &sid in tl.find_exact(&fcombo) {
-                            if sid.is_colloq() {
-                                continue;
-                            }
-                            let (reading, range) = (lex.reading_key_names(sid.id()), lex.range(sid.id()));
-                            for p in range.take(PER_KEY) {
-                                let word = lex.word(p);
-                                if !exact_words.contains(word) && f_seen.insert(word) {
-                                    fuzzy_entries.push((word, lex.ent(p).score - fuzzy::DELTA_SOUND, reading.clone(), true));
-                                }
+                for fcombo in &fuzzy_combos {
+                    for &sid in tl.find_exact(fcombo) {
+                        if sid.is_colloq() {
+                            continue;
+                        }
+                        let (reading, range) = (lex.reading_key_names(sid.id()), lex.range(sid.id()));
+                        for p in range.take(PER_KEY) {
+                            let word = lex.word(p);
+                            if !exact_words.contains(word) && f_seen.insert(word) {
+                                fuzzy_entries.push((word, lex.ent(p).score - fuzzy::DELTA_SOUND, reading.clone(), true));
                             }
                         }
                     }
@@ -2387,7 +2391,8 @@ impl Lexicon {
         let n = segs.len();
         let max_l = self.max_len.max(new_words.iter().map(|(r, ..)| r.len()).max().unwrap_or(0));
         for l in (1..=n.min(max_l)).rev() {
-            let combos = tl.span_body_combos(&segs[..l]);
+            let span_segs = &segs[..l];
+            let combos = tl.span_body_combos(span_segs);
             let mut span_items: Vec<flypy::TonelessCand> = Vec::new();
             for combo in &combos {
                 for &sid in tl.find_exact(combo) {
@@ -2411,42 +2416,35 @@ impl Lexicon {
                 }
             }
             for &(reading, word, wt) in new_words {
-                if reading.len() != l {
-                    continue;
-                }
-                if let Some(bids) = tl.reading_bodies(reading) {
-                    if combos.contains(&bids) && !self.has_with(reading, word, colloq) {
-                        span_items.push(flypy::TonelessCand {
-                            word: word.to_string(),
-                            span_len: l,
-                            reading: reading.to_vec(),
-                            score: crate::learn::newword_score(wt),
-                            learned_new: true,
-                        });
-                    }
+                if flypy::reading_matches_segs(reading, span_segs) && !self.has_with(reading, word, colloq) {
+                    span_items.push(flypy::TonelessCand {
+                        word: word.to_string(),
+                        span_len: l,
+                        reading: reading.to_vec(),
+                        score: crate::learn::newword_score(wt),
+                        learned_new: true,
+                    });
                 }
             }
             if sound_mask != 0 {
                 let exact_words: HashSet<&str> = span_items.iter().map(|c| c.word.as_str()).collect();
                 let mut f_items = Vec::new();
-                for combo in &combos {
-                    for fcombo in tl.span_fuzzy_combos(combo, sound_mask) {
-                        for &sid in tl.find_exact(&fcombo) {
-                            if sid.is_colloq() {
-                                continue;
-                            }
-                            let reading = self.reading_key_names(sid.id());
-                            for p in self.range(sid.id()) {
-                                let w = self.word(p);
-                                if !exact_words.contains(w) {
-                                    f_items.push(flypy::TonelessCand {
-                                        word: w.to_string(),
-                                        span_len: l,
-                                        reading: reading.clone(),
-                                        score: self.ent(p).score - fuzzy::DELTA_SOUND,
-                                        learned_new: false,
-                                    });
-                                }
+                for fcombo in tl.span_fuzzy_indexed(span_segs, sound_mask) {
+                    for &sid in tl.find_exact(&fcombo) {
+                        if sid.is_colloq() {
+                            continue;
+                        }
+                        let reading = self.reading_key_names(sid.id());
+                        for p in self.range(sid.id()) {
+                            let w = self.word(p);
+                            if !exact_words.contains(w) {
+                                f_items.push(flypy::TonelessCand {
+                                    word: w.to_string(),
+                                    span_len: l,
+                                    reading: reading.clone(),
+                                    score: self.ent(p).score - fuzzy::DELTA_SOUND,
+                                    learned_new: false,
+                                });
                             }
                         }
                     }
