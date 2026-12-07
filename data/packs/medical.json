@@ -25,7 +25,7 @@
   "口語": 52,
   "專有名詞": 799,
   "熱門": 6,
-  "藥名": 2486
+  "藥名": 2493
  },
  "classes_file": {
   "sha256": "18857f854c717770c3ef856bb545fcc401d22da7650049ad6012dad89e50f376",
@@ -101,9 +101,9 @@
  },
  "files": {
   "medical-add.tsv": {
-   "bytes": 219334,
-   "lines": 3216,
-   "sha256": "c358ef4ab825ebb84d4519bb0e8af1adbd45068710532cf580384928d5f71e12"
+   "bytes": 219641,
+   "lines": 3223,
+   "sha256": "b1f04e048d0691bf0375cea224cfadd6964239ea135a105c6ea6c53c36f5ab08"
   },
   "medical-boost.tsv": {
    "bytes": 8085,
@@ -116,9 +116,9 @@
    "sha256": "45011db536110f290afedffd8cad18bbe8a354f51733d74444bf9c45ba643cd1"
   },
   "medical-sources.tsv": {
-   "bytes": 164098,
-   "lines": 3212,
-   "sha256": "f2db2ab2caf0125f5ef7cdaab9ed8a37f3eb20892b5d66218aa09e51c3708cca"
+   "bytes": 164442,
+   "lines": 3219,
+   "sha256": "0c0a5cab06fba038c82e0084092f7a06609a15cb3b3967d76f4b41cdf0a6cbc3"
   }
  },
  "legal_names": {
@@ -156,17 +156,17 @@
  "protect_rows": 12,
  "reading_paths": {
   "dictionary": 2,
-  "heteronym": 1713,
-  "single": 1496
+  "heteronym": 1716,
+  "single": 1500
  },
  "readings_overridden": 308,
- "rows": 3216,
+ "rows": 3223,
  "sources": {
   "A": 998,
-  "manual": 2104,
+  "manual": 2111,
   "model": 348,
   "naer": 82,
-  "tfda": 2035,
+  "tfda": 2042,
   "wiki": 133
  },
  "stages": {
@@ -185,7 +185,7 @@
   "dropped_boost_x_other_pack": 9,
   "dropped_by_c_rule": 245,
   "dropped_same_reading": 20,
-  "dropped_same_reading_base": 8,
+  "dropped_same_reading_base": 1,
   "dropped_x_not_fewer": 3233,
   "dropped_x_not_fewer_wiki": 127,
   "dropped_x_other_pack": 1,
@@ -210,7 +210,7 @@
   "wiki": 50
  },
  "unresolved_collision_readings": 0,
- "version": "c358ef4a",
+ "version": "b1f04e04",
  "wiki_counts": [
   {
    "candidates_sha256": "8ebe359c12217ac8f9fb922fc7240a404331f2a8a915ef9dea67cb864e67342f",
@@ -225,5 +225,5 @@
    "tool_commit": ""
   }
  ],
- "words": 3211
+ "words": 3218
 }

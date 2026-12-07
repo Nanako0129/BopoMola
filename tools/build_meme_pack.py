@@ -751,11 +751,11 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
     新詞：同讀音只留領域樹文章多的（同數比整棵樹，再依字串；處置檔 `+` 列的兩個都留）；指定詞過了同讀音就收；聊天與書面都已經對的不收；X 是別的詞包的詞不收；其餘比用量。
     加分表：詞庫讀音上聊天第一名不是它（指定詞：聊天或書面任一個第一名不是它），指定詞就收，其餘 X 是別的詞包的詞不收、比用量勝過 X 才收。
     指定詞的記錄：聊天或書面任一個第一名不是它就記，X 是聊天第一名（聊天第一名就是它時是書面第一名）；firsts 另記每個指定詞每個讀音的 (聊天第一名, 書面第一名)，(c) 的例外依它分設定判斷。
-    候選詞（cands，是 pins 的子集，§10.2 第 6 點）：照指定詞收，但同讀音時排在所有非候選詞之後（輸了記 same_reading_base），不收加分列，不記 firsts（所以沒有保護列、(c) 沒有例外），記錄的類別是 cand。
+    候選詞（cands，是 pins 的子集，§10.2 第 6 點）：照指定詞收，但同讀音時讓給收進來或本來就打得對（already_right）的非候選詞（記 same_reading_base；非候選詞被其他規則丟掉時，讀音歸候選詞），兩個候選詞同讀音只留一個（同樣的排序），不收加分列，不記 firsts（所以沒有保護列、(c) 沒有例外），記錄的類別是 cand。
     回傳 (留下的新詞, 加分表 {(讀音, 詞): 備註}, 記錄 {(讀音, 詞): (X, 比法, 候選的數, X 的數, 一般、pin 或 cand)}, 丟掉的 [(詞, 原因, 對方, 候選數, 對方數)], firsts {(讀音, 詞): (聊天, 書面)})。"""
-    best = {}
-    for w in sorted(reading, key=lambda w: (w in cands, -nums[w][2], -nums[w][0], w.encode())):
-        best.setdefault(tuple(reading[w]), w)
+    best, bestc = {}, {}            # the winner of each reading among the non-candidates, and among the candidates
+    for w in sorted(reading, key=lambda w: (-nums[w][2], -nums[w][0], w.encode())):
+        (bestc if w in cands else best).setdefault(tuple(reading[w]), w)
 
     def paired(w):
         rs = " ".join(reading[w])
@@ -764,17 +764,13 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
 
     def pin_x(w, x, f):
         return x if x != w else f
-    for w in bsorted(reading):
+    # The non-candidates first: their outcome does not depend on the candidates. A candidate then gives its reading only to a kept word.
+    for w in bsorted(w for w in reading if w not in cands):
         rs = " ".join(reading[w])
         x, f = xt[(w, rs)]
         win = best[tuple(reading[w])]
         if w != win and not paired(w):
-            dropped.append((w, "same_reading_base" if w in cands and win not in cands else "same_reading", win, nums[w][2], nums[win][2]))
-        elif w in cands:
-            kept.append(w)
-            if x != w or f != w:
-                px = pin_x(w, x, f)
-                rec[(rs, w)] = (px, "cand", nums[w][2], c2dom[px][0] if px in c2dom else 0, "cand")
+            dropped.append((w, "same_reading", win, nums[w][2], nums[win][2]))
         elif w in pins:
             kept.append(w)
             firsts[(rs, w)] = (x, f)
@@ -794,6 +790,22 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
                 rec[(rs, w)] = (x, how, cn, xn, "general")
             else:
                 dropped.append((w, "x_not_fewer" if how == "domain" else "x_not_fewer_wiki", x, cn, xn))
+    # A word already first without the pack (`already_right`) keeps its reading too: a candidate there would push it off first.
+    held = {tuple(reading[w]): w for w in kept + [d[0] for d in dropped if d[1] == "already_right"]}
+    for w in bsorted(w for w in reading if w in cands):
+        rs = " ".join(reading[w])
+        x, f = xt[(w, rs)]
+        r = tuple(reading[w])
+        if r in held and not paired(w):
+            dropped.append((w, "same_reading_base", held[r], nums[w][2], nums[held[r]][2]))
+        elif w != bestc[r] and not paired(w):
+            dropped.append((w, "same_reading", bestc[r], nums[w][2], nums[bestc[r]][2]))
+        else:
+            kept.append(w)
+            if x != w or f != w:
+                px = pin_x(w, x, f)
+                rec[(rs, w)] = (px, "cand", nums[w][2], c2dom[px][0] if px in c2dom else 0, "cand")
+    kept = bsorted(kept)
     for w in bsorted(lexrd):
         if w in cands:          # already in the lexicon: a candidate as it is, no boost row
             continue

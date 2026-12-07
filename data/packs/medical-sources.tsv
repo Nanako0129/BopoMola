@@ -64,6 +64,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 思維佳	藥名	manual,tfda	119	5	111	1	heteronym	cand
 慢性病患	專有名詞	model	368	61	108	15	single	
 肩頸痠痛	專有名詞	model	661	86	106	15	single	
+可立	藥名	manual,tfda	3566	125	105	14	heteronym	cand
 癌指數	口語	A	143	24	105	6	heteronym	
 洢蓮絲	藥名	A	110	8	104	2	single	
 藥事服務費	專有名詞	A	117	16	103	6	heteronym	
@@ -1057,6 +1058,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 泰胃	藥名	A,tfda	7	5	6	4	single	
 瀉心湯	藥名	A	7	5	6	4	heteronym	
 痛停錠	藥名	A	7	3	6	2	single	
+益伏	藥名	manual,tfda	7	2	6	1	single	cand
 立適得	藥名	A	7	4	6	3	heteronym	
 紅癬	專有名詞	A	7	5	6	4	heteronym	
 腓腸神經	專有名詞	A	7	3	6	2	single	
@@ -1400,6 +1402,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 思麗安	藥名	manual,tfda	78	12	2	1	heteronym	cand
 速淨	藥名	manual,tfda	77	28	2	2	single	cand
 諾壓	藥名	manual,tfda	58	26	2	1	single	cand
+欣樂	藥名	manual,tfda	32	17	2	1	heteronym	cand
 蜘蛛網膜下腔出血	專有名詞	model	30	11	2	2	heteronym	
 火邪	專有名詞	naer	28	12	2	2	single	
 扁平疣	專有名詞	model	27	12	2	2	heteronym	
@@ -1557,6 +1560,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 鼻窒	專有名詞	wiki	10	7	1	1	single	
 倍拉維	藥名	manual,model,tfda	8	2	1	1	single	cand
 杏銀	藥名	manual,tfda	8	8	1	1	single	cand
+益欣	藥名	manual,tfda	8	5	1	1	single	cand
 優糖	藥名	manual,tfda	7	7	1	1	single	cand
 欣娜	藥名	manual,tfda	7	5	1	1	heteronym	cand
 佑汝	藥名	manual,tfda	6	4	1	1	single	cand
@@ -1791,6 +1795,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 艾拉特	藥名	manual,tfda	150	9	0	0	heteronym	cand
 優福	藥名	manual,tfda	143	23	0	0	single	cand
 無秘	藥名	manual,tfda	125	43	0	0	single	cand
+安露	藥名	manual,tfda	114	29	0	0	heteronym	cand
 速立康	藥名	manual,tfda	99	18	0	0	single	cand
 康停	藥名	manual,tfda	86	18	0	0	single	cand
 移安	藥名	manual,tfda	85	27	0	0	single	cand
@@ -2086,6 +2091,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 傲朴舒	藥名	manual,tfda	0	0	0	0	heteronym	cand
 傲迪適眼後段植入劑	藥名	manual,tfda	0	0	0	0	single	cand
 僅大黴素	藥名	manual,tfda	0	0	0	0	heteronym	cand
+億珂	藥名	manual,tfda	0	0	0	0	single	cand
 優乳鈣	藥名	manual,tfda	0	0	0	0	single	cand
 優力黴素口服懸液用	藥名	manual,tfda	0	0	0	0	heteronym	cand
 優復捷黴素	藥名	manual,tfda	0	0	0	0	single	cand
@@ -3133,6 +3139,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 銳力得	藥名	manual,tfda	0	0	0	0	heteronym	cand
 銳癌寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
 鋅卡	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鋅康	藥名	manual,tfda	0	0	0	0	single	cand
 鋰利靜	藥名	manual,tfda	0	0	0	0	single	cand
 鏈黴素注射劑克	藥名	manual	0	0	0	0	heteronym	cand
 鐳治骨	藥名	manual,tfda	0	0	0	0	heteronym	cand

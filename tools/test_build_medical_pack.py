@@ -335,6 +335,22 @@ class Cands(Domain):
         self.assertEqual(self.adds(files), {"乙藥"})                               # the 0-count pin keeps the reading
         self.assertEqual([(d[0], d[1], d[2]) for d in dropped], [("甲藥", "same_reading_base", "乙藥")])
 
+    def test_a_cand_takes_a_reading_whose_other_word_its_own_rules_drop(self):
+        one = M.fake_readings(["甲藥"])["甲藥"]
+        with mock.patch.object(M, "fake_readings", lambda ws: {w: one for w in ws}):
+            files, m, col, dropped, *_ = self.run_domain({"甲藥": "manual", "乙藥": "forum"}, cdom={"乙藥": (50, 5)}, x={"乙藥": ("丙詞", "丙詞")},
+                                                         c2dom={"丙詞": (99, 9)}, cand_words=frozenset({"甲藥"}))
+        self.assertEqual([(d[0], d[1]) for d in dropped], [("乙藥", "x_not_fewer")])     # the general word loses to its X
+        self.assertEqual(self.adds(files), {"甲藥"})                                       # so the reading is the candidate's
+
+    def test_a_cand_leaves_a_reading_whose_other_word_is_already_right(self):
+        one = M.fake_readings(["甲藥"])["甲藥"]
+        with mock.patch.object(M, "fake_readings", lambda ws: {w: one for w in ws}):
+            files, m, col, dropped, *_ = self.run_domain({"甲藥": "manual", "乙藥": "forum"}, cdom={"乙藥": (50, 5)}, x={"乙藥": ("乙藥", "乙藥")},
+                                                         cand_words=frozenset({"甲藥"}))
+        self.assertEqual(sorted((d[0], d[1]) for d in dropped), [("乙藥", "already_right"), ("甲藥", "same_reading_base")])
+        self.assertEqual(self.adds(files), set())                                          # the word already first keeps the reading
+
     def test_read_manual_takes_cand_and_manual_cands_lists_them(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "m.tsv")
