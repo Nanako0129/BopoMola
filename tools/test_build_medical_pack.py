@@ -351,6 +351,17 @@ class Cands(Domain):
         self.assertEqual(sorted((d[0], d[1]) for d in dropped), [("乙藥", "already_right"), ("甲藥", "same_reading_base")])
         self.assertEqual(self.adds(files), set())                                          # the word already first keeps the reading
 
+    def test_two_cands_on_one_reading_keep_one_in_the_old_order(self):
+        both = frozenset({"同音多", "同音少"})
+        files, m, col, dropped, *_ = self.run_domain({"同音多": "manual", "同音少": "manual"}, cdom={"同音多": (9, 3), "同音少": (6, 3)}, cand_words=both)
+        self.assertEqual((self.adds(files), [(d[0], d[1], d[2]) for d in dropped]), ({"同音多"}, [("同音少", "same_reading", "同音多")]))
+
+    def test_a_cand_paired_by_a_plus_row_keeps_its_reading_next_to_a_kept_word(self):
+        coll = [("a b c", "同音多", "+同音少", "人工處置")]
+        files, *_ = self.run_domain({"同音多": "forum", "同音少": "manual"}, cdom={"同音多": (9, 3), "同音少": (6, 3)}, collisions=coll,
+                                    cand_words=frozenset({"同音少"}))
+        self.assertEqual(self.adds(files), {"同音多", "同音少"})
+
     def test_read_manual_takes_cand_and_manual_cands_lists_them(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "m.tsv")
