@@ -1127,6 +1127,8 @@ pub struct Engine {
     punct_layout: u8,
     /// Partial half-width punctuation mask (`set_half_punct`): bits 0..=26 (`HALF_PUNCT_ALL_MASK`), default 0 (off).
     half_punct_mask: u32,
+    /// Opt-in `Ctrl+Shift+<symbol>` full-width punctuation under `key_scheme == 1` (`set_ctrl_shift_punct`, default false).
+    ctrl_shift_punct: bool,
     /// docs/spec/keys-and-composition.md §4.1.1 rule 16u: the run of Up presses in a composition under key scheme 1, set by each swap. Every key past rule 1 and
     /// 5q that is not Up clears it, and so does the third press (it opens the window); a call that is not a key is caught by `UpRun`'s check.
     up_run: Option<UpRun>,
@@ -1991,6 +1993,7 @@ impl Engine {
             vertical_expand: false,
             punct_layout: 0,
             half_punct_mask: 0,
+            ctrl_shift_punct: false,
             up_run: None,
             abbr: false,
             cand_len_cap: false,
@@ -3122,6 +3125,15 @@ impl Engine {
         self.setting_changed();
         self.half_punct_mask = mask;
         self.handled().map(Some)
+    }
+
+    /// Opt-in `Ctrl+Shift+<symbol>` full-width punctuation under `key_scheme == 1` (default false).
+    /// When enabled, `MOD_CONTROL | MOD_SHIFT` on the 13 `SHIFT_PUNCT` keys inserts the table's full-width mark
+    /// with the same preconditions and effect as rule 1m. The next key reads it; nothing shown changes.
+    pub fn set_ctrl_shift_punct(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.ctrl_shift_punct = on;
+        self.handled()
     }
 
     /// Whether a non-advancing symbol opens a new unfinished unit (default off, docs/spec/prediction.md §6).
@@ -5579,6 +5591,16 @@ impl Engine {
         // Not with an English run or digit-showing `drun` open, nor in the ASCII state: those pass on as rule 1 says.
         if ms && is_char && m == MOD_CONTROL && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
             if let Some(&(_, p)) = MS_CTRL_PUNCT.iter().find(|&&(c, _)| c == k.ch) {
+                self.drun = None;
+                self.clear_pred();
+                return self.insert_punct(p);
+            }
+        }
+        // Key scheme 1, opt-in Ctrl+Shift+<symbol> (docs/spec/keys-and-composition.md §4.1.1, step 3): when
+        // `ctrl_shift_punct` is on, the 13 `SHIFT_PUNCT` keys with exact `MOD_CONTROL | MOD_SHIFT` insert their
+        // full-width mark into the composition, with the same preconditions and effect as rule 1m.
+        if ms && self.ctrl_shift_punct && is_char && m == MOD_CONTROL | MOD_SHIFT && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
+            if let Some(&(_, p)) = SHIFT_PUNCT.iter().find(|&&(c, _)| c == k.ch) {
                 self.drun = None;
                 self.clear_pred();
                 return self.insert_punct(p);

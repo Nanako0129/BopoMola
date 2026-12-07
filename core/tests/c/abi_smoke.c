@@ -731,6 +731,18 @@ static int run_half_punct(const char *dir) {
   o = 0;
   CHECK(1226, shanjie_engine_key(e, sk, &o) == 0 && o != 0 && o->handled == 1 && str_eq(o->preedit, "\xef\xbd\x9e") && str_eq(o->commit, ""));
   shanjie_output_free(o);
+  o = 0;
+  /* set_ctrl_shift_punct (docs/spec/keys-and-composition.md §4.1.1): NULL -> 1, invalid -> 2, 1 under scheme 1 turns Ctrl+Shift+/ into ？. */
+  o = &dummy;
+  CHECK(1227, shanjie_engine_set_ctrl_shift_punct(0, 1u, &o) == 1 && o == 0);
+  CHECK(1228, shanjie_engine_set_ctrl_shift_punct(e, 1u, 0) == 1);
+  o = &dummy;
+  CHECK(1229, shanjie_engine_set_ctrl_shift_punct(e, 2u, &o) == 2 && o == 0);
+  CHECK(1230, shanjie_engine_set_ctrl_shift_punct(e, 1u, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1231, shanjie_engine_set_ctrl_shift_punct(e, 0u, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
   shanjie_engine_free(e);
   return 0;
 }

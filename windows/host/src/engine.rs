@@ -227,6 +227,7 @@ const DEFAULT_CLIENT_CONFIG: ClientConfig = ClientConfig {
     loaded_packs_mask: 0,
     app_chat_state: shanjie_win_proto::APP_CHAT_HIDDEN,
     update_avail: (0, 0, 0),
+    ctrl_shift_punct: false,
 };
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
@@ -664,6 +665,7 @@ pub(crate) fn affects_in_place_setter(a: &Settings, b: &Settings) -> bool {
         || a.abbreviation != b.abbreviation
         || a.punct_layout.min(1) != b.punct_layout.min(1)
         || a.effective_half_punct_mask() != b.effective_half_punct_mask()
+        || a.ctrl_shift_punct != b.ctrl_shift_punct
         || affects_w3_english_setter(a, b)
 }
 
@@ -700,6 +702,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool 
     let abbr = u32::from(s.abbreviation);
     let punct_layout = u32::from(s.punct_layout.min(1));
     let half_punct = s.effective_half_punct_mask();
+    let ctrl_shift_punct = u32::from(s.ctrl_shift_punct);
     let english = u32::from(s.english);
     let rev_guard = u32::from(s.english_reversal_guard);
     let key_order = u32::from(s.english_key_order);
@@ -717,6 +720,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool 
             && snap(|o| core_ffi::shanjie_engine_set_abbreviation(e, abbr, o))
             && snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, punct_layout, o))
             && snap(|o| core_ffi::shanjie_engine_set_half_punct(e, half_punct, o))
+            && snap(|o| core_ffi::shanjie_engine_set_ctrl_shift_punct(e, ctrl_shift_punct, o))
             && snap(|o| core_ffi::shanjie_engine_set_english(e, english, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_reversal_guard(e, rev_guard, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_key_order(e, key_order, o))
@@ -858,6 +862,9 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old: &Settings, new: 
         let new_hp = new.effective_half_punct_mask();
         if old_hp != new_hp {
             let _ = snap(|o| core_ffi::shanjie_engine_set_half_punct(e, new_hp, o));
+        }
+        if old.ctrl_shift_punct != new.ctrl_shift_punct {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_ctrl_shift_punct(e, u32::from(new.ctrl_shift_punct), o));
         }
         if old.english != new.english {
             let _ = snap(|o| core_ffi::shanjie_engine_set_english(e, u32::from(new.english), o));

@@ -33,6 +33,7 @@ const char* sj_settings_app_version(void);
 //   "settings": {
 //     "key_scheme": 0|1, "layout": 0|1, "punct_layout": 0|1,
 //     "half_punct": bool, "half_punct_mask": u32, "half_punct_default_mask": u32,
+//     "ctrl_shift_punct": bool,
 //     "profile_mode": 0|1|2,
 //     "app_profiles": [ {"name": "...", "mode": 0|1}, ... ],
 //     "prediction": bool, "browser_first_syllable": bool, "abbreviation": bool,

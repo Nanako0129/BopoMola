@@ -17,6 +17,7 @@ pub const VAL_LAYOUT: &str = "Layout";
 pub const VAL_PUNCT_LAYOUT: &str = "PunctLayout";
 pub const VAL_HALF_PUNCT: &str = "HalfPunct";
 pub const VAL_HALF_PUNCT_MASK: &str = "HalfPunctMask";
+pub const VAL_CTRL_SHIFT_PUNCT: &str = "CtrlShiftPunct";
 pub const VAL_PROFILE_MODE: &str = "ProfileMode";
 pub const SUBKEY_APP_PROFILES: &str = "AppProfiles";
 
@@ -131,6 +132,8 @@ pub struct Settings {
     pub half_punct: bool,
     /// 27-bit half-width punctuation mask (default `HALF_PUNCT_DEFAULT_MASK`).
     pub half_punct_mask: u32,
+    /// Opt-in `Ctrl+Shift+<symbol>` full-width punctuation under key scheme 1 (default false).
+    pub ctrl_shift_punct: bool,
     /// 0 auto / 1 chat / 2 formal (default 0; W1 stored-only in engine).
     pub profile_mode: u8,
     /// Per-app profile overrides (`lowercase exe basename` -> `0` chat / `1` formal), capped at 256 entries.
@@ -181,6 +184,7 @@ impl Default for Settings {
             punct_layout: 0,
             half_punct: false,
             half_punct_mask: HALF_PUNCT_DEFAULT_MASK,
+            ctrl_shift_punct: false,
             profile_mode: 0,
             app_profiles: BTreeMap::new(),
             prediction: true,
@@ -275,6 +279,7 @@ impl Settings {
             punct_layout: clamp_enum(get(VAL_PUNCT_LAYOUT), 1, def.punct_layout),
             half_punct: clamp_bool(get(VAL_HALF_PUNCT), def.half_punct),
             half_punct_mask: clamp_half_punct_mask(get(VAL_HALF_PUNCT_MASK)),
+            ctrl_shift_punct: clamp_bool(get(VAL_CTRL_SHIFT_PUNCT), def.ctrl_shift_punct),
             profile_mode: clamp_enum(get(VAL_PROFILE_MODE), 2, def.profile_mode),
             app_profiles,
             prediction: clamp_bool(get(VAL_PREDICTION), def.prediction),
@@ -350,6 +355,7 @@ impl Settings {
             loaded_packs_mask: 0,
             app_chat_state: crate::APP_CHAT_HIDDEN,
             update_avail: (0, 0, 0),
+            ctrl_shift_punct: self.ctrl_shift_punct,
         }
     }
 
@@ -390,6 +396,7 @@ mod tests {
         assert_eq!(s.punct_layout, 0);
         assert!(!s.half_punct);
         assert_eq!(s.half_punct_mask, 0x0060_99FF);
+        assert!(!s.ctrl_shift_punct);
         assert_eq!(s.profile_mode, 0);
         assert!(s.app_profiles.is_empty());
         assert!(s.prediction);
@@ -422,6 +429,7 @@ mod tests {
         m.insert(VAL_PUNCT_LAYOUT, u32::MAX);
         m.insert(VAL_HALF_PUNCT, 2);
         m.insert(VAL_HALF_PUNCT_MASK, 0xFFFF_FFFF);
+        m.insert(VAL_CTRL_SHIFT_PUNCT, 2);
         m.insert(VAL_PROFILE_MODE, 3);
         m.insert(VAL_PREDICTION, 2);
         m.insert(VAL_SHIFT_TOGGLE, 2);
@@ -441,6 +449,7 @@ mod tests {
         assert_eq!(s.punct_layout, def.punct_layout);
         assert_eq!(s.half_punct, def.half_punct);
         assert_eq!(s.half_punct_mask, HALF_PUNCT_ALL_MASK);
+        assert_eq!(s.ctrl_shift_punct, def.ctrl_shift_punct);
         assert_eq!(s.profile_mode, def.profile_mode);
         assert_eq!(s.prediction, def.prediction);
         assert_eq!(s.shift_toggle, def.shift_toggle);
@@ -524,5 +533,27 @@ mod tests {
         let mut s_oob = Settings::default();
         s_oob.shift_side = 9;
         assert_eq!(s_oob.to_client_config(1, 0, 0).shift_side, 2);
+    }
+
+    #[test]
+    fn ctrl_shift_punct_parses_clamps_projects_and_affects_client_config() {
+        let def = Settings::default();
+        assert!(!def.ctrl_shift_punct);
+        assert!(!def.to_client_config(1, 0, 0).ctrl_shift_punct);
+
+        let mut m = HashMap::new();
+        m.insert(VAL_CTRL_SHIFT_PUNCT, 1u32);
+        let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+        assert!(s.ctrl_shift_punct);
+        assert!(s.to_client_config(1, 0, 0).ctrl_shift_punct);
+        assert!(s.affects_client_config(&def));
+
+        m.insert(VAL_CTRL_SHIFT_PUNCT, 0u32);
+        let s0 = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+        assert!(!s0.ctrl_shift_punct);
+
+        m.insert(VAL_CTRL_SHIFT_PUNCT, 9u32);
+        let s_bad = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+        assert!(!s_bad.ctrl_shift_punct);
     }
 }

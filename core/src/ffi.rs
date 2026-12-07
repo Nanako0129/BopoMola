@@ -906,6 +906,42 @@ pub unsafe extern "C" fn shanjie_engine_set_half_punct(
     rc
 }
 
+/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1.1. `on` 0 (default) or 1: under `key_scheme == 1`,
+/// whether `MOD_CONTROL | MOD_SHIFT` on the 13 `SHIFT_PUNCT` keys inserts full-width punctuation (same preconditions
+/// and effect as rule 1m). The next key reads it; nothing shown changes. Any value other than 0 or 1 leaves state
+/// unchanged and returns 2; NULL `engine` or `out` returns 1.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_ctrl_shift_punct(
+    engine: *mut ShanjieEngine,
+    on: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if on > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_ctrl_shift_punct(on == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// docs/spec/prediction.md §6. `enabled` 0 or 1 (default 0): whether a non-advancing symbol opens a new
 /// unfinished unit. Returns the snapshot like `set_prediction`; any other value changes nothing and returns 2.
 ///
@@ -4061,6 +4097,75 @@ mod tests {
     fn half_punct_through_the_c_abi() {
         let (ok, out, err) = run_child("child_half_punct", false);
         assert!(ok, "half_punct child failed: {out}{err}");
+        assert!(out.contains("1 passed"), "child test actually ran");
+        assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
+    }
+
+    // ---- opt-in Ctrl+Shift punctuation: set_ctrl_shift_punct ----
+
+    fn ctrl_shift_punct(e: *mut ShanjieEngine, on: u32) -> (i32, bool, i32, String, String) {
+        let mut o: *mut ShanjieOutput = sentinel();
+        let rc = unsafe { shanjie_engine_set_ctrl_shift_punct(e, on, &mut o) };
+        if o.is_null() {
+            return (rc, true, 0, String::new(), String::new());
+        }
+        // SAFETY: test-only read of a live output.
+        let r = unsafe {
+            let s = |p| CStr::from_ptr(p).to_str().unwrap().to_string();
+            (rc, false, (*o).handled, s((*o).preedit), s((*o).commit))
+        };
+        unsafe { shanjie_output_free(o) };
+        r
+    }
+
+    #[test]
+    fn child_ctrl_shift_punct() {
+        if !is_child("child_ctrl_shift_punct") {
+            return;
+        }
+        use crate::engine::{MOD_CONTROL, MOD_SHIFT};
+
+        let dir = tiny_dir("ctrl_shift_punct", "ㄅㄚ 爸 -1.0\n".as_bytes());
+        let e = new_engine(&dir, 0);
+
+        let mut o: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_ctrl_shift_punct(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "engine NULL");
+        assert!(unsafe { shanjie_engine_set_ctrl_shift_punct(e, 1, ptr::null_mut()) } == 1, "out NULL");
+
+        for bad in [2u32, u32::MAX] {
+            let (rc, null, ..) = ctrl_shift_punct(e, bad);
+            assert!(rc == 2 && null, "invalid value");
+        }
+
+        // Switch to key scheme 1: default OFF passes Ctrl+Shift+/ through.
+        let mut ks_out: *mut ShanjieOutput = ptr::null_mut();
+        assert_eq!(unsafe { shanjie_engine_set_key_scheme(e, 1, &mut ks_out) }, 0);
+        unsafe { shanjie_output_free(ks_out) };
+
+        let cs_slash = ShanjieKey { kind: CHAR, ch: '/' as u32, modifiers: MOD_CONTROL | MOD_SHIFT };
+        let (rc, pre, commit) = send(e, cs_slash);
+        assert!(rc == 0 && pre.is_empty() && commit.is_empty(), "default off passes through");
+
+        let (rc, null, handled, pre, commit) = ctrl_shift_punct(e, 1);
+        assert!(rc == 0 && !null && handled == 1 && pre.is_empty() && commit.is_empty(), "enable");
+
+        let (rc, pre, commit) = send(e, cs_slash);
+        assert!(rc == 0 && pre == "？" && commit.is_empty(), "Ctrl+Shift+/ -> ？");
+        assert!(send(e, key(BACKSPACE, '\0')).0 == 0);
+
+        let (rc, null, handled, pre, commit) = ctrl_shift_punct(e, 0);
+        assert!(rc == 0 && !null && handled == 1 && pre.is_empty() && commit.is_empty(), "disable");
+        let (rc, pre, commit) = send(e, cs_slash);
+        assert!(rc == 0 && pre.is_empty() && commit.is_empty(), "restored off");
+
+        unsafe { shanjie_engine_free(e) };
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ctrl_shift_punct_through_the_c_abi() {
+        let (ok, out, err) = run_child("child_ctrl_shift_punct", false);
+        assert!(ok, "ctrl_shift_punct child failed: {out}{err}");
         assert!(out.contains("1 passed"), "child test actually ran");
         assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
     }

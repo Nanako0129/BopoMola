@@ -140,6 +140,7 @@ const HALF_PUNCT_SHIFT: [(char, u8); 21] = [
 ///   - `key_scheme == 1`: all shifted symbols pass through to the app as half-width ASCII (regardless of `half_punct_mask` / `punct_layout`);
 ///   - `key_scheme == 0`: any keycap whose bit is set in `cfg.half_punct_mask`, else `SHIFT_PUNCT`, plus `'2'..='8'` when `cfg.punct_layout == 1` (McBopomofo);
 /// - `MOD_CONTROL`: `\` in scheme 0; `,` `.` `;` `'` `[` `]` in scheme 1 (`Ctrl+\` passes through in scheme 1).
+/// - `MOD_CONTROL | MOD_SHIFT`: the 13 `SHIFT_PUNCT` keys when `key_scheme == 1 && cfg.ctrl_shift_punct`; passed through otherwise.
 /// Everything else the core passes through (rules 1 and 22): Space, Shift+letter when `!english_shadow`, Caps Lock on, other modifiers. Those must be
 /// refused here: in an IMM32 host a key `OnTestKeyDown` claims is lost when `OnKeyDown` then lets it go (docs/spec/windows-tip.md §5.4).
 pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> bool {
@@ -189,6 +190,7 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> boo
                 ch == '\\'
             }
         }
+        m if m == MOD_CONTROL | MOD_SHIFT => ms && cfg.ctrl_shift_punct && SHIFT_PUNCT.contains(&ch),
         _ => false,
     }
 }
@@ -217,6 +219,7 @@ const fn max_eat_cfg(key_scheme: u8) -> ClientConfig {
         loaded_packs_mask: 0,
         app_chat_state: 0,
         update_avail: (0, 0, 0),
+        ctrl_shift_punct: true,
     }
 }
 
@@ -504,6 +507,20 @@ mod tests {
             assert!(may_eat(&c1, false, false, key(vk, ctrl)), "scheme 1 Ctrl+vk {vk:#x} eaten");
             assert!(!may_eat(&c1, false, false, key(vk, Mods { ctrl: true, shift: true, ..plain() })), "Ctrl+Shift+vk {vk:#x}");
             assert!(!may_eat(&c1, false, false, key(vk, Mods { ctrl: true, caps: true, ..plain() })), "Ctrl+Caps+vk {vk:#x}");
+        }
+        // Opt-in Ctrl+Shift+<symbol>: when ON in scheme 1, the 13 SHIFT_PUNCT keys are eaten;
+        // not eaten in scheme 0, not eaten for other keys, not eaten with Caps.
+        let c1_csp = ClientConfig { ctrl_shift_punct: true, ..c1 };
+        let c0_csp = ClientConfig { ctrl_shift_punct: true, ..c0 };
+        let ctrl_shift = Mods { ctrl: true, shift: true, ..plain() };
+        let ctrl_shift_caps = Mods { ctrl: true, shift: true, caps: true, ..plain() };
+        for vk in [0xBC, 0xBE, 0xBF, 0x31, 0xBA, 0xDC, 0xBB, 0xDB, 0xDD, 0x39, 0x30, 0xC0, 0xDE] {
+            assert!(may_eat(&c1_csp, false, false, key(vk, ctrl_shift)), "ON scheme 1 Ctrl+Shift+vk {vk:#x} eaten");
+            assert!(!may_eat(&c0_csp, false, false, key(vk, ctrl_shift)), "ON scheme 0 Ctrl+Shift+vk {vk:#x} passed");
+            assert!(!may_eat(&c1_csp, false, false, key(vk, ctrl_shift_caps)), "ON scheme 1 Ctrl+Shift+Caps+vk {vk:#x} passed");
+        }
+        for vk in [0x41, 0x32, 0x38, 0xBD, 0x20] {
+            assert!(!may_eat(&c1_csp, false, false, key(vk, ctrl_shift)), "ON scheme 1 non-SHIFT_PUNCT Ctrl+Shift+vk {vk:#x} passed");
         }
         assert!(may_eat(&c0, false, false, key(0xDC, ctrl)) && !may_eat(&c1, false, false, key(0xDC, ctrl)), "Ctrl+\\ eaten only in scheme 0");
         for vk in (0x30..=0x39).chain([0xBF, 0xC0, 0xBD, 0xBB, 0x41, 0x20]) {

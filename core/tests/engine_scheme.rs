@@ -1101,6 +1101,55 @@ fn rule_1m_passes_through_during_run_drun_and_ascii() {
     }
 }
 
+#[test]
+fn ctrl_shift_punct_opt_in_scheme_1() {
+    let cs = |c: char| Key::ch(c, MOD_CONTROL | MOD_SHIFT);
+    let table: [(char, &str); 13] = [
+        (',', "，"), ('.', "。"), ('/', "？"), ('1', "！"), (';', "："),
+        ('[', "『"), (']', "』"), ('9', "（"), ('0', "）"), ('`', "～"),
+        ('\\', "｜"), ('\'', "“"), ('=', "＋"),
+    ];
+
+    // Default OFF in scheme 1: passes through (handled == false).
+    let mut off = eng(30, Some(1));
+    for &(ch, _) in &table {
+        let o = k(&mut off, cs(ch));
+        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "OFF scheme 1: Ctrl+Shift+{ch} must pass through");
+    }
+
+    // ON in scheme 0: passes through (handled == false).
+    let mut s0 = eng(30, Some(0));
+    s0.set_ctrl_shift_punct(true).unwrap();
+    for &(ch, _) in &table {
+        let o = k(&mut s0, cs(ch));
+        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "ON scheme 0: Ctrl+Shift+{ch} must pass through");
+    }
+
+    // ON in scheme 1: all 13 SHIFT_PUNCT keys insert their full-width mark into composition (not committed),
+    // ignoring punct_layout = 1.
+    let mut on = eng(30, Some(1));
+    on.set_punct_layout(1).unwrap();
+    on.set_ctrl_shift_punct(true).unwrap();
+    for &(ch, want) in &table {
+        on.reset(ResetMode::Discard);
+        let o = k(&mut on, cs(ch));
+        assert!(o.handled && o.commit.is_empty() && o.preedit == want, "ON scheme 1: Ctrl+Shift+{ch} -> {want}");
+    }
+
+    // Behind an unfinished syllable, Ctrl+Shift+/ drops the unfinished syllable and inserts ？ like rule 1m.
+    on.reset(ResetMode::Discard);
+    let pend = typ(&mut on, "s");
+    assert_eq!(pend.preedit, "ㄋ");
+    let o = k(&mut on, cs('/'));
+    assert!(o.handled && o.commit.is_empty() && o.preedit == "？", "drops unfinished syllable like rule 1m");
+
+    // Other keys (not in SHIFT_PUNCT) and extra modifiers (Caps) pass through.
+    on.reset(ResetMode::Discard);
+    assert!(!k(&mut on, cs('a')).handled, "non-SHIFT_PUNCT key passes through");
+    assert!(!k(&mut on, cs('2')).handled, "2 is not in SHIFT_PUNCT (SHIFT_PUNCT_1 ignored)");
+    assert!(!k(&mut on, Key::ch('/', MOD_CONTROL | MOD_SHIFT | MOD_CAPSLOCK)).handled, "extra Caps modifier passes through");
+}
+
 // ---------- S3 ----------
 
 #[test]

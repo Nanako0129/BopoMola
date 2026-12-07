@@ -274,6 +274,11 @@ int32_t shanjie_engine_set_punct_layout(ShanjieEngine *engine, uint32_t layout, 
 //   (state unchanged, *out NULL), 4 internal error. Applies under key_scheme 0 (Mac); under key_scheme 1 (MS), rule 2m handles all 27 symbol keys as half-width ASCII directly. Rules 1 and 1o and the ASCII state are untouched; Down on a unit
 //   inserted by this mask under key_scheme 0 offers its half-width and full-width alternatives.
 int32_t shanjie_engine_set_half_punct(ShanjieEngine *engine, uint32_t mask, ShanjieOutput **out); // 27-bit mask; returns a snapshot
+// opt-in Ctrl+Shift+<symbol> full-width punctuation under key_scheme 1 (docs/spec/keys-and-composition.md §4.1.1):
+//   set_ctrl_shift_punct 0 (default) or 1 (2 otherwise, state unchanged, *out NULL); 1 when engine or out is NULL.
+//   When 1 under key_scheme 1, exact MOD_CONTROL | MOD_SHIFT on the 13 SHIFT_PUNCT keys inserts the table's full-width mark
+//   into the composition with the same preconditions and effect as rule 1m; no effect under key_scheme 0.
+int32_t shanjie_engine_set_ctrl_shift_punct(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // V3 (docs/spec/prediction.md §6): set_abbreviation 0 or 1 (2 otherwise, state unchanged), default 0, like
 //   set_prediction in its codes and its snapshot (handled 1, commit "" unless turning it on ends an English run, below); 1 when engine or out is NULL. With 1 (and the
 //   prediction row on and the cursor at the end of the composition) a zhuyin key whose column already holds a symbol or

@@ -45,7 +45,9 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// while preserving `T_PAGE (0x0B / 11)`. A PROTO 5 host answers a PROTO 6 `Hello` with `Refuse { 1 }`, and vice versa.
 /// 7 (WIN-SHIFT-TOGGLE): extends `ClientConfig` to 22 fixed-width fields (`shift_toggle`, `shift_side` after `english`).
 /// A PROTO 6 host answers a PROTO 7 `Hello` with `Refuse { 1 }`, and vice versa.
-pub const PROTO: u16 = 7;
+/// 8: extends `ClientConfig` to 23 fixed-width fields (`ctrl_shift_punct: bool` after `update_avail`).
+/// A PROTO 7 host answers a PROTO 8 `Hello` with `Refuse { 1 }`, and vice versa.
+pub const PROTO: u16 = 8;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -212,6 +214,8 @@ pub struct ClientConfig {
     pub app_chat_state: u8,
     /// Validated newer version `(major, minor, patch)` from `Update` subkey, or `(0, 0, 0)` when none.
     pub update_avail: (u16, u16, u16),
+    /// Opt-in `Ctrl+Shift+<symbol>` full-width punctuation under key scheme 1 (`CtrlShiftPunct`).
+    pub ctrl_shift_punct: bool,
 }
 
 impl Default for ClientConfig {
@@ -373,6 +377,7 @@ impl Enc {
         self.u16(c.update_avail.0);
         self.u16(c.update_avail.1);
         self.u16(c.update_avail.2);
+        self.flag(c.ctrl_shift_punct);
     }
     /// `None` when the message would be longer than `MAX_LEN`.
     fn finish(mut self) -> Option<Vec<u8>> {
@@ -591,6 +596,7 @@ impl<'a> Dec<'a> {
         let loaded_packs_mask = self.u8().filter(|&v| v <= LOADED_PACKS_MAX_MASK)?;
         let app_chat_state = self.u8().filter(|&v| v <= APP_CHAT_CHAT)?;
         let update_avail = (self.u16()?, self.u16()?, self.u16()?);
+        let ctrl_shift_punct = self.flag()?;
         Some(ClientConfig {
             config_gen,
             key_scheme,
@@ -614,6 +620,7 @@ impl<'a> Dec<'a> {
             loaded_packs_mask,
             app_chat_state,
             update_avail,
+            ctrl_shift_punct,
         })
     }
     fn out(&mut self) -> Option<Out> {
@@ -909,6 +916,7 @@ mod tests {
             loaded_packs_mask: 0x1D,
             app_chat_state: APP_CHAT_CHAT,
             update_avail: (1, 2, 3),
+            ctrl_shift_punct: true,
         }
     }
 
@@ -1078,16 +1086,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_7_version_and_refuse_and_pushed() {
-        assert!(PROTO == 7);
+    fn proto_8_version_and_refuse_and_pushed() {
+        assert!(PROTO == 8);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 7, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 8, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 7 client reads older Refuse { 1 }.
-        for old_proto in [4u16, 5u16, 6u16] {
+        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 8 client reads older Refuse { 1 }.
+        for old_proto in [4u16, 5u16, 6u16, 7u16] {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1159,8 +1167,8 @@ mod tests {
             let fw = encode_server(1, &ServerMsg::Welcome { build_hash: 1, config: c }).unwrap();
             assert!(decode_server(&fw).is_none(), "bad Welcome ClientConfig {i}");
         }
-        // Invalid bool bytes in ClientConfig (english, shift_toggle, cjk_spacing, prediction, browser_first_syllable, abbreviation, candidate_vertical, diag_log, demote_sensitive, rerank).
-        for offset in [15usize, 16, 18, 19, 20, 21, 22, 24, 27, 28] {
+        // Invalid bool bytes in ClientConfig (english, shift_toggle, cjk_spacing, prediction, browser_first_syllable, abbreviation, candidate_vertical, diag_log, demote_sensitive, rerank, ctrl_shift_punct).
+        for offset in [15usize, 16, 18, 19, 20, 21, 22, 24, 27, 28, 37] {
             let mut f = encode_server(1, &ServerMsg::Config(base)).unwrap();
             f[HEADER_LEN + offset] = 2;
             assert!(decode_server(&f).is_none(), "invalid bool at body offset {offset} in ClientConfig");

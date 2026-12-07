@@ -94,6 +94,7 @@ pub(crate) fn sanitize_mismatched_config(mut cfg: ClientConfig) -> ClientConfig 
     cfg.loaded_packs_mask = 0;
     cfg.app_chat_state = shanjie_win_proto::APP_CHAT_HIDDEN;
     cfg.update_avail = (0, 0, 0);
+    cfg.ctrl_shift_punct = false;
     cfg
 }
 

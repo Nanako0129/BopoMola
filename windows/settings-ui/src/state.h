@@ -29,6 +29,7 @@ struct SettingsData {
     bool half_punct = false;
     uint32_t half_punct_mask = 0x006099FFu;
     uint32_t half_punct_default_mask = 0x006099FFu;
+    bool ctrl_shift_punct = false;
     uint8_t profile_mode = 0;
     std::vector<AppProfileEntry> app_profiles;
 
@@ -166,6 +167,7 @@ inline AppState LoadInitialState() {
         if (auto* p = s->Get("half_punct")) dst.half_punct = p->AsBool(false);
         if (auto* p = s->Get("half_punct_mask")) dst.half_punct_mask = p->AsUInt32(0x006099FFu);
         if (auto* p = s->Get("half_punct_default_mask")) dst.half_punct_default_mask = p->AsUInt32(0x006099FFu);
+        if (auto* p = s->Get("ctrl_shift_punct")) dst.ctrl_shift_punct = p->AsBool(false);
         if (auto* p = s->Get("profile_mode")) dst.profile_mode = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("app_profiles"); p && p->IsArray()) {
             for (auto const& item : p->AsArray()) {

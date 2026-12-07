@@ -100,6 +100,7 @@ fn write_settings_fields(o: &mut ObjWriter<'_>, s: &Settings) {
     o.kv_bool("half_punct", s.half_punct);
     o.kv_u32("half_punct_mask", s.half_punct_mask);
     o.kv_u32("half_punct_default_mask", HALF_PUNCT_DEFAULT_MASK);
+    o.kv_bool("ctrl_shift_punct", s.ctrl_shift_punct);
     o.kv_u8("profile_mode", s.profile_mode);
     o.kv_arr("app_profiles", |a| {
         for (name, &mode) in &s.app_profiles {
@@ -763,7 +764,7 @@ mod tests {
     use super::*;
     use shanjie_win_proto::settings::{
         VAL_ABBREVIATION, VAL_BROWSER_FIRST_SYLLABLE, VAL_CANDIDATE_VERTICAL, VAL_CJK_SPACING, VAL_DEMOTE_SENSITIVE, VAL_DIAG_LOG, VAL_ENGLISH, VAL_ENGLISH_KEY_ORDER, VAL_ENGLISH_OVERWRITE,
-        VAL_ENGLISH_REVERSAL_GUARD, VAL_FUZZY_FLAGS, VAL_HALF_PUNCT, VAL_HALF_PUNCT_MASK, VAL_KEY_SCHEME, VAL_LAYOUT, VAL_PACK_ACG, VAL_PACK_BEAUTY, VAL_PACK_IT, VAL_PACK_MEME, VAL_PACK_QUOTES,
+        VAL_ENGLISH_REVERSAL_GUARD, VAL_FUZZY_FLAGS, VAL_HALF_PUNCT, VAL_HALF_PUNCT_MASK, VAL_CTRL_SHIFT_PUNCT, VAL_KEY_SCHEME, VAL_LAYOUT, VAL_PACK_ACG, VAL_PACK_BEAUTY, VAL_PACK_IT, VAL_PACK_MEME, VAL_PACK_QUOTES,
         VAL_PREDICTION, VAL_PROFILE_MODE, VAL_PUNCT_LAYOUT, VAL_RERANK, VAL_RERANK_LEVEL, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE, VAL_TONE3_SANDHI,
     };
 
@@ -834,13 +835,14 @@ mod tests {
     }
 
     #[test]
-    fn dword_allowlist_accepts_all_28_settings_keys_and_rejects_unknown_or_update_keys() {
-        let all_28 = [
+    fn dword_allowlist_accepts_all_29_settings_keys_and_rejects_unknown_or_update_keys() {
+        let all_29 = [
             VAL_KEY_SCHEME,
             VAL_LAYOUT,
             VAL_PUNCT_LAYOUT,
             VAL_HALF_PUNCT,
             VAL_HALF_PUNCT_MASK,
+            VAL_CTRL_SHIFT_PUNCT,
             VAL_PROFILE_MODE,
             VAL_PREDICTION,
             VAL_BROWSER_FIRST_SYLLABLE,
@@ -865,8 +867,8 @@ mod tests {
             VAL_CANDIDATE_VERTICAL,
             VAL_DIAG_LOG,
         ];
-        assert_eq!(all_28.len(), 28);
-        for key in all_28 {
+        assert_eq!(all_29.len(), 29);
+        for key in all_29 {
             assert!(helpers::validate_settings_dword(key, 1).is_some(), "{key} must be allowlisted");
         }
         assert_eq!(helpers::validate_settings_dword(VAL_KEY_SCHEME, 99), Some(1));

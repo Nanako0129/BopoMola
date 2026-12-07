@@ -127,6 +127,7 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::TextBlock punctSubtitle{nullptr};
         ToggleBinding halfPunctToggle{};
         winrt::Microsoft::UI::Xaml::Controls::Button halfPunctResetBtn{nullptr};
+        ToggleBinding ctrlShiftPunctToggle{};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock etenNote{nullptr};
         std::vector<std::pair<uint8_t, winrt::Microsoft::UI::Xaml::Controls::CheckBox>> halfPunctChecks;
         winrt::Microsoft::UI::Xaml::Controls::ComboBox appInputCombo{nullptr};

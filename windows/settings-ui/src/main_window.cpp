@@ -479,6 +479,7 @@ void MainWindow::UpdateDynamicControls() {
     if (m_ctrls.halfPunctResetBtn) {
         m_ctrls.halfPunctResetBtn.IsEnabled(s.half_punct);
     }
+    setToggleEnabled(m_ctrls.ctrlShiftPunctToggle, msScheme);
     for (auto const& [bit, cb] : m_ctrls.halfPunctChecks) {
         const bool etenBlocked = (s.layout == 1) && (bit == 22 || bit == 26);
         cb.IsEnabled(s.half_punct && !etenBlocked);
@@ -876,6 +877,13 @@ mux::UIElement MainWindow::BuildPage0General() {
             L"勾選下列符號按鍵時改為直接輸出半形字元",
             rightStack));
     }
+    root.Children().Append(MakeBoolToggleCard(
+        L"Ctrl+Shift+符號打全形標點",
+        L"微軟注音按鍵習慣下，按住 Ctrl+Shift 再按 / 1 ; 等符號鍵打出全形標點（？！：）。部分 App 的 Ctrl+Shift 快捷鍵會被輸入法接走。",
+        216,
+        s.ctrl_shift_punct,
+        "CtrlShiftPunct",
+        &m_ctrls.ctrlShiftPunctToggle));
 
     // 3 subgroup cards (2-column grid each)
     constexpr std::array<std::wstring_view, 3> kGroupTitles{{
