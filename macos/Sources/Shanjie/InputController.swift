@@ -157,6 +157,9 @@ final class ClientAdapter: TextClient {
         return rect.origin == .zero ? nil : rect
     }
 
+    /// docs/spec/macos-shell.md §8.1: the level of the client's window; `IMKCandidates` and macSKK place their windows one above it.
+    var windowLevel: Int? { client.map { Int($0.windowLevel()) } }
+
     /// docs/spec/keys-and-composition.md §9.4: with nothing marked, most clients give the insertion point's rectangle for index 0 (not measured; the
     /// device check decides). The zero origin they leave untouched when they have none is "no rectangle".
     func caretRect() -> NSRect? {
@@ -216,7 +219,7 @@ final class ShiftHintAdapter: ShiftHintPanel {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
-        window.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)  // the candidate window's
+        window.level = NSWindow.Level(rawValue: PanelLevel.base)  // the candidate window's; each show sets the client's
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         label.font = NSFont.systemFont(ofSize: Self.fontSize)
@@ -225,8 +228,9 @@ final class ShiftHintAdapter: ShiftHintPanel {
         window.contentView = glass
     }
 
-    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double) {
+    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double, level: Int) {
         fade?.cancel()
+        if window.level.rawValue != level { window.level = NSWindow.Level(rawValue: level) }
         shows += 1
         let mine = shows
         if window.appearance?.name != appearance?.name { window.appearance = appearance }
@@ -446,7 +450,7 @@ final class CandidatePanelAdapter: CandidatePanel {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
-        window.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)  // McBopomofo's value
+        window.level = NSWindow.Level(rawValue: PanelLevel.base)  // McBopomofo's value; each show sets the client's
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         cellSet.onSelect = { [weak self] position in self?.onSelect?(position) }
@@ -610,21 +614,23 @@ final class CandidatePanelAdapter: CandidatePanel {
     /// docs/spec/english-mixed.md §4.6: the hint is one cell in the prediction row's orientation (`vertical` 0 the bar, 2 the vertical
     /// row), with no number (not even its room), no highlight (selected -1) and no expand mark. Whatever was on screen before
     /// (the expanded grid included) is cleared first, so the hint is shown fresh, never as a collapse.
-    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double) {
+    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         render([text], notes: [nil], selected: -1, columns: 0, first: 0, total: 1, vertical: vertical, lineRect: lineRect,
-               appearance: appearance, glassTint: glassTint, hint: true)
+               appearance: appearance, glassTint: glassTint, level: level, hint: true)
     }
 
     func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
-              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double) {
+              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         render(candidates, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical,
-               lineRect: lineRect, appearance: appearance, glassTint: glassTint, hint: false)
+               lineRect: lineRect, appearance: appearance, glassTint: glassTint, level: level, hint: false)
     }
 
     private func render(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
-                        lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, hint: Bool) {
+                        lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int, hint: Bool) {
         let hintChanged = hintShown != hint
         hintShown = hint
+        // Setting the level re-sorts the window among the others, so only a change is written (the glass glow flickers on a reorder).
+        if window.level.rawValue != level { window.level = NSWindow.Level(rawValue: level) }
         if window.appearance?.name != appearance?.name { window.appearance = appearance }
         applyTint(glassTint)
         // A change of value (the bar, a prediction row, a vertical window, in any order) clears what was on screen first

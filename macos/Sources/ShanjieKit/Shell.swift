@@ -30,18 +30,39 @@ public protocol TextClient: AnyObject {
     func caretRect() -> NSRect?
     /// docs/spec/macos-shell.md §2.3, §8.1: the light or dark appearance of the view being typed into, `nil` if unknown.
     var appearance: NSAppearance? { get }
+    /// docs/spec/macos-shell.md §8.1: the window level of the window being typed into (`IMKTextInput.windowLevel()` in the app),
+    /// `nil` if unknown.
+    var windowLevel: Int? { get }
 }
 
 extension TextClient {
     /// A client that cannot tell shows no hint.
     public func caretRect() -> NSRect? { nil }
+    /// A client that cannot tell gets the default level.
+    public var windowLevel: Int? { nil }
+}
+
+/// docs/spec/macos-shell.md §8.1: the window level of the candidate window and the 英/中 hint. At least `popUpMenu + 1` (McBopomofo's
+/// value), and one above the client's window when that is higher, so a launcher or overlay that floats its text field at a high level
+/// (a Spotlight-like search bar at `.screenSaver`) does not cover them. `IMKCandidates` and macSKK do the same (client + 1).
+public enum PanelLevel {
+    public static let base = Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1
+    /// The highest level a window can have; a client at or near it does not push the panel past it.
+    static let maximum = Int(CGWindowLevelForKey(.maximumWindow))
+
+    public static func above(client: Int?) -> Int {
+        guard let client, client >= base else { return base }
+        // Capped before the + 1: Int.max + 1 traps.
+        return client >= maximum ? maximum : client + 1
+    }
 }
 
 /// The 英/中 hint of the Shift toggle (docs/spec/keys-and-composition.md §9.4): its own small window, display only, never key.
 @MainActor
 public protocol ShiftHintPanel: AnyObject {
     /// Shows `text` above `lineRect` (screen coordinates), left edges aligned, for `SHIFT_HINT_SECONDS`, then fades it away.
-    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double)
+    /// `level`: the window level to draw at (`PanelLevel.above(client:)`).
+    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double, level: Int)
 }
 
 /// Where the 單按 Shift 切換中英 switch is kept (docs/spec/keys-and-composition.md §9.1): `nil` means never chosen, which is off
@@ -103,16 +124,17 @@ public protocol CandidatePanel: AnyObject {
     /// `lineRect`: where the composition's line is (docs/spec/macos-shell.md §8.3), `nil` if unknown.
     /// `appearance`: the client's (docs/spec/macos-shell.md §2.3, §8.1), `nil` for the system's.
     /// `glassTint`: the 0...1 slider value (docs/spec/macos-shell.md §8.7), applied on every show, 0 included.
+    /// `level`: the window level to draw at (`PanelLevel.above(client:)`), applied on every show.
     /// `vertical`: the core's `candidate_vertical` of this output (docs/spec/macos-shell.md §8.6.2, §8.6.4): 0
     /// horizontal, 1 the vertical candidate window (a single column of up to nine rows), 2 the vertical prediction row;
     /// `columns` is 0 for both. The panel draws what it is told and reads no setting.
     func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
-              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double)
+              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int)
     /// docs/spec/english-mixed.md §4.6: a one-line hint in the candidate window's place, drawn like the prediction row (`vertical` 2 when
     /// the vertical orientation is chosen, else 0) but without a number's room, an expand mark or a highlight. It is not a
     /// candidate: the session ignores a click on it. Replaces whatever was on screen without an animation; hidden by `hide()`
     /// like any other content.
-    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double)
+    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int)
     func hide()
     /// Re-applies the tint to what is on screen now, without a new `show` (the slider moved while the panel is up).
     func setGlassTint(_ glassTint: Double)
@@ -1055,6 +1077,9 @@ public final class Shell {
     /// synchronous IPC on the key path, so a pure selection move (same preedit and cursor) reuses it.
     /// Cleared whenever the panel hides: commit, reset, owner change.
     var lineCache: (preedit: String, cursor: Int, rect: NSRect?)?
+    /// The panel level for the owner's client (`PanelLevel.above(client:)`), asked once while the panel stays up for the same
+    /// reason as `lineCache`; cleared with it when the panel hides, and when another session claims ownership.
+    var levelCache: Int?
     /// docs/spec/english-mixed.md §4.6: the hint is anchored at the start of the open English run, and the `lineRect` answer for that
     /// start is kept for the run's lifetime, so only a run's first key asks the client. Cleared when the hint goes.
     var hintAnchor: (start: Int, rect: NSRect?)?
@@ -2039,7 +2064,7 @@ public final class Shell {
     }
 
     func showCandidates(_ list: [String], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, lineRect: NSRect?,
-                        appearance: NSAppearance?) {
+                        appearance: NSAppearance?, level: Int) {
         // Only an exact punctuation mark has a name: a word candidate is never a key of the table.
         let notes = list.map { names[$0] }
         shownVertical = vertical
@@ -2048,7 +2073,7 @@ public final class Shell {
         rowShown = selected < 0 && !list.isEmpty
         endPredWait()
         panel.show(list, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical,
-                   lineRect: lineRect, appearance: appearance, glassTint: glassTint)
+                   lineRect: lineRect, appearance: appearance, glassTint: glassTint, level: level)
     }
 
     /// The hint shown while an English run is open (docs/spec/english-mixed.md §4.6).
@@ -2056,17 +2081,19 @@ public final class Shell {
 
     /// The hint in the candidate window's place, in the prediction row's orientation. It is not a candidate list, so Page Up /
     /// Down see no vertical window (`verticalOpen` is false for the prediction row).
-    func showHint(lineRect: NSRect?, appearance: NSAppearance?) {
+    func showHint(lineRect: NSRect?, appearance: NSAppearance?, level: Int) {
         shownVertical = candidateVertical ? VerticalLayout.predictions : 0
         candidateSelected = -1
         hintShown = true
         rowShown = false
         endPredWait()
-        panel.showHint(Self.englishRunHint, vertical: shownVertical, lineRect: lineRect, appearance: appearance, glassTint: glassTint)
+        panel.showHint(Self.englishRunHint, vertical: shownVertical, lineRect: lineRect, appearance: appearance, glassTint: glassTint,
+                        level: level)
     }
 
     func hideCandidates() {
         lineCache = nil
+        levelCache = nil
         hintAnchor = nil
         hintShown = false
         shownVertical = 0
@@ -2306,8 +2333,17 @@ public final class Session {
     private func showShiftHint(_ text: String) -> Bool {
         guard let panel = shell.shiftHint else { return false }
         guard let rect = currentLineRect() else { return false }
-        panel.show(text, lineRect: rect, appearance: client.appearance, glassTint: shell.glassTint)
+        panel.show(text, lineRect: rect, appearance: client.appearance, glassTint: shell.glassTint,
+                   level: PanelLevel.above(client: client.windowLevel))
         return true
+    }
+
+    /// The panel level for this client, from `levelCache` when it holds one.
+    private func panelLevel() -> Int {
+        if let level = shell.levelCache { return level }
+        let level = PanelLevel.above(client: client.windowLevel)
+        shell.levelCache = level
+        return level
     }
 
     /// The marked text's rectangle while composing, the insertion point's otherwise; `nil` when the client gives none.
@@ -2388,6 +2424,8 @@ public final class Session {
         }
         shell.owner?.spacingPrev = nil
         spacingPrev = nil
+        // The cached level was the previous client's; a prediction row left up keeps the panel (and the cache) past its owner.
+        shell.levelCache = nil
         shell.owner = self
         return true
     }
@@ -2725,7 +2763,7 @@ public final class Session {
                     rect = client.lineRect(cursor: start)
                     shell.hintAnchor = (start, rect)
                 }
-                shell.showHint(lineRect: rect, appearance: client.appearance)
+                shell.showHint(lineRect: rect, appearance: client.appearance, level: panelLevel())
             } else {
                 shell.hintAnchor = nil
                 let rect: NSRect?
@@ -2736,7 +2774,7 @@ public final class Session {
                     shell.lineCache = (o.preedit, cursor, rect)
                 }
                 shell.showCandidates(o.candidates, selected: o.selected, columns: o.columns, first: o.first, total: o.total,
-                                     vertical: o.vertical, lineRect: rect, appearance: client.appearance)
+                                     vertical: o.vertical, lineRect: rect, appearance: client.appearance, level: panelLevel())
                 if shell.rowShown { shell.predLog.row(seq, drawn: true) }
             }
         }

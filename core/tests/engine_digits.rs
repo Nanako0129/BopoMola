@@ -1329,7 +1329,7 @@ fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
     }
     println!("typed {typed} reversed orders; {} English, {digits} not the syllable (digits), {auto} English by the comparison", english.len());
     assert!(auto == 0 || root().join("data/lexicon/english.tsv").exists(), "{auto} comparisons without a table");
-    // Pinned: 55 measured with english.tsv sha256 86ca1ac5... at the cell the grid chose (theta 1, kappa 2, kappa_dup 3), on main
+    // Pinned: 55 measured with english.tsv sha256 86ca1ac5... and again with the 200,000-word table 380500fa... (still 55) at the cell the grid chose (theta 1, kappa 2, kappa_dup 3), on main
     // with the per-syllable reading normalisation (+rn); the first cell (theta 3, kappa 1, kappa_dup 0) gave 26 there. More means the
     // table or the constants now read more reversed orders as English: look at the new ones, then re-pin.
     assert!(auto <= AUTO_REVERSED_MAX, "{auto} reversed orders read as English by the comparison, pinned at most {AUTO_REVERSED_MAX}");

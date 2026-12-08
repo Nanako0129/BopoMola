@@ -284,6 +284,8 @@ plutil -lint "$HELPER/Contents/Info.plist" >/dev/null
 
 cp LICENSE "$RES/LICENSES/LICENSE"
 cp LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt "$RES/LICENSES/"
+# The English table's sources (docs/spec/english-mixed.md §16.5): ESDB's notice, the Linguist and Homebrew licences, the Google Books Ngram attribution.
+cp LICENSES/ESDB-Copyright.txt LICENSES/Linguist-MIT.txt LICENSES/Homebrew-BSD-2-Clause.txt LICENSES/GoogleBooksNgram-CC-BY-3.0.txt "$RES/LICENSES/"
 # The Ministry of Education's notices of use for its two dictionaries (CC BY-ND 3.0 TW), whole, as their section 二 requires: the dictionaries decide which
 # words get the `colloq` rows of sandhi-add.tsv and overlay-add.tsv (docs/spec/decoder.md §8.7) and readings of overlay-add.tsv and std-exempt.tsv.
 cp LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt "$RES/LICENSES/"
@@ -448,6 +450,12 @@ colloquial.sjlm: the colloquial table (常談 SJ-CL-2-69K, the chat rerank's col
         Creative Commons Attribution 4.0 (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ ): 13,485 sentences.
   The counts are not the sentences: the table holds words and word-pair counts, no sentence text. No private conversation data.
   Attribution: Tatoeba contributors, the sources above; per-video and per-sentence attributions: LICENSES/colloquial-attribution.tsv.
+
+english.tsv also lists English words of other sources, each with count 1: the ESDB word list (notice: ESDB-Copyright.txt), the programming language
+names of GitHub Linguist (Linguist-MIT.txt), the formula names of Homebrew (Homebrew-BSD-2-Clause.txt), brand names of the name-suggestion-index (Taiwan and worldwide;
+notice below), and strings of Wikidata (CC0). The words of the ESDB list were ordered by the Google Books Ngram English 1-gram data (version 20120701,
+Copyright Google Inc., Creative Commons Attribution 3.0, https://creativecommons.org/licenses/by/3.0/ ; Michel et al., Science 331(6014), 2011); no
+count of it is in the table. Details: GoogleBooksNgram-CC-BY-3.0.txt.
 
 The program itself is Apache-2.0 (LICENSE); mcbpmf-data.txt is MIT
 (McBopomofo-MIT.txt). Details: data.md.

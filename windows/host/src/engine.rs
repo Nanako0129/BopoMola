@@ -729,12 +729,13 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool 
 ///
 /// Preserves all 10 rows of `core::engine::DEFAULT_PUNCT` verbatim (`，`, `。`, `：`, `「`, `」`,
 /// `、`, `『`, `』`, `‘`, `“`), extends with public MIT-sourced `……` / `⋯⋯` / `…` / `——` / `—`
-/// from `data/lexicon/mcbpmf-data.txt`, and adds the 5 `MS_DEFAULT_PUNCT` rows (`【`, `】`, `；`,
-/// `｛`, `｝`) so Windows default `key_scheme == 1` reaches all 19 everyday Taiwan marks within page 1:
+/// from `data/lexicon/mcbpmf-data.txt`, and adds the 7 `MS_DEFAULT_PUNCT` rows (`【`, `】`, `；`,
+/// `｛`, `｝`, `［`, `］`) so Windows default `key_scheme == 1` reaches all 19 everyday Taiwan marks
+/// within page 1 (both via `Ctrl+`/`Ctrl+Shift+` and via backtick leader `` ` ``+`[`/`]`):
 /// - `。` appends `……` (U+2026 U+2026), `⋯⋯` (U+22EF U+22EF), and `…` (U+2026)
 /// - `、` appends `——` (U+2014 U+2014) and `—` (U+2014)
 /// - `～` adds `——` (U+2014 U+2014) and `—` (U+2014)
-/// - `【` / `】` / `；` / `｛` / `｝` mirror `core::engine::MS_DEFAULT_PUNCT`
+/// - `【` / `】` / `；` / `｛` / `｝` / `［` / `］` mirror `core::engine::MS_DEFAULT_PUNCT`
 const WINDOWS_PUNCT_TABLE_BYTES: &[u8] = concat!(
     "，\t〈\t《\t︿\t︽\n",
     "。\t．\t〉\t》\t﹀\t︾\t……\t⋯⋯\t…\n",
@@ -751,7 +752,9 @@ const WINDOWS_PUNCT_TABLE_BYTES: &[u8] = concat!(
     "】\t」\t』\t）\t》\t〕\t｝\t〉\t〗\n",
     "；\t：\n",
     "｛\t（\t「\t『\t【\t《\t〔\t〈\n",
-    "｝\t）\t」\t』\t】\t》\t〕\t〉\n\0",
+    "｝\t）\t」\t』\t】\t》\t〕\t〉\n",
+    "［\t「\t『\t【\t（\t《\t〔\t｛\t〈\n",
+    "］\t」\t』\t】\t）\t》\t〕\t｝\t〉\n\0",
 )
 .as_bytes();
 
@@ -2428,6 +2431,8 @@ mod tests {
         ('；', &["："]),
         ('｛', &["（", "「", "『", "【", "《", "〔", "〈"]),
         ('｝', &["）", "」", "』", "】", "》", "〕", "〉"]),
+        ('［', &["「", "『", "【", "（", "《", "〔", "｛", "〈"]),
+        ('］', &["」", "』", "】", "）", "》", "〕", "｝", "〉"]),
     ];
 
     fn send_key(e: *mut ShanjieEngine, k: Key) -> CoreOut {
@@ -2466,7 +2471,7 @@ mod tests {
     fn windows_punct_table_matches_spec_and_validates() {
         check(WINDOWS_PUNCT_TABLE.len() <= 64 * 1024, "table fits 64 KiB limit");
         let rows = validate_punct_table(WINDOWS_PUNCT_TABLE).need("WINDOWS_PUNCT_TABLE validates");
-        check(rows.len() == EXPECTED_ROWS.len(), "table has 16 rows");
+        check(rows.len() == EXPECTED_ROWS.len(), "table has 18 rows");
         for ((got_mark, got_alts), (want_mark, want_alts)) in rows.iter().zip(EXPECTED_ROWS.iter()) {
             check(got_mark == want_mark, "row mark matches spec");
             check(got_alts.as_slice() == *want_alts, "row alternatives match spec");
@@ -2570,6 +2575,10 @@ mod tests {
             ("C+.", "…"),
             ("C+.", "……"),
             ("C+.", "⋯⋯"),
+            ("` [", "［"),
+            ("` [", "「"),
+            ("` ]", "］"),
+            ("` ]", "」"),
         ] {
             check(pick_and_commit(e, seq, target) == target, "scheme 1 reaches everyday Taiwan punctuation mark");
         }

@@ -4,6 +4,8 @@
 
 /// The shipping cell of the grid theta in {1, 2, 3} by kappa in {1, 1.5, 2} by kappa_dup in {0, 3} (docs/spec/english-mixed.md §16.4): the cell
 /// the registered rule picked (every cell was feasible; this one has the highest English first-place rate on the tuning probe).
+/// The mark of an `E` row's optional fourth field (docs/spec/english-mixed.md §16.5).
+pub const NO_PREDICT: &str = "nopredict";
 pub const THETA: f64 = 1.0;
 pub const KAPPA: f64 = 2.0;
 pub const KAPPA_DUP: f64 = 3.0;
@@ -49,7 +51,8 @@ pub struct AutoTable {
     a: u64,
     arena: Box<str>,
     d: Box<[(Span, u64, u64)]>,
-    e: Box<[(Span, u64)]>,
+    /// (word, count, marked `nopredict`): a marked word is left out of the English completions (docs/spec/prediction.md §3.5).
+    e: Box<[(Span, u64, bool)]>,
     /// G(xyz) and G(xy.), over `^`, the letters and `$`.
     g3: Box<[([u8; 3], u64)]>,
     g2: Box<[([u8; 2], u64)]>,
@@ -89,7 +92,7 @@ impl AutoTable {
 
     pub fn parse(text: &str) -> Option<AutoTable> {
         let (mut t, mut n, mut a, mut l) = (0, 0, 0, [0; MAX_LEN + 1]);
-        let (mut d, mut e, mut g3): (Vec<(&str, u64, u64)>, Vec<(&str, u64)>, Vec<([u8; 3], u64)>) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut d, mut e, mut g3): (Vec<(&str, u64, u64)>, Vec<(&str, u64, bool)>, Vec<([u8; 3], u64)>) = (Vec::new(), Vec::new(), Vec::new());
         for line in text.split('\n') {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -107,7 +110,13 @@ impl AutoTable {
                     if !valid(k) {
                         return None;
                     }
-                    e.push((k, num(2)?));
+                    // An optional fourth field, the mark `nopredict` and nothing else (docs/spec/english-mixed.md §16.5).
+                    let marked = match f.get(3..) {
+                        Some([]) | None => false,
+                        Some([m]) if *m == NO_PREDICT => true,
+                        _ => return None,
+                    };
+                    e.push((k, num(2)?, marked));
                 }
                 "G" => {
                     let g: [u8; 3] = f.get(1)?.as_bytes().try_into().ok()?;
@@ -147,7 +156,7 @@ impl AutoTable {
         }
         let mut arena = String::with_capacity(d.iter().map(|r| r.0.len()).chain(e.iter().map(|r| r.0.len())).sum());
         let d: Option<Vec<_>> = d.iter().map(|&(k, x, y)| Some((intern(&mut arena, k)?, x, y))).collect();
-        let e: Option<Vec<_>> = e.iter().map(|&(k, x)| Some((intern(&mut arena, k)?, x))).collect();
+        let e: Option<Vec<_>> = e.iter().map(|&(k, x, m)| Some((intern(&mut arena, k)?, x, m))).collect();
         Some(AutoTable { t, n, a, arena: arena.into_boxed_str(), d: d?.into(), e: e?.into(), g3: g3.into(), g2: g2.into(), l, sum_l })
     }
 
@@ -186,7 +195,7 @@ impl AutoTable {
     /// anything else (shorter, or with a digit) is minus infinity.
     pub fn lp_word(&self, e: &str) -> f64 {
         let den = self.n as f64 + self.a as f64;
-        if let Some(&(_, n)) = self.find(&self.e, |r| r.0, e) {
+        if let Some(&(_, n, _)) = self.find(&self.e, |r| r.0, e) {
             return (n as f64 / den).log10();
         }
         let b = e.as_bytes();
@@ -208,7 +217,12 @@ impl AutoTable {
 
     /// Every `E` row: the word and its count (docs/spec/prediction.md §3.5: the English completions of an open run).
     pub fn words(&self) -> impl Iterator<Item = (&str, u64)> {
-        self.e.iter().map(|&(w, n)| (self.s(w), n))
+        self.e.iter().map(|&(w, n, _)| (self.s(w), n))
+    }
+
+    /// The words marked `nopredict` (docs/spec/prediction.md §3.5: left out of the English completions; typing and the auto decision ignore it).
+    pub fn no_predict_words(&self) -> impl Iterator<Item = &str> {
+        self.e.iter().filter(|r| r.2).map(|r| self.s(r.0))
     }
 }
 
@@ -296,6 +310,10 @@ mod tests {
                     }
                     "E" => {
                         let e = *f.get(1)?;
+                        // The optional fourth field: `nopredict` only (it does not change any score).
+                        if !matches!(f.get(3..), Some([]) | None | Some([super::NO_PREDICT])) {
+                            return None;
+                        }
                         if !valid(e) || tb.e.insert(e.to_string(), num(2)?).is_some() {
                             return None;
                         }
@@ -411,6 +429,23 @@ mod tests {
         assert!(!dkeys.is_empty() && !ekeys.is_empty(), "the shipped english.tsv has D and E rows: an empty section would make the counts below vacuous");
         assert!(n_h >= dkeys.len() + ekeys.len() && n_i >= ekeys.len() && n_j == dkeys.len() * 8 && got.len() == old.e.len());
         println!("oracle-compared english p_e_given={n_h} lp_word/has={n_i} lp_e={n_j} words={} (D={} E={} G3={} G2={})", got.len(), dkeys.len(), ekeys.len(), new.g3.len(), new.g2.len());
+    }
+
+    /// docs/spec/english-mixed.md §16.5: an E row's optional fourth field is `nopredict` and nothing else; the mark changes no score.
+    #[test]
+    fn the_nopredict_mark() {
+        let marked = TINY.replace("E\tok\t30\n", "E\tok\t30\tnopredict\n");
+        let (plain, t) = (AutoTable::parse(TINY).unwrap(), AutoTable::parse(&marked).unwrap());
+        assert_eq!(t.no_predict_words().collect::<Vec<_>>(), ["ok"]);
+        assert_eq!(plain.no_predict_words().count(), 0);
+        for w in ["ok", "speech", "abcde"] {
+            assert_eq!(t.lp_word(w).to_bits(), plain.lp_word(w).to_bits(), "lp_word {w}");
+            assert_eq!(t.has(w), plain.has(w));
+        }
+        assert_eq!(t.words().collect::<Vec<_>>(), plain.words().collect::<Vec<_>>());
+        for bad in ["E\tok\t30\tNOPREDICT\n", "E\tok\t30\tx\n", "E\tok\t30\tnopredict\tx\n", "E\tok\t30\t\n"] {
+            assert!(AutoTable::parse(&TINY.replace("E\tok\t30\n", bad)).is_none(), "{bad:?} is no table");
+        }
     }
 
     #[test]

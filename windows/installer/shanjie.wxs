@@ -110,6 +110,10 @@
       <Component Id="CLicMcbpmf" Directory="LicensesDir" Guid="*"><File Id="FLicMcbpmf" Source="$(var.Repo)\LICENSES\McBopomofo-MIT.txt" KeyPath="yes" /></Component>
       <Component Id="CLicData" Directory="LicensesDir" Guid="*"><File Id="FLicData" Source="$(var.Repo)\LICENSES\data.md" KeyPath="yes" /></Component>
       <Component Id="CLicNsi" Directory="LicensesDir" Guid="*"><File Id="FLicNsi" Source="$(var.Repo)\LICENSES\name-suggestion-index-BSD-3-Clause.txt" KeyPath="yes" /></Component>
+      <Component Id="CLicEsdb" Directory="LicensesDir" Guid="*"><File Id="FLicEsdb" Source="$(var.Repo)\LICENSES\ESDB-Copyright.txt" KeyPath="yes" /></Component>
+      <Component Id="CLicLinguist" Directory="LicensesDir" Guid="*"><File Id="FLicLinguist" Source="$(var.Repo)\LICENSES\Linguist-MIT.txt" KeyPath="yes" /></Component>
+      <Component Id="CLicHomebrew" Directory="LicensesDir" Guid="*"><File Id="FLicHomebrew" Source="$(var.Repo)\LICENSES\Homebrew-BSD-2-Clause.txt" KeyPath="yes" /></Component>
+      <Component Id="CLicNgram" Directory="LicensesDir" Guid="*"><File Id="FLicNgram" Source="$(var.Repo)\LICENSES\GoogleBooksNgram-CC-BY-3.0.txt" KeyPath="yes" /></Component>
       <Component Id="CLicMoeRevised" Directory="LicensesDir" Guid="*"><File Id="FLicMoeRevised" Source="$(var.Repo)\LICENSES\MOE-dict-revised-terms.txt" KeyPath="yes" /></Component>
       <Component Id="CLicMoeConcised" Directory="LicensesDir" Guid="*"><File Id="FLicMoeConcised" Source="$(var.Repo)\LICENSES\MOE-dict-concised-terms.txt" KeyPath="yes" /></Component>
       <Component Id="CLicColloquial" Directory="LicensesDir" Guid="*"><File Id="FLicColloquial" Source="$(var.Repo)\data\lm\colloquial-attribution.tsv" KeyPath="yes" /></Component>

@@ -71,7 +71,7 @@
 <tr><td>會意 SJ-SR-10-31M（語意校正，<code>tinylm.sjtl</code>，預設開）</td><td>約 3,057 萬參數的字元語言模型（註 6）</td><td>CC BY-SA 4.0</td></tr>
 <tr><td>常談 SJ-CL-2-69K（口語詞頻表，<code>colloquial.sjlm</code>）</td><td>只有詞與詞對的次數，沒有句子（註 7）</td><td>CC BY-SA 4.0</td></tr>
 <tr><td>數字語境的計數表（<code>digits.tsv</code>）</td><td>中文維基百科與 Common Voice、Tatoeba 的句子裡，詞與數字前後相接的次數</td><td>CC BY-SA 4.0</td></tr>
-<tr><td>英文或注音的計數表（<code>english.tsv</code>，v0.9.0 起）</td><td>和通語同一批語料裡，夾在中文旁的英文字串與它前面的詞的次數（只有字串與次數）</td><td>CC BY-SA 4.0</td></tr>
+<tr><td>英文或注音的計數表（<code>english.tsv</code>，v0.9.0 起）</td><td>和通語同一批語料裡，夾在中文旁的英文字串與它前面的詞的次數（只有字串與次數）；下一版起另補英文字（計數 1）：ESDB 字表（依 Google Books Ngram 次數取，次數不進表）、品牌名、程式語言與指令名、Wikidata 的英文名稱</td><td>CC BY-SA 4.0；補的字：ESDB 的許可聲明（Kevin Atkinson）、Google Books Ngram（Google Inc.，CC BY 3.0）、name-suggestion-index（BSD-3-Clause）、GitHub Linguist（MIT）、Homebrew（BSD-2-Clause）、Wikidata（CC0）</td></tr>
 </tbody>
 </table>
 </div>
@@ -86,7 +86,7 @@
 <li>SJ-SR-10-31M 的權重從頭訓練，訓練文字的來源和上一版 SJ-SR-8-15M 同類，繁體句不套把台灣用語換掉的轉換。訓練文字和語言模型同源（維基百科 2026-10-01 的前 20 萬篇條目、Mozilla Common Voice、Tatoeba、gpt-oss-120b 產生的台灣口語合成句），另加 g0v <code>#rand0m</code> 的公開訊息、台灣公開論壇的文章與推文，以及 OPUS OpenSubtitles v2018 的繁體字幕（清理後 4,432,866 句；都只用於訓練，字幕文字不在檔案內）。署名維基百科、Tatoeba 貢獻者與 OpenSubtitles（P. Lison and J. Tiedemann, 2016, OpenSubtitles2016: Extracting Large Parallel Corpora from Movie and TV Subtitles, LREC 2016；字幕來自 <a href="http://www.opensubtitles.org/">opensubtitles.org</a> ）。聊天設定的融合參數用私人聊天訊息選，檔案裡沒有任何訊息的文字。</li>
 <li>來源是語言模型的口語計數（Common Voice、Tatoeba、合成句，不含 g0v 與論壇），加上一份公開口語池：WildChat-1M 台灣子集（ODC-BY 1.0）、YODAS 繁體字幕（1,138 支 CC BY 的 YouTube 影片，CC BY 3.0）、Tatoeba（CC BY 2.0 FR）、MASSIVE zh-TW（CC BY 4.0）。逐支影片、逐句的署名清單隨 App 內附。</li>
 </ol>
-<p class="note">v0.8.0 起：英文的正式寫法表（產品、品牌與縮寫的大小寫）與名單層的英文寫法，都是本專案自寫，CC0。</p>
+<p class="note">v0.8.0 起：英文的正式寫法表（產品、品牌與縮寫的大小寫）與名單層的英文寫法，本專案自寫，CC0。下一版起正式寫法表另有約九百行品牌寫法，取自 name-suggestion-index（BSD-3-Clause，保留其聲明）與 Wikidata（CC0）的名稱。</p>
 
 <h2>另外發佈的資料</h2>
 <ul>

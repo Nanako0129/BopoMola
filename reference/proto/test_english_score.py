@@ -63,9 +63,15 @@ class Formulas(unittest.TestCase):
 
     def test_a_bad_table_is_no_table(self):
         for bad in ["", "T\t0\nN\t1\n", "T\t9\nN\t1\nX\t1\n", "T\t9\nN\t1\nE\tOk\t1\n", "T\t9\nN\t1\nE\tok\t1\nE\tok\t2\n", "T\t9\nN\t1\nG\tab\t1\n",
-                    "T\t9\nN\t1\nL\t4\t1\n", "T\t9\nN\t1\nG\ta$b\t1\n", "T\t9\nN\t+1\n", "T\t9\nN\t1\nD\t用\t1\n"]:
+                    "T\t9\nN\t1\nL\t4\t1\n", "T\t9\nN\t1\nG\ta$b\t1\n", "T\t9\nN\t+1\n", "T\t9\nN\t1\nD\t用\t1\n",
+                    "T\t9\nN\t1\nE\tok\t1\tNOPREDICT\n", "T\t9\nN\t1\nE\tok\t1\tx\n", "T\t9\nN\t1\nE\tok\t1\t\n", "T\t9\nN\t1\nE\tok\t1\tnopredict\tx\n"]:
             with self.assertRaises(ValueError, msg=repr(bad)):
                 es.Table(bad)
+
+    def test_the_nopredict_mark(self):
+        t = es.Table("T\t9\nN\t2\nE\tok\t1\nE\tfoo\t1\tnopredict\n")
+        self.assertEqual(t.no_predict, {"foo"})
+        self.assertEqual(t.lp_word("foo"), es.Table("T\t9\nN\t2\nE\tok\t1\nE\tfoo\t1\n").lp_word("foo"))   # the mark does not change the score
 
     def test_lp_z_and_the_tie(self):
         self.assertEqual(es.lp_z(-2.0, -0.5, 4, 1, 1, kappa=1.0, kappa_dup=3.0, kappa_rev=2.0), -2.0 - 0.5 - 4.0 - 3.0 - 2.0)
