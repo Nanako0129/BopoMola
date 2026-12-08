@@ -86,6 +86,43 @@ fn sinit_swap<'a>(best: &mut Vec<Scored<'a>>, lifted: &[Scored<'a>], pool: &mut 
     }
 }
 
+fn sinit_b_toneless(path: &[crate::lm::DecodedTonelessWord<'_>], chars: &[(char, f64)]) -> f64 {
+    let first = path.first().and_then(|(w, _)| w.0.chars().next());
+    first.and_then(|c| chars.iter().find(|x| x.0 == c)).map_or(0.0, |x| x.1)
+}
+
+fn sinit_unlift_toneless<'a>(path: &crate::lm::ScoredToneless<'a>) -> crate::lm::ScoredToneless<'a> {
+    let gain: f64 = path.1.iter().filter_map(|(w, _)| w.5).map(|m| m.1).sum();
+    (
+        path.0 - gain,
+        path.1
+            .iter()
+            .map(|(w, r)| ((w.0, w.5.map_or(w.1, |m| m.0), w.2, w.3, w.4, w.5, w.6), r.clone()))
+            .collect(),
+    )
+}
+
+fn text_of_toneless(path: &[crate::lm::DecodedTonelessWord<'_>]) -> String {
+    path.iter().map(|(w, _)| w.0).collect()
+}
+
+fn sinit_swap_toneless<'a>(
+    best: &mut Vec<crate::lm::ScoredToneless<'a>>,
+    lifted: &[crate::lm::ScoredToneless<'a>],
+    pool: &mut [usize],
+    chars: &[(char, f64)],
+) -> Swap {
+    match lifted.iter().find(|(_, ws)| !ws.iter().any(|(w, _)| w.4) && sinit_b_toneless(ws, chars) > 0.0) {
+        None => Swap::Missing,
+        Some((_, ws)) if pool.iter().any(|&i| text_of_toneless(&best[i].1) == text_of_toneless(ws)) => Swap::Kept,
+        Some(path) => {
+            best.push(sinit_unlift_toneless(path));
+            *pool.last_mut().expect("a pool has two paths") = best.len() - 1;
+            Swap::In
+        }
+    }
+}
+
 /// docs/spec/decoder.md §7 and docs/spec/semantic-rerank.md §3.1.1: what a job's stretch keeps of its pool `cands` (the decoder's order, after
 /// `sinit_swap`) with the n-gram scores `ng`: the manual mask with `cands[0]` (the decoder's first) as the base (`used`, the readings that path used, is
 /// asked for only when `manual` has words), each candidate's pool weight (`RecurGrams::pool_bonus`; all 0 without `recur`), and `lm::pool_order` of the
@@ -5346,7 +5383,7 @@ impl Engine {
     /// Recompute the display string: free segments decoded top-1, fixed words in between.
     fn refresh(&mut self) -> Result<(), EngineError> {
         if self.layout == Layout::Flypy {
-            return self.refresh_flypy();
+            return self.refresh_flypy_inner(true);
         }
         self.decodes += 1;
         // docs/spec/semantic-rerank.md §6.2: every decode is a new generation; its job (if any) is made at the end of `refresh_lm`.
@@ -5943,6 +5980,8 @@ impl Engine {
                 let idx = if c.vertical && c.expanded {
                     let col = (c.sel - first) / PAGE_SIZE;
                     first + col * PAGE_SIZE + d
+                } else if c.expanded {
+                    c.sel / PAGE_SIZE * PAGE_SIZE + d
                 } else {
                     first + d
                 };
@@ -6220,7 +6259,84 @@ impl Engine {
         self.cands = Some(Cands::new(list, vertical, ms, win_expand));
     }
 
+    fn sinit_chars_flypy(&self, segs: &[crate::flypy::FlySeg], before: &str, today: i64) -> (SinitLayer, Vec<(char, f64)>) {
+        if !self.learning_read || self.learner.is_empty() || segs.len() < 2 || context_key(before) != SENTINEL {
+            return (SinitLayer::Coarse, Vec::new());
+        }
+        let colloq = self.colloq_on();
+        let tl = self.lex.toneless();
+        let mut first_readings: Vec<Vec<String>> = Vec::new();
+        let mut seen_r: HashSet<Vec<String>> = HashSet::new();
+        for &body in segs[0].bodies() {
+            let Some(bid) = tl.body_id(body) else { continue };
+            for &sid in tl.find_exact(&[bid]) {
+                if sid.is_colloq() && !colloq {
+                    continue;
+                }
+                let r = if sid.is_colloq() {
+                    self.lex.colloq_entry(sid.id()).0
+                } else {
+                    self.lex.reading_key_names(sid.id())
+                };
+                if r.len() == 1 && seen_r.insert(r.clone()) {
+                    first_readings.push(r);
+                }
+            }
+        }
+        if first_readings.is_empty() {
+            return (SinitLayer::Coarse, Vec::new());
+        }
+
+        let mut fine: std::collections::BTreeMap<char, f64> = std::collections::BTreeMap::new();
+        let mut mid: std::collections::BTreeMap<char, f64> = std::collections::BTreeMap::new();
+        let mut coarse: std::collections::BTreeMap<char, f64> = std::collections::BTreeMap::new();
+        let segs_after = &segs[1..];
+        let insert_hits = |map: &mut std::collections::BTreeMap<char, f64>, key: &str, first: &[String]| {
+            let (level, hits) = self.learner.lookup(key, first, today);
+            if level != Level::Exact {
+                return;
+            }
+            for (w, wt) in hits {
+                if is_single(w) {
+                    if let Some(c) = w.chars().next() {
+                        let b = wt / (wt + 1.0);
+                        map.entry(c).and_modify(|e| *e = e.max(b)).or_insert(b);
+                    }
+                }
+            }
+        };
+
+        for first_r in &first_readings {
+            for k in self.learner.sentence_start_contexts(first_r) {
+                let Some(rest) = k.strip_prefix(crate::learn::NEXT_PREFIX) else { continue };
+                match crate::lm::flypy_sstart_layer(rest, segs_after, None) {
+                    Some(SinitLayer::Fine) if segs.len() >= 3 => insert_hits(&mut fine, k, first_r),
+                    Some(SinitLayer::Mid) if segs.len() >= 3 => insert_hits(&mut mid, k, first_r),
+                    Some(SinitLayer::Coarse) => insert_hits(&mut coarse, k, first_r),
+                    _ => {}
+                }
+            }
+        }
+
+        for (layer, map) in [(SinitLayer::Fine, fine), (SinitLayer::Mid, mid), (SinitLayer::Coarse, coarse)] {
+            if !map.is_empty() {
+                return (layer, map.into_iter().collect());
+            }
+        }
+        (SinitLayer::Coarse, Vec::new())
+    }
+
     fn refresh_flypy(&mut self) -> Result<(), EngineError> {
+        self.refresh_flypy_inner(false)
+    }
+
+    fn refresh_flypy_inner(&mut self, preserve_open_cands: bool) -> Result<(), EngineError> {
+        // When an in-place settings change recalculates while the user moved or expanded the
+        // candidate list, keep the open list and highlight intact so host/TIP UI does not desync.
+        if preserve_open_cands && self.cands.as_ref().is_some_and(|c| c.sel != 0 || c.first != 0 || c.expanded) {
+            self.invalidate();
+            return Ok(());
+        }
         self.invalidate();
         self.decodes += 1;
         self.path.clear();
@@ -6298,7 +6414,7 @@ impl Engine {
                     }
                 }
 
-                if let Some(best) = best_opt {
+                if let Some(mut best) = best_opt {
                     consumed_segs = decoded_n;
                     for ((w, lp, delta, l, _, sinit, mixed), r_span) in &best[0].1 {
                         decoded_text.push_str(w);
@@ -6319,7 +6435,7 @@ impl Engine {
                     }
 
                     // Semantic rerank job for free Flypy segments (`decoded_n >= 2`).
-                    if self.rerank_on && decoded_n >= 2 && best.len() >= 2 {
+                    if self.jobs_on() && decoded_n >= 2 && best.len() >= 2 {
                         if let Some(model) = &self.tinylm {
                             let scored = toneless_to_scored(&best);
                             let pool = rerank_pool(&scored, TOPK);
@@ -6332,7 +6448,33 @@ impl Engine {
                                         && st.capped.best_lp_with(r_span, w, colloq).is_none_or(|b| *lp > b)
                                 });
                             self.guard_skips += usize::from(guarded);
-                            if let Some(pool) = pool.filter(|_| !guarded) {
+                            if let Some(mut pool) = pool.filter(|_| !guarded) {
+                                let (sinit_layer, sinit_chars) = self.sinit_chars_flypy(&segs[..decoded_n], &before_confirmed, today);
+                                if let (Some(ln), false) = (learn.as_ref(), sinit_chars.is_empty()) {
+                                    self.sinit.stretches += 1;
+                                    let lift = Learn { sinit: Sinit::Lift, ..*ln };
+                                    let lifted = decode_segment_toneless(
+                                        &st.capped,
+                                        &segs[..decoded_n],
+                                        &st.lm,
+                                        cfg,
+                                        prev,
+                                        End::Eos,
+                                        BEAM_S1,
+                                        Some(&lift),
+                                        self.demote,
+                                        fuzzy,
+                                        crate::fuzzy::DELTA_SOUND,
+                                        self.recur_on.then_some(&self.recur),
+                                        colloq,
+                                    )
+                                    .map_err(|_| EngineError::Internal)?;
+                                    match sinit_swap_toneless(&mut best, &lifted, &mut pool, &sinit_chars) {
+                                        Swap::Missing => self.sinit.missing += 1,
+                                        Swap::In => self.sinit.swaps += 1,
+                                        Swap::Kept => {}
+                                    }
+                                }
                                 let top_toneless: Vec<&ScoredToneless<'_>> = pool.iter().map(|&i| &best[i]).collect();
                                 let texts: Vec<String> = top_toneless
                                     .iter()
@@ -6384,7 +6526,7 @@ impl Engine {
                                 };
                                 let params = model.params(self.profile, self.rerank_level);
                                 let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, model));
-                                let b = vec![0.0; top_toneless.len()];
+                                let b = top_toneless.iter().map(|(_, ws)| sinit_b_toneless(ws, &sinit_chars)).collect();
                                 let stretches = vec![Stretch {
                                     at: 0,
                                     paths,
@@ -6393,7 +6535,7 @@ impl Engine {
                                     order,
                                     masked,
                                     b,
-                                    layer: SinitLayer::Coarse,
+                                    layer: sinit_layer,
                                     gap: String::new(),
                                 }];
                                 self.rerank_job = Some(RerankJob {
@@ -9376,5 +9518,148 @@ mod core_size {
         let committed = e.key(Key::new(KeyKind::Space)).unwrap();
         assert_eq!(committed.commit, "匿號");
         assert!(committed.preedit.is_empty());
+    }
+
+    #[test]
+    fn flypy_rerank_respects_demote_flag() {
+        let mut lm_bytes = b"SJLM0001".to_vec();
+        lm_bytes.extend(4u32.to_le_bytes());
+        lm_bytes.extend(10u64.to_le_bytes());
+        lm_bytes.extend(4u64.to_le_bytes());
+        lm_bytes.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            lm_bytes.extend((w.len() as u16).to_le_bytes());
+            lm_bytes.extend(w.as_bytes());
+        }
+        for u in [0u64, 0, 6, 4] {
+            lm_bytes.extend(u.to_le_bytes());
+        }
+        lm_bytes.extend(2u32.to_le_bytes());
+        for c in [0u32, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        for t in [5u64, 4] {
+            lm_bytes.extend(t.to_le_bytes());
+        }
+        for o in [0u32, 2, 3] {
+            lm_bytes.extend(o.to_le_bytes());
+        }
+        lm_bytes.extend(3u32.to_le_bytes());
+        for n in [2u32, 3, 1] {
+            lm_bytes.extend(n.to_le_bytes());
+        }
+        for c in [3u32, 2, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        let lm = Arc::new(Lm::parse(&lm_bytes).unwrap());
+        let lex_text = "\
+ㄋㄧˇ 你 -1.5
+ㄏㄠˇ 好 -1.4
+ㄋㄧˇ-ㄏㄠˇ 你好 -1.8
+ㄋㄧˋ-ㄏㄠˋ 匿號 -2.5
+";
+        let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+        let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
+        let toy_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/golden/tinylm-tiny/tiny-int8.sjtl");
+        let tinylm = Arc::new(TinyLm::parse(&std::fs::read(toy_path).unwrap()).unwrap());
+
+        let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+        e.set_lm(lm, capped);
+        e.tinylm = Some(tinylm);
+        e.set_rerank(true).unwrap();
+
+        e.set_demote(false).unwrap();
+        for ch in ['n', 'i', 'h', 'c'] {
+            e.key(Key::ch(ch, 0)).unwrap();
+        }
+        assert!(e.take_rerank_job().is_none(), "demotion off must suppress Flypy rerank job");
+
+        e.set_demote(true).unwrap();
+        assert!(e.take_rerank_job().is_some(), "demotion on creates Flypy rerank job");
+    }
+
+    #[test]
+    fn flypy_rerank_applies_two_pass_sinit_learning() {
+        let mut lm_bytes = b"SJLM0001".to_vec();
+        lm_bytes.extend(4u32.to_le_bytes());
+        lm_bytes.extend(10u64.to_le_bytes());
+        lm_bytes.extend(4u64.to_le_bytes());
+        lm_bytes.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            lm_bytes.extend((w.len() as u16).to_le_bytes());
+            lm_bytes.extend(w.as_bytes());
+        }
+        for u in [0u64, 0, 6, 4] {
+            lm_bytes.extend(u.to_le_bytes());
+        }
+        lm_bytes.extend(2u32.to_le_bytes());
+        for c in [0u32, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        for t in [5u64, 4] {
+            lm_bytes.extend(t.to_le_bytes());
+        }
+        for o in [0u32, 2, 3] {
+            lm_bytes.extend(o.to_le_bytes());
+        }
+        lm_bytes.extend(3u32.to_le_bytes());
+        for n in [2u32, 3, 1] {
+            lm_bytes.extend(n.to_le_bytes());
+        }
+        for c in [3u32, 2, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        let lm = Arc::new(Lm::parse(&lm_bytes).unwrap());
+        // Enough 1-syllable alternatives for ㄋㄧ + ㄏㄠ so the SINIT single char "霓" falls outside
+        // the unlifted TOPK pool and must be swapped in by the second pass.
+        let lex_text = "\
+ㄋㄧˇ 你 -1.0
+ㄋㄧˋ 逆 -1.1
+ㄋㄧˊ 尼 -1.2
+ㄋㄧ 妮 -1.3
+ㄋㄧˇ 擬 -1.4
+ㄋㄧˋ 匿 -1.5
+ㄋㄧˊ 泥 -1.6
+ㄋㄧˇ 妳 -1.7
+ㄋㄧˋ 膩 -1.8
+ㄋㄧˊ 霓 -4.5
+ㄏㄠˇ 好 -1.0
+ㄇㄚ 嗎 -1.0
+";
+        let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+        let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
+        let toy_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/golden/tinylm-tiny/tiny-int8.sjtl");
+        let tinylm = Arc::new(TinyLm::parse(&std::fs::read(toy_path).unwrap()).unwrap());
+
+        let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+        e.set_lm(lm, capped);
+        e.tinylm = Some(tinylm);
+        e.set_rerank(true).unwrap();
+        e.set_demote(true).unwrap();
+        e.set_learning(true);
+        e.set_today(Some(100));
+
+        // Teach sentence-start single char "霓" under fine (`^>ㄏㄠˇ\u{1f}ㄇㄚ\u{1f}$`),
+        // mid (`^>ㄏㄠˇ\u{1f}ㄇㄚ`), and coarse (`^>ㄏㄠˇ`) keys.
+        let coarse = crate::learn::record_key("^".to_string(), Some("ㄏㄠˇ"));
+        assert_eq!(e.learner.teach(&coarse, &["ㄋㄧˊ".into()], "霓", "你", 100).len(), 1);
+        let mid = crate::learn::mid_key(Some("ㄏㄠˇ"), Some("ㄇㄚ")).unwrap();
+        assert_eq!(e.learner.teach(&mid, &["ㄋㄧˊ".into()], "霓", "你", 100).len(), 1);
+        let fine = crate::learn::fine_key(Some("ㄏㄠˇ"), Some("ㄇㄚ"), None).unwrap();
+        assert_eq!(e.learner.teach(&fine, &["ㄋㄧˊ".into()], "霓", "你", 100).len(), 1);
+
+        for ch in ['n', 'i', 'h', 'c', 'm', 'a'] {
+            e.key(Key::ch(ch, 0)).unwrap();
+        }
+        let stats = e.sinit_stats();
+        assert_eq!(stats.stretches, 1);
+        assert_eq!(stats.swaps, 1);
+        let job = e.take_rerank_job().expect("Flypy SINIT rerank job created");
+        assert_eq!(job.stretches[0].layer, SinitLayer::Fine);
+        let cands = job.candidates();
+        assert_ne!(cands[0][0], "霓好嗎", "pool[0] stays the unlifted n-gram first");
+        let idx = cands[0].iter().position(|w| w == "霓好嗎").expect("learned path swapped into pool");
+        let weights = job.sinit_weights();
+        assert!(weights[0][idx] > 0.0, "swapped candidate gets non-zero SINIT weight b");
     }
 }

@@ -132,7 +132,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - **例外：Page Up／Down**。`KeyMap.pageKeys` 把 `kVK_PageUp`（116）、`kVK_PageDown`（121）對到 14／15，但 `KeyMap.translate` 不含它們；`Session.handle` 只在直排候選窗開著（最後套用的輸出 `candidate_vertical` 為 1）而且沒有任何修飾鍵（Shift、Control、Option、Command、Caps Lock）時才轉送，其餘情況（橫排候選、網格、組字中、未完成音節、預測列、組字區空、帶修飾鍵）都走上一條的表外鍵路徑，行為和沒有這個功能時完全相同。核心收到 14／15 而當下不是直排候選窗時不處理、不改狀態、不送出（`handled` 0）。
 - 英文狀態（單按 Shift 切換）下組字區空時，按鍵直接交給 App，不經過核心（例外：「中英文之間自動加空格」開著時，漢字後面的第一個英數字由殼以 `insertText` 補空白送出，`docs/spec/english-mixed.md` §9「英數狀態」）；組字中且核心的 ASCII 狀態可用時（標準排列、可省略韻母關，不看中英混打；殼的 `asciiOn`）以 `event.characters` 產生字元鍵。例外是帶 Option 的字元鍵（規則 1o 的那些鍵）：字元用 `event.characters(byApplyingModifiers:)` 只套事件的 Shift 取（不用 `charactersIgnoringModifiers`，它在 Option 與 Shift 同時按著時不帶 Shift），組字區空時殼自己送出並吃掉這一鍵，組字中且 ASCII 狀態可用時當字元鍵送進核心，組字中而 ASCII 狀態不可用時吃掉。見 `docs/spec/keys-and-composition.md` §9.2 與 `docs/spec/english-mixed.md`。
 - 中文狀態下帶 Option 的字元鍵照上面的表送進核心（`ch` 是鍵位不按 Shift 的字元，`modifiers` 帶 bit2，有 Shift 再帶 bit0），由核心的規則 1o 處理（`docs/spec/keys-and-composition.md` §4.1、§8.1）。
-- 按 Enter 時（候選窗沒開，或小鶴雙拼 `mode == .flypy` 按空白鍵且 `candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0` 時），送進核心前先讓畫面上的組字追上正在跑的語意校正（最多等 `ENTER_RERANK_WAIT_MS`），見 `docs/spec/semantic-rerank.md`。
+- 語意校正等候條件依排列分開：標準／倚天排列按 Enter（且候選窗沒開）時等候；小鶴雙拼 `mode == .flypy` 僅在按無修飾鍵空白鍵且 `candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0` 時等候（按 Enter 直接送出原始 ASCII，不等候）。送進核心前先讓畫面上的組字追上正在跑的語意校正（最多等 `ENTER_RERANK_WAIT_MS`），見 `docs/spec/semantic-rerank.md`。
 
 驗證：`KeyMapTests`（`testEveryAnsiKeyIsItsUnshiftedCharacter`、`testSpecialKeys`、`testModifierBits`、`testOptionShiftKeepsTheKeycapAndBothBits`、`testKeysOutsideTheTablesAreNotTranslated`、`testBothLayoutsThroughTheCore`；特殊鍵碼另對 Carbon 的 `kVK_*` 交叉核對）。
 
@@ -251,7 +251,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - 項目標題都是固定字串（不含 App 名稱、路徑或數量）。
 - **清除選字記憶…**的視窗是 `NSAlert`，不用 `runModal`（會讓輸入法在視窗開著時停止服務其他 App），按鈕的 target／action 回呼。「取消」排第一個、是預設鈕（Return），「清除」標為破壞性。輸入法是 agent app（`LSUIElement`）：開窗時記下前景 App，`NSApp.activate()`，視窗層級 `.modalPanel`，置中；按下按鈕後把焦點還給記下的 App（後續的失敗視窗開著時不還）。清除失敗另開一個「清除選字記憶失敗」視窗，不假裝完成。同時只開一個。
 
-驗證：`ShellTests` 的選單與偏好案例（`testMenuSelectionCommitsSwitchesAndStores`、`testStoredEtenLayoutAppliesFromTheStart`、`testMissingOrInvalidLayoutIsStandard`、各開關的 `…MenuItemTogglesStoresAndSurvivesRestart`）、`FlypyShellTests`（`testMenuAndSettingsModelExposeFlypyAndDisableZhuyinOnlyToggles`、`testFlypyTypingSpaceCommitAndEnterRawAscii`）、`SettingsTests.testMenuHasTheSettingsItemBeforeClear`；詞包那一段：`ShellTests` 的 `testPackLineNamesTheLoadedPacks`、`testPackLineNamesTheBeautyPackInSettingsOrder`（含位置緊接「語意校正」），都經過檢查整段形狀的 `packLines`（一個小標題、前後各一條分隔線、詞包行不能點也不打勾；沒有詞包時選單裡沒有分隔線）。不合法的排列偏好（不存在、空字串、大小寫不同、`zhuyin`、完整模式 ID）一律當標準。
+驗證：`ShellTests` 的選單與偏好案例（`testMenuSelectionCommitsSwitchesAndStores`、`testStoredEtenLayoutAppliesFromTheStart`、`testMissingOrInvalidLayoutIsStandard`、各開關的 `…MenuItemTogglesStoresAndSurvivesRestart`）、`FlypyShellTests`（`testMenuAndSettingsModelExposeFlypyAndDisableZhuyinOnlyToggles`、`testFlypyTypingSpaceCommitAndEnterRawAscii`、`testFlypyRerankWaitRules`）、`SettingsTests.testMenuHasTheSettingsItemBeforeClear`；詞包那一段：`ShellTests` 的 `testPackLineNamesTheLoadedPacks`、`testPackLineNamesTheBeautyPackInSettingsOrder`（含位置緊接「語意校正」），都經過檢查整段形狀的 `packLines`（一個小標題、前後各一條分隔線、詞包行不能點也不打勾；沒有詞包時選單裡沒有分隔線）。不合法的排列偏好（不存在、空字串、大小寫不同、`zhuyin`、完整模式 ID）一律當標準。
 
 ## 8. 候選窗
 

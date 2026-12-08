@@ -590,7 +590,7 @@ impl TonelessSourceId {
 #[derive(Clone, Copy)]
 struct Bucket {
     key_off: u32,
-    key_len: u8,
+    key_len: u32,
     reading_off: u32,
     reading_len: u16,
 }
@@ -671,7 +671,7 @@ impl TonelessIndex {
         let mut readings = Vec::new();
         for (k, rids) in grouped {
             let key_off = u32::try_from(key_pool.len()).expect("toneless key pool fits u32");
-            let key_len = u8::try_from(k.len()).expect("reading length fits u8");
+            let key_len = u32::try_from(k.len()).expect("reading length fits u32");
             key_pool.extend_from_slice(&k);
             let reading_off = u32::try_from(readings.len()).expect("toneless reading list fits u32");
             let reading_len = u16::try_from(rids.len()).expect("toneless bucket count fits u16");
@@ -788,7 +788,7 @@ impl TonelessIndex {
     /// Converts a sequence of `Full` Flypy segments into every indexed lexicon `body_id` combination,
     /// pruning prefixes absent from the index before expanding later segments.
     pub fn span_body_combos(&self, segs: &[FlySeg]) -> Vec<Vec<u16>> {
-        if segs.is_empty() || segs.len() > u8::MAX as usize {
+        if segs.is_empty() || u32::try_from(segs.len()).is_err() {
             return Vec::new();
         }
         let mut per_seg: Vec<Vec<u16>> = Vec::with_capacity(segs.len());
@@ -836,7 +836,7 @@ impl TonelessIndex {
     /// unindexed prefixes at each step without requiring the exact un-fuzzied combination to exist.
     pub fn span_fuzzy_indexed(&self, segs: &[FlySeg], sound_mask: u32) -> Vec<Vec<u16>> {
         let mask = sound_mask & fuzzy::FUZZY_SOUND;
-        if mask == 0 || segs.is_empty() || segs.len() > u8::MAX as usize {
+        if mask == 0 || segs.is_empty() || u32::try_from(segs.len()).is_err() {
             return Vec::new();
         }
         let mut per_seg: Vec<(Vec<u16>, Vec<u16>)> = Vec::with_capacity(segs.len());
@@ -955,7 +955,7 @@ mod tests {
         if !dir.join("mcbpmf-data.txt").exists() {
             return None;
         }
-        crate::engine::load_lexicon(&dir).ok()
+        Some(crate::engine::load_lexicon(&dir).expect("data/lexicon should load when mcbpmf-data.txt exists"))
     }
 
     #[test]
@@ -1156,5 +1156,19 @@ mod tests {
         assert_eq!(idx.first_key_bodies('a').len(), 3);
         assert_eq!(idx.first_key_bodies('e').len(), 2);
         assert_eq!(idx.first_key_bodies('o').len(), 1);
+    }
+
+    #[test]
+    fn toneless_index_handles_reading_longer_than_255_syllables() {
+        let long_reading = vec!["ㄚ"; 256].join("-");
+        let long_word = "測".repeat(256);
+        let text = format!("ㄋㄧˇ 你 -1.5\n{long_reading} {long_word} -5.0\n");
+        let lex = Lexicon::parse(&text).unwrap();
+        assert_eq!(lex.max_len, 256);
+        let idx = TonelessIndex::build(&lex);
+        let ni = idx.body_id("ㄋㄧ").unwrap();
+        let a = idx.body_id("ㄚ").unwrap();
+        assert_eq!(idx.span_body_combos(&segment("ni")), vec![vec![ni]]);
+        assert_eq!(idx.span_body_combos(&segment(&"aa".repeat(256))), vec![vec![a; 256]]);
     }
 }

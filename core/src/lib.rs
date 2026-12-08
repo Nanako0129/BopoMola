@@ -2288,7 +2288,7 @@ pub fn decode_beam_toneless(
 
             let mut fuzzy_entries: Vec<(&str, f64, Vec<String>, bool)> = Vec::new();
             if !fuzzy_combos.is_empty() {
-                let mut f_seen: HashSet<&str> = HashSet::new();
+                let mut f_best: HashMap<&str, (f64, Vec<String>)> = HashMap::new();
                 for fcombo in &fuzzy_combos {
                     for &sid in tl.find_exact(fcombo) {
                         if sid.is_colloq() {
@@ -2297,13 +2297,21 @@ pub fn decode_beam_toneless(
                         let (reading, range) = (lex.reading_key_names(sid.id()), lex.range(sid.id()));
                         for p in range.take(PER_KEY) {
                             let word = lex.word(p);
-                            if !exact_words.contains(word) && f_seen.insert(word) {
-                                fuzzy_entries.push((word, lex.ent(p).score - fuzzy::DELTA_SOUND, reading.clone(), true));
+                            if exact_words.contains(word) {
+                                continue;
+                            }
+                            let sc = lex.ent(p).score - fuzzy::DELTA_SOUND;
+                            if f_best.get(word).is_none_or(|&(old_sc, _)| sc > old_sc) {
+                                f_best.insert(word, (sc, reading.clone()));
                             }
                         }
                     }
                 }
-                fuzzy_entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                fuzzy_entries = f_best
+                    .into_iter()
+                    .map(|(word, (sc, reading))| (word, sc, reading, true))
+                    .collect();
+                fuzzy_entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
                 fuzzy_entries.truncate(PER_KEY);
             }
 

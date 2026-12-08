@@ -315,7 +315,7 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 - 每次把引擎輸出套到組字區之後呼叫 `take`；一次只跑一個：已有在跑的，新工作留著（只留最新一個，被取代的立刻 free），跑完再接著跑。`take` 回非 0 與 `apply` 回 4 一樣處理（清組字區與候選窗，只記回傳碼）。
 - 完成時在主執行緒：用 weak 參照以 `===` 確認 session 仍擁有組字、引擎仍是目前的那個（不用位址比較，不強參照舊引擎），開關仍開，才 `apply`；0 套用輸出、5 不做事、4 照處理碼 4。核心的世代號是第二道防線。無論結果為何，完成處理一進來就用 `defer` 清掉「執行中」並接著跑留著的工作，不會卡住。
 - 工作由 Swift 包裝類別持有：原始指標私有，只提供 `run()`（nonisolated）與 `apply(on:)`（主執行緒）；`deinit` 呼叫可注入的 free 函式，所以每條路徑（被取代、引擎重建、開關關掉、過期、碼 4、正常套用）都恰好 free 一次；runner 的 closure 持有包裝物件而不是指標。`@unchecked Sendable` 的三個不變條件：一次只跑一個；apply 只在 run 回傳之後；free 只在 deinit。
-- 主執行緒不無限期等背景。唯一的等候是 Enter（以及小鶴雙拼 `layout = 2` 在頁首第 0 項且未展開 `candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0` 時的空白鍵）：這個 session 有重排工作在跑或排隊時，主執行緒最多等 `ENTER_RERANK_WAIT_MS`（100 ms，整次 Enter／空白鍵一個期限），用每個工作各自的信號量（`run()` 回傳後才發訊號），等到就套用，等不到就送出畫面上的字。
+- 主執行緒不無限期等背景。唯一的等候依排列分開：標準／倚天排列在按 `Enter` 時等候（候選窗沒開時），小鶴雙拼 `layout = 2` 僅在無修飾鍵的空白鍵且候選列位於頁首第 0 項未展開（`candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0`）時等候（小鶴雙拼按 `Enter` 直接送出原始 ASCII，不等候）。只要這個 session 有重排工作在跑或排隊時，主執行緒最多等 `ENTER_RERANK_WAIT_MS`（100 ms，整次按鍵一個期限），用每個工作各自的信號量（`run()` 回傳後才發訊號），等到就套用，等不到就送出畫面上的字。
 - 殼不寫任何與工作有關的 log：run 非 0 時只記碼。
 
 ### 8.2 開關與強度
@@ -345,7 +345,7 @@ Windows 版的殼分成兩半：引擎在常駐程序 `shanjie-host.exe`，每�
 - 引擎建好後 `set_rerank(1)`（登錄值 `Rerank` 是 0 時 0），強度是核心預設的標準；不傳前文（`set_left_context` 不呼叫），所以會意只看組字區裡的字。
 - **取**：每處理完一個按鍵，握著引擎鎖時 `take`。一次只跑一個：整個程序一條重排執行緒（低於一般的優先順序），只呼叫 `run` 與 `free`，不碰引擎、不拿引擎鎖。新工作取代排隊中的舊工作，也取代已跑完還沒套用的舊工作；正在跑的那一個標成不要，跑完由重排執行緒釋放。
 - **套用是拉取，不是完成時回主執行緒**：跑完的工作等擁有者 `(連線, ctx)` 的客戶端來問（`Poll`），那時才在引擎鎖裡 `apply`：0 把整個組字當快照回給客戶端（客戶端確認寫入之前，常駐程序留著同一份），5 回「沒有變化」。客戶端在帶旗標的按鍵回應之後每 30 ms 問一次、最多 600 ms，在非同步 edit session 裡問與寫（`docs/spec/windows-tip.md` §5.4）。非擁有者的問只得到固定的回應。
-- **Enter（及小鶴雙拼空白鍵）**：同 8.1 的等候，由常駐程序做：擁有者的 Enter（候選窗沒開時）或小鶴雙拼 `layout = 2` 的空白鍵（頁首第 0 項且未展開 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0` 時），已跑完的工作直接套用；排隊中或正在跑的最多等 100 ms（等的時候放掉引擎鎖），等不到就送出畫面上的字。背景輪詢端 `Poller` 於 `config.layout == 2` 時照常輪詢重排結果，客戶端只放行頁首第 0 項且未展開之快照。
+- **Enter（非小鶴雙拼）及小鶴雙拼空白鍵**：同 8.1 的等候，由常駐程序做：標準／倚天排列在擁有者按 `Enter` 且候選窗沒開時，或小鶴雙拼 `layout = 2` 在頁首第 0 項且未展開（`candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`）時按無修飾鍵空白鍵（小鶴雙拼按 `Enter` 直接送出原始 ASCII，不等候），已跑完的工作直接套用；排隊中或正在跑的最多等 100 ms（等的時候放掉引擎鎖），等不到就送出畫面上的字。背景輪詢端 `Poller` 在一般排列接受未開候選窗（`candidate_selected == -1`）之重排快照，於 `config.layout == 2` 時照常輪詢重排結果，客戶端除未開窗（`candidate_selected == -1`）外另放行頁首第 0 項且未展開（`candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`）之快照。
 - **釋放**：工作由一個在 `Drop` 裡 `free` 的型別持有，同時只在一個地方（排隊格、重排執行緒手上、跑完格），所以每條路徑恰好 free 一次：正在跑的只由重排執行緒 free（跑完時在重排鎖裡核對擁有者與工作的號碼，不要就自己 free）；其餘由連線執行緒在重排鎖裡 free（被新的 `take` 取代、換擁有者、`Release`／`Reset`、斷線、組字結束、套用之後）。
 - 鎖的順序固定是引擎鎖 → 重排鎖。`take` 或 `apply` 回 4 時引擎已自己重設：擁有者清掉，客戶端下一個鍵照換擁有者處理。常駐程序不寫任何與工作有關的 log。
 - 驗證：`windows/host/src/rerank.rs` 的單元測試與 `rerank_tests.rs`（對真的核心），`windows/tip/src/poll.rs` 的單元測試（`docs/spec/windows-tip.md` §5.11 第 12 點）。

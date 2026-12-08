@@ -7,6 +7,7 @@ import XCTest
 @MainActor
 final class FlypyShellTests: XCTestCase {
     private var resources: URL!
+    private var extraDirs: [URL] = []
 
     override func setUp() async throws {
         let fm = FileManager.default
@@ -31,6 +32,10 @@ final class FlypyShellTests: XCTestCase {
         if let dir = resources {
             try? FileManager.default.removeItem(at: dir)
         }
+        for dir in extraDirs {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        extraDirs.removeAll()
     }
 
     private func makeShell(layout: String? = "flypy") -> (Shell, MemoryLayoutStore) {
@@ -107,5 +112,119 @@ final class FlypyShellTests: XCTestCase {
         controller.press(Keys.enter)
         XCTAssertEqual(controller.client.text, "你好nihc")
         XCTAssertEqual(controller.client.marked, "")
+    }
+
+    private func makeRerankRig() throws -> (Shell, Controller, HeldRerankRunner) {
+        let dir = try XCTUnwrap(TestData.resources())
+        extraDirs.append(dir)
+        let runner = HeldRerankRunner()
+        runner.waitMode = .complete
+        let shell = Shell(
+            resources: dir,
+            panel: FakePanel(),
+            isSecureInput: { false },
+            layoutStore: MemoryLayoutStore("flypy"),
+            learningDirectory: nil,
+            dialogs: FakeDialogs(),
+            demoteStore: MemoryDemoteStore(),
+            predictionStore: MemoryPredictionStore(),
+            abbreviationStore: MemoryAbbreviationStore(),
+            englishStore: MemoryEnglishStore(overwrite: true),
+            acgPackStore: MemoryAcgPackStore(),
+            quotePackStore: MemoryQuotePackStore(),
+            glassTintStore: MemoryGlassTintStore(),
+            candidateOrientationStore: MemoryCandidateOrientationStore(),
+            rerankStore: MemoryRerankStore(true),
+            rerankRunner: runner,
+            profileModeStore: MemoryProfileModeStore(),
+            appProfileStore: MemoryAppProfileStore(),
+            spacingStore: MemorySpacingStore()
+        )
+        XCTAssertNotNil(shell.engine)
+        let controller = Controller(shell, bundle: "com.apple.MobileSMS")
+        controller.session.activate()
+        return (shell, controller, runner)
+    }
+
+    func testFlypyRerankWaitRules() throws {
+        let flypyKeys = "wodgyixxzdgoqu"
+
+        // 1. Unmodified Space on page 0 item 0 unexpanded waits for rerank and commits reranked text.
+        do {
+            let (shell, c, runner) = try makeRerankRig()
+            c.type(flypyKeys)
+            runner.complete()
+            XCTAssertEqual(runner.held.count, 1, "premise: live Flypy rerank job is running")
+            XCTAssertEqual(shell.candidateSelected, 0)
+            XCTAssertEqual(shell.candidateFirst, 0)
+            XCTAssertEqual(shell.candidateColumns, 0)
+            XCTAssertEqual(c.client.marked, RerankRow.ngram)
+            XCTAssertTrue(c.press(Keys.space))
+            XCTAssertEqual(runner.waited, 1)
+            XCTAssertEqual(c.client.text, RerankRow.reranked)
+            runner.drain()
+        }
+
+        // 2. Option+Space must not block waiting for rerank.
+        do {
+            let (_, c, runner) = try makeRerankRig()
+            c.type(flypyKeys)
+            runner.complete()
+            XCTAssertEqual(runner.held.count, 1)
+            _ = c.press(Keys.space, flags: .option)
+            XCTAssertEqual(runner.waited, 0)
+            runner.drain()
+        }
+
+        // 3. Enter commits raw ASCII without waiting for rerank.
+        do {
+            let (_, c, runner) = try makeRerankRig()
+            c.type(flypyKeys)
+            runner.complete()
+            XCTAssertEqual(runner.held.count, 1)
+            XCTAssertTrue(c.press(Keys.enter))
+            XCTAssertEqual(runner.waited, 0)
+            XCTAssertEqual(c.client.text, flypyKeys)
+            runner.drain()
+        }
+
+        // 4. Moving selection off item 0 skips rerank wait on Space.
+        do {
+            let (shell, c, runner) = try makeRerankRig()
+            c.type(flypyKeys)
+            runner.complete()
+            XCTAssertEqual(runner.held.count, 1)
+            XCTAssertTrue(c.press(124)) // Right arrow
+            XCTAssertEqual(shell.candidateSelected, 1)
+            XCTAssertTrue(c.press(Keys.space))
+            XCTAssertEqual(runner.waited, 0)
+            runner.drain()
+        }
+
+        // 5. Expanding candidate grid skips rerank wait on Space.
+        do {
+            let (shell, c, runner) = try makeRerankRig()
+            c.type(flypyKeys)
+            runner.complete()
+            XCTAssertEqual(runner.held.count, 1)
+            XCTAssertTrue(c.press(125)) // Down arrow
+            XCTAssertGreaterThan(shell.candidateColumns, 0)
+            XCTAssertTrue(c.press(Keys.space))
+            XCTAssertEqual(runner.waited, 0)
+            runner.drain()
+        }
+
+        // 6. Paging past page 0 skips rerank wait on Space.
+        do {
+            let (shell, c, runner) = try makeRerankRig()
+            c.type(flypyKeys)
+            runner.complete()
+            XCTAssertEqual(runner.held.count, 1)
+            c.type("=")
+            XCTAssertGreaterThan(shell.candidateFirst, 0)
+            XCTAssertTrue(c.press(Keys.space))
+            XCTAssertEqual(runner.waited, 0)
+            runner.drain()
+        }
     }
 }

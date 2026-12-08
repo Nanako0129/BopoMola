@@ -563,6 +563,12 @@ static int run_packs(const char *dir) {
   CHECK(703, shanjie_engine_new_packs(dir, 0, dir, (SHANJIE_PACK_ACG | SHANJIE_PACK_QUOTES | SHANJIE_PACK_IT | SHANJIE_PACK_MEME | SHANJIE_PACK_BEAUTY | SHANJIE_PACK_MEDICAL | SHANJIE_PACK_LEGAL) << 1, &e) == 2 && e == 0); /* a bit outside the mask (128) */
   CHECK(704, shanjie_engine_new_packs(dir, 3u, 0, 0u, &e) == 2 && e == 0);   /* layout out of range */
   CHECK(7041, shanjie_engine_new_packs(dir, 2u, 0, 0u, &e) == 0 && e != 0);  /* Flypy layout */
+  {
+    ShanjieOutput *fo = 0;
+    CHECK(7042, type(e, "ni"));
+    CHECK(7043, shanjie_engine_reset(e, 1, &fo) == 0 && fo != 0 && str_eq(fo->commit, "") && str_eq(fo->preedit, ""));
+    shanjie_output_free(fo);
+  }
   shanjie_engine_free(e);
   e = 0;
   CHECK(705, shanjie_engine_new_packs(dir, 0, 0, 0u, &e) == 0 && e != 0);    /* mask 0: packs_dir may be NULL */
@@ -689,6 +695,12 @@ static int run_share(const char *dir, const char *lm) {
   ne = (ShanjieEngine *)&dummy;
   CHECK(1210, shanjie_engine_new_shared(sh, 3, 0, 0, &ne) == 2 && ne == 0);    /* layout out of range */
   CHECK(12101, shanjie_engine_new_shared(sh, 2, 0, 0, &ne) == 0 && ne != 0);   /* Flypy layout */
+  {
+    ShanjieOutput *fo = 0;
+    CHECK(12102, type(ne, "ni"));
+    CHECK(12103, shanjie_engine_reset(ne, 1, &fo) == 0 && fo != 0 && str_eq(fo->commit, "") && str_eq(fo->preedit, ""));
+    shanjie_output_free(fo);
+  }
   shanjie_engine_free(ne);
   ne = 0;
   ne = (ShanjieEngine *)&dummy;

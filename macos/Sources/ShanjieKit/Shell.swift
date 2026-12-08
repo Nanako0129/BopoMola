@@ -2226,8 +2226,10 @@ public final class Session {
             return false
         }
         // docs/spec/keys-and-composition.md §7.3: after claim/applyProfile/syncAscii (a profile change would stale the job), right before
-        // the commit key (Space in Flypy, Enter otherwise) reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
-        if key.kind == (shell.mode == .flypy ? KeyMap.space : KeyMap.enter) { shell.waitForRerank(session: self) }
+        // the commit key (unmodified Space in Flypy, Enter otherwise) reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
+        if shell.mode == .flypy ? (key.kind == KeyMap.space && key.modifiers == 0) : (key.kind == KeyMap.enter) {
+            shell.waitForRerank(session: self)
+        }
         return send(key)
     }
 

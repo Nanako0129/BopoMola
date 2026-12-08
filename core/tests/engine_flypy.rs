@@ -538,3 +538,67 @@ fn zero_initial_compat_aliases_decode_like_canonical_and_keep_raw_keys() {
     assert_eq!(o_real_ef.preedit, o_real_en.preedit);
     assert_eq!(o_real_ef.candidates, o_real_en.candidates);
 }
+
+#[test]
+fn horizontal_expanded_digit_picks_highlighted_row() {
+    let mut e = flypy();
+    let o0 = typ(&mut e, "ni");
+    assert!(o0.total as usize > PAGE_SIZE);
+    let expanded = e.key(Key::new(KeyKind::Down)).unwrap();
+    assert_eq!(expanded.selected, Some(0));
+    assert!(expanded.candidates.len() > PAGE_SIZE);
+    let row2 = e.key(Key::new(KeyKind::Down)).unwrap();
+    assert_eq!(row2.selected, Some(PAGE_SIZE));
+    let expected = row2.candidates[PAGE_SIZE].clone();
+    assert_ne!(expected, row2.candidates[0]);
+    let picked = e.key(plain('1')).unwrap();
+    assert_eq!(picked.commit, expected);
+    assert!(picked.preedit.is_empty());
+}
+
+#[test]
+fn decode_beam_toneless_keeps_highest_scoring_fuzzy_reading() {
+    let lex_text = "\
+ㄓㄨㄥ 中 -10.0
+ㄗㄨㄥ 宗 -8.0
+ㄗㄨㄥˇ 宗 -1.0
+";
+    let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+    let segs = core::flypy::segment("vs");
+    let paths = core::decode_beam_toneless(&lex, &segs, core::BEAM_S1, false, 1 << 1).unwrap();
+    assert_eq!(paths[0].1[0].0, "宗");
+    assert_eq!(paths[0].1[0].2, vec!["ㄗㄨㄥˇ".to_string()]);
+
+    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+    e.set_fuzzy(1 << 1).unwrap();
+    let out = typ(&mut e, "vs");
+    assert_eq!(out.preedit, "宗");
+    assert_eq!(out.candidates.first().map(String::as_str), Some("宗"));
+}
+
+#[test]
+fn in_place_setter_preserves_open_flypy_selection_and_candidate_list() {
+    let mut e = flypy();
+    let o0 = typ(&mut e, "nihc");
+    assert_eq!(o0.selected, Some(0));
+    let o1 = e.key(Key::new(KeyKind::Right)).unwrap();
+    assert_eq!(o1.selected, Some(1));
+    let expected_list = o1.candidates.clone();
+    let expected_item = expected_list[1].clone();
+    assert_ne!(expected_item, expected_list[0]);
+
+    let s1 = e.set_demote(false).unwrap();
+    assert_eq!(s1.selected, Some(1));
+    assert_eq!(s1.candidates, expected_list);
+
+    let s2 = e.set_rerank(false).unwrap();
+    assert_eq!(s2.selected, Some(1));
+    assert_eq!(s2.candidates, expected_list);
+
+    let s3 = e.set_fuzzy(1 << 0).unwrap();
+    assert_eq!(s3.selected, Some(1));
+    assert_eq!(s3.candidates, expected_list);
+
+    let committed = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert_eq!(committed.commit, expected_item);
+}

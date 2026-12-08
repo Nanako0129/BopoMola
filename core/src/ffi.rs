@@ -4107,6 +4107,14 @@ mod tests {
         assert!(pre.is_empty());
         assert_eq!(commit, "你好");
 
+        for ch in ['n', 'i', 'h', 'c'] {
+            assert_eq!(send_k(ch, CHAR).0, 0);
+        }
+        let (rc, pre, commit, _) = send_k('\0', ENTER);
+        assert_eq!(rc, 0);
+        assert!(pre.is_empty());
+        assert_eq!(commit, "nihc");
+
         unsafe { shanjie_engine_free(e) };
         std::fs::remove_dir_all(dir).unwrap();
     }

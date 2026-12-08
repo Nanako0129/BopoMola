@@ -2939,7 +2939,7 @@ where
             }
         }
         let mut fuzzy_list: Vec<_> = f_best.into_iter().collect();
-        fuzzy_list.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+        fuzzy_list.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1).then_with(|| a.0.cmp(b.0)));
         if let Some(cap) = cap_exact {
             fuzzy_list.truncate(cap);
         }
@@ -2961,8 +2961,12 @@ where
     out
 }
 
-fn flypy_sstart_matches(rest: &str, segs_after: &[crate::flypy::FlySeg], after: Option<&str>) -> (bool, bool) {
-    let parts: Vec<&str> = rest.split('+').collect();
+pub(crate) fn flypy_sstart_layer(
+    rest: &str,
+    segs_after: &[crate::flypy::FlySeg],
+    after: Option<&str>,
+) -> Option<SinitLayer> {
+    let parts: Vec<&str> = rest.split(crate::learn::FINE_SEP).collect();
     let match_part = |idx: usize, p: &str| -> bool {
         if let Some(seg) = segs_after.get(idx) {
             seg.bodies().contains(&crate::flypy::strip_tone(p))
@@ -2977,10 +2981,10 @@ fn flypy_sstart_matches(rest: &str, segs_after: &[crate::flypy::FlySeg], after: 
         }
     };
     match parts.as_slice() {
-        [s1] => (match_part(0, s1), false),
-        [s1, s2] => (false, match_part(0, s1) && match_part(1, s2)),
-        [s1, s2, s3] => (false, match_part(0, s1) && match_part(1, s2) && match_part(2, s3)),
-        _ => (false, false),
+        [s1] if match_part(0, s1) => Some(SinitLayer::Coarse),
+        [s1, s2] if match_part(0, s1) && match_part(1, s2) => Some(SinitLayer::Mid),
+        [s1, s2, s3] if match_part(0, s1) && match_part(1, s2) && match_part(2, s3) => Some(SinitLayer::Fine),
+        _ => None,
     }
 }
 
@@ -3091,18 +3095,21 @@ pub fn decode_segment_toneless<'a>(
                             } else {
                                 for k in sstart_ctxs {
                                     let rest = &k[NEXT_PREFIX.len()..];
-                                    let (is_coarse, is_deeper) = flypy_sstart_matches(rest, segs_after, ln.after);
-                                    if is_coarse {
-                                        let (lv, ws) = ln.learner.lookup(k, &item.r_span, ln.today);
-                                        if lv == Level::Exact {
-                                            best_lv = Level::Exact;
-                                            coarse_hits.extend(ws);
+                                    match flypy_sstart_layer(rest, segs_after, ln.after) {
+                                        Some(SinitLayer::Coarse) => {
+                                            let (lv, ws) = ln.learner.lookup(k, &item.r_span, ln.today);
+                                            if lv == Level::Exact {
+                                                best_lv = Level::Exact;
+                                                coarse_hits.extend(ws);
+                                            }
                                         }
-                                    } else if is_deeper && l == 1 && is_single(item.word) {
-                                        let (lv, ws) = ln.learner.lookup(k, &item.r_span, ln.today);
-                                        if lv == Level::Exact {
-                                            fine_hits.extend(ws);
+                                        Some(SinitLayer::Mid | SinitLayer::Fine) if l == 1 && is_single(item.word) => {
+                                            let (lv, ws) = ln.learner.lookup(k, &item.r_span, ln.today);
+                                            if lv == Level::Exact {
+                                                fine_hits.extend(ws);
+                                            }
                                         }
+                                        _ => {}
                                     }
                                 }
                                 if coarse_hits.is_empty() {
@@ -4769,5 +4776,66 @@ pub(crate) mod tests {
             &[],
         );
         assert!(icands.iter().any(|c| c.word == "你" && c.span_len == 1));
+    }
+
+    #[test]
+    fn flypy_sstart_layer_splits_on_fine_sep_and_respects_end_marker() {
+        let segs2 = crate::flypy::segment("hcma"); // ㄏㄠ, ㄇㄚ
+        let segs3 = crate::flypy::segment("hcmabj"); // ㄏㄠ, ㄇㄚ, ㄅㄢ
+
+        let coarse = crate::learn::record_key(crate::learn::SENTINEL.to_string(), Some("ㄏㄠˇ"));
+        let mid = crate::learn::mid_key(Some("ㄏㄠˇ"), Some("ㄇㄚ")).unwrap();
+        let fine_eos = crate::learn::fine_key(Some("ㄏㄠˇ"), Some("ㄇㄚ"), None).unwrap();
+        let fine_3 = crate::learn::fine_key(Some("ㄏㄠˇ"), Some("ㄇㄚ"), Some("ㄅㄢ")).unwrap();
+
+        fn rest(k: &str) -> &str {
+            &k[crate::learn::NEXT_PREFIX.len()..]
+        }
+        assert_eq!(flypy_sstart_layer(rest(&coarse), &segs2, None), Some(SinitLayer::Coarse));
+        assert_eq!(flypy_sstart_layer(rest(&mid), &segs2, None), Some(SinitLayer::Mid));
+        assert_eq!(flypy_sstart_layer(rest(&fine_eos), &segs2, None), Some(SinitLayer::Fine));
+        assert_eq!(flypy_sstart_layer(rest(&fine_eos), &segs2, Some("ㄅㄢ")), None);
+        assert_eq!(flypy_sstart_layer(rest(&fine_eos), &segs3, None), None);
+        assert_eq!(flypy_sstart_layer(rest(&fine_3), &segs3, None), Some(SinitLayer::Fine));
+    }
+
+    #[test]
+    fn flypy_toneless_fuzzy_sound_ties_break_deterministically_across_per_key_cap() {
+        // Build PER_KEY + 4 single-char words across "ㄗㄨㄥ" and "ㄗㄨㄥˇ" with identical score -2.0
+        // so ties straddle the PER_KEY cap after HashMap collection.
+        let mut lex_text = String::from("ㄓㄨㄥ 中 -10.0\n");
+        let words: Vec<String> = ('a'..='z').take(crate::PER_KEY + 4).map(|c| c.to_string()).collect();
+        for (i, w) in words.iter().enumerate() {
+            let r = if i % 2 == 0 { "ㄗㄨㄥ" } else { "ㄗㄨㄥˇ" };
+            lex_text.push_str(&format!("{r} {w} -2.0\n"));
+        }
+        let lex = Arc::new(crate::Lexicon::parse(&lex_text).unwrap());
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
+        let segs = crate::flypy::segment("vs");
+
+        let mut first_order: Option<Vec<String>> = None;
+        for _ in 0..8 {
+            let items = toneless_span_items(
+                &capped,
+                vec![],
+                &segs,
+                1,
+                None,
+                &[],
+                1 << 1,
+                crate::fuzzy::DELTA_SOUND,
+                false,
+                Some(crate::PER_KEY),
+            );
+            let got: Vec<String> = items.into_iter().map(|it| it.word.to_string()).collect();
+            assert_eq!(got.len(), crate::PER_KEY);
+            assert_eq!(got, words[..crate::PER_KEY].to_vec());
+            if let Some(prev) = &first_order {
+                assert_eq!(prev, &got);
+            } else {
+                first_order = Some(got);
+            }
+        }
     }
 }

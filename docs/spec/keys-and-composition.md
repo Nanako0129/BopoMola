@@ -67,7 +67,7 @@
 
 - 透過 `Layout::Flypy`（C ABI `layout = 2`）提供無聲調的小鶴雙拼前端（`core/src/flypy.rs`），共 418 組兩鍵音節配對（`parse_syllable`，含 412 組標準配對與 6 組零聲母相容別名），使用不帶聲調的雙拼按鍵在詞庫與語言模型的全部 Mandarin 聲調上同步解碼。
 - 聲母／載體鍵：`u`＝`ㄕ`、`i`＝`ㄔ`、`v`＝`ㄓ`，其餘聲母對應同名小寫鍵（`b p m f d t n l g k h j q x r z c s`），零聲母使用兩鍵韻母與 `w`／`y` 載體（如 `aa`/`an`/`ah`/`ai`/`ao`、`ee`/`en`/`eg`/`ei`/`er`、`oo`/`ou` 及 `wa`–`ww`、`ya`–`yz`）；另依 macOS／Rime／Fcitx5 常見相容習慣接受 6 組不與既有音節衝突之「首字母＋韻母鍵」零聲母別名（`ad`＝`ai`、`aj`＝`an`、`ac`＝`ao`、`ew`＝`ei`、`ef`＝`en`、`oz`＝`ou`，`Enter` 仍送出實際輸入之原始按鍵）。
-- 連續輸入與預開候選列：小寫字母 `a`–`z` 累計入緩衝（上限為允許音節數 × 2 鍵）；結尾未滿兩鍵時顯示注音聲母（零聲母載體鍵暫顯原字母），兩鍵成音節即時透過 `TonelessIndex`（含詞庫、疊加詞與學習新詞）搭配 `Lm`、`Demote`、`WordBoost`、`ReadingDecode`、`RecurGrams`、`TinyLm` 重排與 `colloq` 解碼出最佳字詞，並**保持候選窗開啟**（預設 `candidate_selected == 0`、`candidate_first == 0`）。
+- 連續輸入與預開候選列：小寫字母 `a`–`z` 累計入緩衝（上限為允許音節數 × 2 鍵）；結尾未滿兩鍵時暫顯原小寫字母，兩鍵成音節即時透過 `TonelessIndex`（含詞庫、疊加詞與學習新詞）搭配 `Lm`、`Demote`、`WordBoost`、`ReadingDecode`、`RecurGrams`、`TinyLm` 重排與 `colloq` 解碼出最佳字詞，並**保持候選窗開啟**（預設 `candidate_selected == 0`、`candidate_first == 0`）。
 - 互動規則（`dispatch_flypy`）：
   - **空白鍵**：選擇目前反白候選（已消耗完所有按鍵則直接送出並寫入學習記憶；僅部分消耗則鎖定為已確認前綴，對剩餘按鍵繼續組字；沒有候選時吃掉）。
   - **數字鍵 `1`–`9`**（組字中、無修飾鍵）：選取目前可見頁對應項目（支援展開網格；超出現有頁範圍則吃掉）。組字區空時 `1`–`9`、`0` 直接直通。
@@ -76,7 +76,7 @@
   - **`Esc`**：清空整段組字（含已確認前綴）與候選窗；**`Backspace`**：刪除未確認緩衝最後一鍵，緩衝已空時將最後一段已確認前綴還原為其原始按鍵繼續編輯；**`Cmd+Backspace`**：遺忘目前反白之學習／詞庫候選。
   - **標點符號**：組字區空時立即送出標點；組字中先送出目前組字區內容（並學習已確認前綴），再接上該標點。按鍵習慣 `0` 支援 `, . ; /`（`， 。 ； ／`）、`Shift+`（`SHIFT_PUNCT`／`SHIFT_PUNCT_1`）、單按 `` ` [ ] \ ' ``（`PLAIN_PUNCT`／`PLAIN_PUNCT_1`）、`Ctrl+\`（`、`）與 `half_punct_of`（不含 bit 22 `=`）；按鍵習慣 `1` 支援 `, . ; /`、`Ctrl+, . ; ' [ ]`（`MS_CTRL_PUNCT`）與 `Ctrl+Shift+1 / ; [ ]`（`MS_CTRL_SHIFT_PUNCT`），其餘 `MS_PLAIN_PUNCT` 與 `Shift+<symbol>` 於空區直通、組字中於送出中文後補接該半形 ASCII。
   - **功能邊界**：僅套用 `FUZZY_SOUND`（位元 `0..=3` 四對模糊音），自動忽略 `FUZZY_ADJACENT`（bit 4）與 `FUZZY_ONE_SYM`（bit 5）；中英混打、數字層、可省略韻母與 `set_ascii` 在 `Layout::Flypy` 不生效。
-- 驗證：`core/src/flypy.rs` 單元測試（6 項，含零聲母相容別名與前綴剪枝），`core/tests/engine_flypy.rs`（11 項，涵蓋基本組字與空白送出、部分前綴確認與 Backspace 退回、`Enter`／`Shift+Enter` 原鍵送出無學習、空區直通／`1`–`9`／`-`／`=` 分頁、兩套按鍵習慣標點＋`half_punct`、`Esc`／殘鍵／不可解尾段／重置模式、`FUZZY_SOUND`＋學習暫停清除／新詞／遺忘，以及零聲母相容別名），以及 `core/src/ffi.rs`（`flypy_through_the_c_abi`、`error_codes_and_null_frees`）與 `core/tests/c/abi_smoke.c`。
+- 驗證：`core/src/flypy.rs` 單元測試（7 項，含零聲母相容別名、長讀音索引與前綴剪枝），`core/tests/engine_flypy.rs`（14 項，涵蓋基本組字與空白送出、部分前綴確認與 Backspace 退回、`Enter`／`Shift+Enter` 原鍵送出無學習、空區直通／`1`–`9`（含水平展開列）／`-`／`=` 分頁、兩套按鍵習慣標點＋`half_punct`、`Esc`／殘鍵／不可解尾段／重置模式、`FUZZY_SOUND`（含同詞最佳讀音）＋學習暫停清除／新詞／遺忘、設定重算保留已開候選選取，以及零聲母相容別名），`core/src/lm.rs` 與 `core/src/engine.rs` 單元測試（無聲調解碼、`FINE_SEP` 句首單字學習、模糊音序決定性、`demote` 重排門檻、兩階段 SINIT 重排與重排候選同步），以及 `core/src/ffi.rs`（`flypy_through_the_c_abi`、`error_codes_and_null_frees`）與 `core/tests/c/abi_smoke.c`。
 
 ## 3. 拼音節
 
