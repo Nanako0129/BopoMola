@@ -331,7 +331,7 @@ figure.shot figcaption strong { color: var(--ink); }
 .cmp-chart .val { fill: var(--ink); font-size: 11px; }
 .cmp-chart .lab { fill: var(--ink); font-size: 14px; }
 .c-sj { fill: var(--seal); background: var(--seal); } .c-sjn { fill: #D88A73; background: #D88A73; }
-.c-oc { fill: #E08A1E; background: #E08A1E; } .c-ap { fill: #2E9E6B; background: #2E9E6B; }
+.c-ap { fill: #2E9E6B; background: #2E9E6B; }
 .c-zg { fill: #8E63CE; background: #8E63CE; } .c-go { fill: #D95F87; background: #D95F87; }
 .c-vc { fill: #257DE0; background: #257DE0; } .c-vd { fill: #86BFF5; background: #86BFF5; }
 .c-mb { fill: #9A8F84; background: #9A8F84; }
