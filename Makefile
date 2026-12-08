@@ -51,6 +51,7 @@ test-python:
 	python3 -m unittest tools/test_build_quote_pack.py
 	python3 -B -m unittest tools/test_pack_oov.py
 	python3 -m unittest tools/test_build_names.py
+	python3 -m unittest tools/test_slowkey3_judge0.py
 	python3 -m unittest tools/test_build_sandhi.py
 	# docs/spec/decoder.md §8.7: the colloquial word lists; without SHANJIE_REVISED and the concised zip the real-dictionary test is skipped and says so.
 	python3 -W ignore -m unittest tools/test_colloq_words.py

@@ -137,7 +137,7 @@ int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine 
 #define SHANJIE_PACK_LEGAL 64u   // bit6: the law and regulation pack, docs/spec/lexicon-and-packs.md §4.1
 // acg-pack (docs/spec/lexicon-and-packs.md §4.1, §4.2): word packs. packs is a bit mask (SHANJIE_PACK_ACG = ACG, packs_dir/acg-add.tsv;
 //   SHANJIE_PACK_QUOTES = classic quotes, packs_dir/quotes-add.tsv; SHANJIE_PACK_IT = IT+AI, packs_dir/it-add.tsv; SHANJIE_PACK_MEME = meme, packs_dir/meme-add.tsv; SHANJIE_PACK_BEAUTY = beauty, packs_dir/beauty-add.tsv; SHANJIE_PACK_MEDICAL = medical, packs_dir/medical-add.tsv; SHANJIE_PACK_LEGAL = legal, packs_dir/legal-add.tsv; the files are read
-//   in that order (ACG, quotes, IT, meme, beauty, medical, legal), the bits combine);
+//   in that order (ACG, quotes, IT, meme, beauty, medical, legal), the bits combine; a pack's optional <pack>-protect.tsv is read with it, docs/spec/lexicon-and-packs.md §2.12, and a broken one makes new_packs return 3);
 //   the rows are a layer over the always-on lexicon (docs/spec/lexicon-and-packs.md §1.5), made when the engine is created, so the set
 //   is fixed for the engine's life: the shell turns a pack on or off by creating another engine (shanjie_engine_new_shared below builds
 //   one from the first one's loaded parts and its always-on lexicon: only the layer is built), like a layout
@@ -214,11 +214,17 @@ int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t en
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. 0 is the key rules
 //   as they are (the macOS shell never calls this). 1 adds the Microsoft Zhuyin habits the Windows text service uses: Enter and Shift+Enter
 //   do nothing on an unfinished syllable; Shift+letter types a half-width upper-case letter in a composition (dropping an unfinished syllable);
-//   all 21 Shift+<symbol> keys and the 6 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' = `` ` ``; ETen keeps `'` and `=` as Zhuyin) follow rule 2m
+//   all 21 Shift+<symbol> keys and the 5 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' =`; ETen keeps `'` and `=` as Zhuyin) follow rule 2m
 //   and produce half-width ASCII (bypassing `set_punct_layout`, `set_half_punct`, and Mac rule 2: passed on in S0, committed in S1 alone, inserted
-//   into the composition in S2, eaten with window kept open in S3); Space and the tone keys in S2 type a space or tone mark unit (with an unfinished
+//   into the composition in S2, eaten with window kept open in S3); plain backtick (`` ` ``, modifiers 0, outside ASCII mode) follows rule 2b
+//   and opens a leader showing underlined `` ` `` at the cursor (dropping an unfinished syllable in S1 including `drun_is_s1()`, eaten no-op in S3),
+//   where any of the 42 measured follow-up keys (11 plain symbols `` ` - = [ ] \ ; ' , . / `` -> `‵－＝［］＼；、，。／`, 10 plain digits `0..9` -> `０..９`,
+//   and 21 Shift+<symbol/digit> -> `～！＠＃＄％︿＆＊（）＿＋｛｝｜：＂＜＞？`) inserts the full-width unit into the composition, `Enter`/`Shift+Enter`
+//   commits the composition including literal `` ` ``, `Esc`/`Backspace` cancels only the leader, rule 1m drops the leader and inserts its mark, and other
+//   non-modifier keys (Space/Tab/arrows/letters) are eaten no-op; Space and the tone keys in S2 type a space or tone mark unit (with an unfinished
 //   syllable they complete it, rule 10); Tab does nothing; rule 1m maps the 6 measured `Ctrl+<symbol>` keys (`Ctrl+,` `，`, `Ctrl+.` `。`, `Ctrl+;` `；`,
-//   `Ctrl+'` `、`, `Ctrl+[` `【`, `Ctrl+]` `】`) to full-width marks in the composition, while `Ctrl+\` and all other `Ctrl+<key>` pass through (rule 1);
+//   `Ctrl+'` `、`, `Ctrl+[` `【`, `Ctrl+]` `】`) and 5 measured `Ctrl+Shift+<symbol>` keys (`Ctrl+Shift+1` `！`, `Ctrl+Shift+/` `？`, `Ctrl+Shift+;` `：`,
+//   `Ctrl+Shift+[` `｛`, `Ctrl+Shift+]` `｝`) to full-width marks in the composition, while `Ctrl+\` and all other `Ctrl`/`Ctrl+Shift` keys pass through (rule 1);
 //   Shift+Enter sends the composition and is handled (no line break); Up in a composition swaps the character before the cursor
 //   (rule 16u: the third item of [the character shown, then the syllable's single characters in lexicon order], then the second, each a pick of that
 //   one character as the candidate window would make it; the third press opens the single-character window at `cursor - 1` with the shown character first
@@ -226,8 +232,9 @@ int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t en
 //   when `cursor == len`, taking the last unit `len - 1`; without prepending prediction-row items, and placing the item shown over its span first and
 //   selected; picking a candidate of length `l` moves `cursor` to `start + l`). Where such a key would otherwise be passed on after dropping
 //   an unfinished syllable (Shift+letter, or any rule 2m symbol with nothing but the unfinished syllable), the core puts the character in
-//   `commit` and returns handled 1 instead. Under scheme 1, opening candidates on a punctuation unit lists only the typed mark itself (no punctuation
-//   candidate table such as `……`, `⋯⋯`, `——` and no half-to-full expansion). A vertical candidate window that opens under 1 moves by whole pages
+//   `commit` and returns handled 1 instead. Under scheme 1, opening candidates on a punctuation unit looks up the active punctuation candidate table
+//   (installed via `shanjie_engine_set_punctuation`, or the built-in default table plus the scheme-1 `MS_DEFAULT_PUNCT` rows for `【`, `】`, `；`, `｛`, `｝`, `［`, `］`
+//   when `set_punctuation` has not been called), while rule 2m half-width ASCII units still list only the typed character itself (no half-to-full expansion). A vertical candidate window that opens under 1 moves by whole pages
 //   (candidate_first is always a multiple of 9): Up/Down wrap around the whole list, Space and Page Down turn to the next page (selecting its first
 //   row; after the last page, the first), Page Up the previous (before the first page, the last), End goes to the last row, Shift+Enter closes the window
 //   and keeps the composition, and Backspace, Tab, Left, Right, Home, Delete, Zhuyin keys, Shift+letter and all rule 2m symbol keys are
@@ -345,7 +352,7 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   (docs/spec/english-mixed.md §4.3); (3) while a run that Shift opened is letters only and set_prediction is 1, the output carries a
 //   prediction row (candidates, candidate_selected -1, candidate_total; english_run_utf16_len stays > 0): the writings of the table's
 //   rows for the letters (but the rows whose fifth field is the mark `nopredict`) while they are all upper case, then the English words of english.tsv and the built-in lists that start
-//   with the run's letters; entered with TAB and chosen like any row item (docs/spec/prediction.md §3.5). A shell shows the row
+//   with the run's letters (but a word whose english.tsv E row carries the mark `nopredict`, in any of its writings); entered with TAB and chosen like any row item (docs/spec/prediction.md §3.5). A shell shows the row
 //   instead of its hint for the open run, and the hint when the row is empty. Other keys of
 //   docs/spec/english-mixed.md §4 stand:
 //   - Backspace deletes English one letter at a time (docs/spec/english-mixed.md §5.3): with the cursor right after an English token (no unfinished

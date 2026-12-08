@@ -1992,7 +1992,7 @@ fn run_abbr_time_keys(args: &[String]) -> Result<(), String> {
 ///
 /// `--lexicon-bin FILE` maps the always-on lexicon from that `.sjlx` (docs/spec/lexicon-binary.md §5) and, with it, `--predidx-bin FILE` maps
 /// the core part of the prediction index from that `.sjpi` (docs/spec/prediction-index-binary.md §6) instead of building them: the output is
-/// unchanged; stderr says `lexicon: source=…` and `predidx: source=mmap|text`. A file that fails a check ends the run with the check's name.
+/// unchanged; stderr says `lexicon: source=…`, `predidx: source=mmap|text` and `capped: source=mmap|text`. A file that fails a check ends the run with the check's name.
 fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     let (mut out_file, mut files, mut lm_path, mut profile) = (None, Vec::new(), None, Profile::Chat);
     let (mut lexicon_bin, mut predidx_bin) = (None::<PathBuf>, None::<PathBuf>);
@@ -2043,6 +2043,7 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     })?;
     eprintln!("lexicon: source={}", e.lexicon_source());
     eprintln!("predidx: source={}", e.predidx_source());
+    eprintln!("capped: source={}", e.capped_source());
     e.set_prediction(true).map_err(|_| "cannot switch the prediction row on".to_string())?;
     let mut buf = String::new();
     for (r_idx, (_, syls, ctx)) in rows.iter().enumerate() {

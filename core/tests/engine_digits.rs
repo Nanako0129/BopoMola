@@ -45,12 +45,11 @@ fn shared() -> &'static Shared {
         let dir = root().join("data/lexicon");
         let (lex, pack_text) = load_lexicon_packs(&dir, None).unwrap();
         let overlay = capping_overlay(&dir, &pack_text).unwrap();
-        // The mapped run (`root`): capped the engine's way, over the core with the mapped index, as `load_lm` does.
+        // The mapped run (`root`): the capped core `load_lm` gets (`load_capped_core`), which with predidx-core.sjpi in the folder is the
+        // file's (its capped entries and its index mapped, the overlay files not read to cap it).
         let capped = if dir.join(PREDIDX_BIN_FILE).exists() {
-            let core_lex = lex.core_view();
-            let core = capped_core_streamed(&core_lex, &dir, &lm, None).unwrap();
-            attach_predidx(&core_lex, &core, &dir, &lm).unwrap();
-            assert_eq!(core.index_source(), "mmap");
+            let core = load_capped_core(&lex.core_view(), &dir, &lm, None).unwrap();
+            assert_eq!((core.source(), core.index_source()), ("mmap", "mmap"));
             Arc::new(CappedLexicon::layered(lex.clone(), Arc::new(core), &lm, None).unwrap())
         } else {
             Arc::new(CappedLexicon::new(lex.clone(), &overlay, &lm, None).unwrap())
@@ -1325,7 +1324,7 @@ fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
     }
     println!("typed {typed} reversed orders; {} English, {digits} not the syllable (digits), {auto} English by the comparison", english.len());
     assert!(auto == 0 || root().join("data/lexicon/english.tsv").exists(), "{auto} comparisons without a table");
-    // Pinned: 55 measured with english.tsv sha256 86ca1ac5... at the cell the grid chose (theta 1, kappa 2, kappa_dup 3), on main
+    // Pinned: 55 measured with english.tsv sha256 86ca1ac5... and again with the 200,000-word table 380500fa... (still 55) at the cell the grid chose (theta 1, kappa 2, kappa_dup 3), on main
     // with the per-syllable reading normalisation (+rn); the first cell (theta 3, kappa 1, kappa_dup 0) gave 26 there. More means the
     // table or the constants now read more reversed orders as English: look at the new ones, then re-pin.
     assert!(auto <= AUTO_REVERSED_MAX, "{auto} reversed orders read as English by the comparison, pinned at most {AUTO_REVERSED_MAX}");
@@ -1446,4 +1445,137 @@ fn late_inputs_in_the_engine_are_the_golden_rows() {
         seen += 1;
     }
     assert!(seen >= 17, "{seen} rows with a script");
+}
+
+// ---------- the kept successor list of a run (contract digits-plain-reuse §1 step 1, §3 item 2) ----------
+
+type Ev = (Vec<(usize, usize, u64)>, Option<(usize, usize)>, u32);
+
+/// The scoring calls since the last take: splits with the score bits, the pick, and the run's reuse count after the call.
+fn evs(e: &mut Engine) -> Vec<Ev> {
+    e.take_digits_trace().into_iter().map(|v| (v.splits.iter().map(|s| (s.0, s.1, s.2.to_bits())).collect(), v.choice, v.reuse_hits)).collect()
+}
+
+/// Two engines alike but for the switch: `f` runs on both (it returns every scoring call it made); the calls are the same bit for bit and the switched-off one never reuses.
+/// Returns the reuse counts of the one that reuses.
+fn both_ways(name: &str, f: impl Fn(&mut Engine) -> Vec<Ev>) -> Vec<u32> {
+    let (mut on, mut off) = (eng(), eng());
+    off.set_digits_reuse(false);
+    for e in [&mut on, &mut off] {
+        e.set_digits_trace(true);
+    }
+    let (a, b) = (f(&mut on), f(&mut off));
+    assert_eq!(a.len(), b.len(), "{name}: number of scoring calls");
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        assert_eq!((&x.0, x.1), (&y.0, y.1), "{name}: scoring call {i}: splits (score bits) and pick");
+        assert_eq!(y.2, 0, "{name}: scoring call {i}: the switched-off engine walked a kept list");
+    }
+    a.iter().map(|x| x.2).collect()
+}
+
+/// A run of `script` after the left context `left`, every scoring call.
+fn calls(e: &mut Engine, left: &str, script: &str) -> Vec<Ev> {
+    e.set_left_context(left);
+    let mut out = Vec::new();
+    for t in script.split_whitespace() {
+        send(e, t);
+        out.extend(evs(e));
+    }
+    out
+}
+
+/// §3 item 2, the key sequences: s1, s1 s2, backspace, s1, s1 s3 (the backspace is a scoring call of the prefix s1 that walks the row and keeps the list again; the last key walks it),
+/// the second symbol coming in through `drun_tail_key` (a key outside the alphabet: the call walks the list, the run ends), a backspace to a unit of length 0 and a new run.
+#[test]
+fn the_kept_list_gives_the_scores_of_the_whole_row_key_by_key() {
+    for left in ["", "下午", "我今天", "\u{1}no-such-word"] {
+        // ㄅ ㄚ (key 8, in the alphabet) ⌫ ㄅ ㄢ (key 0).
+        assert_eq!(both_ways("1 8 BS 0", |e| calls(e, left, "1 8 BS 0")), [0, 1, 1, 2], "left {left:?}");
+        // ㄅ ㄧ: `u` is outside the alphabet, so the second symbol comes in through `drun_tail_key`; the run ends there.
+        assert_eq!(both_ways("1 u", |e| calls(e, left, "1 u")), [0, 1], "left {left:?}");
+        assert_eq!(both_ways("5 8 BS 9", |e| calls(e, left, "5 8 BS 9")), [0, 1, 1, 2], "left {left:?}");
+        // Backspace to a unit of length 0 ends the run; the next first key starts a list of its own.
+        assert_eq!(both_ways("1 8 BS BS 2 8", |e| calls(e, left, "1 8 BS BS 2 8")), [0, 1, 1, 0, 1], "left {left:?}");
+        // A tone key closes the syllable (a split with a done unit has no `split_unit`): same bits whatever it walks.
+        both_ways("1 8 4", |e| calls(e, left, "1 8 4"));
+        both_ways("1 u 4 2 8 _", |e| calls(e, left, "1 u 4 2 8 _"));
+        both_ways("digits", |e| calls(e, left, "2 0 2 6 1 8"));
+    }
+}
+
+/// §3 item 2, what ends the list, each once: the next call after it walks the whole row (the run's reuse count is 0 at its first scoring call after the change), and the scores are the
+/// switched-off engine's. Where the run survives the change it is the model, lexicon or profile that empties the list (`PlainReuse::bind`; its own test is in `digits::lpz_tests`).
+#[test]
+fn what_ends_the_kept_list_of_a_run() {
+    let s = shared();
+    let dir = root().join("data/lexicon");
+    // A model loaded again (another allocation of the same file), and a lexicon with the four default packs (another capped lexicon over another overlay).
+    let alt_lm = Arc::new(Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap());
+    let alt_capped = Arc::new(CappedLexicon::new(s.lex.clone(), &capping_overlay(&dir, &load_lexicon_packs(&dir, None).unwrap().1).unwrap(), &alt_lm, None).unwrap());
+    let (packs, mask) = (root().join("data/packs"), 29u32);
+    let (lex29, text29) = load_lexicon_packs(&dir, Some((packs.as_path(), mask))).unwrap();
+    let oov = read_packs_detailed(&packs, mask & PACK_OOV).unwrap();
+    let capped29 = Arc::new(CappedLexicon::with_packs(lex29, &capping_overlay(&dir, &text29).unwrap(), &oov, &s.lm, None).unwrap());
+    let go = |e: &mut Engine, keys: &str| -> Vec<Ev> {
+        let mut out = Vec::new();
+        for t in keys.split_whitespace() {
+            send(e, t);
+            out.extend(evs(e));
+        }
+        out
+    };
+    let left = "下午";
+    // The previous context: a run that ends (commit, discard, Esc) and a run in another context.
+    for (name, end) in [("commit", "@commit"), ("esc", "Esc")] {
+        let hits = both_ways(name, |e| {
+            e.set_left_context(left);
+            let mut v = go(e, &format!("1 8 {end}"));
+            e.reset(ResetMode::Discard);
+            e.set_left_context("我今天");
+            v.extend(go(e, "1 8"));
+            v
+        });
+        assert_eq!(hits, [0, 1, 0, 1], "{name}: the first call of the next run walks the row");
+    }
+    let hits = both_ways("reset discard", |e| {
+        e.set_left_context(left);
+        let mut v = go(e, "1 8");
+        e.reset(ResetMode::Discard);
+        v.extend(go(e, "1 8"));
+        v
+    });
+    assert_eq!(hits, [0, 1, 0, 1]);
+    // Learning: the list holds ids and counts of the model, not the learner; a host calls `set_learning` before every key, so it must not end the list.
+    let hits = both_ways("learning on", |e| {
+        e.set_left_context(left);
+        let mut v = go(e, "1");
+        e.set_learning(true);
+        v.extend(go(e, "8"));
+        v
+    });
+    assert_eq!(hits, [0, 1], "set_learning does not end the list (the digit scorer does not read the learner)");
+    // Model, lexicon, profile, and the English switch, between the first key and the second.
+    type Change<'a> = Box<dyn Fn(&mut Engine) + 'a>;
+    let changes: Vec<(&str, Change)> = vec![
+        ("model reload", Box::new(|e: &mut Engine| e.set_lm(alt_lm.clone(), alt_capped.clone()))),
+        ("packs switched", Box::new(|e: &mut Engine| e.set_lm(s.lm.clone(), capped29.clone()))),
+        ("profile", Box::new(|e: &mut Engine| {
+            e.set_profile(core::lm::Profile::Formal).unwrap();
+        })),
+        ("english off and on", Box::new(|e: &mut Engine| {
+            e.set_english(false).unwrap();
+            e.set_english(true).unwrap();
+        })),
+    ];
+    for (name, change) in &changes {
+        let hits = both_ways(name, |e| {
+            e.set_left_context(left);
+            let mut v = go(e, "1");
+            change(e);
+            println!("{name}: the run is {}", if e.digits_reuse_stats().is_some() { "open after the change" } else { "gone after the change" });
+            v.extend(go(e, "8"));
+            v
+        });
+        assert_eq!(hits, [0, 0], "{name}: the key after the change walks the row");
+    }
 }

@@ -402,7 +402,7 @@ mod win_impl {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus};
     use windows::Win32::UI::TextServices::{
         ITfLangBarItemButton, ITfLangBarItemButton_Impl, ITfLangBarItemSink, ITfLangBarItem_Impl, ITfMenu, ITfSource, ITfSource_Impl, TfLBIClick, GUID_LBI_INPUTMODE,
-        TF_INVALID_COOKIE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS_HIDDEN, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY,
+        TF_INVALID_COOKIE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_STATUS_HIDDEN, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY,
         TF_LBI_TOOLTIP, TF_LBMENUF_CHECKED, TF_LBMENUF_GRAYED, TF_LBMENUF_SEPARATOR,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -1043,7 +1043,7 @@ mod win_impl {
                 diff
             };
             if changed || force_notify {
-                self.notify_update(TF_LBI_ICON | TF_LBI_TOOLTIP);
+                self.notify_update(TF_LBI_ICON | TF_LBI_TOOLTIP | TF_LBI_STATUS);
             }
         }
 
@@ -1509,6 +1509,47 @@ mod win_impl {
             assert_eq!(sink.calls.get(), 1);
 
             *sink.btn.borrow_mut() = None;
+            btn.detach();
+        }
+
+        #[implement(ITfLangBarItemSink)]
+        struct CaptureFlagsSink {
+            flags: RefCell<Vec<u32>>,
+        }
+
+        impl ITfLangBarItemSink_Impl for CaptureFlagsSink_Impl {
+            fn OnUpdate(&self, dwflags: u32) -> Result<()> {
+                self.flags.borrow_mut().push(dwflags);
+                Ok(())
+            }
+        }
+
+        /// Bug 4: `sync_state(..., force_notify = true)` notifies `TF_LBI_ICON | TF_LBI_TOOLTIP | TF_LBI_STATUS`
+        /// even when `ascii` and `light_theme` are unchanged (Excel post-Enter focus bounce recovery).
+        #[test]
+        fn sync_state_force_notify_emits_icon_tooltip_and_status_on_unchanged_ascii() {
+            let light = system_uses_light_theme();
+            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, light));
+            let sink = ComObject::new(CaptureFlagsSink { flags: RefCell::new(Vec::new()) });
+            let src: ITfSource = btn.to_interface();
+            let unk: IUnknown = sink.to_interface::<ITfLangBarItemSink>().cast().unwrap();
+            // SAFETY: live COM interface.
+            let cookie = unsafe { src.AdviseSink(&ITfLangBarItemSink::IID, &unk) }.expect("AdviseSink");
+            assert!(cookie != 0 && cookie != TF_INVALID_COOKIE);
+
+            let want = TF_LBI_ICON | TF_LBI_TOOLTIP | TF_LBI_STATUS;
+            // Unchanged state with force_notify = false emits nothing.
+            btn.sync_state(false, false);
+            assert!(sink.flags.borrow().is_empty(), "unchanged sync without force_notify must not fire");
+
+            // Unchanged state with force_notify = true must still emit ICON | TOOLTIP | STATUS.
+            btn.sync_state(false, true);
+            assert_eq!(*sink.flags.borrow(), vec![want]);
+
+            // Changed ascii with force_notify = false emits the same full flag set.
+            btn.sync_state(true, false);
+            assert_eq!(*sink.flags.borrow(), vec![want, want]);
+
             btn.detach();
         }
 

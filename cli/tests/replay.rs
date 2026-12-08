@@ -786,6 +786,8 @@ fn packs_option_changes_only_the_tag_it_names() {
     assert!(run(replay, &["--rows", rows, "--packs", "acg,it"]).contains("+ctx+acg+it+nopred"));
     assert!(run(replay, &["--rows", rows, "--packs", "acg,quotes,it"]).contains("+ctx+acg+quotes+it+nopred"));
     assert!(run(replay, &["--rows", rows, "--packs", "acg", "--packs", "it"]).contains("+ctx+acg+it+nopred"), "repeats add up");
+    assert!(run(replay, &["--rows", rows, "--packs", "none"]).contains("+ctx+nopred"), "none: no pack");
+    assert!(run(replay, &["--rows", rows, "--packs", "none", "--packs", "it"]).contains("+ctx+it+nopred"), "none, then one more");
     // The mask reaches the engine: 經典台詞 changes this line's pick (室蘭 without it, 世蘭 with it).
     let quote = dir.join("quote.txt");
     std::fs::write(&quote, "|皇上，你害得世蘭好苦啊！|ㄏㄨㄤˊ ㄕㄤˋ ， ㄋㄧˇ ㄏㄞˋ ㄉㄜˊ ㄕˋ ㄌㄢˊ ㄏㄠˇ ㄎㄨˇ ㄚ˙ ！\n").unwrap();

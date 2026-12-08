@@ -1,10 +1,12 @@
-//! The core's part of the prediction index precompiled (docs/spec/prediction-index-binary.md): `predidx-core.sjpi`, format `SJPI0001`,
-//! little-endian. `encode` writes the three large tables of a built `IndexCore` (`ents`, `rd_to_lex`, the `by_prefix` table) into one image;
-//! `load` is the loader's order on an image: the header's bounds, the content hash, the binding to this run's lexicon file, model and cap,
-//! then every structural check, every time, and only then an `IndexCore` that reads the tables in place. The engine maps the file read-only
-//! (`open`). A file that fails anything is an error: the caller never builds the tables instead. R2: errors carry a kind only.
+//! The core's part of the prediction index and the capped scores of the lexicon's core precompiled (docs/spec/prediction-index-binary.md):
+//! `predidx-core.sjpi`, magic `SJPI0001`, format version 2, little-endian. `encode` writes the three large tables of a built `IndexCore`
+//! (`ents`, `rd_to_lex`, the `by_prefix` table) and the two tables of the capped core they were built from (its entries and its overlay bits)
+//! into one image; `load` is the loader's order on an image: the header's bounds, the content hash, the binding to this run's lexicon file
+//! and model, then every structural check, every time, and only then a `CappedCore` that reads its entries in place, with an `IndexCore`
+//! that reads its tables in place already in it. The engine maps the file read-only (`open`). A file that fails anything is an error: the
+//! caller never caps the lexicon or builds the tables instead. R2: errors carry a kind only.
 
-use crate::lm::{CappedCore, Lm};
+use crate::lm::{capped_ent_from_le, CappedCore, CappedEnts, Demote, Lm, CAPPED_ENT_BYTES};
 use crate::predict::{ent_order, Ent, Ents, IndexCore, Prefixes, SylTables, U32s, ENT_BYTES};
 use crate::{le32, le64, Lexicon};
 use std::cmp::Ordering;
@@ -12,18 +14,21 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const MAGIC: &[u8; 8] = b"SJPI0001";
-pub const VERSION: u32 = 1;
+/// 2: the capped entries and the overlay bits joined the file (two more sections, a longer header). A file of version 1 is refused (`Version`).
+pub const VERSION: u32 = 2;
 /// The file's name in the lexicon's data folder, beside `lexicon-core.sjlx`.
 pub const FILE: &str = "predidx-core.sjpi";
 /// The builder's version string in the header (no date or host: two builds of one commit are the same bytes).
 pub const TOOL: &str = concat!("shanjie predidx ", env!("CARGO_PKG_VERSION"));
 /// The version of the derivation: of everything that decides the tables' content for given inputs. Add one when any of this changes: the
 /// file format; `IndexCore::new` (which readings are listed, their numbering, the entries' fields, `ent_order`, the buckets); `parse_syl`;
-/// `Lexicon::find_wix`'s numbering; and what `main_list` reads to score a reading's entries (`cap_part`, `capped_score`,
-/// `UNSEEN_OVERLAY_PENALTY`, `CappedCore::with_word_masks`, `engine::capped_core_streamed`, the variant-order step and `VARIANT_GAP`). A file
-/// of another version is refused. The test `the_fixed_input_builds_the_pinned_image` fails when the derivation changes and this does not.
-pub const DERIVE_VERSION: u32 = 1;
-/// The largest file accepted, 64 MiB: 3.3 times the shipped file (20,491,768 bytes when this format was made).
+/// `Lexicon::find_wix`'s numbering; and what decides the capped entries, which `main_list` reads to score a reading's entries: `cap_part`
+/// (the cap, the re-sort of every reading, then the variant-order step on the capped scores with its own re-sort, and `VARIANT_GAP`),
+/// `capped_score`, `UNSEEN_OVERLAY_PENALTY`, `CappedCore::with_word_masks`, and how the overlay words are read (`engine::capped_core_streamed`,
+/// `engine::stream_capping_word_bits`, `CapMask::feed_line`). A file of another version is refused. The test
+/// `the_fixed_input_builds_the_pinned_image` fails when the derivation changes and this does not.
+pub const DERIVE_VERSION: u32 = 2;
+/// The largest file accepted, 64 MiB: 2.26 times the shipped file (29,639,784 bytes when version 2 of the format was made).
 pub const MAX_FILE: u64 = 64 << 20;
 // An entry position is a `u32` and `u32::MAX` is `LpzCore`'s "no entry": a file within the cap holds fewer entries than that.
 const _: () = assert!(MAX_FILE / (ENT_BYTES as u64) < u32::MAX as u64);
@@ -40,8 +45,10 @@ const LEX_HASH_AT: usize = 88;
 const LM_HASH_AT: usize = 120;
 const CAP_HASH_AT: usize = 152;
 const SEGS_AT: usize = 184;
-pub(crate) const HASH_AT: usize = 264;
-pub(crate) const HEADER_LEN: usize = 296;
+pub(crate) const HASH_AT: usize = 296;
+pub(crate) const HEADER_LEN: usize = 328;
+// The section table ends where the hash field starts, and the hash field ends the header.
+const _: () = assert!(SEGS_AT + NSEG * 16 == HASH_AT && HASH_AT + 32 == HEADER_LEN);
 
 /// The sections, in their fixed order, with the size of one element.
 pub(crate) const SEG_ENTS: usize = 0;
@@ -49,8 +56,12 @@ pub(crate) const SEG_RD_TO_LEX: usize = 1;
 pub(crate) const SEG_KEY_CHARS: usize = 2;
 pub(crate) const SEG_KEY_TAB: usize = 3;
 pub(crate) const SEG_BUCKETS: usize = 4;
-pub(crate) const NSEG: usize = 5;
-pub(crate) const ELEM: [usize; NSEG] = [ENT_BYTES, 4, 4, 16, 4];
+/// The capped entries of the lexicon's core (`CappedCore`), one per entry position of the core.
+pub(crate) const SEG_CAPPED_ENTS: usize = 5;
+/// The capped core's overlay bits, one bit per entry position, in 64-bit words.
+pub(crate) const SEG_CAP_BITS: usize = 6;
+pub(crate) const NSEG: usize = 7;
+pub(crate) const ELEM: [usize; NSEG] = [ENT_BYTES, 4, 4, 16, 4, CAPPED_ENT_BYTES, 8];
 
 /// Why an image or its file was refused: one kind per check of docs/spec/prediction-index-binary.md §4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +81,7 @@ pub enum PredidxError {
     Hash,
     /// Built by another version of the derivation.
     DeriveVersion,
-    /// The header says the file was built with an unseen ceiling, or this run has one.
+    /// The header says the file was built with an unseen ceiling.
     UnseenCeil,
     /// The header's lexicon hash is all zeros.
     ZeroLexHash,
@@ -80,8 +91,6 @@ pub enum PredidxError {
     LexHash,
     /// Built with another n-gram model.
     LmHash,
-    /// Built with other capping bits (overlay-add.tsv, names-add.tsv or evaluation-only rows differ).
-    CapBits,
     /// `rd_to_lex`: an index that is no main reading.
     RdRange,
     /// `rd_to_lex`: a reading with a syllable that has no zhuyin character.
@@ -123,6 +132,18 @@ pub enum PredidxError {
     BucketMember,
     /// The buckets together do not hold every entry once per prefix of its first syllable.
     BucketTotal,
+    /// The capped entries are not one per entry position of the lexicon's core.
+    CappedLen,
+    /// The overlay bits are not one 64-bit word per 64 entry positions (the last one partly used).
+    CapBitsLen,
+    /// An overlay bit past the last entry position is set.
+    CapBitsSpare,
+    /// A capped score is not finite.
+    CappedScore,
+    /// A reading's capped scores ascend somewhere (the decoder reads each reading best first).
+    CappedOrder,
+    /// A reading's capped entries are not the strings the lexicon lists under it, each as often.
+    CappedEntry,
 }
 
 impl std::fmt::Display for PredidxError {
@@ -152,28 +173,26 @@ impl std::ops::Deref for Image {
     }
 }
 
-/// What a file is bound to (docs/spec/prediction-index-binary.md §2), taken from what this run loaded.
+/// What a file is bound to (docs/spec/prediction-index-binary.md §2), taken from what this run loaded. The capped core is not among it: it
+/// is read from the file itself, never given to the loader, so a file's index cannot be put on another capped core; and a file is never
+/// built with an unseen ceiling nor loaded into a run that has one (the header's field is written 0 and checked).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bind {
     /// The content hash in the header of the mapped `lexicon-core.sjlx`; `None` for a lexicon built from the text.
     pub(crate) lex_hash: Option<[u8; 32]>,
     /// SHA-256 of the n-gram model file.
     pub(crate) lm_hash: [u8; 32],
-    /// `CappedCore::cap_bits_sha256`.
-    pub(crate) cap_hash: [u8; 32],
-    /// Whether the capped core has an unseen ceiling.
-    pub(crate) unseen_ceil: bool,
 }
 
 impl Bind {
-    pub(crate) fn of(base: &Lexicon, lm: &Lm, capped: &CappedCore) -> Bind {
+    pub(crate) fn of(base: &Lexicon, lm: &Lm) -> Bind {
         let mut lm_hash = [0u8; 32];
         // `Lm::sha256` is 64 hex digits, taken when the model was parsed; anything else leaves zeros, which no file's field equals by accident
         // of this code (the builder writes the same value).
         for (i, pair) in lm.sha256().as_bytes().chunks_exact(2).take(32).enumerate() {
             lm_hash[i] = std::str::from_utf8(pair).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
         }
-        Bind { lex_hash: base.core_image_hash(), lm_hash, cap_hash: capped.cap_bits_sha256(), unseen_ceil: capped.unseen_ceil().is_some() }
+        Bind { lex_hash: base.core_image_hash(), lm_hash }
     }
 }
 
@@ -186,16 +205,18 @@ pub(crate) fn content_hash(b: &[u8]) -> [u8; 32] {
     crate::eval::sha256_zeroed(b, HASH_AT..HASH_AT + 32)
 }
 
-/// The image of the three large tables of `idx` with the binding `bind` and the tool string `tool`, its content hash filled in. The same
-/// tables, binding and tool give the same bytes.
-pub(crate) fn encode(idx: &IndexCore, bind: &Bind, tool: &str) -> Vec<u8> {
+/// The image of the three large tables of `idx` and the two tables of `capped` (the capped core `idx` was built from) with the binding `bind`
+/// and the tool string `tool`, its content hash filled in. The same tables, binding and tool give the same bytes.
+pub(crate) fn encode(capped: &CappedCore, idx: &IndexCore, bind: &Bind, tool: &str) -> Vec<u8> {
     let (ents, rd_to_lex, prefixes) = idx.tables();
-    encode_tables(ents, rd_to_lex, prefixes, bind, tool)
+    let (capped_ents, overlay_bits) = capped.tables();
+    encode_tables(ents, rd_to_lex, prefixes, capped_ents, overlay_bits, bind, tool)
 }
 
-/// `encode` of the three tables given.
-pub(crate) fn encode_tables(ents: &Ents, rd_to_lex: &U32s, prefixes: &Prefixes, bind: &Bind, tool: &str) -> Vec<u8> {
-    let lens: [usize; NSEG] = [ents.len() * ENT_BYTES, rd_to_lex.len() * 4, prefixes.chars.len() * 4, prefixes.tab.len() * 4, prefixes.pos.len() * 4];
+/// `encode` of the tables given. The header's field of the capping bits' hash (`CappedCore::cap_bits_sha256`: these overlay bits, no pack
+/// bits, no ceiling bits) is written for whoever inspects a file; loading does not compare it (the bits are in the file, under its content hash).
+pub(crate) fn encode_tables(ents: &Ents, rd_to_lex: &U32s, prefixes: &Prefixes, capped_ents: &CappedEnts, overlay_bits: &[u64], bind: &Bind, tool: &str) -> Vec<u8> {
+    let lens: [usize; NSEG] = [ents.len() * ENT_BYTES, rd_to_lex.len() * 4, prefixes.chars.len() * 4, prefixes.tab.len() * 4, prefixes.pos.len() * 4, capped_ents.len() * CAPPED_ENT_BYTES, overlay_bits.len() * 8];
     let total = lens.iter().fold(HEADER_LEN, |at, len| at.next_multiple_of(8) + len);
     let mut out = Vec::with_capacity(total);
     out.resize(HEADER_LEN, 0);
@@ -205,10 +226,10 @@ pub(crate) fn encode_tables(ents: &Ents, rd_to_lex: &U32s, prefixes: &Prefixes, 
     out[12..16].copy_from_slice(&(tool.len() as u32).to_le_bytes());
     out[TOOL_AT..TOOL_AT + tool.len()].copy_from_slice(tool);
     out[DERIVE_AT..DERIVE_AT + 4].copy_from_slice(&DERIVE_VERSION.to_le_bytes());
-    out[CEIL_AT..CEIL_AT + 4].copy_from_slice(&(bind.unseen_ceil as u32).to_le_bytes());
+    // The unseen-ceiling field (`CEIL_AT`) stays 0: only a capped core without one is written (`CappedCore::tables`).
     out[LEX_HASH_AT..LEX_HASH_AT + 32].copy_from_slice(&bind.lex_hash.unwrap_or([0; 32]));
     out[LM_HASH_AT..LM_HASH_AT + 32].copy_from_slice(&bind.lm_hash);
-    out[CAP_HASH_AT..CAP_HASH_AT + 32].copy_from_slice(&bind.cap_hash);
+    out[CAP_HASH_AT..CAP_HASH_AT + 32].copy_from_slice(&crate::eval::sha256(&crate::lm::cap_bits_bytes(overlay_bits, &[], &[])));
     let begin = |out: &mut Vec<u8>, i: usize| {
         let off = out.len().next_multiple_of(8);
         out.resize(off, 0);
@@ -221,6 +242,14 @@ pub(crate) fn encode_tables(ents: &Ents, rd_to_lex: &U32s, prefixes: &Prefixes, 
         begin(&mut out, i);
         t.all().iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
     }
+    begin(&mut out, SEG_CAPPED_ENTS);
+    for e in (0..capped_ents.len()).map(|p| capped_ents.get(p)) {
+        out.extend_from_slice(&e.off.to_le_bytes());
+        out.extend_from_slice(&e.len.to_le_bytes());
+        out.extend_from_slice(&e.score.to_bits().to_le_bytes());
+    }
+    begin(&mut out, SEG_CAP_BITS);
+    overlay_bits.iter().for_each(|w| out.extend_from_slice(&w.to_le_bytes()));
     debug_assert_eq!(out.len(), total, "the image is exactly the length computed up front");
     let hash = content_hash(&out);
     out[HASH_AT..HASH_AT + 32].copy_from_slice(&hash);
@@ -232,7 +261,9 @@ pub(crate) fn encode_tables(ents: &Ents, rd_to_lex: &U32s, prefixes: &Prefixes, 
 /// length is added in 64 bits with overflow checked before it becomes a `usize`.
 pub(crate) fn container(b: &[u8]) -> R<[(usize, usize); NSEG]> {
     use PredidxError as E;
-    if b.len() < HEADER_LEN || b.len() as u64 > MAX_FILE {
+    // The magic and the version are read before the header's length is asked for: a file of version 1, whose header is shorter, is
+    // `Version` however small it is.
+    if b.len() < 12 || b.len() as u64 > MAX_FILE {
         return Err(E::Size);
     }
     if &b[..8] != MAGIC {
@@ -240,6 +271,9 @@ pub(crate) fn container(b: &[u8]) -> R<[(usize, usize); NSEG]> {
     }
     if le32(b, 8) != VERSION {
         return Err(E::Version);
+    }
+    if b.len() < HEADER_LEN {
+        return Err(E::Size);
     }
     let tool_len = le32(b, 12) as usize;
     if tool_len > TOOL_MAX || !b[TOOL_AT..TOOL_AT + tool_len].iter().all(|c| c.is_ascii_graphic() || *c == b' ') || b[TOOL_AT + tool_len..TOOL_AT + TOOL_MAX].iter().any(|&c| c != 0) || le32(b, CEIL_AT) > 1 {
@@ -278,7 +312,7 @@ fn check_bind(b: &[u8], bind: &Bind) -> R<()> {
     if le32(b, DERIVE_AT) != DERIVE_VERSION {
         return Err(E::DeriveVersion);
     }
-    if le32(b, CEIL_AT) != 0 || bind.unseen_ceil {
+    if le32(b, CEIL_AT) != 0 {
         return Err(E::UnseenCeil);
     }
     if field(LEX_HASH_AT).iter().all(|&c| c == 0) {
@@ -290,9 +324,6 @@ fn check_bind(b: &[u8], bind: &Bind) -> R<()> {
     }
     if field(LM_HASH_AT) != bind.lm_hash {
         return Err(E::LmHash);
-    }
-    if field(CAP_HASH_AT) != bind.cap_hash {
-        return Err(E::CapBits);
     }
     Ok(())
 }
@@ -462,17 +493,68 @@ fn check_prefixes(p: &Prefixes, ents: &Ents, rd: &U32s, base: &Lexicon, t: &SylT
     Ok(())
 }
 
-/// The core's part of the prediction index over `image` (docs/spec/prediction-index-binary.md §4), for the lexicon core `base` (a lexicon
-/// without a layer), the model `lm` and the capped core `capped` that this run loaded: the header's bounds, the content hash, the binding,
-/// then every structural check, in this order and every time (a matching hash skips nothing); then the small tables and the `lp_z` tables are
-/// built from the checked tables. Nothing here panics or loops on any bytes.
-pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, capped: &CappedCore) -> R<IndexCore> {
+/// The capped entries (`ents`, the section's elements) and the overlay bits (`bits`, the section's bytes) against the lexicon core `base`
+/// (a mapped one: `check_bind` came first, so every entry of `base` is a string of its pool with a finite score and its readings' ranges tile
+/// the entry positions, `lexbin::Core::validate`). One entry per position and one bit per position, no bit set past the last; then per
+/// reading (the main readings and the colloquial ones, the ranges the cap walks): every score finite, the scores never ascending (the decoder
+/// takes a reading best first), and the entries' (`off`, `len`) the lexicon's own under that reading, each as often: the cap only re-sorts
+/// within a reading, so every string read through a capped entry is one the lexicon file was checked for. O(N) but for the readings the cap
+/// re-ordered, whose pairs are sorted; the two buffers are sized by a reading's entry count.
+fn check_capped(ents: &[[u8; CAPPED_ENT_BYTES]], bits: &[u8], base: &Lexicon) -> R<()> {
+    use PredidxError as E;
+    assert!(!base.has_layer(), "the file is held against the lexicon's core view");
+    let n = base.core_ents();
+    if ents.len() != n {
+        return Err(E::CappedLen);
+    }
+    if bits.len() / 8 != n.div_ceil(64) {
+        return Err(E::CapBitsLen);
+    }
+    // With a multiple of 64 positions the last word has no spare bit (and with none there is no word).
+    if n % 64 != 0 && le64(bits, bits.len() - 8) >> (n % 64) != 0 {
+        return Err(E::CapBitsSpare);
+    }
+    let (mut got, mut want) = (Vec::<(u32, u32)>::new(), Vec::<(u32, u32)>::new());
+    for range in (0..base.reading_count()).map(|r| base.range(r)).chain(base.colloq_ranges()) {
+        let (mut prev, mut same) = (f64::INFINITY, true);
+        for p in range.clone() {
+            let (e, f) = (capped_ent_from_le(&ents[p]), base.core_ent(p));
+            if !e.score.is_finite() {
+                return Err(E::CappedScore);
+            }
+            if e.score > prev {
+                return Err(E::CappedOrder);
+            }
+            prev = e.score;
+            same &= (e.off, e.len) == (f.off, f.len);
+        }
+        if same {
+            continue;
+        }
+        (got.clear(), want.clear());
+        got.extend(range.clone().map(|p| capped_ent_from_le(&ents[p])).map(|e| (e.off, e.len)));
+        want.extend(range.map(|p| base.core_ent(p)).map(|f| (f.off, f.len)));
+        (got.sort_unstable(), want.sort_unstable());
+        if got != want {
+            return Err(E::CappedEntry);
+        }
+    }
+    Ok(())
+}
+
+/// The capped core over `image` (docs/spec/prediction-index-binary.md §4), with its part of the prediction index in it, for the lexicon
+/// core `base` (a lexicon without a layer) and the model `lm` that this run loaded: the header's bounds, the content hash, the binding, then
+/// every structural check, in this order and every time (a matching hash skips nothing); then the capped core is put together from the two
+/// checked sections (`CappedCore::from_mapped`: `demote`, this run's table, is resolved on them), and the index's small tables and `lp_z`
+/// tables are built from its checked tables. The caller gets the two only together, so a file's index is never on another capped core.
+/// Nothing here panics or loops on any bytes.
+pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Demote>) -> R<CappedCore> {
     let segs = container(&image)?;
     if image[HASH_AT..HASH_AT + 32] != content_hash(&image) {
         return Err(PredidxError::Hash);
     }
     crate::lap!("predidx_hash");
-    check_bind(&image, &Bind::of(&base, lm, capped))?;
+    check_bind(&image, &Bind::of(&base, lm))?;
     let table = |i: usize| U32s::Mapped { image: image.clone(), off: segs[i].0, n: segs[i].1 / 4 };
     let ents = Ents::Mapped { image: image.clone(), off: segs[SEG_ENTS].0, n: segs[SEG_ENTS].1 / ENT_BYTES };
     let rd_to_lex = table(SEG_RD_TO_LEX);
@@ -484,11 +566,19 @@ pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, capped: &Capp
     crate::lap!("predidx_ents");
     check_prefixes(&prefixes, &ents, &rd_to_lex, &base, &t, first_total)?;
     crate::lap!("predidx_validate");
-    Ok(IndexCore::assemble(base, ents, t.syls, rd_to_lex, prefixes, lm))
+    let section = |i: usize| &image[segs[i].0..segs[i].0 + segs[i].1];
+    check_capped(section(SEG_CAPPED_ENTS).as_chunks::<CAPPED_ENT_BYTES>().0, section(SEG_CAP_BITS), &base)?;
+    crate::lap!("predidx_capped");
+    let overlay_bits: Vec<u64> = section(SEG_CAP_BITS).as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w)).collect();
+    let capped_ents = CappedEnts::Mapped { image: image.clone(), off: segs[SEG_CAPPED_ENTS].0, n: segs[SEG_CAPPED_ENTS].1 / CAPPED_ENT_BYTES };
+    let capped = CappedCore::from_mapped(&base, capped_ents, overlay_bits, lm, demote);
+    let fresh = capped.set_index(IndexCore::assemble(base, ents, t.syls, rd_to_lex, prefixes, lm));
+    debug_assert!(fresh, "a capped core just made has no index yet");
+    Ok(capped)
 }
 
 /// `load` of the file at `path`, mapped read-only.
-pub(crate) fn open(path: &Path, base: Arc<Lexicon>, lm: &Lm, capped: &CappedCore) -> R<IndexCore> {
+pub(crate) fn open(path: &Path, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Demote>) -> R<CappedCore> {
     // SAFETY: as for `lexbin::open`: the file must not be rewritten in place or truncated while it is mapped. The App's copy is replaced with
     // the whole bundle, by rename, and `lexbin::write_atomic` (the only writer here) renames a new file over it; a file given to
     // `--predidx-bin` is the operator's promise. Breaking it is a SIGBUS, or bytes that change after `load` checked them: every read of the
@@ -498,12 +588,14 @@ pub(crate) fn open(path: &Path, base: Arc<Lexicon>, lm: &Lm, capped: &CappedCore
         crate::mmap::MapError::Empty | crate::mmap::MapError::TooLarge => PredidxError::Size,
     })?;
     crate::lap!("predidx_map");
-    load(Arc::new(Image::Mapped(m)), base, lm, capped)
+    load(Arc::new(Image::Mapped(m)), base, lm, demote)
 }
 
 /// The image of the core's part of the prediction index of `data_dir` and the model at `lm_path`, built by the engine's own code: the
 /// always-on lexicon mapped from `data_dir`'s `lexicon-core.sjlx` as the engine maps it (no such file is an error: the image is bound to that
-/// file's hash), capped as `Engine::load_lm` caps it (`capped_core_streamed`: overlay-add.tsv and names-add.tsv, no pack), `IndexCore::new`;
+/// file's hash) and held against the SHA-256 of its five source files in `data_dir` (so the overlay-add.tsv and names-add.tsv the cap reads
+/// next are the ones the lexicon file was built from: the binding to that file's hash is a binding to their bytes), capped as
+/// `Engine::load_lm` caps a lexicon without this file (`capped_core_streamed`: overlay-add.tsv and names-add.tsv, no pack), `IndexCore::new`;
 /// checked by `load` (the same checks as loading) before it is returned.
 pub fn build_image(data_dir: &Path, lm_path: &Path) -> Result<Vec<u8>, String> {
     let lm = Lm::load(lm_path).map_err(|e| format!("cannot load the model {}: {e}", lm_path.display()))?;
@@ -516,13 +608,13 @@ pub(crate) fn build_image_with(data_dir: &Path, lm: &Lm, tool: &str) -> Result<V
     if matches!(std::fs::symlink_metadata(&lex_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return Err(format!("no {} in {}: build it first (shanjie-eval lexbin build)", crate::engine::LEXICON_BIN_FILE, data_dir.display()));
     }
-    let core = crate::lexbin::open(&lex_path, data_dir, true, crate::tone3::neutral_delta(), false).map_err(|e| format!("{}: {e}", lex_path.display()))?;
+    let core = crate::lexbin::open(&lex_path, data_dir, true, crate::tone3::neutral_delta(), true).map_err(|e| format!("{}: {e}", lex_path.display()))?;
     let base = Arc::new(Lexicon::over(Arc::new(core)));
     let demote = std::fs::read_to_string(data_dir.join("demote.tsv")).map_err(|e| format!("cannot read {} ({:?})", data_dir.join("demote.tsv").display(), e.kind()))?;
     let demote = crate::lm::Demote::parse(&demote).ok_or("cannot parse demote.tsv")?;
     let capped = crate::engine::capped_core_streamed(&base, data_dir, lm, Some(&demote)).map_err(|_| "cannot read overlay-add.tsv or names-add.tsv")?;
-    let image = encode(&capped.index_core(base.clone(), lm), &Bind::of(&base, lm, &capped), tool);
-    load(Arc::new(Image::Owned(image.clone().into_boxed_slice())), base, lm, &capped).map_err(|e| format!("the built image fails its own checks: {e}"))?;
+    let image = encode(&capped, &capped.index_core(base.clone(), lm), &Bind::of(&base, lm), tool);
+    load(Arc::new(Image::Owned(image.clone().into_boxed_slice())), base, lm, Some(&demote)).map_err(|e| format!("the built image fails its own checks: {e}"))?;
     Ok(image)
 }
 

@@ -8,7 +8,7 @@
 //! `DRun::buf` and in the preedit until they are flushed to tokens.
 
 use super::*;
-use crate::digits::{is_alphabet, Decision, DigitSums, Legal, Scorer, MAX_BUF};
+use crate::digits::{is_alphabet, Decision, DigitSums, Legal, PlainReuse, Scorer, MAX_BUF};
 use crate::predict::DigitWords;
 
 /// A run of digit-alphabet keys (docs/spec/english-mixed.md §7.1 "串").
@@ -72,6 +72,8 @@ pub struct DigitEvent {
     pub flush: usize,
     pub splits: Vec<(usize, usize, f64)>,
     pub choice: Option<(usize, usize)>,
+    /// Scoring calls of this run (this one included) that walked the kept successor list instead of the context's row (contract digits-plain-reuse §1 step 1).
+    pub reuse_hits: u32,
 }
 
 pub(super) fn full_width(d: char) -> char {
@@ -92,11 +94,19 @@ pub(super) struct DigitEnv {
     pub profile: Profile,
     /// `Some((rho, rho_sym))` while the reversal guard is on: the tails read in column order and the rejoin of late keys (docs/spec/english-mixed.md §7.3, §7.4).
     pub reorder: Option<(f64, f64)>,
+    /// False: the plain-context `lp_z` walks the whole successor row (test hook `Engine::set_digits_reuse`).
+    pub reuse_on: bool,
 }
 
 impl DigitEnv {
     pub fn scorer(&self) -> Scorer<'_> {
         Scorer { table: &self.table, lm: &self.st.lm, idx: self.st.capped.predict_index(&self.st.lm), legal: &self.cache.legal, sums: &self.cache.sums, cfg: self.st.lm.scoring(self.profile) }
+    }
+
+    /// `r` as `decide` takes it: emptied when it was built under another model, lexicon or profile than this scoring call's.
+    pub fn reuse<'r>(&self, r: &'r mut PlainReuse) -> &'r mut PlainReuse {
+        r.bind(&self.st.lm, &self.st.capped, self.profile, self.reuse_on);
+        r
     }
 }
 
@@ -158,6 +168,18 @@ impl Engine {
         self.d_emitted
     }
 
+    /// Test hook: whether the open run keeps the successor list of its first symbol for the keys that follow (default on; off, every plain-context `lp_z` walks the whole row).
+    #[doc(hidden)]
+    pub fn set_digits_reuse(&mut self, on: bool) {
+        self.digit_reuse = on;
+    }
+
+    /// Test hook: how many scoring calls of the open run walked the kept list, and the longest list it kept; `None` without a run.
+    #[doc(hidden)]
+    pub fn digits_reuse_stats(&self) -> Option<(u32, usize)> {
+        self.drun.as_ref().map(|_| (self.d_reuse.hits, self.d_reuse.max_kept))
+    }
+
     /// Golden-test hook: record (and take) the scoring calls.
     #[doc(hidden)]
     pub fn set_digits_trace(&mut self, on: bool) {
@@ -208,7 +230,7 @@ impl Engine {
         let key = (Arc::as_ptr(&st.capped) as usize, st.lm.identity());
         let reorder = self.english_reversal_guard.then_some(self.reorder);
         if let Some(c) = self.digit_cache.clone().filter(|c| c.key == key) {
-            return Some(DigitEnv { st, table, cache: c, profile: self.profile, reorder });
+            return Some(DigitEnv { st, table, cache: c, profile: self.profile, reorder, reuse_on: self.digit_reuse });
         }
         let idx = st.capped.predict_index(&st.lm);
         crate::lap!("digit_idx");
@@ -220,7 +242,7 @@ impl Engine {
         crate::lap!("digit_sums");
         let cache = Arc::new(DigitCache { key, legal, words, sums });
         self.digit_cache = Some(cache.clone());
-        Some(DigitEnv { st, table, cache, profile: self.profile, reorder })
+        Some(DigitEnv { st, table, cache, profile: self.profile, reorder, reuse_on: self.digit_reuse })
     }
 
     /// The text before the cursor as the context sees it: the left context and the display up to the cursor.
@@ -291,6 +313,7 @@ impl Engine {
                 flush,
                 splits: dec.splits.iter().map(|s| (s.m, s.t, s.score)).collect(),
                 choice: dec.pick.map(|i| (dec.splits[i].m, dec.splits[i].t)),
+                reuse_hits: self.d_reuse.hits,
             });
         }
     }
@@ -363,11 +386,13 @@ impl Engine {
             // A tone key cannot be a tail alone: a digit token that opens the run (replaces rule 22a and rule 16's eating).
             let commit = self.emit_tokens(&[c])?;
             self.d_shown = 1;
+            self.d_reuse.new_run();
             self.drun = Some(DRun { ctx, emitted: vec![c], buf: Vec::new(), m: 0 });
             return Ok(Some(self.view(true, commit)));
         }
+        self.d_reuse.new_run();
         let mut run = DRun { ctx, emitted: Vec::new(), buf: vec![c], m: 0 };
-        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, true, env.reorder);
+        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, true, env.reorder, env.reuse(&mut self.d_reuse));
         self.trace(&run, 0, &dec);
         run.m = Self::picked(&dec, 1).0;
         self.set_pend_from(&run.buf[run.m..]);
@@ -427,7 +452,7 @@ impl Engine {
         run.emitted.extend(&flushed);
         let commit = self.emit_tokens(&flushed)?;
         let tone = Layout::Standard.key_tone_mark(c).is_some();
-        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, Some(prev_d), tone, true, env.reorder);
+        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, Some(prev_d), tone, true, env.reorder, env.reuse(&mut self.d_reuse));
         self.trace(&run, flushed.len(), &dec);
         let (m, t) = Self::picked(&dec, run.buf.len());
         if tone && t > 0 {
@@ -462,7 +487,7 @@ impl Engine {
     fn drun_space(&mut self, k: Key) -> Result<Output, EngineError> {
         let (Some(env), Some(run)) = (self.digit_env(), self.drun.take()) else { return self.handled() };
         let prev_d = run.emitted.len() + run.m;
-        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(' '), Some(prev_d), true, true, env.reorder);
+        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(' '), Some(prev_d), true, true, env.reorder, env.reuse(&mut self.d_reuse));
         self.trace(&run, 0, &dec);
         let (m, t) = Self::picked(&dec, run.buf.len());
         if t > 0 {
@@ -483,7 +508,7 @@ impl Engine {
     fn drun_tail_key(&mut self, c: char) -> Result<Output, EngineError> {
         let (Some(env), Some(run)) = (self.digit_env(), self.drun.take()) else { return self.handled() };
         let prev_d = run.emitted.len() + run.m;
-        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(c), Some(prev_d), false, true, env.reorder);
+        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(c), Some(prev_d), false, true, env.reorder, env.reuse(&mut self.d_reuse));
         self.trace(&run, 0, &dec);
         self.pred_dirty = true;
         let Some(pick) = dec.pick else {
@@ -588,10 +613,11 @@ impl Engine {
         run.buf.pop();
         if run.buf.is_empty() {
             run.m = 0;
+            self.d_reuse.clear(); // a unit of length 0: the next first symbol is a new prefix (contract digits-plain-reuse §1 step 1)
             self.clear_pend();
         } else {
             // Only the display is scored again: no tail may close a syllable (that is a key's job).
-            let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, false, None);
+            let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, false, None, env.reuse(&mut self.d_reuse));
             self.trace(&run, 0, &dec);
             run.m = Self::picked(&dec, run.buf.len()).0;
             self.set_pend_from(&run.buf[run.m..]);
@@ -612,6 +638,7 @@ impl Engine {
             || (self.key_scheme == 1
                 && self.drun_is_s1()
                 && ((k.kind == KeyKind::Char && k.modifiers == MOD_SHIFT && k.ch.is_ascii_alphabetic())
+                    || (k.kind == KeyKind::Char && k.modifiers == 0 && k.ch == '`')
                     || self.ms_punct_of(k.ch, k.modifiers, k.kind == KeyKind::Char).is_some()));
         let (commit, _) = self.digit_end(by_screen)?;
         let tail = self.pend.iter().any(Option::is_some);

@@ -7,9 +7,10 @@
 
 use crate::engine::Layout;
 use crate::learn::is_han;
-use crate::lm::{Lm, PlainCtx, Profile, Scoring};
+use crate::lm::{CappedLexicon, Ctx, Lm, PlainCtx, Profile, Scoring};
 use crate::predict::{compat_words, units_of, DigitWords, Index, PSums, Unit};
 use std::collections::HashSet;
+use std::sync::Weak;
 #[cfg(feature = "pred-probe")]
 use std::time::Instant;
 
@@ -338,6 +339,17 @@ impl Legal {
         self.prefixes.contains(s) || self.under.as_ref().is_some_and(|u| u.has_prefix(s))
     }
 
+    /// An estimate of the heap bytes of this part's two sets (`core_size` prints them): hashbrown's buckets (the next power of two of
+    /// len·8/7, one control byte and one `String` each, plus 16) and the strings' bytes.
+    #[cfg(test)]
+    pub(crate) fn set_bytes(&self) -> [(&'static str, usize); 2] {
+        let bytes = |s: &HashSet<String>| {
+            let buckets = if s.is_empty() { 0 } else { (s.capacity() * 8 / 7).next_power_of_two().max(4) };
+            buckets * (std::mem::size_of::<String>() + 1) + 16 + s.iter().map(|k| k.capacity()).sum::<usize>()
+        };
+        [("legal.prefixes (estimate)", bytes(&self.prefixes)), ("legal.han (estimate)", bytes(&self.han))]
+    }
+
     /// `new` as it was written before the syllable cache (each syllable's prefixes and string redone at every reading), kept for the test that builds both ways.
     #[cfg(test)]
     pub(crate) fn new_each<'a>(readings: impl Iterator<Item = (Vec<&'a str>, Vec<(&'a str, f64)>)>) -> Legal {
@@ -450,6 +462,16 @@ pub struct SplitProbe {
     /// `lp_z` of a tail that is one unfinished unit: scoring the seen words and adding (`Scorer::split_total`); any other tail: the loop over the
     /// compatible words.
     pub score_ns: u64,
+    /// Plain-context `split_find` only (contract digits-plain-reuse §1 step 0; 0 elsewhere): the successors of the context walked by the filter
+    /// (`ctx.seen()`), how many of those `seen_lp` walks a chain for (a word with more than one reading), and the time of that filter alone.
+    pub walked: usize,
+    pub chain: usize,
+    pub walk_ns: u64,
+    /// Plain-context `split_find` only: the time of the probe's own second pass (the one that counts `walked` and `chain`). It is inside the key time and
+    /// in no other column; a comparison of two trees subtracts it, because the pass runs over the list walked and that list differs between them.
+    pub count_ns: u64,
+    /// Plain-context `split_find` only (step 1): the walk was the kept list of an earlier key (`PlainReuse`), so `walked` is its length.
+    pub reused: bool,
     /// The tail as symbols (a closing Space as `_`).
     pub tail: String,
 }
@@ -503,6 +525,68 @@ pub fn lp_z_words<'i>(lm: &Lm, idx: &'i Index, cfg: Scoring, c: &str, units: &[U
     (if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }, best.map(|(w, _)| w))
 }
 
+/// The successors of a word context that one symbol is compatible with, kept for the keys that follow in the same run (contract digits-plain-reuse
+/// §1 step 1): the words compatible with `p` (a unit of two or more symbols that starts with that symbol) are among them, so `Scorer::split_find`
+/// calls `seen_lp` for `p` on this list, in the order of `PlainCtx::seen`, instead of on the context's whole successor row (192,638 words for a sentence start).
+///
+/// The engine owns one (`Engine::d_reuse`) and empties it when a run opens (`new_run`), so no run reads the list of the run before it; the buffer itself
+/// stays allocated from one run to the next (a sentence-start list is about 10,000 entries, and allocating it anew on the first key of every run cost about
+/// 0.1 ms of that key on an M1). It is not part of `DigitCache`, which `PredJob` shares across threads. `bind` empties it when the model, the lexicon (packs) or the profile it was built under is
+/// no longer the engine's; `clear` is the backspace to a unit of length 0. The list does not read the learner (it holds ids and counts of the model).
+#[derive(Default)]
+pub struct PlainReuse {
+    /// `Some`: the context `kept` was filtered under; with `q` (one symbol) the prefix it was filtered for.
+    built: Option<Ctx>,
+    q: Vec<char>,
+    /// `(model id, count)` of the successors compatible with `q`, as `PlainCtx::seen` gave them.
+    kept: Vec<(u32, u32)>,
+    owner: Option<(Weak<Lm>, Weak<CappedLexicon>, Profile)>,
+    /// The switch (a test hook of the engine): off, `split_find` walks the whole row as it did before this step.
+    off: bool,
+    /// Calls that walked the kept list, and the longest list kept (reported by the tests and the probe).
+    pub hits: u32,
+    pub max_kept: usize,
+}
+
+impl PlainReuse {
+    /// The list is dropped (the backspace to a unit of length 0); the buffer keeps its capacity.
+    pub fn clear(&mut self) {
+        self.built = None;
+        self.q.clear();
+        self.kept.clear();
+    }
+
+    /// A run opens: the list of the run before is dropped and the counts start again.
+    pub fn new_run(&mut self) {
+        self.clear();
+        (self.hits, self.max_kept) = (0, 0);
+    }
+
+    /// The model, lexicon and profile of the engine now: when they are not those of the list, it goes (`Weak`, so a freed model's address cannot pass for a new one).
+    pub fn bind(&mut self, lm: &std::sync::Arc<Lm>, capped: &std::sync::Arc<CappedLexicon>, profile: Profile, on: bool) {
+        self.off = !on;
+        let same = self.owner.as_ref().is_some_and(|(l, c, p)| Weak::ptr_eq(l, &std::sync::Arc::downgrade(lm)) && Weak::ptr_eq(c, &std::sync::Arc::downgrade(capped)) && *p == profile);
+        if !same {
+            self.clear();
+            self.owner = Some((std::sync::Arc::downgrade(lm), std::sync::Arc::downgrade(capped), profile));
+        }
+    }
+
+    /// `p` is longer than the kept prefix and starts with it, in the context the list was built under.
+    fn covers(&self, cx: Ctx, p: &[char]) -> bool {
+        self.built == Some(cx) && p.len() > self.q.len() && p.starts_with(&self.q)
+    }
+
+    fn keep(&mut self, cx: Ctx, p: &[char], seen: &[(u32, u32, f64)]) {
+        self.built = Some(cx);
+        self.q.clear();
+        self.q.extend_from_slice(p);
+        self.kept.clear();
+        self.kept.extend(seen.iter().map(|&(w, k, _)| (w, k)));
+        self.max_kept = self.max_kept.max(self.kept.len());
+    }
+}
+
 /// What `Scorer::split_find` found for one `lp_z`.
 #[cfg_attr(not(feature = "pred-probe"), allow(dead_code))]
 enum Found<'a> {
@@ -527,12 +611,12 @@ impl Scorer<'_> {
     /// adds, `compat` is the number of seen words scored (not the words of the bucket, which `bucket` counts). Any other tail sums the whole bucket:
     /// `scan_ns` is `compat_words`, `score_ns` the loop over its words, `compat` their number.
     #[cfg(feature = "pred-probe")]
-    fn lp_z_probe(&self, c: &str, digit_ctx: bool, units: &[Unit], rec: &mut SplitProbe) -> f64 {
+    fn lp_z_probe(&self, c: &str, digit_ctx: bool, units: &[Unit], rec: &mut SplitProbe, reuse: Option<&mut PlainReuse>) -> f64 {
         rec.digit_branch = digit_ctx;
         rec.bucket = self.idx.probe_first_bucket_len(units);
         if let Some(p) = self.split_unit(units) {
             let t0 = Instant::now();
-            let found = self.split_find(c, digit_ctx, p);
+            let found = self.split_find_probe(c, digit_ctx, p, rec, reuse);
             rec.scan_ns = t0.elapsed().as_nanos() as u64;
             rec.compat = found.as_ref().map_or(0, Found::scored);
             let t1 = Instant::now();
@@ -555,6 +639,45 @@ impl Scorer<'_> {
         if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
     }
 
+    /// `split_find` with the plain-context walk counted and timed into `rec` (feature `pred-probe`): the same `plain_seen` as `split_find`'s, so the same
+    /// `Found`; `walked` is the length of the list walked (the kept one when `reused`, else the context's whole row); the chain count is a second,
+    /// untimed pass so it does not stretch `walk_ns`.
+    #[cfg(feature = "pred-probe")]
+    fn split_find_probe(&self, c: &str, digit_ctx: bool, p: &[char], rec: &mut SplitProbe, mut reuse: Option<&mut PlainReuse>) -> Option<Found<'_>> {
+        if digit_ctx {
+            return self.split_find(c, digit_ctx, p, reuse);
+        }
+        let prof = (self.cfg.profile == Some(Profile::Formal)) as usize;
+        let sums = self.idx.prefix_sums(p, prof)?;
+        let pid = self.idx.pid(p)?;
+        let cx = self.lm.context_of(c);
+        let ctx = self.lm.plain_ctx(cx);
+        let t = Instant::now();
+        let (seen, reused) = self.plain_seen(cx, &ctx, p, pid, reuse.as_deref_mut());
+        rec.walk_ns = t.elapsed().as_nanos() as u64;
+        rec.reused = reused;
+        // Two concrete loops, no `dyn`. The pass is timed into `count_ns`: a reused call counts the kept list, any other the whole row.
+        let t_count = Instant::now();
+        let (mut walked, mut chain) = (0, 0);
+        match (&reuse, reused) {
+            (Some(r), true) => {
+                for &(wid, _) in &r.kept {
+                    walked += 1;
+                    chain += usize::from(self.idx.probe_seen_walks_chain(wid));
+                }
+            }
+            _ => {
+                for (wid, _) in ctx.seen() {
+                    walked += 1;
+                    chain += usize::from(self.idx.probe_seen_walks_chain(wid));
+                }
+            }
+        }
+        (rec.walked, rec.chain) = (walked, chain);
+        rec.count_ns = t_count.elapsed().as_nanos() as u64;
+        Some(Found::Plain { sums, ctx, seen })
+    }
+
     /// lpD (docs/spec/english-mixed.md §7.3): 0 with no digit key; else log P(D | C) + log P_len(d | ended) + the log P_ch of the first d keys, in key order.
     pub(crate) fn lp_d(&self, c: &str, dkeys: &[char], ended: bool) -> f64 {
         if dkeys.is_empty() {
@@ -570,8 +693,13 @@ impl Scorer<'_> {
     /// A tail that is one unfinished unit goes through `lp_z_split` (the words the context has seen, plus a per-prefix total); the value is the sum of
     /// `lp_z_whole` up to the order of the float additions. Any other tail sums its words one by one (`lp_z_whole`).
     pub(crate) fn lp_z(&self, c: &str, digit_ctx: bool, units: &[Unit]) -> f64 {
+        self.lp_z_reusing(c, digit_ctx, units, None)
+    }
+
+    /// `lp_z`, with the kept successor list of the run (`PlainReuse`) when there is one: the same value bit for bit.
+    pub(crate) fn lp_z_reusing(&self, c: &str, digit_ctx: bool, units: &[Unit], reuse: Option<&mut PlainReuse>) -> f64 {
         match self.split_unit(units) {
-            Some(p) => self.split_total(self.split_find(c, digit_ctx, p)),
+            Some(p) => self.split_total(self.split_find(c, digit_ctx, p, reuse)),
             None => self.lp_z_whole(c, digit_ctx, units),
         }
     }
@@ -604,7 +732,10 @@ impl Scorer<'_> {
     /// sum needs Σ pb over the prefix's words (table), Σ N(D->w) over them (`DigitSums`) and Σ N(v,D->w) over the `P` run of `v` (the words found here).
     /// Plain context: the successors of the context with a count get (k - d) / tot + back pb, every other word back B(w) (`PlainCtx`), so the sum
     /// needs the successors found here and Σ B(w) over the prefix's words (table).
-    fn split_find(&self, c: &str, digit_ctx: bool, p: &[char]) -> Option<Found<'_>> {
+    ///
+    /// Plain context with `reuse`: a prefix of one symbol is walked over the whole row and its list kept; a longer prefix that starts with the kept one is
+    /// walked over that list (`PlainReuse`), which gives the same words in the same order with the same scores.
+    fn split_find(&self, c: &str, digit_ctx: bool, p: &[char], reuse: Option<&mut PlainReuse>) -> Option<Found<'_>> {
         let prof = (self.cfg.profile == Some(Profile::Formal)) as usize;
         let sums = self.idx.prefix_sums(p, prof)?;
         let pid = self.idx.pid(p)?;
@@ -624,9 +755,25 @@ impl Scorer<'_> {
             }
             return Some(Found::Digit { sums, sum_nd, sum_nv, q, seen });
         }
-        let ctx = self.lm.plain_ctx(self.lm.context_of(c));
-        let seen: Vec<(u32, u32, f64)> = ctx.seen().filter_map(|(wid, k)| self.idx.seen_lp(wid, p, pid).map(|lp| (wid, k, lp))).collect();
+        let cx = self.lm.context_of(c);
+        let ctx = self.lm.plain_ctx(cx);
+        let (seen, _) = self.plain_seen(cx, &ctx, p, pid, reuse);
         Some(Found::Plain { sums, ctx, seen })
+    }
+
+    /// The seen words of the plain context compatible with `p`, with their scores, and whether they came from the kept list.
+    fn plain_seen(&self, cx: Ctx, ctx: &PlainCtx<'_>, p: &[char], pid: u32, reuse: Option<&mut PlainReuse>) -> (Vec<(u32, u32, f64)>, bool) {
+        let pick = |wid: u32, k: u32| self.idx.seen_lp(wid, p, pid).map(|lp| (wid, k, lp));
+        let Some(r) = reuse.filter(|r| !r.off) else { return (ctx.seen().filter_map(|(w, k)| pick(w, k)).collect(), false) };
+        if r.covers(cx, p) {
+            r.hits += 1;
+            return (r.kept.iter().filter_map(|&(w, k)| pick(w, k)).collect(), true);
+        }
+        let seen: Vec<(u32, u32, f64)> = ctx.seen().filter_map(|(w, k)| pick(w, k)).collect();
+        if p.len() == 1 {
+            r.keep(cx, p, &seen);
+        }
+        (seen, false)
     }
 
     /// Second half of `lp_z`: the value from what `split_find` found. The order of the additions (the Python baseline adds the same way):
@@ -672,8 +819,10 @@ impl Scorer<'_> {
     /// `reorder` is `Some((rho, rho_sym))` when the reversal guard is on (docs/spec/english-mixed.md §7.3): at a closing key (the tail ends in a tone key
     /// or Space) a tail that is not a legal tail in the order typed is tried once more with its symbol keys in column order (each column at most once,
     /// the closing key last); a legal result is one more split, scored `rho` lower (`rho_sym` when the run starts with `.` `/` `-`).
+    ///
+    /// `reuse`: the run's kept successor list (`PlainReuse`, contract digits-plain-reuse §1 step 1); it changes how fast the plain-context split is found, not what it gives.
     #[allow(clippy::too_many_arguments)]
-    pub fn decide(&self, c: &str, emitted: &[char], buf: &[char], extra: Option<char>, prev_d: Option<usize>, closing: bool, complete: bool, reorder: Option<(f64, f64)>) -> Decision {
+    pub fn decide(&self, c: &str, emitted: &[char], buf: &[char], extra: Option<char>, prev_d: Option<usize>, closing: bool, complete: bool, reorder: Option<(f64, f64)>, reuse: &mut PlainReuse) -> Decision {
         #[cfg(feature = "pred-probe")]
         let t_all = Instant::now();
         #[cfg(feature = "pred-probe")]
@@ -755,7 +904,7 @@ impl Scorer<'_> {
                 let z = match units {
                     Some(u) if *t > 0 => {
                         let t_z = Instant::now();
-                        let z = self.lp_z_probe(c, !digits.is_empty(), u, &mut rec);
+                        let z = self.lp_z_probe(c, !digits.is_empty(), u, &mut rec, Some(&mut *reuse));
                         rec.lpz_ns = t_z.elapsed().as_nanos() as u64;
                         rec.lpz_run = true;
                         z
@@ -766,7 +915,7 @@ impl Scorer<'_> {
             };
             #[cfg(not(feature = "pred-probe"))]
             let lpz = match units {
-                Some(u) if *t > 0 => self.lp_z(c, !digits.is_empty(), u),
+                Some(u) if *t > 0 => self.lp_z_reusing(c, !digits.is_empty(), u, Some(&mut *reuse)),
                 _ => 0.0,
             };
             #[cfg(feature = "pred-probe")]
@@ -1310,24 +1459,164 @@ mod lpz_tests {
                     for c in ["<s>", "的", "下午", "價格", "\u{1}no-such-word"].into_iter().chain(e.ctxs.iter().step_by(40).map(String::as_str)) {
                         for digit in [false, true] {
                             let mut rec = SplitProbe::default();
-                            let z = sc.lp_z_probe(c, digit, &u, &mut rec);
+                            let z = sc.lp_z_probe(c, digit, &u, &mut rec, None);
                             assert_eq!(z.to_bits(), sc.lp_z(c, digit, &u).to_bits(), "{c:?} {p} digit {digit}");
                             assert_eq!(rec.bucket, idx.probe_first_bucket_len(&u));
                             assert!(rec.compat < rec.bucket, "{c:?} {p} digit {digit}: {} seen words scored of a bucket of {}", rec.compat, rec.bucket);
                             assert_eq!(rec.digit_branch, digit);
+                            // Contract digits-plain-reuse step 0: the plain walk is counted (and only it), every seen word is walked.
+                            if digit {
+                                assert_eq!((rec.walked, rec.chain, rec.walk_ns), (0, 0, 0));
+                            } else {
+                                assert!(rec.chain <= rec.walked && rec.compat <= rec.walked, "{c:?} {p}");
+                            }
                         }
                     }
+                }
+                // Contract digits-plain-reuse step 1: the probe goes the same path with the kept list; it says so, walks fewer words, and gives the same bits.
+                let (u1, u2) = (unit(&['ㄅ']), unit(&['ㄅ', 'ㄧ']));
+                for c in ["<s>", "的", "下午"] {
+                    let mut r = PlainReuse::default();
+                    let (mut a, mut b) = (SplitProbe::default(), SplitProbe::default());
+                    sc.lp_z_probe(c, false, &u1, &mut a, Some(&mut r));
+                    let z = sc.lp_z_probe(c, false, &u2, &mut b, Some(&mut r));
+                    assert_eq!(z.to_bits(), sc.lp_z(c, false, &u2).to_bits(), "{c:?}");
+                    assert!(!a.reused && b.reused, "{c:?}: the first call walks the row, the second the kept list");
+                    assert_eq!(b.walked, a.compat, "{c:?}: the kept list is what the first call found");
+                    assert!(b.walked < a.walked || a.walked == a.compat, "{c:?}");
+                    let mut full = SplitProbe::default();
+                    sc.lp_z_probe(c, false, &u2, &mut full, None);
+                    assert!(!full.reused && full.walked == a.walked && full.compat == b.compat, "{c:?}: the same words scored");
                 }
                 // A tail that is not one unfinished unit sums the whole bucket: the same bits, `compat` the words of the bucket.
                 let u = units_of("ㄋㄧㄢˊㄉ");
                 for digit in [false, true] {
                     let mut rec = SplitProbe::default();
-                    let z = sc.lp_z_probe("下午", digit, &u, &mut rec);
+                    let z = sc.lp_z_probe("下午", digit, &u, &mut rec, None);
                     assert_eq!(z.to_bits(), sc.lp_z("下午", digit, &u).to_bits());
                     assert_eq!(rec.compat, compat_words(idx, &u).len());
                 }
             });
         }
+    }
+
+    /// The seen words of a plain `Found` as (model id, count, score bits); `None` for the other kinds and for no `Found`.
+    fn plain_seen_bits(f: &Option<Found<'_>>) -> Option<Vec<(u32, u32, u64)>> {
+        match f {
+            Some(Found::Plain { seen, .. }) => Some(seen.iter().map(|&(w, k, lp)| (w, k, lp.to_bits())).collect()),
+            _ => None,
+        }
+    }
+
+    /// `split_find` for `p` with and without the kept list: the same words in the same order with the same score bits, and the same `lp_z` bits.
+    /// Returns whether the kept list was walked.
+    fn same_both_ways(sc: &Scorer, r: &mut PlainReuse, c: &str, p: &[char]) -> bool {
+        let before = r.hits;
+        let (a, b) = (sc.split_find(c, false, p, None), sc.split_find(c, false, p, Some(&mut *r)));
+        assert_eq!(plain_seen_bits(&a), plain_seen_bits(&b), "{c:?} {p:?}: the seen words");
+        assert_eq!(sc.split_total(a).to_bits(), sc.split_total(b).to_bits(), "{c:?} {p:?}: lp_z");
+        r.hits > before
+    }
+
+    /// Contract digits-plain-reuse §3 item 2: 2,000 seeded (context, p1, p2) on the shipped lexicon and model, with no layer and with the four default packs, in both profiles; the
+    /// contexts include a sentence start, a context the model does not have and every kind of row. `p2` starts with `p1`, except every 5th triple (no hit then).
+    #[test]
+    fn the_kept_list_gives_the_walk_of_the_whole_row() {
+        let e = env();
+        for (mask, profile) in [(0, Profile::Chat), (29, Profile::Chat), (29, Profile::Formal)] {
+            let cap = capped(mask);
+            with_scorer(&cap, profile, |sc, idx| {
+                let all = idx.prefixes();
+                let longer: Vec<&Vec<char>> = all.iter().filter(|p| p.len() >= 2).collect();
+                let (mut rng, mut hits, mut misses, mut longest) = (Rng(0x5eed_0100 + mask as u64), 0, 0, 0);
+                for i in 0..2000 {
+                    let c = if i % 50 == 0 { "<s>" } else { e.ctxs[rng.next(e.ctxs.len())].as_str() };
+                    let p2 = longer[rng.next(longer.len())];
+                    let p1: Vec<char> = if i % 5 == 4 { all[rng.next(all.len())].iter().take(1).copied().collect() } else { p2[..1].to_vec() };
+                    let mut r = PlainReuse::default();
+                    // p1 builds the list (or has no words and builds nothing); p2 walks it when it can.
+                    assert!(!same_both_ways(sc, &mut r, c, &p1) || p1.len() > 1);
+                    let hit = same_both_ways(sc, &mut r, c, p2);
+                    assert!(!hit || p2.starts_with(&p1), "{c:?} {p1:?} {p2:?}: walked a list of another prefix");
+                    if i % 5 != 4 && sc.idx.pid(&p1).is_some() && idx.prefix_sums(&p1, 0).is_some() {
+                        assert!(hit, "{c:?} {p1:?} {p2:?}: the list of p1 was not walked");
+                    }
+                    // A third call on the same list: the list was not changed by the call that walked it.
+                    if hit {
+                        assert!(same_both_ways(sc, &mut r, c, p2), "{c:?} {p2:?}: the list changed");
+                    }
+                    longest = longest.max(r.max_kept);
+                    (hits, misses) = (hits + hit as usize, misses + !hit as usize);
+                }
+                println!("kept list: mask {mask} {profile:?}: {hits} walked the list, {misses} did not, longest list {longest}");
+                assert!(hits > 1000 && longest > 0);
+            });
+        }
+    }
+
+    /// Contract digits-plain-reuse §1 step 1, what empties the list: another context, the backspace to a unit of length 0 (`clear`), another model, another
+    /// lexicon (packs), another profile (`bind`). After each, the next call of a longer prefix walks the whole row, and still gives the same words.
+    #[test]
+    fn what_empties_the_kept_list() {
+        use std::sync::Arc;
+        let (e, cap) = (env(), capped(29));
+        let (p1, p2): (Vec<char>, Vec<char>) = ("ㄅ".chars().collect(), "ㄅㄧ".chars().collect());
+        with_scorer(&cap, Profile::Chat, |sc, _| {
+            let built = |r: &mut PlainReuse| {
+                r.clear();
+                assert!(!same_both_ways(sc, r, "下午", &p1));
+                assert!(r.max_kept > 0);
+            };
+            let mut r = PlainReuse::default();
+            built(&mut r);
+            assert!(same_both_ways(sc, &mut r, "下午", &p2), "premise: the list is walked");
+            // The context changes.
+            for other in ["<s>", "的", "\u{1}no-such-word"] {
+                assert!(!same_both_ways(sc, &mut r, other, &p2), "context {other:?}");
+            }
+            // The backspace to a unit of length 0.
+            built(&mut r);
+            r.clear();
+            assert!(!same_both_ways(sc, &mut r, "下午", &p2), "after clear");
+            // A new run: the list of the run before is not walked, the counts start again, and the buffer is the same allocation.
+            built(&mut r);
+            assert!(same_both_ways(sc, &mut r, "下午", &p2));
+            let (cap, at) = (r.kept.capacity(), r.kept.as_ptr());
+            r.new_run();
+            assert_eq!((r.hits, r.max_kept), (0, 0));
+            assert!(!same_both_ways(sc, &mut r, "下午", &p2), "after new_run: the list of the run before");
+            assert!(!same_both_ways(sc, &mut r, "下午", &p1) && r.kept.capacity() == cap && r.kept.as_ptr() == at, "the buffer is kept across runs");
+            // The prefix is not longer, or does not start with the kept one.
+            built(&mut r);
+            for p in [&p1[..], &"ㄉㄧ".chars().collect::<Vec<_>>()[..]] {
+                assert!(!same_both_ways(sc, &mut r, "下午", p), "{p:?}");
+            }
+            assert!(same_both_ways(sc, &mut r, "下午", &p2), "the calls that did not walk the list left it as it was");
+            // A prefix of one symbol is always walked over the row and replaces the list (the first symbol of a new unit).
+            let (q1, q2): (Vec<char>, Vec<char>) = ("ㄧ".chars().collect(), "ㄧㄠ".chars().collect());
+            assert!(!same_both_ways(sc, &mut r, "下午", &q1));
+            assert!(!same_both_ways(sc, &mut r, "下午", &p2), "the list of ㄧ replaced the list of ㄅ");
+            assert!(same_both_ways(sc, &mut r, "下午", &q2));
+            // Another model, another lexicon, another profile: `bind` empties it; the same three bound again leave it.
+            let (lm, lex) = (Arc::new(Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap()), Arc::new(capped(29)));
+            let (lm2, lex2) = (Arc::new(Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap()), Arc::new(capped(0)));
+            built(&mut r);
+            r.bind(&lm, &lex, Profile::Chat, true);
+            built(&mut r);
+            r.bind(&lm, &lex, Profile::Chat, true);
+            assert!(same_both_ways(sc, &mut r, "下午", &p2), "bound again to the same: kept");
+            for (l, c, pr) in [(&lm2, &lex, Profile::Chat), (&lm, &lex2, Profile::Chat), (&lm, &lex, Profile::Formal)] {
+                built(&mut r);
+                r.bind(&lm, &lex, Profile::Chat, true);
+                built(&mut r);
+                r.bind(l, c, pr, true);
+                assert!(!same_both_ways(sc, &mut r, "下午", &p2), "model, lexicon or profile changed");
+            }
+            // The switch off: never built, never walked.
+            r.bind(&lm, &lex, Profile::Chat, false);
+            assert!(!same_both_ways(sc, &mut r, "下午", &p1) && !same_both_ways(sc, &mut r, "下午", &p2));
+            let _ = e;
+        });
     }
 
     /// Contract slowkey-1 §3 item 5: every resident structure this slice adds, itemised and summed, at most 8 MiB.

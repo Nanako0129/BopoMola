@@ -1286,6 +1286,14 @@ impl Index {
         best
     }
 
+    /// Whether `seen_lp` walks a chain for the word `wid` (it has more than one entry in the core, or entries in the layer), not only the best leaf
+    /// (contract digits-plain-reuse §1 step 0; feature `pred-probe`).
+    #[cfg(feature = "pred-probe")]
+    pub(crate) fn probe_seen_walks_chain(&self, wid: u32) -> bool {
+        let multi = self.core.lpz.leaf_by_wid.get(wid as usize).is_some_and(|&v| v != LEAF_NONE && v & LEAF_MULTI != 0);
+        multi || self.layer.as_ref().is_some_and(|l| l.lpz.has_wid(wid))
+    }
+
     /// Whether the word `wix` has a live entry whose first syllable starts with `p`.
     pub(crate) fn word_compat(&self, wix: u32, p: &[char]) -> bool {
         let core = self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT).and_then(|&f| self.core_lp(f, p));

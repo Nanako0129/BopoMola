@@ -23,6 +23,8 @@ use crate::dll;
 #[cfg(windows)]
 use crate::guard;
 #[cfg(windows)]
+use crate::layout_retry::CompAnchorCache;
+#[cfg(windows)]
 use crate::poll;
 #[cfg(windows)]
 use crate::timing;
@@ -63,8 +65,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 #[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
@@ -82,10 +84,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, TrackMouseEvent, TME
 use windows::Win32::UI::TextServices::{ITfComposition, ITfContext, ITfDocumentMgr, ITfUIElementMgr};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetWindowThreadProcessId, IsWindow, RegisterClassExW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
-    EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GA_ROOT, HWND_TOPMOST, MA_NOACTIVATE, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetGUIThreadInfo, GetWindowThreadProcessId, IsWindow, RegisterClassExW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
+    EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GA_ROOT, GUITHREADINFO, HWND_TOPMOST, MA_NOACTIVATE, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETTINGCHANGE,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Maximum rows shown in the single-column candidate window (digits 1–9).
@@ -277,6 +279,10 @@ pub struct Show {
     pub show_settings: bool,
     /// When the `Out` arrived (`timing::now_us`): event 66 starts there.
     pub t_out: u64,
+    /// True when `capture` fell back (`CompAnchorCache`, `GetGUIThreadInfo`, or `rect == None`) and needs `OnLayoutChange` retry.
+    pub needs_layout_retry: bool,
+    /// Precomputed pure UTF-16 anchor `(start, len)` for `OnLayoutChange` -> `ASYNC_READ` re-query (zero text, R2).
+    pub anchor_span: Option<(u32, u32)>,
 }
 
 #[cfg(windows)]
@@ -285,13 +291,66 @@ impl Drop for Show {
         for item in &mut self.items {
             uielem::zero_u16_slice(item.as_mut_slice());
         }
+        self.needs_layout_retry = false;
+        self.anchor_span = None;
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum GuiCaret {
+    Hit(RECT, HWND),
+    PasswordBlocked,
+    None,
+}
+
+#[cfg(windows)]
+pub(crate) fn gui_thread_caret_from_info(tid: u32, gui: &GUITHREADINFO) -> GuiCaret {
+    // SAFETY: plain read-only queries on window handle validated for existence and current-thread ownership.
+    unsafe {
+        if gui.hwndCaret.0.is_null()
+            || !IsWindow(Some(gui.hwndCaret)).as_bool()
+            || GetWindowThreadProcessId(gui.hwndCaret, None) != tid
+        {
+            return GuiCaret::None;
+        }
+        if crate::privacy_gate::hwnd_is_edit_password(gui.hwndCaret) {
+            return GuiCaret::PasswordBlocked;
+        }
+        if !candlayout::rect_usable(gui.rcCaret.left, gui.rcCaret.top, gui.rcCaret.right, gui.rcCaret.bottom) {
+            return GuiCaret::None;
+        }
+        let mut tl = POINT { x: gui.rcCaret.left, y: gui.rcCaret.top };
+        let mut br = POINT { x: gui.rcCaret.right, y: gui.rcCaret.bottom };
+        if !ClientToScreen(gui.hwndCaret, &mut tl).as_bool() || !ClientToScreen(gui.hwndCaret, &mut br).as_bool() {
+            return GuiCaret::None;
+        }
+        if !candlayout::rect_usable(tl.x, tl.y, br.x, br.y) {
+            return GuiCaret::None;
+        }
+        GuiCaret::Hit(RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y }, gui.hwndCaret)
+    }
+}
+
+#[cfg(windows)]
+fn gui_thread_caret() -> GuiCaret {
+    // SAFETY: plain thread-local GUI thread info query.
+    unsafe {
+        let tid = GetCurrentThreadId();
+        let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(tid, &mut gui).is_err() {
+            return GuiCaret::None;
+        }
+        gui_thread_caret_from_info(tid, &gui)
     }
 }
 
 /// Read inside an edit session: applies the shared `BrowserFirstSyllable`, 5-scope password/PIN, and Win32
 /// Edit/RichEdit `ES_PASSWORD` gates (WIN-W4 F8 / W8-04; `PRIVATE_ONLY` codes `4/5/6/60/61` still show the window),
-/// captures `doc_mgr` and `GetTextExt`. Returns `None` when neither D2D nor UILess may show.
+/// captures `doc_mgr` and `GetTextExt` with fallback to `CompAnchorCache` and same-thread `GetGUIThreadInfo`.
+/// Returns `None` when neither D2D nor UILess may show.
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 pub fn capture(
     ec: u32,
     ctx: &ITfContext,
@@ -300,6 +359,7 @@ pub fn capture(
     cfg: &ClientConfig,
     t_out: u64,
     suppress_cand: bool,
+    anchor_cache: &mut CompAnchorCache,
 ) -> Option<Show> {
     if suppress_cand {
         return None;
@@ -319,34 +379,61 @@ pub fn capture(
             return None;
         }
         let doc_mgr = ctx.GetDocumentMgr().ok();
-        let (rect, owner) = match ctx.GetActiveView().ok() {
-            Some(view) => {
-                let mut r = RECT::default();
-                let mut clipped = BOOL(0);
-                let mut anchored = false;
-                if let Some((start, len)) = candlayout::anchor_span(out) {
-                    if let Some(sub) = crate::doc::sub_range(ec, &range, start, len) {
-                        if view.GetTextExt(ec, &sub, &mut r, &mut clipped).is_ok()
-                            && candlayout::rect_usable(r.left, r.top, r.right, r.bottom)
-                        {
-                            anchored = true;
-                        }
-                    }
-                }
-                if anchored {
-                    (Some(r), view.GetWnd().unwrap_or_default())
-                } else {
-                    r = RECT::default();
-                    clipped = BOOL(0);
-                    if view.GetTextExt(ec, &range, &mut r, &mut clipped).is_ok() {
-                        (Some(r), view.GetWnd().unwrap_or_default())
-                    } else {
-                        (None, HWND::default())
+        let anchor_span = candlayout::anchor_span(out);
+        let comp_key = crate::tip::com_identity_key(composition);
+        let ctx_key = crate::tip::com_identity_key(ctx);
+
+        let mut primary: Option<(RECT, HWND)> = None;
+        if let Ok(view) = ctx.GetActiveView() {
+            let mut r = RECT::default();
+            let mut clipped = BOOL(0);
+            if let Some((start, len)) = anchor_span {
+                if let Some(sub) = crate::doc::sub_range(ec, &range, start, len) {
+                    if view.GetTextExt(ec, &sub, &mut r, &mut clipped).is_ok()
+                        && candlayout::rect_usable(r.left, r.top, r.right, r.bottom)
+                    {
+                        primary = Some((r, view.GetWnd().unwrap_or_default()));
                     }
                 }
             }
-            None => (None, HWND::default()),
+            if primary.is_none() {
+                r = RECT::default();
+                clipped = BOOL(0);
+                if view.GetTextExt(ec, &range, &mut r, &mut clipped).is_ok()
+                    && candlayout::rect_usable(r.left, r.top, r.right, r.bottom)
+                {
+                    primary = Some((r, view.GetWnd().unwrap_or_default()));
+                }
+            }
+        }
+
+        let (rect, owner, needs_layout_retry) = if let Some((r, owner)) = primary {
+            anchor_cache.record(
+                comp_key,
+                ctx_key,
+                Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+                owner.0 as usize,
+            );
+            (Some(r), owner, false)
+        } else if let Some((cached_rect, owner_raw)) = anchor_cache.get(comp_key, ctx_key) {
+            (
+                Some(RECT {
+                    left: cached_rect.left,
+                    top: cached_rect.top,
+                    right: cached_rect.right,
+                    bottom: cached_rect.bottom,
+                }),
+                HWND(owner_raw as *mut c_void),
+                true,
+            )
+        } else {
+            match gui_thread_caret() {
+                GuiCaret::Hit(r, hwnd) => (Some(r), hwnd, true),
+                GuiCaret::PasswordBlocked => return None,
+                GuiCaret::None => (None, HWND::default(), true),
+            }
         };
+
         // Passive prediction rows never use UILess; if no text rect is available, nothing can be drawn.
         if selected.is_none() && rect.is_none() {
             return None;
@@ -364,6 +451,8 @@ pub fn capture(
             key_scheme: cfg.key_scheme,
             show_settings: crate::tip::can_launch_settings(),
             t_out,
+            needs_layout_retry,
+            anchor_span,
         })
     }
 }
@@ -480,7 +569,9 @@ struct State {
 #[cfg(windows)]
 impl State {
     fn clear_interactive_and_zero(&mut self) {
+        self.passive = false;
         self.waiting = false;
+        self.mode = None;
         self.multi_page = false;
         self.regions.clear();
         self.pressed = None;
@@ -1717,46 +1808,56 @@ fn ensure_window(owner: HWND, x: i32, y: i32) -> Option<HWND> {
 /// - When UILess returns `Decision::HostDraws` (`bshow == FALSE`), hides D2D without ending the UIElement.
 /// - When UILess returns `Decision::DrawD2D` (`bshow == TRUE`, fallback, or no manager), draws the D2D popup.
 #[cfg(windows)]
-pub fn present_ui(mgr: Option<&ITfUIElementMgr>, v: Show, on_action: Option<ActionCb>) {
+pub fn present_ui(mgr: Option<&ITfUIElementMgr>, v: Show, on_action: Option<ActionCb>) -> Option<Show> {
     uielem::bump_hide_gen_and_cancel();
     if let Some(sel) = v.selected {
         match uielem::update_or_begin(mgr, &v.items, sel, v.columns, v.doc_mgr.clone()) {
             uielem::Decision::HostDraws => {
                 hide_d2d_only();
-                return;
+                drop(v);
+                return None;
             }
             uielem::Decision::DrawD2D => {}
         }
     } else {
         uielem::end_active();
     }
-    show_with_action(v, on_action);
+    let drawn = show_with_action(&v, on_action);
+    if v.needs_layout_retry && (drawn || v.rect.is_none()) {
+        Some(v)
+    } else {
+        drop(v);
+        None
+    }
 }
 
 /// Draws `v` directly in the D2D popup window without an action callback (used by tests).
 #[cfg(windows)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn show(v: Show) {
-    show_with_action(v, None);
+    let _ = show_with_action(&v, None);
 }
 
 /// Draws `v` and shows/moves the D2D window, registering `on_action` in thread-local `STATE`.
+/// Returns `true` iff the frame was drawn and presented.
 /// On any failure (including `rect.is_none()` under `Decision::DrawD2D` or a caught panic),
 /// hides D2D, zeroes both caches, and ends any orphaned `DrawD2D` UIElement (W8-04, W8-07).
 #[cfg(windows)]
-pub fn show_with_action(v: Show, on_action: Option<ActionCb>) {
+pub fn show_with_action(v: &Show, on_action: Option<ActionCb>) -> bool {
     uielem::bump_hide_gen_and_cancel();
-    if !guard::run(false, || show_inner(v, on_action), || {
+    let drawn = guard::run(false, || show_inner(v, on_action), || {
         hide_d2d_only();
         uielem::clear_cache_now();
-    }) {
+    });
+    if !drawn {
         hide_d2d_only();
         uielem::end_active();
     }
+    drawn
 }
 
 #[cfg(windows)]
-fn show_inner(v: Show, on_action: Option<ActionCb>) -> bool {
+fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     let Some(v_rect) = v.rect else { return false };
     let t_first = timing::now_us();
     let _dpi = DpiScope::enter();
@@ -1914,6 +2015,14 @@ fn show_hint_inner(v: HintShow) -> bool {
     true
 }
 
+/// Synchronously clears and zeroes BOTH the UILess candidate cache and D2D hover/interactive state
+/// (safe inside edit sessions; prevents stale candidate clicks before a scheduled `RowAction::Hide` timer fires).
+#[cfg(windows)]
+pub fn clear_interactive_and_zero_now() {
+    uielem::clear_cache_now();
+    clear_d2d_state_and_zero_now();
+}
+
 /// Synchronously clears and zeroes D2D hover/interactive state (safe inside edit sessions and panic paths).
 #[cfg(windows)]
 fn clear_d2d_state_and_zero_now() {
@@ -2058,6 +2167,8 @@ mod tests {
             key_scheme: 1,
             show_settings: false,
             t_out: 0,
+            needs_layout_retry: false,
+            anchor_span: None,
         }
     }
 
@@ -2115,7 +2226,7 @@ mod tests {
         let log_cb = log.clone();
         let cb: ActionCb = Rc::new(move |act| log_cb.borrow_mut().push(act));
 
-        show_with_action(sample_show(Mode::VerticalCand, 9, 30), Some(cb.clone()));
+        show_with_action(&sample_show(Mode::VerticalCand, 9, 30), Some(cb.clone()));
         let (hwnd, shown) = window_for_test().expect("candidate window created");
         assert!(shown);
 
@@ -2153,7 +2264,7 @@ mod tests {
 
             // 4. DOWN(0) -> page update -> UP(0) does nothing (cross-page misclick blocked).
             let _ = SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(make_lparam(p0.0, p0.1)));
-            show_with_action(sample_show(Mode::VerticalCand, 9, 30), Some(cb.clone()));
+            show_with_action(&sample_show(Mode::VerticalCand, 9, 30), Some(cb.clone()));
             let _ = SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(make_lparam(p0.0, p0.1)));
             assert!(log.borrow().is_empty(), "page update must clear pressed target");
 

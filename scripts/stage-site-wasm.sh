@@ -12,6 +12,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ASSET_SUBDIR="wasm-assets/v1-p35-2ff55dcc"
+# 1 once the WASM bundle in ASSET_SUBDIR is built from a core that reads the `nopredict` mark of english.tsv's E rows (docs/spec/english-mixed.md
+# §16.5); the core of v1-p35-2ff55dcc predates it, ignores the mark and would list the marked words on the demo page, so staging a marked table stops.
+WASM_READS_E_MARK=0
 
 WASM_BUNDLE_DIR=""
 OUT_DIR=""
@@ -279,6 +282,12 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+if [ "$WASM_READS_E_MARK" != 1 ] && grep -q -E $'^E\t[^\t]+\t[0-9]+\t' "$REPO_ROOT/data/lexicon/english.tsv"; then
+  echo "error: data/lexicon/english.tsv has marked E rows (nopredict) but the WASM bundle of $ASSET_SUBDIR predates the mark;" >&2
+  echo "       rebuild the WASM with this core, give it a new ASSET_SUBDIR and set WASM_READS_E_MARK=1" >&2
+  exit 1
+fi
 
 cp -R "$REPO_ROOT/site/." "$TMP_STAGE/"
 

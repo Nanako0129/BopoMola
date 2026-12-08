@@ -1,10 +1,10 @@
 {
  "bonus": 3.0,
  "boost": {
-  "rows": 132,
-  "sha256": "9b16e3943c43f601dd708c90affcbb632ad1a80aced4a403138a028a232aa8b8"
+  "rows": 133,
+  "sha256": "1c4ad7f4d0037e8089f21b340b9bd87978e565c27ee0a2402f1eccac11bd41ed"
  },
- "boost_rows": 132,
+ "boost_rows": 133,
  "candidate_files": {
   "A-medical-av.tsv": "fea00a6d11130c1e8b7ec0c4499a614b571ae848ca63f1787c42fd4b4dd1adb2",
   "model-medical.tsv": "ddc068bbab2ebf943f84623aaf0688081a6177d39d473e5846372561e7edd890",
@@ -13,7 +13,7 @@
   "wiki-medical.tsv": "c06ff35df933b0232b44582c9d8aaedf4f7cde2cc2e07500347622d5bab461ef"
  },
  "candidate_stats": {
-  "candidates": 115997,
+  "candidates": 115998,
   "dropped_legal_names": 10,
   "dropped_length": 2,
   "dropped_mainland": 13,
@@ -24,7 +24,7 @@
   "口語": 53,
   "專有名詞": 799,
   "熱門": 6,
-  "藥名": 493
+  "藥名": 501
  },
  "classes_file": {
   "sha256": "18857f854c717770c3ef856bb545fcc401d22da7650049ad6012dad89e50f376",
@@ -33,29 +33,29 @@
  "classes_other": {},
  "counts_all": {
   "candidates": {
-   "input_sha256": "1a2172724cc73313661ff4ca3b1253d6e3735cfbefdf5ed56be57f1717ddf57d",
-   "sha256": "5227615b35620b0ec1f99e23b9bb883201e4fcd94cb1694acd19bca114ddcb51",
-   "tool_commit": "63d2ac3fa8a61693afbf5e47f5d0d525287408ba",
+   "input_sha256": "7fd3fb28d53a1bf1c5b8da9fb1d7fa20ee228debad37821a16451e6ba8637dde",
+   "sha256": "e36c44df66d528c074c5037c65f846e72350d493d2393086e8b39517a78aade1",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
    "tree_sha256": "305034b59a3439b8ac4a4b3ac7689ce1ad09207a8273b689c5ec60ce8ff75b57"
   },
   "x": {
-   "input_sha256": "8ce967c926b805d22bd4f62bfbafab7354e44fe0f1710f2cb40ea8ab8ca5095d",
-   "sha256": "60cfee92456f7194808b103490b40534231fa72a739aae7ffa520178ec97bc4c",
-   "tool_commit": "5523de1a693328041a54584a8a1512d6ccdc20d8",
+   "input_sha256": "e8813c01b683c9a43bc07610485b954ef53fd15881dfe041495e0e38644a83a9",
+   "sha256": "495e4ce3020a2f3d43eb82a27b3752a0cf58fd65606bcdc7c3523bfc94e1f122",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
    "tree_sha256": "305034b59a3439b8ac4a4b3ac7689ce1ad09207a8273b689c5ec60ce8ff75b57"
   }
  },
  "counts_domain": {
   "candidates": {
-   "input_sha256": "1a2172724cc73313661ff4ca3b1253d6e3735cfbefdf5ed56be57f1717ddf57d",
-   "sha256": "c16f6f24734910d205a43770174355074f33bb1514306e4707a6d004835f6d5a",
-   "tool_commit": "63d2ac3fa8a61693afbf5e47f5d0d525287408ba",
+   "input_sha256": "7fd3fb28d53a1bf1c5b8da9fb1d7fa20ee228debad37821a16451e6ba8637dde",
+   "sha256": "dfa224def47887e2a199cd919cc951cdbf34bd976c90f597301a39e0648382d7",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
    "tree_sha256": "bf116e7c23e0a3d0db31bc1602311c6f8315f428e68e12ba5ee5cda2d30f4f11"
   },
   "x": {
-   "input_sha256": "8ce967c926b805d22bd4f62bfbafab7354e44fe0f1710f2cb40ea8ab8ca5095d",
-   "sha256": "6a6159e4ddd9f9eb3ea3d92a64560ffff8c8d4fa0585be1154cb0919361df635",
-   "tool_commit": "5523de1a693328041a54584a8a1512d6ccdc20d8",
+   "input_sha256": "e8813c01b683c9a43bc07610485b954ef53fd15881dfe041495e0e38644a83a9",
+   "sha256": "d79cb89b2b6c1dabdfddae9c093aa31c20c3fb2e5ea7d9f41e38d4b41d6edd04",
+   "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
    "tree_sha256": "bf116e7c23e0a3d0db31bc1602311c6f8315f428e68e12ba5ee5cda2d30f4f11"
   }
  },
@@ -100,19 +100,24 @@
  },
  "files": {
   "medical-add.tsv": {
-   "bytes": 78816,
-   "lines": 1222,
-   "sha256": "c95faaf1d31a5e66337424051b2fc3aaf66895d2ac920bd059891ca88508e143"
+   "bytes": 79215,
+   "lines": 1229,
+   "sha256": "1919bf17ccaf6d2c2bf0fc6322657ffcd6bdbe74aec7b553f2b8d86ca9299e34"
   },
   "medical-boost.tsv": {
-   "bytes": 8031,
-   "lines": 134,
-   "sha256": "9b16e3943c43f601dd708c90affcbb632ad1a80aced4a403138a028a232aa8b8"
+   "bytes": 8085,
+   "lines": 135,
+   "sha256": "1c4ad7f4d0037e8089f21b340b9bd87978e565c27ee0a2402f1eccac11bd41ed"
+  },
+  "medical-protect.tsv": {
+   "bytes": 793,
+   "lines": 14,
+   "sha256": "45011db536110f290afedffd8cad18bbe8a354f51733d74444bf9c45ba643cd1"
   },
   "medical-sources.tsv": {
-   "bytes": 56179,
-   "lines": 1221,
-   "sha256": "47db73e7e6d73fd5525ac77da5837b2d418ad8ed6b2834e4764c76e6a55f0b12"
+   "bytes": 56546,
+   "lines": 1228,
+   "sha256": "b20e299e55f38e70c1871f3b010f57f11c5a03f63afaf4403bee01df3896b73b"
   }
  },
  "legal_names": {
@@ -124,44 +129,53 @@
   "strings": 1648
  },
  "manual": {
-  "sha256": "c8a75b04f2752c257050d14ac073fa62e5efdbc190ee89e780478f9e5db09230",
-  "strings": 5
+  "sha256": "bc8c6c2a6143039e7ce1d3edbb6a9f7df916fc4a04dc1f5e10f39d68a546957f",
+  "strings": 13
  },
  "medical_x": {
-  "medical-x-decode.tsv": "cd3a95292c4aa1c2514079d9d45f6c4361051125e2eb7deea603dfddb4545224",
-  "medical-x-strings.txt": "8ce967c926b805d22bd4f62bfbafab7354e44fe0f1710f2cb40ea8ab8ca5095d"
+  "medical-x-decode.tsv": "a233d9c46b6fdae70fdbe715c7db82f16a16dc66c363004374ced37a65c579c6",
+  "medical-x-strings.txt": "e8813c01b683c9a43bc07610485b954ef53fd15881dfe041495e0e38644a83a9"
  },
  "pinned": [
+  "利福全",
+  "安得卡",
   "心測",
   "心超",
+  "樂比克",
   "瘦瘦筆",
   "瘦瘦針",
+  "益斯得",
+  "苯二氮平",
+  "蘇拉通",
+  "贊安諾",
+  "迪維舒",
   "體檢"
  ],
+ "protect_rows": 12,
  "reading_paths": {
   "dictionary": 2,
-  "heteronym": 663,
-  "single": 555
+  "heteronym": 665,
+  "single": 560
  },
  "readings_overridden": 122,
- "rows": 1222,
+ "rows": 1229,
  "sources": {
-  "A": 965,
-  "manual": 4,
-  "model": 305,
+  "A": 967,
+  "manual": 12,
+  "model": 307,
   "naer": 82,
-  "tfda": 212,
+  "tfda": 219,
   "wiki": 126
  },
  "stages": {
-  "admitted": 91774,
-  "below_threshold": 19708,
-  "boost_candidates": 4404,
+  "admitted": 91779,
+  "below_threshold": 19703,
+  "boost_candidates": 4405,
   "boost_dropped_by_c_rule": 90,
-  "candidates": 115997,
+  "candidates": 115998,
   "dedupe_packs": 75,
   "dedupe_sandhi_names": 27,
-  "dropped_already_right": 62951,
+  "dropped_already_right": 62949,
   "dropped_boost_listed": 0,
   "dropped_boost_x_not_fewer": 252,
   "dropped_boost_x_not_fewer_wiki": 14,
@@ -173,11 +187,11 @@
   "dropped_x_other_pack": 1,
   "excluded_by_exclude": 24075,
   "excluded_by_medical_collisions_tsv": 12,
-  "passed_all_tree": 80845,
-  "passed_domain_tree": 92926,
-  "passed_pin_only": 0,
+  "passed_all_tree": 80846,
+  "passed_domain_tree": 92927,
+  "passed_pin_only": 5,
   "passed_wiki": 4093,
-  "pinned": 5,
+  "pinned": 13,
   "unreadable": 9
  },
  "thresholds": {
@@ -192,20 +206,20 @@
   "wiki": 50
  },
  "unresolved_collision_readings": 0,
- "version": "c95faaf1",
+ "version": "1919bf17",
  "wiki_counts": [
   {
-   "candidates_sha256": "1a2172724cc73313661ff4ca3b1253d6e3735cfbefdf5ed56be57f1717ddf57d",
+   "candidates_sha256": "7fd3fb28d53a1bf1c5b8da9fb1d7fa20ee228debad37821a16451e6ba8637dde",
    "dump_sha256": "5db9052efe9ca97aa3da05ffe5b2f12c8ffe5e040f0a9d1ced82ec2fda5d7e2f",
-   "sha256": "edfd3beed5671d9628196c6f4ab2d1911a41ddc9aaa367a2394a1e7b41a658b2",
+   "sha256": "4b378edb52846e9e8df5b8cb0619e5ecb271069f0d038161a32a7aa372766ca2",
    "tool_commit": ""
   },
   {
-   "candidates_sha256": "8ce967c926b805d22bd4f62bfbafab7354e44fe0f1710f2cb40ea8ab8ca5095d",
+   "candidates_sha256": "e8813c01b683c9a43bc07610485b954ef53fd15881dfe041495e0e38644a83a9",
    "dump_sha256": "5db9052efe9ca97aa3da05ffe5b2f12c8ffe5e040f0a9d1ced82ec2fda5d7e2f",
-   "sha256": "94fa9327d992dd5c7486f23234bce1ac3ac6aab8772f70d922a58269c2fec53d",
+   "sha256": "5a8a63f45fdffc62fd671fe6178f35f887e5c1a08952297a2a5557ecd7832643",
    "tool_commit": ""
   }
  ],
- "words": 1220
+ "words": 1227
 }

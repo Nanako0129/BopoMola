@@ -96,6 +96,11 @@
    "lines": 45,
    "sha256": "ef96af0dc67889f189420df16df41cf9dd6441c15fa0a89e137929a88930f96b"
   },
+  "legal-protect.tsv": {
+   "bytes": 271,
+   "lines": 2,
+   "sha256": "bd602daf52a650e742d2095b35d12843bb77cfe44c6ba4390f936cd9b1e43194"
+  },
   "legal-sources.tsv": {
    "bytes": 13966,
    "lines": 289,
@@ -110,6 +115,7 @@
   "sha256": "aa71018d4e80281b69dbfc3507fe5608f4dedd077bf2c27b87d20bed9c1a920f",
   "strings": 1648
  },
+ "protect_rows": 0,
  "reading_paths": {
   "dictionary": 3,
   "heteronym": 179,

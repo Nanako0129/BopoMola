@@ -728,23 +728,33 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool 
 /// `docs/spec/keys-and-composition.md` §8.3, `docs/spec/windows-tip.md` §3.4).
 ///
 /// Preserves all 10 rows of `core::engine::DEFAULT_PUNCT` verbatim (`，`, `。`, `：`, `「`, `」`,
-/// `、`, `『`, `』`, `‘`, `“`), and extends ONLY with public MIT-sourced `……` / `⋯⋯` / `——`
-/// from `data/lexicon/mcbpmf-data.txt` (`_punctuation__` `…` U+2026 & `—` U+2014), zero Apple data:
-/// - `。` appends `……` (U+2026 U+2026) and `⋯⋯` (U+22EF U+22EF)
-/// - `、` appends `——` (U+2014 U+2014)
-/// - `～` adds `——` (U+2014 U+2014)
+/// `、`, `『`, `』`, `‘`, `“`), extends with public MIT-sourced `……` / `⋯⋯` / `…` / `——` / `—`
+/// from `data/lexicon/mcbpmf-data.txt`, and adds the 7 `MS_DEFAULT_PUNCT` rows (`【`, `】`, `；`,
+/// `｛`, `｝`, `［`, `］`) so Windows default `key_scheme == 1` reaches all 19 everyday Taiwan marks
+/// within page 1 (both via `Ctrl+`/`Ctrl+Shift+` and via backtick leader `` ` ``+`[`/`]`):
+/// - `。` appends `……` (U+2026 U+2026), `⋯⋯` (U+22EF U+22EF), and `…` (U+2026)
+/// - `、` appends `——` (U+2014 U+2014) and `—` (U+2014)
+/// - `～` adds `——` (U+2014 U+2014) and `—` (U+2014)
+/// - `【` / `】` / `；` / `｛` / `｝` / `［` / `］` mirror `core::engine::MS_DEFAULT_PUNCT`
 const WINDOWS_PUNCT_TABLE_BYTES: &[u8] = concat!(
     "，\t〈\t《\t︿\t︽\n",
-    "。\t．\t〉\t》\t﹀\t︾\t……\t⋯⋯\n",
+    "。\t．\t〉\t》\t﹀\t︾\t……\t⋯⋯\t…\n",
     "：\t；\n",
     "「\t『\t《\t〔\t｛\t〈\t【\t〖\n",
     "」\t』\t》\t〕\t｝\t〉\t】\t〗\n",
-    "、\t＼\t／\t——\n",
+    "、\t＼\t／\t——\t—\n",
     "『\t「\t《\t〔\t｛\t〈\t【\t〖\n",
     "』\t」\t》\t〕\t｝\t〉\t】\t〗\n",
     "‘\t’\n",
     "“\t”\n",
-    "～\t——\n\0",
+    "～\t——\t—\n",
+    "【\t「\t『\t（\t《\t〔\t｛\t〈\t〖\n",
+    "】\t」\t』\t）\t》\t〕\t｝\t〉\t〗\n",
+    "；\t：\n",
+    "｛\t（\t「\t『\t【\t《\t〔\t〈\n",
+    "｝\t）\t」\t』\t】\t》\t〕\t〉\n",
+    "［\t「\t『\t【\t（\t《\t〔\t｛\t〈\n",
+    "］\t」\t』\t】\t）\t》\t〕\t｝\t〉\n\0",
 )
 .as_bytes();
 
@@ -2406,16 +2416,23 @@ mod tests {
 
     const EXPECTED_ROWS: &[(char, &[&str])] = &[
         ('，', &["〈", "《", "︿", "︽"]),
-        ('。', &["．", "〉", "》", "﹀", "︾", "……", "⋯⋯"]),
+        ('。', &["．", "〉", "》", "﹀", "︾", "……", "⋯⋯", "…"]),
         ('：', &["；"]),
         ('「', &["『", "《", "〔", "｛", "〈", "【", "〖"]),
         ('」', &["』", "》", "〕", "｝", "〉", "】", "〗"]),
-        ('、', &["＼", "／", "——"]),
+        ('、', &["＼", "／", "——", "—"]),
         ('『', &["「", "《", "〔", "｛", "〈", "【", "〖"]),
         ('』', &["」", "》", "〕", "｝", "〉", "】", "〗"]),
         ('‘', &["’"]),
         ('“', &["”"]),
-        ('～', &["——"]),
+        ('～', &["——", "—"]),
+        ('【', &["「", "『", "（", "《", "〔", "｛", "〈", "〖"]),
+        ('】', &["」", "』", "）", "》", "〕", "｝", "〉", "〗"]),
+        ('；', &["："]),
+        ('｛', &["（", "「", "『", "【", "《", "〔", "〈"]),
+        ('｝', &["）", "」", "』", "】", "》", "〕", "〉"]),
+        ('［', &["「", "『", "【", "（", "《", "〔", "｛", "〈"]),
+        ('］', &["」", "』", "】", "）", "》", "〕", "｝", "〉"]),
     ];
 
     fn send_key(e: *mut ShanjieEngine, k: Key) -> CoreOut {
@@ -2454,15 +2471,18 @@ mod tests {
     fn windows_punct_table_matches_spec_and_validates() {
         check(WINDOWS_PUNCT_TABLE.len() <= 64 * 1024, "table fits 64 KiB limit");
         let rows = validate_punct_table(WINDOWS_PUNCT_TABLE).need("WINDOWS_PUNCT_TABLE validates");
-        check(rows.len() == EXPECTED_ROWS.len(), "table has 11 rows");
+        check(rows.len() == EXPECTED_ROWS.len(), "table has 18 rows");
         for ((got_mark, got_alts), (want_mark, want_alts)) in rows.iter().zip(EXPECTED_ROWS.iter()) {
             check(got_mark == want_mark, "row mark matches spec");
             check(got_alts.as_slice() == *want_alts, "row alternatives match spec");
         }
         check(EXPECTED_ROWS[1].1.contains(&"\u{2026}\u{2026}"), "period includes …… (U+2026 U+2026)");
         check(EXPECTED_ROWS[1].1.contains(&"\u{22EF}\u{22EF}"), "period includes ⋯⋯ (U+22EF U+22EF)");
+        check(EXPECTED_ROWS[1].1.contains(&"\u{2026}"), "period includes … (U+2026)");
         check(EXPECTED_ROWS[5].1.contains(&"\u{2014}\u{2014}"), "enumeration comma includes —— (U+2014 U+2014)");
+        check(EXPECTED_ROWS[5].1.contains(&"\u{2014}"), "enumeration comma includes — (U+2014)");
         check(EXPECTED_ROWS[10].1.contains(&"\u{2014}\u{2014}"), "tilde includes —— (U+2014 U+2014)");
+        check(EXPECTED_ROWS[10].1.contains(&"\u{2014}"), "tilde includes — (U+2014)");
 
         check(validate_punct_table("").is_err(), "empty table rejected");
         check(validate_punct_table("ab\tcd\n").is_err(), "multi-char key rejected");
@@ -2496,9 +2516,9 @@ mod tests {
         };
         check(applied, "shanjie_engine_set_punctuation and scheme 0 setup succeed");
 
-        // Scheme 0 (Mac): `S+.` produces `。` with `……` and `⋯⋯`; picking `……` commits exact `……`.
+        // Scheme 0 (Mac): `S+.` produces `。` with `……`, `⋯⋯`, and `…`; picking `……` commits exact `……`.
         let period_cands = open_candidates(e, "S+.");
-        check(period_cands == ["。", "．", "〉", "》", "﹀", "︾", "\u{2026}\u{2026}", "\u{22EF}\u{22EF}"], "scheme 0 period candidates");
+        check(period_cands == ["。", "．", "〉", "》", "﹀", "︾", "\u{2026}\u{2026}", "\u{22EF}\u{22EF}", "\u{2026}"], "scheme 0 period candidates");
         check(pick_and_commit(e, "S+.", "\u{2026}\u{2026}") == "\u{2026}\u{2026}", "scheme 0 picking …… commits exact ……");
 
         // Scheme 0: `\` and `C+\` produce `、`, `S+`` produces `～`; all offer `——` and commit exact `——`.
@@ -2525,19 +2545,42 @@ mod tests {
             let _ = send_key(e, kind(ESC));
         }
 
-        // Scheme 1 (Windows MS default): no punctuation candidate table (`Rule 1m` Ctrl+<symbol> lists only typed mark;
-        // `Ctrl+\` passes through; `Rule 2m` symbols pass through in S0 and list only half-width ASCII in S2).
+        // Scheme 1 (Windows MS default): Rule 1m `Ctrl+<symbol>` (6 keys) + `Ctrl+Shift+<symbol>` (5 keys)
+        // expand WINDOWS_PUNCT_TABLE on `Down`, reaching all 19 everyday Taiwan marks within page 1;
+        // `Ctrl+\` passes through; `Rule 2m` symbols pass through in S0 and list only half-width ASCII in S2.
         // SAFETY: exclusive access to `e`.
         check(unsafe { snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, 1, o)) }, "switch to scheme 1");
-        for (seq, want) in [("C+,", "，"), ("C+.", "。"), ("C+;", "；"), ("C+'", "、"), ("C+[", "【"), ("C+]", "】")] {
-            let cands = open_candidates(e, seq);
-            check(cands == [want], "scheme 1 punct Down lists only typed mark");
-            let seven = send_key(e, chr('7'));
-            check(seven.handled && seven.candidate_selected == 0 && seven.preedit == want, "scheme 1 digit 7 does not pick ……");
-            let chosen = send_key(e, kind(ENTER));
-            check(chosen.candidate_selected == -1 && chosen.preedit == want, "Enter closes window with typed mark");
-            let committed = send_key(e, kind(ENTER));
-            check(committed.preedit.is_empty() && committed.commit == want, "second Enter commits typed mark");
+        for (seq, target) in [
+            ("C+,", "，"),
+            ("C+.", "。"),
+            ("C+'", "、"),
+            ("C+;", "；"),
+            ("C+S+;", "："),
+            ("C+S+/", "？"),
+            ("C+S+1", "！"),
+            ("C+[", "【"),
+            ("C+]", "】"),
+            ("C+[", "「"),
+            ("C+]", "」"),
+            ("C+[", "『"),
+            ("C+]", "』"),
+            ("C+[", "（"),
+            ("C+]", "）"),
+            ("C+S+[", "（"),
+            ("C+S+]", "）"),
+            ("C+[", "《"),
+            ("C+]", "》"),
+            ("C+'", "—"),
+            ("C+'", "——"),
+            ("C+.", "…"),
+            ("C+.", "……"),
+            ("C+.", "⋯⋯"),
+            ("` [", "［"),
+            ("` [", "「"),
+            ("` ]", "］"),
+            ("` ]", "」"),
+        ] {
+            check(pick_and_commit(e, seq, target) == target, "scheme 1 reaches everyday Taiwan punctuation mark");
         }
         // SAFETY: live engine owned by this test.
         check(unsafe { reset(e) }, "reset engine");

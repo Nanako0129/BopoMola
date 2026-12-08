@@ -19,6 +19,21 @@
 
 回報的句子會加進開發用的評測集 `eval/dev/user-reported.txt`，並以 CC0 釋出。只貼你願意公開的句子。
 
+## 開 Issue 的基本要求
+
+除了選字錯誤請直接依上一節與「選字錯誤」範本填寫外，一般問題回報與功能建議請選用「問題回報」或「功能建議」範本，並符合以下四條：
+
+- **一篇只講一件事**：不要把多項不相關的現象、效能觀察與功能建議打包在同一篇 issue；不同問題各自開單，才能獨立驗證與關閉。
+- **必附對應的環境資訊**：
+  - **問題回報**必附作業系統與完整版本（macOS 請附 `sw_vers` 輸出；Windows 請附版本與組建號）、善解版本、安裝方式（macOS 是「這台 Mac」`/Library/Input Methods` 還是「只有我的帳號」`~/Library/Input Methods`／Homebrew；Windows 是 x64 還是 ARM64 安裝檔），以及受影響的 App 名稱與版本。
+  - **功能建議**必附適用平台、目前使用的系統與善解版本（不須強求組建號與安裝方式，除非與提案直接相關）。
+- **只回報實際遇到的問題，建議須有佐證**：
+  - 回報 bug 必附重現步驟、預期結果與實際結果。macOS 新安裝或升級後異常，請先確認已**登出再登入 macOS**、沒有同時裝兩份，且沒有背景程式開著「安全輸入」（Secure Keyboard Entry）。
+  - 不要把只看原始碼、log 或 release notes 湊出來的零碎觀察直接貼成問題或建議。若主張效能退步、IPC 瓶頸或架構問題，請附實際量測數據或使用者可感知的影響，並先看過 `docs/spec/`、既有 issue 與 [路線圖](https://bopomola.dev/roadmap) 確認是否為已知取捨或已有設計。
+- **AI 輔助撰寫由提交者本人負責**：送出前請親自核對所有陳述、版本與重現步驟，確認確實是真實使用痛點而非湊題產出。
+
+缺少必要環境資訊、把多個不相關議題混成一篇，或沒有實際重現／佐證的 issue，維護者會直接關閉或要求補齊後再開。
+
 ## 建置與測試
 
 需要：
@@ -82,7 +97,7 @@ target/release/shanjie-eval lexbin build --out "$(mktemp -d)/lexicon-core.sjlx" 
 
 `shanjie-eval` 與 `shanjie-replay` 的 `--lexicon-bin <檔>` 改從這個檔映射主詞庫（stderr 印 `lexicon: source=mmap`），輸出不變。不要把它放進 `data/lexicon`：引擎看到資料目錄裡有它就會映射，測試與評測的文字那一邊就不再是文字建的。`make test-swift` 的資源資料夾會用 `target/release/shanjie-eval` 自己建一份（含下一段的 `predidx-core.sjpi`），所以它會先編評測 CLI。
 
-**預測索引的預編譯檔**：`predidx-core.sjpi`（格式、驗證與建法見 `docs/spec/prediction-index-binary.md`）也不在 repo 裡，同樣不要放進 `data/lexicon`；App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `data/lm/bigram.sjlm` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。改到預測索引、主詞庫讀音鍵或這個檔的讀寫時，除了 `make test-rust`，再跑一次 `make test-rust-mapped`：它把四個引擎測試檔在「主詞庫與預測索引都映射」的鏡像資料夾上重跑一遍。
+**預測索引的預編譯檔**：`predidx-core.sjpi`（格式、驗證與建法見 `docs/spec/prediction-index-binary.md`）也不在 repo 裡，同樣不要放進 `data/lexicon`；App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `data/lm/bigram.sjlm` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。改到預測索引、主詞庫的封頂、主詞庫讀音鍵或這個檔的讀寫時，除了 `make test-rust`，再跑一次 `make test-rust-mapped`：它把四個引擎測試檔在「主詞庫、預測索引與封頂後的分數都映射」的鏡像資料夾上重跑一遍。
 
 **量預測列的延遲（只給效能研究）**：core 有預設關的 cargo feature `pred-probe`。開著時，引擎在 `recompute_pred` 的 10 個呼叫點各記一筆（呼叫點、時間、查了幾個起點、每個起點的 `predict_*_capped` 時間與種類、有沒有走 `PREDICT_SCAN`、未完成單位的符號數）；不開時沒有任何行為或欄位改變。探針 `core/examples/pred_probe.rs`（`required-features`）照 App 的設定載入引擎，逐鍵打公開列（`eval/dev/user-typing.txt`、dev302）、開學習改選一輪、以及 `core/tests/data/pred_probe_keys.txt` 的合成按鍵序列，把每一鍵的紀錄與預測列全文寫進資料夾：
 

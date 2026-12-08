@@ -298,7 +298,7 @@ pub(crate) fn test_tri(model: &[u8], d: f64, ctxs: &[((u32, u32), u64, &[(u32, u
 
 /// A previous word as the probability function needs it: its vocabulary id (for the class term) and its
 /// bigram context row, if it has one.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Ctx {
     id: Option<u32>,
     idx: Option<usize>,
@@ -1143,7 +1143,7 @@ pub struct CappedCore {
     index: OnceLock<Arc<crate::predict::IndexCore>>,
     /// The core's part of the digits layer's legal tails (`CappedLexicon::legal`), built on first use.
     legal: OnceLock<Arc<crate::digits::Legal>>,
-    ents: Vec<crate::Ent>,
+    ents: CappedEnts,
     /// Demotion resolved once per entry: `(position in ents, delta)` sorted by position; empty without a table.
     deltas: Vec<(usize, f64)>,
     /// Per row of the demotion table: it names a core entry.
@@ -1171,6 +1171,53 @@ pub(crate) fn cap_bits_bytes(overlay: &[u64], pack: &[u64], ceil: &[u64]) -> Vec
         bits.iter().for_each(|w| out.extend_from_slice(&w.to_le_bytes()));
     }
     out
+}
+
+/// The bytes of one capped entry in `predidx-core.sjpi`, laid out like an entry of `lexicon-core.sjlx`: `off`, `len` (u32), then the bits of
+/// the score (f64), little-endian.
+pub(crate) const CAPPED_ENT_BYTES: usize = 16;
+
+#[inline]
+pub(crate) fn capped_ent_from_le(b: &[u8; CAPPED_ENT_BYTES]) -> crate::Ent {
+    crate::Ent { off: crate::le32(b, 0), len: crate::le32(b, 4), score: f64::from_bits(crate::le64(b, 8)) }
+}
+
+/// The capped entries of the lexicon's core, one per entry position: built on the heap (`CappedCore::capped`), or the `capped_ents` section
+/// of a mapped `predidx-core.sjpi`, each entry decoded little-endian where it is read (no `unsafe`, no reinterpreted slice), like
+/// `predict::Ents`. The mapped arm holds the image and takes its slice at every access.
+pub(crate) enum CappedEnts {
+    Built(Vec<crate::Ent>),
+    Mapped { image: Arc<crate::predidx::Image>, off: usize, n: usize },
+}
+
+impl CappedEnts {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            CappedEnts::Built(v) => v.len(),
+            CappedEnts::Mapped { n, .. } => *n,
+        }
+    }
+    /// The elements of the mapped section.
+    #[inline]
+    fn le(image: &[u8], off: usize, n: usize) -> &[[u8; CAPPED_ENT_BYTES]] {
+        image[off..off + n * CAPPED_ENT_BYTES].as_chunks::<CAPPED_ENT_BYTES>().0
+    }
+    /// The entry at position `p`; panics past the end, like a slice.
+    #[inline]
+    pub(crate) fn get(&self, p: usize) -> crate::Ent {
+        match self {
+            CappedEnts::Built(v) => v[p],
+            CappedEnts::Mapped { image, off, n } => capped_ent_from_le(&Self::le(image, *off, *n)[p]),
+        }
+    }
+    /// The entries at the positions `range`, in order.
+    pub(crate) fn to_vec(&self, range: std::ops::Range<usize>) -> Vec<crate::Ent> {
+        match self {
+            CappedEnts::Built(v) => v[range].to_vec(),
+            CappedEnts::Mapped { image, off, n } => Self::le(image, *off, *n)[range].iter().map(capped_ent_from_le).collect(),
+        }
+    }
 }
 
 /// The capped entries of the lexicon's layer, laid out like `Lexicon::layer_ents` (each reading re-sorted by the capped score).
@@ -1492,13 +1539,13 @@ impl CappedCore {
         crate::predict::IndexCore::new(base, |lex, r| main_list(lex, self, None, r, lm), lm)
     }
 
-    /// Puts a core part of the prediction index that was read from a mapped file where `predict_index` would build one (`Engine::install_lm`,
-    /// before the first `predict_index`). False when there is one already (it is kept).
+    /// Puts a core part of the prediction index that was read from a mapped file where `predict_index` would build one (`predidx::load`, on
+    /// the capped core it has just put together from the same file). False when there is one already (it is kept).
     pub(crate) fn set_index(&self, index: crate::predict::IndexCore) -> bool {
         self.index.set(Arc::new(index)).is_ok()
     }
 
-    /// Where the core part of the prediction index came from: `mmap` (a mapped `predidx-core.sjpi`, `engine::attach_predidx`) or `text`
+    /// Where the core part of the prediction index came from: `mmap` (a mapped `predidx-core.sjpi`, `engine::load_capped_core`) or `text`
     /// (built, or not built yet).
     pub fn index_source(&self) -> &'static str {
         self.index().map_or("text", |i| i.source())
@@ -1509,14 +1556,37 @@ impl CappedCore {
         self.index.get()
     }
 
-    pub(crate) fn unseen_ceil(&self) -> Option<f64> {
-        self.unseen_ceil
+    /// The two tables `predidx-core.sjpi` holds of a capped core, for `predidx::encode`: the capped entries and the overlay bits. Only the
+    /// engine's capped core is written (`with_word_masks`): no pack row and no unseen ceiling, so the other fields are empty.
+    pub(crate) fn tables(&self) -> (&CappedEnts, &[u64]) {
+        assert!(self.unseen_ceil.is_none() && self.pack_bits.is_empty() && self.ceil_bits.is_empty() && self.packs.is_empty(), "only a capped core without pack rows and without an unseen ceiling is written");
+        (&self.ents, &self.overlay_bits)
+    }
+
+    /// Where the capped entries came from: `mmap` (the `capped_ents` section of a mapped `predidx-core.sjpi`, `engine::load_capped_core`) or
+    /// `text` (capped at load time from overlay-add.tsv and names-add.tsv).
+    pub fn source(&self) -> &'static str {
+        if matches!(self.ents, CappedEnts::Mapped { .. }) { "mmap" } else { "text" }
+    }
+
+    /// The capped core over the two tables of a `predidx-core.sjpi` that `predidx::load` has checked against `base` (the lexicon's core
+    /// view) and bound to `lm`: `ents` its capped entries, `overlay_bits` its overlay bits. Every other field is what `with_word_masks` gives
+    /// the engine's capped core: no pack row, no unseen ceiling, the model's identity, and the demotion table resolved here, at run time, on
+    /// the mapped entries (the file does not depend on demote.tsv).
+    pub(crate) fn from_mapped(base: &Lexicon, ents: CappedEnts, overlay_bits: Vec<u64>, lm: &Lm, demote: Option<&Demote>) -> CappedCore {
+        assert!(!base.has_layer() && ents.len() == base.core_ents(), "the capped core is the lexicon's core view's");
+        let (deltas, found) = match demote {
+            Some(d) => d.resolve(base, |p| { let e = ents.get(p); base.str_at(e.off, e.len) }, 0..ents.len(), false),
+            None => (Vec::new(), Vec::new()),
+        };
+        CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents, deltas, found, overlay_bits, pack_bits: Vec::new(), packs: Vec::new(), unseen_ceil: None, ceil_bits: Vec::new(), built_for: lm.identity() }
     }
 
     /// SHA-256 over the three capping bit vectors (`overlay_bits`, `pack_bits`, `ceil_bits`, in this order): for each, one tag byte (1, 2, 3),
-    /// its length in words as a little-endian u64, then its words little-endian. What `predidx-core.sjpi` binds (docs/spec/prediction-index-binary.md
-    /// §2): the bits say which entries the cap treated as overlay words, so any change to overlay-add.tsv, names-add.tsv, the pack rows of a
-    /// one-text lexicon or the evaluation CLI's extra rows that moves a score changes this value.
+    /// its length in words as a little-endian u64, then its words little-endian. The header of `predidx-core.sjpi` records it of the capped
+    /// core the file holds (docs/spec/prediction-index-binary.md §2; `predidx::encode_tables` writes it from the same bytes): the bits say
+    /// which entries the cap treated as overlay words.
+    #[cfg(test)]
     pub(crate) fn cap_bits_sha256(&self) -> [u8; 32] {
         crate::eval::sha256(&cap_bits_bytes(&self.overlay_bits, &self.pack_bits, &self.ceil_bits))
     }
@@ -1562,12 +1632,58 @@ impl CappedCore {
             Some(d) => d.resolve(base, |p| base.str_at(ents[p].off, ents[p].len), 0..ents.len(), false),
             None => (Vec::new(), Vec::new()),
         };
-        CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents, deltas, found, overlay_bits: bits.overlay, pack_bits: bits.pack, packs, unseen_ceil, ceil_bits: bits.ceil, built_for: lm.identity() }
+        CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents: CappedEnts::Built(ents), deltas, found, overlay_bits: bits.overlay, pack_bits: bits.pack, packs, unseen_ceil, ceil_bits: bits.ceil, built_for: lm.identity() }
     }
 
     /// Whether every row of the demotion table named an entry of the core.
     fn all_found(&self) -> bool {
         self.found.iter().all(|&f| f)
+    }
+
+    /// The bytes of each field (`core_size` prints them), each with `map` when it is read from a mapped file and `heap` otherwise; the
+    /// entry count; and how many entry scores are not finite.
+    #[cfg(test)]
+    pub(crate) fn field_bytes(&self) -> (Vec<(&'static str, usize, &'static str)>, usize, usize) {
+        let legal = self.legal.get().map_or(Vec::new(), |l| l.set_bytes().to_vec());
+        let ents = match &self.ents {
+            CappedEnts::Built(v) => (v.capacity() * std::mem::size_of::<crate::Ent>(), "heap"),
+            CappedEnts::Mapped { n, .. } => (n * CAPPED_ENT_BYTES, "map"),
+        };
+        let mut rows = vec![
+            ("ents", ents.0, ents.1),
+            ("deltas", self.deltas.capacity() * std::mem::size_of::<(usize, f64)>(), "heap"),
+            ("found", self.found.capacity(), "heap"),
+            ("overlay_bits", self.overlay_bits.capacity() * 8, "heap"),
+            ("pack_bits", self.pack_bits.capacity() * 8, "heap"),
+            ("ceil_bits", self.ceil_bits.capacity() * 8, "heap"),
+            ("packs", self.packs.capacity() * 8, "heap"),
+        ];
+        rows.extend(legal.into_iter().map(|(name, b)| (name, b, "heap")));
+        (rows, self.ents.len(), (0..self.ents.len()).filter(|&p| !self.ents.get(p).score.is_finite()).count())
+    }
+
+    /// Whether `o` is this capped core field by field (scores bit for bit; the prediction index and the legal tails, built on first use,
+    /// aside): the first field that differs.
+    #[cfg(test)]
+    pub(crate) fn same_as(&self, o: &CappedCore) -> Result<(), String> {
+        fn eq<T: PartialEq>(name: &str, a: T, b: T) -> Result<(), String> {
+            if a == b { Ok(()) } else { Err(name.to_string()) }
+        }
+        let bits = |c: &CappedCore| c.deltas.iter().map(|&(p, d)| (p, d.to_bits())).collect::<Vec<_>>();
+        eq("ents.len", self.ents.len(), o.ents.len())?;
+        for p in 0..self.ents.len() {
+            let (a, b) = (self.ents.get(p), o.ents.get(p));
+            eq("ents", (a.off, a.len, a.score.to_bits()), (b.off, b.len, b.score.to_bits())).map_err(|e| format!("{e}[{p}]"))?;
+        }
+        eq("overlay_bits", &self.overlay_bits, &o.overlay_bits)?;
+        eq("cap_bits_sha256", self.cap_bits_sha256(), o.cap_bits_sha256())?;
+        eq("deltas", bits(self), bits(o))?;
+        eq("found", &self.found, &o.found)?;
+        eq("built_for", self.built_for, o.built_for)?;
+        eq("packs", &self.packs, &o.packs)?;
+        eq("pack_bits", &self.pack_bits, &o.pack_bits)?;
+        eq("ceil_bits", &self.ceil_bits, &o.ceil_bits)?;
+        eq("unseen_ceil", self.unseen_ceil.map(f64::to_bits), o.unseen_ceil.map(f64::to_bits))
     }
 }
 
@@ -1605,7 +1721,7 @@ impl CappedLexicon {
         let mut pos: Vec<usize> = Vec::new();
         for (syls, word) in &wb.rows {
             if let Some(r) = base.find(&base.ids(syls)) {
-                pos.extend(base.range(r).filter(|&p| self.word_of(self.cent(p)) == word));
+                pos.extend(base.range(r).filter(|&p| self.word_of(&self.cent(p)) == word));
             }
         }
         pos.sort_unstable();
@@ -1780,10 +1896,11 @@ impl CappedLexicon {
         &self.core
     }
 
-    /// The capped entry at a position of the lexicon's numbering.
-    fn cent(&self, p: usize) -> &crate::Ent {
+    /// The capped entry at a position of the lexicon's numbering (a value: the core's may be read from a mapped file).
+    #[inline]
+    fn cent(&self, p: usize) -> crate::Ent {
         let n = self.core.ents.len();
-        if p < n { &self.core.ents[p] } else { &self.layer.ents[p - n] }
+        if p < n { self.core.ents.get(p) } else { self.layer.ents[p - n] }
     }
 
     /// Demotion deltas of the entries at positions `range` (usually none): `(position, delta)`.
@@ -1808,7 +1925,7 @@ impl CappedLexicon {
             let dl = self.deltas_in(&range);
             for p in range {
                 let e = self.cent(p);
-                if self.word_of(e) == word && best.is_none_or(|(b, _)| e.score > b) {
+                if self.word_of(&e) == word && best.is_none_or(|(b, _)| e.score > b) {
                     best = Some((e.score, dl.iter().find(|&&(q, _)| q == p).map_or(0.0, |x| x.1)));
                 }
             }
@@ -1827,7 +1944,7 @@ impl CappedLexicon {
     /// Capped (word, score) list of one reading, best first; empty when the reading is unknown.
     pub fn entries(&self, key: &[String]) -> Vec<(&str, f64)> {
         match self.base.find(&self.base.ids(key)) {
-            Some(r) => self.base.range(r).map(|p| (self.word_of(self.cent(p)), self.cent(p).score)).collect(),
+            Some(r) => self.base.range(r).map(|p| self.cent(p)).map(|e| (self.word_of(&e), e.score)).collect(),
             None => Vec::new(),
         }
     }
@@ -1874,9 +1991,9 @@ fn main_list(base: &Lexicon, core: &CappedCore, layer: Option<&CappedLayer>, r: 
     let (range, n) = (base.range(r), core.ents.len());
     // The part the reading's entries are in: its capped entries, its file-score entries, its bit vectors, and where its positions start.
     let in_layer = matches!(layer, Some(_) if range.start >= n);
-    let (capped, overlay_bits, pack_bits, ceil_bits, shift) = match layer {
-        Some(l) if in_layer => (&l.ents[..], &l.overlay_bits, &l.pack_bits, &l.ceil_bits, n),
-        _ => (&core.ents[..], &core.overlay_bits, &core.pack_bits, &core.ceil_bits, 0),
+    let (overlay_bits, pack_bits, ceil_bits, shift) = match layer {
+        Some(l) if in_layer => (&l.overlay_bits, &l.pack_bits, &l.ceil_bits, n),
+        _ => (&core.overlay_bits, &core.pack_bits, &core.ceil_bits, 0),
     };
     // The file-score entry at a position of the part: the layer's own list, or the core's image, one entry at a time.
     let file = |p: usize| if in_layer { base.layer_ents().0[p] } else { base.core_ent(p) };
@@ -1892,7 +2009,10 @@ fn main_list(base: &Lexicon, core: &CappedCore, layer: Option<&CappedLayer>, r: 
         l.sort_by(|a, b| desc(a.score, b.score));
         l
     } else {
-        capped[range].to_vec()
+        match layer {
+            Some(l) if in_layer => l.ents[range].to_vec(),
+            _ => core.ents.to_vec(range),
+        }
     };
     let word_of = |e: &crate::Ent| base.str_at(e.off, e.len);
     for (_, v) in base.variants().iter().filter(|(vr, _)| *vr == r) {
@@ -2198,7 +2318,10 @@ impl CappedLexicon {
         let base = &*self.base;
         let exact = base.find(ids);
         let mut out = vec![Source { range: exact.map(|r| base.range(r)), colloq: false, pen: 0.0, names: None, sound: false, picked: Vec::new() }];
-        let entry = |p: usize| (self.word_of(self.cent(p)), self.cent(p).score);
+        let entry = |p: usize| {
+            let e = self.cent(p);
+            (self.word_of(&e), e.score)
+        };
         let mut put = |readings: Vec<(usize, Vec<u32>)>, words: Vec<(&str, f64, usize, usize)>, pen: f64, sound: bool| {
             for (a, (r, k)) in readings.iter().enumerate() {
                 let picked: Vec<usize> = words.iter().filter(|w| w.3 == a).map(|w| w.2).collect();
@@ -2350,9 +2473,9 @@ pub fn decode_segment_fuzzy<'a>(
                 };
                 if let (Some(ln), None) = (learned, &src.names) {
                     let words = ln.learner.words_of(span);
-                    let mut seen: HashSet<&str> = entries.iter().map(|&(p, _)| lex.word_of(lex.cent(p))).collect();
+                    let mut seen: HashSet<&str> = entries.iter().map(|&(p, _)| lex.word_of(&lex.cent(p))).collect();
                     for p in range.clone().skip(PER_KEY) {
-                        let w = lex.word_of(lex.cent(p));
+                        let w = lex.word_of(&lex.cent(p));
                         if words.binary_search(&w).is_ok() && seen.insert(w) {
                             entries.push((p, true));
                         }
@@ -2397,7 +2520,7 @@ pub fn decode_segment_fuzzy<'a>(
                     hits_of = Vec::new();
                 }
                 // Lexicon entries (`Some(position)`), then the new words (`None`: no learned boost, no demotion).
-                let items = entries.into_iter().map(|(p, extra)| (Some(p), extra, lex.word_of(lex.cent(p)), lex.cent(p).score));
+                let items = entries.into_iter().map(|(p, extra)| (p, extra, lex.cent(p))).map(|(p, extra, e)| (Some(p), extra, lex.word_of(&e), e.score));
                 for (p, extra, word, lp0) in items.chain(fresh.iter().map(|&(w, lp)| (None, false, w, lp))) {
                     let (wid, pb0) = (lex.model_id(lm, word), pow10(lp0));
                     // Context recurrence (docs/spec/decoder.md §4.6): the pairs inside the word, once per word.
@@ -3548,7 +3671,7 @@ pub(crate) mod tests {
         let picked: Vec<&str> = capped
             .sources(&lex.ids(&syls), &syls, 0b0010, crate::fuzzy::DELTA_SOUND, None)
             .iter()
-            .flat_map(|src| src.picked.iter().map(|&p| capped.word_of(capped.cent(p))))
+            .flat_map(|src| src.picked.iter().map(|&p| capped.word_of(&capped.cent(p))))
             .collect();
         assert_eq!(picked, window[..PER_KEY], "the decoder takes the window's best PER_KEY, in the same order");
     }
@@ -3860,7 +3983,7 @@ pub(crate) mod tests {
         let new = CappedLexicon::layered(layered.clone(), Arc::new(capped_core.unwrap()), &lm, None).unwrap();
         assert_same_capped(&old, &new, &lm, "colloquial words, crlf");
         // the cases are in play: the capping changed scores; the forced word is kept apart and the unseen pack word is not capped
-        assert_ne!(old.core.ents.iter().map(|e| e.score.to_bits()).collect::<Vec<_>>(), (0..one.core_ents()).map(|p| one.core_ent(p).score.to_bits()).collect::<Vec<_>>(), "capped");
+        assert_ne!((0..old.core.ents.len()).map(|p| old.core.ents.get(p).score.to_bits()).collect::<Vec<_>>(), (0..one.core_ents()).map(|p| one.core_ent(p).score.to_bits()).collect::<Vec<_>>(), "capped");
         // measured: the overlay words at entry positions (the words of the overlay, names and pack files, over every entry that holds one; the colloquial rows included)
         assert!(ones(&old.core.overlay_bits) == 12 && ones(&old.core.pack_bits) == 2, "overlay {} pack {}", ones(&old.core.overlay_bits), ones(&old.core.pack_bits));
         assert!(old.is_pack("占") && !old.is_pack("站") && new.is_pack("占") && !new.is_pack("站"));

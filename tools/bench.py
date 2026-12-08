@@ -874,10 +874,13 @@ def cmd_table(a):
     ref, static = load(os.path.join(RESULTS, REFERENCE)), load(STATIC)
     write_json(os.path.join(ROOT, "site/data/bench.json"), site_bench(results, ref, static, v2, ext))
     if md:
-        # eval/bench/external/*.md: hand-written sections whose tables the site carries as static HTML (the 0c v2 comparison). Appended as
-        # they are, so each starts at `###` and sits under the external chapter; the site check compares the page tables with them.
-        notes = "".join("\n" + open(os.path.join(EXTERNAL, f), encoding="utf-8").read() for f in sorted(os.listdir(EXTERNAL)) if f.endswith(".md")) \
-            if os.path.isdir(EXTERNAL) else ""
+        # eval/bench/external/*.md: hand-written sections whose tables the site carries as static HTML (e.g. the cross-IME accuracy
+        # comparison). `###` subsections stay under the external-models chapter (sorted by filename), followed by `##` standalone chapters
+        # (sorted by filename), so a `###` file whose name sorts after a `##` chapter cannot be swallowed into that chapter.
+        md_docs = [(f, open(os.path.join(EXTERNAL, f), encoding="utf-8").read()) for f in sorted(os.listdir(EXTERNAL)) if f.endswith(".md")] \
+            if os.path.isdir(EXTERNAL) else []
+        md_docs.sort(key=lambda item: (item[1].lstrip().startswith("## "), item[0]))
+        notes = "".join("\n" + text for _, text in md_docs)
         write_md(md, render_table(results, ref, static) + (render_v2(v2) if v2 else "") + (render_external(ext) if ext else "") + notes)
 
 
@@ -985,6 +988,9 @@ VERSIONS2 = {
     # chat `lm-chat+ctx+recur+pr+kn:880ee87c:θ1:β1+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:24ee8645+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c`,
     # formal `lm-formal+ctx+recur+pr+kn:880ee87c:θ1:β0.75+tl:ee109fb2+sep:4+acg+it+meme+beauty+tri:34305a2d+rd+rx:d96f1e8f+rm+rn+wb:eaee7468+t3c`.
     "v1.0.0": {"release": "v1.0.0", "flags": ["--context", "--packs", "acg,it,meme,beauty"], "tinylm": True, "kn": True, "tri": True, "tri_chat": True, "colloquial": True,
+               "reading": True, "reading_norm": True, "word_boost": True, "recur": True, "pool_recur": True, "tone3": True, "colloq_sandhi": True,
+               "tag": "+ctx+kn:{kn8}:θ1:β1+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{trichat8}", "formal_tag": "+ctx+kn:{kn8}:θ1:β0.75+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{tri8}"},
+    "v1.1.0": {"release": "v1.1.0", "flags": ["--context", "--packs", "acg,it,meme,beauty"], "tinylm": True, "kn": True, "tri": True, "tri_chat": True, "colloquial": True,
                "reading": True, "reading_norm": True, "word_boost": True, "recur": True, "pool_recur": True, "tone3": True, "colloq_sandhi": True,
                "tag": "+ctx+kn:{kn8}:θ1:β1+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{trichat8}", "formal_tag": "+ctx+kn:{kn8}:θ1:β0.75+tl:{tl8}+sep:4+acg+it+meme+beauty+tri:{tri8}"},
 }

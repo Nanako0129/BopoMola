@@ -55,7 +55,7 @@
 <h2 id="install">安裝與切換</h2>
 
 <h3 id="not-in-menu">選單裡找不到善解</h3>
-<p>macOS：到「系統設定 → 鍵盤 → 輸入方式」按「+」，選「繁體中文」裡的「善解輸入法」，按「加入」。升級時系統偶爾會把它移出已啟用清單，照同樣步驟加回來；第一次裝給「這台 Mac」時，要先登出再登入一次，才加得進去。Windows：按 <kbd>Win</kbd>＋<kbd>空白鍵</kbd> 切換；清單裡沒有時，到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」（見<a href="/install#windows">安裝頁 Windows 版</a>）。</p>
+<p>macOS：到「系統設定 → 鍵盤 → 輸入方式」按「+」，選「繁體中文」裡的「善解輸入法」，按「加入」。升級時系統偶爾會把它移出已啟用清單，照同樣步驟加回來；第一次裝給「這台 Mac」時，要先登出再登入一次，才加得進去。Windows：按 <kbd>Win</kbd>＋<kbd>空白鍵</kbd> 切換；v1.1.0 起首次安裝會嘗試自動加入安裝者帳號的「已安裝的鍵盤」清單。從舊版升級、其他本機帳號或清單裡沒有時，到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」（見<a href="/install#windows">安裝頁 Windows 版</a>）；清單裡還沒有善解時請勿先移除微軟注音。</p>
 
 <h3 id="greyed-out">善解反灰、只剩 ABC 能用</h3>
 <p>有程式開著「安全輸入」時（密碼欄、密碼管理器、終端機的「加密的鍵盤輸入」），macOS 會暫時停用裝在個人帳號的輸入法。離開密碼欄、或結束開著安全輸入的程式之後就會恢復。不想再遇到的話，用安裝程式重裝並選「這台 Mac」，有安全輸入時善解照常能用（見<a href="/install#download">安裝</a>）。</p>
@@ -75,7 +75,7 @@
 <ul>
 <li>打的鍵不可能是注音時，善解會直接變回原本打的英文（<code>ok</code>、<code>gta6</code>）。還沒按空白、或是善解自己判斷成英文的那一段，變錯了就立刻按 Esc 變回注音；按空白整串送出的英文（例如 hello），按 Esc 是清掉組字區。</li>
 <li>快打時同一個字的注音鍵先後顛倒（例如 ㄍㄜˋ 打成 ㄜㄍˋ），「快打時鍵序顛倒不當英文」開著時照注音處理；這時 <code>ls</code>、<code>mv</code> 這類字要按 <kbd>Shift</kbd> 打（Mac 按鍵習慣，或 Windows 組字區空著時起頭；Windows 預設微軟習慣在組字中途按 <kbd>Shift</kbd>＋字母只插入單一大寫字母）；v0.9.0 起，其中英文明顯比較可能的（例如 <code>ls</code>）按空白完成時不按 Shift 也會打成英文。</li>
-<li>這幾個開關在設定 → 選字；macOS 的單按 Shift 切換中英也可以在設定裡關掉，Windows 版目前沒有單按 Shift 切換。見<a href="/guide#english">中英混打</a>。</li>
+<li>這幾個開關在設定 → 選字；Windows 版（v1.1.0 起）與 macOS 皆可在設定 → 選字開關單按 Shift 切換中英。見<a href="/guide#english">中英混打</a>。</li>
 </ul>
 
 <h3 id="google-docs">在 Google 文件裡，預測列或「英／中」提示跑到視窗左上角</h3>
@@ -139,7 +139,7 @@
       </ul>
     </nav>
   </div>
-  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-04">2026-12-04</time></span></span></div>
+  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-07">2026-12-07</time></span></span></div>
 </div></footer>
 </body>
 </html>

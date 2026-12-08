@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>更新紀錄：每一版的變化與已知問題｜善解輸入法</title>
-<meta name="description" content="善解輸入法每一版對使用者的變化（v1.0.0、v0.9.1、v0.9.0…）、已合併還沒發版的改動，以及目前的已知問題。">
+<meta name="description" content="善解輸入法每一版對使用者的變化（v1.1.0、v1.0.0、v0.9.1…）、已合併還沒發版的改動，以及目前的已知問題。">
 <meta property="og:title" content="更新紀錄：每一版的變化與已知問題｜善解輸入法">
-<meta property="og:description" content="善解輸入法每一版對使用者的變化（v1.0.0、v0.9.1、v0.9.0…）、已合併還沒發版的改動，以及目前的已知問題。">
+<meta property="og:description" content="善解輸入法每一版對使用者的變化（v1.1.0、v1.0.0、v0.9.1…）、已合併還沒發版的改動，以及目前的已知問題。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://bopomola.dev/updates">
 <meta property="og:site_name" content="善解輸入法">
@@ -17,7 +17,7 @@
 <meta property="og:image:alt" content="善解輸入法（BopoMola）：朱紅「解」字印章與海藍曼波魚副識別，標語「善解，所以選對。」">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="更新紀錄：每一版的變化與已知問題｜善解輸入法">
-<meta name="twitter:description" content="善解輸入法每一版對使用者的變化（v1.0.0、v0.9.1、v0.9.0…）、已合併還沒發版的改動，以及目前的已知問題。">
+<meta name="twitter:description" content="善解輸入法每一版對使用者的變化（v1.1.0、v1.0.0、v0.9.1…）、已合併還沒發版的改動，以及目前的已知問題。">
 <meta name="twitter:image" content="https://bopomola.dev/og.png?v=3">
 <link rel="canonical" href="https://bopomola.dev/updates">
 <meta name="theme-color" content="#F6F1E7" media="(prefers-color-scheme: light)">
@@ -50,14 +50,10 @@
 
 <h2 id="unreleased">已合併、還沒發版</h2>
 <p class="sub">已經進了主線，隨下一版出貨；現在的 App 還沒有。</p>
-<ul>
-<li>ARM64 版 Windows 也有 <code>setup.exe</code>（<code>bopomola-&lt;版本&gt;-arm64-setup.exe</code>），步驟和 x64 的一樣；x64 的安裝程式在 ARM64 的電腦上會提示改用 <code>arm64</code> 的檔並結束，不會裝上去把 ARM64 版換掉。</li>
-<li>MSI 直接開啟時的橫幅與歡迎、完成頁換成善解自己的圖（x64 與 ARM64 的 MSI 都是）。</li>
-<li>醫學與藥品詞包（1,220 個詞，預設關，設定 → 選字 →「詞包」可以開）：醫療口語（例如「心測」）、熱門用語（例如「瘦瘦針」）、台灣藥名與醫學名詞。</li>
-</ul>
+<p class="note">目前沒有；剛發佈 <a href="#v1.1.0">v1.1.0</a>。</p>
 
 <h2 id="known-issues">目前的已知問題</h2>
-<p class="sub">v1.0.0 仍有的問題；修好的會從這裡移到對應的版本。</p>
+<p class="sub">v1.1.0 仍有的問題；修好的會從這裡移到對應的版本。</p>
 <ul>
 <li>Google 文件裡，組字區空著或只有一個字時，「英／中」的提示（macOS）可能出現在視窗左上角（Chrome 157 還沒量過）；Chrome 156 以前，只有一個字時按 Tab、↓ 叫出的候選列也一樣。</li>
 <li>候選窗在 Orca（Electron 終端機）裡會跑位，還在收集紀錄。</li>
@@ -65,6 +61,23 @@
 <p class="note">遇到問題先看<a href="/faq">常見問題</a>。</p>
 
 <h2>發佈的版本</h2>
+
+<article id="v1.1.0">
+  <h3>v1.1.0 <time datetime="2026-12-07">2026-12-07</time></h3>
+  <p>Windows 版新增單按 Shift 切換中英與朱紅印章「中／英」提示、首次安裝嘗試自動加入「已安裝的鍵盤」清單、修正 Excel 儲存格首鍵掉字與常見程式切回卡英文／工作列圖示消失、補齊預設微軟注音習慣 19 個全形標點輸入與候選、修正 Discord 等非同步排版程式候選窗消失與螢幕底部夾限、ARM64 原生安裝精靈與善解品牌 MSI 視覺；macOS 版新增「醫學與藥品」詞包（預設關閉）並於下載檔名加上 <code>-macos</code>；核心補詞 6 個常用詞彙、改以記憶體映射載入預測索引並優化數字鍵路徑，每鍵 p95 延遲降約 13%。</p>
+  <ul>
+    <li>Windows 單按 Shift 切換中英（預設關閉）：可在「善解輸入法設定 → 選字」開啟，支援兩側皆可／僅右 Shift／僅左 Shift 與系統 Shift 熱鍵衝突偵測；與工作列「解／英」圖示及 <code>Ctrl+Space</code> 雙向同步，游標旁顯示善解朱紅印章風格「中／英」提示（換視窗或停打超過 30 秒首鍵亦會提示一次）。</li>
+    <li>Windows ARM64 原生安裝精靈與 MSI 品牌視覺：ARM64 版 Windows 新增 <code>bopomola-1.1.0-arm64-setup.exe</code>，步驟與 x64 相同；x64 安裝程式在 ARM64 上會提示改用 <code>arm64</code> 檔並結束。x64 與 ARM64 的 MSI 橫幅與歡迎／完成頁換成善解自己的圖。</li>
+    <li>Windows 首次安裝自動加入鍵盤清單：首次安裝會嘗試自動將善解加入安裝者帳號的「已安裝的鍵盤」清單，避免移除微軟注音後重開機造成工作列輸入法區消失（升級不重做、解除安裝不移除，其他帳號可手動新增）。</li>
+    <li>Windows 候選窗顯示與位置修正：跳過未變動組字重寫，並在 Discord 等非同步排版程式回傳 <code>TF_E_NOLAYOUT</code> 時恢復定位，修正按方向鍵時候選窗消失改為盲選的問題；另修正候選窗靠近螢幕底部或工作列時未夾限於工作區的問題。</li>
+    <li>Windows Excel 與常見程式焦點／中英模式修正：修正 Excel Ready 狀態打第一鍵進入編輯模式掉字（換格不外洩舊組字）、開新視窗或切回視窗卡英文、Excel Ready 與 Word 無文件開始畫面點工作列「解／英」無反應、按 Enter 送字後工作列圖示消失，並補齊 DLL 卸載計時器 TLS 安全防護。</li>
+    <li>Windows 預設微軟注音習慣標點補齊：新增 5 組 <code>Ctrl+Shift+符號</code> 全形標點快捷鍵（<code>！</code>、<code>？</code>、<code>：</code>、<code>｛</code>、<code>｝</code>）並開啟標點按 ↓ 展開候選，台灣常用 19 個全形標點（<code>，。、；：？！「」『』（）【】《》—…</code>）皆可直接打出或於候選第 1 頁選取。</li>
+    <li>macOS 下載檔名統一加上平台標記：<code>bopomola-1.1.0-macos-installer.zip</code> 與 <code>bopomola-1.1.0-macos.zip</code>；既有版本透過內建更新或 Homebrew 會自動銜接。</li>
+    <li>醫學與藥品詞包（macOS，預設關閉）：1,220 詞、132 條加分列，可在設定 → 選字 →「詞包」開啟，涵蓋醫療口語（例如「心測」）、熱門用語（例如「瘦瘦針」）、台灣藥名與醫學名詞（Windows 版暫未內附）。</li>
+    <li>詞庫補詞：依使用者錯字回報補進 6 個常用詞彙與讀音（幀數、拭鏡布、過膝襪、一鍵部署、偽造 ㄨㄟˇ ㄗㄠˋ、哇靠 ㄨㄚ˙ ㄎㄠˋ）。</li>
+    <li>效能與記憶體優化：預測索引用預編譯記憶體映射檔載入並重用數字起頭按鍵後繼清單；AWS EC2 mac2（Apple M1）同場實測每鍵 p95 延遲由 3.79／3.81 ms 降為 3.28／3.33 ms（快約 13%），尖峰記憶體（RSS）約 382／378 MB。</li>
+  </ul>
+</article>
 
 <article id="v1.0.0">
   <h3>v1.0.0 <time datetime="2026-12-06">2026-12-06</time></h3>
@@ -242,7 +255,7 @@
       </ul>
     </nav>
   </div>
-  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-06">2026-12-06</time></span></span></div>
+  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-07">2026-12-07</time></span></span></div>
 </div></footer>
 </body>
 </html>

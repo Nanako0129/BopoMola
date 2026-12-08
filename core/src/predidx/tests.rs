@@ -1,4 +1,4 @@
-//! docs/spec/prediction-index-binary.md §7: the round trip (the mapped tables against the built ones, field by field), one bad file per check
+//! docs/spec/prediction-index-binary.md §7: the round trip (the mapped tables and the mapped capped core against the built ones, field by field), one bad file per check
 //! (the content hash recomputed, so each case reaches the check it is about, and the exact error kind asserted), the binding refusals, random
 //! mutations with queries run on every accepted image under a time limit, the file cases (mapped, dangling link, a lexicon built from the text),
 //! the pinned image of a fixed input, and the shipped data. The small cases use a model made here, so they do not move with the shipped one.
@@ -74,8 +74,12 @@ fn mapped_base(dir: &Path) -> Arc<Lexicon> {
     Arc::new(Lexicon::over(Arc::new(core)))
 }
 
+fn no_demote() -> crate::lm::Demote {
+    crate::lm::Demote::parse("").unwrap()
+}
+
 fn capped_of(base: &Lexicon, dir: &Path, lm: &Lm) -> CappedCore {
-    crate::engine::capped_core_streamed(base, dir, lm, Some(&crate::lm::Demote::parse("").unwrap())).unwrap()
+    crate::engine::capped_core_streamed(base, dir, lm, Some(&no_demote())).unwrap()
 }
 
 fn toy(name: &str) -> Toy {
@@ -84,13 +88,13 @@ fn toy(name: &str) -> Toy {
     assert_eq!(base.core_source(), "mmap");
     let capped = capped_of(&base, &dir, &lm);
     let built = capped.index_core(base.clone(), &lm);
-    let image = encode(&built, &Bind::of(&base, &lm, &capped), TOOL_FIXED);
+    let image = encode(&capped, &built, &Bind::of(&base, &lm), TOOL_FIXED);
     Toy { dir, base, lm, capped, built, image }
 }
 
 impl Toy {
-    fn load(&self, image: Vec<u8>) -> R<IndexCore> {
-        load(Arc::new(Image::Owned(image.into_boxed_slice())), self.base.clone(), &self.lm, &self.capped)
+    fn load(&self, image: Vec<u8>) -> R<CappedCore> {
+        load(Arc::new(Image::Owned(image.into_boxed_slice())), self.base.clone(), &self.lm, Some(&no_demote()))
     }
     /// The image changed by `f` at the byte level, its hash recomputed: the error loading it gives.
     fn raw(&self, f: impl FnOnce(&mut Vec<u8>)) -> Option<PredidxError> {
@@ -101,9 +105,9 @@ impl Toy {
     }
     /// The tables changed by `f`, written again with the same binding: the error loading them gives.
     fn case(&self, f: impl FnOnce(&mut Parts)) -> Option<PredidxError> {
-        let mut p = Parts::of(&self.built);
+        let mut p = Parts::of(&self.built, &self.capped);
         f(&mut p);
-        self.load(p.image(&Bind::of(&self.base, &self.lm, &self.capped))).err()
+        self.load(p.image(&Bind::of(&self.base, &self.lm))).err()
     }
 }
 
@@ -126,19 +130,23 @@ fn put64(b: &mut [u8], at: usize, v: u64) {
     b[at..at + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-/// The three tables on the heap, the prefix table as (key, bucket) pairs; `tail_chars` and `tail_pos` are values put after the pools' last key.
+/// The tables on the heap, the prefix table as (key, bucket) pairs; `tail_chars` and `tail_pos` are values put after the pools' last key.
+/// `capped` and `bits` are the capped core's entries and overlay bits.
 struct Parts {
     ents: Vec<Ent>,
     rd: Vec<u32>,
     keys: Vec<(Vec<u32>, Vec<u32>)>,
     tail_chars: Vec<u32>,
     tail_pos: Vec<u32>,
+    capped: Vec<crate::Ent>,
+    bits: Vec<u64>,
 }
 
 impl Parts {
-    fn of(idx: &IndexCore) -> Parts {
+    fn of(idx: &IndexCore, capped: &CappedCore) -> Parts {
         let (ents, rd, p) = idx.tables();
-        Parts { ents: ents.iter().collect(), rd: rd.all().iter().collect(), keys: (0..p.len()).map(|i| (p.key(i).iter().collect(), p.bucket(i).iter().collect())).collect(), tail_chars: Vec::new(), tail_pos: Vec::new() }
+        let (capped, bits) = capped.tables();
+        Parts { ents: ents.iter().collect(), rd: rd.all().iter().collect(), keys: (0..p.len()).map(|i| (p.key(i).iter().collect(), p.bucket(i).iter().collect())).collect(), tail_chars: Vec::new(), tail_pos: Vec::new(), capped: capped.to_vec(0..capped.len()), bits: bits.to_vec() }
     }
     fn image(&self, bind: &Bind) -> Vec<u8> {
         let (mut chars, mut tab, mut pos) = (Vec::new(), Vec::new(), Vec::new());
@@ -149,7 +157,7 @@ impl Parts {
         }
         chars.extend(&self.tail_chars);
         pos.extend(&self.tail_pos);
-        encode_tables(&Ents::Built(self.ents.clone()), &U32s::Built(self.rd.clone()), &Prefixes { chars: U32s::Built(chars), tab: U32s::Built(tab), pos: U32s::Built(pos) }, bind, TOOL_FIXED)
+        encode_tables(&Ents::Built(self.ents.clone()), &U32s::Built(self.rd.clone()), &Prefixes { chars: U32s::Built(chars), tab: U32s::Built(tab), pos: U32s::Built(pos) }, &CappedEnts::Built(self.capped.clone()), &self.bits, bind, TOOL_FIXED)
     }
     fn key(&mut self, k: &str) -> &mut (Vec<u32>, Vec<u32>) {
         let k: Vec<u32> = k.chars().map(|c| c as u32).collect();
@@ -157,17 +165,23 @@ impl Parts {
     }
 }
 
-/// What the engine reads of an index: both prediction modes and the compatible words for several typed prefixes, the shared word lookup, without
-/// and with a pack layer over the core (the layer's tables are built from the core's).
-fn queries(t: &Toy, core: IndexCore) {
-    let capped = Arc::new(capped_of(&t.base, &t.dir, &t.lm));
-    assert!(capped.set_index(core));
+/// What the engine reads of a loaded file (`capped`: the capped core with its index): the capped entries of several readings, every
+/// reading's list as main caps it, the legal tails, decoding; both prediction modes and the compatible words for several typed prefixes, the
+/// shared word lookup; without and with a pack layer over the core (the layer's tables are built from the core's).
+fn queries(t: &Toy, capped: CappedCore) {
+    let capped = Arc::new(capped);
     for layer in [None, Some("ㄅㄚ-ㄇㄚ\t八馬\t-2\tacg\nㄆㄧㄚ\t啪\t-5\tacg\nㄇㄚ\t碼\t-3\tacg\n")] {
         let lex = match layer {
             None => t.base.clone(),
             Some(text) => Arc::new(t.base.with_layer(text).unwrap()),
         };
         let cl = CappedLexicon::layered(lex, capped.clone(), &t.lm, None).unwrap();
+        for syls in [vec!["ㄇㄚ"], vec!["ㄅㄚ"], vec!["ㄅㄚ", "ㄇㄚ"], vec!["ㄉㄚ", "ㄇㄚ", "ㄅㄚ"], vec!["ㄉㄚˇ"], vec!["ˇ"], vec!["ㄓ"]] {
+            let syls: Vec<String> = syls.into_iter().map(String::from).collect();
+            let _ = (cl.entries(&syls), cl.best_lp_with(&syls, "八", true), cl.best_lp_delta(&syls, "媽"));
+            let _ = crate::lm::decode(&cl, &syls, &t.lm, crate::lm::Profile::Chat, 4);
+        }
+        let _ = (cl.readings(&t.lm).count(), cl.legal(&t.lm));
         let idx = cl.predict_index(&t.lm);
         for keys in ["ㄅ", "ㄅㄚ", "ㄇ", "ㄇㄚ", "ㄉㄚˇ", "ㄅㄚ ㄇ", "ㄉ", "ㄓ", "ㄆㄧ"] {
             let units = units_of(keys);
@@ -183,7 +197,7 @@ fn queries(t: &Toy, core: IndexCore) {
 #[test]
 fn the_small_index_round_trips_and_a_mapped_file_reads_like_the_built_one() {
     let t = toy("roundtrip");
-    let p = Parts::of(&t.built);
+    let p = Parts::of(&t.built, &t.capped);
     // The premises the fixed input is there for.
     let names = |r: u32| t.base.reading_syllables(r as usize).join("-");
     let (ma, ba) = (t.base.find(&t.base.ids(&["ㄇㄚ".into()])).unwrap(), t.base.find(&t.base.ids(&["ㄅㄚ".into()])).unwrap());
@@ -197,44 +211,52 @@ fn the_small_index_round_trips_and_a_mapped_file_reads_like_the_built_one() {
     assert!(p.ents.iter().any(|e| e.wid == u32::MAX) && p.ents.iter().any(|e| e.wid != u32::MAX), "words the model has and words it lacks");
     assert!(p.keys.iter().any(|k| k.0.len() == 2) && p.keys.len() >= 5);
 
-    // In memory: the image loads, reads like the built index, and writes back the same bytes.
+    // In memory: the image loads, reads like the built index and the capped core it was built from, and writes back the same bytes.
     let loaded = t.load(t.image.clone()).unwrap();
-    assert_eq!(loaded.source(), "mmap");
-    t.built.same_as(&loaded).unwrap();
-    assert_eq!(encode(&loaded, &Bind::of(&t.base, &t.lm, &t.capped), TOOL_FIXED), t.image, "serialize(load(f)) == f");
-    assert_eq!(p.image(&Bind::of(&t.base, &t.lm, &t.capped)), t.image, "the tables written from the heap are the same bytes");
+    assert_eq!((loaded.source(), loaded.index_source()), ("mmap", "mmap"));
+    t.built.same_as(loaded.index().unwrap()).unwrap();
+    t.capped.same_as(&loaded).unwrap();
+    assert_eq!(encode(&loaded, loaded.index().unwrap(), &Bind::of(&t.base, &t.lm), TOOL_FIXED), t.image, "serialize(load(f)) == f");
+    assert_eq!(p.image(&Bind::of(&t.base, &t.lm)), t.image, "the tables written from the heap are the same bytes");
     queries(&t, loaded);
 
     // From a file, through the engine's own entry: mapped, a view as long as the section.
     let path = t.dir.join(FILE);
     crate::lexbin::write_atomic(&path, &t.image).unwrap();
-    let mapped = open(&path, t.base.clone(), &t.lm, &t.capped).unwrap();
-    let Ents::Mapped { n, .. } = mapped.tables().0 else { panic!("a mapped index reads its entries from the image") };
+    let mapped = open(&path, t.base.clone(), &t.lm, None).unwrap();
+    let Ents::Mapped { n, .. } = mapped.index().unwrap().tables().0 else { panic!("a mapped index reads its entries from the image") };
     assert_eq!(*n, seg(&t.image, SEG_ENTS).1 / ENT_BYTES);
-    t.built.same_as(&mapped).unwrap();
-    let capped = capped_of(&t.base, &t.dir, &t.lm);
-    crate::engine::attach_predidx(&t.base, &capped, &t.dir, &t.lm).unwrap();
-    assert_eq!(capped.index().map(|i| i.source()), Some("mmap"));
+    let CappedEnts::Mapped { n, .. } = mapped.tables().0 else { panic!("a mapped capped core reads its entries from the image") };
+    assert_eq!((*n, *n), (seg(&t.image, SEG_CAPPED_ENTS).1 / CAPPED_ENT_BYTES, t.base.core_ents()));
+    t.built.same_as(mapped.index().unwrap()).unwrap();
+    crate::engine::capped_core_streamed(&t.base, &t.dir, &t.lm, None).unwrap().same_as(&mapped).unwrap();
+    // The engine's own entry: with the file there the capped core is the file's.
+    let load = |base: &Lexicon| crate::engine::load_capped_core(base, &t.dir, &t.lm, Some(&no_demote()));
+    let capped = load(&t.base).unwrap();
+    assert_eq!((capped.source(), capped.index_source()), ("mmap", "mmap"));
+    t.capped.same_as(&capped).unwrap();
 
     // A lexicon built from the text with the file there: refused, not skipped.
     let text = Arc::new(crate::engine::load_lexicon_core_text(&t.dir, true).unwrap());
-    let text_capped = capped_of(&text, &t.dir, &t.lm);
-    assert_eq!(crate::engine::attach_predidx(&text, &text_capped, &t.dir, &t.lm), Err(PredidxError::LexiconNotMapped));
-    assert!(text_capped.index().is_none());
+    assert_eq!(load(&text).err(), Some(Some(PredidxError::LexiconNotMapped)));
 
-    // No file: nothing attached, the index is built on first use. A dangling link of that name is a file that cannot be opened.
+    // No file: capped from the two overlay files, the index built on first use; without one of them that is a failure of its own (no kind).
+    // A dangling link of the file's name is a file that cannot be opened.
     std::fs::remove_file(&path).unwrap();
-    let capped = capped_of(&t.base, &t.dir, &t.lm);
-    crate::engine::attach_predidx(&t.base, &capped, &t.dir, &t.lm).unwrap();
-    assert!(capped.index().is_none());
+    let capped = load(&t.base).unwrap();
+    assert!(capped.source() == "text" && capped.index().is_none());
+    t.capped.same_as(&capped).unwrap();
+    std::fs::rename(t.dir.join("names-add.tsv"), t.dir.join("names-add.bak")).unwrap();
+    assert_eq!(load(&t.base).err(), Some(None), "no names-add.tsv to cap from");
+    std::fs::rename(t.dir.join("names-add.bak"), t.dir.join("names-add.tsv")).unwrap();
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(t.dir.join("no-such.sjpi"), &path).unwrap();
-        assert_eq!(crate::engine::attach_predidx(&t.base, &capped, &t.dir, &t.lm), Err(PredidxError::Io), "a dangling link");
+        assert_eq!(load(&t.base).err(), Some(Some(PredidxError::Io)), "a dangling link");
         std::fs::remove_file(&path).unwrap();
     }
     std::fs::write(&path, b"").unwrap();
-    assert_eq!(crate::engine::attach_predidx(&t.base, &capped, &t.dir, &t.lm), Err(PredidxError::Size), "an empty file");
+    assert_eq!(load(&t.base).err(), Some(Some(PredidxError::Size)), "an empty file");
 }
 
 #[test]
@@ -244,6 +266,10 @@ fn container_hash_and_binding_cases() {
     assert_eq!(t.raw(|b| b.truncate(HEADER_LEN - 1)), Some(E::Size));
     assert_eq!(t.raw(|b| b[0] = b'X'), Some(E::Magic));
     assert_eq!(t.raw(|b| put32(b, 8, VERSION + 1)), Some(E::Version));
+    // A file of version 1: its header is 296 bytes, shorter than this version's, and it is refused for its version whatever its length.
+    assert_eq!(t.raw(|b| put32(b, 8, 1)), Some(E::Version), "version 1");
+    assert_eq!(t.raw(|b| { put32(b, 8, 1); b.truncate(296) }), Some(E::Version), "version 1, as short as its header");
+    assert_eq!(t.raw(|b| b.truncate(11)), Some(E::Size), "too short to say its version");
     assert_eq!(t.raw(|b| b[TOOL_AT] = 1), Some(E::Header), "a control character in the tool string");
     assert_eq!(t.raw(|b| b[TOOL_AT + TOOL_MAX - 1] = b'x'), Some(E::Header), "a byte after the tool string");
     assert_eq!(t.raw(|b| put32(b, 12, TOOL_MAX as u32 + 1)), Some(E::Header), "a tool string longer than its field");
@@ -257,7 +283,7 @@ fn container_hash_and_binding_cases() {
     assert_eq!(t.raw(|b| b.extend([0; 8])), Some(E::Layout), "bytes after the last section");
     assert_eq!(t.raw(|b| b.truncate(b.len() - 4)), Some(E::Layout), "the last section cut short");
     // The hash guards the whole file, the header too.
-    for at in [HEADER_LEN + 3, LM_HASH_AT, t.image.len() - 1] {
+    for at in [HEADER_LEN + 3, LM_HASH_AT, CAP_HASH_AT, seg(&t.image, SEG_CAPPED_ENTS).0 + 9, t.image.len() - 1] {
         let mut b = t.image.clone();
         b[at] ^= 0x10;
         assert_eq!(t.load(b).err(), Some(E::Hash), "byte {at} changed, the hash not recomputed");
@@ -268,28 +294,40 @@ fn container_hash_and_binding_cases() {
     assert_eq!(t.raw(|b| b[LEX_HASH_AT..LEX_HASH_AT + 32].fill(0)), Some(E::ZeroLexHash));
     assert_eq!(t.raw(|b| b[LEX_HASH_AT] ^= 1), Some(E::LexHash));
     assert_eq!(t.raw(|b| b[LM_HASH_AT + 31] ^= 1), Some(E::LmHash));
-    assert_eq!(t.raw(|b| b[CAP_HASH_AT + 7] ^= 1), Some(E::CapBits));
+    // The header's hash of the capping bits is what the builder's capped core says, and nothing is held against it any more (version 1
+    // compared it with the capped core the caller had built from this run's overlay files; now the capped core is the file's own, its bits
+    // a section under the content hash): a file with another value there loads, to the same capped core.
+    assert_eq!(t.image[CAP_HASH_AT..CAP_HASH_AT + 32], t.capped.cap_bits_sha256());
+    let mut b = t.image.clone();
+    b[CAP_HASH_AT + 7] ^= 1;
+    rehash(&mut b);
+    t.capped.same_as(&t.load(b).unwrap()).unwrap();
     // The same fields against what another run loaded.
     let image = || Arc::new(Image::Owned(t.image.clone().into_boxed_slice()));
     let text = Arc::new(crate::engine::load_lexicon_core_text(&t.dir, true).unwrap());
-    assert_eq!(load(image(), text.clone(), &t.lm, &capped_of(&text, &t.dir, &t.lm)).err(), Some(E::LexiconNotMapped), "a lexicon built from the text");
+    assert_eq!(load(image(), text.clone(), &t.lm, None).err(), Some(E::LexiconNotMapped), "a lexicon built from the text");
     let other_dir = write_dir("container-other", &format!("{BASE}ㄆㄚ 怕 -3\n"));
     let other = mapped_base(&other_dir);
-    assert_eq!(load(image(), other.clone(), &t.lm, &capped_of(&other, &other_dir, &t.lm)).err(), Some(E::LexHash), "another lexicon file");
+    assert_eq!(load(image(), other.clone(), &t.lm, None).err(), Some(E::LexHash), "another lexicon file");
     std::fs::remove_dir_all(&other_dir).unwrap();
     let lm2 = toy_lm_with(3);
-    assert_eq!(load(image(), t.base.clone(), &lm2, &capped_of(&t.base, &t.dir, &lm2)).err(), Some(E::LmHash), "another model");
-    // The capping bits: the engine's streamed cap and the cap built from the files' text are the same bits; one more overlay word (what the
-    // evaluation CLI's --extra-overlay adds) is not, and neither is an unseen ceiling.
-    let demote = crate::lm::Demote::parse("").unwrap();
+    assert_eq!(load(image(), t.base.clone(), &lm2, None).err(), Some(E::LmHash), "another model");
+    // The capped core a file gives is the one the engine's streamed cap and the cap built from the files' text give, field by field; with
+    // one more overlay word (what the evaluation CLI's --extra-overlay adds) or an unseen ceiling it is another, which no file is built from
+    // (`CappedCore::tables`) and no loader can be handed.
+    let demote = no_demote();
     let overlay = crate::engine::capping_overlay(&t.dir, "").unwrap();
-    let same = CappedCore::build(&t.base, &overlay, "", &t.lm, Some(&demote), None);
-    assert_eq!(same.cap_bits_sha256(), t.capped.cap_bits_sha256());
-    assert!(load(image(), t.base.clone(), &t.lm, &same).is_ok());
+    let loaded = t.load(t.image.clone()).unwrap();
+    CappedCore::build(&t.base, &overlay, "", &t.lm, Some(&demote), None).same_as(&loaded).unwrap();
     let extra = CappedCore::build(&t.base, &format!("{overlay}ㄅㄚ\t巴\t-3\tx\n"), "", &t.lm, Some(&demote), None);
-    assert_eq!(load(image(), t.base.clone(), &t.lm, &extra).err(), Some(E::CapBits), "an extra overlay word");
+    assert!(extra.same_as(&loaded).is_err(), "an extra overlay word");
     let ceil = CappedCore::build(&t.base, &overlay, "", &t.lm, Some(&demote), Some(0.5));
-    assert_eq!(load(image(), t.base.clone(), &t.lm, &ceil).err(), Some(E::UnseenCeil), "this run has an unseen ceiling");
+    assert!(ceil.same_as(&loaded).is_err(), "an unseen ceiling");
+    // The demote table is this run's, resolved on the mapped entries: a row that names an entry, and one that names none.
+    let with_demote = crate::lm::Demote::parse("ㄇㄚ\t馬\t0.5\tx\ty\n*\t不在\t0.5\tx\ty\n").unwrap();
+    let loaded = load(image(), t.base.clone(), &t.lm, Some(&with_demote)).unwrap();
+    crate::engine::capped_core_streamed(&t.base, &t.dir, &t.lm, Some(&with_demote)).unwrap().same_as(&loaded).unwrap();
+    assert!(loaded.same_as(&t.capped).is_err(), "premise: the table changes the capped core's demotions");
 }
 
 /// The serialization the capping bits are hashed in is fixed: tag, length, words, for the three vectors in order.
@@ -320,7 +358,7 @@ fn rd_to_lex_cases() {
 fn entry_cases() {
     use PredidxError as E;
     let t = toy("ents");
-    let p = Parts::of(&t.built);
+    let p = Parts::of(&t.built, &t.capped);
     let (n_rd, n_words, last) = (p.rd.len() as u32, t.base.core_word_count() as u32, p.ents.len() - 1);
     assert_eq!(t.case(|p| p.ents[last].rd = n_rd), Some(E::EntReading));
     assert_eq!(t.case(|p| p.ents[last].wix = n_words), Some(E::EntWord));
@@ -358,6 +396,79 @@ fn entry_cases() {
     assert_eq!(t.case(|p| { p.ents.pop(); }), Some(E::EntWords), "an entry short");
 }
 
+/// The two sections of the capped core (docs/spec/prediction-index-binary.md §4): one bad file per check, the hash recomputed.
+#[test]
+fn capped_section_cases() {
+    use PredidxError as E;
+    let t = toy("capped");
+    let p = Parts::of(&t.built, &t.capped);
+    let n = t.base.core_ents();
+    assert!(p.capped.len() == n && n % 64 != 0 && p.bits.len() == 1, "premise: {n} entry positions, one word of bits with spare ones");
+    let range_of = |syl: &str| t.base.range(t.base.find(&t.base.ids(&[syl.into()])).unwrap());
+    let (ma, ba) = (range_of("ㄇㄚ"), range_of("ㄅㄚ"));
+    let word = |e: &crate::Ent| t.base.str_at(e.off, e.len).to_string();
+    assert!(ma.len() >= 2 && ba.len() >= 2 && p.capped[ma.start].score > p.capped[ma.end - 1].score, "premise: two readings with several entries, ㄇㄚ's scores not all one");
+    assert!(ba.clone().all(|q| word(&p.capped[q]) != word(&p.capped[ma.start])), "premise: ㄇㄚ's best word is no word of ㄅㄚ");
+    // The sections' lengths.
+    assert_eq!(t.case(|p| { p.capped.pop(); }), Some(E::CappedLen), "one entry (16 bytes) short");
+    assert_eq!(t.case(|p| p.capped.push(p.capped[0])), Some(E::CappedLen), "one entry more");
+    assert_eq!(t.case(|p| p.capped.clear()), Some(E::CappedLen));
+    assert_eq!(t.case(|p| p.bits.push(0)), Some(E::CapBitsLen), "one word more");
+    assert_eq!(t.case(|p| p.bits.clear()), Some(E::CapBitsLen));
+    assert_eq!(t.case(|p| p.bits[0] |= 1 << 63), Some(E::CapBitsSpare), "a bit past the last entry position");
+    assert_eq!(t.case(|p| p.bits[0] |= 1 << n), Some(E::CapBitsSpare), "the first spare bit");
+    assert_eq!(t.case(|p| p.bits[0] ^= 1 << (n - 1)), None, "the last entry's own bit is any bit");
+    // The scores.
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(t.case(|p| p.capped[ma.start + 1].score = bad), Some(E::CappedScore), "{bad}");
+    }
+    assert_eq!(t.case(|p| p.capped.swap(ma.start, ma.end - 1)), Some(E::CappedOrder), "a reading whose scores ascend");
+    assert_eq!(t.case(|p| p.capped[ma.end - 1].score = p.capped[ma.start].score + 1.0), Some(E::CappedOrder));
+    assert_eq!(t.case(|p| p.capped[ma.start + 1].score = p.capped[ma.start].score), None, "equal scores are in order");
+    // The strings: another reading's word, a length one more (the string then ends inside the next character or past the pool), two
+    // readings that trade an entry, one word twice.
+    let other = (p.capped[ba.start].off, p.capped[ba.start].len);
+    assert_eq!(t.case(|p| (p.capped[ma.start].off, p.capped[ma.start].len) = other), Some(E::CappedEntry), "a word of another reading");
+    assert_eq!(t.case(|p| p.capped[ma.start].len += 1), Some(E::CappedEntry), "a length one more");
+    assert_eq!(t.case(|p| p.capped[n - 1].len += 1), Some(E::CappedEntry), "the last entry, a length one more");
+    assert_eq!(t.case(|p| p.capped[0].off = u32::MAX), Some(E::CappedEntry), "an offset past the pool");
+    let trade = |p: &mut Parts| {
+        let (a, b) = ((p.capped[ma.start].off, p.capped[ma.start].len), (p.capped[ba.start].off, p.capped[ba.start].len));
+        ((p.capped[ma.start].off, p.capped[ma.start].len), (p.capped[ba.start].off, p.capped[ba.start].len)) = (b, a);
+    };
+    assert_eq!(t.case(trade), Some(E::CappedEntry), "two readings trade an entry (the scores stay)");
+    let twice = (p.capped[ma.start].off, p.capped[ma.start].len);
+    assert_eq!(t.case(|p| (p.capped[ma.start + 1].off, p.capped[ma.start + 1].len) = twice), Some(E::CappedEntry), "one word twice, another missing");
+    // A reading's entries in another order with their scores still descending is the cap's own freedom.
+    let tie = |p: &mut Parts| {
+        let s = p.capped[ma.start].score;
+        p.capped[ma.clone()].iter_mut().for_each(|e| e.score = s);
+        p.capped[ma.clone()].reverse();
+    };
+    assert_eq!(t.case(tie), None, "re-ordered within a reading");
+    assert_eq!(t.case(|_| ()), None, "the unchanged tables load");
+}
+
+/// A lexicon core of exactly 64 entry positions: the last word of the overlay bits has no spare bit, and its top bit is an entry's.
+#[test]
+fn a_core_of_64_entries_has_no_spare_overlay_bit() {
+    let more: String = (0..48u32).map(|i| format!("ㄆㄚ {} -{}\n", char::from_u32(0x4E00 + i).unwrap(), 5.0 + i as f64 / 100.0)).collect();
+    let dir = write_dir("sixty-four", &format!("{BASE}{more}"));
+    let (base, lm) = (mapped_base(&dir), toy_lm_with(2));
+    assert_eq!(base.core_ents(), 64, "premise");
+    let capped = capped_of(&base, &dir, &lm);
+    let built = capped.index_core(base.clone(), &lm);
+    let load_parts = |p: &Parts| load(Arc::new(Image::Owned(p.image(&Bind::of(&base, &lm)).into_boxed_slice())), base.clone(), &lm, None).err();
+    let mut p = Parts::of(&built, &capped);
+    assert_eq!((p.bits.len(), load_parts(&p)), (1, None));
+    p.bits[0] ^= 1 << 63;
+    assert_eq!(load_parts(&p), None, "bit 63 is the last entry's");
+    p.bits.push(0);
+    assert_eq!(load_parts(&p), Some(PredidxError::CapBitsLen));
+    assert_eq!(build_image_with(&dir, &lm, TOOL_FIXED).unwrap(), encode(&capped, &built, &Bind::of(&base, &lm), TOOL_FIXED));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `Lm::word_ids` is `Lm::word_id` word by word, whatever the order of the words: ascending (the lexicon's words by number, one walk),
 /// descending, repeated, the markers, words the model lacks.
 #[test]
@@ -379,7 +490,7 @@ fn word_ids_are_word_id_of_each_word() {
 fn prefix_and_bucket_cases() {
     use PredidxError as E;
     let t = toy("prefix");
-    let p = Parts::of(&t.built);
+    let p = Parts::of(&t.built, &t.capped);
     let n = p.ents.len() as u32;
     let first_of = |e: &Ent| t.base.reading_syllables(p.rd[e.rd as usize] as usize)[0].to_string();
     assert_eq!(t.case(|p| p.keys = vec![(Vec::new(), Vec::new()); MAX_KEYS]), Some(E::PrefixCount));
@@ -490,7 +601,8 @@ fn random_mutations_are_refused_or_safe_within_the_time_limit() {
 
 /// The derivation is pinned: the image of the fixed input (the small lexicon, the model made here, a fixed tool string) is these bytes. A
 /// change to how the tables are derived or laid out moves this hash; then `DERIVE_VERSION` goes up by one with it (and files of the old
-/// version are refused). Built twice, the same bytes.
+/// version are refused). Built twice, the same bytes. (Version 2 of the format, with the capped entries and the overlay bits in the file,
+/// made the derivation version 2 and moved the hash from c296b646….)
 #[test]
 fn the_fixed_input_builds_the_pinned_image() {
     let t = toy("pinned");
@@ -499,7 +611,7 @@ fn the_fixed_input_builds_the_pinned_image() {
     assert_eq!(image, t.image);
     // The scores are log10 of counts: pinned where the other float goldens are made (macOS); elsewhere the last bit is the platform's.
     if cfg!(target_os = "macos") {
-        assert_eq!((DERIVE_VERSION, crate::eval::sha256_hex(&image).as_str()), (1, "c296b646c1e70a5db33ebca04cb6f98c000d58a9050092ed23c2ec71a2e50aed"), "the derivation changed: add one to DERIVE_VERSION and pin the new hash");
+        assert_eq!((DERIVE_VERSION, crate::eval::sha256_hex(&image).as_str()), (2, "e457c7448ac7ae3133b51ceeaef61dcbde93ef192a9e362e066867f7df37268a"), "the derivation changed: add one to DERIVE_VERSION and pin the new hash");
     }
     // Without the lexicon file there is nothing to bind to.
     std::fs::remove_file(t.dir.join(crate::engine::LEXICON_BIN_FILE)).unwrap();
@@ -543,31 +655,36 @@ fn the_shipped_index_mapped_equals_the_index_built() {
     let by_wix = || (0..base.core_word_count() as u32).map(|w| base.word_by_wix(w));
     assert_eq!(lm.word_ids(by_wix()), by_wix().map(|w| lm.word_id(w).unwrap_or(u32::MAX)).collect::<Vec<u32>>(), "the one walk gives every word its model id");
     let image = build_image(&d, &lm_path).unwrap();
-    assert_eq!(image, encode(&built, &Bind::of(&base, &lm, &capped), TOOL), "two builds, the same bytes");
+    assert_eq!(image, encode(&capped, &built, &Bind::of(&base, &lm), TOOL), "two builds, the same bytes");
     println!("predidx: the shipped image is {} bytes", image.len());
-    for (name, (off, len)) in ["ents", "rd_to_lex", "key_chars", "key_tab", "buckets"].iter().zip(container(&image).unwrap()) {
+    for (name, (off, len)) in ["ents", "rd_to_lex", "key_chars", "key_tab", "buckets", "capped_ents", "cap_bits"].iter().zip(container(&image).unwrap()) {
         println!("predidx: section {name} at {off}, {len} bytes");
     }
     assert!((image.len() as u64) * 2 <= MAX_FILE, "the cap stays at least twice the shipped file");
     let path = d.join(FILE);
     crate::lexbin::write_atomic(&path, &image).unwrap();
     let start = std::time::Instant::now();
-    let mapped = open(&path, base.clone(), &lm, &capped).unwrap();
+    let mapped = open(&path, base.clone(), &lm, Some(&demote)).unwrap();
     println!("predidx: the shipped file opened and checked in {:?}", start.elapsed());
-    let Ents::Mapped { n, .. } = mapped.tables().0 else { panic!("a mapped index reads its entries from the image") };
+    let Ents::Mapped { n, .. } = mapped.index().unwrap().tables().0 else { panic!("a mapped index reads its entries from the image") };
     assert_eq!(*n, seg(&image, SEG_ENTS).1 / ENT_BYTES);
-    assert_eq!(mapped.source(), "mmap");
-    built.same_as(&mapped).unwrap();
+    let CappedEnts::Mapped { n, .. } = mapped.tables().0 else { panic!("a mapped capped core reads its entries from the image") };
+    assert_eq!((*n, *n), (seg(&image, SEG_CAPPED_ENTS).1 / CAPPED_ENT_BYTES, base.core_ents()));
+    assert_eq!((mapped.source(), mapped.index_source()), ("mmap", "mmap"));
+    built.same_as(mapped.index().unwrap()).unwrap();
+    // The capped core read from the file against the one capped here from the two overlay files: every entry (offset, length, the score's
+    // bits), the overlay bits and their hash, the demotions resolved from the shipped table, and the fields the engine's cap leaves empty.
+    capped.same_as(&mapped).unwrap();
     drop(mapped);
     // Every entry one word (its model id with it; score, length, reading and so the order untouched), the hash recomputed: on another
     // thread, refused within 5 s.
-    let mut p = Parts::of(&built);
+    let mut p = Parts::of(&built, &capped);
     let (w0, wid0) = (p.ents[0].wix, p.ents[0].wid);
     p.ents.iter_mut().for_each(|e| (e.wix, e.wid) = (w0, wid0));
-    let bad = p.image(&Bind::of(&base, &lm, &capped));
+    let bad = p.image(&Bind::of(&base, &lm));
     let (tx, rx) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let _ = tx.send(load(Arc::new(Image::Owned(bad.into_boxed_slice())), base, &lm, &capped).err());
+        let _ = tx.send(load(Arc::new(Image::Owned(bad.into_boxed_slice())), base, &lm, None).err());
     });
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).expect("an answer within 5 s"), Some(PredidxError::EntWords));
     worker.join().unwrap();
@@ -595,20 +712,20 @@ fn the_engine_maps_the_file_of_its_data_folder_or_fails_the_load() {
     };
     let (r, e) = loaded(true);
     r.unwrap();
-    assert_eq!((e.lexicon_source(), e.predidx_source(), e.predidx_error()), ("mmap", "mmap", None));
+    assert_eq!((e.lexicon_source(), e.predidx_source(), e.capped_source(), e.predidx_error()), ("mmap", "mmap", "mmap", None));
     let shared = Engine::new_shared(&e.share().unwrap(), Layout::Standard, Some((&root().join("data/packs"), 29))).unwrap();
-    assert_eq!(shared.predidx_source(), "mmap", "an engine built from shared parts keeps the source");
+    assert_eq!((shared.predidx_source(), shared.capped_source()), ("mmap", "mmap"), "an engine built from shared parts keeps the source");
     drop((shared, e));
     let (r, e) = loaded(false);
     r.unwrap();
-    assert_eq!(e.predidx_source(), "mmap", "the demote switch off");
+    assert_eq!((e.predidx_source(), e.capped_source()), ("mmap", "mmap"), "the demote switch off");
     drop(e);
     // An empty demote table.
     std::fs::remove_file(d.join("demote.tsv")).unwrap();
     std::fs::write(d.join("demote.tsv"), "").unwrap();
     let (r, e) = loaded(true);
     r.unwrap();
-    assert_eq!(e.predidx_source(), "mmap", "an empty demote.tsv");
+    assert_eq!((e.predidx_source(), e.capped_source()), ("mmap", "mmap"), "an empty demote.tsv");
     drop(e);
     // A damaged file, a dangling link: the load fails and says why.
     let mut bad = image.clone();
@@ -634,7 +751,7 @@ fn the_engine_maps_the_file_of_its_data_folder_or_fails_the_load() {
     std::fs::remove_file(&path).unwrap();
     let (r, e) = loaded(true);
     r.unwrap();
-    assert_eq!((e.lexicon_source(), e.predidx_source(), e.predidx_error()), ("text", "text", None));
+    assert_eq!((e.lexicon_source(), e.predidx_source(), e.capped_source(), e.predidx_error()), ("text", "text", "text", None));
     drop(e);
     std::fs::remove_dir_all(&d).unwrap();
 }

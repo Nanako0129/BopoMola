@@ -90,7 +90,7 @@ shasum -a 256 -c data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha
   || fail "data/lm/colloquial.sjlm or colloquial-attribution.tsv does not match its data/*.sha256; download sj-cl-2-69k again"
 # The one list of bundled models and their About-page names (docs/spec/models.md): hashes against data/*.sha256 and data/lm.
 scripts/check-models.sh build "$ROOT" || exit 1
-for f in data/lexicon/mcbpmf-data.txt data/lexicon/overlay-add.tsv data/lexicon/sandhi-add.tsv data/lexicon/names-add.tsv data/lexicon/mixed-words.tsv data/lexicon/english.tsv data/lexicon/demote.tsv data/lexicon/variant-order.tsv data/lexicon/std-exempt.tsv data/lexicon/rerank-protect.tsv data/lexicon/word-boost.tsv data/lexicon/digits.tsv data/packs/acg-add.tsv data/packs/acg-sources.tsv data/packs/acg.json data/packs/it-add.tsv data/packs/it-sources.tsv data/packs/it.json data/packs/beauty-add.tsv data/packs/beauty-sources.tsv data/packs/beauty.json data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-sources.tsv data/packs/medical.json data/packs/quotes-add.tsv data/packs/quotes.json LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/Sparkle-MIT.txt LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt; do
+for f in data/lexicon/mcbpmf-data.txt data/lexicon/overlay-add.tsv data/lexicon/sandhi-add.tsv data/lexicon/names-add.tsv data/lexicon/mixed-words.tsv data/lexicon/english.tsv data/lexicon/demote.tsv data/lexicon/variant-order.tsv data/lexicon/std-exempt.tsv data/lexicon/rerank-protect.tsv data/lexicon/word-boost.tsv data/lexicon/digits.tsv data/packs/acg-add.tsv data/packs/acg-sources.tsv data/packs/acg.json data/packs/it-add.tsv data/packs/it-sources.tsv data/packs/it.json data/packs/beauty-add.tsv data/packs/beauty-sources.tsv data/packs/beauty.json data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-protect.tsv data/packs/medical-sources.tsv data/packs/medical.json data/packs/legal-add.tsv data/packs/legal-boost.tsv data/packs/legal-protect.tsv data/packs/legal-sources.tsv data/packs/legal.json data/packs/quotes-add.tsv data/packs/quotes.json LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/Sparkle-MIT.txt LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt; do
   [ -f "$f" ] || fail "$f is missing"
 done
 
@@ -239,13 +239,13 @@ cp data/packs/it-add.tsv data/packs/it-sources.tsv data/packs/it.json "$RES/pack
 cp data/packs/beauty-add.tsv data/packs/beauty-sources.tsv data/packs/beauty.json "$RES/packs/"
 # The meme pack (docs/spec/lexicon-and-packs.md §4.4, §9.3), same arrangement (build inputs meme-allow.tsv, meme-collisions.tsv and meme-extra-readings.tsv stay out). CC BY-SA 4.0: its paragraph is in the attribution file below.
 cp data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json "$RES/packs/"
-# The medical pack (docs/spec/lexicon-and-packs.md §4.4), same arrangement plus the pack's word-boost table medical-boost.tsv (build inputs medical-manual.tsv, medical-exclude.tsv,
-# medical-collisions.tsv and medical-readings.tsv stay out). Off until chosen, but always bundled: the four files are required inputs (the check above), and check-app.sh
+# The medical pack (docs/spec/lexicon-and-packs.md §4.4), same arrangement plus the pack's word-boost table medical-boost.tsv and protect table medical-protect.tsv (build inputs medical-manual.tsv, medical-exclude.tsv,
+# medical-collisions.tsv and medical-readings.tsv stay out). Off until chosen, but always bundled: the five files are required inputs (the check above), and check-app.sh
 # requires them in the bundle and checks them against medical.json, so a lost file fails the build instead of shipping a switch that loads nothing.
-cp data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-sources.tsv data/packs/medical.json "$RES/packs/"
+cp data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-protect.tsv data/packs/medical-sources.tsv data/packs/medical.json "$RES/packs/"
 # The law and regulation pack (docs/spec/lexicon-and-packs.md §4.4, §11), the same arrangement as the medical pack (build inputs legal-exclude.tsv, legal-collisions.tsv and legal-readings.tsv
-# stay out): off until chosen, always bundled, the four files required and checked by check-app.sh against legal.json.
-cp data/packs/legal-add.tsv data/packs/legal-boost.tsv data/packs/legal-sources.tsv data/packs/legal.json "$RES/packs/"
+# stay out): off until chosen, always bundled, the five files required and checked by check-app.sh against legal.json.
+cp data/packs/legal-add.tsv data/packs/legal-boost.tsv data/packs/legal-protect.tsv data/packs/legal-sources.tsv data/packs/legal.json "$RES/packs/"
 while IFS=$'\t' read -r mf _; do cp -L "data/lm/$mf" "$RES/"; done < data/models.tsv   # -L: the worktree's model may be a symlink; models.tsv is the one list
 cp data/models.tsv "$RES/"
 swift scripts/make-icon.swift "$RES/shanjie.tiff"
@@ -279,6 +279,8 @@ plutil -lint "$HELPER/Contents/Info.plist" >/dev/null
 
 cp LICENSE "$RES/LICENSES/LICENSE"
 cp LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt "$RES/LICENSES/"
+# The English table's sources (docs/spec/english-mixed.md §16.5): ESDB's notice, the Linguist and Homebrew licences, the Google Books Ngram attribution.
+cp LICENSES/ESDB-Copyright.txt LICENSES/Linguist-MIT.txt LICENSES/Homebrew-BSD-2-Clause.txt LICENSES/GoogleBooksNgram-CC-BY-3.0.txt "$RES/LICENSES/"
 # The Ministry of Education's notices of use for its two dictionaries (CC BY-ND 3.0 TW), whole, as their section 二 requires: the dictionaries decide which
 # words get the `colloq` rows of sandhi-add.tsv and overlay-add.tsv (docs/spec/decoder.md §8.7) and readings of overlay-add.tsv and std-exempt.tsv.
 cp LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt "$RES/LICENSES/"
@@ -441,6 +443,12 @@ colloquial.sjlm: the colloquial table (常談 SJ-CL-2-69K, the chat rerank's col
         Creative Commons Attribution 4.0 (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ ): 13,485 sentences.
   The counts are not the sentences: the table holds words and word-pair counts, no sentence text. No private conversation data.
   Attribution: Tatoeba contributors, the sources above; per-video and per-sentence attributions: LICENSES/colloquial-attribution.tsv.
+
+english.tsv also lists English words of other sources, each with count 1: the ESDB word list (notice: ESDB-Copyright.txt), the programming language
+names of GitHub Linguist (Linguist-MIT.txt), the formula names of Homebrew (Homebrew-BSD-2-Clause.txt), brand names of the name-suggestion-index (Taiwan and worldwide;
+notice below), and strings of Wikidata (CC0). The words of the ESDB list were ordered by the Google Books Ngram English 1-gram data (version 20120701,
+Copyright Google Inc., Creative Commons Attribution 3.0, https://creativecommons.org/licenses/by/3.0/ ; Michel et al., Science 331(6014), 2011); no
+count of it is in the table. Details: GoogleBooksNgram-CC-BY-3.0.txt.
 
 The program itself is Apache-2.0 (LICENSE); mcbpmf-data.txt is MIT
 (McBopomofo-MIT.txt). Details: data.md.

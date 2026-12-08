@@ -82,7 +82,7 @@ Each clip below was recorded unedited (BopoMola v0.9.1) inside a macOS virtual m
 flowchart LR
   K["Keystrokes and cursor context
 (up to 64 chars on same line)"] --> D["Whole-sentence decoder
-(every keystroke, 3.83 ms p95 on M1)
+(every keystroke, 3.28 ms p95 on M1)
 Bigram, trigram, word-class, KN models"]
   D -->|"Top 64 paths"| M["Local selection memory
 (per-context corrections
@@ -99,7 +99,7 @@ Background pass, no unseen words"]
 2. **Background semantic reranking**: On a typing pause or before commit, the ~30.57M-parameter character language model (`SJ-SR-10-31M`) reads up to 62 characters before the cursor and reranks the top 8 candidates without introducing unseen characters.
 3. **Local selection memory**: Corrections made in the candidate window and picks from prediction are saved per context inside the local app sandbox and never leave the device.
 
-On v1.0.0 measured on a MacBook Air M1, replaying `dev302` gives **3.83 ms** per-key p95 latency (both Chat and Formal profiles), **380 MB** (Chat) / **376 MB** (Formal) resident memory (RSS), and **95.0%** (Chat) / **95.7%** (Formal) whole-sentence accuracy. Full methodology and benchmark tables live at [bopomola.dev/how](https://bopomola.dev/how) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 ms** (Chat) / **3.33 ms** (Formal) per-key p95 latency, **382 MB** (Chat) / **378 MB** (Formal) resident memory (RSS), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. Full methodology and benchmark tables live at [bopomola.dev/how](https://bopomola.dev/how) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
 
 ---
 
@@ -111,8 +111,8 @@ On v1.0.0 measured on a MacBook Air M1, replaying `dev302` gives **3.83 ms** per
 | **Decoding & Profiles** | Per-keystroke whole-sentence decoding with pronunciation priors, tone-sandhi and colloquial reading support, and Chat / Formal profiles (automatic per-app switching or manual override) |
 | **Semantic Reranking** | Background ~30.57M-parameter character LM (`SJ-SR-10-31M`) reranking the top 8 candidates with selectable strength: Conservative, Standard, Aggressive, or Off |
 | **Prediction & Fuzzy Input** | Live next-word and multi-syllable prediction (`Tab` to enter, `↓` to expand); optional omit-finals prediction (initials-only or toneless); optional fuzzy pairs (`ㄣ`/`ㄥ`, `ㄓ`/`ㄗ`, `ㄔ`/`ㄘ`, `ㄕ`/`ㄙ`), adjacent-key tolerance on Standard layout, and single-symbol typo recovery |
-| **Mixed English** | Inline English without switching input modes (`Shift`-started words with completions and automatic detection when keys cannot form Bopomofo), canonical casing for 200+ brands and acronyms, 82 EN–ZH hybrid terms (`K書`, `CP值`), optional single-`Shift` toggle (left, right, or both on macOS), and optional auto-spacing |
-| **Lexicon & Domain Packs** | 6 built-in packs—Anime & Games, Tech & AI, Beauty & Skincare, Memes & Streaming, Movie Quotes and Medical & Drug Names (the last two off by default)—plus an 8,516-entry proper-noun layer |
+| **Mixed English** | Inline English without switching input modes (`Shift`-started words with completions and automatic detection when keys cannot form Bopomofo), canonical casing for 200+ brands and acronyms, 82 EN–ZH hybrid terms (84 readings, `K書`, `CP值`), optional single-`Shift` toggle (left, right, or both on macOS and Windows), and optional auto-spacing |
+| **Lexicon & Domain Packs** | 6 built-in packs on macOS—Anime & Games, Tech & AI, Beauty & Skincare, Memes & Streaming, Movie Quotes, and Medical & Drug Names (the last two off by default; 5 packs on Windows, excluding Medical & Drug Names)—plus an 8,516-entry proper-noun layer |
 | **Candidate Window & Memory** | Horizontal or vertical candidate window, light/dark appearance (plus Liquid Glass depth on macOS), per-context correction memory, 2–4 character word learning, and `⌘⌫` (macOS) to forget an entry |
 
 ---

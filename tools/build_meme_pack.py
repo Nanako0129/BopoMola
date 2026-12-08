@@ -23,9 +23,10 @@
 `--pack medical|legal`（醫學與藥品詞包、法律與法規詞包，docs/spec/lexicon-and-packs.md §10、§11）：預設關的詞包，另有自己的一套規則（`domain_main`，下面各段的差別）：
   兩棵樹的計數（--counts-all 整棵樹、--counts-domain 領域樹，各一個檔頭同美妝）加中文維基計數（--wiki-counts，tools/it_wiki_counts.py 的輸出）；用量門檻三條任一條過（整棵樹討論區 ≥ 3 且文章 ≥ 10、
   領域樹討論區 ≥ 2 且文章 ≥ 5、來源在 DOMAIN[tag]["wiki_src"] 的字串維基次數 ≥ 50）；讓不讓第一名比領域樹文章數、兩邊都 0 時比維基次數；基底與 overlay-add.tsv 已有的字串不收成列，
-  聊天第一名不是它而且勝過 X 的（讀音, 詞）收進 <pack>-boost.tsv；指定詞（手寫清單 <pack>-manual.tsv 第四欄 pin）跳過門檻與讓不讓第一名；衝突偵測「開」帶詞包與加分表。
+  聊天第一名不是它而且勝過 X 的（讀音, 詞）收進 <pack>-boost.tsv；指定詞（手寫清單 <pack>-manual.tsv 第四欄 pin）跳過門檻與讓不讓第一名，聊天或書面第一名不是它就收加分列；
+  衝突偵測「開」帶詞包、加分表與保護表。
   其他詞包逐包寫死（OTHER_PACKS）：medical＝acg,quotes,it,meme,beauty；legal＝再加 medical；解碼用的詞包 DOMAIN[tag]["decode"]。
-  輸出 <pack>-add.tsv、<pack>-boost.tsv、<pack>-sources.tsv、<pack>.json；報告（build/<pack>-pack/）<pack>-x.tsv（每個勝出的列的 X 與兩邊的數字，(c) 的例外讀它）、reading-check.tsv（走破音字路的詞與每個破音字的候選）、
+  輸出 <pack>-add.tsv、<pack>-boost.tsv、<pack>-protect.tsv（收進的指定詞，詞包開著時重排不得換掉）、<pack>-sources.tsv、<pack>.json；報告（build/<pack>-pack/）<pack>-x.tsv（每個勝出的列的 X 與兩邊的數字，(c) 的例外讀它）、reading-check.tsv（走破音字路的詞與每個破音字的候選）、
   words.txt（依四類比例抽 60）、words-all.txt、examples.txt（只有 medical）。解碼表叫 <pack>-x-decode.tsv（<pack>-x.tsv 是報告）。
   1. python3 tools/build_meme_pack.py --pack medical --cand A.tsv B.tsv --mainland M.tsv --legal-names L.tsv --emit-candidates
   2. ... --emit-x --counts-all CA1 --counts-domain CD1 --wiki-counts W1
@@ -737,8 +738,9 @@ def wins(w, x, nums, c2dom, wiki):
 def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(), pins=frozenset()):
     """新詞的規則（和 judge 同一套次序，換了比法）與加分表。xt：{(詞, 讀音): (聊天第一名, 書面第一名)}。
     新詞：同讀音只留領域樹文章多的（同數比整棵樹，再依字串；處置檔 `+` 列的兩個都留）；指定詞過了同讀音就收；聊天與書面都已經對的不收；X 是別的詞包的詞不收；其餘比用量。
-    加分表：詞庫讀音上聊天第一名不是它，指定詞就收，其餘 X 是別的詞包的詞不收、比用量勝過 X 才收。
-    回傳 (留下的新詞, 加分表 {(讀音, 詞): 備註}, 記錄 {(讀音, 詞): (X, 比法, 候選的數, X 的數, 一般或 pin)}, 丟掉的 [(詞, 原因, 對方, 候選數, 對方數)])。"""
+    加分表：詞庫讀音上聊天第一名不是它（指定詞：聊天或書面任一個第一名不是它），指定詞就收，其餘 X 是別的詞包的詞不收、比用量勝過 X 才收。
+    指定詞的記錄：聊天或書面任一個第一名不是它就記，X 是聊天第一名（聊天第一名就是它時是書面第一名）；firsts 另記每個指定詞每個讀音的 (聊天第一名, 書面第一名)，(c) 的例外依它分設定判斷。
+    回傳 (留下的新詞, 加分表 {(讀音, 詞): 備註}, 記錄 {(讀音, 詞): (X, 比法, 候選的數, X 的數, 一般或 pin)}, 丟掉的 [(詞, 原因, 對方, 候選數, 對方數)], firsts {(讀音, 詞): (聊天, 書面)})。"""
     best = {}
     for w in sorted(reading, key=lambda w: (-nums[w][2], -nums[w][0], w.encode())):
         best.setdefault(tuple(reading[w]), w)
@@ -746,7 +748,10 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
     def paired(w):
         rs = " ".join(reading[w])
         return any(r == rs and w in (a, b) and (b if w == a else a) in reading and " ".join(reading[b if w == a else a]) == rs for r, a, b in plus)
-    kept, dropped, rec, boost = [], [], {}, {}
+    kept, dropped, rec, boost, firsts = [], [], {}, {}, {}
+
+    def pin_x(w, x, f):
+        return x if x != w else f
     for w in bsorted(reading):
         rs = " ".join(reading[w])
         x, f = xt[(w, rs)]
@@ -755,8 +760,10 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
             dropped.append((w, "same_reading", win, nums[w][2], nums[win][2]))
         elif w in pins:
             kept.append(w)
-            if x != w:
-                rec[(rs, w)] = (x, "pin", nums[w][2], c2dom[x][0] if x in c2dom else 0, "pin")
+            firsts[(rs, w)] = (x, f)
+            if x != w or f != w:
+                px = pin_x(w, x, f)
+                rec[(rs, w)] = (px, "pin", nums[w][2], c2dom[px][0] if px in c2dom else 0, "pin")
         elif x == w and f == w:
             dropped.append((w, "already_right", x, nums[w][2], nums[w][2]))
         elif x == w:
@@ -772,12 +779,14 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
                 dropped.append((w, "x_not_fewer" if how == "domain" else "x_not_fewer_wiki", x, cn, xn))
     for w in bsorted(lexrd):
         for r in lexrd[w]:
-            x = xt[(w, r)][0]
-            if x == w:
+            x, f = xt[(w, r)]
+            if x == w and (w not in pins or f == w):
                 continue
             if w in pins:
-                boost[(r, w)] = f"pin; X={x}"
-                rec[(r, w)] = (x, "pin", nums[w][2], c2dom[x][0] if x in c2dom else 0, "pin")
+                px = pin_x(w, x, f)
+                firsts[(r, w)] = (x, f)
+                boost[(r, w)] = f"pin; X={px}"
+                rec[(r, w)] = (px, "pin", nums[w][2], c2dom[px][0] if px in c2dom else 0, "pin")
             elif x in packwords:
                 dropped.append((w, "boost_x_other_pack", x, nums[w][2], c2dom.get(x, (0, 0))[0]))
             else:
@@ -787,12 +796,28 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
                     rec[(r, w)] = (x, how, cn, xn, "general")
                 else:
                     dropped.append((w, "boost_x_not_fewer" if how == "domain" else "boost_x_not_fewer_wiki", x, cn, xn))
-    return kept, boost, rec, dropped
+    return kept, boost, rec, dropped, firsts
 
 
 def boost_text(tag, boost):
     """加分表：照 word-boost.tsv 的欄位（`詞<TAB>讀音<TAB>base<TAB>備註`），依讀音與詞的位元組排序。"""
     return BOOST_HEAD.format(tag=tag) + "".join(f"{w}\t{r}\tbase\t{boost[(r, w)]}\n" for r, w in sorted(boost, key=lambda k: (k[0].encode(), k[1].encode())))
+
+
+PROTECT_HEAD = ("# Rerank-protect table of the {tag} pack (docs/spec/lexicon-and-packs.md §2.12, §10); loaded only while the pack is on, same columns as\n"
+                "# data/lexicon/rerank-protect.tsv: the pack's pinned words, which the semantic rerank may not take out of the n-gram's first choice.\n")
+
+
+def protect_text(tag, words, reading, boost, firsts):
+    """`<pack>-protect.tsv`：每個收進來的指定詞一列（詞包列的指定詞用它的讀音，加分表的指定詞每個加分讀音一列），依讀音與詞的位元組排序；
+    備註 `pin; X=<聊天第一名，聊天第一名就是它時書面第一名>`，兩個都是它自己時只寫 `pin`。firsts：judge_domain 的 {(讀音, 詞): (聊天, 書面)}，只有指定詞。"""
+    keys = {(" ".join(reading[w]), w) for w in words if (" ".join(reading[w]), w) in firsts} | {k for k in boost if k in firsts}
+
+    def note(r, w):
+        x, f = firsts[(r, w)]
+        px = x if x != w else f
+        return "pin" if px == w else f"pin; X={px}"
+    return PROTECT_HEAD.format(tag=tag) + "".join(f"{w}\t{r}\t{note(r, w)}\n" for r, w in sorted(keys, key=lambda k: (k[0].encode(), k[1].encode())))
 
 
 def boost_pairs(path):
@@ -806,6 +831,9 @@ def domain_decoder(tag, packs_dir=PACKS, names=None):
     names：開哪些詞包，預設 DOMAIN[tag]["decode"]；法律詞包的第二組衝突偵測給 DOMAIN["legal"]["decode_alt"]（只開預設詞包）。
     ponytail: `--packs medical|legal` 要評測 CLI 有這兩個位元（PR-0）；沒有時真解碼會被 CLI 拒絕，單元測試用假解碼器。"""
     names = DOMAIN[tag]["decode"] if names is None else names
+    # The protect table travels with the pack files (PACK-PROTECT). These decodes run the n-gram only (no --tinylm), so the table changes no first
+    # place here: the n-gram's first choice holding a protected word is what the app keeps once the word is protected (the rerank may not replace it).
+    suffixes = ("-add.tsv", "-boost.tsv", "-protect.tsv")
     for name in names:
         if not os.path.exists(os.path.join(packs_dir, name + "-add.tsv")):
             raise SystemExit(f"{packs_dir}/{name}-add.tsv is missing (the shipping decode needs the {', '.join(names)} packs)")
@@ -813,11 +841,11 @@ def domain_decoder(tag, packs_dir=PACKS, names=None):
     def decode(pairs, profile, pack=None):
         with tempfile.TemporaryDirectory() as d:
             for name in names:
-                for suffix in ("-add.tsv", "-boost.tsv"):
+                for suffix in suffixes:
                     if os.path.exists(os.path.join(packs_dir, name + suffix)):
                         shutil.copy(os.path.join(packs_dir, name + suffix), os.path.join(d, name + suffix))
             if pack:
-                for suffix in ("-add.tsv", "-boost.tsv"):
+                for suffix in suffixes:
                     if os.path.exists(os.path.join(pack, tag + suffix)):
                         shutil.copy(os.path.join(pack, tag + suffix), os.path.join(d, tag + suffix))
             rows, dump = os.path.join(d, "rows.txt"), os.path.join(d, "dump.txt")
@@ -858,7 +886,7 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
     reading = {w: r for w, r in reading.items() if w not in gone}
     lexrd = {w: r for w, r in lexrd.items() if w not in exclude}
     plus = [(r[0], r[1], r[2][1:]) for r in (B.read_tsv(collisions_tsv) if os.path.exists(collisions_tsv) else []) if r[2].startswith("+")]
-    words, boost, rec, dropped = judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus, pins)
+    words, boost, rec, dropped, firsts = judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus, pins)
     reasons = collections.Counter(d[1] for d in dropped)
     rank = B.collision_rank(B.read_tsv(collisions_tsv) if os.path.exists(collisions_tsv) else [])
     existing = frozenset(base_over) | hard | packwords
@@ -866,16 +894,22 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
     ldrop, bdrop = [], 0
 
     def exempt(r, w, prof, o):
-        # A word that won on the count is exempt only in chat (the profile it was compared in); a pin displacing its own recorded X is never (c),
-        # in either profile (§10 指定詞: 指定就是要它在這個讀音勝出).
+        # A word that won on the count is exempt only in chat (the profile it was compared in), displacing its recorded X. A pin is exempt per
+        # profile (§10 指定詞, PACK-PROTECT): displacing its own chat first choice in chat, or its own formal first choice in formal, is never (c).
+        if (r, w) in firsts:
+            return o == firsts[(r, w)][0 if prof == "chat" else 1]
         if (r, w) not in rec or rec[(r, w)][0] != o:
             return False
-        return prof == "chat" or rec[(r, w)][4] == "pin"
+        return prof == "chat"
 
     def with_boost(pack_dir_):
+        # The round's boost table and protect table (from the words and boost rows still standing). The decodes are n-gram only, so the protect
+        # table does not move a first place there; it is written so the folder holds the round's pack as it would ship.
         if pack_dir_:
             with open(os.path.join(pack_dir_, f"{tag}-boost.tsv"), "w", encoding="utf-8", newline="\n") as f:
                 f.write(boost_text(tag, boost))
+            with open(os.path.join(pack_dir_, f"{tag}-protect.tsv"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(protect_text(tag, words, reading, boost, firsts))
         return pack_dir_
     for _ in range(B.LEXICON_RULE_ROUNDS):
         order = B.ordered(words, lambda w: len(pos) - pos[w], rank, reading)
@@ -918,6 +952,7 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
     tally = collections.Counter(classes.get(w, "unclassified") for w in shipped)
     content = tuple(dict.fromkeys(DOMAIN[tag]["classes"].values()))
     boost_t = boost_text(tag, boost)
+    protect_t = protect_text(tag, order, reading, boost, firsts)
     srcs = ["word\tclass\tsources\tall_articles\tall_boards\tdomain_articles\tdomain_boards\treading_path\tnote\n"]
     for w in order:
         n = nums[w]
@@ -933,11 +968,12 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
         "reading_paths": dict(sorted(collections.Counter(paths[w] for w in order).items())), "readings_overridden": overridden,
         "unresolved_collision_readings": len(col),
         "boost": {"rows": len(boost), "sha256": IT.sha256_text(boost_t)},
+        "protect_rows": sum(1 for l in protect_t.splitlines() if l and not l.startswith("#")),
     }
     if info is not None:
         info.update(order=order, reading=reading, check={w: check[w] for w in reading}, boost=sorted(boost), rec=rec, tally=tally, paths=paths, nums=nums, pins=pins,
                     lexrd=lexrd)
-    return {f"{tag}-add.tsv": "".join(rows), f"{tag}-boost.tsv": boost_t, f"{tag}-sources.tsv": "".join(srcs)}, manifest, col, dropped, unread, ldrop
+    return {f"{tag}-add.tsv": "".join(rows), f"{tag}-boost.tsv": boost_t, f"{tag}-protect.tsv": protect_t, f"{tag}-sources.tsv": "".join(srcs)}, manifest, col, dropped, unread, ldrop
 
 
 def x_report_text(rec):

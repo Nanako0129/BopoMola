@@ -1703,27 +1703,44 @@ fn windows_punctuation_table_works_in_loaded_and_rebuilt_engines() {
         }
     };
 
-    // 1. Direct engine in KeyScheme 0 (Mac): WINDOWS_PUNCT_TABLE expands …… / ⋯⋯ / —— and DEFAULT_PUNCT alternatives.
-    //    Direct engine in KeyScheme 1 (MS default): no punctuation candidate table (`C+.` + `Down` lists only `。`;
-    //    `\` / `S+`` pass through in S0 and list only `\` / `~` in S2). Also assert C ABI rc == 0 (idempotent re-apply).
+    // 1. Direct engine in KeyScheme 0 (Mac): WINDOWS_PUNCT_TABLE expands …… / ⋯⋯ / … / —— / — and DEFAULT_PUNCT alternatives.
+    //    Direct engine in KeyScheme 1 (MS default): Rule 1m Ctrl+<symbol> (6) + Ctrl+Shift+<symbol> (5) expand
+    //    WINDOWS_PUNCT_TABLE on Down, reaching all 19 everyday Taiwan marks within page 1; `Ctrl+\` passes through;
+    //    `\` / `S+`` pass through in S0 and list only half-width ASCII in S2. Also assert C ABI rc == 0 (idempotent re-apply).
     let s0 = Direct::with_scheme(0);
     check_punct_on_direct(&s0);
 
     let s1 = Direct::with_scheme(1);
     // SAFETY: live engine handle on this thread; `apply_windows_punctuation_raw` checks rc == 0.
     check(unsafe { engine::apply_windows_punctuation_raw(s1.0) }, "shanjie_engine_set_punctuation returns 0 on idempotent re-apply");
-    let check_ms_no_punct_table = |core: &Direct| {
-        for (seq, want) in [("C+,", "，"), ("C+.", "。"), ("C+;", "；"), ("C+'", "、"), ("C+[", "【"), ("C+]", "】")] {
-            core.reset();
-            for k in parse_keys(seq) {
-                let _ = core.key(k);
-            }
-            let open = core.key(kind(DOWN));
-            check(open.selected == 0 && open.candidates == vec![w(want)], "scheme 1 punct Down lists only typed mark");
-            let seven = core.key(chr('7'));
-            check(seven.handled && seven.preedit == w(want) && seven.selected == 0, "scheme 1 C+. + Down + 7 keeps 。");
-            let chosen = core.key(kind(ENTER));
-            check(chosen.preedit == w(want) && chosen.selected == -1, "Enter closes without ……/⋯⋯");
+    let check_ms_punct_table = |core: &Direct| {
+        for (seq, target) in [
+            ("C+,", "，"),
+            ("C+.", "。"),
+            ("C+'", "、"),
+            ("C+;", "；"),
+            ("C+S+;", "："),
+            ("C+S+/", "？"),
+            ("C+S+1", "！"),
+            ("C+[", "【"),
+            ("C+]", "】"),
+            ("C+[", "「"),
+            ("C+]", "」"),
+            ("C+[", "『"),
+            ("C+]", "』"),
+            ("C+[", "（"),
+            ("C+]", "）"),
+            ("C+S+[", "（"),
+            ("C+S+]", "）"),
+            ("C+[", "《"),
+            ("C+]", "》"),
+            ("C+'", "—"),
+            ("C+'", "——"),
+            ("C+.", "…"),
+            ("C+.", "……"),
+            ("C+.", "⋯⋯"),
+        ] {
+            check(pick_direct(core, seq, target) == w(target), "scheme 1 reaches everyday Taiwan punctuation mark");
         }
         // `C+\` passes through in S0; `\` and `S+`` pass through in S0 and list only half-width ASCII in S2.
         core.reset();
@@ -1743,9 +1760,9 @@ fn windows_punctuation_table_works_in_loaded_and_rebuilt_engines() {
             check(open.selected == 0 && open.candidates == vec![w(want)], "scheme 1 half-width Down lists only typed ASCII");
         }
     };
-    check_ms_no_punct_table(&s1);
+    check_ms_punct_table(&s1);
 
-    // 2. Rebuilt engine via `rebuild_from_shared` also installs the Windows punctuation table (active in scheme 0, bypassed in scheme 1).
+    // 2. Rebuilt engine via `rebuild_from_shared` also installs the Windows punctuation table (active in both schemes).
     // SAFETY: live engine exclusive to this thread.
     let shared = unsafe { engine::share(s1.0) }.need("shanjie_engine_share succeeds");
     let mut cfg0 = Settings::default();
@@ -1760,7 +1777,7 @@ fn windows_punctuation_table_works_in_loaded_and_rebuilt_engines() {
     let rebuilt1 = engine::rebuild_from_shared(&shared, crate::testkit::repo_root(), &cfg1).need("rebuild_from_shared scheme 1 succeeds");
     let rebuilt1 = std::mem::ManuallyDrop::new(rebuilt1);
     let rebuilt1_direct = Direct(rebuilt1.as_ptr());
-    check_ms_no_punct_table(&rebuilt1_direct);
+    check_ms_punct_table(&rebuilt1_direct);
 }
 
 /// Real pipe server integration check for Windows punctuation candidates (`……`, `⋯⋯`, `——`).

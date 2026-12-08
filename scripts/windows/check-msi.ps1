@@ -257,6 +257,7 @@ $expectedFiles = @(
     'data\packs\beauty-add.tsv', 'data\packs\beauty-sources.tsv', 'data\packs\beauty.json',
     'data\lm\bigram.sjlm', 'data\lm\classes.sjc', 'data\lm\kn.sjkn', 'data\lm\trigram.sjt3', 'data\lm\trigram-chat.sjt3', 'data\lm\tinylm.sjtl', 'data\lm\colloquial.sjlm',
     'LICENSES\McBopomofo-MIT.txt', 'LICENSES\data.md', 'LICENSES\name-suggestion-index-BSD-3-Clause.txt', 'LICENSES\colloquial-attribution.tsv',
+    'LICENSES\ESDB-Copyright.txt', 'LICENSES\Linguist-MIT.txt', 'LICENSES\Homebrew-BSD-2-Clause.txt', 'LICENSES\GoogleBooksNgram-CC-BY-3.0.txt',
     'LICENSES\MOE-dict-revised-terms.txt', 'LICENSES\MOE-dict-concised-terms.txt',
     'LICENSES\CC-BY-SA-4.0-attribution.txt'
 )
@@ -314,6 +315,16 @@ if ($winuiFiles.Count -eq 0) {
     if (@($winuiFiles | Where-Object { $_ -ilike 'zh-TW\*' }).Count -lt 1) {
         Fail 'Files' 'missing zh-TW WinUI 3 resource files'
     }
+}
+
+# The English table's source notices are the committed files, byte for byte (docs/spec/english-mixed.md §16.5).
+Section 'English table notices'
+foreach ($n in 'ESDB-Copyright.txt', 'Linguist-MIT.txt', 'Homebrew-BSD-2-Clause.txt', 'GoogleBooksNgram-CC-BY-3.0.txt') {
+    $rel = "LICENSES\$n"
+    if (-not $files.ContainsKey($rel)) { continue }
+    $want = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Repo $rel)).Hash
+    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $files[$rel]).Hash
+    if ($got -ne $want) { Fail 'Notices' "$rel differs from the committed file" }
 }
 
 # The models and the colloquial attribution list equal data/*.sha256.
@@ -631,7 +642,7 @@ public static class ShanjieResourceReader {
     }
 }
 
-# installer-ca.dll: the only DLL in the Binary table; its static imports in the list; no delay-load; the four exports.
+# installer-ca.dll: the only DLL in the Binary table; its static imports in the list; no delay-load; the five exports.
 Section 'Binary table and installer-ca.dll'
 $allowedImports = @('msi.dll', 'kernel32.dll', 'user32.dll', 'advapi32.dll', 'imm32.dll', 'ntdll.dll')
 $caPath = $null
@@ -672,7 +683,7 @@ else {
     if ($caImports -match '(?i)delay load') { Fail 'Binary' 'installer-ca.dll has delay-loaded imports' }
     Check-NetworkDlls 'Binary' 'installer-ca.dll' $deps $caImports $false
     $exports = Invoke-Dumpbin '/exports' $caPath
-    foreach ($e in 'AskKeep', 'KillHost', 'DeleteSettings', 'DeleteMemory') { if (-not ($exports -match "\s$e(\s|$)")) { Fail 'Binary' "installer-ca.dll does not export $e" } }
+    foreach ($e in 'AskKeep', 'KillHost', 'InstallTipLayout', 'DeleteSettings', 'DeleteMemory') { if (-not ($exports -match "\s$e(\s|$)")) { Fail 'Binary' "installer-ca.dll does not export $e" } }
     if ($exports -match '\sSjMarkTiming(\s|$)') { Fail 'Binary' 'installer-ca.dll exports SjMarkTiming (a timing build)' }
     if ($exports -match '\sSjMarkUpdateTest(\s|$)') { Fail 'Binary' 'installer-ca.dll exports SjMarkUpdateTest (an update-test build)' }
     if ($exports -match '\sSjMarkTestFail(\s|$)') { Fail 'Binary' 'installer-ca.dll exports SjMarkTestFail (a test-fail build)' }
@@ -696,6 +707,7 @@ $expectedCa = [ordered]@{
     KillHost           = @{ BinaryKey = 'InstallerCa'; DllEntry = 'KillHost'; Execute = 'deferred'; Impersonate = 'no'; Return = 'ignore' }
     RegisterRollback   = @{ Directory = $installId; ExeCommand = "$regsvr /s /u `"[#FTipDll]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
     Register           = @{ Directory = $installId; ExeCommand = "$regsvr /s `"[#FTipDll]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'check' }
+    InstallTipLayout   = @{ BinaryKey = 'InstallerCa'; DllEntry = 'InstallTipLayout'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     DeleteSettings     = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteSettings'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     DeleteMemory       = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteMemory'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     StartHost          = @{ Directory = $installId; ExeCommand = '"[#FHost]" --resident --logon'; Return = 'asyncNoWait' }
@@ -746,6 +758,7 @@ $expectedConditions = [ordered]@{
     KillHost           = 'REMOVE="ALL" OR REINSTALL<>""'
     RegisterRollback   = 'NOT Installed AND NOT WIX_UPGRADE_DETECTED'
     Register           = 'NOT REMOVE="ALL"'
+    InstallTipLayout   = 'NOT Installed AND NOT WIX_UPGRADE_DETECTED'
     DeleteSettings     = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPSETTINGS="0"'
     DeleteMemory       = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPMEMORY="0"'
 }
@@ -761,7 +774,7 @@ $order = @($exec | ForEach-Object Name)
 foreach ($chain in @(
         @('InstallValidate', 'AskKeep', 'SetKEEPSETTINGS', 'SetKEEPMEMORY'),
         @('UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles'),
-        @('InstallFiles', 'RegisterRollback', 'Register'),
+        @('InstallFiles', 'RegisterRollback', 'Register', 'InstallTipLayout'),
         @('DeleteSettings', 'DeleteMemory', 'InstallFinalize'))) {
     $i = [array]::IndexOf($order, $chain[0])
     for ($k = 1; $k -lt $chain.Count; $k++) {

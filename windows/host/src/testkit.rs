@@ -107,10 +107,14 @@ pub fn quiet() {
 pub fn parse_keys(line: &str) -> Vec<Key> {
     line.split(' ')
         .map(|t| {
-            let (modifiers, t) = match (t.strip_prefix("S+"), t.strip_prefix("C+")) {
-                (Some(r), _) => (1, r),
-                (_, Some(r)) => (2, r),
-                _ => (0, t),
+            let (modifiers, t) = if let Some(r) = t.strip_prefix("C+S+") {
+                (3, r)
+            } else if let Some(r) = t.strip_prefix("S+") {
+                (1, r)
+            } else if let Some(r) = t.strip_prefix("C+") {
+                (2, r)
+            } else {
+                (0, t)
             };
             let k = match t {
                 "space" => kind(SPACE),

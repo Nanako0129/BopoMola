@@ -2,6 +2,7 @@
 //! attribute, the selection. The functions take the edit cookie `ec` of a session that is already running.
 use crate::cjk_spacing::{self, LastCharKind};
 use crate::guard;
+use crate::layout_retry::{effective_preedit_plan, DocEditPlan};
 use crate::leftctx;
 use crate::privacy_gate;
 use shanjie_win_proto::Out;
@@ -28,6 +29,8 @@ pub type CompSlot = RefCell<Option<Comp>>;
 
 /// The flags of a request made outside a key handler: write access, run at once if the host allows, else later.
 pub const ASYNC_WRITE: TF_CONTEXT_EDIT_CONTEXT_FLAGS = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_ASYNCDONTCARE.0 | TF_ES_READWRITE.0);
+/// Read-only asynchronous edit session (`OnLayoutChange` anchor re-query after `TF_E_NOLAYOUT`).
+pub const ASYNC_READ: TF_CONTEXT_EDIT_CONTEXT_FLAGS = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_ASYNCDONTCARE.0 | TF_ES_READ.0);
 /// `OnKeyDown`: the host must grant the write lock now or refuse.
 pub const SYNC_WRITE: TF_CONTEXT_EDIT_CONTEXT_FLAGS = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READWRITE.0);
 /// Read-only synchronous edit session (e.g. empty-composition cursor rectangle capture for `modehint`).
@@ -187,22 +190,26 @@ pub(crate) unsafe fn sub_range(ec: u32, range: &ITfRange, start: u32, len: u32) 
 
 /// Applies `DISPLAY_ATTR_COMPOSING` across the whole composition `range`, then overlays `DISPLAY_ATTR_ACTIVE`
 /// on the valid `[start .. start + len)` subrange when `highlight_span(out)` is `Some`.
+/// Returns `Ok(true)` if the requested active highlight was applied (or none was needed), and `Ok(false)`
+/// if `DISPLAY_ATTR_ACTIVE` was requested (`atoms.active != 0`) but sub-range slicing or `SetValue` failed,
+/// so callers keep attributes retriable on subsequent updates.
 ///
 /// # Safety
 /// `ec` is the running edit cookie; `ctx` and `range` are live TSF interfaces.
-unsafe fn apply_attrs(ec: u32, ctx: &ITfContext, range: &ITfRange, atoms: Atoms, out: &Out) -> Result<()> {
+unsafe fn apply_attrs(ec: u32, ctx: &ITfContext, range: &ITfRange, atoms: Atoms, out: &Out) -> Result<bool> {
     // SAFETY: caller contract; `TfGuidAtom` is passed as `VT_I4`.
     unsafe {
         let prop = ctx.GetProperty(&GUID_PROP_ATTRIBUTE)?;
         prop.SetValue(ec, range, &VARIANT::from(atoms.composing as i32))?;
         if let Some((start, len)) = highlight_span(out) {
             if atoms.active != 0 {
-                if let Some(sub) = sub_range(ec, range, start, len) {
-                    let _ = prop.SetValue(ec, &sub, &VARIANT::from(atoms.active as i32));
-                }
+                return match sub_range(ec, range, start, len) {
+                    Some(sub) => Ok(prop.SetValue(ec, &sub, &VARIANT::from(atoms.active as i32)).is_ok()),
+                    None => Ok(false),
+                };
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -275,13 +282,14 @@ pub fn read_left_context(ec: u32, ctx: &ITfContext, is_terminal: bool) -> Vec<u1
 /// The composition after a rerank (docs/spec/windows-tip.md §5.4), in an edit session on `c`'s own context: the text of the open composition `c`, its underline and the
 /// caret, nothing else. It never starts a composition, never inserts at the selection and never ends anything: the caller has checked that `out` commits
 /// nothing and has a composition (`proto::snapshot_ok`) and that `c` is the composition it asked about.
-pub fn apply_snapshot(ec: u32, c: &Comp, atoms: Atoms, out: &Out) -> Result<()> {
+pub fn apply_snapshot(ec: u32, c: &Comp, atoms: Atoms, out: &Out) -> Result<bool> {
     // SAFETY: live interfaces; the attribute values are TfGuidAtoms as VT_I4.
     unsafe {
         let range = c.composition.GetRange()?;
         range.SetText(ec, 0, &out.preedit)?;
-        apply_attrs(ec, &c.ctx, &range, atoms, out)?;
-        caret_at(ec, &c.ctx, &range, out.cursor_utf16)
+        let hl_applied = apply_attrs(ec, &c.ctx, &range, atoms, out)?;
+        caret_at(ec, &c.ctx, &range, out.cursor_utf16)?;
+        Ok(hl_applied)
     }
 }
 
@@ -360,71 +368,119 @@ pub fn insert_spaced_ascii(ec: u32, ctx: &ITfContext, ch: char, last_kind: &mut 
 /// with the underline + active-span highlight and the caret; nothing at all with a composition open empties the range first and then ends it.
 /// A composition that stays in `slot` when this fails is ended by the caller.
 #[allow(clippy::too_many_arguments)]
-pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSink, atoms: Atoms, out: &Out, spacing_on: bool, last_kind: &mut LastCharKind) -> Result<()> {
+pub fn apply(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfCompositionSink, atoms: Atoms, out: &Out, plan: DocEditPlan, spacing_on: bool, last_kind: &mut LastCharKind) -> Result<bool> {
     if !out.commit.is_empty() {
         let open = slot.borrow_mut().take();
+        let same_ctx_open = open.as_ref().is_some_and(|c| crate::tip::same_com_identity(&c.ctx, ctx));
+        let open_range = if same_ctx_open {
+            // SAFETY: live composition on `ctx` inside edit session `ec`.
+            open.as_ref().and_then(|c| unsafe { c.composition.GetRange() }.ok())
+        } else {
+            None
+        };
         let text: Cow<'_, [u16]> = if spacing_on {
-            let blocked = match open.as_ref() {
-                // SAFETY: live composition interface inside edit session `ec`.
-                Some(c) => match unsafe { c.composition.GetRange() } {
-                    // SAFETY: live interfaces inside edit session `ec`.
-                    Ok(r) => unsafe { context_blocks_cjk_spacing(ec, &c.ctx, Some(&r)) },
-                    Err(_) => true, // Fail-closed when open composition range cannot be read.
-                },
-                // SAFETY: live interfaces inside edit session `ec`.
-                None => unsafe { context_blocks_cjk_spacing(ec, ctx, None) },
+            let blocked = match (&open, same_ctx_open, &open_range) {
+                (Some(c), true, Some(r)) => {
+                    // SAFETY: `c.ctx` verified identical to `ctx` inside edit session `ec`.
+                    unsafe { context_blocks_cjk_spacing(ec, &c.ctx, Some(r)) }
+                }
+                (Some(_), true, None) => true, // Fail-closed when open composition range on `ctx` cannot be read.
+                // Foreign context or no open composition: never pass `ec` to `&c.ctx`; sample `ctx` directly.
+                // SAFETY: live `ctx` inside edit session `ec`.
+                _ => unsafe { context_blocks_cjk_spacing(ec, ctx, None) },
             };
             spaced_commit_or_reset(&out.commit, true, blocked, last_kind)
         } else {
             spaced_commit_or_reset(&out.commit, false, false, last_kind)
         };
-        match open {
-            // SAFETY: live interfaces.
-            Some(c) => ending(ec, &c, || unsafe {
-                let range = c.composition.GetRange()?;
+        match (open, same_ctx_open, open_range) {
+            // SAFETY: `c.ctx` verified identical to `ctx`; live range inside edit session `ec`.
+            (Some(c), true, Some(range)) => ending(ec, &c, || unsafe {
                 clear_attr(ec, &c.ctx, &range);
                 range.SetText(ec, 0, &text)?;
                 caret_after(ec, ctx, &range)?;
                 c.composition.EndComposition(ec)
             })?,
-            // SAFETY: live interfaces.
-            None => unsafe {
-                let ins: ITfInsertAtSelection = ctx.cast()?;
-                let range = ins.InsertTextAtSelection(ec, INSERT_TEXT_AT_SELECTION_FLAGS(0), &text)?;
-                caret_after(ec, ctx, &range)?;
-            },
+            (stale, same_ctx, _) => {
+                // Best-effort end of a stale composition on `ctx` (never pass `ec` to a foreign context),
+                // then fall back to inserting committed text at the selection so commit text is never lost.
+                if let (Some(c), true) = (stale, same_ctx) {
+                    let _ = end_composition(ec, &c);
+                }
+                // SAFETY: live `ctx` inside edit session `ec`.
+                unsafe {
+                    let ins: ITfInsertAtSelection = ctx.cast()?;
+                    let range = ins.InsertTextAtSelection(ec, INSERT_TEXT_AT_SELECTION_FLAGS(0), &text)?;
+                    caret_after(ec, ctx, &range)?;
+                }
+            }
         }
     }
+    let mut hl_applied = true;
     if !out.preedit.is_empty() {
         let existing = slot.borrow().clone();
-        let c = match existing {
-            Some(c) => c,
-            None => {
-                let c = start_composition(ec, ctx, sink)?;
-                *slot.borrow_mut() = Some(c.clone());
-                c
+        let live_range = existing.as_ref().and_then(|c| {
+            if !crate::tip::same_com_identity(&c.ctx, ctx) {
+                return None;
+            }
+            // SAFETY: `c.ctx` verified identical to `ctx` inside edit session `ec`.
+            unsafe { c.composition.GetRange() }.ok()
+        });
+        let (c, range, fresh_comp) = match (existing, live_range) {
+            (Some(c), Some(range)) => (c, range, false),
+            (stale, _) => {
+                // Stale composition (context mismatch or invalidated range, e.g. Excel Ready->Edit bounce):
+                // clear slot, best-effort end only if same `ctx`, and start a fresh composition on `ctx`.
+                let _ = slot.borrow_mut().take();
+                if let Some(old) = stale {
+                    if crate::tip::same_com_identity(&old.ctx, ctx) {
+                        let _ = end_composition(ec, &old);
+                    }
+                }
+                let fresh = start_composition(ec, ctx, sink)?;
+                *slot.borrow_mut() = Some(fresh.clone());
+                // SAFETY: freshly started composition on `ctx` inside edit session `ec`.
+                let range = unsafe { fresh.composition.GetRange()? };
+                (fresh, range, true)
             }
         };
-        // SAFETY: live interfaces; the attribute values are TfGuidAtoms as VT_I4.
-        unsafe {
-            let range = c.composition.GetRange()?;
-            range.SetText(ec, 0, &out.preedit)?;
-            apply_attrs(ec, ctx, &range, atoms, out)?;
-            caret_at(ec, ctx, &range, out.cursor_utf16)?;
+        // Defensive invariant: a newly started or recreated composition must ALWAYS write text,
+        // attributes, and caret regardless of any partial caller `DocEditPlan`.
+        let plan = effective_preedit_plan(plan, fresh_comp);
+        if plan.set_text || plan.set_attrs || plan.set_caret {
+            // SAFETY: live interfaces; the attribute values are TfGuidAtoms as VT_I4.
+            unsafe {
+                if plan.set_text {
+                    range.SetText(ec, 0, &out.preedit)?;
+                }
+                if plan.set_attrs {
+                    hl_applied = apply_attrs(ec, ctx, &range, atoms, out)?;
+                }
+                if plan.set_caret {
+                    caret_at(ec, ctx, &range, out.cursor_utf16)?;
+                }
+            }
         }
+        let _ = c;
     } else {
         let open = slot.borrow_mut().take();
         if let Some(c) = open {
-            // SAFETY: live interfaces.
-            ending(ec, &c, || unsafe {
-                let range = c.composition.GetRange()?;
-                clear_attr(ec, &c.ctx, &range);
-                range.SetText(ec, 0, &[])?;
-                c.composition.EndComposition(ec)
-            })?;
+            if crate::tip::same_com_identity(&c.ctx, ctx) {
+                // SAFETY: `c.ctx` verified identical to `ctx` inside edit session `ec`.
+                if let Ok(range) = unsafe { c.composition.GetRange() } {
+                    ending(ec, &c, || unsafe {
+                        clear_attr(ec, &c.ctx, &range);
+                        range.SetText(ec, 0, &[])?;
+                        c.composition.EndComposition(ec)
+                    })?;
+                } else {
+                    // Range already invalidated on `ctx`: best-effort end without failing `doc::apply`.
+                    let _ = end_composition(ec, &c);
+                }
+            }
         }
     }
-    Ok(())
+    Ok(hl_applied)
 }
 
 #[cfg(test)]

@@ -6,7 +6,12 @@ import XCTest
 @MainActor
 final class FakeShiftHint: ShiftHintPanel {
     private(set) var shown: [(text: String, rect: NSRect)] = []
-    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double) { shown.append((text, lineRect)) }
+    /// The `level` of every show, in order.
+    private(set) var levels: [Int] = []
+    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double, level: Int) {
+        shown.append((text, lineRect))
+        levels.append(level)
+    }
 }
 
 @MainActor
@@ -62,6 +67,17 @@ final class ShiftToggleSessionTests: XCTestCase {
         XCTAssertEqual(hint.shown.last?.rect, c.client.caret, "nothing composed: the insertion point's rectangle")
         tap(c)
         XCTAssertEqual(hint.shown.map(\.text), ["英", "中"])
+        XCTAssertEqual(hint.levels, [PanelLevel.base, PanelLevel.base], "a client that cannot tell: the default level")
+    }
+
+    /// docs/spec/macos-shell.md §8.1: the hint sits one above a high client window, like the candidate window.
+    func testHintFollowsAHighClientWindow() {
+        let hint = FakeShiftHint()
+        let c = Controller(makeShell(hint: hint))
+        c.client.level = Int(CGWindowLevelForKey(.screenSaverWindow))
+        c.session.activate()
+        tap(c)
+        XCTAssertEqual(hint.levels, [c.client.level! + 1])
     }
 
     /// docs/spec/english-mixed.md §11: a key event that types `ch` (with its characters, so it counts as a typing key).

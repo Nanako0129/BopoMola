@@ -13,6 +13,7 @@ pub mod candlayout;
 pub mod cjk_spacing;
 pub mod keys;
 pub mod langbar;
+pub mod layout_retry;
 pub mod leftctx;
 pub mod poll;
 pub mod privacy_gate;

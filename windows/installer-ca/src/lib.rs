@@ -4,6 +4,8 @@
 //!   with two default-checked boxes ("保留設定", "保留選字記憶"); writes `KEEPSETTINGS` and `KEEPMEMORY`,
 //!   or ends the uninstall when the user cancels. Fail-closed keeps both on any error/panic.
 //! - `KillHost` (deferred, system): ends every process whose image path is the installed `shanjie-host.exe` (its CustomActionData).
+//! - `InstallTipLayout` (deferred, impersonated, first-time install only): verifies the installing user's token and loaded
+//!   `HKEY_USERS\<SID>` hive, then dynamically loads System32 `input.dll` and calls `InstallLayoutOrTip` to add the RELEASE TIP.
 //! - `DeleteSettings` (deferred, impersonated): deletes the uninstalling user's `HKCU\Software\Shanjie` without following registry links.
 //! - `DeleteMemory` (deferred, impersonated): resolves `HKLM\...\ProfileList\<user_sid>\ProfileImagePath` (expanding ONLY leading
 //!   `%SystemDrive%`), walks `\??\<profile_root>\AppData\Local\Shanjie\learning` layer-by-layer with `NtOpenFile`
@@ -11,7 +13,8 @@
 //!   4 whitelisted learning/lock files plus empty `learning` & `Shanjie` directories.
 //!
 //! Only the Windows code is Windows-only (`ca`); the rules it applies (`DLGTEMPLATE` construction, dialog answer,
-//! `ProfileImagePath` expansion, path comparison, settings/memory layers) are plain functions here, built and tested on every platform.
+//! `ProfileImagePath` expansion, path comparison, settings/memory layers, TIP layout string formatting) are plain functions here,
+//! built and tested on every platform.
 use shanjie_win_proto::ids::RELEASE;
 
 #[cfg(windows)]
@@ -301,6 +304,34 @@ pub fn memory_timing_dir() -> &'static str {
     RELEASE.timing_dir
 }
 
+/// Traditional Chinese (Taiwan) language ID (`zh-TW`) for `InstallLayoutOrTip`.
+pub const LANGID_ZH_TW: u16 = 0x0404;
+
+/// Formats a `u128` GUID matching `windows::core::GUID::from_u128` big-endian field layout
+/// (`data1` u32, `data2` u16, `data3` u16, `data4` [u8; 8] split 2 + 6) as uppercase braced
+/// `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`.
+pub fn format_guid_braced(v: u128) -> String {
+    let data1 = (v >> 96) as u32;
+    let data2 = (v >> 80) as u16;
+    let data3 = (v >> 64) as u16;
+    let d4 = (v as u64).to_be_bytes();
+    format!(
+        "{{{data1:08X}-{data2:04X}-{data3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]
+    )
+}
+
+/// Formats an `InstallLayoutOrTip` TIP layout descriptor string (`0x<LANGID>:{<CLSID>}{<Profile>}`).
+pub fn format_tip_layout_string(lang_id: u16, clsid: u128, profile: u128) -> String {
+    format!("0x{lang_id:04X}:{}{}", format_guid_braced(clsid), format_guid_braced(profile))
+}
+
+/// Returns the `InstallLayoutOrTip` descriptor string for the RELEASE identity:
+/// `"0x0404:{CFF5E6BC-DCCE-4B58-8B53-FD7E67C8D182}{0D7B85A2-A8B7-44DB-9A6D-92A5534F0FD9}"`.
+pub fn release_tip_layout_string() -> String {
+    format_tip_layout_string(LANGID_ZH_TW, RELEASE.clsid, RELEASE.profile)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +495,31 @@ mod tests {
         assert_eq!(settings_layers(), Some(vec!["Software", "Shanjie"]));
         assert_eq!(RELEASE.settings_key, r"Software\Shanjie");
         assert_eq!(memory_timing_dir(), "Shanjie");
+    }
+
+    #[test]
+    fn guid_and_tip_layout_formatting() {
+        // Leading-zero padding across every field and uppercase hex digits.
+        assert_eq!(format_guid_braced(0), "{00000000-0000-0000-0000-000000000000}");
+        assert_eq!(
+            format_guid_braced(0x00000001_0002_0003_0004_000000000005),
+            "{00000001-0002-0003-0004-000000000005}"
+        );
+        assert_eq!(format_guid_braced(u128::MAX), "{FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF}");
+        assert_eq!(format_guid_braced(RELEASE.clsid), "{CFF5E6BC-DCCE-4B58-8B53-FD7E67C8D182}");
+        assert_eq!(format_guid_braced(RELEASE.profile), "{0D7B85A2-A8B7-44DB-9A6D-92A5534F0FD9}");
+
+        let custom = format_tip_layout_string(0x0009, 0x0000000a_000b_000c_000d_00000000000e, 0);
+        assert_eq!(custom, "0x0009:{0000000A-000B-000C-000D-00000000000E}{00000000-0000-0000-0000-000000000000}");
+        assert!(!custom.contains('\0'));
+
+        let rel = release_tip_layout_string();
+        assert_eq!(
+            rel,
+            "0x0404:{CFF5E6BC-DCCE-4B58-8B53-FD7E67C8D182}{0D7B85A2-A8B7-44DB-9A6D-92A5534F0FD9}"
+        );
+        assert!(rel.is_ascii());
+        assert!(!rel.contains('\0'));
+        assert!(!rel[2..].bytes().any(|b| b.is_ascii_lowercase()), "hex digits must be uppercase");
     }
 }

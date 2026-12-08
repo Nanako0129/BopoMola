@@ -255,7 +255,7 @@ shanjie-replay (--rows FILE | --dev N) [--profile chat|formal] [--no-tinylm] [--
 
 - 讀列和 `shanjie-eval --lm` 用同一個函式（1.2），列號對得上；`--rows` 與 `--dev` 擇一。
 - `--lexicon-bin FILE`（量測用）：主詞庫改從這個預編譯檔映射，不從 `data/lexicon` 的文字建（重播的詞庫資料夾編譯時寫死成 checkout 的 `data/lexicon`，所以用旗標指定；檔頭記的五個來源檔的 SHA-256 要和那個資料夾的相同，`docs/spec/lexicon-binary.md` §5），輸出不變。`shanjie-eval --lm` 也有同名旗標（和 `--no-names` 不能併用）。兩者每次執行都在 stderr 印一行 `lexicon: source=mmap` 或 `lexicon: source=text`。
-- `--predidx-bin FILE`（量測用，要和 `--lexicon-bin` 一起）：預測索引的主詞庫部分改從這個預編譯檔映射（`docs/spec/prediction-index-binary.md` §6），輸出不變；stderr 印 `predidx: source=mmap` 或 `predidx: source=text`。`shanjie-replay` 與 `shanjie-eval --pred-row-dump` 收這個旗標；`shanjie-eval` 的解碼路與 `--predict` 不讀引擎的預測索引，給了就報錯。
+- `--predidx-bin FILE`（量測用，要和 `--lexicon-bin` 一起）：預測索引的主詞庫部分與主詞庫封頂後的分數改從這個預編譯檔映射（`docs/spec/prediction-index-binary.md` §6），輸出不變；stderr 印 `predidx: source=mmap` 或 `predidx: source=text`，以及 `capped: source=mmap` 或 `capped: source=text`。`shanjie-replay` 與 `shanjie-eval --pred-row-dump` 收這個旗標；`shanjie-eval` 的解碼路與 `--predict` 不讀引擎的預測索引，給了就報錯。
 - 整次執行只照 App 的方式建**一個**引擎（4.2），之後每列：
   1. `set_left_context`（列的第一欄），逐鍵打出讀音；
   2. 每一鍵之後依 `--rerank` 的時序處理語意校正的工作（4.4）；
@@ -279,7 +279,7 @@ shanjie-replay (--rows FILE | --dev N) [--profile chat|formal] [--no-tinylm] [--
 
 ### 4.3 選項與評測專用開關
 
-- `--packs LIST`：`acg`、`it`、`quotes`、`meme`、`beauty`、`medical`、`legal` 的逗號清單（研究用）；不給時和明寫 `--packs acg,it,meme,beauty`（App 的預設，遮罩 29）相同，迷因詞包加進預設之前的輸出（預設 `acg,it,beauty`）與美妝詞包加進預設之前的輸出（預設 `acg,it`）會變；重複給的 `--packs` 會疊加，第一個取代預設。設定標記按位元順序列出詞包（`+acg`、`+quotes`、`+it`、`+meme`、`+beauty`、`+medical`、`+legal`）；重播的 `--packs` 收同樣的名稱，不給時預設遮罩照舊是 29（醫學與法律預設關）。
+- `--packs LIST`：`acg`、`it`、`quotes`、`meme`、`beauty`、`medical`、`legal` 的逗號清單（研究用），或 `none`（不開任何詞包，遮罩 0）；不給時和明寫 `--packs acg,it,meme,beauty`（App 的預設，遮罩 29）相同，迷因詞包加進預設之前的輸出（預設 `acg,it,beauty`）與美妝詞包加進預設之前的輸出（預設 `acg,it`）會變；重複給的 `--packs` 會疊加，第一個取代預設。設定標記按位元順序列出詞包（`+acg`、`+quotes`、`+it`、`+meme`、`+beauty`、`+medical`、`+legal`）；重播的 `--packs` 收同樣的名稱，不給時預設遮罩照舊是 29（醫學與法律預設關）。
 - `--strict`（只給評測）：第一次顯示、送出文字的對錯與 `--correct` 的改選目標都逐字比，不經寬鬆對照（1.3）。不給時輸出不變；給了設定標記尾端加 `+strict`。
 - 列裡的標點：讀音欄可以有單獨一個記號 `，` `。` `？` `！` `：`（照 App 送 Shift＋`,` `.` `/` `1` `;`）或 `、`（不按 Shift 的 `\`），標點和注音留在同一個組字區，每個標點算一鍵；其他記號（例如 `；`，標準排列沒有直接的鍵）報錯。送出文字用字串比，不經寬鬆對照。每百字改選次數的分母不計標點。
 - `--learn-guard on|off`（預設 on，等於 App）：學習守門（一段的 n-gram 第一名裡有學習加過分的詞，整段不送語意校正）開或關；off 時那些段照常送語意校正，其他一切不變。引擎多一個 Rust 的設定函式 `set_learn_guard(bool)`（預設 true）與唯讀的 `guard_skips()`，不進 `core/include/shanjie.h`，App 與 `shanjie-eval` 都不提供。設定標記 off 時加 `+noguard`。非 on／off 的值被拒絕。
@@ -528,7 +528,7 @@ shanjie-replay (--rows FILE | --dev N) [--profile chat|formal] [--no-tinylm] [--
 ### 7.11 網站資料 `site/data/bench.json`
 
 - `tools/bench.py table [--md FILE]` 一次讀入所有結果檔，寫 `site/data/bench.json` 與完整表：兩個檔從同一份資料產生，工具不另外讀第二次。完整表含私人集合的欄，寫到 `--md FILE`，沒給時寫 `$SHANJIE_TABLES/benchmark.md`，兩者都沒有時不寫（stderr 說明）；路徑解析後在公開 repo 裡就在寫任何檔之前以 1 結束。`json.dumps(…, ensure_ascii=False, indent=1, sort_keys=True)` 加結尾換行，同樣的輸入兩次輸出逐位元組相同。
-- `eval/bench/external/*.md` 是手寫的章節（例如「和 0c 選字模型 v2 比」）：`table` 把它們照檔名順序原樣接在完整表的最後，不進 `site/data/bench.json`。每個檔從 `###` 標題開始，一個標題底下一張表；網站 /benchmark 上對應的表是寫在頁面裡的靜態表，用 `data-md` 指到這裡的標題路徑，和其他表一樣由網站數字核對逐格比。
+- `eval/bench/external/*.md` 是手寫的章節（例如「和其他注音輸入法比」）：`table` 先依檔名順序原樣接上 `###` 子節（留在外部模型對照底下），再依檔名順序接上 `##` 獨立章節，不進 `site/data/bench.json`，確保檔名排在獨立章節之後的 `###` 子節不會落入其他章節。每個檔從 `##`（獨立章節）或 `###`（接在外部模型對照底下）標題開始，一個標題底下一張表；網站 /benchmark 上對應的表是寫在頁面裡的靜態表，用 `data-md` 指到這裡的標題路徑，和其他表一樣由網站數字核對逐格比。
 - **只放公開集合**：dev302、typing76（打字測驗）、probe、fw、錯字回報（`user-reported`）兩種設定的格，保留集口語半邊（`holdout_chat`，不寫新聞半邊），速度與記憶體，實打對照（`local_only` 以外的組），外部模型對照（`eval/bench/external/*.json`）裡這幾個公開集合的列。名單寫在 `tools/bench.py` 的 `PUBLIC_SETS`、`PUBLIC_EXTERNAL_SETS`，用名稱挑，所以之後新增的集合在列進名單之前不會出現；私人集合與調參集的鍵一個都不寫。失敗的格寫 `{"failed": true}`，沒量的格寫 `{"missing": true}`，都不帶錯誤文字。`holdout_chat` 取結果檔 `holdout.chat` 的那一塊：2026-10-29 以前量的列（沒有 `rows_sha256`，n 227 或 300）是當時的保留集，不是現在的口語半邊；網站要分開呈現時看 `rows_sha256`。
 - 頂層鍵：
   - `suite_v1`：陣列，每個結果檔的每一版一列（`results/*.json` 排序後的順序）。

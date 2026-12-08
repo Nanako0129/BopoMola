@@ -522,8 +522,8 @@ fn write_rows(evs: &[Ev]) -> String {
                 for z in &x.splits {
                     let _ = writeln!(
                         s,
-                        "Z\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                        z.m, z.tail_syms, z.closed as u8, z.lpd_ns, z.lpz_run as u8, z.lpz_ns, z.digit_branch as u8, z.bucket, z.compat, z.scan_ns, z.score_ns, z.tail
+                        "Z\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        z.m, z.tail_syms, z.closed as u8, z.lpd_ns, z.lpz_run as u8, z.lpz_ns, z.digit_branch as u8, z.bucket, z.compat, z.scan_ns, z.score_ns, z.walked, z.chain, z.walk_ns, z.reused as u8, z.count_ns, z.tail
                     );
                 }
             }
@@ -762,7 +762,12 @@ fn parse_rows(text: &str) -> Parsed {
                 compat: f[9].parse().unwrap(),
                 scan_ns: f[10].parse().unwrap(),
                 score_ns: f[11].parse().unwrap(),
-                tail: f.get(12).unwrap_or(&"").to_string(),
+                walked: f[12].parse().unwrap(),
+                chain: f[13].parse().unwrap(),
+                walk_ns: f[14].parse().unwrap(),
+                reused: f[15] == "1",
+                count_ns: f[16].parse().unwrap(),
+                tail: f.get(17).unwrap_or(&"").to_string(),
             }),
             _ => {}
         }

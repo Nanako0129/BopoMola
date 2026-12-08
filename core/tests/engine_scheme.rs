@@ -721,7 +721,7 @@ fn rule_2m_all_plain_and_shifted_symbols_and_mac_preserved() {
         (';', ':'), ('=', '+'), ('[', '{'), ('\\', '|'), (']', '}'),
         ('`', '~'),
     ];
-    const MS_PLAIN: [char; 6] = ['[', ']', '\\', '\'', '=', '`'];
+    const MS_PLAIN: [char; 5] = ['[', ']', '\\', '\'', '='];
 
     // Scheme 1: all 21 Shift+<symbol> and 6 plain symbol keys follow Rule 2m in S0/S1/S2/S3,
     // even if punct_layout=1 or half_punct_mask=ALL is set.
@@ -758,18 +758,24 @@ fn rule_2m_all_plain_and_shifted_symbols_and_mac_preserved() {
         }
     }
 
-    // Scheme 1 ETen: plain ' and = stay Zhuyin (ㄘ, ㄦ), while [ ] \ ` take Rule 2m.
+    // Scheme 1 ETen: plain ' and = stay Zhuyin (ㄘ, ㄦ), [ ] \ take Rule 2m, and plain ` opens the Rule 2b backtick leader.
     for (ch, zh) in [('\'', "ㄘ"), ('=', "ㄦ")] {
         let mut e = Engine::with_lexicon(lex(30), Layout::Eten);
         e.set_key_scheme(1).unwrap();
         let o = k(&mut e, Key::ch(ch, 0));
         assert!(o.handled && o.preedit == zh, "ETen scheme 1 plain {ch} stays Zhuyin");
     }
-    for ch in ['[', ']', '\\', '`'] {
+    for ch in ['[', ']', '\\'] {
         let mut e = Engine::with_lexicon(lex(30), Layout::Eten);
         e.set_key_scheme(1).unwrap();
         let o = k(&mut e, Key::ch(ch, 0));
         assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "ETen scheme 1 plain {ch} passes through in S0");
+    }
+    {
+        let mut e = Engine::with_lexicon(lex(30), Layout::Eten);
+        e.set_key_scheme(1).unwrap();
+        let o = k(&mut e, Key::ch('`', 0));
+        assert!(o.handled && o.commit.is_empty() && o.preedit == "`", "ETen scheme 1 plain ` enters Rule 2b leader");
     }
 
     // Scheme 0 (Mac): full-width punctuation across PunctLayout 0/1 and HalfPunctMask remains untouched.
@@ -801,43 +807,421 @@ fn rule_2m_all_plain_and_shifted_symbols_and_mac_preserved() {
 }
 
 #[test]
-fn scheme_1_has_no_punctuation_candidate_table() {
-    let custom_table = "。\t．\t……\t⋯⋯\n、\t——\n～\t——\n";
-    // Scheme 1: even when a custom table is installed via set_punctuation, Down lists only the typed mark;
-    // Ctrl+. + Down + 7 + Enter returns "。" (never …… or ⋯⋯).
-    let mut e = eng(30, Some(1));
-    assert!(e.set_punctuation(custom_table));
-    k(&mut e, ctl('.'));
-    let d = kk(&mut e, KeyKind::Down);
-    assert_eq!(d.candidates, vec!["。"], "scheme 1 Down on 。 has no candidate table");
-    let after7 = k(&mut e, Key::ch('7', 0));
-    assert!(after7.handled && after7.selected == Some(0) && after7.preedit == "。", "7 does not pick ……");
-    let after8 = k(&mut e, Key::ch('8', 0));
-    assert!(after8.handled && after8.selected == Some(0) && after8.preedit == "。", "8 does not pick ⋯⋯");
-    let chosen = kk(&mut e, KeyKind::Enter);
-    assert!(chosen.selected.is_none() && chosen.preedit == "。");
-    assert_eq!(kk(&mut e, KeyKind::Enter).commit, "。");
+fn scheme_1_punctuation_shortcuts_and_candidates() {
+    let custom_table = concat!(
+        "，\t〈\t《\t︿\t︽\n",
+        "。\t．\t〉\t》\t﹀\t︾\t……\t⋯⋯\t…\n",
+        "：\t；\n",
+        "、\t＼\t／\t——\t—\n",
+        "【\t「\t『\t（\t《\t〔\t｛\t〈\t〖\n",
+        "】\t」\t』\t）\t》\t〕\t｝\t〉\t〗\n",
+        "；\t：\n",
+        "｛\t（\t「\t『\t【\t《\t〔\t〈\n",
+        "｝\t）\t」\t』\t】\t》\t〕\t〉\n",
+    );
+    let ctls = |c: char| Key::ch(c, MOD_CONTROL | MOD_SHIFT);
 
-    for (key, mark) in [(',', "，"), (';', "；"), ('\'', "、"), ('[', "【"), (']', "】")] {
-        let mut e = eng(30, Some(1));
-        assert!(e.set_punctuation(custom_table));
-        k(&mut e, ctl(key));
-        let d = kk(&mut e, KeyKind::Down);
-        assert_eq!(d.candidates, vec![mark], "scheme 1 Ctrl+{key} Down lists only {mark}");
+    // 1. Scheme 1 built-in defaults (without set_punctuation): DEFAULT_PUNCT + MS_DEFAULT_PUNCT expand on Down.
+    let mut e_def = eng(30, Some(1));
+    for (key, mark, want_head_alts) in [
+        (ctl(','), "，", &["，", "〈", "《", "︿", "︽"][..]),
+        (ctl('.'), "。", &["。", "．", "〉", "》", "﹀", "︾"][..]),
+        (ctl(';'), "；", &["；", "："][..]),
+        (ctl('\''), "、", &["、", "＼", "／"][..]),
+        (ctl('['), "【", &["【", "「", "『", "（", "《", "〔", "｛", "〈", "〖"][..]),
+        (ctl(']'), "】", &["】", "」", "』", "）", "》", "〕", "｝", "〉", "〗"][..]),
+        (ctls('1'), "！", &["！"][..]),
+        (ctls('/'), "？", &["？"][..]),
+        (ctls(';'), "：", &["：", "；"][..]),
+        (ctls('['), "｛", &["｛", "（", "「", "『", "【", "《", "〔", "〈"][..]),
+        (ctls(']'), "｝", &["｝", "）", "」", "』", "】", "》", "〕", "〉"][..]),
+    ] {
+        e_def.reset(ResetMode::Discard);
+        let ins = k(&mut e_def, key);
+        assert!(ins.handled && ins.preedit == mark, "scheme 1 inserts {mark}");
+        let d = kk(&mut e_def, KeyKind::Down);
+        assert_eq!(d.candidates, want_head_alts, "scheme 1 built-in Down candidates for {mark}");
     }
 
-    // Scheme 0 (Mac): DEFAULT_PUNCT and set_punctuation alternatives remain intact.
+    // 2. Ctrl+Shift+<symbol> works across S0, S1 (drops pending), S2 (appends), S3 (closes window & appends);
+    //    unmapped Ctrl+Shift keys pass through in S0.
+    for (c, mark) in [('1', "！"), ('/', "？"), (';', "："), ('[', "｛"), (']', "｝")] {
+        let mut e = eng(30, Some(1));
+        k(&mut e, Key::ch('s', 0)); // S1 pending ㄋ
+        let o1 = k(&mut e, ctls(c));
+        assert!(o1.handled && o1.preedit == mark, "S1 Ctrl+Shift+{c} drops pending and inserts {mark}");
+
+        e.reset(ResetMode::Discard);
+        let syl = base_of(&mut e);
+        let o2 = k(&mut e, ctls(c));
+        assert!(o2.handled && o2.preedit == format!("{syl}{mark}"), "S2 Ctrl+Shift+{c} appends {mark}");
+
+        e.reset(ResetMode::Discard);
+        open_win(&mut e);
+        let o3 = k(&mut e, ctls(c));
+        assert!(o3.handled && o3.selected.is_none() && o3.preedit.ends_with(mark), "S3 Ctrl+Shift+{c} closes window and appends {mark}");
+    }
+    let mut e_pass = eng(30, Some(1));
+    for c in ['`', '2', '3', '9', '0', '-', '=', '\\', '\'', ',', '.'] {
+        let o = k(&mut e_pass, ctls(c));
+        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "S0 unmapped Ctrl+Shift+{c} passes through");
+    }
+
+    // 3. Scheme 1 with custom Windows table reaches ALL 19 everyday Taiwan marks (，。、；：？！「」『』（）【】《》—…) within page 1.
+    let mut e_win = eng(30, Some(1));
+    assert!(e_win.set_punctuation(custom_table));
+    for (key, target) in [
+        (ctl(','), "，"),
+        (ctl('.'), "。"),
+        (ctl('\''), "、"),
+        (ctl(';'), "；"),
+        (ctls(';'), "："),
+        (ctls('/'), "？"),
+        (ctls('1'), "！"),
+        (ctl('['), "【"),
+        (ctl(']'), "】"),
+        (ctl('['), "「"),
+        (ctl(']'), "」"),
+        (ctl('['), "『"),
+        (ctl(']'), "』"),
+        (ctl('['), "（"),
+        (ctl(']'), "）"),
+        (ctl('['), "《"),
+        (ctl(']'), "》"),
+        (ctl('\''), "—"),
+        (ctl('.'), "…"),
+    ] {
+        e_win.reset(ResetMode::Discard);
+        k(&mut e_win, key);
+        let d = kk(&mut e_win, KeyKind::Down);
+        let pos = d.candidates.iter().position(|w| w == target).unwrap_or_else(|| panic!("missing {target} in {:?}", d.candidates));
+        assert!(pos < 9, "{target} must fit on page 1");
+        let pick = k(&mut e_win, Key::ch(char::from_digit((pos + 1) as u32, 10).unwrap(), 0));
+        assert!(pick.selected.is_none() && pick.preedit == target);
+        assert_eq!(kk(&mut e_win, KeyKind::Enter).commit, target);
+    }
+
+    // 3b. Reopening punctuation candidates in scheme 1 puts the currently shown mark first (`shown_first`, rule 15d)
+    //     while retaining the original typed mark in the list.
+    e_win.reset(ResetMode::Discard);
+    k(&mut e_win, ctl('.'));
+    let _ = kk(&mut e_win, KeyKind::Down);
+    let picked = k(&mut e_win, Key::ch('9', 0));
+    assert_eq!(picked.preedit, "…");
+    let reopened = kk(&mut e_win, KeyKind::Down);
+    assert_eq!(reopened.candidates.first().map(String::as_str), Some("…"));
+    assert_eq!(reopened.selected, Some(0));
+    assert!(reopened.candidates.iter().any(|w| w == "。"));
+
+    // 4. Rule 2m half-width ASCII marks in S2 still list ONLY themselves on Down (no half-to-full expansion in scheme 1),
+    //    even if a caller installs a custom table containing an ASCII key like "?\t？\n"; full-width Ctrl+Shift+/ still looks up the table.
+    let mut e_half = eng(30, Some(1));
+    assert!(e_half.set_punctuation("?\t？\n？\t⁈\t⁉\n"));
+    base_of(&mut e_half);
+    let _ = k(&mut e_half, sh('/')); // '?' in S2
+    let d_half = kk(&mut e_half, KeyKind::Down);
+    assert_eq!(d_half.candidates, vec!["?"]);
+    e_half.reset(ResetMode::Discard);
+    let _ = k(&mut e_half, ctls('/')); // '？' full-width via Ctrl+Shift+/
+    let d_full = kk(&mut e_half, KeyKind::Down);
+    assert_eq!(d_full.candidates, vec!["？", "⁈", "⁉"]);
+
+    // 5. Scheme 0 (Mac): DEFAULT_PUNCT (strictly 10 rows) and set_punctuation remain 100% unchanged!
+    //    Specifically verify `Option+;` (rule 1o -> `；`) and `punct_layout == 1` `Shift+'` (`；`) without
+    //    `set_punctuation` STILL list ONLY `["；"]` (MS_DEFAULT_PUNCT must NEVER leak into scheme 0).
     let mut m_def = eng(30, Some(0));
     k(&mut m_def, sh('.'));
-    let d_def = kk(&mut m_def, KeyKind::Down);
-    assert_eq!(d_def.candidates, vec!["。", "．", "〉", "》", "﹀", "︾"]);
+    assert_eq!(kk(&mut m_def, KeyKind::Down).candidates, vec!["。", "．", "〉", "》", "﹀", "︾"]);
+
+    m_def.reset(ResetMode::Discard);
+    k(&mut m_def, Key::ch(';', MOD_OPTION));
+    assert_eq!(kk(&mut m_def, KeyKind::Down).candidates, vec!["；"], "scheme 0 Option+; must not see MS_DEFAULT_PUNCT");
+
+    m_def.reset(ResetMode::Discard);
+    m_def.set_punct_layout(1).unwrap();
+    k(&mut m_def, sh('\''));
+    assert_eq!(kk(&mut m_def, KeyKind::Down).candidates, vec!["；"], "scheme 0 punct_layout=1 Shift+' must not see MS_DEFAULT_PUNCT");
 
     let mut m_tbl = eng(30, Some(0));
-    assert!(m_tbl.set_punctuation(custom_table));
+    assert!(m_tbl.set_punctuation("。\t．\t……\t⋯⋯\n、\t——\n～\t——\n"));
     k(&mut m_tbl, sh('.'));
-    let d_tbl = kk(&mut m_tbl, KeyKind::Down);
-    assert_eq!(d_tbl.candidates, vec!["。", "．", "……", "⋯⋯"]);
+    assert_eq!(kk(&mut m_tbl, KeyKind::Down).candidates, vec!["。", "．", "……", "⋯⋯"]);
     assert_eq!(k(&mut m_tbl, Key::ch('3', 0)).preedit, "……");
+}
+
+#[test]
+fn scheme_1_backtick_leader_matrix_and_states() {
+    let plain_42: [(char, &str); 21] = [
+        ('`', "‵"),
+        ('1', "１"), ('2', "２"), ('3', "３"), ('4', "４"), ('5', "５"),
+        ('6', "６"), ('7', "７"), ('8', "８"), ('9', "９"), ('0', "０"),
+        ('-', "－"), ('=', "＝"), ('[', "［"), (']', "］"), ('\\', "＼"),
+        (';', "；"), ('\'', "、"), (',', "，"), ('.', "。"), ('/', "／"),
+    ];
+    let shift_42: [(char, &str); 21] = [
+        ('`', "～"),
+        ('1', "！"), ('2', "＠"), ('3', "＃"), ('4', "＄"), ('5', "％"),
+        ('6', "︿"), ('7', "＆"), ('8', "＊"), ('9', "（"), ('0', "）"),
+        ('-', "＿"), ('=', "＋"), ('[', "｛"), (']', "｝"), ('\\', "｜"),
+        (';', "："), ('\'', "＂"), (',', "＜"), ('.', "＞"), ('/', "？"),
+    ];
+
+    // 1. All 42 measured follow-up keys in S0 (21 plain + 21 Shift) insert full-width marks into composition.
+    for (ch, want) in plain_42 {
+        let mut e = eng(30, Some(1));
+        let lead = k(&mut e, Key::ch('`', 0));
+        assert!(lead.handled && lead.commit.is_empty() && lead.preedit == "`" && lead.cursor_utf16 == 1 && lead.active_span_utf16_start == 0 && lead.active_span_utf16_len == 1, "S0 plain `{ch} leader");
+        let o = k(&mut e, Key::ch(ch, 0));
+        assert!(o.handled && o.commit.is_empty() && o.preedit == want, "S0 `{ch} -> {want}");
+        assert_eq!(kk(&mut e, KeyKind::Enter).commit, want);
+    }
+    for (ch, want) in shift_42 {
+        let mut e = eng(30, Some(1));
+        let lead = k(&mut e, Key::ch('`', 0));
+        assert!(lead.handled && lead.preedit == "`");
+        let o = k(&mut e, sh(ch));
+        assert!(o.handled && o.commit.is_empty() && o.preedit == want, "S0 `Shift+{ch} -> {want}");
+        assert_eq!(kk(&mut e, KeyKind::Enter).commit, want);
+    }
+
+    // 2. S0 control keys while leader is open: Enter/Shift+Enter commit literal `; Esc/BS cancel;
+    //    Space/Tab/arrows/Home/End/Delete/letters are eaten no-op; Ctrl+, drops leader and inserts `，`;
+    //    double backtick (` `) inserts `‵` and exits leader so `,` types Zhuyin `ㄝ`.
+    for enter_key in [Key::new(KeyKind::Enter), Key { kind: KeyKind::Enter, ch: '\0', modifiers: MOD_SHIFT }] {
+        let mut e = eng(30, Some(1));
+        let _ = k(&mut e, Key::ch('`', 0));
+        let o = k(&mut e, enter_key);
+        assert!(o.handled && o.preedit.is_empty() && o.commit == "`", "S0 backtick + Enter/Shift+Enter commits literal `");
+    }
+    for (cancel, label) in [(KeyKind::Esc, "Esc"), (KeyKind::Backspace, "BS")] {
+        let mut e = eng(30, Some(1));
+        let _ = k(&mut e, Key::ch('`', 0));
+        let o = kk(&mut e, cancel);
+        assert!(o.handled && o.preedit.is_empty() && o.commit.is_empty(), "S0 backtick + {label} cancels cleanly");
+    }
+    {
+        let mut e = eng(30, Some(1));
+        let _ = k(&mut e, Key::ch('`', 0));
+        for noop in [
+            Key::new(KeyKind::Space), Key::new(KeyKind::Tab),
+            Key::new(KeyKind::Up), Key::new(KeyKind::Down),
+            Key::new(KeyKind::Left), Key::new(KeyKind::Right),
+            Key::new(KeyKind::Home), Key::new(KeyKind::End), Key::new(KeyKind::Delete),
+            Key::ch('a', 0), Key::ch('u', 0), sh('a'),
+        ] {
+            let o = k(&mut e, noop);
+            assert!(o.handled && o.commit.is_empty() && o.preedit == "`" && o.candidates.is_empty(), "S0 backtick no-op keeps leader");
+        }
+        let c = k(&mut e, ctl(','));
+        assert!(c.handled && c.commit.is_empty() && c.preedit == "，", "Ctrl+, drops leader and inserts ，");
+    }
+    {
+        let mut e = eng(30, Some(1));
+        let _ = k(&mut e, Key::ch('`', 0));
+        let d = k(&mut e, Key::ch('`', 0));
+        assert_eq!(d.preedit, "‵");
+        let after = k(&mut e, Key::ch(',', 0));
+        assert_eq!(after.preedit, "‵ㄝ", "double backtick exits leader so `,` is Zhuyin ㄝ");
+    }
+
+    // 3. S1 (pending `s` = ㄋ, plus `drun_is_s1()` `1` = ㄅ with English mixing on): ` drops pending & enters leader.
+    {
+        let mut e = eng(30, Some(1));
+        let _ = k(&mut e, Key::ch('s', 0));
+        let lead = k(&mut e, Key::ch('`', 0));
+        assert!(lead.handled && lead.commit.is_empty() && lead.preedit == "`");
+        let out = k(&mut e, Key::ch(',', 0));
+        assert!(out.handled && out.commit.is_empty() && out.preedit == "，");
+    }
+    {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut e = Engine::new(&root.join("data/lexicon"), Layout::Standard).unwrap();
+        e.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+        e.set_key_scheme(1).unwrap();
+        e.set_english(true).unwrap();
+        // `1` alone is `drun_is_s1()` showing unfinished `ㄅ` (no digits yet).
+        let p = k(&mut e, Key::ch('1', 0));
+        assert_eq!(p.preedit, "ㄅ");
+        let lead = k(&mut e, Key::ch('`', 0));
+        assert!(lead.handled && lead.commit.is_empty() && lead.preedit == "`", "drun_is_s1 + ` drops ㄅ and opens leader");
+        assert_eq!(k(&mut e, Key::ch(',', 0)).preedit, "，");
+        // Real digit run `1 0` (not `drun_is_s1`): ` settles `"10"` as digit tokens then opens leader -> `10` -> `10，`.
+        e.reset(ResetMode::Discard);
+        let _ = k(&mut e, Key::ch('1', 0));
+        let _ = k(&mut e, Key::ch('0', 0));
+        let lead_d = k(&mut e, Key::ch('`', 0));
+        assert!(lead_d.handled && lead_d.commit.is_empty() && lead_d.preedit == "10`", "digit run settles 10 then opens leader");
+        assert_eq!(k(&mut e, Key::ch(',', 0)).preedit, "10，");
+        // Open English run `Shift+a` (`A`): ` settles `A` as English token then opens leader -> `A` -> `A，`.
+        e.reset(ResetMode::Discard);
+        let _ = k(&mut e, sh('a'));
+        let lead_e = k(&mut e, Key::ch('`', 0));
+        assert!(lead_e.handled && lead_e.commit.is_empty() && lead_e.preedit == "A`", "English run settles A then opens leader");
+        assert_eq!(k(&mut e, Key::ch(',', 0)).preedit, "A，");
+    }
+
+    // 4. S2 end, mid-cursor, Backspace/Esc cancel keeping S2, Enter committing S2+`, and 31-unit cap.
+    {
+        let mut e = eng(30, Some(1));
+        let base = base_of(&mut e);
+        let lead = k(&mut e, Key::ch('`', 0));
+        assert_eq!(lead.preedit, format!("{base}`"));
+        assert_eq!(k(&mut e, Key::ch(',', 0)).preedit, format!("{base}，"));
+    }
+    for (cancel, label) in [(KeyKind::Backspace, "BS"), (KeyKind::Esc, "Esc")] {
+        let mut e = eng(30, Some(1));
+        let base = base_of(&mut e);
+        let _ = k(&mut e, Key::ch('`', 0));
+        let o = kk(&mut e, cancel);
+        assert!(o.handled && o.commit.is_empty() && o.preedit == base, "S2 + ` + {label} keeps composition");
+    }
+    {
+        let mut e = eng(30, Some(1));
+        let base = base_of(&mut e);
+        let _ = k(&mut e, Key::ch('`', 0));
+        let o = kk(&mut e, KeyKind::Enter);
+        assert!(o.handled && o.preedit.is_empty() && o.commit == format!("{base}`"));
+    }
+    {
+        let mut e = eng(30, Some(1));
+        let w1 = base_of(&mut e);
+        let w2 = typ(&mut e, "ji3").preedit.strip_prefix(&w1).unwrap().to_string();
+        let _ = kk(&mut e, KeyKind::Left);
+        let lead = k(&mut e, Key::ch('`', 0));
+        assert_eq!(lead.preedit, format!("{w1}`{w2}"));
+        let o = k(&mut e, Key::ch(',', 0));
+        assert_eq!(o.preedit, format!("{w1}，{w2}"));
+        let _ = k(&mut e, Key::ch('`', 0));
+        let ent = kk(&mut e, KeyKind::Enter);
+        assert!(ent.handled && ent.preedit.is_empty() && ent.commit == format!("{w1}，`{w2}"));
+    }
+    // 31-unit cap with ` + , and ` + Enter.
+    {
+        let mut e = eng(30, Some(1));
+        for _ in 0..31 {
+            typ(&mut e, "su3");
+        }
+        let _ = k(&mut e, Key::ch('`', 0));
+        let o = k(&mut e, Key::ch(',', 0));
+        assert!(o.handled && !o.commit.is_empty() && o.preedit.ends_with('，') && o.preedit.chars().count() <= 31);
+        let _ = k(&mut e, Key::ch('`', 0));
+        let ent = kk(&mut e, KeyKind::Enter);
+        assert!(ent.handled && ent.preedit.is_empty() && ent.commit.ends_with('`'));
+    }
+
+    // 5. Built-in MS_DEFAULT_PUNCT `［` / `］` on Down after `` ` ``+`[` / `` ` ``+`]` (scheme 1 only!).
+    {
+        let mut e = eng(30, Some(1));
+        let _ = k(&mut e, Key::ch('`', 0));
+        let _ = k(&mut e, Key::ch('[', 0));
+        let d = kk(&mut e, KeyKind::Down);
+        assert_eq!(d.candidates, vec!["［", "「", "『", "【", "（", "《", "〔", "｛", "〈"]);
+        assert_eq!(k(&mut e, Key::ch('2', 0)).preedit, "「");
+        e.reset(ResetMode::Discard);
+        let _ = k(&mut e, Key::ch('`', 0));
+        let _ = k(&mut e, Key::ch(']', 0));
+        let d2 = kk(&mut e, KeyKind::Down);
+        assert_eq!(d2.candidates, vec!["］", "」", "』", "】", "）", "》", "〕", "｝", "〉"]);
+        assert_eq!(k(&mut e, Key::ch('2', 0)).preedit, "」");
+    }
+
+    // 6. S3 (candidate window open): plain ` is eaten no-op and leaves window open.
+    {
+        let mut e = eng(30, Some(1));
+        let w = open_win(&mut e);
+        let o = k(&mut e, Key::ch('`', 0));
+        assert!(o == w, "S3 plain ` is eaten and keeps candidate window open");
+    }
+
+    // 7. ETen layout under scheme 1: ` + ' -> 、 and ` + = -> ＝; ETen / abbreviation + set_ascii(true) clears open leader and does NOT enter leader.
+    {
+        let mut e = Engine::with_lexicon(lex(30), Layout::Eten);
+        e.set_key_scheme(1).unwrap();
+        let _ = k(&mut e, Key::ch('`', 0));
+        assert_eq!(k(&mut e, Key::ch('\'', 0)).preedit, "、");
+        e.reset(ResetMode::Discard);
+        let _ = k(&mut e, Key::ch('`', 0));
+        assert_eq!(k(&mut e, Key::ch('=', 0)).preedit, "＝");
+        e.reset(ResetMode::Discard);
+        let _ = k(&mut e, Key::ch('`', 0));
+        let a = e.set_ascii(true).unwrap();
+        assert!(a.preedit.is_empty(), "ETen set_ascii(true) clears open backtick leader");
+        let o = k(&mut e, Key::ch('`', 0));
+        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "ETen scheme 1 + set_ascii(true) must not enter leader");
+    }
+    {
+        let mut e = eng(30, Some(1));
+        e.set_abbreviation(true).unwrap();
+        let _ = k(&mut e, Key::ch('`', 0));
+        let a = e.set_ascii(true).unwrap();
+        assert!(a.preedit.is_empty(), "set_ascii(true) with abbreviation clears open backtick leader");
+        let o = k(&mut e, Key::ch('`', 0));
+        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "abbreviation + set_ascii(true) must not enter leader");
+    }
+
+    // 8. set_ascii(true) (Standard), set_key_scheme(0), and reset(Commit / CommitFinished / Discard) while leader is open.
+    {
+        let mut e = eng(30, Some(1));
+        let base = base_of(&mut e);
+        let _ = k(&mut e, Key::ch('`', 0));
+        let asc = e.set_ascii(true).unwrap();
+        assert_eq!(asc.preedit, base, "Standard set_ascii(true) clears open backtick leader");
+        let bt_in_ascii = k(&mut e, Key::ch('`', 0));
+        assert!(bt_in_ascii.handled && bt_in_ascii.preedit == format!("{base}`"), "Standard ASCII mode inserts literal ASCII ` instead of leader");
+        let comma_in_ascii = k(&mut e, Key::ch(',', 0));
+        assert_eq!(comma_in_ascii.preedit, format!("{base}`,"), "Standard ASCII mode does not interpret ` + , as leader -> full-width comma");
+        e.set_ascii(false).unwrap();
+        e.reset(ResetMode::Discard);
+
+        let base = base_of(&mut e);
+        let _ = k(&mut e, Key::ch('`', 0));
+        let switched = e.set_key_scheme(0).unwrap().unwrap();
+        assert_eq!(switched.preedit, base, "set_key_scheme(0) clears open backtick leader");
+
+        e.reset(ResetMode::Discard);
+        e.set_key_scheme(1).unwrap();
+        let base = base_of(&mut e);
+        let _ = k(&mut e, Key::ch('`', 0));
+        assert_eq!(e.reset(ResetMode::Commit).commit, format!("{base}`"));
+
+        let base = base_of(&mut e);
+        let _ = k(&mut e, Key::ch('`', 0));
+        assert_eq!(e.reset(ResetMode::CommitFinished).commit, base);
+
+        let _ = base_of(&mut e);
+        let _ = k(&mut e, Key::ch('`', 0));
+        let disc = e.reset(ResetMode::Discard);
+        assert!(disc.commit.is_empty() && disc.preedit.is_empty());
+    }
+
+    // 9. Scheme 0 invariance: plain ` stays `·` (or HalfPunct `` ` ``), and `Option+;`, `Shift+'`, `［`, `］` do NOT see MS_DEFAULT_PUNCT.
+    {
+        let mut e0 = eng(30, Some(0));
+        assert_eq!(k(&mut e0, Key::ch('`', 0)).preedit, "·");
+        assert_eq!(kk(&mut e0, KeyKind::Down).candidates, vec!["·"]);
+
+        e0.reset(ResetMode::Discard);
+        e0.set_half_punct(1u32 << 21).unwrap();
+        assert_eq!(k(&mut e0, Key::ch('`', 0)).preedit, "`");
+        e0.set_half_punct(0).unwrap();
+
+        e0.reset(ResetMode::Discard);
+        assert_eq!(k(&mut e0, Key::ch(';', MOD_OPTION)).preedit, "；");
+        assert_eq!(kk(&mut e0, KeyKind::Down).candidates, vec!["；"], "scheme 0 Option+; must not read MS_DEFAULT_PUNCT");
+
+        e0.reset(ResetMode::Discard);
+        assert_eq!(k(&mut e0, Key::ch('\'', MOD_SHIFT)).preedit, "“");
+        assert_eq!(kk(&mut e0, KeyKind::Down).candidates, vec!["“", "”"], "scheme 0 Shift+' keeps DEFAULT_PUNCT row and never reads MS_DEFAULT_PUNCT");
+
+        for (ch, want) in [('[', "［"), (']', "］")] {
+            e0.reset(ResetMode::Discard);
+            e0.set_key_scheme(1).unwrap();
+            let _ = k(&mut e0, Key::ch('`', 0));
+            assert_eq!(k(&mut e0, Key::ch(ch, 0)).preedit, want);
+            e0.set_key_scheme(0).unwrap();
+            assert_eq!(kk(&mut e0, KeyKind::Down).candidates, vec![want], "scheme 0 `{want}` must not read MS_DEFAULT_PUNCT");
+        }
+    }
 }
 
 #[test]
@@ -1076,27 +1460,32 @@ fn rule_1m_passes_through_during_run_drun_and_ascii() {
     app.set_key_scheme(1).unwrap();
     app.set_english(true).unwrap();
 
-    for key in [',', '.', ';', '\'', '[', ']'] {
+    let keys: Vec<Key> = [',', '.', ';', '\'', '[', ']']
+        .into_iter()
+        .map(ctl)
+        .chain(['1', '/', ';', '[', ']'].into_iter().map(|c| Key::ch(c, MOD_CONTROL | MOD_SHIFT)))
+        .collect();
+    for key in keys {
         // 1. Open English run (`Shift+a` -> `run` non-empty).
         app.reset(ResetMode::Discard);
         let run_out = k(&mut app, sh('a'));
         assert_eq!(run_out.preedit, "A");
-        let o = k(&mut app, ctl(key));
-        assert!(!o.handled && o.commit.is_empty() && o.preedit == "A", "run active: Ctrl+{key} passes through");
+        let o = k(&mut app, key);
+        assert!(!o.handled && o.commit.is_empty() && o.preedit == "A", "run active: {:?} mod {} passes through", key.ch, key.modifiers);
 
         // 2. Open digit run (`1` + `0` -> `drun` active with `"10"`).
         app.reset(ResetMode::Discard);
         k(&mut app, Key::ch('1', 0));
         let drun_out = k(&mut app, Key::ch('0', 0));
         assert_eq!(drun_out.preedit, "10");
-        let o = k(&mut app, ctl(key));
-        assert!(!o.handled && o.commit.is_empty() && o.preedit == "10", "drun active: Ctrl+{key} passes through");
+        let o = k(&mut app, key);
+        assert!(!o.handled && o.commit.is_empty() && o.preedit == "10", "drun active: {:?} mod {} passes through", key.ch, key.modifiers);
 
         // 3. ASCII state (`set_ascii(true)`).
         app.reset(ResetMode::Discard);
         app.set_ascii(true).unwrap();
-        let o = k(&mut app, ctl(key));
-        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "ascii active: Ctrl+{key} passes through");
+        let o = k(&mut app, key);
+        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "ascii active: {:?} mod {} passes through", key.ch, key.modifiers);
         app.set_ascii(false).unwrap();
     }
 }

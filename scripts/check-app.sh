@@ -76,8 +76,8 @@ for lp in "zh-Hant|$NAME_ZH" "en|$NAME_EN"; do
   done
 done
 for f in mcbpmf-data.txt overlay-add.tsv sandhi-add.tsv names-add.tsv lexicon-core.sjlx predidx-core.sjpi demote.tsv variant-order.tsv std-exempt.tsv rerank-protect.tsv word-boost.tsv digits.tsv mixed-words.tsv english.tsv models.tsv shanjie.tiff \
-         packs/acg-add.tsv packs/acg-sources.tsv packs/acg.json packs/it-add.tsv packs/it-sources.tsv packs/it.json packs/beauty-add.tsv packs/beauty-sources.tsv packs/beauty.json packs/meme-add.tsv packs/meme-sources.tsv packs/meme.json packs/medical-add.tsv packs/medical-boost.tsv packs/medical-sources.tsv packs/medical.json packs/legal-add.tsv packs/legal-boost.tsv packs/legal-sources.tsv packs/legal.json packs/quotes-add.tsv packs/quotes.json LICENSES/LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/CC-BY-SA-4.0-attribution.txt \
-         LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/Sparkle-MIT.txt LICENSES/colloquial-attribution.tsv LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt; do
+         packs/acg-add.tsv packs/acg-sources.tsv packs/acg.json packs/it-add.tsv packs/it-sources.tsv packs/it.json packs/beauty-add.tsv packs/beauty-sources.tsv packs/beauty.json packs/meme-add.tsv packs/meme-sources.tsv packs/meme.json packs/medical-add.tsv packs/medical-boost.tsv packs/medical-protect.tsv packs/medical-sources.tsv packs/medical.json packs/legal-add.tsv packs/legal-boost.tsv packs/legal-protect.tsv packs/legal-sources.tsv packs/legal.json packs/quotes-add.tsv packs/quotes.json LICENSES/LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/CC-BY-SA-4.0-attribution.txt \
+         LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/ESDB-Copyright.txt LICENSES/Linguist-MIT.txt LICENSES/Homebrew-BSD-2-Clause.txt LICENSES/GoogleBooksNgram-CC-BY-3.0.txt LICENSES/Sparkle-MIT.txt LICENSES/colloquial-attribution.tsv LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt; do
   [ -s "$R/$f" ] || fail "Resources/$f is missing or empty"
 done
 # The models: the bundled models.tsv is the list (docs/spec/models.md §1.3), checked both ways against the files.
@@ -131,13 +131,13 @@ for manifest, required in (("acg.json", "acg-add.tsv"), ("quotes.json", "quotes-
         if hashlib.sha256(data).hexdigest() != meta["sha256"] or len(data) != meta["bytes"]:
             sys.exit(name + " does not match " + manifest)
 PY
-# The medical pack (docs/spec/lexicon-and-packs.md §4.4): off until chosen but always bundled (the list above requires its four files). medical.json must list
-# medical-add.tsv and medical-boost.tsv, and every file it lists must match.
+# The medical pack (docs/spec/lexicon-and-packs.md §4.4): off until chosen but always bundled (the list above requires its five files). medical.json must list
+# medical-add.tsv, medical-boost.tsv and medical-protect.tsv, and every file it lists must match.
 python3 - "$R/packs" <<'PY' || fail "packs/medical.json does not match the medical pack files"
 import hashlib, json, os, sys
 d = sys.argv[1]
 files = json.load(open(os.path.join(d, "medical.json"), encoding="utf-8"))["files"]
-for required in ("medical-add.tsv", "medical-boost.tsv"):
+for required in ("medical-add.tsv", "medical-boost.tsv", "medical-protect.tsv"):
     if required not in files:
         sys.exit(required + " is not in medical.json")
 for name, meta in files.items():
@@ -154,7 +154,7 @@ python3 - "$R/packs" <<'PY' || fail "packs/legal.json does not match the legal p
 import hashlib, json, os, sys
 d = sys.argv[1]
 files = json.load(open(os.path.join(d, "legal.json"), encoding="utf-8"))["files"]
-for required in ("legal-add.tsv", "legal-boost.tsv"):
+for required in ("legal-add.tsv", "legal-boost.tsv", "legal-protect.tsv"):
     if required not in files:
         sys.exit(required + " is not in legal.json")
 for name, meta in files.items():
@@ -214,6 +214,7 @@ for s in 'names-add.tsv' 'name-suggestion-index' '32 categories under' 'ac22bfd4
   grep -qF "$s" "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not have: $s"
 done
 # The models (hashes against data/*.sha256, and each is a row of models.tsv) are checked by check-models.sh above; the attribution file names each.
+grep -q 'Google Books Ngram' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not carry the Google Books Ngram attribution"
 grep -q 'tinylm.sjtl' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list tinylm.sjtl"
 # The colloquial table (docs/spec/semantic-rerank.md §4.6, §4.7): the bundled table and attribution list are the ones recorded in git.
 # The selftest (step 6 below, `--selftest`) then shows the term in effect on a sentence the shipping rerank gets wrong.
@@ -258,6 +259,10 @@ sparkle_key SUEnableSystemProfiling bool false
 cmp -s "$R/LICENSES/Sparkle-MIT.txt" "$ROOT/LICENSES/Sparkle-MIT.txt" || fail "Resources/LICENSES/Sparkle-MIT.txt differs from LICENSES/Sparkle-MIT.txt"
 grep -q 'EXTERNAL LICENSES' "$R/LICENSES/Sparkle-MIT.txt" || fail "Sparkle-MIT.txt lacks the third-party notices"
 # The Ministry of Education's notices of use for the two dictionaries (docs/spec/decoder.md §8.7): the bundled copies are the committed ones, whole.
+# The English table's source notices (docs/spec/english-mixed.md §16.5), whole.
+for f in ESDB-Copyright.txt Linguist-MIT.txt Homebrew-BSD-2-Clause.txt GoogleBooksNgram-CC-BY-3.0.txt; do
+  cmp -s "$R/LICENSES/$f" "$ROOT/LICENSES/$f" || fail "Resources/LICENSES/$f differs from LICENSES/$f"
+done
 for f in MOE-dict-revised-terms.txt MOE-dict-concised-terms.txt; do
   cmp -s "$R/LICENSES/$f" "$ROOT/LICENSES/$f" || fail "Resources/LICENSES/$f differs from LICENSES/$f"
 done

@@ -415,11 +415,17 @@ fn real_with(core_lex: Lexicon) -> Real {
     let variants = VariantOrder::parse(&read(dir.join("variant-order.tsv"))).unwrap();
     let demote = Demote::parse(&read(dir.join("demote.tsv"))).unwrap();
     let core_capped_text = Arc::new(CappedCore::build(&core_lex, &capping_overlay(&dir, "").unwrap(), "", &lm, Some(&demote), None));
-    let core_capped = Arc::new(capped_core_streamed(&core_lex, &dir, &lm, Some(&demote)).unwrap());
-    // The mapped run (`root`): the mapped core gets the mapped index, as `load_lm` gives it; without the file this does nothing.
-    if core_lex.core_source() == "mmap" {
-        core::engine::attach_predidx(&core_lex, &core_capped, &dir, &lm).unwrap();
-    }
+    // The capped core as `load_lm` gets it. A core built from the text is capped here from the two overlay files. A mapped core goes through
+    // the engine's own entry (`load_capped_core`): in the mapped run (`root`: predidx-core.sjpi in the folder) the capped core is then the
+    // file's, its capped entries and its index mapped; without the file it is capped from the two overlay files too.
+    let core_capped = Arc::new(if core_lex.core_source() == "mmap" {
+        let capped = core::engine::load_capped_core(&core_lex, &dir, &lm, Some(&demote)).unwrap();
+        let want = if dir.join(core::engine::PREDIDX_BIN_FILE).exists() { "mmap" } else { "text" };
+        assert_eq!((capped.source(), capped.index_source()), (want, want));
+        capped
+    } else {
+        capped_core_streamed(&core_lex, &dir, &lm, Some(&demote)).unwrap()
+    });
     let colloq_table = Arc::new(core::colloquial::ColloquialTable::load(&lmdir.join("colloquial.sjlm")).unwrap());
     let rd_core = load_reading_decode(&core_lex, &dir).unwrap();
     Real { protect: read(dir.join("rerank-protect.tsv")), digits: DigitTable::parse(&read(dir.join("digits.tsv"))).expect("digits.tsv"), dir, base, always, variants, demote, lm, core_lex, core_capped, core_capped_text, colloq_table, rd_core }

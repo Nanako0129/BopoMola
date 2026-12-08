@@ -176,11 +176,21 @@
     </ul>
   </details>
 
+  <details class="stage">
+    <summary><span class="ver">v1.1</span><span class="st-title">Windows 單按 Shift、首次安裝加鍵盤清單、候選窗修復、ARM64 setup.exe、醫學詞包與提速</span><span class="tag done">完成</span>
+      <span class="meta">2026-12-07・v1.1.0</span></summary>
+    <ul class="items">
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>Windows 單按 Shift 切換中英</h3><p>預設關閉，可在設定 → 選字開啟，支援兩側／右／左 Shift 與系統熱鍵衝突偵測，與 Ctrl＋空白鍵及工作列圖示雙向同步，游標旁顯示朱紅印章「中／英」提示。</p></li>
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>首次安裝加鍵盤清單、候選窗修復與 ARM64 setup.exe</h3><p>Windows 首次安裝會嘗試自動將善解加入安裝者的「已安裝的鍵盤」清單；修正 Discord 等非同步排版程式候選窗消失（<code>TF_E_NOLAYOUT</code>）與螢幕底部垂直夾限；ARM64 新增原生 <code>setup.exe</code>，x64 與 ARM64 的 MSI 換成善解品牌視覺。</p></li>
+      <li class="done"><span class="mark"></span><span class="sr-only">完成：</span><h3>macOS 醫學與藥品詞包與每鍵 p95 降約 13%</h3><p>macOS 新增「醫學與藥品」詞包（1,220 詞，預設關）；預測索引改記憶體映射並優化數字鍵路徑，AWS EC2 mac2（Apple M1）實測每鍵 p95 降為 3.28／3.33 ms（較同場 v1.0.0 降約 13%）。</p></li>
+    </ul>
+  </details>
+
   <details class="stage" open>
     <summary><span class="ver">之後</span><span class="st-title">已排定</span><span class="tag wip">進行中</span>
       <span class="meta">順序依實測與回報調整</span></summary>
     <ul class="items">
-      <li><span class="mark"></span><span class="sr-only">規劃中：</span><h3>領域詞包</h3><p>資訊與 AI、美妝與保養之後，醫藥、法律接著做，預設關。</p></li>
+      <li><span class="mark"></span><span class="sr-only">規劃中：</span><h3>領域詞包</h3><p>資訊與 AI、美妝與保養與醫學與藥品（macOS）之後，法律詞包與 Windows 版醫學詞包接著做，預設關。</p></li>
       <li><span class="mark"></span><span class="sr-only">規劃中：</span><h3>語料很少出現的名字</h3><p>像「宿儺」這種幾乎沒在語料出現的名字，另外開一片處理。</p></li>
       <li><span class="mark"></span><span class="sr-only">規劃中：</span><h3>更多新詞</h3><p>從語料自動找出詞庫沒收的新詞；也能手動加詞。</p></li>
       <li><span class="mark"></span><span class="sr-only">規劃中：</span><h3>破音字的搭配</h3><p>同一個字的不同讀音分開計算搭配。</p></li>
@@ -236,7 +246,7 @@
       </ul>
     </nav>
   </div>
-  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-06">2026-12-06</time></span></span></div>
+  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-07">2026-12-07</time></span></span></div>
 </div></footer>
 </body>
 </html>

@@ -50,7 +50,7 @@
 <p class="sub">每一版發佈前，用凍結的評測集在聊天與書面兩種設定下量選字的準確率，再量保留集、速度與記憶體。這頁列出每一版所有公開集合的數字；選字流程與重點數字的說明在<a href="/how">怎麼選字</a>，每一版的使用者指標在<a href="/kpi">每版 KPI</a>。</p>
 
 <ul class="toc" aria-label="本頁目錄">
-  <li><a href="#v2">套件 v2</a></li><li><a href="#external">外部模型對照</a></li><li><a href="#static">實打對照</a></li><li><a href="#v1">套件 v1</a></li>
+  <li><a href="#v2">套件 v2</a></li><li><a href="#ime-acc">和其他注音輸入法比</a></li><li><a href="#external">外部模型對照</a></li><li><a href="#static">實打對照</a></li><li><a href="#v1">套件 v1</a></li>
 </ul>
 
 <div id="numbers" data-src="/data/bench.json" data-kind="bench">
@@ -75,45 +75,114 @@
 <p class="note">用開發集 dev302 的按鍵逐鍵重播（標準排列，不載詞包、沒有前文、沒有語意校正），每版三輪輪流跑取中位數；每版一列聊天、一列書面。「重排」是語意校正每句的耗時，在背景執行。速度只在同一列的「同場」裡比，負載高時量的數字只適合看兩版的差距。</p>
 <div data-fill="v2-speed"></div>
 
+<h2 id="ime-acc">和其他注音輸入法比</h2>
+<p class="note">五份評測集——三份公開集合（開發句 dev302、打字測驗、使用者回報的錯字）與兩份分類難題集（hard-1 聊天、hard-1 書面）——在同一套條件下量測：不帶前文、每句從空文件打起、採與上方套件 v2 相同的寬鬆對照判分（top-1：先套單字對照「她妳它牠嘗周臺裏 → 他你他他嚐週台裡」，再套教育部異體詞表）。2026-12-06 至 2026-12-08 量；除善解兩組（含語意校正與不含語意校正）外，其餘七組都在 macOS 26.6.2 虛擬機的文字編輯（TextEdit）逐鍵實打。</p>
+<h3>各自讀到的輸入與量法</h3>
+<div class="table">
+<table data-md="和其他注音輸入法比/各自讀到的輸入與量法">
+<thead><tr><th>輸入法</th><th>讀到的前文與學習狀態</th><th>怎麼量</th></tr></thead>
+<tbody>
+<tr><td>善解 v1.1.0</td><td>不帶前文，無使用者學習</td><td>聊天出貨設定的 v1.1.0 評測程式（dev302 前 20 句輸出與先前虛擬機實打核對 20／20 相同的 v1.0.0 逐句一致）</td></tr>
+<tr><td>善解 v1.1.0（無語意校正）</td><td>不帶前文，無使用者學習</td><td>同一支 v1.1.0 評測程式，同樣聊天出貨設定但關閉語意校正（不載入會意模型，只用 n-gram 與詞庫解碼）</td></tr>
+<tr><td>靈犀注音 0c 0.2.17</td><td>不帶前文，個人學習關閉並重設</td><td>虛擬機文字編輯實打；出廠預設（神經選字模式、標準鍵盤），全程確認神經選字就緒；結尾重打前 20 句逐句相同</td></tr>
+<tr><td>蘋果注音</td><td>不帶前文，調整字詞頻率關閉</td><td>macOS 26.6.2 內建注音，虛擬機文字編輯實打；出廠預設；結尾重打前 20 句逐句相同</td></tr>
+<tr><td>晶晶 3.4</td><td>不帶前文，開打前清記憶檔並關學習</td><td>虛擬機文字編輯實打；出廠預設（含重排引擎）；公開三集合結尾重打前 20 句相同，hard-1 單機重跑並拉長送出前等待</td></tr>
+<tr><td>自然 13.2.1</td><td>不帶前文，關學習</td><td>虛擬機文字編輯實打；出廠預設；結尾重打前 20 句逐句相同</td></tr>
+<tr><td>唯音 5.1.4</td><td>不帶前文，漸退記憶模組關閉並清檔</td><td>虛擬機文字編輯實打；出廠預設與內建辭典；結尾重打前 20 句逐句相同</td></tr>
+<tr><td>唯音 5.1.4＋善解辭典</td><td>不帶前文，漸退記憶模組關閉並清檔</td><td>同一套唯音 5.1.4，依發佈說明裝入 <a href="https://github.com/Nanako0129/BopoMola/releases/tag/vchewing-dict-2">vchewing-dict-2</a>（由善解詞庫與模型轉出的辭典），其餘維持預設；結尾重打前 20 句逐句相同</td></tr>
+<tr><td>小麥 3.1.1</td><td>不帶前文（沒有停用學習的開關）</td><td>虛擬機文字編輯實打；出廠預設，開打前清除支援目錄並重啟；結尾重打前 20 句逐句相同</td></tr>
+</tbody>
+</table>
+</div>
+<h3>整句正確率（寬鬆對照）</h3>
+<ul class="cmp-legend"><li><span class="sw c-sj"></span>善解 v1.1.0</li><li><span class="sw c-sjn"></span>善解 v1.1.0（無語意校正）</li><li><span class="sw c-oc"></span>靈犀注音 0c 0.2.17</li><li><span class="sw c-ap"></span>蘋果注音</li><li><span class="sw c-zg"></span>晶晶 3.4</li><li><span class="sw c-go"></span>自然 13.2.1</li><li><span class="sw c-vc"></span>唯音 5.1.4</li><li><span class="sw c-vd"></span>唯音 5.1.4＋善解辭典</li><li><span class="sw c-mb"></span>小麥 3.1.1</li></ul>
+<div class="cmp-wrap">
+<svg class="cmp-chart" viewBox="0 0 760 330" role="img" aria-label="三份公開集合上九組對照的整句正確率（寬鬆對照）：善解 v1.1.0、善解 v1.1.0（無語意校正）、靈犀注音 0c 0.2.17、蘋果注音、晶晶 3.4、自然 13.2.1、唯音 5.1.4、唯音 5.1.4加善解辭典、小麥 3.1.1">
+<line class="grid" x1="40" y1="280.0" x2="752" y2="280.0"/><text class="ax" x="34" y="284.0" text-anchor="end">0</text>
+<line class="grid" x1="40" y1="228.8" x2="752" y2="228.8"/><text class="ax" x="34" y="232.8" text-anchor="end">20</text>
+<line class="grid" x1="40" y1="177.6" x2="752" y2="177.6"/><text class="ax" x="34" y="181.6" text-anchor="end">40</text>
+<line class="grid" x1="40" y1="126.4" x2="752" y2="126.4"/><text class="ax" x="34" y="130.4" text-anchor="end">60</text>
+<line class="grid" x1="40" y1="75.2" x2="752" y2="75.2"/><text class="ax" x="34" y="79.2" text-anchor="end">80</text>
+<line class="grid" x1="40" y1="24.0" x2="752" y2="24.0"/><text class="ax" x="34" y="28.0" text-anchor="end">100</text>
+<rect class="c-sj" x="58.7" y="38.4" width="20" height="241.6" rx="2.5"><title>善解 v1.1.0：285／302（94.4%）</title></rect><text class="val" x="68.7" y="33.9" text-anchor="middle">94</text>
+<rect class="c-sjn" x="81.2" y="67.2" width="20" height="212.8" rx="2.5"><title>善解 v1.1.0（無語意校正）：251／302（83.1%）</title></rect><text class="val" x="91.2" y="62.7" text-anchor="middle">83</text>
+<rect class="c-oc" x="103.7" y="53.7" width="20" height="226.3" rx="2.5"><title>靈犀注音 0c 0.2.17：267／302（88.4%）</title></rect><text class="val" x="113.7" y="49.2" text-anchor="middle">88</text>
+<rect class="c-ap" x="126.2" y="63.0" width="20" height="217.0" rx="2.5"><title>蘋果注音：256／302（84.8%）</title></rect><text class="val" x="136.2" y="58.5" text-anchor="middle">85</text>
+<rect class="c-zg" x="148.7" y="75.7" width="20" height="204.3" rx="2.5"><title>晶晶 3.4：241／302（79.8%）</title></rect><text class="val" x="158.7" y="71.2" text-anchor="middle">80</text>
+<rect class="c-go" x="171.2" y="109.6" width="20" height="170.4" rx="2.5"><title>自然 13.2.1：201／302（66.6%）</title></rect><text class="val" x="181.2" y="105.1" text-anchor="middle">67</text>
+<rect class="c-vc" x="193.7" y="149.5" width="20" height="130.5" rx="2.5"><title>唯音 5.1.4：154／302（51.0%）</title></rect><text class="val" x="203.7" y="145.0" text-anchor="middle">51</text>
+<rect class="c-vd" x="216.2" y="93.5" width="20" height="186.5" rx="2.5"><title>唯音 5.1.4＋善解辭典：220／302（72.8%）</title></rect><text class="val" x="226.2" y="89.0" text-anchor="middle">73</text>
+<rect class="c-mb" x="238.7" y="144.4" width="20" height="135.6" rx="2.5"><title>小麥 3.1.1：160／302（53.0%）</title></rect><text class="val" x="248.7" y="139.9" text-anchor="middle">53</text>
+<text class="lab" x="158.7" y="306" text-anchor="middle">dev302（302 列）</text>
+<rect class="c-sj" x="296.0" y="30.7" width="20" height="249.3" rx="2.5"><title>善解 v1.1.0：74／76（97.4%）</title></rect><text class="val" x="306.0" y="26.2" text-anchor="middle">97</text>
+<rect class="c-sjn" x="318.5" y="44.2" width="20" height="235.8" rx="2.5"><title>善解 v1.1.0（無語意校正）：70／76（92.1%）</title></rect><text class="val" x="328.5" y="39.7" text-anchor="middle">92</text>
+<rect class="c-oc" x="341.0" y="30.7" width="20" height="249.3" rx="2.5"><title>靈犀注音 0c 0.2.17：74／76（97.4%）</title></rect><text class="val" x="351.0" y="26.2" text-anchor="middle">97</text>
+<rect class="c-ap" x="363.5" y="61.1" width="20" height="218.9" rx="2.5"><title>蘋果注音：65／76（85.5%）</title></rect><text class="val" x="373.5" y="56.6" text-anchor="middle">86</text>
+<rect class="c-zg" x="386.0" y="81.3" width="20" height="198.7" rx="2.5"><title>晶晶 3.4：59／76（77.6%）</title></rect><text class="val" x="396.0" y="76.8" text-anchor="middle">78</text>
+<rect class="c-go" x="408.5" y="125.1" width="20" height="154.9" rx="2.5"><title>自然 13.2.1：46／76（60.5%）</title></rect><text class="val" x="418.5" y="120.6" text-anchor="middle">61</text>
+<rect class="c-vc" x="431.0" y="114.9" width="20" height="165.1" rx="2.5"><title>唯音 5.1.4：49／76（64.5%）</title></rect><text class="val" x="441.0" y="110.4" text-anchor="middle">64</text>
+<rect class="c-vd" x="453.5" y="64.4" width="20" height="215.6" rx="2.5"><title>唯音 5.1.4＋善解辭典：64／76（84.2%）</title></rect><text class="val" x="463.5" y="59.9" text-anchor="middle">84</text>
+<rect class="c-mb" x="476.0" y="118.3" width="20" height="161.7" rx="2.5"><title>小麥 3.1.1：48／76（63.2%）</title></rect><text class="val" x="486.0" y="113.8" text-anchor="middle">63</text>
+<text class="lab" x="396.0" y="306" text-anchor="middle">打字測驗（76 列）</text>
+<rect class="c-sj" x="533.3" y="67.5" width="20" height="212.5" rx="2.5"><title>善解 v1.1.0：161／194（83.0%）</title></rect><text class="val" x="543.3" y="63.0" text-anchor="middle">83</text>
+<rect class="c-sjn" x="555.8" y="133.5" width="20" height="146.5" rx="2.5"><title>善解 v1.1.0（無語意校正）：111／194（57.2%）</title></rect><text class="val" x="565.8" y="129.0" text-anchor="middle">57</text>
+<rect class="c-oc" x="578.3" y="115.1" width="20" height="164.9" rx="2.5"><title>靈犀注音 0c 0.2.17：125／194（64.4%）</title></rect><text class="val" x="588.3" y="110.6" text-anchor="middle">64</text>
+<rect class="c-ap" x="600.8" y="133.5" width="20" height="146.5" rx="2.5"><title>蘋果注音：111／194（57.2%）</title></rect><text class="val" x="610.8" y="129.0" text-anchor="middle">57</text>
+<rect class="c-zg" x="623.3" y="138.8" width="20" height="141.2" rx="2.5"><title>晶晶 3.4：107／194（55.2%）</title></rect><text class="val" x="633.3" y="134.3" text-anchor="middle">55</text>
+<rect class="c-go" x="645.8" y="187.6" width="20" height="92.4" rx="2.5"><title>自然 13.2.1：70／194（36.1%）</title></rect><text class="val" x="655.8" y="183.1" text-anchor="middle">36</text>
+<rect class="c-vc" x="668.3" y="182.4" width="20" height="97.6" rx="2.5"><title>唯音 5.1.4：74／194（38.1%）</title></rect><text class="val" x="678.3" y="177.9" text-anchor="middle">38</text>
+<rect class="c-vd" x="690.8" y="144.1" width="20" height="135.9" rx="2.5"><title>唯音 5.1.4＋善解辭典：103／194（53.1%）</title></rect><text class="val" x="700.8" y="139.6" text-anchor="middle">53</text>
+<rect class="c-mb" x="713.3" y="218.0" width="20" height="62.0" rx="2.5"><title>小麥 3.1.1：47／194（24.2%）</title></rect><text class="val" x="723.3" y="213.5" text-anchor="middle">24</text>
+<text class="lab" x="633.3" y="306" text-anchor="middle">錯字回報（194 列）</text>
+</svg>
+</div>
+<div class="cmp-wrap">
+<svg class="cmp-chart" viewBox="0 0 760 330" role="img" aria-label="分類難題集 hard-1（聊天與書面）上九組對照的整句正確率（寬鬆對照）：善解 v1.1.0、善解 v1.1.0（無語意校正）、靈犀注音 0c 0.2.17、蘋果注音、晶晶 3.4、自然 13.2.1、唯音 5.1.4、唯音 5.1.4加善解辭典、小麥 3.1.1">
+<line class="grid" x1="40" y1="280.0" x2="752" y2="280.0"/><text class="ax" x="34" y="284.0" text-anchor="end">0</text>
+<line class="grid" x1="40" y1="228.8" x2="752" y2="228.8"/><text class="ax" x="34" y="232.8" text-anchor="end">20</text>
+<line class="grid" x1="40" y1="177.6" x2="752" y2="177.6"/><text class="ax" x="34" y="181.6" text-anchor="end">40</text>
+<line class="grid" x1="40" y1="126.4" x2="752" y2="126.4"/><text class="ax" x="34" y="130.4" text-anchor="end">60</text>
+<line class="grid" x1="40" y1="75.2" x2="752" y2="75.2"/><text class="ax" x="34" y="79.2" text-anchor="end">80</text>
+<line class="grid" x1="40" y1="24.0" x2="752" y2="24.0"/><text class="ax" x="34" y="28.0" text-anchor="end">100</text>
+<rect class="c-sj" x="78.0" y="118.4" width="28" height="161.6" rx="2.5"><title>善解 v1.1.0：185／293（63.1%）</title></rect><text class="val" x="92.0" y="113.9" text-anchor="middle">63</text>
+<rect class="c-sjn" x="109.5" y="165.5" width="28" height="114.5" rx="2.5"><title>善解 v1.1.0（無語意校正）：131／293（44.7%）</title></rect><text class="val" x="123.5" y="161.0" text-anchor="middle">45</text>
+<rect class="c-oc" x="141.0" y="145.4" width="28" height="134.6" rx="2.5"><title>靈犀注音 0c 0.2.17：154／293（52.6%）</title></rect><text class="val" x="155.0" y="140.9" text-anchor="middle">53</text>
+<rect class="c-ap" x="172.5" y="155.1" width="28" height="124.9" rx="2.5"><title>蘋果注音：143／293（48.8%）</title></rect><text class="val" x="186.5" y="150.6" text-anchor="middle">49</text>
+<rect class="c-zg" x="204.0" y="154.2" width="28" height="125.8" rx="2.5"><title>晶晶 3.4：144／293（49.1%）</title></rect><text class="val" x="218.0" y="149.7" text-anchor="middle">49</text>
+<rect class="c-go" x="235.5" y="203.1" width="28" height="76.9" rx="2.5"><title>自然 13.2.1：88／293（30.0%）</title></rect><text class="val" x="249.5" y="198.6" text-anchor="middle">30</text>
+<rect class="c-vc" x="267.0" y="197.9" width="28" height="82.1" rx="2.5"><title>唯音 5.1.4：94／293（32.1%）</title></rect><text class="val" x="281.0" y="193.4" text-anchor="middle">32</text>
+<rect class="c-vd" x="298.5" y="180.4" width="28" height="99.6" rx="2.5"><title>唯音 5.1.4＋善解辭典：114／293（38.9%）</title></rect><text class="val" x="312.5" y="175.9" text-anchor="middle">39</text>
+<rect class="c-mb" x="330.0" y="227.6" width="28" height="52.4" rx="2.5"><title>小麥 3.1.1：60／293（20.5%）</title></rect><text class="val" x="344.0" y="223.1" text-anchor="middle">20</text>
+<text class="lab" x="218.0" y="306" text-anchor="middle">分類難題集 hard-1 聊天（293 列）</text>
+<rect class="c-sj" x="434.0" y="130.9" width="28" height="149.1" rx="2.5"><title>善解 v1.1.0：201／345（58.3%）</title></rect><text class="val" x="448.0" y="126.4" text-anchor="middle">58</text>
+<rect class="c-sjn" x="465.5" y="170.2" width="28" height="109.8" rx="2.5"><title>善解 v1.1.0（無語意校正）：148／345（42.9%）</title></rect><text class="val" x="479.5" y="165.7" text-anchor="middle">43</text>
+<rect class="c-oc" x="497.0" y="159.8" width="28" height="120.2" rx="2.5"><title>靈犀注音 0c 0.2.17：162／345（47.0%）</title></rect><text class="val" x="511.0" y="155.3" text-anchor="middle">47</text>
+<rect class="c-ap" x="528.5" y="177.6" width="28" height="102.4" rx="2.5"><title>蘋果注音：138／345（40.0%）</title></rect><text class="val" x="542.5" y="173.1" text-anchor="middle">40</text>
+<rect class="c-zg" x="560.0" y="185.8" width="28" height="94.2" rx="2.5"><title>晶晶 3.4：127／345（36.8%）</title></rect><text class="val" x="574.0" y="181.3" text-anchor="middle">37</text>
+<rect class="c-go" x="591.5" y="218.4" width="28" height="61.6" rx="2.5"><title>自然 13.2.1：83／345（24.1%）</title></rect><text class="val" x="605.5" y="213.9" text-anchor="middle">24</text>
+<rect class="c-vc" x="623.0" y="216.9" width="28" height="63.1" rx="2.5"><title>唯音 5.1.4：85／345（24.6%）</title></rect><text class="val" x="637.0" y="212.4" text-anchor="middle">25</text>
+<rect class="c-vd" x="654.5" y="184.3" width="28" height="95.7" rx="2.5"><title>唯音 5.1.4＋善解辭典：129／345（37.4%）</title></rect><text class="val" x="668.5" y="179.8" text-anchor="middle">37</text>
+<rect class="c-mb" x="686.0" y="237.0" width="28" height="43.0" rx="2.5"><title>小麥 3.1.1：58／345（16.8%）</title></rect><text class="val" x="700.0" y="232.5" text-anchor="middle">17</text>
+<text class="lab" x="574.0" y="306" text-anchor="middle">分類難題集 hard-1 書面（345 列）</text>
+</svg>
+</div>
+<div class="table">
+<table data-md="和其他注音輸入法比/整句正確率（寬鬆對照）">
+<thead><tr><th>集合</th><th class="num">善解 v1.1.0</th><th class="num">善解（無校正）</th><th class="num">0c 0.2.17</th><th class="num">蘋果注音</th><th class="num">晶晶 3.4</th><th class="num">自然 13.2.1</th><th class="num">唯音 5.1.4</th><th class="num">唯音 5.1.4＋善解辭典</th><th class="num">小麥 3.1.1</th></tr></thead>
+<tbody>
+<tr><td>dev302（302 列）</td><td class="num">94.4%（285）</td><td class="num">83.1%（251）</td><td class="num">88.4%（267）</td><td class="num">84.8%（256）</td><td class="num">79.8%（241）</td><td class="num">66.6%（201）</td><td class="num">51.0%（154）</td><td class="num">72.8%（220）</td><td class="num">53.0%（160）</td></tr>
+<tr><td>打字測驗（76 列）</td><td class="num">97.4%（74）</td><td class="num">92.1%（70）</td><td class="num">97.4%（74）</td><td class="num">85.5%（65）</td><td class="num">77.6%（59）</td><td class="num">60.5%（46）</td><td class="num">64.5%（49）</td><td class="num">84.2%（64）</td><td class="num">63.2%（48）</td></tr>
+<tr><td>錯字回報（194 列）</td><td class="num">83.0%（161）</td><td class="num">57.2%（111）</td><td class="num">64.4%（125）</td><td class="num">57.2%（111）</td><td class="num">55.2%（107）</td><td class="num">36.1%（70）</td><td class="num">38.1%（74）</td><td class="num">53.1%（103）</td><td class="num">24.2%（47）</td></tr>
+<tr><td>分類難題集 hard-1 聊天（293 列）</td><td class="num">63.1%（185）</td><td class="num">44.7%（131）</td><td class="num">52.6%（154）</td><td class="num">48.8%（143）</td><td class="num">49.1%（144）</td><td class="num">30.0%（88）</td><td class="num">32.1%（94）</td><td class="num">38.9%（114）</td><td class="num">20.5%（60）</td></tr>
+<tr><td>分類難題集 hard-1 書面（345 列）</td><td class="num">58.3%（201）</td><td class="num">42.9%（148）</td><td class="num">47.0%（162）</td><td class="num">40.0%（138）</td><td class="num">36.8%（127）</td><td class="num">24.1%（83）</td><td class="num">24.6%（85）</td><td class="num">37.4%（129）</td><td class="num">16.8%（58）</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">括號裡是答對的句數。五份集合皆採寬鬆對照（單字對照加教育部異體詞表，不套用判準 v2 的額外寫法表與逐列可接受答案；且此處一律不帶前文，因此善解的數字會低於上方套件 v2 與更新紀錄中帶前文的版本）。錯字回報收的是善解舊版打錯的句子，對善解有利。小麥注音沒有停用學習的開關，改以開打前清除支援目錄、重啟與結尾重打前 20 句驗證。晶晶的非同步重排偶爾會來不及（hard-1 結尾重打前 20 句有 2 句由對變錯，皆屬重排逾時而非學習）。</p>
+
 <h2 id="external">外部模型對照（不是善解的版本）</h2>
 <p class="note">外部模型和善解的語意校正在同一批候選（善解整句解碼的前幾名）上重排，用同一種選值方法；不是外部輸入法本身的成績。</p>
 <div data-fill="external"></div>
-
-<h3 id="oc-v2">和 0c 選字模型 v2 比</h3>
-<p class="note">0c 靈犀注音在 2026 年 11 月公開了選字模型 v2（MIT 授權）。它是一個候選重排模型：別人給它候選，它替每個候選打分。我們把它放在善解的候選上，和善解自己的選字比。0c 的分數和善解的 n-gram 分數相加後選第一名（0c 模型卡建議的用法），相加的比重在另一份調參用的句子上選好，再拿來量下面的集合。在 v0.9.0 的出貨 commit（<code>af9b7f41</code>）上量，2026-11-21；善解 v0.8.0 那一欄用它自己的程式、模型與設定選字，再用同一套判分重新判定。上面那張外部模型表是 2026-10-13 量的，候選池、判分與相加方式都是當時的，所以同一個 0c v1 在兩張表的數字不同。</p>
-<h4>各自讀到的輸入</h4>
-<div class="table">
-<table data-md="外部模型對照（不是善解的版本）/和 0c 選字模型 v2 比/各自讀到的輸入">
-<thead><tr><th>模型</th><th>讀到的前文</th><th>讀音</th><th>候選從哪裡來</th></tr></thead>
-<tbody>
-<tr><td>0c v1、v2</td><td>游標前最多 64 個字</td><td>每個音節的注音都給模型</td><td>v0.9.0 的 n-gram 解碼前 8 名（候選池的前文加重關掉）</td></tr>
-<tr><td>善解</td><td>語意校正的模型（這次量測時是會意 SJ-SR-8-15M）讀游標前最多 2 個字；另外會把前文（最多 64 字）裡出現過的字加重</td><td>讀音在 n-gram 解碼時就用掉了</td><td>各版自己的 n-gram 解碼前 8 名（候選池開著前文加重）</td></tr>
-</tbody>
-</table>
-</div>
-<h4>公開句子上的第一名正確率</h4>
-<div class="table">
-<table data-md="外部模型對照（不是善解的版本）/和 0c 選字模型 v2 比/公開句子上的第一名正確率">
-<thead><tr><th>集合</th><th class="num">只用 n-gram</th><th class="num">0c v1</th><th class="num">0c v2</th><th class="num">善解 v0.8.0</th><th class="num">善解 v0.9.0</th></tr></thead>
-<tbody>
-<tr><td>口語句（Common Voice，2,992 句）</td><td class="num">88.7%</td><td class="num">90.6%</td><td class="num">90.8%</td><td class="num">93.1%</td><td class="num">93.1%</td></tr>
-<tr><td>長前文，聊天設定（維基討論頁與條目，3,944 句）</td><td class="num">76.4%</td><td class="num">79.7%</td><td class="num">80.1%</td><td class="num">82.0%</td><td class="num">81.9%</td></tr>
-<tr><td>長前文，書面設定（同一批句子）</td><td class="num">79.1%</td><td class="num">81.7%</td><td class="num">81.6%</td><td class="num">83.3%</td><td class="num">83.2%</td></tr>
-<tr><td>開發句（302 句，聊天設定）</td><td class="num">83.4%</td><td class="num">88.4%</td><td class="num">88.1%</td><td class="num">94.0%</td><td class="num">94.0%</td></tr>
-<tr><td>使用者回報的錯字（192 句，聊天設定）</td><td class="num">55.2%</td><td class="num">64.1%</td><td class="num">66.1%</td><td class="num">76.6%</td><td class="num">77.1%</td></tr>
-</tbody>
-</table>
-</div>
-<ul>
-<li>0c 放上去之後比只用 n-gram 好，每個集合都是。</li>
-<li>口語句上善解 v0.9.0 比 0c v2 多對 68 句（2.3 個百分點）。</li>
-<li>長前文的句子上，0c 讀得到 64 個字的前文；善解 v0.9.0 比 0c v2 多對 71 句（聊天設定，1.8 個百分點）與 64 句（書面設定，1.6 個百分點）。</li>
-<li>善解 v0.9.0 和 v0.8.0 比：口語句與開發句相同；長前文聊天設定少對 3 句、書面設定少對 2 句；錯字回報多對 1 句。</li>
-<li>0c v2 和 v1 在有聲調的輸入下差不多，每個集合的差都在幾句到十幾句之內。</li>
-<li>私人集合只寫方向：聊天訊息上善解比 0c v2 好，兩份聊天集合都是；新聞上，比重照調參句上對最多的選法時 0c v2 比善解好，改用限制改壞的保守選法時，換成善解較好。0c 的訓練資料以新聞為主，我們無法確認裡面有沒有和這份新聞句子相近的文章。</li>
-<li>0c v2 新增了「聲調沒打」的輸入。善解要打聲調，沒有對應的模式，所以這一項只比 0c 自己的兩版：同一批候選下，v2 不給聲調時比 v1 不給聲調好，公開的口語句上多對 23 句（p 0.035）。</li>
-</ul>
-<p class="note">這張表每一欄都用 v0.8.0 起的新判分（judge v2：除了寫法變體表，每一句另外列出其他也算對的寫法）。上面的套件 v2 為了讓各版本能互相比，沿用凍結的舊判分，所以同一批開發句、同樣的選字結果，善解 v0.9.0 在那裡是 93.4%（282 句），在這裡是 94.0%（284 句），差的 2 句是新判分多認的寫法。錯字回報在套件 v2 裡是凍結的前 80 句，這裡是全部 192 句，兩邊不是同一批句子。這個比較只量了「0c 的分數加 n-gram 分數」這一種用法，沒有把 0c 接在善解的語意校正後面，也沒有量 0c 的 4-bit 量化版；候選都是善解解出來的，0c 在它自己的輸入法裡用的候選不同，這裡的數字不代表 0c 靈犀注音整體的正確率。</p>
 
 <h2 id="static" data-fill-title="static">實打對照</h2>
 <p class="note">當天用自動打字在三套輸入法實際打同一批句子，數錯的句數與錯字數。蘋果注音在測驗中會學習，條件和上面的版本列不同，不做統計比較。</p>
@@ -170,7 +239,7 @@
       </ul>
     </nav>
   </div>
-  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-06">2026-12-06</time></span></span></div>
+  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-08">2026-12-08</time></span></span></div>
 </div></footer>
 </body>
 </html>

@@ -143,7 +143,7 @@
 
 - 英文段變成 token 有兩條路：結束英文段（`end_run`：空白、標點、Enter、其他鍵、設定呼叫）與聲調鍵切分（§4.3，尾音節前面的字元）。兩者都用 `insert_token` 在游標處插入英文 token，讀音 `_punct_` 加照打的文字，固定詞是那串文字的**寫法**（`english_writing`）。
 - **寫法**：照打的文字全小寫、或只有第一個字母大寫，而且它的小寫等於正式寫法表某一行的小寫時，寫法是那一行（`chatgpt`、`Chatgpt` → `ChatGPT`；`macos` → `macOS`）；其他情況就是照打的文字（`CHATGPT`、`cHatgpt` 是使用者自己按 Shift 打的，不蓋掉；表裡沒有的 `rust`、`Rust` 照舊）。讀音不變，所以解碼的段落、學習的鄰居鍵與英文後預測（以小寫查表）都不受寫法影響。
-- **正式寫法表**由兩份檔組成，都是本專案自寫（CC0）、都編進核心（不經 C ABI、不打包成資源、沒有開關）：`data/english-extra.txt`（產品、品牌與縮寫；只收確定官方寫法的，常用英文字（rust、swift、line）與聊天裡多半刻意打小寫的縮寫不收）與 `data/lexicon/names-english.txt`（名單層的英文寫法，`docs/spec/lexicon-and-packs.md` §3）。兩份格式相同：一行一個寫法，`[A-Za-z]{3,32}` 而且至少一個大寫字母，`#` 開頭的行與空行略過；小寫在同一份或兩份之間都不得重複。格式錯誤在測試就失敗。
+- **正式寫法表**由兩份檔組成，都是 CC0、都編進核心（不經 C ABI、不打包成資源、沒有開關）：`data/english-extra.txt`（產品、品牌與縮寫；檔尾一段由 `tools/build_english.py lists --writings` 從品牌清單的來源產生，見 §16.5；只收確定官方寫法的，常用英文字（rust、swift、line）與聊天裡多半刻意打小寫的縮寫不收）與 `data/lexicon/names-english.txt`（名單層的英文寫法，`docs/spec/lexicon-and-packs.md` §3）。兩份格式相同：一行一個寫法，`[A-Za-z]{3,32}` 而且至少一個大寫字母，`#` 開頭的行與空行略過；小寫在同一份或兩份之間都不得重複。格式錯誤在測試就失敗。
 - **中英混合詞的例外**（唯一的規則）：英文 token 的寫法跟著目前畫面上的路徑走，會意重排換過之後的路徑也算。畫面的路徑在 token 後面用到混合詞時（解碼器經由 `docs/spec/decoder.md` §4.7 的邊解出漢字部分；或 token 後面的固定詞剛好蓋住某一列的讀音、顯示的就是那一列的漢字，例如在候選窗選了同一個字），token 顯示表的寫法欄的英文部分，使用者自己按 Shift 打的大小寫也照換（`BETA` 接 ㄅㄢˇ 是「Beta版」、`cp` 接 ㄓˊ 是「CP值」）；沒用到時顯示原本的文字（照打的寫法，或使用者選的寫法）。每次解碼與每次套用重排之後重新判斷：`c p ␣ 5 6` 是「CP值」，再打 ㄐㄧㄝ 時「直接」把兩個音節一起解走，畫面是「cp直接」（Backspace 刪掉 ㄐㄧㄝ 時「直」照 `docs/spec/keys-and-composition.md` §6.5 留成固定的單字，畫面是「cp直」；連 ㄓˊ 也刪掉再打一次才又是「CP值」）。讀音始終是照打的文字。從寫法清單替 token 選過寫法之後（選回原本那個寫法也算），這個 token 後面不再有混合詞的邊，寫法就是選的那一個。
 - **英數狀態下打的英文段不換**（英數狀態下用 Backspace 重開的英文段也算）：單按 Shift 的英數狀態（`set_ascii(1)`）下開的、接了字的，或打開英數時由未完成音節的鍵變成的英文段，不管由哪個鍵或呼叫結束（包括 `set_ascii(0)`，它先改狀態再結束英文段）都照打的留著，和組字區空著時字母直接交給 App 的結果一致。
 - **系統送出**：`reset` 模式 0（失焦、切換 App 時殼送出整個組字區）遇到開著的英文段，送出的那一段是它的寫法，和先按 Enter 相同；英數狀態下打的照打的送出。英文段開著時畫面上仍是照打的字。
@@ -269,6 +269,7 @@
     - **數字語境**（`p_w_given_vd`，兩層加法平滑，γ＝1）：base(w)＝(N(D→w)＋γ·pb(w))／(nd＋γ)；v 有 Q 列時 P＝(N(v,D→w)＋γ·base(w))／(q＋γ)，沒有時 P＝base。所以總和＝Σ base 或 (Σ N(v,D→w)＋γ·Σ base)／(q＋γ)，Σ base＝(Σ N(D→w)＋γ·Σ pb)／(nd＋γ)。Σ pb 查前綴表（依設定檔的 Kneser-Ney β 分兩份），Σ N(D→w)（整數，順序無關）是 `W` 列裡相容詞的次數總和，建引擎時依前綴算好（`DigitSums`），Σ N(v,D→w) 只掃 v 的 `P` 列（只在 v 有 Q 列時）裡相容的詞。
     - **一般語境**（`prob_back`，不套 Kneser-Ney）：前文看過的接續詞（計數 k ≠ 0，依詞的模型編號由小到大）P＝(k−d)／tot＋back·pb；其他詞 P＝back·B(w)，B(w)＝(1−μ)·pb＋μ·Pc[c(v)][c(w)]·emit(w)（前文與 w 都有類別），否則 B(w)＝pb；沒有前文的列時 back＝1。所以總和＝seen＋back·all_b，seen＝Σ（看過且相容的詞）[(k−d)／tot＋back·(pb−B(w))]，all_b＝Σ（前綴的全部詞）B(w)。前文沒有類別時 all_b＝Σ pb；有類別時 all_b＝Σ_無類別的詞 pb＋(1−μ)·Σ_有類別的詞 pb＋μ·Σ_類別 Pc[c(v)][c]·E_c，E_c＝前綴裡類別 c 的相容詞的 emit 總和（類別由小到大，只加非零的）。
     - **加總順序**（`reference/proto/digits_score.py` 的 `lp_z_split` 照同一個順序逐位元相同）：前綴表的每個總和依桶的順序由左到右加（每個詞只算它在桶裡的第一個條目）；數字語境先算 Σ base 再套 Q 列的式子；一般語境先把看過的詞照模型編號由小到大加成 seen，再加 `back·all_b`。
+    - **沿用上一鍵的後繼詞**（一般語境；`PlainReuse`，引擎持有一份、開新串時清空，緩衝區跨串留用）：一個符號的前綴 `p1` 走完前文的全部後繼詞（`PlainCtx::seen`）之後，把和 `p1` 相容的 (模型編號, 計數) 照原順序留下；之後同一串裡 `p` 比 `p1` 長、且以 `p1` 開頭的呼叫（`p` 的相容詞是 `p1` 的子集），只在這份清單上、照原順序對 `p` 重新呼叫 `seen_lp`，得到的詞、順序與分數和走完整份相同，加總順序不變，所以每個分數逐位元相同。沿用的那次不改清單；一個符號的前綴一律走完整份並換掉清單。清單在串結束（送出、reset、Esc、邊界鍵）或新串（前文不同）時作廢（開新串時清空）；退格到單位長 0 時 `clear`；模型、詞庫（詞包）或設定檔和建清單時不同時，`bind` 清空（`Weak` 比對，釋放後同位址的新模型不會被當成同一個）。清單只含模型的編號與計數，不讀學習狀態，所以 `set_learning` 不作廢。不在 `DigitCache`（`PredJob` 跨執行緒共用的那份）裡。`late_decision` 的 `lp_z` 不帶清單。
     - **前綴表**：核心部分跟著主詞庫建一次（`IndexCore`，所有詞包組合共用）；詞包層的部分在層建好時算：只重算「層帶來的詞」與「核心條目被層接管的詞」對各前綴的貢獻（差值），不重掃桶。換詞包時層的部分跟著換。前綴沒有相容詞時（含層把它的詞都換掉）總和是 0，`lp_z` 為 −∞。
     - 浮點只差順序：三份 digits golden 照 `reference/proto/golden_digits.py` 重做後，和重做前相比，每一列的非分數欄位（選擇、緩衝、flush、語境、切法清單）逐項相同，分數差 ≤ 1e-9（`reference/proto/compare_digits_golden.py`）。
 - **θ ＝ 3**：尾段是完成的音節（聲調或空白）時，不含任何數字（d＝0）的注音切分分數加 θ 再比，含數字的注音切分不加；全數字切分的分數要**嚴格大於**最好的注音切分（加過 θ）才贏，否則取最好的注音切分（注音之間平手取尾段較長）。θ 只保護「整串都當注音」的讀法；串裡已經有數字時只是在判定數字串在哪裡結束。不在字母表的注音鍵（`u j m i k , o l p ;` 與字母）當場判定、之後改不回來，所以也算「完成」，同樣套 θ。
@@ -417,7 +418,7 @@
 - `core/tests/engine_mixed.rs` 的字母詞部分（合成的表，不讀出貨列的次數）：收尾鍵切分 `shift_letter_and_a_reading_split_at_space`、`shift_letter_and_a_reading_split_at_a_tone_key`、`a_one_symbol_syllable_splits_with_a_row`、`two_letters_and_a_reading`、`only_a_shift_run_at_the_end_splits`、`english_words_are_untouched`、`without_a_hit_every_key_is_as_without_the_table`；進解碼器 `the_mixed_word_competes_in_the_decoder`（T恤＋ㄕˋ、K書＋ㄕˋ、T字＋ㄎㄨˋ，加分換成很小的值時輸給一般的詞，長短兩列）、`the_edge_does_not_look_at_the_cursor`（「K是」在 K 後面插入 ㄕㄨ 是「K書是」）、`the_tokens_writing_follows_the_path`、`another_word_stays`、`a_chosen_writing_stops_the_edge`（`cp` 選成 `Cp` 再打 ㄓˊ）、`a_chosen_writing_takes_the_mixed_word_away`（「T恤」的 T 選成 `t`）、`backspace_goes_unit_by_unit`、`the_automatic_word_is_not_learned`、`the_digit_layer_closes_the_syllable_too`（App 的建法，`5 6` 經過數字列）；App 的建法（出貨模型、會意與常談、App 預設詞包）：`every_shipped_row_alone_is_its_writing_in_the_six_settings`（六種設定下每一列單獨打完都是寫法欄；沒有英文在前面時同樣的讀音和沒有表的引擎相同、而且會意確實換掉其中一些）、`the_scan_rows_split_no_more_than_measured`（§14 兩支掃描的固定子集 `eval/dev/mixed-words/follow.tsv`，錯的組數不得多於量到的）、`syllables_behind_a_mixed_word_on_the_apps_engine`；重排遮罩 `core/src/engine.rs` 的 `the_mixed_word_masks_for_its_job_only`；預測列與學習見 `docs/spec/prediction.md` §10；建表檢查 `the_table_check_finds_a_word_that_replays_into_a_row`、`the_words_that_run_into_shipped_rows_are_the_documented_ones`；被切開的英文字 `the_word_a_split_took_apart_is_listed`。`every_check_set_word_is_listed` 另外斷言出貨的表每一列兩種打法（token 再接讀音；整段 Shift 大寫直接接讀音）畫面都是寫法欄。前文結尾是英文：`core/tests/engine_rerank.rs` 的 `english_before_the_composition_takes_the_mixed_word`（宣告 L 的小模型；下一個音節照解碼、語意校正關、中英混打關、沒有模型、被截斷的開頭各一種）。
 - `core/tests/engine_digits.rs`：`row01`–`row47`（每一列對應一個按鍵序列的預期，句首語境下的評分列斷言最後的 `syls` 與 golden 記的每鍵顯示，不是手寫的直覺）、`a12_*`（↓／Enter 照畫面）、`review_p2_*`／`p3_*`／`p4_*`（128 單位送出不帶舊尾段、Enter 送出剩餘緩衝、⌘⌫ 後保留數字項、點預測列清 `last_digits`、設定函式清 `last_digits`、↑ 不吐 token）。`row49_scores_match_the_python_golden_bit_for_bit` 與 `predict_digits_matches_the_python_golden_bit_for_bit` 把每鍵的切分與分數（解析成 f64 比位元）、預測列與 `reference/proto/digits_score.py` 產生的 `eval/golden/digits-score.txt`、`digits-pred.txt` 比對；golden 在 macOS 產生，Linux 的 libm 末位不同，這兩個測試只在 macOS 的 CI 跑（Linux／WSL 跳過）。`goldens_name_the_files_they_were_made_with` 核對 golden 檔頭記的表、模型與詞庫雜湊。
 - `core/tests/engine_digits.rs` 的第二部分（用 App 的建法：`Engine::new` ＋ `load_lm`，英打開關是 App 的預設，所以和上面的 `row*` 分開）：`hurried_syllables_are_read_as_typed_in_order`（`. u 3` 句首與接在「我」後、`. w 6`、`8 w ␣`、`5 / j ␣`、`/ 5 4`、`8 q 6`、`2 i j 6`、`q 6 8`，每鍵的畫面都斷言）、`hurried_syllables_that_stay_numbers_at_the_sentence_start`（句首 `9 y 4`、`2 0 u 4`、`0 1 4` 仍是數字，§14）、`a_number_before_chinese_stays_a_number`（`8 s u 0 6`、`8 e k 7`、`9 2 u 0 3`、`2 0 2 6 s u 0 6`、`8 g 4`、`9 h 4`、`3 . 5`、`9 5 5 k 6`、`1 9 8 4 ⏎`、`. . .`、`- -`、`1 / 2`）、`the_rejoin_does_not_depend_on_the_key_order_switch`、`with_the_guard_off_every_key_is_the_baselines`（fixture `core/tests/fixtures/reversal-guard-off.tsv`：基準 `98385de9` 的每鍵輸出，保護關著時兩種「依按鍵順序」設定、保護開著而它關著的 `q 6 8`、以及 T 不該轉的五串）、`a_key_that_is_passed_on_keeps_the_late_tokens`（第 1、5q 條的直通鍵）、`any_other_key_makes_the_late_tokens_final`（Backspace、←→、Esc、標點、Shift＋1、Shift＋A、`reset(Commit)` 七條，每鍵的畫面與單位）、`two_late_keys_and_the_next_key_hits_one_column`（`1 . u s ␣`）、`the_128th_unit_is_sent_and_not_taken_back`（127 個單位之後不併回、126 個併回）、`the_cursor_in_the_middle`、`every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on`（詞庫每個音節的每種顛倒鍵序，3,457 種：英文＝0，仍是數字的種數 ≤ 410；實測 372）、`the_penalty_hook_with_the_constants_changes_nothing`、`reorder_scores_match_the_python_golden_bit_for_bit`（`eval/golden/digits-reorder.txt` 的 `decide` 列與 `late_decision` 列，Python 的位元）、`late_inputs_in_the_engine_are_the_golden_rows`（引擎在收尾鍵交給 `late_decision` 的輸入逐欄等於 golden 帶 `script=` 的列）。golden 檔頭的雜湊由 `digits_goldens_were_made_from_the_current_inputs` 核對（三個檔）。
-- `core/src/digits.rs` 的單元測試 `lpz_tests`（出貨詞庫、模型與數字表）：`lp_z_split_equals_the_whole_bucket_sum`（拆法的 `lp_z` 對 `lp_z_whole`，差 ≤ 1e-9；聊天、書面兩個設定檔，無詞包層、四個預設詞包與全部詞包三種層；數字語境與一般語境；慢前綴 ㄧ ㄅ ㄉ、每個單符號前綴、其他前綴的抽樣、固定種子的 2,000 組（前文，前綴）、沒有前文列、前文沒有 Q 列、前文沒有類別）、`a_prefix_without_words_is_minus_infinity`、`what_the_tables_keep_resident_is_under_8_mib`（前綴表與查詢結構逐項算位元組、加總 ≤ 8 MiB）、開 `pred-probe` 時的 `the_probe_takes_the_path_of_lp_z_and_gives_its_bits`（探針的 `lp_z_probe` 與 `lp_z` 逐位元相同，單一未完成單位時 `compat` 小於桶條目數）。Python 的 `test_digits.py`：`lp_z_split` 的寫明順序（逐位元）與 `lp_z_whole`（≤ 1e-9）。
+- `core/src/digits.rs` 的單元測試 `lpz_tests`（出貨詞庫、模型與數字表）：`lp_z_split_equals_the_whole_bucket_sum`（拆法的 `lp_z` 對 `lp_z_whole`，差 ≤ 1e-9；聊天、書面兩個設定檔，無詞包層、四個預設詞包與全部詞包三種層；數字語境與一般語境；慢前綴 ㄧ ㄅ ㄉ、每個單符號前綴、其他前綴的抽樣、固定種子的 2,000 組（前文，前綴）、沒有前文列、前文沒有 Q 列、前文沒有類別）、`the_kept_list_gives_the_walk_of_the_whole_row`、`what_empties_the_kept_list`（沿用上一鍵的清單：固定種子 2,000 組（前文，`p1`，`p2`）的 `Found` 逐元素與 `lp_z` 逐位元相同；各種作廢）、`a_prefix_without_words_is_minus_infinity`、`what_the_tables_keep_resident_is_under_8_mib`（前綴表與查詢結構逐項算位元組、加總 ≤ 8 MiB）、開 `pred-probe` 時的 `the_probe_takes_the_path_of_lp_z_and_gives_its_bits`（探針的 `lp_z_probe` 與 `lp_z` 逐位元相同，單一未完成單位時 `compat` 小於桶條目數）。Python 的 `test_digits.py`：`lp_z_split` 的寫明順序（逐位元）與 `lp_z_whole`（≤ 1e-9）。
 - `core/tests/engine_digits_off.rs`：總開關關著、或開著而沒有數字表時，`digits-off.txt`／`digits-off-en.txt` 兩個 fixture 逐欄與沒有數字功能的引擎相同（fixture 是功能加入前的程式產生的輸出，不是和自己比）。
 - `core/tests/engine_english_next.rs`：`the_key_sequence_makes_an_english_token`、`the_row_behind_joe`、`no_table_or_no_row_for_the_word_is_today`、`a_table_that_does_not_parse_is_an_error`、`the_cache_follows_the_table`、`prediction_off_has_no_effect`、`the_digit_context_comes_first`、`decoding_is_the_same_with_and_without_the_table`、`the_row_behind_an_english_left_text`、`the_english_left_text_never_reaches_the_learning_file`。
 - `core/tests/engine_replay.rs`：dev302 的 302 列在總開關開、各開關開著時 302／302 相同、全程沒有回退或切分，release 每鍵 p95 < 16 ms（CI 的 `core` job 是 25 ms，`docs/spec/release-and-ci.md` §3.1）；`replay_with_english_and_digits_on_the_apps_engine` 用 App 的建法（模型與數字表都載入）再跑一遍。
@@ -495,16 +496,33 @@
 | `c ㄎㄚ C咖` | Cd8 | 是 |
 | `c ㄩˇ ㄧㄢˊ C語言` | Cm3 | 是 |
 | `k ㄍㄜ K歌` | Kakee | 是 |
+| `k ㄍㄜ K歌` | Kankakee | 是 |
 | `k ㄍㄜ K歌` | Karaoke | 是 |
-| `k ㄍㄜ K歌` | Kek | 是 |
-| `k ㄍㄜ K歌` | Keke | 是 |
+| `k ㄍㄜ K歌` | Kaskade | 是 |
+| `k ㄍㄜ K歌` | Keek | 是 |
+| `k ㄍㄜ K歌` | Keepsake | 是 |
 | `k ㄍㄜ K歌` | Kekeke | 是 |
+| `k ㄍㄜ K歌` | Keke | 是 |
+| `k ㄍㄜ K歌` | Kek | 是 |
+| `k ㄍㄜ K歌` | Keokee | 是 |
+| `k ㄍㄜ K歌` | Keystroke | 是 |
+| `k ㄍㄜ K歌` | Kidlike | 是 |
 | `k ㄍㄜ K歌` | Kike | 是 |
+| `k ㄍㄜ K歌` | Kinglike | 是 |
+| `k ㄍㄜ K歌` | Kishke | 是 |
+| `k ㄍㄜ K歌` | Kitelike | 是 |
+| `k ㄍㄜ K歌` | Kittiwake | 是 |
+| `k ㄍㄜ K歌` | Klondike | 是 |
+| `k ㄍㄜ K歌` | Knifelike | 是 |
+| `k ㄍㄜ K歌` | Knoblike | 是 |
+| `k ㄍㄜ K歌` | Knoke | 是 |
+| `k ㄍㄜ K歌` | Kokanee | 是 |
+| `k ㄍㄜ K歌` | Kretek | 是 |
 | `k ㄍㄜ K歌` | Kripke | 是 |
 | `n ㄘˋ N次` | Nabh4 | 是 |
-| `n ㄘˋ N次` | Nh4 | 是 |
 | `n ㄘˋ N次` | Nh4cl | 否：打到 `4` 就切開，清單裡是 `Nh4` |
 | `n ㄘˋ N次` | Nh4no3 | 否：同上 |
+| `n ㄘˋ N次` | Nh4 | 是 |
 | `s ㄏㄠˋ S號` | Sicl4 | 是 |
 | `s ㄏㄠˋ S號` | Slc45a2 | 否：打到 `4` 就切開，`Slc4` 不是字表的字 |
 | `s ㄐㄧˊ S級` | Sugar65 | 否：打到 `6` 就切開，`Sugar6` 不是字表的字 |
@@ -615,14 +633,22 @@
 ### 16.5 英文表 `data/lexicon/english.tsv`
 
 - 可有可無：`Engine::new` 從資料夾讀它（和 `digits.tsv` 同一處），缺檔或格式不對時不回錯誤、這一節的規則不生效，每個鍵和沒有這條規則時逐位元相同。`share`／`new_shared` 帶著同一張表。App 內附這張表（`scripts/build-app.sh` 放進 `Resources/`；`scripts/check-app.sh` 要求它存在並和 `data/lexicon/english.tsv` 逐位元組相同，因為缺表時功能無聲消失）。
-- 格式：UTF-8、LF、`#` 開頭的檔頭行（工具版本、k、輸入與通語模型的雜湊）、其餘每行 tab 分欄、依位元組排序。列：`T N`（單位總數）、`N N(E)`（`E` 列的計數合計）、`A N`（被大小門檻剪掉的計數）、`D v N(v→E) N(v)`、`E e N(e)`、`G xyz N`（字母三元組的詞型計數，字元是 `^`、`a–z`、`$`）、`L n N`（長度 n 的詞型數，5–32）。必須有 T、N > 0；數字只收十進位數字；`E` 的 e 要符合 §16.1 的字串規則且不重複；未知的列首字、重複的 `G` 列、範圍外的 `L` 都是格式錯誤（整張表不載入）。
+- 格式：UTF-8、LF、`#` 開頭的檔頭行（工具版本、k、輸入與通語模型的雜湊）、其餘每行 tab 分欄、依位元組排序。列：`T N`（單位總數）、`N N(E)`（`E` 列的計數合計）、`A N`（被大小門檻剪掉的計數）、`D v N(v→E) N(v)`、`E e N(e)`（可有第四欄，只能是標記 `nopredict`：這個字不進英文補完（`docs/spec/prediction.md` §3.5），計數與判斷照舊）、`G xyz N`（字母三元組的詞型計數，字元是 `^`、`a–z`、`$`）、`L n N`（長度 n 的詞型數，5–32）。必須有 T、N > 0；數字只收十進位數字；`E` 的 e 要符合 §16.1 的字串規則且不重複；未知的列首字、重複的 `G` 列、範圍外的 `L` 都是格式錯誤（整張表不載入）。
 - **建置** `tools/build_english.py`（照 `tools/build_digits.py`）：讀通語的語料與權重（`docs/spec/models.md` §4.1：維基前 200,000 篇 ×1、口語池 ×5、g0v ×5、台灣公開論壇的推文 ×5 與內文 ×1），含保留集守門（有保留句的漢字段不計數、不當前文，同一句的英文也不計）。
   - **文件切分**（`tools/lib/english_tokens.py`，建表與探針共用）：每一篇文件（論壇的一篇文章含推文、維基的一個條目、g0v 的一則訊息、口語池的一句）以 `sha256(來源代號 + "\t" + 文件 id)` 的第一個位元組 mod 10 分桶；桶 0–7 建表，桶 8 是調參探針，桶 9 是確認探針。
   - **只數夾在中文旁的英文**：只看含漢字的句子；token 是由字母開頭、最長 32 個字元的英數字串（轉小寫），左右至少一邊（略過空白）是漢字或句子邊界。
   - **排除**：緊鄰 `@ . / : #` 的字串（`://` 由 `:` 與 `/` 涵蓋）；推文單位裡行首格式（「推／噓／→」加帳號、可有冒號）裡的字串；文件頻次 < 3 的 token（它們不算英文單位，不進 `A`）。
   - **推文帳號**：`docs/spec/models.md` §4.1 的推文單位本身不帶推文者帳號（清理工具把帳號與內文當成網頁上兩個欄位分開讀，只寫出內文；帳號只用來把同一人相鄰的推文接起來）。行首格式那條規則是給仍帶行首的推文文字用的，由合成輸入的測試鎖住（`test_the_account_of_a_push_is_not_english`）。
   - 前文 v 與評分時相同；token 前面的空白先略過（`我用 ok` 記在「用」底下，因為打字時不會先打那個空白）。
-  - 大小：超過 2,000,000 位元組時 k 依序放大（1 2 3 5 10 20 30 50 100 200 500 1000）：`E` 列要 N(e) ≥ k，`D` 列要 N(v→E) ≥ k（`<s>` 列與 N(v) ≥ 1000 的列不受限）；被剪掉的 token 不再算單位，計數記進 `A`。`G`、`L` 在剪之前算（文件頻次 ≥ 3 的全字母 token 各算一次）。最後一級還放不下就停。同一組輸入的輸出逐位元組相同。
+  - 大小：超過 6,000,000 位元組時 k 依序放大（1 2 3 5 10 20 30 50 100 200 500 1000）：`E` 列要 N(e) ≥ k，`D` 列要 N(v→E) ≥ k（`<s>` 列與 N(v) ≥ 1000 的列不受限）；被剪掉的 token 不再算單位，計數記進 `A`。`G`、`L` 在剪之前算（文件頻次 ≥ 3 的全字母 token 各算一次）。最後一級還放不下就停。同一組輸入的輸出逐位元組相同。
+  - **補到至少 200,000 個 `E` 列**（片名 ENGLISH-LEX-200K）：語料裡數得到的字照語料次數；其餘的字一律計數 1（不分級），`T`、`N` 加上它們的計數，`G`、`L` 依全表的全字母詞型重算，`A` 維持 0。新字只收符合 §16.1 字串規則的，含 `-`、`.`、`/` 或空白的名字不收，列在清單檔的排除段。來源與優先順序：
+    1. 品牌與縮寫清單 `data/english-brands.txt`：name-suggestion-index 的品牌名（BSD-3-Clause；`locationSet` 含台灣的，加上 `--nsi-world` 時含全球 `001`、不排除台灣的）、Wikidata 的英文名稱與別名（CC0）、自擬的常用縮寫（CC0），全收；
+    2. 程式設計清單 `data/english-programming.txt`：GitHub Linguist 的程式語言名（MIT）、Homebrew 的公式名（BSD-2-Clause）、自擬的識別字（CC0），全收；兩份清單由 `tools/build_english.py lists` 從下載的來源產生（每列一個字與來源類別，檔頭記來源的 SHA-256 與筆數；帶 `--exclude` 時任何一個 `[a-z0-9]` 片段是被排除的字的來源字串兩份都不收）；同一次加 `--writings data/english-extra.txt` 時重產正式寫法表（§4.4）檔尾那一段：品牌清單裡來源類別是 NSI 或 Wikidata 的字，取來源字串裡小寫等於它、`[A-Za-z]{3,32}`、含大寫的寫法中出現最多的一個（同數依位元組序）；來源類別是自擬縮寫的字，取 `tools/lib/english_seeds.py` 的 `ABBREV_WRITINGS`（手寫的正式寫法，例如 iPod、NBA、eBay）；ESDB 字表以小寫收的一般英文字、`english_seeds.NO_WRITING`（聊天縮寫 imo、lol 等，與幾個被來源寫成大寫的一般字）、手寫部分與 `names-english.txt` 已有的不給；
+    3. ESDB 字表（大小等級 80 以下、美式拼法）：依 Google Books Ngram 英文 1-gram（2012 版）所有年份 `match_count` 的加總（去掉詞性尾巴、小寫合併）由高到低取，取到全表達 200,000 個 `E` 列為止；Ngram 的次數只用來排序、不進表。字表用 SCOWL 原始碼（wordlist 2026.02.25 版）自帶的工具匯出：在原始碼資料夾執行 `python3 scowl --db scowl.db word-list 80 A 1`（大小 ≤ 80、異體等級 ≤ 1、拼法 `_` 或 `A`、地區空白或 `US`），輸出交給 `--esdb`；建置時轉小寫、只留符合 §16.1 字串規則的字並去重，表頭記這份檔的 SHA-256 與去重後的筆數。
+  - 建置可以帶一份通用排除清單（`--exclude`），表頭記它的雜湊與筆數。
+  - 預測列的敏感字：`--nopredict data/english-nopredict.txt`（CC0，成人、性、髒話與歧視字眼，逐字列）裡的字在 `E` 列加第四欄 `nopredict`，其他列與計數不變；清單裡每個字都必須是 `E` 列（不是就停），表頭記清單的雜湊與筆數。
+  - 出貨的表一律從上面的語料計數建。`--base` 把一張建好的表當計數（`T`、`N`、`D`、`E` 列），只用來建量測臂（現行表加一份清單）；輸出不能是它自己。建置報告分列筆數：語料、ESDB、NSI 台灣品牌、NSI 全球品牌、Wikidata、自擬縮寫、程式設計（Linguist、Homebrew、自擬）。檔頭記每個外部來源的 SHA-256 與筆數；同一組輸入的輸出逐位元組相同。
+  - Wikidata 的查法：`tools/build_english.py wikidata-qids` 由 NSI 台灣條目取 `brand:wikidata` 的 Q 號清單，`wikidata_requests` 給出 `wbgetentities` 請求（每批 50、`props=labels|aliases`、`languages=en`）；另以 Wikidata 查詢服務（SPARQL）取國家（P17）為台灣的公司與企業類條目，以及國家或來源國（P495）為台灣的品牌與產品線條目的英文名稱與別名；工具不送出請求，查好的 JSON（Q 號對 `label` 與 `aliases`）用 `--wikidata` 交進來，可以給多份。
   - `--review FILE` 寫出出貨前要人工看的清單：最常見的 200 個 token 加隨機 200 個（`random.Random(20261117)`），只有 token 本身。
 - Python 參考 `reference/proto/english_score.py`（表與分數），golden `eval/golden/english-score.txt`（由合成的小表 `core/tests/fixtures/english-tiny.tsv` 產生）；Rust 逐位元比對。
 
@@ -650,7 +676,7 @@
 - `core/tests/engine_auto_english.rs`（App 的建法加合成小表）：`the_worked_examples_and_their_counts`（§16.1 四個例子的計數；核心開關關著時是中文音節；沒有模型的引擎也回報同樣的判斷點；「依按鍵順序判斷英文」關著時 `l s` 不是判斷點）、`what_is_no_decision_point`、`the_scores_are_the_formula`（引擎做的比較逐位元等於表、模型的和與讀音項代進公式；讀音解碼關著時 t＝0）、`space_makes_the_token_and_esc_right_after_brings_the_syllable_back`（token 與中文項；Esc 後是音節 s、游標在後、↓ 最後兩項；組字區中間；不改狀態的鍵保留標記、其他鍵與設定函式清掉後 Esc 清空組字區）、`a_tone_key_opens_the_run`（英文段、Esc 是注音重播、空白成 token 帶中文項、聲調提前照常）、`the_switch_off_and_no_table_are_the_engine_before`（每鍵輸出相同）、`the_table_comes_with_the_data_folder`（資料夾的表、壞表不載入、`new_shared`）、`the_data_folder_decides_what_ships`、`scores_match_the_python_golden_bit_for_bit`（只在 Apple 平台：macOS 與 iOS 模擬器）。`core/src/english_auto.rs` 的單元測試：字串規則、`P(e | E)` 三種情形、壞表、平手取注音。
 - `cli/tests/english_sim.rs`：`auto_english_columns`（固定種子，強迫格 θ＝−100 時 `auto_english` > 0、`--auto-english off` 為 0 而判斷點數相同、每個英文都被復原、帶常數的旗標與不帶逐位元組相同、壞旗標被拒絕）、`keys_probe_auto_english`、`the_main_mode_takes_the_options_and_changes_nothing`。
 - `core/src/ffi.rs` 與 `core/tests/c/abi_smoke.c`：`set_english_auto` 的回傳碼。
-- `make test-python`：`tools/test_build_english.py`（token 規則與排除、推文帳號、文件頻次、手算的列、桶的切分與三份輸出沒有交集、大小門檻與 `A`、排序與重現、探針的抽樣與判斷點類別、英文第一名率、可行集合與平手規則）、`reference/proto/test_english_score.py`（常數與核心相同、公式手算、壞表、golden 檔就是腳本的輸出）。
+- `make test-python`：`tools/test_build_english.py`（token 規則與排除、推文帳號、文件頻次、手算的列、桶的切分與三份輸出沒有交集、大小門檻與 `A`、排序與重現、補字（計數 1、合併與去重、Ngram 排序與截斷、通用排除清單、6,000,000 位元組上限、兩份清單的每個字都是 `E` 列且筆數不低於下限）、探針的抽樣與判斷點類別、英文第一名率、可行集合與平手規則）、`reference/proto/test_english_score.py`（常數與核心相同、公式手算、壞表、golden 檔就是腳本的輸出）。
 
 ### 16.10 限制
 

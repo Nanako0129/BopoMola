@@ -526,6 +526,78 @@ const MS_CTRL_PUNCT: [(char, char); 6] = [
     (']', '】'),
 ];
 
+/// Key scheme 1 rule 1m (docs/spec/keys-and-composition.md §4.1.1, Win11 25H2 Microsoft Bopomofo empirical measurement 2026-12-07):
+/// the 5 full-width `Ctrl+Shift+<symbol>` punctuation keys.
+const MS_CTRL_SHIFT_PUNCT: [(char, char); 5] = [
+    ('1', '！'),
+    ('/', '？'),
+    (';', '：'),
+    ('[', '｛'),
+    (']', '｝'),
+];
+
+/// Key scheme 1 rule 2b (docs/spec/keys-and-composition.md §4.1.1, Win11 25H2 Microsoft Bopomofo empirical measurement 2026-12-08):
+/// the 21 plain symbol/digit follow-up keys after the backtick (`` ` ``) leader key.
+const MS_BACKTICK_PLAIN: [(char, char); 21] = [
+    ('`', '‵'),
+    ('1', '１'),
+    ('2', '２'),
+    ('3', '３'),
+    ('4', '４'),
+    ('5', '５'),
+    ('6', '６'),
+    ('7', '７'),
+    ('8', '８'),
+    ('9', '９'),
+    ('0', '０'),
+    ('-', '－'),
+    ('=', '＝'),
+    ('[', '［'),
+    (']', '］'),
+    ('\\', '＼'),
+    (';', '；'),
+    ('\'', '、'),
+    (',', '，'),
+    ('.', '。'),
+    ('/', '／'),
+];
+
+/// Key scheme 1 rule 2b (docs/spec/keys-and-composition.md §4.1.1, Win11 25H2 Microsoft Bopomofo empirical measurement 2026-12-08):
+/// the 21 `Shift+<symbol/digit>` follow-up keys after the backtick (`` ` ``) leader key.
+const MS_BACKTICK_SHIFT: [(char, char); 21] = [
+    ('`', '～'),
+    ('1', '！'),
+    ('2', '＠'),
+    ('3', '＃'),
+    ('4', '＄'),
+    ('5', '％'),
+    ('6', '︿'),
+    ('7', '＆'),
+    ('8', '＊'),
+    ('9', '（'),
+    ('0', '）'),
+    ('-', '＿'),
+    ('=', '＋'),
+    ('[', '｛'),
+    (']', '｝'),
+    ('\\', '｜'),
+    (';', '：'),
+    ('\'', '＂'),
+    (',', '＜'),
+    ('.', '＞'),
+    ('/', '？'),
+];
+
+fn ms_backtick_of(ch: char, m: u32) -> Option<char> {
+    if m == 0 {
+        MS_BACKTICK_PLAIN.iter().find(|&&(c, _)| c == ch).map(|&(_, p)| p)
+    } else if m == MOD_SHIFT {
+        MS_BACKTICK_SHIFT.iter().find(|&&(c, _)| c == ch).map(|&(_, p)| p)
+    } else {
+        None
+    }
+}
+
 /// All 27 non-Zhuyin symbol keys controlled by `Engine::set_half_punct` (bits 0..=26).
 pub const HALF_PUNCT_ALL_MASK: u32 = (1u32 << 27) - 1;
 /// Default 14 half-width punctuation keys when partial half-width punctuation is enabled:
@@ -608,6 +680,26 @@ const DEFAULT_PUNCT: [(char, &[&str]); 10] = [
     ('‘', &["’"]),
     ('“', &["”"]),
 ];
+
+/// Built-in punctuation alternatives for marks introduced by key scheme 1 (MS Bopomofo)
+/// that are not keys of `DEFAULT_PUNCT`. Consulted ONLY when `key_scheme == 1` and
+/// `set_punctuation` has not installed a custom table, keeping `key_scheme == 0` untouched.
+const MS_DEFAULT_PUNCT: [(char, &[&str]); 7] = [
+    ('【', &["「", "『", "（", "《", "〔", "｛", "〈", "〖"]),
+    ('】', &["」", "』", "）", "》", "〕", "｝", "〉", "〗"]),
+    ('；', &["："]),
+    ('｛', &["（", "「", "『", "【", "《", "〔", "〈"]),
+    ('｝', &["）", "」", "』", "】", "》", "〕", "〉"]),
+    ('［', &["「", "『", "【", "（", "《", "〔", "｛", "〈"]),
+    ('］', &["」", "』", "】", "）", "》", "〕", "｝", "〉"]),
+];
+
+fn ms_default_punct_for(c: char) -> Option<Vec<String>> {
+    MS_DEFAULT_PUNCT
+        .iter()
+        .find(|&&(k, _)| k == c)
+        .map(|&(_, alts)| alts.iter().map(|s| (*s).to_string()).collect())
+}
 /// docs/spec/keys-and-composition.md §8.3 limits on a table passed to `set_punctuation`.
 const PUNCT_TABLE_MAX_BYTES: usize = 64 * 1024;
 const PUNCT_TABLE_MAX_LINES: usize = 1000;
@@ -1100,12 +1192,16 @@ pub struct Engine {
     unigram_spans: Vec<(usize, usize)>,
     /// s3e: punctuation mark -> its alternatives (built-in default until `set_punctuation`).
     punct: HashMap<char, Vec<String>>,
+    /// True once `set_punctuation` replaced `DEFAULT_PUNCT` with a caller-supplied table.
+    punct_custom: bool,
     layout: Layout,
     syls: Vec<String>,
     cursor: usize,
     pend: [Option<char>; 3],
     /// Key scheme 1 (S1 tone key on an incomplete/lexicon-missing syllable): unconverted tone mark (1..=4) shown on `pend` while highlighting the segment.
     pend_tone: Option<usize>,
+    /// Key scheme 1 rule 2b: plain backtick (`` ` ``) leader active, showing underlined `` ` `` at `cursor` until a follow-up symbol, `Enter`, `Esc`, or `Backspace`.
+    backtick_leader: bool,
     /// docs/spec/prediction.md §6: with the abbreviation composer on, the unfinished units before `pend` (the last one),
     /// in typing order. Never empty units; non-empty only while `pend` is.
     pend_prev: Vec<[Option<char>; 3]>,
@@ -1338,10 +1434,15 @@ pub struct Engine {
     /// docs/spec/prediction.md §3.5: the English words the completions of an open run are taken from, in lower case with the count of the `E` row
     /// (`None`: only in the lists of official writings), sorted by the word; built at the first use from the English table (`auto_table`, when one is
     /// loaded) and those lists, dropped when the table changes.
-    en_index: Option<Arc<Vec<(String, Option<u64>)>>>,
+    en_index: Option<Arc<EnIndex>>,
     /// Test hook (`set_english_complete`, default on): whether the row of an open run carries English completions.
     en_complete: bool,
     digit_cache: Option<Arc<DigitCache>>,
+    /// Test hook (`set_digits_reuse`, default on): whether a run keeps the successor list of its first symbol (contract digits-plain-reuse §1 step 1).
+    digit_reuse: bool,
+    /// The successors of the open run's context that the first symbol of its buffer is compatible with, for the keys that add to the same unit
+    /// (contract digits-plain-reuse §1 step 1). Emptied when a run opens; the buffer is kept from run to run.
+    d_reuse: crate::digits::PlainReuse,
     /// English before Chinese (docs/spec/english-mixed.md §8): the count table (`english-next.tsv`, optional) and the best entry of every
     /// word it names, built once per (lexicon, model). Only the prediction row reads them.
     en_table: Option<Arc<EnglishTable>>,
@@ -1532,8 +1633,9 @@ pub fn set_lexicon_bin(path: Option<PathBuf>) {
     *LEXICON_BIN.lock().unwrap_or_else(|e| e.into_inner()) = path;
 }
 
-/// The precompiled core part of the prediction index in the data directory (docs/spec/prediction-index-binary.md): optional; when it is there
-/// `load_lm` maps it instead of building the tables, and a file that fails any check is a load failure, never the build.
+/// The precompiled core part of the prediction index and capped scores of the always-on lexicon in the data directory
+/// (docs/spec/prediction-index-binary.md): optional; when it is there `load_lm` maps it instead of capping the lexicon and building the
+/// tables, and a file that fails any check is a load failure, never the build.
 pub const PREDIDX_BIN_FILE: &str = crate::predidx::FILE;
 
 /// Evaluation only (`shanjie-eval --pred-row-dump --predidx-bin`, `shanjie-replay --predidx-bin`): the `.sjpi` every `load_lm` of this process
@@ -1545,21 +1647,22 @@ pub fn set_predidx_bin(path: Option<PathBuf>) {
     *PREDIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()) = path;
 }
 
-/// Gives the freshly capped core `capped` (of the lexicon core `core`, with the model `lm`) its part of the prediction index from the data
-/// directory's `predidx-core.sjpi` (or the `set_predidx_bin` file), when there is one: the file is mapped and checked in full
-/// (`predidx::open`) before `predict_index` can build anything, so a refusal is an error here and never a panic or a silent build. No such
-/// file: `Ok`, and `predict_index` builds the tables as before. "No such file" is, as for the lexicon file, no directory entry at all: a
-/// dangling link is a file that fails to open. A lexicon built from the text with such a file there is refused (`LexiconNotMapped`).
+/// The capped core of the always-on lexicon `core` (a lexicon without a layer) for the model `lm`, as `load_lm` gets it, the demote table
+/// `demote` resolved against it. With a `predidx-core.sjpi` in the data directory (or the `set_predidx_bin` file) the file is mapped and
+/// checked in full (`predidx::open`) and the capped core is the file's: its capped entries read in place, its part of the prediction index
+/// already in it, and neither overlay-add.tsv nor names-add.tsv read here. A refusal is `Err(Some(kind))`, never a panic and never the route
+/// below instead; a lexicon built from the text with such a file there is refused (`LexiconNotMapped`). No such file (as for the lexicon
+/// file, no directory entry at all: a dangling link is a file that fails to open): capped here from those two files
+/// (`capped_core_streamed`), the prediction index built on first use; a file that cannot be read is `Err(None)`.
+/// Public for the engine tests, which build the engine's capped core without an engine.
 #[doc(hidden)]
-pub fn attach_predidx(core: &Lexicon, capped: &crate::lm::CappedCore, data_dir: &Path, lm: &Lm) -> Result<(), crate::predidx::PredidxError> {
+pub fn load_capped_core(core: &Lexicon, data_dir: &Path, lm: &Lm, demote: Option<&Demote>) -> Result<crate::lm::CappedCore, Option<crate::predidx::PredidxError>> {
     let forced = PREDIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let path = forced.clone().unwrap_or_else(|| data_dir.join(PREDIDX_BIN_FILE));
     if forced.is_none() && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        return Ok(());
+        return capped_core_streamed(core, data_dir, lm, demote).map_err(|_| None);
     }
-    let index = crate::predidx::open(&path, Arc::new(core.core_view()), lm, capped)?;
-    capped.set_index(index);
-    Ok(())
+    crate::predidx::open(&path, Arc::new(core.core_view()), lm, demote).map_err(Some)
 }
 
 /// The always-on lexicon of `data_dir` (see `load_lexicon_core_text`): mapped from `LEXICON_BIN_FILE` when the data directory has one (or from
@@ -1595,7 +1698,7 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
 
 /// `load_lexicon_split` over an always-on lexicon that is already loaded (`core`: a lexicon without a layer; `None` reads it): the packs' rows and the
 /// evaluation-only extra rows become a layer over it (`Lexicon::with_layer_parts`: the `PACK_OOV` prefix of the pack text as `PackOov` rows, the
-/// rest as `PackOther`, the extra file as `Extra`), then the rerank-protect rows are checked against the whole. A colloquial row among the packs'
+/// rest as `PackOther`, the extra file as `Extra`), then the rerank-protect rows and each loaded pack's `<pack>-protect.tsv` are checked against the whole. A colloquial row among the packs'
 /// rows fails the load, naming the pack file and the row in it (`pack_row_site`).
 fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Path, u32)>, extra_file: Option<&Path>, names: bool) -> Result<(Arc<Lexicon>, String), LoadError> {
     let loaded;
@@ -1633,7 +1736,23 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
     }
     // Required too (docs/spec/lexicon-and-packs.md §2.12): the rerank-protect words join the manual mask; missing or malformed is a load failure.
     let protect = read_file(data_dir.join(RERANK_PROTECT_FILE))?;
-    let lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { path: data_dir.join(RERANK_PROTECT_FILE), detail })?;
+    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { path: data_dir.join(RERANK_PROTECT_FILE), detail })?;
+    // Each loaded pack's own protect table (`<pack>-protect.tsv`, docs/spec/lexicon-and-packs.md §2.12), in `PACK_FILES` order: optional like
+    // `<pack>-boost.tsv`, read only for a pack whose bit is set and whose `-add.tsv` is there, so with the packs off nothing here runs.
+    if let Some((pdir, mask)) = packs {
+        for (bit, add_file) in PACK_FILES {
+            if mask & bit == 0 || !pdir.join(add_file).is_file() {
+                continue;
+            }
+            let path = pdir.join(add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX));
+            let text = match read_file(path.clone()) {
+                Ok(t) => t,
+                Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
+                Err(e) => return Err(e),
+            };
+            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { path, detail })?;
+        }
+    }
     crate::lap!("lex_protect");
     Ok((Arc::new(lex), extra))
 }
@@ -1641,6 +1760,10 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
 /// The rerank-protect list in the data directory (docs/spec/lexicon-and-packs.md §2.12): words the rerank may not take out of the n-gram's
 /// first choice, with no score change.
 pub const RERANK_PROTECT_FILE: &str = "rerank-protect.tsv";
+
+/// A pack's own protect table beside its `-add.tsv` in the packs directory (`medical-protect.tsv`, …; docs/spec/lexicon-and-packs.md §2.12):
+/// the same rows and checks as `RERANK_PROTECT_FILE`, read only while that pack is loaded, optional.
+pub const PACK_PROTECT_SUFFIX: &str = "-protect.tsv";
 
 /// The text `CappedLexicon::with_packs` takes as its overlay: `overlay-add.tsv` and `names-add.tsv` (read here, as `load_lm` always
 /// did for the first), then the packs' rows `load_lexicon_packs` returned (no sandhi rows). Its words are capped at their corpus
@@ -1667,9 +1790,10 @@ pub(crate) fn stream_capping_word_bits(lex: &Lexicon, data_dir: &Path) -> Result
     Ok(cap)
 }
 
-/// The capped core of `core` (a lexicon without a layer) as `Engine::install_lm` builds it: the overlay words read from `overlay-add.tsv` and
-/// `names-add.tsv` line by line (`stream_capping_word_bits`), the demote table `demote` resolved against it. Public for the pack-layer tests, which
-/// build the engine's capped core without an engine.
+/// The capped core of `core` (a lexicon without a layer) as `Engine::install_lm` builds it without a `predidx-core.sjpi`
+/// (`load_capped_core`), and as `shanjie-eval predidx build` builds the one it writes into that file: the overlay words read from
+/// `overlay-add.tsv` and `names-add.tsv` line by line (`stream_capping_word_bits`), the demote table `demote` resolved against it. Public for
+/// the tests that compare the mapped capped core with this one.
 #[doc(hidden)]
 pub fn capped_core_streamed(core: &Lexicon, data_dir: &Path, lm: &Lm, demote: Option<&Demote>) -> Result<crate::lm::CappedCore, EngineError> {
     let cap = stream_capping_word_bits(core, data_dir)?;
@@ -1902,6 +2026,14 @@ impl Engine {
         self.lm.as_ref().map_or("text", |st| st.capped.core().index_source())
     }
 
+    /// Where the capped scores of this engine's always-on lexicon came from (docs/spec/prediction-index-binary.md §5): `mmap` (read in place
+    /// from a mapped `predidx-core.sjpi`; overlay-add.tsv and names-add.tsv were not read to cap it) or `text` (capped by `load_lm` from those
+    /// two files; also before any `load_lm`). An engine built from shared parts reports its source's. The replay, the evaluation CLI's
+    /// `--pred-row-dump` and `pack_switch_bench` print it as `capped: source=…`; the C ABI does not carry it.
+    pub fn capped_source(&self) -> &'static str {
+        self.lm.as_ref().map_or("text", |st| st.capped.core().source())
+    }
+
     /// Why the last `load_lm` (or the build from shared parts) refused `predidx-core.sjpi`; `None` when it did not fail for that. `load_lm`
     /// itself answers `LoadFailed` as for every other file; this is for the tools' messages.
     pub fn predidx_error(&self) -> Option<crate::predidx::PredidxError> {
@@ -1969,11 +2101,13 @@ impl Engine {
             path: Vec::new(),
             unigram_spans: Vec::new(),
             punct: default_punct(),
+            punct_custom: false,
             layout,
             syls: Vec::new(),
             cursor: 0,
             pend: [None; 3],
             pend_tone: None,
+            backtick_leader: false,
             pend_prev: Vec::new(),
             fixed: Vec::new(),
             display: String::new(),
@@ -2073,6 +2207,8 @@ impl Engine {
             en_index: None,
             en_complete: true,
             digit_cache: None,
+            digit_reuse: true,
+            d_reuse: Default::default(),
             en_table: None,
             en_words: None,
             drun: None,
@@ -2818,6 +2954,8 @@ impl Engine {
 
     /// S2c: read the model at `path` and `data_dir/overlay-add.tsv` and `names-add.tsv` (line by line, as bits of the always-on lexicon's word index), cap the
     /// always-on lexicon (`CappedCore`), then the pack layer over it (`CappedLexicon::layered`; the layer knows its own rows, nothing is read for the packs).
+    /// With a `predidx-core.sjpi` in the data folder the capped always-on lexicon is that file's instead and the two overlay files are not read
+    /// for it (`load_capped_core`).
     /// Failure leaves the previous state. The composition display is not recomputed;
     /// the next change to it decodes with the new model.
     pub fn load_lm(&mut self, path: &Path) -> Result<(), EngineError> {
@@ -2849,20 +2987,19 @@ impl Engine {
         // The always-on part is capped once per model and shared (`Shared`); the packs' layer is capped here. Without a shared one the overlay words
         // are read from overlay-add.tsv and names-add.tsv line by line, as bits of the core's word index (`stream_capping_word_bits`): the text
         // is never held, and neither it nor the demote table is there when the reading table and the prediction index are built below.
-        // A shared capped core brings its part of the prediction index along (and where that came from); a new one gets the data folder's
-        // `predidx-core.sjpi` here, checked in full, before anything can build the tables (docs/spec/prediction-index-binary.md §5).
+        // A shared capped core brings its part of the prediction index along (and where both came from). A new one is the data folder's
+        // `predidx-core.sjpi` when there is one, checked in full before anything reads it: the capped entries and the index's tables are then
+        // read in place and the two overlay files are not read at all here (docs/spec/prediction-index-binary.md §5).
         self.predidx_error = None;
         let core = match shared.filter(|s| s.lex_core.same_core(&self.lex)) {
             Some(s) => s.capped_core.clone(),
-            None => {
-                let view = self.lex.core_view();
-                let core = capped_core_streamed(&view, dir, &lm, Some(&demote))?;
-                if let Err(e) = attach_predidx(&view, &core, dir, &lm) {
-                    self.predidx_error = Some(e);
+            None => match load_capped_core(&self.lex.core_view(), dir, &lm, Some(&demote)) {
+                Ok(core) => Arc::new(core),
+                Err(e) => {
+                    self.predidx_error = e;
                     return Err(EngineError::LoadFailed);
                 }
-                Arc::new(core)
-            }
+            },
         };
         crate::lap!("capped_core");
         let capped = CappedLexicon::layered(self.lex.clone(), core, &lm, Some(&demote)).ok_or(EngineError::LoadFailed)?;
@@ -2924,6 +3061,7 @@ impl Engine {
             map.insert(mark, alts);
         }
         self.punct = map;
+        self.punct_custom = true;
         true
     }
 
@@ -3016,6 +3154,7 @@ impl Engine {
         self.setting_changed();
         if scheme == 0 {
             self.pend_tone = None;
+            self.backtick_leader = false;
         }
         self.key_scheme = scheme as u8;
         self.handled().map(Some)
@@ -3351,6 +3490,9 @@ impl Engine {
             return self.handled();
         }
         self.ascii = on;
+        if on {
+            self.backtick_leader = false;
+        }
         if !on {
             return self.settle_run();
         }
@@ -3801,17 +3943,11 @@ impl Engine {
     }
 
     /// docs/spec/prediction.md §3.5: the English words completions come from (see the field).
-    fn english_index(&mut self) -> Arc<Vec<(String, Option<u64>)>> {
+    fn english_index(&mut self) -> Arc<EnIndex> {
         if let Some(i) = &self.en_index {
             return i.clone();
         }
-        let mut words: HashMap<String, Option<u64>> = english_table().keys().map(|w| (w.clone(), None)).collect();
-        if let Some(t) = &self.auto_table {
-            words.extend(t.words().filter(|(w, _)| w.as_bytes()[0].is_ascii_alphabetic()).map(|(w, n)| (w.to_string(), Some(n))));
-        }
-        let mut v: Vec<(String, Option<u64>)> = words.into_iter().collect();
-        v.sort();
-        let i = Arc::new(v);
+        let i = Arc::new(EnIndex::build(english_table().keys().map(String::as_str), self.auto_table.as_deref()));
         self.en_index = Some(i.clone());
         i
     }
@@ -3849,10 +3985,9 @@ impl Engine {
         if self.en_complete {
             let index = self.english_index();
             let lower = u.to_ascii_lowercase();
-            let from = index.partition_point(|(w, _)| *w < lower);
-            let mut hits: Vec<&(String, Option<u64>)> = index[from..].iter().take_while(|(w, _)| w.starts_with(&lower)).filter(|(w, _)| w.len() > lower.len()).collect();
+            let mut hits: Vec<(&str, Option<u64>)> = index.completions(&lower).collect();
             // A count of `None` sorts last: `Some(n)` compares above it.
-            let order = |a: &&(String, Option<u64>), b: &&(String, Option<u64>)| b.1.cmp(&a.1).then(a.0.cmp(&b.0));
+            let order = |a: &(&str, Option<u64>), b: &(&str, Option<u64>)| b.1.cmp(&a.1).then(a.0.cmp(b.0));
             if hits.len() > PREDICT_MAX {
                 hits.select_nth_unstable_by(PREDICT_MAX - 1, order);
                 hits.truncate(PREDICT_MAX);
@@ -4120,6 +4255,7 @@ impl Engine {
     fn clear_pend(&mut self) {
         self.pend = [None; 3];
         self.pend_tone = None;
+        self.backtick_leader = false;
         self.pend_prev.clear();
         self.clear_shadow();
     }
@@ -4575,7 +4711,7 @@ impl Engine {
             return None;
         }
         let n = self.syls.len();
-        let (Some(st), true) = (self.lm.clone(), self.predict_on && self.cursor == n && self.cands.is_none() && self.run.is_empty() && self.pend_tone.is_none()) else { return None };
+        let (Some(st), true) = (self.lm.clone(), self.predict_on && self.cursor == n && self.cands.is_none() && self.run.is_empty() && self.pend_tone.is_none() && !self.backtick_leader) else { return None };
         // Built here, on the key path, as before: the job's thread never builds it.
         let idx = st.capped.predict_index(&st.lm);
         let cfg = st.lm.scoring(self.profile);
@@ -4866,6 +5002,9 @@ impl Engine {
     }
 
     fn pending(&self) -> String {
+        if self.backtick_leader {
+            return "`".to_string();
+        }
         let mut s: String = self.pend_prev.iter().chain([&self.pend]).flatten().flatten().collect();
         if let Some(t) = self.pend_tone {
             s.push_str(TONE_MARKS[t]);
@@ -5567,11 +5706,19 @@ impl Engine {
         }
         let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
         // Key scheme 1, rule 1m (docs/spec/keys-and-composition.md §4.1.1, step 3): the 6 measured Microsoft Bopomofo
-        // Ctrl+<symbol> keys put a full-width mark into the composition, an exception to rule 1 (any unfinished syllable
-        // goes, including `drun_is_s1()`, and an open window closes); Ctrl+\ and all other Ctrl+<key> pass through.
+        // `Ctrl+<symbol>` keys and 5 measured `Ctrl+Shift+<symbol>` keys put a full-width mark into the composition,
+        // an exception to rule 1 (any unfinished syllable goes, including `drun_is_s1()`, and an open window closes);
+        // `Ctrl+\` and all other `Ctrl+<key>` / `Ctrl+Shift+<key>` pass through.
         // Not with an English run or digit-showing `drun` open, nor in the ASCII state: those pass on as rule 1 says.
-        if ms && is_char && m == MOD_CONTROL && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
-            if let Some(&(_, p)) = MS_CTRL_PUNCT.iter().find(|&&(c, _)| c == k.ch) {
+        if ms && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
+            let ms_mark = if m == MOD_CONTROL {
+                MS_CTRL_PUNCT.iter().find(|&&(c, _)| c == k.ch).map(|&(_, p)| p)
+            } else if m == (MOD_CONTROL | MOD_SHIFT) {
+                MS_CTRL_SHIFT_PUNCT.iter().find(|&&(c, _)| c == k.ch).map(|&(_, p)| p)
+            } else {
+                None
+            };
+            if let Some(p) = ms_mark {
                 self.drun = None;
                 self.clear_pred();
                 return self.insert_punct(p);
@@ -5583,7 +5730,7 @@ impl Engine {
         // every later output is what it would be without the key (`eaten`, `mark_noop`; the row, the Up run and all else are left as rule 1 leaves them).
         if !self.ascii && is_char && m & !MOD_SHIFT == MOD_OPTION {
             if let Some(p) = option_char(k.ch, m & MOD_SHIFT != 0) {
-                if self.pend.iter().any(Option::is_some) || !self.pend_prev.is_empty() || self.cands.is_some() || self.pred_sel.is_some() || !self.run.is_empty() || self.drun.is_some() {
+                if self.pend.iter().any(Option::is_some) || !self.pend_prev.is_empty() || self.backtick_leader || self.cands.is_some() || self.pred_sel.is_some() || !self.run.is_empty() || self.drun.is_some() {
                     self.eaten = true;
                     self.mark_noop();
                     return self.handled();
@@ -5684,9 +5831,42 @@ impl Engine {
         if !self.run.is_empty() {
             return self.run_key(k);
         }
+        if self.backtick_leader {
+            debug_assert!(self.key_scheme == 1 && self.cands.is_none() && !self.ascii);
+            match k.kind {
+                KeyKind::Esc | KeyKind::Backspace => {
+                    self.backtick_leader = false;
+                    return self.handled();
+                }
+                KeyKind::Enter => {
+                    let first = self.insert_punct('`')?.commit;
+                    let rest = self.take_commit();
+                    return Ok(self.view(true, first + &rest));
+                }
+                KeyKind::Char => {
+                    if let Some(p) = ms_backtick_of(k.ch, m) {
+                        return self.insert_punct(p);
+                    }
+                }
+                _ => {}
+            }
+            self.nothing(old);
+            return self.handled();
+        }
         if ms {
+            // Key scheme 1, rule 2b (docs/spec/keys-and-composition.md §4.1.1): plain backtick (`` ` ``) outside ASCII
+            // mode opens the backtick leader (dropping any unfinished syllable in S1; eaten no-op in S3).
+            if !self.ascii && is_char && m == 0 && k.ch == '`' {
+                if self.cands.is_some() {
+                    self.mark_noop();
+                    return self.handled();
+                }
+                self.clear_pend();
+                self.backtick_leader = true;
+                return self.handled();
+            }
             // Key scheme 1, rule 2m (docs/spec/keys-and-composition.md §4.1.1, step 7): all 21 Shift+<symbol> keys and
-            // 6 plain non-Zhuyin/non-tone symbol keys produce half-width ASCII (half_punct_of and Mac rule 2 do not run).
+            // 5 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' =`) produce half-width ASCII (half_punct_of and Mac rule 2 do not run).
             // With a window open they are eaten (K24a). Nothing composed: passed on (K8). Only an unfinished syllable: it
             // goes and the character is committed, never passed on (K9; IMM32 drops a claimed-then-passed key,
             // docs/spec/windows-tip.md §5.4). Otherwise the character becomes a half-width unit at the cursor (K10, K9a).
@@ -6158,14 +6338,15 @@ impl Engine {
         self.layout.symbol_of(ch).is_some() || self.layout.tone_of(ch).is_some()
     }
 
-    /// Key scheme 1 rule 2m: all 21 Shift+<symbol> keys and 6 plain non-Zhuyin/non-tone symbol keys produce half-width ASCII.
+    /// Key scheme 1 rule 2m: all 21 Shift+<symbol> keys and 5 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' =`) produce half-width ASCII.
+    /// Plain backtick (`` ` ``) is handled by rule 2b (leader key) instead.
     pub(super) fn ms_punct_of(&self, ch: char, m: u32, is_char: bool) -> Option<char> {
         if !is_char {
             return None;
         }
         if m == MOD_SHIFT {
             HALF_PUNCT_SHIFT.iter().find(|e| e.keycap == ch).map(|e| e.ascii)
-        } else if m == 0 && !self.is_zhuyin_or_tone(ch) {
+        } else if m == 0 && ch != '`' && !self.is_zhuyin_or_tone(ch) {
             HALF_PUNCT_PLAIN.iter().find(|e| e.keycap == ch).map(|e| e.ascii)
         } else {
             None
@@ -6587,23 +6768,25 @@ impl Engine {
                 return;
             }
             let typed = self.syls[touching][PUNCT_PREFIX.len()..].to_string();
-            if self.key_scheme == 1 {
-                // Key scheme 1 (Win11 Microsoft Bopomofo): no punctuation candidate table (`……`, `⋯⋯`, `——`, etc.)
-                // and no half-to-full expansion; list only the typed mark.
-                list.push((typed, 1));
-                let mut c = Cands::new(list, self.cand_vertical, true, self.vertical_expand);
-                c.anchor_start = anchor_start;
-                self.cands = Some(c);
-                return;
-            }
-            let from_half_punct = self.fixed.iter().any(|f| f.start == touching && f.end == touching + 1 && f.from_half_punct);
+            let from_half_punct = self.key_scheme == 0
+                && self.fixed.iter().any(|f| f.start == touching && f.end == touching + 1 && f.from_half_punct);
             let half_full = if from_half_punct {
                 typed.chars().next().and_then(|c| self.half_punct_full(c))
             } else {
                 None
             };
             let alts_key = half_full.map(|(f, _)| f).or_else(|| typed.chars().next());
-            let alts = alts_key.and_then(|c| self.punct.get(&c)).cloned().unwrap_or_default();
+            let alts = alts_key
+                .and_then(|c| {
+                    if self.key_scheme == 1 && c.is_ascii() {
+                        return None;
+                    }
+                    self.punct
+                        .get(&c)
+                        .cloned()
+                        .or_else(|| (self.key_scheme == 1 && !self.punct_custom).then(|| ms_default_punct_for(c)).flatten())
+                })
+                .unwrap_or_default();
             let full_items: Vec<String> = half_full
                 .into_iter()
                 .flat_map(|(f, sec)| std::iter::once(f.to_string()).chain(sec.map(|s| s.to_string())))
@@ -7419,6 +7602,88 @@ mod sinit_tests {
     }
 }
 
+/// docs/spec/prediction.md §3.5: the English words the completions of an open run come from, sorted by the word, in one arena. A `String`
+/// per word cost about 56 bytes a word, and building it through a map of cloned words left more behind: with the 200,000-word table the
+/// footprint after typing English grew 21.9 MiB (ENGLISH-LEX-200K §3.6, AWS EC2 mac2); here an entry is 16 bytes and the words are not cloned.
+pub(crate) struct EnIndex {
+    arena: String,
+    /// (offset in `arena`, length, whether the word has an `E` row, its count): no `E` row = only in the lists of official writings.
+    items: Vec<(u32, u16, bool, u64)>,
+}
+
+impl EnIndex {
+    /// The words of the lists of official writings (no count) and the `E` rows of `table` that start with a letter (their count; a word in
+    /// both takes the count), less every word the table marks `nopredict`.
+    pub(crate) fn build<'a>(writings: impl Iterator<Item = &'a str>, table: Option<&'a AutoTable>) -> EnIndex {
+        let mut v: Vec<(&str, Option<u64>)> = writings.map(|w| (w, None)).collect();
+        let mut marked: Vec<&str> = Vec::new();
+        if let Some(t) = table {
+            v.extend(t.words().filter(|(w, _)| w.as_bytes()[0].is_ascii_alphabetic()).map(|(w, n)| (w, Some(n))));
+            // A word marked `nopredict` is no completion, from any of the three sources (it is still typed and decided as before).
+            marked.extend(t.no_predict_words());
+        }
+        marked.sort_unstable();
+        // By the word, and within one word the count first, so that `dedup` keeps it.
+        v.sort_unstable_by(|a, b| a.0.cmp(b.0).then(b.1.cmp(&a.1)));
+        v.dedup_by(|b, a| a.0 == b.0);
+        v.retain(|(w, _)| marked.binary_search(w).is_err());
+        let mut arena = String::with_capacity(v.iter().map(|(w, _)| w.len()).sum());
+        let mut items = Vec::with_capacity(v.len());
+        for (w, n) in v {
+            let off = u32::try_from(arena.len()).expect("the English completion words fit in 4 GiB");
+            let len = u16::try_from(w.len()).expect("an English word is shorter than 64 KiB");
+            arena.push_str(w);
+            items.push((off, len, n.is_some(), n.unwrap_or(0)));
+        }
+        EnIndex { arena, items }
+    }
+
+    fn get(&self, i: usize) -> (&str, Option<u64>) {
+        let (off, len, has, n) = self.items[i];
+        (&self.arena[off as usize..off as usize + len as usize], has.then_some(n))
+    }
+
+    /// The words that start with `lower` and are longer than it, in the order of the words, with their counts.
+    pub(crate) fn completions<'s>(&'s self, lower: &'s str) -> impl Iterator<Item = (&'s str, Option<u64>)> + 's {
+        let from = self.items.partition_point(|&(off, len, ..)| &self.arena[off as usize..off as usize + len as usize] < lower);
+        (from..self.items.len()).map(|i| self.get(i)).take_while(move |(w, _)| w.starts_with(lower)).filter(move |(w, _)| w.len() > lower.len())
+    }
+}
+
+#[cfg(test)]
+mod en_index_tests {
+    use super::*;
+
+    /// The index as it was built before EnIndex (a map of cloned words, sorted into a Vec of Strings): the oracle.
+    fn by_map(table: &AutoTable) -> Vec<(String, Option<u64>)> {
+        let mut words: HashMap<String, Option<u64>> = english_table().keys().map(|w| (w.clone(), None)).collect();
+        words.extend(table.words().filter(|(w, _)| w.as_bytes()[0].is_ascii_alphabetic()).map(|(w, n)| (w.to_string(), Some(n))));
+        for w in table.no_predict_words() {
+            words.remove(w);
+        }
+        let mut v: Vec<(String, Option<u64>)> = words.into_iter().collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_arena_index_lists_what_the_map_of_strings_listed() {
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/lexicon/english.tsv")).unwrap();
+        let table = AutoTable::parse(&text).expect("the shipped english.tsv parses");
+        let old = by_map(&table);
+        let new = EnIndex::build(english_table().keys().map(String::as_str), Some(&table));
+        let all: Vec<(String, Option<u64>)> = (0..new.items.len()).map(|i| new.get(i)).map(|(w, n)| (w.to_string(), n)).collect();
+        assert!(all.len() > 100_000, "the shipped table is large: {}", all.len());
+        assert!(all == old, "the same words and counts in the same order");
+        let mut prefixes: Vec<String> = (b'a'..=b'z').map(|c| (c as char).to_string()).collect();
+        prefixes.extend(b"amsz".iter().flat_map(|&c| (b'a'..=b'z').map(move |d| format!("{}{}", c as char, d as char))));
+        for p in prefixes {
+            let want: Vec<(&str, Option<u64>)> = old.iter().filter(|(w, _)| w.starts_with(&p) && w.len() > p.len()).map(|(w, n)| (w.as_str(), *n)).collect();
+            assert_eq!(new.completions(&p).collect::<Vec<_>>(), want, "prefix {p}");
+        }
+    }
+}
+
 /// docs/spec/english-mixed.md §4.4: the table of official writings, lower case -> the line. Two files, both compiled in: products,
 /// brands and abbreviations (`data/english-extra.txt`) and the English writings of the names layer
 /// (`data/lexicon/names-english.txt`, docs/spec/lexicon-and-packs.md §3). A lower case in both is an error like one twice in a file.
@@ -7863,15 +8128,8 @@ mod core_size {
         println!("core-size: tol built on the memory path (mask 29) {}", e.lex.tol.get().is_some());
     }
 
-    /// Step 0 of the predidx contract: the bytes of every field of the core's part of the prediction index on the shipped data, the `words`
-    /// cache after 20 typed sentences, and how many (reading, word) pairs the always-on lexicon holds more than once.
-    #[test]
-    #[cfg_attr(debug_assertions, ignore = "loads the models")]
-    fn the_index_core_fields_of_the_shipped_data() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
-        let (dir, packs, lm) = (root.join("data/lexicon"), root.join("data/packs"), root.join("data/lm"));
-        let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, 29))).unwrap();
-        e.load_lm(&lm.join("bigram.sjlm")).unwrap();
+    /// Types the first 20 typable rows of eval/dev/user-reported.txt, each sent with Enter.
+    fn type_20_sentences(e: &mut Engine, root: &std::path::Path) {
         let rows = std::fs::read_to_string(root.join("eval/dev/user-reported.txt")).unwrap();
         let typable = |row: &&str| row.rsplit('|').next().unwrap().chars().all(|c| c == ' ' || Layout::Standard.key_of_symbol(c).is_some() || Layout::Standard.key_of_tone(c).is_some());
         let rows: Vec<&str> = rows.lines().filter(typable).take(20).collect();
@@ -7886,6 +8144,43 @@ mod core_size {
             }
             e.key(Key::new(KeyKind::Enter)).unwrap();
         }
+    }
+
+    /// Step 0 of the capped-core mapping (docs/spec/prediction-index-binary.md §9): the bytes of every field of the capped core of the shipped
+    /// data and of the core's part of the digits layer's legal tails after 20 typed sentences, the `CapMask` `load_lm` builds to cap it (built
+    /// again here: it is dropped when the cap is done), and how many capped scores are not finite.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "loads the models")]
+    fn the_capped_core_fields_of_the_shipped_data() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let (dir, packs, lm) = (root.join("data/lexicon"), root.join("data/packs"), root.join("data/lm"));
+        let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, 29))).unwrap();
+        e.load_lm(&lm.join("bigram.sjlm")).unwrap();
+        type_20_sentences(&mut e, &root);
+        let st = e.lm.as_ref().unwrap();
+        let mib = |b: usize| b as f64 / (1 << 20) as f64;
+        let (rows, n, not_finite) = st.capped.core().field_bytes();
+        for (name, b, kind) in &rows {
+            println!("capped-core-size: {name} {b} B {:.2} MiB {kind}", mib(*b));
+        }
+        let cap = stream_capping_word_bits(&e.lex.core_view(), &dir).unwrap();
+        let extra = cap.extra.capacity() * 25 + cap.extra.iter().map(|s| s.capacity()).sum::<usize>();
+        println!("capped-core-size: CapMask.bits {} B {:.2} MiB heap (load time only)", cap.bits.capacity() * 8, mib(cap.bits.capacity() * 8));
+        println!("capped-core-size: CapMask.extra {extra} B {:.2} MiB heap (load time only; {} words)", mib(extra), cap.extra.len());
+        println!("capped-core-size: counts ents {n} scores not finite {not_finite} (lexicon {}, capped {})", e.lexicon_source(), e.capped_source());
+        assert_eq!(not_finite, 0, "a capped score that is NaN or infinite");
+    }
+
+    /// Step 0 of the predidx contract: the bytes of every field of the core's part of the prediction index on the shipped data, the `words`
+    /// cache after 20 typed sentences, and how many (reading, word) pairs the always-on lexicon holds more than once.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "loads the models")]
+    fn the_index_core_fields_of_the_shipped_data() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let (dir, packs, lm) = (root.join("data/lexicon"), root.join("data/packs"), root.join("data/lm"));
+        let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, 29))).unwrap();
+        e.load_lm(&lm.join("bigram.sjlm")).unwrap();
+        type_20_sentences(&mut e, &root);
         let st = e.lm.as_ref().unwrap();
         let idx = st.capped.predict_index(&st.lm);
         let mib = |b: usize| b as f64 / (1 << 20) as f64;

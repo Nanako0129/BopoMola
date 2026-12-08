@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 更新紀錄（bopomola.dev/updates）
+    url: https://bopomola.dev/updates
+    about: 先確認最新版本是否已經修正或調整該行為
+  - name: 路線圖（bopomola.dev/roadmap）
+    url: https://bopomola.dev/roadmap
+    about: 查看目前已排程與規劃中的功能方向

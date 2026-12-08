@@ -358,6 +358,64 @@ class Pins(Domain):
         files, m, col, dropped, unread, ldrop = self.run_domain({"心超": "manual"}, dec=Dec(off={("chat", "心超"): "新鈔", ("formal", "心超"): "別的詞"}), **kw)
         self.assertEqual((self.boosts(files), ldrop), (set(), [(R1, "心超", "別的詞", "formal")]))
 
+    def test_a_lexicon_pin_right_in_chat_but_not_in_formal_gets_a_boost_row_keeps_it_through_c_and_a_protect_row(self):
+        # PACK-PROTECT: the chat first choice is the pin itself, the formal one is the existing word 新鈔. The boost rule looks at both profiles for a pin, and
+        # displacing its own formal first choice in formal is not (c): the boost row stays, the protect table has it, the x report names the formal first choice.
+        base = {"心超": frozenset({R1}), "新鈔": frozenset({R1})}
+        info = {}
+        files, m, col, dropped, unread, ldrop = self.run_domain({"心超": "manual"}, x={"心超": ("心超", "新鈔")}, base_over=base, pins=frozenset({"心超"}),
+                                                                dec=Dec(off={("formal", "心超"): "新鈔"}), info=info)
+        self.assertEqual((self.boosts(files), ldrop), ({(R1, "心超")}, []))
+        self.assertIn(f"心超\t{R1}\tbase\tpin; X=新鈔\n", files["medical-boost.tsv"])
+        self.assertIn(f"心超\t{R1}\tpin; X=新鈔\n", files["medical-protect.tsv"])
+        self.assertEqual(m["protect_rows"], 1)
+        self.assertIn(f"{R1}\t新鈔\t心超\tpin\t", T.x_report_text(info["rec"]))
+        # the same word not pinned: right in chat, so no boost row (the count rule stays chat only)
+        files, *_ = self.run_domain({"心超": "forum"}, cdom={"心超": (8, 3)}, x={"心超": ("心超", "新鈔")}, base_over=base)
+        self.assertEqual(self.boosts(files), set())
+        # a pin new to the lexicon, right in chat and wrong in formal, displacing its own formal first choice in formal: kept, a protect row
+        files, m, col, dropped, unread, ldrop = self.run_domain({"心測": "manual"}, x={"心測": ("心測", "新側")}, base_over=self.BASE, pins=frozenset({"心測"}),
+                                                                dec=Dec(off={("formal", "心測"): "新側"}))
+        self.assertEqual((self.adds(files), ldrop), ({"心測"}, []))
+        rd = " ".join(M.fake_readings(["心測"])["心測"][0])
+        self.assertEqual(files["medical-protect.tsv"].splitlines()[-1], f"心測\t{rd}\tpin; X=新側")
+
+    def test_a_conflict_that_appears_only_once_the_pin_is_protected_is_caught(self):
+        # A fake decoder whose on decode depends on the round's protect table (the real collision decodes are n-gram only, where the table moves nothing):
+        # it checks the plumbing, that every (c) round writes the protect table of the words still standing and that a decode reading it sees a (c) and drops the pin.
+        prot_seen = []
+
+        def dec(pairs, prof, pack=None):
+            if pack:
+                path = os.path.join(pack, "medical-protect.tsv")
+                prot = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+                prot_seen.append(os.path.exists(path))
+                return [w if (w != "心測" or "心測\t" in prot) else "另一詞" for w, _ in pairs]
+            return ["另一詞" if (w, prof) == ("心測", "formal") else "？" + w for w, _ in pairs]
+        files, m, col, dropped, unread, ldrop = self.run_domain({"心測": "manual"}, x=self.X, base_over=self.BASE, pins=frozenset({"心測"}), dec=dec)
+        self.assertTrue(prot_seen and all(prot_seen), "every on decode had the round's protect table")
+        self.assertEqual((self.adds(files), [(l[1], l[2], l[3]) for l in ldrop]), (set(), [("心測", "另一詞", "formal")]))
+        self.assertNotIn("心測", files["medical-protect.tsv"])
+        # the control: with an empty protect table the same decoder sees no conflict and keeps the pin (what a decode without the table would have shipped)
+        with mock.patch.object(T, "protect_text", lambda tag, *a: T.PROTECT_HEAD.format(tag=tag)):
+            files, m, col, dropped, unread, ldrop = self.run_domain({"心測": "manual"}, x=self.X, base_over=self.BASE, pins=frozenset({"心測"}), dec=dec)
+        self.assertEqual((self.adds(files), ldrop), ({"心測"}, []))
+
+    def test_the_protect_table_lists_the_admitted_pins_sorted_with_a_header_and_is_header_only_without_pins(self):
+        base = {"心超": frozenset({R1}), "新鈔": frozenset({R1})}
+        files, m, *_ = self.run_domain({"心超": "manual", "心測": "manual", "體檢詞": "manual"}, x={"心超": ("新鈔", "新鈔"), "心測": ("新側", "新側"), "體檢詞": ("體檢詞", "體檢詞")},
+                                       c2dom={"新鈔": (99, 9)}, base_over={**base, **self.BASE}, pins=frozenset({"心超", "心測", "體檢詞"}), dec=Dec(off={("chat", "心測"): "新側", ("chat", "心超"): "新鈔"}))
+        lines = files["medical-protect.tsv"].splitlines()
+        self.assertTrue(lines[0].startswith("# Rerank-protect table of the medical pack"))
+        rows = [l.split("\t") for l in lines if not l.startswith("#")]
+        self.assertEqual(sorted(r[0] for r in rows), sorted(["體檢詞", "心測", "心超"]))
+        self.assertEqual(rows, sorted(rows, key=lambda r: (r[1].encode(), r[0].encode())))
+        self.assertEqual({r[0]: r[2] for r in rows}, {"心超": "pin; X=新鈔", "心測": "pin; X=新側", "體檢詞": "pin"})
+        self.assertEqual(m["protect_rows"], 3)
+        files, m, *_ = self.run_domain({"心測": "forum"}, cdom={"心測": (6, 3)}, x=self.X, base_over=self.BASE, dec=Dec(off={("chat", "心測"): "新側"}))
+        self.assertEqual((self.adds(files), m["protect_rows"]), ({"心測"}, 0))
+        self.assertEqual(files["medical-protect.tsv"], T.PROTECT_HEAD.format(tag="medical"))
+
     def test_x_report_has_a_row_for_every_win_with_the_method_and_both_numbers(self):
         info = {}
         base = {"心超": frozenset({R1}), "新鈔": frozenset({R1})}
@@ -538,16 +596,18 @@ class Decoder(unittest.TestCase):
             for name in ("acg", "it", "meme", "beauty", "medical", "quotes"):
                 put(os.path.join(packs, name + "-add.tsv"), "")
             put(os.path.join(packs, "medical-boost.tsv"), "")
+            put(os.path.join(packs, "medical-protect.tsv"), "")
             put(os.path.join(mine, "legal-add.tsv"), "")
             put(os.path.join(mine, "legal-boost.tsv"), "")
+            put(os.path.join(mine, "legal-protect.tsv"), "")
             with mock.patch.object(subprocess, "run", fake_run), mock.patch.object(B, "eval_bin", lambda: "cli"):
                 self.assertEqual(T.domain_decoder("legal", packs)([("詞", ["a"])], "chat"), ["候選0"])
                 T.domain_decoder("legal", packs)([("詞", ["a"])], "formal", mine)
                 T.domain_decoder("medical", packs)([("詞", ["a"])], "chat")
                 T.domain_decoder("medical", packs)([("詞", ["a"])], "chat", mine)
-        self.assertEqual(calls[0], ("acg,it,meme,beauty,medical", ["acg-add.tsv", "beauty-add.tsv", "it-add.tsv", "medical-add.tsv", "medical-boost.tsv", "meme-add.tsv", "rows.txt"]))
+        self.assertEqual(calls[0], ("acg,it,meme,beauty,medical", ["acg-add.tsv", "beauty-add.tsv", "it-add.tsv", "medical-add.tsv", "medical-boost.tsv", "medical-protect.tsv", "meme-add.tsv", "rows.txt"]))
         self.assertEqual(calls[1][0], "acg,it,meme,beauty,medical,legal")
-        self.assertIn("legal-boost.tsv", calls[1][1])
+        self.assertTrue({"legal-boost.tsv", "legal-protect.tsv"} <= set(calls[1][1]), "the pack being built carries its boost and protect tables")
         self.assertEqual(calls[2], ("acg,it,meme,beauty", ["acg-add.tsv", "beauty-add.tsv", "it-add.tsv", "meme-add.tsv", "rows.txt"]))      # no quotes pack, no medical file in the medical decode
         self.assertEqual(calls[3][0], "acg,it,meme,beauty,medical")
 
@@ -630,7 +690,7 @@ class DomainPipeline(unittest.TestCase):
         add = get(os.path.join(self.out, "medical-add.tsv"))
         self.assertEqual({l.split("\t")[1] for l in add.splitlines()}, {"心測", "熱門詞", "專有詞", "普拿疼"})
         self.assertTrue(all(l.endswith("\tmedical") for l in add.splitlines()))
-        self.assertEqual(sorted(os.listdir(self.out)), ["medical-add.tsv", "medical-boost.tsv", "medical-sources.tsv", "medical.json"])
+        self.assertEqual(sorted(os.listdir(self.out)), ["medical-add.tsv", "medical-boost.tsv", "medical-protect.tsv", "medical-sources.tsv", "medical.json"])
         self.assertIn(f"心超\t{R1}\tbase\tpin; X=新鈔\n", get(os.path.join(self.out, "medical-boost.tsv")))
         cands = get(os.path.join(self.work, "medical-candidates.txt")).splitlines()
         self.assertEqual(cands, T.bsorted(["熱門詞", "專有詞", "輸掉詞", "普拿疼", "心超", "心測"]))        # bracket gone, drug name cleaned, the ASCII line dropped
@@ -641,7 +701,7 @@ class DomainPipeline(unittest.TestCase):
         self.assertIn("輸掉詞\tx_not_fewer\t拼輸掉\t6\t9\n", get(os.path.join(self.work, "dropped.tsv")))
         m = json.loads(get(os.path.join(self.out, "medical.json")))
         self.assertEqual((m["classes"], m["boost_rows"], m["unresolved_collision_readings"], m["version"]), ({"口語": 2, "熱門": 1, "藥名": 1, "專有名詞": 1}, 1, 0, IT.sha256_text(add)[:8]))
-        self.assertEqual(sorted(m["files"]), ["medical-add.tsv", "medical-boost.tsv", "medical-sources.tsv"])
+        self.assertEqual(sorted(m["files"]), ["medical-add.tsv", "medical-boost.tsv", "medical-protect.tsv", "medical-sources.tsv"])
         self.assertEqual(m["pinned"], ["心測", "心超"])
         self.assertEqual(m["candidate_files"], {"forum.tsv": B.sha256_file(self.cand)})
         self.assertEqual(m["examples_missing"], ["體檢", "瘦瘦針", "瘦瘦筆"])
@@ -748,7 +808,7 @@ class DomainPipeline(unittest.TestCase):
                         call={"專有詞": (12, 4), "熱門詞": (11, 3)}, cdom={"熱門詞": (6, 3), "專有詞": (3, 1)},
                         c2dom={**self.C2DOM, "拼法規": (0, 0), "拼藥": (0, 0)})
         self.assertEqual(seen, [(20261208, ("法規名稱與簡稱", "術語", "程序用語", "口語"))])
-        self.assertEqual(sorted(os.listdir(self.out)), ["legal-add.tsv", "legal-boost.tsv", "legal-sources.tsv", "legal.json"])
+        self.assertEqual(sorted(os.listdir(self.out)), ["legal-add.tsv", "legal-boost.tsv", "legal-protect.tsv", "legal-sources.tsv", "legal.json"])
         self.assertEqual({l.split("\t")[1] for l in get(os.path.join(self.out, "legal-add.tsv")).splitlines()}, {"熱門詞", "專有詞", "法規詞", "心測"})    # 藥詞: naer is not a legal wiki source
         self.assertNotIn("心超", get(os.path.join(self.out, "legal-boost.tsv")))
         self.assertNotIn("examples.txt", os.listdir(self.work))
