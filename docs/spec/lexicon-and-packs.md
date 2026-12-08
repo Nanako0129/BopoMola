@@ -745,8 +745,8 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 
 - **來源代號**：`moj`（法務部開放資料檔的現行法規名稱，政府資料開放授權條款第 1 版）、`mojtext`（同一批資料檔的條文裡的高頻子字串）、`wiki`（中文維基的法律相關分類與重新導向標題，CC BY-SA 4.0）、`A`（論壇 A 的法律相關討論區）、`model`、`manual`（`data/packs/legal-manual.tsv`，CC0，第四欄 `pin`）。
 - **用量門檻第 3 條**（維基次數 ≥ 50）只對來源含 `moj`、`wiki` 的字串，不對 `mojtext`（`DOMAIN["legal"]["wiki_src"]`）；大陸寫法的例外來源是 `moj`、`manual`。`--legal-names` 只用在 `--pack medical`。
-- **其他詞包**：動漫、經典台詞、資訊、迷因、美妝、醫學（`OTHER_PACKS["legal"]`，`medical-add.tsv` 的詞當已佔用，缺檔就停）；解碼用的詞包是 `acg,it,meme,beauty,medical`，「開」＝再加 `legal`。`medical-boost.tsv` 已有的（讀音, 詞）也不重收進 `legal-boost.tsv`。法律詞擠下醫學詞包的詞照 (c) 處理（醫學詞勝）。
-- **類別**：法規名稱與簡稱、術語、程序用語、口語（`LEGAL_CLASSES`：細類別 `法規名稱`、`簡稱` 併成法規名稱與簡稱）；任一類是 0 就停。檢查集種子 20261208，沒有 `examples.txt`。
+- **其他詞包**：動漫、經典台詞、資訊、迷因、美妝、醫學（`OTHER_PACKS["legal"]`，`medical-add.tsv` 的詞當已佔用，缺檔就停）；衝突偵測跑兩組：解碼用的詞包是 `acg,it,meme,beauty,medical`，「開」＝再加 `legal`；另一組只開預設詞包 `acg,it,meme,beauty`（`DOMAIN["legal"]["decode_alt"]`），「開」＝再加 `legal`，兩組找到的衝突合在一起處置（處置照 §10.2 第 7 步）。`medical-boost.tsv` 已有的（讀音, 詞）也不重收進 `legal-boost.tsv`。法律詞擠下醫學詞包的詞照 (c) 處理（醫學詞勝）。
+- **類別**：法規名稱與簡稱、術語、程序用語、口語（`LEGAL_CLASSES`：細類別 `法規名稱`、`簡稱` 併成法規名稱與簡稱）；任一類是 0 就停。檢查集種子 20261208；建置工具不寫 `examples.txt`，例子集 `eval/dev/legal/examples.txt`（3 列）另外挑出，挑法寫在檔頭。
 - 候選的長度是 2–10 個漢字；條文子字串的計次與包含關係的去除、法律專屬度的剔除在候選檔之前做，不在工具裡。
 
 ## 12. 已知限制

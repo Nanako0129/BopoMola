@@ -757,7 +757,7 @@ public final class Shell {
     /// The meme and livestream slang pack (default on, docs/spec/lexicon-and-packs.md §4.2, §9.3): a layer over the lexicon like the beauty pack, so a change builds another engine.
     private(set) var memePackOn = true
     private let medicalPackStore: MedicalPackStore
-    /// The medical and drug-name pack (default off, docs/spec/lexicon-and-packs.md §4.2): a bit of the same packs mask, so a change builds another engine. Last in the settings order.
+    /// The medical and drug-name pack (default off, docs/spec/lexicon-and-packs.md §4.2): a bit of the same packs mask, so a change builds another engine. Before the legal pack in the settings order.
     private(set) var medicalPackOn = false
     private let legalPackStore: LegalPackStore
     /// The law and regulation pack (default off, docs/spec/lexicon-and-packs.md §4.2): a bit of the same packs mask, so a change builds another engine. Last in the settings order.

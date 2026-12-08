@@ -62,6 +62,7 @@
 | `data/packs/medical-protect.tsv` | 由 `tools/build_meme_pack.py --pack medical` 產生（`docs/spec/lexicon-and-packs.md` §2.12、§10）：詞包開著時才讀的重排保護表，只列 `medical-manual.tsv` 收進來的指定詞的字串與讀音，備註欄記被它擠下的詞形，沒有定義與說明內文。隨 App 內附 | CC0 | — |
 | `data/packs/medical-manual.tsv`、`data/packs/medical-collisions.tsv`、`data/packs/medical-readings.tsv`、`data/packs/medical-exclude.tsv` | 醫學詞包的手寫清單（詞、類別、備註、可選的指定標記）、同音衝突的處置、人工確認過的讀音（詞、讀音、依據）與人工審後剔除的字串與剔除類別。建置輸入 | CC0 | — |
 | `data/packs/legal-add.tsv`、`data/packs/legal-boost.tsv`、`data/packs/legal-sources.tsv`、`data/packs/legal.json` | 由 `tools/build_meme_pack.py --pack legal` 產生（`docs/spec/lexicon-and-packs.md` §10）：只收詞（字串）與讀音，不收定義、說明或內文。候選來源：法務部「中文法規_法律資料檔」與「中文法規_命令資料檔」裡現行法規的名稱與條文用語；中文維基法律相關分類的條目標題；台灣公開論壇（論壇 A）法律討論區挖出的字串；外部語言模型建議的字串。收錄依論壇 A 的用量，每個詞的來源代號在 `legal-sources.tsv`；`legal.json` 記版號、各來源與下載檔、計數檔的雜湊。原始下載不進 repo。隨 App 內附，設定裡可開關（預設關）；`legal-boost.tsv` 是開著時才讀的詞包加分表 | **CC BY-SA 4.0**；法務部的資料依政府資料開放授權條款第 1 版釋出（https://data.gov.tw/license ） | Wikipedia 貢獻者；法務部。標示寫進 App 的 `Resources/LICENSES/CC-BY-SA-4.0-attribution.txt` |
+| `data/packs/legal-protect.tsv` | 由 `tools/build_meme_pack.py --pack legal` 產生（`docs/spec/lexicon-and-packs.md` §2.12、§11）：詞包開著時才讀的重排保護表，格式同 `medical-protect.tsv`；法律詞包沒有手寫的指定詞，所以只有表頭、沒有列。隨 App 內附 | CC0 | — |
 | `data/packs/legal-collisions.tsv`、`data/packs/legal-readings.tsv`、`data/packs/legal-exclude.tsv` | 法律詞包的同音衝突處置、人工確認過的讀音（詞、讀音、依據）與分類及人工審後剔除的字串與剔除類別。建置輸入 | CC0 | — |
 
 ## 模型檔（不在 git，GitHub Release 附件）
