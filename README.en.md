@@ -99,7 +99,20 @@ Background pass, no unseen words"]
 2. **Background semantic reranking**: On a typing pause or before commit, the ~30.57M-parameter character language model (`SJ-SR-10-31M`) reads up to 62 characters before the cursor and reranks the top 8 candidates without introducing unseen characters.
 3. **Local selection memory**: Corrections made in the candidate window and picks from prediction are saved per context inside the local app sandbox and never leave the device.
 
-On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 ms** (Chat) / **3.33 ms** (Formal) per-key p95 latency, **382 MB** (Chat) / **378 MB** (Formal) resident memory (RSS), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. Full methodology and benchmark tables live at [bopomola.dev/how](https://bopomola.dev/how) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 ms** (Chat) / **3.33 ms** (Formal) per-key p95 latency, **67.8 MiB** (no packs) / **77.7 MiB** (default 4 packs) private memory footprint (`phys_footprint`, with TinyLM loaded), **382 MiB** (Chat) / **378 MiB** (Formal) replay-process peak RSS (`bench.py`, without TinyLM), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. A separate full-engine `vmmap` measurement (with default 4 packs + TinyLM loaded and 299 reranks completed) has an engine resident sum of **390.0 MiB** (excluding macOS shared system libraries), of which **312.3 MiB** is clean, OS-reclaimable read-only `mmap` model and lexicon page cache (`0 KB dirty`). Full methodology, proportion chart, and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+
+### Memory Breakdown (v1.1.0)
+
+Why is total RSS ~380–390 MiB when the int8 semantic reranker (`tinylm.sjtl`) is only ~29.5 MiB (`30.9 MB` on disk)? Because RSS counts every clean read-only `mmap` page cached from disk. The table below is a full-engine `vmmap` breakdown (default 4 packs + TinyLM loaded and 299 reranks completed, `390.0 MiB` engine resident sum excluding macOS shared system libraries); macOS Activity Monitor's Memory column (`phys_footprint`) only charges private dirty memory (**under 80 MiB**):
+
+| Component | Contents / Files | Size (MiB) | Share | Nature |
+|---|---|---:|---:|---|
+| Private resident (`phys_footprint`) | Engine runtime, default 4 packs, English/digit tables, allocator pages (`36.2 MiB` live allocations in local `vmmap`; AWS EC2 mac2 with TinyLM: `67.8 MiB` without packs / `77.7 MiB` with default 4 packs) | `77.7` | `19.9%` | Private (dirty), charged to Activity Monitor |
+| Trigram LMs (`SJ-CX`) | `trigram.sjt3` (Formal `127.1`) + `trigram-chat.sjt3` (Chat `14.4`) | `141.5` | `36.3%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Bigram & statistical tables | `bigram.sjlm` (`84.4`) + `classes.sjc` (`5.8`) + `colloquial.sjlm` (`4.5`) + `kn.sjkn` (`1.5`) | `96.2` | `24.7%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Precompiled lexicon & prediction index | `lexicon-core.sjlx` (`25.5`) + `predidx-core.sjpi` (`19.5`) | `45.1` | `11.6%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Semantic reranker weights (`SJ-SR`) | `tinylm.sjtl` (int8 weights, `30.9 MB` on disk) | `29.5` | `7.6%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Reranker working slabs | Apple Mach `VM_PURGABLE_VOLATILE` (33 slabs, `101.1 MiB` virtual; `0 KB` resident in this `vmmap` run) | `0.0` (this run) | — | Purgeable volatile (`0 KB dirty`, excluded from `phys_footprint`, OS-reclaimable under pressure) |
 
 ---
 
