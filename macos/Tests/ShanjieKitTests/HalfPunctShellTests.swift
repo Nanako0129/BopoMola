@@ -224,5 +224,15 @@ final class HalfPunctShellTests: XCTestCase {
 
         // Non-Zhuyin Shift+` still sends ~ in Eten.
         XCTAssertEqual(sent(c, "`", flags: .shift), "~")
+
+        // Flypy disables only bit 22 (`=`, candidate page key) and shows the Flypy layout note.
+        model.selectLayout(.flypy)
+        XCTAssertFalse(model.showsHalfPunctEtenNote)
+        XCTAssertEqual(model.halfPunctLayoutNote, MenuEntry.Text.halfPunctFlypyNote)
+        XCTAssertTrue(model.isHalfPunctBitDisabled(22))
+        XCTAssertFalse(model.isHalfPunctBitDisabled(26))
+        for bit in [0, 1, 9, 15, 21, 23, 24, 25, 26] {
+            XCTAssertFalse(model.isHalfPunctBitDisabled(bit))
+        }
     }
 }

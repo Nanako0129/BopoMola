@@ -127,7 +127,7 @@ typedef struct {
 } ShanjieOutput;
 typedef struct ShanjieEngine ShanjieEngine;
 
-int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen
+int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Flypy (Xiaohe Shuangpin)
 #define SHANJIE_PACK_ACG 1u     // bit0 of the packs mask below
 #define SHANJIE_PACK_QUOTES 2u  // bit1: the classic quote pack (docs/spec/lexicon-and-packs.md §7.2, §4.1, §4.2)
 #define SHANJIE_PACK_IT  4u     // bit2: the IT+AI pack, docs/spec/lexicon-and-packs.md §4.1

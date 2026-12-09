@@ -271,7 +271,7 @@ impl Settings {
         }
         Self {
             key_scheme: clamp_enum(get(VAL_KEY_SCHEME), 1, def.key_scheme),
-            layout: clamp_enum(get(VAL_LAYOUT), 1, def.layout),
+            layout: clamp_enum(get(VAL_LAYOUT), 2, def.layout),
             punct_layout: clamp_enum(get(VAL_PUNCT_LAYOUT), 1, def.punct_layout),
             half_punct: clamp_bool(get(VAL_HALF_PUNCT), def.half_punct),
             half_punct_mask: clamp_half_punct_mask(get(VAL_HALF_PUNCT_MASK)),
@@ -330,7 +330,7 @@ impl Settings {
         ClientConfig {
             config_gen,
             key_scheme: self.key_scheme.min(1),
-            layout: self.layout.min(1),
+            layout: self.layout.min(2),
             punct_layout: self.punct_layout.min(1),
             half_punct_mask: self.effective_half_punct_mask(),
             english: self.english,
@@ -418,7 +418,7 @@ mod tests {
     fn out_of_range_dwords_clamp_safely_to_defaults() {
         let mut m = HashMap::new();
         m.insert(VAL_KEY_SCHEME, 99u32);
-        m.insert(VAL_LAYOUT, 2);
+        m.insert(VAL_LAYOUT, 3);
         m.insert(VAL_PUNCT_LAYOUT, u32::MAX);
         m.insert(VAL_HALF_PUNCT, 2);
         m.insert(VAL_HALF_PUNCT_MASK, 0xFFFF_FFFF);

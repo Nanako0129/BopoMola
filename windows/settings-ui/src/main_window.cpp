@@ -503,11 +503,20 @@ void MainWindow::UpdateDynamicControls() {
         m_ctrls.halfPunctResetBtn.IsEnabled(s.half_punct);
     }
     for (auto const& [bit, cb] : m_ctrls.halfPunctChecks) {
-        const bool etenBlocked = (s.layout == 1) && (bit == 22 || bit == 26);
-        cb.IsEnabled(s.half_punct && !etenBlocked);
+        const bool layoutBlocked =
+            (s.layout == 1 && (bit == 22 || bit == 26)) || (s.layout == 2 && bit == 22);
+        cb.IsEnabled(s.half_punct && !layoutBlocked);
     }
     if (m_ctrls.etenNote) {
-        m_ctrls.etenNote.Visibility(s.layout == 1 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+        if (s.layout == 1) {
+            m_ctrls.etenNote.Text(L"倚天排列下 '、= 為注音鍵，維持注音。");
+            m_ctrls.etenNote.Visibility(mux::Visibility::Visible);
+        } else if (s.layout == 2) {
+            m_ctrls.etenNote.Text(L"小鶴雙拼下 = 用於候選翻頁（組字區空時直接送出半形）。");
+            m_ctrls.etenNote.Visibility(mux::Visibility::Visible);
+        } else {
+            m_ctrls.etenNote.Visibility(mux::Visibility::Collapsed);
+        }
     }
     if (m_ctrls.appToggleBtn) {
         m_ctrls.appToggleBtn.IsEnabled(!s.app_profiles.empty());
@@ -518,7 +527,7 @@ void MainWindow::UpdateDynamicControls() {
 
     // Page 1
     setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction);
-    setToggleEnabled(m_ctrls.abbrevToggle, s.prediction);
+    setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2);
 
     const bool stdLayout = (s.layout == 0);
     setToggleEnabled(m_ctrls.englishToggle, stdLayout);
@@ -540,6 +549,9 @@ void MainWindow::UpdateDynamicControls() {
     }
     if (m_ctrls.fuzzyAdjacentCheck) {
         m_ctrls.fuzzyAdjacentCheck.IsEnabled(stdLayout);
+    }
+    if (m_ctrls.fuzzyOneSymCheck) {
+        m_ctrls.fuzzyOneSymCheck.IsEnabled(s.layout != 2);
     }
 
     // Page 3
@@ -833,9 +845,9 @@ mux::UIElement MainWindow::BuildPage0General() {
         })));
     root.Children().Append(MakeSettingCard(
         L"鍵盤排列",
-        L"選擇注音符號對應的實體鍵位",
-        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天"}, s.layout, [&s](int idx) {
-            s.layout = static_cast<uint8_t>(std::clamp(idx, 0, 1));
+        L"選擇注音或雙拼對應的實體鍵位",
+        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"小鶴雙拼"}, s.layout, [&s](int idx) {
+            s.layout = static_cast<uint8_t>(std::clamp(idx, 0, 2));
             sj_settings_write_dword("Layout", s.layout);
         })));
     {
@@ -1573,6 +1585,8 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             grid.Children().Append(chk);
             if (bit == 4) {
                 m_ctrls.fuzzyAdjacentCheck = chk;
+            } else if (bit == 5) {
+                m_ctrls.fuzzyOneSymCheck = chk;
             }
         }
         root.Children().Append(MakeCard(grid));

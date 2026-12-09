@@ -64,6 +64,7 @@ pub enum MenuCmd {
     OpenUpdatePage = 109,
     OpenSettings = 110,
     OpenClearLearning = 111,
+    LayoutFlypy = 112,
 }
 
 impl MenuCmd {
@@ -84,6 +85,7 @@ impl MenuCmd {
             109 => Some(Self::OpenUpdatePage),
             110 => Some(Self::OpenSettings),
             111 => Some(Self::OpenClearLearning),
+            112 => Some(Self::LayoutFlypy),
             _ => None,
         }
     }
@@ -92,6 +94,7 @@ impl MenuCmd {
         match self {
             Self::LayoutStandard => MenuAction::SetLayoutStandard,
             Self::LayoutEten => MenuAction::SetLayoutEten,
+            Self::LayoutFlypy => MenuAction::SetLayoutFlypy,
             Self::ToggleDemoteSensitive => MenuAction::ToggleDemoteSensitive,
             Self::TogglePrediction => MenuAction::TogglePrediction,
             Self::ToggleAbbreviation => MenuAction::ToggleAbbreviation,
@@ -185,6 +188,14 @@ pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
         enabled: act,
     });
 
+    // 3b. 小鶴雙拼
+    items.push(MenuEntry::Item {
+        id: MenuCmd::LayoutFlypy.id(),
+        label: "小鶴雙拼".to_owned(),
+        checked: cfg.layout == 2,
+        enabled: act,
+    });
+
     // 4. 避免把敏感字詞排在前面
     items.push(MenuEntry::Item {
         id: MenuCmd::ToggleDemoteSensitive.id(),
@@ -201,20 +212,20 @@ pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
         enabled: act,
     });
 
-    // 6. 可省略韻母 (grayed out when !prediction, preserving checkmark)
+    // 6. 可省略韻母 (grayed out when !prediction or Flypy layout, preserving checkmark)
     items.push(MenuEntry::Item {
         id: MenuCmd::ToggleAbbreviation.id(),
         label: "可省略韻母".to_owned(),
         checked: cfg.abbreviation,
-        enabled: act && cfg.prediction,
+        enabled: act && cfg.prediction && cfg.layout != 2,
     });
 
-    // 7. 中英混打（實驗） (grayed out when layout == 1 ETen, preserving checkmark)
+    // 7. 中英混打（實驗） (enabled only in Standard layout, preserving checkmark)
     items.push(MenuEntry::Item {
         id: MenuCmd::ToggleEnglish.id(),
         label: "中英混打（實驗）".to_owned(),
         checked: cfg.english,
-        enabled: act && cfg.layout != 1,
+        enabled: act && cfg.layout == 0,
     });
 
     // 8. 語意校正 (grayed out when !demote_sensitive || rerank_levels_mask == 0, preserving checkmark)
@@ -1784,17 +1795,18 @@ mod tests {
             (109, MenuCmd::OpenUpdatePage),
             (110, MenuCmd::OpenSettings),
             (111, MenuCmd::OpenClearLearning),
+            (112, MenuCmd::LayoutFlypy),
         ] {
             assert_eq!(MenuCmd::from_id(id), Some(expected));
             assert_eq!(expected.id(), id);
         }
-        for ignored in [0u32, 1, 100, 112, 201, 202, 203, 210, 214, u32::MAX] {
+        for ignored in [0u32, 1, 100, 113, 201, 202, 203, 210, 214, u32::MAX] {
             assert_eq!(MenuCmd::from_id(ignored), None, "id {ignored} must be ignored");
         }
     }
 
     #[test]
-    fn menu_spec_full_14_items_order_labels_packs_and_rules() {
+    fn menu_spec_full_15_items_order_labels_packs_and_rules() {
         let mut cfg = base_cfg();
         cfg.loaded_packs_mask = 0x1F; // all 5 packs loaded
         cfg.app_chat_state = APP_CHAT_CHAT;
@@ -1819,6 +1831,7 @@ mod tests {
                 "學習已暫停（安全輸入）",
                 "標準鍵盤",
                 "倚天鍵盤",
+                "小鶴雙拼",
                 "避免把敏感字詞排在前面",
                 "即時預測",
                 "可省略韻母",
@@ -1842,7 +1855,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_spec_item14_shows_for_both_unavailable_0x01_and_cannot_save_0x02_and_hides_for_0x00() {
+    fn menu_spec_item15_shows_for_both_unavailable_0x01_and_cannot_save_0x02_and_hides_for_0x00() {
         let inp = default_inputs();
         for (flags, want_shown) in [
             (0x00u8, false),
@@ -1853,10 +1866,10 @@ mod tests {
             let mut cfg = base_cfg();
             cfg.learning_status_flags = flags;
             let entries = build_menu_spec(&cfg, inp);
-            let has_item14 = entries
+            let has_item15 = entries
                 .iter()
                 .any(|e| matches!(e, MenuEntry::Item { label, enabled: false, checked: false, .. } if label == "選字記憶無法存檔"));
-            assert_eq!(has_item14, want_shown, "learning_status_flags={flags:#04x}");
+            assert_eq!(has_item15, want_shown, "learning_status_flags={flags:#04x}");
         }
     }
 
@@ -1885,6 +1898,22 @@ mod tests {
         assert_eq!(find("可省略韻母"), Some((true, false)), "abbreviation preserves checkmark while grayed");
         assert_eq!(find("中英混打（實驗）"), Some((true, false)), "english preserves checkmark while grayed in ETen");
         assert_eq!(find("語意校正"), Some((true, false)), "rerank grayed when rerank_levels_mask == 0");
+
+        let mut cfg_flypy = base_cfg();
+        cfg_flypy.layout = 2;
+        cfg_flypy.prediction = true;
+        cfg_flypy.abbreviation = true;
+        cfg_flypy.english = true;
+        let entries_flypy = build_menu_spec(&cfg_flypy, inp);
+        let find_flypy = |name: &str| {
+            entries_flypy.iter().find_map(|e| match e {
+                MenuEntry::Item { label, checked, enabled, .. } if label == name => Some((*checked, *enabled)),
+                _ => None,
+            })
+        };
+        assert_eq!(find_flypy("小鶴雙拼"), Some((true, true)));
+        assert_eq!(find_flypy("可省略韻母"), Some((true, false)), "abbreviation preserves checkmark while grayed in Flypy");
+        assert_eq!(find_flypy("中英混打（實驗）"), Some((true, false)), "english preserves checkmark while grayed in Flypy");
 
         // Item 8 also grayed when !demote_sensitive even if rerank_levels_mask != 0.
         cfg.demote_sensitive = false;

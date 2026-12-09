@@ -161,7 +161,7 @@ inline AppState LoadInitialState() {
     if (auto* s = root.Get("settings"); s && s->IsObject()) {
         auto& dst = out.settings;
         if (auto* p = s->Get("key_scheme")) dst.key_scheme = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(1), 1));
-        if (auto* p = s->Get("layout")) dst.layout = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 1));
+        if (auto* p = s->Get("layout")) dst.layout = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("punct_layout")) dst.punct_layout = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 1));
         if (auto* p = s->Get("half_punct")) dst.half_punct = p->AsBool(false);
         if (auto* p = s->Get("half_punct_mask")) dst.half_punct_mask = p->AsUInt32(0x006099FFu);

@@ -150,6 +150,7 @@ private:
         ToggleBinding rerankToggle{};
         winrt::Microsoft::UI::Xaml::Controls::ComboBox rerankLevelCombo{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::CheckBox fuzzyAdjacentCheck{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::CheckBox fuzzyOneSymCheck{nullptr};
 
         // Page 3
         winrt::Microsoft::UI::Xaml::Controls::TextBlock memoryStatus{nullptr};
