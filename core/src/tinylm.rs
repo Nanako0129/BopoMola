@@ -479,14 +479,21 @@ use blas_single::with_blas_single_threaded;
 /// The vector kernels only change how many elements one instruction handles, never the order of the operations on one element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kernel {
+    // Where the NEON kernel is compiled nothing outside the tests constructs this one (it stays the reference they compare with).
+    #[cfg_attr(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")), allow(dead_code))]
     Scalar,
     #[cfg(target_arch = "x86_64")]
     Avx2,
     #[cfg(target_arch = "x86_64")]
     Avx512,
+    /// LINUX-VEC-1: aarch64 with NEON in the build's target features, except Windows (no test of this crate runs on aarch64 Windows, so
+    /// it stays on the scalar kernel). The condition is the compiler's: a build without NEON does not have this variant.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+    Neon,
 }
 
-/// The kernel this CPU runs: decided by the standard library's runtime detection (cached there), never by the caller or the environment.
+/// The kernel this CPU runs, never chosen by the caller or the environment. x86-64: the standard library's runtime detection (cached
+/// there). aarch64 (not Windows): NEON whenever the build has it, which is a property of the target and needs no detection.
 fn selected_kernel() -> Kernel {
     #[cfg(target_arch = "x86_64")]
     {
@@ -497,7 +504,14 @@ fn selected_kernel() -> Kernel {
             return Kernel::Avx2;
         }
     }
-    Kernel::Scalar
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+    {
+        Kernel::Neon
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows"))))]
+    {
+        Kernel::Scalar
+    }
 }
 
 /// The length precondition of every matrix product here, checked in release too: the Accelerate call and the vector kernels' loads
@@ -633,7 +647,8 @@ fn gemm_q8(kernel: Kernel, a: &[f32], bq: &[u8], b_scale: &[f32], c: &mut [f32],
 }
 
 /// Runs one kernel; false (and nothing computed) when this CPU does not have it. The one place the vector kernels are called from: it
-/// checks the lengths and the CPU feature itself, so no caller can run a vector kernel on a CPU without it.
+/// checks the lengths and, for the x86-64 kernels, the CPU feature itself, so no caller can run a vector kernel on a CPU without it
+/// (the NEON kernel is compiled only where NEON is part of the build).
 fn gemm_kernel(kernel: Kernel, a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (usize, usize, usize), trans_b: bool) -> bool {
     check_gemm(a, b, c, (m, k, n));
     match kernel {
@@ -654,12 +669,17 @@ fn gemm_kernel(kernel: Kernel, a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (
             // SAFETY: the CPU has AVX-512F (checked on the line above).
             unsafe { x86::gemm_avx512(a, b, c, (m, k, n), trans_b) }
         }
+        // SAFETY: the variant exists only in a build with NEON among its target features (the `cfg`), so every CPU this build may run
+        // on has it; no detection is needed.
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+        Kernel::Neon => unsafe { neon::gemm_neon(a, b, c, (m, k, n), trans_b) },
     }
     true
 }
 
-/// The reference kernel: plain Rust, the definition the vector kernels are compared with bit for bit, and what every target other than
-/// x86-64 (and an x86-64 CPU without AVX2) runs. The compiler vectorizes it with the target's baseline (SSE2, NEON).
+/// The reference kernel: plain Rust, the definition the vector kernels are compared with bit for bit, and what runs where no vector
+/// kernel does: an x86-64 CPU without AVX2, aarch64 Windows, 32-bit x86, an aarch64 build without NEON. The compiler vectorizes it with
+/// the target's baseline (SSE2, NEON).
 mod scalar {
     /// dot(x, y): 16 partial sums over the whole blocks of 16 (element q goes to sum q mod 16), merged 16 -> 8 -> 4 -> 2 -> 1 by adding
     /// sum l + half to sum l, then the tail (fewer than 16 elements) summed in order and added last.
@@ -911,6 +931,135 @@ mod x86 {
                 let p1 = (p0 + BLOCK).min(k);
                 for i in 0..m {
                     row_avx512(&a[i * k + p0..i * k + p1], &b[p0 * n..p1 * n], &mut c[i * n..][..n], n);
+                }
+            }
+        }
+    }
+}
+
+/// LINUX-VEC-1: the NEON kernel, the `x86` module's structure with 4-element vectors. Every element sees the operations of the scalar
+/// kernel in the same order: multiply and add are separate instructions (`vmulq_f32`, `vaddq_f32`; never `vfmaq_f32` or `vmlaq_f32`),
+/// the 16 partial sums of the dot product are four vectors merged 16 -> 8 -> 4 -> 2 -> 1 by adding sum l + half to sum l (never a
+/// reduction across lanes: `vaddvq_f32` and `vpaddq_f32` add neighbours first, a different order), and FPCR is not touched.
+/// Each function is a safe `#[target_feature(enable = "neon")]` function, as in the `x86` module (the compiler requires the attribute
+/// for the intrinsics even when NEON is in the build's target features; the module itself exists only where it is, so the attribute
+/// adds nothing to what the build already assumes). Inside the module `unsafe` is only `ld` and `st`, one load and one store of exactly
+/// `[f32; 4]`; the blocks come from `as_chunks`, so no load or store can leave its slice, and no instruction that reads or writes more
+/// than one register (`vld1q_f32_x2`, `vld2q_f32`, ...) is used. Tails are scalar.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+mod neon {
+    use std::arch::aarch64::*;
+
+    /// Rows of b per tile of the transposed product, as the `x86` module.
+    const TILE: usize = 32;
+    /// Rows of b per block of the product that is not transposed, as the `x86` module (and `gemm_q8` restores 4 rows at a time).
+    const BLOCK: usize = 4;
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn ld(x: &[f32; 4]) -> float32x4_t {
+        // SAFETY: x is exactly 4 f32; `vld1q_f32` reads 4 f32 and needs no alignment.
+        unsafe { vld1q_f32(x.as_ptr()) }
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn st(x: &mut [f32; 4], v: float32x4_t) {
+        // SAFETY: x is exactly 4 f32; `vst1q_f32` writes 4 f32 and needs no alignment.
+        unsafe { vst1q_f32(x.as_mut_ptr(), v) }
+    }
+
+    #[inline]
+    fn tail(xr: &[f32], yr: &[f32]) -> f32 {
+        let mut t = 0f32;
+        for (p, q) in xr.iter().zip(yr) {
+            t += p * q;
+        }
+        t
+    }
+
+    /// `scalar::dot`: s0 holds sums 0..4, s1 sums 4..8, s2 sums 8..12, s3 sums 12..16.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn dot_neon(x: &[f32], y: &[f32]) -> f32 {
+        let z = vdupq_n_f32(0.0);
+        let (mut s0, mut s1, mut s2, mut s3) = (z, z, z, z);
+        let ((xc, xr), (yc, yr)) = (x.as_chunks::<16>(), y.as_chunks::<16>());
+        for (cx, cy) in xc.iter().zip(yc) {
+            let ((x4, _), (y4, _)) = (cx.as_chunks::<4>(), cy.as_chunks::<4>());
+            s0 = vaddq_f32(s0, vmulq_f32(ld(&x4[0]), ld(&y4[0])));
+            s1 = vaddq_f32(s1, vmulq_f32(ld(&x4[1]), ld(&y4[1])));
+            s2 = vaddq_f32(s2, vmulq_f32(ld(&x4[2]), ld(&y4[2])));
+            s3 = vaddq_f32(s3, vmulq_f32(ld(&x4[3]), ld(&y4[3])));
+        }
+        let (t0, t1) = (vaddq_f32(s0, s2), vaddq_f32(s1, s3)); // s[l] += s[l + 8]
+        let u = vaddq_f32(t0, t1); // s[l] += s[l + 4]
+        let w = vadd_f32(vget_low_f32(u), vget_high_f32(u)); // s[l] += s[l + 2]
+        (vget_lane_f32::<0>(w) + vget_lane_f32::<1>(w)) + tail(xr, yr) // s[0] += s[1], then the tail
+    }
+
+    /// One row of the product that is not transposed: ci[j] takes ai[p] * b[p][j] for p in order, as the scalar kernel does; the
+    /// rows of b are read front to back, four at a time.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn row_neon(ai: &[f32], b: &[f32], ci: &mut [f32], n: usize) {
+        let (cv, ct) = ci.as_chunks_mut::<4>();
+        let whole = cv.len() * 4;
+        let mut p = 0;
+        // four rows of b per pass over the row of c: each element still takes its products one at a time, p in order
+        while p + 4 <= ai.len() {
+            let (a0, a1, a2, a3) = (vdupq_n_f32(ai[p]), vdupq_n_f32(ai[p + 1]), vdupq_n_f32(ai[p + 2]), vdupq_n_f32(ai[p + 3]));
+            let (b0, b1, b2, b3) = (&b[p * n..][..n], &b[(p + 1) * n..][..n], &b[(p + 2) * n..][..n], &b[(p + 3) * n..][..n]);
+            let rows = b0.as_chunks::<4>().0.iter().zip(b1.as_chunks::<4>().0).zip(b2.as_chunks::<4>().0.iter().zip(b3.as_chunks::<4>().0));
+            for (cc, ((x0, x1), (x2, x3))) in cv.iter_mut().zip(rows) {
+                let mut acc = ld(cc);
+                acc = vaddq_f32(acc, vmulq_f32(a0, ld(x0)));
+                acc = vaddq_f32(acc, vmulq_f32(a1, ld(x1)));
+                acc = vaddq_f32(acc, vmulq_f32(a2, ld(x2)));
+                acc = vaddq_f32(acc, vmulq_f32(a3, ld(x3)));
+                st(cc, acc);
+            }
+            for (q, cj) in ct.iter_mut().enumerate() {
+                let j = whole + q;
+                *cj += ai[p] * b0[j];
+                *cj += ai[p + 1] * b1[j];
+                *cj += ai[p + 2] * b2[j];
+                *cj += ai[p + 3] * b3[j];
+            }
+            p += 4;
+        }
+        while p < ai.len() {
+            let (av, va, brow) = (ai[p], vdupq_n_f32(ai[p]), &b[p * n..][..n]);
+            for (cc, x) in cv.iter_mut().zip(brow.as_chunks::<4>().0) {
+                st(cc, vaddq_f32(ld(cc), vmulq_f32(va, ld(x))));
+            }
+            for (cj, bj) in ct.iter_mut().zip(&brow[whole..]) {
+                *cj += av * bj;
+            }
+            p += 1;
+        }
+    }
+
+    /// The caller has checked the lengths (`check_gemm`); NEON is in the build (the module's `cfg`).
+    #[target_feature(enable = "neon")]
+    pub(super) fn gemm_neon(a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (usize, usize, usize), trans_b: bool) {
+        if trans_b {
+            // tiles of rows of b stay in the cache while every row of a passes over them; each c[i][j] is one independent dot product
+            for j0 in (0..n).step_by(TILE) {
+                let j1 = (j0 + TILE).min(n);
+                for i in 0..m {
+                    let ai = &a[i * k..][..k];
+                    for (j, cj) in (j0..j1).zip(&mut c[i * n + j0..i * n + j1]) {
+                        *cj += dot_neon(ai, &b[j * k..][..k]);
+                    }
+                }
+            }
+        } else {
+            // blocks of BLOCK rows of b stay in the cache while every row of c takes them; an element still gets its products with p in order
+            for p0 in (0..k).step_by(BLOCK) {
+                let p1 = (p0 + BLOCK).min(k);
+                for i in 0..m {
+                    row_neon(&a[i * k + p0..i * k + p1], &b[p0 * n..p1 * n], &mut c[i * n..][..n], n);
                 }
             }
         }
@@ -3123,6 +3272,8 @@ mod tests {
         let mut v = vec![(Kernel::Scalar, "scalar")];
         #[cfg(target_arch = "x86_64")]
         v.extend([(Kernel::Avx2, "avx2"), (Kernel::Avx512, "avx512f")]);
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+        v.push((Kernel::Neon, "neon"));
         v
     }
 
@@ -3184,7 +3335,8 @@ mod tests {
     /// also the old portable product bit for bit. Prints which kernels ran.
     #[test]
     fn kernels_agree_bit_for_bit() {
-        let sizes = [0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 384, 1536];
+        // 2 to 6, 12 and 20: every remainder modulo 4 (the NEON width) and the tails of 4 and 12 modulo 16 (the dot product's block)
+        let sizes = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 20, 31, 32, 33, 384, 1536];
         let mut st = 7u64;
         let mut ran = vec![0usize; kernels().len()];
         let mut case = 0usize;
@@ -3239,6 +3391,9 @@ mod tests {
             }
         }
         println!("selected {:?}", selected_kernel());
+        // LINUX-VEC-1: where the NEON kernel is compiled it is the one that runs, with no detection in between
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+        assert_eq!(selected_kernel(), Kernel::Neon);
         assert!(kernels().into_iter().zip(&ran).any(|((kn, _), r)| kn == selected_kernel() && *r > 0), "the selected kernel ran");
     }
 
