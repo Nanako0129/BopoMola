@@ -318,6 +318,12 @@ void MainWindow::Initialize() {
 
     std::weak_ptr<MainWindow> weak = weak_from_this();
 
+    m_pageScroller.SizeChanged([weak](auto&&, auto&&) {
+        if (auto self = weak.lock()) {
+            self->FitPageWidth();
+        }
+    });
+
     m_navView.SelectionChanged([weak](
         muxc::NavigationView const&,
         muxc::NavigationViewSelectionChangedEventArgs const& args) {
@@ -426,6 +432,23 @@ void MainWindow::BuildActivePage() {
     }
     m_pageScroller.Content(page);
     m_pageScroller.ChangeView(nullptr, 0.0, nullptr, true);
+    FitPageWidth();
+}
+
+// Every page root is a StackPanel with MaxWidth 820 and Stretch alignment. When the viewport is wider than 820, WinUI centers the
+// root by its desired width (the widest child, often well under 820) but draws it 820 wide, so the page sits too far right and its
+// right side is cut off (issue #313). An explicit width, the viewport capped at the page's MaxWidth, makes the desired and the drawn
+// width the same, so the page is centered and fits.
+void MainWindow::FitPageWidth() {
+    if (!m_pageScroller) {
+        return;
+    }
+    auto fe = m_pageScroller.Content().try_as<mux::FrameworkElement>();
+    const double viewport = m_pageScroller.ViewportWidth();
+    if (!fe || !(viewport > 0.0)) {
+        return;
+    }
+    fe.Width(std::min(viewport, fe.MaxWidth()));
 }
 
 void MainWindow::RefreshExternal() {

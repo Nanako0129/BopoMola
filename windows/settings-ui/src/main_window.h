@@ -28,6 +28,7 @@ private:
 
     void SelectPage(int pageIndex);
     void BuildActivePage();
+    void FitPageWidth();
     void UpdateDynamicControls();
     void RefreshExternal();
     void ApplyThemeBrushes();
