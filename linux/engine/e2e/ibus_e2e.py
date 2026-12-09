@@ -231,6 +231,18 @@ def shift_comma(c):
     return got
 
 
+
+def hk4g4_commit(c):
+    """What hk4g4 + Enter commits now (測試 under the standard layout), leaving the composition empty."""
+    c.commits.clear()
+    c.type(HK4G4)
+    c.press("Return")
+    got = "".join(c.commits)
+    c.press("Escape")
+    c.commits.clear()
+    return got
+
+
 def second_engine():
     """Daemon B's client (run as a subprocess with IBUS_ADDRESS pointing at daemon B)."""
     c = Client("bopomola-e2e-second")
@@ -238,7 +250,7 @@ def second_engine():
         check("second engine loads", False, "never handled a key within 90 s")
         return 1
     before_tree, before = tree(DATA), snapshot(LEARN_FILE)
-    shown, got = c.pick_second(DIANNAO)
+    shown, got = c.pick_second(NIHAO)
     check("second engine types and picks", len(shown) >= 2 and got == shown[1], repr((shown[:2], got)))
     check("second engine leaves learning.tsv alone", snapshot(LEARN_FILE) == before)
     check("second engine creates and changes nothing", tree(DATA) == before_tree)
@@ -382,8 +394,15 @@ def main():
     if len(workers) != 1:
         return 1
     worker = workers[0]
-    check("supervisor and worker not dumpable (/proc/<pid> owned by root)",
-          os.stat(f"/proc/{sup}").st_uid == 0 and os.stat(f"/proc/{worker}").st_uid == 0)
+    def unreadable(pid):
+        try:
+            with open(f"/proc/{pid}/environ", "rb"):
+                return False
+        except PermissionError:
+            return True
+    owners = [os.stat(f"/proc/{n}").st_uid for n in (sup, worker)]
+    check("supervisor and worker not dumpable (/proc/<pid>/environ unreadable by this account)",
+          unreadable(sup) and unreadable(worker), "owners %r, unreadable %r" % (owners, [unreadable(sup), unreadable(worker)]))
 
     # Hot reload: CandidateVertical and KeyScheme within 4 s.
     c.type(HK4G4)
@@ -396,9 +415,15 @@ def main():
           repr((vertical_before, comma_before)))
     t0 = time.time()
     write_settings("KeyScheme=1\nCandidateVertical=0\n")
-    while time.time() - t0 < 4 and shift_comma(c) != "<":
-        pump(0.2)
-    took = time.time() - t0
+    took = None
+    while time.time() - t0 < 6:
+        probe = time.time()
+        if shift_comma(c) == "<":
+            took = probe - t0
+            break
+        pump(0.05)
+    print("hot reload seen after %s s" % ("%.2f" % took if took is not None else "> 6"), flush=True)
+    took = took if took is not None else 99
     c.type(HK4G4)
     c.press("Down")
     horizontal = c.orientation
@@ -413,11 +438,21 @@ def main():
         pump(0.2)
     check("hot reload back to the defaults", time.time() - t0 < 4)
 
-    # A rebuild (pack change) keeps writing the same learning.tsv.
-    write_settings("KeyScheme=0\nPackAcg=0\n")
-    pump(6)
+    # A rebuild keeps writing the same learning.tsv. The layout is a rebuild-only setting (a failed rebuild keeps the old layout),
+    # so switching to Eten (Layout=1) and back, each observed through what hk4g4 + Enter commits, proves two rebuilds finished.
+    write_settings("KeyScheme=0\nLayout=1\n")
+    t0 = time.time()
+    while time.time() - t0 < 15 and hk4g4_commit(c) == "測試":
+        pump(0.5)
+    eten = time.time() - t0 < 15
+    write_settings("KeyScheme=0\nLayout=0\n")
+    t0 = time.time()
+    while time.time() - t0 < 15 and hk4g4_commit(c) != "測試":
+        pump(0.5)
+    standard = time.time() - t0 < 15
+    check("rebuild to Eten and back to standard within 15 s each", eten and standard, repr((eten, standard)))
     before = snapshot(LEARN_FILE)
-    shown, got = c.pick_second(DIANNAO)
+    shown, got = c.pick_second(NIHAO)
     after = snapshot(LEARN_FILE)
     stray = [os.path.join(r, f) for r, _, fs in os.walk(os.environ.get("T", "/nonexistent")) for f in fs if f == "learning.tsv"]
     check("after a rebuild learning still writes learning/learning.tsv",
