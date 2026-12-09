@@ -1664,35 +1664,80 @@ pub fn read_packs_detailed(dir: &Path, mask: u32) -> Result<String, LoadError> {
 }
 
 /// `read_packs_detailed` and the length of its `PACK_OOV` prefix: the `PACK_OOV` packs are read first, so their rows are
-/// `text[..len]`, exactly what `read_packs_detailed(dir, mask & PACK_OOV)` returns.
-fn read_packs_split(dir: &Path, mask: u32) -> Result<(String, usize), LoadError> {
-    let (mut text, mut oov_len) = (String::new(), 0);
+/// `text[..len]`, exactly what `read_packs_detailed(dir, mask & PACK_OOV)` returns (the dedupe below never drops a row of the pack read first).
+pub fn read_packs_split(dir: &Path, mask: u32) -> Result<(String, usize), LoadError> {
+    read_packs_parts(dir, mask).map(|(text, oov_len, _)| (text, oov_len))
+}
+
+/// The enabled packs' files in reading order (`PACK_OOV` first, then `PACK_FILES` order), joined, with a row dropped when its (reading, word)
+/// is a row of a pack file read earlier (PACK-DUP, docs/spec/lexicon-and-packs.md §1.2): the pack read first keeps its row, so turning on a later
+/// pack never changes an earlier pack's rows. Kept as they are, for the layer to refuse as before: a repeat inside one file (`OverlayDuplicate`),
+/// a `colloq` row (`LayerColloqRow`), a `manual` row, and a row that does not parse (`BadOverlayRow`); rows are parsed by the layer's own
+/// `overlay_row`. Also returns the dropped rows' numbers (from 1) over the plain join, ascending, for `pack_row_site`. With no row dropped the
+/// text is byte for byte the plain join; with one pack file or none no key set is built.
+fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>), LoadError> {
+    let mut files: Vec<(bool, String)> = Vec::new();
     for oov in [true, false] {
         for (bit, name) in PACK_FILES {
             if mask & bit == 0 || (bit & PACK_OOV != 0) != oov {
                 continue;
             }
             match read_file(dir.join(name)) {
-                Ok(t) => {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&t);
-                }
+                Ok(t) => files.push((oov, t)),
                 Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => {}
                 Err(e) => return Err(e),
             }
         }
-        if oov {
+    }
+    let dedupe = files.len() > 1;
+    let (mut text, mut oov_len, mut dropped) = (String::new(), 0, Vec::new());
+    let mut earlier: HashSet<(&str, &str)> = HashSet::new();
+    let mut row = 0;
+    for (i, (oov, t)) in files.iter().enumerate() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        if !dedupe {
+            text.push_str(t);
+            row += t.lines().count();
+        } else {
+            let mut own: HashSet<(&str, &str)> = HashSet::new();
+            for piece in t.split_inclusive('\n') {
+                row += 1;
+                // The line as `str::lines` gives it, which is what the layer parses.
+                let line = piece.strip_suffix('\n').map_or(piece, |l| l.strip_suffix('\r').unwrap_or(l));
+                if let Some((r, w, _, _)) = crate::overlay_row(line).filter(|x| x.3 != crate::tone3::COLLOQ_TAG && x.3 != crate::MANUAL_TAG) {
+                    // A second row of this file stays for the layer to refuse, even when an earlier file has it too.
+                    if own.insert((r, w)) && earlier.contains(&(r, w)) {
+                        dropped.push(row);
+                        continue;
+                    }
+                }
+                text.push_str(piece);
+            }
+            if i + 1 < files.len() {
+                earlier.extend(own);
+            }
+        }
+        if *oov && files.get(i + 1).is_none_or(|f| !f.0) {
             oov_len = text.len();
         }
     }
-    Ok((text, oov_len))
+    Ok((text, oov_len, dropped))
 }
 
 /// The pack file and the row in it that row `row` (from 1) of the text `read_packs_split` returns is: the files are read in that function's order,
-/// so a row's number over the whole text counts the lines of the files before it.
+/// so a row's number over the whole text, counted back over the rows the dedupe dropped, counts the lines of the files before it.
 fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(PathBuf, usize)> {
+    let (_, _, dropped) = read_packs_parts(dir, mask).ok()?;
+    let mut row = row;
+    for d in dropped {
+        if d <= row {
+            row += 1;
+        } else {
+            break;
+        }
+    }
     let mut seen = 0;
     for oov in [true, false] {
         for (bit, name) in PACK_FILES {

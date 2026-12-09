@@ -7,7 +7,7 @@
 //! ways to build the lexicon then agree on everything; docs/spec/lexicon-and-packs.md §1.5).
 use core::colloquial::Colloquial;
 use core::digits::{DigitTable, Legal};
-use core::engine::{capped_core_streamed, capping_overlay, load_reading_decode, read_packs_detailed, Layout, PACK_FILES, PACK_OOV};
+use core::engine::{capped_core_streamed, capping_overlay, load_reading_decode, read_packs_split, Layout, PACK_ACG, PACK_FILES, PACK_MEDICAL, PACK_OOV};
 use core::lm::{CappedCore, CappedLexicon, Demote, Lm, Profile};
 use core::predict::{compat_words, predict, predict_digits, units_str, Index, Mode, Unit};
 use core::tone3::COLLOQ_TAG;
@@ -431,15 +431,18 @@ fn real_with(core_lex: Lexicon) -> Real {
     Real { protect: read(dir.join("rerank-protect.tsv")), digits: DigitTable::parse(&read(dir.join("digits.tsv"))).expect("digits.tsv"), dir, base, always, variants, demote, lm, core_lex, core_capped, core_capped_text, colloq_table, rd_core }
 }
 
-/// The seven comparisons of one mask; the first difference of each that differs.
-fn check_mask(r: &Real, mask: u32) -> Vec<String> {
-    let (pdir, lmdir, lm) = (root().join("data/packs"), root().join("data/lm"), &r.lm);
-    let pack_text = read_packs_detailed(&pdir, mask).unwrap();
-    let oov = read_packs_detailed(&pdir, mask & PACK_OOV).unwrap();
+/// The seven comparisons of one mask of the packs in `pdir`; the first difference of each that differs.
+fn check_mask(r: &Real, pdir: &Path, mask: u32) -> Vec<String> {
+    let (lmdir, lm) = (root().join("data/lm"), &r.lm);
+    // Both parts are cut from the one deduped text (PACK-DUP): a part read on its own would keep a row the dedupe drops. The cut is the one
+    // `load_lexicon_over` makes (a line break the join put between the files belongs to the last `PackOov` line).
+    let (pack_text, oov_len) = read_packs_split(pdir, mask).unwrap();
+    let (oov, rest) = pack_text.split_at(oov_len);
+    let rest = rest.strip_prefix('\n').filter(|_| !oov.is_empty() && !oov.ends_with('\n')).unwrap_or(rest);
+    let oov = oov.to_string();
     // A: one text. B: the layer over the shared core, capped from what the layer knows (the engine's path).
-    let rest = read_packs_detailed(&pdir, mask & !PACK_OOV).unwrap();
     let mut layers: Vec<(&str, OverlayLayer)> = r.always.iter().map(|(t, l)| (t.as_str(), *l)).collect();
-    layers.extend([(oov.as_str(), OverlayLayer::PackOov), (rest.as_str(), OverlayLayer::PackOther)]);
+    layers.extend([(oov.as_str(), OverlayLayer::PackOov), (rest, OverlayLayer::PackOther)]);
     let a = Arc::new(Lexicon::parse_layers(&r.base, &layers, Some(&r.variants)).unwrap().with_protected(&r.protect).unwrap());
     let ca = CappedLexicon::with_packs(a.clone(), &capping_overlay(&r.dir, &pack_text).unwrap(), &oov, lm, Some(&r.demote)).unwrap();
     let b = Arc::new(r.core_lex.with_layer_exempt(&pack_text, oov.len()).unwrap().with_protected(&r.protect).unwrap());
@@ -559,13 +562,58 @@ fn all_masks(r: &Real) -> Vec<String> {
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as usize;
                         let Some(&mask) = MASKS.get(i) else { return bad };
-                        bad.extend(check_mask(r, mask));
+                        bad.extend(check_mask(r, &root().join("data/packs"), mask));
                     }
                 })
             })
             .collect();
         workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
     })
+}
+
+/// PACK-DUP (docs/spec/lexicon-and-packs.md §1.2), (b) and (c): the shipped packs copied to a temporary folder, with the medical file given a row of
+/// the anime pack's first (reading, word) scored 2.0 higher. The plain join fails to build; with the dedupe the anime row stays, every mask of the
+/// two passes the seven comparisons of `check_mask`, and the word's capped score is the anime pack's alone through the engine's route and the CLI's.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "builds lexicons of the real data: far too slow in an opt-level 1 debug build; the release core job and make test-rust run it")]
+fn a_row_shared_by_the_anime_and_medical_packs_reads_as_the_anime_pack_alone() {
+    let r = real();
+    let src = root().join("data/packs");
+    let tmp = std::env::temp_dir().join(format!("shanjie-pack-layer-dup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    for (_, f) in PACK_FILES {
+        if src.join(f).exists() {
+            std::fs::copy(src.join(f), tmp.join(f)).unwrap();
+        }
+    }
+    let acg = read(src.join("acg-add.tsv"));
+    let first: Vec<&str> = acg.lines().next().unwrap().split('\t').collect();
+    let (reading, word, score) = (first[0], first[1], first[2].parse::<f64>().unwrap());
+    let medical = read(src.join("medical-add.tsv"));
+    std::fs::write(tmp.join("medical-add.tsv"), format!("{reading}\t{word}\t{}\tmedical\n{medical}", score + 2.0)).unwrap();
+    let mut plain = acg.clone();
+    if !plain.ends_with('\n') {
+        plain.push('\n');
+    }
+    plain.push_str(&read(tmp.join("medical-add.tsv")));
+    assert_eq!(r.core_lex.with_layer_exempt(&plain, acg.len()).err(), Some(Error::OverlayDuplicate { word_len: word.chars().count() }), "premise: the plain join fails");
+    let mut bad = Vec::new();
+    for mask in [PACK_ACG | PACK_MEDICAL, 29 | PACK_MEDICAL, 31 | PACK_MEDICAL] {
+        bad.extend(check_mask(&r, &tmp, mask));
+    }
+    let key: Vec<String> = reading.split('-').map(String::from).collect();
+    let capped = |mask: u32| {
+        let (text, oov_len) = read_packs_split(&tmp, mask).unwrap();
+        let b = Arc::new(r.core_lex.with_layer_exempt(&text, oov_len).unwrap().with_protected(&r.protect).unwrap());
+        let engine = CappedLexicon::layered(b.clone(), r.core_capped.clone(), &r.lm, Some(&r.demote)).unwrap();
+        let cli = CappedLexicon::with_packs(b.clone(), &capping_overlay(&r.dir, &text).unwrap(), &text[..oov_len], &r.lm, Some(&r.demote)).unwrap();
+        (engine.best_lp_delta_with(&key, word, true), cli.best_lp_delta_with(&key, word, true))
+    };
+    let (alone, both) = (capped(PACK_ACG), capped(PACK_ACG | PACK_MEDICAL));
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert!(bad.is_empty(), "{} comparisons differ:\n{}", bad.len(), bad.join("\n"));
+    assert!(alone.0.is_some() && alone == both, "{word}: anime alone {alone:?}, anime and medical {both:?}");
 }
 
 /// The words of the pack rows `pack_text` that equal a word of a colloquial row of `core` (the one case where the two ways to build the lexicon cap
