@@ -867,13 +867,15 @@ impl Engine {
                     None
                 }
             } else {
-                // No valid segmentation: drop the trailing separator-free run if it cannot start/form a finished syllable.
+                // Whole string failed to segment (e.g. an invalid prefix before `'`): segment the trailing run independently.
                 let last_sep = st.letters.rfind('\'').map_or(0, |p| p + 1);
                 let tail = &st.letters[last_sep..];
-                if !tail.is_empty() && !front.is_finished_piece(&index, tail) {
-                    Some(last_sep)
-                } else {
+                if tail.is_empty() {
                     None
+                } else {
+                    let is_syl = |p: &str| front.is_finished_piece(&index, p);
+                    let is_tail = |p: &str| front.is_tail_piece(&index, p);
+                    unfinished_tail_cut(tail, &is_syl, &is_tail).map(|off| last_sep + off)
                 }
             };
             st.front = Some((index, front));
@@ -882,16 +884,31 @@ impl Engine {
                 None => st.letters.as_str(),
             }
         } else {
-            // Lexicon-only (no PatternIndex): check whether the trailing separator-free run is a known pinyin syllable or abbr.
-            let last_sep = st.letters.rfind('\'').map_or(0, |p| p + 1);
-            let tail = &st.letters[last_sep..];
-            if !tail.is_empty()
-                && crate::pinyin::zhuyin::to_zhuyin(tail).is_none()
-                && crate::pinyin::abbr::abbr_symbols(tail).is_none()
-            {
-                st.letters[..last_sep].trim_end_matches('\'')
-            } else {
-                st.letters.as_str()
+            // Lexicon-only (no PatternIndex): segment with the static pinyin syllable inventory so finished syllables stay intact.
+            static SYLS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            let inv = SYLS.get_or_init(crate::pinyin::zhuyin::syllables);
+            let is_syl = |p: &str| {
+                crate::pinyin::zhuyin::to_zhuyin(p).is_some() || crate::pinyin::abbr::abbr_symbols(p).is_some()
+            };
+            let is_tail = |p: &str| is_syl(p) || inv.iter().any(|s| s.starts_with(p));
+            let cut_end = match crate::pinyin::segment::segmentations_tail(&st.letters, &is_syl, &is_tail, 1).into_iter().next() {
+                Some(pieces) => pieces
+                    .last()
+                    .filter(|last| !is_syl(last))
+                    .and_then(|_| piece_byte_spans(&st.letters, &pieces).last().map(|&(start, _)| start)),
+                None => {
+                    let last_sep = st.letters.rfind('\'').map_or(0, |p| p + 1);
+                    let tail = &st.letters[last_sep..];
+                    if tail.is_empty() {
+                        None
+                    } else {
+                        unfinished_tail_cut(tail, &is_syl, &is_tail).map(|off| last_sep + off)
+                    }
+                }
+            };
+            match cut_end {
+                Some(end) => st.letters[..end].trim_end_matches('\''),
+                None => st.letters.as_str(),
             }
         };
         format!("{}{}", st.picked, finished_letters)
@@ -918,5 +935,17 @@ fn pinyin_next_page(st: &mut PinyinState) {
     let next = (st.sel / PAGE_SIZE + 1) * PAGE_SIZE;
     if next < st.cands.len() {
         st.sel = next;
+    }
+}
+
+/// Byte offset inside a single separator-free `tail` run where an unfinished trailing syllable starts,
+/// or `Some(0)` if the run cannot be segmented at all, or `None` if every piece in the run is finished.
+fn unfinished_tail_cut(tail: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> bool) -> Option<usize> {
+    match crate::pinyin::segment::segmentations_tail(tail, is_syl, is_tail, 1).into_iter().next() {
+        Some(pieces) => pieces
+            .last()
+            .filter(|last| !is_syl(last))
+            .and_then(|_| piece_byte_spans(tail, &pieces).last().map(|&(start, _)| start)),
+        None => Some(0),
     }
 }

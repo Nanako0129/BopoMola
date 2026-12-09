@@ -176,6 +176,11 @@ impl Frontend {
         self.read_unit(index, piece, false).is_some()
     }
 
+    /// True when `piece` is accepted as an unfinished trailing piece (`tail == true`).
+    pub(crate) fn is_tail_piece(&self, index: &PatternIndex, piece: &str) -> bool {
+        self.partial && self.read_unit(index, piece, true).is_some()
+    }
+
     /// The segmentations of an already-normalized `norm` line, as (pieces, units), best first, at most `SEGMENTATIONS`.
     pub(crate) fn ranked_norm(&self, index: &PatternIndex, norm: &str) -> Vec<(Vec<String>, Vec<Unit>)> {
         let partial = self.partial;

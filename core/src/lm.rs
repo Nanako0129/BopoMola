@@ -2442,14 +2442,15 @@ impl CappedLexicon {
         let boost = self.boost_now();
         let reading = self.reading.as_ref().filter(|_| self.reading_active.load(std::sync::atomic::Ordering::Relaxed));
         let syl_names = base.syl_names();
-        // Per word, keep only Pareto-undominated `(eff, lp0, offset, p, a)` across readings: an entry with both `lp0` and
-        // `offset = -demote + boost - rpen + rd_term` at least as large dominates any other entry of the same word for every history.
-        // Uses inline `One(idx)` for the common single-reading case to avoid per-word heap allocations.
+        // Per word, keep all Pareto-undominated `(eff, lp0, offset, p, a, w, has_learned)` across readings: an entry dominates
+        // another of the same word only when neither reading has a learning record (so `prob_learned` vs `prob_tri` branches
+        // cannot be discarded before context-dependent scoring) and both `lp0` and `offset = -demote + boost - rpen + rd_term`
+        // are at least as large. Inline `One(idx)` avoids per-word heap allocations in the common single-reading case.
         enum WordSlot {
             One(usize),
             Many(Vec<usize>),
         }
-        let mut pool: Vec<(f64, f64, f64, usize, usize, bool)> = Vec::new();
+        let mut pool: Vec<(f64, f64, f64, usize, usize, &str, bool, bool)> = Vec::new();
         let mut kept: HashMap<&str, WordSlot> = HashMap::new();
         for (a, &(r, rpen)) in base_readings.iter().enumerate() {
             let range = base.range(r);
@@ -2457,6 +2458,10 @@ impl CappedLexicon {
             let first_syl = (units.len() == 1 && reading.is_some())
                 .then(|| base.key_of(r).first().map(|id| syl_names[id as usize].as_str()))
                 .flatten();
+            let has_learned = learner.is_some_and(|l| {
+                let key: Vec<String> = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
+                l.has_reading(&key)
+            });
             for p in range.take(PER_KEY) {
                 let e = self.cent(p);
                 let w = self.word_of(&e);
@@ -2474,62 +2479,79 @@ impl CappedLexicon {
                 let eff = lp0 + offset;
                 match kept.get_mut(w) {
                     Some(WordSlot::One(idx)) => {
-                        let (_, e_lp, e_off, _, _, _) = pool[*idx];
-                        if e_lp >= lp0 && e_off >= offset {
+                        let (_, e_lp, e_off, _, _, _, e_learned, _) = pool[*idx];
+                        if !e_learned && !has_learned && e_lp >= lp0 && e_off >= offset {
                             continue;
                         }
-                        if lp0 >= e_lp && offset >= e_off {
-                            pool[*idx] = (eff, lp0, offset, p, a, true);
+                        if !e_learned && !has_learned && lp0 >= e_lp && offset >= e_off {
+                            pool[*idx] = (eff, lp0, offset, p, a, w, has_learned, true);
                         } else {
                             let old = *idx;
                             let ni = pool.len();
-                            pool.push((eff, lp0, offset, p, a, true));
+                            pool.push((eff, lp0, offset, p, a, w, has_learned, true));
                             kept.insert(w, WordSlot::Many(vec![old, ni]));
                         }
                     }
                     Some(WordSlot::Many(list)) => {
-                        if list.iter().any(|&i| {
-                            let (_, e_lp, e_off, _, _, _) = pool[i];
-                            e_lp >= lp0 && e_off >= offset
-                        }) {
+                        if !has_learned
+                            && list.iter().any(|&i| {
+                                let (_, e_lp, e_off, _, _, _, e_learned, _) = pool[i];
+                                !e_learned && e_lp >= lp0 && e_off >= offset
+                            })
+                        {
                             continue;
                         }
-                        list.retain(|&i| {
-                            let (_, e_lp, e_off, _, _, _) = pool[i];
-                            if lp0 >= e_lp && offset >= e_off {
-                                pool[i].5 = false;
-                                false
-                            } else {
-                                true
-                            }
-                        });
+                        if !has_learned {
+                            list.retain(|&i| {
+                                let (_, e_lp, e_off, _, _, _, e_learned, _) = pool[i];
+                                if !e_learned && lp0 >= e_lp && offset >= e_off {
+                                    pool[i].7 = false;
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+                        }
                         let ni = pool.len();
-                        pool.push((eff, lp0, offset, p, a, true));
+                        pool.push((eff, lp0, offset, p, a, w, has_learned, true));
                         list.push(ni);
                     }
                     None => {
                         let ni = pool.len();
-                        pool.push((eff, lp0, offset, p, a, true));
+                        pool.push((eff, lp0, offset, p, a, w, has_learned, true));
                         kept.insert(w, WordSlot::One(ni));
                     }
                 }
             }
         }
-        let mut words: Vec<(f64, usize, usize)> = pool
+        let mut entries: Vec<(f64, usize, usize, &str)> = pool
             .into_iter()
-            .filter_map(|(eff, _, _, p, a, alive)| alive.then_some((eff, p, a)))
+            .filter_map(|(eff, _, _, p, a, w, _, alive)| alive.then_some((eff, p, a, w)))
             .collect();
-        words.sort_by(|a, b| desc(a.0, b.0));
+        entries.sort_by(|a, b| desc(a.0, b.0));
         let least = base_readings.iter().map(|&(_, p)| p).fold(f64::INFINITY, f64::min);
-        let mut penalized = 0usize;
-        words.retain(|w| {
-            if base_readings[w.2].1 <= least {
-                return true;
+        // Count `PATTERN_WORDS_PENALIZED` and `PATTERN_WORDS` per distinct word so multiple Pareto readings
+        // of the same word share one word quota without evicting other words.
+        let mut accepted: HashSet<&str> = HashSet::new();
+        let mut penalized_words = 0usize;
+        let mut words: Vec<(f64, usize, usize)> = Vec::new();
+        for (eff, p, a, w) in entries {
+            if accepted.contains(w) {
+                words.push((eff, p, a));
+                continue;
             }
-            penalized += 1;
-            penalized <= PATTERN_WORDS_PENALIZED
-        });
-        words.truncate(PATTERN_WORDS);
+            if accepted.len() >= PATTERN_WORDS {
+                continue;
+            }
+            if base_readings[a].1 > least {
+                if penalized_words >= PATTERN_WORDS_PENALIZED {
+                    continue;
+                }
+                penalized_words += 1;
+            }
+            accepted.insert(w);
+            words.push((eff, p, a));
+        }
         let abbrs = units.iter().filter(|u| matches!(u, crate::pattern::Unit::Abbr(_))).count();
         let pen = DELTA_ABBR * abbrs as f64;
         let span_best_for = |rpen: f64| -> Option<f64> {
@@ -5778,5 +5800,49 @@ pub(crate) mod tests {
         let out_c = decode_segment_pattern_cached(&capped_d, &idx_d, &[Unit::Full("ㄨㄟ".into())], &lm, 0.5, "<s>", 32, None, true, &mut cache).unwrap();
         assert_eq!(out_c[0].0 .1[0].0, "為");
         assert_eq!(out_c[0].2, vec![vec!["ㄨㄟˋ".to_string()]]);
+    }
+
+    #[test]
+    fn pattern_sources_shares_word_quota_and_preserves_unlearned_reading() {
+        use crate::pattern::{PatternIndex, Unit};
+        let lm = Lm::parse(&tiny()).unwrap();
+        // 1. Per-word quota: 4 mutually non-dominated penalized readings of 甲 must share 1 slot of PATTERN_WORDS_PENALIZED (4),
+        // leaving room for 乙 under the same penalized reading.
+        let lex_q = Arc::new(Lexicon::parse(concat!(
+            "ㄙ 斯 -1.0\n",
+            "ㄕ 甲 -1.0\n",
+            "ㄕˊ 甲 -2.0\n",
+            "ㄕˇ 甲 -3.0\n",
+            "ㄕˋ 甲 -4.0\n",
+            "ㄕˋ 乙 -5.0\n",
+        ))
+        .unwrap());
+        let idx_q = PatternIndex::new(&lex_q);
+        let dem_q = Demote::parse(concat!(
+            "ㄕ\t甲\t3.0\ttest\ttest\n",
+            "ㄕˊ\t甲\t2.0\ttest\ttest\n",
+            "ㄕˇ\t甲\t1.0\ttest\ttest\n",
+        ))
+        .unwrap();
+        let capped_q = CappedLexicon::new(lex_q, "", &lm, Some(&dem_q)).unwrap();
+        let units_q = [Unit::AnyOf(vec![("ㄙ".into(), 0.0), ("ㄕ".into(), 2.75)])];
+        let out_q = decode_segment_pattern(&capped_q, &idx_q, &units_q, &lm, 0.5, "<s>", End::Eos, 32, None, true).unwrap();
+        let surfs: Vec<String> = out_q.iter().map(|(_, ws)| ws.iter().map(|w| w.0).collect()).collect();
+        assert!(surfs.contains(&"乙".to_string()), "4 Pareto readings of 甲 must not evict 乙 from PATTERN_WORDS_PENALIZED: {surfs:?}");
+
+        // 2. Learning branch preservation: when reading 1 has a learning record (`has_reading`), reading 2 of the same word
+        // must NOT be pruned by raw-score Pareto dominance before context-dependent `prob_learned` vs `prob_tri` scoring.
+        let lex_l = Arc::new(Lexicon::parse("ㄨㄟˊ 為 -5.0\nㄨㄟˋ 為 -5.1\n").unwrap());
+        let idx_l = PatternIndex::new(&lex_l);
+        let capped_l = CappedLexicon::new(lex_l, "", &lm, None).unwrap();
+        let mut learner = crate::learn::Learner::default();
+        learner.teach("我的", &["ㄨㄟˊ".to_string()], "為", "", 20_000);
+        let learn = Learn { learner: &learner, before: "我的", after: None, today: 20_000, eps_global: 1.0, sinit: Sinit::Off };
+        let srcs = capped_l.pattern_sources(&idx_l, &[Unit::Full("ㄨㄟ".into())], Some(&learn), true);
+        let readings: Vec<Vec<String>> = srcs.into_iter().filter_map(|s| s.names).collect();
+        assert!(
+            readings.contains(&vec!["ㄨㄟˊ".to_string()]) && readings.contains(&vec!["ㄨㄟˋ".to_string()]),
+            "both learned and unlearned readings must survive into beam scoring: {readings:?}"
+        );
     }
 }

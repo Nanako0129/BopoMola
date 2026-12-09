@@ -383,6 +383,16 @@ fn space_with_empty_cands_never_passes_through_while_composing() {
     assert!(o.handled && o.commit.is_empty() && o.preedit == "ni", "Space with empty cands must be eaten");
     let o = special(&mut e, KeyKind::Enter);
     assert!(o.handled && o.commit == "ni" && o.preedit.is_empty());
+    // Lexicon-only (no LM): ResetMode::CommitFinished segments continuous letters and drops only the trailing unfinished syllable.
+    typ(&mut e, "nihao");
+    let r = e.reset(ResetMode::CommitFinished);
+    assert!(r.handled && r.commit == "nihao" && r.preedit.is_empty(), "no-LM mode 2 keeps complete `nihao`: {:?}", r.commit);
+    typ(&mut e, "nihaozhon");
+    let r = e.reset(ResetMode::CommitFinished);
+    assert!(r.handled && r.commit == "nihao" && r.preedit.is_empty(), "no-LM mode 2 drops trailing `zhon`: {:?}", r.commit);
+    typ(&mut e, "zhon");
+    let r = e.reset(ResetMode::CommitFinished);
+    assert!(r.handled && r.commit.is_empty() && r.preedit.is_empty(), "no-LM mode 2 drops lone `zhon`: {:?}", r.commit);
 
     // Real LM engine: picked prefix with backspaced-empty letters commits picked on Space with `handled == true`.
     let mut e = engine();
