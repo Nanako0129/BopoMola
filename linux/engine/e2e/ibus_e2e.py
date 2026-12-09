@@ -125,6 +125,23 @@ class Client:
         self.commits.clear()
         return True
 
+    def pick_other(self, keys):
+        """Types `keys`, opens candidates, picks the first one that differs from the composition, Enter.
+        Returns (shown, composition, committed)."""
+        self.commits.clear()
+        self.type(keys)
+        self.press("Down")
+        shown = list(self.table)
+        current = self.preedit
+        idx = next((i for i, w in enumerate(shown[:9]) if w != current and len(w) == len(current)), None)
+        if idx is not None:
+            self.press(str(idx + 1))
+        self.press("Return")
+        got = "".join(self.commits)
+        self.press("Escape")
+        self.commits.clear()
+        return shown, current, got
+
     def pick_second(self, keys):
         """Types `keys`, opens candidates, picks the second, Enter. Returns (shown, committed)."""
         self.commits.clear()
@@ -221,9 +238,16 @@ def write_settings(text):
     os.replace(tmp, SETTINGS)
 
 
+PASSED_THROUGH = "<passed through>"
+
+
 def shift_comma(c):
+    """What Shift+, does with an empty composition: the committed text, or PASSED_THROUGH when the engine does not take the key
+    (KeyScheme=1, rule 2m S0: the app gets the half-width < itself)."""
     c.commits.clear()
-    c.press(",", shift=True)
+    if not c.press(",", shift=True):
+        c.commits.clear()
+        return PASSED_THROUGH
     c.press("Return")
     got = "".join(c.commits)
     c.press("Escape")
@@ -418,7 +442,7 @@ def main():
     took = None
     while time.time() - t0 < 6:
         probe = time.time()
-        if shift_comma(c) == "<":
+        if shift_comma(c) == PASSED_THROUGH:
             took = probe - t0
             break
         pump(0.05)
@@ -430,7 +454,7 @@ def main():
     c.press("Escape")
     c.press("Escape")
     c.commits.clear()
-    check("hot reload within 4 s: Shift+, gives < and candidates are horizontal", took < 4 and horizontal == 0,
+    check("hot reload within 4 s: Shift+, passes through (KeyScheme=1) and candidates are horizontal", took < 4 and horizontal == 0,
           "took %.1f s, orientation %r" % (took, horizontal))
     write_settings("KeyScheme=0\n")
     t0 = time.time()
@@ -452,12 +476,13 @@ def main():
     standard = time.time() - t0 < 15
     check("rebuild to Eten and back to standard within 15 s each", eten and standard, repr((eten, standard)))
     before = snapshot(LEARN_FILE)
-    shown, got = c.pick_second(NIHAO)
+    shown, current, got = c.pick_other(NIHAO)
     after = snapshot(LEARN_FILE)
     stray = [os.path.join(r, f) for r, _, fs in os.walk(os.environ.get("T", "/nonexistent")) for f in fs if f == "learning.tsv"]
     check("after a rebuild learning still writes learning/learning.tsv",
-          len(shown) >= 2 and after is not None and after != before and stray == [LEARN_FILE] and mode(LEARN_FILE) == 0o600,
-          repr((shown[:2], after != before, stray)))
+          len(shown) >= 2 and got != current and after is not None and after != before and stray == [LEARN_FILE]
+          and mode(LEARN_FILE) == 0o600,
+          repr((shown[:3], current, got, after != before, stray)))
 
     # Restart: kill -KILL the worker; a new one within 3 s; typing again within 15 s.
     killed_at = time.time()
