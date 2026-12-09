@@ -425,8 +425,9 @@ def main():
         except PermissionError:
             return True
     owners = [os.stat(f"/proc/{n}").st_uid for n in (sup, worker)]
-    check("supervisor and worker not dumpable (/proc/<pid>/environ unreadable by this account)",
-          unreadable(sup) and unreadable(worker), "owners %r, unreadable %r" % (owners, [unreadable(sup), unreadable(worker)]))
+    check("supervisor and worker not dumpable (/proc/<pid>/environ unreadable by this account; readable for the daemon)",
+          unreadable(sup) and unreadable(worker) and not unreadable(daemon),
+          "owners %r, unreadable sup/worker/daemon %r" % (owners, [unreadable(sup), unreadable(worker), unreadable(daemon)]))
 
     # Hot reload: CandidateVertical and KeyScheme within 4 s.
     c.type(HK4G4)
@@ -466,9 +467,13 @@ def main():
     # so switching to Eten (Layout=1) and back, each observed through what hk4g4 + Enter commits, proves two rebuilds finished.
     write_settings("KeyScheme=0\nLayout=1\n")
     t0 = time.time()
-    while time.time() - t0 < 15 and hk4g4_commit(c) == "測試":
+    eten = False
+    while time.time() - t0 < 15:
+        got = hk4g4_commit(c)
+        if got not in ("", "測試"):
+            eten = True
+            break
         pump(0.5)
-    eten = time.time() - t0 < 15
     write_settings("KeyScheme=0\nLayout=0\n")
     t0 = time.time()
     while time.time() - t0 < 15 and hk4g4_commit(c) != "測試":
