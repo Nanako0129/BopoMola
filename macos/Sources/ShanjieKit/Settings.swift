@@ -86,8 +86,8 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var browserFirstSyllable = false
     @Published public private(set) var browserFirstSyllableEnabled = true
     @Published public private(set) var abbreviation = false
-    /// The 中英混打（實驗） toggle (docs/spec/english-mixed.md §1.1, §11), and whether it is enabled: the standard layout, like
-    /// the menu item (false: the toggle is greyed, the setting kept).
+    /// The 中英混打（實驗） toggle (docs/spec/english-mixed.md §1.1, §11), and whether it is enabled: the standard and Flypy layouts, like
+    /// the menu item (false in Eten/Pinyin: the toggle is greyed, the setting kept).
     @Published public private(set) var english = false
     @Published public private(set) var englishEnabled = true
     @Published public private(set) var englishRawPreedit = false

@@ -1064,11 +1064,11 @@ public final class Shell {
     /// The settings window's 強度 control (docs/spec/semantic-rerank.md §8.2) is enabled only when the switch is on and can do something, and the loaded
     /// model offers the conservative and the aggressive set (a version 3 file); otherwise it shows greyed with the stored choice.
     var rerankLevelEnabled: Bool { rerankOn && rerankEnabled && rerankLevels & 0b101 == 0b101 }
-    /// The 中英混打（實驗） menu item and settings toggle, likewise: the standard layout (the core records no
-    /// shadow in the Eten layout, docs/spec/english-mixed.md §1.2, so the switch would do nothing there). The checkmark still shows the choice.
-    var englishEnabled: Bool { mode == .standard }
-    /// docs/spec/english-mixed.md §17: raw-key display needs the shadow record (standard layout, English mixing on, abbreviation off).
-    var englishRawPreeditEnabled: Bool { englishEnabled && englishOn && !abbreviationOn }
+    /// The 中英混打（實驗） menu item and settings toggle: available on Standard Zhuyin and Flypy (in Eten and Pinyin
+    /// English mixing does nothing, so the switch is greyed while the checkmark/toggle still shows the stored choice).
+    var englishEnabled: Bool { mode == .standard || mode == .flypy }
+    /// docs/spec/english-mixed.md §17: raw-key display is a Zhuyin shadow feature (standard layout, English mixing on, abbreviation off).
+    var englishRawPreeditEnabled: Bool { mode == .standard && englishOn && !abbreviationOn }
     /// The four fuzzy sound-pair checkboxes: disabled in Pinyin, which has built-in tolerant fuzzy matching (`effective_fuzzy_for` == 0).
     var fuzzySoundEnabled: Bool { mode != .pinyin }
     /// 從游標右側選字 changes Zhuyin composition only (`standard` / `eten`); Flypy and Pinyin keep their own candidate rows,
@@ -1083,8 +1083,8 @@ public final class Shell {
     /// The browser first-syllable passive prediction row hiding only applies to Zhuyin layouts (`standard` / `eten`),
     /// so in Flypy and Pinyin (always-open candidate bar) the toggle is greyed while keeping its stored value.
     var browserFirstSyllableEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
-    /// The 重複打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
-    var englishOverwriteEnabled: Bool { englishEnabled && englishOn }
+    /// The 重複打同一個位置算英文 choice (Zhuyin-only): enabled in the standard layout while 中英混打 is on.
+    var englishOverwriteEnabled: Bool { mode == .standard && englishOn }
     /// The 依按鍵順序判斷英文 choice is greyed on the same condition as the overwrite choice.
     var englishKeyOrderEnabled: Bool { englishOverwriteEnabled }
     /// The 快打時鍵序顛倒不當英文 choice is greyed unless the key-order choice is enabled and on (the setting is kept). Trigger (b) and the tone
@@ -1929,9 +1929,9 @@ public final class Shell {
     }
 
     /// Whether the core's ASCII state is available, so that it keeps a composition through a switch to English (its `ascii_on()`): the
-    /// standard layout and the abbreviation composer off, whatever the English mixing switch says. Without it a switch to English first sends the
+    /// standard layout with the abbreviation composer off, or Flypy (`mode == .flypy`), whatever the English mixing switch says. Without it a switch to English first sends the
     /// composition (docs/spec/keys-and-composition.md §9.2).
-    var asciiOn: Bool { mode == .standard && !abbreviationOn }
+    var asciiOn: Bool { (mode == .standard && !abbreviationOn) || mode == .flypy }
 
     /// The settings window's 單按 Shift 切換中英: stored; off clears every app's state and the core's (docs/spec/keys-and-composition.md §9.1). The snapshot is shown by the owner.
     func applyShiftToggle(_ on: Bool) {

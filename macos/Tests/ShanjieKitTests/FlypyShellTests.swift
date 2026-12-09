@@ -17,7 +17,7 @@ final class FlypyShellTests: XCTestCase {
         }
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let repoLex = TestData.repo.appendingPathComponent("data/lexicon", isDirectory: true)
-        for name in ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv", "rerank-protect.tsv"] {
+        for name in ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "demote.tsv", "variant-order.tsv", "rerank-protect.tsv", "english.tsv", "mixed-words.tsv"] {
             let src = repoLex.appendingPathComponent(name)
             if fm.fileExists(atPath: src.path) {
                 try fm.createSymbolicLink(at: dir.appendingPathComponent(name), withDestinationURL: src)
@@ -86,7 +86,14 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertEqual(layoutStore.layout, "flypy")
         XCTAssertTrue(controller.session.menu.contains { $0.action == .layout(.flypy) && $0.checked })
 
-        XCTAssertFalse(model.englishEnabled, "中英混打 disabled in Flypy")
+        XCTAssertTrue(model.englishEnabled, "中英混打 enabled in Flypy")
+        XCTAssertTrue(shell.asciiOn, "in-composition ASCII toggle enabled in Flypy")
+        let englishEntry = controller.session.menu.first { $0.action == .toggleEnglish }
+        XCTAssertEqual(englishEntry?.enabled, true)
+        XCTAssertFalse(model.englishRawPreeditEnabled, "未完成音節顯示原始按鍵 disabled in Flypy")
+        XCTAssertFalse(model.englishOverwriteEnabled, "重打同一個位置算英文 disabled in Flypy")
+        XCTAssertFalse(model.englishKeyOrderEnabled, "依按鍵順序判斷英文 disabled in Flypy")
+        XCTAssertFalse(model.englishReversalGuardEnabled, "快打時鍵序顛倒不當英文 disabled in Flypy")
         XCTAssertFalse(model.candidateForwardEnabled, "從游標右側選字 disabled in Flypy")
         XCTAssertFalse(model.fuzzyAdjacentEnabled, "鄰鍵打錯 disabled in Flypy")
         XCTAssertFalse(model.fuzzyOneSymEnabled, "單一注音打錯 disabled in Flypy")
@@ -316,5 +323,91 @@ final class FlypyShellTests: XCTestCase {
         model.setPrediction(true)
         XCTAssertTrue(chromeController.panel.items.contains { $0.hasPrefix("今天") && $0.count > 2 })
         chromeController.press(Keys.esc)
+    }
+
+    func testFlypyEnglishMixedRunSetAsciiMixedWordsAndRawCandidatesInShell() throws {
+        let dir = try XCTUnwrap(TestData.resources())
+        extraDirs.append(dir)
+        var uptimeNow: TimeInterval = 100
+        let shell = Shell(
+            resources: dir,
+            panel: FakePanel(),
+            isSecureInput: { false },
+            layoutStore: MemoryLayoutStore("flypy"),
+            learningDirectory: nil,
+            dialogs: FakeDialogs(),
+            demoteStore: MemoryDemoteStore(),
+            predictionStore: MemoryPredictionStore(),
+            abbreviationStore: MemoryAbbreviationStore(),
+            englishStore: MemoryEnglishStore(overwrite: true),
+            acgPackStore: MemoryAcgPackStore(),
+            quotePackStore: MemoryQuotePackStore(),
+            glassTintStore: MemoryGlassTintStore(),
+            candidateOrientationStore: MemoryCandidateOrientationStore(),
+            rerankStore: MemoryRerankStore(false),
+            rerankRunner: HeldRerankRunner(),
+            profileModeStore: MemoryProfileModeStore(),
+            appProfileStore: MemoryAppProfileStore(),
+            spacingStore: MemorySpacingStore(),
+            shiftToggleStore: MemoryShiftToggleStore(true)
+        )
+        shell.mouseAgo = { 1000 }
+        shell.uptime = { uptimeNow }
+        XCTAssertNotNil(shell.engine)
+
+        let c = Controller(shell, bundle: "com.example.App")
+        c.session.activate()
+
+        // 1. Shift+letter opens an English run inside Flypy, applies official writing, and decodes mixed words (`CP值`).
+        XCTAssertTrue(c.press(8, flags: .shift)) // 'c' keyCode 8 + Shift -> 'C'
+        c.type("p")
+        XCTAssertEqual(c.client.marked, "Cp")
+        XCTAssertTrue(c.press(Keys.space))
+        XCTAssertEqual(c.client.marked, "Cp")
+        c.type("vi")
+        XCTAssertEqual(c.client.marked, "CP值")
+        XCTAssertTrue(c.press(Keys.space))
+        XCTAssertEqual(c.client.text, "CP值")
+        XCTAssertEqual(c.client.marked, "")
+
+        // 2. Shift tap sets ASCII state in Flypy while keeping ongoing Chinese composition and verbatim casing.
+        c.type("nihk")
+        XCTAssertEqual(c.client.marked, "你好")
+        uptimeNow += 5
+        let leftShift: UInt16 = 56
+        let downFlags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | 0x2)
+        XCTAssertFalse(c.session.handle(Keys.event(leftShift, flags: downFlags, type: .flagsChanged, time: uptimeNow)))
+        uptimeNow += 0.1
+        XCTAssertFalse(c.session.handle(Keys.event(leftShift, flags: [], type: .flagsChanged, time: uptimeNow)))
+        XCTAssertTrue(shell.engineAscii)
+        XCTAssertEqual(c.client.marked, "你好")
+
+        c.type("macos")
+        XCTAssertEqual(c.client.marked, "你好macos")
+        XCTAssertFalse(c.panel.visible)
+        XCTAssertTrue(c.press(Keys.space))
+        XCTAssertEqual(c.client.marked, "你好macos ")
+        XCTAssertTrue(c.press(Keys.enter))
+        XCTAssertEqual(c.client.text, "CP值你好macos ")
+
+        // Tap Shift back to Chinese mode.
+        uptimeNow += 5
+        XCTAssertFalse(c.session.handle(Keys.event(leftShift, flags: downFlags, type: .flagsChanged, time: uptimeNow)))
+        uptimeNow += 0.1
+        XCTAssertFalse(c.session.handle(Keys.event(leftShift, flags: [], type: .flagsChanged, time: uptimeNow)))
+        XCTAssertFalse(shell.engineAscii)
+
+        // 3. Raw-key English candidates (`github` -> `GitHub`, `macos` -> `macOS`, `Enter` -> raw ASCII).
+        c.type("github")
+        XCTAssertEqual(c.client.marked, "github")
+        XCTAssertEqual(c.panel.items.first, "GitHub")
+        XCTAssertTrue(c.press(Keys.space))
+        XCTAssertEqual(c.client.text, "CP值你好macos GitHub")
+
+        c.type("macos")
+        XCTAssertTrue(c.panel.items.contains("macOS"))
+        XCTAssertNotEqual(c.panel.items.first, "macOS")
+        XCTAssertTrue(c.press(Keys.enter))
+        XCTAssertEqual(c.client.text, "CP值你好macos GitHubmacos")
     }
 }
