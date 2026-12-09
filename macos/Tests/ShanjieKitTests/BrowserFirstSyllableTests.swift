@@ -13,8 +13,9 @@ final class BrowserFirstSyllableTests: XCTestCase {
     }
 
     /// The switch on, unless a test passes its own store: the rule's tests are about it on (never chosen is off since Chrome 157).
-    private func makeShell(_ store: MemoryPredictionStore = MemoryPredictionStore(browserFirstSyllable: true), abbreviation: Bool = false) -> Shell {
+    private func makeShell(_ store: MemoryPredictionStore = MemoryPredictionStore(browserFirstSyllable: true), abbreviation: Bool = false, rawPreedit: Bool = false) -> Shell {
         let shell = Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(), learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: store, abbreviationStore: MemoryAbbreviationStore(abbreviation), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore())
+        if rawPreedit { SettingsModel(shell: shell).setEnglishRawPreedit(true) }
         XCTAssertNotNil(shell.engine)
         return shell
     }
@@ -72,6 +73,28 @@ final class BrowserFirstSyllableTests: XCTestCase {
     func testSingleSyllable() {
         for s in ["", "ㄘ", "ㄘㄜ", "ㄘㄜˋ", "測", "1"] { XCTAssertTrue(Shell.singleSyllable(s), s) }
         for s in ["測ㄕ", "測試", "ㄘ測"] { XCTAssertFalse(Shell.singleSyllable(s), s) }
+        XCTAssertTrue(Shell.singleSyllable("su", unfinished: NSRange(location: 0, length: 2)))
+        XCTAssertFalse(Shell.singleSyllable("你cl", unfinished: NSRange(location: 1, length: 2)))
+        XCTAssertFalse(Shell.singleSyllable("😀cl", unfinished: NSRange(location: 2, length: 2)))
+        XCTAssertFalse(Shell.singleSyllable("su", unfinished: NSRange(location: 9, length: 2)), "invalid ranges fall back to the original rule")
+    }
+
+    func testRawPreeditHidesOnlyTheFirstSyllableAndKeepsExplicitSelection() {
+        XCTAssertEqual(visibility(bundle: chrome, shell: makeShell(rawPreedit: true)), [false, false, false, true])
+        XCTAssertEqual(visibility(bundle: "com.apple.TextEdit", shell: makeShell(rawPreedit: true)), [true, true, true, true])
+        XCTAssertEqual(visibility(bundle: chrome, shell: makeShell(MemoryPredictionStore(browserFirstSyllable: false), rawPreedit: true)), [true, true, true, true])
+        let c = Controller(makeShell(rawPreedit: true), bundle: chrome)
+        c.session.activate()
+        c.type("su")
+        XCTAssertEqual(c.client.marked, "su")
+        XCTAssertFalse(c.panel.visible)
+        c.press(48) // Tab enters the hidden row.
+        XCTAssertTrue(c.panel.visible)
+        XCTAssertEqual(c.panel.selected, 0)
+        c.press(Keys.esc)
+        c.press(125) // Down explicitly opens candidates over the unfinished unit.
+        XCTAssertTrue(c.panel.visible)
+        XCTAssertGreaterThanOrEqual(c.panel.selected, 0)
     }
 
     /// (g) The rule reads no bundle ID of its own: one read per key, in the list or not.

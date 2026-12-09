@@ -52,7 +52,7 @@
 ### 3.2 `ShanjieOutput`
 
 - `handled`：1 = 引擎處理了，殼不再把按鍵交給 App；0 = 直通：先插入 `commit`，再放行按鍵。
-- `commit`、`preedit`：UTF-8，永遠不是 NULL，可以是空字串。`commit` 是要立刻插入的文字；`preedit` 是組字區顯示（未完成音節的注音插在游標處）。任何一個字串含 NUL 而建不出 C 字串時，整次呼叫回 4。
+- `commit`、`preedit`：UTF-8，永遠不是 NULL，可以是空字串。`commit` 是要立刻插入的文字；`preedit` 是組字區顯示（未完成音節的注音或原始按鍵顯示插在游標處；見 `english-mixed.md`）。任何一個字串含 NUL 而建不出 C 字串時，整次呼叫回 4。
 - `cursor_utf16`：游標在 `preedit` 裡的位置，單位是 UTF-16 code unit（給 `NSRange` 用），在未完成音節之後。
 - `candidate_count`／`candidates`：這次輸出的候選數與陣列（收合時是目前這一頁 0–9 個，展開時是可見的排，直排時是可見的列，預測列最多 9 個）；數量為 0 時 `candidates` 是 NULL。
 - `candidate_selected`：在這次輸出的 `candidates` 裡的位置；沒開候選時為 −1。−1 而 `candidate_count` > 0 是未進入的預測列（不顯示選取）。
@@ -177,6 +177,7 @@
 | `set_abbreviation` | 0 |
 | `set_candidate_length_cap` | 0 |
 | `set_english` | 0 |
+| `set_english_raw_preedit` | 0（未完成音節顯示原始按鍵；不改判定） |
 | `set_english_overwrite` | 1 |
 | `set_english_key_order` | 1 |
 | `set_english_reversal_guard` | 1 |

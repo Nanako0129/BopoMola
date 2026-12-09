@@ -1468,6 +1468,8 @@ pub struct Engine {
     rerank_job: Option<RerankJob>,
     /// zhen-mixed: the switch (default off; `set_english`).
     english: bool,
+    /// Show an unfinished syllable's raw key record (default off); parsing and key dispatch are unchanged.
+    english_raw_preedit: bool,
     /// docs/spec/english-mixed.md §2, §3.1: the keycap that put the symbol now in each column of the unfinished syllable, with its arrival rank
     /// (zhen-reapply: with the reversal guard on a key can go into a column before a filled one, so every English text reads the keys in
     /// the order typed, not the column order; a key that replaces a column's key is the newest). Recorded only where `shadow_on`, so it
@@ -2292,6 +2294,7 @@ impl Engine {
             generation: next_generation(),
             rerank_job: None,
             english: false,
+            english_raw_preedit: false,
             shadow_key: [None; 3],
             typed: String::new(),
             english_overwrite: true,
@@ -3448,6 +3451,13 @@ impl Engine {
             #[cfg(feature = "pred-probe")]
             self.pred_probe_end(pp);
         }
+        self.handled()
+    }
+
+    /// docs/spec/english-mixed.md §17: show the raw keys of an unfinished syllable where English mixing records them.
+    /// Returns the snapshot without changing parsing, candidates, prediction work or rerank work. Commit sends what is shown.
+    pub fn set_english_raw_preedit(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.english_raw_preedit = on;
         self.handled()
     }
 
@@ -5192,6 +5202,33 @@ impl Engine {
         Some(f(st.capped.predict_index(&st.lm), &st.lm, st.lm.scoring(self.profile)))
     }
 
+    /// What sits at the cursor in `shown`: the open English run, the raw keys of the unfinished syllable (raw preedit), or its
+    /// Zhuyin. `active_span` measures the unfinished part with this same string.
+    fn unfinished(&self) -> String {
+        if !self.run.is_empty() {
+            self.run.clone() // docs/spec/english-mixed.md §4.1: the English run sits at the cursor
+        } else if self.english_raw_preedit && self.shadow_on() && !self.pend_plain
+            && !self.typed.is_empty() && self.typed.len() < ENGLISH_RECORD_MAX {
+            // A full record may have dropped later keys; do not display or commit that truncated string.
+            let mut raw = self.typed.clone();
+            if let Some(tone) = self.pend_tone {
+                raw.push(TONE_KEYS_STANDARD[tone - 1]);
+            }
+            raw
+        } else {
+            self.pending()
+        }
+    }
+
+    /// The unfinished Zhuyin syllable(s), as displayed, in UTF-16 units. An English run is not a syllable, even when `pend` mirrors its suffix.
+    /// Read-only; `(0, 0)` without unfinished Zhuyin. The browser's first-syllable rule uses this instead of guessing from raw letters.
+    pub fn unfinished_span(&self) -> (u32, u32) {
+        if !self.run.is_empty() || self.pending().is_empty() { return (0, 0); }
+        let len = self.unfinished().encode_utf16().count() as u32;
+        let (_, cursor, _) = self.shown();
+        (cursor.saturating_sub(len), len)
+    }
+
     /// The composition as shown: the display text with the unfinished symbols at the cursor, the cursor after
     /// them in UTF-16 code units, and the open English run's (start, length) in UTF-16 code units (0, 0 without a run).
     fn shown(&self) -> (String, u32, (u32, u32)) {
@@ -5203,11 +5240,7 @@ impl Engine {
         }
         let chars: Vec<char> = self.display.chars().collect();
         // Every path that sends what is shown (Enter, `reset(Commit)`, the token that reaches `MAX_SYLLABLES`) comes through here.
-        let unfinished: String = if !self.run.is_empty() {
-            self.run.clone() // docs/spec/english-mixed.md §4.1: the English run sits at the cursor
-        } else {
-            self.pending()
-        };
+        let unfinished = self.unfinished();
         // A syllable shows as one char (lexicon invariant); a punctuation token as its fixed word,
         // which can be longer (⋯⋯, docs/spec/keys-and-composition.md §8.3). Clamped in case the invariant ever breaks.
         let at = (0..self.cursor).map(|i| self.token_width(i)).sum::<usize>().min(chars.len());
@@ -5264,7 +5297,7 @@ impl Engine {
             // 2a. Prediction row item
             if c.sel < c.rows.len() {
                 let p = &c.rows[c.sel];
-                let pend_str = self.pending();
+                let pend_str = self.unfinished(); // as `shown` puts it at the cursor (raw keys or Zhuyin)
                 let pend_utf16 = pend_str.encode_utf16().count() as u32;
                 let s = p.start.min(self.cursor).min(self.syls.len());
                 let e = self.cursor.min(self.syls.len());
@@ -5313,8 +5346,8 @@ impl Engine {
         } else {
             let pend_str = self.pending();
             if !pend_str.is_empty() {
-                // 4. Unfinished Zhuyin syllable(s)
-                let pend_utf16 = pend_str.encode_utf16().count() as u32;
+                // 4. Unfinished syllable(s), measured as `shown` puts them at the cursor (raw keys or Zhuyin)
+                let pend_utf16 = self.unfinished().encode_utf16().count() as u32;
                 (cursor_utf16.saturating_sub(pend_utf16), pend_utf16)
             } else if let Some(r) = self.drun.as_ref().filter(|r| r.m > 0) {
                 // 5. Open digit run (`drun.buf[..r.m]`)
