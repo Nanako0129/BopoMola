@@ -34,7 +34,7 @@
   <a href="#贊助">贊助</a>
 </p>
 
-**善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 26（Tahoe）以上（Apple 晶片）與 Windows 10 22H2／Windows 11（x64、ARM64），所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。在 AWS EC2 mac2（Apple M1）實測 v1.1.0，每鍵 p95 處理時間為聊天 `3.28 ms`／書面 `3.33 ms`，引擎私有常駐記憶體（`phys_footprint`，含會意小模型）為無詞包 `67.8 MiB`／預設 4 詞包 `77.7 MiB`（`bench.py` 重播子行程未載會意之峰值 RSS 為聊天 `382 MiB`／書面 `378 MiB`；另行載入會意並完成重排之完整引擎 `vmmap` 總常駐為 `390.0 MiB`，其中 `312.3 MiB` 為 OS 可隨時零成本回收的唯讀 `mmap` 模型與詞庫頁快取、`0 KB dirty`，詳見下方 [記憶體組成](#記憶體組成v110)），開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；詳細方法、比例圖與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
+**善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 26（Tahoe）以上（Apple 晶片）與 Windows 10 22H2／Windows 11（x64、ARM64），所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。在 AWS EC2 mac2（Apple M1）實測 v1.1.0，每鍵 p95 處理時間為聊天 `3.28 ms`／書面 `3.33 ms`，引擎私有常駐記憶體（`phys_footprint`，含會意小模型）為無詞包 `67.8 MiB`／預設 4 詞包 `77.7 MiB`（`bench.py` 重播子行程未載會意之峰值 RSS 為聊天 `382 MiB`／書面 `378 MiB`；另行載入會意並完成重排之完整引擎 `vmmap` 引擎常駐合計為 `390.0 MiB`，其中 `312.3 MiB` 為 OS 可隨時零成本回收的唯讀 `mmap` 模型與詞庫頁快取、`0 KB dirty`，詳見下方 [記憶體組成](#記憶體組成v110)），開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；詳細方法、比例圖與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
 
 ---
 
@@ -80,7 +80,7 @@ flowchart LR
 
 ### 記憶體組成（v1.1.0）
 
-行程 RSS（`bench.py` 重播子行程峰值為 `382 MiB`；另行載入會意並完成 299 次重排的完整引擎 `vmmap` 總常駐為 `390.0 MiB`）會把作業系統以唯讀 `mmap` 映射進頁快取的模型與詞庫檔全部算進去；在 macOS 活動監視器看到的「記憶體」（`phys_footprint`）只計入真正私有的執行期與配置記憶體，**不到 80 MiB**（圖表與完整量測條件見 https://bopomola.dev/how#memory ）：
+行程 RSS（`bench.py` 重播子行程峰值為 `382 MiB`；另行載入會意並完成 299 次重排的完整引擎 `vmmap` 引擎常駐合計為 `390.0 MiB`，不含 macOS 系統共用程式庫）會把作業系統以唯讀 `mmap` 映射進頁快取的模型與詞庫檔全部算進去；在 macOS 活動監視器看到的「記憶體」（`phys_footprint`）只計入真正私有的執行期與配置記憶體，**不到 80 MiB**（圖表與完整量測條件見 https://bopomola.dev/how#memory ）：
 
 | 部分 | 包含項目／檔案 | 大小（MiB） | 佔比 | 性質 |
 |---|---|---:|---:|---|

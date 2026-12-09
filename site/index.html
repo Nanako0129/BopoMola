@@ -580,7 +580,7 @@
         <div class="monument">
           <div class="monument-num">3.3 ms</div>
           <div class="monument-label">每個按鍵處理時間（p95，AWS EC2 mac2 Apple M1）</div>
-          <p class="monument-detail">在 AWS EC2 mac2（Apple M1）重播 8,336 鍵實測聊天 3.28 ms、書面 3.33 ms（較同場 v1.0.0 快約 13%）；含會意之私有記憶體（phys_footprint）為 67.8–77.7 MiB（重播子行程峰值 RSS 382 MiB；另行載入會意之完整引擎 <code>vmmap</code> 總常駐 390.0 MiB 中，312.3 MiB 為 OS 可回收唯讀 mmap 頁快取，見<a href="/how#memory">記憶體組成</a>）。</p>
+          <p class="monument-detail">在 AWS EC2 mac2（Apple M1）重播 8,336 鍵實測聊天 3.28 ms、書面 3.33 ms（較同場 v1.0.0 快約 13%）；含會意之私有記憶體（phys_footprint）為 67.8–77.7 MiB（未載會意重播子行程峰值 RSS 382 MiB；另行載入會意之完整引擎 <code>vmmap</code> 引擎常駐合計 390.0 MiB 中，312.3 MiB 為 OS 可回收唯讀 mmap 頁快取，見<a href="/how#memory">記憶體組成</a>）。</p>
         </div>
       </div>
 

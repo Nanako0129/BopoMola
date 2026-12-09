@@ -72,7 +72,7 @@
 <div data-fill="v2-holdout"></div>
 
 <h3>速度與記憶體（同場）</h3>
-<p class="note">用開發集 dev302 的按鍵逐鍵重播（標準排列，不載詞包、沒有前文、沒有語意校正），每版三輪輪流跑取中位數；每版一列聊天、一列書面。「重排」是語意校正每句的耗時，在獨立子行程與背景執行。表內記憶體為重播子行程峰值 RSS（以 <code>ru_maxrss / 2^20</code> 計算，單位 MiB，不含會意）；以 v1.1.0 另行載入會意並完成重排之完整引擎 <code>vmmap</code> 實測為例，390.0 MiB 總常駐中包含 312.3 MiB 唯讀 <code>mmap</code> 模型與詞庫頁快取（<code>0 KB dirty</code>），真正私有常駐（<code>phys_footprint</code>，同機 EC2 mac2 實測）為 67.8 MiB（無詞包）／77.7 MiB（預設 4 詞包），逐項拆解與比例圖見<a href="/how#memory">怎麼選字 → 記憶體組成</a>。速度只在同一列的「同場」裡比，負載高時量的數字只適合看兩版的差距。</p>
+<p class="note">用開發集 dev302 的按鍵逐鍵重播（標準排列，不載詞包、沒有前文、沒有語意校正），每版三輪輪流跑取中位數；每版一列聊天、一列書面。「重排」是語意校正每句的耗時，在獨立子行程與背景執行。表內記憶體為重播子行程峰值 RSS（表內沿用舊欄標記為 MB，實際以 <code>ru_maxrss / 2^20</code> 計算，數值單位為 MiB，不含會意）；以 v1.1.0 另行載入會意並完成重排之完整引擎 <code>vmmap</code> 實測為例，390.0 MiB 引擎常駐合計（不含 macOS 系統共用程式庫）中包含 312.3 MiB 唯讀 <code>mmap</code> 模型與詞庫頁快取（<code>0 KB dirty</code>），真正私有常駐（<code>phys_footprint</code>，同機 EC2 mac2 實測）為 67.8 MiB（無詞包）／77.7 MiB（預設 4 詞包），逐項拆解與比例圖見<a href="/how#memory">怎麼選字 → 記憶體組成</a>。速度只在同一列的「同場」裡比，負載高時量的數字只適合看兩版的差距。</p>
 <div data-fill="v2-speed"></div>
 
 <h2 id="ime-acc">和其他注音輸入法比</h2>
