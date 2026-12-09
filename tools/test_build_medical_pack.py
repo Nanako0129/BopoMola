@@ -361,6 +361,15 @@ class Cands(Domain):
         self.assertEqual((self.adds(files), dropped), ({"同音多", "同音少"}, []))
         self.assertGreater(float(self.rows(files, "同音多")[0][2]), float(self.rows(files, "同音少")[0][2]))    # more domain articles first
 
+    def test_k_a_hand_list_cand_keeps_its_row_when_a_cand_source_word_with_more_articles_shares_its_reading(self):
+        # TFDA-ALL §5.4: the base build's hand-list candidates come before the --cand-source ones on a reading, so their rows keep their scores.
+        # 同音多 has more domain articles (9) than 同音少 (6) but one board, so it misses the usage thresholds and is a candidate from the start.
+        base, *_ = self.run_domain({"同音少": "manual"}, cdom={"同音少": (6, 3)}, cand_words=frozenset({"同音少"}))
+        files, *_ = self.run_domain({"同音少": "manual", "同音多": "tfda"}, cdom={"同音少": (6, 3), "同音多": (9, 1)}, cand_words=frozenset({"同音少"}), soft={"同音多"})
+        self.assertEqual(self.adds(files), {"同音少", "同音多"})
+        self.assertEqual(self.rows(files, "同音少"), self.rows(base, "同音少"))
+        self.assertLess(float(self.rows(files, "同音多")[0][2]), float(self.rows(files, "同音少")[0][2]))
+
     def test_a_cand_paired_by_a_plus_row_keeps_its_reading_next_to_a_kept_word(self):
         coll = [("a b c", "同音多", "+同音少", "人工處置")]
         files, *_ = self.run_domain({"同音多": "forum", "同音少": "manual"}, cdom={"同音多": (9, 3), "同音少": (6, 3)}, collisions=coll,
@@ -915,6 +924,26 @@ class DomainPipeline(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             self.final()
         self.assertIn("run --emit-x again", str(e.exception))
+
+    def test_j_a_lexicon_string_on_the_public_exclude_list_stays_out_of_the_boost_table_with_cand_source(self):
+        # TFDA-ALL §3.1, §5.4: a --cand-source string already in the lexicon is a candidate without a row, so the public exclude list keeps it
+        # out of the boost table exactly as in the base build (the list only gives up the strings that are not in the lexicon).
+        t = self.tmp.name
+        src, ex = os.path.join(t, "src.tsv"), os.path.join(t, "ex.tsv")
+        put(src, "老藥\ttfda\n")
+        put(ex, "老藥\t其他\n")
+        put(self.cand, self.CAND + "老藥\tforum\n")
+        put(self.classes, self.CLASSES + "老藥\t藥名\n")
+        self.BASE = {**self.BASE, "老藥": frozenset({"ㄌㄠˇ ㄧㄠˋ"})}
+        self.OFF = {**self.OFF, ("chat", "老藥"): "拼老藥"}
+        plain = self.args
+        self.args = lambda *more, tag="medical", out=None: plain(tag=tag, out=out) + ["--cand-source", src]
+        self.stages(call={**self.CALL, "老藥": (12, 4)}, cdom={**self.CDOM, "老藥": (6, 3)}, c2dom={**self.C2DOM, "拼老藥": (0, 0), "？老藥": (0, 0)})
+        boost = lambda: get(os.path.join(self.out, "medical-boost.tsv"))
+        self.assertIn("老藥\tㄌㄠˇ ㄧㄠˋ\tbase\t", boost())         # not on the list: a lexicon string that wins goes into the boost table, as in the base build
+        self.final("--exclude", ex)
+        self.assertNotIn("老藥", boost())                               # on the public list: no boost row, as without --cand-source
+        self.assertNotIn("老藥", {l.split("\t")[1] for l in get(os.path.join(self.out, "medical-add.tsv")).splitlines()})
 
     def test_the_download_record_is_copied_into_the_manifest_as_it_is(self):
         self.stages()

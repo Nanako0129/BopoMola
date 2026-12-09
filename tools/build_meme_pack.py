@@ -970,10 +970,13 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
         return pack_dir_
     for _ in range(B.LEXICON_RULE_ROUNDS):
         # Candidates come after every non-candidate (TFDA-ALL §3.4), so a non-candidate's place k on each reading, and the k × TIE it loses, is the
-        # one it has without them.
-        pos = {w: i for i, w in enumerate(sorted(reading, key=lambda w: (w in cset, -nums[w][2], -nums[w][0], w.encode())))}
+        # one it has without them. Likewise the hand-list candidates (`cand`, already in the base build) come before the --cand-source ones, so
+        # their rows keep the base build's scores (§5.4).
+        late = lambda w: w in cset and w not in cand_words
+        pos = {w: i for i, w in enumerate(sorted(reading, key=lambda w: (w in cset, late(w), -nums[w][2], -nums[w][0], w.encode())))}
         nsrc = lambda w: len(pos) - pos[w]
-        order = B.ordered([w for w in words if w not in cset], nsrc, rank, reading) + B.ordered([w for w in words if w in cset], nsrc, rank, reading)
+        order = (B.ordered([w for w in words if w not in cset], nsrc, rank, reading) + B.ordered([w for w in words if w in cset and not late(w)], nsrc, rank, reading)
+                 + B.ordered([w for w in words if late(w)], nsrc, rank, reading))
         rows = B.pack_rows(order, reading, sc, tag=tag, demote={w: BONUS + B.NEW_BEHIND_SHIPPED for w in words if w in cset})
         bw = bsorted({w for _, w in boost})
         dread = {**{w: reading[w] for w in words}, **{w: next(r.split() for r, v in sorted(boost) if v == w) for w in bw}}
@@ -1153,7 +1156,9 @@ def domain_main(a):
     # The manual list is checked by hand (hospital drug names from licences): the public exclude list, made by the class review, does not take
     # its words out; the private exclude list still does.
     over = ex & set(manual)
-    soft_ex = (ex & soft) - over          # TFDA-ALL §3.3: the public exclude list does not take --cand-source strings out; the private one does
+    # TFDA-ALL §3.3: the public exclude list does not take --cand-source strings out; the private one does. A string already in the lexicon
+    # is a candidate without a row (§3.1), so it stays on the list as in the base build: taking it off would let it into the boost table.
+    soft_ex = (ex & soft) - over - set(base_over)
     cls_file, cls_sha = read_classes(a.classes, classes) if a.classes else sys.exit(f"--pack {tag} needs --classes (字串<TAB>類別) in the final stage")
     cls_all = {**cls_file, **manual}
     info = {}
