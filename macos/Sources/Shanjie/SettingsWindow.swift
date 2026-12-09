@@ -434,10 +434,10 @@ struct SettingsPageForm: View {
                     }
                     .disabled(!model.candidateForwardEnabled)
                     Toggle(MenuEntry.Text.prediction, isOn: Binding(get: { model.prediction }, set: { model.setPrediction($0) }))
-                    // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off; not in the menu.
+                    // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off or in Flypy/Pinyin; not in the menu.
                     Toggle(MenuEntry.Text.browserFirstSyllable,
                            isOn: Binding(get: { model.browserFirstSyllable }, set: { model.setBrowserFirstSyllable($0) }))
-                        .disabled(!model.prediction)
+                        .disabled(!model.browserFirstSyllableEnabled)
                     Text(MenuEntry.Text.browserFirstSyllableNote)
                         .font(.caption).foregroundStyle(.secondary)
                     // Greyed while the prediction row is off or in Flypy (docs/spec/prediction.md §6).
