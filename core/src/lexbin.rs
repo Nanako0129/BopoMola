@@ -171,7 +171,8 @@ pub enum LexbinError {
     DigitPresence,
     /// 30: the digit arena is not UTF-8.
     DigitArena,
-    /// 31: a digit key past the arena, off a character boundary at either end, or longer than 65,535 bytes.
+    /// 31: a digit key past the arena, off a character boundary at either end, or longer than 65,535 bytes; or the keys' lengths adding up
+    /// to more than the arena.
     DigitSpan,
     /// 32: a digit key or `C` character with a tab or a line feed (the text cannot hold one).
     DigitKey,
