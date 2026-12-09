@@ -24,11 +24,11 @@ if [ "$fmt" = deb ]; then
   # The engine's own dependencies (from its fields, versions and our own data package left out), then the E2E tools.
   deps="$(dpkg-deb -f "$ENGINE_PKG" Depends Recommends | sed -E 's/^[A-Za-z-]+: //; s/\([^)]*\)//g' | tr ',' '\n' | sed 's/[[:space:]]//g' | grep -v '^bopomola-' | grep . || true)"
   # shellcheck disable=SC2086
-  apt-get install -yq --no-install-recommends $deps ibus gir1.2-ibus-1.0 python3 python3-gi dbus util-linux passwd findutils
+  apt-get install -yq --no-install-recommends $deps ibus gir1.2-ibus-1.0 python3 python3-gi dbus util-linux passwd findutils diffutils
 else
   deps="$(rpm -qp --requires --recommends "$ENGINE_PKG" | grep -Ev '^(rpmlib\(|bopomola-)' | awk '{print $1}' || true)"
   # shellcheck disable=SC2086
-  dnf install -y $deps ibus ibus-libs python3 python3-gobject /usr/bin/dbus-run-session /usr/sbin/useradd /usr/sbin/runuser findutils
+  dnf install -y $deps ibus ibus-libs python3 python3-gobject /usr/bin/dbus-run-session /usr/sbin/useradd /usr/sbin/runuser findutils diffutils
 fi
 id tester >/dev/null 2>&1 || useradd -m tester
 

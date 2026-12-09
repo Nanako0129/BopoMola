@@ -107,8 +107,8 @@ phase1() {
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -q
       apt-get install -yq --no-install-recommends build-essential debhelper dpkg-dev lintian ca-certificates curl binutils xz-utils ;;
-    rpm) dnf install -y rpm-build rpmlint gcc curl binutils cpio tar gzip findutils ;;
-    data-rpm) dnf install -y rpm-build rpmlint binutils cpio tar gzip findutils; return 0 ;;
+    rpm) dnf install -y rpm-build rpmlint gcc curl binutils cpio tar gzip findutils diffutils gawk ;;
+    data-rpm) dnf install -y rpm-build rpmlint binutils cpio tar gzip findutils diffutils gawk; return 0 ;;
     *) fail "phase1: deb, rpm or data-rpm" ;;
   esac
   # rustup-init at a versioned URL, checked against the hash kept in the repository (§2.2 item 3); the toolchain's own integrity rests on
