@@ -102,6 +102,7 @@ fn bad_tables_fail_the_load_naming_the_file_and_line() {
         assert!(msg.contains("medical-protect.tsv"), "case {i}: {msg}");
         if let Some(n) = line {
             assert!(msg.contains(&format!("line {n}:")), "case {i}: {msg}");
+            assert!(!msg.contains(d.0.to_str().unwrap()), "case {i}: a bad row names the file, not the pack folder: {msg}");
         }
         assert!(Engine::new_with_packs(&lexicon_dir(), Layout::Standard, Some((&d.0, DEFAULT | PACK_MEDICAL))).is_err(), "case {i}: the engine is not built");
     }

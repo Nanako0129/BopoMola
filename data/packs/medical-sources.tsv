@@ -7,6 +7,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 帶狀疱疹疫苗	藥名	A,model,wiki	19	11	7	5	single	
 過敏藥	藥名	A,model	655	75	302	13	heteronym	
 腺瘤性瘜肉	專有名詞	A	13	6	11	4	single	
+欣律	藥名	manual,tfda	23	4	1	1	single	cand
 腸息肉	專有名詞	A	186	28	116	8	single	
 悠康	藥名	A	14	9	5	4	single	
 鼻中膈	專有名詞	A	715	42	490	12	heteronym	
@@ -26,8 +27,10 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腰痠	專有名詞	model	2018	111	186	15	single	
 藥事行政	專有名詞	A	177	3	176	2	heteronym	
 翼管神經	專有名詞	A	188	9	174	2	single	
+護心	藥名	manual,tfda	1906	107	169	13	single	cand
 止吐	口語	A,tfda	432	71	167	13	heteronym	
 好菌	口語	A	416	53	164	11	heteronym	
+樂多	藥名	manual,tfda	22002	129	163	15	heteronym	cand
 止血棉	專有名詞	A	193	26	161	8	heteronym	
 藥劑生	專有名詞	A	214	35	156	9	heteronym	
 血糖藥	藥名	A	260	36	155	13	heteronym	
@@ -58,11 +61,14 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 癌二期	專有名詞	A	182	29	116	9	heteronym	
 塗藥	口語	model	504	79	114	12	heteronym	
 制酸	專有名詞	A,tfda	237	49	112	10	single	
+思維佳	藥名	manual,tfda	119	5	111	1	heteronym	cand
 慢性病患	專有名詞	model	368	61	108	15	single	
 肩頸痠痛	專有名詞	model	661	86	106	15	single	
+可立	藥名	manual,tfda	3566	125	105	14	heteronym	cand
 癌指數	口語	A	143	24	105	6	heteronym	
 洢蓮絲	藥名	A	110	8	104	2	single	
 藥事服務費	專有名詞	A	117	16	103	6	heteronym	
+心全	藥名	manual,tfda	12346	132	101	16	single	cand
 微針電波	專有名詞	A	107	10	99	3	heteronym	
 凹疤	專有名詞	A	178	22	98	5	single	
 精靈針	專有名詞	A	102	7	97	3	single	
@@ -70,21 +76,25 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腸胃鏡檢查	專有名詞	A	155	20	94	7	heteronym	
 醫事處長	專有名詞	A	96	7	94	5	heteronym	
 正職藥師	專有名詞	A	95	4	94	3	heteronym	
+易通	藥名	manual,tfda	2506	121	93	14	single	cand
 早期療育	專有名詞	A,model	191	34	93	9	heteronym	
 肝轉移	專有名詞	A	113	14	93	3	heteronym	
 藥價黑洞	熱門	A	120	17	92	4	heteronym	
 降血糖藥	藥名	A,model	139	27	91	11	heteronym	
+優碘	藥名	manual,model,tfda	362	67	90	12	single	cand
 腺癌四期	專有名詞	A	126	13	90	2	heteronym	
 氣管擴張劑	藥名	A,model	177	47	89	13	single	
-驅異樂	藥名	A,model,tfda	116	15	89	5	heteronym	
+驅異樂	藥名	A,manual,model,tfda	116	15	89	5	heteronym	
 溶脂	專有名詞	A,model	168	25	88	6	single	
 飛蚊	專有名詞	model	651	81	86	9	single	
-癌思停	藥名	A,model,tfda	93	10	85	5	heteronym	
+癌思停	藥名	A,manual,model,tfda	93	10	85	5	heteronym	
 褐抑定	藥名	A	88	7	85	4	single	
+妙利	藥名	manual,tfda	409	70	83	8	single	cand
 童顏針	專有名詞	A,model	106	16	83	3	single	
 腸漏症	專有名詞	A	120	16	82	8	single	
 益力壯	藥名	A	122	17	81	6	single	
 妙利散	藥名	A	161	22	80	7	heteronym	
+舒敏	藥名	manual,tfda	570	25	78	5	single	cand
 利福全	藥名	A,manual,model,tfda	107	14	78	4	single	pin
 桂格完膳	藥名	A	136	19	77	6	single	
 抗過敏藥	藥名	A	138	38	76	10	heteronym	
@@ -93,16 +103,18 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 化放療	專有名詞	A	89	10	75	3	heteronym	
 來復易	藥名	A	208	20	74	3	heteronym	
 贊安諾	藥名	A,manual,model,tfda	189	32	72	6	single	pin
-思樂康	藥名	A,model,tfda	93	15	72	7	heteronym	
+思樂康	藥名	A,manual,model,tfda	93	15	72	7	heteronym	
 口內膏	藥名	A,model,tfda	188	38	70	10	single	
 重症科	專有名詞	A	131	18	70	7	heteronym	
 兼診	口語	A	99	24	70	5	heteronym	
 蜂巢皮秒	專有名詞	A	101	12	67	2	single	
+妥復克	藥名	manual,tfda	67	2	66	1	single	cand
 立攝適	藥名	A	90	18	64	6	single	
 氣管鏡	專有名詞	A	77	13	64	5	single	
 第三劑	口語	model	1406	86	63	12	heteronym	
 內濕	專有名詞	naer	561	63	63	8	single	
 熱疹	專有名詞	A,model	148	17	63	3	single	
+益健	藥名	manual,tfda	1005	100	61	8	single	cand
 飯前血糖	專有名詞	A,model	147	27	61	9	heteronym	
 基本健檢	專有名詞	A	82	21	61	6	single	
 荷爾蒙藥	藥名	A,model	153	32	60	9	heteronym	
@@ -120,10 +132,13 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 食物過敏原	專有名詞	A	65	12	56	4	heteronym	
 瘦瘦針	熱門	manual,model	1226	47	55	9	single	pin
 安立復	藥名	A,model	59	6	55	3	single	
+利度	藥名	manual,tfda	5409	127	54	13	heteronym	cand
 異膚寶	藥名	A	95	13	54	2	heteronym	
 健保核刪	口語	A	81	20	54	8	single	
-首利安	藥名	A,tfda	55	5	54	4	single	
+首利安	藥名	A,manual,tfda	55	5	54	4	single	
 胃乳	藥名	A,model,tfda	169	55	53	9	single	
+脈優	藥名	A,manual,model,tfda	142	44	52	9	heteronym	cand
+吉舒	藥名	manual,tfda	75	17	52	3	single	cand
 合利他命	藥名	model,tfda	439	50	51	10	single	
 便盆椅	專有名詞	A,model	118	19	50	4	heteronym	
 視病猶親	專有名詞	A	93	26	50	7	heteronym	
@@ -140,7 +155,8 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 除斑	專有名詞	tfda	201	47	47	6	single	
 醫令	專有名詞	A	124	29	47	8	single	
 嚼錠	藥名	A	117	34	47	7	heteronym	
-吉舒達	藥名	A,model,tfda	60	11	47	3	single	
+吉舒達	藥名	A,manual,model,tfda	60	11	47	3	single	
+得安寧	藥名	manual,tfda	2005	107	46	11	heteronym	cand
 拍痰	專有名詞	model	168	40	46	8	single	
 美白針	專有名詞	model	167	45	46	8	heteronym	
 右上腹	專有名詞	A	75	18	46	7	heteronym	
@@ -151,6 +167,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 葡勝納	藥名	A	82	23	45	7	heteronym	
 糖尿病衛教師	專有名詞	A	57	16	45	7	heteronym	
 克補	藥名	model	788	76	44	5	single	
+美康	藥名	manual,tfda	220	55	44	9	single	cand
 腸胃內科	專有名詞	A,model	77	22	44	11	single	
 筋膜層	專有名詞	A	56	10	44	4	heteronym	
 小夜津貼	專有名詞	A	51	8	44	2	single	
@@ -159,11 +176,12 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腸內視鏡	專有名詞	A	68	24	41	6	single	
 艾敏釋	藥名	A	67	15	41	5	heteronym	
 降尿酸藥	藥名	A,model	61	19	41	8	heteronym	
-貝樂克	藥名	A,model,tfda	47	14	41	8	heteronym	
+景安寧	藥名	A,manual,tfda	53	10	41	4	heteronym	cand
+貝樂克	藥名	A,manual,model,tfda	47	14	41	8	heteronym	
 胃散	藥名	model	422	79	40	9	heteronym	
 墊下巴	口語	A,model	117	26	40	3	heteronym	
 威塑	藥名	A	93	16	40	2	single	
-賀癌平	藥名	A,model,tfda	51	9	40	5	heteronym	
+賀癌平	藥名	A,manual,model,tfda	51	9	40	5	heteronym	
 優沛康	藥名	A	48	6	40	4	single	
 流感藥	藥名	A	115	30	39	10	heteronym	
 發炎藥	藥名	A	91	29	39	10	heteronym	
@@ -174,9 +192,9 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 減重藥	藥名	A,model	113	21	38	7	heteronym	
 腎友	口語	A	94	27	38	8	single	
 鋰鹽	藥名	A,model	89	23	38	3	single	
-欣流	藥名	A,model,tfda	64	21	38	5	single	
+欣流	藥名	A,manual,model,tfda	64	21	38	5	single	
 蒜素	藥名	A	64	17	38	5	single	
-耐適恩	藥名	A,model,tfda	58	19	38	9	single	
+耐適恩	藥名	A,manual,model,tfda	58	19	38	9	single	
 後鼻神經	專有名詞	A	41	6	38	3	single	
 急救藥	藥名	A	122	46	37	11	heteronym	
 皮膚藥	藥名	A	102	36	37	9	heteronym	
@@ -184,15 +202,18 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 特材	專有名詞	A	72	23	37	7	single	
 腺組織	專有名詞	A	69	14	37	7	single	
 內舒拿	藥名	A,model	50	10	37	5	single	
+力復	藥名	manual,tfda	1794	107	36	11	single	cand
 骨釘	專有名詞	model	403	67	36	10	heteronym	
-得舒緩	藥名	model,tfda	208	64	36	9	heteronym	
+得舒緩	藥名	manual,model,tfda	208	64	36	9	heteronym	
 癢症	專有名詞	A	98	42	36	9	single	
 噴鼻劑	藥名	A,model	63	19	36	4	single	
+莫鼻卡	藥名	A,manual,tfda	56	13	36	4	heteronym	cand
 槲皮素	藥名	A	54	13	36	7	single	
 樂指利	藥名	A	48	11	36	4	heteronym	
 加強錠	藥名	model	154	40	35	8	heteronym	
-千憂解	藥名	A,model,tfda	73	19	35	5	heteronym	
+千憂解	藥名	A,manual,model,tfda	73	19	35	5	heteronym	
 尿潛血	專有名詞	A	70	23	35	6	heteronym	
+希普利敏	藥名	A,manual,tfda	56	11	35	3	single	cand
 癌症健檢	專有名詞	A	42	8	35	2	heteronym	
 婦科超音波	專有名詞	A,wiki	41	10	35	6	heteronym	
 縮毛孔	口語	A	104	15	34	4	heteronym	
@@ -201,21 +222,23 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 止癢藥膏	藥名	A,model	70	22	34	5	heteronym	
 孕前健檢	專有名詞	A	54	13	34	4	single	
 胃造口	專有名詞	A	49	14	34	5	single	
-勝克敏	藥名	A,tfda	45	12	34	4	heteronym	
+勝克敏	藥名	A,manual,tfda	45	12	34	4	heteronym	
 內關	專有名詞	naer	1413	116	33	12	single	
 低鈉	專有名詞	tfda	343	54	33	8	single	
 疤凝膠	藥名	A	94	29	33	10	single	
 縱膈	專有名詞	A,naer	62	13	33	7	heteronym	
 病毒疹	專有名詞	A	42	10	33	4	single	
 毛玻璃結節	專有名詞	A	39	7	33	2	heteronym	
+柔沛	藥名	manual,model,tfda	115	30	32	5	single	cand
 復易佳	藥名	A	37	8	32	5	single	
 穩糖	藥名	A	34	9	32	7	single	
 長繭	專有名詞	model	1608	111	31	10	heteronym	
+得安穩	藥名	manual,model,tfda	1011	95	31	9	heteronym	cand
 雲端藥歷	專有名詞	A,model	54	18	31	10	heteronym	
 減敏療法	專有名詞	A	51	16	31	3	heteronym	
 濃鼻涕	專有名詞	A	45	15	31	6	single	
-安佳熱	藥名	A,tfda	39	7	31	4	single	
-克憂果	藥名	A,model,tfda	38	7	31	4	single	
+安佳熱	藥名	A,manual,tfda	39	7	31	4	single	
+克憂果	藥名	A,manual,model,tfda	38	7	31	4	single	
 緩釋劑型	藥名	A	37	7	31	4	single	
 酸痛貼	藥名	model	318	69	30	8	single	
 不急救	口語	model	214	49	30	6	single	
@@ -223,9 +246,12 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 人工骨	專有名詞	A	61	25	30	7	heteronym	
 痰音	專有名詞	A	60	24	30	10	single	
 心導管室	專有名詞	A,model	47	14	30	5	heteronym	
+普特皮	藥名	A,manual,model,tfda	35	7	30	4	single	cand
 樂亦康	藥名	A	33	6	30	3	heteronym	
 健保碼	專有名詞	A	32	9	30	7	single	
-截瘤達	藥名	A,tfda	30	2	30	2	single	
+蕾莎瓦	藥名	A,manual,model,tfda	32	6	30	4	heteronym	cand
+截瘤達	藥名	A,manual,tfda	30	2	30	2	single	
+速安	藥名	manual,tfda	1559	107	29	13	single	cand
 拇指外翻	專有名詞	model	443	47	29	7	single	
 立妥	藥名	A	56	23	29	6	single	
 甲狀腺乳突癌	專有名詞	A	38	6	29	2	heteronym	
@@ -235,10 +261,12 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 益生質	專有名詞	A	43	14	28	5	heteronym	
 塗藥支架	專有名詞	A	41	13	28	7	heteronym	
 諾美婷	藥名	A	40	14	28	6	single	
-帝拔癲	藥名	A,model,tfda	37	10	28	4	single	
+帝拔癲	藥名	A,manual,model,tfda	37	10	28	4	single	
 鼻道成形	專有名詞	A	30	5	28	3	single	
 國考申覆	專有名詞	A	29	5	28	4	single	
+安寶	藥名	manual,tfda	3740	65	27	4	heteronym	cand
 背架	專有名詞	model	274	62	27	8	heteronym	
+日舒	藥名	manual,model,tfda	194	56	27	7	single	cand
 顧胃	口語	tfda	130	36	27	8	single	
 患側	專有名詞	A	62	23	27	9	heteronym	
 肺部結節	專有名詞	A	58	12	27	4	heteronym	
@@ -254,8 +282,9 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 早午診	口語	A	32	8	27	4	heteronym	
 正子檢查	專有名詞	A	31	11	27	7	heteronym	
 胰島素增敏劑	藥名	A,model	29	7	27	5	single	
-津普速	藥名	A,tfda	28	3	27	2	single	
-高糖優適	藥名	tfda	448	20	26	1	single	
+津普速	藥名	A,manual,tfda	28	3	27	2	single	
+溫諾平	藥名	manual,tfda,wiki	28	2	27	1	single	cand
+高糖優適	藥名	manual,tfda	448	20	26	1	single	
 縫雙眼皮	專有名詞	model	96	19	26	2	heteronym	
 黑心藥	藥名	A	69	25	26	3	heteronym	
 健保總額制	專有名詞	A	63	12	26	3	single	
@@ -265,13 +294,15 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 咽喉部	專有名詞	A	39	20	26	9	heteronym	
 少女針	專有名詞	model	35	7	26	1	heteronym	
 腎陰虛	專有名詞	A	33	10	26	7	single	
-保栓通	藥名	A,model,tfda	31	9	26	7	single	
+保栓通	藥名	A,manual,model,tfda	31	9	26	7	single	
 止血棉條	專有名詞	A	28	4	26	2	heteronym	
 清腸準備	專有名詞	A	28	5	26	4	single	
 鼻咽內視鏡	專有名詞	A	28	10	26	8	heteronym	
+好復	藥名	manual,tfda	3756	119	25	10	heteronym	cand
 若元錠	藥名	model	253	40	25	7	heteronym	
 腎水腫	專有名詞	A,model	81	18	25	7	heteronym	
 節律器	專有名詞	A	80	35	25	9	single	
+波斯卡	藥名	A,manual,model,tfda	79	30	25	6	heteronym	cand
 高價藥	藥名	A	70	21	25	6	heteronym	
 急診檢傷	專有名詞	A,model	65	17	25	4	heteronym	
 保肝藥	藥名	A	64	30	25	5	heteronym	
@@ -285,23 +316,27 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 冠心症	專有名詞	A,model	39	20	25	9	heteronym	
 指示藥品	藥名	A	38	15	25	6	heteronym	
 左上腹	專有名詞	A	37	14	25	4	heteronym	
-昂特欣	藥名	A,model,tfda	36	15	25	8	single	
+昂特欣	藥名	A,manual,model,tfda	36	15	25	8	single	
 氣管收縮	專有名詞	A	36	15	25	7	heteronym	
 婦科癌症	專有名詞	A	35	13	25	8	heteronym	
 金補體素	藥名	A	35	11	25	4	single	
 心律錠	藥名	A,model	32	7	25	4	single	
-立普能	藥名	model	31	8	25	4	single	
+立普能	藥名	manual,model	31	8	25	4	single	
 糖尿病共照網	專有名詞	A	25	3	25	3	heteronym	
 腸道檢查	專有名詞	A	25	3	25	3	heteronym	
+痛定	藥名	manual,tfda	3041	117	24	9	single	cand
+悅己	藥名	manual,tfda	400	41	24	1	single	cand
 腫瘤內科	專有名詞	A	65	9	24	5	single	
 轉移癌	專有名詞	A	40	11	24	3	heteronym	
 清腸藥	藥名	A,model	39	12	24	4	heteronym	
 藥字號	專有名詞	A	39	14	24	4	heteronym	
 黃痰	專有名詞	A	39	18	24	9	single	
-美舒鬱	藥名	A,tfda	34	12	24	5	single	
+安柏寧	藥名	A,manual,tfda	37	10	24	3	single	cand
+美舒鬱	藥名	A,manual,tfda	34	12	24	5	single	
 透析室	專有名詞	A	33	9	24	5	single	
-樂復得	藥名	A,model,tfda	31	9	24	4	heteronym	
+樂復得	藥名	A,manual,model,tfda	31	9	24	4	heteronym	
 速益復	藥名	A	25	3	24	2	single	
+心舒	藥名	manual,tfda	1662	116	23	9	single	cand
 咳不出	口語	A,tfda	76	37	23	10	heteronym	
 腸沾黏	專有名詞	A,model	62	20	23	7	single	
 發炎因子	專有名詞	A	59	11	23	4	heteronym	
@@ -310,10 +345,10 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 步態分析	專有名詞	A	38	10	23	2	heteronym	
 全胃切除	專有名詞	A	35	14	23	5	heteronym	
 內科加護病房	專有名詞	A,model	32	14	23	6	single	
-杜避炎	藥名	A,tfda	32	9	23	4	single	
+杜避炎	藥名	A,manual,tfda	32	9	23	4	single	
 照光治療	專有名詞	A	32	12	23	5	single	
-黛麗安	藥名	model,tfda	32	4	23	1	heteronym	
-煩多閃	藥名	A,tfda	31	6	23	4	heteronym	
+黛麗安	藥名	manual,model,tfda	32	4	23	1	heteronym	
+煩多閃	藥名	A,manual,tfda	31	6	23	4	heteronym	
 異膚佳	藥名	A	25	3	23	2	single	
 皮專醫師	口語	A	24	3	23	2	single	
 必需胺基酸	專有名詞	naer	111	28	22	7	single	
@@ -325,10 +360,12 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 合谷穴	專有名詞	A	37	18	22	7	heteronym	
 腸道黏膜	專有名詞	A	35	15	22	6	heteronym	
 急重症單位	專有名詞	A	31	7	22	3	heteronym	
+泰格莎	藥名	manual,model,tfda	31	2	22	1	heteronym	cand
 口服降血糖藥	藥名	A,model	27	6	22	4	heteronym	
 放腫科	專有名詞	A	25	6	22	3	heteronym	
 普婷美	藥名	A	24	3	22	2	single	
 抗癌戰友	口語	A	22	2	22	2	heteronym	
+康肯	藥名	manual,model,tfda	128	39	21	5	single	cand
 小夜大夜	口語	A	63	19	21	4	heteronym	
 國產藥	藥名	A	56	12	21	4	heteronym	
 病歷號	專有名詞	A,model	49	24	21	8	heteronym	
@@ -336,7 +373,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 外傷科	專有名詞	A	44	20	21	5	single	
 耳軟骨	專有名詞	A	36	12	21	4	heteronym	
 口水疹	專有名詞	A	31	5	21	2	heteronym	
-立普妥	藥名	A,model,tfda	28	11	21	8	single	
+立普妥	藥名	A,manual,model,tfda	28	11	21	8	single	
 自控式止痛	專有名詞	A	28	13	21	8	single	
 蘿蔔硫素	藥名	A	28	8	21	4	heteronym	
 口溶錠	藥名	A	26	6	21	4	single	
@@ -345,28 +382,35 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 尿糖	專有名詞	A,model	48	24	20	6	single	
 禁食禁水	口語	A	46	21	20	4	heteronym	
 藥杯	專有名詞	A	41	19	20	5	heteronym	
+舒腦	藥名	A,manual,tfda	39	11	20	3	single	cand
 冷凍溶脂	專有名詞	A,model	35	10	20	4	single	
-醫立妥	藥名	A,tfda	26	6	20	3	single	
+醫立妥	藥名	A,manual,tfda	26	6	20	3	single	
 肝膽內科	專有名詞	A	24	11	20	7	single	
-愛寧達	藥名	A,tfda	22	4	20	2	single	
-帝盟多	藥名	A,tfda	20	2	20	2	heteronym	
-樂衛瑪	藥名	A,tfda	20	2	20	2	heteronym	
+愛寧達	藥名	A,manual,tfda	22	4	20	2	single	
+帕金寧	藥名	manual,tfda	20	1	20	1	single	cand
+帝盟多	藥名	A,manual,tfda	20	2	20	2	heteronym	
+樂衛瑪	藥名	A,manual,tfda	20	2	20	2	heteronym	
 食道腺癌	專有名詞	A	20	6	20	6	heteronym	
 手關節	專有名詞	naer	165	59	19	8	single	
 顧肝	口語	tfda	117	42	19	6	single	
 風池	專有名詞	naer	90	32	19	7	single	
 退藥	口語	A	45	19	19	5	heteronym	
 耳積水	專有名詞	A	36	19	19	7	heteronym	
+冠脂妥	藥名	A,manual,model,tfda	35	16	19	9	heteronym	cand
 迎香穴	專有名詞	A	29	11	19	4	heteronym	
 明倍適	藥名	A	26	8	19	3	single	
 蒸鼻器	專有名詞	A	26	9	19	2	single	
 鼻息肉手術	專有名詞	A	26	9	19	3	single	
+停敏	藥名	A,manual,tfda	25	9	19	5	single	cand
 微粒膠囊	藥名	A	24	8	19	4	single	
 大腸癌症	專有名詞	A	23	8	19	4	heteronym	
 原發癌	專有名詞	A	22	5	19	2	heteronym	
 巴瑞特食道	專有名詞	A	22	5	19	3	heteronym	
 單極電波	專有名詞	A	20	3	19	2	heteronym	
-爾必得舒	藥名	A,model,tfda	19	3	19	3	heteronym	
+止敏吐	藥名	A,manual,tfda	19	2	19	2	heteronym	cand
+爾必得舒	藥名	A,manual,model,tfda	19	3	19	3	heteronym	
+阿德比	藥名	manual,tfda	163	28	18	4	heteronym	cand
+解鬱	藥名	manual,tfda	123	47	18	6	heteronym	cand
 除痣	專有名詞	model	121	38	18	7	single	
 洗澡椅	專有名詞	model	83	21	18	4	heteronym	
 自體幹細胞	專有名詞	A	42	16	18	5	single	
@@ -374,19 +418,22 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 屋塵	專有名詞	A	31	6	18	2	single	
 川崎症	專有名詞	A,model	30	11	18	5	dictionary	
 退腫	口語	A	29	15	18	7	single	
-戀多眠	藥名	A,tfda	28	10	18	4	heteronym	
+戀多眠	藥名	A,manual,tfda	28	10	18	4	heteronym	
 廔管手術	專有名詞	A	26	7	18	3	single	
-宜眠安	藥名	A,model,tfda	25	6	18	2	single	
+宜眠安	藥名	A,manual,model,tfda	25	6	18	2	single	
 無痛腸鏡	專有名詞	A,model	25	10	18	5	single	
 克癲平	藥名	A	24	8	18	4	single	
-妥泰	藥名	A,model,tfda	22	7	18	3	single	
+妥泰	藥名	A,manual,model,tfda	22	7	18	3	single	
 雷射光療	專有名詞	A	20	7	18	5	heteronym	
 麥得飲食	專有名詞	A	18	3	18	3	heteronym	
+舒解	藥名	manual,tfda	469	92	17	8	heteronym	cand
+可迅	藥名	manual,tfda	375	88	17	11	heteronym	cand
 瘦瘦筆	熱門	manual,model	245	25	17	8	single	pin
+痘膚潤	藥名	manual,tfda	109	18	17	4	single	cand
 自體移植	專有名詞	A	51	21	17	3	single	
 傷脾	專有名詞	A	50	21	17	4	single	
 肺部發炎	專有名詞	A	48	20	17	7	single	
-便通樂	藥名	A,tfda	46	9	17	4	heteronym	
+便通樂	藥名	A,manual,tfda	46	9	17	4	heteronym	
 消化道癌	專有名詞	A	43	16	17	5	heteronym	
 肝切片	專有名詞	A	35	15	17	5	heteronym	
 葡聚醣	專有名詞	A	33	13	17	6	single	
@@ -397,11 +444,13 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 神經截斷術	專有名詞	A	20	4	17	2	single	
 血液透析室	專有名詞	A,model	20	6	17	3	heteronym	
 腺瘤型瘜肉	專有名詞	A	19	6	17	4	single	
+保疾伏	藥名	manual,model,tfda	18	2	17	1	single	cand
 心肺物理治療	專有名詞	A	18	3	17	2	single	
 癌前期病變	專有名詞	A	18	3	17	2	heteronym	
 護研所	專有名詞	A	18	3	17	2	heteronym	
 鼻道成形術	專有名詞	A	18	3	17	2	single	
-愛克痰	藥名	tfda	57	22	16	6	single	
+得康	藥名	manual,tfda	1086	90	16	8	heteronym	cand
+愛克痰	藥名	manual,tfda	57	22	16	6	single	
 風池穴	專有名詞	A	50	24	16	7	heteronym	
 餵藥器	專有名詞	A	49	16	16	3	heteronym	
 抽痰機	專有名詞	A,model	40	15	16	4	single	
@@ -412,6 +461,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 便不成形	口語	A	24	11	16	7	heteronym	
 頭頸部癌	專有名詞	A	24	11	16	5	heteronym	
 肺熱	專有名詞	A	21	9	16	4	single	
+舒胃	藥名	A,manual,tfda	21	10	16	5	single	cand
 自動包藥機	專有名詞	A	20	7	16	5	heteronym	
 吸必擴	藥名	A,model	19	9	16	7	single	
 肝血管瘤	專有名詞	A,model	19	7	16	4	heteronym	
@@ -420,8 +470,12 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 泰莫西芬	藥名	A,model	17	4	16	3	heteronym	
 輔舒良	藥名	A	17	3	16	2	single	
 透明質酸鈉	藥名	A	17	3	16	2	heteronym	
+癌瑞格	藥名	manual,model,tfda	16	1	16	1	heteronym	cand
 鼻閥	專有名詞	A	16	3	16	3	single	
+如視	藥名	manual,tfda	308	73	15	8	single	cand
 吉胃福適	藥名	tfda	220	58	15	6	single	
+威智	藥名	manual,model,tfda	146	34	15	5	single	cand
+瑞丹	藥名	manual,tfda	74	24	15	3	single	cand
 灸療	專有名詞	A	50	29	15	7	single	
 抽羊水	專有名詞	A	46	12	15	3	heteronym	
 利撒爾	藥名	tfda	42	16	15	4	heteronym	
@@ -429,7 +483,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 肌瘤手術	專有名詞	A	41	17	15	5	single	
 寒濕	專有名詞	A	39	19	15	7	single	
 溫敷	專有名詞	A	38	16	15	6	single	
-希樂葆	藥名	A,model,tfda	37	11	15	4	heteronym	
+希樂葆	藥名	A,manual,model,tfda	37	11	15	4	heteronym	
 小兒利撒爾	藥名	A	36	14	15	4	heteronym	
 削骨手術	專有名詞	A	33	15	15	2	heteronym	
 腸胃出血	專有名詞	A	30	18	15	7	heteronym	
@@ -441,14 +495,15 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 吸蒸氣	口語	A,model	24	11	15	4	single	
 抗血小板藥	藥名	A,model	23	9	15	5	heteronym	
 萬克適	藥名	A,tfda	22	7	15	4	single	
-泰克胃通	藥名	A,model,tfda	21	12	15	7	single	
-利瑞卡	藥名	A,model,tfda	19	8	15	5	heteronym	
-妥膚淨	藥名	A,tfda	19	6	15	4	single	
+泰克胃通	藥名	A,manual,model,tfda	21	12	15	7	single	
+利瑞卡	藥名	A,manual,model,tfda	19	8	15	5	heteronym	
+妥膚淨	藥名	A,manual,tfda	19	6	15	4	single	
 鈍針	專有名詞	A	17	4	15	2	single	
 腸上皮化生	專有名詞	A	15	4	15	4	heteronym	
 舒敏逸	藥名	A	15	2	15	2	single	
 補骨針	藥名	A	15	2	15	2	heteronym	
 循利寧	藥名	tfda	604	80	14	5	single	
+非炎	藥名	manual,tfda	68	28	14	6	single	cand
 二氮平	藥名	tfda	62	18	14	5	single	
 重粒子	專有名詞	A,model	43	14	14	3	heteronym	
 毛囊發炎	專有名詞	A	41	22	14	6	single	
@@ -458,7 +513,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 排痰	口語	A,tfda	34	18	14	9	single	
 腸胃脹氣	專有名詞	A	34	18	14	6	single	
 無菌手套	專有名詞	A	28	16	14	6	single	
-強力施美藥膏	藥名	A,tfda	27	14	14	6	heteronym	
+強力施美藥膏	藥名	A,manual,tfda	27	14	14	6	heteronym	
 藥盤	專有名詞	A	27	12	14	3	heteronym	
 顱磁刺激	專有名詞	A	27	12	14	5	single	
 巴金森症	專有名詞	A	26	17	14	7	heteronym	
@@ -480,6 +535,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 鼻下甲	專有名詞	A	15	3	14	2	heteronym	
 拭皮爽	藥名	A	14	3	14	3	single	
 胃腸肝膽內科	專有名詞	A	14	5	14	5	single	
+痛停	藥名	manual,tfda	335	59	13	4	single	cand
 龜鹿二仙膠	藥名	wiki	109	37	13	6	heteronym	
 雷射除斑	專有名詞	model	58	21	13	2	heteronym	
 痛風藥	藥名	model	51	26	13	5	heteronym	
@@ -491,17 +547,20 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 壓脈帶	專有名詞	A	28	17	13	6	heteronym	
 備勞喘	藥名	A,tfda	27	16	13	5	heteronym	
 粥狀動脈硬化	專有名詞	A	27	12	13	4	heteronym	
-艾斯樂	藥名	A,tfda	25	8	13	3	heteronym	
+艾斯樂	藥名	A,manual,tfda	25	8	13	3	heteronym	
 血球計數	專有名詞	A,model	24	15	13	7	heteronym	
 大便潛血	專有名詞	A	23	14	13	6	heteronym	
 小腸鏡	專有名詞	A,model	20	10	13	5	single	
 龍膽瀉肝湯	藥名	A,model	19	10	13	7	heteronym	
-威克倦	藥名	A,model,tfda	18	9	13	4	single	
-安莫西林	藥名	A,model,tfda	18	9	13	6	heteronym	
+威克倦	藥名	A,manual,model,tfda	18	9	13	4	single	
+安莫西林	藥名	A,manual,model,tfda	18	9	13	6	heteronym	
+息痛佳音	藥名	A,manual,tfda	17	6	13	4	single	cand
+庫魯化	藥名	A,manual,model,tfda	16	6	13	3	heteronym	cand
 抗荷爾蒙藥	藥名	A,model	16	5	13	2	heteronym	
 濕敷療法	專有名詞	A	16	6	13	4	heteronym	
 子宮頸環紮	專有名詞	model	15	3	13	1	heteronym	
 鼻黏膜血管	專有名詞	A	15	4	13	2	heteronym	
+康速龍	藥名	manual,tfda	14	4	13	3	single	cand
 得喜胃通	藥名	A,tfda	14	5	13	4	heteronym	
 微鈣化	專有名詞	A	14	4	13	3	heteronym	
 胃賁門	專有名詞	A	14	7	13	6	heteronym	
@@ -512,6 +571,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 自體血小板	專有名詞	model	67	24	12	4	heteronym	
 苯二氮平	藥名	manual	57	17	12	4	single	pin
 普拿疼加強錠	藥名	model	48	22	12	5	heteronym	
+杏化	藥名	A,manual,tfda	36	11	12	3	heteronym	cand
 輸尿管鏡	專有名詞	A,model	36	10	12	3	single	
 天王補心丹	藥名	wiki	34	14	12	4	heteronym	
 抗焦慮劑	藥名	A	31	12	12	4	single	
@@ -521,7 +581,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 核磁造影	專有名詞	A	28	11	12	4	single	
 潰瘍性大腸炎	專有名詞	A	27	15	12	6	heteronym	
 腸壞死	專有名詞	A	26	13	12	5	single	
-克他服寧	藥名	A,tfda	21	9	12	4	single	
+克他服寧	藥名	A,manual,tfda	21	9	12	4	single	
 淚膜	專有名詞	A	21	12	12	5	heteronym	
 刮除術	專有名詞	A	20	13	12	6	single	
 心肺復健	專有名詞	A	18	8	12	5	single	
@@ -530,22 +590,31 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 三黃粉	藥名	A	16	4	12	2	heteronym	
 咽喉發炎	專有名詞	A	16	10	12	6	heteronym	
 胃腺癌	專有名詞	A	16	7	12	4	heteronym	
-多喜黴素	藥名	A,tfda	15	7	12	4	heteronym	
+多喜黴素	藥名	A,manual,tfda	15	7	12	4	heteronym	
 必利停	藥名	tfda	15	4	12	1	single	
 腸胃黏膜	專有名詞	A	15	7	12	4	heteronym	
 鼻用噴液	藥名	A	15	6	12	5	heteronym	
 口腔黏膜炎	專有名詞	A	14	5	12	3	heteronym	
-紫菌素	藥名	A,tfda	14	6	12	4	single	
+紫菌素	藥名	A,manual,tfda	14	6	12	4	single	
 肝腎陰虛	專有名詞	A	14	7	12	5	single	
 化學治療藥	藥名	A,wiki	13	6	12	5	heteronym	
 增生針	專有名詞	A	13	3	12	2	single	
-舒敏寧	藥名	A,tfda	13	3	12	2	single	
+歐力普	藥名	manual,tfda	13	2	12	1	single	cand
+舒敏寧	藥名	A,manual,tfda	13	3	12	2	single	
+可致律	藥名	manual,model,tfda	12	1	12	1	heteronym	cand
+復乳納	藥名	manual,model,tfda	12	1	12	1	single	cand
 濾泡癌	專有名詞	A	12	2	12	2	heteronym	
+癌得星	藥名	manual,tfda	12	1	12	1	heteronym	cand
 雙極電波	專有名詞	A	12	2	12	2	heteronym	
+友復	藥名	manual,tfda	1234	74	11	3	single	cand
+去敏	藥名	manual,tfda	235	54	11	5	single	cand
+利甲	藥名	manual,tfda	152	36	11	5	single	cand
+淚然	藥名	manual,tfda	123	43	11	6	single	cand
 低醣飲食	專有名詞	model	112	25	11	5	heteronym	
 痠痛藥膏	藥名	model	108	44	11	5	heteronym	
 痠痛藥布	藥名	model	58	34	11	6	heteronym	
 舌板	專有名詞	naer	53	26	11	6	single	
+緩憂	藥名	A,manual,tfda	36	17	11	5	single	cand
 大蒜精	藥名	A	35	17	11	5	heteronym	
 低鉀	專有名詞	A	30	20	11	6	single	
 奶薊	藥名	A	30	15	11	3	heteronym	
@@ -564,19 +633,26 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腺癌三期	專有名詞	A	20	10	11	4	heteronym	
 膚寧	藥名	A	20	7	11	2	single	
 黏多醣	專有名詞	A	20	11	11	4	heteronym	
-復邁	藥名	A,tfda	19	10	11	5	single	
+可立舒	藥名	manual,tfda	19	9	11	3	heteronym	cand
+復邁	藥名	A,manual,tfda	19	10	11	5	single	
 疲憊症	專有名詞	A	18	6	11	3	single	
 保麗娜液	藥名	A	17	9	11	3	heteronym	
 喘鳴聲	專有名詞	A	17	7	11	3	single	
 敏福	藥名	A,tfda	17	8	11	2	single	
+萊欣	藥名	A,manual,tfda	17	9	11	3	single	cand
+克林達黴素	藥名	A,manual,tfda	16	8	11	3	single	cand
 白樂汀	藥名	A	16	6	11	2	heteronym	
 圓形錠	藥名	A	15	5	11	3	single	
 長效劑型	藥名	A	15	3	11	2	heteronym	
-倍克脂	藥名	A,tfda	14	3	11	2	single	
+倍克脂	藥名	A,manual,tfda	14	3	11	2	single	
 逆流性食道炎	專有名詞	A	14	6	11	4	heteronym	
 梵帝雅	藥名	A	13	7	11	5	single	
+樂途達	藥名	manual,tfda	13	3	11	1	heteronym	cand
+艾斯美特	藥名	manual,tfda	13	7	11	5	heteronym	cand
 鋅酵母	藥名	A	13	4	11	2	single	
+心律整	藥名	A,manual,tfda	11	4	11	4	single	cand
 鱗屑	專有名詞	A	11	6	11	6	heteronym	
+鐵補	藥名	manual,tfda	392	61	10	3	single	cand
 發病危	口語	model	105	36	10	5	single	
 蓄膿	專有名詞	model	84	25	10	2	single	
 六味地黃丸	藥名	model,naer,wiki	56	22	10	5	heteronym	
@@ -589,6 +665,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 插氣管	專有名詞	A	27	18	10	8	single	
 遲發性異動症	專有名詞	A	26	4	10	2	single	
 辛溫	專有名詞	A	25	12	10	7	single	
+憂停	藥名	manual,tfda	24	13	10	3	single	cand
 紅外線熱敷	專有名詞	A	24	15	10	4	heteronym	
 脹氣感	專有名詞	A	24	14	10	5	single	
 頸椎過直	專有名詞	A	24	9	10	2	heteronym	
@@ -606,11 +683,12 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 溶脂針	專有名詞	model	16	4	10	1	single	
 血管內壁	專有名詞	A	16	8	10	5	heteronym	
 飛宜得	藥名	A	16	6	10	3	heteronym	
-立舒定	藥名	A,tfda	15	6	10	3	single	
+立舒定	藥名	A,manual,tfda	15	6	10	3	single	
 組織膠	專有名詞	A	15	10	10	5	single	
 腓神經	專有名詞	A	15	6	10	3	single	
 醫令系統	專有名詞	A	15	6	10	2	single	
 攢竹	專有名詞	A	14	8	10	4	heteronym	
+牟靜	藥名	A,manual,tfda	14	6	10	3	single	cand
 葡萄糖錠	藥名	A	14	6	10	2	single	
 上腹不適	專有名詞	A	13	9	10	7	heteronym	
 彌可保	藥名	A,tfda	13	6	10	3	heteronym	
@@ -622,29 +700,33 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腰膝痠軟	專有名詞	A	13	8	10	6	single	
 截骨手術	專有名詞	A	12	7	10	5	heteronym	
 痰中帶血	專有名詞	A	12	5	10	3	heteronym	
-癒利舒盼	藥名	A,tfda	12	6	10	4	single	
+癒利舒盼	藥名	A,manual,tfda	12	6	10	4	single	
 苯磷硫胺	藥名	A	12	5	10	3	single	
 弱效類固醇	藥名	A	11	4	10	3	single	
 微小病毒	專有名詞	A	11	4	10	3	single	
 攝護腺刮除	專有名詞	A	11	5	10	4	single	
 槲黃素	藥名	A	11	5	10	4	single	
 膽囊壁	專有名詞	A	11	6	10	5	single	
-金普薩	藥名	A,model,tfda	11	3	10	2	single	
+金普薩	藥名	A,manual,model,tfda	11	3	10	2	single	
 骨質疏鬆藥	藥名	A,model	11	7	10	6	heteronym	
 鼻道成形手術	專有名詞	A	11	3	10	2	single	
 固倍捷	藥名	A	10	2	10	2	single	
 愛妥糖	藥名	A,model,tfda	10	4	10	4	single	
 抗組織胺劑	藥名	A	10	5	10	5	single	
 瘜肉症	專有名詞	A	10	4	10	4	single	
+癌骨瓦	藥名	manual,tfda	10	1	10	1	heteronym	cand
+臟得樂	藥名	A,manual,tfda	10	5	10	5	heteronym	cand
 心測	口語	manual,model	1232	102	9	4	single	pin
-胰妥讚	藥名	model,tfda	46	15	9	3	single	
+柔拍	藥名	manual,tfda	85	28	9	4	single	cand
+胰妥讚	藥名	manual,model,tfda	46	15	9	3	single	
+生理食鹽水沖洗	藥名	manual,tfda	31	18	9	6	heteronym	cand
 扁桃腺腫	專有名詞	A	30	22	9	6	heteronym	
 敏健	藥名	A	30	20	9	3	single	
 脹氣膏	藥名	A	30	12	9	2	single	
 顳顎關節症	專有名詞	A	30	14	9	4	single	
 直肛科	專有名詞	A	29	16	9	4	single	
 身心內科	專有名詞	A	29	19	9	7	heteronym	
-易安穩	藥名	A,tfda	28	17	9	3	single	
+易安穩	藥名	A,manual,tfda	28	17	9	3	single	
 苔白	專有名詞	A	28	12	9	5	heteronym	
 血液灌流	專有名詞	A,wiki	27	10	9	5	heteronym	
 碎石手術	專有名詞	A	25	10	9	3	heteronym	
@@ -659,15 +741,17 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腺癌初期	專有名詞	A	18	8	9	3	heteronym	
 舌下含片	藥名	A,model	18	8	9	5	heteronym	
 止喘	口語	A,tfda	17	9	9	4	single	
+鼻福	藥名	A,manual,tfda	17	11	9	4	single	cand
 中風徵兆	專有名詞	A	16	10	9	3	heteronym	
 正子斷層掃描	專有名詞	A,model	16	7	9	3	heteronym	
 輸液套	專有名詞	A,model	16	9	9	5	heteronym	
 青黛膏	藥名	A	16	5	9	2	single	
 非何杰金氏淋巴瘤	專有名詞	model	15	6	9	2	heteronym	
+力清之	藥名	manual,tfda	14	5	9	4	single	cand
 血管型失智症	專有名詞	A	14	10	9	6	heteronym	
 利甲康	藥名	A	13	6	9	4	single	
-美得眠	藥名	A,tfda	13	6	9	3	heteronym	
-耐福力	藥名	A,tfda	13	7	9	5	single	
+美得眠	藥名	A,manual,tfda	13	6	9	3	heteronym	
+耐福力	藥名	A,manual,tfda	13	7	9	5	single	
 腸癌晚期	專有名詞	A	13	8	9	4	heteronym	
 妙可適	藥名	A	12	4	9	2	heteronym	
 胃瘜肉	專有名詞	A	12	7	9	4	single	
@@ -680,7 +764,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 錐狀切除	專有名詞	A	11	5	9	3	heteronym	
 天仙液	藥名	A	10	4	9	3	heteronym	
 廓清術	專有名詞	A	10	3	9	2	single	
-癌伏妥	藥名	A,tfda	10	5	9	4	heteronym	
+癌伏妥	藥名	A,manual,tfda	10	5	9	4	heteronym	
 皮膚劃紋症	專有名詞	A	10	3	9	2	heteronym	
 福安源	藥名	A,tfda	10	4	9	3	single	
 腸造口手術	專有名詞	A	10	3	9	2	single	
@@ -693,13 +777,17 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 威博雋	藥名	model	9	4	9	4	heteronym	
 心氣虛	專有名詞	A	9	4	9	4	single	
 格列酮	藥名	A	9	3	9	3	single	
+癌自禦	藥名	manual,tfda	9	1	9	1	heteronym	cand
 雷射剜除	專有名詞	A	9	3	9	3	heteronym	
 斯斯鼻炎	藥名	tfda	2849	59	8	3	single	
+信樂	藥名	manual,tfda	1325	79	8	4	heteronym	cand
 骨板	專有名詞	model	955	49	8	4	heteronym	
 腿後肌	專有名詞	model	430	23	8	4	single	
+康膚	藥名	manual,tfda	374	65	8	6	single	cand
 伏冒熱飲	藥名	model	110	38	8	5	heteronym	
 採血針	專有名詞	model	32	21	8	6	heteronym	
-瑞倍適	藥名	tfda	31	15	8	4	single	
+速入眠	藥名	manual,tfda	32	18	8	4	single	cand
+瑞倍適	藥名	manual,tfda	31	15	8	4	single	
 腰背肌	專有名詞	A,naer	25	12	8	5	heteronym	
 產程遲滯	專有名詞	A	23	7	8	3	single	
 針傷科	專有名詞	A	23	13	8	4	single	
@@ -711,19 +799,20 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腸繞道	專有名詞	A	17	6	8	3	single	
 皮脂膜	專有名詞	A	16	10	8	5	heteronym	
 純音聽力檢查	專有名詞	A,model	16	10	8	5	heteronym	
-耐絞寧	藥名	A,model,tfda	16	9	8	4	single	
+耐絞寧	藥名	A,manual,model,tfda	16	9	8	4	single	
 腦腸軸	專有名詞	A	16	8	8	5	heteronym	
 蒸氣吸入	專有名詞	A,model	16	9	8	3	single	
 偽麻黃素	藥名	A	15	7	8	2	single	
 憂寧	藥名	A	15	8	8	4	single	
 抗敏藥	藥名	A	15	12	8	6	heteronym	
-永康緒	藥名	tfda	15	7	8	4	single	
+永康緒	藥名	manual,tfda	15	7	8	4	single	
 鉺雅鉻雷射	專有名詞	A	15	7	8	3	heteronym	
 食道發炎	專有名詞	A	15	10	8	5	heteronym	
 乙型阻斷劑	藥名	model	14	5	8	2	single	
 淋巴發炎	專有名詞	A	14	13	8	7	heteronym	
 管灌餵食	專有名詞	A	14	10	8	7	heteronym	
 美整外	專有名詞	A	14	6	8	3	single	
+注射用水	藥名	A,manual,tfda,wiki	13	9	8	4	heteronym	cand
 引流袋	專有名詞	A	12	6	8	2	single	
 放射碘治療	專有名詞	A	12	6	8	2	heteronym	
 栓塞術	專有名詞	A	12	9	8	6	heteronym	
@@ -737,6 +826,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 乳癌零期	專有名詞	A	10	4	8	2	heteronym	
 取栓術	專有名詞	A	10	4	8	3	single	
 噴立停	藥名	A,tfda	10	6	8	4	single	
+大塚安立復	藥名	manual,tfda	10	3	8	1	heteronym	cand
 巴瑞特氏食道	專有名詞	A,model	10	6	8	4	heteronym	
 微細血管	專有名詞	A	10	7	8	6	heteronym	
 耳鼻喉頭頸部	專有名詞	A	10	4	8	2	heteronym	
@@ -745,32 +835,39 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腹主動脈瘤	專有名詞	A,model	10	7	8	5	heteronym	
 舒喜滿	藥名	A	10	3	8	2	single	
 良性結節	專有名詞	A	10	4	8	2	heteronym	
-萬憂停	藥名	A,tfda	10	5	8	3	single	
+萬憂停	藥名	A,manual,tfda	10	5	8	3	single	
 速博新	藥名	A	10	6	8	4	single	
 顱薦療法	專有名詞	A	10	4	8	3	heteronym	
 右歸丸	藥名	A	9	6	8	5	single	
 困難氣道	專有名詞	A	9	3	8	2	heteronym	
+樂力靜	藥名	manual,tfda	9	2	8	1	heteronym	cand
 腸溶微粒	藥名	A,tfda	9	4	8	3	single	
+諾快寧	藥名	manual,tfda	9	4	8	3	single	cand
 超音波溶脂	專有名詞	A	9	4	8	3	heteronym	
 酷塑	專有名詞	A,model	9	3	8	2	single	
 降脂藥	藥名	A	9	4	8	3	heteronym	
+可易適泡沫	藥名	manual,tfda	8	4	8	4	heteronym	cand
 吸收止血棉	專有名詞	A	8	2	8	2	heteronym	
 善思達	藥名	A	8	2	8	2	heteronym	
-摩舒胃清	藥名	A,tfda	8	2	8	2	single	
+摩舒胃清	藥名	A,manual,tfda	8	2	8	2	single	
 根治術	專有名詞	A	8	5	8	5	single	
 溶離試驗	專有名詞	A	8	3	8	3	single	
-澤珂	藥名	A,tfda	8	3	8	3	single	
-移護寧	藥名	A,tfda	8	3	8	3	single	
+澤珂	藥名	A,manual,tfda	8	3	8	3	single	
+移護寧	藥名	A,manual,tfda	8	3	8	3	single	
 穴位貼敷	專有名詞	A	8	3	8	3	heteronym	
 肝外膽管癌	專有名詞	A	8	3	8	3	heteronym	
 腎益精	藥名	A	8	4	8	4	single	
 針劑化療	專有名詞	A	8	2	8	2	heteronym	
 骨鬆藥物	藥名	A	8	5	8	5	heteronym	
 黃烷醇	藥名	A	8	4	8	4	single	
+麗露	藥名	manual,tfda	1741	79	7	4	heteronym	cand
 檢疫期	專有名詞	naer	357	36	7	3	heteronym	
+泰嘉	藥名	manual,tfda	57	16	7	2	single	cand
+益康	藥名	manual,tfda	56	25	7	4	single	cand
+骨穩	藥名	manual,model,tfda	56	22	7	4	heteronym	cand
 胰島素針	專有名詞	model	41	18	7	3	single	
 腔室症候群	專有名詞	wiki	38	16	7	4	single	
-適尿通	藥名	tfda	34	14	7	2	single	
+適尿通	藥名	manual,tfda	34	14	7	2	single	
 腎氣丸	藥名	naer	26	11	7	4	single	
 護理巾	專有名詞	A	23	10	7	3	single	
 頸因性頭痛	專有名詞	A	23	12	7	3	heteronym	
@@ -789,6 +886,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 重症醫學部	專有名詞	A	18	10	7	4	heteronym	
 高頻熱凝	專有名詞	A	18	9	7	2	single	
 抽血健檢	專有名詞	A	17	11	7	5	heteronym	
+理脂	藥名	A,manual,tfda	17	10	7	5	single	cand
 人工腎	專有名詞	wiki	16	8	7	4	single	
 撒樂	藥名	A,tfda	16	9	7	3	heteronym	
 白痰	專有名詞	A	16	12	7	5	heteronym	
@@ -813,10 +911,10 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 宮入菌	藥名	A	12	10	7	5	single	
 急性冠心症	專有名詞	A	12	9	7	5	heteronym	
 抽胸水	專有名詞	A	12	9	7	4	heteronym	
-易思坦	藥名	A,tfda	12	8	7	3	heteronym	
+易思坦	藥名	A,manual,tfda	12	8	7	3	heteronym	
 洗鼻液	專有名詞	A	12	8	7	3	heteronym	
 腸溶膜衣錠	藥名	A	12	5	7	2	heteronym	
-斷血炎	藥名	A,tfda	11	5	7	3	heteronym	
+斷血炎	藥名	A,manual,tfda	11	5	7	3	heteronym	
 洗鼻劑	藥名	A	11	6	7	2	heteronym	
 穀維素	藥名	A	11	7	7	3	single	
 肛門指檢	專有名詞	A	11	8	7	4	single	
@@ -833,16 +931,17 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 痱子膏	藥名	A	10	6	7	3	heteronym	
 皮癬菌	專有名詞	A	10	7	7	4	heteronym	
 眼壓藥	藥名	A	10	7	7	4	heteronym	
-臨得隆	藥名	A,tfda	10	5	7	3	heteronym	
+臨得隆	藥名	A,manual,tfda	10	5	7	3	heteronym	
 辛夷散	藥名	wiki	10	5	7	3	heteronym	
 醣芯勝	藥名	A	10	3	7	2	heteronym	
 乾癬症	專有名詞	A	9	6	7	4	heteronym	
 偽膜	專有名詞	A	9	6	7	4	heteronym	
 半乳寡糖	藥名	A	9	4	7	3	single	
-妥富腦	藥名	tfda	9	4	7	2	single	
+吐寧	藥名	A,manual,tfda	9	8	7	6	heteronym	cand
+妥富腦	藥名	manual,tfda	9	4	7	2	single	
 威立鋒	藥名	A	9	3	7	2	single	
 擅立	藥名	A	9	4	7	3	single	
-新體睦	藥名	tfda	9	6	7	4	single	
+新體睦	藥名	manual,tfda	9	6	7	4	single	
 核醫藥物	藥名	A	9	5	7	3	heteronym	
 歐克胃	藥名	A,tfda	9	4	7	3	single	
 海福刀	專有名詞	A	9	7	7	5	single	
@@ -854,6 +953,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 骨鬆症	專有名詞	A	9	7	7	5	heteronym	
 上頷竇	專有名詞	A	8	3	7	2	heteronym	
 中效型	專有名詞	A,tfda	8	5	7	4	heteronym	
+優達平	藥名	A,manual,tfda	8	3	7	2	single	cand
 吞嚥復健	專有名詞	A	8	4	7	3	single	
 子宮內膜搔刮	專有名詞	A	8	6	7	5	heteronym	
 安敏健	藥名	A	8	3	7	2	single	
@@ -861,7 +961,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 後鼻神經阻斷	專有名詞	A	8	3	7	2	single	
 微創術	專有名詞	A	8	4	7	3	heteronym	
 急性關節炎	專有名詞	A	8	6	7	5	single	
-憂必晴	藥名	A,tfda	8	4	7	3	single	
+憂必晴	藥名	A,manual,tfda	8	4	7	3	single	
 插軟針	專有名詞	A	8	4	7	3	single	
 數藥盤	專有名詞	A	8	3	7	2	heteronym	
 早期療育評估	專有名詞	A	8	4	7	3	heteronym	
@@ -878,25 +978,31 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 食物過敏原檢測	專有名詞	model	8	3	7	2	heteronym	
 保鉀利尿劑	藥名	A	7	5	7	5	single	
 儷寶得	藥名	A	7	2	7	2	heteronym	
-惠立妥	藥名	A,model,tfda	7	4	7	4	single	
+惠立妥	藥名	A,manual,model,tfda	7	4	7	4	single	
 易舒錠	藥名	A	7	3	7	3	single	
-法瑪鎮	藥名	tfda	7	2	7	2	heteronym	
+法瑪鎮	藥名	manual,tfda	7	2	7	2	heteronym	
+當眠多	藥名	manual,tfda	7	2	7	2	heteronym	cand
 筆型胰島素	專有名詞	A	7	6	7	6	single	
 糖漿劑	藥名	A	7	2	7	2	heteronym	
+脈泰克	藥名	manual,tfda	7	5	7	5	heteronym	cand
 腸化生	專有名詞	A	7	5	7	5	heteronym	
 薑烯酚	藥名	A	7	2	7	2	single	
+賀疾妥	藥名	manual,tfda	7	1	7	1	single	cand
 輔舒酮	藥名	A,tfda	7	3	7	3	single	
 輸注速率	專有名詞	A,wiki	7	3	7	3	heteronym	
+達來	藥名	manual,tfda	2791	106	6	3	heteronym	cand
+利壓	藥名	manual,tfda	697	94	6	5	single	cand
+通舒	藥名	manual,tfda	99	38	6	5	single	cand
 香港腳藥膏	藥名	tfda	32	14	6	1	heteronym	
 阿茲海默氏症	專有名詞	model	28	20	6	5	heteronym	
 多囊腎	專有名詞	model	23	13	6	4	heteronym	
-異位寧	藥名	A,tfda	20	12	6	4	single	
+異位寧	藥名	A,manual,tfda	20	12	6	4	single	
 顫抖症	專有名詞	model	20	15	6	3	single	
 局部麻醉藥	藥名	A,wiki	19	17	6	5	heteronym	
 提肛運動	專有名詞	A	19	10	6	5	heteronym	
 敏樂	藥名	A,tfda	19	12	6	3	heteronym	
 抗鬱藥	藥名	A	18	10	6	3	heteronym	
-銳虎	藥名	A,tfda	18	10	6	2	heteronym	
+銳虎	藥名	A,manual,tfda	18	10	6	2	heteronym	
 插氣管內管	專有名詞	A	16	14	6	6	single	
 汗腺炎	專有名詞	A	16	9	6	4	heteronym	
 鈣加強錠	藥名	A	16	9	6	2	heteronym	
@@ -910,12 +1016,13 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 螯合鎂	藥名	A	13	6	6	3	single	
 百抑潰	藥名	A,model	12	7	6	3	heteronym	
 結核感染	專有名詞	A	12	9	6	5	heteronym	
-福避痛	藥名	A,tfda	11	6	6	4	single	
+益腹寧	藥名	manual,tfda	11	5	6	1	single	cand
+福避痛	藥名	A,manual,tfda	11	6	6	4	single	
 胃腸內科	專有名詞	A	11	10	6	5	single	
 骨肉癌	專有名詞	A	11	7	6	3	heteronym	
 鼻舒康	藥名	A	11	4	6	3	single	
 低血鎂	專有名詞	A	10	9	6	6	heteronym	
-使皮新	藥名	A,tfda	10	10	6	6	heteronym	
+使皮新	藥名	A,manual,tfda	10	10	6	6	heteronym	
 杏化乳膏	藥名	A	10	5	6	2	heteronym	
 淚管阻塞	專有名詞	A	10	8	6	5	heteronym	
 異體骨髓移植	專有名詞	A	10	6	6	2	heteronym	
@@ -925,7 +1032,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 腿筋膜	專有名詞	A	10	6	6	3	heteronym	
 顱內血管	專有名詞	A	10	8	6	4	heteronym	
 風濕性心臟病	專有名詞	A	10	8	6	4	single	
-克癇平	藥名	A,tfda	9	4	6	2	single	
+克癇平	藥名	A,manual,tfda	9	4	6	2	single	
 微整注射	專有名詞	A	9	6	6	4	heteronym	
 核子醫學部	專有名詞	A	9	6	6	3	heteronym	
 核醫檢查	專有名詞	A	9	7	6	4	heteronym	
@@ -937,23 +1044,26 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 鼻用噴液劑	藥名	tfda	9	5	6	4	heteronym	
 胃腸道基質瘤	專有名詞	A	8	6	6	4	heteronym	
 膽固醇結石	專有名詞	A	8	8	6	6	heteronym	
-舒美寧	藥名	A,tfda	8	4	6	2	single	
+舒美寧	藥名	A,manual,tfda	8	4	6	2	single	
 重粒子治療	專有名詞	A,model	8	3	6	2	heteronym	
 黏液便	專有名詞	A	8	4	6	2	heteronym	
 鼻腔鏡	專有名詞	A	8	6	6	4	single	
 停敏錠	藥名	A	7	3	6	2	single	
 咖啡牛奶斑	專有名詞	A	7	5	6	4	heteronym	
-導眠靜	藥名	A,model,tfda	7	4	6	3	heteronym	
+導眠靜	藥名	A,manual,model,tfda	7	4	6	3	heteronym	
 尿酮體	專有名詞	A	7	5	6	4	single	
-敏特思	藥名	A,tfda	7	3	6	2	heteronym	
+抑癌寧	藥名	manual,tfda	7	2	6	1	heteronym	cand
+敏特思	藥名	A,manual,tfda	7	3	6	2	heteronym	
 毛玻璃狀結節	專有名詞	A	7	3	6	2	heteronym	
 泰胃	藥名	A,tfda	7	5	6	4	single	
 瀉心湯	藥名	A	7	5	6	4	heteronym	
 痛停錠	藥名	A	7	3	6	2	single	
+益伏	藥名	manual,tfda	7	2	6	1	single	cand
 立適得	藥名	A	7	4	6	3	heteronym	
 紅癬	專有名詞	A	7	5	6	4	heteronym	
 腓腸神經	專有名詞	A	7	3	6	2	single	
 腸溶衣	藥名	A	7	3	6	2	heteronym	
+舒眠諾思	藥名	manual,tfda	7	3	6	2	heteronym	cand
 良性腺瘤	專有名詞	A	7	4	6	3	single	
 虛痰	專有名詞	A	7	3	6	2	single	
 表飛鳴樂散	藥名	A	7	3	6	2	heteronym	
@@ -961,6 +1071,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 鼻中膈成形	專有名詞	A	7	3	6	2	heteronym	
 伏炎快	藥名	A,tfda	6	2	6	2	single	
 內服液劑	藥名	A,tfda	6	2	6	2	heteronym	
+安樂普利諾	藥名	A,manual,tfda	6	3	6	3	heteronym	cand
 巴金森病	專有名詞	A	6	5	6	5	heteronym	
 恩特來錠	藥名	A	6	4	6	4	heteronym	
 慢性胰腺炎	專有名詞	A,wiki	6	3	6	3	single	
@@ -969,27 +1080,32 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 溶晶痛	藥名	A	6	3	6	3	single	
 濕痰	專有名詞	A	6	3	6	3	single	
 特索寧	藥名	A	6	4	6	4	single	
-皚膚美得	藥名	A,tfda	6	3	6	3	heteronym	
+皚膚美得	藥名	A,manual,tfda	6	3	6	3	heteronym	
 胃肉毒減重	專有名詞	A	6	2	6	2	heteronym	
 自付差額特材	專有名詞	A	6	2	6	2	heteronym	
 自費特材	專有名詞	A	6	2	6	2	single	
-艾胃逆服	藥名	A,tfda	6	2	6	2	heteronym	
+艾胃逆服	藥名	A,manual,tfda	6	2	6	2	heteronym	
 藥研所	專有名詞	A	6	3	6	3	heteronym	
 諾和隆	藥名	A	6	3	6	3	heteronym	
+億活	藥名	manual,tfda	175	39	5	3	single	cand
 益可膚	藥名	tfda	82	41	5	3	heteronym	
 九價疫苗	熱門	model	75	19	5	4	heteronym	
 縮水蘋果酸氯菲尼拉明	藥名	tfda	44	16	5	2	heteronym	
 尼古清	藥名	tfda	34	17	5	3	single	
 路易氏體失智症	專有名詞	model,wiki	31	15	5	4	heteronym	
 雙相情緒障礙	專有名詞	model	26	11	5	1	heteronym	
+膚麗	藥名	manual,tfda	23	7	5	1	heteronym	cand
+五合一疫苗	藥名	manual	22	11	5	2	single	cand
 心血管內科	專有名詞	wiki	22	13	5	3	heteronym	
 克補鋅	藥名	model	21	10	5	2	single	
 心室中膈缺損	專有名詞	model	20	14	5	3	heteronym	
+柔潔	藥名	manual,tfda	20	9	5	2	single	cand
+灼膚星	藥名	manual,tfda	19	9	5	3	single	cand
 腎移植手術	專有名詞	A	16	5	5	2	single	
 中醫骨傷科	專有名詞	A	15	8	5	3	heteronym	
 垂體瘤	專有名詞	wiki	15	10	5	3	single	
-必博寧	藥名	A,tfda	15	6	5	2	single	
-樂得美	藥名	A,tfda	15	11	5	3	heteronym	
+必博寧	藥名	A,manual,tfda	15	6	5	2	single	
+樂得美	藥名	A,manual,tfda	15	11	5	3	heteronym	
 殺精劑	藥名	wiki	15	10	5	3	heteronym	
 經期不規律	專有名詞	A	15	11	5	4	heteronym	
 腦部外傷	專有名詞	A	15	10	5	4	single	
@@ -997,6 +1113,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 心腎衰竭	專有名詞	A	14	12	5	5	heteronym	
 插胃管	專有名詞	A	14	10	5	4	single	
 肌筋膜炎	專有名詞	A	14	7	5	3	heteronym	
+舒痰	藥名	A,manual,tfda	14	5	5	4	single	cand
 鈣鎂片	藥名	model	14	9	5	3	single	
 雷射溶脂	專有名詞	A	14	7	5	3	heteronym	
 多發性肌炎	專有名詞	A	13	11	5	3	heteronym	
@@ -1029,34 +1146,42 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 兒童內科	專有名詞	A	8	7	5	4	heteronym	
 單純疱疹	專有名詞	A,model,wiki	8	5	5	3	heteronym	
 子宮內膜異位瘤	專有名詞	wiki	8	7	5	4	heteronym	
+摩舒益多	藥名	manual,tfda	8	4	5	2	heteronym	cand
 氣管狹窄	專有名詞	A	8	5	5	3	heteronym	
 腎切除	專有名詞	A	8	5	5	2	heteronym	
 膽管結石	專有名詞	A	8	5	5	2	heteronym	
-保骼麗	藥名	A,model,tfda	7	5	5	3	heteronym	
-富帝芬	藥名	A,tfda	7	5	5	3	single	
+鈣穩	藥名	A,manual,model,tfda	8	4	5	2	single	cand
+保骼麗	藥名	A,manual,model,tfda	7	5	5	3	heteronym	
+可樂必妥	藥名	manual,model,tfda	7	6	5	4	heteronym	cand
+富帝芬	藥名	A,manual,tfda	7	5	5	3	single	
 急性咽喉炎	專有名詞	A	7	4	5	2	heteronym	
 杞菊地黃丸	藥名	model,naer	7	6	5	4	heteronym	
 核醫部	專有名詞	A	7	5	5	3	single	
+樂癒痔	藥名	manual,tfda	7	4	5	3	heteronym	cand
 生殖器疱疹	專有名詞	model,wiki	7	4	5	2	single	
 癌胚抗原	專有名詞	model,wiki	7	4	5	2	heteronym	
+福祿安	藥名	A,manual,tfda	7	4	5	2	single	cand
 羥丙基甲基纖維素	藥名	tfda	7	4	5	3	heteronym	
 肝壞死	專有名詞	A	7	5	5	4	single	
-脂妙清	藥名	A,tfda	7	5	5	3	single	
+脂妙清	藥名	A,manual,tfda	7	5	5	3	single	
 腮腺瘤	專有名詞	A	7	4	5	2	single	
 膿性分泌物	專有名詞	A	7	3	5	2	heteronym	
 蘭德仕	藥名	model,tfda	7	5	5	3	single	
 雙極電刀	專有名詞	A	7	5	5	3	single	
 麗歐迅	藥名	A	7	4	5	2	heteronym	
 麻醉插管	專有名詞	A	7	5	5	3	single	
-保衛康治潰樂	藥名	tfda	6	4	5	3	heteronym	
+保衛康治潰樂	藥名	manual,tfda	6	4	5	3	heteronym	
 優泌樂	藥名	tfda	6	3	5	2	heteronym	
 咳寧	藥名	A,model,tfda	6	3	5	2	heteronym	
+妥寧	藥名	manual,tfda	6	4	5	3	single	cand
 微晶纖維素	藥名	A	6	3	5	2	single	
+心利正	藥名	manual,tfda	6	4	5	3	heteronym	cand
 急尿感	專有名詞	A	6	4	5	3	single	
 急性濕疹	專有名詞	A	6	3	5	2	single	
 恢甲清	藥名	A	6	3	5	2	single	
+息咳	藥名	manual,tfda	6	3	5	2	heteronym	cand
 新陳代謝內科	專有名詞	A	6	3	5	2	heteronym	
-柔速瑞	藥名	model,tfda	6	4	5	3	single	
+柔速瑞	藥名	manual,model,tfda	6	4	5	3	single	
 橙皮素	藥名	A	6	3	5	2	single	
 步態訓練	專有名詞	model	6	3	5	2	single	
 漾麗	藥名	A	6	3	5	2	heteronym	
@@ -1065,6 +1190,7 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 瘍寧	藥名	A,tfda	6	3	5	2	single	
 眼用藥膏	藥名	A	6	3	5	2	heteronym	
 磺胺銀	藥名	A	6	3	5	2	single	
+耐比洛	藥名	manual,tfda	6	2	5	1	heteronym	cand
 肝結節	專有名詞	A	6	4	5	3	heteronym	
 肺肋膜	專有名詞	A	6	3	5	2	heteronym	
 胃逆舒	藥名	A,tfda	6	4	5	3	single	
@@ -1072,71 +1198,136 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 藥膠布	專有名詞	A	6	4	5	3	heteronym	
 藻精蛋白	藥名	A	6	4	5	3	heteronym	
 調和氣血	專有名詞	naer	6	4	5	3	heteronym	
-達衛眠	藥名	A,tfda	6	3	5	2	single	
+達衛眠	藥名	A,manual,tfda	6	3	5	2	single	
 醫療特材	專有名詞	A	6	4	5	3	single	
 醫美針劑	藥名	A,model	6	3	5	2	single	
 鈥雷射	專有名詞	A	6	4	5	3	heteronym	
+麥格斯口服	藥名	manual,tfda	6	2	5	1	single	cand
 二室模式	專有名詞	A	5	2	5	2	heteronym	
+令癌莎	藥名	manual,tfda	5	1	5	1	heteronym	cand
+優足達	藥名	manual,tfda	5	3	5	3	heteronym	cand
 克廷膚	藥名	tfda	5	2	5	2	single	
 動脈栓塞術	專有名詞	A	5	4	5	4	heteronym	
+可化凝	藥名	manual,tfda	5	5	5	5	heteronym	cand
+喜洛緩釋微粒	藥名	manual,tfda	5	2	5	2	single	cand
 多寧錠	藥名	A	5	2	5	2	heteronym	
 奇應丸	藥名	A	5	3	5	3	heteronym	
 尼古丁戒菸藥	藥名	A	5	3	5	3	heteronym	
 山奈酚	藥名	A	5	3	5	3	heteronym	
+愛斯萬	藥名	manual,tfda	5	1	5	1	single	cand
 愛益膚	藥名	A	5	3	5	3	single	
 攝護腺剜除	專有名詞	A	5	4	5	4	single	
 攝護腺根除術	專有名詞	A	5	3	5	3	single	
 新斯狄明	藥名	A	5	2	5	2	single	
+普樂可復	藥名	manual,tfda	5	3	5	3	heteronym	cand
 泛酸鈣	藥名	tfda	5	3	5	3	single	
-瑪爾胰	藥名	A,tfda	5	3	5	3	single	
+瑪爾胰	藥名	A,manual,tfda	5	3	5	3	single	
 甲鈷胺	藥名	A,tfda,wiki	5	3	5	3	heteronym	
-癒吐寧	藥名	A,tfda	5	5	5	5	heteronym	
+癒吐寧	藥名	A,manual,tfda	5	5	5	5	heteronym	
+益可寧	藥名	manual,tfda	5	4	5	4	heteronym	cand
 眼用製劑	藥名	A	5	2	5	2	single	
 繼發感染	專有名詞	A	5	3	5	3	single	
 肝切片檢查	專有名詞	A	5	3	5	3	heteronym	
 胃出口	專有名詞	A	5	4	5	4	single	
 胃淋巴癌	專有名詞	A	5	3	5	3	heteronym	
 腋窩淋巴結	專有名詞	A	5	3	5	3	heteronym	
-舒得夢	藥名	A,tfda	5	2	5	2	heteronym	
-艾敏釋鼻用噴液懸浮劑	藥名	tfda	5	3	5	3	heteronym	
+舒得夢	藥名	A,manual,tfda	5	2	5	2	heteronym	
+艾敏釋鼻用噴液懸浮劑	藥名	manual,tfda	5	3	5	3	heteronym	
 蘆薈素	藥名	A	5	3	5	3	single	
+賜腦清	藥名	manual,tfda	5	1	5	1	heteronym	cand
 鋅軟膏	藥名	A	5	4	5	4	single	
+頓安膚	藥名	manual,tfda	5	2	5	2	single	cand
 驅之敏	藥名	A,tfda	5	2	5	2	single	
 鼻咽腫瘤	專有名詞	A	5	3	5	3	heteronym	
+東健	藥名	manual,tfda	2128	61	4	3	single	cand
+信華	藥名	manual,tfda	1216	77	4	3	heteronym	cand
+和寧	藥名	manual,tfda	874	68	4	4	heteronym	cand
 治則	專有名詞	naer	315	58	4	4	single	
 驗便	口語	model	190	62	4	4	heteronym	
+若寧	藥名	manual,tfda	111	34	4	2	heteronym	cand
 蜜製	專有名詞	naer	85	24	4	4	single	
 排卵試紙	專有名詞	model,wiki	78	16	4	2	single	
 新冠藥	口語	model	74	13	4	2	heteronym	
 毒血症	專有名詞	model	66	19	4	4	heteronym	
-戒必適	藥名	tfda	48	15	4	2	single	
+安可坦	藥名	manual,tfda	56	3	4	1	heteronym	cand
+樂眠	藥名	manual,tfda	50	18	4	3	heteronym	cand
+戒必適	藥名	manual,tfda	48	15	4	2	single	
 斯斯感冒	藥名	tfda	45	26	4	3	single	
+安心平	藥名	manual,tfda	41	27	4	2	single	cand
 雷射除痣	專有名詞	model	29	14	4	3	heteronym	
 胎盤早期剝離	專有名詞	model,wiki	26	10	4	2	heteronym	
 雙相情緒障礙症	專有名詞	model	21	8	4	1	heteronym	
+骨力強	藥名	manual,tfda	21	3	4	2	heteronym	cand
 普拿疼伏冒	藥名	tfda	20	11	4	2	single	
 近視控制	專有名詞	model	19	13	4	4	single	
 插鼻管	口語	model	18	12	4	2	single	
 甲狀腺功能亢進症	專有名詞	wiki	18	8	4	2	single	
-得舒特	藥名	tfda	17	6	4	2	heteronym	
+得舒特	藥名	manual,tfda	17	6	4	2	heteronym	
 金匱腎氣丸	藥名	model	17	6	4	3	single	
+痰止	藥名	manual,tfda	16	10	4	3	single	cand
 色素痣	專有名詞	model	13	7	4	3	single	
+喜癒痔	藥名	manual,tfda	12	8	4	3	single	cand
 陪病證	專有名詞	model	12	9	4	4	single	
 克氏症	專有名詞	model	11	6	4	2	heteronym	
+利癌	藥名	manual,tfda	11	6	4	1	heteronym	cand
+得百利寧	藥名	manual,tfda	11	8	4	3	heteronym	cand
 腦下垂體瘤	專有名詞	model	11	8	4	3	heteronym	
 腺病毒感染	專有名詞	model,wiki	11	9	4	4	single	
-基利克	藥名	model,tfda	10	6	4	2	single	
-易週糖	藥名	tfda	10	9	4	4	single	
+基利克	藥名	manual,model,tfda	10	6	4	2	single	
+易週糖	藥名	manual,tfda	10	9	4	4	single	
 環孢靈	藥名	tfda	10	5	4	4	single	
+暢力	藥名	manual,tfda	8	6	4	2	single	cand
+鹽酸四環素	藥名	manual,tfda	8	6	4	3	single	cand
+優力康	藥名	manual,tfda	7	4	4	2	single	cand
+敵芬尼朵	藥名	manual,tfda	7	4	4	2	heteronym	cand
+舒脈康	藥名	manual,tfda	7	4	4	2	heteronym	cand
+艾歐復隆	藥名	manual,tfda	7	4	4	2	heteronym	cand
+金吉胃福適	藥名	manual,tfda	7	4	4	2	single	cand
+普服芬	藥名	manual,tfda	6	5	4	3	single	cand
+瘡寧	藥名	manual,tfda	6	3	4	2	single	cand
+秋水仙鹼片	藥名	manual,tfda	6	4	4	2	heteronym	cand
+舒寧必朗	藥名	manual,tfda	6	4	4	2	single	cand
+褐黴素	藥名	manual,tfda	6	4	4	2	single	cand
+卡貝滋	藥名	manual,tfda	5	2	4	1	heteronym	cand
+安保美喜	藥名	manual,tfda	5	3	4	2	single	cand
+恩疼停	藥名	manual,tfda	5	2	4	1	single	cand
+截剋瘤	藥名	manual,tfda	5	3	4	2	single	cand
+抗特慮	藥名	manual,tfda	5	2	4	1	single	cand
+金碘藥水	藥名	manual,tfda	5	2	4	1	heteronym	cand
+信保欣	藥名	manual,tfda	4	1	4	1	heteronym	cand
+優列扶	藥名	manual,tfda	4	3	4	3	single	cand
+優庫利暖	藥名	manual,tfda	4	2	4	2	single	cand
+合必爽	藥名	manual,tfda	4	3	4	3	single	cand
+喜必福	藥名	manual,tfda	4	4	4	4	single	cand
+嗎啡長效	藥名	manual,tfda	4	2	4	2	heteronym	cand
+安膚樂	藥名	manual,tfda	4	3	4	3	heteronym	cand
+易克黴	藥名	manual,tfda	4	2	4	2	single	cand
+服利寧	藥名	manual,tfda	4	3	4	3	single	cand
+滅必治	藥名	manual,tfda	4	1	4	1	single	cand
+理思必妥內服液劑	藥名	manual,tfda	4	1	4	1	heteronym	cand
 甲氧氯普胺	藥名	model,wiki	4	1	4	1	heteronym	
+癌必定	藥名	manual,tfda	4	1	4	1	heteronym	cand
+脫蒙治	藥名	manual	4	3	4	3	single	cand
+艾斯美特延釋	藥名	manual	4	1	4	1	heteronym	cand
+降保適	藥名	manual,tfda	4	1	4	1	heteronym	cand
+活甲	藥名	manual,tfda	2381	36	3	2	single	cand
+思敏	藥名	manual,tfda	640	71	3	3	heteronym	cand
+律平	藥名	manual,tfda	637	84	3	3	single	cand
+安壓	藥名	manual,tfda	358	58	3	3	single	cand
 筋傷	專有名詞	naer	223	33	3	2	single	
+速備	藥名	manual,tfda	159	46	3	3	single	cand
 辣椒膏	藥名	tfda	138	38	3	3	single	
 斯斯保肝	藥名	tfda	114	34	3	2	single	
+克暈	藥名	manual,tfda	110	15	3	2	heteronym	cand
 生物相似藥	藥名	wiki	89	4	3	1	heteronym	
 富維他	藥名	tfda	78	16	3	2	single	
-必利勁	藥名	tfda	52	13	3	3	heteronym	
+必利勁	藥名	manual,tfda	52	13	3	3	heteronym	
 俏正美	藥名	tfda	43	10	3	2	heteronym	
+保諾	藥名	manual,tfda	32	21	3	2	single	cand
+寧適	藥名	manual,tfda	32	18	3	2	single	cand
+脈平	藥名	manual	27	20	3	2	heteronym	cand
 透納氏症	專有名詞	model	23	9	3	1	heteronym	
+日本腦炎疫苗	藥名	manual,wiki	21	10	3	2	single	cand
 醫用酒精	專有名詞	wiki	20	14	3	1	single	
 兒童近視	專有名詞	model	19	12	3	2	heteronym	
 庫欣氏症	專有名詞	model	18	13	3	3	heteronym	
@@ -1145,45 +1336,213 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 胃袖狀切除	專有名詞	model	13	4	3	2	heteronym	
 柳菩林	藥名	model	12	6	3	2	single	
 庫欣氏症候群	專有名詞	model	11	7	3	3	heteronym	
-止膿敏	藥名	tfda	11	6	3	2	single	
+止膿敏	藥名	manual,tfda	11	6	3	2	single	
 傳染性軟疣	專有名詞	model	10	4	3	3	heteronym	
+膚肯	藥名	manual,tfda	10	9	3	2	single	cand
+安普諾維	藥名	manual,tfda	9	4	3	3	single	cand
+懷特血寶	藥名	manual,tfda	8	5	3	2	heteronym	cand
+瑰樂平	藥名	manual,tfda	8	3	3	1	heteronym	cand
 足陽明胃經	專有名詞	naer	8	6	3	3	heteronym	
+克菸	藥名	manual,tfda	7	7	3	3	single	cand
+意妥明	藥名	manual,tfda	7	5	3	2	heteronym	cand
+普維拉	藥名	manual,tfda	7	3	3	1	single	cand
+喜繽果	藥名	manual,tfda	6	5	3	2	single	cand
+愛舒疼	藥名	manual,tfda	6	5	3	2	single	cand
+舒肉筋新	藥名	manual,tfda	6	5	3	2	single	cand
+愛憶欣	藥名	manual,model,tfda	5	5	3	3	single	cand
 戊二醛	藥名	wiki	5	3	3	1	single	
+腸必寧	藥名	manual,tfda	5	5	3	3	single	cand
+雅脈	藥名	manual	5	5	3	3	heteronym	cand
+健得靜	藥名	manual,tfda	4	3	3	2	heteronym	cand
+優潔通	藥名	manual,tfda	4	4	3	3	single	cand
+妙化肝	藥名	manual,tfda	4	3	3	2	heteronym	cand
+妥美亭	藥名	manual,tfda	4	2	3	1	single	cand
+安西諾隆	藥名	manual,tfda	4	3	3	2	heteronym	cand
+得緒安	藥名	manual,tfda	4	2	3	1	heteronym	cand
+愛特淚	藥名	manual,tfda	4	3	3	2	single	cand
+普力多寧	藥名	manual,tfda	4	2	3	1	heteronym	cand
+淚膜眼藥膏	藥名	manual,tfda	4	2	3	1	heteronym	cand
 益斯得	藥名	manual,tfda	4	2	3	1	heteronym	pin
+開恩達命	藥名	manual,tfda	4	3	3	2	single	cand
+韋立得	藥名	manual,model,tfda	4	3	3	2	heteronym	cand
+鹽酸嗎啡	藥名	manual,tfda	4	2	3	1	heteronym	cand
+麗歐迅外用	藥名	manual	4	2	3	1	heteronym	cand
+亞伯杉	藥名	manual,tfda	3	1	3	1	heteronym	cand
 伊馬替尼	藥名	tfda,wiki	3	2	3	2	single	
+伴樂娜	藥名	manual,tfda	3	2	3	2	heteronym	cand
+冠達悅歐樂	藥名	manual	3	3	3	3	heteronym	cand
+去癌達	藥名	manual,tfda	3	2	3	2	heteronym	cand
+可舒炎	藥名	manual,tfda	3	3	3	3	heteronym	cand
+威洛速	藥名	manual,tfda	3	2	3	2	single	cand
+安保抗憂	藥名	manual,tfda	3	1	3	1	single	cand
+帕金鎮	藥名	manual,tfda	3	2	3	2	single	cand
+愛乳適	藥名	manual,tfda	3	1	3	1	single	cand
+愛特敏	藥名	manual,tfda	3	2	3	2	single	cand
+拜瑞妥	藥名	manual,model,tfda	3	3	3	3	single	cand
+普栓達	藥名	manual,model,tfda	3	3	3	3	single	cand
+柔靈平	藥名	manual,tfda	3	1	3	1	single	cand
+欣銳擇	藥名	manual,tfda	3	1	3	1	single	cand
+瑞復美	藥名	manual,tfda	3	2	3	2	single	cand
+百適歐	藥名	manual,tfda	3	2	3	2	single	cand
+硫酸嗎啡	藥名	manual,tfda	3	1	3	1	heteronym	cand
+福退癌	藥名	manual,tfda	3	1	3	1	heteronym	cand
+福錄喜	藥名	manual,tfda	3	2	3	2	single	cand
+糖德仕	藥名	manual,tfda	3	2	3	2	single	cand
+維他命乙	藥名	manual,tfda	3	2	3	2	single	cand
+維他命乙丙複合	藥名	manual,tfda	3	2	3	2	single	cand
+諾曼癌素	藥名	manual,tfda	3	1	3	1	heteronym	cand
+賜福力欣	藥名	manual,tfda	3	3	3	3	heteronym	cand
+鎮咳祛痰	藥名	manual,tfda	3	3	3	3	heteronym	cand
+鹽酸二苯胺明	藥名	manual,tfda	3	2	3	2	single	cand
+解麻	藥名	manual,tfda	314	69	2	2	heteronym	cand
+達珂	藥名	manual,tfda	245	9	2	1	single	cand
+順通	藥名	manual,tfda	224	69	2	2	single	cand
+雅若	藥名	manual,tfda	118	20	2	1	heteronym	cand
+維健	藥名	manual,tfda	111	25	2	2	single	cand
+思麗安	藥名	manual,tfda	78	12	2	1	heteronym	cand
+速淨	藥名	manual,tfda	77	28	2	2	single	cand
+諾壓	藥名	manual,tfda	58	26	2	1	single	cand
+欣樂	藥名	manual,tfda	32	17	2	1	heteronym	cand
 蜘蛛網膜下腔出血	專有名詞	model	30	11	2	2	heteronym	
 火邪	專有名詞	naer	28	12	2	2	single	
 扁平疣	專有名詞	model	27	12	2	2	heteronym	
 胸椎骨	專有名詞	naer	26	17	2	2	heteronym	
 克倫特羅	藥名	wiki	24	12	2	2	single	
 小胖威利症	專有名詞	model	23	14	2	1	heteronym	
+治善	藥名	manual,tfda	23	12	2	1	single	cand
 斯斯感冒膠囊	藥名	model	22	16	2	2	single	
+甘草止咳水	藥名	manual,tfda	22	13	2	1	heteronym	cand
+林格氏	藥名	manual,tfda	18	12	2	2	heteronym	cand
 林格氏液	藥名	wiki	16	12	2	2	heteronym	
 叢發性頭痛	專有名詞	model	15	7	2	2	heteronym	
-德利能	藥名	tfda	15	6	2	1	single	
+德利能	藥名	manual,tfda	15	6	2	1	single	
 副木固定	專有名詞	model	14	11	2	2	single	
+安平靜	藥名	manual,tfda	13	8	2	1	single	cand
 皮下氣腫	專有名詞	wiki	13	11	2	1	heteronym	
 衰弱症	專有名詞	model	12	11	2	2	heteronym	
 乳酸林格氏液	藥名	wiki	11	9	2	2	heteronym	
+樂孕	藥名	manual,tfda	11	8	2	1	heteronym	cand
+舒穩	藥名	manual,tfda	11	6	2	1	single	cand
 骨軟骨炎	專有名詞	wiki	11	7	2	1	heteronym	
+必瑞	藥名	manual,tfda	10	7	2	1	single	cand
 複方甘草	藥名	tfda	10	9	2	2	single	
+杏化潤愛麗霜	藥名	manual,tfda	9	3	2	2	heteronym	cand
+冠欣	藥名	manual,tfda	8	7	2	1	heteronym	cand
+可立信	藥名	manual,tfda	6	3	2	1	heteronym	cand
+羅莎疼	藥名	manual,tfda	6	4	2	1	heteronym	cand
+麻腫消	藥名	manual,tfda	6	3	2	1	single	cand
+憶思能	藥名	manual,model,tfda	5	5	2	2	heteronym	cand
+第八凝血因子	藥名	manual,tfda,wiki	5	5	2	2	heteronym	cand
+紅黴素眼藥膏	藥名	manual,tfda	5	5	2	2	heteronym	cand
+麥敏	藥名	manual,tfda	5	5	2	2	single	cand
+保濕康	藥名	manual	4	4	2	2	single	cand
 嗜中性白血球低下	專有名詞	wiki	4	3	2	1	heteronym	
+易克痛	藥名	manual,tfda	4	4	2	2	single	cand
+百賜益	藥名	manual,tfda	4	4	2	2	heteronym	cand
+皮大夫	藥名	manual,tfda	4	3	2	1	heteronym	cand
+立除痛	藥名	manual,tfda	4	4	2	2	single	cand
+醣祿	藥名	manual,tfda	4	2	2	1	single	cand
+鉀補	藥名	manual,tfda	4	4	2	2	single	cand
+佩你安	藥名	manual,tfda	3	2	2	1	single	cand
+克多炎	藥名	manual,tfda	3	3	2	2	heteronym	cand
+加斯克兒	藥名	manual,tfda	3	3	2	2	heteronym	cand
+安心平腸溶微粒	藥名	manual,tfda	3	2	2	1	single	cand
+怡妥	藥名	manual,tfda	3	2	2	1	single	cand
+恩排糖	藥名	manual,model,tfda	3	2	2	1	single	cand
+息咳寧	藥名	manual,tfda	3	3	2	2	heteronym	cand
+抗濾兒	藥名	manual,tfda	3	3	2	2	heteronym	cand
+普膚	藥名	manual,tfda	3	3	2	2	single	cand
+樂平片	藥名	manual,tfda	3	3	2	2	heteronym	cand
 樂比克	藥名	manual,tfda	3	3	2	2	heteronym	pin
+清立飄	藥名	manual,tfda	3	3	2	2	single	cand
+滅咳康	藥名	manual,tfda	3	2	2	1	heteronym	cand
+熱威樂素	藥名	manual,tfda	3	2	2	1	heteronym	cand
+益穩挺	藥名	manual,tfda	3	3	2	2	single	cand
+眼百適	藥名	manual	3	3	2	2	single	cand
+祛疹易	藥名	manual,tfda	3	2	2	1	single	cand
+立達賜康	藥名	manual	3	3	2	2	heteronym	cand
+老虎黴素	藥名	manual,tfda	3	3	2	2	heteronym	cand
+艾黴素	藥名	manual,tfda	3	2	2	1	heteronym	cand
 蘇拉通	藥名	manual,tfda	3	2	2	1	single	pin
+補斯可胖	藥名	manual,tfda	3	2	2	1	heteronym	cand
+諾安命	藥名	manual,tfda	3	3	2	2	single	cand
+賀癌寧	藥名	manual,tfda	3	2	2	1	heteronym	cand
+賽倍達	藥名	manual,tfda	3	2	2	1	single	cand
+銳思定	藥名	manual,tfda	3	3	2	2	heteronym	cand
+除癲達	藥名	manual,tfda	3	3	2	2	single	cand
+伏糖	藥名	manual,tfda	2	1	2	1	single	cand
+伯基腸溶微粒	藥名	manual,tfda	2	1	2	1	heteronym	cand
+備思復	藥名	manual,tfda	2	1	2	1	heteronym	cand
+優泌樂筆	藥名	manual,tfda	2	1	2	1	heteronym	cand
+力得微脂體	藥名	manual,tfda	2	1	2	1	heteronym	cand
+加斯朗	藥名	manual,tfda	2	2	2	2	single	cand
+勝克壓	藥名	manual,tfda	2	2	2	2	heteronym	cand
+卓定康	藥名	manual,tfda	2	2	2	2	single	cand
+卓弗蘭	藥名	manual,tfda	2	1	2	1	single	cand
+可利新	藥名	manual,tfda	2	2	2	2	heteronym	cand
+可悅您	藥名	manual,model,tfda	2	1	2	1	heteronym	cand
+喘敏	藥名	manual,tfda	2	2	2	2	single	cand
+嘔可舒	藥名	manual,tfda	2	1	2	1	heteronym	cand
+坦沛思	藥名	manual,tfda	2	2	2	2	heteronym	cand
+壓達能	藥名	manual,tfda	2	2	2	2	single	cand
+委丹扎	藥名	manual,tfda	2	2	2	2	heteronym	cand
+安汀復	藥名	manual,tfda	2	2	2	2	single	cand
+安蒙西林	藥名	manual,tfda	2	2	2	2	heteronym	cand
+富泌舒	藥名	manual	2	1	2	1	heteronym	cand
+富泌舒痰	藥名	manual,tfda	2	1	2	1	heteronym	cand
+帕登長效	藥名	manual,tfda	2	1	2	1	heteronym	cand
+得原緒	藥名	manual,tfda	2	1	2	1	heteronym	cand
+得膚寧	藥名	manual,tfda	2	1	2	1	heteronym	cand
+愛得寶外用撒布	藥名	manual,tfda	2	1	2	1	heteronym	cand
+捷抑炎	藥名	manual,tfda	2	2	2	2	single	cand
+擊癌利	藥名	manual,tfda	2	1	2	1	heteronym	cand
+斥消靈	藥名	manual,tfda	2	2	2	2	single	cand
+易得平	藥名	manual,tfda	2	1	2	1	heteronym	cand
+普力馬林	藥名	manual,tfda	2	2	2	2	single	cand
+普吉華	藥名	manual,tfda	2	1	2	1	heteronym	cand
+樂息伴	藥名	manual,tfda	2	2	2	2	heteronym	cand
+欣膝亞	藥名	manual,tfda	2	2	2	2	heteronym	cand
+滅殺除炎	藥名	manual,tfda	2	1	2	1	heteronym	cand
+燙膚舒	藥名	manual,tfda	2	2	2	2	single	cand
 環磷醯胺	藥名	tfda,wiki	2	1	2	1	heteronym	
+硫胺明	藥名	manual,tfda	2	2	2	2	single	cand
+磷平	藥名	manual,tfda	2	2	2	2	single	cand
+穩舒眠	藥名	manual,tfda	2	2	2	2	single	cand
+維必施	藥名	manual,tfda	2	1	2	1	single	cand
+肚倍朗	藥名	manual,tfda	2	1	2	1	heteronym	cand
+臨得隆維膚水溶性	藥名	manual,tfda	2	1	2	1	heteronym	cand
+諾胰保諾特筆	藥名	manual	2	1	2	1	single	cand
+賀樂維	藥名	manual,tfda	2	1	2	1	heteronym	cand
+速必舒	藥名	manual,tfda	2	2	2	2	single	cand
+顫立靜	藥名	manual,tfda	2	1	2	1	single	cand
+鹽酸四環素眼藥膏	藥名	manual,tfda	2	1	2	1	heteronym	cand
+富能	藥名	manual,tfda	388	56	1	1	single	cand
+仙派	藥名	manual,tfda	165	26	1	1	single	cand
+易靜	藥名	manual,tfda	157	50	1	1	single	cand
 亡陰	專有名詞	naer	139	26	1	1	heteronym	
 和解法	專有名詞	naer	138	50	1	1	heteronym	
+喜普	藥名	manual,tfda	132	29	1	1	single	cand
+類克	藥名	manual,tfda	99	28	1	1	single	cand
+速必一	藥名	manual,tfda	94	9	1	1	single	cand
 火病	專有名詞	wiki	74	25	1	1	single	
+格比平	藥名	manual,tfda	51	24	1	1	heteronym	cand
 聲帶結節	專有名詞	model	43	11	1	1	heteronym	
 扭挫傷	專有名詞	model	32	7	1	1	single	
+施舒	藥名	manual,tfda	30	14	1	1	single	cand
+欣坦	藥名	manual,tfda	28	11	1	1	single	cand
+得保命	藥名	manual,tfda	25	12	1	1	heteronym	cand
 甘露飲	藥名	model	25	12	1	1	heteronym	
+拾憶	藥名	manual,tfda	22	9	1	1	heteronym	cand
 飲證	專有名詞	naer	21	16	1	1	heteronym	
-佳糖維	藥名	model,tfda	20	6	1	1	single	
+佳糖維	藥名	manual,model,tfda	20	6	1	1	single	
+波賽特	藥名	manual,tfda	20	6	1	1	heteronym	cand
 綠的藥皂	藥名	tfda	19	12	1	1	heteronym	
-落建生髮	藥名	tfda	19	10	1	1	heteronym	
+落建生髮	藥名	manual,tfda	19	10	1	1	heteronym	
 頸肩背	專有名詞	tfda	18	14	1	1	heteronym	
 尿道下裂	專有名詞	wiki	16	7	1	1	heteronym	
+心安寧	藥名	manual,tfda	16	10	1	1	single	cand
 撕脫性骨折	專有名詞	wiki	16	7	1	1	heteronym	
+可樂平	藥名	manual,tfda	15	11	1	1	heteronym	cand
 胃腸錠	藥名	model	15	7	1	1	single	
 胃達樂	藥名	tfda	15	7	1	1	heteronym	
 烏雞白鳳丸	藥名	naer	14	8	1	1	heteronym	
@@ -1193,36 +1552,1668 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 奇黴素	藥名	tfda,wiki	12	5	1	1	heteronym	
 法半夏	藥名	naer	12	4	1	1	heteronym	
 軟骨發育不全症	專有名詞	wiki	12	5	1	1	heteronym	
+醫用氧氣	藥名	manual	12	6	1	1	single	cand
 普拿疼肌立	藥名	tfda	11	11	1	1	single	
 痠痛噴劑	藥名	model	11	5	1	1	single	
+兆科	藥名	manual,tfda	10	5	1	1	single	cand
+利肺	藥名	manual,tfda	10	9	1	1	single	cand
 鼻窒	專有名詞	wiki	10	7	1	1	single	
+倍拉維	藥名	manual,model,tfda	8	2	1	1	single	cand
+杏銀	藥名	manual,tfda	8	8	1	1	single	cand
+益欣	藥名	manual,tfda	8	5	1	1	single	cand
+優糖	藥名	manual,tfda	7	7	1	1	single	cand
+欣娜	藥名	manual,tfda	7	5	1	1	heteronym	cand
+佑汝	藥名	manual,tfda	6	4	1	1	single	cand
+服爾眠	藥名	manual,tfda	6	5	1	1	single	cand
+礙沙	藥名	manual,tfda	6	6	1	1	single	cand
+福適佳	藥名	manual,model,tfda	6	4	1	1	single	cand
+莫比克	藥名	manual,tfda	6	4	1	1	heteronym	cand
+倍鬆	藥名	manual,tfda	5	4	1	1	single	cand
+硫酸阿托品	藥名	manual,tfda	5	4	1	1	heteronym	cand
+舒貝	藥名	manual,tfda	5	4	1	1	single	cand
+利飛亞	藥名	manual,tfda	4	3	1	1	heteronym	cand
+寧康口內膠	藥名	manual,tfda	4	3	1	1	single	cand
+彌鬱停	藥名	manual,tfda	4	2	1	1	single	cand
+美克糖	藥名	manual,tfda	4	2	1	1	single	cand
+蒙得莎	藥名	manual,tfda	4	3	1	1	heteronym	cand
 酯酶抑制劑	藥名	tfda	4	4	1	1	single	
 側支循環	專有名詞	wiki	3	3	1	1	heteronym	
+安保思樂	藥名	manual,tfda	3	3	1	1	heteronym	cand
+富利瀉	藥名	manual,tfda	3	2	1	1	single	cand
+愛樂康	藥名	manual,tfda	3	3	1	1	heteronym	cand
+敏立舒	藥名	manual,tfda	3	3	1	1	single	cand
+普威隆碘	藥名	manual,tfda	3	3	1	1	single	cand
+替你憂	藥名	manual,tfda	3	2	1	1	single	cand
+欣普尼	藥名	manual,tfda	3	2	1	1	single	cand
+瑪舒可	藥名	manual,tfda	3	3	1	1	heteronym	cand
+磷酸可待因	藥名	manual,tfda	3	2	1	1	heteronym	cand
+維妮娜	藥名	manual,tfda	3	3	1	1	heteronym	cand
+舒喘	藥名	manual,tfda	3	3	1	1	single	cand
+舒發泰	藥名	manual,model,tfda	3	2	1	1	single	cand
+補斯可伴	藥名	manual,tfda	3	2	1	1	heteronym	cand
+視舒坦人工淚	藥名	manual,tfda	3	3	1	1	single	cand
+飛敏耐	藥名	manual,tfda	3	3	1	1	single	cand
+黴飛	藥名	manual,tfda	3	2	1	1	single	cand
+依莫瀉	藥名	manual,tfda	2	2	1	1	single	cand
+健仕	藥名	manual,tfda	2	2	1	1	single	cand
+僕樂彼	藥名	manual,tfda	2	2	1	1	heteronym	cand
+優克寧	藥名	manual,tfda	2	2	1	1	single	cand
 利妥昔單抗	藥名	wiki	2	2	1	1	heteronym	
+加利美	藥名	manual,tfda	2	2	1	1	single	cand
+安滅菌糖漿用粉劑	藥名	manual,tfda	2	2	1	1	heteronym	cand
+平脂	藥名	manual,tfda	2	2	1	1	single	cand
+待匹力達	藥名	manual,tfda	2	2	1	1	heteronym	cand
+必爾生	藥名	manual,tfda	2	2	1	1	single	cand
+樂脂益	藥名	manual,tfda	2	2	1	1	heteronym	cand
+樂舒晴	藥名	manual,tfda	2	2	1	1	heteronym	cand
+欣黴素藥膏	藥名	manual,tfda	2	2	1	1	heteronym	cand
+無鬱寧	藥名	manual,tfda	2	2	1	1	single	cand
+理冒伯樂止痛	藥名	manual,tfda	2	2	1	1	heteronym	cand
+癲能停	藥名	manual,model,tfda	2	2	1	1	single	cand
+益痔康	藥名	manual,tfda	2	2	1	1	single	cand
+福樂你	藥名	manual,tfda	2	2	1	1	heteronym	cand
+立比扶	藥名	manual,tfda	2	2	1	1	heteronym	cand
+紓癌特	藥名	manual,tfda	2	2	1	1	heteronym	cand
+維體康	藥名	manual,tfda	2	2	1	1	single	cand
+羅可坦	藥名	manual,model,tfda	2	2	1	1	heteronym	cand
+美特朗	藥名	manual,tfda	2	2	1	1	single	cand
+美膚可樂洗劑	藥名	manual,tfda	2	2	1	1	heteronym	cand
+美舒咳	藥名	manual,tfda	2	2	1	1	heteronym	cand
+舒而坦	藥名	manual,tfda	2	2	1	1	single	cand
+複方舒壓坦	藥名	manual,tfda	2	2	1	1	single	cand
+解佳益	藥名	manual,tfda	2	2	1	1	heteronym	cand
+達理痛	藥名	manual,tfda	2	2	1	1	single	cand
+遠疼貼	藥名	manual,tfda	2	2	1	1	heteronym	cand
+適撲諾	藥名	manual,tfda	2	2	1	1	single	cand
+那普洛先	藥名	manual,tfda	2	2	1	1	heteronym	cand
 青黴胺	藥名	wiki	2	2	1	1	single	
 伊曲康唑	藥名	model,wiki	1	1	1	1	heteronym	
+使蒂諾斯長效	藥名	manual,tfda	1	1	1	1	heteronym	cand
+來適泄	藥名	manual,tfda	1	1	1	1	heteronym	cand
+保心律	藥名	manual,tfda	1	1	1	1	single	cand
+保痔寧	藥名	manual,tfda	1	1	1	1	single	cand
+倍帝恩	藥名	manual,tfda	1	1	1	1	single	cand
+倍特明	藥名	manual,tfda	1	1	1	1	single	cand
+健克栓	藥名	manual,tfda	1	1	1	1	single	cand
+優妙化腸溶微粒	藥名	manual,tfda	1	1	1	1	heteronym	cand
+優膚松	藥名	manual,tfda	1	1	1	1	single	cand
+克疱疹	藥名	manual,tfda	1	1	1	1	single	cand
+克痛解	藥名	manual,tfda	1	1	1	1	heteronym	cand
+克莫抗癌	藥名	manual,tfda	1	1	1	1	heteronym	cand
+利多卡因靜脈	藥名	manual,tfda	1	1	1	1	heteronym	cand
+利膽能	藥名	manual,tfda	1	1	1	1	single	cand
+剋癌易	藥名	manual,tfda	1	1	1	1	heteronym	cand
+力克眼用	藥名	manual,tfda	1	1	1	1	single	cand
+助黴飛	藥名	manual,tfda	1	1	1	1	single	cand
+博疏痛	藥名	manual,tfda	1	1	1	1	heteronym	cand
+去石寧	藥名	manual,tfda	1	1	1	1	heteronym	cand
+可必安	藥名	manual,tfda	1	1	1	1	heteronym	cand
+可立安	藥名	manual,tfda	1	1	1	1	heteronym	cand
+吉多利	藥名	manual,tfda	1	1	1	1	heteronym	cand
+唯可來	藥名	manual,tfda	1	1	1	1	heteronym	cand
+喜達諾	藥名	manual,tfda	1	1	1	1	single	cand
+喜革脈	藥名	manual,tfda	1	1	1	1	heteronym	cand
+多適達	藥名	manual,tfda	1	1	1	1	heteronym	cand
+大安源	藥名	manual,tfda	1	1	1	1	heteronym	cand
+好克癌	藥名	manual,tfda	1	1	1	1	heteronym	cand
+好視多眼用	藥名	manual,tfda	1	1	1	1	heteronym	cand
+妙舒安	藥名	manual,tfda	1	1	1	1	single	cand
+威若賓	藥名	manual,tfda	1	1	1	1	heteronym	cand
+孟克杏	藥名	manual,tfda	1	1	1	1	single	cand
+安列康	藥名	manual,tfda	1	1	1	1	single	cand
+安比西林	藥名	manual,tfda	1	1	1	1	heteronym	cand
+安炎寧口內炎漱劑	藥名	manual,tfda	1	1	1	1	single	cand
+安瑞平	藥名	manual,tfda	1	1	1	1	single	cand
+安立適	藥名	manual,tfda	1	1	1	1	single	cand
+安納柔	藥名	manual,tfda	1	1	1	1	single	cand
+安美達	藥名	manual,tfda	1	1	1	1	single	cand
+安謀黴素	藥名	manual,tfda	1	1	1	1	single	cand
+安麻樂	藥名	manual,tfda	1	1	1	1	heteronym	cand
+宜斑淨	藥名	manual,tfda	1	1	1	1	single	cand
+密鈣息	藥名	manual,tfda	1	1	1	1	single	cand
+富安命	藥名	manual,tfda	1	1	1	1	single	cand
+寧脂德	藥名	manual,tfda	1	1	1	1	single	cand
+寶馬生漱口水	藥名	manual,tfda	1	1	1	1	heteronym	cand
+專思達長效	藥名	manual,tfda	1	1	1	1	heteronym	cand
+帝伏寧	藥名	manual,tfda	1	1	1	1	single	cand
+康癲能	藥名	manual,tfda	1	1	1	1	single	cand
+弗尼利脂寧	藥名	manual,tfda	1	1	1	1	single	cand
+得胎隆	藥名	manual,tfda	1	1	1	1	heteronym	cand
+得舒口內膏	藥名	manual,tfda	1	1	1	1	heteronym	cand
+德邁特	藥名	manual,tfda	1	1	1	1	single	cand
+必坦寧吸入	藥名	manual,tfda	1	1	1	1	single	cand
+快安平	藥名	manual,tfda	1	1	1	1	single	cand
+思特寧	藥名	manual,tfda	1	1	1	1	heteronym	cand
+思舒酸痛	藥名	manual,tfda	1	1	1	1	heteronym	cand
+怡必隆	藥名	manual,tfda	1	1	1	1	single	cand
+悅康持續藥效	藥名	manual,tfda	1	1	1	1	heteronym	cand
+意如宮	藥名	manual,tfda	1	1	1	1	heteronym	cand
+愛平諾	藥名	manual,tfda	1	1	1	1	single	cand
+愛我津	藥名	manual	1	1	1	1	single	cand
+愛服妥	藥名	manual,tfda	1	1	1	1	single	cand
+愛栓通	藥名	manual,tfda	1	1	1	1	single	cand
+愛舒壓點眼	藥名	manual,tfda	1	1	1	1	single	cand
+憶能健	藥名	manual,tfda	1	1	1	1	single	cand
+抑佳妥	藥名	manual,tfda	1	1	1	1	single	cand
+撲菌特	藥名	manual,tfda	1	1	1	1	single	cand
+易來力	藥名	manual,tfda	1	1	1	1	heteronym	cand
+普治敏	藥名	manual,tfda	1	1	1	1	single	cand
+暢循持續性	藥名	manual,tfda	1	1	1	1	single	cand
+柔醣	藥名	manual,tfda	1	1	1	1	single	cand
+柯珮鬆	藥名	manual,tfda	1	1	1	1	single	cand
+樂伯克	藥名	manual,tfda	1	1	1	1	heteronym	cand
+樂息痛	藥名	manual,tfda	1	1	1	1	heteronym	cand
+歐樂麗疹	藥名	manual,tfda	1	1	1	1	heteronym	cand
+比樂舒活	藥名	manual,tfda	1	1	1	1	heteronym	cand
+汝佳脈	藥名	manual,tfda	1	1	1	1	heteronym	cand
+沖洗用生理食鹽	藥名	manual,tfda	1	1	1	1	heteronym	cand
+沖洗用生理食鹽水	藥名	manual,tfda	1	1	1	1	heteronym	cand
+泰伏樂	藥名	manual,tfda	1	1	1	1	heteronym	cand
+泰復肯	藥名	manual,tfda	1	1	1	1	single	cand
+泰芮塔	藥名	manual,tfda	1	1	1	1	single	cand
+洛脂	藥名	manual,tfda	1	1	1	1	single	cand
+洛黴欣外用	藥名	manual,tfda	1	1	1	1	single	cand
+滅喘淨	藥名	manual,tfda	1	1	1	1	single	cand
+滴朗眼	藥名	manual,tfda	1	1	1	1	single	cand
+漠喘緩釋微粒	藥名	manual,tfda	1	1	1	1	single	cand
+潤娃易利達	藥名	manual,tfda	1	1	1	1	heteronym	cand
+特息敏	藥名	manual,tfda	1	1	1	1	single	cand
+特美痛	藥名	manual,tfda	1	1	1	1	single	cand
+獨克士黴素	藥名	manual,tfda	1	1	1	1	single	cand
+瑞肺得	藥名	manual,tfda	1	1	1	1	heteronym	cand
+異可適	藥名	manual,tfda	1	1	1	1	heteronym	cand
+痛已服	藥名	manual,tfda	1	1	1	1	single	cand
+痛疏達	藥名	manual,tfda	1	1	1	1	heteronym	cand
+痛立安長效	藥名	manual,tfda	1	1	1	1	heteronym	cand
+瘤克寧	藥名	manual,tfda	1	1	1	1	single	cand
+瘤利剋	藥名	manual,tfda	1	1	1	1	single	cand
+癌即瓦	藥名	manual,tfda	1	1	1	1	heteronym	cand
+癲控達	藥名	manual,tfda	1	1	1	1	single	cand
+百潔碘	藥名	manual,tfda	1	1	1	1	single	cand
+益血康	藥名	manual,tfda	1	1	1	1	heteronym	cand
+硫酸甲酯新斯狄明	藥名	manual,tfda	1	1	1	1	single	cand
+碳酸氫鈉片	藥名	manual,tfda	1	1	1	1	single	cand
+祈萊亞靜脈輸注用	藥名	manual,tfda	1	1	1	1	heteronym	cand
+福善美保骨	藥名	manual,tfda	1	1	1	1	heteronym	cand
+立克痛	藥名	manual,tfda	1	1	1	1	single	cand
+納得復	藥名	manual,tfda	1	1	1	1	heteronym	cand
+紐甲舒	藥名	manual,tfda	1	1	1	1	single	cand
+絲玫歐	藥名	manual,tfda	1	1	1	1	single	cand
+維蒂斯眼用	藥名	manual,tfda	1	1	1	1	single	cand
+美康耳用滴劑	藥名	manual,tfda	1	1	1	1	single	cand
+美托拉麥	藥名	manual,tfda	1	1	1	1	single	cand
+美道普	藥名	manual,tfda	1	1	1	1	single	cand
+耳復欣	藥名	manual,tfda	1	1	1	1	single	cand
+胃利空	藥名	manual,tfda	1	1	1	1	heteronym	cand
+胃可麗	藥名	manual,tfda	1	1	1	1	heteronym	cand
+胃疾寧	藥名	manual,tfda	1	1	1	1	single	cand
+胺舒靈	藥名	manual,tfda	1	1	1	1	single	cand
+胺非林	藥名	manual,tfda	1	1	1	1	single	cand
+能得爽緩釋	藥名	manual,tfda	1	1	1	1	heteronym	cand
+脈得保	藥名	manual,tfda	1	1	1	1	heteronym	cand
+膚益舒	藥名	manual,tfda	1	1	1	1	single	cand
+舒必朗	藥名	manual,tfda	1	1	1	1	single	cand
+舒肌痛	藥名	manual,tfda	1	1	1	1	single	cand
+艾樂延靜脈	藥名	manual,tfda	1	1	1	1	heteronym	cand
+艾法施	藥名	manual,tfda	1	1	1	1	heteronym	cand
+苯巴比特魯	藥名	manual,tfda	1	1	1	1	heteronym	cand
+蘋果酸丙氯陪拉辛	藥名	manual,tfda	1	1	1	1	heteronym	cand
+衛喜康	藥名	manual,tfda	1	1	1	1	single	cand
+袪痰寧	藥名	manual,tfda	1	1	1	1	single	cand
+補束剋	藥名	manual,tfda	1	1	1	1	single	cand
+複方碘甘油	藥名	manual,tfda	1	1	1	1	single	cand
+諾博戈	藥名	manual,tfda	1	1	1	1	single	cand
+諾莉娜	藥名	manual,tfda	1	1	1	1	heteronym	cand
+貝坦利	藥名	manual,tfda	1	1	1	1	single	cand
+賜安特	藥名	manual,tfda	1	1	1	1	heteronym	cand
+輔美康	藥名	manual,tfda	1	1	1	1	single	cand
+輝克癒蘇	藥名	manual,tfda	1	1	1	1	single	cand
+輸泌來	藥名	manual,tfda	1	1	1	1	heteronym	cand
+迷你寧	藥名	manual,tfda	1	1	1	1	single	cand
+速利清	藥名	manual,tfda	1	1	1	1	single	cand
+過乳降	藥名	manual,tfda	1	1	1	1	heteronym	cand
+過敏寧	藥名	manual,tfda	1	1	1	1	single	cand
+達促朗	藥名	manual,tfda	1	1	1	1	single	cand
+達美松	藥名	manual,tfda	1	1	1	1	single	cand
+適秘效	藥名	manual,tfda	1	1	1	1	single	cand
+采視明	藥名	manual,tfda	1	1	1	1	heteronym	cand
+鋰齊寧	藥名	manual,tfda	1	1	1	1	heteronym	cand
+隆我心	藥名	manual,tfda	1	1	1	1	single	cand
+非炎腸溶微粒	藥名	manual,tfda	1	1	1	1	single	cand
+高糖優美	藥名	manual,tfda	1	1	1	1	single	cand
+麥欣霓	藥名	manual,tfda	1	1	1	1	single	cand
+黴克頓	藥名	manual,tfda	1	1	1	1	single	cand
+黴可舒	藥名	manual,tfda	1	1	1	1	heteronym	cand
+黴星平	藥名	manual,tfda	1	1	1	1	single	cand
+期樂	藥名	manual,tfda	1141	88	0	0	heteronym	cand
+優心	藥名	manual,tfda	967	31	0	0	single	cand
+柏那	藥名	manual,tfda	373	52	0	0	heteronym	cand
+世優	藥名	manual,tfda	292	49	0	0	single	cand
+譜排	藥名	manual,tfda	237	55	0	0	single	cand
+愛治	藥名	manual,tfda	212	45	0	0	single	cand
+喜華	藥名	manual,tfda	195	37	0	0	heteronym	cand
+艾拉特	藥名	manual,tfda	150	9	0	0	heteronym	cand
+優福	藥名	manual,tfda	143	23	0	0	single	cand
+無秘	藥名	manual,tfda	125	43	0	0	single	cand
+安露	藥名	manual,tfda	114	29	0	0	heteronym	cand
+速立康	藥名	manual,tfda	99	18	0	0	single	cand
+康停	藥名	manual,tfda	86	18	0	0	single	cand
+移安	藥名	manual,tfda	85	27	0	0	single	cand
+柏萊	藥名	manual,tfda	83	25	0	0	single	cand
+剛挺	藥名	manual,tfda	82	35	0	0	single	cand
+淨核	藥名	manual,tfda	74	11	0	0	single	cand
+腦寶	藥名	manual,tfda	63	22	0	0	heteronym	cand
+平痛	藥名	manual,tfda	51	23	0	0	single	cand
+欣泰	藥名	manual,tfda	50	15	0	0	single	cand
+談舒	藥名	manual,tfda	48	22	0	0	single	cand
+代蜜	藥名	manual,tfda	47	26	0	0	single	cand
+伊托	藥名	manual,tfda	45	17	0	0	single	cand
+解銅	藥名	manual,tfda	45	14	0	0	heteronym	cand
+凱光	藥名	manual,tfda	41	17	0	0	single	cand
 羥氯奎寧	藥名	model	40	4	0	0	heteronym	
+肺挺	藥名	manual	39	5	0	0	single	cand
+恩舒	藥名	manual,tfda	38	19	0	0	single	cand
+信騰	藥名	manual,tfda	37	15	0	0	heteronym	cand
+帥健	藥名	manual,tfda	36	15	0	0	heteronym	cand
+益麻	藥名	manual,tfda	34	22	0	0	single	cand
 嵌體	專有名詞	wiki	33	16	0	0	heteronym	
 脛前疼痛	專有名詞	wiki	30	3	0	0	single	
+世伏	藥名	manual,tfda	29	9	0	0	single	cand
+欣保	藥名	manual,tfda	26	11	0	0	single	cand
+寧痛	藥名	manual,tfda	25	17	0	0	single	cand
+邁坦	藥名	manual,tfda	25	12	0	0	single	cand
 開口器	專有名詞	wiki	23	12	0	0	single	
+鈣先	藥名	manual,tfda	22	8	0	0	single	cand
+美必定	藥名	manual,tfda	21	11	0	0	single	cand
+艾波利	藥名	manual,tfda	21	7	0	0	heteronym	cand
+富適	藥名	manual,tfda	20	12	0	0	single	cand
+特蒂樂	藥名	manual,tfda	20	4	0	0	heteronym	cand
 癲狂病	專有名詞	naer	20	3	0	0	single	
+腦妥	藥名	manual,tfda	20	15	0	0	single	cand
 安泰樂	藥名	model	17	3	0	0	heteronym	
+莫痛	藥名	manual,tfda	17	11	0	0	single	cand
+膚友	藥名	manual,tfda	16	7	0	0	single	cand
+拿百磷	藥名	manual,tfda	15	2	0	0	single	cand
 二聯性精神病	專有名詞	wiki	14	4	0	0	single	
+普衛醒	藥名	manual,tfda	14	8	0	0	single	cand
+盼樂	藥名	manual,tfda	13	5	0	0	heteronym	cand
+血可補	藥名	manual,tfda	13	8	0	0	heteronym	cand
+秘福	藥名	manual,tfda	12	11	0	0	single	cand
+蒂膚麗	藥名	manual,tfda	12	5	0	0	heteronym	cand
 電凝	專有名詞	wiki	12	6	0	0	single	
+特莫斯	藥名	manual,tfda	11	7	0	0	single	cand
+美芬太	藥名	manual,tfda	11	4	0	0	heteronym	cand
 百合病	專有名詞	naer	10	6	0	0	single	
 著色性乾皮症	專有名詞	wiki	10	4	0	0	heteronym	
 醫用活性碳	藥名	wiki	10	6	0	0	single	
 鼻咽拭子	專有名詞	wiki	10	5	0	0	heteronym	
+伏順	藥名	manual,tfda	9	9	0	0	single	cand
+本能適	藥名	manual,tfda	9	7	0	0	single	cand
+鈦能	藥名	manual,tfda	9	8	0	0	single	cand
+鎂福	藥名	manual,tfda	9	3	0	0	single	cand
+健安心	藥名	manual,tfda	8	2	0	0	single	cand
 利托那韋	藥名	model,wiki	8	2	0	0	heteronym	
+泰福德	藥名	manual,tfda	8	2	0	0	single	cand
+修邁	藥名	manual,tfda	7	6	0	0	single	cand
 克氏症候群	專有名詞	wiki	7	4	0	0	heteronym	
+安閣靈	藥名	manual,tfda	7	1	0	0	single	cand
+滴舒適	藥名	manual,tfda	7	6	0	0	single	cand
+絲每妥	藥名	manual,tfda	7	3	0	0	single	cand
+達爾諾	藥名	manual,tfda	7	3	0	0	single	cand
+雙賜	藥名	manual,tfda	7	6	0	0	heteronym	cand
+飛可復	藥名	manual,tfda	7	1	0	0	heteronym	cand
+優鐵	藥名	manual,tfda	6	6	0	0	single	cand
+可拿糖	藥名	manual,tfda	6	4	0	0	heteronym	cand
+普利他	藥名	manual,tfda	6	4	0	0	single	cand
+美百樂鎮	藥名	manual,tfda	6	1	0	0	heteronym	cand
+安樂平	藥名	manual,tfda	5	4	0	0	heteronym	cand
+紓伏效	藥名	manual,model,tfda	5	3	0	0	single	cand
+美得能	藥名	manual,tfda	5	5	0	0	heteronym	cand
+吉他韋	藥名	manual,tfda	4	1	0	0	single	cand
+唯醒	藥名	manual,tfda	4	3	0	0	heteronym	cand
+懷特痛寶	藥名	manual,tfda	4	1	0	0	heteronym	cand
+易莎平	藥名	manual,tfda	4	4	0	0	heteronym	cand
+祈麗安	藥名	manual,tfda	4	1	0	0	heteronym	cand
+納靜	藥名	manual,tfda	4	3	0	0	single	cand
+美達康	藥名	manual,tfda	4	1	0	0	single	cand
+補血寧	藥名	manual,tfda	4	3	0	0	heteronym	cand
 過氧化苯甲醯	藥名	model,wiki	4	4	0	0	heteronym	
+克太拉	藥名	manual,tfda	3	2	0	0	heteronym	cand
+剋必達	藥名	manual,tfda	3	1	0	0	single	cand
+力卡因	藥名	manual,tfda	3	2	0	0	heteronym	cand
+太捷信	藥名	manual,tfda	3	1	0	0	heteronym	cand
+安達通	藥名	manual,tfda	3	1	0	0	single	cand
+山喜多	藥名	manual,tfda	3	1	0	0	heteronym	cand
+悠力素	藥名	manual,tfda	3	3	0	0	single	cand
+抗憂服	藥名	manual,tfda	3	1	0	0	single	cand
+捷糖穩	藥名	manual,tfda	3	1	0	0	single	cand
+朗斯弗	藥名	manual,tfda	3	1	0	0	single	cand
+溫不妊	藥名	manual,tfda	3	1	0	0	single	cand
+福星定	藥名	manual,tfda	3	2	0	0	single	cand
+維帕特	藥名	manual,tfda	3	1	0	0	single	cand
+羅鮮子	藥名	manual,tfda	3	2	0	0	heteronym	cand
+美普羅	藥名	manual,tfda	3	3	0	0	single	cand
 肌營養不良	專有名詞	wiki	3	2	0	0	heteronym	
+貝可芬	藥名	manual,tfda	3	3	0	0	heteronym	cand
+達利全	藥名	manual,tfda	3	3	0	0	single	cand
+雪白淨	藥名	manual,tfda	3	2	0	0	heteronym	cand
+三恩美	藥名	manual,tfda	2	2	0	0	heteronym	cand
+亞眠靚長效	藥名	manual,tfda	2	2	0	0	heteronym	cand
+伊諾娃	藥名	manual,tfda	2	2	0	0	heteronym	cand
+信美寧	藥名	manual,tfda	2	1	0	0	heteronym	cand
+免你痛	藥名	manual,tfda	2	2	0	0	heteronym	cand
+喜克潰	藥名	manual,tfda	2	1	0	0	heteronym	cand
+安嗽	藥名	manual,tfda	2	2	0	0	single	cand
+安舒敏	藥名	manual,tfda	2	1	0	0	single	cand
+彌痛	藥名	manual,tfda	2	2	0	0	single	cand
+得立生	藥名	manual,tfda	2	1	0	0	heteronym	cand
+愛克利	藥名	manual,tfda	2	2	0	0	single	cand
+愛爾康縮瞳	藥名	manual,tfda	2	1	0	0	heteronym	cand
+拍得藍	藥名	manual,tfda	2	2	0	0	heteronym	cand
+控糖穩	藥名	manual,tfda	2	2	0	0	single	cand
+摩斯羅	藥名	manual,tfda	2	2	0	0	single	cand
+旺血	藥名	manual,tfda	2	1	0	0	heteronym	cand
+易剋冒	藥名	manual,tfda	2	2	0	0	single	cand
+樂軒昂	藥名	manual,tfda	2	2	0	0	heteronym	cand
+洛普拉	藥名	manual,tfda	2	2	0	0	single	cand
+派敏鬆	藥名	manual,tfda	2	1	0	0	single	cand
+淚然人工淚	藥名	manual,tfda	2	2	0	0	single	cand
+疥寧洗	藥名	manual,tfda	2	2	0	0	heteronym	cand
+癬痘克	藥名	manual,tfda	2	2	0	0	heteronym	cand
+秀得寧	藥名	manual,tfda	2	2	0	0	heteronym	cand
+美瑞克	藥名	manual,tfda	2	1	0	0	single	cand
+美達研	藥名	manual,tfda	2	2	0	0	heteronym	cand
+艾剋樂芙	藥名	manual,tfda	2	2	0	0	heteronym	cand
+金碘漱口	藥名	manual,tfda	2	2	0	0	single	cand
+齒博士牙齦膏	藥名	manual,tfda	2	2	0	0	heteronym	cand
+人類免疫球蛋白靜脈	藥名	manual,tfda	1	1	0	0	heteronym	cand
+來克炎	藥名	manual,tfda	1	1	0	0	heteronym	cand
+保可淨散劑	藥名	manual,tfda	1	1	0	0	heteronym	cand
+優暢粒劑	藥名	manual,tfda	1	1	0	0	single	cand
+克得諾	藥名	manual,tfda	1	1	0	0	heteronym	cand
+克菌寧殺菌	藥名	manual,tfda	1	1	0	0	heteronym	cand
+克菌寧殺菌水	藥名	manual,tfda	1	1	0	0	heteronym	cand
+克血糖	藥名	manual,tfda	1	1	0	0	heteronym	cand
+全可利	藥名	manual,tfda	1	1	0	0	heteronym	cand
+凱博斯	藥名	manual,tfda	1	1	0	0	single	cand
+利控糖	藥名	manual,tfda	1	1	0	0	single	cand
+利都卡因	藥名	manual,tfda	1	1	0	0	heteronym	cand
+卡布登	藥名	manual,tfda	1	1	0	0	heteronym	cand
+可活能	藥名	manual,tfda	1	1	0	0	heteronym	cand
+史達德治疣	藥名	manual	1	1	0	0	single	cand
+咳酚	藥名	manual,tfda	1	1	0	0	heteronym	cand
+喘安	藥名	manual,tfda	1	1	0	0	single	cand
+增若托平	藥名	manual,tfda	1	1	0	0	heteronym	cand
+壓平樂	藥名	manual,tfda	1	1	0	0	heteronym	cand
+夏奉寧	藥名	manual,model,tfda	1	1	0	0	heteronym	cand
+安喀寶	藥名	manual,tfda	1	1	0	0	heteronym	cand
+安畢黴微脂粒	藥名	manual,tfda	1	1	0	0	single	cand
+安舒肌	藥名	manual,tfda	1	1	0	0	single	cand
+安適胃寧	藥名	manual,tfda	1	1	0	0	single	cand
+岱蜜克龍	藥名	manual,tfda	1	1	0	0	single	cand
+律博克	藥名	manual,tfda	1	1	0	0	single	cand
+律莎	藥名	manual,tfda	1	1	0	0	heteronym	cand
+復思朗	藥名	manual,tfda	1	1	0	0	heteronym	cand
+德國第一三共雅脈	藥名	manual,tfda	1	1	0	0	heteronym	cand
+必賴克瘻	藥名	manual,tfda	1	1	0	0	heteronym	cand
+恩美糖	藥名	manual,tfda	1	1	0	0	single	cand
+息痛卡因	藥名	manual,tfda	1	1	0	0	heteronym	cand
+捷癌寧	藥名	manual,tfda	1	1	0	0	heteronym	cand
+施樂舒	藥名	manual	1	1	0	0	heteronym	cand
+施洛得	藥名	manual,tfda	1	1	0	0	heteronym	cand
+杜憂停	藥名	manual,tfda	1	1	0	0	single	cand
+樂可舒	藥名	manual,model	1	1	0	0	heteronym	cand
+樂息喘	藥名	manual,tfda	1	1	0	0	heteronym	cand
+樂托品	藥名	manual,tfda	1	1	0	0	heteronym	cand
+欣得泰	藥名	manual,tfda	1	1	0	0	heteronym	cand
+欣智樂	藥名	manual,tfda	1	1	0	0	heteronym	cand
+歐西林鈉	藥名	manual,tfda	1	1	0	0	heteronym	cand
+止蹈	藥名	manual,tfda	1	1	0	0	single	cand
+比拉幸	藥名	manual,tfda	1	1	0	0	heteronym	cand
+氯化鈉點滴	藥名	manual,tfda	1	1	0	0	heteronym	cand
+派立克	藥名	manual,tfda	1	1	0	0	single	cand
+湍泰低	藥名	manual,tfda	1	1	0	0	single	cand
+滅擾	藥名	manual,tfda	1	1	0	0	single	cand
+潔淨寧乾洗手噴劑	藥名	manual,tfda	1	1	0	0	heteronym	cand
+炎達益	藥名	manual,tfda	1	1	0	0	single	cand
+特諾雅	藥名	manual,tfda	1	1	0	0	single	cand
+甲烯藍	藥名	manual,tfda	1	1	0	0	single	cand
+破傷風預防	藥名	manual,tfda	1	1	0	0	single	cand
+福得可	藥名	manual,tfda	1	1	0	0	heteronym	cand
+秘克的腸溶	藥名	manual,tfda	1	1	0	0	heteronym	cand
+維復泰	藥名	manual,tfda	1	1	0	0	single	cand
+羅視萌	藥名	manual,tfda	1	1	0	0	single	cand
+美康利	藥名	manual,tfda	1	1	0	0	single	cand
+美諾孕	藥名	manual,tfda	1	1	0	0	single	cand
+美諾幸	藥名	manual,tfda	1	1	0	0	single	cand
+肝素鈉	藥名	manual,tfda	1	1	0	0	single	cand
+胃卡因	藥名	manual	1	1	0	0	heteronym	cand
+膚潤康益福	藥名	manual,tfda	1	1	0	0	single	cand
+若比定	藥名	manual,tfda	1	1	0	0	heteronym	cand
+苦息樂卡因	藥名	manual,tfda	1	1	0	0	heteronym	cand
+莫痛炎	藥名	manual,tfda	1	1	0	0	single	cand
+蕾羅克	藥名	manual,tfda	1	1	0	0	single	cand
+複方甘草合劑	藥名	manual,tfda	1	1	0	0	single	cand
+複方舒而坦	藥名	manual,tfda	1	1	0	0	single	cand
+解你疼	藥名	manual,tfda	1	1	0	0	heteronym	cand
+諾和高	藥名	manual,tfda	1	1	0	0	heteronym	cand
+諾怡	藥名	manual,tfda	1	1	0	0	single	cand
 貝爾氏麻痹症	專有名詞	wiki	1	1	0	0	heteronym	
+賽德薩	藥名	manual,tfda	1	1	0	0	single	cand
+迫癌癒	藥名	manual,tfda	1	1	0	0	heteronym	cand
+速開朗	藥名	manual,tfda	1	1	0	0	single	cand
+達伯坦	藥名	manual,tfda	1	1	0	0	heteronym	cand
+采福適	藥名	manual,tfda	1	1	0	0	heteronym	cand
+里先安	藥名	manual,model,tfda	1	1	0	0	single	cand
+金貝比嬰兒洗劑	藥名	manual,tfda	1	1	0	0	heteronym	cand
+鎮頑癲	藥名	manual,model,tfda	1	1	0	0	single	cand
+鐵達寧	藥名	manual,tfda	1	1	0	0	single	cand
+長力大雄	藥名	manual,tfda	1	1	0	0	heteronym	cand
+雅托平	藥名	manual,tfda	1	1	0	0	single	cand
+非炎鉀	藥名	manual,tfda	1	1	0	0	single	cand
+高克痢懸乳	藥名	manual,tfda	1	1	0	0	single	cand
+鹽酸麻黃素	藥名	manual,tfda	1	1	0	0	single	cand
+一成優腎	藥名	manual,tfda	0	0	0	0	single	cand
+乃利爽脂肪性	藥名	manual,tfda	0	0	0	0	single	cand
+乙酸可體松	藥名	manual,tfda	0	0	0	0	heteronym	cand
+乙酸可體松片	藥名	manual,tfda	0	0	0	0	heteronym	cand
+乙醯偶氮胺	藥名	manual,tfda	0	0	0	0	heteronym	cand
+乳樂命	藥名	manual,tfda	0	0	0	0	heteronym	cand
+亞典內用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+亞培杜化	藥名	manual,tfda	0	0	0	0	heteronym	cand
+亞托平	藥名	manual,tfda	0	0	0	0	heteronym	cand
+人類血清白蛋白	藥名	manual,tfda	0	0	0	0	heteronym	cand
+人體免疫球蛋白靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+伊使蒙	藥名	manual,tfda	0	0	0	0	heteronym	cand
+伏咳	藥名	manual,tfda	0	0	0	0	heteronym	cand
+伏斯壯	藥名	manual,tfda	0	0	0	0	single	cand
+伏流感疫苗	藥名	manual,tfda	0	0	0	0	single	cand
+伏痘敏活性水痘疫苗	藥名	manual	0	0	0	0	heteronym	cand
+伏肺瘤	藥名	manual,tfda	0	0	0	0	single	cand
+伏腸剋	藥名	manual,tfda	0	0	0	0	single	cand
+伏適流	藥名	manual,tfda	0	0	0	0	single	cand
+伏驖佳	藥名	manual,tfda	0	0	0	0	single	cand
+伸定注射劑公絲	藥名	manual	0	0	0	0	heteronym	cand
+伸舒康	藥名	manual,tfda	0	0	0	0	single	cand
+佈即芬	藥名	manual,tfda	0	0	0	0	single	cand
+低分子血賜多朗滴	藥名	manual,tfda	0	0	0	0	heteronym	cand
+佐淨菌	藥名	manual,tfda	0	0	0	0	single	cand
+佐淨菌靜脈輸	藥名	manual,tfda	0	0	0	0	heteronym	cand
+佐能安	藥名	manual,tfda	0	0	0	0	single	cand
+佑樂克栓	藥名	manual,tfda	0	0	0	0	heteronym	cand
+佩里波	藥名	manual,tfda	0	0	0	0	heteronym	cand
+佳樂施	藥名	manual,tfda	0	0	0	0	heteronym	cand
+佳瑞莎	藥名	manual,tfda	0	0	0	0	heteronym	cand
+佳立鈣	藥名	manual,tfda	0	0	0	0	single	cand
+佳能憶	藥名	manual,tfda	0	0	0	0	single	cand
+佳腎康	藥名	manual,tfda	0	0	0	0	single	cand
+佳鉑帝靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+使肺泰優氟	藥名	manual	0	0	0	0	heteronym	cand
+來喜妥	藥名	manual,tfda	0	0	0	0	heteronym	cand
+來特平	藥名	manual,tfda	0	0	0	0	heteronym	cand
+保健寧	藥名	manual	0	0	0	0	single	cand
+保優利筆型	藥名	manual	0	0	0	0	single	cand
+保妊康匣式注射	藥名	manual,tfda	0	0	0	0	heteronym	cand
+保心丁	藥名	manual,tfda	0	0	0	0	heteronym	cand
+保必歐	藥名	manual,tfda	0	0	0	0	single	cand
+保樂康緩釋膠囊公絲	藥名	manual	0	0	0	0	heteronym	cand
+保理寧陰道	藥名	manual,tfda	0	0	0	0	single	cand
+保癌寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+保胃懸乳	藥名	manual,tfda	0	0	0	0	single	cand
+保脂通	藥名	manual,tfda	0	0	0	0	single	cand
+保脈暢	藥名	manual,tfda	0	0	0	0	heteronym	cand
+保鬱舒膜衣錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+信得瑞	藥名	manual,tfda	0	0	0	0	heteronym	cand
+信澤力	藥名	manual,tfda	0	0	0	0	heteronym	cand
+信諾隆	藥名	manual,tfda	0	0	0	0	heteronym	cand
+信諾隆靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+倍佛若凍晶乾燥	藥名	manual,tfda	0	0	0	0	heteronym	cand
+倍優視	藥名	manual,tfda	0	0	0	0	single	cand
+倍力特眼用	藥名	manual,tfda	0	0	0	0	single	cand
+倍力銳	藥名	manual,tfda	0	0	0	0	single	cand
+倍可舒頭皮洗劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+倍壓妥	藥名	manual,tfda	0	0	0	0	single	cand
+倍抗敏	藥名	manual,tfda	0	0	0	0	single	cand
+倍特寧靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+倍理通	藥名	manual,tfda	0	0	0	0	single	cand
+倍舒美吸入	藥名	manual,tfda	0	0	0	0	single	cand
+倍血添	藥名	manual,tfda	0	0	0	0	heteronym	cand
+倍達黴素	藥名	manual,tfda	0	0	0	0	single	cand
+停咳喜	藥名	manual,tfda	0	0	0	0	heteronym	cand
+停菸戒菸薄荷片	藥名	manual,tfda	0	0	0	0	heteronym	cand
+健仕平	藥名	manual,tfda	0	0	0	0	single	cand
+健多博	藥名	manual,tfda	0	0	0	0	heteronym	cand
+健比得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+健沛利濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+備勞喘定量噴霧	藥名	manual	0	0	0	0	heteronym	cand
+備喘全定量噴霧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+備鎮心	藥名	manual,tfda	0	0	0	0	single	cand
+傲朴舒	藥名	manual,tfda	0	0	0	0	heteronym	cand
+傲迪適眼後段植入劑	藥名	manual,tfda	0	0	0	0	single	cand
+僅大黴素	藥名	manual,tfda	0	0	0	0	heteronym	cand
+億珂	藥名	manual,tfda	0	0	0	0	single	cand
+優乳鈣	藥名	manual,tfda	0	0	0	0	single	cand
+優力黴素口服懸液用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+優復捷黴素	藥名	manual,tfda	0	0	0	0	single	cand
+優拓比	藥名	manual,tfda	0	0	0	0	heteronym	cand
+優樂健	藥名	manual,tfda	0	0	0	0	heteronym	cand
+優泰脂	藥名	manual,tfda	0	0	0	0	single	cand
+優而順	藥名	manual,tfda	0	0	0	0	single	cand
+優耐迅肌肉	藥名	manual,tfda	0	0	0	0	single	cand
+優視納點滴靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+優賜定注射液公絲	藥名	manual	0	0	0	0	heteronym	cand
+優赫得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+優足達液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+優路保	藥名	manual,tfda	0	0	0	0	single	cand
+優閒內服液劑	藥名	manual	0	0	0	0	heteronym	cand
+優閒濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+優麗舒保濕型單支裝	藥名	manual,tfda	0	0	0	0	heteronym	cand
+允消優膚	藥名	manual,tfda	0	0	0	0	single	cand
+兆科皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+克僂強	藥名	manual,tfda	0	0	0	0	heteronym	cand
+克凝妥第十三凝血因子	藥名	manual,tfda	0	0	0	0	heteronym	cand
+克司博酒精	藥名	manual	0	0	0	0	single	cand
+克巨染	藥名	manual,tfda	0	0	0	0	single	cand
+克帕樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+克廢喦	藥名	manual,tfda	0	0	0	0	single	cand
+克慮平	藥名	manual,tfda	0	0	0	0	single	cand
+克栓腸溶糖衣錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+克毒癒	藥名	manual,tfda	0	0	0	0	single	cand
+克潰泌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+克為滋	藥名	manual,tfda	0	0	0	0	heteronym	cand
+克痛藥膠布	藥名	manual,tfda	0	0	0	0	heteronym	cand
+克痢黴素	藥名	manual,tfda	0	0	0	0	single	cand
+克瘤康	藥名	manual,tfda	0	0	0	0	single	cand
+克療丙	藥名	manual	0	0	0	0	single	cand
+克立生	藥名	manual,tfda	0	0	0	0	single	cand
+克羅淨濃液劑	藥名	manual	0	0	0	0	heteronym	cand
+克胺寧	藥名	manual,tfda	0	0	0	0	single	cand
+克菌寧殺菌潔淨	藥名	manual,tfda	0	0	0	0	heteronym	cand
+克裏美淨速崩	藥名	manual,tfda	0	0	0	0	single	cand
+克醣美	藥名	manual,tfda	0	0	0	0	single	cand
+克里密絲	藥名	manual,tfda	0	0	0	0	single	cand
+免瘤諾	藥名	manual,tfda	0	0	0	0	heteronym	cand
+全妥噴鼻	藥名	manual	0	0	0	0	single	cand
+冠喘衛單一劑量吸入	藥名	manual,tfda	0	0	0	0	heteronym	cand
+冠心樂	藥名	manual	0	0	0	0	heteronym	cand
+冠欣錠公毫克	藥名	manual	0	0	0	0	heteronym	cand
+凍結乾燥卡介苗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+凝血纖維蛋白原	藥名	manual,tfda	0	0	0	0	heteronym	cand
+凡可復	藥名	manual,tfda	0	0	0	0	heteronym	cand
+凡善能	藥名	manual,tfda	0	0	0	0	single	cand
+凡得適	藥名	manual,tfda	0	0	0	0	heteronym	cand
+凡特凝皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+凱舒諾人工淚	藥名	manual,tfda	0	0	0	0	single	cand
+凱迪芬	藥名	manual,tfda	0	0	0	0	single	cand
+凱適福氣管吸入	藥名	manual,tfda	0	0	0	0	single	cand
+凱鉀力寧	藥名	manual	0	0	0	0	single	cand
+凱銘斯免疫球蛋白	藥名	manual,tfda	0	0	0	0	heteronym	cand
 利什曼原蟲	專有名詞	wiki	0	0	0	0	heteronym	
+利他穩	藥名	manual,tfda	0	0	0	0	single	cand
+利伏抗	藥名	manual,tfda	0	0	0	0	single	cand
+利保維源	藥名	manual,tfda	0	0	0	0	single	cand
+利口寧藥用牙膏	藥名	manual,tfda	0	0	0	0	heteronym	cand
+利可心	藥名	manual,tfda	0	0	0	0	heteronym	cand
+利壓膜衣錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+利妥柔	藥名	manual,tfda	0	0	0	0	single	cand
+利柏瑞	藥名	manual,tfda	0	0	0	0	single	cand
+利生妥	藥名	manual,tfda	0	0	0	0	single	cand
+利甫蓋素濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+利癌妥	藥名	manual,tfda	0	0	0	0	heteronym	cand
+利蝨洗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+利血達	藥名	manual,tfda	0	0	0	0	heteronym	cand
+利達信黴素膠囊公絲	藥名	manual	0	0	0	0	heteronym	cand
+利遞皮	藥名	manual,tfda	0	0	0	0	single	cand
+利長能持續性藥效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+剋鉑停靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+力佳爽	藥名	manual,tfda	0	0	0	0	single	cand
+力停癲	藥名	manual,tfda	0	0	0	0	single	cand
+力安莎	藥名	manual,tfda	0	0	0	0	heteronym	cand
+力復菲德	藥名	manual,tfda	0	0	0	0	heteronym	cand
+力復非他	藥名	manual	0	0	0	0	single	cand
+力必平	藥名	manual,tfda	0	0	0	0	single	cand
+力必平持續性藥效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+力汰瘤濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+力沛加複方	藥名	manual,tfda	0	0	0	0	single	cand
+力維舒	藥名	manual,tfda	0	0	0	0	single	cand
+加力體能	藥名	manual,tfda	0	0	0	0	single	cand
+加力體能一公克	藥名	manual,tfda	0	0	0	0	heteronym	cand
+加厲伏	藥名	manual,tfda	0	0	0	0	single	cand
+努特徹注射液劑	藥名	manual	0	0	0	0	heteronym	cand
+勞寧止痛	藥名	manual,tfda	0	0	0	0	heteronym	cand
+勵脈展素	藥名	manual,tfda	0	0	0	0	heteronym	cand
+匹井安	藥名	manual,tfda	0	0	0	0	heteronym	cand
+匹井梭安	藥名	manual,tfda	0	0	0	0	heteronym	cand
+卓固尼靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+協復鼎	藥名	manual	0	0	0	0	single	cand
+南光欣立定預混合	藥名	manual	0	0	0	0	heteronym	cand
+博士倫凡視達眼用液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+博益欣	藥名	manual,tfda	0	0	0	0	single	cand
+博脈舒加強	藥名	manual,tfda	0	0	0	0	heteronym	cand
+博脈舒錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+博適坦	藥名	manual,tfda	0	0	0	0	single	cand
+卜邁維斯	藥名	manual,tfda	0	0	0	0	single	cand
+卡利消腸溶微粒	藥名	manual,tfda	0	0	0	0	heteronym	cand
+卡維傑特	藥名	manual,tfda	0	0	0	0	heteronym	cand
+卡脈噴靜脈	藥名	manual	0	0	0	0	heteronym	cand
+卡莫德膠囊公絲	藥名	manual	0	0	0	0	heteronym	cand
+卡顧安素可溶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+即舒敏	藥名	manual,tfda	0	0	0	0	single	cand
+原子浣腸	藥名	manual,tfda	0	0	0	0	heteronym	cand
+友福邁預充填	藥名	manual	0	0	0	0	single	cand
+口樂漱口	藥名	manual,tfda	0	0	0	0	heteronym	cand
+口舒爽口內膏	藥名	manual,tfda	0	0	0	0	single	cand
+可使保朗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可保栓通	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可利若辛	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可善挺注射液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可帝敏持續性釋放	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可律靜內服液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可心歐	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可明憶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可普諾維	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可樂必妥靜脈輸	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可泰利	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可洛拉平	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可申達	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可胃明錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+可蘇多	藥名	manual,tfda	0	0	0	0	heteronym	cand
+可體灌腸	藥名	manual,tfda	0	0	0	0	heteronym	cand
+台大五號	藥名	manual,tfda	0	0	0	0	heteronym	cand
+台灣第一三共愛我津	藥名	manual,tfda	0	0	0	0	heteronym	cand
+司狄摩口服	藥名	manual,tfda	0	0	0	0	single	cand
+吉利命	藥名	manual,tfda	0	0	0	0	single	cand
+吉多士	藥名	manual,tfda	0	0	0	0	heteronym	cand
+吉炎可	藥名	manual,tfda	0	0	0	0	heteronym	cand
+同抑脂	藥名	manual,tfda	0	0	0	0	single	cand
+吩妥拉口頰錠微公克	藥名	manual	0	0	0	0	heteronym	cand
+吸著破傷風類毒素疫苗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+和寧錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+咳治得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+哈多星六合一疫苗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+哌明克	藥名	manual,tfda	0	0	0	0	heteronym	cand
+啡那輸注溶液及	藥名	manual,tfda	0	0	0	0	heteronym	cand
+善得定	藥名	manual,tfda	0	0	0	0	heteronym	cand
+善得定長效緩釋	藥名	manual,tfda	0	0	0	0	heteronym	cand
+喉立順噴液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+喘平樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+喘必定	藥名	manual,tfda	0	0	0	0	single	cand
+喘解液微公克	藥名	manual	0	0	0	0	heteronym	cand
+喜克潰錠微公克	藥名	manual	0	0	0	0	heteronym	cand
+喜博欣	藥名	manual,tfda	0	0	0	0	single	cand
+喜妊	藥名	manual,tfda	0	0	0	0	single	cand
+喜婦寧	藥名	manual,tfda	0	0	0	0	single	cand
+喜寶寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+喜瑞樂注射液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+喜達諾靜脈	藥名	manual	0	0	0	0	heteronym	cand
+喜達隆	藥名	manual,tfda	0	0	0	0	single	cand
+喜開悅	藥名	manual,tfda	0	0	0	0	single	cand
+喜開悅靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+嗽必康	藥名	manual,tfda	0	0	0	0	single	cand
+嗽必康治	藥名	manual,tfda	0	0	0	0	single	cand
+嘉體民	藥名	manual,tfda	0	0	0	0	single	cand
+嘔克朗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+嘔立舒	藥名	manual,tfda	0	0	0	0	heteronym	cand
+因速來達胰島素	藥名	manual,tfda	0	0	0	0	heteronym	cand
+固利壓	藥名	manual,tfda	0	0	0	0	single	cand
+固利康	藥名	manual,tfda	0	0	0	0	single	cand
+固腹順	藥名	manual,tfda	0	0	0	0	single	cand
+圖留康	藥名	manual,tfda	0	0	0	0	single	cand
+地高新酏劑微公絲	藥名	manual	0	0	0	0	heteronym	cand
+均衡鹽	藥名	manual,tfda	0	0	0	0	single	cand
+培安適注射液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+培爾吉平	藥名	manual,tfda	0	0	0	0	single	cand
+增均衡鹽	藥名	manual,tfda	0	0	0	0	single	cand
+壓可平	藥名	manual,tfda	0	0	0	0	heteronym	cand
+壓平利淨	藥名	manual,tfda	0	0	0	0	single	cand
+壓平樂膠衣	藥名	manual,tfda	0	0	0	0	heteronym	cand
+壓悅達	藥名	manual,tfda	0	0	0	0	single	cand
+壓泰定	藥名	manual,tfda	0	0	0	0	single	cand
+壓血泰	藥名	manual,tfda	0	0	0	0	heteronym	cand
+壽平腫	藥名	manual,tfda	0	0	0	0	single	cand
+多利固財	藥名	manual,tfda	0	0	0	0	heteronym	cand
+多巴定	藥名	manual,tfda	0	0	0	0	heteronym	cand
+多髓易濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+大塚普達	藥名	manual,tfda	0	0	0	0	heteronym	cand
+大塚美特朗持續性	藥名	manual,tfda	0	0	0	0	heteronym	cand
+太捷信靜脈輸	藥名	manual	0	0	0	0	heteronym	cand
+奈維血添注射	藥名	manual,tfda	0	0	0	0	heteronym	cand
+奔麗生	藥名	manual,tfda	0	0	0	0	heteronym	cand
+奧妥凝	藥名	manual,tfda	0	0	0	0	single	cand
+奧欣威	藥名	manual,tfda	0	0	0	0	single	cand
+奧美嘉靜脈輸注	藥名	manual,tfda	0	0	0	0	heteronym	cand
+奧莫嘉	藥名	manual,tfda	0	0	0	0	single	cand
+奧諾美速效	藥名	manual	0	0	0	0	single	cand
+好佑定	藥名	manual,tfda	0	0	0	0	heteronym	cand
+好悅您	藥名	manual,tfda	0	0	0	0	heteronym	cand
+妙而通持續釋放	藥名	manual,tfda	0	0	0	0	heteronym	cand
+妥偏停持續性釋放	藥名	manual,tfda	0	0	0	0	heteronym	cand
+妥泰分散型	藥名	manual,tfda	0	0	0	0	heteronym	cand
+妥立瑞	藥名	manual,tfda	0	0	0	0	single	cand
+妥膚淨洗劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+妥速適	藥名	manual,tfda	0	0	0	0	single	cand
+妳樂淨內服	藥名	manual,tfda	0	0	0	0	heteronym	cand
+威克瘤	藥名	manual,tfda	0	0	0	0	single	cand
+威爾鋅	藥名	manual,tfda	0	0	0	0	single	cand
+威絡益	藥名	manual,tfda	0	0	0	0	heteronym	cand
+威而鋼口溶膜	藥名	manual,tfda	0	0	0	0	heteronym	cand
+嬰護寧五合一疫苗	藥名	manual,tfda	0	0	0	0	single	cand
+孕保寧濃縮	藥名	manual	0	0	0	0	heteronym	cand
+安以斯	藥名	manual,tfda	0	0	0	0	single	cand
+安保克瘧	藥名	manual,tfda	0	0	0	0	single	cand
+安保思定	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安保普能平	藥名	manual,tfda	0	0	0	0	single	cand
+安保癲安	藥名	manual,tfda	0	0	0	0	single	cand
+安博黴素	藥名	manual,tfda	0	0	0	0	single	cand
+安博黴素注射劑公絲	藥名	manual	0	0	0	0	heteronym	cand
+安命利補	藥名	manual,tfda	0	0	0	0	single	cand
+安妥卡因	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安室律注射劑公絲	藥名	manual	0	0	0	0	heteronym	cand
+安度孕	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安得力多靜脈	藥名	manual	0	0	0	0	heteronym	cand
+安得理那寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安心麻儂	藥名	manual,tfda	0	0	0	0	single	cand
+安怡美	藥名	manual,tfda	0	0	0	0	single	cand
+安打星三合一補追疫苗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安挺樂皮下	藥名	manual	0	0	0	0	heteronym	cand
+安挺樂靜脈點滴	藥名	manual	0	0	0	0	heteronym	cand
+安敏芬	藥名	manual,tfda	0	0	0	0	single	cand
+安易醒	藥名	manual,tfda	0	0	0	0	single	cand
+安泰適	藥名	manual,tfda	0	0	0	0	single	cand
+安滿達	藥名	manual,tfda	0	0	0	0	single	cand
+安潰悠	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安潰悠皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安炎注射液公絲	藥名	manual	0	0	0	0	heteronym	cand
+安瑞福持續性藥效	藥名	manual	0	0	0	0	heteronym	cand
+安立壓	藥名	manual,tfda	0	0	0	0	single	cand
+安立婷	藥名	manual,tfda	0	0	0	0	single	cand
+安立平	藥名	manual,tfda	0	0	0	0	single	cand
+安立舒內服液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安肺樂易利達	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安能得微脂體	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安腸克	藥名	manual,tfda	0	0	0	0	single	cand
+安膚石蠟紗布	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安舒悅	藥名	manual,tfda	0	0	0	0	single	cand
+安若寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+安薄汗擦劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+完疲痠痛	藥名	manual,tfda	0	0	0	0	single	cand
+定喘樂單一劑量吸入	藥名	manual,tfda	0	0	0	0	heteronym	cand
+宜保利血	藥名	manual,tfda	0	0	0	0	heteronym	cand
+宜保安濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+宜痔平	藥名	manual,tfda	0	0	0	0	single	cand
+宜譜莎	藥名	manual,model,tfda	0	0	0	0	heteronym	cand
+容可曼針筒裝	藥名	manual,tfda	0	0	0	0	heteronym	cand
+密多邁杏	藥名	manual,tfda	0	0	0	0	heteronym	cand
+富祿靜	藥名	manual,tfda	0	0	0	0	single	cand
+富鐵好嚼	藥名	manual,tfda	0	0	0	0	heteronym	cand
+寧司泰定	藥名	manual,tfda	0	0	0	0	single	cand
+寬利安濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+寶比黴素	藥名	manual,tfda	0	0	0	0	heteronym	cand
+寶貝生陰道釋放系統	藥名	manual,tfda	0	0	0	0	heteronym	cand
+尚達利	藥名	manual,tfda	0	0	0	0	single	cand
+尼古清戒菸噴霧	藥名	manual,tfda	0	0	0	0	single	cand
+展世達輸注	藥名	manual,tfda	0	0	0	0	single	cand
+川斯敏	藥名	manual,tfda	0	0	0	0	single	cand
 左乙拉西坦	藥名	model,tfda,wiki	0	0	0	0	heteronym	
+巧特欣	藥名	manual,tfda	0	0	0	0	single	cand
+巴可癒	藥名	manual,tfda	0	0	0	0	heteronym	cand
+巴斯德傷寒疫苗	藥名	manual	0	0	0	0	heteronym	cand
+希必潔	藥名	manual	0	0	0	0	single	cand
+希蓓麗活靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+希那克	藥名	manual,tfda	0	0	0	0	heteronym	cand
+帕定平錠劑	藥名	manual,tfda	0	0	0	0	single	cand
+帕摩霖長效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+帕特捷筆型	藥名	manual	0	0	0	0	single	cand
+帝帕克持續藥效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+帝拔癲凍晶注射劑公絲	藥名	manual	0	0	0	0	heteronym	cand
+帝拔癲持續性藥效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+帝舒滿定量	藥名	manual,tfda	0	0	0	0	heteronym	cand
+平利腎	藥名	manual,tfda	0	0	0	0	single	cand
+平痔隆	藥名	manual,tfda	0	0	0	0	single	cand
+平福樂欣	藥名	manual,tfda	0	0	0	0	heteronym	cand
+平舒疼口頰溶片微公克	藥名	manual	0	0	0	0	heteronym	cand
+康思寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康您適強	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康斯吐靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康樂娜	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康皕庚眼用液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康立來	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康立定	藥名	manual,tfda	0	0	0	0	single	cand
+康立解靜脈輸注液克	藥名	manual	0	0	0	0	heteronym	cand
+康纖散劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康纖芙持續性釋放	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康舒目點眼液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康護寧加強消炎噴液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+康鐵寧膠囊公絲	藥名	manual	0	0	0	0	heteronym	cand
+弗列明	藥名	manual,tfda	0	0	0	0	single	cand
+弗路欣	藥名	manual,tfda	0	0	0	0	single	cand
+弟凱得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+彌可保膠囊微公克	藥名	manual	0	0	0	0	heteronym	cand
+往剋毒	藥名	manual,tfda	0	0	0	0	single	cand
+得伏寧加強消炎噴液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+得喜寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+得喜胃通緩釋	藥名	manual	0	0	0	0	heteronym	cand
+得時高	藥名	manual,tfda	0	0	0	0	heteronym	cand
+得立顯	藥名	manual,tfda	0	0	0	0	heteronym	cand
+得膚寶軟膏劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+得舒妥持續性藥效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+得舒妥膜衣錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+得術泰	藥名	manual,tfda	0	0	0	0	heteronym	cand
+得速脫疚得保	藥名	manual,tfda	0	0	0	0	heteronym	cand
+得那林	藥名	manual,tfda	0	0	0	0	heteronym	cand
+得釋腫	藥名	manual,tfda	0	0	0	0	heteronym	cand
+復剋菌	藥名	manual,tfda	0	0	0	0	single	cand
+復抑諾懸液用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+復腦通	藥名	manual,tfda	0	0	0	0	single	cand
+復邁針筒裝	藥名	manual	0	0	0	0	single	cand
+復那肯靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+循克滴劑	藥名	manual,tfda	0	0	0	0	single	cand
+循血綠	藥名	manual,tfda	0	0	0	0	heteronym	cand
+微達穩	藥名	manual,tfda	0	0	0	0	single	cand
+德利治癒	藥名	manual,tfda	0	0	0	0	single	cand
+心利正緩釋	藥名	manual,tfda	0	0	0	0	heteronym	cand
+心可寧靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+心寧寶內服液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+心寧美	藥名	manual,tfda	0	0	0	0	single	cand
+心康樂錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+心得適濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+心滴舒	藥名	manual,tfda	0	0	0	0	single	cand
+心舒平持續性	藥名	manual,tfda	0	0	0	0	single	cand
+心達舒	藥名	manual	0	0	0	0	single	cand
+必壓生	藥名	manual,tfda	0	0	0	0	single	cand
+必富力得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+必希寧	藥名	manual,tfda	0	0	0	0	single	cand
+必康平錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+必得寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+必治癲	藥名	manual,tfda	0	0	0	0	single	cand
+必治癲口服	藥名	manual,tfda	0	0	0	0	single	cand
+必爾得口腔抗炎漱洗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+必達定殺菌口腔噴	藥名	manual,tfda	0	0	0	0	heteronym	cand
+必達定殺菌洗手藥水	藥名	manual,tfda	0	0	0	0	heteronym	cand
+必達定殺菌漱口藥水	藥名	manual,tfda	0	0	0	0	heteronym	cand
+快利佳內服液劑	藥名	manual	0	0	0	0	heteronym	cand
+快孕隆陰道	藥名	manual	0	0	0	0	single	cand
+思專定	藥名	manual,tfda	0	0	0	0	heteronym	cand
+思有得持續性藥效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+思樂康膜衣錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+怡妥錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+怡心通	藥名	manual,tfda	0	0	0	0	single	cand
+怡拓眠	藥名	manual,tfda	0	0	0	0	heteronym	cand
+恆克利片	藥名	manual,tfda	0	0	0	0	single	cand
+恆脈循持續性	藥名	manual,tfda	0	0	0	0	heteronym	cand
+恩倍樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+恩克帕	藥名	manual,tfda	0	0	0	0	single	cand
+恩博針筒裝	藥名	manual,tfda	0	0	0	0	single	cand
+恩必來	藥名	manual,tfda	0	0	0	0	heteronym	cand
+恩必喜	藥名	manual,tfda	0	0	0	0	single	cand
+恩必復	藥名	manual,tfda	0	0	0	0	single	cand
+恩沛板注射用凍晶粉末	藥名	manual	0	0	0	0	heteronym	cand
+恩瑞比	藥名	manual,tfda	0	0	0	0	heteronym	cand
+恩瑞舒	藥名	manual,model,tfda	0	0	0	0	single	cand
+恩瑞舒針筒裝皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+恩穩健腸病毒型疫苗	藥名	manual	0	0	0	0	single	cand
+恩賦翠預充填式	藥名	manual,tfda	0	0	0	0	single	cand
+息樂炎	藥名	manual,tfda	0	0	0	0	heteronym	cand
+息汝痰吸入液公絲	藥名	manual	0	0	0	0	heteronym	cand
+息癲適	藥名	manual,tfda	0	0	0	0	single	cand
 恰加斯病	專有名詞	wiki	0	0	0	0	single	
+悅潰止	藥名	manual,tfda	0	0	0	0	heteronym	cand
+悠力素擦	藥名	manual,tfda	0	0	0	0	single	cand
+悠縮莫	藥名	manual,tfda	0	0	0	0	heteronym	cand
+惠爾血添	藥名	manual,tfda	0	0	0	0	heteronym	cand
+惠腦必達	藥名	manual,tfda	0	0	0	0	single	cand
+意福灌腸	藥名	manual,tfda	0	0	0	0	heteronym	cand
+愛倍力	藥名	manual,tfda	0	0	0	0	single	cand
+愛可穩	藥名	manual,tfda	0	0	0	0	heteronym	cand
+愛多尼爾腹膜透析	藥名	manual,tfda	0	0	0	0	heteronym	cand
+愛妥蜜	藥名	manual,tfda	0	0	0	0	single	cand
+愛定保肺	藥名	manual,tfda	0	0	0	0	single	cand
+愛康保	藥名	manual,tfda	0	0	0	0	single	cand
+愛康鈣軟膠囊微公克	藥名	manual	0	0	0	0	heteronym	cand
+愛彼脈持續性藥效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+愛必克口腔崩	藥名	manual,tfda	0	0	0	0	single	cand
+愛憶欣口崩	藥名	manual,tfda	0	0	0	0	single	cand
+愛服多樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+愛滅炎	藥名	manual,tfda	0	0	0	0	single	cand
+愛爾卡因	藥名	manual,tfda	0	0	0	0	heteronym	cand
+愛爾康均衡鹽	藥名	manual	0	0	0	0	single	cand
+愛糖降	藥名	manual,tfda	0	0	0	0	heteronym	cand
+愛維德	藥名	manual,tfda	0	0	0	0	single	cand
+愛締絲低溫冷凍密合劑	藥名	manual,tfda	0	0	0	0	single	cand
+愛舒可羅持續性	藥名	manual,tfda	0	0	0	0	heteronym	cand
+愛速基因人體胰島素	藥名	manual,tfda	0	0	0	0	single	cand
+愛達信	藥名	manual,tfda	0	0	0	0	heteronym	cand
+憶思能穿皮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+戒菸樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+戒酒妥	藥名	manual,tfda	0	0	0	0	single	cand
+截永樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+戴克癲	藥名	manual,tfda	0	0	0	0	single	cand
+扶佐高	藥名	manual,tfda	0	0	0	0	single	cand
+扶如泄民	藥名	manual,tfda	0	0	0	0	single	cand
+把母巴拉	藥名	manual,tfda	0	0	0	0	heteronym	cand
+抑乳素	藥名	manual,tfda	0	0	0	0	single	cand
+抑凝安	藥名	manual,tfda	0	0	0	0	single	cand
+抑妙寧	藥名	manual,tfda	0	0	0	0	single	cand
+抑平菌殺菌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+抑癌特	藥名	manual,tfda	0	0	0	0	heteronym	cand
+抑肺纖	藥名	manual,tfda	0	0	0	0	single	cand
+抑血凝	藥名	manual,tfda	0	0	0	0	heteronym	cand
+抗凝血劑枸櫞酸鈉	藥名	manual,tfda	0	0	0	0	heteronym	cand
+抗憂佳	藥名	manual,tfda	0	0	0	0	single	cand
+抗癌妥靜脈輸注濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+抗百步蛇毒血清	藥名	manual,tfda	0	0	0	0	heteronym	cand
+拓舒沃	藥名	manual,tfda	0	0	0	0	heteronym	cand
+拓達維	藥名	manual,tfda	0	0	0	0	heteronym	cand
+拜胃爾	藥名	manual,tfda	0	0	0	0	single	cand
+拿撲僂炎	藥名	manual,tfda	0	0	0	0	single	cand
+持效睪丸素	藥名	manual,tfda	0	0	0	0	single	cand
+捨咳	藥名	manual,tfda	0	0	0	0	heteronym	cand
+捷保舒	藥名	manual,tfda	0	0	0	0	single	cand
+捷力能	藥名	manual,tfda	0	0	0	0	single	cand
+捷可衛	藥名	manual,tfda	0	0	0	0	heteronym	cand
+捷復寧	藥名	manual,tfda	0	0	0	0	single	cand
+捷扶康	藥名	manual,tfda	0	0	0	0	single	cand
+排多癌	藥名	manual	0	0	0	0	heteronym	cand
+提帕蒂那	藥名	manual,tfda	0	0	0	0	heteronym	cand
+摩法爾	藥名	manual,tfda	0	0	0	0	heteronym	cand
+摩立顯	藥名	manual,tfda	0	0	0	0	single	cand
+摩舒肝清	藥名	manual,tfda	0	0	0	0	single	cand
+撒樂腸溶錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+撲炎喜腸溶	藥名	manual,tfda	0	0	0	0	single	cand
+撲類惡	藥名	manual,tfda	0	0	0	0	heteronym	cand
+擴潔殺菌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+攣怕斯	藥名	manual,tfda	0	0	0	0	single	cand
+攸汝琳路必淨	藥名	manual,tfda	0	0	0	0	single	cand
+敏伯斯登	藥名	manual,tfda	0	0	0	0	heteronym	cand
+敏佐心	藥名	manual,tfda	0	0	0	0	single	cand
+敏使朗錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+救必辛	藥名	manual,tfda	0	0	0	0	single	cand
+文克斯汀	藥名	manual,tfda	0	0	0	0	heteronym	cand
+斯沛服	藥名	manual,tfda	0	0	0	0	single	cand
+斯耐瑞	藥名	manual,tfda	0	0	0	0	single	cand
+斯莫克必恩中心靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+斯莫克必恩周邊靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+斯莫脂肪靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+新定康癬	藥名	manual,tfda	0	0	0	0	heteronym	cand
+新明發健	藥名	manual,tfda	0	0	0	0	single	cand
+新睦樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+新赫寶克	藥名	manual,tfda	0	0	0	0	heteronym	cand
+新體睦口服溶液每毫升	藥名	manual,tfda	0	0	0	0	heteronym	cand
+施他寧	藥名	manual,tfda	0	0	0	0	single	cand
+施多特	藥名	manual,tfda	0	0	0	0	heteronym	cand
+施覓福	藥名	manual,tfda	0	0	0	0	single	cand
+施革欣	藥名	manual,tfda	0	0	0	0	single	cand
+旁必福	藥名	manual,tfda	0	0	0	0	heteronym	cand
+日沛樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+日舒懸液用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+昂帝博吸入	藥名	manual,tfda	0	0	0	0	single	cand
+昂斯妥	藥名	manual,tfda	0	0	0	0	single	cand
+昂格莎	藥名	manual,tfda	0	0	0	0	heteronym	cand
+昂特欣錠微公克	藥名	manual	0	0	0	0	heteronym	cand
+昇糖精	藥名	manual,tfda	0	0	0	0	single	cand
+明礬沉澱破傷風類毒素	藥名	manual,tfda	0	0	0	0	single	cand
+明諾凱凍晶乾燥	藥名	manual,tfda	0	0	0	0	heteronym	cand
+易克適	藥名	manual,tfda	0	0	0	0	single	cand
+易多巴	藥名	manual,tfda	0	0	0	0	heteronym	cand
+易寧優	藥名	manual,tfda	0	0	0	0	single	cand
+易寧神	藥名	manual,tfda	0	0	0	0	single	cand
+易復樂內服液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+易復癆	藥名	manual,tfda	0	0	0	0	single	cand
+易必寧	藥名	manual,tfda	0	0	0	0	single	cand
+易立顯	藥名	manual,tfda	0	0	0	0	single	cand
+易舒壓	藥名	manual,tfda	0	0	0	0	single	cand
+易舒康活腸	藥名	manual,tfda	0	0	0	0	single	cand
+易貝儂長效皮下植入劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+易適倍錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+易適普	藥名	manual,tfda	0	0	0	0	single	cand
+時欣黴素注射液公絲	藥名	manual	0	0	0	0	heteronym	cand
+普克胃	藥名	manual,tfda	0	0	0	0	single	cand
+普列道寧	藥名	manual,tfda	0	0	0	0	single	cand
+普利斯德	藥名	manual,tfda	0	0	0	0	single	cand
+普力馬林陰道	藥名	manual,tfda	0	0	0	0	single	cand
+普潤寶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+普澤力	藥名	manual,tfda	0	0	0	0	single	cand
+普羅鈣	藥名	manual,tfda	0	0	0	0	single	cand
+普肺康	藥名	manual,tfda	0	0	0	0	single	cand
+普脂芬	藥名	manual,tfda	0	0	0	0	single	cand
+服他寧緩釋	藥名	manual	0	0	0	0	single	cand
+服優施	藥名	manual,tfda	0	0	0	0	single	cand
+服攝得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+服易達	藥名	manual,tfda	0	0	0	0	single	cand
+服樂淨	藥名	manual,tfda	0	0	0	0	heteronym	cand
+服爾伊得安	藥名	manual,tfda	0	0	0	0	heteronym	cand
+服瘤停	藥名	manual,tfda	0	0	0	0	single	cand
+服療能	藥名	manual,tfda	0	0	0	0	single	cand
+服脊立	藥名	manual,tfda	0	0	0	0	heteronym	cand
+服脊立口服溶液用粉劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+服舒清	藥名	manual,tfda	0	0	0	0	single	cand
+杏骨樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+杜凱莎	藥名	manual,tfda	0	0	0	0	heteronym	cand
+果納芬注射筆	藥名	manual,tfda	0	0	0	0	heteronym	cand
+柔倍絲藥用頭皮洗劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+柔妊孕	藥名	manual,tfda	0	0	0	0	single	cand
+柔瓦拉欣	藥名	manual,tfda	0	0	0	0	single	cand
+柯寧優尼點眼懸	藥名	manual,tfda	0	0	0	0	single	cand
+栓體舒	藥名	manual,tfda	0	0	0	0	single	cand
+格比平錠劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+格立得植入劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+格麗藍口服溶液用粉劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+梅樂黴素顆粒劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂利口抗炎	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂可孕注射筆	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂可樂舒液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂可舒腸溶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂吉平	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂命達可溶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂咳痰舒長效錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+樂唯初	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂壓定	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂富妥	藥名	manual	0	0	0	0	heteronym	cand
+樂平注射液公絲	藥名	manual	0	0	0	0	heteronym	cand
+樂彼來	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂息喘顆粒劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂意保濃縮靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂指利抗甲癬油劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂普他諾	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂滅咳複方	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂穩錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+樂胃爽	藥名	manual,tfda	0	0	0	0	heteronym	cand
+樂麗康	藥名	manual,tfda	0	0	0	0	heteronym	cand
+櫻普立皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+欣保康優靜脈營養	藥名	manual,tfda	0	0	0	0	heteronym	cand
+欣剋疹帶狀疱疹疫苗	藥名	manual,tfda	0	0	0	0	single	cand
+欣可止	藥名	manual,tfda	0	0	0	0	heteronym	cand
+欣瘤伏皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+欣瘤伏長效緩釋	藥名	manual,tfda	0	0	0	0	heteronym	cand
+欣立定	藥名	manual,tfda	0	0	0	0	single	cand
+欣胃立康	藥名	manual,tfda	0	0	0	0	single	cand
+欣覓力	藥名	manual,tfda	0	0	0	0	single	cand
+欣鈣派斯	藥名	manual,tfda	0	0	0	0	single	cand
+歐健體斯	藥名	manual,tfda	0	0	0	0	single	cand
+歐利生	藥名	manual,tfda	0	0	0	0	single	cand
+歐博捷	藥名	manual,tfda	0	0	0	0	single	cand
+歐密拓	藥名	manual,tfda	0	0	0	0	heteronym	cand
+歐得利造影劑	藥名	manual	0	0	0	0	heteronym	cand
+歐格樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+歐瑞柏局部麻醉	藥名	manual,tfda	0	0	0	0	single	cand
+歐紐瑞	藥名	manual,tfda	0	0	0	0	single	cand
+歐舒緩釋	藥名	manual,tfda	0	0	0	0	single	cand
+歐萊酶	藥名	manual,tfda	0	0	0	0	single	cand
+歐蘭薩平	藥名	manual	0	0	0	0	single	cand
+止敏吐靜脈	藥名	manual	0	0	0	0	heteronym	cand
+每索特靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+比比黴素注射液公絲	藥名	manual	0	0	0	0	heteronym	cand
+比洛達	藥名	manual,tfda	0	0	0	0	heteronym	cand
+比達爽眼用	藥名	manual,tfda	0	0	0	0	heteronym	cand
 氟康唑	藥名	model,tfda,wiki	0	0	0	0	single	
+氟黴寧靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+氨基非林	藥名	manual,tfda	0	0	0	0	single	cand
+氫氧化鋁膠	藥名	manual,tfda	0	0	0	0	heteronym	cand
+氯菲安明	藥名	manual,tfda	0	0	0	0	heteronym	cand
+汰威凱	藥名	manual,tfda	0	0	0	0	single	cand
+汰瘤安	藥名	manual,tfda	0	0	0	0	single	cand
+沃士維	藥名	manual,tfda	0	0	0	0	single	cand
+沖洗用蒸餾水	藥名	manual,tfda	0	0	0	0	heteronym	cand
+沙普注射液公絲	藥名	manual	0	0	0	0	heteronym	cand
+沙法克寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+沛斯博	藥名	manual,tfda	0	0	0	0	single	cand
+治得舒靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+治敏樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+治爾疼	藥名	manual,tfda	0	0	0	0	single	cand
+治疥芬	藥名	manual,tfda	0	0	0	0	single	cand
+泌特穩	藥名	manual,tfda	0	0	0	0	heteronym	cand
+法布瑞酶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+法舒克	藥名	manual,tfda	0	0	0	0	heteronym	cand
+泛得林呼吸溶液劑	藥名	manual	0	0	0	0	heteronym	cand
+泛得林定量	藥名	manual,tfda	0	0	0	0	heteronym	cand
+泛抑癌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+泛艾黴素靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+波賽特錠劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+注射用蒸餾水	藥名	manual,tfda	0	0	0	0	heteronym	cand
+泰吉利濃縮靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+泰多星四合一疫苗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+泰復肯靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+泰息安	藥名	manual,tfda	0	0	0	0	single	cand
+泰時維	藥名	manual,tfda	0	0	0	0	single	cand
+泰福羅坦	藥名	manual,tfda	0	0	0	0	single	cand
+泰肺舒口腔吸入	藥名	manual,tfda	0	0	0	0	single	cand
+泰莎樂注射液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+洛希隆	藥名	manual,tfda	0	0	0	0	single	cand
+洛滿舒	藥名	manual,tfda	0	0	0	0	single	cand
+洛瓦梭	藥名	manual,tfda	0	0	0	0	single	cand
+洛黴欣陰道	藥名	manual,tfda	0	0	0	0	single	cand
+活克癌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+派卡登內服液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+派癌休	藥名	manual,tfda	0	0	0	0	heteronym	cand
 流式細胞術	專有名詞	wiki	0	0	0	0	single	
+海派透析用抗凝血劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+液泌快	藥名	manual,tfda	0	0	0	0	heteronym	cand
+淋皮道卵造影	藥名	manual,tfda	0	0	0	0	single	cand
+淚可舒滅菌眼用植入劑	藥名	manual	0	0	0	0	heteronym	cand
+淚然潤濕	藥名	manual	0	0	0	0	single	cand
+淨菸經皮吸收戒菸	藥名	manual,tfda	0	0	0	0	single	cand
+滅喘淨微	藥名	manual,tfda	0	0	0	0	single	cand
+滅巨斯	藥名	manual,tfda	0	0	0	0	single	cand
+滅巨斯輸注用濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+滅菌沖洗用蒸餾水	藥名	manual,tfda	0	0	0	0	heteronym	cand
+滅菌靈懸液用粉劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+滅髓瘤	藥名	manual,tfda	0	0	0	0	single	cand
+滋若愷	藥名	manual,tfda	0	0	0	0	heteronym	cand
+滋骨加強	藥名	manual,tfda	0	0	0	0	heteronym	cand
+滴芬明懸	藥名	manual	0	0	0	0	single	cand
+漢伏醣	藥名	manual,tfda	0	0	0	0	single	cand
+潔之黴噴劑	藥名	manual,tfda	0	0	0	0	single	cand
+潘多星五合一疫苗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+潰康友懸液用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+澤維可	藥名	manual,tfda	0	0	0	0	heteronym	cand
+瀉必寧懸浮液用顆粒劑	藥名	manual	0	0	0	0	heteronym	cand
+灰黴素	藥名	manual,tfda	0	0	0	0	single	cand
+炎克欣	藥名	manual,tfda	0	0	0	0	single	cand
 無長突細胞	專有名詞	wiki	0	0	0	0	heteronym	
+煩樂平內用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+爾壓順	藥名	manual,tfda	0	0	0	0	single	cand
+爾定康靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+爾瑞易	藥名	manual,tfda	0	0	0	0	single	cand
+特心穩	藥名	manual,tfda	0	0	0	0	single	cand
+特癌適濃縮	藥名	manual	0	0	0	0	heteronym	cand
+特腸晴	藥名	manual,tfda	0	0	0	0	single	cand
+特諾雅靜脈	藥名	manual	0	0	0	0	heteronym	cand
+特飛立	藥名	manual,tfda	0	0	0	0	single	cand
+猛健樂筆	藥名	manual,tfda	0	0	0	0	heteronym	cand
+理曼提內服液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+瑞伏駭	藥名	manual,tfda	0	0	0	0	heteronym	cand
+瑞吩坦尼凍晶乾燥	藥名	manual,tfda	0	0	0	0	heteronym	cand
+瑞和密爾諾易筆	藥名	manual,tfda	0	0	0	0	heteronym	cand
+瑞多寧緩釋	藥名	manual,tfda	0	0	0	0	heteronym	cand
+瑞必優	藥名	manual,tfda	0	0	0	0	single	cand
+瑞樂沙旋達碟	藥名	manual,tfda	0	0	0	0	heteronym	cand
+瑞比新	藥名	manual,tfda	0	0	0	0	heteronym	cand
+瑞百安	藥名	manual,tfda	0	0	0	0	single	cand
+瑞維安	藥名	manual,tfda	0	0	0	0	single	cand
+瑞貝塔點滴靜脈	藥名	manual	0	0	0	0	heteronym	cand
+瑞骨卓	藥名	manual,tfda	0	0	0	0	heteronym	cand
+瑪威克	藥名	manual,tfda	0	0	0	0	single	cand
+甘西韋	藥名	manual,tfda	0	0	0	0	heteronym	cand
+生理食鹽水沖洗劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+生體睦靜脈輸注濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+田納滋	藥名	manual,tfda	0	0	0	0	single	cand
+畢癆疾	藥名	manual,tfda	0	0	0	0	single	cand
+當立平	藥名	manual,tfda	0	0	0	0	heteronym	cand
+疏痙直腸用液劑	藥名	manual	0	0	0	0	heteronym	cand
+疫必寧靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+疳福	藥名	manual,tfda	0	0	0	0	single	cand
+疼始康定持續藥效	藥名	manual	0	0	0	0	heteronym	cand
+痔淨能	藥名	manual,tfda	0	0	0	0	single	cand
+痛獲平	藥名	manual,tfda	0	0	0	0	single	cand
+瘍康	藥名	manual,tfda	0	0	0	0	single	cand
+瘍康腸溶	藥名	manual,tfda	0	0	0	0	single	cand
+療德妥	藥名	manual,tfda	0	0	0	0	single	cand
+癌可泰	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癌吉清	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癌妥滅靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癌妥飛	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癌立佳持續性藥效皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癌能畢	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癌自禦皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癌適求	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癌骨瓦預充填針筒	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癒咳	藥名	manual,tfda	0	0	0	0	heteronym	cand
+癒胃康	藥名	manual,tfda	0	0	0	0	single	cand
+癲通長效	藥名	manual	0	0	0	0	heteronym	cand
+百事隆	藥名	manual,tfda	0	0	0	0	single	cand
+百利妥	藥名	manual,tfda	0	0	0	0	single	cand
+百悅澤	藥名	manual,tfda	0	0	0	0	single	cand
+百抑潰腸溶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+百比停	藥名	manual,tfda	0	0	0	0	heteronym	cand
+百無凝	藥名	manual,tfda	0	0	0	0	single	cand
+百福眼藥膏	藥名	manual,tfda	0	0	0	0	heteronym	cand
+百穩益	藥名	manual,tfda	0	0	0	0	single	cand
+的剎美剎松	藥名	manual,tfda	0	0	0	0	heteronym	cand
+盈壽求得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+益副蓋	藥名	manual,tfda	0	0	0	0	heteronym	cand
+益彼欣	藥名	manual,tfda	0	0	0	0	single	cand
+益撲喘吸入	藥名	manual,tfda	0	0	0	0	single	cand
+益滿治	藥名	manual,tfda	0	0	0	0	single	cand
+益百熱預混合	藥名	manual,tfda	0	0	0	0	heteronym	cand
+益立諾靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+益脂可長效緩釋	藥名	manual,tfda	0	0	0	0	heteronym	cand
+益鉀	藥名	manual,tfda	0	0	0	0	single	cand
+目施妥眼藥膏	藥名	manual,tfda	0	0	0	0	heteronym	cand
+盼寧舒	藥名	manual,tfda	0	0	0	0	single	cand
+眼科用臨得隆複合	藥名	manual,tfda	0	0	0	0	heteronym	cand
+睛瑩眼用	藥名	manual,tfda	0	0	0	0	single	cand
+睦康膚洗劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+睦體康腸衣	藥名	manual	0	0	0	0	heteronym	cand
+石立消	藥名	manual,tfda	0	0	0	0	heteronym	cand
+硫酸奎尼丁	藥名	manual,tfda	0	0	0	0	heteronym	cand
+硫酸魚精蛋白	藥名	manual,tfda,wiki	0	0	0	0	heteronym	cand
+碳幽門桿菌測試劑	藥名	manual	0	0	0	0	single	cand
+碳酸氫鈉注射液公絲	藥名	manual	0	0	0	0	heteronym	cand
+磷減樂口服懸液用粉劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+祐坦賜福	藥名	manual,tfda	0	0	0	0	heteronym	cand
+祿斯得停	藥名	manual,tfda	0	0	0	0	heteronym	cand
+福喜健三價流感疫苗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+福富血	藥名	manual,tfda	0	0	0	0	heteronym	cand
+福斯利諾咀嚼錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+福樂星	藥名	manual,tfda	0	0	0	0	heteronym	cand
+福流持續釋放	藥名	manual,tfda	0	0	0	0	heteronym	cand
+福滿內服液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+福達樂靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+科舒洛	藥名	manual,tfda	0	0	0	0	single	cand
+秘可泰	藥名	manual,tfda	0	0	0	0	heteronym	cand
+移黏寶酶靜脈輸	藥名	manual,tfda	0	0	0	0	heteronym	cand
+穩納肺	藥名	manual,tfda	0	0	0	0	single	cand
+立克癌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+立剋核	藥名	manual,tfda	0	0	0	0	single	cand
+立博黴微脂粒凍晶	藥名	manual,tfda	0	0	0	0	single	cand
+立妥威	藥名	manual,tfda	0	0	0	0	single	cand
+立妥威溶液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+立服樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+立梭影注射劑微升	藥名	manual	0	0	0	0	heteronym	cand
+立汎黴素	藥名	manual,tfda	0	0	0	0	single	cand
+立環素	藥名	manual,tfda	0	0	0	0	single	cand
+立穩癲	藥名	manual,tfda	0	0	0	0	single	cand
+立美西膚皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+第九凝血因子複合	藥名	manual,tfda	0	0	0	0	heteronym	cand
+第二代人類血清白蛋白	藥名	manual	0	0	0	0	heteronym	cand
+米開民	藥名	manual,tfda	0	0	0	0	single	cand
+糖倍平	藥名	manual,tfda	0	0	0	0	single	cand
+糖利平	藥名	manual,tfda	0	0	0	0	single	cand
+糖漸平	藥名	manual,tfda	0	0	0	0	heteronym	cand
+糖立敏	藥名	manual,tfda	0	0	0	0	single	cand
+糖順平	藥名	manual,tfda	0	0	0	0	single	cand
+紅力素眼藥膏	藥名	manual,tfda	0	0	0	0	heteronym	cand
+紅黴素硬脂酸醯	藥名	manual,tfda	0	0	0	0	heteronym	cand
+納疼解長效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+納衛視點眼	藥名	manual,tfda	0	0	0	0	single	cand
+納霍利	藥名	manual,tfda	0	0	0	0	single	cand
+紐奧黴素膠囊公絲	藥名	manual	0	0	0	0	heteronym	cand
+紐普洛穿皮貼片劑	藥名	manual,tfda	0	0	0	0	single	cand
+紐舒泰	藥名	manual,tfda	0	0	0	0	single	cand
+純安息香酸鈉	藥名	manual,tfda	0	0	0	0	single	cand
+素女潔陰道用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+紫福拉利	藥名	manual,tfda	0	0	0	0	single	cand
+紫菌素眼用軟膏公絲	藥名	manual	0	0	0	0	heteronym	cand
+組織修復凝合劑	藥名	manual,tfda	0	0	0	0	single	cand
+絡篤平	藥名	manual	0	0	0	0	heteronym	cand
+維他葡萄糖鐵	藥名	manual,tfda	0	0	0	0	single	cand
+維六素	藥名	manual,tfda	0	0	0	0	single	cand
+維得抑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+維智敏造影注射液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+維泰凱	藥名	manual,tfda	0	0	0	0	single	cand
+維生素乙	藥名	manual,tfda	0	0	0	0	single	cand
+維萬心	藥名	manual,tfda	0	0	0	0	single	cand
+維視達	藥名	manual,tfda	0	0	0	0	single	cand
+維諾心	藥名	manual,tfda	0	0	0	0	single	cand
+維諾拜	藥名	manual,tfda	0	0	0	0	single	cand
+緩熱痛	藥名	manual,tfda	0	0	0	0	single	cand
+總動原	藥名	manual,tfda	0	0	0	0	single	cand
+羅克霸	藥名	manual,tfda	0	0	0	0	single	cand
+羅庫諾林	藥名	manual,tfda	0	0	0	0	single	cand
+羅思克	藥名	manual,tfda	0	0	0	0	heteronym	cand
+羅立骨濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+美佳特口服	藥名	manual	0	0	0	0	single	cand
+美克旅鎮	藥名	manual,tfda	0	0	0	0	single	cand
+美妥欣	藥名	manual,tfda	0	0	0	0	single	cand
+美定隆	藥名	manual,tfda	0	0	0	0	single	cand
+美得定	藥名	manual,tfda	0	0	0	0	heteronym	cand
+美普隆	藥名	manual,tfda	0	0	0	0	single	cand
+美樂寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+美樂寧膠囊公絲	藥名	manual	0	0	0	0	heteronym	cand
+美特朗持續性	藥名	manual,tfda	0	0	0	0	single	cand
+美皮卡局部麻醉	藥名	manual,tfda	0	0	0	0	heteronym	cand
+美碘紗布劑	藥名	manual,tfda	0	0	0	0	single	cand
+美蒂舒	藥名	manual,tfda	0	0	0	0	single	cand
+美達加祿	藥名	manual,tfda	0	0	0	0	single	cand
+美達康針	藥名	manual,tfda	0	0	0	0	single	cand
+美雅祥	藥名	manual,tfda	0	0	0	0	single	cand
+美骨健	藥名	manual,tfda	0	0	0	0	heteronym	cand
+羥酮鈷胺明	藥名	manual,tfda	0	0	0	0	heteronym	cand
+翡立柏濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+耐他妥鼻內凝膠劑	藥名	manual	0	0	0	0	single	cand
+耐必多	藥名	manual,tfda	0	0	0	0	heteronym	cand
+耐憂解	藥名	manual,tfda	0	0	0	0	heteronym	cand
+耐血比	藥名	manual,tfda	0	0	0	0	heteronym	cand
+耐賦康延遲釋放	藥名	manual,tfda	0	0	0	0	heteronym	cand
+耐釋糖	藥名	manual,tfda	0	0	0	0	single	cand
+耳多贊邦點耳液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+耳普欣	藥名	manual,tfda	0	0	0	0	single	cand
+聲諾明	藥名	manual,tfda	0	0	0	0	single	cand
+肌弛適注射液公絲	藥名	manual	0	0	0	0	heteronym	cand
+肌立健	藥名	manual,tfda	0	0	0	0	single	cand
+肌緩痛	藥名	manual,tfda	0	0	0	0	single	cand
+肌鬆定膜衣錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+肚比康	藥名	manual,tfda	0	0	0	0	heteronym	cand
+肝敵清	藥名	manual,tfda	0	0	0	0	single	cand
+肝脂鈉	藥名	manual,tfda	0	0	0	0	single	cand
+肺倍恩	藥名	manual,tfda	0	0	0	0	single	cand
+肺博舒	藥名	manual,tfda	0	0	0	0	single	cand
+肺可靈診斷用乾	藥名	manual,tfda	0	0	0	0	heteronym	cand
+肺喘克	藥名	manual,tfda	0	0	0	0	single	cand
+肺昇朗注射液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+肺欣妥	藥名	manual,tfda	0	0	0	0	single	cand
+胃明朗膜衣錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+胃潰定	藥名	manual,tfda	0	0	0	0	heteronym	cand
+胃爾康	藥名	manual,tfda	0	0	0	0	single	cand
+胃瑞美	藥名	manual,tfda	0	0	0	0	single	cand
+胃立舒泰懸濁	藥名	manual,tfda	0	0	0	0	single	cand
+胃莫傷	藥名	manual,tfda	0	0	0	0	single	cand
+胃逆舒口服	藥名	manual,tfda	0	0	0	0	single	cand
+胰活愛	藥名	manual,tfda	0	0	0	0	single	cand
+能增樂預填充注射筆	藥名	manual,tfda	0	0	0	0	heteronym	cand
+能弛聖	藥名	manual,tfda	0	0	0	0	heteronym	cand
+能淤奇朗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+脂瑞妥	藥名	manual,tfda	0	0	0	0	single	cand
+脂福	藥名	manual,tfda	0	0	0	0	single	cand
+脂脈優	藥名	manual,tfda	0	0	0	0	heteronym	cand
+脂黴素微脂粒凍晶	藥名	manual,tfda	0	0	0	0	single	cand
+脈律循膠囊公絲	藥名	manual	0	0	0	0	heteronym	cand
+脈適欣	藥名	manual,tfda	0	0	0	0	heteronym	cand
+脊瑞拉	藥名	manual,tfda	0	0	0	0	heteronym	cand
+腎福諾	藥名	manual,tfda	0	0	0	0	single	cand
+腦樂靜	藥名	manual,tfda	0	0	0	0	heteronym	cand
+腸痙平	藥名	manual,tfda	0	0	0	0	single	cand
+腸見淨粉劑	藥名	manual	0	0	0	0	heteronym	cand
+腹寧朗	藥名	manual,tfda	0	0	0	0	single	cand
+腹樂疏口服懸液用粉劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+腹釋寧消化腸溶	藥名	manual	0	0	0	0	heteronym	cand
+膚理舒得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+舒倍生	藥名	manual,tfda	0	0	0	0	single	cand
+舒停復	藥名	manual,tfda	0	0	0	0	single	cand
+舒凱氯化鈣	藥名	manual	0	0	0	0	heteronym	cand
+舒凱連續無鈣透析	藥名	manual,tfda	0	0	0	0	single	cand
+舒復寧	藥名	manual,tfda	0	0	0	0	single	cand
+舒復靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+舒快眠長效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+舒抑痛口服懸	藥名	manual,tfda	0	0	0	0	single	cand
+舒攣平	藥名	manual,tfda	0	0	0	0	single	cand
+舒敏長效錠劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+舒栓寧	藥名	manual,tfda	0	0	0	0	single	cand
+舒止炎	藥名	manual,tfda	0	0	0	0	single	cand
+舒汝美卓佑	藥名	manual,tfda	0	0	0	0	single	cand
+舒爾體爽	藥名	manual,tfda	0	0	0	0	single	cand
+舒疼消熱	藥名	manual,tfda	0	0	0	0	single	cand
+舒立瑞濃縮靜脈	藥名	manual	0	0	0	0	heteronym	cand
+舒肺樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+舒腫	藥名	manual,tfda	0	0	0	0	single	cand
+舒腹達口服懸液用粉劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+舒膚通膠	藥名	manual,tfda	0	0	0	0	single	cand
+舒膚邁手部消毒殺菌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+舒補鉀	藥名	manual,tfda	0	0	0	0	single	cand
+舒解憂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+舒閉解	藥名	manual,tfda	0	0	0	0	heteronym	cand
+舒露瞳點眼液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾久維	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾亭寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾來公絲錠劑	藥名	manual	0	0	0	0	heteronym	cand
+艾可來	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾妥達	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾德酶靜脈注射用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾必克凝	藥名	manual,model,tfda	0	0	0	0	heteronym	cand
+艾歐隆	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾歐骨得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾百樂	藥名	manual,model,tfda	0	0	0	0	heteronym	cand
+艾筆腎上腺素注射筆	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾結達	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾舒肺	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾莫斯克靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾諾威長效第八因子	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾達絡	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾達黴素靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾麗鼻用噴液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+艾麥思	藥名	manual,tfda	0	0	0	0	heteronym	cand
+芐基青黴素鈉	藥名	manual,tfda	0	0	0	0	single	cand
+芙琳亞	藥名	manual,tfda	0	0	0	0	heteronym	cand
+芬嗎通	藥名	manual,tfda	0	0	0	0	heteronym	cand
+芬必提	藥名	manual,tfda	0	0	0	0	heteronym	cand
+芮寶喜	藥名	manual,tfda	0	0	0	0	heteronym	cand
+芮寶興	藥名	manual,tfda	0	0	0	0	heteronym	cand
+芯奔	藥名	manual,tfda	0	0	0	0	heteronym	cand
+苄基青黴素鈉注射液用	藥名	manual	0	0	0	0	heteronym	cand
+苦息樂卡因唧筒式	藥名	manual,tfda	0	0	0	0	heteronym	cand
+苯達莫司汀	藥名	manual,tfda,wiki	0	0	0	0	single	cand
+苯酮安	藥名	manual,tfda	0	0	0	0	single	cand
+英克賜易利達乾	藥名	manual	0	0	0	0	heteronym	cand
+英可欣	藥名	manual,tfda	0	0	0	0	heteronym	cand
+英施妥樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+英明格速溶	藥名	manual,tfda	0	0	0	0	single	cand
+英明格鼻用噴液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+茵若颯陰道	藥名	manual,tfda	0	0	0	0	heteronym	cand
+莎芙諾	藥名	manual,tfda	0	0	0	0	heteronym	cand
+莫剋普寧	藥名	manual,tfda	0	0	0	0	single	cand
+莫帕滋長效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+莫痛緩釋	藥名	manual,tfda	0	0	0	0	single	cand
+莫須瘤皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+莫鼻卡小時持續性	藥名	manual	0	0	0	0	heteronym	cand
+菲可平持續釋放	藥名	manual,tfda	0	0	0	0	heteronym	cand
+菲塔敏思	藥名	manual,tfda	0	0	0	0	heteronym	cand
+菲流達三價流感疫苗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+菲諾犬狂犬病疫苗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+萊舒淨	藥名	manual,tfda	0	0	0	0	single	cand
+萬古利凡凍晶靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+萬科靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+葡萄糖低鈣腹膜透析	藥名	manual	0	0	0	0	heteronym	cand
+葡萄糖腹膜透析	藥名	manual,tfda	0	0	0	0	heteronym	cand
+蒙利安命賜源	藥名	manual,tfda	0	0	0	0	heteronym	cand
+蓋多維斯	藥名	manual,tfda	0	0	0	0	heteronym	cand
+蓋抹滅顆粒劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+薇樂欣凝合劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+薇詩婷	藥名	manual,tfda	0	0	0	0	single	cand
+蘇普瑞	藥名	manual,tfda	0	0	0	0	single	cand
+蜜蕊娜子宮內投藥系統	藥名	manual,tfda	0	0	0	0	heteronym	cand
+血基賞濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+血得平	藥名	manual,tfda	0	0	0	0	heteronym	cand
+血栓溶素	藥名	manual,tfda	0	0	0	0	heteronym	cand
+血樂平	藥名	manual,tfda	0	0	0	0	heteronym	cand
+血止康	藥名	manual,tfda	0	0	0	0	heteronym	cand
+血添佐	藥名	manual,tfda	0	0	0	0	heteronym	cand
+血甯博皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+血納定	藥名	manual,tfda	0	0	0	0	heteronym	cand
+血迅膠囊公絲	藥名	manual	0	0	0	0	heteronym	cand
+衛徠	藥名	manual,tfda	0	0	0	0	single	cand
+衛復守錠劑	藥名	manual,tfda	0	0	0	0	single	cand
+袪喘	藥名	manual,tfda	0	0	0	0	single	cand
+袪脂優	藥名	manual,tfda	0	0	0	0	single	cand
+袪黴	藥名	manual,tfda	0	0	0	0	single	cand
+補施追安痺威疫苗	藥名	manual,tfda	0	0	0	0	single	cand
+補施追疫苗	藥名	manual,tfda	0	0	0	0	single	cand
+補樂美淨	藥名	manual	0	0	0	0	heteronym	cand
+裴米索	藥名	manual,tfda	0	0	0	0	single	cand
+複方愛舒壓	藥名	manual,tfda	0	0	0	0	single	cand
+複方泰福羅坦	藥名	manual,tfda	0	0	0	0	single	cand
+西服洛	藥名	manual,tfda	0	0	0	0	heteronym	cand
+西福銳吸入用液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+西美芬凍晶靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+見大黴素	藥名	manual,tfda	0	0	0	0	heteronym	cand
+視舒坦單支裝人工淚	藥名	manual,tfda	0	0	0	0	heteronym	cand
+視舒坦康復力人工淚	藥名	manual,tfda	0	0	0	0	single	cand
+解佳益舌下	藥名	manual	0	0	0	0	heteronym	cand
+解鬱優	藥名	manual,tfda	0	0	0	0	heteronym	cand
+詠葆玖靜脈輸注濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+詩維娜	藥名	manual,tfda	0	0	0	0	heteronym	cand
+諾倍適	藥名	manual,tfda	0	0	0	0	single	cand
+諾和密斯諾易筆	藥名	manual	0	0	0	0	heteronym	cand
+諾和瑞諾易筆	藥名	manual	0	0	0	0	heteronym	cand
+諾和瑞諾芯管	藥名	manual	0	0	0	0	heteronym	cand
+諾和第七因子室溫	藥名	manual,tfda	0	0	0	0	heteronym	cand
+諾和第九因子	藥名	manual,tfda	0	0	0	0	heteronym	cand
+諾安得理那寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+諾康停	藥名	manual,tfda	0	0	0	0	single	cand
+諾德欣	藥名	manual,tfda	0	0	0	0	single	cand
+諾快寧口服懸液用粉劑	藥名	manual	0	0	0	0	heteronym	cand
+諾比奈芬	藥名	manual,tfda	0	0	0	0	heteronym	cand
+諾瑞心寧	藥名	manual,tfda	0	0	0	0	single	cand
+諾瓦得士錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+諾胰得諾特筆	藥名	manual	0	0	0	0	heteronym	cand
+諾雷德持續性	藥名	manual	0	0	0	0	single	cand
+謳速生	藥名	manual,tfda	0	0	0	0	single	cand
+護樂黴素石臘紗布	藥名	manual,tfda	0	0	0	0	heteronym	cand
+護胃治定	藥名	manual,tfda	0	0	0	0	single	cand
+護腺寧	藥名	manual,tfda	0	0	0	0	single	cand
+貝瑞酶	藥名	manual,tfda	0	0	0	0	single	cand
+費平持續釋放	藥名	manual,tfda	0	0	0	0	heteronym	cand
+貼適舒藥膠布	藥名	manual,tfda	0	0	0	0	heteronym	cand
+賀儷安	藥名	manual,tfda	0	0	0	0	single	cand
+賀癌平皮下	藥名	manual	0	0	0	0	heteronym	cand
+賀雙妥皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+賓凝適第九凝血因子	藥名	manual,tfda	0	0	0	0	heteronym	cand
+賓渡帕	藥名	manual,tfda	0	0	0	0	single	cand
+賜壯骼皮下	藥名	manual,tfda	0	0	0	0	heteronym	cand
+賜爾寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+賜福樂信注射劑公絲	藥名	manual	0	0	0	0	heteronym	cand
+賦久勁外用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+賽力多內服液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+賽普寧	藥名	manual,tfda	0	0	0	0	single	cand
+贊必佳	藥名	manual,tfda	0	0	0	0	single	cand
+贊飛得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+赦癲易膜衣錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+赫珠瑪	藥名	manual,tfda	0	0	0	0	single	cand
+躁易平	藥名	manual,tfda	0	0	0	0	single	cand
+輔流威護流感疫苗	藥名	manual,tfda	0	0	0	0	single	cand
+輔流禦流感疫苗	藥名	manual,tfda	0	0	0	0	single	cand
+輔癌癒	藥名	manual,tfda	0	0	0	0	heteronym	cand
+輸活能液態	藥名	manual,tfda	0	0	0	0	heteronym	cand
+迅順持續釋放	藥名	manual,tfda	0	0	0	0	heteronym	cand
+迎甦心	藥名	manual,tfda	0	0	0	0	single	cand
+返利凝	藥名	manual,tfda	0	0	0	0	single	cand
 迪維舒	藥名	manual,tfda	0	0	0	0	single	pin
+迷你寧凍晶	藥名	manual	0	0	0	0	single	cand
+迷你寧鼻腔	藥名	manual,tfda	0	0	0	0	single	cand
+速倍樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+速剋流口服懸液用粉劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+速博新靜脈輸	藥名	manual,tfda	0	0	0	0	heteronym	cand
+速復利	藥名	manual,tfda	0	0	0	0	single	cand
+速汰滋內服液劑	藥名	manual	0	0	0	0	heteronym	cand
+速泰消	藥名	manual,tfda	0	0	0	0	single	cand
+速熱寧口服懸	藥名	manual,tfda	0	0	0	0	single	cand
+速立寧	藥名	manual,tfda	0	0	0	0	single	cand
+速糖淨	藥名	manual,tfda	0	0	0	0	single	cand
+週纖達諾特筆	藥名	manual,tfda	0	0	0	0	single	cand
+達來外用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+達勝癌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+達卓優	藥名	manual,tfda	0	0	0	0	single	cand
+達卡巴仁	藥名	manual,tfda	0	0	0	0	heteronym	cand
+達多幫	藥名	manual,tfda	0	0	0	0	heteronym	cand
+達普頌錠劑	藥名	manual,tfda	0	0	0	0	single	cand
+達栓普	藥名	manual,tfda	0	0	0	0	single	cand
+達滋克	藥名	manual,tfda	0	0	0	0	single	cand
+達爾能持續性	藥名	manual,tfda	0	0	0	0	single	cand
+達菲林長效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+達醣定	藥名	manual,tfda	0	0	0	0	single	cand
+適倍樂舒沛噴	藥名	manual	0	0	0	0	heteronym	cand
+適健膚外用	藥名	manual,tfda	0	0	0	0	single	cand
+適優喘	藥名	manual,tfda	0	0	0	0	single	cand
+適加坦	藥名	manual,tfda	0	0	0	0	single	cand
+適汎平	藥名	manual,tfda	0	0	0	0	single	cand
+適潰瘍	藥名	manual,tfda	0	0	0	0	heteronym	cand
+適癲痛	藥名	manual,tfda	0	0	0	0	single	cand
+適脈旺	藥名	manual,tfda	0	0	0	0	heteronym	cand
+適諾進	藥名	manual,tfda	0	0	0	0	single	cand
+邁妥林	藥名	manual,tfda,wiki	0	0	0	0	single	cand
+邁慮煩	藥名	manual,tfda	0	0	0	0	single	cand
+邁芮倍口服	藥名	manual,tfda	0	0	0	0	single	cand
+那加硫酶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+郝智內服溶液用顆粒劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+酷立酸	藥名	manual,tfda	0	0	0	0	single	cand
+醣立定	藥名	manual,tfda	0	0	0	0	single	cand
+醫皮痘複方	藥名	manual,tfda	0	0	0	0	single	cand
+醫肺必妥	藥名	manual,tfda	0	0	0	0	single	cand
+醫鼻易噴鼻	藥名	manual,tfda	0	0	0	0	single	cand
+采視明瓶裝	藥名	manual,tfda	0	0	0	0	heteronym	cand
+釋多糖持續性藥效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+釋癲停內服液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+釋通緩釋	藥名	manual	0	0	0	0	single	cand
+重碳酸鹽粉劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+量能靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+金碘擦洗	藥名	manual,tfda	0	0	0	0	heteronym	cand
+金碘酒精	藥名	manual,tfda	0	0	0	0	single	cand
+鈉催離	藥名	manual	0	0	0	0	single	cand
+鈉催離持續性藥效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鈣克康靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鈣易清	藥名	manual,tfda	0	0	0	0	single	cand
+鈣注益注射液微公克	藥名	manual	0	0	0	0	heteronym	cand
+鈣立德	藥名	manual,tfda	0	0	0	0	single	cand
+鉀順	藥名	manual,tfda	0	0	0	0	single	cand
+鉑瑞停	藥名	manual,tfda	0	0	0	0	single	cand
+鉑美特	藥名	manual,tfda	0	0	0	0	single	cand
+銳力得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+銳癌寧	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鋅卡	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鋅康	藥名	manual,tfda	0	0	0	0	single	cand
+鋰利靜	藥名	manual,tfda	0	0	0	0	single	cand
+鏈黴素注射劑克	藥名	manual	0	0	0	0	heteronym	cand
+鐳治骨	藥名	manual,tfda	0	0	0	0	heteronym	cand
+長效腸溶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+開心吉溶液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+開羅理黴素	藥名	manual,tfda	0	0	0	0	single	cand
+開羅理黴素靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+防治黴靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+阿立批挫	藥名	manual,tfda	0	0	0	0	heteronym	cand
+阿米若靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+阿腸克	藥名	manual,tfda	0	0	0	0	heteronym	cand
+阿腸克浣腸劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+阿茲列特	藥名	manual,tfda	0	0	0	0	heteronym	cand
+阿華吩坦尼	藥名	manual,tfda	0	0	0	0	heteronym	cand
+阿雷彼阿慶	藥名	manual,tfda	0	0	0	0	heteronym	cand
+降保適錠微公克	藥名	manual	0	0	0	0	heteronym	cand
+降樂脂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+降醣佳	藥名	manual,tfda	0	0	0	0	heteronym	cand
+除癲達口服	藥名	manual,tfda	0	0	0	0	single	cand
+雅努麻	藥名	manual,tfda	0	0	0	0	single	cand
+雅施達	藥名	manual,tfda	0	0	0	0	single	cand
+雅施達加強	藥名	manual	0	0	0	0	heteronym	cand
+雅瑞濃縮	藥名	manual,tfda	0	0	0	0	heteronym	cand
+雅絲媞	藥名	manual,tfda	0	0	0	0	single	cand
+雅舒安抗甲癬油劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+雅詩力	藥名	manual,tfda	0	0	0	0	single	cand
+雙復明	藥名	manual,tfda	0	0	0	0	single	cand
+雙羥蒽醌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+雙胜胺靜脈	藥名	manual,tfda	0	0	0	0	heteronym	cand
+雙革醣	藥名	manual,tfda	0	0	0	0	single	cand
+雪服欣	藥名	manual,tfda	0	0	0	0	heteronym	cand
+雷公草乳膏公絲	藥名	manual	0	0	0	0	heteronym	cand
+雷弗欣	藥名	manual,tfda	0	0	0	0	single	cand
+雷狄亞	藥名	manual	0	0	0	0	heteronym	cand
+露明目單支裝眼用液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+露明目點眼液劑	藥名	manual,tfda	0	0	0	0	heteronym	cand
+青眼露滅菌	藥名	manual,tfda	0	0	0	0	heteronym	cand
+青眼露長效型點眼液劑	藥名	manual	0	0	0	0	heteronym	cand
+靜注用苦息樂卡因	藥名	manual,tfda	0	0	0	0	heteronym	cand
+非尼乙非林	藥名	manual,tfda	0	0	0	0	single	cand
 鞘膜積液	專有名詞	wiki	0	0	0	0	heteronym	
+韋如意凍晶乾燥	藥名	manual,tfda	0	0	0	0	heteronym	cand
+順醣	藥名	manual,tfda	0	0	0	0	single	cand
+順鉀美	藥名	manual,tfda	0	0	0	0	single	cand
+頓痛特	藥名	manual,tfda	0	0	0	0	single	cand
+頗得斯安	藥名	manual,tfda	0	0	0	0	heteronym	cand
+顆球諾得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+顛痛停膠囊劑	藥名	manual,tfda	0	0	0	0	single	cand
+類希瑪	藥名	manual,tfda	0	0	0	0	single	cand
+飛癲寧口服	藥名	manual,tfda	0	0	0	0	single	cand
+馬蓋先口服懸濁	藥名	manual,tfda	0	0	0	0	heteronym	cand
+驅炎寧	藥名	manual,tfda	0	0	0	0	single	cand
+驅黴霸	藥名	manual,tfda	0	0	0	0	single	cand
+骨維壯	藥名	manual,tfda	0	0	0	0	heteronym	cand
+高純度第九凝血因子	藥名	manual,tfda	0	0	0	0	heteronym	cand
+高純度第八凝血因子	藥名	manual,tfda	0	0	0	0	heteronym	cand
+高雪嘉	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鬆得樂	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鴻汶理思得	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鹽酸副腎素	藥名	manual,tfda	0	0	0	0	single	cand
+鹽酸口比多辛	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鹽酸比多辛	藥名	manual	0	0	0	0	heteronym	cand
+鹽酸毛果芸香鹼	藥名	manual,tfda	0	0	0	0	single	cand
+鹽酸消旋甲基麻黃鹼	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鹽酸羥可酮速效	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鹽酸配西汀	藥名	manual,tfda	0	0	0	0	heteronym	cand
+麗眼達眼用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+麥咳喘錠微公克	藥名	manual	0	0	0	0	heteronym	cand
+黛珂莎	藥名	manual,tfda	0	0	0	0	heteronym	cand
+黴大清眼用	藥名	manual,tfda	0	0	0	0	heteronym	cand
+黴息止	藥名	manual,tfda	0	0	0	0	single	cand
+黴特克舒	藥名	manual,tfda	0	0	0	0	single	cand
+黴特克舒錠公絲	藥名	manual	0	0	0	0	heteronym	cand
+黴飛凍晶	藥名	manual,tfda	0	0	0	0	single	cand
+鼎利舒卡	藥名	manual,tfda	0	0	0	0	heteronym	cand
+鼎腹欣	藥名	manual,tfda	0	0	0	0	single	cand
+龐肌酶	藥名	manual,tfda	0	0	0	0	single	cand
