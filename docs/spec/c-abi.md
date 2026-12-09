@@ -170,6 +170,7 @@
 | `set_demote` | 1 |
 | `set_prediction` | 1 |
 | `set_candidate_vertical` | 0（橫排） |
+| `set_candidate_forward` | 0（空白鍵與 ↓ 列游標左邊的詞；1 是規則 `15d` 的範圍，`docs/spec/keys-and-composition.md` §6.1） |
 | `set_key_scheme` | 0（現行規則；1 是微軟注音的按鍵習慣，只有 Windows 版的文字服務呼叫） |
 | `set_vertical_expand` | 0（關閉；1 允許 `key_scheme` 1 的直排候選窗在 `candidate_total > 9` 時以 `Tab` / `Shift+Tab` / `→` 展開為三欄 3×9，最多 27 項） |
 | `set_punct_layout` | 0（蘋果注音的標點鍵；1 是小麥注音的排列，`docs/spec/keys-and-composition.md` §8.1，只有 macOS 的殼呼叫） |

@@ -70,6 +70,7 @@ final class PinyinShellTests: XCTestCase {
 
         XCTAssertFalse(model.englishEnabled, "中英混打 disabled in Pinyin")
         XCTAssertFalse(model.fuzzySoundEnabled, "模糊輸入音對 disabled in Pinyin")
+        XCTAssertFalse(model.candidateForwardEnabled, "從游標右側選字 disabled in Pinyin")
         XCTAssertFalse(model.fuzzyAdjacentEnabled, "鄰鍵打錯 disabled in Pinyin")
         XCTAssertFalse(model.fuzzyOneSymEnabled, "單一注音打錯 disabled in Pinyin")
         XCTAssertFalse(model.abbreviationEnabled, "可省略韻母 disabled in Pinyin")
@@ -85,6 +86,7 @@ final class PinyinShellTests: XCTestCase {
         XCTAssertEqual(model.fuzzyFlags, 0b11_1111)
         controller.session.perform(.layout(.standard))
         XCTAssertEqual(model.fuzzyFlags, 0b11_1111)
+        XCTAssertTrue(model.candidateForwardEnabled)
         XCTAssertTrue(model.fuzzySoundEnabled)
         XCTAssertTrue(model.fuzzyAdjacentEnabled)
         XCTAssertTrue(model.fuzzyOneSymEnabled)

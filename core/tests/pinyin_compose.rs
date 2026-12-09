@@ -745,3 +745,28 @@ fn timing_per_key_flypy() {
         steady[steady.len() - 1]
     );
 }
+
+/// docs/spec/keys-and-composition.md §6.1: `set_candidate_forward` is a zhuyin-composition option; pinyin mode keeps its own candidate row
+/// (docs/spec/pinyin.md), as it does under key scheme 1's rule 15d. Output by output, on equals off.
+#[test]
+fn candidate_forward_does_not_change_pinyin_mode() {
+    for (i, keys) in [
+        &[KeyKind::Space][..],
+        &[KeyKind::Down, KeyKind::Down, KeyKind::Space],
+        &[KeyKind::Left, KeyKind::Left, KeyKind::Down, KeyKind::Space],
+        &[KeyKind::Left, KeyKind::Space, KeyKind::Enter],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut off = engine();
+        let mut on = engine();
+        on.set_candidate_forward(true).unwrap();
+        for c in "nihaoshijie".chars() {
+            assert!(ch(&mut off, c) == ch(&mut on, c), "typing {c}");
+        }
+        for &kind in keys {
+            assert!(off.key(Key::new(kind)).unwrap() == on.key(Key::new(kind)).unwrap(), "sequence {i}");
+        }
+    }
+}
