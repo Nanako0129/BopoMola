@@ -140,12 +140,12 @@ const HALF_PUNCT_SHIFT: [(char, u8); 21] = [
 ///     `5` and `6` are neither Zhuyin, tone, nor `PLAIN_PUNCT`, so the core passes them through);
 ///   - `key_scheme == 1` (MS, Zhuyin): passes through `MS_PLAIN_PUNCT` (`[ ] \ ' =`) when not Zhuyin/tone on the layout (ETen keeps `'` `=` as Zhuyin; ETen `5` `6` still pass through); plain `` ` `` enters the rule 2b backtick leader and is eaten on both Zhuyin layouts;
 /// - `MOD_SHIFT`:
-///   - `Shift+A..Z` when `english_shadow` (`cfg.english && cfg.layout == 0 && !cfg.abbreviation`) is true (both schemes);
+///   - `Shift+A..Z` when `shift_en_run_on` (`cfg.english && cfg.ascii_on()`) is true (both schemes);
 ///   - `key_scheme == 1`: all shifted symbols pass through to the app as half-width ASCII (regardless of `half_punct_mask` / `punct_layout`);
 ///   - `key_scheme == 0`: any keycap whose bit is set in `cfg.half_punct_mask`, else `SHIFT_PUNCT`, plus `'2'..='8'` when `cfg.punct_layout == 1` (McBopomofo);
 /// - `MOD_CONTROL`: `\` in scheme 0; `,` `.` `;` `'` `[` `]` in scheme 1 (`Ctrl+\` passes through in scheme 1).
 /// - `MOD_CONTROL | MOD_SHIFT`: `1` `/` `;` `[` `]` in scheme 1 (passes through in scheme 0).
-/// Everything else the core passes through (rules 1 and 22): Space, Shift+letter when `!english_shadow`, Caps Lock on, other modifiers. Those must be
+/// Everything else the core passes through (rules 1 and 22): Space, Shift+letter when `!shift_en_run_on`, Caps Lock on, other modifiers. Those must be
 /// refused here: in an IMM32 host a key `OnTestKeyDown` claims is lost when `OnKeyDown` then lets it go (docs/spec/windows-tip.md §5.4).
 pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> bool {
     if k.modifiers & MOD_CAPS != 0 {
@@ -163,7 +163,7 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> boo
     let ms = cfg.key_scheme == 1;
     let eten = cfg.layout == 1;
     let flypy_or_pinyin = matches!(cfg.layout, 2 | 3);
-    let english_shadow = cfg.english && cfg.layout == 0 && !cfg.abbreviation;
+    let shift_en_run_on = cfg.english && cfg.ascii_on();
     match k.modifiers {
         0 => {
             if flypy_or_pinyin {
@@ -180,7 +180,7 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> boo
             true
         }
         MOD_SHIFT => {
-            if english_shadow && ch.is_ascii_lowercase() {
+            if shift_en_run_on && ch.is_ascii_lowercase() {
                 return true;
             }
             if ms {
@@ -271,7 +271,7 @@ fn shift_ascii_char(c: char) -> Option<char> {
     })
 }
 
-/// Translates a printable ASCII key (without Ctrl/Alt/Win/Caps) when `ascii_mode && composing && layout == 0 && !abbreviation`
+/// Translates a printable ASCII key (without Ctrl/Alt/Win/Caps) when `ascii_mode && composing && ((layout == 0 && !abbreviation) || layout == 2)`
 /// into `Key { kind: KIND_CHAR, ch: shifted_ascii, modifiers: 0 }` (matching `core/src/engine.rs:4989` and `shanjie.h:411`).
 /// Non-char keys and keys with Ctrl or Caps Lock pass through untouched.
 pub fn translate_ascii_composing(k: Key) -> Key {
@@ -439,17 +439,25 @@ mod tests {
         assert!(!may_eat(&c0, false, false, key(0xBD, Mods { shift: true, ..plain() })));
         assert!(!may_eat(&c0, false, false, key(0x41, Mods { caps: true, ..plain() })));
         assert!(!may_eat(&c0, false, false, key(0x31, Mods { caps: true, ..plain() })));
-        // When english_shadow is on (English=1, Layout=0, Abbreviation=0), Shift+A..Z is eaten in S0/S1.
+        // When shift_en_run_on is enabled (English=1 with (Layout=0, Abbreviation=0) or Layout=2), Shift+A..Z is eaten in S0/S1.
         let c_abbr = ClientConfig { abbreviation: true, ..c0_en };
         let c_eten = ClientConfig { layout: 1, ..c0_en };
+        let c0_flypy = ClientConfig { layout: 2, ..c0_en };
+        let c1_flypy = ClientConfig { key_scheme: 1, layout: 2, abbreviation: true, ..c0_en };
+        let c_flypy_off = ClientConfig { english: false, ..c0_flypy };
+        let c_pinyin = ClientConfig { layout: 3, ..c0_en };
         for vk in 0x41..=0x5A {
             let k = key(vk, Mods { shift: true, ..plain() });
             assert!(may_eat(&c0_en, false, false, k), "S0 Shift+vk {vk:#x}");
             assert!(may_eat(&c1_en, false, false, k), "S1 Shift+vk {vk:#x}");
+            assert!(may_eat(&c0_flypy, false, false, k), "Flypy S0 Shift+vk {vk:#x}");
+            assert!(may_eat(&c1_flypy, false, false, k), "Flypy S1 Shift+vk {vk:#x}");
             assert!(!may_eat(&c0, false, false, k), "shadow off S0 Shift+vk {vk:#x}");
             assert!(!may_eat(&c1, false, false, k), "shadow off S1 Shift+vk {vk:#x}");
+            assert!(!may_eat(&c_flypy_off, false, false, k), "Flypy english off Shift+vk {vk:#x}");
             assert!(!may_eat(&c_abbr, false, false, k), "abbr on Shift+vk {vk:#x}");
             assert!(!may_eat(&c_eten, false, false, k), "eten on Shift+vk {vk:#x}");
+            assert!(!may_eat(&c_pinyin, false, false, k), "pinyin on Shift+vk {vk:#x}");
         }
         // Everything else goes to the app.
         for vk in [0x0D, 0x08, 0x2E, 0x1B, 0x25, 0x27, 0x26, 0x28, 0x24, 0x23, 0x09] {

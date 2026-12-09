@@ -2121,7 +2121,7 @@ pub fn page_with_auth(me: Owner, delta: i8, auth: LearnAuth) -> Answer {
 ///   `Out { ran: true, core_error: true, took_over: true, handled: false, .. }`.
 /// - Owner (`g.owner == Some(me)`): enforces `set_learning_read(auth.read)` and
 ///   `set_learning(auth.write && g.ctx_allow_learning)` immediately before the core call under `SHARED`;
-///   when `effective_on && !(layout == 0 && !abbreviation)`, runs `shanjie_engine_reset(e, 2, ...)`
+///   when `effective_on && !((layout == 0 && !abbreviation) || layout == 2)`, runs `shanjie_engine_reset(e, 2, ...)`
 ///   to discard unfinished syllables and commit completed ones (empty `preedit`); otherwise runs
 ///   `shanjie_engine_set_ascii(e, effective_on, ...)`.
 /// - Drains BOTH `shanjie_engine_rerank_take` and `shanjie_engine_pred_take`.
@@ -2154,7 +2154,7 @@ pub fn set_ascii_with_auth(me: Owner, on: bool, auth: LearnAuth) -> Answer {
     }
     // Taskbar left-click `OnClick` toggles Chinese/English freely via `T_SET_ASCII` (WIN-W12 §1.1).
     let effective_on = on;
-    let ascii_on = g.client_config.layout == 0 && !g.client_config.abbreviation;
+    let ascii_on = g.client_config.ascii_on();
     let mut o: *mut ShanjieOutput = ptr::null_mut();
     // SAFETY: `e` is the live `g.eng` under `SHARED`; `o` is freed by `copy_out`.
     let rc = unsafe {
@@ -2758,7 +2758,7 @@ mod tests {
 
         let prep_empty = |e| {
             // SAFETY: live engine owned by this test.
-            check(unsafe { reset(e) }, "Flypy reset succeeds");
+            check(unsafe { snap(|o| core_ffi::shanjie_engine_set_ascii(e, 0, o)) && reset(e) }, "Flypy reset succeeds");
         };
         let prep_initial = |e| {
             prep_empty(e);
@@ -2774,6 +2774,15 @@ mod tests {
             prep_comp(e);
             let o = send_key(e, kind(DOWN));
             check(o.candidate_selected == 1 && !o.candidates.is_empty(), "Flypy Down moves selection to 1");
+        };
+        let prep_en_run = |e| {
+            prep_empty(e);
+            let _ = send_key(e, shanjie_win_proto::Key { modifiers: 1, ..chr('c') });
+        };
+        let prep_ascii_comp = |e| {
+            prep_comp(e);
+            // SAFETY: live engine owned by this test.
+            check(unsafe { snap(|o| core_ffi::shanjie_engine_set_ascii(e, 1, o)) }, "Flypy set_ascii(1) succeeds");
         };
 
         for s in configs {
@@ -2803,12 +2812,16 @@ mod tests {
             let enter_commit = send_key(e, kind(ENTER));
             check(enter_commit.handled && enter_commit.commit == "nihk" && enter_commit.preedit.is_empty(), "Flypy nihk + Enter commits raw nihk");
 
-            let states: [(&str, &dyn Fn(*mut ShanjieEngine), bool, bool); 4] = [
+            let mut states: Vec<(&str, &dyn Fn(*mut ShanjieEngine), bool, bool)> = vec![
                 ("empty", &prep_empty, false, false),
                 ("initial", &prep_initial, true, true),
                 ("composition", &prep_comp, true, true),
                 ("window_moved", &prep_moved, true, true),
+                ("ascii_comp", &prep_ascii_comp, true, false),
             ];
+            if s.english {
+                states.push(("en_run", &prep_en_run, true, false));
+            }
 
             for (name, prepare, composing, window) in states {
                 for &vk in &vks {

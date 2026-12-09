@@ -662,6 +662,11 @@ pub(crate) fn should_show_break_hint(out: &Out, ascii_mode: bool) -> bool {
     !ascii_mode && out.candidates.is_empty() && out.english_run_utf16_len > 0
 }
 
+#[cfg(windows)]
+fn ascii_on_last_config() -> bool {
+    client::last_config().is_none_or(|c| c.ascii_on())
+}
+
 /// Pure gate for `CjkSpacing` while `OPENCLOSE == 0`: only idle state (no active composition,
 /// no open candidate/prediction selection, no in-flight `PendingKey`) may eat a strict ASCII
 /// alnum after Han; while composing or pending, `!open` always passes through.
@@ -1551,7 +1556,7 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
         client::escape_pending_key();
     }
     fn ascii_on_cfg(&self) -> bool {
-        client::last_config().is_none_or(|c| c.layout == 0 && !c.abbreviation)
+        ascii_on_last_config()
     }
     fn allows_left_context_for(&self, k: Key) -> bool {
         self.svc.active.get() && leftctx::should_read_for_key(k) && client::allows_left_context()
@@ -2648,7 +2653,7 @@ impl TextService_Impl {
     }
 
     fn ascii_on_cfg(&self) -> bool {
-        client::last_config().is_none_or(|c| c.layout == 0 && !c.abbreviation)
+        ascii_on_last_config()
     }
 
     fn focused_dim(&self) -> Option<ITfDocumentMgr> {

@@ -275,12 +275,12 @@ pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
         enabled: act && cfg.prediction && !matches!(cfg.layout, 2 | 3),
     });
 
-    // 7. 中英混打（實驗） (enabled only in Standard layout, preserving checkmark)
+    // 7. 中英混打（實驗） (enabled in Standard and Flypy layouts, preserving checkmark)
     items.push(MenuEntry::Item {
         id: MenuCmd::ToggleEnglish.id(),
         label: "中英混打（實驗）".to_owned(),
         checked: cfg.english,
-        enabled: act && cfg.layout == 0,
+        enabled: act && matches!(cfg.layout, 0 | 2),
     });
 
     // 8. 語意校正 (grayed out when !demote_sensitive || rerank_levels_mask == 0, preserving checkmark)
@@ -1972,7 +1972,7 @@ mod tests {
         assert_eq!(find_flypy("小鶴雙拼"), Some((true, true)));
         assert_eq!(find_flypy("漢語拼音"), Some((false, true)));
         assert_eq!(find_flypy("可省略韻母"), Some((true, false)), "abbreviation preserves checkmark while grayed in Flypy");
-        assert_eq!(find_flypy("中英混打（實驗）"), Some((true, false)), "english preserves checkmark while grayed in Flypy");
+        assert_eq!(find_flypy("中英混打（實驗）"), Some((true, true)), "english enabled in Flypy");
 
         let mut cfg_pinyin = base_cfg();
         cfg_pinyin.layout = 3;
