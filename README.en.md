@@ -11,12 +11,12 @@
 <h1 align="center">BopoMola (善解輸入法)</h1>
 
 <p align="center">
-  <strong>An open-source Traditional Chinese Bopomofo IME built for first-pass accuracy: whole-sentence decoding on every keystroke, local neural reranking on pause.</strong>
+  <strong>An open-source Traditional Chinese IME (Bopomofo, Xiaohe Shuangpin, and Hanyu Pinyin) built for first-pass accuracy: whole-sentence decoding on every keystroke, local neural reranking on pause.</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/Nanako0129/BopoMola/releases/latest"><img src="https://img.shields.io/github/v/release/Nanako0129/BopoMola?style=flat-square&color=B83B28&label=Release" alt="GitHub Release"></a>
-  <img src="https://img.shields.io/badge/macOS-26%2B%20Apple%20Silicon-111111?style=flat-square&logo=apple" alt="macOS 26+ Apple Silicon">
+  <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111111?style=flat-square&logo=apple" alt="macOS 14+ Apple Silicon">
   <img src="https://img.shields.io/badge/Windows-10%2022H2%20%2F%2011%20x64%20%26%20ARM64-0078D4?style=flat-square" alt="Windows 10/11 x64 & ARM64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License"></a>
   <a href="https://bopomola.dev/try"><img src="https://img.shields.io/badge/Try%20Online-bopomola.dev%2Ftry-2E6F95?style=flat-square" alt="Try Online at bopomola.dev/try"></a>
@@ -34,7 +34,7 @@
   <a href="#sponsor">Sponsor</a>
 </p>
 
-**BopoMola (善解輸入法)** (formerly `shanjie`) is an open-source Traditional Chinese Bopomofo (Zhuyin) input method for macOS and Windows focused on picking the right homophone on the first pass.
+**BopoMola (善解輸入法)** (formerly `shanjie`) is an open-source Traditional Chinese input method (Standard/Eten Bopomofo, Xiaohe Shuangpin / Flypy, and toneless continuous Hanyu Pinyin) for macOS and Windows focused on picking the right homophone on the first pass.
 
 On every keystroke, BopoMola decodes the entire sentence locally using text already committed before the cursor. When you pause or commit, a compact on-device language model reranks the top candidates in the background. Other than checking for updates, BopoMola does not connect to the internet.
 
@@ -120,7 +120,7 @@ Why is total RSS ~380–390 MiB when the int8 semantic reranker (`tinylm.sjtl`) 
 
 | Area | What BopoMola provides |
 |---|---|
-| **Keyboard & Punctuation** | Standard and Eten Bopomofo layouts plus Xiaohe Shuangpin (Flypy); Microsoft Bopomofo key habits option on Windows; optional Wheat Bopomofo (`小麥注音`) punctuation layout; customizable half-width symbol keys; `Option` + symbol full-width characters and Chinese punctuation on macOS |
+| **Keyboard & Punctuation** | Standard and Eten Bopomofo layouts, Xiaohe Shuangpin (Flypy), and toneless continuous Hanyu Pinyin (abbreviations, typo tolerance, apostrophe separator); Microsoft Bopomofo key habits option on Windows; optional Wheat Bopomofo (`小麥注音`) punctuation layout; customizable half-width symbol keys; `Option` + symbol full-width characters and Chinese punctuation on macOS |
 | **Decoding & Profiles** | Per-keystroke whole-sentence decoding with pronunciation priors, tone-sandhi and colloquial reading support, and Chat / Formal profiles (automatic per-app switching or manual override) |
 | **Semantic Reranking** | Background ~30.57M-parameter character LM (`SJ-SR-10-31M`) reranking the top 8 candidates with selectable strength: Conservative, Standard, Aggressive, or Off |
 | **Prediction & Fuzzy Input** | Live next-word and multi-syllable prediction (`Tab` to enter, `↓` to expand); optional omit-finals prediction (initials-only or toneless); optional fuzzy pairs (`ㄣ`/`ㄥ`, `ㄓ`/`ㄗ`, `ㄔ`/`ㄘ`, `ㄕ`/`ㄙ`), adjacent-key tolerance on Standard layout, and single-symbol typo recovery |
@@ -134,7 +134,7 @@ Why is total RSS ~380–390 MiB when the int8 semantic reranker (`tinylm.sjtl`) 
 
 ### macOS
 
-Requires **macOS 26 (Tahoe) or later** on **Apple Silicon**. Choose one installation method below and do not mix them. Full installation, switching, and uninstall steps are at [bopomola.dev/install](https://bopomola.dev/install).
+Requires **macOS 14 (Sonoma) or later** on **Apple Silicon**. Choose one installation method below and do not mix them. Full installation, switching, and uninstall steps are at [bopomola.dev/install](https://bopomola.dev/install).
 
 **Installer (recommended)**: Download `bopomola-<version>-macos-installer.zip` (`bopomola-installer-<version>.zip` for v1.0.0, `shanjie-installer-<version>.zip` for v0.9.1 and earlier) from [GitHub Releases](https://github.com/Nanako0129/BopoMola/releases/latest), unzip it, and open **安裝善解輸入法** (BopoMola Installer). The welcome screen offers two installation scopes:
 
@@ -156,7 +156,7 @@ After installing, select **善解輸入法** from the menu bar input menu and op
 
 ### Windows
 
-Supports **Windows 10 22H2** and **Windows 11** (64-bit, **x64** and **ARM64**). Installation requires administrator privileges and installs BopoMola for all users on the machine. **Systems with UAC disabled are not supported.**
+Supports **Windows 10 22H2** and **Windows 11** (64-bit, **x64** and **ARM64**; the x64 installer also includes 32-bit WOW64 support for 32-bit desktop apps on 64-bit Windows, while 32-bit Windows OS is unsupported). Installation requires administrator privileges and installs BopoMola for all users on the machine. **Systems with UAC disabled are not supported.**
 
 > **Unsigned installer notice:** The Windows installers are currently **unsigned**. Windows SmartScreen will block execution—click **"More info" → "Run anyway"**—and the UAC prompt will show **"Unknown publisher"**. Check the `.sha256` file on the release page before installing (`Get-FileHash .\<installer-file> -Algorithm SHA256` in PowerShell).
 
