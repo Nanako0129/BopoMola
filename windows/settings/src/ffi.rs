@@ -871,7 +871,8 @@ mod tests {
         }
         assert_eq!(helpers::validate_settings_dword(VAL_KEY_SCHEME, 99), Some(1));
         assert_eq!(helpers::validate_settings_dword(VAL_LAYOUT, 2), Some(2));
-        assert_eq!(helpers::validate_settings_dword(VAL_LAYOUT, 99), Some(2));
+        assert_eq!(helpers::validate_settings_dword(VAL_LAYOUT, 3), Some(3));
+        assert_eq!(helpers::validate_settings_dword(VAL_LAYOUT, 99), Some(3));
         assert_eq!(helpers::validate_settings_dword(VAL_PROFILE_MODE, 99), Some(2));
         assert_eq!(helpers::validate_settings_dword(VAL_RERANK_LEVEL, 99), Some(2));
         assert_eq!(helpers::validate_settings_dword(VAL_SHIFT_TOGGLE, 0), Some(0));

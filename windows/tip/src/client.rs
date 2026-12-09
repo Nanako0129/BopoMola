@@ -105,9 +105,9 @@ pub(crate) const fn token_may_menu_action(app_container: bool, restricted: bool,
 
 /// Returns whether a polled `Out` snapshot is valid for `layout`:
 /// `proto::snapshot_ok(out)` must hold, and an open top-of-page candidate bar
-/// (`candidate_selected >= 0`) is allowed only for Flypy (`layout == 2`).
+/// (`candidate_selected >= 0`) is allowed only for Flypy (`layout == 2`) and Pinyin (`layout == 3`).
 pub(crate) fn poll_snapshot_allowed(layout: u8, out: &Out) -> bool {
-    proto::snapshot_ok(out) && (out.candidate_selected < 0 || layout == 2)
+    proto::snapshot_ok(out) && (out.candidate_selected < 0 || matches!(layout, 2 | 3))
 }
 
 /// Degrades an `Out` from a mismatched host build into safe single-column vertical form
@@ -3432,34 +3432,38 @@ mod pending_key_tests {
     }
 
     #[test]
-    fn poll_snapshot_allowed_restricts_open_bar_to_flypy() {
+    fn poll_snapshot_allowed_restricts_open_bar_to_flypy_and_pinyin() {
         let passive = out_pre("你", false);
-        for layout in [0u8, 1, 2] {
+        for layout in [0u8, 1, 2, 3] {
             assert!(poll_snapshot_allowed(layout, &passive), "closed/passive snapshot allowed for layout {layout}");
         }
 
-        let mut flypy_bar = out_pre("你好", false);
-        flypy_bar.candidates = vec![w("你好"), w("擬好")];
-        flypy_bar.candidate_selected = 0;
-        flypy_bar.candidate_first = 0;
-        flypy_bar.candidate_total = 2;
-        flypy_bar.candidate_columns = 0;
+        let mut open_bar = out_pre("你好", false);
+        open_bar.candidates = vec![w("你好"), w("擬好")];
+        open_bar.candidate_selected = 0;
+        open_bar.candidate_first = 0;
+        open_bar.candidate_total = 2;
+        open_bar.candidate_columns = 0;
 
-        assert!(!poll_snapshot_allowed(0, &flypy_bar), "Standard must reject open-bar snapshot");
-        assert!(!poll_snapshot_allowed(1, &flypy_bar), "ETen must reject open-bar snapshot");
-        assert!(poll_snapshot_allowed(2, &flypy_bar), "Flypy allows top-of-page unexpanded open-bar snapshot");
+        assert!(!poll_snapshot_allowed(0, &open_bar), "Standard must reject open-bar snapshot");
+        assert!(!poll_snapshot_allowed(1, &open_bar), "ETen must reject open-bar snapshot");
+        assert!(poll_snapshot_allowed(2, &open_bar), "Flypy allows top-of-page unexpanded open-bar snapshot");
+        assert!(poll_snapshot_allowed(3, &open_bar), "Pinyin allows top-of-page unexpanded open-bar snapshot");
 
-        let mut moved = flypy_bar.clone();
+        let mut moved = open_bar.clone();
         moved.candidate_selected = 1;
-        assert!(!poll_snapshot_allowed(2, &moved), "moved selection must fail snapshot check");
+        assert!(!poll_snapshot_allowed(2, &moved), "moved selection must fail snapshot check for Flypy");
+        assert!(!poll_snapshot_allowed(3, &moved), "moved selection must fail snapshot check for Pinyin");
 
-        let mut paged = flypy_bar.clone();
+        let mut paged = open_bar.clone();
         paged.candidate_first = 9;
         paged.candidate_total = 11;
-        assert!(!poll_snapshot_allowed(2, &paged), "non-first-page snapshot must fail");
+        assert!(!poll_snapshot_allowed(2, &paged), "non-first-page snapshot must fail for Flypy");
+        assert!(!poll_snapshot_allowed(3, &paged), "non-first-page snapshot must fail for Pinyin");
 
-        let mut expanded = flypy_bar;
+        let mut expanded = open_bar;
         expanded.candidate_columns = 9;
-        assert!(!poll_snapshot_allowed(2, &expanded), "expanded grid snapshot must fail");
+        assert!(!poll_snapshot_allowed(2, &expanded), "expanded grid snapshot must fail for Flypy");
+        assert!(!poll_snapshot_allowed(3, &expanded), "expanded grid snapshot must fail for Pinyin");
     }
 }

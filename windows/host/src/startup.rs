@@ -135,11 +135,12 @@ pub fn menu_action_precondition_ok(
         MenuAction::SetLayoutStandard
         | MenuAction::SetLayoutEten
         | MenuAction::SetLayoutFlypy
+        | MenuAction::SetLayoutPinyin
         | MenuAction::ToggleDemoteSensitive
         | MenuAction::TogglePrediction
         | MenuAction::OpenSettings
         | MenuAction::OpenClearLearning => true,
-        MenuAction::ToggleAbbreviation => cfg.prediction && cfg.layout != 2,
+        MenuAction::ToggleAbbreviation => cfg.prediction && !matches!(cfg.layout, 2 | 3),
         MenuAction::ToggleEnglish => cfg.layout == 0,
         MenuAction::ToggleRerank => cfg.demote_sensitive && cfg.rerank_levels_mask != 0,
         MenuAction::ToggleThisAppChat => may_toggle_chat && cfg.profile_mode == 0,
@@ -411,16 +412,20 @@ mod tests {
             assert!(menu_action_precondition_ok(act, &cfg, true, true, false, (1, 0, 0)), "baseline allows {a}");
         }
 
-        // ToggleAbbreviation requires prediction == true && layout != 2 (not Flypy).
+        // ToggleAbbreviation requires prediction == true && layout not in {2 (Flypy), 3 (Pinyin)}.
         cfg.prediction = false;
         assert!(!menu_action_precondition_ok(MenuAction::ToggleAbbreviation, &cfg, true, true, false, (1, 0, 0)));
         cfg.prediction = true;
 
-        // ToggleEnglish requires layout == 0 (neither ETen nor Flypy).
+        // ToggleEnglish requires layout == 0 (neither ETen, Flypy, nor Pinyin).
         cfg.layout = 1;
         assert!(!menu_action_precondition_ok(MenuAction::ToggleEnglish, &cfg, true, true, false, (1, 0, 0)));
         cfg.layout = 2;
         assert!(menu_action_precondition_ok(MenuAction::SetLayoutFlypy, &cfg, true, true, false, (1, 0, 0)));
+        assert!(!menu_action_precondition_ok(MenuAction::ToggleAbbreviation, &cfg, true, true, false, (1, 0, 0)));
+        assert!(!menu_action_precondition_ok(MenuAction::ToggleEnglish, &cfg, true, true, false, (1, 0, 0)));
+        cfg.layout = 3;
+        assert!(menu_action_precondition_ok(MenuAction::SetLayoutPinyin, &cfg, true, true, false, (1, 0, 0)));
         assert!(!menu_action_precondition_ok(MenuAction::ToggleAbbreviation, &cfg, true, true, false, (1, 0, 0)));
         assert!(!menu_action_precondition_ok(MenuAction::ToggleEnglish, &cfg, true, true, false, (1, 0, 0)));
         cfg.layout = 0;
