@@ -1,6 +1,5 @@
 import AppKit
 import CShanjie
-import Synchronization
 import os
 
 /// R2 (docs/spec/macos-shell.md §6): messages are static strings and C ABI return codes only.
@@ -30,18 +29,39 @@ public protocol TextClient: AnyObject {
     func caretRect() -> NSRect?
     /// docs/spec/macos-shell.md §2.3, §8.1: the light or dark appearance of the view being typed into, `nil` if unknown.
     var appearance: NSAppearance? { get }
+    /// docs/spec/macos-shell.md §8.1: the window level of the window being typed into (`IMKTextInput.windowLevel()` in the app),
+    /// `nil` if unknown.
+    var windowLevel: Int? { get }
 }
 
 extension TextClient {
     /// A client that cannot tell shows no hint.
     public func caretRect() -> NSRect? { nil }
+    /// A client that cannot tell gets the default level.
+    public var windowLevel: Int? { nil }
+}
+
+/// docs/spec/macos-shell.md §8.1: the window level of the candidate window and the 英/中 hint. At least `popUpMenu + 1` (McBopomofo's
+/// value), and one above the client's window when that is higher, so a launcher or overlay that floats its text field at a high level
+/// (a Spotlight-like search bar at `.screenSaver`) does not cover them. `IMKCandidates` and macSKK do the same (client + 1).
+public enum PanelLevel {
+    public static let base = Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1
+    /// The highest level a window can have; a client at or near it does not push the panel past it.
+    static let maximum = Int(CGWindowLevelForKey(.maximumWindow))
+
+    public static func above(client: Int?) -> Int {
+        guard let client, client >= base else { return base }
+        // Capped before the + 1: Int.max + 1 traps.
+        return client >= maximum ? maximum : client + 1
+    }
 }
 
 /// The 英/中 hint of the Shift toggle (docs/spec/keys-and-composition.md §9.4): its own small window, display only, never key.
 @MainActor
 public protocol ShiftHintPanel: AnyObject {
     /// Shows `text` above `lineRect` (screen coordinates), left edges aligned, for `SHIFT_HINT_SECONDS`, then fades it away.
-    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double)
+    /// `level`: the window level to draw at (`PanelLevel.above(client:)`).
+    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double, level: Int)
 }
 
 /// Where the 單按 Shift 切換中英 switch is kept (docs/spec/keys-and-composition.md §9.1): `nil` means never chosen, which is off
@@ -103,16 +123,17 @@ public protocol CandidatePanel: AnyObject {
     /// `lineRect`: where the composition's line is (docs/spec/macos-shell.md §8.3), `nil` if unknown.
     /// `appearance`: the client's (docs/spec/macos-shell.md §2.3, §8.1), `nil` for the system's.
     /// `glassTint`: the 0...1 slider value (docs/spec/macos-shell.md §8.7), applied on every show, 0 included.
+    /// `level`: the window level to draw at (`PanelLevel.above(client:)`), applied on every show.
     /// `vertical`: the core's `candidate_vertical` of this output (docs/spec/macos-shell.md §8.6.2, §8.6.4): 0
     /// horizontal, 1 the vertical candidate window (a single column of up to nine rows), 2 the vertical prediction row;
     /// `columns` is 0 for both. The panel draws what it is told and reads no setting.
     func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
-              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double)
+              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int)
     /// docs/spec/english-mixed.md §4.6: a one-line hint in the candidate window's place, drawn like the prediction row (`vertical` 2 when
     /// the vertical orientation is chosen, else 0) but without a number's room, an expand mark or a highlight. It is not a
     /// candidate: the session ignores a click on it. Replaces whatever was on screen without an animation; hidden by `hide()`
     /// like any other content.
-    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double)
+    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int)
     func hide()
     /// Re-applies the tint to what is on screen now, without a new `show` (the slider moved while the panel is up).
     func setGlassTint(_ glassTint: Double)
@@ -126,8 +147,17 @@ public protocol CandidatePanel: AnyObject {
 public enum InputMode: String, Sendable {
     case standard
     case eten
+    case flypy
+    case pinyin
 
-    var layout: UInt32 { self == .standard ? 0 : 1 }
+    var layout: UInt32 {
+        switch self {
+        case .standard: 0
+        case .eten: 1
+        case .flypy: 2
+        case .pinyin: 3
+        }
+    }
 }
 
 /// Where the chosen layout is kept (docs/spec/macos-shell.md §7): the raw value of an `InputMode`. The app keeps
@@ -219,6 +249,7 @@ public final class MemorySpacingStore: SpacingStore {
 @MainActor
 public protocol EnglishStore: AnyObject {
     var english: Bool? { get set }
+    var englishRawPreedit: Bool? { get set }
     /// The choice under it (docs/spec/english-mixed.md §11): a key typed over the symbol already in its column is English
     /// (`ok`, `rust`, `gta6`). `nil` means never chosen, which is false (docs/spec/english-mixed.md §10.1; true earlier).
     var englishOverwrite: Bool? { get set }
@@ -234,11 +265,13 @@ public protocol EnglishStore: AnyObject {
 @MainActor
 public final class MemoryEnglishStore: EnglishStore {
     public var english: Bool?
+    public var englishRawPreedit: Bool?
     public var englishOverwrite: Bool?
     public var englishKeyOrder: Bool?
     public var englishReversalGuard: Bool?
-    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil) {
+    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil, rawPreedit: Bool? = nil) {
         self.english = english
+        self.englishRawPreedit = rawPreedit
         self.englishOverwrite = overwrite
         self.englishKeyOrder = keyOrder
         self.englishReversalGuard = reversalGuard
@@ -464,7 +497,8 @@ public protocol RerankRunner: AnyObject {
 /// next wait early. Holds no pointer, only the semaphore and the code.
 private final class RerankWaiter: Sendable {
     let signal = DispatchSemaphore(value: 0)
-    let code = Mutex<Int32?>(nil)
+    /// `OSAllocatedUnfairLock` (macOS 13) rather than Synchronization's `Mutex` (macOS 15), for the macOS 14 port.
+    let code = OSAllocatedUnfairLock<Int32?>(initialState: nil)
 }
 
 private final class QueueRerankHandle: RerankHandle {
@@ -623,10 +657,15 @@ public final class Shell {
 
     /// docs/spec/prediction.md §9.2: at most one syllable on screen, a run of zhuyin symbols and tones counting as one and
     /// every other character as one ("ㄘㄜ", "測" and "" are; "測ㄕ" is not).
-    static func singleSyllable(_ preedit: String) -> Bool {
+    static func singleSyllable(_ preedit: String, unfinished: NSRange? = nil) -> Bool {
+        var text = preedit
+        if let unfinished, unfinished.length > 0, let range = Range(unfinished, in: text) {
+            // A core-reported unfinished unit counts once, even when raw-key display shows several letters.
+            text.replaceSubrange(range, with: "字")
+        }
         var count = 0
         var inZhuyin = false
-        for u in preedit.unicodeScalars {
+        for u in text.unicodeScalars {
             let zhuyin: Bool
             switch u.value {
             case 0x3105...0x3129, 0x02CA, 0x02C7, 0x02CB, 0x02D9: zhuyin = true
@@ -681,6 +720,7 @@ public final class Shell {
     /// zhen-mixed: the experimental English window (default on since docs/spec/english-mixed.md §1.1, §11; absent in the store is on, a saved off stays off); sent to every engine `build()` makes. Unlike the abbreviation
     /// switch it ships (the app shows it).
     private(set) var englishOn = false
+    private(set) var englishRawPreeditOn = false
     /// docs/spec/english-mixed.md §11: whether a key typed over the symbol already in its column is English (default false since
     /// docs/spec/english-mixed.md §10.1: `UserDefaults` key `englishOverwrite`, absent is false); sent to every
     /// engine `build()` makes. Only matters while `englishOn`.
@@ -983,9 +1023,16 @@ public final class Shell {
     /// The 中英混打（實驗） menu item and settings toggle, likewise: the standard layout (the core records no
     /// shadow in the Eten layout, docs/spec/english-mixed.md §1.2, so the switch would do nothing there). The checkmark still shows the choice.
     var englishEnabled: Bool { mode == .standard }
+    /// docs/spec/english-mixed.md §17: raw-key display needs the shadow record (standard layout, English mixing on, abbreviation off).
+    var englishRawPreeditEnabled: Bool { englishEnabled && englishOn && !abbreviationOn }
+    /// The four fuzzy sound-pair checkboxes: disabled in Pinyin, which has built-in tolerant fuzzy matching (`effective_fuzzy_for` == 0).
+    var fuzzySoundEnabled: Bool { mode != .pinyin }
     /// The adjacent-key checkbox of 模糊輸入: the core's neighbour table is the standard layout's keyboard, so bit 4 does nothing
-    /// in the Eten layout and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
+    /// in Eten, Flypy, or Pinyin and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
     var fuzzyAdjacentEnabled: Bool { mode == .standard }
+    /// The one-symbol typo checkbox and abbreviation composer only apply to Zhuyin layouts (`standard` / `eten`).
+    var fuzzyOneSymEnabled: Bool { mode != .flypy && mode != .pinyin }
+    var abbreviationEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
     /// The 重打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
     var englishOverwriteEnabled: Bool { englishEnabled && englishOn }
     /// The 依按鍵順序判斷英文 choice is greyed on the same condition as the overwrite choice.
@@ -1028,6 +1075,8 @@ public final class Shell {
     /// The `selected` of what the panel shows now (-1: no candidate window and no entered prediction row, also after it hid).
     /// Enter does not wait for a rerank while it is >= 0: the core applies none then (docs/spec/keys-and-composition.md §7.3).
     private(set) var candidateSelected = -1
+    private(set) var candidateFirst = 0
+    private(set) var candidateColumns = 0
     var verticalOpen: Bool { shownVertical == VerticalLayout.candidates }
     /// Posted (object: this shell) after any setting changes, from the menu or the settings window;
     /// the window's model re-reads on it (docs/spec/macos-shell.md §9.3).
@@ -1055,6 +1104,9 @@ public final class Shell {
     /// synchronous IPC on the key path, so a pure selection move (same preedit and cursor) reuses it.
     /// Cleared whenever the panel hides: commit, reset, owner change.
     var lineCache: (preedit: String, cursor: Int, rect: NSRect?)?
+    /// The panel level for the owner's client (`PanelLevel.above(client:)`), asked once while the panel stays up for the same
+    /// reason as `lineCache`; cleared with it when the panel hides, and when another session claims ownership.
+    var levelCache: Int?
     /// docs/spec/english-mixed.md §4.6: the hint is anchored at the start of the open English run, and the `lineRect` answer for that
     /// start is kept for the run's lifetime, so only a run's first key asks the client. Cleared when the hint goes.
     var hintAnchor: (start: Int, rect: NSRect?)?
@@ -1190,6 +1242,7 @@ public final class Shell {
         self.spacingStore = spacingStore
         spacingOn = spacingStore.spacing == true
         self.englishStore = englishStore
+        englishRawPreeditOn = englishStore.englishRawPreedit ?? false
         englishOn = englishStore.english ?? true // docs/spec/english-mixed.md §1.1, §11: on unless the person turned it off (a saved value wins)
         englishOverwriteOn = englishStore.englishOverwrite ?? false // docs/spec/english-mixed.md §10.1: was true
         englishKeyOrderOn = englishStore.englishKeyOrder ?? true // zhen-revert: was false; a saved false stays false
@@ -1284,6 +1337,10 @@ public final class Shell {
 
     func applyAbbreviation(_ on: Bool) {
         if let o = owner { o.applyAbbreviation(on) } else { dropOnFailure(setAbbreviation(on)) }
+    }
+
+    func applyEnglishRawPreedit(_ on: Bool) {
+        if let o = owner { o.applyEnglishRawPreedit(on) } else { dropOnFailure(setEnglishRawPreedit(on)) }
     }
 
     func applyEnglish(_ on: Bool) {
@@ -1430,6 +1487,14 @@ public final class Shell {
         abbreviationStore.abbreviation = on
         defer { changed() }
         return engine?.setAbbreviation(on)
+    }
+
+    /// Display-only preference; update the current owner without settling the composition.
+    func setEnglishRawPreedit(_ on: Bool) -> CoreResult? {
+        englishRawPreeditOn = on
+        englishStore.englishRawPreedit = on
+        defer { changed() }
+        return engine?.setEnglishRawPreedit(on)
     }
 
     /// The menu's choice (docs/spec/english-mixed.md §1.1, §11): stored, and sent to the engine; the snapshot is for the caller to show (turning
@@ -1608,7 +1673,7 @@ public final class Shell {
     func waitForRerank(session: Session) {
         func mine(_ s: Session?, _ e: CoreEngine?) -> Bool { s === session && e != nil && e === engine }
         func relevant() -> Bool {
-            rerankOn && composing && candidateSelected < 0
+            rerankOn && composing && ((mode == .flypy || mode == .pinyin) ? (candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0) : candidateSelected < 0)
                 && (rerankRunning.map { mine($0.session, $0.engine) } ?? false || rerankPending.map { mine($0.session, $0.engine) } ?? false)
         }
 #if SHANJIE_TIMING
@@ -1870,6 +1935,9 @@ public final class Shell {
         if case .failed(let c) = e.setEnglish(englishOn) {
             Log.shell.error("shanjie_engine_set_english failed, code \(c)")
         }
+        if case .failed(let c) = e.setEnglishRawPreedit(englishRawPreeditOn) {
+            Log.shell.error("shanjie_engine_set_english_raw_preedit failed, code \(c)")
+        }
         // And the overwrite choice (docs/spec/english-mixed.md §11), every time for the same reason.
         if case .failed(let c) = e.setEnglishOverwrite(englishOverwriteOn) {
             Log.shell.error("shanjie_engine_set_english_overwrite failed, code \(c)")
@@ -2039,16 +2107,18 @@ public final class Shell {
     }
 
     func showCandidates(_ list: [String], selected: Int, columns: Int, first: Int, total: Int, vertical: Int, lineRect: NSRect?,
-                        appearance: NSAppearance?) {
+                        appearance: NSAppearance?, level: Int) {
         // Only an exact punctuation mark has a name: a word candidate is never a key of the table.
         let notes = list.map { names[$0] }
         shownVertical = vertical
         candidateSelected = selected
+        candidateFirst = first
+        candidateColumns = columns
         hintShown = false
         rowShown = selected < 0 && !list.isEmpty
         endPredWait()
         panel.show(list, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical,
-                   lineRect: lineRect, appearance: appearance, glassTint: glassTint)
+                   lineRect: lineRect, appearance: appearance, glassTint: glassTint, level: level)
     }
 
     /// The hint shown while an English run is open (docs/spec/english-mixed.md §4.6).
@@ -2056,21 +2126,27 @@ public final class Shell {
 
     /// The hint in the candidate window's place, in the prediction row's orientation. It is not a candidate list, so Page Up /
     /// Down see no vertical window (`verticalOpen` is false for the prediction row).
-    func showHint(lineRect: NSRect?, appearance: NSAppearance?) {
+    func showHint(lineRect: NSRect?, appearance: NSAppearance?, level: Int) {
         shownVertical = candidateVertical ? VerticalLayout.predictions : 0
         candidateSelected = -1
+        candidateFirst = 0
+        candidateColumns = 0
         hintShown = true
         rowShown = false
         endPredWait()
-        panel.showHint(Self.englishRunHint, vertical: shownVertical, lineRect: lineRect, appearance: appearance, glassTint: glassTint)
+        panel.showHint(Self.englishRunHint, vertical: shownVertical, lineRect: lineRect, appearance: appearance, glassTint: glassTint,
+                        level: level)
     }
 
     func hideCandidates() {
         lineCache = nil
+        levelCache = nil
         hintAnchor = nil
         hintShown = false
         shownVertical = 0
         candidateSelected = -1
+        candidateFirst = 0
+        candidateColumns = 0
         rowShown = false
         endPredWait()
         panel.hide()
@@ -2181,8 +2257,10 @@ public final class Session {
             return false
         }
         // docs/spec/keys-and-composition.md §7.3: after claim/applyProfile/syncAscii (a profile change would stale the job), right before
-        // the Enter reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
-        if key.kind == KeyMap.enter { shell.waitForRerank(session: self) }
+        // the commit key (unmodified Space in Flypy/Pinyin, Enter otherwise) reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
+        if (shell.mode == .flypy || shell.mode == .pinyin) ? (key.kind == KeyMap.space && key.modifiers == 0) : (key.kind == KeyMap.enter) {
+            shell.waitForRerank(session: self)
+        }
         return send(key)
     }
 
@@ -2306,8 +2384,17 @@ public final class Session {
     private func showShiftHint(_ text: String) -> Bool {
         guard let panel = shell.shiftHint else { return false }
         guard let rect = currentLineRect() else { return false }
-        panel.show(text, lineRect: rect, appearance: client.appearance, glassTint: shell.glassTint)
+        panel.show(text, lineRect: rect, appearance: client.appearance, glassTint: shell.glassTint,
+                   level: PanelLevel.above(client: client.windowLevel))
         return true
+    }
+
+    /// The panel level for this client, from `levelCache` when it holds one.
+    private func panelLevel() -> Int {
+        if let level = shell.levelCache { return level }
+        let level = PanelLevel.above(client: client.windowLevel)
+        shell.levelCache = level
+        return level
     }
 
     /// The marked text's rectangle while composing, the insertion point's otherwise; `nil` when the client gives none.
@@ -2388,6 +2475,8 @@ public final class Session {
         }
         shell.owner?.spacingPrev = nil
         spacingPrev = nil
+        // The cached level was the previous client's; a prediction row left up keeps the panel (and the cache) past its owner.
+        shell.levelCache = nil
         shell.owner = self
         return true
     }
@@ -2405,6 +2494,14 @@ public final class Session {
     /// The menu's prediction switch: the snapshot is shown, if this session owns the composition.
     func applyPrediction(_ on: Bool) {
         switch shell.setPrediction(on) {
+        case .ok(let o)? where shell.owner === self: apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
+    func applyEnglishRawPreedit(_ on: Bool) {
+        switch shell.setEnglishRawPreedit(on) {
         case .ok(let o)? where shell.owner === self: apply(o)
         case .failed(let c)?: _ = fail(c)
         default: break
@@ -2725,7 +2822,7 @@ public final class Session {
                     rect = client.lineRect(cursor: start)
                     shell.hintAnchor = (start, rect)
                 }
-                shell.showHint(lineRect: rect, appearance: client.appearance)
+                shell.showHint(lineRect: rect, appearance: client.appearance, level: panelLevel())
             } else {
                 shell.hintAnchor = nil
                 let rect: NSRect?
@@ -2736,7 +2833,7 @@ public final class Session {
                     shell.lineCache = (o.preedit, cursor, rect)
                 }
                 shell.showCandidates(o.candidates, selected: o.selected, columns: o.columns, first: o.first, total: o.total,
-                                     vertical: o.vertical, lineRect: rect, appearance: client.appearance)
+                                     vertical: o.vertical, lineRect: rect, appearance: client.appearance, level: panelLevel())
                 if shell.rowShown { shell.predLog.row(seq, drawn: true) }
             }
         }
@@ -2746,8 +2843,10 @@ public final class Session {
 
     /// docs/spec/prediction.md §9.2, §9.4: a passive prediction row for the first syllable, in a browser, is not shown.
     private func hidesFirstSyllableRow(_ o: CoreOutput) -> Bool {
-        o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
-            && bundle.map(Shell.browserApps.contains) == true && Shell.singleSyllable(o.preedit)
+        guard o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
+            && bundle.map(Shell.browserApps.contains) == true else { return false }
+        let unfinished = shell.engine?.unfinishedSpan().map { NSRange(location: $0.start, length: $0.length) }
+        return Shell.singleSyllable(o.preedit, unfinished: unfinished)
     }
 
     /// docs/spec/macos-shell.md §4 and docs/spec/english-mixed.md §4.6: the preedit with a single underline, and a thick one over the open English run

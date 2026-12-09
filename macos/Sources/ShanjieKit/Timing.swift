@@ -1,6 +1,5 @@
 #if SHANJIE_TIMING
 import Foundation
-import Synchronization
 import os
 
 /// The timing build's event store (docs/spec/semantic-rerank.md §8.6): compiled only with `-DSHANJIE_TIMING`, never shipped.
@@ -24,8 +23,10 @@ final class TimingBuffer: @unchecked Sendable {
     private var spare: UnsafeMutablePointer<Event>
     private var count = 0
     private let lock: os_unfair_lock_t
-    /// Events not written: the lock was held, or the buffer was full.
-    let skipped = Atomic<UInt64>(0)
+    /// Events not written: the lock was held, or the buffer was full. The count has its own lock, held for one addition only
+    /// (`OSAllocatedUnfairLock`, macOS 13; Synchronization's `Atomic` needs macOS 15).
+    private let skips = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+    var skipped: UInt64 { skips.withLock { $0 } }
     /// Only the flushing side reads and writes these two.
     private var emitted: UInt64 = 0
     private var reportedSkipped: UInt64 = 0
@@ -47,17 +48,17 @@ final class TimingBuffer: @unchecked Sendable {
         lock.deallocate()
     }
 
-    /// Never waits: without the lock, or with a full buffer, the event is counted as skipped.
+    /// Never waits for the buffer: without its lock, or with a full buffer, the event is counted as skipped.
     func record(_ kind: UInt64, _ a: UInt64 = 0, _ b: UInt64 = 0, _ c: UInt64 = 0, at micros: UInt64 = Timing.now()) {
         guard os_unfair_lock_trylock(lock) else {
-            skipped.add(1, ordering: .relaxed)
+            skips.withLock { $0 += 1 }
             return
         }
         if count < capacity {
             events[count] = Event(kind: kind, micros: micros, a: a, b: b, c: c)
             count += 1
         } else {
-            skipped.add(1, ordering: .relaxed)
+            skips.withLock { $0 += 1 }
         }
         os_unfair_lock_unlock(lock)
     }
@@ -88,7 +89,7 @@ final class TimingBuffer: @unchecked Sendable {
     /// second number with the lines it got). Nothing is written when nothing happened since the last flush. One caller at a time.
     func flush(_ write: (String) -> Void) {
         let taken = drain()
-        let nowSkipped = skipped.load(ordering: .relaxed)
+        let nowSkipped = skipped
         guard !taken.isEmpty || nowSkipped != reportedSkipped else { return }
         for e in taken { write(Self.line(e)) }
         emitted += UInt64(taken.count)

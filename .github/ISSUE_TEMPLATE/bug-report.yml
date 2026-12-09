@@ -1,0 +1,72 @@
+name: 問題回報
+description: 回報實際遇到、可重現的錯誤或相容性問題（一篇只講一件事）
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        一篇 issue 只回報**一個**問題。請先看過 `CONTRIBUTING.md`、既有 issue 與 [更新紀錄](https://bopomola.dev/updates) 。
+  - type: dropdown
+    id: os
+    attributes:
+      label: 作業系統
+      options:
+        - macOS
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: 系統完整版本與組建號
+      description: macOS 請貼 `sw_vers` 結果（例如 `macOS 27.2.1 (26B7131)，Apple Silicon`）；Windows 請貼「設定 → 系統 → 關於」的版本與組建號（例如 `Windows 11 25H2 (26200.xxxx)，x64`）。
+    validations:
+      required: true
+  - type: input
+    id: shanjie-version
+    attributes:
+      label: 善解版本與安裝方式
+      description: 例如「v1.0.0，macOS 安裝程式選『這台 Mac』(/Library/Input Methods)」、「v1.0.0，Homebrew」或「v1.0.0，Windows x64 MSI」。
+    validations:
+      required: true
+  - type: input
+    id: target-app
+    attributes:
+      label: 受影響的 App 名稱與版本
+      description: 例如「App Store 版 Slack 4.53.292」、「Excel Microsoft 365」、「iTerm2 3.5.x」或「所有 App」。
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 重現步驟
+      description: 請條列實際操作步驟與實際按鍵，讓我們能在同樣條件下重現。
+      placeholder: |
+        1. 打開 ...
+        2. 切換到善解輸入法
+        3. 輸入 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: 預期結果與實際結果
+      placeholder: |
+        - 預期：
+        - 實際：
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 補充證據（選填）
+      description: 截圖、「設定 → 診斷」複製的診斷紀錄，或相關系統 log（請先移除私人內容）。
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 送出前確認
+      options:
+        - label: 這篇 issue 只回報單一問題，而且是我親自重現確認過的現象。
+          required: true
+        - label: （macOS）若為安裝或升級後異常，我已確認登出再登入 macOS 並排除重複安裝兩份；若為 Windows，我已確認重開受影響 App 仍可重現。
+          required: true

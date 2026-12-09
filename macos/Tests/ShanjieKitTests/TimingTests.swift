@@ -1,6 +1,5 @@
 #if SHANJIE_TIMING
 import AppKit
-import Synchronization
 import XCTest
 @testable import ShanjieKit
 
@@ -82,14 +81,14 @@ final class TimingTests: XCTestCase {
         }
         held.wait()
         b.record(1, 7)
-        XCTAssertEqual(b.skipped.load(ordering: .relaxed), 1, "the lock was held: skipped, not waited for")
+        XCTAssertEqual(b.skipped, 1, "the lock was held: skipped, not waited for")
         release.signal()
         done.wait()
         XCTAssertTrue(b.drain().isEmpty, "the skipped event was not written")
         b.record(1, 1)
         b.record(1, 2)
         b.record(1, 3)  // full
-        XCTAssertEqual(b.skipped.load(ordering: .relaxed), 2)
+        XCTAssertEqual(b.skipped, 2)
         XCTAssertEqual(b.drain().map(\.a), [1, 2])
         var lines: [String] = []
         b.flush { lines.append($0) }
@@ -247,14 +246,14 @@ final class TimingTests: XCTestCase {
         var clean: (shell: Shell, c: Controller, e: [TimingBuffer.Event])?
         for _ in 0..<5 where clean == nil {
             _ = Timing.shared.drain()
-            let skippedBefore = Timing.shared.skipped.load(ordering: .relaxed)
+            let skippedBefore = Timing.shared.skipped
             let (shell, c) = try rig(QueueRerankRunner())
             c.type(RerankRow.standardKeys)
             let deadline = Date().addingTimeInterval(10)
             while c.client.marked != RerankRow.reranked && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
             XCTAssertEqual(c.client.marked, RerankRow.reranked, "the result did not arrive")
             let e = Timing.shared.drain()
-            if Timing.shared.skipped.load(ordering: .relaxed) == skippedBefore { clean = (shell, c, e) } else { c.press(Keys.esc) }
+            if Timing.shared.skipped == skippedBefore { clean = (shell, c, e) } else { c.press(Keys.esc) }
         }
         let (shell, c, e) = try XCTUnwrap(clean, "every one of five runs skipped an event")
         checkPairs(e)

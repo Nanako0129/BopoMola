@@ -1149,6 +1149,18 @@ class SiteData(Tmp):
         self.assertEqual(list(j["reference"]["accuracy"]), ["dev302"])
         self.assertEqual([g["name"] for g in j["static"]["groups"]], ["第一輪"])   # the local_only group stays in the markdown only
 
+    def test_external_md_subsections_precede_chapters(self):
+        with open(os.path.join(bench.EXTERNAL, "aaa-chapter.md"), "w", encoding="utf-8") as f:
+            f.write("## 獨立章節\n\n內容 A\n")
+        with open(os.path.join(bench.EXTERNAL, "zzz-sub.md"), "w", encoding="utf-8") as f:
+            f.write("### 外部子節\n\n內容 B\n")
+        md = self.table()[0].decode()
+        i_ext = md.index("## 外部模型對照（不是善解的版本）")
+        i_sub = md.index("### 外部子節")
+        i_chap = md.index("## 獨立章節")
+        self.assertLess(i_ext, i_sub)
+        self.assertLess(i_sub, i_chap)
+
     def test_markdown_is_what_the_renderers_make_of_the_same_files(self):
         """The markdown is unchanged by the data file: the old composition of the same renderers, on the same fixtures."""
         md = self.table()[0].decode()

@@ -321,3 +321,61 @@ figure.shot.shot-mac img { border: 0; background: transparent; }
 figure.shot figcaption { font-size: 14px; line-height: 1.55; color: var(--ink-2); }
 figure.shot figcaption strong { color: var(--ink); }
 @media (max-width: 820px) { .shot-grid { grid-template-columns: 1fr; max-width: var(--prose-max); } }
+
+/* 基準測試頁「和其他注音輸入法比」的長條圖：顏色與 SVG 內文字跟隨深淺色 */
+.cmp-wrap { max-width: 760px; margin: 12px 0 0; }
+.cmp-wrap + .cmp-wrap { margin-top: 16px; }
+.cmp-chart { width: 100%; height: auto; display: block; }
+.cmp-chart .grid { stroke: var(--line); stroke-width: 1; }
+.cmp-chart text { fill: var(--ink-2); font: 11px var(--sans); }
+.cmp-chart .val { fill: var(--ink); font-size: 11px; }
+.cmp-chart .lab { fill: var(--ink); font-size: 14px; }
+.c-sj { fill: var(--seal); background: var(--seal); } .c-sjn { fill: #D88A73; background: #D88A73; }
+.c-ap { fill: #2E9E6B; background: #2E9E6B; }
+.c-zg { fill: #8E63CE; background: #8E63CE; } .c-go { fill: #D95F87; background: #D95F87; }
+.c-vc { fill: #257DE0; background: #257DE0; } .c-vd { fill: #86BFF5; background: #86BFF5; }
+.c-mb { fill: #9A8F84; background: #9A8F84; }
+.cmp-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; list-style: none; padding: 0; margin: 12px 0 0; font-size: 15px; color: var(--ink-2); }
+.cmp-legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+/* 怎麼選字頁「記憶體組成」堆疊比例圖：純 CSS 呈現，無內嵌樣式，自動跟隨深淺色 */
+.mem-chart-card { max-width: var(--prose-max); margin: 16px 0 20px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-elevated); }
+.mem-bar-group + .mem-bar-group { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.mem-bar-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
+.mem-bar-title { font-size: 15px; font-weight: 700; color: var(--ink); }
+.mem-bar-total { font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.mem-bar { display: flex; width: 100%; height: 28px; border-radius: 8px; overflow: hidden; background: var(--surface); border: 1px solid var(--line); gap: 2px; }
+.mem-seg { display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: #FBF8F2; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+.mem-seg-priv { background: var(--seal); color: var(--seal-ink); }
+.mem-seg-mmap { background: var(--ocean); color: #FBF8F2; }
+.mem-seg-tri { background: var(--ocean); color: #FBF8F2; }
+.mem-seg-bi { background: var(--ok); color: #FBF8F2; }
+.mem-seg-lex { background: var(--wip); color: #FBF8F2; }
+.mem-seg-sr { background: #6A635B; color: #FBF8F2; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mem-seg-mmap,
+  :root:not([data-theme="light"]) .mem-seg-tri,
+  :root:not([data-theme="light"]) .mem-seg-bi,
+  :root:not([data-theme="light"]) .mem-seg-lex { color: #161413; }
+  :root:not([data-theme="light"]) .mem-seg-sr { background: #8E857B; color: #161413; }
+}
+:root[data-theme="dark"] .mem-seg-mmap,
+:root[data-theme="dark"] .mem-seg-tri,
+:root[data-theme="dark"] .mem-seg-bi,
+:root[data-theme="dark"] .mem-seg-lex { color: #161413; }
+:root[data-theme="dark"] .mem-seg-sr { background: #8E857B; color: #161413; }
+.mem-w-priv { flex: 77.7 0 0%; }
+.mem-w-mmap { flex: 312.3 0 0%; }
+.mem-w-tri { flex: 141.5 0 0%; }
+.mem-w-bi { flex: 96.2 0 0%; }
+.mem-w-lex { flex: 45.1 0 0%; }
+.mem-w-sr { flex: 29.5 0 0%; }
+.mem-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; list-style: none; padding: 0; margin: 12px 0 0; font-size: 14px; color: var(--ink-2); }
+.mem-legend li { display: flex; align-items: baseline; gap: 6px; }
+.mem-legend .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0; transform: translateY(1px); }
+.mem-legend strong { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mem-purge-note { margin: 12px 0 0; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 13.5px; color: var(--ink-2); }
+@media (max-width: 640px) {
+  .mem-legend { grid-template-columns: 1fr; }
+  .mem-seg { font-size: 11px; }
+}

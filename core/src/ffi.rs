@@ -241,6 +241,8 @@ pub unsafe extern "C" fn shanjie_engine_new_packs(
         let layout = match layout {
             0 => Layout::Standard,
             1 => Layout::Eten,
+            2 => Layout::Flypy,
+            3 => Layout::Pinyin,
             _ => return SHANJIE_ERR_INVALID,
         };
         if packs & !PACK_ALL != 0 {
@@ -317,6 +319,8 @@ pub unsafe extern "C" fn shanjie_engine_new_shared(
         let layout = match layout {
             0 => Layout::Standard,
             1 => Layout::Eten,
+            2 => Layout::Flypy,
+            3 => Layout::Pinyin,
             _ => return SHANJIE_ERR_INVALID,
         };
         if packs & !PACK_ALL != 0 {
@@ -1053,6 +1057,61 @@ pub unsafe extern "C" fn shanjie_engine_set_english_overwrite(
         unsafe { discard(engine) };
     }
     rc
+}
+
+/// docs/spec/english-mixed.md §17: display unfinished syllables as raw keys. Default 0; parsing is unchanged.
+/// Returns the snapshot; Enter and reset(Commit) send what is shown. Invalid values leave state unchanged.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_english_raw_preedit(
+    engine: *mut ShanjieEngine,
+    enabled: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if enabled > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_english_raw_preedit(enabled == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// Read-only displayed unfinished-syllable range; no change to the output structure or engine state.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `start` and `len` are NULL or writable for one u32 each.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_unfinished_span(engine: *const ShanjieEngine, start: *mut u32, len: *mut u32) -> i32 {
+    guard(|| {
+        // SAFETY: non-NULL output pointers are writable under the caller contract, including on error.
+        unsafe {
+            if !start.is_null() { start.write(0); }
+            if !len.is_null() { len.write(0); }
+        }
+        if engine.is_null() || start.is_null() || len.is_null() { return SHANJIE_ERR_NULL; }
+        // SAFETY: live handle on its owning thread; the query only reads state.
+        let span = unsafe { &(*engine).0 }.unfinished_span();
+        // SAFETY: output pointers checked above.
+        unsafe { start.write(span.0); len.write(span.1); }
+        SHANJIE_OK
+    })
 }
 
 /// Fuzzy input (docs/spec/decoder.md §6.2): `flags` bits 0-3 are the sound pairs, bit 4 the adjacent-key slips; any
@@ -2143,7 +2202,10 @@ mod tests {
         assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 0, ptr::null_mut()) } == 1, "new out NULL");
         assert!(unsafe { shanjie_engine_new(ptr::null(), 0, &mut e) } == 1 && e.is_null(), "new dir NULL");
         e = sentinel();
-        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 2, &mut e) } == 2 && e.is_null(), "new layout");
+        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 3, &mut e) } == 0 && !e.is_null(), "new layout pinyin");
+        unsafe { shanjie_engine_free(e) };
+        e = sentinel();
+        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 4, &mut e) } == 2 && e.is_null(), "new layout");
         e = sentinel();
         assert!(unsafe { shanjie_engine_new(bad_utf8.as_ptr(), 0, &mut e) } == 2 && e.is_null(), "new non-UTF-8");
         e = sentinel();
@@ -2976,6 +3038,29 @@ mod tests {
         let e = new_engine(&dir, 0);
         // set_english codes, like set_abbreviation.
         let mut o: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_english_raw_preedit(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null());
+        assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, 1, ptr::null_mut()) } == 1);
+        assert!(set_english(e, 1) == 0);
+        assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, 1, &mut o) } == 0 && !o.is_null());
+        unsafe { shanjie_output_free(o) };
+        assert!(type_out(e, "v").2 == "v");
+        let (mut start, mut len) = (42, 42);
+        assert!(unsafe { shanjie_engine_unfinished_span(e, &mut start, &mut len) } == 0 && (start, len) == (0, 1));
+        assert!(unsafe { shanjie_engine_unfinished_span(ptr::null(), &mut start, &mut len) } == 1 && (start, len) == (0, 0));
+        len = 42;
+        assert!(unsafe { shanjie_engine_unfinished_span(e, ptr::null_mut(), &mut len) } == 1 && len == 0);
+        start = 42;
+        assert!(unsafe { shanjie_engine_unfinished_span(e, &mut start, ptr::null_mut()) } == 1 && start == 0);
+        for v in [2, u32::MAX] {
+            o = sentinel();
+            assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, v, &mut o) } == 2 && o.is_null());
+        }
+        assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, 0, &mut o) } == 0);
+        assert!(unsafe { CStr::from_ptr((*o).preedit).to_bytes() } == "ㄒ".as_bytes(), "invalid settings did not change the syllable");
+        unsafe { shanjie_output_free(o) };
+        assert!(unsafe { shanjie_engine_reset(e, 1, &mut o) } == 0);
+        unsafe { shanjie_output_free(o) };
+        o = sentinel();
         assert!(unsafe { shanjie_engine_set_english(e, 1, ptr::null_mut()) } == 1, "set_english out NULL");
         assert!(unsafe { shanjie_engine_set_english(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "set_english engine NULL");
         for v in [2, u32::MAX] {
@@ -3911,7 +3996,7 @@ mod tests {
         assert!(call(ptr::null(), 0, pk.as_ptr(), 1) == (1, ptr::null_mut()), "shared NULL");
         assert!(call(sh, 0, ptr::null(), 1) == (1, ptr::null_mut()), "packs_dir NULL with a mask");
         assert!(unsafe { shanjie_engine_new_shared(sh, 0, pk.as_ptr(), 1, ptr::null_mut()) } == 1, "out NULL");
-        assert!(call(sh, 2, pk.as_ptr(), 1) == (2, ptr::null_mut()), "layout 2");
+        assert!(call(sh, 4, pk.as_ptr(), 1) == (2, ptr::null_mut()), "layout 4");
         assert!(call(sh, 0, pk.as_ptr(), 128) == (2, ptr::null_mut()), "an unknown mask bit (the first one above the legal pack's 64)");
         assert!(call(sh, 0, pk.as_ptr(), PACK_ALL | 128) == (2, ptr::null_mut()), "an unknown mask bit beside the known ones");
         let bad_utf8 = CString::new(vec![0xffu8, 0xfe]).unwrap();
@@ -4061,6 +4146,66 @@ mod tests {
     fn half_punct_through_the_c_abi() {
         let (ok, out, err) = run_child("child_half_punct", false);
         assert!(ok, "half_punct child failed: {out}{err}");
+        assert!(out.contains("1 passed"), "child test actually ran");
+        assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
+    }
+
+    #[test]
+    fn child_flypy() {
+        if !is_child("child_flypy") {
+            return;
+        }
+        let dir = tiny_dir(
+            "flypy",
+            "\
+ㄋㄧˇ 你 -1.5
+ㄏㄠˇ 好 -1.4
+ㄋㄧˇ-ㄏㄠˇ 你好 -1.0
+".as_bytes(),
+        );
+        let dir_c = CString::new(dir.to_str().unwrap()).unwrap();
+        let mut e: *mut ShanjieEngine = ptr::null_mut();
+        assert_eq!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 2, &mut e) }, 0);
+        assert!(!e.is_null());
+
+        let send_k = |ch: char, kind: u32| -> (i32, String, String, i32) {
+            let mut o: *mut ShanjieOutput = ptr::null_mut();
+            let k = ShanjieKey { kind, ch: ch as u32, modifiers: 0 };
+            let rc = unsafe { shanjie_engine_key(e, k, &mut o) };
+            assert_eq!(rc, 0);
+            assert!(!o.is_null());
+            let out = unsafe { &*o };
+            let pre = unsafe { CStr::from_ptr(out.preedit) }.to_string_lossy().into_owned();
+            let commit = unsafe { CStr::from_ptr(out.commit) }.to_string_lossy().into_owned();
+            let sel = out.candidate_selected;
+            unsafe { shanjie_output_free(o) };
+            (rc, pre, commit, sel)
+        };
+
+        for ch in ['n', 'i', 'h', 'c'] {
+            assert_eq!(send_k(ch, CHAR).0, 0);
+        }
+        let (rc, pre, commit, _) = send_k(' ', SPACE);
+        assert_eq!(rc, 0);
+        assert!(pre.is_empty());
+        assert_eq!(commit, "你好");
+
+        for ch in ['n', 'i', 'h', 'c'] {
+            assert_eq!(send_k(ch, CHAR).0, 0);
+        }
+        let (rc, pre, commit, _) = send_k('\0', ENTER);
+        assert_eq!(rc, 0);
+        assert!(pre.is_empty());
+        assert_eq!(commit, "nihc");
+
+        unsafe { shanjie_engine_free(e) };
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn flypy_through_the_c_abi() {
+        let (ok, out, err) = run_child("child_flypy", false);
+        assert!(ok, "flypy child failed: {out}{err}");
         assert!(out.contains("1 passed"), "child test actually ran");
         assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
     }

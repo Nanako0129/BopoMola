@@ -202,13 +202,29 @@ fn all_mask_inserts_all_27_keys_respects_eten_and_yields_to_rule2m() {
         }
     }
 
-    // `key_scheme == 1`: Rule 2m handles all 27 symbol keys as half-width ASCII directly regardless of `half_punct_mask`
-    // (S0 passes through, S1 commits half-width ASCII, S2 inserts half-width ASCII with no full-width Down expansion).
+    // `key_scheme == 1`: Rule 2m handles the 26 non-backtick symbol keys as half-width ASCII directly regardless of
+    // `half_punct_mask` (S0 passes through, S1 commits half-width ASCII, S2 inserts half-width ASCII with no full-width
+    // Down expansion), while bit 21 (plain backtick) enters Rule 2b backtick leader regardless of `half_punct_mask`.
     for mask in [0u32, HALF_PUNCT_DEFAULT_MASK, HALF_PUNCT_ALL_MASK] {
         for s in &SPECS {
             let mut e = eng(Layout::Standard);
             e.set_key_scheme(1).unwrap();
             e.set_half_punct(mask).unwrap();
+            if s.bit == 21 {
+                let empty = k(&mut e, spec_key(s));
+                assert!(empty.handled && empty.commit.is_empty() && empty.preedit == "`", "scheme 1 mask {mask:#x} bit 21 S0 opens leader");
+                let _ = kk(&mut e, KeyKind::Esc);
+                typ(&mut e, "s");
+                let pend = k(&mut e, spec_key(s));
+                assert!(pend.handled && pend.commit.is_empty() && pend.preedit == "`", "scheme 1 mask {mask:#x} bit 21 S1 drops pend and opens leader");
+                let _ = kk(&mut e, KeyKind::Esc);
+                typ(&mut e, "su3");
+                let after = k(&mut e, spec_key(s));
+                assert!(after.handled && after.commit.is_empty() && after.preedit.ends_with('`'), "scheme 1 mask {mask:#x} bit 21 S2 opens leader");
+                let d = kk(&mut e, KeyKind::Down);
+                assert!(d.handled && d.candidates.is_empty() && d.preedit.ends_with('`'), "scheme 1 mask {mask:#x} bit 21 leader Down is no-op");
+                continue;
+            }
             let empty = k(&mut e, spec_key(s));
             assert!(!empty.handled && empty.commit.is_empty() && empty.preedit.is_empty(), "scheme 1 mask {mask:#x} bit {} S0 passes through", s.bit);
             typ(&mut e, "s");

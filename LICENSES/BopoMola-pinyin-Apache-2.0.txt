@@ -1,0 +1,19 @@
+BopoMola Pinyin Frontend & Pattern Decoder Attribution
+======================================================
+
+The toneless continuous Hanyu Pinyin frontend and pattern decoder in BopoMola
+(`core/src/pattern.rs`, `core/src/pinyin/*`, `core/src/engine/pinyin_mode.rs`,
+pattern decoding in `core/src/lm.rs`, and `Learner::by_first` /
+`matching_readings` in `core/src/learn.rs`) are adapted from:
+
+  alstonhsiao/BopoMola-pinyin
+  https://github.com/alstonhsiao/BopoMola-pinyin
+  Copyright (c) 2026 Alston Hsiao
+  Licensed under the Apache License, Version 2.0 (see root `LICENSE`).
+
+Modifications in BopoMola include integrating the frontend as `Layout::Pinyin`
+(`layout = 3`), upgrading TinyLM reranking from synchronous per-key execution
+to BopoMola's asynchronous `rerank_take` / `rerank_apply` worker pipeline,
+unifying Mac (`key_scheme == 0`) and Windows MS (`key_scheme == 1`) punctuation
+and IMM32 `may_eat` invariants with `Layout::Flypy`, and adding cross-platform
+macOS and Windows support (Traditional Chinese output without OpenCC tables).

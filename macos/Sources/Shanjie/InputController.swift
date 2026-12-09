@@ -75,6 +75,8 @@ final class ShanjieInputController: IMKInputController {
         switch action {
         case .layout(.standard): #selector(selectStandardLayout(_:))
         case .layout(.eten): #selector(selectEtenLayout(_:))
+        case .layout(.flypy): #selector(selectFlypyLayout(_:))
+        case .layout(.pinyin): #selector(selectPinyinLayout(_:))
         case .clear: #selector(clearLearning(_:))
         case .toggleBackup: #selector(toggleLearningBackup(_:))
         case .toggleDemote: #selector(toggleDemote(_:))
@@ -96,6 +98,8 @@ final class ShanjieInputController: IMKInputController {
 
     @objc func selectStandardLayout(_ sender: Any?) { perform(.layout(.standard)) }
     @objc func selectEtenLayout(_ sender: Any?) { perform(.layout(.eten)) }
+    @objc func selectFlypyLayout(_ sender: Any?) { perform(.layout(.flypy)) }
+    @objc func selectPinyinLayout(_ sender: Any?) { perform(.layout(.pinyin)) }
     @objc func clearLearning(_ sender: Any?) { perform(.clear) }
     @objc func toggleLearningBackup(_ sender: Any?) { perform(.toggleBackup) }
     @objc func toggleDemote(_ sender: Any?) { perform(.toggleDemote) }
@@ -157,6 +161,9 @@ final class ClientAdapter: TextClient {
         return rect.origin == .zero ? nil : rect
     }
 
+    /// docs/spec/macos-shell.md §8.1: the level of the client's window; `IMKCandidates` and macSKK place their windows one above it.
+    var windowLevel: Int? { client.map { Int($0.windowLevel()) } }
+
     /// docs/spec/keys-and-composition.md §9.4: with nothing marked, most clients give the insertion point's rectangle for index 0 (not measured; the
     /// device check decides). The zero origin they leave untouched when they have none is "no rectangle".
     func caretRect() -> NSRect? {
@@ -205,7 +212,7 @@ final class ShiftHintAdapter: ShiftHintPanel {
     private static let fontSize: CGFloat = 16
     private static let sidePadding: CGFloat = 10
     private let window = PanelWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-    private let glass = NSGlassEffectView()
+    private let glass = makeGlass()
     private let label = NSTextField(labelWithString: "")
     private var tintApplier = GlassTint.Applier()
     private var fade: DispatchWorkItem?
@@ -216,7 +223,7 @@ final class ShiftHintAdapter: ShiftHintPanel {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
-        window.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)  // the candidate window's
+        window.level = NSWindow.Level(rawValue: PanelLevel.base)  // the candidate window's; each show sets the client's
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         label.font = NSFont.systemFont(ofSize: Self.fontSize)
@@ -225,8 +232,9 @@ final class ShiftHintAdapter: ShiftHintPanel {
         window.contentView = glass
     }
 
-    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double) {
+    func show(_ text: String, lineRect: NSRect, appearance: NSAppearance?, glassTint: Double, level: Int) {
         fade?.cancel()
+        if window.level.rawValue != level { window.level = NSWindow.Level(rawValue: level) }
         shows += 1
         let mine = shows
         if window.appearance?.name != appearance?.name { window.appearance = appearance }
@@ -324,7 +332,25 @@ enum Metrics {
     static let collapseDuration: TimeInterval = 0.25
 }
 
-extension NSGlassEffectView {
+/// The panels' glass: `NSGlassEffectView` from macOS 26, `FallbackGlass` before it (the macOS 14 port). The three properties
+/// are the ones the panels set.
+@MainActor
+protocol GlassSurface: NSView {
+    var contentView: NSView? { get set }
+    var cornerRadius: CGFloat { get set }
+    var tintColor: NSColor? { get set }
+}
+
+@available(macOS 26, *)
+extension NSGlassEffectView: GlassSurface {}
+
+@MainActor
+func makeGlass() -> any GlassSurface {
+    if #available(macOS 26, *) { return NSGlassEffectView() }
+    return FallbackGlass(frame: .zero)
+}
+
+extension GlassSurface {
     /// Assigns what `GlassTint.Applier` decided: a colour, nil to remove, or nothing.
     func apply(_ change: GlassTint.Change?) {
         switch change {
@@ -335,12 +361,71 @@ extension NSGlassEffectView {
     }
 }
 
+/// Before macOS 26 (the macOS 14 port), in place of Liquid Glass: the frosted material the settings window uses
+/// (`SettingsWindowController.backgroundMaterial`), rounded by a mask image, tinted by a colour view between the material and
+/// the content. The content view is placed by its caller, as the panels already place the glass's. Not compared with the
+/// macOS 26 look on a device.
+final class FallbackGlass: NSVisualEffectView, GlassSurface {
+    private let tint = NSView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        material = SettingsWindowController.backgroundMaterial
+        blendingMode = .behindWindow
+        state = .active
+        tint.wantsLayer = true
+        tint.layer?.cornerCurve = .circular
+        tint.layer?.masksToBounds = true
+        tint.frame = bounds
+        tint.autoresizingMask = [.width, .height]
+        addSubview(tint)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    var contentView: NSView? {
+        didSet {
+            guard contentView !== oldValue else { return }
+            oldValue?.removeFromSuperview()
+            if let contentView { addSubview(contentView) }
+        }
+    }
+
+    var cornerRadius: CGFloat = 0 {
+        didSet {
+            if cornerRadius != oldValue {
+                maskImage = cornerRadius > 0 ? Self.mask(radius: cornerRadius) : nil
+                tint.layer?.cornerRadius = cornerRadius
+            }
+        }
+    }
+
+    var tintColor: NSColor? {
+        didSet { tint.layer?.backgroundColor = tintColor?.cgColor }
+    }
+
+    /// A rounded rectangle that stretches in the middle and keeps `r` at the corners (`capInsets`).
+    private static func mask(radius r: CGFloat) -> NSImage {
+        let side = 2 * r + 1
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        image.resizingMode = .stretch
+        return image
+    }
+}
+
 /// The settings window's sample of the candidate bar (docs/spec/macos-shell.md §8.7): the same
 /// glass, the same cells (`CandidateCells`), the same bar metrics, corner radius and tint decision
 /// (`GlassTint.Applier`) as the real panel's collapsed bar. The real bar's expand chevron is left out
-/// (the sample has nothing to expand). It follows its own effective appearance.
+/// (the sample has nothing to expand). It follows its own effective appearance. The glass is its one
+/// subview, as the glass cannot be its superclass before macOS 26.
 @MainActor
-final class SampleCandidateBar: NSGlassEffectView {
+final class SampleCandidateBar: NSView {
+    private let glass = makeGlass()
     private var applier = GlassTint.Applier()
     private var value = 0.0
     private let size: NSSize
@@ -357,8 +442,11 @@ final class SampleCandidateBar: NSGlassEffectView {
         size = NSSize(width: x - Metrics.cellSpacing + Metrics.barInset, height: Metrics.barHeight)
         row.frame = NSRect(origin: .zero, size: size)
         super.init(frame: NSRect(origin: .zero, size: size))
-        contentView = row
-        cornerRadius = size.height / 2
+        glass.frame = bounds
+        glass.autoresizingMask = [.width, .height]
+        glass.contentView = row
+        glass.cornerRadius = size.height / 2
+        addSubview(glass)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -367,12 +455,12 @@ final class SampleCandidateBar: NSGlassEffectView {
 
     func setTint(_ v: Double) {
         value = v
-        apply(applier.update(value: v, dark: GlassTint.isDark(effectiveAppearance)))
+        glass.apply(applier.update(value: v, dark: GlassTint.isDark(effectiveAppearance)))
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        apply(applier.update(value: value, dark: GlassTint.isDark(effectiveAppearance)))
+        glass.apply(applier.update(value: value, dark: GlassTint.isDark(effectiveAppearance)))
     }
 }
 
@@ -390,7 +478,7 @@ private final class GridView: NSView {
 final class CandidatePanelAdapter: CandidatePanel {
     var onSelect: ((Int) -> Void)?
     private let window: PanelWindow
-    private let glass = NSGlassEffectView()
+    private let glass = makeGlass()
     private var tintApplier = GlassTint.Applier()
     /// The glass's one content view, kept for the panel's lifetime: replacing the glass's content,
     /// resizing or re-ordering the window on every selection move made the glass's glow flicker.
@@ -446,7 +534,7 @@ final class CandidatePanelAdapter: CandidatePanel {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
-        window.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)  // McBopomofo's value
+        window.level = NSWindow.Level(rawValue: PanelLevel.base)  // McBopomofo's value; each show sets the client's
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         cellSet.onSelect = { [weak self] position in self?.onSelect?(position) }
@@ -610,21 +698,23 @@ final class CandidatePanelAdapter: CandidatePanel {
     /// docs/spec/english-mixed.md §4.6: the hint is one cell in the prediction row's orientation (`vertical` 0 the bar, 2 the vertical
     /// row), with no number (not even its room), no highlight (selected -1) and no expand mark. Whatever was on screen before
     /// (the expanded grid included) is cleared first, so the hint is shown fresh, never as a collapse.
-    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double) {
+    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         render([text], notes: [nil], selected: -1, columns: 0, first: 0, total: 1, vertical: vertical, lineRect: lineRect,
-               appearance: appearance, glassTint: glassTint, hint: true)
+               appearance: appearance, glassTint: glassTint, level: level, hint: true)
     }
 
     func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
-              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double) {
+              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         render(candidates, notes: notes, selected: selected, columns: columns, first: first, total: total, vertical: vertical,
-               lineRect: lineRect, appearance: appearance, glassTint: glassTint, hint: false)
+               lineRect: lineRect, appearance: appearance, glassTint: glassTint, level: level, hint: false)
     }
 
     private func render(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
-                        lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, hint: Bool) {
+                        lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int, hint: Bool) {
         let hintChanged = hintShown != hint
         hintShown = hint
+        // Setting the level re-sorts the window among the others, so only a change is written (the glass glow flickers on a reorder).
+        if window.level.rawValue != level { window.level = NSWindow.Level(rawValue: level) }
         if window.appearance?.name != appearance?.name { window.appearance = appearance }
         applyTint(glassTint)
         // A change of value (the bar, a prediction row, a vertical window, in any order) clears what was on screen first

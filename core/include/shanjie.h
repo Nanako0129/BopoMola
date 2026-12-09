@@ -127,7 +127,7 @@ typedef struct {
 } ShanjieOutput;
 typedef struct ShanjieEngine ShanjieEngine;
 
-int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen
+int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Flypy (Xiaohe Shuangpin), 3 Pinyin (toneless continuous Hanyu Pinyin)
 #define SHANJIE_PACK_ACG 1u     // bit0 of the packs mask below
 #define SHANJIE_PACK_QUOTES 2u  // bit1: the classic quote pack (docs/spec/lexicon-and-packs.md §7.2, §4.1, §4.2)
 #define SHANJIE_PACK_IT  4u     // bit2: the IT+AI pack, docs/spec/lexicon-and-packs.md §4.1
@@ -154,7 +154,7 @@ void    shanjie_engine_free(ShanjieEngine *engine);
 int32_t shanjie_engine_key(ShanjieEngine *engine, ShanjieKey key, ShanjieOutput **out);
 // ENTER (docs/spec/keys-and-composition.md §4.1, §7.1): with the candidate window open or the
 //   prediction row entered, ENTER and SHIFT+ENTER select (rules 6, 1d). Otherwise ENTER commits the composition as
-//   shown, unfinished zhuyin symbols included (rules 12a, 19), and SHIFT+ENTER commits the same and then passes the
+//   shown, unfinished zhuyin symbols included, as their raw keys when set_english_raw_preedit shows them so (rules 12a, 19), and SHIFT+ENTER commits the same and then passes the
 //   key on (handled = 0, commit non-empty; rules 12b, 19a), so the app gets its line break. COMMAND, OPTION and
 //   CONTROL+ENTER pass through unchanged (rule 1).
 // OPTION (docs/spec/keys-and-composition.md §4.1 rules 1 and 1o, §8.1): a key with OPTION, COMMAND or CAPSLOCK, or with CONTROL other than
@@ -214,9 +214,14 @@ int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t en
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. 0 is the key rules
 //   as they are (the macOS shell never calls this). 1 adds the Microsoft Zhuyin habits the Windows text service uses: Enter and Shift+Enter
 //   do nothing on an unfinished syllable; Shift+letter types a half-width upper-case letter in a composition (dropping an unfinished syllable);
-//   all 21 Shift+<symbol> keys and the 6 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' = `` ` ``; ETen keeps `'` and `=` as Zhuyin) follow rule 2m
+//   all 21 Shift+<symbol> keys and the 5 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' =`; ETen keeps `'` and `=` as Zhuyin) follow rule 2m
 //   and produce half-width ASCII (bypassing `set_punct_layout`, `set_half_punct`, and Mac rule 2: passed on in S0, committed in S1 alone, inserted
-//   into the composition in S2, eaten with window kept open in S3); Space and the tone keys in S2 type a space or tone mark unit (with an unfinished
+//   into the composition in S2, eaten with window kept open in S3); plain backtick (`` ` ``, modifiers 0, outside ASCII mode) follows rule 2b
+//   and opens a leader showing underlined `` ` `` at the cursor (dropping an unfinished syllable in S1 including `drun_is_s1()`, eaten no-op in S3),
+//   where any of the 42 measured follow-up keys (11 plain symbols `` ` - = [ ] \ ; ' , . / `` -> `‵－＝［］＼；、，。／`, 10 plain digits `0..9` -> `０..９`,
+//   and 21 Shift+<symbol/digit> -> `～！＠＃＄％︿＆＊（）＿＋｛｝｜：＂＜＞？`) inserts the full-width unit into the composition, `Enter`/`Shift+Enter`
+//   commits the composition including literal `` ` ``, `Esc`/`Backspace` cancels only the leader, rule 1m drops the leader and inserts its mark, and other
+//   non-modifier keys (Space/Tab/arrows/letters) are eaten no-op; Space and the tone keys in S2 type a space or tone mark unit (with an unfinished
 //   syllable they complete it, rule 10); Tab does nothing; rule 1m maps the 6 measured `Ctrl+<symbol>` keys (`Ctrl+,` `，`, `Ctrl+.` `。`, `Ctrl+;` `；`,
 //   `Ctrl+'` `、`, `Ctrl+[` `【`, `Ctrl+]` `】`) and 5 measured `Ctrl+Shift+<symbol>` keys (`Ctrl+Shift+1` `！`, `Ctrl+Shift+/` `？`, `Ctrl+Shift+;` `：`,
 //   `Ctrl+Shift+[` `｛`, `Ctrl+Shift+]` `｝`) to full-width marks in the composition, while `Ctrl+\` and all other `Ctrl`/`Ctrl+Shift` keys pass through (rule 1);
@@ -228,7 +233,7 @@ int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t en
 //   selected; picking a candidate of length `l` moves `cursor` to `start + l`). Where such a key would otherwise be passed on after dropping
 //   an unfinished syllable (Shift+letter, or any rule 2m symbol with nothing but the unfinished syllable), the core puts the character in
 //   `commit` and returns handled 1 instead. Under scheme 1, opening candidates on a punctuation unit looks up the active punctuation candidate table
-//   (installed via `shanjie_engine_set_punctuation`, or the built-in default table plus the scheme-1 `MS_DEFAULT_PUNCT` rows for `【`, `】`, `；`, `｛`, `｝`
+//   (installed via `shanjie_engine_set_punctuation`, or the built-in default table plus the scheme-1 `MS_DEFAULT_PUNCT` rows for `【`, `】`, `；`, `｛`, `｝`, `［`, `］`
 //   when `set_punctuation` has not been called), while rule 2m half-width ASCII units still list only the typed character itself (no half-to-full expansion). A vertical candidate window that opens under 1 moves by whole pages
 //   (candidate_first is always a multiple of 9): Up/Down wrap around the whole list, Space and Page Down turn to the next page (selecting its first
 //   row; after the last page, the first), Page Up the previous (before the first page, the last), End goes to the last row, Shift+Enter closes the window
@@ -347,7 +352,7 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   (docs/spec/english-mixed.md §4.3); (3) while a run that Shift opened is letters only and set_prediction is 1, the output carries a
 //   prediction row (candidates, candidate_selected -1, candidate_total; english_run_utf16_len stays > 0): the writings of the table's
 //   rows for the letters (but the rows whose fifth field is the mark `nopredict`) while they are all upper case, then the English words of english.tsv and the built-in lists that start
-//   with the run's letters; entered with TAB and chosen like any row item (docs/spec/prediction.md §3.5). A shell shows the row
+//   with the run's letters (but a word whose english.tsv E row carries the mark `nopredict`, in any of its writings); entered with TAB and chosen like any row item (docs/spec/prediction.md §3.5). A shell shows the row
 //   instead of its hint for the open run, and the hint when the row is empty. Other keys of
 //   docs/spec/english-mixed.md §4 stand:
 //   - Backspace deletes English one letter at a time (docs/spec/english-mixed.md §5.3): with the cursor right after an English token (no unfinished
@@ -378,6 +383,18 @@ int32_t shanjie_engine_set_english(ShanjieEngine *engine, uint32_t enabled, Shan
 //   set_english): `o k` is `ok`. With 0 the key replaces the symbol, as it always did. Nothing is open that the switch could close
 //   (an English run is text), so the snapshot is the output before the call. Call it after every engine creation, like set_english.
 int32_t shanjie_engine_set_english_overwrite(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
+
+// Display unfinished syllables as raw keys while English mixing is active (standard layout, abbreviation off).
+// Default 0. Parsing, candidate selection and editing rules are unchanged; Enter and reset(Commit) send what is shown.
+// Esc-restored Zhuyin and a key record at its length limit retain Zhuyin display (docs/spec/english-mixed.md §17).
+// Returns a snapshot without committing or resetting composition. Codes as set_english_overwrite; invalid values leave state unchanged.
+int32_t shanjie_engine_set_english_raw_preedit(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
+// Read-only UTF-16 range, in the current preedit, of the unfinished Zhuyin syllable(s) as displayed: their symbols, or their
+// raw keys with set_english_raw_preedit. A shell can count the range as one syllable however it is shown (the macOS browser
+// first-syllable rule, docs/spec/prediction.md §9.2). Both outputs are 0 without unfinished Zhuyin (an open English run is excluded).
+// Returns 1 for any NULL argument; non-NULL outputs are zeroed on error. No ownership transfer, decode or job invalidation.
+int32_t shanjie_engine_unfinished_span(const ShanjieEngine *engine, uint32_t *start, uint32_t *len);
+
 // fuzzy input (docs/spec/decoder.md §6): set_fuzzy flags are bits 0-3 the four sound pairs (ㄣ/ㄥ, ㄓ/ㄗ, ㄔ/ㄘ, ㄕ/ㄙ, in that order)
 //   bit 4 the adjacent-key slips and bit 5 the one-symbol slips (docs/spec/decoder.md §6); any other bit returns 2 with the state unchanged. Default 0 at engine creation, and 0 changes
 //   nothing. The codes and the snapshot (handled 1, commit "") are those of set_english; the composition is recomputed, so the

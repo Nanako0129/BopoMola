@@ -1017,7 +1017,9 @@ fn top_english(n: usize) -> Vec<String> {
         .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            (f.len() == 3 && f[0] == "E" && !f[1].is_empty() && f[1].chars().all(|c| c.is_ascii_lowercase())).then(|| (f[2].parse().unwrap(), f[1].to_string()))
+            // three fields, or four with the mark `nopredict` (a marked word stays in the sample: the mark changes no decision)
+            ((f.len() == 3 || (f.len() == 4 && f[3] == "nopredict")) && f[0] == "E" && !f[1].is_empty() && f[1].chars().all(|c| c.is_ascii_lowercase()))
+                .then(|| (f[2].parse().unwrap(), f[1].to_string()))
         })
         .collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));

@@ -99,7 +99,20 @@ Background pass, no unseen words"]
 2. **Background semantic reranking**: On a typing pause or before commit, the ~30.57M-parameter character language model (`SJ-SR-10-31M`) reads up to 62 characters before the cursor and reranks the top 8 candidates without introducing unseen characters.
 3. **Local selection memory**: Corrections made in the candidate window and picks from prediction are saved per context inside the local app sandbox and never leave the device.
 
-On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 ms** (Chat) / **3.33 ms** (Formal) per-key p95 latency, **382 MB** (Chat) / **378 MB** (Formal) resident memory (RSS), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. Full methodology and benchmark tables live at [bopomola.dev/how](https://bopomola.dev/how) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 ms** (Chat) / **3.33 ms** (Formal) per-key p95 latency, **67.8 MiB** (no packs) / **77.7 MiB** (default 4 packs) private memory footprint (`phys_footprint`, with TinyLM loaded), **382 MiB** (Chat) / **378 MiB** (Formal) replay-process peak RSS (`bench.py`, without TinyLM), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. A separate full-engine `vmmap` measurement (with default 4 packs + TinyLM loaded and 299 reranks completed) has an engine resident sum of **390.0 MiB** (excluding macOS shared system libraries), of which **312.3 MiB** is clean, OS-reclaimable read-only `mmap` model and lexicon page cache (`0 KB dirty`). Full methodology, proportion chart, and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+
+### Memory Breakdown (v1.1.0)
+
+Why is total RSS ~380–390 MiB when the int8 semantic reranker (`tinylm.sjtl`) is only ~29.5 MiB (`30.9 MB` on disk)? Because RSS counts every clean read-only `mmap` page cached from disk. The table below is a full-engine `vmmap` breakdown (default 4 packs + TinyLM loaded and 299 reranks completed, `390.0 MiB` engine resident sum excluding macOS shared system libraries); macOS Activity Monitor's Memory column (`phys_footprint`) only charges private dirty memory (**under 80 MiB**):
+
+| Component | Contents / Files | Size (MiB) | Share | Nature |
+|---|---|---:|---:|---|
+| Private resident (`phys_footprint`) | Engine runtime, default 4 packs, English/digit tables, allocator pages (`36.2 MiB` live allocations in local `vmmap`; AWS EC2 mac2 with TinyLM: `67.8 MiB` without packs / `77.7 MiB` with default 4 packs) | `77.7` | `19.9%` | Private (dirty), charged to Activity Monitor |
+| Trigram LMs (`SJ-CX`) | `trigram.sjt3` (Formal `127.1`) + `trigram-chat.sjt3` (Chat `14.4`) | `141.5` | `36.3%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Bigram & statistical tables | `bigram.sjlm` (`84.4`) + `classes.sjc` (`5.8`) + `colloquial.sjlm` (`4.5`) + `kn.sjkn` (`1.5`) | `96.2` | `24.7%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Precompiled lexicon & prediction index | `lexicon-core.sjlx` (`25.5`) + `predidx-core.sjpi` (`19.5`) | `45.1` | `11.6%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Semantic reranker weights (`SJ-SR`) | `tinylm.sjtl` (int8 weights, `30.9 MB` on disk) | `29.5` | `7.6%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Reranker working slabs | Apple Mach `VM_PURGABLE_VOLATILE` (33 slabs, `101.1 MiB` virtual; `0 KB` resident in this `vmmap` run) | `0.0` (this run) | — | Purgeable volatile (`0 KB dirty`, excluded from `phys_footprint`, OS-reclaimable under pressure) |
 
 ---
 
@@ -107,11 +120,11 @@ On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 m
 
 | Area | What BopoMola provides |
 |---|---|
-| **Keyboard & Punctuation** | Standard and Eten Bopomofo layouts; Microsoft Bopomofo key habits option on Windows; optional Wheat Bopomofo (`小麥注音`) punctuation layout; customizable half-width symbol keys; `Option` + symbol full-width characters and Chinese punctuation on macOS |
+| **Keyboard & Punctuation** | Standard and Eten Bopomofo layouts plus Xiaohe Shuangpin (Flypy); Microsoft Bopomofo key habits option on Windows; optional Wheat Bopomofo (`小麥注音`) punctuation layout; customizable half-width symbol keys; `Option` + symbol full-width characters and Chinese punctuation on macOS |
 | **Decoding & Profiles** | Per-keystroke whole-sentence decoding with pronunciation priors, tone-sandhi and colloquial reading support, and Chat / Formal profiles (automatic per-app switching or manual override) |
 | **Semantic Reranking** | Background ~30.57M-parameter character LM (`SJ-SR-10-31M`) reranking the top 8 candidates with selectable strength: Conservative, Standard, Aggressive, or Off |
 | **Prediction & Fuzzy Input** | Live next-word and multi-syllable prediction (`Tab` to enter, `↓` to expand); optional omit-finals prediction (initials-only or toneless); optional fuzzy pairs (`ㄣ`/`ㄥ`, `ㄓ`/`ㄗ`, `ㄔ`/`ㄘ`, `ㄕ`/`ㄙ`), adjacent-key tolerance on Standard layout, and single-symbol typo recovery |
-| **Mixed English** | Inline English without switching input modes (`Shift`-started words with completions and automatic detection when keys cannot form Bopomofo), canonical casing for 200+ brands and acronyms, 82 EN–ZH hybrid terms (84 readings, `K書`, `CP值`), optional single-`Shift` toggle (left, right, or both on macOS and Windows), and optional auto-spacing |
+| **Mixed English** | Inline English without switching input modes (`Shift`-started words with completions and automatic detection when keys cannot form Bopomofo), canonical casing for 200+ brands and acronyms, 82 EN–ZH hybrid terms (84 readings, `K書`, `CP值`), optional single-`Shift` toggle (left, right, or both on macOS and Windows), optional auto-spacing, and an optional macOS "show raw keys for unfinished syllables" (`未完成音節顯示原始按鍵`, off by default, Standard layout with omit-finals off; see the [mixing spec](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵)) |
 | **Lexicon & Domain Packs** | 6 built-in packs on macOS—Anime & Games, Tech & AI, Beauty & Skincare, Memes & Streaming, Movie Quotes, and Medical & Drug Names (the last two off by default; 5 packs on Windows, excluding Medical & Drug Names)—plus an 8,516-entry proper-noun layer |
 | **Candidate Window & Memory** | Horizontal or vertical candidate window, light/dark appearance (plus Liquid Glass depth on macOS), per-context correction memory, 2–4 character word learning, and `⌘⌫` (macOS) to forget an entry |
 

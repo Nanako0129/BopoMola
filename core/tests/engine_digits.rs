@@ -954,6 +954,56 @@ fn a12_digits_then_a_tail_on_the_screen() {
     assert!(o.preedit.starts_with("1234") && o.preedit.ends_with('ㄓ'), "{:?} (was {:?})", o.preedit, shown.preedit);
 }
 
+#[test]
+fn raw_display_shows_raw_digits_without_losing_the_phonetic_tail() {
+    for boundary in ["Enter", "S-Enter", "Down", "reset"] {
+        let mut e = eng();
+        e.set_english_raw_preedit(true).unwrap();
+        let shown = run(&mut e, "1 2 3 4 5");
+        assert_eq!(shown.preedit, "12345", "boundary={boundary}");
+        assert_eq!(e.pending_units(), ["ㄓ"]);
+        assert_eq!(e.unfinished_span(), (4, 1));
+        let out = match boundary {
+            "reset" => e.reset(ResetMode::Commit),
+            "S-Enter" => e.key(Key { kind: KeyKind::Enter, ch: '\0', modifiers: MOD_SHIFT }).unwrap(),
+            "Down" => {
+                let out = run(&mut e, "Down");
+                assert_eq!(out.preedit, shown.preedit);
+                assert!(!out.candidates.is_empty());
+                run(&mut e, "Esc Enter")
+            }
+            _ => run(&mut e, "Enter"),
+        };
+        assert_eq!(out.commit, shown.preedit, "boundary={boundary}");
+        assert!(out.preedit.is_empty());
+    }
+}
+
+#[test]
+fn raw_digit_display_preserves_chinese_confirmation_candidates_and_resets() {
+    let mut base = eng();
+    let confirmed = run(&mut base, "5 0 4").preedit;
+    assert_eq!(base.syllables(), ["ㄓㄢˋ"]);
+    base.reset(ResetMode::Discard);
+    let expected_row = run(&mut base, "1 2 3 4 5 Down");
+    assert!(!expected_row.candidates.is_empty());
+    let picked = base.pick(0).unwrap().unwrap().preedit;
+    let mut e = eng();
+    e.set_english_raw_preedit(true).unwrap();
+    assert_eq!(run(&mut e, "5 0 4").preedit, confirmed, "a confirmed syllable still uses the same Chinese decoder");
+    assert_eq!(e.syllables(), ["ㄓㄢˋ"]);
+    e.reset(ResetMode::Discard);
+    let row = run(&mut e, "1 2 3 4 5 Down");
+    assert_eq!(row.preedit, "12345");
+    assert_eq!(row.candidates, expected_row.candidates, "raw display must not change the numeric tail's candidates");
+    assert_eq!(e.pick(0).unwrap().unwrap().preedit, picked);
+    e.reset(ResetMode::Discard);
+    run(&mut e, "1 2 3 4 5 Esc");
+    assert_eq!(e.pending_units(), Vec::<String>::new());
+    run(&mut e, "Enter");
+    assert_eq!(run(&mut e, "s u 3").preedit, "你", "the numeric origin is cleared with the old tail");
+}
+
 /// docs/spec/english-mixed.md §7.5: Shift+Enter sends the shown string (rule 12b) and passes the key through.
 #[test]
 fn a12_shift_enter_sends_the_shown_string_and_passes_through() {
@@ -1324,7 +1374,7 @@ fn every_reversed_key_order_is_never_an_english_run_with_the_digit_layer_on() {
     }
     println!("typed {typed} reversed orders; {} English, {digits} not the syllable (digits), {auto} English by the comparison", english.len());
     assert!(auto == 0 || root().join("data/lexicon/english.tsv").exists(), "{auto} comparisons without a table");
-    // Pinned: 55 measured with english.tsv sha256 86ca1ac5... at the cell the grid chose (theta 1, kappa 2, kappa_dup 3), on main
+    // Pinned: 55 measured with english.tsv sha256 86ca1ac5... and again with the 200,000-word table 380500fa... (still 55) at the cell the grid chose (theta 1, kappa 2, kappa_dup 3), on main
     // with the per-syllable reading normalisation (+rn); the first cell (theta 3, kappa 1, kappa_dup 0) gave 26 there. More means the
     // table or the constants now read more reversed orders as English: look at the new ones, then re-pin.
     assert!(auto <= AUTO_REVERSED_MAX, "{auto} reversed orders read as English by the comparison, pinned at most {AUTO_REVERSED_MAX}");

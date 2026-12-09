@@ -8,7 +8,7 @@
 
 ### 1.1 SwiftPM 目標
 
-Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 26.0）。
+Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 14.0）。
 
 | 目標 | 種類 | 內容 |
 |---|---|---|
@@ -42,7 +42,7 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 2
 | `CFBundleName`／`CFBundleDisplayName` | 英文名／中文名（§1.3） |
 | `CFBundleDevelopmentRegion` | `en` |
 | `CFBundleIconFile`、`CFBundleIconName` | 都是 `AppIcon` |
-| `LSMinimumSystemVersion` | 26.0 |
+| `LSMinimumSystemVersion` | 14.0 |
 | `LSUIElement`、`LSHasLocalizedDisplayName` | true |
 | `InputMethodConnectionName` | `${BUNDLE_ID}_Connection`（等於 mach-register 例外） |
 | `InputMethodServerControllerClass`、`InputMethodServerDelegateClass` | `ShanjieInputController` |
@@ -51,7 +51,7 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 2
 | `ComponentInputModeDict` | 恰好一個輸入模式 `$BUNDLE_ID.zhuyin`（`TISIntendedLanguage` zh-Hant、`tsInputModeScriptKey` smTradChinese、選單與面板圖示 `shanjie.tiff` 且 `TISIconIsTemplate`），`tsVisibleInputModeOrderedArrayKey` 只有它 |
 | `Sparkle` 與 `ShanjieUpdateBuild` 相關鍵 | 見 `docs/spec/install-and-update.md` |
 
-- 輸入方式清單裡只有一個「善解輸入法」；鍵盤排列（標準／倚天）在輸入選單與設定視窗裡選，不靠輸入模式 ID。殼不覆寫 `setValue(_:forTag:client:)`，任何模式 ID（包括舊版還沒被停用的 `.standard`、`.eten`）都不會改變排列。
+- 輸入方式清單裡只有一個「善解輸入法」；鍵盤排列（標準／倚天／小鶴雙拼／漢語拼音，偏好值 `standard`／`eten`／`flypy`／`pinyin`）在輸入選單與設定視窗裡選，不靠輸入模式 ID。殼不覆寫 `setValue(_:forTag:client:)`，任何模式 ID（包括舊版還沒被停用的 `.standard`、`.eten`）都不會改變排列。
 - 版本號來自 `SHANJIE_VERSION`，沒有就取最新的 git tag（去掉 `v`），再沒有就 `0.0.0`；必須是 `主.次.修`。
 
 驗證：`scripts/check-app.sh` 檢查 bundle：`plutil -lint`、單一輸入模式、資料夾與名稱、`InfoPlist.strings`、資料檔與 repo 內相同、圖示檔與 Info.plist 的圖示鍵、模型（§10）、entitlements。`scripts/check-installer.sh` 對安裝程式做同樣的圖示檢查。
@@ -79,7 +79,7 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 2
 - 朱紅 `#B83A2E`（`srgb:0.72157,0.22745,0.18039`）的 `automatic-gradient` 底，淺色與深色外觀相同；圓角框與「解」是兩層白色的玻璃圖層，系統畫出來是透著朱紅的乳白。
 - 原始檔 `packaging/AppIcon.icon/`（`icon.json`、`Assets/frame.svg`、`Assets/glyph.svg`）。參數：字那一組 `glass`、`lighting individual`、陰影 `layer-color` 0.6、`specular`、透光 0.5；框那一組 `glass`、陰影 `neutral` 0.4、`specular`、透光 0.5。這些是挑樣稿選的值，不是 Icon Composer 的預設。
 - 「解」是 Noto Serif CJK TC Black 的字形外框轉成的 SVG 路徑，App 與 CI 都不需要字型檔。`scripts/make-app-icon.swift <字型檔> <輸出資料夾>` 重新產生兩個 SVG，只接受 SHA-256 與字型名稱都符合的那個檔（上游改版不會讓字形悄悄改變）。幾何是具名常數：畫布 1024、框 696 pt 方形、圓角 120、線寬 22、字 560 pt，整體再放大 1.10。字型授權為 OFL，圖示用字形外框不受 OFL 約束，仍在 `LICENSES/data.md` 註明出處。
-- 建置：`build-app.sh` 與 `build-installer.sh` 都呼叫 `scripts/compile-app-icon.sh <絕對路徑的 Resources>`：`xcrun actool … --app-icon AppIcon --platform macosx --minimum-deployment-target 26.0` 把 `.icon` 編成 `Assets.car` 與 `AppIcon.icns`。`--app-icon` 和 `.icon` 資料夾名不符時 actool 結束碼 0 卻什麼都不寫，所以編完會確認兩個檔存在且不是空的。每次編出的 `Assets.car` 位元組不同（`AppIcon.icns` 相同）。
+- 建置：`build-app.sh` 與 `build-installer.sh` 都呼叫 `scripts/compile-app-icon.sh <絕對路徑的 Resources>`：`xcrun actool … --app-icon AppIcon --platform macosx --minimum-deployment-target 14.0` 把 `.icon` 編成 `Assets.car` 與 `AppIcon.icns`。`--app-icon` 和 `.icon` 資料夾名不符時 actool 結束碼 0 卻什麼都不寫，所以編完會確認兩個檔存在且不是空的。每次編出的 `Assets.car` 位元組不同（`AppIcon.icns` 相同）。
 - 檢查：`check-app.sh`、`check-installer.sh` 確認兩個檔存在，且 `CFBundleIconName`、`CFBundleIconFile` 都是 `AppIcon`。
 
 ## 2. 行程、引擎與組字擁有者
@@ -88,7 +88,7 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 2
 
 - `main.swift` 的 `runServer()` 先跑英文預設值的一次性重設（`docs/spec/english-mixed.md`），建 `NSApplication`、`IMKServer`（名稱取 `InputMethodConnectionName`），之後才建 `Shell`；`Shell` 持有行程唯一的引擎、候選窗與組字擁有者。接著建 `Updates`／`Updater`（`docs/spec/install-and-update.md`）與設定視窗，設好 `onOpenSettings`、`onOpenCandidateSettings`。
 - **平常只有一個引擎**；切換詞包期間最多兩個：現行的，加上建置中或建好了還沒換上的。每個引擎的 footprint 量到 396 MiB，其中模型 256 MiB（2026-11-13，release 核心）；兩個引擎各載一份模型並存時 654–672 MiB，共用路徑不再有第二份模型（共用與各載一份兩條路徑並存時的數字由 `core/examples/pack_switch_bench.rs` 的 `memory` 模式量）。`Shell.init` 先讀鍵盤排列偏好，再呼叫唯一一次同步的 `build()`；先建再切會建兩次。
-- **同步的 `build()`**（第一次建置與換鍵盤排列，從檔案建）依序：釋放舊引擎；用目前的詞包遮罩建引擎（`shanjie_engine_new_packs`，沒有詞包用 `shanjie_engine_new`）；`load_lm(bigram.sjlm)`；成功才 `load_tinylm`，再成功才 `load_colloquial`（小模型與常談表載入失敗只記回傳碼，引擎照常，語意校正不啟用或不帶常談項）；然後把殼持有的每一個設定**每次重送一遍**（重建的引擎一律從核心預設值開始，背景詞包重建換上新引擎時亦同）：避免敏感字詞、即時預測、可省略韻母、中英混打與它的三個選項、ASCII 狀態、模糊輸入旗標、候選窗方向、標點排列（`set_punct_layout`，`docs/spec/keys-and-composition.md` §8.1）、部分符號使用半形（`set_half_punct(halfPunct ? halfPunctMask : 0)`，`docs/spec/keys-and-composition.md` §8.1）、語意校正與強度、聊天／書面、標點表、選字記憶資料夾。換鍵盤排列先把組字送回擁有者（沒有擁有者就丟棄），再改設定，再 `build()`，這一段在主執行緒阻塞約一秒以上，期間按鍵直通；排列很少切換，先接受。
+- **同步的 `build()`**（第一次建置與換鍵盤排列，從檔案建）依序：釋放舊引擎；用目前的詞包遮罩建引擎（`shanjie_engine_new_packs`，沒有詞包用 `shanjie_engine_new`）；`load_lm(bigram.sjlm)`；成功才 `load_tinylm`，再成功才 `load_colloquial`（小模型與常談表載入失敗只記回傳碼，引擎照常，語意校正不啟用或不帶常談項）；然後把殼持有的每一個設定**每次重送一遍**（重建的引擎一律從核心預設值開始，背景詞包重建換上新引擎時亦同）：避免敏感字詞、即時預測、可省略韻母、中英混打與它的顯示、判定選項、ASCII 狀態、模糊輸入旗標、候選窗方向、標點排列（`set_punct_layout`，`docs/spec/keys-and-composition.md` §8.1）、部分符號使用半形（`set_half_punct(halfPunct ? halfPunctMask : 0)`，`docs/spec/keys-and-composition.md` §8.1）、語意校正與強度、聊天／書面、標點表、選字記憶資料夾。換鍵盤排列先把組字送回擁有者（沒有擁有者就丟棄），再改設定，再 `build()`，這一段在主執行緒阻塞約一秒以上，期間按鍵直通；排列很少切換，先接受。
 - 詞包載入失敗的退讓：合併建置失敗時，先建一個不帶詞包的引擎判斷是不是詞包的錯（只有一個啟用的詞包檔案在時沒有「少一個」可試，這個引擎成功就直接留下，`docs/spec/lexicon-and-packs.md` §4.3）；是，就對每個啟用中、檔案也在的詞包依設定順序各試「少這一個」，第一個成功的留下，其餘詞包照開；都不行就建不帶詞包的引擎。偏好值不動，也不顯示錯誤，下一次重建會再試。連不帶詞包的引擎都建不出來時記兩個回傳碼，結束。同步與背景兩條路徑用同一份退讓程式（`PackBuild.run`）。
 - 引擎建不出來：同步建置之後沒有引擎，所有按鍵直通（`Session.handle` 回傳 `false`）；詞包切換的背景建置建不出來則留在現行引擎（見下）。載入 LM 失敗：沒有 LM 的引擎仍可打字，只記回傳碼。
 - **切換詞包不卡**（`Shell.setAcgPack`、`setQuotePack`、`setItPack`、`setBeautyPack`、`setMemePack`）：值沒變什麼都不做；值變了就立刻改開關、寫入偏好、發 `didChangeSettings`，交給背景建置，馬上返回；不送出組字，現行引擎繼續處理按鍵。
@@ -132,7 +132,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - **例外：Page Up／Down**。`KeyMap.pageKeys` 把 `kVK_PageUp`（116）、`kVK_PageDown`（121）對到 14／15，但 `KeyMap.translate` 不含它們；`Session.handle` 只在直排候選窗開著（最後套用的輸出 `candidate_vertical` 為 1）而且沒有任何修飾鍵（Shift、Control、Option、Command、Caps Lock）時才轉送，其餘情況（橫排候選、網格、組字中、未完成音節、預測列、組字區空、帶修飾鍵）都走上一條的表外鍵路徑，行為和沒有這個功能時完全相同。核心收到 14／15 而當下不是直排候選窗時不處理、不改狀態、不送出（`handled` 0）。
 - 英文狀態（單按 Shift 切換）下組字區空時，按鍵直接交給 App，不經過核心（例外：「中英文之間自動加空格」開著時，漢字後面的第一個英數字由殼以 `insertText` 補空白送出，`docs/spec/english-mixed.md` §9「英數狀態」）；組字中且核心的 ASCII 狀態可用時（標準排列、可省略韻母關，不看中英混打；殼的 `asciiOn`）以 `event.characters` 產生字元鍵。例外是帶 Option 的字元鍵（規則 1o 的那些鍵）：字元用 `event.characters(byApplyingModifiers:)` 只套事件的 Shift 取（不用 `charactersIgnoringModifiers`，它在 Option 與 Shift 同時按著時不帶 Shift），組字區空時殼自己送出並吃掉這一鍵，組字中且 ASCII 狀態可用時當字元鍵送進核心，組字中而 ASCII 狀態不可用時吃掉。見 `docs/spec/keys-and-composition.md` §9.2 與 `docs/spec/english-mixed.md`。
 - 中文狀態下帶 Option 的字元鍵照上面的表送進核心（`ch` 是鍵位不按 Shift 的字元，`modifiers` 帶 bit2，有 Shift 再帶 bit0），由核心的規則 1o 處理（`docs/spec/keys-and-composition.md` §4.1、§8.1）。
-- 按 Enter 時（候選窗沒開），送進核心前先讓畫面上的組字追上正在跑的語意校正（最多等 `ENTER_RERANK_WAIT_MS`），見 `docs/spec/semantic-rerank.md`。
+- 語意校正等候條件依排列分開：標準／倚天排列按 Enter（且候選窗沒開）時等候；小鶴雙拼（`mode == .flypy`）與漢語拼音（`mode == .pinyin`）僅在按無修飾鍵空白鍵且 `candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0` 時等候（按 Enter 直接送出原始 ASCII，不等候）。送進核心前先讓畫面上的組字追上正在跑的語意校正（最多等 `ENTER_RERANK_WAIT_MS`），見 `docs/spec/semantic-rerank.md`。
 
 驗證：`KeyMapTests`（`testEveryAnsiKeyIsItsUnshiftedCharacter`、`testSpecialKeys`、`testModifierBits`、`testOptionShiftKeepsTheKeycapAndBothBits`、`testKeysOutsideTheTablesAreNotTranslated`、`testBothLayoutsThroughTheCore`；特殊鍵碼另對 Carbon 的 `kVK_*` 交叉核對）。
 
@@ -226,18 +226,18 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 ## 7. 輸入選單
 
-`IMKInputController.menu()` 每次呼叫都重建 `NSMenu`；項目由 `Session.menu`（`ShanjieKit`，`MenuEntry` 陣列）產生，App 只把它轉成 `NSMenuItem`：一般項目是 `NSMenuItem(title:action:keyEquivalent:)`，小標題是 `NSMenuItem.sectionHeader(title:)`，分隔線是 `NSMenuItem.separator()`（都是系統原生元件；`sectionHeader` 從 macOS 14 起有，App 最低 macOS 26）。每個動作有**獨立的 selector**（IMK 呼叫時 `sender` 不一定是 `NSMenuItem`，也不看 `sender`）；沒有動作或 `enabled == false` 的項目不設 action，所以選單把它畫成反灰，勾選狀態照顯示。
+`IMKInputController.menu()` 每次呼叫都重建 `NSMenu`；項目由 `Session.menu`（`ShanjieKit`，`MenuEntry` 陣列）產生，App 只把它轉成 `NSMenuItem`：一般項目是 `NSMenuItem(title:action:keyEquivalent:)`，小標題是 `NSMenuItem.sectionHeader(title:)`，分隔線是 `NSMenuItem.separator()`（都是系統原生元件；`sectionHeader` 從 macOS 14 起有，App 最低 macOS 14）。每個動作有**獨立的 selector**（IMK 呼叫時 `sender` 不一定是 `NSMenuItem`，也不看 `sender`）；沒有動作或 `enabled == false` 的項目不設 action，所以選單把它畫成反灰，勾選狀態照顯示。
 
 項目依序（括號是出現條件）：
 
 | 項目 | 動作 | 說明 |
 |---|---|---|
 | 學習已暫停（安全輸入）或（此 App） | 無 | 學習被暫停時才有，見 `docs/spec/learning.md` |
-| 標準鍵盤、倚天鍵盤 | `layout` | 互斥打勾；`selectLayout` 先走 `switchMode`（§2.1），再存偏好；選目前的排列不重建，仍寫一次偏好 |
+| 標準鍵盤、倚天鍵盤、小鶴雙拼、漢語拼音 | `layout` | 互斥打勾；`selectLayout` 先走 `switchMode`（§2.1），再存偏好（`"standard"`／`"eten"`／`"flypy"`／`"pinyin"`）；選目前的排列不重建，仍寫一次偏好 |
 | 避免把敏感字詞排在前面 | `toggleDemote` | 預設開，鍵 `demoteSensitive` |
 | 即時預測 | `togglePrediction` | 預設開，鍵 `prediction` |
-| 可省略韻母 | `toggleAbbreviation` | App 傳 `Shell.shipsAbbreviation`（true），顯示、預設關；預測關閉時反灰（仍顯示勾選狀態） |
-| 中英混打（實驗） | `toggleEnglish` | 預設開，鍵 `english`；倚天排列時反灰 |
+| 可省略韻母 | `toggleAbbreviation` | App 傳 `Shell.shipsAbbreviation`（true），顯示、預設關；預測關閉、小鶴雙拼或漢語拼音排列時反灰（仍顯示勾選狀態） |
+| 中英混打（實驗） | `toggleEnglish` | 預設開，鍵 `english`；非標準排列（倚天、小鶴雙拼、漢語拼音）時反灰 |
 | 語意校正 | `toggleRerank` | 預設開，鍵 `rerank`；敏感字詞降權關閉或小模型沒載入時反灰 |
 | 分隔線、小標題「已開啟的詞包」、每個詞包一行、分隔線 | 無 | 引擎實際載入的詞包，每個一行、不能點；小標題把它下面到分隔線為止的項目歸成一組，所以前後各一條分隔線（選單其他地方沒有分隔線）；都沒載入就整段（含分隔線）不出現；詞包的開關只在設定視窗 |
 | 這個 App 用聊天設定 | `toggleAppChat` | §5.3 |
@@ -251,18 +251,19 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - 項目標題都是固定字串（不含 App 名稱、路徑或數量）。
 - **清除選字記憶…**的視窗是 `NSAlert`，不用 `runModal`（會讓輸入法在視窗開著時停止服務其他 App），按鈕的 target／action 回呼。「取消」排第一個、是預設鈕（Return），「清除」標為破壞性。輸入法是 agent app（`LSUIElement`）：開窗時記下前景 App，`NSApp.activate()`，視窗層級 `.modalPanel`，置中；按下按鈕後把焦點還給記下的 App（後續的失敗視窗開著時不還）。清除失敗另開一個「清除選字記憶失敗」視窗，不假裝完成。同時只開一個。
 
-驗證：`ShellTests` 的選單與偏好案例（`testMenuSelectionCommitsSwitchesAndStores`、`testStoredEtenLayoutAppliesFromTheStart`、`testMissingOrInvalidLayoutIsStandard`、各開關的 `…MenuItemTogglesStoresAndSurvivesRestart`）、`SettingsTests.testMenuHasTheSettingsItemBeforeClear`；詞包那一段：`ShellTests` 的 `testPackLineNamesTheLoadedPacks`、`testPackLineNamesTheBeautyPackInSettingsOrder`（含位置緊接「語意校正」），都經過檢查整段形狀的 `packLines`（一個小標題、前後各一條分隔線、詞包行不能點也不打勾；沒有詞包時選單裡沒有分隔線）。不合法的排列偏好（不存在、空字串、大小寫不同、`zhuyin`、完整模式 ID）一律當標準。
+驗證：`ShellTests` 的選單與偏好案例（`testMenuSelectionCommitsSwitchesAndStores`、`testStoredEtenLayoutAppliesFromTheStart`、`testMissingOrInvalidLayoutIsStandard`、各開關的 `…MenuItemTogglesStoresAndSurvivesRestart`）、`FlypyShellTests`（`testMenuAndSettingsModelExposeFlypyAndDisableZhuyinOnlyToggles`、`testFlypyTypingSpaceCommitAndEnterRawAscii`、`testFlypyRerankWaitRules`）、`PinyinShellTests`（`testMenuAndSettingsModelExposePinyinAndDisableUnsupportedTogglesPreservingValues`、`testPinyinTypingSpaceCommitAndEnterRawAscii`、`testPinyinRerankWaitRules`）、`SettingsTests.testMenuHasTheSettingsItemBeforeClear`；詞包那一段：`ShellTests` 的 `testPackLineNamesTheLoadedPacks`、`testPackLineNamesTheBeautyPackInSettingsOrder`（含位置緊接「語意校正」），都經過檢查整段形狀的 `packLines`（一個小標題、前後各一條分隔線、詞包行不能點也不打勾；沒有詞包時選單裡沒有分隔線）。不合法的排列偏好（不存在、空字串、大小寫不同、`zhuyin`、完整模式 ID）一律當標準。
 
 ## 8. 候選窗
 
-候選窗是自建的：IMK 的 `IMKCandidates` 用自己的字級畫整格文字、字型被忽略（名稱無法比標點小）、公開 API 沒有展開成網格，私有的 `IMKCandidate` 在實機上只畫出空框。改用 `NSGlassEffectView`（macOS 26 起公開），在一個不搶焦點的 `NSPanel` 裡畫 Liquid Glass。
+候選窗是自建的：IMK 的 `IMKCandidates` 用自己的字級畫整格文字、字型被忽略（名稱無法比標點小）、公開 API 沒有展開成網格，私有的 `IMKCandidate` 在實機上只畫出空框。改用 `NSGlassEffectView`（macOS 26 起公開），在一個不搶焦點的 `NSPanel` 裡畫 Liquid Glass。macOS 26 以前沒有它，`makeGlass()` 改交 `FallbackGlass`：`NSVisualEffectView`，材質與設定視窗的背景相同（`SettingsWindowController.backgroundMaterial`、`.behindWindow`、`.active`），圓角用可伸縮的遮罩圖，色調是內容後面的一層色塊；它和 `NSGlassEffectView` 都照協定 `GlassSurface`（`contentView`、`cornerRadius`、`tintColor`），面板只透過這三個屬性用玻璃。
 
 ### 8.1 視窗與資料流
 
 - `CandidatePanelAdapter`（App target）實作 `ShanjieKit` 的 `CandidatePanel` 協定；`Shell` 只持有協定，測試用 `FakePanel`。它只顯示、不收按鍵：按鍵一律由 `handle` 送進核心。
-- `NSPanel`：樣式 `[.borderless, .nonactivatingPanel]`、`isOpaque = false`、背景透明、有陰影、`level = popUpMenu + 1`、`canBecomeKey`／`canBecomeMain` 都是 false、`hidesOnDeactivate = false`（輸入法是 agent app，從不是 active app）、`isReleasedWhenClosed = false`。內容是 `NSGlassEffectView`，其下**一個翻轉座標的內容 view 在整個生命週期不換**；換內容、改視窗大小或重排視窗順序會讓玻璃的光暈閃爍，所以選取移動只更新既有的格子、捲動只換進出的那一排。
+- `NSPanel`：樣式 `[.borderless, .nonactivatingPanel]`、`isOpaque = false`、背景透明、有陰影、層級見下一項、`canBecomeKey`／`canBecomeMain` 都是 false、`hidesOnDeactivate = false`（輸入法是 agent app，從不是 active app）、`isReleasedWhenClosed = false`。內容是 `NSGlassEffectView`，其下**一個翻轉座標的內容 view 在整個生命週期不換**；換內容、改視窗大小或重排視窗順序會讓玻璃的光暈閃爍，所以選取移動只更新既有的格子、捲動只換進出的那一排。
+- **層級**：`PanelLevel.above(client:)`＝`max(popUpMenu + 1, client 視窗層級 + 1)`，上限 `maximumWindow`。client 層級來自 `IMKTextInput.windowLevel()`（`TextClient.windowLevel`），答不出來就用 `popUpMenu + 1`（McBopomofo 的值）。這樣把搜尋框放在 `.screenSaver`（1000）之類高層級的啟動器、浮動視窗，不會蓋住候選窗；`IMKCandidates` 與 macSKK 也是放在 client 層級 + 1。這個值是同步 IPC，面板開著時只問一次（`Shell.levelCache`，跟 `lineCache` 一起在面板隱藏時清掉；另一個 session 取得擁有權時也清掉，留著的預測列不會把上一個 client 的層級帶過去）；每次 `show` 都帶上，面板只在值變了才寫 `window.level`（寫入會重排視窗順序，玻璃光暈會閃）。英/中提示（keys-and-composition.md §9.4）用同一個算法，每次顯示各問一次。
 - 深淺色跟著 client 的外觀（§2.3），沒有就跟系統；強調色用 `NSColor.controlAccentColor`。
-- `CandidatePanel.show(candidates, notes, selected, columns, first, total, vertical, lineRect, appearance, glassTint)`：`notes[i]` 是候選旁的小字名稱（目前只有標點有）；`columns` 為 0 是收合的一列、大於 0 是展開網格的欄數；`first`、`total` 是 `candidates[0]` 在整份清單的位置與清單長度（捲動指示用）；`vertical` 是核心輸出的 `candidate_vertical`（0 橫排、1 直排候選窗、2 直排預測列）；`glassTint` 每次顯示都套用，0 也套用。面板只畫被告知的東西，不讀任何設定。
+- `CandidatePanel.show(candidates, notes, selected, columns, first, total, vertical, lineRect, appearance, glassTint, level)`：`notes[i]` 是候選旁的小字名稱（目前只有標點有）；`columns` 為 0 是收合的一列、大於 0 是展開網格的欄數；`first`、`total` 是 `candidates[0]` 在整份清單的位置與清單長度（捲動指示用）；`vertical` 是核心輸出的 `candidate_vertical`（0 橫排、1 直排候選窗、2 直排預測列）；`glassTint` 每次顯示都套用，0 也套用；`level` 是上一項算出的層級。面板只畫被告知的東西，不讀任何設定。
 - 輸出到面板的流程：`Session.apply` → `Shell.showCandidates`（記下 `shownVertical`、`candidateSelected`，名稱由標點名稱表查，只有完整等於一個標點才有名稱）→ `panel.show`。`hide()` 時一併結束進行中的動畫並清空內容。
 - **滑鼠點選**：格子回報它在最後一次輸出裡的位置 `i` → `Shell` 的 `panel.onSelect` → `Session.candidateSelected(at:)`：只在這個 session 是擁有者、引擎存在、畫面上不是英文段提示時動作；先取樣選字記憶的閘門（和按鍵一樣），再呼叫 `shanjie_engine_pick(i)`，核心走和 Enter、數字鍵同一個 `choose()`（學習與固定詞的語意完全相同）並檢查範圍；回傳碼 2（候選沒開或超出）只記碼、不改狀態，其他非 0 走 §2.2 的失敗路徑。預測列也能點（不論有沒有進入）。點選不得直接 `insertText`。
 - 不變的行為：候選窗不收按鍵；擁有者、`deactivate`、安全輸入的規則照 §2.2。
@@ -391,9 +392,9 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 ### 8.7 玻璃深淺
 
 - 滑桿值 0…1 → 疊在玻璃上的色調：深色外觀疊黑、淺色外觀疊白，不透明度 = 值 × `GLASS_TINT_MAX`（0.5）；值 0（含 NaN、負數夾成 0）不設色調（`nil`），這時外觀和預設逐位元相同。材質不變，只調玻璃的色調。0.5 是看實機挑的口味值，沒有對蘋果截圖量過。
-- `GlassTint.tint(value:dark:)` 回 `Tint?`；`GlassTint.Applier` 記住上一次的色調，只在變了的時候交出 `.set(Tint)` 或 `.clear`（從大於 0 改回 0 要清除，把 `NSGlassEffectView.tintColor` 設成 nil），沒變就不賦值（避免玻璃閃爍），所以從沒上過色的面板在 0 時完全不動。候選窗、英文段提示窗、設定視窗的範例列都用同一個 `GlassTint.isDark`。
+- `GlassTint.tint(value:dark:)` 回 `Tint?`；`GlassTint.Applier` 記住上一次的色調，只在變了的時候交出 `.set(Tint)` 或 `.clear`（從大於 0 改回 0 要清除，把 `GlassSurface.tintColor` 設成 nil），沒變就不賦值（避免玻璃閃爍），所以從沒上過色的面板在 0 時完全不動。候選窗、英文段提示窗、設定視窗的範例列都用同一個 `GlassTint.isDark`。
 - 儲存：`GlassTintStore`，UserDefaults 鍵 `glassTint`（Double，沒設過是 0）；`Shell` 在 init 快取，`setGlassTint` 存、通知面板立即更新正在顯示的窗（`panel.setGlassTint`）、發 `didChangeSettings`。改值後下一次出現的候選窗用新的值；拖滑桿時候選窗通常看不到（點設定視窗會讓原 App 失去焦點，推論）。
-- 預覽：設定視窗滑桿下方有一列範例候選列（「1 善　2 解　3 輸入法」，第一個被選取），是 `SampleCandidateBar`（`NSGlassEffectView`），用和真的候選窗相同的 `CandidateCells`、`Metrics` 的列高與間距與圓角、`GlassTint.Applier`；差別是沒有展開記號。外觀跟著它自己的 effective appearance；玻璃深淺本身的視覺要實機看。
+- 預覽：設定視窗滑桿下方有一列範例候選列（「1 善　2 解　3 輸入法」，第一個被選取），是 `SampleCandidateBar`（一個 `NSView`，唯一的子 view 是 `makeGlass()` 的玻璃：macOS 26 以前玻璃不能當父類別），用和真的候選窗相同的 `CandidateCells`、`Metrics` 的列高與間距與圓角、`GlassTint.Applier`；差別是沒有展開記號。外觀跟著它自己的 effective appearance；玻璃深淺本身的視覺要實機看。
 
 驗證：`SettingsTests`（`testGlassTintDefaultsToZeroAndIsHandedToEveryShow`、`testTintConversion`、`testIsDarkFollowsTheAppearance`、`testSliderReachesAVisiblePanelAtOnce`、`testApplierSetsClearsAndSkipsUnchanged`、`testGlassTintIsCachedFromTheStoreAtStart`）。
 
@@ -427,8 +428,8 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 | 頁 | 區塊與項目 |
 |---|---|
-| 一般 | 「鍵盤」：鍵盤排列（標準／倚天）、標點排列（macOS 注音／小麥注音，原生 `Picker`，偏好鍵 `punctLayout`，`docs/spec/keys-and-composition.md` §8.1；改了下一個鍵就生效）、部分符號使用半形（`Toggle("部分符號使用半形")`，偏好鍵 `halfPunct` Bool 預設 `false`；下方灰色說明；預設收合的 `DisclosureGroup("自訂半形符號")`，`halfPunct` 關著時反灰但保留勾選狀態，內含「程式與指令」「括號與引號」「中文句讀鍵位」三組原生 `.checkbox` 勾選框與 `Button("回復預設勾選")`，偏好鍵 `halfPunctMask` `Int`/`UInt32` 預設 `0x006099FF`，讀取時與 `0x07FFFFFF` 做位元 AND 過濾；倚天排列時 `=` 與 `'` 兩格反灰並附說明；總開關或任一勾選框改變時立即寫入偏好並呼叫 `set_half_punct(halfPunct ? halfPunctMask : 0)`，下一個鍵生效且重啟後保留；`docs/spec/keys-and-composition.md` §8.1）。「聊天／書面」：切換方式（依 App 自動／一律聊天／一律書面）、灰色說明、「個別設定的 App」清單 |
-| 選字 | 「選字」：即時預測、在瀏覽器裡第一個字不顯示預測（預測關時反灰）、可省略韻母（預測關閉時反灰；下方一行說明、三行固定示範與一個試打框，`docs/spec/prediction.md` §6）、中英混打（實驗）與其說明、快打時鍵序顛倒不當英文、依按鍵順序判斷英文、重打同一個位置算英文（各附說明；三個選項在中英混打關閉或倚天排列時都反灰，「快打時鍵序顛倒不當英文」另在「依按鍵順序判斷英文」關閉時反灰，設定值仍顯示）、單按 Shift 切換中英、用哪一側的 Shift（左右都可／只有右邊／只有左邊，原生 `Picker`，偏好鍵 `shiftSide`，總開關關著時反灰，`docs/spec/keys-and-composition.md` §9.1）、中英文之間自動加空格、避免把敏感字詞排在前面、語意校正與「強度」（保守／標準／積極的分段控制，隨語意校正與載入的模型反灰）。「詞包」：動漫與遊戲詞（下一行灰字「資料更新至 YYYY-MM-DD（維基百科）」）、經典台詞、資訊與 AI 詞、美妝與保養詞、迷因與實況用語、醫學與藥品詞（預設關，同經典台詞）；所有詞包的開關只在這裡。「模糊輸入」：四個音對（ㄣ／ㄥ、ㄓ／ㄗ、ㄔ／ㄘ、ㄕ／ㄙ）、「鄰鍵打錯」（倚天排列時反灰，值保留）與「單一注音打錯」（預設關，標準與倚天排列都可勾，不隨排列反灰；原生 `Toggle`，綁 `fuzzyFlags` 的位元 5），以及一段說明（說明寫：詞庫沒有的讀音時，把聲母、介音或韻母換一個符號來猜；單獨開著時多鍵小寫英文如 line、steam 維持英文，簡短小寫英文如 go、cp、cpu 會收成中文；同時開著鄰鍵打錯時由鄰鍵規則優先；要英文可按住 Shift 打或關閉此項） |
+| 一般 | 「鍵盤」：鍵盤排列（標準／倚天／小鶴雙拼／漢語拼音）、標點排列（macOS 注音／小麥注音，原生 `Picker`，偏好鍵 `punctLayout`，`docs/spec/keys-and-composition.md` §8.1；改了下一個鍵就生效）、部分符號使用半形（`Toggle("部分符號使用半形")`，偏好鍵 `halfPunct` Bool 預設 `false`；下方灰色說明；預設收合的 `DisclosureGroup("自訂半形符號")`，`halfPunct` 關著時反灰但保留勾選狀態，內含「程式與指令」「括號與引號」「中文句讀鍵位」三組原生 `.checkbox` 勾選框與 `Button("回復預設勾選")`，偏好鍵 `halfPunctMask` `Int`/`UInt32` 預設 `0x006099FF`，讀取時與 `0x07FFFFFF` 做位元 AND 過濾；倚天排列時 `=` 與 `'` 兩格反灰、小鶴雙拼與漢語拼音排列時 `=` 一格反灰並附說明；總開關或任一勾選框改變時立即寫入偏好並呼叫 `set_half_punct(halfPunct ? halfPunctMask : 0)`，下一個鍵生效且重啟後保留；`docs/spec/keys-and-composition.md` §8.1）。「聊天／書面」：切換方式（依 App 自動／一律聊天／一律書面）、灰色說明、「個別設定的 App」清單 |
+| 選字 | 「選字」：即時預測、在瀏覽器裡第一個字不顯示預測（預測關時反灰）、可省略韻母（預測關閉、小鶴雙拼或漢語拼音排列時反灰；下方一行說明、三行固定示範與一個試打框，`docs/spec/prediction.md` §6）、中英混打（實驗）與其說明、未完成音節顯示原始按鍵、快打時鍵序顛倒不當英文、依按鍵順序判斷英文、重打同一個位置算英文（各附說明；五個選項在非標準排列反灰，子選項另隨母開關反灰，「未完成音節顯示原始按鍵」另在可省略韻母開著時反灰（偏好鍵 `englishRawPreedit`，預設關；未存值不寫偏好，同步與背景重建引擎都重送，`docs/spec/english-mixed.md` §17），「快打時鍵序顛倒不當英文」另在「依按鍵順序判斷英文」關閉時反灰，設定值仍顯示）、單按 Shift 切換中英、用哪一側的 Shift（左右都可／只有右邊／只有左邊，原生 `Picker`，偏好鍵 `shiftSide`，總開關關著時反灰，`docs/spec/keys-and-composition.md` §9.1）、中英文之間自動加空格、避免把敏感字詞排在前面、語意校正與「強度」（保守／標準／積極的分段控制，隨語意校正與載入的模型反灰）。「詞包」：動漫與遊戲詞（下一行灰字「資料更新至 YYYY-MM-DD（維基百科）」）、經典台詞、資訊與 AI 詞、美妝與保養詞、迷因與實況用語、醫學與藥品詞（預設關，同經典台詞）；所有詞包的開關只在這裡。「模糊輸入」：四個音對（ㄣ／ㄥ、ㄓ／ㄗ、ㄔ／ㄘ、ㄕ／ㄙ；漢語拼音排列時反灰，值保留，因拼音前端內建容錯）、「鄰鍵打錯」（非標準排列時反灰，值保留）與「單一注音打錯」（預設關，標準與倚天排列可勾，小鶴雙拼與漢語拼音排列時反灰；原生 `Toggle`，綁 `fuzzyFlags` 的位元 5），以及一段說明（說明寫：詞庫沒有的讀音時，把聲母、介音或韻母換一個符號來猜；單獨開著時多鍵小寫英文如 line、steam 維持英文，簡短小寫英文如 go、cp、cpu 會收成中文；同時開著鄰鍵打錯時由鄰鍵規則優先；要英文可按住 Shift 打或關閉此項） |
 | 外觀 | 候選窗方向（橫排／直排的分段控制）、候選窗玻璃深淺（滑桿，兩端是裝飾用的圖示 `rectangle.on.rectangle`（中空）與 `rectangle.fill.on.rectangle.fill`（實心），放在滑桿兩旁的 `HStack`，VoiceOver 不讀，滑桿本身帶標籤；放在 `Slider` 自己的兩端標籤時兩個在分組的 `Form` 裡都變實心）、範例候選列預覽 |
 | 選字記憶 | 狀態列（學習已暫停（安全輸入）、選字記憶無法存檔）、不要備份選字記憶、清除選字記憶…（走和選單相同的確認視窗） |
 | 診斷 | 「記錄偶發問題的診斷資料」開關與說明、「複製診斷紀錄…」（見 §13.3） |
@@ -467,7 +468,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - 選取移動時，組字區不會像蘋果那樣即時換成選取的候選。
 - 橫排網格的第一個候選是多字詞時，候選窗對齊的是游標前一個字（§8.3）。
 - 從來沒給過行位置的 App（`lineRect` 一直回 `nil`），候選窗放在主螢幕可見範圍的左下角；有行位置的 App 不受影響。
-- 直排預測列的「換方向」只有 API 與測試走得到（§8.6.1）；`NSGlassEffectView.tintColor` 在 macOS 26 上的效果、動畫被取代時的行為（§8.4）都沒有用錄影驗證。
+- 直排預測列的「換方向」只有 API 與測試走得到（§8.6.1）；`NSGlassEffectView.tintColor` 在 macOS 26 上的效果、動畫被取代時的行為（§8.4）都沒有用錄影驗證；macOS 26 以前的 `FallbackGlass` 只在 macOS 14.7.5 實機看過能用，沒有和 macOS 26 的玻璃並排比過。
 - 範例候選列與真的候選窗的玻璃深度（一個在設定視窗的背景上、一個在 App 上）是否一致沒有比較過。
 - 不做：直排的「常用」標籤與底下的分頁、字級設定、表情候選、展開網格底部的「詞頻／部首／表情／拆字」分頁。
 

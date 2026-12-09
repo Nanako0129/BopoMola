@@ -123,7 +123,7 @@ pub struct Settings {
     // General
     /// 0 Mac / 1 Microsoft Zhuyin (default 1).
     pub key_scheme: u8,
-    /// 0 Standard / 1 ETen (default 0; W1 stored-only in engine).
+    /// 0 Standard / 1 ETen / 2 Flypy / 3 Pinyin (default 0).
     pub layout: u8,
     /// 0 Apple / 1 McBopomofo (default 0; W1 stored-only in engine).
     pub punct_layout: u8,
@@ -271,7 +271,7 @@ impl Settings {
         }
         Self {
             key_scheme: clamp_enum(get(VAL_KEY_SCHEME), 1, def.key_scheme),
-            layout: clamp_enum(get(VAL_LAYOUT), 1, def.layout),
+            layout: clamp_enum(get(VAL_LAYOUT), 3, def.layout),
             punct_layout: clamp_enum(get(VAL_PUNCT_LAYOUT), 1, def.punct_layout),
             half_punct: clamp_bool(get(VAL_HALF_PUNCT), def.half_punct),
             half_punct_mask: clamp_half_punct_mask(get(VAL_HALF_PUNCT_MASK)),
@@ -330,7 +330,7 @@ impl Settings {
         ClientConfig {
             config_gen,
             key_scheme: self.key_scheme.min(1),
-            layout: self.layout.min(1),
+            layout: self.layout.min(3),
             punct_layout: self.punct_layout.min(1),
             half_punct_mask: self.effective_half_punct_mask(),
             english: self.english,
@@ -418,7 +418,7 @@ mod tests {
     fn out_of_range_dwords_clamp_safely_to_defaults() {
         let mut m = HashMap::new();
         m.insert(VAL_KEY_SCHEME, 99u32);
-        m.insert(VAL_LAYOUT, 2);
+        m.insert(VAL_LAYOUT, 4);
         m.insert(VAL_PUNCT_LAYOUT, u32::MAX);
         m.insert(VAL_HALF_PUNCT, 2);
         m.insert(VAL_HALF_PUNCT_MASK, 0xFFFF_FFFF);
@@ -457,6 +457,18 @@ mod tests {
         let mut on = s.clone();
         on.half_punct = true;
         assert_eq!(on.to_client_config(1, 7, 1).half_punct_mask, HALF_PUNCT_ALL_MASK);
+
+        // Layout accepts 0..=3 (3 = Pinyin) and projects cleanly to ClientConfig; out-of-range clamps.
+        for layout in 0u32..=3 {
+            let mut lm = HashMap::new();
+            lm.insert(VAL_LAYOUT, layout);
+            let ls = Settings::from_lookup(|k| lm.get(k).copied(), std::iter::empty());
+            assert_eq!(ls.layout, layout as u8);
+            assert_eq!(ls.to_client_config(1, 0, 0).layout, layout as u8);
+        }
+        let mut s_oob_layout = Settings::default();
+        s_oob_layout.layout = 9;
+        assert_eq!(s_oob_layout.to_client_config(1, 0, 0).layout, 3);
     }
 
     #[test]

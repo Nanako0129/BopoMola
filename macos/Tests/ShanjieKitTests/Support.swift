@@ -188,6 +188,10 @@ final class FakeClient: TextClient {
     private(set) var lineCursor: Int?
     private(set) var lineAsks = 0
     var appearance: NSAppearance?
+    /// The client window's level; every read counts (a synchronous IPC in the app).
+    var level: Int?
+    private(set) var levelReads = 0
+    var windowLevel: Int? { levelReads += 1; return level }
 
     func lineRect(cursor: Int) -> NSRect? { lineCursor = cursor; lineAsks += 1; return line }
     /// docs/spec/keys-and-composition.md §9.4: the insertion point's rectangle when nothing is marked.
@@ -265,6 +269,8 @@ final class FakePanel: CandidatePanel {
     private(set) var selected = -1
     private(set) var lineRect: NSRect?
     private(set) var appearance: NSAppearance?
+    /// The `level` of the last show.
+    private(set) var level = 0
     private(set) var columns = 0
     private(set) var first = 0
     private(set) var total = 0
@@ -279,8 +285,9 @@ final class FakePanel: CandidatePanel {
     func setGlassTint(_ glassTint: Double) { retints.append(glassTint) }
 
     func show(_ candidates: [String], notes: [String?], selected: Int, columns: Int, first: Int, total: Int, vertical: Int,
-              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double) {
+              lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         hint = nil
+        self.level = level
         glassTints.append(glassTint)
         self.lineRect = lineRect
         self.appearance = appearance
@@ -297,9 +304,9 @@ final class FakePanel: CandidatePanel {
     /// A mouse click on the cell at `i`, as the app's panel reports it.
     func click(_ i: Int) { onSelect?(i) }
 
-    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double) {
+    func showHint(_ text: String, vertical: Int, lineRect: NSRect?, appearance: NSAppearance?, glassTint: Double, level: Int) {
         show([], notes: [], selected: -1, columns: 0, first: 0, total: 0, vertical: vertical, lineRect: lineRect, appearance: appearance,
-             glassTint: glassTint)
+             glassTint: glassTint, level: level)
         hint = text
     }
 

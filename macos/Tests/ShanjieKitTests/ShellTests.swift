@@ -109,6 +109,67 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(c.panel.appearance?.name, .aqua)
     }
 
+    /// docs/spec/macos-shell.md §8.1: a client window above the panel's own level (a launcher's search bar at `.screenSaver`) puts
+    /// the panel one above it; a client below it, or one that cannot tell, leaves the panel at `popUpMenu + 1`.
+    func testPanelLevelFollowsAHighClientWindow() {
+        let screenSaver = Int(CGWindowLevelForKey(.screenSaverWindow))
+        let c = Controller(makeShell())
+        c.client.level = screenSaver
+        c.session.activate()
+        c.type("su3 ")
+        XCTAssertEqual(c.panel.level, screenSaver + 1)
+
+        let low = Controller(makeShell())
+        low.client.level = 0
+        low.session.activate()
+        low.type("su3 ")
+        XCTAssertEqual(low.panel.level, PanelLevel.base)
+
+        let unknown = Controller(makeShell())
+        unknown.session.activate()
+        unknown.type("su3 ")
+        XCTAssertEqual(unknown.panel.level, PanelLevel.base)
+    }
+
+    /// The level is a synchronous IPC like the line rectangle: asked once per composition, asked again after the panel hides.
+    func testPanelLevelIsAskedOncePerComposition() {
+        let c = Controller(makeShell())
+        c.session.activate()
+        c.type("su3 ")
+        XCTAssertTrue(c.press(125))
+        XCTAssertEqual(c.client.levelReads, 1)
+        _ = c.session.handle(Keys.event(53))  // Esc clears the composition
+        c.type("su3 ")
+        XCTAssertEqual(c.client.levelReads, 2)
+    }
+
+    /// A new owner asks for its own level: the cache from a low client does not keep the panel under a high one, even when the
+    /// first client's panel (its prediction row) is still up.
+    func testPanelLevelIsAskedAgainForANewOwner() {
+        let shell = makeShell()
+        let low = Controller(shell), high = Controller(shell)
+        low.client.level = 0
+        high.client.level = Int(CGWindowLevelForKey(.screenSaverWindow))
+        low.session.activate()
+        low.type("su3 ")
+        XCTAssertEqual(low.panel.level, PanelLevel.base)
+        _ = low.session.handle(Keys.event(36))  // Return commits; the prediction row may stay up
+        high.session.activate()
+        high.type("c")
+        XCTAssertEqual(high.panel.level, high.client.level! + 1)
+        low.session.activate()
+        low.type("c")
+        XCTAssertEqual(low.panel.level, PanelLevel.base)
+    }
+
+    /// A client at the top of the range does not push the panel past the highest level.
+    func testPanelLevelIsCapped() {
+        let maximum = Int(CGWindowLevelForKey(.maximumWindow))
+        XCTAssertEqual(PanelLevel.above(client: maximum), maximum)
+        XCTAssertEqual(PanelLevel.above(client: Int(Int32.max)), maximum)
+        XCTAssertEqual(PanelLevel.above(client: Int.max), maximum)
+    }
+
     /// docs/spec/macos-shell.md §8.3: the rectangle is asked for at the composition cursor, not at the end.
     func testLineRectIsAskedAtTheCursor() {
         let c = Controller(makeShell())
@@ -1075,7 +1136,7 @@ final class ShellTests: XCTestCase {
         let line = "資料更新至 2026-10-06（維基百科）"
         // docs/spec/lexicon-and-packs.md §4.2: the date line moved to Settings (SettingsTests); the menu has one non-clickable pack line instead.
         // No pack file in this fixture, so no 已開啟的詞包 section either (testPackLineNamesTheLoadedPacks covers it).
-        XCTAssertEqual(titles(on), ["標準鍵盤", "倚天鍵盤", "避免把敏感字詞排在前面", "即時預測", "可省略韻母", "中英混打（實驗）", "語意校正", "這個 App 用聊天設定", "善解設定…", "清除選字記憶…", "不要備份選字記憶"])
+        XCTAssertEqual(titles(on), ["標準鍵盤", "倚天鍵盤", "小鶴雙拼", "漢語拼音", "避免把敏感字詞排在前面", "即時預測", "可省略韻母", "中英混打（實驗）", "語意校正", "這個 App 用聊天設定", "善解設定…", "清除選字記憶…", "不要備份選字記憶"])
         XCTAssertFalse(titles(on).contains(line), "the date is not in the menu")
         XCTAssertEqual(on.session.shell.acgDataDate.map(MenuEntry.Text.acgDataDate), line, "the date Settings shows")
         try #"{"version": "x"}"#.write(to: manifest, atomically: true, encoding: .utf8)

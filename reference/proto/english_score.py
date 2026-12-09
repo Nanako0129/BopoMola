@@ -53,6 +53,7 @@ class Table:
     def __init__(self, text):
         self.t = self.n = self.a = 0
         self.d, self.e, self.g3, self.g2, self.l = {}, {}, {}, {}, {}
+        self.no_predict = set()   # E rows marked `nopredict` (left out of the English completions; no score changes)
         for line in text.split("\n"):
             if not line or line.startswith("#"):
                 continue
@@ -68,9 +69,11 @@ class Table:
                 elif kind == "D":
                     self.d[f[1]] = (self._num(f[2]), self._num(f[3]))
                 elif kind == "E":
-                    if not valid(f[1]) or f[1] in self.e:
+                    if not valid(f[1]) or f[1] in self.e or f[3:] not in ([], ["nopredict"]):
                         raise ValueError("E row")
                     self.e[f[1]] = self._num(f[2])
+                    if f[3:]:
+                        self.no_predict.add(f[1])
                 elif kind == "G":
                     g = f[1]
                     if len(g) != 3 or g in self.g3 or not all(c in LOWER or c == x for c, x in zip(g, "^^$")):

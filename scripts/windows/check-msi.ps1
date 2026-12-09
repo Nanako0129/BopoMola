@@ -257,9 +257,13 @@ $expectedFiles = @(
     'data\packs\beauty-add.tsv', 'data\packs\beauty-sources.tsv', 'data\packs\beauty.json',
     'data\lm\bigram.sjlm', 'data\lm\classes.sjc', 'data\lm\kn.sjkn', 'data\lm\trigram.sjt3', 'data\lm\trigram-chat.sjt3', 'data\lm\tinylm.sjtl', 'data\lm\colloquial.sjlm',
     'LICENSES\McBopomofo-MIT.txt', 'LICENSES\data.md', 'LICENSES\name-suggestion-index-BSD-3-Clause.txt', 'LICENSES\colloquial-attribution.tsv',
+    'LICENSES\ESDB-Copyright.txt', 'LICENSES\Linguist-MIT.txt', 'LICENSES\Homebrew-BSD-2-Clause.txt', 'LICENSES\GoogleBooksNgram-CC-BY-3.0.txt',
     'LICENSES\MOE-dict-revised-terms.txt', 'LICENSES\MOE-dict-concised-terms.txt',
     'LICENSES\CC-BY-SA-4.0-attribution.txt'
 )
+if ($Arch -eq 'x64') {
+    $expectedFiles = @('shanjie_tip32.dll') + $expectedFiles
+}
 $files = @{}
 foreach ($f in Nodes '//w:File') {
     $dirs = [Collections.Generic.List[Xml.XmlNode]]::new()
@@ -286,6 +290,10 @@ foreach ($k in ($files.Keys | Sort-Object)) {
         continue
     }
     $leafLower = (Split-Path -Leaf $k).ToLowerInvariant()
+    if ($leafLower -eq 'shanjie_tip32.dll') {
+        Fail 'Files' "shanjie_tip32.dll is only allowed at InstallDir root in x64 MSIs (found: $k)"
+        continue
+    }
     if ($leafLower -eq 'onnxruntime.dll' -or $leafLower -eq 'directml.dll' -or
         $leafLower -like '*widgets*' -or $leafLower -like '*appsdk.ai*' -or $leafLower -like '*windowsappsdk.ai*' -or
         $leafLower -like '*.pdb' -or $leafLower -like '*.lib' -or $leafLower -like '*.exp' -or
@@ -314,6 +322,16 @@ if ($winuiFiles.Count -eq 0) {
     if (@($winuiFiles | Where-Object { $_ -ilike 'zh-TW\*' }).Count -lt 1) {
         Fail 'Files' 'missing zh-TW WinUI 3 resource files'
     }
+}
+
+# The English table's source notices are the committed files, byte for byte (docs/spec/english-mixed.md §16.5).
+Section 'English table notices'
+foreach ($n in 'ESDB-Copyright.txt', 'Linguist-MIT.txt', 'Homebrew-BSD-2-Clause.txt', 'GoogleBooksNgram-CC-BY-3.0.txt') {
+    $rel = "LICENSES\$n"
+    if (-not $files.ContainsKey($rel)) { continue }
+    $want = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Repo $rel)).Hash
+    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $files[$rel]).Hash
+    if ($got -ne $want) { Fail 'Notices' "$rel differs from the committed file" }
 }
 
 # The models and the colloquial attribution list equal data/*.sha256.
@@ -449,20 +467,24 @@ function Check-NetworkDlls([string]$Area, [string]$Label, [string[]]$Deps, [stri
         }
     }
 }
-function Check-PeVersionInfo([string]$Area, [string]$Label, [string]$Path, [string]$WantName, [string]$WantVersion) {
+function Check-PeVersionInfo([string]$Area, [string]$Label, [string]$Path, [string]$WantName, [string]$WantVersion, [string]$WantOriginalFilename = '') {
     $vi = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
     $numFile = "$($vi.FileMajorPart).$($vi.FileMinorPart).$($vi.FileBuildPart)"
     $numProd = "$($vi.ProductMajorPart).$($vi.ProductMinorPart).$($vi.ProductBuildPart)"
-    Write-Host "  $Label VERSIONINFO: ProductName='$($vi.ProductName)' ProductVersion='$($vi.ProductVersion)' FileVersion='$($vi.FileVersion)' NumFile=$numFile NumProd=$numProd"
+    Write-Host "  $Label VERSIONINFO: ProductName='$($vi.ProductName)' ProductVersion='$($vi.ProductVersion)' FileVersion='$($vi.FileVersion)' NumFile=$numFile NumProd=$numProd OriginalFilename='$($vi.OriginalFilename)' InternalName='$($vi.InternalName)'"
     if ($vi.ProductName -cne $WantName) { Fail $Area "$Label ProductName is '$($vi.ProductName)', expected '$WantName'" }
     if ($vi.ProductVersion -cne $WantVersion) { Fail $Area "$Label ProductVersion is '$($vi.ProductVersion)', expected '$WantVersion'" }
     if ($vi.FileVersion -cne $WantVersion) { Fail $Area "$Label FileVersion is '$($vi.FileVersion)', expected '$WantVersion'" }
     if ($numFile -cne $WantVersion) { Fail $Area "$Label numeric FileVersion is '$numFile', expected '$WantVersion'" }
     if ($numProd -cne $WantVersion) { Fail $Area "$Label numeric ProductVersion is '$numProd', expected '$WantVersion'" }
+    if ($WantOriginalFilename) {
+        if ($vi.OriginalFilename -cne $WantOriginalFilename) { Fail $Area "$Label OriginalFilename is '$($vi.OriginalFilename)', expected '$WantOriginalFilename'" }
+        if ($vi.InternalName -cne $WantOriginalFilename) { Fail $Area "$Label InternalName is '$($vi.InternalName)', expected '$WantOriginalFilename'" }
+    }
 }
 
 $expectedMachine = if ($Arch -eq 'arm64') { 'AA64' } else { '8664' }
-function Check-PeMachine([string]$Label, [string[]]$Headers) {
+function Check-PeMachine([string]$Label, [string[]]$Headers, [string]$WantMachine = $expectedMachine) {
     $m = @($Headers | Where-Object { $_ -match '^\s*([0-9A-Fa-f]+)\s+machine\b' })
     if ($m.Count -ne 1) {
         Fail 'Arch' "$Label`: could not read PE machine header"
@@ -470,19 +492,27 @@ function Check-PeMachine([string]$Label, [string[]]$Headers) {
     }
     $null = $m[0] -match '^\s*([0-9A-Fa-f]+)\s+machine\b'
     $machine = $Matches[1].ToUpperInvariant()
-    Write-Host "  $Label`: machine=$machine (expected $expectedMachine)"
-    if ($machine -cne $expectedMachine) {
-        Fail 'Arch' "$Label`: PE machine is '$machine', expected '$expectedMachine'"
+    Write-Host "  $Label`: machine=$machine (expected $WantMachine)"
+    if ($machine -cne $WantMachine) {
+        Fail 'Arch' "$Label`: PE machine is '$machine', expected '$WantMachine'"
     }
 }
 
-Section 'shanjie_tip.dll, shanjie-host.exe, shanjie-settings.exe and shanjie-maintain.exe'
+Section 'shanjie_tip.dll, shanjie_tip32.dll (x64), shanjie-host.exe, shanjie-settings.exe and shanjie-maintain.exe'
 $s1AllowedImports = @('kernel32.dll', 'user32.dll', 'gdi32.dll', 'advapi32.dll', 'ntdll.dll', 'comctl32.dll')
-foreach ($rel in 'shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe') {
+$binList = if ($Arch -eq 'x64') {
+    @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
+} else {
+    @('shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
+}
+$tipImports = @{}
+foreach ($rel in $binList) {
     if (-not $files.ContainsKey($rel)) { continue }
+    $isTip = ($rel -ceq 'shanjie_tip.dll' -or $rel -ceq 'shanjie_tip32.dll')
+    $wantMachine = if ($rel -ceq 'shanjie_tip32.dll') { '14C' } else { $expectedMachine }
     $headers = Invoke-Dumpbin '/headers' $files[$rel]
-    Check-PeMachine $rel $headers
-    if ($rel -cne 'shanjie_tip.dll') {
+    Check-PeMachine $rel $headers $wantMachine
+    if (-not $isTip) {
         $sub = @($headers -match 'subsystem \(')
         Write-Host "  $rel`: $($sub -join '; ')"
         if (-not ($headers -match 'subsystem \(Windows GUI\)')) { Fail 'Binaries' "$rel is not a windows-subsystem program" }
@@ -490,6 +520,23 @@ foreach ($rel in 'shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 
             if (-not ($headers -match 'Dynamic base')) { Fail 'Binaries' 'shanjie-maintain.exe lacks /DYNAMICBASE (ASLR)' }
             if (-not ($headers -match 'High entropy virtual addresses')) { Fail 'Binaries' 'shanjie-maintain.exe lacks /HIGHENTROPYVA' }
             if (-not ($headers -match 'NX compatible')) { Fail 'Binaries' 'shanjie-maintain.exe lacks /NXCOMPAT (DEP)' }
+        }
+    } else {
+        if (-not ($headers -match 'Dynamic base')) { Fail 'Binaries' "$rel lacks /DYNAMICBASE (ASLR)" }
+        if (-not ($headers -match 'NX compatible')) { Fail 'Binaries' "$rel lacks /NXCOMPAT (DEP)" }
+        if ($rel -ceq 'shanjie_tip.dll') {
+            if (-not ($headers -match 'High entropy virtual addresses')) { Fail 'Binaries' "$rel lacks /HIGHENTROPYVA" }
+        } elseif ($rel -ceq 'shanjie_tip32.dll') {
+            if ($headers -match '(?i)No structured exception handler') { Fail 'Binaries' "$rel has IMAGE_DLLCHARACTERISTICS_NO_SEH (lacks /SAFESEH)" }
+            $loadCfg = Invoke-Dumpbin '/loadconfig' $files[$rel]
+            $sehLine = @($loadCfg | Where-Object { $_ -match '^\s*([0-9A-Fa-f]+)\s+Safe Exception Handler Count\b' })
+            $sehOk = $false
+            if ($sehLine.Count -ge 1 -and ($sehLine[0] -match '^\s*([0-9A-Fa-f]+)\s+Safe Exception Handler Count\b')) {
+                $sehCount = [Convert]::ToInt64($Matches[1], 16)
+                Write-Host "  $rel`: SafeSEH handler count=$sehCount"
+                $sehOk = ($sehCount -gt 0)
+            }
+            if (-not $sehOk) { Fail 'Binaries' "$rel lacks a non-empty SafeSEH table (/SAFESEH)" }
         }
     }
     $deps = Invoke-Dumpbin '/dependents' $files[$rel]
@@ -500,7 +547,11 @@ foreach ($rel in 'shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 
     $imports = Invoke-Dumpbin '/imports' $files[$rel]
     if ($imports -match '(?i)delay load') { Fail 'Binaries' "$rel has delay-loaded imports" }
     Check-NetworkDlls 'Binaries' $rel $deps $imports ($rel -ceq 'shanjie-settings.exe')
-    if ($rel -cin @('shanjie_tip.dll', 'shanjie-host.exe')) {
+    $relDlls = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($line in @($deps) + @($imports)) {
+        if ($line -match '(?i)^\s+(\S+\.dll)$') { $null = $relDlls.Add($Matches[1].Trim().ToLowerInvariant()) }
+    }
+    if ($isTip -or $rel -ceq 'shanjie-host.exe') {
         if ($deps -match '(?i)\bcomctl32\.dll\b' -or $imports -match '(?i)\bcomctl32\.dll\b') {
             Fail 'Binaries' "$rel imports forbidden UI DLL comctl32.dll"
         }
@@ -508,12 +559,13 @@ foreach ($rel in 'shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 
             Fail 'Binaries' "$rel imports forbidden ShellExecute* symbol"
         }
     }
+    if ($isTip) {
+        if (-not $relDlls.Contains('d2d1.dll')) { Fail 'Binaries' "$rel does not statically import d2d1.dll" }
+        if (-not $relDlls.Contains('dwrite.dll')) { Fail 'Binaries' "$rel does not statically import dwrite.dll" }
+        $tipImports[$rel] = $relDlls
+    }
     if ($rel -ceq 'shanjie-maintain.exe') {
-        $mDlls = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($line in @($deps) + @($imports)) {
-            if ($line -match '(?i)^\s+(\S+\.dll)$') { $null = $mDlls.Add($Matches[1].Trim().ToLowerInvariant()) }
-        }
-        foreach ($d in $mDlls) {
+        foreach ($d in $relDlls) {
             $okCoreApi = ($d -match '^api-ms-win-core-') -and ($d -notmatch '^api-ms-win-crt-|^api-ms-win-net-|^api-ms-win-.*winhttp')
             if ($s1AllowedImports -notcontains $d -and -not $okCoreApi) {
                 Fail 'Binaries' "shanjie-maintain.exe imports disallowed DLL $d (violates S1 allowlist)"
@@ -525,7 +577,36 @@ foreach ($rel in 'shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 
     if ($exports -match '\sSjMarkTiming(\s|$)') { Fail 'Binaries' "$rel exports SjMarkTiming (a timing build)" }
     if ($exports -match '\sSjMarkUpdateTest(\s|$)') { Fail 'Binaries' "$rel exports SjMarkUpdateTest (an update-test build)" }
     if ($exports -match '\sSjMarkTestFail(\s|$)') { Fail 'Binaries' "$rel exports SjMarkTestFail (a test-fail build)" }
-    Check-PeVersionInfo 'Binaries' $rel $files[$rel] $msiProductName $msiVersion
+    if ($isTip) {
+        $exportNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($line in $exports) {
+            if ($line -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)(?:\s|$)') {
+                $sym = $Matches[1]
+                $null = $exportNames.Add($sym)
+                if ($sym -match '^_Dll.*@\d+$') { Fail 'Binaries' "$rel exports decorated stdcall COM symbol $sym" }
+                if ($sym -match '(?i)^shanjie_') { Fail 'Binaries' "$rel exports forbidden core symbol $sym" }
+            }
+        }
+        foreach ($comSym in 'DllGetClassObject', 'DllCanUnloadNow', 'DllRegisterServer', 'DllUnregisterServer') {
+            if (-not $exportNames.Contains($comSym)) {
+                Fail 'Binaries' "$rel missing exact undecorated COM export $comSym"
+            }
+        }
+    }
+    $wantOrig = if ($isTip) { $rel } else { '' }
+    Check-PeVersionInfo 'Binaries' $rel $files[$rel] $msiProductName $msiVersion $wantOrig
+}
+# WinUI DLL shadowing check: no top-level WinUI payload DLL in InstallDir may share a filename with any static import of shanjie_tip.dll or shanjie_tip32.dll.
+$winuiRootDlls = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($wf in $winuiFiles) {
+    if ($wf -notlike '*\*' -and $wf -ilike '*.dll') { $null = $winuiRootDlls.Add($wf.ToLowerInvariant()) }
+}
+foreach ($tipRel in $tipImports.Keys) {
+    foreach ($impDll in $tipImports[$tipRel]) {
+        if ($winuiRootDlls.Contains($impDll)) {
+            Fail 'Binaries' "$tipRel static import '$impDll' collides with WinUI payload DLL in InstallDir (DLL shadowing risk)"
+        }
+    }
 }
 # Embedded RT_MANIFEST ID 1 (shanjie-settings.exe, shanjie-maintain.exe) and absence of RT_RCDATA ID 101 (shanjie-maintain.exe).
 if ($files.ContainsKey('shanjie-settings.exe') -or $files.ContainsKey('shanjie-maintain.exe')) {
@@ -686,6 +767,7 @@ foreach ($ca in Nodes '//w:CustomAction[@BinaryKey]') {
 # Attributes with their default value are dropped on both sides before comparing (dark may or may not write a default).
 $defaults = @{ Execute = 'immediate'; Return = 'check'; Impersonate = 'yes'; TerminalServerAware = 'no'; HideTarget = 'no' }
 $regsvr = '"[System64Folder]regsvr32.exe"'
+$regsvr32 = '"[SystemFolder]regsvr32.exe"'
 $expectedCa = [ordered]@{
     AskKeep            = @{ BinaryKey = 'InstallerCa'; DllEntry = 'AskKeep' }
     SetKEEPSETTINGS    = @{ Property = 'KEEPSETTINGS'; Value = '1' }
@@ -700,6 +782,12 @@ $expectedCa = [ordered]@{
     DeleteSettings     = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteSettings'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     DeleteMemory       = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteMemory'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     StartHost          = @{ Directory = $installId; ExeCommand = '"[#FHost]" --resident --logon'; Return = 'asyncNoWait' }
+}
+if ($Arch -eq 'x64') {
+    $expectedCa['UnregisterRollback32'] = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
+    $expectedCa['Unregister32']         = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'ignore' }
+    $expectedCa['RegisterRollback32']   = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
+    $expectedCa['Register32']           = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'check' }
 }
 function Normalised([hashtable]$h) {
     $o = @{}
@@ -751,6 +839,12 @@ $expectedConditions = [ordered]@{
     DeleteSettings     = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPSETTINGS="0"'
     DeleteMemory       = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPMEMORY="0"'
 }
+if ($Arch -eq 'x64') {
+    $expectedConditions['UnregisterRollback32'] = 'REMOVE="ALL"'
+    $expectedConditions['Unregister32']         = 'REMOVE="ALL"'
+    $expectedConditions['RegisterRollback32']   = 'NOT Installed'
+    $expectedConditions['Register32']           = 'NOT REMOVE="ALL"'
+}
 $customs = @($exec | Where-Object Custom)
 foreach ($id in $expectedConditions.Keys) {
     $rows = @($customs | Where-Object Name -ceq $id)
@@ -760,10 +854,20 @@ foreach ($id in $expectedConditions.Keys) {
 foreach ($c in $customs) { if (-not $expectedConditions.Contains($c.Name)) { Fail "InstallExecuteSequence $($c.Name)" 'not in the table (unexpected scheduled action)' } }
 # Positions: each chain is consecutive in the sequence.
 $order = @($exec | ForEach-Object Name)
+$unregisterChain = if ($Arch -eq 'x64') {
+    @('UnregisterRollback32', 'Unregister32', 'UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles')
+} else {
+    @('UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles')
+}
+$registerChain = if ($Arch -eq 'x64') {
+    @('InstallFiles', 'RegisterRollback', 'Register', 'RegisterRollback32', 'Register32', 'InstallTipLayout')
+} else {
+    @('InstallFiles', 'RegisterRollback', 'Register', 'InstallTipLayout')
+}
 foreach ($chain in @(
         @('InstallValidate', 'AskKeep', 'SetKEEPSETTINGS', 'SetKEEPMEMORY'),
-        @('UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles'),
-        @('InstallFiles', 'RegisterRollback', 'Register', 'InstallTipLayout'),
+        $unregisterChain,
+        $registerChain,
         @('DeleteSettings', 'DeleteMemory', 'InstallFinalize'))) {
     $i = [array]::IndexOf($order, $chain[0])
     for ($k = 1; $k -lt $chain.Count; $k++) {
@@ -796,7 +900,7 @@ foreach ($c in Nodes '//w:Control') {
     }
 }
 # The exit page's sentence: shown by WiX's OptionalText control only when NOT Installed (the whole condition, as shanjie.wxs gets it from WiX).
-$finishText = '善解輸入法已經裝好。已經開著的 App 切一次輸入法就能用。'
+$finishText = '善解輸入法已經裝好。首次安裝可直接切輸入法使用；若為升級，請重開已開啟的程式或登出再登入。'
 $optional = @(Nodes "//w:Dialog[@Id='ExitDialog']/w:Control[@Id='OptionalText']")
 if ($optional.Count -ne 1) { Fail 'Dialogs' 'ExitDialog has no OptionalText control' }
 elseif (-not (@(Nodes "w:Condition[@Action='show']" $optional[0]) | Where-Object { $_.InnerText.Trim() -ceq 'WIXUI_EXITDIALOGOPTIONALTEXT AND NOT Installed' })) { Fail 'Dialogs' 'ExitDialog/OptionalText is not shown only when NOT Installed' }

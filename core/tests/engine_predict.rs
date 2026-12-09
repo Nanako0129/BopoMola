@@ -3475,3 +3475,18 @@ fn abbreviation_behind_an_english_word_gives_the_english_follower_row() {
     let got = row(&typ(&mut e, &[], "ㄕㄨ"));
     assert_eq!(got, abbr_mix_oracle(&e, "我說", "ㄕㄨ", true));
 }
+
+/// Raw-key display: the active span of an unfinished syllable covers the raw keys shown, also with the row listed in the window (Down).
+#[test]
+fn review_regression_raw_preedit_active_span_covers_the_raw_keys() {
+    let mut e = engine();
+    e.set_english(true).unwrap();
+    e.set_english_overwrite(false).unwrap();
+    e.set_english_raw_preedit(true).unwrap();
+    let o = send(&mut e, "eke".chars().map(|c| Key::ch(c, 0)).collect());
+    assert!(o.preedit == "eke" && o.cursor_utf16 == 3);
+    assert!((o.active_span_utf16_start, o.active_span_utf16_len) == (0, 3), "{:?}", (o.active_span_utf16_start, o.active_span_utf16_len));
+    let o = e.key(kind(KeyKind::Down)).unwrap();
+    assert!(o.preedit == "eke" && o.selected.is_some(), "premise: Down lists the row over the raw keys");
+    assert!((o.active_span_utf16_start, o.active_span_utf16_len) == (0, 3), "{:?}", (o.active_span_utf16_start, o.active_span_utf16_len));
+}

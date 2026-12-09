@@ -275,6 +275,23 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_tone3(handle, on ? 1 : 0, &out), out)
     }
 
+    /// Reads the unfinished syllable's displayed range; raw keys remain one unit for the browser workaround.
+    func unfinishedSpan() -> (start: Int, length: Int)? {
+        var start: UInt32 = 0, length: UInt32 = 0
+        let code = shanjie_engine_unfinished_span(handle, &start, &length)
+        if code != 0 {
+            Log.shell.error("shanjie_engine_unfinished_span failed, code \(code)")
+            return nil
+        }
+        return (Int(start), Int(length))
+    }
+
+    /// Display unfinished syllables as raw keys without changing arbitration (docs/spec/english-mixed.md §17).
+    func setEnglishRawPreedit(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_english_raw_preedit(handle, on ? 1 : 0, &out), out)
+    }
+
     /// zhen-revert: whether a key typed over the symbol already in its column reverts the unfinished syllable to the raw keys as
     /// English (the core's default is true); returns the snapshot. Sent to every engine `Shell.build()` makes.
     func setEnglishOverwrite(_ on: Bool) -> CoreResult {
