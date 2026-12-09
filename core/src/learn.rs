@@ -333,15 +333,21 @@ pub struct Learner {
     by_first: std::collections::HashMap<Vec<char>, Vec<Vec<String>>>,
     /// How many records are new words (`NEWWORD`): with none, decoding skips the new-word lookups entirely.
     new_count: usize,
+    /// Monotonic mutation counter for composition-scoped decoder cache invalidation.
+    gen: u64,
 }
 
 impl Learner {
     pub fn from_records(records: Vec<Record>) -> Learner {
-        let mut l = Learner { records, index: Default::default(), by_first: Default::default(), new_count: 0 };
+        let mut l = Learner { records, index: Default::default(), by_first: Default::default(), new_count: 0, gen: 0 };
         l.reindex();
         l
     }
+    pub(crate) fn gen(&self) -> u64 {
+        self.gen
+    }
     fn reindex(&mut self) {
+        self.gen = self.gen.wrapping_add(1);
         self.index.clear();
         self.by_first.clear();
         for (i, r) in self.records.iter().enumerate() {
@@ -445,7 +451,9 @@ impl Learner {
         let r = &mut self.records[i];
         r.weight = decayed(r, today) * 0.5;
         r.day = today;
-        Some(r.clone())
+        let out = r.clone();
+        self.gen = self.gen.wrapping_add(1);
+        Some(out)
     }
     pub fn records(&self) -> &[Record] {
         &self.records
@@ -512,6 +520,7 @@ impl Learner {
     /// Adds `delta` to the decayed weight of (context, reading, word), creating the record if needed;
     /// returns the record as it now is.
     fn bump(&mut self, context: &str, reading: &[String], word: &str, today: i64, delta: f64) -> Record {
+        self.gen = self.gen.wrapping_add(1);
         match self.find(context, reading, word) {
             Some(i) => {
                 let r = &mut self.records[i];
@@ -546,6 +555,7 @@ impl Learner {
     /// it was picked with (docs/spec/learning.md §5.5; a sentence-start single character has up to three, docs/spec/learning.md §7.1).
     pub fn halve(&mut self, context: &str, reading: &[String], word: &str, today: i64) -> Option<Record> {
         let i = self.find(context, reading, word)?;
+        self.gen = self.gen.wrapping_add(1);
         let r = &mut self.records[i];
         r.weight = decayed(r, today) * 0.5;
         r.day = today;
@@ -642,6 +652,10 @@ impl Learner {
     /// rebuilding it: every learning Enter on a full store trims one record, and a rebuild of
     /// CAPACITY entries took about 5 ms of the 16 ms key budget. Record order is not kept.
     fn remove_at(&mut self, mut drop: Vec<usize>) {
+        if drop.is_empty() {
+            return;
+        }
+        self.gen = self.gen.wrapping_add(1);
         // Highest first: whatever sits last is never a later victim.
         drop.sort_unstable_by(|a, b| b.cmp(a));
         for i in drop {
@@ -687,6 +701,7 @@ impl Learner {
         self.remove_at(drop);
     }
     pub fn clear(&mut self) {
+        self.gen = self.gen.wrapping_add(1);
         self.records.clear();
         self.index.clear();
         self.by_first.clear();
@@ -954,5 +969,20 @@ mod tests {
             assert_eq!(l.words_of(&["ㄋㄧˇ".into(), "ㄏㄠˇ".into()]), vec!["你好"]);
             assert_eq!(l.words_of(&["ㄋㄧˇ ㄏㄠˇ".into()]), vec!["甲乙"]);
         }
+    }
+
+    #[test]
+    fn gen_increments_on_halve_new_and_ignores_miss() {
+        let mut l = Learner::default();
+        let r = vec!["ㄋㄧˇ".to_string(), "ㄏㄠˋ".to_string()];
+        let g0 = l.gen();
+        assert!(l.halve_new(&r, "你號", 20_000).is_none());
+        assert_eq!(l.gen(), g0);
+        l.learn_new(&r, "你號", 20_000);
+        let g1 = l.gen();
+        assert_ne!(g1, g0);
+        assert!(l.halve_new(&r, "你號", 20_000).is_some());
+        let g2 = l.gen();
+        assert_ne!(g2, g1);
     }
 }

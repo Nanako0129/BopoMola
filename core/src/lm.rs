@@ -2089,6 +2089,8 @@ struct Hyp<'a> {
     score: f64,
     surface: String,
     words: Vec<DecodedWord<'a>>,
+    /// Cached lexicon positions parallel to `words` when Zhuyin prefix DP caching is active (`None` if any word is a non-lexicon fresh new word).
+    word_pos: Vec<Option<usize>>,
     /// Pattern mode only: `Lexicon` reading index of each word in `words` (empty in non-pattern decode).
     word_readings: Vec<usize>,
     /// The two history words (docs/spec/decoder.md §3.4): `prev` the one before `last`, `None` when unknown.
@@ -2649,7 +2651,97 @@ pub fn decode_segment_fuzzy<'a>(
     tone3: Option<(&[crate::tone3::Pos], f64)>,
     mixed: Option<MixedEdges<'_, 'a>>,
 ) -> Result<Vec<Scored<'a>>, Error> {
-    Ok(decode_segment_impl(lex, syls, lm, scoring, start, end, beam, learn, demote, fuzzy, delta_sound, recur, tone3, mixed, None)?
+    Ok(decode_segment_impl(lex, syls, lm, scoring, start, end, beam, learn, demote, fuzzy, delta_sound, recur, tone3, mixed, None, None)?
+        .into_iter()
+        .map(|(s, _, _)| s)
+        .collect())
+}
+
+/// Composition-scoped prefix DP cache for Zhuyin (`decode_segment_fuzzy`).
+/// Holds user input/candidate strings: never derives `Debug` (R2).
+#[derive(PartialEq, Eq)]
+struct ZhuyinCacheTag {
+    capped_ptr: usize,
+    lex_ptr: usize,
+    lm_ptr: usize,
+    lam_bits: u64,
+    profile: Option<Profile>,
+    start: String,
+    beam: usize,
+    demote: bool,
+    boost: Option<(usize, usize, u64)>,
+    reading_active: bool,
+    fuzzy: u32,
+    delta_sound_bits: u64,
+    recur: Option<(usize, u64)>,
+    tone3_delta_bits: Option<u64>,
+    neutral_delta_bits: u64,
+    learn_present: bool,
+    before_tail: String,
+    learn_today: i64,
+    learn_eps_bits: u64,
+    learn_gen: u64,
+    sinit: Sinit,
+}
+
+/// `(lex_pos, lp, delta, syllables, sound, sinit_mark)`
+type CachedZhuyinWord = (usize, f64, f64, usize, bool, Option<(f64, f64)>);
+
+struct CachedZhuyinHyp {
+    score: f64,
+    surface: String,
+    words: Vec<CachedZhuyinWord>,
+    prev: Option<u32>,
+    last: Option<u32>,
+    ctx: Ctx,
+    tri: Option<TriCtx>,
+    boosted: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ZhuyinDecodeCache {
+    tag: Option<ZhuyinCacheTag>,
+    after: Option<String>,
+    /// Full `(syllable, tone3::Pos)` sequence from the last cached decode (`len == old_n >= cols.len()`).
+    syls: Vec<(String, Option<crate::tone3::Pos>)>,
+    /// Cached DP columns `1..=cols.len()` (index `c` holds column `c + 1`).
+    cols: Vec<Vec<CachedZhuyinHyp>>,
+    /// Per-column lookahead depth (`0`, `1`, or `3`) into `syls[col..]` / `after` when `sentence_start` ran.
+    lookahead: Vec<u8>,
+}
+
+impl ZhuyinDecodeCache {
+    pub(crate) fn clear(&mut self) {
+        self.tag = None;
+        self.after = None;
+        self.syls.clear();
+        self.cols.clear();
+        self.lookahead.clear();
+    }
+}
+
+/// Lossless composition-cached equivalent of `decode_segment_fuzzy`: reuses DP prefix columns across
+/// incremental keystrokes and returns bit-for-bit identical scores and paths.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_segment_fuzzy_cached<'a>(
+    lex: &'a CappedLexicon,
+    syls: &[String],
+    lm: &Lm,
+    scoring: impl Into<Scoring>,
+    start: &str,
+    end: End<'_>,
+    beam: usize,
+    learn: Option<&Learn<'a>>,
+    demote: bool,
+    fuzzy: u32,
+    delta_sound: f64,
+    recur: Option<&RecurGrams>,
+    recur_gen: u64,
+    tone3: Option<(&[crate::tone3::Pos], f64)>,
+    mixed: Option<MixedEdges<'_, 'a>>,
+    cache: &mut ZhuyinDecodeCache,
+) -> Result<Vec<Scored<'a>>, Error> {
+    Ok(decode_segment_impl(lex, syls, lm, scoring, start, end, beam, learn, demote, fuzzy, delta_sound, recur, tone3, mixed, None, Some((cache, recur_gen)))?
         .into_iter()
         .map(|(s, _, _)| s)
         .collect())
@@ -2695,7 +2787,7 @@ pub(crate) fn decode_segment_pattern_flagged<'a>(
 ) -> Result<Vec<(Scored<'a>, bool, Vec<Vec<String>>)>, Error> {
     let base = &*lex.base;
     let syl_names = base.syl_names();
-    Ok(decode_segment_impl(lex, &[], lm, scoring, start, end, beam, learn, demote, 0, crate::fuzzy::DELTA_SOUND, None, None, None, Some((index, units)))?
+    Ok(decode_segment_impl(lex, &[], lm, scoring, start, end, beam, learn, demote, 0, crate::fuzzy::DELTA_SOUND, None, None, None, Some((index, units)), None)?
         .into_iter()
         .map(|(scored, boosted, r_idxs)| {
             let readings = r_idxs
@@ -3169,6 +3261,7 @@ fn decode_segment_impl<'a>(
     tone3: Option<(&[crate::tone3::Pos], f64)>,
     mixed: Option<MixedEdges<'_, 'a>>,
     pattern: Option<(&crate::pattern::PatternIndex, &[crate::pattern::Unit])>,
+    mut zhuyin_cache: Option<(&mut ZhuyinDecodeCache, u64)>,
 ) -> Result<Vec<(Scored<'a>, bool, Vec<usize>)>, Error> {
     let recur = recur.filter(|r| !r.is_empty());
     let boost = lex.boost_now();
@@ -3182,7 +3275,8 @@ fn decode_segment_impl<'a>(
     let mut memo = TriMemo::default();
     let n = pattern.map_or(syls.len(), |(_, u)| u.len());
     let ids = if pattern.is_some() { Vec::new() } else { base.ids(syls) };
-    let reading = lex.reading.as_ref().filter(|_| lex.reading_active.load(std::sync::atomic::Ordering::Relaxed));
+    let reading_active = lex.reading_active.load(std::sync::atomic::Ordering::Relaxed);
+    let reading = lex.reading.as_ref().filter(|_| reading_active);
     let start_id = lex.model_id(lm, start);
     let start_prev = if start == "<s>" { start_id } else { None };
     let before_tail: String = {
@@ -3194,6 +3288,7 @@ fn decode_segment_impl<'a>(
         score: 0.0,
         surface: String::new(),
         words: Vec::new(),
+        word_pos: Vec::new(),
         word_readings: Vec::new(),
         prev: start_prev,
         last: start_id,
@@ -3201,6 +3296,109 @@ fn decode_segment_impl<'a>(
         tri: lm.tri_of(cfg, start_prev, start_id, &mut memo),
         boosted: false,
     });
+
+    // Lossless Zhuyin prefix DP cache: active only when pattern & mixed are absent.
+    let use_zcache = pattern.is_none() && mixed.is_none() && zhuyin_cache.is_some();
+    let mut reuse_k = 0usize;
+    let mut zcache_open = use_zcache;
+    if use_zcache {
+        if let Some((cache, recur_gen)) = zhuyin_cache.as_mut() {
+            let recur_gen = *recur_gen;
+            let tag = ZhuyinCacheTag {
+                capped_ptr: lex as *const CappedLexicon as usize,
+                lex_ptr: Arc::as_ptr(&lex.base) as usize,
+                lm_ptr: lm as *const Lm as usize,
+                lam_bits: lam.to_bits(),
+                profile: cfg.profile,
+                start: start.to_string(),
+                beam,
+                demote,
+                boost: boost.map(|(p, v)| (p.as_ptr() as usize, p.len(), v.to_bits())),
+                reading_active,
+                fuzzy,
+                delta_sound_bits: delta_sound.to_bits(),
+                recur: recur.map(|r| (r.len(), recur_gen)),
+                tone3_delta_bits: tone3.map(|(_, d)| d.to_bits()),
+                neutral_delta_bits: crate::tone3::neutral_delta().to_bits(),
+                learn_present: learn.is_some(),
+                before_tail: before_tail.clone(),
+                learn_today: learn.map_or(0, |l| l.today),
+                learn_eps_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
+                learn_gen: learn.map_or(0, |l| l.learner.gen()),
+                sinit: learn.map_or(Sinit::Off, |l| l.sinit),
+            };
+            let cur_after = learn.and_then(|l| l.after);
+            if cache.tag.as_ref() == Some(&tag) {
+                let t3_slice = tone3.map(|(t, _)| t);
+                let old_n = cache.syls.len();
+                let mut k = 0usize;
+                let lim = old_n.min(n);
+                while k < lim {
+                    let t3_k = t3_slice.and_then(|t| t.get(k).copied());
+                    if cache.syls[k].0 == syls[k] && cache.syls[k].1 == t3_k {
+                        k += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let after_same = cache.after.as_deref() == cur_after;
+                let max_col = k.min(cache.cols.len()).min(cache.lookahead.len());
+                let mut safe_k = 0usize;
+                while safe_k < max_col {
+                    let col = safe_k + 1;
+                    let d = cache.lookahead[safe_k] as usize;
+                    let ok = (0..d).all(|off| {
+                        let p = col + off;
+                        p < k || (p >= old_n && p >= n && after_same)
+                    });
+                    if ok {
+                        safe_k = col;
+                    } else {
+                        break;
+                    }
+                }
+                reuse_k = safe_k;
+                // Only columns within `max_l` of the first recomputed column (or final column `n`) can ever be read.
+                if reuse_k > 0 {
+                    let start_col = if reuse_k == n { n } else { (reuse_k + 1).saturating_sub(max_l) }.max(1);
+                    if start_col <= reuse_k {
+                        for (dst_slot, src_col) in hyps[start_col..=reuse_k].iter_mut().zip(&cache.cols[start_col - 1..reuse_k]) {
+                            let mut dst = Vec::with_capacity(src_col.len());
+                            for ch in src_col {
+                                let mut words = Vec::with_capacity(ch.words.len());
+                                let mut word_pos = Vec::with_capacity(ch.words.len());
+                                for &(pos, lp, delta, l, sound, sinit_mark) in &ch.words {
+                                    let w = lex.word_of(&lex.cent(pos));
+                                    words.push((w, lp, delta, l, sound, sinit_mark, false));
+                                    word_pos.push(Some(pos));
+                                }
+                                dst.push(Hyp {
+                                    score: ch.score,
+                                    surface: ch.surface.clone(),
+                                    words,
+                                    word_pos,
+                                    word_readings: Vec::new(),
+                                    prev: ch.prev,
+                                    last: ch.last,
+                                    ctx: ch.ctx,
+                                    tri: ch.tri,
+                                    boosted: ch.boosted,
+                                });
+                            }
+                            *dst_slot = dst;
+                        }
+                    }
+                }
+                cache.cols.truncate(reuse_k);
+                cache.lookahead.truncate(reuse_k);
+                cache.after = cur_after.map(str::to_string);
+            } else {
+                cache.clear();
+                cache.tag = Some(tag);
+                cache.after = cur_after.map(str::to_string);
+            }
+        }
+    }
     enum CandSlot<'s> {
         One(&'s str, &'s str, usize),
         Many(Vec<(&'s str, &'s str, usize)>),
@@ -3224,7 +3422,8 @@ fn decode_segment_impl<'a>(
         }
     }
     let mut scratch = String::new();
-    for i in 1..=n {
+    for i in (reuse_k + 1)..=n {
+        let mut col_lookahead: u8 = 0;
         let mut cand: Vec<Hyp<'a>> = Vec::new();
         // One path per (surface, before, last word): keyed by `surface` so lookups probe with `&str` (zero String alloc).
         let mut idx: HashMap<String, CandSlot<'_>> = HashMap::new();
@@ -3314,6 +3513,9 @@ fn decode_segment_impl<'a>(
                             *by_ctx.entry(key).or_insert_with_key(|k| {
                                 let (lv, ws) = ln.learner.lookup(k, span, ln.today);
                                 let sentence_start = k.starts_with(NEXT_PREFIX);
+                                if sentence_start {
+                                    col_lookahead = col_lookahead.max(if l == 1 { 3 } else { 1 });
+                                }
                                 let (s1, s2, s3) = if pattern.is_some() {
                                     (None, None, None)
                                 } else {
@@ -3432,6 +3634,13 @@ fn decode_segment_impl<'a>(
                             found => {
                                 let mut words = h.words.clone();
                                 words.push((word, lp, delta, l, src.sound, sinit_mark, false));
+                                let word_pos = if zcache_open {
+                                    let mut wp = h.word_pos.clone();
+                                    wp.push(p);
+                                    wp
+                                } else {
+                                    Vec::new()
+                                };
                                 let word_readings = if let Some(r_idx) = src.reading_idx {
                                     let mut wr = h.word_readings.clone();
                                     wr.push(r_idx);
@@ -3453,7 +3662,7 @@ fn decode_segment_impl<'a>(
                                         q
                                     }
                                 };
-                                let nh = Hyp { score: sc, surface, words, word_readings, prev: h.last, last: wid, ctx: lm.ctx_of(None), tri: None, boosted: h.boosted || was_boosted };
+                                let nh = Hyp { score: sc, surface, words, word_pos, word_readings, prev: h.last, last: wid, ctx: lm.ctx_of(None), tri: None, boosted: h.boosted || was_boosted };
                                 match found {
                                     Some(q) => cand[q] = nh,
                                     None => cand.push(nh),
@@ -3489,7 +3698,7 @@ fn decode_segment_impl<'a>(
         for &(_, han) in mixed.iter().flat_map(|m| m.0).filter(|e| e.0 == i) {
             let Some(s) = cand.iter().filter(|h| !h.words[0].6).map(|h| h.score).max_by(f64::total_cmp) else { continue };
             let sc = s + mixed.map_or(0.0, |m| m.1);
-            let nh = Hyp { score: sc, surface: han.to_string(), words: vec![(han, sc, 0.0, i, false, None, true)], word_readings: Vec::new(), prev: start_id, last: lex.model_id(lm, han), ctx: lm.ctx_of(None), tri: None, boosted: false };
+            let nh = Hyp { score: sc, surface: han.to_string(), words: vec![(han, sc, 0.0, i, false, None, true)], word_pos: Vec::new(), word_readings: Vec::new(), prev: start_id, last: lex.model_id(lm, han), ctx: lm.ctx_of(None), tri: None, boosted: false };
             match idx.get(han).and_then(|s| s.find(if tri_on { start } else { "" }, han)) {
                 Some(q) => cand[q] = nh,
                 None => cand.push(nh),
@@ -3501,7 +3710,43 @@ fn decode_segment_impl<'a>(
             h.ctx = lm.ctx_of(h.last);
             h.tri = lm.tri_of(cfg, h.prev, h.last, &mut memo);
         }
+        if zcache_open {
+            if let Some((cache, _)) = zhuyin_cache.as_mut() {
+                let all_lex = cand.iter().all(|h| h.word_pos.len() == h.words.len() && h.word_pos.iter().all(Option::is_some));
+                if all_lex {
+                    let cached_col: Vec<CachedZhuyinHyp> = cand
+                        .iter()
+                        .map(|h| CachedZhuyinHyp {
+                            score: h.score,
+                            surface: h.surface.clone(),
+                            words: h
+                                .words
+                                .iter()
+                                .zip(h.word_pos.iter())
+                                .map(|(&(_, lp, delta, l, sound, sinit_mark, _), pos)| (pos.unwrap(), lp, delta, l, sound, sinit_mark))
+                                .collect(),
+                            prev: h.prev,
+                            last: h.last,
+                            ctx: h.ctx,
+                            tri: h.tri,
+                            boosted: h.boosted,
+                        })
+                        .collect();
+                    cache.cols.push(cached_col);
+                    cache.lookahead.push(col_lookahead);
+                } else {
+                    zcache_open = false;
+                }
+            }
+        }
         hyps[i] = cand;
+    }
+    if use_zcache {
+        if let Some((cache, _)) = zhuyin_cache.as_mut() {
+            let t3_slice = tone3.map(|(t, _)| t);
+            cache.syls.clear();
+            cache.syls.extend(syls.iter().enumerate().map(|(j, s)| (s.clone(), t3_slice.and_then(|t| t.get(j).copied()))));
+        }
     }
     let last = std::mem::take(&mut hyps[n]);
     let closing = match end {
@@ -3606,7 +3851,7 @@ pub fn toneless_to_scored<'a>(paths: &[ScoredToneless<'a>]) -> Vec<Scored<'a>> {
 struct TonelessHyp<'a> {
     score: f64,
     surface: String,
-    words: Vec<DecodedTonelessWord<'a>>,
+    words: Vec<(DecodedWord<'a>, Option<usize>, Arc<[String]>)>,
     prev: Option<u32>,
     last: Option<u32>,
     ctx: Ctx,
@@ -3842,6 +4087,67 @@ pub(crate) fn flypy_sstart_layer(
     }
 }
 
+/// Composition-scoped prefix DP cache for toneless Xiaohe Shuangpin (`decode_segment_toneless`).
+/// Holds user input/candidate strings: never derives `Debug` (R2).
+#[derive(PartialEq, Eq)]
+struct TonelessCacheTag {
+    capped_ptr: usize,
+    lex_ptr: usize,
+    lm_ptr: usize,
+    lam_bits: u64,
+    profile: Option<Profile>,
+    start: String,
+    beam: usize,
+    demote: bool,
+    boost: Option<(usize, usize, u64)>,
+    reading_active: bool,
+    fuzzy: u32,
+    delta_sound_bits: u64,
+    recur: Option<(usize, u64)>,
+    colloq: bool,
+    learn_present: bool,
+    before_tail: String,
+    learn_today: i64,
+    learn_eps_bits: u64,
+    learn_gen: u64,
+    sinit: Sinit,
+}
+
+/// `(lex_pos, lp, delta, syllables, sound, sinit_mark, reading)`
+type CachedTonelessWord = (usize, f64, f64, usize, bool, Option<(f64, f64)>, Arc<[String]>);
+
+struct CachedTonelessHyp {
+    score: f64,
+    surface: String,
+    words: Vec<CachedTonelessWord>,
+    prev: Option<u32>,
+    last: Option<u32>,
+    ctx: Ctx,
+    tri: Option<TriCtx>,
+}
+
+#[derive(Default)]
+pub(crate) struct TonelessDecodeCache {
+    tag: Option<TonelessCacheTag>,
+    after: Option<String>,
+    /// Full `FlySeg` sequence from the last cached decode (`len == old_n >= cols.len()`).
+    segs: Vec<crate::flypy::FlySeg>,
+    /// Cached DP columns `1..=cols.len()` (index `c` holds column `c + 1`).
+    cols: Vec<Vec<CachedTonelessHyp>>,
+    /// Per-column lookahead depth (`0` or `3`) into `segs[col..]` / `after` when sentence-start learning ran.
+    lookahead: Vec<u8>,
+}
+
+impl TonelessDecodeCache {
+    pub(crate) fn clear(&mut self) {
+        self.tag = None;
+        self.after = None;
+        self.segs.clear();
+        self.cols.clear();
+        self.lookahead.clear();
+    }
+}
+
 /// Sentence / segment LM beam decoder for toneless Xiaohe Shuangpin (`segs` must be complete `Full` segments).
 /// Mirrors `decode_segment_fuzzy`: `Demote`, `WordBoost`, `ReadingDecode`, `RecurGrams`, `Sinit`, `FUZZY_SOUND` (bits 0..=3),
 /// `colloq`, and `Learner` (across any toned reading of a toneless span).
@@ -3861,6 +4167,65 @@ pub fn decode_segment_toneless<'a>(
     recur: Option<&RecurGrams>,
     colloq: bool,
 ) -> Result<Vec<ScoredToneless<'a>>, Error> {
+    decode_segment_toneless_impl(lex, segs, lm, scoring, start, end, beam, learn, demote, fuzzy, delta_sound, recur, colloq, None)
+}
+
+/// Lossless composition-cached equivalent of `decode_segment_toneless`: reuses DP prefix columns across
+/// incremental keystrokes (including odd-key no-op refreshes and `NoPath` prefix retries) and returns
+/// bit-for-bit identical scores, paths, and readings.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_segment_toneless_cached<'a>(
+    lex: &'a CappedLexicon,
+    segs: &[crate::flypy::FlySeg],
+    lm: &Lm,
+    scoring: impl Into<Scoring>,
+    start: &str,
+    end: End<'_>,
+    beam: usize,
+    learn: Option<&Learn<'a>>,
+    demote: bool,
+    fuzzy: u32,
+    delta_sound: f64,
+    recur: Option<&RecurGrams>,
+    recur_gen: u64,
+    colloq: bool,
+    cache: &mut TonelessDecodeCache,
+) -> Result<Vec<ScoredToneless<'a>>, Error> {
+    decode_segment_toneless_impl(
+        lex,
+        segs,
+        lm,
+        scoring,
+        start,
+        end,
+        beam,
+        learn,
+        demote,
+        fuzzy,
+        delta_sound,
+        recur,
+        colloq,
+        Some((cache, recur_gen)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_segment_toneless_impl<'a>(
+    lex: &'a CappedLexicon,
+    segs: &[crate::flypy::FlySeg],
+    lm: &Lm,
+    scoring: impl Into<Scoring>,
+    start: &str,
+    end: End<'_>,
+    beam: usize,
+    learn: Option<&Learn<'a>>,
+    demote: bool,
+    fuzzy: u32,
+    delta_sound: f64,
+    recur: Option<&RecurGrams>,
+    colloq: bool,
+    mut toneless_cache: Option<(&mut TonelessDecodeCache, u64)>,
+) -> Result<Vec<ScoredToneless<'a>>, Error> {
     let recur = recur.filter(|r| !r.is_empty());
     let boost = lex.boost_now();
     let base = &*lex.base;
@@ -3873,7 +4238,8 @@ pub fn decode_segment_toneless<'a>(
     let tri_on = lm.tri_table(cfg).is_some();
     let mut memo = TriMemo::default();
     let n = segs.len();
-    let reading = lex.reading.as_ref().filter(|_| lex.reading_active.load(std::sync::atomic::Ordering::Relaxed));
+    let reading_active = lex.reading.is_some() && lex.reading_active.load(std::sync::atomic::Ordering::Relaxed);
+    let reading = lex.reading.as_ref().filter(|_| reading_active);
     let start_id = lex.model_id(lm, start);
     let start_prev = if start == "<s>" { start_id } else { None };
     let before_tail: String = {
@@ -3892,9 +4258,125 @@ pub fn decode_segment_toneless<'a>(
         tri: lm.tri_of(cfg, start_prev, start_id, &mut memo),
     });
 
-    for i in 1..=n {
+    let use_tcache = toneless_cache.is_some();
+    let mut reuse_k = 0usize;
+    let mut tcache_open = use_tcache;
+    if use_tcache {
+        if let Some((cache, recur_gen)) = toneless_cache.as_mut() {
+            let recur_gen = *recur_gen;
+            let tag = TonelessCacheTag {
+                capped_ptr: lex as *const CappedLexicon as usize,
+                lex_ptr: Arc::as_ptr(&lex.base) as usize,
+                lm_ptr: lm as *const Lm as usize,
+                lam_bits: lam.to_bits(),
+                profile: cfg.profile,
+                start: start.to_string(),
+                beam,
+                demote,
+                boost: boost.map(|(p, v)| (p.as_ptr() as usize, p.len(), v.to_bits())),
+                reading_active,
+                fuzzy,
+                delta_sound_bits: delta_sound.to_bits(),
+                recur: recur.map(|r| (r.len(), recur_gen)),
+                colloq,
+                learn_present: learn.is_some(),
+                before_tail: before_tail.clone(),
+                learn_today: learn.map_or(0, |l| l.today),
+                learn_eps_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
+                learn_gen: learn.map_or(0, |l| l.learner.gen()),
+                sinit: learn.map_or(Sinit::Off, |l| l.sinit),
+            };
+            let cur_after = learn.and_then(|l| l.after);
+            if cache.tag.as_ref() == Some(&tag) {
+                let old_n = cache.segs.len();
+                let mut k = 0usize;
+                let lim = old_n.min(n);
+                while k < lim && cache.segs[k] == segs[k] {
+                    k += 1;
+                }
+                let after_same = cache.after.as_deref() == cur_after;
+                let max_col = k.min(cache.cols.len()).min(cache.lookahead.len());
+                let mut safe_k = 0usize;
+                while safe_k < max_col {
+                    let col = safe_k + 1;
+                    let d = cache.lookahead[safe_k] as usize;
+                    let ok = (0..d).all(|off| {
+                        let p = col + off;
+                        p < k || (p >= old_n && p >= n && after_same)
+                    });
+                    if ok {
+                        safe_k = col;
+                    } else {
+                        break;
+                    }
+                }
+                reuse_k = safe_k;
+                if reuse_k > 0 {
+                    let start_col = if reuse_k == n { n } else { (reuse_k + 1).saturating_sub(max_l) }.max(1);
+                    if start_col <= reuse_k {
+                        for (dst_slot, src_col) in hyps[start_col..=reuse_k].iter_mut().zip(&cache.cols[start_col - 1..reuse_k]) {
+                            let mut dst = Vec::with_capacity(src_col.len());
+                            for ch in src_col {
+                                let mut words = Vec::with_capacity(ch.words.len());
+                                for (pos, lp, delta, l, sound, sinit_mark, r_arc) in &ch.words {
+                                    let w = lex.word_of(&lex.cent(*pos));
+                                    words.push(((w, *lp, *delta, *l, *sound, *sinit_mark, false), Some(*pos), Arc::clone(r_arc)));
+                                }
+                                dst.push(TonelessHyp {
+                                    score: ch.score,
+                                    surface: ch.surface.clone(),
+                                    words,
+                                    prev: ch.prev,
+                                    last: ch.last,
+                                    ctx: ch.ctx,
+                                    tri: ch.tri,
+                                });
+                            }
+                            *dst_slot = dst;
+                        }
+                    }
+                }
+                cache.cols.truncate(reuse_k);
+                cache.lookahead.truncate(reuse_k);
+                cache.after = cur_after.map(str::to_string);
+            } else {
+                cache.clear();
+                cache.tag = Some(tag);
+                cache.after = cur_after.map(str::to_string);
+            }
+        }
+    }
+
+    enum TCandSlot<'s> {
+        One(&'s str, &'s str, usize),
+        Many(Vec<(&'s str, &'s str, usize)>),
+    }
+    impl<'s> TCandSlot<'s> {
+        #[inline]
+        fn find(&self, before: &str, word: &str) -> Option<usize> {
+            match self {
+                Self::One(b, w, q) => (*b == before && *w == word).then_some(*q),
+                Self::Many(v) => v.iter().find(|&&(b, w, _)| b == before && w == word).map(|&(_, _, q)| q),
+            }
+        }
+        #[inline]
+        fn push(&mut self, before: &'s str, word: &'s str, q: usize) {
+            match self {
+                Self::One(b, w, p) => {
+                    *self = Self::Many(vec![(*b, *w, *p), (before, word, q)]);
+                }
+                Self::Many(v) => v.push((before, word, q)),
+            }
+        }
+    }
+
+    let mut scratch = String::new();
+    for i in (reuse_k + 1)..=n {
+        let mut col_lookahead: u8 = 0;
         let mut cand: Vec<TonelessHyp<'a>> = Vec::new();
-        let mut idx: HashMap<(String, &str, &str), usize> = HashMap::new();
+        let mut idx: HashMap<String, TCandSlot<'_>> = HashMap::new();
+        let mut top: Vec<(usize, f64)> = Vec::with_capacity(beam.min(64) + 1);
+        let mut floor = f64::NEG_INFINITY;
         for l in 1..=max_l.min(i) {
             if hyps[i - l].is_empty() {
                 continue;
@@ -3931,12 +4413,14 @@ pub fn decode_segment_toneless<'a>(
                 };
                 let has_read_learn = learn.filter(|_| p.is_some() && learn.is_some_and(|ln| ln.learner.has_reading(&item.r_span)));
                 let segs_after = &segs[i..];
+                let mut r_arc: Option<Arc<[String]>> = None;
 
                 for h in &hyps[i - l] {
                     let (mut lp, mut pb, mut was_boosted, mut sinit_mark) = (item.lp0, pb0, false, None);
                     if let Some(ln) = has_read_learn {
                         let ctx_key = context_key(&format!("{before_tail}{}", h.surface));
                         if ctx_key == crate::learn::SENTINEL {
+                            col_lookahead = 3;
                             let sstart_ctxs = ln.learner.sentence_start_contexts(&item.r_span);
                             let mut coarse_hits: Vec<(&str, f64)> = Vec::new();
                             let mut fine_hits: Vec<(&str, f64)> = Vec::new();
@@ -4033,25 +4517,56 @@ pub fn decode_segment_toneless<'a>(
                         _ => delta,
                     };
                     let sc = h.score + (term - delta) + if was_boosted { 0.0 } else { rd_term };
+                    if beam > 0 && sc < floor {
+                        continue;
+                    }
                     let before = if tri_on { h.words.last().map_or(start, |w| (w.0).0) } else { "" };
-                    let key = (format!("{}{}", h.surface, item.word), before, item.word);
-                    match idx.get(&key).copied() {
+                    scratch.clear();
+                    scratch.push_str(&h.surface);
+                    scratch.push_str(item.word);
+                    let found = idx.get(scratch.as_str()).and_then(|s| s.find(before, item.word));
+                    match found {
                         Some(q) if !(sc > cand[q].score) => {}
                         found => {
+                            let arc = r_arc.get_or_insert_with(|| Arc::<[String]>::from(item.r_span.as_slice()));
                             let mut words = h.words.clone();
-                            words.push(((item.word, lp, delta, l, item.sound, sinit_mark, false), item.r_span.clone()));
-                            let surface = match found {
-                                Some(_) => key.0,
+                            words.push(((item.word, lp, delta, l, item.sound, sinit_mark, false), p, Arc::clone(arc)));
+                            let surface = scratch.clone();
+                            let slot_idx = match found {
+                                Some(q) => q,
                                 None => {
-                                    let s = key.0.clone();
-                                    idx.insert(key, cand.len());
-                                    s
+                                    let q = cand.len();
+                                    match idx.get_mut(scratch.as_str()) {
+                                        Some(slot) => slot.push(before, item.word, q),
+                                        None => {
+                                            idx.insert(surface.clone(), TCandSlot::One(before, item.word, q));
+                                        }
+                                    }
+                                    q
                                 }
                             };
                             let nh = TonelessHyp { score: sc, surface, words, prev: h.last, last: wid, ctx: lm.ctx_of(None), tri: None };
                             match found {
                                 Some(q) => cand[q] = nh,
                                 None => cand.push(nh),
+                            }
+                            if beam > 0 {
+                                if let Some(slot) = top.iter_mut().find(|(q, _)| *q == slot_idx) {
+                                    slot.1 = sc;
+                                    if top.len() == beam {
+                                        floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
+                                    }
+                                } else if top.len() < beam {
+                                    top.push((slot_idx, sc));
+                                    if top.len() == beam {
+                                        floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
+                                    }
+                                } else if let Some((min_pos, &(_, min_sc))) = top.iter().enumerate().min_by(|a, b| a.1.1.total_cmp(&b.1.1)) {
+                                    if sc > min_sc {
+                                        top[min_pos] = (slot_idx, sc);
+                                        floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
+                                    }
+                                }
                             }
                         }
                     }
@@ -4064,7 +4579,42 @@ pub fn decode_segment_toneless<'a>(
             h.ctx = lm.ctx_of(h.last);
             h.tri = lm.tri_of(cfg, h.prev, h.last, &mut memo);
         }
+        if tcache_open {
+            if let Some((cache, _)) = toneless_cache.as_mut() {
+                let all_lex = cand.iter().all(|h| h.words.iter().all(|(_, pos, _)| pos.is_some()));
+                if all_lex {
+                    let cached_col: Vec<CachedTonelessHyp> = cand
+                        .iter()
+                        .map(|h| CachedTonelessHyp {
+                            score: h.score,
+                            surface: h.surface.clone(),
+                            words: h
+                                .words
+                                .iter()
+                                .map(|((_, lp, delta, l, sound, sinit_mark, _), pos, r_arc)| {
+                                    (pos.unwrap(), *lp, *delta, *l, *sound, *sinit_mark, Arc::clone(r_arc))
+                                })
+                                .collect(),
+                            prev: h.prev,
+                            last: h.last,
+                            ctx: h.ctx,
+                            tri: h.tri,
+                        })
+                        .collect();
+                    cache.cols.push(cached_col);
+                    cache.lookahead.push(col_lookahead);
+                } else {
+                    tcache_open = false;
+                }
+            }
+        }
         hyps[i] = cand;
+    }
+    if use_tcache {
+        if let Some((cache, _)) = toneless_cache.as_mut() {
+            cache.segs.clear();
+            cache.segs.extend_from_slice(segs);
+        }
     }
 
     let last = std::mem::take(&mut hyps[n]);
@@ -4080,7 +4630,8 @@ pub fn decode_segment_toneless<'a>(
                 None => lam * lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos).log10(),
                 Some((wid, pb, lp, delta)) => word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
             };
-            (h.score + term, h.words, h.surface)
+            let words = h.words.into_iter().map(|(dw, _, r_arc)| (dw, r_arc.to_vec())).collect();
+            (h.score + term, words, h.surface)
         })
         .collect();
     if out.is_empty() {
@@ -5843,6 +6394,282 @@ pub(crate) mod tests {
         assert!(
             readings.contains(&vec!["ㄨㄟˊ".to_string()]) && readings.contains(&vec!["ㄨㄟˋ".to_string()]),
             "both learned and unlearned readings must survive into beam scoring: {readings:?}"
+        );
+    }
+
+    fn assert_scored_bits_eq(a: &[Scored<'_>], b: &[Scored<'_>], label: &str) {
+        assert_eq!(a.len(), b.len(), "{label}: n-best length mismatch");
+        for (i, ((sa, wa), (sb, wb))) in a.iter().zip(b.iter()).enumerate() {
+            assert_eq!(sa.to_bits(), sb.to_bits(), "{label}: path {i} score mismatch ({sa} vs {sb})");
+            assert_eq!(wa.len(), wb.len(), "{label}: path {i} word count mismatch");
+            for (j, (xa, xb)) in wa.iter().zip(wb.iter()).enumerate() {
+                assert_eq!(xa.0, xb.0, "{label}: path {i} word {j} text mismatch");
+                assert_eq!(xa.1.to_bits(), xb.1.to_bits(), "{label}: path {i} word {j} lp mismatch");
+                assert_eq!(xa.2.to_bits(), xb.2.to_bits(), "{label}: path {i} word {j} delta mismatch");
+                assert_eq!(xa.3, xb.3, "{label}: path {i} word {j} len mismatch");
+                assert_eq!(xa.4, xb.4, "{label}: path {i} word {j} sound mismatch");
+                assert_eq!(
+                    xa.5.map(|(x, y)| (x.to_bits(), y.to_bits())),
+                    xb.5.map(|(x, y)| (x.to_bits(), y.to_bits())),
+                    "{label}: path {i} word {j} sinit_mark mismatch"
+                );
+                assert_eq!(xa.6, xb.6, "{label}: path {i} word {j} mixed mismatch");
+            }
+        }
+    }
+
+    fn assert_toneless_bits_eq(a: &[ScoredToneless<'_>], b: &[ScoredToneless<'_>], label: &str) {
+        assert_eq!(a.len(), b.len(), "{label}: n-best length mismatch");
+        for (i, ((sa, wa), (sb, wb))) in a.iter().zip(b.iter()).enumerate() {
+            assert_eq!(sa.to_bits(), sb.to_bits(), "{label}: path {i} score mismatch ({sa} vs {sb})");
+            assert_eq!(wa.len(), wb.len(), "{label}: path {i} word count mismatch");
+            for (j, ((xa, ra), (xb, rb))) in wa.iter().zip(wb.iter()).enumerate() {
+                assert_eq!(xa.0, xb.0, "{label}: path {i} word {j} text mismatch");
+                assert_eq!(xa.1.to_bits(), xb.1.to_bits(), "{label}: path {i} word {j} lp mismatch");
+                assert_eq!(xa.2.to_bits(), xb.2.to_bits(), "{label}: path {i} word {j} delta mismatch");
+                assert_eq!(xa.3, xb.3, "{label}: path {i} word {j} len mismatch");
+                assert_eq!(xa.4, xb.4, "{label}: path {i} word {j} sound mismatch");
+                assert_eq!(
+                    xa.5.map(|(x, y)| (x.to_bits(), y.to_bits())),
+                    xb.5.map(|(x, y)| (x.to_bits(), y.to_bits())),
+                    "{label}: path {i} word {j} sinit_mark mismatch"
+                );
+                assert_eq!(xa.6, xb.6, "{label}: path {i} word {j} mixed mismatch");
+                assert_eq!(ra, rb, "{label}: path {i} word {j} reading mismatch");
+            }
+        }
+    }
+
+    #[test]
+    fn zhuyin_decode_cache_matches_uncached_across_edits_tone3_learn_and_sinit() {
+        let lm = Lm::parse(&tiny()).unwrap();
+        let lex = Arc::new(
+            Lexicon::parse(concat!(
+                "ㄨㄛˇ 我 -1.0\n",
+                "ㄨㄛˇ 握 -3.0\n",
+                "ㄨㄛˊ 沃 -2.5\n",
+                "ㄒㄧㄤˇ 想 -1.2\n",
+                "ㄒㄧㄤˊ 詳 -2.2\n",
+                "ㄏㄠˇ 好 -1.1\n",
+                "ㄏㄠˊ 豪 -2.4\n",
+                "ㄉㄜ˙ 的 -0.8\n",
+                "ㄉㄜˊ 得 -1.8\n",
+                "ㄇㄚ˙ 嗎 -1.5\n",
+                "ㄇㄚ 媽 -2.0\n",
+                "ㄋㄧˇ 你 -1.0\n",
+                "ㄋㄧˇ 擬 -3.2\n",
+                "ㄙㄢ 三 -2.0\n",
+                "ㄙㄢ-ㄒㄧ 3C -1.3\n",
+                "ㄨㄛˇ-ㄒㄧㄤˇ 我想 -1.6\n",
+                "ㄋㄧˇ-ㄏㄠˇ 你好 -1.4\n",
+            ))
+            .unwrap(),
+        );
+        let dem = Demote::parse("ㄨㄛˇ\t我\t0.5\ttest\ttest\n").unwrap();
+        let capped = CappedLexicon::new(Arc::clone(&lex), "", &lm, Some(&dem)).unwrap();
+        let mut cache = ZhuyinDecodeCache::default();
+
+        let check = |cache: &mut ZhuyinDecodeCache,
+                     syls: &[&str],
+                     start: &str,
+                     end: End<'_>,
+                     learn: Option<&Learn<'_>>,
+                     demote: bool,
+                     fuzzy: u32,
+                     recur: Option<(&RecurGrams, u64)>,
+                     use_t3: bool,
+                     label: &str| {
+            let sv: Vec<String> = syls.iter().map(|s| (*s).to_string()).collect();
+            let t3_vec = use_t3.then(|| crate::tone3::positions(&sv, &lex, true));
+            let t3 = t3_vec.as_deref().map(|t| (t, crate::tone3::DELTA_TONE3));
+            let rec_ref = recur.map(|(r, _)| r);
+            let rec_gen = recur.map_or(0, |(_, g)| g);
+            let uncached = decode_segment_fuzzy(
+                &capped, &sv, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, t3, None,
+            )
+            .unwrap();
+            let cached = decode_segment_fuzzy_cached(
+                &capped, &sv, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, rec_gen, t3, None, cache,
+            )
+            .unwrap();
+            assert_scored_bits_eq(&uncached, &cached, label);
+        };
+
+        // 1. Incremental typing with tone3 sandhi flipping on adjacent 3rd tones, then backspace & edit.
+        let seq = ["ㄨㄛˇ", "ㄒㄧㄤˇ", "ㄏㄠˇ", "ㄉㄜ˙", "ㄋㄧˇ", "ㄇㄚ˙"];
+        for k in 1..=seq.len() {
+            check(&mut cache, &seq[..k], "<s>", End::Eos, None, true, 0, None, true, &format!("inc-{k}"));
+        }
+        // Same prefix with changed End::Next (reuses all DP columns, only closing changes).
+        check(&mut cache, &seq, "<s>", End::Next { word: "好", lp: -1.1, delta: 0.0 }, None, true, 0, None, true, "end-next");
+        // Backspace & middle replacement.
+        check(&mut cache, &seq[..3], "<s>", End::Eos, None, true, 0, None, true, "backspace-3");
+        check(&mut cache, &["ㄨㄛˇ", "ㄋㄧˇ", "ㄏㄠˇ", "ㄇㄚ˙"], "<s>", End::Eos, None, true, 0, None, true, "mid-edit");
+
+        // 2. Learning: sentence-start coarse/mid/fine lookahead, Sinit::Off vs Lift, after change,
+        // non-Han word ("3C") resetting context_key to SENTINEL mid-sentence, fresh new word, and forget (learn_gen).
+        let mut learner = crate::learn::Learner::default();
+        let today = 20_000;
+        learner.teach(&format!("{NEXT_PREFIX}ㄒㄧㄤˇ"), &["ㄨㄛˇ".into()], "握", "我", today);
+        learner.teach(&format!("{NEXT_PREFIX}ㄒㄧㄤˇ\u{1f}ㄏㄠˇ\u{1f}ㄉㄜ˙"), &["ㄨㄛˇ".into()], "握", "我", today);
+        learner.teach(&format!("{NEXT_PREFIX}ㄏㄠˇ"), &["ㄋㄧˇ".into()], "擬", "你", today);
+        for sinit in [Sinit::Off, Sinit::Lift] {
+            for k in 1..=5 {
+                let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit };
+                check(&mut cache, &seq[..k], "<s>", End::Eos, Some(&ln), true, 0, None, true, &format!("sstart-{sinit:?}-{k}"));
+            }
+            let ln_a = Learn { learner: &learner, before: "", after: Some("ㄉㄜ˙"), today, eps_global: 1.0, sinit };
+            check(&mut cache, &seq[..3], "<s>", End::Eos, Some(&ln_a), true, 0, None, true, &format!("sstart-after1-{sinit:?}"));
+            let ln_b = Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit };
+            check(&mut cache, &seq[..3], "<s>", End::Eos, Some(&ln_b), true, 0, None, true, &format!("sstart-after2-{sinit:?}"));
+        }
+
+        // Mid-sentence non-Han word ("3C") resets context_key to SENTINEL even when `before` is Han.
+        let non_han_seq = ["ㄨㄛˇ", "ㄙㄢ", "ㄒㄧ", "ㄋㄧˇ", "ㄏㄠˇ"];
+        for k in [1, 2, 3, 4, 5] {
+            if k == 2 {
+                continue;
+            }
+            let ln = Learn { learner: &learner, before: "好", after: None, today, eps_global: 1.0, sinit: Sinit::Lift };
+            check(&mut cache, &non_han_seq[..k], "好", End::Eos, Some(&ln), true, 0, None, false, &format!("non-han-{k}"));
+        }
+
+        // Fresh non-lexicon new word + forget invalidating via learn_gen.
+        learner.learn_new(&["ㄋㄧˇ".into(), "ㄇㄚ˙".into()], "你嗎", today);
+        let nw_seq = ["ㄨㄛˇ", "ㄋㄧˇ", "ㄇㄚ˙", "ㄏㄠˇ"];
+        for k in 1..=nw_seq.len() {
+            let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+            check(&mut cache, &nw_seq[..k], "<s>", End::Eos, Some(&ln), true, 0, None, false, &format!("newword-{k}"));
+        }
+        learner.forget(&["ㄋㄧˇ".into(), "ㄇㄚ˙".into()], "你嗎");
+        let ln_after_forget = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+        check(&mut cache, &nw_seq, "<s>", End::Eos, Some(&ln_after_forget), true, 0, None, false, "after-forget");
+
+        // 3. RecurGrams with same len() but bumped recur_gen, plus demote & fuzzy toggles.
+        let r1 = RecurGrams::from_text("我想");
+        let r2 = RecurGrams::from_text("你好");
+        assert_eq!(r1.len(), r2.len());
+        check(&mut cache, &seq[..4], "<s>", End::Eos, None, true, 0, Some((&r1, 1)), true, "recur-1");
+        check(&mut cache, &seq[..4], "<s>", End::Eos, None, true, 0, Some((&r2, 2)), true, "recur-2");
+        check(&mut cache, &seq[..4], "<s>", End::Eos, None, false, 0, Some((&r2, 2)), true, "demote-off");
+        check(&mut cache, &seq[..4], "<s>", End::Eos, None, true, 1, Some((&r2, 2)), true, "fuzzy-1");
+    }
+
+    #[test]
+    fn toneless_decode_cache_matches_uncached_across_incremental_learn_and_nopath() {
+        let lm = Lm::parse(&tiny()).unwrap();
+        let lex = Arc::new(
+            Lexicon::parse(concat!(
+                "ㄋㄧˇ 你 -1.0\n",
+                "ㄋㄧˇ 擬 -3.0\n",
+                "ㄏㄠˇ 好 -1.1\n",
+                "ㄏㄠˋ 號 -2.5\n",
+                "ㄋㄧˇ-ㄏㄠˇ 你好 -1.2\n",
+                "ㄨㄛˇ 我 -1.0\n",
+                "ㄒㄧㄤˇ 想 -1.3\n",
+                "ㄨㄛˇ-ㄒㄧㄤˇ 我想 -1.4\n",
+                "ㄇㄚ˙ 嗎 -1.5\n",
+                "ㄗㄨㄥ 宗 -1.8\n",
+                "ㄓㄨㄥ 中 -1.2\n",
+            ))
+            .unwrap(),
+        );
+        let dem = Demote::parse("ㄋㄧˇ\t你\t0.6\ttest\ttest\n").unwrap();
+        let capped = CappedLexicon::new(Arc::clone(&lex), "", &lm, Some(&dem)).unwrap();
+        let mut cache = TonelessDecodeCache::default();
+
+        let check = |cache: &mut TonelessDecodeCache,
+                     segs: &[crate::flypy::FlySeg],
+                     start: &str,
+                     end: End<'_>,
+                     learn: Option<&Learn<'_>>,
+                     demote: bool,
+                     fuzzy: u32,
+                     recur: Option<(&RecurGrams, u64)>,
+                     colloq: bool,
+                     label: &str| {
+            let rec_ref = recur.map(|(r, _)| r);
+            let rec_gen = recur.map_or(0, |(_, g)| g);
+            let uncached = decode_segment_toneless(
+                &capped, segs, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, colloq,
+            );
+            let cached = decode_segment_toneless_cached(
+                &capped, segs, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, rec_gen, colloq, cache,
+            );
+            match (uncached, cached) {
+                (Ok(a), Ok(b)) => assert_toneless_bits_eq(&a, &b, label),
+                (Err(ea), Err(eb)) => assert_eq!(ea, eb, "{label}: error mismatch"),
+                (a, b) => panic!("{label}: ok/err mismatch ({:?} vs {:?})", a.is_ok(), b.is_ok()),
+            }
+        };
+
+        // 1. Incremental typing + repeated same-length refresh (odd trailing key) + backspace.
+        let segs = crate::flypy::segment("nihcwoxlma"); // ni hc wo xl ma -> ㄋㄧ ㄏㄠ ㄨㄛ ㄒㄧㄤ ㄇㄚ
+        assert_eq!(segs.len(), 5);
+        for k in 1..=segs.len() {
+            check(&mut cache, &segs[..k], "<s>", End::Eos, None, true, 0, None, false, &format!("flypy-inc-{k}"));
+            // Odd trailing key repeats the exact same `segs[..k]` (reuse_k == k fast path).
+            check(&mut cache, &segs[..k], "<s>", End::Eos, None, true, 0, None, false, &format!("flypy-odd-{k}"));
+        }
+        check(&mut cache, &segs[..3], "<s>", End::Eos, None, true, 0, None, false, "flypy-bs-3");
+
+        // 2. NoPath on trailing unmapped segment followed by prefix fallback (`n - 1` cache hit).
+        let with_nopath = crate::flypy::segment("nihcdi"); // di -> ㄉㄧ (not in tiny lex -> NoPath)
+        check(&mut cache, &with_nopath, "<s>", End::Eos, None, true, 0, None, false, "flypy-nopath");
+        check(&mut cache, &with_nopath[..2], "<s>", End::Eos, None, true, 0, None, false, "flypy-nopath-fallback");
+
+        // 3. Learning: sentence-start coarse/mid/fine lookahead, Sinit::Off vs Lift, after change, fresh new word, forget.
+        let mut learner = crate::learn::Learner::default();
+        let today = 20_000;
+        learner.teach(&format!("{NEXT_PREFIX}ㄏㄠˇ"), &["ㄋㄧˇ".into()], "擬", "你", today);
+        learner.teach(&format!("{NEXT_PREFIX}ㄏㄠˇ\u{1f}ㄨㄛˇ\u{1f}ㄒㄧㄤˇ"), &["ㄋㄧˇ".into()], "擬", "你", today);
+        for sinit in [Sinit::Off, Sinit::Lift] {
+            for k in 1..=segs.len() {
+                let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit };
+                check(&mut cache, &segs[..k], "<s>", End::Eos, Some(&ln), true, 0, None, false, &format!("flypy-sstart-{sinit:?}-{k}"));
+            }
+            let ln_a = Learn { learner: &learner, before: "", after: Some("ㄨㄛˇ"), today, eps_global: 1.0, sinit };
+            check(&mut cache, &segs[..2], "<s>", End::Eos, Some(&ln_a), true, 0, None, false, &format!("flypy-after1-{sinit:?}"));
+            let ln_b = Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit };
+            check(&mut cache, &segs[..2], "<s>", End::Eos, Some(&ln_b), true, 0, None, false, &format!("flypy-after2-{sinit:?}"));
+        }
+
+        learner.learn_new(&["ㄋㄧˇ".into(), "ㄏㄠˋ".into()], "你號", today);
+        let ln_nw = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+        check(&mut cache, &segs[..4], "<s>", End::Eos, Some(&ln_nw), true, 0, None, false, "flypy-newword");
+        learner.forget(&["ㄋㄧˇ".into(), "ㄏㄠˋ".into()], "你號");
+        let ln_fg = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+        check(&mut cache, &segs[..4], "<s>", End::Eos, Some(&ln_fg), true, 0, None, false, "flypy-after-forget");
+
+        // 4. Fuzzy sound, colloq, demote, RecurGrams with bumped recur_gen.
+        let vs_segs = crate::flypy::segment("nihcvs"); // vs -> ㄓㄨㄥ (fuzzy bit 1 rescues ㄗㄨㄥ 宗)
+        let r1 = RecurGrams::from_text("你好");
+        let r2 = RecurGrams::from_text("我想");
+        check(&mut cache, &vs_segs, "<s>", End::Eos, None, true, 0, Some((&r1, 1)), false, "flypy-fuzzy0");
+        check(&mut cache, &vs_segs, "<s>", End::Eos, None, true, 1, Some((&r1, 1)), false, "flypy-fuzzy1");
+        check(&mut cache, &vs_segs, "<s>", End::Eos, None, true, 1, Some((&r2, 2)), true, "flypy-colloq-recur2");
+        check(&mut cache, &vs_segs, "<s>", End::Eos, None, false, 1, Some((&r2, 2)), true, "flypy-demote-off");
+
+        // 5. Repeated `NoPath` growth on unmapped syllables must return `NoPath` cleanly without slice panics.
+        let tiny_lex = Arc::new(Lexicon::parse("ㄚ 啊 -1.0\n").unwrap());
+        let tiny_capped = CappedLexicon::new(tiny_lex, "", &lm, None).unwrap();
+        let mut zcache = ZhuyinDecodeCache::default();
+        assert_eq!(
+            decode_segment_fuzzy_cached(&tiny_capped, &["ㄋㄧˇ".into()], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, None, None, &mut zcache).unwrap_err(),
+            Error::NoPath { len: 1 }
+        );
+        assert_eq!(
+            decode_segment_fuzzy_cached(&tiny_capped, &["ㄋㄧˇ".into(), "ㄏㄠˇ".into()], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, None, None, &mut zcache).unwrap_err(),
+            Error::NoPath { len: 2 }
+        );
+        let mut tcache = TonelessDecodeCache::default();
+        assert_eq!(
+            decode_segment_toneless_cached(&tiny_capped, &segs[..1], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, false, &mut tcache).unwrap_err(),
+            Error::NoPath { len: 1 }
+        );
+        assert_eq!(
+            decode_segment_toneless_cached(&tiny_capped, &segs[..2], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, false, &mut tcache).unwrap_err(),
+            Error::NoPath { len: 2 }
         );
     }
 }
