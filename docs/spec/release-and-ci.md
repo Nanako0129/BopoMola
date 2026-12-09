@@ -47,6 +47,7 @@
 | `core (cli)`、`core (share)`、`core (rest)` | xcode-27（macOS） | 下載並核對模型；`core` 與 `cli` 套件的 release 測試分三片（§3.1）；PR 只改 `macos/` 或 Windows 的資料夾時略過（§1.2） | 各 45 分 |
 | `debug` | ubuntu-24.04 | 下載並核對模型；`cargo build --locked -p core --examples`；`cargo test --locked -p core --lib --bins` 與 `--doc`；`cargo test --locked -p cli --lib --bins`；`cargo test --locked -p shanjie-win-proto`；八個 Windows crate 的 release 測試；評測 CLI 的 release 建置與六份 rowstats（Windows 比對的 Linux 側） | 30 分 |
 | `debug-tests (1)`、`debug-tests (2)` | ubuntu-24.04 | 下載並核對模型；`core/tests/*.rs`（debug）分兩片（§3.2） | 各 45 分 |
+| `linux-engine` | ubuntu-24.04 | 下載並核對模型；裝 ibus、gir1.2-ibus-1.0、python3-gi、dbus-bin、dbus-daemon；`cargo test --locked -p bopomola-engine`；`bopomola-engine` 的 release 建置；不碰桌面的 IBus 按鍵 E2E（`linux/engine/e2e/e2e.sh`，`docs/spec/linux.md` §6）；`run=false` 時略過 | 30 分 |
 | `windows` | windows-2025 | 見 §3.3；`needs: changes`，和其他 job 同時開跑 | 45 分 |
 | `windows-tests (1)`、`windows-tests (2)` | windows-2025 | 下載並核對模型；`core/tests/*.rs`（release）分兩片，與 `windows` 並行（§3.3） | 各 45 分 |
 | `windows-msi (x64)`、`windows-msi (arm64)` | windows-2025 | 正式版身分的測試（`x64`）；分架構建 Windows 安裝程式（MSI 三份，另建 `bopomola-<版本>-<架構>-setup.exe`）並核對；見 §3.7；`needs: changes`，`run=false` 時略過，與 `windows` 並行 | 各 60 分 |
@@ -62,7 +63,7 @@
 
 ### 2.1 工具鏈
 
-- 每個跑 cargo 的 job（`core`、`debug`、`debug-tests`、`windows`、`windows-tests`、`windows-msi`、`python`、`swift`、`shell`）都有同一個 `dtolnay/rust-toolchain` 步驟，`toolchain: 1.97.1`；action 本身釘在 master 的一個 commit（它的 `stable` 分支每次合併都重生）。`swift` 的這一步另外用 `targets` 輸入裝 `aarch64-apple-ios` 與 `aarch64-apple-ios-sim`（§3.5 的 iOS 檢查）。
+- 每個跑 cargo 的 job（`core`、`debug`、`debug-tests`、`windows`、`windows-tests`、`windows-msi`、`python`、`swift`、`shell`、`linux-engine`）都有同一個 `dtolnay/rust-toolchain` 步驟，`toolchain: 1.97.1`；action 本身釘在 master 的一個 commit（它的 `stable` 分支每次合併都重生）。`swift` 的這一步另外用 `targets` 輸入裝 `aarch64-apple-ios` 與 `aarch64-apple-ios-sim`（§3.5 的 iOS 檢查）。
 - repo 沒有 `rust-toolchain` 檔，工具鏈只靠這一步固定。理由：評測分數要與 Python 參考實作的 golden 逐位元組相同，編譯器的程式碼生成變動曾讓一個分數差 1 ulp（`powf` 被降成 `exp10`）。
 - `release.yml` 的 `build` 與 `build-windows` 都用同一個版本與同一個 action；改版本要兩個檔一起改。
 - 工作區的 debug 測試用 `[profile.test] opt-level = 1`（`Cargo.toml`），保留 debug assertions 與整數溢位檢查；完全不最佳化時，逐鍵的預測掃描讓 dev302 重播超過 job 上限（當時 20 分鐘；重播現在在 `debug-tests`，每片 45 分鐘）。
