@@ -324,13 +324,34 @@ fn the_table_comes_with_the_data_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What ships: the constants are a cell of the registered grid, and when data/lexicon/english.tsv exists it parses and fits 2,000,000 bytes.
+/// What ships: the constants are a cell of the registered grid, and when data/lexicon/english.tsv exists it parses and fits 6,000,000 bytes.
 #[test]
 fn the_data_folder_decides_what_ships() {
     assert!([1.0, 2.0, 3.0].contains(&THETA) && [1.0, 1.5, 2.0].contains(&KAPPA) && [0.0, 3.0].contains(&KAPPA_DUP) && KAPPA_REV == 2.0);
     match std::fs::read_to_string(root().join("data/lexicon/english.tsv")) {
-        Ok(t) => assert!(t.len() <= 2_000_000 && AutoTable::parse(&t).is_some(), "data/lexicon/english.tsv must parse and fit"),
+        Ok(t) => assert!(t.len() <= 6_000_000 && AutoTable::parse(&t).is_some(), "data/lexicon/english.tsv must parse and fit"),
         Err(e) => assert!(e.kind() == std::io::ErrorKind::NotFound),
+    }
+}
+
+/// docs/spec/english-mixed.md §16.5: every word of the two CC0 lists (data/english-brands.txt, data/english-programming.txt; the part above
+/// `# excluded`) is an E row of the shipped table, and the lists hold at least their minimums (1,337 brands and abbreviations, 3,000 programming words).
+#[test]
+fn every_word_of_the_two_lists_is_an_e_row() {
+    let table = std::fs::read_to_string(root().join("data/lexicon/english.tsv")).unwrap();
+    let e: std::collections::HashSet<&str> = table.lines().filter_map(|l| l.strip_prefix("E\t")).map(|l| l.split('\t').next().unwrap()).collect();
+    assert!(e.len() >= 200_000, "{} E rows", e.len());
+    for (path, minimum) in [("data/english-brands.txt", 1337), ("data/english-programming.txt", 3000)] {
+        let text = std::fs::read_to_string(root().join(path)).unwrap();
+        let words: Vec<&str> = text
+            .lines()
+            .take_while(|l| !l.starts_with("# excluded"))
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(|l| l.split('\t').next().unwrap())
+            .collect();
+        assert!(words.len() >= minimum, "{path}: {} words, at least {minimum}", words.len());
+        let missing: Vec<&&str> = words.iter().filter(|w| !e.contains(**w)).collect();
+        assert!(missing.is_empty(), "{path}: not E rows: {missing:?}");
     }
 }
 

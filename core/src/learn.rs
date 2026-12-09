@@ -411,6 +411,40 @@ impl Learner {
     pub fn has_reading(&self, reading: &[String]) -> bool {
         !self.index.is_empty() && self.index.contains_key(&reading_key(reading))
     }
+    /// Every record of `NEWWORD` (`(reading, word, decayed_weight)`), filtered to weight ≥ `ACTIVE`
+    /// when `active_only` is set, sorted heaviest first (ties by word). Used by toneless decoders.
+    pub fn new_word_entries(&self, today: i64, active_only: bool) -> Vec<(&[String], &str, f64)> {
+        if self.new_count == 0 {
+            return Vec::new();
+        }
+        let mut v: Vec<(&[String], &str, f64)> = self
+            .records
+            .iter()
+            .filter(|r| r.context == NEWWORD)
+            .filter_map(|r| {
+                let w = decayed(r, today);
+                (!active_only || w >= ACTIVE).then_some((r.reading.as_slice(), r.word.as_str(), w))
+            })
+            .collect();
+        v.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(b.1)));
+        v
+    }
+    /// Sentence-start contexts (`^>...`) recorded under `reading`, sorted and deduplicated.
+    pub fn sentence_start_contexts(&self, reading: &[String]) -> Vec<&str> {
+        let mut v: Vec<&str> = self
+            .index
+            .get(&reading_key(reading))
+            .map(|ix| {
+                ix.iter()
+                    .map(|&i| self.records[i].context.as_str())
+                    .filter(|c| c.starts_with(NEXT_PREFIX))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
     /// Every word recorded for `reading` under any key (decoding enumerates these beyond PER_KEY).
     pub fn words_of(&self, reading: &[String]) -> Vec<&str> {
         let mut v: Vec<&str> = self

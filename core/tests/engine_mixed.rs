@@ -996,6 +996,39 @@ fn a_nopredict_row_is_not_in_the_run_row() {
     assert_eq!(listed(&mut e).first().map(String::as_str), Some("A片"));
 }
 
+/// docs/spec/prediction.md §3.5: an English word marked `nopredict` in the shipped english.tsv (data/english-nopredict.txt) is no completion,
+/// and neither are its writings from the other two lists; unmarked words of the same start are listed as before. The G點 row of the mixed
+/// words is marked too: it is not in the row of `G`, and G + ㄉㄧㄢˇ still turns into G點.
+#[test]
+fn marked_english_words_are_no_completions() {
+    let listed_words: Vec<String> = std::fs::read_to_string(root().join("data/english-nopredict.txt"))
+        .unwrap()
+        .lines()
+        .map(|l| l.split('#').next().unwrap().trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let table = std::fs::read_to_string(root().join("data/lexicon/english.tsv")).unwrap();
+    let marked: Vec<&str> = table.lines().filter_map(|l| l.strip_prefix("E\t")).filter(|l| l.ends_with("\tnopredict")).map(|l| l.split('\t').next().unwrap()).collect();
+    let mut a = listed_words.clone();
+    a.sort();
+    let mut b: Vec<String> = marked.iter().map(|w| w.to_string()).collect();
+    b.sort();
+    assert!(!a.is_empty() && a == b, "the marked E rows are exactly the list");
+    let mut e = app_row_engine();
+    for (keys, banned, kept) in [("S-p o r", "porn", "port"), ("S-f u c", "fuck", "fuc"), ("S-s e x", "sexy", "sex")] {
+        e.reset(ResetMode::Discard);
+        let o = run(&mut e, keys);
+        let lower: Vec<String> = o.candidates.iter().map(|w| w.to_lowercase()).collect();
+        assert!(lower.iter().all(|w| !listed_words.contains(w)), "{keys}: a listed word is offered: {:?}", o.candidates);
+        assert!(!lower.contains(&banned.to_string()), "{keys}: {banned} is offered");
+        assert!(lower.iter().any(|w| w.starts_with(kept)) || lower.is_empty(), "{keys}: the unmarked words of the start stay: {:?}", o.candidates);
+    }
+    // G點: out of the row of G, still the automatic word.
+    e.reset(ResetMode::Discard);
+    assert!(!run(&mut e, "S-g").candidates.contains(&"G點".to_string()));
+    assert_eq!(run(&mut e, "2 u 0 3").preedit, "G點", "G + ㄉㄧㄢˇ is still the automatic word");
+}
+
 /// Choosing the first item (Tab, Enter), another by its digit, or by a click: the token, the row's syllables, the writing shown, nothing sent.
 #[test]
 fn choosing_from_the_run_row() {
@@ -1370,7 +1403,7 @@ fn timing_english_completions() {
         .filter_map(|l| l.strip_prefix("E\t"))
         .filter_map(|l| l.split_once('\t'))
         .filter(|(w, _)| w.bytes().all(|b| b.is_ascii_lowercase()))
-        .map(|(w, n)| (n.parse().unwrap(), w))
+        .map(|(w, n)| (n.split('\t').next().unwrap().parse().unwrap(), w)) // the count is the third field; a fourth (`nopredict`) may follow
         .collect();
     words.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     words.truncate(200);

@@ -75,6 +75,7 @@ final class ShanjieInputController: IMKInputController {
         switch action {
         case .layout(.standard): #selector(selectStandardLayout(_:))
         case .layout(.eten): #selector(selectEtenLayout(_:))
+        case .layout(.flypy): #selector(selectFlypyLayout(_:))
         case .clear: #selector(clearLearning(_:))
         case .toggleBackup: #selector(toggleLearningBackup(_:))
         case .toggleDemote: #selector(toggleDemote(_:))
@@ -96,6 +97,7 @@ final class ShanjieInputController: IMKInputController {
 
     @objc func selectStandardLayout(_ sender: Any?) { perform(.layout(.standard)) }
     @objc func selectEtenLayout(_ sender: Any?) { perform(.layout(.eten)) }
+    @objc func selectFlypyLayout(_ sender: Any?) { perform(.layout(.flypy)) }
     @objc func clearLearning(_ sender: Any?) { perform(.clear) }
     @objc func toggleLearningBackup(_ sender: Any?) { perform(.toggleBackup) }
     @objc func toggleDemote(_ sender: Any?) { perform(.toggleDemote) }
