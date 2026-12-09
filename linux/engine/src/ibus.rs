@@ -58,8 +58,9 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3).
-fn load_and_install() {
+/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3). Also the
+/// `--socket` entry's loading thread (LINUX-C4 §2.1 item 1).
+pub(crate) fn load_and_install() {
     // Mac rules with the McBopomofo punctuation layout unless the file says otherwise; `engine::load_with_settings` adds the
     // Linux punctuation table (the Windows one).
     let (s, stamp) = config::load();

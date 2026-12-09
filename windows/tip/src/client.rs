@@ -24,7 +24,6 @@ use crate::guard;
 use crate::leftctx;
 #[cfg(windows)]
 use crate::pipeio::{self, Pipe, ERR_BAD_DATA, ERR_TIMEOUT};
-#[cfg(windows)]
 use crate::poll::Asked;
 use crate::poll::{Late, Seq, PENDING_KEY_WINDOW_MS, POLL_MS};
 use crate::timing::{self, pending_key_ev};
@@ -33,7 +32,6 @@ use crate::timing::pass;
 #[cfg(windows)]
 use crate::token::{self, Facts};
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Key, Out, ServerMsg};
-#[cfg(windows)]
 use shanjie_win_proto::PollResult;
 #[cfg(windows)]
 use std::cell::RefCell;
@@ -573,7 +571,7 @@ fn cache_last_config(cfg: ClientConfig) {
 }
 
 impl ConnState {
-    fn send(&mut self, port: &mut impl ClientPort, m: &ClientMsg, deadline_ms: u64) -> Result<u64, u32> {
+    pub(crate) fn send(&mut self, port: &mut impl ClientPort, m: &ClientMsg, deadline_ms: u64) -> Result<u64, u32> {
         self.seq += 1;
         let mut f = proto::encode_client(self.seq, m).ok_or(ERR_BAD_DATA_CODE)?;
         let res = port.write_frame(&f, deadline_ms);
@@ -586,7 +584,7 @@ impl ConnState {
     /// The answer to the message `seq`. The late answer of a poll that timed out is dropped in front of it (`Late`); any other seq, a type this direction does
     /// not have (`T_PUSHED` among them) and an `Out` that fails the client's checks are malformed. A failure also says how many bytes of the message it
     /// stopped in had been read: 0 means the stream still stands at a message boundary.
-    fn answer_counted(&mut self, port: &mut impl ClientPort, seq: u64, deadline_ms: u64) -> Result<ServerMsg, (u32, usize)> {
+    pub(crate) fn answer_counted(&mut self, port: &mut impl ClientPort, seq: u64, deadline_ms: u64) -> Result<ServerMsg, (u32, usize)> {
         loop {
             let f = port.read_frame_counted(deadline_ms)?;
             let bad = (ERR_BAD_DATA_CODE, f.len());
@@ -650,7 +648,7 @@ impl ConnState {
         (o, keep)
     }
 
-    fn call_msg(&mut self, port: &mut impl ClientPort, m: ClientMsg) -> Result<(Out, bool), Step> {
+    pub(crate) fn call_msg(&mut self, port: &mut impl ClientPort, m: ClientMsg) -> Result<(Out, bool), Step> {
         let m = ZeroClientMsg(m);
         let deadline_ms = port.now_ms().saturating_add(REPLY_MS);
         let t0 = port.now_us();
@@ -1351,34 +1349,40 @@ pub fn poll(ctx: u64, acked: u64) -> Asked {
 #[cfg(windows)]
 fn poll_on(link: &mut Link, ctx: u64, acked: u64) -> Asked {
     let mut port = WinPort { pipe: &link.pipe, last: &mut link.last };
+    poll_conn(&mut link.core, &mut port, ctx, acked)
+}
+
+/// One `Poll` and its `Polled` on any `ClientPort` (the Windows pipe, the Linux socket of LINUX-C5): the body of `poll` without
+/// the thread's connection slot. Its failures are noted (event 62) but never counted by the circuit breaker.
+pub(crate) fn poll_conn(core: &mut ConnState, port: &mut impl ClientPort, ctx: u64, acked: u64) -> Asked {
     let deadline_ms = port.now_ms().saturating_add(POLL_MS);
     // A poll's failures are noted (event 62) but never counted by the circuit breaker: that is for keys.
-    let seq = match link.core.send(&mut port, &ClientMsg::Poll { ctx, snap: acked }, deadline_ms) {
+    let seq = match core.send(port, &ClientMsg::Poll { ctx, snap: acked }, deadline_ms) {
         Ok(seq) => seq,
         Err(e) => {
             port.diag_value(timing::EV_IO_FAILED, u64::from(e));
             return Asked::Failed;
         }
     };
-    match link.core.answer_counted(&mut port, seq, deadline_ms) {
+    match core.answer_counted(port, seq, deadline_ms) {
         Ok(ServerMsg::Polled(p)) => {
-            if p.config_gen != link.core.config.config_gen && !link.core.get_config_on(&mut port) {
+            if p.config_gen != core.config.config_gen && !core.get_config_on(port) {
                 return Asked::Failed;
             }
-            let pred_pending = !link.core.version_mismatch && p.pred_pending;
+            let pred_pending = !core.version_mismatch && p.pred_pending;
             match p.what {
                 PollResult::Snapshot { snap, mut out } => {
-                    if !poll_snapshot_allowed(link.core.config.layout, &out) {
+                    if !poll_snapshot_allowed(core.config.layout, &out) {
                         return Asked::Failed;
                     }
-                    if link.core.version_mismatch {
+                    if core.version_mismatch {
                         sanitize_mismatched_out(&mut out);
                     }
                     Asked::Snapshot { snap, out, pending: p.pending, pred_pending }
                 }
                 PollResult::Idle => Asked::Idle { pending: p.pending, pred_pending },
                 PollResult::Running => {
-                    if link.core.version_mismatch && !p.pending {
+                    if core.version_mismatch && !p.pending {
                         Asked::Idle { pending: false, pred_pending: false }
                     } else {
                         Asked::Running
@@ -1387,12 +1391,12 @@ fn poll_on(link: &mut Link, ctx: u64, acked: u64) -> Asked {
             }
         }
         Ok(m) => {
-            refused(&m);
+            port.on_refused(&m);
             Asked::Failed
         }
         Err((code, read)) => {
             port.diag_value(timing::EV_IO_FAILED, u64::from(code));
-            if code == ERR_TIMEOUT && link.core.late.timed_out(seq, read) {
+            if code == ERR_TIMEOUT_CODE && core.late.timed_out(seq, read) {
                 Asked::TimedOut
             } else {
                 Asked::Failed
