@@ -310,20 +310,20 @@ fn normalize_process_priority() -> HostPrioReadback {
 }
 
 const PREFETCH_MAX_BYTES: u64 = 256 * 1024 * 1024;
-const PREFETCH_FILES: [&str; 8] = [
+const PREFETCH_BASE_FILES: [&str; 6] = [
     r"lexicon\lexicon-core.sjlx",
     r"lm\bigram.sjlm",
     r"lm\classes.sjc",
     r"lm\kn.sjkn",
-    r"lm\trigram.sjt3",
-    r"lm\trigram-chat.sjt3",
     r"lm\tinylm.sjtl",
     r"lm\colloquial.sjlm",
 ];
 
-fn prefetch_models(dir: &Path) {
+fn prefetch_models(dir: &Path, profile_mode: u32) {
     let data = dir.join("data");
-    for rel in PREFETCH_FILES {
+    // TRIGRAM-SLIM-2A (A0a): prefetch only the initial profile's trigram table (2 = forced formal; 0/1 start in chat).
+    let active_tri = if profile_mode == 2 { r"lm\trigram.sjt3" } else { r"lm\trigram-chat.sjt3" };
+    for rel in PREFETCH_BASE_FILES.into_iter().chain(std::iter::once(active_tri)) {
         let path = data.join(rel);
         let Ok(f) = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(&path) else {
             continue;
@@ -360,9 +360,9 @@ fn prefetch_models(dir: &Path) {
     }
 }
 
-fn spawn_prefetch_models(dir: PathBuf) {
+fn spawn_prefetch_models(dir: PathBuf, profile_mode: u32) {
     let _ = std::thread::Builder::new().name("prefetch".into()).spawn(move || {
-        guard::run((), || prefetch_models(&dir));
+        guard::run((), || prefetch_models(&dir, profile_mode));
     });
 }
 
@@ -418,7 +418,7 @@ pub fn run(launch: Launch) -> ! {
     engine::install_with_learning(e, &initial.settings, learning_dir);
     let _ = engine::set_update_avail(initial_update_avail);
     timing::record(timing::EV_LOAD, t0, t1);
-    spawn_prefetch_models(dir.clone());
+    spawn_prefetch_models(dir.clone(), initial.settings.profile_mode);
     crate::update_sched::spawn(dir.clone());
     settings_reg::spawn_watcher(dir, shared, initial.settings, initial_update_avail);
     loop {

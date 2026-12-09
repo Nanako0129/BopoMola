@@ -3184,7 +3184,7 @@ impl Engine {
         // The model is read first, then `install_lm` reads the small files; every failure is the same `LoadFailed` and the state is set at the end only.
         #[cfg(feature = "phase-timing")]
         crate::phase::lap_reset();
-        let lm = Lm::load(path).map_err(|_| EngineError::LoadFailed)?;
+        let lm = Lm::load_for_profile(path, self.profile).map_err(|_| EngineError::LoadFailed)?;
         crate::lap!("lm_load");
         let r = self.install_lm(Arc::new(lm), None);
         crate::lap!("install_rest");
@@ -3195,6 +3195,7 @@ impl Engine {
     /// the prediction index and the caches. Failure leaves the previous state.
     fn install_lm(&mut self, lm: Arc<Lm>, shared: Option<&Shared>) -> Result<(), EngineError> {
         self.invalidate();
+        lm.ensure_tri(self.profile).map_err(|_| EngineError::LoadFailed)?;
         let dir = self.data_dir.as_ref().ok_or(EngineError::LoadFailed)?;
         let demote = std::fs::read_to_string(dir.join("demote.tsv")).map_err(|_| EngineError::LoadFailed)?;
         let demote = Demote::parse(&demote).ok_or(EngineError::LoadFailed)?;
@@ -4499,9 +4500,14 @@ impl Engine {
         self.clear_shadow();
     }
 
-    /// Switch the profile (default chat; remembered even before a model is loaded), recompute the
-    /// composition and return the snapshot. On a decode failure the engine resets itself.
+    /// Switch the profile (default chat; remembered even before a model is loaded), lazily mapping the target
+    /// profile's trigram table if deferred (TRIGRAM-SLIM-2A), recompute the composition and return the snapshot.
+    /// If lazy trigram loading fails, returns `EngineError::LoadFailed` and leaves the previous profile and
+    /// composition untouched. On a decode failure the engine resets itself.
     pub fn set_profile(&mut self, profile: Profile) -> Result<Output, EngineError> {
+        if let Some(st) = &self.lm {
+            st.lm.ensure_tri(profile).map_err(|_| EngineError::LoadFailed)?;
+        }
         self.setting_changed();
         self.invalidate();
         self.profile = profile;
@@ -4512,6 +4518,16 @@ impl Engine {
             return Err(e);
         }
         self.handled()
+    }
+
+    /// Whether the loaded LM currently has `profile`'s trigram table mapped/loaded (`false` if no LM, absent, or still deferred).
+    pub fn tri_loaded(&self, profile: Profile) -> bool {
+        self.lm.as_ref().is_some_and(|st| st.lm.tri_loaded(profile))
+    }
+
+    /// Whether the loaded LM still has `profile`'s trigram table deferred (unopened and unmapped).
+    pub fn tri_deferred_pending(&self, profile: Profile) -> bool {
+        self.lm.as_ref().is_some_and(|st| st.lm.tri_deferred_pending(profile))
     }
 
     /// How many times the composition was decoded since the engine was made (a test hook: a key that freezes the head of a long stretch

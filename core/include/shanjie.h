@@ -183,7 +183,12 @@ int32_t shanjie_engine_key(ShanjieEngine *engine, ShanjieKey key, ShanjieOutput 
 int32_t shanjie_engine_pick(ShanjieEngine *engine, uint32_t index, ShanjieOutput **out);
 int32_t shanjie_engine_reset(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // mode 0 commit what is shown (unfinished zhuyin included, like ENTER; an open English run goes out in its writing, docs/spec/english-mixed.md §4.4, like ENTER too) then clear, 1 discard, 2 drop the unfinished syllable (every unfinished unit of the abbreviation composer, what ESC clears under rule 12) and then as mode 0 ("" when there was nothing else); any other value returns 2
 void    shanjie_output_free(ShanjieOutput *output);
-// S2c (docs/spec/c-abi.md)
+// S2c / TRIGRAM-SLIM-2A (docs/spec/c-abi.md, docs/spec/models.md §2.2, §3.4):
+//   load_lm maps and verifies the active profile's optional trigram table beside bigram.sjlm (chat: trigram-chat.sjt3,
+//   formal: trigram.sjt3) and defers the inactive profile's table until shanjie_engine_set_profile switches to it.
+//   set_profile returns 0 with a snapshot (handled 1, commit ""), 1 NULL, 2 profile > 1 (state unchanged), 3 if lazy-loading
+//   the target profile's trigram table fails (*out is NULL; previous profile and composition stay intact without resetting the
+//   engine), or 4 internal (engine reset).
 int32_t shanjie_engine_load_lm(ShanjieEngine *engine, const char *path);               // does not change the current display
 int32_t shanjie_engine_set_profile(ShanjieEngine *engine, uint32_t profile, ShanjieOutput **out); // 0 chat (default), 1 formal; recomputes and returns a snapshot (handled 1, commit "")
 // sw (docs/spec/decoder.md §2.4): set_demote 0 or 1 (2 otherwise, state unchanged), like

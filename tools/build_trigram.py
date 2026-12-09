@@ -1,6 +1,7 @@
-"""SJT30001 trigram table (docs/spec/decoder.md §3.4; layout in reference/proto/trigram.py): rebind a table to another bigram model, or write one from counts.
+"""SJT30001 / SJT30002 trigram table (docs/spec/decoder.md §3.4; layout in reference/proto/trigram.py): rebind, convert, or write from counts.
 
-python3 tools/build_trigram.py --src-lm B0.sjlm --tri IN.sjt3 --dst-lm V6.sjlm --out OUT.sjt3
+python3 tools/build_trigram.py --src-lm B0.sjlm --tri IN.sjt3 --dst-lm V6.sjlm --out OUT.sjt3 [--format {v1,v2}]
+python3 tools/build_trigram.py --convert-v2 --tri IN.sjt3 --out OUT.sjt3
 
 Remap: every context word (u, v) and next word w goes SRC id -> word string -> DST id; ctx_key = u * V_dst + v is recomputed, contexts are re-sorted by key
 and next ids by id inside a context. Counts and pre-prune totals are copied. The header gets V_dst and the SHA-256 of the DST file (the binding the loaders
@@ -11,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import struct
 import sys
 
 import numpy as np
@@ -40,7 +42,7 @@ def drop_words(t, keep):
     return {**t, "key": t["key"][ctx_ok], "tot": t["tot"][ctx_ok], "off": off, "nxt": t["nxt"][ent_ok], "cnt": t["cnt"][ent_ok]}
 
 
-def remap(src_lm, tri, dst_lm, drop_missing=False):
+def remap(src_lm, tri, dst_lm, drop_missing=False, version=1):
     """bytes of the SRC .sjlm, the SRC-bound .sjt3 and the DST .sjlm -> (bytes of the DST-bound .sjt3, V_src, V_dst).
     drop_missing: SRC words absent from DST are dropped with drop_words (SJ-LM-7 stage measurements: an old table on a new vocabulary)
     instead of stopping."""
@@ -78,10 +80,10 @@ def remap(src_lm, tri, dst_lm, drop_missing=False):
         raise ValueError("entry collision after remapping")
     off = np.concatenate(([0], np.cumsum(n_ent[order]))).astype(np.uint32)
     return trigram.write_tri({"V": len(dv), "D": t["D"], "model_sha": hashlib.sha256(dst_lm).digest(), "key": key, "tot": t["tot"][order],
-                              "off": off, "nxt": nxt[o].astype(np.uint32), "cnt": cnt[o]}), len(sv), len(dv)
+                              "off": off, "nxt": nxt[o].astype(np.uint32), "cnt": cnt[o]}, version=version), len(sv), len(dv)
 
 
-def from_counts(entries, totals, lm_bytes, D=trigram.D_TRI):
+def from_counts(entries, totals, lm_bytes, D=trigram.D_TRI, version=1):
     """A table bound to `lm_bytes` from {(u, v, w): count} (words as strings) and {(u, v): pre-prune total}. Every context needs a total no smaller
     than the sum of its kept counts (the loaders reject a table where it is)."""
     vocab = vocab_of(lm_bytes)
@@ -98,27 +100,87 @@ def from_counts(entries, totals, lm_bytes, D=trigram.D_TRI):
     for k in keys:
         off.append(off[-1] + len(ctx[k]))
     return trigram.write_tri({"V": V, "D": D, "model_sha": hashlib.sha256(lm_bytes).digest(), "key": keys, "tot": tot, "off": off,
-                              "nxt": [w for k in keys for w in sorted(ctx[k])], "cnt": [ctx[k][w] for k in keys for w in sorted(ctx[k])]})
+                              "nxt": [w for k in keys for w in sorted(ctx[k])], "cnt": [ctx[k][w] for k in keys for w in sorted(ctx[k])]},
+                             version=version)
+
+
+def _verify_v2_parity(src, out_bytes):
+    """Read back an SJT30002 payload and verify bit-exact equality with `src`."""
+    dst = trigram.read_tri(out_bytes)
+    if dst["version"] != 2:
+        raise ValueError("converted table is not SJT30002")
+    if (dst["V"] != src["V"] or struct.pack("<d", dst["D"]) != struct.pack("<d", src["D"])
+            or dst["model_sha"] != src["model_sha"] or dst["C"] != src["C"] or dst["E"] != src["E"]):
+        raise ValueError("SJT30002 self-verification header mismatch")
+    for k in ("key", "tot", "off", "nxt", "cnt"):
+        if not np.array_equal(dst[k], src[k]):
+            raise ValueError(f"SJT30002 self-verification mismatch in {k}")
+    if src.get("version") == 2:
+        if not np.array_equal(dst["hi_idx"], src["hi_idx"]) or dst["hi_back"].tobytes() != src["hi_back"].tobytes():
+            raise ValueError("SJT30002 self-verification mismatch in hi_back")
+    return dst
+
+
+def convert_v2(tri_bytes):
+    """Convert SJT30001 (or SJT30002) bytes to SJT30002, self-verifying bit-exact parity before returning."""
+    src = trigram.read_tri(tri_bytes)
+    out = trigram.write_tri_v2(src)
+    _verify_v2_parity(src, out)
+    return out
+
+
+def _write_atomic(out_path, data):
+    # Temp file + fsync + rename: a core process may have the old table mapped, and rewriting it in place would corrupt or SIGBUS that mapping.
+    tmp = f"{out_path}.tmp{os.getpid()}"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, out_path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for a in ("src-lm", "tri", "dst-lm", "out"):
-        ap.add_argument("--" + a, required=True)
+    ap.add_argument("--convert-v2", action="store_true", help="convert an SJT30001 (or SJT30002) table directly to SJT30002")
+    ap.add_argument("--src-lm")
+    ap.add_argument("--tri", required=True)
+    ap.add_argument("--dst-lm")
+    ap.add_argument("--out", required=True)
     ap.add_argument("--drop-missing", action="store_true", help="drop SRC words absent from DST (and their contexts and entries) instead of stopping")
+    ap.add_argument("--format", choices=("v1", "v2"), default=None, help="output trigram format version (default: v1)")
     a = ap.parse_args(argv)
     rd = lambda p: open(p, "rb").read()
+    if a.convert_v2:
+        if a.src_lm is not None or a.dst_lm is not None or a.drop_missing:
+            ap.error("--convert-v2 cannot be combined with --src-lm, --dst-lm, or --drop-missing")
+        if a.format == "v1":
+            ap.error("--convert-v2 cannot be used with --format v1")
+        try:
+            out = convert_v2(rd(a.tri))
+            t = trigram.read_tri(out)
+        except (ValueError, AssertionError) as e:
+            sys.exit(f"error: {e}")
+        _write_atomic(a.out, out)
+        print(json.dumps({"format": "SJT30002", "V": t["V"], "contexts": t["C"], "entries": t["E"],
+                          "out_bytes": len(out), "out_sha256": hashlib.sha256(out).hexdigest()}))
+        return
+
+    if not a.src_lm or not a.dst_lm:
+        ap.error("--src-lm and --dst-lm are required unless --convert-v2 is set")
+    version = 2 if a.format == "v2" else 1
     try:
-        out, vs, vd = remap(rd(a.src_lm), rd(a.tri), rd(a.dst_lm), a.drop_missing)
+        out, vs, vd = remap(rd(a.src_lm), rd(a.tri), rd(a.dst_lm), a.drop_missing, version=version)
+        t = trigram.read_tri(out)
     except (ValueError, AssertionError) as e:
         sys.exit(f"error: {e}")
-    # Temp file + rename: a core process may have the old table mapped, and rewriting it in place would corrupt or SIGBUS that mapping.
-    tmp = f"{a.out}.tmp{os.getpid()}"
-    with open(tmp, "wb") as f:
-        f.write(out)
-    os.replace(tmp, a.out)
-    t = trigram.read_tri(out)
-    print(json.dumps({"contexts": len(t["key"]), "entries": len(t["nxt"]), "V_src": vs, "V_dst": vd, "out_sha256": hashlib.sha256(out).hexdigest()}))
+    _write_atomic(a.out, out)
+    print(json.dumps({"contexts": len(t["key"]), "entries": len(t["nxt"]), "V_src": vs, "V_dst": vd,
+                      "format": f"SJT3000{version}", "out_sha256": hashlib.sha256(out).hexdigest()}))
 
 
 if __name__ == "__main__":
