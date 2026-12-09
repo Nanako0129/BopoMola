@@ -1,0 +1,42 @@
+#!/usr/bin/make -f
+# bopomola-engine (LINUX-C9a §2.1, docs/spec/linux.md §7). packaging/linux/build.sh copies this folder to the root of a build copy made
+# from `git archive` plus the vendored crates, writes debian/changelog (the package version) and fills @DATA_ABI@ in debian/control.
+# Every debhelper step that would guess a build system is overridden: the repository's Makefile (whose first target is a `cargo build`
+# without --offline) is never run, and neither is `cargo test` (the tests run in ci.yml). The build runs with no network.
+
+VERSION := $(shell dpkg-parsechangelog -SVersion)
+ENGINE := /usr/libexec/bopomola/bopomola-engine
+CARGO_CONFIG := --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'
+# The engine prints this for --version and the component and the package carry it (§2.2 item 7).
+export BOPOMOLA_VERSION := $(VERSION)
+# No build path in the binary (§2.2 item 8); vendored sources sit under the build copy too.
+export RUSTFLAGS := --remap-path-prefix=$(CURDIR)=/build
+
+%:
+	dh $@
+
+override_dh_auto_clean override_dh_auto_configure override_dh_auto_test override_dh_dwz:
+	@:
+
+override_dh_auto_build:
+	cargo build --release --locked --offline -p bopomola-engine $(CARGO_CONFIG)
+	# The crates linked into the engine with their licences (no local path: the workspace crates are this package's).
+	cargo tree --locked --offline -p bopomola-engine -e normal,build --prefix none --format '{p} {l}' $(CARGO_CONFIG) \
+	  | sed 's/ (\*)$$//' | grep -v ' (/' | LC_ALL=C sort -u > debian/vendored-crates.txt
+	test -s debian/vendored-crates.txt
+	sed -e 's|@ENGINE@|$(ENGINE)|' -e 's|<version>0.0.0</version>|<version>$(VERSION)</version>|' \
+	  linux/engine/data/bopomola.xml.in > debian/bopomola.xml
+	grep -qF '<version>$(VERSION)</version>' debian/bopomola.xml
+	! grep -q '@[A-Za-z_]*@' debian/bopomola.xml
+
+override_dh_auto_install:
+	install -Dm0755 target/release/bopomola-engine debian/bopomola-engine$(ENGINE)
+	install -Dm0644 debian/bopomola.xml debian/bopomola-engine/usr/share/ibus/component/bopomola.xml
+	install -Dm0644 debian/vendored-crates.txt debian/bopomola-engine/usr/share/doc/bopomola-engine/vendored-crates.txt
+
+# Stripped, and no -dbgsym package (§2.2 item 9: debug symbols are not produced for upload).
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
+
+override_dh_compress:
+	dh_compress -Xvendored-crates.txt

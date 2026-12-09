@@ -1,0 +1,33 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: BopoMola
+Source: https://github.com/Nanako0129/BopoMola
+Comment: The per-file sources and attributions are in /usr/share/doc/bopomola-data/LICENSES/: CC-BY-SA-4.0-attribution.txt
+ (the same attribution file as the macOS app's), data.md (every data file, its source and licence), colloquial-attribution.tsv,
+ and the notices of the sources: McBopomofo-MIT.txt, name-suggestion-index-BSD-3-Clause.txt, ESDB-Copyright.txt,
+ Linguist-MIT.txt, Homebrew-BSD-2-Clause.txt, GoogleBooksNgram-CC-BY-3.0.txt, MOE-dict-revised-terms.txt and
+ MOE-dict-concised-terms.txt. The program licence is LICENSE (Apache-2.0).
+
+Files: *
+Copyright: BopoMola contributors; Wikipedia, Wiktionary and Fandom contributors; CC-CEDICT contributors (MDBG); the other sources named in LICENSES/CC-BY-SA-4.0-attribution.txt
+License: CC-BY-SA-4.0
+Comment: The models (data/lm), the lexicon files and the word packs that CC-BY-SA-4.0-attribution.txt lists. The beauty pack
+ (data/packs/beauty-*) is CC0; the medical and IT+AI packs also use data under the Open Government Data License v1
+ (https://data.gov.tw/license); some lexicon rows use headwords of the Ministry of Education's dictionaries under
+ CC BY-ND 3.0 Taiwan (MOE-dict-revised-terms.txt, MOE-dict-concised-terms.txt).
+
+Files: data/lexicon/mcbpmf-data.txt
+Copyright: The McBopomofo authors
+License: MIT
+
+Files: LICENSES/*
+Copyright: The respective authors named in each file
+License: various
+ Each file is the notice or licence of one source, reproduced whole.
+
+License: CC-BY-SA-4.0
+ Creative Commons Attribution-ShareAlike 4.0 International,
+ https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+License: MIT
+ The full text with its copyright line is in
+ /usr/share/doc/bopomola-data/LICENSES/McBopomofo-MIT.txt.
