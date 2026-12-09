@@ -1036,9 +1036,9 @@ public final class Shell {
     var englishRawPreeditEnabled: Bool { englishEnabled && englishOn && !abbreviationOn }
     /// The four fuzzy sound-pair checkboxes: disabled in Pinyin, which has built-in tolerant fuzzy matching (`effective_fuzzy_for` == 0).
     var fuzzySoundEnabled: Bool { mode != .pinyin }
-    /// 從游標右側選字 changes zhuyin composition only; pinyin mode keeps its own candidate row, so the toggle is greyed there (the value is
-    /// kept; docs/spec/keys-and-composition.md §6.1).
-    var candidateForwardEnabled: Bool { mode != .pinyin }
+    /// 從游標右側選字 changes Zhuyin composition only (`standard` / `eten`); Flypy and Pinyin keep their own candidate rows,
+    /// so the toggle is greyed there (the value is kept; docs/spec/keys-and-composition.md §6.1).
+    var candidateForwardEnabled: Bool { mode != .flypy && mode != .pinyin }
     /// The adjacent-key checkbox of 模糊輸入: the core's neighbour table is the standard layout's keyboard, so bit 4 does nothing
     /// in Eten, Flypy, or Pinyin and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
     var fuzzyAdjacentEnabled: Bool { mode == .standard }
