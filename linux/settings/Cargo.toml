@@ -1,0 +1,20 @@
+[package]
+name = "bopomola-settings"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# docs/spec/linux.md §8 (LINUX-C7 §2.1): the Linux settings program. Not a member of the repository's cargo workspace (it is in
+# the root Cargo.toml's `exclude`, with its own Cargo.lock): the Mac has no GTK and `make test-rust` builds the whole
+# workspace. Built and tested only on Linux CI (ubuntu-24.04; the ubuntu:22.04 and debian:12 containers only build it).
+#
+# Versions: gtk4-rs 0.11 and libadwaita-rs 0.9 need only GTK >= 4.0, libadwaita >= 1.0, GLib >= 2.56, Pango >= 1.40,
+# cairo >= 1.14, gdk-pixbuf >= 2.36.8 and graphene >= 1.10 (their -sys crates' `package.metadata.system-deps`); the features
+# below raise that to GTK 4.6 and libadwaita 1.1 (Ubuntu 22.04) and nothing newer, so one build serves 22.04, Debian 12
+# (libadwaita 1.2.2) and current releases. Rust >= 1.92 (gtk4 0.11's rust-version).
+
+[dependencies]
+bopomola-settings-file = { path = "../settings-file" }
+shanjie-win-proto = { path = "../../windows/proto" }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_6"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_1"] }

@@ -1,5 +1,8 @@
 [workspace]
-members = ["core", "cli", "linux/engine", "windows/proto", "windows/host", "windows/tip", "windows/settings", "windows/installer-ca", "windows/setup-ui", "windows/maintain", "windows/setup"]
+members = ["core", "cli", "linux/engine", "linux/settings-file", "windows/proto", "windows/host", "windows/tip", "windows/settings", "windows/installer-ca", "windows/setup-ui", "windows/maintain", "windows/setup"]
+# linux/settings (gtk4-rs, libadwaita) has its own Cargo.lock and builds only on Linux (LINUX-C7 §2.1): not a member, so
+# `cargo test` here never needs GTK.
+exclude = ["linux/settings"]
 resolver = "2"
 
 [profile.release]

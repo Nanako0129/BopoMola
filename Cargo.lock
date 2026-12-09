@@ -168,10 +168,19 @@ dependencies = [
 name = "bopomola-engine"
 version = "0.0.0"
 dependencies = [
+ "bopomola-settings-file",
  "core",
  "libc",
  "shanjie-win-proto",
  "zbus",
+]
+
+[[package]]
+name = "bopomola-settings-file"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "shanjie-win-proto",
 ]
 
 [[package]]

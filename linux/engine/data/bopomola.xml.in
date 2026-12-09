@@ -20,6 +20,10 @@
       <rank>0</rank>
       <layout>us</layout>
       <symbol>解</symbol>
+      <!-- docs/spec/linux.md §8: the settings program (an IBusEngineDesc property); ibus-setup and GNOME's input source
+           settings button run it. The final path is the package's (LINUX-C9a2); linux/settings tests that it matches the
+           desktop files. -->
+      <setup>/usr/libexec/bopomola/bopomola-settings</setup>
     </engine>
   </engines>
 </component>
