@@ -16,6 +16,7 @@ Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Typed text app
 strings), never from the engine. Signals go only to the worker PIDs this test read from the supervisor's children.
 """
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -244,11 +245,25 @@ def second_engine():
     return 0 if failures == 0 else 1
 
 
+
+def ibus_version():
+    """The installed IBus version. The typelib has no get_*_version functions (AttributeError on ubuntu-24.04 CI), so try the
+    MAJOR_VERSION/MINOR_VERSION/MICRO_VERSION constants of ibusversion.h, else parse `/usr/bin/ibus version` ("IBus 1.5.29")."""
+    try:
+        return (int(IBus.MAJOR_VERSION), int(IBus.MINOR_VERSION), int(IBus.MICRO_VERSION))
+    except AttributeError:
+        out = subprocess.run(["/usr/bin/ibus", "version"], capture_output=True, text=True, timeout=10, check=True).stdout
+        m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+        if not m:
+            raise SystemExit("cannot read the IBus version from %r" % out)
+        return tuple(int(x) for x in m.groups())
+
+
 def main():
     IBus.init()
     if "--second" in sys.argv:
         return second_engine()
-    version = (IBus.get_major_version(), IBus.get_minor_version(), IBus.get_micro_version())
+    version = ibus_version()
     print("IBus %d.%d.%d" % version, flush=True)
     check("IBus purpose and hint numbers match privacy.rs",
           (int(IBus.InputPurpose.PASSWORD), int(IBus.InputPurpose.PIN), int(IBus.InputHints.PRIVATE)) == (8, 9, 2048))
