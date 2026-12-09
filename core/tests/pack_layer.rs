@@ -571,7 +571,7 @@ fn all_masks(r: &Real) -> Vec<String> {
     })
 }
 
-/// PACK-DUP (docs/spec/lexicon-and-packs.md §1.2), (b) and (c): the shipped packs copied to a temporary folder, with the medical file given a row of
+/// PACK-DUP (docs/spec/lexicon-and-packs.md §1.1), (b) and (c): the shipped packs copied to a temporary folder, with the medical file given a row of
 /// the anime pack's first (reading, word) scored 2.0 higher. The plain join fails to build; with the dedupe the anime row stays, every mask of the
 /// two passes the seven comparisons of `check_mask`, and the word's capped score is the anime pack's alone through the engine's route and the CLI's.
 #[test]
@@ -579,7 +579,15 @@ fn all_masks(r: &Real) -> Vec<String> {
 fn a_row_shared_by_the_anime_and_medical_packs_reads_as_the_anime_pack_alone() {
     let r = real();
     let src = root().join("data/packs");
-    let tmp = std::env::temp_dir().join(format!("shanjie-pack-layer-dup-{}", std::process::id()));
+    // Removed when the guard drops, also when an assertion or an unwrap below fails.
+    struct TmpDir(PathBuf);
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let guard = TmpDir(std::env::temp_dir().join(format!("shanjie-pack-layer-dup-{}", std::process::id())));
+    let tmp = guard.0.clone();
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     for (_, f) in PACK_FILES {
@@ -611,7 +619,7 @@ fn a_row_shared_by_the_anime_and_medical_packs_reads_as_the_anime_pack_alone() {
         (engine.best_lp_delta_with(&key, word, true), cli.best_lp_delta_with(&key, word, true))
     };
     let (alone, both) = (capped(PACK_ACG), capped(PACK_ACG | PACK_MEDICAL));
-    std::fs::remove_dir_all(&tmp).unwrap();
+    drop(guard);
     assert!(bad.is_empty(), "{} comparisons differ:\n{}", bad.len(), bad.join("\n"));
     assert!(alone.0.is_some() && alone == both, "{word}: anime alone {alone:?}, anime and medical {both:?}");
 }

@@ -1670,7 +1670,7 @@ pub fn read_packs_split(dir: &Path, mask: u32) -> Result<(String, usize), LoadEr
 }
 
 /// The enabled packs' files in reading order (`PACK_OOV` first, then `PACK_FILES` order), joined, with a row dropped when its (reading, word)
-/// is a row of a pack file read earlier (PACK-DUP, docs/spec/lexicon-and-packs.md §1.2): the pack read first keeps its row, so turning on a later
+/// is a row of a pack file read earlier (PACK-DUP, docs/spec/lexicon-and-packs.md §1.1): the pack read first keeps its row, so turning on a later
 /// pack never changes an earlier pack's rows. Kept as they are, for the layer to refuse as before: a repeat inside one file (`OverlayDuplicate`),
 /// a `colloq` row (`LayerColloqRow`), a `manual` row, and a row that does not parse (`BadOverlayRow`); rows are parsed by the layer's own
 /// `overlay_row`. Also returns the dropped rows' numbers (from 1) over the plain join, ascending, for `pack_row_site`. With no row dropped the

@@ -1,4 +1,4 @@
-//! PACK-DUP (docs/spec/lexicon-and-packs.md §1.2): two enabled packs whose files share a (reading, word) build; the pack read first keeps its
+//! PACK-DUP (docs/spec/lexicon-and-packs.md §1.1): two enabled packs whose files share a (reading, word) build; the pack read first keeps its
 //! row (`PACK_OOV` first, then `PACK_FILES` order) and the later row is dropped from the pack text before the layer is built.
 
 use core::engine::{load_lexicon_packs_detailed, read_packs_detailed, read_packs_split, PACK_ACG, PACK_FILES, PACK_IT, PACK_MEDICAL, PACK_MEME, PACK_OOV};
@@ -17,13 +17,14 @@ struct Packs(PathBuf);
 
 impl Packs {
     fn new(tag: &str, files: &[(&str, &str)]) -> Packs {
-        let dir = std::env::temp_dir().join(format!("shanjie-pack-dup-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // The guard exists before anything is written, so a failed write is cleaned up too.
+        let packs = Packs(std::env::temp_dir().join(format!("shanjie-pack-dup-{tag}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&packs.0);
+        std::fs::create_dir_all(&packs.0).unwrap();
         for (name, text) in files {
-            std::fs::write(dir.join(name), text).unwrap();
+            std::fs::write(packs.0.join(name), text).unwrap();
         }
-        Packs(dir)
+        packs
     }
 }
 
@@ -108,6 +109,12 @@ fn repeats_inside_a_file_core_repeats_and_colloquial_rows_still_fail() {
     let p = Packs::new("d4", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tit\n"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmanual\n")]);
     let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
     assert_eq!(core_lex().with_layer(&text).err(), Some(Error::OverlayDuplicate { word_len: 1 }), "a manual row is never dropped");
+    let p = Packs::new("d5", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tit\r\n"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tcolloq\r\n")]);
+    let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
+    assert_eq!(core_lex().with_layer(&text).err(), Some(Error::LayerColloqRow { row: 2 }), "a colloquial row with CRLF is never dropped either");
+    let p = Packs::new("d6", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tmanual\n"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmeme\n")]);
+    let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
+    assert_eq!(core_lex().with_layer(&text).err(), Some(Error::OverlayDuplicate { word_len: 1 }), "an earlier manual row does not drop a later row");
 }
 
 /// (e) After a dropped row, a colloquial row further on is still named by its pack file and its row in that file.
