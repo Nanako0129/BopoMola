@@ -24,9 +24,12 @@ target_compile_options(bopomola_obj PRIVATE -Wall -Wextra)
 
 add_library(bopomola MODULE $<TARGET_OBJECTS:bopomola_obj>)
 set_target_properties(bopomola PROPERTIES PREFIX "lib" OUTPUT_NAME "bopomola")
-# The Rust static library's symbols stay inside the .so (LINUX-C5 §2.2 item 1); only fcitx's factory entry is exported.
+# The Rust static library's symbols stay inside the .so (LINUX-C5 §2.2 item 1); only fcitx's factory entry is exported
+# (exports.map).
 target_link_libraries(bopomola PRIVATE Fcitx5::Core "${BOPOMOLA_CLIENT_LIB}" Threads::Threads ${CMAKE_DL_LIBS} m)
-target_link_options(bopomola PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,--no-undefined" "-Wl,--gc-sections")
+target_link_options(bopomola PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,--no-undefined" "-Wl,--gc-sections"
+                    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+set_property(TARGET bopomola APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
 
 if(NOT DEFINED FCITX_INSTALL_ADDONDIR)
   set(FCITX_INSTALL_ADDONDIR "${CMAKE_INSTALL_PREFIX}/lib/fcitx5")

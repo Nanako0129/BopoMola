@@ -571,7 +571,6 @@ impl Client {
             }
             return finish(flags, owed);
         }
-        self.sync_app(ctx.id, program, hard);
         let (allow_learning, _) = ctx.gate.sample();
         let composing = ctx.composing;
         let mut reply = Reply::Pass;
@@ -579,7 +578,15 @@ impl Client {
             if !self.ensure(hard, &mut flags) {
                 break;
             }
-            let Some((conn, mut port)) = self.port(hard) else { break };
+            // Every connection, including one made again inside this key, hears the context's app before its key (§7.6).
+            self.sync_app(ctx.id, program, hard);
+            let Some((conn, mut port)) = self.port(hard) else {
+                // The SetApp write failed: the same rule as the key's own failed write (never again while composing).
+                if composing || again {
+                    break;
+                }
+                continue;
+            };
             let (attempt, close) = client::key_attempt_conn(&mut conn.core, &mut port, ctx.id, k, composing, allow_learning, &[], again);
             if close {
                 self.conn = None;
@@ -777,11 +784,23 @@ impl Client {
     }
 }
 
+/// The owed key's answer, if any, goes out with this key's flags. `END` never travels with an answer: the owed answer is the
+/// engine's later state of the composition, applied before it ends (§7.4), so its preedit is committed after its commit and
+/// nothing it drew stays (the C++ side would otherwise commit the preedit shown before the answer and keep its window).
 fn finish(flags: u32, owed: Option<Out>) -> (u32, Option<Out>) {
-    match owed {
-        Some(o) => (flags | APPLY, Some(o)),
-        None => (flags, None),
+    let Some(mut o) = owed else { return (flags, None) };
+    if flags & END == 0 {
+        return (flags | APPLY, Some(o));
     }
+    let preedit = std::mem::take(&mut o.preedit);
+    o.commit.extend_from_slice(&preedit);
+    o.cursor_utf16 = 0;
+    o.candidates.clear();
+    o.candidate_selected = -1;
+    o.candidate_total = 0;
+    o.pending = false;
+    o.pred_pending = false;
+    ((flags & !(END | POLL)) | APPLY, Some(o))
 }
 
 #[cfg(test)]

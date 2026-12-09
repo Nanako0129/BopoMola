@@ -307,10 +307,14 @@ jobs:
           BOPOMOLA_ENGINE_PATH="$PWD/target/release/bopomola-engine" cargo build --release --locked -p bopomola-fcitx5-client --features dev
           cmake -S linux/fcitx5 -B target/fcitx5-build -DCMAKE_BUILD_TYPE=Release
           cmake --build target/fcitx5-build --parallel
-          nm -D --defined-only target/fcitx5-build/libbopomola.so | awk '{print $3}' | sort > target/fcitx5-build/exports.txt
-          cat target/fcitx5-build/exports.txt
-          if grep -q -e '^bopomola_' -e '^rust_' target/fcitx5-build/exports.txt; then echo "the Rust client's symbols leak out of the addon"; exit 1; fi
-          grep -qx fcitx_addon_factory_instance target/fcitx5-build/exports.txt
+          # Every defined dynamic symbol, of any type, must be exactly the factory entry (docs/spec/linux.md §7.1). No
+          # toolchain symbol is allowed: exports.map hides _init/_fini and _edata/_end/__bss_start too.
+          nm -D --defined-only target/fcitx5-build/libbopomola.so | awk '{print $NF}' | sort -u > target/fcitx5-build/exports.txt
+          printf '%s\n' fcitx_addon_factory_instance > target/fcitx5-build/exports.expected
+          if ! diff -u target/fcitx5-build/exports.expected target/fcitx5-build/exports.txt; then
+            echo "the addon's dynamic exports are not exactly the factory entry ('+' lines leak out, '-' lines are missing)"
+            exit 1
+          fi
 
       - name: Headless fcitx5 E2E
         run: linux/fcitx5/e2e/e2e.sh target/fcitx5-build/libbopomola.so target/release/bopomola-engine

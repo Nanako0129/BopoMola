@@ -338,6 +338,98 @@ fn a_full_backlog_passes_the_key_at_once() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// §7.4: an owed answer that arrives late is applied before the composition ends. The engine answers the owed key late (a
+/// preedit and an open window) and then goes away, so the next key's write fails mid-composition (`END`). `END` must not
+/// travel with that answer: the C++ side would commit the preedit shown before it and leave its window drawn. The answer's
+/// preedit is committed with its commit, and nothing it drew is left.
+#[test]
+fn a_late_owed_answer_then_end_commits_the_answer_and_draws_nothing() {
+    let d = tmp("owedend");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let (gone_tx, gone_rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let _ = read_frame(&mut s).unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        rx.recv().unwrap();
+        let mut late = out_with("ㄘㄜ");
+        late.commit = w("前");
+        late.candidates = vec![w("測"), w("側")];
+        late.candidate_selected = 0;
+        late.candidate_total = 2;
+        send(&mut s, seq, &ServerMsg::Out(late));
+        drop(s);
+        drop(l);
+        gone_tx.send(()).unwrap();
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(flags & addon::POLL != 0, "owed");
+    tx.send(()).unwrap();
+    gone_rx.recv().unwrap();
+    server.join().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let o = o.expect("the late answer is applied");
+    assert_eq!(flags & addon::END, 0, "END never comes with an answer");
+    assert!(flags & addon::APPLY != 0);
+    assert_eq!(String::from_utf16(&o.commit).unwrap(), "前ㄘㄜ", "the answer's commit, then its preedit");
+    assert!(o.preedit.is_empty() && o.candidates.is_empty() && o.candidate_selected < 0, "nothing the answer drew stays");
+    assert!(!x.composing());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// §7.6: a connection made again inside one key (`RetryReconnect` after the old one turned out closed) hears the context's
+/// app before the key, so the key is decoded with the right profile.
+#[test]
+fn a_reconnect_inside_a_key_names_the_app_before_the_key() {
+    let d = tmp("reconnapp");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (gone_tx, gone_rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let _ = read_frame(&mut s).unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        // Nothing composing after this key: the next key's failed write reconnects instead of passing.
+        send(&mut s, seq, &ServerMsg::Out(out_with("")));
+        drop(s);
+        gone_tx.send(()).unwrap();
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let mut seen = Vec::new();
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::SetApp { app_id, .. } => seen.push(format!("app {}", String::from_utf16(&app_id).unwrap())),
+                ClientMsg::Key { .. } => {
+                    seen.push("key".into());
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                    break;
+                }
+                _ => seen.push("other".into()),
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"org.telegram.desktop");
+    assert!(flags & addon::EAT != 0 && !x.composing());
+    gone_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"org.telegram.desktop");
+    assert!(flags & addon::EAT != 0, "typed on the new connection");
+    assert_eq!(String::from_utf16(&o.unwrap().preedit).unwrap(), "ㄘ");
+    assert_eq!(server.join().unwrap(), vec!["app org.telegram.desktop".to_string(), "key".to_string()]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// LINUX-C5 §2.2 item 5: into a password field while a key's answer is still owed, the answer is dropped (late, by seq) and
 /// nothing lands in the field.
 #[test]
