@@ -371,8 +371,8 @@ struct SettingsPageForm: View {
                                     }
                                 }
                             }
-                            if model.showsHalfPunctEtenNote {
-                                Text(MenuEntry.Text.halfPunctEtenNote)
+                            if let note = model.halfPunctLayoutNote {
+                                Text(note)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Button(MenuEntry.Text.halfPunctReset) {

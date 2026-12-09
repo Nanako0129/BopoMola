@@ -298,9 +298,18 @@ public final class SettingsModel: ObservableObject {
         shell.applyHalfPunctMask(on ? (shell.halfPunctMask | bitMask) : (shell.halfPunctMask & ~bitMask))
     }
     public func resetHalfPunctMask() { shell.applyHalfPunctMask(CoreEngine.halfPunctDefaultMask) }
-    /// In the Eten layout, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys, so those checkboxes are greyed while keeping their bits.
-    public func isHalfPunctBitDisabled(_ bit: Int) -> Bool { layout == .eten && (bit == 22 || bit == 26) }
+    /// In Eten, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys; in Flypy, `=` (bit 22) pages candidates. Those checkboxes stay greyed while keeping their bits.
+    public func isHalfPunctBitDisabled(_ bit: Int) -> Bool {
+        (layout == .eten && (bit == 22 || bit == 26)) || (layout == .flypy && bit == 22)
+    }
     public var showsHalfPunctEtenNote: Bool { layout == .eten }
+    public var halfPunctLayoutNote: String? {
+        switch layout {
+        case .standard: return nil
+        case .eten: return MenuEntry.Text.halfPunctEtenNote
+        case .flypy: return MenuEntry.Text.halfPunctFlypyNote
+        }
+    }
     public func setBackupExcluded(_ on: Bool) {
         shell.setBackupExcluded(on)
         refreshExternal()  // not read on the change notification

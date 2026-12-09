@@ -602,3 +602,33 @@ fn in_place_setter_preserves_open_flypy_selection_and_candidate_list() {
     let committed = e.key(Key::new(KeyKind::Space)).unwrap();
     assert_eq!(committed.commit, expected_item);
 }
+
+#[test]
+fn space_commits_confirmed_prefix_when_unconfirmed_buffer_is_backspaced_empty() {
+    let mut e = flypy();
+    let o0 = typ(&mut e, "nihc");
+    // Find a single-char candidate for `ni` so choosing it leaves `hc` in `raw_buf`.
+    let single_idx = o0
+        .candidates
+        .iter()
+        .position(|c| c.chars().count() == 1)
+        .expect("single-character prefix candidate for ni");
+    assert!(single_idx < 9, "expected single-char candidate on first page, got {single_idx}");
+    let chosen_prefix = o0.candidates[single_idx].clone();
+    let after_pick = e.key(Key::ch((b'1' + single_idx as u8) as char, 0)).unwrap();
+    assert!(after_pick.commit.is_empty(), "partial pick must stay composing");
+    assert!(after_pick.preedit.starts_with(&chosen_prefix));
+
+    // Backspace both unconfirmed keys (`c`, `h`) so confirmed prefix remains while raw_buf is empty.
+    let _ = e.key(Key::new(KeyKind::Backspace)).unwrap();
+    let after_bs = e.key(Key::new(KeyKind::Backspace)).unwrap();
+    assert_eq!(after_bs.preedit, chosen_prefix);
+    assert!(after_bs.candidates.is_empty());
+
+    // Pressing Space now must commit the confirmed prefix instead of being swallowed.
+    let committed = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert!(committed.handled);
+    assert_eq!(committed.commit, chosen_prefix);
+    assert!(committed.preedit.is_empty());
+    assert!(committed.candidates.is_empty());
+}

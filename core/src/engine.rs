@@ -6005,10 +6005,17 @@ impl Engine {
             return self.handled();
         }
 
-        // 4. Space chooses the highlighted candidate (or eats if no candidates exist, e.g. invalid raw pair).
+        // 4. Space chooses the highlighted candidate, commits a confirmed prefix when the unconfirmed buffer is empty, or eats otherwise (e.g. invalid raw pair).
         if k.kind == KeyKind::Space && m == 0 {
             if let Some(sel) = self.cands.as_ref().map(|c| c.sel) {
                 return self.flypy_choose(sel);
+            }
+            if !self.flypy.confirmed.is_empty() && self.flypy.raw_buf.is_empty() {
+                let commit = self.flypy.confirmed_text();
+                self.flypy.decoded.clear();
+                self.learn_flypy_commit();
+                self.clear_all();
+                return Ok(self.view(true, commit));
             }
             return self.handled();
         }

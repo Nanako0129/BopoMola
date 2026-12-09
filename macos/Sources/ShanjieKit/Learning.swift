@@ -152,6 +152,7 @@ public struct MenuEntry: Equatable, Sendable {
         public static let halfPunctCustomize = "自訂半形符號"
         public static let halfPunctReset = "回復預設勾選"
         public static let halfPunctEtenNote = "倚天排列下 '、= 為注音鍵，維持注音。"
+        public static let halfPunctFlypyNote = "小鶴雙拼下 = 用於候選翻頁（組字區空時直接送出半形）。"
         /// The spacing toggle in the settings window and the line under it (docs/spec/english-mixed.md §9, §11).
         public static let spacing = "中英文之間自動加空格"
         public static let spacingNote = "在漢字和半形英文、數字之間自動加一個空格（俗稱「盤古之白」）。只改善解送出的文字。"
