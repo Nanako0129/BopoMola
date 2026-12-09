@@ -4375,8 +4375,6 @@ fn decode_segment_toneless_impl<'a>(
         let mut col_lookahead: u8 = 0;
         let mut cand: Vec<TonelessHyp<'a>> = Vec::new();
         let mut idx: HashMap<String, TCandSlot<'_>> = HashMap::new();
-        let mut top: Vec<(usize, f64)> = Vec::with_capacity(beam.min(64) + 1);
-        let mut floor = f64::NEG_INFINITY;
         for l in 1..=max_l.min(i) {
             if hyps[i - l].is_empty() {
                 continue;
@@ -4517,9 +4515,6 @@ fn decode_segment_toneless_impl<'a>(
                         _ => delta,
                     };
                     let sc = h.score + (term - delta) + if was_boosted { 0.0 } else { rd_term };
-                    if beam > 0 && sc < floor {
-                        continue;
-                    }
                     let before = if tri_on { h.words.last().map_or(start, |w| (w.0).0) } else { "" };
                     scratch.clear();
                     scratch.push_str(&h.surface);
@@ -4532,41 +4527,19 @@ fn decode_segment_toneless_impl<'a>(
                             let mut words = h.words.clone();
                             words.push(((item.word, lp, delta, l, item.sound, sinit_mark, false), p, Arc::clone(arc)));
                             let surface = scratch.clone();
-                            let slot_idx = match found {
-                                Some(q) => q,
-                                None => {
-                                    let q = cand.len();
-                                    match idx.get_mut(scratch.as_str()) {
-                                        Some(slot) => slot.push(before, item.word, q),
-                                        None => {
-                                            idx.insert(surface.clone(), TCandSlot::One(before, item.word, q));
-                                        }
+                            if found.is_none() {
+                                let q = cand.len();
+                                match idx.get_mut(scratch.as_str()) {
+                                    Some(slot) => slot.push(before, item.word, q),
+                                    None => {
+                                        idx.insert(surface.clone(), TCandSlot::One(before, item.word, q));
                                     }
-                                    q
                                 }
-                            };
+                            }
                             let nh = TonelessHyp { score: sc, surface, words, prev: h.last, last: wid, ctx: lm.ctx_of(None), tri: None };
                             match found {
                                 Some(q) => cand[q] = nh,
                                 None => cand.push(nh),
-                            }
-                            if beam > 0 {
-                                if let Some(slot) = top.iter_mut().find(|(q, _)| *q == slot_idx) {
-                                    slot.1 = sc;
-                                    if top.len() == beam {
-                                        floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
-                                    }
-                                } else if top.len() < beam {
-                                    top.push((slot_idx, sc));
-                                    if top.len() == beam {
-                                        floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
-                                    }
-                                } else if let Some((min_pos, &(_, min_sc))) = top.iter().enumerate().min_by(|a, b| a.1.1.total_cmp(&b.1.1)) {
-                                    if sc > min_sc {
-                                        top[min_pos] = (slot_idx, sc);
-                                        floor = top.iter().map(|&(_, s)| s).fold(f64::INFINITY, f64::min);
-                                    }
-                                }
                             }
                         }
                     }
@@ -6671,5 +6644,26 @@ pub(crate) mod tests {
             decode_segment_toneless_cached(&tiny_capped, &segs[..2], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, false, &mut tcache).unwrap_err(),
             Error::NoPath { len: 2 }
         );
+
+        // 6. Exact-score tie order preservation with beam = 1:
+        // Items arrive in raw-score order: 乙(-1.0 - 3.5 = -4.5), 甲(-2.0 - 3.5 = -5.5), 丙(-4.0), 甲(-4.0).
+        // Because 甲's merge key was seen before 丙, updating 甲 in place to -4.0 must beat 丙 in stable sort.
+        let tie_lex = Arc::new(
+            Lexicon::parse(concat!(
+                "ㄋㄧ 乙 -1.0\n",
+                "ㄋㄧ 甲 -2.0\n",
+                "ㄋㄧˊ 丙 -4.0\n",
+                "ㄋㄧˇ 甲 -4.0\n",
+            ))
+            .unwrap(),
+        );
+        let tie_dem = Demote::parse("ㄋㄧ\t乙\t3.5\ttest\ttest\nㄋㄧ\t甲\t3.5\ttest\ttest\n").unwrap();
+        let tie_capped = CappedLexicon::new(tie_lex, "", &lm, Some(&tie_dem)).unwrap();
+        let ni = crate::flypy::segment("ni");
+        let tie_uncached = decode_segment_toneless(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, false).unwrap();
+        assert_eq!(tie_uncached[0].1[0].0 .0, "甲", "first-seen tie order must keep 甲 ahead of 丙");
+        let mut tie_cache = TonelessDecodeCache::default();
+        let tie_cached = decode_segment_toneless_cached(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, false, &mut tie_cache).unwrap();
+        assert_toneless_bits_eq(&tie_uncached, &tie_cached, "flypy-beam1-tie-order");
     }
 }
