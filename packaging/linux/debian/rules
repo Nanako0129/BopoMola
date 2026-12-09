@@ -9,6 +9,8 @@ ENGINE := /usr/libexec/bopomola/bopomola-engine
 CARGO_CONFIG := --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'
 # The engine prints this for --version and the component and the package carry it (§2.2 item 7).
 export BOPOMOLA_VERSION := $(VERSION)
+# The supervisor executes the worker from this compile-time path (LINUX-C2S section 2.4); it must equal the component's <exec>.
+export BOPOMOLA_ENGINE_PATH := $(ENGINE)
 # No build path in the binary (§2.2 item 8); vendored sources sit under the build copy too.
 export RUSTFLAGS := --remap-path-prefix=$(CURDIR)=/build
 

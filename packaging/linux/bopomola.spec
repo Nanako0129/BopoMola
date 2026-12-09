@@ -39,6 +39,8 @@ lexicon it loads are in the bopomola-data package.
 
 %build
 export BOPOMOLA_VERSION=%{version}
+# The supervisor executes the worker from this compile-time path (LINUX-C2S section 2.4); it must equal the component's <exec>.
+export BOPOMOLA_ENGINE_PATH=%{engine}
 export RUSTFLAGS="--remap-path-prefix=$PWD=/build"
 cargo build --release --locked --offline -p bopomola-engine %{cargo_config}
 cargo tree --locked --offline -p bopomola-engine -e normal,build --prefix none --format '{p} {l}' %{cargo_config} \
