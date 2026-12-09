@@ -1,7 +1,7 @@
 import CShanjie
 import Dispatch
 import Foundation
-import Synchronization
+import os
 
 /// Builds the engine of a pack switch off the main thread (docs/spec/macos-shell.md §2.1, docs/spec/lexicon-and-packs.md §4.1, §4.3). The app passes
 /// `QueuePackBuilder`; the tests pass builders they complete by hand, and the many rigs that never switch a pack get `ImmediatePackBuilder`.
@@ -64,7 +64,8 @@ enum PackBuildNote: Sendable, Equatable {
 /// Counts the engines made and freed (test hook: the tests read the difference as the live engines). `made` is called when a build creates one, `freed` from
 /// every engine's free.
 final class EngineCounter: Sendable {
-    private let counts = Mutex<(made: Int, freed: Int)>((0, 0))
+    /// `OSAllocatedUnfairLock` (macOS 13) rather than Synchronization's `Mutex` (macOS 15), for the macOS 14 port.
+    private let counts = OSAllocatedUnfairLock<(made: Int, freed: Int)>(initialState: (0, 0))
     func made() { counts.withLock { $0.made += 1 } }
     func freed() { counts.withLock { $0.freed += 1 } }
     var live: Int { counts.withLock { $0.made - $0.freed } }

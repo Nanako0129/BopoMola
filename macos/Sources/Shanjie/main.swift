@@ -109,6 +109,10 @@ final class DefaultsSpacingStore: SpacingStore {
 /// The "中英混打（實驗）" switch (docs/spec/english-mixed.md §1.1, §11), key `english` in the same domain; absent means on (docs/spec/english-mixed.md §1.1, §11), a saved value wins.
 @MainActor
 final class DefaultsEnglishStore: EnglishStore {
+    var englishRawPreedit: Bool? {
+        get { UserDefaults.standard.object(forKey: "englishRawPreedit") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "englishRawPreedit") }
+    }
     var english: Bool? {
         get { UserDefaults.standard.object(forKey: "english") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "english") }

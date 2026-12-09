@@ -89,11 +89,17 @@ public final class SettingsModel: ObservableObject {
     /// the menu item (false: the toggle is greyed, the setting kept).
     @Published public private(set) var english = false
     @Published public private(set) var englishEnabled = true
+    @Published public private(set) var englishRawPreedit = false
+    @Published public private(set) var englishRawPreeditEnabled = false
+    public static let englishRawPreeditTitle = "未完成音節顯示原始按鍵"
+    public static let englishRawPreeditNote = "先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字與刪除規則。Enter 或離開輸入欄位時送出畫面上的文字。"
     /// The 模糊輸入 flags (docs/spec/decoder.md §6.1): bits 0-3 the four sound pairs, bit 4 the adjacent-key slips, bit 5 the one-symbol typos, as
     /// `shanjie_engine_set_fuzzy`. `fuzzyAdjacentEnabled` is false in the Eten layout, which greys the adjacent-key checkbox (the
     /// value is kept).
     @Published public private(set) var fuzzyFlags: UInt32 = 0
     @Published public private(set) var fuzzyAdjacentEnabled = true
+    @Published public private(set) var fuzzyOneSymEnabled = true
+    @Published public private(set) var abbreviationEnabled = true
     /// The 變調與口語讀音 checkbox in the same section (docs/spec/decoder.md §6.6: third-tone and colloquial sandhi, one switch), default on.
     @Published public private(set) var tone3 = true
     /// The checkbox's title and the sentence about it in the section's note (the settings window shows both; Tone3ShellTests pins them).
@@ -198,8 +204,12 @@ public final class SettingsModel: ObservableObject {
         spacing = shell.spacingOn
         english = shell.englishOn
         englishEnabled = shell.englishEnabled
+        englishRawPreedit = shell.englishRawPreeditOn
+        englishRawPreeditEnabled = shell.englishRawPreeditEnabled
         fuzzyFlags = shell.fuzzyFlags
         fuzzyAdjacentEnabled = shell.fuzzyAdjacentEnabled
+        fuzzyOneSymEnabled = shell.fuzzyOneSymEnabled
+        abbreviationEnabled = shell.abbreviationEnabled
         tone3 = shell.tone3On
         englishOverwrite = shell.englishOverwriteOn
         englishOverwriteEnabled = shell.englishOverwriteEnabled
@@ -268,6 +278,7 @@ public final class SettingsModel: ObservableObject {
     public func setSpacing(_ on: Bool) { shell.setSpacing(on) }
     public func setBrowserFirstSyllable(_ on: Bool) { shell.setBrowserFirstSyllable(on) }
     public func setEnglish(_ on: Bool) { shell.applyEnglish(on) }
+    public func setEnglishRawPreedit(_ on: Bool) { shell.applyEnglishRawPreedit(on) }
     /// One checkbox of 模糊輸入: `bit` is a bit of the flags (0-3 the pairs, 4 the adjacent-key slips, 5 the one-symbol typos).
     public func setFuzzy(bit: Int, _ on: Bool) {
         precondition((0..<6).contains(bit))
@@ -298,9 +309,18 @@ public final class SettingsModel: ObservableObject {
         shell.applyHalfPunctMask(on ? (shell.halfPunctMask | bitMask) : (shell.halfPunctMask & ~bitMask))
     }
     public func resetHalfPunctMask() { shell.applyHalfPunctMask(CoreEngine.halfPunctDefaultMask) }
-    /// In the Eten layout, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys, so those checkboxes are greyed while keeping their bits.
-    public func isHalfPunctBitDisabled(_ bit: Int) -> Bool { layout == .eten && (bit == 22 || bit == 26) }
+    /// In Eten, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys; in Flypy, `=` (bit 22) pages candidates. Those checkboxes stay greyed while keeping their bits.
+    public func isHalfPunctBitDisabled(_ bit: Int) -> Bool {
+        (layout == .eten && (bit == 22 || bit == 26)) || (layout == .flypy && bit == 22)
+    }
     public var showsHalfPunctEtenNote: Bool { layout == .eten }
+    public var halfPunctLayoutNote: String? {
+        switch layout {
+        case .standard: return nil
+        case .eten: return MenuEntry.Text.halfPunctEtenNote
+        case .flypy: return MenuEntry.Text.halfPunctFlypyNote
+        }
+    }
     public func setBackupExcluded(_ on: Bool) {
         shell.setBackupExcluded(on)
         refreshExternal()  // not read on the change notification

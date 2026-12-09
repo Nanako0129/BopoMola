@@ -557,6 +557,7 @@ mod tests {
         asks: Vec<u64>,
         writes: Vec<Vec<u16>>,
         gave_up: u32,
+        snaps_seen: usize,
         lines: Vec<(u32, u64, u64)>,
     }
 
@@ -620,7 +621,9 @@ mod tests {
                 None => WriteOutcome::Failed,
             }
         }
-        fn on_snapshot(&mut self, _out: &Out) {}
+        fn on_snapshot(&mut self, _out: &Out) {
+            self.snaps_seen += 1;
+        }
         fn on_idle(&mut self, _pred_pending: bool) {}
         fn give_up(&mut self) {
             self.gave_up += 1;
@@ -852,9 +855,9 @@ mod tests {
                 o.cursor_utf16 = 0;
             },
             |o| {
-                o.candidates = vec![w("壞")];
-                o.candidate_selected = 0;
-                o.candidate_total = 1;
+                o.candidates = vec![w("壞"), w("壞")];
+                o.candidate_selected = 1;
+                o.candidate_total = 2;
             },
             |o| o.took_over = true,
         ];
@@ -1224,5 +1227,29 @@ mod tests {
         let poll_req = p.tick(6_040, Some(42), false).expect("normal Poll after idle reap opened comp");
         assert_eq!(poll_req.kind, TickKind::Poll);
         assert_eq!(poll_req.comp, Some(42));
+    }
+
+    #[test]
+    fn flypy_top_of_page_rerank_snapshot_updates_preedit_and_calls_on_snapshot() {
+        let flypy_out = Out {
+            candidates: vec![w("你好"), w("擬好")],
+            candidate_selected: 0,
+            candidate_first: 0,
+            candidate_total: 2,
+            candidate_vertical: 1,
+            candidate_columns: 0,
+            ..out("你好", true)
+        };
+        assert!(proto::snapshot_ok(&flypy_out), "Flypy top-of-page unexpanded bar passes snapshot_ok");
+
+        let mut s = Sim::default();
+        s.key("你號", "你好");
+        s.w.snapshot = Some((1, flypy_out));
+        s.run(30);
+        assert_eq!(s.asks(), 1);
+        assert_eq!(s.w.text(), Some(&w("你好")[..]));
+        assert_eq!(s.w.snaps_seen, 1);
+        assert_eq!(s.w.gave_up, 0);
+        assert!(s.w.lines.iter().any(|(e, _, _)| *e == EV_RERANK_SHOWN));
     }
 }

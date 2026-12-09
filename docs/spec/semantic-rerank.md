@@ -68,7 +68,7 @@
 
 - Apple 平台（macOS；iOS 在 CI 只檢查編譯，測試只在本機模擬器跑）的矩陣乘法走 Accelerate（`cblas_sgemm`；tanh、exp 用 vForce；條件是 `target_vendor = "apple"`，核心單元測試斷言這些平台的預設後端是 Accelerate），其他平台走可攜路徑（`Backend::Plain`，純 Rust）；兩者的 LL 差小於 1e-5（核心單元測試用隨機權重斷言）。核心除了 Windows 上的 `windows-sys` 沒有外部 crate 相依。`macos/Package.swift` 的 `ShanjieKit` 因此連結 Accelerate framework（Rust 的 `#[link(kind = "framework")]` 不會帶進靜態庫）。
   - Apple 平台上 logits 有兩條路徑（模型載入時以 `sysctlbyname` 檢查 `FEAT_SME`、`FEAT_SME2` 與 `SVL = 64` 位元組並快取於 `OnceLock`；跨平台方法 `TinyLm::logits_backend()` 回傳 `LogitsBackend::Sme`、`RouteA` 或 `Plain`，不進 C ABI）：在具 ARM SME／SME2 的 macOS aarch64 機器（M4 起）上走自寫固定順序（`p = 0..K-1` 順序融合乘加、`core::arch::global_asm!`）SME kernel，其餘 Apple 機器（M1–M3、iOS 等）走路線 A（`gemm(Backend::Accelerate, ...)` 在 `m = 1` 時補一列零湊成 2 列呼叫 `cblas_sgemm` 再取第一列）。改寫的原因是 Accelerate 的 `cblas_sgemm` 在輸出有一維是 1 時會改走 `cblas_sgemv` 而改變累加順序；SME kernel 與現行 Accelerate 在 `m ≥ 2` 的輸出逐位元組相同為實測結果、由常駐單元測試守門。`qkv`、`proj`、`fc1`、`fc2` 在所有 Apple 機器上都一律走 Accelerate（經路線 A 的 `m = 1` 補列）。
-  - Apple 平台每次呼叫自寫 SME kernel、Accelerate `cblas_sgemm` 與 vForce `vvtanhf`／`vvexpf` 前後，皆以 `pthread_sigmask`（`SIG_BLOCK` 取舊遮罩、`SIG_SETMASK` 還原）遮蔽可捕捉的非同步訊號（排除同步逐執行緒訊號），避免 XNU 在訊號返回時截斷 SME 的 Z 暫存器高位；`cblas_sgemm` 呼叫點並於同一閉包內以 `BLASGetThreading`／`BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)`（`<vecLib/thread_api.h>`）強制逐執行緒單執行緒並於離開時還原（避免 Accelerate 分出未受呼叫端訊號遮罩涵蓋的 GCD workqueue 輔助執行緒，且因強符號連結使 Apple 目標載入下限為 macOS 15／iOS 18，目前出貨目標為 macOS 26）。
+  - Apple 平台每次呼叫自寫 SME kernel、Accelerate `cblas_sgemm` 與 vForce `vvtanhf`／`vvexpf` 前後，皆以 `pthread_sigmask`（`SIG_BLOCK` 取舊遮罩、`SIG_SETMASK` 還原）遮蔽可捕捉的非同步訊號（排除同步逐執行緒訊號），避免 XNU 在訊號返回時截斷 SME 的 Z 暫存器高位；`cblas_sgemm` 呼叫點並於同一閉包內以 `BLASGetThreading`／`BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)`（`<vecLib/thread_api.h>`）強制逐執行緒單執行緒並於離開時還原（避免 Accelerate 分出未受呼叫端訊號遮罩涵蓋的 GCD workqueue 輔助執行緒）。這兩個函式是 macOS 15／iOS 18 才有的，以 `dlsym(RTLD_DEFAULT, …)` 在第一次用到時查找、快取在 `OnceLock`，不強連結，所以不拉高 Apple 目標的載入下限；查不到（macOS 14）就略過切換，`cblas_sgemm` 照 Accelerate 自己的執行緒安排，大矩陣可能落到遮罩之外的輔助執行緒上。macOS 上這不會讓 SME 狀態失去遮蔽：有 SME 的 Mac 出廠就是 macOS 15 以上，不能裝更舊的系統（推論，未實測）。
 - **可攜路徑的矩陣乘法**（`tinylm.rs` 的 `gemm_kernel`）在每一種 CPU、每一個平台算出逐位元相同的結果：
   - 不轉置的乘法（各層的線性層）：`c[i][j]` 依 `p = 0, 1, …` 的順序各加一次 `a[i][p] * b[p][j]`，乘與加分開做。
   - 轉置的乘法（logits：每個位置對整張嵌入表做內積；向量化之前是單一累加，所以可攜路徑的 LL 和那之前的版本差在 10⁻⁵ 以內、不逐位元相同，同一份 200 列上三種機器量到最大 8.0～9.7×10⁻⁶，選字相同）：內積用 16 個部分和（第 `q` 個元素加進第 `q mod 16` 個），整塊 16 個之後依 16 → 8 → 4 → 2 → 1 合併（第 `l + 一半` 個加進第 `l` 個），不滿 16 個的尾段依序另外加總、最後加上去。
@@ -279,7 +279,7 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 
 ### 6.4 套用
 
-`Engine::apply_rerank(result)` 回傳 `None`（不改變）的情形：世代號不同；候選窗開著；預測列已進入（`pred_sel` 有值，不踢掉使用者在列裡的選取）；任一段的 `path` 已不是工作建立時的詞列（核對起點起的每個詞）；每一段都選 0。否則從右到左把選中路徑換進 `path`，重建 `display`，預測列只在套用當下非空時才重算（被按鍵規則清掉的列不會因套用而再出現），回傳新的輸出。音節、游標、固定詞與候選窗不動。之後選字時記下的前文（`pre`）用重排後的文字。
+`Engine::apply_rerank(result)` 回傳 `None`（不改變）的情形：世代號不同；候選窗開著（小鶴雙拼 `layout = 2` 例外：頁首第 0 項且未展開 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0` 時允許套用，移動選取、翻頁或展開後則不套用）；預測列已進入（`pred_sel` 有值，不踢掉使用者在列裡的選取）；任一段的 `path` 已不是工作建立時的詞列（核對起點起的每個詞）；每一段都選 0。否則從右到左把選中路徑換進 `path`，重建 `display`，預測列只在套用當下非空時才重算（被按鍵規則清掉的列不會因套用而再出現），回傳新的輸出。注音排列下音節、游標、固定詞與候選窗不動；小鶴雙拼下則一併無條件重建頁首未展開候選清單使第 0 項與畫面重排結果一致且不重複（保持 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`），確保空白鍵（`flypy_choose(0)`）一律送出畫面上的重排文字。之後選字時記下的前文（`pre`）用重排後的文字。
 
 送出（Enter、自動送出、`reset`）一律送畫面上的內容；還沒套用的工作因世代號改變而作廢。
 
@@ -300,7 +300,7 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 | `shanjie_engine_rerank_levels(engine, *levels)` | 位元遮罩（bit0 保守、bit1 標準、bit2 積極）：沒有小模型 0、版本 1 或 2 為 2、版本 3 以上為 7（不管值是否與標準相同、也不管設定）；engine 或 levels 為 NULL 回 1；不改任何狀態，所以回 4 也不重設 |
 | `shanjie_engine_rerank_take(engine, *job)` | 交出最新的工作一次；沒有工作回 0 且 `*job` 為 NULL；`job` 非 NULL 時一律先設 NULL；engine 或 job 為 NULL 回 1；4 時引擎重設且 `*job` 為 NULL。交出的每個工作都要由呼叫端 `free` 恰好一次 |
 | `shanjie_rerank_run(job)` | 0 成功；1 job 為 NULL；4 攔下的 panic（沒有碰任何引擎，組字不變，不留結果，連同一個工作更早一次的結果也清掉）。不需要引擎，可在任何執行緒，引擎已釋放後仍可 run 或 free；不可取消，新按鍵只能讓結果作廢 |
-| `shanjie_engine_rerank_apply(engine, job, out)` | 取走工作裡的結果：有改變回 0 與快照（handled 1，commit ""）；沒有結果（還沒 run、run 回 4、已套用過）、過期、組字已不是工作建立時的、候選窗開著、預測列已進入、每段都選 0，回 `SHANJIE_NO_CHANGE`（5）且 `*out` 為 NULL；NULL 參數回 1；4 時引擎重設。不釋放工作；同一個工作第二次 apply 一律回 5 |
+| `shanjie_engine_rerank_apply(engine, job, out)` | 取走工作裡的結果：有改變回 0 與快照（handled 1，commit ""）；沒有結果（還沒 run、run 回 4、已套用過）、過期、組字已不是工作建立時的、候選窗開著（小鶴雙拼 `layout = 2` 頁首第 0 項且未展開時除外）、預測列已進入、每段都選 0，回 `SHANJIE_NO_CHANGE`（5）且 `*out` 為 NULL；NULL 參數回 1；4 時引擎重設。不釋放工作；同一個工作第二次 apply 一律回 5 |
 | `shanjie_rerank_free(job)` | `NULL` 不做事；run 回傳之後可在任何執行緒呼叫 |
 
 `take`、`run`、`apply` 的非 0 碼不代表按鍵直通（它們沒有對應的按鍵）。結果放在 `Mutex<Option<RerankResult>>`，`apply` 用 `take()` 取走，所以即使殼違規讓 run 與 apply 同時發生也不會有資料競爭。未定義行為：同一個工作 free 兩次、free 之後再 run 或 apply、free 一個不是 `take` 交出的指標、run 進行中同時 apply 或 free、同一個工作同時在兩個執行緒使用。工作內有候選文字與前文：不記 log，`load_tinylm` 的路徑也不記。
@@ -315,7 +315,7 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 - 每次把引擎輸出套到組字區之後呼叫 `take`；一次只跑一個：已有在跑的，新工作留著（只留最新一個，被取代的立刻 free），跑完再接著跑。`take` 回非 0 與 `apply` 回 4 一樣處理（清組字區與候選窗，只記回傳碼）。
 - 完成時在主執行緒：用 weak 參照以 `===` 確認 session 仍擁有組字、引擎仍是目前的那個（不用位址比較，不強參照舊引擎），開關仍開，才 `apply`；0 套用輸出、5 不做事、4 照處理碼 4。核心的世代號是第二道防線。無論結果為何，完成處理一進來就用 `defer` 清掉「執行中」並接著跑留著的工作，不會卡住。
 - 工作由 Swift 包裝類別持有：原始指標私有，只提供 `run()`（nonisolated）與 `apply(on:)`（主執行緒）；`deinit` 呼叫可注入的 free 函式，所以每條路徑（被取代、引擎重建、開關關掉、過期、碼 4、正常套用）都恰好 free 一次；runner 的 closure 持有包裝物件而不是指標。`@unchecked Sendable` 的三個不變條件：一次只跑一個；apply 只在 run 回傳之後；free 只在 deinit。
-- 主執行緒不無限期等背景。唯一的等候是 Enter：這個 session 有重排工作在跑或排隊時，主執行緒最多等 `ENTER_RERANK_WAIT_MS`（100 ms，整次 Enter 一個期限），用每個工作各自的信號量（`run()` 回傳後才發訊號），等到就套用，等不到就送出畫面上的字。
+- 主執行緒不無限期等背景。唯一的等候依排列分開：標準／倚天排列在按 `Enter` 時等候（候選窗沒開時），小鶴雙拼 `layout = 2` 僅在無修飾鍵的空白鍵且候選列位於頁首第 0 項未展開（`candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0`）時等候（小鶴雙拼按 `Enter` 直接送出原始 ASCII，不等候）。只要這個 session 有重排工作在跑或排隊時，主執行緒最多等 `ENTER_RERANK_WAIT_MS`（100 ms，整次按鍵一個期限），用每個工作各自的信號量（`run()` 回傳後才發訊號），等到就套用，等不到就送出畫面上的字。
 - 殼不寫任何與工作有關的 log：run 非 0 時只記碼。
 
 ### 8.2 開關與強度
@@ -345,7 +345,7 @@ Windows 版的殼分成兩半：引擎在常駐程序 `shanjie-host.exe`，每�
 - 引擎建好後 `set_rerank(1)`（登錄值 `Rerank` 是 0 時 0），強度是核心預設的標準；不傳前文（`set_left_context` 不呼叫），所以會意只看組字區裡的字。
 - **取**：每處理完一個按鍵，握著引擎鎖時 `take`。一次只跑一個：整個程序一條重排執行緒（低於一般的優先順序），只呼叫 `run` 與 `free`，不碰引擎、不拿引擎鎖。新工作取代排隊中的舊工作，也取代已跑完還沒套用的舊工作；正在跑的那一個標成不要，跑完由重排執行緒釋放。
 - **套用是拉取，不是完成時回主執行緒**：跑完的工作等擁有者 `(連線, ctx)` 的客戶端來問（`Poll`），那時才在引擎鎖裡 `apply`：0 把整個組字當快照回給客戶端（客戶端確認寫入之前，常駐程序留著同一份），5 回「沒有變化」。客戶端在帶旗標的按鍵回應之後每 30 ms 問一次、最多 600 ms，在非同步 edit session 裡問與寫（`docs/spec/windows-tip.md` §5.4）。非擁有者的問只得到固定的回應。
-- **Enter**：同 8.1 的等候，由常駐程序做：擁有者的 Enter、候選窗沒開時，已跑完的工作直接套用；排隊中或正在跑的最多等 100 ms（等的時候放掉引擎鎖），等不到就送出畫面上的字。
+- **Enter（非小鶴雙拼）及小鶴雙拼空白鍵**：同 8.1 的等候，由常駐程序做：標準／倚天排列在擁有者按 `Enter` 且候選窗沒開時，或小鶴雙拼 `layout = 2` 在頁首第 0 項且未展開（`candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`）時按無修飾鍵空白鍵（小鶴雙拼按 `Enter` 直接送出原始 ASCII，不等候），已跑完的工作直接套用；排隊中或正在跑的最多等 100 ms（等的時候放掉引擎鎖），等不到就送出畫面上的字。背景輪詢端 `Poller` 在一般排列接受未開候選窗（`candidate_selected == -1`）之重排快照，於 `config.layout == 2` 時照常輪詢重排結果，客戶端除未開窗（`candidate_selected == -1`）外另放行頁首第 0 項且未展開（`candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`）之快照。
 - **釋放**：工作由一個在 `Drop` 裡 `free` 的型別持有，同時只在一個地方（排隊格、重排執行緒手上、跑完格），所以每條路徑恰好 free 一次：正在跑的只由重排執行緒 free（跑完時在重排鎖裡核對擁有者與工作的號碼，不要就自己 free）；其餘由連線執行緒在重排鎖裡 free（被新的 `take` 取代、換擁有者、`Release`／`Reset`、斷線、組字結束、套用之後）。
 - 鎖的順序固定是引擎鎖 → 重排鎖。`take` 或 `apply` 回 4 時引擎已自己重設：擁有者清掉，客戶端下一個鍵照換擁有者處理。常駐程序不寫任何與工作有關的 log。
 - 驗證：`windows/host/src/rerank.rs` 的單元測試與 `rerank_tests.rs`（對真的核心），`windows/tip/src/poll.rs` 的單元測試（`docs/spec/windows-tip.md` §5.11 第 12 點）。
@@ -353,7 +353,7 @@ Windows 版的殼分成兩半：引擎在常駐程序 `shanjie-host.exe`，每�
 ### 8.6 計時建置（macOS，只用來量測，不出貨）
 
 - 編譯旗標 `SHANJIE_TIMING`：計時的程式碼全部在 `#if SHANJIE_TIMING … #endif` 裡（`Timing.swift` 與殼裡各個既有程式點旁邊的幾行），拿掉這些區塊後原始碼和沒有計時時逐字相同；不改任何分支、順序、佇列或優先順序。出貨的 App 不帶這個旗標：`scripts/build-app.sh` 只在 `SHANJIE_TIMING=1` 時加 `-Xswiftc -DSHANJIE_TIMING`，並拒絕和 `SHANJIE_RELEASE_BUILD` 同時設。測試是 `make test-swift-timing`（CI 的 `swift` job 多跑一次帶旗標的測試，testcase 數要比不帶旗標的多）。
-- 寫入：事件是幾個整數，存進預先配置的固定緩衝（65,536 筆）；主執行緒與重排佇列只用 `os_unfair_lock_trylock`，拿不到鎖或緩衝滿了就不寫、把略過計數加一。另一條 `.background` 序列佇列每 2 秒取走緩衝（持鎖時只交換指標），每筆用 `Logger`（subsystem `com.nyanako.inputmethod.shanjie.timing`、category `t`）的 `.notice` 寫一行。不寫檔。
+- 寫入：事件是幾個整數，存進預先配置的固定緩衝（65,536 筆）；主執行緒與重排佇列只用 `os_unfair_lock_trylock`，拿不到鎖或緩衝滿了就不寫、把略過計數加一（計數有自己的 `OSAllocatedUnfairLock`，只包一次加法）。另一條 `.background` 序列佇列每 2 秒取走緩衝（持鎖時只交換指標），每筆用 `Logger`（subsystem `com.nyanako.inputmethod.shanjie.timing`、category `t`）的 `.notice` 寫一行。不寫檔。
 - 每行只有數字與 tab：`<事件>\t<uptime 微秒>\t<欄位…>`，沒有任何文字、讀音、候選或前文。
 
 | 事件 | 時刻 | 欄位 |

@@ -55,6 +55,23 @@ impl OperationKind {
         }
     }
 
+    pub const fn finish_body(self) -> &'static str {
+        match self {
+            Self::Install => {
+                "已經開著的程式切一次輸入法（Win + 空白鍵）就能開始用。\r\n\r\n如果輸入法清單裡沒有看到善解輸入法：到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」。"
+            }
+            Self::Upgrade => {
+                "新開啟的程式可直接切換善解輸入法（Win + 空白鍵）使用。升級前已經開著的程式（含檔案總管）請重新開啟，或直接登出再登入／重新開機讓所有程式切到新版。\r\n\r\n如果輸入法清單裡沒有看到善解輸入法：到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」。"
+            }
+            Self::Repair => {
+                "善解輸入法的檔案與登錄項目已修復完成。若修復前已有程式正在使用善解輸入法，請重新開啟該程式，或登出再登入／重新開機。"
+            }
+            Self::Uninstall => {
+                "已從這台電腦移除善解輸入法。若有程式剛才仍在使用輸入法，待該程式重新開啟後即完全清除。"
+            }
+        }
+    }
+
     pub const fn error_heading(self) -> &'static str {
         match self {
             Self::Install | Self::Upgrade => "沒有裝好",
@@ -584,5 +601,18 @@ mod tests {
             assert!(!e.detail_code_only.contains('\\'), "must not contain Windows paths");
             assert!(!e.detail_code_only.contains('/'), "must not contain POSIX paths");
         }
+    }
+
+    #[test]
+    fn finish_body_distinguishes_upgrade_and_repair_from_fresh_install() {
+        let install = OperationKind::Install.finish_body();
+        let upgrade = OperationKind::Upgrade.finish_body();
+        let repair = OperationKind::Repair.finish_body();
+        let uninstall = OperationKind::Uninstall.finish_body();
+
+        assert!(install.contains("已經開著的程式切一次輸入法"));
+        assert!(upgrade.contains("重新開啟") && upgrade.contains("登出再登入") && !upgrade.contains("已經開著的程式切一次輸入法"));
+        assert!(repair.contains("重新開啟") && repair.contains("登出再登入") && !repair.contains("切一次輸入法"));
+        assert!(uninstall.contains("重新開啟"));
     }
 }

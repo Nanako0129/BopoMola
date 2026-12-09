@@ -2737,6 +2737,657 @@ pub fn decode_from_fuzzy_scored<'a>(
     decode_segment_fuzzy(lex, syls, lm, lm.scoring(profile), start, End::Eos, beam, None, demote, fuzzy, delta_sound, recur, tone3, None)
 }
 
+/// One word of a decoded toneless Flypy path: standard `DecodedWord<'a>` metadata paired with
+/// the toned lexicon reading under which it was decoded (for learning, forgetting, and reading score).
+pub type DecodedTonelessWord<'a> = (DecodedWord<'a>, Vec<String>);
+
+/// A decoded toneless Flypy path: total score and its words with toned readings.
+pub type ScoredToneless<'a> = (f64, Vec<DecodedTonelessWord<'a>>);
+
+/// Drops per-word readings so a toneless n-best list can pass directly into `rerank_pool` and `rerank`.
+pub fn toneless_to_scored<'a>(paths: &[ScoredToneless<'a>]) -> Vec<Scored<'a>> {
+    paths.iter().map(|(sc, ws)| (*sc, ws.iter().map(|(w, _)| *w).collect())).collect()
+}
+
+struct TonelessHyp<'a> {
+    score: f64,
+    surface: String,
+    words: Vec<DecodedTonelessWord<'a>>,
+    prev: Option<u32>,
+    last: Option<u32>,
+    ctx: Ctx,
+    tri: Option<TriCtx>,
+}
+
+struct TonelessItem<'a> {
+    pos: Option<usize>,
+    extra: bool,
+    pen: f64,
+    sound: bool,
+    word: &'a str,
+    lp0: f64,
+    best: f64,
+    r_span: Vec<String>,
+    range: std::ops::Range<usize>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn toneless_span_items<'a, 'f>(
+    lex: &'a CappedLexicon,
+    combos: Vec<Vec<u16>>,
+    span_segs: &[crate::flypy::FlySeg],
+    l: usize,
+    learn: Option<&Learner>,
+    fresh_entries: &[(&[String], &'f str, f64)],
+    fuzzy: u32,
+    delta_sound: f64,
+    colloq: bool,
+    cap_exact: Option<usize>,
+) -> Vec<TonelessItem<'f>>
+where
+    'a: 'f,
+{
+    let base = &*lex.base;
+    let tl = base.toneless();
+    let sound_mask = fuzzy & crate::fuzzy::FUZZY_SOUND;
+    let mut out: Vec<TonelessItem<'f>> = Vec::new();
+    let mut exact_words: HashSet<&str> = HashSet::new();
+
+    for combo in &combos {
+        let sids = tl.find_exact(combo);
+        let mut best = f64::NEG_INFINITY;
+        let mut any_non_colloq = false;
+        let mut raw_exact: Vec<(usize, Vec<String>, std::ops::Range<usize>, bool)> = Vec::new();
+
+        for &sid in sids {
+            if sid.is_colloq() && !colloq {
+                continue;
+            }
+            let (r_span, range) = if sid.is_colloq() {
+                base.colloq_entry(sid.id())
+            } else {
+                (base.reading_key_names(sid.id()), base.range(sid.id()))
+            };
+            if !range.is_empty() && !sid.is_colloq() {
+                best = best.max(lex.cent(range.start).score);
+                any_non_colloq = true;
+            }
+            raw_exact.push((sid.id(), r_span, range, sid.is_colloq()));
+        }
+        if !any_non_colloq {
+            best = raw_exact
+                .iter()
+                .filter_map(|(_, _, r, _)| (!r.is_empty()).then(|| lex.cent(r.start).score))
+                .max_by(f64::total_cmp)
+                .unwrap_or(0.0);
+        }
+
+        let mut pooled: Vec<(usize, f64, Vec<String>, std::ops::Range<usize>, bool)> = Vec::new();
+        for (_, r_span, range, is_colloq) in &raw_exact {
+            if *is_colloq {
+                continue;
+            }
+            let r_iter = if cap_exact.is_some() { range.clone().take(PER_KEY) } else { range.clone().take(usize::MAX) };
+            for p in r_iter {
+                pooled.push((p, lex.cent(p).score, r_span.clone(), range.clone(), false));
+            }
+        }
+        pooled.sort_by(|a, b| b.1.total_cmp(&a.1));
+        if let Some(cap) = cap_exact {
+            pooled.truncate(cap);
+        }
+        for (_, r_span, range, is_colloq) in &raw_exact {
+            if !*is_colloq {
+                continue;
+            }
+            for p in range.clone().take(PER_KEY) {
+                pooled.push((p, lex.cent(p).score, r_span.clone(), range.clone(), true));
+            }
+        }
+
+        let mut seen_pair: HashSet<(&str, Vec<String>)> = HashSet::new();
+        for (p, lp0, r_span, range, is_colloq) in pooled {
+            let word = lex.word_of(&lex.cent(p));
+            if seen_pair.insert((word, r_span.clone())) {
+                if !is_colloq {
+                    exact_words.insert(word);
+                }
+                out.push(TonelessItem {
+                    pos: Some(p),
+                    extra: false,
+                    pen: 0.0,
+                    sound: false,
+                    word,
+                    lp0,
+                    best,
+                    r_span,
+                    range,
+                });
+            }
+        }
+
+        if let Some(ln) = learn {
+            for (_, r_span, range, is_colloq) in &raw_exact {
+                if *is_colloq || !ln.has_reading(r_span) {
+                    continue;
+                }
+                let words = ln.words_of(r_span);
+                for p in range.clone() {
+                    let e = lex.cent(p);
+                    let w = lex.word_of(&e);
+                    if words.binary_search(&w).is_ok() && seen_pair.insert((w, r_span.clone())) {
+                        exact_words.insert(w);
+                        out.push(TonelessItem {
+                            pos: Some(p),
+                            extra: true,
+                            pen: 0.0,
+                            sound: false,
+                            word: w,
+                            lp0: e.score,
+                            best,
+                            r_span: r_span.clone(),
+                            range: range.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if (NEWWORD_MIN..=NEWWORD_MAX).contains(&l) {
+        for &(reading, word, wt) in fresh_entries {
+            if crate::flypy::reading_matches_segs(reading, span_segs) && !base.has_with(reading, word, colloq) {
+                out.push(TonelessItem {
+                    pos: None,
+                    extra: false,
+                    pen: 0.0,
+                    sound: false,
+                    word,
+                    lp0: newword_score(wt),
+                    best: 0.0,
+                    r_span: reading.to_vec(),
+                    range: 0..0,
+                });
+            }
+        }
+    }
+
+    if sound_mask != 0 {
+        let mut f_best: HashMap<&str, (usize, f64, Vec<String>, std::ops::Range<usize>)> = HashMap::new();
+        for fcombo in tl.span_fuzzy_indexed(span_segs, sound_mask) {
+            for &sid in tl.find_exact(&fcombo) {
+                if sid.is_colloq() {
+                    continue;
+                }
+                let (r_span, range) = (base.reading_key_names(sid.id()), base.range(sid.id()));
+                let r_iter = match cap_exact {
+                    Some(_) => range.clone().take(PER_KEY),
+                    None => range.clone().take(usize::MAX),
+                };
+                for p in r_iter {
+                    let e = lex.cent(p);
+                    let w = lex.word_of(&e);
+                    if exact_words.contains(w) {
+                        continue;
+                    }
+                    let lp0 = e.score;
+                    let replace = f_best.get(w).is_none_or(|e| lp0 > e.1);
+                    if replace {
+                        f_best.insert(w, (p, lp0, r_span.clone(), range.clone()));
+                    }
+                }
+            }
+        }
+        let mut fuzzy_list: Vec<_> = f_best.into_iter().collect();
+        fuzzy_list.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1).then_with(|| a.0.cmp(b.0)));
+        if let Some(cap) = cap_exact {
+            fuzzy_list.truncate(cap);
+        }
+        for (word, (p, lp0, r_span, range)) in fuzzy_list {
+            let r_best = if range.is_empty() { 0.0 } else { lex.cent(range.start).score };
+            out.push(TonelessItem {
+                pos: Some(p),
+                extra: false,
+                pen: delta_sound,
+                sound: true,
+                word,
+                lp0,
+                best: r_best,
+                r_span,
+                range,
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn flypy_sstart_layer(
+    rest: &str,
+    segs_after: &[crate::flypy::FlySeg],
+    after: Option<&str>,
+) -> Option<SinitLayer> {
+    let parts: Vec<&str> = rest.split(crate::learn::FINE_SEP).collect();
+    let match_part = |idx: usize, p: &str| -> bool {
+        if let Some(seg) = segs_after.get(idx) {
+            seg.bodies().contains(&crate::flypy::strip_tone(p))
+        } else if idx == segs_after.len() {
+            match (after, p) {
+                (None, "$") => true,
+                (Some(a), p) => a == p,
+                _ => false,
+            }
+        } else {
+            false
+        }
+    };
+    match parts.as_slice() {
+        [s1] if match_part(0, s1) => Some(SinitLayer::Coarse),
+        [s1, s2] if match_part(0, s1) && match_part(1, s2) => Some(SinitLayer::Mid),
+        [s1, s2, s3] if match_part(0, s1) && match_part(1, s2) && match_part(2, s3) => Some(SinitLayer::Fine),
+        _ => None,
+    }
+}
+
+/// Sentence / segment LM beam decoder for toneless Xiaohe Shuangpin (`segs` must be complete `Full` segments).
+/// Mirrors `decode_segment_fuzzy`: `Demote`, `WordBoost`, `ReadingDecode`, `RecurGrams`, `Sinit`, `FUZZY_SOUND` (bits 0..=3),
+/// `colloq`, and `Learner` (across any toned reading of a toneless span).
+#[allow(clippy::too_many_arguments)]
+pub fn decode_segment_toneless<'a>(
+    lex: &'a CappedLexicon,
+    segs: &[crate::flypy::FlySeg],
+    lm: &Lm,
+    scoring: impl Into<Scoring>,
+    start: &str,
+    end: End<'_>,
+    beam: usize,
+    learn: Option<&Learn<'a>>,
+    demote: bool,
+    fuzzy: u32,
+    delta_sound: f64,
+    recur: Option<&RecurGrams>,
+    colloq: bool,
+) -> Result<Vec<ScoredToneless<'a>>, Error> {
+    let recur = recur.filter(|r| !r.is_empty());
+    let boost = lex.boost_now();
+    let base = &*lex.base;
+    let tl = base.toneless();
+    let fresh_on = learn.filter(|ln| ln.learner.has_new_words());
+    let fresh_entries: Vec<(&[String], &str, f64)> = fresh_on.map(|ln| ln.learner.new_word_entries(ln.today, true)).unwrap_or_default();
+    let max_l = if fresh_on.is_some() { base.max_len.max(NEWWORD_MAX) } else { base.max_len };
+    let cfg: Scoring = scoring.into();
+    let lam = cfg.lam;
+    let tri_on = lm.tri_table(cfg).is_some();
+    let mut memo = TriMemo::default();
+    let n = segs.len();
+    let reading = lex.reading.as_ref().filter(|_| lex.reading_active.load(std::sync::atomic::Ordering::Relaxed));
+    let start_id = lex.model_id(lm, start);
+    let start_prev = if start == "<s>" { start_id } else { None };
+    let before_tail: String = {
+        let t: Vec<char> = learn.map_or("", |l| l.before).chars().rev().take(crate::learn::MAX_CONTEXT).collect();
+        t.into_iter().rev().collect()
+    };
+
+    let mut hyps: Vec<Vec<TonelessHyp<'a>>> = (0..=n).map(|_| Vec::new()).collect();
+    hyps[0].push(TonelessHyp {
+        score: 0.0,
+        surface: String::new(),
+        words: Vec::new(),
+        prev: start_prev,
+        last: start_id,
+        ctx: lm.ctx_of(start_id),
+        tri: lm.tri_of(cfg, start_prev, start_id, &mut memo),
+    });
+
+    for i in 1..=n {
+        let mut cand: Vec<TonelessHyp<'a>> = Vec::new();
+        let mut idx: HashMap<(String, &str, &str), usize> = HashMap::new();
+        for l in 1..=max_l.min(i) {
+            if hyps[i - l].is_empty() {
+                continue;
+            }
+            let span_segs = &segs[i - l..i];
+            let items = toneless_span_items(
+                lex,
+                tl.span_body_combos(span_segs),
+                span_segs,
+                l,
+                learn.map(|ln| ln.learner),
+                &fresh_entries,
+                fuzzy,
+                delta_sound,
+                colloq,
+                Some(PER_KEY * 2),
+            );
+            if items.is_empty() {
+                continue;
+            }
+            for item in items {
+                let p = item.pos;
+                let dl = if demote && p.is_some() { lex.deltas_in(&item.range) } else { &[] };
+                let (wid, pb0) = (lex.model_id(lm, item.word), pow10(item.lp0));
+                let (in_word, first) = recur.map_or((0, None), |r| (r.hits(item.word), item.word.chars().next()));
+                let delta = p.and_then(|q| dl.iter().find(|&&(x, _)| x == q)).map_or(0.0, |x| x.1) + item.pen;
+                let delta = match (boost, p) {
+                    (Some((pos, v)), Some(q)) if pos.binary_search(&q).is_ok() => delta - v,
+                    _ => delta,
+                };
+                let rd_term = match (reading, p, l) {
+                    (Some(rd), Some(_), 1) => rd.term(base, &item.r_span[0], item.word),
+                    _ => 0.0,
+                };
+                let has_read_learn = learn.filter(|_| p.is_some() && learn.is_some_and(|ln| ln.learner.has_reading(&item.r_span)));
+                let segs_after = &segs[i..];
+
+                for h in &hyps[i - l] {
+                    let (mut lp, mut pb, mut was_boosted, mut sinit_mark) = (item.lp0, pb0, false, None);
+                    if let Some(ln) = has_read_learn {
+                        let ctx_key = context_key(&format!("{before_tail}{}", h.surface));
+                        if ctx_key == crate::learn::SENTINEL {
+                            let sstart_ctxs = ln.learner.sentence_start_contexts(&item.r_span);
+                            let mut coarse_hits: Vec<(&str, f64)> = Vec::new();
+                            let mut fine_hits: Vec<(&str, f64)> = Vec::new();
+                            let mut best_lv = Level::Global;
+                            if i == n {
+                                let k = record_key(ctx_key, ln.after);
+                                let (lv, ws) = ln.learner.lookup(&k, &item.r_span, ln.today);
+                                best_lv = lv;
+                                coarse_hits = ws;
+                            } else {
+                                for k in sstart_ctxs {
+                                    let rest = &k[NEXT_PREFIX.len()..];
+                                    match flypy_sstart_layer(rest, segs_after, ln.after) {
+                                        Some(SinitLayer::Coarse) => {
+                                            let (lv, ws) = ln.learner.lookup(k, &item.r_span, ln.today);
+                                            if lv == Level::Exact {
+                                                best_lv = Level::Exact;
+                                                coarse_hits.extend(ws);
+                                            }
+                                        }
+                                        Some(SinitLayer::Mid | SinitLayer::Fine) if l == 1 && is_single(item.word) => {
+                                            let (lv, ws) = ln.learner.lookup(k, &item.r_span, ln.today);
+                                            if lv == Level::Exact {
+                                                fine_hits.extend(ws);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if coarse_hits.is_empty() {
+                                    let (lv, ws) = ln.learner.lookup(crate::learn::GLOBAL, &item.r_span, ln.today);
+                                    best_lv = lv;
+                                    coarse_hits = ws;
+                                }
+                            }
+                            let rule10 = is_single(item.word);
+                            let r10_hit = rule10
+                                && (coarse_hits.iter().any(|(w, _)| *w == item.word) || fine_hits.iter().any(|(w, _)| *w == item.word));
+                            let eps = if best_lv == Level::Global { ln.eps_global } else { LEARN_EPS };
+                            match coarse_hits.iter().filter(|(w, _)| *w == item.word).max_by(|a, b| a.1.total_cmp(&b.1)) {
+                                _ if r10_hit && ln.sinit == Sinit::Off => {
+                                    if item.extra {
+                                        continue;
+                                    }
+                                }
+                                _ if r10_hit && ln.sinit == Sinit::Lift => {
+                                    if item.best > lp {
+                                        lp = item.best;
+                                        pb = pow10(lp);
+                                    }
+                                    sinit_mark = Some((item.lp0, 0.0));
+                                }
+                                Some(&(_, w)) if eps > 0.0 => {
+                                    let boosted = item.best + eps * (w / (w + 1.0));
+                                    if boosted > lp {
+                                        lp = boosted;
+                                        pb = pow10(lp);
+                                        was_boosted = true;
+                                    }
+                                }
+                                _ if item.extra => continue,
+                                _ => {}
+                            }
+                        } else {
+                            let (lv, ws) = ln.learner.lookup(&ctx_key, &item.r_span, ln.today);
+                            let eps = if lv == Level::Global { ln.eps_global } else { LEARN_EPS };
+                            match ws.iter().find(|(w, _)| *w == item.word) {
+                                Some(&(_, w)) if eps > 0.0 => {
+                                    let boosted = item.best + eps * (w / (w + 1.0));
+                                    if boosted > lp {
+                                        lp = boosted;
+                                        pb = pow10(lp);
+                                        was_boosted = true;
+                                    }
+                                }
+                                _ if item.extra => continue,
+                                _ => {}
+                            }
+                        }
+                    } else if item.extra {
+                        continue;
+                    }
+
+                    let prob = if was_boosted { lm.prob_learned(h.ctx, wid, pb) } else { lm.prob_tri(cfg, h.tri, h.ctx, wid, pb) };
+                    let term = word_term(lam, prob, lp);
+                    if let Some(m) = sinit_mark.as_mut() {
+                        if lp > item.lp0 {
+                            m.1 = term - word_term(lam, lm.prob_tri(cfg, h.tri, h.ctx, wid, pb0), item.lp0);
+                        }
+                    }
+                    let delta = match (recur, first, h.surface.chars().next_back()) {
+                        (Some(r), Some(f), Some(last_ch)) => delta - RECUR_BETA * (in_word + usize::from(r.pairs.contains(&(last_ch, f)))) as f64,
+                        (Some(_), ..) => delta - RECUR_BETA * in_word as f64,
+                        _ => delta,
+                    };
+                    let sc = h.score + (term - delta) + if was_boosted { 0.0 } else { rd_term };
+                    let before = if tri_on { h.words.last().map_or(start, |w| (w.0).0) } else { "" };
+                    let key = (format!("{}{}", h.surface, item.word), before, item.word);
+                    match idx.get(&key).copied() {
+                        Some(q) if !(sc > cand[q].score) => {}
+                        found => {
+                            let mut words = h.words.clone();
+                            words.push(((item.word, lp, delta, l, item.sound, sinit_mark, false), item.r_span.clone()));
+                            let surface = match found {
+                                Some(_) => key.0,
+                                None => {
+                                    let s = key.0.clone();
+                                    idx.insert(key, cand.len());
+                                    s
+                                }
+                            };
+                            let nh = TonelessHyp { score: sc, surface, words, prev: h.last, last: wid, ctx: lm.ctx_of(None), tri: None };
+                            match found {
+                                Some(q) => cand[q] = nh,
+                                None => cand.push(nh),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cand.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        cand.truncate(beam);
+        for h in &mut cand {
+            h.ctx = lm.ctx_of(h.last);
+            h.tri = lm.tri_of(cfg, h.prev, h.last, &mut memo);
+        }
+        hyps[i] = cand;
+    }
+
+    let last = std::mem::take(&mut hyps[n]);
+    let closing = match end {
+        End::Eos => None,
+        End::Next { word, lp, delta } => Some((lex.model_id(lm, word), pow10(lp), lp, delta)),
+    };
+    let mut out: Vec<(f64, Vec<DecodedTonelessWord<'a>>, String)> = last
+        .into_iter()
+        .map(|h| {
+            let tri = if start != "<s>" && h.words.len() == 1 { None } else { h.tri };
+            let term = match closing {
+                None => lam * lm.prob_tri(cfg, tri, h.ctx, Some(1), lm.p_eos).log10(),
+                Some((wid, pb, lp, delta)) => word_term(lam, lm.prob_tri(cfg, tri, h.ctx, wid, pb), lp) - delta,
+            };
+            (h.score + term, h.words, h.surface)
+        })
+        .collect();
+    if out.is_empty() {
+        return Err(Error::NoPath { len: n });
+    }
+    out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut seen: HashSet<String> = HashSet::new();
+    Ok(out.into_iter().filter_map(|(sc, ws, s)| seen.insert(s).then_some((sc, ws))).collect())
+}
+
+impl CappedLexicon {
+    /// LM-ranked candidate items for Flypy prefix spans (`l = n..=1`), or single-key incomplete candidates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn toneless_candidates(
+        &self,
+        segs: &[crate::flypy::FlySeg],
+        incomplete_key: Option<char>,
+        lm: &Lm,
+        profile: Profile,
+        before: &str,
+        learner: Option<(&Learner, i64, f64)>,
+        demote: bool,
+        fuzzy: u32,
+        delta_sound: f64,
+        colloq: bool,
+        new_words: &[(&[String], &str, f64)],
+    ) -> Vec<crate::flypy::TonelessCand> {
+        let base = &*self.base;
+        let tl = base.toneless();
+        let cfg = lm.scoring(profile);
+        let lam = cfg.lam;
+        let boost = self.boost_now();
+        let reading = self.reading.as_ref().filter(|_| self.reading_active.load(std::sync::atomic::Ordering::Relaxed));
+        let hist_key = context_key(before);
+        let start = if hist_key == crate::learn::SENTINEL { "" } else { hist_key.as_str() };
+        let hist = history(start, lm);
+        let ctx_id = self.model_id(lm, hist);
+        let ctx = lm.ctx_of(ctx_id);
+        let mut memo = TriMemo::default();
+        let prev_char = before.chars().rev().nth(1);
+        let mut prev_buf = [0u8; 4];
+        let prev_id = if before.chars().count() >= 2 {
+            prev_char.and_then(|c| self.model_id(lm, c.encode_utf8(&mut prev_buf)))
+        } else {
+            None
+        };
+        let tri = lm.tri_of(cfg, prev_id, ctx_id, &mut memo);
+
+        let score_item = |item: &TonelessItem<'_>| -> f64 {
+            let p = item.pos;
+            let dl = if demote && p.is_some() { self.deltas_in(&item.range) } else { &[] };
+            let delta = p.and_then(|q| dl.iter().find(|&&(x, _)| x == q)).map_or(0.0, |x| x.1) + item.pen;
+            let delta = match (boost, p) {
+                (Some((pos, v)), Some(q)) if pos.binary_search(&q).is_ok() => delta - v,
+                _ => delta,
+            };
+            let mut lp = item.lp0;
+            let mut was_boosted = false;
+            if let (Some((ln, today, eps_g)), Some(_)) = (learner, p) {
+                if hist_key != crate::learn::SENTINEL && ln.has_reading(&item.r_span) {
+                    let (lv, ws) = ln.lookup(&hist_key, &item.r_span, today);
+                    let eps = if lv == Level::Global { eps_g } else { LEARN_EPS };
+                    if let Some(&(_, w)) = ws.iter().find(|(w, _)| *w == item.word) {
+                        if eps > 0.0 {
+                            let b = item.best + eps * (w / (w + 1.0));
+                            if b > lp {
+                                lp = b;
+                                was_boosted = true;
+                            }
+                        }
+                    }
+                }
+            }
+            let pb = pow10(lp);
+            let wid = self.model_id(lm, item.word);
+            let prob = if was_boosted { lm.prob_learned(ctx, wid, pb) } else { lm.prob_tri(cfg, tri, ctx, wid, pb) };
+            let rd_term = match (reading, p, item.r_span.len()) {
+                (Some(rd), Some(_), 1) if !was_boosted => rd.term(base, &item.r_span[0], item.word),
+                _ => 0.0,
+            };
+            word_term(lam, prob, lp) - delta + rd_term
+        };
+
+        let mut out = Vec::new();
+        let mut seen: HashSet<(String, usize)> = HashSet::new();
+
+        if let Some(key) = incomplete_key {
+            let combos: Vec<Vec<u16>> = tl.first_key_bodies(key).iter().map(|&id| vec![id]).collect();
+            let items = toneless_span_items(self, combos, &[], 1, None, &[], 0, delta_sound, colloq, None);
+            let mut scored: Vec<(crate::flypy::TonelessCand, bool)> = items
+                .iter()
+                .map(|it| {
+                    let sc = score_item(it);
+                    (
+                        crate::flypy::TonelessCand {
+                            word: it.word.to_string(),
+                            span_len: 1,
+                            reading: it.r_span.clone(),
+                            score: sc,
+                            learned_new: false,
+                        },
+                        it.sound,
+                    )
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
+            for (c, _) in scored {
+                if seen.insert((c.word.clone(), c.span_len)) {
+                    out.push(c);
+                }
+            }
+            return out;
+        }
+
+        let n = segs.len();
+        let max_span = base.max_len.max(NEWWORD_MAX).min(n);
+        for l in (1..=max_span).rev() {
+            let span_segs = &segs[..l];
+            let items = toneless_span_items(
+                self,
+                tl.span_body_combos(span_segs),
+                span_segs,
+                l,
+                learner.map(|x| x.0),
+                new_words,
+                fuzzy,
+                delta_sound,
+                colloq,
+                None,
+            );
+            if items.is_empty() {
+                continue;
+            }
+            let mut scored: Vec<(crate::flypy::TonelessCand, bool)> = items
+                .iter()
+                .map(|it| {
+                    let sc = score_item(it);
+                    (
+                        crate::flypy::TonelessCand {
+                            word: it.word.to_string(),
+                            span_len: l,
+                            reading: it.r_span.clone(),
+                            score: sc,
+                            learned_new: it.pos.is_none(),
+                        },
+                        it.sound,
+                    )
+                })
+                .collect();
+            // Exact items sorted first, fuzzy-sound rescue items after exact items (within same span).
+            scored.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.score.total_cmp(&a.0.score)));
+            for (c, _) in scored {
+                if seen.insert((c.word.clone(), c.span_len)) {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::test_tri as tri_bytes;
@@ -3995,5 +4646,196 @@ pub(crate) mod tests {
         assert_eq!((flagged(crate::ROW_EXEMPT), flagged(crate::ROW_PACK), flagged(crate::ROW_FORCED)), (2, 4, 1));
         // a missing file is a failed load, not an empty set
         assert!(crate::engine::stream_capping_word_bits(&core, &dir).is_err());
+    }
+
+    #[test]
+    fn flypy_toneless_decode_and_candidates_respect_tones_learn_fuzzy_and_newwords() {
+        let text = "\
+ㄋㄧˇ 你 -1.5
+ㄋㄧˋ 逆 -3.2
+ㄏㄠˇ 好 -1.4
+ㄏㄠˋ 號 -3.0
+ㄋㄧˇ-ㄏㄠˇ 你好 -1.8
+ㄋㄧˋ-ㄏㄠˋ 匿號 -5.5
+ㄓㄨㄥ 中 -6.5
+ㄗㄨㄥ 宗 -1.0
+";
+        let lex = Arc::new(crate::Lexicon::parse(text).unwrap());
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
+
+        let segs = crate::flypy::segment("nihc");
+        let paths = decode_segment_toneless(
+            &capped,
+            &segs,
+            &lm,
+            lm.scoring(Profile::Chat),
+            "<s>",
+            End::Eos,
+            crate::BEAM_S1,
+            None,
+            false,
+            0,
+            crate::fuzzy::DELTA_SOUND,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!((paths[0].1[0].0).0, "你好");
+        assert_eq!(paths[0].1[0].1, vec!["ㄋㄧˇ".to_string(), "ㄏㄠˇ".to_string()]);
+
+        // Cross-tone learning under ["ㄋㄧˋ", "ㄏㄠˋ"] with context "他" boosts "匿號" above "你好".
+        let mut learner = Learner::default();
+        learner.teach(
+            "他",
+            &["ㄋㄧˋ".into(), "ㄏㄠˋ".into()],
+            "匿號",
+            "你好",
+            100,
+        );
+        let learn = Learn {
+            learner: &learner,
+            before: "他",
+            after: None,
+            today: 100,
+            eps_global: crate::lm::LEARN_EPS_GLOBAL,
+            sinit: Sinit::Off,
+        };
+        let learned_paths = decode_segment_toneless(
+            &capped,
+            &segs,
+            &lm,
+            lm.scoring(Profile::Chat),
+            "<s>",
+            End::Eos,
+            crate::BEAM_S1,
+            Some(&learn),
+            false,
+            0,
+            crate::fuzzy::DELTA_SOUND,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!((learned_paths[0].1[0].0).0, "匿號");
+
+        // New word ("你號" under ["ㄋㄧˇ", "ㄏㄠˋ"]) appears in candidates and decode when active.
+        let mut new_learner = Learner::default();
+        new_learner.learn_new(&["ㄋㄧˇ".into(), "ㄏㄠˋ".into()], "你號", 100);
+        let new_entries = new_learner.new_word_entries(100, false);
+        let cands = capped.toneless_candidates(
+            &segs,
+            None,
+            &lm,
+            Profile::Chat,
+            "",
+            Some((&new_learner, 100, 0.0)),
+            false,
+            0,
+            crate::fuzzy::DELTA_SOUND,
+            false,
+            &new_entries,
+        );
+        assert!(cands.iter().any(|c| c.word == "你好" && c.span_len == 2));
+        assert!(cands.iter().any(|c| c.word == "你號" && c.learned_new && c.span_len == 2));
+        assert!(cands.iter().any(|c| c.word == "你" && c.span_len == 1));
+
+        // Fuzzy-sound rescue: "vs" (ㄓㄨㄥ) finds "宗" (ㄗㄨㄥ) when bit 1 (ㄓ/ㄗ) is on.
+        let f_segs = crate::flypy::segment("vs");
+        let f_paths = decode_segment_toneless(
+            &capped,
+            &f_segs,
+            &lm,
+            lm.scoring(Profile::Chat),
+            "<s>",
+            End::Eos,
+            crate::BEAM_S1,
+            None,
+            false,
+            1 << 1,
+            crate::fuzzy::DELTA_SOUND,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!((f_paths[0].1[0].0).0, "宗");
+        assert!((f_paths[0].1[0].0).4, "fuzzy-sound marker set on rescue word");
+
+        // Incomplete single key 'n' shows initial candidates.
+        let icands = capped.toneless_candidates(
+            &[],
+            Some('n'),
+            &lm,
+            Profile::Chat,
+            "",
+            None,
+            false,
+            0,
+            crate::fuzzy::DELTA_SOUND,
+            false,
+            &[],
+        );
+        assert!(icands.iter().any(|c| c.word == "你" && c.span_len == 1));
+    }
+
+    #[test]
+    fn flypy_sstart_layer_splits_on_fine_sep_and_respects_end_marker() {
+        let segs2 = crate::flypy::segment("hcma"); // ㄏㄠ, ㄇㄚ
+        let segs3 = crate::flypy::segment("hcmabj"); // ㄏㄠ, ㄇㄚ, ㄅㄢ
+
+        let coarse = crate::learn::record_key(crate::learn::SENTINEL.to_string(), Some("ㄏㄠˇ"));
+        let mid = crate::learn::mid_key(Some("ㄏㄠˇ"), Some("ㄇㄚ")).unwrap();
+        let fine_eos = crate::learn::fine_key(Some("ㄏㄠˇ"), Some("ㄇㄚ"), None).unwrap();
+        let fine_3 = crate::learn::fine_key(Some("ㄏㄠˇ"), Some("ㄇㄚ"), Some("ㄅㄢ")).unwrap();
+
+        fn rest(k: &str) -> &str {
+            &k[crate::learn::NEXT_PREFIX.len()..]
+        }
+        assert_eq!(flypy_sstart_layer(rest(&coarse), &segs2, None), Some(SinitLayer::Coarse));
+        assert_eq!(flypy_sstart_layer(rest(&mid), &segs2, None), Some(SinitLayer::Mid));
+        assert_eq!(flypy_sstart_layer(rest(&fine_eos), &segs2, None), Some(SinitLayer::Fine));
+        assert_eq!(flypy_sstart_layer(rest(&fine_eos), &segs2, Some("ㄅㄢ")), None);
+        assert_eq!(flypy_sstart_layer(rest(&fine_eos), &segs3, None), None);
+        assert_eq!(flypy_sstart_layer(rest(&fine_3), &segs3, None), Some(SinitLayer::Fine));
+    }
+
+    #[test]
+    fn flypy_toneless_fuzzy_sound_ties_break_deterministically_across_per_key_cap() {
+        // Build PER_KEY + 4 single-char words across "ㄗㄨㄥ" and "ㄗㄨㄥˇ" with identical score -2.0
+        // so ties straddle the PER_KEY cap after HashMap collection.
+        let mut lex_text = String::from("ㄓㄨㄥ 中 -10.0\n");
+        let words: Vec<String> = ('a'..='z').take(crate::PER_KEY + 4).map(|c| c.to_string()).collect();
+        for (i, w) in words.iter().enumerate() {
+            let r = if i % 2 == 0 { "ㄗㄨㄥ" } else { "ㄗㄨㄥˇ" };
+            lex_text.push_str(&format!("{r} {w} -2.0\n"));
+        }
+        let lex = Arc::new(crate::Lexicon::parse(&lex_text).unwrap());
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
+        let segs = crate::flypy::segment("vs");
+
+        let mut first_order: Option<Vec<String>> = None;
+        for _ in 0..8 {
+            let items = toneless_span_items(
+                &capped,
+                vec![],
+                &segs,
+                1,
+                None,
+                &[],
+                1 << 1,
+                crate::fuzzy::DELTA_SOUND,
+                false,
+                Some(crate::PER_KEY),
+            );
+            let got: Vec<String> = items.into_iter().map(|it| it.word.to_string()).collect();
+            assert_eq!(got.len(), crate::PER_KEY);
+            assert_eq!(got, words[..crate::PER_KEY].to_vec());
+            if let Some(prev) = &first_order {
+                assert_eq!(prev, &got);
+            } else {
+                first_order = Some(got);
+            }
+        }
     }
 }

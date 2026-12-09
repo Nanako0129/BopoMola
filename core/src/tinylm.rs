@@ -358,25 +358,63 @@ use sigmask::with_signals_blocked;
 /// thread-local value on `Drop`. Otherwise Accelerate dispatches large shapes to GCD
 /// workqueue helper threads whose signal masks are outside the caller's `with_signals_blocked`.
 ///
-/// Link floor (L1): the strong `extern "C"` link to `BLASGetThreading` / `BLASSetThreading`
-/// (`<vecLib/thread_api.h>`, `API_AVAILABLE(macos(15.0), ios(18.0))`) sets the Apple dynamic
-/// load floor of `core` to macOS 15 / iOS 18 (shipping target in `macos/Package.swift` is
-/// macOS 26). If lower Apple OS targets are ever needed, switch to `dlsym(RTLD_DEFAULT, ...)`
-/// cached in a `OnceLock` and skip the toggle when absent.
+/// Link floor (L1): `BLASGetThreading` / `BLASSetThreading` (`<vecLib/thread_api.h>`,
+/// `API_AVAILABLE(macos(15.0), ios(18.0))`) are looked up with `dlsym(RTLD_DEFAULT, ...)`, cached in
+/// a `OnceLock`, rather than linked strongly, so `core` still loads on macOS 14, where they do not
+/// exist; there the toggle is skipped and `cblas_sgemm` runs with Accelerate's own threading.
+/// Accelerate itself is linked by `cblas_sgemm` above and by the app (`macos/Package.swift`).
+///
+/// Boundary: where the toggle is skipped (before macOS 15 / iOS 18), the guarantee above does not
+/// hold: large shapes may run on Accelerate's helper threads, outside the caller's
+/// `with_signals_blocked`. On macOS this leaves no SME state uncovered, since every Mac with SME
+/// shipped with macOS 15 or later and cannot run an older system (inferred, not measured).
 #[cfg(target_vendor = "apple")]
 mod blas_single {
+    use std::ffi::{c_char, c_void};
+    use std::sync::OnceLock;
+
     // `<vecLib/thread_api.h>` (`enum BLAS_THREADING: unsigned int`).
     #[allow(dead_code)]
     const BLAS_THREADING_MULTI_THREADED: u32 = 0;
     const BLAS_THREADING_SINGLE_THREADED: u32 = 1;
 
-    #[link(name = "Accelerate", kind = "framework")]
+    /// `<dlfcn.h>` on Darwin: `#define RTLD_DEFAULT ((void *) -2)`.
+    const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+
     extern "C" {
-        fn BLASGetThreading() -> u32;
-        fn BLASSetThreading(threading: u32) -> i32;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    /// The two calls as `<vecLib/thread_api.h>` declares them.
+    struct Api {
+        get: unsafe extern "C" fn() -> u32,
+        set: unsafe extern "C" fn(u32) -> i32,
+    }
+
+    /// `None` before macOS 15 / iOS 18.
+    fn api() -> Option<&'static Api> {
+        static API: OnceLock<Option<Api>> = OnceLock::new();
+        API.get_or_init(|| {
+            // SAFETY: both names are NUL-terminated literals; `dlsym` only reads them.
+            let get = unsafe { dlsym(RTLD_DEFAULT, c"BLASGetThreading".as_ptr()) };
+            // SAFETY: as above.
+            let set = unsafe { dlsym(RTLD_DEFAULT, c"BLASSetThreading".as_ptr()) };
+            if get.is_null() || set.is_null() {
+                return None;
+            }
+            // SAFETY: non-null addresses of the two functions, whose C signatures are the ones `Api` names.
+            Some(unsafe {
+                Api {
+                    get: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(get),
+                    set: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> i32>(set),
+                }
+            })
+        })
+        .as_ref()
     }
 
     struct BlasSingleGuard {
+        set: unsafe extern "C" fn(u32) -> i32,
         prev: u32,
     }
 
@@ -384,7 +422,7 @@ mod blas_single {
         fn drop(&mut self) {
             // SAFETY: `self.prev` was returned by `BLASGetThreading()` on this thread.
             // Never panic during unwind (L3): skip `debug_assert_eq!` while panicking.
-            let rc = unsafe { BLASSetThreading(self.prev) };
+            let rc = unsafe { (self.set)(self.prev) };
             if !std::thread::panicking() {
                 debug_assert_eq!(rc, 0, "BLASSetThreading(restore) failed: {rc}");
             }
@@ -406,8 +444,9 @@ mod blas_single {
     /// inside the innermost `with_blas_single_threaded` closure.
     #[cfg(test)]
     pub(super) fn record_call_site_threading() {
+        let Some(api) = api() else { return };
         // SAFETY: `BLASGetThreading()` reads the calling thread's TLS BLAS threading setting.
-        let cur = unsafe { BLASGetThreading() };
+        let cur = unsafe { (api.get)() };
         LAST_CALL_SITE_THREADING.with(|slot| slot.set(Some(cur)));
     }
 
@@ -419,11 +458,12 @@ mod blas_single {
     }
 
     pub(super) fn with_blas_single_threaded<R>(f: impl FnOnce() -> R) -> R {
+        let Some(api) = api() else { return f() };
         // SAFETY: `BLASGetThreading` / `BLASSetThreading` are thread-local Accelerate APIs.
-        let prev = unsafe { BLASGetThreading() };
-        let rc = unsafe { BLASSetThreading(BLAS_THREADING_SINGLE_THREADED) };
+        let prev = unsafe { (api.get)() };
+        let rc = unsafe { (api.set)(BLAS_THREADING_SINGLE_THREADED) };
         assert!(rc == 0, "BLASSetThreading(SINGLE) failed: {rc}");
-        let guard = BlasSingleGuard { prev };
+        let guard = BlasSingleGuard { set: api.set, prev };
         let out = f();
         drop(guard);
         out

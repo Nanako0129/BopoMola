@@ -294,9 +294,20 @@ private struct SidebarIconLink: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .pointerStyle(.link)
+        .modifier(LinkPointer())
         .help(item.name)
         .accessibilityLabel(item.name)
+    }
+}
+
+/// `.pointerStyle(.link)` from macOS 15 (SwiftUI `PointerStyle`); on macOS 14 the pointer stays the arrow (the macOS 14 port).
+private struct LinkPointer: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.pointerStyle(.link)
+        } else {
+            content
+        }
     }
 }
 
@@ -335,6 +346,7 @@ struct SettingsPageForm: View {
                     Picker("鍵盤排列", selection: Binding(get: { model.layout }, set: { model.selectLayout($0) })) {
                         Text("標準").tag(InputMode.standard)
                         Text("倚天").tag(InputMode.eten)
+                        Text("小鶴雙拼").tag(InputMode.flypy)
                     }
                     // docs/spec/keys-and-composition.md §8.1: a native Picker; the next key follows it.
                     Picker(MenuEntry.Text.punctLayout, selection: Binding(get: { model.punctLayout }, set: { model.setPunctLayout($0) })) {
@@ -370,8 +382,8 @@ struct SettingsPageForm: View {
                                     }
                                 }
                             }
-                            if model.showsHalfPunctEtenNote {
-                                Text(MenuEntry.Text.halfPunctEtenNote)
+                            if let note = model.halfPunctLayoutNote {
+                                Text(note)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Button(MenuEntry.Text.halfPunctReset) {
@@ -420,10 +432,10 @@ struct SettingsPageForm: View {
                         .disabled(!model.prediction)
                     Text(MenuEntry.Text.browserFirstSyllableNote)
                         .font(.caption).foregroundStyle(.secondary)
-                    // Greyed while the prediction row is off, like the menu item (docs/spec/prediction.md §6).
+                    // Greyed while the prediction row is off or in Flypy (docs/spec/prediction.md §6).
                     if model.showsAbbreviation {
                         Toggle(MenuEntry.Text.abbreviation, isOn: Binding(get: { model.abbreviation }, set: { model.setAbbreviation($0) }))
-                            .disabled(!model.prediction)
+                            .disabled(!model.abbreviationEnabled)
                         Text(MenuEntry.Text.abbreviationNote)
                             .font(.caption).foregroundStyle(.secondary)
                         // Fixed lines: they do not move, take no clicks and follow no setting (docs/spec/prediction.md §6).
@@ -438,6 +450,10 @@ struct SettingsPageForm: View {
                         .disabled(!model.englishEnabled)
                     // docs/spec/english-mixed.md §1.1: one line under the toggle, as the 聊天／書面 note above is written.
                     Text(MenuEntry.Text.englishDigitsNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle(SettingsModel.englishRawPreeditTitle, isOn: Binding(get: { model.englishRawPreedit }, set: { model.setEnglishRawPreedit($0) }))
+                        .disabled(!model.englishRawPreeditEnabled)
+                    Text(SettingsModel.englishRawPreeditNote)
                         .font(.caption).foregroundStyle(.secondary)
                     // docs/spec/english-mixed.md §1.1, §3.2: before the key-order choice; greyed unless key-order is enabled and on, since (b) needs it on.
                     Toggle(MenuEntry.Text.englishReversalGuard, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))
@@ -506,8 +522,9 @@ struct SettingsPageForm: View {
                     }
                     Toggle("鄰鍵打錯", isOn: Binding(get: { model.fuzzyFlags >> 4 & 1 == 1 }, set: { model.setFuzzy(bit: 4, $0) }))
                         .disabled(!model.fuzzyAdjacentEnabled)
-                    // Bit 5: works in both layouts, so no `.disabled` (docs/spec/decoder.md §6.2).
+                    // Bit 5: works in Zhuyin layouts (`standard` / `eten`), greyed in Flypy.
                     Toggle("單一注音打錯", isOn: Binding(get: { model.fuzzyFlags >> 5 & 1 == 1 }, set: { model.setFuzzy(bit: 5, $0) }))
+                        .disabled(!model.fuzzyOneSymEnabled)
                     // docs/spec/decoder.md §6.6: on by default; a native checkbox like the others in the section (third-tone and colloquial sandhi, one switch).
                     Toggle(SettingsModel.tone3Title, isOn: Binding(get: { model.tone3 }, set: { model.setTone3($0) }))
                     Text(SettingsModel.oneSymNote)
