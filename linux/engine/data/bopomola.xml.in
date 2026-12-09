@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- IBus component of bopomola-engine (docs/spec/linux.md §2). @ENGINE@ is the installed engine path. -->
+<component>
+  <name>org.freedesktop.IBus.Bopomola</name>
+  <description>BopoMola Zhuyin input method</description>
+  <exec>@ENGINE@ --ibus</exec>
+  <version>0.0.0</version>
+  <author>BopoMola contributors</author>
+  <license>Apache-2.0</license>
+  <homepage>https://bopomola.dev</homepage>
+  <textdomain>bopomola</textdomain>
+  <engines>
+    <engine>
+      <name>bopomola</name>
+      <language>zh_TW</language>
+      <license>Apache-2.0</license>
+      <author>BopoMola contributors</author>
+      <longname>善解輸入法</longname>
+      <description>BopoMola Zhuyin</description>
+      <rank>0</rank>
+      <layout>us</layout>
+      <symbol>解</symbol>
+    </engine>
+  </engines>
+</component>

@@ -14,7 +14,7 @@ cask "bopomola" do
   # `brew upgrade --cask nanako0129/tap/bopomola`.
   auto_updates true
   depends_on arch: :arm64
-  depends_on macos: :tahoe
+  depends_on macos: :sonoma
 
   # The cask installs for the current account only (~/Library/Input Methods). The installer
   # app's "This Mac" option puts it in /Library/Input Methods instead

@@ -65,8 +65,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 #[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
@@ -84,7 +84,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, TrackMouseEvent, TME
 use windows::Win32::UI::TextServices::{ITfComposition, ITfContext, ITfDocumentMgr, ITfUIElementMgr};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetGUIThreadInfo, GetWindowThreadProcessId, IsWindow, RegisterClassExW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetGUIThreadInfo, GetWindowThreadProcessId, IsWindow, IsWindowVisible, RegisterClassExW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
     EVENT_OBJECT_IME_CHANGE, EVENT_OBJECT_IME_HIDE, EVENT_OBJECT_IME_SHOW, GA_ROOT, GUITHREADINFO, HWND_TOPMOST, MA_NOACTIVATE, OBJID_CLIENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETTINGCHANGE,
     WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -1757,6 +1757,20 @@ fn present(hwnd: HWND, frame: &Frame, x: i32, y: i32) -> bool {
 
 // ---- show and hide (coordinated with uielem.rs) ----
 
+/// Moves the window to (`x`, `y`) on `mon` before drawing, so `GetDpiForWindow` gives that monitor's DPI. A window that is visible and
+/// already on `mon` is left where it is: `present` moves it anyway, and moving it here would park the visible popup at the text's
+/// bottom edge while the frame is drawn, a flicker on every update when `candlayout::place` puts the window above the text.
+#[cfg(windows)]
+fn park_for_dpi(hwnd: HWND, x: i32, y: i32, mon: HMONITOR) {
+    // SAFETY: plain queries and move of this thread's window.
+    unsafe {
+        if IsWindowVisible(hwnd).as_bool() && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == mon {
+            return;
+        }
+        let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
+    }
+}
+
 #[cfg(windows)]
 fn announce(hwnd: HWND, event: u32) {
     // SAFETY: plain notification for this thread's window; no text goes with it.
@@ -1870,8 +1884,8 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     }
     // SAFETY: plain queries and move of this thread's window.
     let (work, dpi) = unsafe {
-        let _ = SetWindowPos(hwnd, None, v_rect.left, v_rect.bottom, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
         let mon = MonitorFromRect(&v_rect, MONITOR_DEFAULTTONEAREST);
+        park_for_dpi(hwnd, v_rect.left, v_rect.bottom, mon);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(mon, &mut mi).as_bool() {
             return false;
@@ -1972,8 +1986,8 @@ fn show_hint_inner(v: HintShow) -> bool {
     }
     // SAFETY: plain queries and move of this thread's window.
     let (work, dpi) = unsafe {
-        let _ = SetWindowPos(hwnd, None, v.rect.left, v.rect.bottom, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW);
         let mon = MonitorFromRect(&v.rect, MONITOR_DEFAULTTONEAREST);
+        park_for_dpi(hwnd, v.rect.left, v.rect.bottom, mon);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(mon, &mut mi).as_bool() {
             return false;
@@ -2132,8 +2146,30 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     use std::cell::RefCell;
-    #[cfg(windows)]
-    use windows::Win32::UI::WindowsAndMessaging::{GetClassLongPtrW, GetWindowLongPtrW, SendMessageW, GCL_CBWNDEXTRA, GWLP_USERDATA};
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassLongPtrW, GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW, GCL_CBWNDEXTRA, GWLP_USERDATA, WINDOW_LONG_PTR_INDEX};
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassLongW, GetWindowLongW, SendMessageW, SetWindowLongW, GCL_CBWNDEXTRA, GWLP_USERDATA, WINDOW_LONG_PTR_INDEX};
+
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    unsafe fn window_userdata_and_extra(hwnd: HWND) -> (isize, usize) {
+        (GetWindowLongPtrW(hwnd, GWLP_USERDATA), GetClassLongPtrW(hwnd, GCL_CBWNDEXTRA))
+    }
+
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    unsafe fn window_userdata_and_extra(hwnd: HWND) -> (isize, usize) {
+        (GetWindowLongW(hwnd, GWLP_USERDATA) as isize, GetClassLongW(hwnd, GCL_CBWNDEXTRA) as usize)
+    }
+
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    unsafe fn set_window_long_ptr(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, new_val: isize) -> isize {
+        SetWindowLongPtrW(hwnd, index, new_val)
+    }
+
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    unsafe fn set_window_long_ptr(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, new_val: isize) -> isize {
+        SetWindowLongW(hwnd, index, new_val as i32) as isize
+    }
 
     #[cfg(windows)]
     fn make_lparam(x: i16, y: i16) -> LPARAM {
@@ -2215,6 +2251,97 @@ mod tests {
         assert!(Frame::new(16, 16).is_some());
     }
 
+    /// A shown window placed above the text (the text sits at the bottom of the work area) is updated in place: no move back to
+    /// the text's bottom edge between two frames, which showed as a flicker on every key that redraws the window (e.g. ↓).
+    #[cfg(windows)]
+    #[test]
+    fn update_of_shown_window_above_text_does_not_park_it_below() {
+        use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, GetWindowRect, GWLP_WNDPROC, SWP_NOMOVE, WINDOWPOS, WM_WINDOWPOSCHANGING, WNDPROC};
+        thread_local! {
+            static MOVES: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+            static ORIGINAL: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+        }
+        unsafe extern "system" fn spy(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if msg == WM_WINDOWPOSCHANGING {
+                // SAFETY: `WM_WINDOWPOSCHANGING` carries a valid `WINDOWPOS`.
+                let wp = unsafe { &*(l.0 as *const WINDOWPOS) };
+                if (wp.flags & SWP_NOMOVE).0 == 0 {
+                    MOVES.with(|m| m.borrow_mut().push(wp.y));
+                }
+            }
+            // SAFETY: the procedure this test replaced, called with the same arguments.
+            unsafe {
+                let original: WNDPROC = std::mem::transmute(ORIGINAL.with(|o| o.get()));
+                CallWindowProcW(original, hwnd, msg, w, l)
+            }
+        }
+        struct DestroyGuard;
+        impl Drop for DestroyGuard {
+            fn drop(&mut self) {
+                destroy();
+            }
+        }
+        struct SubclassGuard {
+            hwnd: HWND,
+            orig: isize,
+        }
+        impl Drop for SubclassGuard {
+            fn drop(&mut self) {
+                // SAFETY: restoring the thread's candidate window procedure saved when this guard was created.
+                unsafe {
+                    let _ = set_window_long_ptr(self.hwnd, GWLP_WNDPROC, self.orig);
+                }
+                ORIGINAL.with(|o| o.set(0));
+            }
+        }
+
+        let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        destroy();
+        let _destroy = DestroyGuard;
+        let _dpi = DpiScope::enter();
+        // SAFETY: plain monitor queries in the same Per-Monitor v2 DPI scope as `show_inner`.
+        let work = unsafe {
+            let mon = MonitorFromRect(&RECT { left: 100, top: 100, right: 101, bottom: 101 }, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            assert!(GetMonitorInfoW(mon, &mut mi).as_bool());
+            mi.rcWork
+        };
+        let text = RECT { left: work.left + 100, top: work.bottom - 30, right: work.left + 160, bottom: work.bottom - 6 };
+        let show = || {
+            let mut v = sample_show(Mode::VerticalCand, 9, 9);
+            v.rect = Some(text);
+            v
+        };
+        assert!(show_with_action(&show(), None));
+        let (hwnd, shown) = window_for_test().expect("candidate window created");
+        assert!(shown);
+        let mut initial_rect = RECT::default();
+        // SAFETY: querying the candidate window's rect in PMv2 coordinates.
+        assert!(unsafe { GetWindowRect(hwnd, &mut initial_rect) }.is_ok());
+        assert!(initial_rect.bottom <= text.top, "initial window should open above text: win={initial_rect:?} text={text:?}");
+
+        MOVES.with(|m| m.borrow_mut().clear());
+        // SAFETY: subclassing this thread's window for the update only; `SubclassGuard` restores it on exit or unwind.
+        let orig = unsafe {
+            let f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = spy;
+            set_window_long_ptr(hwnd, GWLP_WNDPROC, f as usize as isize)
+        };
+        assert_ne!(orig, 0, "subclassing candidate window failed");
+        ORIGINAL.with(|o| o.set(orig));
+        let updated = {
+            let _sub = SubclassGuard { hwnd, orig };
+            show_with_action(&show(), None)
+        };
+        let mut after_rect = RECT::default();
+        // SAFETY: querying the candidate window's rect after the update.
+        assert!(unsafe { GetWindowRect(hwnd, &mut after_rect) }.is_ok());
+        let still_shown = window_for_test().is_some_and(|(h, s)| h == hwnd && s);
+        assert!(updated && still_shown, "the update redrew the same, still shown window");
+        assert!(after_rect.bottom <= text.top, "updated window should remain above text: win={after_rect:?} text={text:?}");
+        let moves = MOVES.with(|m| m.take());
+        assert!(moves.iter().all(|&y| y < text.top), "window parked below the text during the update: {moves:?}");
+    }
+
     /// W8-02 / §3.1: verifies `GWLP_USERDATA == 0`, `GCL_CBWNDEXTRA == 0`, unpaired/hidden/cross-page
     /// `WM_LBUTTONUP` is ignored, paired click fires once, and spoofed `WM_MOUSEWHEEL` (`32760`, `i16::MIN`)
     /// fires at most 1 `CandAction::Page` per message.
@@ -2232,8 +2359,9 @@ mod tests {
 
         // SAFETY: querying our own thread's window attributes (W8-02).
         unsafe {
-            assert_eq!(GetWindowLongPtrW(hwnd, GWLP_USERDATA), 0, "GWLP_USERDATA must always be 0");
-            assert_eq!(GetClassLongPtrW(hwnd, GCL_CBWNDEXTRA), 0, "GCL_CBWNDEXTRA must always be 0");
+            let (userdata, cbwndextra) = window_userdata_and_extra(hwnd);
+            assert_eq!(userdata, 0, "GWLP_USERDATA must always be 0");
+            assert_eq!(cbwndextra, 0, "GCL_CBWNDEXTRA must always be 0");
         }
 
         // Read item 0 and item 1 client coordinates from STATE.

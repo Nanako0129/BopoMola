@@ -142,6 +142,7 @@ $B report $OUT      # 背景臂（-now）對同一臂列關的 Engine::key、Pre
 | `tools/`、`scripts/` | 詞庫與模型的建置工具、打包與安裝腳本 |
 | `reference/` | Python 參考實作（`reference/proto/`，golden 檔的逐位元組對照） |
 | `docs/` | 現況規格（`docs/spec/`）、Release 說明（`docs/releases/`）；跨版本基準與每版 KPI 的公開數字在 `site/data/*.json`，網站的 /benchmark 與 /kpi 頁畫成表 |
+| `linux/` | Linux 常駐引擎 `bopomola-engine`（本身是 IBus 引擎；狀態機與 `windows/host` 共用原始碼），見 `docs/spec/linux.md`；`linux/engine/e2e/e2e.sh` 是不碰桌面的 IBus 按鍵 E2E |
 | `windows/` | Windows TSF 輸入法：`tip`、`host`、`proto`、`installer`／`installer-ca`，見 `docs/spec/windows-tip.md` 與 `docs/windows/install.md` |
 | `site/` | 官網 `bopomola.dev` 與 `/try` 試打頁，部署腳本 `scripts/deploy-site.sh` |
 | `packaging/` | Homebrew cask 範本 `packaging/Casks/bopomola.rb` |

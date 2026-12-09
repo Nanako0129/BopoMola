@@ -1,0 +1,32 @@
+[package]
+name = "bopomola-engine"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# docs/spec/linux.md (LINUX-C1): the Linux resident engine, one per user session, the only process that loads the models.
+# It is itself the IBus engine (zbus). The state machine is windows/host's, shared by #[path] (main.rs); on non-Unix targets
+# the binary is empty. The library holds the pure parts (key mapping, settings file; IBus value builders on Unix) so they are
+# unit-tested without a bus (Linux CI, macOS).
+
+[lib]
+name = "bopomola_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bopomola-engine"
+path = "src/main.rs"
+# The shared windows/host modules carry their own #[cfg(test)] suites, which windows/host already runs on every platform.
+test = false
+
+[features]
+# Declared so the shared windows/host modules' cfg(feature = ...) checks resolve; neither is used on Linux.
+timing = []
+release-ids = ["shanjie-win-proto/release-ids"]
+
+[dependencies]
+shanjie-win-proto = { path = "../../windows/proto" }
+
+[target.'cfg(unix)'.dependencies]
+shanjie_core = { package = "core", path = "../../core" }
+zbus = "5"

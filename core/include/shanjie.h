@@ -127,7 +127,7 @@ typedef struct {
 } ShanjieOutput;
 typedef struct ShanjieEngine ShanjieEngine;
 
-int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen
+int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Flypy (Xiaohe Shuangpin), 3 Pinyin (toneless continuous Hanyu Pinyin)
 #define SHANJIE_PACK_ACG 1u     // bit0 of the packs mask below
 #define SHANJIE_PACK_QUOTES 2u  // bit1: the classic quote pack (docs/spec/lexicon-and-packs.md §7.2, §4.1, §4.2)
 #define SHANJIE_PACK_IT  4u     // bit2: the IT+AI pack, docs/spec/lexicon-and-packs.md §4.1
@@ -154,7 +154,7 @@ void    shanjie_engine_free(ShanjieEngine *engine);
 int32_t shanjie_engine_key(ShanjieEngine *engine, ShanjieKey key, ShanjieOutput **out);
 // ENTER (docs/spec/keys-and-composition.md §4.1, §7.1): with the candidate window open or the
 //   prediction row entered, ENTER and SHIFT+ENTER select (rules 6, 1d). Otherwise ENTER commits the composition as
-//   shown, unfinished zhuyin symbols included (rules 12a, 19), and SHIFT+ENTER commits the same and then passes the
+//   shown, unfinished zhuyin symbols included, as their raw keys when set_english_raw_preedit shows them so (rules 12a, 19), and SHIFT+ENTER commits the same and then passes the
 //   key on (handled = 0, commit non-empty; rules 12b, 19a), so the app gets its line break. COMMAND, OPTION and
 //   CONTROL+ENTER pass through unchanged (rule 1).
 // OPTION (docs/spec/keys-and-composition.md §4.1 rules 1 and 1o, §8.1): a key with OPTION, COMMAND or CAPSLOCK, or with CONTROL other than
@@ -383,6 +383,18 @@ int32_t shanjie_engine_set_english(ShanjieEngine *engine, uint32_t enabled, Shan
 //   set_english): `o k` is `ok`. With 0 the key replaces the symbol, as it always did. Nothing is open that the switch could close
 //   (an English run is text), so the snapshot is the output before the call. Call it after every engine creation, like set_english.
 int32_t shanjie_engine_set_english_overwrite(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
+
+// Display unfinished syllables as raw keys while English mixing is active (standard layout, abbreviation off).
+// Default 0. Parsing, candidate selection and editing rules are unchanged; Enter and reset(Commit) send what is shown.
+// Esc-restored Zhuyin and a key record at its length limit retain Zhuyin display (docs/spec/english-mixed.md §17).
+// Returns a snapshot without committing or resetting composition. Codes as set_english_overwrite; invalid values leave state unchanged.
+int32_t shanjie_engine_set_english_raw_preedit(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
+// Read-only UTF-16 range, in the current preedit, of the unfinished Zhuyin syllable(s) as displayed: their symbols, or their
+// raw keys with set_english_raw_preedit. A shell can count the range as one syllable however it is shown (the macOS browser
+// first-syllable rule, docs/spec/prediction.md §9.2). Both outputs are 0 without unfinished Zhuyin (an open English run is excluded).
+// Returns 1 for any NULL argument; non-NULL outputs are zeroed on error. No ownership transfer, decode or job invalidation.
+int32_t shanjie_engine_unfinished_span(const ShanjieEngine *engine, uint32_t *start, uint32_t *len);
+
 // fuzzy input (docs/spec/decoder.md §6): set_fuzzy flags are bits 0-3 the four sound pairs (ㄣ/ㄥ, ㄓ/ㄗ, ㄔ/ㄘ, ㄕ/ㄙ, in that order)
 //   bit 4 the adjacent-key slips and bit 5 the one-symbol slips (docs/spec/decoder.md §6); any other bit returns 2 with the state unchanged. Default 0 at engine creation, and 0 changes
 //   nothing. The codes and the snapshot (handled 1, commit "") are those of set_english; the composition is recomputed, so the
@@ -728,7 +740,8 @@ int32_t shanjie_engine_share(ShanjieEngine *engine, ShanjieShared **out);
 //   engine is returned; the layer keeps what the cap and the colloquial term need of its rows, not the text), demote.tsv,
 //   variant-order.tsv, rerank-protect.tsv, std-exempt.tsv, mixed-words.tsv, (when it is there) word-boost.tsv and, for each enabled pack, its
 //   word-boost table packs_dir/<pack>-boost.tsv when it is there (read again at every call and merged with word-boost.tsv's table; a table
-//   of a pack that is off is not read, and the shared parts hold word-boost.tsv's table alone). It does not read
+//   of a pack that is off is not read, and the shared parts hold word-boost.tsv's table alone) and its protect table packs_dir/<pack>-protect.tsv
+//   when it is there (a bad row returns 3). It does not read
 //   mcbpmf-data.txt, overlay-add.tsv, sandhi-add.tsv or names-add.tsv (a change to them after share is not seen), except mcbpmf-data.txt
 //   when the reading table cannot be reused and is built again (line by line), and mcbpmf-data.txt, overlay-add.tsv and names-add.tsv
 //   (line by line) when word-boost.tsv no longer holds the bytes the source engine read, to check its rows against them again (a pack's boost

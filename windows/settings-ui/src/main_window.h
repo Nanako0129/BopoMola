@@ -28,6 +28,7 @@ private:
 
     void SelectPage(int pageIndex);
     void BuildActivePage();
+    void FitPageWidth();
     void UpdateDynamicControls();
     void RefreshExternal();
     void ApplyThemeBrushes();
@@ -148,7 +149,10 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::TextBlock shiftConflictNote{nullptr};
         ToggleBinding rerankToggle{};
         winrt::Microsoft::UI::Xaml::Controls::ComboBox rerankLevelCombo{nullptr};
+        std::array<winrt::Microsoft::UI::Xaml::Controls::CheckBox, 4> fuzzySoundChecks{
+            nullptr, nullptr, nullptr, nullptr};
         winrt::Microsoft::UI::Xaml::Controls::CheckBox fuzzyAdjacentCheck{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::CheckBox fuzzyOneSymCheck{nullptr};
 
         // Page 3
         winrt::Microsoft::UI::Xaml::Controls::TextBlock memoryStatus{nullptr};

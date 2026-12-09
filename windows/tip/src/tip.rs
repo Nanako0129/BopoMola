@@ -2478,7 +2478,11 @@ impl TextService_Impl {
         }
         let comp = self.comp.borrow().clone();
         let req = match self.poller.try_borrow_mut() {
-            Ok(mut p) => p.tick(client::now_ms(), comp.as_ref().map(|c| c.composition.as_raw() as usize), self.sel_open.get()),
+            Ok(mut p) => p.tick(
+                client::now_ms(),
+                comp.as_ref().map(|c| c.composition.as_raw() as usize),
+                self.sel_open.get() && client::config().is_none_or(|c| !matches!(c.layout, 2 | 3)),
+            ),
             Err(_) => None,
         };
         if let (Some(req), Some(c)) = (req, comp) {

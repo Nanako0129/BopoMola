@@ -4,7 +4,7 @@
 #
 #   scripts/compile-app-icon.sh <absolute Resources dir>
 #
-# The minimum deployment target matches LSMinimumSystemVersion (26.0) in both Info.plists.
+# The minimum deployment target matches LSMinimumSystemVersion (14.0) in both Info.plists.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +15,7 @@ RES="$1"
 [[ "$RES" == /* && -d "$RES" ]] || fail "the Resources dir must be an existing absolute path"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-xcrun actool "$ROOT/packaging/AppIcon.icon" --compile "$RES" --platform macosx --minimum-deployment-target 26.0 \
+xcrun actool "$ROOT/packaging/AppIcon.icon" --compile "$RES" --platform macosx --minimum-deployment-target 14.0 \
   --app-icon AppIcon --output-partial-info-plist "$TMP/icon.plist" >/dev/null || fail "actool could not compile packaging/AppIcon.icon"
 # actool exits 0 and writes nothing when --app-icon does not match the .icon folder's name (Xcode 27, measured 2026-10-17).
 [ -s "$RES/Assets.car" ] && [ -s "$RES/AppIcon.icns" ] || fail "actool produced no Assets.car or AppIcon.icns"
