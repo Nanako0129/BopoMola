@@ -744,6 +744,40 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_vertical(
     rc
 }
 
+/// docs/spec/keys-and-composition.md §6.1: under key scheme 0, Space and Down take rule 15d's candidate range (default 0).
+/// A window already open keeps its range; the snapshot equals the output before the call. Any other value changes nothing and returns 2.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_candidate_forward(
+    engine: *mut ShanjieEngine,
+    enabled: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if enabled > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_candidate_forward(enabled == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1. `scheme` 0 (default) or 1: the key rules the engine follows; 1 adds the `m` rows (Microsoft Zhuyin habits, for the
 /// Windows text service). Returns the snapshot like `set_candidate_vertical`: an open candidate window keeps the scheme it opened with; any other value changes
 /// nothing and returns 2.
@@ -2498,6 +2532,18 @@ mod tests {
         for v in [2, u32::MAX] {
             o = sentinel();
             assert!(unsafe { shanjie_engine_set_candidate_vertical(e, v, &mut o) } == 2 && o.is_null(), "out of range");
+        }
+        // set_candidate_forward has the same codes; its effect is core/tests/engine_candidate_forward.rs's. Back to 0 before the checks below.
+        assert!(unsafe { shanjie_engine_set_candidate_forward(e, 1, ptr::null_mut()) } == 1, "forward: out NULL");
+        assert!(unsafe { shanjie_engine_set_candidate_forward(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "forward: engine NULL");
+        for v in [2, u32::MAX] {
+            o = sentinel();
+            assert!(unsafe { shanjie_engine_set_candidate_forward(e, v, &mut o) } == 2 && o.is_null(), "forward: out of range");
+        }
+        for v in [1, 0] {
+            assert!(unsafe { shanjie_engine_set_candidate_forward(e, v, &mut o) } == 0 && !o.is_null(), "forward: set");
+            assert!(unsafe { (*o).handled == 1 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
+            unsafe { shanjie_output_free(o) };
         }
         // The failed calls changed nothing: the window still opens horizontal.
         for c in ['s', 'u', '3'] {

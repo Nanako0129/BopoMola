@@ -299,6 +299,11 @@ final class DefaultsCandidateOrientationStore: CandidateOrientationStore {
         get { UserDefaults.standard.object(forKey: "candidateVertical") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "candidateVertical") }
     }
+    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1), key `candidateForward` (Bool); absent means off.
+    var candidateForward: Bool? {
+        get { UserDefaults.standard.object(forKey: "candidateForward") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "candidateForward") }
+    }
 }
 
 /// The "語意校正" switch (docs/spec/semantic-rerank.md §8.2), key `rerank` in the same domain; absent means on

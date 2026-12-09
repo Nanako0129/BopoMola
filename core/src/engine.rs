@@ -1340,6 +1340,9 @@ pub struct Engine {
     predict_on: bool,
     /// Orientation the next candidate window opens with (default horizontal; `set_candidate_vertical`).
     cand_vertical: bool,
+    /// docs/spec/keys-and-composition.md §6.1: under key scheme 0, Space and Down on a composition open the window over the range rule 15d
+    /// takes under key scheme 1 (rightward from the cursor, the last unit at the end), with the shown item first (default off; `set_candidate_forward`).
+    candidate_forward: bool,
     /// Key scheme (`set_key_scheme`): 0 the rules of docs/spec/keys-and-composition.md §4.1 (default), 1 the `m` rows. A candidate window keeps the one it opened with (`Cands::ms`).
     key_scheme: u8,
     /// Vertical 3-column expand (`set_vertical_expand`, default false): latched at window open (`Cands::win_expand`).
@@ -2272,6 +2275,7 @@ impl Engine {
             pred_sel: None,
             predict_on: true,
             cand_vertical: false,
+            candidate_forward: false,
             key_scheme: 0,
             vertical_expand: false,
             punct_layout: 0,
@@ -3368,6 +3372,14 @@ impl Engine {
     pub fn set_candidate_vertical(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
         self.cand_vertical = on;
+        self.handled()
+    }
+
+    /// docs/spec/keys-and-composition.md §6.1: the candidate range of Space and Down under key scheme 0 (default off). On takes rule 15d's range;
+    /// key scheme 1 always does. A window already open keeps the range it opened with, so the snapshot equals the output before the call.
+    pub fn set_candidate_forward(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.candidate_forward = on;
         self.handled()
     }
 
@@ -7619,7 +7631,13 @@ impl Engine {
             // In front of one (cursor 0) Space opens nothing: the writings list opens with Down only.
             KeyKind::Space if self.cursor == 0 && self.breaks_with_space(0) => self.nothing(old),
             // Key scheme 1, rule 15d: Down opens the window anchored by cursor (`ms_down_anchor`) with the item shown over its span first.
+            // Key scheme 0 with `candidate_forward` (docs/spec/keys-and-composition.md §6.1): Space and Down open that same window; the keys
+            // inside it stay scheme 0's (`Cands::ms` is false).
             KeyKind::Down if ms => {
+                self.open_candidates_with_anchor(Vec::new(), self.ms_down_anchor(), None);
+                self.shown_first();
+            }
+            KeyKind::Space | KeyKind::Down if self.candidate_forward => {
                 self.open_candidates_with_anchor(Vec::new(), self.ms_down_anchor(), None);
                 self.shown_first();
             }
