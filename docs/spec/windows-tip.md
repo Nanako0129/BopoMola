@@ -330,6 +330,7 @@ DLL 在 App 自己的程序裡畫候選窗與即時預測列（Win32 layered pop
   - 視窗類別在第一次建窗時用 `Once` 註冊（DLL 自己的 `HINSTANCE`、不用 `CS_GLOBALCLASS`），不取消註冊，也不在 `DllMain` 呼叫 user32（§3.2）；註冊過之後 `DllCanUnloadNow` 一律回 `S_FALSE`。
   - 所有建窗、顯示、`UpdateLayeredWindow` 以及 `ITfUIElementMgr::BeginUIElement`/`UpdateUIElement`/`EndUIElement` 皆在 edit session **之後**且無任何 `RefCell` 借用下進行；`OnCompositionTerminated` 與 `PollSession::give_up` 呼叫 `cand::hide_later()`：同步立即歸零 UILess 與 D2D 快取，並以無 `HWND` 依賴且帶單調遞增世代計數器之 `SetTimer(None, ...)` 排程於 edit session 外恰呼一次 `EndUIElement`（並視需要隱藏 D2D 窗），任何較新 `show`/`show_hint`/`BeginUIElement`/`hide_now`/`destroy` 皆遞增世代並取消舊計時器。
   - 建窗前後用 `SetThreadDpiAwarenessContext` 切到 Per-Monitor V2、再切回原值，RAII 包住，任何路徑（含 panic）都還原。
+  - 每次畫之前先把窗移到組字矩形的左下角，讓 `GetDpiForWindow` 取到目標螢幕的 DPI；窗已經顯示而且就在同一個螢幕（`MonitorFromWindow` 等於組字矩形的 `MonitorFromRect`）時不移，位置只由 `UpdateLayeredWindow` 一次給定。否則窗放在文字上方（`candlayout::place` 翻上去）時，每次更新（例如按 ↓ 移動選取）窗會先跳到文字下緣、畫完才跳回，看得到閃爍。
 - **畫法與六種顯示模式**：
   - `ID2D1DCRenderTarget`（`D2D1_RENDER_TARGET_TYPE_SOFTWARE`）畫進 32 bpp DIB（尺寸上限嚴格夾於工作區且 `<= 8192` px），`UpdateLayeredWindow(ULW_ALPHA)` 呈現。所有數字快捷鍵標籤皆經 `candidate_digit_label`（`MAX_VISIBLE_ROWS = 9`）夾限為 `'1'`–`'9'`（超出回 `None`，絕不溢位成 `':'`..`'K'`）；單欄列表亦以 `visible_bounds` 夾限至多 9 列。
   - 六種模式由 `(candidate_vertical, candidate_columns, candidate_selected)` 決定（`candlayout::mode_of`）：
