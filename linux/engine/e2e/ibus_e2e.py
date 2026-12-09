@@ -1,12 +1,23 @@
-"""Headless IBus key E2E for bopomola-engine (LINUX-C1 §2.2 item 11, docs/spec/linux.md §6).
+"""Headless IBus E2E for bopomola-engine (LINUX-C1 §2.2 item 11, LINUX-C2S §3; docs/spec/linux.md §6).
 
-Run by e2e.sh inside a private dbus-run-session with a private ibus-daemon; never touches the desktop's IBus.
-Checks: hk4g4 + Enter commits 測試; Down then 2 picks the second candidate and Enter commits it; each of the 19 everyday
-full-width marks commits exactly through its path (key_scheme 0, McBopomofo punctuation layout, Linux table);
-$XDG_DATA_HOME/bopomola is never created (learning stays off). Prints one PASS/FAIL line per check, exits 1 on any failure.
-Typed text appears only in this test's own output (fixed public strings), never from the engine.
+Run by e2e.sh inside a private dbus-run-session with two private ibus-daemons (A, and B for the second-engine check) that share
+one XDG_DATA_HOME; never touches the desktop's IBus. The engine binary is a development build (`--features dev`).
+Checks, in order:
+  C1: hk4g4 + Enter commits 測試; each of the 19 everyday full-width marks commits exactly through its path.
+  C2S: the IBus privacy numbers match the installed typelib; Normal: a picked second candidate is learned (learning.tsv 0600,
+  learning/ 0700, engine.lock 0600); PASSWORD, PIN and (IBus >= 1.5.34) HIDDEN_TEXT pass every key through; turning PASSWORD on
+  mid-composition clears it without committing; PRIVATE types and picks as usual without touching learning.tsv; PRIVATE half way
+  then Normal then Enter does not learn either (sticky); a second engine on daemon B with the same XDG_DATA_HOME creates nothing
+  and leaves learning.tsv alone; supervisor and worker are not dumpable (/proc/<pid> owned by root); the settings file is
+  hot-reloaded within 4 s (candidate orientation, Shift+, output) and learning still writes the same learning.tsv after a
+  rebuild (pack change); after kill -KILL of the worker a new one appears within 3 s and typing works again within 15 s; the
+  5th kill within 60 s ends the supervisor.
+Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Typed text appears only in this test's own output (fixed public
+strings), never from the engine. Signals go only to the worker PIDs this test read from the supervisor's children.
 """
 import os
+import signal
+import subprocess
 import sys
 import time
 
@@ -32,8 +43,15 @@ for plain, first, shifted in ROWS:
 KEYS["\\"] = (43, ord("\\"), ord("|"))
 SPECIAL = {"Return": (28, 0xFF0D), "Down": (108, 0xFF54), "Escape": (1, 0xFF1B), "space": (57, 0x20)}
 
-commits = []
-table = []
+DATA = os.path.join(os.environ.get("XDG_DATA_HOME", ""), "bopomola")
+LEARN_DIR = os.path.join(DATA, "learning")
+LEARN_FILE = os.path.join(LEARN_DIR, "learning.tsv")
+LOCK_FILE = os.path.join(DATA, "engine.lock")
+SETTINGS = os.path.join(os.environ.get("XDG_CONFIG_HOME", ""), "bopomola", "settings.conf")
+
+HK4G4 = "hk4g4"  # 測試
+NIHAO = "su3cl3"  # 你好
+DIANNAO = "2u04sl3"  # 電腦
 
 
 def pump(seconds=0.05):
@@ -45,78 +63,209 @@ def pump(seconds=0.05):
         time.sleep(0.005)
 
 
-def press(ic, key, shift=False):
-    if key in SPECIAL:
-        code, sym = SPECIAL[key]
-    else:
-        code, plain, shifted = KEYS[key]
-        sym = shifted if shift else plain
-    state = SHIFT if shift else 0
-    handled = ic.process_key_event(sym, code, state)
-    ic.process_key_event(sym, code, state | RELEASE)
-    pump()
-    return handled
+class Client:
+    def __init__(self, name):
+        self.commits = []
+        self.table = []
+        self.orientation = None
+        self.preedit = ""
+        self.bus = IBus.Bus()
+        if not self.bus.is_connected():
+            raise SystemExit("FAIL no IBus bus")
+        self.ic = self.bus.create_input_context(name)
+        caps = IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.FOCUS | IBus.Capabilite.LOOKUP_TABLE
+        self.ic.set_capabilities(caps)
+        self.ic.connect("commit-text", lambda _ic, t: self.commits.append(t.get_text()))
+        self.ic.connect("update-lookup-table", self._on_table)
+        self.ic.connect("hide-lookup-table", lambda _ic: self.table.clear())
+        self.ic.connect("update-preedit-text", self._on_preedit)
+        self.ic.connect("hide-preedit-text", lambda _ic: self._set_preedit(""))
+        self.ic.focus_in()
+        self.ic.set_engine("bopomola")
+        pump(0.5)
+
+    def _on_table(self, _ic, t, visible):
+        self.table[:] = [t.get_candidate(i).get_text() for i in range(t.get_number_of_candidates())] if visible else []
+        self.orientation = t.get_orientation()
+
+    def _set_preedit(self, s):
+        self.preedit = s
+
+    def _on_preedit(self, _ic, t, _cursor, visible):
+        self.preedit = t.get_text() if visible else ""
+
+    def press(self, key, shift=False):
+        if key in SPECIAL:
+            code, sym = SPECIAL[key]
+        else:
+            code, plain, shifted = KEYS[key]
+            sym = shifted if shift else plain
+        state = SHIFT if shift else 0
+        handled = self.ic.process_key_event(sym, code, state)
+        self.ic.process_key_event(sym, code, state | RELEASE)
+        pump()
+        return handled
+
+    def type(self, keys):
+        return [self.press(k) for k in keys]
+
+    def content(self, purpose, hints):
+        self.ic.set_content_type(purpose, hints)
+        pump(0.3)
+
+    def wait_ready(self, limit=60):
+        """Until the models load the engine passes keys through."""
+        deadline = time.time() + limit
+        while not self.press("h"):
+            if time.time() > deadline:
+                return False
+            time.sleep(0.2)
+        self.press("Escape")
+        self.commits.clear()
+        return True
+
+    def pick_second(self, keys):
+        """Types `keys`, opens candidates, picks the second, Enter. Returns (shown, committed)."""
+        self.commits.clear()
+        self.type(keys)
+        self.press("Down")
+        shown = list(self.table)
+        if len(shown) >= 2:
+            self.press("2")
+        self.press("Return")
+        got = "".join(self.commits)
+        self.press("Escape")
+        self.commits.clear()
+        return shown, got
 
 
-def type_seq(ic, seq):
-    """seq: list of (key, shift)."""
-    for k, s in seq:
-        press(ic, k, s)
+failures = 0
+
+
+def check(name, ok, detail=""):
+    global failures
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else " " + detail), flush=True)
+    failures += 0 if ok else 1
+
+
+def skip(name, why):
+    print(f"SKIP {name} ({why})", flush=True)
+
+
+def snapshot(path):
+    try:
+        st = os.stat(path)
+        with open(path, "rb") as f:
+            return (f.read(), st.st_mtime_ns, st.st_ino)
+    except FileNotFoundError:
+        return None
+
+
+def tree(path):
+    out = []
+    for root, dirs, files in os.walk(path):
+        for n in sorted(dirs + files):
+            p = os.path.join(root, n)
+            st = os.lstat(p)
+            out.append((p, st.st_size, st.st_mtime_ns))
+    return sorted(out)
+
+
+def mode(path):
+    return os.stat(path).st_mode & 0o777
+
+
+def children(pid):
+    """PIDs whose parent is `pid` (from /proc/<n>/stat; no name matching)."""
+    kids = []
+    for n in os.listdir("/proc"):
+        if not n.isdigit():
+            continue
+        try:
+            with open(f"/proc/{n}/stat") as f:
+                stat = f.read()
+        except OSError:
+            continue
+        fields = stat[stat.rfind(")") + 2:].split()
+        if int(fields[1]) == pid:
+            kids.append(int(n))
+    return kids
+
+
+def ended(pid):
+    """Gone, or a zombie its parent has not reaped yet."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            stat = f.read()
+    except OSError:
+        return True
+    return stat[stat.rfind(")") + 2:].split()[0] == "Z"
+
+
+def wait_for(cond, limit, step=0.1):
+    deadline = time.time() + limit
+    while time.time() < deadline:
+        v = cond()
+        if v:
+            return v
+        pump(step)
+    return cond()
+
+
+def write_settings(text):
+    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, SETTINGS)
+
+
+def shift_comma(c):
+    c.commits.clear()
+    c.press(",", shift=True)
+    c.press("Return")
+    got = "".join(c.commits)
+    c.press("Escape")
+    c.commits.clear()
+    return got
+
+
+def second_engine():
+    """Daemon B's client (run as a subprocess with IBUS_ADDRESS pointing at daemon B)."""
+    c = Client("bopomola-e2e-second")
+    if not c.wait_ready(90):
+        check("second engine loads", False, "never handled a key within 90 s")
+        return 1
+    before_tree, before = tree(DATA), snapshot(LEARN_FILE)
+    shown, got = c.pick_second(DIANNAO)
+    check("second engine types and picks", len(shown) >= 2 and got == shown[1], repr((shown[:2], got)))
+    check("second engine leaves learning.tsv alone", snapshot(LEARN_FILE) == before)
+    check("second engine creates and changes nothing", tree(DATA) == before_tree)
+    return 0 if failures == 0 else 1
 
 
 def main():
     IBus.init()
-    bus = IBus.Bus()
-    if not bus.is_connected():
-        print("FAIL no IBus bus")
+    if "--second" in sys.argv:
+        return second_engine()
+    version = (IBus.get_major_version(), IBus.get_minor_version(), IBus.get_micro_version())
+    print("IBus %d.%d.%d" % version, flush=True)
+    check("IBus purpose and hint numbers match privacy.rs",
+          (int(IBus.InputPurpose.PASSWORD), int(IBus.InputPurpose.PIN), int(IBus.InputHints.PRIVATE)) == (8, 9, 2048))
+    hidden = getattr(IBus.InputHints, "HIDDEN_TEXT", None)
+    if hidden is not None:
+        check("IBus HIDDEN_TEXT matches privacy.rs", int(hidden) == 4096, repr(int(hidden)))
+
+    c = Client("bopomola-e2e")
+    if not c.wait_ready():
+        print("FAIL engine never handled a key within 60 s")
         return 1
-    ic = bus.create_input_context("bopomola-e2e")
-    caps = IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.FOCUS | IBus.Capabilite.LOOKUP_TABLE
-    ic.set_capabilities(caps)
-    ic.connect("commit-text", lambda _ic, t: commits.append(t.get_text()))
 
-    def on_table(_ic, t, visible):
-        table[:] = [t.get_candidate(i).get_text() for i in range(t.get_number_of_candidates())] if visible else []
-
-    ic.connect("update-lookup-table", on_table)
-    ic.connect("hide-lookup-table", lambda _ic: table.clear())
-    ic.focus_in()
-    ic.set_engine("bopomola")
-    pump(0.5)
-
-    # Wait for the models: until then the engine passes keys through.
-    deadline = time.time() + 60
-    while not press(ic, "h"):
-        if time.time() > deadline:
-            print("FAIL engine never handled a key within 60 s")
-            return 1
-        time.sleep(0.5)
-    press(ic, "Escape")
-    commits.clear()
-
-    failures = 0
-
-    def check(name, ok, detail=""):
-        nonlocal failures
-        print(("PASS " if ok else "FAIL ") + name + ("" if ok else " " + detail))
-        failures += 0 if ok else 1
-
-    hk4g4 = [("h", False), ("k", False), ("4", False), ("g", False), ("4", False)]
-    type_seq(ic, hk4g4 + [("Return", False)])
-    check("hk4g4 Enter commits 測試", commits == ["測試"], repr(commits))
-    commits.clear()
-
-    type_seq(ic, hk4g4 + [("Down", False)])
-    shown = list(table)
-    ok = len(shown) >= 2
-    check("Down opens candidates", ok, repr(shown))
-    if ok:
-        press(ic, "2")
-        press(ic, "Return")
-        got = "".join(commits)
-        check("pick 2 then Enter commits the second candidate", got == shown[1], repr((shown[1], got)))
-    press(ic, "Escape")
-    commits.clear()
+    # C1: plain commit, then the marks (no learning of 測試 happens before the restart check).
+    c.type(HK4G4)
+    c.press("Return")
+    check("hk4g4 Enter commits 測試", c.commits == ["測試"], repr(c.commits))
+    c.commits.clear()
 
     # (mark, keys, down-index or None): LINUX-C1 §2.2 item 6; the index counts the typed mark as 1.
     marks = [
@@ -129,23 +278,174 @@ def main():
         ("…", [(".", True)], 9),
     ]
     for mark, keys, idx in marks:
-        commits.clear()
-        type_seq(ic, keys)
+        c.commits.clear()
+        for k, s in keys:
+            c.press(k, s)
         if idx is not None:
-            press(ic, "Down")
-            shown = list(table)
+            c.press("Down")
+            shown = list(c.table)
             if len(shown) < idx or shown[idx - 1] != mark:
                 check(f"mark {mark}", False, f"candidate {idx} is not the mark: {shown!r}")
-                press(ic, "Escape")
-                press(ic, "Escape")
+                c.press("Escape")
+                c.press("Escape")
                 continue
-            press(ic, str(idx))
-        press(ic, "Return")
-        check(f"mark {mark}", commits == [mark], repr(commits))
-        press(ic, "Escape")
+            c.press(str(idx))
+        c.press("Return")
+        check(f"mark {mark}", c.commits == [mark], repr(c.commits))
+        c.press("Escape")
+    c.commits.clear()
 
-    learn = os.path.join(os.environ.get("XDG_DATA_HOME", ""), "bopomola")
-    check("no learning folder", not os.path.exists(learn), learn)
+    # Normal: a picked second candidate is learned.
+    shown, got = c.pick_second(NIHAO)
+    check("Down then 2 then Enter commits the second candidate", len(shown) >= 2 and got == shown[1], repr((shown[:2], got)))
+    learned = snapshot(LEARN_FILE) is not None
+    check("Normal pick writes learning/learning.tsv", learned, LEARN_FILE)
+    if learned:
+        check("learning.tsv 0600, learning/ 0700, engine.lock 0600",
+              (mode(LEARN_FILE), mode(LEARN_DIR), mode(LOCK_FILE)) == (0o600, 0o700, 0o600),
+              repr((oct(mode(LEARN_FILE)), oct(mode(LEARN_DIR)), oct(mode(LOCK_FILE)))))
+
+    # PasswordOrPin: every key passes through.
+    fields = [("PASSWORD", int(IBus.InputPurpose.PASSWORD), 0), ("PIN", int(IBus.InputPurpose.PIN), 0)]
+    if hidden is not None and version >= (1, 5, 34):
+        fields.append(("HIDDEN_TEXT", 0, int(hidden)))
+    else:
+        skip("HIDDEN_TEXT passes keys through", "IBus %d.%d.%d is older than 1.5.34" % version)
+    for name, purpose, hints in fields:
+        c.content(purpose, hints)
+        c.commits.clear()
+        handled = c.type(HK4G4)
+        check(f"{name}: hk4g4 passes through key by key", handled == [False] * 5 and not c.commits, repr((handled, c.commits)))
+        c.content(0, 0)
+
+    # PASSWORD mid-composition: the composition is cleared, nothing is committed.
+    c.commits.clear()
+    c.type("hk4")
+    had = c.preedit != ""
+    c.content(int(IBus.InputPurpose.PASSWORD), 0)
+    check("PASSWORD mid-composition clears it without committing", had and c.preedit == "" and not c.commits,
+          repr((had, c.preedit != "", c.commits)))
+    c.content(0, 0)
+    c.press("Escape")
+    c.commits.clear()
+
+    # PRIVATE: types and picks as usual; learning.tsv is untouched.
+    private = int(IBus.InputHints.PRIVATE)
+    before = snapshot(LEARN_FILE)
+    c.content(0, private)
+    shown, got = c.pick_second(HK4G4)
+    check("PRIVATE: hk4g4, pick 2, Enter commits the second candidate", len(shown) >= 2 and got == shown[1],
+          repr((shown[:2], got)))
+    check("PRIVATE: learning.tsv bytes and mtime unchanged", snapshot(LEARN_FILE) == before)
+    # PRIVATE half way, then Normal, then Enter: still not learned (the composition stays private).
+    c.commits.clear()
+    c.type(HK4G4)
+    c.press("Down")
+    if len(c.table) >= 2:
+        c.press("2")
+    c.content(0, 0)
+    c.press("Return")
+    check("PRIVATE then Normal then Enter commits", bool(c.commits), repr(c.commits))
+    check("PRIVATE then Normal then Enter: learning.tsv unchanged", snapshot(LEARN_FILE) == before)
+    c.press("Escape")
+    c.commits.clear()
+
+    # A second engine (daemon B, same XDG_DATA_HOME) runs without a store.
+    env = dict(os.environ, IBUS_ADDRESS=os.environ["IBUS_ADDRESS2"])
+    rc = subprocess.run([sys.executable, os.path.abspath(__file__), "--second"], env=env, timeout=180).returncode
+    check("second engine without a store", rc == 0, f"rc={rc}")
+
+    # Not dumpable: /proc/<pid> belongs to root.
+    daemon = int(os.environ["DAEMON_PID"])
+    sups = children(daemon)
+    check("one supervisor under daemon A", len(sups) == 1, repr(sups))
+    if len(sups) != 1:
+        return 1
+    sup = sups[0]
+    workers = children(sup)
+    check("one worker under the supervisor", len(workers) == 1, repr(workers))
+    if len(workers) != 1:
+        return 1
+    worker = workers[0]
+    check("supervisor and worker not dumpable (/proc/<pid> owned by root)",
+          os.stat(f"/proc/{sup}").st_uid == 0 and os.stat(f"/proc/{worker}").st_uid == 0)
+
+    # Hot reload: CandidateVertical and KeyScheme within 4 s.
+    c.type(HK4G4)
+    c.press("Down")
+    vertical_before = c.orientation
+    c.press("Escape")
+    c.press("Escape")
+    comma_before = shift_comma(c)
+    check("defaults: vertical candidates, Shift+, gives ，", vertical_before == 1 and comma_before == "，",
+          repr((vertical_before, comma_before)))
+    t0 = time.time()
+    write_settings("KeyScheme=1\nCandidateVertical=0\n")
+    while time.time() - t0 < 4 and shift_comma(c) != "<":
+        pump(0.2)
+    took = time.time() - t0
+    c.type(HK4G4)
+    c.press("Down")
+    horizontal = c.orientation
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+    check("hot reload within 4 s: Shift+, gives < and candidates are horizontal", took < 4 and horizontal == 0,
+          "took %.1f s, orientation %r" % (took, horizontal))
+    write_settings("KeyScheme=0\n")
+    t0 = time.time()
+    while time.time() - t0 < 4 and shift_comma(c) != "，":
+        pump(0.2)
+    check("hot reload back to the defaults", time.time() - t0 < 4)
+
+    # A rebuild (pack change) keeps writing the same learning.tsv.
+    write_settings("KeyScheme=0\nPackAcg=0\n")
+    pump(6)
+    before = snapshot(LEARN_FILE)
+    shown, got = c.pick_second(DIANNAO)
+    after = snapshot(LEARN_FILE)
+    stray = [os.path.join(r, f) for r, _, fs in os.walk(os.environ.get("T", "/nonexistent")) for f in fs if f == "learning.tsv"]
+    check("after a rebuild learning still writes learning/learning.tsv",
+          len(shown) >= 2 and after is not None and after != before and stray == [LEARN_FILE] and mode(LEARN_FILE) == 0o600,
+          repr((shown[:2], after != before, stray)))
+
+    # Restart: kill -KILL the worker; a new one within 3 s; typing again within 15 s.
+    killed_at = time.time()
+    os.kill(worker, signal.SIGKILL)
+    new = wait_for(lambda: [w for w in children(sup) if w != worker], 3)
+    check("a new worker within 3 s", len(new) == 1, repr(new))
+    if len(new) != 1:
+        return 1
+    worker = new[0]
+    t0 = time.time()
+    back = False
+    while time.time() - t0 < 15:
+        if c.press("h"):
+            back = True
+            break
+        time.sleep(0.2)
+    c.press("Escape")
+    c.commits.clear()
+    check("typing works again within 15 s", back, "%.1f s" % (time.time() - t0))
+    c.type(HK4G4)
+    c.press("Return")
+    check("after the restart hk4g4 Enter commits 測試", c.commits == ["測試"], repr(c.commits))
+    c.commits.clear()
+
+    # The 5th kill within 60 s ends the supervisor.
+    for n in range(2, 6):
+        os.kill(worker, signal.SIGKILL)
+        if n < 5:
+            new = wait_for(lambda: [w for w in children(sup) if w != worker], 6)
+            if len(new) != 1:
+                check(f"worker {n} restarted", False, repr(new))
+                return 1
+            worker = new[0]
+    gone = wait_for(lambda: ended(sup), 5)
+    check("5 kills within 60 s: the supervisor ends and no worker is left",
+          gone and time.time() - killed_at < 60 and not children(sup),
+          "%.1f s since the first kill" % (time.time() - killed_at))
+
     print(f"RESULT {'PASS' if failures == 0 else 'FAIL'} failures={failures}")
     return 0 if failures == 0 else 1
 

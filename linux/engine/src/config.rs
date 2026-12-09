@@ -1,14 +1,19 @@
-//! Settings, read once at startup (LINUX-C1 §2.2 item 5; docs/spec/linux.md §4.1): `$XDG_CONFIG_HOME/bopomola/settings.conf`
-//! (`~/.config/...` when unset or not absolute), one `Name=number` per line with the Windows value names (`KeyScheme`,
-//! `PunctLayout`, `Rerank`, ...); `#` starts a comment. Values are validated and clamped by the shared `Settings::from_lookup`.
-//! A missing, unreadable or empty file gives the Linux defaults. Hot reload is LINUX-C2.
+//! Settings (LINUX-C2S §2.3; docs/spec/linux.md §4.1): `$XDG_CONFIG_HOME/bopomola/settings.conf` (`~/.config/...` when unset or
+//! not absolute), one `Name=number` per line with the Windows value names (`KeyScheme`, `PunctLayout`, `Rerank`, ...); `#`
+//! starts a comment. Values are validated and clamped by the shared `Settings::from_lookup`. Startup and every hot reload
+//! (`reload`) read the file through the same hardened reader ([`read_hardened`]); a missing, refused or empty file gives the
+//! Linux defaults at startup and keeps the current settings on a reload.
 
 use shanjie_win_proto::settings::{Settings, VAL_KEY_SCHEME, VAL_PUNCT_LAYOUT};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::path::Path;
 
-/// Bytes read at most; a larger file is read up to here (every value fits in a few hundred bytes).
+/// The largest file read; a larger one is refused whole, never truncated (every value fits in a few hundred bytes).
 pub const FILE_MAX: u64 = 64 * 1024;
+/// A longer line is skipped.
+pub const LINE_MAX: usize = 256;
 
 /// Linux defaults that differ from the Windows ones: Mac rules (key_scheme 0) with the McBopomofo punctuation layout
 /// (LINUX-C1 §2.2 item 6). Also what an out-of-range value of these two falls back to.
@@ -20,10 +25,15 @@ fn linux_default(name: &str) -> Option<u32> {
     }
 }
 
-/// Settings from the file's text. Unknown names, lines without `=` and non-numeric values are ignored.
+/// Settings from the file's text. Unknown names, lines without `=`, lines longer than [`LINE_MAX`] bytes and non-numeric values
+/// (including a value followed by `# comment`) are ignored; a repeated name takes its last value; `+1` reads as 1 (Rust's
+/// `u32` parsing); CRLF line ends are handled by `lines()`.
 pub fn parse(text: &str) -> Settings {
     let mut vals: HashMap<&str, u32> = HashMap::new();
     for line in text.lines() {
+        if line.len() > LINE_MAX {
+            continue;
+        }
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -52,16 +62,65 @@ pub fn path() -> Option<PathBuf> {
     Some(base.join("bopomola").join("settings.conf"))
 }
 
-fn read_capped(p: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut s = String::new();
-    std::fs::File::open(p).ok()?.take(FILE_MAX).read_to_string(&mut s).ok()?;
-    Some(s)
+/// Why a file was not used. Carries no path or content (R2).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Absent, a symlink (`O_NOFOLLOW`), unreadable, or changed while it was read.
+    Unreadable,
+    /// Not a regular file, not owned by the effective uid, or more than one link.
+    NotOurs,
+    /// Larger than [`FILE_MAX`].
+    TooLarge,
+    /// Not UTF-8, or holds a NUL byte.
+    NotText,
 }
 
-/// The settings for this run: the file if it can be read as UTF-8, else the defaults. Called once at startup.
-pub fn load() -> Settings {
-    parse(&path().and_then(|p| read_capped(&p)).unwrap_or_default())
+/// Reads the settings file (LINUX-C2S §2.3 item 1): `open(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`, then `fstat` on
+/// the descriptor: a regular file owned by the effective uid with one link and at most [`FILE_MAX`] bytes; UTF-8 without NUL;
+/// a leading BOM is dropped. Returns the text and the `fstat` stamp taken before the read (the caller compares it with the
+/// path's stamp); a file that changed during the read is `Unreadable`.
+#[cfg(unix)]
+pub fn read_hardened(p: &Path) -> Result<(String, crate::reload::Stamp), Refused> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    // std adds O_CLOEXEC; O_NONBLOCK: a FIFO opens at once and is then refused as not a regular file.
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(p)
+        .map_err(|_| Refused::Unreadable)?;
+    let md = f.metadata().map_err(|_| Refused::Unreadable)?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if !md.is_file() || md.uid() != unsafe { libc::geteuid() } || md.nlink() != 1 {
+        return Err(Refused::NotOurs);
+    }
+    if md.size() > FILE_MAX {
+        return Err(Refused::TooLarge);
+    }
+    let before = crate::reload::Stamp::of(&md);
+    let mut bytes = Vec::new();
+    (&f).take(FILE_MAX + 1).read_to_end(&mut bytes).map_err(|_| Refused::Unreadable)?;
+    if bytes.len() as u64 > FILE_MAX {
+        return Err(Refused::TooLarge);
+    }
+    let after = f.metadata().map(|m| crate::reload::Stamp::of(&m)).map_err(|_| Refused::Unreadable)?;
+    if after != before {
+        return Err(Refused::Unreadable);
+    }
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").map(<[u8]>::to_vec).unwrap_or(bytes);
+    if bytes.contains(&0) {
+        return Err(Refused::NotText);
+    }
+    String::from_utf8(bytes).map(|s| (s, before)).map_err(|_| Refused::NotText)
+}
+
+/// The settings for this run and the stamp of the file that gave them (`None`: the defaults, nothing read). Startup only.
+#[cfg(unix)]
+pub fn load() -> (Settings, Option<crate::reload::Stamp>) {
+    match path().map(|p| read_hardened(&p)) {
+        Some(Ok((text, stamp))) => (parse(&text), Some(stamp)),
+        _ => (parse(""), None),
+    }
 }
 
 #[cfg(test)]
@@ -88,5 +147,88 @@ mod tests {
     fn junk_lines_are_ignored_and_prediction_stays_off() {
         let s = parse("garbage\nKeyScheme=x\n=1\nUnknown=1\nPrediction=1\n");
         assert_eq!((s.key_scheme, s.prediction), (0, false));
+    }
+    #[test]
+    fn parse_rules_of_c2s() {
+        // A line over 256 bytes is skipped, even when it would parse.
+        let long = format!("KeyScheme=1{}\n", " ".repeat(LINE_MAX));
+        assert_eq!(parse(&long).key_scheme, 0);
+        let exact = format!("KeyScheme=1{}\n", " ".repeat(LINE_MAX - "KeyScheme=1".len()));
+        assert_eq!(parse(&exact).key_scheme, 1);
+        // Last of a repeated name wins; a trailing comment skips the whole line; +1 is 1; CRLF works.
+        assert_eq!(parse("KeyScheme=1\nKeyScheme=0\n").key_scheme, 0);
+        assert_eq!(parse("KeyScheme=1 # Windows rules\n").key_scheme, 0);
+        assert_eq!(parse("KeyScheme=+1\n").key_scheme, 1);
+        assert_eq!(parse("KeyScheme=1\r\nCandidateVertical=0\r\n").key_scheme, 1);
+        assert!(!parse("KeyScheme=1\r\nCandidateVertical=0\r\n").candidate_vertical);
+    }
+
+    #[cfg(unix)]
+    mod hardened {
+        use super::super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn tmp() -> PathBuf {
+            let d = std::env::temp_dir().join(format!("bopomola-config-{}-{:?}", std::process::id(), std::thread::current().id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir(&d).unwrap();
+            d
+        }
+
+        #[test]
+        fn reads_a_plain_file_and_drops_the_bom() {
+            let d = tmp();
+            let f = d.join("settings.conf");
+            std::fs::write(&f, b"\xEF\xBB\xBFKeyScheme=1\n").unwrap();
+            let (text, _) = read_hardened(&f).unwrap();
+            assert_eq!(parse(&text).key_scheme, 1);
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+
+        #[test]
+        fn refuses_what_it_must() {
+            let d = tmp();
+            let f = d.join("settings.conf");
+            // Too large: refused whole, not truncated.
+            std::fs::write(&f, vec![b'#'; FILE_MAX as usize + 1]).unwrap();
+            assert_eq!(read_hardened(&f).err(), Some(Refused::TooLarge));
+            std::fs::write(&f, vec![b'#'; FILE_MAX as usize]).unwrap();
+            assert!(read_hardened(&f).is_ok());
+            // NUL and invalid UTF-8.
+            std::fs::write(&f, b"KeyScheme=1\n\0").unwrap();
+            assert_eq!(read_hardened(&f).err(), Some(Refused::NotText));
+            std::fs::write(&f, b"KeyScheme=1\n\xFF").unwrap();
+            assert_eq!(read_hardened(&f).err(), Some(Refused::NotText));
+            // A symlink is not followed.
+            std::fs::write(&f, b"KeyScheme=1\n").unwrap();
+            let link = d.join("link.conf");
+            std::os::unix::fs::symlink(&f, &link).unwrap();
+            assert_eq!(read_hardened(&link).err(), Some(Refused::Unreadable));
+            // A second hard link is refused.
+            let hard = d.join("hard.conf");
+            std::fs::hard_link(&f, &hard).unwrap();
+            assert_eq!(read_hardened(&f).err(), Some(Refused::NotOurs));
+            std::fs::remove_file(&hard).unwrap();
+            assert!(read_hardened(&f).is_ok());
+            // A directory, and a missing file.
+            assert_eq!(read_hardened(&d).err(), Some(Refused::NotOurs));
+            assert_eq!(read_hardened(&d.join("none")).err(), Some(Refused::Unreadable));
+            // Permissions alone do not matter (the user's own file).
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(read_hardened(&f).is_ok());
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_fifo_does_not_block() {
+            let d = tmp();
+            let f = d.join("settings.conf");
+            let c = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
+            // SAFETY: valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            assert_eq!(read_hardened(&f).err(), Some(Refused::NotOurs));
+            std::fs::remove_dir_all(&d).unwrap();
+        }
     }
 }

@@ -86,6 +86,49 @@ pub fn cursor_chars(units: &[u16], cursor_utf16: u32) -> u32 {
     char::decode_utf16(units[..end].iter().copied()).count() as u32
 }
 
+/// The `name` of an `IBusEngineDesc` (`(sa{sv}ss...)`: type name, attachments, name, ...), unwrapping any variants around it,
+/// as ibus-daemon returns it for the `GlobalEngine` property. `None` for anything else.
+pub fn engine_desc_name(v: &Value<'_>) -> Option<String> {
+    match v {
+        Value::Value(inner) => engine_desc_name(inner),
+        Value::Structure(s) => match (s.fields().first(), s.fields().get(2)) {
+            (Some(Value::Str(ty)), Some(Value::Str(name))) if ty.as_str() == "IBusEngineDesc" => Some(name.as_str().to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// IBus's `GlobalEngine` as a restarted worker reads it (LINUX-C2S §2.4 item 1, as revised after probe P1).
+#[derive(Debug, PartialEq, Eq)]
+pub enum GlobalEngine {
+    /// The `Get` failed with IBus's "No global engine" error: what ibus-daemon reports after the engine process died.
+    Unset,
+    /// An engine is selected: this one's name.
+    Named(String),
+    /// Any other failure or an unreadable value.
+    Unknown,
+}
+
+/// The global engine from the `Properties.Get` reply: the value, or the error message of a failed call.
+pub fn global_engine(reply: Result<&Value<'_>, Option<&str>>) -> GlobalEngine {
+    match reply {
+        Ok(v) => engine_desc_name(v).map_or(GlobalEngine::Unknown, GlobalEngine::Named),
+        Err(Some(msg)) if msg.contains("No global engine") => GlobalEngine::Unset,
+        Err(_) => GlobalEngine::Unknown,
+    }
+}
+
+/// Whether to call `SetGlobalEngine(engine)`: only when nothing is selected or `engine` already is. Another source (the user
+/// switched away before the crash) is left alone: re-selecting would type with this engine while GNOME's top bar shows the other.
+pub fn should_reselect(g: &GlobalEngine, engine: &str) -> bool {
+    match g {
+        GlobalEngine::Unset => true,
+        GlobalEngine::Named(n) => n == engine,
+        GlobalEngine::Unknown => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +167,42 @@ mod tests {
         assert_eq!(cursor_chars(&s, 2), 1);
         assert_eq!(cursor_chars(&s, 4), 3);
         assert_eq!(cursor_chars(&s, 99), 3);
+    }
+
+    #[test]
+    fn engine_desc_name_reads_the_third_field() {
+        let desc = StructureBuilder::new()
+            .add_field("IBusEngineDesc".to_string())
+            .add_field(no_attachments())
+            .add_field("bopomola".to_string())
+            .add_field("善解輸入法".to_string())
+            .build()
+            .unwrap();
+        let v = Value::new(Value::new(Value::from(desc)));
+        assert_eq!(engine_desc_name(&v).as_deref(), Some("bopomola"));
+        assert_eq!(engine_desc_name(&text("bopomola", false)), None);
+        assert_eq!(engine_desc_name(&Value::from("bopomola")), None);
+    }
+
+    #[test]
+    fn reselect_only_when_unset_or_ours() {
+        let desc = |name: &str| {
+            let st = StructureBuilder::new()
+                .add_field("IBusEngineDesc".to_string())
+                .add_field(no_attachments())
+                .add_field(name.to_string())
+                .build()
+                .unwrap();
+            Value::new(Value::new(Value::from(st)))
+        };
+        let ours = desc("bopomola");
+        let other = desc("xkb:us::eng");
+        assert_eq!(global_engine(Ok(&ours)), GlobalEngine::Named("bopomola".into()));
+        assert!(should_reselect(&global_engine(Ok(&ours)), "bopomola"));
+        assert!(!should_reselect(&global_engine(Ok(&other)), "bopomola"));
+        assert!(should_reselect(&global_engine(Err(Some("No global engine."))), "bopomola"));
+        assert!(!should_reselect(&global_engine(Err(Some("Connection closed"))), "bopomola"));
+        assert!(!should_reselect(&global_engine(Err(None)), "bopomola"));
+        assert!(!should_reselect(&global_engine(Ok(&Value::from(7u32))), "bopomola"));
     }
 }
