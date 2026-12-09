@@ -130,7 +130,7 @@
 |---|---|---|
 | 29 | 有或沒有：`digit_meta` 只能是 0 或 13 個元素；0 個時其他 7 段也必須全空；`SRC_PRESENT` 第 0 位是 0 時不能有表 | `DigitPresence` |
 | 30 | `digit_arena` 整段是合法 UTF-8 | `DigitArena` |
-| 31 | 每個鍵（`d`、`w`、`q`、`p_outer`、`p_inner`）：結尾（u64 算）不超過 arena、兩端都在字元邊界、長度 ≤ 65,535 | `DigitSpan` |
+| 31 | 每個鍵（`d`、`w`、`q`、`p_outer`、`p_inner`）：結尾（u64 算）不超過 arena、兩端都在字元邊界、長度 ≤ 65,535；五段所有鍵的長度加起來不超過 arena（建檔時每列的鍵各寫一次，加起來剛好等於 arena；有了這條，掃鍵與比順序的總工作量才不會因為許多列指向同一段位元組而超過 O(arena)） | `DigitSpan` |
 | 32 | 鍵與 `C` 的字元不含 `\t`、`\n`（文字格式用這兩個字元切欄、切行，寫不出含它們的鍵） | `DigitKey` |
 | 33 | `d`、`w`、`q` 各依鍵嚴格遞增；`p_outer` 依 `v` 嚴格遞增 | `DigitOrder` |
 | 34 | run 鋪滿 `p_inner`：第一個 `start` 是 0、下一個的 `start` 等於上一個的 `start + len`（u64 算；查詢時兩者相加）、每個 `len ≥ 1`、最後一個的結尾等於 `p_inner` 的列數（所以 `p_outer` 空的時候 `p_inner` 也必須是空的） | `DigitRuns` |
@@ -185,7 +185,7 @@
   - 過期與設定、壞掉的符號連結（`a_stale_file_or_other_settings_are_refused`）、原子改名（`the_build_replaces_the_file_by_rename`：目標的 inode 改變，舊的映射照讀舊位元組；暫存名已有別的檔時寫入失敗、那個檔留著）。
   - 出貨資料（release）：從文字建的主詞庫與映射的主詞庫逐欄位相同（分數按位元）、表的位元組相同、建兩次相同、往返成立、文字主詞庫過 `validate`（`the_shipped_core_mapped_equals_the_core_built_from_the_text`）。
   - 數字表（第 2 版）：
-    - `digit_table_cases`：§4.4 每條檢查至少一個壞檔，斷言指定的錯誤種類：鍵越界（含 u32 溢位）、切在字元中間（兩端各一）、鍵長 65,536、arena 不是 UTF-8；`d`／`w`／`q` 亂序、重複鍵、`p_outer` 重複鍵；run 重疊、留空洞、第一個不從 0 開始、空 run、`start + len` 超過 u32、`p_inner` 有列不在任何 run、`p_outer` 空而 `p_inner` 不空；run 內亂序；`C` 存代理區的值、超過 0x10FFFF、亂序；`t` 或 `nd` 是 0、`l[0]` 非零、沒有 `C` 列、`C` 次數全 0；`W`、`L`、`C`、`P` 次數總和各自溢位（`Q` 的大次數照樣接受）；`SRC_PRESENT` 用了別的位元、記「不在」但大小或雜湊非零、記「不在」但有表；`digit_meta` 是 5 個或 14 個元素、`digit_meta` 空而其他段不空；鍵或 `C` 字元含 `\t`、`\n`。
+    - `digit_table_cases`：§4.4 每條檢查至少一個壞檔，斷言指定的錯誤種類：鍵越界（含 u32 溢位）、切在字元中間（兩端各一）、鍵長 65,536、鍵的長度總和超過 arena、arena 不是 UTF-8；`d`／`w`／`q` 亂序、重複鍵、`p_outer` 重複鍵；run 重疊、留空洞、第一個不從 0 開始、空 run、`start + len` 超過 u32、`p_inner` 有列不在任何 run、`p_outer` 空而 `p_inner` 不空；run 內亂序；`C` 存代理區的值、超過 0x10FFFF、亂序；`t` 或 `nd` 是 0、`l[0]` 非零、沒有 `C` 列、`C` 次數全 0；`W`、`L`、`C`、`P` 次數總和各自溢位（`Q` 的大次數照樣接受）；`SRC_PRESENT` 用了別的位元、記「不在」但大小或雜湊非零、記「不在」但有表；`digit_meta` 是 5 個或 14 個元素、`digit_meta` 空而其他段不空；鍵或 `C` 字元含 `\t`、`\n`。
     - 往返與逐元素相同（`a_digit_table_round_trips_through_the_image`）；選用來源（`the_digit_table_is_an_optional_source`：缺檔建、缺檔載入時詞庫照常而數字功能關；建時缺載入時有、建時有載入時缺、大小不同都是 `Stale`；同大小不同內容只有強制路的 `SourceHash` 看得到；解析失敗或不是 UTF-8 的 `digits.tsv` 建出沒有表的檔、詞庫照常）。
     - 模糊測試（`digit_mutations_are_refused_or_safe_within_the_time_limit`）：固定種子，2,000 次在數字段、它們的段表項、`SRC_PRESENT` 與第六個來源欄裡改 1–3 個位元、重算雜湊；每一次不是被拒絕，就是往返成立並跑一組固定查詢（`p_len`、`p_ch`、`p_d_given`、`p_w_given_vd`、`successors`、數字層的 `DigitSums::build`、已有數字送出後的 `decide`（走到 `choose` 與數字前文的 `split_find`））不 panic；每一次在另一條執行緒、5 秒逾時。debug 版跑時 overflow checks 開著。
     - 出貨資料（release）：數字表用文字建一份、寫進檔、映射讀回，逐元素相同（鍵比字串、次數比數值、`C` 的總和相同），8 段的位元組也相同。

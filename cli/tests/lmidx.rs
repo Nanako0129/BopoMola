@@ -90,6 +90,11 @@ fn the_build_is_reproducible_and_never_reads_the_file_beside_the_model() {
     refused("no arguments", &eval(&["lmidx"]), "usage: shanjie-eval lmidx build");
     refused("an unknown argument", &eval(&["lmidx", "build", "--lexicon", "x"]), "usage: shanjie-eval lmidx build");
     refused("no such model", &build(&d.join("missing.sjlm"), &d.join("x.sjli")), "cannot load the model");
+    // --out naming the model itself (a copy, so a missing guard cannot touch the shipped file): refused before anything is written.
+    let copy = d.join("copy.sjlm");
+    std::fs::copy(lm(), &copy).unwrap();
+    refused("--out is the model", &build(&copy, &copy), "--out is the model file");
+    assert!(std::fs::read(&copy).unwrap() == std::fs::read(lm()).unwrap(), "the model is left as it was");
     std::fs::remove_dir_all(&d).unwrap();
 }
 

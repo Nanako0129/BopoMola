@@ -165,7 +165,7 @@ pub(crate) fn open(path: &Path, model_len: u64) -> R<MappedBytes> {
 /// The image of the index of the model at `lm_path`: the model parsed without reading any `.sjli` (one beside it, stale or not, plays no
 /// part), its two tables written out, and the image checked the way a load checks it (the model parsed once more against the image).
 pub fn build_image(lm_path: &Path) -> Result<Vec<u8>, String> {
-    let fail = |e: crate::lm::LmError| format!("cannot load the model {}: {e}", lm_path.display());
+    let fail = |e: crate::lm::LmError| format!("cannot load the model: {e}");
     let image = Lm::load_opts(lm_path, false, false, &[]).map_err(fail)?.index_image();
     Lm::load_plain_indexed(lm_path, LmIdxFrom::Image(image.clone())).map_err(|e| format!("the built image fails its own checks: {e}"))?;
     Ok(image)
@@ -173,7 +173,7 @@ pub fn build_image(lm_path: &Path) -> Result<Vec<u8>, String> {
 
 /// Whether a load of the model at `lm_path` accepts the index file at `path` (what `lmidx build` asks of the file it just wrote).
 pub fn check_file(lm_path: &Path, path: &Path) -> Result<(), String> {
-    Lm::load_plain_indexed(lm_path, LmIdxFrom::File(path)).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
+    Lm::load_plain_indexed(lm_path, LmIdxFrom::File(path)).map(|_| ()).map_err(|e| format!("the index file fails its checks: {e}"))
 }
 
 #[cfg(test)]

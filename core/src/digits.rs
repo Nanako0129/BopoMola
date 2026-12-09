@@ -233,11 +233,15 @@ pub(crate) fn check(b: &[u8], secs: &Secs) -> Result<Option<Head>, LexbinError> 
         return Err(E::DigitPresence);
     }
     let Ok(arena) = std::str::from_utf8(v.arena) else { return Err(E::DigitArena) };
+    // `parse` interns every key once per row, so the keys' lengths add up to the arena's. Holding a file to that keeps the key scan below and
+    // the order checks after it within O(the arena), however many rows point at the same bytes.
+    let mut total = 0u64;
     for sec in [SEC_D, SEC_W, SEC_Q, SEC_P_OUTER, SEC_P_INNER] {
         for i in 0..v.n(sec) {
             let (off, len) = v.span(sec, i);
             let end = off as u64 + len as u64;
-            if len > u16::MAX as u32 || end > arena.len() as u64 || !arena.is_char_boundary(off as usize) || !arena.is_char_boundary(end as usize) {
+            total += len as u64;
+            if len > u16::MAX as u32 || end > arena.len() as u64 || total > arena.len() as u64 || !arena.is_char_boundary(off as usize) || !arena.is_char_boundary(end as usize) {
                 return Err(E::DigitSpan);
             }
             // The text splits rows at `\n` and fields at `\t`: no key the text can hold has either.

@@ -2550,6 +2550,10 @@ fn run_lmidx(args: &[String]) -> Result<(), String> {
         }
     }
     let (out, lm) = (out.ok_or(USAGE)?, lm.ok_or(USAGE)?);
+    // The rename would put the index in the model's place. Same path or a link to it, compared after resolving both.
+    if std::fs::canonicalize(&out).is_ok_and(|o| std::fs::canonicalize(&lm).is_ok_and(|m| m == o)) {
+        return Err("--out is the model file; give the index its own path".into());
+    }
     let image = core::lmidx::build_image(&lm)?;
     core::lexbin::write_atomic(&out, &image)?;
     core::lmidx::check_file(&lm, &out)?;

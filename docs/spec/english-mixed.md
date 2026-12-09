@@ -256,7 +256,7 @@
 ### 7.2 評分用的機率
 
 - 數字表 `digits.tsv` 提供計數（§7.8）。前文 C 是 `lm::history(context_key(串前的文字))`，與建表時是同一個函式。
-- 表在記憶體裡是 `DigitTable`：8 段扁平的位元組（鍵的字串池、依鍵排序的各段），查詢用二分搜尋就地讀（版面與每一條檢查在 `docs/spec/lexicon-binary.md` §4.4）。它有兩個來源、同一份 `digits.tsv` 得到逐位元組相同的 8 段：主詞庫從文字建時，引擎讀 `digits.tsv` 用 `DigitTable::parse` 建在 heap；主詞庫映射自 `lexicon-core.sjlx` 時，表就是那個檔裡的 8 段，就地從映射讀，載入時不讀 `digits.tsv` 的內容（只比它的大小）。兩個來源的分數逐位元相同。
+- 表在記憶體裡是 `DigitTable`：8 段扁平的位元組（鍵的字串池、依鍵排序的各段），查詢用二分搜尋就地讀（版面與每一條檢查在 `docs/spec/lexicon-binary.md` §4.4）。它有兩個來源、同一份 `digits.tsv` 得到逐位元組相同的 8 段：主詞庫從文字建時，引擎讀 `digits.tsv` 用 `DigitTable::parse` 建在 heap；主詞庫映射自 `lexicon-core.sjlx` 時，表就是那個檔裡的 8 段，就地從映射讀。引擎的預設載入不讀 `digits.tsv` 的內容（只比它的大小）；評測 CLI 與重播用 `--lexicon-bin` 指定映像時，會讀它算 SHA-256 和檔頭比對，不同就是 `SourceHash`（`docs/spec/lexicon-binary.md` §5）。兩條路的數字表都從映像讀。兩個來源的分數逐位元相同。
 - 次數總和的上限：`W`、`L`、`C`、`P` 各自的次數總和要放得進 64 位元，超過就沒有表（兩個來源都一樣）；`T`、`N`、`C` 的總和要 > 0。
 - `P(D | C)` ＝ (N(C→D) ＋ β·P(D)) ／ (N(C) ＋ β)，P(D)＝N(D)／T；C 沒有 `D` 列時＝P(D)；β＝1。
 - `P_len(m | 結束)` ＝ N(L=m)／N(D)；`P_len(m | 未結束)` ＝ N(L≥m)／N(D)；m ≥ 10 都讀 `10+` 列。

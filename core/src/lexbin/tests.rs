@@ -698,6 +698,8 @@ fn digit_table_cases() {
     assert_eq!(digit_case(|d| put32(&mut d[D_D], 0, u32::MAX)), Err(E::DigitSpan), "a key past the arena (u32 overflow)");
     assert_eq!(digit_case(|d| put32(&mut d[D_D], 0, 1)), Err(E::DigitSpan), "a key that starts inside a character");
     assert_eq!(digit_case(|d| put32(&mut d[D_D], 4, 2)), Err(E::DigitSpan), "a key that ends inside a character");
+    // 我 widened to 我的: inside the arena and on boundaries, but the keys now add up to 3 bytes more than the arena holds.
+    assert_eq!(digit_case(|d| put32(&mut d[D_D], 4, 6)), Err(E::DigitSpan), "keys longer in total than the arena");
     assert_eq!(
         digit_case(|d| {
             let at = d[D_ARENA].len() as u32;

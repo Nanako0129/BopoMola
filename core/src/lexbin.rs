@@ -795,7 +795,7 @@ pub fn build_image(data_dir: &Path) -> Result<Vec<u8>, String> {
         let text = match std::fs::read(data_dir.join(file)) {
             Ok(t) => t,
             Err(e) if i >= REQUIRED_SOURCES && e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("cannot read {} ({:?})", data_dir.join(file).display(), e.kind())),
+            Err(e) => return Err(format!("cannot read {file} ({:?})", e.kind())),
         };
         meta.sources[i] = (text.len() as u64, crate::eval::sha256(&text));
         if i == SRC_DIGITS {

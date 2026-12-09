@@ -80,13 +80,14 @@ impl AutoTable {
     /// The heap bytes of each section (`core_size` prints them): the arena, then every array as length × element size; and the row counts.
     #[cfg(test)]
     pub(crate) fn field_bytes(&self) -> Vec<(&'static str, usize, usize)> {
-        use std::mem::size_of;
+        // The element size from the array itself, so a field whose type changes cannot be counted at its old size.
+        use std::mem::size_of_val;
         vec![
             ("arena", self.arena.len(), self.arena.len()),
-            ("d", self.d.len() * size_of::<(Span, u64, u64)>(), self.d.len()),
-            ("e", self.e.len() * size_of::<(Span, u64)>(), self.e.len()),
-            ("g3", self.g3.len() * size_of::<([u8; 3], u64)>(), self.g3.len()),
-            ("g2", self.g2.len() * size_of::<([u8; 2], u64)>(), self.g2.len()),
+            ("d", size_of_val(&*self.d), self.d.len()),
+            ("e", size_of_val(&*self.e), self.e.len()),
+            ("g3", size_of_val(&*self.g3), self.g3.len()),
+            ("g2", size_of_val(&*self.g2), self.g2.len()),
         ]
     }
 
