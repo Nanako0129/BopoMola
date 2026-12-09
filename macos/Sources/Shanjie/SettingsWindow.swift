@@ -294,9 +294,20 @@ private struct SidebarIconLink: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .pointerStyle(.link)
+        .modifier(LinkPointer())
         .help(item.name)
         .accessibilityLabel(item.name)
+    }
+}
+
+/// `.pointerStyle(.link)` from macOS 15 (SwiftUI `PointerStyle`); on macOS 14 the pointer stays the arrow (the macOS 14 port).
+private struct LinkPointer: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.pointerStyle(.link)
+        } else {
+            content
+        }
     }
 }
 
@@ -440,6 +451,10 @@ struct SettingsPageForm: View {
                         .disabled(!model.englishEnabled)
                     // docs/spec/english-mixed.md §1.1: one line under the toggle, as the 聊天／書面 note above is written.
                     Text(MenuEntry.Text.englishDigitsNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle(SettingsModel.englishRawPreeditTitle, isOn: Binding(get: { model.englishRawPreedit }, set: { model.setEnglishRawPreedit($0) }))
+                        .disabled(!model.englishRawPreeditEnabled)
+                    Text(SettingsModel.englishRawPreeditNote)
                         .font(.caption).foregroundStyle(.secondary)
                     // docs/spec/english-mixed.md §1.1, §3.2: before the key-order choice; greyed unless key-order is enabled and on, since (b) needs it on.
                     Toggle(MenuEntry.Text.englishReversalGuard, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))

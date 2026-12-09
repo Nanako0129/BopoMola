@@ -467,6 +467,25 @@ static int run_english(const char *dir) {
   o = 0;
   CHECK(1039, shanjie_engine_set_english_auto(e, 1, &o) == 0 && o != 0 && o->handled == 1);
   shanjie_output_free(o);
+  o = 0;
+  CHECK(1040, shanjie_engine_set_english_raw_preedit(0, 1, &o) == 1 && o == 0);
+  CHECK(1041, shanjie_engine_set_english_raw_preedit(e, 1, 0) == 1);
+  o = &dummy;
+  CHECK(1042, shanjie_engine_set_english_raw_preedit(e, 2, &o) == 2 && o == 0);
+  CHECK(1043, shanjie_engine_set_english_raw_preedit(e, 1, &o) == 0 && o != 0);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1044, shanjie_engine_set_english_raw_preedit(e, 0, &o) == 0 && o != 0);
+  shanjie_output_free(o);
+  {
+    uint32_t start = 42, len = 42;
+    CHECK(1060, shanjie_engine_unfinished_span(e, &start, &len) == 0 && start == 0 && len == 0);
+    CHECK(1061, shanjie_engine_unfinished_span(0, &start, &len) == 1 && start == 0 && len == 0);
+    len = 42;
+    CHECK(1062, shanjie_engine_unfinished_span(e, 0, &len) == 1 && len == 0);
+    start = 42;
+    CHECK(1063, shanjie_engine_unfinished_span(e, &start, 0) == 1 && start == 0);
+  }
   /* A revert through the C ABI: with English mixing on, `o k` (the same column) is the run `ok`, and Space makes the one token. */
   o = 0;
   CHECK(1021, shanjie_engine_set_english(e, 1, &o) == 0 && o != 0);

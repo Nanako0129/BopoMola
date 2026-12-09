@@ -12,6 +12,7 @@
 - **未完成音節**：還沒按聲調鍵的注音符號，放在游標處，不算單位。
 - **固定詞**（`Fixed`）：把 `[start, end)` 的音節固定成一個字串，解碼不動它。有三種來源：標點、英文 token、空白單位（長度 1，永遠存在）；手動改選的詞；凍結詞（`frozen`，改選後留在原處的詞、長段的前段、刪除時拆出的單字）。
 - **畫面字串**（`display`）：固定詞和自由段的解碼結果串起來；未完成音節的符號在輸出時才插在游標處。`preedit` 是兩者合起來，`cursor_utf16` 是游標在 `preedit` 裡的位置（UTF-16 code unit），在未完成音節的後面。
+- 「未完成音節顯示原始按鍵」開著時，未完成音節可改顯示其原始鍵；解析與按鍵規則不變，Enter 與 `reset(Commit)` 仍送出畫面文字。條件與限制見 `english-mixed.md` §17。
 - 每鍵一次：殼把一個按鍵交給 `shanjie_engine_key`，核心回一個輸出（`handled`、`commit`、`preedit`、候選欄位）。非 0 的回傳碼表示按鍵直通、不記錄（`docs/spec/c-abi.md`）。
 
 ## 2. 鍵盤排列
@@ -162,7 +163,7 @@
 | 10 | 有未完成音節 | 聲調鍵、空白鍵 | 完成音節（§3.2；三聲變調的未收音節、未收輕聲尾與口語讀音的輕聲音節、鄰鍵與單一注音的音節照 §3.3 收下）。回退（詞庫沒有、也沒有被鄰鍵、單一注音、三聲變調或口語讀音的規則收下的音節）、短詞清單與覆寫過的音節的英文項見 `docs/spec/english-mixed.md`；完成之前，緊貼游標左邊的待歸鍵可能併回這個音節（`docs/spec/english-mixed.md` §7.4）。英文 token（或游標前文字結尾的英文）後面緊接的音節，開頭幾個是中英混合詞表某一列的讀音時，解碼器在那幾個音節上多一個可以選的詞（那一列的漢字部分），剛打完讀音時畫面就是它、token 顯示表的寫法（「CP值」「T恤」）；不固定、不學習，後面再打音節時照解碼一起比（`docs/spec/decoder.md` §4.7、`docs/spec/english-mixed.md` §5.7） |
 | 11 | 有未完成音節 | Backspace | 刪掉顯示位置最後的符號（韻母、介音、聲母）。多個單位時刪最後一個單位的最後一個符號，空了的單位拿掉 |
 | 12 | 有未完成音節 | Esc | 清掉未完成音節（多個單位時是全部單位；組字區的字、固定詞、游標不動） |
-| 12a | 有未完成音節 | Enter（無修飾鍵） | 送出組字區顯示的整串：游標前的顯示文字、未完成音節的符號（照顯示順序）、游標後的顯示文字，然後清空組字區（§7.1） |
+| 12a | 有未完成音節 | Enter（無修飾鍵） | 送出組字區顯示的整串：游標前的顯示文字、未完成音節的符號（照顯示順序；「未完成音節顯示原始按鍵」開著時是畫面上的原始鍵，`docs/spec/english-mixed.md` §17）、游標後的顯示文字，然後清空組字區（§7.1） |
 | 12b | 有未完成音節 | Shift+Enter | 照規則 12a 送出，然後直通這個鍵（`handled` 0，App 收到換行） |
 | 13 | 有未完成音節 | 其他鍵（方向鍵、Home、End、Delete、Tab 等） | 已處理，不動作，預測列保留。例外：Shift＋英文字母開英文段（`docs/spec/english-mixed.md`）；恰好一個未完成單位、這個鍵之前顯示著未進入的預測列、按的是 ↓ 時，開候選窗，清單只有預測列的項目；預測列是空的時 ↓ 忽略 |
 | 14 | 沒有未完成音節 | 注音鍵 | 開始新的未完成音節 |
@@ -390,7 +391,7 @@
 - 做法：Enter（`KeyMap` 對到 Enter 的鍵，含數字鍵盤的 Enter 與 Shift+Enter）、組字區有字、語意校正開著、候選沒有選取（候選窗開著或預測列已進入時核心一律不套用，所以不等），而且這個 session 與目前引擎有重排工作在跑或排隊時，殼在主執行緒等那些工作完成並照現有規則套用，再把 Enter 交給核心。
 - 等候放在 `claim()`、`applyProfile`、`syncAscii` 之後、Enter 的 `send` 之前（放在前面，設定變更會讓工作過期）。
 - 上限 `ENTER_RERANK_WAIT_MS` = 100 ms，**整次 Enter 一個期限**：Enter 到時用單調時鐘算期限，有一個在跑、一個在排隊時每次等候只給剩下的時間；過了期限就送出畫面上的字（沒有等候時的行為），還在跑的工作完成後被丟掉。等候期間主執行緒不處理別的事件，所以按鍵順序不變。
-- 實作約束：阻塞式等候，用每個工作各自的信號量（初始 0，`run()` 回傳之後才發訊號，不共用一個）；不用巢狀 run loop，不用無上限的 `wait()`；碼在發訊號之前寫進盒子（`Synchronization.Mutex`）。等到之後由殼直接呼叫完成處理（`rerankFinished`，與非同步完成同一條路徑），原本排進主佇列的那次回呼只在「handle 還是殼目前的執行中 handle 而且還沒完成」時才處理，比對用強參照 `===`，所以同一個工作只完成一次、`rerankRunning` 不會卡住。
+- 實作約束：阻塞式等候，用每個工作各自的信號量（初始 0，`run()` 回傳之後才發訊號，不共用一個）；不用巢狀 run loop，不用無上限的 `wait()`；碼在發訊號之前寫進盒子（`OSAllocatedUnfairLock`，macOS 13 起；Synchronization 的 `Mutex` 要 macOS 15）。等到之後由殼直接呼叫完成處理（`rerankFinished`，與非同步完成同一條路徑），原本排進主佇列的那次回呼只在「handle 還是殼目前的執行中 handle 而且還沒完成」時才處理，比對用強參照 `===`，所以同一個工作只完成一次、`rerankRunning` 不會卡住。
 - 已知限制：推論佇列的 QoS 是 `.userInitiated`，等候本身不再另外提升它的優先權；負載高時仍可能逾時，退回舊行為。同步套用回 4（引擎重設）時照舊由 `fail()` 處理。
 - 設計取捨：上限取高於量到的最大值（虛擬機上最後一個重排工作 33 到 84 ms，Mac 上 dev302 每列 p95 約 12.6 ms）。這是「按鍵不等語意校正」的唯一例外，只有 Enter 等，而且只在有工作時；其他送出路徑（換 App、點滑鼠、`commitComposition`、自動送出）不等。
 - 驗證：`macos/Tests/ShanjieKitTests/RerankTests.swift` 的 `testEnterWaitsForTheRunningJobAndSendsTheRerankedText`、`testEnterWaitsForTheRunningAndTheWaitingJob`、`testEnterAfterTheLimitSendsTheShownTextAndTheQueueGoesOn`、`testEnterDoesNotWaitWithoutAJobOrWithTheSwitchOffOrAnEmptyOrSelectedComposition`、`testOneDeadlineForTheWholeEnter`、`testEnterWaitsForTheRealQueue`（真實佇列；出貨常數 100 ms 另斷言）。指令：`make test-swift`；資料競爭另用 `swift test --sanitize=thread --filter RerankTests` 檢查。

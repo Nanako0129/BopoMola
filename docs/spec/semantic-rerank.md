@@ -68,7 +68,7 @@
 
 - Apple 平台（macOS；iOS 在 CI 只檢查編譯，測試只在本機模擬器跑）的矩陣乘法走 Accelerate（`cblas_sgemm`；tanh、exp 用 vForce；條件是 `target_vendor = "apple"`，核心單元測試斷言這些平台的預設後端是 Accelerate），其他平台走可攜路徑（`Backend::Plain`，純 Rust）；兩者的 LL 差小於 1e-5（核心單元測試用隨機權重斷言）。核心除了 Windows 上的 `windows-sys` 沒有外部 crate 相依。`macos/Package.swift` 的 `ShanjieKit` 因此連結 Accelerate framework（Rust 的 `#[link(kind = "framework")]` 不會帶進靜態庫）。
   - Apple 平台上 logits 有兩條路徑（模型載入時以 `sysctlbyname` 檢查 `FEAT_SME`、`FEAT_SME2` 與 `SVL = 64` 位元組並快取於 `OnceLock`；跨平台方法 `TinyLm::logits_backend()` 回傳 `LogitsBackend::Sme`、`RouteA` 或 `Plain`，不進 C ABI）：在具 ARM SME／SME2 的 macOS aarch64 機器（M4 起）上走自寫固定順序（`p = 0..K-1` 順序融合乘加、`core::arch::global_asm!`）SME kernel，其餘 Apple 機器（M1–M3、iOS 等）走路線 A（`gemm(Backend::Accelerate, ...)` 在 `m = 1` 時補一列零湊成 2 列呼叫 `cblas_sgemm` 再取第一列）。改寫的原因是 Accelerate 的 `cblas_sgemm` 在輸出有一維是 1 時會改走 `cblas_sgemv` 而改變累加順序；SME kernel 與現行 Accelerate 在 `m ≥ 2` 的輸出逐位元組相同為實測結果、由常駐單元測試守門。`qkv`、`proj`、`fc1`、`fc2` 在所有 Apple 機器上都一律走 Accelerate（經路線 A 的 `m = 1` 補列）。
-  - Apple 平台每次呼叫自寫 SME kernel、Accelerate `cblas_sgemm` 與 vForce `vvtanhf`／`vvexpf` 前後，皆以 `pthread_sigmask`（`SIG_BLOCK` 取舊遮罩、`SIG_SETMASK` 還原）遮蔽可捕捉的非同步訊號（排除同步逐執行緒訊號），避免 XNU 在訊號返回時截斷 SME 的 Z 暫存器高位；`cblas_sgemm` 呼叫點並於同一閉包內以 `BLASGetThreading`／`BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)`（`<vecLib/thread_api.h>`）強制逐執行緒單執行緒並於離開時還原（避免 Accelerate 分出未受呼叫端訊號遮罩涵蓋的 GCD workqueue 輔助執行緒，且因強符號連結使 Apple 目標載入下限為 macOS 15／iOS 18，目前出貨目標為 macOS 26）。
+  - Apple 平台每次呼叫自寫 SME kernel、Accelerate `cblas_sgemm` 與 vForce `vvtanhf`／`vvexpf` 前後，皆以 `pthread_sigmask`（`SIG_BLOCK` 取舊遮罩、`SIG_SETMASK` 還原）遮蔽可捕捉的非同步訊號（排除同步逐執行緒訊號），避免 XNU 在訊號返回時截斷 SME 的 Z 暫存器高位；`cblas_sgemm` 呼叫點並於同一閉包內以 `BLASGetThreading`／`BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)`（`<vecLib/thread_api.h>`）強制逐執行緒單執行緒並於離開時還原（避免 Accelerate 分出未受呼叫端訊號遮罩涵蓋的 GCD workqueue 輔助執行緒）。這兩個函式是 macOS 15／iOS 18 才有的，以 `dlsym(RTLD_DEFAULT, …)` 在第一次用到時查找、快取在 `OnceLock`，不強連結，所以不拉高 Apple 目標的載入下限；查不到（macOS 14）就略過切換，`cblas_sgemm` 照 Accelerate 自己的執行緒安排，大矩陣可能落到遮罩之外的輔助執行緒上。macOS 上這不會讓 SME 狀態失去遮蔽：有 SME 的 Mac 出廠就是 macOS 15 以上，不能裝更舊的系統（推論，未實測）。
 - **可攜路徑的矩陣乘法**（`tinylm.rs` 的 `gemm_kernel`）在每一種 CPU、每一個平台算出逐位元相同的結果：
   - 不轉置的乘法（各層的線性層）：`c[i][j]` 依 `p = 0, 1, …` 的順序各加一次 `a[i][p] * b[p][j]`，乘與加分開做。
   - 轉置的乘法（logits：每個位置對整張嵌入表做內積；向量化之前是單一累加，所以可攜路徑的 LL 和那之前的版本差在 10⁻⁵ 以內、不逐位元相同，同一份 200 列上三種機器量到最大 8.0～9.7×10⁻⁶，選字相同）：內積用 16 個部分和（第 `q` 個元素加進第 `q mod 16` 個），整塊 16 個之後依 16 → 8 → 4 → 2 → 1 合併（第 `l + 一半` 個加進第 `l` 個），不滿 16 個的尾段依序另外加總、最後加上去。
@@ -353,7 +353,7 @@ Windows 版的殼分成兩半：引擎在常駐程序 `shanjie-host.exe`，每�
 ### 8.6 計時建置（macOS，只用來量測，不出貨）
 
 - 編譯旗標 `SHANJIE_TIMING`：計時的程式碼全部在 `#if SHANJIE_TIMING … #endif` 裡（`Timing.swift` 與殼裡各個既有程式點旁邊的幾行），拿掉這些區塊後原始碼和沒有計時時逐字相同；不改任何分支、順序、佇列或優先順序。出貨的 App 不帶這個旗標：`scripts/build-app.sh` 只在 `SHANJIE_TIMING=1` 時加 `-Xswiftc -DSHANJIE_TIMING`，並拒絕和 `SHANJIE_RELEASE_BUILD` 同時設。測試是 `make test-swift-timing`（CI 的 `swift` job 多跑一次帶旗標的測試，testcase 數要比不帶旗標的多）。
-- 寫入：事件是幾個整數，存進預先配置的固定緩衝（65,536 筆）；主執行緒與重排佇列只用 `os_unfair_lock_trylock`，拿不到鎖或緩衝滿了就不寫、把略過計數加一。另一條 `.background` 序列佇列每 2 秒取走緩衝（持鎖時只交換指標），每筆用 `Logger`（subsystem `com.nyanako.inputmethod.shanjie.timing`、category `t`）的 `.notice` 寫一行。不寫檔。
+- 寫入：事件是幾個整數，存進預先配置的固定緩衝（65,536 筆）；主執行緒與重排佇列只用 `os_unfair_lock_trylock`，拿不到鎖或緩衝滿了就不寫、把略過計數加一（計數有自己的 `OSAllocatedUnfairLock`，只包一次加法）。另一條 `.background` 序列佇列每 2 秒取走緩衝（持鎖時只交換指標），每筆用 `Logger`（subsystem `com.nyanako.inputmethod.shanjie.timing`、category `t`）的 `.notice` 寫一行。不寫檔。
 - 每行只有數字與 tab：`<事件>\t<uptime 微秒>\t<欄位…>`，沒有任何文字、讀音、候選或前文。
 
 | 事件 | 時刻 | 欄位 |
