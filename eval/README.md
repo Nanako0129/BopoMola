@@ -20,7 +20,7 @@
 | `dev/medical/words-all.txt` | 1352 | 同 `words.txt` | 醫學詞包全部的列的詞（1,220），再接加分表的（詞, 讀音）（132 列），建置輸出的同名檔；開著詞包時第一名要對（書面不算加分表的詞），不開時對的列開了不能變錯 |
 | `dev/medical/examples.txt` | 5 | 同 `words.txt` | 醫學詞包的第一批指定詞（心超、心測、體檢、瘦瘦針、瘦瘦筆），聊天；心超在保守強度或會意關時第一名要對，其他四個在標準強度 |
 | `dev/legal/words.txt` | 60 | 讀音照建置用的讀音（`tools/readings.py`＋`data/packs/legal-readings.tsv`） | 法律與法規詞包（`docs/spec/lexicon-and-packs.md` §11）的檢查集：詞包列的詞與加分表的（詞, 讀音）依四類比例抽 60 個（固定種子 20261208），一列一詞、沒有前文。授權同 `legal-add.tsv`（CC BY-SA 4.0）。只用來回報，**不用來調任何參數**；`--dev N` 不會讀到 |
-| `dev/legal/words-all.txt` | 331 | 同 `words.txt` | 法律詞包全部的列的詞（288），再接加分表的（詞, 讀音）（43 列），建置輸出的同名檔；開著詞包時第一名要對（書面不算加分表的詞），不開時對的列開了不能變錯 |
+| `dev/legal/words-all.txt` | 745 | 同 `words.txt` | 法律詞包全部的列的詞（671），再接加分表的（詞, 讀音）（74 列），建置輸出的同名檔；開著詞包時第一名要對（書面不算加分表的詞），不開時對的列開了不能變錯 |
 | `dev/legal/examples.txt` | 3 | 同 `words.txt` | 法律詞包的例子：照 `words.txt` 的順序，取前三個在出貨設定（聊天、標準強度）不開詞包時錯、開了對的詞；每個詞先一行註解寫不開與開時的第一名 |
 | `dev/issue194/words.txt` | 107 | 讀音照 `data/lexicon/overlay-manual.tsv`、`slang-add.tsv`、`names-stores.tsv` 檔裡寫的 | 使用者投稿（issue #194）詞彙的檢查集：第 1 片收進來的每一對（詞, 讀音）一列，沒有前文；聊天、會意開時第一名正確率要 ≥ 85%。CC0 |
 | `dev/net-slang/words.txt` | 每個讀音一列 | 讀音同 `data/lexicon/slang-add.tsv` | 網路用語（`docs/spec/lexicon-and-packs.md` §2.10）的檢查集：每個讀音上排第一的收錄詞一列（同讀音排後面的寫法只當候選、不收），加 4 個已經打得對的對照（幹你娘、靠北、三小、北七）；一列一詞、沒有前文。授權同 `slang-add.tsv`（CC BY-SA 4.0）。只用來回報，**不用來調任何參數**；放在子資料夾，`--dev N` 不會讀到 |
