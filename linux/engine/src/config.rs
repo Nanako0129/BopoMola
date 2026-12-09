@@ -46,11 +46,7 @@ pub fn parse(text: &str) -> Settings {
         (Some(v), Some(d)) => Some(if v <= 1 { v } else { d }),
         (v, d) => v.or(d),
     };
-    let mut s = Settings::from_lookup(get, std::iter::empty());
-    // ponytail: the prediction row (Tab, LINUX-C2) has no UI yet; with prediction on, Tab would enter a row nobody sees and
-    // Down would list its items first. Forced off until that slice, whatever the file says.
-    s.prediction = false;
-    s
+    Settings::from_lookup(get, std::iter::empty())
 }
 
 /// `$XDG_CONFIG_HOME/bopomola/settings.conf`, or `$HOME/.config/bopomola/settings.conf`; `None` when neither is usable.
@@ -130,7 +126,7 @@ mod tests {
     #[test]
     fn no_file_gives_the_linux_defaults() {
         let s = parse("");
-        assert_eq!((s.key_scheme, s.punct_layout, s.prediction), (0, 1, false));
+        assert_eq!((s.key_scheme, s.punct_layout, s.prediction), (0, 1, true));
         assert!(s.rerank && s.candidate_vertical);
     }
 
@@ -144,9 +140,13 @@ mod tests {
     }
 
     #[test]
-    fn junk_lines_are_ignored_and_prediction_stays_off() {
+    fn junk_lines_are_ignored_and_prediction_follows_the_file() {
         let s = parse("garbage\nKeyScheme=x\n=1\nUnknown=1\nPrediction=1\n");
-        assert_eq!((s.key_scheme, s.prediction), (0, false));
+        assert_eq!((s.key_scheme, s.prediction), (0, true));
+        assert!(!parse("Prediction=0\n").prediction);
+        assert!(parse("Prediction=7\n").prediction, "out of range falls back to the default (on)");
+        assert!(parse("ShiftToggle=1\nShiftSide=1\n").shift_toggle);
+        assert_eq!(parse("ShiftToggle=1\nShiftSide=1\n").shift_side, 1);
     }
     #[test]
     fn parse_rules_of_c2s() {

@@ -12,6 +12,13 @@ Checks, in order:
   hot-reloaded within 4 s (candidate orientation, Shift+, output) and learning still writes the same learning.tsv after a
   rebuild (pack change); after kill -KILL of the worker a new one appears within 3 s and typing works again within 15 s; the
   5th kill within 60 s ends the supervisor.
+  C2: the passive prediction row (first label the Tab glyph, other labels empty, cursor not visible) appears without a further key
+  and is not hidden while it is pending; Tab enters it (labels 1-9, cursor visible) and a pick commits; a background rerank updates
+  the preedit without Enter; the InputMode property is registered with symbol 中 and follows a switch (PropertyActivate); a lone
+  right Shift (ShiftToggle=1, ShiftSide=1, written to the settings file and hot-reloaded) switches (empty composition: every key goes
+  to the app; mid-composition: the composition stays and Shift+h, Shift+1 add `H!`); Shift+letter and the left Shift do not; a switch
+  with a passive row showing hides it and later keys stay with the app; at PASSWORD neither a tap nor PropertyActivate switches;
+  a daemon older than 1.5.33 gets underline attributes only.
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Typed text appears only in this test's own output (fixed public
 strings), never from the engine. Signals go only to the worker PIDs this test read from the supervisor's children.
 """
@@ -25,7 +32,7 @@ import time
 import gi
 
 gi.require_version("IBus", "1.0")
-from gi.repository import GLib, IBus  # noqa: E402
+from gi.repository import Gio, GLib, IBus  # noqa: E402
 
 SHIFT = IBus.ModifierType.SHIFT_MASK
 RELEASE = IBus.ModifierType.RELEASE_MASK
@@ -42,7 +49,17 @@ for plain, first, shifted in ROWS:
     for i, c in enumerate(plain):
         KEYS[c] = (first + i, ord(c), ord(shifted[i]))
 KEYS["\\"] = (43, ord("\\"), ord("|"))
-SPECIAL = {"Return": (28, 0xFF0D), "Down": (108, 0xFF54), "Escape": (1, 0xFF1B), "space": (57, 0x20)}
+SPECIAL = {
+    "Return": (28, 0xFF0D), "Down": (108, 0xFF54), "Escape": (1, 0xFF1B), "space": (57, 0x20),
+    "Tab": (15, 0xFF09), "Page_Down": (109, 0xFF56),
+}
+SHIFT_KEYS = {"L": (42, 0xFFE1), "R": (54, 0xFFE2)}
+TAB_GLYPH = "\u21e5"
+
+# docs/spec/windows-tip.md §5.11 item 12 (a public row of eval/dev/user-reported.txt, ㄋㄧˇ ㄗㄞˋ ㄒㄧㄢˇ ㄕˋ ㄧ ㄘˋ): typed on the standard
+# layout, the n-gram shows the first text, the semantic rerank changes it to the second.
+RERANK_KEYS = "s u 3 y 9 4 v u 0 3 g 4 u space h 4".split()
+RERANK_NGRAM, RERANK_TEXT = "你在顯示一次", "你再顯示一次"
 
 DATA = os.path.join(os.environ.get("XDG_DATA_HOME", ""), "bopomola")
 LEARN_DIR = os.path.join(DATA, "learning")
@@ -70,6 +87,13 @@ class Client:
         self.table = []
         self.orientation = None
         self.preedit = ""
+        # LINUX-C2: every lookup-table signal in arrival order, ("table", visible, candidates, labels, cursor_visible) or ("hide",);
+        # the preedit texts; the InputMode signals seen on the bus; the attribute types seen on a visible preedit (1 underline, 4 hint).
+        self.events = []
+        self.preedits = []
+        self.mode_updates = []
+        self.mode_registers = []
+        self.attr_types = set()
         self.bus = IBus.Bus()
         if not self.bus.is_connected():
             raise SystemExit("FAIL no IBus bus")
@@ -78,15 +102,31 @@ class Client:
         self.ic.set_capabilities(caps)
         self.ic.connect("commit-text", lambda _ic, t: self.commits.append(t.get_text()))
         self.ic.connect("update-lookup-table", self._on_table)
-        self.ic.connect("hide-lookup-table", lambda _ic: self.table.clear())
+        self.ic.connect("hide-lookup-table", self._on_hide)
         self.ic.connect("update-preedit-text", self._on_preedit)
         self.ic.connect("hide-preedit-text", lambda _ic: self._set_preedit(""))
+        # ibus-daemon does not hand an engine's property signals to the input context (only to a panel, and there is none here), so
+        # listen on the bus itself, before the engine is selected: the daemon routes a signal to the match rules clients added.
+        conn = self.bus.get_connection()
+        for member in ("RegisterProperties", "UpdateProperty"):
+            conn.signal_subscribe(None, "org.freedesktop.IBus.Engine", member, None, None, Gio.DBusSignalFlags.NONE, self._on_prop)
         self.ic.focus_in()
         self.ic.set_engine("bopomola")
         pump(0.5)
 
+    def _on_prop(self, _conn, _sender, _path, _iface, name, params, *_):
+        (self.mode_registers if name == "RegisterProperties" else self.mode_updates).append(params.print_(False))
+
+    def _on_hide(self, _ic):
+        self.events.append(("hide",))
+        self.table.clear()
+
     def _on_table(self, _ic, t, visible):
-        self.table[:] = [t.get_candidate(i).get_text() for i in range(t.get_number_of_candidates())] if visible else []
+        n = t.get_number_of_candidates()
+        cands = [t.get_candidate(i).get_text() for i in range(n)]
+        labels = [(t.get_label(i).get_text() if t.get_label(i) is not None else None) for i in range(n)]
+        self.events.append(("table", bool(visible), cands, labels, bool(t.is_cursor_visible())))
+        self.table[:] = cands if visible else []
         self.orientation = t.get_orientation()
 
     def _set_preedit(self, s):
@@ -94,6 +134,12 @@ class Client:
 
     def _on_preedit(self, _ic, t, _cursor, visible):
         self.preedit = t.get_text() if visible else ""
+        self.preedits.append(self.preedit)
+        attrs = t.get_attributes()
+        i = 0
+        while visible and attrs is not None and attrs.get(i) is not None:
+            self.attr_types.add(int(attrs.get(i).get_attr_type()))
+            i += 1
 
     def press(self, key, shift=False):
         if key in SPECIAL:
@@ -109,6 +155,24 @@ class Client:
 
     def type(self, keys):
         return [self.press(k) for k in keys]
+
+    def shift_event(self, side, release):
+        code, sym = SHIFT_KEYS[side]
+        self.ic.process_key_event(sym, code, (SHIFT | RELEASE) if release else 0)
+        pump()
+
+    def shift_tap(self, side):
+        self.shift_event(side, False)
+        self.shift_event(side, True)
+
+    def visible_row(self):
+        """The lookup table now on screen, or None when it is hidden (or nothing was ever sent)."""
+        for ev in reversed(self.events):
+            return None if ev[0] == "hide" else (ev if ev[1] else None)
+        return None
+
+    def last_mode(self):
+        return self.mode_updates[-1] if self.mode_updates else ""
 
     def content(self, purpose, hints):
         self.ic.set_content_type(purpose, hints)
@@ -127,7 +191,9 @@ class Client:
 
     def pick_other(self, keys):
         """Types `keys`, opens candidates, picks the first one that differs from the composition, Enter.
-        Returns (shown, composition, committed)."""
+        Returns (shown, composition, committed, picked): `picked` is the text of the candidate it chose (None when there was none).
+        With the prediction row on, the list starts with the row's items; any same-length candidate that differs from the
+        composition is a dictionary reselection (docs/spec/prediction.md §5), so the choice does not depend on how many there are."""
         self.commits.clear()
         self.type(keys)
         self.press("Down")
@@ -140,21 +206,7 @@ class Client:
         got = "".join(self.commits)
         self.press("Escape")
         self.commits.clear()
-        return shown, current, got
-
-    def pick_second(self, keys):
-        """Types `keys`, opens candidates, picks the second, Enter. Returns (shown, committed)."""
-        self.commits.clear()
-        self.type(keys)
-        self.press("Down")
-        shown = list(self.table)
-        if len(shown) >= 2:
-            self.press("2")
-        self.press("Return")
-        got = "".join(self.commits)
-        self.press("Escape")
-        self.commits.clear()
-        return shown, got
+        return shown, current, got, (shown[idx] if idx is not None else None)
 
 
 failures = 0
@@ -274,8 +326,8 @@ def second_engine():
         check("second engine loads", False, "never handled a key within 90 s")
         return 1
     before_tree, before = tree(DATA), snapshot(LEARN_FILE)
-    shown, got = c.pick_second(NIHAO)
-    check("second engine types and picks", len(shown) >= 2 and got == shown[1], repr((shown[:2], got)))
+    shown, _current, got, picked = c.pick_other(NIHAO)
+    check("second engine types and picks", picked is not None and got == picked, repr((shown[:3], got)))
     check("second engine leaves learning.tsv alone", snapshot(LEARN_FILE) == before)
     check("second engine creates and changes nothing", tree(DATA) == before_tree)
     return 0 if failures == 0 else 1
@@ -293,6 +345,168 @@ def ibus_version():
         if not m:
             raise SystemExit("cannot read the IBus version from %r" % out)
         return tuple(int(x) for x in m.groups())
+
+
+def is_passive(ev):
+    """A lookup-table event that is the passive prediction row: the Tab glyph first, empty labels after, no visible cursor."""
+    return ev is not None and ev[3][:1] == [TAB_GLYPH] and all(l == "" for l in ev[3][1:]) and not ev[4]
+
+
+def c2_steps(c, version):
+    """LINUX-C2: prediction row, background results, InputMode, single Shift, preedit attributes (docs/spec/linux.md §2.2-§2.5)."""
+    hk4g4 = list(HK4G4)
+
+    def settle():
+        """Back to nothing composed, nothing on screen, quiet (the mode is put back by the step that changed it)."""
+        c.press("Escape")
+        c.press("Escape")
+        c.commits.clear()
+        pump(0.3)
+
+    def mode_is(symbol):
+        return wait_for(lambda: f"'{symbol}'" in c.last_mode(), 3)
+
+    # Single Shift is a setting (default off): turn it on through the settings file; the hot reload applies it. Probe with a tap until
+    # the switch happens (a tap that arrives before the reload does nothing), then tap back.
+    write_settings("ShiftToggle=1\nShiftSide=1\n")
+    t0 = time.time()
+    on = False
+    while time.time() - t0 < 6 and not on:
+        n = len(c.mode_updates)
+        c.shift_tap("R")
+        on = wait_for(lambda: len(c.mode_updates) > n, 1.0)
+    check("ShiftToggle=1 from the hot-reloaded settings file: a right Shift tap switches", on, "no UpdateProperty in 6 s")
+    if on and "'英'" in c.last_mode():
+        c.shift_tap("R")
+        mode_is("中")
+    settle()
+
+    # InputMode: registered with the Chinese symbol after Enable (the symbol is its own string; the label is 中文).
+    check("InputMode property registered with symbol 中",
+          any("'InputMode'" in r and "'中'" in r for r in c.mode_registers), repr(c.mode_registers[:1]))
+
+    # Passive prediction row: shown by the timer, no further key, and not hidden while it is pending.
+    c.type(hk4g4[:-1])
+    pump(0.4)
+    n0 = len(c.events)
+    c.press("4")  # the key that completes 試: its answer has no row yet, the background prediction is pending
+    appeared = wait_for(lambda: is_passive(c.visible_row()), 5)
+    row = c.visible_row()
+    check("passive prediction row appears without another key", appeared, repr(c.events[n0:]))
+    first = c.events[n0] if len(c.events) > n0 else None
+    check("no HideLookupTable while the prediction is pending", first is not None and first[0] == "table" and first[1], repr(c.events[n0:n0 + 2]))
+    if row:
+        check("passive row: first label is the Tab glyph, the others empty, cursor not visible", is_passive(row), repr(row[3:]))
+        check("passive row: one label per item", len(row[2]) >= 1 and len(row[3]) == len(row[2]), repr(row[2:4]))
+    first_item = row[2][0] if row else ""
+    c.press("Tab")
+    entered = c.visible_row()
+    labels_ok = entered is not None and entered[4] and entered[3] == [str(i + 1) for i in range(len(entered[2]))]
+    check("Tab enters the row: labels 1-9 and a visible cursor", labels_ok, repr(entered))
+    if entered:
+        check("entered row keeps the same first item", entered[2][:1] == [first_item], repr((first_item, entered[2][:1])))
+    c.commits.clear()
+    c.press("1")
+    c.press("Return")
+    got = "".join(c.commits)
+    check("picking the first item then Enter commits the composition with it", len(c.commits) == 1 and first_item in got, repr((first_item, c.commits)))
+    settle()
+
+    # Background rerank reaches the screen without Enter.
+    del c.preedits[:]
+    for k in RERANK_KEYS:
+        c.press(k)
+    check("the n-gram's text shows first", RERANK_NGRAM in c.preedits, repr(c.preedits[-3:]))
+    reranked = wait_for(lambda: bool(c.preedits) and c.preedits[-1] == RERANK_TEXT, 5)
+    check("the reranked text replaces it without Enter", reranked and c.commits == [], repr((c.preedits[-3:], c.commits)))
+    settle()
+
+    # Chinese/English through the property (PropertyActivate), nothing composed.
+    n_upd = len(c.mode_updates)
+    c.ic.property_activate("InputMode", IBus.PropState.UNCHECKED)
+    ok = wait_for(lambda: len(c.mode_updates) > n_upd and "'英'" in c.last_mode(), 3)
+    check("InputMode symbol becomes 英 after a switch", ok, repr(c.mode_updates[n_upd:]))
+    check("English with nothing composed: every key goes to the app", [c.press("h"), c.press("k")] == [False, False])
+    n_upd = len(c.mode_updates)
+    c.ic.property_activate("InputMode", IBus.PropState.UNCHECKED)
+    ok = wait_for(lambda: len(c.mode_updates) > n_upd and "'中'" in c.last_mode(), 3)
+    check("InputMode symbol returns to 中", ok, repr(c.mode_updates[n_upd:]))
+    check("Chinese again: the zhuyin keys are the engine's", c.press("h") is True)
+    settle()
+
+    # Lone right Shift, nothing composed.
+    n_upd = len(c.mode_updates)
+    c.shift_tap("R")
+    ok = wait_for(lambda: len(c.mode_updates) > n_upd and "'英'" in c.last_mode(), 3)
+    check("a lone right Shift switches to English (symbol 英)", ok, repr(c.mode_updates[n_upd:]))
+    check("after it, hk go to the app", [c.press("h"), c.press("k")] == [False, False])
+    c.shift_tap("R")
+    check("a second tap switches back", mode_is("中") and c.press("h") is True, repr(c.last_mode()))
+    settle()
+
+    # ShiftSide=1: the left Shift does not switch, and neither does Shift+letter (or Shift held over a letter).
+    n_upd = len(c.mode_updates)
+    c.shift_tap("L")
+    pump(0.2)
+    check("the left Shift does not switch when only the right one is chosen", len(c.mode_updates) == n_upd and c.press("h") is True)
+    settle()
+    c.shift_event("R", False)
+    c.press("h", shift=True)
+    c.shift_event("R", True)
+    pump(0.2)
+    check("Shift+letter does not switch", len(c.mode_updates) == n_upd)
+    settle()
+
+    # Lone right Shift mid-composition: the composition stays, the next characters are English in the same composition.
+    c.type("hk4")
+    pump(0.3)
+    before = c.preedit
+    c.shift_tap("R")
+    check("mid-composition tap switches", mode_is("英"), repr(c.last_mode()))
+    check("the composition is kept", bool(before) and c.preedit == before, repr((before, c.preedit)))
+    handled = [c.press("h", shift=True), c.press("1", shift=True)]
+    check("Shift+h and Shift+1 are the engine's in English", handled == [True, True], repr(handled))
+    check("the preedit ends with H!", c.preedit.startswith(before[:1]) and c.preedit.endswith("H!"), repr(c.preedit))
+    c.commits.clear()
+    c.press("Return")
+    check("Enter commits it as one composition", len(c.commits) == 1 and c.commits[0].endswith("H!"), repr(c.commits))
+    c.shift_tap("R")
+    check("back to Chinese", mode_is("中"), repr(c.last_mode()))
+    settle()
+
+    # A switch while a passive row shows (after a commit): hidden before the next key, later keys stay with the app.
+    c.type("hk4")
+    c.press("Return")
+    shown_row = wait_for(lambda: is_passive(c.visible_row()), 5)
+    check("a passive row shows after a syllable is committed", shown_row, repr(c.events[-2:]))
+    n_ev = len(c.events)
+    c.shift_tap("R")
+    hidden = wait_for(lambda: any(e[0] == "hide" or not e[1] for e in c.events[n_ev:]), 3)
+    check("the switch hides the row before the next key", hidden, repr(c.events[n_ev:]))
+    n_ev = len(c.events)
+    check("keys go to the app after it", [c.press("h"), c.press("k")] == [False, False])
+    pump(0.3)
+    check("no lookup table update after it", not any(e[0] == "table" for e in c.events[n_ev:]), repr(c.events[n_ev:]))
+    c.shift_tap("R")
+    mode_is("中")
+    settle()
+
+    # The privacy gate covers the new paths: at PASSWORD neither a tap nor PropertyActivate switches or reaches the core.
+    c.content(int(IBus.InputPurpose.PASSWORD), 0)
+    n_upd = len(c.mode_updates)
+    c.shift_tap("R")
+    c.ic.property_activate("InputMode", IBus.PropState.UNCHECKED)
+    pump(0.5)
+    check("PASSWORD: a Shift tap and PropertyActivate switch nothing", len(c.mode_updates) == n_upd, repr(c.mode_updates[n_upd:]))
+    c.content(0, 0)
+    check("after PASSWORD the mode is still Chinese and the engine types", c.press("h") is True)
+    settle()
+
+    # IBUS_ATTR_TYPE_HINT only for a daemon of 1.5.33 or later (the entry reads `/usr/bin/ibus version` the same way); CI's is 1.5.29.
+    if version >= (1, 5, 33):
+        check("attributes: underline and hint on IBus %d.%d.%d" % version, {1, 4} <= c.attr_types, repr(c.attr_types))
+    else:
+        check("attributes: the underline only on IBus %d.%d.%d" % version, c.attr_types == {1}, repr(c.attr_types))
 
 
 def main():
@@ -347,8 +561,8 @@ def main():
     c.commits.clear()
 
     # Normal: a picked second candidate is learned.
-    shown, got = c.pick_second(NIHAO)
-    check("Down then 2 then Enter commits the second candidate", len(shown) >= 2 and got == shown[1], repr((shown[:2], got)))
+    shown, _current, got, picked = c.pick_other(NIHAO)
+    check("Down then a pick then Enter commits the picked candidate", picked is not None and got == picked, repr((shown[:3], got)))
     learned = snapshot(LEARN_FILE) is not None
     check("Normal pick writes learning/learning.tsv", learned, LEARN_FILE)
     if learned:
@@ -384,9 +598,9 @@ def main():
     private = int(IBus.InputHints.PRIVATE)
     before = snapshot(LEARN_FILE)
     c.content(0, private)
-    shown, got = c.pick_second(HK4G4)
-    check("PRIVATE: hk4g4, pick 2, Enter commits the second candidate", len(shown) >= 2 and got == shown[1],
-          repr((shown[:2], got)))
+    shown, _current, got, picked = c.pick_other(HK4G4)
+    check("PRIVATE: hk4g4, a pick, Enter commits the picked candidate", picked is not None and got == picked,
+          repr((shown[:3], got)))
     check("PRIVATE: learning.tsv bytes and mtime unchanged", snapshot(LEARN_FILE) == before)
     # PRIVATE half way, then Normal, then Enter: still not learned (the composition stays private).
     c.commits.clear()
@@ -481,13 +695,15 @@ def main():
     standard = time.time() - t0 < 15
     check("rebuild to Eten and back to standard within 15 s each", eten and standard, repr((eten, standard)))
     before = snapshot(LEARN_FILE)
-    shown, current, got = c.pick_other(NIHAO)
+    shown, current, got, _picked = c.pick_other(NIHAO)
     after = snapshot(LEARN_FILE)
     stray = [os.path.join(r, f) for r, _, fs in os.walk(os.environ.get("T", "/nonexistent")) for f in fs if f == "learning.tsv"]
     check("after a rebuild learning still writes learning/learning.tsv",
           len(shown) >= 2 and got != current and after is not None and after != before and stray == [LEARN_FILE]
           and mode(LEARN_FILE) == 0o600,
           repr((shown[:3], current, got, after != before, stray)))
+
+    c2_steps(c, version)
 
     # Restart: kill -KILL the worker; a new one within 3 s; typing again within 15 s.
     killed_at = time.time()
