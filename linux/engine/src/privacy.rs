@@ -64,11 +64,17 @@ impl Gate {
         self.level() == Level::PasswordOrPin
     }
 
-    /// A new `ContentType`. Returns true when this moves the object into `PasswordOrPin` from a lower level: the caller then
-    /// drops the composition without committing it (§2.1 item 3).
-    pub fn set_content_type(&mut self, purpose: u32, hints: u32) -> bool {
+    /// A new `ContentType`. `composing`: the caller has a composition open (the core's last preedit was not empty). A level
+    /// above `Normal` while composing marks that composition private even if no key reaches the core before it turns `Normal`
+    /// again; with no composition open nothing is marked (focus passing through a private field does not block the next one).
+    /// Returns true when this moves the object into `PasswordOrPin` from a lower level: the caller then drops the composition
+    /// without committing it (§2.1 item 3).
+    pub fn set_content_type(&mut self, purpose: u32, hints: u32, composing: bool) -> bool {
         let before = self.level();
         self.content = classify(purpose, hints);
+        if composing && self.content != Level::Normal {
+            self.private_seen = true;
+        }
         self.entered_passthrough(before)
     }
 
@@ -127,10 +133,10 @@ mod tests {
     fn learning_authority_per_level() {
         let mut g = Gate::default();
         assert_eq!(g.sample(), (true, true));
-        g.set_content_type(0, HINT_PRIVATE);
+        g.set_content_type(0, HINT_PRIVATE, false);
         assert_eq!(g.sample(), (false, true));
         assert!(!g.passthrough());
-        assert!(g.set_content_type(PURPOSE_PASSWORD, 0));
+        assert!(g.set_content_type(PURPOSE_PASSWORD, 0, false));
         assert!(g.passthrough());
         assert_eq!(g.sample(), (false, false));
     }
@@ -138,21 +144,41 @@ mod tests {
     #[test]
     fn privacy_sticks_to_the_composition() {
         let mut g = Gate::default();
-        g.set_content_type(0, HINT_PRIVATE);
+        g.set_content_type(0, HINT_PRIVATE, false);
         assert_eq!(g.sample(), (false, true)); // typed half a word in a private field
-        assert!(!g.set_content_type(0, 0)); // the field turns normal before Enter
+        assert!(!g.set_content_type(0, 0, false)); // the field turns normal before Enter
         assert_eq!(g.sample(), (false, true), "Enter of the same composition must not learn");
         g.composition_ended();
         assert_eq!(g.sample(), (true, true), "the next composition learns");
     }
 
     #[test]
+    fn private_content_type_without_a_key_still_sticks() {
+        // A pick in a Normal field, then PRIVATE and back with no key in between, then Enter.
+        let mut g = Gate::default();
+        assert_eq!(g.sample(), (true, true));
+        assert!(!g.set_content_type(0, HINT_PRIVATE, true));
+        assert!(!g.set_content_type(0, 0, true));
+        assert_eq!(g.sample(), (false, true), "Enter of the same composition must not learn");
+        g.composition_ended();
+        assert_eq!(g.sample(), (true, true), "the next composition learns");
+    }
+
+    #[test]
+    fn private_content_type_with_no_composition_marks_nothing() {
+        let mut g = Gate::default();
+        assert!(!g.set_content_type(0, HINT_PRIVATE, false));
+        assert!(!g.set_content_type(0, 0, false));
+        assert_eq!(g.sample(), (true, true), "focus passing through a private field does not block the next composition");
+    }
+
+    #[test]
     fn firefox_focus_sequence_ends_normal_without_residue() {
         // Measured (probe P3, Firefox textarea on GNOME 46): (PASSWORD, PRIVATE) -> (PASSWORD, 0) -> (0, 0) before the first key.
         let mut g = Gate::default();
-        assert!(g.set_content_type(PURPOSE_PASSWORD, HINT_PRIVATE));
-        assert!(!g.set_content_type(PURPOSE_PASSWORD, 0));
-        assert!(!g.set_content_type(0, 0));
+        assert!(g.set_content_type(PURPOSE_PASSWORD, HINT_PRIVATE, false));
+        assert!(!g.set_content_type(PURPOSE_PASSWORD, 0, false));
+        assert!(!g.set_content_type(0, 0, false));
         assert_eq!(g.level(), Level::Normal);
         assert_eq!(g.sample(), (true, true), "no sticky-private flag left over without a composition");
     }
@@ -160,10 +186,10 @@ mod tests {
     #[test]
     fn entering_passthrough_is_reported_once() {
         let mut g = Gate::default();
-        assert!(!g.set_content_type(0, HINT_PRIVATE));
-        assert!(g.set_content_type(PURPOSE_PIN, 0));
-        assert!(!g.set_content_type(PURPOSE_PASSWORD, 0));
-        assert!(!g.set_content_type(0, 0));
+        assert!(!g.set_content_type(0, HINT_PRIVATE, false));
+        assert!(g.set_content_type(PURPOSE_PIN, 0, false));
+        assert!(!g.set_content_type(PURPOSE_PASSWORD, 0, false));
+        assert!(!g.set_content_type(0, 0, false));
         assert!(!g.passthrough());
     }
 }

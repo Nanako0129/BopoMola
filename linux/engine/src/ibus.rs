@@ -169,7 +169,7 @@ impl Factory {
         }
         let id = NEXT_ENGINE.fetch_add(1, Ordering::Relaxed);
         let path = OwnedObjectPath::try_from(format!("/org/freedesktop/IBus/Engine/{id}")).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0), gate: Gate::default() }).await?;
+        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0), gate: Gate::default(), composing: false }).await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
         Ok(path)
     }
@@ -202,6 +202,8 @@ struct Engine {
     content_type: (u32, u32),
     /// The privacy gate: the level of `content_type` (and of the program name), and the composition's sticky privacy.
     gate: Gate,
+    /// A composition is open: the core's last answered preedit was not empty and it has not been dropped since.
+    composing: bool,
 }
 
 impl Engine {
@@ -238,6 +240,7 @@ impl Engine {
     async fn drop_composition(&mut self, em: &SignalEmitter<'_>) {
         engine::release(self.owner);
         self.gate.composition_ended();
+        self.composing = false;
         self.window_open = false;
         let _ = Engine::hide_lookup_table(em).await;
         let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
@@ -247,6 +250,7 @@ impl Engine {
         match a {
             Answer::Out(o) => {
                 self.apply(em, &o).await;
+                self.composing = !o.preedit.is_empty();
                 if o.preedit.is_empty() {
                     self.gate.composition_ended();
                 }
@@ -290,6 +294,7 @@ impl Engine {
         // IBus commits the shown preedit itself (PREEDIT_COMMIT); the engine only clears its state.
         engine::release(self.owner);
         self.gate.composition_ended();
+        self.composing = false;
         self.window_open = false;
         let _ = Engine::hide_lookup_table(&em).await;
     }
@@ -347,7 +352,7 @@ impl Engine {
     async fn set_content_type(&mut self, v: (u32, u32), #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
         self.content_type = v;
-        if self.gate.set_content_type(v.0, v.1) {
+        if self.gate.set_content_type(v.0, v.1, self.composing) {
             self.drop_composition(&em).await;
         }
     }
