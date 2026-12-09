@@ -49,7 +49,7 @@
 <p class="sub">注音最常見的困擾，是打出了「同音的另一個字」。善解每按一個鍵，就在本機把整句重新解一次；停下來時，再用一個小模型看前文，從前幾名裡挑最通順的一句。這頁寫最新發佈的 v1.1.0 怎麼做、量到多少。</p>
 
 <ul class="toc" aria-label="本頁目錄">
-  <li><a href="#flow">選字的流程</a></li><li><a href="#models">內附的模型</a></li><li><a href="#measure">實測</a></li>
+  <li><a href="#flow">選字的流程</a></li><li><a href="#models">內附的模型</a></li><li><a href="#measure">實測</a></li><li><a href="#memory">記憶體組成</a></li>
   <li><a href="#honest">怎麼避免背題目</a></li><li><a href="#tried">試過、沒出貨</a></li>
 </ul>
 
@@ -115,12 +115,70 @@
 <tbody>
 <tr><td>每個按鍵的處理時間（p95）</td><td class="num">3.28 ms</td><td class="num">3.33 ms</td></tr>
 <tr><td>引擎載入</td><td class="num">1,793 ms</td><td class="num">1,797 ms</td></tr>
-<tr><td>記憶體（RSS）</td><td class="num">382 MB</td><td class="num">378 MB</td></tr>
+<tr><td>記憶體（RSS，含唯讀 mmap 頁快取）</td><td class="num">382 MB</td><td class="num">378 MB</td></tr>
+<tr><td>私有常駐記憶體（phys_footprint，同機實測）</td><td class="num">67.8／77.7 MiB</td><td class="num">—</td></tr>
 <tr><td>語意校正每列（p50／p95，背景執行）</td><td class="num">19.43／24.95 ms</td><td class="num">—</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">重播開發集 dev302 共 8,336 個按鍵，不載詞包、沒有前文；在獨立量測機 AWS EC2 mac2（Apple M1，macOS 26.7.3）和 v1.0.0 同場交錯輪流量，三輪取中位數、記憶體取三輪最大值（不與舊版在另一台 Mac 上量的數字互比；同場的 v1.0.0：聊天每鍵 p95 3.79 ms、書面 3.81 ms、載入 1,734／1,735 ms、記憶體 386／382 MB、語意校正每列 p50／p95 19.44／24.92 ms）。速度這一段開始與結束時負載 1.29、1.33，量測前後都沒有在備份、零降頻與熱警告，低於門檻（5.0），這次的速度算有效。同場的 v1.1.0 每鍵處理時間（p95）比 v1.0.0 快約 13%，記憶體持平略降；語意校正略過把握度高的句子，在背景執行、不算在每個按鍵的時間裡。</p>
+<p class="note">重播開發集 dev302 共 8,336 個按鍵，不載詞包、沒有前文；在獨立量測機 AWS EC2 mac2（Apple M1，macOS 26.7.3）和 v1.0.0 同場交錯輪流量，三輪取中位數、記憶體取三輪最大值（不與舊版在另一台 Mac 上量的數字互比；同場的 v1.0.0：聊天每鍵 p95 3.79 ms、書面 3.81 ms、載入 1,734／1,735 ms、記憶體 386／382 MB、語意校正每列 p50／p95 19.44／24.92 ms）。同機另測 <code>phys_footprint</code>（v1.1.0 核心架構，均含會意小模型）：無詞包 67.8 MiB、開啟 App 預設 4 詞包 77.7 MiB。速度這一段開始與結束時負載 1.29、1.33，量測前後都沒有在備份、零降頻與熱警告，低於門檻（5.0），這次的速度算有效。同場的 v1.1.0 每鍵處理時間（p95）比 v1.0.0 快約 13%，記憶體持平略降；語意校正略過把握度高的句子，在背景執行、不算在每個按鍵的時間裡。</p>
+
+<h3 id="memory">記憶體組成比例（v1.1.0，為什麼 RSS 約 382 MB、私有佔用不到 80 MiB）</h3>
+<p>常見疑問是「會意 int8 模型只有約 31 MB，為什麼 RSS 會看到約 380 MB？」——因為 <strong>RSS（Resident Set Size）把作業系統從硬碟直接映射（<code>mmap</code>）進頁快取的唯讀模型與詞庫檔全部算了進去</strong>，而這些唯讀頁全部是 <code>0 KB dirty</code>，系統記憶體吃緊時作業系統會零成本直接回收，<strong>不計入 macOS 活動監視器顯示的「記憶體」（<code>phys_footprint</code>）</strong>。</p>
+
+<figure class="mem-chart-card" aria-label="善解 v1.1.0 引擎記憶體組成比例圖">
+  <div class="mem-bar-group">
+    <div class="mem-bar-head">
+      <span class="mem-bar-title">總覽：程序私有 vs 作業系統可回收唯讀頁快取</span>
+      <span class="mem-bar-total">390.0 MiB（預設 4 詞包＋會意重排實測）</span>
+    </div>
+    <div class="mem-bar" role="img" aria-label="程序私有佔用 77.7 MiB（19.9%），唯讀 mmap 檔案頁快取 312.3 MiB（80.1%）">
+      <div class="mem-seg mem-seg-priv mem-w-priv" title="程序私有常駐（phys_footprint）：77.7 MiB（19.9%）">20%</div>
+      <div class="mem-seg mem-seg-mmap mem-w-mmap" title="唯讀 mmap 檔案頁快取（0 KB dirty）：312.3 MiB（80.1%）">80% 唯讀 mmap 頁快取（0 KB dirty）</div>
+    </div>
+    <ul class="mem-legend">
+      <li><span class="sw mem-seg-priv"></span><span>程序私有常駐（<code>phys_footprint</code>）：<strong>77.7 MiB</strong>（19.9%）</span></li>
+      <li><span class="sw mem-seg-mmap"></span><span>唯讀 <code>mmap</code> 頁快取（OS 可直接回收）：<strong>312.3 MiB</strong>（80.1%）</span></li>
+    </ul>
+  </div>
+
+  <div class="mem-bar-group">
+    <div class="mem-bar-head">
+      <span class="mem-bar-title">細分組成（依 <code>vmmap</code> 逐檔量測）</span>
+      <span class="mem-bar-total">合計 390.0 MiB</span>
+    </div>
+    <div class="mem-bar" role="img" aria-label="私有常駐 77.7 MiB（19.9%）、三元語言模型 141.5 MiB（36.3%）、二元語言模型與統計表 96.2 MiB（24.7%）、預編譯詞庫與預測索引 45.1 MiB（11.6%）、會意 int8 權重 29.5 MiB（7.6%）">
+      <div class="mem-seg mem-seg-priv mem-w-priv" title="程序私有常駐（phys_footprint）：77.7 MiB（19.9%）">20%</div>
+      <div class="mem-seg mem-seg-tri mem-w-tri" title="三元語言模型（連文）：141.5 MiB（36.3%）">36%</div>
+      <div class="mem-seg mem-seg-bi mem-w-bi" title="二元語言模型與統計表：96.2 MiB（24.7%）">25%</div>
+      <div class="mem-seg mem-seg-lex mem-w-lex" title="預編譯主詞庫與預測索引：45.1 MiB（11.6%）">12%</div>
+      <div class="mem-seg mem-seg-sr mem-w-sr" title="會意 int8 語意重排權重：29.5 MiB（7.6%）">8%</div>
+    </div>
+    <ul class="mem-legend">
+      <li><span class="sw mem-seg-priv"></span><span>程序私有常駐（執行期＋詞包＋配置器）：<strong>77.7 MiB</strong>（19.9%）</span></li>
+      <li><span class="sw mem-seg-tri"></span><span>三元語言模型 <code>trigram*.sjt3</code>：<strong>141.5 MiB</strong>（36.3%）</span></li>
+      <li><span class="sw mem-seg-bi"></span><span>二元模型／詞類／平滑／口語表：<strong>96.2 MiB</strong>（24.7%）</span></li>
+      <li><span class="sw mem-seg-lex"></span><span>預編譯主詞庫與預測索引：<strong>45.1 MiB</strong>（11.6%）</span></li>
+      <li><span class="sw mem-seg-sr"></span><span>會意 int8 權重 <code>tinylm.sjtl</code>：<strong>29.5 MiB</strong>（7.6%）</span></li>
+    </ul>
+    <p class="mem-purge-note"><strong>會意運算暫存（Mach 可清除記憶體 <code>VM_PURGABLE</code>）</strong>：推論時還原的 33 塊權重矩陣（共 101.1 MiB 虛擬位址）算完立即標為 volatile，閒置時 <strong>0 KB 常駐、0 KB dirty</strong>，不計入 <code>phys_footprint</code>，系統記憶體吃緊即由核心直接清空。</p>
+  </div>
+</figure>
+
+<div class="table">
+<table>
+<thead><tr><th>部分</th><th>包含項目／檔案</th><th class="num">大小（MiB）</th><th class="num">佔比</th><th>記憶體性質</th></tr></thead>
+<tbody>
+<tr><td>程序私有常駐<br><code>phys_footprint</code></td><td>引擎執行期狀態、預設 4 詞包、英文／數字表與配置器頁（實際有效配置 36.2 MiB；無詞包 76.6 MiB、有效配置 27.5 MiB）</td><td class="num">77.7</td><td class="num">19.9%</td><td>私有（dirty），活動監視器計入</td></tr>
+<tr><td>三元語言模型（連文）</td><td><code>trigram.sjt3</code>（書面 127.1）＋<code>trigram-chat.sjt3</code>（聊天 14.4）</td><td class="num">141.5</td><td class="num">36.3%</td><td>唯讀 <code>mmap</code>（0 KB dirty，OS 可直接回收）</td></tr>
+<tr><td>二元語言模型與統計表</td><td><code>bigram.sjlm</code>（84.4）＋<code>classes.sjc</code>（5.8）＋<code>colloquial.sjlm</code>（4.5）＋<code>kn.sjkn</code>（1.5）</td><td class="num">96.2</td><td class="num">24.7%</td><td>唯讀 <code>mmap</code>（0 KB dirty，OS 可直接回收）</td></tr>
+<tr><td>預編譯主詞庫與預測索引</td><td><code>lexicon-core.sjlx</code>（25.5）＋<code>predidx-core.sjpi</code>（19.5）</td><td class="num">45.1</td><td class="num">11.6%</td><td>唯讀 <code>mmap</code>（0 KB dirty，OS 可直接回收）</td></tr>
+<tr><td>會意語意重排權重</td><td><code>tinylm.sjtl</code>（int8 量化權重，磁碟 30.9 MB）</td><td class="num">29.5</td><td class="num">7.6%</td><td>唯讀 <code>mmap</code>（0 KB dirty，OS 可直接回收）</td></tr>
+<tr><td>會意運算還原暫存</td><td>Apple Mach <code>VM_PURGABLE</code> 33 塊 volatile slab（101.1 MiB 虛擬位址）</td><td class="num">0.0（閒置）</td><td class="num">—</td><td>可清除記憶體（0 KB dirty，不計入 <code>phys_footprint</code>）</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">量測方法：以 <code>v1.1.0</code>（<code>c82d102a</code>）核心在 Apple Silicon macOS 重播 <code>dev302</code> 並執行 299 次會意重排後，以 <code>vmmap -wide</code> 與 <code>proc_pid_rusage</code> 讀取同一行程的逐檔常駐頁與 <code>phys_footprint</code>。引擎啟動時（<code>load_lm</code>）會驗證一次全部映射檔；後續日常打字期間，當系統記憶體吃緊時，macOS 會直接回收這些 <code>0 KB dirty</code> 的唯讀分頁，未在目前設定查到的檔案（例如聊天模式下不會再查詢書面 127.1 MiB 三元表）回收後便不會再重新進駐 RSS。</p>
 <p>每一版、每個公開集合的數字在<a href="/benchmark">基準測試</a>；每一版的使用者指標在<a href="/kpi">每版 KPI</a>。每條公式、評測方法與沒過標準的做法，完整寫在<a href="/paper">論文</a>。</p>
 
 <h2 id="honest">怎麼避免背題目</h2>
@@ -183,7 +241,7 @@
       </ul>
     </nav>
   </div>
-  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-07">2026-12-07</time></span></span></div>
+  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-09">2026-12-09</time></span></span></div>
 </div></footer>
 </body>
 </html>

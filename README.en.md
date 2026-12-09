@@ -99,7 +99,20 @@ Background pass, no unseen words"]
 2. **Background semantic reranking**: On a typing pause or before commit, the ~30.57M-parameter character language model (`SJ-SR-10-31M`) reads up to 62 characters before the cursor and reranks the top 8 candidates without introducing unseen characters.
 3. **Local selection memory**: Corrections made in the candidate window and picks from prediction are saved per context inside the local app sandbox and never leave the device.
 
-On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 ms** (Chat) / **3.33 ms** (Formal) per-key p95 latency, **382 MB** (Chat) / **378 MB** (Formal) resident memory (RSS), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. Full methodology and benchmark tables live at [bopomola.dev/how](https://bopomola.dev/how) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 ms** (Chat) / **3.33 ms** (Formal) per-key p95 latency, **68–78 MiB** private memory footprint (`phys_footprint`) with **382 MB** (Chat) / **378 MB** (Formal) total RSS (of which **~312 MiB** is clean, OS-reclaimable read-only `mmap` model and lexicon page cache at `0 KB dirty`), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. Full methodology, proportion chart, and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+
+### Memory Breakdown (v1.1.0)
+
+Why is total RSS ~380 MB when the int8 semantic reranker (`tinylm.sjtl`) is only ~31 MB? Because RSS counts every clean read-only `mmap` page cached from disk. macOS Activity Monitor's Memory column (`phys_footprint`) only charges private dirty memory (**under 80 MiB**):
+
+| Component | Contents / Files | Size (MiB) | Share | Nature |
+|---|---|---:|---:|---|
+| Private resident (`phys_footprint`) | Engine runtime, default 4 packs, English/digit tables, allocator pages (`36.2 MiB` live allocations; `76.6 MiB` without packs; EC2 mac2 `67.8 MiB` without packs / `77.7 MiB` with default 4 packs) | `77.7` | `19.9%` | Private (dirty), charged to Activity Monitor |
+| Trigram LMs (`SJ-CX`) | `trigram.sjt3` (Formal `127.1`) + `trigram-chat.sjt3` (Chat `14.4`) | `141.5` | `36.3%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Bigram & statistical tables | `bigram.sjlm` (`84.4`) + `classes.sjc` (`5.8`) + `colloquial.sjlm` (`4.5`) + `kn.sjkn` (`1.5`) | `96.2` | `24.7%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Precompiled lexicon & prediction index | `lexicon-core.sjlx` (`25.5`) + `predidx-core.sjpi` (`19.5`) | `45.1` | `11.6%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Semantic reranker weights (`SJ-SR`) | `tinylm.sjtl` (int8 weights, `30.9 MB` on disk) | `29.5` | `7.6%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
+| Reranker working slabs | Apple Mach `VM_PURGABLE` (33 volatile slabs, `101.1 MiB` virtual) | `0.0` (idle) | — | Purgeable volatile (`0 KB dirty`, excluded from `phys_footprint`) |
 
 ---
 

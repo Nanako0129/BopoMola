@@ -34,7 +34,7 @@
   <a href="#贊助">贊助</a>
 </p>
 
-**善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 26（Tahoe）以上（Apple 晶片）與 Windows 10 22H2／Windows 11（x64、ARM64），所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。在 AWS EC2 mac2（Apple M1）實測 v1.1.0，每鍵 p95 處理時間為聊天 `3.28 ms`／書面 `3.33 ms`，引擎記憶體 RSS 為聊天 `382 MB`／書面 `378 MB`，開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；詳細方法與完整數據見 https://bopomola.dev/how 與 https://bopomola.dev/benchmark 。
+**善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 26（Tahoe）以上（Apple 晶片）與 Windows 10 22H2／Windows 11（x64、ARM64），所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。在 AWS EC2 mac2（Apple M1）實測 v1.1.0，每鍵 p95 處理時間為聊天 `3.28 ms`／書面 `3.33 ms`，引擎私有常駐記憶體（`phys_footprint`）約 `68–78 MiB`（行程 RSS 為聊天 `382 MB`／書面 `378 MB`，其中約 `312 MiB` 為作業系統可隨時零成本回收的唯讀 `mmap` 模型與詞庫頁快取、`0 KB dirty`，詳見下方 [記憶體組成](#記憶體組成v110)），開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；詳細方法、比例圖與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
 
 ---
 
@@ -77,6 +77,19 @@ flowchart LR
 ```
 
 每一次按鍵都會依詞庫、詞頻搭配與讀音機率在本機重算整句候選；打完略作停頓或送出前，約 3,057 萬參數的小型字元模型「會意」（`SJ-SR-10-31M`）在背景讀取游標前最多 62 個字元，從既有的前 8 名候選中重排更通順的一句。你在候選窗改選的字只依前文記在本機沙盒資料夾，密碼欄與安全輸入時自動停讀前文與停學。
+
+### 記憶體組成（v1.1.0）
+
+RSS（約 `382 MB`）會把作業系統以唯讀 `mmap` 映射進頁快取的模型與詞庫檔全部算進去；在 macOS 活動監視器看到的「記憶體」（`phys_footprint`）只計入真正私有的執行期與配置記憶體，**不到 80 MiB**（圖表與量測細節見 https://bopomola.dev/how#memory ）：
+
+| 部分 | 包含項目／檔案 | 大小（MiB） | 佔比 | 性質 |
+|---|---|---:|---:|---|
+| 程序私有常駐（`phys_footprint`） | 引擎執行期、預設 4 詞包、英文／數字表與配置器頁（有效配置 `36.2 MiB`；無詞包 `76.6 MiB`，AWS EC2 mac2 同架構實測無詞包 `67.8 MiB`／預設 4 詞包 `77.7 MiB`） | `77.7` | `19.9%` | 私有（dirty），活動監視器計入 |
+| 三元語言模型（連文） | `trigram.sjt3`（書面 `127.1`）＋`trigram-chat.sjt3`（聊天 `14.4`） | `141.5` | `36.3%` | 唯讀 `mmap`（`0 KB dirty`，OS 可直接回收） |
+| 二元語言模型與統計表 | `bigram.sjlm`（`84.4`）＋`classes.sjc`（`5.8`）＋`colloquial.sjlm`（`4.5`）＋`kn.sjkn`（`1.5`） | `96.2` | `24.7%` | 唯讀 `mmap`（`0 KB dirty`，OS 可直接回收） |
+| 預編譯主詞庫與預測索引 | `lexicon-core.sjlx`（`25.5`）＋`predidx-core.sjpi`（`19.5`） | `45.1` | `11.6%` | 唯讀 `mmap`（`0 KB dirty`，OS 可直接回收） |
+| 會意語意重排權重 | `tinylm.sjtl`（int8 量化權重，磁碟 `30.9 MB`） | `29.5` | `7.6%` | 唯讀 `mmap`（`0 KB dirty`，OS 可直接回收） |
+| 會意運算還原暫存 | Apple Mach `VM_PURGABLE` 33 塊 volatile slab（`101.1 MiB` 虛擬位址） | `0.0`（閒置） | — | 可清除記憶體（`0 KB dirty`，不計入 `phys_footprint`） |
 
 ---
 

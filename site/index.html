@@ -580,7 +580,7 @@
         <div class="monument">
           <div class="monument-num">3.3 ms</div>
           <div class="monument-label">每個按鍵處理時間（p95，AWS EC2 mac2 Apple M1）</div>
-          <p class="monument-detail">在 AWS EC2 mac2（Apple M1）重播 8,336 鍵實測聊天 3.28 ms、書面 3.33 ms（較同場 v1.0.0 快約 13%）；引擎記憶體（RSS）約 382 MB。</p>
+          <p class="monument-detail">在 AWS EC2 mac2（Apple M1）重播 8,336 鍵實測聊天 3.28 ms、書面 3.33 ms（較同場 v1.0.0 快約 13%）；引擎私有記憶體（phys_footprint）約 68–78 MiB，RSS 約 382 MB 含約 312 MiB 唯讀 mmap 頁快取（見<a href="/how#memory">記憶體組成</a>）。</p>
         </div>
       </div>
 
@@ -838,7 +838,7 @@
         <span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em></span>
       </span>
       <span aria-hidden="true">・</span>
-      <span>v1.1.0・Apache-2.0・最後更新：<time datetime="2026-12-07">2026-12-07</time></span>
+      <span>v1.1.0・Apache-2.0・最後更新：<time datetime="2026-12-09">2026-12-09</time></span>
     </p>
   </div>
 </footer>
