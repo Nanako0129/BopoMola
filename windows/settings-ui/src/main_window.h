@@ -138,6 +138,8 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::Button appRemoveBtn{nullptr};
 
         // Page 1
+        ToggleBinding candidateForwardToggle{};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock candidateForwardSubtitle{nullptr};
         ToggleBinding browserFirstToggle{};
         ToggleBinding abbrevToggle{};
         ToggleBinding englishToggle{};

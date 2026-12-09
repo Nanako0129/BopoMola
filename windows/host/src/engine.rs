@@ -661,6 +661,7 @@ pub(crate) fn affects_w3_english_setter(old: &Settings, new: &Settings) -> bool 
 /// Whether `a` and `b` differ in any in-place engine setter active in WIN-W1/W2/W3/W7/W8.
 pub(crate) fn affects_in_place_setter(a: &Settings, b: &Settings) -> bool {
     a.affects_w1_engine_setter(b)
+        || a.candidate_forward != b.candidate_forward
         || a.prediction != b.prediction
         || a.candidate_vertical != b.candidate_vertical
         || (a.fuzzy_flags & settings::FUZZY_ALL_MASK) != (b.fuzzy_flags & settings::FUZZY_ALL_MASK)
@@ -686,7 +687,7 @@ unsafe fn reset_ascii_raw(e: *mut ShanjieEngine) {
     let _ = unsafe { snap(|o| core_ffi::shanjie_engine_set_ascii(e, 0, o)) };
 }
 
-/// Applies all active in-place setters (`KeyScheme`, `DemoteSensitive`, `Rerank`, `RerankLevel`,
+/// Applies all active in-place setters (`KeyScheme`, `CandidateForward`, `DemoteSensitive`, `Rerank`, `RerankLevel`,
 /// `Prediction`, `CandidateVertical`, `FuzzyFlags`, `Tone3Sandhi`, `Abbreviation`, `PunctLayout`, `HalfPunct`/`HalfPunctMask`,
 /// `English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`) to a single engine.
 ///
@@ -694,6 +695,7 @@ unsafe fn reset_ascii_raw(e: *mut ShanjieEngine) {
 /// `e` is a live engine handle, used exclusively on the calling thread or under `SHARED`.
 unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool {
     let scheme = u32::from(s.key_scheme.min(1));
+    let forward = u32::from(s.candidate_forward);
     let demote = u32::from(s.demote_sensitive);
     let rerank = u32::from(s.rerank);
     let level = u32::from(s.rerank_level.min(2));
@@ -712,6 +714,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool 
     unsafe {
         snap(|o| core_ffi::shanjie_engine_set_demote(e, demote, o))
             && snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, scheme, o))
+            && snap(|o| core_ffi::shanjie_engine_set_candidate_forward(e, forward, o))
             && snap(|o| core_ffi::shanjie_engine_set_rerank(e, rerank, o))
             && snap(|o| core_ffi::shanjie_engine_set_rerank_level(e, level, o))
             && snap(|o| core_ffi::shanjie_engine_set_prediction(e, pred, o))
@@ -841,6 +844,9 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old: &Settings, new: 
         }
         if old.key_scheme.min(1) != new.key_scheme.min(1) {
             let _ = snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, u32::from(new.key_scheme.min(1)), o));
+        }
+        if old.candidate_forward != new.candidate_forward {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_candidate_forward(e, u32::from(new.candidate_forward), o));
         }
         if old.rerank != new.rerank {
             let _ = snap(|o| core_ffi::shanjie_engine_set_rerank(e, u32::from(new.rerank), o));
