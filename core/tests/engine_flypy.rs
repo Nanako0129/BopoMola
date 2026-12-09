@@ -2882,3 +2882,96 @@ fn flypy_raw_key_english_candidates_and_completions() {
     let mac_off = typ(&mut e, "macos");
     assert!(!mac_off.candidates.iter().any(|w| w == "macOS"));
 }
+
+#[test]
+fn flypy_review_regressions_enter_promoted_english_and_row_reopen() {
+    let mut e = flypy_real_lm();
+    e.set_english(true).unwrap();
+    e.set_prediction(true).unwrap();
+
+    // 1. Must-fix #1: Enter after trailing raw following a row-picked mixed word preserves the Han token (`CP值` + `de` -> `CP值de`).
+    e.key(shift('C')).unwrap();
+    let cp_row = e.key(shift('P')).unwrap();
+    let cp_idx = cp_row.candidates.iter().position(|w| w == "CP值").expect("CP值 in CP row");
+    e.key(Key::new(KeyKind::Tab)).unwrap();
+    let picked_cp = e.pick(cp_idx).unwrap().unwrap();
+    assert_eq!(picked_cp.preedit, "CP值");
+    let with_de = typ(&mut e, "de");
+    assert_eq!(with_de.preedit, "CP值的");
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "CP值de");
+
+    // Backspace after picking "CP值" removes "值" and leaves "CP" without leaking Han chars into raw_buf.
+    e.key(shift('C')).unwrap();
+    let cp_row2 = e.key(shift('P')).unwrap();
+    let cp_idx2 = cp_row2.candidates.iter().position(|w| w == "CP值").unwrap();
+    e.pick(cp_idx2).unwrap().unwrap();
+    let bs_han = e.key(Key::new(KeyKind::Backspace)).unwrap();
+    assert_eq!(bs_han.preedit, "CP");
+    let bs_p = e.key(Key::new(KeyKind::Backspace)).unwrap();
+    assert_eq!(bs_p.preedit, "C");
+    assert_eq!((bs_p.english_run_utf16_start, bs_p.english_run_utf16_len), (0, 1));
+    e.reset(ResetMode::Discard);
+
+    // 2. Should-fix #2: Promoted English clears `flypy.decoded` (CommitFinished, punctuation learning, set_ascii).
+    e.set_learning(true);
+    for keys in ["rust", "chatgpt"] {
+        let o = typ(&mut e, keys);
+        assert_eq!(o.preedit, keys);
+        assert_eq!(e.reset(ResetMode::CommitFinished).commit, "", "CommitFinished on '{keys}' must not commit Chinese");
+        typ(&mut e, keys);
+        assert_eq!(e.reset(ResetMode::Commit).commit, keys, "Commit on '{keys}' commits shown raw keys");
+    }
+    typ(&mut e, "rust");
+    let comma = e.key(plain(',')).unwrap();
+    assert_eq!(comma.commit, "rust，");
+    assert!(e.learner().is_empty(), "punct after promoted English must not credit Chinese decode learning");
+
+    typ(&mut e, "rust");
+    let asc_keep = e.set_ascii(true).unwrap();
+    assert_eq!(asc_keep.preedit, "rust");
+    assert_eq!((asc_keep.english_run_utf16_start, asc_keep.english_run_utf16_len), (0, 4));
+    e.set_ascii(false).unwrap();
+    e.reset(ResetMode::Discard);
+
+    // Same CommitFinished/Commit check without LM loaded.
+    let mut e_nolm = flypy();
+    e_nolm.set_english(true).unwrap();
+    typ(&mut e_nolm, "chatgpt");
+    assert_eq!(e_nolm.reset(ResetMode::CommitFinished).commit, "");
+    typ(&mut e_nolm, "chatgpt");
+    assert_eq!(e_nolm.reset(ResetMode::Commit).commit, "chatgpt");
+
+    // 3. Should-fix #3 (parity with Standard Zhuyin): ASCII state keeps standalone writing verbatim,
+    // while returning to Chinese mode still lets mixed-words.tsv decode & sync prefix casing.
+    typ(&mut e, "ni");
+    e.set_ascii(true).unwrap();
+    typ(&mut e, "chatgpt");
+    e.set_ascii(false).unwrap();
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "你chatgpt");
+
+    typ(&mut e, "ni");
+    e.set_ascii(true).unwrap();
+    typ(&mut e, "cp");
+    e.set_ascii(false).unwrap();
+    let mix_ascii = typ(&mut e, "vi");
+    assert_eq!(mix_ascii.preedit, "你CP值");
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "你CP值");
+
+    // 4. Nit #2: Row-picked mixed word whose table casing differs (`GET` -> `get不到`) restores original casing on
+    // Han deletion and reopens with prediction row intact on the next Backspace.
+    e.key(shift('G')).unwrap();
+    e.key(shift('E')).unwrap();
+    let get_row = e.key(shift('T')).unwrap();
+    let get_idx = get_row.candidates.iter().position(|w| w == "get不到").expect("get不到 in GET row");
+    let picked_get = e.pick(get_idx).unwrap().unwrap();
+    assert_eq!(picked_get.preedit, "get不到");
+    let bs_get1 = e.key(Key::new(KeyKind::Backspace)).unwrap();
+    assert_eq!(bs_get1.preedit, "GET");
+    let bs_get2 = e.key(Key::new(KeyKind::Backspace)).unwrap();
+    assert_eq!(bs_get2.preedit, "GE");
+    assert_eq!((bs_get2.english_run_utf16_start, bs_get2.english_run_utf16_len), (0, 2));
+    assert!(!bs_get2.candidates.is_empty(), "reopened Shift run keeps passive prediction row");
+    let get_row_again = e.key(shift('T')).unwrap();
+    assert!(get_row_again.candidates.iter().any(|w| w == "get不到"), "candidates={:?}", get_row_again.candidates);
+    e.reset(ResetMode::Discard);
+}

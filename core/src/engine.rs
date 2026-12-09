@@ -1421,7 +1421,7 @@ impl FlypyState {
     fn confirmed_raw(&self) -> String {
         let mut s = String::new();
         for c in &self.confirmed {
-            s.push_str(&c.raw);
+            s.push_str(if c.raw.is_empty() { &c.word } else { &c.raw });
         }
         s
     }
@@ -4824,7 +4824,11 @@ impl Engine {
         if p.key.starts_with(EN_PREFIX) {
             let en_len = u.len().min(p.word.len());
             if let (Some(en_part), Some(han_part)) = (p.word.get(..en_len), p.word.get(en_len..)) {
-                self.flypy.confirmed.push(FlypyConfirmed::english(en_part.to_string(), u, false));
+                let mut tok = FlypyConfirmed::english(en_part.to_string(), u.clone(), false);
+                if en_part != u {
+                    tok.en_own = Some(u);
+                }
+                self.flypy.confirmed.push(tok);
                 if !han_part.is_empty() {
                     let en_mixed_learn = self.learning.then(|| (p.key, p.reading.clone(), p.word.clone()));
                     self.flypy.confirmed.push(FlypyConfirmed {
@@ -8071,7 +8075,6 @@ impl Engine {
         let today = if self.learning_read && !self.learner.is_empty() { self.today() } else { 0 };
         let mixed_table = self.mixed.clone();
         let mixed_en = self.flypy_mixed_english();
-        let mut preedit_raw_override = false;
         let mut decoded_text = String::new();
         let mut consumed_segs = 0usize;
 
@@ -8299,7 +8302,12 @@ impl Engine {
                     };
                     if self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, view) {
                         self.invalidate();
-                        preedit_raw_override = true;
+                        self.flypy.decoded.clear();
+                        self.flypy.rerank_readings.clear();
+                        self.path.clear();
+                        self.flypy_restore_last_en_own();
+                        decoded_text.clear();
+                        consumed_segs = 0;
                     }
                 }
             } else {
@@ -8350,7 +8358,12 @@ impl Engine {
                     };
                     if self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, view) {
                         self.invalidate();
-                        preedit_raw_override = true;
+                        self.flypy.decoded.clear();
+                        self.flypy.rerank_readings.clear();
+                        self.path.clear();
+                        self.flypy_restore_last_en_own();
+                        decoded_text.clear();
+                        consumed_segs = 0;
                     }
                 }
             }
@@ -8425,11 +8438,7 @@ impl Engine {
         for seg in &segs[consumed_segs..] {
             seg.push_raw_to(&mut self.flypy.trailing_raw);
         }
-        self.flypy.preedit_unconfirmed = if preedit_raw_override {
-            self.flypy.raw_buf.clone()
-        } else {
-            format!("{decoded_text}{}", self.flypy.trailing_raw)
-        };
+        self.flypy.preedit_unconfirmed = format!("{decoded_text}{}", self.flypy.trailing_raw);
         Ok(())
     }
 
@@ -8460,7 +8469,8 @@ impl Engine {
             let displaced = if !self.learning || is_whole_sentence || is_single_key || is_new || reading.is_empty() {
                 None
             } else if is_completion {
-                (index != 0).then(String::new)
+                let first_zh_idx = self.flypy.cand_meta.iter().position(|m| !m.is_english).unwrap_or(0);
+                (index != first_zh_idx).then(String::new)
             } else if self.in_lexicon(&reading, &word) {
                 let shown_prefix: String = self.flypy.decoded_text().chars().take(span_len).collect();
                 (shown_prefix.chars().count() == span_len && shown_prefix != word).then_some(shown_prefix)
