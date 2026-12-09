@@ -111,13 +111,11 @@ On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 m
 | **Decoding & Profiles** | Per-keystroke whole-sentence decoding with pronunciation priors, tone-sandhi and colloquial reading support, and Chat / Formal profiles (automatic per-app switching or manual override) |
 | **Semantic Reranking** | Background ~30.57M-parameter character LM (`SJ-SR-10-31M`) reranking the top 8 candidates with selectable strength: Conservative, Standard, Aggressive, or Off |
 | **Prediction & Fuzzy Input** | Live next-word and multi-syllable prediction (`Tab` to enter, `↓` to expand); optional omit-finals prediction (initials-only or toneless); optional fuzzy pairs (`ㄣ`/`ㄥ`, `ㄓ`/`ㄗ`, `ㄔ`/`ㄘ`, `ㄕ`/`ㄙ`), adjacent-key tolerance on Standard layout, and single-symbol typo recovery |
-| **Mixed English** | Inline English without switching input modes (`Shift`-started words with completions and automatic detection when keys cannot form Bopomofo), canonical casing for 200+ brands and acronyms, 82 EN–ZH hybrid terms (84 readings, `K書`, `CP值`), optional single-`Shift` toggle (left, right, or both on macOS and Windows), and optional auto-spacing |
+| **Mixed English** | Inline English without switching input modes (`Shift`-started words with completions and automatic detection when keys cannot form Bopomofo), canonical casing for 200+ brands and acronyms, 82 EN–ZH hybrid terms (84 readings, `K書`, `CP值`), optional single-`Shift` toggle (left, right, or both on macOS and Windows), optional auto-spacing, and an optional macOS "show raw keys for unfinished syllables" (`未完成音節顯示原始按鍵`, off by default, Standard layout with omit-finals off; see the [mixing spec](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵)) |
 | **Lexicon & Domain Packs** | 6 built-in packs on macOS—Anime & Games, Tech & AI, Beauty & Skincare, Memes & Streaming, Movie Quotes, and Medical & Drug Names (the last two off by default; 5 packs on Windows, excluding Medical & Drug Names)—plus an 8,516-entry proper-noun layer |
 | **Candidate Window & Memory** | Horizontal or vertical candidate window, light/dark appearance (plus Liquid Glass depth on macOS), per-context correction memory, 2–4 character word learning, and `⌘⌫` (macOS) to forget an entry |
 
 ---
-
-The optional macOS “未完成音節顯示原始按鍵” setting (off by default) shows raw keys before a syllable is completed, while keeping the existing Chinese conversion and candidate rules. Enter or leaving the input field commits the visible text. It applies to English mixing with the standard layout; see the [mixing specification](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵).
 
 ## Installation
 

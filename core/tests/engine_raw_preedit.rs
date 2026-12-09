@@ -145,3 +145,25 @@ fn unfinished_range_tracks_the_display_without_mutating_state() {
     assert_eq!(keys(&mut e, "cl").preedit, "😀cl你");
     assert_eq!(e.unfinished_span(), (2, 2), "offsets are UTF-16, including the supplementary character");
 }
+
+#[test]
+fn key_scheme_1_pending_tone_shows_raw_tone_key_and_clears_on_backspace() {
+    let mut e = engine();
+    e.set_key_scheme(1).unwrap();
+    e.set_english_key_order(false).unwrap();
+    e.set_english_raw_preedit(true).unwrap();
+
+    // `s` (`ㄋ`) + `3` (`ˇ`) is missing from the lexicon, so key_scheme 1 stores `pend_tone` (`ˇ` -> `3`).
+    let _ = e.key(Key::ch('s', 0)).unwrap();
+    let o = e.key(Key::ch('3', 0)).unwrap();
+    assert_eq!(o.preedit, "s3");
+    assert_eq!(e.unfinished_span(), (0, 2));
+    assert_eq!((o.active_span_utf16_start, o.active_span_utf16_len), (0, 2));
+
+    let after_bs = e.key(Key::new(KeyKind::Backspace)).unwrap();
+    assert_eq!(after_bs.preedit, "s");
+    assert_eq!(e.unfinished_span(), (0, 1));
+
+    let _ = e.key(Key::ch('4', 0)).unwrap();
+    assert_eq!(e.reset(ResetMode::Commit).commit, "s4");
+}
