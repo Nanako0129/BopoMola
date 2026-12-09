@@ -47,7 +47,9 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// A PROTO 6 host answers a PROTO 7 `Hello` with `Refuse { 1 }`, and vice versa.
 /// 8 (FLYPY): extends `ClientConfig.layout` to `0..=2` (`2` = 小鶴雙拼) and `MenuAction` to `0..=11` (`11` = `SetLayoutFlypy`).
 /// A PROTO 7 host answers a PROTO 8 `Hello` with `Refuse { 1 }`, and vice versa.
-pub const PROTO: u16 = 8;
+/// 9 (PINYIN): extends `ClientConfig.layout` to `0..=3` (`3` = 漢語拼音) and `MenuAction` to `0..=12` (`12` = `SetLayoutPinyin`).
+/// A PROTO 8 host answers a PROTO 9 `Hello` with `Refuse { 1 }`, and vice versa.
+pub const PROTO: u16 = 9;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -130,10 +132,11 @@ pub enum MenuAction {
     OpenClearLearning = 9,
     OpenUpdatePage = 10,
     SetLayoutFlypy = 11,
+    SetLayoutPinyin = 12,
 }
 
 impl MenuAction {
-    pub const MAX: u8 = 11;
+    pub const MAX: u8 = 12;
 
     pub const fn from_u8(v: u8) -> Option<Self> {
         match v {
@@ -149,6 +152,7 @@ impl MenuAction {
             9 => Some(Self::OpenClearLearning),
             10 => Some(Self::OpenUpdatePage),
             11 => Some(Self::SetLayoutFlypy),
+            12 => Some(Self::SetLayoutPinyin),
             _ => None,
         }
     }
@@ -184,7 +188,7 @@ pub struct ClientConfig {
     pub config_gen: u64,
     /// 0 Mac / 1 Microsoft Zhuyin.
     pub key_scheme: u8,
-    /// 0 Standard / 1 ETen / 2 Flypy.
+    /// 0 Standard / 1 ETen / 2 Flypy / 3 Pinyin.
     pub layout: u8,
     /// 0 Apple / 1 McBopomofo.
     pub punct_layout: u8,
@@ -575,7 +579,7 @@ impl<'a> Dec<'a> {
     fn config(&mut self) -> Option<ClientConfig> {
         let config_gen = self.u64()?;
         let key_scheme = self.u8().filter(|&v| v <= 1)?;
-        let layout = self.u8().filter(|&v| v <= 2)?;
+        let layout = self.u8().filter(|&v| v <= 3)?;
         let punct_layout = self.u8().filter(|&v| v <= 1)?;
         let half_punct_mask = self.u32().filter(|&v| v <= settings::HALF_PUNCT_ALL_MASK)?;
         let english = self.flag()?;
@@ -1089,16 +1093,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_8_version_and_refuse_and_pushed() {
-        assert!(PROTO == 8);
+    fn proto_9_version_and_refuse_and_pushed() {
+        assert!(PROTO == 9);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 8, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 9, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 8 client reads older Refuse { 1 }.
-        for old_proto in [4u16, 5u16, 6u16, 7u16] {
+        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 9 client reads older Refuse { 1 }.
+        for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16] {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1150,9 +1154,12 @@ mod tests {
         let mut flypy_cfg = base;
         flypy_cfg.layout = 2;
         assert!(decode_server(&encode_server(1, &ServerMsg::Config(flypy_cfg)).unwrap()).is_some());
+        let mut pinyin_cfg = base;
+        pinyin_cfg.layout = 3;
+        assert!(decode_server(&encode_server(1, &ServerMsg::Config(pinyin_cfg)).unwrap()).is_some());
         let bad: [fn(&mut ClientConfig); 13] = [
             |c| c.key_scheme = 2,
-            |c| c.layout = 3,
+            |c| c.layout = 4,
             |c| c.punct_layout = 2,
             |c| c.half_punct_mask = 0x0800_0000,
             |c| c.shift_side = 3,

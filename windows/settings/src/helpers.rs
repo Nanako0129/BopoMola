@@ -500,7 +500,9 @@ pub(crate) fn validate_settings_dword(val_name: &str, value: u32) -> Option<u32>
         // 2-choice enums (`0..=1`)
         VAL_KEY_SCHEME | VAL_PUNCT_LAYOUT => Some(value.min(1)),
         // 3-choice enums (`0..=2`)
-        VAL_LAYOUT | VAL_PROFILE_MODE | VAL_SHIFT_SIDE | VAL_RERANK_LEVEL => Some(value.min(2)),
+        VAL_PROFILE_MODE | VAL_SHIFT_SIDE | VAL_RERANK_LEVEL => Some(value.min(2)),
+        // 4-choice enum (`0..=3`: Standard / ETen / Flypy / Pinyin)
+        VAL_LAYOUT => Some(value.min(3)),
         // Bitmasks
         VAL_HALF_PUNCT_MASK => Some(value & HALF_PUNCT_ALL_MASK),
         VAL_FUZZY_FLAGS => Some(value & FUZZY_ALL_MASK),

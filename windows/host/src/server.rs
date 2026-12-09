@@ -677,6 +677,7 @@ fn handle_menu_action(client: &Client, sctx: &ServerCtx, action: MenuAction) {
         MenuAction::SetLayoutStandard
         | MenuAction::SetLayoutEten
         | MenuAction::SetLayoutFlypy
+        | MenuAction::SetLayoutPinyin
         | MenuAction::ToggleDemoteSensitive
         | MenuAction::TogglePrediction
         | MenuAction::ToggleAbbreviation
@@ -710,6 +711,9 @@ fn handle_menu_action(client: &Client, sctx: &ServerCtx, action: MenuAction) {
                 }
                 MenuAction::SetLayoutFlypy => {
                     let _ = settings_reg::write_dword(settings::VAL_LAYOUT, 2);
+                }
+                MenuAction::SetLayoutPinyin => {
+                    let _ = settings_reg::write_dword(settings::VAL_LAYOUT, 3);
                 }
                 MenuAction::ToggleDemoteSensitive => {
                     let next = !cfg.demote_sensitive;

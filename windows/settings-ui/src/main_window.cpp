@@ -504,7 +504,8 @@ void MainWindow::UpdateDynamicControls() {
     }
     for (auto const& [bit, cb] : m_ctrls.halfPunctChecks) {
         const bool layoutBlocked =
-            (s.layout == 1 && (bit == 22 || bit == 26)) || (s.layout == 2 && bit == 22);
+            (s.layout == 1 && (bit == 22 || bit == 26))
+            || ((s.layout == 2 || s.layout == 3) && bit == 22);
         cb.IsEnabled(s.half_punct && !layoutBlocked);
     }
     if (m_ctrls.etenNote) {
@@ -513,6 +514,9 @@ void MainWindow::UpdateDynamicControls() {
             m_ctrls.etenNote.Visibility(mux::Visibility::Visible);
         } else if (s.layout == 2) {
             m_ctrls.etenNote.Text(L"小鶴雙拼下 = 用於候選翻頁（組字區空時直接送出半形）。");
+            m_ctrls.etenNote.Visibility(mux::Visibility::Visible);
+        } else if (s.layout == 3) {
+            m_ctrls.etenNote.Text(L"漢語拼音下 = 用於候選翻頁（組字區空時直接送出半形）。");
             m_ctrls.etenNote.Visibility(mux::Visibility::Visible);
         } else {
             m_ctrls.etenNote.Visibility(mux::Visibility::Collapsed);
@@ -527,7 +531,7 @@ void MainWindow::UpdateDynamicControls() {
 
     // Page 1
     setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction);
-    setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2);
+    setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2 && s.layout != 3);
 
     const bool stdLayout = (s.layout == 0);
     setToggleEnabled(m_ctrls.englishToggle, stdLayout);
@@ -547,11 +551,17 @@ void MainWindow::UpdateDynamicControls() {
         m_ctrls.rerankLevelCombo.IsEnabled(
             s.demote_sensitive && s.rerank && h.rerank_level_enabled_by_host);
     }
+    const bool fuzzySoundEnabled = (s.layout != 3);
+    for (auto const& cb : m_ctrls.fuzzySoundChecks) {
+        if (cb) {
+            cb.IsEnabled(fuzzySoundEnabled);
+        }
+    }
     if (m_ctrls.fuzzyAdjacentCheck) {
         m_ctrls.fuzzyAdjacentCheck.IsEnabled(stdLayout);
     }
     if (m_ctrls.fuzzyOneSymCheck) {
-        m_ctrls.fuzzyOneSymCheck.IsEnabled(s.layout != 2);
+        m_ctrls.fuzzyOneSymCheck.IsEnabled(s.layout != 2 && s.layout != 3);
     }
 
     // Page 3
@@ -845,9 +855,9 @@ mux::UIElement MainWindow::BuildPage0General() {
         })));
     root.Children().Append(MakeSettingCard(
         L"鍵盤排列",
-        L"選擇注音或雙拼對應的實體鍵位",
-        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"小鶴雙拼"}, s.layout, [&s](int idx) {
-            s.layout = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+        L"選擇注音、雙拼或拼音對應的實體鍵位",
+        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"小鶴雙拼", L"漢語拼音"}, s.layout, [&s](int idx) {
+            s.layout = static_cast<uint8_t>(std::clamp(idx, 0, 3));
             sj_settings_write_dword("Layout", s.layout);
         })));
     {
@@ -1583,7 +1593,9 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             muxc::Grid::SetRow(chk, row);
             muxc::Grid::SetColumn(chk, col);
             grid.Children().Append(chk);
-            if (bit == 4) {
+            if (bit < 4) {
+                m_ctrls.fuzzySoundChecks[bit] = chk;
+            } else if (bit == 4) {
                 m_ctrls.fuzzyAdjacentCheck = chk;
             } else if (bit == 5) {
                 m_ctrls.fuzzyOneSymCheck = chk;

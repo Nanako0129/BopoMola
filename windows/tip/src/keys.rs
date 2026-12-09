@@ -134,7 +134,7 @@ const HALF_PUNCT_SHIFT: [(char, u8); 21] = [
 /// Without one, exactly the keys the core handles with an empty composition under `cfg` (`key_scheme`, `layout`, `punct_layout`,
 /// `half_punct_mask`, `english`, `abbreviation`, from this connection's `Welcome` / `T_CONFIG`; this module never reads the registry):
 /// - plain (`modifiers == 0`) character keys:
-///   - `layout == 2` (Flypy): `'a'..='z'` and Flypy punctuation (`key_scheme == 0`: `, . ; / \` `[` `]` `` ` `` `'`; `key_scheme == 1`: `, . ; /`)
+///   - `layout ∈ {2, 3}` (Flypy / Pinyin): `'a'..='z'` and punctuation (`key_scheme == 0`: `, . ; / \` `[` `]` `` ` `` `'`; `key_scheme == 1`: `, . ; /`)
 ///     are eaten while `'0'..='9'`, `'-'`, `'='`, and (in scheme 1) `MS_PLAIN_PUNCT` pass through;
 ///   - `key_scheme == 0` (Mac, Zhuyin): every mapped key on Standard (`layout == 0`), and every mapped key EXCEPT `'5'` and `'6'` on ETen (`layout == 1`, where
 ///     `5` and `6` are neither Zhuyin, tone, nor `PLAIN_PUNCT`, so the core passes them through);
@@ -162,11 +162,11 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> boo
     };
     let ms = cfg.key_scheme == 1;
     let eten = cfg.layout == 1;
-    let flypy = cfg.layout == 2;
+    let flypy_or_pinyin = matches!(cfg.layout, 2 | 3);
     let english_shadow = cfg.english && cfg.layout == 0 && !cfg.abbreviation;
     match k.modifiers {
         0 => {
-            if flypy {
+            if flypy_or_pinyin {
                 return ch.is_ascii_lowercase()
                     || matches!(ch, ',' | '.' | ';' | '/')
                     || (!ms && matches!(ch, '`' | '[' | ']' | '\\' | '\''));
@@ -848,7 +848,7 @@ mod tests {
             0x30u32, 0x32, 0x39, 0x41, // '0', '2', '9', 'a'
             0xBC, 0xBE, 0xDE, 0xDC, 0xBD, 0xBB, 0xC0, // ',', '.', '\'', '\\', '-', '=', '`'
         ];
-        for layout in [0u8, 1, 2] {
+        for layout in [0u8, 1, 2, 3] {
             let ms_cfg = ClientConfig { key_scheme: 1, layout, ..ClientConfig::default() };
             let mac_cfg = ClientConfig { key_scheme: 0, layout, ..ClientConfig::default() };
             for vk in active_vks {
