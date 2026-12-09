@@ -858,7 +858,7 @@ pub fn out_ok(o: &Out) -> bool {
 
 /// The client's checks of the `Out` inside a `Polled` snapshot, beyond `out_ok` (WIN-W1 §1.2):
 /// ran, no core error, no takeover, empty commit, non-empty preedit, and either `candidate_selected == -1`
-/// (Standard/ETen passive prediction or closed window) or top-of-page unexpanded candidate bar (Flypy).
+/// (Standard/ETen passive prediction or closed window) or top-of-page unexpanded candidate bar (Flypy/Pinyin).
 pub fn snapshot_ok(o: &Out) -> bool {
     out_ok(o)
         && o.ran

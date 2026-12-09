@@ -16,8 +16,8 @@ pub const TONE_MARKS: [char; 4] = ['ˊ', 'ˇ', 'ˋ', '˙'];
 /// call; the keys are enumerated with each unit's first-listed symbol first, so the exact reading of `Unit::AnyOf` units is never cut.
 pub const MAX_KEYS: usize = 64;
 
-/// One position of pattern input.
-#[derive(Clone, Debug, PartialEq)]
+/// One position of pattern input. Holds user input readings, so `Debug` prints only the variant shape.
+#[derive(Clone, PartialEq)]
 pub enum Unit {
     /// A complete syllable as toneless Bopomofo (`"ㄒㄧ"`): matches every lexicon syllable equal to it once its tone mark is removed.
     Full(String),
@@ -28,6 +28,16 @@ pub enum Unit {
     /// it for typo alternatives (`ㄇㄧㄣ` 0, `ㄇㄧㄥ` 1.0) and for an unfinished last syllable (every syllable the typed prefix starts).
     /// List the members best first; members no lexicon syllable has are ignored, and a repeated member keeps its smallest penalty.
     AnyOf(Vec<(String, f64)>),
+}
+
+impl std::fmt::Debug for Unit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unit::Full(_) => f.write_str("Unit::Full(..)"),
+            Unit::Abbr(v) => write!(f, "Unit::Abbr(len={})", v.len()),
+            Unit::AnyOf(v) => write!(f, "Unit::AnyOf(len={})", v.len()),
+        }
+    }
 }
 
 /// Hashable exact key for a `Unit` (uses `f64::to_bits()` for penalties), for composition-scoped span/DP caches.
@@ -97,7 +107,7 @@ const BOPO_END: u32 = '\u{3129}' as u32;
 #[inline]
 fn sym_id(c: char) -> Option<u8> {
     let u = c as u32;
-    (BOPO_BASE..=BOPO_END).contains(&u).then_some((u - BOPO_BASE) as u8)
+    (BOPO_BASE..=BOPO_END).contains(&u).then(|| (u - BOPO_BASE) as u8)
 }
 
 #[inline]
@@ -124,6 +134,8 @@ struct FirstEntry {
 
 /// The lexicon's readings indexed for pattern lookup. Built once per lexicon; immutable afterwards.
 pub struct PatternIndex {
+    /// Identity of the `Lexicon` this index was built from; rejects lookups passed a different lexicon.
+    lex_id: u64,
     /// Toneless syllable (`toneless(name)` of every `Some` syllable) -> its `(first_sym_id, toneless_id)` (dense from 0, first-seen order).
     toneless_ids: HashMap<String, (u8, u16)>,
     /// Flat CSR by packed first-symbol key (`pack_firsts`): sorted keys, offsets (`len = first_keys.len() + 1`), and contiguous entries
@@ -236,6 +248,7 @@ impl PatternIndex {
         toneless_offs.push(toneless_entries.len() as u32);
 
         PatternIndex {
+            lex_id: lex.id(),
             toneless_ids,
             first_keys,
             first_offs,
@@ -244,6 +257,12 @@ impl PatternIndex {
             toneless_offs,
             toneless_entries,
         }
+    }
+
+    /// True when this index was built from `lex`.
+    #[inline]
+    pub(crate) fn matches_lexicon(&self, lex: &Lexicon) -> bool {
+        self.lex_id == lex.id()
     }
 
     #[inline]
@@ -277,38 +296,38 @@ impl PatternIndex {
         self.matching_scored(lex, units, cap).into_iter().map(|(r, _)| r).collect()
     }
 
-    /// The first-symbol lookup keys (cartesian product, first-listed symbols first, at most `MAX_KEYS`) for `units`,
-    /// or empty when `units` is empty, longer than `MAX_PATTERN_LEN`, or any position has no valid symbol in this index.
+    /// The first-symbol lookup keys (non-tolerant exact/abbr combinations first, then tolerant alternatives, at most `MAX_KEYS`)
+    /// for `units`, or empty when `units` is empty, longer than `MAX_PATTERN_LEN`, or any position has no valid symbol in this index.
     pub(crate) fn pattern_keys(&self, units: &[Unit]) -> Vec<Vec<char>> {
         let Some((_, firsts)) = self.resolve_units(units) else {
             return Vec::new();
         };
-        let char_firsts: Vec<Vec<char>> = firsts
-            .into_iter()
-            .map(|v| v.into_iter().map(|s| char::from_u32(BOPO_BASE + s as u32).unwrap()).collect())
-            .collect();
-        cartesian_keys(&char_firsts)
+        let mut out = Vec::new();
+        for_each_key_sym(&firsts, |syms| {
+            out.push(syms.iter().map(|&s| char::from_u32(BOPO_BASE + s as u32).unwrap()).collect());
+        });
+        out
     }
 
-    fn resolve_units(&self, units: &[Unit]) -> Option<(Vec<Option<Vec<(u8, u16, f64)>>>, Vec<Vec<u8>>)> {
+    fn resolve_units(&self, units: &[Unit]) -> Option<(Vec<Option<Vec<(u8, u16, f64)>>>, Vec<Vec<(u8, bool)>>)> {
         let n = units.len();
         if n == 0 || n > MAX_PATTERN_LEN {
             return None;
         }
         let mut want: Vec<Option<Vec<(u8, u16, f64)>>> = Vec::with_capacity(n);
-        let mut firsts: Vec<Vec<u8>> = Vec::with_capacity(n);
+        let mut firsts: Vec<Vec<(u8, bool)>> = Vec::with_capacity(n);
         for u in units {
             let (ids, syms) = match u {
                 Unit::Full(t) => {
                     let &(first, tid) = self.toneless_ids.get(t.as_str())?;
-                    (Some(vec![(first, tid, 0.0)]), vec![first])
+                    (Some(vec![(first, tid, 0.0)]), vec![(first, true)])
                 }
                 Unit::Abbr(set) => {
-                    let mut syms: Vec<u8> = Vec::with_capacity(set.len());
+                    let mut syms: Vec<(u8, bool)> = Vec::with_capacity(set.len());
                     for &c in set {
                         if let Some(s) = sym_id(c) {
-                            if !syms.contains(&s) {
-                                syms.push(s);
+                            if !syms.iter().any(|&(x, _)| x == s) {
+                                syms.push((s, true));
                             }
                         }
                     }
@@ -316,7 +335,9 @@ impl PatternIndex {
                 }
                 Unit::AnyOf(members) => {
                     let mut ids: Vec<(u8, u16, f64)> = Vec::with_capacity(members.len());
-                    let mut syms: Vec<u8> = Vec::new();
+                    let mut sym_pens = [(0u8, 0.0f64); 37];
+                    let mut sym_len = 0usize;
+                    let mut base_pen = f64::INFINITY;
                     for (t, pen) in members {
                         let Some(&(first, tid)) = self.toneless_ids.get(t.as_str()) else {
                             continue;
@@ -325,10 +346,18 @@ impl PatternIndex {
                             Some(m) => m.2 = m.2.min(*pen),
                             None => ids.push((first, tid, *pen)),
                         }
-                        if !syms.contains(&first) {
-                            syms.push(first);
+                        if *pen < base_pen {
+                            base_pen = *pen;
+                        }
+                        match sym_pens[..sym_len].iter_mut().find(|(s, _)| *s == first) {
+                            Some(sp) => sp.1 = sp.1.min(*pen),
+                            None => {
+                                sym_pens[sym_len] = (first, *pen);
+                                sym_len += 1;
+                            }
                         }
                     }
+                    let syms: Vec<(u8, bool)> = sym_pens[..sym_len].iter().map(|&(s, p)| (s, p <= base_pen)).collect();
                     (Some(ids), syms)
                 }
             };
@@ -343,9 +372,9 @@ impl PatternIndex {
 
     /// `matching` with each reading's penalty: (reading index, sum of the penalties of the `AnyOf` members its syllables matched; 0
     /// without `AnyOf` units). Ordered by the reading's best score minus its penalty, descending (stable: ties keep the order of the
-    /// lookup keys, then of the index), at most `cap`.
-    pub fn matching_scored(&self, _lex: &Lexicon, units: &[Unit], cap: usize) -> Vec<(usize, f64)> {
-        if cap == 0 {
+    /// lookup keys, then of the index), at most `cap`. Returns empty when `lex` is not the lexicon this index was built from.
+    pub fn matching_scored(&self, lex: &Lexicon, units: &[Unit], cap: usize) -> Vec<(usize, f64)> {
+        if cap == 0 || !self.matches_lexicon(lex) {
             return Vec::new();
         }
         let Some((want, firsts)) = self.resolve_units(units) else {
@@ -354,16 +383,9 @@ impl PatternIndex {
         let n = units.len();
         let has_abbr = want.iter().any(Option::is_none);
         let constrained = want.iter().any(Option::is_some);
-        let mut digit = [0usize; MAX_PATTERN_LEN];
-        let mut key_syms = [0u8; MAX_PATTERN_LEN];
         // (reading, adjusted score, penalty)
         let mut hits: Vec<(usize, f64, f64)> = Vec::new();
-        let mut visited = 0usize;
-        'keys: loop {
-            for k in 0..n {
-                key_syms[k] = firsts[k][digit[k]];
-            }
-            visited += 1;
+        for_each_key_sym(&firsts, |key_syms| {
 
             // Fast exact path: when no position is an Abbr and the matching (tid, pen) combinations for this key_syms are <= 16,
             // probe `by_toneless` directly instead of scanning the full `by_first` bucket.
@@ -491,14 +513,84 @@ impl PatternIndex {
                     hits.extend(local);
                 }
             }
+        });
+        hits.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        hits.truncate(cap);
+        hits.into_iter().map(|(r, _, pen)| (r, pen)).collect()
+    }
+}
 
+/// Visits up to `MAX_KEYS` packed first-symbol slices from `firsts` without heap allocation:
+/// pass 1 visits every combination whose positions all use a primary (`bool == true`: exact/abbr/least-penalized)
+/// symbol in odometer order; pass 2 fills any remaining quota with combinations using at least one tolerant symbol.
+fn for_each_key_sym(firsts: &[Vec<(u8, bool)>], mut visit: impl FnMut(&[u8])) {
+    let n = firsts.len();
+    let mut visited = 0usize;
+    let mut prim_syms = [[0u8; 37]; MAX_PATTERN_LEN];
+    let mut prim_len = [0usize; MAX_PATTERN_LEN];
+    let mut any_secondary = false;
+    let mut all_have_prim = true;
+    for k in 0..n {
+        let mut pl = 0usize;
+        for &(s, is_prim) in &firsts[k] {
+            if is_prim {
+                prim_syms[k][pl] = s;
+                pl += 1;
+            } else {
+                any_secondary = true;
+            }
+        }
+        prim_len[k] = pl;
+        if pl == 0 {
+            all_have_prim = false;
+        }
+    }
+    // Pass 1: primary (non-tolerant) combinations only.
+    if all_have_prim {
+        let mut digit = [0usize; MAX_PATTERN_LEN];
+        let mut ks = [0u8; MAX_PATTERN_LEN];
+        'prim: loop {
+            for k in 0..n {
+                ks[k] = prim_syms[k][digit[k]];
+            }
+            visit(&ks[..n]);
+            visited += 1;
             if visited == MAX_KEYS {
-                break;
+                return;
             }
             let mut k = n;
             loop {
                 if k == 0 {
-                    break 'keys;
+                    break 'prim;
+                }
+                k -= 1;
+                digit[k] += 1;
+                if digit[k] < prim_len[k] {
+                    break;
+                }
+                digit[k] = 0;
+            }
+        }
+    }
+    // Pass 2: tolerant combinations (at least one non-primary position) with remaining budget.
+    if any_secondary {
+        let mut digit = [0usize; MAX_PATTERN_LEN];
+        let mut ks = [0u8; MAX_PATTERN_LEN];
+        'all: loop {
+            if !(0..n).all(|k| firsts[k][digit[k]].1) {
+                for k in 0..n {
+                    ks[k] = firsts[k][digit[k]].0;
+                }
+                visit(&ks[..n]);
+                visited += 1;
+                if visited == MAX_KEYS {
+                    return;
+                }
+            }
+            let mut k = n;
+            loop {
+                if k == 0 {
+                    break 'all;
                 }
                 k -= 1;
                 digit[k] += 1;
@@ -508,36 +600,7 @@ impl PatternIndex {
                 digit[k] = 0;
             }
         }
-        hits.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        hits.truncate(cap);
-        hits.into_iter().map(|(r, _, pen)| (r, pen)).collect()
     }
-}
-
-/// The cartesian product of per-position key symbols, first-listed symbols first (odometer order), at most `MAX_KEYS`.
-fn cartesian_keys(firsts: &[Vec<char>]) -> Vec<Vec<char>> {
-    let n = firsts.len();
-    let mut keys: Vec<Vec<char>> = Vec::new();
-    let mut digit = vec![0usize; n];
-    'keys: loop {
-        keys.push((0..n).map(|k| firsts[k][digit[k]]).collect());
-        if keys.len() == MAX_KEYS {
-            break;
-        }
-        let mut k = n;
-        loop {
-            if k == 0 {
-                break 'keys;
-            }
-            k -= 1;
-            digit[k] += 1;
-            if digit[k] < firsts[k].len() {
-                break;
-            }
-            digit[k] = 0;
-        }
-    }
-    keys
 }
 
 #[cfg(test)]
@@ -787,5 +850,70 @@ mod tests {
             128,
         );
         assert!(sbs.iter().any(|&r| reading_has_word(r, "是不是")), "是不是 not found in {sbs:?}");
+    }
+
+    #[test]
+    fn sym_id_handles_standalone_tones_without_underflow_and_unit_debug_redacts() {
+        for tone in TONE_MARKS {
+            assert_eq!(sym_id(tone), None, "tone {tone} must not underflow");
+        }
+        assert_eq!(sym_id('ㄅ'), Some(0));
+        assert_eq!(sym_id('ㄩ'), Some(36));
+        assert_eq!(sym_id('a'), None);
+        let lex = Lexicon::parse("ˇ 聲調 -1.0\nˊ 二聲 -1.0\nㄅㄚ 八 -1.0\n").unwrap();
+        let idx = PatternIndex::new(&lex);
+        assert!(idx.has_toneless("ㄅㄚ"));
+        assert!(!idx.has_toneless("ˇ"));
+        // Unit::Debug never leaks readings.
+        let full = format!("{:?}", Unit::Full("ㄒㄧㄥ".into()));
+        let abbr = format!("{:?}", Unit::Abbr(vec!['ㄙ', 'ㄕ']));
+        let any = format!("{:?}", Unit::AnyOf(vec![("ㄇㄧㄣ".into(), 0.0), ("ㄇㄧㄥ".into(), 1.5)]));
+        assert!(!full.contains("ㄒㄧㄥ"), "Unit::Full leaked reading: {full}");
+        assert!(!abbr.contains('ㄙ') && !abbr.contains('ㄕ'), "Unit::Abbr leaked symbol: {abbr}");
+        assert!(!any.contains("ㄇㄧㄣ") && !any.contains("ㄇㄧㄥ"), "Unit::AnyOf leaked reading: {any}");
+    }
+
+    #[test]
+    fn pattern_index_rejects_mismatched_lexicon() {
+        let lex_a = Lexicon::parse("ㄋㄧˇ 你 -1.0\n").unwrap();
+        let lex_b = Lexicon::parse("ㄏㄠˇ 好 -1.0\n").unwrap();
+        let idx_a = PatternIndex::new(&lex_a);
+        assert_eq!(idx_a.matching(&lex_a, &[Unit::Full("ㄋㄧ".into())], 10).len(), 1);
+        assert!(idx_a.matching(&lex_b, &[Unit::Full("ㄋㄧ".into())], 10).is_empty());
+        assert!(idx_a.matching_scored(&lex_b, &[Unit::Full("ㄋㄧ".into())], 10).is_empty());
+    }
+
+    #[test]
+    fn exact_and_abbr_keys_precede_tolerant_under_max_keys_cap() {
+        // Reproduces s'si'si'si'si'e where total cartesian product is 2 * 2^4 * 5 = 160 > MAX_KEYS (64):
+        // the exact key [ㄕ, ㄙ, ㄙ, ㄙ, ㄙ, ㄜ] must be visited before tolerant alternatives consume the 64-key budget.
+        let lex = Lexicon::parse(concat!(
+            "ㄕˋ-ㄙ-ㄙ-ㄙ-ㄙ-ㄜˋ 目標六字測試 -1.0\n",
+            "ㄙ-ㄙ-ㄙ-ㄙ-ㄙ-ㄜ 另一六字測試 -2.0\n",
+            "ㄕ 師 -1.0\n",
+            "ㄙ 斯 -1.0\n",
+            "ㄜ 額 -1.0\n",
+            "ㄅㄚ 八 -1.0\n",
+            "ㄆㄚ 趴 -1.0\n",
+            "ㄇㄚ 媽 -1.0\n",
+            "ㄈㄚ 發 -1.0\n",
+        ))
+        .unwrap();
+        let idx = PatternIndex::new(&lex);
+        let mid = Unit::AnyOf(vec![("ㄙ".into(), 0.0), ("ㄕ".into(), 2.75)]);
+        let tail = Unit::AnyOf(vec![
+            ("ㄜ".into(), 0.0),
+            ("ㄅㄚ".into(), 2.5),
+            ("ㄆㄚ".into(), 2.5),
+            ("ㄇㄚ".into(), 2.5),
+            ("ㄈㄚ".into(), 2.5),
+        ]);
+        let units = [Unit::Abbr(vec!['ㄙ', 'ㄕ']), mid.clone(), mid.clone(), mid.clone(), mid, tail];
+        let keys = idx.pattern_keys(&units);
+        assert_eq!(keys.len(), MAX_KEYS);
+        assert!(keys.contains(&vec!['ㄕ', 'ㄙ', 'ㄙ', 'ㄙ', 'ㄙ', 'ㄜ']), "exact abbr+primary key missing from pattern_keys");
+        let hits = idx.matching_scored(&lex, &units, 10);
+        let words: Vec<String> = hits.iter().map(|&(r, _)| reading_top_word(&lex, r)).collect();
+        assert!(words.contains(&"目標六字測試".to_string()), "exact match dropped by MAX_KEYS cap: {words:?}");
     }
 }

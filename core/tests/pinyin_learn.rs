@@ -12,14 +12,16 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
-fn shared() -> Option<&'static Shared> {
-    static S: OnceLock<Option<Shared>> = OnceLock::new();
+fn shared() -> &'static Shared {
+    static S: OnceLock<Shared> = OnceLock::new();
     S.get_or_init(|| {
         let r = root();
         let lm = r.join("data/lm/bigram.sjlm");
-        if !lm.exists() {
-            return None;
-        }
+        assert!(
+            lm.exists(),
+            "missing {}: download models first (see CONTRIBUTING.md lines 50-71, e.g. `GITHUB_REPOSITORY=Nanako0129/BopoMola bash scripts/fetch-models.sh`)",
+            lm.display()
+        );
         let packs = r.join("data/packs");
         let mut e = Engine::new_with_packs(&r.join("data/lexicon"), Layout::Standard, Some((&packs, DEFAULT_PACKS))).expect("build engine");
         e.load_lm(&lm).expect("load_lm");
@@ -31,13 +33,12 @@ fn shared() -> Option<&'static Shared> {
                 e.load_colloquial(&colloquial).expect("load_colloquial");
             }
         }
-        e.share()
+        e.share().expect("share engine")
     })
-    .as_ref()
 }
 
-fn engine() -> Option<Engine> {
-    let s = shared()?;
+fn engine() -> Engine {
+    let s = shared();
     let packs = root().join("data/packs");
     let mut e = Engine::new_shared(s, Layout::Pinyin, Some((&packs, DEFAULT_PACKS))).expect("new_shared");
     e.set_demote(true).unwrap();
@@ -46,7 +47,7 @@ fn engine() -> Option<Engine> {
     e.set_rerank_level(RerankLevel::Standard).unwrap();
     e.set_learning(true);
     e.set_today(Some(20_000));
-    Some(e)
+    e
 }
 
 fn ch(e: &mut Engine, c: char) -> Output {
@@ -88,7 +89,7 @@ fn tmp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn non_first_pick_becomes_first_and_shares_with_abbr_and_typo() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
     let o = typ(&mut e, "shiyan");
     let first = o.candidates[0].clone();
     let target = "誓言";
@@ -119,7 +120,7 @@ fn non_first_pick_becomes_first_and_shares_with_abbr_and_typo() {
 
 #[test]
 fn repick_back_to_original_halves_displaced_across_tones() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
     let o = typ(&mut e, "shiyan");
     let orig = o.candidates[0].clone();
     assert_ne!(orig, "誓言");
@@ -147,7 +148,7 @@ fn repick_back_to_original_halves_displaced_across_tones() {
 
 #[test]
 fn picking_first_candidate_adds_no_record() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
     let o = typ(&mut e, "shiyan");
     let first = o.candidates[0].clone();
     let o = special(&mut e, KeyKind::Space);
@@ -171,7 +172,7 @@ fn picking_first_candidate_adds_no_record() {
 
 #[test]
 fn sentence_two_to_four_learns_only_differing_segments() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
     // Find a multi-word input where sentence #1 and one of #2..#4 share a leading word and differ later.
     let o = typ(&mut e, "womenkaishishiyan");
     assert!(o.candidates.len() >= 2);
@@ -197,7 +198,7 @@ fn sentence_two_to_four_learns_only_differing_segments() {
 
 #[test]
 fn prefix_word_then_rest_learns_each_segment() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
     let o = typ(&mut e, "shiyanjinian");
     assert_ne!(o.candidates[0], "誓言紀念");
     // Step 1: pick non-#1 prefix word 誓言 for shiyan.
@@ -220,7 +221,7 @@ fn prefix_word_then_rest_learns_each_segment() {
 
 #[test]
 fn different_contexts_are_separated_and_single_char_rule_holds() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
     e.set_left_context("我的");
     let o = typ(&mut e, "shiyan");
     let base_wd = o.candidates[0].clone();
@@ -246,7 +247,7 @@ fn different_contexts_are_separated_and_single_char_rule_holds() {
     special(&mut e, KeyKind::Esc);
 
     // Single-character rule: not learned at sentence start or after 1 Han char; learned after 2 Han chars.
-    let Some(mut e2) = engine() else { return };
+    let mut e2 = engine();
     let o = typ(&mut e2, "shi");
     let alt_char = o.candidates.iter().skip(1).find(|c| c.chars().count() == 1 && **c != o.candidates[0]).unwrap().clone();
     pick_candidate(&mut e2, o, &alt_char);
@@ -271,7 +272,7 @@ fn different_contexts_are_separated_and_single_char_rule_holds() {
 
 #[test]
 fn privacy_gate_and_learning_read_mask() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
     e.set_learning(false);
     let o = typ(&mut e, "shiyan");
     pick_candidate(&mut e, o, "誓言");
@@ -308,7 +309,7 @@ fn privacy_gate_and_learning_read_mask() {
 
 #[test]
 fn esc_reset_and_backspace_do_not_learn() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
 
     // Esc after picking non-#1 prefix word.
     let o = typ(&mut e, "shiyanmingtian");
@@ -343,7 +344,7 @@ fn esc_reset_and_backspace_do_not_learn() {
 
 #[test]
 fn persistence_round_trip_clear_and_panic_safety() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
     let dir = tmp_dir("persist");
     e.learning_open(&dir).expect("open fresh store");
 
@@ -354,7 +355,7 @@ fn persistence_round_trip_clear_and_panic_safety() {
     assert!(dir.join("learning.tsv").exists());
 
     // Reopen on a new engine: persisted record works for both full pinyin and abbr.
-    let mut e2 = engine().unwrap();
+    let mut e2 = engine();
     e2.learning_open(&dir).expect("reload store");
     let o = typ(&mut e2, "shiyan");
     assert_eq!(o.candidates[0], "誓言");
@@ -370,18 +371,19 @@ fn persistence_round_trip_clear_and_panic_safety() {
     assert_eq!(o.candidates[0], orig);
     special(&mut e2, KeyKind::Esc);
 
-    // Injected panic inside learning still delivers the commit text.
+    // Injected panic inside learning still delivers the commit text and aborts recording.
     e2.inject_learn_panic();
     let o = typ(&mut e2, "shiyan");
     let o = pick_candidate(&mut e2, o, "誓言");
     assert_eq!(o.commit, "誓言");
+    assert!(e2.learner().is_empty(), "injected panic must abort learning before recording");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn zhuyin_mode_is_unaffected() {
-    let Some(s) = shared() else { return };
+    let s = shared();
     let packs = root().join("data/packs");
     let mut e = Engine::new_shared(s, Layout::Standard, Some((&packs, DEFAULT_PACKS))).expect("new_shared");
     e.set_learning(true);
@@ -397,7 +399,7 @@ fn zhuyin_mode_is_unaffected() {
 
 #[test]
 fn punctuation_commit_learns_prior_prefix_pick() {
-    let Some(mut e) = engine() else { return };
+    let mut e = engine();
     let o = typ(&mut e, "shiyanmingtian");
     pick_candidate(&mut e, o, "誓言");
     let o = ch(&mut e, ',');

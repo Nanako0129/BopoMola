@@ -34,16 +34,15 @@ pub struct PrefixWord {
     pub letters: usize,
 }
 
-/// One candidate decoded from a segmentation of the input, with word segmentation, units and learned-boost flag
+/// One candidate decoded from a segmentation of the input, with word segmentation and learned-boost flag
 /// for pinyin-mode learning (`engine/pinyin_mode.rs`). Holds input text: no `Debug`.
 pub(crate) struct DecodedPath {
     pub score: f64,
     pub text: String,
     pub reading: Vec<String>,
-    pub units: Vec<Unit>,
-    /// Words of the path as `(word, lp, delta, unit_count)` covering `units`.
-    pub words: Vec<(String, f64, f64, usize)>,
-    /// Byte spans `(start, end)` in `normalize(line)` for each piece in `reading` / `units`.
+    /// Words of the path, each carrying its winning toned Bopomofo lexicon reading.
+    pub words: Vec<crate::engine::PatternWord>,
+    /// Byte spans `(start, end)` in `normalize(line)` for each piece in `reading`.
     pub byte_spans: Vec<(usize, usize)>,
     pub boosted: bool,
 }
@@ -149,6 +148,7 @@ impl Frontend {
     }
 
     fn read_unit(&self, index: &PatternIndex, p: &str, tail: bool) -> Option<(Unit, Kind)> {
+        const UNIT_CACHE_CAP: usize = 4096;
         let bytes = p.as_bytes();
         if bytes.len() > MAX_SYLLABLE {
             return None;
@@ -160,8 +160,20 @@ impl Frontend {
             return hit.clone();
         }
         let got = unit_of(index, &self.inventory, p, self.fuzzy, tail);
-        self.unit_cache.borrow_mut().insert(key, got.clone());
+        let mut cache = self.unit_cache.borrow_mut();
+        if cache.len() >= UNIT_CACHE_CAP {
+            cache.retain(|_, v| v.is_some());
+            if cache.len() >= UNIT_CACHE_CAP {
+                cache.clear();
+            }
+        }
+        cache.insert(key, got.clone());
         got
+    }
+
+    /// True when `piece` is accepted as a complete syllable or abbreviation (`tail == false`), not an unfinished tail only.
+    pub(crate) fn is_finished_piece(&self, index: &PatternIndex, piece: &str) -> bool {
+        self.read_unit(index, piece, false).is_some()
     }
 
     /// The segmentations of an already-normalized `norm` line, as (pieces, units), best first, at most `SEGMENTATIONS`.
@@ -256,7 +268,6 @@ impl Frontend {
                     score: p.score,
                     text: p.text,
                     reading: pieces.clone(),
-                    units: units.clone(),
                     words: p.words,
                     byte_spans: byte_spans.clone(),
                     boosted: p.boosted,
@@ -385,5 +396,29 @@ mod tests {
         let Some((Unit::AnyOf(m), _)) = unit("min", true, true) else { panic!("min as the last piece") };
         assert!(m.contains(&("ㄇㄧㄥ".to_string(), DELTA_NG.min(DELTA_EXTEND))));
         assert_eq!(m.iter().filter(|(z, _)| z == "ㄇㄧㄥ").count(), 1);
+    }
+
+    #[test]
+    fn unit_cache_stays_bounded_on_invalid_substrings() {
+        let (idx, _) = index();
+        let front = Frontend::new(idx, 8, false);
+        // Feed > 4,500 distinct invalid 4-letter substrings across repeated lookups.
+        let mut count = 0usize;
+        'outer: for a in b'q'..=b'z' {
+            for b in b'q'..=b'z' {
+                for c in b'q'..=b'z' {
+                    for d in b'q'..=b'z' {
+                        let s = [a, b, c, d];
+                        let p = std::str::from_utf8(&s).unwrap();
+                        assert!(front.read_unit(idx, p, false).is_none());
+                        count += 1;
+                        if count >= 4600 {
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(front.unit_cache.borrow().len() <= 4096, "unit_cache grew unbounded: {}", front.unit_cache.borrow().len());
     }
 }

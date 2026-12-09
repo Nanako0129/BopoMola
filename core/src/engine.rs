@@ -802,10 +802,11 @@ impl Layout {
         let i = SYMBOLS.chars().position(|c| c == sym)?;
         self.keys().chars().nth(i)
     }
-    /// Key of a tone mark (ˊˇˋ˙); `None` for anything else (tone 1 uses the space bar).
+    /// Key of a tone mark (ˊˇˋ˙); `None` for anything else (tone 1 uses the space bar, and layouts without tone keys return `None`).
     pub fn key_of_tone(self, mark: char) -> Option<char> {
         let i = TONE_MARKS[1..].iter().position(|m| m.chars().next() == Some(mark))?;
-        Some(self.tone_keys()[i])
+        let k = self.tone_keys()[i];
+        (k != '\0').then_some(k)
     }
 }
 
@@ -1607,12 +1608,23 @@ pub struct Engine {
     pinyin: pinyin_mode::PinyinState,
 }
 
+/// One word of a pattern-decoded path, keeping the exact toned Bopomofo lexicon reading that won during decoding.
+/// Holds input text: no `Debug`.
+#[derive(Clone)]
+pub(crate) struct PatternWord {
+    pub word: String,
+    pub lp: f64,
+    pub delta: f64,
+    pub syllables: usize,
+    pub reading: Vec<String>,
+}
+
 /// One path returned by `Engine::decode_pattern_paths`. Holds input text: no `Debug`.
 pub(crate) struct PatternPath {
     pub text: String,
     pub score: f64,
-    /// Words of the path as `(word, lp, delta, unit_count)` covering the input units.
-    pub words: Vec<(String, f64, f64, usize)>,
+    /// Words of the path covering the input units, each with its winning toned reading.
+    pub words: Vec<PatternWord>,
     /// True when any word along the path received a learned boost.
     pub boosted: bool,
 }
@@ -2610,6 +2622,8 @@ impl Engine {
         // docs/spec/prediction.md §12.4: a row still owed is computed from the path as it is now, before the path changes, so the test below (is there a
         // row to recompute) answers as it does without `set_pred_async`.
         self.catch_up_pred();
+        // Renew generation once a change is committed so re-applying the same job (even if re-run via C ABI) is always SHANJIE_NO_CHANGE.
+        self.generation = next_generation();
         // Right to left, so the earlier ranges still point at their words.
         for c in changes.into_iter().rev() {
             self.path.splice(c.at..c.at + c.expect.len(), c.words.into_iter().map(|(word, lp, delta, syllables, sinit, mixed)| PathWord { word, lp, sinit, is_punct: false, delta, syllables, mixed }));
@@ -4586,9 +4600,19 @@ impl Engine {
         Ok(best
             .into_iter()
             .take(nbest)
-            .map(|((score, ws), boosted)| {
+            .map(|((score, ws), boosted, readings)| {
                 let text = text_of(&ws);
-                let words = ws.into_iter().map(|(w, lp, delta, n, ..)| (w.to_string(), lp, delta, n)).collect();
+                let words = ws
+                    .into_iter()
+                    .zip(readings)
+                    .map(|((w, lp, delta, syllables, ..), reading)| PatternWord {
+                        word: w.to_string(),
+                        lp,
+                        delta,
+                        syllables,
+                        reading,
+                    })
+                    .collect();
                 PatternPath { text, score, words, boosted }
             })
             .collect())
@@ -4717,55 +4741,6 @@ impl Engine {
                 (w.to_string(), sc, reading)
             })
             .collect()
-    }
-
-    /// Resolves the toned Bopomofo lexicon reading of `word` matching `units` (used when recording a pinyin re-pick).
-    pub(crate) fn resolve_pattern_reading(&mut self, units: &[crate::pattern::Unit], word: &str, before: &str) -> Option<Vec<String>> {
-        let index = self.pattern_index()?;
-        let st = self.lm.as_ref()?;
-        let base = st.capped.base();
-        let mut readings = index.matching_scored(base, units, PATTERN_READINGS);
-        if !self.learner.is_empty() {
-            let keys = index.pattern_keys(units);
-            for (syls, rpen) in self.learner.matching_readings(&keys, units) {
-                let ids = base.ids(&syls);
-                if let Some(r) = base.find(&ids) {
-                    if !readings.iter().any(|&(br, _)| br == r) {
-                        readings.push((r, rpen));
-                    }
-                }
-            }
-        }
-        let syl_names = base.syl_names();
-        let today = self.today();
-        let ctx_key = record_key(context_key(before), None);
-        let find_best = |list: &[(usize, f64)]| -> Option<Vec<String>> {
-            let mut best: Option<(f64, Vec<String>)> = None;
-            for &(r, rpen) in list {
-                let key: Vec<String> = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
-                let Some(sc0) = st.capped.best_lp(&key, word) else { continue };
-                let mut lp = sc0;
-                if self.learning_read && self.learner.has_reading(&key) {
-                    let (lv, ws) = self.learner.lookup(&ctx_key, &key, today);
-                    let eps = if lv == Level::Global { self.eps_global } else { LEARN_EPS };
-                    if eps > 0.0 {
-                        if let Some(&(_, wt)) = ws.iter().find(|&&(hw, _)| hw == word) {
-                            let rb = st.capped.reading_best(r);
-                            lp = lp.max(rb + eps * (wt / (wt + 1.0)));
-                        }
-                    }
-                }
-                let sc = lp - rpen;
-                if best.as_ref().is_none_or(|(b, _)| sc > *b) {
-                    best = Some((sc, key));
-                }
-            }
-            best.map(|(_, k)| k)
-        };
-        find_best(&readings).or_else(|| {
-            let wider = index.matching_scored(base, units, 256);
-            find_best(&wider)
-        })
     }
 
     /// Synchronous semantic rerank helper for `Frontend::decode` offline callers (interactive `Layout::Pinyin` uses async `RerankJob`).
@@ -10127,7 +10102,7 @@ mod core_size {
             .1
             .words
             .iter()
-            .map(|(w, lp, d, n)| (w.clone(), *lp, *d, *n, false, false))
+            .map(|pw| (pw.word.clone(), pw.lp, pw.delta, pw.syllables, false, false))
             .collect();
 
         // Moved selection rejects apply_rerank cleanly.
@@ -10149,12 +10124,20 @@ mod core_size {
         // Valid apply_rerank promoting index 5 (>= 4) puts it at candidates[0], dedupes, and preserves SentenceData for learning diff.
         let ok_res = RerankResult {
             generation: gen,
-            choices: vec![Choice { at: 0, expect, pick: target_idx, words: target_words, overturned: false, sinit_diag: None, key: String::new() }],
+            choices: vec![Choice { at: 0, expect: expect.clone(), pick: target_idx, words: target_words.clone(), overturned: false, sinit_diag: None, key: String::new() }],
         };
         let out = e.apply_rerank(ok_res).unwrap().expect("valid apply_rerank returns updated Output");
         assert_eq!(out.candidates[0], target_text);
         let uniq: HashSet<&String> = out.candidates.iter().collect();
         assert_eq!(uniq.len(), out.candidates.len(), "candidates must stay duplicate-free after rerank");
+
+        // Re-applying a second result with the same generation must return None without re-rotating rerank_pool or mutating path.
+        let dup_res = RerankResult {
+            generation: gen,
+            choices: vec![Choice { at: 0, expect, pick: target_idx, words: target_words, overturned: false, sinit_diag: None, key: String::new() }],
+        };
+        assert!(e.apply_rerank(dup_res).unwrap().is_none(), "duplicate apply_rerank must be SHANJIE_NO_CHANGE");
+        assert_eq!(e.pinyin.rerank_pool[0].0, target_text, "duplicate apply_rerank must not re-rotate rerank_pool");
 
         // Picking sentence #2 after rerank diffs against promoted sentence #0 using its preserved SentenceData.
         let picked_second = out.candidates[1].clone();
@@ -10184,5 +10167,17 @@ mod core_size {
         e.key(Key::ch('q', 0)).unwrap();
         e.key(Key::ch('q', 0)).unwrap();
         assert!(e.take_rerank_job().is_none(), "key yielding < 2 sentences must invalidate prior RerankJob");
+    }
+
+    #[test]
+    fn key_of_tone_returns_none_for_layouts_without_tone_keys() {
+        for mark in ['ˊ', 'ˇ', 'ˋ', '˙'] {
+            assert!(Layout::Standard.key_of_tone(mark).is_some());
+            assert!(Layout::Eten.key_of_tone(mark).is_some());
+            assert_eq!(Layout::Flypy.key_of_tone(mark), None);
+            assert_eq!(Layout::Pinyin.key_of_tone(mark), None);
+        }
+        assert_eq!(Layout::Standard.key_of_tone('ˇ'), Some('3'));
+        assert_eq!(Layout::Standard.key_of_tone('x'), None);
     }
 }

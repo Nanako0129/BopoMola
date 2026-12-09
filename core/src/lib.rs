@@ -108,7 +108,10 @@ pub type Syls = Vec<String>;
 /// Positions: a reading index below `core.readings.len()` is a core reading, one from there on a reading only the layer has; an entry position
 /// below `core.ents.len()` is a core entry, one from there on a layer entry. A core reading the layer replaces (`Layer::over`) keeps its index
 /// and answers with the layer's entries.
+static NEXT_LEXICON_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct Lexicon {
+    id: u64,
     pub max_len: usize,
     core: Arc<Core>,
     layer: Option<Layer>,
@@ -1081,7 +1084,21 @@ fn bit(bits: &[u64], p: usize) -> bool {
 impl Lexicon {
     /// The lexicon of a core alone (no layer).
     fn over(core: Arc<Core>) -> Lexicon {
-        Lexicon { max_len: core.max_len, manual: Arc::new(core.manual.clone()), core, layer: None, tol: OnceLock::new(), toneless: OnceLock::new() }
+        Lexicon {
+            id: NEXT_LEXICON_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            max_len: core.max_len,
+            manual: Arc::new(core.manual.clone()),
+            core,
+            layer: None,
+            tol: OnceLock::new(),
+            toneless: OnceLock::new(),
+        }
+    }
+
+    /// Unique instance identity of this lexicon (used by `PatternIndex` to reject lookups against another lexicon).
+    #[inline]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 
     /// This lexicon without its layer (the same core, shared; no rerank-protect rows).
@@ -1363,7 +1380,15 @@ impl Lexicon {
         if !new_names.is_empty() {
             l.syl_names = core.syl_names.iter().cloned().chain(new_names).collect();
         }
-        Ok(Lexicon { max_len, core: self.core.clone(), layer: Some(l), manual: Arc::new(manual), tol: OnceLock::new(), toneless: OnceLock::new() })
+        Ok(Lexicon {
+            id: NEXT_LEXICON_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            max_len,
+            core: self.core.clone(),
+            layer: Some(l),
+            manual: Arc::new(manual),
+            tol: OnceLock::new(),
+            toneless: OnceLock::new(),
+        })
     }
 
     /// How many entries the layer holds (0 without one), and of them how many are copies of core entries.

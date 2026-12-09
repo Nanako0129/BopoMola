@@ -18,7 +18,7 @@
 程式在 `core/src/pinyin/`：`segment`（切音節）、`zhuyin`（拼音轉無聲調注音）、`abbr`（簡拼）、`tolerant`（打錯字與未完成音節）、`decode`（`Frontend`）。
 
 - 正規化：去頭尾空白、轉小寫、`ü` 當 `v`，只留 a–z、`'` 與空白；`'` 與空白是強制分界。
-- 切法：每一段可以是完整音節、簡拼（只打聲母，`x`＝ㄒ；單打 `z`／`c`／`s` 也涵蓋 zh／ch／sh，`y` 是 ㄧ 或 ㄩ），或（只有最後一段）未完成音節。最長優先深度優先搜尋產生最多 64 種切法，依（音節數、簡拼數、未完成數）由小到大排；為了避免長句被多餘簡拼或母音拆音節（如 `ji+a`、`mi+an`）拖慢，過濾掉 `abbrs > best_abbrs` 與 `n > (best_n > 4 ? best_n : best_n + 1)` 的切法，長句（`n >= 7`）上限取前 2 種、短句取前 8 種（`SEGMENTATIONS`），並以 `BEAM`（32）執行純 n-gram 模式解碼。`PatternIndex` 採平鋪 CSR（`by_toneless` 精準無聲調索引＋`by_first` 壓縮首碼索引）並在載入 LM 時預熱，`PinyinState` 維護組字生命週期內的區段與前綴 DP 快取（`PatternDecodeCache`）與前綴詞快取；在 29 句冒煙句（590 鍵）release 建置實測每鍵平均約 `0.42 ms`、p95 約 `1.14 ms`、最大 `1.86 ms`（含第 1 鍵 `0.76 ms`；同批 29 句小鶴雙拼 404 鍵為平均 `2.10 ms`、p95 `5.76 ms`、最大 `8.63 ms`）。
+- 切法：每一段可以是完整音節、簡拼（只打聲母，`x`＝ㄒ；單打 `z`／`c`／`s` 也涵蓋 zh／ch／sh，`y` 是 ㄧ 或 ㄩ），或（只有最後一段）未完成音節。最長優先深度優先搜尋最多產生 2,000 種切法（`MAX_GENERATED`），先依音節數取前 64 種（`SEGMENTATIONS_RANKED`）交給前端依（音節數、簡拼數、未完成數）由小到大排；為了避免長句被多餘簡拼或母音拆音節（如 `ji+a`、`mi+an`）拖慢，過濾掉 `abbrs > best_abbrs` 與 `n > (best_n > 4 ? best_n : best_n + 1)` 的切法，長句（`n >= 7`）上限取前 2 種、短句取前 8 種（`SEGMENTATIONS`），並以 `BEAM`（32）執行純 n-gram 模式解碼。`PatternIndex` 採平鋪 CSR（`by_toneless` 精準無聲調索引＋`by_first` 壓縮首碼索引）並在載入 LM 時預熱，`PinyinState` 維護組字生命週期內的區段與前綴 DP 快取（`PatternDecodeCache`）與前綴詞快取；在 29 句冒煙句（590 鍵）release 建置實測每鍵平均約 `0.42 ms`、p95 約 `1.14 ms`、最大 `1.86 ms`（含第 1 鍵 `0.76 ms`；同批 29 句小鶴雙拼 404 鍵為平均 `2.10 ms`、p95 `5.76 ms`、最大 `8.63 ms`）。
 - 每段的單位（`crate::pattern::Unit`）：
   - 完整音節：本身罰 0，加上內建容錯替代音（聲母 z/zh、c/ch、s/sh 罰 2.75，n/l、f/h 罰 2.0；韻母 in/ing、en/eng、an/ang 罰 1.5；聲母、韻母各最多一條，可疊加）。
   - 最後一段：不是完整音節的（如 `zhon`）讀成以它開頭的音節，罰 0.5；本身是完整音節的（如 `qi`）延長成更長的音節罰 2.5；缺介音（如 `ha` → `hua…`）再加 1.0。
@@ -71,4 +71,4 @@
   - `Engine::refresh()` 轉發至 `pinyin_refresh_current()`，確保組字中切換 `set_rerank`、`set_rerank_level`、`set_demote`、`set_profile` 等設定立即重算並重建／撤銷重排工作。
   - `Engine::page(delta)` 保留 `delta != -1 && delta != 1` 驗證（C ABI 回 2）。
   - `effective_fuzzy_for(Layout::Pinyin, _)` 回傳 `0`（漢語拼音使用內建 `tolerant.rs` 容錯，不讀注音的 `fuzzyFlags`）。
-- **選字記憶（`learning.tsv`）**：沿用既有的五欄格式與隱私閘門；寫入詞庫實際帶聲調注音讀音，透過 `Learner::by_first` 與 `matching_readings` 讓完整拼音、簡拼、容錯與注音共用紀錄。前文鍵為 `record_key(context_key(before), None)`，單字僅於滿 2 個漢字前文下學習。
+- **選字記憶（`learning.tsv`）**：沿用既有的五欄格式與隱私閘門；寫入詞庫實際帶聲調注音讀音，透過 `Learner::by_first` 與 `matching_readings` 讓完整拼音、簡拼、容錯與注音共用紀錄。前文鍵為 `record_key(context_key(before), None)`，單字僅於滿 2 個漢字前文下學習。句首例外：因拼音輸入無後續帶調注音音節，句首一律以 `^>$` 讀寫，不會直接查到注音以 `^><下一音節>` 寫下的句首紀錄（全域化 `*`、句尾 `^>$` 與漢字前文紀錄皆互通）。

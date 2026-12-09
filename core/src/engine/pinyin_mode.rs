@@ -4,12 +4,12 @@
 //! BopoMola's `Layout` system with asynchronous TinyLM reranking (`rerank_take` / `rerank_apply`)
 //! and `dispatch_flypy`-parity Mac / Windows MS punctuation rules.
 use super::{
-    colloquial, last_chars, option_char, Engine, EngineError, JobWord, Key, KeyKind, Output, PathWord, RerankJob, ResetMode, Stretch,
+    colloquial, last_chars, option_char, Engine, EngineError, JobWord, Key, KeyKind, Output, PathWord, PatternWord, RerankJob, ResetMode, Stretch,
     MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, MS_CTRL_PUNCT, MS_CTRL_SHIFT_PUNCT, PAGE_SIZE, SENTINEL, TOPK,
 };
 use crate::learn::{context_key, record_key};
 use crate::lm::{PatternDecodeCache, SinitLayer};
-use crate::pattern::{PatternIndex, Unit, UnitKey, MAX_PATTERN_LEN};
+use crate::pattern::{PatternIndex, UnitKey, MAX_PATTERN_LEN};
 use crate::pinyin::decode::{normalize, piece_byte_spans, Frontend, PrefixWordReading};
 use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -26,40 +26,39 @@ pub const PINYIN_MAX_LETTERS: usize = 48;
 
 /// Decoding metadata kept on a whole-line sentence candidate so picking sentence 2..=4 (or a
 /// reranked sentence promoted from the `<= TOPK` pool) can diff its words against sentence 1
-/// and resolve their toned Bopomofo lexicon readings. Holds input text: no `Debug`.
+/// using the exact winning toned Bopomofo lexicon readings. Holds input text: no `Debug`.
 #[derive(Clone)]
 pub(super) struct SentenceData {
-    pub(super) units: Vec<Unit>,
-    pub(super) words: Vec<(String, f64, f64, usize)>,
+    pub(super) words: Vec<PatternWord>,
     pub(super) byte_spans: Vec<(usize, usize)>,
 }
 
 impl SentenceData {
-    /// Expands `words` into `(b_start, b_end, u_start, u_end, word, prefix_text)`.
-    fn spans(&self) -> Vec<(usize, usize, usize, usize, &str, String)> {
+    /// Expands `words` into `(b_start, b_end, word, reading, prefix_text)`.
+    fn spans(&self) -> Vec<(usize, usize, &str, &[String], String)> {
         let mut out = Vec::with_capacity(self.words.len());
         let mut u = 0usize;
         let mut prefix = String::new();
-        for (w, _, _, n) in &self.words {
-            if *n == 0 || u + *n > self.byte_spans.len() {
+        for pw in &self.words {
+            if pw.syllables == 0 || u + pw.syllables > self.byte_spans.len() {
                 break;
             }
             let b_start = self.byte_spans[u].0;
-            let b_end = self.byte_spans[u + *n - 1].1;
-            out.push((b_start, b_end, u, u + *n, w.as_str(), prefix.clone()));
-            prefix.push_str(w);
-            u += *n;
+            let b_end = self.byte_spans[u + pw.syllables - 1].1;
+            out.push((b_start, b_end, pw.word.as_str(), pw.reading.as_slice(), prefix.clone()));
+            prefix.push_str(&pw.word);
+            u += pw.syllables;
         }
         out
     }
 
-    /// `(unit_count, byte_end, word)` of the sentence's first word, if any.
-    fn first_word(&self) -> Option<(usize, usize, &str)> {
-        let (w, _, _, n) = self.words.first()?;
-        if *n == 0 || *n > self.byte_spans.len() {
+    /// `(byte_end, word, reading)` of the sentence's first word, if any.
+    fn first_word(&self) -> Option<(usize, &str, &[String])> {
+        let pw = self.words.first()?;
+        if pw.syllables == 0 || pw.syllables > self.byte_spans.len() {
             return None;
         }
-        Some((*n, self.byte_spans[*n - 1].1, w.as_str()))
+        Some((self.byte_spans[pw.syllables - 1].1, pw.word.as_str(), pw.reading.as_slice()))
     }
 }
 
@@ -116,9 +115,15 @@ pub(super) struct PinyinState {
     cands: Vec<Cand>,
     /// Highlighted candidate in `cands` (0 when empty).
     pub(super) sel: usize,
-    /// Left context captured when the composition began (`Engine::left_full`, or `Engine::left` if empty), so picking a prefix word
-    /// can build `base + picked` as the context for the remaining letters.
+    /// Latched candidate orientation when `cands` opened (empty -> non-empty); kept until `cands` closes.
+    cand_vertical: bool,
+    /// Latched key scheme (`key_scheme == 1`) when `cands` opened; kept through the window-closing key.
+    cand_ms: bool,
+    /// Full left context for learning keys captured when the composition began (`Engine::left`), so picking a prefix word
+    /// can build `base + picked` without TinyLM's `left_len` truncation affecting learning keys.
     base: String,
+    /// Extended left context for TinyLM rerank jobs captured when the composition began (`Engine::left_full`, or `Engine::left` if empty).
+    base_full: String,
     /// Pending learning steps from non-first picks in this composition; committed on commit, dropped on Esc, reset,
     /// `set_learning(false)`, `learning_clear()`, or Backspace deleting into the picked word.
     pending: Vec<PendingStep>,
@@ -182,7 +187,10 @@ impl PinyinState {
         self.prefix_words.clear();
         self.cands.clear();
         self.sel = 0;
+        self.cand_vertical = false;
+        self.cand_ms = false;
         self.base.clear();
+        self.base_full.clear();
         self.pending.clear();
         self.clear_cache();
     }
@@ -225,7 +233,7 @@ impl Engine {
             let first = st.sel / PAGE_SIZE * PAGE_SIZE;
             let end = (first + PAGE_SIZE).min(st.cands.len());
             let list = st.cands[first..end].iter().map(|c| c.text.clone()).collect();
-            (list, Some(st.sel - first), first as u32, st.cands.len() as u32, self.cand_vertical as u32)
+            (list, Some(st.sel - first), first as u32, st.cands.len() as u32, st.cand_vertical as u32)
         };
         Output {
             handled,
@@ -265,6 +273,8 @@ impl Engine {
             st.prefix_words.clear();
             st.cands.clear();
             st.sel = 0;
+            st.cand_vertical = false;
+            st.cand_ms = false;
         } else {
             self.pinyin_refresh(&mut st);
         }
@@ -327,7 +337,8 @@ impl Engine {
         }
 
         if is_char && m == 0 && k.ch.is_ascii_lowercase() {
-            st.base = if self.left_full.is_empty() { self.left.clone() } else { self.left_full.clone() };
+            st.base = self.left.clone();
+            st.base_full = if self.left_full.is_empty() { self.left.clone() } else { self.left_full.clone() };
             st.letters.push(k.ch);
             self.pinyin_refresh(st);
             return (true, String::new());
@@ -347,12 +358,13 @@ impl Engine {
     fn pinyin_composing_key(&mut self, st: &mut PinyinState, k: Key) -> (bool, String) {
         let m = k.modifiers;
         let is_char = k.kind == KeyKind::Char;
-        let ms = self.key_scheme == 1;
+        // While a candidate window is open, keep the key scheme it opened with through the window-closing key (shanjie.h).
+        let ms = if st.cands.is_empty() { self.key_scheme == 1 } else { st.cand_ms };
         let eaten = (true, String::new());
 
         // PageUp / PageDown work only when a vertical candidate window is open without modifiers.
         if matches!(k.kind, KeyKind::PageUp | KeyKind::PageDown) {
-            if !(m == 0 && self.cand_vertical && !st.cands.is_empty()) {
+            if !(m == 0 && st.cand_vertical && !st.cands.is_empty()) {
                 return (false, String::new());
             }
             if k.kind == KeyKind::PageUp {
@@ -527,24 +539,24 @@ impl Engine {
                         let picked_spans = picked_data.spans();
                         let mut teaches = Vec::new();
                         let mut halves = Vec::new();
-                        for &(bs, be, us, ue, word, ref pref) in &picked_spans {
-                            if top_spans.iter().any(|&(tbs, tbe, _, _, tw, _)| tbs == bs && tbe == be && tw == word) {
+                        for &(bs, be, word, reading, ref pref) in &picked_spans {
+                            if top_spans.iter().any(|&(tbs, tbe, tw, _, _)| tbs == bs && tbe == be && tw == word) {
                                 continue;
                             }
-                            let before = format!("{base_before}{pref}");
-                            let ctx = record_key(context_key(&before), None);
-                            if let Some(reading) = self.resolve_pattern_reading(&picked_data.units[us..ue], word, &before) {
-                                teaches.push((ctx, reading, word.to_string()));
+                            if !reading.is_empty() {
+                                let before = format!("{base_before}{pref}");
+                                let ctx = record_key(context_key(&before), None);
+                                teaches.push((ctx, reading.to_vec(), word.to_string()));
                             }
                         }
-                        for &(bs, be, us, ue, word, ref pref) in &top_spans {
-                            if picked_spans.iter().any(|&(pbs, pbe, _, _, pw, _)| pbs == bs && pbe == be && pw == word) {
+                        for &(bs, be, word, reading, ref pref) in &top_spans {
+                            if picked_spans.iter().any(|&(pbs, pbe, pw, _, _)| pbs == bs && pbe == be && pw == word) {
                                 continue;
                             }
-                            let before = format!("{base_before}{pref}");
-                            let ctx = record_key(context_key(&before), None);
-                            if let Some(reading) = self.resolve_pattern_reading(&top_data.units[us..ue], word, &before) {
-                                halves.push((ctx, reading, word.to_string()));
+                            if !reading.is_empty() {
+                                let before = format!("{base_before}{pref}");
+                                let ctx = record_key(context_key(&before), None);
+                                halves.push((ctx, reading.to_vec(), word.to_string()));
                             }
                         }
                         if !teaches.is_empty() || !halves.is_empty() {
@@ -561,15 +573,15 @@ impl Engine {
                 let same_as_top = top_sentence
                     .as_ref()
                     .and_then(SentenceData::first_word)
-                    .is_some_and(|(_, b_end, w)| w == c.text && b_end == letters);
+                    .is_some_and(|(b_end, w, _)| w == c.text && b_end == letters);
                 if !same_as_top && self.learning {
                     let before = format!("{}{}", st.base, st.picked);
                     let ctx = record_key(context_key(&before), None);
                     let mut halves = Vec::new();
                     if let Some(ref top_data) = top_sentence {
-                        if let Some((u_end, _, tw)) = top_data.first_word() {
-                            if let Some(t_reading) = self.resolve_pattern_reading(&top_data.units[..u_end], tw, &before) {
-                                halves.push((ctx.clone(), t_reading, tw.to_string()));
+                        if let Some((_, tw, t_reading)) = top_data.first_word() {
+                            if !t_reading.is_empty() {
+                                halves.push((ctx.clone(), t_reading.to_vec(), tw.to_string()));
                             }
                         }
                     }
@@ -609,6 +621,9 @@ impl Engine {
         }
         let today = self.today();
         let _ = catch_unwind(AssertUnwindSafe(|| {
+            if std::mem::take(&mut self.learn_panic) {
+                panic!("injected learning panic");
+            }
             let mut touched = Vec::new();
             for step in &steps {
                 for (ctx, reading, word) in &step.halves {
@@ -649,6 +664,7 @@ impl Engine {
     /// `st.prefix_words`, builds `st.cands`, sets `self.path`, and enqueues an asynchronous `RerankJob`
     /// when `self.jobs_on()`, `rerank_pool.len() >= 2`, and the learning guard does not hold top-1.
     fn pinyin_refresh(&mut self, st: &mut PinyinState) {
+        let was_open = !st.cands.is_empty();
         self.invalidate();
         self.path.clear();
         st.rerank_pool.clear();
@@ -656,9 +672,15 @@ impl Engine {
         st.cands.clear();
         st.sel = 0;
         if st.letters.is_empty() {
+            st.cand_vertical = false;
+            st.cand_ms = false;
             return;
         }
-        let Some(index) = self.pattern_index() else { return };
+        let Some(index) = self.pattern_index() else {
+            st.cand_vertical = false;
+            st.cand_ms = false;
+            return;
+        };
         let front = match st.front.take() {
             Some((i, f)) if Arc::ptr_eq(&i, &index) => f,
             _ => Frontend::new(&index, PINYIN_K, false),
@@ -683,7 +705,6 @@ impl Engine {
             st.rerank_pool.push((
                 d.text,
                 SentenceData {
-                    units: d.units,
                     words: d.words,
                     byte_spans: d.byte_spans,
                 },
@@ -718,19 +739,26 @@ impl Engine {
         }
         st.front = Some((index, front));
         st.rebuild_cands();
+        if st.cands.is_empty() {
+            st.cand_vertical = false;
+            st.cand_ms = false;
+        } else if !was_open {
+            st.cand_vertical = self.cand_vertical;
+            st.cand_ms = self.key_scheme == 1;
+        }
 
         // Populate `self.path` from `rerank_pool[0]` so `RerankJob` `holds` and `apply_rerank` work identically.
         if let Some((_, first_data)) = st.rerank_pool.first() {
             self.path = first_data
                 .words
                 .iter()
-                .map(|(w, lp, delta, n)| PathWord {
-                    word: w.clone(),
-                    lp: *lp,
+                .map(|pw| PathWord {
+                    word: pw.word.clone(),
+                    lp: pw.lp,
                     sinit: false,
                     is_punct: false,
-                    delta: *delta,
-                    syllables: *n,
+                    delta: pw.delta,
+                    syllables: pw.syllables,
                     mixed: false,
                 })
                 .collect();
@@ -748,11 +776,11 @@ impl Engine {
                     .map(|(_, data)| {
                         data.words
                             .iter()
-                            .map(|(w, lp, delta, sy)| (w.clone(), *lp, *delta, *sy, false, false))
+                            .map(|pw| (pw.word.clone(), pw.lp, pw.delta, pw.syllables, false, false))
                             .collect()
                     })
                     .collect();
-                let raw_left = format!("{}{}", st.base, st.picked);
+                let raw_left = format!("{}{}", st.base_full, st.picked);
                 let job_left = match model.left_len() {
                     Some(l) => last_chars(&raw_left, l),
                     None => {
@@ -813,14 +841,71 @@ impl Engine {
         })
     }
 
-    /// `reset` in `Layout::Pinyin`: `Commit` and `CommitFinished` commit the picked text and raw letters (what Enter sends),
-    /// `Discard` commits nothing; the composition is cleared either way.
+    /// What `ResetMode::CommitFinished` (mode 2) commits: drops the trailing unfinished pinyin syllable
+    /// (when the last piece of the best segmentation is a partial tail, or when the trailing run cannot
+    /// form any complete syllable/abbreviation) and commits the remaining picked text + finished letters.
+    fn pinyin_finished_text(&mut self, st: &mut PinyinState) -> String {
+        if st.letters.is_empty() {
+            return st.picked.clone();
+        }
+        let finished_letters: &str = if let Some(index) = self.pattern_index() {
+            let front = match st.front.take() {
+                Some((i, f)) if Arc::ptr_eq(&i, &index) => f,
+                _ => Frontend::new(&index, PINYIN_K, false),
+            };
+            let norm = normalize(&st.letters);
+            let ranked = front.ranked_norm(&index, &norm);
+            let cut_end = if let Some((pieces, _)) = ranked.first() {
+                if let Some(last) = pieces.last() {
+                    if !front.is_finished_piece(&index, last) {
+                        let spans = piece_byte_spans(&st.letters, pieces);
+                        spans.last().map(|&(start, _)| start)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                // No valid segmentation: drop the trailing separator-free run if it cannot start/form a finished syllable.
+                let last_sep = st.letters.rfind('\'').map_or(0, |p| p + 1);
+                let tail = &st.letters[last_sep..];
+                if !tail.is_empty() && !front.is_finished_piece(&index, tail) {
+                    Some(last_sep)
+                } else {
+                    None
+                }
+            };
+            st.front = Some((index, front));
+            match cut_end {
+                Some(end) => st.letters[..end].trim_end_matches('\''),
+                None => st.letters.as_str(),
+            }
+        } else {
+            // Lexicon-only (no PatternIndex): check whether the trailing separator-free run is a known pinyin syllable or abbr.
+            let last_sep = st.letters.rfind('\'').map_or(0, |p| p + 1);
+            let tail = &st.letters[last_sep..];
+            if !tail.is_empty()
+                && crate::pinyin::zhuyin::to_zhuyin(tail).is_none()
+                && crate::pinyin::abbr::abbr_symbols(tail).is_none()
+            {
+                st.letters[..last_sep].trim_end_matches('\'')
+            } else {
+                st.letters.as_str()
+            }
+        };
+        format!("{}{}", st.picked, finished_letters)
+    }
+
+    /// `reset` in `Layout::Pinyin`: `Commit` (mode 0) commits the picked text and all raw letters (what Enter sends),
+    /// `Discard` (mode 1) commits nothing, and `CommitFinished` (mode 2) drops a trailing unfinished pinyin syllable
+    /// before committing the remaining picked text and raw letters; the composition is cleared either way.
     pub(super) fn pinyin_reset(&mut self, mode: ResetMode) -> Output {
         self.with_pinyin(|e, st| {
-            let text = if mode == ResetMode::Discard {
-                String::new()
-            } else {
-                Self::pinyin_raw_text(st)
+            let text = match mode {
+                ResetMode::Commit => Self::pinyin_raw_text(st),
+                ResetMode::Discard => String::new(),
+                ResetMode::CommitFinished => e.pinyin_finished_text(st),
             };
             e.pinyin_done(st);
             (true, text)

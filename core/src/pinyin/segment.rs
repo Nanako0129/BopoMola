@@ -24,7 +24,7 @@ pub fn segmentations(input: &str, is_syl: &dyn Fn(&str) -> bool, limit: usize) -
 /// `segmentations`, where the last piece of the whole input may also be a run that `is_tail` accepts (an unfinished syllable while
 /// typing, docs/spec/pinyin.md §2); every other piece must satisfy `is_syl`. Same order and limits as `segmentations`.
 pub fn segmentations_tail(input: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> bool, limit: usize) -> Vec<Vec<String>> {
-    let runs: Vec<&str> = input.split(|c| c == '\'' || c == ' ').filter(|s| !s.is_empty()).collect();
+    let runs: Vec<&str> = input.split(|c: char| c == '\'' || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
     if runs.is_empty() {
         return vec![];
     }
@@ -40,6 +40,13 @@ pub fn segmentations_tail(input: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &
     }
     let mut out: Vec<Vec<String>> = vec![vec![]];
     for cuts in per_run {
+        if cuts.len() == 1 {
+            let only = &cuts[0];
+            for a in &mut out {
+                a.extend(only.iter().cloned());
+            }
+            continue;
+        }
         let mut next: Vec<Vec<String>> = Vec::new();
         for a in &out {
             for b in &cuts {
@@ -68,8 +75,14 @@ fn cut_run(run: &str, is_syl: &dyn Fn(&str) -> bool, is_tail: &dyn Fn(&str) -> b
     // Precompute ok_tab[i][l] once so `reach` and `dfs` never re-evaluate `is_syl` / `is_tail`.
     let mut ok_tab = vec![[false; MAX_SYLLABLE + 1]; n];
     for i in 0..n {
+        if !run.is_char_boundary(i) {
+            continue;
+        }
         let max_l = MAX_SYLLABLE.min(n - i);
         for l in 1..=max_l {
+            if !run.is_char_boundary(i + l) {
+                continue;
+            }
             let piece = &run[i..i + l];
             ok_tab[i][l] = is_syl(piece) || (i + l == n && is_tail(piece));
         }
@@ -183,5 +196,17 @@ mod tests {
         assert!(seg(&s, 10).is_empty());
         let t = "nanan".repeat(12);
         assert!(!seg(&t, 5).is_empty());
+    }
+
+    #[test]
+    fn unicode_whitespace_and_non_ascii_and_long_unique_runs() {
+        assert_eq!(seg("ni\u{3000}hao", 10), seg("ni hao", 10));
+        assert_eq!(seg("ni\thao\nwo", 10), seg("ni hao wo", 10));
+        assert!(seg("ni你hao", 10).is_empty());
+        // 1,000 space-separated unique-cut runs append in-place in linear time without quadratic cloning.
+        let many = vec!["hao"; 1000].join(" ");
+        let got = seg(&many, 10);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].len(), 1000);
     }
 }
