@@ -444,12 +444,21 @@ jobs:
           "$dumpbin" -nologo -exports target/release/shanjie_tip.dll > exports-crlf.txt
           tr -d '\r' < exports-crlf.txt > exports.txt
           cat exports.txt
-          grep -q DllGetClassObject exports.txt || { echo "error: the export table was not read" >&2; exit 1; }
-          # An export name ends its line; the "Dump of file ...shanjie_tip.dll" header does not match (".dll" follows).
-          if grep -iE '[[:space:]]shanjie_[A-Za-z0-9_]*$' exports.txt; then
-            echo "error: the DLL exports core symbols" >&2
-            exit 1
-          fi
+          awk '
+            /^[[:space:]]*[0-9]+[[:space:]]+[0-9A-Fa-f]+[[:space:]]+[0-9A-Fa-f]+[[:space:]]+[^[:space:]]+/ {
+              sym = $4
+              seen[sym] = 1
+              if (sym ~ /^_Dll.*@[0-9]+$/) { print "error: decorated stdcall export:", sym > "/dev/stderr"; bad = 1 }
+              if (tolower(sym) ~ /^shanjie_/) { print "error: core symbol export:", sym > "/dev/stderr"; bad = 1 }
+            }
+            END {
+              req[1]="DllGetClassObject"; req[2]="DllCanUnloadNow"; req[3]="DllRegisterServer"; req[4]="DllUnregisterServer"
+              for (i=1; i<=4; i++) {
+                if (!seen[req[i]]) { print "error: missing exact COM export:", req[i] > "/dev/stderr"; bad = 1 }
+              }
+              exit bad
+            }
+          ' exports.txt
           cargo tree --locked -p shanjie-tip -e normal > tree.txt
           cat tree.txt
           grep -q 'shanjie-win-proto v' tree.txt || { echo "error: cargo tree printed no dependencies" >&2; exit 1; }
@@ -461,6 +470,73 @@ jobs:
 
       - name: Windows client, host, settings and setup tests (release)
         run: cargo test --release --locked -p shanjie-win-proto -p shanjie-tip -p shanjie-host -p shanjie-settings -p shanjie-setup-ui -p shanjie-maintain -p shanjie-setup
+
+      # Issue #323: 32-bit WOW64 shanjie-tip (i686-pc-windows-msvc) build, PE/SafeSEH/export checks, and native WOW64 unit tests.
+      - name: 32-bit WOW64 shanjie-tip (i686-pc-windows-msvc)
+        run: |
+          set -euo pipefail
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          x86_crt="$("$vswhere" -latest -products '*' -find 'VC/Tools/MSVC/**/lib/x86/libcmt.lib')"
+          x86_crt="${x86_crt%%$'\n'*}"
+          x86_crt="${x86_crt%$'\r'}"
+          test -n "$x86_crt" || { echo "error: MSVC x86 libcmt.lib not found on runner" >&2; exit 1; }
+          cargo build --release --locked --target i686-pc-windows-msvc -p shanjie-tip --features timing
+          cargo build --release --locked --target i686-pc-windows-msvc -p shanjie-tip
+          found="$("$vswhere" -latest -products '*' -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe')"
+          first="${found%%$'\n'*}"
+          first="${first%$'\r'}"
+          test -n "$first"
+          dumpbin="$(cygpath -u "$first")"
+          dll32="target/i686-pc-windows-msvc/release/shanjie_tip.dll"
+          "$dumpbin" -nologo -headers "$dll32" | tr -d '\r' > headers32.txt
+          grep -qiE '^[[:space:]]*14C[[:space:]]+machine' headers32.txt || { echo "error: $dll32 is not 14C (x86) machine" >&2; exit 1; }
+          grep -qi 'Dynamic base' headers32.txt || { echo "error: $dll32 lacks /DYNAMICBASE" >&2; exit 1; }
+          grep -qi 'NX compatible' headers32.txt || { echo "error: $dll32 lacks /NXCOMPAT" >&2; exit 1; }
+          if grep -qi 'No structured exception handler' headers32.txt; then
+            echo "error: $dll32 has IMAGE_DLLCHARACTERISTICS_NO_SEH" >&2
+            exit 1
+          fi
+          "$dumpbin" -nologo -loadconfig "$dll32" | tr -d '\r' > loadcfg32.txt
+          awk '
+            /^[[:space:]]*[0-9A-Fa-f]*[1-9A-Fa-f][0-9A-Fa-f]*[[:space:]]+Safe Exception Handler Count/ { ok = 1 }
+            END { if (!ok) { print "error: i686 shanjie_tip.dll lacks non-empty SafeSEH table" > "/dev/stderr"; exit 1 } }
+          ' loadcfg32.txt
+          "$dumpbin" -nologo -dependents "$dll32" | tr -d '\r' > deps32.txt
+          cat deps32.txt
+          grep -qi 'kernel32\.dll' deps32.txt || { echo "error: no imports listed for $dll32" >&2; exit 1; }
+          grep -qi 'd2d1\.dll' deps32.txt || { echo "error: $dll32 does not import d2d1.dll" >&2; exit 1; }
+          grep -qi 'dwrite\.dll' deps32.txt || { echo "error: $dll32 does not import dwrite.dll" >&2; exit 1; }
+          if grep -iE 'vcruntime|msvcp|ucrtbase|api-ms-win-crt|comctl32\.dll' deps32.txt; then
+            echo "error: $dll32 imports a CRT or forbidden UI DLL" >&2
+            exit 1
+          fi
+          "$dumpbin" -nologo -imports "$dll32" | tr -d '\r' > imports32.txt
+          if grep -qi 'delay load' imports32.txt; then
+            echo "error: $dll32 has delay-loaded imports" >&2
+            exit 1
+          fi
+          if grep -qiE 'ShellExecute(Ex)?[AW]' imports32.txt; then
+            echo "error: $dll32 imports forbidden ShellExecute*" >&2
+            exit 1
+          fi
+          "$dumpbin" -nologo -exports "$dll32" | tr -d '\r' > exports32.txt
+          cat exports32.txt
+          awk '
+            /^[[:space:]]*[0-9]+[[:space:]]+[0-9A-Fa-f]+[[:space:]]+[0-9A-Fa-f]+[[:space:]]+[^[:space:]]+/ {
+              sym = $4
+              seen[sym] = 1
+              if (sym ~ /^_Dll.*@[0-9]+$/) { print "error: decorated stdcall export:", sym > "/dev/stderr"; bad = 1 }
+              if (tolower(sym) ~ /^shanjie_/) { print "error: core symbol export:", sym > "/dev/stderr"; bad = 1 }
+            }
+            END {
+              req[1]="DllGetClassObject"; req[2]="DllCanUnloadNow"; req[3]="DllRegisterServer"; req[4]="DllUnregisterServer"
+              for (i=1; i<=4; i++) {
+                if (!seen[req[i]]) { print "error: missing exact COM export:", req[i] > "/dev/stderr"; bad = 1 }
+              }
+              exit bad
+            }
+          ' exports32.txt
+          cargo test --release --locked --target i686-pc-windows-msvc -p shanjie-tip --lib -- --test-threads=1
 
       # WIN-W10 / WIN-W11: ARM64 preflight (MSVC ARM64 static CRT) + build and dumpbin verification of the 5 shipping crates.
       - name: ARM64 Windows binaries (aarch64-pc-windows-msvc)
@@ -510,11 +586,21 @@ jobs:
           grep -qi 'd2d1\.dll' deps-tip.txt || { echo "error: arm64 shanjie_tip.dll does not import d2d1.dll" >&2; exit 1; }
           grep -qi 'dwrite\.dll' deps-tip.txt || { echo "error: arm64 shanjie_tip.dll does not import dwrite.dll" >&2; exit 1; }
           "$dumpbin" -nologo -exports "$arm64_dir/shanjie_tip.dll" | tr -d '\r' > exports-tip.txt
-          grep -q DllGetClassObject exports-tip.txt || { echo "error: arm64 shanjie_tip.dll export table missing DllGetClassObject" >&2; exit 1; }
-          if grep -iE '[[:space:]]shanjie_[A-Za-z0-9_]*$' exports-tip.txt; then
-            echo "error: arm64 shanjie_tip.dll exports core symbols" >&2
-            exit 1
-          fi
+          awk '
+            /^[[:space:]]*[0-9]+[[:space:]]+[0-9A-Fa-f]+[[:space:]]+[0-9A-Fa-f]+[[:space:]]+[^[:space:]]+/ {
+              sym = $4
+              seen[sym] = 1
+              if (sym ~ /^_Dll.*@[0-9]+$/) { print "error: decorated stdcall export:", sym > "/dev/stderr"; bad = 1 }
+              if (tolower(sym) ~ /^shanjie_/) { print "error: core symbol export:", sym > "/dev/stderr"; bad = 1 }
+            }
+            END {
+              req[1]="DllGetClassObject"; req[2]="DllCanUnloadNow"; req[3]="DllRegisterServer"; req[4]="DllUnregisterServer"
+              for (i=1; i<=4; i++) {
+                if (!seen[req[i]]) { print "error: missing exact COM export:", req[i] > "/dev/stderr"; bad = 1 }
+              }
+              exit bad
+            }
+          ' exports-tip.txt
           "$dumpbin" -nologo -dependents "$arm64_dir/installer_ca.dll" | tr -d '\r' > deps-ca.txt
           awk 'tolower($0) ~ /^[[:space:]]+[^[:space:]]+\.dll$/ { dll = tolower($1); if (dll !~ /^(msi|kernel32|user32|advapi32|imm32|ntdll)\.dll$/ && dll !~ /^api-ms-win-/) { print "disallowed import:", dll; bad=1 } } END { exit bad }' deps-ca.txt
           "$dumpbin" -nologo -exports "$arm64_dir/installer_ca.dll" | tr -d '\r' > exports-ca.txt
@@ -609,6 +695,16 @@ jobs:
         with:
           toolchain: 1.97.1
 
+      - name: Preflight and target for x64 (i686 WOW64 TIP)
+        if: matrix.arch == 'x64'
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $x86Crt = @(& $vswhere -latest -products '*' -find 'VC/Tools/MSVC/**/lib/x86/libcmt.lib') | Select-Object -First 1
+          if (-not $x86Crt) { throw 'MSVC x86 libcmt.lib not found on runner' }
+          Write-Host "Found MSVC x86 CRT: $x86Crt"
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Preflight and target for arm64
         if: matrix.arch == 'arm64'
         run: |
@@ -632,6 +728,8 @@ jobs:
         if: matrix.arch == 'x64'
         run: |
           cargo test --release --locked --target-dir build/msi/a/cargo -p shanjie-win-proto -p shanjie-host -p shanjie-tip -p shanjie-settings -p shanjie-setup-ui -p shanjie-maintain --features release-ids
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target-dir build/msi/a/cargo --target i686-pc-windows-msvc -p shanjie-tip --features release-ids --lib -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --locked --target-dir build/msi/a/cargo -p shanjie-installer-ca
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -660,7 +758,12 @@ jobs:
           $env:SHANJIE_VERSION = $c
           ./scripts/windows/build-msi.ps1 msi -Arch $env:ARCH -Bin build/msi/c/bin -Variant A -Out "build/msi/out/bopomola-$c-$env:ARCH-test-upgrade.msi"
           # U7 tells A's files from C's by these hashes.
-          foreach ($f in 'shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe') {
+          $diffFiles = if ($env:ARCH -eq 'x64') {
+            @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
+          } else {
+            @('shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
+          }
+          foreach ($f in $diffFiles) {
             $ha = (Get-FileHash -Algorithm SHA256 "build/msi/a/bin/$f").Hash.ToLowerInvariant()
             $hc = (Get-FileHash -Algorithm SHA256 "build/msi/c/bin/$f").Hash.ToLowerInvariant()
             Write-Host "$f  A $ha  C $hc"
@@ -735,6 +838,31 @@ jobs:
                Find = '<WixVariable Id="WixUIBannerBmp" Value="$(var.Repo)\windows\installer\assets\banner.bmp" />'
                With = '<WixVariable Id="WixUIBannerBmp" Value="$(var.Repo)\windows\installer\assets\dialog.bmp" />' }
           )
+          if ($env:ARCH -eq 'x64') {
+            $broken += @(
+              @{ Name = 'missing-tip32'; Area = 'FAIL [Files]'; Marker = 'missing shanjie_tip32.dll'
+                 Find = '<Component Id="CTipDll32" Directory="InstallDir" Guid="*" Win64="yes"><File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" /></Component>'
+                 With = '' },
+              @{ Name = 'wrong-arch-tip32'; Areas = @('FAIL [Arch]', 'FAIL [Binaries]'); Marker = "PE machine is '8664', expected '14C'"
+                 Find = '<File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" />'
+                 With = '<File Id="FTipDll32" Name="shanjie_tip32.dll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" />' },
+              @{ Name = 'tip32-imports-winhttp'; Areas = @('FAIL [Binaries]', 'FAIL [Arch]'); Marker = 'shanjie_tip32.dll imports forbidden network DLL winhttp.dll'
+                 Find = '<File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" />'
+                 With = '<File Id="FTipDll32" Name="shanjie_tip32.dll" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes" />' },
+              @{ Name = 'register32-ignores-failure'; Area = 'FAIL [CustomAction Register32]'; Marker = 'Return is ignore'
+                 Find = '/s &quot;[#FTipDll32]&quot;" Execute="deferred" Impersonate="no" Return="check" />'
+                 With = '/s &quot;[#FTipDll32]&quot;" Execute="deferred" Impersonate="no" Return="ignore" />' },
+              @{ Name = 'register32-uses-system64'; Area = 'FAIL [CustomAction Register32]'; Marker = 'ExeCommand is "[System64Folder]regsvr32.exe"'
+                 Find = 'Id="Register32" Directory="InstallDir" ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot;'
+                 With = 'Id="Register32" Directory="InstallDir" ExeCommand="&quot;[System64Folder]regsvr32.exe&quot;' }
+            )
+          } else {
+            $broken += @(
+              @{ Name = 'arm64-with-tip32'; Area = 'FAIL [Files]'; Marker = 'shanjie_tip32.dll is only allowed'
+                 Find = '<Component Id="CTipDll" Directory="InstallDir" Guid="*"><File Id="FTipDll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" /></Component>'
+                 With = '<Component Id="CTipDll" Directory="InstallDir" Guid="*"><File Id="FTipDll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" /></Component><Component Id="CTipDll32" Directory="InstallDir" Guid="*" Win64="yes"><File Id="FTipDll32" Name="shanjie_tip32.dll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" /></Component>' }
+            )
+          }
           New-Item -ItemType Directory -Force build/msi/broken | Out-Null
           $ver = "0.0.$env:RUN"
           $env:SHANJIE_VERSION = $ver
@@ -926,10 +1054,24 @@ jobs:
               $bad += $err
             }
           }
-          # Wrong-arch negative tests: (1) Package Platform mismatch; (2) on arm64, mixing an x64 binary into an arm64 MSI.
-          $otherArch = if ($env:ARCH -eq 'arm64') { 'x64' } else { 'arm64' }
-          ./scripts/windows/build-msi.ps1 msi -Arch $otherArch -Bin build/msi/a/bin -Source $baseNoComp -SkipValidation -Out "build/msi/broken/wrong-arch-platform.msi"
-          $wp = Fails "build/msi/broken/wrong-arch-platform.msi"
+          # Wrong-arch negative tests: (1) Package Platform mismatch (copy valid MSI A and flip only PID_TEMPLATE via COM so x64/arm64 content differences do not add non-[Arch] noise); (2) on arm64, mixing an x64 binary into an arm64 MSI.
+          $otherTplPlat = if ($env:ARCH -eq 'arm64') { 'x64' } else { 'Arm64' }
+          $wpMsi = [IO.Path]::GetFullPath('build/msi/broken/wrong-arch-platform.msi', $repoDir)
+          Copy-Item -LiteralPath "build/msi/out/bopomola-0.0.$env:RUN-$env:ARCH.msi" -Destination $wpMsi -Force
+          $wiInst = $null; $wiDb = $null; $wiSum = $null
+          try {
+            $wiInst = New-Object -ComObject WindowsInstaller.Installer
+            $wiDb = $wiInst.GetType().InvokeMember('OpenDatabase', [Reflection.BindingFlags]::InvokeMethod, $null, $wiInst, [object[]]@([string]$wpMsi, [int]1))
+            $wiSum = $wiDb.GetType().InvokeMember('SummaryInformation', [Reflection.BindingFlags]::GetProperty, $null, $wiDb, [object[]]@([int]1))
+            $null = $wiSum.GetType().InvokeMember('Property', [Reflection.BindingFlags]::SetProperty, $null, $wiSum, [object[]]@([int]7, [string]"$otherTplPlat;1028"))
+            $null = $wiSum.GetType().InvokeMember('Persist', [Reflection.BindingFlags]::InvokeMethod, $null, $wiSum, $null)
+            $null = $wiDb.GetType().InvokeMember('Commit', [Reflection.BindingFlags]::InvokeMethod, $null, $wiDb, $null)
+          } finally {
+            foreach ($o in $wiSum, $wiDb, $wiInst) {
+              if ($null -ne $o -and [Runtime.InteropServices.Marshal]::IsComObject($o)) { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($o) }
+            }
+          }
+          $wp = Fails $wpMsi
           $wpNew = @($wp.Lines | Where-Object { $a.Lines -notcontains $_ })
           Write-Host "---- wrong-arch-platform: exit $($wp.Rc)"; $wpNew | ForEach-Object { Write-Host "  $_" }
           if ($wp.Rc -eq 0) { $bad += 'wrong-arch-platform: the check passed' }
@@ -965,10 +1107,15 @@ jobs:
           ./scripts/windows/build-msi.ps1 binaries -Arch $env:ARCH -Out build/msi/timing -Timing
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $dumpbin = @(& $vswhere -latest -products '*' -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe') | Select-Object -First 1
-          foreach ($f in 'shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe') {
+          $timingFiles = if ($env:ARCH -eq 'x64') {
+            @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe')
+          } else {
+            @('shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe')
+          }
+          foreach ($f in $timingFiles) {
             $exports = @(& $dumpbin -nologo /exports "build/msi/timing/bin/$f" | ForEach-Object { $_.TrimEnd("`r") })
             if ($LASTEXITCODE -ne 0) { throw "dumpbin exited with $LASTEXITCODE" }
-            if (-not ($exports -match '\sSjMarkTiming$')) { throw "$f of the timing build has no SjMarkTiming export" }
+            if (-not ($exports -match '\sSjMarkTiming(\s|$)')) { throw "$f of the timing build has no SjMarkTiming export" }
             Write-Host "$f exports SjMarkTiming"
           }
 
