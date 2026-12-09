@@ -16,8 +16,10 @@ pub mod lexbin;
 pub mod lm;
 pub mod mixed;
 mod mmap;
+pub mod pattern;
 #[cfg(feature = "phase-timing")]
 pub mod phase;
+pub mod pinyin;
 pub mod predict;
 pub mod predidx;
 pub mod reading;
@@ -1610,6 +1612,21 @@ impl Lexicon {
     }
     fn reading_entries(&self, r: usize) -> impl Iterator<Item = (&str, f64)> {
         self.range(r).map(|p| (self.word(p), self.ent(p).score))
+    }
+    /// Pattern/pinyin lookup: entries `(word, file score)` of the exact reading `syls`, best first; empty when absent.
+    pub fn words_of(&self, syls: &[String]) -> Vec<(&str, f64)> {
+        self.find(&self.ids(syls)).map(|r| self.reading_entries(r).collect()).unwrap_or_default()
+    }
+    /// Pattern/pinyin lookup: calls `f` once for every reading of the lexicon with its syllables and the file score of its best entry.
+    pub fn each_reading(&self, mut f: impl FnMut(&[&str], f64)) {
+        let names = self.syl_names();
+        let mut syls: Vec<&str> = Vec::new();
+        for r in 0..self.n_readings() {
+            let Some(p) = self.range(r).next() else { continue };
+            syls.clear();
+            syls.extend(self.key_of(r).iter().map(|i| names[i as usize].as_str()));
+            f(&syls, self.ent(p).score);
+        }
     }
     /// Entry position of the by_word winner.
     fn winner(&self, w: &str) -> Option<usize> {

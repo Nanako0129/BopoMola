@@ -9,7 +9,7 @@ use crate::predict::{
     Mode, Unit,
 };
 use crate::fuzzy::{FUZZY_ADJACENT, FUZZY_ALL, FUZZY_ONE_SYM, FUZZY_SOUND};
-use crate::lm::{decode_segment_fuzzy, decode_segment_toneless, toneless_to_scored, history, pool_order, rerank_pool, fuzzy_path, CappedLexicon, DecodedWord, Demote, End, Learn, Lm, Profile, RecurGrams, Scored, ScoredToneless, Scoring, Sinit, SinitLayer, WordBoost, WordBoostRow};
+use crate::lm::{decode_segment_fuzzy, decode_segment_pattern_flagged, decode_segment_toneless, toneless_to_scored, history, pool_order, rerank_pool, fuzzy_path, CappedLexicon, DecodedWord, Demote, End, Learn, Lm, Profile, RecurGrams, Scored, ScoredToneless, Scoring, Sinit, SinitLayer, WordBoost, WordBoostRow, LEARN_EPS, PATTERN_READINGS};
 use crate::trigram::TriMemo;
 use crate::digits::DigitTable;
 use crate::english_next::EnglishTable;
@@ -18,6 +18,8 @@ mod auto_english;
 pub use auto_english::AutoEvent;
 use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
+mod pinyin_mode;
+pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
 pub mod pred_probe;
 use digit_layer::{DRun, DigitAlt, DigitCache, DigitEvent, Late, LateEvent};
@@ -762,6 +764,8 @@ pub enum Layout {
     Standard,
     Eten,
     Flypy,
+    /// Toneless continuous Hanyu Pinyin (`docs/spec/pinyin.md`).
+    Pinyin,
 }
 
 impl Layout {
@@ -769,14 +773,14 @@ impl Layout {
         match self {
             Layout::Standard => KEYS_STANDARD,
             Layout::Eten => KEYS_ETEN,
-            Layout::Flypy => "",
+            Layout::Flypy | Layout::Pinyin => "",
         }
     }
     fn tone_keys(self) -> &'static [char; 4] {
         match self {
             Layout::Standard => &TONE_KEYS_STANDARD,
             Layout::Eten => &TONE_KEYS_ETEN,
-            Layout::Flypy => &['\0'; 4],
+            Layout::Flypy | Layout::Pinyin => &['\0'; 4],
         }
     }
     /// (column 0 initial / 1 medial / 2 final, symbol) of an unshifted key.
@@ -813,6 +817,7 @@ pub fn effective_fuzzy_for(layout: Layout, flags: u32) -> u32 {
         Layout::Standard => flags,
         Layout::Eten => flags & !FUZZY_ADJACENT,
         Layout::Flypy => flags & FUZZY_SOUND,
+        Layout::Pinyin => 0,
     }
 }
 
@@ -1594,6 +1599,20 @@ pub struct Engine {
     decodes: u64,
     /// State of the Xiaohe Shuangpin (`Layout::Flypy`) frontend.
     flypy: FlypyState,
+    /// Cached pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity.
+    pattern_index: Option<(Arc<Lexicon>, Arc<crate::pattern::PatternIndex>)>,
+    /// State of the toneless continuous Hanyu Pinyin (`Layout::Pinyin`) frontend.
+    pinyin: pinyin_mode::PinyinState,
+}
+
+/// One path returned by `Engine::decode_pattern_paths`. Holds input text: no `Debug`.
+pub(crate) struct PatternPath {
+    pub text: String,
+    pub score: f64,
+    /// Words of the path as `(word, lp, delta, unit_count)` covering the input units.
+    pub words: Vec<(String, f64, f64, usize)>,
+    /// True when any word along the path received a learned boost.
+    pub boosted: bool,
 }
 
 /// Base lexicon + overlay from `data_dir` (docs/spec/c-abi.md §8), same as the eval CLI default. The overlay rows are
@@ -2347,6 +2366,8 @@ impl Engine {
             free: Vec::new(),
             decodes: 0,
             flypy: FlypyState::default(),
+            pattern_index: None,
+            pinyin: pinyin_mode::PinyinState::default(),
         }
     }
 
@@ -2563,10 +2584,10 @@ impl Engine {
     /// prediction row is entered, or every stretch kept its first path. Syllables, cursor, fixed words and the candidate window
     /// are not touched; the prediction row is recomputed only when one is showing (a row the key rules cleared stays cleared).
     pub fn apply_rerank(&mut self, r: RerankResult) -> Result<Option<Output>, EngineError> {
-        let cands_ok = if self.layout == Layout::Flypy {
-            self.cands.as_ref().is_none_or(|c| c.sel == 0 && c.first == 0 && !c.expanded)
-        } else {
-            self.cands.is_none()
+        let cands_ok = match self.layout {
+            Layout::Flypy => self.cands.as_ref().is_none_or(|c| c.sel == 0 && c.first == 0 && !c.expanded),
+            Layout::Pinyin => self.pinyin.sel == 0 && self.pinyin.has_cands(),
+            _ => self.cands.is_none(),
         };
         if r.generation != self.generation || !cands_ok || self.pred_sel.is_some() {
             return Ok(None);
@@ -2582,6 +2603,7 @@ impl Engine {
             return Ok(None);
         }
         let flypy_pick = self.flypy.rerank_readings.get(changes[0].pick).cloned();
+        let pinyin_pick = changes[0].pick;
         // docs/spec/prediction.md §12.4: a row still owed is computed from the path as it is now, before the path changes, so the test below (is there a
         // row to recompute) answers as it does without `set_pred_async`.
         self.catch_up_pred();
@@ -2611,6 +2633,13 @@ impl Engine {
             let total_span: usize = self.flypy.decoded.iter().map(|w| w.span_len).sum();
             let decoded_n = total_span.min(crate::flypy::valid_prefix_len(&segs));
             self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, vertical, ms, win_expand);
+            return self.handled().map(Some);
+        }
+        if self.layout == Layout::Pinyin {
+            if pinyin_pick < self.pinyin.rerank_pool.len() {
+                self.pinyin.rerank_pool[..=pinyin_pick].rotate_right(1);
+                self.pinyin.rebuild_cands();
+            }
             return self.handled().map(Some);
         }
         // `refresh_lm` builds the display from exactly the strings of `path`.
@@ -2680,6 +2709,7 @@ impl Engine {
         };
         self.recur = RecurGrams::from_text(text);
         self.left_fresh = true;
+        self.pinyin.clear_cache();
     }
 
     /// Test hook: how many pairs the recurrence set holds (the pairs themselves are never handed out).
@@ -2700,7 +2730,7 @@ impl Engine {
     /// The composition shows nothing (the shell's "not composing", `Output::preedit` empty): no unit, no English run, no unfinished symbol and no
     /// open digit buffer (its keys can all show as digits while the other three are empty).
     fn composition_empty(&self) -> bool {
-        self.syls.is_empty() && self.run.is_empty() && self.pending().is_empty() && self.drun.is_none() && self.flypy.is_empty()
+        self.syls.is_empty() && self.run.is_empty() && self.pending().is_empty() && self.drun.is_none() && self.flypy.is_empty() && self.pinyin.is_empty()
     }
 
     /// Test hook: how many characters `left_full` holds (docs/spec/semantic-rerank.md §10; the text itself is never handed out).
@@ -2728,7 +2758,8 @@ impl Engine {
                 c.displaced = None;
                 c.displaced_new.clear();
             });
-            if !self.syls.is_empty() || self.pend.iter().any(Option::is_some) || !self.flypy.is_empty() {
+            self.pinyin.clear_pending();
+            if !self.syls.is_empty() || self.pend.iter().any(Option::is_some) || !self.flypy.is_empty() || !self.pinyin.is_empty() {
                 self.paused = true;
             }
         }
@@ -2743,6 +2774,7 @@ impl Engine {
             return;
         }
         self.learning_read = on;
+        self.pinyin.clear_cache();
         self.invalidate();
         self.pred_owed = false;
         self.pred_job = None;
@@ -2772,6 +2804,7 @@ impl Engine {
         let (store, records, opened) = LearnStore::open(dir)?;
         self.learner = Learner::from_records(records);
         self.learner.prune(self.today());
+        self.pinyin.clear_cache();
         self.store = Some(store);
         self.last_full = None;
         self.appended = 0;
@@ -2798,6 +2831,8 @@ impl Engine {
             c.displaced_new.clear();
             c.is_new = false;
         });
+        self.pinyin.clear_pending();
+        self.pinyin.clear_cache();
         let store = self.store.as_ref().ok_or(StoreError::Io)?;
         store.clear()?;
         // The next write starts a new file from the header by the day rule, not by finding none.
@@ -2826,6 +2861,7 @@ impl Engine {
     /// Test hook (docs/spec/learning.md §5.4): ε of the global level.
     pub fn set_eps_global(&mut self, eps: f64) {
         self.eps_global = eps;
+        self.pinyin.clear_cache();
     }
 
     /// Tests only (SINIT): the factor on the three sizes of the learning term in the fused score (`lm::EPS_SINIT_FINE` 4, `lm::EPS_SINIT_MID` 4, `lm::EPS_SINIT_COARSE` 2; 1 is the shipping value), to show that the knob acts and that 0 is no record.
@@ -2843,6 +2879,7 @@ impl Engine {
     pub fn set_today(&mut self, day: Option<i64>) {
         self.catch_up_pred(); // docs/spec/prediction.md §12.4: `today` is read by the row's apply, which keeps the row; an owed row is computed first
         self.today = day;
+        self.pinyin.clear_cache();
     }
 
     /// Test-purpose injection: the next commit's learning pass panics (docs/spec/learning.md §13.1).
@@ -3190,12 +3227,20 @@ impl Engine {
         capped.predict_index(&lm);
         crate::lap!("predict_index");
         self.lm = Some(LmState { lm, capped: Arc::new(capped) });
+        self.pinyin.clear_cache();
         self.set_tinylm(None); // Tuned for the previous model
         self.digit_cache = None;
         self.en_words = None;
         self.en_cache();
         crate::lap!("en_cache");
         self.digit_env(); // built now, not at the first digit key (a table loaded and a model: the legal tails and the word readings)
+        match self.layout {
+            Layout::Flypy => {
+                let _ = self.lex.toneless();
+            }
+            Layout::Pinyin => self.warm_pinyin(),
+            Layout::Standard | Layout::Eten => {}
+        }
         Ok(())
     }
 
@@ -3262,6 +3307,7 @@ impl Engine {
         self.setting_changed();
         self.invalidate();
         self.lm = Some(LmState { lm, capped });
+        self.pinyin.clear_cache();
         self.set_tinylm(None);
     }
 
@@ -3334,6 +3380,9 @@ impl Engine {
     pub fn page(&mut self, delta: i32) -> Result<Option<Output>, EngineError> {
         if delta != -1 && delta != 1 {
             return Ok(None);
+        }
+        if self.layout == Layout::Pinyin {
+            return Ok(Some(self.pinyin_page(delta)));
         }
         let Some(c) = &mut self.cands else {
             return Ok(Some(self.view(false, String::new())));
@@ -3651,6 +3700,9 @@ impl Engine {
             return self.handled();
         }
         self.ascii = on;
+        if self.layout == Layout::Pinyin {
+            return self.handled();
+        }
         if on {
             self.backtick_leader = false;
         }
@@ -4462,6 +4514,292 @@ impl Engine {
             .collect()
     }
 
+    /// Pattern input (`crate::pattern`, docs/spec/pinyin.md §2): the `PatternIndex` of the lexicon this engine decodes with. Built on first use
+    /// and kept; rebuilt when the engine's lexicon changed since (compare the `Arc` by pointer). `None` before a language model is loaded.
+    pub fn pattern_index(&mut self) -> Option<Arc<crate::pattern::PatternIndex>> {
+        let base = self.lm.as_ref()?.capped.base();
+        if let Some((cached_lex, idx)) = &self.pattern_index {
+            if Arc::ptr_eq(cached_lex, base) {
+                return Some(idx.clone());
+            }
+        }
+        let idx = Arc::new(crate::pattern::PatternIndex::new(base));
+        self.pattern_index = Some((base.clone(), idx.clone()));
+        Some(idx)
+    }
+
+    /// Decodes pattern input in one pass (`lm::decode_segment_pattern_flagged`) with this engine's lexicon, model, profile scoring,
+    /// learning (when `set_learning_read` is on), demotion switch and `BEAM_S1`. Returns up to `nbest` paths as `(text, score)`, best first.
+    pub fn decode_pattern(&mut self, units: &[crate::pattern::Unit], nbest: usize) -> Result<Vec<(String, f64)>, EngineError> {
+        Ok(self.decode_pattern_paths(units, nbest)?.into_iter().map(|p| (p.text, p.score)).collect())
+    }
+
+    /// `decode_pattern` with each path's word segmentation `(word, lp, delta, unit_count)` and learned-boost flag.
+    pub(crate) fn decode_pattern_paths(&mut self, units: &[crate::pattern::Unit], nbest: usize) -> Result<Vec<PatternPath>, EngineError> {
+        self.decode_pattern_paths_impl(units, nbest, None)
+    }
+
+    /// `decode_pattern_paths` reusing composition-scoped span & DP cache `cache`.
+    pub(crate) fn decode_pattern_paths_cached(
+        &mut self,
+        units: &[crate::pattern::Unit],
+        nbest: usize,
+        cache: &mut crate::lm::PatternDecodeCache,
+    ) -> Result<Vec<PatternPath>, EngineError> {
+        self.decode_pattern_paths_impl(units, nbest, Some(cache))
+    }
+
+    fn decode_pattern_paths_impl(
+        &mut self,
+        units: &[crate::pattern::Unit],
+        nbest: usize,
+        cache: Option<&mut crate::lm::PatternDecodeCache>,
+    ) -> Result<Vec<PatternPath>, EngineError> {
+        let index = self.pattern_index().ok_or(EngineError::LoadFailed)?;
+        let st = self.lm.as_ref().ok_or(EngineError::LoadFailed)?;
+        let cfg = st.lm.scoring(self.profile);
+        let prev = history(&self.left, &st.lm);
+        let today = self.today();
+        let learn = (self.learning_read && !self.learner.is_empty()).then_some(Learn {
+            learner: &self.learner,
+            before: &self.left,
+            after: None,
+            today,
+            eps_global: self.eps_global,
+            sinit: Sinit::Off,
+        });
+        let best = match cache {
+            Some(c) => crate::lm::decode_segment_pattern_cached(&st.capped, &index, units, &st.lm, cfg, prev, crate::BEAM, learn.as_ref(), self.demote, c),
+            None => decode_segment_pattern_flagged(&st.capped, &index, units, &st.lm, cfg, prev, End::Eos, crate::BEAM, learn.as_ref(), self.demote),
+        }
+        .map_err(|_| EngineError::Internal)?;
+        Ok(best
+            .into_iter()
+            .take(nbest)
+            .map(|((score, ws), boosted)| {
+                let text = text_of(&ws);
+                let words = ws.into_iter().map(|(w, lp, delta, n, ..)| (w.to_string(), lp, delta, n)).collect();
+                PatternPath { text, score, words, boosted }
+            })
+            .collect())
+    }
+
+    /// Whether the semantic-rerank learning guard is on.
+    pub(crate) fn learn_guard_on(&self) -> bool {
+        self.learn_guard
+    }
+
+    /// The lexicon words of exactly `units`, each once at its best capped score (boosted by learning where the current context hits a record)
+    /// minus its reading's `Unit::AnyOf` penalty, best first, at most `max`.
+    pub fn pattern_words(&mut self, units: &[crate::pattern::Unit], max: usize) -> Vec<(String, f64)> {
+        self.pattern_words_with_readings(units, max)
+            .into_iter()
+            .map(|(w, sc, _)| (w, sc))
+            .collect()
+    }
+
+    /// `pattern_words` also returning the winning toned Bopomofo lexicon reading for each word.
+    pub(crate) fn pattern_words_with_readings(&mut self, units: &[crate::pattern::Unit], max: usize) -> Vec<(String, f64, Vec<String>)> {
+        if max == 0 {
+            return Vec::new();
+        }
+        let Some(index) = self.pattern_index() else {
+            return Vec::new();
+        };
+        let Some(st) = self.lm.as_ref() else {
+            return Vec::new();
+        };
+        let base = st.capped.base();
+        let base_readings = index.matching_scored(base, units, PATTERN_READINGS);
+        let learner = (self.learning_read && !self.learner.is_empty()).then_some(&self.learner);
+        let mut learned_extra: Vec<(usize, f64)> = Vec::new();
+        if let Some(learner) = learner {
+            let keys = index.pattern_keys(units);
+            if !keys.is_empty() {
+                for (syls, rpen) in learner.matching_readings(&keys, units) {
+                    let ids = base.ids(&syls);
+                    let Some(r) = base.find(&ids) else { continue };
+                    if !base_readings.iter().any(|&(br, _)| br == r) && !learned_extra.iter().any(|&(lr, _)| lr == r) {
+                        learned_extra.push((r, rpen));
+                    }
+                }
+            }
+        }
+        if base_readings.is_empty() && learned_extra.is_empty() {
+            return Vec::new();
+        }
+        let today = self.today();
+        let ctx_key = learner.map(|_| record_key(context_key(&self.left), None));
+        let syl_names = base.syl_names();
+        let span_best_for = |rpen: f64| -> Option<f64> {
+            learner?;
+            base_readings
+                .iter()
+                .filter(|&&(_, p)| p <= rpen)
+                .map(|&(r, _)| st.capped.reading_best(r))
+                .reduce(f64::max)
+        };
+        let mut best: HashMap<&str, (f64, usize)> = HashMap::new();
+        let mut order: Vec<&str> = Vec::new();
+        let mut consider = |r: usize, rpen: f64, learned_only: bool| {
+            let (eps, hits) = match (learner, &ctx_key) {
+                (Some(l), Some(ck)) => {
+                    let key: Vec<String> = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
+                    if l.has_reading(&key) {
+                        let (lv, ws) = l.lookup(ck, &key, today);
+                        let eps = if lv == Level::Global { self.eps_global } else { LEARN_EPS };
+                        (eps, ws)
+                    } else {
+                        (0.0, Vec::new())
+                    }
+                }
+                _ => (0.0, Vec::new()),
+            };
+            if learned_only && (eps <= 0.0 || hits.is_empty()) {
+                return;
+            }
+            let reading_best = st.capped.reading_best(r);
+            let boost_base = span_best_for(rpen).map_or(reading_best, |sb| sb.max(reading_best));
+            let range = base.range(r);
+            let limit = if eps > 0.0 && !hits.is_empty() { range.len() } else { max };
+            for p in range.take(limit) {
+                let (w, sc0) = st.capped.cent_entry(p);
+                let hit = if eps > 0.0 { hits.iter().find(|&&(hw, _)| hw == w).map(|&(_, wt)| wt) } else { None };
+                if learned_only && hit.is_none() {
+                    continue;
+                }
+                let lp = match hit {
+                    Some(wt) => sc0.max(boost_base + eps * (wt / (wt + 1.0))),
+                    None => sc0,
+                };
+                let sc = lp - rpen;
+                match best.get_mut(w) {
+                    Some(b) => {
+                        if sc > b.0 {
+                            *b = (sc, r);
+                        }
+                    }
+                    None => {
+                        best.insert(w, (sc, r));
+                        order.push(w);
+                    }
+                }
+            }
+        };
+        for &(r, rpen) in &base_readings {
+            consider(r, rpen, false);
+        }
+        for &(r, rpen) in &learned_extra {
+            consider(r, rpen, true);
+        }
+        let mut out: Vec<(&str, f64, usize)> = order
+            .into_iter()
+            .map(|w| {
+                let (sc, r) = best[w];
+                (w, sc, r)
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        out.truncate(max);
+        out.into_iter()
+            .map(|(w, sc, r)| {
+                let reading = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
+                (w.to_string(), sc, reading)
+            })
+            .collect()
+    }
+
+    /// Resolves the toned Bopomofo lexicon reading of `word` matching `units` (used when recording a pinyin re-pick).
+    pub(crate) fn resolve_pattern_reading(&mut self, units: &[crate::pattern::Unit], word: &str, before: &str) -> Option<Vec<String>> {
+        let index = self.pattern_index()?;
+        let st = self.lm.as_ref()?;
+        let base = st.capped.base();
+        let mut readings = index.matching_scored(base, units, PATTERN_READINGS);
+        if !self.learner.is_empty() {
+            let keys = index.pattern_keys(units);
+            for (syls, rpen) in self.learner.matching_readings(&keys, units) {
+                let ids = base.ids(&syls);
+                if let Some(r) = base.find(&ids) {
+                    if !readings.iter().any(|&(br, _)| br == r) {
+                        readings.push((r, rpen));
+                    }
+                }
+            }
+        }
+        let syl_names = base.syl_names();
+        let today = self.today();
+        let ctx_key = record_key(context_key(before), None);
+        let find_best = |list: &[(usize, f64)]| -> Option<Vec<String>> {
+            let mut best: Option<(f64, Vec<String>)> = None;
+            for &(r, rpen) in list {
+                let key: Vec<String> = base.key_of(r).iter().map(|id| syl_names[id as usize].clone()).collect();
+                let Some(sc0) = st.capped.best_lp(&key, word) else { continue };
+                let mut lp = sc0;
+                if self.learning_read && self.learner.has_reading(&key) {
+                    let (lv, ws) = self.learner.lookup(&ctx_key, &key, today);
+                    let eps = if lv == Level::Global { self.eps_global } else { LEARN_EPS };
+                    if eps > 0.0 {
+                        if let Some(&(_, wt)) = ws.iter().find(|&&(hw, _)| hw == word) {
+                            let rb = st.capped.reading_best(r);
+                            lp = lp.max(rb + eps * (wt / (wt + 1.0)));
+                        }
+                    }
+                }
+                let sc = lp - rpen;
+                if best.as_ref().is_none_or(|(b, _)| sc > *b) {
+                    best = Some((sc, key));
+                }
+            }
+            best.map(|(_, k)| k)
+        };
+        find_best(&readings).or_else(|| {
+            let wider = index.matching_scored(base, units, 256);
+            find_best(&wider)
+        })
+    }
+
+    /// Synchronous semantic rerank helper for `Frontend::decode` offline callers (interactive `Layout::Pinyin` uses async `RerankJob`).
+    pub fn rerank_pattern(&self, cands: &[(String, f64)]) -> Option<usize> {
+        if !self.jobs_on() || cands.len() < 2 {
+            return None;
+        }
+        let model = self.tinylm.as_ref()?;
+        let n = cands.len().min(TOPK);
+        let top = &cands[..n];
+        let texts: Vec<&str> = top.iter().map(|(t, _)| t.as_str()).collect();
+        let ng: Vec<f64> = top.iter().map(|(_, sc)| *sc).collect();
+        let left = if model.left_len().is_some() { self.left_full.as_str() } else { self.left.as_str() };
+        let max_len = texts.iter().map(|c| c.chars().count()).max().unwrap_or(0);
+        let key = model.key_for_len(left, max_len);
+        let masked: &[bool] = &[];
+        let learn = Learning::default();
+        let colloquial = self.colloquial.as_deref().filter(|_| colloquial::applies(self.profile, model));
+        let picked = match colloquial {
+            Some(co) => {
+                let lex = self.lm.as_ref().map_or(&self.lex, |st| st.capped.base());
+                let owned: Vec<Vec<String>> = texts
+                    .iter()
+                    .map(|&c| {
+                        lex.segment_words(c)
+                            .map(|ws| ws.into_iter().map(|(w, _)| w).collect())
+                            .unwrap_or_else(|| vec![c.to_string()])
+                    })
+                    .collect();
+                let words: Vec<Vec<&str>> = owned.iter().map(|ws| ws.iter().map(String::as_str).collect()).collect();
+                model.rerank_colloquial(&ng, &texts, &words, &key, co, self.rerank_level, masked, &learn)
+            }
+            None => {
+                let params = model.params(self.profile, self.rerank_level);
+                model.rerank(&ng, &texts, &key, params, masked, &learn)
+            }
+        };
+        let pick = match picked {
+            Ok((p, _)) if p < n => p,
+            _ => 0,
+        };
+        Some(pick)
+    }
+
     /// Total score of the current best path as `lm.decode` scores one: every word (fixed words with
     /// their capped `lp_F`) adds `word(λ, previous, w, lp) − δ` (δ: the demotion of the entry, 0 when demotion is off), then `eos` of the last word. Punctuation
     /// splits it into sentences (docs/spec/keys-and-composition.md §8.2): the stretch before it closes with `eos`, the next starts from
@@ -4547,6 +4885,9 @@ impl Engine {
     pub fn reset(&mut self, mode: ResetMode) -> Output {
         if self.layout == Layout::Flypy {
             return self.reset_flypy(mode);
+        }
+        if self.layout == Layout::Pinyin {
+            return self.pinyin_reset(mode);
         }
         let mode = if mode == ResetMode::CommitFinished {
             self.clear_pend();
@@ -4866,6 +5207,9 @@ impl Engine {
     /// first (as it always did) and returns the queries as a job, or `None` when there is none to run: the row is then final (empty, or an English run's).
     fn plan_pred(&mut self) -> Option<PredJob> {
         self.clear_pred();
+        if matches!(self.layout, Layout::Flypy | Layout::Pinyin) {
+            return None;
+        }
         if !self.run.is_empty() {
             #[cfg(feature = "pred-probe")]
             let pt = std::time::Instant::now();
@@ -5162,6 +5506,7 @@ impl Engine {
         self.late = None;
         self.late_in = None;
         self.flypy.clear();
+        self.pinyin.clear();
         self.clear_pred();
         self.paused = false;
     }
@@ -5348,6 +5693,9 @@ impl Engine {
     }
 
     fn view(&self, handled: bool, commit: String) -> Output {
+        if self.layout == Layout::Pinyin {
+            return self.pinyin_view(handled, commit);
+        }
         let (preedit, cursor_utf16, (english_run_utf16_start, english_run_utf16_len)) = self.shown();
         let (active_span_utf16_start, active_span_utf16_len) =
             self.active_span(&preedit, cursor_utf16, (english_run_utf16_start, english_run_utf16_len));
@@ -5384,6 +5732,10 @@ impl Engine {
     fn refresh(&mut self) -> Result<(), EngineError> {
         if self.layout == Layout::Flypy {
             return self.refresh_flypy_inner(true);
+        }
+        if self.layout == Layout::Pinyin {
+            self.pinyin_refresh_current();
+            return Ok(());
         }
         self.decodes += 1;
         // docs/spec/semantic-rerank.md §6.2: every decode is a new generation; its job (if any) is made at the end of `refresh_lm`.
@@ -5840,10 +6192,10 @@ impl Engine {
 
     fn dispatch(&mut self, k: Key) -> Result<Output, EngineError> {
         self.depth += 1;
-        let r = if self.layout == Layout::Flypy {
-            self.dispatch_flypy(k)
-        } else {
-            self.dispatch_key(k)
+        let r = match self.layout {
+            Layout::Flypy => self.dispatch_flypy(k),
+            Layout::Pinyin => self.dispatch_pinyin(k),
+            _ => self.dispatch_key(k),
         };
         self.depth -= 1;
         r
@@ -7614,6 +7966,9 @@ impl Engine {
     /// the window closed, the V3 prediction row's (entered or not). `Ok(None)` when there is neither or `index` is
     /// outside that output (state unchanged).
     pub fn pick(&mut self, index: usize) -> Result<Option<Output>, EngineError> {
+        if self.layout == Layout::Pinyin {
+            return Ok(self.pinyin_click(index));
+        }
         self.cap_snapshot();
         let Some(c) = &self.cands else {
             // docs/spec/prediction.md §12.4 (catch-up point 2): with the window closed the click reads the row, so an owed row is computed first.
@@ -9668,5 +10023,133 @@ mod core_size {
         let idx = cands[0].iter().position(|w| w == "霓好嗎").expect("learned path swapped into pool");
         let weights = job.sinit_weights();
         assert!(weights[0][idx] > 0.0, "swapped candidate gets non-zero SINIT weight b");
+    }
+
+    #[test]
+    fn pinyin_async_rerank_promotes_index_ge_4_and_preserves_sentence_data_and_guards() {
+        let mut lm_bytes = b"SJLM0001".to_vec();
+        lm_bytes.extend(4u32.to_le_bytes());
+        lm_bytes.extend(10u64.to_le_bytes());
+        lm_bytes.extend(4u64.to_le_bytes());
+        lm_bytes.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            lm_bytes.extend((w.len() as u16).to_le_bytes());
+            lm_bytes.extend(w.as_bytes());
+        }
+        for u in [0u64, 0, 6, 4] {
+            lm_bytes.extend(u.to_le_bytes());
+        }
+        lm_bytes.extend(2u32.to_le_bytes());
+        for c in [0u32, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        for t in [5u64, 4] {
+            lm_bytes.extend(t.to_le_bytes());
+        }
+        for o in [0u32, 2, 3] {
+            lm_bytes.extend(o.to_le_bytes());
+        }
+        lm_bytes.extend(3u32.to_le_bytes());
+        for n in [2u32, 3, 1] {
+            lm_bytes.extend(n.to_le_bytes());
+        }
+        for c in [3u32, 2, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        let lm = Arc::new(Lm::parse(&lm_bytes).unwrap());
+        let lex_text = "\
+ㄋㄧˇ-ㄏㄠˇ 你好 -1.0
+ㄋㄧˇ-ㄏㄠˇ 擬好 -1.2
+ㄋㄧˋ-ㄏㄠˋ 匿號 -1.4
+ㄋㄧˊ-ㄏㄠˊ 泥嚎 -1.6
+ㄋㄧˇ-ㄏㄠˊ 你豪 -1.8
+ㄋㄧˊ-ㄏㄠˇ 妮好 -2.0
+ㄋㄧˊ-ㄏㄠˇ 霓好 -2.2
+ㄋㄧˇ 你 -2.5
+ㄏㄠˇ 好 -2.5
+";
+        let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+        let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
+        let toy_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/golden/tinylm-tiny/tiny-int8.sjtl");
+        let tinylm = Arc::new(TinyLm::parse(&std::fs::read(toy_path).unwrap()).unwrap());
+
+        let mut e = Engine::with_lexicon(lex, Layout::Pinyin);
+        e.set_lm(lm, capped);
+        e.tinylm = Some(tinylm);
+        e.set_rerank(true).unwrap();
+        e.set_demote(true).unwrap();
+        e.set_learning(true);
+        e.set_today(Some(20_000));
+
+        for ch in ['n', 'i', 'h', 'a', 'o'] {
+            e.key(Key::ch(ch, 0)).unwrap();
+        }
+        assert!(e.pinyin.rerank_pool.len() >= 6, "expected >= 6 candidates in rerank_pool, got {}", e.pinyin.rerank_pool.len());
+        let job = e.take_rerank_job().expect("Pinyin async RerankJob created");
+        let gen = job.generation;
+        let expect: Vec<String> = e.path.iter().map(|p| p.word.clone()).collect();
+        let target_idx = 5usize; // >= PINYIN_SENTENCES (4)
+        let target_text = e.pinyin.rerank_pool[target_idx].0.clone();
+        let target_words: Vec<JobWord> = e.pinyin.rerank_pool[target_idx]
+            .1
+            .words
+            .iter()
+            .map(|(w, lp, d, n)| (w.clone(), *lp, *d, *n, false, false))
+            .collect();
+
+        // Moved selection rejects apply_rerank cleanly.
+        e.key(Key::new(KeyKind::Down)).unwrap();
+        let moved_res = RerankResult {
+            generation: gen,
+            choices: vec![Choice { at: 0, expect: expect.clone(), pick: target_idx, words: target_words.clone(), overturned: false, sinit_diag: None, key: String::new() }],
+        };
+        assert!(e.apply_rerank(moved_res).unwrap().is_none(), "moved selection must reject apply_rerank");
+
+        // Stale generation rejects apply_rerank cleanly.
+        e.key(Key::new(KeyKind::Up)).unwrap();
+        let stale_res = RerankResult {
+            generation: gen.wrapping_sub(1),
+            choices: vec![Choice { at: 0, expect: expect.clone(), pick: target_idx, words: target_words.clone(), overturned: false, sinit_diag: None, key: String::new() }],
+        };
+        assert!(e.apply_rerank(stale_res).unwrap().is_none(), "stale generation must reject apply_rerank");
+
+        // Valid apply_rerank promoting index 5 (>= 4) puts it at candidates[0], dedupes, and preserves SentenceData for learning diff.
+        let ok_res = RerankResult {
+            generation: gen,
+            choices: vec![Choice { at: 0, expect, pick: target_idx, words: target_words, overturned: false, sinit_diag: None, key: String::new() }],
+        };
+        let out = e.apply_rerank(ok_res).unwrap().expect("valid apply_rerank returns updated Output");
+        assert_eq!(out.candidates[0], target_text);
+        let uniq: HashSet<&String> = out.candidates.iter().collect();
+        assert_eq!(uniq.len(), out.candidates.len(), "candidates must stay duplicate-free after rerank");
+
+        // Picking sentence #2 after rerank diffs against promoted sentence #0 using its preserved SentenceData.
+        let picked_second = out.candidates[1].clone();
+        let commit = e.key(Key::ch('2', 0)).unwrap();
+        assert_eq!(commit.commit, picked_second);
+        assert!(
+            e.learner().records().iter().any(|r| r.word == picked_second),
+            "learning diff must succeed after promoting index >= 4"
+        );
+
+        // Learning guard suppresses RerankJob and increments guard_skips when boosted path is top-1.
+        let skips_before = e.guard_skips();
+        e.set_learn_guard(true);
+        for ch in ['n', 'i', 'h', 'a', 'o'] {
+            e.key(Key::ch(ch, 0)).unwrap();
+        }
+        assert!(e.take_rerank_job().is_none(), "learn_guard must suppress RerankJob when learned path leads");
+        assert!(e.guard_skips() > skips_before, "guard_skips must increment");
+
+        // Typing a key yielding no multi-candidate sentences (or backspacing empty) invalidates any prior RerankJob.
+        e.key(Key::new(KeyKind::Esc)).unwrap();
+        e.set_learn_guard(false);
+        for ch in ['n', 'i', 'h', 'a', 'o'] {
+            e.key(Key::ch(ch, 0)).unwrap();
+        }
+        // Append unsegmentable letters -> < 2 sentences -> prior job invalidated.
+        e.key(Key::ch('q', 0)).unwrap();
+        e.key(Key::ch('q', 0)).unwrap();
+        assert!(e.take_rerank_job().is_none(), "key yielding < 2 sentences must invalidate prior RerankJob");
     }
 }

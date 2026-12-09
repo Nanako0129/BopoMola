@@ -242,6 +242,7 @@ pub unsafe extern "C" fn shanjie_engine_new_packs(
             0 => Layout::Standard,
             1 => Layout::Eten,
             2 => Layout::Flypy,
+            3 => Layout::Pinyin,
             _ => return SHANJIE_ERR_INVALID,
         };
         if packs & !PACK_ALL != 0 {
@@ -319,6 +320,7 @@ pub unsafe extern "C" fn shanjie_engine_new_shared(
             0 => Layout::Standard,
             1 => Layout::Eten,
             2 => Layout::Flypy,
+            3 => Layout::Pinyin,
             _ => return SHANJIE_ERR_INVALID,
         };
         if packs & !PACK_ALL != 0 {
@@ -2145,7 +2147,10 @@ mod tests {
         assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 0, ptr::null_mut()) } == 1, "new out NULL");
         assert!(unsafe { shanjie_engine_new(ptr::null(), 0, &mut e) } == 1 && e.is_null(), "new dir NULL");
         e = sentinel();
-        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 3, &mut e) } == 2 && e.is_null(), "new layout");
+        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 3, &mut e) } == 0 && !e.is_null(), "new layout pinyin");
+        unsafe { shanjie_engine_free(e) };
+        e = sentinel();
+        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 4, &mut e) } == 2 && e.is_null(), "new layout");
         e = sentinel();
         assert!(unsafe { shanjie_engine_new(bad_utf8.as_ptr(), 0, &mut e) } == 2 && e.is_null(), "new non-UTF-8");
         e = sentinel();
@@ -3913,7 +3918,7 @@ mod tests {
         assert!(call(ptr::null(), 0, pk.as_ptr(), 1) == (1, ptr::null_mut()), "shared NULL");
         assert!(call(sh, 0, ptr::null(), 1) == (1, ptr::null_mut()), "packs_dir NULL with a mask");
         assert!(unsafe { shanjie_engine_new_shared(sh, 0, pk.as_ptr(), 1, ptr::null_mut()) } == 1, "out NULL");
-        assert!(call(sh, 3, pk.as_ptr(), 1) == (2, ptr::null_mut()), "layout 3");
+        assert!(call(sh, 4, pk.as_ptr(), 1) == (2, ptr::null_mut()), "layout 4");
         assert!(call(sh, 0, pk.as_ptr(), 128) == (2, ptr::null_mut()), "an unknown mask bit (the first one above the legal pack's 64)");
         assert!(call(sh, 0, pk.as_ptr(), PACK_ALL | 128) == (2, ptr::null_mut()), "an unknown mask bit beside the known ones");
         let bad_utf8 = CString::new(vec![0xffu8, 0xfe]).unwrap();

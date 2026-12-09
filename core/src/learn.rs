@@ -309,28 +309,77 @@ fn reading_key(reading: &[String]) -> String {
     reading.join(" ")
 }
 
+/// First Bopomofo symbol of each syllable of `reading` (for pattern lookup in `Layout::Pinyin`); `None` when empty,
+/// longer than `MAX_PATTERN_LEN`, or any syllable does not start with a Bopomofo letter.
+fn reading_firsts(reading: &[String]) -> Option<Vec<char>> {
+    if reading.is_empty() || reading.len() > crate::pattern::MAX_PATTERN_LEN {
+        return None;
+    }
+    let mut out = Vec::with_capacity(reading.len());
+    for s in reading {
+        let c = s.chars().next()?;
+        if !crate::pattern::is_bopomofo(c) {
+            return None;
+        }
+        out.push(c);
+    }
+    Some(out)
+}
+
 /// In-memory learning model (docs/spec/learning.md §1). `index` maps a reading to its record positions so decoding can ask
-/// "does this reading have any record" in one hash lookup.
+/// "does this reading have any record" in one hash lookup. `by_first` groups the reading keys in `index` by each syllable's
+/// first Bopomofo symbol so pattern decoding (`Layout::Pinyin`) finds learned readings matching a pattern span in O(1) per key.
 #[derive(Default)]
 pub struct Learner {
     records: Vec<Record>,
     index: std::collections::HashMap<String, Vec<usize>>,
+    by_first: std::collections::HashMap<Vec<char>, Vec<String>>,
     /// How many records are new words (`NEWWORD`): with none, decoding skips the new-word lookups entirely.
     new_count: usize,
 }
 
 impl Learner {
     pub fn from_records(records: Vec<Record>) -> Learner {
-        let mut l = Learner { records, index: Default::default(), new_count: 0 };
+        let mut l = Learner { records, index: Default::default(), by_first: Default::default(), new_count: 0 };
         l.reindex();
         l
     }
     fn reindex(&mut self) {
         self.index.clear();
+        self.by_first.clear();
         for (i, r) in self.records.iter().enumerate() {
-            self.index.entry(reading_key(&r.reading)).or_default().push(i);
+            let rk = reading_key(&r.reading);
+            let bucket = self.index.entry(rk.clone()).or_default();
+            if bucket.is_empty() {
+                if let Some(firsts) = reading_firsts(&r.reading) {
+                    self.by_first.entry(firsts).or_default().push(rk);
+                }
+            }
+            bucket.push(i);
         }
         self.new_count = self.records.iter().filter(|r| r.context == NEWWORD).count();
+    }
+    /// Pattern lookup (`Layout::Pinyin`): every learned reading whose first symbols appear in `keys` and whose syllables match
+    /// `units`, with its `Unit::AnyOf` penalty sum. Empty when the learner has no matching entries.
+    pub(crate) fn matching_readings(&self, keys: &[Vec<char>], units: &[crate::pattern::Unit]) -> Vec<(Vec<String>, f64)> {
+        if self.by_first.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for key in keys {
+            let Some(rkeys) = self.by_first.get(key.as_slice()) else {
+                continue;
+            };
+            for rk in rkeys {
+                let Some(ix) = self.index.get(rk) else { continue };
+                let Some(&first_idx) = ix.first() else { continue };
+                let reading = &self.records[first_idx].reading;
+                if let Some(pen) = crate::pattern::reading_unit_penalty(reading, units) {
+                    out.push((reading.clone(), pen));
+                }
+            }
+        }
+        out
     }
     /// True when any new-word record exists.
     pub fn has_new_words(&self) -> bool {
@@ -474,7 +523,14 @@ impl Learner {
                 r.clone()
             }
             None => {
-                self.index.entry(reading_key(reading)).or_default().push(self.records.len());
+                let rk = reading_key(reading);
+                let bucket = self.index.entry(rk.clone()).or_default();
+                if bucket.is_empty() {
+                    if let Some(firsts) = reading_firsts(reading) {
+                        self.by_first.entry(firsts).or_default().push(rk);
+                    }
+                }
+                bucket.push(self.records.len());
                 self.new_count += (context == NEWWORD) as usize;
                 let r = Record {
                     context: context.to_string(),
@@ -599,6 +655,14 @@ impl Learner {
             bucket.retain(|&j| j != i);
             if bucket.is_empty() {
                 self.index.remove(&key);
+                if let Some(firsts) = reading_firsts(&self.records[i].reading) {
+                    if let Some(rkeys) = self.by_first.get_mut(&firsts) {
+                        rkeys.retain(|rk| rk != &key);
+                        if rkeys.is_empty() {
+                            self.by_first.remove(&firsts);
+                        }
+                    }
+                }
             }
             if i != last {
                 let moved = self.index.get_mut(&reading_key(&self.records[last].reading)).expect("indexed");
@@ -628,6 +692,7 @@ impl Learner {
     pub fn clear(&mut self) {
         self.records.clear();
         self.index.clear();
+        self.by_first.clear();
         self.new_count = 0;
     }
 }
@@ -837,5 +902,32 @@ mod tests {
         assert_eq!(days_from_civil(2100, 3, 1) - days_from_civil(2100, 2, 28), 1);
         assert_eq!(days_from_civil(2026, 11, 6), 20_763);
         assert_eq!(days_from_civil(9999, 12, 31), 2_932_896);
+    }
+
+    #[test]
+    fn matching_readings_tracks_add_forget_and_clear() {
+        use crate::pattern::Unit;
+        let mut l = Learner::default();
+        let r1 = rd("ㄕˋ ㄧㄢˊ");
+        let r2 = rd("ㄕˊ ㄧㄢˋ");
+        l.teach("^>$", &r1, "誓言", "", 20_000);
+        l.teach("^>$", &r2, "實驗", "", 20_000);
+        let keys = vec![vec!['ㄕ', 'ㄧ']];
+        let units = [Unit::Full("ㄕ".into()), Unit::Full("ㄧㄢ".into())];
+        let got = l.matching_readings(&keys, &units);
+        assert_eq!(got.len(), 2);
+        // AnyOf typo penalty is summed per matching syllable.
+        let typo = [Unit::AnyOf(vec![("ㄙ".into(), 0.0), ("ㄕ".into(), 2.75)]), Unit::Full("ㄧㄢ".into())];
+        let got_typo = l.matching_readings(&keys, &typo);
+        assert!(got_typo.iter().all(|(_, p)| (*p - 2.75).abs() < 1e-9));
+        // Forgetting one reading leaves the other; forgetting both empties by_first.
+        l.forget(&r1, "誓言");
+        assert_eq!(l.matching_readings(&keys, &units).len(), 1);
+        l.forget(&r2, "實驗");
+        assert!(l.matching_readings(&keys, &units).is_empty());
+        assert!(l.by_first.is_empty());
+        l.teach("^>$", &r1, "誓言", "", 20_000);
+        l.clear();
+        assert!(l.by_first.is_empty());
     }
 }

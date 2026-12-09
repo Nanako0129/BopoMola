@@ -78,6 +78,10 @@
   - **功能邊界**：僅套用 `FUZZY_SOUND`（位元 `0..=3` 四對模糊音），自動忽略 `FUZZY_ADJACENT`（bit 4）與 `FUZZY_ONE_SYM`（bit 5）；中英混打、數字層、可省略韻母與 `set_ascii` 在 `Layout::Flypy` 不生效。
 - 驗證：`core/src/flypy.rs` 單元測試（7 項，含零聲母相容別名、長讀音索引與前綴剪枝），`core/tests/engine_flypy.rs`（14 項，涵蓋基本組字與空白送出、部分前綴確認與 Backspace 退回、`Enter`／`Shift+Enter` 原鍵送出無學習、空區直通／`1`–`9`（含水平展開列）／`-`／`=` 分頁、兩套按鍵習慣標點＋`half_punct`、`Esc`／殘鍵／不可解尾段／重置模式、`FUZZY_SOUND`（含同詞最佳讀音）＋學習暫停清除／新詞／遺忘、設定重算保留已開候選選取，以及零聲母相容別名），`core/src/lm.rs` 與 `core/src/engine.rs` 單元測試（無聲調解碼、`FINE_SEP` 句首單字學習、模糊音序決定性、`demote` 重排門檻、兩階段 SINIT 重排與重排候選同步），以及 `core/src/ffi.rs`（`flypy_through_the_c_abi`、`error_codes_and_null_frees`）與 `core/tests/c/abi_smoke.c`。
 
+### 2.4 漢語拼音（Pinyin，`layout = 3`）
+
+- 透過 `Layout::Pinyin`（C ABI `layout = 3`）提供無聲調連續漢語拼音前端（`core/src/pattern.rs`、`core/src/pinyin/`、`core/src/engine/pinyin_mode.rs`，改作自 Alston Hsiao `alstonhsiao/BopoMola-pinyin`，Apache-2.0），支援整句連打、簡拼、內建容錯、未完成尾音節、`'` 音節分隔與非同步 TinyLM 語意重排，並與 `Layout::Flypy` 共用 Mac／微軟雙套標點與 Windows IMM32 `may_eat` 規則；完整規格見 `docs/spec/pinyin.md`。
+
 ## 3. 拼音節
 
 ### 3.1 未完成音節
@@ -458,7 +462,7 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
   - 生效條件（`half_punct_of`）：`key_scheme == 0`（Mac）、`half_punct_mask != 0`、非 `ascii`、沒有 Option／Control／Command／Caps Lock、且該鍵在目前排列不是注音鍵也不是聲調鍵；與 `english`、`abbr`、LM 是否載入無關。命中時走規則 2 插入 `_punct_<ascii>` 固定單位並標記 `from_half_punct = true`，開著的 `drun`／`run` 先照既有邊界吐出再重送；規則 1o（Option／Option+Shift）排在更前且不查此遮罩，仍出全形。`key_scheme == 1`（微軟注音）下改由規則 2m 統一輸出半形 ASCII，不經 `half_punct_of`。
   - 27 位元對應（共 21 個 `Shift+` 鍵與 6 個不按 Shift 非注音鍵；標 `*` 者為 `HALF_PUNCT_DEFAULT_MASK` 預設勾選的 14 鍵）：
     - **bits `0..20`（`Shift+` 鍵，修飾鍵恰為 `MOD_SHIFT`）**：`0` `` Shift+` ``→`~`\*、`1` `Shift+1`→`!`\*、`2` `Shift+2`→`@`\*、`3` `Shift+3`→`#`\*、`4` `Shift+4`→`$`\*、`5` `Shift+5`→`%`\*、`6` `Shift+6`→`^`\*、`7` `Shift+7`→`&`\*、`8` `Shift+8`→`*`\*、`9` `Shift+9`→`(`、`10` `Shift+0`→`)`、`11` `Shift+-`→`_`\*、`12` `Shift+=`→`+`\*、`13` `Shift+[`→`{`、`14` `Shift+]`→`}`、`15` `Shift+\`→`|`\*、`16` `Shift+;`→`:`、`17` `Shift+'`→`"`、`18` `Shift+,`→`<`、`19` `Shift+.`→`>`、`20` `Shift+/`→`?`。
-    - **bits `21..26`（單按非注音鍵，無修飾鍵）**：`21` `` ` ``→`` ` ``\*、`22` `=`→`=`\*（倚天排列為注音 `ㄦ`、小鶴雙拼組字中為向後翻頁鍵且空區直通，均維持原用途不覆寫）、`23` `[`→`[`、`24` `]`→`]`、`25` `\`→`\`、`26` `'`→`'`（倚天排列為注音 `ㄘ`，維持注音不覆寫）。
+    - **bits `21..26`（單按非注音鍵，無修飾鍵）**：`21` `` ` ``→`` ` ``\*、`22` `=`→`=`\*（倚天排列為注音 `ㄦ`、小鶴雙拼與漢語拼音組字中為向後翻頁鍵且空區直通，均維持原用途不覆寫）、`23` `[`→`[`、`24` `]`→`]`、`25` `\`→`\`、`26` `'`→`'`（倚天排列為注音 `ㄘ`，漢語拼音組字中為音節分隔符，均維持原用途不覆寫）。
   - macOS 殼偏好鍵：`halfPunct`（Bool，預設 `false`）與 `halfPunctMask`（`Int`/`UInt32`，預設 `0x006099FF`，讀取時與 `0x07FFFFFF` 做位元 AND）；總開關關著時送 `0` 給核心並保留 `halfPunctMask`。殼每次 `build()` 與背景詞包重建皆重送（`docs/spec/macos-shell.md` §2.1）。
   - 驗證：`core/tests/engine_half_punct.rs`、`core/src/ffi.rs`、`core/tests/c/abi_smoke.c`（`run_half_punct`）、`macos/Tests/ShanjieKitTests/HalfPunctShellTests.swift`。
 - 表照蘋果內建繁體注音（`com.apple.inputmethod.TCIM.Zhuyin`）用只對自己視窗送鍵的探測程式實測，沒有複製蘋果的任何資料檔。
