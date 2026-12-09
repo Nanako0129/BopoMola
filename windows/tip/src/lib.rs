@@ -23,7 +23,7 @@ pub mod shift_tap;
 mod cand;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod client;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod dll;
 #[cfg(windows)]
 mod display;

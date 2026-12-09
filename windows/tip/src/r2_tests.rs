@@ -16,7 +16,7 @@ use windows::Win32::System::Diagnostics::Debug::{
 };
 use windows::Win32::System::Threading::{CreateProcessW, DEBUG_ONLY_THIS_PROCESS, PROCESS_INFORMATION, STARTUPINFOW};
 use windows::Win32::UI::TextServices::{IEnumTfUIElements, ITfCandidateListUIElement, ITfUIElement, ITfUIElementMgr, ITfUIElementMgr_Impl};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GWL_STYLE, WS_VISIBLE};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GWL_STYLE, WS_VISIBLE};
 use windows_core::{implement, ComObject, Error, Interface, Ref, Result};
 
 const MARKER: &str = "R2MARKER7F3A9C";
@@ -229,7 +229,7 @@ fn child_candidate_window() {
 /// The WS_VISIBLE bit of the window's style.
 unsafe fn style_visible(hwnd: HWND) -> bool {
     // SAFETY: the caller passes a window of this thread.
-    (unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32) & WS_VISIBLE.0 != 0
+    (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32) & WS_VISIBLE.0 != 0
 }
 
 fn run_child(name: &str) -> (bool, String, String) {

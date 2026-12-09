@@ -2146,8 +2146,30 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     use std::cell::RefCell;
-    #[cfg(windows)]
-    use windows::Win32::UI::WindowsAndMessaging::{GetClassLongPtrW, GetWindowLongPtrW, SendMessageW, GCL_CBWNDEXTRA, GWLP_USERDATA};
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassLongPtrW, GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW, GCL_CBWNDEXTRA, GWLP_USERDATA, WINDOW_LONG_PTR_INDEX};
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassLongW, GetWindowLongW, SendMessageW, SetWindowLongW, GCL_CBWNDEXTRA, GWLP_USERDATA, WINDOW_LONG_PTR_INDEX};
+
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    unsafe fn window_userdata_and_extra(hwnd: HWND) -> (isize, usize) {
+        (GetWindowLongPtrW(hwnd, GWLP_USERDATA), GetClassLongPtrW(hwnd, GCL_CBWNDEXTRA))
+    }
+
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    unsafe fn window_userdata_and_extra(hwnd: HWND) -> (isize, usize) {
+        (GetWindowLongW(hwnd, GWLP_USERDATA) as isize, GetClassLongW(hwnd, GCL_CBWNDEXTRA) as usize)
+    }
+
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    unsafe fn set_window_long_ptr(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, new_val: isize) -> isize {
+        SetWindowLongPtrW(hwnd, index, new_val)
+    }
+
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    unsafe fn set_window_long_ptr(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, new_val: isize) -> isize {
+        SetWindowLongW(hwnd, index, new_val as i32) as isize
+    }
 
     #[cfg(windows)]
     fn make_lparam(x: i16, y: i16) -> LPARAM {
@@ -2234,7 +2256,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn update_of_shown_window_above_text_does_not_park_it_below() {
-        use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, GetWindowRect, SetWindowLongPtrW, GWLP_WNDPROC, SWP_NOMOVE, WINDOWPOS, WM_WINDOWPOSCHANGING, WNDPROC};
+        use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, GetWindowRect, GWLP_WNDPROC, SWP_NOMOVE, WINDOWPOS, WM_WINDOWPOSCHANGING, WNDPROC};
         thread_local! {
             static MOVES: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
             static ORIGINAL: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
@@ -2267,7 +2289,7 @@ mod tests {
             fn drop(&mut self) {
                 // SAFETY: restoring the thread's candidate window procedure saved when this guard was created.
                 unsafe {
-                    let _ = SetWindowLongPtrW(self.hwnd, GWLP_WNDPROC, self.orig);
+                    let _ = set_window_long_ptr(self.hwnd, GWLP_WNDPROC, self.orig);
                 }
                 ORIGINAL.with(|o| o.set(0));
             }
@@ -2302,7 +2324,7 @@ mod tests {
         // SAFETY: subclassing this thread's window for the update only; `SubclassGuard` restores it on exit or unwind.
         let orig = unsafe {
             let f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = spy;
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, f as usize as isize)
+            set_window_long_ptr(hwnd, GWLP_WNDPROC, f as usize as isize)
         };
         assert_ne!(orig, 0, "subclassing candidate window failed");
         ORIGINAL.with(|o| o.set(orig));
@@ -2337,8 +2359,9 @@ mod tests {
 
         // SAFETY: querying our own thread's window attributes (W8-02).
         unsafe {
-            assert_eq!(GetWindowLongPtrW(hwnd, GWLP_USERDATA), 0, "GWLP_USERDATA must always be 0");
-            assert_eq!(GetClassLongPtrW(hwnd, GCL_CBWNDEXTRA), 0, "GCL_CBWNDEXTRA must always be 0");
+            let (userdata, cbwndextra) = window_userdata_and_extra(hwnd);
+            assert_eq!(userdata, 0, "GWLP_USERDATA must always be 0");
+            assert_eq!(cbwndextra, 0, "GCL_CBWNDEXTRA must always be 0");
         }
 
         // Read item 0 and item 1 client coordinates from STATE.

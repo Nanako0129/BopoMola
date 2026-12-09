@@ -1167,6 +1167,7 @@ jobs:
       product-name: ${{ steps.build.outputs.product-name }}
       binaries-artifact-id: ${{ steps.upload-binaries.outputs.artifact-id }}
       sha256-tip: ${{ steps.precheck.outputs.sha256-tip }}
+      sha256-tip32: ${{ steps.precheck.outputs.sha256-tip32 }}
       sha256-host: ${{ steps.precheck.outputs.sha256-host }}
       sha256-settings: ${{ steps.precheck.outputs.sha256-settings }}
       sha256-ca: ${{ steps.precheck.outputs.sha256-ca }}
@@ -1203,6 +1204,17 @@ jobs:
             throw "error: version $ver exceeds MSI limits 255.255.65535"
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Preflight and target for x64 (i686 WOW64 TIP)
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $x86Crt = @(& $vswhere -latest -products '*' -find 'VC/Tools/MSVC/**/lib/x86/libcmt.lib') | Select-Object -First 1
+          if (-not $x86Crt) { throw 'MSVC x86 libcmt.lib not found on runner' }
+          Write-Host "Found MSVC x86 CRT: $x86Crt"
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build unsigned Windows installers (x64)
         id: build
@@ -1289,12 +1301,12 @@ jobs:
             throw "error: unexpected build/win/release contents: $($actualReleaseFiles -join ', ')"
           }
 
-          # Preserve the exact 5 x64 PEs in build/win/unsigned-pe for precheck and a future signing pipeline.
+          # Preserve the exact 6 x64-installer PEs (including 32-bit WOW64 shanjie_tip32.dll) in build/win/unsigned-pe for precheck and a future signing pipeline.
           $peOut = 'build/win/unsigned-pe'
           if (Test-Path -LiteralPath $peOut) { Remove-Item -LiteralPath $peOut -Recurse -Force }
           New-Item -ItemType Directory -Force $peOut | Out-Null
           $x64Bin = 'build/win/stage-x64/bin'
-          foreach ($pe in @('shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll')) {
+          foreach ($pe in @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll')) {
             Copy-Item -LiteralPath (Join-Path $x64Bin $pe) -Destination (Join-Path $peOut $pe) -Force
           }
 
@@ -1388,7 +1400,7 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $dir = [IO.Path]::GetFullPath('build/win/unsigned-pe', (Get-Location).Path)
-          $expected = @('installer-ca.dll', 'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll') | Sort-Object
+          $expected = @('installer-ca.dll', 'shanjie-host.exe', 'shanjie-maintain.exe', 'shanjie-settings.exe', 'shanjie_tip.dll', 'shanjie_tip32.dll') | Sort-Object
           $actual = @(Get-ChildItem -LiteralPath $dir -Recurse | ForEach-Object { $_.Name } | Sort-Object)
           if (($actual -join ',') -cne ($expected -join ',')) {
             throw "unexpected unsigned-pe directory contents: $($actual -join ', ')"
@@ -1416,6 +1428,13 @@ jobs:
 
           foreach ($name in $expected) {
             $p = Join-Path $dir $name
+            $isTip = ($name -ceq 'shanjie_tip.dll' -or $name -ceq 'shanjie_tip32.dll')
+            $hdrs = Dump '/headers' $p
+            $wantMach = if ($name -ceq 'shanjie_tip32.dll') { '14C' } else { '8664' }
+            $mLines = @($hdrs | Where-Object { $_ -match '^\s*([0-9A-Fa-f]+)\s+machine\b' })
+            if ($mLines.Count -ne 1 -or -not ($mLines[0] -match '^\s*([0-9A-Fa-f]+)\s+machine\b') -or $Matches[1].ToUpperInvariant() -cne $wantMach) {
+              throw "$name PE machine header mismatch (expected $wantMach)"
+            }
             $deps = Dump '/dependents' $p
             $imports = Dump '/imports' $p
             $exports = Dump '/exports' $p
@@ -1435,6 +1454,41 @@ jobs:
                 throw "$name imports forbidden network DLL $d"
               }
             }
+            if ($isTip -or $name -ceq 'shanjie-host.exe') {
+              if ($dlls.Contains('comctl32.dll')) { throw "$name imports forbidden UI DLL comctl32.dll" }
+              if ($imports -match '(?i)\bShellExecute(?:Ex)?[AW]\b') { throw "$name imports forbidden ShellExecute*" }
+            }
+            if ($isTip) {
+              if (-not ($hdrs -match 'Dynamic base') -or -not ($hdrs -match 'NX compatible')) {
+                throw "$name missing /DYNAMICBASE or /NXCOMPAT"
+              }
+              if ($name -ceq 'shanjie_tip.dll') {
+                if (-not ($hdrs -match 'High entropy virtual addresses')) { throw 'shanjie_tip.dll missing /HIGHENTROPYVA' }
+              } else {
+                if ($hdrs -match '(?i)No structured exception handler') { throw 'shanjie_tip32.dll has IMAGE_DLLCHARACTERISTICS_NO_SEH' }
+                $loadCfg = Dump '/loadconfig' $p
+                $sehLine = @($loadCfg | Where-Object { $_ -match '^\s*([0-9A-Fa-f]+)\s+Safe Exception Handler Count\b' })
+                $sehOk = $false
+                if ($sehLine.Count -ge 1 -and ($sehLine[0] -match '^\s*([0-9A-Fa-f]+)\s+Safe Exception Handler Count\b')) {
+                  $sehOk = ([Convert]::ToInt64($Matches[1], 16) -gt 0)
+                }
+                if (-not $sehOk) { throw 'shanjie_tip32.dll lacks non-empty SafeSEH table (/SAFESEH)' }
+              }
+              if (-not $dlls.Contains('d2d1.dll')) { throw "$name does not statically import d2d1.dll" }
+              if (-not $dlls.Contains('dwrite.dll')) { throw "$name does not statically import dwrite.dll" }
+              $expNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+              foreach ($line in $exports) {
+                if ($line -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)(?:\s|$)') {
+                  $sym = $Matches[1]
+                  $null = $expNames.Add($sym)
+                  if ($sym -match '^_Dll.*@\d+$') { throw "$name exports decorated stdcall COM symbol $sym" }
+                  if ($sym -match '(?i)^shanjie_') { throw "$name exports forbidden core symbol $sym" }
+                }
+              }
+              foreach ($comSym in 'DllGetClassObject', 'DllCanUnloadNow', 'DllRegisterServer', 'DllUnregisterServer') {
+                if (-not $expNames.Contains($comSym)) { throw "$name missing exact undecorated COM export $comSym" }
+              }
+            }
             if ($name -ceq 'shanjie-maintain.exe') {
               foreach ($d in $dlls) {
                 $okCoreApi = ($d -match '^api-ms-win-core-') -and ($d -notmatch '^api-ms-win-crt-|^api-ms-win-net-|^api-ms-win-.*winhttp')
@@ -1452,7 +1506,6 @@ jobs:
               if (-not ($exports -match '\sSjMarkReleaseIds(\s|$)')) { throw "$name missing SjMarkReleaseIds export" }
             }
             if ($name -ceq 'shanjie-host.exe' -or $name -ceq 'shanjie-settings.exe' -or $name -ceq 'shanjie-maintain.exe') {
-              $hdrs = Dump '/headers' $p
               if (-not ($hdrs -match 'subsystem \(Windows GUI\)')) { throw "$name is not Windows GUI subsystem" }
               if ($name -ceq 'shanjie-maintain.exe') {
                 if (-not ($hdrs -match 'Dynamic base') -or -not ($hdrs -match 'High entropy virtual addresses') -or -not ($hdrs -match 'NX compatible')) {
@@ -1466,6 +1519,9 @@ jobs:
             if ($vi.ProductName -cne $wantProduct) { throw "$name ProductName is '$($vi.ProductName)', expected '$wantProduct'" }
             if ($vi.ProductVersion -cne $env:VERSION -or $vi.FileVersion -cne $env:VERSION -or $numF -cne $env:VERSION -or $numP -cne $env:VERSION) {
               throw "$name version mismatch: PV='$($vi.ProductVersion)' FV='$($vi.FileVersion)' NumF=$numF NumP=$numP want=$($env:VERSION)"
+            }
+            if ($isTip -and ($vi.OriginalFilename -cne $name -or $vi.InternalName -cne $name)) {
+              throw "$name OriginalFilename/InternalName mismatch: orig='$($vi.OriginalFilename)' internal='$($vi.InternalName)' want='$name'"
             }
           }
 
@@ -1523,6 +1579,7 @@ jobs:
 
           $map = @{
             'sha256-tip'      = 'shanjie_tip.dll'
+            'sha256-tip32'    = 'shanjie_tip32.dll'
             'sha256-host'     = 'shanjie-host.exe'
             'sha256-settings' = 'shanjie-settings.exe'
             'sha256-maintain' = 'shanjie-maintain.exe'
