@@ -677,8 +677,8 @@ jobs:
       matrix:
         arch: [x64, arm64]
     runs-on: windows-2025
-    # Raised from 45 after W9 (14 broken copies + update-test) hit the 45m timeout and ahead of upcoming W4/W10/W11 additions.
-    timeout-minutes: 60
+    # Raised from 60 after adding 5 Tip32 negative broken copies (24 total) pushed x64's slow-runner wall time past 60m at step 16.
+    timeout-minutes: 75
     defaults:
       run:
         shell: pwsh
