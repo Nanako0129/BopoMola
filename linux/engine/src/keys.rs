@@ -6,6 +6,10 @@
 pub use shanjie_win_proto::Key;
 
 pub const KIND_CHAR: u32 = 1;
+pub const KIND_LEFT: u32 = 7;
+pub const KIND_RIGHT: u32 = 8;
+pub const KIND_UP: u32 = 9;
+pub const KIND_DOWN: u32 = 10;
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CONTROL: u32 = 2;
 pub const MOD_CAPS: u32 = 16;

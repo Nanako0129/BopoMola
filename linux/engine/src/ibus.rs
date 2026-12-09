@@ -9,7 +9,7 @@ use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
 use bopomola_engine::{config, ibus_types as t, keys};
-use shanjie_win_proto::Out;
+use shanjie_win_proto::{Key, Out};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use zbus::object_server::SignalEmitter;
@@ -92,7 +92,7 @@ impl Factory {
         }
         let id = NEXT_ENGINE.fetch_add(1, Ordering::Relaxed);
         let path = OwnedObjectPath::try_from(format!("/org/freedesktop/IBus/Engine/{id}")).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, content_type: (0, 0) }).await?;
+        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0) }).await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
         Ok(path)
     }
@@ -118,6 +118,8 @@ struct Engine {
     owner: Owner,
     /// The candidate window is open (`candidate_selected >= 0` in the last `Out`): Page Up/Down are the core's then.
     window_open: bool,
+    /// Orientation of the currently open candidate window (`candidate_vertical != 0`): vertical scrolls with Up/Down, horizontal with Left/Right.
+    window_vertical: bool,
     /// `ContentType` (purpose, hints): stored only; the privacy gate is LINUX-C2.
     content_type: (u32, u32),
 }
@@ -135,9 +137,10 @@ impl Engine {
         }
         // Only an open candidate window is shown in this slice; the passive prediction row is LINUX-C2.
         self.window_open = o.candidate_selected >= 0 && !o.candidates.is_empty();
+        self.window_vertical = o.candidate_vertical != 0;
         if self.window_open {
             let cands: Vec<String> = o.candidates.iter().map(|c| t::utf16(c)).collect();
-            let table = t::lookup_table(&cands, u32::try_from(o.candidate_selected).ok(), o.candidate_vertical != 0);
+            let table = t::lookup_table(&cands, u32::try_from(o.candidate_selected).ok(), self.window_vertical);
             let _ = Engine::update_lookup_table(em, table, true).await;
         } else {
             let _ = Engine::hide_lookup_table(em).await;
@@ -183,7 +186,11 @@ impl Engine {
         self.focus_out(em).await;
     }
     async fn reset(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
-        self.focus_out(em).await;
+        engine::release(self.owner);
+        self.window_open = false;
+        let _ = Engine::hide_lookup_table(&em).await;
+        // Clear any shown preedit immediately (PREEDIT_COMMIT only covers focus_out, not Reset).
+        let _ = Engine::update_preedit_text(&em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
     }
     async fn enable(&mut self) {}
     async fn disable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
@@ -195,8 +202,20 @@ impl Engine {
     async fn set_surrounding_text(&mut self, _text: Value<'_>, _cursor_pos: u32, _anchor_pos: u32) {}
     async fn page_up(&mut self) {}
     async fn page_down(&mut self) {}
-    async fn cursor_up(&mut self) {}
-    async fn cursor_down(&mut self) {}
+    async fn cursor_up(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        if self.window_open {
+            let kind = if self.window_vertical { keys::KIND_UP } else { keys::KIND_LEFT };
+            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], NO_LEARNING);
+            let _ = self.answer(&em, a).await;
+        }
+    }
+    async fn cursor_down(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        if self.window_open {
+            let kind = if self.window_vertical { keys::KIND_DOWN } else { keys::KIND_RIGHT };
+            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], NO_LEARNING);
+            let _ = self.answer(&em, a).await;
+        }
+    }
     async fn property_activate(&mut self, _name: &str, _state: u32) {}
     async fn property_show(&mut self, _name: &str) {}
     async fn property_hide(&mut self, _name: &str) {}

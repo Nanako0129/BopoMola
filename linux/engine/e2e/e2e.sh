@@ -11,7 +11,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ -d "$ROOT/data/lm" ] || { echo "no models under $ROOT/data"; exit 2; }
 T=$(mktemp -d)
 mkdir -p "$T/component" "$T/data" "$T/config" "$T/cache"
-sed "s#@ENGINE@#$ENGINE#" "$ROOT/linux/engine/data/bopomola.xml.in" >| "$T/component/bopomola.xml"
+python3 -c 'import sys, xml.etree.ElementTree as ET; t = ET.parse(sys.argv[1]); t.find(".//exec").text = f"{sys.argv[3]} --ibus"; t.write(sys.argv[2], encoding="utf-8", xml_declaration=True)' "$ROOT/linux/engine/data/bopomola.xml.in" "$T/component/bopomola.xml" "$ENGINE"
 cat >| "$T/inner.sh" <<'EOF'
 set -euo pipefail
 ibus-daemon --single --panel=disable --config=disable --cache=none --address="$IBUS_ADDRESS" 2>> "$T/daemon.err" &

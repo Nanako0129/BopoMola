@@ -44,9 +44,9 @@
 核心算組字、候選與送出的字串；入口只做格式轉換（`ibus_types`）：
 
 - `commit` 非空 → `CommitText`。
-- 組字（`preedit`）→ `UpdatePreeditText`，整段底線、游標換算成字元數、模式 `PREEDIT_COMMIT`：失焦或 reset 時由 IBus 把畫面上的組字送出一次，引擎只清狀態（`release`），所以打到一半的注音不會無聲消失。
+- 組字（`preedit`）→ `UpdatePreeditText`，整段底線、游標換算成字元數、模式 `PREEDIT_COMMIT`：失焦（`focus_out`／`disable`）時由 IBus 把畫面上的組字送出一次，引擎只清狀態（`release`）與隱藏候選窗，所以打到一半的注音不會無聲消失；`reset` 則釋放狀態、隱藏候選窗並立即送出空白不可見的 `UpdatePreeditText` 清除殘留組字。
 - 候選窗開著（`candidate_selected >= 0`）→ `UpdateLookupTable`：一次送可見的一頁，標籤 1–9，游標在選取的那一項，直排或橫排照 `candidate_vertical`；關著 → `HideLookupTable`。
-- 滑鼠點候選（`CandidateClicked`）→ 核心的 `pick`。
+- 滑鼠點候選（`CandidateClicked`）→ 核心的 `pick`；候選窗開著時滑鼠捲動（`CursorUp`／`CursorDown`）→ 核心的方向鍵選取（直排送 ↑／↓，橫排送 ←／→，維持 `NO_LEARNING`）。
 
 ### 4.1 設定檔
 
@@ -63,7 +63,7 @@
 
 ## 6. 驗證
 
-- `cargo test -p bopomola-engine`：鍵碼與鍵帽、Shift 標點保留不按 Shift 的鍵帽、特殊鍵與修飾鍵、直通的情況、IBus 物件的 D-Bus 型別、UTF-16 游標換算。
+- `cargo test -p bopomola-engine`：鍵碼與鍵帽、Shift 標點保留不按 Shift 的鍵帽、特殊鍵與修飾鍵（含 AltGr 直通）、設定檔讀取與夾限（預測保持關閉）、IBus 物件的 D-Bus 型別、UTF-16 游標換算。
 - `linux/engine/e2e/e2e.sh <引擎執行檔>`：在私有的 D-Bus 工作階段與私有 ibus-daemon（暫存資料夾裡的 socket、`IBUS_COMPONENT_PATH` 指到暫存的 component）用 PyGObject 客戶端送鍵：`hk4g4` 加 Enter 送出「測試」；↓ 開候選、按 2、Enter 送出第二個候選；§3 的 19 個標點逐一送出相符；`$XDG_DATA_HOME/bopomola` 沒有被建立。CI 的 `linux-engine` job（ubuntu-24.04）每次跑。
 - 實機：GNOME（Ubuntu 24.04 的 GNOME 46、Fedora 45 的 GNOME 51）在 GNOME 文字編輯器與 Firefox 打 `hk4g4` 加 Enter、↓ 開候選、按 2 選字；Ubuntu 24.04 另外在 Firefox 逐一打 §3 的 19 個標點。
 
