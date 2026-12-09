@@ -148,12 +148,14 @@ public enum InputMode: String, Sendable {
     case standard
     case eten
     case flypy
+    case pinyin
 
     var layout: UInt32 {
         switch self {
         case .standard: 0
         case .eten: 1
         case .flypy: 2
+        case .pinyin: 3
         }
     }
 }
@@ -1023,12 +1025,14 @@ public final class Shell {
     var englishEnabled: Bool { mode == .standard }
     /// docs/spec/english-mixed.md §17: raw-key display needs the shadow record (standard layout, English mixing on, abbreviation off).
     var englishRawPreeditEnabled: Bool { englishEnabled && englishOn && !abbreviationOn }
+    /// The four fuzzy sound-pair checkboxes: disabled in Pinyin, which has built-in tolerant fuzzy matching (`effective_fuzzy_for` == 0).
+    var fuzzySoundEnabled: Bool { mode != .pinyin }
     /// The adjacent-key checkbox of 模糊輸入: the core's neighbour table is the standard layout's keyboard, so bit 4 does nothing
-    /// in the Eten or Flypy layout and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
+    /// in Eten, Flypy, or Pinyin and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
     var fuzzyAdjacentEnabled: Bool { mode == .standard }
     /// The one-symbol typo checkbox and abbreviation composer only apply to Zhuyin layouts (`standard` / `eten`).
-    var fuzzyOneSymEnabled: Bool { mode != .flypy }
-    var abbreviationEnabled: Bool { mode != .flypy && predictionOn }
+    var fuzzyOneSymEnabled: Bool { mode != .flypy && mode != .pinyin }
+    var abbreviationEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
     /// The 重打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
     var englishOverwriteEnabled: Bool { englishEnabled && englishOn }
     /// The 依按鍵順序判斷英文 choice is greyed on the same condition as the overwrite choice.
@@ -1669,7 +1673,7 @@ public final class Shell {
     func waitForRerank(session: Session) {
         func mine(_ s: Session?, _ e: CoreEngine?) -> Bool { s === session && e != nil && e === engine }
         func relevant() -> Bool {
-            rerankOn && composing && (mode == .flypy ? (candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0) : candidateSelected < 0)
+            rerankOn && composing && ((mode == .flypy || mode == .pinyin) ? (candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0) : candidateSelected < 0)
                 && (rerankRunning.map { mine($0.session, $0.engine) } ?? false || rerankPending.map { mine($0.session, $0.engine) } ?? false)
         }
 #if SHANJIE_TIMING
@@ -2253,8 +2257,8 @@ public final class Session {
             return false
         }
         // docs/spec/keys-and-composition.md §7.3: after claim/applyProfile/syncAscii (a profile change would stale the job), right before
-        // the commit key (unmodified Space in Flypy, Enter otherwise) reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
-        if shell.mode == .flypy ? (key.kind == KeyMap.space && key.modifiers == 0) : (key.kind == KeyMap.enter) {
+        // the commit key (unmodified Space in Flypy/Pinyin, Enter otherwise) reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
+        if (shell.mode == .flypy || shell.mode == .pinyin) ? (key.kind == KeyMap.space && key.modifiers == 0) : (key.kind == KeyMap.enter) {
             shell.waitForRerank(session: self)
         }
         return send(key)
