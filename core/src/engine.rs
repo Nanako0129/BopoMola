@@ -1750,7 +1750,9 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
                 Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
                 Err(e) => return Err(e),
             };
-            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { path, detail })?;
+            // The file name and the row only (docs/spec/privacy.md §4): the pack folder is the caller's path.
+            let file = PathBuf::from(add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX));
+            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { path: file, detail })?;
         }
     }
     crate::lap!("lex_protect");
