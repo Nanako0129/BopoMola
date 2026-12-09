@@ -294,9 +294,20 @@ private struct SidebarIconLink: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .pointerStyle(.link)
+        .modifier(LinkPointer())
         .help(item.name)
         .accessibilityLabel(item.name)
+    }
+}
+
+/// `.pointerStyle(.link)` from macOS 15 (SwiftUI `PointerStyle`); on macOS 14 the pointer stays the arrow (the macOS 14 port).
+private struct LinkPointer: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.pointerStyle(.link)
+        } else {
+            content
+        }
     }
 }
 

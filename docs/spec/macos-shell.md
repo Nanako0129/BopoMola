@@ -8,7 +8,7 @@
 
 ### 1.1 SwiftPM 目標
 
-Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 26.0）。
+Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 14.0）。
 
 | 目標 | 種類 | 內容 |
 |---|---|---|
@@ -42,7 +42,7 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 2
 | `CFBundleName`／`CFBundleDisplayName` | 英文名／中文名（§1.3） |
 | `CFBundleDevelopmentRegion` | `en` |
 | `CFBundleIconFile`、`CFBundleIconName` | 都是 `AppIcon` |
-| `LSMinimumSystemVersion` | 26.0 |
+| `LSMinimumSystemVersion` | 14.0 |
 | `LSUIElement`、`LSHasLocalizedDisplayName` | true |
 | `InputMethodConnectionName` | `${BUNDLE_ID}_Connection`（等於 mach-register 例外） |
 | `InputMethodServerControllerClass`、`InputMethodServerDelegateClass` | `ShanjieInputController` |
@@ -79,7 +79,7 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 2
 - 朱紅 `#B83A2E`（`srgb:0.72157,0.22745,0.18039`）的 `automatic-gradient` 底，淺色與深色外觀相同；圓角框與「解」是兩層白色的玻璃圖層，系統畫出來是透著朱紅的乳白。
 - 原始檔 `packaging/AppIcon.icon/`（`icon.json`、`Assets/frame.svg`、`Assets/glyph.svg`）。參數：字那一組 `glass`、`lighting individual`、陰影 `layer-color` 0.6、`specular`、透光 0.5；框那一組 `glass`、陰影 `neutral` 0.4、`specular`、透光 0.5。這些是挑樣稿選的值，不是 Icon Composer 的預設。
 - 「解」是 Noto Serif CJK TC Black 的字形外框轉成的 SVG 路徑，App 與 CI 都不需要字型檔。`scripts/make-app-icon.swift <字型檔> <輸出資料夾>` 重新產生兩個 SVG，只接受 SHA-256 與字型名稱都符合的那個檔（上游改版不會讓字形悄悄改變）。幾何是具名常數：畫布 1024、框 696 pt 方形、圓角 120、線寬 22、字 560 pt，整體再放大 1.10。字型授權為 OFL，圖示用字形外框不受 OFL 約束，仍在 `LICENSES/data.md` 註明出處。
-- 建置：`build-app.sh` 與 `build-installer.sh` 都呼叫 `scripts/compile-app-icon.sh <絕對路徑的 Resources>`：`xcrun actool … --app-icon AppIcon --platform macosx --minimum-deployment-target 26.0` 把 `.icon` 編成 `Assets.car` 與 `AppIcon.icns`。`--app-icon` 和 `.icon` 資料夾名不符時 actool 結束碼 0 卻什麼都不寫，所以編完會確認兩個檔存在且不是空的。每次編出的 `Assets.car` 位元組不同（`AppIcon.icns` 相同）。
+- 建置：`build-app.sh` 與 `build-installer.sh` 都呼叫 `scripts/compile-app-icon.sh <絕對路徑的 Resources>`：`xcrun actool … --app-icon AppIcon --platform macosx --minimum-deployment-target 14.0` 把 `.icon` 編成 `Assets.car` 與 `AppIcon.icns`。`--app-icon` 和 `.icon` 資料夾名不符時 actool 結束碼 0 卻什麼都不寫，所以編完會確認兩個檔存在且不是空的。每次編出的 `Assets.car` 位元組不同（`AppIcon.icns` 相同）。
 - 檢查：`check-app.sh`、`check-installer.sh` 確認兩個檔存在，且 `CFBundleIconName`、`CFBundleIconFile` 都是 `AppIcon`。
 
 ## 2. 行程、引擎與組字擁有者
@@ -226,7 +226,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 ## 7. 輸入選單
 
-`IMKInputController.menu()` 每次呼叫都重建 `NSMenu`；項目由 `Session.menu`（`ShanjieKit`，`MenuEntry` 陣列）產生，App 只把它轉成 `NSMenuItem`：一般項目是 `NSMenuItem(title:action:keyEquivalent:)`，小標題是 `NSMenuItem.sectionHeader(title:)`，分隔線是 `NSMenuItem.separator()`（都是系統原生元件；`sectionHeader` 從 macOS 14 起有，App 最低 macOS 26）。每個動作有**獨立的 selector**（IMK 呼叫時 `sender` 不一定是 `NSMenuItem`，也不看 `sender`）；沒有動作或 `enabled == false` 的項目不設 action，所以選單把它畫成反灰，勾選狀態照顯示。
+`IMKInputController.menu()` 每次呼叫都重建 `NSMenu`；項目由 `Session.menu`（`ShanjieKit`，`MenuEntry` 陣列）產生，App 只把它轉成 `NSMenuItem`：一般項目是 `NSMenuItem(title:action:keyEquivalent:)`，小標題是 `NSMenuItem.sectionHeader(title:)`，分隔線是 `NSMenuItem.separator()`（都是系統原生元件；`sectionHeader` 從 macOS 14 起有，App 最低 macOS 14）。每個動作有**獨立的 selector**（IMK 呼叫時 `sender` 不一定是 `NSMenuItem`，也不看 `sender`）；沒有動作或 `enabled == false` 的項目不設 action，所以選單把它畫成反灰，勾選狀態照顯示。
 
 項目依序（括號是出現條件）：
 
@@ -255,7 +255,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 ## 8. 候選窗
 
-候選窗是自建的：IMK 的 `IMKCandidates` 用自己的字級畫整格文字、字型被忽略（名稱無法比標點小）、公開 API 沒有展開成網格，私有的 `IMKCandidate` 在實機上只畫出空框。改用 `NSGlassEffectView`（macOS 26 起公開），在一個不搶焦點的 `NSPanel` 裡畫 Liquid Glass。
+候選窗是自建的：IMK 的 `IMKCandidates` 用自己的字級畫整格文字、字型被忽略（名稱無法比標點小）、公開 API 沒有展開成網格，私有的 `IMKCandidate` 在實機上只畫出空框。改用 `NSGlassEffectView`（macOS 26 起公開），在一個不搶焦點的 `NSPanel` 裡畫 Liquid Glass。macOS 26 以前沒有它，`makeGlass()` 改交 `FallbackGlass`：`NSVisualEffectView`，材質與設定視窗的背景相同（`SettingsWindowController.backgroundMaterial`、`.behindWindow`、`.active`），圓角用可伸縮的遮罩圖，色調是內容後面的一層色塊；它和 `NSGlassEffectView` 都照協定 `GlassSurface`（`contentView`、`cornerRadius`、`tintColor`），面板只透過這三個屬性用玻璃。
 
 ### 8.1 視窗與資料流
 
@@ -392,9 +392,9 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 ### 8.7 玻璃深淺
 
 - 滑桿值 0…1 → 疊在玻璃上的色調：深色外觀疊黑、淺色外觀疊白，不透明度 = 值 × `GLASS_TINT_MAX`（0.5）；值 0（含 NaN、負數夾成 0）不設色調（`nil`），這時外觀和預設逐位元相同。材質不變，只調玻璃的色調。0.5 是看實機挑的口味值，沒有對蘋果截圖量過。
-- `GlassTint.tint(value:dark:)` 回 `Tint?`；`GlassTint.Applier` 記住上一次的色調，只在變了的時候交出 `.set(Tint)` 或 `.clear`（從大於 0 改回 0 要清除，把 `NSGlassEffectView.tintColor` 設成 nil），沒變就不賦值（避免玻璃閃爍），所以從沒上過色的面板在 0 時完全不動。候選窗、英文段提示窗、設定視窗的範例列都用同一個 `GlassTint.isDark`。
+- `GlassTint.tint(value:dark:)` 回 `Tint?`；`GlassTint.Applier` 記住上一次的色調，只在變了的時候交出 `.set(Tint)` 或 `.clear`（從大於 0 改回 0 要清除，把 `GlassSurface.tintColor` 設成 nil），沒變就不賦值（避免玻璃閃爍），所以從沒上過色的面板在 0 時完全不動。候選窗、英文段提示窗、設定視窗的範例列都用同一個 `GlassTint.isDark`。
 - 儲存：`GlassTintStore`，UserDefaults 鍵 `glassTint`（Double，沒設過是 0）；`Shell` 在 init 快取，`setGlassTint` 存、通知面板立即更新正在顯示的窗（`panel.setGlassTint`）、發 `didChangeSettings`。改值後下一次出現的候選窗用新的值；拖滑桿時候選窗通常看不到（點設定視窗會讓原 App 失去焦點，推論）。
-- 預覽：設定視窗滑桿下方有一列範例候選列（「1 善　2 解　3 輸入法」，第一個被選取），是 `SampleCandidateBar`（`NSGlassEffectView`），用和真的候選窗相同的 `CandidateCells`、`Metrics` 的列高與間距與圓角、`GlassTint.Applier`；差別是沒有展開記號。外觀跟著它自己的 effective appearance；玻璃深淺本身的視覺要實機看。
+- 預覽：設定視窗滑桿下方有一列範例候選列（「1 善　2 解　3 輸入法」，第一個被選取），是 `SampleCandidateBar`（一個 `NSView`，唯一的子 view 是 `makeGlass()` 的玻璃：macOS 26 以前玻璃不能當父類別），用和真的候選窗相同的 `CandidateCells`、`Metrics` 的列高與間距與圓角、`GlassTint.Applier`；差別是沒有展開記號。外觀跟著它自己的 effective appearance；玻璃深淺本身的視覺要實機看。
 
 驗證：`SettingsTests`（`testGlassTintDefaultsToZeroAndIsHandedToEveryShow`、`testTintConversion`、`testIsDarkFollowsTheAppearance`、`testSliderReachesAVisiblePanelAtOnce`、`testApplierSetsClearsAndSkipsUnchanged`、`testGlassTintIsCachedFromTheStoreAtStart`）。
 
@@ -468,7 +468,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - 選取移動時，組字區不會像蘋果那樣即時換成選取的候選。
 - 橫排網格的第一個候選是多字詞時，候選窗對齊的是游標前一個字（§8.3）。
 - 從來沒給過行位置的 App（`lineRect` 一直回 `nil`），候選窗放在主螢幕可見範圍的左下角；有行位置的 App 不受影響。
-- 直排預測列的「換方向」只有 API 與測試走得到（§8.6.1）；`NSGlassEffectView.tintColor` 在 macOS 26 上的效果、動畫被取代時的行為（§8.4）都沒有用錄影驗證。
+- 直排預測列的「換方向」只有 API 與測試走得到（§8.6.1）；`NSGlassEffectView.tintColor` 在 macOS 26 上的效果、動畫被取代時的行為（§8.4）都沒有用錄影驗證；macOS 26 以前的 `FallbackGlass` 只在 macOS 14.7.5 實機看過能用，沒有和 macOS 26 的玻璃並排比過。
 - 範例候選列與真的候選窗的玻璃深度（一個在設定視窗的背景上、一個在 App 上）是否一致沒有比較過。
 - 不做：直排的「常用」標籤與底下的分頁、字級設定、表情候選、展開網格底部的「詞頻／部首／表情／拆字」分頁。
 

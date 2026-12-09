@@ -1,6 +1,5 @@
 import AppKit
 import CShanjie
-import Synchronization
 import os
 
 /// R2 (docs/spec/macos-shell.md §6): messages are static strings and C ABI return codes only.
@@ -493,7 +492,8 @@ public protocol RerankRunner: AnyObject {
 /// next wait early. Holds no pointer, only the semaphore and the code.
 private final class RerankWaiter: Sendable {
     let signal = DispatchSemaphore(value: 0)
-    let code = Mutex<Int32?>(nil)
+    /// `OSAllocatedUnfairLock` (macOS 13) rather than Synchronization's `Mutex` (macOS 15), for the macOS 14 port.
+    let code = OSAllocatedUnfairLock<Int32?>(initialState: nil)
 }
 
 private final class QueueRerankHandle: RerankHandle {

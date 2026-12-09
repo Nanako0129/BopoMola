@@ -19,7 +19,7 @@ RES="$APP/Contents/Resources"
 [ "$($PB -c 'Print :CFBundleName' "$PLIST")" = "BopoMola Installer" ] || fail "CFBundleName"
 [ "$($PB -c 'Print :CFBundleDisplayName' "$PLIST")" = 安裝善解輸入法 ] || fail "CFBundleDisplayName"
 [ "$($PB -c 'Print :LSHasLocalizedDisplayName' "$PLIST")" = true ] || fail "LSHasLocalizedDisplayName"
-[ "$($PB -c 'Print :LSMinimumSystemVersion' "$PLIST")" = 26.0 ] || fail "minimum system version"
+[ "$($PB -c 'Print :LSMinimumSystemVersion' "$PLIST")" = 14.0 ] || fail "minimum system version"
 if $PB -c 'Print :LSUIElement' "$PLIST" >/dev/null 2>&1; then fail "the installer must be a regular app (no LSUIElement)"; fi
 for lp in "zh-Hant|安裝善解輸入法" "en|BopoMola Installer"; do
   IFS='|' read -r l name <<<"$lp"
