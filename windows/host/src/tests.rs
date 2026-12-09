@@ -187,14 +187,14 @@ fn the_rerank_comes_back_through_a_poll_and_only_to_its_owner() {
     check(sent.commit == w("我等一下再過去") && !sent.pending, "Enter sends the reranked text");
 }
 
-/// A client of an older protocol (PROTO 4, 5, 6, or 7) is told so with `Refuse { 1 }`, and nothing else (WIN-W12 §1.3).
+/// A client of an older protocol (PROTO 4, 5, 6, 7, or 8) is told so with `Refuse { 1 }`, and nothing else (WIN-W12 §1.3).
 #[test]
 fn a_proto_5_hello_is_refused_with_reason_1() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let name = server_name();
     let access = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
     let flags = FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_OVERLAPPED.0 | SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0);
-    for old_proto in [4u16, 5u16, 6u16, 7u16] {
+    for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16] {
         // SAFETY: NUL-terminated name.
         let h = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, flags, None) }.need("the test pipe opens");
         let pipe = Pipe::new(h).need("event");
@@ -459,7 +459,28 @@ fn open_window_flypy(core: &Direct) {
     check(o.selected >= 0 && !o.candidates.is_empty(), "the Flypy window opens");
 }
 
-/// docs/spec/windows-tip.md §3.6: the text service's key predicate against the real core, with a candidate window open, in both key schemes and all three layouts. Every virtual key of the mapping
+/// An initial Pinyin key `n`.
+fn open_syllable_pinyin(core: &Direct) {
+    core.reset();
+    core.key(chr('n'));
+}
+
+/// A composing Pinyin sequence `"nihao"` (你好).
+fn open_composition_pinyin(core: &Direct) {
+    core.reset();
+    for c in ['n', 'i', 'h', 'a', 'o'] {
+        core.key(chr(c));
+    }
+}
+
+/// Opens a Pinyin composition with selection moved off item 0 (`"nihao"` + Down).
+fn open_window_pinyin(core: &Direct) {
+    open_composition_pinyin(core);
+    let o = core.key(kind(DOWN));
+    check(o.selected >= 0 && !o.candidates.is_empty(), "the Pinyin window opens");
+}
+
+/// docs/spec/windows-tip.md §3.6: the text service's key predicate against the real core, with a candidate window open, in both key schemes and all four layouts. Every virtual key of the mapping
 /// table, the digits, letters and punctuation keys, the page keys, and the unmapped ones, with every Shift, Ctrl and Caps Lock combination
 /// (Alt and Win keys are never sent): whenever the core handles the key, `OnTestKeyDown` must say it may be eaten, and the page keys map only with no modifier.
 #[test]
@@ -467,7 +488,7 @@ fn window_keys_match_the_core() {
     use crate::keys::{map_key, may_eat, Mods};
     use shanjie_win_proto::settings::Settings;
     let vks = all_vks();
-    for layout in [0u8, 1, 2] {
+    for layout in [0u8, 1, 2, 3] {
         for scheme in [0u8, 1] {
             let mut s = Settings::default();
             s.key_scheme = scheme;
@@ -477,7 +498,8 @@ fn window_keys_match_the_core() {
             let prep = match layout {
                 0 => open_window,
                 1 => open_window_eten,
-                _ => open_window_flypy,
+                2 => open_window_flypy,
+                _ => open_window_pinyin,
             };
             let (mut combos, mut handled_n) = (0u32, 0u32);
             for &vk in &vks {
@@ -517,8 +539,8 @@ fn window_keys_match_the_core() {
 }
 
 /// docs/spec/windows-tip.md §3.6, WIN-W3, WIN-W7 §1.2 / §3.1: `may_eat(&cfg, composing, window, key)` against the real core across:
-/// 1) the W7 matrix `(scheme ∈ {0, 1}) × (layout ∈ {0, 1, 2}) × (punct_layout ∈ {0, 1}) × (half_punct_mask ∈ {0, 0x006099FF, 0x07FFFFFF})`, and
-/// 2) the W3 matrix `(scheme ∈ {0, 1}) × (layout ∈ {0, 1, 2}) × (english ∈ {false, true}) × (abbreviation ∈ {false, true})`.
+/// 1) the W7 matrix `(scheme ∈ {0, 1}) × (layout ∈ {0, 1, 2, 3}) × (punct_layout ∈ {0, 1}) × (half_punct_mask ∈ {0, 0x006099FF, 0x07FFFFFF})`, and
+/// 2) the W3 matrix `(scheme ∈ {0, 1}) × (layout ∈ {0, 1, 2, 3}) × (english ∈ {false, true}) × (abbreviation ∈ {false, true})`.
 /// With an empty composition both ways: 0 misses and 0 false eats (explicitly verifying ETen S0 `5`/`6` -> `false`).
 /// With an unfinished syllable, a composition or a window open: 0 misses.
 #[test]
@@ -528,7 +550,7 @@ fn may_eat_matches_the_core_in_both_schemes() {
     let vks = all_vks();
     let mut configs = Vec::new();
     for scheme in [0u8, 1] {
-        for layout in [0u8, 1, 2] {
+        for layout in [0u8, 1, 2, 3] {
             for punct_layout in [0u8, 1] {
                 for hp_mask in [0u32, HALF_PUNCT_DEFAULT_MASK, HALF_PUNCT_ALL_MASK] {
                     let mut s = Settings::default();
@@ -566,11 +588,17 @@ fn may_eat_matches_the_core_in_both_schemes() {
                 ("composition", open_composition_eten, true, false),
                 ("window", open_window_eten, true, true),
             ],
-            _ => [
+            2 => [
                 ("empty", Direct::reset, false, false),
                 ("syllable", open_syllable_flypy, true, false),
                 ("composition", open_composition_flypy, true, false),
                 ("window", open_window_flypy, true, true),
+            ],
+            _ => [
+                ("empty", Direct::reset, false, false),
+                ("syllable", open_syllable_pinyin, true, false),
+                ("composition", open_composition_pinyin, true, false),
+                ("window", open_window_pinyin, true, true),
             ],
         };
         let (mut combos, mut eaten, mut taken) = (0u32, 0u32, 0u32);
@@ -2852,7 +2880,7 @@ fn learning_status_flags_reports_cannot_save_live_and_rejects_reserved_bits() {
     check(engine::clear_learning(), "clear_learning succeeds after removing obstacle");
     check(engine::client_config().learning_status_flags == 0, "learning_status_flags returns to 0 after successful clear");
 
-    // Verify wire decoder rejects any reserved bit in `learning_status_flags` (body offset 26 in PROTO 8).
+    // Verify wire decoder rejects any reserved bit in `learning_status_flags` (body offset 26 in PROTO 9).
     let mut cfg_frame = proto::encode_server(7, &ServerMsg::Config(engine::client_config())).need("encode Config");
     let flags_off = proto::HEADER_LEN + 26;
     for bad in [4u8, 8, 0x80, 0xFF] {

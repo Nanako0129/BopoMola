@@ -1,22 +1,68 @@
 //! COM entry points and the development registration (docs/spec/windows-tip.md §3.2). `DllMain` only records the module handle.
+#[cfg(windows)]
 use crate::guard;
+#[cfg(windows)]
 use crate::guids::{CLSID_SHANJIE, LANGID_ZH_TW, PROFILE_NAME, PROFILE_SHANJIE};
+#[cfg(windows)]
 use crate::tip::TextService;
+#[cfg(windows)]
 use std::ffi::{c_void, OsString};
+#[cfg(windows)]
 use std::os::windows::ffi::OsStringExt;
+#[cfg(windows)]
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+#[cfg(windows)]
 use windows::core::{BOOL, GUID, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, ERROR_FILE_NOT_FOUND, E_POINTER, HINSTANCE, HMODULE, S_FALSE, S_OK, TRUE};
+#[cfg(windows)]
+use windows::Win32::Foundation::{
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, ERROR_FILE_NOT_FOUND, E_POINTER, HINSTANCE, HMODULE, S_FALSE, S_OK, TRUE, WIN32_ERROR,
+};
+#[cfg(windows)]
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
-use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ};
+#[cfg(windows)]
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+};
+#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64")))]
+use windows::Win32::System::Registry::{RegOpenKeyExW, KEY_READ, REG_OPTION_OPEN_LINK};
+#[cfg(all(windows, target_arch = "x86"))]
+use windows::Win32::System::Registry::KEY_WOW64_64KEY;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use windows::Win32::System::Registry::KEY_WOW64_32KEY;
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
+#[cfg(windows)]
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr, ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
     GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
 };
+#[cfg(windows)]
 use windows_core::{implement, Error, IUnknown, Interface, Ref, Result};
+
+/// Win32 error codes classified by `classify_other_view_open` (shared across platforms so unit tests run on macOS/Linux too).
+const WIN32_ERROR_SUCCESS: u32 = 0;
+const WIN32_ERROR_FILE_NOT_FOUND: u32 = 2;
+const WIN32_ERROR_PATH_NOT_FOUND: u32 = 3;
+
+/// Classifies the Win32 error code returned when probing the opposite registry view's `CLSID` key (`KEY_WOW64_64KEY` on x86, `KEY_WOW64_32KEY` on x86_64).
+/// - `Ok(true)`: the opposite bitness's `CLSID` key exists -> keep shared `HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID}`.
+/// - `Ok(false)`: the opposite bitness's `CLSID` key is absent -> safe to unregister shared `CTF\TIP`.
+/// - `Err(code)`: unexpected error (e.g. `ERROR_ACCESS_DENIED`) -> fail closed (keep shared `CTF\TIP`, surface error).
+pub(crate) fn classify_other_view_open(code: u32) -> std::result::Result<bool, u32> {
+    match code {
+        WIN32_ERROR_SUCCESS => Ok(true),
+        WIN32_ERROR_FILE_NOT_FOUND | WIN32_ERROR_PATH_NOT_FOUND => Ok(false),
+        other => Err(other),
+    }
+}
+
+#[cfg(windows)]
+mod win_impl {
+    use super::*;
 
 static MODULE: AtomicIsize = AtomicIsize::new(0);
 /// Live `TextService` objects and `LockServer` locks, for `DllCanUnloadNow`.
@@ -226,9 +272,38 @@ fn register_tsf() -> Result<()> {
     })
 }
 
-/// Everything of `register_*` is removed one item at a time. The TSF calls (UnregisterCategory, UnregisterProfile, Unregister) are best effort and
-/// their results are ignored; only the registry delete decides the return (a missing key is not an error). The driver checks the keys
-/// afterwards (docs/spec/windows-tip.md §3.13 (h)).
+/// Probes whether the opposite registry view still holds `HKLM\SOFTWARE\Classes\CLSID\{CLSID_SHANJIE}`.
+/// ARM64 never ships a 32-bit companion DLL, so it always returns `Ok(false)` (Issue #323, security finding F1/F6).
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+fn other_view_clsid_exists() -> std::result::Result<bool, u32> {
+    Ok(false)
+}
+
+/// Probes whether the opposite registry view (`KEY_WOW64_64KEY` on x86, `KEY_WOW64_32KEY` on x86_64) still holds
+/// `HKLM\SOFTWARE\Classes\CLSID\{CLSID_SHANJIE}`, using `REG_OPTION_OPEN_LINK` on the canonical path (never hardcoding `WOW6432Node`).
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn other_view_clsid_exists() -> std::result::Result<bool, u32> {
+    #[cfg(target_arch = "x86")]
+    let other_view = KEY_WOW64_64KEY;
+    #[cfg(target_arch = "x86_64")]
+    let other_view = KEY_WOW64_32KEY;
+
+    let p = wide_nul(&clsid_key());
+    let mut h = HKEY::default();
+    // SAFETY: `p` is NUL-terminated; `h` is a valid out pointer; read-only existence probe.
+    let rc = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(p.as_ptr()), Some(REG_OPTION_OPEN_LINK.0), KEY_READ | other_view, &mut h) };
+    let res = classify_other_view_open(rc.0);
+    if matches!(res, Ok(true)) {
+        // SAFETY: `h` was opened by `RegOpenKeyExW` on `ERROR_SUCCESS`.
+        unsafe { _ = RegCloseKey(h) };
+    }
+    res
+}
+
+/// Everything of `register_*` is removed one item at a time. When the opposite bitness's `CLSID` still exists (or the probe fails),
+/// shared `HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID}` is left intact so unregistering one view cannot break the other (Issue #323).
+/// When the opposite view is absent, the TSF calls (UnregisterCategory, UnregisterProfile, Unregister) run best-effort before deleting
+/// this view's `CLSID` tree (a missing key is not an error). The driver checks the keys afterwards (docs/spec/windows-tip.md §3.13 (h)).
 fn unregister_all() -> Result<()> {
     let mut first: Result<()> = Ok(());
     let mut note = |r: Result<()>| {
@@ -236,23 +311,33 @@ fn unregister_all() -> Result<()> {
             first = r;
         }
     };
-    note(with_com(|| {
-        // SAFETY: plain COM calls with live arguments.
-        unsafe {
-            let cats: ITfCategoryMgr = CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
-            for c in &CATEGORIES {
-                let _ = cats.UnregisterCategory(&CLSID_SHANJIE, c, &CLSID_SHANJIE);
-            }
-            let profiles: ITfInputProcessorProfileMgr = CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
-            let _ = profiles.UnregisterProfile(&CLSID_SHANJIE, LANGID_ZH_TW, &PROFILE_SHANJIE, 0);
-            // UnregisterProfile leaves HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID} (with its Category and LanguageProfile subkeys) behind;
-            // only the older interface's Unregister removes the text service's TIP key (measured in the test VM, slot 4).
-            if let Ok(old) = profiles.cast::<ITfInputProcessorProfiles>() {
-                let _ = old.Unregister(&CLSID_SHANJIE);
-            }
+    let should_unregister_tsf = match other_view_clsid_exists() {
+        Ok(false) => true,
+        Ok(true) => false,
+        Err(code) => {
+            note(WIN32_ERROR(code).ok());
+            false
         }
-        Ok(())
-    }));
+    };
+    if should_unregister_tsf {
+        note(with_com(|| {
+            // SAFETY: plain COM calls with live arguments.
+            unsafe {
+                let cats: ITfCategoryMgr = CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
+                for c in &CATEGORIES {
+                    let _ = cats.UnregisterCategory(&CLSID_SHANJIE, c, &CLSID_SHANJIE);
+                }
+                let profiles: ITfInputProcessorProfileMgr = CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
+                let _ = profiles.UnregisterProfile(&CLSID_SHANJIE, LANGID_ZH_TW, &PROFILE_SHANJIE, 0);
+                // UnregisterProfile leaves HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID} (with its Category and LanguageProfile subkeys) behind;
+                // only the older interface's Unregister removes the text service's TIP key (measured in the test VM, slot 4).
+                if let Ok(old) = profiles.cast::<ITfInputProcessorProfiles>() {
+                    let _ = old.Unregister(&CLSID_SHANJIE);
+                }
+            }
+            Ok(())
+        }));
+    }
     let p = wide_nul(&clsid_key());
     // SAFETY: `p` is NUL-terminated.
     let rc = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(p.as_ptr())) };
@@ -269,17 +354,37 @@ pub extern "system" fn DllRegisterServer() -> HRESULT {
 pub extern "system" fn DllUnregisterServer() -> HRESULT {
     guard::com(unregister_all).into()
 }
+}
+
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub use win_impl::{module, module_path, DllCanUnloadNow, DllGetClassObject, DllMain, DllRegisterServer, DllUnregisterServer, OBJECTS};
+#[cfg(all(windows, feature = "release-ids"))]
+pub use win_impl::SjMarkReleaseIds;
+#[cfg(all(windows, feature = "timing"))]
+pub use win_impl::SjMarkTiming;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::TextServices::GUID_TFCAT_TIPCAP_SECUREMODE;
+
+    /// Issue #323 (security finding F6): opposite-view CLSID probe classification is fail-closed on unexpected Win32 errors.
+    #[test]
+    fn classify_other_view_open_is_fail_closed() {
+        assert_eq!(classify_other_view_open(0), Ok(true), "ERROR_SUCCESS means opposite CLSID exists");
+        assert_eq!(classify_other_view_open(2), Ok(false), "ERROR_FILE_NOT_FOUND means opposite CLSID absent");
+        assert_eq!(classify_other_view_open(3), Ok(false), "ERROR_PATH_NOT_FOUND means opposite CLSID absent");
+        assert_eq!(classify_other_view_open(5), Err(5), "ERROR_ACCESS_DENIED must fail closed");
+        assert_eq!(classify_other_view_open(1018), Err(1018), "ERROR_KEY_DELETED or other errors must fail closed");
+    }
 
     /// W8-06: shared `CATEGORIES` includes `TIPCAP_UIELEMENTENABLED` and NEVER includes `TIPCAP_SECUREMODE`.
+    #[cfg(windows)]
     #[test]
     fn categories_include_uielement_and_exclude_securemode() {
-        assert!(CATEGORIES.contains(&GUID_TFCAT_TIPCAP_UIELEMENTENABLED), "UIELEMENTENABLED must be registered");
-        assert!(!CATEGORIES.contains(&GUID_TFCAT_TIPCAP_SECUREMODE), "SECUREMODE must never be registered");
-        assert_eq!(CATEGORIES.len(), 5);
+        use windows::Win32::UI::TextServices::GUID_TFCAT_TIPCAP_SECUREMODE;
+        assert!(win_impl::CATEGORIES.contains(&GUID_TFCAT_TIPCAP_UIELEMENTENABLED), "UIELEMENTENABLED must be registered");
+        assert!(!win_impl::CATEGORIES.contains(&GUID_TFCAT_TIPCAP_SECUREMODE), "SECUREMODE must never be registered");
+        assert_eq!(win_impl::CATEGORIES.len(), 5);
     }
 }

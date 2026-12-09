@@ -2481,7 +2481,7 @@ impl TextService_Impl {
             Ok(mut p) => p.tick(
                 client::now_ms(),
                 comp.as_ref().map(|c| c.composition.as_raw() as usize),
-                self.sel_open.get() && client::config().is_none_or(|c| c.layout != 2),
+                self.sel_open.get() && client::config().is_none_or(|c| !matches!(c.layout, 2 | 3)),
             ),
             Err(_) => None,
         };

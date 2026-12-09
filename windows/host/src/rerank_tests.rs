@@ -2182,3 +2182,71 @@ fn shift_toggle_hot_reload_updates_client_config_in_place_without_rebuild_or_cle
     engine::release(a);
     restore_test_baseline();
 }
+
+/// Pinyin (`Layout = 3`) warm-up (`WARM_KEYS_PINYIN`), `ShanjieShared` hot-swap into `layout = 3`,
+/// Space/Enter commit behavior, and Space rerank catch-up at top-of-page candidate 0.
+#[test]
+fn pinyin_warm_up_shared_hot_swap_and_space_rerank_wait() {
+    use crate::testkit::{ESC, SPACE};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+
+    let mut base = Settings::default();
+    base.key_scheme = 0;
+    base.layout = 0;
+    base.rerank = true;
+    base.prediction = false;
+    let e0 = engine::load_with_settings(repo_root(), &base).need("load standard engine");
+    // SAFETY: `e0` is unexposed.
+    let shared = unsafe { engine::share(e0) }.need("share standard engine");
+    let e0 = engine::warmed_with_settings(repo_root(), &base, e0).need("warm standard engine");
+    engine::install_with_settings(e0, &base);
+    check(engine::client_config().layout == 0, "installed standard layout is 0");
+
+    // Switching 0 -> 3 requires engine rebuild and updates live ClientConfig.layout to 3.
+    let mut pinyin = base.clone();
+    pinyin.layout = 3;
+    check(engine::affects_rebuild(&base, &pinyin), "layout 0 -> 3 triggers rebuild");
+    let rebuilt = engine::rebuild_from_shared(&shared, repo_root(), &pinyin).need("rebuild Pinyin from shared");
+    check(rebuilt.layout() == 3, "rebuilt EngineBox carries layout 3");
+    // Also exercise cold warm-up with WARM_KEYS_PINYIN.
+    let e_warm = engine::load_with_settings(repo_root(), &pinyin).need("cold load Pinyin engine");
+    let e_warm = engine::warmed_with_settings(repo_root(), &pinyin, e_warm).need("warm Pinyin with WARM_KEYS_PINYIN");
+    // SAFETY: test-owned cold warmed handle, freed immediately.
+    unsafe { shanjie_core::ffi::shanjie_engine_free(e_warm) };
+
+    let g1 = engine::install_rebuilt(rebuilt, &pinyin);
+    check(g1 > 0 && engine::client_config().layout == 3, "live ClientConfig.layout is 3 after swap");
+
+    let a = owner(315);
+    let _ = type_keys(a, "n i h a o");
+    let o_enter = key(a, kind(ENTER));
+    check(o_enter.handled && o_enter.commit == w("nihao") && o_enter.preedit.is_empty(), "Pinyin Enter commits raw letters");
+
+    // Hold GATE so the Pinyin rerank job stays in-flight and verify Space waits (catch_up).
+    let gate = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let waits_before = probe::ENTER_WAITS.load(Ordering::SeqCst);
+    let o_comp = type_keys(a, "w o y a o q u x u e x i a o");
+    check(o_comp.candidate_selected == 0 && o_comp.candidate_first == 0 && o_comp.candidate_columns == 0, "Pinyin candidate bar open at top");
+    check(o_comp.pending && (probe::in_flight(a) || probe::queued()), "Pinyin composition queues a TinyLM rerank job");
+    // Shift+Space must NOT trigger catch_up wait.
+    let _ = key(a, Key { kind: SPACE, ch: 0, modifiers: 1 });
+    check(probe::ENTER_WAITS.load(Ordering::SeqCst) == waits_before, "Shift+Space does not trigger rerank wait");
+    // Unmodified Space at top-of-page MUST wait in catch_up while job is in-flight.
+    let _ = key(a, kind(ESC));
+    let o_comp2 = type_keys(a, "w o y a o q u x u e x i a o");
+    check(o_comp2.pending, "re-composed Pinyin sentence queues rerank job");
+    let o_space = key(a, kind(SPACE));
+    check(o_space.handled && !o_space.commit.is_empty() && o_space.preedit.is_empty(), "Pinyin Space commits sentence");
+    check(probe::ENTER_WAITS.load(Ordering::SeqCst) > waits_before, "unmodified Pinyin Space at selected_top waits for rerank");
+    drop(gate);
+
+    // Restore standard layout engine for subsequent tests.
+    engine::release(a);
+    let back = engine::rebuild_from_shared(&shared, repo_root(), &base).need("rebuild standard engine");
+    engine::install_rebuilt(back, &base);
+    restore_test_baseline();
+    idle();
+}

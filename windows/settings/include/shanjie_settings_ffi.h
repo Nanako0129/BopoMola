@@ -31,7 +31,7 @@ const char* sj_settings_app_version(void);
 // Full initial state snapshot as UTF-8 JSON (caller must free with sj_settings_free_str):
 // {
 //   "settings": {
-//     "key_scheme": 0|1, "layout": 0|1, "punct_layout": 0|1,
+//     "key_scheme": 0|1, "layout": 0|1|2|3, "punct_layout": 0|1,
 //     "half_punct": bool, "half_punct_mask": u32, "half_punct_default_mask": u32,
 //     "profile_mode": 0|1|2,
 //     "app_profiles": [ {"name": "...", "mode": 0|1}, ... ],
