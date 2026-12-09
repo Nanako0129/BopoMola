@@ -23,6 +23,7 @@ pub mod pinyin;
 pub mod predict;
 pub mod predidx;
 pub mod reading;
+pub mod symbols;
 pub mod tinylm;
 pub mod tone3;
 mod trigram;

@@ -216,13 +216,13 @@ int32_t shanjie_engine_set_prediction(ShanjieEngine *engine, uint32_t enabled, S
 //   when vertical). In the entered vertical row Up / Down move the selection (stopping at both ends). Call it after every engine creation, like set_prediction.
 int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // candidate-forward (docs/spec/keys-and-composition.md §6.1): set_candidate_forward 0 or 1 (2 otherwise, state unchanged), default 0, like
-//   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0,
+//   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0 (and 2, which keeps scheme 0's rules),
 //   Space and Down on a composition with no unfinished syllable open the window over rule 15d's range (rightward from the cursor; the
 //   last unit when the cursor is at the end) with the item shown over its span first, and a pick moves the cursor to the end of its span,
 //   as Down does under key_scheme 1; the keys inside the window stay key_scheme 0's. key_scheme 1 ignores it. A window already open keeps
 //   the range it opened with, so the snapshot equals the output before the call. Call it after every engine creation, like set_candidate_vertical.
 int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
-// key-scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows): set_key_scheme 0 or 1 (2 otherwise, state unchanged), default 0, like
+// key-scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows): set_key_scheme 0, 1 or 2 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. 0 is the key rules
 //   as they are (the macOS shell never calls this). 1 adds the Microsoft Zhuyin habits the Windows text service uses: Enter and Shift+Enter
 //   do nothing on an unfinished syllable; Shift+letter types a half-width upper-case letter in a composition (dropping an unfinished syllable);
@@ -261,7 +261,22 @@ int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t ena
 //   current setting. So a window that is already open keeps its scheme for every key, also for the keys it closes under and lets go on (Ctrl+, Ctrl+.
 //   Shift+letter, Tab, Space ...); a setting changed with a window open reaches the next key after the window closed. Call it after every engine
 //   creation, like set_candidate_vertical.
-int32_t shanjie_engine_set_key_scheme(ShanjieEngine *engine, uint32_t scheme, ShanjieOutput **out); // 0 or 1; returns a snapshot
+//   2 (docs/spec/keys-and-composition.md §4.1.2) is scheme 0 with libchewing's habits added, for the Linux shells; switching to 0 or 2 drops the scheme 1 leader and tone hold. Everything under
+//   scheme 2 that differs from 0: (a) with no unfinished syllable and no window open, the plain backtick (`` ` ``), Control+0 and Control+1 (outside the ASCII state) open the symbol menu, a
+//   window of candidates of its own: the first level is the entries of the file `chewing-symbols.dat` in the data folder (libchewing-data's symbols.dat: 22 entries, each a symbol or a category), choosing a
+//   category (digit, Enter, mouse pick) opens its symbols as the second level, choosing a symbol inserts it at the cursor as a punctuation unit (reading starts with the punctuation prefix, so it is
+//   never learned or added as a word) and closes the menu; Esc or Backspace closes the whole menu at either level; the menu takes only the keys of a window (1-9, Space, Enter, Esc, Backspace, the arrows,
+//   Page Up / Down) and eats every other key. An unfinished syllable, an open window, or a missing, oversized (> 64 KiB) or non-UTF-8 file (an empty menu) makes the three keys eaten with no change.
+//   (b) Shift+Space toggles the full-width state (`set_full_width`, `full_width`) when nothing is unfinished and no run, row or digit run is open, also in the ASCII state; with a window open it is eaten; with an
+//   unfinished syllable it is the Space that closes it. With the state on: Space on an empty composition sends U+3000; Shift+letter is the full-width capital (sent at once, or a unit of the composition); in the
+//   ASCII state every printable character (and Space) settles the open run and goes in as a full-width unit. (c) With `set_punct_layout(2)` the punctuation keys are libchewing's (docs/spec/keys-and-composition.md §8.1)
+//   and Down on a mark lists the row of libchewing's 55-row table that has it, the mark first, unless `set_punctuation` installed a table. The small-crane (Flypy) layout keeps scheme 0's rules apart from layout 2's keys.
+int32_t shanjie_engine_set_key_scheme(ShanjieEngine *engine, uint32_t scheme, ShanjieOutput **out); // 0, 1 or 2; returns a snapshot
+// full-width (docs/spec/keys-and-composition.md §4.1.2): set_full_width 0 or 1 (2 otherwise, state unchanged), default 0, like set_candidate_vertical in its codes and its snapshot (handled 1, commit "";
+//   nothing shown changes); 1 when engine or out is NULL. The state changes keys only under key scheme 2 (above); it survives reset and commit like set_ascii. The shell, which keeps the state per owner,
+//   sets it when it takes an owner over and reads it back with full_width after a key (Shift+Space toggles it). full_width writes 0 or 1 to *on, changes nothing (a 4 resets nothing); 1 when engine or on is NULL.
+int32_t shanjie_engine_set_full_width(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
+int32_t shanjie_engine_full_width(ShanjieEngine *engine, uint32_t *on); // reads the state
 // vertical-expand (docs/spec/keys-and-composition.md §4.1.1, §4.3): set_vertical_expand 0 (default) or 1 (2 otherwise, state
 //   unchanged; 1 when engine or out is NULL). Latched on window open: when 1 and the window opened under key_scheme 1 and
 //   candidate_vertical 1 with candidate_total > 9, Tab, Shift+Tab or Right expands into 3x9 columns (candidate_columns = 3,
@@ -272,15 +287,18 @@ int32_t shanjie_engine_set_vertical_expand(ShanjieEngine *engine, int32_t on, Sh
 //   state is unchanged and handled = 0. When a candidate window is open, turns the page according to the window's orientation,
 //   expansion state and latched key scheme, and returns handled = 1.
 int32_t shanjie_engine_page(ShanjieEngine *engine, int32_t delta, ShanjieOutput **out); // -1 or 1; returns a snapshot
-// punctuation layout (docs/spec/keys-and-composition.md §8.1): set_punct_layout 0 or 1 (2 otherwise, state unchanged), default 0, like
+// punctuation layout (docs/spec/keys-and-composition.md §8.1): set_punct_layout 0, 1 or 2 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""; nothing shown changes); 1 when engine or out is NULL. 0 is
 //   Apple Zhuyin's punctuation keys. 1 is McBopomofo's, from its lexicon data/lexicon/mcbpmf-data.txt: ten cells differ and every other key
 //   is as with 0. ' is U+3001 (0: U+2018), SHIFT+' U+FF1B (0: U+201C), \ U+FF3C (0: U+3001), and SHIFT+2 to SHIFT+8 are U+FF20 U+FF03 U+FF04
 //   U+FF05 U+FE3F U+FF06 U+FF0A (0: no punctuation, rules 21 and 22). The added keys are rule 2 keys like the others (the unfinished syllable
 //   goes, a window closes, the mark goes into the composition), an unshifted one only where it is no Zhuyin or tone key of the keyboard layout
 //   (ETen's ' stays a Zhuyin key). Rules 1 and 1o, the ASCII state, an open English or digit run and the punctuation candidates are untouched.
+//   2 is libchewing's, read only under key_scheme 2 (under 0 and 1 it is 0): Shift + the 21 symbol keys give U+FF5E, U+FF01, U+FF20, U+FF03, U+FF04, U+FF05, U+FE3F, U+FF06, U+FF0A, U+FF08, U+FF09, U+2014 (for -), U+FF0B,
+//   U+300E, U+300F, U+FF5C, U+FF1A, U+FF1B (for '), U+FF0C, U+3002, U+FF1F (for ` 1 2 3 4 5 6 7 8 9 0 - = [ ] \ ; ' , . /), and the plain keys = [ ] \ ' give U+FF1D, U+300C, U+300D, U+FF3C, U+3001 (the plain backtick opens the symbol menu).
+//   Down on a mark opens the list of libchewing's 55-row table (the first row whose marks include it), the typed mark first; a mark it has no row for, or a table installed with set_punctuation, lists as under 0.
 //   The next key reads the value. Applies under key_scheme 0 (Mac); under key_scheme 1 (MS), rule 2m outputs half-width ASCII for all symbols. Call it after every engine creation, like set_candidate_vertical (the macOS shell does).
-int32_t shanjie_engine_set_punct_layout(ShanjieEngine *engine, uint32_t layout, ShanjieOutput **out); // 0 or 1; returns a snapshot
+int32_t shanjie_engine_set_punct_layout(ShanjieEngine *engine, uint32_t layout, ShanjieOutput **out); // 0, 1 or 2; returns a snapshot
 #define SHANJIE_HALF_PUNCT_DEFAULT_MASK 0x006099FFu // default 14 keys when enabled (bits 0..8, 11, 12, 15, 21, 22)
 #define SHANJIE_HALF_PUNCT_ALL_MASK     0x07FFFFFFu // all 27 non-Zhuyin symbol keys (bits 0..26)
 // partial half-width punctuation (docs/spec/keys-and-composition.md §8.1): set_half_punct takes a 27-bit mask of

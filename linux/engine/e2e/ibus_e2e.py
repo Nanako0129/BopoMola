@@ -3,7 +3,10 @@
 Run by e2e.sh inside a private dbus-run-session with two private ibus-daemons (A, and B for the second-engine check) that share
 one XDG_DATA_HOME; never touches the desktop's IBus. The engine binary is a development build (`--features dev`).
 Checks, in order:
-  C1: hk4g4 + Enter commits 測試; each of the 19 everyday full-width marks commits exactly through its path.
+  C1: hk4g4 + Enter commits 測試; Down then 2 picks the second candidate; each of the 19 everyday full-width marks commits
+  exactly through its path (key_scheme 2 and punctuation layout 2, the Linux defaults, LINUX-C8: libchewing's keys and Down
+  lists); C8: the backtick symbol menu (first level, second level, insert); Shift+Space turns Space into the full-width space
+  and back.
   C2S: the IBus privacy numbers match the installed typelib; Normal: a picked second candidate is learned (learning.tsv 0600,
   learning/ 0700, engine.lock 0600); PASSWORD, PIN and (IBus >= 1.5.34) HIDDEN_TEXT pass every key through; turning PASSWORD on
   mid-composition clears it without committing; PRIVATE types and picks as usual without touching learning.tsv; PRIVATE half way
@@ -318,15 +321,15 @@ def main():
     check("hk4g4 Enter commits 測試", c.commits == ["測試"], repr(c.commits))
     c.commits.clear()
 
-    # (mark, keys, down-index or None): LINUX-C1 §2.2 item 6; the index counts the typed mark as 1.
+    # (mark, keys, down-index or None): LINUX-C8 (key scheme 2, punctuation layout 2); the index counts the typed mark as 1.
     marks = [
         ("，", [(",", True)], None), ("。", [(".", True)], None), ("、", [("'", False)], None),
         ("；", [("'", True)], None), ("：", [(";", True)], None), ("？", [("/", True)], None),
         ("！", [("1", True)], None), ("「", [("[", False)], None), ("」", [("]", False)], None),
         ("『", [("[", True)], None), ("』", [("]", True)], None), ("（", [("9", True)], None),
-        ("）", [("0", True)], None), ("【", [("[", False)], 7), ("】", [("]", False)], 7),
-        ("《", [("[", False)], 3), ("》", [("]", False)], 3), ("—", [("'", False)], 5),
-        ("…", [(".", True)], 9),
+        ("）", [("0", True)], None), ("【", [("[", False)], 5), ("】", [("]", False)], 5),
+        ("《", [("[", False)], 3), ("》", [("]", False)], 3), ("—", [("-", True)], None),
+        ("…", [("'", False)], 4),
     ]
     for mark, keys, idx in marks:
         c.commits.clear()
@@ -344,6 +347,40 @@ def main():
         c.press("Return")
         check(f"mark {mark}", c.commits == [mark], repr(c.commits))
         c.press("Escape")
+    c.commits.clear()
+
+    # LINUX-C8 §3: the backtick opens the symbol menu; 常用符號 (third entry) opens its symbols; the first one is inserted at the cursor, not sent.
+    c.commits.clear()
+    c.press("`")
+    first = list(c.table)
+    ok = first[:3] == ["⋯", "※", "常用符號"]
+    check("backtick opens the symbol menu (first level)", ok, repr(first))
+    if ok:
+        c.press("3")
+        second = list(c.table)
+        check("choosing 常用符號 opens its symbols", second[:2] == ["，", "、"], repr(second))
+        c.press("1")
+        check("the symbol is inserted, not sent, and the menu closes", c.commits == [] and c.table == [], repr((c.commits, c.table)))
+        c.press("Return")
+        check("Enter sends the inserted symbol", c.commits == ["，"], repr(c.commits))
+    c.press("Escape")
+    c.commits.clear()
+    # Esc at the second level closes the whole menu.
+    c.press("`")
+    c.press("3")
+    c.press("Escape")
+    check("Esc at the second level closes the menu", c.table == [], repr(c.table))
+    c.commits.clear()
+
+    # Shift+Space toggles the full-width state: Space on an empty composition then sends U+3000, and back.
+    handled = c.press("space", shift=True)
+    check("Shift+Space is handled", handled)
+    c.press("space")
+    check("Space after Shift+Space is the full-width space", c.commits == ["\u3000"], repr(c.commits))
+    c.commits.clear()
+    c.press("space", shift=True)
+    handled = c.press("space")
+    check("Shift+Space again: Space goes to the app", not handled and c.commits == [], repr((handled, c.commits)))
     c.commits.clear()
 
     # Normal: a picked second candidate is learned.
@@ -457,11 +494,11 @@ def main():
     c.commits.clear()
     check("hot reload within 4 s: Shift+, passes through (KeyScheme=1) and candidates are horizontal", took < 4 and horizontal == 0,
           "took %.1f s, orientation %r" % (took, horizontal))
-    write_settings("KeyScheme=0\n")
+    write_settings("KeyScheme=2\n")  # back to the Linux default key scheme (LINUX-C8); an empty file would keep the current settings
     t0 = time.time()
     while time.time() - t0 < 4 and shift_comma(c) != "，":
         pump(0.2)
-    check("hot reload back to the defaults", time.time() - t0 < 4)
+    check("hot reload back to the default key scheme", time.time() - t0 < 4)
 
     # A rebuild keeps writing the same learning.tsv. The layout is a rebuild-only setting (a failed rebuild keeps the old layout),
     # so switching to Eten (Layout=1) and back, each observed through what hk4g4 + Enter commits, proves two rebuilds finished.

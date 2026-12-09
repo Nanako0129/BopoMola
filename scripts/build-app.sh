@@ -90,7 +90,7 @@ shasum -a 256 -c data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha
   || fail "data/lm/colloquial.sjlm or colloquial-attribution.tsv does not match its data/*.sha256; download sj-cl-2-69k again"
 # The one list of bundled models and their About-page names (docs/spec/models.md): hashes against data/*.sha256 and data/lm.
 scripts/check-models.sh build "$ROOT" || exit 1
-for f in data/lexicon/mcbpmf-data.txt data/lexicon/overlay-add.tsv data/lexicon/sandhi-add.tsv data/lexicon/names-add.tsv data/lexicon/mixed-words.tsv data/lexicon/english.tsv data/lexicon/demote.tsv data/lexicon/variant-order.tsv data/lexicon/std-exempt.tsv data/lexicon/rerank-protect.tsv data/lexicon/word-boost.tsv data/lexicon/digits.tsv data/packs/acg-add.tsv data/packs/acg-sources.tsv data/packs/acg.json data/packs/it-add.tsv data/packs/it-sources.tsv data/packs/it.json data/packs/beauty-add.tsv data/packs/beauty-sources.tsv data/packs/beauty.json data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-protect.tsv data/packs/medical-sources.tsv data/packs/medical.json data/packs/quotes-add.tsv data/packs/quotes.json LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/Sparkle-MIT.txt LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt; do
+for f in data/lexicon/mcbpmf-data.txt data/lexicon/overlay-add.tsv data/lexicon/sandhi-add.tsv data/lexicon/names-add.tsv data/lexicon/mixed-words.tsv data/lexicon/english.tsv data/lexicon/demote.tsv data/lexicon/variant-order.tsv data/lexicon/std-exempt.tsv data/lexicon/rerank-protect.tsv data/lexicon/word-boost.tsv data/lexicon/digits.tsv data/lexicon/chewing-symbols.dat data/packs/acg-add.tsv data/packs/acg-sources.tsv data/packs/acg.json data/packs/it-add.tsv data/packs/it-sources.tsv data/packs/it.json data/packs/beauty-add.tsv data/packs/beauty-sources.tsv data/packs/beauty.json data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-protect.tsv data/packs/medical-sources.tsv data/packs/medical.json data/packs/quotes-add.tsv data/packs/quotes.json LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/Sparkle-MIT.txt LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt LICENSES/libchewing-data-CC-BY-4.0.txt; do
   [ -f "$f" ] || fail "$f is missing"
 done
 
@@ -228,6 +228,9 @@ cp data/lexicon/word-boost.tsv "$RES/"
 # english.tsv: the count table of "English or Zhuyin at the closing key" (docs/spec/english-mixed.md §16.5). Optional for the core like digits.tsv
 # (a missing table turns the comparison off without a word), so check-app.sh requires it and compares it with this file.
 cp data/lexicon/english.tsv "$RES/"
+# chewing-symbols.dat: the symbol menu of key scheme 2 (docs/spec/keys-and-composition.md §4.1.2; libchewing-data, CC BY 4.0). Optional for the core like digits.tsv
+# (a missing file leaves the menu empty and nothing says so; the macOS shell does not use key scheme 2 today), so check-app.sh requires it and compares it with this file.
+cp data/lexicon/chewing-symbols.dat "$RES/"
 # The optional word packs (docs/spec/lexicon-and-packs.md §4.1, §4.2): the runtime files only, not the build inputs
 # (acg-groups.tsv, acg-collisions.tsv, acg-exclude.tsv, acg-manual.tsv, quotes-manual.tsv). The shell passes Resources/packs to shanjie_engine_new_packs.
 mkdir -p "$RES/packs"
@@ -281,6 +284,8 @@ cp LICENSES/ESDB-Copyright.txt LICENSES/Linguist-MIT.txt LICENSES/Homebrew-BSD-2
 # The Ministry of Education's notices of use for its two dictionaries (CC BY-ND 3.0 TW), whole, as their section 二 requires: the dictionaries decide which
 # words get the `colloq` rows of sandhi-add.tsv and overlay-add.tsv (docs/spec/decoder.md §8.7) and readings of overlay-add.tsv and std-exempt.tsv.
 cp LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt "$RES/LICENSES/"
+# libchewing-data (chewing-symbols.dat): the CC BY 4.0 text, whole; the attribution paragraph is appended to the attribution file below.
+cp LICENSES/libchewing-data-CC-BY-4.0.txt "$RES/LICENSES/"
 # Sparkle.framework ships in Contents/Frameworks/Updater: its MIT notice with the bundled third-party notices (Sparkle's LICENSE, 2.10.0).
 cp LICENSES/Sparkle-MIT.txt "$RES/LICENSES/"
 # The per-unit attribution of the colloquial table's public sentences (docs/spec/semantic-rerank.md §4.7); no corpus text in it.
@@ -466,6 +471,13 @@ packs/medical-add.tsv, packs/medical-boost.tsv, packs/medical-sources.tsv and pa
   categories (Wikipedia contributors, CC BY-SA 4.0); (4) word counts from a public Taiwanese web forum (counted only, no original text); (5) a hand-written
   list by the project (CC0) and candidate strings suggested by language models (strings only).
   Attribution: 國家教育研究院 and 衛生福利部食品藥物管理署 (Open Government Data License v1), Wikipedia contributors.
+EOF
+# The symbol menu's source (a different licence from the paragraphs above, so it is a paragraph of its own after them).
+cat >> "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt" <<'EOF'
+
+chewing-symbols.dat: the symbol menu of key scheme 2, taken without change from libchewing-data (misc/symbols.dat, https://codeberg.org/chewing/libchewing-data ,
+  commit f02d98c29aff9e0c471becad15b665d53aedcc77), licensed under the Creative Commons Attribution 4.0 International license (CC BY 4.0,
+  https://creativecommons.org/licenses/by/4.0/ ; text: libchewing-data-CC-BY-4.0.txt). Attribution: the Chewing project contributors (libchewing-data).
 EOF
 
 # One input mode (docs/spec/macos-shell.md §7); the keyboard layout is chosen in its menu, not by mode.
