@@ -7503,6 +7503,7 @@ impl Engine {
                         self.recur_gen,
                         self.shuangpin_scheme.gen(),
                         colloq,
+                        None,
                         &mut self.flypy_cache,
                     ) {
                         Ok(b) => {
@@ -7569,6 +7570,7 @@ impl Engine {
                                         crate::fuzzy::DELTA_SOUND,
                                         self.recur_on.then_some(&self.recur),
                                         colloq,
+                                        None,
                                     )
                                     .map_err(|_| EngineError::Internal)?;
                                     match sinit_swap_toneless(&mut best, &lifted, &mut pool, &sinit_chars) {
