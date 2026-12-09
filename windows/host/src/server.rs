@@ -319,7 +319,7 @@ const PREFETCH_BASE_FILES: [&str; 6] = [
     r"lm\colloquial.sjlm",
 ];
 
-fn prefetch_models(dir: &Path, profile_mode: u32) {
+fn prefetch_models(dir: &Path, profile_mode: u8) {
     let data = dir.join("data");
     // TRIGRAM-SLIM-2A (A0a): prefetch only the initial profile's trigram table (2 = forced formal; 0/1 start in chat).
     let active_tri = if profile_mode == 2 { r"lm\trigram.sjt3" } else { r"lm\trigram-chat.sjt3" };
@@ -360,7 +360,7 @@ fn prefetch_models(dir: &Path, profile_mode: u32) {
     }
 }
 
-fn spawn_prefetch_models(dir: PathBuf, profile_mode: u32) {
+fn spawn_prefetch_models(dir: PathBuf, profile_mode: u8) {
     let _ = std::thread::Builder::new().name("prefetch".into()).spawn(move || {
         guard::run((), || prefetch_models(&dir, profile_mode));
     });

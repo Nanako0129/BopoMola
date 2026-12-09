@@ -77,7 +77,7 @@
 
 - 回傳非 0 時，輸出指標（`*out`、`*job`）一律設成 NULL，而且不配置任何記憶體；`out` 本身是 NULL 時什麼都不寫（回 1）。
 - 碼 5：沒有結果（還沒 run，或 run 回 4）、結果過期、組字裡已不是工作記下的詞、候選窗開著（小鶴雙拼 `layout = 2` 與漢語拼音 `layout = 3` 例外：未展開、頁首且游標仍在第 0 項 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0` 時允許套用）、預測列已進入、每段都選第一名、同一個工作已經套用過（前幾項是 `rerank_apply`；`pred_apply` 的碼 5 見 §5.5）。
-- 載入函式失敗時引擎維持原狀（沒有就沒有，有舊的就用舊的）：`load_lm`、`load_tinylm`、`load_colloquial`、`set_punctuation`。
+- 載入函式失敗時引擎維持原狀（沒有就沒有，有舊的就用舊的）：`load_lm`、`load_tinylm`、`load_colloquial`、`set_punctuation`，以及惰性載入連文表失敗（碼 3）時的 `set_profile`（保留原設定與組字）。
 
 ### 4.2 各族函式怎麼用碼
 
