@@ -121,20 +121,23 @@ class Domain(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def run_domain(self, cands, call=None, cdom=None, wiki=None, x=None, c2dom=None, base_over=None, hard=frozenset(), packwords=frozenset(), classes=None, tag="medical",
-                   pins=frozenset(), collisions=(), exclude=frozenset(), dec=None, skip=frozenset(), readings_tsv=None, info=None, cand_words=frozenset()):
+                   pins=frozenset(), collisions=(), exclude=frozenset(), dec=None, skip=frozenset(), readings_tsv=None, info=None, cand_words=frozenset(), soft=frozenset(),
+                   soft_ex=frozenset()):
         """T.build_domain on small fixtures. cands: {word: source or set of sources}; call/cdom: {word: (articles, boards)}; x: {word or (word, reading): (chat X, formal first)}, default
         ('？' + word, '？' + word); c2dom: the second domain-tree counts (default 1 article for every X)."""
         cands = {w: ({v} if isinstance(v, str) else set(v)) for w, v in cands.items()}
         call, cdom, wiki, base_over, x = call or {}, cdom or {}, wiki or {}, base_over or {}, x or {}
         pins = pins | cand_words                    # read_manual puts the candidate words among the pins
-        new, _, lexrd, *_ = T.prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins, M.fake_readings, readings_tsv, skip)
+        pre = pins | (frozenset(soft) - pins - set(base_over))       # what domain_main gives --emit-x for --cand-source
+        new, _, lexrd, *_ = T.prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pre, M.fake_readings, readings_tsv, skip)
         table = [(w, r, *x.get((w, r), x.get(w, ("？" + w, "？" + w)))) for w, r in ((w, " ".join(s)) for w, s in T.domain_pairs(new, lexrd))]
         c2dom = dict({xc: (1, 1) for _, _, xc, _ in table}, **(c2dom or {}))
         with tempfile.TemporaryDirectory() as d:
             coll = os.path.join(d, f"{tag}-collisions.tsv")
             put(coll, "".join("\t".join(r) + "\n" for r in collisions))
             return T.build_domain(tag, cands, call, cdom, wiki, table, c2dom, dec or Dec(), base_over, hard, packwords, classes or {}, readings=M.fake_readings, collisions_tsv=coll,
-                                  readings_tsv=readings_tsv, sc=M.SC, info=info, exclude=exclude, pins=pins, boost_skip=skip, cand_words=cand_words)
+                                  readings_tsv=readings_tsv, sc=M.SC, info=info, exclude=frozenset(exclude) - frozenset(soft_ex), pins=pins, boost_skip=skip,
+                                  cand_words=cand_words, soft=frozenset(soft), soft_ex=frozenset(soft_ex))
 
     @staticmethod
     def adds(files, tag="medical"):
@@ -327,13 +330,14 @@ class Cands(Domain):
         files, m, *_ = self.run_domain({"心超": "manual"}, x={"心超": ("新鈔", "新鈔")}, c2dom={"新鈔": (99, 9)}, base_over=base, cand_words=frozenset({"心超"}))
         self.assertEqual((self.boosts(files), self.adds(files), m["boost_rows"]), (set(), set(), 0))
 
-    def test_a_cand_never_wins_a_same_reading_tie_over_an_existing_word_even_a_zero_count_pin(self):
+    def test_a_cand_keeps_its_reading_next_to_an_existing_word_and_comes_after_it_even_a_zero_count_pin(self):
         one = M.fake_readings(["甲藥"])["甲藥"]
         same = lambda ws: {w: one for w in ws}                                  # both words read the same
         with mock.patch.object(M, "fake_readings", lambda ws: same(ws)):
             files, m, col, dropped, *_ = self.run_domain({"甲藥": "manual", "乙藥": "manual"}, cdom={"甲藥": (99, 9)}, pins=frozenset({"乙藥"}), cand_words=frozenset({"甲藥"}))
-        self.assertEqual(self.adds(files), {"乙藥"})                               # the 0-count pin keeps the reading
-        self.assertEqual([(d[0], d[1], d[2]) for d in dropped], [("甲藥", "same_reading_base", "乙藥")])
+            alone, *_ = self.run_domain({"乙藥": "manual"}, pins=frozenset({"乙藥"}))
+        self.assertEqual((self.adds(files), dropped), ({"甲藥", "乙藥"}, []))    # TFDA-ALL §3.4: both stay
+        self.assertEqual(self.rows(files, "乙藥"), self.rows(alone, "乙藥"))       # the pin's row is the one it has alone (the candidate is ordered after it)
 
     def test_a_cand_takes_a_reading_whose_other_word_its_own_rules_drop(self):
         one = M.fake_readings(["甲藥"])["甲藥"]
@@ -343,18 +347,19 @@ class Cands(Domain):
         self.assertEqual([(d[0], d[1]) for d in dropped], [("乙藥", "x_not_fewer")])     # the general word loses to its X
         self.assertEqual(self.adds(files), {"甲藥"})                                       # so the reading is the candidate's
 
-    def test_a_cand_leaves_a_reading_whose_other_word_is_already_right(self):
+    def test_a_cand_keeps_a_reading_whose_other_word_is_already_right(self):
         one = M.fake_readings(["甲藥"])["甲藥"]
         with mock.patch.object(M, "fake_readings", lambda ws: {w: one for w in ws}):
             files, m, col, dropped, *_ = self.run_domain({"甲藥": "manual", "乙藥": "forum"}, cdom={"乙藥": (50, 5)}, x={"乙藥": ("乙藥", "乙藥")},
                                                          cand_words=frozenset({"甲藥"}))
-        self.assertEqual(sorted((d[0], d[1]) for d in dropped), [("乙藥", "already_right"), ("甲藥", "same_reading_base")])
-        self.assertEqual(self.adds(files), set())                                          # the word already first keeps the reading
+        self.assertEqual(sorted((d[0], d[1]) for d in dropped), [("乙藥", "already_right")])
+        self.assertEqual(self.adds(files), {"甲藥"})        # a demoted row: the word already first stays first, and (c) would drop the candidate if it did not
 
-    def test_two_cands_on_one_reading_keep_one_in_the_old_order(self):
+    def test_two_cands_on_one_reading_both_stay_in_the_old_order(self):
         both = frozenset({"同音多", "同音少"})
         files, m, col, dropped, *_ = self.run_domain({"同音多": "manual", "同音少": "manual"}, cdom={"同音多": (9, 3), "同音少": (6, 3)}, cand_words=both)
-        self.assertEqual((self.adds(files), [(d[0], d[1], d[2]) for d in dropped]), ({"同音多"}, [("同音少", "same_reading", "同音多")]))
+        self.assertEqual((self.adds(files), dropped), ({"同音多", "同音少"}, []))
+        self.assertGreater(float(self.rows(files, "同音多")[0][2]), float(self.rows(files, "同音少")[0][2]))    # more domain articles first
 
     def test_a_cand_paired_by_a_plus_row_keeps_its_reading_next_to_a_kept_word(self):
         coll = [("a b c", "同音多", "+同音少", "人工處置")]
@@ -375,6 +380,120 @@ class Cands(Domain):
     def test_pack_rows_without_demote_is_unchanged(self):
         reading = {"甲藥": ["a", "b"]}
         self.assertEqual(T.B.pack_rows(["甲藥"], reading, M.SC, tag="medical"), T.B.pack_rows(["甲藥"], reading, M.SC, tag="medical", demote={}))
+
+
+class CandSource(Domain):
+    """TFDA-ALL §3: `--cand-source` strings among the candidates are admitted as candidate words; words the build keeps without it stay as they are."""
+    BASE = {"心超": frozenset({R1}), "新鈔": frozenset({R1})}
+    KEPT = dict(cands={"熱門藥": "forum", "心超": "forum"}, cdom={"熱門藥": (6, 3), "心超": (9, 3)}, x={"熱門藥": ("拼熱門", "拼熱門"), "心超": ("新鈔", "新鈔")},
+                c2dom={"新鈔": (2, 1), "拼熱門": (1, 1)})
+
+    def rows(self, files, w):
+        return [l for l in files["medical-add.tsv"].splitlines() if l.split("\t")[1] == w]
+
+    def test_a_a_pack_row_and_a_boost_word_in_the_source_keep_their_rows_and_boost(self):
+        files, m, *_ = self.run_domain(base_over=self.BASE, **self.KEPT)
+        with_src, m2, *_ = self.run_domain(base_over=self.BASE, soft={"熱門藥", "心超"}, **self.KEPT)
+        self.assertEqual((self.adds(files), self.boosts(files)), ({"熱門藥"}, {(R1, "心超")}))       # the control: one general row, one boost row
+        self.assertEqual(files, with_src)
+
+    def test_b_a_word_under_the_threshold_is_a_demoted_candidate(self):
+        info = {}
+        files, m, col, dropped, *_ = self.run_domain({"冷門藥": "tfda"}, soft={"冷門藥"}, info=info)
+        control, *_ = self.run_domain({"冷門藥": "tfda"}, pins=frozenset({"冷門藥"}))
+        self.assertEqual((self.adds(files), dropped, m["stages"]["candidate_words"], m["stages"]["cand_source_new"]), ({"冷門藥"}, [], 1, 1))
+        self.assertAlmostEqual(float(self.rows(control, "冷門藥")[0].split("\t")[2]) - float(self.rows(files, "冷門藥")[0].split("\t")[2]), T.BONUS + T.B.NEW_BEHIND_SHIPPED, places=6)
+        self.assertEqual((info["cands"], m["stages"]["pinned"], m["protect_rows"]), (frozenset({"冷門藥"}), 0, 0))
+        self.assertIn("\tcand", files["medical-sources.tsv"])
+        without, *_ = self.run_domain({"冷門藥": "tfda"})
+        self.assertEqual(self.adds(without), set())                                  # the control: under the threshold, not admitted
+
+    def test_c_same_reading_candidates_stay_and_the_general_rows_do_not_move(self):
+        r = ["ㄧ", "ㄉㄧㄥˋ"]                       # 一 before a fourth tone: each word also has a sandhi row
+        with mock.patch.object(M, "fake_readings", lambda ws: {w: (r, False) for w in ws}):
+            base, *_ = self.run_domain({"一錠": "forum"}, cdom={"一錠": (6, 3)}, x={"一錠": ("拼", "拼")}, c2dom={"拼": (1, 1)})
+            files, m, col, dropped, *_ = self.run_domain({"一錠": "forum", "一定": "tfda", "一訂": "tfda"}, cdom={"一錠": (6, 3), "一定": (99, 1), "一訂": (50, 1)},
+                                                         x={"一錠": ("拼", "拼")}, c2dom={"拼": (1, 1)}, soft={"一定", "一訂"})
+        self.assertEqual((self.adds(files), dropped), ({"一錠", "一定", "一訂"}, []))
+        self.assertGreaterEqual(len(self.rows(base, "一錠")), 2)                       # the main row and the sandhi row
+        self.assertEqual(self.rows(files, "一錠"), self.rows(base, "一錠"))            # more domain articles (one board, under the threshold) do not put a candidate first
+        self.assertGreater(float(self.rows(files, "一定")[0].split("\t")[2]), float(self.rows(files, "一訂")[0].split("\t")[2]))
+
+    def test_c2_a_candidate_the_base_did_not_read_is_not_a_b_reference(self):
+        one = M.fake_readings(["甲藥"])["甲藥"]
+        with mock.patch.object(M, "fake_readings", lambda ws: {w: one for w in ws}):
+            # with the pack off the shared reading decodes to the candidate's string: a (b) collision if the candidate were a reference word
+            files, m, col, dropped, *_ = self.run_domain({"甲藥": "forum", "乙藥": "tfda"}, cdom={"甲藥": (9, 3)}, x={"甲藥": ("拼", "拼")}, c2dom={"拼": (1, 1)},
+                                                         soft={"乙藥"}, dec=Dec(off={("chat", "甲藥"): "乙藥", ("formal", "甲藥"): "乙藥"}))
+        self.assertEqual((self.adds(files), dict(col), m["unresolved_collision_readings"]), ({"甲藥", "乙藥"}, {}, 0))
+
+    def test_c3_a_candidate_that_passed_the_threshold_stays_a_b_reference_as_in_the_base(self):
+        one = M.fake_readings(["甲藥"])["甲藥"]
+        kw = dict(cands={"甲藥": "forum", "乙藥": "tfda"}, cdom={"甲藥": (9, 3), "乙藥": (6, 3)}, x={"甲藥": ("拼", "拼"), "乙藥": ("丙詞", "丙詞")},
+                  c2dom={"拼": (1, 1), "丙詞": (99, 9)}, dec=Dec(off={("chat", "甲藥"): "乙藥", ("formal", "甲藥"): "乙藥"}))
+        with mock.patch.object(M, "fake_readings", lambda ws: {w: one for w in ws}):
+            base, mb, colb, droppedb, *_ = self.run_domain(**kw)               # 乙藥 loses to its X; it still is a (b) reference word of 甲藥
+            files, m, col, dropped, *_ = self.run_domain(soft={"乙藥"}, **kw)
+        self.assertEqual([(d[0], d[1]) for d in droppedb], [("乙藥", "same_reading")])
+        self.assertTrue(colb)
+        self.assertEqual((self.adds(files), dict(col)), ({"甲藥", "乙藥"}, dict(colb)))   # same open (b) collision as the base
+
+    def test_d_a_word_already_right_is_still_a_demoted_candidate(self):
+        files, m, col, dropped, *_ = self.run_domain({"三化": "tfda"}, cdom={"三化": (6, 3)}, x={"三化": ("三化", "三化")}, soft={"三化"})
+        self.assertEqual((self.adds(files), dropped), ({"三化"}, []))
+        control, m0, col0, dropped0, *_ = self.run_domain({"三化": "tfda"}, cdom={"三化": (6, 3)}, x={"三化": ("三化", "三化")})
+        self.assertEqual([(d[0], d[1]) for d in dropped0], [("三化", "already_right")])
+
+    def test_d2_a_word_that_loses_to_its_x_or_to_a_same_reading_word_becomes_a_candidate(self):
+        files, m, col, dropped, *_ = self.run_domain({"佳挺": "tfda"}, cdom={"佳挺": (6, 3)}, x={"佳挺": ("加挺", "加挺")}, c2dom={"加挺": (50, 5)}, soft={"佳挺"})
+        self.assertEqual((self.adds(files), dropped), ({"佳挺"}, []))
+        one = M.fake_readings(["甲藥"])["甲藥"]
+        with mock.patch.object(M, "fake_readings", lambda ws: {w: one for w in ws}):
+            files, m, col, dropped, *_ = self.run_domain({"甲藥": "forum", "乙藥": "tfda"}, cdom={"甲藥": (9, 3), "乙藥": (6, 3)}, soft={"乙藥"})
+        self.assertEqual((self.adds(files), dropped, {l.split("\t")[0] for l in files["medical-sources.tsv"].splitlines() if l.endswith("cand")}), ({"甲藥", "乙藥"}, [], {"乙藥"}))
+
+    def test_e_source_strings_outside_the_candidates_are_counted_not_admitted(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "src.tsv")
+            put(p, "冷門藥\ttfda\n不在候選\ttfda\n")
+            got = set(T.read_candidates([p], domain=True)[0])
+        self.assertEqual(got & {"冷門藥"}, {"冷門藥"})
+        files, *_ = self.run_domain({"冷門藥": "tfda"}, soft=got)               # 不在候選 is no candidate, so nothing reads it
+        self.assertEqual(self.adds(files), {"冷門藥"})
+
+    def test_f_the_public_exclude_list_does_not_take_a_source_word_out_the_private_one_does(self):
+        files, m, col, dropped, *_ = self.run_domain({"伊痛": "tfda", "乳酸林": "tfda"}, cdom={"伊痛": (6, 3)}, x={"伊痛": ("拼", "拼")}, c2dom={"拼": (1, 1)},
+                                                     soft={"伊痛"}, soft_ex={"伊痛"}, exclude={"伊痛", "乳酸林"})
+        self.assertEqual(self.adds(files), {"伊痛"})
+        self.assertIn("伊痛\t", files["medical-sources.tsv"])
+        self.assertTrue(any(l.startswith("伊痛\t") and l.endswith("cand") for l in files["medical-sources.tsv"].splitlines()))    # a candidate, not a general word
+        priv, *_ = self.run_domain({"伊痛": "tfda"}, soft={"伊痛"}, exclude={"伊痛"})                 # soft_ex empty: the caller left it on the exclude list (private)
+        self.assertEqual(self.adds(priv), set())
+
+    def test_g_a_source_word_in_another_pack_is_still_deduped(self):
+        files, m, *_ = self.run_domain({"傳明酸": "tfda", "冷門藥": "tfda"}, packwords=frozenset({"傳明酸"}), soft={"傳明酸", "冷門藥"})
+        self.assertEqual((self.adds(files), m["stages"]["dedupe_packs"]), ({"冷門藥"}, 1))
+
+    def test_h_a_general_source_word_dropped_by_c_is_judged_again_as_a_candidate(self):
+        off = Dec(off={("chat", "優喜"): "憂喜"})        # 優喜 pushes the lexicon word 憂喜 off first when the pack is on
+        base = {"憂喜": frozenset({"z"})}
+        kw = dict(cands={"優喜": "tfda"}, cdom={"優喜": (6, 3)}, x={"優喜": ("拼", "拼")}, c2dom={"拼": (1, 1)}, base_over=base)
+        files, m, col, dropped, unread, ldrop = self.run_domain(dec=off, **kw)
+        self.assertEqual((self.adds(files), [l[1] for l in ldrop]), (set(), ["優喜"]))             # the control: (c) drops the general word
+        # as a candidate the demoted row no longer pushes 憂喜 off: the fake decoder says so with on[(chat, 優喜)] = 憂喜 once the pack lists it demoted
+        class Demoted(Dec):
+            def __call__(self, pairs, prof, meme=None):
+                if meme and any("優喜" in l and float(l.split("\t")[2]) < -10 for l in get(os.path.join(meme, "medical-add.tsv")).splitlines()):
+                    self.on = {("chat", "優喜"): "憂喜", ("formal", "優喜"): "憂喜"}
+                else:
+                    self.on = {}
+                return super().__call__(pairs, prof, meme)
+        files, m, col, dropped, unread, ldrop = self.run_domain(dec=Demoted(off={("chat", "優喜"): "憂喜"}), soft={"優喜"}, **kw)
+        self.assertEqual((self.adds(files), ldrop, m["stages"]["cand_source_after_c"]), ({"優喜"}, [], 1))
+        self.assertTrue(any(l.startswith("優喜\t") and l.endswith("cand") for l in files["medical-sources.tsv"].splitlines()))
+        # a candidate that still pushes it off is dropped
+        files, m, col, dropped, unread, ldrop = self.run_domain(dec=off, soft={"優喜"}, **kw)
+        self.assertEqual((self.adds(files), [l[1] for l in ldrop]), (set(), ["優喜"]))
 
 
 class Pins(Domain):
@@ -776,6 +895,26 @@ class DomainPipeline(unittest.TestCase):
         for n in ("reading-check.tsv", "collisions.txt", "report.txt"):
             self.assertTrue(os.path.exists(os.path.join(self.work, n)), n)
         self.assertNotIn(self.tmp.name, get(os.path.join(self.out, "medical.json")))
+
+    def test_cand_source_goes_through_both_stages_and_the_manifest_records_it(self):
+        src = os.path.join(self.tmp.name, "src.tsv")
+        put(src, "冷門藥\ttfda\n輸掉詞\tforum\n熱門詞\tforum\n不在候選\tforum\n")
+        put(self.cand, self.CAND + "冷門藥\ttfda\n")
+        put(self.classes, self.CLASSES + "冷門藥\t藥名\n")
+        plain = self.args
+        self.args = lambda *more, tag="medical", out=None: plain(tag=tag, out=out) + ["--cand-source", src]
+        self.stages(c2dom=dict(self.C2DOM, **{"？冷門藥": (0, 0)}))
+        add = get(os.path.join(self.out, "medical-add.tsv"))
+        self.assertEqual({l.split("\t")[1] for l in add.splitlines()}, {"心測", "熱門詞", "專有詞", "普拿疼", "冷門藥", "輸掉詞"})
+        m = json.loads(get(os.path.join(self.out, "medical.json")))
+        self.assertEqual(m["cand_source"], {"sha256": B.sha256_file(src), "strings": 4, "not_candidates": 1, "pinned": 0, "admitted": 2})
+        kinds = {l.split("\t")[2]: l.split("\t")[-1] for l in get(os.path.join(self.work, "medical-x.tsv")).splitlines()}
+        self.assertEqual((kinds["冷門藥"], kinds["輸掉詞"], kinds["熱門詞"]), ("cand", "cand", "general"))
+        self.assertNotIn("輸掉詞\tx_not_fewer", get(os.path.join(self.work, "dropped.tsv")))
+        self.args = plain                                              # the final stage without it no longer matches the decode table
+        with self.assertRaises(SystemExit) as e:
+            self.final()
+        self.assertIn("run --emit-x again", str(e.exception))
 
     def test_the_download_record_is_copied_into_the_manifest_as_it_is(self):
         self.stages()
