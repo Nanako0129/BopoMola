@@ -37,7 +37,7 @@
     <!-- Hide the MSI's own Add/Remove Programs entry; CArp below registers shanjie-maintain.exe transactionally (WIN-W11 S4). -->
     <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
     <!-- The exit page's sentence. check-msi.ps1 checks that WiX's OptionalText control of ExitDialog shows it only when NOT Installed. -->
-    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="善解輸入法已經裝好。已經開著的 App 切一次輸入法就能用。" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="善解輸入法已經裝好。首次安裝可直接切輸入法使用；若為升級，請重開已開啟的程式或登出再登入。" />
 
     <!-- Every non-standard directory id below has lower-case letters: a private property, so the command line cannot move the install folder.
          ProgramMenuFolder is Windows Installer's standard Start Menu Programs folder (under %ProgramData% because ALLUSERS="1" is enforced). -->
