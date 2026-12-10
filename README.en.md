@@ -178,12 +178,13 @@ Official builds are distributed only through:
 
 ## Open-Source Projects Adopting BopoMola
 
-BopoMola's lexicon and models are open for other Bopomofo input methods to reuse. These projects are maintained independently by their respective authors:
+BopoMola's lexicon, models, and published specifications are open for other Bopomofo input methods to reuse. These projects use or can load BopoMola's lexicon and models, or adopt its published model design and specifications; each is maintained independently by its author:
 
 | Project | Description |
 |---|---|
 | [FeatherKey (輕羽注音)](https://github.com/tavricccc/featherkey) | Windows Bopomofo IME built on BopoMola's input core, lexicon, and models; please report issues in that repository |
 | [vChewing (唯音輸入法)](https://github.com/vChewing/vChewing-macOS) | Can load dictionaries converted from BopoMola's lexicon and models (see below) |
+| [Project Key](https://github.com/KoukeNeko/Project-Key) | macOS/Windows Bopomofo IME whose models, lexicon, and code are trained and written independently; its neural reranker architecture and sizes, binary formats, and Traditional/Simplified guard test sentences follow BopoMola's published specifications. Technical comparison (Chinese): [bopomola.dev/project-key](https://bopomola.dev/project-key) |
 
 ## For vChewing Users
 
