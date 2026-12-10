@@ -120,6 +120,46 @@ fn a_normal_key_names_the_app_then_types_and_release_follows() {
 }
 
 #[test]
+fn a_sensitive_field_marks_only_a_composition_open_while_focus_passes_through() {
+    let d = tmp("passing");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let Some(f) = read_frame(&mut s) else { break };
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::SetApp { .. } => {}
+                ClientMsg::Key { allow_learning, .. } => {
+                    seen.push(allow_learning);
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+                ClientMsg::Release { .. } => break,
+                _ => panic!("unexpected message"),
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    // (a) Focus passes through a Sensitive field with no composition open: the next composition may learn.
+    assert_eq!(c.update(&mut x, addon::CAP_SENSITIVE, b"kate"), addon::PASS);
+    assert_eq!(c.update(&mut x, 0, b"kate"), addon::PASS);
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(x.composing());
+    // (b) The field turns Sensitive while this composition is open and Normal again before its next key: that key may not learn.
+    assert_eq!(c.update(&mut x, addon::CAP_SENSITIVE, b"kate"), addon::PASS);
+    assert_eq!(c.update(&mut x, 0, b"kate"), addon::PASS);
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    c.release(&mut x);
+    assert_eq!(server.join().unwrap(), vec![true, false]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn the_server_closing_before_the_key_passes_it_through() {
     let d = tmp("closed");
     let sock = d.join("engine.sock");

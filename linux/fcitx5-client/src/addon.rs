@@ -515,7 +515,8 @@ impl Client {
     pub fn update(&mut self, ctx: &mut Ctx, caps: u64, program: &[u8]) -> u32 {
         let (purpose, hints) = gate_bits(caps, program);
         let was_composing = ctx.composing || ctx.poller.in_pending_key();
-        if ctx.gate.set_content_type(purpose, hints) && was_composing {
+        // A key whose answer is still owed already reached the core, so it counts as composing (marks the composition private).
+        if ctx.gate.set_content_type(purpose, hints, was_composing) && was_composing {
             self.release(ctx);
             return CLEAR;
         }
