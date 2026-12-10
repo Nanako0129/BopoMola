@@ -90,7 +90,7 @@ shasum -a 256 -c data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha
   || fail "data/lm/colloquial.sjlm or colloquial-attribution.tsv does not match its data/*.sha256; download sj-cl-2-69k again"
 # The one list of bundled models and their About-page names (docs/spec/models.md): hashes against data/*.sha256 and data/lm.
 scripts/check-models.sh build "$ROOT" || exit 1
-for f in data/lexicon/mcbpmf-data.txt data/lexicon/overlay-add.tsv data/lexicon/sandhi-add.tsv data/lexicon/names-add.tsv data/lexicon/mixed-words.tsv data/lexicon/english.tsv data/lexicon/demote.tsv data/lexicon/variant-order.tsv data/lexicon/std-exempt.tsv data/lexicon/rerank-protect.tsv data/lexicon/word-boost.tsv data/lexicon/digits.tsv data/packs/acg-add.tsv data/packs/acg-sources.tsv data/packs/acg.json data/packs/it-add.tsv data/packs/it-sources.tsv data/packs/it.json data/packs/beauty-add.tsv data/packs/beauty-sources.tsv data/packs/beauty.json data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-protect.tsv data/packs/medical-sources.tsv data/packs/medical.json data/packs/quotes-add.tsv data/packs/quotes.json LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/Sparkle-MIT.txt LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt; do
+for f in data/lexicon/mcbpmf-data.txt data/lexicon/overlay-add.tsv data/lexicon/sandhi-add.tsv data/lexicon/names-add.tsv data/lexicon/mixed-words.tsv data/lexicon/english.tsv data/lexicon/demote.tsv data/lexicon/variant-order.tsv data/lexicon/std-exempt.tsv data/lexicon/rerank-protect.tsv data/lexicon/word-boost.tsv data/lexicon/digits.tsv data/packs/acg-add.tsv data/packs/acg-sources.tsv data/packs/acg.json data/packs/it-add.tsv data/packs/it-sources.tsv data/packs/it.json data/packs/beauty-add.tsv data/packs/beauty-sources.tsv data/packs/beauty.json data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-protect.tsv data/packs/medical-sources.tsv data/packs/medical.json data/packs/legal-add.tsv data/packs/legal-boost.tsv data/packs/legal-protect.tsv data/packs/legal-sources.tsv data/packs/legal.json data/packs/quotes-add.tsv data/packs/quotes.json LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/Sparkle-MIT.txt LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt; do
   [ -f "$f" ] || fail "$f is missing"
 done
 
@@ -247,6 +247,9 @@ cp data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json "$RE
 # medical-collisions.tsv and medical-readings.tsv stay out). Off until chosen, but always bundled: the five files are required inputs (the check above), and check-app.sh
 # requires them in the bundle and checks them against medical.json, so a lost file fails the build instead of shipping a switch that loads nothing.
 cp data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-protect.tsv data/packs/medical-sources.tsv data/packs/medical.json "$RES/packs/"
+# The law and regulation pack (docs/spec/lexicon-and-packs.md §4.4, §11), the same arrangement as the medical pack (build inputs legal-exclude.tsv, legal-collisions.tsv and legal-readings.tsv
+# stay out): off until chosen, always bundled, the five files required and checked by check-app.sh against legal.json.
+cp data/packs/legal-add.tsv data/packs/legal-boost.tsv data/packs/legal-protect.tsv data/packs/legal-sources.tsv data/packs/legal.json "$RES/packs/"
 while IFS=$'\t' read -r mf _; do cp -L "data/lm/$mf" "$RES/"; done < data/models.tsv   # -L: the worktree's model may be a symlink; models.tsv is the one list
 # bigram.sjli: the word offsets and back-off weights of the bigram.sjlm just copied (the file this script hashed against data/bigram.sjlm.sha256), precompiled
 # beside it (docs/spec/models.md §2.4). Not a model (no row in models.tsv): derived from one. Optional for the core (without it the engine builds the two
@@ -476,6 +479,17 @@ packs/medical-add.tsv, packs/medical-boost.tsv, packs/medical-sources.tsv and pa
   categories (Wikipedia contributors, CC BY-SA 4.0); (4) word counts from a public Taiwanese web forum (counted only, no original text); (5) a hand-written
   list by the project (CC0) and candidate strings suggested by language models (strings only).
   Attribution: 國家教育研究院 and 衛生福利部食品藥物管理署 (Open Government Data License v1), Wikipedia contributors.
+EOF
+# The law and regulation pack's paragraph (docs/spec/lexicon-and-packs.md §11), after the medical one, so the Windows installer text is still untouched.
+cat >> "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt" <<'EOF'
+
+packs/legal-add.tsv, packs/legal-boost.tsv, packs/legal-sources.tsv and packs/legal.json: the optional law and regulation word pack (words and readings
+  only, no definitions), licensed under CC BY-SA 4.0 like the files in the first paragraph. Sources, listed per word in packs/legal-sources.tsv:
+  (1) the names and article text of current laws and regulations in the open data files of the Ministry of Justice (法務部), released under the Open
+  Government Data License v1 (政府資料開放授權條款第 1 版, https://data.gov.tw/license ), with the files' identifiers, sizes and hashes in packs/legal.json;
+  (2) titles of Chinese Wikipedia articles in law-related categories (Wikipedia contributors, CC BY-SA 4.0); (3) word counts from a public Taiwanese web
+  forum (counted only, no original text); (4) candidate strings suggested by language models (strings only).
+  Attribution: 法務部 (Open Government Data License v1), Wikipedia contributors.
 EOF
 
 # One input mode (docs/spec/macos-shell.md §7); the keyboard layout is chosen in its menu, not by mode.
