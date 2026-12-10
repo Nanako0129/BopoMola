@@ -1704,7 +1704,24 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
     // (reading, word) -> the index of the first file it is a row of, built from the files after the first only. The first file (the largest
     // when the animation pack is on: 45,016 rows against about 3,000 in the rest on 2026-12-10) is looked up against this small table and copied
     // whole, never inserted row by row: inserting every one of its rows into a table that size was most of the dedupe's time.
-    let mut first: HashMap<(&str, &str), usize> = HashMap::new();
+    // A multiply-rotate hasher for the key table and the per-file set: they are probed once per row of every file after the first, where
+    // std's default SipHash was a visible part of the cost.
+    #[derive(Default)]
+    struct Fx(u64);
+    impl std::hash::Hasher for Fx {
+        fn write(&mut self, b: &[u8]) {
+            for c in b.chunks(8) {
+                let mut a = [0u8; 8];
+                a[..c.len()].copy_from_slice(c);
+                self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(a)).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+            }
+        }
+        fn finish(&self) -> u64 {
+            self.0
+        }
+    }
+    type FxBuild = std::hash::BuildHasherDefault<Fx>;
+    let mut first: HashMap<(&str, &str), usize, FxBuild> = HashMap::default();
     if files.len() > 1 {
         for (i, (_, t)) in files.iter().enumerate().skip(1) {
             for l in t.lines() {
@@ -1738,23 +1755,26 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
         }
     }
     let (mut text, mut oov_len, mut dropped) = (String::new(), 0, Vec::new());
-    let mut row = 0;
+    // Rows counted so far, and the files copied whole whose rows are not counted yet: a row number is needed only when a row is dropped,
+    // so the large first file is not scanned for line breaks on every build.
+    let (mut row, mut uncounted) = (0, Vec::new());
     for (i, (oov, t)) in files.iter().enumerate() {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
         if i == 0 || first.is_empty() {
             text.push_str(t);
-            row += t.lines().count();
+            uncounted.push(t.as_str());
         } else {
             // The keys of this file already dropped once: a second row of this file stays for the layer to refuse.
-            let mut dropped_here: HashSet<(&str, &str)> = HashSet::new();
+            let mut dropped_here: HashSet<(&str, &str), FxBuild> = HashSet::default();
             for piece in t.split_inclusive('\n') {
                 row += 1;
                 // The line as `str::lines` gives it, which is what the layer parses.
                 let line = piece.strip_suffix('\n').map_or(piece, |l| l.strip_suffix('\r').unwrap_or(l));
                 if let Some(k) = key(line) {
                     if first.get(&k).is_some_and(|&f| f < i) && crate::overlay_row(line).is_some() && dropped_here.insert(k) {
+                        row += uncounted.drain(..).map(|t: &str| t.lines().count()).sum::<usize>();
                         dropped.push(row);
                         continue;
                     }
@@ -1905,42 +1925,22 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
     b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { path: data_dir.to_path_buf(), detail: e.to_string() })
 }
 
-/// The core lexicon and the enabled packs' text (`read_packs_split`), with the packs read on a second thread while the core loads: the two
-/// do not depend on each other, and the packs' cross-pack dedupe (PACK-DUP) costs a few ms per build that the core's load (hundreds of ms)
-/// hides. The caller reports a core error before a pack error, as when the two ran one after the other. Without threads (wasm) they do.
-#[allow(clippy::type_complexity)]
-fn load_core_and_packs(data_dir: &Path, names: bool, packs: Option<(&Path, u32)>) -> (Result<Lexicon, LoadError>, Option<Result<(String, usize), LoadError>>) {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        std::thread::scope(|s| {
-            let reader = packs.map(|(dir, mask)| s.spawn(move || read_packs_split(dir, mask)));
-            let core = load_lexicon_core(data_dir, names);
-            (core, reader.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
-        })
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        (load_lexicon_core(data_dir, names), packs.map(|(dir, mask)| read_packs_split(dir, mask)))
-    }
-}
-
 /// `load_lexicon_split` over an always-on lexicon that is already loaded (`core`: a lexicon without a layer; `None` reads it): the packs' rows and the
 /// evaluation-only extra rows become a layer over it (`Lexicon::with_layer_parts`: the `PACK_OOV` prefix of the pack text as `PackOov` rows, the
 /// rest as `PackOther`, the extra file as `Extra`), then the rerank-protect rows and each loaded pack's `<pack>-protect.tsv` are checked against the whole. A colloquial row among the packs'
 /// rows fails the load, naming the pack file and the row in it (`pack_row_site`).
 fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Path, u32)>, extra_file: Option<&Path>, names: bool) -> Result<(Arc<Lexicon>, String), LoadError> {
     let loaded;
-    let (core, packs_read) = match core {
-        Some(c) => (c, packs.map(|(dir, mask)| read_packs_split(dir, mask))),
+    let core = match core {
+        Some(c) => c,
         None => {
-            let (c, p) = load_core_and_packs(data_dir, names, packs);
-            loaded = c?;
-            (&loaded, p)
+            loaded = load_lexicon_core(data_dir, names)?;
+            &loaded
         }
     };
     crate::lap!("lex_core");
-    let (mut extra, oov_len) = match packs_read {
-        Some(r) => r?,
+    let (mut extra, oov_len) = match packs {
+        Some((dir, mask)) => read_packs_split(dir, mask)?,
         None => (String::new(), 0),
     };
     crate::lap!("lex_read_packs");
