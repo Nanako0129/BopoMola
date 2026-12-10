@@ -192,7 +192,7 @@ mod tests {
         }
         std::fs::remove_file(&f).unwrap();
         assert!(poll_once(&f, &mut p).is_none(), "NotFound: first poll");
-        assert_eq!(poll_once(&f, &mut p).map(|s| s.key_scheme), Some(0), "NotFound twice: defaults");
+        assert_eq!(poll_once(&f, &mut p).map(|s| s.key_scheme), Some(crate::config::parse("").key_scheme), "NotFound twice: defaults");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -216,7 +216,7 @@ mod tests {
         // Gone: defaults after two polls.
         std::fs::remove_file(&f).unwrap();
         assert!(poll_once(&f, &mut p).is_none());
-        assert_eq!(poll_once(&f, &mut p).map(|s| s.key_scheme), Some(0));
+        assert_eq!(poll_once(&f, &mut p).map(|s| s.key_scheme), Some(crate::config::parse("").key_scheme));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
