@@ -1661,6 +1661,7 @@ jobs:
           cargo test --release --locked -p core --test engine_digits -- row49_scores_match_the_python_golden_bit_for_bit predict_digits_matches_the_python_golden_bit_for_bit reorder_scores_match_the_python_golden_bit_for_bit late_inputs_in_the_engine_are_the_golden_rows
           cargo test --release --locked -p core --test pack_oov -- pack_oov_decode_matches_python_golden
           cargo test --release --locked -p core --test engine_auto_english -- scores_match_the_python_golden_bit_for_bit
+          cargo test --release --locked -p cli --test golden -- predict_matches_python_golden
 
       # docs/spec/release-and-ci.md §3.5: the core still compiles for iOS (device and Apple-silicon simulator), lib, tests and
       # examples. `check` only: nothing is linked or run; the iOS tests run in a local simulator (docs/spec/release-and-ci.md §3.1).
