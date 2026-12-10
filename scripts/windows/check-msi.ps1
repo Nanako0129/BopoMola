@@ -634,6 +634,7 @@ public static class ShanjieArm64xInspector {
         numFuncs = (int)nf;
         numNames = (int)nn;
         string viewLabel = isEcView ? "post-DVRT EC" : "native ARM64";
+        var namedOrdinals = new HashSet<int>();
         for (int i = 0; i < (int)nn; i++) {
             uint nameRva = ReadU32(img, checked((int)aon + i * 4));
             string sym = ReadCString(img, checked((int)nameRva), 256);
@@ -643,6 +644,7 @@ public static class ShanjieArm64xInspector {
                 errors.Add(viewLabel + " export '" + sym + "' ordinal index out of range");
                 continue;
             }
+            namedOrdinals.Add((int)ordIdx);
             uint funcRva = ReadU32(img, checked((int)aof + ordIdx * 4));
             if (funcRva >= expRva && funcRva < checked(expRva + expSize)) {
                 forwarders++;
@@ -658,6 +660,12 @@ public static class ShanjieArm64xInspector {
                 if (k != 0) {
                     errors.Add(viewLabel + " export '" + sym + "' RVA 0x" + funcRva.ToString("X") + " maps to " + KindName(k) + ", expected arm64");
                 }
+            }
+        }
+        for (int i = 0; i < (int)nf; i++) {
+            uint funcRva = ReadU32(img, checked((int)aof + i * 4));
+            if (funcRva != 0 && !namedOrdinals.Contains(i)) {
+                errors.Add(viewLabel + " export ordinal index " + i + " (RVA 0x" + funcRva.ToString("X") + ") is unnamed (ordinal-only export forbidden)");
             }
         }
     }
@@ -700,10 +708,14 @@ public static class ShanjieArm64xInspector {
                 continue;
             }
             uint cbRva = (uint)rel;
+            int k = ClassifyCodeRva(ranges, cbRva);
             if (isEcView) {
-                int k = ClassifyCodeRva(ranges, cbRva);
                 if (k != 1 && k != 2) {
                     errors.Add("post-DVRT EC TLS callback RVA 0x" + cbRva.ToString("X") + " maps to " + KindName(k) + " (0xc0000096 risk; rust-lang/rust#145154)");
+                }
+            } else {
+                if (k != 0) {
+                    errors.Add("native ARM64 TLS callback RVA 0x" + cbRva.ToString("X") + " maps to " + KindName(k) + ", expected arm64");
                 }
             }
         }
@@ -884,11 +896,11 @@ public static class ShanjieArm64xInspector {
                     relocSize = ReadU32(nativeImg, dvrtPos + 8);
                     payloadStart = checked(dvrtPos + 12);
                 } else {
-                    if (dvrtPos + 20 > dvrtEnd) { r.ArchErrors.Add("truncated DVRT v2 entry"); return r; }
+                    if (dvrtPos + 24 > dvrtEnd) { r.ArchErrors.Add("truncated DVRT v2 entry"); return r; }
                     uint hdrSize = ReadU32(nativeImg, dvrtPos);
                     relocSize = ReadU32(nativeImg, dvrtPos + 4);
                     symbol = ReadU64(nativeImg, dvrtPos + 8);
-                    if (hdrSize < 20 || dvrtPos + hdrSize > dvrtEnd) { r.ArchErrors.Add("invalid DVRT v2 HeaderSize " + hdrSize); return r; }
+                    if (hdrSize < 24 || dvrtPos + hdrSize > dvrtEnd) { r.ArchErrors.Add("invalid DVRT v2 HeaderSize " + hdrSize); return r; }
                     payloadStart = checked(dvrtPos + (int)hdrSize);
                 }
                 if ((ulong)payloadStart + relocSize > (ulong)dvrtEnd) {
@@ -996,17 +1008,25 @@ public static class ShanjieArm64xInspector {
                 r.BinaryErrors.Add("post-DVRT EC view has non-empty DELAY_IMPORT directory");
             }
 
-            // Debug directory (index 6): reject any IMAGE_DEBUG_TYPE_CODEVIEW (type 2 = PDB path leak, F4)
+            // Debug directory (index 6): reject any IMAGE_DEBUG_TYPE_CODEVIEW (type 2 = PDB path leak, F4) and fail closed on malformed/unbounded directories
             uint dbgRva = ReadU32(ecImg, optOff + 112 + 6 * 8);
             uint dbgSize = ReadU32(ecImg, optOff + 116 + 6 * 8);
-            if (dbgRva != 0 && dbgSize >= 28) {
-                int dbgCount = Math.Min((int)(dbgSize / 28), 64);
-                for (int i = 0; i < dbgCount; i++) {
-                    uint dbgType = ReadU32(ecImg, checked((int)dbgRva + i * 28 + 12));
-                    if (dbgType == 2u) r.CodeViewDebugEntries++;
-                }
-                if (r.CodeViewDebugEntries > 0) {
-                    r.BinaryErrors.Add("contains " + r.CodeViewDebugEntries + " CodeView PDB debug directory entry(s) (expected /DEBUG:NONE)");
+            if (dbgRva != 0 || dbgSize != 0) {
+                if (dbgRva == 0 || dbgSize < 28u || (dbgSize % 28u) != 0u || (ulong)dbgRva + dbgSize > (ulong)sizeOfImage) {
+                    r.BinaryErrors.Add("invalid or out-of-bounds DEBUG directory (RVA=0x" + dbgRva.ToString("X") + ", Size=" + dbgSize + ")");
+                } else {
+                    uint dbgCountU = dbgSize / 28u;
+                    if (dbgCountU > 64u) {
+                        r.BinaryErrors.Add("DEBUG directory entry count " + dbgCountU + " exceeds 64-entry bound");
+                    } else {
+                        for (int i = 0; i < (int)dbgCountU; i++) {
+                            uint dbgType = ReadU32(ecImg, checked((int)dbgRva + i * 28 + 12));
+                            if (dbgType == 2u) r.CodeViewDebugEntries++;
+                        }
+                        if (r.CodeViewDebugEntries > 0) {
+                            r.BinaryErrors.Add("contains " + r.CodeViewDebugEntries + " CodeView PDB debug directory entry(s) (expected /DEBUG:NONE)");
+                        }
+                    }
                 }
             }
 
@@ -1024,7 +1044,11 @@ public static class ShanjieArm64xInspector {
             } else {
                 var dllSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var symSet = new HashSet<string>(StringComparer.Ordinal);
-                for (int i = 0; i < 512; i++) {
+                for (int i = 0; i <= 512; i++) {
+                    if (i == 512) {
+                        r.BinaryErrors.Add("post-DVRT EC IMPORT descriptor list exceeds 512 entries without terminator");
+                        break;
+                    }
                     int dOff = checked((int)impRva + i * 20);
                     uint oft = ReadU32(ecImg, dOff);
                     uint ts = ReadU32(ecImg, dOff + 4);
@@ -1036,7 +1060,11 @@ public static class ShanjieArm64xInspector {
                     if (dllSet.Add(dllName)) r.PostImportedDlls.Add(dllName);
                     uint thunkRva = oft != 0 ? oft : ft;
                     if (thunkRva != 0) {
-                        for (int j = 0; j < 4096; j++) {
+                        for (int j = 0; j <= 4096; j++) {
+                            if (j == 4096) {
+                                r.BinaryErrors.Add("post-DVRT EC IMPORT thunk list for '" + dllName + "' exceeds 4096 entries without terminator");
+                                break;
+                            }
                             ulong thunk = ReadU64(ecImg, checked((int)thunkRva + j * 8));
                             if (thunk == 0) break;
                             if ((thunk & (1UL << 63)) == 0) {
@@ -1376,7 +1404,7 @@ foreach ($pair in @(@('WixUI_Bmp_Banner', 'banner.bmp'), @('WixUI_Bmp_Dialog', '
 if (-not $caPath) { Fail 'Binary' 'no InstallerCa' }
 else {
     $caHeaders = Invoke-Dumpbin '/headers' $caPath
-    Check-PeMachine 'Binary/InstallerCa' $caHeaders
+    $null = Check-PeMachine 'Binary/InstallerCa' $caHeaders
     $deps = Invoke-Dumpbin '/dependents' $caPath
     $deps | ForEach-Object { Write-Host "  $_" }
     $dlls = @($deps | Where-Object { $_ -match '(?i)^\s+\S+\.dll$' } | ForEach-Object { $_.Trim().ToLowerInvariant() })

@@ -1178,6 +1178,7 @@ jobs:
               -EcDef 'build/msi/timing/arm64x/shanjie_tip_ec.def' `
               -Out "$ecTimBin/shanjie_tip.dll"
             $natExp = @(& $dumpbin -nologo /exports "$ecTimBin/shanjie_tip.dll" | ForEach-Object { $_.TrimEnd("`r") })
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin exited with $LASTEXITCODE" }
             if ($natExp -match '\sSjMarkTiming(\s|$)') { throw 'arm64-tip-ec-timing-leak setup invalid: native ARM64 view unexpectedly exported SjMarkTiming' }
             $ecTimMsi = 'build/msi/broken/arm64-tip-ec-timing-leak.msi'
             ./scripts/windows/build-msi.ps1 msi -Arch arm64 -Bin $ecTimBin -WinuiPayload build/msi/a/winui -Source 'build/msi/broken/_base-nocomp.wxs' -SkipValidation -Out $ecTimMsi
@@ -1195,6 +1196,8 @@ jobs:
               throw 'arm64-tip-ec-timing-leak: failures outside FAIL [Binaries]'
             }
           }
+          # arm64-tip-ec-timing-leak intentionally runs check-msi.ps1 to exit 1; clear $LASTEXITCODE for GitHub's pwsh wrapper.
+          exit 0
 
       # WIN-W9 §1.6 (W9-SP-04): positive + negative checks for the non-shipping `update-test` feature.
       - name: The update-test build exports SjMarkUpdateTest and check-msi rejects it

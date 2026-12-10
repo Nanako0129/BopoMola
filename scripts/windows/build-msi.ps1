@@ -105,8 +105,8 @@ function Assert-RustcMinVersion([version]$MinVersion) {
     }
 }
 
-# Resolves one matched MSVC toolset (link.exe + cvtres.exe + arm64/arm64ec static CRT + softintrin.lib)
-# and one matched Windows 10/11 SDK version (ucrt\arm64 + um\arm64), sorted by numeric [version] descending.
+# Resolves one matched MSVC toolset (link.exe + cvtres.exe + arm64/arm64ec static CRT)
+# and one matched Windows 10/11 SDK version (ucrt\arm64 + um\arm64 including softintrin.lib), sorted by numeric [version] descending.
 function Resolve-Arm64xToolchain() {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
@@ -218,9 +218,10 @@ function Invoke-LinkArm64xTip(
     $tc = Resolve-Arm64xToolchain
     New-Item -ItemType Directory -Force $WorkDir | Out-Null
     New-Item -ItemType Directory -Force ([IO.Path]::GetDirectoryName($OutDllPath)) | Out-Null
+    $stagedDll = Join-Path $WorkDir 'shanjie_tip.staged.dll'
     $implib = Join-Path $WorkDir 'shanjie_tip.implib.lib'
     $mapFile = Join-Path $WorkDir 'shanjie_tip.map'
-    foreach ($old in $OutDllPath, $implib, $mapFile) {
+    foreach ($old in $stagedDll, $implib, $mapFile) {
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
     }
 
@@ -233,7 +234,7 @@ function Invoke-LinkArm64xTip(
     $linkArgs = [Collections.Generic.List[string]]::new()
     foreach ($arg in @(
         '/NOLOGO', '/DLL', '/MACHINE:ARM64X',
-        "/OUT:$OutDllPath",
+        "/OUT:$stagedDll",
         "/IMPLIB:$implib",
         "/MAP:$mapFile",
         '/DEBUG:NONE', '/INCREMENTAL:NO',
@@ -280,28 +281,33 @@ function Invoke-LinkArm64xTip(
         $env:PATH = $prevPath
     }
 
-    if (-not (Test-Path -LiteralPath $OutDllPath -PathType Leaf) -or (Get-Item -LiteralPath $OutDllPath).Length -le 0) {
-        throw "link.exe did not produce non-empty $OutDllPath"
+    try {
+        if (-not (Test-Path -LiteralPath $stagedDll -PathType Leaf) -or (Get-Item -LiteralPath $stagedDll).Length -le 0) {
+            throw "link.exe did not produce non-empty $stagedDll"
+        }
+        if (-not (Test-Path -LiteralPath $mapFile -PathType Leaf)) {
+            throw "link.exe did not produce linker map $mapFile"
+        }
+        $mapLines = [IO.File]::ReadAllLines($mapFile)
+        $stubHits = @($mapLines | Where-Object { $_ -match '(?i)\bdll_dllmain_stub\b' })
+        if ($stubHits.Count -gt 0) {
+            throw "ARM64X link pulled fallback CRT dll_dllmain_stub instead of shanjie_tip DllMain: $($stubHits[0])"
+        }
+        $nativeDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip_arm64_\d+\.obj\b' })
+        $ecDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+#DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip_ec_\d+\.obj\b' })
+        if ($nativeDllMain.Count -lt 1) {
+            $diag = (@($mapLines | Where-Object { $_ -match 'DllMain' } | Select-Object -First 8) -join ' | ')
+            throw "ARM64X linker map does not confirm native DllMain resolved from shanjie_tip_arm64_*.obj ($mapFile); seen: $diag"
+        }
+        if ($ecDllMain.Count -lt 1) {
+            $diag = (@($mapLines | Where-Object { $_ -match 'DllMain' } | Select-Object -First 8) -join ' | ')
+            throw "ARM64X linker map does not confirm ARM64EC #DllMain resolved from shanjie_tip_ec_*.obj ($mapFile); seen: $diag"
+        }
+        Move-Item -LiteralPath $stagedDll -Destination $OutDllPath -Force
+        Write-Host "ARM64X DllMain map check OK: native='$($nativeDllMain[0].Trim())' ec='$($ecDllMain[0].Trim())'"
+    } finally {
+        if (Test-Path -LiteralPath $stagedDll) { Remove-Item -LiteralPath $stagedDll -Force -ErrorAction SilentlyContinue }
     }
-    if (-not (Test-Path -LiteralPath $mapFile -PathType Leaf)) {
-        throw "link.exe did not produce linker map $mapFile"
-    }
-    $mapLines = [IO.File]::ReadAllLines($mapFile)
-    $stubHits = @($mapLines | Where-Object { $_ -match '(?i)\bdll_dllmain_stub\b' })
-    if ($stubHits.Count -gt 0) {
-        throw "ARM64X link pulled fallback CRT dll_dllmain_stub instead of shanjie_tip DllMain: $($stubHits[0])"
-    }
-    $nativeDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip_arm64_\d+\.obj\b' })
-    $ecDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+#DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip_ec_\d+\.obj\b' })
-    if ($nativeDllMain.Count -lt 1) {
-        $diag = (@($mapLines | Where-Object { $_ -match 'DllMain' } | Select-Object -First 8) -join ' | ')
-        throw "ARM64X linker map does not confirm native DllMain resolved from shanjie_tip_arm64_*.obj ($mapFile); seen: $diag"
-    }
-    if ($ecDllMain.Count -lt 1) {
-        $diag = (@($mapLines | Where-Object { $_ -match 'DllMain' } | Select-Object -First 8) -join ' | ')
-        throw "ARM64X linker map does not confirm ARM64EC #DllMain resolved from shanjie_tip_ec_*.obj ($mapFile); seen: $diag"
-    }
-    Write-Host "ARM64X DllMain map check OK: native='$($nativeDllMain[0].Trim())' ec='$($ecDllMain[0].Trim())'"
 }
 
 if ($Stage -eq 'arm64x-tip') {
@@ -339,6 +345,7 @@ if ($Stage -eq 'binaries') {
     $cargoBase = @('build', '--release', '--locked', '--target-dir', "$outDir\cargo")
     if ($Arch -eq 'arm64') {
         Assert-RustcMinVersion ([version]'1.98.0')
+        $null = Resolve-Arm64xToolchain
         $cargoBase += @('--target', 'aarch64-pc-windows-msvc')
         Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-host', '-p', 'shanjie-maintain', '-p', 'shanjie-installer-ca', '--features', $features))
         Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-settings', '--lib', '--features', $features))
