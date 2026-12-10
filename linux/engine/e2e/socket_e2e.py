@@ -39,6 +39,7 @@ T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT = 0x81, 0x82, 0x83, 0x84, 0x85
 ZHUYIN = dict(zip("ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦˊˇˋ˙",
                   "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/-6347"))
 KIND_CHAR, KIND_SPACE, KIND_ENTER, KIND_ESC, KIND_DOWN = 1, 2, 3, 6, 10
+MOD_SHIFT = 1
 
 failures = 0
 started = []  # engine PIDs this test learned through SO_PEERCRED
@@ -217,8 +218,8 @@ class Engine:
 class Typist:
     """One greeted connection that types into ctx `ctx`."""
 
-    def __init__(self, s, ctx=1):
-        self.s, self.ctx, self.seq = s, ctx, 10
+    def __init__(self, s, ctx=1, seq=10):
+        self.s, self.ctx, self.seq = s, ctx, seq
 
     def send(self, data):
         self.s.sendall(data)
@@ -230,9 +231,9 @@ class Typist:
             if seq == self.seq:
                 return ty, body
 
-    def key(self, kind, ch=0, learn=True):
+    def key(self, kind, ch=0, learn=True, mods=0):
         self.seq += 1
-        ty, body = self.call(key(self.seq, self.ctx, kind, ch, learn=learn))
+        ty, body = self.call(key(self.seq, self.ctx, kind, ch, mods=mods, learn=learn))
         return parse_out(body) if ty == T_OUT else None
 
     def type(self, keys, learn=True):
@@ -399,6 +400,7 @@ def main():
         t.s.close()
 
         revision3_flags(e, data)
+        full_width_isolation(e)
 
         other_uid(data)
         sandbox(e)
@@ -486,6 +488,31 @@ def revision3_flags(e, data):
             t.s.close()
         finally:
             le.stop()
+
+
+def full_width_isolation(e):
+    """LINUX-C8: Shift+Space toggles per-context full-width state in --socket without leaking across ctx or connections."""
+    s1 = e.session(app="kate")
+    s2 = e.session(app="kate")
+    t1 = Typist(s1, ctx=1, seq=10)
+    t2 = Typist(s1, ctx=2, seq=1000)
+    t3 = Typist(s2, ctx=1, seq=10)
+    try:
+        o = t1.key(KIND_SPACE, 0, mods=MOD_SHIFT)
+        check("KeyScheme=2: Shift+Space on ctx=1 is handled", o is not None and o[0] == 1 and o[1] == "" and o[2] == "", repr(o))
+        o = t1.key(KIND_SPACE, 0)
+        check("KeyScheme=2: Space on full-width ctx=1 commits U+3000", o is not None and o[0] == 1 and o[1] == "\u3000", repr(o))
+        o2 = t2.key(KIND_SPACE, 0)
+        check("KeyScheme=2: ctx=2 on the same connection stays half-width", o2 is not None and o2[0] == 0 and o2[1] == "", repr(o2))
+        o3 = t3.key(KIND_SPACE, 0)
+        check("KeyScheme=2: a second connection stays half-width", o3 is not None and o3[0] == 0 and o3[1] == "", repr(o3))
+        o = t1.key(KIND_SPACE, 0, mods=MOD_SHIFT)
+        check("KeyScheme=2: second Shift+Space on ctx=1 is handled", o is not None and o[0] == 1 and o[1] == "" and o[2] == "", repr(o))
+        o = t1.key(KIND_SPACE, 0)
+        check("KeyScheme=2: Space on ctx=1 restores half-width", o is not None and o[0] == 0 and o[1] == "", repr(o))
+    finally:
+        s1.close()
+        s2.close()
 
 
 def other_uid(data):

@@ -1,8 +1,9 @@
 //! Settings (LINUX-C2S §2.3; docs/spec/linux.md §4.1): `$XDG_CONFIG_HOME/bopomola/settings.conf` (`~/.config/...` when unset or
 //! not absolute), one `Name=number` per line with the Windows value names (`KeyScheme`, `PunctLayout`, `Rerank`, ...); `#`
-//! starts a comment. Values are validated and clamped by the shared `Settings::from_lookup`. Startup and every hot reload
-//! (`reload`) read the file through the same hardened reader ([`read_hardened`]); a missing, refused or empty file gives the
-//! Linux defaults at startup and keeps the current settings on a reload.
+//! starts a comment. Values are validated and clamped by the shared `Settings::from_lookup`, except the two key habits, which
+//! Linux takes itself (0 to 2, default 2: LINUX-C8). Startup and every hot reload (`reload`) read the file through the same
+//! hardened reader ([`read_hardened`]) and [`parse`]; a missing, refused or empty file gives the Linux defaults at startup and
+//! keeps the current settings on a reload.
 
 use shanjie_win_proto::settings::{Settings, VAL_KEY_SCHEME, VAL_PUNCT_LAYOUT};
 use std::collections::HashMap;
@@ -15,15 +16,9 @@ pub const FILE_MAX: u64 = 64 * 1024;
 /// A longer line is skipped.
 pub const LINE_MAX: usize = 256;
 
-/// Linux defaults that differ from the Windows ones: Mac rules (key_scheme 0) with the McBopomofo punctuation layout
-/// (LINUX-C1 §2.2 item 6). Also what an out-of-range value of these two falls back to.
-fn linux_default(name: &str) -> Option<u32> {
-    match name {
-        VAL_KEY_SCHEME => Some(0),
-        VAL_PUNCT_LAYOUT => Some(1),
-        _ => None,
-    }
-}
+/// The Linux defaults of `KeyScheme` and `PunctLayout` (LINUX-C8): libchewing's habits, key scheme 2 with punctuation layout 2. Also what an out-of-range value falls back to.
+/// `windows/proto` clamps both to 1 (the Windows registry has no scheme 2), so they are set here after `Settings::from_lookup`, the way `prediction` is below.
+const DEFAULT_KEY_HABIT: u8 = 2;
 
 /// Settings from the file's text. Unknown names, lines without `=`, lines longer than [`LINE_MAX`] bytes and non-numeric values
 /// (including a value followed by `# comment`) are ignored; a repeated name takes its last value; `+1` reads as 1 (Rust's
@@ -42,11 +37,13 @@ pub fn parse(text: &str) -> Settings {
         let Ok(n) = value.trim().parse::<u32>() else { continue };
         vals.insert(name.trim(), n);
     }
-    let get = |name: &str| match (vals.get(name).copied(), linux_default(name)) {
-        (Some(v), Some(d)) => Some(if v <= 1 { v } else { d }),
-        (v, d) => v.or(d),
+    let mut s = Settings::from_lookup(|name: &str| vals.get(name).copied(), std::iter::empty());
+    let habit = |name: &str| match vals.get(name) {
+        Some(&v) if v <= 2 => v as u8,
+        _ => DEFAULT_KEY_HABIT,
     };
-    let mut s = Settings::from_lookup(get, std::iter::empty());
+    s.key_scheme = habit(VAL_KEY_SCHEME);
+    s.punct_layout = habit(VAL_PUNCT_LAYOUT);
     // ponytail: the prediction row (Tab, LINUX-C2) has no UI on IBus yet; with prediction on, Tab would enter a row nobody sees
     // and Down would list its items first. Forced off there, whatever the file says; the fcitx5 addon draws the row (LINUX-C5
     // §2.2 item 6), so `--socket` turns the file's value back on with `prediction_has_ui`.
@@ -141,7 +138,7 @@ mod tests {
     #[test]
     fn no_file_gives_the_linux_defaults() {
         let s = parse("");
-        assert_eq!((s.key_scheme, s.punct_layout, s.prediction), (0, 1, false));
+        assert_eq!((s.key_scheme, s.punct_layout, s.prediction), (2, 2, false));
         assert!(s.rerank && s.candidate_vertical);
     }
 
@@ -151,24 +148,29 @@ mod tests {
         assert_eq!((s.key_scheme, s.punct_layout, s.rerank, s.candidate_vertical, s.rerank_level), (1, 0, false, false, 2));
         // Out of range falls back to the Linux default for the two Linux-specific values, to the shared default for the rest.
         let s = parse("KeyScheme=7\nPunctLayout=9\nRerankLevel=9\nRerank=5\n");
-        assert_eq!((s.key_scheme, s.punct_layout, s.rerank_level, s.rerank), (0, 1, 1, true));
+        assert_eq!((s.key_scheme, s.punct_layout, s.rerank_level, s.rerank), (2, 2, 1, true));
+        // 0 to 2 are taken as written (the shared clamp would turn 2 into the Windows default).
+        let s = parse("KeyScheme=2\nPunctLayout=1\n");
+        assert_eq!((s.key_scheme, s.punct_layout), (2, 1));
+        let s = parse("KeyScheme=0\nPunctLayout=2\n");
+        assert_eq!((s.key_scheme, s.punct_layout), (0, 2));
     }
 
     #[test]
     fn junk_lines_are_ignored_and_prediction_stays_off() {
         let s = parse("garbage\nKeyScheme=x\n=1\nUnknown=1\nPrediction=1\n");
-        assert_eq!((s.key_scheme, s.prediction), (0, false));
+        assert_eq!((s.key_scheme, s.prediction), (2, false));
     }
     #[test]
     fn parse_rules_of_c2s() {
         // A line over 256 bytes is skipped, even when it would parse.
         let long = format!("KeyScheme=1{}\n", " ".repeat(LINE_MAX));
-        assert_eq!(parse(&long).key_scheme, 0);
+        assert_eq!(parse(&long).key_scheme, parse("").key_scheme); // the Linux default (2, LINUX-C8)
         let exact = format!("KeyScheme=1{}\n", " ".repeat(LINE_MAX - "KeyScheme=1".len()));
         assert_eq!(parse(&exact).key_scheme, 1);
         // Last of a repeated name wins; a trailing comment skips the whole line; +1 is 1; CRLF works.
         assert_eq!(parse("KeyScheme=1\nKeyScheme=0\n").key_scheme, 0);
-        assert_eq!(parse("KeyScheme=1 # Windows rules\n").key_scheme, 0);
+        assert_eq!(parse("KeyScheme=1 # Windows rules\n").key_scheme, parse("").key_scheme);
         assert_eq!(parse("KeyScheme=+1\n").key_scheme, 1);
         assert_eq!(parse("KeyScheme=1\r\nCandidateVertical=0\r\n").key_scheme, 1);
         assert!(!parse("KeyScheme=1\r\nCandidateVertical=0\r\n").candidate_vertical);

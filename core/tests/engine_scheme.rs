@@ -84,7 +84,8 @@ const SCHEMES: [u32; 2] = [0, 1];
 #[test]
 fn the_setting_codes_and_the_snapshot() {
     let mut e = eng(30, None);
-    for bad in [2u32, 3, u32::MAX] {
+    // 2 is the third scheme (docs/spec/keys-and-composition.md §4.1.2; core/tests/engine_scheme2.rs); the first value out of range is 3.
+    for bad in [3u32, 4, u32::MAX] {
         assert!(e.set_key_scheme(bad).unwrap().is_none(), "scheme {bad} changes nothing");
     }
     // Still scheme 0: Space opens the window.
