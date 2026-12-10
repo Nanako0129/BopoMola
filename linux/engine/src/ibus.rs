@@ -28,6 +28,10 @@ const ENGINE_NAME: &str = "bopomola";
 /// All IBus input contexts share one connection id; each engine object is one context (`Owner.ctx`).
 const CONN: u64 = 1;
 static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
+/// Key scheme 2 is in force (read from the settings file before any engine object exists): only then is the full-width property registered.
+static SCHEME2: AtomicBool = AtomicBool::new(false);
+/// The `Shift+Space` full-width state, one property in the IBus menu (GNOME's top bar shows only `InputMode`'s symbol; this one is in the drop-down).
+const PROP_FULL_WIDTH: &str = "FullWidth";
 
 /// `FocusId` (LINUX-C2S §2.1 item 4, probe P2). Stays false: with it true ibus-daemon serves every input context with one engine
 /// object (so the per-object privacy state would be shared) and calls `FocusInId` instead of `FocusIn`. The X11 program-name
@@ -70,11 +74,9 @@ fn policy() -> ClientPolicy {
 }
 
 /// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3). Also the
-/// `--socket` entry's loading thread (LINUX-C4 §2.1 item 1).
-pub(crate) fn load_and_install() {
-    // Mac rules with the McBopomofo punctuation layout unless the file says otherwise; `engine::load_with_settings` adds the
-    // Linux punctuation table (the Windows one).
-    let (s, stamp) = config::load();
+/// `--socket` entry's loading thread (LINUX-C4 §2.1 item 1). `s` and `stamp` come from `config::load()` read by the caller:
+/// on IBus, `run` reads them before any engine object can exist (LINUX-C8: `SCHEME2` is set from them first).
+pub(crate) fn load_and_install(s: shanjie_win_proto::settings::Settings, stamp: Option<bopomola_engine::reload::Stamp>) {
     let dir = data_root();
     let Some(e) = engine::load_with_settings(&dir, &s) else {
         eprintln!("bopomola-engine: model load failed");
@@ -94,7 +96,10 @@ pub(crate) fn load_and_install() {
             crate::guard::run((), || {
                 let mut r = crate::reloader::Reloader::new(dir, shared, s);
                 bopomola_engine::reload::watch(&path, stamp, |next| {
+                    // LINUX-C8: the full-width property follows the key scheme the engine runs with after the reload (shown from the
+                    // next FocusIn/Enable on; a failed rebuild keeps the old scheme).
                     r.apply(next);
+                    SCHEME2.store(r.key_scheme() == 2, Ordering::Relaxed);
                 })
             })
         });
@@ -198,8 +203,13 @@ pub fn run(restarted: bool) -> i32 {
         return 3;
     };
     watchdog::spawn();
+    // LINUX-C8: libchewing's habits (key scheme 2, punctuation layout 2) unless the file says otherwise; `engine::load_with_settings`
+    // adds the Linux punctuation table (the Windows one) for the other habits. Read here, before the bus is joined, so `SCHEME2`
+    // is set before any engine object exists.
+    let (s, stamp) = config::load();
+    SCHEME2.store(s.key_scheme == 2, Ordering::Relaxed);
     // Models load off the bus thread: until `engine::ready()`, keys pass through to the app (the host's NotReady).
-    std::thread::spawn(load_and_install);
+    std::thread::spawn(move || load_and_install(s, stamp));
     let conn = zbus::blocking::connection::Builder::address(addr.as_str())
         .and_then(|b| b.serve_at(FACTORY_PATH, Factory))
         .and_then(|b| b.name(BUS_NAME))
@@ -233,7 +243,12 @@ impl Factory {
         }
         let id = NEXT_ENGINE.fetch_add(1, Ordering::Relaxed);
         let path = OwnedObjectPath::try_from(format!("/org/freedesktop/IBus/Engine/{id}")).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0), gate: Gate::default(), composing: false }).await?;
+        server
+            .at(
+                &path,
+                Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0), gate: Gate::default(), composing: false, full_width: false },
+            )
+            .await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
         CREATED.store(true, Ordering::Release);
         Ok(path)
@@ -269,6 +284,8 @@ struct Engine {
     gate: Gate,
     /// A composition is open: the core's last answered preedit was not empty and it has not been dropped since.
     composing: bool,
+    /// The full-width state of this input context (LINUX-C8): `engine::key_with_full_width` hands it to the core with each key and reads it back (`Shift+Space` toggles it).
+    full_width: bool,
 }
 
 impl Engine {
@@ -311,6 +328,19 @@ impl Engine {
         let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
     }
 
+    /// The `FullWidth` property as it stands now (key scheme 2 only).
+    async fn show_full_width(&self, em: &SignalEmitter<'_>, register: bool) {
+        if !SCHEME2.load(Ordering::Relaxed) {
+            return;
+        }
+        let p = t::toggle_property(PROP_FULL_WIDTH, "全形", "切換全形與半形（Shift+空白）", if self.full_width { "全" } else { "半" }, self.full_width);
+        if register {
+            let _ = Engine::register_properties(em, t::prop_list(vec![p])).await;
+        } else {
+            let _ = Engine::update_property(em, p).await;
+        }
+    }
+
     async fn answer(&mut self, em: &SignalEmitter<'_>, a: Answer) -> bool {
         match a {
             Answer::Out(o) => {
@@ -338,9 +368,16 @@ impl Engine {
         let Some(k) = keys::map_key(keyval, keycode, state, self.window_open) else {
             return false;
         };
+        // The learning authority comes from the privacy gate (LINUX-C2S); the full-width state rides along (LINUX-C8).
         let auth = self.auth();
-        let a = engine::key_with_context_and_auth(self.owner, k, policy(), &[], auth);
-        self.answer(&em, a).await
+        let (a, fw) = engine::key_with_full_width(self.owner, k, policy(), &[], auth, self.full_width);
+        let toggled = fw != self.full_width;
+        self.full_width = fw;
+        let handled = self.answer(&em, a).await;
+        if toggled {
+            self.show_full_width(&em, false).await;
+        }
+        handled
     }
 
     async fn candidate_clicked(&mut self, index: u32, _button: u32, _state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
@@ -353,7 +390,9 @@ impl Engine {
         let _ = self.answer(&em, a).await;
     }
 
-    async fn focus_in(&mut self) {}
+    async fn focus_in(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        self.show_full_width(&em, true).await;
+    }
     async fn focus_out(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
         // IBus commits the shown preedit itself (PREEDIT_COMMIT); the engine only clears its state.
@@ -364,8 +403,8 @@ impl Engine {
         let _ = Engine::hide_lookup_table(&em).await;
     }
     /// Called instead of `FocusIn` only when `FocusId` is true (never in this slice). `client` is not read.
-    async fn focus_in_id(&mut self, _object_path: &str, _client: &str) {
-        self.focus_in().await;
+    async fn focus_in_id(&mut self, _object_path: &str, _client: &str, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        self.focus_in(em).await;
     }
     async fn focus_out_id(&mut self, _object_path: &str, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         self.focus_out(em).await;
@@ -375,7 +414,9 @@ impl Engine {
         // Clear any shown preedit immediately (PREEDIT_COMMIT only covers focus_out, not Reset).
         self.drop_composition(&em).await;
     }
-    async fn enable(&mut self) {}
+    async fn enable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        self.show_full_width(&em, true).await;
+    }
     async fn disable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         self.focus_out(em).await;
     }
@@ -403,7 +444,13 @@ impl Engine {
             let _ = self.answer(&em, a).await;
         }
     }
-    async fn property_activate(&mut self, _name: &str, _state: u32) {}
+    /// A click on the `FullWidth` toggle in the IBus menu: the state goes into the core with the next key.
+    async fn property_activate(&mut self, name: &str, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        if name == PROP_FULL_WIDTH && SCHEME2.load(Ordering::Relaxed) {
+            self.full_width = state == t::PROP_STATE_CHECKED;
+            self.show_full_width(&em, false).await;
+        }
+    }
     async fn property_show(&mut self, _name: &str) {}
     async fn property_hide(&mut self, _name: &str) {}
 
@@ -439,4 +486,8 @@ impl Engine {
     async fn update_lookup_table(em: &SignalEmitter<'_>, table: Value<'_>, visible: bool) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn hide_lookup_table(em: &SignalEmitter<'_>) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn register_properties(em: &SignalEmitter<'_>, props: Value<'_>) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn update_property(em: &SignalEmitter<'_>, prop: Value<'_>) -> zbus::Result<()>;
 }

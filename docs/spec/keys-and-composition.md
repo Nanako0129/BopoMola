@@ -122,7 +122,7 @@
 
 1. Page Up／Page Down：不是「直排候選窗開著、沒有修飾鍵」時，一律不處理、不改任何狀態（規則 5q）。
 2. 預測列已進入時的 ⌘⌫（規則 0）；候選窗開著時的 ⌘⌫（遺忘選取的詞，見 `docs/spec/learning.md`；規則 0a）。這兩條在規則 1 之前，否則 ⌘ 會被直通。
-3. 規則 1o（Option 加主鍵區的鍵：全形字元），再規則 1（修飾鍵直通）。
+3. 規則 1o（Option 加主鍵區的鍵：全形字元），再規則 1（修飾鍵直通；習慣 2 的 `Ctrl+0`、`Ctrl+1` 是符號選單的鍵，不直通，§4.1.2）。
 4. 單按 Shift 切換的英數狀態（§9.3）。
 5. 已進入的預測列（規則 1a–1e）。
 6. 數字串、英文段（`docs/spec/english-mixed.md`）。
@@ -229,6 +229,43 @@
 - Shift＋←→ 等帶 Shift 的方向鍵與不帶時相同（規則 1 不擋 Shift）。
 - 驗證：`core/tests/engine.rs` 的 `row1_passthrough_keys_leave_no_trace`、`row2_*`、`rows3_to_8_candidate_keys`、`grid_*`、`rows9_to_14_pending_syllable`、`rows16_to_20_composition_editing`、`row21_other_key_commits_then_passes_through`、`row22_empty_composition_passes_through`、`row22a_*`；直排在 `core/tests/engine_vertical.rs`（`page_down_never_moves_the_selection_backwards`、`page_keys_do_nothing_without_a_vertical_window` 等）。
 
+### 4.1.2 按鍵習慣 2（新酷音，`key_scheme == 2`）
+
+`shanjie_engine_set_key_scheme(engine, 2, out)`：以按鍵習慣 0（Mac 規則，上面的表）為底，只換下面各項；沒列到的鍵、規則與預設都照習慣 0。Linux 版的預設是習慣 2（`docs/spec/linux.md`）；macOS 殼與 Windows 的設定值範圍（0、1）不變，不會把引擎設成 2。設成 0 或 2 都會清掉習慣 1 的 `` ` `` 前導與聲調暫存（只在習慣 1 才有這兩個狀態）。小鶴雙拼（`layout = 2`）下，習慣 2 只多標點排列 2 的鍵位，其餘照習慣 0：沒有符號選單、沒有全形狀態。
+
+**判斷順序**：符號選單開著時的鍵檢查（下面第 1 點）在規則 1 之前；`Ctrl+0`、`Ctrl+1` 在規則 1 之前不直通（沒有英文段與數字串開著時）；`Shift+Space` 在英數狀態的規則（§9.3）之前；`` ` `` 的符號選單在規則 2 的位置（英文段、數字串之後）。
+
+1. **符號選單**（`` ` ``、`Ctrl+0`、`Ctrl+1`；中文模式，不在 ASCII 狀態）：
+   - 沒有未完成音節、沒有開著的候選窗時，三個鍵開兩層選單。選單就是一個候選窗：第一層的候選是檔案 `chewing-symbols.dat` 的條目（沒有 `=` 的行是一個符號，`名稱=符號…` 的行是分類，名稱當候選字串）；選分類（數字鍵、Enter、滑鼠）進第二層，候選是這個分類的每個符號；選到符號就插在游標處，選單關閉，**不送出**（要 Enter 才送出）。第二層的 Esc 或 Backspace 關掉整個選單（不回第一層）；下次開又從第一層開始。
+   - 選單開著時只吃窗的鍵（數字 1–9、空白、Enter、Esc、Backspace、方向鍵、Page Up／Page Down，都不帶修飾鍵），其他鍵（含任何帶修飾鍵的鍵）一律吃掉、不改變任何東西，不會關窗後再往下走。
+   - 有未完成音節、候選窗已開（一般的詞窗）或選單是空的時，這三個鍵被吃掉、不改變任何東西。
+   - 插入的符號是標點單位：讀音是 `_punct_` 加符號，所以不會被學習、不會成為新詞的一部分，標點候選（§8.3）照一般標點查表。
+   - 開窗的方向（橫排、直排）、翻頁與選取的鍵都和一般候選窗相同（§4.3）。
+   - **資料檔**：`chewing-symbols.dat` 放在核心的資料夾（`shanjie_engine_new*` 的詞庫資料夾，也就是 `data/lexicon/`）。內容取自 libchewing-data 的 `misc/symbols.dat`（CC BY 4.0，來源 commit 與檔案雜湊在 `LICENSES/data.md`），一字不改；第一層 22 項（`⋯`、`※` 兩個符號與 20 個分類），每個分類的符號是一個字一個候選。核心載入時的邊界：檔案超過 64 KiB 或不是 UTF-8 整份不收；最多 64 個條目，每個分類最多 512 個符號，分類名稱 1 到 16 個字元；不合格的行略過（符號行要剛好一個可印字元，空白、控制字元、零寬字元、變體選擇符都不算符號）；沒有任何可用的行，或檔案不存在、讀不到，選單是空的（沒有訊息）。macOS 的 App 把這個檔放進 `Resources/`（`scripts/build-app.sh`、`scripts/check-app.sh` 核對逐位元組相同），Linux 的路徑見 `docs/spec/linux.md` §2。
+2. **`Shift+Space` 全形狀態**（核心的 `set_full_width`、`full_width`，C 介面見 `core/include/shanjie.h`）：
+   - 沒有未完成音節、沒有英文段、數字串與已進入的預測列，且沒有候選窗時，`Shift+Space`（修飾鍵恰為 Shift）切換全形狀態，吃掉這個鍵，畫面不變；英數狀態下也一樣。有候選窗開著時吃掉、不切換；有未完成音節時它就是一般的空白鍵（結束音節，規則 10）；有英文段或數字串開著時照它們自己的規則。
+   - 全形狀態只在習慣 2 下改變按鍵，預設關，不受重設與送出影響（同 `set_ascii`）。**狀態每個擁有者一份，存放在殼**：殼在每個鍵之前把這個擁有者的值用 `set_full_width` 交給核心，鍵之後用 `full_width` 讀回（Windows 版常駐程式的共用狀態機提供 `key_with_full_width`，Linux 的 IBus 入口用它）。
+   - 中文模式：只影響空白與 Shift＋字母。組字區是空的、沒有未完成音節時，空白送出全形空白（U+3000）；Shift＋字母是全形大寫字母（組字區空時直接送出，否則成為游標處的一個標點單位，未完成音節丟掉）。字母、數字鍵照舊是注音，標點鍵照標點表。
+   - ASCII 狀態（§9.3）：所有可印 ASCII 字元（含空白）都以全形單位進組字區（開著的英文段先結束成 token）：字母、數字與符號是 U+FF01–U+FF5E 的全形字元，空白是 U+3000，另有九個字元照新酷音的全形表：`_`→—、`"`→”、`` ` ``→‵、`'`→’、`[`→〔、`]`→〕、`,`→，、`.`→。、`;`→；。
+3. **標點排列 2**：見 §8.1 與 §8.3。習慣 2 配標點排列 2 時 Linux 的預設就是這一組。
+4. **19 個台灣日常全形標點的打法**（習慣 2、標點排列 2；↓ 的清單把打出的標點算第 1 項）：
+
+   | 標點 | 打法 | 標點 | 打法 |
+   |---|---|---|---|
+   | ， | `Shift+,` | 『 | `Shift+[` |
+   | 。 | `Shift+.` | 』 | `Shift+]` |
+   | 、 | `'` | （ | `Shift+9` |
+   | ； | `Shift+'` | ） | `Shift+0` |
+   | ： | `Shift+;` | 【 | `[` 再 ↓ 選第 5 項 |
+   | ？ | `Shift+/` | 】 | `]` 再 ↓ 選第 5 項 |
+   | ！ | `Shift+1` | 《 | `[` 再 ↓ 選第 3 項 |
+   | 「 | `[` | 》 | `]` 再 ↓ 選第 3 項 |
+   | 」 | `]` | — | `Shift+-` |
+   | … | `'` 再 ↓ 選第 4 項 | | |
+
+5. **組字區上限**：和習慣 0 相同，128 個單位（§5.2）。
+6. **驗證**：`core/tests/engine_scheme2.rs`（符號選單兩層、Esc、滑鼠選、被吃掉的狀態、檔案缺席；全形狀態在中文與 ASCII 兩種模式；標點排列 2 的 26 個鍵與 ↓ 清單、19 個標點的鍵與 ↓ 位置；從習慣 1 開著 `` ` `` 前導切到習慣 2 再送鍵不當機；習慣 0、1 不開選單）、`core/src/engine.rs` 的 `chewing_rows_tests`（55 列）、`core/src/symbols.rs`（載入邊界與出貨的檔）、`core/src/ffi.rs` 的 `scheme_2_through_the_c_abi`、`core/tests/c/abi_smoke.c`、`linux/engine/e2e/e2e.sh`（IBus 的 19 個標點、選單、全形空白）。
+
 ### 4.2 規則表之外的狀態
 
 - **英文段與數字串**（Shift＋字母、回退、單按 Shift 的英數狀態、數字列的鍵）：開著時先看按鍵，規則 2 以下的順序不適用；規則見 `docs/spec/english-mixed.md`。其中兩條和中英混合詞表有關：Shift 開的英文段是「大寫字母＋注音鍵」時，空白或聲調鍵在表裡有那個字母接那個音節的列時切成英文 token 加音節（Shift+K `g j ␣` 是「K書」，`docs/spec/english-mixed.md` §4.3）；Shift 開的英文段全是字母時有預測列：只有大寫字母時先列表裡那些字母的詞，再列以目前字母開頭的英文字，Tab 進入後 Enter 或數字鍵選（`docs/spec/prediction.md` §3.5）。被切開的英文字留在 ↓ 清單（`docs/spec/english-mixed.md` §4.3）。
@@ -267,7 +304,7 @@
 
 ### 5.2 上限 128 個單位（習慣 1 為 31 個單位並送出前段）
 
-- `key_scheme == 0`（預設／Mac 版）：`MAX_SYLLABLES` = 128。音節、標點、英文 token、數字串 token、空白單位各算一個單位；插入第 128 個單位後立刻送出整段（`handled` 1），組字區清空，學習照一般送出處理。
+- `key_scheme == 0`（預設／Mac 版）與 `key_scheme == 2`（新酷音，§4.1.2）：`MAX_SYLLABLES` = 128。音節、標點、英文 token、數字串 token、空白單位各算一個單位；插入第 128 個單位後立刻送出整段（`handled` 1），組字區清空，學習照一般送出處理。
 - `key_scheme == 1`（微軟注音習慣）：`MS_MAX_SYLLABLES` = 31。最多保留 31 個單位在組字區；當插入單位（或選取預測詞展開）使組字區超過 31 個單位時，自最前端取解碼後的第一段詞（`path` 或 `unigram_spans`，夾於 `1..syls.len()`），只對該前段執行學習、把已送出文字併入 `left` 並平移剩餘 `syls`／`cursor`／`fixed`／游標索引欄位後重新解碼，迴圈直到組字區不超過 31 個單位，剩餘組字留著不清空。
 - 預測的單位上限 `ABBR_MAX_UNITS` 不變，完整音節數加單位數在習慣 0 不超過 128（習慣 1 下容許達 `MS_MAX_SYLLABLES + 1 = 32`）。
 - 設計取捨：上限 128 讓長句不被中途送出（蘋果注音 51 字全在組字區），同時限制每鍵延遲與文字留在記憶體的時間；128 超過會意的視窗（ctx 64），所以長段需要 §5.3 的前段固定。習慣 1 則對齊微軟注音 31 單位的行為。
@@ -442,7 +479,7 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
 - Option 表照蘋果注音在虛擬機（macOS 26.6.2）用 HID 層的按鍵事件實測（2026-11-20）：上表字母以外的 42 格全量過，字母量了 a、u 兩個鍵，其他字母照同一個規律，沒有量。蘋果注音的 Option+Shift+B／L／H／E 另有功能（符號視窗、尋找輸入碼、半形標點、說明），善解不做，這幾個鍵照字母出全形大寫。組字區空時字元進組字區、不直接送出（接著的 Return 被吃掉、送出那個字元）；組字區有完整的字時插在游標處（ㄘㄜˋ 之後按 Option+; 再按 Return 得到「測；」）；最後是未完成音節時沒有作用（只有 ㄘ 時按了再按 Return，送出的是 ㄘ；「測」後接 ㄘ 時得到「測ㄘ」）。蘋果注音的半形英文模式下 Option 沒有效果，見 §9.2。程式裡是 `OPTION_KEYS`、`OPTION_PLAIN`、`OPTION_SHIFT`（各 21 個）與 `option_char`。非美式鍵盤配置照實體鍵位（§2.2），沒有量。
 - 驗證：`core/tests/engine_option.rs`（每一格在空的組字區插入、Enter 送出，規則 2 有同一個字元的鍵時兩者輸出逐欄位相同；有字時插入；每一種吃掉的狀態在之後的按鍵序列上與沒按時逐欄位相同，含待歸鍵；ASCII 狀態與帶 Command、Control、Caps Lock 的組合、Option 加方向鍵、Backspace、空白、Enter、Tab 照規則 1 直通）。
 - Shift 表只認修飾鍵恰為 Shift；單按表只認沒有修飾鍵。倚天排列的 `'`、`=` 是注音鍵，照舊。程式裡是 `SHIFT_PUNCT`（13 個）與 `PLAIN_PUNCT`（6 個）；標點排列 1 和它們不同的格另放在 `SHIFT_PUNCT_1`（8 個）與 `PLAIN_PUNCT_1`（2 個），查不到的鍵用排列 0 的表。
-- **標點排列**（`shanjie_engine_set_punct_layout`，殼的偏好鍵 `punctLayout`）：0 是上面的表（蘋果注音，預設；殼的值 `apple`，沒有值或不認得的值也是），1 是小麥注音的排列（殼的值 `mcbopomofo`）；其他值回 2、狀態不變。回傳碼與快照同 `set_candidate_vertical`（畫面上的東西不變，快照等於呼叫前的輸出），下一個鍵就照新值。排列 1 只有下面 10 格和排列 0 不同，其餘的鍵照排列 0：
+- **標點排列**（`shanjie_engine_set_punct_layout`，殼的偏好鍵 `punctLayout`）：0 是上面的表（蘋果注音，預設；殼的值 `apple`，沒有值或不認得的值也是），1 是小麥注音的排列（殼的值 `mcbopomofo`），2 是新酷音的排列（只在按鍵習慣 2 讀，習慣 0、1 下等於 0；見下面的排列 2）；其他值回 2、狀態不變。回傳碼與快照同 `set_candidate_vertical`（畫面上的東西不變，快照等於呼叫前的輸出），下一個鍵就照新值。排列 1 只有下面 10 格和排列 0 不同，其餘的鍵照排列 0：
 
   | 按鍵 | 排列 0（蘋果注音） | 排列 1（小麥注音） | 詞庫列 |
   |---|---|---|---|
@@ -461,6 +498,21 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
   - 排列 1 新增的標點鍵和其他標點鍵一樣走規則 2（丟掉未完成音節、關候選、插入組字區、不送出），僅於按鍵習慣 0（Mac）生效（按鍵習慣 1 一律走 §4.1.1 規則 1m／2m）；單按的鍵只在它不是目前鍵盤排列的注音鍵或聲調鍵時才算（倚天排列的 `'` 照舊是注音鍵，`\` 不是注音鍵，是「＼」）。規則 1、1o（Option 表）、ASCII 狀態（§9.3）、中英混打的 Shift＋字母、英文段與數字串開著時的規則都不變；標點候選（§8.3）照輸出的那個標點查表，不另加表。
   - 殼每次建引擎都重送（`docs/spec/macos-shell.md` §2.1）；Windows 版僅於 `KeyScheme = 0`（Mac）生效。
   - 驗證：`core/tests/engine.rs` 的 `punct_layout_1_cells_are_the_lexicon_rows`（10 格的期望值由測試讀詞庫檔產生；空組字區插入、Enter 送出；按鍵習慣 0 下有未完成音節時照規則 2、習慣 1 下照規則 2m 出半形 ASCII）、`punct_layout_0_is_unchanged`、`punct_layout_1_leaves_the_other_keys`；殼是 `ShellTests.testPunctLayoutStoresRebuildsAndSurvivesRestart` 與 `SettingsTests.testPunctLayoutPickerDefaultsAndStores`；C 標頭是 `core/tests/c/abi_smoke.c` 的 860–867。
+  - **排列 2（新酷音）**：只在 `key_scheme == 2` 讀；每個鍵都有格，程式裡是 `SHIFT_PUNCT_2`（21 個）與 `PLAIN_PUNCT_2`（5 個），不看排列 0、1 的表。單按的 `` ` `` 是符號選單（§4.1.2），不是標點。單按的鍵一樣只在它不是目前鍵盤排列的注音鍵或聲調鍵時才算。
+
+    | 按鍵 | 輸出 | 按鍵 | 輸出 | 按鍵 | 輸出 |
+    |---|---|---|---|---|---|
+    | Shift+`` ` `` | ～ | Shift+1 | ！ | Shift+2 | ＠ |
+    | Shift+3 | ＃ | Shift+4 | ＄ | Shift+5 | ％ |
+    | Shift+6 | ︿ | Shift+7 | ＆ | Shift+8 | ＊ |
+    | Shift+9 | （ | Shift+0 | ） | Shift+- | —（U+2014） |
+    | Shift+= | ＋ | Shift+[ | 『 | Shift+] | 』 |
+    | Shift+\ | ｜ | Shift+; | ： | Shift+' | ； |
+    | Shift+, | ， | Shift+. | 。 | Shift+/ | ？ |
+    | = | ＝ | [ | 「 | ] | 」 |
+    | \ | ＼ | ' | 、 | | |
+
+    - 排列 2 的表把每一格都列出（含和排列 0 相同的格），所以不會落回排列 0 的 `‘`、`“`；和排列 1 相比只多了 Shift+`-`（—）一格。`Ctrl+\` 照排列 0 是「、」。標點候選（§8.3）用新酷音的 55 列表。半形符號覆寫（`set_half_punct`）下，排列 2 的全形基準取排列 1 的格，`_` 的全形基準是 —。
 - **部分符號使用半形**（`shanjie_engine_set_half_punct(engine, mask, &out)`；`HALF_PUNCT_ALL_MASK = 0x07FFFFFF`、`HALF_PUNCT_DEFAULT_MASK = 0x006099FF`，預設 `0`）：
   - `mask` 為 `uint32_t` 27 位元遮罩（bits `0..26`），未定義位元（`mask & !HALF_PUNCT_ALL_MASK != 0`）回 `2` 且狀態不變；合法遮罩更新 `half_punct_mask` 並回 `0`（快照 `handled = 1`、`commit = ""`），下一個鍵生效。
   - 生效條件（`half_punct_of`）：`key_scheme == 0`（Mac）、`half_punct_mask != 0`、非 `ascii`、沒有 Option／Control／Command／Caps Lock、且該鍵在目前排列不是注音鍵也不是聲調鍵；與 `english`、`abbr`、LM 是否載入無關。命中時走規則 2 插入 `_punct_<ascii>` 固定單位並標記 `from_half_punct = true`，開著的 `drun`／`run` 先照既有邊界吐出再重送；規則 1o（Option／Option+Shift）排在更前且不查此遮罩，仍出全形。`key_scheme == 1`（微軟注音）下改由規則 2m 統一輸出半形 ASCII，不經 `half_punct_of`。
@@ -484,6 +536,7 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
 ### 8.3 標點候選
 
 - 游標左邊緊鄰的單位是標點（或游標為 0 而第一個單位是標點；`key_scheme == 1` 下 `a < N` 時改看游標處單位 `a`、句尾看 `N − 1`，見 §4.1.1 規則 `15d`）時，空白鍵（`scheme` 0）與 ↓ 開候選：先以原本按鍵打出的標點為首，接著列出作用中標點表裡這個標點的替代（去重；沒有替代時清單只有它自己）；在 `key_scheme == 1`（微軟注音）下，查表後再依規則 `15d` 呼叫 `shown_first` 將目前顯示的標點移至第 1 項並選取。在 `key_scheme == 1` 下，全形標點同樣查詢作用中標點表（已呼叫 `set_punctuation` 時查該表；未呼叫時於 `DEFAULT_PUNCT` 之外再查專屬 `MS_DEFAULT_PUNCT` 的 `【`、`】`、`；`、`｛`、`｝`、`［`、`］` 七列，且絕不影響 `key_scheme == 0`），而規則 2m 產出的半形 ASCII 單位（`c.is_ascii()`）在 `key_scheme == 1` 下略過標點表查詢、不作半轉全展開，清單只列本身。分頁、選取、數字鍵照規則 3–8／3m–8m。
+- **標點排列 2 的清單**（`key_scheme == 2` 且標點排列 2，未呼叫 `set_punctuation`）：打出的標點所在的列由核心的常數 `CHEWING_DOWN_ROWS`（55 列，新酷音的特殊符號表）決定：取第一個「列首字元之後的符號裡有這個標點」的列，清單是這個標點在第 1 項、接著這一列的其他符號（去重，列首字元不入清單）。例：`[` 打出的「 開出「『《〈【〔，【是第 5 項；`'` 打出的、開出、＂＇…‥，…是第 4 項；`Shift+-` 打出的 — 開出 —、-、－、―、–、←、→、＿… 等 19 項；`Shift+'` 的 ； 開出的是 `:` 列（；：︰﹕），不是 `"` 列。表裡沒有這個標點、或呼叫過 `set_punctuation` 時，照下面的內建預設表與殼的表。表的 55 列的列首字元依序是 `0`、`[`、`]`、`{`、`}`、`<`、`>`、`?`、`!`、`@`、`#`、`$`、`%`、`^`、`&`、`*`、`(`、`)`、`_`、`+`、`=`、`` ` ``、`~`、`:`、`"`、`'`、`\`、`/`、`|`、`A`–`Z`；`core/src/engine.rs` 的 `chewing_rows_tests` 逐列核對。Linux 的引擎在習慣 2 下不送 Windows 的表（`docs/spec/linux.md` §4.1）。
 - 在 `key_scheme == 0` 下，由 `half_punct_of` 插入並標記 `from_half_punct` 的 `_punct_<ascii>` 單位，開候選清單時（空白鍵或 ↓）依序組成（去重，不寫入學習檔）：``[半形符號, 目前標點排列下的全形基準, 次列全形（若有，如 { → 『／｛、} → 』／｝、< → ，／＜、> → 。／＞、` → ·／｀、[ → 「／［、] → 」／］）, 系統／內建標點表對該全形基準的替代]``。`from_half_punct == false` 的半形標點單位（例如 `set_ascii(1)`）維持只有自身一項。
 - 選擇：選中的字串取代那個標點的顯示（固定詞的 `word` 換成它），讀音維持 `_punct_<原本的標點>`，所以再開候選時候選集合不變：`key_scheme == 0` 維持原本的標點排第 1，`key_scheme == 1` 則依規則 `15d`（`shown_first`）將目前顯示的標點移至第 1 項並選取（原本的標點仍留在清單中）；它仍是標點單位（句子邊界、一格）。多字元的替代（`⋯⋯`）：顯示與游標位置依單位計算，標點單位的寬度是它的固定詞的字數。
 - 候選表的來源：殼在建引擎時讀本機 macOS 的 `CIMPunctuationCandidates.plist`（私有框架的資源，`/System/Library/PrivateFrameworks/CoreChineseEngine.framework/Versions/A/Resources/` 下），轉成核心的格式，用 `shanjie_engine_set_punctuation` 交給核心；repo 與發佈檔不放蘋果的任何資料。檔案不存在或系統更新改了格式時（哪些系統版本有這個檔沒有逐版驗證），讀不到、解析失敗、結果是空的或核心拒收，核心用內建的預設表，殼記一筆固定文字的 log（`punctuation candidates: system table unavailable, using the built-in list`、`punctuation candidates: core rejected the system table, code N`）。

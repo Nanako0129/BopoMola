@@ -182,3 +182,7 @@ packs/legal-add.tsv, packs/legal-boost.tsv, packs/legal-sources.tsv and packs/le
   (2) titles of Chinese Wikipedia articles in law-related categories (Wikipedia contributors, CC BY-SA 4.0); (3) word counts from a public Taiwanese web
   forum (counted only, no original text); (4) candidate strings suggested by language models (strings only).
   Attribution: 法務部 (Open Government Data License v1), Wikipedia contributors.
+
+chewing-symbols.dat: the symbol menu of key scheme 2, taken without change from libchewing-data (misc/symbols.dat, https://codeberg.org/chewing/libchewing-data ,
+  commit f02d98c29aff9e0c471becad15b665d53aedcc77), licensed under the Creative Commons Attribution 4.0 International license (CC BY 4.0,
+  https://creativecommons.org/licenses/by/4.0/ ; text: libchewing-data-CC-BY-4.0.txt). Attribution: the Chewing project contributors (libchewing-data).

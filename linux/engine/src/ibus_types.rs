@@ -1,6 +1,7 @@
 //! IBus serialised objects as D-Bus values (LINUX-C1 §2.2 item 4). IBus sends every object as a variant holding a struct whose first
 //! field is the type name and second an `a{sv}` of attachments: `IBusText` is `(sa{sv}sv)` with the attribute list in the last
-//! variant, `IBusAttrList` is `(sa{sv}av)`, `IBusAttribute` is `(sa{sv}uuuu)`, `IBusLookupTable` is `(sa{sv}uubbiavav)`.
+//! variant, `IBusAttrList` is `(sa{sv}av)`, `IBusAttribute` is `(sa{sv}uuuu)`, `IBusLookupTable` is `(sa{sv}uubbiavav)`, `IBusProperty` is
+//! `(sa{sv}suvsvbbuvv)` (key, type, label, icon, tooltip, sensitive, visible, state, sub-properties, symbol) and `IBusPropList` is `(sa{sv}av)`.
 //! Nothing here derives `Debug`: the values carry typed text (R2).
 
 use std::collections::HashMap;
@@ -34,6 +35,11 @@ fn attribute(kind: u32, value: u32, start: u32, end: u32) -> Value<'static> {
 
 /// An `IBusText` variant. `underline_chars`: underline the whole text (`[0, len)` in characters) when true.
 pub fn text(s: &str, underline_chars: bool) -> Value<'static> {
+    Value::new(text_struct(s, underline_chars))
+}
+
+/// The `IBusText` structure itself, for a field of another object (`StructureBuilder::add_field` makes the one variant such a field needs).
+fn text_struct(s: &str, underline_chars: bool) -> Value<'static> {
     let attrs: Vec<Value<'static>> = if underline_chars && !s.is_empty() {
         vec![attribute(ATTR_TYPE_UNDERLINE, ATTR_UNDERLINE_SINGLE, 0, s.chars().count() as u32)]
     } else {
@@ -53,7 +59,49 @@ pub fn text(s: &str, underline_chars: bool) -> Value<'static> {
         .add_field(Value::from(list))
         .build()
         .expect("IBusText has fields");
-    Value::new(Value::from(t))
+    Value::from(t)
+}
+
+/// `IBusPropType` toggle and `IBusPropState` unchecked / checked.
+pub const PROP_TYPE_TOGGLE: u32 = 1;
+pub const PROP_STATE_UNCHECKED: u32 = 0;
+pub const PROP_STATE_CHECKED: u32 = 1;
+
+/// An `IBusProperty` variant: a visible, sensitive toggle without icon or sub-properties. `symbol` is the short text GNOME's panel may show.
+pub fn toggle_property(key: &str, label: &str, tooltip: &str, symbol: &str, checked: bool) -> Value<'static> {
+    let empty_list = StructureBuilder::new()
+        .add_field("IBusPropList".to_string())
+        .add_field(no_attachments())
+        .add_field(Vec::<Value<'static>>::new())
+        .build()
+        .expect("IBusPropList has fields");
+    let p = StructureBuilder::new()
+        .add_field("IBusProperty".to_string())
+        .add_field(no_attachments())
+        .add_field(key.to_string())
+        .add_field(PROP_TYPE_TOGGLE)
+        .add_field(text_struct(label, false))
+        .add_field(String::new()) // icon
+        .add_field(text_struct(tooltip, false))
+        .add_field(true) // sensitive
+        .add_field(true) // visible
+        .add_field(if checked { PROP_STATE_CHECKED } else { PROP_STATE_UNCHECKED })
+        .add_field(Value::from(empty_list))
+        .add_field(text_struct(symbol, false))
+        .build()
+        .expect("IBusProperty has fields");
+    Value::new(Value::from(p))
+}
+
+/// An `IBusPropList` variant of `props` (each from `toggle_property`).
+pub fn prop_list(props: Vec<Value<'static>>) -> Value<'static> {
+    let l = StructureBuilder::new()
+        .add_field("IBusPropList".to_string())
+        .add_field(no_attachments())
+        .add_field(props)
+        .build()
+        .expect("IBusPropList has fields");
+    Value::new(Value::from(l))
 }
 
 /// An `IBusLookupTable` variant holding exactly one page: `candidates` with labels 1..n, the cursor on `cursor` (or hidden).
@@ -242,6 +290,25 @@ mod tests {
     fn lookup_table_has_the_ibus_layout() {
         let t = lookup_table(&["測試".to_string(), "側室".to_string()], Some(1), false);
         assert_eq!(inner_sig(&t), "(sa{sv}uubbiavav)");
+    }
+
+    #[test]
+    fn property_and_list_have_the_ibus_layout() {
+        let p = toggle_property("FullWidth", "全形", "切換全形與半形", "全", true);
+        assert_eq!(inner_sig(&p), "(sa{sv}suvsvbbuvv)");
+        assert_eq!(inner_sig(&prop_list(vec![p])), "(sa{sv}av)");
+        assert_eq!(inner_sig(&prop_list(Vec::new())), "(sa{sv}av)");
+    }
+
+    #[test]
+    fn the_property_fields_sit_in_exactly_one_variant_each() {
+        let Value::Value(p) = toggle_property("FullWidth", "全形", "t", "全", false) else { panic!("property is not a variant") };
+        let Value::Structure(st) = p.as_ref() else { panic!("property is not a struct") };
+        for i in [4usize, 6, 10, 11] {
+            let Value::Value(inner) = &st.fields()[i] else { panic!("field {i} is not a variant") };
+            assert!(!matches!(inner.as_ref(), Value::Value(_)), "field {i} is wrapped twice");
+        }
+        assert_eq!(st.fields().len(), 12);
     }
 
     #[test]

@@ -159,6 +159,22 @@ fn the_owner_gets_the_rerank_by_asking_and_the_same_snapshot_until_it_confirms()
     s.end(&[a]);
 }
 
+/// LINUX-C8 review F2 and F-A: only key scheme 2 with punctuation layout 2 lists libchewing's rows and skips the Windows punctuation
+/// table, which goes in only when an engine is built; moving into or out of that pair needs a rebuild, anything else stays in place.
+/// The Linux reloader takes this decision (the Windows registry clamps `KeyScheme` and `PunctLayout` to 1).
+#[test]
+fn key_scheme_crossing_2_needs_a_rebuild_and_0_1_does_not() {
+    let with = |ks: u8, pl: u8| Settings { key_scheme: ks, punct_layout: pl, ..Settings::default() };
+    let (zero, one, two, two_mcb) = (with(0, 2), with(1, 2), with(2, 2), with(2, 1));
+    check(engine::chewing_lists(&two) && !engine::chewing_lists(&two_mcb) && !engine::chewing_lists(&zero), "only (2, 2) lists libchewing's rows");
+    check(engine::affects_rebuild(&two, &zero) && engine::affects_rebuild(&one, &two), "into or out of 2 rebuilds");
+    check(engine::affects_rebuild(&two, &two_mcb), "PunctLayout 2 -> 1 under key scheme 2 rebuilds (the Windows table comes in)");
+    check(!engine::affects_rebuild(&zero, &one) && !engine::affects_rebuild(&two_mcb, &with(0, 1)), "0 <-> 1, and 2 <-> 0 with layout 1, stay in place");
+    let mut horiz = two.clone();
+    horiz.candidate_vertical = !two.candidate_vertical;
+    check(!engine::affects_rebuild(&two, &horiz), "an in-place setting under 2 does not rebuild");
+}
+
 #[test]
 fn a_snapshot_not_yet_confirmed_goes_when_the_owner_types_on() {
     let s = session();

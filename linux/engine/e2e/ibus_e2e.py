@@ -3,7 +3,10 @@
 Run by e2e.sh inside a private dbus-run-session with two private ibus-daemons (A, and B for the second-engine check) that share
 one XDG_DATA_HOME; never touches the desktop's IBus. The engine binary is a development build (`--features dev`).
 Checks, in order:
-  C1: hk4g4 + Enter commits 測試; each of the 19 everyday full-width marks commits exactly through its path.
+  C1: hk4g4 + Enter commits 測試; Down then 2 picks the second candidate; each of the 19 everyday full-width marks commits
+  exactly through its path (key_scheme 2 and punctuation layout 2, the Linux defaults, LINUX-C8: libchewing's keys and Down
+  lists); C8: the backtick symbol menu (first level, second level, insert); Shift+Space turns Space into the full-width space
+  and back.
   C2S: the IBus privacy numbers match the installed typelib; Normal: a picked second candidate is learned (learning.tsv 0600,
   learning/ 0700, engine.lock 0600); PASSWORD, PIN and (IBus >= 1.5.34) HIDDEN_TEXT pass every key through; turning PASSWORD on
   mid-composition clears it without committing; PRIVATE types and picks as usual without touching learning.tsv; PRIVATE half way
@@ -263,6 +266,23 @@ def shift_comma(c):
     return got
 
 
+def bracket_list(c):
+    """The candidates `[` then Down lists with an empty composition: libchewing's row under key scheme 2 with punctuation layout 2
+    (【 fifth), the Windows table's 「 row otherwise (【 seventh)."""
+    return down_list(c, "[")
+
+
+def down_list(c, key, shift=False):
+    """The candidates the punctuation `key` then Down lists with an empty composition."""
+    c.commits.clear()
+    c.press(key, shift=shift)
+    c.press("Down")
+    got = list(c.table)
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+    return got
+
 
 def hk4g4_commit(c):
     """What hk4g4 + Enter commits now (測試 under the standard layout), leaving the composition empty."""
@@ -348,15 +368,15 @@ def main():
     check("hk4g4 Enter commits 測試", c.commits == ["測試"], repr(c.commits))
     c.commits.clear()
 
-    # (mark, keys, down-index or None): LINUX-C1 §2.2 item 6; the index counts the typed mark as 1.
+    # (mark, keys, down-index or None): LINUX-C8 (key scheme 2, punctuation layout 2); the index counts the typed mark as 1.
     marks = [
         ("，", [(",", True)], None), ("。", [(".", True)], None), ("、", [("'", False)], None),
         ("；", [("'", True)], None), ("：", [(";", True)], None), ("？", [("/", True)], None),
         ("！", [("1", True)], None), ("「", [("[", False)], None), ("」", [("]", False)], None),
         ("『", [("[", True)], None), ("』", [("]", True)], None), ("（", [("9", True)], None),
-        ("）", [("0", True)], None), ("【", [("[", False)], 7), ("】", [("]", False)], 7),
-        ("《", [("[", False)], 3), ("》", [("]", False)], 3), ("—", [("'", False)], 5),
-        ("…", [(".", True)], 9),
+        ("）", [("0", True)], None), ("【", [("[", False)], 5), ("】", [("]", False)], 5),
+        ("《", [("[", False)], 3), ("》", [("]", False)], 3), ("—", [("-", True)], None),
+        ("…", [("'", False)], 4),
     ]
     for mark, keys, idx in marks:
         c.commits.clear()
@@ -374,6 +394,40 @@ def main():
         c.press("Return")
         check(f"mark {mark}", c.commits == [mark], repr(c.commits))
         c.press("Escape")
+    c.commits.clear()
+
+    # LINUX-C8 §3: the backtick opens the symbol menu; 常用符號 (third entry) opens its symbols; the first one is inserted at the cursor, not sent.
+    c.commits.clear()
+    c.press("`")
+    first = list(c.table)
+    ok = first[:3] == ["⋯", "※", "常用符號"]
+    check("backtick opens the symbol menu (first level)", ok, repr(first))
+    if ok:
+        c.press("3")
+        second = list(c.table)
+        check("choosing 常用符號 opens its symbols", second[:2] == ["，", "、"], repr(second))
+        c.press("1")
+        check("the symbol is inserted, not sent, and the menu closes", c.commits == [] and c.table == [], repr((c.commits, c.table)))
+        c.press("Return")
+        check("Enter sends the inserted symbol", c.commits == ["，"], repr(c.commits))
+    c.press("Escape")
+    c.commits.clear()
+    # Esc at the second level closes the whole menu.
+    c.press("`")
+    c.press("3")
+    c.press("Escape")
+    check("Esc at the second level closes the menu", c.table == [], repr(c.table))
+    c.commits.clear()
+
+    # Shift+Space toggles the full-width state: Space on an empty composition then sends U+3000, and back.
+    handled = c.press("space", shift=True)
+    check("Shift+Space is handled", handled)
+    c.press("space")
+    check("Space after Shift+Space is the full-width space", c.commits == ["\u3000"], repr(c.commits))
+    c.commits.clear()
+    c.press("space", shift=True)
+    handled = c.press("space")
+    check("Shift+Space again: Space goes to the app", not handled and c.commits == [], repr((handled, c.commits)))
     c.commits.clear()
 
     # Normal: a picked second candidate is learned.
@@ -459,39 +513,47 @@ def main():
           unreadable(sup) and unreadable(worker) and not unreadable(daemon),
           "owners %r, unreadable sup/worker/daemon %r" % (owners, [unreadable(sup), unreadable(worker), unreadable(daemon)]))
 
-    # Hot reload: CandidateVertical and KeyScheme within 4 s.
+    # Hot reload of an in-place setting (CandidateVertical) within 4 s.
     c.type(HK4G4)
     c.press("Down")
     vertical_before = c.orientation
     c.press("Escape")
     c.press("Escape")
     comma_before = shift_comma(c)
-    check("defaults: vertical candidates, Shift+, gives ，", vertical_before == 1 and comma_before == "，",
-          repr((vertical_before, comma_before)))
+    bracket_before = bracket_list(c)
+    check("defaults: vertical candidates, Shift+, gives ，, [ then Down lists libchewing's row (【 fifth)",
+          vertical_before == 1 and comma_before == "，" and bracket_before[4:5] == ["【"],
+          repr((vertical_before, comma_before, bracket_before)))
     t0 = time.time()
-    write_settings("KeyScheme=1\nCandidateVertical=0\n")
+    write_settings("CandidateVertical=0\n")
     took = None
     while time.time() - t0 < 6:
         probe = time.time()
-        if shift_comma(c) == PASSED_THROUGH:
+        c.type(HK4G4)
+        c.press("Down")
+        horizontal = c.orientation
+        c.press("Escape")
+        c.press("Escape")
+        c.commits.clear()
+        if horizontal == 0:
             took = probe - t0
             break
         pump(0.05)
     print("hot reload seen after %s s" % ("%.2f" % took if took is not None else "> 6"), flush=True)
     took = took if took is not None else 99
-    c.type(HK4G4)
-    c.press("Down")
-    horizontal = c.orientation
-    c.press("Escape")
-    c.press("Escape")
-    c.commits.clear()
-    check("hot reload within 4 s: Shift+, passes through (KeyScheme=1) and candidates are horizontal", took < 4 and horizontal == 0,
-          "took %.1f s, orientation %r" % (took, horizontal))
-    write_settings("KeyScheme=0\n")
+    check("hot reload within 4 s: candidates are horizontal (CandidateVertical=0)", took < 4, "took %.1f s" % took)
+    # KeyScheme into or out of 2 rebuilds the engine (the Windows punctuation table goes in only when an engine is built), so it
+    # gets the layout rebuild's 15 s below.
+    write_settings("KeyScheme=1\nCandidateVertical=0\n")
     t0 = time.time()
-    while time.time() - t0 < 4 and shift_comma(c) != "，":
-        pump(0.2)
-    check("hot reload back to the defaults", time.time() - t0 < 4)
+    while time.time() - t0 < 15 and shift_comma(c) != PASSED_THROUGH:
+        pump(0.5)
+    check("hot reload to KeyScheme=1 within 15 s: Shift+, passes through", time.time() - t0 < 15)
+    write_settings("KeyScheme=2\n")  # back to the Linux default key scheme (LINUX-C8); an empty file would keep the current settings
+    t0 = time.time()
+    while time.time() - t0 < 15 and shift_comma(c) != "，":
+        pump(0.5)
+    check("hot reload back to the default key scheme within 15 s", time.time() - t0 < 15)
 
     # A rebuild keeps writing the same learning.tsv. The layout is a rebuild-only setting (a failed rebuild keeps the old layout),
     # so switching to Eten (Layout=1) and back, each observed through what hk4g4 + Enter commits, proves two rebuilds finished.
@@ -518,6 +580,26 @@ def main():
           len(shown) >= 2 and got != current and after is not None and after != before and stray == [LEARN_FILE]
           and mode(LEARN_FILE) == 0o600,
           repr((shown[:3], current, got, after != before, stray)))
+    # Started under KeyScheme=0 (the Windows table installed), a reload to 2 lists libchewing's row like a fresh start under 2.
+    bracket0 = bracket_list(c)
+    check("KeyScheme=0: [ then Down lists the Windows table's row (【 seventh)", bracket0[6:7] == ["【"], repr(bracket0))
+    write_settings("KeyScheme=2\n")
+    t0 = time.time()
+    bracket2 = bracket_list(c)
+    while time.time() - t0 < 15 and bracket2[4:5] != ["【"]:
+        pump(0.5)
+        bracket2 = bracket_list(c)
+    check("hot reload from KeyScheme=0 to 2 within 15 s: [ then Down lists libchewing's row (【 fifth)", bracket2[4:5] == ["【"],
+          repr(bracket2))
+    # Key scheme 2 with punctuation layout 1: the Windows table again, so … has its way (Shift+. then Down).
+    write_settings("PunctLayout=1\n")
+    t0 = time.time()
+    period = down_list(c, ".", shift=True)
+    while time.time() - t0 < 15 and not (period[:3] == ["。", "．", "〉"] and "…" in period):
+        pump(0.5)
+        period = down_list(c, ".", shift=True)
+    check("PunctLayout=1 under key scheme 2 within 15 s: Shift+. then Down lists the Windows table's 。 row with …",
+          period[:3] == ["。", "．", "〉"] and "…" in period, repr(period))
 
     # Restart: kill -KILL the worker; a new one within 3 s; typing again within 15 s.
     killed_at = time.time()

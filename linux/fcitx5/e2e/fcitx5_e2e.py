@@ -227,15 +227,15 @@ def main():
     check("hk4g4 Enter commits 測試", c.commits == ["測試"], repr(c.commits))
     c.commits.clear()
 
-    # (mark, keys, down-index or None): the index counts the typed mark as 1 (as in the IBus E2E).
+    # (mark, keys, down-index or None): LINUX-C8 (key scheme 2, punctuation layout 2); the index counts the typed mark as 1 (as in the IBus E2E).
     marks = [
         ("，", [(",", True)], None), ("。", [(".", True)], None), ("、", [("'", False)], None),
         ("；", [("'", True)], None), ("：", [(";", True)], None), ("？", [("/", True)], None),
         ("！", [("1", True)], None), ("「", [("[", False)], None), ("」", [("]", False)], None),
         ("『", [("[", True)], None), ("』", [("]", True)], None), ("（", [("9", True)], None),
-        ("）", [("0", True)], None), ("【", [("[", False)], 7), ("】", [("]", False)], 7),
-        ("《", [("[", False)], 3), ("》", [("]", False)], 3), ("—", [("'", False)], 5),
-        ("…", [(".", True)], 9),
+        ("）", [("0", True)], None), ("【", [("[", False)], 5), ("】", [("]", False)], 5),
+        ("《", [("[", False)], 3), ("》", [("]", False)], 3), ("—", [("-", True)], None),
+        ("…", [("'", False)], 4),
     ]
     for mark, keys, idx in marks:
         c.commits.clear()

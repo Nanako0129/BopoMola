@@ -29,6 +29,9 @@ lexicon	data/lexicon/word-boost.tsv
 # english.tsv: the count table of "English or Zhuyin at the closing key" (docs/spec/english-mixed.md §16.5). Optional for the core like digits.tsv
 # (a missing table turns the comparison off without a word), so check-app.sh requires it and compares it with this file.
 lexicon	data/lexicon/english.tsv
+# chewing-symbols.dat: the symbol menu of key scheme 2 (docs/spec/keys-and-composition.md §4.1.2; libchewing-data, CC BY 4.0). Optional for
+# the core like digits.tsv (a missing file leaves the menu empty and nothing says so), so check-app.sh requires it and compares it with this file.
+lexicon	data/lexicon/chewing-symbols.dat
 #
 # The optional word packs (docs/spec/lexicon-and-packs.md §4.1, §4.2): the runtime files only, not the build inputs (acg-groups.tsv,
 # acg-collisions.tsv, acg-exclude.tsv, acg-manual.tsv, quotes-manual.tsv). The macOS shell passes Resources/packs to shanjie_engine_new_packs.
@@ -83,6 +86,8 @@ license	LICENSES/GoogleBooksNgram-CC-BY-3.0.txt
 # which words get the `colloq` rows of sandhi-add.tsv and overlay-add.tsv (docs/spec/decoder.md §8.7) and readings of overlay-add.tsv and std-exempt.tsv.
 license	LICENSES/MOE-dict-revised-terms.txt
 license	LICENSES/MOE-dict-concised-terms.txt
+# libchewing-data (chewing-symbols.dat): the CC BY 4.0 text, whole; the attribution paragraph is in scripts/cc-by-sa-4.0-attribution.txt.in.
+license	LICENSES/libchewing-data-CC-BY-4.0.txt
 # The per-unit attribution of the colloquial table's public sentences (docs/spec/semantic-rerank.md §4.7); no corpus text in it. A model release
 # asset (sj-cl-2-69k), checked against data/colloquial-attribution.tsv.sha256.
 license	data/lm/colloquial-attribution.tsv

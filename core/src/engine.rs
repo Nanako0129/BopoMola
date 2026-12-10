@@ -14,6 +14,7 @@ use crate::trigram::TriMemo;
 use crate::digits::DigitTable;
 use crate::english_next::EnglishTable;
 use crate::mixed::MixedTable;
+use crate::symbols::SymbolMenu;
 mod auto_english;
 pub use auto_english::AutoEvent;
 use crate::english_auto::{AutoTable, Params as AutoParams};
@@ -554,6 +555,58 @@ const PLAIN_PUNCT: [(char, char); 6] = [('[', '「'), (']', '」'), ('\\', '、'
 /// A key not listed here is layout 0's. The test `punct_layout_1_cells_are_the_lexicon_rows` reads the file.
 const SHIFT_PUNCT_1: [(char, char); 8] = [('\'', '；'), ('2', '＠'), ('3', '＃'), ('4', '＄'), ('5', '％'), ('6', '︿'), ('7', '＆'), ('8', '＊')];
 const PLAIN_PUNCT_1: [(char, char); 2] = [('\'', '、'), ('\\', '＼')];
+/// Punctuation layout 2 (`set_punct_layout`, docs/spec/keys-and-composition.md §8.1; key scheme 2 only): every cell of libchewing's standard keyboard, one table for
+/// the Shift keys and one for the plain keys (the plain backtick opens the symbol menu instead). A key not listed is layout 0's.
+const SHIFT_PUNCT_2: [(char, char); 21] = [
+    ('`', '～'), ('1', '！'), ('2', '＠'), ('3', '＃'), ('4', '＄'), ('5', '％'), ('6', '︿'), ('7', '＆'), ('8', '＊'), ('9', '（'), ('0', '）'),
+    ('-', '—'), ('=', '＋'), ('[', '『'), (']', '』'), ('\\', '｜'), (';', '：'), ('\'', '；'), (',', '，'), ('.', '。'), ('/', '？'),
+];
+const PLAIN_PUNCT_2: [(char, char); 5] = [('=', '＝'), ('[', '「'), (']', '」'), ('\\', '＼'), ('\'', '、')];
+/// docs/spec/keys-and-composition.md §8.3 (layout 2): the lists `↓` opens on a punctuation mark. Each row is the key character, then the marks of its list; a mark
+/// opens the list of the first row that has it among its marks (the key character is not one of them).
+const CHEWING_DOWN_ROWS: [&str; 55] = [
+    "0ø", "[「『《〈【〔", "]」』》〉】〕", "{｛",
+    "}｝", "<，←", ">。→．", "?？¿",
+    "!！Ⅰ¡", "@＠Ⅱ⊕⊙㊣﹫", "#＃Ⅲ﹟", "$＄Ⅳ€﹩￠∮￡￥",
+    "%％Ⅴ", "^︿Ⅵ﹀︽︾", "&＆Ⅶ﹠", "*＊Ⅷ×※╳﹡☯☆★",
+    "(（Ⅸ", ")）Ⅹ", "_-—－―–←→＿￣﹍﹉﹎﹊﹏﹋…‥¯⋯", "+＋±﹢",
+    "=＝≒≠≡≦≧﹦", "`』『′‵", "~～", ":：；︰﹕",
+    "\"；", "'、＂＇…‥", "\\＼↖↘﹨", "/／÷↗↙∕",
+    "|↑↓∣∥｜︳︴", "AÅΑα├╠╟╞", "BΒβ∵", "CΧχ┘╯╝╜╛㏄℃㎝♣©",
+    "DΔδ◇◆┤╣╢╡♦", "EΕε┐╮╗╓╕", "FΦψ│║♀", "GΓγ",
+    "HΗη♥", "IΙι", "Jφ", "KΚκ㎞㏎",
+    "LΛλ㏒㏑", "MΜμ♂ℓ㎎㏕㎜㎡", "NΝν№", "OΟο",
+    "PΠπ", "QΘθД┌╭╔╓╒", "RΡρ─═®", "SΣσ∴□■┼╬╪╫∫§♠",
+    "TΤτθ△▲▽▼™⊿™", "UΥυμ∪∩", "Vν", "WΩω┬╦╤╥",
+    "XΞξ┴╩╧╨", "YΨ", "ZΖζ└╰╚╙╘",
+];
+
+/// The `↓` list of `mark` under layout 2: the marks of the first row of `CHEWING_DOWN_ROWS` that has it, in that row's order (the mark itself is put first by the caller).
+fn chewing_down_row(mark: char) -> Option<Vec<String>> {
+    CHEWING_DOWN_ROWS
+        .iter()
+        .find(|r| r.chars().skip(1).any(|c| c == mark))
+        .map(|r| r.chars().skip(1).map(String::from).collect())
+}
+
+/// The full-width form of a printable ASCII character under the full-width state (docs/spec/keys-and-composition.md §4.1.2): U+3000 for the space; the
+/// full-width letters, digits and symbols (U+FF01..U+FF5E) for the rest, except the nine marks libchewing writes as its own symbol.
+fn full_ascii(c: char) -> char {
+    match c {
+        ' ' => '\u{3000}',
+        '_' => '—',
+        '"' => '”',
+        '`' => '‵',
+        '\'' => '’',
+        '[' => '〔',
+        ']' => '〕',
+        ',' => '，',
+        '.' => '。',
+        ';' => '；',
+        '!'..='~' => char::from_u32(c as u32 + 0xFEE0).unwrap_or(c),
+        _ => c,
+    }
+}
 /// Key scheme 1 rule 1m (docs/spec/keys-and-composition.md §4.1.1): the 6 empirically measured Win11 Microsoft Bopomofo
 /// `Ctrl+<symbol>` full-width punctuation keys; all other `Ctrl+<key>` (including `Ctrl+\`) pass through.
 const MS_CTRL_PUNCT: [(char, char); 6] = [
@@ -1108,11 +1161,14 @@ struct Cands {
     dalt: Option<DigitAlt>,
     /// contract win-fix-e §3.1: locked starting syllable index for `key_scheme == 1` (`None` uses the legacy cursor-left range).
     anchor_start: Option<usize>,
+    /// Key scheme 2 symbol menu (docs/spec/keys-and-composition.md §4.1.2): 1 the first level (its `list` is the entries of `Engine::sym_menu`), 2 the second level (the
+    /// symbols of one category), 0 any other window. A symbol menu window takes only the keys of a window (`dispatch_key`), and choosing an item inserts or descends (`choose_symbol`).
+    sym: u8,
 }
 
 impl Cands {
     fn new(list: Vec<(String, usize)>, vertical: bool, ms: bool, win_expand: bool) -> Cands {
-        Cands { list, sel: 0, expanded: false, top: 0, vertical, first: 0, ms, win_expand, short: None, alt: HashMap::new(), zh: None, mixed: None, rows: Vec::new(), dalt: None, anchor_start: None }
+        Cands { list, sel: 0, expanded: false, top: 0, vertical, first: 0, ms, win_expand, short: None, alt: HashMap::new(), zh: None, mixed: None, rows: Vec::new(), dalt: None, anchor_start: None, sym: 0 }
     }
 
     fn scroll(&mut self) {
@@ -1352,8 +1408,14 @@ pub struct Engine {
     key_scheme: u8,
     /// Vertical 3-column expand (`set_vertical_expand`, default false): latched at window open (`Cands::win_expand`).
     vertical_expand: bool,
-    /// Punctuation layout (`set_punct_layout`): 0 Apple Zhuyin's (default), 1 McBopomofo's.
+    /// Punctuation layout (`set_punct_layout`): 0 Apple Zhuyin's (default), 1 McBopomofo's, 2 libchewing's (used only under key scheme 2).
     punct_layout: u8,
+    /// Key scheme 2 (docs/spec/keys-and-composition.md §4.1.2): the menu `` ` `` / `Ctrl+0` / `Ctrl+1` open, read from `chewing-symbols.dat` in the data folder; `None` when the file is
+    /// missing or unusable (the three keys are then eaten).
+    sym_menu: Option<Arc<SymbolMenu>>,
+    /// The full-width state (`set_full_width`, toggled by `Shift+Space` under key scheme 2; default false). It survives reset and commit like `ascii`, and changes
+    /// keys only under key scheme 2 (`fw`).
+    full_width: bool,
     /// Partial half-width punctuation mask (`set_half_punct`): bits 0..=26 (`HALF_PUNCT_ALL_MASK`), default 0 (off).
     half_punct_mask: u32,
     /// docs/spec/keys-and-composition.md §4.1.1 rule 16u: the run of Up presses in a composition under key scheme 1, set by each swap. Every key past rule 1 and
@@ -2155,6 +2217,8 @@ impl Engine {
         // The pack tables (`<pack>-boost.tsv`) of this engine's packs are merged in, read at every build (`Shared` keeps `word-boost.tsv`'s table alone).
         (e.word_boost_file, e.word_boost) = load_word_boosts(data_dir, packs, true, shared.and_then(|s| s.word_boost.as_ref())).map_err(|_| EngineError::LoadFailed)?;
         crate::lap!("word_boost");
+        // Optional (docs/spec/keys-and-composition.md §4.1.2): a missing, oversized or unusable file leaves the symbol menu of key scheme 2 empty and says nothing.
+        e.sym_menu = SymbolMenu::load(&data_dir.join("chewing-symbols.dat")).map(Arc::new);
         // Optional (docs/spec/english-mixed.md §7.2, §7.8): a missing or malformed table leaves the digit feature off and says nothing.
         e.digit_table = match shared {
             Some(s) => s.digit_table.clone(),
@@ -2290,6 +2354,8 @@ impl Engine {
             key_scheme: 0,
             vertical_expand: false,
             punct_layout: 0,
+            sym_menu: None,
+            full_width: false,
             half_punct_mask: 0,
             up_run: None,
             abbr: false,
@@ -2415,7 +2481,7 @@ impl Engine {
     /// A setting that changes how the composition decodes, what the keys do or what the candidate window lists was set (docs/spec/english-mixed.md §6):
     /// the short-word mark goes. Every such setter calls this; the ones that do NOT, on purpose, are: `set_learning` and
     /// `set_left_context` (the shell calls `set_learning` before every key and `set_left_context` before a key that may start a composition, so they
-    /// would clear the mark of the key before), `set_punctuation`,
+    /// would clear the mark of the key before), `set_full_width` with the state it already has (the Linux engine calls it before every key too), `set_punctuation`,
     /// `set_newword`, `set_newword_subspans`, `set_scan_gate`, `set_eps_global`, `set_today` and `set_english_next` (they change a table or
     /// a learning knob, not the composition or the short word's items), and the `load_*` functions and `learning_open`/`learning_clear`
     /// (they run when the engine is built, before the first key, and do not recompute the composition). Not `invalidate()` itself:
@@ -3405,7 +3471,7 @@ impl Engine {
         self.handled()
     }
 
-    /// docs/spec/keys-and-composition.md §6.1: the candidate range of Space and Down under key scheme 0 (default off). On takes rule 15d's range;
+    /// docs/spec/keys-and-composition.md §6.1: the candidate range of Space and Down under key scheme 0 and 2 (default off). On takes rule 15d's range;
     /// key scheme 1 always does. A window already open keeps the range it opened with, so the snapshot equals the output before the call.
     pub fn set_candidate_forward(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
@@ -3413,14 +3479,16 @@ impl Engine {
         self.handled()
     }
 
-    /// The key scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows; default 0): 0 the rules as they are, 1 the Microsoft Zhuyin habits of the Windows text service. Any other value changes nothing
+    /// The key scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows; default 0): 0 the rules as they are, 1 the Microsoft Zhuyin habits of the Windows text service, 2 the rules of
+    /// scheme 0 with libchewing's symbol menu, `Shift+Space` full-width state and (with `set_punct_layout(2)`) punctuation keys (§4.1.2). Any other value changes nothing
     /// and gives `Ok(None)` (the C ABI's 2). A candidate window already open keeps the scheme it opened with; with a window open or nothing shown the snapshot equals the output before the call.
     pub fn set_key_scheme(&mut self, scheme: u32) -> Result<Option<Output>, EngineError> {
-        if scheme > 1 {
+        if scheme > 2 {
             return Ok(None);
         }
         self.setting_changed();
-        if scheme == 0 {
+        // The leader and the tone-key hold exist under scheme 1 only (`dispatch_key` asserts it): both go with any switch away from it.
+        if scheme != 1 {
             self.pend_tone = None;
             self.backtick_leader = false;
         }
@@ -3504,15 +3572,42 @@ impl Engine {
     }
 
     /// The punctuation layout (docs/spec/keys-and-composition.md §8.1; default 0): 0 Apple Zhuyin's keys, 1 McBopomofo's (ten cells differ, `SHIFT_PUNCT_1` and
-    /// `PLAIN_PUNCT_1`). Any other value changes nothing and gives `Ok(None)` (the C ABI's 2). The next key reads it; nothing shown changes, so the snapshot equals
-    /// the output before the call.
+    /// `PLAIN_PUNCT_1`), 2 libchewing's (`SHIFT_PUNCT_2`, `PLAIN_PUNCT_2` and the `↓` lists of `CHEWING_DOWN_ROWS`; read only under key scheme 2, layout 0's otherwise). Any other value changes
+    /// nothing and gives `Ok(None)` (the C ABI's 2). The next key reads it; nothing shown changes, so the snapshot equals the output before the call.
     pub fn set_punct_layout(&mut self, layout: u32) -> Result<Option<Output>, EngineError> {
-        if layout > 1 {
+        if layout > 2 {
             return Ok(None);
         }
         self.setting_changed();
         self.punct_layout = layout as u8;
         self.handled().map(Some)
+    }
+
+    /// The full-width state (docs/spec/keys-and-composition.md §4.1.2; default off): the shell sets it before every key, and reads it back (`full_width`) after the key because
+    /// `Shift+Space` toggles it under key scheme 2. It changes keys only under key scheme 2. The next key reads it; nothing shown changes, so the snapshot equals the output before the call.
+    pub fn set_full_width(&mut self, on: bool) -> Result<Output, EngineError> {
+        // The Linux engine calls this before every key with the state it holds, so only a change clears the short-word mark (`setting_changed`).
+        if on != self.full_width {
+            self.setting_changed();
+        }
+        self.full_width = on;
+        self.handled()
+    }
+
+    pub fn full_width(&self) -> bool {
+        self.full_width
+    }
+
+    /// Test and tool hook: the symbol menu of key scheme 2 from the bytes of a `chewing-symbols.dat` (docs/spec/keys-and-composition.md §4.1.2); false (the menu is unchanged)
+    /// when the bytes are over 64 KiB, not UTF-8 or have no usable line.
+    pub fn set_symbol_menu(&mut self, bytes: &[u8]) -> bool {
+        match SymbolMenu::parse(bytes).filter(|m| !m.entries.is_empty()) {
+            Some(m) => {
+                self.sym_menu = Some(Arc::new(m));
+                true
+            }
+            None => false,
+        }
     }
 
     /// Partial half-width punctuation mask (bits 0..=26, `HALF_PUNCT_ALL_MASK`; default 0). Any bit outside `HALF_PUNCT_ALL_MASK`
@@ -6314,7 +6409,7 @@ impl Engine {
             }
             return self
                 .half_punct_of(ch, MOD_SHIFT, true)
-                .or_else(|| self.punct_of(&SHIFT_PUNCT_1, &SHIFT_PUNCT, ch));
+                .or_else(|| self.punct_of(&SHIFT_PUNCT_2, &SHIFT_PUNCT_1, &SHIFT_PUNCT, ch));
         }
         if m == 0 {
             match ch {
@@ -6325,7 +6420,7 @@ impl Engine {
                 '`' | '[' | ']' | '\\' | '\'' if !ms => {
                     return self
                         .half_punct_of(ch, 0, true)
-                        .or_else(|| self.punct_of(&PLAIN_PUNCT_1, &PLAIN_PUNCT, ch));
+                        .or_else(|| self.punct_of(&PLAIN_PUNCT_2, &PLAIN_PUNCT_1, &PLAIN_PUNCT, ch));
                 }
                 _ => return None,
             }
@@ -7513,6 +7608,18 @@ impl Engine {
         if matches!(k.kind, KeyKind::PageUp | KeyKind::PageDown) && !(m == 0 && self.cands.as_ref().is_some_and(|c| c.vertical)) {
             return self.passthrough(String::new());
         }
+        // Key scheme 2 symbol menu (docs/spec/keys-and-composition.md §4.1.2): an open menu takes the keys of a window (the digits 1-9, Space, Enter, Esc, Backspace,
+        // the arrows, Page Up / Down) and eats every other key, with any modifier, as libchewing's does (no key closes it and goes on).
+        if self.cands.as_ref().is_some_and(|c| c.sym != 0)
+            && !(m == 0
+                && (matches!(
+                    k.kind,
+                    KeyKind::Space | KeyKind::Enter | KeyKind::Esc | KeyKind::Backspace | KeyKind::Up | KeyKind::Down | KeyKind::Left | KeyKind::Right | KeyKind::PageUp | KeyKind::PageDown
+                ) || (is_char && ('1'..='9').contains(&k.ch))))
+        {
+            self.mark_noop();
+            return self.handled();
+        }
         // docs/spec/prediction.md §4.4: ⌘⌫ while the prediction row is entered forgets the selected item (before rule 1).
         if let (KeyKind::Backspace, true, Some(sel)) = (k.kind, m & MOD_COMMAND != 0, self.pred_sel) {
             if self.pred[sel].key == EN_WORD_KEY {
@@ -7542,6 +7649,8 @@ impl Engine {
             return self.handled();
         }
         let ctrl_bs = !ms && is_char && k.ch == '\\' && m == MOD_CONTROL;
+        // Key scheme 2: `Ctrl+0` and `Ctrl+1` open the symbol menu like the backtick, so rule 1 does not pass them on (not with an English run or a digit run open: those keep rule 1).
+        let menu_ctrl = m == MOD_CONTROL && self.symbol_menu_key(&k) && self.run.is_empty() && self.drun.is_none();
         // Key scheme 1, rule 1m (docs/spec/keys-and-composition.md §4.1.1, step 3): the 6 measured Microsoft Bopomofo
         // `Ctrl+<symbol>` keys and 5 measured `Ctrl+Shift+<symbol>` keys put a full-width mark into the composition,
         // an exception to rule 1 (any unfinished syllable goes, including `drun_is_s1()`, and an open window closes);
@@ -7578,13 +7687,36 @@ impl Engine {
             }
         }
         // 1: pass through, no state change.
-        if m & (MOD_OPTION | MOD_COMMAND | MOD_CAPSLOCK) != 0 || (m & MOD_CONTROL != 0 && !ctrl_bs) {
+        if m & (MOD_OPTION | MOD_COMMAND | MOD_CAPSLOCK) != 0 || (m & MOD_CONTROL != 0 && !ctrl_bs && !menu_ctrl) {
             return self.passthrough(String::new());
         }
         // Rule 16u: any other key that gets past rules 1 and 5q ends a run of Up presses (the ones above that change the composition, ⌘⌫ and rule 1m's Ctrl+<symbol> keys,
         // fail `UpRun`'s check instead).
         if k.kind != KeyKind::Up {
             self.up_run = None;
+        }
+        // Key scheme 2, `Shift+Space` (docs/spec/keys-and-composition.md §4.1.2): with nothing unfinished and no run, row or digit run open it toggles the full-width state, in the ASCII state too; with
+        // a window open it is eaten (libchewing's selecting state). With an unfinished syllable it is the Space that closes it (rule 10), with a run open the run's.
+        if self.key_scheme == 2
+            && k.kind == KeyKind::Space
+            && m == MOD_SHIFT
+            && self.run.is_empty()
+            && self.drun.is_none()
+            && self.pred_sel.is_none()
+            && self.pend.iter().all(Option::is_none)
+            && self.pend_prev.is_empty()
+        {
+            if self.cands.is_none() {
+                self.full_width = !self.full_width;
+            }
+            self.mark_noop();
+            return self.handled();
+        }
+        // Key scheme 2, full-width state, ASCII state: Space with no run open types a full-width space unit (a run open: Space ends it, as below).
+        if self.ascii && self.fw() && k.kind == KeyKind::Space && m == 0 && self.ascii_on() && self.run.is_empty() && self.cands.is_none() && self.pred_sel.is_none() && self.drun.is_none() {
+            self.clear_pred();
+            self.pred_dirty = true;
+            return self.insert_token(format!("{PUNCT_PREFIX}\u{3000}"), Some("\u{3000}".to_string()), None);
         }
         // docs/spec/keys-and-composition.md §9.3: in the ASCII state, where it is available (`ascii_on`), a printable ASCII character
         // closes an open window or row without choosing (so `1` is a character, never a pick) and then either goes on the English run as
@@ -7609,9 +7741,12 @@ impl Engine {
                 self.run_ascii = !self.run.is_empty();
                 self.clear_pend();
             }
-            if !(k.ch.is_ascii_alphanumeric() || ",.;/-".contains(k.ch)) {
+            // Key scheme 2, full-width state: every character, a letter or digit too, settles the run and goes in as its own full-width unit.
+            let fw = self.fw();
+            if fw || !(k.ch.is_ascii_alphanumeric() || ",.;/-".contains(k.ch)) {
                 let sent = if self.run.is_empty() { String::new() } else { self.end_run()? };
-                let mut o = self.insert_token(format!("{PUNCT_PREFIX}{}", k.ch), Some(k.ch.to_string()), None)?;
+                let p = if fw { full_ascii(k.ch) } else { k.ch };
+                let mut o = self.insert_token(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None)?;
                 o.commit.insert_str(0, &sent);
                 return Ok(o);
             }
@@ -7690,6 +7825,10 @@ impl Engine {
             self.nothing(old);
             return self.handled();
         }
+        // Key scheme 2 (docs/spec/keys-and-composition.md §4.1.2): `` ` ``, `Ctrl+0` and `Ctrl+1` open the symbol menu.
+        if self.symbol_menu_key(&k) {
+            return self.open_symbol_menu(old);
+        }
         if ms {
             // Key scheme 1, rule 2b (docs/spec/keys-and-composition.md §4.1.1): plain backtick (`` ` ``) outside ASCII
             // mode opens the backtick leader (dropping any unfinished syllable in S1; eaten no-op in S3).
@@ -7732,9 +7871,9 @@ impl Engine {
             let punct = if ctrl_bs {
                 Some('、')
             } else if is_char && m == MOD_SHIFT {
-                self.punct_of(&SHIFT_PUNCT_1, &SHIFT_PUNCT, k.ch)
+                self.punct_of(&SHIFT_PUNCT_2, &SHIFT_PUNCT_1, &SHIFT_PUNCT, k.ch)
             } else if is_char && m == 0 && !self.is_zhuyin_or_tone(k.ch) {
-                self.punct_of(&PLAIN_PUNCT_1, &PLAIN_PUNCT, k.ch)
+                self.punct_of(&PLAIN_PUNCT_2, &PLAIN_PUNCT_1, &PLAIN_PUNCT, k.ch)
             } else {
                 None
             };
@@ -7744,6 +7883,17 @@ impl Engine {
             }
         }
         let plain = m == 0;
+        // Key scheme 2, full-width state (docs/spec/keys-and-composition.md §4.1.2): Shift+letter is the full-width capital, before an English run could open. Nothing composed: it is
+        // sent at once; otherwise it becomes a unit at the cursor (an unfinished syllable goes).
+        if self.fw() && is_char && m == MOD_SHIFT && k.ch.is_ascii_alphabetic() && !self.ascii && self.cands.is_none() {
+            let p = full_ascii(k.ch.to_ascii_uppercase());
+            if !self.syls.is_empty() {
+                return self.insert_punct(p);
+            }
+            self.clear_pend();
+            self.clear_left();
+            return Ok(self.view(true, p.to_string()));
+        }
         // Key scheme 1, K3, K3a and K7 (before step 8, with no window open; with one, K24 eats the key in `candidate_key_ms`): Shift+letter. Only an unfinished
         // syllable: it goes and the upper-case letter is committed (K3). Otherwise the letter becomes a half-width unit at the cursor (K3a after the unfinished
         // syllable went, K7). Nothing composed: the rules below (rule 22, or an English run).
@@ -7860,6 +8010,11 @@ impl Engine {
             return self.handled();
         }
         if self.syls.is_empty() {
+            // Key scheme 2, full-width state: Space on an empty composition sends the full-width space.
+            if self.fw() && k.kind == KeyKind::Space && !self.ascii {
+                self.clear_left();
+                return Ok(self.view(true, "\u{3000}".to_string()));
+            }
             // 22a: a tone key on an empty composition types its mark
             // (ˊ ˇ ˋ ˙) as Apple Zhuyin does, instead of passing the digit on. Unlike Apple, which
             // commits the mark at once, it goes into the composition like punctuation (s3d), so
@@ -8181,6 +8336,59 @@ impl Engine {
         self.layout.symbol_of(ch).is_some() || self.layout.tone_of(ch).is_some()
     }
 
+    /// Key scheme 2 with punctuation layout 2: libchewing's punctuation keys and `↓` lists.
+    fn chewing_layout(&self) -> bool {
+        self.key_scheme == 2 && self.punct_layout == 2
+    }
+
+    /// The full-width state in force: set, and under key scheme 2.
+    fn fw(&self) -> bool {
+        self.full_width && self.key_scheme == 2
+    }
+
+    /// The keys that open the symbol menu under key scheme 2 (docs/spec/keys-and-composition.md §4.1.2): the plain backtick, `Ctrl+0` and `Ctrl+1`, outside the ASCII state.
+    fn symbol_menu_key(&self, k: &Key) -> bool {
+        self.key_scheme == 2
+            && !self.ascii
+            && k.kind == KeyKind::Char
+            && ((k.modifiers == 0 && k.ch == '`') || (k.modifiers == MOD_CONTROL && matches!(k.ch, '0' | '1')))
+    }
+
+    /// Opens the first level of the symbol menu when nothing is unfinished and no window is open; otherwise (an unfinished syllable, a window open, no menu file) the key is
+    /// eaten and changes nothing.
+    fn open_symbol_menu(&mut self, old: Vec<Pred>) -> Result<Output, EngineError> {
+        let Some(menu) = self.sym_menu.clone().filter(|_| self.cands.is_none() && self.pend.iter().all(Option::is_none) && self.pend_prev.is_empty()) else {
+            self.nothing(old);
+            return self.handled();
+        };
+        let mut c = Cands::new(menu.entries.iter().map(|e| (e.name.clone(), 1)).collect(), self.cand_vertical, false, self.vertical_expand);
+        c.sym = 1;
+        self.pred_sel = None;
+        self.cands = Some(c);
+        self.handled()
+    }
+
+    /// Choosing item `idx` of a symbol menu window (`c`, already taken from `self.cands`): a category opens its symbols as the second level; a leaf or a second-level symbol is
+    /// inserted at the cursor as a punctuation unit (reading `PUNCT_PREFIX` + the symbol, so it is never learned), not sent.
+    fn choose_symbol(&mut self, c: &Cands, idx: usize) -> Result<(), EngineError> {
+        let Some((word, _)) = c.list.get(idx) else { return Ok(()) };
+        if c.sym == 1 {
+            let items = self.sym_menu.as_ref().and_then(|m| m.entries.get(idx)).map(|e| e.items.clone()).unwrap_or_default();
+            if !items.is_empty() {
+                let mut next = Cands::new(items.into_iter().map(|s| (s, 1)).collect(), c.vertical, false, c.win_expand);
+                next.sym = 2;
+                self.cands = Some(next);
+                return Ok(());
+            }
+        }
+        let word = word.clone();
+        let commit = self.insert_token(format!("{PUNCT_PREFIX}{word}"), Some(word), None)?.commit;
+        if !commit.is_empty() {
+            self.commit_out = Some(commit);
+        }
+        Ok(())
+    }
+
     /// Key scheme 1 rule 2m: all 21 Shift+<symbol> keys and 5 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' =`) produce half-width ASCII.
     /// Plain backtick (`` ` ``) is handled by rule 2b (leader key) instead.
     pub(super) fn ms_punct_of(&self, ch: char, m: u32, is_char: bool) -> Option<char> {
@@ -8219,13 +8427,20 @@ impl Engine {
             .iter()
             .chain(HALF_PUNCT_PLAIN.iter())
             .find(|e| e.ascii == ch)
-            .map(|e| (if self.punct_layout == 1 { e.full1 } else { e.full0 }, e.sec))
+            .map(|e| {
+                let full = if self.punct_layout == 1 || self.chewing_layout() { e.full1 } else { e.full0 };
+                (if self.chewing_layout() && e.ascii == '_' { '—' } else { full }, e.sec)
+            })
     }
 
-    /// Rule 2's table: the key's cell in punctuation layout 1 (`one`) when that layout is chosen and has the key, else layout 0's (`base`).
-    fn punct_of(&self, one: &[(char, char)], base: &[(char, char)], ch: char) -> Option<char> {
+    /// Rule 2's table: the key's cell in punctuation layout 2 (`two`, under key scheme 2) or 1 (`one`) when that layout is chosen and has the key, else layout 0's (`base`).
+    fn punct_of(&self, two: &[(char, char)], one: &[(char, char)], base: &[(char, char)], ch: char) -> Option<char> {
         let find = |t: &[(char, char)]| t.iter().find(|(c, _)| *c == ch).map(|(_, p)| *p);
-        (self.punct_layout == 1).then(|| find(one)).flatten().or_else(|| find(base))
+        self.chewing_layout()
+            .then(|| find(two))
+            .flatten()
+            .or_else(|| (self.punct_layout == 1).then(|| find(one)).flatten())
+            .or_else(|| find(base))
     }
 
     /// Rule 2's insertion, also the key scheme 1 rows that put a character into the composition: anything unfinished goes, an open window closes, and `p` becomes a
@@ -8617,7 +8832,7 @@ impl Engine {
                 return;
             }
             let typed = self.syls[touching][PUNCT_PREFIX.len()..].to_string();
-            let from_half_punct = self.key_scheme == 0
+            let from_half_punct = self.key_scheme != 1
                 && self.fixed.iter().any(|f| f.start == touching && f.end == touching + 1 && f.from_half_punct);
             let half_full = if from_half_punct {
                 typed.chars().next().and_then(|c| self.half_punct_full(c))
@@ -8630,9 +8845,12 @@ impl Engine {
                     if self.key_scheme == 1 && c.is_ascii() {
                         return None;
                     }
-                    self.punct
-                        .get(&c)
-                        .cloned()
+                    // Key scheme 2 with layout 2: libchewing's list for the mark (docs/spec/keys-and-composition.md §8.3), unless a table was installed with `set_punctuation`;
+                    // a mark it has no row for takes the usual table below.
+                    (self.chewing_layout() && !self.punct_custom)
+                        .then(|| chewing_down_row(c))
+                        .flatten()
+                        .or_else(|| self.punct.get(&c).cloned())
                         .or_else(|| (self.key_scheme == 1 && !self.punct_custom).then(|| ms_default_punct_for(c)).flatten())
                 })
                 .unwrap_or_default();
@@ -9169,6 +9387,9 @@ impl Engine {
     /// Fix candidate `idx` over its range, close candidates, recompute.
     fn choose(&mut self, idx: usize) -> Result<(), EngineError> {
         let Some(mut c) = self.cands.take() else { return Ok(()) };
+        if c.sym != 0 {
+            return self.choose_symbol(&c, idx);
+        }
         // docs/spec/english-mixed.md §6: the last two items swap the one syllable they are for for an English token, nothing else.
         if let Some((i, _)) = c.short.take().filter(|_| idx + 2 >= c.list.len()) {
             let word = c.list[idx].0.clone();
@@ -10452,5 +10673,52 @@ mod core_size {
         }
         assert_eq!(Layout::Standard.key_of_tone('ˇ'), Some('3'));
         assert_eq!(Layout::Standard.key_of_tone('x'), None);
+    }
+}
+
+#[cfg(test)]
+mod chewing_rows_tests {
+    use super::*;
+
+    /// docs/spec/keys-and-composition.md §8.3 (layout 2): the 55 rows, by their key character, in libchewing's order.
+    #[test]
+    fn the_table_has_55_rows_in_order_and_each_mark_finds_its_first_row() {
+        let keys: Vec<char> = "0[]{}<>?!@#$%^&*()_+=`~:\"'\\/|".chars().chain('A'..='Z').collect();
+        assert_eq!(CHEWING_DOWN_ROWS.len(), 55);
+        assert_eq!(keys.len(), 55);
+        for (row, key) in CHEWING_DOWN_ROWS.iter().zip(&keys) {
+            assert_eq!(row.chars().next(), Some(*key), "{row}");
+            assert!(row.chars().count() >= 2, "{row}: a key and at least one mark");
+        }
+        for (i, row) in CHEWING_DOWN_ROWS.iter().enumerate() {
+            for mark in row.chars().skip(1) {
+                let got = chewing_down_row(mark).expect("every mark of a row finds a row");
+                let first = CHEWING_DOWN_ROWS.iter().position(|r| r.chars().skip(1).any(|c| c == mark)).unwrap();
+                assert!(first <= i, "{mark}");
+                assert_eq!(got.concat(), CHEWING_DOWN_ROWS[first].chars().skip(1).collect::<String>(), "{mark}");
+            }
+        }
+        // The cases the research table calls out: 『 lists the `[` row, ； the `:` row, ｜ the `|` row, and a mark in no row has none.
+        assert_eq!(chewing_down_row('『').unwrap().concat(), "「『《〈【〔");
+        assert_eq!(chewing_down_row('；').unwrap().concat(), "：；︰﹕");
+        assert_eq!(chewing_down_row('｜').unwrap().concat(), "↑↓∣∥｜︳︴");
+        assert!(chewing_down_row('Ω').is_some() && chewing_down_row(' ').is_none() && chewing_down_row('0').is_none());
+    }
+
+    #[test]
+    fn layout_2_cells_are_complete_for_the_standard_keyboard() {
+        // 21 shifted symbol keys and 5 plain ones (the backtick is the menu), every cell a distinct key.
+        assert_eq!(SHIFT_PUNCT_2.len(), 21);
+        let mut keys: Vec<char> = SHIFT_PUNCT_2.iter().map(|&(c, _)| c).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), 21);
+        // Every shifted cell the layout 0 and 1 tables have is a cell of layout 2 (so the fall-back to them is never reached for a shifted key).
+        for t in [&SHIFT_PUNCT[..], &SHIFT_PUNCT_1[..]] {
+            assert!(t.iter().all(|&(c, _)| SHIFT_PUNCT_2.iter().any(|&(c2, _)| c2 == c)));
+        }
+        assert_eq!(full_ascii('a'), 'ａ');
+        assert_eq!(full_ascii(' '), '\u{3000}');
+        assert_eq!(full_ascii('~'), '～');
     }
 }
