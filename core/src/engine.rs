@@ -811,7 +811,7 @@ impl Layout {
 }
 
 /// The fuzzy flags the decoder, the window and the learning guard read (docs/spec/decoder.md §6.1): the Eten layout has no standard
-/// keyboard rows, so it never reads the adjacent-key bit; Flypy (Xiaohe Shuangpin) only applies the four sound pairs (`FUZZY_SOUND`);
+/// keyboard rows, so it never reads the adjacent-key bit; Double Pinyin (`Layout::Flypy`) only applies the four sound pairs (`FUZZY_SOUND`);
 /// every other bit, and the standard layout, as set.
 pub fn effective_fuzzy_for(layout: Layout, flags: u32) -> u32 {
     match layout {
@@ -1608,15 +1608,19 @@ pub struct Engine {
     free: Vec<(usize, usize)>,
     /// Test hook (`decodes`): how many times `refresh` decoded the composition.
     decodes: u64,
-    /// State of the Xiaohe Shuangpin (`Layout::Flypy`) frontend.
+    /// State of the Double Pinyin (`Layout::Flypy`) frontend.
     flypy: FlypyState,
+    /// Active Double Pinyin scheme (default built-in Microsoft Double Pinyin, `scheme_id = 0`).
+    shuangpin_scheme: Arc<crate::flypy::ShuangpinScheme>,
+    /// Per-engine `FirstKeyBodies` table paired with `shuangpin_scheme.gen()` (built lazily on first lookup / scheme switch).
+    shuangpin_fkb: Option<(u64, Arc<crate::flypy::FirstKeyBodies>)>,
     /// Cached pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity.
     pattern_index: Option<(Arc<Lexicon>, Arc<crate::pattern::PatternIndex>)>,
     /// State of the toneless continuous Hanyu Pinyin (`Layout::Pinyin`) frontend.
     pinyin: pinyin_mode::PinyinState,
     /// Composition-scoped lossless prefix DP caches for Zhuyin free stretches (cleared on `clear_all` / setting changes).
     zhuyin_caches: Vec<ZhuyinDecodeCache>,
-    /// Composition-scoped lossless prefix DP cache for Xiaohe Shuangpin (`Layout::Flypy`).
+    /// Composition-scoped lossless prefix DP cache for Double Pinyin (`Layout::Flypy`).
     flypy_cache: TonelessDecodeCache,
     /// Monotonic counter incremented whenever `self.recur` is rebuilt or cleared.
     recur_gen: u64,
@@ -2398,6 +2402,8 @@ impl Engine {
             free: Vec::new(),
             decodes: 0,
             flypy: FlypyState::default(),
+            shuangpin_scheme: crate::flypy::ShuangpinScheme::builtin_microsoft(),
+            shuangpin_fkb: None,
             pattern_index: None,
             pinyin: pinyin_mode::PinyinState::default(),
             zhuyin_caches: Vec::new(),
@@ -2666,7 +2672,7 @@ impl Engine {
                 .cands
                 .as_ref()
                 .map_or((self.cand_vertical, self.key_scheme == 1, self.vertical_expand), |c| (c.vertical, c.ms, c.win_expand));
-            let segs = crate::flypy::segment(&self.flypy.raw_buf);
+            let segs = crate::flypy::segment_with(&self.shuangpin_scheme, &self.flypy.raw_buf);
             let total_span: usize = self.flypy.decoded.iter().map(|w| w.span_len).sum();
             let decoded_n = total_span.min(crate::flypy::valid_prefix_len(&segs));
             self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, vertical, ms, win_expand);
@@ -6290,6 +6296,50 @@ impl Engine {
         r
     }
 
+    /// Active Double Pinyin scheme (default built-in Microsoft Double Pinyin, `0`).
+    pub fn shuangpin_scheme(&self) -> &Arc<crate::flypy::ShuangpinScheme> {
+        &self.shuangpin_scheme
+    }
+
+    /// Switches to a built-in Double Pinyin scheme (`0` Microsoft Double Pinyin, `1` GB/T 34947-2017).
+    /// On invalid `scheme_id`, preserves the active scheme and composition without modifying state.
+    pub fn set_shuangpin_scheme(&mut self, scheme_id: u32) -> Result<Output, crate::flypy::SchemeError> {
+        let scheme = crate::flypy::ShuangpinScheme::builtin(scheme_id)?;
+        Ok(self.apply_shuangpin_scheme(scheme))
+    }
+
+    /// Validates and switches to a custom Double Pinyin scheme from raw bytes (<= 64 KiB).
+    /// On invalid input, preserves the active scheme and composition without modifying state.
+    pub fn set_shuangpin_custom(&mut self, data: &[u8]) -> Result<Output, crate::flypy::SchemeError> {
+        let scheme = Arc::new(crate::flypy::ShuangpinScheme::from_bytes(data)?);
+        Ok(self.apply_shuangpin_scheme(scheme))
+    }
+
+    fn apply_shuangpin_scheme(&mut self, scheme: Arc<crate::flypy::ShuangpinScheme>) -> Output {
+        self.setting_changed();
+        self.clear_all();
+        let new_fkb = if self.layout == Layout::Flypy || self.shuangpin_fkb.is_some() {
+            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &scheme))))
+        } else {
+            None
+        };
+        self.shuangpin_scheme = scheme;
+        self.shuangpin_fkb = new_fkb;
+        self.view(true, String::new())
+    }
+
+    fn flypy_first_key_bodies(&mut self) -> Arc<crate::flypy::FirstKeyBodies> {
+        let gen = self.shuangpin_scheme.gen();
+        if let Some((cached_gen, ref fkb)) = self.shuangpin_fkb {
+            if cached_gen == gen {
+                return Arc::clone(fkb);
+            }
+        }
+        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &self.shuangpin_scheme));
+        self.shuangpin_fkb = Some((gen, Arc::clone(&fkb)));
+        fkb
+    }
+
     fn reset_flypy(&mut self, mode: ResetMode) -> Output {
         let commit = match mode {
             ResetMode::CommitFinished => {
@@ -6403,7 +6453,7 @@ impl Engine {
         }
 
         // Composing state:
-        // 1. ASCII lowercase letter appends to buffer (capped at MAX_SYLLABLES * 2 keys).
+        // 1. ASCII lowercase letter (or scheme-valid `';'` on odd key position) appends to buffer (capped at MAX_SYLLABLES * 2 keys).
         if is_char && m == 0 && k.ch.is_ascii_lowercase() {
             let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
             if self.flypy.raw_buf.len() < max_keys {
@@ -6411,6 +6461,17 @@ impl Engine {
                 self.refresh_flypy()?;
             }
             return self.handled();
+        }
+        if is_char && m == 0 && k.ch == ';' && self.flypy.raw_buf.len() % 2 == 1 {
+            let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
+            if self.flypy.raw_buf.len() < max_keys {
+                let prev = self.flypy.raw_buf.as_bytes()[self.flypy.raw_buf.len() - 1] as char;
+                if self.shuangpin_scheme.accepts_semicolon_after(prev) {
+                    self.flypy.raw_buf.push(';');
+                    self.refresh_flypy()?;
+                    return self.handled();
+                }
+            }
         }
 
         // 2. Digit 1..=9 picks corresponding item on current candidate page (or eats out-of-range).
@@ -6639,6 +6700,7 @@ impl Engine {
         if decoded_n == 0 {
             return;
         }
+        let fkb = self.flypy_first_key_bodies();
         let fuzzy = self.effective_fuzzy();
         let colloq = self.colloq_on();
         let today = if self.learning_read && !self.learner.is_empty() { self.today() } else { 0 };
@@ -6697,6 +6759,7 @@ impl Engine {
             st.capped.toneless_candidates(
                 &segs[..decoded_n],
                 None,
+                &fkb,
                 &st.lm,
                 self.profile,
                 &before_confirmed,
@@ -6708,7 +6771,7 @@ impl Engine {
                 &new_words,
             )
         } else {
-            self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, colloq, fuzzy, &new_words)
+            self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, &fkb, colloq, fuzzy, &new_words)
         };
 
         if let Some(tail_key) = trailing_key {
@@ -6716,6 +6779,7 @@ impl Engine {
                 st.capped.flypy_completions(
                     &segs[..decoded_n],
                     Some(tail_key),
+                    &fkb,
                     &decoded_info,
                     &st.lm,
                     self.profile,
@@ -6728,7 +6792,7 @@ impl Engine {
                 )
             } else {
                 self.lex
-                    .flypy_trailing_completions(&segs[..decoded_n], tail_key, &decoded_info, &exact_cands, colloq, &active_new_words)
+                    .flypy_trailing_completions(&segs[..decoded_n], tail_key, &fkb, &decoded_info, &exact_cands, colloq, &active_new_words)
             };
 
             let has_lex_exact = completions.iter().any(|c| c.exact_trailing && c.is_lexicon_word);
@@ -6806,6 +6870,7 @@ impl Engine {
                 let mut completions = st.capped.flypy_completions(
                     &segs[..decoded_n],
                     None,
+                    &fkb,
                     &decoded_info,
                     &st.lm,
                     self.profile,
@@ -6981,7 +7046,7 @@ impl Engine {
             return Ok(());
         }
 
-        let segs = crate::flypy::segment(&self.flypy.raw_buf);
+        let segs = crate::flypy::segment_with(&self.shuangpin_scheme, &self.flypy.raw_buf);
         let n = crate::flypy::valid_prefix_len(&segs);
 
         let incomplete_key = if n == 0 && segs.len() == 1 {
@@ -7034,6 +7099,7 @@ impl Engine {
                         crate::fuzzy::DELTA_SOUND,
                         self.recur_on.then_some(&self.recur),
                         self.recur_gen,
+                        self.shuangpin_scheme.gen(),
                         colloq,
                         &mut self.flypy_cache,
                     ) {
@@ -7219,10 +7285,12 @@ impl Engine {
         } else if let Some(key) = incomplete_key {
             let mut list: Vec<(String, usize)> = Vec::new();
             let mut meta: Vec<FlypyCandMeta> = Vec::new();
+            let fkb = self.flypy_first_key_bodies();
             let cands = if let Some(st) = self.lm.clone() {
                 st.capped.toneless_candidates(
                     &[],
                     Some(key),
+                    &fkb,
                     &st.lm,
                     self.profile,
                     &before_confirmed,
@@ -7234,7 +7302,7 @@ impl Engine {
                     &[],
                 )
             } else {
-                self.lex.toneless_candidates(&[], Some(key), colloq, 0, &[])
+                self.lex.toneless_candidates(&[], Some(key), &fkb, colloq, 0, &[])
             };
             for c in cands {
                 list.push((c.word, c.span_len));
@@ -10130,7 +10198,7 @@ mod core_size {
         e.set_lm(lm, capped);
         e.set_demote(false).unwrap();
 
-        for ch in ['n', 'i', 'h', 'c'] {
+        for ch in ['n', 'i', 'h', 'k'] {
             e.key(Key::ch(ch, 0)).unwrap();
         }
         assert_eq!(e.shown().0, "你好");
@@ -10212,7 +10280,7 @@ mod core_size {
         e.set_rerank(true).unwrap();
 
         e.set_demote(false).unwrap();
-        for ch in ['n', 'i', 'h', 'c'] {
+        for ch in ['n', 'i', 'h', 'k'] {
             e.key(Key::ch(ch, 0)).unwrap();
         }
         assert!(e.take_rerank_job().is_none(), "demotion off must suppress Flypy rerank job");
@@ -10291,7 +10359,7 @@ mod core_size {
         let fine = crate::learn::fine_key(Some("ㄏㄠˇ"), Some("ㄇㄚ"), None).unwrap();
         assert_eq!(e.learner.teach(&fine, &["ㄋㄧˊ".into()], "霓", "你", 100).len(), 1);
 
-        for ch in ['n', 'i', 'h', 'c', 'm', 'a'] {
+        for ch in ['n', 'i', 'h', 'k', 'm', 'a'] {
             e.key(Key::ch(ch, 0)).unwrap();
         }
         let stats = e.sinit_stats();

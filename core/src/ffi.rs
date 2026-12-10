@@ -782,6 +782,103 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_forward(
     rc
 }
 
+/// docs/spec/c-abi.md §4.2: statelessly auto-detects and validates a Double Pinyin scheme byte buffer
+/// (<= 64 KiB, checked strictly before `slice::from_raw_parts`). Supports vChewing Dualpin Config JSON,
+/// Shanjie Native JSON (`shanjie.shuangpin.v1`), Fcitx5 `libime` INI, and Rime `double_pinyin_*.schema.yaml`.
+/// Return codes: 0 valid, 1 `data == NULL`, 2 invalid length (`0` or `> 65536`) or invalid scheme, 4 internal error.
+///
+/// # Safety
+/// `data` is NULL or readable for `len` bytes when `1 <= len <= SCHEME_MAX_BYTES`.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_shuangpin_validate(data: *const u8, len: usize) -> i32 {
+    guard(|| {
+        if data.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if len == 0 || len > crate::flypy::SCHEME_MAX_BYTES {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: `data` is non-NULL and `1 <= len <= SCHEME_MAX_BYTES` per caller contract.
+        let slice = unsafe { std::slice::from_raw_parts(data, len) };
+        match crate::flypy::ShuangpinScheme::from_bytes(slice) {
+            Ok(_) => SHANJIE_OK,
+            Err(_) => SHANJIE_ERR_INVALID,
+        }
+    })
+}
+
+/// docs/spec/c-abi.md §4.2: switches to a built-in Double Pinyin scheme (`0` Microsoft Double Pinyin,
+/// `1` GB/T 34947-2017). Clears composition, `flypy_cache`, and pending async jobs on success;
+/// preserves state and sets `*out = NULL` on code `2`. Calls `discard(engine)` on code `4`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_shuangpin_scheme(
+    engine: *mut ShanjieEngine,
+    scheme_id: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_shuangpin_scheme(scheme_id) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INVALID,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/c-abi.md §4.2: validates and switches to a custom Double Pinyin scheme from raw bytes
+/// (`1 <= len <= 65536`, checked strictly before `slice::from_raw_parts`). Atomically swaps scheme,
+/// rebuilds per-engine `FirstKeyBodies`, clears composition and invalidates pending async jobs on success;
+/// preserves state and sets `*out = NULL` on code `2`. Calls `discard(engine)` on code `4`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `data` is NULL or readable for `len` bytes when `1 <= len <= SCHEME_MAX_BYTES`;
+/// `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_shuangpin_custom(
+    engine: *mut ShanjieEngine,
+    data: *const u8,
+    len: usize,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() || data.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if len == 0 || len > crate::flypy::SCHEME_MAX_BYTES {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: `data` is non-NULL and `1 <= len <= SCHEME_MAX_BYTES` per caller contract.
+        let slice = unsafe { std::slice::from_raw_parts(data, len) };
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_shuangpin_custom(slice) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INVALID,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1. `scheme` 0 (default) or 1: the key rules the engine follows; 1 adds the `m` rows (Microsoft Zhuyin habits, for the
 /// Windows text service). Returns the snapshot like `set_candidate_vertical`: an open candidate window keeps the scheme it opened with; any other value changes
 /// nothing and returns 2.
@@ -4256,7 +4353,7 @@ mod tests {
             (rc, pre, commit, sel)
         };
 
-        for ch in ['n', 'i', 'h', 'c'] {
+        for ch in ['n', 'i', 'h', 'k'] {
             assert_eq!(send_k(ch, CHAR).0, 0);
         }
         let (rc, pre, commit, _) = send_k(' ', SPACE);
@@ -4264,13 +4361,26 @@ mod tests {
         assert!(pre.is_empty());
         assert_eq!(commit, "你好");
 
-        for ch in ['n', 'i', 'h', 'c'] {
+        for ch in ['n', 'i', 'h', 'k'] {
             assert_eq!(send_k(ch, CHAR).0, 0);
         }
         let (rc, pre, commit, _) = send_k('\0', ENTER);
         assert_eq!(rc, 0);
         assert!(pre.is_empty());
-        assert_eq!(commit, "nihc");
+        assert_eq!(commit, "nihk");
+
+        // Switch to GB/T 34947-2017 (`scheme_id = 1`): `nihc` -> "你好".
+        let mut o: *mut ShanjieOutput = ptr::null_mut();
+        assert_eq!(unsafe { shanjie_engine_set_shuangpin_scheme(e, 1, &mut o) }, 0);
+        assert!(!o.is_null());
+        unsafe { shanjie_output_free(o) };
+        for ch in ['n', 'i', 'h', 'c'] {
+            assert_eq!(send_k(ch, CHAR).0, 0);
+        }
+        let (rc, pre, commit, _) = send_k(' ', SPACE);
+        assert_eq!(rc, 0);
+        assert!(pre.is_empty());
+        assert_eq!(commit, "你好");
 
         unsafe { shanjie_engine_free(e) };
         std::fs::remove_dir_all(dir).unwrap();
@@ -4281,6 +4391,90 @@ mod tests {
         let (ok, out, err) = run_child("child_flypy", false);
         assert!(ok, "flypy child failed: {out}{err}");
         assert!(out.contains("1 passed"), "child test actually ran");
+        assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
+    }
+
+    #[test]
+    fn child_shuangpin_r2_and_abi_guards() {
+        if !is_child("child_shuangpin_r2_and_abi_guards") {
+            return;
+        }
+        let dir = tiny_dir(
+            "shuangpin-r2",
+            "ㄋㄧˇ 你 -1.5\nㄏㄠˇ 好 -1.4\nㄋㄧˇ-ㄏㄠˇ 你好 -1.0\nㄅㄧㄥ 冰 -1.0\n".as_bytes(),
+        );
+        let dir_c = CString::new(dir.to_str().unwrap()).unwrap();
+        let mut e: *mut ShanjieEngine = ptr::null_mut();
+        assert_eq!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 2, &mut e) }, 0);
+        assert!(!e.is_null());
+
+        // Non-NULL sentinel proves `*out` is cleared even when `engine == NULL` or `data == NULL`.
+        let mut dummy_val: usize = 0;
+        let sentinel = (&mut dummy_val as *mut usize).cast::<ShanjieOutput>();
+
+        let mut o = sentinel;
+        assert_eq!(unsafe { shanjie_engine_set_shuangpin_scheme(ptr::null_mut(), 0, &mut o) }, SHANJIE_ERR_NULL);
+        assert!(o.is_null());
+        assert_eq!(unsafe { shanjie_engine_set_shuangpin_scheme(e, 0, ptr::null_mut()) }, SHANJIE_ERR_NULL);
+
+        let mut o = sentinel;
+        assert_eq!(unsafe { shanjie_engine_set_shuangpin_scheme(e, 2, &mut o) }, SHANJIE_ERR_INVALID);
+        assert!(o.is_null());
+
+        let sample = b"{}";
+        assert_eq!(unsafe { shanjie_shuangpin_validate(ptr::null(), 0) }, SHANJIE_ERR_NULL);
+        assert_eq!(unsafe { shanjie_shuangpin_validate(ptr::null(), usize::MAX) }, SHANJIE_ERR_NULL);
+        assert_eq!(unsafe { shanjie_shuangpin_validate(sample.as_ptr(), 0) }, SHANJIE_ERR_INVALID);
+        assert_eq!(unsafe { shanjie_shuangpin_validate(sample.as_ptr(), crate::flypy::SCHEME_MAX_BYTES + 1) }, SHANJIE_ERR_INVALID);
+        assert_eq!(unsafe { shanjie_shuangpin_validate(sample.as_ptr(), usize::MAX) }, SHANJIE_ERR_INVALID);
+
+        let mut o = sentinel;
+        assert_eq!(unsafe { shanjie_engine_set_shuangpin_custom(ptr::null_mut(), sample.as_ptr(), sample.len(), &mut o) }, SHANJIE_ERR_NULL);
+        assert!(o.is_null());
+        let mut o = sentinel;
+        assert_eq!(unsafe { shanjie_engine_set_shuangpin_custom(e, ptr::null(), sample.len(), &mut o) }, SHANJIE_ERR_NULL);
+        assert!(o.is_null());
+        assert_eq!(unsafe { shanjie_engine_set_shuangpin_custom(e, sample.as_ptr(), sample.len(), ptr::null_mut()) }, SHANJIE_ERR_NULL);
+        let mut o = sentinel;
+        assert_eq!(unsafe { shanjie_engine_set_shuangpin_custom(e, sample.as_ptr(), usize::MAX, &mut o) }, SHANJIE_ERR_INVALID);
+        assert!(o.is_null());
+
+        // Privacy R2 payloads carrying `R2MARKER` across all 4 formats (both valid metadata & invalid inputs).
+        let payloads: &[&[u8]] = &[
+            // 1. vChewing JSON (valid metadata with R2MARKER + invalid unknown key with R2MARKER)
+            br#"{"rawID":"R2MARKER_id","rawTitle":"R2MARKER_title","initials":{"zh":"v","ch":"i","sh":"u"},"finals":{"ao":"k","ing":";"},"nullOnset":"o"}"#,
+            br#"{"rawID":"R2MARKER_bad","rawTitle":"R2MARKER_bad","R2MARKER_unknown":1,"initials":{},"finals":{},"nullOnset":"o"}"#,
+            // 2. Shanjie Native JSON (invalid key/value with R2MARKER)
+            r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["R2MARKER_body"]}}"#.as_bytes(),
+            // 3. Fcitx5 INI (valid comment/title with R2MARKER + invalid section with R2MARKER)
+            "# R2MARKER_comment\n[方案]\n方案名称=R2MARKER_ini\n[零声母标识]\n=o\n[声母]\nzh=v\n[韵母]\nao=k\n".as_bytes(),
+            "[R2MARKER_section]\na=b\n".as_bytes(),
+            // 4. Rime YAML (valid comment/title with R2MARKER + invalid operator with R2MARKER)
+            "schema:\n  name: R2MARKER_rime\n# R2MARKER_yaml_comment\nspeller:\n  algebra:\n    - xform/R2MARKER_bad/x/\n    - R2MARKER_op/a/b/\n".as_bytes(),
+        ];
+        for p in payloads {
+            let _ = unsafe { shanjie_shuangpin_validate(p.as_ptr(), p.len()) };
+            let mut o = sentinel;
+            let rc = unsafe { shanjie_engine_set_shuangpin_custom(e, p.as_ptr(), p.len(), &mut o) };
+            if rc == SHANJIE_OK {
+                assert!(!o.is_null());
+                unsafe { shanjie_output_free(o) };
+            } else {
+                assert_eq!(rc, SHANJIE_ERR_INVALID);
+                assert!(o.is_null());
+            }
+        }
+
+        unsafe { shanjie_engine_free(e) };
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shuangpin_r2_zero_leak_through_c_abi() {
+        let (ok, out, err) = run_child("child_shuangpin_r2_and_abi_guards", false);
+        assert!(ok, "shuangpin R2 child failed: {out}{err}");
+        assert!(out.contains("1 passed"), "child test actually ran");
+        assert!(!out.contains("R2MARKER") && !err.contains("R2MARKER"), "R2MARKER leaked to stdout/stderr");
         assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
     }
 }

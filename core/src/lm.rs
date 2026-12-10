@@ -4174,13 +4174,14 @@ pub(crate) fn flypy_sstart_layer(
     }
 }
 
-/// Composition-scoped prefix DP cache for toneless Xiaohe Shuangpin (`decode_segment_toneless`).
+/// Composition-scoped prefix DP cache for toneless Double Pinyin (`decode_segment_toneless`).
 /// Holds user input/candidate strings: never derives `Debug` (R2).
 #[derive(PartialEq, Eq)]
 struct TonelessCacheTag {
     capped_ptr: usize,
     lex_ptr: usize,
     lm_ptr: usize,
+    scheme_gen: u64,
     lam_bits: u64,
     profile: Option<Profile>,
     start: String,
@@ -4235,7 +4236,7 @@ impl TonelessDecodeCache {
     }
 }
 
-/// Sentence / segment LM beam decoder for toneless Xiaohe Shuangpin (`segs` must be complete `Full` segments).
+/// Sentence / segment LM beam decoder for toneless Double Pinyin (`segs` must be complete `Full` segments).
 /// Mirrors `decode_segment_fuzzy`: `Demote`, `WordBoost`, `ReadingDecode`, `RecurGrams`, `Sinit`, `FUZZY_SOUND` (bits 0..=3),
 /// `colloq`, and `Learner` (across any toned reading of a toneless span).
 #[allow(clippy::too_many_arguments)]
@@ -4275,6 +4276,7 @@ pub(crate) fn decode_segment_toneless_cached<'a>(
     delta_sound: f64,
     recur: Option<&RecurGrams>,
     recur_gen: u64,
+    scheme_gen: u64,
     colloq: bool,
     cache: &mut TonelessDecodeCache,
 ) -> Result<Vec<ScoredToneless<'a>>, Error> {
@@ -4292,7 +4294,7 @@ pub(crate) fn decode_segment_toneless_cached<'a>(
         delta_sound,
         recur,
         colloq,
-        Some((cache, recur_gen)),
+        Some((cache, recur_gen, scheme_gen)),
     )
 }
 
@@ -4311,7 +4313,7 @@ fn decode_segment_toneless_impl<'a>(
     delta_sound: f64,
     recur: Option<&RecurGrams>,
     colloq: bool,
-    mut toneless_cache: Option<(&mut TonelessDecodeCache, u64)>,
+    mut toneless_cache: Option<(&mut TonelessDecodeCache, u64, u64)>,
 ) -> Result<Vec<ScoredToneless<'a>>, Error> {
     let recur = recur.filter(|r| !r.is_empty());
     let boost = lex.boost_now();
@@ -4349,12 +4351,14 @@ fn decode_segment_toneless_impl<'a>(
     let mut reuse_k = 0usize;
     let mut tcache_open = use_tcache;
     if use_tcache {
-        if let Some((cache, recur_gen)) = toneless_cache.as_mut() {
+        if let Some((cache, recur_gen, scheme_gen)) = toneless_cache.as_mut() {
             let recur_gen = *recur_gen;
+            let scheme_gen = *scheme_gen;
             let tag = TonelessCacheTag {
                 capped_ptr: lex as *const CappedLexicon as usize,
                 lex_ptr: Arc::as_ptr(&lex.base) as usize,
                 lm_ptr: lm as *const Lm as usize,
+                scheme_gen,
                 lam_bits: lam.to_bits(),
                 profile: cfg.profile,
                 start: start.to_string(),
@@ -4640,7 +4644,7 @@ fn decode_segment_toneless_impl<'a>(
             h.tri = lm.tri_of(cfg, h.prev, h.last, &mut memo);
         }
         if tcache_open {
-            if let Some((cache, _)) = toneless_cache.as_mut() {
+            if let Some((cache, _, _)) = toneless_cache.as_mut() {
                 let all_lex = cand.iter().all(|h| h.words.iter().all(|(_, pos, _)| pos.is_some()));
                 if all_lex {
                     let cached_col: Vec<CachedTonelessHyp> = cand
@@ -4671,7 +4675,7 @@ fn decode_segment_toneless_impl<'a>(
         hyps[i] = cand;
     }
     if use_tcache {
-        if let Some((cache, _)) = toneless_cache.as_mut() {
+        if let Some((cache, _, _)) = toneless_cache.as_mut() {
             cache.segs.clear();
             cache.segs.extend_from_slice(segs);
         }
@@ -4838,12 +4842,13 @@ fn newword_toneless_item<'a>(r_span: &[String], word: &'a str, wt: f64) -> Tonel
 }
 
 impl CappedLexicon {
-    /// LM-ranked candidate items for Flypy prefix spans (`l = n..=1`), or single-key incomplete candidates.
+    /// LM-ranked candidate items for Double Pinyin prefix spans (`l = n..=1`), or single-key incomplete candidates.
     #[allow(clippy::too_many_arguments)]
     pub fn toneless_candidates(
         &self,
         segs: &[crate::flypy::FlySeg],
         incomplete_key: Option<char>,
+        fkb: &crate::flypy::FirstKeyBodies,
         lm: &Lm,
         profile: Profile,
         before: &str,
@@ -4876,7 +4881,7 @@ impl CappedLexicon {
         let mut seen: HashSet<(String, usize)> = HashSet::new();
 
         if let Some(key) = incomplete_key {
-            let combos: Vec<Vec<u16>> = tl.first_key_bodies(key).iter().map(|&id| vec![id]).collect();
+            let combos: Vec<Vec<u16>> = fkb.get(key).iter().map(|&id| vec![id]).collect();
             let items = toneless_span_items(self, combos, &[], 1, None, &[], 0, delta_sound, colloq, None);
             let mut scored: Vec<(crate::flypy::TonelessCand, bool)> = items
                 .iter()
@@ -4950,12 +4955,13 @@ impl CappedLexicon {
     }
 
     /// Computes trailing-key (`trailing_key == Some(_)`) and phrase-prefix (`predict_on == true`)
-    /// completions for Xiaohe Shuangpin (`Layout::Flypy`).
+    /// completions for Double Pinyin (`Layout::Flypy`).
     #[allow(clippy::too_many_arguments)]
     pub fn flypy_completions(
         &self,
         segs: &[crate::flypy::FlySeg],
         trailing_key: Option<char>,
+        fkb: &crate::flypy::FirstKeyBodies,
         decoded: &[crate::flypy::FlypyDecodedSlice<'_>],
         lm: &Lm,
         profile: Profile,
@@ -4988,19 +4994,19 @@ impl CappedLexicon {
             demote,
             allow_sstart_multi: true,
         };
-        let env = FlypyCompEnv::new(self, lm, profile, before, &hist_key, scfg0, decoded, decoded_text, colloq, new_words);
+        let env = FlypyCompEnv::new(self, fkb, lm, profile, before, &hist_key, scfg0, decoded, decoded_text, colloq, new_words);
         let mut by_word: HashMap<String, crate::flypy::FlypyCompletion> = HashMap::new();
 
         if let Some(tail_key) = trailing_key {
             env.collect_trailing_exact(segs, tail_key, &mut by_word);
             env.collect_tail_lexicon(segs, tail_key, &mut by_word);
-            let tail_bodies = env.tl.first_key_bodies(tail_key);
+            let tail_bodies = env.fkb.get(tail_key);
             if !tail_bodies.is_empty() {
                 let max_next_len = if predict_on && n <= 6 { (8 - n).max(1) } else { 1 };
                 env.collect_bigram_continuations(1, max_next_len, Some(tail_bodies), 16, 12, &mut by_word);
             }
             if predict_on {
-                let pcombos = env.tl.span_trailing_prefix_combos(segs, tail_key);
+                let pcombos = env.tl.span_trailing_prefix_combos(segs, tail_key, env.fkb);
                 env.scan_prefix_buckets(&pcombos, 32, false, &mut by_word);
                 env.collect_new_words(segs, Some(tail_key), false, &mut by_word);
             }
@@ -5029,6 +5035,7 @@ struct FlypyCompEnv<'a> {
     capped: &'a CappedLexicon,
     base: &'a crate::Lexicon,
     tl: &'a crate::flypy::TonelessIndex,
+    fkb: &'a crate::flypy::FirstKeyBodies,
     idx: &'a crate::predict::Index,
     lm: &'a Lm,
     scoring: Scoring,
@@ -5054,6 +5061,7 @@ impl<'a> FlypyCompEnv<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
         capped: &'a CappedLexicon,
+        fkb: &'a crate::flypy::FirstKeyBodies,
         lm: &'a Lm,
         profile: Profile,
         before: &'a str,
@@ -5119,6 +5127,7 @@ impl<'a> FlypyCompEnv<'a> {
             capped,
             base,
             tl,
+            fkb,
             idx,
             lm,
             scoring,
@@ -5268,7 +5277,7 @@ impl<'a> FlypyCompEnv<'a> {
 
     fn collect_trailing_exact(&self, segs: &[crate::flypy::FlySeg], tail_key: char, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
         let n = segs.len();
-        let exact_combos = self.tl.span_trailing_exact_combos(segs, tail_key);
+        let exact_combos = self.tl.span_trailing_exact_combos(segs, tail_key, self.fkb);
         let items = toneless_span_items(
             self.capped,
             exact_combos,
@@ -5317,7 +5326,7 @@ impl<'a> FlypyCompEnv<'a> {
         scfg_tail.learn_ctx = &tail_learn_ctx;
         let env_tail = TonelessScoreEnv::from_ctx(self.capped, self.lm, self.scoring, self.tail_ctx, self.tail_tri, scfg_tail);
 
-        let tail_combos = self.tl.span_trailing_exact_combos(tail_segs, tail_key);
+        let tail_combos = self.tl.span_trailing_exact_combos(tail_segs, tail_key, self.fkb);
         let tail_items = toneless_span_items(
             self.capped,
             tail_combos,
@@ -5352,7 +5361,7 @@ impl<'a> FlypyCompEnv<'a> {
             });
         }
         for &(reading_nw, word, wt) in self.new_words {
-            if wt >= crate::learn::ACTIVE && self.tl.reading_matches_segs_and_tail(reading_nw, tail_segs, tail_key) && !self.base.has_with(reading_nw, word, self.colloq) {
+            if wt >= crate::learn::ACTIVE && self.tl.reading_matches_segs_and_tail(reading_nw, tail_segs, tail_key, self.fkb) && !self.base.has_with(reading_nw, word, self.colloq) {
                 let ts_tail = env_tail.score(&newword_toneless_item(reading_nw, word, wt));
                 let mut full_reading = self.tail_prefix_reading.clone();
                 full_reading.extend(reading_nw.iter().cloned());
@@ -5487,9 +5496,9 @@ impl<'a> FlypyCompEnv<'a> {
                 continue;
             }
             let matched = if exact_trailing {
-                tail_key.is_some_and(|tk| self.tl.reading_matches_segs_and_tail(reading_nw, segs, tk))
+                tail_key.is_some_and(|tk| self.tl.reading_matches_segs_and_tail(reading_nw, segs, tk, self.fkb))
             } else {
-                self.tl.reading_has_prefix_segs(reading_nw, segs, tail_key)
+                self.tl.reading_has_prefix_segs(reading_nw, segs, tail_key, self.fkb)
             };
             if matched && !self.base.has_with(reading_nw, word, self.colloq) {
                 let ts = self.env0.score(&newword_toneless_item(reading_nw, word, wt));
@@ -5526,8 +5535,8 @@ impl<'a> FlypyCompEnv<'a> {
                 continue;
             }
             let matches_reading = match trailing_key {
-                Some(tk) => self.tl.reading_matches_segs_and_tail(&r.reading, segs, tk) || (predict_on && self.tl.reading_has_prefix_segs(&r.reading, segs, Some(tk))),
-                None => predict_on && self.tl.reading_has_prefix_segs(&r.reading, segs, None),
+                Some(tk) => self.tl.reading_matches_segs_and_tail(&r.reading, segs, tk, self.fkb) || (predict_on && self.tl.reading_has_prefix_segs(&r.reading, segs, Some(tk), self.fkb)),
+                None => predict_on && self.tl.reading_has_prefix_segs(&r.reading, segs, None, self.fkb),
             };
             if !matches_reading {
                 continue;
@@ -7090,7 +7099,9 @@ pub(crate) mod tests {
         let lm = Lm::parse(&tiny()).unwrap();
         let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
 
-        let segs = crate::flypy::segment("nihc");
+        let ms = crate::flypy::ShuangpinScheme::builtin_microsoft();
+        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let segs = crate::flypy::segment_with(&ms, "nihk");
         let paths = decode_segment_toneless(
             &capped,
             &segs,
@@ -7152,6 +7163,7 @@ pub(crate) mod tests {
         let cands = capped.toneless_candidates(
             &segs,
             None,
+            &fkb,
             &lm,
             Profile::Chat,
             "",
@@ -7191,6 +7203,7 @@ pub(crate) mod tests {
         let icands = capped.toneless_candidates(
             &[],
             Some('n'),
+            &fkb,
             &lm,
             Profile::Chat,
             "",
@@ -7206,8 +7219,8 @@ pub(crate) mod tests {
 
     #[test]
     fn flypy_sstart_layer_splits_on_fine_sep_and_respects_end_marker() {
-        let segs2 = crate::flypy::segment("hcma"); // ㄏㄠ, ㄇㄚ
-        let segs3 = crate::flypy::segment("hcmabj"); // ㄏㄠ, ㄇㄚ, ㄅㄢ
+        let segs2 = crate::flypy::segment("hkma"); // ㄏㄠ, ㄇㄚ
+        let segs3 = crate::flypy::segment("hkmabj"); // ㄏㄠ, ㄇㄚ, ㄅㄢ
 
         let coarse = crate::learn::record_key(crate::learn::SENTINEL.to_string(), Some("ㄏㄠˇ"));
         let mid = crate::learn::mid_key(Some("ㄏㄠˇ"), Some("ㄇㄚ")).unwrap();
@@ -7615,7 +7628,7 @@ pub(crate) mod tests {
                 &capped, segs, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, colloq,
             );
             let cached = decode_segment_toneless_cached(
-                &capped, segs, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, rec_gen, colloq, cache,
+                &capped, segs, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, rec_gen, 1, colloq, cache,
             );
             match (uncached, cached) {
                 (Ok(a), Ok(b)) => assert_toneless_bits_eq(&a, &b, label),
@@ -7625,7 +7638,7 @@ pub(crate) mod tests {
         };
 
         // 1. Incremental typing + repeated same-length refresh (odd trailing key) + backspace.
-        let segs = crate::flypy::segment("nihcwoxlma"); // ni hc wo xl ma -> ㄋㄧ ㄏㄠ ㄨㄛ ㄒㄧㄤ ㄇㄚ
+        let segs = crate::flypy::segment("nihkwoxdma"); // ni hk wo xd ma -> ㄋㄧ ㄏㄠ ㄨㄛ ㄒㄧㄤ ㄇㄚ
         assert_eq!(segs.len(), 5);
         for k in 1..=segs.len() {
             check(&mut cache, &segs[..k], "<s>", End::Eos, None, true, 0, None, false, &format!("flypy-inc-{k}"));
@@ -7635,7 +7648,7 @@ pub(crate) mod tests {
         check(&mut cache, &segs[..3], "<s>", End::Eos, None, true, 0, None, false, "flypy-bs-3");
 
         // 2. NoPath on trailing unmapped segment followed by prefix fallback (`n - 1` cache hit).
-        let with_nopath = crate::flypy::segment("nihcdi"); // di -> ㄉㄧ (not in tiny lex -> NoPath)
+        let with_nopath = crate::flypy::segment("nihkdi"); // di -> ㄉㄧ (not in tiny lex -> NoPath)
         check(&mut cache, &with_nopath, "<s>", End::Eos, None, true, 0, None, false, "flypy-nopath");
         check(&mut cache, &with_nopath[..2], "<s>", End::Eos, None, true, 0, None, false, "flypy-nopath-fallback");
 
@@ -7663,7 +7676,7 @@ pub(crate) mod tests {
         check(&mut cache, &segs[..4], "<s>", End::Eos, Some(&ln_fg), true, 0, None, false, "flypy-after-forget");
 
         // 4. Fuzzy sound, colloq, demote, RecurGrams with bumped recur_gen.
-        let vs_segs = crate::flypy::segment("nihcvs"); // vs -> ㄓㄨㄥ (fuzzy bit 1 rescues ㄗㄨㄥ 宗)
+        let vs_segs = crate::flypy::segment("nihkvs"); // vs -> ㄓㄨㄥ (fuzzy bit 1 rescues ㄗㄨㄥ 宗)
         let r1 = RecurGrams::from_text("你好");
         let r2 = RecurGrams::from_text("我想");
         check(&mut cache, &vs_segs, "<s>", End::Eos, None, true, 0, Some((&r1, 1)), false, "flypy-fuzzy0");
@@ -7685,11 +7698,11 @@ pub(crate) mod tests {
         );
         let mut tcache = TonelessDecodeCache::default();
         assert_eq!(
-            decode_segment_toneless_cached(&tiny_capped, &segs[..1], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, false, &mut tcache).unwrap_err(),
+            decode_segment_toneless_cached(&tiny_capped, &segs[..1], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, &mut tcache).unwrap_err(),
             Error::NoPath { len: 1 }
         );
         assert_eq!(
-            decode_segment_toneless_cached(&tiny_capped, &segs[..2], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, false, &mut tcache).unwrap_err(),
+            decode_segment_toneless_cached(&tiny_capped, &segs[..2], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, &mut tcache).unwrap_err(),
             Error::NoPath { len: 2 }
         );
 
@@ -7711,7 +7724,7 @@ pub(crate) mod tests {
         let tie_uncached = decode_segment_toneless(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, false).unwrap();
         assert_eq!(tie_uncached[0].1[0].0 .0, "甲", "first-seen tie order must keep 甲 ahead of 丙");
         let mut tie_cache = TonelessDecodeCache::default();
-        let tie_cached = decode_segment_toneless_cached(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, false, &mut tie_cache).unwrap();
+        let tie_cached = decode_segment_toneless_cached(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, &mut tie_cache).unwrap();
         assert_toneless_bits_eq(&tie_uncached, &tie_cached, "flypy-beam1-tie-order");
     }
 }

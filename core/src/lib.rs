@@ -121,7 +121,7 @@ pub struct Lexicon {
     /// Fuzzy input tables (docs/spec/decoder.md §6.2), built once, at the first lookup that needs them (`tol`): a
     /// lexicon that is only ever read without fuzzy input never builds them.
     tol: OnceLock<fuzzy::Tolerance>,
-    /// Lazy toneless Bopomofo index for Xiaohe Shuangpin (`flypy`), built once on first Flypy lookup.
+    /// Lazy scheme-independent toneless Bopomofo index for Double Pinyin (`flypy`), built once on first lookup.
     toneless: OnceLock<flypy::TonelessIndex>,
 }
 
@@ -1570,7 +1570,7 @@ impl Lexicon {
         let i = search(c.n_colloq(), |i| c.key_of(&c.colloq_reading(i)).cmp_ids(&ids)).ok()?;
         Some(c.colloq_range_of(i))
     }
-    /// Lazy toneless index for Flypy (Xiaohe Shuangpin), built once on first lookup.
+    /// Lazy scheme-independent toneless index for Double Pinyin (`Layout::Flypy`), built once on first lookup.
     pub fn toneless(&self) -> &flypy::TonelessIndex {
         self.toneless.get_or_init(|| flypy::TonelessIndex::build(self))
     }
@@ -2296,11 +2296,12 @@ pub fn decode_beam_toneless(
     }
     let tl = lex.toneless();
     let sound_mask = fuzzy & fuzzy::FUZZY_SOUND;
-    let mut hyps: Vec<Vec<(f64, String, Vec<(String, usize, Vec<String>, bool)>)>> = vec![Vec::new(); n + 1];
+    let mut hyps: Vec<Vec<(f64, String, Vec<(&str, usize, flypy::TonelessSourceId, bool)>)>> = vec![Vec::new(); n + 1];
     hyps[0].push((0.0, String::new(), Vec::new()));
+    let mut scratch = String::new();
 
     for i in 1..=n {
-        let mut cand: Vec<(f64, String, Vec<(String, usize, Vec<String>, bool)>)> = Vec::new();
+        let mut cand: Vec<(f64, String, Vec<(&str, usize, flypy::TonelessSourceId, bool)>)> = Vec::new();
         let mut idx: HashMap<String, usize> = HashMap::new();
         for l in 1..=lex.max_len.min(i) {
             if hyps[i - l].is_empty() {
@@ -2316,43 +2317,40 @@ pub fn decode_beam_toneless(
             if combos.is_empty() && fuzzy_combos.is_empty() {
                 continue;
             }
-            let mut exact_words: HashSet<&str> = HashSet::new();
-            let mut exact_entries: Vec<(&str, f64, Vec<String>, bool)> = Vec::new();
-            let mut seen_pair: HashSet<(&str, Vec<String>)> = HashSet::new();
+            let mut exact_best: HashMap<&str, (f64, flypy::TonelessSourceId)> = HashMap::new();
 
             for combo in &combos {
                 for &sid in tl.find_exact(combo) {
                     if sid.is_colloq() && !colloq {
                         continue;
                     }
-                    let (reading, range) = if sid.is_colloq() {
-                        lex.colloq_entry(sid.id())
-                    } else {
-                        (lex.reading_key_names(sid.id()), lex.range(sid.id()))
-                    };
+                    let range = lex.source_range(sid);
                     for p in range.take(PER_KEY) {
                         let word = lex.word(p);
-                        if seen_pair.insert((word, reading.clone())) {
-                            exact_entries.push((word, lex.ent(p).score, reading.clone(), false));
+                        let sc = lex.ent(p).score;
+                        if exact_best.get(word).is_none_or(|&(old_sc, _)| sc > old_sc) {
+                            exact_best.insert(word, (sc, sid));
                         }
                     }
                 }
             }
-            exact_entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            exact_entries.truncate(PER_KEY * 2);
-            for &(w, ..) in &exact_entries {
-                exact_words.insert(w);
-            }
+            let mut exact_list: Vec<(&str, f64, flypy::TonelessSourceId, bool)> = exact_best
+                .into_iter()
+                .map(|(word, (sc, sid))| (word, sc, sid, false))
+                .collect();
+            exact_list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            exact_list.truncate(PER_KEY * 2);
+            let exact_words: HashSet<&str> = exact_list.iter().map(|&(w, ..)| w).collect();
 
-            let mut fuzzy_entries: Vec<(&str, f64, Vec<String>, bool)> = Vec::new();
+            let mut fuzzy_list: Vec<(&str, f64, flypy::TonelessSourceId, bool)> = Vec::new();
             if !fuzzy_combos.is_empty() {
-                let mut f_best: HashMap<&str, (f64, Vec<String>)> = HashMap::new();
+                let mut f_best: HashMap<&str, (f64, flypy::TonelessSourceId)> = HashMap::new();
                 for fcombo in &fuzzy_combos {
                     for &sid in tl.find_exact(fcombo) {
                         if sid.is_colloq() {
                             continue;
                         }
-                        let (reading, range) = (lex.reading_key_names(sid.id()), lex.range(sid.id()));
+                        let range = lex.range(sid.id());
                         for p in range.take(PER_KEY) {
                             let word = lex.word(p);
                             if exact_words.contains(word) {
@@ -2360,28 +2358,29 @@ pub fn decode_beam_toneless(
                             }
                             let sc = lex.ent(p).score - fuzzy::DELTA_SOUND;
                             if f_best.get(word).is_none_or(|&(old_sc, _)| sc > old_sc) {
-                                f_best.insert(word, (sc, reading.clone()));
+                                f_best.insert(word, (sc, sid));
                             }
                         }
                     }
                 }
-                fuzzy_entries = f_best
-                    .into_iter()
-                    .map(|(word, (sc, reading))| (word, sc, reading, true))
-                    .collect();
-                fuzzy_entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-                fuzzy_entries.truncate(PER_KEY);
+                fuzzy_list = f_best.into_iter().map(|(word, (sc, sid))| (word, sc, sid, true)).collect();
+                fuzzy_list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+                fuzzy_list.truncate(PER_KEY);
             }
 
-            for (word, lp, reading, sound) in exact_entries.into_iter().chain(fuzzy_entries) {
+            for (word, lp, sid, sound) in exact_list.into_iter().chain(fuzzy_list) {
                 for (s, surf, ws) in &hyps[i - l] {
                     let sc = s + lp;
-                    let surface = format!("{surf}{word}");
-                    match idx.get(&surface) {
+                    scratch.clear();
+                    scratch.push_str(surf);
+                    scratch.push_str(word);
+                    match idx.get(scratch.as_str()) {
                         Some(&p) if !(sc > cand[p].0) => {}
                         found => {
-                            let mut nw = ws.clone();
-                            nw.push((word.to_string(), l, reading.clone(), sound));
+                            let mut nw = Vec::with_capacity(ws.len() + 1);
+                            nw.extend_from_slice(ws);
+                            nw.push((word, l, sid, sound));
+                            let surface = scratch.clone();
                             match found {
                                 Some(&p) => cand[p] = (sc, surface, nw),
                                 None => {
@@ -2402,7 +2401,10 @@ pub fn decode_beam_toneless(
     if out.is_empty() {
         return Err(Error::NoPath { len: n });
     }
-    Ok(out.into_iter().map(|(s, _, w)| (s, w)).collect())
+    Ok(out
+        .into_iter()
+        .map(|(s, _, ws)| (s, ws.into_iter().map(|(w, l, sid, f)| (w.to_string(), l, lex.source_reading(sid), f)).collect()))
+        .collect())
 }
 
 impl Lexicon {
@@ -2425,12 +2427,14 @@ impl Lexicon {
         }
     }
 
-    /// Trailing-key completions for Flypy without a loaded language model:
+    /// Trailing-key completions for Double Pinyin without a loaded language model:
     /// exact `(n + 1)`-syllable lexicon/new-word matches plus multi-word tail-lexicon re-segmentations.
+    #[allow(clippy::too_many_arguments)]
     pub fn flypy_trailing_completions(
         &self,
         segs: &[flypy::FlySeg],
         tail_key: char,
+        fkb: &flypy::FirstKeyBodies,
         decoded: &[flypy::FlypyDecodedSlice<'_>],
         exact_cands: &[flypy::TonelessCand],
         colloq: bool,
@@ -2461,7 +2465,7 @@ impl Lexicon {
         }
         let tail_prefix_text: String = decoded[..k - 1].iter().map(|d| d.word).collect();
         let tail_prefix_reading: Vec<String> = decoded[..k - 1].iter().flat_map(|d| d.reading.iter().cloned()).collect();
-        let tail_cands = self.toneless_candidates(&segs[tail_start..n], Some(tail_key), colloq, 0, new_words);
+        let tail_cands = self.toneless_candidates(&segs[tail_start..n], Some(tail_key), fkb, colloq, 0, new_words);
         let target_tail_len = (n - tail_start) + 1;
         for c in tail_cands.into_iter().filter(|c| c.span_len == target_tail_len).take(4) {
             let full_word = format!("{tail_prefix_text}{}", c.word);
@@ -2483,12 +2487,13 @@ impl Lexicon {
         out_comp
     }
 
-    /// Unigram candidate list for Flypy without a loaded LM: longer spans first (`l = n..=1`),
+    /// Unigram candidate list for Double Pinyin without a loaded LM: longer spans first (`l = n..=1`),
     /// or single-key / trailing `(n + 1)`-syllable matches (`incomplete_key`).
     pub fn toneless_candidates(
         &self,
         segs: &[flypy::FlySeg],
         incomplete_key: Option<char>,
+        fkb: &flypy::FirstKeyBodies,
         colloq: bool,
         fuzzy: u32,
         new_words: &[(&[String], &str, f64)],
@@ -2502,15 +2507,17 @@ impl Lexicon {
             let target_len = segs.len() + 1;
             let mut trailing_items = Vec::new();
             if segs.is_empty() {
-                for &bid in tl.first_key_bodies(key) {
+                for &bid in fkb.get(key) {
                     self.collect_toneless_bucket(tl, &[bid], 1, colloq, Some(PER_KEY), &mut trailing_items);
                 }
             } else {
-                for combo in tl.span_trailing_exact_combos(segs, key) {
-                    self.collect_toneless_bucket(tl, &combo, target_len, colloq, Some(PER_KEY), &mut trailing_items);
+                if target_len <= self.max_len {
+                    for combo in tl.span_trailing_exact_combos(segs, key, fkb) {
+                        self.collect_toneless_bucket(tl, &combo, target_len, colloq, Some(PER_KEY), &mut trailing_items);
+                    }
                 }
                 for &(reading, word, wt) in new_words {
-                    if wt >= crate::learn::ACTIVE && tl.reading_matches_segs_and_tail(reading, segs, key) && !self.has_with(reading, word, colloq) {
+                    if wt >= crate::learn::ACTIVE && tl.reading_matches_segs_and_tail(reading, segs, key, fkb) && !self.has_with(reading, word, colloq) {
                         trailing_items.push(flypy::TonelessCand {
                             word: word.to_string(),
                             span_len: target_len,
@@ -2559,10 +2566,11 @@ impl Lexicon {
                         if sid.is_colloq() {
                             continue;
                         }
-                        let reading = self.reading_key_names(sid.id());
+                        let mut reading_opt: Option<Vec<String>> = None;
                         for p in self.range(sid.id()) {
                             let w = self.word(p);
                             if !exact_words.contains(w) {
+                                let reading = reading_opt.get_or_insert_with(|| self.reading_key_names(sid.id()));
                                 f_items.push(flypy::TonelessCand {
                                     word: w.to_string(),
                                     span_len: l,

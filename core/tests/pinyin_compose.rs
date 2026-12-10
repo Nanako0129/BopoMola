@@ -661,15 +661,12 @@ fn timing_per_key_flypy() {
     e.set_rerank(true).unwrap();
     e.set_rerank_level(RerankLevel::Standard).unwrap();
 
-    // Reverse map toneless Bopomofo body -> canonical 2-key Flypy pair.
+    // Reverse map toneless Bopomofo body -> canonical 2-key Microsoft Double Pinyin pair.
+    let scheme = core::flypy::ShuangpinScheme::builtin_microsoft();
     let mut bopo_to_flypy: std::collections::HashMap<&'static str, (char, char)> = std::collections::HashMap::new();
-    for a in 'a'..='z' {
-        for b in 'a'..='z' {
-            if let Some(bodies) = core::flypy::parse_syllable(a, b) {
-                for &body in bodies {
-                    bopo_to_flypy.entry(body).or_insert((a, b));
-                }
-            }
+    for ((a, b), bodies) in scheme.iter_pairs() {
+        for &body in bodies {
+            bopo_to_flypy.entry(body).or_insert((a, b));
         }
     }
     let is_syl = |p: &str| core::pinyin::zhuyin::to_zhuyin(p).is_some_and(|z| bopo_to_flypy.contains_key(z.as_str()));
