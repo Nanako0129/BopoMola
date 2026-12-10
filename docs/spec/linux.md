@@ -49,7 +49,7 @@
 
 - 中英狀態由入口保存，每個引擎物件（輸入情境）一份，`Enable` 時是中文；核心只替一次組字記著 ASCII 狀態（組字結束就清掉），所以入口的旗標才是真相。
 - 組字區空、英數時 `ProcessKeyEvent` 直接回 false，不送進核心（照 `docs/spec/keys-and-composition.md` §9.2）。英數、有組字時：沒有按 Control、Alt、AltGr、Super、Hyper、Meta、Caps Lock 的可印字元鍵，轉成 `kind` 字元、`ch` 是目前排列產生的 ASCII 字元（`Shift+1` 是 `!`，Dvorak 的 `d` 就是 `d`，不是鍵帽）、`modifiers` 為 0；其他鍵照中文模式的對應。
-- **每次切換**（單按 Shift 或點 property，不論有沒有組字）都呼叫共用 `engine.rs` 的 `set_ascii_with_auth`，把回傳的 `Out` 套用到畫面：組字中切換時組字保留、之後打的英文接在同一個組字區；組字區空時核心丟掉預測列並清掉 ASCII 狀態，入口隱藏候選表並停掉計時器；不是擁有者時核心不動、只回 `took_over`，入口不套用。核心呼叫的學習權限照 §5.1 當下從閘門取樣（和按鍵一樣）；`PasswordOrPin` 下切換不執行（旗標不變、不呼叫核心、不送 `UpdateProperty`）。
+- **每次切換**（單按 Shift 或點 property，不論有沒有組字）都呼叫共用 `engine.rs` 的 `set_ascii_with_auth`，把回傳的 `Out` 套用到畫面：組字中切換時組字保留、預測列清掉並隱藏、之後打的英文接在同一個組字區；組字區空時核心清掉任何殘留的候選或 ASCII 狀態，入口隱藏候選表並停掉計時器；不是擁有者時核心不動、只回 `took_over`，入口不套用。核心呼叫的學習權限照 §5.1 當下從閘門取樣（和按鍵一樣）；`PasswordOrPin` 下切換不執行（旗標不變、不呼叫核心、不送 `UpdateProperty`）。
 - `Enable` 與每次 `FocusIn` 送 `RegisterProperties`：按鍵習慣 2 下為 `[InputMode, FullWidth]` 兩個 property，否則為 `[InputMode]` 一個；`InputMode` 的 symbol 是「中」或「英」（GNOME 頂列顯示它），label 是「中文」或「英文」；每次切換送 `UpdateProperty`。`PropertyActivate("InputMode")` 切換，規則同上；熱重載把 `KeyScheme` 切進或切出 2 後，下一次 `FocusIn`、`Enable`、按鍵或 `PropertyActivate` 會重新送 `RegisterProperties` 同步清單（離開習慣 2 時清掉全形狀態）。
 
 ### 2.5 單按 Shift

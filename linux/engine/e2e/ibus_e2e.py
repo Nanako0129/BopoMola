@@ -503,17 +503,21 @@ def c2_steps(c, version):
     check("back to Chinese", mode_is("中"), repr(c.last_mode()))
     settle()
 
-    # A switch while a passive row shows (after a commit): hidden before the next key, later keys stay with the app.
+    # A switch while a passive row shows (mid-composition): hidden before the next key, no lookup table update after it;
+    # once the composition is committed, later keys go to the app.
     c.type("hk4")
-    c.press("Return")
     shown_row = wait_for(lambda: is_passive(c.visible_row()), 5)
-    check("a passive row shows after a syllable is committed", shown_row, repr(c.events[-2:]))
+    check("a passive row shows while a syllable is composed", shown_row, repr(c.events[-2:]))
     n_ev = len(c.events)
     c.shift_tap("R")
     hidden = wait_for(lambda: any(e[0] == "hide" or not e[1] for e in c.events[n_ev:]), 3)
     check("the switch hides the row before the next key", hidden, repr(c.events[n_ev:]))
     n_ev = len(c.events)
-    check("keys go to the app after it", [c.press("h"), c.press("k")] == [False, False])
+    pump(0.3)
+    check("no lookup table update after the switch", not any(e[0] == "table" for e in c.events[n_ev:]), repr(c.events[n_ev:]))
+    c.press("Return")
+    n_ev = len(c.events)
+    check("after committing in English, keys go to the app", [c.press("h"), c.press("k")] == [False, False])
     pump(0.3)
     check("no lookup table update after it", not any(e[0] == "table" for e in c.events[n_ev:]), repr(c.events[n_ev:]))
     c.shift_tap("R")
