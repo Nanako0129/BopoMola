@@ -152,13 +152,18 @@ class Client:
 
 
 def engines():
-    """PIDs of running processes whose executable is this run's engine."""
+    """PIDs of running processes started as this run's `<engine> --socket` (the argv the addon's spawn passes).
+
+    Read from /proc/<pid>/cmdline, not /proc/<pid>/exe: the socket entry makes itself not dumpable (PR_SET_DUMPABLE 0), and
+    the kernel then refuses readlink of its exe to another process of the same user, so an exe match never finds it."""
+    want = ENGINE.encode() + b"\0--socket\0"
     out = []
     for n in os.listdir("/proc"):
         if n.isdigit():
             try:
-                if os.readlink(f"/proc/{n}/exe") == ENGINE:
-                    out.append(int(n))
+                with open(f"/proc/{n}/cmdline", "rb") as f:
+                    if f.read() == want:
+                        out.append(int(n))
             except OSError:
                 pass
     return out
@@ -278,6 +283,8 @@ def main():
 
     # The engine killed: the next key passes through and fcitx5 lives; then typing comes back.
     pids = engines()
+    # Without an engine found, the kill and stop steps below would pass without touching anything.
+    check("engine killed: an engine was found to kill", bool(pids), repr(pids))
     for p in pids:
         os.kill(p, signal.SIGTERM)
     deadline = time.time() + 5
@@ -290,6 +297,7 @@ def main():
 
     # The engine stopped: keys cost at most 500 ms each, fcitx5 keeps answering.
     pids = engines()
+    check("engine stopped: an engine was found to stop", bool(pids), repr(pids))
     for p in pids:
         os.kill(p, signal.SIGSTOP)
     try:
