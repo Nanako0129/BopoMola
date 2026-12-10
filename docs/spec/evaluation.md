@@ -59,6 +59,7 @@
 - `--no-recur`（評測專用）：有 `--context` 時，解碼器預設會拿到每列前文欄的漢字對集合（前文重現項，`docs/spec/decoder.md` §4.6），摘要行標記在 `+ctx` 之後多一個 `+recur`；加 `--no-recur` 就不拿、也沒有這個標記，等於沒有這一項（逐位元組等於這一項加進來之前的輸出）。沒有 `--context` 時沒有前文，這一項不存在，也沒有 `+recur`。
 - `--no-pool-recur`（評測專用）：有 `--context` 與 `--tinylm` 時，語意校正的候選池預設照同一個集合再加重、重排（`docs/spec/semantic-rerank.md` §3.1.1），標記是 `+recur+pr`；加 `--no-pool-recur` 只關這一項、標記回到 `+recur`，選字等於這一項加進來之前的預設。`--no-recur` 兩者都關。沒有 `--tinylm` 時沒有候選池，這一項不存在，也沒有 `+pr`（輸出和 `--no-pool-recur` 逐位元組相同）。`--pool-mask-diff FILE`（評測專用，需要 `--context` 與 `--tinylm`、不能和 `--no-recur`／`--no-pool-recur` 或 `--set holdout` 並用，否則用法錯誤）把「遮罩不同的列」的列號寫進檔（只有數字），摘要行的字典最後多 `'pool_mask_diff': <列數>`；定義見 `docs/spec/semantic-rerank.md` §9。
 - `--threads N`（預設 1，只有 `--lm` 模式）：以每 32 列一塊分給 N 個執行緒、共用同一份模型；輸出檔與摘要行和 N = 1 逐位元組相同，stderr 的語意校正延遲行會註明是在競爭下量的。
+- `--rerank-threads 1|4`（預設 1，只有 `--lm` 模式；量測用，`docs/spec/semantic-rerank.md` §2.4）：4 在讀完參數後就建列切分的常駐池（建不起來印錯誤、結束碼 2，不默默改成單執行緒），每條解碼執行緒（主執行緒與 `--threads` 的每一條）的會意不轉置 int8 乘法都分列給它算；輸出檔與摘要行和 1 逐位元組相同。帶了這個參數（1 或 4）時，stderr 最後印 `rowpool builds=<n> segments=<n>`（建池次數、工作執行緒算完的段數；Apple 平台走 Accelerate，段數是 0），沒帶時不印。和 `--threads N` 一起用時 N 條解碼執行緒共用 3 條工作執行緒，結果不變、只會變慢；大量解碼的多程序池不帶它，免得每個程序各自再開 3 條。`--rejudge` 不解碼，拒絕這個參數。
 - 保留集（`--set holdout`）只許印指標：`--dump`、`--dump-words`、`--picks`、`--tinylm-scores`、`--pool-mask-diff` 都拒絕（`check_lm_opts` 與 `run_lm` 在讀任何檔之前檢查）；`--rowstats` 只有數字，允許，`--judge v2 --rowstats` 也是；`--accept` 與 `--rejudge` 拒絕（3.5）。`--rows` 沒有這道拒絕，見 5.3。
 
 ## 2. 逐列統計與配對比較

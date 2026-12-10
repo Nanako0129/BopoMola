@@ -666,6 +666,18 @@ int32_t shanjie_engine_set_rerank_level(ShanjieEngine *engine, uint32_t level, S
 //   values equal the standard ones, and whatever the profile). 0 success; 1 when engine or levels is NULL (*levels untouched);
 //   4 internal (nothing is reset: it changes nothing). Changes nothing.
 int32_t shanjie_engine_rerank_levels(ShanjieEngine *engine, uint32_t *levels);
+// Rerank threads (docs/spec/semantic-rerank.md §2.4): set_rerank_threads 1 (default at engine creation) or 4: how many threads the small
+//   model's not-transposed int8 products of this engine's jobs use on the portable path (rows split in 4 over a resident pool of 3 worker
+//   threads plus the thread running shanjie_rerank_run; the results are bit for bit those of one thread). 4 starts the process's one pool
+//   now if it is not running; 4 is returned when its threads cannot be started, and the engine stays at 1. 2 for any other value (state
+//   unchanged); 1 when engine is NULL. A job taken before keeps the value it was made with. Changes no decoding and no output, so no code
+//   resets anything. Default 1: only a shell that wants it calls this (the Linux shell, on 4 or more CPUs; docs/spec/linux.md); Apple
+//   builds run the products on Accelerate, where the pool stays idle. The pool's threads are never joined; a fork after the pool is
+//   running leaves the child without them (a product there would wait forever).
+int32_t shanjie_engine_set_rerank_threads(ShanjieEngine *engine, uint32_t threads);
+// rerank_threads: *threads is the value in force, 1 or 4. 0 success; 1 when engine or threads is NULL (*threads untouched);
+//   4 internal (nothing is reset: it changes nothing).
+int32_t shanjie_engine_rerank_threads(ShanjieEngine *engine, uint32_t *threads);
 // rerank_take: hands out the job of the last change, once; 0 with *job NULL when there is none. 1 when engine or job is NULL
 //   (*job is set to NULL first whenever job is non-NULL); 4 internal (the engine is reset in discard mode, *job NULL).
 //   Every job handed out must be freed exactly once with shanjie_rerank_free.

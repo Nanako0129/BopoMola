@@ -13,7 +13,9 @@ use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::watchdog::{self, Busy};
+use bopomola_engine::startup::{self, Prepared};
 use bopomola_engine::{config, ibus_types as t, keys};
+use shanjie_core::ffi as core_ffi;
 use shanjie_win_proto::{Key, Out};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -69,20 +71,48 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3).
+/// Loads, sets the rerank threads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5,
+/// §2.3; LINUX-MT-2).
 fn load_and_install() {
     // Mac rules with the McBopomofo punctuation layout unless the file says otherwise; `engine::load_with_settings` adds the
     // Linux punctuation table (the Windows one).
     let (s, stamp) = config::load();
     let dir = data_root();
-    let Some(e) = engine::load_with_settings(&dir, &s) else {
-        eprintln!("bopomola-engine: model load failed");
-        std::process::exit(5);
+    // LINUX-MT-2 (docs/spec/linux.md §2): on 4 or more CPUs the engine that gets installed (the one warm-up returns, which may be a
+    // reloaded one) runs its small-model products on 4 threads; the value is read back and printed, which the E2E checks. A rebuild
+    // on a settings reload gets the same count (the Reloader below).
+    let cpus = std::thread::available_parallelism().map_or(0, |n| n.get());
+    let prepared = startup::prepare(
+        cpus,
+        || engine::load_with_settings(&dir, &s),
+        |e| engine::warmed_with_settings(&dir, &s, e),
+        |e| {
+            // SAFETY: `e` is the live engine warm-up returned, used by this thread alone until it is installed below. A non-zero
+            // code (the pool's threads could not start) leaves it at 1, which the read-back shows.
+            let _ = unsafe { core_ffi::shanjie_engine_set_rerank_threads(e, 4) };
+        },
+        |e| {
+            let mut n = 0u32;
+            // SAFETY: as above; `n` is a valid out parameter.
+            if unsafe { core_ffi::shanjie_engine_rerank_threads(e, &mut n) } == 0 {
+                n
+            } else {
+                0
+            }
+        },
+    );
+    let (e, threads) = match prepared {
+        Prepared::LoadFailed => {
+            eprintln!("bopomola-engine: model load failed");
+            std::process::exit(5);
+        }
+        Prepared::WarmFailed => {
+            eprintln!("bopomola-engine: warm-up failed");
+            std::process::exit(5);
+        }
+        Prepared::Ready { engine, threads } => (engine, threads),
     };
-    let Some(e) = engine::warmed_with_settings(&dir, &s, e) else {
-        eprintln!("bopomola-engine: warm-up failed");
-        std::process::exit(5);
-    };
+    eprintln!("bopomola-engine: rerank threads {threads} (parallelism {cpus})");
     // The process's sole `ShanjieShared`, for rebuilds on hot reload (held by the watcher thread), taken before install.
     // SAFETY: `e` is live and not yet shared with any other thread.
     let shared = unsafe { engine::share(e) };
@@ -91,7 +121,7 @@ fn load_and_install() {
     if let Some(path) = config::path() {
         let _ = std::thread::Builder::new().spawn(move || {
             crate::guard::run((), || {
-                let mut r = crate::reloader::Reloader::new(dir, shared, s);
+                let mut r = crate::reloader::Reloader::new(dir, shared, s, threads);
                 bopomola_engine::reload::watch(&path, stamp, |next| {
                     r.apply(next);
                 })

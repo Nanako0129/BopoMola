@@ -445,6 +445,10 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     let (mut packs, mut packs_dir) = (0u32, None::<String>);
     let mut extra_overlay = None::<String>;
     let mut threads = 1usize;
+    // docs/spec/semantic-rerank.md §2.4: `--rerank-threads 1|4` (default 1, the products of every decoding thread on that thread). 4 builds
+    // the row-split pool right after the options are read (exit 2 when its threads cannot be started: never a silent single thread) and
+    // puts every decoding thread's small-model products in it. Given (1 or 4), stderr gets `rowpool builds=<n> segments=<n>` at the end.
+    let mut rerank_threads = None::<u32>;
     let mut colloquial_core = None::<String>;
     // `--tinylm-paired`: the loaded small model counts as the colloquial term's paired model (the SHA-256 condition of
     // `colloquial::applies` is taken as met; chat and a loaded table still required). Evaluation only; the engine is unchanged.
@@ -480,6 +484,14 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
                 Some(n) if n >= 1 => threads = n,
                 _ => {
                     eprintln!("error: --threads takes a whole number of at least 1");
+                    std::process::exit(2);
+                }
+            },
+            "--rerank-threads" => match val().ok().as_deref() {
+                Some("1") => rerank_threads = Some(1),
+                Some("4") => rerank_threads = Some(4),
+                _ => {
+                    eprintln!("error: --rerank-threads takes 1 or 4");
                     std::process::exit(2);
                 }
             },
@@ -565,12 +577,26 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
             _ => return Err("unknown argument".into()),
         }
     }
+    // docs/spec/semantic-rerank.md §2.4: built as soon as the options are read; a pool that cannot start ends the run (never a silent single thread).
+    let row_pool = match rerank_threads {
+        Some(4) => match core::tinylm::rowpool::get_or_build() {
+            Some(p) => Some(p),
+            None => {
+                eprintln!("error: --rerank-threads 4: the row-split pool's threads cannot be started");
+                std::process::exit(2);
+            }
+        },
+        _ => None,
+    };
     check_lm_opts(set.as_deref(), dump.is_some() || dump_words.is_some(), picks.is_some(), packs, packs_dir.is_some())?;
     check_judge_opts(set.as_deref(), judge_v2, accept.is_some(), rejudge.is_some())?;
     if let Some(pk) = &rejudge {
         // No decoding: only --rowstats has anything to write.
         if dump.is_some() || dump_words.is_some() || picks.is_some() || tinylm_scores.is_some() || forms_rowstats.is_some() {
             return Err("--rejudge writes only --rowstats".into());
+        }
+        if rerank_threads.is_some() {
+            return Err("--rejudge does no decoding: --rerank-threads has nothing to run".into());
         }
         if set.is_some() {
             return Err("--rejudge takes the rows from --rows or --dev, not --set".into());
@@ -1035,10 +1061,15 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
         firsts.push(out.first);
         Ok(())
     };
+    // docs/spec/semantic-rerank.md §2.4: each decoding thread (this one, or every `--threads` worker) puts its small-model products in the
+    // row-split pool around its whole body, so every rerank entry and `ll_many` of that thread uses it; with `None` nothing changes.
     if threads == 1 {
-        for i in 0..rows.len() {
-            emit(i, work(i)?)?;
-        }
+        core::tinylm::rowpool::scope(row_pool, || -> Result<(), String> {
+            for i in 0..rows.len() {
+                emit(i, work(i)?)?;
+            }
+            Ok(())
+        })?;
     } else {
         // N workers take the next block of BLOCK rows from a shared counter and send its outputs back; the main thread writes the
         // blocks in row order, holding the ones that arrive early. The first error in row order is the error: a block stops at its
@@ -1052,7 +1083,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
             let (tx, rx) = mpsc::channel::<(usize, Vec<Result<RowOut, String>>)>();
             for _ in 0..threads {
                 let (tx, work, next, written, failed, closed) = (tx.clone(), &work, &next, &written, &failed, &closed);
-                sc.spawn(move || {
+                sc.spawn(move || core::tinylm::rowpool::scope(row_pool, || {
                     while !failed.load(Ordering::Relaxed) {
                         let b = next.fetch_add(1, Ordering::Relaxed);
                         if b >= nblocks {
@@ -1079,7 +1110,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
                             return;
                         }
                     }
-                });
+                }));
             }
             drop(tx);
             let _release = Release(&closed);   // also on a panic of this thread: the workers waiting in the lookahead loop leave
@@ -1130,6 +1161,12 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     }
     if tl.is_some() && !want_scores {
         eprintln!("tinylm: rerank skipped={skipped}");
+    }
+    if rerank_threads.is_some() {
+        // docs/spec/semantic-rerank.md §2.4: with the option given, whether the run went through the row-split pool (builds) and how much of
+        // it (worker segments); without the option nothing is printed and the output is as before.
+        let s = core::tinylm::rowpool::stats();
+        eprintln!("rowpool builds={} segments={}", s.builds, s.segments);
     }
     if let Some(mut d) = dump {
         d.flush().map_err(|_| "cannot write dump".to_string())?;
