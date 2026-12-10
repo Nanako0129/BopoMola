@@ -635,12 +635,14 @@ impl Client {
         if ctx.gate.passthrough() || self.blocked() || self.conn.as_ref().is_none_or(|c| c.core.pending_key.is_some()) {
             return (flags, None);
         }
-        // Marks the composition private when it is; the engine narrows Pick's learning by the composition's own flag.
-        let _ = ctx.gate.sample();
+        // The gate, updated above from this call's capability flags, sampled with the click (§2.2 item 5): a composition that
+        // was private at any point, or a field that is private now, picks without learning. The engine also ANDs it with the
+        // composition's own flag.
+        let (allow_learning, _) = ctx.gate.sample();
         let hard = self.now() + KEY_MS;
         ctx.poller.key();
         let Some((conn, mut port)) = self.port(hard) else { return (flags, None) };
-        match conn.core.call_msg(&mut port, ClientMsg::Pick { ctx: ctx.id, index }) {
+        match conn.core.call_msg(&mut port, ClientMsg::Pick { ctx: ctx.id, index, allow_learning }) {
             Ok((o, keep)) => {
                 if !keep {
                     self.conn = None;
@@ -766,9 +768,11 @@ impl Client {
         if !ctx.composing || self.blocked() {
             return (MODE, None);
         }
+        // `key` updated the gate from this event's capability flags before calling here; sampled now, with the toggle.
+        let (allow_learning, _) = ctx.gate.sample();
         let hard = now + KEY_MS;
         let Some((conn, mut port)) = self.port(hard) else { return (MODE, None) };
-        match conn.core.call_msg(&mut port, ClientMsg::SetAscii { ctx: ctx.id, on: ctx.ascii }) {
+        match conn.core.call_msg(&mut port, ClientMsg::SetAscii { ctx: ctx.id, on: ctx.ascii, allow_learning }) {
             Ok((o, keep)) => {
                 if !keep {
                     self.conn = None;

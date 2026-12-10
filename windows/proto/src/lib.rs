@@ -50,8 +50,10 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// 9 (PINYIN): extends `ClientConfig.layout` to `0..=3` (`3` = 漢語拼音) and `MenuAction` to `0..=12` (`12` = `SetLayoutPinyin`).
 /// A PROTO 8 host answers a PROTO 9 `Hello` with `Refuse { 1 }`, and vice versa.
 /// 10 (LINUX-C4+C5): adds the client message `T_SET_APP (0x0D / 13)` (`ClientMsg::SetApp { ctx, app_id }`, no answer), so one
-/// connection serving many apps (the fcitx5 addon) names the app of each `ctx`. No existing field changes; the Windows host
-/// never receives it and drops a connection that sends it. A PROTO 9 host answers a PROTO 10 `Hello` with `Refuse { 1 }`.
+/// connection serving many apps (the fcitx5 addon) names the app of each `ctx`; the Windows host never receives it and drops a
+/// connection that sends it. `Pick` and `SetAscii` gain a trailing `allow_learning` byte (the client's privacy gate sampled with
+/// the click or the toggle, like `Key.allow_learning`): the host's learning write for them is its own gate AND this flag, so it
+/// only narrows. A PROTO 9 host answers a PROTO 10 `Hello` with `Refuse { 1 }`.
 pub const PROTO: u16 = 10;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
@@ -254,10 +256,11 @@ pub enum ClientMsg {
     Poll { ctx: u64, snap: u64 },
     /// Requests the host's latest `ClientConfig`.
     GetConfig,
-    /// Mouse pick of index `index` in the current candidate/prediction list (W2/W8).
-    Pick { ctx: u64, index: u32 },
-    /// Switches ASCII mode for `ctx` (W3).
-    SetAscii { ctx: u64, on: bool },
+    /// Mouse pick of index `index` in the current candidate/prediction list (W2/W8). `allow_learning`: the client's privacy
+    /// gate sampled with the click (PROTO 10); it only narrows the host's own learning write.
+    Pick { ctx: u64, index: u32, allow_learning: bool },
+    /// Switches ASCII mode for `ctx` (W3). `allow_learning` as in `Pick`.
+    SetAscii { ctx: u64, on: bool, allow_learning: bool },
     /// Requests the in-memory diagnostic snapshot (strictly authorized).
     GetDiag,
     /// Requests clearing learned choice memory (strictly authorized; W4 backend).
@@ -438,13 +441,15 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u64(*snap);
         }
         ClientMsg::GetConfig | ClientMsg::GetDiag | ClientMsg::ClearLearning => {}
-        ClientMsg::Pick { ctx, index } => {
+        ClientMsg::Pick { ctx, index, allow_learning } => {
             e.u64(*ctx);
             e.u32(*index);
+            e.flag(*allow_learning);
         }
-        ClientMsg::SetAscii { ctx, on } => {
+        ClientMsg::SetAscii { ctx, on, allow_learning } => {
             e.u64(*ctx);
             e.flag(*on);
+            e.flag(*allow_learning);
         }
         ClientMsg::Page { ctx, delta } => {
             e.u64(*ctx);
@@ -721,8 +726,8 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
         T_RESET => ClientMsg::Reset { ctx: d.u64()? },
         T_POLL => ClientMsg::Poll { ctx: d.u64()?, snap: d.u64()? },
         T_GET_CONFIG => ClientMsg::GetConfig,
-        T_PICK => ClientMsg::Pick { ctx: d.u64()?, index: d.u32()? },
-        T_SET_ASCII => ClientMsg::SetAscii { ctx: d.u64()?, on: d.flag()? },
+        T_PICK => ClientMsg::Pick { ctx: d.u64()?, index: d.u32()?, allow_learning: d.flag()? },
+        T_SET_ASCII => ClientMsg::SetAscii { ctx: d.u64()?, on: d.flag()?, allow_learning: d.flag()? },
         T_GET_DIAG => ClientMsg::GetDiag,
         T_CLEAR_LEARNING => ClientMsg::ClearLearning,
         T_PAGE => {
@@ -992,8 +997,10 @@ mod tests {
             ClientMsg::Poll { ctx: u64::MAX - 1, snap: 0 },
             ClientMsg::Poll { ctx: 3, snap: u64::MAX },
             ClientMsg::GetConfig,
-            ClientMsg::Pick { ctx: 9, index: 2 },
-            ClientMsg::SetAscii { ctx: 9, on: true },
+            ClientMsg::Pick { ctx: 9, index: 2, allow_learning: true },
+            ClientMsg::Pick { ctx: 9, index: 2, allow_learning: false },
+            ClientMsg::SetAscii { ctx: 9, on: true, allow_learning: true },
+            ClientMsg::SetAscii { ctx: 9, on: false, allow_learning: false },
             ClientMsg::GetDiag,
             ClientMsg::ClearLearning,
             ClientMsg::Page { ctx: 9, delta: -1 },
@@ -1141,6 +1148,35 @@ mod tests {
             f[..4].copy_from_slice(&n.to_le_bytes());
             assert!(header(&f).is_some() && decode_server(&f).is_none());
             assert!(decode_client(&f).is_none());
+        }
+    }
+
+    /// LINUX-C4C5 revision 3 (a): `Pick` and `SetAscii` end with the `allow_learning` byte; both values round-trip, the byte
+    /// is strictly 0 or 1, and a body one byte short (the PROTO 9 layout) or one byte long is refused.
+    #[test]
+    fn pick_and_set_ascii_carry_allow_learning() {
+        for allow_learning in [false, true] {
+            for (m, body) in [
+                (ClientMsg::Pick { ctx: 3, index: 1, allow_learning }, 8 + 4 + 1),
+                (ClientMsg::SetAscii { ctx: 3, on: true, allow_learning }, 8 + 1 + 1),
+            ] {
+                let f = encode_client(5, &m).unwrap();
+                assert_eq!(f.len(), HEADER_LEN + body);
+                assert_eq!(f[f.len() - 1], u8::from(allow_learning));
+                assert!(decode_client(&f) == Some((5, m)));
+                let mut short = f[..f.len() - 1].to_vec();
+                let n = short.len() as u32;
+                short[..4].copy_from_slice(&n.to_le_bytes());
+                assert!(decode_client(&short).is_none(), "a body without the flag is refused");
+                let mut long = f.clone();
+                long.push(u8::from(allow_learning));
+                let n = long.len() as u32;
+                long[..4].copy_from_slice(&n.to_le_bytes());
+                assert!(decode_client(&long).is_none(), "a body with a byte more is refused");
+                let mut two = f.clone();
+                *two.last_mut().unwrap() = 2;
+                assert!(decode_client(&two).is_none(), "the flag is 0 or 1");
+            }
         }
     }
 

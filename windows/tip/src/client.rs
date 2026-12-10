@@ -1049,7 +1049,9 @@ pub fn pick(ctx: u64, index: u32) -> Reply {
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         let Some(link) = slot.as_mut() else { return Reply::Pass };
-        match call_msg(link, ClientMsg::Pick { ctx, index }) {
+        // ponytail: `true` keeps the host's write at its own gate AND `ctx_allow_learning` (the behaviour before PROTO 10);
+        // filling the gate sampled at the click is WIN-PICK-LEARN-1.
+        match call_msg(link, ClientMsg::Pick { ctx, index, allow_learning: true }) {
             Ok((o, keep)) => {
                 if !keep {
                     *slot = None;
@@ -1221,7 +1223,8 @@ pub fn set_ascii(ctx: u64, on: bool) -> Reply {
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         let Some(link) = slot.as_mut() else { return Reply::Pass };
-        match call_msg(link, ClientMsg::SetAscii { ctx, on }) {
+        // ponytail: `true` as in `pick` (WIN-PICK-LEARN-1).
+        match call_msg(link, ClientMsg::SetAscii { ctx, on, allow_learning: true }) {
             Ok((o, keep)) => {
                 if !keep {
                     *slot = None;
@@ -2201,7 +2204,13 @@ mod tests {
             _ => panic!("pick did not return Out"),
         }
         let req_frame = server.read_frame(soon()).expect("server reads T_PICK request");
-        assert!(matches!(proto::decode_client(&req_frame), Some((1, ClientMsg::Pick { ctx: 7, index: 2 }))));
+        // PROTO 10: the text service sends `allow_learning: true` (the host's own gate decides, as before; WIN-PICK-LEARN-1).
+        assert!(matches!(proto::decode_client(&req_frame), Some((1, ClientMsg::Pick { ctx: 7, index: 2, allow_learning: true }))));
+        // `client::set_ascii` likewise.
+        server.write_all(&proto::encode_server(2, &ServerMsg::Out(composition("你", false))).unwrap(), soon()).expect("out written");
+        assert!(matches!(super::set_ascii(7, true), Reply::Out(_)));
+        let req_frame = server.read_frame(soon()).expect("server reads T_SET_ASCII request");
+        assert!(matches!(proto::decode_client(&req_frame), Some((2, ClientMsg::SetAscii { ctx: 7, on: true, allow_learning: true }))));
 
         // Broken pipe: `client::pick` returns `Pass`, drops the dead link, and NEVER retries/reconnects.
         drop(server);

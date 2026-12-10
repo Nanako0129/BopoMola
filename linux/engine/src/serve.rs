@@ -1,7 +1,8 @@
 //! `bopomola-engine --socket` (LINUX-C4 §2.1; docs/spec/linux.md §7): the engine for the fcitx5 addon, over a Unix socket with
 //! the `windows/proto` wire format. No IBus. The transport and its checks are `bopomola_engine::socket`; this module is what a
 //! message does, through the shared `engine.rs` as on Windows and IBus. The only authority is the peer's uid (`SO_PEERCRED`,
-//! checked at accept with the sandbox check); `Key.allow_learning` narrows learning, never widens it; no left context is used.
+//! checked at accept with the sandbox check); `allow_learning` of `Key`, `Pick` and `SetAscii` narrows learning, never widens
+//! it; no left context is used.
 //! R2: no frame, composition, candidate, key or app name reaches stderr; errors are fixed English lines.
 
 use crate::engine::{self, Answer, LearnAuth};
@@ -87,8 +88,9 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
     if !send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: engine::client_config() }) {
         return;
     }
-    // The same uid is the whole authority (§2.1 item 7): learning may be read; writing is narrowed per key by `allow_learning`
-    // and, for Pick and Page, by the composition's own `ctx_allow_learning` inside `engine.rs`.
+    // The same uid is the whole authority (§2.1 item 7): learning may be read. Writing is the flag of the message itself: Key,
+    // Pick and SetAscii each carry the client's gate sampled with that action (`allow_learning`), and `engine.rs` ANDs it with
+    // the composition's own `ctx_allow_learning`, so it only narrows. Page never writes learning and carries no flag.
     let full = LearnAuth { write: true, read: true };
     let mut apps: HashMap<u64, AppIdentity> = HashMap::new();
     loop {
@@ -104,9 +106,13 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
                 let auth = LearnAuth { write: allow_learning, read: true };
                 (seq, reply(engine::key_with_context_and_auth(Owner { conn, ctx }, k, policy(apps.get(&ctx).copied()), &[], auth)))
             }
-            Accept::Msg(seq, ClientMsg::Pick { ctx, index }) => (seq, reply(engine::pick_with_auth(Owner { conn, ctx }, index, full))),
+            Accept::Msg(seq, ClientMsg::Pick { ctx, index, allow_learning }) => {
+                (seq, reply(engine::pick_with_auth(Owner { conn, ctx }, index, LearnAuth { write: allow_learning, read: true })))
+            }
             Accept::Msg(seq, ClientMsg::Page { ctx, delta }) => (seq, reply(engine::page_with_auth(Owner { conn, ctx }, delta, full))),
-            Accept::Msg(seq, ClientMsg::SetAscii { ctx, on }) => (seq, reply(engine::set_ascii_with_auth(Owner { conn, ctx }, on, full))),
+            Accept::Msg(seq, ClientMsg::SetAscii { ctx, on, allow_learning }) => {
+                (seq, reply(engine::set_ascii_with_auth(Owner { conn, ctx }, on, LearnAuth { write: allow_learning, read: true })))
+            }
             Accept::Msg(seq, ClientMsg::Poll { ctx, snap }) => (seq, ServerMsg::Polled(engine::poll(Owner { conn, ctx }, snap))),
             Accept::Msg(seq, ClientMsg::GetConfig) => (seq, ServerMsg::Config(engine::client_config())),
             Accept::Msg(_, ClientMsg::Release { ctx }) => {

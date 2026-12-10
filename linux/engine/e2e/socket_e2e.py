@@ -4,7 +4,8 @@ Starts development builds of the engine (`--features dev`) on runtime folders of
 format to them directly. Checks: a normal key path (hk4g4 Enter commits 測試); every malformed frame and forbidden message is
 dropped without an answer and the engine stays up; a frame begun and not finished within 1 s is dropped; the 17th connection
 is closed at once; a missing Hello is dropped after 1 s; NotReady while the models load; SetApp chat vs formal changes the
-output; learning is written with allow_learning and not without; a peer of another uid is closed (sudo -u nobody, else SKIP);
+output; learning is written with allow_learning and not without, and a Pick or SetAscii with allow_learning false is not
+learned after keys that allowed it (standard, 小鶴雙拼 Layout=2, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
 sandboxed peers are closed (bwrap with /.flatpak-info, systemd-run scopes app-flatpak-* and snap.*, else SKIP with the
 reason) while a plain bwrap peer is served; the engine's stderr holds no typed text.
 
@@ -30,7 +31,7 @@ LINUX = sys.platform.startswith("linux")
 with open(os.path.join(ROOT, "windows", "proto", "src", "lib.rs"), encoding="utf-8") as f:
     PROTO = int(re.search(r"pub const PROTO: u16 = (\d+);", f.read()).group(1))
 
-T_HELLO, T_KEY, T_RELEASE, T_POLL, T_GET_CONFIG, T_PICK = 1, 2, 3, 5, 6, 7
+T_HELLO, T_KEY, T_RELEASE, T_POLL, T_GET_CONFIG, T_PICK, T_SET_ASCII = 1, 2, 3, 5, 6, 7, 8
 T_GET_DIAG, T_CLEAR_LEARNING, T_MENU_ACTION, T_SET_APP = 9, 10, 12, 13
 T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT = 0x81, 0x82, 0x83, 0x84, 0x85
 
@@ -140,12 +141,20 @@ def peer_pid(s):
 class Engine:
     """One engine on a runtime folder of its own."""
 
-    def __init__(self, name, data_home, extra_env=None, sock_dir=None):
+    def __init__(self, name, data_home, extra_env=None, sock_dir=None, settings=None):
         self.run = tempfile.mkdtemp(prefix="bpm-run-", dir="/tmp")
         os.chmod(self.run, 0o700)
         self.sock = os.path.join(sock_dir, "engine.sock") if sock_dir else os.path.join(self.run, "bopomola", "engine.sock")
         self.err = os.path.join(TMP, f"{name}.err")
-        env = {"HOME": TMP, "XDG_RUNTIME_DIR": self.run, "XDG_DATA_HOME": data_home, "XDG_CONFIG_HOME": os.path.join(TMP, "config"),
+        config = os.path.join(TMP, "config")
+        if settings is not None:
+            # A settings file of its own (docs/spec/linux.md §4.1: one Name=number per line, owned by this uid, one link).
+            config = os.path.join(TMP, f"config-{name}")
+            os.makedirs(os.path.join(config, "bopomola"))
+            fd = os.open(os.path.join(config, "bopomola", "settings.conf"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(settings)
+        env = {"HOME": TMP, "XDG_RUNTIME_DIR": self.run, "XDG_DATA_HOME": data_home, "XDG_CONFIG_HOME": config,
                "BOPOMOLA_DATA": ROOT, "LANG": "C.UTF-8"}
         env.update(extra_env or {})
         with open(self.err, "ab") as err:
@@ -238,17 +247,44 @@ class Typist:
         o = self.key(KIND_ENTER, 0, learn)
         return o[1] if o else None
 
-    def pick_second(self, readings, learn):
+    def pick(self, index, learn):
+        self.seq += 1
+        ty, body = self.call(frame(T_PICK, self.seq, struct.pack("<QIB", self.ctx, index, 1 if learn else 0)))
+        return parse_out(body) if ty == T_OUT else None
+
+    def set_ascii(self, on, learn):
+        self.seq += 1
+        ty, body = self.call(frame(T_SET_ASCII, self.seq, struct.pack("<QBB", self.ctx, 1 if on else 0, 1 if learn else 0)))
+        return parse_out(body) if ty == T_OUT else None
+
+    def pick_second(self, readings, learn, pick_learn=None, ascii_learn=None):
+        """Types the readings, opens the window, picks the second candidate with `pick_learn` (default `learn`); with
+        `ascii_learn` set, a SetAscii on (that flag) and off (`learn`) pair follows; Enter commits. Returns (shown, commit)."""
         self.type(keys_of(readings), learn)
         o = self.key(KIND_DOWN, 0, learn)
         if not o or len(o[4]) < 2:
             return None, None
-        self.seq += 1
-        ty, body = self.call(frame(T_PICK, self.seq, struct.pack("<QI", self.ctx, 1)))
-        o2 = parse_out(body) if ty == T_OUT else None
+        o2 = self.pick(1, learn if pick_learn is None else pick_learn)
+        if o2 and o2[2] and ascii_learn is not None:
+            on, off = self.set_ascii(True, ascii_learn), self.set_ascii(False, learn)
+            if not (on and on[2] and off and off[2]):
+                return o[4][1], None
         if o2 and o2[2]:
             o2 = self.key(KIND_ENTER, 0, learn)
         return o[4][1], o2[1] if o2 else None
+
+    def pick_whole(self, letters, learn, pick_learn):
+        """Layout 2 or 3: types `letters` (allow_learning `learn`) and clicks the first candidate after the top one that
+        covers them all (`pick_learn`), which commits. Returns (top, picked, commit)."""
+        o = self.type([(KIND_CHAR, ord(c)) for c in letters], learn)
+        if not o or len(o[4]) < 2:
+            return None, None, None
+        whole = max(len(c) for c in o[4])
+        i = next((i for i, c in enumerate(o[4]) if i > 0 and len(c) == whole), None)
+        if i is None:
+            return o[4][0], None, None
+        o2 = self.pick(i, pick_learn)
+        return o[4][0], o[4][i], o2[1] if o2 else None
 
 
 def malformed(e):
@@ -362,6 +398,8 @@ def main():
             skip("allow_learning true writes learning.tsv", "the learning store opens on Linux only")
         t.s.close()
 
+        revision3_flags(e, data)
+
         other_uid(data)
         sandbox(e)
 
@@ -379,10 +417,75 @@ def main():
         for e in engines:
             e.stop()
         err = b"".join(open(os.path.join(TMP, n), "rb").read() for n in os.listdir(TMP) if n.endswith(".err"))
-        typed = [w for w in ["測", "試", "你", "電", "散熱", "大雨", "kate", "telegram"] if w.encode() in err]
+        typed = [w for w in ["測", "試", "你", "電", "誓", "散熱", "大雨", "kate", "telegram"] if w.encode() in err]
         check("engine stderr holds no typed text or app name", not typed, repr(typed))
         shutil.rmtree(TMP, ignore_errors=True)
     return 1 if failures else 0
+
+
+def file_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def revision3_flags(e, data):
+    """LINUX-C4C5 revision 3 (b): every key allows learning, the Pick or SetAscii that ends the choice says false: nothing
+    is learned (learning.tsv byte for byte, and the next composition ranks as before). Controls with true learn (Linux)."""
+    # SetAscii on the standard layout (no reset there: the pick stays pending until Enter, which a false SetAscii must drop).
+    learn = os.path.join(data, "bopomola", "learning", "learning.tsv")
+    t = Typist(e.session(app="kate"))
+    before = file_bytes(learn)
+    shown, got = t.pick_second("ㄕˋ ㄧㄢˊ", learn=True, pick_learn=True, ascii_learn=False)
+    check("standard: SetAscii{allow_learning=false} drops the pending pick (learning.tsv unchanged)",
+          shown is not None and got == shown and file_bytes(learn) == before, repr((shown, got)))
+    shown, got = t.pick_second("ㄕˋ ㄧㄢˊ", learn=True, pick_learn=True, ascii_learn=True)
+    if LINUX:
+        check("control: SetAscii{allow_learning=true} keeps the pick (learning.tsv written)",
+              shown is not None and got == shown and file_bytes(learn) not in (None, before), repr((shown, got)))
+    else:
+        skip("control: SetAscii{allow_learning=true} keeps the pick", "the learning store opens on Linux only")
+    t.s.close()
+
+    # Layouts whose click commits at once: 小鶴雙拼 你好 (nihc) and 漢語拼音 誓言 (shiyan).
+    for layout, name, letters in [(2, "flypy", "nihc"), (3, "pinyin", "shiyan")]:
+        d = os.path.join(TMP, f"data-{name}")
+        os.makedirs(d)
+        le = Engine(name, d, settings=f"Layout={layout}\nShiftToggle=1\n")
+        try:
+            s = le.wait_ready()
+            if not s:
+                check(f"{name} engine becomes ready within 90 s", False)
+                continue
+            s.close()
+            lf = os.path.join(d, "bopomola", "learning", "learning.tsv")
+            t = Typist(le.session(app="kate"))
+            top, picked, got = t.pick_whole(letters, learn=True, pick_learn=False)
+            check(f"Layout={layout}: Pick{{allow_learning=false}} commits without learning", picked is not None and got == picked and file_bytes(lf) is None,
+                  repr((top, picked, got)))
+            again, _, _ = t.pick_whole(letters, learn=True, pick_learn=False)
+            check(f"Layout={layout}: the learner is unchanged (same top candidate next time)", again == top, repr((top, again)))
+            # The SetAscii toggle (ShiftToggle on) mid-composition commits what is finished, without learning.
+            t.type([(KIND_CHAR, ord(c)) for c in letters], True)
+            o = t.set_ascii(True, False)
+            check(f"Layout={layout}: SetAscii{{allow_learning=false}} mid-composition commits without learning",
+                  o is not None and o[1] != "" and o[2] == "" and file_bytes(lf) is None, repr(o))
+            t.set_ascii(False, True)
+            top, picked, got = t.pick_whole(letters, learn=True, pick_learn=True)
+            if LINUX:
+                check(f"control: Layout={layout} Pick{{allow_learning=true}} learns", picked is not None and got == picked and file_bytes(lf) is not None,
+                      repr((top, picked, got)))
+                if layout == 3:
+                    # core/tests/pinyin_learn.rs: a learned non-first pick ranks first under the same pinyin.
+                    again, _, _ = t.pick_whole(letters, learn=True, pick_learn=False)
+                    check("control: Layout=3 the picked word ranks first next time", again == picked, repr((picked, again)))
+            else:
+                skip(f"control: Layout={layout} Pick{{allow_learning=true}} learns", "the learning store opens on Linux only")
+            t.s.close()
+        finally:
+            le.stop()
 
 
 def other_uid(data):

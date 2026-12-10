@@ -512,3 +512,94 @@ fn an_owed_answer_never_lands_in_a_password_field() {
     assert!(server.join().unwrap(), "Release sent");
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// LINUX-C4C5 revision 3 (c): a mouse pick and a right-Shift toggle carry the gate sampled with them (§2.2 items 5, 6, 8). A
+/// pick in a field that turned `Sensitive` with no capability event says `false`; one after a `Sensitive` event and back to
+/// normal still says `false` (the composition is private for good); the next composition after the commit says `true`; the
+/// same for `SetAscii`. Controls: a pick and a toggle in a composition that was never private say `true`.
+#[test]
+fn a_pick_and_a_toggle_carry_the_gate_sampled_with_them() {
+    const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
+    let d = tmp("r3flag");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        let config = ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() };
+        send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
+        let mut seen = Vec::new();
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::Key { allow_learning, .. } => {
+                    seen.push(format!("key {allow_learning}"));
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+                // A pick commits: the composition ends.
+                ClientMsg::Pick { allow_learning, .. } => {
+                    seen.push(format!("pick {allow_learning}"));
+                    send(&mut s, seq, &ServerMsg::Out(Out { commit: w("測"), ..out_with("") }));
+                }
+                ClientMsg::SetAscii { allow_learning, .. } => {
+                    seen.push(format!("ascii {allow_learning}"));
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+                ClientMsg::SetApp { .. } => {}
+                _ => seen.push("other".into()),
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let type_h = |c: &mut Client, x: &mut addon::Ctx| {
+        let (flags, _) = c.key(x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        assert!(flags & addon::EAT != 0 && x.composing());
+    };
+    let pick = |c: &mut Client, x: &mut addon::Ctx, caps: u64| {
+        let (_, o) = c.pick(x, 1, caps, b"kate");
+        assert_eq!(String::from_utf16(&o.unwrap().commit).unwrap(), "測");
+        assert!(!x.composing());
+    };
+    let shift_tap = |c: &mut Client, x: &mut addon::Ctx, caps: u64| {
+        let _ = c.key(x, SHIFT_R.0, SHIFT_R.1, 0, false, caps, b"kate");
+        let (flags, o) = c.key(x, SHIFT_R.0, SHIFT_R.1, 0, true, caps, b"kate");
+        assert!(flags & addon::MODE != 0 && o.is_some(), "the right Shift tap toggled and was sent");
+    };
+    // Control: a composition never private picks with `true`.
+    type_h(&mut c, &mut x);
+    pick(&mut c, &mut x, 0);
+    // The field turned Sensitive with no capability event: the click itself carries the new flags.
+    type_h(&mut c, &mut x);
+    pick(&mut c, &mut x, addon::CAP_SENSITIVE);
+    // A Sensitive event mid-composition, then back to normal before the click: still private.
+    type_h(&mut c, &mut x);
+    assert_eq!(c.update(&mut x, addon::CAP_SENSITIVE, b"kate"), addon::PASS);
+    assert_eq!(c.update(&mut x, 0, b"kate"), addon::PASS);
+    pick(&mut c, &mut x, 0);
+    // The next composition after the commit starts clean.
+    type_h(&mut c, &mut x);
+    pick(&mut c, &mut x, 0);
+    // SetAscii: control, no-event Sensitive at the toggle, sticky after an event (each on a context of its own: the toggle
+    // keeps its 中／英 state per context).
+    let mut y = c.new_ctx();
+    type_h(&mut c, &mut y);
+    shift_tap(&mut c, &mut y, 0);
+    let mut z = c.new_ctx();
+    type_h(&mut c, &mut z);
+    shift_tap(&mut c, &mut z, addon::CAP_SENSITIVE);
+    let mut v = c.new_ctx();
+    type_h(&mut c, &mut v);
+    assert_eq!(c.update(&mut v, addon::CAP_SENSITIVE, b"kate"), addon::PASS);
+    assert_eq!(c.update(&mut v, 0, b"kate"), addon::PASS);
+    shift_tap(&mut c, &mut v, 0);
+    drop(c);
+    let seen = server.join().unwrap();
+    let expect = [
+        "key true", "pick true", "key true", "pick false", "key true", "pick false", "key true", "pick true", "key true", "ascii true",
+        "key true", "ascii false", "key true", "ascii false",
+    ];
+    assert_eq!(seen, expect);
+    std::fs::remove_dir_all(&d).unwrap();
+}

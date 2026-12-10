@@ -829,8 +829,9 @@ fn serve(p: &Pipe, conn: u64, sctx: &ServerCtx) {
                     return;
                 }
             }
-            Accept::Msg(seq, ClientMsg::Pick { ctx, index }) => {
-                let auth = LearnAuth { write: may_learn_write, read: may_learn_read };
+            Accept::Msg(seq, ClientMsg::Pick { ctx, index, allow_learning }) => {
+                // PROTO 10: the client's flag only narrows the token's gate (the text service sends `true`).
+                let auth = LearnAuth { write: may_learn_write && allow_learning, read: may_learn_read };
                 let m = match engine::pick_with_auth(Owner { conn, ctx }, index, auth) {
                     Answer::Out(o) => ServerMsg::Out(o),
                     Answer::Busy => ServerMsg::Busy,
@@ -853,8 +854,8 @@ fn serve(p: &Pipe, conn: u64, sctx: &ServerCtx) {
                     return;
                 }
             }
-            Accept::Msg(seq, ClientMsg::SetAscii { ctx, on }) => {
-                let auth = LearnAuth { write: may_learn_write, read: may_learn_read };
+            Accept::Msg(seq, ClientMsg::SetAscii { ctx, on, allow_learning }) => {
+                let auth = LearnAuth { write: may_learn_write && allow_learning, read: may_learn_read };
                 let m = match engine::set_ascii_with_auth(Owner { conn, ctx }, on, auth) {
                     Answer::Out(o) => {
                         if !o.core_error && !o.took_over {
