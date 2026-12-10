@@ -4,13 +4,13 @@
 //! model reads them in place from a mapping instead of building them on the heap.
 //!
 //! The file carries no trust and no content hash: the parse of the model walks every word and every context as it always did
-//! (`Lm::parse_bytes_idx`) and compares each element of the file with the value it computes (the offsets as numbers, the weights by their
+//! (`Lm::parse_staged_idx`) and compares each element of the file with the value it computes (the offsets as numbers, the weights by their
 //! bits), so every byte that can change an answer is checked at every load, against the model itself. The header's model hash is compared
 //! first, so a file built for another model is named as that. Only `Lm::load_indexed` and `Lm::load_indexed_for_profile` read the file (the engine's `load_lm`, and the
 //! evaluation tools' `--lmidx-bin`); a file that fails anything is an error, never the heap tables instead. R2: errors carry a kind only.
 
 use crate::lm::{Lm, LmIdxFrom};
-use crate::trigram::{Mapped, MappedBytes};
+use crate::trigram::{StagedBytes, StagedMapped};
 use crate::{le32, le64};
 use std::path::Path;
 
@@ -146,20 +146,20 @@ pub(crate) fn check_back(b: &[u8], v: usize, c: usize) -> R<usize> {
     Ok(want_off)
 }
 
-/// The file at `path` mapped read-only, for a model file of `model_len` bytes (`max_len` is the cap). Nothing of it is checked here:
-/// `Lm::parse_bytes_idx` checks all of it against the model.
-pub(crate) fn open(path: &Path, model_len: u64) -> R<MappedBytes> {
+/// The file at `path` mapped read-only via `StagedMapped`, for a model file of `model_len` bytes (`max_len` is the cap). Nothing of it is
+/// checked here: `Lm::parse_staged_idx` checks all of it against the model and calls `seal()` afterwards.
+pub(crate) fn open(path: &Path, model_len: u64) -> R<StagedBytes> {
     // SAFETY: as for `lexbin::open`: the file must not be rewritten in place or truncated while it is mapped. The App's copy is replaced with
     // the whole bundle, by rename, and `lexbin::write_atomic` (the only writer here) renames a new file over it; a file given to
     // `--lmidx-bin` is the operator's promise. Breaking it is a SIGBUS, or bytes that change after the parse compared them with the model:
     // every read of the two tables is bounds-checked (a range past the end reads as zeros), and the model's own bytes are read through
     // bounds-checked slices, so that is a wrong answer or a panic, never a read outside a mapping. Every element is compared with the
-    // model before anything looks a word up.
-    let m = unsafe { Mapped::open_bounded(path, Some(max_len(model_len))) }.map_err(|e| match e {
+    // model before `seal()` and before anything looks a word up.
+    let m = unsafe { StagedMapped::open_bounded(path, Some(max_len(model_len))) }.map_err(|e| match e {
         crate::trigram::MapError::Io => LmIdxError::Io,
         crate::trigram::MapError::Empty | crate::trigram::MapError::TooLarge => LmIdxError::Size,
     })?;
-    Ok(MappedBytes::Map(m))
+    Ok(StagedBytes::Staged(m))
 }
 
 /// The image of the index of the model at `lm_path`: the model parsed without reading any `.sjli` (one beside it, stale or not, plays no

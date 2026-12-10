@@ -67,7 +67,7 @@
 2. 內容雜湊（第 4 條）。
 3. **每一次**都跑全部結構檢查：`Core::validate()`（第 1–3 條與第 28 條再查一次，然後第 5–27 條，最後數字表的第 29–38 條，§4.4）。
 
-只有一個驗證函式 `Core::validate()`：映射解碼後跑，`lexbin build` 寫出之前跑（建檔工具把剛建好的影像整個走一遍載入的檢查），測試裡也對從文字建的主詞庫跑（證明出貨資料過得了、驗證不比資料嚴）。從文字建的影像在記憶體裡、沒有算雜湊，所以第 4 條不在 `validate` 裡，而在讀檔時（`lexbin::parse`）於解碼之前查。驗證的成本最多 O(N log N)；配置的大小只用「段長 ÷ 元素大小」算出的數，從不用檔頭讀到的計數直接配置。「不 panic」靠這些檢查做到，不靠 FFI 的 `catch_unwind`。
+只有一個驗證函式 `Core::validate()`（映射載入路徑以 `Core::validate_on(&staged)` 直接在未封存映射上執行）：映射解碼後跑，`lexbin build` 寫出之前跑（建檔工具把剛建好的影像整個走一遍載入的檢查），測試裡也對從文字建的主詞庫跑（證明出貨資料過得了、驗證不比資料嚴）。從文字建的影像在記憶體裡、沒有算雜湊，所以第 4 條不在 `validate` 裡，而在執行時開檔（`lexbin::open`）與記憶體位元組解析（`lexbin::parse`）於解碼之前查。驗證的成本最多 O(N log N)；配置的大小只用「段長 ÷ 元素大小」算出的數，從不用檔頭讀到的計數直接配置。「不 panic」靠這些檢查做到，不靠 FFI 的 `catch_unwind`。
 
 ### 4.3 不變量與錯誤種類
 
@@ -147,11 +147,11 @@
 
 ## 5. 執行時
 
-- **映射**：`Mapped::open_bounded(path, Some(MAX_FILE))`（`core/src/mmap.rs`；這個檔新增的 `unsafe` 只有這個呼叫點，`docs/spec/privacy.md`；預測索引的預編譯檔 `predidx-core.sjpi` 與通語的索引檔 `bigram.sjli` 各有自己的一個呼叫點，`docs/spec/prediction-index-binary.md` §5、`docs/spec/models.md` §2.4），接著 `lexbin::parse`（§4.2）。映射的乾淨頁不算 `phys_footprint`。映射由主詞庫（`Arc` 共用）持有，最後一個共用它的擁有者釋放時一起 `munmap`，不洩漏成 `&'static`。
+- **映射**：`StagedMapped::open_bounded(path, Some(MAX_FILE))`（`core/src/mmap.rs`；這個檔新增的 `unsafe` 只有這個呼叫點，`docs/spec/privacy.md`；預測索引的預編譯檔 `predidx-core.sjpi` 與通語的索引檔 `bigram.sjli` 各有自己的一個呼叫點，`docs/spec/prediction-index-binary.md` §5、`docs/spec/models.md` §2.4），在 `&StagedMapped` 上完成標頭、內容雜湊、解碼、`validate_on` 與設定／來源檔核對後再呼叫 `seal()` 轉成 `Mapped` 放進 `CoreBytes::Mapped`（釋放驗證掃描留下的常駐頁表項；乾淨頁本就不算 `phys_footprint`）。映射由主詞庫（`Arc` 共用）持有，最後一個共用它的擁有者釋放時一起 `munmap`，不洩漏成 `&'static`。
 - **留在映射裡的表**：`readings`、`ents`、`words`、`by_word`、`colloq`、`overlay_bits`、`key_pool`。每次讀一個元素就地以 `from_le_bytes` 解碼（`Core::reading`、`ent`、`by_word_at`、`pool_str` 等），不轉型成結構指標、不重解讀切片；詞的字串每次用 `str::from_utf8` 取（驗證過不會失敗；取不出時回空字串）。以前回傳 `&[Ent]` 整段的 `Lexicon::core_ent_list` 改成一次解碼一個詞條的 `core_ent(p)`。查詢路徑上沒有 `unsafe`。
 - **讀音鍵**：`key_pool` 不複製到 heap。`Core::key_of`、`Lexicon::key_of`、`reading_syl_ids` 回 `KeyIds`：直接看影像位元組的唯讀視圖，逐項以 `from_le_bytes` 解碼成 u32，比較一律比數值（`docs/spec/prediction-index-binary.md` §8）；詞包層自己的讀音鍵也存成小端位元組，用同一個型別。
 - **解碼到 heap 的表**：`syl_names` 與兩個雜湊表、`manual`、`variants`、`overlay_extra`。出貨資料上 `key_pool` 是 5.08 MiB（1,331,053 項），其餘解碼到 heap 的約 0.14 MiB；留在映射的其他表 20.44 MiB（`engine.rs` 的測試 `core_size::the_core_fields_of_the_shipped_data` 逐欄位加總 `len × size_of`，雜湊表用 hashbrown 的配置估計）。
-- **過期與設定**：每次載入（App 也一樣）在映射與 `lexbin::parse`（雜湊、解碼、`validate`）之後，先比對檔頭的建檔設定（含不含名單、neutral delta）和這次執行的設定，不同就是詞庫載入失敗（`Settings`），不退回文字建法；再比對檔頭記的來源檔大小和資料目錄裡的實際大小（每個來源一次 `stat`），不同也一樣（`Stale`）。評測 CLI 與重播用 `--lexicon-bin` 時另外重算來源檔（必備的五個，加上記「在」的選用來源）的 SHA-256 和檔頭比對（`SourceHash`，印出是哪一個檔）；`--lexicon-bin` 和 `--no-names` 一起用直接拒絕，和不同的 `--neutral-delta` 一起用由 `Settings` 拒絕。
+- **過期與設定**：每次載入（App 也一樣）由 `lexbin::open` 在 `&StagedMapped` 上直接執行容器檢查、內容雜湊、解碼與 `validate_on` 之後，接著在封存（`seal()`）前先比對檔頭的建檔設定（含不含名單、neutral delta）和這次執行的設定，不同就是詞庫載入失敗（`Settings`），不退回文字建法；再比對檔頭記的來源檔大小和資料目錄裡的實際大小（每個來源一次 `stat`），不同也一樣（`Stale`）。評測 CLI 與重播用 `--lexicon-bin` 時另外重算來源檔（必備的五個，加上記「在」的選用來源）的 SHA-256 和檔頭比對（`SourceHash`，印出是哪一個檔）；`--lexicon-bin` 和 `--no-names` 一起用直接拒絕，和不同的 `--neutral-delta` 一起用由 `Settings` 拒絕。全部核對通過後才呼叫 `seal()` 轉為 `CoreBytes::Mapped`。
 - **選用來源（`digits.tsv`）**：文字模式下 `digits.tsv` 缺檔或解析失敗＝數字功能關閉、什麼都不說；映射模式照同一個結果，缺檔不讓整個詞庫起不來。
   - 建檔：`digits.tsv` 存在就記「在」、記大小與 SHA-256，用 `DigitTable::parse` 建表；解析失敗（或不是 UTF-8）也記「在」，但檔裡沒有表（8 段全空），和文字模式「解析失敗＝關閉」相同。不存在（`NotFound`）就記「不在」、大小與雜湊全是 0、沒有表。其他讀取錯誤讓建檔失敗。
   - 載入：記「在」的必須存在而且大小相同（`--lexicon-bin` 的強制路另核對 SHA-256）；記「不在」的必須是 `NotFound`，否則 `Stale("digits.tsv")`。建檔之後才放進或拿走 `digits.tsv` 都是載入失敗，不退回文字。

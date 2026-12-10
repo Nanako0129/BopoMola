@@ -54,7 +54,10 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// connection that sends it. `Pick` and `SetAscii` gain a trailing `allow_learning` byte (the client's privacy gate sampled with
 /// the click or the toggle, like `Key.allow_learning`): the host's learning write for them is its own gate AND this flag, so it
 /// only narrows. A PROTO 9 host answers a PROTO 10 `Hello` with `Refuse { 1 }`.
-pub const PROTO: u16 = 10;
+/// 11 (WIN-CAND-SIZE): appends `candidate_size: u8` (`0..=2`, default `0`) to the end of `ClientConfig` (body offset 37,
+/// after `update_avail`), preserving `learning_status_flags` at offset 26 and all existing bool offsets. A PROTO 10 host
+/// answers a PROTO 11 `Hello` with `Refuse { 1 }`, and vice versa.
+pub const PROTO: u16 = 11;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -227,6 +230,8 @@ pub struct ClientConfig {
     pub app_chat_state: u8,
     /// Validated newer version `(major, minor, patch)` from `Update` subkey, or `(0, 0, 0)` when none.
     pub update_avail: (u16, u16, u16),
+    /// Candidate window / prediction bar / hint bar size preset (`0` standard 100%, `1` large 115%, `2` extra-large 130%).
+    pub candidate_size: u8,
 }
 
 impl Default for ClientConfig {
@@ -391,6 +396,7 @@ impl Enc {
         self.u16(c.update_avail.0);
         self.u16(c.update_avail.1);
         self.u16(c.update_avail.2);
+        self.u8(c.candidate_size);
     }
     /// `None` when the message would be longer than `MAX_LEN`.
     fn finish(mut self) -> Option<Vec<u8>> {
@@ -616,6 +622,7 @@ impl<'a> Dec<'a> {
         let loaded_packs_mask = self.u8().filter(|&v| v <= LOADED_PACKS_MAX_MASK)?;
         let app_chat_state = self.u8().filter(|&v| v <= APP_CHAT_CHAT)?;
         let update_avail = (self.u16()?, self.u16()?, self.u16()?);
+        let candidate_size = self.u8().filter(|&v| v <= settings::CANDIDATE_SIZE_MAX)?;
         Some(ClientConfig {
             config_gen,
             key_scheme,
@@ -639,6 +646,7 @@ impl<'a> Dec<'a> {
             loaded_packs_mask,
             app_chat_state,
             update_avail,
+            candidate_size,
         })
     }
     fn out(&mut self) -> Option<Out> {
@@ -949,6 +957,7 @@ mod tests {
             loaded_packs_mask: 0x1D,
             app_chat_state: APP_CHAT_CHAT,
             update_avail: (1, 2, 3),
+            candidate_size: 1,
         }
     }
 
@@ -1122,16 +1131,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_10_version_and_refuse_and_pushed() {
-        assert!(PROTO == 10);
+    fn proto_11_version_and_refuse_and_pushed() {
+        assert!(PROTO == 11);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 10, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 11, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 10 client reads older Refuse { 1 }.
-        for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16, 9u16] {
+        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 11 client reads older Refuse { 1 }.
+        for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16] {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1215,7 +1224,15 @@ mod tests {
         let mut pinyin_cfg = base;
         pinyin_cfg.layout = 3;
         assert!(decode_server(&encode_server(1, &ServerMsg::Config(pinyin_cfg)).unwrap()).is_some());
-        let bad: [fn(&mut ClientConfig); 13] = [
+        for sz in 0u8..=settings::CANDIDATE_SIZE_MAX {
+            let mut sz_cfg = base;
+            sz_cfg.candidate_size = sz;
+            let frame = encode_server(1, &ServerMsg::Config(sz_cfg)).unwrap();
+            assert_eq!(frame.len(), HEADER_LEN + 38, "ClientConfig body length in PROTO 11 is 38 bytes");
+            assert_eq!(frame[HEADER_LEN + 37], sz, "candidate_size sits at trailing body offset 37");
+            assert!(decode_server(&frame) == Some((1, ServerMsg::Config(sz_cfg))));
+        }
+        let bad: [fn(&mut ClientConfig); 15] = [
             |c| c.key_scheme = 2,
             |c| c.layout = 4,
             |c| c.punct_layout = 2,
@@ -1229,6 +1246,8 @@ mod tests {
             |c| c.loaded_packs_mask = 0xFF,
             |c| c.app_chat_state = 3,
             |c| c.app_chat_state = 0xFF,
+            |c| c.candidate_size = 3,
+            |c| c.candidate_size = 0xFF,
         ];
         for (i, mutate) in bad.iter().enumerate() {
             let mut c = base;

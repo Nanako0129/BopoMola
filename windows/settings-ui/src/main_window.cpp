@@ -1671,6 +1671,14 @@ mux::UIElement MainWindow::BuildPage2Appearance() {
         })));
 
     root.Children().Append(MakeSettingCard(
+        L"候選窗字體大小",
+        L"調整候選字詞列表與預測列的文字及版面大小",
+        MakeCombo(402, L"候選窗字體大小", {L"標準", L"偏大", L"特大"}, s.candidate_size <= 2 ? static_cast<int>(s.candidate_size) : 0, [&s](int idx) {
+            s.candidate_size = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+            sj_settings_write_dword("CandidateSize", s.candidate_size);
+        })));
+
+    root.Children().Append(MakeSettingCard(
         L"系統主題",
         L"Windows 版候選窗採純色淺／深主題，自動跟隨系統外觀。",
         nullptr));

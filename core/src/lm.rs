@@ -4,7 +4,7 @@
 
 use crate::learn::{context_key, fine_key, mid_key, is_single, newword_score, record_key, Learner, Level, NEWWORD_MAX, NEWWORD_MIN, NEXT_PREFIX};
 use crate::lmidx::{self, LmIdxError};
-use crate::trigram::{MapError, Mapped, MappedBytes, Tri, TriCtx, TriMemo};
+use crate::trigram::{MapError, MappedBytes, StagedBytes, StagedMapped, Tri, TriCtx, TriMemo};
 use crate::{Error, Lexicon, PER_KEY};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -88,14 +88,14 @@ fn kn_beta(kn: &Kn, profile: Option<Profile>) -> f64 {
     }
 }
 
-/// Maps `path` read-only, turning a 0-byte regular file into an empty `Mem` buffer so `parse_bytes*` reports `Format`
+/// Maps `path` read-only for staging, turning a 0-byte regular file into an empty `Mem` buffer so `parse_staged*` reports `Format`
 /// (matching `std::fs::read`), while missing, non-regular, unreadable, or past-`isize::MAX` paths remain `LmError::Io`.
-fn map_or_empty(path: &Path) -> Result<MappedBytes, LmError> {
+fn staged_or_empty(path: &Path) -> Result<StagedBytes, LmError> {
     // SAFETY: callers follow the read-only mmap contract (no in-place rewrite or truncation while mapped;
     // build_lm.py, build_classes.py, kn_cont.py, build_trigram.py and install paths replace files by rename).
-    match unsafe { Mapped::open(path) } {
-        Ok(m) => Ok(MappedBytes::Map(m)),
-        Err(MapError::Empty) => Ok(MappedBytes::Mem(Vec::new())),
+    match unsafe { StagedMapped::open(path) } {
+        Ok(m) => Ok(StagedBytes::Staged(m)),
+        Err(MapError::Empty) => Ok(StagedBytes::Mem(Vec::new())),
         Err(MapError::Io | MapError::TooLarge) => Err(LmError::Io),
     }
 }
@@ -274,21 +274,17 @@ struct Kn {
     beta: f64,
     theta: u32,
     total: u64,
-    /// The whole file (a read-only memory map when loaded, or bytes in tests); N is read in place (little-endian u32 at `KN_N + 4 * id`), so nothing is copied.
+    /// The whole file (a sealed read-only memory map when loaded, or bytes in tests); N is read in place (little-endian u32 at `KN_N + 4 * id`), so nothing is copied.
     raw: MappedBytes,
-    /// SHA-256 of `raw` and `<its sha8>`, computed on first use.
-    hashed: OnceLock<([u8; 32], String)>,
+    /// SHA-256 of `raw` and `<its sha8>`, computed eagerly during `add_kn_staged` before `seal()` so `kn_sha256()` / `kn_tag()` never re-fault `kn.sjkn`.
+    hashed: ([u8; 32], String),
 }
 
 const KN_N: usize = 64;
 
 impl Kn {
     fn hashed(&self) -> &([u8; 32], String) {
-        self.hashed.get_or_init(|| {
-            let sha = crate::eval::sha256(&self.raw);
-            let sha8: String = sha[..4].iter().map(|b| format!("{b:02x}")).collect();
-            (sha, sha8)
-        })
+        &self.hashed
     }
 
     /// N' = N + 1 of word `id`.
@@ -528,6 +524,26 @@ impl Lm {
         self.kn.as_ref().map(|k| k.raw.is_mapped())
     }
 
+    #[cfg(test)]
+    pub(crate) fn raw_bytes(&self) -> &[u8] {
+        &self.raw
+    }
+
+    #[cfg(test)]
+    pub(crate) fn classes_raw_bytes(&self) -> Option<&[u8]> {
+        self.classes.as_ref().map(|c| &*c.raw)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kn_raw_bytes(&self) -> Option<&[u8]> {
+        self.kn.as_ref().map(|k| &*k.raw)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tri_raw_bytes(&self, profile: Profile) -> Option<&[u8]> {
+        self.tri_of_profile(profile).map(Tri::raw_bytes)
+    }
+
     /// The model at `path` and the `classes.sjc` beside it (docs/spec/models.md §2.2). A missing or mismatching class
     /// file is an error, never a silent fallback. A `kn.sjkn` beside the model switches the Kneser-Ney term on
     /// (docs/spec/decoder.md §3.3); one that does not match the model is an error too.
@@ -570,10 +586,10 @@ impl Lm {
     }
 
     fn load_full(path: &Path, classes: bool, kn: bool, tri: &[Profile], idx: Option<LmIdxFrom<'_>>) -> Result<Lm, LmError> {
-        let model = map_or_empty(path)?;
+        let model = staged_or_empty(path)?;
         let idx = match idx {
             None => None,
-            Some(LmIdxFrom::Image(b)) => Some(MappedBytes::Mem(b)),
+            Some(LmIdxFrom::Image(b)) => Some(StagedBytes::Mem(b)),
             Some(LmIdxFrom::File(f)) => Some(lmidx::open(f, model.len() as u64).map_err(LmError::Index)?),
             Some(LmIdxFrom::Beside) => {
                 let side = path.with_extension(lmidx::EXT);
@@ -584,17 +600,23 @@ impl Lm {
                 }
             }
         };
+        // Parse and seal (or drop on error) the main model and any index first so their staged fd/section handles are released before
+        // opening `classes.sjc`, while still checking `classes.sjc`'s open error before unpacking `lm_res` to preserve exact error precedence
+        // (e.g. 0-byte model + missing `classes.sjc` -> `LmError::Io`).
+        let lm_res = Lm::parse_staged_idx(model, idx);
         let mut lm = if classes {
-            let c = map_or_empty(&path.with_file_name("classes.sjc"))?;
-            Lm::parse_bytes_with_classes(model, c, idx)?
+            let c = staged_or_empty(&path.with_file_name("classes.sjc"))?;
+            let mut lm = lm_res?;
+            lm.add_classes_staged(c)?;
+            lm
         } else {
-            Lm::parse_bytes_idx(model, idx)?
+            lm_res?
         };
         if kn {
             if let Some(side) = beside(path, "kn.sjkn").map_err(|_| LmError::KnSide)? {
                 // SAFETY: same read-only mmap contract as the model and trigram tables; tools/kn_cont.py and install paths replace by rename.
-                let map = unsafe { Mapped::open(&side) }.map_err(|_| LmError::KnSide)?;
-                lm.add_kn_bytes(MappedBytes::Map(map))?;
+                let map = unsafe { StagedMapped::open(&side) }.map_err(|_| LmError::KnSide)?;
+                lm.add_kn_staged(StagedBytes::Staged(map))?;
             }
         }
         for &profile in tri {
@@ -603,8 +625,8 @@ impl Lm {
                 // SAFETY: nothing rewrites this file in place while an `Lm` has it mapped. The App's Resources and a user's data/lm are
                 // replaced only by rename (scripts/install-ime.sh, the installer, the Homebrew cask), and tools/build_trigram.py writes a
                 // temp file and renames it onto the target.
-                let map = unsafe { Mapped::open(&side) }.map_err(|_| LmError::TriTable)?;
-                lm.add_tri_bytes(profile, MappedBytes::Map(map))?;
+                let map = unsafe { StagedMapped::open(&side) }.map_err(|_| LmError::TriTable)?;
+                lm.add_tri_staged(profile, StagedBytes::Staged(map))?;
             }
         }
         Ok(lm)
@@ -615,39 +637,44 @@ impl Lm {
     /// header sum of N' between the largest N' and the sum of all N' over ids >= 2 (a correct file always is: the sum counts
     /// each variant class once). Turns the Kneser-Ney term on.
     pub fn add_kn(&mut self, side: &[u8]) -> Result<(), LmError> {
-        self.add_kn_bytes(MappedBytes::Mem(side.to_vec()))
+        self.add_kn_staged(StagedBytes::Mem(side.to_vec()))
     }
 
-    fn add_kn_bytes(&mut self, side: MappedBytes) -> Result<(), LmError> {
+    fn add_kn_staged(&mut self, side: StagedBytes) -> Result<(), LmError> {
         let bad = |_| LmError::KnSide;
-        let mut r = Rd(&side);
-        if r.take(8).map_err(bad)? != KN_MAGIC {
-            return Err(LmError::KnSide);
-        }
-        let v = r.u32().map_err(bad)? as usize;
-        let want: String = r.take(32).map_err(bad)?.iter().map(|b| format!("{b:02x}")).collect();
-        let (theta, beta, total) = (r.u32().map_err(bad)?, r.f64().map_err(bad)?, r.u64().map_err(bad)?);
-        let want_len = v.checked_mul(4).and_then(|n| KN_N.checked_add(n)).ok_or(LmError::KnSide)?;
-        if v != self.v || want != self.sha || !(0.0..=1.0).contains(&beta) || side.len() != want_len {
-            return Err(LmError::KnSide);
-        }
-        drop(r);
-        let kn = Kn { beta, theta, total, raw: side, hashed: OnceLock::new() };
-        let (mut max, mut sum) = (0u64, 0u128);
-        for id in 2..v {
-            let n = kn.np1(id);
-            max = max.max(n);
-            sum += n as u128;
-        }
-        if total == 0 || total < max || total as u128 > sum {
-            return Err(LmError::KnSide);
-        }
+        let (theta, beta, total) = {
+            let mut r = Rd(&side);
+            if r.take(8).map_err(bad)? != KN_MAGIC {
+                return Err(LmError::KnSide);
+            }
+            let v = r.u32().map_err(bad)? as usize;
+            let want: String = r.take(32).map_err(bad)?.iter().map(|b| format!("{b:02x}")).collect();
+            let (theta, beta, total) = (r.u32().map_err(bad)?, r.f64().map_err(bad)?, r.u64().map_err(bad)?);
+            let want_len = v.checked_mul(4).and_then(|n| KN_N.checked_add(n)).ok_or(LmError::KnSide)?;
+            if v != self.v || want != self.sha || !(0.0..=1.0).contains(&beta) || side.len() != want_len {
+                return Err(LmError::KnSide);
+            }
+            let (mut max, mut sum) = (0u64, 0u128);
+            for id in 2..v {
+                let n = le_u32(&side, KN_N + 4 * id) as u64 + 1;
+                max = max.max(n);
+                sum += n as u128;
+            }
+            if total == 0 || total < max || total as u128 > sum {
+                return Err(LmError::KnSide);
+            }
+            (theta, beta, total)
+        };
+        // Eagerly compute SHA-256 before `seal()` so `TinyLm::load_paired` -> `kn_sha256()` never re-faults `kn.sjkn`.
+        let sha = crate::eval::sha256(&side);
+        let sha8: String = sha[..4].iter().map(|b| format!("{b:02x}")).collect();
+        let kn = Kn { beta, theta, total, raw: side.seal(), hashed: (sha, sha8) };
         self.kn = Some(kn);
         Ok(())
     }
 
     /// The summary-line suffix `+kn:<side file sha8>:θ<θ>:β<β>` (same text as reference/proto/lm_eval.py) with the β `profile` scores
-    /// with (`kn_beta`); `None` when the Kneser-Ney term is off. The side file is hashed on the first call.
+    /// with (`kn_beta`); `None` when the Kneser-Ney term is off. The side file's hash is computed eagerly in `add_kn_staged` before `seal()`.
     pub fn kn_tag(&self, profile: Profile) -> Option<String> {
         let k = self.kn.as_ref()?;
         Some(format!("+kn:{}:θ{}:β{}", k.hashed().1, k.theta, fmt_g(kn_beta(k, Some(profile)))))
@@ -706,8 +733,8 @@ impl Lm {
                     Err(_) => Err(()),
                     Ok(_) => {
                         // SAFETY: same read-only mmap contract as `load_opts` (docs/spec/models.md §2.2).
-                        let map = unsafe { Mapped::open(path) }.map_err(|_| ())?;
-                        let tri = Tri::parse(MappedBytes::Map(map), self.v, &self.sha).map_err(|_| ())?;
+                        let map = unsafe { StagedMapped::open(path) }.map_err(|_| ())?;
+                        let tri = Tri::parse_staged(StagedBytes::Staged(map), self.v, &self.sha).map_err(|_| ())?;
                         Ok(Some(tri))
                     }
                 });
@@ -723,11 +750,11 @@ impl Lm {
     /// V, the hash of the model this `Lm` was parsed from, D, exact length, and all structural/value invariants.
     /// Turns the trigram level on for `profile` (the formal table is `trigram.sjt3`, the chat one `trigram-chat.sjt3`).
     pub fn add_tri_for(&mut self, profile: Profile, table: Vec<u8>) -> Result<(), LmError> {
-        self.add_tri_bytes(profile, MappedBytes::Mem(table))
+        self.add_tri_staged(profile, StagedBytes::Mem(table))
     }
 
-    fn add_tri_bytes(&mut self, profile: Profile, table: MappedBytes) -> Result<(), LmError> {
-        let t = TriSlot::Loaded(Some(Tri::parse(table, self.v, &self.sha)?));
+    fn add_tri_staged(&mut self, profile: Profile, table: StagedBytes) -> Result<(), LmError> {
+        let t = TriSlot::Loaded(Some(Tri::parse_staged(table, self.v, &self.sha)?));
         match profile {
             Profile::Chat => self.tri_chat = t,
             Profile::Formal => self.tri_formal = t,
@@ -798,80 +825,87 @@ impl Lm {
 
     /// Model bytes plus classes.sjc bytes: magic, the model's SHA-256, the vocabulary size and the exact length must match.
     pub fn parse_with_classes(model: &[u8], classes: &[u8]) -> Result<Lm, LmError> {
-        Lm::parse_bytes_with_classes(MappedBytes::Mem(model.to_vec()), MappedBytes::Mem(classes.to_vec()), None)
+        Lm::parse_staged_with_classes(StagedBytes::Mem(model.to_vec()), StagedBytes::Mem(classes.to_vec()))
     }
 
-    fn parse_bytes_with_classes(model: MappedBytes, classes: MappedBytes, idx: Option<MappedBytes>) -> Result<Lm, LmError> {
-        let mut lm = Lm::parse_bytes_idx(model, idx)?;
-        let total_len = classes.len();
-        let mut r = Rd(&classes);
-        if r.take(8)? != CLASS_MAGIC {
-            return Err(LmError::Format);
-        }
-        let want: String = r.take(32)?.iter().map(|b| format!("{b:02x}")).collect();
-        let (k, mu, v) = (r.u32()? as usize, r.f64()?, r.u32()? as usize);
-        if want != lm.sha || v != lm.v || !(0.0..=1.0).contains(&mu) {
-            return Err(LmError::Format);
-        }
-        let k3 = k.checked_add(3).ok_or(LmError::Format)?;
-        let cls_off = total_len - r.0.len();
-        let emit_off = cls_off.checked_add(v.checked_mul(2).ok_or(LmError::Format)?).ok_or(LmError::Format)?;
-        let pc_off = emit_off.checked_add(v.checked_mul(8).ok_or(LmError::Format)?).ok_or(LmError::Format)?;
-        let pc_len = k3.checked_mul(k3).ok_or(LmError::Format)?;
-        let want_len = pc_off.checked_add(pc_len.checked_mul(8).ok_or(LmError::Format)?).ok_or(LmError::Format)?;
-        if total_len != want_len {
-            return Err(LmError::Format);
-        }
-        drop(r);
-        let c = Classes { raw: classes, k3, mu, cls_off, emit_off, pc_off };
-        // The model hash binds the file to the model, not its numbers: a probability outside [0, 1] or a
-        // class id out of range is a malformed file, never a silently wrong ranking.
-        let prob_ok = |x: f64| (0.0..=1.0).contains(&x);
-        for id in 0..v {
-            let cid = c.cls(id);
-            if (cid != NO_CLASS && cid as usize >= k3) || !prob_ok(c.emit(id)) {
-                return Err(LmError::Format);
-            }
-        }
-        for j in 0..pc_len {
-            if !prob_ok(le_f64(&c.raw, c.pc_off + 8 * j)) {
-                return Err(LmError::Format);
-            }
-        }
-        lm.classes = Some(c);
+    fn parse_staged_with_classes(model: StagedBytes, classes: StagedBytes) -> Result<Lm, LmError> {
+        let mut lm = Lm::parse_staged(model)?;
+        lm.add_classes_staged(classes)?;
         Ok(lm)
+    }
+
+    fn add_classes_staged(&mut self, classes: StagedBytes) -> Result<(), LmError> {
+        let (k3, mu, cls_off, emit_off, pc_off) = {
+            let total_len = classes.len();
+            let mut r = Rd(&classes);
+            if r.take(8)? != CLASS_MAGIC {
+                return Err(LmError::Format);
+            }
+            let want: String = r.take(32)?.iter().map(|b| format!("{b:02x}")).collect();
+            let (k, mu, v) = (r.u32()? as usize, r.f64()?, r.u32()? as usize);
+            if want != self.sha || v != self.v || !(0.0..=1.0).contains(&mu) {
+                return Err(LmError::Format);
+            }
+            let k3 = k.checked_add(3).ok_or(LmError::Format)?;
+            let cls_off = total_len - r.0.len();
+            let emit_off = cls_off.checked_add(v.checked_mul(2).ok_or(LmError::Format)?).ok_or(LmError::Format)?;
+            let pc_off = emit_off.checked_add(v.checked_mul(8).ok_or(LmError::Format)?).ok_or(LmError::Format)?;
+            let pc_len = k3.checked_mul(k3).ok_or(LmError::Format)?;
+            let want_len = pc_off.checked_add(pc_len.checked_mul(8).ok_or(LmError::Format)?).ok_or(LmError::Format)?;
+            if total_len != want_len {
+                return Err(LmError::Format);
+            }
+            // The model hash binds the file to the model, not its numbers: a probability outside [0, 1] or a
+            // class id out of range is a malformed file, never a silently wrong ranking.
+            let prob_ok = |x: f64| (0.0..=1.0).contains(&x);
+            for id in 0..v {
+                let cid = le_u16(&classes, cls_off + 2 * id);
+                let emit = le_f64(&classes, emit_off + 8 * id);
+                if (cid != NO_CLASS && cid as usize >= k3) || !prob_ok(emit) {
+                    return Err(LmError::Format);
+                }
+            }
+            for j in 0..pc_len {
+                if !prob_ok(le_f64(&classes, pc_off + 8 * j)) {
+                    return Err(LmError::Format);
+                }
+            }
+            (k3, mu, cls_off, emit_off, pc_off)
+        };
+        self.classes = Some(Classes { raw: classes.seal(), k3, mu, cls_off, emit_off, pc_off });
+        Ok(())
     }
 
     /// Format in tools/build_lm.py. Beyond magic, sizes and trailing bytes, the invariants the lookups
     /// rely on (sorted vocab and entries, offsets in range, ids below V) are checked so no index can panic.
     pub fn parse(bytes: &[u8]) -> Result<Lm, LmError> {
-        Lm::parse_bytes(MappedBytes::Mem(bytes.to_vec()))
+        Lm::parse_staged(StagedBytes::Mem(bytes.to_vec()))
     }
 
-    fn parse_bytes(raw: MappedBytes) -> Result<Lm, LmError> {
-        Lm::parse_bytes_idx(raw, None)
+    fn parse_staged(raw: StagedBytes) -> Result<Lm, LmError> {
+        Lm::parse_staged_idx(raw, None)
     }
 
-    /// The model `model` with the index image `idx` (tests: the checks of `parse_bytes_idx` without files).
+    /// The model `model` with the index image `idx` (tests: the checks of `parse_staged_idx` without files).
     #[cfg(test)]
     pub(crate) fn parse_indexed(model: &[u8], idx: &[u8]) -> Result<Lm, LmError> {
-        Lm::parse_bytes_idx(MappedBytes::Mem(model.to_vec()), Some(MappedBytes::Mem(idx.to_vec())))
+        Lm::parse_staged_idx(StagedBytes::Mem(model.to_vec()), Some(StagedBytes::Mem(idx.to_vec())))
     }
 
-    /// `parse_bytes`, with the word offsets and the back-off weights read from the index bytes `idx` (docs/spec/models.md §2.4) when given,
+    /// `parse_staged`, with the word offsets and the back-off weights read from the index bytes `idx` (docs/spec/models.md §2.4) when given,
     /// instead of built. The walk is the same either way: every word's record and every context's entries are read and checked, and the
     /// offset or weight computed for each is pushed (no `idx`) or compared with the file's (`idx`). The order of the file's checks, each
     /// its own `LmIdxError`: (1) with the model's header read and its SHA-256 taken, the file's magic, version, model hash, V and the
     /// word-offset section's place and length (`lmidx::check_head`); (2) each of the V + 1 offsets, all of them before a word is read
     /// through the table; (3) with the model's context count read, C and the back-off section's place, length and padding, and the file's
-    /// end (`lmidx::check_back`); (4) each weight, by its bits. So the file only gives the two tables a place to live.
-    fn parse_bytes_idx(raw: MappedBytes, idx: Option<MappedBytes>) -> Result<Lm, LmError> {
+    /// end (`lmidx::check_back`); (4) each weight, by its bits. All validation and hashing run before `raw.seal()` and `idx.seal()`, so
+    /// post-verification PTEs drop immediately.
+    fn parse_staged_idx(raw: StagedBytes, idx: Option<StagedBytes>) -> Result<Lm, LmError> {
         let total_len = raw.len();
-        let idx = idx.map(Arc::new);
-        // The model's SHA-256: taken before the file's first check when there is an index (so a file of another model is named as that), at the end otherwise.
-        let mut sha = None;
-        let (v, n, eos_total, d, voff, uni_off, ctx_id_off, ctx_tot_off, off_off, c, nxt_off, cnt_off, e, back_at) = {
-            let mut r = Rd(&raw);
+        let (v, n, eos_total, d, built_voff, voff_at, uni_off, ctx_id_off, ctx_tot_off, off_off, c, nxt_off, cnt_off, e, built_back, back_at, sha) = {
+            let b: &[u8] = &raw;
+            let idx_b: Option<&[u8]> = idx.as_deref();
+            let mut r = Rd(b);
             if r.take(8)? != b"SJLM0001" {
                 return Err(LmError::Format);
             }
@@ -884,23 +918,25 @@ impl Lm {
             if v.checked_mul(10).is_none_or(|min| min > r.0.len()) {
                 return Err(LmError::Format);
             }
-            let voff_at = match &idx {
+            // The model's SHA-256: taken before the file's first check when there is an index (so a file of another model is named as that), at the end otherwise.
+            let mut sha_bytes = None;
+            let voff_at = match idx_b {
                 Some(x) => {
-                    let h = crate::eval::sha256(&raw);
+                    let h = crate::eval::sha256(b);
                     let at = lmidx::check_head(x, &h, v).map_err(LmError::Index)?;
-                    sha = Some(h);
+                    sha_bytes = Some(h);
                     Some(at)
                 }
                 None => None,
             };
-            let mut built = Vec::with_capacity(if idx.is_some() { 0 } else { v1 });
+            let mut built_voff = Vec::with_capacity(if idx_b.is_some() { 0 } else { v1 });
             // Offset `i` is `pos`: pushed, or compared with the file's.
             let mut offset = |i: usize, pos: usize| -> Result<(), LmError> {
                 let pos = u32::try_from(pos).map_err(|_| LmError::Format)?;
-                match (&idx, voff_at) {
+                match (idx_b, voff_at) {
                     (Some(x), Some(at)) if crate::le32(x, at + 4 * i) != pos => return Err(LmError::Index(LmIdxError::Voff)),
                     (Some(_), Some(_)) => {}
-                    _ => built.push(pos),
+                    _ => built_voff.push(pos),
                 }
                 Ok(())
             };
@@ -913,17 +949,17 @@ impl Lm {
             let uni_off = total_len - r.0.len();
             offset(v, uni_off)?;
             // All V + 1 offsets are the model's own from here on, whichever table holds them: `word` reads through it.
-            let voff = match (&idx, voff_at) {
-                (Some(x), Some(at)) => IdxTab::Mapped { img: x.clone(), off: at },
-                _ => IdxTab::Heap(built),
+            let voff_at_i = |i: usize| match (idx_b, voff_at) {
+                (Some(x), Some(at)) => crate::le32(x, at + 4 * i),
+                _ => built_voff[i],
             };
-            let word = |i: usize| &raw[voff.get(i) as usize + 2..voff.get(i + 1) as usize];
+            let word = |i: usize| &b[voff_at_i(i) as usize + 2..voff_at_i(i + 1) as usize];
             if word(0) != b"<s>" || word(1) != b"</s>" || (3..v).any(|i| word(i - 1) >= word(i)) {
                 return Err(LmError::Format);
             }
             r.take(v.checked_mul(8).ok_or(LmError::Format)?)?;
             let c = r.u32()? as usize;
-            let back_at = match &idx {
+            let back_at = match idx_b {
                 Some(x) => Some(lmidx::check_back(x, v, c).map_err(LmError::Index)?),
                 None => None,
             };
@@ -942,10 +978,58 @@ impl Lm {
             if !r.0.is_empty() {
                 return Err(LmError::Format);
             }
-            (v, n, eos_total, d, voff, uni_off, ctx_id_off, ctx_tot_off, off_off, c, nxt_off, cnt_off, e, back_at)
+            let vmax = v as u32;
+            let off_at = |i: usize| le_u32(b, off_off + 4 * i);
+            let ctx_id_at = |i: usize| le_u32(b, ctx_id_off + 4 * i);
+            let ctx_tot_at = |i: usize| le_u64(b, ctx_tot_off + 8 * i);
+            let nxt_at = |j: usize| le_u32(b, nxt_off + 4 * j);
+            let cnt_at = |j: usize| le_u32(b, cnt_off + 4 * j);
+            if off_at(0) != 0 || off_at(c) as usize != e {
+                return Err(LmError::Format);
+            }
+            let mut built_back = Vec::with_capacity(if back_at.is_some() { 0 } else { c });
+            for i in 0..c {
+                let cid = ctx_id_at(i);
+                let tot = ctx_tot_at(i);
+                let lo = off_at(i) as usize;
+                let hi = off_at(i + 1) as usize;
+                if cid >= vmax || (i > 0 && ctx_id_at(i - 1) >= cid) || tot == 0 || lo > hi || hi > e {
+                    return Err(LmError::Format);
+                }
+                // back(v): sum (count - D) in file order, then divide once.
+                let mut kept_sum = 0.0f64;
+                for j in lo..hi {
+                    let w = nxt_at(j);
+                    if w >= vmax || (j > lo && nxt_at(j - 1) >= w) {
+                        return Err(LmError::Format);
+                    }
+                    kept_sum += cnt_at(j) as f64 - d;
+                }
+                let back = 1.0 - kept_sum / (tot as f64);
+                match (idx_b, back_at) {
+                    // By the bits: the weight a lookup reads is the one this parse computes, on every platform that builds and reads the file.
+                    (Some(x), Some(at)) if crate::le64(x, at + 8 * i) != back.to_bits() => return Err(LmError::Index(LmIdxError::CtxBack)),
+                    (Some(_), Some(_)) => {}
+                    _ => built_back.push(back),
+                }
+            }
+            let sha = match sha_bytes {
+                Some(h) => h.iter().map(|byte| format!("{byte:02x}")).collect(),
+                None => crate::eval::sha256_hex(b),
+            };
+            (v, n, eos_total, d, built_voff, voff_at, uni_off, ctx_id_off, ctx_tot_off, off_off, c, nxt_off, cnt_off, e, built_back, back_at, sha)
         };
-        let mut lm = Lm {
-            raw,
+        let sealed_idx = idx.map(|x| Arc::new(x.seal()));
+        let voff = match (&sealed_idx, voff_at) {
+            (Some(img), Some(off)) => IdxTab::Mapped { img: img.clone(), off },
+            _ => IdxTab::Heap(built_voff),
+        };
+        let ctx_back = match (sealed_idx, back_at) {
+            (Some(img), Some(off)) => IdxTab::Mapped { img, off },
+            _ => IdxTab::Heap(built_back),
+        };
+        Ok(Lm {
+            raw: raw.seal(),
             n,
             d,
             p_eos: eos_total as f64 / n as f64,
@@ -959,65 +1043,18 @@ impl Lm {
             off_off,
             nxt_off,
             cnt_off,
-            ctx_back: IdxTab::Heap(Vec::new()),
+            ctx_back,
             classes: None,
-            sha: String::new(),
+            sha,
             kn: None,
             tri_formal: TriSlot::Loaded(None),
             tri_chat: TriSlot::Loaded(None),
-        };
-        let vmax = v as u32;
-        if lm.off(0) != 0 || lm.off(c) as usize != e {
-            return Err(LmError::Format);
-        }
-        let mut ctx_back = Vec::with_capacity(if back_at.is_some() { 0 } else { c });
-        for i in 0..c {
-            let cid = lm.ctx_id(i);
-            let tot = lm.ctx_tot(i);
-            let lo = lm.off(i) as usize;
-            let hi = lm.off(i + 1) as usize;
-            if cid >= vmax || (i > 0 && lm.ctx_id(i - 1) >= cid) || tot == 0 || lo > hi || hi > e {
-                return Err(LmError::Format);
-            }
-            // back(v): sum (count - D) in file order, then divide once.
-            let mut kept_sum = 0.0f64;
-            for j in lo..hi {
-                let w = lm.nxt(j);
-                if w >= vmax || (j > lo && lm.nxt(j - 1) >= w) {
-                    return Err(LmError::Format);
-                }
-                kept_sum += lm.cnt(j) as f64 - d;
-            }
-            let back = 1.0 - kept_sum / (tot as f64);
-            match (&idx, back_at) {
-                // By the bits: the weight a lookup reads is the one this parse computes, on every platform that builds and reads the file.
-                (Some(x), Some(at)) if crate::le64(x, at + 8 * i) != back.to_bits() => return Err(LmError::Index(LmIdxError::CtxBack)),
-                (Some(_), Some(_)) => {}
-                _ => ctx_back.push(back),
-            }
-        }
-        lm.ctx_back = match (idx, back_at) {
-            (Some(img), Some(off)) => IdxTab::Mapped { img, off },
-            _ => IdxTab::Heap(ctx_back),
-        };
-        lm.sha = match sha {
-            Some(h) => h.iter().map(|b| format!("{b:02x}")).collect(),
-            None => crate::eval::sha256_hex(&lm.raw),
-        };
-        Ok(lm)
+        })
     }
 
     #[inline]
     fn uni(&self, i: usize) -> u64 {
         le_u64(&self.raw, self.uni_off + 8 * i)
-    }
-    #[inline]
-    fn ctx_id(&self, i: usize) -> u32 {
-        le_u32(&self.raw, self.ctx_id_off + 4 * i)
-    }
-    #[inline]
-    fn ctx_tot(&self, i: usize) -> u64 {
-        le_u64(&self.raw, self.ctx_tot_off + 8 * i)
     }
     #[inline]
     fn off(&self, i: usize) -> u32 {
@@ -1858,16 +1895,19 @@ impl CappedCore {
         if matches!(self.ents, CappedEnts::Mapped { .. }) { "mmap" } else { "text" }
     }
 
-    /// The capped core over the two tables of a `predidx-core.sjpi` that `predidx::load` has checked against `base` (the lexicon's core
-    /// view) and bound to `lm`: `ents` its capped entries, `overlay_bits` its overlay bits. Every other field is what `with_word_masks` gives
-    /// the engine's capped core: no pack row, no unseen ceiling, the model's identity, and the demotion table resolved here, at run time, on
-    /// the mapped entries (the file does not depend on demote.tsv).
-    pub(crate) fn from_mapped(base: &Lexicon, ents: CappedEnts, overlay_bits: Vec<u64>, lm: &Lm, demote: Option<&Demote>) -> CappedCore {
+    /// Resolves `demote` over borrowed little-endian `capped_ents` bytes (before `predidx-core.sjpi` is sealed).
+    pub(crate) fn resolve_demote_le(base: &Lexicon, ents: &[[u8; CAPPED_ENT_BYTES]], demote: Option<&Demote>) -> (Vec<(usize, f64)>, Vec<bool>) {
         assert!(!base.has_layer() && ents.len() == base.core_ents(), "the capped core is the lexicon's core view's");
-        let (deltas, found) = match demote {
-            Some(d) => d.resolve(base, |p| { let e = ents.get(p); base.str_at(e.off, e.len) }, 0..ents.len(), false),
+        match demote {
+            Some(d) => d.resolve(base, |p| { let e = capped_ent_from_le(&ents[p]); base.str_at(e.off, e.len) }, 0..ents.len(), false),
             None => (Vec::new(), Vec::new()),
-        };
+        }
+    }
+
+    /// The capped core over the two tables of a `predidx-core.sjpi` that `predidx::load` / `predidx::open` has checked against `base`
+    /// (the lexicon's core view) and bound to `lm`, with `deltas`/`found` already resolved before `seal()`.
+    pub(crate) fn from_mapped_resolved(base: &Lexicon, ents: CappedEnts, overlay_bits: Vec<u64>, deltas: Vec<(usize, f64)>, found: Vec<bool>, lm: &Lm) -> CappedCore {
+        assert!(!base.has_layer() && ents.len() == base.core_ents(), "the capped core is the lexicon's core view's");
         CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents, deltas, found, overlay_bits, pack_bits: Vec::new(), packs: Vec::new(), unseen_ceil: None, ceil_bits: Vec::new(), built_for: lm.identity() }
     }
 

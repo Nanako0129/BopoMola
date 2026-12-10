@@ -1701,6 +1701,7 @@ mod win_impl {
                 loaded_packs_mask: 0x1F,
                 app_chat_state: APP_CHAT_CHAT,
                 update_avail: (2, 1, 0),
+                candidate_size: 0,
             };
             let entries = build_menu_spec(
                 &cfg,
@@ -1814,6 +1815,7 @@ mod tests {
             loaded_packs_mask: 0,
             app_chat_state: APP_CHAT_FORMAL,
             update_avail: (0, 0, 0),
+            candidate_size: 0,
         }
     }
 
