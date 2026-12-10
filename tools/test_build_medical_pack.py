@@ -750,6 +750,9 @@ class CandidatesAndFilters(unittest.TestCase):
         self.assertEqual(T.map_tfda_split("塩酸假麻黃生僉"), "鹽酸假麻黃鹼")   # the whole-string pair wins over 生僉 alone (no 塩 writing kept)
         self.assertEqual(T.map_tfda_split("硫酸假麻黃生僉"), "硫酸假麻黃鹼")
         self.assertIn("口普", pending)
+        self.assertIn("口井", pending)
+        self.assertEqual(T.map_tfda_split("吡口井醯胺"), "吡口井醯胺")
+        self.assertEqual(T.map_tfda_split("鹽酸氯苯吡口井"), "鹽酸氯苯吡口井")
         cands, st, _ = self.read("秋水仙生僉\ttfda\n秋水仙生僉\tforum\n異菸生僉醯月井\ttfda\n氯化口普脂膽生僉\ttfda\n")
         self.assertEqual(cands["秋水仙鹼"], {"tfda"})
         self.assertEqual(cands["秋水仙生僉"], {"forum"})                         # other sources are not mapped
