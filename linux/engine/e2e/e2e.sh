@@ -1,7 +1,8 @@
 #!/bin/bash
-# Headless IBus E2E for bopomola-engine (docs/spec/linux.md §6): a private D-Bus session and a private ibus-daemon on a socket in a
-# fresh temp folder; the component XML points at the given engine binary; nothing of the desktop's IBus is touched.
-# usage: linux/engine/e2e/e2e.sh <path to bopomola-engine> [repo root holding data/]
+# Headless IBus E2E for bopomola-engine (docs/spec/linux.md §6): a private D-Bus session and two private ibus-daemons (A, and B
+# for the second-engine check) on sockets in a fresh temp folder, sharing one XDG_DATA_HOME; the component XML points at the
+# given engine binary; nothing of the desktop's IBus is touched.
+# usage: linux/engine/e2e/e2e.sh <path to bopomola-engine built with --features dev> [repo root holding data/]
 # Needs: ibus (ibus-daemon), dbus-run-session, python3 with gi and IBus 1.0 typelib. Exit 0 only when every check passes.
 set -euo pipefail
 ENGINE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -16,17 +17,23 @@ cat >| "$T/inner.sh" <<'EOF'
 set -euo pipefail
 ibus-daemon --single --panel=disable --config=disable --cache=none --address="$IBUS_ADDRESS" 2>> "$T/daemon.err" &
 DAEMON=$!
-cleanup() { kill "$DAEMON" 2>/dev/null || true; wait "$DAEMON" 2>/dev/null || true; }
+# ibus-daemon refuses to start when IBUS_ADDRESS already reaches a daemon: B gets its own address in its environment.
+IBUS_ADDRESS="$IBUS_ADDRESS2" ibus-daemon --single --panel=disable --config=disable --cache=none --address="$IBUS_ADDRESS2" 2>> "$T/daemon2.err" &
+DAEMON2=$!
+cleanup() { kill "$DAEMON" "$DAEMON2" 2>/dev/null || true; wait "$DAEMON" "$DAEMON2" 2>/dev/null || true; }
 trap cleanup EXIT
-for _ in $(seq 1 100); do [ -S "${IBUS_ADDRESS#unix:path=}" ] && break; sleep 0.1; done
-python3 "$HERE/ibus_e2e.py"
+for _ in $(seq 1 100); do [ -S "${IBUS_ADDRESS#unix:path=}" ] && [ -S "${IBUS_ADDRESS2#unix:path=}" ] && break; sleep 0.1; done
+DAEMON_PID=$DAEMON python3 "$HERE/ibus_e2e.py"
 EOF
-export IBUS_ADDRESS="unix:path=$T/ibus.sock" IBUS_COMPONENT_PATH="$T/component" BOPOMOLA_DATA="$ROOT" HERE T
+export IBUS_ADDRESS="unix:path=$T/ibus.sock" IBUS_ADDRESS2="unix:path=$T/ibus2.sock" IBUS_COMPONENT_PATH="$T/component" BOPOMOLA_DATA="$ROOT" HERE T
 export XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_CACHE_HOME="$T/cache"
 rc=0
 dbus-run-session -- bash "$T/inner.sh" || rc=$?
-[ ! -e "$T/data/bopomola" ] || { echo "FAIL learning folder created"; rc=1; }
-# A malformed IBus value shows up only as a CRITICAL in the daemon's stderr (the test still passes): count it as a failure.
-if grep -q CRITICAL "$T/daemon.err" 2>/dev/null; then echo "FAIL ibus-daemon CRITICAL:"; grep CRITICAL "$T/daemon.err" | sort | uniq -c | head -5; rc=1; fi
+# A malformed IBus value shows up only as a CRITICAL in a daemon's stderr (the test still passes): count it as a failure.
+for e in "$T/daemon.err" "$T/daemon2.err"; do
+  if grep -q CRITICAL "$e" 2>/dev/null; then echo "FAIL ibus-daemon CRITICAL:"; grep CRITICAL "$e" | sort | uniq -c | head -5; rc=1; fi
+done
+# R2: the engine's stderr (it shares the daemons') holds only fixed English lines, never typed text.
+if grep -q -e '測' -e '試' -e '你' -e '電' "$T/daemon.err" "$T/daemon2.err" 2>/dev/null; then echo "FAIL typed text in stderr"; rc=1; fi
 rm -rf "$T"
 exit "$rc"

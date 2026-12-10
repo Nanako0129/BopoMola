@@ -274,8 +274,10 @@ jobs:
       - name: Tests (debug, bopomola-engine)
         run: cargo test --locked -p bopomola-engine
 
-      - name: Build (release, bopomola-engine)
-        run: cargo build --release --locked -p bopomola-engine
+      # The E2E runs the binary from target/, owned by the runner and outside the installed path: a development build
+      # (--features dev: the supervisor execs /proc/self/exe, BOPOMOLA_DATA is read). The tests above build the production cfg.
+      - name: Build (release, bopomola-engine, dev feature)
+        run: cargo build --release --locked -p bopomola-engine --features dev
 
       - name: Headless IBus E2E
         run: linux/engine/e2e/e2e.sh target/release/bopomola-engine

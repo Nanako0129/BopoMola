@@ -1,17 +1,23 @@
-//! The IBus entry (LINUX-C1 §2.2 items 3-4; docs/spec/linux.md §2): `bopomola-engine --ibus` is started by ibus-daemon from the
-//! component's `<exec>`, connects to the IBus bus (`IBUS_ADDRESS`, else `ibus address`), owns `org.freedesktop.IBus.Bopomola` and
-//! serves `org.freedesktop.IBus.Factory`; each `CreateEngine` adds one `org.freedesktop.IBus.Engine` object. Keys go to the shared
-//! `engine.rs` (the Windows host's state machine) and its `Out` becomes preedit, lookup table and commit signals; the entry computes
-//! nothing itself. Learning stays off in this slice (LINUX-C1 §2.2 item 8): every key carries `LearnAuth { write: false, read: false }`
-//! and no learning folder is opened. R2: no typed text, candidate or key reaches stderr, a log or an error.
+//! The IBus entry (LINUX-C1 §2.2 items 3-4, LINUX-C2S; docs/spec/linux.md §2): the worker `bopomola-engine --ibus-worker`, run
+//! by the supervisor (`--ibus`, started by ibus-daemon from the component's `<exec>`), connects to the IBus bus (`IBUS_ADDRESS`
+//! only), owns `org.freedesktop.IBus.Bopomola` and serves `org.freedesktop.IBus.Factory`; each `CreateEngine` adds one
+//! `org.freedesktop.IBus.Engine` object. Keys go to the shared `engine.rs` (the Windows host's state machine) and its `Out` becomes
+//! preedit, lookup table and commit signals; the entry computes nothing itself. Every call that may learn takes its `LearnAuth` from
+//! the object's privacy gate at that moment (`privacy`, LINUX-C2S §2.1); learning opens under the cross-session lock (`learnlock`,
+//! §2.2); the settings file is watched and hot-reloaded (§2.3). A worker the supervisor restarted retries re-selecting the engine
+//! for up to 5 s until ibus-daemon creates an engine object again (§2.4 item 1, `SET_GLOBAL_ENGINE_ON_RESTART`), logging one
+//! token line per round to stderr and the journal. R2: no typed text, candidate or key reaches stderr, a log or an error.
 
 use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
+use bopomola_engine::privacy::Gate;
+use bopomola_engine::watchdog::{self, Busy};
 use bopomola_engine::{config, ibus_types as t, keys};
 use shanjie_win_proto::{Key, Out};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{interface, ObjectServer};
@@ -23,18 +29,39 @@ const ENGINE_NAME: &str = "bopomola";
 const CONN: u64 = 1;
 static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
 
-/// The folder holding `data/` (lexicon, packs, lm): `BOPOMOLA_DATA` for development, else the installed `/usr/share/bopomola`.
+/// `FocusId` (LINUX-C2S §2.1 item 4, probe P2). Stays false: with it true ibus-daemon serves every input context with one engine
+/// object (so the per-object privacy state would be shared) and calls `FocusInId` instead of `FocusIn`. The X11 program-name
+/// gate needs per-context state first (follow-up slice LINUX-C2S2); this slice does no name matching.
+const FOCUS_ID: bool = false;
+
+/// Re-select the engine after a restart (LINUX-C2S §2.4 item 1): ibus-daemon does not recreate the engine objects for a new
+/// Factory by itself (probe P1). A restarted worker (`--restarted`; never on the first start), on its own thread so the Factory
+/// keeps being served, checks at 0, 0.25, 0.5, 1, 2, 3, 4 and 5 s after joining the bus until our Factory has received a
+/// `CreateEngine`: it reads `GlobalEngine` and calls `SetGlobalEngine("bopomola")` only when it is unset; `bopomola` (the dead
+/// engine not yet dropped) or unreadable skips the round, another name stops for good (`ibus_types::reselect_rounds`). Retried
+/// because one call was missed on IBus 1.5.35 (revised 2026-12-10). Each call waits at most `RESELECT_CALL_TIMEOUT`; each round
+/// writes one token line to stderr and to the journal (`bopomola-engine`).
+const SET_GLOBAL_ENGINE_ON_RESTART: bool = true;
+const RESELECT_CALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// Set by the Factory's first successful `CreateEngine`: the daemon has a live engine object of this worker.
+static CREATED: AtomicBool = AtomicBool::new(false);
+/// journald's native socket; fixed, never from the environment (ibus-daemon starts components with stderr on /dev/null).
+#[cfg(target_os = "linux")]
+const JOURNAL_SOCKET: &str = "/run/systemd/journal/socket";
+
+/// The folder holding `data/` (lexicon, packs, lm): the installed `/usr/share/bopomola`; a development build reads
+/// `BOPOMOLA_DATA` first.
 fn data_root() -> PathBuf {
-    std::env::var_os("BOPOMOLA_DATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/usr/share/bopomola"))
+    #[cfg(feature = "dev")]
+    if let Some(d) = std::env::var_os("BOPOMOLA_DATA") {
+        return PathBuf::from(d);
+    }
+    PathBuf::from("/usr/share/bopomola")
 }
 
+/// Only the environment: the supervisor cleared `PATH`, so there is no `ibus address` fallback.
 fn ibus_address() -> Option<String> {
-    if let Some(a) = std::env::var_os("IBUS_ADDRESS").and_then(|a| a.into_string().ok()).filter(|a| !a.is_empty()) {
-        return Some(a);
-    }
-    let out = std::process::Command::new("ibus").arg("address").output().ok()?;
-    let a = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (out.status.success() && !a.is_empty() && a != "(null)").then_some(a)
+    std::env::var_os("IBUS_ADDRESS").and_then(|a| a.into_string().ok()).filter(|a| !a.is_empty())
 }
 
 fn policy() -> ClientPolicy {
@@ -42,29 +69,136 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-const NO_LEARNING: LearnAuth = LearnAuth { write: false, read: false };
-
-pub fn run() {
-    let Some(addr) = ibus_address() else {
-        eprintln!("bopomola-engine: no IBus address (IBUS_ADDRESS unset and `ibus address` failed)");
-        std::process::exit(3);
+/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3).
+fn load_and_install() {
+    // Mac rules with the McBopomofo punctuation layout unless the file says otherwise; `engine::load_with_settings` adds the
+    // Linux punctuation table (the Windows one).
+    let (s, stamp) = config::load();
+    let dir = data_root();
+    let Some(e) = engine::load_with_settings(&dir, &s) else {
+        eprintln!("bopomola-engine: model load failed");
+        std::process::exit(5);
     };
+    let Some(e) = engine::warmed_with_settings(&dir, &s, e) else {
+        eprintln!("bopomola-engine: warm-up failed");
+        std::process::exit(5);
+    };
+    // The process's sole `ShanjieShared`, for rebuilds on hot reload (held by the watcher thread), taken before install.
+    // SAFETY: `e` is live and not yet shared with any other thread.
+    let shared = unsafe { engine::share(e) };
+    let learning = open_learning(e);
+    engine::install_with_learning(e, &s, learning);
+    if let Some(path) = config::path() {
+        let _ = std::thread::Builder::new().spawn(move || {
+            crate::guard::run((), || {
+                let mut r = crate::reloader::Reloader::new(dir, shared, s);
+                bopomola_engine::reload::watch(&path, stamp, |next| {
+                    r.apply(next);
+                })
+            })
+        });
+    }
+}
+
+/// The learning folder opened on the not-yet-installed engine, or `None` (no store: learning in memory only).
+#[cfg(target_os = "linux")]
+fn open_learning(e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::CString> {
+    use bopomola_engine::learnlock;
+    let xdg = std::env::var_os("XDG_DATA_HOME");
+    let home = std::env::var_os("HOME");
+    match learnlock::acquire(xdg.as_deref(), home.as_deref()) {
+        // SAFETY: `e` is warmed and not yet exposed to any client thread.
+        Ok(dir) => unsafe { engine::open_learning_raw(e, &dir) },
+        Err(f) => {
+            eprintln!("{}", learnlock::message(&f));
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_learning(_e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::CString> {
+    None
+}
+
+const IBUS: &str = "org.freedesktop.IBus";
+const IBUS_PATH: &str = "/org/freedesktop/IBus";
+
+/// One method call to ibus-daemon, waiting at most `RESELECT_CALL_TIMEOUT` (`None` on timeout). zbus has only a per-connection
+/// timeout, which would also bound joining the bus, so the call runs on a helper thread; a late reply is dropped with it.
+fn call_with_timeout(
+    conn: &zbus::blocking::Connection,
+    call: impl FnOnce(&zbus::blocking::Connection) -> zbus::Result<zbus::Message> + Send + 'static,
+) -> Option<zbus::Result<zbus::Message>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let conn = conn.clone();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(call(&conn));
+        })
+        .ok()?;
+    rx.recv_timeout(RESELECT_CALL_TIMEOUT).ok()
+}
+
+fn read_global_engine(conn: &zbus::blocking::Connection) -> t::Seen {
+    let global = match call_with_timeout(conn, |c| c.call_method(Some(IBUS), IBUS_PATH, Some("org.freedesktop.DBus.Properties"), "Get", &(IBUS, "GlobalEngine"))) {
+        Some(Ok(m)) => match m.body().deserialize::<zbus::zvariant::OwnedValue>() {
+            Ok(v) => t::global_engine(Ok(&v)),
+            Err(_) => t::GlobalEngine::Unknown,
+        },
+        Some(Err(zbus::Error::MethodError(_, msg, _))) => t::global_engine(Err(msg.as_deref())),
+        Some(Err(_)) | None => t::GlobalEngine::Unknown,
+    };
+    t::Seen::of(&global, ENGINE_NAME)
+}
+
+fn set_global_engine(conn: &zbus::blocking::Connection) -> t::CallOutcome {
+    match call_with_timeout(conn, |c| c.call_method(Some(IBUS), IBUS_PATH, Some(IBUS), "SetGlobalEngine", &(ENGINE_NAME,))) {
+        Some(Ok(_)) => t::CallOutcome::Ok,
+        Some(Err(zbus::Error::MethodError(name, _, _))) => t::CallOutcome::Err(name.as_str().to_string()),
+        Some(Err(_)) => t::CallOutcome::Err("failed".into()),
+        None => t::CallOutcome::Err("timeout".into()),
+    }
+}
+
+/// The round's line to stderr (on /dev/null under ibus-daemon) and, as one non-blocking datagram, to the journal; a missing
+/// socket or a failed send is skipped.
+fn record(line: String) {
+    eprintln!("{line}");
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
+        if s.set_nonblocking(true).is_ok() {
+            let _ = s.send_to(t::journal_datagram(&line).as_bytes(), JOURNAL_SOCKET);
+        }
+    }
+}
+
+/// The retried reselection (`SET_GLOBAL_ENGINE_ON_RESTART`), timed from `joined`.
+fn reselect_after_restart(conn: &zbus::blocking::Connection, joined: Instant) {
+    t::reselect_rounds(
+        |at| match t::reselect_wait(at, joined.elapsed()) {
+            Some(d) => {
+                std::thread::sleep(d);
+                true
+            }
+            None => false,
+        },
+        || CREATED.load(Ordering::Acquire),
+        || read_global_engine(conn),
+        || set_global_engine(conn),
+        record,
+    );
+}
+
+/// The worker's whole life; `restarted`: started again by the supervisor after an abnormal exit.
+pub fn run(restarted: bool) -> i32 {
+    let Some(addr) = ibus_address() else {
+        eprintln!("bopomola-engine: no IBUS_ADDRESS");
+        return 3;
+    };
+    watchdog::spawn();
     // Models load off the bus thread: until `engine::ready()`, keys pass through to the app (the host's NotReady).
-    std::thread::spawn(|| {
-        // Read once (LINUX-C1 §2.2 item 5): Mac rules with the McBopomofo punctuation layout unless the file says otherwise;
-        // `engine::load_with_settings` adds the Linux punctuation table (the Windows one).
-        let s = config::load();
-        let dir = data_root();
-        let Some(e) = engine::load_with_settings(&dir, &s) else {
-            eprintln!("bopomola-engine: model load failed");
-            std::process::exit(5);
-        };
-        let Some(e) = engine::warmed_with_settings(&dir, &s, e) else {
-            eprintln!("bopomola-engine: warm-up failed");
-            std::process::exit(5);
-        };
-        engine::install_with_learning(e, &s, None);
-    });
+    std::thread::spawn(load_and_install);
     let conn = zbus::blocking::connection::Builder::address(addr.as_str())
         .and_then(|b| b.serve_at(FACTORY_PATH, Factory))
         .and_then(|b| b.name(BUS_NAME))
@@ -73,13 +207,18 @@ pub fn run() {
         Ok(c) => c,
         Err(_) => {
             eprintln!("bopomola-engine: cannot join the IBus bus");
-            std::process::exit(4);
+            return 4;
         }
     };
-    // The stream ends when the bus connection closes (ibus-daemon exited or restarted): the engine goes with it, and a restarted
-    // daemon starts a new one from the component's <exec>.
+    if SET_GLOBAL_ENGINE_ON_RESTART && restarted {
+        let joined = Instant::now();
+        let c = conn.clone();
+        let _ = std::thread::Builder::new().spawn(move || crate::guard::run((), || reselect_after_restart(&c, joined)));
+    }
+    // The stream ends when the bus connection closes (ibus-daemon exited or restarted): the worker exits 0, the supervisor goes
+    // with it, and a restarted daemon starts a new one from the component's <exec>.
     for _ in zbus::blocking::MessageIterator::from(&conn) {}
-    std::process::exit(0);
+    0
 }
 
 struct Factory;
@@ -87,13 +226,15 @@ struct Factory;
 #[interface(name = "org.freedesktop.IBus.Factory")]
 impl Factory {
     async fn create_engine(&self, name: &str, #[zbus(object_server)] server: &ObjectServer) -> zbus::fdo::Result<OwnedObjectPath> {
+        let _busy = Busy::enter();
         if name != ENGINE_NAME {
             return Err(zbus::fdo::Error::InvalidArgs("unknown engine".into()));
         }
         let id = NEXT_ENGINE.fetch_add(1, Ordering::Relaxed);
         let path = OwnedObjectPath::try_from(format!("/org/freedesktop/IBus/Engine/{id}")).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0) }).await?;
+        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0), gate: Gate::default(), composing: false }).await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
+        CREATED.store(true, Ordering::Release);
         Ok(path)
     }
 }
@@ -106,6 +247,7 @@ struct Service {
 #[interface(name = "org.freedesktop.IBus.Service")]
 impl Service {
     async fn destroy(&self, #[zbus(object_server)] server: &ObjectServer, #[zbus(header)] hdr: zbus::message::Header<'_>) {
+        let _busy = Busy::enter();
         engine::release(self.owner);
         if let Some(path) = hdr.path().map(|p| p.to_owned()) {
             let _ = server.remove::<Engine, _>(&path).await;
@@ -120,8 +262,12 @@ struct Engine {
     window_open: bool,
     /// Orientation of the currently open candidate window (`candidate_vertical != 0`): vertical scrolls with Up/Down, horizontal with Left/Right.
     window_vertical: bool,
-    /// `ContentType` (purpose, hints): stored only; the privacy gate is LINUX-C2.
+    /// `ContentType` (purpose, hints) as last written.
     content_type: (u32, u32),
+    /// The privacy gate: the level of `content_type` (and of the program name), and the composition's sticky privacy.
+    gate: Gate,
+    /// A composition is open: the core's last answered preedit was not empty and it has not been dropped since.
+    composing: bool,
 }
 
 impl Engine {
@@ -147,10 +293,31 @@ impl Engine {
         }
     }
 
+    /// The learning authority for one call into the core, sampled from the gate now (never cached).
+    fn auth(&mut self) -> LearnAuth {
+        let (write, read) = self.gate.sample();
+        LearnAuth { write, read }
+    }
+
+    /// Drops the composition without committing it (into `PasswordOrPin`, or `Reset`): releases the core's state, hides the
+    /// candidate window and clears the shown preedit.
+    async fn drop_composition(&mut self, em: &SignalEmitter<'_>) {
+        engine::release(self.owner);
+        self.gate.composition_ended();
+        self.composing = false;
+        self.window_open = false;
+        let _ = Engine::hide_lookup_table(em).await;
+        let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
+    }
+
     async fn answer(&mut self, em: &SignalEmitter<'_>, a: Answer) -> bool {
         match a {
             Answer::Out(o) => {
                 self.apply(em, &o).await;
+                self.composing = !o.preedit.is_empty();
+                if o.preedit.is_empty() {
+                    self.gate.composition_ended();
+                }
                 o.handled
             }
             // Not loaded yet, or the engine lock is busy: the key goes to the app.
@@ -162,35 +329,50 @@ impl Engine {
 #[interface(name = "org.freedesktop.IBus.Engine")]
 impl Engine {
     async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
+        let _busy = Busy::enter();
+        // PasswordOrPin: every key goes to the app untouched; the core never sees it.
+        if self.gate.passthrough() {
+            return false;
+        }
         let Some(k) = keys::map_key(keyval, keycode, state, self.window_open) else {
             return false;
         };
-        let a = engine::key_with_context_and_auth(self.owner, k, policy(), &[], NO_LEARNING);
+        let auth = self.auth();
+        let a = engine::key_with_context_and_auth(self.owner, k, policy(), &[], auth);
         self.answer(&em, a).await
     }
 
     async fn candidate_clicked(&mut self, index: u32, _button: u32, _state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
-        let a = engine::pick_with_auth(self.owner, index, NO_LEARNING);
+        let _busy = Busy::enter();
+        if self.gate.passthrough() {
+            return;
+        }
+        let auth = self.auth();
+        let a = engine::pick_with_auth(self.owner, index, auth);
         let _ = self.answer(&em, a).await;
     }
 
     async fn focus_in(&mut self) {}
     async fn focus_out(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        let _busy = Busy::enter();
         // IBus commits the shown preedit itself (PREEDIT_COMMIT); the engine only clears its state.
         engine::release(self.owner);
+        self.gate.composition_ended();
+        self.composing = false;
         self.window_open = false;
         let _ = Engine::hide_lookup_table(&em).await;
     }
-    async fn focus_in_id(&mut self, _object_path: &str, _client: &str) {}
+    /// Called instead of `FocusIn` only when `FocusId` is true (never in this slice). `client` is not read.
+    async fn focus_in_id(&mut self, _object_path: &str, _client: &str) {
+        self.focus_in().await;
+    }
     async fn focus_out_id(&mut self, _object_path: &str, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         self.focus_out(em).await;
     }
     async fn reset(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
-        engine::release(self.owner);
-        self.window_open = false;
-        let _ = Engine::hide_lookup_table(&em).await;
+        let _busy = Busy::enter();
         // Clear any shown preedit immediately (PREEDIT_COMMIT only covers focus_out, not Reset).
-        let _ = Engine::update_preedit_text(&em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
+        self.drop_composition(&em).await;
     }
     async fn enable(&mut self) {}
     async fn disable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
@@ -203,16 +385,20 @@ impl Engine {
     async fn page_up(&mut self) {}
     async fn page_down(&mut self) {}
     async fn cursor_up(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
-        if self.window_open {
+        let _busy = Busy::enter();
+        if self.window_open && !self.gate.passthrough() {
             let kind = if self.window_vertical { keys::KIND_UP } else { keys::KIND_LEFT };
-            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], NO_LEARNING);
+            let auth = self.auth();
+            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], auth);
             let _ = self.answer(&em, a).await;
         }
     }
     async fn cursor_down(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
-        if self.window_open {
+        let _busy = Busy::enter();
+        if self.window_open && !self.gate.passthrough() {
             let kind = if self.window_vertical { keys::KIND_DOWN } else { keys::KIND_RIGHT };
-            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], NO_LEARNING);
+            let auth = self.auth();
+            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], auth);
             let _ = self.answer(&em, a).await;
         }
     }
@@ -224,14 +410,20 @@ impl Engine {
     fn content_type(&self) -> (u32, u32) {
         self.content_type
     }
+    /// Reclassifies (LINUX-C2S §2.1). Entering `PasswordOrPin` mid-composition drops the composition without committing it, so
+    /// no Chinese reaches a password field.
     #[zbus(property)]
-    fn set_content_type(&mut self, v: (u32, u32)) {
+    async fn set_content_type(&mut self, v: (u32, u32), #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        let _busy = Busy::enter();
         self.content_type = v;
+        if self.gate.set_content_type(v.0, v.1, self.composing) {
+            self.drop_composition(&em).await;
+        }
     }
-    /// False: ibus-daemon then uses FocusIn/FocusOut.
+    /// False: ibus-daemon uses FocusIn/FocusOut and one engine object per input context (`FOCUS_ID`).
     #[zbus(property)]
     fn focus_id(&self) -> bool {
-        false
+        FOCUS_ID
     }
     #[zbus(property)]
     fn active_surrounding_text(&self) -> bool {
