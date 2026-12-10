@@ -242,8 +242,10 @@ private:
                 bopomola_out_candidate(out, i, &p, &len);
                 list->append(std::make_unique<Candidate>(this, static_cast<uint32_t>(i), std::string(reinterpret_cast<const char *>(p), len)));
             }
-            // -1: no highlight (the passive row).
-            list->setCursorIndex(selected);
+            // -1: no highlight (the passive row). setGlobalCursorIndex, not setCursorIndex: it exists since fcitx5 5.0 (Ubuntu 22.04 ships
+            // 5.0.14, Debian 12 5.0.21, neither has setCursorIndex), and it takes a negative index as "no cursor", while setCursorIndex
+            // throws std::invalid_argument on -1. The list is one page (page size n), so the global index is the index on the page.
+            list->setGlobalCursorIndex(selected);
             panel.setCandidateList(std::move(list));
         }
         ic->updatePreedit();
