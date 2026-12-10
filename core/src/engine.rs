@@ -3572,7 +3572,7 @@ impl Engine {
         self.handled().map(Some)
     }
 
-    /// The full-width state (docs/spec/keys-and-composition.md §4.1.2; default off): the shell sets it when it takes an owner over, and reads it back (`full_width`) after a key because
+    /// The full-width state (docs/spec/keys-and-composition.md §4.1.2; default off): the shell sets it before every key, and reads it back (`full_width`) after the key because
     /// `Shift+Space` toggles it under key scheme 2. It changes keys only under key scheme 2. The next key reads it; nothing shown changes, so the snapshot equals the output before the call.
     pub fn set_full_width(&mut self, on: bool) -> Result<Output, EngineError> {
         // The Linux engine calls this before every key with the state it holds, so only a change clears the short-word mark (`setting_changed`).

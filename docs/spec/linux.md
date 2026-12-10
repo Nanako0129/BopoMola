@@ -40,7 +40,7 @@
   - 注音排列是實體鍵位：字元鍵取 **evdev 鍵碼**對應的美式鍵帽（不按 Shift 的字元），不看 keysym，所以 XKB 用 Dvorak 或其他排列時注音鍵位不變。
   - 特殊鍵（空白、Enter、數字鍵盤 Enter、Backspace、Delete、Esc、方向鍵、Home、End、Tab、Shift+Tab）看 keysym；Page Up／Page Down 只在候選窗開著時給核心。
   - 修飾鍵：Shift → `MOD_SHIFT`、Control → `MOD_CONTROL`、Caps Lock → `MOD_CAPS`；Alt、AltGr（Mod5）、Super、Hyper、Meta 按著時、放開事件、表外的鍵一律直通給 App。
-- 按鍵習慣：預設 `key_scheme` 2（新酷音：以 Mac 規則為底，加符號選單、`Shift+Space` 全形與新酷音的標點鍵位，`docs/spec/keys-and-composition.md` §4.1.2）加標點排列 2（見 §4.1 的設定檔）；標點候選用核心內建的新酷音 55 列表，引擎在習慣 2 下不送 Windows 的表。設定檔寫 `KeyScheme=0` 或 `1`、`PunctLayout=0` 或 `1` 時回到 Mac 規則或小麥排列；只要不是習慣 2 配標點排列 2（例如只寫 `PunctLayout=1`，習慣仍是預設的 2），標點候選表就是 Windows 的那一張（`windows/host/src/engine.rs` 的 `WINDOWS_PUNCT_TABLE`），所以 `—`、`…` 打得出來（`Shift+.` 打出 。 再 ↓ 選 …）。
+- 按鍵習慣：預設 `key_scheme` 2（新酷音：以 Mac 規則為底，加符號選單、`Shift+Space` 全形與新酷音的標點鍵位，`docs/spec/keys-and-composition.md` §4.1.2）加標點排列 2（見 §4.1 的設定檔）；標點候選用核心內建的新酷音 55 列表，引擎在習慣 2 下不送 Windows 的表。設定檔寫 `KeyScheme=0` 是 Mac 規則、`1` 是微軟注音規則，`PunctLayout=0` 是蘋果注音的排列、`1` 是小麥注音的排列；只要不是習慣 2 配標點排列 2（例如只寫 `PunctLayout=1`，習慣仍是預設的 2），標點候選表就是 Windows 的那一張（`windows/host/src/engine.rs` 的 `WINDOWS_PUNCT_TABLE`），所以 `—`、`…` 打得出來（`Shift+.` 打出 。 再 ↓ 選 …）。
 - 19 個台灣日常全形標點在預設（習慣 2、標點排列 2）的打法（↓ 開的標點候選把打出的標點算第 1 項，`docs/spec/keys-and-composition.md` §8.3）：
 
   | 標點 | 打法 | 標點 | 打法 |
@@ -73,7 +73,7 @@
 - **讀取**（啟動與每次重載同一個函式）：`open(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`，對檔案描述元 `fstat`：一般檔、擁有者是有效 uid、連結數 1、不超過 64 KiB（超過整份不用，不截斷）；讀完再 `fstat` 一次，變了就算讀不到；不是 UTF-8 或含 NUL 整份不用；開頭的 UTF-8 BOM 去掉。符號連結、FIFO、別人的檔、硬連結都不讀。
 - 格式：一行一個 `名稱=數字`，名稱與值域和 Windows 的設定值相同（`KeyScheme`、`PunctLayout`、`Rerank`、`RerankLevel`、`CandidateVertical`、詞包 `PackAcg` 等，`windows/proto/src/settings.rs`）；`#` 開頭的行是註解；不認得的名稱、沒有 `=` 的行、不是數字的值都略過；超出範圍的值改用預設。另外：一行超過 256 位元組略過；同名重複時取最後一次；值後面接 `# 註解` 的那一行整行略過（值不是數字）；`+1` 照 Rust 的 `u32` 解析接受；CRLF 行尾照常處理。
 - 啟動時沒有檔、讀不到或被拒用預設：與 Windows 不同，`KeyScheme` 預設 2、`PunctLayout` 預設 2（新酷音）；兩個值在檔裡可寫 0 到 2（超出範圍回到預設 2）。這兩個值由 Linux 的設定程式碼（`linux/engine/src/config.rs`）在共用的 `Settings::from_lookup` 之後自己處理，因為 Windows 登錄值的上限仍是 1（登錄檔寫 2 載入成 Windows 的預設，Windows 行為不變）。
-- **熱重載**：一條背景執行緒每 1 秒以 `fstatat(AT_SYMLINK_NOFOLLOW)` 看設定檔的（裝置、inode、大小、mtime 奈秒、ctime 奈秒）；某次輪詢發現變了、下一次輪詢仍是同一組值才讀（最壞約 2 秒加讀取與套用），讀到的描述元那組值和兩次輪詢不同就下一輪再讀；檔案消失也要連續兩次才回預設；只有 `NotFound` 算消失，其他 stat 錯誤（例如上層資料夾失去搜尋權限的 `EACCES`）保留目前設定，並把消失的計數歸零（之後的消失要再連續兩次）。重載時被拒（上面的讀取規則）保留目前設定、不套用，到檔案再變才重讀。套用的判斷與 Windows 常駐程序相同（`windows/host/src/settings_reg.rs` 的 `ReloadDriver::apply`）：沒有任何影響就不動；詞包、排列變了，或「習慣 2 配標點排列 2」這個條件變了（Windows 的標點表只在建引擎時裝，這個組合不裝，切換要和用同一份設定啟動時相同），就從共用的 `ShanjieShared` 重建（重建之間至少隔 500 ms；重建失敗保留現有引擎與詞包、排列，`KeyScheme`、`PunctLayout` 也留在原值，其餘照套）；其他就地套用。
+- **熱重載**：一條背景執行緒每 1 秒以 `fstatat(AT_SYMLINK_NOFOLLOW)` 看設定檔的（裝置、inode、大小、mtime 奈秒、ctime 奈秒）；某次輪詢發現變了、下一次輪詢仍是同一組值才讀（最壞約 2 秒加讀取與套用），讀到的描述元那組值和兩次輪詢不同就下一輪再讀；檔案消失也要連續兩次才回預設；只有 `NotFound` 算消失，其他 stat 錯誤（例如上層資料夾失去搜尋權限的 `EACCES`）保留目前設定，並把消失的計數歸零（之後的消失要再連續兩次）。重載時被拒（上面的讀取規則）保留目前設定、不套用，到檔案再變才重讀。套用的判斷與 Windows 常駐程序相同（`windows/host/src/settings_reg.rs` 的 `ReloadDriver::apply`）：沒有任何影響就不動；詞包、排列變了，或「習慣 2 配標點排列 2」這個條件變了（Windows 的標點表只在建引擎時裝，這個組合不裝，切換要和用同一份設定啟動時相同），就從共用的 `ShanjieShared` 重建（重建之間至少隔 500 ms；重建失敗保留現有引擎與詞包、排列，這次重建若是因為「習慣 2 配標點排列 2」改變而起，`KeyScheme`、`PunctLayout` 也留在原值，其餘照套）；其他就地套用。
 - 預測（`Prediction`）在這一片一律關：預測列（Tab）還沒有畫面，開著時 Tab 會進入看不見的一列、↓ 的候選窗會先列預測項目。
 
 ## 5. 隱私（R2）與學習

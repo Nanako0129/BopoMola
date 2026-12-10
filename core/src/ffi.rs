@@ -914,8 +914,8 @@ pub unsafe extern "C" fn shanjie_engine_set_punct_layout(
     rc
 }
 
-/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1.2. `on` 0 (default) or 1: the full-width state, which changes keys only under key scheme 2. The shell sets it when it
-/// takes an owner over. Returns the snapshot like `set_candidate_vertical` (nothing shown changes); any other value changes nothing and returns 2; 1 when `engine` or `out` is NULL.
+/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1.2. `on` 0 (default) or 1: the full-width state, which changes keys only under key scheme 2. The shell sets it before
+/// every key (the same value again keeps the short-word mark). Returns the snapshot like `set_candidate_vertical` (nothing shown changes); any other value changes nothing and returns 2; 1 when `engine` or `out` is NULL.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
