@@ -172,7 +172,7 @@ fn set_global_engine(conn: &zbus::blocking::Connection) -> t::CallOutcome {
     }
 }
 
-/// The round's line to stderr (on /dev/null under ibus-daemon) and, as one non-blocking datagram, to the journal; a missing
+/// Every journal line (the reselect rounds and the restart diagnostics) to stderr (on /dev/null under ibus-daemon) and, as one non-blocking datagram, to the journal; a missing
 /// socket or a failed send is skipped.
 fn record(line: String) {
     eprintln!("{line}");
