@@ -926,6 +926,7 @@ mod tests {
                 candidate_first: 0,
                 candidate_total: 1,
                 key_scheme: 1,
+                candidate_size: 0,
                 show_settings: false,
                 t_out: 0,
                 needs_layout_retry: false,

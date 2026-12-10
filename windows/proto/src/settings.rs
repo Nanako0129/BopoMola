@@ -49,6 +49,9 @@ pub const VAL_TONE3_SANDHI: &str = "Tone3Sandhi";
 
 // Appearance page
 pub const VAL_CANDIDATE_VERTICAL: &str = "CandidateVertical";
+pub const VAL_CANDIDATE_SIZE: &str = "CandidateSize";
+/// Highest valid `CandidateSize` preset (`0` standard / `1` large / `2` extra-large).
+pub const CANDIDATE_SIZE_MAX: u8 = 2;
 
 // Diagnostics page
 pub const VAL_DIAG_LOG: &str = "DiagLog";
@@ -170,6 +173,8 @@ pub struct Settings {
     // Appearance
     /// 0 horizontal / 1 vertical (Windows default true).
     pub candidate_vertical: bool,
+    /// 0 standard (100%) / 1 large (115%) / 2 extra-large (130%) (default 0).
+    pub candidate_size: u8,
 
     // Diagnostics
     pub diag_log: bool,
@@ -207,6 +212,7 @@ impl Default for Settings {
             fuzzy_flags: 0,
             tone3_sandhi: true,
             candidate_vertical: true,
+            candidate_size: 0,
             diag_log: true,
         }
     }
@@ -302,6 +308,7 @@ impl Settings {
             fuzzy_flags: clamp_fuzzy_flags(get(VAL_FUZZY_FLAGS)),
             tone3_sandhi: clamp_bool(get(VAL_TONE3_SANDHI), def.tone3_sandhi),
             candidate_vertical: clamp_bool(get(VAL_CANDIDATE_VERTICAL), def.candidate_vertical),
+            candidate_size: clamp_enum(get(VAL_CANDIDATE_SIZE), CANDIDATE_SIZE_MAX, def.candidate_size),
             diag_log: clamp_bool(get(VAL_DIAG_LOG), def.diag_log),
         }
     }
@@ -354,6 +361,7 @@ impl Settings {
             loaded_packs_mask: 0,
             app_chat_state: crate::APP_CHAT_HIDDEN,
             update_avail: (0, 0, 0),
+            candidate_size: self.candidate_size.min(CANDIDATE_SIZE_MAX),
         }
     }
 
@@ -416,6 +424,7 @@ mod tests {
         assert_eq!(s.fuzzy_flags, 0);
         assert!(s.tone3_sandhi);
         assert!(s.candidate_vertical);
+        assert_eq!(s.candidate_size, 0);
         assert!(s.diag_log);
     }
 
@@ -438,6 +447,7 @@ mod tests {
         m.insert(VAL_FUZZY_FLAGS, 64);
         m.insert(VAL_TONE3_SANDHI, 2);
         m.insert(VAL_CANDIDATE_VERTICAL, 2);
+        m.insert(VAL_CANDIDATE_SIZE, 3);
         m.insert(VAL_DIAG_LOG, 7);
 
         let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
@@ -457,6 +467,7 @@ mod tests {
         assert_eq!(s.fuzzy_flags, 0);
         assert_eq!(s.tone3_sandhi, def.tone3_sandhi);
         assert_eq!(s.candidate_vertical, def.candidate_vertical);
+        assert_eq!(s.candidate_size, def.candidate_size);
         assert_eq!(s.diag_log, def.diag_log);
 
         // Effective half_punct_mask is 0 while half_punct is off, and masked to 27 bits when on.
@@ -562,5 +573,33 @@ mod tests {
             assert_eq!(s.candidate_forward, want, "raw={raw}");
             assert!(!s.affects_client_config(&def));
         }
+    }
+
+    #[test]
+    fn candidate_size_parses_clamps_projects_and_affects_client_config() {
+        let def = Settings::default();
+        assert_eq!(def.candidate_size, 0);
+        assert_eq!(def.to_client_config(1, 0, 0).candidate_size, 0);
+
+        for raw in 0u32..=2 {
+            let mut m = HashMap::new();
+            m.insert(VAL_CANDIDATE_SIZE, raw);
+            let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+            assert_eq!(s.candidate_size, raw as u8);
+            assert_eq!(s.to_client_config(1, 0, 0).candidate_size, raw as u8);
+            assert_eq!(s.affects_client_config(&def), raw != 0);
+            assert_eq!(s.affects_w1_anything(&def), raw != 0);
+            assert!(!s.affects_w1_engine_setter(&def));
+            assert!(!s.affects_w1_packs(&def));
+        }
+        for bad in [3u32, 99, u32::MAX] {
+            let mut m = HashMap::new();
+            m.insert(VAL_CANDIDATE_SIZE, bad);
+            let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+            assert_eq!(s.candidate_size, 0, "bad={bad} falls back to 0");
+        }
+        let mut oob = Settings::default();
+        oob.candidate_size = 9;
+        assert_eq!(oob.to_client_config(1, 0, 0).candidate_size, CANDIDATE_SIZE_MAX);
     }
 }

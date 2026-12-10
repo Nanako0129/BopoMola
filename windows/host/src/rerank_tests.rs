@@ -2530,3 +2530,41 @@ fn candidate_forward_survives_shared_rebuild_and_pending_engine_handoff() {
     restore_test_baseline();
     idle();
 }
+
+/// WIN-CAND-SIZE: cross-platform `apply_settings_in_place` hot-reloads `candidate_size` (`0 -> 1 -> 2 -> 0`)
+/// in `ClientConfig`, bumping `config_gen` without rebuilding the live engine (`eng_gen` unchanged).
+#[test]
+fn apply_settings_in_place_hot_reloads_candidate_size_without_rebuild() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+
+    let mut cfg = Settings::default();
+    cfg.candidate_size = 0;
+    let mut prev_gen = engine::apply_settings_in_place(&cfg);
+    let eng_gen0 = probe::eng_gen();
+    let discord = Some(AppIdentity::from_name("discord.exe"));
+    check(engine::client_config().candidate_size == 0, "baseline candidate_size is 0");
+
+    for next_size in [1u8, 2, 0] {
+        let mut next = cfg.clone();
+        next.candidate_size = next_size;
+        check(!engine::affects_rebuild(&cfg, &next), "candidate_size never triggers engine rebuild");
+        check(!engine::affects_in_place_setter(&cfg, &next), "candidate_size is not a core setter");
+        check(engine::affects_anything(&cfg, &next), "candidate_size affects host ClientConfig");
+        let gen = engine::apply_settings_in_place(&next);
+        check(gen > prev_gen && gen == engine::config_gen(), "candidate_size change bumps config_gen");
+        check(engine::client_config().candidate_size == next_size, "client_config reflects updated candidate_size");
+        let cc = engine::client_config_for(discord);
+        check(cc.candidate_size == next_size && cc.app_chat_state == proto::APP_CHAT_CHAT, "client_config_for propagates candidate_size and preserves app_chat_state");
+        check(probe::eng_gen() == eng_gen0, "candidate_size change never triggers engine rebuild");
+        let same_gen = engine::apply_settings_in_place(&next);
+        check(same_gen == gen, "unchanged candidate_size keeps config_gen steady");
+        cfg = next;
+        prev_gen = gen;
+    }
+
+    restore_test_baseline();
+    idle();
+}
