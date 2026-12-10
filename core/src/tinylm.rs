@@ -17,7 +17,7 @@
 use crate::colloquial::{self, Colloquial};
 use crate::learn::{context_key, is_han, last_chars, SENTINEL};
 use crate::lm::{Lm, Profile, SinitLayer, EPS_SINIT_COARSE, EPS_SINIT_FINE, EPS_SINIT_MID};
-use crate::mmap::{MapError, Mapped};
+use crate::mmap::{MapError, Mapped, StagedMapped};
 use crate::ManualSet;
 use std::collections::HashMap;
 use std::fmt;
@@ -1811,7 +1811,32 @@ fn exp_into(be: Backend, x: &[f32], y: &mut [f32]) {
     }
 }
 
-/// Where the `.sjtl` bytes live (docs/spec/semantic-rerank.md §2.2): the read-only mapping `load` and `load_paired` make, or a copy (`parse`). The
+/// Staged `.sjtl` bytes before `seal()`: a `StagedMapped` read-only mapping (`load`/`load_paired`) or owned memory (`parse`).
+enum StagedSjtl {
+    Map(StagedMapped),
+    Mem(Vec<u8>),
+}
+
+impl StagedSjtl {
+    fn seal(self) -> SjtlBytes {
+        match self {
+            StagedSjtl::Map(m) => SjtlBytes::Map(m.seal()),
+            StagedSjtl::Mem(v) => SjtlBytes::Mem(v),
+        }
+    }
+}
+
+impl std::ops::Deref for StagedSjtl {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            StagedSjtl::Map(m) => m,
+            StagedSjtl::Mem(v) => v,
+        }
+    }
+}
+
+/// Where the `.sjtl` bytes live (docs/spec/semantic-rerank.md §2.2): the sealed read-only mapping `load` and `load_paired` make, or a copy (`parse`). The
 /// int8 matrices are read from here for as long as the model lives.
 enum SjtlBytes {
     Map(Mapped),
@@ -1993,12 +2018,12 @@ impl Cursor<'_> {
     }
 }
 
-/// docs/spec/semantic-rerank.md §2.2: maps a regular file of at most `MAX_FILE` bytes read-only (`Mapped::open_bounded`: one open, the checks on that
-/// handle, no `O_NOFOLLOW`). `Io`: unopenable, not a regular file, or the mapping failed; `Format`: empty or over the cap.
-fn map_bounded(path: &Path) -> Result<Mapped, TinyLmError> {
+/// docs/spec/semantic-rerank.md §2.2: maps a regular file of at most `MAX_FILE` bytes read-only for staging (`StagedMapped::open_bounded`:
+/// one open, the checks on that handle, no `O_NOFOLLOW`). `Io`: unopenable, not a regular file, or the mapping failed; `Format`: empty or over the cap.
+fn map_bounded(path: &Path) -> Result<StagedMapped, TinyLmError> {
     // SAFETY: the model files are never rewritten in place while loaded: every install path replaces them by rename or with the host stopped
     // (docs/spec/models.md §2.2); the mapping lives as long as the model.
-    unsafe { Mapped::open_bounded(path, Some(MAX_FILE)) }.map_err(|e| match e {
+    unsafe { StagedMapped::open_bounded(path, Some(MAX_FILE)) }.map_err(|e| match e {
         MapError::Io => TinyLmError::Io,
         MapError::Empty | MapError::TooLarge => TinyLmError::Format,
     })
@@ -2035,20 +2060,26 @@ fn sjtl_len(header: usize, n_chars: usize, n_layer: usize, d: usize, ctx: usize,
 }
 
 impl TinyLm {
-    /// Maps only a regular file of at most `MAX_FILE` bytes (`map_bounded`) and parses that mapping in place; the model keeps it.
+    /// Maps only a regular file of at most `MAX_FILE` bytes (`map_bounded`), parses and checks that staged mapping in place,
+    /// optionally computes `file_sha`, and seals the mapping before returning.
+    fn load_staged(path: &Path, hash_file: bool) -> Result<TinyLm, TinyLmError> {
+        TinyLm::parse_staged_with_backend(StagedSjtl::Map(map_bounded(path)?), hash_file, default_logits_backend())
+    }
+
+    /// Maps only a regular file of at most `MAX_FILE` bytes (`map_bounded`), parses that mapping in place, and seals it; the model keeps it.
     pub fn load(path: &Path) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed(SjtlBytes::Map(map_bounded(path)?))
+        TinyLm::load_staged(path, false)
     }
 
     /// The one loader of the engine and the evaluation CLI (S7c-2a): `load`'s checks, then the pairing with `lm` — the n-gram
     /// model hash the file records must be `lm`'s, and the Kneser-Ney side file hash it records (docs/spec/models.md §3.5, §8.1: none for
     /// versions 1 to 3 and for an all-zero version 4 field) must be the one `lm` has loaded, all 32 bytes, or none when `lm` has none ("loaded" is about the file beside the model, not whether the formal profile scores with it).
-    /// A pairing check only, not an integrity check of the `.sjtl`. `file_sha256` is the hash of exactly the bytes parsed: the one mapping `load`
-    /// made (one open, so the file hashed is the file parsed), hashed in place 64 bytes at a time with no copy of the file. Measured: release build,
-    /// the real tinylm.sjtl (14,638,352 bytes), 7 runs: the core's software SHA-256 takes 35 to 52 ms (median about 37 ms), `parse` 5 to 9 ms.
+    /// A pairing check only, not an integrity check of the `.sjtl`. `file_sha256` is the hash of exactly the bytes parsed: computed on the staged
+    /// mapping strictly before `seal()` (one open, so the file hashed is the file parsed, hashed in place 64 bytes at a time with no copy and
+    /// zero post-seal re-fault). Measured: release build, the real tinylm.sjtl (14,638,352 bytes), 7 runs: the core's software SHA-256 takes
+    /// 35 to 52 ms (median about 37 ms), `parse` 5 to 9 ms.
     pub fn load_paired(path: &Path, lm: &Lm) -> Result<TinyLm, TinyLmError> {
-        let mut model = TinyLm::load(path)?;
-        model.file_sha = crate::eval::sha256_hex(&model.raw);
+        let model = TinyLm::load_staged(path, true)?;
         if model.ngram_sha256() != lm.sha256() {
             return Err(TinyLmError::OtherNgram);
         }
@@ -2063,36 +2094,33 @@ impl TinyLm {
     /// Every check of the format; a bad file is an error, never a partial model. The model keeps a copy of `bytes` (its int8 matrices are read
     /// from there); `load` maps the file instead.
     pub fn parse(bytes: &[u8]) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed(SjtlBytes::Mem(bytes.to_vec()))
-    }
-
-    fn parse_backed(raw: SjtlBytes) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed_with_backend(raw, default_logits_backend())
+        TinyLm::parse_staged_with_backend(StagedSjtl::Mem(bytes.to_vec()), false, default_logits_backend())
     }
 
     #[cfg(all(test, target_vendor = "apple"))]
     fn parse_with_route_a(bytes: &[u8]) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed_with_backend(SjtlBytes::Mem(bytes.to_vec()), LogitsBackend::RouteA)
+        TinyLm::parse_staged_with_backend(StagedSjtl::Mem(bytes.to_vec()), false, LogitsBackend::RouteA)
     }
 
     #[cfg(all(test, target_vendor = "apple"))]
     fn load_with_route_a(path: &Path) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed_with_backend(SjtlBytes::Map(map_bounded(path)?), LogitsBackend::RouteA)
+        TinyLm::parse_staged_with_backend(StagedSjtl::Map(map_bounded(path)?), false, LogitsBackend::RouteA)
     }
 
     #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
     fn parse_with_sme(bytes: &[u8]) -> Result<TinyLm, TinyLmError> {
         assert!(tinylm_sme::sme_available(), "parse_with_sme requires SME hardware");
-        TinyLm::parse_backed_with_backend(SjtlBytes::Mem(bytes.to_vec()), LogitsBackend::Sme)
+        TinyLm::parse_staged_with_backend(StagedSjtl::Mem(bytes.to_vec()), false, LogitsBackend::Sme)
     }
 
     #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
     fn load_with_sme(path: &Path) -> Result<TinyLm, TinyLmError> {
         assert!(tinylm_sme::sme_available(), "load_with_sme requires SME hardware");
-        TinyLm::parse_backed_with_backend(SjtlBytes::Map(map_bounded(path)?), LogitsBackend::Sme)
+        TinyLm::parse_staged_with_backend(StagedSjtl::Map(map_bounded(path)?), false, LogitsBackend::Sme)
     }
 
-    fn parse_backed_with_backend(raw: SjtlBytes, logits_backend: LogitsBackend) -> Result<TinyLm, TinyLmError> {
+    fn parse_staged_with_backend(raw: StagedSjtl, hash_file: bool, logits_backend: LogitsBackend) -> Result<TinyLm, TinyLmError> {
+        let (n_head, d, ctx, chat, formal, levels, ng_sha, file_sha, kn_sha, left_len, boundary_k, ids, v, emb, pos, lnf_w, lnf_b, layers) = {
         let bytes: &[u8] = &raw;
         let bad = TinyLmError::Format;
         if bytes.len() < 12 {
@@ -2200,6 +2228,9 @@ impl TinyLm {
             return Err(bad);
         }
         let ng_sha = bytes[68..100].try_into().unwrap();
+        let file_sha = if hash_file { crate::eval::sha256_hex(bytes) } else { String::new() };
+        (n_head, d, ctx, chat, formal, levels, ng_sha, file_sha, kn_sha, left_len, boundary_k, ids, v, emb, pos, lnf_w, lnf_b, layers)
+        };
         Ok(TinyLm {
             n_head,
             d,
@@ -2208,7 +2239,7 @@ impl TinyLm {
             formal,
             levels,
             ng_sha,
-            file_sha: String::new(),
+            file_sha,
             kn_sha,
             left_len,
             boundary_k,
@@ -2228,8 +2259,14 @@ impl TinyLm {
             logits_route_a: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
             inject_sme_error: std::sync::atomic::AtomicU8::new(0),
-            raw,
+            raw: raw.seal(),
         })
+    }
+
+    /// Raw mapped/memory bytes for OS-level residency tests.
+    #[cfg(test)]
+    pub(crate) fn raw_bytes(&self) -> &[u8] {
+        &self.raw
     }
 
     /// Which logits matrix-multiply backend this model uses (ITEM-E §3.7 F8; immutable after load).

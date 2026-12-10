@@ -80,7 +80,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 ### 2.2 載入規則
 
 - `shanjie_engine_load_lm`：`classes.sjc` 必須在模型旁邊，缺了或不符回 3；`kn.sjkn` 在模型旁邊就載入，沒有就關閉，存在但讀不了或不符回 3（不靜默略過，連指向不存在檔案的符號連結也算「存在」）；連文表依當前設定惰性單設定載入（TRIGRAM-SLIM-2A：`load_lm` 立即映射並驗證當前設定的表——預設聊天 `trigram-chat.sjt3`、書面 `trigram.sjt3`——存在但壞掉回 3，另一設定的連文表僅記下路徑、不開啟也不映射，直到首次 `shanjie_engine_set_profile` 切到該設定時才開啟映射與驗證；該表不存在時只是該設定不用連文，存在但壞掉或斷裂軟連結則 `shanjie_engine_set_profile` 回 3 並保留原本設定與組字狀態，不重設引擎）。`Arc<Lm>`（含 `ShanjieShared`）跨詞包重建共享同一組 `OnceLock`，載過一次就不重載。
-- 通語（`bigram.sjlm`）、辨類（`classes.sjc`）、承接（`kn.sjkn`）、兩張連文表（`trigram.sjt3`、`trigram-chat.sjt3`）、常談（`colloquial.sjlm`）與會意模型（`tinylm.sjtl`）皆以唯讀記憶體映射載入（同一個 `core/src/mmap.rs`：n-gram 各檔用 `Mapped::open`，會意用設上限的 `Mapped::open_bounded`；會意的 int8 矩陣在模型活著的期間直接從映射讀，`docs/spec/semantic-rerank.md` §2.2）。載入期間這些檔案不能被原地截斷或改寫（會讀到映射之外的頁而 SIGBUS，或讀到解析之後才改的值而破壞已驗過的不變量）；建置工具（`build_lm.py`、`build_classes.py`、`kn_cont.py`、`build_trigram.py`）一律先寫暫存檔再以 `os.replace` 取代，安裝路徑一律整個 bundle 以 rename 換掉，Windows 安裝程式先停常駐程序再換檔。
+- 通語（`bigram.sjlm`）、辨類（`classes.sjc`）、承接（`kn.sjkn`）、兩張連文表（`trigram.sjt3`、`trigram-chat.sjt3`）、常談（`colloquial.sjlm`）與會意模型（`tinylm.sjtl`）皆以唯讀記憶體映射載入（同一個 `core/src/mmap.rs` 的消耗型型別狀態 `StagedMapped` → 驗證／雜湊 → `seal()` → `Mapped`：n-gram 各檔用 `StagedMapped::open`，會意用設上限的 `StagedMapped::open_bounded`，封存後釋放驗證頁表項且不保留 fd／handle；會意的 int8 矩陣在模型活著的期間直接從映射讀，`docs/spec/semantic-rerank.md` §2.2、`docs/spec/decoder.md` §3.5）。載入期間這些檔案不能被原地截斷或改寫（會讀到映射之外的頁而 SIGBUS，或讀到解析之後才改的值而破壞已驗過的不變量）；建置工具（`build_lm.py`、`build_classes.py`、`kn_cont.py`、`build_trigram.py`）一律先寫暫存檔再以 `os.replace` 取代，安裝路徑一律整個 bundle 以 rename 換掉，Windows 安裝程式先停常駐程序再換檔。
 - `shanjie_engine_load_tinylm`：要先有成功載入的通語；檔案必須是一般檔案、不超過 64 MiB、格式正確；通語雜湊與 KN 狀態要符合檔頭（§8.1）；失敗回 3，引擎保留原本的小模型（或沒有），n-gram 照常運作。
 - `shanjie_engine_load_colloquial`：把檔案當成純二元表讀（不載入旁邊的詞類表、KN、連文表）；讀不了或格式錯回 3。
 - 錯誤只帶種類，不帶任何內容。
@@ -153,7 +153,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 - 總長 = 64 + 4V。載入時全部符合才收：魔術字串、V 等於通語詞彙數、通語雜湊、長度、β ∈ [0, 1]、`0 < ΣN′`，且 ΣN′ 不小於最大的 N′ 也不大於 id ≥ 2 的 N′ 總和（N′ = N + 1）。
 - ΣN′ 是上游（Python，`lm.kn_total` 依 `build_lm.variant_classes` 與 `lm.kn_class_reps`）預先算好並寫入與核對檔頭的值：每個異體類依類 tuple 順序取第一個落在模型詞彙 `vocab`（id ≥ 2）裡的成員作為詞彙內代表，每類只算一次（與 `tools/kn_cont.py::continuation` 的 `once(v)` 一致）。這樣後續詞庫層（例如 `names-add.tsv`）加入排名更高的詞彙外 `MERGE` 異體詞時，既定異體類對 ΣN′ 的單次貢獻仍維持不變，不致掉成 0；同時若兩個本就在 `vocab` 裡的詞被新併類或既有類被漏算，ΣN′ 檔頭比對仍會失敗。Rust 核心（`core/src/lm.rs`）不在執行時計算異體類，只讀檔頭的 ΣN′、對詞彙內詞（id ≥ 2）直接索引 `N[id]`，詞彙外詞略過 KN（`pb = 10^lp`），與 Python `lm.py` 一致。
-- 核心以唯讀 mmap 持有側檔整個位元組（`MappedBytes`，測試與 `Lm::add_kn` 可用記憶體位元組），延遲計算並快取它的 SHA-256（`Lm::kn_sha256`，從檢查過的同一份位元組算，不重讀檔），供會意檔的配對用（§8.1）；`N` 直接就地讀取。`tools/kn_cont.py` 先寫 PID 暫存檔再 `os.replace`，避免原地覆寫正在映射中的舊檔。
+- 核心以唯讀 mmap 持有側檔整個位元組（`MappedBytes`，測試與 `Lm::add_kn` 可用記憶體位元組），於 `add_kn_staged` 驗證通過後、`seal()` 之前即時計算並快取它的 SHA-256（`Lm::kn_sha256`，從檢查過的同一份位元組算，不重讀檔也不會在配對時重觸已封存頁面），供會意檔的配對用（§8.1）；`N` 直接就地讀取。`tools/kn_cont.py` 先寫 PID 暫存檔再 `os.replace`，避免原地覆寫正在映射中的舊檔。
 - 摘要行標記：`+kn:<側檔 SHA-256 前 8 碼>:θ<θ>:β<該設定用的 β>`。
 
 ### 3.4 連文（`SJT30001` 與 `SJT30002`）

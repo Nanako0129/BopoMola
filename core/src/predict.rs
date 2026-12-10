@@ -232,7 +232,14 @@ pub(crate) enum EntsView<'a> {
     Le(&'a [[u8; ENT_BYTES]]),
 }
 
-impl EntsView<'_> {
+impl<'a> EntsView<'a> {
+    #[inline]
+    pub(crate) fn len(self) -> usize {
+        match self {
+            EntsView::Native(v) => v.len(),
+            EntsView::Le(v) => v.len(),
+        }
+    }
     /// Entry `i`; panics past the end, like a slice.
     #[inline]
     pub(crate) fn get(self, i: usize) -> Ent {
@@ -240,6 +247,9 @@ impl EntsView<'_> {
             EntsView::Native(v) => v[i],
             EntsView::Le(v) => Ent::from_le(&v[i]),
         }
+    }
+    pub(crate) fn iter(self) -> impl Iterator<Item = Ent> + 'a {
+        (0..self.len()).map(move |i| self.get(i))
     }
 }
 
@@ -299,8 +309,40 @@ impl<'a> U32View<'a> {
             U32View::Le(v) => u32::from_le_bytes(v[i]),
         }
     }
+    #[inline]
+    pub(crate) fn slice(self, at: usize, len: usize) -> U32View<'a> {
+        match self {
+            U32View::Native(v) => U32View::Native(&v[at..at + len]),
+            U32View::Le(v) => U32View::Le(&v[at..at + len]),
+        }
+    }
     pub(crate) fn iter(self) -> impl Iterator<Item = u32> + 'a {
         (0..self.len()).map(move |i| self.at(i))
+    }
+}
+
+/// Borrowed view over a `Prefixes` table (or raw little-endian sections before `StagedMapped::seal()`).
+#[derive(Clone, Copy)]
+pub(crate) struct PrefixesView<'a> {
+    pub(crate) chars: U32View<'a>,
+    pub(crate) tab: U32View<'a>,
+    pub(crate) pos: U32View<'a>,
+}
+
+impl<'a> PrefixesView<'a> {
+    pub(crate) fn len(self) -> usize {
+        self.tab.len() / 4
+    }
+    pub(crate) fn key(self, i: usize) -> U32View<'a> {
+        let t = self.tab.slice(i * 4, 4);
+        self.chars.slice(t.at(0) as usize, t.at(1) as usize)
+    }
+    pub(crate) fn bucket(self, i: usize) -> U32View<'a> {
+        let t = self.tab.slice(i * 4, 4);
+        self.pos.slice(t.at(2) as usize, t.at(3) as usize)
+    }
+    fn keys(self) -> Vec<Vec<char>> {
+        (0..self.len()).map(|i| self.key(i).iter().map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER)).collect()).collect()
     }
 }
 
@@ -327,6 +369,9 @@ impl Prefixes {
         chars.shrink_to_fit();
         Prefixes { chars: U32s::Built(chars), tab: U32s::Built(tab), pos: U32s::Built(pos) }
     }
+    pub(crate) fn view(&self) -> PrefixesView<'_> {
+        PrefixesView { chars: self.chars.all(), tab: self.tab.all(), pos: self.pos.all() }
+    }
     pub(crate) fn len(&self) -> usize {
         self.tab.len() / 4
     }
@@ -349,8 +394,9 @@ impl Prefixes {
         self.find(p).map(|i| self.bucket(i))
     }
     /// Every key, in order.
+    #[allow(dead_code)]
     fn keys(&self) -> Vec<Vec<char>> {
-        (0..self.len()).map(|i| self.key(i).iter().map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER)).collect()).collect()
+        self.view().keys()
     }
 }
 
@@ -462,10 +508,24 @@ impl IndexCore {
     /// The part over its three large tables (built by `new`, or the checked sections of a mapped file): the small tables and the `lp_z` tables
     /// are built here, from the tables given and the models loaded now.
     pub(crate) fn assemble(base: Arc<Lexicon>, ents: Ents, syls: Vec<Option<Syl>>, rd_to_lex: U32s, by_prefix: Prefixes, lm: &Lm) -> IndexCore {
+        let lpz = LpzCore::build_from(&base, ents.view(), &syls, rd_to_lex.all(), by_prefix.view(), lm);
+        Self::assemble_with_lpz(base, ents, syls, rd_to_lex, by_prefix, lpz)
+    }
+
+    /// Assembles an `IndexCore` from already-computed `lpz` tables without reading any bytes from `ents`, `rd_to_lex`, or `by_prefix`
+    /// (used by `predidx::open` after `staged.seal()` so sealed pages are not re-faulted).
+    pub(crate) fn assemble_with_lpz(base: Arc<Lexicon>, ents: Ents, syls: Vec<Option<Syl>>, rd_to_lex: U32s, by_prefix: Prefixes, lpz: LpzCore) -> IndexCore {
         let toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
-        let mut core = IndexCore { base, ents, syls, rd_to_lex, by_prefix, toneless, words: Default::default(), lpz: LpzCore::default() };
-        core.lpz = LpzCore::build(&core, lm);
-        core
+        IndexCore { base, ents, syls, rd_to_lex, by_prefix, toneless, words: Default::default(), lpz }
+    }
+
+    /// Raw bytes of the mapped `predidx-core.sjpi` backing this index (`None` when built from text), for OS residency tests.
+    #[cfg(test)]
+    pub(crate) fn mapped_image_bytes(&self) -> Option<&[u8]> {
+        match &self.ents {
+            Ents::Built(_) => None,
+            Ents::Mapped { image, .. } => Some(image),
+        }
     }
 
     /// Where the three large tables came from: `mmap` (a mapped `predidx-core.sjpi`) or `text` (built at load time).
@@ -636,7 +696,20 @@ impl std::ops::Deref for Index {
 
 /// An entry of the index (a copy: the core's may be decoded from a mapped file) and whether it is the layer's.
 #[derive(Clone, Copy)]
-struct Hit(Ent, bool);
+pub(crate) struct Hit(Ent, bool);
+
+/// Bitmask over `LpzCore` full-syllable leaf indices matching a Flypy first-syllable body filter.
+pub(crate) struct FirstBodyLeafMask {
+    words: Vec<u64>,
+}
+
+impl FirstBodyLeafMask {
+    #[inline]
+    fn contains(&self, leaf: u16) -> bool {
+        let i = leaf as usize;
+        self.words.get(i / 64).is_some_and(|w| (w >> (i % 64)) & 1 != 0)
+    }
+}
 
 /// Where an entry is: its position in its part's entries and whether the part is the layer's. 8 bytes where a `Hit` is 32: what a scan
 /// keeps of every word it lists (`tiered`), the entry being read again from its place where the order needs it.
@@ -795,7 +868,7 @@ impl Index {
     }
 
     #[inline]
-    fn hword(&self, h: Hit) -> &str {
+    pub(crate) fn hword(&self, h: Hit) -> &str {
         self.lex.word_by_wix(h.0.wix)
     }
 
@@ -819,8 +892,114 @@ impl Index {
         }
     }
 
-    fn reading_names(&self, h: Hit) -> Vec<String> {
+    #[inline]
+    pub(crate) fn hlp(&self, h: Hit) -> f64 {
+        h.0.lp
+    }
+
+    #[inline]
+    pub(crate) fn hwlen(&self, h: Hit) -> usize {
+        h.0.wlen as usize
+    }
+
+    pub(crate) fn reading_names(&self, h: Hit) -> Vec<String> {
         self.hsyl_ids(h).iter().map(|s| self.lex.syl_names()[s as usize].clone()).collect()
+    }
+
+    /// Precomputes a bitmask of `LpzCore` leaf indices whose syllable body matches sorted `allowed_bodies`.
+    /// Returns `None` when `LpzCore::fast` is off (e.g., small indices without fast prefix tables).
+    pub(crate) fn first_body_leaf_mask(&self, allowed_bodies: &[u16], syl_body: impl Fn(usize) -> Option<u16>) -> Option<FirstBodyLeafMask> {
+        let c = &self.core.lpz;
+        if !c.fast {
+            return None;
+        }
+        let mut words = vec![0u64; c.tabs.len().div_ceil(64)];
+        for (s, syl) in self.core.syls.iter().enumerate() {
+            let Some(syl) = syl.as_ref() else { continue };
+            if !syl_body(s).is_some_and(|b| allowed_bodies.binary_search(&b).is_ok()) {
+                continue;
+            }
+            if let Some(&leaf) = c.ids.get(&syl.chars) {
+                let i = leaf as usize;
+                words[i / 64] |= 1u64 << (i % 64);
+            }
+        }
+        Some(FirstBodyLeafMask { words })
+    }
+
+    /// Best live entry for `wid` whose character length is in `min_len..=max_len` and whose first syllable
+    /// body belongs to sorted `allowed_first_bodies` (when `Some`). Used by Flypy bigram completions.
+    pub(crate) fn best_wid_entry_matching(
+        &self,
+        wid: u32,
+        min_len: usize,
+        max_len: usize,
+        syl_body: impl Fn(usize) -> Option<u16>,
+        allowed_first_bodies: Option<&[u16]>,
+        leaf_mask: Option<&FirstBodyLeafMask>,
+    ) -> Option<Hit> {
+        let c = &self.core.lpz;
+        if !c.fast {
+            return None;
+        }
+        let matches = |h: Hit| -> bool {
+            let syls = self.hsyl_ids(h);
+            if syls.len() != h.0.wlen as usize {
+                return false;
+            }
+            match allowed_first_bodies {
+                Some(bodies) => syls
+                    .first()
+                    .and_then(|s| syl_body(s as usize))
+                    .is_some_and(|b| bodies.binary_search(&b).is_ok()),
+                None => true,
+            }
+        };
+
+        let mut best: Option<Hit> = None;
+        if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
+            let skip_core = (v & LEAF_MULTI) == 0 && leaf_mask.is_some_and(|m| !m.contains(v));
+            if !skip_core {
+                let mut pos = c.pos_by_wid[wid as usize];
+                loop {
+                    let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
+                    if !dead {
+                        let h = Hit(self.core.ents.get(pos as usize), false);
+                        let wlen = h.0.wlen as usize;
+                        if !(min_len..=max_len).contains(&wlen) {
+                            break;
+                        }
+                        if matches(h) {
+                            best = Some(h);
+                            break;
+                        }
+                    }
+                    if v & LEAF_MULTI == 0 {
+                        break;
+                    }
+                    match c.next(pos) {
+                        Some(n) => pos = n,
+                        None => break,
+                    }
+                }
+            }
+        }
+        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
+            for i in l.lpz.of_wid(wid) {
+                let h = Hit(l.ents[i as usize], true);
+                let wlen = h.0.wlen as usize;
+                if !(min_len..=max_len).contains(&wlen) {
+                    break;
+                }
+                if matches(h) {
+                    if best.is_none_or(|b| h.0.lp > b.0.lp) {
+                        best = Some(h);
+                    }
+                    break;
+                }
+            }
+        }
+        best
     }
 
     /// The entries of the bucket of `prefix`, in index order.
@@ -898,7 +1077,7 @@ impl PrefixTab {
 
 /// What the core part of the index keeps for `lp_z`: the prefix tables and the lookups of a word's entries by model id and by `wix`.
 #[derive(Default)]
-struct LpzCore {
+pub(crate) struct LpzCore {
     /// Prefix (the characters, as `by_prefix` keys them) -> its number.
     ids: HashMap<Vec<char>, u32>,
     /// The number of the prefix one character shorter (`NO_ENT` for one character), and the length.
@@ -935,10 +1114,16 @@ impl LpzCore {
         self.chain.binary_search_by_key(&pos, |c| c.0).ok().map(|i| self.chain[i].1)
     }
 
-    fn build(core: &IndexCore, lm: &Lm) -> LpzCore {
-        let ents = &core.ents;
+    pub(crate) fn build_from(
+        base: &Lexicon,
+        ents: EntsView<'_>,
+        syls: &[Option<Syl>],
+        rd_to_lex: U32View<'_>,
+        by_prefix: PrefixesView<'_>,
+        lm: &Lm,
+    ) -> LpzCore {
         // Sorted, as the table keeps them.
-        let keys = core.by_prefix.keys();
+        let keys = by_prefix.keys();
         if keys.len() >= 0x7FFF || ents.len() >= NO_ENT as usize || keys.iter().any(|k| k.len() > 255) {
             return LpzCore::default();
         }
@@ -947,8 +1132,11 @@ impl LpzCore {
         let parent: Vec<u32> = keys.iter().map(|k| if k.len() > 1 { ids.get(&k[..k.len() - 1]).copied().unwrap_or(NO_ENT) } else { NO_ENT }).collect();
         let depth: Vec<u16> = keys.iter().map(|k| k.len() as u16).collect();
         // The number of an entry's full first syllable (without tone): every prefix of it is a key of `by_prefix`.
-        let syl_leaf: Vec<u32> = core.syls.iter().map(|y| y.as_ref().and_then(|y| ids.get(&y.chars)).copied().unwrap_or(NO_ENT)).collect();
-        let leaf_of: Vec<u32> = ents.iter().map(|e| core.syl_ids(&e).first().map_or(NO_ENT, |s| syl_leaf[s as usize])).collect();
+        let syl_leaf: Vec<u32> = syls.iter().map(|y| y.as_ref().and_then(|y| ids.get(&y.chars)).copied().unwrap_or(NO_ENT)).collect();
+        let leaf_of: Vec<u32> = ents
+            .iter()
+            .map(|e| base.reading_syl_ids(rd_to_lex.at(e.rd as usize) as usize).first().map_or(NO_ENT, |s| syl_leaf[s as usize]))
+            .collect();
         if leaf_of.contains(&NO_ENT) {
             return LpzCore::default();
         }

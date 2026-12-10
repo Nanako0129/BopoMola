@@ -13,18 +13,44 @@
 //!   tot_low[C] + tot_ov_idx[n_ov_tot] + tot_ov_val:u64[n_ov_tot], blk_starts[C/64+1] + deg_low[C] + deg_ov,
 //!   next_u24[E] + cnt_low[E] + cnt_ov, hi_idx[n_hi_back] + hi_back:f64[n_hi_back] (deg >= 16).
 //!
-//! Both formats are kept as-is (nothing is copied into heap arrays) and every field is read in place; `parse` checks all
-//! invariants the lookups rely on, so no index can panic as long as the bytes do not change afterwards (`Mapped::open`'s
+//! Both formats are kept as-is (nothing is copied into heap arrays) and every field is read in place; `parse_staged` checks all
+//! invariants the lookups rely on, so no index can panic as long as the bytes do not change afterwards (`StagedMapped::open`'s
 //! contract, `mmap.rs`: the file is never rewritten in place while mapped). R2: errors carry no content.
 //! The bytes are a read-only mapping of the file (docs/spec/decoder.md §3.5) or, in tests, a `Vec<u8>`.
 
 use crate::lm::LmError;
-pub(crate) use crate::mmap::{MapError, Mapped};
+pub(crate) use crate::mmap::{MapError, Mapped, StagedMapped};
 use std::cmp::Ordering;
 use std::ops::Deref;
 use std::sync::OnceLock;
 
-/// Where a table's bytes live: the mapping the shipping path uses, or memory (tests, `Lm::parse`, `Lm::add_kn`, `Lm::add_tri_for`, 0-byte empty).
+/// Where a table's bytes live before sealing: a staged read-only file mapping (`StagedMapped`) or memory (`Vec<u8>`).
+pub(crate) enum StagedBytes {
+    Staged(StagedMapped),
+    Mem(Vec<u8>),
+}
+
+impl StagedBytes {
+    pub(crate) fn seal(self) -> MappedBytes {
+        match self {
+            StagedBytes::Staged(m) => MappedBytes::Map(m.seal()),
+            StagedBytes::Mem(v) => MappedBytes::Mem(v),
+        }
+    }
+}
+
+impl Deref for StagedBytes {
+    type Target = [u8];
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        match self {
+            StagedBytes::Staged(m) => m,
+            StagedBytes::Mem(v) => v,
+        }
+    }
+}
+
+/// Where a table's bytes live: the sealed mapping the shipping path uses, or memory (tests, `Lm::parse`, `Lm::add_kn`, `Lm::add_tri_for`, 0-byte empty).
 pub(crate) enum MappedBytes {
     Map(Mapped),
     Mem(Vec<u8>),
@@ -152,32 +178,38 @@ fn bsearch_u32_idx(r: &[u8], idx_base: usize, len: usize, target: u32) -> Option
 
 impl Tri {
     /// `raw` is the whole file; `v` and `model_sha` (hex) are the bigram model it must be bound to.
-    pub(crate) fn parse(raw: MappedBytes, v: usize, model_sha: &str) -> Result<Tri, LmError> {
+    /// Validates every invariant on `&raw` before calling `raw.seal()` so post-verification PTEs are dropped immediately.
+    pub(crate) fn parse_staged(raw: StagedBytes, v: usize, model_sha: &str) -> Result<Tri, LmError> {
+        let (v_u64, d, c, layout) = Self::parse_layout(&raw, v, model_sha)?;
+        Ok(Tri { v: v_u64, d, c, raw: raw.seal(), layout, tag: OnceLock::new() })
+    }
+
+    fn parse_layout(r: &[u8], v: usize, model_sha: &str) -> Result<(u64, f64, usize, TriLayout), LmError> {
         let bad = LmError::TriTable;
-        if raw.len() < 8 {
+        if r.len() < 8 {
             return Err(bad);
         }
-        match &raw[..8] {
-            b if b == MAGIC_V1 => Self::parse_v1(raw, v, model_sha),
-            b if b == MAGIC_V2 => Self::parse_v2(raw, v, model_sha),
+        match &r[..8] {
+            b if b == MAGIC_V1 => Self::parse_v1_layout(r, v, model_sha),
+            b if b == MAGIC_V2 => Self::parse_v2_layout(r, v, model_sha),
             _ => Err(bad),
         }
     }
 
-    fn parse_v1(raw: MappedBytes, v: usize, model_sha: &str) -> Result<Tri, LmError> {
+    fn parse_v1_layout(r: &[u8], v: usize, model_sha: &str) -> Result<(u64, f64, usize, TriLayout), LmError> {
         let bad = LmError::TriTable;
-        let u32_at = |p: usize| raw.get(p..p + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-        if raw.len() < HEAD_V1 + 4 {
+        let u32_at = |p: usize| r.get(p..p + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        if r.len() < HEAD_V1 + 4 {
             return Err(bad);
         }
-        let (vv, d) = (u32_at(8).ok_or(bad)? as usize, f64::from_le_bytes(raw[12..20].try_into().map_err(|_| bad)?));
-        let sha: String = raw[20..52].iter().map(|b| format!("{b:02x}")).collect();
+        let (vv, d) = (u32_at(8).ok_or(bad)? as usize, f64::from_le_bytes(r[12..20].try_into().map_err(|_| bad)?));
+        let sha: String = r[20..52].iter().map(|b| format!("{b:02x}")).collect();
         let (c, e) = (u32_at(52).ok_or(bad)? as usize, u32_at(56).ok_or(bad)? as usize);
         if vv != v || sha != model_sha || d.to_bits() != D.to_bits() {
             return Err(bad);
         }
         let want = c.checked_mul(20).and_then(|x| x.checked_add(e.checked_mul(8)?)).and_then(|x| x.checked_add(HEAD_V1 + 4)).ok_or(bad)?;
-        if raw.len() != want {
+        if r.len() != want {
             return Err(bad);
         }
         let key = HEAD_V1;
@@ -185,38 +217,41 @@ impl Tri {
         let off = tot + 8 * c;
         let nxt = off + 4 * (c + 1);
         let cnt = nxt + 4 * e;
-        let t = Tri { v: v as u64, d, c, raw, layout: TriLayout::V1 { at: [key, tot, off, nxt, cnt] }, tag: OnceLock::new() };
         let vv = (v as u64).checked_mul(v as u64).ok_or(bad)?;
-        if t.v1_off(0) != 0 || t.v1_off(c) as usize != e {
+        let v1_key = |i: usize| read_u64_at(r, key + 8 * i);
+        let v1_total = |i: usize| read_u64_at(r, tot + 8 * i);
+        let v1_off = |i: usize| read_u32_at(r, off + 4 * i);
+        let v1_next = |j: usize| read_u32_at(r, nxt + 4 * j);
+        let v1_count = |j: usize| read_u32_at(r, cnt + 4 * j);
+        if v1_off(0) != 0 || v1_off(c) as usize != e {
             return Err(bad);
         }
         for i in 0..c {
-            let (lo, hi) = (t.v1_off(i) as usize, t.v1_off(i + 1) as usize);
-            if (i > 0 && t.v1_key(i - 1) >= t.v1_key(i)) || t.v1_key(i) >= vv || t.v1_total(i) == 0 || lo > hi || hi > e {
+            let (lo, hi) = (v1_off(i) as usize, v1_off(i + 1) as usize);
+            if (i > 0 && v1_key(i - 1) >= v1_key(i)) || v1_key(i) >= vv || v1_total(i) == 0 || lo > hi || hi > e {
                 return Err(bad);
             }
             let mut sum = 0u64;
             for j in lo..hi {
-                if t.v1_next(j) as usize >= v || (j > lo && t.v1_next(j - 1) >= t.v1_next(j)) {
+                if v1_next(j) as usize >= v || (j > lo && v1_next(j - 1) >= v1_next(j)) {
                     return Err(bad);
                 }
-                sum = sum.checked_add(t.v1_count(j) as u64).ok_or(bad)?;
+                sum = sum.checked_add(v1_count(j) as u64).ok_or(bad)?;
             }
             // The total is taken before pruning, so the kept counts cannot exceed it (a correct file always passes);
             // a larger sum would make the back-off weight negative.
-            if sum > t.v1_total(i) {
+            if sum > v1_total(i) {
                 return Err(bad);
             }
         }
-        Ok(t)
+        Ok((v as u64, d, c, TriLayout::V1 { at: [key, tot, off, nxt, cnt] }))
     }
 
-    fn parse_v2(raw: MappedBytes, v: usize, model_sha: &str) -> Result<Tri, LmError> {
+    fn parse_v2_layout(r: &[u8], v: usize, model_sha: &str) -> Result<(u64, f64, usize, TriLayout), LmError> {
         let bad = LmError::TriTable;
-        if raw.len() < HEAD_V2 {
+        if r.len() < HEAD_V2 {
             return Err(bad);
         }
-        let r: &[u8] = &raw;
         let vv = read_u32_at(r, 8) as usize;
         let d = read_f64_at(r, 12);
         let sha: String = r[20..52].iter().map(|b| format!("{b:02x}")).collect();
@@ -291,7 +326,7 @@ impl Tri {
         p = add(p, n_hi_back, 4).ok_or(bad)?;
         let hi_back = p;
         p = add(p, n_hi_back, 8).ok_or(bad)?;
-        if raw.len() != p {
+        if r.len() != p {
             return Err(bad);
         }
 
@@ -448,7 +483,7 @@ impl Tri {
             hi_back,
             n_hi_back,
         };
-        Ok(Tri { v: v_u64, d, c, raw, layout, tag: OnceLock::new() })
+        Ok((v_u64, d, c, layout))
     }
 
     #[inline]
@@ -483,6 +518,12 @@ impl Tri {
     #[cfg(test)]
     pub(crate) fn is_mapped(&self) -> bool {
         self.raw.is_mapped()
+    }
+
+    /// Raw mapped/memory bytes for OS-level residency tests.
+    #[cfg(test)]
+    pub(crate) fn raw_bytes(&self) -> &[u8] {
+        &self.raw
     }
 
     /// Format version (`1` for `SJT30001`, `2` for `SJT30002`).

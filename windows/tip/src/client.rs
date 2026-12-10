@@ -24,7 +24,6 @@ use crate::guard;
 use crate::leftctx;
 #[cfg(windows)]
 use crate::pipeio::{self, Pipe, ERR_BAD_DATA, ERR_TIMEOUT};
-#[cfg(windows)]
 use crate::poll::Asked;
 use crate::poll::{Late, Seq, PENDING_KEY_WINDOW_MS, POLL_MS};
 use crate::timing::{self, pending_key_ev};
@@ -33,7 +32,6 @@ use crate::timing::pass;
 #[cfg(windows)]
 use crate::token::{self, Facts};
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Key, Out, ServerMsg};
-#[cfg(windows)]
 use shanjie_win_proto::PollResult;
 #[cfg(windows)]
 use std::cell::RefCell;
@@ -94,6 +92,8 @@ pub(crate) fn sanitize_mismatched_config(mut cfg: ClientConfig) -> ClientConfig 
     cfg.loaded_packs_mask = 0;
     cfg.app_chat_state = shanjie_win_proto::APP_CHAT_HIDDEN;
     cfg.update_avail = (0, 0, 0);
+    // PROTO 11 field degraded safely to standard size (WIN-CAND-SIZE).
+    cfg.candidate_size = 0;
     cfg
 }
 
@@ -573,7 +573,7 @@ fn cache_last_config(cfg: ClientConfig) {
 }
 
 impl ConnState {
-    fn send(&mut self, port: &mut impl ClientPort, m: &ClientMsg, deadline_ms: u64) -> Result<u64, u32> {
+    pub(crate) fn send(&mut self, port: &mut impl ClientPort, m: &ClientMsg, deadline_ms: u64) -> Result<u64, u32> {
         self.seq += 1;
         let mut f = proto::encode_client(self.seq, m).ok_or(ERR_BAD_DATA_CODE)?;
         let res = port.write_frame(&f, deadline_ms);
@@ -586,7 +586,7 @@ impl ConnState {
     /// The answer to the message `seq`. The late answer of a poll that timed out is dropped in front of it (`Late`); any other seq, a type this direction does
     /// not have (`T_PUSHED` among them) and an `Out` that fails the client's checks are malformed. A failure also says how many bytes of the message it
     /// stopped in had been read: 0 means the stream still stands at a message boundary.
-    fn answer_counted(&mut self, port: &mut impl ClientPort, seq: u64, deadline_ms: u64) -> Result<ServerMsg, (u32, usize)> {
+    pub(crate) fn answer_counted(&mut self, port: &mut impl ClientPort, seq: u64, deadline_ms: u64) -> Result<ServerMsg, (u32, usize)> {
         loop {
             let f = port.read_frame_counted(deadline_ms)?;
             let bad = (ERR_BAD_DATA_CODE, f.len());
@@ -650,7 +650,7 @@ impl ConnState {
         (o, keep)
     }
 
-    fn call_msg(&mut self, port: &mut impl ClientPort, m: ClientMsg) -> Result<(Out, bool), Step> {
+    pub(crate) fn call_msg(&mut self, port: &mut impl ClientPort, m: ClientMsg) -> Result<(Out, bool), Step> {
         let m = ZeroClientMsg(m);
         let deadline_ms = port.now_ms().saturating_add(REPLY_MS);
         let t0 = port.now_us();
@@ -1051,7 +1051,9 @@ pub fn pick(ctx: u64, index: u32) -> Reply {
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         let Some(link) = slot.as_mut() else { return Reply::Pass };
-        match call_msg(link, ClientMsg::Pick { ctx, index }) {
+        // ponytail: `true` keeps the host's write at its own gate AND `ctx_allow_learning` (the behaviour before PROTO 10);
+        // filling the gate sampled at the click is WIN-PICK-LEARN-1.
+        match call_msg(link, ClientMsg::Pick { ctx, index, allow_learning: true }) {
             Ok((o, keep)) => {
                 if !keep {
                     *slot = None;
@@ -1223,7 +1225,8 @@ pub fn set_ascii(ctx: u64, on: bool) -> Reply {
     LINK.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
         let Some(link) = slot.as_mut() else { return Reply::Pass };
-        match call_msg(link, ClientMsg::SetAscii { ctx, on }) {
+        // ponytail: `true` as in `pick` (WIN-PICK-LEARN-1).
+        match call_msg(link, ClientMsg::SetAscii { ctx, on, allow_learning: true }) {
             Ok((o, keep)) => {
                 if !keep {
                     *slot = None;
@@ -1351,34 +1354,40 @@ pub fn poll(ctx: u64, acked: u64) -> Asked {
 #[cfg(windows)]
 fn poll_on(link: &mut Link, ctx: u64, acked: u64) -> Asked {
     let mut port = WinPort { pipe: &link.pipe, last: &mut link.last };
+    poll_conn(&mut link.core, &mut port, ctx, acked)
+}
+
+/// One `Poll` and its `Polled` on any `ClientPort` (the Windows pipe, the Linux socket of LINUX-C5): the body of `poll` without
+/// the thread's connection slot. Its failures are noted (event 62) but never counted by the circuit breaker.
+pub(crate) fn poll_conn(core: &mut ConnState, port: &mut impl ClientPort, ctx: u64, acked: u64) -> Asked {
     let deadline_ms = port.now_ms().saturating_add(POLL_MS);
     // A poll's failures are noted (event 62) but never counted by the circuit breaker: that is for keys.
-    let seq = match link.core.send(&mut port, &ClientMsg::Poll { ctx, snap: acked }, deadline_ms) {
+    let seq = match core.send(port, &ClientMsg::Poll { ctx, snap: acked }, deadline_ms) {
         Ok(seq) => seq,
         Err(e) => {
             port.diag_value(timing::EV_IO_FAILED, u64::from(e));
             return Asked::Failed;
         }
     };
-    match link.core.answer_counted(&mut port, seq, deadline_ms) {
+    match core.answer_counted(port, seq, deadline_ms) {
         Ok(ServerMsg::Polled(p)) => {
-            if p.config_gen != link.core.config.config_gen && !link.core.get_config_on(&mut port) {
+            if p.config_gen != core.config.config_gen && !core.get_config_on(port) {
                 return Asked::Failed;
             }
-            let pred_pending = !link.core.version_mismatch && p.pred_pending;
+            let pred_pending = !core.version_mismatch && p.pred_pending;
             match p.what {
                 PollResult::Snapshot { snap, mut out } => {
-                    if !poll_snapshot_allowed(link.core.config.layout, &out) {
+                    if !poll_snapshot_allowed(core.config.layout, &out) {
                         return Asked::Failed;
                     }
-                    if link.core.version_mismatch {
+                    if core.version_mismatch {
                         sanitize_mismatched_out(&mut out);
                     }
                     Asked::Snapshot { snap, out, pending: p.pending, pred_pending }
                 }
                 PollResult::Idle => Asked::Idle { pending: p.pending, pred_pending },
                 PollResult::Running => {
-                    if link.core.version_mismatch && !p.pending {
+                    if core.version_mismatch && !p.pending {
                         Asked::Idle { pending: false, pred_pending: false }
                     } else {
                         Asked::Running
@@ -1387,12 +1396,12 @@ fn poll_on(link: &mut Link, ctx: u64, acked: u64) -> Asked {
             }
         }
         Ok(m) => {
-            refused(&m);
+            port.on_refused(&m);
             Asked::Failed
         }
         Err((code, read)) => {
             port.diag_value(timing::EV_IO_FAILED, u64::from(code));
-            if code == ERR_TIMEOUT && link.core.late.timed_out(seq, read) {
+            if code == ERR_TIMEOUT_CODE && core.late.timed_out(seq, read) {
                 Asked::TimedOut
             } else {
                 Asked::Failed
@@ -2197,7 +2206,13 @@ mod tests {
             _ => panic!("pick did not return Out"),
         }
         let req_frame = server.read_frame(soon()).expect("server reads T_PICK request");
-        assert!(matches!(proto::decode_client(&req_frame), Some((1, ClientMsg::Pick { ctx: 7, index: 2 }))));
+        // PROTO 10: the text service sends `allow_learning: true` (the host's own gate decides, as before; WIN-PICK-LEARN-1).
+        assert!(matches!(proto::decode_client(&req_frame), Some((1, ClientMsg::Pick { ctx: 7, index: 2, allow_learning: true }))));
+        // `client::set_ascii` likewise.
+        server.write_all(&proto::encode_server(2, &ServerMsg::Out(composition("你", false))).unwrap(), soon()).expect("out written");
+        assert!(matches!(super::set_ascii(7, true), Reply::Out(_)));
+        let req_frame = server.read_frame(soon()).expect("server reads T_SET_ASCII request");
+        assert!(matches!(proto::decode_client(&req_frame), Some((2, ClientMsg::SetAscii { ctx: 7, on: true, allow_learning: true }))));
 
         // Broken pipe: `client::pick` returns `Pass`, drops the dead link, and NEVER retries/reconnects.
         drop(server);
@@ -2672,6 +2687,7 @@ mod guard_tests {
             loaded_packs_mask: 0x1F,
             app_chat_state: 2,
             update_avail: (1, 2, 3),
+            candidate_size: 2,
             ..ClientConfig::default()
         };
         let sanitized = sanitize_mismatched_config(cfg);
@@ -2686,6 +2702,7 @@ mod guard_tests {
         assert_eq!(sanitized.loaded_packs_mask, 0);
         assert_eq!(sanitized.app_chat_state, 0);
         assert_eq!(sanitized.update_avail, (0, 0, 0));
+        assert_eq!(sanitized.candidate_size, 0);
         assert_eq!(sanitized.key_scheme, 0);
         assert_eq!(sanitized.layout, 1);
         assert_eq!(sanitized.config_gen, 42);

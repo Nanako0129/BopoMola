@@ -301,7 +301,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// Weight of `r` on `today`: halves every `HALF_LIFE_DAYS`; a clock that went back never grows it.
-fn decayed(r: &Record, today: i64) -> f64 {
+pub(crate) fn decayed(r: &Record, today: i64) -> f64 {
     r.weight * 0.5f64.powf((today - r.day).max(0) as f64 / HALF_LIFE_DAYS)
 }
 
@@ -322,15 +322,40 @@ fn reading_firsts(reading: &[String]) -> Option<Vec<char>> {
     Some(out)
 }
 
+fn ctx_bucket(context: &str) -> Option<Option<char>> {
+    if context == SENTINEL || context == GLOBAL || context == NEWWORD || context.starts_with(EN_PREFIX) {
+        None
+    } else if context.strip_prefix(NEXT_PREFIX) == Some("$") {
+        Some(None)
+    } else if context.starts_with(NEXT_PREFIX) {
+        None
+    } else {
+        Some(Some(context.chars().next_back()?))
+    }
+}
+
+fn push_ctx_idx(sentence_end: &mut Vec<usize>, by_last_han: &mut std::collections::HashMap<char, Vec<usize>>, context: &str, idx: usize) {
+    match ctx_bucket(context) {
+        Some(None) => sentence_end.push(idx),
+        Some(Some(ch)) => by_last_han.entry(ch).or_default().push(idx),
+        None => {}
+    }
+}
+
 /// In-memory learning model (docs/spec/learning.md §1). `index` maps a reading (exact syllable sequence, preserving
 /// syllable boundaries) to its record positions so decoding can ask "does this reading have any record" in one hash lookup.
 /// `by_first` groups the reading keys in `index` by each syllable's first Bopomofo symbol so pattern decoding (`Layout::Pinyin`)
 /// finds learned readings matching a pattern span in O(1) per key.
+/// `by_last_han` and `sentence_end` index records by context bucket for O(bucket) Flypy completion recall.
+///
+/// R2: holds context strings and candidate words/readings, so never derives `Debug`.
 #[derive(Default)]
 pub struct Learner {
     records: Vec<Record>,
     index: std::collections::HashMap<Vec<String>, Vec<usize>>,
     by_first: std::collections::HashMap<Vec<char>, Vec<Vec<String>>>,
+    by_last_han: std::collections::HashMap<char, Vec<usize>>,
+    sentence_end: Vec<usize>,
     /// How many records are new words (`NEWWORD`): with none, decoding skips the new-word lookups entirely.
     new_count: usize,
     /// Monotonic mutation counter for composition-scoped decoder cache invalidation.
@@ -339,7 +364,15 @@ pub struct Learner {
 
 impl Learner {
     pub fn from_records(records: Vec<Record>) -> Learner {
-        let mut l = Learner { records, index: Default::default(), by_first: Default::default(), new_count: 0, gen: 0 };
+        let mut l = Learner {
+            records,
+            index: Default::default(),
+            by_first: Default::default(),
+            by_last_han: Default::default(),
+            sentence_end: Vec::new(),
+            new_count: 0,
+            gen: 0,
+        };
         l.reindex();
         l
     }
@@ -350,6 +383,8 @@ impl Learner {
         self.gen = self.gen.wrapping_add(1);
         self.index.clear();
         self.by_first.clear();
+        self.by_last_han.clear();
+        self.sentence_end.clear();
         for (i, r) in self.records.iter().enumerate() {
             let rk = r.reading.clone();
             let bucket = self.index.entry(rk.clone()).or_default();
@@ -359,6 +394,7 @@ impl Learner {
                 }
             }
             bucket.push(i);
+            push_ctx_idx(&mut self.sentence_end, &mut self.by_last_han, &r.context, i);
         }
         self.new_count = self.records.iter().filter(|r| r.context == NEWWORD).count();
     }
@@ -383,6 +419,33 @@ impl Learner {
             }
         }
         out
+    }
+    fn remove_ctx_index(&mut self, i: usize, last: usize) {
+        match ctx_bucket(&self.records[i].context) {
+            Some(None) => self.sentence_end.retain(|&j| j != i),
+            Some(Some(ch)) => {
+                let empty = self.by_last_han.get_mut(&ch).is_some_and(|b| {
+                    b.retain(|&j| j != i);
+                    b.is_empty()
+                });
+                if empty {
+                    self.by_last_han.remove(&ch);
+                }
+            }
+            None => {}
+        }
+        if i != last {
+            match ctx_bucket(&self.records[last].context) {
+                Some(None) => {
+                    *self.sentence_end.iter_mut().find(|j| **j == last).expect("ctx indexed") = i;
+                }
+                Some(Some(ch)) => {
+                    let b = self.by_last_han.get_mut(&ch).expect("ctx indexed");
+                    *b.iter_mut().find(|j| **j == last).expect("ctx indexed") = i;
+                }
+                None => {}
+            }
+        }
     }
     /// True when any new-word record exists.
     pub fn has_new_words(&self) -> bool {
@@ -458,6 +521,15 @@ impl Learner {
     pub fn records(&self) -> &[Record] {
         &self.records
     }
+    /// Active-bucket records matching `learn_ctx` (`^>$` for sentence start, else records sharing the last Han character).
+    pub fn context_records(&self, learn_ctx: &str) -> impl Iterator<Item = &Record> {
+        let slice: &[usize] = match ctx_bucket(learn_ctx) {
+            Some(None) => self.sentence_end.as_slice(),
+            Some(Some(ch)) => self.by_last_han.get(&ch).map_or(&[], Vec::as_slice),
+            None => &[],
+        };
+        slice.iter().map(|&i| &self.records[i])
+    }
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
@@ -529,6 +601,7 @@ impl Learner {
                 r.clone()
             }
             None => {
+                let idx = self.records.len();
                 let rk = reading.to_vec();
                 let bucket = self.index.entry(rk.clone()).or_default();
                 if bucket.is_empty() {
@@ -536,7 +609,8 @@ impl Learner {
                         self.by_first.entry(firsts).or_default().push(rk);
                     }
                 }
-                bucket.push(self.records.len());
+                bucket.push(idx);
+                push_ctx_idx(&mut self.sentence_end, &mut self.by_last_han, context, idx);
                 self.new_count += (context == NEWWORD) as usize;
                 let r = Record {
                     context: context.to_string(),
@@ -679,6 +753,7 @@ impl Learner {
                 let moved = self.index.get_mut(self.records[last].reading.as_slice()).expect("indexed");
                 *moved.iter_mut().find(|j| **j == last).expect("indexed") = i;
             }
+            self.remove_ctx_index(i, last);
             self.records.swap_remove(i);
         }
     }
@@ -705,6 +780,8 @@ impl Learner {
         self.records.clear();
         self.index.clear();
         self.by_first.clear();
+        self.by_last_han.clear();
+        self.sentence_end.clear();
         self.new_count = 0;
     }
 }
@@ -984,5 +1061,52 @@ mod tests {
         assert!(l.halve_new(&r, "你號", 20_000).is_some());
         let g2 = l.gen();
         assert_ne!(g2, g1);
+    }
+
+    #[test]
+    fn context_records_stays_consistent_across_teach_forget_prune_and_clear() {
+        let mut l = Learner::default();
+        l.teach("^>$", &rd("ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ"), "今天天氣", "", 100);
+        l.teach("^>ㄏㄠˇ", &rd("ㄋㄧˇ"), "你", "擬", 100);
+        l.teach("我是", &rd("ㄏㄞˊ"), "還", "好", 100);
+        l.teach("一個", &rd("ㄏㄠˇ"), "好", "號", 100);
+        l.teach("那個", &rd("ㄐㄧㄣ ㄊㄧㄢ"), "今天", "", 100);
+        l.learn_new(&rd("ㄅㄢˇ ㄎㄨㄥ"), "板空", 100);
+        // Trailing fresher records sit at the end so forgetting/pruning earlier entries exercises `i != last` swap-repointing.
+        l.teach("這個", &rd("ㄏㄠˇ ㄔ"), "好吃", "", 190);
+        l.teach("^>$", &rd("ㄇㄧㄥˊ ㄊㄧㄢ"), "明天", "", 190);
+
+        let check = |ln: &Learner| {
+            for ctx in ["^>$", "我是", "一個", "那個", "這個", "沒有"] {
+                let mut got: Vec<(&str, &str)> = ln.context_records(ctx).map(|r| (r.context.as_str(), r.word.as_str())).collect();
+                got.sort_unstable();
+                let mut want: Vec<(&str, &str)> = match ctx_bucket(ctx) {
+                    Some(None) => ln.records().iter().filter(|r| r.context == "^>$").map(|r| (r.context.as_str(), r.word.as_str())).collect(),
+                    Some(Some(ch)) => ln
+                        .records()
+                        .iter()
+                        .filter(|r| ctx_bucket(&r.context) == Some(Some(ch)))
+                        .map(|r| (r.context.as_str(), r.word.as_str()))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                want.sort_unstable();
+                assert_eq!(got, want, "ctx={ctx}");
+            }
+        };
+
+        check(&l);
+        let before_forget = l.records().len();
+        l.forget(&rd("ㄏㄞˊ"), "還");
+        assert_eq!(l.records().len(), before_forget - 1);
+        check(&l);
+        let before_prune = l.records().len();
+        l.prune(200);
+        assert!(l.records().len() > 0 && l.records().len() < before_prune);
+        check(&l);
+        l.clear();
+        check(&l);
+        assert_eq!(l.context_records("^>$").count(), 0);
+        assert_eq!(l.context_records("那個").count(), 0);
     }
 }

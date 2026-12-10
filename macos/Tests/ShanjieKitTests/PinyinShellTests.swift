@@ -58,6 +58,7 @@ final class PinyinShellTests: XCTestCase {
         XCTAssertTrue(model.fuzzyAdjacentEnabled)
         XCTAssertTrue(model.fuzzyOneSymEnabled)
         XCTAssertTrue(model.abbreviationEnabled)
+        XCTAssertTrue(model.browserFirstSyllableEnabled)
         XCTAssertFalse(model.isHalfPunctBitDisabled(22))
         XCTAssertNil(model.halfPunctLayoutNote)
 
@@ -74,6 +75,7 @@ final class PinyinShellTests: XCTestCase {
         XCTAssertFalse(model.fuzzyAdjacentEnabled, "鄰鍵打錯 disabled in Pinyin")
         XCTAssertFalse(model.fuzzyOneSymEnabled, "單一注音打錯 disabled in Pinyin")
         XCTAssertFalse(model.abbreviationEnabled, "可省略韻母 disabled in Pinyin")
+        XCTAssertFalse(model.browserFirstSyllableEnabled, "瀏覽器首字不顯示預測 disabled in Pinyin")
         XCTAssertTrue(model.isHalfPunctBitDisabled(22), "= (bit 22) disabled in Pinyin")
         XCTAssertFalse(model.isHalfPunctBitDisabled(26), "' (bit 26) not disabled in Pinyin")
         XCTAssertEqual(model.halfPunctLayoutNote, MenuEntry.Text.halfPunctPinyinNote)
@@ -92,6 +94,7 @@ final class PinyinShellTests: XCTestCase {
         XCTAssertTrue(model.fuzzyOneSymEnabled)
         XCTAssertTrue(model.englishEnabled)
         XCTAssertTrue(model.abbreviationEnabled)
+        XCTAssertTrue(model.browserFirstSyllableEnabled)
         XCTAssertFalse(model.isHalfPunctBitDisabled(22))
     }
 

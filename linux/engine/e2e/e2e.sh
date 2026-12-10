@@ -3,6 +3,7 @@
 # for the second-engine check) on sockets in a fresh temp folder, sharing one XDG_DATA_HOME; the component XML points at the
 # given engine binary; nothing of the desktop's IBus is touched.
 # usage: linux/engine/e2e/e2e.sh <path to bopomola-engine built with --features dev> [repo root holding data/]
+# The 19 marks are checked under key scheme 2 and punctuation layout 2 (the Linux defaults, LINUX-C8); also the backtick symbol menu and Shift+Space full width.
 # Needs: ibus (ibus-daemon), dbus-run-session, python3 with gi and IBus 1.0 typelib. Exit 0 only when every check passes.
 set -euo pipefail
 ENGINE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")

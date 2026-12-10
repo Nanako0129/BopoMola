@@ -65,6 +65,11 @@ impl Reloader {
             kept.pack_meme = self.current.pack_meme;
             kept.pack_beauty = self.current.pack_beauty;
             kept.layout = self.current.layout;
+            // The punctuation table goes with the engine that was built, so the key habits stay with it too.
+            if engine::chewing_lists(&self.current) != engine::chewing_lists(&kept) {
+                kept.key_scheme = self.current.key_scheme;
+                kept.punct_layout = self.current.punct_layout;
+            }
             let gen = engine::apply_settings_in_place(&kept);
             diag::record_settings_reload(gen, kept.key_scheme, kept.rerank, engine::active_packs_mask(&kept), false);
             self.current = kept;
@@ -74,5 +79,10 @@ impl Reloader {
         diag::record_settings_reload(gen, next.key_scheme, next.rerank, engine::active_packs_mask(&next), true);
         self.current = next;
         true
+    }
+
+    /// The key scheme the live engine runs with (a failed rebuild keeps the old one).
+    pub fn key_scheme(&self) -> u8 {
+        self.current.key_scheme
     }
 }
