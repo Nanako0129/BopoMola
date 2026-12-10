@@ -13,6 +13,8 @@ export BOPOMOLA_VERSION := $(VERSION)
 export BOPOMOLA_ENGINE_PATH := $(ENGINE)
 # No build path in the binary (§2.2 item 8); vendored sources sit under the build copy too.
 export RUSTFLAGS := --remap-path-prefix=$(CURDIR)=/build
+# No symbol table in the engine (§2.3 item 2): rustc strips at link time, as the rpm does; dh_strip below then finds it stripped.
+export CARGO_PROFILE_RELEASE_STRIP := symbols
 
 %:
 	dh $@

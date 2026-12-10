@@ -2,7 +2,8 @@
 # `rpmbuild -bb` and no network. Source0 is `git archive HEAD -- . ':!eval' ':!macos' ':!site'`, Source1 the vendored crates. No step runs the
 # repository's Makefile or `cargo test` (the tests run in ci.yml).
 
-# Stripped by brp-strip, no -debuginfo or -debugsource package (§2.2 item 9), no /usr/lib/.build-id links (§2.3 item 1).
+# Stripped at link time (CARGO_PROFILE_RELEASE_STRIP=symbols in %%build: brp-strip only runs `strip -g`, which leaves .symtab), no
+# -debuginfo or -debugsource package (§2.2 item 9), no /usr/lib/.build-id links (§2.3 item 1).
 %global debug_package %{nil}
 %define _build_id_links none
 # The Rust flags are this file's own (below), not Fedora's %%build_rustflags (debuginfo, package notes).
@@ -42,6 +43,8 @@ export BOPOMOLA_VERSION=%{version}
 # The supervisor executes the worker from this compile-time path (LINUX-C2S section 2.4); it must equal the component's <exec>.
 export BOPOMOLA_ENGINE_PATH=%{engine}
 export RUSTFLAGS="--remap-path-prefix=$PWD=/build"
+# No symbol table in the engine (§2.3 item 2): rustc strips at link time, so the binary does not depend on brp-strip.
+export CARGO_PROFILE_RELEASE_STRIP=symbols
 cargo build --release --locked --offline -p bopomola-engine %{cargo_config}
 cargo tree --locked --offline -p bopomola-engine -e normal,build --prefix none --format '{p} {l}' %{cargo_config} \
   | sed 's/ (\*)$//' | grep -v ' (/' | LC_ALL=C sort -u > vendored-crates.txt
