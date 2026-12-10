@@ -49,14 +49,19 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// A PROTO 7 host answers a PROTO 8 `Hello` with `Refuse { 1 }`, and vice versa.
 /// 9 (PINYIN): extends `ClientConfig.layout` to `0..=3` (`3` = 漢語拼音) and `MenuAction` to `0..=12` (`12` = `SetLayoutPinyin`).
 /// A PROTO 8 host answers a PROTO 9 `Hello` with `Refuse { 1 }`, and vice versa.
-pub const PROTO: u16 = 9;
+/// 10 (LINUX-C4+C5): adds the client message `T_SET_APP (0x0D / 13)` (`ClientMsg::SetApp { ctx, app_id }`, no answer), so one
+/// connection serving many apps (the fcitx5 addon) names the app of each `ctx`; the Windows host never receives it and drops a
+/// connection that sends it. `Pick` and `SetAscii` gain a trailing `allow_learning` byte (the client's privacy gate sampled with
+/// the click or the toggle, like `Key.allow_learning`): the host's learning write for them is its own gate AND this flag, so it
+/// only narrows. A PROTO 9 host answers a PROTO 10 `Hello` with `Refuse { 1 }`.
+pub const PROTO: u16 = 10;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
 pub const CAND_MAX_UTF16: usize = 64;
 /// Maximum UTF-16 code units in `Key.left_context` (checked before allocation).
 pub const LEFT_MAX_UTF16: usize = 256;
-/// Maximum UTF-16 code units in `Hello.app_id` (checked before allocation).
+/// Maximum UTF-16 code units in `Hello.app_id` and `SetApp.app_id` (checked before allocation).
 pub const APP_ID_MAX_UTF16: usize = 256;
 /// Maximum UTF-16 code units in `Diag.text` (checked before allocation).
 pub const DIAG_MAX_UTF16: usize = 16384;
@@ -84,6 +89,8 @@ pub const T_CLEAR_LEARNING: u16 = 10;
 pub const T_PAGE: u16 = 11;
 /// Taskbar right-click menu action (closed enum `0..=10`; zero strings/paths/URLs on the wire; WIN-W12).
 pub const T_MENU_ACTION: u16 = 12;
+/// The app of one `ctx` of this connection (`app_id` single-line, at most `APP_ID_MAX_UTF16`; empty: forget it). No answer.
+pub const T_SET_APP: u16 = 13;
 
 // Host to client.
 pub const T_WELCOME: u16 = 0x81;
@@ -249,10 +256,11 @@ pub enum ClientMsg {
     Poll { ctx: u64, snap: u64 },
     /// Requests the host's latest `ClientConfig`.
     GetConfig,
-    /// Mouse pick of index `index` in the current candidate/prediction list (W2/W8).
-    Pick { ctx: u64, index: u32 },
-    /// Switches ASCII mode for `ctx` (W3).
-    SetAscii { ctx: u64, on: bool },
+    /// Mouse pick of index `index` in the current candidate/prediction list (W2/W8). `allow_learning`: the client's privacy
+    /// gate sampled with the click (PROTO 10); it only narrows the host's own learning write.
+    Pick { ctx: u64, index: u32, allow_learning: bool },
+    /// Switches ASCII mode for `ctx` (W3). `allow_learning` as in `Pick`.
+    SetAscii { ctx: u64, on: bool, allow_learning: bool },
     /// Requests the in-memory diagnostic snapshot (strictly authorized).
     GetDiag,
     /// Requests clearing learned choice memory (strictly authorized; W4 backend).
@@ -261,6 +269,8 @@ pub enum ClientMsg {
     Page { ctx: u64, delta: i8 },
     /// Taskbar right-click menu action (`action` must be a valid `MenuAction` `0..=10`; W12).
     MenuAction { action: u8 },
+    /// The app `ctx` belongs to (LINUX-C4+C5): information for choosing chat or formal, never authority. No answer.
+    SetApp { ctx: u64, app_id: Vec<u16> },
 }
 
 /// The answer to a `Key` (or `Pick` / `SetAscii` / `Page`).
@@ -407,6 +417,7 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::ClearLearning => T_CLEAR_LEARNING,
         ClientMsg::Page { .. } => T_PAGE,
         ClientMsg::MenuAction { .. } => T_MENU_ACTION,
+        ClientMsg::SetApp { .. } => T_SET_APP,
     };
     let mut e = Enc::new(PROTO, ty, seq);
     match m {
@@ -430,13 +441,15 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
             e.u64(*snap);
         }
         ClientMsg::GetConfig | ClientMsg::GetDiag | ClientMsg::ClearLearning => {}
-        ClientMsg::Pick { ctx, index } => {
+        ClientMsg::Pick { ctx, index, allow_learning } => {
             e.u64(*ctx);
             e.u32(*index);
+            e.flag(*allow_learning);
         }
-        ClientMsg::SetAscii { ctx, on } => {
+        ClientMsg::SetAscii { ctx, on, allow_learning } => {
             e.u64(*ctx);
             e.flag(*on);
+            e.flag(*allow_learning);
         }
         ClientMsg::Page { ctx, delta } => {
             e.u64(*ctx);
@@ -444,6 +457,10 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         }
         ClientMsg::MenuAction { action } => {
             e.u8(*action);
+        }
+        ClientMsg::SetApp { ctx, app_id } => {
+            e.u64(*ctx);
+            e.text(app_id);
         }
     }
     e.finish()
@@ -709,8 +726,8 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
         T_RESET => ClientMsg::Reset { ctx: d.u64()? },
         T_POLL => ClientMsg::Poll { ctx: d.u64()?, snap: d.u64()? },
         T_GET_CONFIG => ClientMsg::GetConfig,
-        T_PICK => ClientMsg::Pick { ctx: d.u64()?, index: d.u32()? },
-        T_SET_ASCII => ClientMsg::SetAscii { ctx: d.u64()?, on: d.flag()? },
+        T_PICK => ClientMsg::Pick { ctx: d.u64()?, index: d.u32()?, allow_learning: d.flag()? },
+        T_SET_ASCII => ClientMsg::SetAscii { ctx: d.u64()?, on: d.flag()?, allow_learning: d.flag()? },
         T_GET_DIAG => ClientMsg::GetDiag,
         T_CLEAR_LEARNING => ClientMsg::ClearLearning,
         T_PAGE => {
@@ -725,6 +742,14 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
             let action = d.u8()?;
             MenuAction::from_u8(action)?;
             ClientMsg::MenuAction { action }
+        }
+        T_SET_APP => {
+            let ctx = d.u64()?;
+            let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
+            if !line_text_ok(&app_id) {
+                return None;
+            }
+            ClientMsg::SetApp { ctx, app_id }
         }
         _ => return None,
     };
@@ -972,8 +997,10 @@ mod tests {
             ClientMsg::Poll { ctx: u64::MAX - 1, snap: 0 },
             ClientMsg::Poll { ctx: 3, snap: u64::MAX },
             ClientMsg::GetConfig,
-            ClientMsg::Pick { ctx: 9, index: 2 },
-            ClientMsg::SetAscii { ctx: 9, on: true },
+            ClientMsg::Pick { ctx: 9, index: 2, allow_learning: true },
+            ClientMsg::Pick { ctx: 9, index: 2, allow_learning: false },
+            ClientMsg::SetAscii { ctx: 9, on: true, allow_learning: true },
+            ClientMsg::SetAscii { ctx: 9, on: false, allow_learning: false },
             ClientMsg::GetDiag,
             ClientMsg::ClearLearning,
             ClientMsg::Page { ctx: 9, delta: -1 },
@@ -981,6 +1008,8 @@ mod tests {
             ClientMsg::MenuAction { action: MenuAction::SetLayoutStandard as u8 },
             ClientMsg::MenuAction { action: MenuAction::ToggleThisAppChat as u8 },
             ClientMsg::MenuAction { action: MenuAction::OpenUpdatePage as u8 },
+            ClientMsg::SetApp { ctx: 9, app_id: w("org.telegram.desktop") },
+            ClientMsg::SetApp { ctx: u64::MAX, app_id: vec![] },
         ]
     }
 
@@ -1093,16 +1122,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_9_version_and_refuse_and_pushed() {
-        assert!(PROTO == 9);
+    fn proto_10_version_and_refuse_and_pushed() {
+        assert!(PROTO == 10);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 9, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 10, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 9 client reads older Refuse { 1 }.
-        for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16] {
+        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 10 client reads older Refuse { 1 }.
+        for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16, 9u16] {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1119,6 +1148,35 @@ mod tests {
             f[..4].copy_from_slice(&n.to_le_bytes());
             assert!(header(&f).is_some() && decode_server(&f).is_none());
             assert!(decode_client(&f).is_none());
+        }
+    }
+
+    /// LINUX-C4C5 revision 3 (a): `Pick` and `SetAscii` end with the `allow_learning` byte; both values round-trip, the byte
+    /// is strictly 0 or 1, and a body one byte short (the PROTO 9 layout) or one byte long is refused.
+    #[test]
+    fn pick_and_set_ascii_carry_allow_learning() {
+        for allow_learning in [false, true] {
+            for (m, body) in [
+                (ClientMsg::Pick { ctx: 3, index: 1, allow_learning }, 8 + 4 + 1),
+                (ClientMsg::SetAscii { ctx: 3, on: true, allow_learning }, 8 + 1 + 1),
+            ] {
+                let f = encode_client(5, &m).unwrap();
+                assert_eq!(f.len(), HEADER_LEN + body);
+                assert_eq!(f[f.len() - 1], u8::from(allow_learning));
+                assert!(decode_client(&f) == Some((5, m)));
+                let mut short = f[..f.len() - 1].to_vec();
+                let n = short.len() as u32;
+                short[..4].copy_from_slice(&n.to_le_bytes());
+                assert!(decode_client(&short).is_none(), "a body without the flag is refused");
+                let mut long = f.clone();
+                long.push(u8::from(allow_learning));
+                let n = long.len() as u32;
+                long[..4].copy_from_slice(&n.to_le_bytes());
+                assert!(decode_client(&long).is_none(), "a body with a byte more is refused");
+                let mut two = f.clone();
+                *two.last_mut().unwrap() = 2;
+                assert!(decode_client(&two).is_none(), "the flag is 0 or 1");
+            }
         }
     }
 
@@ -1196,9 +1254,16 @@ mod tests {
         for bad in [vec![0u16], vec![0xD800u16], w("a\nb"), w("a\u{2028}b"), w("a\u{2029}b")] {
             let f = encode_client(1, &ClientMsg::Hello { build_hash: 1, pid: 1, tid: 1, app_id: bad.clone() }).unwrap();
             assert!(decode_client(&f).is_none(), "bad app_id");
-            let fk = encode_client(1, &ClientMsg::Key { ctx: 1, key: Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, allow_learning: false, left_context: bad }).unwrap();
+            let fk = encode_client(1, &ClientMsg::Key { ctx: 1, key: Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, allow_learning: false, left_context: bad.clone() }).unwrap();
             assert!(decode_client(&fk).is_none(), "bad left_context");
+            let fa = encode_client(1, &ClientMsg::SetApp { ctx: 1, app_id: bad }).unwrap();
+            assert!(decode_client(&fa).is_none(), "bad SetApp app_id");
         }
+        let big_set_app = encode_client(1, &ClientMsg::SetApp { ctx: 1, app_id: vec![b'a' as u16; APP_ID_MAX_UTF16 + 1] }).unwrap();
+        assert!(decode_client(&big_set_app).is_none(), "SetApp app_id > 256");
+        let max_set_app = encode_client(1, &ClientMsg::SetApp { ctx: 1, app_id: vec![b'a' as u16; APP_ID_MAX_UTF16] }).unwrap();
+        assert!(decode_client(&max_set_app).is_some(), "SetApp app_id == 256");
+        assert_eq!(T_SET_APP, 0x0D);
         let big_left = encode_client(1, &ClientMsg::Key { ctx: 1, key: Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, allow_learning: false, left_context: vec![0x4e00; LEFT_MAX_UTF16 + 1] }).unwrap();
         assert!(decode_client(&big_left).is_none(), "left_context > 256");
         // Page delta only -1 or +1.

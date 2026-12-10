@@ -41,6 +41,9 @@ mod timing;
 mod ibus;
 #[cfg(unix)]
 mod reloader;
+/// `--socket`, the fcitx5 addon's engine (LINUX-C4): Linux; elsewhere only in a development build, for local tests.
+#[cfg(any(target_os = "linux", all(unix, feature = "dev")))]
+mod serve;
 
 /// The file the supervisor executes the worker from (LINUX-C2S §2.4): the component's `@ENGINE@`, fixed at build time
 /// (`BOPOMOLA_ENGINE_PATH` when building, else `/usr/libexec/bopomola-engine`), never from `PATH` or the environment at run time.
@@ -87,8 +90,10 @@ fn main() {
         ["--ibus-worker"] => ibus::run(false),
         #[cfg(unix)]
         ["--ibus-worker", "--restarted"] => ibus::run(true),
+        #[cfg(any(target_os = "linux", all(unix, feature = "dev")))]
+        ["--socket"] => serve::run(),
         _ => {
-            eprintln!("usage: bopomola-engine --ibus");
+            eprintln!("usage: bopomola-engine --ibus | --socket");
             EXIT_USAGE
         }
     };

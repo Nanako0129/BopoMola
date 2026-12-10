@@ -343,6 +343,12 @@ impl PlainCtx<'_> {
         (k as f64 - self.lm.d) / self.tot
     }
 
+    /// Kept-bigram (`k != 0`, without trigram or class backoff) coarse pre-ranking score used for top-K prefiltering.
+    pub(crate) fn word_kept(&self, cfg: Scoring, wid: u32, k: u32, lp: f64) -> f64 {
+        let pb = self.lm.kn_blend(self.lm.kn_beta_of(cfg), Some(wid), pow10(lp));
+        word_term(cfg.lam, self.kept(k) + self.back * pb, lp)
+    }
+
     /// B(w): the back-off distribution for the word `w` with single-word term `pb` and no class mixing when either word has no class.
     pub fn base(&self, w: Option<u32>, pb: f64) -> f64 {
         if let (Some(c), Some(cv), Some(w)) = (&self.lm.classes, self.cv, w) {
@@ -4696,6 +4702,141 @@ fn decode_segment_toneless_impl<'a>(
     Ok(out.into_iter().filter_map(|(sc, ws, s)| seen.insert(s).then_some((sc, ws))).collect())
 }
 
+struct TonelessScore {
+    score: f64,
+    learned_weight: f64,
+    was_boosted: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TonelessScoreCfg<'a> {
+    boost: Option<(&'a [usize], f64)>,
+    reading: Option<&'a crate::reading::ReadingDecode>,
+    learner: Option<(&'a Learner, i64, f64)>,
+    hist_key: &'a str,
+    learn_ctx: &'a str,
+    demote: bool,
+    allow_sstart_multi: bool,
+}
+
+fn lookup_learned(scfg: &TonelessScoreCfg<'_>, reading: &[String], word: &str) -> Option<(Level, f64)> {
+    let (ln, today, _) = scfg.learner?;
+    let sstart_ok = scfg.allow_sstart_multi && !is_single(word);
+    if (scfg.hist_key == crate::learn::SENTINEL && !sstart_ok) || !ln.has_reading(reading) {
+        return None;
+    }
+    let (lv, ws) = ln.lookup(scfg.learn_ctx, reading, today);
+    ws.iter().find(|(w, _)| *w == word).map(|&(_, wt)| (lv, wt))
+}
+
+struct TonelessScoreEnv<'a> {
+    capped: &'a CappedLexicon,
+    lm: &'a Lm,
+    scoring: Scoring,
+    tri: Option<TriCtx>,
+    ctx: Ctx,
+    scfg: TonelessScoreCfg<'a>,
+}
+
+impl<'a> TonelessScoreEnv<'a> {
+    fn new(capped: &'a CappedLexicon, lm: &'a Lm, scoring: Scoring, before: &str, scfg: TonelessScoreCfg<'a>, memo: &mut TriMemo) -> Self {
+        let start = if scfg.hist_key == crate::learn::SENTINEL { "" } else { scfg.hist_key };
+        let hist = history(start, lm);
+        let ctx_id = capped.model_id(lm, hist);
+        let ctx = lm.ctx_of(ctx_id);
+        let prev_char = before.chars().rev().nth(1);
+        let mut prev_buf = [0u8; 4];
+        let prev_id = if before.chars().count() >= 2 {
+            prev_char.and_then(|c| capped.model_id(lm, c.encode_utf8(&mut prev_buf)))
+        } else {
+            None
+        };
+        let tri = lm.tri_of(scoring, prev_id, ctx_id, memo);
+        Self { capped, lm, scoring, tri, ctx, scfg }
+    }
+
+    fn from_ctx(capped: &'a CappedLexicon, lm: &'a Lm, scoring: Scoring, ctx: Ctx, tri: Option<TriCtx>, scfg: TonelessScoreCfg<'a>) -> Self {
+        Self { capped, lm, scoring, tri, ctx, scfg }
+    }
+
+    fn learned_weight(&self, reading: &[String], word: &str) -> f64 {
+        match lookup_learned(&self.scfg, reading, word) {
+            Some((Level::Global, _)) | None => 0.0,
+            Some((_, wt)) => wt,
+        }
+    }
+
+    fn score(&self, item: &TonelessItem<'_>) -> TonelessScore {
+        let p = item.pos;
+        let dl = if self.scfg.demote && p.is_some() { self.capped.deltas_in(&item.range) } else { &[] };
+        let delta = p.and_then(|q| dl.iter().find(|&&(x, _)| x == q)).map_or(0.0, |x| x.1) + item.pen;
+        let delta = match (self.scfg.boost, p) {
+            (Some((pos, v)), Some(q)) if pos.binary_search(&q).is_ok() => delta - v,
+            _ => delta,
+        };
+        let mut lp = item.lp0;
+        let mut was_boosted = false;
+        let mut learned_weight = 0.0;
+        if let (Some((_, _, eps_g)), Some((lv, w))) = (self.scfg.learner, lookup_learned(&self.scfg, &item.r_span, item.word)) {
+            if lv != Level::Global {
+                learned_weight = w;
+            }
+            if p.is_some() {
+                let eps = if lv == Level::Global { eps_g } else { LEARN_EPS };
+                if eps > 0.0 {
+                    let b = item.best + eps * (w / (w + 1.0));
+                    if b > lp {
+                        lp = b;
+                        was_boosted = true;
+                    }
+                }
+            }
+        }
+        let pb = pow10(lp);
+        let wid = self.capped.model_id(self.lm, item.word);
+        let prob = if was_boosted {
+            self.lm.prob_learned(self.ctx, wid, pb)
+        } else {
+            self.lm.prob_tri(self.scoring, self.tri, self.ctx, wid, pb)
+        };
+        let rd_term = match (self.scfg.reading, p, item.r_span.len()) {
+            (Some(rd), Some(_), 1) if !was_boosted => rd.term(&self.capped.base, &item.r_span[0], item.word),
+            _ => 0.0,
+        };
+        TonelessScore {
+            score: word_term(self.scoring.lam, prob, lp) - delta + rd_term,
+            learned_weight,
+            was_boosted,
+        }
+    }
+}
+
+fn cmp_bg_hit(a: &(f64, u32, crate::predict::Hit), b: &(f64, u32, crate::predict::Hit)) -> std::cmp::Ordering {
+    b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+}
+
+fn top_k_sorted<T>(items: &mut Vec<T>, k: usize, mut cmp: impl FnMut(&T, &T) -> std::cmp::Ordering) {
+    if k > 0 && items.len() > k {
+        items.select_nth_unstable_by(k - 1, &mut cmp);
+        items.truncate(k);
+    }
+    items.sort_by(cmp);
+}
+
+fn newword_toneless_item<'a>(r_span: &[String], word: &'a str, wt: f64) -> TonelessItem<'a> {
+    TonelessItem {
+        pos: None,
+        extra: false,
+        pen: 0.0,
+        sound: false,
+        word,
+        lp0: newword_score(wt),
+        best: 0.0,
+        r_span: r_span.to_vec(),
+        range: 0..0,
+    }
+}
+
 impl CappedLexicon {
     /// LM-ranked candidate items for Flypy prefix spans (`l = n..=1`), or single-key incomplete candidates.
     #[allow(clippy::too_many_arguments)]
@@ -4715,59 +4856,21 @@ impl CappedLexicon {
     ) -> Vec<crate::flypy::TonelessCand> {
         let base = &*self.base;
         let tl = base.toneless();
-        let cfg = lm.scoring(profile);
-        let lam = cfg.lam;
+        let scoring = lm.scoring(profile);
         let boost = self.boost_now();
-        let reading = self.reading.as_ref().filter(|_| self.reading_active.load(std::sync::atomic::Ordering::Relaxed));
+        let reading = self.reading.as_deref().filter(|_| self.reading_active.load(std::sync::atomic::Ordering::Relaxed));
         let hist_key = context_key(before);
-        let start = if hist_key == crate::learn::SENTINEL { "" } else { hist_key.as_str() };
-        let hist = history(start, lm);
-        let ctx_id = self.model_id(lm, hist);
-        let ctx = lm.ctx_of(ctx_id);
         let mut memo = TriMemo::default();
-        let prev_char = before.chars().rev().nth(1);
-        let mut prev_buf = [0u8; 4];
-        let prev_id = if before.chars().count() >= 2 {
-            prev_char.and_then(|c| self.model_id(lm, c.encode_utf8(&mut prev_buf)))
-        } else {
-            None
+        let scfg = TonelessScoreCfg {
+            boost,
+            reading,
+            learner,
+            hist_key: &hist_key,
+            learn_ctx: &hist_key,
+            demote,
+            allow_sstart_multi: false,
         };
-        let tri = lm.tri_of(cfg, prev_id, ctx_id, &mut memo);
-
-        let score_item = |item: &TonelessItem<'_>| -> f64 {
-            let p = item.pos;
-            let dl = if demote && p.is_some() { self.deltas_in(&item.range) } else { &[] };
-            let delta = p.and_then(|q| dl.iter().find(|&&(x, _)| x == q)).map_or(0.0, |x| x.1) + item.pen;
-            let delta = match (boost, p) {
-                (Some((pos, v)), Some(q)) if pos.binary_search(&q).is_ok() => delta - v,
-                _ => delta,
-            };
-            let mut lp = item.lp0;
-            let mut was_boosted = false;
-            if let (Some((ln, today, eps_g)), Some(_)) = (learner, p) {
-                if hist_key != crate::learn::SENTINEL && ln.has_reading(&item.r_span) {
-                    let (lv, ws) = ln.lookup(&hist_key, &item.r_span, today);
-                    let eps = if lv == Level::Global { eps_g } else { LEARN_EPS };
-                    if let Some(&(_, w)) = ws.iter().find(|(w, _)| *w == item.word) {
-                        if eps > 0.0 {
-                            let b = item.best + eps * (w / (w + 1.0));
-                            if b > lp {
-                                lp = b;
-                                was_boosted = true;
-                            }
-                        }
-                    }
-                }
-            }
-            let pb = pow10(lp);
-            let wid = self.model_id(lm, item.word);
-            let prob = if was_boosted { lm.prob_learned(ctx, wid, pb) } else { lm.prob_tri(cfg, tri, ctx, wid, pb) };
-            let rd_term = match (reading, p, item.r_span.len()) {
-                (Some(rd), Some(_), 1) if !was_boosted => rd.term(base, &item.r_span[0], item.word),
-                _ => 0.0,
-            };
-            word_term(lam, prob, lp) - delta + rd_term
-        };
+        let env = TonelessScoreEnv::new(self, lm, scoring, before, scfg, &mut memo);
 
         let mut out = Vec::new();
         let mut seen: HashSet<(String, usize)> = HashSet::new();
@@ -4778,7 +4881,7 @@ impl CappedLexicon {
             let mut scored: Vec<(crate::flypy::TonelessCand, bool)> = items
                 .iter()
                 .map(|it| {
-                    let sc = score_item(it);
+                    let sc = env.score(it).score;
                     (
                         crate::flypy::TonelessCand {
                             word: it.word.to_string(),
@@ -4822,7 +4925,7 @@ impl CappedLexicon {
             let mut scored: Vec<(crate::flypy::TonelessCand, bool)> = items
                 .iter()
                 .map(|it| {
-                    let sc = score_item(it);
+                    let sc = env.score(it).score;
                     (
                         crate::flypy::TonelessCand {
                             word: it.word.to_string(),
@@ -4844,6 +4947,683 @@ impl CappedLexicon {
             }
         }
         out
+    }
+
+    /// Computes trailing-key (`trailing_key == Some(_)`) and phrase-prefix (`predict_on == true`)
+    /// completions for Xiaohe Shuangpin (`Layout::Flypy`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn flypy_completions(
+        &self,
+        segs: &[crate::flypy::FlySeg],
+        trailing_key: Option<char>,
+        decoded: &[crate::flypy::FlypyDecodedSlice<'_>],
+        lm: &Lm,
+        profile: Profile,
+        before: &str,
+        learner: Option<(&Learner, i64, f64)>,
+        demote: bool,
+        colloq: bool,
+        new_words: &[(&[String], &str, f64)],
+        predict_on: bool,
+    ) -> Vec<crate::flypy::FlypyCompletion> {
+        let n = segs.len();
+        if n == 0 || decoded.is_empty() || decoded.iter().any(|d| d.reading.is_empty()) || (trailing_key.is_none() && !predict_on) {
+            return Vec::new();
+        }
+        let decoded_text: String = decoded.iter().map(|d| d.word).collect();
+        if decoded_text.is_empty() {
+            return Vec::new();
+        }
+
+        let hist_key = context_key(before);
+        let learn_ctx = record_key(hist_key.clone(), None);
+        let boost = self.boost_now();
+        let reading = self.reading.as_deref().filter(|_| self.reading_active.load(std::sync::atomic::Ordering::Relaxed));
+        let scfg0 = TonelessScoreCfg {
+            boost,
+            reading,
+            learner,
+            hist_key: &hist_key,
+            learn_ctx: &learn_ctx,
+            demote,
+            allow_sstart_multi: true,
+        };
+        let env = FlypyCompEnv::new(self, lm, profile, before, &hist_key, scfg0, decoded, decoded_text, colloq, new_words);
+        let mut by_word: HashMap<String, crate::flypy::FlypyCompletion> = HashMap::new();
+
+        if let Some(tail_key) = trailing_key {
+            env.collect_trailing_exact(segs, tail_key, &mut by_word);
+            env.collect_tail_lexicon(segs, tail_key, &mut by_word);
+            let tail_bodies = env.tl.first_key_bodies(tail_key);
+            if !tail_bodies.is_empty() {
+                let max_next_len = if predict_on && n <= 6 { (8 - n).max(1) } else { 1 };
+                env.collect_bigram_continuations(1, max_next_len, Some(tail_bodies), 16, 12, &mut by_word);
+            }
+            if predict_on {
+                let pcombos = env.tl.span_trailing_prefix_combos(segs, tail_key);
+                env.scan_prefix_buckets(&pcombos, 32, false, &mut by_word);
+                env.collect_new_words(segs, Some(tail_key), false, &mut by_word);
+            }
+        } else {
+            let pcombos = env.tl.span_prefix_combos(segs);
+            env.scan_prefix_buckets(&pcombos, 64, false, &mut by_word);
+            if n == 1 && !pcombos.is_empty() {
+                let mut first_bodies: Vec<u16> = pcombos.iter().filter_map(|c| c.first().copied()).collect();
+                first_bodies.sort_unstable();
+                first_bodies.dedup();
+                env.collect_single_syl_ctx_recall(&first_bodies, &mut by_word);
+            }
+            env.collect_new_words(segs, None, false, &mut by_word);
+            if n <= 4 {
+                let max_next_len = (6 - n).max(2);
+                env.collect_bigram_continuations(2, max_next_len, None, 0, 8, &mut by_word);
+            }
+        }
+
+        env.recall_learned(segs, trailing_key, predict_on, &mut by_word);
+        by_word.into_values().collect()
+    }
+}
+
+struct FlypyCompEnv<'a> {
+    capped: &'a CappedLexicon,
+    base: &'a crate::Lexicon,
+    tl: &'a crate::flypy::TonelessIndex,
+    idx: &'a crate::predict::Index,
+    lm: &'a Lm,
+    scoring: Scoring,
+    before: &'a str,
+    colloq: bool,
+    decoded: &'a [crate::flypy::FlypyDecodedSlice<'a>],
+    decoded_text: String,
+    new_words: &'a [(&'a [String], &'a str, f64)],
+    scfg0: TonelessScoreCfg<'a>,
+    env0: TonelessScoreEnv<'a>,
+    cur_ctx: Ctx,
+    cur_tri: Option<TriCtx>,
+    decoded_prefix_score: f64,
+    tail_ctx: Ctx,
+    tail_tri: Option<TriCtx>,
+    tail_prefix_score: f64,
+    tail_start: usize,
+    tail_prefix_text: String,
+    tail_prefix_reading: Vec<String>,
+}
+
+impl<'a> FlypyCompEnv<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        capped: &'a CappedLexicon,
+        lm: &'a Lm,
+        profile: Profile,
+        before: &'a str,
+        hist_key: &str,
+        scfg0: TonelessScoreCfg<'a>,
+        decoded: &'a [crate::flypy::FlypyDecodedSlice<'a>],
+        decoded_text: String,
+        colloq: bool,
+        new_words: &'a [(&'a [String], &'a str, f64)],
+    ) -> Self {
+        let base = &*capped.base;
+        let tl = base.toneless();
+        let idx = capped.predict_index(lm);
+        let scoring = lm.scoring(profile);
+        let lam = scoring.lam;
+        let start = if hist_key == crate::learn::SENTINEL { "" } else { hist_key };
+        let hist = history(start, lm);
+        let mut memo = TriMemo::default();
+
+        let start_id = capped.model_id(lm, hist);
+        let mut prev_id = (hist == "<s>").then_some(start_id).flatten();
+        let mut last_id = start_id;
+        let mut cur_ctx = lm.ctx_of(last_id);
+        let mut cur_tri = lm.tri_of(scoring, prev_id, last_id, &mut memo);
+        let mut tail_ctx = cur_ctx;
+        let mut tail_tri = cur_tri;
+        let mut running = 0.0;
+        let mut tail_prefix_score = 0.0;
+        let k_words = decoded.len();
+        for (i, d) in decoded.iter().enumerate() {
+            if i + 1 == k_words {
+                tail_ctx = cur_ctx;
+                tail_tri = cur_tri;
+                tail_prefix_score = running;
+            }
+            let wid = capped.model_id(lm, d.word);
+            let prob = lm.prob_tri(scoring, cur_tri, cur_ctx, wid, pow10(d.lp));
+            let rd_term = match (scfg0.reading, d.reading.len()) {
+                (Some(rd), 1) => rd.term(base, &d.reading[0], d.word),
+                _ => 0.0,
+            };
+            running += word_term(lam, prob, d.lp) - d.delta + rd_term;
+            prev_id = last_id;
+            last_id = wid;
+            cur_ctx = lm.ctx_of(last_id);
+            cur_tri = lm.tri_of(scoring, prev_id, last_id, &mut memo);
+        }
+
+        let env0 = TonelessScoreEnv::new(capped, lm, scoring, before, scfg0, &mut memo);
+        let n_dec: usize = decoded.iter().map(|d| d.span_len).sum();
+        let (tail_start, tail_prefix_text, tail_prefix_reading) = if k_words >= 2 {
+            let last_span = decoded[k_words - 1].span_len;
+            (
+                n_dec.saturating_sub(last_span),
+                decoded[..k_words - 1].iter().map(|d| d.word).collect(),
+                decoded[..k_words - 1].iter().flat_map(|d| d.reading.iter().cloned()).collect(),
+            )
+        } else {
+            (n_dec, String::new(), Vec::new())
+        };
+
+        Self {
+            capped,
+            base,
+            tl,
+            idx,
+            lm,
+            scoring,
+            before,
+            colloq,
+            decoded,
+            decoded_text,
+            new_words,
+            scfg0,
+            env0,
+            cur_ctx,
+            cur_tri,
+            decoded_prefix_score: running,
+            tail_ctx,
+            tail_tri,
+            tail_prefix_score,
+            tail_start,
+            tail_prefix_text,
+            tail_prefix_reading,
+        }
+    }
+
+    fn upsert(&self, map: &mut HashMap<String, crate::flypy::FlypyCompletion>, item: crate::flypy::FlypyCompletion) {
+        if item.word == self.decoded_text || item.word.is_empty() {
+            return;
+        }
+        match map.get_mut(&item.word) {
+            Some(existing) => {
+                existing.exact_trailing |= item.exact_trailing;
+                if item.learned_weight > existing.learned_weight {
+                    existing.learned_weight = item.learned_weight;
+                }
+                let replace_meta = (item.is_lexicon_word && !existing.is_lexicon_word)
+                    || (item.is_lexicon_word == existing.is_lexicon_word && item.score > existing.score);
+                if replace_meta {
+                    existing.span_len = item.span_len;
+                    existing.reading = item.reading;
+                    existing.score = item.score;
+                    existing.learned_new = item.learned_new;
+                    existing.is_lexicon_word = item.is_lexicon_word;
+                }
+            }
+            None => {
+                map.insert(item.word.clone(), item);
+            }
+        }
+    }
+
+    fn boost_delta_of(&self, r_next: &[String], w_next: &str) -> f64 {
+        let Some((pos, v)) = self.scfg0.boost else { return 0.0 };
+        let Some(rid) = self.base.find(&self.base.ids(r_next)) else { return 0.0 };
+        for p in self.base.range(rid) {
+            if self.capped.word_of(&self.capped.cent(p)) == w_next && pos.binary_search(&p).is_ok() {
+                return v;
+            }
+        }
+        0.0
+    }
+
+    fn score_lex_entry(&self, pos: usize, r_span: Vec<String>, range: std::ops::Range<usize>) -> (TonelessScore, String) {
+        let e = self.capped.cent(pos);
+        let w = self.capped.word_of(&e).to_string();
+        let r_best = self.capped.cent(range.start).score;
+        let sc = self.env0.score(&TonelessItem {
+            pos: Some(pos),
+            extra: false,
+            pen: 0.0,
+            sound: false,
+            word: &w,
+            lp0: e.score,
+            best: r_best,
+            r_span,
+            range,
+        });
+        (sc, w)
+    }
+
+    fn score_continuation(&self, w_next: &str, r_next: &[String], hit_lp: f64, wid: Option<u32>, exact_trailing: bool) -> crate::flypy::FlypyCompletion {
+        let (lp, delta) = if self.scfg0.demote {
+            self.capped.best_lp_delta_with(r_next, w_next, self.colloq).unwrap_or((hit_lp, 0.0))
+        } else {
+            (hit_lp, 0.0)
+        };
+        let d = delta - self.boost_delta_of(r_next, w_next);
+        let prob = self.lm.prob_tri(self.scoring, self.cur_tri, self.cur_ctx, wid, pow10(lp));
+        let rd_term = match (self.scfg0.reading, r_next.len()) {
+            (Some(rd), 1) => rd.term(self.base, &r_next[0], w_next),
+            _ => 0.0,
+        };
+        let total_score = self.decoded_prefix_score + word_term(self.scoring.lam, prob, lp) - d + rd_term;
+        let full_word = format!("{}{w_next}", self.decoded_text);
+        let mut full_reading: Vec<String> = self.decoded.iter().flat_map(|x| x.reading.iter().cloned()).collect();
+        full_reading.extend(r_next.iter().cloned());
+        let lw = self.env0.learned_weight(&full_reading, &full_word);
+        crate::flypy::FlypyCompletion {
+            word: full_word,
+            span_len: full_reading.len(),
+            reading: full_reading,
+            score: total_score,
+            learned_weight: lw,
+            learned_new: false,
+            exact_trailing,
+            is_lexicon_word: false,
+        }
+    }
+
+    fn scan_prefix_buckets(&self, prefixes: &[Vec<u16>], cap: usize, exact_trailing: bool, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+        let mut pool: Vec<(f64, usize, crate::flypy::TonelessSourceId)> = Vec::new();
+        for prefix in prefixes {
+            for (bkey, sids) in self.tl.find_prefix_buckets(prefix) {
+                if bkey.len() <= prefix.len() {
+                    continue;
+                }
+                for &sid in sids {
+                    if sid.is_colloq() && !self.colloq {
+                        continue;
+                    }
+                    let range = self.base.source_range(sid);
+                    if !range.is_empty() {
+                        for p in range.take(4) {
+                            pool.push((self.capped.cent(p).score, p, sid));
+                        }
+                    }
+                }
+            }
+        }
+        top_k_sorted(&mut pool, cap, |a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, p, sid) in pool {
+            let r_span = self.base.source_reading(sid);
+            let range = self.base.source_range(sid);
+            let (ts, w) = self.score_lex_entry(p, r_span.clone(), range);
+            self.upsert(
+                map,
+                crate::flypy::FlypyCompletion {
+                    word: w,
+                    span_len: r_span.len(),
+                    reading: r_span,
+                    score: ts.score,
+                    learned_weight: ts.learned_weight,
+                    learned_new: false,
+                    exact_trailing,
+                    is_lexicon_word: true,
+                },
+            );
+        }
+    }
+
+    fn collect_trailing_exact(&self, segs: &[crate::flypy::FlySeg], tail_key: char, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+        let n = segs.len();
+        let exact_combos = self.tl.span_trailing_exact_combos(segs, tail_key);
+        let items = toneless_span_items(
+            self.capped,
+            exact_combos,
+            segs,
+            n + 1,
+            self.scfg0.learner.map(|x| x.0),
+            &[],
+            0,
+            crate::fuzzy::DELTA_SOUND,
+            self.colloq,
+            Some(PER_KEY),
+        );
+        for it in &items {
+            let ts = self.env0.score(it);
+            if it.extra && !ts.was_boosted {
+                continue;
+            }
+            self.upsert(
+                map,
+                crate::flypy::FlypyCompletion {
+                    word: it.word.to_string(),
+                    span_len: n + 1,
+                    reading: it.r_span.clone(),
+                    score: ts.score,
+                    learned_weight: ts.learned_weight,
+                    learned_new: false,
+                    exact_trailing: true,
+                    is_lexicon_word: true,
+                },
+            );
+        }
+        self.collect_new_words(segs, Some(tail_key), true, map);
+    }
+
+    fn collect_tail_lexicon(&self, segs: &[crate::flypy::FlySeg], tail_key: char, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+        let n = segs.len();
+        if self.decoded.len() < 2 || self.tail_start == 0 || self.tail_start >= n {
+            return;
+        }
+        let tail_segs = &segs[self.tail_start..];
+        let tail_before = format!("{}{}", self.before, self.tail_prefix_text);
+        let tail_hist_key = context_key(&tail_before);
+        let tail_learn_ctx = record_key(tail_hist_key.clone(), None);
+        let mut scfg_tail = self.scfg0;
+        scfg_tail.hist_key = &tail_hist_key;
+        scfg_tail.learn_ctx = &tail_learn_ctx;
+        let env_tail = TonelessScoreEnv::from_ctx(self.capped, self.lm, self.scoring, self.tail_ctx, self.tail_tri, scfg_tail);
+
+        let tail_combos = self.tl.span_trailing_exact_combos(tail_segs, tail_key);
+        let tail_items = toneless_span_items(
+            self.capped,
+            tail_combos,
+            tail_segs,
+            tail_segs.len() + 1,
+            self.scfg0.learner.map(|x| x.0),
+            &[],
+            0,
+            crate::fuzzy::DELTA_SOUND,
+            self.colloq,
+            Some(PER_KEY),
+        );
+        let mut tail_cands = Vec::new();
+        for it in &tail_items {
+            let ts_tail = env_tail.score(it);
+            let mut full_reading = self.tail_prefix_reading.clone();
+            full_reading.extend(it.r_span.iter().cloned());
+            let full_word = format!("{}{}", self.tail_prefix_text, it.word);
+            let full_lw = self.env0.learned_weight(&full_reading, &full_word);
+            if it.extra && !ts_tail.was_boosted && full_lw == 0.0 {
+                continue;
+            }
+            tail_cands.push(crate::flypy::FlypyCompletion {
+                word: full_word,
+                span_len: full_reading.len(),
+                reading: full_reading,
+                score: self.tail_prefix_score + ts_tail.score,
+                learned_weight: full_lw,
+                learned_new: false,
+                exact_trailing: true,
+                is_lexicon_word: true,
+            });
+        }
+        for &(reading_nw, word, wt) in self.new_words {
+            if wt >= crate::learn::ACTIVE && self.tl.reading_matches_segs_and_tail(reading_nw, tail_segs, tail_key) && !self.base.has_with(reading_nw, word, self.colloq) {
+                let ts_tail = env_tail.score(&newword_toneless_item(reading_nw, word, wt));
+                let mut full_reading = self.tail_prefix_reading.clone();
+                full_reading.extend(reading_nw.iter().cloned());
+                let full_word = format!("{}{word}", self.tail_prefix_text);
+                let full_lw = self.env0.learned_weight(&full_reading, &full_word);
+                tail_cands.push(crate::flypy::FlypyCompletion {
+                    word: full_word,
+                    span_len: full_reading.len(),
+                    reading: full_reading,
+                    score: self.tail_prefix_score + ts_tail.score,
+                    learned_weight: full_lw,
+                    learned_new: false,
+                    exact_trailing: true,
+                    is_lexicon_word: true,
+                });
+            }
+        }
+        tail_cands.sort_by(crate::flypy::FlypyCompletion::cmp_rank);
+        for c in tail_cands.into_iter().take(4) {
+            self.upsert(map, c);
+        }
+    }
+
+    fn collect_bigram_continuations(
+        &self,
+        min_len: usize,
+        max_len: usize,
+        allowed_bodies: Option<&[u16]>,
+        single_cap: usize,
+        multi_cap: usize,
+        map: &mut HashMap<String, crate::flypy::FlypyCompletion>,
+    ) {
+        if self.cur_ctx.idx.is_none() || (single_cap == 0 && multi_cap == 0) {
+            return;
+        }
+        let pctx = self.lm.plain_ctx(self.cur_ctx);
+        let leaf_mask = allowed_bodies.and_then(|bodies| self.idx.first_body_leaf_mask(bodies, |s| self.tl.syl_body(s)));
+        let mut single_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
+        let mut multi_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
+        let mut push_hit = |wid: u32, k: u32| {
+            let Some(hit) = self
+                .idx
+                .best_wid_entry_matching(wid, min_len, max_len, |s| self.tl.syl_body(s), allowed_bodies, leaf_mask.as_ref())
+            else {
+                return;
+            };
+            let sc = pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit));
+            if self.idx.hwlen(hit) == 1 {
+                if single_cap > 0 {
+                    single_hits.push((sc, wid, hit));
+                }
+            } else if multi_cap > 0 {
+                multi_hits.push((sc, wid, hit));
+            }
+        };
+        if allowed_bodies.is_none() {
+            const PREFILTER_CAP: usize = 512;
+            let mut seen_top: Vec<(u32, u32)> = pctx.seen().filter(|&(wid, _)| wid >= 2).collect();
+            if seen_top.len() > PREFILTER_CAP {
+                seen_top.select_nth_unstable_by(PREFILTER_CAP - 1, |a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                seen_top.truncate(PREFILTER_CAP);
+            }
+            for (wid, k) in seen_top {
+                push_hit(wid, k);
+            }
+        } else {
+            for (wid, k) in pctx.seen() {
+                if wid >= 2 {
+                    push_hit(wid, k);
+                }
+            }
+        }
+        top_k_sorted(&mut single_hits, single_cap, cmp_bg_hit);
+        top_k_sorted(&mut multi_hits, multi_cap, cmp_bg_hit);
+        for (_, wid, hit) in single_hits.into_iter().chain(multi_hits) {
+            let w_next = self.idx.hword(hit);
+            let r_next = self.idx.reading_names(hit);
+            let exact_trailing = allowed_bodies.is_some() && r_next.len() == 1;
+            let comp = self.score_continuation(w_next, &r_next, self.idx.hlp(hit), Some(wid), exact_trailing);
+            self.upsert(map, comp);
+        }
+    }
+
+    fn collect_single_syl_ctx_recall(&self, first_bodies: &[u16], map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+        if self.scfg0.hist_key == crate::learn::SENTINEL || self.env0.ctx.idx.is_none() {
+            return;
+        }
+        let leaf_mask = self.idx.first_body_leaf_mask(first_bodies, |s| self.tl.syl_body(s));
+        let pctx = self.lm.plain_ctx(self.env0.ctx);
+        let mut ctx_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
+        for (wid, k) in pctx.seen() {
+            if wid < 2 {
+                continue;
+            }
+            let Some(hit) = self
+                .idx
+                .best_wid_entry_matching(wid, 2, self.base.max_len, |s| self.tl.syl_body(s), Some(first_bodies), leaf_mask.as_ref())
+            else {
+                continue;
+            };
+            ctx_hits.push((pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit)), wid, hit));
+        }
+        top_k_sorted(&mut ctx_hits, 16, cmp_bg_hit);
+        for (_, _, hit) in ctx_hits {
+            let w_next = self.idx.hword(hit);
+            let r_next = self.idx.reading_names(hit);
+            if let Some(rid) = self.base.find(&self.base.ids(&r_next)) {
+                let range = self.base.range(rid);
+                if let Some(p) = range.clone().find(|&p| self.capped.word_of(&self.capped.cent(p)) == w_next) {
+                    let (ts, w) = self.score_lex_entry(p, r_next.clone(), range);
+                    self.upsert(
+                        map,
+                        crate::flypy::FlypyCompletion {
+                            word: w,
+                            span_len: r_next.len(),
+                            reading: r_next,
+                            score: ts.score,
+                            learned_weight: ts.learned_weight,
+                            learned_new: false,
+                            exact_trailing: false,
+                            is_lexicon_word: true,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn collect_new_words(&self, segs: &[crate::flypy::FlySeg], tail_key: Option<char>, exact_trailing: bool, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+        for &(reading_nw, word, wt) in self.new_words {
+            if wt < crate::learn::ACTIVE {
+                continue;
+            }
+            let matched = if exact_trailing {
+                tail_key.is_some_and(|tk| self.tl.reading_matches_segs_and_tail(reading_nw, segs, tk))
+            } else {
+                self.tl.reading_has_prefix_segs(reading_nw, segs, tail_key)
+            };
+            if matched && !self.base.has_with(reading_nw, word, self.colloq) {
+                let ts = self.env0.score(&newword_toneless_item(reading_nw, word, wt));
+                self.upsert(
+                    map,
+                    crate::flypy::FlypyCompletion {
+                        word: word.to_string(),
+                        span_len: reading_nw.len(),
+                        reading: reading_nw.to_vec(),
+                        score: ts.score,
+                        learned_weight: ts.learned_weight,
+                        learned_new: true,
+                        exact_trailing,
+                        is_lexicon_word: true,
+                    },
+                );
+            }
+        }
+    }
+
+    fn recall_learned(&self, segs: &[crate::flypy::FlySeg], trailing_key: Option<char>, predict_on: bool, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+        let Some((ln, today, _)) = self.scfg0.learner else { return };
+        if ln.is_empty() {
+            return;
+        }
+        let n = segs.len();
+        let flat_decoded_reading: Vec<&str> = self.decoded.iter().flat_map(|d| d.reading.iter().map(String::as_str)).collect();
+        let mut lw_cache: HashMap<&[String], Vec<(&str, f64)>> = HashMap::new();
+        for r in ln.context_records(self.scfg0.learn_ctx) {
+            if self.scfg0.hist_key == crate::learn::SENTINEL && is_single(&r.word) {
+                continue;
+            }
+            if crate::learn::decayed(r, today) < crate::learn::ACTIVE {
+                continue;
+            }
+            let matches_reading = match trailing_key {
+                Some(tk) => self.tl.reading_matches_segs_and_tail(&r.reading, segs, tk) || (predict_on && self.tl.reading_has_prefix_segs(&r.reading, segs, Some(tk))),
+                None => predict_on && self.tl.reading_has_prefix_segs(&r.reading, segs, None),
+            };
+            if !matches_reading {
+                continue;
+            }
+            let lw = lw_cache
+                .entry(r.reading.as_slice())
+                .or_insert_with(|| {
+                    if (self.scfg0.hist_key == crate::learn::SENTINEL && !self.scfg0.allow_sstart_multi) || !ln.has_reading(&r.reading) {
+                        Vec::new()
+                    } else {
+                        let (lv, ws) = ln.lookup(self.scfg0.learn_ctx, &r.reading, today);
+                        if lv == crate::learn::Level::Global { Vec::new() } else { ws }
+                    }
+                })
+                .iter()
+                .find(|(w, _)| *w == r.word)
+                .map_or(0.0, |&(_, wt)| wt);
+            if lw <= 0.0 || map.get(&r.word).is_some_and(|e| e.learned_weight >= lw) {
+                continue;
+            }
+            let exact_tr = trailing_key.is_some() && r.reading.len() == n + 1;
+            let main_range = self.base.find(&self.base.ids(&r.reading)).map(|rid| self.base.range(rid));
+            let colloq_range = self.base.colloq_range(&r.reading).filter(|_| self.colloq);
+            let mut inserted = false;
+            for range in main_range.into_iter().chain(colloq_range) {
+                if let Some(p) = range.clone().find(|&p| self.capped.word_of(&self.capped.cent(p)) == r.word) {
+                    let (ts, _) = self.score_lex_entry(p, r.reading.clone(), range);
+                    self.upsert(
+                        map,
+                        crate::flypy::FlypyCompletion {
+                            word: r.word.clone(),
+                            span_len: r.reading.len(),
+                            reading: r.reading.clone(),
+                            score: ts.score,
+                            learned_weight: lw,
+                            learned_new: false,
+                            exact_trailing: exact_tr,
+                            is_lexicon_word: true,
+                        },
+                    );
+                    inserted = true;
+                    break;
+                }
+            }
+            if !inserted
+                && r.word.starts_with(&self.decoded_text)
+                && r.reading.len() > n
+                && r.reading[..n].iter().map(String::as_str).eq(flat_decoded_reading.iter().copied())
+            {
+                let w_next = &r.word[self.decoded_text.len()..];
+                let r_next = &r.reading[n..];
+                if let Some((lp, _)) = self.capped.best_lp_delta_with(r_next, w_next, self.colloq) {
+                    let wid = self.capped.model_id(self.lm, w_next);
+                    let mut comp = self.score_continuation(w_next, r_next, lp, wid, exact_tr);
+                    comp.learned_weight = lw;
+                    self.upsert(map, comp);
+                    inserted = true;
+                }
+            }
+            if !inserted
+                && self.decoded.len() >= 2
+                && self.tail_start > 0
+                && self.tail_start < n
+                && r.word.starts_with(&self.tail_prefix_text)
+                && r.reading.len() > self.tail_start
+                && r.reading[..self.tail_start]
+                    .iter()
+                    .map(String::as_str)
+                    .eq(self.tail_prefix_reading.iter().map(String::as_str))
+            {
+                let w_tail = &r.word[self.tail_prefix_text.len()..];
+                let r_tail = &r.reading[self.tail_start..];
+                if let Some((lp, delta)) = self.capped.best_lp_delta_with(r_tail, w_tail, self.colloq) {
+                    let wid = self.capped.model_id(self.lm, w_tail);
+                    let prob = self.lm.prob_tri(self.scoring, self.tail_tri, self.tail_ctx, wid, pow10(lp));
+                    let rd_term = match (self.scfg0.reading, r_tail.len()) {
+                        (Some(rd), 1) => rd.term(self.base, &r_tail[0], w_tail),
+                        _ => 0.0,
+                    };
+                    let tail_sc = word_term(self.scoring.lam, prob, lp) - (if self.scfg0.demote { delta } else { 0.0 }) + rd_term;
+                    self.upsert(
+                        map,
+                        crate::flypy::FlypyCompletion {
+                            word: r.word.clone(),
+                            span_len: r.reading.len(),
+                            reading: r.reading.clone(),
+                            score: self.tail_prefix_score + tail_sc,
+                            learned_weight: lw,
+                            learned_new: false,
+                            exact_trailing: exact_tr,
+                            is_lexicon_word: true,
+                        },
+                    );
+                }
+            }
+        }
     }
 }
 

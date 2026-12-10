@@ -756,6 +756,22 @@ impl TonelessIndex {
         &self.key_pool[s..s + b.key_len as usize]
     }
 
+    /// Iterates every indexed bucket whose key begins with `prefix`, in sorted key order.
+    pub fn find_prefix_buckets<'a>(&'a self, prefix: &'a [u16]) -> impl Iterator<Item = (&'a [u16], &'a [TonelessSourceId])> {
+        let i = if prefix.is_empty() {
+            0
+        } else {
+            self.buckets.partition_point(|b| self.bucket_key(b) < prefix)
+        };
+        self.buckets[i..].iter().map_while(move |b| {
+            let key = self.bucket_key(b);
+            key.starts_with(prefix).then(|| {
+                let s = b.reading_off as usize;
+                (key, &self.readings[s..s + b.reading_len as usize])
+            })
+        })
+    }
+
     /// Returns whether any indexed bucket key begins with `prefix`.
     pub fn has_prefix(&self, prefix: &[u16]) -> bool {
         if prefix.is_empty() {
@@ -785,9 +801,7 @@ impl TonelessIndex {
         self.fuzzy_alts[idx].get(&body_id).map_or(&[], Vec::as_slice)
     }
 
-    /// Converts a sequence of `Full` Flypy segments into every indexed lexicon `body_id` combination,
-    /// pruning prefixes absent from the index before expanding later segments.
-    pub fn span_body_combos(&self, segs: &[FlySeg]) -> Vec<Vec<u16>> {
+    fn span_combos_with(&self, segs: &[FlySeg], exact_last: bool) -> Vec<Vec<u16>> {
         if segs.is_empty() || u32::try_from(segs.len()).is_err() {
             return Vec::new();
         }
@@ -807,7 +821,8 @@ impl TonelessIndex {
         }
         if per_seg.iter().all(|v| v.len() == 1) {
             let single: Vec<u16> = per_seg.into_iter().map(|v| v[0]).collect();
-            return if !self.find_exact(&single).is_empty() { vec![single] } else { Vec::new() };
+            let keep = if exact_last { !self.find_exact(&single).is_empty() } else { self.has_prefix(&single) };
+            return if keep { vec![single] } else { Vec::new() };
         }
         let last = per_seg.len() - 1;
         let mut combos: Vec<Vec<u16>> = vec![Vec::with_capacity(segs.len())];
@@ -818,7 +833,7 @@ impl TonelessIndex {
                     let mut v = Vec::with_capacity(base.len() + 1);
                     v.extend_from_slice(base);
                     v.push(id);
-                    let keep = if step == last { !self.find_exact(&v).is_empty() } else { self.has_prefix(&v) };
+                    let keep = if exact_last && step == last { !self.find_exact(&v).is_empty() } else { self.has_prefix(&v) };
                     if keep {
                         next.push(v);
                     }
@@ -830,6 +845,80 @@ impl TonelessIndex {
             combos = next;
         }
         combos
+    }
+
+    /// Converts a sequence of `Full` Flypy segments into every indexed lexicon `body_id` combination,
+    /// pruning prefixes absent from the index before expanding later segments.
+    pub fn span_body_combos(&self, segs: &[FlySeg]) -> Vec<Vec<u16>> {
+        self.span_combos_with(segs, true)
+    }
+
+    /// Converts a sequence of `Full` Flypy segments into every `body_id` prefix present in the index
+    /// (allowing prefixes that only exist inside longer multi-syllable words).
+    pub fn span_prefix_combos(&self, segs: &[FlySeg]) -> Vec<Vec<u16>> {
+        self.span_combos_with(segs, false)
+    }
+
+    fn span_trailing_combos_with(&self, segs: &[FlySeg], tail_key: char, exact_last: bool) -> Vec<Vec<u16>> {
+        let tail_bodies = self.first_key_bodies(tail_key);
+        if tail_bodies.is_empty() {
+            return Vec::new();
+        }
+        let bases = if segs.is_empty() {
+            vec![Vec::new()]
+        } else {
+            let b = self.span_prefix_combos(segs);
+            if b.is_empty() {
+                return Vec::new();
+            }
+            b
+        };
+        let mut out = Vec::new();
+        for base in bases {
+            for &bid in tail_bodies {
+                let mut v = Vec::with_capacity(base.len() + 1);
+                v.extend_from_slice(&base);
+                v.push(bid);
+                let keep = if exact_last { !self.find_exact(&v).is_empty() } else { self.has_prefix(&v) };
+                if keep {
+                    out.push(v);
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns indexed exact `(segs.len() + 1)`-syllable `body_id` sequences ending in a syllable reachable from `tail_key`.
+    pub fn span_trailing_exact_combos(&self, segs: &[FlySeg], tail_key: char) -> Vec<Vec<u16>> {
+        self.span_trailing_combos_with(segs, tail_key, true)
+    }
+
+    /// Returns indexed prefix `body_id` sequences matching `segs` followed by a syllable reachable from `tail_key`.
+    pub fn span_trailing_prefix_combos(&self, segs: &[FlySeg], tail_key: char) -> Vec<Vec<u16>> {
+        self.span_trailing_combos_with(segs, tail_key, false)
+    }
+
+    /// Returns whether `reading` has exact length `segs.len() + 1`, matches `segs`, and its final syllable is reachable from `tail_key`.
+    pub fn reading_matches_segs_and_tail(&self, reading: &[String], segs: &[FlySeg], tail_key: char) -> bool {
+        reading.len() == segs.len() + 1
+            && reading_matches_segs(&reading[..segs.len()], segs)
+            && self
+                .body_id(strip_tone(&reading[segs.len()]))
+                .is_some_and(|b| self.first_key_bodies(tail_key).binary_search(&b).is_ok())
+    }
+
+    /// Returns whether `reading` is strictly longer than `segs` (plus optional `tail_key`) and shares that prefix.
+    pub fn reading_has_prefix_segs(&self, reading: &[String], segs: &[FlySeg], tail_key: Option<char>) -> bool {
+        let min_len = segs.len() + usize::from(tail_key.is_some());
+        if reading.len() <= min_len || !reading_matches_segs(&reading[..segs.len()], segs) {
+            return false;
+        }
+        match tail_key {
+            Some(k) => self
+                .body_id(strip_tone(&reading[segs.len()]))
+                .is_some_and(|b| self.first_key_bodies(k).binary_search(&b).is_ok()),
+            None => true,
+        }
     }
 
     /// One-syllable-at-a-time fuzzy-sound variants of `segs` present in the index, pruning
@@ -941,6 +1030,42 @@ pub struct TonelessCand {
     pub reading: Vec<String>,
     pub score: f64,
     pub learned_new: bool,
+}
+
+/// Borrowed view of a decoded Flypy word passed to candidate completion builders.
+/// R2: holds user candidate surfaces/readings, so never derives `Debug`.
+pub struct FlypyDecodedSlice<'a> {
+    pub word: &'a str,
+    pub span_len: usize,
+    pub reading: &'a [String],
+    pub lp: f64,
+    pub delta: f64,
+}
+
+/// One trailing-key or phrase-prefix completion candidate for Flypy (`Layout::Flypy`).
+/// R2: holds user candidate surfaces/readings, so never derives `Debug`.
+#[derive(Clone)]
+pub struct FlypyCompletion {
+    pub word: String,
+    pub span_len: usize,
+    pub reading: Vec<String>,
+    pub score: f64,
+    pub learned_weight: f64,
+    pub learned_new: bool,
+    pub exact_trailing: bool,
+    pub is_lexicon_word: bool,
+}
+
+impl FlypyCompletion {
+    /// Display priority: learned entries first (by weight), then descending score, shorter span, and byte order.
+    pub fn cmp_rank(&self, other: &Self) -> std::cmp::Ordering {
+        (other.learned_weight > 0.0)
+            .cmp(&(self.learned_weight > 0.0))
+            .then_with(|| other.learned_weight.total_cmp(&self.learned_weight))
+            .then_with(|| other.score.total_cmp(&self.score))
+            .then_with(|| self.span_len.cmp(&other.span_len))
+            .then_with(|| self.word.cmp(&other.word))
+    }
 }
 
 #[cfg(test)]
@@ -1170,5 +1295,54 @@ mod tests {
         let a = idx.body_id("ㄚ").unwrap();
         assert_eq!(idx.span_body_combos(&segment("ni")), vec![vec![ni]]);
         assert_eq!(idx.span_body_combos(&segment(&"aa".repeat(256))), vec![vec![a; 256]]);
+    }
+
+    #[test]
+    fn prefix_and_trailing_index_helpers_cover_unindexed_prefixes_and_tails() {
+        let text = "\
+ㄋㄧˇ 你 -1.5
+ㄋㄧˇ-ㄏㄠˇ 你好 -2.0
+ㄋㄧˇ-ㄏㄠˇ-ㄇㄚ 你好嗎 -3.0
+ㄇㄟˊ 沒 -1.5
+ㄇㄟˊ-ㄍㄨㄢ-ㄒㄧˋ 沒關係 -2.5
+ㄨㄛˇ 我 -1.4
+ㄨㄛˇ-ㄧㄠˋ 我要 -2.2
+ㄨㄛˇ-ㄞˋ 我愛 -2.4
+";
+        let lex = Lexicon::parse(text).unwrap();
+        let idx = TonelessIndex::build(&lex);
+
+        // `mwgr` ("ㄇㄟ-ㄍㄨㄢ") has no exact 2-syllable entry, so span_body_combos is empty
+        // while span_prefix_combos finds ["ㄇㄟ", "ㄍㄨㄢ"] for "沒關係".
+        let mwgr = segment("mwgr");
+        assert!(idx.span_body_combos(&mwgr).is_empty());
+        let pcombos = idx.span_prefix_combos(&mwgr);
+        assert_eq!(pcombos.len(), 1);
+        let prefix_hits: Vec<Vec<u16>> = idx.find_prefix_buckets(&pcombos[0]).map(|(k, _)| k.to_vec()).collect();
+        assert_eq!(prefix_hits.len(), 1);
+
+        // Trailing exact & prefix combos for Initial ('h') and ZeroStart ('y', 'a').
+        let ni = segment("ni");
+        let nih_exact = idx.span_trailing_exact_combos(&ni, 'h');
+        assert_eq!(nih_exact.len(), 1);
+        assert_eq!(idx.find_exact(&nih_exact[0]).len(), 1);
+        let nih_pref = idx.span_trailing_prefix_combos(&ni, 'h');
+        assert_eq!(nih_pref.len(), 1);
+        assert_eq!(idx.find_prefix_buckets(&nih_pref[0]).count(), 2); // 你好, 你好嗎
+
+        let wo = segment("wo");
+        assert_eq!(idx.span_trailing_exact_combos(&wo, 'y').len(), 1);
+        assert_eq!(idx.span_trailing_exact_combos(&wo, 'a').len(), 1);
+
+        // Reading matchers.
+        let r_nihc = vec!["ㄋㄧˇ".into(), "ㄏㄠˇ".into()];
+        let r_nihcma = vec!["ㄋㄧˇ".into(), "ㄏㄠˇ".into(), "ㄇㄚ".into()];
+        assert!(idx.reading_matches_segs_and_tail(&r_nihc, &ni, 'h'));
+        assert!(!idx.reading_matches_segs_and_tail(&r_nihcma, &ni, 'h'));
+        assert!(!idx.reading_matches_segs_and_tail(&r_nihc, &ni, 't'));
+        assert!(idx.reading_has_prefix_segs(&r_nihcma, &ni, Some('h')));
+        assert!(!idx.reading_has_prefix_segs(&r_nihc, &ni, Some('h')));
+        assert!(idx.reading_has_prefix_segs(&r_nihc, &ni, None));
+        assert!(idx.reading_has_prefix_segs(&r_nihcma, &ni, None));
     }
 }

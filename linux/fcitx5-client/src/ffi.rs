@@ -1,0 +1,343 @@
+//! The C ABI the fcitx5 addon calls (LINUX-C5 §2.2 item 1; `include/bopomola_client.h`). Rules:
+//! - every function body runs under `catch_unwind` with a silent panic hook; a panic gives the pass-through answer (and drops
+//!   the connection), never an unwind into C++;
+//! - handles are opaque and owned by Rust: `BopomolaClient`, `BopomolaCtx` and `BopomolaOut` are freed only by their own
+//!   `_free` (NULL is accepted); an `Out`'s strings are borrowed (pointer, length; UTF-8, not NUL-terminated) until that `Out`
+//!   is freed;
+//! - Rust keeps no pointer the C++ side passes in (the program name is copied and cleaned at once);
+//! - only the thread that made the client may use it (checked on every call: another thread gets the pass-through answer).
+
+use crate::addon::{self, Client, Ctx, PASS};
+use shanjie_win_proto::Out;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+
+/// The engine file `--socket` is started from: fixed when the addon is built (`BOPOMOLA_ENGINE_PATH`, else the packaged
+/// `/usr/libexec/bopomola-engine`); never the environment, `PATH` or `/proc/self/exe` (that is fcitx5).
+const ENGINE: &str = match option_env!("BOPOMOLA_ENGINE_PATH") {
+    Some(p) => p,
+    None => "/usr/libexec/bopomola-engine",
+};
+
+/// An answer as the C++ side shows it.
+pub struct BopomolaOut {
+    commit: String,
+    preedit: String,
+    /// The caret as a byte offset into `preedit`.
+    cursor: usize,
+    candidates: Vec<String>,
+    selected: i32,
+    vertical: bool,
+}
+
+/// A UTF-16 caret as a UTF-8 byte offset (clamped to the end).
+fn byte_cursor(s: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (i, c) in s.char_indices() {
+        if units >= utf16 {
+            return i;
+        }
+        units += c.len_utf16();
+    }
+    s.len()
+}
+
+impl BopomolaOut {
+    fn from(o: &Out) -> Self {
+        let preedit = String::from_utf16_lossy(&o.preedit);
+        BopomolaOut {
+            commit: String::from_utf16_lossy(&o.commit),
+            cursor: byte_cursor(&preedit, o.cursor_utf16 as usize),
+            preedit,
+            candidates: o.candidates.iter().map(|c| String::from_utf16_lossy(c)).collect(),
+            selected: o.candidate_selected,
+            vertical: o.candidate_vertical != 0,
+        }
+    }
+}
+
+fn quiet() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // A panic message may hold typed text (R2): this library's panics print nothing. The hook is this library's own copy of std.
+    ONCE.call_once(|| std::panic::set_hook(Box::new(|_| {})));
+}
+
+/// `f` on the client (and context) from the client's own thread, under `catch_unwind`; `fail` otherwise.
+fn with<T>(c: *mut Client, fail: T, f: impl FnOnce(&mut Client) -> T) -> T {
+    // SAFETY: the C++ side passes the pointer bopomola_client_new returned, or NULL.
+    let Some(client) = (unsafe { c.as_mut() }) else { return fail };
+    if !client.on_own_thread() {
+        return fail;
+    }
+    match catch_unwind(AssertUnwindSafe(|| f(&mut *client))) {
+        Ok(v) => v,
+        Err(_) => {
+            client.disconnect();
+            fail
+        }
+    }
+}
+
+/// The bytes of a (pointer, length) the C++ side passes for this call only.
+fn bytes<'a>(p: *const u8, len: usize) -> &'a [u8] {
+    if p.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller passes a buffer of `len` bytes alive for the duration of this call; it is copied before return.
+        unsafe { std::slice::from_raw_parts(p, len) }
+    }
+}
+
+fn give(out: *mut *mut BopomolaOut, o: Option<Out>) {
+    if out.is_null() {
+        return;
+    }
+    let v = o.map_or(std::ptr::null_mut(), |o| Box::into_raw(Box::new(BopomolaOut::from(&o))));
+    // SAFETY: `out` is a valid out pointer from the caller.
+    unsafe { *out = v };
+}
+
+fn clear(out: *mut *mut BopomolaOut) {
+    if !out.is_null() {
+        // SAFETY: valid out pointer.
+        unsafe { *out = std::ptr::null_mut() };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_client_new() -> *mut Client {
+    quiet();
+    catch_unwind(|| {
+        let path = crate::sys::socket_path(std::env::var_os("XDG_RUNTIME_DIR").as_deref());
+        Box::into_raw(Box::new(Client::new(path, PathBuf::from(ENGINE), cfg!(feature = "dev"))))
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_client_free(c: *mut Client) {
+    if c.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: a pointer from bopomola_client_new, freed once.
+        drop(unsafe { Box::from_raw(c) });
+    }));
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_ctx_new(c: *mut Client) -> *mut Ctx {
+    with(c, std::ptr::null_mut(), |c| Box::into_raw(Box::new(c.new_ctx())))
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_ctx_free(x: *mut Ctx) {
+    if x.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: a pointer from bopomola_ctx_new, freed once.
+        drop(unsafe { Box::from_raw(x) });
+    }));
+}
+
+/// `f` on a live context; `fail` for NULL.
+fn ctx<'a>(x: *mut Ctx) -> Option<&'a mut Ctx> {
+    // SAFETY: the C++ side passes a pointer from bopomola_ctx_new, or NULL.
+    unsafe { x.as_mut() }
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_key(
+    c: *mut Client,
+    x: *mut Ctx,
+    sym: u32,
+    code: u32,
+    states: u32,
+    release: bool,
+    caps: u64,
+    program: *const u8,
+    program_len: usize,
+    out: *mut *mut BopomolaOut,
+) -> u32 {
+    clear(out);
+    with(c, PASS, |c| {
+        let Some(x) = ctx(x) else { return PASS };
+        let (flags, o) = c.key(x, sym, code, states, release, caps, bytes(program, program_len));
+        give(out, o);
+        flags
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_pick(c: *mut Client, x: *mut Ctx, index: u32, caps: u64, program: *const u8, program_len: usize, out: *mut *mut BopomolaOut) -> u32 {
+    clear(out);
+    with(c, PASS, |c| {
+        let Some(x) = ctx(x) else { return PASS };
+        let (flags, o) = c.pick(x, index, caps, bytes(program, program_len));
+        give(out, o);
+        flags
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_tick(c: *mut Client, x: *mut Ctx, out: *mut *mut BopomolaOut) -> u32 {
+    clear(out);
+    with(c, PASS, |c| {
+        let Some(x) = ctx(x) else { return PASS };
+        let (flags, o) = c.tick(x);
+        give(out, o);
+        flags
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_update(c: *mut Client, x: *mut Ctx, caps: u64, program: *const u8, program_len: usize) -> u32 {
+    with(c, PASS, |c| ctx(x).map_or(PASS, |x| c.update(x, caps, bytes(program, program_len))))
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_focus_in(c: *mut Client, x: *mut Ctx, program: *const u8, program_len: usize) {
+    with(c, (), |c| {
+        if let Some(x) = ctx(x) {
+            c.focus_in(x, bytes(program, program_len));
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_release(c: *mut Client, x: *mut Ctx) {
+    with(c, (), |c| {
+        if let Some(x) = ctx(x) {
+            c.release(x);
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_ascii(x: *const Ctx) -> bool {
+    // SAFETY: a pointer from bopomola_ctx_new, or NULL.
+    catch_unwind(AssertUnwindSafe(|| unsafe { x.as_ref() }.is_some_and(Ctx::ascii))).unwrap_or(false)
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_reap(c: *mut Client) -> bool {
+    with(c, false, Client::reap)
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_out_free(o: *mut BopomolaOut) {
+    if o.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: a pointer handed out by `give`, freed once.
+        drop(unsafe { Box::from_raw(o) });
+    }));
+}
+
+fn out<'a>(o: *const BopomolaOut) -> Option<&'a BopomolaOut> {
+    // SAFETY: a pointer handed out by `give` and not yet freed, or NULL.
+    unsafe { o.as_ref() }
+}
+
+fn lend(s: &str, ptr: *mut *const u8, len: *mut usize) {
+    if !ptr.is_null() && !len.is_null() {
+        // SAFETY: valid out pointers from the caller.
+        unsafe {
+            *ptr = s.as_ptr();
+            *len = s.len();
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_out_commit(o: *const BopomolaOut, ptr: *mut *const u8, len: *mut usize) {
+    lend(out(o).map_or("", |o| o.commit.as_str()), ptr, len);
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_out_preedit(o: *const BopomolaOut, ptr: *mut *const u8, len: *mut usize) {
+    lend(out(o).map_or("", |o| o.preedit.as_str()), ptr, len);
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_out_cursor(o: *const BopomolaOut) -> usize {
+    out(o).map_or(0, |o| o.cursor)
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_out_candidate_count(o: *const BopomolaOut) -> usize {
+    out(o).map_or(0, |o| o.candidates.len())
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_out_candidate(o: *const BopomolaOut, i: usize, ptr: *mut *const u8, len: *mut usize) -> bool {
+    match out(o).and_then(|o| o.candidates.get(i)) {
+        Some(s) => {
+            lend(s, ptr, len);
+            true
+        }
+        None => {
+            lend("", ptr, len);
+            false
+        }
+    }
+}
+
+/// The selected candidate, or -1: the passive prediction row (or no list).
+#[no_mangle]
+pub extern "C" fn bopomola_out_selected(o: *const BopomolaOut) -> i32 {
+    out(o).map_or(-1, |o| o.selected)
+}
+
+#[no_mangle]
+pub extern "C" fn bopomola_out_vertical(o: *const BopomolaOut) -> bool {
+    out(o).is_some_and(|o| o.vertical)
+}
+
+/// The flag values the header names, checked against `addon` so the two never drift.
+const _: () = {
+    assert!(addon::PASS == 0 && addon::EAT == 1 && addon::APPLY == 2 && addon::CLEAR == 4 && addon::END == 8);
+    assert!(addon::POLL == 16 && addon::MODE == 32 && addon::REAP == 64);
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_carets_become_byte_offsets() {
+        assert_eq!(byte_cursor("測試", 0), 0);
+        assert_eq!(byte_cursor("測試", 1), 3);
+        assert_eq!(byte_cursor("測試", 2), 6);
+        assert_eq!(byte_cursor("a😀b", 3), 5);
+        assert_eq!(byte_cursor("ab", 9), 2);
+    }
+
+    #[test]
+    fn null_handles_are_harmless() {
+        let mut o: *mut BopomolaOut = std::ptr::dangling_mut();
+        assert_eq!(bopomola_key(std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, 0, false, 0, std::ptr::null(), 0, &mut o), PASS);
+        assert!(o.is_null());
+        bopomola_out_free(std::ptr::null_mut());
+        bopomola_ctx_free(std::ptr::null_mut());
+        bopomola_client_free(std::ptr::null_mut());
+        assert_eq!(bopomola_out_selected(std::ptr::null()), -1);
+        let (mut p, mut n) = (std::ptr::null(), 7usize);
+        bopomola_out_commit(std::ptr::null(), &mut p, &mut n);
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn another_thread_gets_pass_through() {
+        let c = bopomola_client_new();
+        let x = bopomola_ctx_new(c);
+        assert!(!x.is_null());
+        let (cp, xp) = (c as usize, x as usize);
+        let r = std::thread::spawn(move || bopomola_ctx_new(cp as *mut Client).is_null() && bopomola_update(cp as *mut Client, xp as *mut Ctx, 0, std::ptr::null(), 0) == PASS);
+        assert!(r.join().unwrap());
+        bopomola_ctx_free(x);
+        bopomola_client_free(c);
+    }
+}
