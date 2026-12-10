@@ -466,12 +466,17 @@ impl Lm {
     /// `TriTable`; no such path is off.
     pub fn load_opts(path: &Path, classes: bool, kn: bool, tri: &[Profile]) -> Result<Lm, LmError> {
         let model = staged_or_empty(path)?;
+        // Parse and seal (or drop on error) the main model first so its staged fd/section is released before opening `classes.sjc`,
+        // while still checking `classes.sjc`'s open error before unpacking `lm_res` to preserve exact error precedence
+        // (e.g. 0-byte model + missing `classes.sjc` -> `LmError::Io`).
+        let lm_res = Lm::parse_staged(model);
         let mut lm = if classes {
-            // Open `classes.sjc` before parsing `model` to preserve exact error precedence (e.g. 0-byte model + missing classes.sjc -> Io).
             let c = staged_or_empty(&path.with_file_name("classes.sjc"))?;
-            Lm::parse_staged_with_classes(model, c)?
+            let mut lm = lm_res?;
+            lm.add_classes_staged(c)?;
+            lm
         } else {
-            Lm::parse_staged(model)?
+            lm_res?
         };
         if kn {
             if let Some(side) = beside(path, "kn.sjkn").map_err(|_| LmError::KnSide)? {
@@ -682,6 +687,11 @@ impl Lm {
 
     fn parse_staged_with_classes(model: StagedBytes, classes: StagedBytes) -> Result<Lm, LmError> {
         let mut lm = Lm::parse_staged(model)?;
+        lm.add_classes_staged(classes)?;
+        Ok(lm)
+    }
+
+    fn add_classes_staged(&mut self, classes: StagedBytes) -> Result<(), LmError> {
         let (k3, mu, cls_off, emit_off, pc_off) = {
             let total_len = classes.len();
             let mut r = Rd(&classes);
@@ -690,7 +700,7 @@ impl Lm {
             }
             let want: String = r.take(32)?.iter().map(|b| format!("{b:02x}")).collect();
             let (k, mu, v) = (r.u32()? as usize, r.f64()?, r.u32()? as usize);
-            if want != lm.sha || v != lm.v || !(0.0..=1.0).contains(&mu) {
+            if want != self.sha || v != self.v || !(0.0..=1.0).contains(&mu) {
                 return Err(LmError::Format);
             }
             let k3 = k.checked_add(3).ok_or(LmError::Format)?;
@@ -719,8 +729,8 @@ impl Lm {
             }
             (k3, mu, cls_off, emit_off, pc_off)
         };
-        lm.classes = Some(Classes { raw: classes.seal(), k3, mu, cls_off, emit_off, pc_off });
-        Ok(lm)
+        self.classes = Some(Classes { raw: classes.seal(), k3, mu, cls_off, emit_off, pc_off });
+        Ok(())
     }
 
     /// Format in tools/build_lm.py. Beyond magic, sizes and trailing bytes, the invariants the lookups

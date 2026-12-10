@@ -4,10 +4,12 @@
 //! (`lexbin.rs`, `predidx.rs`; `StagedMapped::open_bounded` with a cap). The only read-only mapping in the crate.
 //!
 //! Loading uses a consuming typestate (`StagedMapped` -> `seal(self) -> Mapped`): the loader validates and hashes the file through
-//! `&StagedMapped`, then calls `seal()` to drop post-verification PTEs back to the OS page cache / Standby List while retaining clean
-//! pages in kernel cache. `Mapped` holds only `{ ptr, len }` with zero retained file descriptors or section handles and no interior
-//! mutability. One open, the checks on that same handle, then one mapping of exactly the length checked, so the file checked is the
-//! file mapped. R2: errors carry a kind only; `seal()` is infallible and emits no logs or paths.
+//! `&StagedMapped`, then calls `seal()` to close any staged descriptor/section handle and make a best-effort release of
+//! post-verification PTEs back to the OS page cache / Standby List while retaining clean pages in kernel cache. `seal()` always
+//! returns a valid immutable `Mapped` handle holding only `{ ptr, len }` with zero retained file descriptors or section handles and
+//! no interior mutability, even when the OS reclamation hint fails (Linux `madvise`) or remapping falls back to retaining the
+//! existing view (Apple/BSD, Windows). One open, the checks on that same handle, then one mapping of exactly the length checked, so
+//! the file checked is the file mapped. R2: errors carry a kind only; `seal()` is infallible and emits no logs or paths.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::ffi::c_void;
@@ -227,12 +229,14 @@ impl StagedMapped {
         Ok(StagedMapped { ptr: view.Value, len, section })
     }
 
-    /// Consumes the staged mapping, releases post-verification page-table entries back to the OS page cache / Standby List, closes any
-    /// staged descriptor/section handle, and returns the immutable `Mapped` handle.
+    /// Consumes the staged mapping, closes any staged descriptor/section handle, makes a best-effort release of post-verification
+    /// page-table entries back to the OS page cache / Standby List, and returns a valid immutable `Mapped` handle.
     ///
-    /// Infallible and silent (Privacy R2: zero logs, paths, or errno): on Apple/BSD and Windows, the fresh view is mapped **first** while
-    /// the old mapping stays live (SEC-RSS-01); if the remap fails, the existing valid mapping is retained and the descriptor/section is
-    /// still closed.
+    /// Infallible and silent (Privacy R2: zero logs, paths, or errno): mapping validity and handle release are guaranteed, whereas
+    /// resident-page reclamation is best-effort. On Linux, `madvise(MADV_DONTNEED)` failures (e.g. `EINVAL` on locked pages) are
+    /// ignored while keeping the valid mapping; on Apple/BSD and Windows, the fresh view is mapped **first** while the old mapping
+    /// stays live (SEC-RSS-01), and if remapping fails, the existing valid mapping is retained (without clearing its resident PTEs)
+    /// while the descriptor/section handle is still closed.
     pub(crate) fn seal(self) -> Mapped {
         let me = ManuallyDrop::new(self);
         let old_ptr = me.ptr;
@@ -587,10 +591,36 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn staged_mapped_remap_failure_keeps_old_mapping() {
+        #[cfg(unix)]
+        if std::env::var_os("SHANJIE_TEST_REMAP_FAIL_FD_CHILD").is_none() {
+            let exe = std::env::current_exe().unwrap();
+            let out = std::process::Command::new(exe)
+                .args(["--exact", "mmap::tests::staged_mapped_remap_failure_keeps_old_mapping", "--test-threads=1", "--nocapture"])
+                .env("SHANJIE_TEST_REMAP_FAIL_FD_CHILD", "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "isolated remap-failure fd-check child failed: status={:?}\nstdout:\n{}\nstderr:\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+            return;
+        }
+
+        #[cfg(unix)]
+        let open_fd_count = || -> usize {
+            std::fs::read_dir("/dev/fd").unwrap().count()
+        };
+
         let dir = temp_dir("remap-fail");
         let path = dir.join("fallback.bin");
         let payload: Vec<u8> = (0..65_536usize).map(|i| (i.wrapping_mul(37) ^ 0x5A) as u8).collect();
         std::fs::write(&path, &payload).unwrap();
+
+        #[cfg(unix)]
+        let fds_before = open_fd_count();
 
         // Inject remap failure repeatedly (512x) to prove both fallback safety AND zero fd/handle leak on fallback.
         let mut live = Vec::with_capacity(64);
@@ -605,6 +635,8 @@ mod tests {
                 live.push(mapped);
             }
         }
+        #[cfg(unix)]
+        assert_eq!(open_fd_count(), fds_before, "remap-failure fallback must release every staged fd");
         for m in &live {
             assert_eq!(&**m, &payload[..]);
         }
