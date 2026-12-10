@@ -22,6 +22,11 @@ export CARGO_PROFILE_RELEASE_STRIP := symbols
 override_dh_auto_clean override_dh_auto_configure override_dh_auto_test override_dh_dwz:
 	@:
 
+# dh_clean deletes *.orig and other backup patterns anywhere in the tree, and vendored crates ship Cargo.toml.orig files that their
+# .cargo-checksum.json lists: the offline build then fails ("failed to calculate checksum of: vendor/libc/Cargo.toml.orig").
+override_dh_clean:
+	dh_clean -Xvendor/
+
 override_dh_auto_build:
 	cargo build --release --locked --offline -p bopomola-engine $(CARGO_CONFIG)
 	# The crates linked into the engine with their licences (no local path: the workspace crates are this package's).
