@@ -23,6 +23,9 @@ test = false
 # Declared so the shared windows/host modules' cfg(feature = ...) checks resolve; neither is used on Linux.
 timing = []
 release-ids = ["shanjie-win-proto/release-ids"]
+# Development build (LINUX-C2S §2.4): the supervisor execs /proc/self/exe instead of the build-time engine path, accepts an
+# engine file owned by the user, and BOPOMOLA_DATA points at a checkout's data/. Never on in a package.
+dev = []
 
 [dependencies]
 shanjie-win-proto = { path = "../../windows/proto" }
@@ -30,3 +33,4 @@ shanjie-win-proto = { path = "../../windows/proto" }
 [target.'cfg(unix)'.dependencies]
 shanjie_core = { package = "core", path = "../../core" }
 zbus = "5"
+libc = "0.2"

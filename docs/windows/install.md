@@ -1,6 +1,6 @@
 # 善解輸入法 Windows 版：安裝與解除安裝
 
-Windows 版的安裝檔目前沒有數位簽章，所以 Windows 會多出幾道警告，下面逐一說明。目前已在 Windows 11 25H2（x64）與 Windows 10 22H2（x64）完成端對端 VM 實機驗證，ARM64 的 MSI 在 Windows 11 Arm 23H2 VM 驗過安裝、打字與解除安裝，ARM64 的 `setup.exe` 還沒有在 ARM64 的電腦上驗過；ARM64 提供 `bopomola-<版本>-arm64-setup.exe` 與 `bopomola-<版本>-arm64.msi`，同樣隨 GitHub Releases 發佈；x64 安裝檔一併支援 64 位元 Windows 上執行的 32 位元（WOW64）應用程式，但不支援 32 位元 Windows 作業系統。
+Windows 版的安裝檔目前沒有數位簽章，所以 Windows 會多出幾道警告，下面逐一說明。目前已在 Windows 11 25H2（x64）與 Windows 10 22H2（x64）完成端對端 VM 實機驗證，ARM64 的 MSI 在 Windows 11 Arm 23H2／25H2 VM 驗過安裝、打字與解除安裝，ARM64 的 `setup.exe` 還沒有在 ARM64 的電腦上驗過；ARM64 提供 `bopomola-<版本>-arm64-setup.exe` 與 `bopomola-<版本>-arm64.msi`，同樣隨 GitHub Releases 發佈；x64 與 ARM64 安裝檔皆一併支援 64 位元 Windows 上執行的 32 位元（WOW64）應用程式（ARM64 上以 Prism 模擬執行的 x64 應用程式支援另案規劃中），但不支援 32 位元 Windows 作業系統。
 
 提供兩種安裝檔：
 - **一般使用者**：x64 的電腦用 `bopomola-<版本>-x64-setup.exe`，ARM64 的電腦用 `bopomola-<版本>-arm64-setup.exe`（圖形化自製安裝程式，內嵌已驗證之 MSI，支援安裝、更新、修復與解除安裝，可自 [GitHub Releases](https://github.com/Nanako0129/BopoMola/releases) 下載）。x64 的安裝程式在 ARM64 的電腦上會提示改用 `arm64` 的並結束，什麼都不裝。

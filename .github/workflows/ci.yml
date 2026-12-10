@@ -274,8 +274,10 @@ jobs:
       - name: Tests (debug, bopomola-engine)
         run: cargo test --locked -p bopomola-engine
 
-      - name: Build (release, bopomola-engine)
-        run: cargo build --release --locked -p bopomola-engine
+      # The E2E runs the binary from target/, owned by the runner and outside the installed path: a development build
+      # (--features dev: the supervisor execs /proc/self/exe, BOPOMOLA_DATA is read). The tests above build the production cfg.
+      - name: Build (release, bopomola-engine, dev feature)
+        run: cargo build --release --locked -p bopomola-engine --features dev
 
       - name: Headless IBus E2E
         run: linux/engine/e2e/e2e.sh target/release/bopomola-engine
@@ -697,8 +699,7 @@ jobs:
         with:
           toolchain: 1.97.1
 
-      - name: Preflight and target for x64 (i686 WOW64 TIP)
-        if: matrix.arch == 'x64'
+      - name: Preflight and target for i686 WOW64 TIP (both x64 and arm64)
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $x86Crt = @(& $vswhere -latest -products '*' -find 'VC/Tools/MSVC/**/lib/x86/libcmt.lib') | Select-Object -First 1
@@ -744,8 +745,8 @@ jobs:
           $env:SHANJIE_BUILD_ID = "msi-upgrade-test-$env:RUN"
           ./scripts/windows/build-msi.ps1 binaries -Arch $env:ARCH -Out build/msi/c
 
-      # Signing goes here (release workflow only): the five PEs (shanjie_tip.dll, shanjie-host.exe, shanjie-settings.exe,
-      # shanjie-maintain.exe and installer-ca.dll) in build/msi/a/bin, before they are packed. Nothing is signed in CI.
+      # Signing goes here (release workflow only): the six PEs (shanjie_tip.dll, shanjie_tip32.dll, shanjie-host.exe,
+      # shanjie-settings.exe, shanjie-maintain.exe and installer-ca.dll) in build/msi/a/bin, before they are packed. Nothing is signed in CI.
       - name: Sign the binaries
         run: Write-Host 'not signed in CI'
 
@@ -760,11 +761,7 @@ jobs:
           $env:SHANJIE_VERSION = $c
           ./scripts/windows/build-msi.ps1 msi -Arch $env:ARCH -Bin build/msi/c/bin -Variant A -Out "build/msi/out/bopomola-$c-$env:ARCH-test-upgrade.msi"
           # U7 tells A's files from C's by these hashes.
-          $diffFiles = if ($env:ARCH -eq 'x64') {
-            @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
-          } else {
-            @('shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
-          }
+          $diffFiles = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
           foreach ($f in $diffFiles) {
             $ha = (Get-FileHash -Algorithm SHA256 "build/msi/a/bin/$f").Hash.ToLowerInvariant()
             $hc = (Get-FileHash -Algorithm SHA256 "build/msi/c/bin/$f").Hash.ToLowerInvariant()
@@ -840,31 +837,24 @@ jobs:
                Find = '<WixVariable Id="WixUIBannerBmp" Value="$(var.Repo)\windows\installer\assets\banner.bmp" />'
                With = '<WixVariable Id="WixUIBannerBmp" Value="$(var.Repo)\windows\installer\assets\dialog.bmp" />' }
           )
-          if ($env:ARCH -eq 'x64') {
-            $broken += @(
-              @{ Name = 'missing-tip32'; Area = 'FAIL [Files]'; Marker = 'missing shanjie_tip32.dll'
-                 Find = '<Component Id="CTipDll32" Directory="InstallDir" Guid="*" Win64="yes"><File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" /></Component>'
-                 With = '' },
-              @{ Name = 'wrong-arch-tip32'; Areas = @('FAIL [Arch]', 'FAIL [Binaries]'); Marker = "PE machine is '8664', expected '14C'"
-                 Find = '<File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" />'
-                 With = '<File Id="FTipDll32" Name="shanjie_tip32.dll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" />' },
-              @{ Name = 'tip32-imports-winhttp'; Areas = @('FAIL [Binaries]', 'FAIL [Arch]'); Marker = 'shanjie_tip32.dll imports forbidden network DLL winhttp.dll'
-                 Find = '<File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" />'
-                 With = '<File Id="FTipDll32" Name="shanjie_tip32.dll" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes" />' },
-              @{ Name = 'register32-ignores-failure'; Area = 'FAIL [CustomAction Register32]'; Marker = 'Return is ignore'
-                 Find = '/s &quot;[#FTipDll32]&quot;" Execute="deferred" Impersonate="no" Return="check" />'
-                 With = '/s &quot;[#FTipDll32]&quot;" Execute="deferred" Impersonate="no" Return="ignore" />' },
-              @{ Name = 'register32-uses-system64'; Area = 'FAIL [CustomAction Register32]'; Marker = 'ExeCommand is "[System64Folder]regsvr32.exe"'
-                 Find = 'Id="Register32" Directory="InstallDir" ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot;'
-                 With = 'Id="Register32" Directory="InstallDir" ExeCommand="&quot;[System64Folder]regsvr32.exe&quot;' }
-            )
-          } else {
-            $broken += @(
-              @{ Name = 'arm64-with-tip32'; Area = 'FAIL [Files]'; Marker = 'shanjie_tip32.dll is only allowed'
-                 Find = '<Component Id="CTipDll" Directory="InstallDir" Guid="*"><File Id="FTipDll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" /></Component>'
-                 With = '<Component Id="CTipDll" Directory="InstallDir" Guid="*"><File Id="FTipDll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" /></Component><Component Id="CTipDll32" Directory="InstallDir" Guid="*" Win64="yes"><File Id="FTipDll32" Name="shanjie_tip32.dll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" /></Component>' }
-            )
-          }
+          $expectedTipMachine = if ($env:ARCH -eq 'arm64') { 'AA64' } else { '8664' }
+          $broken += @(
+            @{ Name = 'missing-tip32'; Area = 'FAIL [Files]'; Marker = 'missing shanjie_tip32.dll'
+               Find = '<Component Id="CTipDll32" Directory="InstallDir" Guid="*" Win64="yes"><File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" /></Component>'
+               With = '' },
+            @{ Name = 'wrong-arch-tip32'; Areas = @('FAIL [Arch]', 'FAIL [Binaries]'); Marker = "PE machine is '$expectedTipMachine', expected '14C'"
+               Find = '<File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" />'
+               With = '<File Id="FTipDll32" Name="shanjie_tip32.dll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" />' },
+            @{ Name = 'tip32-imports-winhttp'; Areas = @('FAIL [Binaries]', 'FAIL [Arch]'); Marker = 'shanjie_tip32.dll imports forbidden network DLL winhttp.dll'
+               Find = '<File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" />'
+               With = '<File Id="FTipDll32" Name="shanjie_tip32.dll" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes" />' },
+            @{ Name = 'register32-ignores-failure'; Area = 'FAIL [CustomAction Register32]'; Marker = 'Return is ignore'
+               Find = '/s &quot;[#FTipDll32]&quot;" Execute="deferred" Impersonate="no" Return="check" />'
+               With = '/s &quot;[#FTipDll32]&quot;" Execute="deferred" Impersonate="no" Return="ignore" />' },
+            @{ Name = 'register32-uses-system64'; Area = 'FAIL [CustomAction Register32]'; Marker = 'ExeCommand is "[System64Folder]regsvr32.exe"'
+               Find = 'Id="Register32" Directory="InstallDir" ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot;'
+               With = 'Id="Register32" Directory="InstallDir" ExeCommand="&quot;[System64Folder]regsvr32.exe&quot;' }
+          )
           New-Item -ItemType Directory -Force build/msi/broken | Out-Null
           $ver = "0.0.$env:RUN"
           $env:SHANJIE_VERSION = $ver
@@ -1109,11 +1099,7 @@ jobs:
           ./scripts/windows/build-msi.ps1 binaries -Arch $env:ARCH -Out build/msi/timing -Timing
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $dumpbin = @(& $vswhere -latest -products '*' -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe') | Select-Object -First 1
-          $timingFiles = if ($env:ARCH -eq 'x64') {
-            @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe')
-          } else {
-            @('shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe')
-          }
+          $timingFiles = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe')
           foreach ($f in $timingFiles) {
             $exports = @(& $dumpbin -nologo /exports "build/msi/timing/bin/$f" | ForEach-Object { $_.TrimEnd("`r") })
             if ($LASTEXITCODE -ne 0) { throw "dumpbin exited with $LASTEXITCODE" }

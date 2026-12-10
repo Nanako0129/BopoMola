@@ -261,9 +261,7 @@ $expectedFiles = @(
     'LICENSES\MOE-dict-revised-terms.txt', 'LICENSES\MOE-dict-concised-terms.txt',
     'LICENSES\CC-BY-SA-4.0-attribution.txt'
 )
-if ($Arch -eq 'x64') {
-    $expectedFiles = @('shanjie_tip32.dll') + $expectedFiles
-}
+$expectedFiles = @('shanjie_tip32.dll') + $expectedFiles
 $files = @{}
 foreach ($f in Nodes '//w:File') {
     $dirs = [Collections.Generic.List[Xml.XmlNode]]::new()
@@ -291,7 +289,7 @@ foreach ($k in ($files.Keys | Sort-Object)) {
     }
     $leafLower = (Split-Path -Leaf $k).ToLowerInvariant()
     if ($leafLower -eq 'shanjie_tip32.dll') {
-        Fail 'Files' "shanjie_tip32.dll is only allowed at InstallDir root in x64 MSIs (found: $k)"
+        Fail 'Files' "shanjie_tip32.dll is only allowed at InstallDir root (found: $k)"
         continue
     }
     if ($leafLower -eq 'onnxruntime.dll' -or $leafLower -eq 'directml.dll' -or
@@ -498,13 +496,9 @@ function Check-PeMachine([string]$Label, [string[]]$Headers, [string]$WantMachin
     }
 }
 
-Section 'shanjie_tip.dll, shanjie_tip32.dll (x64), shanjie-host.exe, shanjie-settings.exe and shanjie-maintain.exe'
+Section 'shanjie_tip.dll, shanjie_tip32.dll, shanjie-host.exe, shanjie-settings.exe and shanjie-maintain.exe'
 $s1AllowedImports = @('kernel32.dll', 'user32.dll', 'gdi32.dll', 'advapi32.dll', 'ntdll.dll', 'comctl32.dll')
-$binList = if ($Arch -eq 'x64') {
-    @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
-} else {
-    @('shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
-}
+$binList = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
 $tipImports = @{}
 foreach ($rel in $binList) {
     if (-not $files.ContainsKey($rel)) { continue }
@@ -782,12 +776,10 @@ $expectedCa = [ordered]@{
     DeleteSettings     = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteSettings'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     DeleteMemory       = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteMemory'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     StartHost          = @{ Directory = $installId; ExeCommand = '"[#FHost]" --resident --logon'; Return = 'asyncNoWait' }
-}
-if ($Arch -eq 'x64') {
-    $expectedCa['UnregisterRollback32'] = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
-    $expectedCa['Unregister32']         = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'ignore' }
-    $expectedCa['RegisterRollback32']   = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
-    $expectedCa['Register32']           = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'check' }
+    UnregisterRollback32 = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
+    Unregister32         = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'ignore' }
+    RegisterRollback32   = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
+    Register32           = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'check' }
 }
 function Normalised([hashtable]$h) {
     $o = @{}
@@ -838,12 +830,10 @@ $expectedConditions = [ordered]@{
     InstallTipLayout   = 'NOT Installed AND NOT WIX_UPGRADE_DETECTED'
     DeleteSettings     = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPSETTINGS="0"'
     DeleteMemory       = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPMEMORY="0"'
-}
-if ($Arch -eq 'x64') {
-    $expectedConditions['UnregisterRollback32'] = 'REMOVE="ALL"'
-    $expectedConditions['Unregister32']         = 'REMOVE="ALL"'
-    $expectedConditions['RegisterRollback32']   = 'NOT Installed'
-    $expectedConditions['Register32']           = 'NOT REMOVE="ALL"'
+    UnregisterRollback32 = 'REMOVE="ALL"'
+    Unregister32         = 'REMOVE="ALL"'
+    RegisterRollback32   = 'NOT Installed'
+    Register32           = 'NOT REMOVE="ALL"'
 }
 $customs = @($exec | Where-Object Custom)
 foreach ($id in $expectedConditions.Keys) {
@@ -854,16 +844,8 @@ foreach ($id in $expectedConditions.Keys) {
 foreach ($c in $customs) { if (-not $expectedConditions.Contains($c.Name)) { Fail "InstallExecuteSequence $($c.Name)" 'not in the table (unexpected scheduled action)' } }
 # Positions: each chain is consecutive in the sequence.
 $order = @($exec | ForEach-Object Name)
-$unregisterChain = if ($Arch -eq 'x64') {
-    @('UnregisterRollback32', 'Unregister32', 'UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles')
-} else {
-    @('UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles')
-}
-$registerChain = if ($Arch -eq 'x64') {
-    @('InstallFiles', 'RegisterRollback', 'Register', 'RegisterRollback32', 'Register32', 'InstallTipLayout')
-} else {
-    @('InstallFiles', 'RegisterRollback', 'Register', 'InstallTipLayout')
-}
+$unregisterChain = @('UnregisterRollback32', 'Unregister32', 'UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles')
+$registerChain = @('InstallFiles', 'RegisterRollback', 'Register', 'RegisterRollback32', 'Register32', 'InstallTipLayout')
 foreach ($chain in @(
         @('InstallValidate', 'AskKeep', 'SetKEEPSETTINGS', 'SetKEEPMEMORY'),
         $unregisterChain,
