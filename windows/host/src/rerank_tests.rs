@@ -1482,7 +1482,8 @@ fn mouse_pick_private_only_never_learns_while_authorized_pick_does() {
     // Medium non-elevated connection token allows write (`true`), narrowed by `allow_learning` per key:
     let key_auth_private = LearnAuth { write: false, read: true };
     let key_auth_normal = LearnAuth { write: true, read: true };
-    // `ClientMsg::Pick` / `Page` carry no `allow_learning` flag: host passes base token auth (`write: true`).
+    // `ClientMsg::Page` carries no `allow_learning` flag: host passes base token auth (`write: true`); `Pick` carries the
+    // text service's `allow_learning: true` (PROTO 10), so the host passes the same `write: true`.
     let token_auth_med = LearnAuth { write: true, read: true };
 
     let send_k = |me: Owner, k: Key, auth: LearnAuth| -> Out {

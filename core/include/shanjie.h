@@ -205,7 +205,8 @@ int32_t shanjie_engine_set_demote(ShanjieEngine *engine, uint32_t enabled, Shanj
 // V3 (docs/spec/prediction.md §7): set_prediction 0 or 1 (2 otherwise, state unchanged), like
 //   set_demote in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. Default 1.
 //   0 clears the prediction row (an entered row is left) and computes none; 1 recomputes it, so a row that
-//   fits the display conditions shows in the returned snapshot. No effect without a loaded model.
+//   fits the display conditions shows in the returned snapshot. Under Flypy (layout 2) it controls multi-syllable
+//   phrase prefix and longer trailing-key completions and refreshes the open candidate snapshot. No effect without a loaded model.
 int32_t shanjie_engine_set_prediction(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // candidate-vertical (docs/spec/macos-shell.md §8.6.2): set_candidate_vertical 0 or 1 (2 otherwise, state
 //   unchanged), default 0, like set_prediction in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is
@@ -328,9 +329,11 @@ int32_t shanjie_engine_set_abbreviation(ShanjieEngine *engine, uint32_t enabled,
 // set_candidate_length_cap 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation (docs/spec/prediction.md §3.3, §7);
 //   1 when engine or out is NULL. With 1, each prediction query during composition skips candidates whose character count
 //   exceeds the queried unit count (zero-unit queries after commit, digits or an English word, and the English-run
-//   prediction row, are exempt). When the composition is non-empty
-//   and the prediction row is on, recomputes the prediction row and returns the snapshot; when the composition is empty
-//   or the prediction row is off, only remembers `on` without recomputing and returns the snapshot.
+//   prediction row, are exempt). Under Flypy (layout 2), 1 suppresses multi-syllable completions longer than exact
+//   (n + 1) trailing / n decoded spans and refreshes an active Flypy composition when prediction is on (keeping the
+//   highlighted candidate selected if it remains). When the composition is non-empty and the prediction row is on,
+//   recomputes the prediction row and returns the snapshot; when the composition is empty or the prediction row is
+//   off, only remembers `on` without recomputing and returns the snapshot.
 int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // set_english 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, like set_abbreviation in its codes and its
 //   snapshot (handled 1; commit "" except as noted for turning it off, below); 1 when engine or out is NULL. With 1, and only with the

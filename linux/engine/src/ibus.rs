@@ -73,9 +73,10 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3). `s` and
-/// `stamp` were read by `run` before any engine object could exist (LINUX-C8: `SCHEME2` is set from them first).
-fn load_and_install(s: shanjie_win_proto::settings::Settings, stamp: Option<bopomola_engine::reload::Stamp>) {
+/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3). Also the
+/// `--socket` entry's loading thread (LINUX-C4 §2.1 item 1). `s` and `stamp` come from `config::load()` read by the caller:
+/// on IBus, `run` reads them before any engine object can exist (LINUX-C8: `SCHEME2` is set from them first).
+pub(crate) fn load_and_install(s: shanjie_win_proto::settings::Settings, stamp: Option<bopomola_engine::reload::Stamp>) {
     let dir = data_root();
     let Some(e) = engine::load_with_settings(&dir, &s) else {
         eprintln!("bopomola-engine: model load failed");

@@ -103,9 +103,35 @@ impl Gate {
     }
 }
 
+/// The password manager list of docs/spec/linux.md §5 (program names and Flatpak app IDs, lowercase ASCII), shared by the
+/// program-name gates (the fcitx5 addon, LINUX-C5 §2.2 item 5; X11 on IBus, LINUX-C2S2). It only blocks more, never less.
+pub const PASSWORD_MANAGERS: [&str; 10] = [
+    "keepassxc",
+    "org.keepassxc.keepassxc",
+    "bitwarden",
+    "com.bitwarden.desktop",
+    "1password",
+    "com.onepassword.onepassword",
+    "enpass",
+    "proton-pass",
+    "protonpass",
+    "me.proton.pass",
+];
+
+/// `program` (as an app reports it, any case) is on [`PASSWORD_MANAGERS`].
+pub fn is_password_manager(program: &str) -> bool {
+    PASSWORD_MANAGERS.iter().any(|p| program.eq_ignore_ascii_case(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn password_managers_match_any_case_only_whole() {
+        assert!(is_password_manager("KeePassXC") && is_password_manager("org.keepassxc.KeePassXC") && is_password_manager("1password"));
+        assert!(!is_password_manager("keepass") && !is_password_manager("kate") && !is_password_manager(""));
+    }
 
     #[test]
     fn ibus_numbers() {

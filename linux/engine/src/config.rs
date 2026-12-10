@@ -44,10 +44,21 @@ pub fn parse(text: &str) -> Settings {
     };
     s.key_scheme = habit(VAL_KEY_SCHEME);
     s.punct_layout = habit(VAL_PUNCT_LAYOUT);
-    // ponytail: the prediction row (Tab, LINUX-C2) has no UI yet; with prediction on, Tab would enter a row nobody sees and
-    // Down would list its items first. Forced off until that slice, whatever the file says.
-    s.prediction = false;
+    // ponytail: the prediction row (Tab, LINUX-C2) has no UI on IBus yet; with prediction on, Tab would enter a row nobody sees
+    // and Down would list its items first. Forced off there, whatever the file says; the fcitx5 addon draws the row (LINUX-C5
+    // §2.2 item 6), so `--socket` turns the file's value back on with `prediction_has_ui`.
+    if !PREDICTION_UI.load(std::sync::atomic::Ordering::Relaxed) {
+        s.prediction = false;
+    }
     s
+}
+
+static PREDICTION_UI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process's entry draws the passive prediction row (`--socket`, the fcitx5 addon): `parse` keeps the file's `Prediction`.
+/// Called once, before the first `load`.
+pub fn prediction_has_ui() {
+    PREDICTION_UI.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `$XDG_CONFIG_HOME/bopomola/settings.conf`, or `$HOME/.config/bopomola/settings.conf`; `None` when neither is usable.

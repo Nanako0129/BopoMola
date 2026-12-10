@@ -1299,6 +1299,10 @@ struct FlypyDecodedWord {
     reading: Vec<String>,
 }
 
+const FLYPY_TRAILING_HEAD: usize = 5;
+const FLYPY_TRAILING_CAP: usize = 18;
+const FLYPY_PRED_CAP: usize = 3;
+
 struct FlypyCandMeta {
     reading: Vec<String>,
     span_len: usize,
@@ -1306,6 +1310,7 @@ struct FlypyCandMeta {
     is_new: bool,
     is_whole_sentence: bool,
     is_single_key: bool,
+    is_completion: bool,
 }
 
 #[derive(Default)]
@@ -3439,6 +3444,12 @@ impl Engine {
     pub fn set_prediction(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
         self.predict_on = on;
+        if self.layout == Layout::Flypy {
+            if !self.flypy.is_empty() {
+                return self.refresh_flypy_preserving_selection();
+            }
+            return self.handled();
+        }
         if !on {
             self.drop_units(); // the units' only way out is the row (docs/spec/prediction.md §6)
             self.close_row_window();
@@ -3635,6 +3646,12 @@ impl Engine {
         self.catch_up_pred(); // docs/spec/prediction.md §12.4: `cand_len_cap` is read by the row and the row may stay; an owed row is computed first
         self.setting_changed();
         self.cand_len_cap = on;
+        if self.layout == Layout::Flypy {
+            if !self.flypy.is_empty() && self.predict_on {
+                return self.refresh_flypy_preserving_selection();
+            }
+            return self.handled();
+        }
         if !self.composition_empty() && self.predict_on {
             #[cfg(feature = "pred-probe")]
             let pp = self.pred_probe_begin("set_candidate_length_cap");
@@ -6725,10 +6742,14 @@ impl Engine {
         } else {
             Vec::new()
         };
+        // Completion paths only surface active new words (decayed weight >= ACTIVE),
+        // while exact_cands retains decaying entries on full readings so Cmd+Backspace can still forget them.
+        let active_new_words: Vec<(&[String], &str, f64)> = new_words.iter().copied().filter(|&(_, _, wt)| wt >= crate::learn::ACTIVE).collect();
         let before_confirmed = format!("{}{}", self.left, self.flypy.confirmed_text());
 
         let mut list: Vec<(String, usize)> = Vec::new();
         let mut meta: Vec<FlypyCandMeta> = Vec::new();
+        let mut seen: HashSet<(String, usize)> = HashSet::new();
         let is_single_lex = self.flypy.decoded.len() == 1;
         let single_reading = if is_single_lex {
             self.flypy.decoded[0].reading.clone()
@@ -6740,17 +6761,34 @@ impl Engine {
             && !self.in_lexicon(&single_reading, decoded_text)
             && self.learner.new_word_day(&single_reading, decoded_text).is_some();
 
-        list.push((decoded_text.to_string(), decoded_n));
-        meta.push(FlypyCandMeta {
-            reading: single_reading,
-            span_len: decoded_n,
-            key_len: 2 * decoded_n,
-            is_new: top_is_new,
-            is_whole_sentence: !is_single_lex,
-            is_single_key: false,
-        });
+        let valid_n = crate::flypy::valid_prefix_len(segs);
+        let trailing_key = if decoded_n == valid_n && segs.len() == decoded_n + 1 {
+            match segs[decoded_n] {
+                crate::flypy::FlySeg::Initial { key, .. } | crate::flypy::FlySeg::ZeroStart { key } => Some(key),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let pred_active = self.predict_on && !self.cand_len_cap && self.lm.is_some();
+        let decoded_info: Vec<crate::flypy::FlypyDecodedSlice<'_>> = self
+            .flypy
+            .decoded
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let (lp, delta) = self.path.get(i).map_or((0.0, 0.0), |p| (p.lp, p.delta));
+                crate::flypy::FlypyDecodedSlice {
+                    word: d.word.as_str(),
+                    span_len: d.span_len,
+                    reading: d.reading.as_slice(),
+                    lp,
+                    delta,
+                }
+            })
+            .collect();
 
-        let cands = if let Some(st) = self.lm.clone() {
+        let exact_cands = if let Some(st) = self.lm.clone() {
             st.capped.toneless_candidates(
                 &segs[..decoded_n],
                 None,
@@ -6765,10 +6803,148 @@ impl Engine {
                 &new_words,
             )
         } else {
-            self.lex.toneless_candidates(&segs[..decoded_n], None, colloq, fuzzy, &new_words)
+            self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, colloq, fuzzy, &new_words)
         };
-        for c in cands {
-            if c.word == decoded_text && c.span_len == decoded_n {
+
+        if let Some(tail_key) = trailing_key {
+            let completions: Vec<crate::flypy::FlypyCompletion> = if let Some(st) = self.lm.clone() {
+                st.capped.flypy_completions(
+                    &segs[..decoded_n],
+                    Some(tail_key),
+                    &decoded_info,
+                    &st.lm,
+                    self.profile,
+                    &before_confirmed,
+                    self.learning_read.then_some((&self.learner, today, self.eps_global)),
+                    self.demote,
+                    colloq,
+                    &active_new_words,
+                    pred_active,
+                )
+            } else {
+                self.lex
+                    .flypy_trailing_completions(&segs[..decoded_n], tail_key, &decoded_info, &exact_cands, colloq, &active_new_words)
+            };
+
+            let has_lex_exact = completions.iter().any(|c| c.exact_trailing && c.is_lexicon_word);
+            let (mut exact_t, mut long_t): (Vec<_>, Vec<_>) = completions.into_iter().partition(|c| c.exact_trailing);
+            exact_t.sort_by(crate::flypy::FlypyCompletion::cmp_rank);
+            long_t.sort_by(crate::flypy::FlypyCompletion::cmp_rank);
+
+            let mut ordered_completions: Vec<crate::flypy::FlypyCompletion> = if !pred_active || long_t.is_empty() {
+                exact_t
+            } else if has_lex_exact {
+                let mut merged = Vec::new();
+                let mut rest_exact = Vec::new();
+                let mut taken_exact = 0usize;
+                for c in exact_t {
+                    if c.learned_weight > 0.0 || taken_exact < FLYPY_TRAILING_HEAD {
+                        if c.learned_weight == 0.0 {
+                            taken_exact += 1;
+                        }
+                        merged.push(c);
+                    } else {
+                        rest_exact.push(c);
+                    }
+                }
+                let mut taken_long = 0usize;
+                for c in long_t {
+                    if c.learned_weight > 0.0 {
+                        merged.push(c);
+                    } else if taken_long < FLYPY_PRED_CAP {
+                        taken_long += 1;
+                        merged.push(c);
+                    }
+                }
+                merged.extend(rest_exact);
+                merged
+            } else {
+                let mut merged = exact_t;
+                merged.extend(long_t);
+                merged.sort_by(crate::flypy::FlypyCompletion::cmp_rank);
+                merged
+            };
+            ordered_completions.truncate(FLYPY_TRAILING_CAP);
+
+            for c in ordered_completions {
+                if !seen.insert((c.word.clone(), c.span_len)) {
+                    continue;
+                }
+                list.push((c.word, c.span_len));
+                meta.push(FlypyCandMeta {
+                    reading: c.reading,
+                    span_len: c.span_len,
+                    key_len: 2 * decoded_n + 1,
+                    is_new: c.learned_new,
+                    is_whole_sentence: false,
+                    is_single_key: false,
+                    is_completion: true,
+                });
+            }
+        }
+
+        if seen.insert((decoded_text.to_string(), decoded_n)) {
+            list.push((decoded_text.to_string(), decoded_n));
+            meta.push(FlypyCandMeta {
+                reading: single_reading,
+                span_len: decoded_n,
+                key_len: 2 * decoded_n,
+                is_new: top_is_new,
+                is_whole_sentence: !is_single_lex,
+                is_single_key: false,
+                is_completion: false,
+            });
+        }
+
+        if trailing_key.is_none() && decoded_n == segs.len() && pred_active {
+            if let Some(st) = self.lm.clone() {
+                let mut completions = st.capped.flypy_completions(
+                    &segs[..decoded_n],
+                    None,
+                    &decoded_info,
+                    &st.lm,
+                    self.profile,
+                    &before_confirmed,
+                    self.learning_read.then_some((&self.learner, today, self.eps_global)),
+                    self.demote,
+                    colloq,
+                    &active_new_words,
+                    true,
+                );
+                completions.sort_by(crate::flypy::FlypyCompletion::cmp_rank);
+                let mut unlearned = 0usize;
+                for c in completions {
+                    if c.word == decoded_text && c.span_len == decoded_n {
+                        continue;
+                    }
+                    if c.learned_weight == 0.0 {
+                        if unlearned >= FLYPY_PRED_CAP {
+                            continue;
+                        }
+                        unlearned += 1;
+                    }
+                    if !seen.insert((c.word.clone(), c.span_len)) {
+                        continue;
+                    }
+                    list.push((c.word, c.span_len));
+                    meta.push(FlypyCandMeta {
+                        reading: c.reading,
+                        span_len: c.span_len,
+                        key_len: 2 * decoded_n,
+                        is_new: c.learned_new,
+                        is_whole_sentence: false,
+                        is_single_key: false,
+                        is_completion: true,
+                    });
+                }
+            }
+        }
+
+        for c in exact_cands {
+            if c.span_len > decoded_n || (c.word == decoded_text && c.span_len == decoded_n) {
+                continue;
+            }
+            if !seen.insert((c.word.clone(), c.span_len)) {
                 continue;
             }
             list.push((c.word, c.span_len));
@@ -6779,6 +6955,7 @@ impl Engine {
                 is_new: c.learned_new,
                 is_whole_sentence: false,
                 is_single_key: false,
+                is_completion: false,
             });
         }
         self.flypy.cand_meta = meta;
@@ -6854,6 +7031,27 @@ impl Engine {
 
     fn refresh_flypy(&mut self) -> Result<(), EngineError> {
         self.refresh_flypy_inner(false)
+    }
+
+    fn refresh_flypy_preserving_selection(&mut self) -> Result<Output, EngineError> {
+        let prev = self
+            .cands
+            .as_ref()
+            .and_then(|c| c.list.get(c.sel).cloned().map(|item| (item, c.expanded, c.top, c.first)));
+        if let Err(e) = self.refresh_flypy() {
+            self.clear_all();
+            return Err(e);
+        }
+        if let (Some((prev_item, expanded, top, first)), Some(mut next)) = (prev, self.cands.take()) {
+            if let Some(pos) = next.list.iter().position(|item| item == &prev_item) {
+                next.sel = pos;
+                next.expanded = expanded;
+                next.top = top;
+                next.first = first;
+            }
+            self.cands = Some(next.reclamped());
+        }
+        self.handled()
     }
 
     fn refresh_flypy_inner(&mut self, preserve_open_cands: bool) -> Result<(), EngineError> {
@@ -7142,6 +7340,7 @@ impl Engine {
                     is_new: false,
                     is_whole_sentence: false,
                     is_single_key: true,
+                    is_completion: false,
                 });
             }
             if !list.is_empty() {
@@ -7170,15 +7369,14 @@ impl Engine {
         let is_new = meta.is_new;
         let is_whole_sentence = meta.is_whole_sentence;
         let is_single_key = meta.is_single_key;
+        let is_completion = meta.is_completion;
 
         // Top unpicked word over `span_len` on screen before this pick (only for real lexicon words when learning is on).
-        let displaced = if self.learning
-            && !is_whole_sentence
-            && !is_single_key
-            && !is_new
-            && !reading.is_empty()
-            && self.in_lexicon(&reading, &word)
-        {
+        let displaced = if !self.learning || is_whole_sentence || is_single_key || is_new || reading.is_empty() {
+            None
+        } else if is_completion {
+            (index != 0).then(String::new)
+        } else if self.in_lexicon(&reading, &word) {
             let shown_prefix: String = self.flypy.decoded_text().chars().take(span_len).collect();
             (shown_prefix.chars().count() == span_len && shown_prefix != word).then_some(shown_prefix)
         } else {
@@ -7187,7 +7385,7 @@ impl Engine {
 
         // Any learned new word on the decoded path overlapping `0..span_len` that this pick displaces.
         let mut displaced_new: Vec<(Vec<String>, String)> = Vec::new();
-        if self.learning && self.learner.has_new_words() && !is_whole_sentence && !is_single_key {
+        if self.learning && self.learner.has_new_words() && !is_whole_sentence && !is_single_key && !is_completion {
             let mut pos = 0usize;
             for d in &self.flypy.decoded {
                 if pos < span_len

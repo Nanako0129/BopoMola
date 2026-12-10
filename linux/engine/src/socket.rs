@@ -1,0 +1,562 @@
+//! The transport and the safety checks of `bopomola-engine --socket` (LINUX-C4 §2.1; docs/spec/linux.md §7): the process
+//! setup, the socket's folder and path, binding under a lock, the peer checks (same uid, not sandboxed), the frame reader with
+//! its deadlines, and the 30-second "still ours" check. What a message does is the binary's (`serve.rs`, the shared
+//! `engine.rs`). Built on every Unix so the frame reader and the folder checks are tested on macOS too; the peer checks are
+//! Linux's (`--socket` exists on other Unix systems only in a development build). R2: nothing here prints a path, a frame or
+//! a peer's pid.
+
+use std::ffi::{CString, OsStr};
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub const DIR_NAME: &str = "bopomola";
+pub const SOCK_NAME: &str = "engine.sock";
+pub const BIND_LOCK_NAME: &str = "engine.sock.lock";
+/// `sizeof(sun_path) - 1`: the longest pathname a `sockaddr_un` holds with its NUL.
+pub const SUN_PATH_MAX: usize = 107;
+/// Connections open at once; the 17th is closed at accept.
+pub const MAX_CONNS: u32 = 16;
+/// The `Hello` must be in within this of the accept.
+pub const HELLO: Duration = Duration::from_secs(1);
+/// Once the first byte of a frame is in, the rest must follow within this.
+pub const FRAME: Duration = Duration::from_secs(1);
+/// One write may take this long.
+pub const WRITE: Duration = Duration::from_secs(1);
+/// How often the socket path and the learning lock are checked.
+pub const STALE_CHECK: Duration = Duration::from_secs(30);
+/// With no connection for this long the engine ends (the addon starts it again).
+pub const IDLE_EXIT: Duration = Duration::from_secs(600);
+
+/// `XDG_RUNTIME_DIR` unset, not absolute, not a 0700 folder of the effective uid, or the socket path too long.
+pub const EXIT_RUNTIME_DIR: i32 = 11;
+/// The `bopomola` folder, its lock or the socket failed a check or could not be made.
+pub const EXIT_BIND: i32 = 12;
+/// Run as root, or with an effective uid other than the real one, or the setup (fork) failed.
+pub const EXIT_SETUP: i32 = 13;
+
+fn euid() -> libc::uid_t {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+fn owned(fd: libc::c_int) -> io::Result<OwnedFd> {
+    if fd < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        // SAFETY: a fresh descriptor nobody else owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+}
+
+fn fstat(fd: RawFd) -> io::Result<libc::stat> {
+    // SAFETY: an all-zero `stat` is a valid out value.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: open descriptor, valid out pointer.
+    if unsafe { libc::fstat(fd, &mut st) } == 0 {
+        Ok(st)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn cstr(b: &[u8]) -> io::Result<CString> {
+    CString::new(b).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+/// Process setup, first thing in `--socket` and before any thread (§2.1 item 2): one `fork` whose parent `_exit(0)`s at once
+/// (the addon reaps that one child; the engine goes on as the grandchild), `umask(077)` for good, every descriptor from 3 up
+/// closed, no core dump and not dumpable, and no root or setuid run. `Err` is the exit code.
+pub fn detach_and_harden() -> Result<(), i32> {
+    // SAFETY: called while the process has a single thread; the child only continues ordinary Rust code.
+    match unsafe { libc::fork() } {
+        -1 => return Err(EXIT_SETUP),
+        0 => {}
+        // SAFETY: the parent ends at once without running destructors or atexit handlers.
+        _ => unsafe { libc::_exit(0) },
+    }
+    // SAFETY: umask cannot fail.
+    unsafe { libc::umask(0o077) };
+    close_from_3();
+    #[cfg(target_os = "linux")]
+    crate::supervisor::harden();
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    if euid() == 0 || euid() != uid {
+        return Err(EXIT_SETUP);
+    }
+    Ok(())
+}
+
+/// Closes every descriptor from 3 up: `close_range(3, ~0U, 0)`, else one by one from the descriptor folder.
+fn close_from_3() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: close_range(2) with valid arguments; failure (kernel < 5.9) falls through to the loop.
+        if unsafe { libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, 0 as libc::c_uint) } == 0 {
+            return;
+        }
+    }
+    let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
+    let fds: Vec<RawFd> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).filter(|&n| n >= 3).collect(),
+        Err(_) => return,
+    };
+    // The folder's own descriptor is closed once the iterator is dropped; closing its number again only gives EBADF.
+    for fd in fds {
+        // SAFETY: closing descriptors this process inherited; nothing in this process uses them yet.
+        unsafe { libc::close(fd) };
+    }
+}
+
+/// Why the socket could not be set up.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fail {
+    RuntimeDir,
+    Unsafe,
+    /// Another engine of this account holds the bind lock: it serves the socket.
+    Busy,
+}
+
+impl Fail {
+    pub fn code(&self) -> i32 {
+        match self {
+            Fail::RuntimeDir => EXIT_RUNTIME_DIR,
+            Fail::Unsafe => EXIT_BIND,
+            Fail::Busy => 0,
+        }
+    }
+
+    /// One fixed English line for stderr (R2: no path).
+    pub fn message(&self) -> &'static str {
+        match self {
+            Fail::RuntimeDir => "bopomola-engine: XDG_RUNTIME_DIR is unset or unsafe; no socket",
+            Fail::Unsafe => "bopomola-engine: the socket folder or its lock failed a safety check; no socket",
+            Fail::Busy => "bopomola-engine: another engine serves the socket",
+        }
+    }
+}
+
+/// `$XDG_RUNTIME_DIR/bopomola/engine.sock` for this value of `XDG_RUNTIME_DIR`: absolute, and the whole path within
+/// [`SUN_PATH_MAX`] bytes. Never a fallback to `/tmp`.
+pub fn socket_path(xdg_runtime_dir: Option<&OsStr>) -> Result<PathBuf, Fail> {
+    let d = xdg_runtime_dir.filter(|v| v.as_bytes().first() == Some(&b'/')).ok_or(Fail::RuntimeDir)?;
+    let p = Path::new(d).join(DIR_NAME).join(SOCK_NAME);
+    if p.as_os_str().len() > SUN_PATH_MAX || p.as_os_str().as_bytes().contains(&0) {
+        return Err(Fail::RuntimeDir);
+    }
+    Ok(p)
+}
+
+/// A folder this process may keep a socket in: a directory owned by the effective uid with no group or other bits (`exact`: mode
+/// exactly 0700, for `XDG_RUNTIME_DIR` itself).
+fn dir_ok(st: &libc::stat, exact: bool) -> bool {
+    let mode = st.st_mode as u32 & 0o777;
+    st.st_mode & libc::S_IFMT == libc::S_IFDIR && st.st_uid == euid() && if exact { mode == 0o700 } else { mode & 0o077 == 0 }
+}
+
+/// A bound, listening socket and what keeps it ours.
+pub struct Bound {
+    pub listener: UnixListener,
+    pub path: PathBuf,
+    dev_ino: (u64, u64),
+    _lock: OwnedFd,
+}
+
+/// (device, inode) of `p` itself (not followed).
+fn dev_ino(p: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Creates (0700, `mkdirat`) and opens (`O_NOFOLLOW`) `name` under `parent`, checked like [`dir_ok`].
+fn sub_dir(parent: &OwnedFd, name: &str) -> Result<OwnedFd, Fail> {
+    let n = cstr(name.as_bytes()).map_err(|_| Fail::Unsafe)?;
+    // SAFETY: open directory descriptor, NUL-terminated name.
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), n.as_ptr(), 0o700) } != 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
+        return Err(Fail::Unsafe);
+    }
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: as above.
+    let fd = owned(unsafe { libc::openat(parent.as_raw_fd(), n.as_ptr(), flags) }).map_err(|_| Fail::Unsafe)?;
+    match fstat(fd.as_raw_fd()) {
+        Ok(st) if dir_ok(&st, false) => Ok(fd),
+        _ => Err(Fail::Unsafe),
+    }
+}
+
+/// `engine.sock.lock` under `dir`, opened like the learning lock and taken with `flock(LOCK_EX | LOCK_NB)`: only its holder may
+/// remove a stale socket and bind.
+fn take_bind_lock(dir: &OwnedFd) -> Result<OwnedFd, Fail> {
+    let n = cstr(BIND_LOCK_NAME.as_bytes()).map_err(|_| Fail::Unsafe)?;
+    let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: open directory descriptor, NUL-terminated name, the mode as the variadic argument.
+    let lock = owned(unsafe { libc::openat(dir.as_raw_fd(), n.as_ptr(), flags, 0o600 as libc::c_uint) }).map_err(|_| Fail::Unsafe)?;
+    let st = fstat(lock.as_raw_fd()).map_err(|_| Fail::Unsafe)?;
+    if st.st_mode & libc::S_IFMT != libc::S_IFREG || st.st_uid != euid() || st.st_nlink != 1 {
+        return Err(Fail::Unsafe);
+    }
+    // SAFETY: open descriptor owned here.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(if io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK) { Fail::Busy } else { Fail::Unsafe });
+    }
+    Ok(lock)
+}
+
+/// Removes a stale socket under the lock, binds `dir/engine.sock`, and checks what was bound.
+fn bind_in(dir: &OwnedFd, path: PathBuf, open_to_all: bool) -> Result<Bound, Fail> {
+    let lock = take_bind_lock(dir)?;
+    let n = cstr(SOCK_NAME.as_bytes()).map_err(|_| Fail::Unsafe)?;
+    // SAFETY: open directory descriptor, NUL-terminated name; ENOENT is the usual answer.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), n.as_ptr(), 0) } != 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+        return Err(Fail::Unsafe);
+    }
+    // A pathname socket only: the path is absolute, so it never starts with the NUL of an abstract name.
+    debug_assert!(path.as_os_str().as_bytes().first() == Some(&b'/'));
+    let listener = UnixListener::bind(&path).map_err(|_| Fail::Unsafe)?;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let md = std::fs::symlink_metadata(&path).map_err(|_| Fail::Unsafe)?;
+    use std::os::unix::fs::FileTypeExt;
+    // Under umask 077 the socket is 0700 (not required to be exactly 0600): no group or other bit at all.
+    if !md.file_type().is_socket() || md.uid() != euid() || md.mode() & 0o077 != 0 {
+        return Err(Fail::Unsafe);
+    }
+    if open_to_all {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).map_err(|_| Fail::Unsafe)?;
+    }
+    Ok(Bound { listener, dev_ino: (md.dev(), md.ino()), path, _lock: lock })
+}
+
+/// Binds the engine's socket for this `XDG_RUNTIME_DIR` (§2.1 items 3-4).
+pub fn bind(xdg_runtime_dir: Option<&OsStr>) -> Result<Bound, Fail> {
+    #[cfg(feature = "dev")]
+    if let Some(d) = std::env::var_os("BOPOMOLA_TEST_SOCKET_DIR") {
+        return bind_for_test(Path::new(&d));
+    }
+    let path = socket_path(xdg_runtime_dir)?;
+    let runtime = path.parent().and_then(Path::parent).ok_or(Fail::RuntimeDir)?;
+    let c = cstr(runtime.as_os_str().as_bytes()).map_err(|_| Fail::RuntimeDir)?;
+    // SAFETY: NUL-terminated path.
+    let rt = owned(unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) }).map_err(|_| Fail::RuntimeDir)?;
+    match fstat(rt.as_raw_fd()) {
+        Ok(st) if dir_ok(&st, true) => {}
+        _ => return Err(Fail::RuntimeDir),
+    }
+    let dir = sub_dir(&rt, DIR_NAME)?;
+    bind_in(&dir, path, false)
+}
+
+/// Development builds only (§3, the other-uid test): the socket in the given folder (which may be 0777), opened to everyone so
+/// a connect from another uid gets as far as the `SO_PEERCRED` check.
+#[cfg(feature = "dev")]
+fn bind_for_test(d: &Path) -> Result<Bound, Fail> {
+    let c = cstr(d.as_os_str().as_bytes()).map_err(|_| Fail::RuntimeDir)?;
+    // SAFETY: NUL-terminated path.
+    let dir = owned(unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) }).map_err(|_| Fail::RuntimeDir)?;
+    let path = d.join(SOCK_NAME);
+    if path.as_os_str().len() > SUN_PATH_MAX {
+        return Err(Fail::RuntimeDir);
+    }
+    bind_in(&dir, path, true)
+}
+
+impl Bound {
+    /// The socket path still names the socket this process bound (§2.1 item 8).
+    pub fn still_ours(&self) -> bool {
+        dev_ino(&self.path) == Some(self.dev_ino)
+    }
+
+    /// Removes the socket file when it is still the one bound here (on a clean end; the bind lock is still held).
+    pub fn unlink_if_ours(&self) {
+        if self.still_ours() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The connecting process as the kernel saw it at `connect`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Peer {
+    pub uid: u32,
+    /// 0 when not known (another pid namespace, or the platform does not say).
+    pub pid: i32,
+}
+
+/// `SO_PEERCRED` (Linux); `getpeereid` and `LOCAL_PEERPID` (macOS, development builds).
+pub fn peer(fd: RawFd) -> Option<Peer> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: an all-zero ucred is valid; getsockopt writes at most `len` bytes.
+        let mut c: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: valid socket descriptor and out pointers.
+        let rc = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut c as *mut libc::ucred).cast(), &mut len) };
+        (rc == 0 && len as usize == std::mem::size_of::<libc::ucred>()).then_some(Peer { uid: c.uid, pid: c.pid })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
+        // SAFETY: valid socket descriptor and out pointers.
+        if unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } != 0 {
+            return None;
+        }
+        let mut pid: libc::pid_t = 0;
+        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        // SAFETY: as above; LOCAL_PEERPID writes a pid_t.
+        let ok = unsafe { libc::getsockopt(fd, libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut len) } == 0;
+        Some(Peer { uid, pid: if ok { pid } else { 0 } })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = fd;
+        None
+    }
+}
+
+/// Whether the peer runs in a Flatpak or Snap sandbox (§2.1 item 5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sandbox {
+    No,
+    Yes,
+    /// The checks could not be made, or the process ended or changed while they were made: treated as sandboxed.
+    Unknown,
+}
+
+/// A `/proc/<pid>/cgroup` text of a sandboxed app: a Snap scope (`snap.`) or a Flatpak app scope (`app-flatpak-`).
+pub fn cgroup_sandboxed(cgroup: &str) -> bool {
+    cgroup.contains("snap.") || cgroup.contains("app-flatpak-")
+}
+
+/// `SO_PEERPIDFD` (Linux 6.5; asm-generic value, the same on x86_64 and aarch64).
+#[cfg(target_os = "linux")]
+const SO_PEERPIDFD: libc::c_int = 77;
+
+/// A pidfd of the peer: `SO_PEERPIDFD` names the very process that connected; without it (kernel < 6.5) `pidfd_open(pid)`,
+/// which a pid reused in the meantime could fool (a window of microseconds between the connect and this call).
+#[cfg(target_os = "linux")]
+fn peer_pidfd(fd: RawFd, pid: i32) -> Option<OwnedFd> {
+    let mut pfd: libc::c_int = -1;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: valid socket descriptor and out pointers.
+    if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, (&mut pfd as *mut libc::c_int).cast(), &mut len) } == 0 && pfd >= 0 {
+        return owned(pfd).ok();
+    }
+    // SAFETY: pidfd_open(2) with flags 0.
+    owned(unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as libc::c_int).ok()
+}
+
+/// The process of `pidfd` is still running (a pidfd is readable once it has exited).
+#[cfg(target_os = "linux")]
+fn alive(pidfd: &OwnedFd) -> bool {
+    let mut p = libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd, no wait.
+    (unsafe { libc::poll(&mut p, 1, 0) }) == 0
+}
+
+/// The sandbox check of §2.1 item 5 on the connected socket `fd` whose peer is `pid`: `/proc/<pid>/root/.flatpak-info` exists,
+/// or `/proc/<pid>/cgroup` names a Snap or Flatpak scope. The pid is used for nothing else and never recorded.
+#[cfg(target_os = "linux")]
+pub fn sandbox(fd: RawFd, pid: i32) -> Sandbox {
+    if pid <= 0 {
+        return Sandbox::Unknown;
+    }
+    let Some(pidfd) = peer_pidfd(fd, pid) else { return Sandbox::Unknown };
+    let verdict = match std::fs::symlink_metadata(format!("/proc/{pid}/root/.flatpak-info")) {
+        Ok(_) => Sandbox::Yes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::read_to_string(format!("/proc/{pid}/cgroup")) {
+            Ok(t) if cgroup_sandboxed(&t) => Sandbox::Yes,
+            Ok(_) => Sandbox::No,
+            Err(_) => Sandbox::Unknown,
+        },
+        Err(_) => Sandbox::Unknown,
+    };
+    // Read after the checks: an ended process (or, through `pidfd_open`, a reused pid) cannot pass as "No".
+    if alive(&pidfd) {
+        verdict
+    } else {
+        Sandbox::Unknown
+    }
+}
+
+/// Non-Linux Unix (`--socket` in a development build only): there is no Flatpak or Snap to check.
+#[cfg(not(target_os = "linux"))]
+pub fn sandbox(_fd: RawFd, _pid: i32) -> Sandbox {
+    Sandbox::No
+}
+
+/// Reads exactly `buf` by `deadline` (`None`: no limit).
+fn read_exact_by(s: &mut UnixStream, buf: &mut [u8], deadline: Option<Instant>) -> io::Result<()> {
+    let mut got = 0;
+    while got < buf.len() {
+        let wait = match deadline {
+            None => None,
+            Some(d) => {
+                let left = d.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                // std refuses a zero timeout.
+                Some(left.max(Duration::from_millis(1)))
+            }
+        };
+        s.set_read_timeout(wait)?;
+        match s.read(&mut buf[got..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => got += n,
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// One frame of a connection (§2.1 item 5): its first byte by `first_by` (`None`: a connection may idle forever), then the whole
+/// frame within [`FRAME`] of that byte and by `all_by`. The length is checked (`frame_len`) before anything is allocated.
+pub fn read_frame(s: &mut UnixStream, first_by: Option<Instant>, all_by: Option<Instant>) -> io::Result<Vec<u8>> {
+    let mut head = [0u8; 4];
+    read_exact_by(s, &mut head[..1], first_by)?;
+    let by = Instant::now() + FRAME;
+    let by = all_by.map_or(by, |a| a.min(by));
+    read_exact_by(s, &mut head[1..], Some(by))?;
+    let n = shanjie_win_proto::frame_len(head).ok_or(io::ErrorKind::InvalidData)?;
+    let mut f = vec![0u8; n];
+    f[..4].copy_from_slice(&head);
+    read_exact_by(s, &mut f[4..], Some(by))?;
+    Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn socket_path_rules() {
+        assert_eq!(socket_path(Some(OsStr::new("/run/user/1000"))).unwrap(), PathBuf::from("/run/user/1000/bopomola/engine.sock"));
+        assert_eq!(socket_path(None), Err(Fail::RuntimeDir));
+        assert_eq!(socket_path(Some(OsStr::new("run/user/1000"))), Err(Fail::RuntimeDir));
+        assert_eq!(socket_path(Some(OsStr::new(""))), Err(Fail::RuntimeDir));
+        // "/bopomola/engine.sock" is 21 bytes: an 86-byte folder fits 107 exactly, 87 does not.
+        let fits = format!("/{}", "a".repeat(85));
+        assert_eq!(socket_path(Some(OsStr::new(&fits))).unwrap().as_os_str().len(), SUN_PATH_MAX);
+        let long = format!("/{}", "a".repeat(86));
+        assert_eq!(socket_path(Some(OsStr::new(&long))), Err(Fail::RuntimeDir));
+    }
+
+    #[test]
+    fn cgroup_marks() {
+        assert!(cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.App-12.scope\n"));
+        assert!(cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.firefox.firefox-1.scope\n"));
+        assert!(!cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.kate-1.scope\n"));
+        assert!(!cgroup_sandboxed(""));
+    }
+
+    fn tmp() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bpm-sock-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        d
+    }
+
+    #[test]
+    fn bind_refuses_unsafe_runtime_dirs_and_a_second_engine() {
+        use std::os::unix::fs::PermissionsExt;
+        // The engine's umask (detach_and_harden); the test process's own may let group bits onto the socket.
+        // SAFETY: umask cannot fail.
+        unsafe { libc::umask(0o077) };
+        let d = tmp();
+        if d.as_os_str().len() + 21 > SUN_PATH_MAX {
+            eprintln!("SKIP bind test: the temp folder path is too long for a socket");
+            return;
+        }
+        // 0755 runtime dir: refused.
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(bind(Some(d.as_os_str())).err(), Some(Fail::RuntimeDir));
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A bopomola folder with group bits: refused.
+        std::fs::create_dir(d.join(DIR_NAME)).unwrap();
+        std::fs::set_permissions(d.join(DIR_NAME), std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert_eq!(bind(Some(d.as_os_str())).err(), Some(Fail::Unsafe));
+        std::fs::set_permissions(d.join(DIR_NAME), std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A stale socket file is replaced; the second binder finds the lock held.
+        std::fs::write(d.join(DIR_NAME).join(SOCK_NAME), b"stale").unwrap();
+        let b = bind(Some(d.as_os_str())).expect("binds");
+        assert!(b.still_ours());
+        assert_eq!(std::fs::symlink_metadata(&b.path).unwrap().permissions().mode() & 0o077, 0);
+        assert_eq!(bind(Some(d.as_os_str())).err(), Some(Fail::Busy));
+        // Replaced behind its back: no longer ours.
+        std::fs::remove_file(&b.path).unwrap();
+        std::fs::write(&b.path, b"x").unwrap();
+        assert!(!b.still_ours());
+        drop(b);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn frames_are_bounded_and_timed() {
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        // A good frame in two parts.
+        let f = shanjie_win_proto::encode_client(1, &shanjie_win_proto::ClientMsg::Release { ctx: 3 }).unwrap();
+        a.write_all(&f[..5]).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            a.write_all(&f[5..]).unwrap();
+            a
+        });
+        let got = read_frame(&mut b, None, None).unwrap();
+        assert_eq!(shanjie_win_proto::header(&got).unwrap().ty, shanjie_win_proto::T_RELEASE);
+        let mut a = t.join().unwrap();
+        // Length below 16 and above 64 KiB: refused before reading on.
+        a.write_all(&15u32.to_le_bytes()).unwrap();
+        assert_eq!(read_frame(&mut b, None, None).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(&(64 * 1024 + 1u32).to_le_bytes()).unwrap();
+        assert_eq!(read_frame(&mut b, None, None).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        // First byte, then silence: cut after FRAME.
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        a.write_all(&[20]).unwrap();
+        let t0 = Instant::now();
+        assert_eq!(read_frame(&mut b, None, None).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let took = t0.elapsed();
+        assert!(took >= FRAME && took < FRAME + Duration::from_millis(500), "{took:?}");
+        // Nothing at all within the first-byte deadline.
+        let t0 = Instant::now();
+        let (_a, mut b) = UnixStream::pair().unwrap();
+        let by = Instant::now() + Duration::from_millis(200);
+        assert_eq!(read_frame(&mut b, Some(by), Some(by)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(t0.elapsed() < Duration::from_millis(600));
+        // The peer closes: an error, not a hang.
+        let (a, mut b) = UnixStream::pair().unwrap();
+        drop(a);
+        // UnexpectedEof on Linux; macOS already refuses the timeout on a closed peer (EINVAL).
+        assert!(read_frame(&mut b, None, None).is_err());
+    }
+
+    #[test]
+    fn peer_of_a_socket_pair_is_this_process() {
+        let (a, _b) = UnixStream::pair().unwrap();
+        let p = peer(a.as_raw_fd()).expect("peer credentials");
+        assert_eq!(p.uid, euid());
+        #[cfg(target_os = "linux")]
+        assert_eq!(p.pid, std::process::id() as i32);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_peer_that_has_ended_is_unknown() {
+        // §3 (d): the pid of a process that has exited and been reaped gives Unknown, never No.
+        let (a, _b) = UnixStream::pair().unwrap();
+        let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
+        let pid = child.id() as i32;
+        child.wait().unwrap();
+        // The pair's own peer (this process) would answer No; a dead pid cannot.
+        assert_eq!(sandbox(-1, pid), Sandbox::Unknown);
+        assert_eq!(sandbox(a.as_raw_fd(), 0), Sandbox::Unknown);
+        assert_eq!(sandbox(a.as_raw_fd(), std::process::id() as i32), Sandbox::No);
+    }
+}
