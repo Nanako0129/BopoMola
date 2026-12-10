@@ -40,7 +40,7 @@ struct SettingsData {
     bool english_reversal_guard = true;
     bool english_key_order = true;
     bool english_overwrite = false;
-    bool shift_toggle = false;
+    bool shift_toggle = true;
     uint8_t shift_side = 0;
     bool cjk_spacing = false;
     bool demote_sensitive = true;
@@ -187,7 +187,7 @@ inline AppState LoadInitialState() {
         if (auto* p = s->Get("english_reversal_guard")) dst.english_reversal_guard = p->AsBool(true);
         if (auto* p = s->Get("english_key_order")) dst.english_key_order = p->AsBool(true);
         if (auto* p = s->Get("english_overwrite")) dst.english_overwrite = p->AsBool(false);
-        if (auto* p = s->Get("shift_toggle")) dst.shift_toggle = p->AsBool(false);
+        if (auto* p = s->Get("shift_toggle")) dst.shift_toggle = p->AsBool(true);
         if (auto* p = s->Get("shift_side")) dst.shift_side = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("cjk_spacing")) dst.cjk_spacing = p->AsBool(false);
         if (auto* p = s->Get("demote_sensitive")) dst.demote_sensitive = p->AsBool(true);
