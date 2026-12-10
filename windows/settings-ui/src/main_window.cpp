@@ -545,7 +545,7 @@ void MainWindow::UpdateDynamicControls() {
                 L"按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選；游標在句尾時選最後一個字。例如「你｜好」會選「好」。");
         }
     }
-    setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction);
+    setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction && s.layout != 2 && s.layout != 3);
     setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2 && s.layout != 3);
 
     const bool stdLayout = (s.layout == 0);

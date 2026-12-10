@@ -53,7 +53,7 @@
 | `windows-msi (x64)`、`windows-msi (arm64)` | windows-2025 | 正式版身分的測試（`x64`）；分架構建 Windows 安裝程式（MSI 三份，另建 `bopomola-<版本>-<架構>-setup.exe`）並核對；見 §3.7；`needs: changes`，`run=false` 時略過，與 `windows` 並行 | 各 90 分 |
 | `rowstats` | ubuntu-24.04 | Linux 與 Windows 的六份 rowstats 逐位元組比對（§3.3）；`needs: [changes, debug, windows]` | 5 分 |
 | `python` | ubuntu-24.04 | 下載並核對模型；Python 工具與資料建置腳本的測試 | 20 分 |
-| `swift` | xcode-27 | 下載並核對模型；核心靜態庫；核心對兩個 iOS 目標平台的 `cargo check`；C 標頭冒煙測試；Swift 測試；PR 只改 Windows 的資料夾時略過（§1.2） | 60 分 |
+| `swift` | xcode-27 | 下載並核對模型；核心靜態庫；核心對兩個 iOS 目標平台的 `cargo check`；C 標頭冒煙測試；Swift 測試；PR 只改 Windows 的資料夾時略過（§1.2） | 90 分 |
 | `shell` | xcode-27 | 沙盒組建、容器移轉、selftest、驗收檢查、安裝程式、Homebrew cask（不含 Swift 測試）；PR 只改 Windows 的資料夾時略過（§1.2） | 30 分 |
 
 - 全跑的 run 同時佔 5 個 macOS runner（`core` 的三片、`swift`、`shell`）；PR 只改 `macos/` 時佔 2 個（`swift`、`shell`），只改 Windows 的資料夾時一個都不佔（§1.2）。GitHub 免費與 Pro 方案整個帳號同時最多 5 個 macOS job，名額由帳號下所有專案共用：一趟全跑的 run 就用滿，兩趟重疊（或帳號下別的專案也在跑 macOS job）時，後到的 macOS job 排隊；排隊太久的 job 被 GitHub 以 `The job was not acquired by Runner of type hosted` 取消（2026-11-30 實測約 35–45 分鐘）。所以 macOS 的 release 測試只拆三片，不再多拆。
@@ -63,7 +63,7 @@
 
 ### 2.1 工具鏈
 
-- 每個跑 cargo 的 job（`core`、`debug`、`debug-tests`、`windows`、`windows-tests`、`windows-msi`、`python`、`swift`、`shell`、`linux-engine`）都有同一個 `dtolnay/rust-toolchain` 步驟，`toolchain: 1.97.1`；action 本身釘在 master 的一個 commit（它的 `stable` 分支每次合併都重生）。`swift` 的這一步另外用 `targets` 輸入裝 `aarch64-apple-ios` 與 `aarch64-apple-ios-sim`（§3.5 的 iOS 檢查）。
+- 每個跑 cargo 的 job（`core`、`debug`、`debug-tests`、`windows`、`windows-tests`、`windows-msi`、`python`、`swift`、`shell`、`linux-engine`）都有同一個 `dtolnay/rust-toolchain` 步驟，`toolchain: 1.99.1`；action 本身釘在 master 的一個 commit（它的 `stable` 分支每次合併都重生）。`swift` 的這一步另外用 `targets` 輸入裝 `aarch64-apple-ios` 與 `aarch64-apple-ios-sim`（§3.5 的 iOS 檢查）。
 - repo 沒有 `rust-toolchain` 檔，工具鏈只靠這一步固定。理由：評測分數要與 Python 參考實作的 golden 逐位元組相同，編譯器的程式碼生成變動曾讓一個分數差 1 ulp（`powf` 被降成 `exp10`）。
 - `release.yml` 的 `build` 與 `build-windows` 都用同一個版本與同一個 action；改版本要兩個檔一起改。
 - 工作區的 debug 測試用 `[profile.test] opt-level = 1`（`Cargo.toml`），保留 debug assertions 與整數溢位檢查；完全不最佳化時，逐鍵的預測掃描讓 dev302 重播超過 job 上限（當時 20 分鐘；重播現在在 `debug-tests`，每片 45 分鐘）。
@@ -210,7 +210,7 @@
 - 其他事件與 ref 一律拒絕（`gate`、`sign`、`publish` 各自再檢查一次）。
 - 頂層 `permissions: {}`，每個 job 自己寫權限。簽章材料與 tap 金鑰只存在 `release` Environment 的 secret，不放 repo secret；`sign`、`sign-windows-feed` 與 `publish` 進這個 Environment，且各自只引用自己需要的 secret（`sign-windows-feed` 只引用 `SPARKLE_PRIVATE_KEY`）。
 - `gate`（ubuntu-latest，120 分）：§5.2、§5.3。
-- `build`（xcode-27，30 分，沒有 secret）：用同一個 `rust-toolchain` 1.97.1；自己下載與核對七個模型資產（`release.yml` 內的一份，雜湊檔與 `scripts/fetch-models.sh` 相同）；`scripts/build-app.sh`（`SHANJIE_RELEASE_BUILD=1`、正式 bundle ID）與 `scripts/build-installer.sh build`，產物以 tar 傳給 `sign`（tar 保留模式與符號連結，upload-artifact 不保留）。
+- `build`（xcode-27，30 分，沒有 secret）：用同一個 `rust-toolchain` 1.99.1；自己下載與核對七個模型資產（`release.yml` 內的一份，雜湊檔與 `scripts/fetch-models.sh` 相同）；`scripts/build-app.sh`（`SHANJIE_RELEASE_BUILD=1`、正式 bundle ID）與 `scripts/build-installer.sh build`，產物以 tar 傳給 `sign`（tar 保留模式與符號連結，upload-artifact 不保留）。
 - `sign`（macos-26，150 分，不編譯 Swift，只跑簽章、公證、stapler、spctl 與 Sparkle）、`publish`（ubuntu-latest）：見 `docs/spec/install-and-update.md`；本份只涵蓋發版說明與 Release 的建立（§5.4–§5.6）。
 - Windows 發版建置：`build-windows`（windows-2025，60 分，無 secret、不進 `release` Environment）建置並以 `check-msi.ps1`／`check-setup.ps1` 核對未簽章安裝檔（x64 的 `bopomola-<版本>-x64.msi`、`bopomola-<版本>-x64-setup.exe`，ARM64 的 `bopomola-<版本>-arm64.msi` 與 `bopomola-<版本>-arm64-setup.exe`（先預檢 runner 上的 MSVC ARM64 `libcmt.lib` 並安裝 `aarch64-pc-windows-msvc` target，以 `check-msi.ps1 -Arch arm64`、`check-setup.ps1 -Arch arm64` 核對），與純 ASCII LF-only `.sha256`，共 8 檔（腳本列出這 8 個名字並要求恰好 8 個）；`workflow_dispatch` 乾跑以版本 `0.0.0` 執行並僅留存 artifact），上傳為 `windows-release` 交給 `publish`（`needs: [build, sign, build-windows, sign-windows-feed, verify-windows-feed]`）獨立驗證後與 macOS 壓縮檔原子性一併附加至 GitHub Release，同時保留 5 支 x64 PE（`windows-unsigned-binaries`）與 8 項 outputs（目前只有 `version` 被下游使用）。`release.yml` 已沒有 SignPath job，簽章管線待簽章下來後再加回；未簽章的安裝檔照舊由 `build-windows` → `publish` 發佈。細節見 `docs/spec/windows-tip.md` §7、§8。
 - Windows 的更新清單 `windows-update.txt`：`sign-windows-feed`（macos-26，20 分，進 `release` Environment，`needs: [build, build-windows]`，不 checkout、不跑 repo 的程式）以固定順序的三行正文（`format=shanjie-windows-update-v1`、`version`、`sha256_x64`）加 `ed25519=` 簽章行產生並簽好清單，`sha256_x64` 是同一次發版的 x64 setup.exe 的雜湊、只是資訊；`verify-windows-feed`（ubuntu-24.04，30 分，沒有 secret）用 `windows/settings`（`--lib`）的 `parse_and_verify_manifest` 以 `PROD_PUBKEY_B64` 驗它，並對 workflow 裡組正文的片段餵惡意值（`windows/settings/check-feed-body.sh`）；`publish` 在建 Release 之前做預檢，在 Release 與 `appcast.xml` 之後帶 blob `sha=` 把它寫到 main 根目錄（只寫這一個路徑、版本只能往前）。格式、單向的網域分離、乾跑與重放的已接受風險見 `docs/spec/windows-tip.md` §7「清單的發佈端」；共用金鑰的輪換見 `docs/spec/install-and-update.md` §7.6。
@@ -227,7 +227,7 @@
 - CI 不在 tag 上跑，所以 `gate` 執行 `scripts/check-ci-gate.sh "$GITHUB_SHA"`：被 tag 的那個 commit 在 `main` 上最新一次 `ci.yml` 的 push run 必須已結束且結論是 `success`。它防的是失誤，不是安全邊界（tag 的 commit 自己帶著這支腳本）。
 - 只看整個 run 的結論，不看個別 job 名稱，所以 job 怎麼拆都不影響關卡。
 - 參數：`CI_GATE_INTERVAL`（輪詢間隔，預設 30 秒）、`CI_GATE_TIMEOUT`（run 還在跑時最多等 6600 秒）、`CI_GATE_GRACE`（run 還不存在時最多等 300 秒：tag 可能比 CI 先到）；`CI_GATE_GH` 可替換 `gh`（給測試用）。
-- 等待上限 6600 秒（110 分）覆蓋 `ci.yml` 最長的路徑（changes 5 分接 windows-msi 90 分，共 95 分；swift 接 changes 共 65 分；windows 接 rowstats 是 55 分；`core` 各片都是 changes 之後 45 分，§2）並保留 15 分給 runner 排隊緩衝；寬限與等待都從關卡開始時起算，最長等的是兩者較大的那個。`release.yml` 的 gate job 上限 120 分，蓋住等待加輪詢、API 重試與 checkout。CI 在各 job 上限內跑完、排隊不超過 15 分時，合併後馬上推 tag 不會讓關卡先逾時；超過時關卡逾時失敗，照失敗訊息在 CI 綠了之後重跑 Release run。CI 失敗照樣拒絕。
+- 等待上限 6600 秒（110 分）覆蓋 `ci.yml` 最長的路徑（changes 5 分接 windows-msi 90 分，共 95 分；swift 接 changes 也是 95 分；windows 接 rowstats 是 55 分；`core` 各片都是 changes 之後 45 分，§2）並保留 15 分給 runner 排隊緩衝；寬限與等待都從關卡開始時起算，最長等的是兩者較大的那個。`release.yml` 的 gate job 上限 120 分，蓋住等待加輪詢、API 重試與 checkout。CI 在各 job 上限內跑完、排隊不超過 15 分時，合併後馬上推 tag 不會讓關卡先逾時；超過時關卡逾時失敗，照失敗訊息在 CI 綠了之後重跑 Release run。CI 失敗照樣拒絕。
 - 失敗的情形：run 的結論不是 `success`；等待逾時；連續三次讀不到 API；commit SHA 不是 40 個十六進位字元（結束碼 2）。失敗訊息附復原做法：`main` 上 CI 綠了之後重跑這個 Release run；tag 打在錯的 commit 要在合併 commit 上重打。
 - **appcast 的 commit**：`publish` 會用 `GITHUB_TOKEN` 把 `appcast.xml` 寫回 main，這種 push 不觸發 `ci.yml`。關卡看到某個 commit 相對於它唯一的父 commit 只改了 `appcast.xml`，就改看父 commit 的 run，最多往回走 20 個；有兩個父 commit、或除了 `appcast.xml` 還改了別的檔，都不往回走。
 - 測試：`scripts/test-check-ci-gate.sh`（對假 `gh`，無網路）涵蓋 appcast-only 的 commit 用父 commit 的 run 判斷，以及同時改了 `appcast.xml` 與其他檔的 commit 不被略過；`ci.yml` 的 `shell` job 執行它。
@@ -266,7 +266,7 @@
 - `rg -- '--generate-notes' .github` 不得有輸出。
 - 推 tag 後核對：Release 本文等於說明檔、Latest 標在對的版本；`main` 的 `appcast.xml` 有這一版的項目；`main` 的 `windows-update.txt` 用用戶端的程式驗過、版本是這一版（步驟見 `docs/releases/README.md` 與 `docs/spec/install-and-update.md`）。
 - `feed_body` 片段：`windows/settings/check-feed-body.sh .github/workflows/release.yml` 可在本機跑（`verify-windows-feed` 每次發版與乾跑都跑）。
-- 改動 `ci.yml` 的 job 分工時：每一步都還在某個 job 裡、結束碼 0；每個跑 cargo 的 job 的 log 印出 `rustc 1.97.1`；`grep -rn 'core-debug'` 沒有結果；§2 的 job 表與 `ci.yml` 一致；`scripts/test-ci-shard.sh` 通過。
+- 改動 `ci.yml` 的 job 分工時：每一步都還在某個 job 裡、結束碼 0；每個跑 cargo 的 job 的 log 印出 `rustc 1.99.1`；`grep -rn 'core-debug'` 沒有結果；§2 的 job 表與 `ci.yml` 一致；`scripts/test-ci-shard.sh` 通過。
 - 拆分或合併 job 前後，每個平台執行的測試集合必須相同（每個測試恰好一次、狀態相同）：用 `scripts/ci-testset.py` 比。
   - 做法：拆前與拆後各取該平台每個跑 `cargo test` 的 job 的 log（`gh run view --job <id> --log`），`scripts/ci-testset.py <log…>` 印出排序後的清單，兩份 `diff` 沒有輸出。清單每行是「套件/目標、測試名、`ok` 或 `ignored`」，每個測試執行檔另有一行 filtered out 數（`--skip` 濾掉的；Windows 的總數因此也要相同）；通過、略過、filtered out 的總數印在 stderr。
   - 測試執行檔是 cargo 的 `Running …` 行與 `Doc-tests <crate>` 段落，結果是 libtest 的 `running N tests` 到 `test result:` 那一段；兩者在 log 裡會交錯，所以照出現順序配對。測試自己再執行一次測試執行檔時（Windows 的 `shanjie-host`、`shanjie-tip`），子程序的那一段夾在裡面，只算一次。

@@ -623,7 +623,7 @@ fn the_rerank_and_the_row_agree_in_every_order() {
     rerank_case(&|a| rerank_engine(&model, a), &syls, "", false, false);
 }
 
-/// The case docs/contracts/pred-latency-2.md §1.5 names: the n-gram path's row is empty and the rerank changes the path. The synchronous engine recomputes
+/// The case contract pred-latency-2 §1.5 names: the n-gram path's row is empty and the rerank changes the path. The synchronous engine recomputes
 /// after the apply only a row that is showing, so the row stays empty; an async engine that planned a new row because its owed row was not showing would
 /// show one, and one that left the owed row alone would keep a job of the old path. dev302 has no syllable boundary where the row is empty and the toy rerank
 /// changes the path (searched when this test was written: every row after a syllable has items), so the case is built: rows 12 and 27 (the toy model changes
@@ -675,7 +675,7 @@ fn toy_vocab(model: &Path) -> Vec<char> {
     (0..v).filter_map(|i| char::from_u32(u32::from_le_bytes(b[100 + 4 * i..104 + 4 * i].try_into().unwrap()))).collect()
 }
 
-/// docs/contracts/pred-latency-2.md §3 item 4: the n-gram path's row is empty and the rerank's new path has a row. The synchronous engine leaves the row empty after the
+/// contract pred-latency-2 §3 item 4: the n-gram path's row is empty and the rerank's new path has a row. The synchronous engine leaves the row empty after the
 /// apply (it recomputes only a showing row) and shows the new path's row at the next recompute; the async engine, whichever job is applied first and with the row's
 /// job never applied, gives the same outputs and the same row, and plans nothing after the apply.
 #[test]

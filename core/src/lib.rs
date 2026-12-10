@@ -1606,6 +1606,22 @@ impl Lexicon {
         let key = c.key_of(&c.colloq_reading(i)).iter().map(name).collect();
         (key, c.colloq_range_of(i))
     }
+    #[inline]
+    pub(crate) fn source_range(&self, sid: flypy::TonelessSourceId) -> std::ops::Range<usize> {
+        if sid.is_colloq() {
+            self.core.colloq_range_of(sid.id())
+        } else {
+            self.range(sid.id())
+        }
+    }
+    #[inline]
+    pub(crate) fn source_reading(&self, sid: flypy::TonelessSourceId) -> Vec<String> {
+        if sid.is_colloq() {
+            self.colloq_entry(sid.id()).0
+        } else {
+            self.reading_key_names(sid.id())
+        }
+    }
     /// Whether `w` came in through overlay-add.tsv or an enabled pack and mcbpmf-data.txt lacks it: the words the colloquial term's k counts
     /// (`colloquial::Colloquial::k`). Sandhi, names and `--extra-overlay` rows do not count. The layer's own table first, then the core's.
     pub fn is_overlay_only(&self, w: &str) -> bool {
@@ -2403,8 +2419,85 @@ pub fn decode_beam_toneless(
 }
 
 impl Lexicon {
+    fn collect_toneless_bucket(&self, tl: &flypy::TonelessIndex, key: &[u16], span_len: usize, colloq: bool, cap: Option<usize>, items: &mut Vec<flypy::TonelessCand>) {
+        for &sid in tl.find_exact(key) {
+            if sid.is_colloq() && !colloq {
+                continue;
+            }
+            let reading = self.source_reading(sid);
+            let range = self.source_range(sid);
+            for p in range.take(cap.unwrap_or(usize::MAX)) {
+                items.push(flypy::TonelessCand {
+                    word: self.word(p).to_string(),
+                    span_len,
+                    reading: reading.clone(),
+                    score: self.ent(p).score,
+                    learned_new: false,
+                });
+            }
+        }
+    }
+
+    /// Trailing-key completions for Flypy without a loaded language model:
+    /// exact `(n + 1)`-syllable lexicon/new-word matches plus multi-word tail-lexicon re-segmentations.
+    pub fn flypy_trailing_completions(
+        &self,
+        segs: &[flypy::FlySeg],
+        tail_key: char,
+        decoded: &[flypy::FlypyDecodedSlice<'_>],
+        exact_cands: &[flypy::TonelessCand],
+        colloq: bool,
+        new_words: &[(&[String], &str, f64)],
+    ) -> Vec<flypy::FlypyCompletion> {
+        let mut out_comp: Vec<flypy::FlypyCompletion> = exact_cands
+            .iter()
+            .filter(|c| c.span_len == segs.len() + 1)
+            .map(|c| flypy::FlypyCompletion {
+                word: c.word.clone(),
+                span_len: c.span_len,
+                reading: c.reading.clone(),
+                score: c.score,
+                learned_weight: 0.0,
+                learned_new: c.learned_new,
+                exact_trailing: true,
+                is_lexicon_word: true,
+            })
+            .collect();
+        if decoded.len() < 2 || decoded.iter().any(|d| d.reading.is_empty()) {
+            return out_comp;
+        }
+        let n = segs.len();
+        let k = decoded.len();
+        let tail_start = n.saturating_sub(decoded[k - 1].span_len);
+        if tail_start == 0 || tail_start >= n {
+            return out_comp;
+        }
+        let tail_prefix_text: String = decoded[..k - 1].iter().map(|d| d.word).collect();
+        let tail_prefix_reading: Vec<String> = decoded[..k - 1].iter().flat_map(|d| d.reading.iter().cloned()).collect();
+        let tail_cands = self.toneless_candidates(&segs[tail_start..n], Some(tail_key), colloq, 0, new_words);
+        let target_tail_len = (n - tail_start) + 1;
+        for c in tail_cands.into_iter().filter(|c| c.span_len == target_tail_len).take(4) {
+            let full_word = format!("{tail_prefix_text}{}", c.word);
+            if !out_comp.iter().any(|e| e.word == full_word) {
+                let mut full_reading = tail_prefix_reading.clone();
+                full_reading.extend(c.reading);
+                out_comp.push(flypy::FlypyCompletion {
+                    word: full_word,
+                    span_len: full_reading.len(),
+                    reading: full_reading,
+                    score: c.score,
+                    learned_weight: 0.0,
+                    learned_new: false,
+                    exact_trailing: true,
+                    is_lexicon_word: true,
+                });
+            }
+        }
+        out_comp
+    }
+
     /// Unigram candidate list for Flypy without a loaded LM: longer spans first (`l = n..=1`),
-    /// or single-key matches (`incomplete_key`) when no complete segments exist.
+    /// or single-key / trailing `(n + 1)`-syllable matches (`incomplete_key`).
     pub fn toneless_candidates(
         &self,
         segs: &[flypy::FlySeg],
@@ -2419,64 +2512,46 @@ impl Lexicon {
         let mut seen: HashSet<(String, usize)> = HashSet::new();
 
         if let Some(key) = incomplete_key {
-            let mut single = Vec::new();
-            for &bid in tl.first_key_bodies(key) {
-                for &sid in tl.find_exact(&[bid]) {
-                    if sid.is_colloq() && !colloq {
-                        continue;
-                    }
-                    let (reading, range) = if sid.is_colloq() {
-                        self.colloq_entry(sid.id())
-                    } else {
-                        (self.reading_key_names(sid.id()), self.range(sid.id()))
-                    };
-                    for p in range.take(PER_KEY) {
-                        let w = self.word(p);
-                        single.push(flypy::TonelessCand {
-                            word: w.to_string(),
-                            span_len: 1,
-                            reading: reading.clone(),
-                            score: self.ent(p).score,
-                            learned_new: false,
+            let target_len = segs.len() + 1;
+            let mut trailing_items = Vec::new();
+            if segs.is_empty() {
+                for &bid in tl.first_key_bodies(key) {
+                    self.collect_toneless_bucket(tl, &[bid], 1, colloq, Some(PER_KEY), &mut trailing_items);
+                }
+            } else {
+                for combo in tl.span_trailing_exact_combos(segs, key) {
+                    self.collect_toneless_bucket(tl, &combo, target_len, colloq, Some(PER_KEY), &mut trailing_items);
+                }
+                for &(reading, word, wt) in new_words {
+                    if wt >= crate::learn::ACTIVE && tl.reading_matches_segs_and_tail(reading, segs, key) && !self.has_with(reading, word, colloq) {
+                        trailing_items.push(flypy::TonelessCand {
+                            word: word.to_string(),
+                            span_len: target_len,
+                            reading: reading.to_vec(),
+                            score: crate::learn::newword_score(wt),
+                            learned_new: true,
                         });
                     }
                 }
             }
-            single.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-            for c in single {
+            trailing_items.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+            for c in trailing_items {
                 if seen.insert((c.word.clone(), c.span_len)) {
                     out.push(c);
                 }
             }
-            return out;
+            if segs.is_empty() {
+                return out;
+            }
         }
 
         let n = segs.len();
         let max_l = self.max_len.max(new_words.iter().map(|(r, ..)| r.len()).max().unwrap_or(0));
         for l in (1..=n.min(max_l)).rev() {
             let span_segs = &segs[..l];
-            let combos = tl.span_body_combos(span_segs);
             let mut span_items: Vec<flypy::TonelessCand> = Vec::new();
-            for combo in &combos {
-                for &sid in tl.find_exact(combo) {
-                    if sid.is_colloq() && !colloq {
-                        continue;
-                    }
-                    let (reading, range) = if sid.is_colloq() {
-                        self.colloq_entry(sid.id())
-                    } else {
-                        (self.reading_key_names(sid.id()), self.range(sid.id()))
-                    };
-                    for p in range {
-                        span_items.push(flypy::TonelessCand {
-                            word: self.word(p).to_string(),
-                            span_len: l,
-                            reading: reading.clone(),
-                            score: self.ent(p).score,
-                            learned_new: false,
-                        });
-                    }
-                }
+            for combo in &tl.span_body_combos(span_segs) {
+                self.collect_toneless_bucket(tl, combo, l, colloq, None, &mut span_items);
             }
             for &(reading, word, wt) in new_words {
                 if flypy::reading_matches_segs(reading, span_segs) && !self.has_with(reading, word, colloq) {

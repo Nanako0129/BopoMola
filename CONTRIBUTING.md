@@ -42,7 +42,7 @@
 |---|---|
 | macOS | 26 以上，Apple 晶片 |
 | Xcode | 27（CI 用 `xcode-27`） |
-| Rust | 1.97.1（和 CI 相同；評測的 golden 檔是用這一版產生的） |
+| Rust | 1.99.1（和 CI 相同；評測的 golden 檔亦以此版本核對通過） |
 | GitHub CLI（已 `gh auth login`）或 curl | 下載語言模型與詞類表 |
 
 步驟：

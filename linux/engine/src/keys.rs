@@ -21,6 +21,9 @@ pub const IBUS_CONTROL_MASK: u32 = 1 << 2;
 pub const IBUS_MOD1_MASK: u32 = 1 << 3; // Alt
 /// AltGr (ISO_Level3_Shift) on XKB layouts that have it: AltGr+key types that layout's third-level character, as on Windows.
 pub const IBUS_MOD5_MASK: u32 = 1 << 7;
+/// Super on the usual XKB maps. GNOME Shell sends Super+Space with only this bit (state 0x40, IBus bus capture on GNOME 51),
+/// not `IBUS_SUPER_MASK`, so without it Super+Space reached the core as Space.
+pub const IBUS_MOD4_MASK: u32 = 1 << 6;
 pub const IBUS_SUPER_MASK: u32 = 1 << 26;
 pub const IBUS_HYPER_MASK: u32 = 1 << 27;
 pub const IBUS_META_MASK: u32 = 1 << 28;
@@ -68,7 +71,8 @@ fn keycap(code: u32) -> Option<char> {
 /// `None`: the key goes to the app untouched (a release, Alt/AltGr/Super/Hyper/Meta held, or a key outside the tables).
 /// `window_open`: the candidate window is open (`candidate_selected >= 0`); only then are Page Up and Page Down the core's.
 pub fn map_key(keyval: u32, keycode: u32, state: u32, window_open: bool) -> Option<Key> {
-    let passthrough = IBUS_RELEASE_MASK | IBUS_MOD1_MASK | IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
+    let passthrough =
+        IBUS_RELEASE_MASK | IBUS_MOD1_MASK | IBUS_MOD4_MASK | IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
     if state & passthrough != 0 {
         return None;
     }
@@ -150,6 +154,8 @@ mod tests {
         assert!(map_key(u32::from('h'), 35, IBUS_RELEASE_MASK, false).is_none());
         assert!(map_key(u32::from('h'), 35, IBUS_MOD1_MASK, false).is_none());
         assert!(map_key(u32::from('h'), 35, IBUS_SUPER_MASK, false).is_none());
+        // Super+Space as GNOME Shell sends it (Mod4 only): the switch shortcut, not a Space for the core.
+        assert!(map_key(0x20, 57, IBUS_MOD4_MASK, false).is_none());
         // AltGr+q on a German layout is '@' (keysym 0x40) with Mod5: the app gets it, not ㄆ.
         assert!(map_key(0x40, 16, IBUS_MOD5_MASK, false).is_none());
         assert!(map_key(0xffbe, 59, 0, false).is_none()); // F1
