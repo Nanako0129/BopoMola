@@ -27,7 +27,7 @@ use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
-#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm64ec")))]
 use windows::Win32::System::Registry::{RegOpenKeyExW, KEY_READ, REG_OPTION_OPEN_LINK, REG_SAM_FLAGS};
 #[cfg(windows)]
 use windows::Win32::System::Registry::{KEY_WOW64_32KEY, KEY_WOW64_64KEY};
@@ -57,18 +57,24 @@ const _: () = {
 
 /// Returns the Win32 `KEY_WOW64_*` access flag selecting the opposite registry view for a Windows `target_arch`:
 /// - `x86` (32-bit WOW64 `shanjie_tip32.dll`) -> `KEY_WOW64_64KEY` (`0x0100`, 64-bit native view)
-/// - `x86_64` / `aarch64` (64-bit native `shanjie_tip.dll`) -> `KEY_WOW64_32KEY` (`0x0200`, 32-bit `WOW6432Node` view)
+/// - `x86_64` / `aarch64` / `arm64ec` (64-bit `shanjie_tip.dll`) -> `KEY_WOW64_32KEY` (`0x0200`, 32-bit `WOW6432Node` view)
 /// - Any unsupported arch -> `None` (paired with a compile-time `compile_error!` on Windows).
 pub(crate) const fn other_view_sam_for_arch(arch: &str) -> Option<u32> {
     match arch.as_bytes() {
         b"x86" => Some(WIN32_KEY_WOW64_64KEY),
-        b"x86_64" | b"aarch64" => Some(WIN32_KEY_WOW64_32KEY),
+        b"x86_64" | b"aarch64" | b"arm64ec" => Some(WIN32_KEY_WOW64_32KEY),
         _ => None,
     }
 }
 
+/// Validates a recorded `HMODULE` raw handle before passing it to `GetModuleFileNameW`.
+/// Rejects `0` (NULL) so `module_path()` fails closed instead of resolving the host process `.exe` path (F2).
+pub(crate) const fn module_handle_is_valid(raw: isize) -> bool {
+    raw != 0
+}
+
 /// Classifies the Win32 error code returned when probing the opposite registry view's `CLSID` key
-/// (`KEY_WOW64_64KEY` on `x86`, `KEY_WOW64_32KEY` on `x86_64` and `aarch64`).
+/// (`KEY_WOW64_64KEY` on `x86`, `KEY_WOW64_32KEY` on `x86_64`, `aarch64` and `arm64ec`).
 /// - `Ok(true)`: the opposite bitness's `CLSID` key exists -> keep shared `HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID}`.
 /// - `Ok(false)`: the opposite bitness's `CLSID` key is absent -> safe to unregister shared `CTF\TIP`.
 /// - `Err(code)`: unexpected error (e.g. `ERROR_ACCESS_DENIED`) -> fail closed (keep shared `CTF\TIP`, surface error).
@@ -115,9 +121,14 @@ pub fn module() -> HMODULE {
     HMODULE(MODULE.load(Ordering::Relaxed) as *mut c_void)
 }
 
-/// The full path of this DLL. A buffer that is too small is doubled; a path that never fits gives `None` (no truncated prefix is used).
+/// The full path of this DLL. Fails closed (`None`) if `DllMain` never recorded a non-null module handle
+/// (never passing NULL to `GetModuleFileNameW`, which would return the host `.exe` path). A buffer that is
+/// too small is doubled; a path that never fits gives `None` (no truncated prefix is used).
 pub fn module_path() -> Option<PathBuf> {
     let h = module();
+    if !module_handle_is_valid(h.0 as isize) {
+        return None;
+    }
     let mut cap = 512usize;
     loop {
         let mut buf = vec![0u16; cap];
@@ -292,12 +303,12 @@ fn register_tsf() -> Result<()> {
     })
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm64ec")))]
 compile_error!("unsupported Windows target_arch for opposite-view CLSID probe");
 
-/// Probes whether the opposite registry view (`KEY_WOW64_64KEY` on `x86`, `KEY_WOW64_32KEY` on `x86_64` and `aarch64`) still holds
+/// Probes whether the opposite registry view (`KEY_WOW64_64KEY` on `x86`, `KEY_WOW64_32KEY` on `x86_64`, `aarch64` and `arm64ec`) still holds
 /// `HKLM\SOFTWARE\Classes\CLSID\{CLSID_SHANJIE}`, using `REG_OPTION_OPEN_LINK` on the canonical path (never hardcoding `WOW6432Node`).
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm64ec"))]
 fn other_view_clsid_exists() -> std::result::Result<bool, u32> {
     const OTHER_VIEW_BITS: u32 = match other_view_sam_for_arch(std::env::consts::ARCH) {
         Some(bits) => bits,
@@ -385,14 +396,32 @@ pub use win_impl::SjMarkTiming;
 mod tests {
     use super::*;
 
-    /// WIN-ARM64-TIP32 (security finding F1): opposite-view WOW64 SAM mapping covers x86, x86_64 and aarch64, and rejects unknown arches.
+    /// WIN-ARM64-TIP32 / WIN-ARM64-ARM64X-TIP: opposite-view WOW64 SAM mapping covers x86, x86_64, aarch64 and arm64ec, and rejects unknown arches.
     #[test]
     fn other_view_sam_matches_supported_arches() {
         assert_eq!(other_view_sam_for_arch("x86"), Some(WIN32_KEY_WOW64_64KEY));
         assert_eq!(other_view_sam_for_arch("x86_64"), Some(WIN32_KEY_WOW64_32KEY));
         assert_eq!(other_view_sam_for_arch("aarch64"), Some(WIN32_KEY_WOW64_32KEY));
+        assert_eq!(other_view_sam_for_arch("arm64ec"), Some(WIN32_KEY_WOW64_32KEY));
         assert_eq!(other_view_sam_for_arch("arm"), None);
         assert_eq!(other_view_sam_for_arch(""), None);
+    }
+
+    /// WIN-ARM64-ARM64X-TIP (security finding F2): null module handle must be rejected before calling GetModuleFileNameW.
+    #[test]
+    fn module_handle_null_is_rejected() {
+        assert!(!module_handle_is_valid(0));
+        assert!(module_handle_is_valid(0x1000));
+        assert!(module_handle_is_valid(-1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn module_path_fails_closed_when_dllmain_not_run() {
+        // In `cargo test`, `DllMain` is never invoked so `MODULE` remains 0; `module_path()` must return `None`
+        // rather than calling `GetModuleFileNameW(NULL)` and returning the test runner executable.
+        assert!(win_impl::module().0.is_null());
+        assert_eq!(win_impl::module_path(), None);
     }
 
     /// Issue #323 (security finding F6): opposite-view CLSID probe classification is fail-closed on unexpected Win32 errors.

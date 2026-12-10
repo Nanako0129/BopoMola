@@ -609,6 +609,9 @@ jobs:
           for sym in AskKeep KillHost DeleteSettings DeleteMemory; do
             grep -qE "[[:space:]]${sym}([[:space:]]|$)" exports-ca.txt || { echo "error: arm64 installer_ca.dll missing export $sym" >&2; exit 1; }
           done
+          # WIN-ARM64-ARM64X-TIP (F6): fast arm64ec compile check covering release-ids + timing features.
+          rustup target add arm64ec-pc-windows-msvc
+          cargo check --release --locked --target arm64ec-pc-windows-msvc -p shanjie-tip --features release-ids,timing
 
   # docs/spec/windows-tip.md §2.9: the core package's test files on x86_64-pc-windows-msvc in release, on two runners beside `windows`
   # (scripts/ci-shards.tsv says which file runs where; an unlisted file runs in shard 2, so a new test file runs without an edit).
@@ -712,10 +715,22 @@ jobs:
         if: matrix.arch == 'arm64'
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $arm64Crt = @(& $vswhere -latest -products '*' -find 'VC/Tools/MSVC/**/lib/arm64/libcmt.lib') | Select-Object -First 1
-          if (-not $arm64Crt) { throw 'MSVC ARM64 libcmt.lib not found on runner' }
-          Write-Host "Found MSVC ARM64 CRT: $arm64Crt"
-          rustup target add aarch64-pc-windows-msvc
+          $vsInst = @(& $vswhere -latest -products '*' -property installationPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1
+          if (-not $vsInst) { throw 'Visual Studio installationPath not found on runner' }
+          $msvcRoot = Join-Path ([string]$vsInst).Trim() 'VC\Tools\MSVC'
+          $picked = @(Get-ChildItem -LiteralPath $msvcRoot -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            Where-Object {
+              (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\Hostx64\x64\link.exe') -PathType Leaf) -and
+              (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\Hostx64\x64\cvtres.exe') -PathType Leaf) -and
+              (Test-Path -LiteralPath (Join-Path $_.FullName 'lib\arm64\libcmt.lib') -PathType Leaf) -and
+              (Test-Path -LiteralPath (Join-Path $_.FullName 'lib\arm64\libvcruntime.lib') -PathType Leaf) -and
+              (Test-Path -LiteralPath (Join-Path $_.FullName 'lib\arm64\softintrin.lib') -PathType Leaf)
+            }) | Select-Object -First 1
+          if (-not $picked) { throw "no single MSVC toolset under '$msvcRoot' provides link.exe, cvtres.exe, lib\arm64\libcmt.lib, libvcruntime.lib and softintrin.lib" }
+          Write-Host "Found matched MSVC ARM64/ARM64EC toolset: $($picked.Name) ($($picked.FullName))"
+          rustup target add aarch64-pc-windows-msvc arm64ec-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # The one copy of the model download and hash check (see the `windows` job).
@@ -830,7 +845,7 @@ jobs:
             @{ Name = 'host-imports-winhttp'; Area = 'FAIL [Binaries]'; Marker = 'shanjie-host.exe imports forbidden network DLL winhttp.dll'
                Find = '<File Id="FHost" Source="$(var.Bin)\shanjie-host.exe" KeyPath="yes" />'
                With = '<File Id="FHost" Name="shanjie-host.exe" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes" />' },
-            @{ Name = 'tip-imports-winhttp'; Area = 'FAIL [Binaries]'; Marker = 'shanjie_tip.dll imports forbidden network DLL winhttp.dll'
+            @{ Name = 'tip-imports-winhttp'; Areas = $(if ($env:ARCH -eq 'arm64') { @('FAIL [Binaries]', 'FAIL [Arch]') } else { @('FAIL [Binaries]') }); Marker = 'shanjie_tip.dll imports forbidden network DLL winhttp.dll'
                Find = '<File Id="FTipDll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" />'
                With = '<File Id="FTipDll" Name="shanjie_tip.dll" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes" />' },
             @{ Name = 'other-banner-bitmap'; Area = 'FAIL [Binary]'; Marker = 'WixUI_Bmp_Banner is not windows/installer/assets/banner.bmp'
@@ -1084,6 +1099,41 @@ jobs:
             if ($wb.Rc -eq 0) { $bad += 'wrong-arch-binary: the check passed' }
             elseif (-not ($wbNew | Where-Object { $_.StartsWith('FAIL [Arch]') -and $_.Contains("PE machine is '8664', expected 'AA64'") })) { $bad += "wrong-arch-binary: no FAIL [Arch] ... PE machine is '8664', expected 'AA64'" }
             elseif (@($wbNew | Where-Object { -not $_.StartsWith('FAIL [Arch]') }).Count -gt 0) { $bad += 'wrong-arch-binary: failures outside FAIL [Arch]' }
+
+            # ARM64X negative 1: plain native aarch64 cdylib (AA64 without ARM64X hybrid header) must fail strictly in FAIL [Arch].
+            $plainBin = 'build/msi/broken/arm64-plain-bin'
+            Copy-Item -Recurse -Force build/msi/a/bin $plainBin
+            cargo build --release --locked --target-dir build/msi/broken/arm64-plain-tip --target aarch64-pc-windows-msvc -p shanjie-tip --features release-ids
+            if ($LASTEXITCODE -ne 0) { throw 'cargo build of plain aarch64 shanjie-tip for arm64-tip-not-arm64x failed' }
+            Copy-Item -Force build/msi/broken/arm64-plain-tip/aarch64-pc-windows-msvc/release/shanjie_tip.dll "$plainBin/shanjie_tip.dll"
+            ./scripts/windows/build-msi.ps1 msi -Arch arm64 -Bin $plainBin -WinuiPayload build/msi/a/winui -Source $baseNoComp -SkipValidation -Out 'build/msi/broken/arm64-tip-not-arm64x.msi'
+            $na = Fails 'build/msi/broken/arm64-tip-not-arm64x.msi'
+            $naNew = @($na.Lines | Where-Object { $a.Lines -notcontains $_ })
+            Write-Host "---- arm64-tip-not-arm64x: exit $($na.Rc)"; $naNew | ForEach-Object { Write-Host "  $_" }
+            if ($na.Rc -eq 0) { $bad += 'arm64-tip-not-arm64x: the check passed' }
+            elseif (-not ($naNew | Where-Object { $_.StartsWith('FAIL [Arch]') -and $_.Contains('ARM64X') })) { $bad += 'arm64-tip-not-arm64x: no FAIL [Arch] ... ARM64X' }
+            elseif (@($naNew | Where-Object { -not $_.StartsWith('FAIL [Arch]') }).Count -gt 0) { $bad += 'arm64-tip-not-arm64x: failures outside FAIL [Arch]' }
+
+            # ARM64X negative 2: valid native ARM64 exports, but EC/x64 view omits DllGetClassObject -> must fail strictly in FAIL [Binaries].
+            $noEcExpBin = 'build/msi/broken/arm64-no-ec-export-bin'
+            Copy-Item -Recurse -Force build/msi/a/bin $noEcExpBin
+            $badEcDef = 'build/msi/broken/arm64-no-ec-export.def'
+            $badEcDefContent = "LIBRARY shanjie_tip.dll`r`nEXPORTS`r`n    DllCanUnloadNow PRIVATE`r`n    DllRegisterServer PRIVATE`r`n    DllUnregisterServer PRIVATE`r`n    SjMarkReleaseIds`r`n"
+            [IO.File]::WriteAllText($badEcDef, $badEcDefContent, [Text.ASCIIEncoding]::new())
+            ./scripts/windows/build-msi.ps1 arm64x-tip `
+              -Arm64Lib 'build/msi/a/cargo/aarch64-pc-windows-msvc/release/shanjie_tip.lib' `
+              -Arm64EcLib 'build/msi/a/cargo/arm64ec-pc-windows-msvc/release/shanjie_tip.lib' `
+              -Res 'build/msi/a/arm64x/shanjie_tip.res' `
+              -Arm64Def 'build/msi/a/arm64x/shanjie_tip_arm64.def' `
+              -EcDef $badEcDef `
+              -Out "$noEcExpBin/shanjie_tip.dll"
+            ./scripts/windows/build-msi.ps1 msi -Arch arm64 -Bin $noEcExpBin -WinuiPayload build/msi/a/winui -Source $baseNoComp -SkipValidation -Out 'build/msi/broken/arm64-tip-missing-ec-export.msi'
+            $ne = Fails 'build/msi/broken/arm64-tip-missing-ec-export.msi'
+            $neNew = @($ne.Lines | Where-Object { $a.Lines -notcontains $_ })
+            Write-Host "---- arm64-tip-missing-ec-export: exit $($ne.Rc)"; $neNew | ForEach-Object { Write-Host "  $_" }
+            if ($ne.Rc -eq 0) { $bad += 'arm64-tip-missing-ec-export: the check passed' }
+            elseif (-not ($neNew | Where-Object { $_.StartsWith('FAIL [Binaries]') -and $_.Contains('post-DVRT EC view') -and $_.Contains('DllGetClassObject') })) { $bad += 'arm64-tip-missing-ec-export: no FAIL [Binaries] ... post-DVRT EC view ... DllGetClassObject' }
+            elseif (@($neNew | Where-Object { -not $_.StartsWith('FAIL [Binaries]') }).Count -gt 0) { $bad += 'arm64-tip-missing-ec-export: failures outside FAIL [Binaries]' }
           }
           $t = Fails "build/msi/out/bopomola-0.0.$env:RUN-$env:ARCH-test-fail.msi"
           Write-Host "---- T: exit $($t.Rc)"; $t.Lines | ForEach-Object { Write-Host "  $_" }
@@ -1105,6 +1155,36 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "dumpbin exited with $LASTEXITCODE" }
             if (-not ($exports -match '\sSjMarkTiming(\s|$)')) { throw "$f of the timing build has no SjMarkTiming export" }
             Write-Host "$f exports SjMarkTiming"
+          }
+          if ($env:ARCH -eq 'arm64') {
+            # ARM64X negative 3 (F6): clean native ARM64 slice + timing ARM64EC slice (SjMarkTiming ONLY in EC/x64 view).
+            # Proves both that the timing arm64ec slice carries SjMarkTiming and that check-msi.ps1 catches an EC-only timing leak.
+            $ecTimBin = 'build/msi/broken/arm64-ec-timing-bin'
+            Copy-Item -Recurse -Force build/msi/a/bin $ecTimBin
+            ./scripts/windows/build-msi.ps1 arm64x-tip `
+              -Arm64Lib 'build/msi/a/cargo/aarch64-pc-windows-msvc/release/shanjie_tip.lib' `
+              -Arm64EcLib 'build/msi/timing/cargo/arm64ec-pc-windows-msvc/release/shanjie_tip.lib' `
+              -Res 'build/msi/a/arm64x/shanjie_tip.res' `
+              -Arm64Def 'build/msi/a/arm64x/shanjie_tip_arm64.def' `
+              -EcDef 'build/msi/timing/arm64x/shanjie_tip_ec.def' `
+              -Out "$ecTimBin/shanjie_tip.dll"
+            $natExp = @(& $dumpbin -nologo /exports "$ecTimBin/shanjie_tip.dll" | ForEach-Object { $_.TrimEnd("`r") })
+            if ($natExp -match '\sSjMarkTiming(\s|$)') { throw 'arm64-tip-ec-timing-leak setup invalid: native ARM64 view unexpectedly exported SjMarkTiming' }
+            $ecTimMsi = 'build/msi/broken/arm64-tip-ec-timing-leak.msi'
+            ./scripts/windows/build-msi.ps1 msi -Arch arm64 -Bin $ecTimBin -WinuiPayload build/msi/a/winui -Source 'build/msi/broken/_base-nocomp.wxs' -SkipValidation -Out $ecTimMsi
+            $pwshExe = (Get-Process -Id $PID).Path
+            $global:LASTEXITCODE = 0
+            $ecOut = & $pwshExe -NoProfile -File scripts/windows/check-msi.ps1 -Arch arm64 -Msi $ecTimMsi -Work "$ecTimMsi.check" 2>&1 | Out-String
+            $ecRc = $LASTEXITCODE
+            $ecFails = @($ecOut -split "`r?`n" | Where-Object { $_.StartsWith('FAIL [') })
+            Write-Host "---- arm64-tip-ec-timing-leak: exit $ecRc"; $ecFails | ForEach-Object { Write-Host "  $_" }
+            if ($ecRc -eq 0) { throw 'arm64-tip-ec-timing-leak: check-msi.ps1 passed' }
+            if (-not ($ecFails | Where-Object { $_.StartsWith('FAIL [Binaries]') -and $_.Contains('post-DVRT EC view') -and $_.Contains('SjMarkTiming') })) {
+              throw 'arm64-tip-ec-timing-leak: missing FAIL [Binaries] ... post-DVRT EC view ... SjMarkTiming'
+            }
+            if (@($ecFails | Where-Object { -not $_.StartsWith('FAIL [Binaries]') }).Count -gt 0) {
+              throw 'arm64-tip-ec-timing-leak: failures outside FAIL [Binaries]'
+            }
           }
 
       # WIN-W9 §1.6 (W9-SP-04): positive + negative checks for the non-shipping `update-test` feature.

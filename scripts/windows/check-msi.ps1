@@ -486,14 +486,579 @@ function Check-PeMachine([string]$Label, [string[]]$Headers, [string]$WantMachin
     $m = @($Headers | Where-Object { $_ -match '^\s*([0-9A-Fa-f]+)\s+machine\b' })
     if ($m.Count -ne 1) {
         Fail 'Arch' "$Label`: could not read PE machine header"
-        return
+        return $false
     }
     $null = $m[0] -match '^\s*([0-9A-Fa-f]+)\s+machine\b'
     $machine = $Matches[1].ToUpperInvariant()
     Write-Host "  $Label`: machine=$machine (expected $WantMachine)"
     if ($machine -cne $WantMachine) {
         Fail 'Arch' "$Label`: PE machine is '$machine', expected '$WantMachine'"
+        return $false
     }
+    return $true
+}
+
+if ($Arch -eq 'arm64' -and -not ('ShanjieArm64xInspector' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+public sealed class Arm64xReport {
+    public List<string> ArchErrors = new List<string>();
+    public List<string> BinaryErrors = new List<string>();
+    public uint ChpeVersion;
+    public int Arm64RangeCount;
+    public int Arm64EcRangeCount;
+    public int X64RangeCount;
+    public int DvrtFixupsApplied;
+    public ushort PostMachine;
+    public uint NativeEntryPoint;
+    public int NativeEntryKind = -1;
+    public uint PostEntryPoint;
+    public int PostEntryKind = -1;
+    public ushort PostDllCharacteristics;
+    public uint PostExceptionRva;
+    public uint PostExceptionSize;
+    public uint PostDelayImportRva;
+    public uint PostDelayImportSize;
+    public int CodeViewDebugEntries;
+    public int NativeTlsCallbackCount;
+    public int PostTlsCallbackCount;
+    public int NativeNumberOfFunctions;
+    public int NativeNumberOfNames;
+    public int NativeForwarderCount;
+    public List<string> NativeExports = new List<string>();
+    public int EcNumberOfFunctions;
+    public int EcNumberOfNames;
+    public int EcForwarderCount;
+    public List<string> EcExports = new List<string>();
+    public List<string> PostImportedDlls = new List<string>();
+    public List<string> PostImportedSymbols = new List<string>();
+}
+
+public static class ShanjieArm64xInspector {
+    private const uint MaxImageSize = 64u * 1024u * 1024u;
+    private const ushort MachineArm64 = 0xAA64;
+    private const ushort MachineAmd64 = 0x8664;
+    private const ushort Pe32PlusMagic = 0x020B;
+    private const ushort DllCharHighEntropyVa = 0x0020;
+    private const ushort DllCharDynamicBase = 0x0040;
+    private const ushort DllCharNxCompat = 0x0100;
+
+    private struct SectionInfo {
+        public uint VirtualAddress;
+        public uint VirtualSize;
+        public uint RawAddress;
+        public uint RawSize;
+    }
+
+    private struct CodeRange {
+        public uint Start;
+        public uint End;
+        public int Kind; // 0=arm64, 1=arm64ec, 2=x64
+    }
+
+    private static ushort ReadU16(byte[] buf, int off) {
+        if (off < 0 || off + 2 > buf.Length) throw new InvalidDataException("out-of-bounds u16 read at 0x" + off.ToString("X"));
+        return (ushort)(buf[off] | (buf[off + 1] << 8));
+    }
+
+    private static uint ReadU32(byte[] buf, int off) {
+        if (off < 0 || off + 4 > buf.Length) throw new InvalidDataException("out-of-bounds u32 read at 0x" + off.ToString("X"));
+        return (uint)(buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24));
+    }
+
+    private static ulong ReadU64(byte[] buf, int off) {
+        ulong lo = ReadU32(buf, off);
+        ulong hi = ReadU32(buf, off + 4);
+        return lo | (hi << 32);
+    }
+
+    private static void WriteU32(byte[] buf, int off, uint val) {
+        if (off < 0 || off + 4 > buf.Length) throw new InvalidDataException("out-of-bounds u32 write at 0x" + off.ToString("X"));
+        buf[off] = (byte)(val & 0xFF);
+        buf[off + 1] = (byte)((val >> 8) & 0xFF);
+        buf[off + 2] = (byte)((val >> 16) & 0xFF);
+        buf[off + 3] = (byte)((val >> 24) & 0xFF);
+    }
+
+    private static string ReadCString(byte[] buf, int rva, int maxLen) {
+        if (rva < 0 || rva >= buf.Length) throw new InvalidDataException("out-of-bounds string RVA 0x" + rva.ToString("X"));
+        int end = rva;
+        int limit = Math.Min(buf.Length, rva + maxLen);
+        while (end < limit && buf[end] != 0) end++;
+        if (end >= buf.Length || buf[end] != 0) throw new InvalidDataException("unterminated string at RVA 0x" + rva.ToString("X"));
+        return Encoding.ASCII.GetString(buf, rva, end - rva);
+    }
+
+    private static int ClassifyCodeRva(List<CodeRange> ranges, uint rva) {
+        for (int i = 0; i < ranges.Count; i++) {
+            if (rva >= ranges[i].Start && rva < ranges[i].End) return ranges[i].Kind;
+        }
+        return -1;
+    }
+
+    private static string KindName(int kind) {
+        switch (kind) {
+            case 0: return "arm64";
+            case 1: return "arm64ec";
+            case 2: return "x64";
+            default: return "unmapped";
+        }
+    }
+
+    private static void ParseExports(
+        byte[] img, int optOff, int dirCount, List<CodeRange> ranges, bool isEcView,
+        out int numFuncs, out int numNames, out int forwarders, List<string> names, List<string> errors
+    ) {
+        numFuncs = 0; numNames = 0; forwarders = 0;
+        if (dirCount < 1) { errors.Add((isEcView ? "post-DVRT EC" : "native ARM64") + " view missing EXPORT directory slot"); return; }
+        uint expRva = ReadU32(img, optOff + 112);
+        uint expSize = ReadU32(img, optOff + 116);
+        if (expRva == 0 || expSize < 40) {
+            errors.Add((isEcView ? "post-DVRT EC" : "native ARM64") + " view has empty EXPORT directory");
+            return;
+        }
+        int eOff = checked((int)expRva);
+        uint nf = ReadU32(img, eOff + 20);
+        uint nn = ReadU32(img, eOff + 24);
+        uint aof = ReadU32(img, eOff + 28);
+        uint aon = ReadU32(img, eOff + 32);
+        uint aono = ReadU32(img, eOff + 36);
+        if (nf > 4096 || nn > 4096) {
+            errors.Add((isEcView ? "post-DVRT EC" : "native ARM64") + " view export count exceeds bound");
+            return;
+        }
+        numFuncs = (int)nf;
+        numNames = (int)nn;
+        string viewLabel = isEcView ? "post-DVRT EC" : "native ARM64";
+        for (int i = 0; i < (int)nn; i++) {
+            uint nameRva = ReadU32(img, checked((int)aon + i * 4));
+            string sym = ReadCString(img, checked((int)nameRva), 256);
+            names.Add(sym);
+            ushort ordIdx = ReadU16(img, checked((int)aono + i * 2));
+            if (ordIdx >= nf) {
+                errors.Add(viewLabel + " export '" + sym + "' ordinal index out of range");
+                continue;
+            }
+            uint funcRva = ReadU32(img, checked((int)aof + ordIdx * 4));
+            if (funcRva >= expRva && funcRva < checked(expRva + expSize)) {
+                forwarders++;
+                errors.Add(viewLabel + " export '" + sym + "' is a forwarder (forbidden in single-file ARM64X)");
+                continue;
+            }
+            int k = ClassifyCodeRva(ranges, funcRva);
+            if (isEcView) {
+                if (k != 1 && k != 2) {
+                    errors.Add(viewLabel + " export '" + sym + "' RVA 0x" + funcRva.ToString("X") + " maps to " + KindName(k) + ", expected arm64ec/x64");
+                }
+            } else {
+                if (k != 0) {
+                    errors.Add(viewLabel + " export '" + sym + "' RVA 0x" + funcRva.ToString("X") + " maps to " + KindName(k) + ", expected arm64");
+                }
+            }
+        }
+    }
+
+    private static int CheckTlsCallbacks(
+        byte[] img, int optOff, int dirCount, ulong imageBase, uint sizeOfImage,
+        List<CodeRange> ranges, bool isEcView, List<string> errors
+    ) {
+        if (dirCount <= 9) return 0;
+        uint tlsRva = ReadU32(img, optOff + 112 + 9 * 8);
+        uint tlsSize = ReadU32(img, optOff + 116 + 9 * 8);
+        if (tlsRva == 0 || tlsSize == 0) return 0;
+        if (tlsSize < 40) {
+            errors.Add((isEcView ? "post-DVRT EC" : "native ARM64") + " TLS directory truncated");
+            return 0;
+        }
+        ulong cbTableVa = ReadU64(img, checked((int)tlsRva + 24));
+        if (cbTableVa == 0) return 0;
+        if (cbTableVa < imageBase) {
+            errors.Add((isEcView ? "post-DVRT EC" : "native ARM64") + " TLS AddressOfCallBacks VA below ImageBase");
+            return 0;
+        }
+        int cbTableRva = checked((int)(cbTableVa - imageBase));
+        int count = 0;
+        for (int i = 0; i < 65; i++) {
+            ulong cbVa = ReadU64(img, checked(cbTableRva + i * 8));
+            if (cbVa == 0) break;
+            if (i == 64) {
+                errors.Add((isEcView ? "post-DVRT EC" : "native ARM64") + " TLS callback list exceeds 64 entries");
+                break;
+            }
+            count++;
+            if (cbVa < imageBase) {
+                errors.Add((isEcView ? "post-DVRT EC" : "native ARM64") + " TLS callback VA below ImageBase");
+                continue;
+            }
+            ulong rel = cbVa - imageBase;
+            if (rel >= sizeOfImage) {
+                errors.Add((isEcView ? "post-DVRT EC" : "native ARM64") + " TLS callback RVA out of image bounds");
+                continue;
+            }
+            uint cbRva = (uint)rel;
+            if (isEcView) {
+                int k = ClassifyCodeRva(ranges, cbRva);
+                if (k != 1 && k != 2) {
+                    errors.Add("post-DVRT EC TLS callback RVA 0x" + cbRva.ToString("X") + " maps to " + KindName(k) + " (0xc0000096 risk; rust-lang/rust#145154)");
+                }
+            }
+        }
+        return count;
+    }
+
+    public static Arm64xReport Inspect(string path) {
+        var r = new Arm64xReport();
+        try {
+            byte[] raw = File.ReadAllBytes(path);
+            if (raw.Length < 0x40 || ReadU16(raw, 0) != 0x5A4D) {
+                r.ArchErrors.Add("missing MZ DOS header");
+                return r;
+            }
+            int lfanew = checked((int)ReadU32(raw, 0x3C));
+            if (lfanew < 0x40 || ReadU32(raw, lfanew) != 0x00004550u) {
+                r.ArchErrors.Add("missing PE signature");
+                return r;
+            }
+            int peOff = checked(lfanew + 4);
+            ushort machine = ReadU16(raw, peOff);
+            ushort numSections = ReadU16(raw, peOff + 2);
+            ushort sizeOfOpt = ReadU16(raw, peOff + 16);
+            if (machine != MachineArm64) {
+                r.ArchErrors.Add("COFF Machine is 0x" + machine.ToString("X4") + ", expected 0xAA64");
+                return r;
+            }
+            if (numSections == 0 || numSections > 96) {
+                r.ArchErrors.Add("invalid PE section count " + numSections);
+                return r;
+            }
+            int optOff = checked(peOff + 20);
+            if (sizeOfOpt < 112 || ReadU16(raw, optOff) != Pe32PlusMagic) {
+                r.ArchErrors.Add("not a PE32+ image");
+                return r;
+            }
+            uint nativeEntry = ReadU32(raw, optOff + 16);
+            ulong imageBase = ReadU64(raw, optOff + 24);
+            uint sizeOfImage = ReadU32(raw, optOff + 56);
+            uint sizeOfHeaders = ReadU32(raw, optOff + 60);
+            uint numDirs = ReadU32(raw, optOff + 108);
+            if (sizeOfImage == 0 || sizeOfImage > MaxImageSize || sizeOfHeaders == 0 || sizeOfHeaders > sizeOfImage || sizeOfHeaders > (uint)raw.Length) {
+                r.ArchErrors.Add("invalid SizeOfImage/SizeOfHeaders (SizeOfImage=" + sizeOfImage + ")");
+                return r;
+            }
+            if (numDirs < 14 || numDirs > 32 || sizeOfOpt < 112 + numDirs * 8) {
+                r.ArchErrors.Add("invalid PE DataDirectory count " + numDirs);
+                return r;
+            }
+            int secOff = checked(optOff + sizeOfOpt);
+            var sections = new SectionInfo[numSections];
+            byte[] nativeImg = new byte[sizeOfImage];
+            Buffer.BlockCopy(raw, 0, nativeImg, 0, checked((int)sizeOfHeaders));
+            for (int i = 0; i < numSections; i++) {
+                int s = checked(secOff + i * 40);
+                var si = new SectionInfo {
+                    VirtualSize = ReadU32(raw, s + 8),
+                    VirtualAddress = ReadU32(raw, s + 12),
+                    RawSize = ReadU32(raw, s + 16),
+                    RawAddress = ReadU32(raw, s + 20),
+                };
+                sections[i] = si;
+                if (si.RawSize > 0) {
+                    if ((ulong)si.RawAddress + si.RawSize > (ulong)raw.Length) {
+                        r.ArchErrors.Add("section " + i + " raw range exceeds file size");
+                        return r;
+                    }
+                    uint copyLen = si.VirtualSize > 0 ? Math.Min(si.RawSize, si.VirtualSize) : si.RawSize;
+                    if ((ulong)si.VirtualAddress + copyLen > (ulong)sizeOfImage) {
+                        r.ArchErrors.Add("section " + i + " virtual range exceeds SizeOfImage");
+                        return r;
+                    }
+                    Buffer.BlockCopy(raw, checked((int)si.RawAddress), nativeImg, checked((int)si.VirtualAddress), checked((int)copyLen));
+                }
+            }
+
+            // Load Config Directory (index 10): link.exe sets DataDirectory[10].Size to historical 0x40;
+            // the authoritative structure length is the first uint32 field (Size) inside the directory itself.
+            uint lcRvaU = ReadU32(nativeImg, optOff + 112 + 10 * 8);
+            uint lcSizeU = ReadU32(nativeImg, optOff + 116 + 10 * 8);
+            if (lcRvaU == 0 || lcSizeU < 4) {
+                r.ArchErrors.Add("missing LOAD_CONFIG directory (cannot hold CHPE/DVRT fields)");
+                return r;
+            }
+            int lcRva = checked((int)lcRvaU);
+            uint lcStructSize = ReadU32(nativeImg, lcRva);
+            if (lcStructSize < 0xE8 || (ulong)lcRvaU + lcStructSize > (ulong)sizeOfImage) {
+                r.ArchErrors.Add("LOAD_CONFIG Size 0x" + lcStructSize.ToString("X") + " < 0xE8 or out of bounds (no ARM64X CHPE/DVRT metadata)");
+                return r;
+            }
+
+            // CHPE / ARM64EC Metadata
+            ulong chpeVa = ReadU64(nativeImg, lcRva + 0xC8);
+            if (chpeVa == 0 || chpeVa < imageBase || (chpeVa - imageBase) >= sizeOfImage) {
+                r.ArchErrors.Add("missing or out-of-bounds CHPEMetadataPointer (not ARM64X)");
+                return r;
+            }
+            int chpeRva = checked((int)(chpeVa - imageBase));
+            r.ChpeVersion = ReadU32(nativeImg, chpeRva);
+            uint codeMapRva = ReadU32(nativeImg, chpeRva + 4);
+            uint codeMapCount = ReadU32(nativeImg, chpeRva + 8);
+            if (r.ChpeVersion < 2) {
+                r.ArchErrors.Add("CHPE Version is " + r.ChpeVersion + ", expected >= 2");
+                return r;
+            }
+            if (codeMapRva == 0 || codeMapCount == 0 || codeMapCount > 4096) {
+                r.ArchErrors.Add("missing or unbounded CHPE CodeMap (count=" + codeMapCount + ")");
+                return r;
+            }
+            var ranges = new List<CodeRange>((int)codeMapCount);
+            for (int i = 0; i < (int)codeMapCount; i++) {
+                int entryOff = checked((int)codeMapRva + i * 8);
+                uint addrBits = ReadU32(nativeImg, entryOff);
+                uint len = ReadU32(nativeImg, entryOff + 4);
+                uint start = addrBits & ~3u;
+                int kind = (int)(addrBits & 3u);
+                if (len == 0 || (ulong)start + len > (ulong)sizeOfImage) {
+                    r.ArchErrors.Add("CHPE CodeMap entry " + i + " out of image bounds");
+                    return r;
+                }
+                ranges.Add(new CodeRange { Start = start, End = start + len, Kind = kind });
+                if (kind == 0) r.Arm64RangeCount++;
+                else if (kind == 1) r.Arm64EcRangeCount++;
+                else if (kind == 2) r.X64RangeCount++;
+            }
+            if (r.Arm64RangeCount == 0 || r.Arm64EcRangeCount == 0) {
+                r.ArchErrors.Add("CHPE CodeMap must contain both arm64 (" + r.Arm64RangeCount + ") and arm64ec (" + r.Arm64EcRangeCount + ") ranges");
+                return r;
+            }
+
+            // Locate DVRT via DynamicValueRelocTableSection (1-based) + Offset, fallback VA
+            uint dvrtSecOff = ReadU32(nativeImg, lcRva + 0xE0);
+            ushort dvrtSecIdx = ReadU16(nativeImg, lcRva + 0xE4);
+            int dvrtRva;
+            if (dvrtSecIdx > 0) {
+                if (dvrtSecIdx > numSections) {
+                    r.ArchErrors.Add("DynamicValueRelocTableSection " + dvrtSecIdx + " exceeds section count " + numSections);
+                    return r;
+                }
+                ulong secStart = sections[dvrtSecIdx - 1].VirtualAddress;
+                ulong loc = checked(secStart + dvrtSecOff);
+                if (loc >= sizeOfImage) {
+                    r.ArchErrors.Add("DynamicValueRelocTable section+offset exceeds SizeOfImage");
+                    return r;
+                }
+                dvrtRva = checked((int)loc);
+            } else {
+                ulong dvrtVa = ReadU64(nativeImg, lcRva + 0xC0);
+                if (dvrtVa == 0 || dvrtVa < imageBase || (dvrtVa - imageBase) >= sizeOfImage) {
+                    r.ArchErrors.Add("missing DynamicValueRelocTable (not ARM64X)");
+                    return r;
+                }
+                dvrtRva = checked((int)(dvrtVa - imageBase));
+            }
+
+            uint dvrtVersion = ReadU32(nativeImg, dvrtRva);
+            uint dvrtSize = ReadU32(nativeImg, dvrtRva + 4);
+            if ((dvrtVersion != 1 && dvrtVersion != 2) || dvrtSize == 0 || (ulong)dvrtRva + 8UL + dvrtSize > (ulong)sizeOfImage) {
+                r.ArchErrors.Add("invalid DVRT header (Version=" + dvrtVersion + ", Size=" + dvrtSize + ")");
+                return r;
+            }
+
+            byte[] ecImg = new byte[sizeOfImage];
+            Buffer.BlockCopy(nativeImg, 0, ecImg, 0, checked((int)sizeOfImage));
+
+            int dvrtPos = checked(dvrtRva + 8);
+            int dvrtEnd = checked(dvrtPos + (int)dvrtSize);
+            bool foundArm64x = false;
+            int fixups = 0;
+
+            while (dvrtPos < dvrtEnd) {
+                ulong symbol;
+                uint relocSize;
+                int payloadStart;
+                if (dvrtVersion == 1) {
+                    if (dvrtPos + 12 > dvrtEnd) { r.ArchErrors.Add("truncated DVRT v1 entry"); return r; }
+                    symbol = ReadU64(nativeImg, dvrtPos);
+                    relocSize = ReadU32(nativeImg, dvrtPos + 8);
+                    payloadStart = checked(dvrtPos + 12);
+                } else {
+                    if (dvrtPos + 20 > dvrtEnd) { r.ArchErrors.Add("truncated DVRT v2 entry"); return r; }
+                    uint hdrSize = ReadU32(nativeImg, dvrtPos);
+                    relocSize = ReadU32(nativeImg, dvrtPos + 4);
+                    symbol = ReadU64(nativeImg, dvrtPos + 8);
+                    if (hdrSize < 20 || dvrtPos + hdrSize > dvrtEnd) { r.ArchErrors.Add("invalid DVRT v2 HeaderSize " + hdrSize); return r; }
+                    payloadStart = checked(dvrtPos + (int)hdrSize);
+                }
+                if ((ulong)payloadStart + relocSize > (ulong)dvrtEnd) {
+                    r.ArchErrors.Add("DVRT symbol " + symbol + " payload exceeds DVRT Size");
+                    return r;
+                }
+                int nextPos = checked(payloadStart + (int)relocSize);
+
+                if (symbol == 6UL) { // IMAGE_DYNAMIC_RELOCATION_ARM64X
+                    foundArm64x = true;
+                    int bPos = payloadStart;
+                    while (bPos < nextPos) {
+                        if (bPos + 8 > nextPos) { r.ArchErrors.Add("truncated ARM64X base relocation block"); return r; }
+                        uint pageRva = ReadU32(nativeImg, bPos);
+                        uint blockSize = ReadU32(nativeImg, bPos + 4);
+                        if (blockSize < 8 || (blockSize & 3u) != 0 || (ulong)bPos + blockSize > (ulong)nextPos) {
+                            r.ArchErrors.Add("invalid ARM64X base relocation block size " + blockSize);
+                            return r;
+                        }
+                        int p = checked(bPos + 8);
+                        int bEnd = checked(bPos + (int)blockSize);
+                        while (p + 2 <= bEnd) {
+                            ushort meta = ReadU16(nativeImg, p);
+                            p += 2;
+                            if (meta == 0) continue; // padding
+                            int off = meta & 0x0FFF;
+                            int typ = (meta >> 12) & 0x3;
+                            int szField = (meta >> 14) & 0x3;
+                            int targetRva = checked((int)pageRva + off);
+                            if (typ == 0) { // ZEROFILL
+                                if (szField < 1 || szField > 3) { r.ArchErrors.Add("invalid ARM64X ZEROFILL size field " + szField); return r; }
+                                int byteLen = 1 << szField;
+                                if ((ulong)targetRva + (ulong)byteLen > (ulong)sizeOfImage) { r.ArchErrors.Add("ARM64X ZEROFILL out of image bounds"); return r; }
+                                Array.Clear(ecImg, targetRva, byteLen);
+                                fixups++;
+                            } else if (typ == 1) { // VALUE
+                                if (szField < 1 || szField > 3) { r.ArchErrors.Add("invalid ARM64X VALUE size field " + szField); return r; }
+                                int byteLen = 1 << szField;
+                                if (p + byteLen > bEnd || (ulong)targetRva + (ulong)byteLen > (ulong)sizeOfImage) { r.ArchErrors.Add("ARM64X VALUE out of bounds"); return r; }
+                                Buffer.BlockCopy(nativeImg, p, ecImg, targetRva, byteLen);
+                                p += byteLen;
+                                fixups++;
+                            } else if (typ == 2) { // DELTA
+                                int sign = (meta >> 14) & 1;
+                                int scale = (meta >> 15) & 1;
+                                if (p + 2 > bEnd || (ulong)targetRva + 4UL > (ulong)sizeOfImage) { r.ArchErrors.Add("ARM64X DELTA out of bounds"); return r; }
+                                ushort rawDelta = ReadU16(nativeImg, p);
+                                p += 2;
+                                long delta = (long)rawDelta * (scale == 1 ? 8L : 4L);
+                                if (sign == 1) delta = -delta;
+                                uint cur = ReadU32(ecImg, targetRva);
+                                long updated = (long)cur + delta;
+                                if (updated < 0 || updated > uint.MaxValue) { r.ArchErrors.Add("ARM64X DELTA overflow at RVA 0x" + targetRva.ToString("X")); return r; }
+                                WriteU32(ecImg, targetRva, (uint)updated);
+                                fixups++;
+                            } else {
+                                r.ArchErrors.Add("unknown ARM64X DVRT fixup type " + typ);
+                                return r;
+                            }
+                        }
+                        bPos = bEnd;
+                    }
+                }
+                dvrtPos = nextPos;
+            }
+
+            if (!foundArm64x || fixups == 0) {
+                r.ArchErrors.Add("DVRT contains no IMAGE_DYNAMIC_RELOCATION_ARM64X (symbol 6) fixups");
+                return r;
+            }
+            r.DvrtFixupsApplied = fixups;
+
+            // ---- Post-DVRT (x64 / ARM64EC) & Native dual-view semantic checks (FAIL [Binaries]) ----
+            r.PostMachine = ReadU16(ecImg, peOff);
+            if (r.PostMachine != MachineAmd64) {
+                r.BinaryErrors.Add("post-DVRT PE Machine is 0x" + r.PostMachine.ToString("X4") + ", expected 0x8664 (AMD64/ARM64EC)");
+            }
+
+            r.NativeEntryPoint = nativeEntry;
+            r.NativeEntryKind = ClassifyCodeRva(ranges, nativeEntry);
+            if (nativeEntry == 0 || r.NativeEntryKind != 0) {
+                r.BinaryErrors.Add("native ARM64 AddressOfEntryPoint 0x" + nativeEntry.ToString("X") + " maps to " + KindName(r.NativeEntryKind) + ", expected arm64");
+            }
+
+            r.PostEntryPoint = ReadU32(ecImg, optOff + 16);
+            r.PostEntryKind = ClassifyCodeRva(ranges, r.PostEntryPoint);
+            if (r.PostEntryPoint == 0 || (r.PostEntryKind != 1 && r.PostEntryKind != 2)) {
+                r.BinaryErrors.Add("post-DVRT EC AddressOfEntryPoint 0x" + r.PostEntryPoint.ToString("X") + " maps to " + KindName(r.PostEntryKind) + ", expected arm64ec/x64");
+            }
+
+            r.PostDllCharacteristics = ReadU16(ecImg, optOff + 70);
+            if ((r.PostDllCharacteristics & DllCharDynamicBase) == 0) r.BinaryErrors.Add("post-DVRT EC view lacks /DYNAMICBASE (ASLR)");
+            if ((r.PostDllCharacteristics & DllCharNxCompat) == 0) r.BinaryErrors.Add("post-DVRT EC view lacks /NXCOMPAT (DEP)");
+            if ((r.PostDllCharacteristics & DllCharHighEntropyVa) == 0) r.BinaryErrors.Add("post-DVRT EC view lacks /HIGHENTROPYVA");
+
+            r.PostExceptionRva = ReadU32(ecImg, optOff + 112 + 3 * 8);
+            r.PostExceptionSize = ReadU32(ecImg, optOff + 116 + 3 * 8);
+            if (r.PostExceptionRva == 0 || r.PostExceptionSize == 0) {
+                r.BinaryErrors.Add("post-DVRT EC view has empty EXCEPTION (.pdata) directory");
+            }
+
+            r.PostDelayImportRva = ReadU32(ecImg, optOff + 112 + 13 * 8);
+            r.PostDelayImportSize = ReadU32(ecImg, optOff + 116 + 13 * 8);
+            if (r.PostDelayImportRva != 0 || r.PostDelayImportSize != 0) {
+                r.BinaryErrors.Add("post-DVRT EC view has non-empty DELAY_IMPORT directory");
+            }
+
+            // Debug directory (index 6): reject any IMAGE_DEBUG_TYPE_CODEVIEW (type 2 = PDB path leak, F4)
+            uint dbgRva = ReadU32(ecImg, optOff + 112 + 6 * 8);
+            uint dbgSize = ReadU32(ecImg, optOff + 116 + 6 * 8);
+            if (dbgRva != 0 && dbgSize >= 28) {
+                int dbgCount = Math.Min((int)(dbgSize / 28), 64);
+                for (int i = 0; i < dbgCount; i++) {
+                    uint dbgType = ReadU32(ecImg, checked((int)dbgRva + i * 28 + 12));
+                    if (dbgType == 2u) r.CodeViewDebugEntries++;
+                }
+                if (r.CodeViewDebugEntries > 0) {
+                    r.BinaryErrors.Add("contains " + r.CodeViewDebugEntries + " CodeView PDB debug directory entry(s) (expected /DEBUG:NONE)");
+                }
+            }
+
+            // Dual-view exports
+            ParseExports(nativeImg, optOff, (int)numDirs, ranges, false,
+                out r.NativeNumberOfFunctions, out r.NativeNumberOfNames, out r.NativeForwarderCount, r.NativeExports, r.BinaryErrors);
+            ParseExports(ecImg, optOff, (int)numDirs, ranges, true,
+                out r.EcNumberOfFunctions, out r.EcNumberOfNames, out r.EcForwarderCount, r.EcExports, r.BinaryErrors);
+
+            // Post-DVRT imports (index 1)
+            uint impRva = ReadU32(ecImg, optOff + 112 + 1 * 8);
+            uint impSize = ReadU32(ecImg, optOff + 116 + 1 * 8);
+            if (impRva == 0 || impSize < 20) {
+                r.BinaryErrors.Add("post-DVRT EC view has empty IMPORT directory");
+            } else {
+                var dllSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var symSet = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < 512; i++) {
+                    int dOff = checked((int)impRva + i * 20);
+                    uint oft = ReadU32(ecImg, dOff);
+                    uint ts = ReadU32(ecImg, dOff + 4);
+                    uint fc = ReadU32(ecImg, dOff + 8);
+                    uint nameRva = ReadU32(ecImg, dOff + 12);
+                    uint ft = ReadU32(ecImg, dOff + 16);
+                    if (oft == 0 && ts == 0 && fc == 0 && nameRva == 0 && ft == 0) break;
+                    string dllName = ReadCString(ecImg, checked((int)nameRva), 256).ToLowerInvariant();
+                    if (dllSet.Add(dllName)) r.PostImportedDlls.Add(dllName);
+                    uint thunkRva = oft != 0 ? oft : ft;
+                    if (thunkRva != 0) {
+                        for (int j = 0; j < 4096; j++) {
+                            ulong thunk = ReadU64(ecImg, checked((int)thunkRva + j * 8));
+                            if (thunk == 0) break;
+                            if ((thunk & (1UL << 63)) == 0) {
+                                int hintNameRva = checked((int)(thunk & 0x7FFFFFFFUL));
+                                string symName = ReadCString(ecImg, checked(hintNameRva + 2), 256);
+                                if (symSet.Add(symName)) r.PostImportedSymbols.Add(symName);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Dual-view TLS callback safety (#145154 guard)
+            r.NativeTlsCallbackCount = CheckTlsCallbacks(nativeImg, optOff, (int)numDirs, imageBase, sizeOfImage, ranges, false, r.BinaryErrors);
+            r.PostTlsCallbackCount = CheckTlsCallbacks(ecImg, optOff, (int)numDirs, imageBase, sizeOfImage, ranges, true, r.BinaryErrors);
+        } catch (Exception ex) {
+            r.ArchErrors.Add("ARM64X PE/DVRT parse failed: " + ex.Message);
+        }
+        return r;
+    }
+}
+'@
 }
 
 Section 'shanjie_tip.dll, shanjie_tip32.dll, shanjie-host.exe, shanjie-settings.exe and shanjie-maintain.exe'
@@ -505,7 +1070,22 @@ foreach ($rel in $binList) {
     $isTip = ($rel -ceq 'shanjie_tip.dll' -or $rel -ceq 'shanjie_tip32.dll')
     $wantMachine = if ($rel -ceq 'shanjie_tip32.dll') { '14C' } else { $expectedMachine }
     $headers = Invoke-Dumpbin '/headers' $files[$rel]
-    Check-PeMachine $rel $headers $wantMachine
+    $machineOk = Check-PeMachine $rel $headers $wantMachine
+    $arm64xReport = $null
+    if ($Arch -eq 'arm64' -and $rel -ceq 'shanjie_tip.dll') {
+        $hasArm64xHeader = [bool](@($headers | Where-Object { $_ -match '^\s*AA64\s+machine\s+\(ARM64\)\s+\(ARM64X\)$' }).Count -eq 1)
+        if (-not $hasArm64xHeader) {
+            if ($machineOk) {
+                Fail 'Arch' "shanjie_tip.dll is plain AA64 without (ARM64X) hybrid header"
+            }
+        } else {
+            $arm64xReport = [ShanjieArm64xInspector]::Inspect($files[$rel])
+            if ($arm64xReport.ArchErrors.Count -gt 0) {
+                foreach ($ae in $arm64xReport.ArchErrors) { Fail 'Arch' "shanjie_tip.dll: $ae" }
+                $arm64xReport = $null
+            }
+        }
+    }
     if (-not $isTip) {
         $sub = @($headers -match 'subsystem \(')
         Write-Host "  $rel`: $($sub -join '; ')"
@@ -557,6 +1137,66 @@ foreach ($rel in $binList) {
         if (-not $relDlls.Contains('d2d1.dll')) { Fail 'Binaries' "$rel does not statically import d2d1.dll" }
         if (-not $relDlls.Contains('dwrite.dll')) { Fail 'Binaries' "$rel does not statically import dwrite.dll" }
         $tipImports[$rel] = $relDlls
+    }
+    if ($null -ne $arm64xReport) {
+        Write-Host ("  shanjie_tip.dll ARM64X: CHPE=v{0} ranges(arm64={1},arm64ec={2},x64={3}) DVRT={4} postMachine=0x{5:X4} entry(native=0x{6:X},ec=0x{7:X}) postDllChars=0x{8:X4} pdata={9}B tls(native={10},ec={11})" -f `
+            $arm64xReport.ChpeVersion, $arm64xReport.Arm64RangeCount, $arm64xReport.Arm64EcRangeCount, $arm64xReport.X64RangeCount, `
+            $arm64xReport.DvrtFixupsApplied, $arm64xReport.PostMachine, $arm64xReport.NativeEntryPoint, $arm64xReport.PostEntryPoint, `
+            $arm64xReport.PostDllCharacteristics, $arm64xReport.PostExceptionSize, $arm64xReport.NativeTlsCallbackCount, $arm64xReport.PostTlsCallbackCount)
+        Write-Host ("  shanjie_tip.dll ARM64X post-DVRT imports: {0}" -f ($arm64xReport.PostImportedDlls -join ', '))
+        Write-Host ("  shanjie_tip.dll ARM64X exports: native=[{0}] ec=[{1}]" -f ($arm64xReport.NativeExports -join ', '), ($arm64xReport.EcExports -join ', '))
+        foreach ($be in $arm64xReport.BinaryErrors) { Fail 'Binaries' "shanjie_tip.dll: $be" }
+        # Post-DVRT (x64/ARM64EC) import security gate (F1) + union into WinUI DLL shadowing set
+        $ecDllSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($d in $arm64xReport.PostImportedDlls) {
+            $null = $ecDllSet.Add($d)
+            $null = $tipImports['shanjie_tip.dll'].Add($d)
+            if ($d -match '(?i)vcruntime|msvcp|ucrtbase|api-ms-win-crt') {
+                Fail 'Binaries' "shanjie_tip.dll (post-DVRT EC view) imports a C runtime DLL $d"
+            }
+            if ($forbiddenNetDlls -contains $d -or $d -match '^api-ms-win-.*winhttp' -or $d -match '^api-ms-win-net-') {
+                Fail 'Binaries' "shanjie_tip.dll (post-DVRT EC view) imports forbidden network DLL $d"
+            }
+            if ($d -ceq 'comctl32.dll') {
+                Fail 'Binaries' "shanjie_tip.dll (post-DVRT EC view) imports forbidden UI DLL comctl32.dll"
+            }
+        }
+        if (-not $ecDllSet.Contains('kernel32.dll')) { Fail 'Binaries' 'shanjie_tip.dll (post-DVRT EC view): missing kernel32.dll import' }
+        if (-not $ecDllSet.Contains('d2d1.dll')) { Fail 'Binaries' 'shanjie_tip.dll (post-DVRT EC view) does not statically import d2d1.dll' }
+        if (-not $ecDllSet.Contains('dwrite.dll')) { Fail 'Binaries' 'shanjie_tip.dll (post-DVRT EC view) does not statically import dwrite.dll' }
+        foreach ($sym in $arm64xReport.PostImportedSymbols) {
+            if ($sym -match '(?i)^ShellExecute(?:Ex)?[AW]$') {
+                Fail 'Binaries' "shanjie_tip.dll (post-DVRT EC view) imports forbidden ShellExecute* symbol $sym"
+            }
+        }
+        # Closed-world dual-view export validation (F3)
+        $wantClosedExports = @('DllGetClassObject', 'DllCanUnloadNow', 'DllRegisterServer', 'DllUnregisterServer', 'SjMarkReleaseIds')
+        foreach ($viewPair in @(
+            @{ Label = 'native ARM64 view'; Names = $arm64xReport.NativeExports; NF = $arm64xReport.NativeNumberOfFunctions; NN = $arm64xReport.NativeNumberOfNames },
+            @{ Label = 'post-DVRT EC view'; Names = $arm64xReport.EcExports; NF = $arm64xReport.EcNumberOfFunctions; NN = $arm64xReport.EcNumberOfNames }
+        )) {
+            $vl = $viewPair.Label
+            if ($viewPair.NF -ne $viewPair.NN) {
+                Fail 'Binaries' "shanjie_tip.dll ($vl) has ordinal-only exports (NumberOfFunctions=$($viewPair.NF) != NumberOfNames=$($viewPair.NN))"
+            }
+            $vSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($s in $viewPair.Names) {
+                $null = $vSet.Add($s)
+                if ($s -match '^_Dll.*@\d+$') { Fail 'Binaries' "shanjie_tip.dll ($vl) exports decorated stdcall COM symbol $s" }
+                if ($s -match '(?i)^shanjie_') { Fail 'Binaries' "shanjie_tip.dll ($vl) exports forbidden core symbol $s" }
+                if ($s -ceq 'SjMarkTiming') { Fail 'Binaries' "shanjie_tip.dll ($vl) exports SjMarkTiming (a timing build)" }
+                if ($s -ceq 'SjMarkUpdateTest') { Fail 'Binaries' "shanjie_tip.dll ($vl) exports SjMarkUpdateTest (an update-test build)" }
+                if ($s -ceq 'SjMarkTestFail') { Fail 'Binaries' "shanjie_tip.dll ($vl) exports SjMarkTestFail (a test-fail build)" }
+                if ($wantClosedExports -cnotcontains $s) {
+                    Fail 'Binaries' "shanjie_tip.dll ($vl) exports unexpected symbol $s"
+                }
+            }
+            foreach ($reqSym in $wantClosedExports) {
+                if (-not $vSet.Contains($reqSym)) {
+                    Fail 'Binaries' "shanjie_tip.dll ($vl) missing required export $reqSym"
+                }
+            }
+        }
     }
     if ($rel -ceq 'shanjie-maintain.exe') {
         foreach ($d in $relDlls) {
