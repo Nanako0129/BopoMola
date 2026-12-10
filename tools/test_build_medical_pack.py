@@ -744,6 +744,7 @@ class CandidatesAndFilters(unittest.TestCase):
         self.assertEqual(T.map_tfda_split("秋水仙生僉", table), "秋水仙鹼")
         self.assertEqual(T.map_tfda_split("異菸生僉醯月井", table), "異菸𭺷醯肼")             # longest first: not 異菸鹼醯肼
         self.assertEqual(T.map_tfda_split("氯化口普脂膽生僉", table), "氯化口普脂膽生僉")     # a pending pair leaves the whole string as written
+        self.assertEqual(T.map_tfda_split("氯化\u2f1d普脂膽生僉", table), "氯化口普脂膽生僉")  # NFKC runs before pending/split checks (Kangxi ⼝ -> 口)
         self.assertEqual(T.map_tfda_split("普拿疼", table), "普拿疼")
         pairs, pending = T.tfda_split_table()
         self.assertEqual(pairs[:2], [("塩酸假麻黃生僉", "鹽酸假麻黃鹼"), ("異菸生僉醯", "異菸𭺷醯")])
@@ -753,11 +754,12 @@ class CandidatesAndFilters(unittest.TestCase):
         self.assertIn("口井", pending)
         self.assertEqual(T.map_tfda_split("吡口井醯胺"), "吡口井醯胺")
         self.assertEqual(T.map_tfda_split("鹽酸氯苯吡口井"), "鹽酸氯苯吡口井")
-        cands, st, _ = self.read("秋水仙生僉\ttfda\n秋水仙生僉\tforum\n異菸生僉醯月井\ttfda\n氯化口普脂膽生僉\ttfda\n")
+        cands, st, _ = self.read("秋水仙生僉\ttfda\n秋水仙生僉\tforum\n異菸生僉醯月井\ttfda\n氯化口普脂膽生僉\ttfda\n氯化\u2f1d普脂膽生僉\ttfda\n")
         self.assertEqual(cands["秋水仙鹼"], {"tfda"})
         self.assertEqual(cands["秋水仙生僉"], {"forum"})                         # other sources are not mapped
+        self.assertNotIn("氯化口普脂膽鹼", cands)                                # Kangxi ⼝ normalizes to 口 before the pending check
         self.assertEqual((st["tfda_split_mapped"], st["tfda_split:生僉"], st["tfda_split:異菸生僉醯"], st["tfda_split:月井"], st["tfda_split_pending_whole"]),
-                         (2, 1, 1, 1, 1))                                       # 生僉 inside 異菸生僉醯 is counted for the longer group only
+                         (2, 1, 1, 1, 2))                                       # 生僉 inside 異菸生僉醯 is counted for the longer group only
 
     def test_an_unreadable_candidate_is_admitted_with_a_readings_row_and_listed_without_one(self):
         # PACK-READING-GAPS §3.2: the readings table reaches words the reading tool cannot read (a character with no single row).
@@ -779,6 +781,14 @@ class CandidatesAndFilters(unittest.TestCase):
             put(p, "生僉\t鹼\n")
             with self.assertRaises(SystemExit):
                 T.tfda_split_table(p)
+            p2 = os.path.join(d, "blank_target.tsv")
+            put(p2, "生僉\t \tnote\n")
+            with self.assertRaises(SystemExit):
+                T.tfda_split_table(p2)
+            p3 = os.path.join(d, "blank_key.tsv")
+            put(p3, " \t鹼\tnote\n")
+            with self.assertRaises(SystemExit):
+                T.tfda_split_table(p3)
 
     def test_every_dosage_form_of_the_contract_is_on_the_list(self):
         self.assertEqual(len(T.DOSAGE_FORMS), 47)

@@ -107,7 +107,7 @@ def tfda_split_table(path=TFDA_SPLIT):
             if not l.strip() or l.startswith("#"):
                 continue
             cols = l.split("\t")
-            if len(cols) != 3 or not cols[0] or not cols[1] or not cols[2].strip():
+            if len(cols) != 3 or not cols[0].strip() or not cols[1].strip() or not cols[2].strip():
                 sys.exit(f"{path}:{n}: want 拆寫<TAB>正字 or {SPLIT_PENDING}<TAB>依據")
             if cols[1] == SPLIT_PENDING:
                 pending.add(cols[0])
@@ -119,6 +119,7 @@ def tfda_split_table(path=TFDA_SPLIT):
 def map_tfda_split(s, table=None):
     """A tfda string with its split writings replaced by the standard characters, longest first; a string holding a pending split
     writing is returned whole (no half-replaced name)."""
+    s = unicodedata.normalize("NFKC", s)
     pairs, pending = table or tfda_split_table()
     if any(k in s for k in pending):
         return s
@@ -154,6 +155,7 @@ def read_candidates(paths, domain=False):
                 s, *rest = l.split("\t")
                 src = rest[0].strip() if rest and rest[0].strip() else default
                 st["lines"] += 1
+                s = unicodedata.normalize("NFKC", s)            # 全形英數、康熙部首、相容表意字都先正規化，再做待核檢查、拆寫映射與切段
                 tfda = domain and src == "tfda"
                 if tfda:
                     t = map_tfda_split(s)
@@ -167,7 +169,6 @@ def read_candidates(paths, domain=False):
                     elif any(k in s for k in tfda_split_table()[1]):
                         st["tfda_split_pending_whole"] += 1
                     s = clean_drug_name(t)
-                s = unicodedata.normalize("NFKC", s)            # 全形英數、康熙部首、相容表意字都先正規化，再判斷與切段
                 if domain:
                     s = strip_brackets(s)
                 if ASCII_ALNUM.search(s):
