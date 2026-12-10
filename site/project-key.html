@@ -1,0 +1,802 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Key 與善解（BopoMola）技術架構與模型訓練對照報告｜善解輸入法</title>
+<meta name="description" content="善解輸入法與開源注音輸入法 Project Key 的技術架構與模型訓練對照：模型設計、訓練方式、二進位格式、命名與程式實作逐項比較，以及雙方模型、詞庫與核心程式的獨立性檢驗。">
+<meta property="og:title" content="Project Key 與善解（BopoMola）技術架構與模型訓練對照報告｜善解輸入法">
+<meta property="og:description" content="善解輸入法與開源注音輸入法 Project Key 的技術架構與模型訓練對照：模型設計、訓練方式、二進位格式、命名與程式實作逐項比較，以及雙方模型、詞庫與核心程式的獨立性檢驗。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://bopomola.dev/project-key">
+<meta property="og:site_name" content="善解輸入法">
+<meta property="og:locale" content="zh_TW">
+<meta property="og:image" content="https://bopomola.dev/og.png?v=3">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="善解輸入法（BopoMola）：朱紅「解」字印章與海藍曼波魚副識別，標語「善解，所以選對。」">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Project Key 與善解（BopoMola）技術架構與模型訓練對照報告｜善解輸入法">
+<meta name="twitter:description" content="善解輸入法與開源注音輸入法 Project Key 的技術架構與模型訓練對照：模型設計、訓練方式、二進位格式、命名與程式實作逐項比較，以及雙方模型、詞庫與核心程式的獨立性檢驗。">
+<meta name="twitter:image" content="https://bopomola.dev/og.png?v=3">
+<link rel="canonical" href="https://bopomola.dev/project-key">
+<meta name="theme-color" content="#F6F1E7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161413" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
+<link rel="icon" href="/favicon.png" type="image/png" sizes="64x64">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/site.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "Project Key 對照報告", "item": "https://bopomola.dev/project-key"}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/project-key", "name": "Project Key 與善解（BopoMola）技術架構與模型訓練對照報告｜善解輸入法", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
+</head>
+<body>
+<nav class="site-nav" aria-label="網站"><div class="in">
+  <a class="home" href="/"><img class="nav-seal" src="/assets/shanjie-icon-64.png" alt="" width="24" height="24"><span>善解</span><span class="brand-en">BopoMola</span></a>
+  <a href="/try">試打</a>
+  <a href="/how">怎麼選字</a>
+  <a href="/install">安裝</a>
+  <a href="/start">新手教學</a>
+  <a href="/guide">使用說明</a>
+  <a href="/updates">更新紀錄</a>
+  <a class="nav-sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
+  <a class="btn primary dl" href="/install#download">下載</a>
+</div></nav>
+<main>
+
+<h1>Project Key 與善解（BopoMola）技術架構與模型訓練對照報告</h1>
+<blockquote>
+<p><strong>核對基準與時區口徑：</strong> 善解 <code>BopoMola</code> <code>b310201f</code>（含 <code>2026-11-09</code> 起之公開倉庫紀錄，以及 <code>2026-10-03</code>～<code>11-08</code> 當時公開開發、現已轉私存檔之早期倉庫 <code>shanjie-legacy</code> 紀錄）對照 <code>KoukeNeko/Project-Key</code> <code>f5603dfa</code> 與發行模型包 <code>models-2026-12-10</code>。本報告所有日期與天數差一律統一以 <strong>UTC+8（台北時間）</strong> 計算，並嚴格區分「可驗證事實」與「技術判讀」。</p>
+</blockquote>
+<h2 id="報告目的與範圍">報告目的與範圍</h2>
+<p>本報告針對兩套開源繁體中文注音輸入法 <code>KoukeNeko/Project-Key</code>（MIT 授權）與善解輸入法（BopoMola，Apache-2.0 授權），從模型設計、訓練方式、二進位格式、命名風格與原始碼實作五個層面進行逐項對照，並對實際發行的模型二進位檔與詞庫進行量化核對，藉此釐清兩者在成品資料、底層程式碼與設計規格上的異同，以及開源輸入法社群在模型訓練與語料建設上的互補空間。</p>
+<p>檢驗對象的版本與檔案雜湊如下表所列，所有比對數據皆對應下列確切狀態：</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>對象</th>
+<th>專案／發行版本</th>
+<th>檢驗項目</th>
+<th>檔案大小（位元組）</th>
+<th>SHA-256（前 16 碼）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>善解（BopoMola）</td>
+<td><code>b310201f</code>（含 <code>2026-10-03</code> 起之早期存檔紀錄）</td>
+<td>原始碼、規格文件、已發行模型與詞庫</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td>善解 <code>tinylm.sjtl</code></td>
+<td><code>SJ-SR-10-31M</code>（<code>SJTL0006</code>）</td>
+<td>神經重排模型成品</td>
+<td><code>30,927,424</code></td>
+<td><code>ee109fb284cbd5fe</code></td>
+</tr>
+<tr>
+<td>Project Key 原始碼</td>
+<td><code>f5603dfa</code>（<code>2026-12-10 20:20 +08:00</code>）</td>
+<td>C++ 引擎、訓練與評測腳本</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Project Key <code>bigram.bin</code></td>
+<td><code>models-2026-12-10</code>（<code>PKBG0001</code>）</td>
+<td>詞級 n-gram 模型成品</td>
+<td><code>115,184,897</code></td>
+<td><code>23dbdbfeb60a7b72</code></td>
+</tr>
+<tr>
+<td>Project Key <code>data.txt</code></td>
+<td><code>models-2026-12-10</code></td>
+<td>詞庫成品</td>
+<td><code>18,285,195</code></td>
+<td><code>e2fb54dc46ff7b27</code></td>
+</tr>
+<tr>
+<td>Project Key <code>sentence.bin</code></td>
+<td><code>models-2026-12-10</code>（<code>PKSM0002</code>）</td>
+<td>神經重排模型成品</td>
+<td><code>30,166,224</code></td>
+<td><code>53872494454bf6ec</code></td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="核心結論摘要">核心結論摘要</h2>
+<blockquote>
+<p><strong>一句話總結：</strong> Project Key 的模型二進位檔、詞庫成品與核心 C++ 程式均為獨立開發與獨立訓練，並非由善解改包或重構；同時，在神經重排模型架構、二進位格式與魔數命名、語料簡繁防護測試集、Apple 記憶體管理與多項解碼機制上，兩者的公開演進時序與設計細節高度一致，顯示善解公開的規格文件與研究經驗對後續開源實作產生了實質參考價值，而兩套系統在各自延伸方向上也具明顯互補性。</p>
+</blockquote>
+<div class="table"><table>
+<thead>
+<tr>
+<th>檢驗層次</th>
+<th>核對結果</th>
+<th>關鍵事實</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>模型二進位與權重成品</td>
+<td><strong>獨立訓練，未沿用善解檔案</strong></td>
+<td>善解歷代已發行版本之來源辨識指紋在 <code>bigram.bin</code> 上全數 <code>0</code> 命中；<code>sentence.bin</code> 與 <code>tinylm.sjtl</code> 在 50 個共通字上的 embedding 餘弦相似度平均 <code>-0.0186</code>（最大絕對值 <code>0.1173</code>）</td>
+</tr>
+<tr>
+<td>詞庫資料成品</td>
+<td><strong>獨立建置，未沿用善解專屬詞表</strong></td>
+<td>排除共同上游小麥注音後，專屬領域詞包、手動人名、變調與口語詞表命中率多為 <code>0%</code>～<code>3.9%</code>（高頻台灣日常人工主詞 <code>overlay-manual</code> 為 <code>17.3%</code>／詞形 <code>21.8%</code>）；其餘重疊較高之分類皆來自雙方共同抓取之公開資料（維基百科、Wikidata、libchewing、教育部辭典）</td>
+</tr>
+<tr>
+<td>引擎底層程式碼</td>
+<td><strong>各自獨立實作，非 Rust 原始碼重構</strong></td>
+<td>Project Key 核心建構於小麥注音（McBopomofo）C++ <code>ReadingGrid</code>、<code>McBopomofoLM</code> 與 <code>ParselessPhraseDB</code> 之上，並自行加入字元 trigram、個人化統計、多點錯誤合併、語音輸入與日文模式</td>
+</tr>
+<tr>
+<td>模型規格、格式與進階機制</td>
+<td><strong>多項設計高度對齊善解早期公開方案</strong></td>
+<td><code>tw_conv_guard.py</code> 檔名、<code>native</code>/<code>mixed</code> 分類與 13 句繁體保護＋1 句簡體轉換例句（共 14 筆）逐項對應善解 <code>docs/spec/models.md</code> §9；善解提交 Mach purgeable FP32 slab 4 天後（約 95 小時）亦出現同概念與 <code>slab_</code> 命名之實作；魔數命名模板與三檔神經模型尺碼表均於善解 10 月公開後出現</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="公開時間軸對照">公開時間軸對照</h2>
+<p>善解自 <code>2026-10-03</code> 起公開開發並陸續發行早期模型與規格，於 <code>2026-11-09 08:05 +08:00</code> 另建乾淨公開倉庫 <code>BopoMola</code>（<code>82240404</code>），原 <code>2026-10-03</code>～<code>11-08</code> 早期倉庫轉為私有存檔 <code>shanjie-legacy</code>；Project Key 則於 <code>2026-11-04 20:18 +08:00</code> 建立公開 GitHub 倉庫。以下全表統一換算為 <strong>UTC+8（台北時間）</strong>，天數差以日曆日（<code>Project Key 日期 − 善解日期</code>）計算，並附實測經過天數供對照：</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>設計／命名項目</th>
+<th>善解首次出現（UTC+8）與 commit</th>
+<th>Project Key 首次出現（UTC+8）與 commit</th>
+<th>時間差（UTC+8 日曆日／實測）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8-byte ASCII 魔數模板（<code>2 碼專案 + 2 碼模組 + 4 碼版本</code>）</td>
+<td><code>2026-10-03</code> <code>f3f9b3b9</code>（<code>SJLM0001</code>）、<code>10-08</code> <code>a20ab9fb</code>（<code>SJCL0001</code>）、<code>10-10</code> <code>f8b69d31</code>（<code>SJKN0002</code>）、<code>10-11</code> <code>da5c52cd</code>（<code>SJTL0001</code>）、<code>10-15</code> <code>50e2dd1e</code>（<code>SJT30001</code>）※</td>
+<td><code>2026-11-05</code> <code>fb05e10</code>（<code>PKBG0001</code>）、<code>11-06</code> <code>cdbec63</code>（<code>PKCH0001</code>）、<code>11-09</code> <code>2ebdbc7</code>（<code>PKSM0001</code>）、<code>12-02</code> <code>9ed4bbf</code>（<code>PKSM0002</code>）</td>
+<td>晚 33 天（32.3 天）</td>
+</tr>
+<tr>
+<td>精確 McNemar 與配對 bootstrap 統計評測</td>
+<td><code>2026-10-08</code> <code>b2b51c31</code>（<code>tools/evalstats.py</code>）※</td>
+<td><code>2026-12-02</code> <code>b40acf5</code>（<code>tools/corpus-evaluator/evaluate.py</code>）</td>
+<td>晚 55 天（54.4 天）</td>
+</tr>
+<tr>
+<td>三檔字元級 Transformer 尺碼與超參（<code>4×256×4</code>、<code>6×384×6</code>、<code>8×512×8</code>、<code>CTX=64</code>、<code>PEAK_LR=1e-3</code>、<code>weight_decay=0.1</code> 僅限矩陣、<code>uint16</code> 串流、16 字左前文）</td>
+<td><code>2026-10-10</code> <code>762be30c</code>（<code>S</code>/<code>M</code>、<code>CTX=64</code>、16-char context）與 <code>10-11</code> <code>a91dfc04</code>（<code>L: 8×512×8</code>）※</td>
+<td><code>2026-11-05</code> <code>90d0175</code>（<code>small: 6×384×6</code>、<code>medium: 8×512×8</code>、<code>CONTEXT=64</code>、<code>PEAK_LR=1e-3</code>；後補 <code>tiny: 4×256×4</code> 與 <code>MAX_CONTEXT_PREFIX=16</code>）</td>
+<td>晚 26 天／25 天（25.7／25.3 天）</td>
+</tr>
+<tr>
+<td>背景非同步兩階段神經重排</td>
+<td><code>2026-10-11</code> <code>c5f873e3</code>（<code>RerankJob</code> 兩階段契約）※</td>
+<td><code>2026-12-07</code> <code>9709871</code>（<code>setDeferredRerank</code> + <code>refine()</code>）</td>
+<td>晚 57 天（56.9 天）</td>
+</tr>
+<tr>
+<td><code>62</code> 字左前文視窗（<code>ctx=64</code> 扣起訖）</td>
+<td><code>2026-10-25</code> <code>60dc8e18</code>（<code>left_len</code>）※ 與 <code>11-21</code> <code>2f771d5c</code>（<code>SJTL0006</code> 跨標點長前文）</td>
+<td><code>2026-12-07</code> <code>9709871</code>（<code>kSentenceBeforeLength = 62</code> 跨逗號前文）</td>
+<td>晚 43 天（43.4 天）</td>
+</tr>
+<tr>
+<td><code>tw_conv_guard.py</code>（同名、<code>native</code>/<code>mixed</code> 分類與保護例句）</td>
+<td><code>2026-11-06</code> <code>9b94ea16</code>（<code>tw_conv_guard.py</code>）※；<code>11-09</code> <code>82240404</code> 同步公開於 <code>BopoMola</code> <code>docs/spec/models.md</code> §9</td>
+<td><code>2026-12-02</code> <code>b40acf5</code>（<code>tools/bigram-trainer/tw_conv_guard.py</code>）</td>
+<td>晚 26 天（25.4 天；自 <code>11-09</code> 起為 23 天）</td>
+</tr>
+<tr>
+<td>台灣中英混合詞表（首批含 <code>CP值</code>、<code>SIM卡</code> 等 29 筆讀音條目／27 詞，後續持續擴充）</td>
+<td><code>2026-11-12</code> <code>d23dbb00</code>（<code>data/lexicon/mixed-words.tsv</code>）</td>
+<td><code>2026-12-02</code> <code>882fe44</code>（<code>core/data/mixed-words.txt</code>）</td>
+<td>晚 20 天（20.0 天）</td>
+</tr>
+<tr>
+<td>64 字左前文詞重現加分</td>
+<td><code>2026-11-15</code> <code>82d8c024</code>（<code>POOL_RECUR_GAMMA</code>）</td>
+<td><code>2026-12-02</code> <code>882fe44</code>（<code>kRecurrenceBeforeLength = 64</code>、<code>recurBonus</code>）</td>
+<td>晚 17 天（16.1 天）</td>
+</tr>
+<tr>
+<td>三聲變調解碼（二聲在三聲／輕聲前與「不」變調）</td>
+<td><code>2026-11-18</code> <code>21fa65be</code>（<code>core/src/tone3.rs</code>）</td>
+<td><code>2026-12-02</code> <code>882fe44</code>（<code>Composer.cpp</code> sandhi fallback）</td>
+<td>晚 14 天（13.2 天）</td>
+</tr>
+<tr>
+<td>Apple Mach purgeable FP32 slab + per-row INT8 mmap</td>
+<td><code>2026-11-28</code> <code>5ccc0b12</code>（<code>vm_purgable_control</code> + purgeable slabs）</td>
+<td><code>2026-12-02</code> <code>9ed4bbf</code>（<code>vm_allocate(VM_FLAGS_PURGABLE)</code>、<code>vm_purgable_control</code>、<code>slab_</code>；後於 <code>12-06</code> <code>88325a6</code> 改為 per-call widening）</td>
+<td>晚 <strong>4 天</strong>（3.95 天／94.8 小時）</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>注意：</strong> 表中標註 <code>※</code> 者為善解 <code>2026-10-03</code>～<code>11-08</code> 當時公開開發、現存檔於私有倉庫 <code>shanjie-legacy</code> 之原始提交（其成果與規格均於 <code>2026-11-09</code> 匯入公開倉庫 <code>BopoMola</code> <code>82240404</code>）；未標註 <code>※</code> 者皆可直接於現行公開倉庫 <code>BopoMola</code> 查驗。此外，<code>2026-12-02 01:07:20 +08:00</code>（UTC <code>2026-12-01T17:07:20Z</code>）同一批推送中，Project Key 連續提交了 <code>882fe44</code>、<code>9ed4bbf</code>、<code>b40acf5</code>、<code>0da19a7</code> 四個 commit，一次整合了上述多項與善解相通的機制。</p>
+</blockquote>
+<hr />
+<h2 id="模型設計與推論架構比較">模型設計與推論架構比較</h2>
+<p>兩套輸入法的執行期解碼與重排管線可以對照為「統計解碼層」與「神經重排層」。統計解碼層兩者走不同路線，神經重排層的模型結構與融合閘門高度相通，而在重排之後的收尾策略又各自發展出特色做法。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>階段</th>
+<th>善解（Rust 核心）</th>
+<th>Project Key（C++ + McBopomofo）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>詞庫</td>
+<td>自訂二進位詞庫 <code>lexicon-core.sjlx</code></td>
+<td>McBopomofo 詞庫 <code>data.txt</code> + <code>ReadingGrid</code></td>
+</tr>
+<tr>
+<td>統計解碼</td>
+<td>詞 Bigram + 詞類 + KN + Trigram（雙語域）</td>
+<td>MLE Bigram/Trigram + 字元 Trigram <code>chars.bin</code> + <code>PersonalModel</code></td>
+</tr>
+<tr>
+<td>候選與閘門</td>
+<td>Top-8 無模糊音路徑 + 64 字重現加分 + tau/delta/masked 閘門</td>
+<td>Top-10 去重路徑 + 64 字重現加分 + tau/delta/protectedSpans</td>
+</tr>
+<tr>
+<td>神經重排</td>
+<td>背景 <code>RerankJob</code>，TinyLM 8L/512d INT8，62 字跨標點前文</td>
+<td>延遲 <code>refine()</code>，SentenceModel 8L/512d INT8，62 字跨逗號前文</td>
+</tr>
+<tr>
+<td>收尾</td>
+<td>融合口語表 <code>colloquial.sjlm</code></td>
+<td>多點合併 Joins + 模型提詞 Proposals</td>
+</tr>
+</tbody>
+</table></div>
+<p>上表呈現兩邊在前半段統計層與後半段收尾策略的各自路線，以及中段神經重排在模型尺碼、前文長度與保護閘門上的高度對應。</p>
+<h3 id="執行期模型元件對照">執行期模型元件對照</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>元件</th>
+<th>善解（BopoMola）</th>
+<th>Project Key</th>
+<th>差異說明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>詞庫與格圖引擎</td>
+<td>自寫 Rust 解碼器 + 二進位詞庫 <code>lexicon-core.sjlx</code></td>
+<td>繼承 <code>McBopomofo::McBopomofoLM</code> / <code>ReadingGrid</code> / <code>ParselessPhraseDB</code>（純文字 <code>data.txt</code>）</td>
+<td>底層程式碼基礎完全不同</td>
+</tr>
+<tr>
+<td>詞級 n-gram 統計</td>
+<td><code>bigram.sjlm</code>（<code>D=0.75</code> 絕對折扣）+ <code>classes.sjc</code>（512 類 Brown clustering）+ <code>kn.sjkn</code>（Kneser-Ney 延續機率）+ 雙語域 <code>trigram.sjt3</code> / <code>trigram-chat.sjt3</code> + 口語表 <code>colloquial.sjlm</code></td>
+<td><code>bigram.bin</code>（未平滑 MLE <code>log10</code> bigram + trigram，解碼時於線性空間混合 unigram：<code>kContextWeight=0.3</code>、<code>kTrigramWeight=0.5</code>）</td>
+<td>善解著重統計平滑與語域分層；Project Key 維持輕量線性混合</td>
+</tr>
+<tr>
+<td>字級與個人模型</td>
+<td>個人學習寫入詞／上下文記分（<code>learn_store.rs</code>），無獨立字元 trigram 模型</td>
+<td>獨立 <code>chars.bin</code>（字元 1/2/3-gram，絕對折扣 <code>D=0.75</code>）+ <code>PersonalModel</code> 線上線性混合 + 小麥 <code>UserOverrideModel</code> + <code>UserChoices</code></td>
+<td>Project Key 自有設計（<code>2026-11-06</code> 起存在）</td>
+</tr>
+<tr>
+<td>神經重排模型架構</td>
+<td><code>tinylm.sjtl</code>（<code>SJ-SR-10-31M</code>）：<strong>8 層、d=512、8 頭、FFN=4d (2048)、ctx=64</strong>、Pre-LN、LayerNorm <code>eps=1e-5</code>、tanh 近似 GELU、tied embedding、learned positional embedding、無 RoPE/SwiGLU、純字元級（<code>30.57M</code> 參數）</td>
+<td><code>sentence.bin</code>（HuggingFace <code>GPT2LMHeadModel</code>）：<strong>8 層、d=512、8 頭、FFN=4d (2048)、ctx=64</strong>、Pre-LN、LayerNorm <code>eps=1e-5</code>、<code>gelu_new</code>（tanh 近似 GELU）、tied embedding、learned positional embedding、無 RoPE/SwiGLU、純字元級（約 <code>29.7M</code> 參數）</td>
+<td>超參數與層內運算子相同，差別僅在詞表大小（<code>10,378</code> vs <code>8,726</code>）</td>
+</tr>
+<tr>
+<td>重排閘門與融合</td>
+<td>Top-8；<code>tau</code> 信心門檻跳過、<code>delta</code> 切換門檻、<code>masked</code> 保護手動／已學詞；64 字重現加分（<code>POOL_RECUR_GAMMA=2.0</code>）；62 字跨標點 <code>[SEP]</code> 前文</td>
+<td>Top-10 去重；<code>kSentenceSkipGap=3.0</code>（註解標明 <code>Confidence gate (tau)</code>）、<code>kSentenceSwapMargin=0.05</code>、<code>protectedSpans</code>（註解標明 <code>Learn Guard</code>）；64 字重現加分（<code>kRecurBonus=3.5</code>）；62 字跨逗號前文；另加 <code>kSentenceJoins</code>（多點合併）與 <code>kSentenceProposalRounds</code>（模型提詞）</td>
+<td>閘門設計相通，Project Key 額外加入多點合併與模型提詞補救</td>
+</tr>
+<tr>
+<td>其他擴充模組</td>
+<td>預測列二進位索引 <code>predidx-core.sjpi</code>、數字轉換、領域詞包</td>
+<td>CPU 版 <code>llama.cpp</code> 語音輸入（Qwen3-ASR 0.6B）、日文模式（Mozc + MeCab）</td>
+<td>各自發展之特色功能</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="訓練方式與語料管線比較">訓練方式與語料管線比較</h2>
+<p>兩邊在神經模型訓練的超參數與公開語料來源上有明顯交集，但在訓練框架、實際出貨所採用的進階訓練階段，以及 n-gram 建置方法上各有取捨。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>面向</th>
+<th>善解（BopoMola）</th>
+<th>Project Key</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>神經模型訓練實作</td>
+<td>自寫 PyTorch 模型（早期 <code>torch_model.py</code>）與 NumPy 參照（<code>tools/lib/tinylm.py</code>），依句長分組無 padding batch（<code>32,768</code> tokens/batch）</td>
+<td>直接呼叫 HuggingFace <code>GPT2LMHeadModel</code> + <code>BertTokenizerFast</code>，從 <code>uint16</code> <code>np.memmap</code> 隨機抽 <code>256 × 64</code> 視窗</td>
+</tr>
+<tr>
+<td>優化器與學習率</td>
+<td><code>AdamW(betas=(0.9, 0.95), weight_decay=0.1</code> 僅限 <code>dim&gt;=2</code>)、<code>peak_lr=1e-3</code>、linear warmup（200 步）+ cosine decay、<code>grad_clip=1.0</code>、<code>bfloat16</code> autocast</td>
+<td><code>AdamW(betas=(0.9, 0.95), weight_decay=0.1</code> 僅限 <code>dim&gt;=2</code>)、<code>peak_lr=1e-3</code>、linear warmup（1,000 步）+ cosine decay、<code>grad_clip=1.0</code>、<code>bfloat16</code> autocast</td>
+</tr>
+<tr>
+<td>出貨神經模型訓練方式</td>
+<td><code>SJ-SR-10-31M</code> 為純 cross-entropy 從頭訓練（1 epoch，<code>63,724</code> 步）；蒸餾與候選對比 loss 僅在研究分支實驗，未用於出貨版</td>
+<td>先預訓練，再以雙模型蒸餾（KL）+ 30,596 筆打字案例由 <code>Gemma 4 E4B</code> 與雙模型加總打分微調 + <code>colloquial.py</code> 55 組口語模板合成句（專打 再/在、試/是、得/的）；另有 <code>engine_pairs.py</code> + <code>contrast.py</code> 與 self-normalization 選項</td>
+</tr>
+<tr>
+<td>n-gram 訓練方法</td>
+<td>Forward-backward 期望計數（<code>--expected</code>）+ 異體字合併 + 絕對折扣（<code>D=0.75</code>）+ Brown 詞類 + KN 延續表 + 熵剪枝 trigram</td>
+<td>Viterbi 單路徑斷詞（<code>segment.h</code>）後取未平滑 MLE bigram/trigram（<code>train.cpp</code>）；字元 trigram 採絕對折扣 <code>D=0.75</code>（<code>chars.cpp</code>）</td>
+</tr>
+<tr>
+<td>公開語料重疊</td>
+<td>維基百科、Common Voice zh-TW、Tatoeba、g0v Slack <code>#rand0m</code>、OPUS OpenSubtitles zh_tw、台灣公開論壇、合成口語句、教育部兩部辭典、Wikidata、維基 CGroup</td>
+<td>維基百科、Common Voice 25 zh-TW、Tatoeba、g0v Slack <code>#rand0m</code>、OPUS OpenSubtitles v2018 zh_tw、教育部兩部辭典、Wikidata、維基 CGroup；另加 <code>fineweb2-chinese</code>、<code>.tw</code> 網頁、<code>tw-reasoning-instruct-50k</code>、立法院公報（含 Breeze-7B 改寫）、維基新聞、部落格授權文與內政部路名</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="二進位格式與記憶體管理比較">二進位格式與記憶體管理比較</h2>
+<p>兩邊的神經重排模型二進位格式（<code>SJTL0001..0006</code> 與 <code>PKSM0001..0002</code>）在設計結構上極為相近：皆採用 little-endian、8-byte ASCII 魔數、以 <code>uint32</code> 儲存 Unicode code point 詞表、不寫 per-tensor header 而按固定順序串接張量、2D 矩陣採 per-row symmetric INT8（<code>scale = max(|row|) / 127</code>）搭配 <code>float32</code> 1D 向量與 bias，並皆以只讀 <code>mmap</code> 搭配即時反量化壓低常駐記憶體。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>欄位／特性</th>
+<th>善解 <code>SJTL0001..0006</code>（<code>tools/lib/export_sjtl.py</code>）</th>
+<th>Project Key <code>PKSM0002</code>（<code>tools/lm-trainer/export.py</code>）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Magic（8 bytes ASCII）</td>
+<td><code>SJTL0001</code>～<code>SJTL0006</code></td>
+<td><code>PKSM0001</code>（FP16）、<code>PKSM0002</code>（INT8）</td>
+</tr>
+<tr>
+<td>Header 總長度與內容</td>
+<td><code>100B</code>～<code>256B</code>（含 8B Magic）：版本、權重型別、<code>(n_layer, n_head, d, ctx, V)</code>、各檔位 <code>(alpha, tau, delta)</code>、<code>ngram_sha</code>、<code>kn_sha</code>、<code>left_len</code>、<code>flags</code>、<code>boundary_k</code></td>
+<td><code>32B</code>（含 8B Magic，後接 6 個 <code>uint32</code> 共 <code>24B</code>）：<code>(vocab, layers, heads, embd, context, flags)</code>；若啟用 self-norm 則檔尾附 <code>4B</code> <code>float32 self_norm_logz</code></td>
+</tr>
+<tr>
+<td>詞表區段</td>
+<td><code>uint32[V - 3]</code>（v6 為 <code>V - 4</code>）Unicode code points</td>
+<td><code>uint32[vocab]</code> Unicode code points（多字元特殊 token 填 <code>0</code>）</td>
+</tr>
+<tr>
+<td>張量順序</td>
+<td>無 per-tensor header：<code>emb</code> → <code>pos</code> → <code>lnf</code> → 各層 <code>ln1 / qkv / proj / ln2 / fc1 / fc2</code></td>
+<td>無 per-tensor header：<code>wte</code> → <code>wpe</code> → 各層 <code>ln_1 / c_attn / c_proj / ln_2 / c_fc / c_proj</code> → <code>ln_f</code></td>
+</tr>
+<tr>
+<td>per-row INT8 排列</td>
+<td><code>int8[rows × cols]</code> 在前、<code>f32 scales[rows]</code> 在後</td>
+<td><code>f32 scales[rows]</code> 在前、<code>int8[rows × cols]</code> 在後</td>
+</tr>
+<tr>
+<td>Bigram 二進位格式</td>
+<td><code>SJLM0001</code>：CSR 壓縮格式（<code>ctx_id</code> / <code>ctx_total</code> / <code>ctx_off</code> / <code>next_id</code> / <code>count</code>）</td>
+<td><code>PKBG0001</code>：排序好的 16-byte <code>Pair{uint64 key, float log10Prob}</code> 表 + 每 4 KB 一組的索引</td>
+</tr>
+<tr>
+<td>Apple 記憶體優化</td>
+<td><code>2026-11-28</code> <code>5ccc0b12</code> 引入 <code>vm_purgable_control</code> Mach purgeable FP32 slab</td>
+<td><code>2026-12-02</code> <code>9ed4bbf</code> 引入 <code>vm_allocate(VM_FLAGS_PURGABLE)</code> + <code>vm_purgable_control</code> Mach purgeable FP32 slab（<code>slab_</code> / <code>slabFloats_</code> / <code>slabOffset</code>）；<code>2026-12-06</code> <code>88325a6</code> 改為 per-call widening；<code>2026-12-08</code> <code>610cdac</code> 加入 Linux 專用無快取 <code>FileReads</code>（<code>pread</code>）；<code>2026-12-10</code> <code>c557c86</code> 再導入每執行緒 4 MB（<code>1,024 × 4 KB</code>）快取並將 <code>FileReads</code> 與 Apple <code>MAP_FIXED</code> 頁面釋放延伸至 macOS 與 Windows</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="命名風格與設計對照細節">命名風格與設計對照細節</h2>
+<h3 id="1-二進位魔數命名模板">1. 二進位魔數命名模板</h3>
+<p>兩邊的二進位檔頭皆採用相同的 8-byte ASCII 結構：<code>[2 碼專案縮寫][2 碼模型縮寫][4 碼零補齊版本號]</code>。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>模型用途</th>
+<th>善解（<code>2026-10-03</code> 起）</th>
+<th>Project Key（<code>2026-11-05</code> 起）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>詞級 Bigram / N-gram</td>
+<td><code>SJLM0001</code></td>
+<td><code>PKBG0001</code>（含 Trigram）</td>
+</tr>
+<tr>
+<td>詞類表／字元 N-gram</td>
+<td><code>SJCL0001</code>（Word Classes）</td>
+<td><code>PKCH0001</code>（CharModel）</td>
+</tr>
+<tr>
+<td>Kneser-Ney 延續表</td>
+<td><code>SJKN0002</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td>獨立詞級 Trigram</td>
+<td><code>SJT30001</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td>神經重排模型</td>
+<td><code>SJTL0001</code>～<code>SJTL0006</code></td>
+<td><code>PKSM0001</code>（FP16）、<code>PKSM0002</code>（INT8）</td>
+</tr>
+<tr>
+<td>二進位詞庫／預測索引</td>
+<td><code>SJLX0001</code>、<code>SJPI0001</code></td>
+<td>—</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="2-模型尺寸定義對照">2. 模型尺寸定義對照</h3>
+<p>善解於 <code>2026-10-10</code>～<code>10-11</code>（<code>762be30c</code>、<code>a91dfc04</code>，早期存檔 <code>shanjie-legacy</code>）定義的三檔基礎尺碼，與 Project Key 於 <code>2026-11-05</code>（<code>90d0175</code>）起定義的尺碼表如下：</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 善解（2026-10-11 a91dfc04，shanjie-legacy）</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="co"># CONFIGS 位於 experiments/s7a-tinylm/torch_model.py（此處略去冒煙測試用 &quot;T&quot;）；</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="co"># CTX = 64 位於 tinylm.py；PEAK_LR = 1e-3 位於 train.py</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>CONFIGS <span class="op">=</span> {</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;S&quot;</span>:  <span class="bu">dict</span>(n_layer<span class="op">=</span><span class="dv">4</span>,  d<span class="op">=</span><span class="dv">256</span>, n_head<span class="op">=</span><span class="dv">4</span>),</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;M&quot;</span>:  <span class="bu">dict</span>(n_layer<span class="op">=</span><span class="dv">6</span>,  d<span class="op">=</span><span class="dv">384</span>, n_head<span class="op">=</span><span class="dv">6</span>),</span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;L&quot;</span>:  <span class="bu">dict</span>(n_layer<span class="op">=</span><span class="dv">8</span>,  d<span class="op">=</span><span class="dv">512</span>, n_head<span class="op">=</span><span class="dv">8</span>),</span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;XL&quot;</span>: <span class="bu">dict</span>(n_layer<span class="op">=</span><span class="dv">12</span>, d<span class="op">=</span><span class="dv">640</span>, n_head<span class="op">=</span><span class="dv">10</span>),</span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>CTX <span class="op">=</span> <span class="dv">64</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>PEAK_LR <span class="op">=</span> <span class="fl">1e-3</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="co"># Project Key（2026-11-05 90d0175 起，tools/lm-trainer/train.py）</span></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>SIZES <span class="op">=</span> {</span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;tiny&quot;</span>:   <span class="bu">dict</span>(n_embd<span class="op">=</span><span class="dv">256</span>, n_layer<span class="op">=</span><span class="dv">4</span>, n_head<span class="op">=</span><span class="dv">4</span>),</span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;micro&quot;</span>:  <span class="bu">dict</span>(n_embd<span class="op">=</span><span class="dv">320</span>, n_layer<span class="op">=</span><span class="dv">4</span>, n_head<span class="op">=</span><span class="dv">4</span>),</span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;small&quot;</span>:  <span class="bu">dict</span>(n_embd<span class="op">=</span><span class="dv">384</span>, n_layer<span class="op">=</span><span class="dv">6</span>, n_head<span class="op">=</span><span class="dv">6</span>),</span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;medium&quot;</span>: <span class="bu">dict</span>(n_embd<span class="op">=</span><span class="dv">512</span>, n_layer<span class="op">=</span><span class="dv">8</span>, n_head<span class="op">=</span><span class="dv">8</span>),</span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a>CONTEXT <span class="op">=</span> <span class="dv">64</span></span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>PEAK_LR <span class="op">=</span> <span class="fl">1e-3</span></span></code></pre></div>
+<h3 id="3-tw_conv_guardpy-檔名介面與-14-筆保護轉換例句逐條比對">3. <code>tw_conv_guard.py</code> 檔名、介面與 14 筆保護／轉換例句逐條比對</h3>
+<p>兩邊均使用相同的檔名 <code>tw_conv_guard.py</code>、同樣稱為 <code>tw-conv</code>，且均將語料來源種類定名為 <code>'native'</code> 與 <code>'mixed'</code>（不合法種類丟出 <code>ValueError</code>）。Project Key 於 <code>2026-12-02</code>（<code>b40acf5</code>）寫入 <code>tools/bigram-trainer/tw_conv_guard.py</code> 的 13 句台灣繁體保護例句（<code>TW_NATIVE_PROTECT_FIXTURES</code>）與其中的 1 句簡體轉換例句（<code>SIMP_CONVERSION_FIXTURES</code>），逐項對應善解早先於 <code>docs/spec/models.md</code> §9（<code>2026-11-09</code> 公開於 <code>BopoMola</code> <code>82240404</code>）列出的實務案例：</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Project Key <code>tw_conv_guard.py</code> 測試句（<code>2026-12-02</code>）</th>
+<th>善解 <code>docs/spec/models.md</code> §9 既有範例（<code>2026-11-09</code> 公開）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>管理員權限不足</code></td>
+<td>§9.10 <code>管理員權限</code></td>
+</tr>
+<tr>
+<td><code>安裝這個插件</code></td>
+<td>§9.10 <code>插件</code></td>
+</tr>
+<tr>
+<td><code>我在床上看程序</code></td>
+<td>§9.10 <code>在床上看程序</code></td>
+</tr>
+<tr>
+<td><code>今天去台南玩</code></td>
+<td>§9.10 <code>今天去台南玩</code>（逐字相同）</td>
+</tr>
+<tr>
+<td><code>記得把帳號填好</code></td>
+<td>§9.10 <code>帳號</code></td>
+</tr>
+<tr>
+<td><code>保濕乳液很好用</code></td>
+<td>§9.10 <code>保濕</code></td>
+</tr>
+<tr>
+<td><code>排泄物要清理</code></td>
+<td>§9.3 <code>排泄</code> / §9.10 <code>排泄物</code></td>
+</tr>
+<tr>
+<td><code>這間廚房的灶很舊</code></td>
+<td>§9.10 <code>厨房的灶→廚房的灶</code></td>
+</tr>
+<tr>
+<td><code>大家在群組裡討論</code></td>
+<td>§9.2 <code>群</code> / §9.10 <code>為裡面的群眾提供支持</code></td>
+</tr>
+<tr>
+<td><code>這裡面的環境不錯</code></td>
+<td>§9.10 <code>这里→這裡</code></td>
+</tr>
+<tr>
+<td><code>后里馬場很好玩</code></td>
+<td>§9.2 / §9.5 / §9.10 <code>后里</code></td>
+</tr>
+<tr>
+<td><code>于美人主持節目</code></td>
+<td>§9.5 / §9.10 <code>于美人</code></td>
+</tr>
+<tr>
+<td><code>韋斯咸對戰利物浦</code></td>
+<td>§9.7 <code>韋斯咸</code></td>
+</tr>
+<tr>
+<td><code>之后他去了十万里外的地方</code> → <code>之後他去了十萬里外的地方</code></td>
+<td>§9.2 <code>之后他去了</code> + §9.6 <code>十萬里</code></td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p>兩份檔案的實作邏輯本身不同：善解的 <code>tw_conv_guard.py</code> 執行的是對照台灣詞頻證據表 <code>tw-conv.tsv</code> 的雙向回程驗證（斷言 1 不變、斷言 2 簡化後回轉僅允許 18 組歧義字對）；Project Key 的 <code>tw_conv_guard.py</code> 則是從 <code>TSCharacters.txt</code> 扣除 Big5 可編碼字來分類簡繁，加上 9 字 <code>TW_POST_FIX</code> 後處理與上述例句自測。</p>
+</blockquote>
+<h3 id="4-其他命名與風格異同">4. 其他命名與風格異同</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>項目</th>
+<th>善解（BopoMola）</th>
+<th>Project Key</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python 工具檔名</td>
+<td><code>snake_case.py</code>（如 <code>tw_conv_guard.py</code>、<code>export_sjtl.py</code>）</td>
+<td><code>snake_case.py</code>（如 <code>tw_conv_guard.py</code>、<code>engine_pairs.py</code>）</td>
+</tr>
+<tr>
+<td>Shell／資料檔名</td>
+<td><code>kebab-case</code>（如 <code>fetch-models.sh</code>、<code>mixed-words.tsv</code>）</td>
+<td><code>kebab-case</code>（如 <code>fetch-models.sh</code>、<code>mixed-words.txt</code>、<code>models.sha256</code>）</td>
+</tr>
+<tr>
+<td>模型公開命名</td>
+<td>中文名 + 結構化代號（如 <code>會意 SJ-SR-10-31M</code>），分模型發行 tag</td>
+<td>固定檔名（<code>bigram.bin</code>、<code>chars.bin</code>、<code>sentence.bin</code>）配日期包（<code>models-2026-12-10</code>）</td>
+</tr>
+<tr>
+<td>引擎語言慣例</td>
+<td>Rust 標準慣例（<code>snake_case</code> 模組與函式、<code>SCREAMING_SNAKE_CASE</code> 常數）</td>
+<td>Google / McBopomofo C++ 慣例（<code>PascalCase</code> 類別、<code>kPascalCase</code> 常數、<code>camelCase_</code> 私有欄位、<code>PK_</code> 巨集）</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="模型成品詞庫與獨立性檢驗">模型成品、詞庫與獨立性檢驗</h2>
+<p>以下針對 Project Key 發行包 <code>models-2026-12-10</code> 的三份核心成品檔進行量化核對，確認雙方成品資料的獨立性。</p>
+<h3 id="1-來源辨識指紋檢驗bigrambin">1. 來源辨識指紋檢驗（<code>bigram.bin</code>）</h3>
+<p>善解發行之 <code>bigram.sjlm</code> 內嵌有用來辨識來源的指紋條目。實際解析 Project Key <code>bigram.bin</code>（<code>PKBG0001</code>，<code>122,613</code> 詞、<code>3,084,029</code> 組 bigram、<code>4,041,468</code> 組 trigram）並對照善解歷代已發行版本之全數來源辨識指紋條目，結果為 <strong>全部 <code>0</code> 命中</strong>。</p>
+<h3 id="2-神經模型權重獨立性檢驗sentencebin-vs-tinylmsjtl">2. 神經模型權重獨立性檢驗（<code>sentence.bin</code> vs <code>tinylm.sjtl</code>）</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>指標</th>
+<th>善解 <code>tinylm.sjtl</code></th>
+<th>Project Key <code>sentence.bin</code></th>
+<th>比對結果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>詞彙表大小 <code>V</code></td>
+<td><code>10,378</code>（<code>10,374</code> 字元）</td>
+<td><code>8,726</code>（<code>8,721</code> 字元）</td>
+<td>交集 <code>8,023</code> 字，Jaccard <code>0.725</code></td>
+</tr>
+<tr>
+<td>模型規格</td>
+<td><code>8L / 8H / d=512 / ctx=64</code></td>
+<td><code>8L / 8H / d=512 / ctx=64</code></td>
+<td>結構相同，檔案雜湊不同</td>
+</tr>
+<tr>
+<td>50 個共通字 embedding 餘弦相似度</td>
+<td>—</td>
+<td>—</td>
+<td>平均 <strong><code>-0.0186</code></strong>，最大絕對值 <strong><code>0.1173</code></strong>（趨近正交，證實為獨立訓練權重）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="3-詞庫重疊率檢驗datatxt">3. 詞庫重疊率檢驗（<code>data.txt</code>）</h3>
+<p>雙方皆以小麥注音 <code>mcbpmf-data.txt</code>（<code>175,794</code> 讀音詞對、<code>164,512</code> 不重複詞）為共同基底。將兩邊相對於小麥注音的新增條目拿來比對（Project Key <code>data.txt</code> 總計 <code>375,120</code> 讀音詞對，較小麥淨增 <code>199,381</code> 讀音詞對、<code>173,532</code> 詞），結果如下：</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>善解詞表（排除小麥既有詞後）</th>
+<th>讀音詞對命中數／總數</th>
+<th>讀音詞對命中率</th>
+<th>詞形命中率</th>
+<th>來源判讀</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>names-manual</code>（人工補充人名）</td>
+<td><code>0 / 2</code></td>
+<td><code>0.0%</code></td>
+<td><code>0.0%</code></td>
+<td>無重疊</td>
+</tr>
+<tr>
+<td><code>sandhi-add</code>（變調讀音補充）</td>
+<td><code>0 / 3,021</code></td>
+<td><code>0.0%</code></td>
+<td>—</td>
+<td>無重疊（詞形皆已存在於小麥基底，Project Key 採解碼期動態變調）</td>
+</tr>
+<tr>
+<td><code>pack-meme</code>（迷因詞包）</td>
+<td><code>1 / 156</code></td>
+<td><code>0.6%</code></td>
+<td><code>0.7%</code></td>
+<td>幾乎無重疊</td>
+</tr>
+<tr>
+<td><code>pack-quotes</code>（名言詞包）</td>
+<td><code>2 / 311</code></td>
+<td><code>0.6%</code></td>
+<td><code>0.7%</code></td>
+<td>幾乎無重疊</td>
+</tr>
+<tr>
+<td><code>pack-medical</code>（醫學詞包）</td>
+<td><code>14 / 1,222</code></td>
+<td><code>1.1%</code></td>
+<td><code>1.1%</code></td>
+<td>極低重疊</td>
+</tr>
+<tr>
+<td><code>pack-beauty</code>（美妝詞包）</td>
+<td><code>11 / 539</code></td>
+<td><code>2.0%</code></td>
+<td><code>2.0%</code></td>
+<td>極低重疊</td>
+</tr>
+<tr>
+<td><code>names-add</code>（自動人名表）</td>
+<td><code>277 / 8,554</code></td>
+<td><code>3.2%</code></td>
+<td><code>3.3%</code></td>
+<td>低重疊</td>
+</tr>
+<tr>
+<td><code>slang-add</code>（口語流行詞）</td>
+<td><code>58 / 1,500</code></td>
+<td><code>3.9%</code></td>
+<td><code>3.9%</code></td>
+<td>低重疊</td>
+</tr>
+<tr>
+<td><code>names-stores</code>（品牌店名）</td>
+<td><code>16 / 243</code></td>
+<td><code>6.6%</code></td>
+<td><code>6.6%</code></td>
+<td>常見公開品牌</td>
+</tr>
+<tr>
+<td><code>overlay-add</code>（自動擴充主詞表）</td>
+<td><code>32,523 / 383,205</code></td>
+<td><code>8.5%</code></td>
+<td><code>8.8%</code></td>
+<td>雙方共同上游（libchewing、教育部辭典、維基標題）</td>
+</tr>
+<tr>
+<td><code>pack-it</code>（資訊詞包）</td>
+<td><code>155 / 1,021</code></td>
+<td><code>15.2%</code></td>
+<td><code>15.5%</code></td>
+<td>常見 IT 詞彙與維基 CGroup</td>
+</tr>
+<tr>
+<td><code>overlay-manual</code>（人工擴充主詞）</td>
+<td><code>22 / 127</code></td>
+<td><code>17.3%</code></td>
+<td><code>21.8%</code></td>
+<td>高頻台灣日常詞</td>
+</tr>
+<tr>
+<td><code>pack-acg</code>（ACG 詞包）</td>
+<td><code>10,497 / 45,016</code></td>
+<td><code>23.3%</code></td>
+<td><code>24.1%</code></td>
+<td>雙方共同抓取維基 CGroup 與 Wikidata 角色名</td>
+</tr>
+<tr>
+<td><code>names-creators</code>（創作者名單）</td>
+<td><code>61 / 230</code></td>
+<td><code>26.5%</code></td>
+<td><code>27.4%</code></td>
+<td>雙方共同抓取 Wikidata 台灣公眾人物</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="技術互補與共同訓練空間">技術互補與共同訓練空間</h2>
+<p>從上面的逐項對照可以看到，善解與 Project Key 在繁體中文輸入法的工程難題上各自累積了互補的解法，同時也正在重複投入相當可觀的資料清理與模型訓練成本：</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>層面</th>
+<th>善解（BopoMola）已累積強項</th>
+<th>Project Key 已累積強項</th>
+<th>共同協作可帶來的效益</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>統計與詞庫層</td>
+<td>期望計數、Brown 詞類、Kneser-Ney 延續表、雙語域 trigram、領域詞包與證據驅動 <code>tw-conv</code> 轉換表</td>
+<td>獨立字元 trigram <code>chars.bin</code>、線上個人化字元混合 <code>PersonalModel</code>、<code>UserChoices</code></td>
+<td>互相驗證統計層與字元層在不同語域的邊際增益</td>
+</tr>
+<tr>
+<td>神經重排與後處理</td>
+<td>嚴格的跨平台延遲／記憶體閘門、公開評測協定與雙語域融合調參</td>
+<td>多點錯誤合併（<code>kSentenceJoins</code>）、模型提詞補救（<code>kSentenceProposalRounds</code>）、雙模型蒸餾與 <code>Gemma 4 E4B</code> 候選打分微調</td>
+<td>結合雙方後處理與蒸餾／微調策略，進一步壓低長句選字錯誤率</td>
+</tr>
+<tr>
+<td>語料清洗與基礎模型訓練</td>
+<td>兩邊都在清洗高度重疊的台灣公開語料、維護繁體轉換防護、各自投入 GPU 算力從頭訓練同尺碼 <code>8L / 512d / ctx=64</code> 模型</td>
+<td>同樣在維護簡繁轉換防護、擴充台灣公開語料與口語模板、訓練同尺碼 <code>8L / 512d / ctx=64</code> 模型</td>
+<td><strong>集中算力與人力共訓基礎語言模型、共享公開語料清理標準與盲測基準</strong>，避免重複燒算力，讓繁體中文輸入法社群一起往前走</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="技術判讀與邊界說明">技術判讀與邊界說明</h2>
+<p>綜合上述可驗證事實，將兩套專案的技術關係分為三個層次作結：</p>
+<ol type="1">
+<li><strong>成品與程式碼層（確認獨立）</strong>：Project Key 的二進位模型、詞庫資料與核心 C++ 程式均非自善解複製或重構。其核心架構延伸自小麥注音，模型權重與詞庫皆有獨立的訓練管線與來源記錄，指紋比對亦為零命中。</li>
+<li><strong>規格與設計層（高度參考公開方案並以自身架構重寫）</strong>：從 2026 年 11 月初開案時的魔數命名模板與三檔神經模型尺碼，到 <code>2026-12-02</code> 與 <code>2026-12-07</code> 兩波提交中出現的 <code>tw_conv_guard.py</code>（含 13 句繁體保護＋其中的 1 句簡體轉換、與善解規格文件逐條對應的例句）、善解提交 4 天後（約 95 小時）出現的 Mach purgeable FP32 slab、<code>tau</code>/<code>delta</code> 重排閘門、64 字詞重現加分、62 字跨標點前文、三聲變調、中英混合詞、精確 McNemar 統計檢定與高度重疊的公開語料清單，顯示善解公開的規格文件與研究經驗對 Project Key 的設計演進提供了明確參考，並由其以自身的 C++ 與 Python 程式碼重新實作。</li>
+<li><strong>本報告範圍邊界</strong>：本報告僅就技術設計、實作結構、時間序列與成品檢驗結果進行客觀紀錄，不涉入任何授權解釋或法律定性。其中 Project Key 全部引用提交與模型包、以及善解自 <code>2026-11-09</code> 起之 <code>BopoMola</code> 提交與發行檔皆可於公開倉庫直接重現核對；善解 <code>2026-10-03</code>～<code>11-08</code> 早期公開開發期間之提交紀錄（表內標註 <code>※</code>）則取自現已轉私存檔之 <code>shanjie-legacy</code> 倉庫，其成果均已包含於 <code>2026-11-09</code> 公開之 <code>BopoMola</code> 初始版本中。</li>
+</ol>
+
+</main>
+<footer class="site-foot"><div class="in">
+  <div class="footer-grid">
+    <nav class="footer-col" aria-labelledby="foot-use">
+      <p class="footer-heading" id="foot-use">開始使用</p>
+      <ul class="footer-list">
+        <li><a href="/">首頁</a></li>
+        <li><a href="/try">線上試打</a></li>
+        <li><a href="/install">安裝</a></li>
+        <li><a href="/start">新手教學</a></li>
+        <li><a href="/guide">使用說明</a></li>
+        <li><a href="/faq">常見問題</a></li>
+      </ul>
+    </nav>
+    <nav class="footer-col" aria-labelledby="foot-tech">
+      <p class="footer-heading" id="foot-tech">原理與數據</p>
+      <ul class="footer-list">
+        <li><a href="/how">怎麼選字</a></li>
+        <li><a href="/benchmark">基準測試</a></li>
+        <li><a href="/kpi">每版 KPI</a></li>
+        <li><a href="/paper">論文</a></li>
+        <li><a href="/updates">更新紀錄</a></li>
+        <li><a href="/roadmap">路線圖</a></li>
+      </ul>
+    </nav>
+    <nav class="footer-col" aria-labelledby="foot-about">
+      <p class="footer-heading" id="foot-about">專案與支援</p>
+      <ul class="footer-list">
+        <li><a href="/privacy">隱私與資料</a></li>
+        <li><a href="/licenses">開源與授權</a></li>
+        <li><a href="https://github.com/Nanako0129/BopoMola">GitHub</a></li>
+        <li><a href="https://github.com/Nanako0129/BopoMola/releases/latest">Releases 下載</a></li>
+        <li><a href="https://www.patreon.com/cw/Nanako0129/membership">Patreon 支持</a></li>
+      </ul>
+    </nav>
+  </div>
+  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-10">2026-12-10</time></span></span></div>
+</div></footer>
+</body>
+</html>
