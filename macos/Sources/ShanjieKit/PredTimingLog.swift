@@ -26,7 +26,7 @@ public final class MemoryPredictionAsyncStore: PredictionAsyncStore {
     }
 }
 
-/// docs/spec/macos-shell.md §14.4: the timing log of the prediction row, for the measurement of key to row (docs/contracts/pred-latency-2.md §2). Off unless
+/// docs/spec/macos-shell.md §14.4: the timing log of the prediction row, for the measurement of key to row (contract pred-latency-2 §2). Off unless
 /// the diagnostic preference switches it on. Every field is a number or one of a closed set of words (`mode`, `drawn`, `hidden`, `timeout`, `flicker`): no typed
 /// text, no candidate, no bundle ID. A key's sequence number counts the keys the shell sent to the core since the log was made.
 ///
