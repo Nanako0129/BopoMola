@@ -5,7 +5,7 @@ format to them directly. Checks: a normal key path (hk4g4 Enter commits 測試);
 dropped without an answer and the engine stays up; a frame begun and not finished within 1 s is dropped; the 17th connection
 is closed at once; a missing Hello is dropped after 1 s; NotReady while the models load; SetApp chat vs formal changes the
 output; learning is written with allow_learning and not without, and a Pick or SetAscii with allow_learning false is not
-learned after keys that allowed it (standard, 小鶴雙拼 Layout=2, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
+learned after keys that allowed it (standard, 雙拼 Layout=2 微軟雙拼預設, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
 sandboxed peers are closed (bwrap with /.flatpak-info, systemd-run scopes app-flatpak-* and snap.*, else SKIP with the
 reason) while a plain bwrap peer is served; the engine's stderr holds no typed text.
 
@@ -449,8 +449,8 @@ def revision3_flags(e, data):
         skip("control: SetAscii{allow_learning=true} keeps the pick", "the learning store opens on Linux only")
     t.s.close()
 
-    # Layouts whose click commits at once: 小鶴雙拼 你好 (nihc) and 漢語拼音 誓言 (shiyan).
-    for layout, name, letters in [(2, "flypy", "nihc"), (3, "pinyin", "shiyan")]:
+    # Layouts whose click commits at once: 雙拼（微軟雙拼預設）你好 (nihk) and 漢語拼音 誓言 (shiyan).
+    for layout, name, letters in [(2, "flypy", "nihk"), (3, "pinyin", "shiyan")]:
         d = os.path.join(TMP, f"data-{name}")
         os.makedirs(d)
         le = Engine(name, d, settings=f"Layout={layout}\nShiftToggle=1\n")
