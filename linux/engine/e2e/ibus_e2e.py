@@ -12,6 +12,9 @@ Checks, in order:
   hot-reloaded within 4 s (candidate orientation, Shift+, output) and learning still writes the same learning.tsv after a
   rebuild (pack change); after kill -KILL of the worker a new one appears within 3 s and typing works again within 15 s; the
   5th kill within 60 s ends the supervisor.
+With --installed (run by e2e-installed.sh on the installed packages, LINUX-C9a §2.4 item 4): one private daemon, a release
+build, no second daemon and no DAEMON_PID; only hk4g4 + Enter commits 測試, then the learning base the engine opened at load sits in
+this account's XDG_DATA_HOME (bopomola/ 0700 and engine.lock 0600, owned by this account). Nothing is picked, so nothing is learned.
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Typed text appears only in this test's own output (fixed public
 strings), never from the engine. Signals go only to the worker PIDs this test read from the supervisor's children.
 """
@@ -282,6 +285,26 @@ def second_engine():
 
 
 
+def installed():
+    """The installed-package check (--installed): the C1 commit and where the engine keeps its per-user files."""
+    c = Client("bopomola-e2e-installed")
+    if not c.wait_ready(90):
+        print("FAIL engine never handled a key within 90 s")
+        return 1
+    c.type(HK4G4)
+    c.press("Return")
+    check("hk4g4 Enter commits 測試", c.commits == ["測試"], repr(c.commits))
+    c.press("Escape")
+    c.commits.clear()
+    # The engine takes the learning lock at load (learnlock.rs), before it handles any key: the base exists by now.
+    owner = [os.stat(p).st_uid for p in (DATA, LOCK_FILE)] if os.path.exists(LOCK_FILE) else None
+    check("the engine's per-user files are bopomola/ 0700 and engine.lock 0600 in XDG_DATA_HOME, owned by this account",
+          owner == [os.getuid()] * 2 and (mode(DATA), mode(LOCK_FILE)) == (0o700, 0o600),
+          repr((DATA, owner, oct(mode(DATA)) if os.path.isdir(DATA) else None)))
+    print(f"RESULT {'PASS' if failures == 0 else 'FAIL'} failures={failures}")
+    return 0 if failures == 0 else 1
+
+
 def ibus_version():
     """The installed IBus version. The typelib has no get_*_version functions (AttributeError on ubuntu-24.04 CI), so try the
     MAJOR_VERSION/MINOR_VERSION/MICRO_VERSION constants of ibusversion.h, else parse `/usr/bin/ibus version` ("IBus 1.5.29")."""
@@ -299,6 +322,8 @@ def main():
     IBus.init()
     if "--second" in sys.argv:
         return second_engine()
+    if "--installed" in sys.argv:
+        return installed()
     version = ibus_version()
     print("IBus %d.%d.%d" % version, flush=True)
     check("IBus purpose and hint numbers match privacy.rs",
