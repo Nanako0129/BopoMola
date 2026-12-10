@@ -6,17 +6,21 @@
 //! the object's privacy gate at that moment (`privacy`, LINUX-C2S §2.1); learning opens under the cross-session lock (`learnlock`,
 //! §2.2); the settings file is watched and hot-reloaded (§2.3). A worker the supervisor restarted retries re-selecting the engine
 //! for up to 5 s until ibus-daemon creates an engine object again (§2.4 item 1, `SET_GLOBAL_ENGINE_ON_RESTART`), logging one
-//! token line per round to stderr and the journal. R2: no typed text, candidate or key reaches stderr, a log or an error.
+//! token line per round to stderr and the journal. The restart diagnostics (`restartlog`, LINUX-C2S-HEAL step 0) write a `ready`
+//! line, and in a restarted worker per-object `first=` lines and one `keys` line, through the same path. R2: no typed text,
+//! candidate or key reaches stderr, a log or an error.
 
 use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
 use bopomola_engine::privacy::Gate;
+use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
 use bopomola_engine::watchdog::{self, Busy};
 use bopomola_engine::{config, ibus_types as t, keys};
 use shanjie_win_proto::{Key, Out};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, Value};
@@ -45,6 +49,10 @@ const SET_GLOBAL_ENGINE_ON_RESTART: bool = true;
 const RESELECT_CALL_TIMEOUT: Duration = Duration::from_secs(1);
 /// Set by the Factory's first successful `CreateEngine`: the daemon has a live engine object of this worker.
 static CREATED: AtomicBool = AtomicBool::new(false);
+/// When the worker joined the bus (set right after it did); the reselection, the restart diagnostics and their `ms=` count from it.
+static JOINED: OnceLock<Instant> = OnceLock::new();
+/// The restart diagnostics (LINUX-C2S-HEAL step 0, `restartlog`); `run` sets whether this worker was restarted before joining.
+static DIAG: Mutex<Diag> = Mutex::new(Diag::new(false));
 /// journald's native socket; fixed, never from the environment (ibus-daemon starts components with stderr on /dev/null).
 #[cfg(target_os = "linux")]
 const JOURNAL_SOCKET: &str = "/run/systemd/journal/socket";
@@ -69,8 +77,9 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3).
-fn load_and_install() {
+/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3); then writes
+/// the `ready` line (LINUX-C2S-HEAL step 0), on the first start too.
+fn load_and_install(restarted: bool) {
     // Mac rules with the McBopomofo punctuation layout unless the file says otherwise; `engine::load_with_settings` adds the
     // Linux punctuation table (the Windows one).
     let (s, stamp) = config::load();
@@ -88,6 +97,8 @@ fn load_and_install() {
     let shared = unsafe { engine::share(e) };
     let learning = open_learning(e);
     engine::install_with_learning(e, &s, learning);
+    // Keys stop being NotReady here. 0 ms when the models were ready before the worker joined the bus.
+    record(rl::ready_line(JOINED.get().map_or(0, |j| j.elapsed().as_millis()), restarted));
     if let Some(path) = config::path() {
         let _ = std::thread::Builder::new().spawn(move || {
             crate::guard::run((), || {
@@ -173,6 +184,28 @@ fn record(line: String) {
     }
 }
 
+fn since_joined() -> Duration {
+    JOINED.get().map_or(Duration::ZERO, Instant::elapsed)
+}
+
+/// The object's line for the first `kind` (restarted worker, first 30 s, first 8 objects only; `restartlog`).
+fn note_first(obj: u64, kind: First) {
+    let line = rl::lock(&DIAG).first(obj, kind, since_joined());
+    if let Some(l) = line {
+        record(l);
+    }
+}
+
+/// The diagnostics' reading of the core's answer to a key.
+fn answered(a: &Answer) -> Answered {
+    match a {
+        Answer::NotReady => Answered::NotReady,
+        Answer::Busy => Answered::Busy,
+        Answer::Out(o) if o.handled => Answered::Handled,
+        Answer::Out(_) => Answered::Unhandled,
+    }
+}
+
 /// The retried reselection (`SET_GLOBAL_ENGINE_ON_RESTART`), timed from `joined`.
 fn reselect_after_restart(conn: &zbus::blocking::Connection, joined: Instant) {
     t::reselect_rounds(
@@ -197,8 +230,9 @@ pub fn run(restarted: bool) -> i32 {
         return 3;
     };
     watchdog::spawn();
+    *rl::lock(&DIAG) = Diag::new(restarted);
     // Models load off the bus thread: until `engine::ready()`, keys pass through to the app (the host's NotReady).
-    std::thread::spawn(load_and_install);
+    std::thread::spawn(move || load_and_install(restarted));
     let conn = zbus::blocking::connection::Builder::address(addr.as_str())
         .and_then(|b| b.serve_at(FACTORY_PATH, Factory))
         .and_then(|b| b.name(BUS_NAME))
@@ -210,10 +244,22 @@ pub fn run(restarted: bool) -> i32 {
             return 4;
         }
     };
+    let joined = *JOINED.get_or_init(Instant::now);
     if SET_GLOBAL_ENGINE_ON_RESTART && restarted {
-        let joined = Instant::now();
         let c = conn.clone();
         let _ = std::thread::Builder::new().spawn(move || crate::guard::run((), || reselect_after_restart(&c, joined)));
+    }
+    if restarted {
+        // The `keys` line, once, when the 30 s window ends.
+        let _ = std::thread::Builder::new().spawn(move || {
+            crate::guard::run((), || {
+                std::thread::sleep(rl::WINDOW.saturating_sub(joined.elapsed()));
+                let line = rl::lock(&DIAG).keys_line();
+                if let Some(l) = line {
+                    record(l);
+                }
+            })
+        });
     }
     // The stream ends when the bus connection closes (ibus-daemon exited or restarted): the worker exits 0, the supervisor goes
     // with it, and a restarted daemon starts a new one from the component's <exec>.
@@ -310,6 +356,27 @@ impl Engine {
         let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
     }
 
+    /// One key into `engine::key_with_context_and_auth`, past the password/PIN gate and `key` (`None`: not for the core), with
+    /// its learning authority sampled at the call; noted for the restart diagnostics (`restartlog::send_key`). `None`: the key
+    /// goes to the app and the core was not called.
+    fn send_key(&mut self, key: impl FnOnce() -> Option<Key>) -> Option<Answer> {
+        let owner = self.owner;
+        let passthrough = self.gate.passthrough();
+        rl::send_key(
+            &DIAG,
+            owner.ctx,
+            since_joined(),
+            passthrough,
+            key,
+            |k| {
+                let auth = self.auth();
+                engine::key_with_context_and_auth(owner, k, policy(), &[], auth)
+            },
+            answered,
+            record,
+        )
+    }
+
     async fn answer(&mut self, em: &SignalEmitter<'_>, a: Answer) -> bool {
         match a {
             Answer::Out(o) => {
@@ -330,16 +397,13 @@ impl Engine {
 impl Engine {
     async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
         let _busy = Busy::enter();
-        // PasswordOrPin: every key goes to the app untouched; the core never sees it.
-        if self.gate.passthrough() {
-            return false;
+        // PasswordOrPin: every key goes to the app untouched; the core never sees it, and neither do the diagnostics. Nor do
+        // keys map_key drops (releases, Alt, keys off the table).
+        let window_open = self.window_open;
+        match self.send_key(|| keys::map_key(keyval, keycode, state, window_open)) {
+            Some(a) => self.answer(&em, a).await,
+            None => false,
         }
-        let Some(k) = keys::map_key(keyval, keycode, state, self.window_open) else {
-            return false;
-        };
-        let auth = self.auth();
-        let a = engine::key_with_context_and_auth(self.owner, k, policy(), &[], auth);
-        self.answer(&em, a).await
     }
 
     async fn candidate_clicked(&mut self, index: u32, _button: u32, _state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
@@ -349,10 +413,18 @@ impl Engine {
         }
         let auth = self.auth();
         let a = engine::pick_with_auth(self.owner, index, auth);
+        // Not a key: no first=key line; only NotReady and Busy are counted.
+        let noted = match &a {
+            Answer::NotReady | Answer::Busy => answered(&a),
+            Answer::Out(_) => Answered::Handled,
+        };
+        rl::lock(&DIAG).answered(noted, since_joined());
         let _ = self.answer(&em, a).await;
     }
 
-    async fn focus_in(&mut self) {}
+    async fn focus_in(&mut self) {
+        note_first(self.owner.ctx, First::FocusIn);
+    }
     async fn focus_out(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
         // IBus commits the shown preedit itself (PREEDIT_COMMIT); the engine only clears its state.
@@ -362,7 +434,8 @@ impl Engine {
         self.window_open = false;
         let _ = Engine::hide_lookup_table(&em).await;
     }
-    /// Called instead of `FocusIn` only when `FocusId` is true (never in this slice). `client` is not read.
+    /// Called instead of `FocusIn` only when `FocusId` is true (never in this slice). `client` is not read. Counts as `FocusIn`
+    /// for the restart diagnostics.
     async fn focus_in_id(&mut self, _object_path: &str, _client: &str) {
         self.focus_in().await;
     }
@@ -374,7 +447,9 @@ impl Engine {
         // Clear any shown preedit immediately (PREEDIT_COMMIT only covers focus_out, not Reset).
         self.drop_composition(&em).await;
     }
-    async fn enable(&mut self) {}
+    async fn enable(&mut self) {
+        note_first(self.owner.ctx, First::Enable);
+    }
     async fn disable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         self.focus_out(em).await;
     }
@@ -386,19 +461,18 @@ impl Engine {
     async fn page_down(&mut self) {}
     async fn cursor_up(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
-        if self.window_open && !self.gate.passthrough() {
-            let kind = if self.window_vertical { keys::KIND_UP } else { keys::KIND_LEFT };
-            let auth = self.auth();
-            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], auth);
+        // Only with the candidate window open, and never under PasswordOrPin (`send_key`).
+        let kind = if self.window_vertical { keys::KIND_UP } else { keys::KIND_LEFT };
+        let open = self.window_open;
+        if let Some(a) = self.send_key(|| open.then_some(Key { kind, ch: 0, modifiers: 0 })) {
             let _ = self.answer(&em, a).await;
         }
     }
     async fn cursor_down(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
-        if self.window_open && !self.gate.passthrough() {
-            let kind = if self.window_vertical { keys::KIND_DOWN } else { keys::KIND_RIGHT };
-            let auth = self.auth();
-            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], auth);
+        let kind = if self.window_vertical { keys::KIND_DOWN } else { keys::KIND_RIGHT };
+        let open = self.window_open;
+        if let Some(a) = self.send_key(|| open.then_some(Key { kind, ch: 0, modifiers: 0 })) {
             let _ = self.answer(&em, a).await;
         }
     }
