@@ -21,6 +21,7 @@ pub const VAL_PROFILE_MODE: &str = "ProfileMode";
 pub const SUBKEY_APP_PROFILES: &str = "AppProfiles";
 
 // Candidates page
+pub const VAL_CANDIDATE_FORWARD: &str = "CandidateForward";
 pub const VAL_PREDICTION: &str = "Prediction";
 pub const VAL_BROWSER_FIRST_SYLLABLE: &str = "BrowserFirstSyllable";
 pub const VAL_ABBREVIATION: &str = "Abbreviation";
@@ -137,6 +138,7 @@ pub struct Settings {
     pub app_profiles: BTreeMap<String, u8>,
 
     // Candidates
+    pub candidate_forward: bool,
     pub prediction: bool,
     pub browser_first_syllable: bool,
     pub abbreviation: bool,
@@ -183,6 +185,7 @@ impl Default for Settings {
             half_punct_mask: HALF_PUNCT_DEFAULT_MASK,
             profile_mode: 0,
             app_profiles: BTreeMap::new(),
+            candidate_forward: false,
             prediction: true,
             browser_first_syllable: false,
             abbreviation: false,
@@ -277,6 +280,7 @@ impl Settings {
             half_punct_mask: clamp_half_punct_mask(get(VAL_HALF_PUNCT_MASK)),
             profile_mode: clamp_enum(get(VAL_PROFILE_MODE), 2, def.profile_mode),
             app_profiles,
+            candidate_forward: clamp_bool(get(VAL_CANDIDATE_FORWARD), def.candidate_forward),
             prediction: clamp_bool(get(VAL_PREDICTION), def.prediction),
             browser_first_syllable: clamp_bool(get(VAL_BROWSER_FIRST_SYLLABLE), def.browser_first_syllable),
             abbreviation: clamp_bool(get(VAL_ABBREVIATION), def.abbreviation),
@@ -392,6 +396,7 @@ mod tests {
         assert_eq!(s.half_punct_mask, 0x0060_99FF);
         assert_eq!(s.profile_mode, 0);
         assert!(s.app_profiles.is_empty());
+        assert!(!s.candidate_forward);
         assert!(s.prediction);
         assert!(!s.browser_first_syllable);
         assert!(!s.abbreviation);
@@ -423,6 +428,7 @@ mod tests {
         m.insert(VAL_HALF_PUNCT, 2);
         m.insert(VAL_HALF_PUNCT_MASK, 0xFFFF_FFFF);
         m.insert(VAL_PROFILE_MODE, 3);
+        m.insert(VAL_CANDIDATE_FORWARD, 2);
         m.insert(VAL_PREDICTION, 2);
         m.insert(VAL_SHIFT_TOGGLE, 2);
         m.insert(VAL_SHIFT_SIDE, 3);
@@ -442,6 +448,7 @@ mod tests {
         assert_eq!(s.half_punct, def.half_punct);
         assert_eq!(s.half_punct_mask, HALF_PUNCT_ALL_MASK);
         assert_eq!(s.profile_mode, def.profile_mode);
+        assert_eq!(s.candidate_forward, def.candidate_forward);
         assert_eq!(s.prediction, def.prediction);
         assert_eq!(s.shift_toggle, def.shift_toggle);
         assert_eq!(s.shift_side, def.shift_side);
@@ -536,5 +543,24 @@ mod tests {
         let mut s_oob = Settings::default();
         s_oob.shift_side = 9;
         assert_eq!(s_oob.to_client_config(1, 0, 0).shift_side, 2);
+    }
+
+    #[test]
+    fn candidate_forward_parses_clamps_and_does_not_affect_client_config() {
+        let def = Settings::default();
+        assert!(!def.candidate_forward);
+
+        // None -> false
+        let s_none = Settings::from_lookup(|_| None, std::iter::empty());
+        assert!(!s_none.candidate_forward);
+
+        // Some(0) -> false, Some(1) -> true, Some(2) -> false (clamps to default)
+        for (raw, want) in [(0u32, false), (1, true), (2, false)] {
+            let mut m = HashMap::new();
+            m.insert(VAL_CANDIDATE_FORWARD, raw);
+            let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+            assert_eq!(s.candidate_forward, want, "raw={raw}");
+            assert!(!s.affects_client_config(&def));
+        }
     }
 }
