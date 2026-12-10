@@ -176,6 +176,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bopomola-fcitx5-client"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "shanjie-win-proto",
+]
+
+[[package]]
 name = "bopomola-settings-file"
 version = "0.0.0"
 dependencies = [

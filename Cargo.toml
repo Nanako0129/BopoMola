@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "cli", "linux/engine", "linux/settings-file", "windows/proto", "windows/host", "windows/tip", "windows/settings", "windows/installer-ca", "windows/setup-ui", "windows/maintain", "windows/setup"]
+members = ["core", "cli", "linux/engine", "linux/fcitx5-client", "linux/settings-file", "windows/proto", "windows/host", "windows/tip", "windows/settings", "windows/installer-ca", "windows/setup-ui", "windows/maintain", "windows/setup"]
 # linux/settings (gtk4-rs, libadwaita) has its own Cargo.lock and builds only on Linux (LINUX-C7 §2.1): not a member, so
 # `cargo test` here never needs GTK.
 exclude = ["linux/settings"]

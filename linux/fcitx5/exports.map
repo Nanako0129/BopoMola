@@ -1,0 +1,7 @@
+/* The addon's only dynamic export is fcitx's factory entry (docs/spec/linux.md §7.1). `local: *` also hides what
+   -fvisibility=hidden and --exclude-libs cannot: libstdc++ template instances emitted here (namespace std has default
+   visibility), _init/_fini and the linker's _edata/_end/__bss_start. CI checks the exact set with nm -D. */
+{
+  global: fcitx_addon_factory_instance;
+  local: *;
+};

@@ -9,13 +9,28 @@ pub use bopomola_settings_file::read_hardened;
 pub use bopomola_settings_file::{path, Refused, FILE_MAX, LINE_MAX};
 use shanjie_win_proto::settings::Settings;
 
+fn parse_with_prediction_ui(text: &str, prediction_ui: bool) -> Settings {
+    let mut s = bopomola_settings_file::parse(text);
+    // ponytail: the prediction row (Tab, LINUX-C2) has no UI on IBus yet; with prediction on, Tab would enter a row nobody sees
+    // and Down would list its items first. Forced off there, whatever the file says; the fcitx5 addon draws the row (LINUX-C5
+    // §2.2 item 6), so `--socket` turns the file's value back on with `prediction_has_ui`.
+    if !prediction_ui {
+        s.prediction = false;
+    }
+    s
+}
+
 /// Settings from the file's text (`bopomola_settings_file::parse`), with the engine's override on top.
 pub fn parse(text: &str) -> Settings {
-    let mut s = bopomola_settings_file::parse(text);
-    // ponytail: the prediction row (Tab, LINUX-C2) has no UI yet; with prediction on, Tab would enter a row nobody sees and
-    // Down would list its items first. Forced off until that slice, whatever the file says.
-    s.prediction = false;
-    s
+    parse_with_prediction_ui(text, PREDICTION_UI.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+static PREDICTION_UI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process's entry draws the passive prediction row (`--socket`, the fcitx5 addon): `parse` keeps the file's `Prediction`.
+/// Called once, before the first `load`.
+pub fn prediction_has_ui() {
+    PREDICTION_UI.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The settings for this run and the stamp of the file that gave them (`None`: the defaults, nothing read). Startup only.
@@ -51,6 +66,15 @@ mod tests {
     fn junk_lines_are_ignored_and_prediction_stays_off() {
         let s = parse("garbage\nKeyScheme=x\n=1\nUnknown=1\nPrediction=1\n");
         assert_eq!((s.key_scheme, s.prediction), (0, false));
+    }
+
+    #[test]
+    fn prediction_ui_keeps_file_prediction_without_mutating_global() {
+        // Mirrors `prediction_has_ui()` without toggling the process-wide atomic in parallel unit tests.
+        assert!(!parse_with_prediction_ui("Prediction=1\n", false).prediction);
+        assert!(parse_with_prediction_ui("Prediction=1\n", true).prediction);
+        assert!(parse_with_prediction_ui("", true).prediction);
+        assert!(!parse_with_prediction_ui("Prediction=0\n", true).prediction);
     }
 
     #[test]

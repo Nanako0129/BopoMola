@@ -1075,7 +1075,7 @@ fn proto_5_config_and_stubs_work_over_pipe() {
         }
         _ => fail("GetConfig did not return Config"),
     }
-    for req in [ClientMsg::Pick { ctx: 1, index: 0 }, ClientMsg::SetAscii { ctx: 1, on: true }, ClientMsg::Page { ctx: 1, delta: 1 }, ClientMsg::Page { ctx: 1, delta: -1 }] {
+    for req in [ClientMsg::Pick { ctx: 1, index: 0, allow_learning: true }, ClientMsg::SetAscii { ctx: 1, on: true, allow_learning: true }, ClientMsg::Page { ctx: 1, delta: 1 }, ClientMsg::Page { ctx: 1, delta: -1 }] {
         match c.call(&req) {
             ServerMsg::Out(o) => check(o.ran && !o.handled && proto::out_ok(&o), "pipe request returns valid non-handled Out"),
             _ => fail("pipe request did not return Out"),
@@ -1979,20 +1979,20 @@ fn prediction_row_tab_digit_esc_and_t_pick_over_pipe() {
     check(row_before_pick.candidate_selected == -1 && !row_before_pick.candidates.is_empty(), "passive row open before T_PICK");
 
     // Non-owner `Pick` touches nothing and returns `core_error: true, took_over: true, handled: false`.
-    match b.call(&ClientMsg::Pick { ctx, index: 0 }) {
+    match b.call(&ClientMsg::Pick { ctx, index: 0, allow_learning: true }) {
         ServerMsg::Out(o) => check(o.ran && o.core_error && o.took_over && !o.handled && proto::out_ok(&o), "non-owner T_PICK rejected without takeover"),
         _ => fail("non-owner T_PICK did not return Out"),
     }
 
     // Out-of-range `Pick(99)` returns `core_error: true, handled: false` without resetting composition.
-    match a.call(&ClientMsg::Pick { ctx, index: 99 }) {
+    match a.call(&ClientMsg::Pick { ctx, index: 99, allow_learning: true }) {
         ServerMsg::Out(o) => check(o.ran && o.core_error && !o.took_over && !o.handled && proto::out_ok(&o), "out-of-range T_PICK returns core_error, handled=false"),
         _ => fail("out-of-range T_PICK did not return Out"),
     }
 
     // Valid `Pick(0)` selects item 0 and invokes `pred_take`.
     let t_before = probe::PRED_TAKE_CALLS.load(Ordering::SeqCst);
-    match a.call(&ClientMsg::Pick { ctx, index: 0 }) {
+    match a.call(&ClientMsg::Pick { ctx, index: 0, allow_learning: true }) {
         ServerMsg::Out(o) => check(o.ran && !o.core_error && o.handled && !o.preedit.is_empty() && !o.pred_pending && o.candidates.is_empty() && proto::out_ok(&o), "valid T_PICK selects prediction"),
         _ => fail("valid T_PICK did not return Out"),
     }
@@ -2012,7 +2012,7 @@ fn prediction_row_tab_digit_esc_and_t_pick_over_pipe() {
         let pred_row = pipe_wait_pred_snapshot(&mut a, ctx, 0, last);
         check(!pred_row.candidates.is_empty() && pred_row.candidate_selected == -1, "pre-rerank prediction row delivered over pipe");
         let waits_before = probe::ENTER_WAITS.load(Ordering::SeqCst);
-        match a.call(&ClientMsg::Pick { ctx, index: 0 }) {
+        match a.call(&ClientMsg::Pick { ctx, index: 0, allow_learning: true }) {
             ServerMsg::Out(o) => check(o.ran && !o.core_error && o.handled && proto::out_ok(&o), "T_PICK succeeds without waiting for RR GATE"),
             _ => fail("T_PICK under RR GATE did not return Out"),
         }
@@ -2336,7 +2336,7 @@ fn t_page_four_geometries_isolation_and_no_reset_over_pipe() {
 
     // Dual-connection isolation: non-owner B sends T_PAGE and T_PICK with A's ctx -> fixed empty Out, A untouched!
     let expected_gen = engine::config_gen();
-    for msg in [ClientMsg::Page { ctx, delta: 1 }, ClientMsg::Page { ctx, delta: -1 }, ClientMsg::Pick { ctx, index: 0 }] {
+    for msg in [ClientMsg::Page { ctx, delta: 1 }, ClientMsg::Page { ctx, delta: -1 }, ClientMsg::Pick { ctx, index: 0, allow_learning: true }] {
         match b.call(&msg) {
             ServerMsg::Out(o) => check(
                 o.config_gen == expected_gen
@@ -2369,7 +2369,7 @@ fn t_page_four_geometries_isolation_and_no_reset_over_pipe() {
     check(!v3_prev.core_error && v3_prev.handled && v3_prev.candidate_columns == 3 && v3_prev.candidate_first == 0, "vertical 3x9 T_PAGE -1 -> first 0");
 
     // Out-of-range T_PICK(u32::MAX) while open returns core_error, handled=false and NEVER resets engine.
-    match a.call(&ClientMsg::Pick { ctx, index: u32::MAX }) {
+    match a.call(&ClientMsg::Pick { ctx, index: u32::MAX, allow_learning: true }) {
         ServerMsg::Out(o) => check(o.ran && o.core_error && !o.took_over && !o.handled, "T_PICK(u32::MAX) fails without resetting"),
         _ => fail("T_PICK(u32::MAX) did not return Out"),
     }
@@ -2734,6 +2734,66 @@ fn restricted_token_pipe_client_refused_clear_learning_and_learning_read() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// LINUX-C4C5 revision 3 (d): over the pipe, `Pick` and `SetAscii` with `allow_learning: false` narrow the host's write even
+/// when every key of the composition said `true`: the pick is not learned on the `true` Enter that commits it. Control: the
+/// same with `true` learns exactly when this process's token may write learning (`may_learn_write`; an elevated runner may not).
+#[test]
+fn pick_and_set_ascii_allow_learning_false_narrows_the_write() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    server_name();
+    quiet();
+    let me = token::process_facts().need("own token");
+    let can_write = crate::startup::may_learn_write(me.app_container.is_some(), me.restricted, me.elevated, me.integrity);
+
+    // `via_ascii`: the pick itself says `true` and the flag under test rides on a SetAscii on/off pair before Enter.
+    let run = |tag: &str, flag: bool, via_ascii: bool| -> bool {
+        let dir = std::env::temp_dir().join(format!("shanjie-r3-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _shared = install_test_engine_with_learning(&dir);
+        let mut c = Client::welcomed();
+        let ctx = 61;
+        let key = |c: &mut Client, k: Key| match c.call(&ClientMsg::Key { ctx, key: k, allow_learning: true, left_context: vec![] }) {
+            ServerMsg::Out(o) => {
+                check(o.ran && !o.core_error && proto::out_ok(&o), "a usable Out");
+                o
+            }
+            _ => fail("the host did not answer the key with an Out"),
+        };
+        for k in parse_keys("q / 6 c j i 3") {
+            key(&mut c, k);
+        }
+        let open = key(&mut c, kind(SPACE));
+        check(open.candidate_selected >= 0 && open.candidates.len() >= 2, "the candidate window opens with two or more choices");
+        let ServerMsg::Out(picked) = c.call(&ClientMsg::Pick { ctx, index: 1, allow_learning: flag || via_ascii }) else {
+            fail("the host did not answer the pick with an Out")
+        };
+        check(!picked.core_error && !picked.preedit.is_empty(), "the pick keeps the composition open");
+        if via_ascii {
+            for on in [true, false] {
+                let ServerMsg::Out(o) = c.call(&ClientMsg::SetAscii { ctx, on, allow_learning: flag || !on }) else {
+                    fail("the host did not answer SetAscii with an Out")
+                };
+                check(!o.core_error && !o.preedit.is_empty(), "SetAscii keeps the composition open");
+            }
+        }
+        let done = key(&mut c, kind(ENTER));
+        check(!done.commit.is_empty(), "Enter commits");
+        let settle_until = Instant::now() + Duration::from_secs(5);
+        while !engine::probe::idle() && Instant::now() < settle_until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let learned = dir.join("learning.tsv").exists();
+        drop(c);
+        restore_no_learning_test_engine();
+        let _ = std::fs::remove_dir_all(&dir);
+        learned
+    };
+    check(!run("pick-false", false, false), "Pick { allow_learning: false } is not learned on a `true` Enter");
+    check(!run("ascii-false", false, true), "SetAscii { allow_learning: false } drops the pending pick before a `true` Enter");
+    check(run("pick-true", true, false) == can_write, "control: Pick { allow_learning: true } learns when the token may write");
+    check(run("ascii-true", true, true) == can_write, "control: SetAscii { allow_learning: true } keeps the pick when the token may write");
+}
+
 /// WIN-W4 §3.1 (F4): during `catch_up()`'s 100 ms `SHARED` unlock window on a private Enter (`write: false`),
 /// another thread flipping `set_learning(1)` cannot cause the pending pick to be learned on commit because
 /// `key_with_auth` always re-applies `set_learning(auth.write)` AFTER `catch_up()` immediately before `send(e, k)`.
@@ -2921,7 +2981,7 @@ fn t_set_ascii_pipe_isolation_and_diag_hygiene() {
     check(!diag0.contains("event=ascii") && !diag0.contains("interrupted"), "Shift+letter writes zero ascii diag rows");
 
     // 2. Non-owner B sends T_SET_ASCII -> core_error=true, took_over=true, handled=false; A's run stays intact; no ascii diag recorded.
-    let ServerMsg::Out(b_denied) = b.call(&ClientMsg::SetAscii { ctx: 2, on: true }) else {
+    let ServerMsg::Out(b_denied) = b.call(&ClientMsg::SetAscii { ctx: 2, on: true, allow_learning: true }) else {
         fail("expected Out from SetAscii");
     };
     check(b_denied.ran && b_denied.core_error && b_denied.took_over && !b_denied.handled, "non-owner SetAscii returns non-destructive error");
@@ -2930,13 +2990,13 @@ fn t_set_ascii_pipe_isolation_and_diag_hygiene() {
     check(!diag1.contains("event=ascii"), "denied non-owner SetAscii writes no ascii diag");
 
     // 3. Owner A sends T_SET_ASCII(true) -> translated '!' enters preedit; T_SET_ASCII(false) closes run.
-    let ServerMsg::Out(a_on) = a.call(&ClientMsg::SetAscii { ctx: 1, on: true }) else {
+    let ServerMsg::Out(a_on) = a.call(&ClientMsg::SetAscii { ctx: 1, on: true, allow_learning: true }) else {
         fail("expected Out from owner SetAscii(true)");
     };
     check(a_on.handled && !a_on.core_error && !a_on.took_over && a_on.preedit == w("G"), "owner SetAscii(true) succeeds");
     let o_bang = a.key(1, '!');
     check(o_bang.preedit == w("G!"), "translated '!' enters preedit in ascii mode");
-    let ServerMsg::Out(a_off) = a.call(&ClientMsg::SetAscii { ctx: 1, on: false }) else {
+    let ServerMsg::Out(a_off) = a.call(&ClientMsg::SetAscii { ctx: 1, on: false, allow_learning: true }) else {
         fail("expected Out from owner SetAscii(false)");
     };
     check(!a_off.core_error && a_off.english_run_utf16_len == 0, "owner SetAscii(false) settles");
@@ -2948,7 +3008,7 @@ fn t_set_ascii_pipe_isolation_and_diag_hygiene() {
 
     // 4. DiagLog=0 suppresses ascii diag.
     diag::set_enabled(false);
-    let _ = a.call(&ClientMsg::SetAscii { ctx: 1, on: true });
+    let _ = a.call(&ClientMsg::SetAscii { ctx: 1, on: true, allow_learning: true });
     let (_, empty3, text3) = diag::export();
     check(empty3 && text3.is_empty(), "DiagLog=0 records nothing");
 
