@@ -85,6 +85,46 @@ CAND = "cand"                       # 醫學、法律手寫清單第四欄：候
 HEAD_FIELDS = ("tree_sha256", "input_sha256", "tool_commit")
 ASCII_ALNUM = re.compile(r"[A-Za-z0-9]")
 NON_HAN = re.compile(r"[^一-鿿]+")
+# The drug agency's licence names (source tfda) are cut on the Han range the core accepts (`learn::is_han`), so names holding a CJK
+# extension character (㗁, 𠯤, 𭺷) keep it instead of being split there (PACK-READING-GAPS §3.1). Other sources keep NON_HAN.
+HAN_WIDE_CLASS = "〇㐀-䶿一-鿿豈-﫿\U00020000-\U0002a6df\U0002a700-\U0002ebef\U00030000-\U0003134f\U0002f800-\U0002fa1f"
+NON_HAN_WIDE = re.compile(f"[^{HAN_WIDE_CLASS}]+")
+HAN_WIDE = re.compile(f"^[{HAN_WIDE_CLASS}]{{2,10}}$")
+TFDA_SPLIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "packs", "medical-tfda-split.tsv")
+SPLIT_PENDING = "待核"
+
+
+@functools.lru_cache(maxsize=None)
+def tfda_split_table(path=TFDA_SPLIT):
+    """The licence names' split writings (a character the data lacks written as two components) and their standard characters
+    (PACK-READING-GAPS §3.6), longest first. Returns ([(拆寫, 正字)], {拆寫 marked 待核}). A missing or malformed file stops the build."""
+    if not os.path.isfile(path):
+        sys.exit(f"{path} is missing: the tfda names' split writings are mapped through it")
+    pairs, pending = [], set()
+    with open(path, encoding="utf-8") as f:
+        for n, l in enumerate(f, 1):
+            l = l.rstrip("\n")
+            if not l.strip() or l.startswith("#"):
+                continue
+            cols = l.split("\t")
+            if len(cols) != 3 or not cols[0] or not cols[1] or not cols[2].strip():
+                sys.exit(f"{path}:{n}: want 拆寫<TAB>正字 or {SPLIT_PENDING}<TAB>依據")
+            if cols[1] == SPLIT_PENDING:
+                pending.add(cols[0])
+            else:
+                pairs.append((cols[0], cols[1]))
+    return sorted(pairs, key=lambda p: -len(p[0])), frozenset(pending)
+
+
+def map_tfda_split(s, table=None):
+    """A tfda string with its split writings replaced by the standard characters, longest first; a string holding a pending split
+    writing is returned whole (no half-replaced name)."""
+    pairs, pending = table or tfda_split_table()
+    if any(k in s for k in pending):
+        return s
+    for k, v in pairs:
+        s = s.replace(k, v)
+    return s
 
 
 def bsorted(items):
@@ -114,16 +154,27 @@ def read_candidates(paths, domain=False):
                 s, *rest = l.split("\t")
                 src = rest[0].strip() if rest and rest[0].strip() else default
                 st["lines"] += 1
-                if domain and src == "tfda":
-                    s = clean_drug_name(s)
+                tfda = domain and src == "tfda"
+                if tfda:
+                    t = map_tfda_split(s)
+                    st["tfda_split_mapped"] += t != s
+                    if t != s:                                   # per group, in the order map_tfda_split applies them (medical.json, §3.6)
+                        u = s
+                        for k, v in tfda_split_table()[0]:
+                            if k in u:
+                                st[f"tfda_split:{k}"] += 1
+                                u = u.replace(k, v)
+                    elif any(k in s for k in tfda_split_table()[1]):
+                        st["tfda_split_pending_whole"] += 1
+                    s = clean_drug_name(t)
                 s = unicodedata.normalize("NFKC", s)            # 全形英數、康熙部首、相容表意字都先正規化，再判斷與切段
                 if domain:
                     s = strip_brackets(s)
                 if ASCII_ALNUM.search(s):
                     st["dropped_ascii"] += 1
                     continue
-                for piece in (x for x in NON_HAN.split(s) if x):
-                    if B.HAN.match(piece):
+                for piece in (x for x in (NON_HAN_WIDE if tfda else NON_HAN).split(s) if x):
+                    if (HAN_WIDE if tfda else B.HAN).match(piece):
                         cands[piece].add(src)
                     else:
                         st["dropped_length"] += 1
@@ -1190,6 +1241,9 @@ def domain_main(a):
         manifest["candidate_words"] = len(mcands)
     if soft_meta:
         manifest["cand_source"] = dict(soft_meta, admitted=sum(w in soft for w in info["order"] if w in info["cands"]))
+    if any(k.startswith("tfda_split") for k in cst):
+        pairs, pending = tfda_split_table()
+        manifest["tfda_split"] = {"sha256": B.sha256_file(TFDA_SPLIT), "pairs": len(pairs), "pending": len(pending)}
     if a.downloads:
         with open(a.downloads, encoding="utf-8") as f:
             manifest["downloads"] = json.load(f)

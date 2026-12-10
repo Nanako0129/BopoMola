@@ -728,6 +728,55 @@ class CandidatesAndFilters(unittest.TestCase):
         self.assertIn("普拿疼", cands)
         self.assertEqual(cands["普拿疼"], {"tfda"})                              # the forum line is not a drug name: the mark text stays (and is split at the mark characters)
 
+    def test_tfda_names_keep_cjk_extension_characters_and_other_sources_split_there(self):
+        # PACK-READING-GAPS §3.1: U+20BE4 (𠯤) and U+2DEB7 (𭺷) are Han for the core; only the tfda strings are cut on that range.
+        cands, st, _ = self.read("頭孢哌𠯤酮鈉鹽\ttfda\n頭孢哌𠯤酮鈉鹽\tforum\n異菸𭺷醯肼\ttfda\n")
+        self.assertEqual(cands["頭孢哌𠯤酮鈉鹽"], {"tfda"})
+        self.assertIn("異菸𭺷醯肼", cands)
+        self.assertEqual(cands["頭孢哌"], {"forum"})                             # the forum copy is still cut at 𠯤 (and 酮鈉鹽 kept)
+        self.assertEqual(cands["酮鈉鹽"], {"forum"})
+        # the same through the candidate-source path, which reads its file with read_candidates(..., domain=True) too
+        self.assertIn("頭孢哌𠯤酮鈉鹽", self.read("頭孢哌𠯤酮鈉鹽\ttfda\n", name="tfda.tsv")[0])
+
+    def test_tfda_split_writings_map_to_the_standard_characters_and_a_pending_one_keeps_the_string_whole(self):
+        # PACK-READING-GAPS §3.6, with the table given here (the shipped table is read by tfda_split_table).
+        table = ([("異菸生僉醯", "異菸𭺷醯"), ("生僉", "鹼"), ("月井", "肼")], frozenset({"口普"}))
+        self.assertEqual(T.map_tfda_split("秋水仙生僉", table), "秋水仙鹼")
+        self.assertEqual(T.map_tfda_split("異菸生僉醯月井", table), "異菸𭺷醯肼")             # longest first: not 異菸鹼醯肼
+        self.assertEqual(T.map_tfda_split("氯化口普脂膽生僉", table), "氯化口普脂膽生僉")     # a pending pair leaves the whole string as written
+        self.assertEqual(T.map_tfda_split("普拿疼", table), "普拿疼")
+        pairs, pending = T.tfda_split_table()
+        self.assertEqual(pairs[:2], [("塩酸假麻黃生僉", "鹽酸假麻黃鹼"), ("異菸生僉醯", "異菸𭺷醯")])
+        self.assertEqual(T.map_tfda_split("塩酸假麻黃生僉"), "鹽酸假麻黃鹼")   # the whole-string pair wins over 生僉 alone (no 塩 writing kept)
+        self.assertEqual(T.map_tfda_split("硫酸假麻黃生僉"), "硫酸假麻黃鹼")
+        self.assertIn("口普", pending)
+        cands, st, _ = self.read("秋水仙生僉\ttfda\n秋水仙生僉\tforum\n異菸生僉醯月井\ttfda\n氯化口普脂膽生僉\ttfda\n")
+        self.assertEqual(cands["秋水仙鹼"], {"tfda"})
+        self.assertEqual(cands["秋水仙生僉"], {"forum"})                         # other sources are not mapped
+        self.assertEqual((st["tfda_split_mapped"], st["tfda_split:生僉"], st["tfda_split:異菸生僉醯"], st["tfda_split:月井"], st["tfda_split_pending_whole"]),
+                         (2, 1, 1, 1, 1))                                       # 生僉 inside 異菸生僉醯 is counted for the longer group only
+
+    def test_an_unreadable_candidate_is_admitted_with_a_readings_row_and_listed_without_one(self):
+        # PACK-READING-GAPS §3.2: the readings table reaches words the reading tool cannot read (a character with no single row).
+        args = ("medical", {"醯肼": {"tfda"}}, {}, {}, {}, {}, frozenset(), frozenset(), frozenset({"醯肼"}))
+        none = lambda ws: {}                                                     # the reading tool reads none of them
+        new, *_, st, unread, _ = T.prepare_domain(*args, readings=none)
+        self.assertEqual((new, unread, st["unreadable"]), ({}, ["醯肼"], 1))
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "medical-readings.tsv")
+            put(p, "醯肼\tㄒㄧ ㄐㄧㄥˇ\t兩個盲核一致\n")
+            new, check, *_, st, unread, _ = T.prepare_domain(*args, readings=none, readings_tsv=p)
+        self.assertEqual((new, check, unread, st["admitted"]), ({"醯肼": ["ㄒㄧ", "ㄐㄧㄥˇ"]}, {"醯肼": False}, [], 1))
+
+    def test_a_missing_or_malformed_split_table_stops(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                T.tfda_split_table(os.path.join(d, "none.tsv"))
+            p = os.path.join(d, "bad.tsv")
+            put(p, "生僉\t鹼\n")
+            with self.assertRaises(SystemExit):
+                T.tfda_split_table(p)
+
     def test_every_dosage_form_of_the_contract_is_on_the_list(self):
         self.assertEqual(len(T.DOSAGE_FORMS), 47)
         self.assertEqual(T.DOSAGE_FORMS[0], "持續性藥效錠")
