@@ -128,7 +128,7 @@ jobs:
       # There is no rust-toolchain file: every job that runs cargo carries this step.
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model
@@ -193,7 +193,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model
@@ -230,7 +230,7 @@ jobs:
 
       # docs/spec/windows-tip.md §2.9: the Linux side of the Windows comparison. The evaluation CLI in release, the six rowstats
       # (dev302, the typing test and the user-reported rows, chat and formal) with the shipping flags, and the files as an artifact for the
-      # `rowstats` job to compare byte for byte with the `windows` job's (scripts/ci-rowstats.sh is the one copy of the six commands). Both sides run Rust 1.97.1.
+      # `rowstats` job to compare byte for byte with the `windows` job's (scripts/ci-rowstats.sh is the one copy of the six commands). Both sides run Rust 1.99.1.
       - name: Evaluation CLI (release)
         run: cargo build --release --locked -p cli --bin shanjie-eval
 
@@ -259,7 +259,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       - name: Fetch the language model
         env:
@@ -318,7 +318,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       - name: Build the settings program (linux/settings)
         run: cargo build --locked --manifest-path linux/settings/Cargo.toml
@@ -348,7 +348,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model
@@ -388,7 +388,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment), here and on the Linux side of the comparison.
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # The one copy of the model download and hash check; on this image Git Bash may have no `shasum`, so the script falls back to `sha256sum`.
       - name: Fetch the language model
@@ -680,7 +680,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # The one copy of the model download and hash check (see the `windows` job).
       - name: Fetch the language model
@@ -738,7 +738,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       - name: Preflight and target for i686 WOW64 TIP (both x64 and arm64)
         run: |
@@ -1397,7 +1397,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model
@@ -1581,7 +1581,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment), plus the two iOS targets for the check below.
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
@@ -1665,7 +1665,7 @@ jobs:
       # The same toolchain as the other cargo jobs and release.yml: libcore.a is built by every job that links it.
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model
