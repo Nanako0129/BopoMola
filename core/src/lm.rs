@@ -252,14 +252,14 @@ pub struct Lm {
     kn: Option<Kn>,
     /// Trigram tables beside the model (docs/spec/decoder.md §3.4, §3.6; TRIGRAM-SLIM-2A): `trigram.sjt3` is the formal profile's,
     /// `trigram-chat.sjt3` the chat profile's. Each profile scores with its own (`Lm::scoring`); an inactive profile loaded via
-    /// `Lm::load_for_profile` stays `Deferred` until `Lm::ensure_tri` is called.
+    /// `Lm::load_for_profile` or `Lm::load_indexed_for_profile` stays `Deferred` until `Lm::ensure_tri` is called.
     tri_formal: TriSlot,
     tri_chat: TriSlot,
 }
 
 /// Per-profile trigram table slot inside `Lm` (shared via `Arc<Lm>` and `Shared`).
 enum TriSlot {
-    /// Already resolved: either loaded eagerly (`load_opts` / `load_for_profile` active profile / `add_tri_for`) or off (`None`).
+    /// Already resolved: either loaded eagerly (`load_opts` / the active profile of `load_for_profile` or `load_indexed_for_profile` / `add_tri_for`) or off (`None`).
     Loaded(Option<Tri>),
     /// Inactive profile path beside `bigram.sjlm`; opened, mapped and parsed at most once on first `Lm::ensure_tri`.
     Deferred {
