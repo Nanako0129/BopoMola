@@ -129,8 +129,7 @@ function Resolve-Arm64xToolchain() {
             (Join-Path $d.FullName 'bin\Hostx64\x64\link.exe'),
             (Join-Path $d.FullName 'bin\Hostx64\x64\cvtres.exe'),
             (Join-Path $d.FullName 'lib\arm64\libcmt.lib'),
-            (Join-Path $d.FullName 'lib\arm64\libvcruntime.lib'),
-            (Join-Path $d.FullName 'lib\arm64\softintrin.lib')
+            (Join-Path $d.FullName 'lib\arm64\libvcruntime.lib')
         )
         if (@($req | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }).Count -eq 0) {
             $pickedVc = $d
@@ -138,7 +137,7 @@ function Resolve-Arm64xToolchain() {
         }
     }
     if (-not $pickedVc) {
-        throw "no single MSVC toolset under '$msvcRoot' provides link.exe, cvtres.exe, lib\arm64\libcmt.lib, libvcruntime.lib and softintrin.lib"
+        throw "no single MSVC toolset under '$msvcRoot' provides link.exe, cvtres.exe, lib\arm64\libcmt.lib and libvcruntime.lib"
     }
 
     $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Lib'
@@ -151,13 +150,14 @@ function Resolve-Arm64xToolchain() {
     $pickedSdk = $null
     foreach ($d in $sdkDirs) {
         if ((Test-Path -LiteralPath (Join-Path $d.FullName 'ucrt\arm64\libucrt.lib') -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $d.FullName 'um\arm64\kernel32.lib') -PathType Leaf)) {
+            (Test-Path -LiteralPath (Join-Path $d.FullName 'um\arm64\kernel32.lib') -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $d.FullName 'um\arm64\softintrin.lib') -PathType Leaf)) {
             $pickedSdk = $d
             break
         }
     }
     if (-not $pickedSdk) {
-        throw "no single Windows SDK under '$sdkRoot' provides ucrt\arm64\libucrt.lib and um\arm64\kernel32.lib"
+        throw "no single Windows SDK under '$sdkRoot' provides ucrt\arm64\libucrt.lib, um\arm64\kernel32.lib and um\arm64\softintrin.lib"
     }
 
     $vcLibArm64Ec = Join-Path $pickedVc.FullName 'lib\arm64ec'
