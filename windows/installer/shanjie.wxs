@@ -8,7 +8,7 @@
                    scheduled before DeleteSettings.
        Version  MAJOR.MINOR.PATCH, from SHANJIE_VERSION.
        Repo     the repository root (data files and licences).
-       Bin      the folder of shanjie_tip.dll, shanjie_tip32.dll (x64 only), shanjie-host.exe, shanjie-settings.exe, shanjie-maintain.exe and installer-ca.dll (release identity, signed there when signing exists).
+       Bin      the folder of shanjie_tip.dll, shanjie_tip32.dll, shanjie-host.exe, shanjie-settings.exe, shanjie-maintain.exe and installer-ca.dll (release identity, signed there when signing exists).
        Gen      the folder of the file build-msi.ps1 writes: CC-BY-SA-4.0-attribution.txt.
      Generated fragment winui-payload.wxs (from -WinuiPayload) supplies DirectoryRef InstallDir subdirectories and ComponentGroup WinUIPayload. -->
 <?if $(var.Variant) != "A" AND $(var.Variant) != "T" ?>
@@ -59,9 +59,7 @@
          CSettings also owns the single per-machine non-advertised Start Menu shortcut (no HKCU, removed on uninstall). -->
     <Feature Id="Main" Title="善解輸入法" Level="1" Absent="disallow" AllowAdvertise="no">
       <Component Id="CTipDll" Directory="InstallDir" Guid="*"><File Id="FTipDll" Source="$(var.Bin)\shanjie_tip.dll" KeyPath="yes" /></Component>
-<?if $(sys.BUILDARCH) = x64 ?>
       <Component Id="CTipDll32" Directory="InstallDir" Guid="*" Win64="yes"><File Id="FTipDll32" Source="$(var.Bin)\shanjie_tip32.dll" KeyPath="yes" /></Component>
-<?endif ?>
       <Component Id="CHost" Directory="InstallDir" Guid="*"><File Id="FHost" Source="$(var.Bin)\shanjie-host.exe" KeyPath="yes" /></Component>
       <Component Id="CSettings" Directory="InstallDir" Guid="*"><File Id="FSettings" Source="$(var.Bin)\shanjie-settings.exe" KeyPath="yes"><Shortcut Id="StartMenuSettings" Directory="ProgramMenuFolder" Name="善解輸入法設定" WorkingDirectory="InstallDir" Advertise="no" /></File></Component>
       <Component Id="CMaintain" Directory="InstallDir" Guid="*"><File Id="FMaintain" Source="$(var.Bin)\shanjie-maintain.exe" KeyPath="yes" /></Component>
@@ -158,13 +156,11 @@
     <CustomAction Id="Unregister" Directory="InstallDir" ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s /u &quot;[#FTipDll]&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="RegisterRollback" Directory="InstallDir" ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s /u &quot;[#FTipDll]&quot;" Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="Register" Directory="InstallDir" ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s &quot;[#FTipDll]&quot;" Execute="deferred" Impersonate="no" Return="check" />
-<?if $(sys.BUILDARCH) = x64 ?>
-    <!-- WOW64 (32-bit) TSF registration through SysWOW64\regsvr32.exe ([SystemFolder] on a 64-bit MSI), as SYSTEM. -->
+    <!-- WOW64 (32-bit) TSF registration through SysWOW64\regsvr32.exe ([SystemFolder] on a 64-bit x64/ARM64 MSI), as SYSTEM. -->
     <CustomAction Id="UnregisterRollback32" Directory="InstallDir" ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /s &quot;[#FTipDll32]&quot;" Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="Unregister32" Directory="InstallDir" ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /s /u &quot;[#FTipDll32]&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="RegisterRollback32" Directory="InstallDir" ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /s /u &quot;[#FTipDll32]&quot;" Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="Register32" Directory="InstallDir" ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /s &quot;[#FTipDll32]&quot;" Execute="deferred" Impersonate="no" Return="check" />
-<?endif ?>
     <!-- First-time install only: add the release TIP to the installing user's keyboard list via System32 input.dll!InstallLayoutOrTip (WIN-INSTALL-LAYOUT-TIP). -->
     <CustomAction Id="InstallTipLayout" BinaryKey="InstallerCa" DllEntry="InstallTipLayout" Execute="deferred" Impersonate="yes" TerminalServerAware="yes" Return="ignore" />
 
@@ -185,22 +181,16 @@
     <InstallExecuteSequence>
       <!-- After InstallValidate: there REMOVE is ALL also on Change, Remove (before it, the feature name). -->
       <Custom Action="AskKeep" After="InstallValidate">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND (UILevel=3 OR UILevel=4) AND KEEPSETTINGS="" AND KEEPMEMORY=""</Custom>
-<?if $(sys.BUILDARCH) = x64 ?>
       <Custom Action="UnregisterRollback32" Before="Unregister32">REMOVE="ALL"</Custom>
       <Custom Action="Unregister32" Before="UnregisterRollback">REMOVE="ALL"</Custom>
-<?endif ?>
       <Custom Action="UnregisterRollback" Before="Unregister">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="Unregister" Before="SetKillHost">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="KillHost" Before="RemoveFiles">REMOVE="ALL" OR REINSTALL&lt;&gt;""</Custom>
       <Custom Action="RegisterRollback" Before="Register">NOT Installed AND NOT WIX_UPGRADE_DETECTED</Custom>
       <Custom Action="Register" After="InstallFiles">NOT REMOVE="ALL"</Custom>
-<?if $(sys.BUILDARCH) = x64 ?>
       <Custom Action="RegisterRollback32" Before="Register32">NOT Installed</Custom>
       <Custom Action="Register32" After="Register">NOT REMOVE="ALL"</Custom>
       <Custom Action="InstallTipLayout" After="Register32">NOT Installed AND NOT WIX_UPGRADE_DETECTED</Custom>
-<?else ?>
-      <Custom Action="InstallTipLayout" After="Register">NOT Installed AND NOT WIX_UPGRADE_DETECTED</Custom>
-<?endif ?>
       <Custom Action="DeleteSettings" Before="DeleteMemory">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPSETTINGS="0"</Custom>
       <Custom Action="DeleteMemory" Before="InstallFinalize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPMEMORY="0"</Custom>
     </InstallExecuteSequence>

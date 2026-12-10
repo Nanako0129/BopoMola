@@ -8,9 +8,9 @@ in this script.
       cargo builds shanjie-tip, shanjie-host, shanjie-maintain and shanjie-installer-ca plus shanjie-settings (--lib staticlib)
       with the release identity (`release-ids`; `-Timing` adds `timing`, for the marker check only, never for a package) in
       <dir>\cargo (`--target aarch64-pc-windows-msvc` when `-Arch arm64`), then builds the C++/WinRT WinUI 3 settings UI via
-      windows/settings-ui/build-winui.ps1 into <dir>\bin\shanjie-settings.exe and <dir>\winui. When `-Arch x64`, it also builds
-      32-bit WOW64 shanjie-tip (`--target i686-pc-windows-msvc`, same env and features) into <dir>\bin\shanjie_tip32.dll.
-      <dir>\bin holds the six PEs on x64 (five on arm64): shanjie_tip.dll, shanjie_tip32.dll (x64 only), shanjie-host.exe,
+      windows/settings-ui/build-winui.ps1 into <dir>\bin\shanjie-settings.exe and <dir>\winui. For both `-Arch x64` and `-Arch arm64`,
+      it also builds 32-bit WOW64 shanjie-tip (`--target i686-pc-windows-msvc`, same env and features) into <dir>\bin\shanjie_tip32.dll.
+      <dir>\bin holds all six PEs on both x64 and arm64: shanjie_tip.dll, shanjie_tip32.dll, shanjie-host.exe,
       shanjie-settings.exe, shanjie-maintain.exe, installer-ca.dll.
       SHANJIE_BUILD_ID, when the caller sets it, goes into the build hash.
       It also builds the evaluation CLI (shanjie-eval, native x64 host build in the repository's own target folder, where check-msi.ps1 finds the same binary) and with it
@@ -107,13 +107,11 @@ if ($Stage -eq 'binaries') {
         Copy-Item -LiteralPath (Join-Path $release $pair[0]) -Destination (Join-Path $binDir $pair[1]) -Force
         '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir $pair[1])), $pair[1]
     }
-    if ($Arch -eq 'x64') {
-        # Build 32-bit WOW64 TSF DLL in the same environment (SHANJIE_VERSION, SHANJIE_PRODUCT_NAME, SHANJIE_BUILD_ID, features)
-        # so its BUILD_HASH matches 64-bit shanjie_tip.dll and shanjie-host.exe.
-        Invoke-Checked 'cargo' @('build', '--release', '--locked', '--target-dir', "$outDir\cargo", '--target', 'i686-pc-windows-msvc', '-p', 'shanjie-tip', '--features', $features)
-        Copy-Item -LiteralPath (Join-Path $outDir 'cargo\i686-pc-windows-msvc\release\shanjie_tip.dll') -Destination (Join-Path $binDir 'shanjie_tip32.dll') -Force
-        '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'shanjie_tip32.dll')), 'shanjie_tip32.dll'
-    }
+    # Build 32-bit WOW64 TSF DLL for both x64 and arm64 in the same environment (SHANJIE_VERSION, SHANJIE_PRODUCT_NAME,
+    # SHANJIE_BUILD_ID, features) so its BUILD_HASH matches 64-bit shanjie_tip.dll and shanjie-host.exe.
+    Invoke-Checked 'cargo' @('build', '--release', '--locked', '--target-dir', "$outDir\cargo", '--target', 'i686-pc-windows-msvc', '-p', 'shanjie-tip', '--features', $features)
+    Copy-Item -LiteralPath (Join-Path $outDir 'cargo\i686-pc-windows-msvc\release\shanjie_tip.dll') -Destination (Join-Path $binDir 'shanjie_tip32.dll') -Force
+    '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'shanjie_tip32.dll')), 'shanjie_tip32.dll'
     $winuiDir = Join-Path $outDir 'winui'
     $buildWinuiScript = Join-Path $Repo 'windows\settings-ui\build-winui.ps1'
     & $buildWinuiScript -Arch $Arch -RustLibDir $release -OutExeDir $binDir -OutPayloadDir $winuiDir -Version $version -ReleaseIds -Timing:$Timing
@@ -223,10 +221,7 @@ if ($Stage -eq 'setup') {
 # ---- msi ----
 if (-not $Bin) { throw '-Bin is required for the msi stage' }
 $binDir = (Resolve-Path $Bin).Path
-$requiredBin = @('shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'bigram.sjli')
-if ($Arch -eq 'x64') {
-    $requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'bigram.sjli')
-}
+$requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'bigram.sjli')
 foreach ($f in $requiredBin) {
     if (-not (Test-Path -LiteralPath (Join-Path $binDir $f) -PathType Leaf)) { throw "missing $f in $binDir" }
 }
@@ -280,9 +275,8 @@ $body = [Collections.Generic.List[string]]::new()
 foreach ($line in $buildApp[($starts[0] + 1)..($end - 1)]) {
     $body.Add($line)
     if ($line.EndsWith('Details: data.md.')) {
-        $tipList = if ($Arch -eq 'x64') { 'shanjie_tip.dll, shanjie_tip32.dll' } else { 'shanjie_tip.dll' }
         $body.Add('')
-        $body.Add("The Windows programs ($tipList, shanjie-host.exe, shanjie-maintain.exe) and the installer's installer-ca.dll statically link the Rust standard")
+        $body.Add("The Windows programs (shanjie_tip.dll, shanjie_tip32.dll, shanjie-host.exe, shanjie-maintain.exe) and the installer's installer-ca.dll statically link the Rust standard")
         $body.Add('library and the Rust crates windows, windows-core and windows-sys with the other windows-* crates they use, each under the')
         $body.Add('MIT license or the Apache License 2.0. shanjie-settings.exe is built with C++/WinRT and the Windows App SDK (WinUI 3, modular self-contained)')
         $body.Add('and statically links the Rust settings backend (using the same Rust standard library and windows-* crates).')

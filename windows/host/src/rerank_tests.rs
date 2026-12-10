@@ -2250,3 +2250,282 @@ fn pinyin_warm_up_shared_hot_swap_and_space_rerank_wait() {
     restore_test_baseline();
     idle();
 }
+
+/// WIN-CANDIDATE-FORWARD §2.2 (1): cold start with `candidate_forward = false` vs `true`
+/// under `key_scheme = 0, layout = 0` on `su3 cl3` (`你好`) -> `Left` -> `Space` and `Down`.
+#[test]
+fn candidate_forward_cold_start_controls_space_and_down_range() {
+    use crate::testkit::{DOWN, ESC, SPACE};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+
+    // 1. Cold start with candidate_forward = false: picks left character (`你`, span 0..1).
+    let mut off = Settings::default();
+    off.key_scheme = 0;
+    off.layout = 0;
+    off.rerank = false;
+    off.prediction = false;
+    off.candidate_forward = false;
+    let e_off = engine::load_with_settings(repo_root(), &off).need("load cold engine with candidate_forward=false");
+    engine::install_with_settings(e_off, &off);
+
+    let a = owner(320);
+    let comp_off = type_keys(a, "s u 3 c l 3 left");
+    check(comp_off.preedit == w("你好") && comp_off.cursor_utf16 == 1, "preedit is 你好 with cursor between 你 and 好");
+
+    let sp_off = key(a, kind(SPACE));
+    check(
+        sp_off.candidate_selected == 0
+            && sp_off.active_span_utf16_start == 0
+            && sp_off.active_span_utf16_len == 1
+            && sp_off.candidates.first().map(Vec::as_slice) == Some(w("你").as_slice()),
+        "cold candidate_forward=false Space targets left char 你",
+    );
+    let _ = key(a, kind(ESC));
+    let dn_off = key(a, kind(DOWN));
+    check(
+        dn_off.candidate_selected == 0
+            && dn_off.active_span_utf16_start == 0
+            && dn_off.active_span_utf16_len == 1
+            && dn_off.candidates.first().map(Vec::as_slice) == Some(w("你").as_slice()),
+        "cold candidate_forward=false Down targets left char 你",
+    );
+    engine::release(a);
+
+    // 2. Cold start with candidate_forward = true: picks right character (`好`, span 1..2, shown_first).
+    let mut on = off.clone();
+    on.candidate_forward = true;
+    let e_on = engine::load_with_settings(repo_root(), &on).need("load cold engine with candidate_forward=true");
+    engine::install_with_settings(e_on, &on);
+
+    let b = owner(321);
+    let comp_on = type_keys(b, "s u 3 c l 3 left");
+    check(comp_on.preedit == w("你好") && comp_on.cursor_utf16 == 1, "preedit is 你好 with cursor=1");
+
+    let sp_on = key(b, kind(SPACE));
+    check(
+        sp_on.candidate_selected == 0
+            && sp_on.active_span_utf16_start == 1
+            && sp_on.active_span_utf16_len == 1
+            && sp_on.candidates.first().map(Vec::as_slice) == Some(w("好").as_slice()),
+        "cold candidate_forward=true Space targets right char 好 with shown_first",
+    );
+    let _ = key(b, kind(ESC));
+    let dn_on = key(b, kind(DOWN));
+    check(
+        dn_on.candidate_selected == 0
+            && dn_on.active_span_utf16_start == 1
+            && dn_on.active_span_utf16_len == 1
+            && dn_on.candidates.first().map(Vec::as_slice) == Some(w("好").as_slice()),
+        "cold candidate_forward=true Down targets right char 好 with shown_first",
+    );
+    engine::release(b);
+
+    restore_test_baseline();
+    idle();
+}
+
+/// WIN-CANDIDATE-FORWARD §2.2 (2): `apply_settings_in_place` hot-reloads `candidate_forward`
+/// (`false -> true -> false`), increments `config_gen` without rebuilding the engine, preserves
+/// an already-open candidate window, and does not alter `key_scheme == 1` `Down`.
+#[test]
+fn candidate_forward_hot_reload_preserves_open_window_and_leaves_ms_scheme_unchanged() {
+    use crate::testkit::{DOWN, ESC, SPACE};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+
+    let mut base = Settings::default();
+    base.key_scheme = 0;
+    base.layout = 0;
+    base.rerank = false;
+    base.prediction = false;
+    base.candidate_forward = false;
+    engine::apply_settings_in_place(&base);
+
+    let mut fwd = base.clone();
+    fwd.candidate_forward = true;
+    check(engine::affects_in_place_setter(&base, &fwd), "candidate_forward is an in-place setter");
+    check(!engine::affects_rebuild(&base, &fwd), "candidate_forward does not trigger rebuild");
+    check(engine::affects_anything(&base, &fwd), "candidate_forward affects host");
+
+    let a = owner(322);
+    let _ = type_keys(a, "s u 3 c l 3 left");
+
+    // Open window while candidate_forward == false -> targets 你 (0..1).
+    let win_before = key(a, kind(SPACE));
+    check(
+        win_before.candidate_selected == 0
+            && win_before.active_span_utf16_start == 0
+            && win_before.active_span_utf16_len == 1
+            && win_before.candidates.first().map(Vec::as_slice) == Some(w("你").as_slice()),
+        "initial open window with candidate_forward=false targets 你",
+    );
+
+    // Toggle candidate_forward false -> true WHILE window is open.
+    let eng_gen0 = probe::eng_gen();
+    let cfg_gen0 = engine::config_gen();
+    let cfg_gen1 = engine::apply_settings_in_place(&fwd);
+    check(cfg_gen1 > cfg_gen0 && cfg_gen1 == engine::config_gen(), "false->true bumps config_gen");
+    check(probe::eng_gen() == eng_gen0, "false->true does not rebuild engine");
+
+    // Existing open window must retain its original range (`你`, 0..1) when navigating inside it.
+    let win_still = key(a, kind(DOWN));
+    check(
+        win_still.candidate_selected >= 0
+            && win_still.active_span_utf16_start == 0
+            && win_still.active_span_utf16_len == 1
+            && win_still.candidates.first().map(Vec::as_slice) == Some(w("你").as_slice()),
+        "already-open window retains original range after hot toggle",
+    );
+
+    // Close window; next Space and Down immediately use right-side range (`好`, 1..2).
+    let _ = key(a, kind(ESC));
+    let sp_on = key(a, kind(SPACE));
+    check(
+        sp_on.candidate_selected == 0
+            && sp_on.active_span_utf16_start == 1
+            && sp_on.active_span_utf16_len == 1
+            && sp_on.candidates.first().map(Vec::as_slice) == Some(w("好").as_slice()),
+        "next Space after false->true targets 好",
+    );
+    let _ = key(a, kind(ESC));
+    let dn_on = key(a, kind(DOWN));
+    check(
+        dn_on.candidate_selected == 0
+            && dn_on.active_span_utf16_start == 1
+            && dn_on.active_span_utf16_len == 1
+            && dn_on.candidates.first().map(Vec::as_slice) == Some(w("好").as_slice()),
+        "next Down after false->true targets 好",
+    );
+    let _ = key(a, kind(ESC));
+
+    // Toggle true -> false: next Space and Down immediately return to left-side range (`你`, 0..1).
+    let cfg_gen2 = engine::apply_settings_in_place(&base);
+    check(cfg_gen2 > cfg_gen1 && probe::eng_gen() == eng_gen0, "true->false bumps config_gen without rebuild");
+    let sp_off = key(a, kind(SPACE));
+    check(
+        sp_off.candidate_selected == 0
+            && sp_off.active_span_utf16_start == 0
+            && sp_off.active_span_utf16_len == 1
+            && sp_off.candidates.first().map(Vec::as_slice) == Some(w("你").as_slice()),
+        "next Space after true->false returns to 你",
+    );
+    let _ = key(a, kind(ESC));
+    let dn_off = key(a, kind(DOWN));
+    check(
+        dn_off.candidate_selected == 0
+            && dn_off.active_span_utf16_start == 0
+            && dn_off.active_span_utf16_len == 1
+            && dn_off.candidates.first().map(Vec::as_slice) == Some(w("你").as_slice()),
+        "next Down after true->false returns to 你",
+    );
+    engine::release(a);
+
+    // key_scheme == 1 (Microsoft Bopomofo): Down is unaffected by candidate_forward (always right side).
+    let mut ms_off = base.clone();
+    ms_off.key_scheme = 1;
+    ms_off.candidate_forward = false;
+    engine::apply_settings_in_place(&ms_off);
+    let b = owner(323);
+    let _ = type_keys(b, "s u 3 c l 3 left");
+    let ms_dn_off = key(b, kind(DOWN));
+    let _ = key(b, kind(ESC));
+
+    let mut ms_on = ms_off.clone();
+    ms_on.candidate_forward = true;
+    engine::apply_settings_in_place(&ms_on);
+    let ms_dn_on = key(b, kind(DOWN));
+    check(
+        ms_dn_off.active_span_utf16_start == 1
+            && ms_dn_off.active_span_utf16_len == 1
+            && ms_dn_off.candidates.first().map(Vec::as_slice) == Some(w("好").as_slice())
+            && ms_dn_on.active_span_utf16_start == ms_dn_off.active_span_utf16_start
+            && ms_dn_on.active_span_utf16_len == ms_dn_off.active_span_utf16_len
+            && ms_dn_on.candidates == ms_dn_off.candidates,
+        "key_scheme==1 Down is identical regardless of candidate_forward",
+    );
+    engine::release(b);
+
+    restore_test_baseline();
+    idle();
+}
+
+/// WIN-CANDIDATE-FORWARD §2.2 (3): `rebuild_from_shared` carries `candidate_forward = true`,
+/// and toggling `candidate_forward` while a rebuilt engine is parked in `pending_eng` is
+/// preserved when `pending_eng` is promoted at the next idle boundary.
+#[test]
+fn candidate_forward_survives_shared_rebuild_and_pending_engine_handoff() {
+    use crate::testkit::{DOWN, ESC, SPACE};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+
+    let mut base = Settings::default();
+    base.key_scheme = 0;
+    base.layout = 0;
+    base.rerank = false;
+    base.prediction = false;
+    base.candidate_forward = false;
+
+    let e0 = engine::load_with_settings(repo_root(), &base).need("load base engine");
+    // SAFETY: `e0` is unexposed.
+    let shared = unsafe { engine::share(e0) }.need("share base engine");
+    engine::install_with_settings(e0, &base);
+
+    // 1. Rebuild from ShanjieShared with candidate_forward = true -> new engine immediately picks right side.
+    let mut rebuilt_on = base.clone();
+    rebuilt_on.candidate_forward = true;
+    rebuilt_on.pack_quotes = true;
+    let box_on = engine::rebuild_from_shared(&shared, repo_root(), &rebuilt_on).need("rebuild with candidate_forward=true");
+    engine::install_rebuilt(box_on, &rebuilt_on);
+
+    let a = owner(324);
+    let _ = type_keys(a, "s u 3 c l 3 left");
+    let sp1 = key(a, kind(SPACE));
+    check(
+        sp1.candidate_selected == 0
+            && sp1.active_span_utf16_start == 1
+            && sp1.active_span_utf16_len == 1
+            && sp1.candidates.first().map(Vec::as_slice) == Some(w("好").as_slice()),
+        "rebuilt engine with candidate_forward=true immediately picks right char 好",
+    );
+    let _ = key(a, kind(ESC));
+
+    // 2. While `a` still owns active composition, install a rebuilt engine (built with candidate_forward=false)
+    //    so it parks in `pending_eng`, then hot-toggle `candidate_forward = true` while parked.
+    let mut parked_cfg = rebuilt_on.clone();
+    parked_cfg.pack_quotes = false;
+    parked_cfg.candidate_forward = false;
+    let box_parked = engine::rebuild_from_shared(&shared, repo_root(), &parked_cfg).need("rebuild for pending_eng park");
+    let gen_before_park = probe::eng_gen();
+    engine::install_rebuilt(box_parked, &parked_cfg);
+    check(probe::eng_gen() == gen_before_park, "rebuilt engine parked in pending_eng while composition active");
+
+    let mut latest = parked_cfg.clone();
+    latest.candidate_forward = true;
+    engine::apply_settings_in_place(&latest);
+
+    // Release `a` -> idle boundary promotes `pending_eng` into `g.eng` with latest `candidate_forward = true`.
+    engine::release(a);
+    check(probe::eng_gen() > gen_before_park, "pending_eng promoted on release idle boundary");
+
+    let b = owner(325);
+    let _ = type_keys(b, "s u 3 c l 3 left");
+    let dn2 = key(b, kind(DOWN));
+    check(
+        dn2.candidate_selected == 0
+            && dn2.active_span_utf16_start == 1
+            && dn2.active_span_utf16_len == 1
+            && dn2.candidates.first().map(Vec::as_slice) == Some(w("好").as_slice()),
+        "promoted pending_eng honors candidate_forward=true toggled while parked",
+    );
+    engine::release(b);
+
+    restore_test_baseline();
+    idle();
+}
