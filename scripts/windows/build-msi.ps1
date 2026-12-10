@@ -221,7 +221,7 @@ function Invoke-LinkArm64xTip(
         '/NODEFAULTLIB:ucrt.lib', '/NODEFAULTLIB:ucrtd.lib',
         '/NODEFAULTLIB:libcmtd.lib', '/NODEFAULTLIB:libvcruntimed.lib', '/NODEFAULTLIB:libucrtd.lib',
         '/NODEFAULTLIB:msvcprt.lib', '/NODEFAULTLIB:msvcprtd.lib',
-        '/NODEFAULTLIB:ws2_32.lib', '/NODEFAULTLIB:winhttp.lib', '/NODEFAULTLIB:wininet.lib', '/NODEFAULTLIB:dnsapi.lib',
+        '/NODEFAULTLIB:winhttp.lib', '/NODEFAULTLIB:wininet.lib', '/NODEFAULTLIB:dnsapi.lib',
         "/DEF:$EcDefPath",
         "/DEFARM64NATIVE:$Arm64DefPath",
         "/LIBPATH:$($tc.VcLibArm64)"
@@ -230,10 +230,12 @@ function Invoke-LinkArm64xTip(
     $linkArgs.Add("/LIBPATH:$($tc.SdkUcrtArm64)")
     $linkArgs.Add("/LIBPATH:$($tc.SdkUmArm64)")
     # Order matters (F2): our aarch64 + arm64ec staticlibs MUST precede libcmt.lib so DllMain / #DllMain never bind to dll_dllmain_stub.
+    # ws2_32.lib satisfies unreferenced std::net symbols inside precompiled std CGU objects before /OPT:REF strips them;
+    # check-msi.ps1 rejects ws2_32.dll in BOTH native ARM64 and post-DVRT EC import tables so zero network import can survive.
     foreach ($inp in @(
         $Arm64LibPath, $Arm64EcLibPath, $ResPath,
         'libcmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'softintrin.lib',
-        'kernel32.lib', 'advapi32.lib', 'ntdll.lib', 'userenv.lib', 'bcrypt.lib'
+        'kernel32.lib', 'advapi32.lib', 'ntdll.lib', 'userenv.lib', 'bcrypt.lib', 'ws2_32.lib'
     )) { $linkArgs.Add($inp) }
 
     # Isolate LIB/LINK/_LINK_ and put the selected toolset bin dir first on PATH (so link.exe finds the matching cvtres.exe).

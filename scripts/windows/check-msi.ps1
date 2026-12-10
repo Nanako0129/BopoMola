@@ -1073,7 +1073,7 @@ foreach ($rel in $binList) {
     $machineOk = Check-PeMachine $rel $headers $wantMachine
     $arm64xReport = $null
     if ($Arch -eq 'arm64' -and $rel -ceq 'shanjie_tip.dll') {
-        $hasArm64xHeader = [bool](@($headers | Where-Object { $_ -match '^\s*AA64\s+machine\s+\(ARM64\)\s+\(ARM64X\)$' }).Count -eq 1)
+        $hasArm64xHeader = [bool](@($headers | Where-Object { $_ -match '^\s*AA64\s+machine\s+\(ARM64\)\s+\(ARM64X\)\s*$' }).Count -eq 1)
         if (-not $hasArm64xHeader) {
             if ($machineOk) {
                 Fail 'Arch' "shanjie_tip.dll is plain AA64 without (ARM64X) hybrid header"
