@@ -566,7 +566,7 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
   - 字元是英文段收的（`[A-Za-z0-9,.;/-]`）→ 原樣接進英文段（沒有段就開一段；不轉小寫、不走聲調鍵、不回退、不切分；段長上限 32，第 33 個先結束前一段）。
   - 其他可印字元（`! ? @ ' ( :` 等）→ 先把開著的英文段結束成 token（不插空白），再以這個字元本身當一個半形標點單位（讀音 `_punct_` 加字元；Backspace 整個刪掉；它不是英文 token，所以每個英文 token 都守英文段的字元集不變量）。
   - 一個字元的英文段是數字（`3`）或 `.`、`/`、`-` 時，結束成的是數字 token。
-  - **空白鍵**：沒有英文段開著、游標緊接在任何 token 單位之後（英文 token、半形標點單位、數字 token、空白單位），而且窗與預測列都沒開 → 打一個半形空白單位（規則 16a）；有英文段開著 → 結束它（下一個空白鍵才打空白）。所以 `Hi! there`、`3 apples` 都打得出來。其他鍵照一般規則（↓ 開寫法清單、Enter 送出、Backspace 刪段的最後一個字元）。
+  - **空白鍵**：窗、預測列與數字串都沒開，而且有英文段開著 → 把開著的英文段結束成 token 並接著打一個半形空白單位；沒有英文段開著、游標緊接在任何 token 單位之後（英文 token、半形標點單位、數字 token、空白單位）→ 打一個半形空白單位（規則 16a）。所以 `Hi there`、`Hi! there`、`3 apples` 都用單次空白鍵打得出來。其他鍵照一般規則（↓ 開寫法清單、Enter 送出、Backspace 刪段的最後一個字元）。
 - **`set_ascii(0)`**：開著的英文段結束成 token（不插空白），回到一般規則；組字區其他部分不動。
 - 規則細節（英文段、影子、按鍵紀錄、token）見 `docs/spec/english-mixed.md`。
 - 驗證（中英混打關著）：`core/tests/engine_english.rs` 的 `ascii_without_mixing_keeps_the_composition`、`ascii_without_mixing_drops_the_unfinished_syllable`、`ascii_without_mixing_drops_a_lone_unfinished_syllable`、`ascii_without_mixing_marks_and_space`、`space_after_a_token_without_mixing_types_no_space_unit`、`backspace_without_mixing_takes_the_whole_token`、`backspace_without_mixing_takes_the_whole_token_in_the_ascii_state`、`mixing_off_rules_are_untouched_by_the_ascii_state`、`ascii_without_mixing_is_only_recorded_in_eten_and_with_the_composer`。
