@@ -232,7 +232,14 @@ pub(crate) enum EntsView<'a> {
     Le(&'a [[u8; ENT_BYTES]]),
 }
 
-impl EntsView<'_> {
+impl<'a> EntsView<'a> {
+    #[inline]
+    pub(crate) fn len(self) -> usize {
+        match self {
+            EntsView::Native(v) => v.len(),
+            EntsView::Le(v) => v.len(),
+        }
+    }
     /// Entry `i`; panics past the end, like a slice.
     #[inline]
     pub(crate) fn get(self, i: usize) -> Ent {
@@ -240,6 +247,9 @@ impl EntsView<'_> {
             EntsView::Native(v) => v[i],
             EntsView::Le(v) => Ent::from_le(&v[i]),
         }
+    }
+    pub(crate) fn iter(self) -> impl Iterator<Item = Ent> + 'a {
+        (0..self.len()).map(move |i| self.get(i))
     }
 }
 
@@ -299,8 +309,40 @@ impl<'a> U32View<'a> {
             U32View::Le(v) => u32::from_le_bytes(v[i]),
         }
     }
+    #[inline]
+    pub(crate) fn slice(self, at: usize, len: usize) -> U32View<'a> {
+        match self {
+            U32View::Native(v) => U32View::Native(&v[at..at + len]),
+            U32View::Le(v) => U32View::Le(&v[at..at + len]),
+        }
+    }
     pub(crate) fn iter(self) -> impl Iterator<Item = u32> + 'a {
         (0..self.len()).map(move |i| self.at(i))
+    }
+}
+
+/// Borrowed view over a `Prefixes` table (or raw little-endian sections before `StagedMapped::seal()`).
+#[derive(Clone, Copy)]
+pub(crate) struct PrefixesView<'a> {
+    pub(crate) chars: U32View<'a>,
+    pub(crate) tab: U32View<'a>,
+    pub(crate) pos: U32View<'a>,
+}
+
+impl<'a> PrefixesView<'a> {
+    pub(crate) fn len(self) -> usize {
+        self.tab.len() / 4
+    }
+    pub(crate) fn key(self, i: usize) -> U32View<'a> {
+        let t = self.tab.slice(i * 4, 4);
+        self.chars.slice(t.at(0) as usize, t.at(1) as usize)
+    }
+    pub(crate) fn bucket(self, i: usize) -> U32View<'a> {
+        let t = self.tab.slice(i * 4, 4);
+        self.pos.slice(t.at(2) as usize, t.at(3) as usize)
+    }
+    fn keys(self) -> Vec<Vec<char>> {
+        (0..self.len()).map(|i| self.key(i).iter().map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER)).collect()).collect()
     }
 }
 
@@ -327,6 +369,9 @@ impl Prefixes {
         chars.shrink_to_fit();
         Prefixes { chars: U32s::Built(chars), tab: U32s::Built(tab), pos: U32s::Built(pos) }
     }
+    pub(crate) fn view(&self) -> PrefixesView<'_> {
+        PrefixesView { chars: self.chars.all(), tab: self.tab.all(), pos: self.pos.all() }
+    }
     pub(crate) fn len(&self) -> usize {
         self.tab.len() / 4
     }
@@ -349,8 +394,9 @@ impl Prefixes {
         self.find(p).map(|i| self.bucket(i))
     }
     /// Every key, in order.
+    #[allow(dead_code)]
     fn keys(&self) -> Vec<Vec<char>> {
-        (0..self.len()).map(|i| self.key(i).iter().map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER)).collect()).collect()
+        self.view().keys()
     }
 }
 
@@ -462,10 +508,24 @@ impl IndexCore {
     /// The part over its three large tables (built by `new`, or the checked sections of a mapped file): the small tables and the `lp_z` tables
     /// are built here, from the tables given and the models loaded now.
     pub(crate) fn assemble(base: Arc<Lexicon>, ents: Ents, syls: Vec<Option<Syl>>, rd_to_lex: U32s, by_prefix: Prefixes, lm: &Lm) -> IndexCore {
+        let lpz = LpzCore::build_from(&base, ents.view(), &syls, rd_to_lex.all(), by_prefix.view(), lm);
+        Self::assemble_with_lpz(base, ents, syls, rd_to_lex, by_prefix, lpz)
+    }
+
+    /// Assembles an `IndexCore` from already-computed `lpz` tables without reading any bytes from `ents`, `rd_to_lex`, or `by_prefix`
+    /// (used by `predidx::open` after `staged.seal()` so sealed pages are not re-faulted).
+    pub(crate) fn assemble_with_lpz(base: Arc<Lexicon>, ents: Ents, syls: Vec<Option<Syl>>, rd_to_lex: U32s, by_prefix: Prefixes, lpz: LpzCore) -> IndexCore {
         let toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
-        let mut core = IndexCore { base, ents, syls, rd_to_lex, by_prefix, toneless, words: Default::default(), lpz: LpzCore::default() };
-        core.lpz = LpzCore::build(&core, lm);
-        core
+        IndexCore { base, ents, syls, rd_to_lex, by_prefix, toneless, words: Default::default(), lpz }
+    }
+
+    /// Raw bytes of the mapped `predidx-core.sjpi` backing this index (`None` when built from text), for OS residency tests.
+    #[cfg(test)]
+    pub(crate) fn mapped_image_bytes(&self) -> Option<&[u8]> {
+        match &self.ents {
+            Ents::Built(_) => None,
+            Ents::Mapped { image, .. } => Some(image),
+        }
     }
 
     /// Where the three large tables came from: `mmap` (a mapped `predidx-core.sjpi`) or `text` (built at load time).
@@ -1017,7 +1077,7 @@ impl PrefixTab {
 
 /// What the core part of the index keeps for `lp_z`: the prefix tables and the lookups of a word's entries by model id and by `wix`.
 #[derive(Default)]
-struct LpzCore {
+pub(crate) struct LpzCore {
     /// Prefix (the characters, as `by_prefix` keys them) -> its number.
     ids: HashMap<Vec<char>, u32>,
     /// The number of the prefix one character shorter (`NO_ENT` for one character), and the length.
@@ -1054,10 +1114,16 @@ impl LpzCore {
         self.chain.binary_search_by_key(&pos, |c| c.0).ok().map(|i| self.chain[i].1)
     }
 
-    fn build(core: &IndexCore, lm: &Lm) -> LpzCore {
-        let ents = &core.ents;
+    pub(crate) fn build_from(
+        base: &Lexicon,
+        ents: EntsView<'_>,
+        syls: &[Option<Syl>],
+        rd_to_lex: U32View<'_>,
+        by_prefix: PrefixesView<'_>,
+        lm: &Lm,
+    ) -> LpzCore {
         // Sorted, as the table keeps them.
-        let keys = core.by_prefix.keys();
+        let keys = by_prefix.keys();
         if keys.len() >= 0x7FFF || ents.len() >= NO_ENT as usize || keys.iter().any(|k| k.len() > 255) {
             return LpzCore::default();
         }
@@ -1066,8 +1132,11 @@ impl LpzCore {
         let parent: Vec<u32> = keys.iter().map(|k| if k.len() > 1 { ids.get(&k[..k.len() - 1]).copied().unwrap_or(NO_ENT) } else { NO_ENT }).collect();
         let depth: Vec<u16> = keys.iter().map(|k| k.len() as u16).collect();
         // The number of an entry's full first syllable (without tone): every prefix of it is a key of `by_prefix`.
-        let syl_leaf: Vec<u32> = core.syls.iter().map(|y| y.as_ref().and_then(|y| ids.get(&y.chars)).copied().unwrap_or(NO_ENT)).collect();
-        let leaf_of: Vec<u32> = ents.iter().map(|e| core.syl_ids(&e).first().map_or(NO_ENT, |s| syl_leaf[s as usize])).collect();
+        let syl_leaf: Vec<u32> = syls.iter().map(|y| y.as_ref().and_then(|y| ids.get(&y.chars)).copied().unwrap_or(NO_ENT)).collect();
+        let leaf_of: Vec<u32> = ents
+            .iter()
+            .map(|e| base.reading_syl_ids(rd_to_lex.at(e.rd as usize) as usize).first().map_or(NO_ENT, |s| syl_leaf[s as usize]))
+            .collect();
         if leaf_of.contains(&NO_ENT) {
             return LpzCore::default();
         }
