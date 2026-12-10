@@ -530,6 +530,21 @@ void MainWindow::UpdateDynamicControls() {
     }
 
     // Page 1
+    const bool zhuyinLayout = (s.layout == 0 || s.layout == 1);
+    const bool candFwdEnabled = !msScheme && zhuyinLayout;
+    setToggleEnabled(m_ctrls.candidateForwardToggle, candFwdEnabled);
+    if (m_ctrls.candidateForwardSubtitle) {
+        if (!zhuyinLayout) {
+            m_ctrls.candidateForwardSubtitle.Text(
+                L"小鶴雙拼與漢語拼音不使用此設定；鍵盤排列切回注音（標準／倚天）且按鍵習慣為 Mac 時生效。");
+        } else if (msScheme) {
+            m_ctrls.candidateForwardSubtitle.Text(
+                L"微軟注音按鍵習慣的 ↓ 已固定從游標右側選字；按鍵習慣切回 Mac 可調整此項。");
+        } else {
+            m_ctrls.candidateForwardSubtitle.Text(
+                L"按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選；游標在句尾時選最後一個字。例如「你｜好」會選「好」。");
+        }
+    }
     setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction);
     setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2 && s.layout != 3);
 
@@ -1312,6 +1327,29 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
 
     // Section: 智慧輸入與預測
     root.Children().Append(MakeSectionHeader(L"智慧輸入與預測"));
+    {
+        auto candFwdBinding = MakeToggle(
+            329,
+            L"從游標右側選字",
+            s.candidate_forward,
+            [&s](bool on) {
+                s.candidate_forward = on;
+                sj_settings_write_dword("CandidateForward", on ? 1u : 0u);
+            });
+        m_ctrls.candidateForwardToggle = candFwdBinding;
+
+        muxc::StackPanel rightPanel;
+        rightPanel.Orientation(muxc::Orientation::Horizontal);
+        rightPanel.Spacing(12.0);
+        rightPanel.Children().Append(candFwdBinding.stateLabel);
+        rightPanel.Children().Append(candFwdBinding.toggle);
+
+        root.Children().Append(MakeSettingCard(
+            L"從游標右側選字",
+            L"",
+            rightPanel,
+            &m_ctrls.candidateForwardSubtitle));
+    }
     root.Children().Append(MakeBoolToggleCard(
         L"即時預測",
         L"打字過程中於候選列即時顯示後續詞彙預測",

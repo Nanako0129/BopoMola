@@ -1,5 +1,5 @@
 //! tinylm_plain_bench: the portable path's speed (docs/spec/semantic-rerank.md §2.4): 200 fixed (key, candidate) pairs scored with
-//! `Backend::Plain` (the scalar kernel on Apple silicon, AVX2 or AVX-512F on x86-64), several rounds in one process. Public API only, and only the
+//! `Backend::Plain` (NEON on aarch64 except Windows, AVX2 or AVX-512F on x86-64), several rounds in one process. Public API only, and only the
 //! calls every build since the vector kernels has (`TinyLm::load`, `TinyLm::ll_many_with`), so the same file builds in an older checkout for a
 //! before/after comparison. CI builds it and does not run it.
 //!

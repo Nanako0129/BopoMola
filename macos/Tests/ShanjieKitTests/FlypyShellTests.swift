@@ -73,6 +73,7 @@ final class FlypyShellTests: XCTestCase {
 
         XCTAssertEqual(shell.layout, .standard)
         XCTAssertTrue(model.englishEnabled)
+        XCTAssertTrue(model.candidateForwardEnabled)
         XCTAssertTrue(model.fuzzyAdjacentEnabled)
         XCTAssertTrue(model.fuzzyOneSymEnabled)
         XCTAssertTrue(model.abbreviationEnabled)
@@ -85,11 +86,15 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertTrue(controller.session.menu.contains { $0.action == .layout(.flypy) && $0.checked })
 
         XCTAssertFalse(model.englishEnabled, "中英混打 disabled in Flypy")
+        XCTAssertFalse(model.candidateForwardEnabled, "從游標右側選字 disabled in Flypy")
         XCTAssertFalse(model.fuzzyAdjacentEnabled, "鄰鍵打錯 disabled in Flypy")
         XCTAssertFalse(model.fuzzyOneSymEnabled, "單一注音打錯 disabled in Flypy")
         XCTAssertFalse(model.abbreviationEnabled, "可省略韻母 disabled in Flypy")
         let abbrEntry = controller.session.menu.first { $0.action == .toggleAbbreviation }
         XCTAssertEqual(abbrEntry?.enabled, false)
+
+        controller.session.perform(.layout(.standard))
+        XCTAssertTrue(model.candidateForwardEnabled, "從游標右側選字 re-enabled in Standard")
     }
 
     func testFlypyTypingSpaceCommitAndEnterRawAscii() {

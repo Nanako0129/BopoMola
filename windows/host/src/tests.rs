@@ -3165,3 +3165,77 @@ fn config_cache_refreshes_learning_status_flags_across_rewrites_and_clear() {
     restore_no_learning_test_engine();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// WIN-CANDIDATE-FORWARD §2.2: native Windows named-pipe roundtrip confirming `CandidateForward`
+/// hot-reload (`false -> true -> false`) switches `Space` / `Down` active span & top candidate live
+/// under `KeyScheme = 0` without rebuilding the engine or changing `PROTO`.
+#[test]
+fn candidate_forward_pipe_hot_reload_roundtrip() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    server_name();
+    quiet();
+    crate::testkit::restore_test_baseline();
+
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::testkit::restore_test_baseline();
+        }
+    }
+    let _restore = Restore;
+
+    let mut s = shanjie_win_proto::settings::Settings::default();
+    s.key_scheme = 0;
+    s.layout = 0;
+    s.rerank = false;
+    s.prediction = false;
+    s.candidate_forward = false;
+    engine::apply_settings_in_place(&s);
+
+    let mut c = Client::welcomed();
+    for k in parse_keys("s u 3 c l 3 left") {
+        let _ = c.keyk(1, k);
+    }
+    let sp_off = c.keyk(1, kind(SPACE));
+    check(
+        sp_off.candidate_selected == 0
+            && sp_off.active_span_utf16_start == 0
+            && sp_off.active_span_utf16_len == 1
+            && sp_off.candidates.first().map(Vec::as_slice) == Some(w("你").as_slice()),
+        "pipe candidate_forward=false Space picks left char 你",
+    );
+    let _ = c.keyk(1, kind(ESC));
+
+    s.candidate_forward = true;
+    engine::apply_settings_in_place(&s);
+    let sp_on = c.keyk(1, kind(SPACE));
+    check(
+        sp_on.candidate_selected == 0
+            && sp_on.active_span_utf16_start == 1
+            && sp_on.active_span_utf16_len == 1
+            && sp_on.candidates.first().map(Vec::as_slice) == Some(w("好").as_slice()),
+        "pipe candidate_forward=true Space picks right char 好",
+    );
+    let _ = c.keyk(1, kind(ESC));
+    let dn_on = c.keyk(1, kind(DOWN));
+    check(
+        dn_on.candidate_selected == 0
+            && dn_on.active_span_utf16_start == 1
+            && dn_on.active_span_utf16_len == 1
+            && dn_on.candidates.first().map(Vec::as_slice) == Some(w("好").as_slice()),
+        "pipe candidate_forward=true Down picks right char 好",
+    );
+    let _ = c.keyk(1, kind(ESC));
+
+    s.candidate_forward = false;
+    engine::apply_settings_in_place(&s);
+    let sp_back = c.keyk(1, kind(SPACE));
+    check(
+        sp_back.candidate_selected == 0
+            && sp_back.active_span_utf16_start == 0
+            && sp_back.active_span_utf16_len == 1
+            && sp_back.candidates.first().map(Vec::as_slice) == Some(w("你").as_slice()),
+        "pipe candidate_forward=false restores left char 你",
+    );
+    c.send(&ClientMsg::Release { ctx: 1 });
+}

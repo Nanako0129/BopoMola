@@ -28,9 +28,14 @@ impl Stamp {
         Stamp { dev: md.dev(), ino: md.ino(), size: md.size(), mtime_ns: ns(md.mtime(), md.mtime_nsec()), ctime_ns: ns(md.ctime(), md.ctime_nsec()) }
     }
 
-    /// The path's own stamp, not following a symlink; `None` when it does not exist or cannot be stat'ed.
-    pub fn at(p: &Path) -> Option<Stamp> {
-        std::fs::symlink_metadata(p).ok().map(|m| Stamp::of(&m))
+    /// The path's own stamp, not following a symlink; `Ok(None)` only when it does not exist (`NotFound`). Any other error
+    /// (e.g. `EACCES` on a parent folder) is `Err`: the file's state is unknown, not gone.
+    pub fn at(p: &Path) -> std::io::Result<Option<Stamp>> {
+        match std::fs::symlink_metadata(p) {
+            Ok(m) => Ok(Some(Stamp::of(&m))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -71,6 +76,12 @@ impl Poller {
         }
     }
 
+    /// The path could not be stat'ed for a reason other than `NotFound`: keep the current settings and forget any pending
+    /// change or vanish, so a later one needs two fresh polls.
+    pub fn unknown(&mut self) {
+        self.pending = None;
+    }
+
     /// The version `now` was dealt with: applied, or refused (a refused file keeps the current settings until it changes).
     pub fn done(&mut self, now: Option<Stamp>) {
         self.applied = now;
@@ -80,7 +91,11 @@ impl Poller {
 
 /// One poll's work: `Some(settings)` to apply. The stamp check around the read lives here so it is tested with the poller.
 pub fn poll_once(path: &Path, poller: &mut Poller) -> Option<Settings> {
-    match poller.observe(Stamp::at(path)) {
+    let Ok(now) = Stamp::at(path) else {
+        poller.unknown();
+        return None;
+    };
+    match poller.observe(now) {
         Step::Nothing => None,
         Step::Defaults => {
             poller.done(None);
@@ -94,7 +109,7 @@ pub fn poll_once(path: &Path, poller: &mut Poller) -> Option<Settings> {
                 Some(config::parse(&text))
             }
             // Refused (symlink, too large, not text, not ours): keep the current settings until the file changes.
-            Err(config::Refused::Unreadable) if Stamp::at(path) != Some(s) => None,
+            Err(config::Refused::Unreadable) if Stamp::at(path).ok().flatten() != Some(s) => None,
             Err(_) => {
                 poller.done(Some(s));
                 None
@@ -144,6 +159,41 @@ mod tests {
         assert_eq!(p.observe(None), Step::Defaults);
         p.done(None);
         assert_eq!(p.observe(None), Step::Nothing);
+    }
+
+    #[test]
+    fn a_stat_error_is_not_a_vanish() {
+        let mut p = Poller::new(st(1));
+        p.unknown();
+        p.unknown();
+        assert_eq!(p.observe(st(1)), Step::Nothing, "two errors change nothing");
+        assert_eq!(p.observe(None), Step::Nothing);
+        p.unknown();
+        assert_eq!(p.observe(None), Step::Nothing, "an error in between restarts the two-poll count");
+        assert_eq!(p.observe(None), Step::Defaults);
+    }
+
+    #[test]
+    fn poll_once_keeps_settings_when_the_folder_cannot_be_searched() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("bopomola-reload-eacces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        let f = d.join("settings.conf");
+        std::fs::write(&f, "KeyScheme=1\n").unwrap();
+        let mut p = Poller::new(Stamp::at(&f).unwrap());
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = Stamp::at(&f).is_err();
+        let polls = [poll_once(&f, &mut p).is_none(), poll_once(&f, &mut p).is_none(), poll_once(&f, &mut p).is_none()];
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if denied {
+            // ponytail: skipped when run as root (search permission is not enforced, the stat succeeds).
+            assert_eq!(polls, [true; 3], "EACCES must not return the defaults");
+        }
+        std::fs::remove_file(&f).unwrap();
+        assert!(poll_once(&f, &mut p).is_none(), "NotFound: first poll");
+        assert_eq!(poll_once(&f, &mut p).map(|s| s.key_scheme), Some(0), "NotFound twice: defaults");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

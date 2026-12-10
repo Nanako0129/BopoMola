@@ -1205,7 +1205,7 @@ jobs:
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Preflight and target for x64 (i686 WOW64 TIP)
+      - name: Preflight and target for i686 WOW64 TIP (shared by x64 and arm64)
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
@@ -1301,7 +1301,9 @@ jobs:
             throw "error: unexpected build/win/release contents: $($actualReleaseFiles -join ', ')"
           }
 
-          # Preserve the exact 6 x64-installer PEs (including 32-bit WOW64 shanjie_tip32.dll) in build/win/unsigned-pe for precheck and a future signing pipeline.
+          # Preserve the exact 6 x64-installer PEs (including stage-x64's 32-bit WOW64 shanjie_tip32.dll) in build/win/unsigned-pe
+          # for precheck (outputs.sha256-tip32 covers stage-x64 only) and a future signing pipeline; ARM64's 6 PEs (including its
+          # own rebuilt shanjie_tip32.dll) are statically gated by check-msi.ps1 -Arch arm64 below.
           $peOut = 'build/win/unsigned-pe'
           if (Test-Path -LiteralPath $peOut) { Remove-Item -LiteralPath $peOut -Recurse -Force }
           New-Item -ItemType Directory -Force $peOut | Out-Null
@@ -1324,8 +1326,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Same binaries -> msi -> check-msi.ps1 -> setup -> check-setup.ps1 chain as x64 (-Arch arm64, Variant A, same version and
-      # identity). check-msi.ps1 -Arch arm64 also rejects a timing, update-test or test-fail build (SjMark* exports), so the
-      # marker rule of the pre-sign gate holds for these PEs too. Adds the MSI, the setup.exe and their .sha256 to build/win/release.
+      # identity). check-msi.ps1 -Arch arm64 statically gates all 6 ARM64 MSI PEs (including ARM64's rebuilt 32-bit WOW64
+      # shanjie_tip32.dll: PE machine 14C/AA64, SafeSEH, CRT, network DLL ban, exports, and SjMark* rejection), so the marker
+      # rule of the pre-sign gate holds for these PEs too. Adds the MSI, the setup.exe and their .sha256 to build/win/release.
       - name: Build unsigned Windows ARM64 installers
         id: build-arm64
         env:

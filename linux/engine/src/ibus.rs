@@ -4,8 +4,9 @@
 //! `org.freedesktop.IBus.Engine` object. Keys go to the shared `engine.rs` (the Windows host's state machine) and its `Out` becomes
 //! preedit, lookup table and commit signals; the entry computes nothing itself. Every call that may learn takes its `LearnAuth` from
 //! the object's privacy gate at that moment (`privacy`, LINUX-C2S §2.1); learning opens under the cross-session lock (`learnlock`,
-//! §2.2); the settings file is watched and hot-reloaded (§2.3). R2: no typed text, candidate or key reaches stderr, a log or an
-//! error.
+//! §2.2); the settings file is watched and hot-reloaded (§2.3). A worker the supervisor restarted retries re-selecting the engine
+//! for up to 5 s until ibus-daemon creates an engine object again (§2.4 item 1, `SET_GLOBAL_ENGINE_ON_RESTART`), logging one
+//! token line per round to stderr and the journal. R2: no typed text, candidate or key reaches stderr, a log or an error.
 
 use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
@@ -15,7 +16,8 @@ use bopomola_engine::watchdog::{self, Busy};
 use bopomola_engine::{config, ibus_types as t, keys};
 use shanjie_win_proto::{Key, Out};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{interface, ObjectServer};
@@ -32,11 +34,20 @@ static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
 /// gate needs per-context state first (follow-up slice LINUX-C2S2); this slice does no name matching.
 const FOCUS_ID: bool = false;
 
-/// Re-select the engine after a restart (LINUX-C2S §2.4 item 1, revised after probe P1 on IBus 1.5.29: ibus-daemon does not
-/// recreate the engine objects for a new Factory by itself, and after the crash `GlobalEngine` is unset): a restarted worker
-/// (`--restarted`) reads IBus's `GlobalEngine` and calls `SetGlobalEngine("bopomola")` only when it is unset or `bopomola`
-/// (`ibus_types::should_reselect`); another source the user switched to is left alone. Never on the first start.
+/// Re-select the engine after a restart (LINUX-C2S §2.4 item 1): ibus-daemon does not recreate the engine objects for a new
+/// Factory by itself (probe P1). A restarted worker (`--restarted`; never on the first start), on its own thread so the Factory
+/// keeps being served, checks at 0, 0.25, 0.5, 1, 2, 3, 4 and 5 s after joining the bus until our Factory has received a
+/// `CreateEngine`: it reads `GlobalEngine` and calls `SetGlobalEngine("bopomola")` only when it is unset; `bopomola` (the dead
+/// engine not yet dropped) or unreadable skips the round, another name stops for good (`ibus_types::reselect_rounds`). Retried
+/// because one call was missed on IBus 1.5.35 (revised 2026-12-10). Each call waits at most `RESELECT_CALL_TIMEOUT`; each round
+/// writes one token line to stderr and to the journal (`bopomola-engine`).
 const SET_GLOBAL_ENGINE_ON_RESTART: bool = true;
+const RESELECT_CALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// Set by the Factory's first successful `CreateEngine`: the daemon has a live engine object of this worker.
+static CREATED: AtomicBool = AtomicBool::new(false);
+/// journald's native socket; fixed, never from the environment (ibus-daemon starts components with stderr on /dev/null).
+#[cfg(target_os = "linux")]
+const JOURNAL_SOCKET: &str = "/run/systemd/journal/socket";
 
 /// The folder holding `data/` (lexicon, packs, lm): the installed `/usr/share/bopomola`; a development build reads
 /// `BOPOMOLA_DATA` first.
@@ -111,23 +122,73 @@ fn open_learning(_e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::
     None
 }
 
-/// `SetGlobalEngine("bopomola")` when IBus's global engine is unset or still `bopomola` (never switches the user away from
-/// another one).
-fn reselect_after_restart(conn: &zbus::blocking::Connection) {
-    const IBUS: &str = "org.freedesktop.IBus";
-    const IBUS_PATH: &str = "/org/freedesktop/IBus";
-    let reply = conn.call_method(Some(IBUS), IBUS_PATH, Some("org.freedesktop.DBus.Properties"), "Get", &(IBUS, "GlobalEngine"));
-    let global = match &reply {
-        Ok(m) => match m.body().deserialize::<zbus::zvariant::OwnedValue>() {
+const IBUS: &str = "org.freedesktop.IBus";
+const IBUS_PATH: &str = "/org/freedesktop/IBus";
+
+/// One method call to ibus-daemon, waiting at most `RESELECT_CALL_TIMEOUT` (`None` on timeout). zbus has only a per-connection
+/// timeout, which would also bound joining the bus, so the call runs on a helper thread; a late reply is dropped with it.
+fn call_with_timeout(
+    conn: &zbus::blocking::Connection,
+    call: impl FnOnce(&zbus::blocking::Connection) -> zbus::Result<zbus::Message> + Send + 'static,
+) -> Option<zbus::Result<zbus::Message>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let conn = conn.clone();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(call(&conn));
+        })
+        .ok()?;
+    rx.recv_timeout(RESELECT_CALL_TIMEOUT).ok()
+}
+
+fn read_global_engine(conn: &zbus::blocking::Connection) -> t::Seen {
+    let global = match call_with_timeout(conn, |c| c.call_method(Some(IBUS), IBUS_PATH, Some("org.freedesktop.DBus.Properties"), "Get", &(IBUS, "GlobalEngine"))) {
+        Some(Ok(m)) => match m.body().deserialize::<zbus::zvariant::OwnedValue>() {
             Ok(v) => t::global_engine(Ok(&v)),
             Err(_) => t::GlobalEngine::Unknown,
         },
-        Err(zbus::Error::MethodError(_, msg, _)) => t::global_engine(Err(msg.as_deref())),
-        Err(_) => t::global_engine(Err(None)),
+        Some(Err(zbus::Error::MethodError(_, msg, _))) => t::global_engine(Err(msg.as_deref())),
+        Some(Err(_)) | None => t::GlobalEngine::Unknown,
     };
-    if t::should_reselect(&global, ENGINE_NAME) {
-        let _ = conn.call_method(Some(IBUS), IBUS_PATH, Some(IBUS), "SetGlobalEngine", &(ENGINE_NAME,));
+    t::Seen::of(&global, ENGINE_NAME)
+}
+
+fn set_global_engine(conn: &zbus::blocking::Connection) -> t::CallOutcome {
+    match call_with_timeout(conn, |c| c.call_method(Some(IBUS), IBUS_PATH, Some(IBUS), "SetGlobalEngine", &(ENGINE_NAME,))) {
+        Some(Ok(_)) => t::CallOutcome::Ok,
+        Some(Err(zbus::Error::MethodError(name, _, _))) => t::CallOutcome::Err(name.as_str().to_string()),
+        Some(Err(_)) => t::CallOutcome::Err("failed".into()),
+        None => t::CallOutcome::Err("timeout".into()),
     }
+}
+
+/// The round's line to stderr (on /dev/null under ibus-daemon) and, as one non-blocking datagram, to the journal; a missing
+/// socket or a failed send is skipped.
+fn record(line: String) {
+    eprintln!("{line}");
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
+        if s.set_nonblocking(true).is_ok() {
+            let _ = s.send_to(t::journal_datagram(&line).as_bytes(), JOURNAL_SOCKET);
+        }
+    }
+}
+
+/// The retried reselection (`SET_GLOBAL_ENGINE_ON_RESTART`), timed from `joined`.
+fn reselect_after_restart(conn: &zbus::blocking::Connection, joined: Instant) {
+    t::reselect_rounds(
+        |at| match t::reselect_wait(at, joined.elapsed()) {
+            Some(d) => {
+                std::thread::sleep(d);
+                true
+            }
+            None => false,
+        },
+        || CREATED.load(Ordering::Acquire),
+        || read_global_engine(conn),
+        || set_global_engine(conn),
+        record,
+    );
 }
 
 /// The worker's whole life; `restarted`: started again by the supervisor after an abnormal exit.
@@ -151,7 +212,9 @@ pub fn run(restarted: bool) -> i32 {
         }
     };
     if SET_GLOBAL_ENGINE_ON_RESTART && restarted {
-        reselect_after_restart(&conn);
+        let joined = Instant::now();
+        let c = conn.clone();
+        let _ = std::thread::Builder::new().spawn(move || crate::guard::run((), || reselect_after_restart(&c, joined)));
     }
     // The stream ends when the bus connection closes (ibus-daemon exited or restarted): the worker exits 0, the supervisor goes
     // with it, and a restarted daemon starts a new one from the component's <exec>.
@@ -170,8 +233,9 @@ impl Factory {
         }
         let id = NEXT_ENGINE.fetch_add(1, Ordering::Relaxed);
         let path = OwnedObjectPath::try_from(format!("/org/freedesktop/IBus/Engine/{id}")).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0), gate: Gate::default() }).await?;
+        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0), gate: Gate::default(), composing: false }).await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
+        CREATED.store(true, Ordering::Release);
         Ok(path)
     }
 }
@@ -203,6 +267,8 @@ struct Engine {
     content_type: (u32, u32),
     /// The privacy gate: the level of `content_type` (and of the program name), and the composition's sticky privacy.
     gate: Gate,
+    /// A composition is open: the core's last answered preedit was not empty and it has not been dropped since.
+    composing: bool,
 }
 
 impl Engine {
@@ -239,6 +305,7 @@ impl Engine {
     async fn drop_composition(&mut self, em: &SignalEmitter<'_>) {
         engine::release(self.owner);
         self.gate.composition_ended();
+        self.composing = false;
         self.window_open = false;
         let _ = Engine::hide_lookup_table(em).await;
         let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
@@ -248,6 +315,7 @@ impl Engine {
         match a {
             Answer::Out(o) => {
                 self.apply(em, &o).await;
+                self.composing = !o.preedit.is_empty();
                 if o.preedit.is_empty() {
                     self.gate.composition_ended();
                 }
@@ -291,6 +359,7 @@ impl Engine {
         // IBus commits the shown preedit itself (PREEDIT_COMMIT); the engine only clears its state.
         engine::release(self.owner);
         self.gate.composition_ended();
+        self.composing = false;
         self.window_open = false;
         let _ = Engine::hide_lookup_table(&em).await;
     }
@@ -348,7 +417,7 @@ impl Engine {
     async fn set_content_type(&mut self, v: (u32, u32), #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
         self.content_type = v;
-        if self.gate.set_content_type(v.0, v.1) {
+        if self.gate.set_content_type(v.0, v.1, self.composing) {
             self.drop_composition(&em).await;
         }
     }

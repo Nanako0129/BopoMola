@@ -16,6 +16,7 @@ Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Typed text app
 strings), never from the engine. Signals go only to the worker PIDs this test read from the supervisor's children.
 """
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -124,6 +125,23 @@ class Client:
         self.commits.clear()
         return True
 
+    def pick_other(self, keys):
+        """Types `keys`, opens candidates, picks the first one that differs from the composition, Enter.
+        Returns (shown, composition, committed)."""
+        self.commits.clear()
+        self.type(keys)
+        self.press("Down")
+        shown = list(self.table)
+        current = self.preedit
+        idx = next((i for i, w in enumerate(shown[:9]) if w != current and len(w) == len(current)), None)
+        if idx is not None:
+            self.press(str(idx + 1))
+        self.press("Return")
+        got = "".join(self.commits)
+        self.press("Escape")
+        self.commits.clear()
+        return shown, current, got
+
     def pick_second(self, keys):
         """Types `keys`, opens candidates, picks the second, Enter. Returns (shown, committed)."""
         self.commits.clear()
@@ -220,9 +238,28 @@ def write_settings(text):
     os.replace(tmp, SETTINGS)
 
 
+PASSED_THROUGH = "<passed through>"
+
+
 def shift_comma(c):
+    """What Shift+, does with an empty composition: the committed text, or PASSED_THROUGH when the engine does not take the key
+    (KeyScheme=1, rule 2m S0: the app gets the half-width < itself)."""
     c.commits.clear()
-    c.press(",", shift=True)
+    if not c.press(",", shift=True):
+        c.commits.clear()
+        return PASSED_THROUGH
+    c.press("Return")
+    got = "".join(c.commits)
+    c.press("Escape")
+    c.commits.clear()
+    return got
+
+
+
+def hk4g4_commit(c):
+    """What hk4g4 + Enter commits now (測試 under the standard layout), leaving the composition empty."""
+    c.commits.clear()
+    c.type(HK4G4)
     c.press("Return")
     got = "".join(c.commits)
     c.press("Escape")
@@ -237,18 +274,32 @@ def second_engine():
         check("second engine loads", False, "never handled a key within 90 s")
         return 1
     before_tree, before = tree(DATA), snapshot(LEARN_FILE)
-    shown, got = c.pick_second(DIANNAO)
+    shown, got = c.pick_second(NIHAO)
     check("second engine types and picks", len(shown) >= 2 and got == shown[1], repr((shown[:2], got)))
     check("second engine leaves learning.tsv alone", snapshot(LEARN_FILE) == before)
     check("second engine creates and changes nothing", tree(DATA) == before_tree)
     return 0 if failures == 0 else 1
 
 
+
+def ibus_version():
+    """The installed IBus version. The typelib has no get_*_version functions (AttributeError on ubuntu-24.04 CI), so try the
+    MAJOR_VERSION/MINOR_VERSION/MICRO_VERSION constants of ibusversion.h, else parse `/usr/bin/ibus version` ("IBus 1.5.29")."""
+    try:
+        return (int(IBus.MAJOR_VERSION), int(IBus.MINOR_VERSION), int(IBus.MICRO_VERSION))
+    except AttributeError:
+        out = subprocess.run(["/usr/bin/ibus", "version"], capture_output=True, text=True, timeout=10, check=True).stdout
+        m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+        if not m:
+            raise SystemExit("cannot read the IBus version from %r" % out)
+        return tuple(int(x) for x in m.groups())
+
+
 def main():
     IBus.init()
     if "--second" in sys.argv:
         return second_engine()
-    version = (IBus.get_major_version(), IBus.get_minor_version(), IBus.get_micro_version())
+    version = ibus_version()
     print("IBus %d.%d.%d" % version, flush=True)
     check("IBus purpose and hint numbers match privacy.rs",
           (int(IBus.InputPurpose.PASSWORD), int(IBus.InputPurpose.PIN), int(IBus.InputHints.PRIVATE)) == (8, 9, 2048))
@@ -367,8 +418,16 @@ def main():
     if len(workers) != 1:
         return 1
     worker = workers[0]
-    check("supervisor and worker not dumpable (/proc/<pid> owned by root)",
-          os.stat(f"/proc/{sup}").st_uid == 0 and os.stat(f"/proc/{worker}").st_uid == 0)
+    def unreadable(pid):
+        try:
+            with open(f"/proc/{pid}/environ", "rb"):
+                return False
+        except PermissionError:
+            return True
+    owners = [os.stat(f"/proc/{n}").st_uid for n in (sup, worker)]
+    check("supervisor and worker not dumpable (/proc/<pid>/environ unreadable by this account; readable for the daemon)",
+          unreadable(sup) and unreadable(worker) and not unreadable(daemon),
+          "owners %r, unreadable sup/worker/daemon %r" % (owners, [unreadable(sup), unreadable(worker), unreadable(daemon)]))
 
     # Hot reload: CandidateVertical and KeyScheme within 4 s.
     c.type(HK4G4)
@@ -381,16 +440,22 @@ def main():
           repr((vertical_before, comma_before)))
     t0 = time.time()
     write_settings("KeyScheme=1\nCandidateVertical=0\n")
-    while time.time() - t0 < 4 and shift_comma(c) != "<":
-        pump(0.2)
-    took = time.time() - t0
+    took = None
+    while time.time() - t0 < 6:
+        probe = time.time()
+        if shift_comma(c) == PASSED_THROUGH:
+            took = probe - t0
+            break
+        pump(0.05)
+    print("hot reload seen after %s s" % ("%.2f" % took if took is not None else "> 6"), flush=True)
+    took = took if took is not None else 99
     c.type(HK4G4)
     c.press("Down")
     horizontal = c.orientation
     c.press("Escape")
     c.press("Escape")
     c.commits.clear()
-    check("hot reload within 4 s: Shift+, gives < and candidates are horizontal", took < 4 and horizontal == 0,
+    check("hot reload within 4 s: Shift+, passes through (KeyScheme=1) and candidates are horizontal", took < 4 and horizontal == 0,
           "took %.1f s, orientation %r" % (took, horizontal))
     write_settings("KeyScheme=0\n")
     t0 = time.time()
@@ -398,16 +463,31 @@ def main():
         pump(0.2)
     check("hot reload back to the defaults", time.time() - t0 < 4)
 
-    # A rebuild (pack change) keeps writing the same learning.tsv.
-    write_settings("KeyScheme=0\nPackAcg=0\n")
-    pump(6)
+    # A rebuild keeps writing the same learning.tsv. The layout is a rebuild-only setting (a failed rebuild keeps the old layout),
+    # so switching to Eten (Layout=1) and back, each observed through what hk4g4 + Enter commits, proves two rebuilds finished.
+    write_settings("KeyScheme=0\nLayout=1\n")
+    t0 = time.time()
+    eten = False
+    while time.time() - t0 < 15:
+        got = hk4g4_commit(c)
+        if got not in ("", "測試"):
+            eten = True
+            break
+        pump(0.5)
+    write_settings("KeyScheme=0\nLayout=0\n")
+    t0 = time.time()
+    while time.time() - t0 < 15 and hk4g4_commit(c) != "測試":
+        pump(0.5)
+    standard = time.time() - t0 < 15
+    check("rebuild to Eten and back to standard within 15 s each", eten and standard, repr((eten, standard)))
     before = snapshot(LEARN_FILE)
-    shown, got = c.pick_second(DIANNAO)
+    shown, current, got = c.pick_other(NIHAO)
     after = snapshot(LEARN_FILE)
     stray = [os.path.join(r, f) for r, _, fs in os.walk(os.environ.get("T", "/nonexistent")) for f in fs if f == "learning.tsv"]
     check("after a rebuild learning still writes learning/learning.tsv",
-          len(shown) >= 2 and after is not None and after != before and stray == [LEARN_FILE] and mode(LEARN_FILE) == 0o600,
-          repr((shown[:2], after != before, stray)))
+          len(shown) >= 2 and got != current and after is not None and after != before and stray == [LEARN_FILE]
+          and mode(LEARN_FILE) == 0o600,
+          repr((shown[:3], current, got, after != before, stray)))
 
     # Restart: kill -KILL the worker; a new one within 3 s; typing again within 15 s.
     killed_at = time.time()

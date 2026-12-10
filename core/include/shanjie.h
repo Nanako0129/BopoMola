@@ -137,7 +137,7 @@ int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine 
 #define SHANJIE_PACK_LEGAL 64u   // bit6: the law and regulation pack, docs/spec/lexicon-and-packs.md §4.1
 // acg-pack (docs/spec/lexicon-and-packs.md §4.1, §4.2): word packs. packs is a bit mask (SHANJIE_PACK_ACG = ACG, packs_dir/acg-add.tsv;
 //   SHANJIE_PACK_QUOTES = classic quotes, packs_dir/quotes-add.tsv; SHANJIE_PACK_IT = IT+AI, packs_dir/it-add.tsv; SHANJIE_PACK_MEME = meme, packs_dir/meme-add.tsv; SHANJIE_PACK_BEAUTY = beauty, packs_dir/beauty-add.tsv; SHANJIE_PACK_MEDICAL = medical, packs_dir/medical-add.tsv; SHANJIE_PACK_LEGAL = legal, packs_dir/legal-add.tsv; the files are read
-//   in that order (ACG, quotes, IT, meme, beauty, medical, legal), the bits combine; a pack's optional <pack>-protect.tsv is read with it, docs/spec/lexicon-and-packs.md §2.12, and a broken one makes new_packs return 3);
+//   in that order (ACG, quotes, IT, meme, beauty, medical, legal), the bits combine; a pack's optional <pack>-protect.tsv is read with it, only when that pack's -add.tsv is there, docs/spec/lexicon-and-packs.md §2.12, and a broken one makes new_packs return 3);
 //   the rows are a layer over the always-on lexicon (docs/spec/lexicon-and-packs.md §1.5), made when the engine is created, so the set
 //   is fixed for the engine's life: the shell turns a pack on or off by creating another engine (shanjie_engine_new_shared below builds
 //   one from the first one's loaded parts and its always-on lexicon: only the layer is built), like a layout
@@ -183,7 +183,12 @@ int32_t shanjie_engine_key(ShanjieEngine *engine, ShanjieKey key, ShanjieOutput 
 int32_t shanjie_engine_pick(ShanjieEngine *engine, uint32_t index, ShanjieOutput **out);
 int32_t shanjie_engine_reset(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // mode 0 commit what is shown (unfinished zhuyin included, like ENTER; an open English run goes out in its writing, docs/spec/english-mixed.md §4.4, like ENTER too) then clear, 1 discard, 2 drop the unfinished syllable (every unfinished unit of the abbreviation composer, what ESC clears under rule 12) and then as mode 0 ("" when there was nothing else); any other value returns 2
 void    shanjie_output_free(ShanjieOutput *output);
-// S2c (docs/spec/c-abi.md)
+// S2c / TRIGRAM-SLIM-2A (docs/spec/c-abi.md, docs/spec/models.md §2.2, §3.4):
+//   load_lm maps and verifies the active profile's optional trigram table beside bigram.sjlm (chat: trigram-chat.sjt3,
+//   formal: trigram.sjt3) and defers the inactive profile's table until shanjie_engine_set_profile switches to it.
+//   set_profile returns 0 with a snapshot (handled 1, commit ""), 1 NULL, 2 profile > 1 (state unchanged), 3 if lazy-loading
+//   the target profile's trigram table fails (*out is NULL; previous profile and composition stay intact without resetting the
+//   engine), or 4 internal (engine reset).
 int32_t shanjie_engine_load_lm(ShanjieEngine *engine, const char *path);               // does not change the current display
 int32_t shanjie_engine_set_profile(ShanjieEngine *engine, uint32_t profile, ShanjieOutput **out); // 0 chat (default), 1 formal; recomputes and returns a snapshot (handled 1, commit "")
 // sw (docs/spec/decoder.md §2.4): set_demote 0 or 1 (2 otherwise, state unchanged), like
@@ -210,6 +215,13 @@ int32_t shanjie_engine_set_prediction(ShanjieEngine *engine, uint32_t enabled, S
 //   current setting on every output, so a row on screen is re-rendered in the new orientation in the snapshot (value 2
 //   when vertical). In the entered vertical row Up / Down move the selection (stopping at both ends). Call it after every engine creation, like set_prediction.
 int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
+// candidate-forward (docs/spec/keys-and-composition.md §6.1): set_candidate_forward 0 or 1 (2 otherwise, state unchanged), default 0, like
+//   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0,
+//   Space and Down on a composition with no unfinished syllable open the window over rule 15d's range (rightward from the cursor; the
+//   last unit when the cursor is at the end) with the item shown over its span first, and a pick moves the cursor to the end of its span,
+//   as Down does under key_scheme 1; the keys inside the window stay key_scheme 0's. key_scheme 1 ignores it. A window already open keeps
+//   the range it opened with, so the snapshot equals the output before the call. Call it after every engine creation, like set_candidate_vertical.
+int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // key-scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows): set_key_scheme 0 or 1 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. 0 is the key rules
 //   as they are (the macOS shell never calls this). 1 adds the Microsoft Zhuyin habits the Windows text service uses: Enter and Shift+Enter
@@ -739,9 +751,9 @@ int32_t shanjie_engine_share(ShanjieEngine *engine, ShanjieShared **out);
 //   prediction index and of the digit tables). It reads the enabled pack files (whole, into one temporary text that is freed before the
 //   engine is returned; the layer keeps what the cap and the colloquial term need of its rows, not the text), demote.tsv,
 //   variant-order.tsv, rerank-protect.tsv, std-exempt.tsv, mixed-words.tsv, (when it is there) word-boost.tsv and, for each enabled pack, its
-//   word-boost table packs_dir/<pack>-boost.tsv when it is there (read again at every call and merged with word-boost.tsv's table; a table
+//   word-boost table packs_dir/<pack>-boost.tsv when it and the pack's -add.tsv are there (read again at every call and merged with word-boost.tsv's table; a table
 //   of a pack that is off is not read, and the shared parts hold word-boost.tsv's table alone) and its protect table packs_dir/<pack>-protect.tsv
-//   when it is there (a bad row returns 3). It does not read
+//   when it and the pack's -add.tsv are there (a bad row returns 3). It does not read
 //   mcbpmf-data.txt, overlay-add.tsv, sandhi-add.tsv or names-add.tsv (a change to them after share is not seen), except mcbpmf-data.txt
 //   when the reading table cannot be reused and is built again (line by line), and mcbpmf-data.txt, overlay-add.tsv and names-add.tsv
 //   (line by line) when word-boost.tsv no longer holds the bytes the source engine read, to check its rows against them again (a pack's boost
