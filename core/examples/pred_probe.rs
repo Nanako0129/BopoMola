@@ -1,4 +1,4 @@
-//! pred_probe: where the time of the prediction row goes (contract docs/contracts/pred-latency.md §3.2). The engine is built as the App builds it (the
+//! pred_probe: where the time of the prediction row goes (contract pred-latency §3.2). The engine is built as the App builds it (the
 //! four default packs, bigram, small model, colloquial table, left context), the prediction row on or off, and every key goes through
 //! `Engine::key` with the rerank job taken, run and applied after it (`shanjie-replay --rerank each`). With the `pred-probe` feature the engine
 //! records each `recompute_pred` call (core/src/engine/pred_probe.rs); this program writes those records and the prediction rows.
@@ -993,7 +993,7 @@ fn report(dir: &Path) -> R<()> {
     for on in names.iter().filter(|n| n.ends_with("-on.rows.tsv")) {
         let base = on.trim_end_matches("-on.rows.tsv");
         let off = format!("{base}-off.rows.tsv");
-        // Only the last pass counts (docs/contracts PRED-LAT-0 §3.2: arm 2 learns in pass 1 and is recorded in pass 2; arms 1 and 3 have one pass).
+        // Only the last pass counts (contract PRED-LAT-0 §3.2: arm 2 learns in pass 1 and is recorded in pass 2; arms 1 and 3 have one pass).
         let last_pass = |mut p: Parsed| {
             let last = p.evs.iter().map(|v| v.pass).max().unwrap_or(1);
             p.evs.retain(|v| v.pass == last);
