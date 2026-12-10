@@ -238,7 +238,9 @@ function Invoke-LinkArm64xTip(
         "/MAP:$mapFile",
         '/DEBUG:NONE', '/INCREMENTAL:NO',
         '/DYNAMICBASE', '/NXCOMPAT', '/HIGHENTROPYVA',
-        '/OPT:REF', '/OPT:ICF',
+        # /OPT:REF dead-strips unreferenced std::net / ws2_32.lib COMDATs; /OPT:NOICF prevents cross-ISA folding of
+        # identical AArch64 instruction sequences (e.g. trivial `ret` markers like SjMarkReleaseIds) across arm64/arm64ec CodeMap ranges.
+        '/OPT:REF', '/OPT:NOICF',
         '/INCLUDE:DllMain', '/INCLUDE:#DllMain',
         '/NODEFAULTLIB:msvcrt.lib', '/NODEFAULTLIB:msvcrtd.lib',
         '/NODEFAULTLIB:vcruntime.lib', '/NODEFAULTLIB:vcruntimed.lib',
