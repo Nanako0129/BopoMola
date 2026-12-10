@@ -265,6 +265,17 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
   o = 0;
   CHECK(854, shanjie_engine_set_key_scheme(e, 0, &o) == 0 && o != 0 && o->handled == 1);
   shanjie_output_free(o);
+  /* set_ctrl_punct (docs/spec/keys-and-composition.md §4.1.1): codes like set_candidate_forward; with 1 under key_scheme 0, Ctrl+, puts U+FF0C in. */
+  o = 0;
+  CHECK(855, shanjie_engine_set_ctrl_punct(0, 1, &o) == 1 && o == 0);
+  CHECK(856, shanjie_engine_set_ctrl_punct(e, 1, 0) == 1);
+  o = &dummy;
+  CHECK(857, shanjie_engine_set_ctrl_punct(e, 2, &o) == 2 && o == 0);
+  CHECK(858, shanjie_engine_set_ctrl_punct(e, 1, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(859, shanjie_engine_set_ctrl_punct(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
   /* set_punct_layout (docs/spec/keys-and-composition.md §8.1): codes like set_key_scheme; with 1 the ' key is U+3001. */
   o = 0;
   CHECK(860, shanjie_engine_set_punct_layout(0, 1, &o) == 1 && o == 0);

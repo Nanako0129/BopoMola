@@ -1,5 +1,5 @@
 //! The engine's pinyin mode (docs/spec/pinyin.md) key by key, against the real lexicon and models in `data/lm/`.
-use core::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, Shared, MOD_COMMAND, MOD_SHIFT, PACK_ACG, PACK_BEAUTY, PACK_IT, PACK_MEME, PAGE_SIZE};
+use core::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, Shared, MOD_COMMAND, MOD_CONTROL, MOD_SHIFT, PACK_ACG, PACK_BEAUTY, PACK_IT, PACK_MEME, PAGE_SIZE};
 use core::lm::Profile;
 use core::tinylm::RerankLevel;
 use std::path::{Path, PathBuf};
@@ -767,6 +767,45 @@ fn candidate_forward_does_not_change_pinyin_mode() {
         }
         for &kind in keys {
             assert!(off.key(Key::new(kind)).unwrap() == on.key(Key::new(kind)).unwrap(), "sequence {i}");
+        }
+    }
+}
+
+/// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, `set_ctrl_punct` gives pinyin mode rule 1m's 11 keys as key scheme 1 does (the same code
+/// in `pinyin_empty_key` and `pinyin_composing_key`): on an empty composition the mark is sent, while composing the best sentence is sent with the mark after it.
+#[test]
+fn ctrl_punct_does_in_pinyin_mode_what_key_scheme_1_does() {
+    let marks = [
+        (',', MOD_CONTROL, '，'),
+        ('.', MOD_CONTROL, '。'),
+        (';', MOD_CONTROL, '；'),
+        ('\'', MOD_CONTROL, '、'),
+        ('[', MOD_CONTROL, '【'),
+        (']', MOD_CONTROL, '】'),
+        ('1', MOD_CONTROL | MOD_SHIFT, '！'),
+        ('/', MOD_CONTROL | MOD_SHIFT, '？'),
+        (';', MOD_CONTROL | MOD_SHIFT, '：'),
+        ('[', MOD_CONTROL | MOD_SHIFT, '｛'),
+        (']', MOD_CONTROL | MOD_SHIFT, '｝'),
+    ];
+    for (sym, m, mark) in marks {
+        for typed in ["", "nihao"] {
+            let mut ms = engine();
+            ms.set_key_scheme(1).unwrap();
+            let mut on = engine();
+            on.set_ctrl_punct(true).unwrap();
+            let mut off = engine();
+            for c in typed.chars() {
+                ch(&mut ms, c);
+                ch(&mut on, c);
+                ch(&mut off, c);
+            }
+            let want = ms.key(Key::ch(sym, m)).unwrap();
+            let got = on.key(Key::ch(sym, m)).unwrap();
+            assert!(got.handled == want.handled && got.commit == want.commit && got.preedit == want.preedit, "{sym} mod {m} after {typed:?}");
+            assert!(got.handled && got.commit.ends_with(mark) && got.preedit.is_empty(), "{sym} mod {m} after {typed:?}");
+            assert!(typed.is_empty() == (got.commit == mark.to_string()), "{sym} mod {m} after {typed:?}: the sentence goes first");
+            assert!(!off.key(Key::ch(sym, m)).unwrap().handled, "{sym} mod {m} after {typed:?}: off, the key passes on");
         }
     }
 }

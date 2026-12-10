@@ -1256,3 +1256,46 @@ fn timing_flypy_completions_real_model_and_50k_records() {
     bench(&mut e_50k, "50k_pred_on");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, `set_ctrl_punct` gives Flypy rule 1m's 11 keys as key scheme 1 does (the same code in
+/// `dispatch_flypy`): on an empty composition the mark is sent, while composing the sentence is sent with the mark after it. `Ctrl+\` stays key scheme 0's.
+#[test]
+fn ctrl_punct_does_in_flypy_what_key_scheme_1_does() {
+    let marks = [
+        (',', MOD_CONTROL, '，'),
+        ('.', MOD_CONTROL, '。'),
+        (';', MOD_CONTROL, '；'),
+        ('\'', MOD_CONTROL, '、'),
+        ('[', MOD_CONTROL, '【'),
+        (']', MOD_CONTROL, '】'),
+        ('1', MOD_CONTROL | MOD_SHIFT, '！'),
+        ('/', MOD_CONTROL | MOD_SHIFT, '？'),
+        (';', MOD_CONTROL | MOD_SHIFT, '：'),
+        ('[', MOD_CONTROL | MOD_SHIFT, '｛'),
+        (']', MOD_CONTROL | MOD_SHIFT, '｝'),
+    ];
+    for (ch, m, mark) in marks {
+        for typed in ["", "nihc"] {
+            let mut ms = flypy();
+            ms.set_key_scheme(1).unwrap();
+            let mut on = flypy();
+            on.set_ctrl_punct(true).unwrap();
+            let mut off = flypy();
+            for c in typed.chars() {
+                ms.key(plain(c)).unwrap();
+                on.key(plain(c)).unwrap();
+                off.key(plain(c)).unwrap();
+            }
+            let want = ms.key(Key::ch(ch, m)).unwrap();
+            let got = on.key(Key::ch(ch, m)).unwrap();
+            assert!(got.handled == want.handled && got.commit == want.commit && got.preedit == want.preedit, "{ch} mod {m} after {typed:?}");
+            let sent = if typed.is_empty() { mark.to_string() } else { format!("你好{mark}") };
+            assert!(got.handled && got.commit == sent && got.preedit.is_empty(), "{ch} mod {m} after {typed:?}");
+            assert!(!off.key(Key::ch(ch, m)).unwrap().handled, "{ch} mod {m} after {typed:?}: off, rule 1 passes it on");
+        }
+    }
+    let mut on = flypy();
+    on.set_ctrl_punct(true).unwrap();
+    let o = on.key(Key::ch('\\', MOD_CONTROL)).unwrap();
+    assert!(o.handled && o.commit == "、", "Ctrl+\\ stays key scheme 0's");
+}
