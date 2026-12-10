@@ -1,6 +1,6 @@
 #!/bin/bash
 # Headless fcitx5 E2E for the 善解 addon (LINUX-C5 §2.3 item 2; docs/spec/linux.md §7.8): a private D-Bus session and a private
-# fcitx5 with only dbus, dbusfrontend and this addon (`--disable=all`), configuration, data and runtime folders in a fresh temp
+# fcitx5 with only keyboard, dbus, dbusfrontend and this addon (`--disable=all`; dbus depends on keyboard), configuration, data and runtime folders in a fresh temp
 # folder; the test speaks org.fcitx.Fcitx.InputMethod1 / InputContext1 over D-Bus. Nothing of the desktop's fcitx5 is touched.
 # usage: linux/fcitx5/e2e/e2e.sh <libbopomola.so> <bopomola-engine built with --features dev> [repo root holding data/]
 # The addon must have been linked with a client built with BOPOMOLA_ENGINE_PATH=<that engine> and --features dev.
@@ -37,7 +37,7 @@ Layout=
 PROFILE
 cat >| "$T/inner.sh" <<'INNER'
 set -euo pipefail
-fcitx5 --disable=all --enable=dbus,dbusfrontend,bopomola 2>> "$T/fcitx5.err" &
+fcitx5 --disable=all --enable=keyboard,dbus,dbusfrontend,bopomola 2>> "$T/fcitx5.err" &
 FCITX=$!
 cleanup() { kill "$FCITX" 2>/dev/null || true; wait "$FCITX" 2>/dev/null || true; }
 trap cleanup EXIT
