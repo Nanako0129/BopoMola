@@ -95,9 +95,10 @@ fn load_and_install(s: shanjie_win_proto::settings::Settings, stamp: Option<bopo
             crate::guard::run((), || {
                 let mut r = crate::reloader::Reloader::new(dir, shared, s);
                 bopomola_engine::reload::watch(&path, stamp, |next| {
-                    // LINUX-C8: the full-width property follows a reloaded `KeyScheme` (shown from the next FocusIn/Enable on).
-                    SCHEME2.store(next.key_scheme == 2, Ordering::Relaxed);
+                    // LINUX-C8: the full-width property follows the key scheme the engine runs with after the reload (shown from the
+                    // next FocusIn/Enable on; a failed rebuild keeps the old scheme).
                     r.apply(next);
+                    SCHEME2.store(r.key_scheme() == 2, Ordering::Relaxed);
                 })
             })
         });

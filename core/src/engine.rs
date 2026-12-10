@@ -2476,7 +2476,7 @@ impl Engine {
     /// A setting that changes how the composition decodes, what the keys do or what the candidate window lists was set (docs/spec/english-mixed.md §6):
     /// the short-word mark goes. Every such setter calls this; the ones that do NOT, on purpose, are: `set_learning` and
     /// `set_left_context` (the shell calls `set_learning` before every key and `set_left_context` before a key that may start a composition, so they
-    /// would clear the mark of the key before), `set_punctuation`,
+    /// would clear the mark of the key before), `set_full_width` with the state it already has (the Linux engine calls it before every key too), `set_punctuation`,
     /// `set_newword`, `set_newword_subspans`, `set_scan_gate`, `set_eps_global`, `set_today` and `set_english_next` (they change a table or
     /// a learning knob, not the composition or the short word's items), and the `load_*` functions and `learning_open`/`learning_clear`
     /// (they run when the engine is built, before the first key, and do not recompute the composition). Not `invalidate()` itself:
@@ -3575,7 +3575,10 @@ impl Engine {
     /// The full-width state (docs/spec/keys-and-composition.md §4.1.2; default off): the shell sets it when it takes an owner over, and reads it back (`full_width`) after a key because
     /// `Shift+Space` toggles it under key scheme 2. It changes keys only under key scheme 2. The next key reads it; nothing shown changes, so the snapshot equals the output before the call.
     pub fn set_full_width(&mut self, on: bool) -> Result<Output, EngineError> {
-        self.setting_changed();
+        // The Linux engine calls this before every key with the state it holds, so only a change clears the short-word mark (`setting_changed`).
+        if on != self.full_width {
+            self.setting_changed();
+        }
         self.full_width = on;
         self.handled()
     }

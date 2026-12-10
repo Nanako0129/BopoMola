@@ -644,10 +644,18 @@ pub fn install(e: *mut ShanjieEngine, scheme: u32, rerank: bool) {
     install_with_settings(e, &s);
 }
 
-/// Whether `a` and `b` differ in a rebuild-requiring setting (`Packs & 0x1F` or `Layout`).
+/// Whether `a` and `b` differ in a rebuild-requiring setting (`Packs & 0x1F`, `Layout`, or `chewing_lists`: the Windows
+/// punctuation table is installed only when the engine is built (`configure_engine_raw`), so a switch into or out of libchewing's
+/// lists takes a rebuild to match a fresh start; the registry clamps `KeyScheme` and `PunctLayout` to 1, so on Windows it never changes).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn affects_rebuild(a: &Settings, b: &Settings) -> bool {
-    active_packs_mask(a) != active_packs_mask(b) || a.layout.min(3) != b.layout.min(3)
+    active_packs_mask(a) != active_packs_mask(b) || a.layout.min(3) != b.layout.min(3) || chewing_lists(a) != chewing_lists(b)
+}
+
+/// Whether the core lists libchewing's `↓` rows (docs/spec/keys-and-composition.md §8.3: key scheme 2 with punctuation layout 2),
+/// so no Windows punctuation table goes in; with any other pair the Windows table brings `—` and `…` (LINUX-C8 review F2 and F-A).
+pub(crate) fn chewing_lists(s: &Settings) -> bool {
+    s.key_scheme >= 2 && s.punct_layout >= 2
 }
 
 /// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`).
@@ -830,8 +838,8 @@ unsafe fn configure_engine_raw(e: *mut ShanjieEngine, settings: &Settings) -> bo
             && apply_active_setters_raw(e, settings)
             && snap(|o| core_ffi::shanjie_engine_set_ascii(e, 0, o))
             && core_ffi::shanjie_engine_set_learning(e, 0) == 0
-            // LINUX-C8: key scheme 2 (Linux only) brings libchewing's own `↓` lists, which an installed table would replace.
-            && (settings.key_scheme >= 2 || apply_windows_punctuation_raw(e))
+            // LINUX-C8: key scheme 2 with punctuation layout 2 (Linux only) brings libchewing's own `↓` lists, which an installed table would replace.
+            && (chewing_lists(settings) || apply_windows_punctuation_raw(e))
     }
 }
 

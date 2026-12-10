@@ -258,6 +258,23 @@ def shift_comma(c):
     return got
 
 
+def bracket_list(c):
+    """The candidates `[` then Down lists with an empty composition: libchewing's row under key scheme 2 with punctuation layout 2
+    (【 fifth), the Windows table's 「 row otherwise (【 seventh)."""
+    return down_list(c, "[")
+
+
+def down_list(c, key, shift=False):
+    """The candidates the punctuation `key` then Down lists with an empty composition."""
+    c.commits.clear()
+    c.press(key, shift=shift)
+    c.press("Down")
+    got = list(c.table)
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+    return got
+
 
 def hk4g4_commit(c):
     """What hk4g4 + Enter commits now (測試 under the standard layout), leaving the composition empty."""
@@ -466,39 +483,47 @@ def main():
           unreadable(sup) and unreadable(worker) and not unreadable(daemon),
           "owners %r, unreadable sup/worker/daemon %r" % (owners, [unreadable(sup), unreadable(worker), unreadable(daemon)]))
 
-    # Hot reload: CandidateVertical and KeyScheme within 4 s.
+    # Hot reload of an in-place setting (CandidateVertical) within 4 s.
     c.type(HK4G4)
     c.press("Down")
     vertical_before = c.orientation
     c.press("Escape")
     c.press("Escape")
     comma_before = shift_comma(c)
-    check("defaults: vertical candidates, Shift+, gives ，", vertical_before == 1 and comma_before == "，",
-          repr((vertical_before, comma_before)))
+    bracket_before = bracket_list(c)
+    check("defaults: vertical candidates, Shift+, gives ，, [ then Down lists libchewing's row (【 fifth)",
+          vertical_before == 1 and comma_before == "，" and bracket_before[4:5] == ["【"],
+          repr((vertical_before, comma_before, bracket_before)))
     t0 = time.time()
-    write_settings("KeyScheme=1\nCandidateVertical=0\n")
+    write_settings("CandidateVertical=0\n")
     took = None
     while time.time() - t0 < 6:
         probe = time.time()
-        if shift_comma(c) == PASSED_THROUGH:
+        c.type(HK4G4)
+        c.press("Down")
+        horizontal = c.orientation
+        c.press("Escape")
+        c.press("Escape")
+        c.commits.clear()
+        if horizontal == 0:
             took = probe - t0
             break
         pump(0.05)
     print("hot reload seen after %s s" % ("%.2f" % took if took is not None else "> 6"), flush=True)
     took = took if took is not None else 99
-    c.type(HK4G4)
-    c.press("Down")
-    horizontal = c.orientation
-    c.press("Escape")
-    c.press("Escape")
-    c.commits.clear()
-    check("hot reload within 4 s: Shift+, passes through (KeyScheme=1) and candidates are horizontal", took < 4 and horizontal == 0,
-          "took %.1f s, orientation %r" % (took, horizontal))
+    check("hot reload within 4 s: candidates are horizontal (CandidateVertical=0)", took < 4, "took %.1f s" % took)
+    # KeyScheme into or out of 2 rebuilds the engine (the Windows punctuation table goes in only when an engine is built), so it
+    # gets the layout rebuild's 15 s below.
+    write_settings("KeyScheme=1\nCandidateVertical=0\n")
+    t0 = time.time()
+    while time.time() - t0 < 15 and shift_comma(c) != PASSED_THROUGH:
+        pump(0.5)
+    check("hot reload to KeyScheme=1 within 15 s: Shift+, passes through", time.time() - t0 < 15)
     write_settings("KeyScheme=2\n")  # back to the Linux default key scheme (LINUX-C8); an empty file would keep the current settings
     t0 = time.time()
-    while time.time() - t0 < 4 and shift_comma(c) != "，":
-        pump(0.2)
-    check("hot reload back to the default key scheme", time.time() - t0 < 4)
+    while time.time() - t0 < 15 and shift_comma(c) != "，":
+        pump(0.5)
+    check("hot reload back to the default key scheme within 15 s", time.time() - t0 < 15)
 
     # A rebuild keeps writing the same learning.tsv. The layout is a rebuild-only setting (a failed rebuild keeps the old layout),
     # so switching to Eten (Layout=1) and back, each observed through what hk4g4 + Enter commits, proves two rebuilds finished.
@@ -525,6 +550,26 @@ def main():
           len(shown) >= 2 and got != current and after is not None and after != before and stray == [LEARN_FILE]
           and mode(LEARN_FILE) == 0o600,
           repr((shown[:3], current, got, after != before, stray)))
+    # Started under KeyScheme=0 (the Windows table installed), a reload to 2 lists libchewing's row like a fresh start under 2.
+    bracket0 = bracket_list(c)
+    check("KeyScheme=0: [ then Down lists the Windows table's row (【 seventh)", bracket0[6:7] == ["【"], repr(bracket0))
+    write_settings("KeyScheme=2\n")
+    t0 = time.time()
+    bracket2 = bracket_list(c)
+    while time.time() - t0 < 15 and bracket2[4:5] != ["【"]:
+        pump(0.5)
+        bracket2 = bracket_list(c)
+    check("hot reload from KeyScheme=0 to 2 within 15 s: [ then Down lists libchewing's row (【 fifth)", bracket2[4:5] == ["【"],
+          repr(bracket2))
+    # Key scheme 2 with punctuation layout 1: the Windows table again, so … has its way (Shift+. then Down).
+    write_settings("PunctLayout=1\n")
+    t0 = time.time()
+    period = down_list(c, ".", shift=True)
+    while time.time() - t0 < 15 and not (period[:3] == ["。", "．", "〉"] and "…" in period):
+        pump(0.5)
+        period = down_list(c, ".", shift=True)
+    check("PunctLayout=1 under key scheme 2 within 15 s: Shift+. then Down lists the Windows table's 。 row with …",
+          period[:3] == ["。", "．", "〉"] and "…" in period, repr(period))
 
     # Restart: kill -KILL the worker; a new one within 3 s; typing again within 15 s.
     killed_at = time.time()
