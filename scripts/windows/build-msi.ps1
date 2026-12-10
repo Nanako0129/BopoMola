@@ -233,7 +233,7 @@ function Invoke-LinkArm64xTip(
     foreach ($inp in @(
         $Arm64LibPath, $Arm64EcLibPath, $ResPath,
         'libcmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'softintrin.lib',
-        'kernel32.lib', 'advapi32.lib', 'ntdll.lib', 'userenv.lib', 'bcrypt.lib', 'bcryptprimitives.lib'
+        'kernel32.lib', 'advapi32.lib', 'ntdll.lib', 'userenv.lib', 'bcrypt.lib'
     )) { $linkArgs.Add($inp) }
 
     # Isolate LIB/LINK/_LINK_ and put the selected toolset bin dir first on PATH (so link.exe finds the matching cvtres.exe).
