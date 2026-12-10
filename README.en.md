@@ -176,6 +176,19 @@ Official builds are distributed only through:
 
 ---
 
+## FAQ
+
+| Question | Answer |
+|---|---|
+| Pressing `Tab` to enter the prediction row in Chrome / Edge on Threads, Facebook, Messenger, or Instagram moves focus away? | Chromium still forwards `Tab` during composition (`keyCode 229`, `isComposing: true`) to the page, and Meta's focus trap moves focus and commits the preedit (Safari is unaffected). Install our MIT-licensed userscript via Tampermonkey / Violentmonkey from [Greasy Fork](https://greasyfork.org/scripts/604618) or [Nanako0129/shanjie-userscripts](https://github.com/Nanako0129/shanjie-userscripts). On recent Chrome, enable **"Allow User Scripts"** in Tampermonkey's details on `chrome://extensions`. |
+| BopoMola is missing from the input menu, or an app stops accepting input after an update? | **macOS**: Add **善解輸入法** under **System Settings → Keyboard → Input Sources → +** (a first-time "For This Mac" install requires logging out and back in); quit (`⌘Q`) and reopen any app that stops accepting input. **Windows**: Press `Win + Space`, or add it under Language Options → **Add a keyboard** without removing Microsoft Bopomofo. |
+| Why does BopoMola gray out and fall back to ABC on macOS? | When an app enables Secure Input (password fields, password managers, Secure Keyboard Entry in Terminal), macOS disables user-account input methods. Reinstall choosing **"For This Mac"** to keep BopoMola active during Secure Input. |
+| Will picking a character once permanently hijack future conversions? | No. Selection memory is scoped by preceding context. Press `⌘⌫` in the macOS candidate window to forget a single item, or clear all memory from the menu / settings on macOS and Windows. |
+
+More troubleshooting tips (Chinese): [bopomola.dev/faq](https://bopomola.dev/faq).
+
+---
+
 ## Open-Source Projects That Benefit from BopoMola
 
 BopoMola's lexicon, models, and published specifications are open for other Bopomofo input methods to reuse. These projects use or can load BopoMola's lexicon and models, or draw on its published model design and specifications; each is maintained independently by its author:
