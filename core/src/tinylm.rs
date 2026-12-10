@@ -2892,9 +2892,11 @@ impl TinyLm {
                         return gemm(be, a, &pin, c, dims, trans_b);
                     }
                 }
-                // docs/spec/semantic-rerank.md §2.4: the not-transposed product splits by rows when this thread is in a pool's scope.
+                // docs/spec/semantic-rerank.md §2.4: the not-transposed product splits by rows when this thread is in a pool's scope, on
+                // the portable path only: Accelerate's fallback here (a slab that could not be pinned) stays on one thread, so on Apple the
+                // pool stays idle unless the caller asked for Backend::Plain (the bench).
                 let ran = match rowpool::current() {
-                    Some(pool) if !trans_b => pool.gemm_q8(selected_kernel(), a, q, scales, c, dims),
+                    Some(pool) if !trans_b && be == Backend::Plain => pool.gemm_q8(selected_kernel(), a, q, scales, c, dims),
                     _ => gemm_q8(selected_kernel(), a, q, scales, c, dims, trans_b),
                 };
                 // In release too: a kernel that did not run would leave `c` at the bias and pass it on as the result.
@@ -6552,6 +6554,10 @@ mod rowpool_tests {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
+            }
+            // a test that ended during the last sleep is not a hang
+            if d.load(Relaxed) {
+                return;
             }
             eprintln!("rowpool test {what}: no end after {secs} s, aborting");
             std::process::abort();

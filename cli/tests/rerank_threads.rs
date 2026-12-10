@@ -18,13 +18,14 @@ fn model(name: &str) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// The first 20 rows of dev302 (`--dev 20`), chat, with the small model; `extra` added. Returns stdout, the rowstats file and the `rowpool` lines of stderr.
+/// The first 40 rows of dev302 (`--dev 40`: two blocks of the CLI's 32 rows, so `--threads 2` really decodes on two threads), chat, with
+/// the small model; `extra` added. Returns stdout, the rowstats file and the `rowpool` lines of stderr.
 fn lm_run(tag: &str, extra: &[&str]) -> (String, String, Vec<String>) {
     let dir = std::env::temp_dir().join(format!("shanjie-cli-rerank-threads-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let rs = dir.join("rowstats").to_string_lossy().into_owned();
     let (lm, tl) = (model("bigram.sjlm"), model("tinylm.sjtl"));
-    let mut args = vec!["--lm", &lm, "--profile", "chat", "--context", "--tinylm", &tl, "--dev", "20", "--rowstats", &rs];
+    let mut args = vec!["--lm", &lm, "--profile", "chat", "--context", "--tinylm", &tl, "--dev", "40", "--rowstats", &rs];
     args.extend(extra);
     let out = run(&args);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -52,7 +53,7 @@ fn counts(lines: &[String]) -> (u64, u64) {
 fn four_threads_go_through_the_pool_and_change_no_byte() {
     let one = lm_run("one", &["--rerank-threads", "1"]);
     assert_eq!(counts(&one.2), (0, 0), "1: no pool");
-    assert_eq!(one.1.lines().count(), 20);
+    assert_eq!(one.1.lines().count(), 40);
     let four = lm_run("four", &["--rerank-threads", "4"]);
     let (builds, segments) = counts(&four.2);
     assert_eq!(builds, 1, "4: the pool is built");
@@ -61,7 +62,11 @@ fn four_threads_go_through_the_pool_and_change_no_byte() {
     }
     assert_eq!((&one.0, &one.1), (&four.0, &four.1), "4 changes no output byte");
     let both = lm_run("both", &["--rerank-threads", "4", "--threads", "2"]);
-    assert_eq!(counts(&both.2).0, 1);
+    let (builds, segments) = counts(&both.2);
+    assert_eq!(builds, 1);
+    if !cfg!(target_vendor = "apple") {
+        assert!(segments > 0, "4 with --threads 2: worker segments ran on the decoding threads ({segments})");
+    }
     assert_eq!((&one.0, &one.1), (&both.0, &both.1), "4 with --threads 2 changes no output byte");
 }
 
