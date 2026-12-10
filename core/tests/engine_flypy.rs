@@ -3111,3 +3111,196 @@ fn flypy_lm_english_promotion_and_trailing_raw_english_suffix() {
     assert_eq!(nolm_gh.candidates.get(1).map(String::as_str), Some("到github"));
     assert_eq!(e_nolm.key(Key::new(KeyKind::Space)).unwrap().commit, "到GitHub");
 }
+
+#[test]
+fn flypy_shift_run_tab_space_and_lowercase_mixed_words() {
+    for pred_async in [false, true] {
+        let mut e = flypy_real_lm();
+        e.set_english(true).unwrap();
+        e.set_prediction(true).unwrap();
+        e.set_pred_async(pred_async);
+
+        // 1. Shift+C Shift+P -> Tab -> Space selects "CP值"; 2nd Space commits "CP值".
+        e.key(shift('C')).unwrap();
+        let row = e.key(shift('P')).unwrap();
+        assert_eq!(row.preedit, "CP");
+        assert!(row.selected.is_none());
+        assert_eq!(row.candidates.first().map(String::as_str), Some("CP值"), "pred_async={pred_async}");
+
+        let tab = e.key(Key::new(KeyKind::Tab)).unwrap();
+        assert_eq!(tab.selected, Some(0), "Tab enters row when pred_async={pred_async}");
+        let picked = e.key(Key::new(KeyKind::Space)).unwrap();
+        assert!(picked.commit.is_empty());
+        assert_eq!(picked.preedit, "CP值");
+        let committed = e.key(Key::new(KeyKind::Space)).unwrap();
+        assert_eq!(committed.commit, "CP值");
+
+        // 2. Shift+Tab enters passive row at 0, 2nd Shift+Tab exits back to None; Down + Space selects "CP值".
+        e.key(shift('C')).unwrap();
+        e.key(shift('P')).unwrap();
+        let stab1 = e.key(Key { kind: KeyKind::Tab, ch: '\0', modifiers: MOD_SHIFT }).unwrap();
+        assert_eq!(stab1.selected, Some(0));
+        let stab2 = e.key(Key { kind: KeyKind::Tab, ch: '\0', modifiers: MOD_SHIFT }).unwrap();
+        assert!(stab2.selected.is_none());
+        let down = e.key(Key::new(KeyKind::Down)).unwrap();
+        assert_eq!(down.selected, Some(0));
+        let down_space = e.key(Key::new(KeyKind::Space)).unwrap();
+        assert_eq!(down_space.preedit, "CP值");
+        assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "CP值");
+
+        // 3. UPPER + Flypy inside Shift run (`Shift+C Shift+P v i`) shows "CP值"; Space splits, Tab+Space selects, Enter keeps literal "CPvi".
+        e.key(shift('C')).unwrap();
+        e.key(shift('P')).unwrap();
+        let cpvi_row = typ(&mut e, "vi");
+        assert_eq!(cpvi_row.preedit, "CPvi");
+        assert!(cpvi_row.selected.is_none());
+        assert_eq!(cpvi_row.candidates.first().map(String::as_str), Some("CP值"), "CPvi row={:?}", cpvi_row.candidates);
+        let split = e.key(Key::new(KeyKind::Space)).unwrap();
+        assert!(split.commit.is_empty());
+        assert_eq!(split.preedit, "CP值");
+        assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "CP值");
+
+        e.key(shift('C')).unwrap();
+        e.key(shift('P')).unwrap();
+        typ(&mut e, "vi");
+        assert_eq!(e.key(Key::new(KeyKind::Tab)).unwrap().selected, Some(0));
+        let tab_space = e.key(Key::new(KeyKind::Space)).unwrap();
+        assert_eq!(tab_space.preedit, "CP值");
+        assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "CP值");
+
+        e.key(shift('C')).unwrap();
+        e.key(shift('P')).unwrap();
+        typ(&mut e, "vi");
+        assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "CPvi");
+    }
+
+    // 4. Direct lowercase mixed words, partial prefix continuation, punctuation/Enter/Cmd+Backspace, and negative guards.
+    let mut e = flypy_real_lm();
+    e.set_english(true).unwrap();
+    e.set_learning(true);
+
+    let prvi = typ(&mut e, "prvi");
+    assert_eq!(prvi.preedit, "PR值");
+    assert_eq!(prvi.candidates.first().map(String::as_str), Some("PR值"), "prvi={:?}", prvi.candidates);
+    let noop = e.key(Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_COMMAND }).unwrap();
+    assert_eq!(noop.candidates, prvi.candidates);
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "PR值");
+    assert!(e.learner().is_empty());
+
+    typ(&mut e, "prvi");
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "prvi");
+    typ(&mut e, "prvi");
+    assert_eq!(e.key(plain('.')).unwrap().commit, "PR值。");
+    assert!(e.learner().is_empty());
+
+    for (keys, want) in [
+        ("okbg", "OK繃"),
+        ("icka", "IC卡"),
+        ("getbudk", "get不到"),
+        ("holdvu", "hold住"),
+        ("simka", "SIM卡"),
+        ("pvi", "P值"),
+        ("bvj", "B站"),
+    ] {
+        let o = typ(&mut e, keys);
+        assert_eq!(o.preedit, want, "preedit for {keys}, candidates={:?}", o.candidates);
+        assert_eq!(o.candidates.first().map(String::as_str), Some(want), "top for {keys}: {:?}", o.candidates);
+        assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, want);
+    }
+
+    // Prefix continuation: `prvihfgk` -> Space picks `PR值`, decodes `PR值很高`, 2nd Space commits.
+    let prefix = typ(&mut e, "prvihfgk");
+    assert_eq!(prefix.candidates.first().map(String::as_str), Some("PR值"), "prvihfgk={:?}", prefix.candidates);
+    let cont = e.key(Key::new(KeyKind::Space)).unwrap();
+    assert!(cont.commit.is_empty());
+    assert_eq!(cont.preedit, "PR值很高");
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "PR值很高");
+
+    // Trailing mixed word behind Chinese prefix: `vegeprvi` -> `這個PR值`.
+    let vegepr = typ(&mut e, "vegeprvi");
+    assert_eq!(vegepr.candidates.first().map(String::as_str), Some("這個PR值"), "vegeprvi={:?}", vegepr.candidates);
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "這個PR值");
+    typ(&mut e, "vegeprvi");
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "vegeprvi");
+
+    // Negative guards:
+    // - `cpvi`, `qrma`, `phvi`, `powf`: single lexicon word stays at 0 with mixed word at 1.
+    for (keys, mixed_want) in [("cpvi", "CP值"), ("qrma", "QR碼"), ("phvi", "pH值"), ("powf", "PO文")] {
+        let o = typ(&mut e, keys);
+        assert_ne!(o.candidates.first().map(String::as_str), Some(mixed_want), "{keys} should keep Chinese first: {:?}", o.candidates);
+        assert_eq!(o.candidates.get(1).map(String::as_str), Some(mixed_want), "{keys} mixed at 1: {:?}", o.candidates);
+        e.reset(ResetMode::Discard);
+    }
+    // - `kuu`, `txu`: 1-letter mixed does not hijack valid Chinese prefix.
+    for (keys, mixed_bad) in [("kuu", "K書"), ("txu", "T恤")] {
+        let o = typ(&mut e, keys);
+        assert_ne!(o.candidates.first().map(String::as_str), Some(mixed_bad), "{keys} must stay Chinese: {:?}", o.candidates);
+        e.reset(ResetMode::Discard);
+    }
+    // - `aka`: stays real English word "aka" at 0 rather than "A卡".
+    let aka = typ(&mut e, "aka");
+    assert_eq!(aka.candidates.first().map(String::as_str), Some("aka"), "aka={:?}", aka.candidates);
+    e.reset(ResetMode::Discard);
+
+    // - `set_english(false)` disables lowercase mixed-word matching.
+    e.set_english(false).unwrap();
+    let off = typ(&mut e, "prvi");
+    assert_ne!(off.preedit, "PR值");
+    assert!(!off.candidates.iter().any(|w| w == "PR值"));
+    e.reset(ResetMode::Discard);
+
+    // 5. Bug regressions:
+    // - `nopredict` mixed entries (`A片`, `G點`) are excluded from the passive open Shift-run row.
+    e.set_english(true).unwrap();
+    e.set_prediction(true).unwrap();
+    e.set_pred_async(false);
+    e.key(shift('A')).unwrap();
+    let apm = typ(&mut e, "pm");
+    assert!(!apm.candidates.iter().any(|w| w == "A片"), "nopredict A片 leaked: {:?}", apm.candidates);
+    e.reset(ResetMode::Discard);
+    e.key(shift('G')).unwrap();
+    let gdm = typ(&mut e, "dm");
+    assert!(!gdm.candidates.iter().any(|w| w == "G點"), "nopredict G點 leaked: {:?}", gdm.candidates);
+    e.reset(ResetMode::Discard);
+
+    // - Horizontal Down exits an active passive prediction row without immediately snapping back to 0.
+    e.key(shift('C')).unwrap();
+    let cp_row = e.key(shift('P')).unwrap();
+    assert!(cp_row.candidates.iter().any(|w| w == "CP值"));
+    assert_eq!(e.key(Key::new(KeyKind::Tab)).unwrap().selected, Some(0));
+    let exited = e.key(Key::new(KeyKind::Down)).unwrap();
+    assert!(exited.selected.is_none(), "Down should exit passive row rather than snapping to 0");
+    assert_eq!(exited.candidates, cp_row.candidates);
+    let reentered = e.key(Key::new(KeyKind::Down)).unwrap();
+    assert_eq!(reentered.selected, Some(0));
+    e.reset(ResetMode::Discard);
+
+    // - Promoted mixed words (`prvi` zero-decoded path & `simka` valid-prefix path) survive Shift+<letter>, set_ascii(1), and reset(CommitFinished).
+    let prvi = typ(&mut e, "prvi");
+    assert_eq!(prvi.preedit, "PR值");
+    let shifted = e.key(shift('M')).unwrap();
+    assert_eq!(shifted.preedit, "PR值M");
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().preedit, "PR值M");
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "PR值M");
+
+    assert_eq!(typ(&mut e, "prvi").preedit, "PR值");
+    let ascii_on = e.set_ascii(true).unwrap();
+    assert_eq!(ascii_on.preedit, "PR值");
+    let ascii_m = typ(&mut e, "m");
+    assert_eq!(ascii_m.preedit, "PR值m");
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "PR值m");
+    e.set_ascii(false).unwrap();
+
+    assert_eq!(typ(&mut e, "prvi").preedit, "PR值");
+    assert_eq!(e.reset(ResetMode::CommitFinished).commit, "PR值");
+
+    let simka = typ(&mut e, "simka");
+    assert_eq!(simka.preedit, "SIM卡");
+    let simka_m = e.key(shift('M')).unwrap();
+    assert_eq!(simka_m.preedit, "SIM卡M");
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().preedit, "SIM卡M");
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "SIM卡M");
+
+    assert_eq!(typ(&mut e, "simka").preedit, "SIM卡");
+    assert_eq!(e.reset(ResetMode::CommitFinished).commit, "SIM卡");
+}

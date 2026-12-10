@@ -1387,11 +1387,26 @@ struct FlypyCandMeta {
     keep_prefix_mixed: bool,
 }
 
+enum FlypyCandPromo {
+    None,
+    RawKeys,
+    Mixed(String, usize),
+}
+
+struct FlypyRunMixedRow {
+    word: String,
+    reading: Vec<String>,
+    count: u64,
+    weight: f64,
+    key: String,
+}
+
 #[derive(Default)]
 struct FlypyState {
     raw_buf: String,
     confirmed: Vec<FlypyConfirmed>,
     decoded: Vec<FlypyDecodedWord>,
+    promoted_mixed: Option<(String, usize)>,
     trailing_raw: String,
     preedit_unconfirmed: String,
     cand_meta: Vec<FlypyCandMeta>,
@@ -1408,6 +1423,7 @@ impl FlypyState {
         self.raw_buf.clear();
         self.confirmed.clear();
         self.decoded.clear();
+        self.promoted_mixed = None;
         self.trailing_raw.clear();
         self.preedit_unconfirmed.clear();
         self.cand_meta.clear();
@@ -3077,7 +3093,15 @@ impl Engine {
             let segs = crate::flypy::segment_with(&self.shuangpin_scheme, &self.flypy.raw_buf);
             let total_span: usize = self.flypy.decoded.iter().map(|w| w.span_len).sum();
             let decoded_n = total_span.min(crate::flypy::valid_prefix_len(&segs));
-            self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, None, view);
+            let promo = self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, None, view);
+            if let Some((word, new_consumed)) = self.flypy_apply_cand_promo(promo, segs.len()) {
+                if new_consumed == 0 {
+                    self.flypy.preedit_unconfirmed = self.flypy.raw_buf.clone();
+                } else {
+                    self.flypy.trailing_raw.clear();
+                    self.flypy.preedit_unconfirmed = word;
+                }
+            }
             return self.handled().map(Some);
         }
         if self.layout == Layout::Pinyin {
@@ -4761,13 +4785,74 @@ impl Engine {
         self.run_row_for(&u, self.cursor)
     }
 
+    /// Matches an open `en_run` shaped `<UPPER><flypy_syllables>` (e.g. `CPvi`, `Kuu`, `Txu`)
+    /// against `mixed-words.tsv` (`k == segs.len()`), ordered by `^en:` weight desc, count desc, writing asc.
+    fn flypy_en_run_mixed_rows(&self, u: &str, skip_nopredict: bool) -> (usize, Vec<FlypyRunMixedRow>) {
+        let Some(table) = self.mixed.as_deref() else {
+            return (0, Vec::new());
+        };
+        let up_len = u.bytes().take_while(u8::is_ascii_uppercase).count();
+        if !(1..=16).contains(&up_len) || up_len >= u.len() {
+            return (0, Vec::new());
+        }
+        let tail = &u[up_len..];
+        if tail.len() < 2 || tail.len() % 2 != 0 || !tail.bytes().all(|b| b.is_ascii_lowercase() || b == b';') {
+            return (0, Vec::new());
+        }
+        let segs = crate::flypy::segment_with(&self.shuangpin_scheme, tail);
+        if segs.is_empty() || !segs.iter().all(crate::flypy::FlySeg::is_full) {
+            return (0, Vec::new());
+        }
+        let prefix = &u[..up_len];
+        let key = format!("{EN_PREFIX}{}", prefix.to_ascii_lowercase());
+        let learner = self.read_learner();
+        let today = if learner.is_none_or(Learner::is_empty) { 0 } else { self.today() };
+        let mut out: Vec<FlypyRunMixedRow> = table
+            .match_toneless(prefix, &segs, skip_nopredict)
+            .into_iter()
+            .filter(|m| m.syl_count == segs.len())
+            .map(|m| {
+                let weight = learner.map_or(0.0, |l| l.en_weight(&key, m.reading, m.writing, today));
+                FlypyRunMixedRow {
+                    word: m.writing.to_string(),
+                    reading: m.reading.to_vec(),
+                    count: m.count,
+                    weight,
+                    key: key.clone(),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.weight.total_cmp(&a.weight).then_with(|| b.count.cmp(&a.count)).then_with(|| a.word.cmp(&b.word)));
+        (up_len, out)
+    }
+
     fn flypy_run_row(&mut self) -> Vec<Pred> {
         let u = self.flypy.en_run.clone();
         let shift = (1..=ENGLISH_RUN_MAX).contains(&u.len()) && u.bytes().all(|b| b.is_ascii_alphabetic()) && u.as_bytes()[0].is_ascii_uppercase();
         if !(shift && self.predict_on && self.english && !self.flypy.en_run_ascii) {
             return Vec::new();
         }
-        self.run_row_for(&u, self.flypy.confirmed.len())
+        let start = self.flypy.confirmed.len();
+        let (up_len, mixed_matches) = self.flypy_en_run_mixed_rows(&u, true);
+        let mut words = self.run_row_for(&u, start);
+        if up_len == 0 || mixed_matches.is_empty() {
+            return words;
+        }
+        let mut rows: Vec<Pred> = mixed_matches
+            .into_iter()
+            .map(|m| Pred {
+                word: m.word,
+                reading: m.reading,
+                start,
+                weight: m.weight,
+                key: m.key,
+            })
+            .collect();
+        words.retain(|w| !rows.iter().any(|r| r.word == w.word));
+        rows.truncate(PREDICT_MAX - words.len().min(3));
+        words.truncate(PREDICT_MAX - rows.len());
+        rows.extend(words);
+        rows
     }
 
     fn run_row_for(&mut self, u: &str, start: usize) -> Vec<Pred> {
@@ -4814,6 +4899,39 @@ impl Engine {
         rows
     }
 
+    fn flypy_push_mixed_split(
+        &mut self,
+        orig_prefix: String,
+        en_part: &str,
+        han_part: &str,
+        reading: Vec<String>,
+        han_raw: String,
+        en_mixed_learn: Option<(String, Vec<String>, String)>,
+    ) {
+        let mut tok = FlypyConfirmed::english(en_part.to_string(), orig_prefix.clone(), false);
+        if en_part != orig_prefix {
+            tok.en_own = Some(orig_prefix);
+        }
+        self.flypy.confirmed.push(tok);
+        if !han_part.is_empty() {
+            self.flypy.confirmed.push(FlypyConfirmed {
+                word: han_part.to_string(),
+                reading,
+                raw: han_raw,
+                displaced: None,
+                is_new: false,
+                is_single_key: false,
+                decoded_parts: Vec::new(),
+                displaced_new: Vec::new(),
+                is_english: false,
+                is_ascii_symbol: false,
+                en_verbatim: false,
+                en_own: None,
+                en_mixed_learn,
+            });
+        }
+    }
+
     fn flypy_apply_pred(&mut self, p: Pred) -> Result<Output, EngineError> {
         if self.flypy.en_run.is_empty() {
             return self.handled();
@@ -4826,31 +4944,12 @@ impl Engine {
             return self.handled();
         }
         if p.key.starts_with(EN_PREFIX) {
-            let en_len = u.len().min(p.word.len());
+            let en_len = p.key.len().saturating_sub(EN_PREFIX.len()).min(p.word.len());
             if let (Some(en_part), Some(han_part)) = (p.word.get(..en_len), p.word.get(en_len..)) {
-                let mut tok = FlypyConfirmed::english(en_part.to_string(), u.clone(), false);
-                if en_part != u {
-                    tok.en_own = Some(u);
-                }
-                self.flypy.confirmed.push(tok);
-                if !han_part.is_empty() {
-                    let en_mixed_learn = self.learning.then(|| (p.key, p.reading.clone(), p.word.clone()));
-                    self.flypy.confirmed.push(FlypyConfirmed {
-                        word: han_part.to_string(),
-                        reading: p.reading,
-                        raw: String::new(),
-                        displaced: None,
-                        is_new: false,
-                        is_single_key: false,
-                        decoded_parts: Vec::new(),
-                        displaced_new: Vec::new(),
-                        is_english: false,
-                        is_ascii_symbol: false,
-                        en_verbatim: false,
-                        en_own: None,
-                        en_mixed_learn,
-                    });
-                }
+                let orig_en = u.get(..en_len).unwrap_or(&u).to_string();
+                let en_mixed_learn = self.learning.then(|| (p.key, p.reading.clone(), p.word.clone()));
+                let han_raw = u.get(en_len..).unwrap_or("").to_string();
+                self.flypy_push_mixed_split(orig_en, en_part, han_part, p.reading, han_raw, en_mixed_learn);
             } else {
                 self.flypy.confirmed.push(FlypyConfirmed::english(p.word, u, false));
             }
@@ -6930,6 +7029,81 @@ impl Engine {
         fkb
     }
 
+    fn flypy_apply_cand_promo(&mut self, promo: FlypyCandPromo, segs_len: usize) -> Option<(String, usize)> {
+        match promo {
+            FlypyCandPromo::None => {
+                self.flypy.promoted_mixed = None;
+                None
+            }
+            FlypyCandPromo::RawKeys => {
+                self.flypy.decoded.clear();
+                self.flypy.rerank_readings.clear();
+                self.path.clear();
+                self.flypy_restore_last_en_own();
+                self.flypy.promoted_mixed = None;
+                Some((String::new(), 0))
+            }
+            FlypyCandPromo::Mixed(word, key_len) => {
+                self.flypy.decoded.clear();
+                self.flypy.rerank_readings.clear();
+                self.path.clear();
+                self.flypy_restore_last_en_own();
+                self.flypy.promoted_mixed = Some((word.clone(), key_len));
+                Some((word, segs_len))
+            }
+        }
+    }
+
+    fn push_flypy_en_cands(
+        items: &[(String, bool)],
+        key_len: usize,
+        mut seen: Option<&mut HashSet<String>>,
+        list: &mut Vec<(String, usize)>,
+        meta: &mut Vec<FlypyCandMeta>,
+    ) {
+        for (word, verbatim) in items {
+            if seen.as_deref_mut().is_none_or(|s| s.insert(word.clone())) {
+                list.push((word.clone(), 0));
+                meta.push(FlypyCandMeta {
+                    reading: Vec::new(),
+                    span_len: 0,
+                    key_len,
+                    is_new: false,
+                    is_whole_sentence: false,
+                    is_single_key: false,
+                    is_completion: false,
+                    is_english: true,
+                    en_verbatim: *verbatim,
+                    keep_prefix_mixed: false,
+                });
+            }
+        }
+    }
+
+    fn push_flypy_mixed_cands(
+        items: &[(String, usize)],
+        seen: &mut HashSet<String>,
+        list: &mut Vec<(String, usize)>,
+        meta: &mut Vec<FlypyCandMeta>,
+    ) {
+        for (word, key_len) in items {
+            if seen.insert(word.clone()) {
+                list.push((word.clone(), 0));
+                meta.push(FlypyCandMeta {
+                    reading: Vec::new(),
+                    span_len: 0,
+                    key_len: *key_len,
+                    is_new: false,
+                    is_whole_sentence: false,
+                    is_single_key: false,
+                    is_completion: false,
+                    is_english: false,
+                    en_verbatim: false,
+                    keep_prefix_mixed: false,
+                });
+            }
+        }
+    }
     fn reset_flypy(&mut self, mode: ResetMode) -> Output {
         let en_run = if !self.flypy.en_run.is_empty() {
             if self.flypy.en_run_ascii {
@@ -6944,7 +7118,11 @@ impl Engine {
             ResetMode::CommitFinished => {
                 let mut s = self.flypy.confirmed_text();
                 s.push_str(&en_run);
-                s.push_str(&self.flypy.decoded_text());
+                if !self.flypy.decoded.is_empty() {
+                    s.push_str(&self.flypy.decoded_text());
+                } else if let Some((word, _)) = &self.flypy.promoted_mixed {
+                    s.push_str(word);
+                }
                 s
             }
             ResetMode::Commit => {
@@ -6992,12 +7170,34 @@ impl Engine {
             });
         } else {
             self.flypy.decoded.clear();
+            if let Some((word, key_len)) = self.flypy.promoted_mixed.take() {
+                let consumed_keys = key_len.min(self.flypy.raw_buf.len());
+                if consumed_keys > 0 {
+                    let raw: String = self.flypy.raw_buf.drain(..consumed_keys).collect();
+                    self.flypy.confirmed.push(FlypyConfirmed {
+                        word,
+                        reading: Vec::new(),
+                        raw,
+                        displaced: None,
+                        is_new: false,
+                        is_single_key: false,
+                        decoded_parts: Vec::new(),
+                        displaced_new: Vec::new(),
+                        is_english: false,
+                        is_ascii_symbol: false,
+                        en_verbatim: false,
+                        en_own: None,
+                        en_mixed_learn: None,
+                    });
+                }
+            }
         }
         let trailing = std::mem::take(&mut self.flypy.raw_buf);
         self.flypy.trailing_raw.clear();
         self.flypy.preedit_unconfirmed.clear();
         self.flypy.cand_meta.clear();
         self.flypy.rerank_readings.clear();
+        self.flypy.promoted_mixed = None;
         self.path.clear();
         self.unigram_spans.clear();
         self.cands = None;
@@ -7135,20 +7335,64 @@ impl Engine {
         (promote, items)
     }
 
-    /// When a valid Flypy Chinese prefix is followed by raw segments forming an English word
-    /// (e.g. `dcgithub`, `dcrust`, `dcchatgpt`), returns the prefix syllable count `k` (`1..=n`).
+    fn flypy_raw_mixed_items(
+        &self,
+        segs: &[crate::flypy::FlySeg],
+        decoded_n: usize,
+        trailing_key: Option<char>,
+        has_full_lex_word: bool,
+    ) -> (bool, Vec<(String, usize)>) {
+        if !self.english {
+            return (false, Vec::new());
+        }
+        let Some(table) = self.mixed.as_deref() else {
+            return (false, Vec::new());
+        };
+        let has_raw = segs.iter().any(|s| matches!(s, crate::flypy::FlySeg::Raw { .. }));
+        let (whole_ok, whole_off, whole_auto) = self.flypy_english_match(&self.flypy.raw_buf);
+        let whole_en_known = whole_ok && (whole_off.is_some() || whole_auto);
+        let raw_len = self.flypy.raw_buf.len();
+        let hits: Vec<(usize, usize, String)> = table
+            .match_flypy_raw(&self.shuangpin_scheme, &self.flypy.raw_buf)
+            .into_iter()
+            .filter(|m| m.en_len >= 2 || (m.en_len == 1 && has_raw && decoded_n == 0))
+            .map(|m| (m.en_len, m.key_len, m.writing.to_string()))
+            .collect();
+        let Some(&(first_en_len, first_key_len, _)) = hits.first() else {
+            return (false, Vec::new());
+        };
+        let promote = !whole_en_known
+            && ((has_raw && decoded_n == 0)
+                || (first_en_len >= 2
+                    && first_key_len == raw_len
+                    && (has_raw || trailing_key.is_some() || !has_full_lex_word)));
+        let items = hits.into_iter().map(|(_, key_len, writing)| (writing, key_len)).collect();
+        (promote, items)
+    }
+
+    /// When a valid Flypy Chinese prefix is followed by raw segments forming an English or mixed word
+    /// (e.g. `dcgithub`, `dcrust`, `dcchatgpt`, `vegecpvi`), returns the prefix syllable count `k` (`1..=n`).
     fn flypy_trailing_en_split(&self, segs: &[crate::flypy::FlySeg], n: usize) -> Option<usize> {
         if !self.english || n == 0 || !segs.iter().any(|s| matches!(s, crate::flypy::FlySeg::Raw { .. })) {
             return None;
         }
         let (whole_ok, whole_off, whole_auto) = self.flypy_english_match(&self.flypy.raw_buf);
-        if whole_ok && (whole_off.is_some() || whole_auto) {
+        let whole_mixed = self.mixed.as_deref().is_some_and(|t| {
+            t.match_flypy_raw(&self.shuangpin_scheme, &self.flypy.raw_buf)
+                .iter()
+                .any(|m| m.en_len >= 2 && m.key_len == self.flypy.raw_buf.len())
+        });
+        if (whole_ok && (whole_off.is_some() || whole_auto)) || whole_mixed {
             return None;
         }
         for k in (1..=n).rev() {
             let Some(tail) = self.flypy.raw_buf.get(2 * k..) else { continue };
             let (ok, official, in_auto) = self.flypy_english_match(tail);
-            if ok && (official.is_some() || in_auto) {
+            let tail_mixed = self
+                .mixed
+                .as_deref()
+                .is_some_and(|t| t.match_flypy_raw(&self.shuangpin_scheme, tail).iter().any(|m| m.en_len >= 2 && m.key_len == tail.len()));
+            if (ok && (official.is_some() || in_auto)) || tail_mixed {
                 return Some(k);
             }
         }
@@ -7193,6 +7437,27 @@ impl Engine {
                 self.handled()
             }
             KeyKind::Space if m == 0 => {
+                if !self.flypy.en_run_ascii && self.english {
+                    let u = self.flypy.en_run.clone();
+                    let lower = u.to_ascii_lowercase();
+                    let is_known_en = english_table().contains_key(&lower) || self.auto_table.as_ref().is_some_and(|t| t.has(&lower));
+                    if !is_known_en {
+                        let (up_len, mixed_matches) = self.flypy_en_run_mixed_rows(&u, false);
+                        if up_len >= 2 {
+                            if let Some(rm) = mixed_matches.into_iter().next() {
+                                if let (Some(en_part), Some(han_part)) = (rm.word.get(..up_len), rm.word.get(up_len..)) {
+                                    let orig_prefix = &u[..up_len];
+                                    let tail = &u[up_len..];
+                                    self.flypy.en_run.clear();
+                                    self.flypy.en_run_ascii = false;
+                                    self.clear_pred();
+                                    self.flypy_push_mixed_split(orig_prefix.to_string(), en_part, han_part, rm.reading, tail.to_string(), None);
+                                    return self.handled();
+                                }
+                            }
+                        }
+                    }
+                }
                 self.flypy_end_run();
                 self.handled()
             }
@@ -7367,6 +7632,7 @@ impl Engine {
         }
 
         // Entered prediction row on an open Shift English run.
+        let was_pred_entered = self.pred_sel.is_some();
         if let Some(sel) = self.pred_sel {
             let len = self.pred.len();
             let digit = (is_char && m == 0 && ('1'..='9').contains(&k.ch)).then(|| k.ch as usize - '1' as usize);
@@ -7384,6 +7650,7 @@ impl Engine {
                 (KeyKind::Tab, _) if m & MOD_SHIFT == 0 => self.pred_sel = Some((sel + 1).min(len - 1)),
                 (KeyKind::Tab, _) | (KeyKind::Esc, _) => self.pred_sel = None,
                 (KeyKind::Enter, _) => return self.choose_pred(sel),
+                (KeyKind::Space, _) if m == 0 => return self.choose_pred(sel),
                 _ => self.pred_sel = None,
             }
             if matches!(k.kind, KeyKind::Left | KeyKind::Right | KeyKind::Tab | KeyKind::Esc)
@@ -7394,7 +7661,11 @@ impl Engine {
         }
 
         let old_pred = std::mem::take(&mut self.pred);
-        if k.kind == KeyKind::Tab && m == 0 && !old_pred.is_empty() && self.cands.is_none() {
+        if !was_pred_entered
+            && ((k.kind == KeyKind::Tab && (m == 0 || m == MOD_SHIFT)) || (k.kind == KeyKind::Down && m == 0))
+            && !old_pred.is_empty()
+            && self.cands.is_none()
+        {
             self.pred = old_pred;
             self.pred_sel = Some(0);
             return self.handled();
@@ -7709,11 +7980,11 @@ impl Engine {
         decoded_text: &str,
         lm_en_cmp: Option<(&str, f64)>,
         view: FlypyCandView,
-    ) -> bool {
+    ) -> FlypyCandPromo {
         self.flypy.cand_meta.clear();
         self.cands = None;
         if decoded_n == 0 {
-            return false;
+            return FlypyCandPromo::None;
         }
         let fkb = self.flypy_first_key_bodies();
         let fuzzy = self.effective_fuzzy();
@@ -7935,6 +8206,7 @@ impl Engine {
             }
         }
 
+        let has_full_exact_cand = exact_cands.iter().any(|c| c.span_len == decoded_n && !c.learned_new);
         for c in exact_cands {
             if c.span_len > decoded_n || (c.word == decoded_text && c.span_len == decoded_n) {
                 continue;
@@ -7977,17 +8249,31 @@ impl Engine {
             }
         }
 
+        let has_full_lex_word = is_single_lex || (!has_raw && trailing_key.is_none() && has_full_exact_cand);
+        let (promote_mixed, raw_mixed_items) = self.flypy_raw_mixed_items(segs, decoded_n, trailing_key, has_full_lex_word);
+
         let mut trailing_en_matched = false;
         let mut tail_list: Vec<(String, usize)> = Vec::new();
         let mut tail_meta: Vec<FlypyCandMeta> = Vec::new();
-        if self.english && !promote_en && decoded_n >= 1 && has_raw {
+        if self.english && !promote_en && !promote_mixed && decoded_n >= 1 && has_raw {
             if let Some(tail) = self.flypy.raw_buf.get(2 * decoded_n..) {
                 let (tail_ok, tail_official, tail_in_auto) = self.flypy_english_match(tail);
-                if tail_ok {
+                let tail_mixed: Vec<String> = self
+                    .mixed
+                    .as_deref()
+                    .map(|t| {
+                        t.match_flypy_raw(&self.shuangpin_scheme, tail)
+                            .into_iter()
+                            .filter(|m| m.en_len >= 2 && m.key_len == tail.len())
+                            .map(|m| m.writing.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if tail_ok || !tail_mixed.is_empty() {
                     let prefix_mixed = self.flypy.decoded.first().is_some_and(|d| d.is_mixed);
                     let key_len = self.flypy.raw_buf.len();
                     let mut seen_tail = HashSet::new();
-                    let mut push_combined = |w: &str, verbatim: bool| {
+                    let mut push_combined = |w: &str, is_english: bool, verbatim: bool| {
                         if seen_tail.insert(w.to_string()) {
                             tail_list.push((format!("{decoded_text}{w}"), 0));
                             tail_meta.push(FlypyCandMeta {
@@ -7998,23 +8284,28 @@ impl Engine {
                                 is_whole_sentence: false,
                                 is_single_key: false,
                                 is_completion: false,
-                                is_english: true,
+                                is_english,
                                 en_verbatim: verbatim,
                                 keep_prefix_mixed: prefix_mixed,
                             });
                         }
                     };
-                    if tail_official.is_some() || tail_in_auto {
+                    if tail_official.is_some() || tail_in_auto || !tail_mixed.is_empty() {
                         trailing_en_matched = true;
-                        if let Some(w) = tail_official {
-                            push_combined(w, false);
+                        for w in &tail_mixed {
+                            push_combined(w, false, false);
                         }
-                        push_combined(tail, true);
+                        if let Some(w) = tail_official {
+                            push_combined(w, true, false);
+                        }
+                        if tail_official.is_some() || tail_in_auto {
+                            push_combined(tail, true, true);
+                        }
                     } else if self.predict_on && self.en_complete && segs[decoded_n..].iter().any(|s| matches!(s, crate::flypy::FlySeg::Raw { .. })) {
                         let tail_owned = tail.to_string();
                         const RAW_TAIL_COMPLETE_CAP: usize = 3;
                         for word in self.flypy_en_completions(&tail_owned, RAW_TAIL_COMPLETE_CAP) {
-                            push_combined(&word, false);
+                            push_combined(&word, true, false);
                         }
                     }
                 }
@@ -8026,23 +8317,26 @@ impl Engine {
             let key_len = self.flypy.raw_buf.len();
             let mut en_list = Vec::with_capacity(en_items.len());
             let mut en_meta = Vec::with_capacity(en_items.len());
-            for (word, verbatim) in en_items {
-                en_list.push((word, 0));
-                en_meta.push(FlypyCandMeta {
-                    reading: Vec::new(),
-                    span_len: 0,
-                    key_len,
-                    is_new: false,
-                    is_whole_sentence: false,
-                    is_single_key: false,
-                    is_completion: false,
-                    is_english: true,
-                    en_verbatim: verbatim,
-                    keep_prefix_mixed: false,
-                });
-            }
+            Self::push_flypy_en_cands(&en_items, key_len, None, &mut en_list, &mut en_meta);
             list.splice(insert_at..insert_at, en_list);
             meta.splice(insert_at..insert_at, en_meta);
+        }
+        let mut promo_mixed: Option<(String, usize)> = None;
+        if !trailing_en_matched && !promote_en && !raw_mixed_items.is_empty() {
+            let insert_at = if promote_mixed { 0 } else { 1.min(list.len()) };
+            let mut mixed_list = Vec::with_capacity(raw_mixed_items.len());
+            let mut mixed_meta = Vec::with_capacity(raw_mixed_items.len());
+            let mut cand_words: HashSet<String> = list.iter().map(|(w, _)| w.clone()).collect();
+            Self::push_flypy_mixed_cands(&raw_mixed_items, &mut cand_words, &mut mixed_list, &mut mixed_meta);
+            if promote_mixed {
+                if let Some(((word, _), cm)) = mixed_list.first().zip(mixed_meta.first()) {
+                    if cm.key_len == self.flypy.raw_buf.len() {
+                        promo_mixed = Some((word.clone(), cm.key_len));
+                    }
+                }
+            }
+            list.splice(insert_at..insert_at, mixed_list);
+            meta.splice(insert_at..insert_at, mixed_meta);
         }
         if !tail_list.is_empty() {
             let insert_at = if trailing_en_matched { 0 } else { 1.min(list.len()) };
@@ -8051,7 +8345,13 @@ impl Engine {
         }
         self.flypy.cand_meta = meta;
         self.cands = Some(Cands::new(list, view.vertical, view.ms, view.win_expand));
-        promote_en
+        if promote_en {
+            FlypyCandPromo::RawKeys
+        } else if let Some((word, key_len)) = promo_mixed {
+            FlypyCandPromo::Mixed(word, key_len)
+        } else {
+            FlypyCandPromo::None
+        }
     }
 
     fn sinit_chars_flypy(&self, segs: &[crate::flypy::FlySeg], before: &str, today: i64) -> (SinitLayer, Vec<(char, f64)>) {
@@ -8158,6 +8458,7 @@ impl Engine {
         self.path.clear();
         self.unigram_spans.clear();
         self.flypy.decoded.clear();
+        self.flypy.promoted_mixed = None;
         self.flypy.trailing_raw.clear();
         self.flypy.preedit_unconfirmed.clear();
         self.flypy.cand_meta.clear();
@@ -8412,14 +8713,11 @@ impl Engine {
                     };
                     let zh_words: Vec<(&str, f64)> = best[0].1.iter().map(|((w, lp, ..), _)| (*w, *lp)).collect();
                     let zh_lm_lp = st.lm.path_lp(&st.capped, cfg, prev, &zh_words);
-                    if self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, Some((prev, zh_lm_lp)), view) {
+                    let promo = self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, Some((prev, zh_lm_lp)), view);
+                    if let Some((word, new_consumed)) = self.flypy_apply_cand_promo(promo, segs.len()) {
                         self.invalidate();
-                        self.flypy.decoded.clear();
-                        self.flypy.rerank_readings.clear();
-                        self.path.clear();
-                        self.flypy_restore_last_en_own();
-                        decoded_text.clear();
-                        consumed_segs = 0;
+                        decoded_text = word;
+                        consumed_segs = new_consumed;
                     }
                 }
             } else {
@@ -8468,14 +8766,11 @@ impl Engine {
                         ms: self.key_scheme == 1,
                         win_expand: self.vertical_expand,
                     };
-                    if self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, None, view) {
+                    let promo = self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, None, view);
+                    if let Some((word, new_consumed)) = self.flypy_apply_cand_promo(promo, segs.len()) {
                         self.invalidate();
-                        self.flypy.decoded.clear();
-                        self.flypy.rerank_readings.clear();
-                        self.path.clear();
-                        self.flypy_restore_last_en_own();
-                        decoded_text.clear();
-                        consumed_segs = 0;
+                        decoded_text = word;
+                        consumed_segs = new_consumed;
                     }
                 }
             }
@@ -8523,36 +8818,37 @@ impl Engine {
             }
         }
 
+        let mut promoted_zero_preedit: Option<String> = None;
         if consumed_segs == 0 && incomplete_key.is_none() && self.cands.is_none() {
+            let (promote_mixed, raw_mixed_items) = self.flypy_raw_mixed_items(&segs, 0, None, false);
             let (_, en_items) = self.flypy_raw_english_items(&segs, 0);
-            if !en_items.is_empty() {
-                let key_len = self.flypy.raw_buf.len();
-                let mut list = Vec::with_capacity(en_items.len());
-                let mut meta = Vec::with_capacity(en_items.len());
-                for (word, verbatim) in en_items {
-                    list.push((word, 0));
-                    meta.push(FlypyCandMeta {
-                        reading: Vec::new(),
-                        span_len: 0,
-                        key_len,
-                        is_new: false,
-                        is_whole_sentence: false,
-                        is_single_key: false,
-                        is_completion: false,
-                        is_english: true,
-                        en_verbatim: verbatim,
-                        keep_prefix_mixed: false,
-                    });
+            if !raw_mixed_items.is_empty() || !en_items.is_empty() {
+                let en_key_len = self.flypy.raw_buf.len();
+                let mut list = Vec::new();
+                let mut meta = Vec::new();
+                let mut seen_cand: HashSet<String> = HashSet::new();
+                if promote_mixed {
+                    if let Some((word, key_len)) = raw_mixed_items.first() {
+                        self.flypy.promoted_mixed = Some((word.clone(), *key_len));
+                        promoted_zero_preedit = Some(format!("{word}{}", self.flypy.raw_buf.get(*key_len..).unwrap_or("")));
+                    }
+                    Self::push_flypy_mixed_cands(&raw_mixed_items, &mut seen_cand, &mut list, &mut meta);
+                    Self::push_flypy_en_cands(&en_items, en_key_len, Some(&mut seen_cand), &mut list, &mut meta);
+                } else {
+                    Self::push_flypy_en_cands(&en_items, en_key_len, Some(&mut seen_cand), &mut list, &mut meta);
+                    Self::push_flypy_mixed_cands(&raw_mixed_items, &mut seen_cand, &mut list, &mut meta);
                 }
-                self.flypy.cand_meta = meta;
-                self.cands = Some(Cands::new(list, self.cand_vertical, self.key_scheme == 1, self.vertical_expand));
+                if !list.is_empty() {
+                    self.flypy.cand_meta = meta;
+                    self.cands = Some(Cands::new(list, self.cand_vertical, self.key_scheme == 1, self.vertical_expand));
+                }
             }
         }
 
         for seg in &segs[consumed_segs..] {
             seg.push_raw_to(&mut self.flypy.trailing_raw);
         }
-        self.flypy.preedit_unconfirmed = format!("{decoded_text}{}", self.flypy.trailing_raw);
+        self.flypy.preedit_unconfirmed = promoted_zero_preedit.unwrap_or_else(|| format!("{decoded_text}{}", self.flypy.trailing_raw));
         Ok(())
     }
 

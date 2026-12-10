@@ -415,5 +415,35 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertTrue(c.panel.items.contains("code"))
         XCTAssertTrue(c.press(Keys.enter))
         XCTAssertEqual(c.client.text, "CP值你好macos GitHubmacoscode")
+
+        // 4. Tab / Shift+Tab + Space on Shift-run prediction row (`predAsync` default ON) and direct lowercase mixed words (`prvi`, `vegeprvi`).
+        XCTAssertTrue(c.press(8, flags: .shift))  // 'C'
+        XCTAssertTrue(c.press(35, flags: .shift)) // 'P'
+        XCTAssertEqual(c.client.marked, "CP")
+        XCTAssertEqual(c.panel.selected, -1)
+        XCTAssertEqual(c.panel.items.first, "CP值")
+        XCTAssertTrue(c.press(48))                // Tab enters row
+        XCTAssertEqual(c.panel.selected, 0)
+        XCTAssertTrue(c.press(Keys.space))        // Space picks CP值 (no commit yet)
+        XCTAssertEqual(c.client.marked, "CP值")
+        XCTAssertTrue(c.press(Keys.space))        // 2nd Space commits CP值
+        XCTAssertEqual(c.client.text, "CP值你好macos GitHubmacoscodeCP值")
+
+        XCTAssertTrue(c.press(8, flags: .shift))
+        XCTAssertTrue(c.press(35, flags: .shift))
+        XCTAssertTrue(c.press(48, flags: .shift)) // Shift+Tab enters passive row too
+        XCTAssertEqual(c.panel.selected, 0)
+        c.press(Keys.esc)
+        XCTAssertTrue(c.press(Keys.esc))
+
+        c.type("prvi")
+        XCTAssertEqual(c.client.marked, "PR值")
+        XCTAssertTrue(c.press(Keys.space))
+        XCTAssertEqual(c.client.text, "CP值你好macos GitHubmacoscodeCP值PR值")
+
+        c.type("vegeprvi")
+        XCTAssertEqual(c.panel.items.first, "這個PR值")
+        XCTAssertTrue(c.press(Keys.space))
+        XCTAssertEqual(c.client.text, "CP值你好macos GitHubmacoscodeCP值PR值這個PR值")
     }
 }

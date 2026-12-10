@@ -345,12 +345,14 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 // set_english 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, like set_abbreviation in its codes and its
 //   snapshot (handled 1; commit "" except as noted for turning it off, below); 1 when engine or out is NULL.
 //   Under Flypy (layout = 2), 1 enables in-composition Shift+<letter> English runs (`en_run`, official writings from
-//   `data/english-extra.txt` / `data/lexicon/names-english.txt`, passive mixed-word and completion row on the open run,
-//   Backspace token reopening), `mixed-words.tsv` mixed-word decoding behind an English token (or tinyLM left context),
-//   and raw-key English candidates on `FlySeg::Raw` / `english.tsv` / official-writing matches (plus LM-scored
-//   valid-pair English promotion when `set_english_auto` is 1, and trailing raw-English / completion suffix splitting after a
-//   decoded Chinese prefix) while leaving Zhuyin-only sub-features (reverts, digit layer, 4 English sub-toggles) inactive;
-//   turning it off settles any open English run and refreshes open Flypy candidates. Under Standard Zhuyin (layout = 0) with the abbreviation composer off, the engine reverts to the raw keys the moment the
+//   `data/english-extra.txt` / `data/lexicon/names-english.txt`, passive mixed-word and completion row on the open run
+//   with `Tab`/`Shift+Tab`/`Down` entry and `Space`/`Enter`/`1`-`9` selection, `<UPPER><flypy>` `Space` split such as
+//   `CPvi`+`Space`->`CP值`, and Backspace token reopening), `mixed-words.tsv` mixed-word decoding behind an English token
+//   (or tinyLM left context), direct lowercase `mixed-words.tsv` matching (`MixedTable::match_flypy_raw`, e.g. `cpvi`->`CP值`,
+//   `vegecpvi`->`這個CP值`), and raw-key English candidates on `FlySeg::Raw` / `english.tsv` / official-writing matches (plus
+//   LM-scored valid-pair English promotion when `set_english_auto` is 1, and trailing raw-English / mixed / completion suffix
+//   splitting after a decoded Chinese prefix) while leaving Zhuyin-only sub-features (reverts, digit layer, 4 English
+//   sub-toggles) inactive; turning it off settles any open English run and refreshes open Flypy candidates. Under Standard Zhuyin (layout = 0) with the abbreviation composer off, the engine reverts to the raw keys the moment the
 //   unfinished syllable cannot be what was meant (docs/spec/english-mixed.md §3): the unfinished Zhuyin goes and an English run (the
 //   run of docs/spec/english-mixed.md §4.1, underlined by the output's english_run_utf16_start / english_run_utf16_len)
 //   holds every key typed for that syllable, in the order typed and with the keys a later key replaced in its column (the key record,

@@ -26,6 +26,17 @@ pub struct TonelessMixedMatch<'a> {
     pub count: u64,
 }
 
+/// One matched `mixed-words.tsv` entry for a lowercase Flypy key buffer `raw`. Holds table text: no `Debug`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FlypyRawMixedMatch<'a> {
+    pub en_len: usize,
+    pub key_len: usize,
+    pub writing: &'a str,
+    pub han_part: &'a str,
+    pub reading: &'a [String],
+    pub count: u64,
+}
+
 /// (English part in lower case, the syllables of the Chinese part) -> the writing, the count, and whether the row is marked `nopredict`.
 pub struct MixedTable {
     rows: HashMap<(String, Vec<String>), (String, u64, bool)>,
@@ -149,6 +160,43 @@ impl MixedTable {
         out.sort_by(|a, b| b.syl_count.cmp(&a.syl_count).then(b.count.cmp(&a.count)).then(a.writing.cmp(b.writing)));
         out
     }
+
+    /// Matches a lowercase Double Pinyin key buffer `raw` against `<english><toneless_syllables>`
+    /// rows in `mixed-words.tsv` under `scheme`, ordered by longest consumed key span, then highest count, then writing.
+    pub fn match_flypy_raw(&self, scheme: &crate::flypy::ShuangpinScheme, raw: &str) -> Vec<FlypyRawMixedMatch<'_>> {
+        if raw.len() < 3 || !raw.bytes().all(|b| b.is_ascii_lowercase() || b == b';') {
+            return Vec::new();
+        }
+        let max_en = 16.min(raw.len().saturating_sub(2));
+        let mut by_key: HashMap<(usize, &str), (usize, &str, &[String], u64)> = HashMap::new();
+        for en_len in 1..=max_en {
+            let en = &raw[..en_len];
+            if !en.bytes().all(|b| b.is_ascii_lowercase()) || !self.rows.keys().any(|(e, _)| e == en) {
+                continue;
+            }
+            let rest_segs = crate::flypy::segment_with(scheme, &raw[en_len..]);
+            for m in self.match_toneless(en, &rest_segs, false) {
+                let key_len = en_len + 2 * m.syl_count;
+                let better = |old: &(usize, &str, &[String], u64)| m.count > old.3 || (m.count == old.3 && m.reading < old.2);
+                if by_key.get(&(key_len, m.writing)).is_none_or(better) {
+                    by_key.insert((key_len, m.writing), (en_len, m.han_part, m.reading, m.count));
+                }
+            }
+        }
+        let mut out: Vec<FlypyRawMixedMatch<'_>> = by_key
+            .into_iter()
+            .map(|((key_len, writing), (en_len, han_part, reading, count))| FlypyRawMixedMatch {
+                en_len,
+                key_len,
+                writing,
+                han_part,
+                reading,
+                count,
+            })
+            .collect();
+        out.sort_by(|a, b| b.key_len.cmp(&a.key_len).then(b.count.cmp(&a.count)).then(a.writing.cmp(b.writing)));
+        out
+    }
 }
 
 #[cfg(test)]
@@ -216,5 +264,51 @@ a\tㄆㄧㄢˋ\tA片\t1000\tnopredict
 
         assert!(table.match_toneless("cp", &segment("ni"), false).is_empty());
         assert!(table.match_toneless("cp", &segment("v"), false).is_empty());
+    }
+
+    #[test]
+    fn match_flypy_raw_matches_and_dedups() {
+        let lex_text = "\
+ㄓˊ 值 -1.0
+ㄅㄥ 繃 -1.0
+ㄒㄩˋ 恤 -1.0
+ㄅㄨˊ 不 -1.0
+ㄅㄨˋ 不 -1.0
+ㄉㄠˋ 到 -1.0
+";
+        let lex = Lexicon::parse(lex_text).unwrap();
+        let tsv = "\
+cp\tㄓˊ\tCP值\t52933
+ok\tㄅㄥ\tOK繃\t2118
+t\tㄒㄩˋ\tT恤\t13891
+get\tㄅㄨˊ ㄉㄠˋ\tget不到\t2761
+get\tㄅㄨˋ ㄉㄠˋ\tget不到\t2761
+";
+        let table = MixedTable::parse(tsv, &lex).unwrap();
+
+        let scheme = crate::flypy::ShuangpinScheme::builtin_microsoft();
+
+        let cpvi = table.match_flypy_raw(&scheme, "cpvi");
+        assert_eq!(cpvi.len(), 1);
+        assert_eq!((cpvi[0].en_len, cpvi[0].key_len, cpvi[0].writing, cpvi[0].han_part), (2, 4, "CP值", "值"));
+
+        let getbudk = table.match_flypy_raw(&scheme, "getbudk");
+        assert_eq!(getbudk.len(), 1);
+        assert_eq!((getbudk[0].en_len, getbudk[0].key_len, getbudk[0].writing, getbudk[0].han_part), (3, 7, "get不到", "不到"));
+
+        let okbg = table.match_flypy_raw(&scheme, "okbg");
+        assert_eq!((okbg[0].en_len, okbg[0].key_len, okbg[0].writing, okbg[0].han_part), (2, 4, "OK繃", "繃"));
+
+        let txu = table.match_flypy_raw(&scheme, "txu");
+        assert_eq!((txu[0].en_len, txu[0].key_len, txu[0].writing, txu[0].han_part), (1, 3, "T恤", "恤"));
+
+        let cpvi_prefix = table.match_flypy_raw(&scheme, "cpvihfgk");
+        assert_eq!((cpvi_prefix[0].en_len, cpvi_prefix[0].key_len, cpvi_prefix[0].writing, cpvi_prefix[0].han_part), (2, 4, "CP值", "值"));
+
+        assert!(table.match_flypy_raw(&scheme, "").is_empty());
+        assert!(table.match_flypy_raw(&scheme, "cp").is_empty());
+        assert!(table.match_flypy_raw(&scheme, "CPvi").is_empty());
+        assert!(table.match_flypy_raw(&scheme, "cp12").is_empty());
+        assert!(table.match_flypy_raw(&scheme, "nihk").is_empty());
     }
 }
