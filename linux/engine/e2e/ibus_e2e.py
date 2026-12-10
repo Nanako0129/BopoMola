@@ -87,6 +87,11 @@ class Client:
         self.ic.focus_in()
         self.ic.set_engine("bopomola")
         pump(0.5)
+        # IBus >= 1.5.31 enables use-global-engine by default even under --config=disable, so set_engine on the input context alone
+        # leaves GlobalEngine unset and does not spawn the engine until the global engine is set.
+        if self.bus.get_global_engine() is None:
+            self.bus.set_global_engine("bopomola")
+            pump(0.5)
 
     def _on_table(self, _ic, t, visible):
         self.table[:] = [t.get_candidate(i).get_text() for i in range(t.get_number_of_candidates())] if visible else []

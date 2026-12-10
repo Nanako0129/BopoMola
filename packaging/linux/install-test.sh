@@ -20,6 +20,9 @@ DATA_PKG="$(ls "$T"/bopomola-data[_-]*."$fmt")"
 # ---- dependencies and tools ----
 if [ "$fmt" = deb ]; then
   export DEBIAN_FRONTEND=noninteractive
+  # Minimized Ubuntu container images exclude /usr/share/doc/* via dpkg path-exclude, skipping packaged doc/license files while
+  # dpkg -L still lists them; remove it before apt-get install and before snap-before so unpacked files match the package manifest.
+  rm -f /etc/dpkg/dpkg.cfg.d/excludes
   apt-get update -q
   # The engine's own dependencies (from its fields, versions and our own data package left out), then the E2E tools.
   deps="$(dpkg-deb -f "$ENGINE_PKG" Depends Recommends | sed -E 's/^[A-Za-z-]+: //; s/\([^)]*\)//g' | tr ',' '\n' | sed 's/[[:space:]]//g' | grep -v '^bopomola-' | grep . || true)"
