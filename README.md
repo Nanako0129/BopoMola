@@ -11,12 +11,12 @@
 <h1 align="center">善解輸入法（BopoMola）</h1>
 
 <p align="center">
-  <strong>以「選字正確」為第一優先的開源注音輸入法：每按一鍵在本機整句解碼，停頓時以小模型重排前 8 名。</strong>
+  <strong>以「選字正確」為第一優先的開源繁體中文輸入法（注音、小鶴雙拼、漢語拼音）：每按一鍵在本機整句解碼，停頓時以小模型重排前 8 名。</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/Nanako0129/BopoMola/releases/latest"><img src="https://img.shields.io/github/v/release/Nanako0129/BopoMola?style=flat-square&color=B83B28" alt="GitHub Release"></a>
-  <img src="https://img.shields.io/badge/macOS-26%2B%20Apple%20Silicon-111111?style=flat-square&logo=apple" alt="macOS 26+ Apple Silicon">
+  <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111111?style=flat-square&logo=apple" alt="macOS 14+ Apple Silicon">
   <img src="https://img.shields.io/badge/Windows-10%2022H2%20%2F%2011%20x64%20%26%20ARM64-0078D4?style=flat-square" alt="Windows 10/11 x64 & ARM64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="License Apache-2.0"></a>
   <a href="https://bopomola.dev/try"><img src="https://img.shields.io/badge/線上試打-bopomola.dev%2Ftry-2E6F95?style=flat-square" alt="線上試打 bopomola.dev/try"></a>
@@ -34,7 +34,7 @@
   <a href="#贊助">贊助</a>
 </p>
 
-**善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 26（Tahoe）以上（Apple 晶片）與 Windows 10 22H2／Windows 11（x64、ARM64），所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。在 AWS EC2 mac2（Apple M1）實測 v1.1.0，每鍵 p95 處理時間為聊天 `3.28 ms`／書面 `3.33 ms`，引擎私有常駐記憶體（`phys_footprint`，含會意小模型）為無詞包 `67.8 MiB`／預設 4 詞包 `77.7 MiB`（`bench.py` 重播子行程未載會意之峰值 RSS 為聊天 `382 MiB`／書面 `378 MiB`；另行載入會意並完成重排之完整引擎 `vmmap` 引擎常駐合計為 `390.0 MiB`，其中 `312.3 MiB` 為 OS 可隨時零成本回收的唯讀 `mmap` 模型與詞庫頁快取、`0 KB dirty`，詳見下方 [記憶體組成](#記憶體組成v110)），開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；詳細方法、比例圖與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
+**善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 14（Sonoma）以上（Apple 晶片）與 Windows 10 22H2／Windows 11（x64 含 32 位元程式支援、ARM64），內建標準注音、倚天鍵盤、小鶴雙拼與無聲調連續漢語拼音四種鍵盤排列，所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。在 AWS EC2 mac2（Apple M1）實測 v1.1.0，每鍵 p95 處理時間為聊天 `3.28 ms`／書面 `3.33 ms`，引擎私有常駐記憶體（`phys_footprint`，含會意小模型）為無詞包 `67.8 MiB`／預設 4 詞包 `77.7 MiB`（`bench.py` 重播子行程未載會意之峰值 RSS 為聊天 `382 MiB`／書面 `378 MiB`；另行載入會意並完成重排之完整引擎 `vmmap` 引擎常駐合計為 `390.0 MiB`，其中 `312.3 MiB` 為 OS 可隨時零成本回收的唯讀 `mmap` 模型與詞庫頁快取、`0 KB dirty`，詳見下方 [記憶體組成](#記憶體組成v110)），開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；詳細方法、比例圖與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
 
 ---
 
@@ -101,7 +101,7 @@ flowchart LR
 | 中英數混打與自動補空格 | 組字區內直接混打英文與數字並一起送出；macOS 與 Windows（v1.1.0 起，預設關）皆支援單按 Shift（可選左／右／雙側）切換中英，並可開啟中英文自動補空格；macOS 另有「未完成音節顯示原始按鍵」（預設關，標準排列混打且未開可省略韻母時生效，詳見 [混打規格](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵)） |
 | 台灣詞庫與六大主題詞包 | 內建台灣常用詞庫與 8,516 個常見專有名詞（車站、醫院、公司、商場、地名等），並附動漫與遊戲、資訊與 AI、經典台詞、美妝與保養、迷因與實況用語、醫學與藥品詞包 |
 | 容錯與省略韻母 | 支援三聲變調、口語讀音與輕聲容錯；可開啟四組模糊音、標準排列鄰鍵打錯、單一注音打錯，以及僅打聲母或無聲調的預測列「可省略韻母」 |
-| 標點排列與半形符號 | 支援標準、倚天鍵盤與小鶴雙拼，提供「macOS 注音」與「小麥注音」標點排列，並可自訂常用符號直接輸出半形並留在組字區 |
+| 鍵盤排列與標點符號 | 支援標準注音、倚天鍵盤、小鶴雙拼與無聲調連續漢語拼音（簡拼、容錯與撇號分隔）；提供「macOS 注音」與「小麥注音」標點排列，並可自訂常用符號直接輸出半形並留在組字區 |
 | 本機隱私與雙平台架構 | 解碼、預測與選字記憶皆在本機完成，密碼欄不學不讀；macOS 與 Windows 共用同一核心引擎 |
 
 ---
@@ -110,7 +110,7 @@ flowchart LR
 
 ### macOS
 
-Mac 版需要 macOS 26（Tahoe）以上、Apple 晶片，下面三種方式擇一，不要混用；完整步驟、更新、換安裝方式與解除安裝見 https://bopomola.dev/install 。
+Mac 版需要 macOS 14（Sonoma）以上、Apple 晶片，下面三種方式擇一，不要混用；完整步驟、更新、換安裝方式與解除安裝見 https://bopomola.dev/install 。
 
 **安裝程式**（推薦）：從 [Releases 的 Latest](https://github.com/Nanako0129/BopoMola/releases/latest) 下載 `bopomola-<版本>-macos-installer.zip`（v1.0.0 為 `bopomola-installer-<版本>.zip`，v0.9.1 及以前為 `shanjie-installer-<版本>.zip`），解壓後點兩下「安裝善解輸入法」。歡迎頁可選「這台 Mac」（每個帳號都能用，有程式開著安全輸入時照常能用，安裝與更新各要一次管理員密碼）或「只有我的帳號」（不需要密碼）。
 
@@ -129,7 +129,7 @@ brew install --cask nanako0129/tap/bopomola
 
 ### Windows
 
-支援 Windows 10 22H2 與 Windows 11（64 位元，x64 與 ARM64）。
+支援 Windows 10 22H2 與 Windows 11（64 位元，x64 與 ARM64；x64 安裝檔一併支援 64 位元 Windows 上執行的 32 位元應用程式，不支援 32 位元 Windows 作業系統）。
 
 > **注意：** 本版安裝檔未簽章，執行時 SmartScreen 攔下請按「其他資訊」→「仍要執行」，UAC 視窗發行者會顯示「未知」，確認是你剛開的安裝檔後按「是」；關掉 UAC 的電腦不能用。
 
