@@ -32,6 +32,7 @@ struct SettingsData {
     uint8_t profile_mode = 0;
     std::vector<AppProfileEntry> app_profiles;
 
+    bool candidate_forward = false;
     bool prediction = true;
     bool browser_first_syllable = false;
     bool abbreviation = false;
@@ -177,6 +178,7 @@ inline AppState LoadInitialState() {
                 }
             }
         }
+        if (auto* p = s->Get("candidate_forward")) dst.candidate_forward = p->AsBool(false);
         if (auto* p = s->Get("prediction")) dst.prediction = p->AsBool(true);
         if (auto* p = s->Get("browser_first_syllable")) dst.browser_first_syllable = p->AsBool(false);
         if (auto* p = s->Get("abbreviation")) dst.abbreviation = p->AsBool(false);
