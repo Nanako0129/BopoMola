@@ -1691,11 +1691,14 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
     }
     // A row's (reading, word) from its four fields, without parsing the score; None for a row the dedupe leaves alone (not four fields,
     // `colloq`, `manual`). A row whose score does not parse can still give a key here, but such a row fails the whole load in the layer.
+    // The tag is compared without a trailing `\r`: a file's last line can end in a bare `\r`, which the join turns into `\r\n`, so the layer
+    // reads the tag without it.
     fn key(line: &str) -> Option<(&str, &str)> {
         let mut it = line.split('\t');
         let (Some(r), Some(w), Some(_), Some(tag), None) = (it.next(), it.next(), it.next(), it.next(), it.next()) else {
             return None;
         };
+        let tag = tag.strip_suffix('\r').unwrap_or(tag);
         (tag != crate::tone3::COLLOQ_TAG && tag != crate::MANUAL_TAG).then_some((r, w))
     }
     // (reading, word) -> the index of the first file it is a row of, built from the files after the first only. The first file (the largest
@@ -1902,10 +1905,6 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
     b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { path: data_dir.to_path_buf(), detail: e.to_string() })
 }
 
-/// `load_lexicon_split` over an always-on lexicon that is already loaded (`core`: a lexicon without a layer; `None` reads it): the packs' rows and the
-/// evaluation-only extra rows become a layer over it (`Lexicon::with_layer_parts`: the `PACK_OOV` prefix of the pack text as `PackOov` rows, the
-/// rest as `PackOther`, the extra file as `Extra`), then the rerank-protect rows and each loaded pack's `<pack>-protect.tsv` are checked against the whole. A colloquial row among the packs'
-/// rows fails the load, naming the pack file and the row in it (`pack_row_site`).
 /// The core lexicon and the enabled packs' text (`read_packs_split`), with the packs read on a second thread while the core loads: the two
 /// do not depend on each other, and the packs' cross-pack dedupe (PACK-DUP) costs a few ms per build that the core's load (hundreds of ms)
 /// hides. The caller reports a core error before a pack error, as when the two ran one after the other. Without threads (wasm) they do.
@@ -1925,6 +1924,10 @@ fn load_core_and_packs(data_dir: &Path, names: bool, packs: Option<(&Path, u32)>
     }
 }
 
+/// `load_lexicon_split` over an always-on lexicon that is already loaded (`core`: a lexicon without a layer; `None` reads it): the packs' rows and the
+/// evaluation-only extra rows become a layer over it (`Lexicon::with_layer_parts`: the `PACK_OOV` prefix of the pack text as `PackOov` rows, the
+/// rest as `PackOther`, the extra file as `Extra`), then the rerank-protect rows and each loaded pack's `<pack>-protect.tsv` are checked against the whole. A colloquial row among the packs'
+/// rows fails the load, naming the pack file and the row in it (`pack_row_site`).
 fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Path, u32)>, extra_file: Option<&Path>, names: bool) -> Result<(Arc<Lexicon>, String), LoadError> {
     let loaded;
     let (core, packs_read) = match core {

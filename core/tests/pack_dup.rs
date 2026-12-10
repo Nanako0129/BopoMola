@@ -115,6 +115,13 @@ fn repeats_inside_a_file_core_repeats_and_colloquial_rows_still_fail() {
     let p = Packs::new("d6", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tmanual\n"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmeme\n")]);
     let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
     assert_eq!(core_lex().with_layer(&text).err(), Some(Error::OverlayDuplicate { word_len: 1 }), "an earlier manual row does not drop a later row");
+    // A file's last line ending in a bare CR: the join adds a line break after it, so the layer reads `manual`, and the dedupe reads it the same.
+    let p = Packs::new("d7", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tmanual\r"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmeme\n")]);
+    let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
+    assert_eq!(core_lex().with_layer(&text).err(), Some(Error::OverlayDuplicate { word_len: 1 }), "an earlier manual row ending in a bare CR");
+    let p = Packs::new("d8", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tit\n"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmanual\r")]);
+    let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
+    assert_eq!(text, plain_join(&p.0, PACK_IT | PACK_MEME).0, "a later manual row ending in a bare CR is not dropped");
 }
 
 /// (e) After a dropped row, a colloquial row further on is still named by its pack file and its row in that file.
