@@ -796,7 +796,8 @@ fn serve(p: &Pipe, conn: u64, sctx: &ServerCtx) {
         return;
     }
     // F2/F3/F6/F7: derive per-connection base learning read/write authority strictly from verified client token;
-    // `ClientMsg::Key.allow_learning` (and `g.ctx_allow_learning` for `Pick`/`Page`) may only narrow write authority, never widen it.
+    // `ClientMsg::Key.allow_learning`, `Pick.allow_learning`, `SetAscii.allow_learning` (and `g.ctx_allow_learning` for `Pick`/`Page`)
+    // may only narrow write authority, never widen it.
     let may_learn_write = startup::may_learn_write(client.app_container, client.restricted, client.elevated, client.integrity);
     let may_learn_read = startup::may_learn_read(client.app_container, client.restricted, client.integrity);
     loop {

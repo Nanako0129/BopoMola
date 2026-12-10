@@ -153,7 +153,7 @@
 
 ### 7.6 App 身分與聊天 App 名單
 
-- `windows/proto` 的 `PROTO = 10` 新增客戶端訊息 `SetApp { ctx, app_id }`（`T_SET_APP = 0x0D`，沒有回覆，同 `Release`；`app_id` 單行、最多 256 個 UTF-16 單位；空字串＝忘掉這個 `ctx`）。addon 在情境取得焦點、以及每一鍵之前，`program()` 與這條連線上次送的（`ctx`, App）不同時送一次；新的連線一律先收到 `SetApp` 才收到按鍵，同一鍵裡因為舊連線已斷而重連時也在重送那一鍵之前送（`SetApp` 寫入失敗照按鍵寫入失敗處理：組字中不重送）。`program()` 在 Rust 端清理：lossy UTF-8、去掉控制字元與 U+2028／U+2029、在字元邊界截到 256 個 UTF-16 單位。
+- `windows/proto` 的 `PROTO = 10` 在 `Pick`、`SetAscii` 尾端各加一個 `allow_learning` 位元組（§7.3），並新增客戶端訊息 `SetApp { ctx, app_id }`（`T_SET_APP = 0x0D`，沒有回覆，同 `Release`；`app_id` 單行、最多 256 個 UTF-16 單位；空字串＝忘掉這個 `ctx`）。addon 在情境取得焦點、以及每一鍵之前，`program()` 與這條連線上次送的（`ctx`, App）不同時送一次；新的連線一律先收到 `SetApp` 才收到按鍵，同一鍵裡因為舊連線已斷而重連時也在重送那一鍵之前送（`SetApp` 寫入失敗照按鍵寫入失敗處理：組字中不重送）。`program()` 在 Rust 端清理：lossy UTF-8、去掉控制字元與 U+2028／U+2029、在字元邊界截到 256 個 UTF-16 單位。
 - 伺服器收到就以每次開機隨機鍵雜湊、丟掉明文，存進「每條連線、每個 `ctx`」的表（每條連線最多 4096 個，滿了整張表重來），這個 `ctx` 之後的按鍵用它組 `ClientPolicy.identity`。只用來選語體，不用在任何授權。
 - **Linux 聊天 App 名單**（`linux/engine/src/chat_apps.rs`；程式名或 Wayland／Flatpak App ID，比對不分大小寫）：`discord`、`com.discordapp.Discord`、`org.telegram.desktop`、`telegram-desktop`、`signal-desktop`、`org.signal.Signal`、`slack`、`com.slack.Slack`、`element`、`im.riot.Riot`、`line`。語體自動時，名單上的 App 用聊天、其他用書面；設定的 per-App 覆寫優先（共用 `profile::resolve_profile_opt`）。Windows 的名單（`.exe`）不變。
 
