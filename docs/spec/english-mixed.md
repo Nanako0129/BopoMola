@@ -236,7 +236,7 @@
 - **小鶴雙拼（`Layout::Flypy`，`layout = 2`）組字內中英混打**（`set_english(1)`）：
   - **組字內 `Shift+<字母>` 英文段與預測列**：於空區或組字中按 `Shift+<字母>` 開啟組字內英文段 `en_run`（組字中先確認已解碼前綴、並把未成字尾鍵併入 `en_run`）；續打字母、數字或 `-` 進 `en_run`，`Space` 套用正式寫法結束並留在組字區（非 `set_ascii(1)` 下第一下 `Space` 結束英文段，無未確認緩衝與候選窗時第二下 `Space` 會直接送出組字區而不插入半形空白單位；需在組字中插入半形空白請切入 `set_ascii(1)`）、`Enter`／`Shift+Enter` 與標點結束並送出整段、`Esc` 捨棄、`Backspace` 逐鍵刪除或從已確認的英文 token 重開英文段（若依正式寫法或混合詞表改過寫法則回溯原始按鍵 `raw`）。`Shift` 開的全字母英文段於 `set_prediction(1)` 下同步產生相同的混合詞與英文補全預測列（`Tab`／`1`–`9`／`Enter`／`pick` 選取，學習 `^en:` 權重與 `⌘⌫` 遺忘）；`set_english(0)` 或 `set_ascii(0)` 會結束開著的 `en_run`。
   - **無聲調混合詞解碼**：於英文 token（或已載入 TinyLM 宣告之前文長度末尾的 ASCII 字詞）後，依 `MixedTable::match_toneless` 將 `mixed-words.tsv` 命中之邊（`TonelessMixedEdges`）以 `MIXED_BONUS` 注入 `decode_segment_toneless`（無語言模型時亦以 `match_toneless` ＋ `decode_beam_toneless` 解出），支援前後文連續輸入並依目前解碼或重排結果動態同步或還原英文前綴寫法（例如 `Cp` ＋ `vi` → `CP值`，改選「直」或 Backspace 退鍵後還原 `Cp`）；TinyLM 重排 pool 保護目前第一路徑所取的混合詞漢字前綴。
-  - **原始按鍵之英文候選與補全**：當小寫緩衝出現無效雙拼配對 `FlySeg::Raw` 或整段命中正式寫法表／長度 ≥ 3 之 `english.tsv`（`AutoTable`）項目時，於候選清單加入對應英文寫法（命中正式寫法表則先列正式寫法再列全小寫）；當完全無解碼前綴（`decoded_n == 0`）或同時含 `FlySeg::Raw` 與正式寫法／`english.tsv` 命中時提升至第 0 項並維持組字區顯示原始鍵（如 `github`、`rust`、`iphone`、`chatgpt`），否則保留完整雙拼中文解碼為第 0 項並插在緊接其後（如 `macos`、`nihcfq`）；`decoded_n == 0 && has_raw` 且預測開著時另附最多 5 筆 `EnIndex` 英文補全。選取原始英文候選轉為不學習的英文 token，`⌘⌫` 為安全無動作，按 `Enter`／`Shift+Enter` 仍送出原始小寫 ASCII 且不寫入中文學習。
+  - **原始按鍵與語言模型評分之英文候選與補全**：當小寫緩衝出現無效雙拼配對 `FlySeg::Raw` 或整段命中正式寫法表／長度 ≥ 3 之 `english.tsv`（`AutoTable`）項目時，於候選清單加入對應英文寫法（命中正式寫法表則先列正式寫法再列全小寫）：(a) 完全無解碼前綴（`decoded_n == 0`）或同時含 `FlySeg::Raw` 與正式寫法／`english.tsv` 命中時提升至第 0 項並維持組字區顯示原始鍵（如 `github`、`rust`、`iphone`、`chatgpt`），`decoded_n == 0 && has_raw` 且預測開著時另附最多 5 筆 `EnIndex` 英文補全；(b) 全為合法雙拼（`!has_raw && decoded_n >= 2`）且未命中混合詞時，若已載入語言模型、開著 `set_english_auto`（預設開）且為 `english.tsv` 字詞，比較 `AutoTable::lp_e` 與中文最佳路徑純語言模型對數機率（以及尾鍵補全最高分，並保護 `lp_zh >= -6.1` 之常見單詞如 `錯的`／`那麼`／`立刻`／`馬克`），英文較高時同樣提升為第 0 項（如 `push`→`push`、`macos`→`macOS`、`linux`→`Linux`，而 `code`→`錯的`、`name`→`那麼`、`key`→`可以` 維持中文優先），中文最佳解仍留於後方可選；(c) 合法雙拼前綴後緊接可組成正式寫法表／`english.tsv` 英文（或預測開著時的未完殘鍵前綴補全）之 `FlySeg::Raw` 尾段（如 `dcgithub`→`到GitHub`／`到github`、`dcrust`→`到rust`、`dcchatgpt`→`到ChatGPT`、`dcgith` 候選列含 `到GitHub`）時，組字區保留已解前綴加原鍵並提供合併候選（完整尾詞列於第 0 項；無法識別之錯鍵如 `nihcfq` 仍將中文保留於第 0 項）。選取英文或合併候選轉為不學習的英文 token，`⌘⌫` 為安全無動作，按 `Enter`／`Shift+Enter` 仍送出原始小寫 ASCII 且不寫入中文學習。
   - **不跨用注音專用規則**：`digits.tsv` 數字列與上述 4 個注音英文子開關（`raw_preedit`／`overwrite`／`key_order`／`reversal_guard`）在小鶴雙拼下均保持停用。
 
 ## 6. 短詞清單與覆寫過的音節的英文項
@@ -674,7 +674,7 @@
 ### 16.7 核心開關與生效條件
 
 - `Engine::set_english_auto`（C ABI `shanjie_engine_set_english_auto`，參數與回傳碼同 `set_english_reversal_guard`；預設開）。關著時每個鍵和沒有這條規則的引擎逐位元相同。App 沒有對應的設定項，也不呼叫它（用預設值）。
-- 生效條件：`shadow_on`（§1.2）、語言模型已載入、英文表已載入、核心開關開。判斷點本身（`english_auto_point()`）只看 `shadow_on` 與詞庫，量測工具在開關關著時也讀得到。
+- 生效條件：`shadow_on`（§1.2，以及 `Layout::Flypy` 的 `set_english(1)` 合法雙拼英文提升檢查，§5.7）、語言模型已載入、英文表已載入、核心開關開。判斷點本身（`english_auto_point()`）只看 `shadow_on` 與詞庫，量測工具在開關關著時也讀得到。
 - 工具鉤子（`#[doc(hidden)]`，不進 C ABI）：`english_auto_point() -> Option<(n_ow, n_dup, n_rev)>`、`english_auto_event()`（這一鍵做的比較：C、e、計數、lpE、S、t、lpZ、結果）、`set_auto_table`／`load_auto_english`／`auto_table_loaded`、`set_auto_params`。每次 `key()` 開頭清除。
 
 ### 16.8 探針與量測

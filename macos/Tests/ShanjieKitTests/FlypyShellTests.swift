@@ -405,9 +405,15 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertEqual(c.client.text, "CP值你好macos GitHub")
 
         c.type("macos")
-        XCTAssertTrue(c.panel.items.contains("macOS"))
-        XCTAssertNotEqual(c.panel.items.first, "macOS")
+        XCTAssertEqual(c.client.marked, "macos")
+        XCTAssertEqual(c.panel.items.first, "macOS")
         XCTAssertTrue(c.press(Keys.enter))
         XCTAssertEqual(c.client.text, "CP值你好macos GitHubmacos")
+
+        c.type("code")
+        XCTAssertEqual(c.panel.items.first, "錯的")
+        XCTAssertTrue(c.panel.items.contains("code"))
+        XCTAssertTrue(c.press(Keys.enter))
+        XCTAssertEqual(c.client.text, "CP值你好macos GitHubmacoscode")
     }
 }

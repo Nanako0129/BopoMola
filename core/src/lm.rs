@@ -1316,6 +1316,25 @@ impl Lm {
         cfg.lam * self.prob_tri(cfg, tri, self.ctx_of(vid), Some(1), self.p_eos).log10()
     }
 
+    /// Pure LM log10 probability of a decoded word sequence given `start` (no EOS, no lambda blend, no penalties),
+    /// in the same scale as `AutoTable::lp_e` for Flypy valid-pair English promotion.
+    pub(crate) fn path_lp(&self, lex: &CappedLexicon, cfg: Scoring, start: &str, words: &[(&str, f64)]) -> f64 {
+        let mut memo = TriMemo::default();
+        let mut last_id = lex.model_id(self, start);
+        let mut prev_id = if start == "<s>" { last_id } else { None };
+        let mut total = 0.0f64;
+        for &(w, lp) in words {
+            let wid = lex.model_id(self, w);
+            let ctx = self.ctx_of(last_id);
+            let tri = self.tri_of(cfg, prev_id, last_id, &mut memo);
+            let p = self.prob_tri(cfg, tri, ctx, wid, pow10(lp));
+            total += p.log10();
+            prev_id = last_id;
+            last_id = wid;
+        }
+        total
+    }
+
     /// lm.py `eos`: lam * log10 P(</s>|v).
     pub fn eos(&self, lam: f64, v: &str) -> f64 {
         lam * self.prob(v, "</s>", self.p_eos).log10()

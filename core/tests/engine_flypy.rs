@@ -2855,18 +2855,27 @@ fn flypy_raw_key_english_candidates_and_completions() {
     let picked_gh = e.pick(gh_pos).unwrap().unwrap();
     assert_eq!(picked_gh.commit, "GitHub");
 
-    // Complete Flypy syllables matching english_table() ("macos") keep Chinese decoding at 0, place "macOS" + "macos" after 0.
-    let mac = typ(&mut e, "macos");
-    assert_ne!(mac.candidates.first().map(String::as_str), Some("macOS"));
-    let mac_idx = mac.candidates.iter().position(|w| w == "macOS").expect("macOS in candidates");
-    assert!(mac_idx >= 1 && mac.candidates.get(mac_idx + 1).map(String::as_str) == Some("macos"));
-    let c_mac = e.pick(mac_idx).unwrap().unwrap();
-    assert_eq!(c_mac.commit, "macOS");
+    // High-probability Flypy Chinese phrase ("code" -> "錯的") keeps Chinese at 0 and places "code" right after 0,
+    // while low-probability valid-pair Chinese ("macos") promotes "macOS" + "macos" via LM scoring.
+    let code = typ(&mut e, "code");
+    assert_ne!(code.candidates.first().map(String::as_str), Some("code"));
+    let code_idx = code.candidates.iter().position(|w| w == "code").expect("code in candidates");
+    assert!(code_idx >= 1);
+    assert_eq!(e.pick(code_idx).unwrap().unwrap().commit, "code");
     assert!(e.learner().is_empty());
 
-    // Enter on "macos" still commits lowercase raw "macos".
+    let mac = typ(&mut e, "macos");
+    assert_eq!(mac.preedit, "macos");
+    assert_eq!(mac.candidates.first().map(String::as_str), Some("macOS"));
+    assert_eq!(mac.candidates.get(1).map(String::as_str), Some("macos"));
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "macOS");
+    assert!(e.learner().is_empty());
+
+    // Enter on "macos" or "code" still commits lowercase raw ASCII.
     typ(&mut e, "macos");
     assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "macos");
+    typ(&mut e, "code");
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "code");
 
     // Unrecognized raw tail after valid syllables ("nihkfq") keeps "你好" at 0 and inserts "nihkfq" after item 0.
     let mix_raw = typ(&mut e, "nihkfq");
@@ -2974,4 +2983,131 @@ fn flypy_review_regressions_enter_promoted_english_and_row_reopen() {
     let get_row_again = e.key(shift('T')).unwrap();
     assert!(get_row_again.candidates.iter().any(|w| w == "get不到"), "candidates={:?}", get_row_again.candidates);
     e.reset(ResetMode::Discard);
+}
+
+#[test]
+fn flypy_lm_english_promotion_and_trailing_raw_english_suffix() {
+    let mut e = flypy_real_lm();
+    e.set_english(true).unwrap();
+    e.set_prediction(true).unwrap();
+    e.set_learning(true);
+
+    // User scenario: `我 push 到 github 以下`
+    let wo = typ(&mut e, "wo");
+    assert_eq!(wo.candidates.first().map(String::as_str), Some("我"));
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "我");
+
+    let push_o = typ(&mut e, "push");
+    assert_eq!(push_o.preedit, "push");
+    assert_eq!(push_o.candidates.first().map(String::as_str), Some("push"), "candidates={:?}", push_o.candidates);
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "push");
+    assert!(e.learner().is_empty());
+
+    let dkgh = typ(&mut e, "dkgithub");
+    assert_eq!(dkgh.preedit, "到github");
+    assert_eq!(dkgh.candidates.get(0).map(String::as_str), Some("到GitHub"), "candidates={:?}", dkgh.candidates);
+    assert_eq!(dkgh.candidates.get(1).map(String::as_str), Some("到github"));
+    assert_eq!(dkgh.candidates.get(2).map(String::as_str), Some("到"));
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "到GitHub");
+    assert!(e.learner().is_empty());
+
+    // Picking index 1 (`到github`) and pressing Enter (`dkgithub`)
+    typ(&mut e, "dkgithub");
+    assert_eq!(e.pick(1).unwrap().unwrap().commit, "到github");
+    typ(&mut e, "dkgithub");
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "dkgithub");
+
+    let yixw = typ(&mut e, "yixw");
+    let pos = yixw.candidates.iter().position(|w| w == "以下").expect("以下 on yixw page 1");
+    let digit = char::from_digit((pos + 1) as u32, 10).unwrap();
+    assert_eq!(e.key(plain(digit)).unwrap().commit, "以下");
+    let _ = e.learning_clear();
+
+    // Positive valid-pair LM promotion checks (and fallback Chinese pick still works)
+    for (keys, want_top) in [
+        ("push", "push"),
+        ("line", "line"),
+        ("game", "game"),
+        ("time", "time"),
+        ("pull", "pull"),
+        ("bash", "bash"),
+        ("merge", "merge"),
+        ("macos", "macOS"),
+        ("linux", "Linux"),
+    ] {
+        let o = typ(&mut e, keys);
+        assert_eq!(o.preedit, keys, "promoted preedit for {keys}, candidates={:?}", o.candidates);
+        assert_eq!(o.candidates.first().map(String::as_str), Some(want_top), "top for {keys}: {:?}", o.candidates);
+        e.reset(ResetMode::Discard);
+    }
+
+    // Fallback Chinese selectable behind promoted `push`
+    let p_fallback = typ(&mut e, "push");
+    let zh_idx = p_fallback.candidates.iter().position(|w| w != "push").expect("Chinese fallback behind push");
+    let zh_word = p_fallback.candidates[zh_idx].clone();
+    assert_eq!(e.pick(zh_idx).unwrap().unwrap().commit, zh_word);
+
+    // Negative guards: Chinese words/bigrams/trailing prefixes MUST stay Chinese at candidate 0
+    for keys in ["name", "like", "make", "haha", "code", "nide", "key", "soy", "rug", "debug"] {
+        let o = typ(&mut e, keys);
+        let top = o.candidates.first().map(String::as_str).unwrap_or("");
+        assert!(!top.eq_ignore_ascii_case(keys), "Chinese guard '{keys}' falsely promoted English: {:?}", o.candidates);
+        e.reset(ResetMode::Discard);
+    }
+
+    // set_english_auto(false) disables LM valid-pair promotion (`push` stays Chinese)
+    e.set_english_auto(false).unwrap();
+    let push_off = typ(&mut e, "push");
+    assert_ne!(push_off.candidates.first().map(String::as_str), Some("push"));
+    e.reset(ResetMode::Discard);
+    e.set_english_auto(true).unwrap();
+
+    // Trailing raw-English suffix checks (`dkgithub`, `dkrust`, `dkchatgpt`, `dkgith`, `nihkfq`, mixed-word `CP值github`)
+    let dkgh2 = typ(&mut e, "dkgithub");
+    let noop = e.key(Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_COMMAND }).unwrap();
+    assert_eq!(noop.candidates, dkgh2.candidates);
+    assert_eq!(e.reset(ResetMode::CommitFinished).commit, "到");
+
+    let dkrust = typ(&mut e, "dkrust");
+    assert_eq!(dkrust.preedit, "到rust");
+    assert_eq!(dkrust.candidates.first().map(String::as_str), Some("到rust"), "dkrust={:?}", dkrust.candidates);
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "到rust");
+    typ(&mut e, "dkrust");
+    assert_eq!(e.reset(ResetMode::CommitFinished).commit, "到");
+
+    let dkchat = typ(&mut e, "dkchatgpt");
+    assert_eq!(dkchat.preedit, "到chatgpt");
+    assert_eq!(dkchat.candidates.get(0).map(String::as_str), Some("到ChatGPT"), "dkchatgpt={:?}", dkchat.candidates);
+    assert_eq!(dkchat.candidates.get(1).map(String::as_str), Some("到chatgpt"));
+    e.reset(ResetMode::Discard);
+
+    let dkgith = typ(&mut e, "dkgith");
+    assert_eq!(dkgith.preedit, "到gith");
+    assert_eq!(dkgith.candidates.first().map(String::as_str), Some("到"));
+    let gh_tail_pos = dkgith.candidates.iter().position(|w| w == "到GitHub").expect("dkgith offers 到GitHub");
+    assert_eq!(e.pick(gh_tail_pos).unwrap().unwrap().commit, "到GitHub");
+
+    let nihkfq = typ(&mut e, "nihkfq");
+    assert_eq!(nihkfq.preedit, "你好fq");
+    assert_eq!(nihkfq.candidates.first().map(String::as_str), Some("你好"));
+    assert_eq!(nihkfq.candidates.get(1).map(String::as_str), Some("nihkfq"));
+    e.reset(ResetMode::Discard);
+
+    // Mixed-word prefix + trailing English: `CP值github`
+    e.key(shift('C')).unwrap();
+    typ(&mut e, "p");
+    e.key(Key::new(KeyKind::Space)).unwrap();
+    let vigh = typ(&mut e, "vigithub");
+    assert_eq!(vigh.preedit, "CP值github");
+    assert_eq!(vigh.candidates.first().map(String::as_str), Some("值GitHub"), "vigh={:?}", vigh.candidates);
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "CP值GitHub");
+
+    // Trailing raw-English suffix also works without LM (`dkgithub`)
+    let mut e_nolm = flypy();
+    e_nolm.set_english(true).unwrap();
+    let nolm_gh = typ(&mut e_nolm, "dkgithub");
+    assert_eq!(nolm_gh.preedit, "到github");
+    assert_eq!(nolm_gh.candidates.first().map(String::as_str), Some("到GitHub"));
+    assert_eq!(nolm_gh.candidates.get(1).map(String::as_str), Some("到github"));
+    assert_eq!(e_nolm.key(Key::new(KeyKind::Space)).unwrap().commit, "到GitHub");
 }

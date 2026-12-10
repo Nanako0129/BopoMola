@@ -347,9 +347,10 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   Under Flypy (layout = 2), 1 enables in-composition Shift+<letter> English runs (`en_run`, official writings from
 //   `data/english-extra.txt` / `data/lexicon/names-english.txt`, passive mixed-word and completion row on the open run,
 //   Backspace token reopening), `mixed-words.tsv` mixed-word decoding behind an English token (or tinyLM left context),
-//   and raw-key English candidates on `FlySeg::Raw` / `english.tsv` / official-writing matches while leaving Zhuyin-only
-//   sub-features (reverts, digit layer, 4 English sub-toggles) inactive; turning it off settles any open English run
-//   and refreshes open Flypy candidates. Under Standard Zhuyin (layout = 0) with the abbreviation composer off, the engine reverts to the raw keys the moment the
+//   and raw-key English candidates on `FlySeg::Raw` / `english.tsv` / official-writing matches (plus LM-scored
+//   valid-pair English promotion when `set_english_auto` is 1, and trailing raw-English / completion suffix splitting after a
+//   decoded Chinese prefix) while leaving Zhuyin-only sub-features (reverts, digit layer, 4 English sub-toggles) inactive;
+//   turning it off settles any open English run and refreshes open Flypy candidates. Under Standard Zhuyin (layout = 0) with the abbreviation composer off, the engine reverts to the raw keys the moment the
 //   unfinished syllable cannot be what was meant (docs/spec/english-mixed.md §3): the unfinished Zhuyin goes and an English run (the
 //   run of docs/spec/english-mixed.md §4.1, underlined by the output's english_run_utf16_start / english_run_utf16_len)
 //   holds every key typed for that syllable, in the order typed and with the keys a later key replaced in its column (the key record,
@@ -510,7 +511,9 @@ int32_t shanjie_engine_set_digit_reorder_zhuyin_first(ShanjieEngine *engine, uin
 //   opens the run with the tone digit on it. Esc right after such a Space token (no key that changes the state in between) takes
 //   the token back and puts the syllable those keys are without this rule in its place, with the two English items at the end of its
 //   list; after any other key, Esc clears the composition as after any token. With 0 every key is the key of the engine without the
-//   comparison. A quality switch for measurements; the shell keeps the default.
+//   comparison. A quality switch for measurements; the shell keeps the default. Under Flypy (layout = 2) with set_english(1), a loaded
+//   model and english.tsv (`AutoTable`), 1 also enables LM-scored promotion of valid-pair English words (comparing `auto_table.lp_e`
+//   against the Chinese LM path when no single lexicon word covers the entire buffer, subject to the high-frequency Chinese floor).
 int32_t shanjie_engine_set_english_auto(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // set_ascii 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation; the ASCII state of the shell's per-app Shift toggle
 //   (docs/spec/keys-and-composition.md §9). Returns a snapshot like set_english (handled 1; `commit` may be non-empty when reaching the
