@@ -411,17 +411,23 @@ public final class MemoryGlassTintStore: GlassTintStore {
 }
 
 /// Where the "候選窗方向" choice is kept (docs/spec/macos-shell.md §8.6.1): `true` is the vertical window, `nil`
-/// means never set, which is horizontal. Same arrangement as `GlassTintStore`.
+/// means never set, which is horizontal. Same arrangement as `GlassTintStore`. It also keeps 從游標右側選字
+/// (docs/spec/keys-and-composition.md §6.1): `nil` means never set, which is off.
 @MainActor
 public protocol CandidateOrientationStore: AnyObject {
     var candidateVertical: Bool? { get set }
+    var candidateForward: Bool? { get set }
 }
 
 /// The in-memory CandidateOrientationStore.
 @MainActor
 public final class MemoryCandidateOrientationStore: CandidateOrientationStore {
     public var candidateVertical: Bool?
-    public init(_ candidateVertical: Bool? = nil) { self.candidateVertical = candidateVertical }
+    public var candidateForward: Bool?
+    public init(_ candidateVertical: Bool? = nil, candidateForward: Bool? = nil) {
+        self.candidateVertical = candidateVertical
+        self.candidateForward = candidateForward
+    }
 }
 
 /// Where the "語意校正" switch is kept (docs/spec/semantic-rerank.md §8.2): `nil` means never chosen, which is on
@@ -895,6 +901,9 @@ public final class Shell {
     /// setting only in the settings window, where clicking is inferred (not measured) to commit the composition and hide the
     /// panel, that is reachable through the API and the tests but not observable from the window as shipped.
     public private(set) var candidateVertical = false
+    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1, default off): sent to every engine `build()` makes and on every change.
+    /// A candidate window already open keeps the range it opened with, so a change reaches the next window.
+    public private(set) var candidateForward = false
     private let rerankStore: RerankStore
     /// docs/spec/semantic-rerank.md §8.2: whether the core makes rerank jobs (default on since S7h: on, with a
     /// break rate <= 0.5%); sent to every engine `build()` makes and on every change.
@@ -1027,6 +1036,9 @@ public final class Shell {
     var englishRawPreeditEnabled: Bool { englishEnabled && englishOn && !abbreviationOn }
     /// The four fuzzy sound-pair checkboxes: disabled in Pinyin, which has built-in tolerant fuzzy matching (`effective_fuzzy_for` == 0).
     var fuzzySoundEnabled: Bool { mode != .pinyin }
+    /// 從游標右側選字 changes Zhuyin composition only (`standard` / `eten`); Flypy and Pinyin keep their own candidate rows,
+    /// so the toggle is greyed there (the value is kept; docs/spec/keys-and-composition.md §6.1).
+    var candidateForwardEnabled: Bool { mode != .flypy && mode != .pinyin }
     /// The adjacent-key checkbox of 模糊輸入: the core's neighbour table is the standard layout's keyboard, so bit 4 does nothing
     /// in Eten, Flypy, or Pinyin and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
     var fuzzyAdjacentEnabled: Bool { mode == .standard }
@@ -1257,6 +1269,7 @@ public final class Shell {
         glassTint = glassTintStore.glassTint ?? 0
         self.candidateOrientationStore = candidateOrientationStore
         candidateVertical = candidateOrientationStore.candidateVertical ?? false
+        candidateForward = candidateOrientationStore.candidateForward ?? false
         self.rerankStore = rerankStore
         rerankOn = rerankStore.rerank ?? true
         rerankLevel = rerankStore.rerankLevel.flatMap(RerankLevel.init(rawValue:)) ?? .standard
@@ -1357,6 +1370,10 @@ public final class Shell {
 
     func applyCandidateVertical(_ on: Bool) {
         if let o = owner { o.applyCandidateVertical(on) } else { dropOnFailure(setCandidateVertical(on)) }
+    }
+
+    func applyCandidateForward(_ on: Bool) {
+        if let o = owner { o.applyCandidateForward(on) } else { dropOnFailure(setCandidateForward(on)) }
     }
 
     func applyPunctLayout(_ layout: PunctLayout) {
@@ -1561,6 +1578,14 @@ public final class Shell {
         candidateOrientationStore.candidateVertical = on
         defer { changed() }
         return engine?.setCandidateVertical(on)
+    }
+
+    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1): nothing shown changes, an open window keeps its range.
+    func setCandidateForward(_ on: Bool) -> CoreResult? {
+        candidateForward = on
+        candidateOrientationStore.candidateForward = on
+        defer { changed() }
+        return engine?.setCandidateForward(on)
     }
 
     /// The settings window's 標點排列 (docs/spec/keys-and-composition.md §8.1): stored, and sent to the engine, whose next key reads it. Nothing shown
@@ -1968,6 +1993,10 @@ public final class Shell {
         // Same for the candidate window's orientation (docs/spec/macos-shell.md §8.6.2).
         if case .failed(let c) = e.setCandidateVertical(candidateVertical) {
             Log.shell.error("shanjie_engine_set_candidate_vertical failed, code \(c)")
+        }
+        // And the candidate range of Space and Down (docs/spec/keys-and-composition.md §6.1).
+        if case .failed(let c) = e.setCandidateForward(candidateForward) {
+            Log.shell.error("shanjie_engine_set_candidate_forward failed, code \(c)")
         }
         // And the punctuation layout (docs/spec/keys-and-composition.md §8.1), every time: the core's default is Apple Zhuyin's.
         if case .failed(let c) = e.setPunctLayout(punctLayout.code) {
@@ -2583,6 +2612,11 @@ public final class Session {
         case .failed(let c)?: _ = fail(c)
         default: break
         }
+    }
+
+    /// 從游標右側選字: nothing shown changes (an open window keeps its range), so only a failure is handled.
+    func applyCandidateForward(_ on: Bool) {
+        if case .failed(let c)? = shell.setCandidateForward(on) { _ = fail(c) }
     }
 
     /// 標點排列: nothing shown changes, so only a failure is handled.

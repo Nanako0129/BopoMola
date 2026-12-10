@@ -71,13 +71,13 @@
 | 0 | `SHANJIE_OK` | 成功 |
 | 1 | `SHANJIE_ERR_NULL` | 必要的指標是 NULL（引擎、輸出指標、路徑、工作等） |
 | 2 | `SHANJIE_ERR_INVALID` | 輸入不合法：字串不是 UTF-8、`ch` 不是合法 scalar、`kind`／layout（`0..=3`）／mode／profile／語意校正強度超出範圍、遮罩或旗標有未定義的位元、設定值不是 0 或 1（`set_fuzzy` 例外：任一位元）、標點表格式不合法或超過上限、`pick` 的 `index` 超出這次輸出或沒有候選窗也沒有預測列 |
-| 3 | `SHANJIE_ERR_LOAD` | 資料載入失敗：資料檔或模型讀不到、格式錯、與模型不配對；`learning_open` 的 I/O 失敗或資料夾不歸目前帳號所有 |
+| 3 | `SHANJIE_ERR_LOAD` | 資料載入失敗：資料檔或模型讀不到、格式錯、與模型不配對；`set_profile` 惰性載入目標設定的連文表失敗（保留原設定與組字、不重設引擎）；`learning_open` 的 I/O 失敗或資料夾不歸目前帳號所有 |
 | 4 | `SHANJIE_ERR_INTERNAL` | 內部錯誤：攔下的 panic、解碼錯誤，或輸出字串含 NUL |
 | 5 | `SHANJIE_NO_CHANGE` | 只有 `shanjie_engine_rerank_apply` 與 `shanjie_engine_pred_apply` 會回：沒有改變 |
 
 - 回傳非 0 時，輸出指標（`*out`、`*job`）一律設成 NULL，而且不配置任何記憶體；`out` 本身是 NULL 時什麼都不寫（回 1）。
 - 碼 5：沒有結果（還沒 run，或 run 回 4）、結果過期、組字裡已不是工作記下的詞、候選窗開著（小鶴雙拼 `layout = 2` 與漢語拼音 `layout = 3` 例外：未展開、頁首且游標仍在第 0 項 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0` 時允許套用）、預測列已進入、每段都選第一名、同一個工作已經套用過（前幾項是 `rerank_apply`；`pred_apply` 的碼 5 見 §5.5）。
-- 載入函式失敗時引擎維持原狀（沒有就沒有，有舊的就用舊的）：`load_lm`、`load_tinylm`、`load_colloquial`、`set_punctuation`。
+- 載入函式失敗時引擎維持原狀（沒有就沒有，有舊的就用舊的）：`load_lm`、`load_tinylm`、`load_colloquial`、`set_punctuation`，以及惰性載入連文表失敗（碼 3）時的 `set_profile`（保留原設定與組字）。
 
 ### 4.2 各族函式怎麼用碼
 
@@ -85,7 +85,7 @@
 - **重排的三個函式**（`rerank_take`、`rerank_run`、`rerank_apply`）：它們沒有對應的按鍵，非 0 **不代表**按鍵直通。`rerank_run` 沒有引擎，碼 4 不重設任何東西。
 - **預測列的三個函式**（`pred_take`、`pred_run`、`pred_apply`，§5.5）：同上，沒有對應的按鍵，非 0 不代表直通；`pred_run` 沒有引擎，碼 4 不重設任何東西。`set_pred_async` 只回碼（0、1、2），沒有快照；`pred_pending`、`pred_catch_ups` 是只讀的查詢，碼 1 或 4，4 也不重設。
 - **共用部分的三個函式**（`engine_share`、`engine_new_shared`、`shared_free`，§5.4）：`share` 回 1（NULL）或 3（引擎沒有載入 n-gram 模型，沒有東西可共用）；`new_shared` 的碼同 `new_packs`（1：`shared` 或 `out` 為 NULL、遮罩非 0 而 `packs_dir` 為 NULL；2：排列或遮罩超出範圍、`packs_dir` 不是 UTF-8；3：讀不了或解析不了某個檔；4：內部錯誤）。非 0 時 `*out` 一律是 NULL。
-- **回傳快照的設定函式**：碼 1、2、4，成功回 0 與快照（`handled` 1、`commit` 空，除非這次設定結束了一個英文段而讓組字區到達第 128 個單位，那時 `commit` 是送出的整串）。
+- **回傳快照的設定函式**：碼 1、2、4（`set_profile` 另可回 3，表惰性載入目標設定連文表失敗，此時 `*out` 為 NULL、原設定與組字保留且不重設引擎），成功回 0 與快照（`handled` 1、`commit` 空，除非這次設定結束了一個英文段而讓組字區到達第 128 個單位，那時 `commit` 是送出的整串）。
 - **不回輸出的函式**（`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_*`、`rerank_levels`）：只有碼，沒有快照。`set_left_context` 收到不是 UTF-8 的字串回 2 並清掉前文；NULL 或空字串表示沒有前文。核心拿前文做三件事：結尾 ≤ 2 個漢字當 n-gram 的歷史詞與學習的鍵；最後 64 個字元裡兩個都是漢字的相鄰字元對集合給解碼的前文重現項（`docs/spec/decoder.md` §4.6，不保存原文）；會意模型宣告的前文長度，或結尾的英文詞，給重排與英文表。這些都不經 C ABI 回傳。
 
 ### 4.3 碼 4 之後
@@ -170,6 +170,7 @@
 | `set_demote` | 1 |
 | `set_prediction` | 1 |
 | `set_candidate_vertical` | 0（橫排） |
+| `set_candidate_forward` | 0（空白鍵與 ↓ 列游標左邊的詞；1 是規則 `15d` 的範圍，`docs/spec/keys-and-composition.md` §6.1） |
 | `set_key_scheme` | 0（現行規則；1 是微軟注音的按鍵習慣，只有 Windows 版的文字服務呼叫） |
 | `set_vertical_expand` | 0（關閉；1 允許 `key_scheme` 1 的直排候選窗在 `candidate_total > 9` 時以 `Tab` / `Shift+Tab` / `→` 展開為三欄 3×9，最多 27 項） |
 | `set_punct_layout` | 0（蘋果注音的標點鍵；1 是小麥注音的排列，`docs/spec/keys-and-composition.md` §8.1，只有 macOS 的殼呼叫） |
@@ -206,7 +207,7 @@
 `shanjie_engine_new`／`_new_packs` 的 `data_dir` 與 `load_lm` 的模型旁邊必須有的檔，缺一個或格式錯都回 3（細節在 `docs/spec/lexicon-and-packs.md`、`docs/spec/models.md`、`docs/spec/decoder.md`）：
 
 - 建立時：`mcbpmf-data.txt`、`overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`、`variant-order.tsv`、`demote.tsv`、`rerank-protect.tsv`。疊加層依 `overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`、啟用的詞包這個固定順序接起來（前一份沒有結尾換行就補一個）。
-- `load_lm`：再讀一次 `overlay-add.tsv`、`names-add.tsv`（這兩個逐行串流；資料目錄裡有 `predidx-core.sjpi` 時封頂後的分數從那個檔映射，不讀這兩個）、`demote.tsv`、`variant-order.tsv`（建構之後被移走也是 3）、`std-exempt.tsv`（`rerank-protect.tsv` 只在建立時讀，`load_lm` 不再讀）；模型檔旁必須有 `classes.sjc`；有選用的 `kn.sjkn`、`trigram.sjt3`、`trigram-chat.sjt3` 時，壞了或與模型不配對就整個載入失敗（缺哪張只關哪個設定的那一層）。
+- `load_lm`：再讀一次 `overlay-add.tsv`、`names-add.tsv`（這兩個逐行串流；資料目錄裡有 `predidx-core.sjpi` 時封頂後的分數從那個檔映射，不讀這兩個）、`demote.tsv`、`variant-order.tsv`（建構之後被移走也是 3）、`std-exempt.tsv`（`rerank-protect.tsv` 只在建立時讀，`load_lm` 不再讀）；模型檔旁必須有 `classes.sjc`；有選用的 `kn.sjkn` 時壞了或不配對回 3；兩張選用的連文表（`trigram-chat.sjt3`、`trigram.sjt3`）採惰性單設定載入（`load_lm` 只映射並驗證當前設定那張，壞了回 3；另一設定的表延後至首次 `set_profile` 切過去時才映射驗證，壞了 `set_profile` 回 3 且保留原狀；缺哪張只關哪個設定的那一層）。
 - 選用：`lexicon-core.sjlx`（主詞庫的預編譯檔，`docs/spec/lexicon-binary.md`：不存在就從上面四份文字建主詞庫；存在就唯讀映射它當主詞庫，任何一條檢查不成立、檔頭記的來源檔大小和資料目錄的不同、建檔設定不同都回 3，不退回文字。四份文字照舊必須在：建立時要比它們的大小、檢查指定詞加分表時要讀，讀音表要讀 `mcbpmf-data.txt`，沒有 `predidx-core.sjpi` 時 `load_lm` 封頂要讀 `overlay-add.tsv` 與 `names-add.tsv`。映射期間（引擎，或還沒釋放、可以活得比引擎久的 `ShanjieShared`、`ShanjiePredJob`，以及帶常談項的 `ShanjieRerankJob` 仍持有映射時）檔案不可原地改寫或截斷，換檔一律整個改名換上。函式與參數不變）、`predidx-core.sjpi`（預測索引主詞庫部分與主詞庫封頂後分數的預編譯檔，`docs/spec/prediction-index-binary.md`：不存在就照舊在 `load_lm` 時讀 `overlay-add.tsv`、`names-add.tsv` 封頂並建表；存在就在 `load_lm` 時唯讀映射，封頂不讀那兩個檔，任何一條檢查不成立、格式版本不同、綁定的 `lexicon-core.sjlx` 或模型不同，或主詞庫不是映射來的，`load_lm` 回 3，不退回封頂與建表。映射期間的規則同 `lexicon-core.sjlx`。函式與參數不變）、`digits.tsv`（缺或壞時數字層靜靜關閉）、`mixed-words.tsv`（缺或壞時沒有中英混合詞：候選清單的那一項、解碼器裡的混合詞、Shift＋字母的切分與預測列都沒有，`docs/spec/english-mixed.md` §5.7）、`english.tsv`（缺或壞時完成鍵上不比較英文或注音，`docs/spec/english-mixed.md` §16.5）、`english-next.tsv`（不存在就關閉；存在卻讀不了或解析失敗回 3，免得出貨錯誤讓功能無聲消失）、`word-boost.tsv`（指定詞加分表，`docs/spec/decoder.md` §4.8：不存在就關閉；存在卻讀不了、或有一列不成立（格式、重複、層欄、不在它寫的那一層）回 3。只在建立時讀，`load_lm` 不再讀；檢查層的時候逐行讀 `mcbpmf-data.txt`、`overlay-add.tsv`、`names-add.tsv` 裡用得到的檔）。
 - 詞包：`new_packs` 的 `packs` 是位元遮罩（1 動漫與遊戲、2 經典台詞、4 資訊與 AI、8 迷因與實況用語、16 美妝與保養、32 醫學與藥品、64 法律與法規；檔案 `acg-add.tsv`、`quotes-add.tsv`、`it-add.tsv`、`meme-add.tsv`、`beauty-add.tsv`、`medical-add.tsv`、`legal-add.tsv` 依這個順序讀；遮罩內的詞包若有加分表 `<詞包>-boost.tsv` 也一併讀，`docs/spec/decoder.md` §4.8；選用的保護表 `<詞包>-protect.tsv` 同樣隨詞包讀，`docs/spec/lexicon-and-packs.md` §2.12，壞掉的讓 `new_packs` 回 3）。`layout` 為 `0` 標準注音、`1` 倚天注音、`2` 小鶴雙拼、`3` 漢語拼音（≥ 4 回 2）；遮罩有未定義的位元（128 以上）、layout 超出範圍、路徑不是 UTF-8 回 2；`packs` 非 0 而 `packs_dir` 為 NULL 回 1；檔案存在卻讀不了或解析失敗回 3；檔案不存在就什麼都不加（引擎和沒有詞包時逐位元相同）。詞包的詞怎麼計分見 `docs/spec/lexicon-and-packs.md`。
 

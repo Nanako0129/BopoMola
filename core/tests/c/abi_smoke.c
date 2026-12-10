@@ -243,6 +243,17 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
   o = 0;
   CHECK(840, shanjie_engine_reset(e, 1, &o) == 0 && o != 0);
   shanjie_output_free(o);
+  /* set_candidate_forward (docs/spec/keys-and-composition.md §6.1): codes like set_candidate_vertical; the snapshot is handled 1 with an empty commit. */
+  o = 0;
+  CHECK(845, shanjie_engine_set_candidate_forward(0, 1, &o) == 1 && o == 0);
+  CHECK(846, shanjie_engine_set_candidate_forward(e, 1, 0) == 1);
+  o = &dummy;
+  CHECK(847, shanjie_engine_set_candidate_forward(e, 2, &o) == 2 && o == 0);
+  CHECK(848, shanjie_engine_set_candidate_forward(e, 1, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(849, shanjie_engine_set_candidate_forward(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
   /* set_key_scheme (docs/spec/keys-and-composition.md §4.1): codes like set_candidate_vertical; 0 is the default and a snapshot with nothing shown. */
   o = 0;
   CHECK(850, shanjie_engine_set_key_scheme(0, 1, &o) == 1 && o == 0);

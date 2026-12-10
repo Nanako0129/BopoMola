@@ -632,3 +632,28 @@ fn space_commits_confirmed_prefix_when_unconfirmed_buffer_is_backspaced_empty() 
     assert!(committed.preedit.is_empty());
     assert!(committed.candidates.is_empty());
 }
+
+/// docs/spec/keys-and-composition.md §6.1: `set_candidate_forward` is a Zhuyin-composition option; Flypy keeps its own
+/// always-open candidate window, so on equals off output by output.
+#[test]
+fn candidate_forward_does_not_change_flypy_mode() {
+    for (i, keys) in [
+        &[KeyKind::Space][..],
+        &[KeyKind::Down, KeyKind::Down, KeyKind::Space],
+        &[KeyKind::Right, KeyKind::Space],
+        &[KeyKind::Enter],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut off = flypy();
+        let mut on = flypy();
+        on.set_candidate_forward(true).unwrap();
+        for c in "nihc".chars() {
+            assert!(off.key(plain(c)).unwrap() == on.key(plain(c)).unwrap(), "typing {c}");
+        }
+        for &kind in keys {
+            assert!(off.key(Key::new(kind)).unwrap() == on.key(Key::new(kind)).unwrap(), "sequence {i}");
+        }
+    }
+}

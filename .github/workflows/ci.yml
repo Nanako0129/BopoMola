@@ -677,8 +677,10 @@ jobs:
       matrix:
         arch: [x64, arm64]
     runs-on: windows-2025
-    # Raised from 60 after adding 5 Tip32 negative broken copies (24 total) pushed x64's slow-runner wall time past 60m at step 16.
-    timeout-minutes: 75
+    # Raised from 45 -> 60 after W9, then 60 -> 90 on 2026-12-10: x64 green runs took 55m21s-55m25s
+    # (Tests with release identity ~17m + broken copies ~16m + MSIs ~9m + Binaries ~8m) and hit the
+    # 60m ceiling 4 times at the final Custom setup.exe build step (PRs #304, #340, #341, #344).
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -858,7 +860,7 @@ jobs:
           $aLines = @($a.Lines)
           # Broken copies and wrong-arch negative MSIs are never shipped; switch their throwaway .wxs copies from LZX21
           # CompressionLevel="high" to "none" (still EmbedCab="yes", all files packed and extracted by dark -x) so 20
-          # negative builds do not burn ~38m compressing the ~180 MB model + WinUI 3 payload and hit the 60m job timeout.
+          # negative builds do not burn ~38m compressing the ~180 MB model + WinUI 3 payload and hit the job timeout.
           # Shipping A/T/C and Check A above still use shanjie.wxs verbatim with CompressionLevel="high".
           $compFind = '<MediaTemplate EmbedCab="yes" CompressionLevel="high" />'
           $compCount = [regex]::Matches($wxs, [regex]::Escape($compFind)).Count

@@ -98,6 +98,7 @@ public final class SettingsModel: ObservableObject {
     /// value is kept).
     @Published public private(set) var fuzzyFlags: UInt32 = 0
     @Published public private(set) var fuzzySoundEnabled = true
+    @Published public private(set) var candidateForwardEnabled = true
     @Published public private(set) var fuzzyAdjacentEnabled = true
     @Published public private(set) var fuzzyOneSymEnabled = true
     @Published public private(set) var abbreviationEnabled = true
@@ -159,6 +160,10 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var glassTint = 0.0
     /// The 候選窗方向 control (docs/spec/macos-shell.md §8.6.1): true is 直排.
     @Published public private(set) var candidateVertical = false
+    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1).
+    @Published public private(set) var candidateForward = false
+    public static let candidateForwardTitle = "從游標右側選字"
+    public static let candidateForwardNote = "按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選（同 Windows 版微軟注音按鍵習慣的 ↓）；游標在句尾時選最後一個字。例如「你｜好」會選「好」。"
     /// The 切換方式 picker (docs/spec/macos-shell.md §9.3).
     @Published public private(set) var profileMode = ProfileMode.auto
     /// The 個別設定的 App list, ordered by bundle ID. Names and icons are looked up in the app target, which orders by name;
@@ -207,6 +212,7 @@ public final class SettingsModel: ObservableObject {
         englishRawPreeditEnabled = shell.englishRawPreeditEnabled
         fuzzyFlags = shell.fuzzyFlags
         fuzzySoundEnabled = shell.fuzzySoundEnabled
+        candidateForwardEnabled = shell.candidateForwardEnabled
         fuzzyAdjacentEnabled = shell.fuzzyAdjacentEnabled
         fuzzyOneSymEnabled = shell.fuzzyOneSymEnabled
         abbreviationEnabled = shell.abbreviationEnabled
@@ -235,6 +241,7 @@ public final class SettingsModel: ObservableObject {
         halfPunctMask = shell.halfPunctMask
         glassTint = shell.glassTint
         candidateVertical = shell.candidateVertical
+        candidateForward = shell.candidateForward
         profileMode = shell.profileMode
         appProfiles = shell.appProfiles.keys.sorted().map { AppProfileRow(bundle: $0, chat: shell.appProfiles[$0] == Shell.chat) }
     }
@@ -326,6 +333,7 @@ public final class SettingsModel: ObservableObject {
     }
     public func setGlassTint(_ v: Double) { shell.setGlassTint(v) }
     public func setCandidateVertical(_ on: Bool) { shell.applyCandidateVertical(on) }
+    public func setCandidateForward(_ on: Bool) { shell.applyCandidateForward(on) }
     public func setProfileMode(_ m: ProfileMode) { shell.setProfileMode(m) }
     public func removeAppProfile(_ bundle: String) { shell.removeAppProfile(bundle) }
     /// The same confirmation window as the menu's.
