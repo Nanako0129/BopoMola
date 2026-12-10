@@ -30,6 +30,7 @@ enum TestData {
         ("digits.tsv", "data/lexicon/digits.tsv"),  // docs/spec/english-mixed.md §7.2, §7.8: optional for the core, but the app bundles it
         ("english.tsv", "data/lexicon/english.tsv"),  // docs/spec/english-mixed.md §16.5: optional for the core like digits.tsv; the app bundles it
         ("mixed-words.tsv", "data/lexicon/mixed-words.tsv"),  // docs/spec/english-mixed.md §5.7: optional for the core like digits.tsv; the app bundles it
+        ("chewing-symbols.dat", "data/lexicon/chewing-symbols.dat"),  // docs/spec/keys-and-composition.md §4.1.2: key scheme 2's symbol menu, optional for the core like digits.tsv; the app bundles it
         ("bigram.sjlm", "data/lm/bigram.sjlm"),
         // docs/spec/models.md §2.4: the model's word offsets and back-off weights, optional for the core like lexicon-core.sjlx (without it they are built on the heap); built for the tests (`lmidxBin`), so the engines map it as the app's do
         (lmidxBinName, ""),

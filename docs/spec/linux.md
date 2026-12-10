@@ -1,12 +1,13 @@
-# Linux 版：常駐引擎與 IBus 入口
+# Linux 版：常駐引擎、IBus 入口與 fcitx5 入口
 
-範圍：Linux 版的組成、按鍵與輸出的資料流、檔案位置、隱私與已知限制。現在的內容是 LINUX-C1 與 LINUX-C2S：一支常駐引擎，本身是 IBus 引擎，能在 GNOME 打字、開候選、選字、送出；IBus 的隱私閘門、學習檔獨占鎖與學習、設定檔熱重載、引擎當掉後自動重啟。fcitx5 入口、預測列、中英提示、設定程式與打包是之後的片，這份規格跟著補。
+範圍：Linux 版的組成、按鍵與輸出的資料流、檔案位置、隱私與已知限制。現在的內容是 LINUX-C1、LINUX-C2S 與 LINUX-C4＋C5：一支常駐引擎，本身是 IBus 引擎，能在 GNOME 打字、開候選、選字、送出；IBus 的隱私閘門、學習檔獨占鎖與學習、設定檔熱重載、引擎當掉後自動重啟；fcitx5 入口（引擎的 Unix socket 模式加 fcitx5 程序裡的薄 addon，§7）。IBus 的預測列、設定程式與打包是之後的片，這份規格跟著補。
 
 ## 1. 組成
 
 - `linux/engine`（套件與執行檔 `bopomola-engine`）：每個使用者工作階段一支，是唯一載入模型的程序。
 - 狀態機沿用 Windows 常駐程序（`windows/host/src` 的 `engine.rs`、`rerank.rs`、`pred.rs`、`profile.rs`、`diag.rs`、`guard.rs`、`startup.rs`，以及 `windows/tip/src/timing.rs`），用 `#[path]` 共用同一份原始碼，不複製、不改 Windows 的行為；線上格式與設定型別沿用 `windows/proto`。重排、預測、擁有者切換的規則與 `docs/spec/windows-tip.md` §5.2 相同。
-- 函式庫的部分不用匯流排就能測（Linux 的 CI 與 macOS 本機）：`keys`、`config`、`privacy`、`restart` 各平台都編；`ibus_types`、`reload`、`watchdog` 只在 Unix；`learnlock`、`supervisor` 只在 Linux（`flock`、`prctl`、pidfd、`/proc`）。執行檔只在 Unix 有內容，其他平台編成空程式。
+- 函式庫的部分不用匯流排就能測（Linux 的 CI 與 macOS 本機）：`keys`、`config`、`privacy`、`restart`、`chat_apps` 各平台都編；`ibus_types`、`reload`、`watchdog`、`socket`（§7.3 的傳輸與檢查）只在 Unix；`learnlock`、`supervisor` 只在 Linux（`flock`、`prctl`、pidfd、`/proc`）。執行檔只在 Unix 有內容，其他平台編成空程式。
+- `linux/fcitx5-client`（套件 `bopomola-fcitx5-client`，靜態函式庫）與 `linux/fcitx5`（C++、CMake，不在 cargo workspace）：fcitx5 入口的兩半，見 §7。
 - 依賴：核心（`core`）、`windows/proto`、`zbus`（純 Rust 的 D-Bus）、`libc`（後兩者只在 Unix）。
 - cargo feature `dev`（開發建置，套件不開）：監督程序改執行 `/proc/self/exe`、引擎檔可以是使用者自己的、`BOPOMOLA_DATA` 才有效。CI 的 E2E 用它。
 
@@ -15,6 +16,8 @@
 - **啟動**：IBus 的 component（`linux/engine/data/bopomola.xml.in`，安裝時把 `@ENGINE@` 換成引擎路徑）的 `<exec>` 是 `bopomola-engine --ibus`。ibus-daemon 在使用者選到善解時啟動它；它是監督程序，見 §2.1。真正的引擎是它啟動的工作程序 `bopomola-engine --ibus-worker`：連上 IBus 的匯流排（只看環境變數 `IBUS_ADDRESS`，沒有就以結束碼 3 結束，不再執行 `ibus address`），取得名稱 `org.freedesktop.IBus.Bopomola`，在 `/org/freedesktop/IBus/Factory` 提供 `org.freedesktop.IBus.Factory`。匯流排連線一斷（ibus-daemon 結束或重啟），工作程序以 0 結束、監督程序跟著結束；重啟的 daemon 會照 `<exec>` 再啟動一支。
 - **不留傾印**：兩個程序在 `main` 一開始先裝靜音的 panic hook（`guard::install_hook()`；不裝任何 log／tracing），再 `prctl(PR_SET_DUMPABLE, 0)`、`setrlimit(RLIMIT_CORE, 0)`：當掉時的 core dump 會帶出組字、送出字串與記憶體裡的學習資料（R2），自動重啟讓當掉變成常態。同一個帳號的其他程序讀不到這兩個程序的 `/proc/<pid>/environ`（E2E 實測；可傾印的 daemon 同一項讀得到，當對照）。
 - **模型**：在匯流排之外的執行緒載入（`/usr/share/bopomola/data/`；開發建置先看 `BOPOMOLA_DATA` 指的資料夾底下的 `data/`）。載入完成前所有按鍵直通給 App。
+- **符號表**：新酷音習慣的符號選單（`docs/spec/keys-and-composition.md` §4.1.2）從詞庫資料夾讀 `chewing-symbols.dat`，即 `<資料根>/data/lexicon/chewing-symbols.dat`（安裝後是 `/usr/share/bopomola/data/lexicon/chewing-symbols.dat`）；缺檔時選單是空的，`` ` ``、`Ctrl+0`、`Ctrl+1` 被吃掉。檔案取自 libchewing-data（CC BY 4.0，出處與雜湊見 `LICENSES/data.md`），打包時隨資料一起裝。
+- **全形屬性**：按鍵習慣 2 下，每個引擎物件（一個輸入情境）有一份全形狀態，IBus 的選單有一個切換屬性（key `FullWidth`，標籤「全形」，符號「全」／「半」）：聚焦或啟用時 `RegisterProperties`，`Shift+Space` 切換後 `UpdateProperty`，點選單項目（`PropertyActivate`）也能切。GNOME 頂列只顯示 `InputMode` 的符號，這個屬性只在下拉選單裡。fcitx5 入口的 `--socket` 已依每個 `ctx` 隔離全形狀態，fcitx5 狀態列的顯示則留待之後的片補上。
 - **引擎物件**：每次 `CreateEngine("bopomola")` 新增一個 `/org/freedesktop/IBus/Engine/<n>`，提供 `org.freedesktop.IBus.Engine` 與 `org.freedesktop.IBus.Service`（`Destroy` 時放掉這個輸入情境並移除物件）。每個引擎物件是一個擁有者（`Owner { conn: 1, ctx: n }`），同一時間只有一個擁有組字。
 - **識別字**：component、引擎名、匯流排名稱都用 `bopomola`，不用 `shanjie`。
 - **只用 IBus 1.5.26 就有的介面**（Ubuntu 22.04 是最舊的支援版本）：組字只送底線屬性，不送 1.5.33 才有的 `TYPE_HINT`；`FocusId` 與 `ActiveSurroundingText` 屬性回 false（§5.1）。
@@ -25,7 +28,7 @@
 - **執行檔**：與監督程序同一個檔，是建置時寫死的常數（component 的 `@ENGINE@`；建置時的環境變數 `BOPOMOLA_ENGINE_PATH`，沒設是 `/usr/libexec/bopomola-engine`），不經 `PATH`、不讀執行期的環境變數。啟動前核對：一般檔、擁有者是 root、沒有群組與其他人的寫入位元（打包的健全檢查）。正式建置不執行 `/proc/self/exe`（套件升級後它指向舊 inode，舊程式配新資料可能一直當掉）；開發建置（`dev`）改用 `/proc/self/exe`，擁有者也可以是有效 uid。
 - **傳給工作程序的環境**只有 `IBUS_ADDRESS`（上面取得的位址）、`HOME`、`LANG`、`XDG_*`、`LC_*`（開發建置另加 `BOPOMOLA_DATA`），其餘清掉（`PATH`、`LD_*`、`RUST_LOG` 等不會進去）。參數是 `--ibus-worker`，重啟後的那幾支另加 `--restarted`。
 - **父程序消失**：工作程序在 exec 前設 `PR_SET_PDEATHSIG(SIGTERM)`，接著核對 `getppid()` 仍是監督程序，不是就不 exec（設定之前監督程序已經死掉的情況）；這個設定跨 exec 保留，所以監督程序被 KILL 時不會留下拿著匯流排名稱與學習鎖的孤兒。
-- **重啟策略**：工作程序以 0 結束（匯流排斷線）時監督程序也以 0 結束。非 0 結束、被訊號結束或啟動失敗都算非正常結束（結束碼 3、4、5 也是永久性失敗，同樣只在退避上限內重試）：重啟前等 0.5、1、2、4 秒；60 秒內第 5 次非正常結束時不再重啟，監督程序以 7 結束，之後沒有引擎（各桌面的行為見 §7）；工作程序跑滿 60 秒就把計數與退避歸零。stderr 每次一行固定英文。
+- **重啟策略**：工作程序以 0 結束（匯流排斷線）時監督程序也以 0 結束。非 0 結束、被訊號結束或啟動失敗都算非正常結束（結束碼 3、4、5 也是永久性失敗，同樣只在退避上限內重試）：重啟前等 0.5、1、2、4 秒；60 秒內第 5 次非正常結束時不再重啟，監督程序以 7 結束，之後沒有引擎（各桌面的行為見 §8）；工作程序跑滿 60 秒就把計數與退避歸零。stderr 每次一行固定英文。
 - **訊號**：監督程序用 signalfd 收 TERM／HUP，以 `pidfd_open`＋`pidfd_send_signal` 轉送給工作程序（Linux ≥ 5.3；沒有 pidfd 時以 6 結束），最多等 3 秒，未結束就對同一個 pidfd 送 KILL，回收後才結束。監督程序只對自己的子程序送訊號。
 - **卡住**：工作程序的每個 D-Bus 方法執行期間登記開始時間，一條看門狗執行緒每秒檢查，超過 5 秒沒完成就 `abort()`（不留傾印），交給監督程序重啟（例如學習檔在網路檔案系統上寫入卡住時，整個 zbus 執行器與所有輸入情境會等到 D-Bus 逾時）。
 - **重啟後重建引擎物件**：新的工作程序取得匯流排名稱後，ibus-daemon 不會自己替已有焦點的輸入情境或新視窗再呼叫 `CreateEngine`，而且引擎程序死掉後 IBus 的 `GlobalEngine` 變成未設定（探針 P1）。所以重啟後的工作程序（`--restarted`；第一次啟動不做）在另一條執行緒（不擋 Factory 的服務）重新選取引擎：Factory 收到第一個 `CreateEngine` 時記下；加入匯流排後 0、0.25、0.5、1、2、3、4、5 秒（以實際經過的時間計，過了 5 秒就不再開始新的一輪）各檢查一次，已收到 `CreateEngine` 就停；否則讀 `GlobalEngine`，**只在未設定**（`Get` 回「No global engine」錯誤）時呼叫 `SetGlobalEngine("bopomola")`；讀到 `bopomola`（Factory 還沒收到 `CreateEngine` 時只可能是舊引擎還沒被拿掉，新的引擎一定經過我們的 Factory）或讀不到，這一輪跳過；讀到別的名稱（使用者切到別的輸入來源）就永久停止，不再呼叫，免得按鍵用善解組字、GNOME 頂列卻顯示別的來源。`Get` 與 `SetGlobalEngine` 各最多等 1 秒。5 秒後仍沒有 `CreateEngine` 就放棄（之後的鍵見 §7）。只在未設定時呼叫，是因為 `SetGlobalEngine` 會取消同一個輸入情境上其他未完成的換引擎請求（含 GNOME Shell 的）。每一輪記一行固定英文，例如 `bopomola-engine: reselect round 3 global=unset call=ok created=false`（`global` 是 `unset`／`ours`／`other`／`unknown`，因已收到 `CreateEngine` 而沒讀時是 `none`；`call` 是 `none`、`ok`、daemon 回的 D-Bus 錯誤名稱，或本機的 `timeout`／`failed`；`created` 是 `true`／`false`），不含任何引擎名稱、路徑或打過的字；這一行寫到 stderr，並以 systemd journal 的原生協定（一個 datagram，`SYSLOG_IDENTIFIER=bopomola-engine`、`PRIORITY=6`）送到寫死的 `/run/systemd/journal/socket`，socket 不存在或送不出就略過（不重試、不影響重選），可用 `journalctl -t bopomola-engine` 讀。開關是 `ibus.rs` 的 `SET_GLOBAL_ENGINE_ON_RESTART`（開）。重試的原因：IBus 1.5.29（Ubuntu 24.04）上呼叫一次就成功；IBus 1.5.35（Fedora 45）上沒有掛匯流排監聽時，呼叫一次會漏（新的工作程序 300 ms 內出現，3 秒後打字沒有出字，手動 `SetGlobalEngine` 立刻恢復），掛著監聽時都成功。〔推論〕漏掉的順序：新程序搶在 daemon 處理完舊連線斷線之前讀 `GlobalEngine`，讀到的還是舊的 `bopomola`，呼叫落在舊的狀態上，之後舊引擎被拿掉、`GlobalEngine` 變成未設定，就沒有人再呼叫。IBus 1.5.26–1.5.28 還沒量，那些版本上重啟後不保證重建。
@@ -38,8 +41,8 @@
   - 注音排列是實體鍵位：字元鍵取 **evdev 鍵碼**對應的美式鍵帽（不按 Shift 的字元），不看 keysym，所以 XKB 用 Dvorak 或其他排列時注音鍵位不變。
   - 特殊鍵（空白、Enter、數字鍵盤 Enter、Backspace、Delete、Esc、方向鍵、Home、End、Tab、Shift+Tab）看 keysym；Page Up／Page Down 只在候選窗開著時給核心。
   - 修飾鍵：Shift → `MOD_SHIFT`、Control → `MOD_CONTROL`、Caps Lock → `MOD_CAPS`；Alt、AltGr（Mod5）、Super（`SUPER_MASK` 或 Mod4；GNOME Shell 送 Super+Space 只帶 Mod4）、Hyper、Meta 按著時、放開事件、表外的鍵一律直通給 App。
-- 按鍵習慣：預設 `key_scheme` 0（Mac 規則）加標點排列 1（小麥，見 §4.1 的設定檔），標點候選表是 Windows 的那一張（`windows/host/src/engine.rs` 的 `WINDOWS_PUNCT_TABLE`），所以 `—`、`…` 打得出來。第三套「新酷音」習慣是之後的片。
-- 19 個台灣日常全形標點在這個模式的打法（↓ 開的標點候選把打出的標點算第 1 項，`docs/spec/keys-and-composition.md` §8.3）：
+- 按鍵習慣：預設 `key_scheme` 2（新酷音：以 Mac 規則為底，加符號選單、`Shift+Space` 全形與新酷音的標點鍵位，`docs/spec/keys-and-composition.md` §4.1.2）加標點排列 2（見 §4.1 的設定檔）；標點候選用核心內建的新酷音 55 列表，引擎在習慣 2 下不送 Windows 的表。設定檔寫 `KeyScheme=0` 是 Mac 規則、`1` 是微軟注音規則，`PunctLayout=0` 是蘋果注音的排列、`1` 是小麥注音的排列；只要不是習慣 2 配標點排列 2（例如只寫 `PunctLayout=1`，習慣仍是預設的 2），標點候選表就是 Windows 的那一張（`windows/host/src/engine.rs` 的 `WINDOWS_PUNCT_TABLE`），所以 `—`、`…` 打得出來（`Shift+.` 打出 。 再 ↓ 選 …）。
+- 19 個台灣日常全形標點在預設（習慣 2、標點排列 2）的打法（↓ 開的標點候選把打出的標點算第 1 項，`docs/spec/keys-and-composition.md` §8.3）：
 
   | 標點 | 打法 | 標點 | 打法 |
   |---|---|---|---|
@@ -47,12 +50,14 @@
   | 。 | `Shift+.` | 』 | `Shift+]` |
   | 、 | `'` | （ | `Shift+9` |
   | ； | `Shift+'` | ） | `Shift+0` |
-  | ： | `Shift+;` | 【 | `[` 再 ↓ 選第 7 項 |
-  | ？ | `Shift+/` | 】 | `]` 再 ↓ 選第 7 項 |
+  | ： | `Shift+;` | 【 | `[` 再 ↓ 選第 5 項 |
+  | ？ | `Shift+/` | 】 | `]` 再 ↓ 選第 5 項 |
   | ！ | `Shift+1` | 《 | `[` 再 ↓ 選第 3 項 |
   | 「 | `[` | 》 | `]` 再 ↓ 選第 3 項 |
-  | 」 | `]` | — | `'` 再 ↓ 選第 5 項 |
-  | … | `Shift+.` 再 ↓ 選第 9 項 | | |
+  | 」 | `]` | — | `Shift+-` |
+  | … | `'` 再 ↓ 選第 4 項 | | |
+
+  設成習慣 0 加標點排列 1 時的打法：【、】在 `[`、`]` 再 ↓ 選第 7 項，— 在 `'` 再 ↓ 選第 5 項，… 在 `Shift+.` 再 ↓ 選第 9 項，其餘相同。
 
 ## 4. 輸出
 
@@ -68,14 +73,14 @@
 - 位置：`$XDG_CONFIG_HOME/bopomola/settings.conf`（沒設或不是絕對路徑時用 `~/.config/bopomola/settings.conf`）。
 - **讀取**（啟動與每次重載同一個函式）：`open(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`，對檔案描述元 `fstat`：一般檔、擁有者是有效 uid、連結數 1、不超過 64 KiB（超過整份不用，不截斷）；讀完再 `fstat` 一次，變了就算讀不到；不是 UTF-8 或含 NUL 整份不用；開頭的 UTF-8 BOM 去掉。符號連結、FIFO、別人的檔、硬連結都不讀。
 - 格式：一行一個 `名稱=數字`，名稱與值域和 Windows 的設定值相同（`KeyScheme`、`PunctLayout`、`Rerank`、`RerankLevel`、`CandidateVertical`、詞包 `PackAcg` 等，`windows/proto/src/settings.rs`）；`#` 開頭的行是註解；不認得的名稱、沒有 `=` 的行、不是數字的值都略過；超出範圍的值改用預設。另外：一行超過 256 位元組略過；同名重複時取最後一次；值後面接 `# 註解` 的那一行整行略過（值不是數字）；`+1` 照 Rust 的 `u32` 解析接受；CRLF 行尾照常處理。
-- 啟動時沒有檔、讀不到或被拒用預設：與 Windows 相同，只有 `KeyScheme` 預設 0、`PunctLayout` 預設 1。
-- **熱重載**：一條背景執行緒每 1 秒以 `fstatat(AT_SYMLINK_NOFOLLOW)` 看設定檔的（裝置、inode、大小、mtime 奈秒、ctime 奈秒）；某次輪詢發現變了、下一次輪詢仍是同一組值才讀（最壞約 2 秒加讀取與套用），讀到的描述元那組值和兩次輪詢不同就下一輪再讀；檔案消失也要連續兩次才回預設；只有 `NotFound` 算消失，其他 stat 錯誤（例如上層資料夾失去搜尋權限的 `EACCES`）保留目前設定，並把消失的計數歸零（之後的消失要再連續兩次）。重載時被拒（上面的讀取規則）保留目前設定、不套用，到檔案再變才重讀。套用的判斷與 Windows 常駐程序相同（`windows/host/src/settings_reg.rs` 的 `ReloadDriver::apply`）：沒有任何影響就不動；詞包或排列變了就從共用的 `ShanjieShared` 重建（重建之間至少隔 500 ms；重建失敗保留現有引擎與詞包、排列，其餘照套）；其他就地套用。
-- 預測（`Prediction`）在這一片一律關：預測列（Tab）還沒有畫面，開著時 Tab 會進入看不見的一列、↓ 的候選窗會先列預測項目。
+- 啟動時沒有檔、讀不到或被拒用預設：與 Windows 不同，`KeyScheme` 預設 2、`PunctLayout` 預設 2（新酷音）；兩個值在檔裡可寫 0 到 2（超出範圍回到預設 2）。這兩個值由 Linux 的設定程式碼（`linux/engine/src/config.rs`）在共用的 `Settings::from_lookup` 之後自己處理，因為 Windows 登錄值的上限仍是 1（登錄檔寫 2 載入成 Windows 的預設，Windows 行為不變）。
+- **熱重載**：一條背景執行緒每 1 秒以 `fstatat(AT_SYMLINK_NOFOLLOW)` 看設定檔的（裝置、inode、大小、mtime 奈秒、ctime 奈秒）；某次輪詢發現變了、下一次輪詢仍是同一組值才讀（最壞約 2 秒加讀取與套用），讀到的描述元那組值和兩次輪詢不同就下一輪再讀；檔案消失也要連續兩次才回預設；只有 `NotFound` 算消失，其他 stat 錯誤（例如上層資料夾失去搜尋權限的 `EACCES`）保留目前設定，並把消失的計數歸零（之後的消失要再連續兩次）。重載時被拒（上面的讀取規則）保留目前設定、不套用，到檔案再變才重讀。套用的判斷與 Windows 常駐程序相同（`windows/host/src/settings_reg.rs` 的 `ReloadDriver::apply`）：沒有任何影響就不動；詞包、排列變了，或「習慣 2 配標點排列 2」這個條件變了（Windows 的標點表只在建引擎時裝，這個組合不裝，切換要和用同一份設定啟動時相同），就從共用的 `ShanjieShared` 重建（重建之間至少隔 500 ms；重建失敗保留現有引擎與詞包、排列，這次重建若是因為「習慣 2 配標點排列 2」改變而起，`KeyScheme`、`PunctLayout` 也留在原值，其餘照套）；其他就地套用。
+- 預測（`Prediction`）在 IBus 入口一律關：預測列（Tab）在 IBus 還沒有畫面，開著時 Tab 會進入看不見的一列、↓ 的候選窗會先列預測項目。`--socket`（fcitx5 入口，§7）畫得出被動預測列，照設定檔的值（預設開）。
 
 ## 5. 隱私（R2）與學習
 
 - 組字、送出字串、候選、按鍵不進任何 log、journal、檔案或錯誤訊息；stderr 只有固定的英文狀態句（不含路徑）。
-- 不讀前文、不辨識 App（`ClientPolicy` 沒有 App 身分）。
+- 不讀前文。IBus 入口不辨識 App（`ClientPolicy` 沒有 App 身分）；fcitx5 入口的 App 身分只用來選語體（§7.6）。
 
 ### 5.1 隱私閘門（IBus `ContentType`）
 
@@ -104,13 +109,78 @@
 ## 6. 驗證
 
 - `cargo test -p bopomola-engine`：鍵碼與鍵帽、Shift 標點保留不按 Shift 的鍵帽、特殊鍵與修飾鍵（含 AltGr 直通）、設定檔解析與夾限（預測保持關閉、256 位元組、重複、註解、`+1`、CRLF）、設定檔讀取的拒用條件（過大、NUL、非 UTF-8、符號連結、硬連結、資料夾、FIFO）、熱重載的兩次輪詢與消失回預設、隱私分級的原始位元與黏著、重啟後重選的每一輪決定（先收到 `CreateEngine` 不呼叫、`bopomola` 跳過到未設定才呼叫、讀不到跳過、別的名稱永久停、5 秒內都沒未設定就不呼叫）與時間表、每輪那一行只含固定字詞、Firefox 一般文字區的焦點序列結束時不留私密旗標、重啟退避與 60 秒視窗、環境清單、看門狗、IBus 物件的 D-Bus 型別、UTF-16 游標換算。Linux 上另跑 `tests/learn_lock.rs`：兩個程序搶鎖（第二個進記憶體模式）、載入執行緒結束後鎖仍在、基底是符號連結／0750（改回 0700）／0770（拒用）、`XDG_DATA_HOME` 不存在或是相對路徑、鎖檔是符號連結或 FIFO、在 `PR_SET_DUMPABLE=0` 下經 `/proc/self/fd` 路徑寫學習（暫存檔 rename、隔離）並核對 0600／0700。
-- `linux/engine/e2e/e2e.sh <開發建置的引擎執行檔>`：在私有的 D-Bus 工作階段與兩個私有 ibus-daemon（暫存資料夾裡的 socket、`IBUS_COMPONENT_PATH` 指到暫存的 component、共用一個 `XDG_DATA_HOME`）用 PyGObject 客戶端送鍵：`hk4g4` 加 Enter 送出「測試」；§3 的 19 個標點逐一送出相符；隱私數值與安裝的 IBus 相符；一般欄位選第 2 項後 `learning.tsv`（0600）、`learning/`（0700）、`engine.lock`（0600）出現；`PASSWORD`、`PIN`、`HIDDEN_TEXT`（daemon ≥ 1.5.34，否則印跳過與版本）下 `hk4g4` 每鍵直通；組字到一半改成 `PASSWORD` 時組字清掉、沒有送出；`PRIVATE` 照常選第 2 項、學習檔位元組與修改時間不變；`PRIVATE` 打一半改回一般再 Enter 學習檔不變；第二個 daemon 上的第二支引擎不建立、不改任何檔；同一個帳號讀不到監督程序與工作程序的 `/proc/<pid>/environ`、讀得到 daemon 的（對照）；改設定檔的 `KeyScheme` 與 `CandidateVertical` 後 4 秒內 `Shift+,` 與候選窗方向照新設定（`KeyScheme=1` 時組字區空的 `Shift+,` 直通）；把注音排列切到倚天再切回（只有重建會改排列，各以 `hk4g4` 加 Enter 送出的字確認）後，選一個和組字區不同的候選，學習仍寫同一個 `learning.tsv`；`kill -KILL` 工作程序（PID 取自監督程序的子程序）後 3 秒內新的工作程序出現、15 秒內打得出字、再打 `hk4g4` 加 Enter 送出「測試」；60 秒內第 5 次殺掉後監督程序結束、沒有工作程序；兩個 daemon 的 stderr 沒有 `CRITICAL`、沒有打過的字。CI 的 `linux-engine` job（ubuntu-24.04）每次跑。
+- `linux/engine/e2e/e2e.sh <開發建置的引擎執行檔>`：在私有的 D-Bus 工作階段與兩個私有 ibus-daemon（暫存資料夾裡的 socket、`IBUS_COMPONENT_PATH` 指到暫存的 component、共用一個 `XDG_DATA_HOME`）用 PyGObject 客戶端送鍵：`hk4g4` 加 Enter 送出「測試」；↓ 開候選、按 2、Enter 送出第二個候選；§3 的 19 個標點逐一送出相符（預設的新酷音習慣）；`` ` `` 開符號選單、選「常用符號」再選第一個符號、Enter 送出；`Shift+Space` 之後空白送出全形空白、再按一次 `Shift+Space` 回到半形；隱私數值與安裝的 IBus 相符；一般欄位選第 2 項後 `learning.tsv`（0600）、`learning/`（0700）、`engine.lock`（0600）出現；`PASSWORD`、`PIN`、`HIDDEN_TEXT`（daemon ≥ 1.5.34，否則印跳過與版本）下 `hk4g4` 每鍵直通；組字到一半改成 `PASSWORD` 時組字清掉、沒有送出；`PRIVATE` 照常選第 2 項、學習檔位元組與修改時間不變；`PRIVATE` 打一半改回一般再 Enter 學習檔不變；第二個 daemon 上的第二支引擎不建立、不改任何檔；同一個帳號讀不到監督程序與工作程序的 `/proc/<pid>/environ`、讀得到 daemon 的（對照）；預設下 `[` 再 ↓ 的清單是新酷音那一列（【在第 5 項）；改設定檔的 `CandidateVertical` 後 4 秒內候選窗方向照新設定；`KeyScheme` 改成 1 再改回預設（進出習慣 2 要重建）各在 15 秒內生效（`KeyScheme=1` 時組字區空的 `Shift+,` 直通）；把注音排列切到倚天再切回（只有重建會改排列，各以 `hk4g4` 加 Enter 送出的字確認）後，選一個和組字區不同的候選，學習仍寫同一個 `learning.tsv`；這時 `KeyScheme=0`，`[` 再 ↓ 列的是 Windows 表那一列（【在第 7 項），改成 `KeyScheme=2` 後 15 秒內變回新酷音那一列；再只寫 `PunctLayout=1`（習慣仍是 2）後 15 秒內 `Shift+.` 再 ↓ 列的是 Windows 表的 。 列（含 …）；`kill -KILL` 工作程序（PID 取自監督程序的子程序）後 3 秒內新的工作程序出現、15 秒內打得出字、再打 `hk4g4` 加 Enter 送出「測試」；60 秒內第 5 次殺掉後監督程序結束、沒有工作程序；兩個 daemon 的 stderr 沒有 `CRITICAL`、沒有打過的字。CI 的 `linux-engine` job（ubuntu-24.04）每次跑。
 - 實機：GNOME（Ubuntu 24.04 的 GNOME 46、Fedora 45 的 GNOME 51）在 GNOME 文字編輯器與 Firefox 打 `hk4g4` 加 Enter、↓ 開候選、按 2 選字；Ubuntu 24.04 另外在 Firefox 逐一打 §3 的 19 個標點。
 
-## 7. 已知限制（這一片）
+## 7. fcitx5 入口（LINUX-C4＋C5）
+
+### 7.1 組成
+
+- 一支常駐引擎、兩個入口：IBus 入口在引擎程序內（§2），fcitx5 入口是 fcitx5 程序裡的薄 addon，經 Unix socket 連到 `bopomola-engine --socket`。線上格式是 `windows/proto`（固定寬度、16 位元組標頭、`MAX_LEN` 64 KiB、解碼前先驗長度）。
+- `bopomola-engine --socket`（`linux/engine/src/serve.rs`，傳輸與檢查在函式庫的 `socket.rs`）：只開 socket、不連 IBus；`--ibus` 不開 socket。訊息的處理是共用的 `engine.rs`（同 Windows 常駐程序與 IBus 入口）。開發建置在 macOS 也有 `--socket`（本機測試用；沒有沙盒檢查、不開學習）。
+- `linux/fcitx5-client`（Rust，`staticlib`）：socket 連線、Hello、編碼與解碼（`windows/proto` 的 `encode_client`／`decode_server`、`out_ok`／`snapshot_ok`）、逾時、斷路器、Poll、啟動引擎、隱私閘門、按鍵對應。客戶端狀態機用 `#[path]` 共用 Windows 文字服務的 `client.rs`（`ConnState`、`ClientPort`、`key_attempt_conn`、`reap_pending_key_conn`、`poll_conn`）、`poll.rs`（`Late`、`Poller`）、`timing.rs`、`shift_tap.rs`，以及 IBus 入口的 `keys.rs`、`privacy.rs`；Linux 只寫 socket 版的 `ClientPort`（`addon.rs`）與系統呼叫（`sys.rs`）。為了共用，`client.rs` 的 `send`、`answer_counted`、`call_msg` 改成 `pub(crate)`，Poll 的本體抽成 `poll_conn`（Windows 的 `poll_on` 呼叫它），Windows 的行為不變。
+- `linux/fcitx5`（C++，CMake）：fcitx5 的 `InputMethodEngineV2`，只做 fcitx5 API 與 C ABI（`linux/fcitx5-client/include/bopomola_client.h`）之間的轉換，不算組字與候選。設定檔：`data/bopomola-addon.conf`（`Library=libbopomola`）、`data/bopomola-im.conf`（輸入法 `bopomola`，標籤「解」）。
+- **C ABI**：每個 `extern "C"` 函式的本體包在 `catch_unwind` 裡，panic 時回直通（並斷線），panic hook 靜音；這個 crate 不設 `panic = "abort"`。輸出 `BopomolaOut*`、`BopomolaClient*`、`BopomolaCtx*` 都由 Rust 擁有，只能用各自的 `_free` 釋放（接受 NULL），C++ 用 `unique_ptr` 加自訂刪除器；`Out` 借出的字串是（指標、長度）的 UTF-8、不以 NUL 結尾，在那個 `Out` 釋放前有效。Rust 不保存 C++ 傳進來的指標（程式名當場複製清理）。只能從建立客戶端的執行緒（fcitx5 主執行緒）呼叫，別的執行緒一律得到直通。addon 的 `.so` 以 `-Wl,--exclude-libs,ALL` 與版本腳本 `linux/fcitx5/exports.map`（`global` 只有工廠函式、其餘 `local: *`）連結，只匯出 fcitx5 的 `fcitx_addon_factory_instance`：CI 以 `nm -D --defined-only` 列出所有已定義的動態符號（不分類型），必須剛好是這一個，多出或缺少的名稱印出來後失敗；`_init`、`_fini` 這類工具鏈的符號也不例外。
+
+### 7.2 資料流
+
+- 每支 fcitx5 程序**一條**連線，服務所有輸入情境；`ctx` 是客戶端自己單調遞增的計數（不用指標值）。Hello 的 `app_id` 送空字串，每個情境的 App 以 `SetApp` 另報（§7.6）。
+- 按鍵：fcitx5 的 `KeyEvent` → `bopomola_key`（keysym、X 鍵碼、fcitx5 的 `KeyStates`、放開與否、`capabilityFlags()`、`program()`）→ 隱私閘門（§7.5）→ `keys::map_key`（X 鍵碼減 8 成 evdev 鍵碼；fcitx5 的 Super／Super2→`SUPER`、Hyper／Hyper2→`HYPER`、Meta→`META`，其餘同 IBus 的位元）→ `Key` → 引擎的 `Out` → C++ 先送出 `commit`，再畫組字與候選。回傳的旗標：`EAT`（`filterAndAccept`）、`APPLY`（有 `Out`）、`CLEAR`（清掉組字、不送出）、`END`（組字結束、畫面上的字送出，同 Windows 的「組字結束、字留著」；不會和 `Out` 一起回，見 §7.4）、`POLL`（開 30 ms 的 Poll 計時器）、`MODE`（中英變了）、`REAP`（啟動了引擎、開回收計時器）。
+- 放開事件只給單按 Shift 判定用；`Ctrl+;` 在組字區空時不攔（`filterAndAccept` 不呼叫），交給 fcitx5（剪貼簿）。
+- 重排與預測：回覆帶 `pending`／`pred_pending` 時以 fcitx5 的計時事件每 30 ms 拉一次（`poll::Poller`、`poll_conn`），單次期限 40 ms（寫入加讀取），從最後一個帶 pending 的回覆起最多 600 ms；遲到的回覆依 seq 丟棄（`Late`）；拿到快照就更新畫面，不再 pending 就停。計時器每個情境一個，只在自己的回呼裡重新排程、不在回呼裡銷毀。
+- 滑鼠點候選（`CandidateWord::select`）→ `Pick`（帶同一次呼叫裡取樣的 `allow_learning`，§7.5）；`deactivate`、`reset`、focus out → `Release{ctx}`（期限 40 ms，失敗不重送）並清畫面；情境取得焦點時，連線在就送 `SetApp`。
+
+### 7.3 socket 與授權
+
+- **程序設定**（`--socket` 一啟動、開任何執行緒之前）：`fork` 一次、父程序立刻 `_exit(0)`（addon 只收這一個子程序，引擎是孫程序）；`umask(077)`，不改回；`close_range(3, ~0U, 0)`，失敗就逐一關 `/proc/self/fd` 底下 ≥ 3 的描述元；`PR_SET_DUMPABLE` 0、`RLIMIT_CORE` 0；靜音 panic hook；`euid == 0` 或 `euid != uid` 時以 13 結束。
+- **路徑**：`$XDG_RUNTIME_DIR/bopomola/engine.sock`，只用 pathname socket（路徑是絕對路徑，不會是 abstract）。`XDG_RUNTIME_DIR` 沒設、不是絕對路徑、不是擁有者為有效 uid 的 0700 資料夾，或完整路徑超過 107 位元組：不開 socket、以 11 結束；不退到 `/tmp`。
+- **建立**：`bopomola` 以 `mkdirat(0700)` 建立、`O_DIRECTORY | O_NOFOLLOW` 開來核對擁有者與「沒有群組與其他人的位元」，不合就以 12 結束；`flock(LOCK_EX | LOCK_NB)` 同資料夾的 `engine.sock.lock`（0600、一般檔、連結數 1），拿到的那支才刪殘留的舊 socket 再 `bind`，拿不到（另一支引擎在服務）就以 0 結束；綁定後核對 socket 檔沒有群組與其他人的位元。bind、listen 與 accept 執行緒在**載入模型之前**啟動；`engine::ready()` 為假時 Hello 之後回 `NotReady` 並關閉。
+- **每條連線**：`accept` 後立刻以 `SO_PEERCRED` 核對 `uid == geteuid()`，不符就關閉、不回任何訊息；接著拒絕沙盒裡的對端（同 Windows 擋 AppContainer）：先取對端的 pidfd（`SO_PEERPIDFD`，核心 6.5 起；沒有就 `pidfd_open(pid)`），看 `/proc/<pid>/root/.flatpak-info` 是否存在、`/proc/<pid>/cgroup` 是否含 `snap.` 或 `app-flatpak-`，最後確認 pidfd 那個程序還活著；是沙盒、讀不到、或程序已結束（判斷不出）一律關閉。pid 只用在這個檢查、不記錄。同時開著最多 16 條：名額在 accept 執行緒先佔，超過就直接關閉（讀 Hello 之前沒有 seq，不送 `Refuse`）；每條連線一支執行緒，Hello 的等待不在 accept 執行緒上。Hello 必須在 accept 後 1 秒內收齊；寫入逾時 1 秒；訊框之間不設期限，但一則訊框的第一個位元組到了之後整則要在 1 秒內收齊，否則斷線；讀取期間不持有任何引擎鎖。第一則必須是 Hello 且只有一則（`HostSession::accept`）；版本不同回 `Refuse{1}`。每條連線一個全域遞增的 `Owner.conn`；連線結束一律 `engine::drop_connection(conn)`；每條連線的處理包在 `guard::run` 裡。
+- **只接受的訊息**：`Key`、`Release`、`Reset`、`Poll`、`GetConfig`、`Pick`、`Page`、`SetAscii`、`SetApp`；其他（含 `ClearLearning`、`MenuAction`、`GetDiag`、第二個 Hello、不認得的型別、任何解不開的訊框）一律靜默斷線。設定程式與引擎的通道在 LINUX-C7。
+- **授權與學習權**：`SO_PEERCRED` 的同 uid 是唯一的授權。會寫學習的三種訊息都帶客戶端當下的閘門取樣：`Key`、`Pick`、`SetAscii` 的 `LearnAuth.write` 就是該訊息的 `allow_learning`，`read = true`；共用 `engine.rs` 再與組字的 `ctx_allow_learning` 取交集，只會收窄。`Page` 不寫學習、不帶旗標（`write = true`，同樣由 `ctx_allow_learning` 收窄）。`ClientPolicy.allow_left_context = false`；收到的 `left_context` 一律不用並清零（客戶端一律送空字串）。
+- **學習與設定**：同 IBus 入口，拿 `engine.lock`、開學習（拿不到是記憶體模式；IBus 與 fcitx5 的引擎同時存在時由這把鎖決定誰寫學習），熱重載設定檔（§4.1）。
+- **殘留的舊引擎**：每 30 秒核對 `engine.sock` 路徑的（裝置、inode）仍是綁定時的那一組，以及學習鎖檔的路徑仍指向持有中的 inode；任一項不符（例如登出時 `/run/user/<uid>` 被卸載）就正常結束。零連線滿 10 分鐘也結束（先刪掉自己的 socket 檔；下次連不上時 addon 重新啟動）。
+- **R2**：伺服器的錯誤只印固定英文句，不含訊框、路徑、App 名稱或 pid。
+
+### 7.4 直通、逾時與啟動引擎
+
+- socket 以 `SOCK_NONBLOCK | SOCK_CLOEXEC` 建立後 `connect`；`EAGAIN`（backlog 滿）、`ENOENT`、`ECONNREFUSED` 都當成連不上、這一鍵直通，只有 `ENOENT`／`ECONNREFUSED` 觸發啟動引擎。連上後以 `SO_PEERCRED` 核對伺服器 uid 等於自己的 uid，不符就關閉、這一鍵直通。
+- 連線、Hello、Welcome、Key 共用同一個 500 ms 期限；每次讀寫都以 `poll(2)` 依剩餘時間等，不論共用狀態機自己的期限多長，socket 那一層都不等過這一次呼叫的上限（按鍵與點選 500 ms；Poll、`Release`、`SetApp` 40 ms）。連續 2 次逾時開斷路器 10 秒；0 位元組逾時進入 Windows 的 `PendingKey`（保留連線 5 秒，計時器以不等待的方式收遲到的回覆並套用；這期間的下一鍵若回覆已到就先套用再送，否則直接吃掉、不等；先套用的回覆之後那一鍵讓組字結束時，回覆的組字接在它的 `commit` 後面送出、它畫的組字與候選窗都清掉，不送出回覆之前畫面上的組字）；`Refuse{1}` 永久直通到 fcitx5 重啟；`Refuse{3}` 冷卻 60 秒；`NotReady`、`Busy` 這一鍵直通（`Busy` 先在 500 ms 內退避重試）；組字中寫入失敗不重送，組字結束（`END`）。
+- 寫 socket 一律 `send(fd, …, MSG_NOSIGNAL)`（macOS 的開發建置用 `SO_NOSIGPIPE`）；不呼叫 `signal`／`sigaction`、不裝 handler、不呼叫 `waitpid(-1)` 或 `wait()`。
+- **啟動引擎**：`posix_spawn` 執行建置時寫死的引擎路徑（`BOPOMOLA_ENGINE_PATH`，沒設是 `/usr/libexec/bopomola-engine`；不讀執行期環境變數、不經 `PATH`、不用 `/proc/self/exe`）加 `--socket`。啟動前核對引擎檔：一般檔、擁有者 root、沒有群組與其他人的寫入位元（開發建置 `dev` 允許擁有者是有效 uid）。`POSIX_SPAWN_SETSIGMASK` 空遮罩、`POSIX_SPAWN_SETSIGDEF` 所有訊號回預設；環境只給 `HOME`、`XDG_RUNTIME_DIR`、`XDG_DATA_HOME`、`XDG_CONFIG_HOME`、`LANG`、`LC_*`（有設才給；開發建置另加 `BOPOMOLA_DATA`）；stdin、stdout 指到 `/dev/null`、stderr 沿用；`posix_spawn_file_actions_addclosefrom_np(3)`（glibc ≥ 2.34，支援的發行版都有）。這一鍵直通；10 秒內不重複啟動；不等它啟動完成。收屍：fcitx5 計時事件每 50 ms、最多 2 秒，對自己記下的那一個 pid 做 `waitpid(pid, WNOHANG)`，收到或 `ECHILD` 就停；孫程序（引擎本身）交給 init 或 subreaper；不對任何程序送訊號。
+
+### 7.5 隱私
+
+- 每鍵取樣 `capabilityFlags()`，不快取：`Password`（`1 << 3`）或 `program()` 在 §5.1 的密碼管理器名單上（`privacy::PASSWORD_MANAGERS`，與 IBus 的閘門共用一份，比對不分大小寫；名單只用來多擋）→ 整個情境直通、不送進引擎（同 `PasswordOrPin`）；`Sensitive`（`1ULL << 36`，5.0.14 的標頭沒有，Rust 端用原始位元）→ 照常組字、`allow_learning = false`（同 `PrivateOnly`）。分級與黏著共用 `privacy::Gate`（fcitx5 的旗標換成同義的 IBus 位元）：組字曾在隱私等級下（含引擎還沒回答的鍵、只有 `InputContextCapabilityChanged` 事件而沒有按鍵的時候），到組字結束前都不學。
+- 點候選（`Pick`）與右 Shift 切換（`SetAscii`）也一樣：在同一次呼叫裡先用當下的 `capabilityFlags()` 更新閘門再取樣，結果放進訊息的 `allow_learning`；伺服器照用（§7.3）。所以組字中欄位轉成 `Sensitive`、沒有按鍵就點選或切換，也不學。
+- **轉入 `Password` 時正在組字**（下一鍵，或 fcitx5 的 `InputContextCapabilityChanged` 事件當下）：送 `Release{ctx}`、清掉組字與候選、不送出、停掉 Poll。
+
+### 7.6 App 身分與聊天 App 名單
+
+- `windows/proto` 的 `PROTO = 10` 在 `Pick`、`SetAscii` 尾端各加一個 `allow_learning` 位元組（§7.3），並新增客戶端訊息 `SetApp { ctx, app_id }`（`T_SET_APP = 0x0D`，沒有回覆，同 `Release`；`app_id` 單行、最多 256 個 UTF-16 單位；空字串＝忘掉這個 `ctx`）。addon 在情境取得焦點、以及每一鍵之前，`program()` 與這條連線上次送的（`ctx`, App）不同時送一次；新的連線一律先收到 `SetApp` 才收到按鍵，同一鍵裡因為舊連線已斷而重連時也在重送那一鍵之前送（`SetApp` 寫入失敗照按鍵寫入失敗處理：組字中不重送）。`program()` 在 Rust 端清理：lossy UTF-8、去掉控制字元與 U+2028／U+2029、在字元邊界截到 256 個 UTF-16 單位。
+- 伺服器收到就以每次開機隨機鍵雜湊、丟掉明文，存進「每條連線、每個 `ctx`」的表（每條連線最多 4096 個，滿了整張表重來），這個 `ctx` 之後的按鍵用它組 `ClientPolicy.identity`。只用來選語體，不用在任何授權。
+- **Linux 聊天 App 名單**（`linux/engine/src/chat_apps.rs`；程式名或 Wayland／Flatpak App ID，比對不分大小寫）：`discord`、`com.discordapp.Discord`、`org.telegram.desktop`、`telegram-desktop`、`signal-desktop`、`org.signal.Signal`、`slack`、`com.slack.Slack`、`element`、`im.riot.Riot`、`line`。語體自動時，名單上的 App 用聊天、其他用書面；設定的 per-App 覆寫優先（共用 `profile::resolve_profile_opt`）。Windows 的名單（`.exe`）不變。
+
+### 7.7 畫面、按鍵與 fcitx5 版本
+
+- 組字：客戶端支援 preedit（`CapabilityFlag::Preedit`）時 `inputPanel().setClientPreedit`，否則 `setPreedit`；整段底線，游標換算成位元組位置。
+- 候選：`CommonCandidateList`，直排或橫排照 `candidate_vertical`；開著的候選窗標籤 1–9、游標在選取的那一項；被動預測列首格標籤「⇥」、其餘無標籤、`cursorIndex = -1`（不反白）。「⇥」用 `setLabels` 放，不用 `CandidateWord::setCustomLabel`，5.0.14 到 5.1.x 都有同樣的 API。
+- 中英：狀態區的 `subMode`／`subModeLabel` 是「中」／「英」。單按 Shift（`ShiftToggle`，預設關）只認右 Shift：fcitx5 的左 Shift 留給 fcitx5 自己；`ShiftSide` 設成「左」時在 fcitx5 不切換（設定頁要寫明）。英文模式且沒有組字時按鍵直通；正在組字時切換會送 `SetAscii`（帶 §7.5 的閘門取樣）。
+- 支援範圍：Ubuntu 22.04（fcitx5 5.0.14）到 Fedora 45／Arch（5.1.x），同一份原始碼：舊的 `FCITX_ADDON_FACTORY` 巨集（`FCITX_ADDON_FACTORY_V2` 要 5.1.12）、自寫 CMake，每個發行版各編一份。CI 在 `ubuntu:22.04`（5.0.14）與 `debian:12`（5.0.21）容器裡只編目的檔（`bopomola_obj`）。
+
+### 7.8 驗證
+
+- `cargo test -p bopomola-engine`：socket 路徑規則（107 位元組、相對路徑、沒設）、cgroup 的沙盒標記、`bind` 拒絕不安全的執行期資料夾與群組位元的 `bopomola`、殘留 socket 被取代、第二支引擎拿不到鎖、綁定後路徑被換掉就不再是自己的、訊框的長度與 1 秒期限、對端關閉、`SO_PEERCRED` 讀到自己；Linux 上另驗已結束（已回收）的 pid 判為判斷不出。聊天 App 名單、密碼管理器名單、`SetApp` 的編解碼與上限、`Pick`／`SetAscii` 的 `allow_learning` 兩種值來回、少一個或多一個位元組與不是 0／1 的旗標被拒（`shanjie-win-proto`）。
+- `cargo test -p bopomola-fcitx5-client`：共用的 Windows 狀態機測試（同一份原始碼在這個 crate 裡再跑一次）、`app_id` 清理、旗標到閘門的對應、fcitx5 修飾位元到 IBus 位元、伺服器 uid 核對（假的 uid）、引擎環境清單、UTF-16 游標換算、NULL handle 與別的執行緒得到直通；對假引擎的真 socket（`tests/socket.rs`）：正常一鍵前先送 `SetApp`、同一鍵裡重連時新連線先收到 `SetApp` 再收到按鍵、遲到的回覆之後那一鍵組字結束時不帶 `END`（回覆的組字接在 `commit` 後、不留候選）、`Sensitive` 的鍵 `allow_learning` 為假、`Release`；點候選與右 Shift 送出的旗標：一般組字為真、沒有事件就帶 `Sensitive` 點選或切換為假、`Sensitive` 事件後改回一般再點選或切換仍為假、送出後下一段為真；寫入時對端已關則這一鍵直通且組字結束；從不 accept 的引擎每鍵 450–650 ms、兩次後斷路器開、之後立即直通；沒回覆的鍵進 `PendingKey`、下一鍵不等、計時器收到遲到的回覆；`NotReady` 直通且不留連線；`Password` 與密碼管理器不連線、不啟動引擎；引擎不在時啟動假引擎、收屍後沒有殭屍、只帶允許的環境與 `--socket`。`tests/sigpipe.rs` 把 SIGPIPE 設回預設後對已關的引擎寫入，程序不死。`tests/engine.rs`（設 `BOPOMOLA_TEST_ENGINE` 與 `BOPOMOLA_DATA` 才跑）：引擎不在時第一鍵 500 ms 內直通並啟動真的引擎、收屍、模型載入後打 `hk4g4` 加 Enter 得「測試」。
+- `linux/engine/e2e/socket_e2e.py <開發建置的引擎>`：載入前就有 socket（0700 資料夾、socket 沒有群組與其他人的位元）；`hk4g4` 加 Enter 送出「測試」；長度 < 16、> 64 KiB、短於實際、Hello 前的 Key、第一則是不認得的型別、第二個 Hello、不認得的型別、`ClearLearning`、`MenuAction`、`GetDiag`、超過 256 的左文都被靜默斷線且之後仍服務；開了頭沒收齊的訊框 1 秒左右被斷；沒有 Hello 1 秒左右被斷；第 17 條連線立刻被關；`SetApp(org.telegram.desktop)` 與 `SetApp(kate)` 打 dev302 第 287、131 列的讀音得到不同的字；`allow_learning` 假時選字不寫 `learning.tsv`、真時寫（0600，Linux）；按鍵都帶真、標準排列點選後 `SetAscii{allow_learning=false}` 再 Enter 不學（對照組帶真會學，Linux），小鶴雙拼（`Layout=2`）與漢語拼音（`Layout=3`）點選即送出的 `Pick{allow_learning=false}` 不寫 `learning.tsv`、下一次首選不變，組字中 `SetAscii{allow_learning=false}` 送出也不寫（對照組 `Pick` 帶真會寫，Linux；漢語拼音另驗學到的詞下一次排第一）；模型載入中（開發建置的 `BOPOMOLA_TEST_LOAD_DELAY_MS`）Hello 得到 `NotReady` 後被關；別的 uid（開發建置的 `BOPOMOLA_TEST_SOCKET_DIR` 把 socket 綁在 0777 的資料夾並開放權限，以 `sudo -n -u nobody` 連線）被 `SO_PEERCRED` 關掉，沒有免密碼 sudo 時跳過並印原因；沙盒：`bwrap` 把檔綁到 `/.flatpak-info` 的對端被關、沒有標記的 `bwrap` 對端照常服務，`systemd-run --user --scope` 的 `app-flatpak-…`、`snap.…` scope 被關（沒有 user systemd 時跳過並印原因）；對端連上就結束的情況從外面看不出差別，由上面 Linux 的單元測試驗；引擎的 stderr 沒有打過的字與 App 名稱。
+- `linux/fcitx5/e2e/e2e.sh <libbopomola.so> <開發建置的引擎>`：私有 D-Bus 工作階段裡的私有 fcitx5（`--disable=all --enable=keyboard,dbus,dbusfrontend,bopomola`；fcitx5 的 dbus 模組相依於 keyboard，設定、資料、執行期資料夾都在暫存資料夾），經 `org.fcitx.Fcitx.InputMethod1` 建輸入情境（`program` 是 `kate`）、送鍵：引擎不在時第一鍵 500 ms 內直通並啟動引擎、fcitx5 底下沒有殭屍；`hk4g4` 加 Enter 送出「測試」；§3 的 19 個標點逐一送出；`Sensitive` 下 ↓ 選第 2 項、`learning.tsv` 不變；一般欄位 ↓ 選第 2 項並寫出 `learning.tsv`；`Password` 時 `hk4g4` 每鍵直通、組字中轉入 `Password` 時清掉不送出；殺掉引擎後下一鍵 500 ms 內直通、fcitx5 還活著、之後再打得出字；引擎被 SIGSTOP 時每鍵 500 ms 內回來、fcitx5 照常回應，SIGCONT 後再打得出字；fcitx5 的 stderr 沒有打過的字。CI 的 `linux-engine` job 每次跑上面全部。
+- 實機（KDE Plasma 6，Fedora 45 KDE aarch64 VM）：Kate 與 Firefox 打 `hk4g4` 加 Enter、↓ 選第 2 項、被動預測列首格有「⇥」、`Ctrl+;` 在組字區空時開出 fcitx5 剪貼簿、Firefox 的密碼欄直通、殺掉引擎後下一鍵直通且 10 秒內恢復中文；打字後 journal 不含打出的字。
+
+## 8. 已知限制（這一片）
 
 - 學習檔的基底在 `~/.local/share` 底下時，`~/.local` 或 `~/.local/share` 是符號連結（例如 dotfile 工具建的）就不寫學習檔：路徑逐層以 `O_NOFOLLOW` 開，遇到連結判為不安全，學習只留在記憶體，stderr 印一行固定的英文說明。設 `XDG_DATA_HOME` 指到實際資料夾可避開。
-- 預測列（預測在這一片關著）、中英提示、單按 Shift、設定程式、清除學習、fcitx5 入口都還沒有。
+- IBus 的預測列（預測在 IBus 入口關著）、中英提示、設定程式、清除學習都還沒有；單按 Shift 只在 fcitx5 入口（右 Shift）。
+- fcitx5 入口：同一帳號的各工作階段共用 `XDG_RUNTIME_DIR`（logind 每個帳號一個），所以共用一支 `--socket` 引擎與一把學習鎖。沙盒 App 預設看不到這個 socket（pathname socket 不在它的沙盒裡）；使用者自己給了 `--filesystem=xdg-run/bopomola` 或更寬的權限時，連線仍會被 §7.3 的沙盒檢查關掉。同一帳號、已能在沙盒外執行程式的程式不在防護範圍內。`program()` 是 App 自報的，只用來選語體與多擋密碼管理器。`PendingKey` 期間回覆還沒到時的下一鍵會被吃掉（不像 Windows 先等最多 500 ms），所以引擎卡住時可能少幾個鍵。前文一律不送。GNOME＋fcitx5 不支援。
 - 沒有程式名閘門：隱私只靠 App 送來的 purpose 與 hints，看不出 App 是不是密碼管理器。GNOME Wayland 與 Qt App 本來就沒有程式名；GNOME on Xorg 的 GTK App 有，閘門在 LINUX-C2S2。
 - 各 App 送的 `ContentType`（探針 P3，GNOME 46 Wayland）：GTK4 `GtkPasswordEntry`、Firefox 與 Chromium 的密碼欄送 `PASSWORD`＋`PRIVATE`（直通）；`ContentType` 都在第一個按鍵之前到。Firefox 的一般文字區取得焦點時會短暫送 `PASSWORD`＋`PRIVATE` → `PASSWORD` → 一般，那時沒有組字，不影響。偵測不到的：GTK3 的隱藏輸入欄（`visibility=FALSE`）沒設 input purpose 時不送 `ContentType`，按鍵照樣進引擎、學習可能寫入；Firefox 無痕視窗不帶 `PRIVATE`，照一般欄位學習。Qt 的密碼欄不送 `ContentType`，但 Qt 本身不把它的按鍵交給輸入法。X11（GNOME on Xorg）：GTK3 的隱藏輸入欄與 Chromium 的密碼欄完全不把按鍵交給輸入法；X11 從不送 `PRIVATE`。
 - GNOME Wayland 上，GTK4 欄位只設 `GTK_INPUT_HINT_PRIVATE`（用途不是密碼或 PIN）時，`PRIVATE` 送不到引擎：GTK 預設的 Wayland 輸入法模組不把這個提示轉成 text-input-v3 的 `sensitive_data`（gtk 4.24.2 的 `translate_hints` 只在密碼與 PIN 用途時加 `sensitive_data`；mutter 與 GNOME Shell 收到 `sensitive_data` 都會轉成 IBus 的 `PRIVATE`）。引擎收到的是 `(0, 0)`、`(0, 4)`，照一般欄位學習，任何 IBus 引擎都一樣。同一支 App 以 `GTK_IM_MODULE=ibus` 執行時，IBus 的 GTK 模組原樣送出 `ContentType (0, 2048)`，引擎判 `PrivateOnly`：照常組字與選字，學習檔逐位元組不變（GNOME 51、gtk 4.24.2、IBus 1.5.35 實機量到）。

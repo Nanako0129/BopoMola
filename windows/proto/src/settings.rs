@@ -419,6 +419,24 @@ mod tests {
         assert!(s.diag_log);
     }
 
+    /// LINUX-C8: key scheme 2 and punctuation layout 2 exist only on Linux (`linux/engine/src/config.rs` sets them itself). A registry value of 2 is out of range here, so Windows
+    /// loads the defaults (1 and 0), and the `ClientConfig` the text service reads never carries a 2.
+    #[test]
+    fn registry_key_scheme_2_and_punct_layout_2_load_as_the_windows_defaults() {
+        let mut m = HashMap::new();
+        m.insert(VAL_KEY_SCHEME, 2u32);
+        m.insert(VAL_PUNCT_LAYOUT, 2u32);
+        let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+        assert_eq!((s.key_scheme, s.punct_layout), (1, 0));
+        let c = s.to_client_config(1, 0, 0);
+        assert_eq!((c.key_scheme, c.punct_layout), (1, 0));
+        // 0 and 1 still load as written.
+        m.insert(VAL_KEY_SCHEME, 0);
+        m.insert(VAL_PUNCT_LAYOUT, 1);
+        let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+        assert_eq!((s.key_scheme, s.punct_layout), (0, 1));
+    }
+
     #[test]
     fn out_of_range_dwords_clamp_safely_to_defaults() {
         let mut m = HashMap::new();
