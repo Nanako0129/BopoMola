@@ -17,7 +17,7 @@
 - **不留傾印**：兩個程序在 `main` 一開始先裝靜音的 panic hook（`guard::install_hook()`；不裝任何 log／tracing），再 `prctl(PR_SET_DUMPABLE, 0)`、`setrlimit(RLIMIT_CORE, 0)`：當掉時的 core dump 會帶出組字、送出字串與記憶體裡的學習資料（R2），自動重啟讓當掉變成常態。同一個帳號的其他程序讀不到這兩個程序的 `/proc/<pid>/environ`（E2E 實測；可傾印的 daemon 同一項讀得到，當對照）。
 - **模型**：在匯流排之外的執行緒載入（`/usr/share/bopomola/data/`；開發建置先看 `BOPOMOLA_DATA` 指的資料夾底下的 `data/`）。載入完成前所有按鍵直通給 App。
 - **符號表**：新酷音習慣的符號選單（`docs/spec/keys-and-composition.md` §4.1.2）從詞庫資料夾讀 `chewing-symbols.dat`，即 `<資料根>/data/lexicon/chewing-symbols.dat`（安裝後是 `/usr/share/bopomola/data/lexicon/chewing-symbols.dat`）；缺檔時選單是空的，`` ` ``、`Ctrl+0`、`Ctrl+1` 被吃掉。檔案取自 libchewing-data（CC BY 4.0，出處與雜湊見 `LICENSES/data.md`），打包時隨資料一起裝。
-- **全形屬性**：按鍵習慣 2 下，每個引擎物件（一個輸入情境）有一份全形狀態，IBus 的選單有一個切換屬性（key `FullWidth`，標籤「全形」，符號「全」／「半」）：聚焦或啟用時 `RegisterProperties`，`Shift+Space` 切換後 `UpdateProperty`，點選單項目（`PropertyActivate`）也能切。GNOME 頂列只顯示 `InputMode` 的符號，這個屬性只在下拉選單裡。fcitx5 的顯示在 fcitx5 入口那一片接上。
+- **全形屬性**：按鍵習慣 2 下，每個引擎物件（一個輸入情境）有一份全形狀態，IBus 的選單有一個切換屬性（key `FullWidth`，標籤「全形」，符號「全」／「半」）：聚焦或啟用時 `RegisterProperties`，`Shift+Space` 切換後 `UpdateProperty`，點選單項目（`PropertyActivate`）也能切。GNOME 頂列只顯示 `InputMode` 的符號，這個屬性只在下拉選單裡。fcitx5 入口的 `--socket` 已依每個 `ctx` 隔離全形狀態，fcitx5 狀態列的顯示則留待之後的片補上。
 - **引擎物件**：每次 `CreateEngine("bopomola")` 新增一個 `/org/freedesktop/IBus/Engine/<n>`，提供 `org.freedesktop.IBus.Engine` 與 `org.freedesktop.IBus.Service`（`Destroy` 時放掉這個輸入情境並移除物件）。每個引擎物件是一個擁有者（`Owner { conn: 1, ctx: n }`），同一時間只有一個擁有組字。
 - **識別字**：component、引擎名、匯流排名稱都用 `bopomola`，不用 `shanjie`。
 - **只用 IBus 1.5.26 就有的介面**（Ubuntu 22.04 是最舊的支援版本）：組字只送底線屬性，不送 1.5.33 才有的 `TYPE_HINT`；`FocusId` 與 `ActiveSurroundingText` 屬性回 false（§5.1）。

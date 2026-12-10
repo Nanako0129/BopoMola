@@ -10,7 +10,7 @@ use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
 use bopomola_engine::{chat_apps, config, socket};
 use shanjie_win_proto::{self as proto, Accept, ClientMsg, HostSession, ServerMsg};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -93,6 +93,7 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
     // the composition's own `ctx_allow_learning`, so it only narrows. Page never writes learning and carries no flag.
     let full = LearnAuth { write: true, read: true };
     let mut apps: HashMap<u64, AppIdentity> = HashMap::new();
+    let mut full_width: HashSet<u64> = HashSet::new();
     loop {
         // No deadline between frames (a connection may idle), but a frame once begun must be in within a second.
         let Ok(f) = socket::read_frame(&mut s, None, None) else { return };
@@ -104,7 +105,16 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
                 drop(left_context);
                 let k = proto::Key { modifiers: crate::startup::sanitize_modifiers(key.modifiers), ..key };
                 let auth = LearnAuth { write: allow_learning, read: true };
-                (seq, reply(engine::key_with_context_and_auth(Owner { conn, ctx }, k, policy(apps.get(&ctx).copied()), &[], auth)))
+                let (a, fw) = engine::key_with_full_width(Owner { conn, ctx }, k, policy(apps.get(&ctx).copied()), &[], auth, full_width.contains(&ctx));
+                if fw {
+                    if full_width.len() >= APPS_MAX && !full_width.contains(&ctx) {
+                        full_width.clear();
+                    }
+                    full_width.insert(ctx);
+                } else {
+                    full_width.remove(&ctx);
+                }
+                (seq, reply(a))
             }
             Accept::Msg(seq, ClientMsg::Pick { ctx, index, allow_learning }) => {
                 (seq, reply(engine::pick_with_auth(Owner { conn, ctx }, index, LearnAuth { write: allow_learning, read: true })))
@@ -121,6 +131,7 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
             }
             Accept::Msg(_, ClientMsg::Reset { .. }) => {
                 engine::drop_connection(conn);
+                full_width.clear();
                 continue;
             }
             Accept::Msg(_, ClientMsg::SetApp { ctx, app_id }) => {
