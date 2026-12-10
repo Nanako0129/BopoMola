@@ -1,4 +1,4 @@
-# bopomola-data (LINUX-C9a §2.2 item 6, docs/spec/linux.md §7): the data tree built once (x86_64 Debian 12), checked against
+# bopomola-data (LINUX-C9a §2.2 item 6, docs/spec/linux.md §9): the data tree built once (x86_64 Debian 12), checked against
 # packaging/linux/data-tree.sha256, packed by packaging/linux/build.sh as Source0 with LICENSES/. Nothing is compiled: no %%build.
 # build.sh fills @VERSION@ (packaging/linux/data-version), @DATA_ABI@, @DATA_CONFLICTS@ and @CHANGELOG@; `rpmbuild -bb`, no network.
 

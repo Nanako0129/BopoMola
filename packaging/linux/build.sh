@@ -1,5 +1,5 @@
 #!/bin/bash
-# The Linux package builds of .github/workflows/linux-packages.yml (LINUX-C9a §2.2, §2.3; docs/spec/linux.md §7). Build only: nothing is
+# The Linux package builds of .github/workflows/linux-packages.yml (LINUX-C9a §2.2, §2.3; docs/spec/linux.md §9). Build only: nothing is
 # published. Each subcommand runs either on the runner ("host") or inside the distribution's container, mounted at /w:
 #
 #   host-env                       (host) prints VERSION, SOURCE_DATE_EPOCH, RUST_VERSION, RUSTUP_VERSION, RUSTUP_SHA256 lines for $GITHUB_ENV
@@ -15,7 +15,9 @@
 #                                  and data/models.tsv)
 #   lint deb|rpm <pkg>             (container, --network=none) lintian --fail-on error / rpmlint
 #   probe ok|none                  (container) the network probe: must connect (phase 1) or must fail with a connection error (phase 2)
-#   self-test <dir>                (container) the comparison of `check` must fail when the package carries one more file
+#   self-test deb|rpm <pkg> <expected>
+#                                  (container) the comparison of `check` must fail when the package carries one more file, and an
+#                                  empty expected list must fail
 #
 # Environment of the container steps: VERSION, SOURCE_DATE_EPOCH, RUST_VERSION, RUSTUP_VERSION, RUSTUP_SHA256 (from host-env).
 set -euo pipefail

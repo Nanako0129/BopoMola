@@ -1,5 +1,5 @@
 #!/bin/bash
-# The data tree's version rule (LINUX-C9a §2.2 item 6; docs/spec/linux.md §7). packaging/linux/data-tree.sha256 lists every file of the tree
+# The data tree's version rule (LINUX-C9a §2.2 item 6; docs/spec/linux.md §9). packaging/linux/data-tree.sha256 lists every file of the tree
 # installed in /usr/share/bopomola/data as `<SHA-256>  <path relative to data/>`, sorted with LC_ALL=C; the hash of that whole list is the
 # tree's total hash.
 #

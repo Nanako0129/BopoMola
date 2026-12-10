@@ -1,6 +1,6 @@
 name: Linux packages
 
-# LINUX-C9a (docs/spec/linux.md §7): bopomola-engine and bopomola-data as .deb and .rpm, built in each distribution's official container
+# LINUX-C9a (docs/spec/linux.md §9): bopomola-engine and bopomola-data as .deb and .rpm, built in each distribution's official container
 # (packaging/linux/distros.json: images pinned by multi-arch index digest, tag in the reference) on x86_64 and aarch64 runners, then
 # installed and tested in a clean container of the same distribution. Build only: the packages and SHA256SUMS are CI artifacts (14 days)
 # and are published nowhere; SHA256SUMS is a list, not an integrity guarantee (signing and attestation are LINUX-C9b, which publishes only

@@ -1,4 +1,4 @@
-# bopomola-engine (LINUX-C9a §2.1, docs/spec/linux.md §7). packaging/linux/build.sh fills @VERSION@, @DATA_ABI@ and @CHANGELOG@ and builds with
+# bopomola-engine (LINUX-C9a §2.1, docs/spec/linux.md §9). packaging/linux/build.sh fills @VERSION@, @DATA_ABI@ and @CHANGELOG@ and builds with
 # `rpmbuild -bb` and no network. Source0 is `git archive HEAD -- . ':!eval' ':!macos' ':!site'`, Source1 the vendored crates. No step runs the
 # repository's Makefile or `cargo test` (the tests run in ci.yml).
 

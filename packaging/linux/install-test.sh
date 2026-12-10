@@ -1,5 +1,5 @@
 #!/bin/bash
-# The install test of the Linux packages (LINUX-C9a §2.4; docs/spec/linux.md §7), run as root in a clean container of the same distribution
+# The install test of the Linux packages (LINUX-C9a §2.4; docs/spec/linux.md §9), run as root in a clean container of the same distribution
 # with no repository checkout (so no data/ folder): /t holds only the two packages, this script, the E2E scripts and the expected lists
 # written by `build.sh expected` on the runner.
 #
@@ -32,7 +32,7 @@ else
 fi
 id tester >/dev/null 2>&1 || useradd -m tester
 
-# Report only (§2.3 item 3, docs/spec/linux.md §7): whether the distribution's ibus package has a trigger on /usr/share/ibus/component.
+# Report only (§2.3 item 3, docs/spec/linux.md §9): whether the distribution's ibus package has a trigger on /usr/share/ibus/component.
 # The packages ship no maintainer script either way; the E2E below (default cache) is what must pass.
 if [ "$fmt" = deb ]; then
   if grep -Eq '^interest(-noawait)?[[:space:]]+/usr/share/ibus/component' /var/lib/dpkg/info/ibus.triggers 2>/dev/null; then echo "TRIGGER ibus: dpkg trigger on /usr/share/ibus/component present"

@@ -1,6 +1,6 @@
 # Linux 版：常駐引擎、IBus 入口與 fcitx5 入口
 
-範圍：Linux 版的組成、按鍵與輸出的資料流、檔案位置、隱私與已知限制。現在的內容是 LINUX-C1、LINUX-C2S 與 LINUX-C4＋C5：一支常駐引擎，本身是 IBus 引擎，能在 GNOME 打字、開候選、選字、送出；IBus 的隱私閘門、學習檔獨占鎖與學習、設定檔熱重載、引擎當掉後自動重啟；fcitx5 入口（引擎的 Unix socket 模式加 fcitx5 程序裡的薄 addon，§7）。IBus 的預測列、設定程式與打包是之後的片，這份規格跟著補。
+範圍：Linux 版的組成、按鍵與輸出的資料流、檔案位置、隱私與已知限制。現在的內容是 LINUX-C1、LINUX-C2S、LINUX-C4＋C5 與 LINUX-C9a：一支常駐引擎，本身是 IBus 引擎，能在 GNOME 打字、開候選、選字、送出；IBus 的隱私閘門、學習檔獨占鎖與學習、設定檔熱重載、引擎當掉後自動重啟；fcitx5 入口（引擎的 Unix socket 模式加 fcitx5 程序裡的薄 addon，§7）；引擎與資料的 `.deb`／`.rpm` 建置（只建、不發佈，§9）。IBus 的預測列、設定程式與套件的發佈是之後的片，這份規格跟著補。
 
 ## 1. 組成
 
@@ -190,7 +190,7 @@
 - 重選和使用者自己的切換撞在一起時：使用者切換輸入來源的請求在 ibus-daemon 裡還沒完成時（切換做完之前 `GlobalEngine` 照樣讀到未設定），重啟後的工作程序讀到未設定、送出的那一次 `SetGlobalEngine` 一到 daemon，就會取消使用者的那個切換。工作程序的 1 秒逾時只限制它自己等多久，不限制 daemon 什麼時候處理。
 - GNOME Wayland 上，Firefox 的頁面一載入就自動聚焦 `<input type=password>` 時，GNOME Shell 對輸入情境只送 `ContentType (0, 0)`、從不送 `PASSWORD`，所以引擎在那個欄位照常組字，任何 IBus 引擎都一樣；用 Tab 或滑鼠移進那個欄位時會送 `PASSWORD`，按鍵直通（GNOME 51 以匯流排監聽量到；GNOME 46 的這個情境沒量）。
 
-## 8. 打包（LINUX-C9a，只建、不發佈）
+## 9. 打包（LINUX-C9a，只建、不發佈）
 
 - **套件**：`bopomola-engine`（引擎 `/usr/libexec/bopomola/bopomola-engine` 與 IBus component `/usr/share/ibus/component/bopomola.xml`）與 `bopomola-data`（`/usr/share/bopomola/data/{lexicon,packs,lm}`，`Architecture: all`／`noarch`，自己的版本號）。發行版：Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45，各 x86_64 與 aarch64。配方是各發行版的原生配方，在 `packaging/linux/`：`debian/`（只有引擎）、`debian-data/`（只有資料）、`bopomola.spec`、`bopomola-data.spec`；流程在 `packaging/linux/build.sh`，工作流程是 `.github/workflows/linux-packages.yml`。產物（套件與 `SHA256SUMS`）只上傳成 CI artifact、保留 14 天，不發佈到任何地方。
 - **原始碼**：一律 `git archive HEAD -- . ':!eval' ':!macos' ':!site'`，不打包工作樹；`eval/`（含保留集）不進任何 tarball 或套件。建置不呼叫 repo 的 Makefile、不跑 `cargo test`（測試在 `ci.yml`），只跑 `cargo build --release --locked --offline -p <crate>`。
