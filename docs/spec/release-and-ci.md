@@ -15,7 +15,7 @@
 
 ### 1.2 `changes` job：要不要跑測試
 
-- 用 `git diff --no-renames --name-only` 列出變動的路徑，交給 `scripts/ci-changes.sh`，輸出三個值：`run`（要不要跑測試）、`mac_core`（PR 要不要跑三個 macOS `core` job）、`mac_app`（PR 要不要跑 macOS 的 `swift` 與 `shell`）。其餘 job 都 `needs: changes`；Linux 與 Windows 的 job 條件是 `needs.changes.outputs.run == 'true'`；`core` 是 `run == 'true' && (github.event_name != 'pull_request' || mac_core == 'true')`，`swift`、`shell` 同樣寫法換成 `mac_app`。所以推到 main 時只要 `run=true`，5 個 macOS job 一律跑，不看兩個旗標（發版關卡只看 main 的 push run，§5.3）。
+- 用 `git diff --no-renames --name-only` 列出變動的路徑，交給 `scripts/ci-changes.sh`，輸出三個值：`run`（要不要跑測試）、`mac_core`（PR 要不要跑三個 release `core` job 與 `swift` 內的 macOS 專屬核心檢查）、`mac_app`（PR 要不要跑 macOS 的 `swift` 與 `shell`）。其餘 job 都 `needs: changes`；Linux 與 Windows 的 job 條件是 `needs.changes.outputs.run == 'true'`；`core` 是 `run == 'true' && (github.event_name != 'pull_request' || mac_core == 'true')`，`swift`、`shell` 同樣寫法換成 `mac_app`。PR 階段 `core` 三片跑在 `ubuntu-24.04`、只有 `swift` 與 `shell` 用 `macos-26`；推到 main 時只要 `run=true`，5 個 macOS job 一律在 `macos-26` 全跑，不看兩個旗標（發版關卡只看 main 的 push run，§5.3）。
 - `changes` 先跑 `scripts/test-ci-changes.sh`（`scripts/ci-changes.sh` 每條規則的案例，含路徑字首的陷阱與空輸入），任一案例不對就整個 job 失敗；接著才算三個值。腳本沒印出的值當成 `true`（多跑不少跑）。
 - 比較範圍：PR 用 merge base（三個點）；推到 main 用兩棵樹直接比（兩個點），所以 force push 掉的 commit 也算。`--no-renames` 是為了不去取檔案內容；改名時舊路徑與新路徑都列出，結果偏向保守（多跑）。
 - checkout 用 `fetch-depth: 0` 加 `filter: blob:none`：要完整歷史，不要檔案內容。
@@ -24,7 +24,7 @@
   - `LICENSES/*` 一律三個都 `true`：它會被打包進 App（`scripts/build-app.sh`）與 Windows 安裝程式（`scripts/windows/build-msi.ps1`）。
   - `macos/*`（上一條的文件路徑以外）：`run=true`、`mac_app=true`，不開 `mac_core`。`core`、`cli` 的程式與測試不讀 `macos/`。
   - `windows/*`、`scripts/windows/*`：只有 `run=true`。沒有 macOS job 讀這兩個資料夾；八個 Windows crate 的測試在 Linux 的 `debug` 與 Windows 的 job 跑（§3.2、§3.3、§3.7）。
-  - 其他路徑一律三個都 `true`（含 `tools/`：`cli/tests` 會執行 `tools/build_probe.py`；含沒列到的新路徑）。一個 PR 只要有一個這種路徑，5 個 macOS job 都跑。
+  - 其他路徑一律三個都 `true`（含 `tools/`：`cli/tests` 會執行 `tools/build_probe.py`；含沒列到的新路徑）。PR 只要有一個這種路徑，`core` 三片（`ubuntu-24.04`）與 `swift`／`shell`（`macos-26`）都跑；推到 `main` 時 5 個 job 全部跑在 `macos-26`。
   - 只認整段資料夾名：`macosx/…`、`windowsfoo/…`、`scripts/windowsx.sh` 都算「其他路徑」。
   - 沒有輸入（空的或讀不到的 diff）時三個都 `true`：不讓壞掉的 diff 略過測試。
 - 兩種情況直接三個都 `true`：比較基準是全零（新分支），或基準 commit 不在歷史裡（force push）。
@@ -36,7 +36,7 @@
 - 只改 `eval/bench/results/` 的 PR：`changes` 輸出 `run=false`，其餘 job 全是 skipped，run 結論 `success`。
 - 只改一個 `.md` 的 PR 同樣。
 - 只改 `site/data/*.json`、`eval/bench/kpi/*` 或 `docs/spec/*` 的 PR 同樣；同一個 PR 再加 `core/src/lib.rs` 之類的程式路徑就 `run=true`。
-- 只改 `macos/` 的 PR：`changes` 印 `mac_core=false`、`mac_app=true`，三個 `core` job 是 skipped，`swift`、`shell` 與 Linux、Windows 的 job 照跑。只改 `windows/` 或 `scripts/windows/` 的 PR：5 個 macOS job 都 skipped。
+- 只改 `macos/` 的 PR：`changes` 印 `mac_core=false`、`mac_app=true`，三個 `core` job 與 `swift` 的 PR macOS 專屬核心檢查都略過，`swift`、`shell` 與 Linux、Windows 的 job 照跑。只改 `windows/` 或 `scripts/windows/` 的 PR：`core`、`swift`、`shell` 五個 job 都 skipped（不佔任何 macOS runner）。
 - 規則的測試是 `scripts/test-ci-changes.sh`（`changes` job 每次都跑）；手動核對：`printf 'macos/a.swift\n' | scripts/ci-changes.sh` 印 `run=true`、`mac_core=false`、`mac_app=true`。
 
 ## 2. job 一覽
@@ -54,7 +54,7 @@
 | `windows-msi (x64)`、`windows-msi (arm64)` | windows-2025 | 正式版身分的測試（`x64`）；分架構建 Windows 安裝程式（MSI 三份，另建 `bopomola-<版本>-<架構>-setup.exe`）並核對；見 §3.7；`needs: changes`，`run=false` 時略過，與 `windows` 並行 | 各 90 分 |
 | `rowstats` | ubuntu-24.04 | Linux 與 Windows 的六份 rowstats 逐位元組比對（§3.3）；`needs: [changes, debug, windows]` | 5 分 |
 | `python` | ubuntu-24.04 | 下載並核對模型；Python 工具與資料建置腳本的測試 | 20 分 |
-| `swift` | macos-26 | 下載並核對模型；核心靜態庫；PR 上加跑 macOS 專屬核心檢查（Accelerate `tinylm::` 與兩個 macOS libm f64 golden）；核心對兩個 iOS 目標平台的 `cargo check`；C 標頭冒煙測試；Swift 測試；PR 只改 Windows 的資料夾時略過（§1.2） | 90 分 |
+| `swift` | macos-26 | 下載並核對模型；核心靜態庫；PR 且 `mac_core=true` 時加跑 macOS 專屬核心檢查（Accelerate `tinylm::`、`predidx` macOS 雜湊釘選與 macOS libm f64 golden）；核心對兩個 iOS 目標平台的 `cargo check`；C 標頭冒煙測試；Swift 測試；PR 只改 Windows 的資料夾時略過（§1.2） | 90 分 |
 | `shell` | macos-26 | 沙盒組建、容器移轉、selftest、驗收檢查、安裝程式、Homebrew cask（不含 Swift 測試）；PR 只改 Windows 的資料夾時略過（§1.2） | 30 分 |
 
 - `main` push 全跑佔 5 個 macOS runner（`core` 的三片、`swift`、`shell`）；PR 階段 `core` 三片改跑 `ubuntu-24.04`（無排隊），所以一般 PR 最多只佔 **2 個** macOS runner（`swift`、`shell`，並於 `swift` 補跑 macOS 專屬的 Accelerate `tinylm::` 與兩個 libm f64 golden），只改 Windows 的資料夾時一個都不佔（§1.2）。GitHub 免費與 Pro 方案整個帳號同時最多 5 個 macOS job，名額由帳號下所有專案共用；把 PR 階段縮減為 2 個 macOS runner，避免單一 PR 就佔滿帳號上限並大幅緩解排隊。
@@ -79,7 +79,7 @@
 
 ## 3. 各 job 的內容
 
-### 3.1 `core`（macOS，三片）
+### 3.1 `core`（release，三片；PR 跑 `ubuntu-24.04`、`main` 跑 `macos-26`）
 
 - 三片合起來跑的就是 `cargo test --release --locked -p core -p cli` 跑的全部測試，每個測試恰好一次；都用 release、`--locked`。整個 workspace（`make test-rust` 的那一條）另外還有八個 Windows crate，它們的 release 測試在 Linux 的 `debug`（§3.2）與 Windows 的 `windows`、`windows-msi`（§3.3、§3.7）跑，不在 macOS：
   - `core (cli)`：`cargo test -p cli --release --locked`（`cli` 套件的全部目標與 doc-test）。
@@ -90,14 +90,14 @@
   - `core (rest)`：`cargo test -p core --release --locked`，帶其餘每個 `core/tests/*.rs` 的 `--test`。
 - **分片**（三個平台共用，`windows-tests` 與 `debug-tests` 見 §3.3、§3.2）：
   - `scripts/ci-shards.tsv`：三欄「平台（`macos`、`windows`、`debug`）、片名、`core/<測試檔名>`」，只列離開最後一片的檔；同一平台裡沒列到的 `core/tests/*.rs` 都屬於該平台的最後一片（macOS `rest`，Windows 與 Linux `2`）。所以新增一個 `core/tests/*.rs` 不必改 CI 就會被跑到。只分 `core` 的整合測試；`cli/tests` 不進表，由 `core (cli)` 整包跑，新增 `cli/tests/*.rs` 同樣不必改 CI。
-  - `scripts/ci-shard.sh <平台> <片名>` 印出那一片的 `--test <名稱>` 參數（一行；macOS 的 `cli` 什麼都不印），`ci.yml` 照它組 `cargo test` 指令，自己不寫任何測試檔名（`grep -n -- '--test [a-z]' .github/workflows/ci.yml` 沒有結果）。`--names` 印出該平台的片名，寫死在腳本裡：`macos` 是 `cli`、`share`、`rest`，`windows` 與 `debug` 是 `1`、`2`。
+  - `scripts/ci-shard.sh <平台> <片名>` 印出那一片的 `--test <名稱>` 參數（一行；macOS 的 `cli` 什麼都不印），`ci.yml` 的三個分片 job（`core`、`windows-tests`、`debug-tests`）照它組 `cargo test` 指令，自己不寫任何分片測試檔名。`--names` 印出該平台的片名，寫死在腳本裡：`macos` 是 `cli`、`share`、`rest`，`windows` 與 `debug` 是 `1`、`2`。
   - 腳本每次執行都先檢查整張表，不合就非零結束、訊息寫出哪一列或哪個檔：每一列的片名是該平台有的（`cli` 不收 `core/tests` 的檔）；每個檔都存在；同一平台內沒有檔出現兩次；沒有空的片（空的片不帶 `--test`，會把全部的檔再跑一次）；每個平台各片合起來恰好是 `core/tests/*.rs`。
   - 每一片的第一步是 `scripts/ci-shard.sh <平台> --check-matrix`：讀 `ci.yml` 裡自己這個 job（`core`、`windows-tests`、`debug-tests`）的 `shard: […]` 那一行，和 `--names` 比，數量或名稱不同就失敗。
   - 核心套件沒有 `[[test]]` 改名與 benches，所以檔名就是測試目標名。
   - 分配只為了讓各片時間相近（表裡的註解寫了依據的秒數）；怎麼分都不影響跑到哪些測試。
   - 帶好幾條 cargo 指令的步驟用 `set -x`，讓 log 印出每一條實際執行的指令：`scripts/ci-testset.py` 靠那一行判定測試執行檔屬於哪個套件（§6）。
   - 測試：`scripts/test-ci-shard.sh`（`shell` job 執行）用實際的 `ci.yml` 與表確認三個平台的 matrix 片名通過比對、每個平台各片合起來是 `core/tests/*.rs` 各一次；再用假的檔名樹確認正常輸出、新的 `core/tests` 檔落在最後一片、新的 `cli/tests` 檔什麼都不改，以及上面每一種拒絕。
-- 必須在 release 與 macOS 上跑的原因：
+- 必須在 release 跑、且 `main` 上必須在 macOS 跑的原因（PR 階段改由 `ubuntu-24.04` 跑三片 release，並將主要的 macOS 專屬檢查放進 `swift` 的 `macOS-only core checks (PR)` 步驟，見 §3.5；其餘三項較慢或屬 `cli` 的 macOS 條件檢查 `engine_mixed::timing_english_completions`、`cli/tests/colloquial::no_option_is_byte_identical_to_before`、`cli/tests/reading_decode::no_reading_decode_is_what_main_printed` 留於 `main` push 的 `macos-26` 全量跑）：
   - 重播測試的逐鍵 p95 < 16 ms 斷言只有 release 才有意義。這個門檻寫在 `core/tests/common/key_budget.rs`，只有 `ci.yml` 的 `core` job 設 `SHANJIE_KEY_BUDGET_MS=25`：共用的 GitHub 託管 macOS runner 上，重播在 #218 之後量到 16.047、16.219 ms（CI run 46977491404 的 `keys 8336 … p95` 行），速度改以量測機的發版量測為準（`docs/spec/evaluation.md` §7），所以那裡只擋大幅退步。本機、量測機與延遲關卡（`latency-gate.yml`）照舊是 16 ms；
   - 兩個 f64 golden（`core/tests/engine_digits.rs` 的 `row49_scores_match_the_python_golden_bit_for_bit`、`predict_digits_matches_the_python_golden_bit_for_bit`）在 Linux 的 libm 末位不同，只有 macOS 實際比對；
   - 小模型在 Apple 平台（macOS；iOS 在 CI 只檢查編譯（§3.5），測試只在本機模擬器跑）走 Accelerate，在 Linux 走可攜路徑（純 Rust，x86-64 上依執行期偵測用 AVX2 或 AVX-512F，aarch64 用 NEON；`docs/spec/semantic-rerank.md` §2.4）。
@@ -143,6 +143,7 @@
 ### 3.5 `swift`（macOS）
 
 - 下載並核對模型；`cargo build --release --locked -p core`（產生 `macos/Package.swift` 連結的 `target/release/libcore.a`）；不需要 `make bundle`。
+- **macOS 專屬核心檢查（僅 PR 且 `mac_core=true`）**：因為 PR 階段的 `core` 三片跑在 `ubuntu-24.04`，此處在 `macos-26` 上執行 `core` 的 Accelerate `tinylm::` 單元測試、`predidx::tests::the_fixed_input_builds_the_pinned_image`，以及 `engine_digits`（4 個 macOS libm 測試）、`pack_oov`、`engine_auto_english` 的 Apple 專屬 golden 檢查；`main` push 的 `core` 三片已全在 `macos-26` 跑，故略過此步避免重複。
 - **iOS 檢查**：`cargo check --locked -p core --lib --tests --examples`，對 `aarch64-apple-ios`（實機）與 `aarch64-apple-ios-sim`（Apple 晶片 Mac 上的模擬器）各一次；任一個編不過，這個 job 就失敗。只檢查編譯，不連結、不跑測試：iOS 的測試在本機的模擬器跑（`xcrun simctl spawn`，一支接一支），CI 不開模擬器。放在 `swift` 而不另開 job：全跑的 run 已經用滿帳號的 5 個 macOS runner（§2），多一個 macOS job 就要排隊。
 - **C 標頭冒煙測試**：先用 `cargo rustc … --print native-static-libs` 取得需要連結的系統函式庫並確認非空（macOS 的 `cc` 少了這些也能連結，空的擷取會無聲地通過），再用 `cc -std=c11 -Wall -Wextra -Werror` 編 `core/tests/c/abi_smoke.c`，執行兩次：一次只給詞庫與模型，一次再給一個全新的學習資料夾（跑學習的檢查）。
 - **Swift 測試**：`swift test --package-path macos --force-resolved-versions --parallel --xunit-output <暫存檔>`，之後從 xUnit 檔印出 testcase 數。接著同一個指令加 `-Xswiftc -DSHANJIE_TIMING` 再跑一次（計時建置的區塊也編進去，`docs/spec/semantic-rerank.md` §8.6），testcase 數要比前一次多，否則這一步失敗。
@@ -397,4 +398,4 @@ gh workflow run latency-gate.yml --ref main -f a_tree=<完整 SHA> -f a_release_
 ### 8.6 驗證
 
 - `python3 scripts/ci/latency_gate.py --self-test`（`make test-python` 與 workflow 的 `inputs` job 都跑）：各個解析器、輸入檢查（合格的三種組合；長度不對、大寫、分支名、結尾換行、資產名含 `/`、空白或引號、一組只給一部分、base 等於 head、輪數超出範圍、兩組都沒給，各自被拒）、判定（新舊都不過 128 音節測試時不判並附註；舊的過而新的不過時 FAIL；長前文 p95 到 300 ms 時 FAIL；每鍵差超過 1 ms 時 FAIL；只給一組時表上只有那一組的列）。
-- 改 workflow 後跑 `actionlint .github/workflows/latency-gate.yml` 與 `actionlint .github/workflows/ci.yml`；它不認得 `xcode-27` 這個 runner 標籤（`latency-gate.yml`），其餘不得有訊息。
+- 改 workflow 後跑 `actionlint -shellcheck="" .github/workflows/ci.yml`（不得有訊息；預設帶 `shellcheck` 時有 3 條既有 `info` 提示）與 `actionlint .github/workflows/latency-gate.yml`（不認得 `xcode-27` 標籤，其餘不得有訊息）。

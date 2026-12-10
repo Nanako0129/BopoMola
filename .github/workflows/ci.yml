@@ -1626,13 +1626,15 @@ jobs:
           cargo build --release --locked -p cli --bin shanjie-eval
 
       # When pull_request runs the `core` shards on ubuntu-24.04 to keep macOS runner usage at 2 per PR (swift + shell),
-      # run the macOS-only release checks here: Apple Accelerate TinyLm unit tests and the two macOS-libm f64 goldens.
+      # run the macOS-only core checks here: Apple Accelerate TinyLm unit tests, predidx macOS hash pin, and macOS-libm f64 goldens.
       - name: macOS-only core checks (PR)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && needs.changes.outputs.mac_core == 'true'
         run: |
           set -euo pipefail
-          cargo test --release --locked -p core --lib tinylm::
-          cargo test --release --locked -p core --test engine_digits row49_scores_match_the_python_golden_bit_for_bit predict_digits_matches_the_python_golden_bit_for_bit
+          cargo test --release --locked -p core --lib -- tinylm:: predidx::tests::the_fixed_input_builds_the_pinned_image
+          cargo test --release --locked -p core --test engine_digits -- row49_scores_match_the_python_golden_bit_for_bit predict_digits_matches_the_python_golden_bit_for_bit reorder_scores_match_the_python_golden_bit_for_bit late_inputs_in_the_engine_are_the_golden_rows
+          cargo test --release --locked -p core --test pack_oov -- pack_oov_decode_matches_python_golden
+          cargo test --release --locked -p core --test engine_auto_english -- scores_match_the_python_golden_bit_for_bit
 
       # docs/spec/release-and-ci.md §3.5: the core still compiles for iOS (device and Apple-silicon simulator), lib, tests and
       # examples. `check` only: nothing is linked or run; the iOS tests run in a local simulator (docs/spec/release-and-ci.md §3.1).
