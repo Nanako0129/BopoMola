@@ -27,7 +27,7 @@
   <a href="#本機選字流程">本機選字流程</a> ·
   <a href="#功能一覽">功能一覽</a> ·
   <a href="#安裝">安裝</a> ·
-  <a href="#採用善解的開源專案">開源採用</a> ·
+  <a href="#受益於善解的開源專案">開源專案</a> ·
   <a href="#給唯音輸入法使用者">唯音辭典</a> ·
   <a href="#文件與授權">文件與授權</a> ·
   <a href="#star-趨勢">Star 趨勢</a> ·
@@ -143,14 +143,14 @@ brew install --cask nanako0129/tap/bopomola
 
 ---
 
-## 採用善解的開源專案
+## 受益於善解的開源專案
 
 善解希望讓開源注音輸入法的選字更正確，詞庫、模型與公開的規格歡迎其他專案採用。下面這些開源專案用了善解的詞庫與模型、可以載入它們，或參考了善解公開的模型設計與規格，各自由原作者維護：
 
 | 專案 | 說明 |
 |---|---|
 | [輕羽注音](https://github.com/tavricccc/featherkey) | Windows 注音輸入法，輸入核心、詞庫與模型來自善解；使用上的問題請回報到該專案 |
-| [唯音輸入法（vChewing）](https://github.com/vChewing/vChewing-macOS) | 可以載入從善解詞庫與模型轉出的辭典，見下一節 |
+| [唯音輸入法（vChewing）](https://github.com/vChewing/vChewing-macOS) | 該輸入法並不同捆善解資料，但可載入以其原廠辭典建置格式專門建置的善解詞庫（詳見下一節）。 |
 | [Project Key](https://github.com/KoukeNeko/Project-Key) | 開源注音輸入法，模型、詞庫與程式獨立於善解訓練與實作；神經重排模型的架構與尺寸、二進位檔頭的命名方式、簡繁防護測試例句等設計參考善解公開的規格，技術對照見 [bopomola.dev/project-key](https://bopomola.dev/project-key) |
 
 ---
