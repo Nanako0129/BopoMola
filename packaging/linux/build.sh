@@ -165,14 +165,16 @@ engine() {
       sed -i "s/@DATA_ABI@/$(abi)/" "$b/debian/control"
       ! grep -q '@[A-Z_]*@' "$b/debian/control" || fail "a placeholder is left in debian/control"
       (cd "$b" && dpkg-buildpackage -b -uc -us)
-      cp "$root"/bopomola-engine_*.deb "$out/" ;;
+      cp "$root"/bopomola-engine_*.deb "$out/"
+      chmod 0644 "$out"/*.deb ;;
     rpm)
       local t="$root/rpmbuild"
       mkdir -p "$t/SOURCES" "$t/SPECS"
       cp /w/bopomola-src.tar.gz /w/vendor.tar.gz "$t/SOURCES/"
       spec_fill "$REPO/packaging/linux/bopomola.spec" "$VERSION" > "$t/SPECS/bopomola.spec"
       rpmbuild -bb --define "_topdir $t" "$t/SPECS/bopomola.spec"
-      cp "$t"/RPMS/*/bopomola-engine-*.rpm "$out/" ;;
+      cp "$t"/RPMS/*/bopomola-engine-*.rpm "$out/"
+      chmod 0644 "$out"/*.rpm ;;
     *) fail "engine: deb or rpm" ;;
   esac
   ls -l "$out"
@@ -242,6 +244,7 @@ data_deb() {
   ! grep -q '@[A-Z_]*@' "$b/debian/control" || fail "a placeholder is left in debian/control"
   (cd "$b" && dpkg-buildpackage -A -uc -us)
   cp /build/bopomola-data_*.deb "$out/"
+  chmod 0644 "$out"/*.deb
   ls -l "$out"
 }
 
@@ -256,6 +259,7 @@ data_rpm() {
   spec_fill "$REPO/packaging/linux/bopomola-data.spec" "$v" > "$t/SPECS/bopomola-data.spec"
   rpmbuild -bb --define "_topdir $t" "$t/SPECS/bopomola-data.spec"
   cp "$t"/RPMS/noarch/bopomola-data-*.rpm "$out/"
+  chmod 0644 "$out"/*.rpm
   ls -l "$out"
 }
 
@@ -392,7 +396,7 @@ fields() {
     local evr q; evr="$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$pkg")"
     for q in requires recommends suggests supplements enhances conflicts obsoletes provides; do
       rpm -qp --"$q" "$pkg" | sed -E "s/= ${evr//./\\.}\$/= @EVR@/; s/\((x86-64|aarch-64)\)/(@ARCH@)/" \
-        | grep -Ev '^(rpmlib\(|rtld\(|ld-linux)' \
+        | sed -E '/^(rpmlib\(|rtld\(|ld-linux)/d' \
         | sed -E 's/^(lib(c|m|gcc_s|pthread|dl|rt|util)\.so\.[0-9]+)\(.*$/\1/' \
         | LC_ALL=C sort -u | sed "s/^/$q: /"
     done

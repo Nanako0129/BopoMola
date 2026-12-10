@@ -103,6 +103,7 @@ jobs:
 
       - name: Phase 2 (no network) - data tree and data .deb
         run: |
+          mkdir -p "$W/out"
           docker run --rm --network=none -v "$W:/w" -e VERSION -e SOURCE_DATE_EPOCH bopomola-build \
             bash -c 'B=/w/src/packaging/linux/build.sh; bash $B data-tree && bash $B data-deb /w/out'
 
@@ -174,6 +175,7 @@ jobs:
 
       - name: Phase 2 (no network) - data .rpm, check, white-list self-test and lint
         run: |
+          mkdir -p "$W/out"
           bash packaging/linux/build.sh expected rpm bopomola-data > "$W/expected-bopomola-data.txt"
           docker run --rm --network=none -v "$W:/w" -e SOURCE_DATE_EPOCH bopomola-build bash -c \
             'B=/w/src/packaging/linux/build.sh; bash $B data-rpm /w/out && P=$(ls /w/out/bopomola-data-*.rpm) && bash $B check rpm $P /w/expected-bopomola-data.txt && bash $B self-test rpm $P /w/expected-bopomola-data.txt && bash $B lint rpm $P'
@@ -227,6 +229,7 @@ jobs:
 
       - name: Phase 2 (no network) - engine package, check, white-list self-test and lint
         run: |
+          mkdir -p "$W/out"
           bash packaging/linux/build.sh expected "$FMT" bopomola-engine > "$W/expected-bopomola-engine.txt"
           docker run --rm --network=none -v "$W:/w" -e VERSION -e SOURCE_DATE_EPOCH -e FMT bopomola-build bash -c \
             'B=/w/src/packaging/linux/build.sh; bash $B engine $FMT /build /w/out && P=$(ls /w/out/bopomola-engine*.$FMT) && bash $B check $FMT $P /w/expected-bopomola-engine.txt && bash $B self-test $FMT $P /w/expected-bopomola-engine.txt && bash $B lint $FMT $P'
@@ -234,6 +237,7 @@ jobs:
       - name: Second build from another path and umask; byte comparison
         if: env.REPRO == 'true'
         run: |
+          mkdir -p "$W/out-second"
           docker run --rm --network=none -v "$W:/w" -e VERSION -e SOURCE_DATE_EPOCH -e FMT bopomola-build bash -c \
             'umask 077 && bash /w/src/packaging/linux/build.sh engine $FMT /var/tmp/second-build-root /w/out-second'
           a="$(ls "$W"/out/bopomola-engine*."$FMT")"; b="$(ls "$W"/out-second/bopomola-engine*."$FMT")"
