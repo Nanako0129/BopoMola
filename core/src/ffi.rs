@@ -478,8 +478,9 @@ pub unsafe extern "C" fn shanjie_engine_reset(
 
 /// S2c. Loads the bigram model at `path` (with `classes.sjc` beside it, and a `kn.sjkn` Kneser-Ney side file if one
 /// exists there: a broken or mismatching one fails the load with code 3, a valid one changes the scoring; the app
-/// ships one since model-v6; likewise the two optional trigram tables beside it, `trigram.sjt3` (the formal profile's) and `trigram-chat.sjt3` (the chat
-/// profile's), each a failure with code 3 when broken, both shipped by the app), reading `data_dir/overlay-add.tsv`, `names-add.tsv`, `demote.tsv`, `variant-order.tsv` and `std-exempt.tsv` (the reading term, docs/spec/decoder.md §5) again; any of them missing is code 3 (`rerank-protect.tsv` and the optional `word-boost.tsv`, docs/spec/decoder.md §4.8, are read at engine creation only, docs/spec/lexicon-and-packs.md §2.12). Does not
+/// ships one since model-v6; likewise the active profile's optional trigram table beside it (`trigram-chat.sjt3`
+/// for chat, `trigram.sjt3` for formal, TRIGRAM-SLIM-2A), failing the load with code 3 when broken, while the
+/// inactive profile's table is deferred until `shanjie_engine_set_profile` switches to it), reading `data_dir/overlay-add.tsv`, `names-add.tsv`, `demote.tsv`, `variant-order.tsv` and `std-exempt.tsv` (the reading term, docs/spec/decoder.md §5) again; any of them missing is code 3 (`rerank-protect.tsv` and the optional `word-boost.tsv`, docs/spec/decoder.md §4.8, are read at engine creation only, docs/spec/lexicon-and-packs.md §2.12). Does not
 /// recompute the composition display. Any failure leaves the previous LM state (none or the old model).
 /// The `.sjlm` model, `classes.sjc`, `kn.sjkn` and the trigram tables are all mapped read-only (no in-place truncation or rewrite while loaded; replace by rename).
 ///
@@ -510,8 +511,10 @@ pub unsafe extern "C" fn shanjie_engine_load_lm(engine: *mut ShanjieEngine, path
     rc
 }
 
-/// S2c. Profile 0 chat, 1 formal; recomputes the composition and returns its snapshot (`handled = 1`,
-/// empty commit). Out-of-range profile changes nothing.
+/// S2c / TRIGRAM-SLIM-2A. Profile 0 chat, 1 formal; lazily maps and validates the target profile's trigram
+/// table if deferred, recomputes the composition and returns its snapshot (`handled = 1`, empty commit).
+/// Out-of-range profile returns 2 (state unchanged); lazy trigram load failure returns 3 (`SHANJIE_ERR_LOAD`,
+/// `*out = NULL`, previous profile and composition kept without discarding the engine).
 ///
 /// # Safety
 /// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
@@ -536,7 +539,8 @@ pub unsafe extern "C" fn shanjie_engine_set_profile(
                 // SAFETY: `out` checked non-NULL above.
                 unsafe { emit(o, out) }
             }
-            Err(_) => SHANJIE_ERR_INTERNAL,
+            Err(EngineError::LoadFailed) => SHANJIE_ERR_LOAD,
+            Err(EngineError::Internal) => SHANJIE_ERR_INTERNAL,
         }
     });
     if rc == SHANJIE_ERR_INTERNAL {
@@ -2852,7 +2856,7 @@ mod tests {
             let c = CString::new(spare.join("tiny.sjlm").to_str().unwrap()).unwrap();
             (spare, c)
         };
-        for (name, other) in [("trigram.sjt3", "trigram-chat.sjt3"), ("trigram-chat.sjt3", "trigram.sjt3")] {
+        for (name, other, is_formal) in [("trigram-chat.sjt3", "trigram.sjt3", false), ("trigram.sjt3", "trigram-chat.sjt3", true)] {
             let (file, other_file) = (dir.join(name), dir.join(other));
             std::fs::write(&other_file, &good).unwrap();
             std::fs::write(&file, &good).unwrap();
@@ -2879,15 +2883,39 @@ mod tests {
                         std::os::unix::fs::symlink(dir.join("missing.sjt3"), &file).unwrap();
                     }
                 }
-                assert!(load(e) == 3, "{name}: {what} must fail the load");
-                assert!(profile(e, 1).3 == "心", "{name}: {what}: the loaded model is kept (formal reads 心, no model reads 鑫)");
-                assert!(profile(e, 0).0 == 0);
-                let fresh = new_engine(&dir, 0);
-                assert!(load(fresh) == 3 && type_xin(fresh) == "鑫" && profile(fresh, 1).3 == "鑫", "{name}: {what}: a fresh engine ends with no LM");
-                unsafe { shanjie_engine_free(fresh) };
+                if !is_formal {
+                    // Active profile (chat, default 0): load_lm itself fails with code 3 and keeps the previous model.
+                    assert!(load(e) == 3, "{name}: {what} must fail the load");
+                    assert!(profile(e, 1).3 == "心", "{name}: {what}: the loaded model is kept (formal reads 心, no model reads 鑫)");
+                    assert!(profile(e, 0).0 == 0);
+                    let fresh = new_engine(&dir, 0);
+                    assert!(load(fresh) == 3 && type_xin(fresh) == "鑫" && profile(fresh, 1).3 == "鑫", "{name}: {what}: a fresh engine ends with no LM");
+                    unsafe { shanjie_engine_free(fresh) };
+                } else {
+                    // Inactive profile (formal, 1) under TRIGRAM-SLIM-2A (A0a):
+                    // (a) default-chat fresh engine loads cleanly (formal is deferred), then set_profile(1) returns 3
+                    //     and keeps chat composition intact without discarding the engine;
+                    let fresh = new_engine(&dir, 0);
+                    assert!(load(fresh) == 0, "{name}: {what}: deferred formal does not fail chat load_lm");
+                    assert!(type_xin(fresh) == "鑫", "{name}: {what}: chat decodes cleanly");
+                    let (rc_f, out_null, _, _, _) = profile(fresh, 1);
+                    assert!(rc_f == 3 && out_null, "{name}: {what}: set_profile(1) must return 3 with NULL out");
+                    // Composition and chat profile stay intact (engine was NOT discarded).
+                    let (rc_back, _, _, pre_back, _) = profile(fresh, 0);
+                    assert!(rc_back == 0 && pre_back == "鑫", "{name}: {what}: composition preserved after code 3");
+                    unsafe { shanjie_engine_free(fresh) };
+                    // (b) if formal was selected BEFORE load_lm, load_lm itself fails with 3.
+                    let formal_first = new_engine(&dir, 0);
+                    assert!(profile(formal_first, 1).0 == 0);
+                    assert!(load(formal_first) == 3, "{name}: {what}: active formal fails load_lm with 3");
+                    unsafe { shanjie_engine_free(formal_first) };
+                }
             }
             std::fs::remove_file(&file).unwrap();
-            assert!(load(e) == 0, "{name}: a missing table is only that profile off");
+            let missing_ok = new_engine(&dir, 0);
+            assert!(load(missing_ok) == 0, "{name}: a missing table is only that profile off");
+            assert!(profile(missing_ok, 1).0 == 0, "{name}: switching to a profile with missing table succeeds");
+            unsafe { shanjie_engine_free(missing_ok) };
             unsafe { shanjie_engine_free(e) };
         }
         #[cfg(windows)]

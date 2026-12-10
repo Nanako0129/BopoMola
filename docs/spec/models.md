@@ -79,7 +79,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 ### 2.2 載入規則
 
-- `shanjie_engine_load_lm`：`classes.sjc` 必須在模型旁邊，缺了或不符回 3；`kn.sjkn` 在模型旁邊就載入，沒有就關閉，存在但讀不了或不符回 3（不靜默略過，連指向不存在檔案的符號連結也算「存在」）；兩張連文表各自在模型旁邊找（書面 `trigram.sjt3`、聊天 `trigram-chat.sjt3`），沒有就只是那個設定不用連文，任何一張存在但壞掉回 3（兩個設定都載入失敗）。
+- `shanjie_engine_load_lm`：`classes.sjc` 必須在模型旁邊，缺了或不符回 3；`kn.sjkn` 在模型旁邊就載入，沒有就關閉，存在但讀不了或不符回 3（不靜默略過，連指向不存在檔案的符號連結也算「存在」）；連文表依當前設定惰性單設定載入（TRIGRAM-SLIM-2A：`load_lm` 立即映射並驗證當前設定的表——預設聊天 `trigram-chat.sjt3`、書面 `trigram.sjt3`——存在但壞掉回 3，另一設定的連文表僅記下路徑、不開啟也不映射，直到首次 `shanjie_engine_set_profile` 切到該設定時才開啟映射與驗證；該表不存在時只是該設定不用連文，存在但壞掉或斷裂軟連結則 `shanjie_engine_set_profile` 回 3 並保留原本設定與組字狀態，不重設引擎）。`Arc<Lm>`（含 `ShanjieShared`）跨詞包重建共享同一組 `OnceLock`，載過一次就不重載。
 - 通語（`bigram.sjlm`）、辨類（`classes.sjc`）、承接（`kn.sjkn`）、兩張連文表（`trigram.sjt3`、`trigram-chat.sjt3`）、常談（`colloquial.sjlm`）與會意模型（`tinylm.sjtl`）皆以唯讀記憶體映射載入（同一個 `core/src/mmap.rs`：n-gram 各檔用 `Mapped::open`，會意用設上限的 `Mapped::open_bounded`；會意的 int8 矩陣在模型活著的期間直接從映射讀，`docs/spec/semantic-rerank.md` §2.2）。載入期間這些檔案不能被原地截斷或改寫（會讀到映射之外的頁而 SIGBUS，或讀到解析之後才改的值而破壞已驗過的不變量）；建置工具（`build_lm.py`、`build_classes.py`、`kn_cont.py`、`build_trigram.py`）一律先寫暫存檔再以 `os.replace` 取代，安裝路徑一律整個 bundle 以 rename 換掉，Windows 安裝程式先停常駐程序再換檔。
 - `shanjie_engine_load_tinylm`：要先有成功載入的通語；檔案必須是一般檔案、不超過 64 MiB、格式正確；通語雜湊與 KN 狀態要符合檔頭（§8.1）；失敗回 3，引擎保留原本的小模型（或沒有），n-gram 照常運作。
 - `shanjie_engine_load_colloquial`：把檔案當成純二元表讀（不載入旁邊的詞類表、KN、連文表）；讀不了或格式錯回 3。
@@ -156,16 +156,18 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 - 核心以唯讀 mmap 持有側檔整個位元組（`MappedBytes`，測試與 `Lm::add_kn` 可用記憶體位元組），延遲計算並快取它的 SHA-256（`Lm::kn_sha256`，從檢查過的同一份位元組算，不重讀檔），供會意檔的配對用（§8.1）；`N` 直接就地讀取。`tools/kn_cont.py` 先寫 PID 暫存檔再 `os.replace`，避免原地覆寫正在映射中的舊檔。
 - 摘要行標記：`+kn:<側檔 SHA-256 前 8 碼>:θ<θ>:β<該設定用的 β>`。
 
-### 3.4 連文（`SJT30001`）
+### 3.4 連文（`SJT30001` 與 `SJT30002`）
 
-`tools/build_trigram.py` 寫（改綁與測試用），`core/src/trigram.rs` 與 `reference/proto/trigram.py` 讀。檔案不複製進陣列，全部欄位就地讀：
+`tools/build_trigram.py` 寫（改綁、轉換與測試用），`core/src/trigram.rs`、`reference/proto/trigram.py` 與 `tools/vanguard_textmap.py` 同時支援兩種格式，依前 8 bytes magic 分派；兩者皆不複製進陣列，全部欄位就地以小端序讀取，數學與浮點打分逐位元相同：
+
+- **`SJT30001`（第 1 版，既有格式）**：
 
 | 欄位 | 型別 |
 |---|---|
 | magic `SJT30001` | 8 bytes |
 | V | u32 |
 | D | f64，必須剛好 0.75 |
-| 通語的 SHA-256 | 32 bytes |
+| 通語的 SHA-256 | 32 bytes（位移 20..52） |
 | C | u32 |
 | E | u32 |
 | key | u64[C]，u × V + v，嚴格遞增且 < V² |
@@ -174,8 +176,19 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 | next | u32[E]，每個前文內嚴格遞增，且 < V |
 | count | u32[E] |
 
-- 總長 = 64 + 20C + 8E；每個前文的保留次數總和不得大於 total（否則回退權重會是負的）。
-- `build_trigram.py --src-lm … --tri … --dst-lm … --out …` 把一張表改綁到另一個通語（詞用字串對應、前文重新排序、次數與剪枝前總數照抄）；來源詞不在目的詞彙裡預設停止，`--drop-missing` 才丟掉那些詞與含它們的前文與條目。寫檔先寫暫存檔再 rename，因為舊檔可能正被映射。
+  總長 = 64 + 20C + 8E；每個前文的保留次數總和不得大於 total（否則回退權重會是負的）。
+
+- **`SJT30002`（第 2 版，無損 `u24` 緊湊格式，TRIGRAM-SLIM-2A）**：
+  - 88-byte 標頭：`magic` (`SJT30002`, 8B) | `V` (`u32`, `1 <= V <= 2^24`) | `D` (`f64`, 逐位元等於 0.75) | `model_sha` (32B，與 `SJT30001` 同為位移 `20..52`) | `C` (`u32`, `<= V²`) | `E` (`u32`) | `flags` (`u32`, bit 0＝`dense_u`，其餘位元必為 0) | `U` (`u32`, 稠密時必為 `V`；稀疏時 `<= V`、`<= C` 且 `C==0 <=> U==0`) | `n_ov_tot` (`u32`) | `n_ov_deg` (`u32`) | `n_ov_cnt` (`u32`) | `n_hi_back` (`u32`) | `reserved` (`u32`, 必為 0)。
+  - 主體區段依序緊密排列（無補齊）：
+    1. `u` 索引（寫入端依 `4*(V+1) <= 8*U+4` 自動擇小）：稀疏為 `u_id: u32[U]`（嚴格遞增 `< V`）＋`u_off: u32[U+1]`（嚴格遞增，首 0 末 C）；稠密為 `u_off: u32[V+1]`（單調不減，首 0 末 C）。
+    2. `v_u24`：`[u8; 3][C]`（每個 `u` 區間內嚴格遞增 `< V`）。
+    3. `total`：`tot_low: u8[C]`（`1..=254` 或 `255` 哨兵，禁 `0`）＋`tot_ov_idx: u32[n_ov_tot]`＋`tot_ov_val: u64[n_ov_tot]`（保留完整 64-bit，皆 `>= 255`）。
+    4. 分塊偏移與分支度：`blk_starts: u32[C/64 + 1]`（每 64 筆前文起點）＋`deg_low: u8[C]`＋`deg_ov_idx: u32[n_ov_deg]`＋`deg_ov_val: u32[n_ov_deg]`（`deg` 總和必等於 `E`）。
+    5. 後繼詞與次數：`next_u24: [u8; 3][E]`（每組前文內嚴格遞增 `< V`）＋`cnt_low: u8[E]`＋`cnt_ov_idx: u32[n_ov_cnt]`＋`cnt_ov_val: u32[n_ov_cnt]`（每組前文 `sum(count) <= total`）。
+    6. 高分支度（`deg >= 16`）預存回退權重：`hi_idx: u32[n_hi_back]`＋`hi_back: f64[n_hi_back]`（載入時逐位元驗證 `to_bits()` 與依檔序累加公式完全一致）。
+  - 載入時執行單遍 `O(C + E)` 游標驗證，確認所有長度、單調性、範圍、一對一溢位對應與 `hi_back` 逐位元正確，確保查詢零 panic。
+- `build_trigram.py --src-lm … --tri … --dst-lm … --out … [--format {v1,v2}]` 把一張表改綁到另一個通語（輸入支援 `SJT30001`/`SJT30002`，輸出預設 `v1`，加 `--format v2` 輸出 `SJT30002`）；來源詞不在目的詞彙裡預設停止，`--drop-missing` 才丟掉那些詞與含它們的前文與條目。另提供 `build_trigram.py --convert-v2 --tri … --out …` 將既有表確定性轉為 `SJT30002` 並於寫入前自我驗證無損一致。寫檔一律先寫暫存檔、`fsync` 再 `os.replace`，因為舊檔可能正被映射。
 - 連文項如何參與解碼（地板、回退）見 `docs/spec/decoder.md`。
 
 ### 3.5 會意（`SJTL0001`～`SJTL0006`）

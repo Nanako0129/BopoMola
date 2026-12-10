@@ -129,11 +129,16 @@ final class SelftestTests: XCTestCase {
         XCTAssertEqual(Selftest.lastFailure, "selftest: unexpected sentence for profile 0")
     }
 
-    /// A trigram table that is not the model's (corrupt, or a dangling symlink) is refused by the load itself, never ignored: the engine reads both
-    /// tables, a bad one fails the whole load with code 3 (docs/spec/decoder.md §1.2). `lastFailure` tells that load failure
-    /// (`shanjie_engine_load_lm failed, code 3`) from a wrong sentence, so a table that was silently skipped would fail this test.
+    /// TRIGRAM-SLIM-2A (A0a): a trigram table that is not the model's (corrupt, or a dangling symlink) is never ignored.
+    /// `shanjie_engine_load_lm` maps and verifies the active profile's table (`trigram-chat.sjt3`, default profile 0) and
+    /// fails with code 3; the inactive profile's table (`trigram.sjt3`, profile 1) is deferred until `shanjie_engine_set_profile(1)`,
+    /// which then fails with code 3. Checking `lastFailure` distinguishes load/profile code 3 from a wrong sentence.
     func testALoadRefusesABadTrigramTable() throws {
-        for name in ["trigram.sjt3", "trigram-chat.sjt3"] {
+        let cases: [(String, String)] = [
+            ("trigram-chat.sjt3", "selftest: shanjie_engine_load_lm failed, code 3"),
+            ("trigram.sjt3", "selftest: shanjie_engine_set_profile failed, code 3"),
+        ]
+        for (name, expectedFailure) in cases {
             for dangling in [false, true] {
                 let res = try XCTUnwrap(TestData.resources(only: Set(TestData.files.map(\.name)).subtracting([name])))
                 try TestData.addBundledPack(to: res)
@@ -144,7 +149,7 @@ final class SelftestTests: XCTestCase {
                     try Data("not a table".utf8).write(to: file)
                 }
                 XCTAssertNotEqual(Selftest.run(resources: res), 0, "\(name) dangling \(dangling)")
-                XCTAssertEqual(Selftest.lastFailure, "selftest: shanjie_engine_load_lm failed, code 3", "\(name) dangling \(dangling)")
+                XCTAssertEqual(Selftest.lastFailure, expectedFailure, "\(name) dangling \(dangling)")
             }
         }
     }

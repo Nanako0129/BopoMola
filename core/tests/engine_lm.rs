@@ -420,6 +420,7 @@ fn profile_before_load_and_load_does_not_refresh() {
 #[test]
 fn load_lm_refuses_a_bad_trigram_table() {
     let dir = std::env::temp_dir().join(format!("shanjie-engine-lm-tri-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let lm = lm_path();
     let lmdir = lm.parent().unwrap().to_path_buf();
@@ -432,7 +433,7 @@ fn load_lm_refuses_a_bad_trigram_table() {
     let model = dir.join("bigram.sjlm");
     let (_, syls) = row(10);
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
-    for (name, other) in [("trigram.sjt3", "trigram-chat.sjt3"), ("trigram-chat.sjt3", "trigram.sjt3")] {
+    for (name, other, is_formal) in [("trigram-chat.sjt3", "trigram.sjt3", false), ("trigram.sjt3", "trigram-chat.sjt3", true)] {
         let (file, other_file) = (dir.join(name), dir.join(other));
         #[cfg(unix)]
         std::os::unix::fs::symlink(lmdir.join(other), &other_file).unwrap();
@@ -462,15 +463,38 @@ fn load_lm_refuses_a_bad_trigram_table() {
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(dir.join("missing.sjt3"), &file).unwrap();
             }
-            assert_eq!(e.load_lm(&model), Err(EngineError::LoadFailed), "{name}: {what} must fail the load");
-            assert!(e.total_score().is_some(), "{name}: {what}: the previous model is kept");
-            let mut fresh = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
-            assert_eq!(fresh.load_lm(&model), Err(EngineError::LoadFailed));
-            type_row(&mut fresh, Layout::Standard, &syls[..3].to_vec());
-            assert!(fresh.total_score().is_none(), "{name}: {what}: a fresh engine has no model");
+            if !is_formal {
+                // Active profile (chat, default): load_lm itself fails with LoadFailed and keeps the previous model.
+                assert_eq!(e.load_lm(&model), Err(EngineError::LoadFailed), "{name}: {what} must fail the load");
+                assert!(e.total_score().is_some(), "{name}: {what}: the previous model is kept");
+                let mut fresh = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
+                assert_eq!(fresh.load_lm(&model), Err(EngineError::LoadFailed));
+                type_row(&mut fresh, Layout::Standard, &syls[..3].to_vec());
+                assert!(fresh.total_score().is_none(), "{name}: {what}: a fresh engine has no model");
+            } else {
+                // Inactive profile (formal) under TRIGRAM-SLIM-2A (A0a):
+                // (a) default-chat load_lm succeeds (formal is deferred), then set_profile(Formal) fails with LoadFailed
+                //     while preserving the chat profile and existing composition;
+                let mut fresh = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
+                assert_eq!(fresh.load_lm(&model), Ok(()), "{name}: {what}: deferred formal does not fail chat load_lm");
+                assert!(fresh.tri_deferred_pending(Profile::Formal), "{name}: {what}: formal stays deferred after load_lm");
+                type_row(&mut fresh, Layout::Standard, &syls[..3].to_vec());
+                let score_before = fresh.total_score();
+                assert!(score_before.is_some());
+                assert_eq!(fresh.set_profile(Profile::Formal).err(), Some(EngineError::LoadFailed), "{name}: {what}: set_profile(Formal) must fail");
+                assert_eq!(fresh.total_score(), score_before, "{name}: {what}: composition & chat profile preserved after set_profile LoadFailed");
+                // (b) if formal is selected BEFORE load_lm, load_lm itself fails with LoadFailed.
+                let mut formal_first = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
+                formal_first.set_profile(Profile::Formal).unwrap();
+                assert_eq!(formal_first.load_lm(&model), Err(EngineError::LoadFailed), "{name}: {what}: active formal fails load_lm");
+            }
         }
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(e.load_lm(&model), Ok(()), "{name}: a missing table is only that profile's table off");
+        let mut missing = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
+        assert_eq!(missing.load_lm(&model), Ok(()), "{name}: a missing table is only that profile's table off");
+        assert!(missing.set_profile(Profile::Formal).is_ok(), "{name}: missing formal table resolves cleanly on set_profile");
+        assert_eq!(missing.tri_loaded(if is_formal { Profile::Formal } else { Profile::Chat }), false);
+        drop(missing);
         e.key(Key::new(KeyKind::Esc)).unwrap();
         // The engine now maps `other_file` (and the model); release it before deleting.
         #[cfg(windows)]
@@ -480,6 +504,34 @@ fn load_lm_refuses_a_bad_trigram_table() {
         std::fs::remove_file(&other_file).unwrap();
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// TRIGRAM-SLIM-2A (A0a): Engine::load_lm maps only the active profile's trigram table and defers the other until set_profile.
+#[test]
+fn lazy_trigram_loads_only_active_profile_until_set_profile() {
+    let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
+    e.load_lm(&lm_path()).unwrap();
+    assert!(e.tri_loaded(Profile::Chat), "chat table loaded eagerly at default profile");
+    assert!(!e.tri_deferred_pending(Profile::Chat));
+    assert!(!e.tri_loaded(Profile::Formal), "formal table must NOT be loaded at chat startup");
+    assert!(e.tri_deferred_pending(Profile::Formal), "formal table must remain deferred until set_profile(Formal)");
+
+    e.set_profile(Profile::Formal).unwrap();
+    assert!(e.tri_loaded(Profile::Formal), "formal table loaded on first set_profile(Formal)");
+    assert!(!e.tri_deferred_pending(Profile::Formal));
+    assert!(e.tri_loaded(Profile::Chat), "chat table stays loaded");
+
+    // Formal selected before load_lm: formal loads eagerly, chat stays deferred.
+    let mut ef = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
+    ef.set_profile(Profile::Formal).unwrap();
+    ef.load_lm(&lm_path()).unwrap();
+    assert!(ef.tri_loaded(Profile::Formal));
+    assert!(!ef.tri_deferred_pending(Profile::Formal));
+    assert!(!ef.tri_loaded(Profile::Chat));
+    assert!(ef.tri_deferred_pending(Profile::Chat));
+    ef.set_profile(Profile::Chat).unwrap();
+    assert!(ef.tri_loaded(Profile::Chat));
+    assert!(!ef.tri_deferred_pending(Profile::Chat));
 }
 
 /// Candidate lists keep the original lexicon order whatever the model says.
