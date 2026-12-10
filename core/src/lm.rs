@@ -1246,6 +1246,11 @@ pub struct CappedCore {
     /// overlay row (kept beside `overlay_bits` so `main_list` redoes the same capping). `None` and empty without it: today's scores.
     unseen_ceil: Option<f64>,
     ceil_bits: Vec<u64>,
+    /// Curated anti-split word bits over `base.core_find_wix` (`names-add.tsv` + `overlay-add.tsv` `slang` rows).
+    /// Deliberately excluded from `cap_bits_bytes` and `cap_bits_sha256` (`SJPI0001` binding invariant).
+    curated_bits: Vec<u64>,
+    /// Curated words with no core word index (`colloq_ranges` only). Excluded from `cap_bits_sha256`.
+    curated_extra: HashSet<String>,
     built_for: (u64, usize, usize),
 }
 
@@ -1340,9 +1345,10 @@ pub struct CappedLexicon {
     /// Evaluation switch (`set_reading_active`, `Engine::set_reading_decode`, the CLIs' `--no-reading-decode`): off, the decoder ignores `reading`.
     /// Atomic because the capped lexicon is shared (`Arc`) and the switch is flipped on a loaded model.
     reading_active: std::sync::atomic::AtomicBool,
-    /// The word-boost table (docs/spec/decoder.md §4.8, `with_word_boost`): the entry positions (this lexicon's numbering, sorted) of its rows and
-    /// the summary-line marks of the files it was read from (`WordBoost::marks`). `None` for a lexicon built without the table, whose arithmetic is then untouched.
-    boost: Option<(Vec<usize>, Vec<String>)>,
+    /// The word-boost table (docs/spec/decoder.md §4.8, `with_word_boost`): the entry positions (this lexicon's numbering, sorted) of its rows,
+    /// the summary-line marks of the files it was read from (`WordBoost::marks`), and the sorted deduplicated boosted word strings.
+    /// `None` for a lexicon built without the table, whose arithmetic is then untouched.
+    boost: Option<(Vec<usize>, Vec<String>, Vec<String>)>,
     /// Evaluation switch (`set_word_boost`; the CLIs' `--no-word-boost`): off, the decoder ignores `boost`. Atomic like `reading_active`.
     boost_on: std::sync::atomic::AtomicBool,
     /// The bits of the value one use of a table row adds (`WORD_BOOST`, or the CLIs' evaluation-only `--word-boost V`).
@@ -1467,26 +1473,66 @@ struct WordFlags {
 /// The overlay words of the capping as bits of the core's word index (`Lexicon::find_wix` of the lexicon's core view; `Engine::install_lm` builds it from
 /// overlay-add.tsv and names-add.tsv by `feed_line`; the packs' words are the layer's, not in it): `bits` for the words of the main entries, `extra` for a
 /// word that only a colloquial row has (no index; the shipped data has none), which is all `with_packs` could see of it.
-pub(crate) struct CapMask {
+pub struct CapMask {
     pub(crate) bits: Vec<u64>,
     pub(crate) extra: HashSet<String>,
+    pub(crate) curated_bits: Vec<u64>,
+    pub(crate) curated_extra: HashSet<String>,
 }
 
 impl CapMask {
     pub(crate) fn new(lex: &Lexicon) -> CapMask {
-        CapMask { bits: vec![0; lex.core_word_count().div_ceil(64)], extra: HashSet::new() }
+        let n = lex.core_word_count().div_ceil(64);
+        CapMask { bits: vec![0; n], extra: HashSet::new(), curated_bits: vec![0; n], curated_extra: HashSet::new() }
     }
 
     /// One row of an overlay file (line end removed): the word of its second column is an overlay word. `colloq` holds the words of the colloquial rows,
     /// the only entries a word with no index can name; any other word with no index names no entry and is not kept.
-    pub(crate) fn feed_line(&mut self, lex: &Lexicon, colloq: &HashSet<&str>, line: &str) {
-        let Some(w) = line.split('\t').nth(1) else { return };
+    /// When `curated_all` is true (`names-add.tsv`) or column 4 is `"slang"` (`overlay-add.tsv`), the word is also recorded in `curated_bits` / `curated_extra`.
+    pub(crate) fn feed_line(&mut self, lex: &Lexicon, colloq: &HashSet<&str>, line: &str, curated_all: bool) {
+        if line.trim().is_empty() || line.starts_with('#') {
+            return;
+        }
+        let mut cols = line.split('\t');
+        let Some(w) = cols.nth(1) else { return };
+        let curated = curated_all || cols.nth(1) == Some("slang");
         match lex.find_wix(w) {
             Some(i) => self.bits[i as usize >> 6] |= 1 << (i & 63),
             None if colloq.contains(w) => {
                 self.extra.insert(w.to_string());
             }
             None => {}
+        }
+        if curated {
+            match lex.core_find_wix(w) {
+                Some(i) => self.curated_bits[i as usize >> 6] |= 1 << (i & 63),
+                None if colloq.contains(w) => {
+                    self.curated_extra.insert(w.to_string());
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Curated-only line streaming for mapped `load_capped_core` and `load_curated_mask`: skips `lex.core_find_wix` on non-`slang` rows
+    /// and builds `colloq` lazily only if a curated word misses `core_find_wix`.
+    pub(crate) fn feed_curated_line(&mut self, lex: &Lexicon, colloq: &mut Option<HashSet<String>>, line: &str, curated_all: bool) {
+        if line.trim().is_empty() || line.starts_with('#') {
+            return;
+        }
+        let mut cols = line.split('\t');
+        let Some(w) = cols.nth(1) else { return };
+        if !curated_all && cols.nth(1) != Some("slang") {
+            return;
+        }
+        match lex.core_find_wix(w) {
+            Some(i) => self.curated_bits[i as usize >> 6] |= 1 << (i & 63),
+            None => {
+                let set = colloq.get_or_insert_with(|| lex.colloq_ranges().flatten().map(|p| lex.word(p).to_string()).collect());
+                if set.contains(w) {
+                    self.curated_extra.insert(w.to_string());
+                }
+            }
         }
     }
 }
@@ -1666,7 +1712,12 @@ impl CappedCore {
             Some(d) => d.resolve(base, |p| { let e = ents.get(p); base.str_at(e.off, e.len) }, 0..ents.len(), false),
             None => (Vec::new(), Vec::new()),
         };
-        CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents, deltas, found, overlay_bits, pack_bits: Vec::new(), packs: Vec::new(), unseen_ceil: None, ceil_bits: Vec::new(), built_for: lm.identity() }
+        CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents, deltas, found, overlay_bits, pack_bits: Vec::new(), packs: Vec::new(), unseen_ceil: None, ceil_bits: Vec::new(), curated_bits: Vec::new(), curated_extra: HashSet::new(), built_for: lm.identity() }
+    }
+
+    pub(crate) fn set_curated(&mut self, cap: &CapMask) {
+        self.curated_bits = cap.curated_bits.clone();
+        self.curated_extra = cap.curated_extra.clone();
     }
 
     /// SHA-256 over the three capping bit vectors (`overlay_bits`, `pack_bits`, `ceil_bits`, in this order): for each, one tag byte (1, 2, 3),
@@ -1681,12 +1732,18 @@ impl CappedCore {
     /// (only when the core itself was parsed with pack rows) by their tag, as `CappedLexicon::with_packs_ceil` says. A row of the demotion table that
     /// names no entry is `found[i] == false`.
     pub fn build(base: &Lexicon, overlay: &str, pack_text: &str, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>) -> CappedCore {
+        Self::build_with_curated(base, overlay, pack_text, lm, demote, unseen_ceil, None)
+    }
+
+    pub(crate) fn build_with_curated(
+        base: &Lexicon, overlay: &str, pack_text: &str, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>, curated: Option<&CapMask>,
+    ) -> CappedCore {
         let generated: HashSet<&str> = if unseen_ceil.is_some() { generated_words(overlay) } else { HashSet::new() };
         let words: HashSet<&str> = col(overlay, 1).collect();
         let pack: HashSet<&str> = col(pack_text, 1).collect();
         let forced = forced_words(pack_text);
         let flags = |w: &str| WordFlags { overlay: words.contains(w), pack: pack.contains(w), forced: forced.contains(w), generated: generated.contains(w) };
-        Self::capped(base, lm, demote, unseen_ceil, !pack.is_empty(), flags)
+        Self::capped(base, lm, demote, unseen_ceil, !pack.is_empty(), flags, curated)
     }
 
     /// `build` for the engine (`Engine::install_lm`), with the overlay words as bits of the core's own word index instead of text, so neither the 21 MB
@@ -1702,12 +1759,12 @@ impl CappedCore {
             };
             WordFlags { overlay, pack: false, forced: false, generated: false }
         };
-        Self::capped(base, lm, demote, None, false, flags)
+        Self::capped(base, lm, demote, None, false, flags, Some(cap))
     }
 
     /// The one capping both constructors share: `flags` says, per word, whether it is an overlay word, a pack word of an enabled `PACK_OOV` pack,
     /// forced, or a generated one (the unseen ceiling); `has_pack` is whether there is any pack word (`pack` bits are kept only then).
-    fn capped(base: &Lexicon, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>, has_pack: bool, flags: impl Fn(&str) -> WordFlags) -> CappedCore {
+    fn capped(base: &Lexicon, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>, has_pack: bool, flags: impl Fn(&str) -> WordFlags, curated: Option<&CapMask>) -> CappedCore {
         assert!(!base.has_layer(), "the capped core is built on the lexicon's core view");
         let mut ents: Vec<crate::Ent> = (0..base.core_ents()).map(|p| base.core_ent(p)).collect();
         let mut bits = PartBits::new(ents.len(), has_pack, unseen_ceil.is_some());
@@ -1719,7 +1776,21 @@ impl CappedCore {
             Some(d) => d.resolve(base, |p| base.str_at(ents[p].off, ents[p].len), 0..ents.len(), false),
             None => (Vec::new(), Vec::new()),
         };
-        CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents: CappedEnts::Built(ents), deltas, found, overlay_bits: bits.overlay, pack_bits: bits.pack, packs, unseen_ceil, ceil_bits: bits.ceil, built_for: lm.identity() }
+        CappedCore {
+            index: OnceLock::new(),
+            legal: OnceLock::new(),
+            ents: CappedEnts::Built(ents),
+            deltas,
+            found,
+            overlay_bits: bits.overlay,
+            pack_bits: bits.pack,
+            packs,
+            unseen_ceil,
+            ceil_bits: bits.ceil,
+            curated_bits: curated.map_or_else(Vec::new, |c| c.curated_bits.clone()),
+            curated_extra: curated.map_or_else(HashSet::new, |c| c.curated_extra.clone()),
+            built_for: lm.identity(),
+        }
     }
 
     /// Whether every row of the demotion table named an entry of the core.
@@ -1806,14 +1877,18 @@ impl CappedLexicon {
     pub fn with_word_boost(mut self, wb: &WordBoost) -> CappedLexicon {
         let base = &*self.base;
         let mut pos: Vec<usize> = Vec::new();
+        let mut words: Vec<String> = Vec::with_capacity(wb.rows.len());
         for (syls, word) in &wb.rows {
             if let Some(r) = base.find(&base.ids(syls)) {
                 pos.extend(base.range(r).filter(|&p| self.word_of(&self.cent(p)) == word));
             }
+            words.push(word.clone());
         }
         pos.sort_unstable();
         pos.dedup();
-        self.boost = Some((pos, wb.marks.clone()));
+        words.sort_unstable();
+        words.dedup();
+        self.boost = Some((pos, wb.marks.clone(), words));
         self
     }
 
@@ -1828,7 +1903,7 @@ impl CappedLexicon {
     /// pack table's SHA-256>` for each pack table, in that order; `:b<V>` ends the first of them when the value is not `WORD_BOOST`.
     /// `None` without a table or while it is switched off.
     pub fn word_boost_tag(&self) -> Option<String> {
-        let (_, marks) = self.boost.as_ref().filter(|_| self.boost_on.load(std::sync::atomic::Ordering::Relaxed))?;
+        let (_, marks, _) = self.boost.as_ref().filter(|_| self.boost_on.load(std::sync::atomic::Ordering::Relaxed))?;
         let v = f64::from_bits(self.boost_value.load(std::sync::atomic::Ordering::Relaxed));
         Some(marks.iter().enumerate().map(|(i, m)| if i == 0 && v != WORD_BOOST { format!("+{m}:b{v}") } else { format!("+{m}") }).collect())
     }
@@ -1836,9 +1911,41 @@ impl CappedLexicon {
     /// The boosted entry positions and the value for one decode: `None` without a table, with it switched off, or at value 0 (the
     /// arithmetic is then exactly that of a lexicon without the table).
     fn boost_now(&self) -> Option<(&[usize], f64)> {
-        let (pos, _) = self.boost.as_ref().filter(|_| self.boost_on.load(std::sync::atomic::Ordering::Relaxed))?;
+        let (pos, _, _) = self.boost.as_ref().filter(|_| self.boost_on.load(std::sync::atomic::Ordering::Relaxed))?;
         let v = f64::from_bits(self.boost_value.load(std::sync::atomic::Ordering::Relaxed));
         (v != 0.0 && !pos.is_empty()).then_some((pos.as_slice(), v))
+    }
+
+    /// Whether `word` belongs to the curated anti-split set (`GAMMA_SPLIT`, docs/spec/semantic-rerank.md):
+    /// `names-add.tsv` (unless omitted via `--no-names`), `overlay-add.tsv` `slang` rows,
+    /// enabled pack words (`ROW_PACK`), or active `word-boost` words.
+    pub fn is_curated(&self, word: &str) -> bool {
+        match self.base.core_find_wix(word) {
+            Some(wix) => {
+                let i = wix as usize;
+                if self.core.curated_bits.get(i / 64).is_some_and(|&w| (w >> (i % 64)) & 1 != 0) {
+                    return true;
+                }
+            }
+            None => {
+                if self.core.curated_extra.contains(word) {
+                    return true;
+                }
+            }
+        }
+        if self.base.is_pack_word(word) {
+            return true;
+        }
+        if self.boost_on.load(std::sync::atomic::Ordering::Relaxed)
+            && f64::from_bits(self.boost_value.load(std::sync::atomic::Ordering::Relaxed)) != 0.0
+        {
+            if let Some((_, _, ws)) = &self.boost {
+                if ws.binary_search_by(|w| w.as_str().cmp(word)).is_ok() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Whether `word` is a forced pack word (a pack row tagged `PACK_OOV_TAG`, docs/spec/decoder.md §2.5).
@@ -1891,11 +1998,18 @@ impl CappedLexicon {
     /// a word seen about 4 (2 characters) to 15 (4 characters) times. `None` is `with_packs`, bit for bit. On a lexicon with a layer the ceiling
     /// is applied to the core's part and to the layer's part alike.
     pub fn with_packs_ceil(base: Arc<Lexicon>, overlay: &str, pack_text: &str, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>) -> Option<CappedLexicon> {
+        Self::with_packs_ceil_curated(base, overlay, pack_text, lm, demote, unseen_ceil, None)
+    }
+
+    /// `with_packs_ceil` with an optional pre-streamed `CapMask` supplying `curated_bits` / `curated_extra` for `is_curated`.
+    pub fn with_packs_ceil_curated(
+        base: Arc<Lexicon>, overlay: &str, pack_text: &str, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>, curated: Option<&CapMask>,
+    ) -> Option<CappedLexicon> {
         if base.has_layer() {
-            let core = Arc::new(CappedCore::build(&base.core_view(), overlay, "", lm, demote, unseen_ceil));
+            let core = Arc::new(CappedCore::build_with_curated(&base.core_view(), overlay, "", lm, demote, unseen_ceil, curated));
             return Self::layered_from_text(base, core, overlay, pack_text, lm, demote);
         }
-        let core = CappedCore::build(&base, overlay, pack_text, lm, demote, unseen_ceil);
+        let core = CappedCore::build_with_curated(&base, overlay, pack_text, lm, demote, unseen_ceil, curated);
         if !core.all_found() {
             return None;
         }
@@ -7713,5 +7827,27 @@ pub(crate) mod tests {
         let mut tie_cache = TonelessDecodeCache::default();
         let tie_cached = decode_segment_toneless_cached(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, false, &mut tie_cache).unwrap();
         assert_toneless_bits_eq(&tie_uncached, &tie_cached, "flypy-beam1-tie-order");
+    }
+
+    #[test]
+    fn curated_bits_do_not_change_cap_bits_sha256() {
+        let lm = Lm::parse(&tiny()).unwrap();
+        let lex = Arc::new(Lexicon::parse("ㄊㄞˊ-ㄅㄟˇ 台北 -2.0\nㄊㄞˊ 台 -3.0\nㄅㄟˇ 北 -3.0\n").unwrap());
+        let overlay = "ㄊㄞˊ-ㄅㄟˇ\t台北\t-2.5\tslang\n";
+        let colloq = HashSet::new();
+        let mut cap = CapMask::new(&lex);
+        cap.feed_line(&lex, &colloq, "ㄊㄞˊ-ㄅㄟˇ\t台北\t-2.5\tslang", false);
+        let without = CappedCore::build(&lex, overlay, "", &lm, None, None);
+        let with_curated = CappedCore::build_with_curated(&lex, overlay, "", &lm, None, None, Some(&cap));
+        let via_masks = CappedCore::with_word_masks(&lex, &cap, &lm, None);
+        assert_eq!(without.cap_bits_sha256(), with_curated.cap_bits_sha256());
+        assert_eq!(without.cap_bits_sha256(), via_masks.cap_bits_sha256());
+        without.same_as(&with_curated).unwrap();
+        without.same_as(&via_masks).unwrap();
+        // Empty curated_bits on CappedLexicon::new / with_packs_ceil(..., None) is safe and returns false.
+        let plain = CappedLexicon::new(lex.clone(), overlay, &lm, None).unwrap();
+        assert!(!plain.is_curated("台北"));
+        let with_cur = CappedLexicon::with_packs_ceil_curated(lex, overlay, "", &lm, None, None, Some(&cap)).unwrap();
+        assert!(with_cur.is_curated("台北"));
     }
 }

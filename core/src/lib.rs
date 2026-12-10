@@ -347,6 +347,8 @@ struct Layer {
     by_word: Vec<u32>,
     /// One bit per word of `by_word` (the layer's own table): `is_overlay_only` of the word (the colloquial term's k).
     overlay_bits: Vec<u64>,
+    /// One bit per word of `by_word` (the layer's own table): `f & ROW_PACK != 0` (pack rows, excluding `--extra-overlay`).
+    pack_bits: Vec<u64>,
     /// The words of the layer's rows that the core has too (rare: the pack builders keep their words out of every always-on layer), each
     /// with its `flags`.
     hit: HashMap<String, u8>,
@@ -1141,7 +1143,7 @@ impl Lexicon {
             return Ok(self.core_view());
         }
         let (n, cw) = (core.n_ents(), core.pool_len() as u32);
-        let mut l = Layer { syl_ids: HashMap::new(), syl_names: Vec::new(), key_pool: Vec::new(), readings: Vec::new(), over: Vec::new(), over_bits: vec![0; core.n_readings().div_ceil(64)], ents: Vec::new(), src: Vec::new(), words: String::new(), by_word: Vec::new(), overlay_bits: Vec::new(), hit: HashMap::new(), flags: Vec::new(), single: false, over_words: vec![0; core.n_words().div_ceil(64)], filter: vec![0; FILTER_BITS / 64] };
+        let mut l = Layer { syl_ids: HashMap::new(), syl_names: Vec::new(), key_pool: Vec::new(), readings: Vec::new(), over: Vec::new(), over_bits: vec![0; core.n_readings().div_ceil(64)], ents: Vec::new(), src: Vec::new(), words: String::new(), by_word: Vec::new(), overlay_bits: Vec::new(), pack_bits: Vec::new(), hit: HashMap::new(), flags: Vec::new(), single: false, over_words: vec![0; core.n_words().div_ceil(64)], filter: vec![0; FILTER_BITS / 64] };
         // The rows, in file order: (key offset, key length) into `keys`, and the entry (its string in the layer's pool).
         let (mut rows, mut keys): (Vec<(u32, u32, Ent)>, Vec<u32>) = (Vec::new(), Vec::new());
         let (mut bad_row, mut manual, mut new_names) = (None, core.manual.clone(), Vec::new());
@@ -1366,14 +1368,19 @@ impl Lexicon {
         // `is_overlay_only` of each word of the table (the colloquial term's k): a word with a pack row counts unless the core has a base row of it;
         // any other word (a copy of a core winner, or a word of `--extra-overlay` rows alone) is as the core has it.
         let mut obits = vec![0u64; winners.len() / 64 + 1];
+        let mut pbits = vec![0u64; winners.len() / 64 + 1];
         for (j, &p) in winners.iter().enumerate() {
             let w = at(p);
             let f = if p as usize >= n && l.src[p as usize - n] == u32::MAX { l.flags[p as usize - n] } else { l.hit.get(w).copied().unwrap_or(0) };
+            if f & ROW_PACK != 0 {
+                pbits[j / 64] |= 1 << (j % 64);
+            }
             if if f & ROW_PACK != 0 { !core.in_base(w) } else { core.is_overlay_only(w) } {
                 obits[j / 64] |= 1 << (j % 64);
             }
         }
         l.overlay_bits = obits;
+        l.pack_bits = pbits;
         l.by_word = winners;
         l.words = lwords;
         l.words.shrink_to_fit();
@@ -1679,6 +1686,17 @@ impl Lexicon {
             (Ok(i), _) => Some(c.by_word_at(i) as usize),
             (Err(_), l) => l.as_ref().and_then(mine),
         }
+    }
+    pub(crate) fn core_find_wix(&self, w: &str) -> Option<u32> {
+        self.core.word_index(w).ok().map(|i| i as u32)
+    }
+    /// Whether `word` has a pack row (`ROW_PACK`) in this lexicon's layer (excludes `--extra-overlay`).
+    pub fn is_pack_word(&self, word: &str) -> bool {
+        let Some(l) = &self.layer else { return false };
+        l.by_word
+            .binary_search_by(|&p| self.word(p as usize).cmp(word))
+            .ok()
+            .is_some_and(|j| bit(&l.pack_bits, j))
     }
     /// Read-only accessors of the prediction index (`predict::Index`), which shares this lexicon's words and readings.
     /// The `by_word` index of `w`, one numbering over both parts: the core's words first (their rank among the distinct words by bytes), then the
