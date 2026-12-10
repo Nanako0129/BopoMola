@@ -1,7 +1,7 @@
 //! PACK-DUP (docs/spec/lexicon-and-packs.md §1.1): two enabled packs whose files share a (reading, word) build; the pack read first keeps its
 //! row (`PACK_OOV` first, then `PACK_FILES` order) and the later row is dropped from the pack text before the layer is built.
 
-use core::engine::{load_lexicon_packs_detailed, read_packs_detailed, read_packs_split, PACK_ACG, PACK_FILES, PACK_IT, PACK_MEDICAL, PACK_MEME, PACK_OOV};
+use core::engine::{load_lexicon_packs_detailed, read_packs_detailed, read_packs_split, PACK_ACG, PACK_BEAUTY, PACK_FILES, PACK_IT, PACK_MEDICAL, PACK_MEME, PACK_OOV};
 use core::{Error, Lexicon};
 use std::path::{Path, PathBuf};
 
@@ -115,16 +115,27 @@ fn repeats_inside_a_file_core_repeats_and_colloquial_rows_still_fail() {
     let p = Packs::new("d6", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tmanual\n"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmeme\n")]);
     let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
     assert_eq!(core_lex().with_layer(&text).err(), Some(Error::OverlayDuplicate { word_len: 1 }), "an earlier manual row does not drop a later row");
-    // A file's last line ending in a bare CR: the join adds a line break after it, so the layer reads `manual`, and the dedupe reads it the same.
+    // A file's last line ending in a bare CR: `str::lines()` strips that `\r` only when the join inserts `\n` inside the same partition.
     let p = Packs::new("d7", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tmanual\r"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmeme\n")]);
     let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
-    assert_eq!(core_lex().with_layer(&text).err(), Some(Error::OverlayDuplicate { word_len: 1 }), "an earlier manual row ending in a bare CR");
+    assert_eq!(core_lex().with_layer(&text).err(), Some(Error::OverlayDuplicate { word_len: 1 }), "an earlier manual row joined with LF in the same partition");
     let p = Packs::new("d8", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tit\n"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmanual\r")]);
     let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
-    assert_eq!(text, plain_join(&p.0, PACK_IT | PACK_MEME).0, "a later manual row ending in a bare CR is not dropped");
+    assert_eq!(core_lex().with_layer(&text).unwrap().entries(&["ㄆㄧㄚ".to_string()]), vec![("啪", -5.0)], "last-file EOF bare manual\\r is an ordinary tag and drops");
+    let p = Packs::new("d9", &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tit\n"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmanual\r"), ("beauty-add.tsv", "ㄇㄚ-ㄌㄚ\t麻辣\t-6\tbeauty\n")]);
+    let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME | PACK_BEAUTY).unwrap();
+    assert_eq!(core_lex().with_layer(&text).err(), Some(Error::OverlayDuplicate { word_len: 1 }), "middle-file EOF bare manual\\r joined with LF in the same partition is manual");
+    let p = Packs::new("d10", &[("acg-add.tsv", "ㄆㄧㄚ\t啪\t-5\tmanual\r"), ("meme-add.tsv", "ㄆㄧㄚ\t啪\t-4\tmeme\n")]);
+    let (text, oov_len) = read_packs_split(&p.0, PACK_ACG | PACK_MEME).unwrap();
+    assert_eq!(core_lex().with_layer_exempt(&text, oov_len).unwrap().entries(&["ㄆㄧㄚ".to_string()]), vec![("啪", -5.0)], "PACK_OOV EOF bare manual\\r is not followed by LF inside PackOov, so it is an ordinary tag");
+    for (id, tag) in [("d11", "colloq\r"), ("d12", "manual\r\r\n"), ("d13", "colloq\r\r\n")] {
+        let p = Packs::new(id, &[("it-add.tsv", "ㄆㄧㄚ\t啪\t-5\tit\n"), ("meme-add.tsv", &format!("ㄆㄧㄚ\t啪\t-4\t{tag}"))]);
+        let (text, _) = read_packs_split(&p.0, PACK_IT | PACK_MEME).unwrap();
+        assert_eq!(core_lex().with_layer(&text).unwrap().entries(&["ㄆㄧㄚ".to_string()]), vec![("啪", -5.0)], "{id}: {tag:?} is an ordinary tag for str::lines and drops");
+    }
 }
 
-/// (e) After a dropped row, a colloquial row further on is still named by its pack file and its row in that file.
+/// (e) Dropped rows (before or after a colloquial row, with multi-row uncounted earlier files) never shift the site of an error.
 #[test]
 fn a_dropped_row_does_not_shift_the_site_of_a_later_error() {
     let p = Packs::new(
@@ -133,6 +144,17 @@ fn a_dropped_row_does_not_shift_the_site_of_a_later_error() {
     );
     let e = load_lexicon_packs_detailed(&root().join("data/lexicon"), Some((&p.0, PACK_IT | PACK_MEME))).err().expect("a colloquial pack row fails the load").to_string();
     assert!(e.contains("meme-add.tsv") && e.contains("(row 2 of this pack file)"), "{e}");
+    // Colloquial row BEFORE a dropped row, after a 2-row uncounted first file: omitting uncounted's row count would map the drop below the
+    // colloquial row and shift its reported line from row 1 to row 2.
+    let p = Packs::new(
+        "e2",
+        &[
+            ("it-add.tsv", "ㄑㄧㄡˊ-ㄑㄧㄡˊ-ㄑㄧㄡˊ-ㄑㄧㄡˊ\t鼽鼽鼽鼽\t-5\tit\nㄑㄧㄡˊ-ㄑㄧㄡˊ-ㄑㄧㄡˊ-ㄅㄚ\t鼽鼽鼽八\t-5\tit\n"),
+            ("meme-add.tsv", "ㄑㄧㄡˊ-ㄑㄧㄡˊ-ㄑㄧㄡˊ\t鼽鼽鼽\t-5\tcolloq\nㄑㄧㄡˊ-ㄑㄧㄡˊ-ㄑㄧㄡˊ-ㄑㄧㄡˊ\t鼽鼽鼽鼽\t-4\tmeme\n"),
+        ],
+    );
+    let e = load_lexicon_packs_detailed(&root().join("data/lexicon"), Some((&p.0, PACK_IT | PACK_MEME))).err().expect("a colloquial pack row fails the load").to_string();
+    assert!(e.contains("meme-add.tsv") && e.contains("(row 1 of this pack file)"), "{e}");
 }
 
 /// (f) With one pack file on, the text is the file byte for byte (with or without a last line break).

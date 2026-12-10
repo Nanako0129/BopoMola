@@ -1691,21 +1691,22 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
     }
     // A row's (reading, word) from its four fields, without parsing the score; None for a row the dedupe leaves alone (not four fields,
     // `colloq`, `manual`). A row whose score does not parse can still give a key here, but such a row fails the whole load in the layer.
-    // The tag is compared without a trailing `\r`: a file's last line can end in a bare `\r`, which the join turns into `\r\n`, so the layer
-    // reads the tag without it.
     fn key(line: &str) -> Option<(&str, &str)> {
         let mut it = line.split('\t');
         let (Some(r), Some(w), Some(_), Some(tag), None) = (it.next(), it.next(), it.next(), it.next(), it.next()) else {
             return None;
         };
-        let tag = tag.strip_suffix('\r').unwrap_or(tag);
         (tag != crate::tone3::COLLOQ_TAG && tag != crate::MANUAL_TAG).then_some((r, w))
     }
+    // Whether the join inserts a `\n` right after `files[i]` inside the same `with_layer_parts` partition (`PackOov` or `PackOther`):
+    // only then does a trailing bare `\r` on the file's last line become `\r\n` and get stripped by `str::lines()` in the layer builder.
+    let joined_lf = |i: usize| !files[i].1.is_empty() && !files[i].1.ends_with('\n') && files.get(i + 1).is_some_and(|f| f.0 == files[i].0);
+    let file_text = |i: usize| if joined_lf(i) { files[i].1.strip_suffix('\r').unwrap_or(&files[i].1) } else { files[i].1.as_str() };
     // (reading, word) -> the index of the first file it is a row of, built from the files after the first only. The first file (the largest
     // when the animation pack is on: 45,016 rows against about 3,000 in the rest on 2026-12-10) is looked up against this small table and copied
     // whole, never inserted row by row: inserting every one of its rows into a table that size was most of the dedupe's time.
-    // A multiply-rotate hasher for the key table and the per-file set: they are probed once per row of every file after the first, where
-    // std's default SipHash was a visible part of the cost.
+    // A multiply-rotate hasher for `first` (built and probed per row of every file after the first, plus filter hits of file 0) and `dropped_here`:
+    // std's default SipHash was a visible part of the lookup cost.
     #[derive(Default)]
     struct Fx(u64);
     impl std::hash::Hasher for Fx {
@@ -1723,8 +1724,8 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
     type FxBuild = std::hash::BuildHasherDefault<Fx>;
     let mut first: HashMap<(&str, &str), usize, FxBuild> = HashMap::default();
     if files.len() > 1 {
-        for (i, (_, t)) in files.iter().enumerate().skip(1) {
-            for l in t.lines() {
+        for i in 1..files.len() {
+            for l in file_text(i).lines() {
                 if let Some(k) = key(l) {
                     first.entry(k).or_insert(i);
                 }
@@ -1742,7 +1743,7 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
                 let b = word_bit(w);
                 filter[b >> 6] |= 1 << (b & 63);
             }
-            for l in files[0].1.lines() {
+            for l in file_text(0).lines() {
                 let Some(w) = l.split_once('\t').and_then(|(_, rest)| rest.split_once('\t')).map(|(w, _)| w) else { continue };
                 let b = word_bit(w);
                 if filter[b >> 6] & (1 << (b & 63)) == 0 {
@@ -1768,10 +1769,15 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
         } else {
             // The keys of this file already dropped once: a second row of this file stays for the layer to refuse.
             let mut dropped_here: HashSet<(&str, &str), FxBuild> = HashSet::default();
+            let add_lf = joined_lf(i);
             for piece in t.split_inclusive('\n') {
                 row += 1;
-                // The line as `str::lines` gives it, which is what the layer parses.
-                let line = piece.strip_suffix('\n').map_or(piece, |l| l.strip_suffix('\r').unwrap_or(l));
+                // The line as `str::lines` gives it in the layer's partition.
+                let line = match piece.strip_suffix('\n') {
+                    Some(l) => l.strip_suffix('\r').unwrap_or(l),
+                    None if add_lf => piece.strip_suffix('\r').unwrap_or(piece),
+                    None => piece,
+                };
                 if let Some(k) = key(line) {
                     if first.get(&k).is_some_and(|&f| f < i) && crate::overlay_row(line).is_some() && dropped_here.insert(k) {
                         row += uncounted.drain(..).map(|t: &str| t.lines().count()).sum::<usize>();

@@ -7,7 +7,7 @@
 //! ways to build the lexicon then agree on everything; docs/spec/lexicon-and-packs.md §1.5).
 use core::colloquial::Colloquial;
 use core::digits::{DigitTable, Legal};
-use core::engine::{capped_core_streamed, capping_overlay, load_reading_decode, read_packs_split, Layout, PACK_ACG, PACK_FILES, PACK_MEDICAL, PACK_OOV};
+use core::engine::{capped_core_streamed, capping_overlay, load_reading_decode, read_packs_split, Layout, PACK_ACG, PACK_FILES, PACK_MEDICAL};
 use core::lm::{CappedCore, CappedLexicon, Demote, Lm, Profile};
 use core::predict::{compat_words, predict, predict_digits, units_str, Index, Mode, Unit};
 use core::tone3::COLLOQ_TAG;
