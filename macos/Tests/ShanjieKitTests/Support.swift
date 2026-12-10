@@ -18,9 +18,9 @@ enum TestData {
         ("overlay-add.tsv", "data/lexicon/overlay-add.tsv"),
         ("sandhi-add.tsv", "data/lexicon/sandhi-add.tsv"),
         ("names-add.tsv", "data/lexicon/names-add.tsv"),  // docs/spec/lexicon-and-packs.md §1.1, §3: the always-on names layer, required by the core
-        // docs/spec/lexicon-binary.md §7: optional for the core like digits.tsv; not in git, built per test run (`lexiconBin`), so the engines map it as the app's do
+        // docs/spec/lexicon-binary.md §7: optional for the core like digits.tsv; not in git, built for the tests (`lexiconBin`), so the engines map it as the app's do
         (lexiconBinName, ""),
-        // docs/spec/prediction-index-binary.md §5: the main lexicon's prediction index, optional for the core like lexicon-core.sjlx; built per test run (`predidxBin`)
+        // docs/spec/prediction-index-binary.md §5: the main lexicon's prediction index, optional for the core like lexicon-core.sjlx; built for the tests (`predidxBin`)
         (predidxBinName, ""),
         ("demote.tsv", "data/lexicon/demote.tsv"),
         ("variant-order.tsv", "data/lexicon/variant-order.tsv"),  // docs/spec/decoder.md §2.3: required by the core like demote.tsv (engine creation and load_lm fail with 3 without it)
@@ -31,7 +31,7 @@ enum TestData {
         ("english.tsv", "data/lexicon/english.tsv"),  // docs/spec/english-mixed.md §16.5: optional for the core like digits.tsv; the app bundles it
         ("mixed-words.tsv", "data/lexicon/mixed-words.tsv"),  // docs/spec/english-mixed.md §5.7: optional for the core like digits.tsv; the app bundles it
         ("bigram.sjlm", "data/lm/bigram.sjlm"),
-        // docs/spec/models.md §2.4: the model's word offsets and back-off weights, optional for the core like lexicon-core.sjlx (without it they are built on the heap); built per test run (`lmidxBin`), so the engines map it as the app's do
+        // docs/spec/models.md §2.4: the model's word offsets and back-off weights, optional for the core like lexicon-core.sjlx (without it they are built on the heap); built for the tests (`lmidxBin`), so the engines map it as the app's do
         (lmidxBinName, ""),
         ("classes.sjc", "data/lm/classes.sjc"),
         ("kn.sjkn", "data/lm/kn.sjkn"),  // model-v6: the Kneser-Ney side file the shipped tinylm.sjtl (SJTL0004) records
@@ -45,7 +45,7 @@ enum TestData {
     static let predidxBinName = "predidx-core.sjpi"
     static let lmidxBinName = "bigram.sjli"
 
-    /// The three files built once per test process from the repository's texts and model by the evaluation CLI, as scripts/build-app.sh builds the
+    /// The three files built from the repository's texts and model by the evaluation CLI (when missing or older than their inputs), as scripts/build-app.sh builds the
     /// app's (`shanjie-eval lexbin build`, then `predidx build` on that lexicon and data/lm/bigram.sjlm, then `lmidx build` on that model). The first
     /// two sit in one folder of the build tree whose other entries link to data/lexicon/*, the folder `predidx build` reads; the third in a folder
     /// beside it (never in data/lm). nil when the CLI is not built or a step fails (the tests that need them then fail with `lexiconBinProblem`).
@@ -77,9 +77,17 @@ enum TestData {
         let pred = dir.appendingPathComponent(predidxBinName)
         let idx = lmDir.appendingPathComponent(lmidxBinName)
         let model = repo.appendingPathComponent("data/lm/bigram.sjlm").path
-        guard run(["lexbin", "build", "--lexicon", src.path, "--out", lex.path]),
-              run(["predidx", "build", "--lexicon", dir.path, "--lm", model, "--out", pred.path]),
-              run(["lmidx", "build", "--lm", model, "--out", idx.path])
+        // `swift test --parallel` starts one process per test, so a file is rebuilt only when it is older than the CLI or one of its inputs
+        // (make's rule); rebuilding all three in every process made the suite about 30% slower on CI.
+        func mtime(_ p: String) -> Date? { (try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date }
+        func fresh(_ out: URL, _ inputs: [String]) -> Bool {
+            guard let t = mtime(out.path) else { return false }
+            return ([cli.path] + inputs).allSatisfy { mtime($0).map { $0 <= t } ?? false }
+        }
+        let texts = names.filter { $0 != lexiconBinName && $0 != predidxBinName }.map { src.appendingPathComponent($0).path }
+        guard fresh(lex, texts) || run(["lexbin", "build", "--lexicon", src.path, "--out", lex.path]),
+              fresh(pred, texts + [lex.path, model]) || run(["predidx", "build", "--lexicon", dir.path, "--lm", model, "--out", pred.path]),
+              fresh(idx, [model]) || run(["lmidx", "build", "--lm", model, "--out", idx.path])
         else { return nil }
         return (lex, pred, idx)
     }()

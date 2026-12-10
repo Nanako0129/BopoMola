@@ -134,7 +134,7 @@ target/release/shanjie-eval predidx build --lexicon "$D" --lm data/lm/bigram.sjl
 **打包**：App 與 Windows 安裝程式都帶 `predidx-core.sjpi`，放在和 `lexicon-core.sjlx` 相同的詞庫資料夾（App 的 `Contents/Resources`，Windows 的 `data\lexicon\`）。這個檔綁定 `.sjlx` 與出貨的 `bigram.sjlm`，所以建檔一律在同一份 `.sjlx` 之後、用核對過 `data/bigram.sjlm.sha256` 的 `data/lm/bigram.sjlm`：
 - `scripts/build-app.sh`：`lexbin build` 之後從 `Resources` 的複本與 `data/lm/bigram.sjlm`（腳本前面已核對雜湊）建 `Resources/predidx-core.sjpi`，署名檔第一段列出它。`scripts/check-app.sh` 要求它存在，核對 `data/lm/bigram.sjlm` 的雜湊，從 repo 的 `data/lexicon` 重建 `.sjlx` 再建 `.sjpi`，和 bundle 裡的逐位元組比對，不同就失敗。
 - `scripts/windows/build-msi.ps1 binaries`：核對 `data\lm\bigram.sjlm`（缺檔或不符就停），把 `data\lexicon` 與剛建的 `.sjlx` 複製成暫存資料夾來建 `<dir>\bin\predidx-core.sjpi`；`windows/installer/shanjie.wxs` 的 `CLexPredidx` 裝它；`scripts/windows/check-msi.ps1` 要求它存在、重建比對、署名檔列出它。
-- `macos/Tests/ShanjieKitTests/Support.swift`：測試的資源資料夾每個測試行程建一次（`target/swift-tests/lexicon/`），建不出來時測試以 `lexiconBinProblem` 失敗，不略過。
+- `macos/Tests/ShanjieKitTests/Support.swift`：測試的資源資料夾（`target/swift-tests/lexicon/`、`target/swift-tests/lm/`）只在缺檔或比輸入（評測 CLI、詞庫文字、模型）舊時重建（`swift test --parallel` 每個測試一個行程），建不出來時測試以 `lexiconBinProblem` 失敗，不略過。
 - CI 與發版：每個建 App 或 MSI 的 job 都先跑 `scripts/fetch-models.sh`（`release.yml` 的 macOS `build` job 是自己的一份下載加 `shasum -c data/bigram.sjlm.sha256`），雜湊不符就在建檔前失敗。
 
 ## 6. 評測工具的入口
