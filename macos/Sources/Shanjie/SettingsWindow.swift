@@ -434,10 +434,10 @@ struct SettingsPageForm: View {
                     }
                     .disabled(!model.candidateForwardEnabled)
                     Toggle(MenuEntry.Text.prediction, isOn: Binding(get: { model.prediction }, set: { model.setPrediction($0) }))
-                    // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off; not in the menu.
+                    // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off or in Flypy/Pinyin; not in the menu.
                     Toggle(MenuEntry.Text.browserFirstSyllable,
                            isOn: Binding(get: { model.browserFirstSyllable }, set: { model.setBrowserFirstSyllable($0) }))
-                        .disabled(!model.prediction)
+                        .disabled(!model.browserFirstSyllableEnabled)
                     Text(MenuEntry.Text.browserFirstSyllableNote)
                         .font(.caption).foregroundStyle(.secondary)
                     // Greyed while the prediction row is off or in Flypy (docs/spec/prediction.md §6).
@@ -520,6 +520,7 @@ struct SettingsPageForm: View {
                     Toggle(MenuEntry.Text.beautyPack, isOn: Binding(get: { model.beautyPack }, set: { model.setBeautyPack($0) }))
                     Toggle(MenuEntry.Text.memePack, isOn: Binding(get: { model.memePack }, set: { model.setMemePack($0) }))
                     Toggle(MenuEntry.Text.medicalPack, isOn: Binding(get: { model.medicalPack }, set: { model.setMedicalPack($0) }))
+                    Toggle(MenuEntry.Text.legalPack, isOn: Binding(get: { model.legalPack }, set: { model.setLegalPack($0) }))
                 }
                 // docs/spec/decoder.md §6.1: all off by default. The adjacent-key checkbox is greyed (value kept) in the Eten layout, where
                 // the core does nothing with it.

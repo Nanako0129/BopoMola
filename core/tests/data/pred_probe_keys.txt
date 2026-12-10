@@ -1,4 +1,4 @@
-# Synthetic key sequences of arm 3 of core/examples/pred_probe.rs (docs/contracts/pred-latency.md §3.2). Sentences made up for the probe.
+# Synthetic key sequences of arm 3 of core/examples/pred_probe.rs (contract pred-latency §3.2). Sentences made up for the probe.
 # One line is one composition: the probe sends its tokens in order (the rerank job after each key) and then resets the composition and the settings
 # (English mixing on, abbreviation composer off, candidate length cap off). Tokens, whitespace separated:
 #   ㄋㄧˇ       a syllable, typed as shanjie-replay types it (symbols, then the tone key or Space)

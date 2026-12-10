@@ -82,8 +82,9 @@ public final class SettingsModel: ObservableObject {
 
     @Published public private(set) var layout = InputMode.standard
     @Published public private(set) var prediction = true
-    /// 在瀏覽器裡，第一個字不顯示預測 (docs/spec/prediction.md §9.4), greyed while the prediction row is off.
+    /// 在瀏覽器裡，第一個字不顯示預測 (docs/spec/prediction.md §9.4), greyed while the prediction row is off or in Flypy/Pinyin.
     @Published public private(set) var browserFirstSyllable = false
+    @Published public private(set) var browserFirstSyllableEnabled = true
     @Published public private(set) var abbreviation = false
     /// The 中英混打（實驗） toggle (docs/spec/english-mixed.md §1.1, §11), and whether it is enabled: the standard layout, like
     /// the menu item (false: the toggle is greyed, the setting kept).
@@ -144,6 +145,8 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var memePack = true
     /// 醫學與藥品詞 (docs/spec/lexicon-and-packs.md §4.2): off until chosen.
     @Published public private(set) var medicalPack = false
+    /// 法律與法規詞 (docs/spec/lexicon-and-packs.md §4.2): off until chosen.
+    @Published public private(set) var legalPack = false
     /// 單按 Shift 切換中英 (docs/spec/keys-and-composition.md §9.1). Default false since docs/spec/english-mixed.md §10.1.
     @Published public private(set) var shiftToggle = false
     /// 用哪一側的 Shift (docs/spec/keys-and-composition.md §9.1); its control is greyed while the toggle is off (`shiftSideEnabled`).
@@ -204,6 +207,7 @@ public final class SettingsModel: ObservableObject {
         layout = shell.layout
         prediction = shell.predictionOn
         browserFirstSyllable = shell.browserFirstSyllableOn
+        browserFirstSyllableEnabled = shell.browserFirstSyllableEnabled
         abbreviation = shell.abbreviationOn
         spacing = shell.spacingOn
         english = shell.englishOn
@@ -234,6 +238,7 @@ public final class SettingsModel: ObservableObject {
         beautyPack = shell.beautyPackOn
         memePack = shell.memePackOn
         medicalPack = shell.medicalPackOn
+        legalPack = shell.legalPackOn
         shiftToggle = shell.shiftToggleOn
         shiftSide = shell.shiftSide
         punctLayout = shell.punctLayout
@@ -303,6 +308,7 @@ public final class SettingsModel: ObservableObject {
     public func setBeautyPack(_ on: Bool) { shell.setBeautyPack(on) }
     public func setMemePack(_ on: Bool) { shell.setMemePack(on) }
     public func setMedicalPack(_ on: Bool) { shell.setMedicalPack(on) }
+    public func setLegalPack(_ on: Bool) { shell.setLegalPack(on) }
     public func setShiftToggle(_ on: Bool) { shell.applyShiftToggle(on) }
     public func setShiftSide(_ side: ShiftTap.Side) { shell.setShiftSide(side) }
     public func setPunctLayout(_ layout: PunctLayout) { shell.applyPunctLayout(layout) }

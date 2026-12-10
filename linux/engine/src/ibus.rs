@@ -77,9 +77,11 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3); then writes
-/// the `ready` line (LINUX-C2S-HEAL step 0), on the first start too.
-fn load_and_install(restarted: bool) {
+/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3). Also the
+/// `--socket` entry's loading thread (LINUX-C4 §2.1 item 1). On IBus (`Some(restarted)`) it then writes the `ready` line
+/// (LINUX-C2S-HEAL step 0), on the first start too; the `--socket` entry passes `None` and writes none (that line times the
+/// IBus worker's bus join, which the socket entry does not have).
+pub(crate) fn load_and_install(restarted: Option<bool>) {
     // Mac rules with the McBopomofo punctuation layout unless the file says otherwise; `engine::load_with_settings` adds the
     // Linux punctuation table (the Windows one).
     let (s, stamp) = config::load();
@@ -98,7 +100,9 @@ fn load_and_install(restarted: bool) {
     let learning = open_learning(e);
     engine::install_with_learning(e, &s, learning);
     // Keys stop being NotReady here. 0 ms when the models were ready before the worker joined the bus.
-    record(rl::ready_line(JOINED.get().map_or(0, |j| j.elapsed().as_millis()), restarted));
+    if let Some(restarted) = restarted {
+        record(rl::ready_line(JOINED.get().map_or(0, |j| j.elapsed().as_millis()), restarted));
+    }
     if let Some(path) = config::path() {
         let _ = std::thread::Builder::new().spawn(move || {
             crate::guard::run((), || {
@@ -232,7 +236,7 @@ pub fn run(restarted: bool) -> i32 {
     watchdog::spawn();
     *rl::lock(&DIAG) = Diag::new(restarted);
     // Models load off the bus thread: until `engine::ready()`, keys pass through to the app (the host's NotReady).
-    std::thread::spawn(move || load_and_install(restarted));
+    std::thread::spawn(move || load_and_install(Some(restarted)));
     let conn = zbus::blocking::connection::Builder::address(addr.as_str())
         .and_then(|b| b.serve_at(FACTORY_PATH, Factory))
         .and_then(|b| b.name(BUS_NAME))

@@ -192,6 +192,19 @@ pub fn acquire(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf, Fai
     Ok(path)
 }
 
+/// `None` when this process holds no learning lock; otherwise whether `engine.lock` under the held base still names the held
+/// inode (LINUX-C4 §2.1 item 8: the `--socket` engine ends when it does not).
+pub fn still_held() -> Option<bool> {
+    let (base, lock) = (BASE_FD.get()?, LOCK_FD.get()?);
+    let Ok(held) = fstat(lock.as_raw_fd()) else { return Some(false) };
+    let n = cstr(LOCK_NAME);
+    // SAFETY: an all-zero `stat` is a valid out value.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: open directory descriptor, NUL-terminated name, valid out pointer.
+    let rc = unsafe { libc::fstatat(base.as_raw_fd(), n.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+    Some(rc == 0 && st.st_dev == held.st_dev && st.st_ino == held.st_ino)
+}
+
 /// One fixed English line for stderr (no path, R2), as on Windows.
 pub fn message(f: &Fail) -> &'static str {
     match f {

@@ -1,6 +1,7 @@
 //! The pure parts of the Linux engine (LINUX-C1 §2.2, LINUX-C2S): key mapping, the settings file, the privacy gate, the
-//! restart rules and the restart diagnostics on every platform; the settings watcher, the watchdog and the IBus value builders
-//! on Unix; the learning lock and the supervisor on Linux.
+//! restart rules, the restart diagnostics and the Linux chat app list on every platform; the settings watcher, the watchdog,
+//! the IBus value builders and the `--socket` transport (LINUX-C4) on Unix; the learning lock and the supervisor on Linux.
+pub mod chat_apps;
 pub mod config;
 pub mod keys;
 pub mod privacy;
@@ -12,6 +13,8 @@ pub mod ibus_types;
 pub mod learnlock;
 #[cfg(unix)]
 pub mod reload;
+#[cfg(unix)]
+pub mod socket;
 #[cfg(target_os = "linux")]
 pub mod supervisor;
 #[cfg(unix)]

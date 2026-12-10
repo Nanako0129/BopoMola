@@ -128,7 +128,7 @@ jobs:
       # There is no rust-toolchain file: every job that runs cargo carries this step.
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model
@@ -193,7 +193,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model
@@ -230,7 +230,7 @@ jobs:
 
       # docs/spec/windows-tip.md §2.9: the Linux side of the Windows comparison. The evaluation CLI in release, the six rowstats
       # (dev302, the typing test and the user-reported rows, chat and formal) with the shipping flags, and the files as an artifact for the
-      # `rowstats` job to compare byte for byte with the `windows` job's (scripts/ci-rowstats.sh is the one copy of the six commands). Both sides run Rust 1.97.1.
+      # `rowstats` job to compare byte for byte with the `windows` job's (scripts/ci-rowstats.sh is the one copy of the six commands). Both sides run Rust 1.99.1.
       - name: Evaluation CLI (release)
         run: cargo build --release --locked -p cli --bin shanjie-eval
 
@@ -251,7 +251,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -259,20 +259,26 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       - name: Fetch the language model
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/fetch-models.sh
 
-      - name: IBus, PyGObject and dbus-run-session for the E2E
+      - name: IBus, fcitx5, PyGObject, dbus-run-session and bubblewrap for the E2Es
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends ibus gir1.2-ibus-1.0 python3-gi dbus-bin dbus-daemon
+          sudo apt-get install -yq --no-install-recommends ibus gir1.2-ibus-1.0 python3-gi dbus-bin dbus-daemon \
+            fcitx5 fcitx5-modules libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev cmake g++ make bubblewrap
+          dpkg-query -W fcitx5 libfcitx5core-dev
 
       - name: Tests (debug, bopomola-engine)
         run: cargo test --locked -p bopomola-engine
+
+      # docs/spec/linux.md §7.8 (LINUX-C5): the addon's Rust client, its unit tests and its fake-engine socket tests.
+      - name: Tests (debug, bopomola-fcitx5-client)
+        run: cargo test --locked -p bopomola-fcitx5-client
 
       # The E2E runs the binary from target/, owned by the runner and outside the installed path: a development build
       # (--features dev: the supervisor execs /proc/self/exe, BOPOMOLA_DATA is read). The tests above build the production cfg.
@@ -281,6 +287,68 @@ jobs:
 
       - name: Headless IBus E2E
         run: linux/engine/e2e/e2e.sh target/release/bopomola-engine
+
+      # LINUX-C4 §3: the socket entry's security and behaviour checks against the real engine (no fcitx5).
+      - name: Socket E2E (bopomola-engine --socket)
+        run: python3 linux/engine/e2e/socket_e2e.py target/release/bopomola-engine
+
+      # LINUX-C5 §2.3 item 2 without fcitx5: the client starts the absent engine, reaps it, and types through it.
+      - name: Client against the real engine
+        env:
+          BOPOMOLA_TEST_ENGINE: ${{ github.workspace }}/target/release/bopomola-engine
+          BOPOMOLA_DATA: ${{ github.workspace }}
+        run: cargo test --release --locked -p bopomola-fcitx5-client --features dev --test engine -- --nocapture
+
+      # The addon for the E2E: a development client whose engine path is the engine built above. The .so must export only
+      # fcitx's factory entry (the Rust symbols stay inside, LINUX-C5 §2.2 item 1).
+      - name: Build the fcitx5 addon
+        run: |
+          set -euo pipefail
+          BOPOMOLA_ENGINE_PATH="$PWD/target/release/bopomola-engine" cargo build --release --locked -p bopomola-fcitx5-client --features dev
+          cmake -S linux/fcitx5 -B target/fcitx5-build -DCMAKE_BUILD_TYPE=Release
+          cmake --build target/fcitx5-build --parallel
+          # Every defined dynamic symbol, of any type, must be exactly the factory entry (docs/spec/linux.md §7.1). No
+          # toolchain symbol is allowed: exports.map hides _init/_fini and _edata/_end/__bss_start too.
+          nm -D --defined-only target/fcitx5-build/libbopomola.so | awk '{print $NF}' | sort -u > target/fcitx5-build/exports.txt
+          printf '%s\n' fcitx_addon_factory_instance > target/fcitx5-build/exports.expected
+          if ! diff -u target/fcitx5-build/exports.expected target/fcitx5-build/exports.txt; then
+            echo "the addon's dynamic exports are not exactly the factory entry ('+' lines leak out, '-' lines are missing)"
+            exit 1
+          fi
+
+      - name: Headless fcitx5 E2E
+        run: linux/fcitx5/e2e/e2e.sh target/fcitx5-build/libbopomola.so target/release/bopomola-engine
+
+  # LINUX-C5 §2.3 item 3: the addon's one source compiles against the oldest supported fcitx5 (Ubuntu 22.04, 5.0.14) and
+  # Debian 12 (5.0.21), with the old FCITX_ADDON_FACTORY macro. Objects only: headers and API, no link, no E2E. The packages
+  # are the container image's, not anything on a maintainer's machine.
+  linux-fcitx5-old:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "debian:12"]
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: fcitx5 headers and a C++ compiler
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends cmake g++ make libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev
+          dpkg-query -W libfcitx5core-dev
+
+      - name: Compile the addon (objects only)
+        run: |
+          cmake -S linux/fcitx5 -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target bopomola_obj
 
   # docs/spec/release-and-ci.md §3.2: the core package's test files in debug, on two runners beside `debug` (scripts/ci-shards.tsv says which
   # file runs where; an unlisted file runs in shard 2). Skipped when run is false (not with mac_core).
@@ -307,7 +375,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model
@@ -347,7 +415,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment), here and on the Linux side of the comparison.
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # The one copy of the model download and hash check; on this image Git Bash may have no `shasum`, so the script falls back to `sha256sum`.
       - name: Fetch the language model
@@ -639,7 +707,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # The one copy of the model download and hash check (see the `windows` job).
       - name: Fetch the language model
@@ -697,7 +765,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       - name: Preflight and target for i686 WOW64 TIP (both x64 and arm64)
         run: |
@@ -1356,7 +1424,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment).
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model
@@ -1531,7 +1599,7 @@ jobs:
     # A pull request that changes only the Windows folders skips this (scripts/ci-changes.sh, mac_app); a push to main never does.
     if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_app == 'true')
     runs-on: xcode-27
-    timeout-minutes: 60  # the Swift tests took 394-479 s on runners up to twice as slow as each other; the timing-build run doubles it (first run 2026-11-23: 16 min untimed, still running at 12 min when the 30-minute limit hit). 45 min was then hit twice (2026-12-03: one main push and one PR run whose steps had all passed 2 s before the limit), with a 35-min green run in between
+    timeout-minutes: 90  # the Swift tests took 394-479 s on runners up to twice as slow as each other; the timing-build run doubles it (first run 2026-11-23: 16 min untimed, still running at 12 min when the 30-minute limit hit). 45 min was then hit twice (2026-12-03: one main push and one PR run whose steps had all passed 2 s before the limit), with a 35-min green run in between. Raised 60 -> 90 on 2026-12-10: the last 17 green runs before that took 37m24s-57m21s (most 50-57 min), and three runs hit the 60-minute limit inside the timing-build Swift tests step (two PR runs and one main push)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -1540,7 +1608,7 @@ jobs:
       # The pinned toolchain of the core job (why: its comment), plus the two iOS targets for the check below.
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
@@ -1624,7 +1692,7 @@ jobs:
       # The same toolchain as the other cargo jobs and release.yml: libcore.a is built by every job that links it.
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.1
 
       # docs/spec/release-and-ci.md: the one copy of the model download and hash check (the assets and why are in the script).
       - name: Fetch the language model

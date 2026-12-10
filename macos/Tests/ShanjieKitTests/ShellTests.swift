@@ -1183,9 +1183,9 @@ final class ShellTests: XCTestCase {
     }
 
     private func packShell(acg: MemoryAcgPackStore, it: MemoryItPackStore, beauty: MemoryBeautyPackStore = MemoryBeautyPackStore(false), meme: MemoryMemePackStore = MemoryMemePackStore(false),
-                           quote: MemoryQuotePackStore = MemoryQuotePackStore(), medical: MemoryMedicalPackStore = MemoryMedicalPackStore()) -> Shell {
+                           quote: MemoryQuotePackStore = MemoryQuotePackStore(), medical: MemoryMedicalPackStore = MemoryMedicalPackStore(), legal: MemoryLegalPackStore = MemoryLegalPackStore()) -> Shell {
         Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
-              learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: acg, quotePackStore: quote, glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), itPackStore: it, beautyPackStore: beauty, memePackStore: meme, medicalPackStore: medical)
+              learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(overwrite: true), acgPackStore: acg, quotePackStore: quote, glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore(), itPackStore: it, beautyPackStore: beauty, memePackStore: meme, medicalPackStore: medical, legalPackStore: legal)
     }
 
     /// docs/spec/lexicon-and-packs.md §4.2: the medical pack is off until chosen (unlike the beauty and meme packs): an app that never touched any switch builds with mask 29, the pack's file
@@ -1225,6 +1225,25 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(typed(), "心超", "on: the bundled boost row puts 心超 first")
         shell.setMedicalPack(false)
         XCTAssertEqual(typed(), "新鈔", "off again")
+    }
+
+    /// The legal pack's bundled legal-boost.tsv is read only with the pack on: 公正 with it off, 公證 with it on (the boost row), 公正 again when switched off.
+    func testLegalPackLoadsItsBoostTableOnlyWhenOn() throws {
+        try TestData.addBundledPack(to: resources, itPack: false, beautyPack: false, memePack: false, legalPack: true)
+        let legal = MemoryLegalPackStore()
+        let shell = packShell(acg: MemoryAcgPackStore(false), it: MemoryItPackStore(false), legal: legal)
+        let typed = { () -> String in
+            let c = Controller(shell)
+            c.session.activate()
+            c.type(TestData.legalBoostKeys)
+            return c.client.marked
+        }
+        XCTAssertEqual(typed(), "公正", "off: the boost table is not read")
+        shell.setLegalPack(true)
+        XCTAssertEqual(shell.loadedPackMask & CoreEngine.packLegal, CoreEngine.packLegal)
+        XCTAssertEqual(typed(), "公證", "on: the bundled boost row puts 公證 first")
+        shell.setLegalPack(false)
+        XCTAssertEqual(typed(), "公正", "off again")
     }
 
     /// docs/spec/lexicon-and-packs.md §4.2: the switch writes the preference, the mask and the typed result follow, and a new shell built on the same store (a restart) starts with it.
