@@ -65,22 +65,22 @@ const _: () = {
 unsafe impl Send for EngineBox {}
 
 impl EngineBox {
-    /// Wraps a raw handle returned by `load` / `warmed` / `rebuild_from_shared` together with its `layout` (0..=2)
+    /// Wraps a raw handle returned by `load` / `warmed` / `rebuild_from_shared` together with its `layout` (0..=3)
     /// and loaded 5-pack mask (`0..=0x1F`).
     ///
     /// # Safety
-    /// `p` must be a live, uniquely owned `ShanjieEngine` handle created with `layout.min(2)` and `loaded_packs_mask & 0x1F`.
+    /// `p` must be a live, uniquely owned `ShanjieEngine` handle created with `layout.min(3)` and `loaded_packs_mask & 0x1F`.
     pub unsafe fn from_raw_layout_packs(p: *mut ShanjieEngine, layout: u8, loaded_packs_mask: u8) -> Self {
-        Self { ptr: p, layout: layout.min(2), loaded_packs_mask: loaded_packs_mask & shanjie_win_proto::LOADED_PACKS_MAX_MASK }
+        Self { ptr: p, layout: layout.min(3), loaded_packs_mask: loaded_packs_mask & shanjie_win_proto::LOADED_PACKS_MAX_MASK }
     }
 
     /// Wraps a raw handle with `layout` and default pack mask (`0`).
     ///
     /// # Safety
-    /// `p` must be a live, uniquely owned `ShanjieEngine` handle created with `layout.min(2)`.
+    /// `p` must be a live, uniquely owned `ShanjieEngine` handle created with `layout.min(3)`.
     #[allow(dead_code)]
     pub unsafe fn from_raw_layout(p: *mut ShanjieEngine, layout: u8) -> Self {
-        Self { ptr: p, layout: layout.min(2), loaded_packs_mask: 0 }
+        Self { ptr: p, layout: layout.min(3), loaded_packs_mask: 0 }
     }
 
     /// Wraps a raw handle with default layout `0` and pack mask `0`.
@@ -162,7 +162,7 @@ struct PendingEngine {
 
 pub struct Shared {
     eng: Option<EngineBox>,
-    /// Keyboard layout (`0`, `1`, or `2`) of the currently installed live `eng` (never reflects a parked `pending_eng`).
+    /// Keyboard layout (`0`, `1`, `2`, or `3`) of the currently installed live `eng` (never reflects a parked `pending_eng`).
     live_layout: u8,
     /// 5-bit pack mask actually loaded in the currently installed live `eng` (never reflects a parked `pending_eng`).
     live_packs_mask: u8,
@@ -177,7 +177,7 @@ pub struct Shared {
     composing: bool,
     /// The owner's last output had the candidate window open: an Enter then picks a row and does not wait for the rerank.
     window: bool,
-    /// True when the candidate bar is open on page 0 at item 0 without grid expansion (Flypy awaits rerank before Space commit).
+    /// True when the candidate bar is open on page 0 at item 0 without grid expansion (Flypy/Pinyin awaits rerank before Space commit).
     selected_top: bool,
     /// The one applied snapshot of the process; stored and cleared only under this lock.
     snap: Option<Snapshot>,
@@ -588,7 +588,7 @@ pub fn install_with_learning(e: *mut ShanjieEngine, settings: &Settings, learnin
     if settings.rerank {
         ensure_rerank_thread();
     }
-    let layout = settings.layout.min(2);
+    let layout = settings.layout.min(3);
     let packs_mask = active_packs_mask(settings) as u8;
     if settings.prediction {
         pred::ensure_pred_thread();
@@ -647,7 +647,7 @@ pub fn install(e: *mut ShanjieEngine, scheme: u32, rerank: bool) {
 /// Whether `a` and `b` differ in a rebuild-requiring setting (`Packs & 0x1F` or `Layout`).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn affects_rebuild(a: &Settings, b: &Settings) -> bool {
-    active_packs_mask(a) != active_packs_mask(b) || a.layout.min(2) != b.layout.min(2)
+    active_packs_mask(a) != active_packs_mask(b) || a.layout.min(3) != b.layout.min(3)
 }
 
 /// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`).
@@ -955,12 +955,12 @@ pub fn apply_settings_in_place(new: &Settings) -> u64 {
 }
 
 /// Builds a replacement engine from `shared` OUTSIDE the `SHARED` lock (WIN-W1 §1.3, W1-04; WIN-W2 §1.1; WIN-W3; WIN-W6; WIN-W7 §1.1).
-/// Uses `settings.layout.min(2)` and full 5-pack mask (`active_packs_mask(settings) & 0x1F`), then applies all active settings
+/// Uses `settings.layout.min(3)` and full 5-pack mask (`active_packs_mask(settings) & 0x1F`), then applies all active settings
 /// and enables async prediction (`set_pred_async(1)`). Returns `None` on any failure without affecting the live engine.
 pub fn rebuild_from_shared(shared: &SharedHandle, dir: &Path, settings: &Settings) -> Option<EngineBox> {
     let packs_dir = CString::new(dir.join("data").join("packs").to_str()?).ok()?;
     let packs = active_packs_mask(settings);
-    let layout = settings.layout.min(2);
+    let layout = settings.layout.min(3);
     let mut e: *mut ShanjieEngine = ptr::null_mut();
     // SAFETY: `shared.0` is a valid `ShanjieShared` used on one thread at a time; `packs_dir` is NUL-terminated.
     let rc = unsafe { core_ffi::shanjie_engine_new_shared(shared.0, u32::from(layout), packs_dir.as_ptr(), packs, &mut e) };
@@ -1194,7 +1194,7 @@ pub fn load_with_settings(dir: &Path, settings: &Settings) -> Option<*mut Shanji
     let (lexicon, packs_dir) = (c(data.join("lexicon"))?, c(data.join("packs"))?);
     let (lm, tiny, colloquial) = (c(data.join("lm").join("bigram.sjlm"))?, c(data.join("lm").join("tinylm.sjtl"))?, c(data.join("lm").join("colloquial.sjlm"))?);
     let packs = active_packs_mask(settings);
-    let layout = u32::from(settings.layout.min(2));
+    let layout = u32::from(settings.layout.min(3));
     let mut e: *mut ShanjieEngine = ptr::null_mut();
     // SAFETY: valid NUL-terminated strings and a live handle; freed on the first failing call.
     unsafe {
@@ -1244,6 +1244,7 @@ pub(crate) const WARM_KEYS: [Key; 14] = [
 ];
 
 pub(crate) const WARM_KEYS_FLYPY: [Key; 4] = [chr('n'), chr('i'), chr('h'), chr('c')];
+pub(crate) const WARM_KEYS_PINYIN: [Key; 5] = [chr('n'), chr('i'), chr('h'), chr('a'), chr('o')];
 
 #[cfg(feature = "timing")]
 fn warm_disabled() -> bool {
@@ -1297,7 +1298,11 @@ pub fn warmed_with_settings(dir: &Path, settings: &Settings, e: *mut ShanjieEngi
         return Some(e);
     }
     let t0 = timing::now_us();
-    let warm_keys: &[Key] = if settings.layout == 2 { &WARM_KEYS_FLYPY } else { &WARM_KEYS };
+    let warm_keys: &[Key] = match settings.layout {
+        2 => &WARM_KEYS_FLYPY,
+        3 => &WARM_KEYS_PINYIN,
+        _ => &WARM_KEYS,
+    };
     // SAFETY: `e` is the engine `load_with_settings` just made; nothing else holds it.
     let clean = unsafe { warm_with(e, warm_keys) };
     timing::record(timing::EV_WARM, t0, timing::now_us());
@@ -1709,7 +1714,11 @@ pub fn key_with_context_and_auth(
     }
     g.snap = None;
     let mut old_a: Option<EngineBox> = None;
-    let wait_rerank = if g.live_layout == 2 { k.kind == KIND_SPACE && g.selected_top } else { k.kind == KIND_ENTER && !g.window };
+    let wait_rerank = if matches!(g.live_layout, 2 | 3) {
+        k.kind == KIND_SPACE && k.modifiers == 0 && g.selected_top
+    } else {
+        k.kind == KIND_ENTER && !g.window
+    };
     if g.owner == Some(me) && wait_rerank {
         let (g2, old) = catch_up(g, me);
         g = g2;
@@ -2732,6 +2741,154 @@ mod tests {
                         let eat = may_eat(&cfg, composing, window, k);
                         let what = format!(
                             "flypy scheme {}, punct {}, hp {:#x}, en={}, abbr={}, {name}, vk {vk:#x}, mods {bits}",
+                            s.key_scheme, s.punct_layout, cfg.half_punct_mask, s.english, s.abbreviation
+                        );
+                        check(!core_takes || eat, &format!("{what}: core takes key, may_eat must be true"));
+                        if mods.caps {
+                            check(!eat && !core_takes, &format!("{what}: CapsLock must never be eaten or taken"));
+                        }
+                        if !composing && !window {
+                            check(!eat || core_takes, &format!("{what}: empty may_eat must not eat key core passes through"));
+                            check(may_eat_either(k) || !eat, &format!("{what}: may_eat_either must be true when empty may_eat eats"));
+                        } else if eat && !out.handled && out.preedit.is_empty() && out.candidate_selected < 0 && !mods.ctrl && !mods.alt && !mods.win {
+                            let is_printable_vk = (0x41..=0x5A).contains(&vk)
+                                || (0x30..=0x39).contains(&vk)
+                                || matches!(vk, 0x20 | 0xBA | 0xBF | 0xC0 | 0xDB | 0xDC | 0xDD | 0xDE | 0xBB | 0xBD | 0xBC | 0xBE);
+                            if is_printable_vk {
+                                check(
+                                    passthrough_ascii(vk, mods).is_some(),
+                                    &format!("{what}: Rule 21 printable ASCII passthrough must map via passthrough_ascii"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn may_eat_pinyin_matches_core() {
+        use crate::keys::{map_key, may_eat, may_eat_either, passthrough_ascii, Mods};
+        use crate::testkit::SPACE;
+        use shanjie_win_proto::settings::{HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK};
+
+        struct RawEngine(*mut ShanjieEngine);
+        impl Drop for RawEngine {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` was created by `shanjie_engine_new` and is uniquely owned here.
+                unsafe { core_ffi::shanjie_engine_free(self.0) };
+            }
+        }
+
+        let lexicon = CString::new(repo_root().join("data").join("lexicon").to_str().need("utf8 path")).need("cstring");
+        let lm = CString::new(repo_root().join("data").join("lm").join("bigram.sjlm").to_str().need("utf8 path")).need("cstring");
+        let mut raw: *mut ShanjieEngine = ptr::null_mut();
+        // SAFETY: `lexicon` points to `data/lexicon`; `raw` is owned by `RawEngine`.
+        let rc = unsafe { core_ffi::shanjie_engine_new(lexicon.as_ptr(), 3, &mut raw) };
+        check(rc == 0 && !raw.is_null(), "Pinyin engine initializes");
+        let eng = RawEngine(raw);
+        let e = eng.0;
+        // SAFETY: `lm` points to `data/lm/bigram.sjlm`; `e` is exclusively owned by this test.
+        let lm_rc = unsafe { core_ffi::shanjie_engine_load_lm(e, lm.as_ptr()) };
+        check(lm_rc == 0, "Pinyin engine loads bigram LM");
+
+        let mut vks: Vec<u32> = vec![0x20, 0x0D, 0x08, 0x2E, 0x1B, 0x25, 0x26, 0x27, 0x28, 0x24, 0x23, 0x09, 0x21, 0x22, 0x70, 0xA0, 0x10];
+        vks.extend(0x30..=0x39);
+        vks.extend(0x41..=0x5A);
+        vks.extend(0xBA..=0xC0);
+        vks.extend(0xDB..=0xDE);
+
+        let mut configs = Vec::new();
+        for scheme in [0u8, 1] {
+            for punct_layout in [0u8, 1] {
+                for hp_mask in [0u32, HALF_PUNCT_DEFAULT_MASK, HALF_PUNCT_ALL_MASK] {
+                    let mut s = Settings::default();
+                    s.layout = 3;
+                    s.key_scheme = scheme;
+                    s.punct_layout = punct_layout;
+                    s.half_punct = hp_mask != 0;
+                    s.half_punct_mask = hp_mask;
+                    configs.push(s);
+                }
+            }
+            for english in [false, true] {
+                for abbreviation in [false, true] {
+                    let mut s = Settings::default();
+                    s.layout = 3;
+                    s.key_scheme = scheme;
+                    s.english = english;
+                    s.abbreviation = abbreviation;
+                    configs.push(s);
+                }
+            }
+        }
+
+        let prep_empty = |e| {
+            // SAFETY: live engine owned by this test.
+            check(unsafe { reset(e) }, "Pinyin reset succeeds");
+        };
+        let prep_initial = |e| {
+            prep_empty(e);
+            let _ = send_key(e, chr('n'));
+        };
+        let prep_comp = |e| {
+            prep_empty(e);
+            for c in ['n', 'i', 'h', 'a', 'o'] {
+                let _ = send_key(e, chr(c));
+            }
+        };
+        let prep_moved = |e| {
+            prep_comp(e);
+            let o = send_key(e, kind(DOWN));
+            check(o.candidate_selected == 1 && !o.candidates.is_empty(), "Pinyin Down moves selection to 1");
+        };
+
+        for s in configs {
+            // SAFETY: exclusive access to `e`.
+            let applied = unsafe {
+                snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, u32::from(s.key_scheme), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(s.punct_layout), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_half_punct(e, s.effective_half_punct_mask(), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_english(e, u32::from(s.english), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_abbreviation(e, u32::from(s.abbreviation), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_candidate_vertical(e, 1, o))
+            };
+            check(applied, "Pinyin config setters succeed");
+            let cfg = s.to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE);
+
+            // Concrete empty pass-through & Space/Enter commit checks on Pinyin.
+            for c in ('1'..='9').chain(['0', '-', '=']) {
+                prep_empty(e);
+                let k = chr(c);
+                let out = send_key(e, k);
+                check(!may_eat(&cfg, false, false, k) && !out.handled && out.commit.is_empty(), "empty digit/-/= passes through without eating");
+            }
+            prep_comp(e);
+            let space_commit = send_key(e, kind(SPACE));
+            check(space_commit.handled && space_commit.commit == "你好" && space_commit.preedit.is_empty(), "Pinyin nihao + Space commits 你好");
+            prep_comp(e);
+            let enter_commit = send_key(e, kind(ENTER));
+            check(enter_commit.handled && enter_commit.commit == "nihao" && enter_commit.preedit.is_empty(), "Pinyin nihao + Enter commits raw nihao");
+
+            let states: [(&str, &dyn Fn(*mut ShanjieEngine), bool, bool); 4] = [
+                ("empty", &prep_empty, false, false),
+                ("initial", &prep_initial, true, true),
+                ("composition", &prep_comp, true, true),
+                ("window_moved", &prep_moved, true, true),
+            ];
+
+            for (name, prepare, composing, window) in states {
+                for &vk in &vks {
+                    for bits in 0..8u32 {
+                        let mods = Mods { shift: bits & 1 != 0, ctrl: bits & 2 != 0, caps: bits & 4 != 0, ..Mods::default() };
+                        let Some(k) = map_key(vk, mods, window) else { continue };
+                        prepare(e);
+                        let out = send_key(e, k);
+                        let core_takes = out.handled || !out.commit.is_empty();
+                        let eat = may_eat(&cfg, composing, window, k);
+                        let what = format!(
+                            "pinyin scheme {}, punct {}, hp {:#x}, en={}, abbr={}, {name}, vk {vk:#x}, mods {bits}",
                             s.key_scheme, s.punct_layout, cfg.half_punct_mask, s.english, s.abbreviation
                         );
                         check(!core_takes || eat, &format!("{what}: core takes key, may_eat must be true"));

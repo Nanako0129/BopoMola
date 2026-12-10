@@ -148,12 +148,14 @@ public enum InputMode: String, Sendable {
     case standard
     case eten
     case flypy
+    case pinyin
 
     var layout: UInt32 {
         switch self {
         case .standard: 0
         case .eten: 1
         case .flypy: 2
+        case .pinyin: 3
         }
     }
 }
@@ -409,17 +411,23 @@ public final class MemoryGlassTintStore: GlassTintStore {
 }
 
 /// Where the "候選窗方向" choice is kept (docs/spec/macos-shell.md §8.6.1): `true` is the vertical window, `nil`
-/// means never set, which is horizontal. Same arrangement as `GlassTintStore`.
+/// means never set, which is horizontal. Same arrangement as `GlassTintStore`. It also keeps 從游標右側選字
+/// (docs/spec/keys-and-composition.md §6.1): `nil` means never set, which is off.
 @MainActor
 public protocol CandidateOrientationStore: AnyObject {
     var candidateVertical: Bool? { get set }
+    var candidateForward: Bool? { get set }
 }
 
 /// The in-memory CandidateOrientationStore.
 @MainActor
 public final class MemoryCandidateOrientationStore: CandidateOrientationStore {
     public var candidateVertical: Bool?
-    public init(_ candidateVertical: Bool? = nil) { self.candidateVertical = candidateVertical }
+    public var candidateForward: Bool?
+    public init(_ candidateVertical: Bool? = nil, candidateForward: Bool? = nil) {
+        self.candidateVertical = candidateVertical
+        self.candidateForward = candidateForward
+    }
 }
 
 /// Where the "語意校正" switch is kept (docs/spec/semantic-rerank.md §8.2): `nil` means never chosen, which is on
@@ -893,6 +901,9 @@ public final class Shell {
     /// setting only in the settings window, where clicking is inferred (not measured) to commit the composition and hide the
     /// panel, that is reachable through the API and the tests but not observable from the window as shipped.
     public private(set) var candidateVertical = false
+    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1, default off): sent to every engine `build()` makes and on every change.
+    /// A candidate window already open keeps the range it opened with, so a change reaches the next window.
+    public private(set) var candidateForward = false
     private let rerankStore: RerankStore
     /// docs/spec/semantic-rerank.md §8.2: whether the core makes rerank jobs (default on since S7h: on, with a
     /// break rate <= 0.5%); sent to every engine `build()` makes and on every change.
@@ -1023,12 +1034,17 @@ public final class Shell {
     var englishEnabled: Bool { mode == .standard }
     /// docs/spec/english-mixed.md §17: raw-key display needs the shadow record (standard layout, English mixing on, abbreviation off).
     var englishRawPreeditEnabled: Bool { englishEnabled && englishOn && !abbreviationOn }
+    /// The four fuzzy sound-pair checkboxes: disabled in Pinyin, which has built-in tolerant fuzzy matching (`effective_fuzzy_for` == 0).
+    var fuzzySoundEnabled: Bool { mode != .pinyin }
+    /// 從游標右側選字 changes Zhuyin composition only (`standard` / `eten`); Flypy and Pinyin keep their own candidate rows,
+    /// so the toggle is greyed there (the value is kept; docs/spec/keys-and-composition.md §6.1).
+    var candidateForwardEnabled: Bool { mode != .flypy && mode != .pinyin }
     /// The adjacent-key checkbox of 模糊輸入: the core's neighbour table is the standard layout's keyboard, so bit 4 does nothing
-    /// in the Eten or Flypy layout and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
+    /// in Eten, Flypy, or Pinyin and the checkbox is greyed there (the value is kept; docs/spec/decoder.md §6.1).
     var fuzzyAdjacentEnabled: Bool { mode == .standard }
     /// The one-symbol typo checkbox and abbreviation composer only apply to Zhuyin layouts (`standard` / `eten`).
-    var fuzzyOneSymEnabled: Bool { mode != .flypy }
-    var abbreviationEnabled: Bool { mode != .flypy && predictionOn }
+    var fuzzyOneSymEnabled: Bool { mode != .flypy && mode != .pinyin }
+    var abbreviationEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
     /// The 重打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
     var englishOverwriteEnabled: Bool { englishEnabled && englishOn }
     /// The 依按鍵順序判斷英文 choice is greyed on the same condition as the overwrite choice.
@@ -1253,6 +1269,7 @@ public final class Shell {
         glassTint = glassTintStore.glassTint ?? 0
         self.candidateOrientationStore = candidateOrientationStore
         candidateVertical = candidateOrientationStore.candidateVertical ?? false
+        candidateForward = candidateOrientationStore.candidateForward ?? false
         self.rerankStore = rerankStore
         rerankOn = rerankStore.rerank ?? true
         rerankLevel = rerankStore.rerankLevel.flatMap(RerankLevel.init(rawValue:)) ?? .standard
@@ -1353,6 +1370,10 @@ public final class Shell {
 
     func applyCandidateVertical(_ on: Bool) {
         if let o = owner { o.applyCandidateVertical(on) } else { dropOnFailure(setCandidateVertical(on)) }
+    }
+
+    func applyCandidateForward(_ on: Bool) {
+        if let o = owner { o.applyCandidateForward(on) } else { dropOnFailure(setCandidateForward(on)) }
     }
 
     func applyPunctLayout(_ layout: PunctLayout) {
@@ -1559,6 +1580,14 @@ public final class Shell {
         return engine?.setCandidateVertical(on)
     }
 
+    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1): nothing shown changes, an open window keeps its range.
+    func setCandidateForward(_ on: Bool) -> CoreResult? {
+        candidateForward = on
+        candidateOrientationStore.candidateForward = on
+        defer { changed() }
+        return engine?.setCandidateForward(on)
+    }
+
     /// The settings window's 標點排列 (docs/spec/keys-and-composition.md §8.1): stored, and sent to the engine, whose next key reads it. Nothing shown
     /// changes, so the snapshot is not applied.
     func setPunctLayout(_ layout: PunctLayout) -> CoreResult? {
@@ -1669,7 +1698,7 @@ public final class Shell {
     func waitForRerank(session: Session) {
         func mine(_ s: Session?, _ e: CoreEngine?) -> Bool { s === session && e != nil && e === engine }
         func relevant() -> Bool {
-            rerankOn && composing && (mode == .flypy ? (candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0) : candidateSelected < 0)
+            rerankOn && composing && ((mode == .flypy || mode == .pinyin) ? (candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0) : candidateSelected < 0)
                 && (rerankRunning.map { mine($0.session, $0.engine) } ?? false || rerankPending.map { mine($0.session, $0.engine) } ?? false)
         }
 #if SHANJIE_TIMING
@@ -1965,6 +1994,10 @@ public final class Shell {
         if case .failed(let c) = e.setCandidateVertical(candidateVertical) {
             Log.shell.error("shanjie_engine_set_candidate_vertical failed, code \(c)")
         }
+        // And the candidate range of Space and Down (docs/spec/keys-and-composition.md §6.1).
+        if case .failed(let c) = e.setCandidateForward(candidateForward) {
+            Log.shell.error("shanjie_engine_set_candidate_forward failed, code \(c)")
+        }
         // And the punctuation layout (docs/spec/keys-and-composition.md §8.1), every time: the core's default is Apple Zhuyin's.
         if case .failed(let c) = e.setPunctLayout(punctLayout.code) {
             Log.shell.error("shanjie_engine_set_punct_layout failed, code \(c)")
@@ -2253,8 +2286,8 @@ public final class Session {
             return false
         }
         // docs/spec/keys-and-composition.md §7.3: after claim/applyProfile/syncAscii (a profile change would stale the job), right before
-        // the commit key (unmodified Space in Flypy, Enter otherwise) reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
-        if shell.mode == .flypy ? (key.kind == KeyMap.space && key.modifiers == 0) : (key.kind == KeyMap.enter) {
+        // the commit key (unmodified Space in Flypy/Pinyin, Enter otherwise) reaches the core, the shown composition catches up with the rerank that is running for it, within the limit.
+        if (shell.mode == .flypy || shell.mode == .pinyin) ? (key.kind == KeyMap.space && key.modifiers == 0) : (key.kind == KeyMap.enter) {
             shell.waitForRerank(session: self)
         }
         return send(key)
@@ -2579,6 +2612,11 @@ public final class Session {
         case .failed(let c)?: _ = fail(c)
         default: break
         }
+    }
+
+    /// 從游標右側選字: nothing shown changes (an open window keeps its range), so only a failure is handled.
+    func applyCandidateForward(_ on: Bool) {
+        if case .failed(let c)? = shell.setCandidateForward(on) { _ = fail(c) }
     }
 
     /// 標點排列: nothing shown changes, so only a failure is handled.

@@ -242,6 +242,7 @@ pub unsafe extern "C" fn shanjie_engine_new_packs(
             0 => Layout::Standard,
             1 => Layout::Eten,
             2 => Layout::Flypy,
+            3 => Layout::Pinyin,
             _ => return SHANJIE_ERR_INVALID,
         };
         if packs & !PACK_ALL != 0 {
@@ -319,6 +320,7 @@ pub unsafe extern "C" fn shanjie_engine_new_shared(
             0 => Layout::Standard,
             1 => Layout::Eten,
             2 => Layout::Flypy,
+            3 => Layout::Pinyin,
             _ => return SHANJIE_ERR_INVALID,
         };
         if packs & !PACK_ALL != 0 {
@@ -476,8 +478,9 @@ pub unsafe extern "C" fn shanjie_engine_reset(
 
 /// S2c. Loads the bigram model at `path` (with `classes.sjc` beside it, and a `kn.sjkn` Kneser-Ney side file if one
 /// exists there: a broken or mismatching one fails the load with code 3, a valid one changes the scoring; the app
-/// ships one since model-v6; likewise the two optional trigram tables beside it, `trigram.sjt3` (the formal profile's) and `trigram-chat.sjt3` (the chat
-/// profile's), each a failure with code 3 when broken, both shipped by the app), reading `data_dir/overlay-add.tsv`, `names-add.tsv`, `demote.tsv`, `variant-order.tsv` and `std-exempt.tsv` (the reading term, docs/spec/decoder.md §5) again; any of them missing is code 3 (`rerank-protect.tsv` and the optional `word-boost.tsv`, docs/spec/decoder.md §4.8, are read at engine creation only, docs/spec/lexicon-and-packs.md §2.12). Does not
+/// ships one since model-v6; likewise the active profile's optional trigram table beside it (`trigram-chat.sjt3`
+/// for chat, `trigram.sjt3` for formal, TRIGRAM-SLIM-2A), failing the load with code 3 when broken, while the
+/// inactive profile's table is deferred until `shanjie_engine_set_profile` switches to it), reading `data_dir/overlay-add.tsv`, `names-add.tsv`, `demote.tsv`, `variant-order.tsv` and `std-exempt.tsv` (the reading term, docs/spec/decoder.md §5) again; any of them missing is code 3 (`rerank-protect.tsv` and the optional `word-boost.tsv`, docs/spec/decoder.md §4.8, are read at engine creation only, docs/spec/lexicon-and-packs.md §2.12). Does not
 /// recompute the composition display. Any failure leaves the previous LM state (none or the old model).
 /// The `.sjlm` model, `classes.sjc`, `kn.sjkn` and the trigram tables are all mapped read-only (no in-place truncation or rewrite while loaded; replace by rename).
 ///
@@ -508,8 +511,10 @@ pub unsafe extern "C" fn shanjie_engine_load_lm(engine: *mut ShanjieEngine, path
     rc
 }
 
-/// S2c. Profile 0 chat, 1 formal; recomputes the composition and returns its snapshot (`handled = 1`,
-/// empty commit). Out-of-range profile changes nothing.
+/// S2c / TRIGRAM-SLIM-2A. Profile 0 chat, 1 formal; lazily maps and validates the target profile's trigram
+/// table if deferred, recomputes the composition and returns its snapshot (`handled = 1`, empty commit).
+/// Out-of-range profile returns 2 (state unchanged); lazy trigram load failure returns 3 (`SHANJIE_ERR_LOAD`,
+/// `*out = NULL`, previous profile and composition kept without discarding the engine).
 ///
 /// # Safety
 /// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
@@ -534,7 +539,8 @@ pub unsafe extern "C" fn shanjie_engine_set_profile(
                 // SAFETY: `out` checked non-NULL above.
                 unsafe { emit(o, out) }
             }
-            Err(_) => SHANJIE_ERR_INTERNAL,
+            Err(EngineError::LoadFailed) => SHANJIE_ERR_LOAD,
+            Err(EngineError::Internal) => SHANJIE_ERR_INTERNAL,
         }
     });
     if rc == SHANJIE_ERR_INTERNAL {
@@ -730,6 +736,40 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_vertical(
         // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
         let e = unsafe { &mut (*engine).0 };
         match e.set_candidate_vertical(enabled == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §6.1: under key scheme 0, Space and Down take rule 15d's candidate range (default 0).
+/// A window already open keeps its range; the snapshot equals the output before the call. Any other value changes nothing and returns 2.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_candidate_forward(
+    engine: *mut ShanjieEngine,
+    enabled: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if enabled > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_candidate_forward(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
             Ok(o) => unsafe { emit(o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
@@ -2200,7 +2240,10 @@ mod tests {
         assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 0, ptr::null_mut()) } == 1, "new out NULL");
         assert!(unsafe { shanjie_engine_new(ptr::null(), 0, &mut e) } == 1 && e.is_null(), "new dir NULL");
         e = sentinel();
-        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 3, &mut e) } == 2 && e.is_null(), "new layout");
+        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 3, &mut e) } == 0 && !e.is_null(), "new layout pinyin");
+        unsafe { shanjie_engine_free(e) };
+        e = sentinel();
+        assert!(unsafe { shanjie_engine_new(dir_c.as_ptr(), 4, &mut e) } == 2 && e.is_null(), "new layout");
         e = sentinel();
         assert!(unsafe { shanjie_engine_new(bad_utf8.as_ptr(), 0, &mut e) } == 2 && e.is_null(), "new non-UTF-8");
         e = sentinel();
@@ -2493,6 +2536,18 @@ mod tests {
         for v in [2, u32::MAX] {
             o = sentinel();
             assert!(unsafe { shanjie_engine_set_candidate_vertical(e, v, &mut o) } == 2 && o.is_null(), "out of range");
+        }
+        // set_candidate_forward has the same codes; its effect is core/tests/engine_candidate_forward.rs's. Back to 0 before the checks below.
+        assert!(unsafe { shanjie_engine_set_candidate_forward(e, 1, ptr::null_mut()) } == 1, "forward: out NULL");
+        assert!(unsafe { shanjie_engine_set_candidate_forward(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "forward: engine NULL");
+        for v in [2, u32::MAX] {
+            o = sentinel();
+            assert!(unsafe { shanjie_engine_set_candidate_forward(e, v, &mut o) } == 2 && o.is_null(), "forward: out of range");
+        }
+        for v in [1, 0] {
+            assert!(unsafe { shanjie_engine_set_candidate_forward(e, v, &mut o) } == 0 && !o.is_null(), "forward: set");
+            assert!(unsafe { (*o).handled == 1 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
+            unsafe { shanjie_output_free(o) };
         }
         // The failed calls changed nothing: the window still opens horizontal.
         for c in ['s', 'u', '3'] {
@@ -2801,7 +2856,7 @@ mod tests {
             let c = CString::new(spare.join("tiny.sjlm").to_str().unwrap()).unwrap();
             (spare, c)
         };
-        for (name, other) in [("trigram.sjt3", "trigram-chat.sjt3"), ("trigram-chat.sjt3", "trigram.sjt3")] {
+        for (name, other, is_formal) in [("trigram-chat.sjt3", "trigram.sjt3", false), ("trigram.sjt3", "trigram-chat.sjt3", true)] {
             let (file, other_file) = (dir.join(name), dir.join(other));
             std::fs::write(&other_file, &good).unwrap();
             std::fs::write(&file, &good).unwrap();
@@ -2828,15 +2883,39 @@ mod tests {
                         std::os::unix::fs::symlink(dir.join("missing.sjt3"), &file).unwrap();
                     }
                 }
-                assert!(load(e) == 3, "{name}: {what} must fail the load");
-                assert!(profile(e, 1).3 == "心", "{name}: {what}: the loaded model is kept (formal reads 心, no model reads 鑫)");
-                assert!(profile(e, 0).0 == 0);
-                let fresh = new_engine(&dir, 0);
-                assert!(load(fresh) == 3 && type_xin(fresh) == "鑫" && profile(fresh, 1).3 == "鑫", "{name}: {what}: a fresh engine ends with no LM");
-                unsafe { shanjie_engine_free(fresh) };
+                if !is_formal {
+                    // Active profile (chat, default 0): load_lm itself fails with code 3 and keeps the previous model.
+                    assert!(load(e) == 3, "{name}: {what} must fail the load");
+                    assert!(profile(e, 1).3 == "心", "{name}: {what}: the loaded model is kept (formal reads 心, no model reads 鑫)");
+                    assert!(profile(e, 0).0 == 0);
+                    let fresh = new_engine(&dir, 0);
+                    assert!(load(fresh) == 3 && type_xin(fresh) == "鑫" && profile(fresh, 1).3 == "鑫", "{name}: {what}: a fresh engine ends with no LM");
+                    unsafe { shanjie_engine_free(fresh) };
+                } else {
+                    // Inactive profile (formal, 1) under TRIGRAM-SLIM-2A (A0a):
+                    // (a) default-chat fresh engine loads cleanly (formal is deferred), then set_profile(1) returns 3
+                    //     and keeps chat composition intact without discarding the engine;
+                    let fresh = new_engine(&dir, 0);
+                    assert!(load(fresh) == 0, "{name}: {what}: deferred formal does not fail chat load_lm");
+                    assert!(type_xin(fresh) == "鑫", "{name}: {what}: chat decodes cleanly");
+                    let (rc_f, out_null, _, _, _) = profile(fresh, 1);
+                    assert!(rc_f == 3 && out_null, "{name}: {what}: set_profile(1) must return 3 with NULL out");
+                    // Composition and chat profile stay intact (engine was NOT discarded).
+                    let (rc_back, _, _, pre_back, _) = profile(fresh, 0);
+                    assert!(rc_back == 0 && pre_back == "鑫", "{name}: {what}: composition preserved after code 3");
+                    unsafe { shanjie_engine_free(fresh) };
+                    // (b) if formal was selected BEFORE load_lm, load_lm itself fails with 3.
+                    let formal_first = new_engine(&dir, 0);
+                    assert!(profile(formal_first, 1).0 == 0);
+                    assert!(load(formal_first) == 3, "{name}: {what}: active formal fails load_lm with 3");
+                    unsafe { shanjie_engine_free(formal_first) };
+                }
             }
             std::fs::remove_file(&file).unwrap();
-            assert!(load(e) == 0, "{name}: a missing table is only that profile off");
+            let missing_ok = new_engine(&dir, 0);
+            assert!(load(missing_ok) == 0, "{name}: a missing table is only that profile off");
+            assert!(profile(missing_ok, 1).0 == 0, "{name}: switching to a profile with missing table succeeds");
+            unsafe { shanjie_engine_free(missing_ok) };
             unsafe { shanjie_engine_free(e) };
         }
         #[cfg(windows)]
@@ -3991,7 +4070,7 @@ mod tests {
         assert!(call(ptr::null(), 0, pk.as_ptr(), 1) == (1, ptr::null_mut()), "shared NULL");
         assert!(call(sh, 0, ptr::null(), 1) == (1, ptr::null_mut()), "packs_dir NULL with a mask");
         assert!(unsafe { shanjie_engine_new_shared(sh, 0, pk.as_ptr(), 1, ptr::null_mut()) } == 1, "out NULL");
-        assert!(call(sh, 3, pk.as_ptr(), 1) == (2, ptr::null_mut()), "layout 3");
+        assert!(call(sh, 4, pk.as_ptr(), 1) == (2, ptr::null_mut()), "layout 4");
         assert!(call(sh, 0, pk.as_ptr(), 128) == (2, ptr::null_mut()), "an unknown mask bit (the first one above the legal pack's 64)");
         assert!(call(sh, 0, pk.as_ptr(), PACK_ALL | 128) == (2, ptr::null_mut()), "an unknown mask bit beside the known ones");
         let bad_utf8 = CString::new(vec![0xffu8, 0xfe]).unwrap();

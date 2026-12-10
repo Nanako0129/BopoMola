@@ -79,6 +79,10 @@
   - **功能邊界**：僅套用 `FUZZY_SOUND`（位元 `0..=3` 四對模糊音），自動忽略 `FUZZY_ADJACENT`（bit 4）與 `FUZZY_ONE_SYM`（bit 5）；中英混打、數字層、可省略韻母與 `set_ascii` 在 `Layout::Flypy` 不生效。
 - 驗證：`core/src/flypy.rs` 單元測試（7 項，含零聲母相容別名、長讀音索引與前綴剪枝），`core/tests/engine_flypy.rs`（14 項，涵蓋基本組字與空白送出、部分前綴確認與 Backspace 退回、`Enter`／`Shift+Enter` 原鍵送出無學習、空區直通／`1`–`9`（含水平展開列）／`-`／`=` 分頁、兩套按鍵習慣標點＋`half_punct`、`Esc`／殘鍵／不可解尾段／重置模式、`FUZZY_SOUND`（含同詞最佳讀音）＋學習暫停清除／新詞／遺忘、設定重算保留已開候選選取，以及零聲母相容別名），`core/src/lm.rs` 與 `core/src/engine.rs` 單元測試（無聲調解碼、`FINE_SEP` 句首單字學習、模糊音序決定性、`demote` 重排門檻、兩階段 SINIT 重排與重排候選同步），以及 `core/src/ffi.rs`（`flypy_through_the_c_abi`、`error_codes_and_null_frees`）與 `core/tests/c/abi_smoke.c`。
 
+### 2.4 漢語拼音（Pinyin，`layout = 3`）
+
+- 透過 `Layout::Pinyin`（C ABI `layout = 3`）提供無聲調連續漢語拼音前端（`core/src/pattern.rs`、`core/src/pinyin/`、`core/src/engine/pinyin_mode.rs`，改作自 Alston Hsiao `alstonhsiao/BopoMola-pinyin`，Apache-2.0），支援整句連打、簡拼、內建容錯、未完成尾音節、`'` 音節分隔與非同步 TinyLM 語意重排，並與 `Layout::Flypy` 共用 Mac／微軟雙套標點與 Windows IMM32 `may_eat` 規則；完整規格見 `docs/spec/pinyin.md`。
+
 ## 3. 拼音節
 
 ### 3.1 未完成音節
@@ -163,7 +167,7 @@
 | 12b | 有未完成音節 | Shift+Enter | 照規則 12a 送出，然後直通這個鍵（`handled` 0，App 收到換行） |
 | 13 | 有未完成音節 | 其他鍵（方向鍵、Home、End、Delete、Tab 等） | 已處理，不動作，預測列保留。例外：Shift＋英文字母開英文段（`docs/spec/english-mixed.md`）；恰好一個未完成單位、這個鍵之前顯示著未進入的預測列、按的是 ↓ 時，開候選窗，清單只有預測列的項目；預測列是空的時 ↓ 忽略 |
 | 14 | 沒有未完成音節 | 注音鍵 | 開始新的未完成音節 |
-| 15 | 組字區有字 | 空白鍵、↓ | 開啟候選（§6.1）。這個鍵之前顯示著未進入的預測列時，清單先放預測列的項目，再接詞庫清單（`docs/spec/prediction.md`）。游標左邊緊接標點時開標點候選（§8.3）；緊接英文 token 時開寫法清單（`docs/spec/english-mixed.md`）。游標在尾端、前面是英文 token 加幾個音節，而且中英混合詞表有這個詞時，清單第一項是那個混合詞，這個窗不帶預測列的項目（`docs/spec/english-mixed.md` §5.7）。可列的音節長度為 0 時「已處理、忽略」 |
+| 15 | 組字區有字 | 空白鍵、↓ | 開啟候選（§6.1；開了「從游標右側選字」時改開規則 `15d` 的窗，見 §6.1）。這個鍵之前顯示著未進入的預測列時，清單先放預測列的項目，再接詞庫清單（`docs/spec/prediction.md`）。游標左邊緊接標點時開標點候選（§8.3）；緊接英文 token 時開寫法清單（`docs/spec/english-mixed.md`）。游標在尾端、前面是英文 token 加幾個音節，而且中英混合詞表有這個詞時，清單第一項是那個混合詞，這個窗不帶預測列的項目（`docs/spec/english-mixed.md` §5.7）。可列的音節長度為 0 時「已處理、忽略」 |
 | 16 | 組字區有字 | 聲調鍵（空白鍵以外）、↑ | 已處理，忽略 |
 | 16a | 沒有未完成音節、沒有開著的窗，游標緊接在英文 token 或空白單位後面（中英混打開著） | 空白鍵 | 取代規則 15：在游標處插入一個半形空白單位（`docs/spec/english-mixed.md`） |
 | 17 | 組字區有字 | ←→、Home、End | 游標在單位之間移動；已在邊界時不動 |
@@ -309,6 +313,7 @@
 ### 6.1 候選範圍與排序
 
 - 設 a 為游標位置。在 `key_scheme == 0` 下，可用來列候選的音節是游標左邊連續、不含標點的那一段（`avail`）；a 為 0 時改用游標右邊、從位置 0 開始連續不含標點的那一段。長度為 0（游標左邊緊鄰標點，或 a 為 0 而第一個單位是標點）時，空白鍵與 ↓ 是「已處理、忽略」，標點另有候選（§8.3）。（在 `key_scheme == 1` 下，S2 `↓` 改依 §4.1.1 規則 `15d` 取 `start = a`〔`a < N` 句首／句中往右連續非標點段〕或 `start = N − 1`〔`a == N` 句尾末字〕，規則 `16u` 第 3 次 `↑` 則取 `[a − 1, a)` 單字清單；`key_scheme == 0` 不變。）
+- **從游標右側選字**（`set_candidate_forward`，C ABI `shanjie_engine_set_candidate_forward`，預設 0）：核心設定，語意不分平台。開著時，`key_scheme == 0` 的規則 15（空白鍵、↓，沒有未完成音節）改開規則 `15d` 的那個窗：範圍與清單（`start = a` 或 `N − 1`、不帶被動預測列、句尾保留中英混合詞與數字替代項）、目前顯示的項目置首並選取（`shown_first`）、選字後游標移到所選範圍的結尾，全部和 `key_scheme == 1` 的 `↓` 相同，用同一段程式。只換範圍，不換按鍵習慣：窗內的按鍵仍照 `key_scheme == 0` 的規則 3–8（例如空白鍵翻頁、`Shift+,` 關窗插入標點），空白鍵也照舊開窗、不插入空白；有未完成音節時的 ↓（列預測列）與空白鍵（一聲）不變；作用詞範圍（`active_span_utf16_*`）在沒有開窗時照舊是游標左邊的詞，和 `key_scheme == 1` 相同。開著的窗保留開窗時的範圍，切換設定的快照等於呼叫前的輸出。`key_scheme == 1` 下本來就是這個範圍，這個設定沒有作用；小鶴雙拼與漢語拼音排列各有自己的候選列（`docs/spec/pinyin.md`），`key_scheme == 1` 的 `15d` 也不作用在那裡，這個設定同樣沒有作用。例：`他很｜喜歡` 列「喜歡」「喜」…，`他很喜歡｜` 只列最後一字「歡」…（關著時兩者都列游標左邊的「他很」與「很喜歡」等）。macOS 的設定見 `docs/spec/macos-shell.md` §9.3；Windows 與 Linux 目前沒有接（Windows 預設的按鍵習慣 1 已是這個範圍；Linux 預設按鍵習慣 0，要用時另接）。驗證：`core/tests/engine_candidate_forward.rs`（每個游標位置、橫排與直排、空白鍵與 ↓ 都和 `key_scheme == 1` 的 ↓ 逐欄位相同，選字後的游標與下一個窗也相同；關閉時與預設逐輸出相同；未完成音節、窗內按鍵、開窗中切換、`key_scheme == 1` 不受影響）；`core/tests/engine_flypy.rs` 的 `candidate_forward_does_not_change_flypy_mode` 與 `core/tests/pinyin_compose.rs` 的 `candidate_forward_does_not_change_pinyin_mode`（小鶴雙拼與拼音模式開關前後逐輸出相同）。
 - `key_scheme == 0` 列出讀音等於 `音節[a−L..a]`（a 為 0 時是 `音節[0..L]`）的所有詞（`key_scheme == 1` 依規則 `15d` 列出 `音節[start..start + L]`，或規則 `16u` 第 3 次 `↑` 之 `[a−1, a)`），L 從 `min(max(詞庫最長讀音, 4), 可用長度)` 遞減到 1；同一個 L 內：選字記憶裡這個讀音的新詞先列（權重由高到低），再照詞庫順序（分數由高到低）；同一個字串只出現第一次。
 - 開窗的鍵之前顯示著未進入的預測列時（`key_scheme == 0` 及 `key_scheme == 1` 的 S1 未完成音節），清單最前面是預測列的項目，詞庫清單接在後面並去掉預測列已有的詞（`docs/spec/prediction.md` §5；`key_scheme == 1` 的 S2 `↓` 與規則 `16u` 第 3 次 `↑` 不夾帶被動預測列項目）。
 - 異體寫法：詞庫載入時已把少用寫法的分數壓到常用寫法之下，所以清單裡常用寫法在前；預測列帶進窗之後少用寫法在前時，再把少用寫法移到常用寫法的緊後面（少用寫法帶學習權重時不移）。不受任何設定影響（`docs/spec/decoder.md`）。
@@ -459,7 +464,7 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
   - 生效條件（`half_punct_of`）：`key_scheme == 0`（Mac）、`half_punct_mask != 0`、非 `ascii`、沒有 Option／Control／Command／Caps Lock、且該鍵在目前排列不是注音鍵也不是聲調鍵；與 `english`、`abbr`、LM 是否載入無關。命中時走規則 2 插入 `_punct_<ascii>` 固定單位並標記 `from_half_punct = true`，開著的 `drun`／`run` 先照既有邊界吐出再重送；規則 1o（Option／Option+Shift）排在更前且不查此遮罩，仍出全形。`key_scheme == 1`（微軟注音）下改由規則 2m 統一輸出半形 ASCII，不經 `half_punct_of`。
   - 27 位元對應（共 21 個 `Shift+` 鍵與 6 個不按 Shift 非注音鍵；標 `*` 者為 `HALF_PUNCT_DEFAULT_MASK` 預設勾選的 14 鍵）：
     - **bits `0..20`（`Shift+` 鍵，修飾鍵恰為 `MOD_SHIFT`）**：`0` `` Shift+` ``→`~`\*、`1` `Shift+1`→`!`\*、`2` `Shift+2`→`@`\*、`3` `Shift+3`→`#`\*、`4` `Shift+4`→`$`\*、`5` `Shift+5`→`%`\*、`6` `Shift+6`→`^`\*、`7` `Shift+7`→`&`\*、`8` `Shift+8`→`*`\*、`9` `Shift+9`→`(`、`10` `Shift+0`→`)`、`11` `Shift+-`→`_`\*、`12` `Shift+=`→`+`\*、`13` `Shift+[`→`{`、`14` `Shift+]`→`}`、`15` `Shift+\`→`|`\*、`16` `Shift+;`→`:`、`17` `Shift+'`→`"`、`18` `Shift+,`→`<`、`19` `Shift+.`→`>`、`20` `Shift+/`→`?`。
-    - **bits `21..26`（單按非注音鍵，無修飾鍵）**：`21` `` ` ``→`` ` ``\*、`22` `=`→`=`\*（倚天排列為注音 `ㄦ`、小鶴雙拼組字中為向後翻頁鍵且空區直通，均維持原用途不覆寫）、`23` `[`→`[`、`24` `]`→`]`、`25` `\`→`\`、`26` `'`→`'`（倚天排列為注音 `ㄘ`，維持注音不覆寫）。
+    - **bits `21..26`（單按非注音鍵，無修飾鍵）**：`21` `` ` ``→`` ` ``\*、`22` `=`→`=`\*（倚天排列為注音 `ㄦ`、小鶴雙拼與漢語拼音組字中為向後翻頁鍵且空區直通，均維持原用途不覆寫）、`23` `[`→`[`、`24` `]`→`]`、`25` `\`→`\`、`26` `'`→`'`（倚天排列為注音 `ㄘ`，漢語拼音組字中為音節分隔符，均維持原用途不覆寫）。
   - macOS 殼偏好鍵：`halfPunct`（Bool，預設 `false`）與 `halfPunctMask`（`Int`/`UInt32`，預設 `0x006099FF`，讀取時與 `0x07FFFFFF` 做位元 AND）；總開關關著時送 `0` 給核心並保留 `halfPunctMask`。殼每次 `build()` 與背景詞包重建皆重送（`docs/spec/macos-shell.md` §2.1）。
   - 驗證：`core/tests/engine_half_punct.rs`、`core/src/ffi.rs`、`core/tests/c/abi_smoke.c`（`run_half_punct`）、`macos/Tests/ShanjieKitTests/HalfPunctShellTests.swift`。
 - 表照蘋果內建繁體注音（`com.apple.inputmethod.TCIM.Zhuyin`）用只對自己視窗送鍵的探測程式實測，沒有複製蘋果的任何資料檔。

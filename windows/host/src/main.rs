@@ -49,7 +49,7 @@ mod token;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod update_sched;
 
-// The text service's key predicate, built into the test binary only: `may_eat_flypy_matches_core_without_lm` (all platforms) and `window_keys_match_the_core` (Windows) check it against the real core.
+// The text service's key predicate, built into the test binary only: `may_eat_flypy_matches_core_without_lm`, `may_eat_pinyin_matches_core` (all platforms), and `window_keys_match_the_core` (Windows) check it against the real core.
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../tip/src/keys.rs"]

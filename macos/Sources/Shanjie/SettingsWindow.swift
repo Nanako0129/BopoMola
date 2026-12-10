@@ -347,6 +347,7 @@ struct SettingsPageForm: View {
                         Text("標準").tag(InputMode.standard)
                         Text("倚天").tag(InputMode.eten)
                         Text("小鶴雙拼").tag(InputMode.flypy)
+                        Text("漢語拼音").tag(InputMode.pinyin)
                     }
                     // docs/spec/keys-and-composition.md §8.1: a native Picker; the next key follows it.
                     Picker(MenuEntry.Text.punctLayout, selection: Binding(get: { model.punctLayout }, set: { model.setPunctLayout($0) })) {
@@ -425,6 +426,13 @@ struct SettingsPageForm: View {
                 }
             case .candidates:
                 Section("選字") {
+                    // docs/spec/keys-and-composition.md §6.1: the range of Space and Down; an open window keeps its own. Greyed in pinyin mode.
+                    Group {
+                        Toggle(SettingsModel.candidateForwardTitle, isOn: Binding(get: { model.candidateForward }, set: { model.setCandidateForward($0) }))
+                        Text(SettingsModel.candidateForwardNote)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .disabled(!model.candidateForwardEnabled)
                     Toggle(MenuEntry.Text.prediction, isOn: Binding(get: { model.prediction }, set: { model.setPrediction($0) }))
                     // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off; not in the menu.
                     Toggle(MenuEntry.Text.browserFirstSyllable,
@@ -518,6 +526,7 @@ struct SettingsPageForm: View {
                 Section("模糊輸入") {
                     ForEach(0..<Self.fuzzyPairs.count, id: \.self) { bit in
                         Toggle(Self.fuzzyPairs[bit], isOn: Binding(get: { model.fuzzyFlags >> UInt32(bit) & 1 == 1 }, set: { model.setFuzzy(bit: bit, $0) }))
+                            .disabled(!model.fuzzySoundEnabled)
                     }
                     Toggle("鄰鍵打錯", isOn: Binding(get: { model.fuzzyFlags >> 4 & 1 == 1 }, set: { model.setFuzzy(bit: 4, $0) }))
                         .disabled(!model.fuzzyAdjacentEnabled)

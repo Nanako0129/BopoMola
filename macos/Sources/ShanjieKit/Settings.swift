@@ -97,6 +97,8 @@ public final class SettingsModel: ObservableObject {
     /// `shanjie_engine_set_fuzzy`. `fuzzyAdjacentEnabled` is false in the Eten layout, which greys the adjacent-key checkbox (the
     /// value is kept).
     @Published public private(set) var fuzzyFlags: UInt32 = 0
+    @Published public private(set) var fuzzySoundEnabled = true
+    @Published public private(set) var candidateForwardEnabled = true
     @Published public private(set) var fuzzyAdjacentEnabled = true
     @Published public private(set) var fuzzyOneSymEnabled = true
     @Published public private(set) var abbreviationEnabled = true
@@ -158,6 +160,10 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var glassTint = 0.0
     /// The 候選窗方向 control (docs/spec/macos-shell.md §8.6.1): true is 直排.
     @Published public private(set) var candidateVertical = false
+    /// 從游標右側選字 (docs/spec/keys-and-composition.md §6.1).
+    @Published public private(set) var candidateForward = false
+    public static let candidateForwardTitle = "從游標右側選字"
+    public static let candidateForwardNote = "按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選（同 Windows 版微軟注音按鍵習慣的 ↓）；游標在句尾時選最後一個字。例如「你｜好」會選「好」。"
     /// The 切換方式 picker (docs/spec/macos-shell.md §9.3).
     @Published public private(set) var profileMode = ProfileMode.auto
     /// The 個別設定的 App list, ordered by bundle ID. Names and icons are looked up in the app target, which orders by name;
@@ -205,6 +211,8 @@ public final class SettingsModel: ObservableObject {
         englishRawPreedit = shell.englishRawPreeditOn
         englishRawPreeditEnabled = shell.englishRawPreeditEnabled
         fuzzyFlags = shell.fuzzyFlags
+        fuzzySoundEnabled = shell.fuzzySoundEnabled
+        candidateForwardEnabled = shell.candidateForwardEnabled
         fuzzyAdjacentEnabled = shell.fuzzyAdjacentEnabled
         fuzzyOneSymEnabled = shell.fuzzyOneSymEnabled
         abbreviationEnabled = shell.abbreviationEnabled
@@ -233,6 +241,7 @@ public final class SettingsModel: ObservableObject {
         halfPunctMask = shell.halfPunctMask
         glassTint = shell.glassTint
         candidateVertical = shell.candidateVertical
+        candidateForward = shell.candidateForward
         profileMode = shell.profileMode
         appProfiles = shell.appProfiles.keys.sorted().map { AppProfileRow(bundle: $0, chat: shell.appProfiles[$0] == Shell.chat) }
     }
@@ -305,9 +314,9 @@ public final class SettingsModel: ObservableObject {
         shell.applyHalfPunctMask(on ? (shell.halfPunctMask | bitMask) : (shell.halfPunctMask & ~bitMask))
     }
     public func resetHalfPunctMask() { shell.applyHalfPunctMask(CoreEngine.halfPunctDefaultMask) }
-    /// In Eten, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys; in Flypy, `=` (bit 22) pages candidates. Those checkboxes stay greyed while keeping their bits.
+    /// In Eten, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys; in Flypy and Pinyin, `=` (bit 22) pages candidates. Those checkboxes stay greyed while keeping their bits.
     public func isHalfPunctBitDisabled(_ bit: Int) -> Bool {
-        (layout == .eten && (bit == 22 || bit == 26)) || (layout == .flypy && bit == 22)
+        (layout == .eten && (bit == 22 || bit == 26)) || ((layout == .flypy || layout == .pinyin) && bit == 22)
     }
     public var showsHalfPunctEtenNote: Bool { layout == .eten }
     public var halfPunctLayoutNote: String? {
@@ -315,6 +324,7 @@ public final class SettingsModel: ObservableObject {
         case .standard: return nil
         case .eten: return MenuEntry.Text.halfPunctEtenNote
         case .flypy: return MenuEntry.Text.halfPunctFlypyNote
+        case .pinyin: return MenuEntry.Text.halfPunctPinyinNote
         }
     }
     public func setBackupExcluded(_ on: Bool) {
@@ -323,6 +333,7 @@ public final class SettingsModel: ObservableObject {
     }
     public func setGlassTint(_ v: Double) { shell.setGlassTint(v) }
     public func setCandidateVertical(_ on: Bool) { shell.applyCandidateVertical(on) }
+    public func setCandidateForward(_ on: Bool) { shell.applyCandidateForward(on) }
     public func setProfileMode(_ m: ProfileMode) { shell.setProfileMode(m) }
     public func removeAppProfile(_ bundle: String) { shell.removeAppProfile(bundle) }
     /// The same confirmation window as the menu's.

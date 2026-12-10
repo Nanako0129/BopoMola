@@ -3,7 +3,10 @@
 The remap tests use two tiny bigram models holding the same words under permuted ids; the scoring tests use the kn-tiny toy model and the committed
 tri-tiny table with hand values (the numbers core/tests/tri_tiny.rs and the lm.rs unit tests check on the Rust side); the golden test checks that
 eval/golden/tri-tiny/ is what tools/gen_tri_tiny.py writes now."""
+import contextlib
 import hashlib
+import io
+import json
 import math
 import os
 import struct
@@ -24,6 +27,7 @@ import gen_tri_tiny  # noqa: E402
 import ime  # noqa: E402
 import lm as L  # noqa: E402
 import trigram  # noqa: E402
+import vanguard_textmap  # noqa: E402
 
 WORDS = ["<s>", "</s>", "我", "去", "學校", "吃", "飯", "他", "說"]
 TRI = {("<s>", "<s>", "我"): 5, ("<s>", "我", "去"): 4, ("我", "去", "學校"): 3, ("我", "去", "吃"): 2, ("去", "吃", "飯"): 2,
@@ -326,6 +330,350 @@ class Golden(unittest.TestCase):
     def test_committed_files_are_what_the_generator_writes(self):
         for name, b in gen_tri_tiny.generate().items():
             self.assertEqual(open(os.path.join(gen_tri_tiny.OUT, name), "rb").read(), b, name)
+
+
+def _v2_layout(b):
+    _, V, _, _, C, E, flags, U, n_ov_tot, n_ov_deg, n_ov_cnt, n_hi_back, _ = struct.unpack_from("<8sId32s9I", b, 0)
+    dense_u = flags & 1
+    B = C // trigram.BLOCK_SIZE + 1
+    p = trigram.HEAD_V2
+    out = {"V": V, "C": C, "E": E, "flags": flags, "U": U, "B": B,
+           "n_ov_tot": n_ov_tot, "n_ov_deg": n_ov_deg, "n_ov_cnt": n_ov_cnt, "n_hi_back": n_hi_back}
+    if dense_u:
+        out["u_off"] = p; p += 4 * (V + 1)
+    else:
+        out["u_id"] = p; p += 4 * U
+        out["u_off"] = p; p += 4 * (U + 1)
+    out["v_u24"] = p; p += 3 * C
+    out["tot_low"] = p; p += C
+    out["tot_ov_idx"] = p; p += 4 * n_ov_tot
+    out["tot_ov_val"] = p; p += 8 * n_ov_tot
+    out["blk_starts"] = p; p += 4 * B
+    out["deg_low"] = p; p += C
+    out["deg_ov_idx"] = p; p += 4 * n_ov_deg
+    out["deg_ov_val"] = p; p += 4 * n_ov_deg
+    out["next_u24"] = p; p += 3 * E
+    out["cnt_low"] = p; p += E
+    out["cnt_ov_idx"] = p; p += 4 * n_ov_cnt
+    out["cnt_ov_val"] = p; p += 4 * n_ov_cnt
+    out["hi_idx"] = p; p += 4 * n_hi_back
+    out["hi_back"] = p; p += 8 * n_hi_back
+    assert p == len(b)
+    return out
+
+
+def _patch(b, offset, raw):
+    return b[:offset] + raw + b[offset + len(raw):]
+
+
+def _make_rich_sparse_dict():
+    V = 300
+    sha = hashlib.sha256(b"rich-sparse").digest()
+    keys = [1 * V + 0, 1 * V + 1, 2 * V + 0] + [3 * V + k for k in range(63)]
+    tots = [(1 << 40) + 1000, 500, 10] + [5] * 63
+    nxt, cnt, off = [], [], [0]
+    # ctx 0: deg=260 (>=255, >=16), entry 0 cnt=300 (>=255), entry 1 cnt=0, rest cnt=2
+    nxt.extend(range(260))
+    cnt.extend([300, 0] + [2] * 258)
+    off.append(len(nxt))
+    # ctx 1: deg=20 (>=16)
+    nxt.extend(range(20))
+    cnt.extend([1] * 20)
+    off.append(len(nxt))
+    # ctx 2: deg=0
+    off.append(len(nxt))
+    # ctxs 3..65: deg=1
+    for _ in range(63):
+        nxt.append(0)
+        cnt.append(2)
+        off.append(len(nxt))
+    return {"V": V, "D": trigram.D_TRI, "model_sha": sha, "key": keys, "tot": tots, "off": off, "nxt": nxt, "cnt": cnt}
+
+
+class Sjt30002Format(unittest.TestCase):
+    def test_empty_table_c0_e0(self):
+        sha = hashlib.sha256(b"empty").digest()
+        d = {"V": 8, "D": trigram.D_TRI, "model_sha": sha, "key": [], "tot": [], "off": [0], "nxt": [], "cnt": []}
+        b2 = trigram.write_tri(d, version=2)
+        self.assertEqual(b2[:8], trigram.MAGIC_V2)
+        self.assertEqual(len(b2), 88 + 4 + 4)
+        got = trigram.read_tri(b2)
+        self.assertEqual((got["version"], got["V"], got["C"], got["E"]), (2, 8, 0, 0))
+        self.assertEqual((len(got["key"]), len(got["off"]), len(got["nxt"])), (0, 1, 0))
+        tbl = trigram.TriTable(b2, sha)
+        self.assertEqual(tbl.find(0, 0), -1)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "empty.sjt3")
+            open(p, "wb").write(b2)
+            fast = vanguard_textmap.TriTableFast.load(p, 8, sha)
+            self.assertEqual((len(fast.key), len(fast.back)), (0, 0))
+
+    def test_sparse_dense_threshold_and_rich_edge_cases(self):
+        sha = hashlib.sha256(b"thresh").digest()
+        # V=10 -> 4*(10+1)=44. U=4 -> 8*4+4=36 (sparse); U=5 -> 8*5+4=44 (dense).
+        for U, want_flags in ((4, 0), (5, 1)):
+            keys = [u * 10 + 1 for u in range(0, 2 * U, 2)] if U == 5 else [u * 10 + 1 for u in range(U)]
+            d = {"V": 10, "D": trigram.D_TRI, "model_sha": sha, "key": keys, "tot": [5] * U,
+                 "off": list(range(U + 1)), "nxt": [2] * U, "cnt": [3] * U}
+            b2 = trigram.write_tri(d, version=2)
+            flags = struct.unpack_from("<I", b2, 60)[0]
+            self.assertEqual(flags, want_flags)
+            got = trigram.read_tri(b2)
+            self.assertTrue(np.array_equal(got["key"], np.array(keys, dtype=np.uint64)))
+
+        # Rich sparse: C=66 (B=2), deg=0, count=0, tot>2^32, deg>=255, cnt>=255, deg>=16 hi_back
+        rich = _make_rich_sparse_dict()
+        b1 = trigram.write_tri(rich, version=1)
+        b2 = trigram.write_tri(rich, version=2)
+        self.assertLess(len(b2), len(b1))
+        r1, r2 = trigram.read_tri(b1), trigram.read_tri(b2)
+        for k in ("V", "D", "model_sha", "C", "E"):
+            self.assertEqual(r1[k], r2[k])
+        for k in ("key", "tot", "off", "nxt", "cnt"):
+            self.assertTrue(np.array_equal(r1[k], r2[k]), k)
+        t1, t2 = trigram.TriTable(b1), trigram.TriTable(b2)
+        for idx in range(r2["C"]):
+            self.assertEqual(t1.back(idx), t2.back(idx))
+        self.assertEqual(t2.count(0, 1), 0)
+        self.assertEqual(t2.count(0, 0), 300)
+        self.assertEqual(t2.back(2), 1.0)
+
+    def test_v_2_pow_24_boundary(self):
+        V = 1 << 24
+        sha = hashlib.sha256(b"max-v").digest()
+        keys = [0, (V - 1) * V + (V - 1)]
+        d = {"V": V, "D": trigram.D_TRI, "model_sha": sha, "key": keys, "tot": [10, 20],
+             "off": [0, 1, 2], "nxt": [V - 1, V - 2], "cnt": [4, 7]}
+        b2 = trigram.write_tri(d, version=2)
+        got = trigram.read_tri(b2)
+        self.assertEqual(got["V"], V)
+        self.assertTrue(np.array_equal(got["key"], np.array(keys, dtype=np.uint64)))
+        self.assertTrue(np.array_equal(got["nxt"], np.array([V - 1, V - 2], dtype=np.uint32)))
+        tbl = trigram.TriTable(b2, sha)
+        self.assertEqual(tbl.find(V - 1, V - 1), 1)
+        self.assertEqual(tbl.count(1, V - 2), 7)
+
+        for bad_v in (0, V + 1):
+            bad = {**d, "V": bad_v, "key": [0], "tot": [1], "off": [0, 1], "nxt": [0], "cnt": [1]}
+            with self.assertRaises(ValueError):
+                trigram.write_tri(bad, version=2)
+
+
+class Sjt30002Corruption(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sparse = trigram.write_tri(_make_rich_sparse_dict(), version=2)
+        cls.sp = _v2_layout(cls.sparse)
+        # Dense fixture: V=6, U=4 (u in {0, 2, 3, 5}), 4*(6+1)=28 <= 8*4+4=36
+        sha = hashlib.sha256(b"dense").digest()
+        dense_d = {"V": 6, "D": trigram.D_TRI, "model_sha": sha,
+                   "key": [0 * 6 + 1, 0 * 6 + 2, 2 * 6 + 4, 3 * 6 + 0, 5 * 6 + 5],
+                   "tot": [5, 5, 5, 5, 5], "off": [0, 1, 2, 3, 4, 5], "nxt": [1, 2, 3, 4, 5], "cnt": [2] * 5}
+        cls.dense = trigram.write_tri(dense_d, version=2)
+        cls.dn = _v2_layout(cls.dense)
+        assert (cls.sp["flags"], cls.dn["flags"]) == (0, 1)
+
+    def _reject(self, b, msg):
+        with self.assertRaises(ValueError, msg=msg):
+            trigram.read_tri(b)
+
+    def test_header_invariants(self):
+        b = self.sparse
+        self._reject(b[:87], "truncated header")
+        self._reject(b"SJT30003" + b[8:], "bad magic")
+        self._reject(_patch(b, 8, struct.pack("<I", 0)), "V == 0")
+        self._reject(_patch(b, 8, struct.pack("<I", (1 << 24) + 1)), "V > 2^24")
+        for d in (0.5, -0.0, float("nan"), math.nextafter(0.75, 1.0)):
+            self._reject(_patch(b, 12, struct.pack("<d", d)), f"D={d}")
+        self._reject(_patch(b, 52, struct.pack("<I", 300 * 300 + 1)), "C > V*V")
+        self._reject(_patch(b, 60, struct.pack("<I", 2)), "unknown flag bit 1")
+        self._reject(_patch(b, 60, struct.pack("<I", 0x80000000)), "unknown flag bit 31")
+        self._reject(_patch(self.dense, 64, struct.pack("<I", self.dn["V"] - 1)), "dense U != V")
+        self._reject(_patch(b, 64, struct.pack("<I", 301)), "sparse U > V")
+        self._reject(_patch(b, 64, struct.pack("<I", 67)), "sparse U > C")
+        self._reject(_patch(b, 64, struct.pack("<I", 0)), "sparse C>0 with U==0")
+        empty = trigram.write_tri({"V": 4, "D": 0.75, "model_sha": b"\x00" * 32,
+                                   "key": [], "tot": [], "off": [0], "nxt": [], "cnt": []}, version=2)
+        self._reject(_patch(empty, 64, struct.pack("<I", 1)), "sparse C==0 with U!=0")
+        self._reject(_patch(b, 68, struct.pack("<I", self.sp["C"] + 1)), "n_ov_tot > C")
+        self._reject(_patch(b, 72, struct.pack("<I", self.sp["C"] + 1)), "n_ov_deg > C")
+        self._reject(_patch(b, 76, struct.pack("<I", self.sp["E"] + 1)), "n_ov_cnt > E")
+        self._reject(_patch(b, 80, struct.pack("<I", self.sp["C"] + 1)), "n_hi_back > C")
+        self._reject(_patch(b, 84, struct.pack("<I", 1)), "reserved != 0")
+        self._reject(b[:-1], "truncated body")
+        self._reject(b + b"\x00", "trailing byte")
+
+    def test_u_and_v_invariants(self):
+        b, L = self.sparse, self.sp
+        # sparse u_id: non-ascending and >= V
+        self._reject(_patch(b, L["u_id"], struct.pack("<II", 2, 2)), "u_id not strictly ascending")
+        self._reject(_patch(b, L["u_id"] + 4 * (L["U"] - 1), struct.pack("<I", L["V"])), "u_id >= V")
+        # sparse u_off: bad endpoints and non-strictly ascending
+        self._reject(_patch(b, L["u_off"], struct.pack("<I", 1)), "sparse u_off[0] != 0")
+        self._reject(_patch(b, L["u_off"] + 4 * L["U"], struct.pack("<I", L["C"] - 1)), "sparse u_off[U] != C")
+        self._reject(_patch(b, L["u_off"] + 4, struct.pack("<I", 0)), "sparse u_off not strictly ascending")
+
+        # dense u_off: bad endpoints and decreasing
+        bd, Ld = self.dense, self.dn
+        self._reject(_patch(bd, Ld["u_off"], struct.pack("<I", 1)), "dense u_off[0] != 0")
+        self._reject(_patch(bd, Ld["u_off"] + 4 * Ld["V"], struct.pack("<I", Ld["C"] - 1)), "dense u_off[V] != C")
+        self._reject(_patch(bd, Ld["u_off"] + 4, struct.pack("<II", 3, 2)), "dense u_off decreasing")
+
+        # v_u24: >= V and non-ascending within u
+        self._reject(_patch(b, L["v_u24"], struct.pack("<I", L["V"])[:3]), "v_u24 >= V")
+        # ctx 0 and ctx 1 both have u=1 (v=0, v=1); set v[1] = 0 so v[0] == v[1]
+        self._reject(_patch(b, L["v_u24"] + 3, b"\x00\x00\x00"), "v_u24 non-ascending within u")
+
+    def test_tot_deg_cnt_and_hi_back_invariants(self):
+        b, L = self.sparse, self.sp
+        # tot_low == 0
+        self._reject(_patch(b, L["tot_low"] + 2, b"\x00"), "tot_low == 0")
+        # tot_ov_idx mismatch (wrong idx, missing sentinel, extra sentinel), tot_ov_val < 255
+        self._reject(_patch(b, L["tot_ov_idx"], struct.pack("<I", 2)), "tot_ov_idx wrong idx")
+        self._reject(_patch(b, L["tot_low"], b"\x01"), "tot_ov_idx extra (missing sentinel)")
+        self._reject(_patch(b, L["tot_low"] + 2, b"\xff"), "tot_ov_idx missing (extra sentinel)")
+        self._reject(_patch(b, L["tot_ov_val"], struct.pack("<Q", 254)), "tot_ov_val < 255")
+
+        # blk_starts wrong
+        self._reject(_patch(b, L["blk_starts"], struct.pack("<I", 1)), "blk_starts[0] != 0")
+        self._reject(_patch(b, L["blk_starts"] + 4, struct.pack("<I", 0)), "blk_starts[1] != off[64]")
+
+        # deg_ov_idx mismatch (wrong idx, missing sentinel, extra sentinel), deg_ov_val < 255, sum(deg) != E
+        self._reject(_patch(b, L["deg_ov_idx"], struct.pack("<I", 1)), "deg_ov_idx wrong idx")
+        self._reject(_patch(b, L["deg_low"], b"\x01"), "deg_ov_idx extra (missing sentinel)")
+        self._reject(_patch(b, L["deg_low"] + 1, b"\xff"), "deg_ov_idx missing (extra sentinel)")
+        self._reject(_patch(b, L["deg_ov_val"], struct.pack("<I", 254)), "deg_ov_val < 255")
+        self._reject(_patch(b, L["deg_ov_val"], struct.pack("<I", 261)), "sum(deg) != E")
+
+        # next_u24 >= V and non-ascending within context
+        self._reject(_patch(b, L["next_u24"], struct.pack("<I", L["V"])[:3]), "next_u24 >= V")
+        self._reject(_patch(b, L["next_u24"] + 3, b"\x00\x00\x00"), "next_u24 non-ascending within context")
+
+        # cnt_ov_idx mismatch (wrong idx, missing sentinel, extra sentinel), cnt_ov_val < 255, sum(count) > total
+        self._reject(_patch(b, L["cnt_ov_idx"], struct.pack("<I", 1)), "cnt_ov_idx wrong idx")
+        self._reject(_patch(b, L["cnt_low"], b"\x01"), "cnt_ov_idx extra (missing sentinel)")
+        self._reject(_patch(b, L["cnt_low"] + 2, b"\xff"), "cnt_ov_idx missing (extra sentinel)")
+        self._reject(_patch(b, L["cnt_ov_val"], struct.pack("<I", 254)), "cnt_ov_val < 255")
+        # ctx 2 has deg=0, ctx 3 has deg=1, tot=5, cnt=2 -> set cnt of ctx 3 entry (at index 280) to 6 (> tot 5)
+        self._reject(_patch(b, L["cnt_low"] + 280, bytes([6])), "sum(count) > total")
+
+        # hi_idx mismatch (wrong idx, missing/extra relative to deg >= 16)
+        self._reject(_patch(b, L["hi_idx"] + 4, struct.pack("<I", 2)), "hi_idx wrong idx")
+        # Drop ctx 1 deg from 20 to 15 and raise ctx 2 deg from 0 to 5 (keeps sum(deg) == E and blk_starts[1] intact)
+        self._reject(_patch(_patch(b, L["deg_low"] + 1, bytes([15])), L["deg_low"] + 2, bytes([5])), "hi_idx extra")
+        # Raise ctx 3 deg from 1 to 16 and drop ctx 4 deg from 1 to 0? Keep sum=E by adjusting ctx 3 and ctx 1: not needed, drop/add in deg_low+3 (16) and deg_low+1 (5) -> wait, only 1 hi ctx instead of 2 or 3:
+        self._reject(_patch(_patch(b, L["deg_low"] + 3, bytes([16])), L["deg_low"] + 4, bytes([0])), "hi_idx missing/mismatch")
+        hi0_orig = struct.unpack_from("<d", b, L["hi_back"])[0]
+        self._reject(_patch(b, L["hi_back"], struct.pack("<d", math.nextafter(hi0_orig, 0.0))), "hi_back 1 ULP off")
+        self._reject(_patch(b, L["hi_back"], struct.pack("<d", float("nan"))), "hi_back NaN")
+
+
+class Sjt30002ToolsAndParity(unittest.TestCase):
+    def test_convert_v2_cli_and_remap_format_v2(self):
+        sv = WORDS
+        dv = WORDS[:2] + ["說", "他", "飯", "吃", "學校", "去", "我"]
+        src_lm, dst_lm = mk_sjlm(sv), mk_sjlm(dv)
+        b1 = build_trigram.from_counts(TRI, totals_of(TRI), src_lm, version=1)
+        b2_direct = build_trigram.from_counts(TRI, totals_of(TRI), src_lm, version=2)
+        self.assertEqual(b2_direct[:8], trigram.MAGIC_V2)
+        self.assertEqual(build_trigram.convert_v2(b1), b2_direct)
+        # Idempotent on SJT30002 input
+        self.assertEqual(build_trigram.convert_v2(b2_direct), b2_direct)
+
+        # remap accepts SJT30002 input and writes both v1 and v2
+        remapped_v2, vs, vd = build_trigram.remap(src_lm, b2_direct, dst_lm, version=2)
+        remapped_v1, _, _ = build_trigram.remap(src_lm, b2_direct, dst_lm, version=1)
+        self.assertEqual((vs, vd), (len(sv), len(dv)))
+        self.assertEqual(remapped_v2[:8], trigram.MAGIC_V2)
+        self.assertEqual(remapped_v1[:8], trigram.MAGIC)
+        self.assertEqual(triples(trigram.read_tri(remapped_v2), dv), (TRI, totals_of(TRI)))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_src = os.path.join(tmp, "src.sjlm")
+            p_dst = os.path.join(tmp, "dst.sjlm")
+            p_in = os.path.join(tmp, "in.sjt3")
+            p_out = os.path.join(tmp, "out.sjt3")
+            p_remap = os.path.join(tmp, "remap.sjt3")
+            open(p_src, "wb").write(src_lm)
+            open(p_dst, "wb").write(dst_lm)
+            open(p_in, "wb").write(b1)
+            open(p_out, "wb").write(b"stale-content")
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                build_trigram.main(["--convert-v2", "--tri", p_in, "--out", p_out])
+            summary = json.loads(stdout.getvalue())
+            self.assertEqual(summary["format"], "SJT30002")
+            self.assertEqual(open(p_out, "rb").read(), b2_direct)
+            self.assertEqual([n for n in os.listdir(tmp) if ".tmp" in n], [])
+
+            stdout2 = io.StringIO()
+            with contextlib.redirect_stdout(stdout2):
+                build_trigram.main(["--src-lm", p_src, "--tri", p_out, "--dst-lm", p_dst, "--out", p_remap, "--format", "v2"])
+            summary2 = json.loads(stdout2.getvalue())
+            self.assertEqual(summary2["format"], "SJT30002")
+            self.assertEqual(open(p_remap, "rb").read(), remapped_v2)
+            self.assertEqual([n for n in os.listdir(tmp) if ".tmp" in n], [])
+
+    def test_tritable_fast_parity(self):
+        rich = _make_rich_sparse_dict()
+        b1 = trigram.write_tri(rich, version=1)
+        b2 = trigram.write_tri(rich, version=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = os.path.join(tmp, "t1.sjt3")
+            p2 = os.path.join(tmp, "t2.sjt3")
+            open(p1, "wb").write(b1)
+            open(p2, "wb").write(b2)
+            f1 = vanguard_textmap.TriTableFast.load(p1, rich["V"], rich["model_sha"])
+            f2 = vanguard_textmap.TriTableFast.load(p2, rich["V"], rich["model_sha"])
+            self.assertEqual((f1.V, f1.D), (f2.V, f2.D))
+            for attr in ("key", "tot", "off", "nxt", "cnt", "back"):
+                self.assertEqual(getattr(f1, attr).tobytes(), getattr(f2, attr).tobytes(), attr)
+            with self.assertRaises(ValueError):
+                vanguard_textmap.TriTableFast.load(p2, rich["V"] + 1, rich["model_sha"])
+            with self.assertRaises(ValueError):
+                vanguard_textmap.TriTableFast.load(p2, rich["V"], b"\x00" * 32)
+
+    def test_golden_tri_tiny_bit_exact_parity_v1_vs_v2(self):
+        model_path = os.path.join(gen_tri_tiny.KN_TINY, "bigram.sjlm")
+        kn_path = os.path.join(gen_tri_tiny.KN_TINY, "kn.sjkn")
+        sha = hashlib.sha256(open(model_path, "rb").read()).digest()
+        lex_raw = ime.Lexicon(os.path.join(gen_tri_tiny.OUT, "lexicon.txt"))
+        with tempfile.TemporaryDirectory() as tmp:
+            for profile_name, filename in (("formal", "trigram.sjt3"), ("chat", "trigram-chat.sjt3")):
+                p1 = os.path.join(gen_tri_tiny.OUT, filename)
+                b1 = open(p1, "rb").read()
+                b2 = build_trigram.convert_v2(b1)
+                p2 = os.path.join(tmp, filename)
+                open(p2, "wb").write(b2)
+
+                t1 = trigram.TriTable.from_path(p1, sha)
+                t2 = trigram.TriTable.from_path(p2, sha)
+                for idx in range(len(t1.key)):
+                    self.assertEqual(t1.back(idx), t2.back(idx))
+                f1 = vanguard_textmap.TriTableFast.load(p1, t1.V, sha)
+                f2 = vanguard_textmap.TriTableFast.load(p2, t2.V, sha)
+                for attr in ("key", "tot", "off", "nxt", "cnt", "back"):
+                    self.assertEqual(getattr(f1, attr).tobytes(), getattr(f2, attr).tobytes(), f"{filename}:{attr}")
+
+                for _, prof, use_kn in gen_tri_tiny.CONFIGS:
+                    if prof != profile_name:
+                        continue
+                    lm = L.BigramLM(model_path, kn=kn_path if use_kn else None)
+                    lex = L.cap_overlay(lex_raw, set(), lm, demote_path=None)
+                    lm_prof = L.profile_lm(lm, prof)
+                    tri_lm1 = trigram.TriLM(lm_prof, t1)
+                    tri_lm2 = trigram.TriLM(lm_prof, t2)
+                    for start in gen_tri_tiny.STARTS:
+                        for sent in gen_tri_tiny.SENTENCES:
+                            syls = sent.split()
+                            r1 = trigram.decode3(lex, syls, tri_lm1, prof, start=start)
+                            r2 = trigram.decode3(lex, syls, tri_lm2, prof, start=start)
+                            self.assertEqual(
+                                [(ws, struct.pack("<d", sc)) for sc, ws in r1],
+                                [(ws, struct.pack("<d", sc)) for sc, ws in r2],
+                                f"{prof}/{use_kn}/{start}/{sent}",
+                            )
 
 
 if __name__ == "__main__":

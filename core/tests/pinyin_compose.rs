@@ -1,0 +1,772 @@
+//! The engine's pinyin mode (docs/spec/pinyin.md) key by key, against the real lexicon and models in `data/lm/`.
+use core::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, Shared, MOD_COMMAND, MOD_SHIFT, PACK_ACG, PACK_BEAUTY, PACK_IT, PACK_MEME, PAGE_SIZE};
+use core::lm::Profile;
+use core::tinylm::RerankLevel;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+const DEFAULT_PACKS: u32 = PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+/// The real lexicon and models, loaded once per test binary; fails loudly when `data/lm/bigram.sjlm` is missing (CONTRIBUTING.md:50-71, 77).
+fn shared() -> &'static Shared {
+    static S: OnceLock<Shared> = OnceLock::new();
+    S.get_or_init(|| {
+        let r = root();
+        let lm = r.join("data/lm/bigram.sjlm");
+        assert!(
+            lm.exists(),
+            "missing {}: download models first (see CONTRIBUTING.md lines 50-71, e.g. `GITHUB_REPOSITORY=Nanako0129/BopoMola bash scripts/fetch-models.sh`)",
+            lm.display()
+        );
+        let packs = r.join("data/packs");
+        let mut e = Engine::new_with_packs(&r.join("data/lexicon"), Layout::Standard, Some((&packs, DEFAULT_PACKS))).expect("build engine");
+        e.load_lm(&lm).expect("load_lm");
+        let tinylm = r.join("data/lm/tinylm.sjtl");
+        if tinylm.exists() {
+            e.load_tinylm(&tinylm).expect("load_tinylm");
+            let colloquial = r.join("data/lm/colloquial.sjlm");
+            if colloquial.exists() {
+                e.load_colloquial(&colloquial).expect("load_colloquial");
+            }
+        }
+        e.share().expect("share engine")
+    })
+}
+
+/// An engine set up as the macOS shell sets one up (rerank on, chat), in pinyin mode.
+fn engine() -> Engine {
+    let s = shared();
+    let packs = root().join("data/packs");
+    let mut e = Engine::new_shared(s, Layout::Pinyin, Some((&packs, DEFAULT_PACKS))).expect("new_shared");
+    e.set_demote(true).unwrap();
+    e.set_profile(Profile::Chat).unwrap();
+    e.set_rerank(true).unwrap();
+    e.set_rerank_level(RerankLevel::Standard).unwrap();
+    e
+}
+
+fn ch(e: &mut Engine, c: char) -> Output {
+    e.key(Key::ch(c, 0)).unwrap()
+}
+
+fn typ(e: &mut Engine, s: &str) -> Output {
+    let mut last = None;
+    for c in s.chars() {
+        last = Some(ch(e, c));
+    }
+    last.expect("something typed")
+}
+
+fn special(e: &mut Engine, kind: KeyKind) -> Output {
+    e.key(Key::new(kind)).unwrap()
+}
+
+#[test]
+fn a_sentence_and_space() {
+    let mut e = engine();
+    let o = typ(&mut e, "womenmingtian");
+    assert!(o.handled && o.commit.is_empty());
+    assert_eq!(o.preedit, "womenmingtian");
+    assert_eq!(o.cursor_utf16, 13);
+    assert_eq!((o.active_span_utf16_start, o.active_span_utf16_len), (0, 13));
+    assert_eq!(o.candidates[0], "我們明天");
+    assert_eq!((o.selected, o.first, o.columns), (Some(0), 0, 0));
+    assert!(o.candidates.len() <= PAGE_SIZE && o.total as usize >= o.candidates.len());
+    let o = special(&mut e, KeyKind::Space);
+    assert!(o.handled);
+    assert_eq!(o.commit, "我們明天");
+    assert!(o.preedit.is_empty() && o.candidates.is_empty() && o.total == 0);
+    // The next key on the empty composition passes through.
+    let o = special(&mut e, KeyKind::Space);
+    assert!(!o.handled && o.commit.is_empty());
+}
+
+#[test]
+fn an_abbreviation_lists_the_word() {
+    let mut e = engine();
+    let o = typ(&mut e, "xq");
+    assert!(o.candidates.iter().any(|c| c == "星期"), "{:?}", o.candidates);
+}
+
+#[test]
+fn a_word_then_the_rest() {
+    let mut e = engine();
+    let o = typ(&mut e, "womenmingtian");
+    // 我們 is listed as a word for the start (after the sentences).
+    let i = o.candidates.iter().position(|c| c == "我們").expect("我們 among the candidates");
+    assert!(i >= 1);
+    let o = ch(&mut e, char::from(b'1' + i as u8));
+    assert!(o.handled && o.commit.is_empty());
+    assert_eq!(o.preedit, "我們mingtian");
+    assert_eq!((o.active_span_utf16_start, o.active_span_utf16_len), (2, 8));
+    assert_eq!(o.candidates[0], "明天");
+    let o = ch(&mut e, '1');
+    assert_eq!(o.commit, "我們明天");
+    assert!(o.preedit.is_empty());
+
+    // A word that covers every letter sends everything.
+    let o = typ(&mut e, "women");
+    let i = o.candidates.iter().position(|c| c == "我們").expect("我們");
+    let o = e.pick(i).unwrap().expect("a click on the page");
+    assert_eq!(o.commit, "我們");
+    assert!(o.preedit.is_empty());
+}
+
+#[test]
+fn backspace_esc_enter() {
+    let mut e = engine();
+    // Backspace takes letters, then picked characters; on the empty composition it passes through.
+    typ(&mut e, "wo");
+    let o = special(&mut e, KeyKind::Backspace);
+    assert!(o.handled && o.preedit == "w" && !o.candidates.is_empty());
+    let o = special(&mut e, KeyKind::Backspace);
+    assert!(o.handled && o.preedit.is_empty() && o.candidates.is_empty() && o.commit.is_empty());
+    let o = special(&mut e, KeyKind::Backspace);
+    assert!(!o.handled && o.commit.is_empty());
+
+    let o = typ(&mut e, "womenmingtian");
+    let i = o.candidates.iter().position(|c| c == "我們").expect("我們");
+    e.pick(i).unwrap().unwrap();
+    let mut o = special(&mut e, KeyKind::Backspace);
+    for _ in 1.."mingtian".len() {
+        o = special(&mut e, KeyKind::Backspace);
+    }
+    assert_eq!(o.preedit, "我們");
+    assert!(o.candidates.is_empty());
+    let o = special(&mut e, KeyKind::Backspace);
+    assert_eq!(o.preedit, "我");
+    // Enter sends the picked text and the raw letters.
+    typ(&mut e, "hao");
+    let o = special(&mut e, KeyKind::Enter);
+    assert!(o.handled);
+    assert_eq!(o.commit, "我hao");
+    assert!(o.preedit.is_empty());
+
+    // Esc drops everything.
+    typ(&mut e, "nihao");
+    let o = special(&mut e, KeyKind::Esc);
+    assert!(o.handled && o.commit.is_empty() && o.preedit.is_empty() && o.candidates.is_empty());
+}
+
+#[test]
+fn the_empty_composition_passes_keys_on() {
+    let mut e = engine();
+    for k in [Key::new(KeyKind::Space), Key::new(KeyKind::Enter), Key::new(KeyKind::Backspace), Key::new(KeyKind::Left), Key::ch('1', 0), Key::ch('-', 0), Key::ch('a', MOD_SHIFT), Key::ch('c', MOD_COMMAND)] {
+        let o = e.key(k).unwrap();
+        assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty());
+    }
+    // A key with Command while composing passes through and changes nothing.
+    let before = typ(&mut e, "ni");
+    let o = e.key(Key::ch('c', MOD_COMMAND)).unwrap();
+    assert!(!o.handled && o.preedit == before.preedit && o.candidates == before.candidates);
+    // Shift+letter while composing is eaten.
+    let o = e.key(Key::ch('a', MOD_SHIFT)).unwrap();
+    assert!(o.handled && o.preedit == "ni");
+}
+
+#[test]
+fn punctuation() {
+    let mut e = engine();
+    // Empty: sent at once.
+    for (k, want) in [(Key::ch(',', 0), "，"), (Key::ch('.', 0), "。"), (Key::ch('/', MOD_SHIFT), "？"), (Key::ch('[', 0), "「"), (Key::ch('1', MOD_SHIFT), "！")] {
+        let o = e.key(k).unwrap();
+        assert!(o.handled && o.preedit.is_empty());
+        assert_eq!(o.commit, want);
+    }
+    // Composing: the first sentence, then the mark.
+    typ(&mut e, "nihao");
+    let o = ch(&mut e, ',');
+    assert_eq!(o.commit, "你好，");
+    assert!(o.preedit.is_empty());
+    // `'` separates syllables while composing.
+    let o = typ(&mut e, "xi'an");
+    assert_eq!(o.preedit, "xi'an");
+    assert_eq!(o.candidates[0], "西安");
+    special(&mut e, KeyKind::Esc);
+}
+
+#[test]
+fn pages_and_highlight() {
+    let mut e = engine();
+    let o = typ(&mut e, "shi");
+    assert!(o.total as usize > PAGE_SIZE, "more than a page for shi: {}", o.total);
+    assert_eq!(o.candidates.len(), PAGE_SIZE);
+    let page1 = o.candidates.clone();
+    let o = ch(&mut e, '=');
+    assert!(o.handled && o.first as usize == PAGE_SIZE && o.selected == Some(0));
+    assert_ne!(o.candidates, page1);
+    let second = o.candidates[1].clone();
+    // A digit picks on the page shown.
+    let o = ch(&mut e, '2');
+    assert_eq!(o.commit, second);
+    typ(&mut e, "shi");
+    let o = e.page(1).unwrap().unwrap();
+    assert_eq!(o.first as usize, PAGE_SIZE);
+    let o = ch(&mut e, '-');
+    assert_eq!((o.first, o.selected), (0, Some(0)));
+    let o = special(&mut e, KeyKind::Right);
+    assert_eq!(o.selected, Some(1));
+    let want = o.candidates[1].clone();
+    let o = special(&mut e, KeyKind::Space);
+    assert_eq!(o.commit, want);
+}
+
+#[test]
+fn the_ascii_state() {
+    let mut e = engine();
+    let o = e.set_ascii(true).unwrap();
+    assert!(o.handled && o.preedit.is_empty());
+    let o = ch(&mut e, 'a');
+    assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty());
+    let o = ch(&mut e, ',');
+    assert!(!o.handled && o.commit.is_empty());
+    e.set_ascii(false).unwrap();
+    // Switched on while composing: the composition stays, and the next printable character sends it raw and passes on.
+    typ(&mut e, "ni");
+    let o = e.set_ascii(true).unwrap();
+    assert_eq!(o.preedit, "ni");
+    let o = ch(&mut e, 'x');
+    assert!(!o.handled);
+    assert_eq!(o.commit, "ni");
+    assert!(o.preedit.is_empty());
+}
+
+#[test]
+fn async_rerank_job_no_pred_and_reset() {
+    let mut e = engine();
+    e.set_pred_async(true);
+    typ(&mut e, "womenmingtian");
+    assert!(e.take_pred_job().is_none() && !e.pred_pending());
+    // With tinylm + rerank + demote on and >= 2 candidate sentences, Pinyin emits an async rerank job.
+    let job = e.take_rerank_job();
+    assert!(job.is_some(), "expected async RerankJob for multi-candidate pinyin sentence");
+    if let Some(j) = job {
+        let res = j.run();
+        let _ = e.apply_rerank(res).unwrap();
+    }
+    let o = e.reset(ResetMode::Commit);
+    assert_eq!(o.commit, "womenmingtian");
+    typ(&mut e, "ni");
+    let o = e.reset(ResetMode::Discard);
+    assert!(o.commit.is_empty() && o.preedit.is_empty());
+    // Settings snapshots show the pinyin composition, keeping the open window's latched orientation until reopen.
+    typ(&mut e, "ni");
+    let o = e.set_candidate_vertical(true).unwrap();
+    assert_eq!(o.preedit, "ni");
+    assert_eq!(o.vertical, 0, "open window retains latched horizontal orientation");
+    let o = ch(&mut e, 'h');
+    assert_eq!(o.vertical, 0, "still inside same open window");
+    special(&mut e, KeyKind::Esc);
+    let o = typ(&mut e, "ni");
+    assert_eq!(o.vertical, 1, "reopened window adopts vertical=1");
+}
+
+#[test]
+fn mac_and_ms_punctuation_and_composing_precedence() {
+    let mut e = engine();
+    // Empty composition in scheme 0 (Mac): `=` always passes through (matches bit 22 greyed out).
+    let o = ch(&mut e, '=');
+    assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty());
+    // Empty composition in scheme 0: `, . ; /` and `` ` [ ] \ ' `` commit punctuation.
+    for (k, want) in [
+        (Key::ch(',', 0), "，"),
+        (Key::ch('.', 0), "。"),
+        (Key::ch(';', 0), "；"),
+        (Key::ch('/', 0), "／"),
+        (Key::ch('[', 0), "「"),
+        (Key::ch('\'', 0), "‘"),
+    ] {
+        let o = e.key(k).unwrap();
+        assert!(o.handled && o.commit == want, "scheme 0 empty {:?} got {:?}", k.ch, o.commit);
+    }
+    // Half-punct bit 23 (`[`) works in scheme 0.
+    e.set_half_punct(1 << 23).unwrap();
+    let o = ch(&mut e, '[');
+    assert!(o.handled && o.commit == "[");
+    e.set_half_punct(0).unwrap();
+
+    // PageUp/PageDown: pass through in horizontal mode, page in vertical mode after reopening.
+    e.set_candidate_vertical(false).unwrap();
+    typ(&mut e, "shi");
+    let o = special(&mut e, KeyKind::PageDown);
+    assert!(!o.handled, "horizontal PageDown must pass through");
+    e.set_candidate_vertical(true).unwrap();
+    special(&mut e, KeyKind::Esc);
+    typ(&mut e, "shi");
+    let o = special(&mut e, KeyKind::PageDown);
+    assert!(o.handled && o.first as usize == PAGE_SIZE, "vertical PageDown must page");
+    let o = special(&mut e, KeyKind::PageUp);
+    assert!(o.handled && o.first == 0, "vertical PageUp must return to page 0");
+    special(&mut e, KeyKind::Esc);
+    e.set_candidate_vertical(false).unwrap();
+
+    // Scheme 1 (Windows MS): empty `=`, `'`, `[`, `Shift+1` pass through; `, . ; /` commit full-width.
+    e.set_key_scheme(1).unwrap();
+    for k in [Key::ch('=', 0), Key::ch('\'', 0), Key::ch('[', 0), Key::ch('1', MOD_SHIFT)] {
+        let o = e.key(k).unwrap();
+        assert!(!o.handled && o.commit.is_empty(), "scheme 1 empty {:?} must pass through", k.ch);
+    }
+    for (c, want) in [(',', "，"), ('.', "。"), (';', "；"), ('/', "／")] {
+        let o = ch(&mut e, c);
+        assert!(o.handled && o.commit == want, "scheme 1 empty {c}");
+    }
+    // Scheme 1 while composing: `'` is syllable separator (`xi'an` -> 西安), `-`/`=` page candidates without committing ASCII.
+    let o = typ(&mut e, "xi'an");
+    assert_eq!(o.preedit, "xi'an");
+    assert_eq!(o.candidates[0], "西安");
+    special(&mut e, KeyKind::Esc);
+    typ(&mut e, "shi");
+    let o = ch(&mut e, '=');
+    assert!(o.handled && o.commit.is_empty() && o.first as usize == PAGE_SIZE, "scheme 1 composing `=` pages");
+    let o = ch(&mut e, '-');
+    assert!(o.handled && o.commit.is_empty() && o.first == 0, "scheme 1 composing `-` pages back");
+    // Scheme 1 while composing: `Shift+1` and plain `[` commit via `ms_punct_of` with `handled == true`; plain `` ` `` is eaten (matching `Layout::Flypy`).
+    let o = e.key(Key::ch('1', MOD_SHIFT)).unwrap();
+    assert!(o.handled && o.commit.ends_with('!') && o.preedit.is_empty(), "scheme 1 Shift+1 commits with handled=true: {:?}", o.commit);
+    typ(&mut e, "nihao");
+    let o_bt = ch(&mut e, '`');
+    assert!(o_bt.handled && o_bt.commit.is_empty() && o_bt.preedit == "nihao", "scheme 1 plain backtick eaten while composing: {:?}", o_bt.commit);
+    let o = ch(&mut e, '[');
+    assert!(o.handled && o.commit == "你好[" && o.preedit.is_empty(), "scheme 1 plain `[` commits with handled=true: {:?}", o.commit);
+}
+
+#[test]
+fn prefix_cache_invalidates_on_backspace_to_empty_and_set_left_context() {
+    let mut e = engine();
+    e.set_learning(true);
+    e.set_today(Some(20_000));
+    // Teach a non-first candidate of "shi" (index 5) under "我們" and "誓言" under "我的" for "shiyan".
+    e.set_left_context("我們");
+    let o = typ(&mut e, "shi");
+    assert!(o.candidates.len() > 5, "shi should have >5 candidates");
+    e.pick(5).unwrap().unwrap();
+    e.set_left_context("我的");
+    let o = typ(&mut e, "shiyan");
+    let idx = o.candidates.iter().position(|c| c == "誓言").expect("誓言 in candidates");
+    e.pick(idx).unwrap().unwrap();
+
+    // Path A: Backspace-to-empty ends composition and must not leak cached prefix words into the next composition's context.
+    e.set_left_context("我們");
+    let _ = ch(&mut e, 's');
+    let bs = special(&mut e, KeyKind::Backspace);
+    assert!(bs.preedit.is_empty());
+    e.set_left_context("這個");
+    let after_bs = ch(&mut e, 's');
+    special(&mut e, KeyKind::Esc);
+    e.set_left_context("這個");
+    let fresh = ch(&mut e, 's');
+    assert_eq!(after_bs.candidates, fresh.candidates, "prefix_cache leaked across Backspace-to-empty");
+    special(&mut e, KeyKind::Esc);
+
+    // Path B: `set_left_context` mid-composition at >= 7 syllables must invalidate `prefix_cache`.
+    e.set_left_context("我的");
+    let _ = typ(&mut e, "shiyanzhegewentima");
+    e.set_left_context("這個");
+    let after_ctx = ch(&mut e, 'b');
+    special(&mut e, KeyKind::Esc);
+    e.set_left_context("這個");
+    let fresh_ctx = typ(&mut e, "shiyanzhegewentimab");
+    assert_eq!(after_ctx.candidates, fresh_ctx.candidates, "prefix_cache leaked across mid-composition set_left_context");
+}
+
+#[test]
+fn space_with_empty_cands_never_passes_through_while_composing() {
+    // Lexicon-only engine (no LM loaded): letters compose with empty candidates; Space eats (`handled == true`), Enter commits raw.
+    let mut e = Engine::new(&root().join("data/lexicon"), Layout::Pinyin).expect("lexicon-only pinyin engine");
+    let o = typ(&mut e, "ni");
+    assert!(o.handled && o.preedit == "ni" && o.candidates.is_empty());
+    let o = special(&mut e, KeyKind::Space);
+    assert!(o.handled && o.commit.is_empty() && o.preedit == "ni", "Space with empty cands must be eaten");
+    let o = special(&mut e, KeyKind::Enter);
+    assert!(o.handled && o.commit == "ni" && o.preedit.is_empty());
+    // Lexicon-only (no LM): ResetMode::CommitFinished segments continuous letters and drops only the trailing unfinished syllable.
+    typ(&mut e, "nihao");
+    let r = e.reset(ResetMode::CommitFinished);
+    assert!(r.handled && r.commit == "nihao" && r.preedit.is_empty(), "no-LM mode 2 keeps complete `nihao`: {:?}", r.commit);
+    typ(&mut e, "nihaozhon");
+    let r = e.reset(ResetMode::CommitFinished);
+    assert!(r.handled && r.commit == "nihao" && r.preedit.is_empty(), "no-LM mode 2 drops trailing `zhon`: {:?}", r.commit);
+    typ(&mut e, "zhon");
+    let r = e.reset(ResetMode::CommitFinished);
+    assert!(r.handled && r.commit.is_empty() && r.preedit.is_empty(), "no-LM mode 2 drops lone `zhon`: {:?}", r.commit);
+
+    // Real LM engine: picked prefix with backspaced-empty letters commits picked on Space with `handled == true`.
+    let mut e = engine();
+    let o = typ(&mut e, "womenmingtian");
+    let i = o.candidates.iter().position(|c| c == "我們").expect("我們");
+    e.pick(i).unwrap().unwrap();
+    for _ in 0.."mingtian".len() {
+        special(&mut e, KeyKind::Backspace);
+    }
+    let o = special(&mut e, KeyKind::Space);
+    assert!(o.handled && o.commit == "我們" && o.preedit.is_empty());
+}
+
+#[test]
+fn reset_mode_2_drops_trailing_unfinished_syllable_and_window_latches_settings() {
+    let mut e = engine();
+
+    // ResetMode::CommitFinished (mode 2): drops trailing unfinished pinyin syllable (`zhon`).
+    typ(&mut e, "zhon");
+    let r = e.reset(ResetMode::CommitFinished);
+    assert!(r.handled && r.commit.is_empty() && r.preedit.is_empty(), "mode 2 on lone unfinished `zhon` commits empty: {:?}", r.commit);
+
+    typ(&mut e, "nihaozhon");
+    let r = e.reset(ResetMode::CommitFinished);
+    assert!(r.handled && r.commit == "nihao" && r.preedit.is_empty(), "mode 2 drops trailing `zhon` from `nihaozhon`: {:?}", r.commit);
+
+    // Picked prefix + unfinished tail -> commits picked prefix only.
+    let o = typ(&mut e, "nihaozhon");
+    let i = o.candidates.iter().position(|c| c == "你好").expect("你好");
+    e.pick(i).unwrap().unwrap();
+    let r = e.reset(ResetMode::CommitFinished);
+    assert!(r.handled && r.commit == "你好" && r.preedit.is_empty(), "mode 2 keeps picked prefix and drops `zhon`: {:?}", r.commit);
+
+    // Complete syllable stays intact on mode 2; mode 0 still commits full raw string; mode 1 discards.
+    typ(&mut e, "nihao");
+    let r = e.reset(ResetMode::CommitFinished);
+    assert_eq!(r.commit, "nihao");
+    typ(&mut e, "zhon");
+    let r = e.reset(ResetMode::Commit);
+    assert_eq!(r.commit, "zhon");
+    typ(&mut e, "nihao");
+    let r = e.reset(ResetMode::Discard);
+    assert!(r.commit.is_empty());
+
+    // Latched cand_vertical: horizontal open window stays vertical=0 and ignores PageDown after set_candidate_vertical(true).
+    e.set_candidate_vertical(false).unwrap();
+    let o = typ(&mut e, "shi");
+    assert_eq!(o.vertical, 0);
+    let snap = e.set_candidate_vertical(true).unwrap();
+    assert_eq!(snap.vertical, 0, "open horizontal window keeps vertical=0");
+    let pd = special(&mut e, KeyKind::PageDown);
+    assert!(!pd.handled && pd.first == 0, "PageDown must not page an open horizontal window");
+    special(&mut e, KeyKind::Esc);
+    // Next open window picks up vertical=1 and accepts PageDown.
+    let o2 = typ(&mut e, "shi");
+    assert_eq!(o2.vertical, 1);
+    let pd2 = special(&mut e, KeyKind::PageDown);
+    assert!(pd2.handled && pd2.first as usize == PAGE_SIZE);
+    special(&mut e, KeyKind::Esc);
+
+    // Latched key_scheme: Mac-opened window keeps Mac scheme through closing key `[` even after set_key_scheme(1).
+    e.set_key_scheme(0).unwrap();
+    let _ = typ(&mut e, "nihao");
+    e.set_key_scheme(1).unwrap();
+    let closed = ch(&mut e, '[');
+    assert!(closed.handled && closed.commit == "你好「", "closing key `[` must use opening Mac scheme: {:?}", closed.commit);
+    // Next composition opens under scheme 1 (`[` commits ASCII `[`).
+    let _ = typ(&mut e, "nihao");
+    let closed2 = ch(&mut e, '[');
+    assert!(closed2.handled && closed2.commit == "你好[", "subsequent window uses scheme 1: {:?}", closed2.commit);
+}
+
+#[test]
+fn page_rejects_invalid_deltas_in_pinyin() {
+    let mut e = engine();
+    typ(&mut e, "shi");
+    assert!(e.page(0).unwrap().is_none(), "delta 0 must return None (C ABI code 2)");
+    assert!(e.page(2).unwrap().is_none(), "delta 2 must return None (C ABI code 2)");
+    assert!(e.page(-2).unwrap().is_none(), "delta -2 must return None (C ABI code 2)");
+}
+
+#[test]
+fn mid_composition_prediction_and_cap_do_not_panic() {
+    let mut e = engine();
+    let before = typ(&mut e, "womenmingtian");
+    let o1 = e.set_prediction(true).unwrap();
+    assert_eq!(o1.preedit, before.preedit);
+    assert_eq!(o1.candidates, before.candidates);
+    assert!(e.take_pred_job().is_none());
+    let o2 = e.set_candidate_length_cap(true).unwrap();
+    assert_eq!(o2.preedit, before.preedit);
+    assert_eq!(o2.candidates, before.candidates);
+    assert!(e.take_pred_job().is_none());
+}
+
+#[test]
+fn mid_composition_rerank_profile_demote_refresh() {
+    let mut e = engine();
+    let o0 = typ(&mut e, "womenmingtian");
+    let ngram_top = o0.candidates[0].clone();
+    assert!(e.take_rerank_job().is_some());
+    // Turning demote off mid-composition re-decodes and suppresses RerankJob.
+    e.set_demote(false).unwrap();
+    assert!(e.take_rerank_job().is_none(), "demote=false must suppress Pinyin RerankJob");
+    // Turning demote back on mid-composition creates a fresh RerankJob.
+    e.set_demote(true).unwrap();
+    assert!(e.take_rerank_job().is_some(), "demote=true mid-composition must rebuild RerankJob");
+    // Switching profile mid-composition refreshes candidates and creates a fresh RerankJob.
+    e.set_profile(Profile::Formal).unwrap();
+    assert!(e.take_rerank_job().is_some(), "set_profile mid-composition must rebuild RerankJob");
+    // Turning rerank off mid-composition reverts to n-gram top-1 and drops RerankJob.
+    e.set_profile(Profile::Chat).unwrap();
+    let o_off = e.set_rerank(false).unwrap();
+    assert_eq!(o_off.candidates[0], ngram_top);
+    assert!(e.take_rerank_job().is_none());
+    // Turning rerank back on mid-composition enqueues a fresh RerankJob.
+    e.set_rerank(true).unwrap();
+    assert!(e.take_rerank_job().is_some());
+}
+
+#[test]
+fn left_context_and_paused_preserved_across_pinyin_keystrokes() {
+    let mut e = engine();
+    e.set_learning(true);
+    e.set_today(Some(20_000));
+    e.set_left_context("這個");
+    assert_eq!(e.left_full_chars(), 2);
+    ch(&mut e, 's');
+    // Second keystroke during active composition must NOT clear left context (`composition_empty()` is false).
+    ch(&mut e, 'h');
+    assert_eq!(e.left_full_chars(), 2, "left context must persist across consecutive Pinyin keystrokes");
+    // Turning learning off mid-composition pauses learning for this composition even if re-enabled before commit.
+    e.set_learning(false);
+    e.set_learning(true);
+    let o = typ(&mut e, "iyan");
+    let idx = o.candidates.iter().position(|c| c == "誓言").unwrap_or(1);
+    e.pick(idx).unwrap().unwrap();
+    assert!(e.learner().is_empty(), "paused mark set mid-composition must prevent learning on commit");
+}
+
+#[test]
+fn cached_decode_matches_uncached_across_typing_and_backspace() {
+    let mut e_cached = engine();
+    let mut e_uncached = engine();
+    let idx = e_uncached.pattern_index().unwrap();
+    let front = core::pinyin::decode::Frontend::new(&idx, 16, false);
+    let line = "zhegefanganxuyaozaitaolun";
+    let mut typed = String::new();
+    for c in line.chars() {
+        typed.push(c);
+        let o_cached = ch(&mut e_cached, c);
+        let uncached = front.decode(&mut e_uncached, &typed);
+        let top4_uncached: Vec<String> = uncached.into_iter().map(|d| d.text).filter(|t| !t.is_empty()).take(4).collect();
+        let top4_cached: Vec<String> = o_cached.candidates.iter().take(top4_uncached.len()).cloned().collect();
+        assert_eq!(top4_cached, top4_uncached, "cached vs uncached mismatch at {typed}");
+    }
+    // Backspace steps must also match uncached decode of the shorter prefix.
+    for _ in 0..6 {
+        typed.pop();
+        let o_cached = special(&mut e_cached, KeyKind::Backspace);
+        let uncached = front.decode(&mut e_uncached, &typed);
+        let top4_uncached: Vec<String> = uncached.into_iter().map(|d| d.text).filter(|t| !t.is_empty()).take(4).collect();
+        let top4_cached: Vec<String> = o_cached.candidates.iter().take(top4_uncached.len()).cloned().collect();
+        assert_eq!(top4_cached, top4_uncached, "backspace cached vs uncached mismatch at {typed}");
+    }
+}
+
+/// Optional accuracy harness reading `<bucket>\t<pinyin>\t<expected>` from `SHANJIE_PINYIN_EVAL_TSV`.
+#[test]
+#[ignore]
+fn eval_tsv() {
+    let Ok(path) = std::env::var("SHANJIE_PINYIN_EVAL_TSV") else { return };
+    let mut e = engine();
+    let text = std::fs::read_to_string(&path).expect("read SHANJIE_PINYIN_EVAL_TSV");
+    let (mut total, mut top1, mut top4) = (0usize, 0usize, 0usize);
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let mut parts = line.split('\t');
+        let _bucket = parts.next().unwrap();
+        let py = parts.next().unwrap();
+        let want = parts.next().unwrap();
+        let o = typ(&mut e, py);
+        total += 1;
+        if o.candidates.first().map(String::as_str) == Some(want) {
+            top1 += 1;
+        }
+        if o.candidates.iter().take(4).any(|c| c == want) {
+            top4 += 1;
+        }
+        special(&mut e, KeyKind::Esc);
+    }
+    println!("eval_tsv: top1={top1}/{total}, top4={top4}/{total}");
+}
+
+/// Per-key pure n-gram timing while typing 29 sample sentences letter by letter (each line then Esc). Measurement only:
+/// `cargo test --release -p core --test pinyin_compose timing_per_key -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn timing_per_key() {
+    let mut e = engine();
+    const SAMPLES: &[&str] = &[
+        "nihao",
+        "xiexie",
+        "womenmingtianjian",
+        "jintiantianqihenhao",
+        "zhegewentimingtianzaixiu",
+        "woxianghuijiashuijiao",
+        "nichifanlema",
+        "qingwenhuochezhanzainali",
+        "zheshiwodiyicilaitaiwan",
+        "xi'anshiyigegucheng",
+        "womenxiawusandiankaihui",
+        "zhegefanganxuyaozaitaolun",
+        "diannaohuaile",
+        "woyaomaiyibeikafei",
+        "tamenzhengzaikaihui",
+        "qingbangwokanyixia",
+        "zhejianshiqingbijiaofuza",
+        "wojuedezhegezhuyibucuo",
+        "xiayutianjidedaisan",
+        "dajiaxinkule",
+        "zhoumoyaobuyaoyiqiqukandianying",
+        "zhegeruantidegongnenghenqiangda",
+        "wodeshoujimeidianle",
+        "qingzaiwanshangshidianqianhuifu",
+        "zhejiacantingdeniuroumianhenhaochi",
+        "mingtianshizhouwu",
+        "xuexiaodetushuguanhenda",
+        "wozaigongsishangban",
+        "xiwangnimenyiqieshunli",
+    ];
+    let mut ms: Vec<f64> = Vec::new();
+    for py in SAMPLES {
+        for c in py.chars() {
+            let t = std::time::Instant::now();
+            ch(&mut e, c);
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        special(&mut e, KeyKind::Esc);
+    }
+    let first = ms[0];
+    let mut steady = ms[1..].to_vec();
+    ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    steady.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let avg = ms.iter().sum::<f64>() / ms.len() as f64;
+    let p95 = ms[ms.len() * 95 / 100];
+    let savg = steady.iter().sum::<f64>() / steady.len() as f64;
+    let sp95 = steady[steady.len() * 95 / 100];
+    println!(
+        "pinyin keys {}: avg {avg:.2} ms, p95 {p95:.2} ms, max {:.2} ms (key#1 {first:.2} ms; steady: avg {savg:.2} ms, p95 {sp95:.2} ms, max {:.2} ms)",
+        ms.len(),
+        ms[ms.len() - 1],
+        steady[steady.len() - 1]
+    );
+}
+
+/// Apples-to-apples per-key pure n-gram timing for `Layout::Flypy` on the exact same 29 sentences (converted to canonical 2-key Flypy).
+/// Measurement only: `cargo test --release -p core --test pinyin_compose timing_per_key_flypy -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn timing_per_key_flypy() {
+    let s = shared();
+    let packs = root().join("data/packs");
+    let mut e = Engine::new_shared(s, Layout::Flypy, Some((&packs, DEFAULT_PACKS))).expect("new_shared flypy");
+    e.set_demote(true).unwrap();
+    e.set_profile(Profile::Chat).unwrap();
+    e.set_rerank(true).unwrap();
+    e.set_rerank_level(RerankLevel::Standard).unwrap();
+
+    // Reverse map toneless Bopomofo body -> canonical 2-key Flypy pair.
+    let mut bopo_to_flypy: std::collections::HashMap<&'static str, (char, char)> = std::collections::HashMap::new();
+    for a in 'a'..='z' {
+        for b in 'a'..='z' {
+            if let Some(bodies) = core::flypy::parse_syllable(a, b) {
+                for &body in bodies {
+                    bopo_to_flypy.entry(body).or_insert((a, b));
+                }
+            }
+        }
+    }
+    let is_syl = |p: &str| core::pinyin::zhuyin::to_zhuyin(p).is_some_and(|z| bopo_to_flypy.contains_key(z.as_str()));
+
+    const SAMPLES: &[&str] = &[
+        "nihao",
+        "xiexie",
+        "womenmingtianjian",
+        "jintiantianqihenhao",
+        "zhegewentimingtianzaixiu",
+        "woxianghuijiashuijiao",
+        "nichifanlema",
+        "qingwenhuochezhanzainali",
+        "zheshiwodiyicilaitaiwan",
+        "xi'anshiyigegucheng",
+        "womenxiawusandiankaihui",
+        "zhegefanganxuyaozaitaolun",
+        "diannaohuaile",
+        "woyaomaiyibeikafei",
+        "tamenzhengzaikaihui",
+        "qingbangwokanyixia",
+        "zhejianshiqingbijiaofuza",
+        "wojuedezhegezhuyibucuo",
+        "xiayutianjidedaisan",
+        "dajiaxinkule",
+        "zhoumoyaobuyaoyiqiqukandianying",
+        "zhegeruantidegongnenghenqiangda",
+        "wodeshoujimeidianle",
+        "qingzaiwanshangshidianqianhuifu",
+        "zhejiacantingdeniuroumianhenhaochi",
+        "mingtianshizhouwu",
+        "xuexiaodetushuguanhenda",
+        "wozaigongsishangban",
+        "xiwangnimenyiqieshunli",
+    ];
+    let flypy_lines: Vec<String> = SAMPLES
+        .iter()
+        .map(|py| {
+            let segs = core::pinyin::segment::segmentations(py, &is_syl, 1);
+            let seg = segs.first().unwrap_or_else(|| panic!("segment {py}"));
+            let mut out = String::new();
+            for piece in seg {
+                let z = core::pinyin::zhuyin::to_zhuyin(piece).unwrap();
+                let (a, b) = bopo_to_flypy[z.as_str()];
+                out.push(a);
+                out.push(b);
+            }
+            out
+        })
+        .collect();
+
+    let mut ms: Vec<f64> = Vec::new();
+    for line in &flypy_lines {
+        for c in line.chars() {
+            let t = std::time::Instant::now();
+            ch(&mut e, c);
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        special(&mut e, KeyKind::Esc);
+    }
+    let first = ms[0];
+    let mut steady = ms[1..].to_vec();
+    ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    steady.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let avg = ms.iter().sum::<f64>() / ms.len() as f64;
+    let p95 = ms[ms.len() * 95 / 100];
+    let savg = steady.iter().sum::<f64>() / steady.len() as f64;
+    let sp95 = steady[steady.len() * 95 / 100];
+    println!(
+        "flypy  keys {}: avg {avg:.2} ms, p95 {p95:.2} ms, max {:.2} ms (key#1 {first:.2} ms; steady: avg {savg:.2} ms, p95 {sp95:.2} ms, max {:.2} ms)",
+        ms.len(),
+        ms[ms.len() - 1],
+        steady[steady.len() - 1]
+    );
+}
+
+/// docs/spec/keys-and-composition.md §6.1: `set_candidate_forward` is a zhuyin-composition option; pinyin mode keeps its own candidate row
+/// (docs/spec/pinyin.md), as it does under key scheme 1's rule 15d. Output by output, on equals off.
+#[test]
+fn candidate_forward_does_not_change_pinyin_mode() {
+    for (i, keys) in [
+        &[KeyKind::Space][..],
+        &[KeyKind::Down, KeyKind::Down, KeyKind::Space],
+        &[KeyKind::Left, KeyKind::Left, KeyKind::Down, KeyKind::Space],
+        &[KeyKind::Left, KeyKind::Space, KeyKind::Enter],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut off = engine();
+        let mut on = engine();
+        on.set_candidate_forward(true).unwrap();
+        for c in "nihaoshijie".chars() {
+            assert!(ch(&mut off, c) == ch(&mut on, c), "typing {c}");
+        }
+        for &kind in keys {
+            assert!(off.key(Key::new(kind)).unwrap() == on.key(Key::new(kind)).unwrap(), "sequence {i}");
+        }
+    }
+}

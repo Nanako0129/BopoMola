@@ -305,32 +305,84 @@ fn decayed(r: &Record, today: i64) -> f64 {
     r.weight * 0.5f64.powf((today - r.day).max(0) as f64 / HALF_LIFE_DAYS)
 }
 
-fn reading_key(reading: &[String]) -> String {
-    reading.join(" ")
+/// First Bopomofo symbol of each syllable of `reading` (for pattern lookup in `Layout::Pinyin`); `None` when empty,
+/// longer than `MAX_PATTERN_LEN`, or any syllable does not start with a Bopomofo letter.
+fn reading_firsts(reading: &[String]) -> Option<Vec<char>> {
+    if reading.is_empty() || reading.len() > crate::pattern::MAX_PATTERN_LEN {
+        return None;
+    }
+    let mut out = Vec::with_capacity(reading.len());
+    for s in reading {
+        let c = s.chars().next()?;
+        if !crate::pattern::is_bopomofo(c) {
+            return None;
+        }
+        out.push(c);
+    }
+    Some(out)
 }
 
-/// In-memory learning model (docs/spec/learning.md §1). `index` maps a reading to its record positions so decoding can ask
-/// "does this reading have any record" in one hash lookup.
+/// In-memory learning model (docs/spec/learning.md §1). `index` maps a reading (exact syllable sequence, preserving
+/// syllable boundaries) to its record positions so decoding can ask "does this reading have any record" in one hash lookup.
+/// `by_first` groups the reading keys in `index` by each syllable's first Bopomofo symbol so pattern decoding (`Layout::Pinyin`)
+/// finds learned readings matching a pattern span in O(1) per key.
 #[derive(Default)]
 pub struct Learner {
     records: Vec<Record>,
-    index: std::collections::HashMap<String, Vec<usize>>,
+    index: std::collections::HashMap<Vec<String>, Vec<usize>>,
+    by_first: std::collections::HashMap<Vec<char>, Vec<Vec<String>>>,
     /// How many records are new words (`NEWWORD`): with none, decoding skips the new-word lookups entirely.
     new_count: usize,
+    /// Monotonic mutation counter for composition-scoped decoder cache invalidation.
+    gen: u64,
 }
 
 impl Learner {
     pub fn from_records(records: Vec<Record>) -> Learner {
-        let mut l = Learner { records, index: Default::default(), new_count: 0 };
+        let mut l = Learner { records, index: Default::default(), by_first: Default::default(), new_count: 0, gen: 0 };
         l.reindex();
         l
     }
+    pub(crate) fn gen(&self) -> u64 {
+        self.gen
+    }
     fn reindex(&mut self) {
+        self.gen = self.gen.wrapping_add(1);
         self.index.clear();
+        self.by_first.clear();
         for (i, r) in self.records.iter().enumerate() {
-            self.index.entry(reading_key(&r.reading)).or_default().push(i);
+            let rk = r.reading.clone();
+            let bucket = self.index.entry(rk.clone()).or_default();
+            if bucket.is_empty() {
+                if let Some(firsts) = reading_firsts(&r.reading) {
+                    self.by_first.entry(firsts).or_default().push(rk);
+                }
+            }
+            bucket.push(i);
         }
         self.new_count = self.records.iter().filter(|r| r.context == NEWWORD).count();
+    }
+    /// Pattern lookup (`Layout::Pinyin`): every learned reading whose first symbols appear in `keys` and whose syllables match
+    /// `units`, with its `Unit::AnyOf` penalty sum. Empty when the learner has no matching entries.
+    pub(crate) fn matching_readings(&self, keys: &[Vec<char>], units: &[crate::pattern::Unit]) -> Vec<(Vec<String>, f64)> {
+        if self.by_first.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for key in keys {
+            let Some(rkeys) = self.by_first.get(key.as_slice()) else {
+                continue;
+            };
+            for rk in rkeys {
+                let Some(ix) = self.index.get(rk.as_slice()) else { continue };
+                let Some(&first_idx) = ix.first() else { continue };
+                let reading = &self.records[first_idx].reading;
+                if let Some(pen) = crate::pattern::reading_unit_penalty(reading, units) {
+                    out.push((reading.clone(), pen));
+                }
+            }
+        }
+        out
     }
     /// True when any new-word record exists.
     pub fn has_new_words(&self) -> bool {
@@ -357,7 +409,7 @@ impl Learner {
         v
     }
     fn new_records(&self, reading: &[String]) -> impl Iterator<Item = &Record> {
-        self.index.get(&reading_key(reading)).into_iter().flatten().map(|&i| &self.records[i]).filter(|r| r.context == NEWWORD)
+        self.index.get(reading).into_iter().flatten().map(|&i| &self.records[i]).filter(|r| r.context == NEWWORD)
     }
     /// Decayed weight of the new word (reading, word), whatever it is (docs/spec/learning.md §8.4: a fixed new word scores from its record
     /// without the `ACTIVE` threshold); `None` without a record.
@@ -399,7 +451,9 @@ impl Learner {
         let r = &mut self.records[i];
         r.weight = decayed(r, today) * 0.5;
         r.day = today;
-        Some(r.clone())
+        let out = r.clone();
+        self.gen = self.gen.wrapping_add(1);
+        Some(out)
     }
     pub fn records(&self) -> &[Record] {
         &self.records
@@ -409,7 +463,7 @@ impl Learner {
     }
     /// True when any record (under any key) exists for `reading`.
     pub fn has_reading(&self, reading: &[String]) -> bool {
-        !self.index.is_empty() && self.index.contains_key(&reading_key(reading))
+        !self.index.is_empty() && self.index.contains_key(reading)
     }
     /// Every record of `NEWWORD` (`(reading, word, decayed_weight)`), filtered to weight ≥ `ACTIVE`
     /// when `active_only` is set, sorted heaviest first (ties by word). Used by toneless decoders.
@@ -433,7 +487,7 @@ impl Learner {
     pub fn sentence_start_contexts(&self, reading: &[String]) -> Vec<&str> {
         let mut v: Vec<&str> = self
             .index
-            .get(&reading_key(reading))
+            .get(reading)
             .map(|ix| {
                 ix.iter()
                     .map(|&i| self.records[i].context.as_str())
@@ -449,7 +503,7 @@ impl Learner {
     pub fn words_of(&self, reading: &[String]) -> Vec<&str> {
         let mut v: Vec<&str> = self
             .index
-            .get(&reading_key(reading))
+            .get(reading)
             .map(|ix| ix.iter().map(|&i| self.records[i].word.as_str()).collect())
             .unwrap_or_default();
         v.sort_unstable();
@@ -458,7 +512,7 @@ impl Learner {
     }
     fn find(&self, context: &str, reading: &[String], word: &str) -> Option<usize> {
         self.index
-            .get(&reading_key(reading))?
+            .get(reading)?
             .iter()
             .copied()
             .find(|&i| self.records[i].context == context && self.records[i].word == word)
@@ -466,6 +520,7 @@ impl Learner {
     /// Adds `delta` to the decayed weight of (context, reading, word), creating the record if needed;
     /// returns the record as it now is.
     fn bump(&mut self, context: &str, reading: &[String], word: &str, today: i64, delta: f64) -> Record {
+        self.gen = self.gen.wrapping_add(1);
         match self.find(context, reading, word) {
             Some(i) => {
                 let r = &mut self.records[i];
@@ -474,7 +529,14 @@ impl Learner {
                 r.clone()
             }
             None => {
-                self.index.entry(reading_key(reading)).or_default().push(self.records.len());
+                let rk = reading.to_vec();
+                let bucket = self.index.entry(rk.clone()).or_default();
+                if bucket.is_empty() {
+                    if let Some(firsts) = reading_firsts(reading) {
+                        self.by_first.entry(firsts).or_default().push(rk);
+                    }
+                }
+                bucket.push(self.records.len());
                 self.new_count += (context == NEWWORD) as usize;
                 let r = Record {
                     context: context.to_string(),
@@ -493,6 +555,7 @@ impl Learner {
     /// it was picked with (docs/spec/learning.md §5.5; a sentence-start single character has up to three, docs/spec/learning.md §7.1).
     pub fn halve(&mut self, context: &str, reading: &[String], word: &str, today: i64) -> Option<Record> {
         let i = self.find(context, reading, word)?;
+        self.gen = self.gen.wrapping_add(1);
         let r = &mut self.records[i];
         r.weight = decayed(r, today) * 0.5;
         r.day = today;
@@ -518,7 +581,7 @@ impl Learner {
         }
         // docs/spec/learning.md §5.4 globalize: ≥ 2 distinct full keys with an active record. All sentence-start keys (`NEXT_PREFIX`)
         // count as one key, as the single "^" once did. A new-word record is never a context (docs/spec/learning.md §8.3).
-        let Some(ix) = self.index.get(&reading_key(reading)) else { return touched };
+        let Some(ix) = self.index.get(reading) else { return touched };
         let keys: std::collections::HashSet<&str> = ix
             .iter()
             .map(|&i| &self.records[i])
@@ -555,7 +618,7 @@ impl Learner {
     /// does not make one, and load drops old ones). A synthetic key (`NEXT_PREFIX`) has no
     /// last-character level, like "^".
     pub fn lookup(&self, context: &str, reading: &[String], today: i64) -> (Level, Vec<(&str, f64)>) {
-        let Some(ix) = self.index.get(&reading_key(reading)) else { return (Level::Global, Vec::new()) };
+        let Some(ix) = self.index.get(reading) else { return (Level::Global, Vec::new()) };
         let last = context.chars().next_back().filter(|_| context != SENTINEL && context != GLOBAL && !context.starts_with(NEXT_PREFIX));
         let levels: [(Level, &dyn Fn(&str) -> bool); 3] = [
             (Level::Exact, &|c| c == context),
@@ -589,19 +652,31 @@ impl Learner {
     /// rebuilding it: every learning Enter on a full store trims one record, and a rebuild of
     /// CAPACITY entries took about 5 ms of the 16 ms key budget. Record order is not kept.
     fn remove_at(&mut self, mut drop: Vec<usize>) {
+        if drop.is_empty() {
+            return;
+        }
+        self.gen = self.gen.wrapping_add(1);
         // Highest first: whatever sits last is never a later victim.
         drop.sort_unstable_by(|a, b| b.cmp(a));
         for i in drop {
             let last = self.records.len() - 1;
             self.new_count -= (self.records[i].context == NEWWORD) as usize;
-            let key = reading_key(&self.records[i].reading);
-            let bucket = self.index.get_mut(&key).expect("indexed");
+            let key = self.records[i].reading.clone();
+            let bucket = self.index.get_mut(key.as_slice()).expect("indexed");
             bucket.retain(|&j| j != i);
             if bucket.is_empty() {
-                self.index.remove(&key);
+                self.index.remove(key.as_slice());
+                if let Some(firsts) = reading_firsts(&key) {
+                    if let Some(rkeys) = self.by_first.get_mut(&firsts) {
+                        rkeys.retain(|rk| rk != &key);
+                        if rkeys.is_empty() {
+                            self.by_first.remove(&firsts);
+                        }
+                    }
+                }
             }
             if i != last {
-                let moved = self.index.get_mut(&reading_key(&self.records[last].reading)).expect("indexed");
+                let moved = self.index.get_mut(self.records[last].reading.as_slice()).expect("indexed");
                 *moved.iter_mut().find(|j| **j == last).expect("indexed") = i;
             }
             self.records.swap_remove(i);
@@ -609,7 +684,7 @@ impl Learner {
     }
     /// docs/spec/learning.md §9.1: removes every record of (reading, word) under every key, including SENTINEL and GLOBAL.
     pub fn forget(&mut self, reading: &[String], word: &str) {
-        let drop = self.index.get(&reading_key(reading)).map_or(Vec::new(), |ix| {
+        let drop = self.index.get(reading).map_or(Vec::new(), |ix| {
             ix.iter().copied().filter(|&i| self.records[i].word == word).collect()
         });
         self.remove_at(drop);
@@ -626,8 +701,10 @@ impl Learner {
         self.remove_at(drop);
     }
     pub fn clear(&mut self) {
+        self.gen = self.gen.wrapping_add(1);
         self.records.clear();
         self.index.clear();
+        self.by_first.clear();
         self.new_count = 0;
     }
 }
@@ -837,5 +914,75 @@ mod tests {
         assert_eq!(days_from_civil(2100, 3, 1) - days_from_civil(2100, 2, 28), 1);
         assert_eq!(days_from_civil(2026, 11, 6), 20_763);
         assert_eq!(days_from_civil(9999, 12, 31), 2_932_896);
+    }
+
+    #[test]
+    fn matching_readings_tracks_add_forget_and_clear() {
+        use crate::pattern::Unit;
+        let mut l = Learner::default();
+        let r1 = rd("ㄕˋ ㄧㄢˊ");
+        let r2 = rd("ㄕˊ ㄧㄢˋ");
+        l.teach("^>$", &r1, "誓言", "", 20_000);
+        l.teach("^>$", &r2, "實驗", "", 20_000);
+        let keys = vec![vec!['ㄕ', 'ㄧ']];
+        let units = [Unit::Full("ㄕ".into()), Unit::Full("ㄧㄢ".into())];
+        let got = l.matching_readings(&keys, &units);
+        assert_eq!(got.len(), 2);
+        // AnyOf typo penalty is summed per matching syllable.
+        let typo = [Unit::AnyOf(vec![("ㄙ".into(), 0.0), ("ㄕ".into(), 2.75)]), Unit::Full("ㄧㄢ".into())];
+        let got_typo = l.matching_readings(&keys, &typo);
+        assert!(got_typo.iter().all(|(_, p)| (*p - 2.75).abs() < 1e-9));
+        // Forgetting one reading leaves the other; forgetting both empties by_first.
+        l.forget(&r1, "誓言");
+        assert_eq!(l.matching_readings(&keys, &units).len(), 1);
+        l.forget(&r2, "實驗");
+        assert!(l.matching_readings(&keys, &units).is_empty());
+        assert!(l.by_first.is_empty());
+        l.teach("^>$", &r1, "誓言", "", 20_000);
+        l.clear();
+        assert!(l.by_first.is_empty());
+    }
+
+    #[test]
+    fn reading_index_preserves_syllable_boundaries() {
+        use crate::pattern::Unit;
+        // A single-syllable field containing a literal space must never collide with a two-syllable reading.
+        let single_with_space = Record {
+            context: "^>$".into(),
+            reading: vec!["ㄋㄧˇ ㄏㄠˇ".into()],
+            word: "甲乙".into(),
+            weight: 2.0,
+            day: 20_000,
+        };
+        let two_syl = Record {
+            context: "^>$".into(),
+            reading: vec!["ㄋㄧˇ".into(), "ㄏㄠˇ".into()],
+            word: "你好".into(),
+            weight: 2.0,
+            day: 20_000,
+        };
+        for records in [vec![single_with_space.clone(), two_syl.clone()], vec![two_syl, single_with_space]] {
+            let l = Learner::from_records(records);
+            let got = l.matching_readings(&[vec!['ㄋ', 'ㄏ']], &[Unit::Full("ㄋㄧ".into()), Unit::Full("ㄏㄠ".into())]);
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].0, vec!["ㄋㄧˇ", "ㄏㄠˇ"]);
+            assert_eq!(l.words_of(&["ㄋㄧˇ".into(), "ㄏㄠˇ".into()]), vec!["你好"]);
+            assert_eq!(l.words_of(&["ㄋㄧˇ ㄏㄠˇ".into()]), vec!["甲乙"]);
+        }
+    }
+
+    #[test]
+    fn gen_increments_on_halve_new_and_ignores_miss() {
+        let mut l = Learner::default();
+        let r = vec!["ㄋㄧˇ".to_string(), "ㄏㄠˋ".to_string()];
+        let g0 = l.gen();
+        assert!(l.halve_new(&r, "你號", 20_000).is_none());
+        assert_eq!(l.gen(), g0);
+        l.learn_new(&r, "你號", 20_000);
+        let g1 = l.gen();
+        assert_ne!(g1, g0);
+        assert!(l.halve_new(&r, "你號", 20_000).is_some());
+        let g2 = l.gen();
+        assert_ne!(g2, g1);
     }
 }
