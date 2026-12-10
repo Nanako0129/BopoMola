@@ -224,7 +224,7 @@ pub fn run() -> i32 {
         }
         // The settings file decides the key habit the engine is built with (LINUX-C8: Linux defaults to KeyScheme 2).
         let (s, stamp) = config::load();
-        crate::ibus::load_and_install(s, stamp);
+        crate::ibus::load_and_install(s, stamp, None);
     });
     loop {
         std::thread::sleep(socket::STALE_CHECK);
