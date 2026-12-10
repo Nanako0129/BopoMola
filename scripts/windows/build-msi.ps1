@@ -183,6 +183,24 @@ function Write-TipDefFile([string]$Path, [string[]]$Exports) {
     [IO.File]::WriteAllText($Path, ($lines -join "`r`n") + "`r`n", [Text.ASCIIEncoding]::new())
 }
 
+function Export-TipCrateObjects([string]$LinkExe, [string]$StaticLibPath, [string]$OutDir, [string]$Prefix) {
+    if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
+    New-Item -ItemType Directory -Force $OutDir | Out-Null
+    $listOut = @(& $LinkExe '/LIB' '/NOLOGO' '/LIST' $StaticLibPath)
+    if ($LASTEXITCODE -ne 0) { throw "link.exe /LIB /LIST failed with $LASTEXITCODE for $StaticLibPath" }
+    $members = @($listOut | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '(?i)(?:^|[\\/])shanjie_tip-[^\\/]+\.rcgu\.o$' })
+    if ($members.Count -lt 1) { throw "no shanjie_tip-*.rcgu.o members found in $StaticLibPath" }
+    $objs = [Collections.Generic.List[string]]::new()
+    $idx = 0
+    foreach ($m in $members) {
+        $dst = Join-Path $OutDir ("{0}_{1:D3}.obj" -f $Prefix, $idx)
+        Invoke-Checked $LinkExe @('/LIB', '/NOLOGO', "/EXTRACT:$m", "/OUT:$dst", $StaticLibPath)
+        $objs.Add($dst)
+        $idx++
+    }
+    return $objs.ToArray()
+}
+
 function Invoke-LinkArm64xTip(
     [string]$Arm64LibPath,
     [string]$Arm64EcLibPath,
@@ -205,6 +223,12 @@ function Invoke-LinkArm64xTip(
     foreach ($old in $OutDllPath, $implib, $mapFile) {
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
     }
+
+    $arm64ObjDir = Join-Path $WorkDir 'obj-arm64'
+    $ecObjDir = Join-Path $WorkDir 'obj-ec'
+    $arm64Objs = @(Export-TipCrateObjects $tc.LinkExe $Arm64LibPath $arm64ObjDir 'shanjie_tip_arm64')
+    $ecObjs = @(Export-TipCrateObjects $tc.LinkExe $Arm64EcLibPath $ecObjDir 'shanjie_tip_ec')
+    Write-Host "Extracted $($arm64Objs.Count) aarch64 + $($ecObjs.Count) arm64ec shanjie_tip crate objects for object-first DllMain linking"
 
     $linkArgs = [Collections.Generic.List[string]]::new()
     foreach ($arg in @(
@@ -229,9 +253,12 @@ function Invoke-LinkArm64xTip(
     if ($tc.VcLibArm64Ec) { $linkArgs.Add("/LIBPATH:$($tc.VcLibArm64Ec)") }
     $linkArgs.Add("/LIBPATH:$($tc.SdkUcrtArm64)")
     $linkArgs.Add("/LIBPATH:$($tc.SdkUmArm64)")
-    # Order matters (F2): our aarch64 + arm64ec staticlibs MUST precede libcmt.lib so DllMain / #DllMain never bind to dll_dllmain_stub.
+    # Order matters (F2): pass extracted crate .obj files BEFORE any .lib archive (matching Cargo cdylib link order)
+    # so DllMain / #DllMain are defined before libcmt.lib resolves _DllMainCRTStartup and never pull dll_dllmain_stub.obj.
     # ws2_32.lib satisfies unreferenced std::net symbols inside precompiled std CGU objects before /OPT:REF strips them;
     # check-msi.ps1 rejects ws2_32.dll in BOTH native ARM64 and post-DVRT EC import tables so zero network import can survive.
+    foreach ($o in $arm64Objs) { $linkArgs.Add($o) }
+    foreach ($o in $ecObjs) { $linkArgs.Add($o) }
     foreach ($inp in @(
         $Arm64LibPath, $Arm64EcLibPath, $ResPath,
         'libcmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'softintrin.lib',
@@ -262,13 +289,15 @@ function Invoke-LinkArm64xTip(
     if ($stubHits.Count -gt 0) {
         throw "ARM64X link pulled fallback CRT dll_dllmain_stub instead of shanjie_tip DllMain: $($stubHits[0])"
     }
-    $nativeDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip(?:\.lib)?:' })
-    $ecDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+#DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip(?:\.lib)?:' })
+    $nativeDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip_arm64_\d+\.obj\b' })
+    $ecDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+#DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip_ec_\d+\.obj\b' })
     if ($nativeDllMain.Count -lt 1) {
-        throw "ARM64X linker map does not confirm native DllMain resolved from shanjie_tip.lib ($mapFile)"
+        $diag = (@($mapLines | Where-Object { $_ -match 'DllMain' } | Select-Object -First 8) -join ' | ')
+        throw "ARM64X linker map does not confirm native DllMain resolved from shanjie_tip_arm64_*.obj ($mapFile); seen: $diag"
     }
     if ($ecDllMain.Count -lt 1) {
-        throw "ARM64X linker map does not confirm ARM64EC #DllMain resolved from shanjie_tip.lib ($mapFile)"
+        $diag = (@($mapLines | Where-Object { $_ -match 'DllMain' } | Select-Object -First 8) -join ' | ')
+        throw "ARM64X linker map does not confirm ARM64EC #DllMain resolved from shanjie_tip_ec_*.obj ($mapFile); seen: $diag"
     }
     Write-Host "ARM64X DllMain map check OK: native='$($nativeDllMain[0].Trim())' ec='$($ecDllMain[0].Trim())'"
 }
