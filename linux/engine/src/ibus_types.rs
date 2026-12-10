@@ -376,7 +376,8 @@ pub fn reselect_line(round: usize, seen: Option<Seen>, call: &CallOutcome, creat
     format!("bopomola-engine: reselect round {round} global={global} call={call} created={created}")
 }
 
-/// One datagram in journald's native protocol for `line` (which never holds a newline: `reselect_line` emits tokens only).
+/// One datagram in journald's native protocol for `line` (which never holds a newline: `reselect_line` and the `restartlog`
+/// lines are fixed words and numbers only).
 pub fn journal_datagram(line: &str) -> String {
     format!("MESSAGE={line}\nSYSLOG_IDENTIFIER=bopomola-engine\nPRIORITY=6\n")
 }
