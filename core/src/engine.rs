@@ -1672,9 +1672,9 @@ pub fn read_packs_split(dir: &Path, mask: u32) -> Result<(String, usize), LoadEr
 /// The enabled packs' files in reading order (`PACK_OOV` first, then `PACK_FILES` order), joined, with a row dropped when its (reading, word)
 /// is a row of a pack file read earlier (PACK-DUP, docs/spec/lexicon-and-packs.md §1.1): the pack read first keeps its row, so turning on a later
 /// pack never changes an earlier pack's rows. Kept as they are, for the layer to refuse as before: a repeat inside one file (`OverlayDuplicate`),
-/// a `colloq` row (`LayerColloqRow`), a `manual` row, and a row that does not parse (`BadOverlayRow`); rows are parsed by the layer's own
-/// `overlay_row`. Also returns the dropped rows' numbers (from 1) over the plain join, ascending, for `pack_row_site`. With no row dropped the
-/// text is byte for byte the plain join; with one pack file or none no key set is built.
+/// a `colloq` row (`LayerColloqRow`), a `manual` row, and a row that does not parse (`BadOverlayRow`); a row is dropped only when the layer's own
+/// `overlay_row` parses it. Also returns the dropped rows' numbers (from 1) over the plain join, ascending, for `pack_row_site`. With no row
+/// dropped the text is byte for byte the plain join; with one pack file or none no key table is built.
 fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>), LoadError> {
     let mut files: Vec<(bool, String)> = Vec::new();
     for oov in [true, false] {
@@ -1689,34 +1689,74 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
             }
         }
     }
-    let dedupe = files.len() > 1;
+    // A row's (reading, word) from its four fields, without parsing the score; None for a row the dedupe leaves alone (not four fields,
+    // `colloq`, `manual`). A row whose score does not parse can still give a key here, but such a row fails the whole load in the layer.
+    fn key(line: &str) -> Option<(&str, &str)> {
+        let mut it = line.split('\t');
+        let (Some(r), Some(w), Some(_), Some(tag), None) = (it.next(), it.next(), it.next(), it.next(), it.next()) else {
+            return None;
+        };
+        (tag != crate::tone3::COLLOQ_TAG && tag != crate::MANUAL_TAG).then_some((r, w))
+    }
+    // (reading, word) -> the index of the first file it is a row of, built from the files after the first only. The first file (the largest
+    // when the animation pack is on: 45,016 rows against about 3,000 in the rest on 2026-12-10) is looked up against this small table and copied
+    // whole, never inserted row by row: inserting every one of its rows into a table that size was most of the dedupe's time.
+    let mut first: HashMap<(&str, &str), usize> = HashMap::new();
+    if files.len() > 1 {
+        for (i, (_, t)) in files.iter().enumerate().skip(1) {
+            for l in t.lines() {
+                if let Some(k) = key(l) {
+                    first.entry(k).or_insert(i);
+                }
+            }
+        }
+        if !first.is_empty() {
+            // A 2^16-bit filter over a cheap hash of the word, from the later files' keys: a first-file row whose word misses it (about 95% of
+            // them with 3,000 later keys) is passed over after two tab searches, without splitting the row or hashing the key in full.
+            fn word_bit(w: &str) -> usize {
+                let x = w.bytes().take(8).fold(w.len() as u64, |x, c| x.wrapping_mul(31).wrapping_add(c as u64));
+                ((x ^ (x >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 48) as usize
+            }
+            let mut filter = vec![0u64; 1 << 10];
+            for &(_, w) in first.keys() {
+                let b = word_bit(w);
+                filter[b >> 6] |= 1 << (b & 63);
+            }
+            for l in files[0].1.lines() {
+                let Some(w) = l.split_once('\t').and_then(|(_, rest)| rest.split_once('\t')).map(|(w, _)| w) else { continue };
+                let b = word_bit(w);
+                if filter[b >> 6] & (1 << (b & 63)) == 0 {
+                    continue;
+                }
+                if let Some(v) = key(l).and_then(|k| first.get_mut(&k)) {
+                    *v = 0;
+                }
+            }
+        }
+    }
     let (mut text, mut oov_len, mut dropped) = (String::new(), 0, Vec::new());
-    let mut earlier: HashSet<(&str, &str)> = HashSet::new();
     let mut row = 0;
     for (i, (oov, t)) in files.iter().enumerate() {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        if !dedupe {
+        if i == 0 || first.is_empty() {
             text.push_str(t);
             row += t.lines().count();
         } else {
-            let mut own: HashSet<(&str, &str)> = HashSet::new();
+            // The keys of this file already dropped once: a second row of this file stays for the layer to refuse.
+            let mut dropped_here: HashSet<(&str, &str)> = HashSet::new();
             for piece in t.split_inclusive('\n') {
                 row += 1;
                 // The line as `str::lines` gives it, which is what the layer parses.
                 let line = piece.strip_suffix('\n').map_or(piece, |l| l.strip_suffix('\r').unwrap_or(l));
-                if let Some((r, w, _, _)) = crate::overlay_row(line).filter(|x| x.3 != crate::tone3::COLLOQ_TAG && x.3 != crate::MANUAL_TAG) {
-                    // A second row of this file stays for the layer to refuse, even when an earlier file has it too.
-                    if own.insert((r, w)) && earlier.contains(&(r, w)) {
+                if let Some(k) = key(line) {
+                    if first.get(&k).is_some_and(|&f| f < i) && crate::overlay_row(line).is_some() && dropped_here.insert(k) {
                         dropped.push(row);
                         continue;
                     }
                 }
                 text.push_str(piece);
-            }
-            if i + 1 < files.len() {
-                earlier.extend(own);
             }
         }
         if *oov && files.get(i + 1).is_none_or(|f| !f.0) {
@@ -1866,18 +1906,38 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
 /// evaluation-only extra rows become a layer over it (`Lexicon::with_layer_parts`: the `PACK_OOV` prefix of the pack text as `PackOov` rows, the
 /// rest as `PackOther`, the extra file as `Extra`), then the rerank-protect rows and each loaded pack's `<pack>-protect.tsv` are checked against the whole. A colloquial row among the packs'
 /// rows fails the load, naming the pack file and the row in it (`pack_row_site`).
+/// The core lexicon and the enabled packs' text (`read_packs_split`), with the packs read on a second thread while the core loads: the two
+/// do not depend on each other, and the packs' cross-pack dedupe (PACK-DUP) costs a few ms per build that the core's load (hundreds of ms)
+/// hides. The caller reports a core error before a pack error, as when the two ran one after the other. Without threads (wasm) they do.
+#[allow(clippy::type_complexity)]
+fn load_core_and_packs(data_dir: &Path, names: bool, packs: Option<(&Path, u32)>) -> (Result<Lexicon, LoadError>, Option<Result<(String, usize), LoadError>>) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        std::thread::scope(|s| {
+            let reader = packs.map(|(dir, mask)| s.spawn(move || read_packs_split(dir, mask)));
+            let core = load_lexicon_core(data_dir, names);
+            (core, reader.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+        })
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        (load_lexicon_core(data_dir, names), packs.map(|(dir, mask)| read_packs_split(dir, mask)))
+    }
+}
+
 fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Path, u32)>, extra_file: Option<&Path>, names: bool) -> Result<(Arc<Lexicon>, String), LoadError> {
     let loaded;
-    let core = match core {
-        Some(c) => c,
+    let (core, packs_read) = match core {
+        Some(c) => (c, packs.map(|(dir, mask)| read_packs_split(dir, mask))),
         None => {
-            loaded = load_lexicon_core(data_dir, names)?;
-            &loaded
+            let (c, p) = load_core_and_packs(data_dir, names, packs);
+            loaded = c?;
+            (&loaded, p)
         }
     };
     crate::lap!("lex_core");
-    let (mut extra, oov_len) = match packs {
-        Some((dir, mask)) => read_packs_split(dir, mask)?,
+    let (mut extra, oov_len) = match packs_read {
+        Some(r) => r?,
         None => (String::new(), 0),
     };
     crate::lap!("lex_read_packs");
