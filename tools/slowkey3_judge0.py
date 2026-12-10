@@ -1,4 +1,4 @@
-"""SLOWKEY-3 step 0 verdict (contract docs/contracts/digits-plain-reuse.md section 4, step 0), from the probe's rows files.
+"""SLOWKEY-3 step 0 verdict (contract digits-plain-reuse section 4, step 0), from the probe's rows files.
 
   python3 -I tools/slowkey3_judge0.py DIR          DIR holds arm1-chat-off.rows.tsv and arm1-formal-off.rows.tsv (pred_probe, feature pred-probe)
   python3 -I tools/slowkey3_judge0.py --self-test

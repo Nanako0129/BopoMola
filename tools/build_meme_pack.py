@@ -524,7 +524,7 @@ LEGAL_CLASSES = {"法規名稱": "法規名稱與簡稱", "簡稱": "法規名�
 NOT_CONTENT = ("一般詞組", "片段", "人名", "機構或網站名", "大陸寫法", "其他")      # 分類檔裡不算詞包內容的類別，只計數
 DOMAIN = {
     "medical": {"seed": 20261207, "decode": ("acg", "it", "meme", "beauty"), "wiki_src": ("naer", "tfda", "wiki"), "taiwan_src": ("naer", "tfda", "manual"), "classes": MEDICAL_CLASSES},
-    "legal": {"seed": 20261208, "decode": ("acg", "it", "meme", "beauty", "medical"), "wiki_src": ("moj", "wiki"), "taiwan_src": ("moj", "manual"), "classes": LEGAL_CLASSES},
+    "legal": {"seed": 20261208, "decode": ("acg", "it", "meme", "beauty", "medical"), "decode_alt": ("acg", "it", "meme", "beauty"), "wiki_src": ("moj", "wiki"), "taiwan_src": ("moj", "manual"), "classes": LEGAL_CLASSES},
 }
 EXAMPLES = {"medical": ("心超", "心測", "體檢", "瘦瘦針", "瘦瘦筆")}       # examples.txt：第一批指定詞，讀音照建置用的
 # docs/spec/lexicon-and-packs.md §10：藥名尾端的劑型詞，由長到短，重複去到不能再去為止
@@ -868,11 +868,12 @@ def boost_pairs(path):
     return {(r[1], r[0]) for r in B.read_tsv(path)} if os.path.exists(path) else set()
 
 
-def domain_decoder(tag, packs_dir=PACKS):
+def domain_decoder(tag, packs_dir=PACKS, names=None):
     """decode(pairs, 設定, 詞包資料夾=None)：出貨 CLI 解碼，開 DOMAIN[tag]["decode"] 的詞包（這些詞包的加分表也跟著進資料夾，CLI 依 `--packs` 讀）；
     詞包資料夾（detect_collisions 寫的臨時資料夾，裡面是 {tag}-add.tsv 與 {tag}-boost.tsv）給了就是「開」那次，`--packs` 多帶 tag。回傳第一名。
+    names：開哪些詞包，預設 DOMAIN[tag]["decode"]；法律詞包的第二組衝突偵測給 DOMAIN["legal"]["decode_alt"]（只開預設詞包）。
     ponytail: `--packs medical|legal` 要評測 CLI 有這兩個位元（PR-0）；沒有時真解碼會被 CLI 拒絕，單元測試用假解碼器。"""
-    names = DOMAIN[tag]["decode"]
+    names = DOMAIN[tag]["decode"] if names is None else names
     # The protect table travels with the pack files (PACK-PROTECT). These decodes run the n-gram only (no --tinylm), so the table changes no first
     # place here: the n-gram's first choice holding a protected word is what the app keeps once the word is protected (the rerank may not replace it).
     suffixes = ("-add.tsv", "-boost.tsv", "-protect.tsv")
@@ -907,7 +908,7 @@ def domain_decoder(tag, packs_dir=PACKS):
 
 
 def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over, hard, packwords, classes, readings=None, collisions_tsv=None, readings_tsv=None,
-                 sc=None, info=None, exclude=frozenset(), pins=frozenset(), boost_skip=frozenset(), cand_words=frozenset(), soft=frozenset(), soft_ex=frozenset()):
+                 sc=None, info=None, exclude=frozenset(), pins=frozenset(), boost_skip=frozenset(), cand_words=frozenset(), soft=frozenset(), soft_ex=frozenset(), decode_alt=None):
     """最後一段（醫學、法律）。x_table：read_x 的列 (詞, 讀音, X, 書面第一名)；classes：{詞: 粗類別}（`<pack>-manual.tsv` 與分類檔）。
     回傳 (檔案, manifest, 未處置的 (a)(b) 衝突, 丟掉的 [(詞, 原因, 對方, 候選數, 對方數)], 讀不出的詞, 被 (c) 規則丟掉的 ldrop)。
     (c) 的例外讀 x 記錄（聊天、主要讀音上被擠下的正是這個讀音比過用量而輸的 X，指定詞擠下自己的 X 一律不算，加分也不拿掉）；加分詞擠下別的既有詞就從加分表拿掉，重跑到沒有為止。
@@ -982,6 +983,11 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
         dread = {**{w: reading[w] for w in words}, **{w: next(r.split() for r, v in sorted(boost) if v == w) for w in bw}}
         dextra = {w: [r.split() for r, v in sorted(boost) if v == w][1:] for w in bw}
         found = B.detect_collisions(list(words) + bw, dread, rows, ref, lambda pairs, prof, d=None: decode(pairs, prof, with_boost(d)), existing=existing, extra=dextra, pack_file=f"{tag}-add.tsv")
+        if decode_alt is not None:   # legal-pack contract §2: the default mask alone as well; both results are disposed of together
+            alt = B.detect_collisions(list(words) + bw, dread, rows, ref, lambda pairs, prof, d=None: decode_alt(pairs, prof, with_boost(d)), existing=existing, extra=dextra,
+                                      pack_file=f"{tag}-add.tsv")
+            for r, v in alt.items():
+                found.setdefault(r, []).extend(e for e in v if e not in found[r])
         hit, bhit = {}, {}
         for r, v in sorted(found.items()):
             for e in v:
@@ -1126,6 +1132,7 @@ def domain_main(a):
     base_over, hard = lexicon_layers()
     packwords = pack_words(tag=tag)
     dec = domain_decoder(tag)
+    dec_alt = domain_decoder(tag, names=DOMAIN[tag]["decode_alt"]) if "decode_alt" in DOMAIN[tag] else None
     skip = boost_pairs(WORD_BOOST_TSV)
     if tag == "legal":
         skip |= boost_pairs(os.path.join(PACKS, "medical-boost.tsv"))
@@ -1162,7 +1169,7 @@ def domain_main(a):
     cls_file, cls_sha = read_classes(a.classes, classes) if a.classes else sys.exit(f"--pack {tag} needs --classes (字串<TAB>類別) in the final stage")
     cls_all = {**cls_file, **manual}
     info = {}
-    files, manifest, col, dropped, unread, ldrop = build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, dec, base_over, hard, packwords, cls_all, readings=B.make_readings,
+    files, manifest, col, dropped, unread, ldrop = build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, dec, base_over, hard, packwords, cls_all, readings=B.make_readings, decode_alt=dec_alt,
                                                                 collisions_tsv=a.collisions, readings_tsv=a.readings, info=info, exclude=(ex - over - soft_ex) | exp, pins=pins, boost_skip=skip, cand_words=mcands,
                                                                 soft=soft, soft_ex=soft_ex)
     manifest.update(version=IT.sha256_text(files[f"{tag}-add.tsv"])[:8], candidate_files=cfiles, candidate_stats=cst,

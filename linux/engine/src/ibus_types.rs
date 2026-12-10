@@ -1,7 +1,7 @@
 //! IBus serialised objects as D-Bus values (LINUX-C1 §2.2 item 4). IBus sends every object as a variant holding a struct whose first
 //! field is the type name and second an `a{sv}` of attachments: `IBusText` is `(sa{sv}sv)` with the attribute list in the last
-//! variant, `IBusAttrList` is `(sa{sv}av)`, `IBusAttribute` is `(sa{sv}uuuu)`, `IBusLookupTable` is `(sa{sv}uubbiavav)`.
-//! `IBusProperty` is `(sa{sv}suvsvbbuvv)` and `IBusPropList` is `(sa{sv}av)`.
+//! variant, `IBusAttrList` is `(sa{sv}av)`, `IBusAttribute` is `(sa{sv}uuuu)`, `IBusLookupTable` is `(sa{sv}uubbiavav)`, `IBusProperty` is
+//! `(sa{sv}suvsvbbuvv)` (key, type, label, icon, tooltip, sensitive, visible, state, sub-properties, symbol) and `IBusPropList` is `(sa{sv}av)`.
 //! Nothing here derives `Debug`: the values carry typed text (R2).
 
 use std::collections::HashMap;
@@ -16,12 +16,15 @@ pub const ATTR_PREEDIT_WHOLE: u32 = 1;
 pub const ATTR_PREEDIT_SELECTION: u32 = 2;
 /// The first IBus version with `IBUS_ATTR_TYPE_HINT`; older daemons get the underline only (docs/spec/linux.md §2).
 pub const TYPE_HINT_MIN_VERSION: (u32, u32, u32) = (1, 5, 33);
-/// The key of the one engine property: the Chinese/English indicator (`IBusProperty.key`).
+/// Keys of the engine properties (`IBusProperty.key`).
 pub const PROP_INPUT_MODE: &str = "InputMode";
-/// `IBusPropType` NORMAL (clicking sends `PropertyActivate`).
-const PROP_TYPE_NORMAL: u32 = 0;
-/// `IBusPropState` UNCHECKED.
-const PROP_STATE_UNCHECKED: u32 = 0;
+pub const PROP_FULL_WIDTH: &str = "FullWidth";
+/// `IBusPropType` NORMAL (clicking sends `PropertyActivate`) and TOGGLE.
+pub const PROP_TYPE_NORMAL: u32 = 0;
+pub const PROP_TYPE_TOGGLE: u32 = 1;
+/// `IBusPropState` UNCHECKED and CHECKED.
+pub const PROP_STATE_UNCHECKED: u32 = 0;
+pub const PROP_STATE_CHECKED: u32 = 1;
 /// The label of the first cell of the passive prediction row: the Tab key glyph (docs/spec/prediction.md §8).
 pub const PASSIVE_FIRST_LABEL: &str = "\u{21e5}";
 /// `IBusOrientation`.
@@ -76,6 +79,43 @@ pub fn text(s: &str, underline_chars: bool) -> Value<'static> {
         Vec::new()
     };
     variant(text_struct(s, attrs))
+}
+
+/// An `IBusProperty` variant: a visible, sensitive toggle without icon or sub-properties. `symbol` is the short text GNOME's panel may show.
+pub fn toggle_property(key: &str, label: &str, tooltip: &str, symbol: &str, checked: bool) -> Value<'static> {
+    let empty_list = StructureBuilder::new()
+        .add_field("IBusPropList".to_string())
+        .add_field(no_attachments())
+        .add_field(Vec::<Value<'static>>::new())
+        .build()
+        .expect("IBusPropList has fields");
+    let p = StructureBuilder::new()
+        .add_field("IBusProperty".to_string())
+        .add_field(no_attachments())
+        .add_field(key.to_string())
+        .add_field(PROP_TYPE_TOGGLE)
+        .add_field(Value::from(text_struct(label, Vec::new())))
+        .add_field(String::new()) // icon
+        .add_field(Value::from(text_struct(tooltip, Vec::new())))
+        .add_field(true) // sensitive
+        .add_field(true) // visible
+        .add_field(if checked { PROP_STATE_CHECKED } else { PROP_STATE_UNCHECKED })
+        .add_field(Value::from(empty_list))
+        .add_field(Value::from(text_struct(symbol, Vec::new())))
+        .build()
+        .expect("IBusProperty has fields");
+    variant(p)
+}
+
+/// An `IBusPropList` variant of `props`.
+pub fn prop_list(props: Vec<Value<'static>>) -> Value<'static> {
+    let l = StructureBuilder::new()
+        .add_field("IBusPropList".to_string())
+        .add_field(no_attachments())
+        .add_field(props)
+        .build()
+        .expect("IBusPropList has fields");
+    variant(l)
 }
 
 /// The `(value, start, end)` hint attributes (character offsets) of a composition: the active word segment is `SELECTION`, the
@@ -170,20 +210,49 @@ fn input_mode_property(english: bool) -> Value<'static> {
     variant(p)
 }
 
-/// `UpdateProperty`'s argument: an `IBusProperty` variant.
+/// `UpdateProperty`'s argument for `InputMode`: an `IBusProperty` variant.
 pub fn input_mode(english: bool) -> Value<'static> {
     input_mode_property(english)
 }
 
-/// `RegisterProperties`' argument: an `IBusPropList` variant holding the `InputMode` property.
+/// `UpdateProperty`'s argument for `FullWidth` (key scheme 2 only): an `IBusProperty` variant.
+pub fn full_width_property(full_width: bool) -> Value<'static> {
+    toggle_property(
+        PROP_FULL_WIDTH,
+        "全形",
+        "切換全形與半形（Shift+空白）",
+        if full_width { "全" } else { "半" },
+        full_width,
+    )
+}
+
+/// `RegisterProperties`' argument: `[InputMode, FullWidth]` under key scheme 2 (`full_width = Some(_)`), `[InputMode]` otherwise.
+pub fn engine_properties(english: bool, full_width: Option<bool>) -> Value<'static> {
+    let mut props = vec![input_mode_property(english)];
+    if let Some(fw) = full_width {
+        props.push(full_width_property(fw));
+    }
+    prop_list(props)
+}
+
+/// `RegisterProperties`' argument holding only `InputMode` (scheme != 2).
 pub fn input_mode_list(english: bool) -> Value<'static> {
-    let l = StructureBuilder::new()
-        .add_field("IBusPropList".to_string())
-        .add_field(no_attachments())
-        .add_field(vec![input_mode_property(english)])
-        .build()
-        .expect("IBusPropList has fields");
-    variant(l)
+    engine_properties(english, None)
+}
+
+/// What a `PropertyActivate(name, state)` call targets under the current `scheme2` state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyActivate {
+    InputMode,
+    FullWidth(bool),
+}
+
+pub fn property_activate(name: &str, state: u32, scheme2: bool) -> Option<PropertyActivate> {
+    match name {
+        PROP_INPUT_MODE => Some(PropertyActivate::InputMode),
+        PROP_FULL_WIDTH if scheme2 => Some(PropertyActivate::FullWidth(state == PROP_STATE_CHECKED)),
+        _ => None,
+    }
 }
 
 /// `(major, minor, micro)` from the output of `ibus version` ("IBus 1.5.29"): the first word that starts with `N.N.N`, a suffix after
@@ -474,6 +543,75 @@ mod tests {
         assert!(supports_type_hint(parse_version("IBus 1.6.0")));
         assert!(!supports_type_hint(parse_version("garbage")));
         assert!(!supports_type_hint(None));
+    }
+
+    #[test]
+    fn engine_properties_combine_input_mode_and_full_width_by_scheme() {
+        let text_of = |v: &Value<'static>| {
+            let Value::Value(inner) = v else { panic!("not a variant") };
+            let Value::Structure(st) = inner.as_ref() else { panic!("not a struct") };
+            st.fields()[2].downcast_ref::<String>().expect("IBusText string")
+        };
+        let prop_info = |v: &Value<'static>| {
+            let f = fields(v);
+            (
+                f[2].downcast_ref::<String>().expect("key"),
+                f[3].downcast_ref::<u32>().expect("type"),
+                text_of(&f[4]),
+                f[9].downcast_ref::<u32>().expect("state"),
+                text_of(&f[11]),
+            )
+        };
+
+        // Scheme 2: PropList carries both [InputMode, FullWidth] in one list.
+        for (english, fw, mode_sym, fw_sym, fw_state) in [
+            (false, false, "中", "半", PROP_STATE_UNCHECKED),
+            (true, true, "英", "全", PROP_STATE_CHECKED),
+        ] {
+            let list = engine_properties(english, Some(fw));
+            assert_eq!(inner_sig(&list), "(sa{sv}av)");
+            let Value::Array(arr) = &fields(&list)[2] else { panic!("no property array") };
+            assert_eq!(arr.len(), 2);
+            let props: Vec<_> = arr.iter().map(prop_info).collect();
+            assert_eq!(props[0], (PROP_INPUT_MODE.into(), PROP_TYPE_NORMAL, if english { "英文" } else { "中文" }.into(), PROP_STATE_UNCHECKED, mode_sym.into()));
+            assert_eq!(props[1], (PROP_FULL_WIDTH.into(), PROP_TYPE_TOGGLE, "全形".into(), fw_state, fw_sym.into()));
+        }
+
+        // Scheme 0/1: PropList carries [InputMode] only.
+        let list = engine_properties(false, None);
+        assert_eq!(inner_sig(&list), "(sa{sv}av)");
+        let Value::Array(arr) = &fields(&list)[2] else { panic!("no property array") };
+        assert_eq!(arr.len(), 1);
+        assert_eq!(prop_info(&arr[0]).0, PROP_INPUT_MODE);
+    }
+
+    #[test]
+    fn property_activate_dispatches_both_properties_with_scheme2_gate() {
+        assert_eq!(property_activate(PROP_INPUT_MODE, PROP_STATE_UNCHECKED, false), Some(PropertyActivate::InputMode));
+        assert_eq!(property_activate(PROP_INPUT_MODE, PROP_STATE_CHECKED, true), Some(PropertyActivate::InputMode));
+        assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_CHECKED, true), Some(PropertyActivate::FullWidth(true)));
+        assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_UNCHECKED, true), Some(PropertyActivate::FullWidth(false)));
+        assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_CHECKED, false), None);
+        assert_eq!(property_activate("Unknown", PROP_STATE_UNCHECKED, true), None);
+    }
+
+    #[test]
+    fn property_and_list_have_the_ibus_layout() {
+        let p = toggle_property("FullWidth", "全形", "切換全形與半形", "全", true);
+        assert_eq!(inner_sig(&p), "(sa{sv}suvsvbbuvv)");
+        assert_eq!(inner_sig(&prop_list(vec![p])), "(sa{sv}av)");
+        assert_eq!(inner_sig(&prop_list(Vec::new())), "(sa{sv}av)");
+    }
+
+    #[test]
+    fn the_property_fields_sit_in_exactly_one_variant_each() {
+        let Value::Value(p) = toggle_property("FullWidth", "全形", "t", "全", false) else { panic!("property is not a variant") };
+        let Value::Structure(st) = p.as_ref() else { panic!("property is not a struct") };
+        for i in [4usize, 6, 10, 11] {
+            let Value::Value(inner) = &st.fields()[i] else { panic!("field {i} is not a variant") };
+            assert!(!matches!(inner.as_ref(), Value::Value(_)), "field {i} is wrapped twice");
+        }
+        assert_eq!(st.fields().len(), 12);
     }
 
     #[test]

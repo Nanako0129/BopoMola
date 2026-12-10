@@ -37,6 +37,8 @@ const ENGINE_NAME: &str = "bopomola";
 /// All IBus input contexts share one connection id; each engine object is one context (`Owner.ctx`).
 const CONN: u64 = 1;
 static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
+/// Key scheme 2 is in force (read from the settings file before any engine object exists): only then is the full-width property registered.
+static SCHEME2: AtomicBool = AtomicBool::new(false);
 
 /// `FocusId` (LINUX-C2S §2.1 item 4, probe P2). Stays false: with it true ibus-daemon serves every input context with one engine
 /// object (so the per-object privacy state would be shared) and calls `FocusInId` instead of `FocusIn`. The X11 program-name
@@ -111,11 +113,10 @@ fn now_ms() -> u64 {
     u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3).
-fn load_and_install() {
-    // Mac rules with the McBopomofo punctuation layout unless the file says otherwise; `engine::load_with_settings` adds the
-    // Linux punctuation table (the Windows one).
-    let (s, stamp) = config::load();
+/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3). Also the
+/// `--socket` entry's loading thread (LINUX-C4 §2.1 item 1). `s` and `stamp` come from `config::load()` read by the caller:
+/// on IBus, `run` reads them before any engine object can exist (LINUX-C8: `SCHEME2` is set from them first).
+pub(crate) fn load_and_install(s: shanjie_win_proto::settings::Settings, stamp: Option<bopomola_engine::reload::Stamp>) {
     let dir = data_root();
     let Some(e) = engine::load_with_settings(&dir, &s) else {
         eprintln!("bopomola-engine: model load failed");
@@ -135,7 +136,10 @@ fn load_and_install() {
             crate::guard::run((), || {
                 let mut r = crate::reloader::Reloader::new(dir, shared, s);
                 bopomola_engine::reload::watch(&path, stamp, |next| {
+                    // LINUX-C8: the full-width property follows the key scheme the engine runs with after the reload (shown from the
+                    // next FocusIn/Enable on; a failed rebuild keeps the old scheme).
                     r.apply(next);
+                    SCHEME2.store(r.key_scheme() == 2, Ordering::Relaxed);
                 })
             })
         });
@@ -241,8 +245,13 @@ pub fn run(restarted: bool) -> i32 {
     watchdog::spawn();
     // An old daemon's reaction to an attribute type it does not know is unmeasured (docs/spec/linux.md §2, §2.3): send it only when sure.
     let _ = TYPE_HINT.set(t::supports_type_hint(ibus_version()));
+    // LINUX-C8: libchewing's habits (key scheme 2, punctuation layout 2) unless the file says otherwise; `engine::load_with_settings`
+    // adds the Linux punctuation table (the Windows one) for the other habits. Read here, before the bus is joined, so `SCHEME2`
+    // is set before any engine object exists.
+    let (s, stamp) = config::load();
+    SCHEME2.store(s.key_scheme == 2, Ordering::Relaxed);
     // Models load off the bus thread: until `engine::ready()`, keys pass through to the app (the host's NotReady).
-    std::thread::spawn(load_and_install);
+    std::thread::spawn(move || load_and_install(s, stamp));
     let conn = zbus::blocking::connection::Builder::address(addr.as_str())
         .and_then(|b| b.serve_at(FACTORY_PATH, Factory))
         .and_then(|b| b.name(BUS_NAME))
@@ -286,6 +295,8 @@ impl Factory {
             gate: Gate::default(),
             english: false,
             composing: false,
+            full_width: false,
+            registered_scheme2: None,
             shift: ShiftKeys::default(),
             last_preedit: None,
             table_shown: false,
@@ -338,6 +349,10 @@ struct Engine {
     /// A composition is open: the core's last answered preedit was not empty and it has not been dropped since (kept by `apply`, so
     /// the timer's snapshots and a switch's answer count too; cleared by `clear_view`). The privacy gate and the English path read it.
     composing: bool,
+    /// The full-width state of this input context (LINUX-C8): `engine::key_with_full_width` hands it to the core with each key and reads it back (`Shift+Space` toggles it).
+    full_width: bool,
+    /// Which key-scheme property layout (`SCHEME2`) was last registered on this object; re-registered on mismatch after hot-reload.
+    registered_scheme2: Option<bool>,
     /// Which Shift keys are down, for the single-Shift tap.
     shift: ShiftKeys,
     /// The last preedit sent (text, cursor, active span): an unchanged one is not sent again, so a prediction snapshot does not redraw it.
@@ -436,6 +451,32 @@ impl Engine {
         let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
     }
 
+    /// Registers `[InputMode, FullWidth]` under key scheme 2 or `[InputMode]` otherwise in one `PropList`.
+    async fn register_engine_properties(&mut self, em: &SignalEmitter<'_>) {
+        let scheme2 = SCHEME2.load(Ordering::Relaxed);
+        if !scheme2 {
+            self.full_width = false;
+        }
+        self.registered_scheme2 = Some(scheme2);
+        let props = t::engine_properties(self.english, scheme2.then_some(self.full_width));
+        let _ = Engine::register_properties(em, props).await;
+    }
+
+    /// Re-registers properties if a hot reload moved `KeyScheme` into or out of 2 since this object last registered them.
+    async fn sync_scheme_properties(&mut self, em: &SignalEmitter<'_>) {
+        let scheme2 = SCHEME2.load(Ordering::Relaxed);
+        if self.registered_scheme2 != Some(scheme2) {
+            self.register_engine_properties(em).await;
+        }
+    }
+
+    /// Sends `UpdateProperty` for `FullWidth` (key scheme 2 only).
+    async fn update_full_width(&self, em: &SignalEmitter<'_>) {
+        if SCHEME2.load(Ordering::Relaxed) {
+            let _ = Engine::update_property(em, t::full_width_property(self.full_width)).await;
+        }
+    }
+
     async fn answer(&mut self, em: &SignalEmitter<'_>, a: Answer) -> bool {
         match a {
             Answer::Out(o) => {
@@ -466,10 +507,6 @@ impl Engine {
         }
         self.ensure_timer();
         let _ = Engine::update_property(em, t::input_mode(self.english)).await;
-    }
-
-    async fn announce_mode(&self, em: &SignalEmitter<'_>) {
-        let _ = Engine::register_properties(em, t::input_mode_list(self.english)).await;
     }
 
     /// One timer tick (15 ms, under the object's lock, so a key never interleaves): ask the shared engine for a finished job, show it, end
@@ -530,6 +567,7 @@ impl Engine {
         if self.gate.passthrough() {
             return false;
         }
+        self.sync_scheme_properties(&em).await;
         // Single Shift (default off): the entry sees the presses and releases itself; the app always gets the Shift key too.
         let cfg = engine::client_config();
         if cfg.shift_toggle {
@@ -556,9 +594,17 @@ impl Engine {
         let Some(k) = k else {
             return false;
         };
+        // The learning authority comes from the privacy gate (LINUX-C2S); the full-width state rides along (LINUX-C8).
         let auth = self.auth();
-        let a = engine::key_with_context_and_auth(self.owner, k, policy(), &[], auth);
-        self.answer(&em, a).await
+        let (a, fw) = engine::key_with_full_width(self.owner, k, policy(), &[], auth, self.full_width);
+        let fw = if SCHEME2.load(Ordering::Relaxed) { fw } else { false };
+        let toggled = fw != self.full_width;
+        self.full_width = fw;
+        let handled = self.answer(&em, a).await;
+        if toggled {
+            self.update_full_width(&em).await;
+        }
+        handled
     }
 
     async fn candidate_clicked(&mut self, index: u32, _button: u32, _state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
@@ -573,8 +619,8 @@ impl Engine {
 
     async fn focus_in(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
-        // A panel that started after `Enable` has not seen the property: a focus in is the point engines announce it again.
-        self.announce_mode(&em).await;
+        // A panel that started after `Enable` has not seen the properties: a focus in is the point engines announce them again.
+        self.register_engine_properties(&em).await;
     }
     async fn focus_out(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
@@ -598,7 +644,7 @@ impl Engine {
     async fn enable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
         self.english = false;
-        self.announce_mode(&em).await;
+        self.register_engine_properties(&em).await;
     }
     async fn disable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         self.focus_out(em).await;
@@ -627,11 +673,20 @@ impl Engine {
             let _ = self.answer(&em, a).await;
         }
     }
-    async fn property_activate(&mut self, name: &str, _state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+    /// A click on `InputMode` (toggle Chinese/English) or `FullWidth` (key scheme 2 only).
+    async fn property_activate(&mut self, name: &str, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
-        // Clicking the indicator toggles like a lone Shift tap does (same gate, same core call).
-        if name == t::PROP_INPUT_MODE {
-            self.toggle(&em).await;
+        if self.gate.passthrough() {
+            return;
+        }
+        self.sync_scheme_properties(&em).await;
+        match t::property_activate(name, state, SCHEME2.load(Ordering::Relaxed)) {
+            Some(t::PropertyActivate::InputMode) => self.toggle(&em).await,
+            Some(t::PropertyActivate::FullWidth(fw)) => {
+                self.full_width = fw;
+                self.update_full_width(&em).await;
+            }
+            None => {}
         }
     }
     async fn property_show(&mut self, _name: &str) {}

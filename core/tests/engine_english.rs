@@ -1752,6 +1752,7 @@ fn every_setting_clears_the_short_word_mark() {
         ("set_english", Box::new(|e| drop(e.set_english(true).unwrap()))),
         ("set_learn_guard", Box::new(|e| e.set_learn_guard(true))),
         ("set_reading_decode", Box::new(|e| e.set_reading_decode(true))),
+        ("set_full_width", Box::new(|e| drop(e.set_full_width(true).unwrap()))),
         ("set_lm", Box::new(|e| {
             let (lm, capped) = lm_parts();
             e.set_lm(lm, capped);
@@ -1795,6 +1796,8 @@ fn the_calls_the_shell_makes_before_every_key_keep_the_short_word_mark() {
         ("set_punctuation", Box::new(|e| { let _ = e.set_punctuation(""); })),
         ("set_newword", Box::new(|e| e.set_newword(true))),
         ("set_today", Box::new(|e| e.set_today(Some(20_000)))),
+        // The Linux engine calls it before every key with the state it holds (LINUX-C8 review F1).
+        ("set_full_width (unchanged)", Box::new(|e| drop(e.set_full_width(false).unwrap()))),
     ];
     for (name, f) in &calls {
         assert!(total_with(true, Some(f.as_ref())) == base + 2, "{name} cleared the mark");
