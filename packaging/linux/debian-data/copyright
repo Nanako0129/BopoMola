@@ -4,8 +4,8 @@ Source: https://github.com/Nanako0129/BopoMola
 Comment: The per-file sources and attributions are in /usr/share/doc/bopomola-data/LICENSES/: CC-BY-SA-4.0-attribution.txt
  (the same attribution file as the macOS app's), data.md (every data file, its source and licence), colloquial-attribution.tsv,
  and the notices of the sources: McBopomofo-MIT.txt, name-suggestion-index-BSD-3-Clause.txt, ESDB-Copyright.txt,
- Linguist-MIT.txt, Homebrew-BSD-2-Clause.txt, GoogleBooksNgram-CC-BY-3.0.txt, MOE-dict-revised-terms.txt and
- MOE-dict-concised-terms.txt. The program licence is LICENSE (Apache-2.0).
+ Linguist-MIT.txt, Homebrew-BSD-2-Clause.txt, GoogleBooksNgram-CC-BY-3.0.txt, MOE-dict-revised-terms.txt,
+ MOE-dict-concised-terms.txt and libchewing-data-CC-BY-4.0.txt. The program licence is LICENSE (Apache-2.0).
 
 Files: *
 Copyright: BopoMola contributors; Wikipedia, Wiktionary and Fandom contributors; CC-CEDICT contributors (MDBG); the other sources named in LICENSES/CC-BY-SA-4.0-attribution.txt
@@ -19,6 +19,10 @@ Files: data/lexicon/mcbpmf-data.txt
 Copyright: The McBopomofo authors
 License: MIT
 
+Files: data/lexicon/chewing-symbols.dat
+Copyright: Chewing project contributors (libchewing-data)
+License: CC-BY-4.0
+
 Files: LICENSES/*
 Copyright: The respective authors named in each file
 License: various
@@ -31,3 +35,7 @@ License: CC-BY-SA-4.0
 License: MIT
  The full text with its copyright line is in
  /usr/share/doc/bopomola-data/LICENSES/McBopomofo-MIT.txt.
+
+License: CC-BY-4.0
+ Creative Commons Attribution 4.0 International; the full text is in
+ /usr/share/doc/bopomola-data/LICENSES/libchewing-data-CC-BY-4.0.txt.

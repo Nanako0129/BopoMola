@@ -14,7 +14,7 @@ Name:           bopomola-data
 Version:        @VERSION@
 Release:        1
 Summary:        BopoMola Zhuyin input method data (language models and lexicon)
-License:        CC-BY-SA-4.0 AND MIT AND BSD-3-Clause AND CC0-1.0 AND CC-BY-3.0 AND CC-BY-ND-3.0
+License:        CC-BY-SA-4.0 AND MIT AND BSD-3-Clause AND CC0-1.0 AND CC-BY-3.0 AND CC-BY-4.0 AND CC-BY-ND-3.0
 URL:            https://bopomola.dev
 BuildArch:      noarch
 Source0:        bopomola-data-stage.tar.gz
