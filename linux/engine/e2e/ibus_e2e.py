@@ -754,6 +754,15 @@ def main():
     check("hot reload within 4 s: candidates are horizontal (CandidateVertical=0)", took < 4, "took %.1f s" % took)
     # KeyScheme into or out of 2 rebuilds the engine (the Windows punctuation table goes in only when an engine is built), so it
     # gets the layout rebuild's 15 s below.
+    def wait_register(n_reg, pred, limit=3):
+        deadline = time.time() + limit
+        while time.time() < deadline:
+            if any(pred(r) for r in c.mode_registers[n_reg:]):
+                return True
+            c.press("Escape")
+            pump(0.1)
+        return any(pred(r) for r in c.mode_registers[n_reg:])
+
     n_reg = len(c.mode_registers)
     write_settings("KeyScheme=1\nCandidateVertical=0\n")
     t0 = time.time()
@@ -761,7 +770,7 @@ def main():
         pump(0.5)
     check("hot reload to KeyScheme=1 within 15 s: Shift+, passes through", time.time() - t0 < 15)
     check("KeyScheme=1 registers InputMode without FullWidth",
-          any("'InputMode'" in r and "'FullWidth'" not in r for r in c.mode_registers[n_reg:]),
+          wait_register(n_reg, lambda r: "'InputMode'" in r and "'FullWidth'" not in r),
           repr(c.mode_registers[n_reg:]))
     n_reg = len(c.mode_registers)
     write_settings("KeyScheme=2\n")  # back to the Linux default key scheme (LINUX-C8); an empty file would keep the current settings
@@ -770,7 +779,7 @@ def main():
         pump(0.5)
     check("hot reload back to the default key scheme within 15 s", time.time() - t0 < 15)
     check("KeyScheme=2 registers both InputMode and FullWidth",
-          any("'InputMode'" in r and "'FullWidth'" in r for r in c.mode_registers[n_reg:]),
+          wait_register(n_reg, lambda r: "'InputMode'" in r and "'FullWidth'" in r),
           repr(c.mode_registers[n_reg:]))
 
     # A rebuild keeps writing the same learning.tsv. The layout is a rebuild-only setting (a failed rebuild keeps the old layout),

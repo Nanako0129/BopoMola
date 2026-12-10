@@ -3,7 +3,10 @@
 //! (`windows/tip/src/shift_tap.rs`, the same rules as the Windows text service: no key or other modifier between press and release,
 //! Caps Lock off, no mouse button, at most 500 ms). Pure: the caller gives the clock. Holds no typed text.
 
-use crate::keys::{IBUS_CONTROL_MASK, IBUS_HYPER_MASK, IBUS_LOCK_MASK, IBUS_META_MASK, IBUS_MOD1_MASK, IBUS_MOD5_MASK, IBUS_RELEASE_MASK, IBUS_SUPER_MASK};
+use crate::keys::{
+    IBUS_CONTROL_MASK, IBUS_HYPER_MASK, IBUS_LOCK_MASK, IBUS_META_MASK, IBUS_MOD1_MASK, IBUS_MOD4_MASK, IBUS_MOD5_MASK, IBUS_RELEASE_MASK,
+    IBUS_SUPER_MASK,
+};
 use crate::shift_tap::{ShiftEnv, ShiftSide, ShiftTap};
 
 const XK_SHIFT_L: u32 = 0xffe1;
@@ -48,7 +51,7 @@ impl ShiftKeys {
             ShiftSide::Right => self.right = down,
         }
         let env = ShiftEnv {
-            other_mods: state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK) != 0,
+            other_mods: state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_MOD4_MASK | IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK) != 0,
             caps_lock: state & IBUS_LOCK_MASK != 0,
             mouse_down: state & BUTTONS != 0,
             left_down: self.left,
@@ -109,6 +112,8 @@ mod tests {
         let mut k = ShiftKeys::default();
         press(&mut k, XK_SHIFT_R, IBUS_CONTROL_MASK, 0);
         assert!(release(&mut k, XK_SHIFT_R, IBUS_CONTROL_MASK | IBUS_SHIFT_MASK, 50) == Seen::Shift);
+        press(&mut k, XK_SHIFT_R, IBUS_MOD4_MASK, 60);
+        assert!(release(&mut k, XK_SHIFT_R, IBUS_MOD4_MASK | IBUS_SHIFT_MASK, 90) == Seen::Shift);
         press(&mut k, XK_SHIFT_R, IBUS_LOCK_MASK, 100);
         assert!(release(&mut k, XK_SHIFT_R, IBUS_LOCK_MASK | IBUS_SHIFT_MASK, 150) == Seen::Shift);
         press(&mut k, XK_SHIFT_R, 1 << 8, 200); // a mouse button down

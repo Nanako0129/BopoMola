@@ -17,7 +17,7 @@ pub const FILE_MAX: u64 = 64 * 1024;
 pub const LINE_MAX: usize = 256;
 
 /// The Linux defaults of `KeyScheme` and `PunctLayout` (LINUX-C8): libchewing's habits, key scheme 2 with punctuation layout 2. Also what an out-of-range value falls back to.
-/// `windows/proto` clamps both to 1 (the Windows registry has no scheme 2), so they are set here after `Settings::from_lookup`, the way `prediction` is below.
+/// `windows/proto` clamps both to 1 (the Windows registry has no scheme 2), so they are set here after `Settings::from_lookup`.
 const DEFAULT_KEY_HABIT: u8 = 2;
 
 /// Settings from the file's text. Unknown names, lines without `=`, lines longer than [`LINE_MAX`] bytes and non-numeric values

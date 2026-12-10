@@ -40,6 +40,10 @@ static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
 /// Key scheme 2 is in force (read from the settings file before any engine object exists): only then is the full-width property registered.
 static SCHEME2: AtomicBool = AtomicBool::new(false);
 
+fn scheme2() -> bool {
+    SCHEME2.load(Ordering::Acquire)
+}
+
 /// `FocusId` (LINUX-C2S §2.1 item 4, probe P2). Stays false: with it true ibus-daemon serves every input context with one engine
 /// object (so the per-object privacy state would be shared) and calls `FocusInId` instead of `FocusIn`. The X11 program-name
 /// gate needs per-context state first (follow-up slice LINUX-C2S2); this slice does no name matching.
@@ -137,9 +141,9 @@ pub(crate) fn load_and_install(s: shanjie_win_proto::settings::Settings, stamp: 
                 let mut r = crate::reloader::Reloader::new(dir, shared, s);
                 bopomola_engine::reload::watch(&path, stamp, |next| {
                     // LINUX-C8: the full-width property follows the key scheme the engine runs with after the reload (shown from the
-                    // next FocusIn/Enable on; a failed rebuild keeps the old scheme).
+                    // next FocusIn/Enable/key on; a failed rebuild keeps the old scheme).
                     r.apply(next);
-                    SCHEME2.store(r.key_scheme() == 2, Ordering::Relaxed);
+                    SCHEME2.store(r.key_scheme() == 2, Ordering::Release);
                 })
             })
         });
@@ -249,7 +253,7 @@ pub fn run(restarted: bool) -> i32 {
     // adds the Linux punctuation table (the Windows one) for the other habits. Read here, before the bus is joined, so `SCHEME2`
     // is set before any engine object exists.
     let (s, stamp) = config::load();
-    SCHEME2.store(s.key_scheme == 2, Ordering::Relaxed);
+    SCHEME2.store(s.key_scheme == 2, Ordering::Release);
     // Models load off the bus thread: until `engine::ready()`, keys pass through to the app (the host's NotReady).
     std::thread::spawn(move || load_and_install(s, stamp));
     let conn = zbus::blocking::connection::Builder::address(addr.as_str())
@@ -453,26 +457,25 @@ impl Engine {
 
     /// Registers `[InputMode, FullWidth]` under key scheme 2 or `[InputMode]` otherwise in one `PropList`.
     async fn register_engine_properties(&mut self, em: &SignalEmitter<'_>) {
-        let scheme2 = SCHEME2.load(Ordering::Relaxed);
-        if !scheme2 {
+        let s2 = scheme2();
+        if !s2 {
             self.full_width = false;
         }
-        self.registered_scheme2 = Some(scheme2);
-        let props = t::engine_properties(self.english, scheme2.then_some(self.full_width));
+        self.registered_scheme2 = Some(s2);
+        let props = t::engine_properties(self.english, s2.then_some(self.full_width));
         let _ = Engine::register_properties(em, props).await;
     }
 
     /// Re-registers properties if a hot reload moved `KeyScheme` into or out of 2 since this object last registered them.
     async fn sync_scheme_properties(&mut self, em: &SignalEmitter<'_>) {
-        let scheme2 = SCHEME2.load(Ordering::Relaxed);
-        if self.registered_scheme2 != Some(scheme2) {
+        if self.registered_scheme2 != Some(scheme2()) {
             self.register_engine_properties(em).await;
         }
     }
 
     /// Sends `UpdateProperty` for `FullWidth` (key scheme 2 only).
     async fn update_full_width(&self, em: &SignalEmitter<'_>) {
-        if SCHEME2.load(Ordering::Relaxed) {
+        if scheme2() {
             let _ = Engine::update_property(em, t::full_width_property(self.full_width)).await;
         }
     }
@@ -504,6 +507,9 @@ impl Engine {
             if !o.took_over {
                 self.apply(em, &o).await;
             }
+        }
+        if !self.composing {
+            self.gate.composition_ended();
         }
         self.ensure_timer();
         let _ = Engine::update_property(em, t::input_mode(self.english)).await;
@@ -597,7 +603,7 @@ impl Engine {
         // The learning authority comes from the privacy gate (LINUX-C2S); the full-width state rides along (LINUX-C8).
         let auth = self.auth();
         let (a, fw) = engine::key_with_full_width(self.owner, k, policy(), &[], auth, self.full_width);
-        let fw = if SCHEME2.load(Ordering::Relaxed) { fw } else { false };
+        let fw = if scheme2() { fw } else { false };
         let toggled = fw != self.full_width;
         self.full_width = fw;
         let handled = self.answer(&em, a).await;
@@ -680,7 +686,7 @@ impl Engine {
             return;
         }
         self.sync_scheme_properties(&em).await;
-        match t::property_activate(name, state, SCHEME2.load(Ordering::Relaxed)) {
+        match t::property_activate(name, state, scheme2()) {
             Some(t::PropertyActivate::InputMode) => self.toggle(&em).await,
             Some(t::PropertyActivate::FullWidth(fw)) => {
                 self.full_width = fw;

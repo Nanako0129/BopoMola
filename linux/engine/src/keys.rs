@@ -101,7 +101,7 @@ pub fn map_key(keyval: u32, keycode: u32, state: u32, window_open: bool) -> Opti
 /// Control, Alt, AltGr, Super, Hyper, Meta or Caps Lock is the character the layout made of it (`Shift+1` is `!`, a Dvorak `d` is
 /// `d`), sent as a plain char key without `MOD_SHIFT`; every other key maps as in Chinese mode.
 pub fn map_key_english(keyval: u32, keycode: u32, state: u32, window_open: bool) -> Option<Key> {
-    let not_plain = IBUS_RELEASE_MASK | IBUS_CONTROL_MASK | IBUS_LOCK_MASK | IBUS_MOD1_MASK | IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
+    let not_plain = IBUS_RELEASE_MASK | IBUS_CONTROL_MASK | IBUS_LOCK_MASK | IBUS_MOD1_MASK | IBUS_MOD4_MASK | IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
     if state & not_plain == 0 && (0x21..=0x7e).contains(&keyval) {
         return Some(Key { kind: KIND_CHAR, ch: keyval, modifiers: 0 });
     }
@@ -135,6 +135,8 @@ mod tests {
         assert_eq!(k(u32::from('h'), 35, IBUS_LOCK_MASK), Some((KIND_CHAR, MOD_CAPS))); // Caps Lock: the core's rule 1, not an English char
         assert_eq!(k(u32::from('h'), 35, IBUS_RELEASE_MASK), None);
         assert_eq!(k(u32::from('h'), 35, IBUS_SUPER_MASK), None);
+        assert!(map_key_english(u32::from('l'), 38, IBUS_MOD4_MASK, false).is_none());
+        assert!(map_key_english(u32::from('L'), 38, IBUS_SHIFT_MASK | IBUS_MOD4_MASK, false).is_none());
         assert_eq!(k(0x40, 16, IBUS_MOD5_MASK), None); // AltGr
         assert_eq!(map_key_english(0xff56, 109, 0, true).map(|k| k.kind), Some(KIND_PAGE_DOWN));
     }
