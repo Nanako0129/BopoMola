@@ -159,6 +159,8 @@ pub fn build_engine_packs(root: &Path, lm: &Path, tinylm: Option<&Path>, colloqu
     if no_english_next {
         e.set_english_next(None);
     }
+    // Set target profile before load_lm so lazy single-profile trigram loading (TRIGRAM-SLIM-2A) maps only that profile's table.
+    e.set_profile(profile).map_err(fail("set_profile"))?;
     // A refused `predidx-core.sjpi` or model index file (`.sjli`) are the load failures the engine names (`Engine::predidx_error`,
     // `Engine::lmidx_error`): the message carries the kind.
     if e.load_lm(lm).is_err() {
@@ -179,7 +181,6 @@ pub fn build_engine_packs(root: &Path, lm: &Path, tinylm: Option<&Path>, colloqu
     e.set_candidate_vertical(false).map_err(fail("set_candidate_vertical"))?;
     e.set_rerank(true).map_err(fail("set_rerank"))?;
     e.set_rerank_level(RerankLevel::Standard).map_err(fail("set_rerank_level"))?;
-    e.set_profile(profile).map_err(fail("set_profile"))?;
     if learn {
         e.set_learning(true);
     }

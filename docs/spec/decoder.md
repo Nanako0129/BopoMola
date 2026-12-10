@@ -114,7 +114,7 @@
 - 打分：前文是 (u, v)（前前詞、前一詞）時
   `P3(w) = max( (c − D)/total + back3·P2 [有保留條目且計數不為 0；否則只有 back3·P2], F·P2 )`，
   `back3 = 1 − Σ(c − D)/total`（依檔案順序加總），`D` = 0.75，下限 `F` = `TRI_FLOOR` = 0.5（Rust 與 Python 各一個具名常數，不在表檔裡）；`P2` 是 §3.1 的 bigram 機率（含詞類項與該設定的 KN）。前文 (u, v) 沒存、或 u 未知時，結果就是 `P2`（逐位元相同）。
-- 每個設定用自己的表：書面 `trigram.sjt3`（連文 SJ-CX-2-7.7M），聊天 `trigram-chat.sjt3`；缺哪張只關哪個設定的 trigram 層。表的內容、檔雜湊與下載見 `docs/spec/models.md`。
+- 每個設定用自己的表：書面 `trigram.sjt3`（連文 SJ-CX-2-7.7M），聊天 `trigram-chat.sjt3`；缺哪張只關哪個設定的 trigram 層。引擎載入時採惰性單設定載入（TRIGRAM-SLIM-2A：`Engine::load_lm` 只映射當前設定的表，另一設定的表在首次 `set_profile` 切過去時才映射並跨 `Shared` 共享）。同時支援 `SJT30001` 與無損 `u24` 緊湊格式 `SJT30002`（打分逐位元相同）。表的格式、內容、檔雜湊與下載見 `docs/spec/models.md`。
 - 摘要行標記 `+tri:<表檔 SHA-256 前 8 碼>`。`--no-tri` 兩個設定都不讀。
 - 取捨：下限 `F·P2` 用來限制「有存的前文、但這個詞沒被留下」時的懲罰：不加下限時書面會出現「好」＋ㄅㄚ˙ 變「爸」、「搞完這波」變「睪丸這波」這類退步；`F` = 0.5 是照調參集挑的。
 
@@ -136,7 +136,7 @@
 
 - `Lm::scoring(profile)` 導出 `Scoring { lam, profile }`；只給 λ 的呼叫（沒有 profile）視為「bigram 加側檔」，不用任何 trigram 表。沒有 KN 側檔時兩個設定都是 KN 關。
 - 沒有 trigram 表時，所有輸出與只有 bigram 時逐位元組相同。
-- 設定由殼依前景 App 挑（聊天或書面）；核心不記 App 身分。`set_profile` 重算目前的組字並回傳快照。
+- 設定由殼依前景 App 挑（聊天或書面）；核心不記 App 身分。`set_profile` 若目標設定的連文表尚未載入會先惰性映射並驗證（失敗回 3、保留原設定與組字），成功後重算目前的組字並回傳快照。
 
 ## 4. 路徑搜尋
 
