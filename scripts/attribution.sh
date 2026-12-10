@@ -2,7 +2,7 @@
 # Prints LICENSES/CC-BY-SA-4.0-attribution.txt, the attribution file every package carries (LINUX-C9a §2.3 item 5): the one copy of its text is
 # scripts/cc-by-sa-4.0-attribution.txt.in, whose line @name-suggestion-index-BSD-3-Clause.txt@ stands for that notice, inserted whole.
 # Read by scripts/build-app.sh (the macOS app) and packaging/linux (bopomola-data). scripts/windows/build-msi.ps1 reads the template itself:
-# the lines before the marker, then the notice (the Windows package does not bundle the medical pack, whose paragraph follows the marker).
+# the lines before the marker, then the notice (the Windows package does not bundle the medical and law packs, whose paragraphs follow the marker).
 #
 #   scripts/attribution.sh > <file>
 set -euo pipefail

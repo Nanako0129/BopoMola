@@ -37,7 +37,7 @@
 - `ProcessKeyEvent(keyval, keycode, state)` 照 `keys::map_key` 轉成核心的按鍵（`kind`、`ch`、`modifiers`）：
   - 注音排列是實體鍵位：字元鍵取 **evdev 鍵碼**對應的美式鍵帽（不按 Shift 的字元），不看 keysym，所以 XKB 用 Dvorak 或其他排列時注音鍵位不變。
   - 特殊鍵（空白、Enter、數字鍵盤 Enter、Backspace、Delete、Esc、方向鍵、Home、End、Tab、Shift+Tab）看 keysym；Page Up／Page Down 只在候選窗開著時給核心。
-  - 修飾鍵：Shift → `MOD_SHIFT`、Control → `MOD_CONTROL`、Caps Lock → `MOD_CAPS`；Alt、AltGr（Mod5）、Super、Hyper、Meta 按著時、放開事件、表外的鍵一律直通給 App。
+  - 修飾鍵：Shift → `MOD_SHIFT`、Control → `MOD_CONTROL`、Caps Lock → `MOD_CAPS`；Alt、AltGr（Mod5）、Super（`SUPER_MASK` 或 Mod4；GNOME Shell 送 Super+Space 只帶 Mod4）、Hyper、Meta 按著時、放開事件、表外的鍵一律直通給 App。
 - 按鍵習慣：預設 `key_scheme` 0（Mac 規則）加標點排列 1（小麥，見 §4.1 的設定檔），標點候選表是 Windows 的那一張（`windows/host/src/engine.rs` 的 `WINDOWS_PUNCT_TABLE`），所以 `—`、`…` 打得出來。第三套「新酷音」習慣是之後的片。
 - 19 個台灣日常全形標點在這個模式的打法（↓ 開的標點候選把打出的標點算第 1 項，`docs/spec/keys-and-composition.md` §8.3）：
 

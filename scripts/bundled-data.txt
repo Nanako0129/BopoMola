@@ -60,6 +60,14 @@ pack	data/packs/medical-boost.tsv
 pack	data/packs/medical-protect.tsv
 pack	data/packs/medical-sources.tsv
 pack	data/packs/medical.json
+# The law and regulation pack (docs/spec/lexicon-and-packs.md §4.4, §11), the same arrangement as the medical pack (build inputs
+# legal-exclude.tsv, legal-collisions.tsv and legal-readings.tsv stay out): off until chosen, always bundled, the five files required and
+# checked by check-app.sh against legal.json.
+pack	data/packs/legal-add.tsv
+pack	data/packs/legal-boost.tsv
+pack	data/packs/legal-protect.tsv
+pack	data/packs/legal-sources.tsv
+pack	data/packs/legal.json
 #
 # Licences. LICENSE is the program's (Apache-2.0); the others are the notices of the data sources.
 license	LICENSE

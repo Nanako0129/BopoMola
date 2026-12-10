@@ -3,7 +3,7 @@ import XCTest
 @testable import ShanjieKit
 
 /// docs/spec/macos-shell.md §14: the prediction row computed in the background, with the real core and the real n-gram model in a chat app. The runner and the wait timer
-/// are held by the test. The definitions of the two events the timing log counts are those of docs/contracts/pred-latency-2.md §3 item 6: a timeout hide is the wait's 100 ms
+/// are held by the test. The definitions of the two events the timing log counts are those of contract pred-latency-2 §3 item 6: a timeout hide is the wait's 100 ms
 /// ending with the row hidden (a later apply that draws it again is still one timeout hide, not a flicker); a flicker is a row hidden by an output that took no new job while
 /// its job was still coming, which that job then draws again. The shell's rule makes the second impossible, and the tests assert it is zero.
 @MainActor

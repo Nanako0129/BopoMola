@@ -257,7 +257,7 @@ $gen = Join-Path $work 'gen'
 New-Item -ItemType Directory -Force $gen | Out-Null
 
 # ---- CC-BY-SA-4.0-attribution.txt: the text of scripts/cc-by-sa-4.0-attribution.txt.in (one copy of it, scripts/attribution.sh), plus the Rust crates linked into the Windows binaries ----
-# The lines before the template's notice marker, then the notice: the medical pack's paragraph after the marker is not shipped on Windows.
+# The lines before the template's notice marker, then the notice: the medical and law packs' paragraphs after the marker are not shipped on Windows.
 $template = [IO.File]::ReadAllLines((Join-Path $Repo 'scripts\cc-by-sa-4.0-attribution.txt.in'))
 $marker = '@name-suggestion-index-BSD-3-Clause.txt@'
 $marks = @(0..($template.Count - 1) | Where-Object { $template[$_] -ceq $marker })
