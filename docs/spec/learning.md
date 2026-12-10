@@ -68,6 +68,7 @@
   - 每個 IBus 引擎物件依 App 送來的 `ContentType`（purpose、hints 的原始位元）分三級：purpose 是 `PASSWORD`／`PIN` 或 hints 有 `HIDDEN_TEXT` 為 `PasswordOrPin`，按鍵全部直通、不呼叫核心、不讀不寫學習；hints 有 `PRIVATE` 為 `PrivateOnly`，照常組字、學習不寫、照常讀；其餘為 `Normal`。
   - 每次呼叫可能學習的核心函式之前（按鍵、點候選、捲動候選）用當下的等級算 `LearnAuth`；組字的隱私是黏著的，曾在 `PrivateOnly` 以上的組字到結束前都不寫。
   - 沒有程式名閘門（GNOME Wayland 與 Qt App 沒有程式名；GNOME on Xorg 的 GTK App 的閘門在之後的片 LINUX-C2S2）。
+- **Linux 版（fcitx5）**（`docs/spec/linux.md` §7.3、§7.5）：同一個 `privacy::Gate`；按鍵、點候選（`Pick`）與右 Shift 切換（`SetAscii`）都在送出前用當下的 `capabilityFlags()` 取樣，結果放進該訊息的 `allow_learning`，引擎照用並與組字的 `ctx_allow_learning` 取交集。
 
 ### 3.2 核心語意
 
