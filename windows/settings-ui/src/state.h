@@ -56,6 +56,7 @@ struct SettingsData {
     uint32_t fuzzy_flags = 0;
     bool tone3_sandhi = true;
     bool candidate_vertical = true;
+    uint8_t candidate_size = 0;
     bool diag_log = true;
 };
 
@@ -200,6 +201,7 @@ inline AppState LoadInitialState() {
         if (auto* p = s->Get("fuzzy_flags")) dst.fuzzy_flags = p->AsUInt32(0);
         if (auto* p = s->Get("tone3_sandhi")) dst.tone3_sandhi = p->AsBool(true);
         if (auto* p = s->Get("candidate_vertical")) dst.candidate_vertical = p->AsBool(true);
+        if (auto* p = s->Get("candidate_size")) dst.candidate_size = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("diag_log")) dst.diag_log = p->AsBool(true);
     }
 

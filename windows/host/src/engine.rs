@@ -229,6 +229,7 @@ const DEFAULT_CLIENT_CONFIG: ClientConfig = ClientConfig {
     loaded_packs_mask: 0,
     app_chat_state: shanjie_win_proto::APP_CHAT_HIDDEN,
     update_avail: (0, 0, 0),
+    candidate_size: 0,
 };
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {

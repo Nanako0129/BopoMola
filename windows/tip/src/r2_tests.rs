@@ -139,6 +139,7 @@ fn child_candidate_window() {
             candidate_first: 0,
             candidate_total: 20,
             key_scheme: 1,
+            candidate_size: 0,
             show_settings: false,
             t_out: 0,
             needs_layout_retry: false,
@@ -180,6 +181,7 @@ fn child_candidate_window() {
         candidate_first: 0,
         candidate_total: 20,
         key_scheme: 1,
+        candidate_size: 0,
         show_settings: false,
         t_out: 0,
         needs_layout_retry: false,
@@ -365,6 +367,7 @@ fn child_modehint_and_cjk_spacing_and_break_hint() {
             candidate_first: 0,
             candidate_total: 1,
             key_scheme: 1,
+            candidate_size: 0,
             show_settings: false,
             t_out: 0,
             needs_layout_retry: false,
@@ -373,7 +376,7 @@ fn child_modehint_and_cjk_spacing_and_break_hint() {
         None,
     );
     assert!(uielem::active_element_for_test().is_some(), "UIElement active before show_hint");
-    cand::show_hint(cand::HintShow { rect, owner: HWND::default(), t_out: 0 });
+    cand::show_hint(cand::HintShow { rect, owner: HWND::default(), t_out: 0, candidate_size: 0 });
     assert!(uielem::active_element_for_test().is_none(), "show_hint must end any active UIElement");
     assert!(cand::interactive_cache_empty_for_test(), "show_hint must clear HoverSnap and interactive regions");
     let Some((chwnd, cshown)) = cand::window_for_test() else {
@@ -437,6 +440,7 @@ fn child_present_ui_retry_zeroing() {
         candidate_first: 0,
         candidate_total: 2,
         key_scheme: 1,
+        candidate_size: 0,
         show_settings: false,
         t_out: 0,
         needs_layout_retry: true,

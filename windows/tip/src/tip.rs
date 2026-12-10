@@ -1567,7 +1567,7 @@ fn capture_action(
         let comp = comp_slot.borrow().clone();
         let hint = comp
             .as_ref()
-            .and_then(|c| cand::capture_hint(ec, ctx, &c.composition, t_out, false));
+            .and_then(|c| cand::capture_hint(ec, ctx, &c.composition, t_out, false, cfg.candidate_size));
         if let Some(h) = hint {
             return RowAction::Replace(Some(PopupShow::Hint(h)));
         }
@@ -1703,7 +1703,8 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
     }
     fn capture_hint(&mut self, _out: &Out, t_out: u64) -> Option<cand::HintShow> {
         let comp = self.svc.comp.borrow().clone()?;
-        cand::capture_hint(self.ec, self.ctx, &comp.composition, t_out, false)
+        let candidate_size = client::config().unwrap_or_default().candidate_size;
+        cand::capture_hint(self.ec, self.ctx, &comp.composition, t_out, false, candidate_size)
     }
     fn capture_modehint(&mut self) -> Option<modehint::HintTarget> {
         let comp = self.svc.comp.borrow().clone();
@@ -5951,7 +5952,7 @@ mod tests {
                 None
             }
             fn capture_hint(&mut self, _out: &Out, t_out: u64) -> Option<cand::HintShow> {
-                Some(cand::HintShow { rect: RECT::default(), owner: HWND::default(), t_out })
+                Some(cand::HintShow { rect: RECT::default(), owner: HWND::default(), t_out, candidate_size: 0 })
             }
             fn capture_modehint(&mut self) -> Option<modehint::HintTarget> {
                 Some(modehint::HintTarget { rect: RECT::default(), owner: HWND::default() })
