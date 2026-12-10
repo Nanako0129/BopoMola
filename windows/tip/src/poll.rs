@@ -53,7 +53,8 @@ pub fn single_syllable(preedit: &[u16]) -> bool {
 
 /// Whether `BrowserFirstSyllable` hides a passive prediction row for this `Out` / `Snapshot` (WIN-W2 §1.3).
 pub fn hides_first_syllable_row(cfg: &ClientConfig, out: &Out, is_browser: bool) -> bool {
-    cfg.browser_first_syllable
+    !matches!(cfg.layout, 2 | 3)
+        && cfg.browser_first_syllable
         && !cfg.abbreviation
         && out.candidate_selected == -1
         && !out.candidates.is_empty()
@@ -1098,6 +1099,12 @@ mod tests {
         // English run open -> keep!
         let eng_run = Out { english_run_utf16_len: 1, ..passive_first.clone() };
         assert!(!hides_first_syllable_row(&cfg, &eng_run, true));
+        // Flypy (2) and Pinyin (3) have no passive prediction row -> keep!
+        cfg.layout = 2;
+        assert!(!hides_first_syllable_row(&cfg, &passive_first, true));
+        cfg.layout = 3;
+        assert!(!hides_first_syllable_row(&cfg, &passive_first, true));
+        cfg.layout = 0;
         // Second syllable -> keep!
         let second_syl = Out { cursor_utf16: 2, ..out("測ㄕ", false) };
         let second_syl = Out { candidates: vec![w("測試")], candidate_total: 1, candidate_vertical: 2, ..second_syl };

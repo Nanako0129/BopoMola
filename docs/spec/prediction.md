@@ -118,7 +118,7 @@
 
 學習權重 = `learner.lookup(起點的前文鍵, 讀音, 今天)` 命中裡該詞的權重；只算 `Exact` 與 `LastChar` 層，`Global` 層算 0（全域記錄不能蓋過模型有把握的結果）。前文鍵是句首 `^` 時查 `^>$`（預測的詞結束在游標，後面還沒有音節）。學習記錄是空的時，預測列與沒有學習機制時逐項相同。
 
-候選字數上限（`set_candidate_length_cap`，預設關；iOS 鍵盤打開，macOS 殼不碰）：開著而且組字區有未送出的注音音節或未完成單位時，每一種帶注音的查詢（起點之後有完整音節或未完成單位，含多個起點、縮寫的各切法、只有完整音節而沒有未完成單位的查詢，以及數字脈絡 `predict_digits_capped`、英文脈絡 `predict_english_capped` 在有音節或單位時的查詢）中，候選詞的字數（`chars().count()`）不得超過「從起點到組字區結尾的完整音節數＋那種切法的未完成單位數」。超過上限的候選在 `tiered` 掃描桶時直接略過，不進已見詞集合、不算進 `PREDICT_MAX`／`PREDICT_SCAN` 的視窗，也不佔第 2 步 `i < 9` 的名次，因此預測列照樣補滿。音節與單位都沒有的那一列（送出後組字區空了、或數字／英文後面還沒打注音，只有後繼詞），以及英文段的預測列（`run_row`），不套用字數上限。上限關著時，預測列逐項和沒有這個開關時相同。
+候選字數上限（`set_candidate_length_cap`，預設關；iOS 鍵盤打開，macOS 殼不碰）：開著而且組字區有未送出的注音音節或未完成單位時，每一種帶注音的查詢（起點之後有完整音節或未完成單位，含多個起點、縮寫的各切法、只有完整音節而沒有未完成單位的查詢，以及數字脈絡 `predict_digits_capped`、英文脈絡 `predict_english_capped` 在有音節或單位時的查詢）中，候選詞的字數（`chars().count()`）不得超過「從起點到組字區結尾的完整音節數＋那種切法的未完成單位數」。超過上限的候選在 `tiered` 掃描桶時直接略過，不進已見詞集合、不算進 `PREDICT_MAX`／`PREDICT_SCAN` 的視窗，也不佔第 2 步 `i < 9` 的名次，因此預測列照樣補滿。音節與單位都沒有的那一列（送出後組字區空了、或數字／英文後面還沒打注音，只有後繼詞），以及英文段的預測列（`run_row`），不套用字數上限。小鶴雙拼（`Layout::Flypy`）下開著時，不納入長於精確 `(n + 1)` 尾鍵或目前解碼音節數的詞組前綴與多字接續補全（見 `docs/spec/keys-and-composition.md` §2.3）。上限關著時，預測列逐項和沒有這個開關時相同。
 
 設計取捨：
 
@@ -277,8 +277,8 @@ App 提供開關，預設關：`Shell(showsAbbreviation: Shell.shipsAbbreviation
 
 ## 7. 設定與 C ABI
 
-- `shanjie_engine_set_prediction(engine, 0|1, out)`：預設 1；0 或 1 回 0，其他值回 2（狀態不變），NULL 回 1。關閉時清掉預測列、已進入的列退出（之後 Tab 照被動規則）、有兩個以上未完成單位時一併清掉、帶預測項目的窗關閉；開啟時重算並回傳快照，符合 §1.2 就馬上出現。關閉時 `recompute_pred` 直接返回。沒有載入模型時沒有效果。
-- `shanjie_engine_set_candidate_length_cap(engine, 0|1, out)`：預設 0（關）；0 或 1 回 0，其他值回 2（狀態不變），`engine` 或 `out` 為 NULL 回 1，內部錯誤回 4 並重置組字。組字區不空且預測列開著時依新設定重算預測列並回傳快照；其他時候只記住設定。與 `set_abbreviation` 開關獨立（見 §3.3）。iOS 鍵盤打開它，macOS 殼不呼叫。
+- `shanjie_engine_set_prediction(engine, 0|1, out)`：預設 1；0 或 1 回 0，其他值回 2（狀態不變），NULL 回 1。關閉時清掉預測列、已進入的列退出（之後 Tab 照被動規則）、有兩個以上未完成單位時一併清掉、帶預測項目的窗關閉；開啟時重算並回傳快照，符合 §1.2 就馬上出現。關閉時 `recompute_pred` 直接返回。小鶴雙拼（`Layout::Flypy`）下控制完整音節詞組前綴補全與更長尾鍵詞組補全，並立即刷新目前候選快照（保留仍存在的選取項，否則重設為第 0 項）。沒有載入模型時沒有效果。
+- `shanjie_engine_set_candidate_length_cap(engine, 0|1, out)`：預設 0（關）；0 或 1 回 0，其他值回 2（狀態不變），`engine` 或 `out` 為 NULL 回 1，內部錯誤回 4 並重置組字。組字區不空且預測列開著時依新設定重算預測列並回傳快照（小鶴雙拼組字開啟中亦刷新目前候選快照並保留仍存在的選取項）；其他時候只記住設定。與 `set_abbreviation` 開關獨立（見 §3.3）。iOS 鍵盤打開它，macOS 殼不呼叫。
 - `set_profile` 的快照同時清掉預測列再重算。
 - `shanjie_engine_pick` 的規則見 §4.3，回傳碼：1（engine 或 out 為 NULL）、2（沒有候選窗也沒有預測列，或 index 超出）、4（內部錯誤，引擎重置）；錯誤時 `*out` 是 NULL。
 - `core/include/shanjie.h` 的註解與 `core/tests/c/abi_smoke.c`（第一鍵就有預測列、`set_prediction` 的 0、1、2 回傳碼）一致。ABI 的整體說明見 `docs/spec/c-abi.md`。
@@ -306,7 +306,7 @@ Google 文件使用 EditContext，回給輸入法的組字範圍是 `{1, n}`（�
 
 預測列這個輸出（`candidate_selected == -1`、有候選、沒有英文段提示）在同時滿足下列條件時，殼不顯示（`hideCandidates()`）：
 
-- 開關 `browserFirstSyllable` 開著（預設關，給 Chrome 156 以前用；「即時預測」關掉時整個預測列都不顯示，這個開關反灰，設定保留）。
+- 開關 `browserFirstSyllable` 開著（預設關，給 Chrome 156 以前用；「即時預測」關掉或排列為小鶴雙拼／漢語拼音時這個開關反灰，設定保留；小鶴雙拼與漢語拼音沒有被動預測列，殼不套用此隱藏規則）。
 - 「可省略韻母」關著。
 - 組字區只有一個音節（`Shell.singleSyllable`）：核心以唯讀的 `shanjie_engine_unfinished_span` 提供未完成音節在畫面上的 UTF-16 範圍；這段合算一個，即使原始按鍵顯示為 `su`。其餘連續的注音符號（ㄅ 至 ㄩ，U+3105 至 U+3129）與聲調（ˊ ˇ ˋ ˙）合算一個，其他每個字元各算一個，總數 ≤ 1 就算。「ㄘㄜ」「測」「1」、空字串與未完成的 `su` 都符合；「測ㄕ」及「你cl」不符合。英文段不當成未完成注音。
 - 目前 App 的 bundle ID 在 `Shell.browserApps`。
@@ -319,7 +319,7 @@ Google 文件使用 EditContext，回給輸入法的組字範圍是 `{1, n}`（�
 
 ### 9.4 開關與判斷位置
 
-- 設定視窗「選字」區，「即時預測」下面：開關「在瀏覽器裡，第一個字不顯示預測」，下面一行說明（給 Chrome 156 以前或同代 Chromium 瀏覽器的 Google 文件用、打開會擋掉第一個字的預測列、Chrome 157 起不需要）；選單不加。
+- 設定視窗「選字」區，「即時預測」下面：開關「在瀏覽器裡，第一個字不顯示預測」，下面一行說明（給 Chrome 156 以前或同代 Chromium 瀏覽器的 Google 文件用、打開會擋掉第一個字的預測列、Chrome 157 起不需要）；「即時預測」關閉或排列為小鶴雙拼／漢語拼音時反灰，設定值保留（見 §9.2）；選單不加。
 - 存在 `PredictionStore` 的 `browserFirstSyllable`（UserDefaults 鍵 `browserFirstSyllable`），沒存過算關；存過的（在設定裡改過，不論開或關）照存的值。
 - 判斷放在 `Session.apply(_:)`（`hidesFirstSyllableRow`），所以每一種輸出都照同一條：按鍵、點選、重排工作、各個設定的快照、activate。bundle 不另外讀：Session 記住最近一次既有讀取的值（`send` 每鍵讀的那一次，以及 `applyProfile(bundle:)` 收到的那一次），不新增 `bundleIdentifier` 讀取。
 
@@ -337,6 +337,7 @@ Google 文件使用 EditContext，回給輸入法的組字範圍是 `{1, n}`（�
 - `testTheSwitchIsStored`：預設關；打開後存成 true、重建 Shell 仍是開；再關掉存成 false。
 - `testANonKeyOutputFollowsTheRule`：非按鍵的輸出（設定快照）也套用同一條。
 - `testAbbreviationOnKeepsTheRow`：縮寫開時預測列不隱藏。
+- `FlypyShellTests.testFlypyTrailingCompletionPhrasePrefixAndBrowserSwitchInShell` 與 `PinyinShellTests.testMenuAndSettingsModelExposePinyinAndDisableUnsupportedTogglesPreservingValues`：直接以合成被動輸出驗證 `hidesFirstSyllableRow` 於 `.flypy`／`.pinyin` 停用（僅 `.standard` 隱藏），且設定開關 `browserFirstSyllableEnabled` 於小鶴雙拼與漢語拼音時反灰。
 
 ### 9.6 已知限制
 
