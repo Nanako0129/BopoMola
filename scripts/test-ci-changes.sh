@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# Tests scripts/ci-changes.sh (docs/spec/release-and-ci.md §1.2): each case feeds a list of paths and compares the three lines it prints,
-# names and values (`run=… mac_core=… mac_app=…`, in that order).
+# Tests scripts/ci-changes.sh (docs/spec/release-and-ci.md §1.2): each case feeds a list of paths and compares the eight lines it prints,
+# names and values (`run=… core=… mac_app=… win=… win_msi=… linux=… linux_fcitx5_old=… python=…`, in that order).
 # ci.yml's `changes` job runs this before it uses the script's output; any wrong case fails that job.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 fails=0
 n=0
-check() {   # check "<run> <mac_core> <mac_app>" path...
-  local want=$1; shift
+
+fmt() {
+  local run core mac_app win win_msi linux linux_fcitx5_old python
+  read -r run core mac_app win win_msi linux linux_fcitx5_old python <<< "$1"
+  printf 'run=%s core=%s mac_app=%s win=%s win_msi=%s linux=%s linux_fcitx5_old=%s python=%s' \
+    "$run" "$core" "$mac_app" "$win" "$win_msi" "$linux" "$linux_fcitx5_old" "$python"
+}
+
+check() {   # check "<run> <core> <mac_app> <win> <win_msi> <linux> <linux_fcitx5_old> <python>" path...
+  local want
+  want=$(fmt "$1"); shift
   local got
-  local r c a
-  read -r r c a <<< "$want"
-  want="run=$r mac_core=$c mac_app=$a"
   got=$(printf '%s\n' "$@" | "$here/ci-changes.sh" | tr '\n' ' ' | sed 's/ $//')
   n=$((n + 1))
   if [ "$got" != "$want" ]; then
@@ -19,49 +25,92 @@ check() {   # check "<run> <mac_core> <mac_app>" path...
     fails=$((fails + 1))
   fi
 }
+
+ALL="true true true true true true true true"
+NONE="false false false false false false false false"
+
 check_empty() {   # no input at all
-  local got
+  local want got
+  want=$(fmt "$ALL")
   got=$("$here/ci-changes.sh" < /dev/null | tr '\n' ' ' | sed 's/ $//')
   n=$((n + 1))
-  if [ "$got" != "run=true mac_core=true mac_app=true" ]; then echo "FAIL: [empty input] -> '$got', expected 'run=true mac_core=true mac_app=true'"; fails=$((fails + 1)); fi
+  if [ "$got" != "$want" ]; then echo "FAIL: [empty input] -> '$got', expected '$want'"; fails=$((fails + 1)); fi
 }
 
 check_no_trailing_nl() {   # last line without a trailing newline is still processed
-  local got
+  local want got
+  want=$(fmt "true true true true false true false true")
   got=$(printf 'docs/x.md\ncore/src/lib.rs' | "$here/ci-changes.sh" | tr '\n' ' ' | sed 's/ $//')
   n=$((n + 1))
-  if [ "$got" != "run=true mac_core=true mac_app=true" ]; then echo "FAIL: [no trailing nl] -> '$got', expected 'run=true mac_core=true mac_app=true'"; fails=$((fails + 1)); fi
+  if [ "$got" != "$want" ]; then echo "FAIL: [no trailing nl] -> '$got', expected '$want'"; fails=$((fails + 1)); fi
 }
 
-# Documentation only: nothing runs.
-check "false false false" docs/spec/x.md
-check "false false false" site/data/bench.json eval/bench/kpi/v1.json README.md
-check "false false false" macos/README.md windows/README.md
-# The macOS shell only: swift and shell, not core.
-check "true false true" macos/Sources/ShanjieKit/Shell.swift
-check "true false true" macos/Tests/ShanjieKitTests/PackSwitchTests.swift docs/x.md
-# Windows only: no macOS job.
-check "true false false" windows/tip/src/lib.rs
-check "true false false" scripts/windows/build-msi.ps1
-check "true false true" macos/Sources/ShanjieKit/Shell.swift windows/host/src/main.rs
-# Anything else with macos/: everything.
-check "true true true" macos/Sources/ShanjieKit/Shell.swift core/src/lib.rs
-check "true true true" macos/Sources/ShanjieKit/Shell.swift tools/build_probe.py
-check "true true true" macos/Sources/ShanjieKit/Shell.swift Cargo.lock
-check "true true true" macos/Sources/ShanjieKit/Shell.swift .github/workflows/ci.yml
-check "true true true" macos/Sources/ShanjieKit/Shell.swift scripts/build-app.sh
-check "true true true" windows/tip/src/lib.rs data/lexicon/names-add.tsv
-check "true true true" LICENSES/x
-check "true true true" LICENSES/data.md
-check "true true true" eval/dev/user-reported.txt
+# Documentation, site, and benchmark records only: nothing runs.
+check "$NONE" docs/spec/x.md
+check "$NONE" site/data/bench.json eval/bench/kpi/v1.json eval/bench/results/v1.json README.md
+check "$NONE" macos/README.md windows/README.md linux/README.md scripts/deploy-site.sh
+
+# Single-platform shells:
+# macOS shell only: swift and shell only.
+check "true false true false false false false false" macos/Sources/ShanjieKit/Shell.swift
+check "true false true false false false false false" macos/Tests/ShanjieKitTests/PackSwitchTests.swift docs/x.md
+# Linux engine only: linux-engine only (not linux-fcitx5-old).
+check "true false false false false true false false" linux/engine/src/main.rs
+check "true false false false false true false false" linux/packaging/build.sh
+# Linux fcitx5 addon: linux-engine and linux-fcitx5-old.
+check "true false false false false true true false" linux/fcitx5/src/bopomola.cpp
+# Windows only: windows + windows-msi (+ debug Windows crates); no core/macOS/Linux/Python.
+check "true false false true true false false false" windows/tip/src/lib.rs
+check "true false false true true false false false" scripts/windows/build-msi.ps1
+
+# Cross-surface union:
+check "true false true true true false false false" macos/Sources/ShanjieKit/Shell.swift windows/host/src/main.rs
+check "true false true false false true false false" macos/Sources/ShanjieKit/Shell.swift linux/engine/src/main.rs
+
+# Core, CLI, eval, tools, and data:
+# core/*: all runtime platforms + python, skips 60m windows-msi and C++-only linux-fcitx5-old on PR.
+check "true true true true false true false true" core/src/lib.rs
+check "true true true true false true false true" macos/Sources/ShanjieKit/Shell.swift core/src/lib.rs
+# cli/*: core + mac_app (swift/shell build shanjie-eval) + win (rowstats) + python; skips linux & win_msi.
+check "true true true true false false false true" cli/src/main.rs
+# eval/golden/*: also runs mac_app (swift runs macOS-only libm/Accelerate goldens).
+check "true true true true false false false true" eval/golden/digits-score.txt
+# eval/* (e.g. reported typos): core + win (rowstats) + python; skips macOS, linux, win_msi.
+check "true true false true false false false true" eval/dev/user-reported.txt
+# tools/*: core (cli/tests invokes build_probe.py) + python; skips macOS, windows, linux.
+check "true true false false false false false true" tools/build_probe.py
+check "true true true false false false false true" macos/Sources/ShanjieKit/Shell.swift tools/build_probe.py
+# data/*: everything except C++-only linux-fcitx5-old.
+check "true true true true true true false true" data/lexicon/names-add.tsv
+check "true true true true true true false true" windows/tip/src/lib.rs data/lexicon/names-add.tsv
+
+# Conservative fallback (everything runs):
+check "$ALL" Cargo.lock
+check "$ALL" Cargo.toml
+check "$ALL" .github/workflows/ci.yml
+check "$ALL" scripts/build-app.sh
+check "$ALL" scripts/fetch-models.sh
+check "$ALL" LICENSES/x
+check "$ALL" LICENSES/data.md
+check "$ALL" macos/Sources/ShanjieKit/Shell.swift Cargo.lock
+
 # Prefix traps: only the whole folder names count.
-check "true true true" macosx/a
-check "true true true" windowsfoo/a
-check "true true true" scripts/windowsx.sh
-check "true true true" scripts/windows
+check "$ALL" macosx/a
+check "$ALL" windowsfoo/a
+check "$ALL" linuxfoo/a
+check "$ALL" corefoo/a
+check "$ALL" clifoo/a
+check "$ALL" evalfoo/a
+check "$ALL" toolsfoo/a
+check "$ALL" datafoo/a
+check "$ALL" scripts/windowsx.sh
+check "$ALL" scripts/windows
+# linux/fcitx5x/ does not match linux/fcitx5/*, falls into linux/* (no linux_fcitx5_old).
+check "true false false false false true false false" linux/fcitx5x/a
+
 # Blank lines are ignored; no paths at all means everything runs.
-check "true false true" "" macos/a.swift ""
-check "true true true" "" ""
+check "true false true false false false false false" "" macos/a.swift ""
+check "$ALL" "" ""
 check_empty
 check_no_trailing_nl
 
