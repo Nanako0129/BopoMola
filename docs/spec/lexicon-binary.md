@@ -105,7 +105,7 @@
 
 ## 5. 執行時
 
-- **映射**：`Mapped::open_bounded(path, Some(MAX_FILE))`（`core/src/mmap.rs`；這個檔新增的 `unsafe` 只有這個呼叫點，`docs/spec/privacy.md`；預測索引的預編譯檔 `predidx-core.sjpi` 另有自己的一個呼叫點，`docs/spec/prediction-index-binary.md` §5），接著 `lexbin::parse`（§4.2）。映射的乾淨頁不算 `phys_footprint`。映射由主詞庫（`Arc` 共用）持有，最後一個共用它的擁有者釋放時一起 `munmap`，不洩漏成 `&'static`。
+- **映射**：`StagedMapped::open_bounded(path, Some(MAX_FILE))`（`core/src/mmap.rs`；這個檔新增的 `unsafe` 只有這個呼叫點，`docs/spec/privacy.md`；預測索引的預編譯檔 `predidx-core.sjpi` 另有自己的一個呼叫點，`docs/spec/prediction-index-binary.md` §5），在 `&StagedMapped` 上完成標頭、內容雜湊、解碼、`validate` 與設定／來源檔核對後再呼叫 `seal()` 轉成 `Mapped` 放進 `CoreBytes::Mapped`（釋放驗證掃描留下的常駐頁表項；乾淨頁本就不算 `phys_footprint`）。映射由主詞庫（`Arc` 共用）持有，最後一個共用它的擁有者釋放時一起 `munmap`，不洩漏成 `&'static`。
 - **留在映射裡的表**：`readings`、`ents`、`words`、`by_word`、`colloq`、`overlay_bits`、`key_pool`。每次讀一個元素就地以 `from_le_bytes` 解碼（`Core::reading`、`ent`、`by_word_at`、`pool_str` 等），不轉型成結構指標、不重解讀切片；詞的字串每次用 `str::from_utf8` 取（驗證過不會失敗；取不出時回空字串）。以前回傳 `&[Ent]` 整段的 `Lexicon::core_ent_list` 改成一次解碼一個詞條的 `core_ent(p)`。查詢路徑上沒有 `unsafe`。
 - **讀音鍵**：`key_pool` 不複製到 heap。`Core::key_of`、`Lexicon::key_of`、`reading_syl_ids` 回 `KeyIds`：直接看影像位元組的唯讀視圖，逐項以 `from_le_bytes` 解碼成 u32，比較一律比數值（`docs/spec/prediction-index-binary.md` §8）；詞包層自己的讀音鍵也存成小端位元組，用同一個型別。
 - **解碼到 heap 的表**：`syl_names` 與兩個雜湊表、`manual`、`variants`、`overlay_extra`。出貨資料上 `key_pool` 是 5.08 MiB（1,331,053 項），其餘解碼到 heap 的約 0.14 MiB；留在映射的其他表 20.44 MiB（`engine.rs` 的測試 `core_size::the_core_fields_of_the_shipped_data` 逐欄位加總 `len × size_of`，雜湊表用 hashbrown 的配置估計）。
