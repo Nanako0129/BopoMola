@@ -57,14 +57,22 @@ check "true false true false false false false false" macos/Tests/ShanjieKitTest
 # Linux engine only: linux-engine only (not linux-fcitx5-old).
 check "true false false false false true false false" linux/engine/src/main.rs
 check "true false false false false true false false" linux/packaging/build.sh
-# Linux fcitx5 addon: linux-engine and linux-fcitx5-old.
+# Linux fcitx5 addon and C header: linux-engine and linux-fcitx5-old.
 check "true false false false false true true false" linux/fcitx5/src/bopomola.cpp
-# Windows only: windows + windows-msi (+ debug Windows crates); no core/macOS/Linux/Python.
-check "true false false true true false false false" windows/tip/src/lib.rs
+check "true false false false false true true false" linux/fcitx5-client/include/bopomola_client.h
+# Linux fcitx5-client Rust source (not C header): linux-engine only.
+check "true false false false false true false false" linux/fcitx5-client/src/lib.rs
+# Windows crates shared with linux/engine & linux/fcitx5-client via path dep / #[path]: windows + windows-msi + linux-engine.
+check "true false false true true true false false" windows/proto/src/lib.rs
+check "true false false true true true false false" windows/host/src/engine.rs
+check "true false false true true true false false" windows/tip/src/lib.rs
+# Windows-only crates & scripts (not read by Linux): windows + windows-msi only; no core/macOS/Linux/Python.
+check "true false false true true false false false" windows/settings/src/lib.rs
 check "true false false true true false false false" scripts/windows/build-msi.ps1
 
 # Cross-surface union:
-check "true false true true true false false false" macos/Sources/ShanjieKit/Shell.swift windows/host/src/main.rs
+check "true false true true true false false false" macos/Sources/ShanjieKit/Shell.swift windows/settings/src/lib.rs
+check "true false true true true true false false" macos/Sources/ShanjieKit/Shell.swift windows/host/src/main.rs
 check "true false true false false true false false" macos/Sources/ShanjieKit/Shell.swift linux/engine/src/main.rs
 
 # Core, CLI, eval, tools, and data:

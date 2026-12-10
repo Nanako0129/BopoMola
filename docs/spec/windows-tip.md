@@ -94,7 +94,7 @@ Windows 只建 `shanjie-eval`（`cargo build -p cli --release --bin shanjie-eval
 
 ### 2.9 CI
 
-Linux `debug` job 在既有步驟之後加三步：
+Linux `debug` job 在既有步驟之後加三步（PR 僅在 `core=true && win=true` 時跑，`main` push 只要 `run=true` 必跑）：
 
 1. `cargo build --release --locked -p cli --bin shanjie-eval`；
 2. `scripts/ci-rowstats.sh rowstats-linux`：跑六組評測（dev302 `--dev 302`、打字測驗 `eval/dev/user-typing.txt`、錯字回報 `eval/dev/user-reported.txt`，各在聊天與書面設定下），Windows 輸入法出貨的旗標 `--context --packs acg,it --tinylm data/lm/tinylm.sjtl`，聊天另加 `--colloquial-core data/lm/colloquial.sjlm`，`--threads 4`，各寫一份 `--rowstats`（`--threads` 不改輸出的任何位元組）。這一組旗標驗的是兩個平台的核心逐位元組相同（常駐程序依 §5.5 第 5 點於放行情境帶入 `--context` 對應的左文與情境設定，詞包預設開 `acg,it,meme,beauty`；§5.11 第 12 點另有無前文重排三句對照指令）；

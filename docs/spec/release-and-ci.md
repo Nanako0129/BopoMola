@@ -23,9 +23,10 @@
   - `LICENSES/*` 一律八個全開（`set_all`）：會打包進 macOS App（`scripts/build-app.sh`）與 Windows 安裝程式（`scripts/windows/build-msi.ps1`）；規則排在 `*.md` 前面，所以 `LICENSES/data.md` 也會全跑。
   - 只有下列路徑時 `run=false`（全部略過）：`docs/*`（含 `docs/spec/*`）、`site/*`（含 `site/data/*`）、`scripts/deploy-site.sh`、`*.md`、`eval/bench/results/*`、`eval/bench/kpi/*`。這些沒有任何建置或測試會讀（`eval/bench/results/` 只有 `tools/bench.py` 讀、`eval/bench/kpi/` 只有 `tools/kpi.py` 讀，CI 不跑它們；`site/data/*` 只有網站頁讀）。
   - `macos/*`：`run=true`、`mac_app=true`。只跑 `swift` 與 `shell`，不跑 Linux、Windows、Python 與 `core` 分片。
-  - `linux/fcitx5/*`：`run=true`、`linux=true`、`linux_fcitx5_old=true`。
-  - `linux/*`（不含 `linux/fcitx5/*`）：`run=true`、`linux=true`。只跑 `linux-engine`（`linux-fcitx5-old` 只編 `linux/fcitx5/` C++ 目的檔）。
-  - `windows/*`、`scripts/windows/*`：`run=true`、`win=true`、`win_msi=true`。只跑 `windows`（略過核心測試與 rowstats 步驟）、`windows-msi` 與 `debug` 內的八個 Windows crate 測試，不佔 macOS、Linux、Python 或 `windows-tests`。
+  - `linux/fcitx5/*`、`linux/fcitx5-client/include/*`：`run=true`、`linux=true`、`linux_fcitx5_old=true`（`linux/fcitx5/src/bopomola.cpp` 直接 `#include` 該標頭檔）。
+  - `linux/*`（不含前兩項）：`run=true`、`linux=true`。只跑 `linux-engine`（`linux-fcitx5-old` 只編 `linux/fcitx5/` C++ 目的檔與 `linux/fcitx5-client/include/` 標頭）。
+  - `windows/proto/*`、`windows/host/*`、`windows/tip/*`：`run=true`、`win=true`、`win_msi=true`、`linux=true`（`linux/engine` 與 `linux/fcitx5-client` 直接相依 `windows/proto` 並以 `#[path]` 編譯 `windows/host`、`windows/tip` 的共用模組）。
+  - 其餘 `windows/*`、`scripts/windows/*`：`run=true`、`win=true`、`win_msi=true`。只跑 `windows`（略過核心測試與 rowstats 步驟）、`windows-msi` 與 `debug` 內的八個 Windows crate 測試，不佔 macOS、Linux、Python 或 `windows-tests`。
   - `core/*`：`run=true`、`core=true`、`mac_app=true`、`win=true`、`linux=true`、`python=true`；PR 階段略過 60 分鐘的 `windows-msi`（因 `windows` job 已編譯並測過 x64／i686／arm64 全部 Windows 二進位；`windows-msi` 留待 `main` push 全跑）與僅編 C++ 標頭的 `linux-fcitx5-old`。
   - `cli/*`：`run=true`、`core=true`、`mac_app=true`（`swift`／`shell` 會建 `shanjie-eval`）、`win=true`（rowstats）、`python=true`（`--lenient-dump`）；PR 階段略過 Linux 與 `windows-msi`。
   - `eval/golden/*`：`run=true`、`core=true`、`mac_app=true`（`swift` 跑 macOS 專屬 libm／Accelerate golden）、`win=true`、`python=true`；PR 階段略過 Linux 與 `windows-msi`。
@@ -44,7 +45,7 @@
 - 只改 `eval/bench/results/` 的 PR：`changes` 輸出 `run=false`，其餘 job 全是 skipped，run 結論 `success`。
 - 只改一個 `.md` 的 PR 同樣。
 - 只改 `site/data/*.json`、`eval/bench/kpi/*` 或 `docs/spec/*` 的 PR 同樣；同一個 PR 再加 `core/src/lib.rs` 之類的程式路徑就 `run=true`。
-- 只改 `macos/` 的 PR：`changes` 印 `run=true mac_app=true`、其餘六個為 `false`，只跑 `swift`（略過 PR macOS 專屬核心檢查）與 `shell`，其餘 job 全略過。只改 `linux/engine/` 的 PR 只跑 `linux-engine`；只改 `windows/` 或 `scripts/windows/` 的 PR 只跑 `windows`（略過核心測試與 rowstats）、`windows-msi` 與 `debug` 內的八個 Windows crate 測試（不佔任何 macOS runner）；只改 `core/` 的 PR 略過 `windows-msi` 與 `linux-fcitx5-old`。
+- 只改 `macos/` 的 PR：`changes` 印 `run=true mac_app=true`、其餘六個為 `false`，只跑 `swift`（略過 PR macOS 專屬核心檢查）與 `shell`，其餘 job 全略過。只改 `linux/engine/` 的 PR 只跑 `linux-engine`；只改 `windows/settings/` 或 `scripts/windows/` 的 PR 只跑 `windows`（略過核心測試與 rowstats）、`windows-msi` 與 `debug` 內的八個 Windows crate 測試（不佔任何 macOS runner）；改到與 Linux 共用的 `windows/{proto,host,tip}/` 時另加 `linux-engine`；只改 `core/` 的 PR 略過 `windows-msi` 與 `linux-fcitx5-old`。
 - 規則的測試是 `scripts/test-ci-changes.sh`（`changes` job 每次都跑）；手動核對：`printf 'macos/a.swift\n' | scripts/ci-changes.sh` 印 `run=true`、`mac_app=true`、其餘六個為 `false`。
 
 ## 2. job 一覽
@@ -112,10 +113,10 @@
 
 ### 3.2 `debug`（Linux）
 
-- 目的：debug 才有的檢查（整數溢位、標準函式庫的 debug 專屬檢查），放在 Linux runner 上跑，與 macOS 的 release 測試並行。
+- 目的：debug 才有的檢查（整數溢位、標準函式庫的 debug 專屬檢查），放在 Linux runner 上跑，與 macOS 的 release 測試並行。PR 階段 `debug` 僅在 `core=true || win=true` 時跑，且內部步驟各自依旗標過濾（`core=true` 跑核心與 `cli` 步驟、`win=true` 跑 Windows crate 步驟、`core=true && win=true` 跑 rowstats 與上傳）；`main` push 只要 `run=true` 一律全跑。
 - 跑 `core` 套件的全部測試、`cli` 套件的單元測試（`--lib --bins`），與 Windows 線上格式 `shanjie-win-proto` 的測試（debug）。另外在 `debug` 用 release 跑八個 Windows crate 的測試：`cargo test --release --locked -p shanjie-win-proto -p shanjie-tip -p shanjie-host -p shanjie-settings -p shanjie-installer-ca -p shanjie-setup-ui -p shanjie-maintain -p shanjie-setup`（`cfg(windows)` 以外的純 Rust；2026-12 以前在 macOS 的 `core (share)`，搬到這裡是為了只改 Windows 資料夾的 PR 不必用 macOS runner；`shanjie-tip`、`shanjie-win-proto`、`shanjie-settings`、`shanjie-setup-ui` 有 lib，會跑 doc-test，`shanjie-host`、`shanjie-maintain`、`shanjie-setup` 只有 `main.rs`，`shanjie-installer-ca` 的 lib 只是 cdylib）。CI 在 Linux 與 Windows 測這八個 crate。`core` 套件分在三個 job：
   - `debug`：`cargo test --locked -p core --lib --bins` 與 `--doc`；另外 `cargo build --locked -p core --examples`，再 `test -f target/debug/examples/pack_switch_bench`（理由同 §3.1）。
-  - `debug-tests (1)`、`debug-tests (2)`（ubuntu-24.04，各逾時 45 分（第 2 片從 11-23 `engine_mixed` 變大以後平常 15–18 分、最慢一次約 21 分；兩次跑滿 25 分被取消，當時 `engine_mixed` 跑了 19 分以上、其他測試執行檔慢 1.16–1.56 倍，推論是慢的 runner，從 log 排除不了卡住），`needs: changes`，`run=false` 時略過）：下載並核對模型，`cargo test --locked -p core` 帶 `scripts/ci-shard.sh debug <片名>` 印出的 `--test` 清單（§3.1 的「分片」）。
+  - `debug-tests (1)`、`debug-tests (2)`（ubuntu-24.04，各逾時 45 分（第 2 片從 11-23 `engine_mixed` 變大以後平常 15–18 分、最慢一次約 21 分；兩次跑滿 25 分被取消，當時 `engine_mixed` 跑了 19 分以上、其他測試執行檔慢 1.16–1.56 倍，推論是慢的 runner，從 log 排除不了卡住），`needs: changes`，PR 僅在 `core=true` 時跑、`main` push 只要 `run=true` 必跑）：下載並核對模型，`cargo test --locked -p core` 帶 `scripts/ci-shard.sh debug <片名>` 印出的 `--test` 清單（§3.1 的「分片」）。
 - 評測 CLI（`shanjie-eval`）用 release 建置，再由 `scripts/ci-rowstats.sh rowstats-linux` 跑六份 rowstats：dev302、打字測驗、錯字回報，各在聊天與書面設定下，用出貨的旗標（前文、`acg` 與 `it` 詞包、會意小模型；聊天另加常談表）。檔案以 artifact 上傳（保留 1 天）；比對在 `rowstats` job 做，對象是 `windows` 上傳的那六份。
 - `scripts/ci-rowstats.sh` 是這六條指令的唯一一份；`--threads` 不改輸出的任何位元組。
 

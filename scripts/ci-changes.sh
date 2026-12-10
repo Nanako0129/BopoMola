@@ -12,7 +12,8 @@
 #                      because `windows` already builds and tests all x64/i686/arm64 Windows binaries; `windows-msi` still runs on
 #                      `windows/*`, `scripts/windows/*`, `data/*`, `LICENSES/*`, root/packaging/CI changes, and every `main` push.
 #   linux=…            PR runs `linux-engine` (IBus, socket, and fcitx5 headless E2Es).
-#   linux_fcitx5_old=… PR runs `linux-fcitx5-old` (C++ addon compile check on Ubuntu 22.04 and Debian 12; reads only `linux/fcitx5/*`).
+#   linux_fcitx5_old=… PR runs `linux-fcitx5-old` (C++ addon compile check on Ubuntu 22.04 and Debian 12; reads `linux/fcitx5/*` and
+#                      `linux/fcitx5-client/include/*`).
 #   python=…           PR runs `python` (tools/data/eval tests and Rust-vs-Python parity checks).
 # The seven surface flags only narrow a pull request: ci.yml runs every job on a push to main whenever run=true.
 # Unrecognized paths or empty input turn everything on (run more, never less). scripts/test-ci-changes.sh tests these rules.
@@ -48,8 +49,9 @@ while IFS= read -r f || [ -n "$f" ]; do
     LICENSES/*) set_all ;;
     docs/* | docs/spec/* | site/* | site/data/* | scripts/deploy-site.sh | *.md | eval/bench/results/* | eval/bench/kpi/*) ;;
     macos/*) run=true; mac_app=true ;;
-    linux/fcitx5/*) run=true; linux=true; linux_fcitx5_old=true ;;
+    linux/fcitx5/* | linux/fcitx5-client/include/*) run=true; linux=true; linux_fcitx5_old=true ;;
     linux/*) run=true; linux=true ;;
+    windows/proto/* | windows/host/* | windows/tip/*) run=true; win=true; win_msi=true; linux=true ;;
     windows/* | scripts/windows/*) run=true; win=true; win_msi=true ;;
     core/*) run=true; core=true; mac_app=true; win=true; linux=true; python=true ;;
     cli/*) run=true; core=true; mac_app=true; win=true; python=true ;;
