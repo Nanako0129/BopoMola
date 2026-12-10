@@ -53,12 +53,15 @@ probe() {
 
 host_env() {
   cd "$REPO"
+  check_abi
   local sde sha v rv triple line
   sde="$(git log -1 --format=%ct HEAD)"
   sha="$(git rev-parse --short=7 HEAD)"
   if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
     v="${GITHUB_REF#refs/tags/v}"
     [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "tag v$v is not vMAJOR.MINOR.PATCH"
+  elif [ "$(abi)" -ge 2 ]; then
+    v="$(abi_floor)git$(date -u -d "@$sde" +%Y%m%d).$sha"
   else
     v="0~git$(date -u -d "@$sde" +%Y%m%d).$sha"
   fi
@@ -368,7 +371,7 @@ check() {
   # Maintainer scripts and triggers (§2.3 item 3): exactly the whitelisted ones (none in this slice).
   if [ "$fmt" = deb ]; then
     mkdir "$tmp/ctl"; dpkg-deb -e "$pkg" "$tmp/ctl"
-    (cd "$tmp/ctl" && ls -1 | LC_ALL=C sort) > "$tmp/ctl-actual"
+    (cd "$tmp/ctl" && ls -1A | LC_ALL=C sort) > "$tmp/ctl-actual"
     diff -u "$HERE/expected/deb/$name.control" "$tmp/ctl-actual" >&2 || fail "$name: control members differ from expected/deb/$name.control"
   else
     rpm -qp --scripts --triggers --filetriggers "$pkg" > "$tmp/scripts-actual"
@@ -376,10 +379,25 @@ check() {
   fi
   # Relationship fields (§2.4 item 5): ours exactly; the C library dependencies the build tools add are matched by name only.
   fields "$fmt" "$pkg" > "$tmp/fields-actual"
-  sed "s/@DATA_ABI@/$(abi)/; s/@ABI_FLOOR@/$(abi_floor)/" "$HERE/expected/$fmt/$name.fields" > "$tmp/fields-expected"
+  expected_fields "$fmt" "$name" > "$tmp/fields-expected"
   diff -u "$tmp/fields-expected" "$tmp/fields-actual" >&2 || fail "$name: relationship fields differ from expected/$fmt/$name.fields"
   rm -rf "$tmp"
   echo "check ok: $name"
+}
+
+# Expected relationship fields for a package; for bopomola-data with data-abi >= 2, include Breaks/conflicts before Provides/provides
+# (matching fields() loop order), while abi == 1 keeps the base whitelist without Breaks/conflicts.
+expected_fields() {
+  local fmt="$1" name="$2"
+  check_abi
+  if [ "$name" = bopomola-data ] && [ "$(abi)" -ge 2 ]; then
+    if [ "$fmt" = deb ]; then
+      echo "Breaks: bopomola-engine (<< $(abi_floor))"
+    else
+      echo "conflicts: bopomola-engine < $(abi_floor)"
+    fi
+  fi
+  sed "s/@DATA_ABI@/$(abi)/; s/@ABI_FLOOR@/$(abi_floor)/" "$HERE/expected/$fmt/$name.fields"
 }
 
 # Relationship fields, normalised: library version constraints become (>= *), rpm's own and library capabilities are kept by name only,

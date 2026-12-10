@@ -46,8 +46,7 @@ export RUSTFLAGS="--remap-path-prefix=$PWD=/build"
 # No symbol table in the engine (§2.3 item 2): rustc strips at link time, so the binary does not depend on brp-strip.
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 cargo build --release --locked --offline -p bopomola-engine %{cargo_config}
-cargo tree --locked --offline -p bopomola-engine -e normal,build --prefix none --format '{p} {l}' %{cargo_config} \
-  | sed 's/ (\*)$//' | grep -v ' (/' | LC_ALL=C sort -u > vendored-crates.txt
+bash packaging/linux/vendored-licenses.sh vendored-crates.txt
 test -s vendored-crates.txt
 sed -e 's|@ENGINE@|%{engine}|' -e 's|<version>0.0.0</version>|<version>%{version}</version>|' \
   linux/engine/data/bopomola.xml.in > bopomola.xml

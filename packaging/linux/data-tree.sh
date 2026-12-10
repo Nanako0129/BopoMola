@@ -6,8 +6,8 @@
 #   data-tree.sh manifest <tree>             prints the list for a built tree (its data/ folder)
 #   data-tree.sh check <tree> <repo> [base]  the tree's total hash equals the stored list's; and when the stored list differs from the one
 #                                            at <base> (the merge base), packaging/linux/data-version differs too
-#   data-tree.sh self-test                   the three cases: a changed data file alone fails, a new list without a new data-version
-#                                            fails, both together pass (a throwaway git repository in a temporary folder)
+#   data-tree.sh self-test                   five cases: a changed data file alone fails, a new list without a new data-version fails,
+#                                            a comment-only data-version edit fails, both together pass, and an invalid base fails
 set -euo pipefail
 LIST=packaging/linux/data-tree.sha256
 VERS=packaging/linux/data-version
@@ -15,14 +15,18 @@ VERS=packaging/linux/data-version
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
 manifest() {
-  local f
+  local f h
   (cd "$1" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do
-    printf '%s  %s\n' "$(sha "$f" | awk '{print $1}')" "$f"
+    h="$(sha "$f" | awk '{print $1}')" || return 1
+    [ -n "$h" ] || return 1
+    printf '%s  %s\n' "$h" "$f"
   done)
 }
 
 # The blob of <path> at <rev>, or nothing when it is not there.
 at() { git -C "$1" cat-file -e "$2:$3" 2>/dev/null && git -C "$1" show "$2:$3" || true; }
+
+parse_version() { awk '!/^#/ && NF {print $1; exit}'; }
 
 check() {
   local tree="$1" repo="$2" base="${3:-}" tmp
@@ -30,6 +34,12 @@ check() {
   manifest "$tree" > "$tmp/computed"
   [ -s "$tmp/computed" ] || { echo "error: the data tree $tree is empty" >&2; rm -rf "$tmp"; return 1; }
   [ -f "$repo/$LIST" ] || { echo "error: $LIST is missing" >&2; rm -rf "$tmp"; return 1; }
+  [ -f "$repo/$VERS" ] || { echo "error: $VERS is missing" >&2; rm -rf "$tmp"; return 1; }
+  local cur_ver base_ver
+  cur_ver="$(parse_version < "$repo/$VERS")"
+  if [[ ! "$cur_ver" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]; then
+    echo "error: $VERS is not YYYY.MM.DD (got '$cur_ver')" >&2; rm -rf "$tmp"; return 1
+  fi
   local want got
   want="$(sha "$repo/$LIST" | awk '{print $1}')"
   got="$(sha "$tmp/computed" | awk '{print $1}')"
@@ -41,11 +51,15 @@ check() {
   fi
   echo "data tree: total hash $got equals $LIST"
   if [ -n "$base" ]; then
+    if ! git -C "$repo" rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
+      echo "error: invalid base revision '$base'" >&2; rm -rf "$tmp"; return 1
+    fi
     if [ "$(at "$repo" "$base" "$LIST")" != "$(cat "$repo/$LIST")" ]; then
-      if [ "$(at "$repo" "$base" "$VERS")" = "$(cat "$repo/$VERS")" ]; then
-        echo "error: $LIST changed since $base but $VERS did not" >&2; rm -rf "$tmp"; return 1
+      base_ver="$(at "$repo" "$base" "$VERS" | parse_version)"
+      if [ "$base_ver" = "$cur_ver" ]; then
+        echo "error: $LIST changed since $base but $VERS did not ($cur_ver)" >&2; rm -rf "$tmp"; return 1
       fi
-      echo "data tree: changed since $base, and $VERS changed with it"
+      echo "data tree: changed since $base, and $VERS changed with it ($base_ver -> $cur_ver)"
     else
       echo "data tree: unchanged since $base"
     fi
@@ -70,9 +84,14 @@ self_test() {
   # 2. The list updated, data-version not: red.
   manifest "$tree" > "$r/$LIST"
   if bash "$self" check "$tree" "$r" "$base" >/dev/null 2>&1; then echo "FAIL case 2: a new list without a new data-version passed"; ok=0; else echo "ok case 2: a new list without a new data-version fails"; fi
-  # 3. Both: green.
+  # 3. Comment-only edit to data-version: red.
+  printf '2026.01.01 # note\n' > "$r/$VERS"
+  if bash "$self" check "$tree" "$r" "$base" >/dev/null 2>&1; then echo "FAIL case 3: comment-only data-version edit passed"; ok=0; else echo "ok case 3: comment-only data-version edit fails"; fi
+  # 4. List and data-version both updated: green.
   printf '2026.01.02\n' > "$r/$VERS"
-  if bash "$self" check "$tree" "$r" "$base" >/dev/null 2>&1; then echo "ok case 3: list and data-version together pass"; else echo "FAIL case 3: list and data-version together failed"; ok=0; fi
+  if bash "$self" check "$tree" "$r" "$base" >/dev/null 2>&1; then echo "ok case 4: list and data-version together pass"; else echo "FAIL case 4: list and data-version together failed"; ok=0; fi
+  # 5. Invalid base revision: red.
+  if bash "$self" check "$tree" "$r" "0000000000000000000000000000000000000000" >/dev/null 2>&1; then echo "FAIL case 5: invalid base revision passed"; ok=0; else echo "ok case 5: invalid base revision fails"; fi
   rm -rf "$t"
   [ "$ok" = 1 ] || { echo "data-tree self-test FAILED" >&2; return 1; }
   echo "data-tree self-test passed"

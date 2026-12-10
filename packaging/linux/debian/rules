@@ -29,9 +29,8 @@ override_dh_clean:
 
 override_dh_auto_build:
 	cargo build --release --locked --offline -p bopomola-engine $(CARGO_CONFIG)
-	# The crates linked into the engine with their licences (no local path: the workspace crates are this package's).
-	cargo tree --locked --offline -p bopomola-engine -e normal,build --prefix none --format '{p} {l}' $(CARGO_CONFIG) \
-	  | sed 's/ (\*)$$//' | grep -v ' (/' | LC_ALL=C sort -u > debian/vendored-crates.txt
+	# The crates linked into the engine with their licences and notice texts (no local workspace crates).
+	bash packaging/linux/vendored-licenses.sh debian/vendored-crates.txt
 	test -s debian/vendored-crates.txt
 	sed -e 's|@ENGINE@|$(ENGINE)|' -e 's|<version>0.0.0</version>|<version>$(VERSION)</version>|' \
 	  linux/engine/data/bopomola.xml.in > debian/bopomola.xml

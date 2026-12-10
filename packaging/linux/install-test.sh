@@ -120,7 +120,12 @@ as_tester bash "$T/e2e-installed.sh" "$T/ibus_e2e.py" || fail "the installed E2E
 pass "installed E2E"
 # Without the bigram model the same test must fail: the engine reads only /usr/share/bopomola/data.
 rm /usr/share/bopomola/data/lm/bigram.sjlm
-if as_tester bash "$T/e2e-installed.sh" "$T/ibus_e2e.py"; then fail "the installed E2E passed without bigram.sjlm"; fi
+neg_rc=0
+neg_out="$(as_tester bash "$T/e2e-installed.sh" "$T/ibus_e2e.py" 2>&1)" || neg_rc=$?
+printf '%s\n' "$neg_out"
+[ "$neg_rc" -ne 0 ] || fail "the installed E2E passed without bigram.sjlm"
+grep -qF 'engine never handled a key' <<< "$neg_out" || fail "negative E2E failed for an unexpected reason (missing 'engine never handled a key')"
+! grep -qF 'FAIL ibus-daemon CRITICAL:' <<< "$neg_out" || fail "negative E2E hit an ibus-daemon CRITICAL error"
 pass "installed E2E fails without bigram.sjlm"
 
 # ---- purge and compare (§2.4 item 6) ----

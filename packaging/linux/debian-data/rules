@@ -4,6 +4,8 @@
 # debian/changelog (packaging/linux/data-version) and fills @DATA_ABI@ in debian/control. Built with `dpkg-buildpackage -A`, no network.
 # Nothing is compiled; every build-system step is overridden.
 
+SHELL := /bin/bash
+
 %:
 	dh $@
 
@@ -11,9 +13,9 @@ override_dh_auto_clean override_dh_auto_configure override_dh_auto_build overrid
 	@:
 
 override_dh_auto_install:
-	set -e; cd data && find . -type f | LC_ALL=C sort | while read -r f; do \
+	set -euo pipefail; cd data && find . -type f | LC_ALL=C sort | while IFS= read -r f; do \
 	  install -Dm0644 "$$f" "$(CURDIR)/debian/bopomola-data/usr/share/bopomola/data/$$f"; done
-	set -e; for f in LICENSES/*; do install -Dm0644 "$$f" "$(CURDIR)/debian/bopomola-data/usr/share/doc/bopomola-data/$$f"; done
+	set -euo pipefail; for f in LICENSES/*; do install -Dm0644 "$$f" "$(CURDIR)/debian/bopomola-data/usr/share/doc/bopomola-data/$$f"; done
 
 # The licence files ship as they are, like the macOS app's LICENSES folder (§2.3 item 5).
 override_dh_compress:

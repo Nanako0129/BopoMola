@@ -33,7 +33,8 @@ python3 "$PY" --installed
 EOF
 unset IBUS_COMPONENT_PATH
 export IBUS_ADDRESS="unix:path=$T/ibus.sock" BOPOMOLA_DATA=/nonexistent T PY
-export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+case "${XDG_DATA_HOME:-}" in /*) ;; *) XDG_DATA_HOME="$HOME/.local/share" ;; esac
+export XDG_DATA_HOME XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 rc=0
 dbus-run-session -- bash "$T/inner.sh" || rc=$?
