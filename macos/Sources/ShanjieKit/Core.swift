@@ -242,6 +242,13 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_candidate_vertical(handle, on ? 1 : 0, &out), out)
     }
 
+    /// docs/spec/keys-and-composition.md §6.1: Space and Down take rule 15d's candidate range (the core's default is off); an open
+    /// window keeps its range. Sent to every engine `Shell.build()` makes, like `setCandidateVertical`.
+    func setCandidateForward(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_candidate_forward(handle, on ? 1 : 0, &out), out)
+    }
+
     /// docs/spec/prediction.md §6: whether a symbol whose column is at or before the last filled column of the unit opens a new
     /// unfinished unit (the core's default is off); returns the snapshot. Sent to every engine `Shell.build()` makes.
     func setAbbreviation(_ on: Bool) -> CoreResult {

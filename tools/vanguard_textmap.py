@@ -388,38 +388,29 @@ class TriTableFast:
 
     @classmethod
     def load(cls, path: str, expected_v: int, expected_sha: bytes) -> "TriTableFast":
+        proto_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reference", "proto")
+        if proto_dir not in sys.path:
+            sys.path.insert(0, proto_dir)
+        import trigram
+
         with open(path, "rb") as f:
             b = f.read()
-        magic, V, D, sha, C, E = struct.unpack_from("<8sId32sII", b, 0)
-        if magic != b"SJT30001":
-            raise ValueError(f"{path}: bad SJT30001 magic")
-        if D != D_TRI:
-            raise ValueError(f"{path}: unexpected trigram discount {D}")
-        if V != expected_v or sha != expected_sha:
+        d = trigram.read_tri(b)
+        V, D, C = d["V"], d["D"], d["C"]
+        if V != expected_v or d["model_sha"] != expected_sha:
             raise ValueError(f"{path}: trigram table was built for another bigram model")
-        p = 60
-        key = np.frombuffer(b, "<u8", C, p)
-        p += 8 * C
-        tot = np.frombuffer(b, "<u8", C, p)
-        p += 8 * C
-        off = np.frombuffer(b, "<u4", C + 1, p)
-        p += 4 * (C + 1)
-        nxt = np.frombuffer(b, "<u4", E, p)
-        p += 4 * E
-        cnt = np.frombuffer(b, "<u4", E, p)
-        p += 4 * E
-        if p != len(b):
-            raise ValueError(f"{path}: trailing bytes in SJT30001")
+        key, tot, off, nxt, cnt = d["key"], d["tot"], d["off"], d["nxt"], d["cnt"]
         if C > 0:
-            if np.all(off[:-1] < off[1:]):
+            nz = np.diff(off) > 0
+            if nz.all():
                 kept_sum = np.add.reduceat(cnt.astype(np.float64) - D, off[:-1])
             else:
                 kept_sum = np.zeros(C, dtype=np.float64)
-                for i in range(C):
-                    lo, hi = int(off[i]), int(off[i + 1])
-                    if hi > lo:
-                        kept_sum[i] = float((cnt[lo:hi].astype(np.float64) - D).sum())
+                if nz.any():
+                    kept_sum[nz] = np.add.reduceat(cnt.astype(np.float64) - D, off[:-1][nz])
             back = 1.0 - kept_sum / tot.astype(np.float64)
+            if d.get("version") == 2 and len(d["hi_idx"]) > 0:
+                back[d["hi_idx"]] = d["hi_back"]
         else:
             back = np.zeros(0, dtype=np.float64)
         return cls(V=V, D=D, key=key, tot=tot, off=off, nxt=nxt, cnt=cnt, back=back, _buf=b)

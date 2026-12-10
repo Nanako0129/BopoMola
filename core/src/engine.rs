@@ -9,7 +9,7 @@ use crate::predict::{
     Mode, Unit,
 };
 use crate::fuzzy::{FUZZY_ADJACENT, FUZZY_ALL, FUZZY_ONE_SYM, FUZZY_SOUND};
-use crate::lm::{decode_segment_fuzzy, decode_segment_pattern_flagged, decode_segment_toneless, toneless_to_scored, history, pool_order, rerank_pool, fuzzy_path, CappedLexicon, DecodedWord, Demote, End, Learn, Lm, Profile, RecurGrams, Scored, ScoredToneless, Scoring, Sinit, SinitLayer, WordBoost, WordBoostRow, LEARN_EPS, PATTERN_READINGS};
+use crate::lm::{decode_segment_fuzzy, decode_segment_fuzzy_cached, decode_segment_pattern_flagged, decode_segment_toneless, decode_segment_toneless_cached, toneless_to_scored, history, pool_order, rerank_pool, fuzzy_path, CappedLexicon, DecodedWord, Demote, End, Learn, Lm, Profile, RecurGrams, Scored, ScoredToneless, Scoring, Sinit, SinitLayer, TonelessDecodeCache, WordBoost, WordBoostRow, ZhuyinDecodeCache, LEARN_EPS, PATTERN_READINGS};
 use crate::trigram::TriMemo;
 use crate::digits::DigitTable;
 use crate::english_next::EnglishTable;
@@ -1340,6 +1340,9 @@ pub struct Engine {
     predict_on: bool,
     /// Orientation the next candidate window opens with (default horizontal; `set_candidate_vertical`).
     cand_vertical: bool,
+    /// docs/spec/keys-and-composition.md §6.1: under key scheme 0, Space and Down on a composition open the window over the range rule 15d
+    /// takes under key scheme 1 (rightward from the cursor, the last unit at the end), with the shown item first (default off; `set_candidate_forward`).
+    candidate_forward: bool,
     /// Key scheme (`set_key_scheme`): 0 the rules of docs/spec/keys-and-composition.md §4.1 (default), 1 the `m` rows. A candidate window keeps the one it opened with (`Cands::ms`).
     key_scheme: u8,
     /// Vertical 3-column expand (`set_vertical_expand`, default false): latched at window open (`Cands::win_expand`).
@@ -1606,6 +1609,12 @@ pub struct Engine {
     pattern_index: Option<(Arc<Lexicon>, Arc<crate::pattern::PatternIndex>)>,
     /// State of the toneless continuous Hanyu Pinyin (`Layout::Pinyin`) frontend.
     pinyin: pinyin_mode::PinyinState,
+    /// Composition-scoped lossless prefix DP caches for Zhuyin free stretches (cleared on `clear_all` / setting changes).
+    zhuyin_caches: Vec<ZhuyinDecodeCache>,
+    /// Composition-scoped lossless prefix DP cache for Xiaohe Shuangpin (`Layout::Flypy`).
+    flypy_cache: TonelessDecodeCache,
+    /// Monotonic counter incremented whenever `self.recur` is rebuilt or cleared.
+    recur_gen: u64,
 }
 
 /// One word of a pattern-decoded path, keeping the exact toned Bopomofo lexicon reading that won during decoding.
@@ -2272,6 +2281,7 @@ impl Engine {
             pred_sel: None,
             predict_on: true,
             cand_vertical: false,
+            candidate_forward: false,
             key_scheme: 0,
             vertical_expand: false,
             punct_layout: 0,
@@ -2385,6 +2395,9 @@ impl Engine {
             flypy: FlypyState::default(),
             pattern_index: None,
             pinyin: pinyin_mode::PinyinState::default(),
+            zhuyin_caches: Vec::new(),
+            flypy_cache: TonelessDecodeCache::default(),
+            recur_gen: 0,
         }
     }
 
@@ -2727,8 +2740,9 @@ impl Engine {
             None => (english_tail(text).map_or_else(String::new, |(_, kept)| kept), false),
         };
         self.recur = RecurGrams::from_text(text);
+        self.recur_gen = self.recur_gen.wrapping_add(1);
         self.left_fresh = true;
-        self.pinyin.clear_cache();
+        self.clear_decode_caches();
     }
 
     /// Test hook: how many pairs the recurrence set holds (the pairs themselves are never handed out).
@@ -2744,6 +2758,14 @@ impl Engine {
         self.left_full.clear();
         self.left_cut = false;
         self.recur = RecurGrams::default();
+        self.recur_gen = self.recur_gen.wrapping_add(1);
+        self.clear_decode_caches();
+    }
+
+    fn clear_decode_caches(&mut self) {
+        self.pinyin.clear_cache();
+        self.zhuyin_caches.clear();
+        self.flypy_cache.clear();
     }
 
     /// The composition shows nothing (the shell's "not composing", `Output::preedit` empty): no unit, no English run, no unfinished symbol and no
@@ -2793,7 +2815,7 @@ impl Engine {
             return;
         }
         self.learning_read = on;
-        self.pinyin.clear_cache();
+        self.clear_decode_caches();
         self.invalidate();
         self.pred_owed = false;
         self.pred_job = None;
@@ -2823,7 +2845,7 @@ impl Engine {
         let (store, records, opened) = LearnStore::open(dir)?;
         self.learner = Learner::from_records(records);
         self.learner.prune(self.today());
-        self.pinyin.clear_cache();
+        self.clear_decode_caches();
         self.store = Some(store);
         self.last_full = None;
         self.appended = 0;
@@ -2851,7 +2873,7 @@ impl Engine {
             c.is_new = false;
         });
         self.pinyin.clear_pending();
-        self.pinyin.clear_cache();
+        self.clear_decode_caches();
         let store = self.store.as_ref().ok_or(StoreError::Io)?;
         store.clear()?;
         // The next write starts a new file from the header by the day rule, not by finding none.
@@ -2880,7 +2902,7 @@ impl Engine {
     /// Test hook (docs/spec/learning.md §5.4): ε of the global level.
     pub fn set_eps_global(&mut self, eps: f64) {
         self.eps_global = eps;
-        self.pinyin.clear_cache();
+        self.clear_decode_caches();
     }
 
     /// Tests only (SINIT): the factor on the three sizes of the learning term in the fused score (`lm::EPS_SINIT_FINE` 4, `lm::EPS_SINIT_MID` 4, `lm::EPS_SINIT_COARSE` 2; 1 is the shipping value), to show that the knob acts and that 0 is no record.
@@ -2898,7 +2920,7 @@ impl Engine {
     pub fn set_today(&mut self, day: Option<i64>) {
         self.catch_up_pred(); // docs/spec/prediction.md §12.4: `today` is read by the row's apply, which keeps the row; an owed row is computed first
         self.today = day;
-        self.pinyin.clear_cache();
+        self.clear_decode_caches();
     }
 
     /// Test-purpose injection: the next commit's learning pass panics (docs/spec/learning.md §13.1).
@@ -3184,7 +3206,7 @@ impl Engine {
         // The model is read first, then `install_lm` reads the small files; every failure is the same `LoadFailed` and the state is set at the end only.
         #[cfg(feature = "phase-timing")]
         crate::phase::lap_reset();
-        let lm = Lm::load(path).map_err(|_| EngineError::LoadFailed)?;
+        let lm = Lm::load_for_profile(path, self.profile).map_err(|_| EngineError::LoadFailed)?;
         crate::lap!("lm_load");
         let r = self.install_lm(Arc::new(lm), None);
         crate::lap!("install_rest");
@@ -3195,6 +3217,7 @@ impl Engine {
     /// the prediction index and the caches. Failure leaves the previous state.
     fn install_lm(&mut self, lm: Arc<Lm>, shared: Option<&Shared>) -> Result<(), EngineError> {
         self.invalidate();
+        lm.ensure_tri(self.profile).map_err(|_| EngineError::LoadFailed)?;
         let dir = self.data_dir.as_ref().ok_or(EngineError::LoadFailed)?;
         let demote = std::fs::read_to_string(dir.join("demote.tsv")).map_err(|_| EngineError::LoadFailed)?;
         let demote = Demote::parse(&demote).ok_or(EngineError::LoadFailed)?;
@@ -3246,7 +3269,7 @@ impl Engine {
         capped.predict_index(&lm);
         crate::lap!("predict_index");
         self.lm = Some(LmState { lm, capped: Arc::new(capped) });
-        self.pinyin.clear_cache();
+        self.clear_decode_caches();
         self.set_tinylm(None); // Tuned for the previous model
         self.digit_cache = None;
         self.en_words = None;
@@ -3326,7 +3349,7 @@ impl Engine {
         self.setting_changed();
         self.invalidate();
         self.lm = Some(LmState { lm, capped });
-        self.pinyin.clear_cache();
+        self.clear_decode_caches();
         self.set_tinylm(None);
     }
 
@@ -3368,6 +3391,14 @@ impl Engine {
     pub fn set_candidate_vertical(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
         self.cand_vertical = on;
+        self.handled()
+    }
+
+    /// docs/spec/keys-and-composition.md §6.1: the candidate range of Space and Down under key scheme 0 (default off). On takes rule 15d's range;
+    /// key scheme 1 always does. A window already open keeps the range it opened with, so the snapshot equals the output before the call.
+    pub fn set_candidate_forward(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.candidate_forward = on;
         self.handled()
     }
 
@@ -4499,9 +4530,14 @@ impl Engine {
         self.clear_shadow();
     }
 
-    /// Switch the profile (default chat; remembered even before a model is loaded), recompute the
-    /// composition and return the snapshot. On a decode failure the engine resets itself.
+    /// Switch the profile (default chat; remembered even before a model is loaded), lazily mapping the target
+    /// profile's trigram table if deferred (TRIGRAM-SLIM-2A), recompute the composition and return the snapshot.
+    /// If lazy trigram loading fails, returns `EngineError::LoadFailed` and leaves the previous profile and
+    /// composition untouched. On a decode failure the engine resets itself.
     pub fn set_profile(&mut self, profile: Profile) -> Result<Output, EngineError> {
+        if let Some(st) = &self.lm {
+            st.lm.ensure_tri(profile).map_err(|_| EngineError::LoadFailed)?;
+        }
         self.setting_changed();
         self.invalidate();
         self.profile = profile;
@@ -4512,6 +4548,16 @@ impl Engine {
             return Err(e);
         }
         self.handled()
+    }
+
+    /// Whether the loaded LM currently has `profile`'s trigram table mapped/loaded (`false` if no LM, absent, or still deferred).
+    pub fn tri_loaded(&self, profile: Profile) -> bool {
+        self.lm.as_ref().is_some_and(|st| st.lm.tri_loaded(profile))
+    }
+
+    /// Whether the loaded LM still has `profile`'s trigram table deferred (unopened and unmapped).
+    pub fn tri_deferred_pending(&self, profile: Profile) -> bool {
+        self.lm.as_ref().is_some_and(|st| st.lm.tri_deferred_pending(profile))
     }
 
     /// How many times the composition was decoded since the engine was made (a test hook: a key that freezes the head of a long stretch
@@ -5494,6 +5540,7 @@ impl Engine {
         self.late_in = None;
         self.flypy.clear();
         self.pinyin.clear();
+        self.clear_decode_caches();
         self.clear_pred();
         self.paused = false;
     }
@@ -5846,6 +5893,7 @@ impl Engine {
         // offset in `out` where it sits (the run's letters are not in `out`).
         let (cut, mut cut_out) = (self.run_cut(), None);
         let table = self.mixed.clone();
+        let mut stretch_idx = 0usize;
         for gap in 0..=self.fixed.len() {
             let from = if gap == 0 { 0 } else { self.fixed[gap - 1].end };
             let right = self.fixed.get(gap);
@@ -5887,12 +5935,25 @@ impl Engine {
                 // docs/spec/decoder.md §4.7: the mixed words that may start this stretch (none behind an open run: it is no token yet).
                 let edges = table.as_deref().filter(|_| !after_run && start == from).map_or_else(Vec::new, |t| self.mixed_edges(t, &st.capped, start, stop));
                 let mixed = (!edges.is_empty()).then_some((edges.as_slice(), self.mixed_bonus));
+                let sidx = stretch_idx;
+                stretch_idx += 1;
                 let mut best = {
                     crate::ph!(DECODE);
-                    decode_segment_fuzzy(
-                        &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, learn.as_ref(), self.demote, fuzzy,
-                        crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), tone3, mixed,
-                    )
+                    if sidx < 16 {
+                        if self.zhuyin_caches.len() <= sidx {
+                            self.zhuyin_caches.resize_with(sidx + 1, Default::default);
+                        }
+                        decode_segment_fuzzy_cached(
+                            &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, learn.as_ref(), self.demote, fuzzy,
+                            crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), self.recur_gen, tone3, mixed,
+                            &mut self.zhuyin_caches[sidx],
+                        )
+                    } else {
+                        decode_segment_fuzzy(
+                            &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, learn.as_ref(), self.demote, fuzzy,
+                            crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), tone3, mixed,
+                        )
+                    }
                     .map_err(|_| EngineError::Internal)?
                 };
                 let eligible = jobs && best.len() >= 2;
@@ -5979,6 +6040,7 @@ impl Engine {
                 path.push(PathWord { word: word.clone(), lp: lp_fixed[gap], sinit: false, is_punct: self.is_punct(f.start), delta: delta_fixed[gap], syllables: f.end - f.start, mixed: false });
             }
         }
+        self.zhuyin_caches.truncate(stretch_idx.min(16));
         self.display = out;
         self.path = path;
         self.mixed_sync();
@@ -6741,6 +6803,9 @@ impl Engine {
         let mut decoded_text = String::new();
         let mut consumed_segs = 0usize;
 
+        if n == 0 {
+            self.flypy_cache.clear();
+        }
         if n > 0 {
             if let Some(st) = self.lm.clone() {
                 let cfg = st.lm.scoring(self.profile);
@@ -6757,7 +6822,7 @@ impl Engine {
                 let mut decoded_n = n;
                 let mut best_opt = None;
                 while decoded_n > 0 {
-                    match decode_segment_toneless(
+                    match decode_segment_toneless_cached(
                         &st.capped,
                         &segs[..decoded_n],
                         &st.lm,
@@ -6770,7 +6835,9 @@ impl Engine {
                         fuzzy,
                         crate::fuzzy::DELTA_SOUND,
                         self.recur_on.then_some(&self.recur),
+                        self.recur_gen,
                         colloq,
+                        &mut self.flypy_cache,
                     ) {
                         Ok(b) => {
                             best_opt = Some(b);
@@ -7619,7 +7686,13 @@ impl Engine {
             // In front of one (cursor 0) Space opens nothing: the writings list opens with Down only.
             KeyKind::Space if self.cursor == 0 && self.breaks_with_space(0) => self.nothing(old),
             // Key scheme 1, rule 15d: Down opens the window anchored by cursor (`ms_down_anchor`) with the item shown over its span first.
+            // Key scheme 0 with `candidate_forward` (docs/spec/keys-and-composition.md §6.1): Space and Down open that same window; the keys
+            // inside it stay scheme 0's (`Cands::ms` is false).
             KeyKind::Down if ms => {
+                self.open_candidates_with_anchor(Vec::new(), self.ms_down_anchor(), None);
+                self.shown_first();
+            }
+            KeyKind::Space | KeyKind::Down if self.candidate_forward => {
                 self.open_candidates_with_anchor(Vec::new(), self.ms_down_anchor(), None);
                 self.shown_first();
             }

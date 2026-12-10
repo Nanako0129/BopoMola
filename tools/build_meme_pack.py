@@ -671,6 +671,13 @@ def filter_domain(cands, tag, mainland, legal_names, simp):
     return out, dict(st)
 
 
+def threshold_rules(w, nums, cands, wiki, spec):
+    """用量門檻的三條（整棵樹、領域樹、中文維基），各自過了沒有；nums 是 prepare_domain 的 {詞: (整棵文章, 整棵討論區, 領域文章, 領域討論區)}。"""
+    n = nums[w]
+    return (n[1] >= MIN_BOARDS and n[0] >= MIN_ARTICLES, n[3] >= DOMAIN_MIN_BOARDS and n[2] >= DOMAIN_MIN_ARTICLES,
+            bool(cands[w] & set(spec["wiki_src"])) and wiki.get(w, 0) >= WIKI_MIN)
+
+
 def prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins, readings=None, readings_tsv=None, skip=frozenset()):
     """去重、用量門檻（三條，任一條過就算；指定詞不看）、基底與疊加層已有的詞改走加分表、讀音。call、cdom：{字串: (文章, 討論區)}（整棵樹、領域樹）；wiki：{字串: 中文維基次數}；
     skip：{(讀音, 詞)}，已在別的加分表的列。回傳 (新詞 {詞: 讀音 list}, 檢查旗標, 加分表候選 {詞: [讀音]}, 數字 {詞: (整棵文章, 整棵討論區, 領域文章, 領域討論區)}, 統計, 讀不出的詞, 確認讀音取代的數量)。"""
@@ -682,8 +689,7 @@ def prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pin
     st["dedupe_packs"] = sum(w in packwords for w in words)
     words = [w for w in words if w not in packwords]
     nums = {w: (*call.get(w, (0, 0)), *cdom.get(w, (0, 0))) for w in words}
-    rules = {w: (nums[w][1] >= MIN_BOARDS and nums[w][0] >= MIN_ARTICLES, nums[w][3] >= DOMAIN_MIN_BOARDS and nums[w][2] >= DOMAIN_MIN_ARTICLES,
-               bool(cands[w] & set(spec["wiki_src"])) and wiki.get(w, 0) >= WIKI_MIN) for w in words}
+    rules = {w: threshold_rules(w, nums, cands, wiki, spec) for w in words}
     ok = [w for w in words if w in pins or any(rules[w])]
     st.update(below_threshold=len(words) - len(ok), passed_all_tree=sum(rules[w][0] for w in ok), passed_domain_tree=sum(rules[w][1] for w in ok),
               passed_wiki=sum(rules[w][2] for w in ok), passed_pin_only=sum(w in pins and not any(rules[w]) for w in ok))
@@ -746,16 +752,21 @@ def wins(w, x, nums, c2dom, wiki):
     return cd > xd, "domain", cd, xd
 
 
-def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(), pins=frozenset(), cands=frozenset()):
+CAND_SKIPS = ("same_reading", "already_right", "x_other_pack", "x_not_fewer", "x_not_fewer_wiki")     # the rules a candidate word skips (§10.2 第 6 點)
+
+
+def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(), pins=frozenset(), cands=frozenset(), maybe=frozenset(), out=None):
     """新詞的規則（和 judge 同一套次序，換了比法）與加分表。xt：{(詞, 讀音): (聊天第一名, 書面第一名)}。
     新詞：同讀音只留領域樹文章多的（同數比整棵樹，再依字串；處置檔 `+` 列的兩個都留）；指定詞過了同讀音就收；聊天與書面都已經對的不收；X 是別的詞包的詞不收；其餘比用量。
     加分表：詞庫讀音上聊天第一名不是它（指定詞：聊天或書面任一個第一名不是它），指定詞就收，其餘 X 是別的詞包的詞不收、比用量勝過 X 才收。
     指定詞的記錄：聊天或書面任一個第一名不是它就記，X 是聊天第一名（聊天第一名就是它時是書面第一名）；firsts 另記每個指定詞每個讀音的 (聊天第一名, 書面第一名)，(c) 的例外依它分設定判斷。
-    候選詞（cands，是 pins 的子集，§10.2 第 6 點）：照指定詞收，但同讀音時讓給收進來或本來就打得對（already_right）的非候選詞（記 same_reading_base；非候選詞被其他規則丟掉時，讀音歸候選詞），兩個候選詞同讀音只留一個（同樣的排序），不收加分列，不記 firsts（所以沒有保護列、(c) 沒有例外），記錄的類別是 cand。
+    候選詞（cands，§10.2 第 6 點）：一定收，不受同讀音限制（和非候選詞或別的候選詞同讀音都留，次序由 build_domain 排在非候選詞之後），不收加分列，不記 firsts（所以沒有保護列、(c) 沒有例外），記錄的類別是 cand。
+    maybe（`--cand-source` 裡過了用量門檻的詞）：先照一般詞判，收了就是一般詞（和沒有 `--cand-source` 時相同）；被候選詞會跳過的規則（CAND_SKIPS）丟掉的改當候選詞。
+    out 給了就寫 out["cands"]＝最後的候選詞集合（cands 加上改當候選詞的 maybe）。
     回傳 (留下的新詞, 加分表 {(讀音, 詞): 備註}, 記錄 {(讀音, 詞): (X, 比法, 候選的數, X 的數, 一般、pin 或 cand)}, 丟掉的 [(詞, 原因, 對方, 候選數, 對方數)], firsts {(讀音, 詞): (聊天, 書面)})。"""
-    best, bestc = {}, {}            # the winner of each reading among the non-candidates, and among the candidates
-    for w in sorted(reading, key=lambda w: (-nums[w][2], -nums[w][0], w.encode())):
-        (bestc if w in cands else best).setdefault(tuple(reading[w]), w)
+    best = {}                       # the winner of each reading among the non-candidates (candidates take no part, TFDA-ALL §3.4)
+    for w in sorted((w for w in reading if w not in cands), key=lambda w: (-nums[w][2], -nums[w][0], w.encode())):
+        best.setdefault(tuple(reading[w]), w)
 
     def paired(w):
         rs = " ".join(reading[w])
@@ -790,21 +801,22 @@ def judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus=(),
                 rec[(rs, w)] = (x, how, cn, xn, "general")
             else:
                 dropped.append((w, "x_not_fewer" if how == "domain" else "x_not_fewer_wiki", x, cn, xn))
-    # A word already first without the pack (`already_right`) keeps its reading too: a candidate there would push it off first.
-    held = {tuple(reading[w]): w for w in kept + [d[0] for d in dropped if d[1] == "already_right"]}
-    for w in bsorted(w for w in reading if w in cands):
+    # A `--cand-source` word the general rules dropped for a reason a candidate skips becomes a candidate (TFDA-ALL §3.1); one they kept stays general.
+    conv = {d[0] for d in dropped if d[0] in maybe and d[1] in CAND_SKIPS}
+    dropped = [d for d in dropped if d[0] not in conv]
+    allc = frozenset(cands) | conv
+    # Candidates keep their reading whatever else reads the same (TFDA-ALL §3.4): their rows are demoted and ordered after every non-candidate,
+    # so a word first without the pack stays first, and (c) still drops a candidate that pushes an existing word off first.
+    for w in bsorted(allc & set(reading)):
         rs = " ".join(reading[w])
         x, f = xt[(w, rs)]
-        r = tuple(reading[w])
-        if r in held and not paired(w):
-            dropped.append((w, "same_reading_base", held[r], nums[w][2], nums[held[r]][2]))
-        elif w != bestc[r] and not paired(w):
-            dropped.append((w, "same_reading", bestc[r], nums[w][2], nums[bestc[r]][2]))
-        else:
-            kept.append(w)
-            if x != w or f != w:
-                px = pin_x(w, x, f)
-                rec[(rs, w)] = (px, "cand", nums[w][2], c2dom[px][0] if px in c2dom else 0, "cand")
+        kept.append(w)
+        rec.pop((rs, w), None)
+        if x != w or f != w:
+            px = pin_x(w, x, f)
+            rec[(rs, w)] = (px, "cand", nums[w][2], c2dom[px][0] if px in c2dom else 0, "cand")
+    if out is not None:
+        out["cands"] = allc
     kept = bsorted(kept)
     for w in bsorted(lexrd):
         if w in cands:          # already in the lexicon: a candidate as it is, no boost row
@@ -896,40 +908,51 @@ def domain_decoder(tag, packs_dir=PACKS, names=None):
 
 
 def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over, hard, packwords, classes, readings=None, collisions_tsv=None, readings_tsv=None,
-                 sc=None, info=None, exclude=frozenset(), pins=frozenset(), boost_skip=frozenset(), cand_words=frozenset(), decode_alt=None):
+                 sc=None, info=None, exclude=frozenset(), pins=frozenset(), boost_skip=frozenset(), cand_words=frozenset(), soft=frozenset(), soft_ex=frozenset(), decode_alt=None):
     """最後一段（醫學、法律）。x_table：read_x 的列 (詞, 讀音, X, 書面第一名)；classes：{詞: 粗類別}（`<pack>-manual.tsv` 與分類檔）。
     回傳 (檔案, manifest, 未處置的 (a)(b) 衝突, 丟掉的 [(詞, 原因, 對方, 候選數, 對方數)], 讀不出的詞, 被 (c) 規則丟掉的 ldrop)。
-    (c) 的例外讀 x 記錄（聊天、主要讀音上被擠下的正是這個讀音比過用量而輸的 X，指定詞擠下自己的 X 一律不算，加分也不拿掉）；加分詞擠下別的既有詞就從加分表拿掉，重跑到沒有為止。"""
+    (c) 的例外讀 x 記錄（聊天、主要讀音上被擠下的正是這個讀音比過用量而輸的 X，指定詞擠下自己的 X 一律不算，加分也不拿掉）；加分詞擠下別的既有詞就從加分表拿掉，重跑到沒有為止。
+    soft（`--cand-source` 的字串，TFDA-ALL）：不在詞庫的跳過用量門檻；過了門檻、不在公開剔除清單的先照一般詞判（收了就是一般詞，(c) 丟掉時改當候選詞再判一次），
+    其餘當候選詞（cand_words 的規則）。soft_ex：soft 裡在公開剔除清單的（呼叫端已從 exclude 拿掉；它們直接當候選詞，也不進 (b) 的參考名單）。"""
     collisions_tsv = collisions_tsv or os.path.join(PACKS, f"{tag}-collisions.tsv")
-    new0, check0, lexrd, nums, st, unread, overridden = prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins, readings, readings_tsv, boost_skip)
+    soft = frozenset(soft) - pins
+    new0, check0, lexrd, nums, st, unread, overridden = prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins | (soft - set(base_over)), readings, readings_tsv,
+                                                                       boost_skip)
     if sorted((w, r) for w, r, *_ in x_table) != sorted(((w, " ".join(s)) for w, s in domain_pairs(new0, lexrd))):
         raise SystemExit(f"the candidates, counts or readings are not the ones {tag}-x-decode.tsv was made from: run --emit-x again")
     xt = {(w, r): (x, f) for w, r, x, f in x_table}
     pins = frozenset(w for w in pins if w in nums)
     cand_words = frozenset(w for w in cand_words if w in pins)
     st["pinned"] = len(pins - cand_words)
-    st["candidate_words"] = len(cand_words)
+    soft_in = soft & set(new0)
+    passed = frozenset(w for w in soft_in if any(threshold_rules(w, nums, cands, wiki, DOMAIN[tag])))
+    soft_c = (soft_in - passed) | (soft_in & soft_ex)      # candidates from the start; `passed - soft_ex` is judged as general words first
+    st["passed_pin_only"] -= len(soft_in - passed)
+    if soft:
+        st.update(cand_source_new=len(soft_in), cand_source_passed=len(passed), cand_source_over_exclude=len(soft_in & soft_ex))
     sc = sc or {k: round(v + BONUS, 8) for k, v in B.scores(B.base_lexicon()).items()}
     excluded, decided = B.read_collisions(collisions_tsv)
     reading, check = {w: r for w, r in new0.items()}, dict(check0)
     st[f"excluded_by_{tag}_collisions_tsv"] = sum(w in excluded for w in reading)
-    ref = set(reading) - set(exclude)               # (b) 的參考名單：過了用量門檻、不在詞庫與其他詞包的候選（prepare 已篩），剔除的不算
+    ref = set(reading) - set(exclude) - soft_c      # (b) 的參考名單：過了用量門檻、不在詞庫與其他詞包的候選（prepare 已篩），剔除的不算
     st["excluded_by_exclude"] = sum(w in exclude for w in reading) + sum(w in exclude for w in lexrd)
     gone = {**excluded, **{w: None for w in exclude}}
     reading = {w: r for w, r in reading.items() if w not in gone}
     lexrd = {w: r for w, r in lexrd.items() if w not in exclude}
     plus = [(r[0], r[1], r[2][1:]) for r in (B.read_tsv(collisions_tsv) if os.path.exists(collisions_tsv) else []) if r[2].startswith("+")]
-    words, boost, rec, dropped, firsts = judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus, pins, cand_words)
+    jout = {}
+    words, boost, rec, dropped, firsts = judge_domain(tag, nums, reading, lexrd, xt, c2dom, wiki, packwords, plus, pins, cand_words | soft_c, passed - soft_ex, jout)
+    cset = set(jout["cands"])                       # the candidates; a general `--cand-source` word joins when (c) drops it
+    st["candidate_words"] = len(cset)
     reasons = collections.Counter(d[1] for d in dropped)
     rank = B.collision_rank(B.read_tsv(collisions_tsv) if os.path.exists(collisions_tsv) else [])
     existing = frozenset(base_over) | hard | packwords
-    pos = {w: i for i, w in enumerate(sorted(reading, key=lambda w: (-nums[w][2], -nums[w][0], w.encode())))}
-    ldrop, bdrop = [], 0
+    ldrop, bdrop, conv_c = [], 0, set()
 
     def exempt(r, w, prof, o):
         # A word that won on the count is exempt only in chat (the profile it was compared in), displacing its recorded X. A pin is exempt per
         # profile (§10 指定詞, PACK-PROTECT): displacing its own chat first choice in chat, or its own formal first choice in formal, is never (c).
-        if w in cand_words:     # §10.2 第 6 點：候選詞擠下任何既有詞都是 (c)
+        if w in cset:           # §10.2 第 6 點：候選詞擠下任何既有詞都是 (c)
             return False
         if (r, w) in firsts:
             return o == firsts[(r, w)][0 if prof == "chat" else 1]
@@ -947,8 +970,15 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
                 f.write(protect_text(tag, words, reading, boost, firsts))
         return pack_dir_
     for _ in range(B.LEXICON_RULE_ROUNDS):
-        order = B.ordered(words, lambda w: len(pos) - pos[w], rank, reading)
-        rows = B.pack_rows(order, reading, sc, tag=tag, demote={w: BONUS + B.NEW_BEHIND_SHIPPED for w in words if w in cand_words})
+        # Candidates come after every non-candidate (TFDA-ALL §3.4), so a non-candidate's place k on each reading, and the k × TIE it loses, is the
+        # one it has without them. Likewise the hand-list candidates (`cand`, already in the base build) come before the --cand-source ones, so
+        # their rows keep the base build's scores (§5.4).
+        late = lambda w: w in cset and w not in cand_words
+        pos = {w: i for i, w in enumerate(sorted(reading, key=lambda w: (w in cset, late(w), -nums[w][2], -nums[w][0], w.encode())))}
+        nsrc = lambda w: len(pos) - pos[w]
+        order = (B.ordered([w for w in words if w not in cset], nsrc, rank, reading) + B.ordered([w for w in words if w in cset and not late(w)], nsrc, rank, reading)
+                 + B.ordered([w for w in words if late(w)], nsrc, rank, reading))
+        rows = B.pack_rows(order, reading, sc, tag=tag, demote={w: BONUS + B.NEW_BEHIND_SHIPPED for w in words if w in cset})
         bw = bsorted({w for _, w in boost})
         dread = {**{w: reading[w] for w in words}, **{w: next(r.split() for r, v in sorted(boost) if v == w) for w in bw}}
         dextra = {w: [r.split() for r, v in sorted(boost) if v == w][1:] for w in bw}
@@ -970,6 +1000,18 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
                     bhit.setdefault((r, w), e)
         if not hit and not bhit:
             break
+        # A general `--cand-source` word that (c) drops becomes a candidate and is judged again (TFDA-ALL §2: the 16 dropped by (c)).
+        conv = {w for w in hit if w in passed and w not in cset}
+        for w in conv:
+            rs = " ".join(reading[w])
+            x, f = xt[(w, rs)]
+            rec.pop((rs, w), None)
+            if x != w or f != w:
+                px = x if x != w else f
+                rec[(rs, w)] = (px, "cand", nums[w][2], c2dom[px][0] if px in c2dom else 0, "cand")
+        cset |= conv
+        conv_c |= conv
+        hit = {w: v for w, v in hit.items() if w not in conv}
         ldrop += [(r, w, o, prof) for w, (r, (_, _, prof, o, _)) in sorted(hit.items())] + [(r, w, e[3], e[2]) for (r, w), e in sorted(bhit.items())]
         words = [w for w in words if w not in hit]
         for k in bhit:
@@ -991,14 +1033,14 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
     srcs = ["word\tclass\tsources\tall_articles\tall_boards\tdomain_articles\tdomain_boards\treading_path\tnote\n"]
     for w in order:
         n = nums[w]
-        note = ",".join(x for x in (CAND if w in cand_words else PIN if w in pins else "", "CHECK" if check[w] else "") if x)
+        note = ",".join(x for x in (CAND if w in cset else PIN if w in pins else "", "CHECK" if check[w] else "") if x)
         srcs.append(f"{w}\t{classes.get(w, 'unclassified')}\t{','.join(sorted(cands[w]))}\t{n[0]}\t{n[1]}\t{n[2]}\t{n[3]}\t{paths[w]}\t{note}\n")
     manifest = {
         "words": len(order), "rows": len(rows), "boost_rows": len(boost), "bonus": BONUS,
         "thresholds": {"all_tree": [MIN_BOARDS, MIN_ARTICLES], "domain_tree": [DOMAIN_MIN_BOARDS, DOMAIN_MIN_ARTICLES], "wiki": WIKI_MIN},
         "sources": dict(sorted(collections.Counter(s for w in set(order) | {w for _, w in boost} for s in cands[w]).items())),
         "stages": dict(st, **{"dropped_" + k: reasons.get(k, 0) for k in ("same_reading", "same_reading_base", "already_right", "x_other_pack", "x_not_fewer", "x_not_fewer_wiki", "boost_x_other_pack", "boost_x_not_fewer", "boost_x_not_fewer_wiki")},
-                       dropped_by_c_rule=len(ldrop), boost_dropped_by_c_rule=bdrop),
+                       dropped_by_c_rule=len(ldrop), boost_dropped_by_c_rule=bdrop, **({"cand_source_after_c": len(conv_c)} if soft else {})),
         "classes": {c: tally.get(c, 0) for c in content}, "classes_other": {c: n for c, n in sorted(tally.items()) if c not in content},
         "reading_paths": dict(sorted(collections.Counter(paths[w] for w in order).items())), "readings_overridden": overridden,
         "unresolved_collision_readings": len(col),
@@ -1006,7 +1048,7 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
         "protect_rows": sum(1 for l in protect_t.splitlines() if l and not l.startswith("#")),
     }
     if info is not None:
-        info.update(order=order, reading=reading, check={w: check[w] for w in reading}, boost=sorted(boost), rec=rec, tally=tally, paths=paths, nums=nums, pins=pins, cands=cand_words,
+        info.update(order=order, reading=reading, check={w: check[w] for w in reading}, boost=sorted(boost), rec=rec, tally=tally, paths=paths, nums=nums, pins=pins, cands=frozenset(cset),
                     lexrd=lexrd)
     return {f"{tag}-add.tsv": "".join(rows), f"{tag}-boost.tsv": boost_t, f"{tag}-protect.tsv": protect_t, f"{tag}-sources.tsv": "".join(srcs)}, manifest, col, dropped, unread, ldrop
 
@@ -1061,6 +1103,13 @@ def domain_main(a):
     cands, fst = filter_domain(cands, tag, mainland, legal_names, simp_only())
     cst = dict(cst, **fst, candidates=len(cands))
     cand_text = lines_text(cands)
+    soft, soft_meta = frozenset(), None
+    if a.cand_source:
+        # TFDA-ALL §3.1: the strings are read like a --cand file (same cleaning and splitting); only those among the candidates count.
+        got = set(read_candidates([a.cand_source], domain=True)[0])
+        soft = frozenset(got & set(cands)) - pins
+        soft_meta = {"sha256": B.sha256_file(a.cand_source), "strings": len(got), "not_candidates": len(got - set(cands)), "pinned": len(got & pins)}
+        print(f"--cand-source: {soft_meta}", file=sys.stderr)
     os.makedirs(a.work, exist_ok=True)
     if a.emit_candidates:
         with open(os.path.join(a.work, f"{tag}-candidates.txt"), "w", encoding="utf-8", newline="\n") as f:
@@ -1090,7 +1139,7 @@ def domain_main(a):
     if a.emit_x:
         if any(h["candidates_sha256"] != IT.sha256_text(cand_text) for h, _ in wikis):
             sys.exit("--wiki-counts: candidates_sha256 is not that of the candidates file (--emit-candidates)")
-        reading, check, lexrd, _, st, unread, _ = prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins, B.make_readings, a.readings, skip)
+        reading, check, lexrd, _, st, unread, _ = prepare_domain(tag, cands, call, cdom, wiki, base_over, hard, packwords, pins | (soft - set(base_over)), B.make_readings, a.readings, skip)
         meta = write_x(a.work, domain_x_rows(reading, lexrd, dec), tag, table=f"{tag}-x-decode.tsv")
         fixed = IT.read_fixed(a.readings)
         with open(os.path.join(a.work, "reading-check.tsv"), "w", encoding="utf-8", newline="\n") as f:
@@ -1114,11 +1163,15 @@ def domain_main(a):
     # The manual list is checked by hand (hospital drug names from licences): the public exclude list, made by the class review, does not take
     # its words out; the private exclude list still does.
     over = ex & set(manual)
+    # TFDA-ALL §3.3: the public exclude list does not take --cand-source strings out; the private one does. A string already in the lexicon
+    # is a candidate without a row (§3.1), so it stays on the list as in the base build: taking it off would let it into the boost table.
+    soft_ex = (ex & soft) - over - set(base_over)
     cls_file, cls_sha = read_classes(a.classes, classes) if a.classes else sys.exit(f"--pack {tag} needs --classes (字串<TAB>類別) in the final stage")
     cls_all = {**cls_file, **manual}
     info = {}
     files, manifest, col, dropped, unread, ldrop = build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, dec, base_over, hard, packwords, cls_all, readings=B.make_readings, decode_alt=dec_alt,
-                                                                collisions_tsv=a.collisions, readings_tsv=a.readings, info=info, exclude=(ex - over) | exp, pins=pins, boost_skip=skip, cand_words=mcands)
+                                                                collisions_tsv=a.collisions, readings_tsv=a.readings, info=info, exclude=(ex - over - soft_ex) | exp, pins=pins, boost_skip=skip, cand_words=mcands,
+                                                                soft=soft, soft_ex=soft_ex)
     manifest.update(version=IT.sha256_text(files[f"{tag}-add.tsv"])[:8], candidate_files=cfiles, candidate_stats=cst,
                     counts_all={"candidates": dict(ha1, sha256=B.sha256_file(a.counts_all[0])), "x": dict(ha2, sha256=B.sha256_file(a.counts_all[1]))},
                     counts_domain={"candidates": dict(hd1, sha256=B.sha256_file(a.counts_domain[0])), "x": dict(hd2, sha256=B.sha256_file(a.counts_domain[1]))},
@@ -1135,6 +1188,8 @@ def domain_main(a):
         manifest["pinned"] = sorted(pins - mcands)
     if mcands:
         manifest["candidate_words"] = len(mcands)
+    if soft_meta:
+        manifest["cand_source"] = dict(soft_meta, admitted=sum(w in soft for w in info["order"] if w in info["cands"]))
     if a.downloads:
         with open(a.downloads, encoding="utf-8") as f:
             manifest["downloads"] = json.load(f)
@@ -1187,6 +1242,7 @@ def main():
     ap.add_argument("--counts-all", nargs="+", default=[], help="只有 medical|legal：整棵樹的計數檔（--emit-x 一個，最後一段兩個：候選、X）")
     ap.add_argument("--counts-domain", nargs="+", default=[], help="只有 medical|legal：領域樹的計數檔，個數同 --counts-all")
     ap.add_argument("--wiki-counts", nargs="+", default=[], help="只有 medical|legal：tools/it_wiki_counts.py 的輸出（--emit-x 一個：候選；最後一段兩個：候選、X）")
+    ap.add_argument("--cand-source", help="只有 medical|legal（--emit-x 與最後一段給同一份）：候選詞來源，一行一個字串（照 --cand 的清理與切分）；在候選裡的字串照候選詞收（TFDA-ALL）")
     ap.add_argument("--manual", help="只有 medical|legal：手寫清單，預設 data/packs/<pack>-manual.tsv（不存在就沒有）")
     ap.add_argument("--classes", help="只有 medical|legal、最後一段：分類檔 `字串<TAB>類別`")
     ap.add_argument("--mainland", help="只有 medical|legal：大陸寫法清單（一行一個字串，只讀第一欄）")
@@ -1196,8 +1252,8 @@ def main():
     tag = a.pack
     if tag in DOMAIN:
         return domain_main(a)
-    if a.counts_all or a.counts_domain or a.wiki_counts or a.manual or a.classes or a.mainland or a.legal_names or a.downloads:
-        sys.exit(f"--counts-all, --counts-domain, --wiki-counts, --manual, --classes, --mainland, --legal-names and --downloads only apply to --pack {'|'.join(DOMAIN)}")
+    if a.counts_all or a.counts_domain or a.wiki_counts or a.manual or a.cand_source or a.classes or a.mainland or a.legal_names or a.downloads:
+        sys.exit(f"--counts-all, --counts-domain, --wiki-counts, --manual, --cand-source, --classes, --mainland, --legal-names and --downloads only apply to --pack {'|'.join(DOMAIN)}")
     if a.native_pack and tag != TAG:
         sys.exit("--native-pack only applies to --pack meme (the beauty decode has no pack bit of its own to turn on)")
     if tag != TAG and a.allow:

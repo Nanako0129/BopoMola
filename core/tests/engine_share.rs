@@ -512,3 +512,36 @@ fn engine_is_send_and_the_shared_parts_are_send_and_sync() {
     send::<Engine>();
     send_sync::<Shared>();
 }
+
+/// TRIGRAM-SLIM-2A (A0a): `Shared` preserves a deferred formal trigram table across `new_shared`, and once materialized
+/// by either engine, both engines share the loaded `OnceLock` state without reloading.
+#[test]
+fn shared_lm_preserves_deferred_trigram_and_shares_materialization() {
+    let mut src = Engine::new_with_packs(&data(), L, Some((&packs(), 0))).unwrap();
+    src.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+    assert!(src.tri_loaded(Profile::Chat));
+    assert!(src.tri_deferred_pending(Profile::Formal));
+
+    let shared = src.share().unwrap();
+    let mut dst = Engine::new_shared(&shared, L, Some((&packs(), 0))).unwrap();
+    assert!(dst.tri_loaded(Profile::Chat));
+    assert!(dst.tri_deferred_pending(Profile::Formal), "new_shared must not eagerly materialize deferred formal table");
+
+    // Materialize formal on `dst`: `src` immediately sees it via shared `Arc<Lm>` `OnceLock`.
+    dst.set_profile(Profile::Formal).unwrap();
+    assert!(dst.tri_loaded(Profile::Formal));
+    assert!(!dst.tri_deferred_pending(Profile::Formal));
+    assert!(src.tri_loaded(Profile::Formal), "source engine shares the OnceLock state materialized by dst");
+    assert!(!src.tri_deferred_pending(Profile::Formal));
+
+    // Source initialized in Formal only -> `new_shared` (which starts in Chat) ensures Chat is loaded on install.
+    let mut formal_src = Engine::new_with_packs(&data(), L, Some((&packs(), 0))).unwrap();
+    formal_src.set_profile(Profile::Formal).unwrap();
+    formal_src.load_lm(&lm_dir().join("bigram.sjlm")).unwrap();
+    assert!(formal_src.tri_loaded(Profile::Formal));
+    assert!(formal_src.tri_deferred_pending(Profile::Chat));
+    let shared_f = formal_src.share().unwrap();
+    let dst_chat = Engine::new_shared(&shared_f, L, Some((&packs(), 0))).unwrap();
+    assert!(dst_chat.tri_loaded(Profile::Chat), "new_shared ensures its default chat profile table is loaded");
+    assert!(dst_chat.tri_loaded(Profile::Formal), "formal table from source stays loaded");
+}

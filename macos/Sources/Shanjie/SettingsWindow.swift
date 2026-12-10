@@ -426,6 +426,13 @@ struct SettingsPageForm: View {
                 }
             case .candidates:
                 Section("選字") {
+                    // docs/spec/keys-and-composition.md §6.1: the range of Space and Down; an open window keeps its own. Greyed in pinyin mode.
+                    Group {
+                        Toggle(SettingsModel.candidateForwardTitle, isOn: Binding(get: { model.candidateForward }, set: { model.setCandidateForward($0) }))
+                        Text(SettingsModel.candidateForwardNote)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .disabled(!model.candidateForwardEnabled)
                     Toggle(MenuEntry.Text.prediction, isOn: Binding(get: { model.prediction }, set: { model.setPrediction($0) }))
                     // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off; not in the menu.
                     Toggle(MenuEntry.Text.browserFirstSyllable,
