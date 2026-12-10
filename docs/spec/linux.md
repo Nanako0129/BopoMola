@@ -113,11 +113,13 @@
 - 預測列（預測在這一片關著）、中英提示、單按 Shift、設定程式、清除學習、fcitx5 入口都還沒有。
 - 沒有程式名閘門：隱私只靠 App 送來的 purpose 與 hints，看不出 App 是不是密碼管理器。GNOME Wayland 與 Qt App 本來就沒有程式名；GNOME on Xorg 的 GTK App 有，閘門在 LINUX-C2S2。
 - 各 App 送的 `ContentType`（探針 P3，GNOME 46 Wayland）：GTK4 `GtkPasswordEntry`、Firefox 與 Chromium 的密碼欄送 `PASSWORD`＋`PRIVATE`（直通）；`ContentType` 都在第一個按鍵之前到。Firefox 的一般文字區取得焦點時會短暫送 `PASSWORD`＋`PRIVATE` → `PASSWORD` → 一般，那時沒有組字，不影響。偵測不到的：GTK3 的隱藏輸入欄（`visibility=FALSE`）沒設 input purpose 時不送 `ContentType`，按鍵照樣進引擎、學習可能寫入；Firefox 無痕視窗不帶 `PRIVATE`，照一般欄位學習。Qt 的密碼欄不送 `ContentType`，但 Qt 本身不把它的按鍵交給輸入法。X11（GNOME on Xorg）：GTK3 的隱藏輸入欄與 Chromium 的密碼欄完全不把按鍵交給輸入法；X11 從不送 `PRIVATE`。
+- GNOME Wayland 上，GTK4 欄位只設 `GTK_INPUT_HINT_PRIVATE`（用途不是密碼或 PIN）時，`PRIVATE` 送不到引擎：GTK 預設的 Wayland 輸入法模組不把這個提示轉成 text-input-v3 的 `sensitive_data`（gtk 4.24.2 的 `translate_hints` 只在密碼與 PIN 用途時加 `sensitive_data`；mutter 與 GNOME Shell 收到 `sensitive_data` 都會轉成 IBus 的 `PRIVATE`）。引擎收到的是 `(0, 0)`、`(0, 4)`，照一般欄位學習，任何 IBus 引擎都一樣。同一支 App 以 `GTK_IM_MODULE=ibus` 執行時，IBus 的 GTK 模組原樣送出 `ContentType (0, 2048)`，引擎判 `PrivateOnly`：照常組字與選字，學習檔逐位元組不變（GNOME 51、gtk 4.24.2、IBus 1.5.35 實機量到）。
 - 家目錄在網路檔案系統上時，`flock` 可能只在本機有效，不另外偵測。
 - 沙盒 App（Flatpak、Snap）能不能讀學習檔取決於它的沙盒授權（例如 `--filesystem=home`），這裡不另加防護。
 - 語意校正的結果只在 Enter 時套用（Enter 前等重排，同 Windows），打字中途不會更新畫面上的組字。
 - 展開的候選網格（Tab）在 IBus 是一長串清單；原生面板沒有網格。
 - GNOME 50 以前的 GNOME Shell 不轉送組字屬性，GNOME Wayland 的 App 只看得到整段底線。
 - 工作程序當掉或被殺時由監督程序重啟，重啟後以 `SetGlobalEngine` 讓 daemon 重建引擎物件（§2.1）；使用者當掉前已切到別的輸入來源時不重新選取。重選最多重試 5 秒，5 秒後仍沒有重建就放棄，之後的按鍵照下面各桌面的行為。60 秒內第 5 次當掉後不再重啟；IBus 1.5.26–1.5.28 上重啟後不保證重建。引擎不在（重建之前、放棄重啟之後、或沒重建）時的按鍵依桌面而不同：GNOME 46 把鍵直接以英文字母送進 App（同 LINUX-C1），GNOME 51 吞掉按鍵、什麼都不送進 App，直到使用者重新選取輸入來源。組字區打到一半的注音由 IBus 原樣送進 App（`PREEDIT_COMMIT`）。
+- 重啟後偶爾打出英文字母（追蹤 #348）：GNOME 51、IBus 1.5.35 上曾有一趟驗收，工作程序被 `SIGKILL` 重啟後，同一個編輯器視窗裡打 `hk4g4` 加 Enter 送進的是英文字母，不是「測試」；同一趟的 `SIGABRT` 重啟正常，重選每一輪的紀錄和正常的趟次相同（第 1 輪 `call=ok created=true`）。之後同一台機器上 58 次重啟（其中 24 次在 8 趟全程錄 IBus 匯流排的完整驗收裡）都沒有再出現，原因未查明。遇到時重新選取輸入來源（GNOME 的 Super+Space 切走再切回）就恢復。
 - 重選和使用者自己的切換撞在一起時：使用者切換輸入來源的請求在 ibus-daemon 裡還沒完成時（切換做完之前 `GlobalEngine` 照樣讀到未設定），重啟後的工作程序讀到未設定、送出的那一次 `SetGlobalEngine` 一到 daemon，就會取消使用者的那個切換。工作程序的 1 秒逾時只限制它自己等多久，不限制 daemon 什麼時候處理。
 - GNOME Wayland 上，Firefox 的頁面一載入就自動聚焦 `<input type=password>` 時，GNOME Shell 對輸入情境只送 `ContentType (0, 0)`、從不送 `PASSWORD`，所以引擎在那個欄位照常組字，任何 IBus 引擎都一樣；用 Tab 或滑鼠移進那個欄位時會送 `PASSWORD`，按鍵直通（GNOME 51 以匯流排監聽量到；GNOME 46 的這個情境沒量）。
