@@ -153,7 +153,7 @@ fn every_single_bit_change_is_refused() {
     println!("lmidx single-bit changes: {} tried, all refused", base.len() * 8);
 }
 
-/// Who reads the file (docs/spec/models.md §2.4): `load_indexed` alone. `Beside` takes `<model>.sjli` when there is one and builds the tables
+/// Who reads the file (docs/spec/models.md §2.4): `load_indexed` (and `load_indexed_for_profile`, the same parse) alone. `Beside` takes `<model>.sjli` when there is one and builds the tables
 /// when there is none; a file that is there and fails is an error, never the built tables. `load_opts` (every other load, the colloquial
 /// table's among them) never reads one, whatever sits beside the model.
 #[test]

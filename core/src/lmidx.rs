@@ -6,7 +6,7 @@
 //! The file carries no trust and no content hash: the parse of the model walks every word and every context as it always did
 //! (`Lm::parse_bytes_idx`) and compares each element of the file with the value it computes (the offsets as numbers, the weights by their
 //! bits), so every byte that can change an answer is checked at every load, against the model itself. The header's model hash is compared
-//! first, so a file built for another model is named as that. Only `Lm::load_indexed` reads the file (the engine's `load_lm`, and the
+//! first, so a file built for another model is named as that. Only `Lm::load_indexed` and `Lm::load_indexed_for_profile` read the file (the engine's `load_lm`, and the
 //! evaluation tools' `--lmidx-bin`); a file that fails anything is an error, never the heap tables instead. R2: errors carry a kind only.
 
 use crate::lm::{Lm, LmIdxFrom};

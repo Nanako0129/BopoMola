@@ -3254,9 +3254,11 @@ impl Engine {
         // The engine's main model is the one load that reads the model's index file (docs/spec/models.md §2.4): `<model>.sjli` beside it when
         // there is one (or the `set_lmidx_bin` file), every element checked against the model; the word offsets and the back-off weights
         // are then read in place. A file that fails a check fails the load (`lmidx_error` names it), never the heap tables instead.
+        // Only the current profile's trigram table is mapped now; the other one waits for `set_profile` (TRIGRAM-SLIM-2A).
         self.lmidx_error = None;
         let forced = LMIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let lm = Lm::load_indexed(path, forced.as_deref().map_or(crate::lm::LmIdxFrom::Beside, crate::lm::LmIdxFrom::File)).map_err(|e| {
+        let idx = forced.as_deref().map_or(crate::lm::LmIdxFrom::Beside, crate::lm::LmIdxFrom::File);
+        let lm = Lm::load_indexed_for_profile(path, idx, self.profile).map_err(|e| {
             if let crate::lm::LmError::Index(kind) = e {
                 self.lmidx_error = Some(kind);
             }

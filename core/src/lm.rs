@@ -124,7 +124,7 @@ impl fmt::Display for LmError {
     }
 }
 
-/// Where `Lm::load_indexed` takes the model's index from (docs/spec/models.md §2.4).
+/// Where `Lm::load_indexed` and `Lm::load_indexed_for_profile` take the model's index from (docs/spec/models.md §2.4).
 pub enum LmIdxFrom<'a> {
     /// The file beside the model with its name and the extension `sjli`, when there is one (no directory entry of that name: the two
     /// tables are built on the heap, as without this option; a dangling link is a file that fails to open).
@@ -546,7 +546,7 @@ impl Lm {
     /// formal, `trigram-chat.sjt3` chat) that exists (a dangling symlink included) but cannot be read or does not match the model is
     /// `TriTable`; no such path is off.
     ///
-    /// The model's index file is never read here (`load_indexed` is the one entry that reads it): a `.sjli` beside the model plays no part.
+    /// The model's index file is never read here (`load_indexed` and `load_indexed_for_profile` are the entries that read it): a `.sjli` beside the model plays no part.
     pub fn load_opts(path: &Path, classes: bool, kn: bool, tri: &[Profile]) -> Result<Lm, LmError> {
         Lm::load_full(path, classes, kn, tri, None)
     }
@@ -657,12 +657,21 @@ impl Lm {
     /// `load` with `active`'s trigram table mapped and verified immediately, and the other profile's table deferred
     /// until `Lm::ensure_tri` is called (TRIGRAM-SLIM-2A, A0a).
     pub fn load_for_profile(path: &Path, active: Profile) -> Result<Lm, LmError> {
-        Lm::load_opts_lazy(path, true, true, active)
+        Lm::load_lazy(path, true, true, active, None)
+    }
+
+    /// `load_for_profile` with the model's index file read as `load_indexed` reads it (docs/spec/models.md §2.4): the engine's main model.
+    pub fn load_indexed_for_profile(path: &Path, idx: LmIdxFrom<'_>, active: Profile) -> Result<Lm, LmError> {
+        Lm::load_lazy(path, true, true, active, Some(idx))
     }
 
     /// `load_opts` for a single active profile with the inactive profile deferred (`TriSlot::Deferred`, zero syscalls/mmap until `ensure_tri`).
     pub(crate) fn load_opts_lazy(path: &Path, classes: bool, kn: bool, active: Profile) -> Result<Lm, LmError> {
-        let mut lm = Lm::load_opts(path, classes, kn, &[active])?;
+        Lm::load_lazy(path, classes, kn, active, None)
+    }
+
+    fn load_lazy(path: &Path, classes: bool, kn: bool, active: Profile, idx: Option<LmIdxFrom<'_>>) -> Result<Lm, LmError> {
+        let mut lm = Lm::load_full(path, classes, kn, &[active], idx)?;
         let other = match active {
             Profile::Chat => Profile::Formal,
             Profile::Formal => Profile::Chat,

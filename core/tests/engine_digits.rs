@@ -30,6 +30,10 @@ fn the_mapped_run_maps_the_prediction_index() {
     e.load_lm(&root().join("data/lm/bigram.sjlm")).unwrap();
     assert_eq!((e.lexicon_source(), e.predidx_source(), e.capped_source(), e.digits_source(), e.lmidx_source()), ("mmap", "mmap", "mmap", "mmap", "mmap"));
     assert_eq!((eng().predidx_source(), eng().capped_source(), eng().digits_source(), eng().lmidx_source()), ("mmap", "mmap", "mmap", "mmap"));
+    // The indexed load keeps the trigram tables lazy (docs/spec/models.md §2.2): the chat table now, the formal one at `set_profile`.
+    assert!(e.tri_loaded(core::lm::Profile::Chat) && e.tri_deferred_pending(core::lm::Profile::Formal), "load_lm with the index maps only the current profile's table");
+    e.set_profile(core::lm::Profile::Formal).unwrap();
+    assert!(e.tri_loaded(core::lm::Profile::Formal) && e.lmidx_source() == "mmap");
 }
 
 struct Shared {
