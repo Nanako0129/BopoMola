@@ -124,9 +124,9 @@ jobs:
           shasum -a 256 -c data/kn.sjkn.sha256
           gh release download sj-sr-10-31m --repo "$GITHUB_REPOSITORY" -p tinylm.sjtl -D data/lm
           shasum -a 256 -c data/tinylm.sjtl.sha256
-          gh release download sj-cx-2-7.7m --repo "$GITHUB_REPOSITORY" -p trigram.sjt3 -D data/lm
+          gh release download sj-cx-3-7.7m --repo "$GITHUB_REPOSITORY" -p trigram.sjt3 -D data/lm
           shasum -a 256 -c data/trigram.sjt3.sha256
-          gh release download sj-cx-2-950k --repo "$GITHUB_REPOSITORY" -p trigram-chat.sjt3 -D data/lm
+          gh release download sj-cx-3-950k --repo "$GITHUB_REPOSITORY" -p trigram-chat.sjt3 -D data/lm
           shasum -a 256 -c data/trigram-chat.sjt3.sha256
           gh release download sj-cl-2-69k --repo "$GITHUB_REPOSITORY" -p colloquial.sjlm -p colloquial-attribution.tsv -D data/lm
           shasum -a 256 -c data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha256

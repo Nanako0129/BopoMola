@@ -56,16 +56,16 @@ gh release download sj-lm-7-9.7m -R Nanako0129/BopoMola -p bigram.sjlm -D data/l
 gh release download sj-wc-6-512c -R Nanako0129/BopoMola -p classes.sjc -D data/lm
 gh release download sj-kn-2-397k -R Nanako0129/BopoMola -p kn.sjkn -D data/lm
 gh release download sj-sr-10-31m -R Nanako0129/BopoMola -p tinylm.sjtl -D data/lm
-gh release download sj-cx-2-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D data/lm
-gh release download sj-cx-2-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D data/lm
+gh release download sj-cx-3-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D data/lm
+gh release download sj-cx-3-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D data/lm
 gh release download sj-cl-2-69k -R Nanako0129/BopoMola -p colloquial.sjlm -p colloquial-attribution.tsv -D data/lm
 # 沒有登入 gh 的話改用：
 # curl -L --create-dirs -o data/lm/bigram.sjlm https://github.com/Nanako0129/BopoMola/releases/download/sj-lm-7-9.7m/bigram.sjlm
 # curl -L --create-dirs -o data/lm/classes.sjc https://github.com/Nanako0129/BopoMola/releases/download/sj-wc-6-512c/classes.sjc
 # curl -L --create-dirs -o data/lm/kn.sjkn https://github.com/Nanako0129/BopoMola/releases/download/sj-kn-2-397k/kn.sjkn
 # curl -L --create-dirs -o data/lm/tinylm.sjtl https://github.com/Nanako0129/BopoMola/releases/download/sj-sr-10-31m/tinylm.sjtl
-# curl -L --create-dirs -o data/lm/trigram.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-2-7.7m/trigram.sjt3
-# curl -L --create-dirs -o data/lm/trigram-chat.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-2-950k/trigram-chat.sjt3
+# curl -L --create-dirs -o data/lm/trigram.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-3-7.7m/trigram.sjt3
+# curl -L --create-dirs -o data/lm/trigram-chat.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-3-950k/trigram-chat.sjt3
 # curl -L --create-dirs -o data/lm/colloquial.sjlm https://github.com/Nanako0129/BopoMola/releases/download/sj-cl-2-69k/colloquial.sjlm
 # curl -L --create-dirs -o data/lm/colloquial-attribution.tsv https://github.com/Nanako0129/BopoMola/releases/download/sj-cl-2-69k/colloquial-attribution.tsv
 shasum -a 256 -c data/bigram.sjlm.sha256 data/classes.sjc.sha256 data/kn.sjkn.sha256 data/tinylm.sjtl.sha256 data/trigram.sjt3.sha256 data/trigram-chat.sjt3.sha256 data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha256
