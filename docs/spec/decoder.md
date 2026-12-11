@@ -21,7 +21,7 @@
 ### 1.2 載入順序與失敗
 
 - 詞庫依序讀基底、`overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`、選用詞包、（評測用的額外疊加層），接在基底後面，同讀音的列最後一起穩定排序（高分在前）。上述每個檔缺檔或讀不了都是載入失敗（C ABI 回傳 3）；唯一例外是選用詞包的檔缺檔時當作沒有那個詞包。
-- `Engine::load_lm` 另外要求：`classes.sjc`（缺檔、魔數、模型雜湊、長度、機率範圍任一不符就失敗）、`std-exempt.tsv`、`variant-order.tsv`（再讀一次）、`overlay-add.tsv` 與 `names-add.tsv`（再讀一次，逐行串流、不留文字，§2.5；資料夾裡有 `predidx-core.sjpi` 時封頂後的分數從那個檔映射，`load_lm` 不讀這兩個檔，`docs/spec/prediction-index-binary.md` §5）、`mcbpmf-data.txt`（建讀音表，逐行串流，§5）。`kn.sjkn`、兩張 trigram 表是選用的：路徑不存在就是關閉，路徑存在（含壞掉的符號連結）卻讀不了或和模型不符就是載入失敗，不會靜默略過。App 的載入（`Engine::load_lm`）兩張 trigram 表都讀，所以任一張壞掉都讓整個載入失敗；評測 CLI 只讀該設定自己的那張（`--no-tri` 都不讀、`--no-kn` 不讀 `kn.sjkn`、`--no-classes` 不讀 `classes.sjc`）。
+- `Engine::load_lm` 另外要求：`classes.sjc`（缺檔、魔數、模型雜湊、長度、機率範圍任一不符就失敗）、`std-exempt.tsv`、`variant-order.tsv`（再讀一次）、`overlay-add.tsv` 與 `names-add.tsv`（再讀一次，逐行串流、不留文字，§2.5；資料夾裡有 `predidx-core.sjpi` 時封頂後的分數從那個檔映射，`load_lm` 不讀這兩個檔，`docs/spec/prediction-index-binary.md` §5）、`mcbpmf-data.txt`（建讀音表，逐行串流，§5）。`kn.sjkn`、兩張 trigram 表是選用的：路徑不存在就是關閉，路徑存在（含壞掉的符號連結）卻讀不了或和模型不符就是載入失敗，不會靜默略過。模型的索引檔 `bigram.sjli`（詞表位移與前文退讓值的預編譯檔，`docs/spec/models.md` §2.4）也是選用的，而且只有 `Engine::load_lm` 讀：不存在就在 heap 建這兩張表，存在卻有任何一筆和模型不符就是載入失敗；分數和不用這個檔時逐位元相同。App 的載入（`Engine::load_lm`）兩張 trigram 表都讀，所以任一張壞掉都讓整個載入失敗；評測 CLI 只讀該設定自己的那張（`--no-tri` 都不讀、`--no-kn` 不讀 `kn.sjkn`、`--no-classes` 不讀 `classes.sjc`）。
 - `word-boost.tsv`（§4.8）是選用的：缺檔時那一項關閉、不回錯誤；檔案在而有一列不成立，建立引擎就失敗（C ABI 回傳 3）。只在建立引擎時讀，`load_lm` 不再讀。
 - 沒有載入語言模型時，組字區走 `decode_beam`（只用詞庫分數，光束 64）；語言模型一旦載入，所有路徑都走 §4。
 

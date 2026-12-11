@@ -1369,6 +1369,8 @@ pub struct Engine {
     data_dir: Option<PathBuf>,
     /// Why the last `load_lm` refused the data folder's `predidx-core.sjpi` (`None`: it did not).
     predidx_error: Option<crate::predidx::PredidxError>,
+    /// Why the last `load_lm` refused the model's index file (`None`: it did not).
+    lmidx_error: Option<crate::lmidx::LmIdxError>,
     lm: Option<LmState>,
     profile: Profile,
     /// Whether the table applies (default on; `set_demote`).
@@ -1994,6 +1996,15 @@ pub fn set_predidx_bin(path: Option<PathBuf>) {
     *PREDIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()) = path;
 }
 
+/// Evaluation only (`shanjie-eval --pred-row-dump --lmidx-bin`, `shanjie-replay --lmidx-bin`): the model index file (`.sjli`,
+/// docs/spec/models.md §2.4) every `load_lm` of this process maps instead of looking beside the model. `None`: the model's folder decides again.
+static LMIDX_BIN: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Evaluation only: sets the file of `LMIDX_BIN` (call it before `load_lm`), like `set_predidx_bin`.
+pub fn set_lmidx_bin(path: Option<PathBuf>) {
+    *LMIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
 /// The capped core of the always-on lexicon `core` (a lexicon without a layer) for the model `lm`, as `load_lm` gets it, the demote table
 /// `demote` resolved against it. With a `predidx-core.sjpi` in the data directory (or the `set_predidx_bin` file) the file is mapped and
 /// checked in full (`predidx::open`) and the capped core is the file's: its capped entries read in place, its part of the prediction index
@@ -2013,6 +2024,18 @@ pub fn load_capped_core(core: &Lexicon, data_dir: &Path, lm: &Lm, demote: Option
     let cap = stream_curated_word_bits(&core.core_view(), data_dir, true).map_err(|_| None)?;
     mapped.set_curated(&cap);
     Ok(mapped)
+}
+
+/// The digit table of the lexicon `lex` in `data_dir`, as `Engine::new` gets it (docs/spec/english-mixed.md §7.8). With the always-on lexicon
+/// mapped from a `lexicon-core.sjlx` the table is the file's, read in place (docs/spec/lexicon-binary.md §5): `digits.tsv` is not read, and a
+/// file built without a table (no `digits.tsv`, or one that does not parse) gives none. Otherwise `digits.tsv` of `data_dir`: a missing or
+/// malformed table is no table and says nothing. Public for the engine tests, which give the engine's table to engines made without `Engine::new`.
+#[doc(hidden)]
+pub fn load_digit_table(lex: &Lexicon, data_dir: &Path) -> Option<Arc<DigitTable>> {
+    match lex.core_digit_table() {
+        Some(mapped) => mapped.map(Arc::new),
+        None => std::fs::read_to_string(data_dir.join(crate::lexbin::DIGITS_FILE)).ok().and_then(|t| DigitTable::parse(&t)).map(Arc::new),
+    }
 }
 
 /// The always-on lexicon of `data_dir` (see `load_lexicon_core_text`): mapped from `LEXICON_BIN_FILE` when the data directory has one (or from
@@ -2380,9 +2403,10 @@ impl Engine {
         // Optional (docs/spec/keys-and-composition.md §4.1.2): a missing, oversized or unusable file leaves the symbol menu of key scheme 2 empty and says nothing.
         e.sym_menu = SymbolMenu::load(&data_dir.join("chewing-symbols.dat")).map(Arc::new);
         // Optional (docs/spec/english-mixed.md §7.2, §7.8): a missing or malformed table leaves the digit feature off and says nothing.
+        // With the always-on lexicon mapped the table is the lexicon file's (`load_digit_table`).
         e.digit_table = match shared {
             Some(s) => s.digit_table.clone(),
-            None => std::fs::read_to_string(data_dir.join("digits.tsv")).ok().and_then(|t| DigitTable::parse(&t)).map(Arc::new),
+            None => load_digit_table(&e.lex, data_dir),
         };
         // Optional (docs/spec/english-mixed.md §16.5): a missing or malformed table leaves the comparison off and says nothing.
         e.auto_table = match shared {
@@ -2428,10 +2452,30 @@ impl Engine {
         self.lm.as_ref().map_or("text", |st| st.capped.core().source())
     }
 
+    /// Where this engine's digit table came from (docs/spec/lexicon-binary.md §5): `mmap` (read in place from a mapped `lexicon-core.sjlx`),
+    /// `text` (built from `digits.tsv`, also a table a test or a tool set) or `none` (no table: the digit feature is off). The evaluation
+    /// CLI, the replay and `pack_switch_bench` print it as `digits: source=…`; the C ABI does not carry it.
+    pub fn digits_source(&self) -> &'static str {
+        self.digit_table.as_ref().map_or("none", |t| t.source())
+    }
+
     /// Why the last `load_lm` (or the build from shared parts) refused `predidx-core.sjpi`; `None` when it did not fail for that. `load_lm`
     /// itself answers `LoadFailed` as for every other file; this is for the tools' messages.
     pub fn predidx_error(&self) -> Option<crate::predidx::PredidxError> {
         self.predidx_error
+    }
+
+    /// Where the word offsets and back-off weights of this engine's n-gram model are (docs/spec/models.md §2.4): `mmap` (read in place from
+    /// the model's mapped `.sjli`) or `text` (built on the heap by `load_lm`; also before any `load_lm`). An engine built from shared parts
+    /// reports its source's. The evaluation CLI's `--pred-row-dump`, the replay and `pack_switch_bench` print it as `lmidx: source=…`; the
+    /// C ABI does not carry it.
+    pub fn lmidx_source(&self) -> &'static str {
+        self.lm.as_ref().map_or("text", |st| st.lm.index_source())
+    }
+
+    /// Why the last `load_lm` refused the model's index file (`.sjli`); `None` when it did not fail for that. For the tools' messages, like `predidx_error`.
+    pub fn lmidx_error(&self) -> Option<crate::lmidx::LmIdxError> {
+        self.lmidx_error
     }
 
     /// The parts of this engine a new engine can reuse (docs/spec/c-abi.md §5.4): only `Arc`s are copied, nothing is read. `None` without a data
@@ -2489,6 +2533,7 @@ impl Engine {
             lex,
             data_dir: None,
             predidx_error: None,
+            lmidx_error: None,
             lm: None,
             profile: Profile::Chat,
             demote: true,
@@ -3437,7 +3482,19 @@ impl Engine {
         // The model is read first, then `install_lm` reads the small files; every failure is the same `LoadFailed` and the state is set at the end only.
         #[cfg(feature = "phase-timing")]
         crate::phase::lap_reset();
-        let lm = Lm::load_for_profile(path, self.profile).map_err(|_| EngineError::LoadFailed)?;
+        // The engine's main model is the one load that reads the model's index file (docs/spec/models.md §2.4): `<model>.sjli` beside it when
+        // there is one (or the `set_lmidx_bin` file), every element checked against the model; the word offsets and the back-off weights
+        // are then read in place. A file that fails a check fails the load (`lmidx_error` names it), never the heap tables instead.
+        // Only the current profile's trigram table is mapped now; the other one waits for `set_profile` (TRIGRAM-SLIM-2A).
+        self.lmidx_error = None;
+        let forced = LMIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let idx = forced.as_deref().map_or(crate::lm::LmIdxFrom::Beside, crate::lm::LmIdxFrom::File);
+        let lm = Lm::load_indexed_for_profile(path, idx, self.profile).map_err(|e| {
+            if let crate::lm::LmError::Index(kind) = e {
+                self.lmidx_error = Some(kind);
+            }
+            EngineError::LoadFailed
+        })?;
         crate::lap!("lm_load");
         let r = self.install_lm(Arc::new(lm), None);
         crate::lap!("install_rest");
@@ -10530,6 +10587,59 @@ mod core_size {
         println!("capped-core-size: CapMask.extra {extra} B {:.2} MiB heap (load time only; {} words)", mib(extra), cap.extra.len());
         println!("capped-core-size: counts ents {n} scores not finite {not_finite} (lexicon {}, capped {})", e.lexicon_source(), e.capped_source());
         assert_eq!(not_finite, 0, "a capped score that is NaN or infinite");
+    }
+
+    /// Step 0 of mapping the digit table and the model's two built tables (MAP-3 §1): after 20 typed sentences on the engine of
+    /// `pack_switch_bench memory` (mask 29, the models, the rerank on), the bytes of `voff` and `ctx_back` of the main model and of the
+    /// colloquial table's, of every section of the digit table and of the English-or-Zhuyin table, and of the English follower table when the
+    /// data has one; and how many back-off weights are NaN or infinite (none: the mapped file compares them by their bits).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "loads the models")]
+    fn the_digit_table_and_model_index_fields_of_the_shipped_data() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let (dir, packs, lm) = (root.join("data/lexicon"), root.join("data/packs"), root.join("data/lm"));
+        let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, 29))).unwrap();
+        e.load_lm(&lm.join("bigram.sjlm")).unwrap();
+        e.load_tinylm(&lm.join("tinylm.sjtl")).unwrap();
+        e.load_colloquial(&lm.join("colloquial.sjlm")).unwrap();
+        e.set_rerank(true).unwrap();
+        type_20_sentences(&mut e, &root);
+        let mib = |b: usize| b as f64 / (1 << 20) as f64;
+        let mut not_finite = 0;
+        let mut both = 0;
+        let models = [("bigram.sjlm", &*e.lm.as_ref().unwrap().lm), ("colloquial.sjlm", e.colloquial.as_ref().unwrap().table().lm())];
+        for (file, m) in models {
+            let (rows, bad) = m.index_bytes();
+            for (name, b) in rows {
+                println!("map3-size: {file} {name} {b} B {:.2} MiB heap", mib(b));
+            }
+            let sum = rows.iter().map(|r| r.1).sum::<usize>();
+            println!("map3-size: {file} voff+ctx_back {sum} B {:.2} MiB on the heap (index source {}); ctx_back not finite {bad}", mib(sum), m.index_source());
+            not_finite += bad;
+            if file == "bigram.sjlm" {
+                both += sum;
+            }
+        }
+        let table = |name: &str, rows: Option<(&'static str, Vec<(&'static str, usize, usize)>)>| {
+            let Some((kind, rows)) = rows else {
+                println!("map3-size: {name} not loaded");
+                return 0;
+            };
+            for (sec, b, n) in &rows {
+                println!("map3-size: {name} {sec} {b} B {:.2} MiB {kind} ({n} elements)", mib(*b));
+            }
+            let sum = rows.iter().map(|r| r.1).sum::<usize>();
+            println!("map3-size: {name} all sections {sum} B {:.2} MiB ({kind})", mib(sum));
+            sum
+        };
+        let digits = table("digits.tsv", e.digit_table.as_ref().map(|t| (if t.source() == "mmap" { "mmap" } else { "heap" }, t.field_bytes())));
+        table("english.tsv", e.auto_table.as_ref().map(|t| ("heap", t.field_bytes())));
+        match e.en_table.as_ref().map(|t| t.heap_bytes()) {
+            Some((b, words, rows)) => println!("map3-size: english-next.tsv (estimate) {b} B {:.2} MiB heap ({words} English words, {rows} rows)", mib(b)),
+            None => println!("map3-size: english-next.tsv not loaded (no such file in the data folder: {})", !dir.join("english-next.tsv").exists()),
+        }
+        println!("map3-size: digit table + the main model's voff and ctx_back {} B {:.2} MiB (lexicon {}, capped {})", digits + both, mib(digits + both), e.lexicon_source(), e.capped_source());
+        assert_eq!(not_finite, 0, "a back-off weight that is NaN or infinite");
     }
 
     /// Step 0 of the predidx contract: the bytes of every field of the core's part of the prediction index on the shipped data, the `words`

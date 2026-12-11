@@ -7,8 +7,10 @@
 
 use crate::engine::Layout;
 use crate::learn::is_han;
+use crate::lexbin::LexbinError;
 use crate::lm::{CappedLexicon, Ctx, Lm, PlainCtx, Profile, Scoring};
 use crate::predict::{compat_words, units_of, DigitWords, Index, PSums, Unit};
+use crate::{le32, le64};
 use std::collections::HashSet;
 use std::sync::Weak;
 #[cfg(feature = "pred-probe")]
@@ -37,27 +39,56 @@ pub fn is_alphabet(c: char) -> bool {
     ALPHABET.contains(c)
 }
 
+/// The sections of a digit table (docs/spec/lexicon-binary.md §4.4), in their fixed order, with the size of one element. All little-endian.
+pub(crate) const NSEC: usize = 8;
+/// `t`, `nd`, `l[0..=LONG]`: 13 values of 8 bytes.
+const SEC_META: usize = 0;
+/// Every key's bytes.
+const SEC_ARENA: usize = 1;
+/// A key (offset and length in the arena, 4 bytes each) and two counts of 8 bytes.
+const SEC_D: usize = 2;
+/// `W`, `Q` and `p_inner`: a key and one count.
+const SEC_W: usize = 3;
+const SEC_Q: usize = 4;
+/// A key (`v`), then where its run starts in `p_inner` and how many rows it has (4 bytes each).
+const SEC_P_OUTER: usize = 5;
+const SEC_P_INNER: usize = 6;
+/// A character's scalar value (4 bytes) and its count.
+const SEC_C: usize = 7;
+pub(crate) const ELEM: [usize; NSEC] = [8, 1, 24, 16, 16, 16, 16, 12];
+const META_LEN: usize = 2 + LONG + 1;
+/// Where each section sits in the bytes a table reads: (offset, length in bytes).
+pub(crate) type Secs = [(usize, usize); NSEC];
+
 /// The count table (docs/spec/english-mixed.md §7.2, §7.8). Absent or malformed means the digit feature is off: `parse` returns `None` and says nothing else.
 ///
-/// Every key lives once in `arena`; each section is a flat array sorted by key (UTF-8 byte order) and read by binary search, so the table is a dozen
-/// allocations instead of one per key. A repeated key keeps its last row, as a map's `insert` did. `P` is `p_outer` (one row per `v`, sorted by `v`)
-/// pointing at its run of `p_inner` (sorted by `w`).
+/// The table is the eight sections of docs/spec/lexicon-binary.md §4.4, read in place: built in memory from the text (`parse`), or the digit
+/// sections of a mapped `lexicon-core.sjlx` (`of_core`); either way the same bytes for the same `digits.tsv`, and the same code reads them.
+/// Every key lives once in the arena; each section is a flat array sorted by key (UTF-8 byte order) and read by binary search. A repeated key
+/// keeps its last row, as a map's `insert` did. `P` is `p_outer` (one row per `v`, sorted by `v`) pointing at its run of `p_inner` (sorted by `w`).
 pub struct DigitTable {
+    img: Img,
+    secs: Secs,
+    head: Head,
+}
+
+/// The bytes a table reads: its own (built from the text), or the image of the lexicon core whose file carries the table.
+enum Img {
+    Owned(Box<[u8]>),
+    Core(std::sync::Arc<crate::Core>),
+}
+
+/// The table's values that are not rows: the totals of `T` and `N`, the `L` rows, and the sum of the `C` counts (not stored: summed from the
+/// `C` section when the table is made).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Head {
     t: u64,
     nd: u64,
-    arena: Box<str>,
-    d: Box<[(Span, u64, u64)]>,
-    w: Box<[(Span, u64)]>,
-    q: Box<[(Span, u64)]>,
-    /// (v, start in `p_inner`, length)
-    p_outer: Box<[(Span, u32, u32)]>,
-    p_inner: Box<[(Span, u64)]>,
     l: [u64; LONG + 1],
-    c: Box<[(char, u64)]>,
     sum_c: u64,
 }
 
-/// A string inside a table's arena.
+/// A string inside the arena being built (`parse`).
 #[derive(Clone, Copy)]
 struct Span {
     off: u32,
@@ -80,9 +111,186 @@ fn intern(arena: &mut String, s: &str) -> Option<Span> {
     Some(Span { off, len })
 }
 
+/// The sections of a table in `b`, read little-endian where they are used: no `unsafe`, no reinterpreted slice. The loader's checks (`check`)
+/// and every lookup read through this one view, so a key compares the same way in both (its bytes, `<[u8]>::cmp`).
+#[derive(Clone, Copy)]
+struct View<'a> {
+    b: &'a [u8],
+    secs: &'a Secs,
+    arena: &'a [u8],
+}
+
+impl<'a> View<'a> {
+    fn new(b: &'a [u8], secs: &'a Secs) -> View<'a> {
+        let (off, len) = secs[SEC_ARENA];
+        View { b, secs, arena: b.get(off..).and_then(|r| r.get(..len)).unwrap_or(&[]) }
+    }
+
+    /// The number of elements of section `sec`.
+    #[inline]
+    fn n(self, sec: usize) -> usize {
+        self.secs[sec].1 / ELEM[sec]
+    }
+
+    #[inline]
+    fn at(self, sec: usize, row: usize) -> usize {
+        self.secs[sec].0 + row * ELEM[sec]
+    }
+
+    /// The key of `row` of a keyed section as the file has it: (offset, length) in the arena.
+    #[inline]
+    fn span(self, sec: usize, row: usize) -> (u32, u32) {
+        let at = self.at(sec, row);
+        (le32(self.b, at), le32(self.b, at + 4))
+    }
+
+    /// The key's bytes. A span outside the arena reads as empty: `check` refuses such a table before anything looks a key up.
+    #[inline]
+    fn key(self, sec: usize, row: usize) -> &'a [u8] {
+        let (off, len) = self.span(sec, row);
+        self.arena.get(off as usize..).and_then(|r| r.get(..len as usize)).unwrap_or(&[])
+    }
+
+    /// The key as text (`check` held the arena to UTF-8 and every span to character boundaries, so the fallback is never taken).
+    #[inline]
+    fn key_str(self, sec: usize, row: usize) -> &'a str {
+        std::str::from_utf8(self.key(sec, row)).unwrap_or("")
+    }
+
+    /// The `k`-th count after the key of `row`.
+    #[inline]
+    fn count(self, sec: usize, row: usize, k: usize) -> u64 {
+        le64(self.b, self.at(sec, row) + 8 + 8 * k)
+    }
+
+    /// The run of `row` of `p_outer`: where it starts in `p_inner` and its length.
+    #[inline]
+    fn run(self, row: usize) -> (u32, u32) {
+        let at = self.at(SEC_P_OUTER, row);
+        (le32(self.b, at + 8), le32(self.b, at + 12))
+    }
+
+    /// `row` of `C`: the character's scalar value and its count.
+    #[inline]
+    fn c(self, row: usize) -> (u32, u64) {
+        let at = self.at(SEC_C, row);
+        (le32(self.b, at), le64(self.b, at + 4))
+    }
+
+    /// The row of `key` among `rows` of a section sorted by key there.
+    fn find(self, sec: usize, rows: std::ops::Range<usize>, key: &[u8]) -> Option<usize> {
+        let (mut lo, mut hi) = (rows.start, rows.end);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.key(sec, mid).cmp(key) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
+    }
+
+    /// The values that are not rows, and the conditions on the counts: `t`, `nd` and the sum of the `C` counts above 0 (`DigitCounts`; with no
+    /// `C` count `p_ch` is 0/0 and every score NaN), no `L` count for a length of 0 (`DigitCounts`: the text has no such row), and the sums
+    /// of the `W`, `L`, `C` and `P` counts each within 64 bits (`DigitOverflow`: `p_len`, `DigitSums::build` and `Scorer::split_find` add
+    /// parts of them without a check).
+    fn head(self) -> Result<Head, LexbinError> {
+        fn sum(mut it: impl Iterator<Item = u64>) -> Result<u64, LexbinError> {
+            it.try_fold(0u64, |a, x| a.checked_add(x)).ok_or(LexbinError::DigitOverflow)
+        }
+        let meta = |i: usize| le64(self.b, self.at(SEC_META, i));
+        let (t, nd, mut l) = (meta(0), meta(1), [0u64; LONG + 1]);
+        for (k, x) in l.iter_mut().enumerate() {
+            *x = meta(2 + k);
+        }
+        sum((0..self.n(SEC_W)).map(|i| self.count(SEC_W, i, 0)))?;
+        sum((0..self.n(SEC_P_INNER)).map(|i| self.count(SEC_P_INNER, i, 0)))?;
+        sum(l.iter().copied())?;
+        let sum_c = sum((0..self.n(SEC_C)).map(|i| self.c(i).1))?;
+        if t == 0 || nd == 0 || sum_c == 0 || l[0] != 0 {
+            return Err(LexbinError::DigitCounts);
+        }
+        Ok(Head { t, nd, l, sum_c })
+    }
+}
+
+/// Every check of a digit table (docs/spec/lexicon-binary.md §4.4) on the sections `secs` of `b`: `Ok(None)` for no table (all eight sections
+/// empty), `Ok(Some(head))` for a table every lookup is safe on, else the kind of the first check that failed. The loader runs it on a
+/// mapped file every time (`lexbin::Core::validate`), `parse` on what it built from the text, so the two routes accept the same tables.
+/// Nothing here panics or allocates on any bytes; O(the sections' length).
+pub(crate) fn check(b: &[u8], secs: &Secs) -> Result<Option<Head>, LexbinError> {
+    use LexbinError as E;
+    if secs.iter().zip(ELEM).any(|(&(off, len), elem)| len % elem != 0 || off.checked_add(len).is_none_or(|end| end > b.len())) {
+        return Err(E::Layout);
+    }
+    let v = View::new(b, secs);
+    // Present or not: the meta section is 13 values or empty, and with it empty so is every other section.
+    if v.n(SEC_META) == 0 {
+        return if secs.iter().all(|s| s.1 == 0) { Ok(None) } else { Err(E::DigitPresence) };
+    }
+    if v.n(SEC_META) != META_LEN {
+        return Err(E::DigitPresence);
+    }
+    let Ok(arena) = std::str::from_utf8(v.arena) else { return Err(E::DigitArena) };
+    // `parse` interns every key once per row, so the keys' lengths add up to the arena's. Holding a file to that keeps the key scan below and
+    // the order checks after it within O(the arena), however many rows point at the same bytes.
+    let mut total = 0u64;
+    for sec in [SEC_D, SEC_W, SEC_Q, SEC_P_OUTER, SEC_P_INNER] {
+        for i in 0..v.n(sec) {
+            let (off, len) = v.span(sec, i);
+            let end = off as u64 + len as u64;
+            total += len as u64;
+            if len > u16::MAX as u32 || end > arena.len() as u64 || total > arena.len() as u64 || !arena.is_char_boundary(off as usize) || !arena.is_char_boundary(end as usize) {
+                return Err(E::DigitSpan);
+            }
+            // The text splits rows at `\n` and fields at `\t`: no key the text can hold has either.
+            if v.key(sec, i).iter().any(|&c| c == b'\t' || c == b'\n') {
+                return Err(E::DigitKey);
+            }
+        }
+    }
+    for sec in [SEC_D, SEC_W, SEC_Q, SEC_P_OUTER] {
+        if (1..v.n(sec)).any(|i| v.key(sec, i - 1) >= v.key(sec, i)) {
+            return Err(E::DigitOrder);
+        }
+    }
+    // The runs tile `p_inner` in order, none empty (added in 64 bits: a lookup adds a run's start and length); inside a run the rows ascend by `w`.
+    let (inner, mut at) = (v.n(SEC_P_INNER) as u64, 0u64);
+    for i in 0..v.n(SEC_P_OUTER) {
+        let (start, len) = v.run(i);
+        if start as u64 != at || len == 0 {
+            return Err(E::DigitRuns);
+        }
+        at += len as u64;
+        if at > inner {
+            return Err(E::DigitRuns);
+        }
+        if (start as usize + 1..at as usize).any(|j| v.key(SEC_P_INNER, j - 1) >= v.key(SEC_P_INNER, j)) {
+            return Err(E::DigitRunOrder);
+        }
+    }
+    if at != inner {
+        return Err(E::DigitRuns);
+    }
+    let mut prev = None;
+    for i in 0..v.n(SEC_C) {
+        let (c, _) = v.c(i);
+        let Some(ch) = char::from_u32(c) else { return Err(E::DigitChar) };
+        if ch == '\t' || ch == '\n' {
+            return Err(E::DigitKey);
+        }
+        if prev.is_some_and(|p| p >= c) {
+            return Err(E::DigitChar);
+        }
+        prev = Some(c);
+    }
+    v.head().map(Some)
+}
+
 impl DigitTable {
     pub fn parse(text: &str) -> Option<DigitTable> {
-        let (mut t, mut nd, mut l) = (0, 0, [0; LONG + 1]);
+        let (mut t, mut nd, mut l) = (0u64, 0u64, [0u64; LONG + 1]);
         let (mut d, mut w, mut q, mut p, mut c) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for line in text.split('\n') {
             if line.is_empty() || line.starts_with('#') {
@@ -117,17 +325,13 @@ impl DigitTable {
         last_wins(&mut q, |r| r.0);
         last_wins(&mut p, |r| (r.0, r.1));
         last_wins(&mut c, |r| r.0);
-        let sum_c = c.iter().try_fold(0u64, |a, r| a.checked_add(r.1))?;
-        if !(t > 0 && nd > 0 && sum_c > 0) {
-            return None;
-        }
         // Deduplicated first, so a repeated key never grows the arena.
         let outer = p.iter().enumerate().filter(|(i, r)| *i == 0 || p[i - 1].0 != r.0).map(|(_, r)| r.0.len());
         let bytes = d.iter().map(|r| r.0.len()).chain(w.iter().map(|r| r.0.len())).chain(q.iter().map(|r| r.0.len())).chain(p.iter().map(|r| r.1.len())).chain(outer).sum();
         let mut arena = String::with_capacity(bytes);
-        let d: Option<Vec<_>> = d.iter().map(|&(k, a, b)| Some((intern(&mut arena, k)?, a, b))).collect();
-        let w: Option<Vec<_>> = w.iter().map(|&(k, n)| Some((intern(&mut arena, k)?, n))).collect();
-        let q: Option<Vec<_>> = q.iter().map(|&(k, n)| Some((intern(&mut arena, k)?, n))).collect();
+        let d: Vec<(Span, u64, u64)> = d.iter().map(|&(k, a, b)| Some((intern(&mut arena, k)?, a, b))).collect::<Option<_>>()?;
+        let w: Vec<(Span, u64)> = w.iter().map(|&(k, n)| Some((intern(&mut arena, k)?, n))).collect::<Option<_>>()?;
+        let q: Vec<(Span, u64)> = q.iter().map(|&(k, n)| Some((intern(&mut arena, k)?, n))).collect::<Option<_>>()?;
         let (mut p_outer, mut p_inner): (Vec<(Span, u32, u32)>, Vec<(Span, u64)>) = (Vec::new(), Vec::with_capacity(p.len()));
         for (i, &(v, x, n)) in p.iter().enumerate() {
             if i == 0 || p[i - 1].0 != v {
@@ -137,94 +341,212 @@ impl DigitTable {
             let o = p_outer.last_mut()?;
             o.2 = u32::try_from(p_inner.len()).ok()? - o.1;
         }
-        Some(DigitTable {
-            t,
-            nd,
-            arena: arena.into_boxed_str(),
-            d: d?.into(),
-            w: w?.into(),
-            q: q?.into(),
-            p_outer: p_outer.into(),
-            p_inner: p_inner.into(),
-            l,
-            c: c.into(),
-            sum_c,
-        })
+        // The sections, one after another, in the layout the lexicon file stores them in.
+        let lens = [META_LEN * 8, arena.len(), d.len() * 24, w.len() * 16, q.len() * 16, p_outer.len() * 16, p_inner.len() * 16, c.len() * 12];
+        let mut img: Vec<u8> = Vec::with_capacity(lens.iter().sum());
+        let mut secs: Secs = [(0, 0); NSEC];
+        let span = |img: &mut Vec<u8>, sp: Span| {
+            img.extend_from_slice(&sp.off.to_le_bytes());
+            img.extend_from_slice(&u32::from(sp.len).to_le_bytes());
+        };
+        let mut begin = |img: &Vec<u8>, i: usize| secs[i] = (img.len(), lens[i]);
+        begin(&img, SEC_META);
+        [t, nd].iter().chain(&l).for_each(|x| img.extend_from_slice(&x.to_le_bytes()));
+        begin(&img, SEC_ARENA);
+        img.extend_from_slice(arena.as_bytes());
+        drop(arena);
+        begin(&img, SEC_D);
+        for &(sp, a, b) in &d {
+            span(&mut img, sp);
+            img.extend_from_slice(&a.to_le_bytes());
+            img.extend_from_slice(&b.to_le_bytes());
+        }
+        for (i, rows) in [(SEC_W, &w), (SEC_Q, &q)] {
+            begin(&img, i);
+            for &(sp, n) in rows {
+                span(&mut img, sp);
+                img.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+        begin(&img, SEC_P_OUTER);
+        for &(sp, start, len) in &p_outer {
+            span(&mut img, sp);
+            img.extend_from_slice(&start.to_le_bytes());
+            img.extend_from_slice(&len.to_le_bytes());
+        }
+        begin(&img, SEC_P_INNER);
+        for &(sp, n) in &p_inner {
+            span(&mut img, sp);
+            img.extend_from_slice(&n.to_le_bytes());
+        }
+        begin(&img, SEC_C);
+        for &(ch, n) in &c {
+            img.extend_from_slice(&u32::from(ch).to_le_bytes());
+            img.extend_from_slice(&n.to_le_bytes());
+        }
+        // The checks a mapped table passes (`check`): a table of the text is refused for what a file's is (a count sum past 64 bits, `t`, `nd`
+        // or the `C` counts 0), so a `digits.tsv` gives a table on both routes or on neither.
+        let head = check(&img, &secs).ok()??;
+        Some(DigitTable { img: Img::Owned(img.into_boxed_slice()), secs, head })
     }
 
-    fn s(&self, sp: Span) -> &str {
-        &self.arena[sp.off as usize..sp.off as usize + sp.len as usize]
+    /// The table in the digit sections of `core`'s image (a core `lexbin::Core::validate` passed: a mapped `lexicon-core.sjlx`); `None` when
+    /// the file carries no table (built without a `digits.tsv`, or with one that does not parse).
+    pub(crate) fn of_core(core: std::sync::Arc<crate::Core>) -> Option<DigitTable> {
+        let secs = core.digits;
+        if secs[SEC_META].1 == 0 {
+            return None;
+        }
+        let head = View::new(core.b(), &secs).head().ok()?;
+        Some(DigitTable { img: Img::Core(core), secs, head })
     }
 
-    /// The row of `key` in a section sorted by key.
-    fn find<'a, T>(&self, rows: &'a [T], span: impl Fn(&T) -> Span, key: &str) -> Option<&'a T> {
-        rows.binary_search_by(|r| self.s(span(r)).cmp(key)).ok().map(|i| &rows[i])
+    /// Where the table's bytes are: `mmap` (the digit sections of a mapped `lexicon-core.sjlx`) or `text` (built from `digits.tsv`).
+    pub fn source(&self) -> &'static str {
+        match &self.img {
+            Img::Core(c) if c.is_mapped() => "mmap",
+            _ => "text",
+        }
+    }
+
+    /// The bytes of each of the eight sections, in the file's order (what `lexbin` writes).
+    pub(crate) fn sections(&self) -> [&[u8]; NSEC] {
+        let b = self.v().b;
+        self.secs.map(|(off, len)| b.get(off..).and_then(|r| r.get(..len)).unwrap_or(&[]))
+    }
+
+    /// The bytes of each section (`core_size` prints them) and its element count.
+    #[cfg(test)]
+    pub(crate) fn field_bytes(&self) -> Vec<(&'static str, usize, usize)> {
+        let names = ["meta", "arena", "d", "w", "q", "p_outer", "p_inner", "c"];
+        names.into_iter().enumerate().map(|(i, n)| (n, self.secs[i].1, self.secs[i].1 / ELEM[i])).collect()
+    }
+
+    /// Whether `o` is this table element by element: the values that are not rows (the sum of the `C` counts among them), then every
+    /// section's rows, each key as the string its span gives and what follows it by value. The first difference.
+    #[cfg(test)]
+    pub(crate) fn same_as(&self, o: &DigitTable) -> Result<(), String> {
+        if self.head != o.head {
+            return Err("the values that are not rows".into());
+        }
+        let (a, b) = (self.v(), o.v());
+        for (sec, name) in [(SEC_D, "d"), (SEC_W, "w"), (SEC_Q, "q"), (SEC_P_OUTER, "p_outer"), (SEC_P_INNER, "p_inner")] {
+            if a.n(sec) != b.n(sec) {
+                return Err(format!("{name}: the number of rows"));
+            }
+            // After the key: one or two counts, or a run's start and length.
+            let rest = |v: View<'_>, i: usize| (v.count(sec, i, 0), if ELEM[sec] == 24 { v.count(sec, i, 1) } else { 0 });
+            if let Some(i) = (0..a.n(sec)).find(|&i| a.key_str(sec, i) != b.key_str(sec, i) || rest(a, i) != rest(b, i)) {
+                return Err(format!("{name}[{i}]"));
+            }
+        }
+        if a.n(SEC_C) != b.n(SEC_C) || (0..a.n(SEC_C)).any(|i| a.c(i) != b.c(i)) {
+            return Err("c".into());
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn v(&self) -> View<'_> {
+        let b: &[u8] = match &self.img {
+            Img::Owned(b) => b,
+            Img::Core(c) => c.b(),
+        };
+        View::new(b, &self.secs)
+    }
+
+    /// The rows of a section of one count (`W`, `Q`, `p_inner`): each key and its count, in the section's order.
+    fn rows(&self, sec: usize) -> impl Iterator<Item = (&str, u64)> + '_ {
+        let v = self.v();
+        (0..v.n(sec)).map(move |i| (v.key_str(sec, i), v.count(sec, i, 0)))
+    }
+
+    /// The count of `key` in a section of one count.
+    fn count_of(&self, sec: usize, key: &str) -> Option<u64> {
+        let v = self.v();
+        v.find(sec, 0..v.n(sec), key.as_bytes()).map(|i| v.count(sec, i, 0))
     }
 
     fn w_count(&self, w: &str) -> Option<u64> {
-        self.find(&self.w, |r| r.0, w).map(|r| r.1)
-    }
-
-    /// The `P` run of `v`, sorted by `w`.
-    fn p_run(&self, v: &str) -> &[(Span, u64)] {
-        match self.find(&self.p_outer, |r| r.0, v) {
-            Some(&(_, start, len)) => &self.p_inner[start as usize..(start + len) as usize],
-            None => &[],
-        }
+        self.count_of(SEC_W, w)
     }
 
     /// N(v,D->.) of the `Q` row of `v`.
     fn q_count(&self, v: &str) -> Option<u64> {
-        self.find(&self.q, |r| r.0, v).map(|r| r.1)
+        self.count_of(SEC_Q, v)
     }
 
-    /// The `P` run of `v`: where it starts in `p_inner` and the rows.
-    fn p_run_at(&self, v: &str) -> (usize, &[(Span, u64)]) {
-        match self.find(&self.p_outer, |r| r.0, v) {
-            Some(&(_, start, len)) => (start as usize, &self.p_inner[start as usize..(start + len) as usize]),
-            None => (0, &[]),
+    /// The `P` run of `v`: its rows' positions in `p_inner` (sorted by `w`); empty without a `P` row of `v`.
+    fn p_run(&self, v: &str) -> std::ops::Range<usize> {
+        let t = self.v();
+        match t.find(SEC_P_OUTER, 0..t.n(SEC_P_OUTER), v.as_bytes()) {
+            Some(i) => {
+                let (start, len) = t.run(i);
+                start as usize..start as usize + len as usize
+            }
+            None => 0..0,
         }
     }
 
+    /// N(v,D->w) of row `i` of `p_inner`.
+    fn p_n(&self, i: usize) -> u64 {
+        self.v().count(SEC_P_INNER, i, 0)
+    }
+
     fn p_count(&self, v: &str, w: &str) -> Option<u64> {
-        self.find(self.p_run(v), |r| r.0, w).map(|r| r.1)
+        let t = self.v();
+        t.find(SEC_P_INNER, self.p_run(v), w.as_bytes()).map(|i| t.count(SEC_P_INNER, i, 0))
     }
 
     fn p_d(&self) -> f64 {
-        self.nd as f64 / self.t as f64
+        self.head.nd as f64 / self.head.t as f64
     }
 
     /// (N(C->D) + beta P(D)) / (N(C) + beta); no D row for `ctx`: P(D).
     pub fn p_d_given(&self, ctx: &str) -> f64 {
-        match self.find(&self.d, |r| r.0, ctx) {
+        let v = self.v();
+        match v.find(SEC_D, 0..v.n(SEC_D), ctx.as_bytes()) {
             None => self.p_d(),
-            Some(&(_, a, b)) => (a as f64 + BETA * self.p_d()) / (b as f64 + BETA),
+            Some(i) => (v.count(SEC_D, i, 0) as f64 + BETA * self.p_d()) / (v.count(SEC_D, i, 1) as f64 + BETA),
         }
     }
 
     /// P_len(m | ended) = N(L = m) / N(D); not ended: N(L >= m) / N(D); m >= 10 reads the `10+` row either way.
     pub fn p_len(&self, m: usize, ended: bool) -> f64 {
-        let m = m.min(LONG);
-        let n = if ended || m == LONG { self.l[m] } else { self.l[m..].iter().sum() };
-        n as f64 / self.nd as f64
+        let (m, l) = (m.min(LONG), &self.head.l);
+        let n = if ended || m == LONG { l[m] } else { l[m..].iter().sum() };
+        n as f64 / self.head.nd as f64
     }
 
     pub fn p_ch(&self, ch: char) -> f64 {
-        let n = self.c.binary_search_by_key(&ch, |r| r.0).ok().map_or(0, |i| self.c[i].1);
-        n as f64 / self.sum_c as f64
+        let (v, want) = (self.v(), u32::from(ch));
+        let (mut lo, mut hi, mut n) = (0, v.n(SEC_C), 0);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let (c, k) = v.c(mid);
+            match c.cmp(&want) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    n = k;
+                    break;
+                }
+            }
+        }
+        n as f64 / self.head.sum_c as f64
     }
 
     /// (N(D->w) + gamma P(w)) / (N(D) + gamma); no W row: N(D->w) = 0.
     fn p_w_given_d(&self, w: &str, pw: f64) -> f64 {
-        (self.w_count(w).unwrap_or(0) as f64 + GAMMA * pw) / (self.nd as f64 + GAMMA)
+        (self.w_count(w).unwrap_or(0) as f64 + GAMMA * pw) / (self.head.nd as f64 + GAMMA)
     }
 
     /// (N(v,D->w) + gamma P(w | D)) / (N(v,D->.) + gamma); no Q row for `v`: P(w | D); no P row: N(v,D->w) = 0.
     pub fn p_w_given_vd(&self, w: &str, v: &str, pw: f64) -> f64 {
         let base = self.p_w_given_d(w, pw);
-        match self.find(&self.q, |r| r.0, v) {
+        match self.q_count(v) {
             None => base,
-            Some(&(_, q)) => (self.p_count(v, w).unwrap_or(0) as f64 + GAMMA * base) / (q as f64 + GAMMA),
+            Some(q) => (self.p_count(v, w).unwrap_or(0) as f64 + GAMMA * base) / (q as f64 + GAMMA),
         }
     }
 
@@ -235,13 +557,14 @@ impl DigitTable {
 
     /// Every word of the layer for `v`, each once (the words of the `W` rows first, then the `P` words of `v` that no `W` row has).
     pub fn successors<'a>(&'a self, v: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        let own = self.p_run(v).iter().map(|r| self.s(r.0)).filter(|w| self.w_count(w).is_none());
-        self.w.iter().map(|r| self.s(r.0)).chain(own)
+        let t = self.v();
+        let own = self.p_run(v).map(move |i| t.key_str(SEC_P_INNER, i)).filter(|w| self.w_count(w).is_none());
+        self.rows(SEC_W).map(|r| r.0).chain(own)
     }
 
     /// Every word any successor layer can hold (all `W` words and all `P` words): what the word-reading cache is built for.
     pub fn all_words(&self) -> HashSet<&str> {
-        self.w.iter().map(|r| self.s(r.0)).chain(self.p_inner.iter().map(|r| self.s(r.0))).collect()
+        self.rows(SEC_W).chain(self.rows(SEC_P_INNER)).map(|r| r.0).collect()
     }
 }
 
@@ -260,12 +583,12 @@ pub struct DigitSums {
 
 impl DigitSums {
     pub fn build(table: &DigitTable, idx: &Index, words: &DigitWords) -> DigitSums {
-        let wix = |sp: Span| words.wix(table.s(sp)).unwrap_or(NO_WORD);
-        let w_wix: Box<[u32]> = table.w.iter().map(|r| wix(r.0)).collect();
-        let p_wix: Box<[u32]> = table.p_inner.iter().map(|r| wix(r.0)).collect();
+        let wix = |w: &str| words.wix(w).unwrap_or(NO_WORD);
+        let w_wix: Box<[u32]> = table.rows(SEC_W).map(|r| wix(r.0)).collect();
+        let p_wix: Box<[u32]> = table.rows(SEC_P_INNER).map(|r| wix(r.0)).collect();
         let mut sum_nd = vec![0u64; idx.n_pids()];
         let mut pids = Vec::new();
-        for (r, &x) in table.w.iter().zip(&w_wix) {
+        for (r, &x) in table.rows(SEC_W).zip(&w_wix) {
             if x == NO_WORD {
                 continue;
             }
@@ -744,11 +1067,10 @@ impl Scorer<'_> {
             let q = self.table.q_count(c);
             let (mut sum_nv, mut seen) = (0u64, 0usize);
             if q.is_some() {
-                let (start, run) = self.table.p_run_at(c);
-                for (i, r) in run.iter().enumerate() {
-                    let wix = self.sums.p_wix[start + i];
+                for i in self.table.p_run(c) {
+                    let wix = self.sums.p_wix[i];
                     if wix != NO_WORD && self.idx.word_compat(wix, p) {
-                        sum_nv += r.1;
+                        sum_nv += self.table.p_n(i);
                         seen += 1;
                     }
                 }
@@ -784,7 +1106,7 @@ impl Scorer<'_> {
         let tot = match found {
             None => 0.0,
             Some(Found::Digit { sums, sum_nd, sum_nv, q, .. }) => {
-                let nd = self.table.nd as f64;
+                let nd = self.table.head.nd as f64;
                 let sum_base = (sum_nd as f64 + GAMMA * sums.all) / (nd + GAMMA);
                 match q {
                     None => sum_base,
@@ -1191,13 +1513,13 @@ mod flat_tests {
             assert_eq!(new.p_d_given(&k).to_bits(), old.p_d_given(&k).to_bits(), "p_d_given {k:?}");
             n_d += 1;
         }
-        assert!(n_d >= dkeys.len() && new.d.len() == old.d.len() && new.d.len() == dkeys.len());
+        assert!(n_d >= dkeys.len() && new.v().n(SEC_D) == old.d.len() && new.v().n(SEC_D) == dkeys.len());
         // (b), (c)
         let (vs, ws) = sample(&old, &text, false);
         let (n_pw, n_succ) = cross(&new, &old, &vs, &ws);
         let p_rows: usize = old.p.values().map(|m| m.len()).sum();
-        assert!(n_pw >= 2 * p_rows && n_succ >= p_rows && new.p_inner.len() == p_rows && new.p_outer.len() == old.p.len());
-        assert!(new.w.len() == old.w.len() && new.w.len() == wkeys.len() && new.q.len() == old.q.len());
+        assert!(n_pw >= 2 * p_rows && n_succ >= p_rows && new.v().n(SEC_P_INNER) == p_rows && new.v().n(SEC_P_OUTER) == old.p.len());
+        assert!(new.v().n(SEC_W) == old.w.len() && new.v().n(SEC_W) == wkeys.len() && new.v().n(SEC_Q) == old.q.len());
         // (d) successors: the same set, each word once
         let mut n_s = 0;
         for v in vs.iter().chain(std::iter::once(&"\u{2}not-a-v".to_string())) {
@@ -1223,7 +1545,7 @@ mod flat_tests {
         for &c in &chars {
             assert_eq!(new.p_ch(c).to_bits(), old.p_ch(c).to_bits(), "p_ch {c:?}");
         }
-        assert!(new.c.len() == old.c.len() && !old.c.is_empty() && n_len == 24 && n_s > 0);
+        assert!(new.v().n(SEC_C) == old.c.len() && !old.c.is_empty() && n_len == 24 && n_s > 0);
         println!(
             "oracle-compared digits d={n_d} p_w_given_vd={n_pw} is_successor={n_succ} successors={n_s} (V={} W={} P rows={p_rows}) all_words={} p_len={n_len} p_ch={}",
             vs.len(),
@@ -1256,7 +1578,7 @@ mod flat_tests {
             "{head}C\t1\t6\nD\ta\t1\t2\nD\ta\t3\t4\nW\tx\t5\nW\tx\t7\nQ\tv\t9\nQ\tv\t8\nP\tv\tx\t1\nP\tv\ty\t2\nP\tv\tx\t3\nP\tu\ty\t4\n"
         ))
         .unwrap();
-        assert_eq!((t.c.len(), t.sum_c), (1, 6), "C counted once, last value");
+        assert_eq!((t.v().n(SEC_C), t.head.sum_c), (1, 6), "C counted once, last value");
         assert_eq!(t.p_ch('1'), 1.0);
         assert_eq!(t.p_d_given("a").to_bits(), ((3.0 + 0.1) / 5.0f64).to_bits());
         assert_eq!(t.p_w_given_vd("x", "v", 0.5).to_bits(), o.p_w_given_vd("x", "v", 0.5).to_bits());
@@ -1265,6 +1587,23 @@ mod flat_tests {
         s.sort();
         assert_eq!(s, ["x", "y"], "no word twice");
         assert_eq!(t.all_words(), HashSet::from(["x", "y"]));
+    }
+
+    /// The count sums the lookups add (`W`, `L`, `C`, `P`) must fit 64 bits on the text route as in a mapped file (`check`): past them there
+    /// is no table. `D` and `Q` counts are only read one at a time.
+    #[test]
+    fn count_sums_past_64_bits_give_no_table() {
+        let (ok, max) = ("T\t100\nN\t10\nC\t1\t4\n", u64::MAX);
+        assert!(DigitTable::parse(&format!("{ok}W\ta\t{max}\nW\tb\t1\n")).is_none(), "the W counts");
+        assert!(DigitTable::parse(&format!("{ok}L\t1\t{max}\nL\t2\t1\n")).is_none(), "the L counts");
+        assert!(DigitTable::parse(&format!("T\t100\nN\t10\nC\t1\t{max}\nC\t2\t1\n")).is_none(), "the C counts");
+        assert!(DigitTable::parse(&format!("{ok}P\tv\ta\t{max}\nP\tu\tb\t1\n")).is_none(), "the P counts");
+        for row in ["W\ta", "L\t1", "P\tv\ta"] {
+            let t = DigitTable::parse(&format!("{ok}{row}\t{}\n{}\t1\n", max - 1, row.replace('a', "b").replace("L\t1", "L\t2"))).unwrap();
+            assert_eq!(check(t.v().b, &t.secs), Ok(Some(t.head)), "{row}: one under the limit is a table, and the one the file's checks pass");
+        }
+        assert!(DigitTable::parse(&format!("{ok}D\ta\t{max}\t{max}\nD\tb\t{max}\t{max}\nQ\ta\t{max}\nQ\tb\t{max}\n")).is_some(), "D and Q counts are not summed");
+        assert!(DigitTable::parse("T\t0\nN\t10\nC\t1\t4\n").is_none() && DigitTable::parse("T\t1\nN\t0\nC\t1\t4\n").is_none() && DigitTable::parse("T\t1\nN\t1\nC\t1\t0\n").is_none());
     }
 
     #[test]
@@ -1308,9 +1647,10 @@ mod lpz_tests {
         E.get_or_init(|| {
             let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();
             let table = DigitTable::parse(&std::fs::read_to_string(root().join("data/lexicon/digits.tsv")).unwrap()).unwrap();
-            let mut ctxs: Vec<String> = table.q.iter().step_by(7).map(|r| table.s(r.0).to_string()).collect();
-            let mut by_rows: Vec<(&(Span, u32, u32), String)> = table.p_outer.iter().map(|r| (r, table.s(r.0).to_string())).collect();
-            by_rows.sort_by(|a, b| b.0 .2.cmp(&a.0 .2).then(a.1.cmp(&b.1)));
+            let mut ctxs: Vec<String> = table.rows(SEC_Q).step_by(7).map(|r| r.0.to_string()).collect();
+            let v = table.v();
+            let mut by_rows: Vec<(u32, String)> = (0..v.n(SEC_P_OUTER)).map(|i| (v.run(i).1, v.key_str(SEC_P_OUTER, i).to_string())).collect();
+            by_rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             ctxs.extend(by_rows.into_iter().take(64).map(|x| x.1));
             // 8 contexts of each kind of the plain branch the model has (a row without a class is rare).
             ctxs.extend(lm.test_contexts_by_kind(8).into_iter().flatten());
@@ -1374,7 +1714,7 @@ mod lpz_tests {
         assert!(d <= 1e-9, "{c:?} {p:?} digit {digit}: {a} vs {b}, differ by {d}");
         st.max_diff = st.max_diff.max(d);
         let k = if digit {
-            let (q, run) = (sc.table.q_count(c), sc.table.p_run_at(c).1.len());
+            let (q, run) = (sc.table.q_count(c), sc.table.p_run(c).len());
             3 + match (q, run) {
                 (None, _) => 0,
                 (Some(_), 0) => 1,

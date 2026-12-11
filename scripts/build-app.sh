@@ -159,7 +159,8 @@ case "${SHANJIE_TIMING:-}" in
 esac
 
 cargo build --release --locked -p core
-# The evaluation CLI builds lexicon-core.sjlx and predidx-core.sjpi below (docs/spec/lexicon-binary.md §7, docs/spec/prediction-index-binary.md §5); scripts/check-app.sh rebuilds them with the same binary.
+# The evaluation CLI builds lexicon-core.sjlx, predidx-core.sjpi and bigram.sjli below (docs/spec/lexicon-binary.md §7, docs/spec/prediction-index-binary.md §5,
+# docs/spec/models.md §2.4); scripts/check-app.sh rebuilds them with the same binary.
 cargo build --release --locked -p cli --bin shanjie-eval
 # --force-resolved-versions: Sparkle exactly as macos/Package.resolved pins it, never re-resolved.
 swift build -c release --package-path macos --force-resolved-versions ${TIMING_FLAGS[@]+"${TIMING_FLAGS[@]}"}
@@ -215,18 +216,24 @@ strip_xpc "$HSPARKLE"
 RES="$APP/Contents/Resources"
 # The lexicon and the optional word packs, as scripts/bundled-data.txt lists them (the comments there say what each file is): lexicon files in
 # Resources, pack files in Resources/packs (the shell passes Resources/packs to shanjie_engine_new_packs). Licences go in below.
+# digits.tsv is copied in this loop before lexicon-core.sjlx is built: the lexicon file carries the digit table (docs/spec/lexicon-binary.md §5).
 mkdir -p "$RES/packs"
 for ((i = 0; i < ${#BUNDLED[@]}; i += 2)); do
   case "${BUNDLED[i]}" in lexicon) cp "${BUNDLED[i+1]}" "$RES/" ;; pack) cp "${BUNDLED[i+1]}" "$RES/packs/" ;; esac
 done
-# lexicon-core.sjlx: the always-on lexicon precompiled from the four texts and variant-order.tsv just copied (docs/spec/lexicon-binary.md §7). Optional for
-# the core (without it the engine builds the lexicon from the texts, and nothing says so), so check-app.sh requires it and rebuilds it to compare.
+# lexicon-core.sjlx: the always-on lexicon precompiled from the four texts and variant-order.tsv just copied, and the digit table of the digits.tsv
+# just copied (docs/spec/lexicon-binary.md §7). Optional for the core (without it the engine builds the lexicon and the digit table from the texts, and
+# nothing says so), so check-app.sh requires it and rebuilds it to compare.
 target/release/shanjie-eval lexbin build --lexicon "$RES" --out "$RES/lexicon-core.sjlx"
 # predidx-core.sjpi: the prediction index of that lexicon (docs/spec/prediction-index-binary.md §5), bound to the .sjlx just built and to data/lm/bigram.sjlm, the
 # file this script has just hashed against data/bigram.sjlm.sha256 and copies below. Optional for the core (without it the engine builds the index at run
 # time, and nothing says so), so check-app.sh requires it and rebuilds it to compare.
 target/release/shanjie-eval predidx build --lexicon "$RES" --lm data/lm/bigram.sjlm --out "$RES/predidx-core.sjpi"
 while IFS=$'\t' read -r mf _; do cp -L "data/lm/$mf" "$RES/"; done < data/models.tsv   # -L: the worktree's model may be a symlink; models.tsv is the one list
+# bigram.sjli: the word offsets and back-off weights of the bigram.sjlm just copied (the file this script hashed against data/bigram.sjlm.sha256), precompiled
+# beside it (docs/spec/models.md §2.4). Not a model (no row in models.tsv): derived from one. Optional for the core (without it the engine builds the two
+# tables on the heap at load time, and nothing says so), so check-app.sh requires it and rebuilds it to compare.
+target/release/shanjie-eval lmidx build --lm "$RES/bigram.sjlm" --out "$RES/bigram.sjli"
 cp data/models.tsv "$RES/"
 swift scripts/make-icon.swift "$RES/shanjie.tiff"
 scripts/compile-app-icon.sh "$RES"   # the app icon (docs/spec/macos-shell.md §1.4): Assets.car and AppIcon.icns

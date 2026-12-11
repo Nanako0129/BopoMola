@@ -1,4 +1,4 @@
-overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, bigram.sjlm,
+overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, bigram.sjlm, bigram.sjli,
 classes.sjc, kn.sjkn, trigram.sjt3, trigram-chat.sjt3, tinylm.sjtl and colloquial.sjlm are licensed under the Creative Commons Attribution-ShareAlike 4.0 International license
 (CC BY-SA 4.0):
 https://creativecommons.org/licenses/by-sa/4.0/
@@ -118,6 +118,8 @@ bigram.sjlm: word counts from Wikipedia articles, Mozilla Common Voice
   the anime and game pack words (Chinese Wikipedia, and Wikidata, CC0) and
   the words of names-add.tsv (sources above) are also counted as words.
   Attribution: Wikipedia contributors, Tatoeba contributors.
+bigram.sjli: the offsets of the words and the back-off weights of bigram.sjlm,
+  computed from that file; same sources and attribution.
 classes.sjc: word classes and class transition probabilities computed from
   the same counts as bigram.sjlm; same sources and attribution.
 kn.sjkn: Kneser-Ney continuation counts computed from the same counts as

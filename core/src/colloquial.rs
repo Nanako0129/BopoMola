@@ -88,6 +88,12 @@ impl ColloquialTable {
     pub(crate) fn is_mapped(&self) -> bool {
         self.lm.is_mapped()
     }
+
+    /// The table's model (`core_size` prints the bytes of its two built tables).
+    #[cfg(test)]
+    pub(crate) fn lm(&self) -> &Lm {
+        &self.lm
+    }
 }
 
 /// The words k counts: read off the lexicon the engine was built with (`Lexicon::is_overlay_only`), or a set built from the files

@@ -8,12 +8,14 @@ use core::english_auto::{lp_z, takes_english, AutoTable, Params, KAPPA, KAPPA_DU
 use std::path::{Path, PathBuf};
 
 /// The checkout; or `SHANJIE_TEST_ROOT` (scripts/test-predidx-mapped.sh): a mirror of it whose data/lexicon also holds `lexicon-core.sjlx` and
-/// `predidx-core.sjpi`, so every engine of this file maps the lexicon and the core part of the prediction index (docs/spec/prediction-index-binary.md §7).
+/// `predidx-core.sjpi` and whose data/lm also holds `bigram.sjli`, so every engine of this file maps the lexicon (the digit table with it), the
+/// core part of the prediction index and the model's index (docs/spec/prediction-index-binary.md §7).
 fn root() -> PathBuf {
     std::env::var_os("SHANJIE_TEST_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf(), PathBuf::from)
 }
 
-/// With `SHANJIE_TEST_ROOT` (the mapped run) the engines of this file read a mapped index: a run that built its tables would prove nothing.
+/// With `SHANJIE_TEST_ROOT` (the mapped run) the engines of this file read the mapped files: a run that built its tables would prove nothing.
+/// All five sources (the English table is never mapped): a mirror without `bigram.sjli`, or with a lexicon file that holds no digit table, fails here.
 #[test]
 fn the_mapped_run_maps_the_prediction_index() {
     if std::env::var_os("SHANJIE_TEST_ROOT").is_none() {
@@ -21,7 +23,7 @@ fn the_mapped_run_maps_the_prediction_index() {
     }
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
     e.load_lm(&root().join("data/lm/bigram.sjlm")).unwrap();
-    assert_eq!((e.lexicon_source(), e.predidx_source()), ("mmap", "mmap"));
+    assert_eq!((e.lexicon_source(), e.predidx_source(), e.capped_source(), e.digits_source(), e.lmidx_source()), ("mmap", "mmap", "mmap", "mmap", "mmap"));
 }
 fn fixture() -> PathBuf {
     root().join("core/tests/fixtures/english-tiny.tsv")

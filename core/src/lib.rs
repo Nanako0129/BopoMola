@@ -14,6 +14,7 @@ pub mod learn;
 pub mod learn_store;
 pub mod lexbin;
 pub mod lm;
+pub mod lmidx;
 pub mod mixed;
 mod mmap;
 pub mod pattern;
@@ -159,6 +160,9 @@ struct CoreParts {
     overlay_extra: Box<[Box<str>]>,
     /// Length of the string pool after the base rows (the rows before the overlay): an entry whose string starts below it is a base row.
     base_pool: u32,
+    /// The digit table's eight sections (`digits::DigitTable::sections`), all empty for none: what `lexbin build` adds from `digits.tsv`. The
+    /// lexicon's own text gives none (the engine reads `digits.tsv` itself on the text route).
+    digits: [Vec<u8>; digits::NSEC],
 }
 
 /// The bytes a core reads its large tables from: one `SJLX0001` image (docs/spec/lexicon-binary.md), built in memory from the text
@@ -196,6 +200,9 @@ struct Core {
     overlay_bits: Tab,
     overlay_extra: Box<[Box<str>]>,
     base_pool: u32,
+    /// Where the digit table's eight sections sit in the image (docs/spec/lexicon-binary.md §4.4); all empty for an image without a table.
+    /// `digits::DigitTable::of_core` reads them in place.
+    digits: digits::Secs,
     /// The image's header fields that are not tables (docs/spec/lexicon-binary.md §2).
     meta: lexbin::Meta,
 }
@@ -933,7 +940,7 @@ impl Builder {
             ents.push(*ent);
         }
         drop(rows);
-        let mut core = CoreParts { max_len, syl_ids, syl_names, key_pool: fkeys, readings, ents, words, by_word, manual, variants: Vec::new(), colloq, colloq_syls, main_ents, overlay_bits, overlay_extra: overlay_extra.into_boxed_slice(), base_pool };
+        let mut core = CoreParts { max_len, syl_ids, syl_names, key_pool: fkeys, readings, ents, words, by_word, manual, variants: Vec::new(), colloq, colloq_syls, main_ents, overlay_bits, overlay_extra: overlay_extra.into_boxed_slice(), base_pool, digits: Default::default() };
         core.variants = variants.map_or(&[][..], |v| &v.rows[..]).iter().filter_map(|(_, v)| Some((core.find(&core.ids(&v.reading))?, v.clone()))).collect();
         Ok(Lexicon::over(Arc::new(Core::from_parts(core)?)))
     }
@@ -1487,6 +1494,12 @@ impl Lexicon {
     /// Where this lexicon's core came from: `mmap` (a mapped `lexicon-core.sjlx`) or `text` (built from the text files).
     pub fn core_source(&self) -> &'static str {
         if self.core.is_mapped() { "mmap" } else { "text" }
+    }
+    /// The digit table of a core mapped from a `lexicon-core.sjlx` (docs/spec/lexicon-binary.md §5): `Some(table)` read in place from the file
+    /// (`Some(None)`: the file holds no table, so the digit feature is off), `None` for a core built from the text (the caller reads
+    /// `digits.tsv` itself).
+    pub(crate) fn core_digit_table(&self) -> Option<Option<digits::DigitTable>> {
+        self.core.is_mapped().then(|| digits::DigitTable::of_core(self.core.clone()))
     }
     /// The content hash in the header of the `lexicon-core.sjlx` this lexicon's core is mapped from; `None` for a core built from the text
     /// (its in-memory image has no hash). What `predidx-core.sjpi` is bound to.
