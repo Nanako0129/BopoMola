@@ -545,7 +545,7 @@ void MainWindow::UpdateDynamicControls() {
                 L"按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選；游標在句尾時選最後一個字。例如「你｜好」會選「好」。");
         }
     }
-    setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction);
+    setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction && s.layout != 2 && s.layout != 3);
     setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2 && s.layout != 3);
 
     const bool stdLayout = (s.layout == 0);
@@ -1478,7 +1478,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         ToggleBinding shiftBinding;
         root.Children().Append(MakeBoolToggleCard(
             L"單按 Shift 切換中英",
-            L"按下並放開 Shift（中間不按其他鍵）切換目前視窗的中英模式；與工作列「解／英」圖示及 Ctrl+Space 同步。預設關閉。",
+            L"按下並放開 Shift（中間不按其他鍵）切換目前視窗的中英模式；與工作列「解／英」圖示及 Ctrl+Space 同步。預設開啟。",
             308,
             s.shift_toggle,
             "ShiftToggle",
@@ -1668,6 +1668,14 @@ mux::UIElement MainWindow::BuildPage2Appearance() {
         MakeCombo(401, L"候選窗方向", {L"橫排", L"直排"}, s.candidate_vertical ? 1 : 0, [&s](int idx) {
             s.candidate_vertical = (idx == 1);
             sj_settings_write_dword("CandidateVertical", s.candidate_vertical ? 1u : 0u);
+        })));
+
+    root.Children().Append(MakeSettingCard(
+        L"候選窗字體大小",
+        L"調整候選字詞列表與預測列的文字及版面大小",
+        MakeCombo(402, L"候選窗字體大小", {L"標準", L"偏大", L"特大"}, s.candidate_size <= 2 ? static_cast<int>(s.candidate_size) : 0, [&s](int idx) {
+            s.candidate_size = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+            sj_settings_write_dword("CandidateSize", s.candidate_size);
         })));
 
     root.Children().Append(MakeSettingCard(

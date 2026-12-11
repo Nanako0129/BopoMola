@@ -9,7 +9,7 @@
 //! three (alpha, tau, delta) cells, one per strength (docs/spec/semantic-rerank.md §4.4), are the ones docs/spec/semantic-rerank.md §4.4
 //! registers for the 會意 SJ-SR-10-31M re-ranker; none of them comes from the `.sjtl` header.
 use crate::lm::{Lm, LmError, Profile};
-use crate::tinylm::{pick_masked, RerankLevel, TinyLm};
+use crate::tinylm::{pick_masked_penalized, RerankLevel, TinyLm};
 use crate::Lexicon;
 use std::collections::HashSet;
 use std::fmt;
@@ -87,6 +87,12 @@ impl ColloquialTable {
     #[cfg(test)]
     pub(crate) fn is_mapped(&self) -> bool {
         self.lm.is_mapped()
+    }
+
+    /// The table's model (`core_size` prints the bytes of its two built tables).
+    #[cfg(test)]
+    pub(crate) fn lm(&self) -> &Lm {
+        &self.lm
     }
 }
 
@@ -261,18 +267,32 @@ pub fn applies(profile: Profile, model: &TinyLm) -> bool {
 /// The index `rerank_colloquial` chooses: `pick` over the fused scores with `cell`, the level's (alpha, tau, delta) (never the `.sjtl`
 /// header's). `ng`, `ll` and `col` are the first candidates of one n-best list, in the n-gram order: ll_eff_i = `fuse`.
 pub fn fused_pick(ng: &[f64], ll: &[f64], col: &[f64], cell: (f64, f64, f64), masked: &[bool], learn: &[f64]) -> usize {
+    fused_pick_penalized(ng, ll, col, cell, masked, learn, &[])
+}
+
+/// Like [`fused_pick`], applying `GAMMA_SPLIT` penalty per broken curated span (`broken`).
+#[allow(clippy::too_many_arguments)]
+pub fn fused_pick_penalized(ng: &[f64], ll: &[f64], col: &[f64], cell: (f64, f64, f64), masked: &[bool], learn: &[f64], broken: &[u16]) -> usize {
     let (alpha, tau, delta) = cell;
-    pick_masked(ng, &fuse(ll, col, alpha), alpha, tau, delta, masked, learn)
+    pick_masked_penalized(ng, &fuse(ll, col, alpha), alpha, tau, delta, masked, learn, broken)
 }
 
 /// `fused_pick` with `cell`, unless a col is not finite (a word the table scores as log10 0, or a NaN): then no colloquial term at all, the plain
 /// `pick` with `plain` (the `.sjtl` header's alpha, tau, delta of the same level), so an infinity or NaN never decides.
 pub fn guarded_pick(ng: &[f64], ll: &[f64], col: &[f64], cell: (f64, f64, f64), plain: (f64, f64, f64), masked: &[bool], learn: &[f64]) -> usize {
+    guarded_pick_penalized(ng, ll, col, cell, plain, masked, learn, &[])
+}
+
+/// Like [`guarded_pick`], applying `GAMMA_SPLIT` penalty per broken curated span (`broken`) in both the fused path and the non-finite `col` fallback.
+#[allow(clippy::too_many_arguments)]
+pub fn guarded_pick_penalized(
+    ng: &[f64], ll: &[f64], col: &[f64], cell: (f64, f64, f64), plain: (f64, f64, f64), masked: &[bool], learn: &[f64], broken: &[u16],
+) -> usize {
     if col.iter().all(|c| c.is_finite()) {
-        return fused_pick(ng, ll, col, cell, masked, learn);
+        return fused_pick_penalized(ng, ll, col, cell, masked, learn, broken);
     }
     let (alpha, tau, delta) = plain;
-    pick_masked(ng, ll, alpha, tau, delta, masked, learn)
+    pick_masked_penalized(ng, ll, alpha, tau, delta, masked, learn, broken)
 }
 
 #[cfg(test)]
@@ -481,5 +501,33 @@ mod tests {
 
         drop(colloq);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fused_and_guarded_pick_penalized_apply_gamma_split_including_non_finite_fallback() {
+        let (ng, col_eq) = ([0.0, -0.1], [0.0, 0.0]);
+        // Fused chat standard (1.4, 2.0, 0.0): ll gain 2.0 -> 2.8 - 0.1 = 2.7 < 3.0 -> rejected; gain 2.5 -> 3.4 >= 3.0 -> accepted.
+        assert_eq!(fused_pick_penalized(&ng, &[0.0, 2.0], &col_eq, STANDARD, &[], &[], &[0, 1]), 0);
+        assert_eq!(fused_pick_penalized(&ng, &[0.0, 2.5], &col_eq, STANDARD, &[], &[], &[0, 1]), 1);
+        // Delta 0.5 on cell: 3.4 - 3.0 = 0.4 < 0.5 -> rejected; 3.5 >= 3.5 -> accepted.
+        assert_eq!(fused_pick_penalized(&ng, &[0.0, 2.5], &col_eq, (1.4, 2.0, 0.5), &[], &[], &[0, 1]), 0);
+        assert_eq!(fused_pick_penalized(&[0.0, 0.0], &[0.0, 2.5], &col_eq, (1.4, 2.0, 0.5), &[], &[], &[0, 1]), 1);
+
+        // Guarded finite path matches fused_pick_penalized.
+        let plain = (1.0, 2.0, 0.5);
+        assert_eq!(guarded_pick_penalized(&ng, &[0.0, 2.0], &col_eq, STANDARD, plain, &[], &[], &[0, 1]), 0);
+        assert_eq!(guarded_pick_penalized(&ng, &[0.0, 2.5], &col_eq, STANDARD, plain, &[], &[], &[0, 1]), 1);
+
+        // Guarded non-finite `col` fallback: uses `plain` (alpha=1.0, delta=0.5) AND still applies GAMMA_SPLIT = 3.0!
+        // Without broken penalty: 1.0 * 3.1 - 0.1 = 3.0 >= 0.5 -> 1. With broken=1: 3.0 - 3.0 = 0.0 < 0.5 -> 0.
+        for bad_col in [&[0.0, f64::NAN], &[f64::NEG_INFINITY, 0.0], &[0.0, f64::INFINITY]] {
+            assert_eq!(guarded_pick_penalized(&ng, &[0.0, 3.1], bad_col, STANDARD, plain, &[], &[], &[0, 0]), 1);
+            assert_eq!(guarded_pick_penalized(&ng, &[0.0, 3.1], bad_col, STANDARD, plain, &[], &[], &[0, 1]), 0);
+            assert_eq!(guarded_pick_penalized(&ng, &[0.0, 3.6], bad_col, STANDARD, plain, &[], &[], &[0, 1]), 1);
+        }
+
+        // manual_mask + SINIT taught(i) preserved in both fused and fallback routes.
+        assert_eq!(guarded_pick_penalized(&[0.0, -3.0, -3.0], &[-2.0, 0.0, 0.0], &[0.0, f64::NAN, 0.0], STANDARD, (1.0, 2.0, 0.0), &[false, true, false], &[0.0, 5.0, 2.5], &[0, 0, 1]), 0);
+        assert_eq!(guarded_pick_penalized(&[0.0, -3.0, -3.0], &[-2.0, 0.0, 0.0], &[0.0, f64::NAN, 0.0], STANDARD, (1.0, 2.0, 0.0), &[false, true, false], &[0.0, 5.0, 4.5], &[0, 0, 1]), 2);
     }
 }

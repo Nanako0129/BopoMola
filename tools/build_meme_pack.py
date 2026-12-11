@@ -85,6 +85,47 @@ CAND = "cand"                       # 醫學、法律手寫清單第四欄：候
 HEAD_FIELDS = ("tree_sha256", "input_sha256", "tool_commit")
 ASCII_ALNUM = re.compile(r"[A-Za-z0-9]")
 NON_HAN = re.compile(r"[^一-鿿]+")
+# The drug agency's licence names (source tfda) are cut on the Han range the core accepts (`learn::is_han`), so names holding a CJK
+# extension character (㗁, 𠯤, 𭺷) keep it instead of being split there (PACK-READING-GAPS §3.1). Other sources keep NON_HAN.
+HAN_WIDE_CLASS = "〇㐀-䶿一-鿿豈-﫿\U00020000-\U0002a6df\U0002a700-\U0002ebef\U00030000-\U0003134f\U0002f800-\U0002fa1f"
+NON_HAN_WIDE = re.compile(f"[^{HAN_WIDE_CLASS}]+")
+HAN_WIDE = re.compile(f"^[{HAN_WIDE_CLASS}]{{2,10}}$")
+TFDA_SPLIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "packs", "medical-tfda-split.tsv")
+SPLIT_PENDING = "待核"
+
+
+@functools.lru_cache(maxsize=None)
+def tfda_split_table(path=TFDA_SPLIT):
+    """The licence names' split writings (a character the data lacks written as two components) and their standard characters
+    (PACK-READING-GAPS §3.6), longest first. Returns ([(拆寫, 正字)], {拆寫 marked 待核}). A missing or malformed file stops the build."""
+    if not os.path.isfile(path):
+        sys.exit(f"{path} is missing: the tfda names' split writings are mapped through it")
+    pairs, pending = [], set()
+    with open(path, encoding="utf-8") as f:
+        for n, l in enumerate(f, 1):
+            l = l.rstrip("\n")
+            if not l.strip() or l.startswith("#"):
+                continue
+            cols = l.split("\t")
+            if len(cols) != 3 or not cols[0].strip() or not cols[1].strip() or not cols[2].strip():
+                sys.exit(f"{path}:{n}: want 拆寫<TAB>正字 or {SPLIT_PENDING}<TAB>依據")
+            if cols[1] == SPLIT_PENDING:
+                pending.add(cols[0])
+            else:
+                pairs.append((cols[0], cols[1]))
+    return sorted(pairs, key=lambda p: -len(p[0])), frozenset(pending)
+
+
+def map_tfda_split(s, table=None):
+    """A tfda string with its split writings replaced by the standard characters, longest first; a string holding a pending split
+    writing is returned whole (no half-replaced name)."""
+    s = unicodedata.normalize("NFKC", s)
+    pairs, pending = table or tfda_split_table()
+    if any(k in s for k in pending):
+        return s
+    for k, v in pairs:
+        s = s.replace(k, v)
+    return s
 
 
 def bsorted(items):
@@ -114,16 +155,27 @@ def read_candidates(paths, domain=False):
                 s, *rest = l.split("\t")
                 src = rest[0].strip() if rest and rest[0].strip() else default
                 st["lines"] += 1
-                if domain and src == "tfda":
-                    s = clean_drug_name(s)
-                s = unicodedata.normalize("NFKC", s)            # 全形英數、康熙部首、相容表意字都先正規化，再判斷與切段
+                s = unicodedata.normalize("NFKC", s)            # 全形英數、康熙部首、相容表意字都先正規化，再做待核檢查、拆寫映射與切段
+                tfda = domain and src == "tfda"
+                if tfda:
+                    t = map_tfda_split(s)
+                    st["tfda_split_mapped"] += t != s
+                    if t != s:                                   # per group, in the order map_tfda_split applies them (medical.json, §3.6)
+                        u = s
+                        for k, v in tfda_split_table()[0]:
+                            if k in u:
+                                st[f"tfda_split:{k}"] += 1
+                                u = u.replace(k, v)
+                    elif any(k in s for k in tfda_split_table()[1]):
+                        st["tfda_split_pending_whole"] += 1
+                    s = clean_drug_name(t)
                 if domain:
                     s = strip_brackets(s)
                 if ASCII_ALNUM.search(s):
                     st["dropped_ascii"] += 1
                     continue
-                for piece in (x for x in NON_HAN.split(s) if x):
-                    if B.HAN.match(piece):
+                for piece in (x for x in (NON_HAN_WIDE if tfda else NON_HAN).split(s) if x):
+                    if (HAN_WIDE if tfda else B.HAN).match(piece):
                         cands[piece].add(src)
                     else:
                         st["dropped_length"] += 1
@@ -524,7 +576,7 @@ LEGAL_CLASSES = {"法規名稱": "法規名稱與簡稱", "簡稱": "法規名�
 NOT_CONTENT = ("一般詞組", "片段", "人名", "機構或網站名", "大陸寫法", "其他")      # 分類檔裡不算詞包內容的類別，只計數
 DOMAIN = {
     "medical": {"seed": 20261207, "decode": ("acg", "it", "meme", "beauty"), "wiki_src": ("naer", "tfda", "wiki"), "taiwan_src": ("naer", "tfda", "manual"), "classes": MEDICAL_CLASSES},
-    "legal": {"seed": 20261208, "decode": ("acg", "it", "meme", "beauty", "medical"), "wiki_src": ("moj", "wiki"), "taiwan_src": ("moj", "manual"), "classes": LEGAL_CLASSES},
+    "legal": {"seed": 20261208, "decode": ("acg", "it", "meme", "beauty", "medical"), "decode_alt": ("acg", "it", "meme", "beauty"), "wiki_src": ("moj", "wiki"), "taiwan_src": ("moj", "manual"), "classes": LEGAL_CLASSES},
 }
 EXAMPLES = {"medical": ("心超", "心測", "體檢", "瘦瘦針", "瘦瘦筆")}       # examples.txt：第一批指定詞，讀音照建置用的
 # docs/spec/lexicon-and-packs.md §10：藥名尾端的劑型詞，由長到短，重複去到不能再去為止
@@ -868,11 +920,12 @@ def boost_pairs(path):
     return {(r[1], r[0]) for r in B.read_tsv(path)} if os.path.exists(path) else set()
 
 
-def domain_decoder(tag, packs_dir=PACKS):
+def domain_decoder(tag, packs_dir=PACKS, names=None):
     """decode(pairs, 設定, 詞包資料夾=None)：出貨 CLI 解碼，開 DOMAIN[tag]["decode"] 的詞包（這些詞包的加分表也跟著進資料夾，CLI 依 `--packs` 讀）；
     詞包資料夾（detect_collisions 寫的臨時資料夾，裡面是 {tag}-add.tsv 與 {tag}-boost.tsv）給了就是「開」那次，`--packs` 多帶 tag。回傳第一名。
+    names：開哪些詞包，預設 DOMAIN[tag]["decode"]；法律詞包的第二組衝突偵測給 DOMAIN["legal"]["decode_alt"]（只開預設詞包）。
     ponytail: `--packs medical|legal` 要評測 CLI 有這兩個位元（PR-0）；沒有時真解碼會被 CLI 拒絕，單元測試用假解碼器。"""
-    names = DOMAIN[tag]["decode"]
+    names = DOMAIN[tag]["decode"] if names is None else names
     # The protect table travels with the pack files (PACK-PROTECT). These decodes run the n-gram only (no --tinylm), so the table changes no first
     # place here: the n-gram's first choice holding a protected word is what the app keeps once the word is protected (the rerank may not replace it).
     suffixes = ("-add.tsv", "-boost.tsv", "-protect.tsv")
@@ -907,7 +960,7 @@ def domain_decoder(tag, packs_dir=PACKS):
 
 
 def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over, hard, packwords, classes, readings=None, collisions_tsv=None, readings_tsv=None,
-                 sc=None, info=None, exclude=frozenset(), pins=frozenset(), boost_skip=frozenset(), cand_words=frozenset(), soft=frozenset(), soft_ex=frozenset()):
+                 sc=None, info=None, exclude=frozenset(), pins=frozenset(), boost_skip=frozenset(), cand_words=frozenset(), soft=frozenset(), soft_ex=frozenset(), decode_alt=None):
     """最後一段（醫學、法律）。x_table：read_x 的列 (詞, 讀音, X, 書面第一名)；classes：{詞: 粗類別}（`<pack>-manual.tsv` 與分類檔）。
     回傳 (檔案, manifest, 未處置的 (a)(b) 衝突, 丟掉的 [(詞, 原因, 對方, 候選數, 對方數)], 讀不出的詞, 被 (c) 規則丟掉的 ldrop)。
     (c) 的例外讀 x 記錄（聊天、主要讀音上被擠下的正是這個讀音比過用量而輸的 X，指定詞擠下自己的 X 一律不算，加分也不拿掉）；加分詞擠下別的既有詞就從加分表拿掉，重跑到沒有為止。
@@ -982,6 +1035,11 @@ def build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, decode, base_over
         dread = {**{w: reading[w] for w in words}, **{w: next(r.split() for r, v in sorted(boost) if v == w) for w in bw}}
         dextra = {w: [r.split() for r, v in sorted(boost) if v == w][1:] for w in bw}
         found = B.detect_collisions(list(words) + bw, dread, rows, ref, lambda pairs, prof, d=None: decode(pairs, prof, with_boost(d)), existing=existing, extra=dextra, pack_file=f"{tag}-add.tsv")
+        if decode_alt is not None:   # legal-pack contract §2: the default mask alone as well; both results are disposed of together
+            alt = B.detect_collisions(list(words) + bw, dread, rows, ref, lambda pairs, prof, d=None: decode_alt(pairs, prof, with_boost(d)), existing=existing, extra=dextra,
+                                      pack_file=f"{tag}-add.tsv")
+            for r, v in alt.items():
+                found.setdefault(r, []).extend(e for e in v if e not in found[r])
         hit, bhit = {}, {}
         for r, v in sorted(found.items()):
             for e in v:
@@ -1126,6 +1184,7 @@ def domain_main(a):
     base_over, hard = lexicon_layers()
     packwords = pack_words(tag=tag)
     dec = domain_decoder(tag)
+    dec_alt = domain_decoder(tag, names=DOMAIN[tag]["decode_alt"]) if "decode_alt" in DOMAIN[tag] else None
     skip = boost_pairs(WORD_BOOST_TSV)
     if tag == "legal":
         skip |= boost_pairs(os.path.join(PACKS, "medical-boost.tsv"))
@@ -1162,7 +1221,7 @@ def domain_main(a):
     cls_file, cls_sha = read_classes(a.classes, classes) if a.classes else sys.exit(f"--pack {tag} needs --classes (字串<TAB>類別) in the final stage")
     cls_all = {**cls_file, **manual}
     info = {}
-    files, manifest, col, dropped, unread, ldrop = build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, dec, base_over, hard, packwords, cls_all, readings=B.make_readings,
+    files, manifest, col, dropped, unread, ldrop = build_domain(tag, cands, call, cdom, wiki, x_table, c2dom, dec, base_over, hard, packwords, cls_all, readings=B.make_readings, decode_alt=dec_alt,
                                                                 collisions_tsv=a.collisions, readings_tsv=a.readings, info=info, exclude=(ex - over - soft_ex) | exp, pins=pins, boost_skip=skip, cand_words=mcands,
                                                                 soft=soft, soft_ex=soft_ex)
     manifest.update(version=IT.sha256_text(files[f"{tag}-add.tsv"])[:8], candidate_files=cfiles, candidate_stats=cst,
@@ -1183,6 +1242,9 @@ def domain_main(a):
         manifest["candidate_words"] = len(mcands)
     if soft_meta:
         manifest["cand_source"] = dict(soft_meta, admitted=sum(w in soft for w in info["order"] if w in info["cands"]))
+    if any(k.startswith("tfda_split") for k in cst):
+        pairs, pending = tfda_split_table()
+        manifest["tfda_split"] = {"sha256": B.sha256_file(TFDA_SPLIT), "pairs": len(pairs), "pending": len(pending)}
     if a.downloads:
         with open(a.downloads, encoding="utf-8") as f:
             manifest["downloads"] = json.load(f)

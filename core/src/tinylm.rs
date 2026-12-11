@@ -17,7 +17,7 @@
 use crate::colloquial::{self, Colloquial};
 use crate::learn::{context_key, is_han, last_chars, SENTINEL};
 use crate::lm::{Lm, Profile, SinitLayer, EPS_SINIT_COARSE, EPS_SINIT_FINE, EPS_SINIT_MID};
-use crate::mmap::{MapError, Mapped};
+use crate::mmap::{MapError, Mapped, StagedMapped};
 use crate::ManualSet;
 use std::collections::HashMap;
 use std::fmt;
@@ -479,14 +479,21 @@ use blas_single::with_blas_single_threaded;
 /// The vector kernels only change how many elements one instruction handles, never the order of the operations on one element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kernel {
+    // Where the NEON kernel is compiled nothing outside the tests constructs this one (it stays the reference they compare with).
+    #[cfg_attr(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")), allow(dead_code))]
     Scalar,
     #[cfg(target_arch = "x86_64")]
     Avx2,
     #[cfg(target_arch = "x86_64")]
     Avx512,
+    /// LINUX-VEC-1: aarch64 with NEON in the build's target features, except Windows (no test of this crate runs on aarch64 Windows, so
+    /// it stays on the scalar kernel). The condition is the compiler's: a build without NEON does not have this variant.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+    Neon,
 }
 
-/// The kernel this CPU runs: decided by the standard library's runtime detection (cached there), never by the caller or the environment.
+/// The kernel this CPU runs, never chosen by the caller or the environment. x86-64: the standard library's runtime detection (cached
+/// there). aarch64 (not Windows): NEON whenever the build has it, which is a property of the target and needs no detection.
 fn selected_kernel() -> Kernel {
     #[cfg(target_arch = "x86_64")]
     {
@@ -497,7 +504,14 @@ fn selected_kernel() -> Kernel {
             return Kernel::Avx2;
         }
     }
-    Kernel::Scalar
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+    {
+        Kernel::Neon
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows"))))]
+    {
+        Kernel::Scalar
+    }
 }
 
 /// The length precondition of every matrix product here, checked in release too: the Accelerate call and the vector kernels' loads
@@ -633,7 +647,8 @@ fn gemm_q8(kernel: Kernel, a: &[f32], bq: &[u8], b_scale: &[f32], c: &mut [f32],
 }
 
 /// Runs one kernel; false (and nothing computed) when this CPU does not have it. The one place the vector kernels are called from: it
-/// checks the lengths and the CPU feature itself, so no caller can run a vector kernel on a CPU without it.
+/// checks the lengths and, for the x86-64 kernels, the CPU feature itself, so no caller can run a vector kernel on a CPU without it
+/// (the NEON kernel is compiled only where NEON is part of the build).
 fn gemm_kernel(kernel: Kernel, a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (usize, usize, usize), trans_b: bool) -> bool {
     check_gemm(a, b, c, (m, k, n));
     match kernel {
@@ -654,12 +669,17 @@ fn gemm_kernel(kernel: Kernel, a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (
             // SAFETY: the CPU has AVX-512F (checked on the line above).
             unsafe { x86::gemm_avx512(a, b, c, (m, k, n), trans_b) }
         }
+        // SAFETY: the variant exists only in a build with NEON among its target features (the `cfg`), so every CPU this build may run
+        // on has it; no detection is needed.
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+        Kernel::Neon => unsafe { neon::gemm_neon(a, b, c, (m, k, n), trans_b) },
     }
     true
 }
 
-/// The reference kernel: plain Rust, the definition the vector kernels are compared with bit for bit, and what every target other than
-/// x86-64 (and an x86-64 CPU without AVX2) runs. The compiler vectorizes it with the target's baseline (SSE2, NEON).
+/// The reference kernel: plain Rust, the definition the vector kernels are compared with bit for bit, and what runs where no vector
+/// kernel does: an x86-64 CPU without AVX2, aarch64 Windows, 32-bit x86, an aarch64 build without NEON. The compiler vectorizes it with
+/// the target's baseline (SSE2, NEON).
 mod scalar {
     /// dot(x, y): 16 partial sums over the whole blocks of 16 (element q goes to sum q mod 16), merged 16 -> 8 -> 4 -> 2 -> 1 by adding
     /// sum l + half to sum l, then the tail (fewer than 16 elements) summed in order and added last.
@@ -911,6 +931,135 @@ mod x86 {
                 let p1 = (p0 + BLOCK).min(k);
                 for i in 0..m {
                     row_avx512(&a[i * k + p0..i * k + p1], &b[p0 * n..p1 * n], &mut c[i * n..][..n], n);
+                }
+            }
+        }
+    }
+}
+
+/// LINUX-VEC-1: the NEON kernel, the `x86` module's structure with 4-element vectors. Every element sees the operations of the scalar
+/// kernel in the same order: multiply and add are separate instructions (`vmulq_f32`, `vaddq_f32`; never `vfmaq_f32` or `vmlaq_f32`),
+/// the 16 partial sums of the dot product are four vectors merged 16 -> 8 -> 4 -> 2 -> 1 by adding sum l + half to sum l (never a
+/// reduction across lanes: `vaddvq_f32` and `vpaddq_f32` add neighbours first, a different order), and FPCR is not touched.
+/// Each function is a safe `#[target_feature(enable = "neon")]` function, as in the `x86` module (the compiler requires the attribute
+/// for the intrinsics even when NEON is in the build's target features; the module itself exists only where it is, so the attribute
+/// adds nothing to what the build already assumes). Inside the module `unsafe` is only `ld` and `st`, one load and one store of exactly
+/// `[f32; 4]`; the blocks come from `as_chunks`, so no load or store can leave its slice, and no instruction that reads or writes more
+/// than one register (`vld1q_f32_x2`, `vld2q_f32`, ...) is used. Tails are scalar.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+mod neon {
+    use std::arch::aarch64::*;
+
+    /// Rows of b per tile of the transposed product, as the `x86` module.
+    const TILE: usize = 32;
+    /// Rows of b per block of the product that is not transposed, as the `x86` module (and `gemm_q8` restores 4 rows at a time).
+    const BLOCK: usize = 4;
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn ld(x: &[f32; 4]) -> float32x4_t {
+        // SAFETY: x is exactly 4 f32; `vld1q_f32` reads 4 f32 and needs no alignment.
+        unsafe { vld1q_f32(x.as_ptr()) }
+    }
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn st(x: &mut [f32; 4], v: float32x4_t) {
+        // SAFETY: x is exactly 4 f32; `vst1q_f32` writes 4 f32 and needs no alignment.
+        unsafe { vst1q_f32(x.as_mut_ptr(), v) }
+    }
+
+    #[inline]
+    fn tail(xr: &[f32], yr: &[f32]) -> f32 {
+        let mut t = 0f32;
+        for (p, q) in xr.iter().zip(yr) {
+            t += p * q;
+        }
+        t
+    }
+
+    /// `scalar::dot`: s0 holds sums 0..4, s1 sums 4..8, s2 sums 8..12, s3 sums 12..16.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn dot_neon(x: &[f32], y: &[f32]) -> f32 {
+        let z = vdupq_n_f32(0.0);
+        let (mut s0, mut s1, mut s2, mut s3) = (z, z, z, z);
+        let ((xc, xr), (yc, yr)) = (x.as_chunks::<16>(), y.as_chunks::<16>());
+        for (cx, cy) in xc.iter().zip(yc) {
+            let ((x4, _), (y4, _)) = (cx.as_chunks::<4>(), cy.as_chunks::<4>());
+            s0 = vaddq_f32(s0, vmulq_f32(ld(&x4[0]), ld(&y4[0])));
+            s1 = vaddq_f32(s1, vmulq_f32(ld(&x4[1]), ld(&y4[1])));
+            s2 = vaddq_f32(s2, vmulq_f32(ld(&x4[2]), ld(&y4[2])));
+            s3 = vaddq_f32(s3, vmulq_f32(ld(&x4[3]), ld(&y4[3])));
+        }
+        let (t0, t1) = (vaddq_f32(s0, s2), vaddq_f32(s1, s3)); // s[l] += s[l + 8]
+        let u = vaddq_f32(t0, t1); // s[l] += s[l + 4]
+        let w = vadd_f32(vget_low_f32(u), vget_high_f32(u)); // s[l] += s[l + 2]
+        (vget_lane_f32::<0>(w) + vget_lane_f32::<1>(w)) + tail(xr, yr) // s[0] += s[1], then the tail
+    }
+
+    /// One row of the product that is not transposed: ci[j] takes ai[p] * b[p][j] for p in order, as the scalar kernel does; the
+    /// rows of b are read front to back, four at a time.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn row_neon(ai: &[f32], b: &[f32], ci: &mut [f32], n: usize) {
+        let (cv, ct) = ci.as_chunks_mut::<4>();
+        let whole = cv.len() * 4;
+        let mut p = 0;
+        // four rows of b per pass over the row of c: each element still takes its products one at a time, p in order
+        while p + 4 <= ai.len() {
+            let (a0, a1, a2, a3) = (vdupq_n_f32(ai[p]), vdupq_n_f32(ai[p + 1]), vdupq_n_f32(ai[p + 2]), vdupq_n_f32(ai[p + 3]));
+            let (b0, b1, b2, b3) = (&b[p * n..][..n], &b[(p + 1) * n..][..n], &b[(p + 2) * n..][..n], &b[(p + 3) * n..][..n]);
+            let rows = b0.as_chunks::<4>().0.iter().zip(b1.as_chunks::<4>().0).zip(b2.as_chunks::<4>().0.iter().zip(b3.as_chunks::<4>().0));
+            for (cc, ((x0, x1), (x2, x3))) in cv.iter_mut().zip(rows) {
+                let mut acc = ld(cc);
+                acc = vaddq_f32(acc, vmulq_f32(a0, ld(x0)));
+                acc = vaddq_f32(acc, vmulq_f32(a1, ld(x1)));
+                acc = vaddq_f32(acc, vmulq_f32(a2, ld(x2)));
+                acc = vaddq_f32(acc, vmulq_f32(a3, ld(x3)));
+                st(cc, acc);
+            }
+            for (q, cj) in ct.iter_mut().enumerate() {
+                let j = whole + q;
+                *cj += ai[p] * b0[j];
+                *cj += ai[p + 1] * b1[j];
+                *cj += ai[p + 2] * b2[j];
+                *cj += ai[p + 3] * b3[j];
+            }
+            p += 4;
+        }
+        while p < ai.len() {
+            let (av, va, brow) = (ai[p], vdupq_n_f32(ai[p]), &b[p * n..][..n]);
+            for (cc, x) in cv.iter_mut().zip(brow.as_chunks::<4>().0) {
+                st(cc, vaddq_f32(ld(cc), vmulq_f32(va, ld(x))));
+            }
+            for (cj, bj) in ct.iter_mut().zip(&brow[whole..]) {
+                *cj += av * bj;
+            }
+            p += 1;
+        }
+    }
+
+    /// The caller has checked the lengths (`check_gemm`); NEON is in the build (the module's `cfg`).
+    #[target_feature(enable = "neon")]
+    pub(super) fn gemm_neon(a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (usize, usize, usize), trans_b: bool) {
+        if trans_b {
+            // tiles of rows of b stay in the cache while every row of a passes over them; each c[i][j] is one independent dot product
+            for j0 in (0..n).step_by(TILE) {
+                let j1 = (j0 + TILE).min(n);
+                for i in 0..m {
+                    let ai = &a[i * k..][..k];
+                    for (j, cj) in (j0..j1).zip(&mut c[i * n + j0..i * n + j1]) {
+                        *cj += dot_neon(ai, &b[j * k..][..k]);
+                    }
+                }
+            }
+        } else {
+            // blocks of BLOCK rows of b stay in the cache while every row of c takes them; an element still gets its products with p in order
+            for p0 in (0..k).step_by(BLOCK) {
+                let p1 = (p0 + BLOCK).min(k);
+                for i in 0..m {
+                    row_neon(&a[i * k + p0..i * k + p1], &b[p0 * n..p1 * n], &mut c[i * n..][..n], n);
                 }
             }
         }
@@ -1269,7 +1418,32 @@ fn exp_into(be: Backend, x: &[f32], y: &mut [f32]) {
     }
 }
 
-/// Where the `.sjtl` bytes live (docs/spec/semantic-rerank.md §2.2): the read-only mapping `load` and `load_paired` make, or a copy (`parse`). The
+/// Staged `.sjtl` bytes before `seal()`: a `StagedMapped` read-only mapping (`load`/`load_paired`) or owned memory (`parse`).
+enum StagedSjtl {
+    Map(StagedMapped),
+    Mem(Vec<u8>),
+}
+
+impl StagedSjtl {
+    fn seal(self) -> SjtlBytes {
+        match self {
+            StagedSjtl::Map(m) => SjtlBytes::Map(m.seal()),
+            StagedSjtl::Mem(v) => SjtlBytes::Mem(v),
+        }
+    }
+}
+
+impl std::ops::Deref for StagedSjtl {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            StagedSjtl::Map(m) => m,
+            StagedSjtl::Mem(v) => v,
+        }
+    }
+}
+
+/// Where the `.sjtl` bytes live (docs/spec/semantic-rerank.md §2.2): the sealed read-only mapping `load` and `load_paired` make, or a copy (`parse`). The
 /// int8 matrices are read from here for as long as the model lives.
 enum SjtlBytes {
     Map(Mapped),
@@ -1451,12 +1625,12 @@ impl Cursor<'_> {
     }
 }
 
-/// docs/spec/semantic-rerank.md §2.2: maps a regular file of at most `MAX_FILE` bytes read-only (`Mapped::open_bounded`: one open, the checks on that
-/// handle, no `O_NOFOLLOW`). `Io`: unopenable, not a regular file, or the mapping failed; `Format`: empty or over the cap.
-fn map_bounded(path: &Path) -> Result<Mapped, TinyLmError> {
+/// docs/spec/semantic-rerank.md §2.2: maps a regular file of at most `MAX_FILE` bytes read-only for staging (`StagedMapped::open_bounded`:
+/// one open, the checks on that handle, no `O_NOFOLLOW`). `Io`: unopenable, not a regular file, or the mapping failed; `Format`: empty or over the cap.
+fn map_bounded(path: &Path) -> Result<StagedMapped, TinyLmError> {
     // SAFETY: the model files are never rewritten in place while loaded: every install path replaces them by rename or with the host stopped
     // (docs/spec/models.md §2.2); the mapping lives as long as the model.
-    unsafe { Mapped::open_bounded(path, Some(MAX_FILE)) }.map_err(|e| match e {
+    unsafe { StagedMapped::open_bounded(path, Some(MAX_FILE)) }.map_err(|e| match e {
         MapError::Io => TinyLmError::Io,
         MapError::Empty | MapError::TooLarge => TinyLmError::Format,
     })
@@ -1493,20 +1667,26 @@ fn sjtl_len(header: usize, n_chars: usize, n_layer: usize, d: usize, ctx: usize,
 }
 
 impl TinyLm {
-    /// Maps only a regular file of at most `MAX_FILE` bytes (`map_bounded`) and parses that mapping in place; the model keeps it.
+    /// Maps only a regular file of at most `MAX_FILE` bytes (`map_bounded`), parses and checks that staged mapping in place,
+    /// optionally computes `file_sha`, and seals the mapping before returning.
+    fn load_staged(path: &Path, hash_file: bool) -> Result<TinyLm, TinyLmError> {
+        TinyLm::parse_staged_with_backend(StagedSjtl::Map(map_bounded(path)?), hash_file, default_logits_backend())
+    }
+
+    /// Maps only a regular file of at most `MAX_FILE` bytes (`map_bounded`), parses that mapping in place, and seals it; the model keeps it.
     pub fn load(path: &Path) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed(SjtlBytes::Map(map_bounded(path)?))
+        TinyLm::load_staged(path, false)
     }
 
     /// The one loader of the engine and the evaluation CLI (S7c-2a): `load`'s checks, then the pairing with `lm` — the n-gram
     /// model hash the file records must be `lm`'s, and the Kneser-Ney side file hash it records (docs/spec/models.md §3.5, §8.1: none for
     /// versions 1 to 3 and for an all-zero version 4 field) must be the one `lm` has loaded, all 32 bytes, or none when `lm` has none ("loaded" is about the file beside the model, not whether the formal profile scores with it).
-    /// A pairing check only, not an integrity check of the `.sjtl`. `file_sha256` is the hash of exactly the bytes parsed: the one mapping `load`
-    /// made (one open, so the file hashed is the file parsed), hashed in place 64 bytes at a time with no copy of the file. Measured: release build,
-    /// the real tinylm.sjtl (14,638,352 bytes), 7 runs: the core's software SHA-256 takes 35 to 52 ms (median about 37 ms), `parse` 5 to 9 ms.
+    /// A pairing check only, not an integrity check of the `.sjtl`. `file_sha256` is the hash of exactly the bytes parsed: computed on the staged
+    /// mapping strictly before `seal()` (one open, so the file hashed is the file parsed, hashed in place 64 bytes at a time with no copy and
+    /// zero post-seal re-fault). Measured: release build, the real tinylm.sjtl (14,638,352 bytes), 7 runs: the core's software SHA-256 takes
+    /// 35 to 52 ms (median about 37 ms), `parse` 5 to 9 ms.
     pub fn load_paired(path: &Path, lm: &Lm) -> Result<TinyLm, TinyLmError> {
-        let mut model = TinyLm::load(path)?;
-        model.file_sha = crate::eval::sha256_hex(&model.raw);
+        let model = TinyLm::load_staged(path, true)?;
         if model.ngram_sha256() != lm.sha256() {
             return Err(TinyLmError::OtherNgram);
         }
@@ -1521,36 +1701,33 @@ impl TinyLm {
     /// Every check of the format; a bad file is an error, never a partial model. The model keeps a copy of `bytes` (its int8 matrices are read
     /// from there); `load` maps the file instead.
     pub fn parse(bytes: &[u8]) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed(SjtlBytes::Mem(bytes.to_vec()))
-    }
-
-    fn parse_backed(raw: SjtlBytes) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed_with_backend(raw, default_logits_backend())
+        TinyLm::parse_staged_with_backend(StagedSjtl::Mem(bytes.to_vec()), false, default_logits_backend())
     }
 
     #[cfg(all(test, target_vendor = "apple"))]
     fn parse_with_route_a(bytes: &[u8]) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed_with_backend(SjtlBytes::Mem(bytes.to_vec()), LogitsBackend::RouteA)
+        TinyLm::parse_staged_with_backend(StagedSjtl::Mem(bytes.to_vec()), false, LogitsBackend::RouteA)
     }
 
     #[cfg(all(test, target_vendor = "apple"))]
     fn load_with_route_a(path: &Path) -> Result<TinyLm, TinyLmError> {
-        TinyLm::parse_backed_with_backend(SjtlBytes::Map(map_bounded(path)?), LogitsBackend::RouteA)
+        TinyLm::parse_staged_with_backend(StagedSjtl::Map(map_bounded(path)?), false, LogitsBackend::RouteA)
     }
 
     #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
     fn parse_with_sme(bytes: &[u8]) -> Result<TinyLm, TinyLmError> {
         assert!(tinylm_sme::sme_available(), "parse_with_sme requires SME hardware");
-        TinyLm::parse_backed_with_backend(SjtlBytes::Mem(bytes.to_vec()), LogitsBackend::Sme)
+        TinyLm::parse_staged_with_backend(StagedSjtl::Mem(bytes.to_vec()), false, LogitsBackend::Sme)
     }
 
     #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
     fn load_with_sme(path: &Path) -> Result<TinyLm, TinyLmError> {
         assert!(tinylm_sme::sme_available(), "load_with_sme requires SME hardware");
-        TinyLm::parse_backed_with_backend(SjtlBytes::Map(map_bounded(path)?), LogitsBackend::Sme)
+        TinyLm::parse_staged_with_backend(StagedSjtl::Map(map_bounded(path)?), false, LogitsBackend::Sme)
     }
 
-    fn parse_backed_with_backend(raw: SjtlBytes, logits_backend: LogitsBackend) -> Result<TinyLm, TinyLmError> {
+    fn parse_staged_with_backend(raw: StagedSjtl, hash_file: bool, logits_backend: LogitsBackend) -> Result<TinyLm, TinyLmError> {
+        let (n_head, d, ctx, chat, formal, levels, ng_sha, file_sha, kn_sha, left_len, boundary_k, ids, v, emb, pos, lnf_w, lnf_b, layers) = {
         let bytes: &[u8] = &raw;
         let bad = TinyLmError::Format;
         if bytes.len() < 12 {
@@ -1658,6 +1835,9 @@ impl TinyLm {
             return Err(bad);
         }
         let ng_sha = bytes[68..100].try_into().unwrap();
+        let file_sha = if hash_file { crate::eval::sha256_hex(bytes) } else { String::new() };
+        (n_head, d, ctx, chat, formal, levels, ng_sha, file_sha, kn_sha, left_len, boundary_k, ids, v, emb, pos, lnf_w, lnf_b, layers)
+        };
         Ok(TinyLm {
             n_head,
             d,
@@ -1666,7 +1846,7 @@ impl TinyLm {
             formal,
             levels,
             ng_sha,
-            file_sha: String::new(),
+            file_sha,
             kn_sha,
             left_len,
             boundary_k,
@@ -1686,8 +1866,14 @@ impl TinyLm {
             logits_route_a: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
             inject_sme_error: std::sync::atomic::AtomicU8::new(0),
-            raw,
+            raw: raw.seal(),
         })
+    }
+
+    /// Raw mapped/memory bytes for OS-level residency tests.
+    #[cfg(test)]
+    pub(crate) fn raw_bytes(&self) -> &[u8] {
+        &self.raw
     }
 
     /// Which logits matrix-multiply backend this model uses (ITEM-E §3.7 F8; immutable after load).
@@ -1801,19 +1987,35 @@ impl TinyLm {
     pub fn rerank(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, true)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true)
+    }
+
+    /// Like [`TinyLm::rerank`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rerank_with_broken(
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true)
     }
 
     /// Like [`TinyLm::rerank`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
     pub fn rerank_with_ll(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, false)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false)
+    }
+
+    /// Like [`TinyLm::rerank_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rerank_with_ll_broken(
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_inner(
-        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, skip_confident: bool,
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         // The header's check, for every caller: a NaN alpha or a negative delta from outside the file must not reach `pick`.
         if !valid_params(params) {
@@ -1832,7 +2034,7 @@ impl TinyLm {
         }
         let Some(ll) = self.rerank_ll(&cands[..n], key)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
-        Ok((pick_masked(&ng[..n], &ll, alpha, tau, delta, masked, &term), Some(ll)))
+        Ok((pick_masked_penalized(&ng[..n], &ll, alpha, tau, delta, masked, &term, broken), Some(ll)))
     }
 
     /// What `rerank` and `rerank_colloquial` share: the LLs of the (already cut to `TOPK`) candidates under the key (`key_for`; for versions
@@ -2119,7 +2321,16 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, true)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], true)
+    }
+
+    /// Like [`TinyLm::rerank_colloquial`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rerank_colloquial_with_broken(
+        &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
+        masked: &[bool], learn: &Learning, broken: &[u16],
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true)
     }
 
     /// Like [`TinyLm::rerank_colloquial`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
@@ -2128,13 +2339,22 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, false)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], false)
+    }
+
+    /// Like [`TinyLm::rerank_colloquial_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rerank_colloquial_with_ll_broken(
+        &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
+        masked: &[bool], learn: &Learning, broken: &[u16],
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_colloquial_inner(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
-        masked: &[bool], learn: &Learning, skip_confident: bool,
+        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         let n = cands.len().min(ng.len()).min(words.len()).min(TOPK);
         if n < 2 {
@@ -2152,7 +2372,7 @@ impl TinyLm {
         }
         let Some(ll) = self.rerank_ll(&cands[..n], key)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
-        Ok((colloquial::guarded_pick(&ng[..n], &ll, &col, cell, plain, masked, &term), Some(ll)))
+        Ok((colloquial::guarded_pick_penalized(&ng[..n], &ll, &col, cell, plain, masked, &term, broken), Some(ll)))
     }
 
     /// LL of each (k, c): the sum over the characters of c of log10 P(c_i | [BOS] + k + c_<i), as `tinylm.ll_many`
@@ -2643,7 +2863,61 @@ impl Learning {
 /// `learn[i] > learn[0]`, only such candidates may replace the first (a taught choice would otherwise be out of reach exactly where the n-gram
 /// is sure), and by `delta` like any other; the others are out. Without a learned candidate nothing changes, and with `learn` all 0 every result is the
 /// one `pick` always gave.
+/// Soft margin (in `log10` units) subtracted per curated multi-character span from the rerank anchor
+/// (`words[0]`) that a candidate splits (`broken_curated_counts`).
+pub const GAMMA_SPLIT: f64 = 3.0;
+
+/// For each candidate path in `words` (with `words[0]` as the rerank anchor), count how many
+/// curated multi-character word spans `[a, b)` (`b - a >= 2` Unicode scalar values, `is_curated(w)`)
+/// from `words[0]` are NOT contained inside any single word span `[c, d)` (`c <= a && d >= b`) of
+/// candidate `i`. `out[0]` is always `0`.
+pub fn broken_curated_counts<W: AsRef<str>, P: AsRef<[W]>>(words: &[P], mut is_curated: impl FnMut(&str) -> bool) -> Vec<u16> {
+    if words.len() < 2 {
+        return vec![0; words.len()];
+    }
+    let mut cur_spans: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0usize;
+    for w in words[0].as_ref() {
+        let ws = w.as_ref();
+        let len = ws.chars().count();
+        if len >= 2 && is_curated(ws) {
+            cur_spans.push((pos, pos + len));
+        }
+        pos += len;
+    }
+    if cur_spans.is_empty() {
+        return vec![0; words.len()];
+    }
+    let mut out = vec![0u16; words.len()];
+    let mut cand_spans: Vec<(usize, usize)> = Vec::new();
+    for (i, path) in words.iter().enumerate().skip(1) {
+        cand_spans.clear();
+        let mut cpos = 0usize;
+        for w in path.as_ref() {
+            let len = w.as_ref().chars().count();
+            cand_spans.push((cpos, cpos + len));
+            cpos += len;
+        }
+        let mut broken = 0u16;
+        for &(a, b) in &cur_spans {
+            if !cand_spans.iter().any(|&(c, d)| c <= a && d >= b) {
+                broken = broken.saturating_add(1);
+            }
+        }
+        out[i] = broken;
+    }
+    out
+}
+
 pub fn pick_masked(ng: &[f64], ll: &[f64], alpha: f64, tau: f64, delta: f64, masked: &[bool], learn: &[f64]) -> usize {
+    pick_masked_penalized(ng, ll, alpha, tau, delta, masked, learn, &[])
+}
+
+/// Like [`pick_masked`], subtracting `GAMMA_SPLIT * broken[i]` from each non-anchor candidate `i >= 1`
+/// (`broken.get(i).copied().unwrap_or(0)`). `s0`, `sure`, `taught(i)`, `usable(i)`, and `best_s - s0 >= delta`
+/// are unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn pick_masked_penalized(ng: &[f64], ll: &[f64], alpha: f64, tau: f64, delta: f64, masked: &[bool], learn: &[f64], broken: &[u16]) -> usize {
     if ng.len() < 2 {
         return 0;
     }
@@ -2660,7 +2934,8 @@ pub fn pick_masked(ng: &[f64], ll: &[f64], alpha: f64, tau: f64, delta: f64, mas
         if !usable(i) || (sure && !taught(i)) {
             continue;
         }
-        let s = ng[i] + alpha * ll[i] + (l(i) - l(0));
+        let bc = broken.get(i).copied().unwrap_or(0) as f64;
+        let s = ng[i] + alpha * ll[i] + (l(i) - l(0)) - GAMMA_SPLIT * bc;
         if s > best_s {
             (best, best_s) = (i, s);
         }
@@ -3123,6 +3398,8 @@ mod tests {
         let mut v = vec![(Kernel::Scalar, "scalar")];
         #[cfg(target_arch = "x86_64")]
         v.extend([(Kernel::Avx2, "avx2"), (Kernel::Avx512, "avx512f")]);
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+        v.push((Kernel::Neon, "neon"));
         v
     }
 
@@ -3184,7 +3461,8 @@ mod tests {
     /// also the old portable product bit for bit. Prints which kernels ran.
     #[test]
     fn kernels_agree_bit_for_bit() {
-        let sizes = [0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 384, 1536];
+        // 2 to 6, 12 and 20: every remainder modulo 4 (the NEON width) and the tails of 4 and 12 modulo 16 (the dot product's block)
+        let sizes = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 17, 20, 31, 32, 33, 384, 1536];
         let mut st = 7u64;
         let mut ran = vec![0usize; kernels().len()];
         let mut case = 0usize;
@@ -3239,6 +3517,9 @@ mod tests {
             }
         }
         println!("selected {:?}", selected_kernel());
+        // LINUX-VEC-1: where the NEON kernel is compiled it is the one that runs, with no detection in between
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(target_os = "windows")))]
+        assert_eq!(selected_kernel(), Kernel::Neon);
         assert!(kernels().into_iter().zip(&ran).any(|((kn, _), r)| kn == selected_kernel() && *r > 0), "the selected kernel ran");
     }
 
@@ -5965,5 +6246,65 @@ mod tests {
         } else {
             println!("SKIPPED: no SME");
         }
+    }
+
+    #[test]
+    fn broken_curated_counts_handles_spans_merges_splits_and_unicode() {
+        let curated = |w: &str| matches!(w, "台北" | "醫學" | "中心" | "我" | "𠀀𠀁" | "𠀀");
+        assert_eq!(broken_curated_counts::<&str, &[&str]>(&[], curated), Vec::<u16>::new());
+        assert_eq!(broken_curated_counts(&[vec!["台北"]], curated), vec![0]);
+
+        // Single-char curated word ("我", "𠀀") is ignored even if curated.
+        assert_eq!(broken_curated_counts(&[vec!["我", "𠀀"], vec!["我𠀀"]], curated), vec![0, 0]);
+
+        // Anchor has "台北" [0, 2) and "中心" [2, 4).
+        // Cand 1: same-span homophone replacement -> 0.
+        // Cand 2: superset merge -> 0.
+        // Cand 3: 2-way split of "台北" -> 1.
+        // Cand 4: 2-way split of both -> 2.
+        // Cand 5: misaligned overlapping split ("台" [0,1), "北中" [1,3), "心" [3,4)) -> breaks both -> 2.
+        let paths = vec![
+            vec!["台北", "中心"],
+            vec!["臺北", "忠信"],
+            vec!["台北中心"],
+            vec!["台", "北", "中心"],
+            vec!["台", "北", "中", "心"],
+            vec!["台", "北中", "心"],
+        ];
+        assert_eq!(broken_curated_counts(&paths, curated), vec![0, 0, 0, 1, 2, 2]);
+
+        // 3-way split & Unicode astral scalar value count (4-byte chars).
+        let curated3 = |w: &str| matches!(w, "台大醫" | "𠀀𠀁");
+        let u_paths = vec![
+            vec!["台大醫", "𠀀𠀁"],
+            vec!["台", "大", "醫", "𠀀𠀁"],
+            vec!["台大醫", "𠀀", "𠀁"],
+            vec!["台", "大", "醫", "𠀀", "𠀁"],
+        ];
+        assert_eq!(broken_curated_counts(&u_paths, curated3), vec![0, 1, 1, 2]);
+    }
+
+    #[test]
+    fn pick_masked_penalized_enforces_gamma_split_and_preserves_masks_and_sinit() {
+        // Gain 1.4 * 2.0 - 0.1 = 2.7 < GAMMA_SPLIT (3.0) -> rejected.
+        assert_eq!(pick_masked_penalized(&[0.0, -0.1], &[0.0, 2.0], 1.4, 2.0, 0.0, &[], &[], &[0, 1]), 0);
+        // Gain 1.4 * 2.5 - 0.1 = 3.4 >= GAMMA_SPLIT (3.0) with delta 0.0 -> accepted.
+        assert_eq!(pick_masked_penalized(&[0.0, -0.1], &[0.0, 2.5], 1.4, 2.0, 0.0, &[], &[], &[0, 1]), 1);
+        // With delta 0.5: 3.4 - 3.0 = 0.4 < 0.5 -> rejected; gain 3.5 >= 3.0 + 0.5 -> accepted.
+        assert_eq!(pick_masked_penalized(&[0.0, -0.1], &[0.0, 2.5], 1.4, 2.0, 0.5, &[], &[], &[0, 1]), 0);
+        assert_eq!(pick_masked_penalized(&[0.0, -0.0], &[0.0, 2.5], 1.4, 2.0, 0.5, &[], &[], &[0, 1]), 1);
+        // Multiple broken spans stack linearly (2 * 3.0 = 6.0).
+        assert_eq!(pick_masked_penalized(&[0.0, -0.1], &[0.0, 4.0], 1.4, 2.0, 0.0, &[], &[], &[0, 2]), 0);
+
+        // manual_mask still blocks masked candidates even when unpenalized; unmasked candidate still faces GAMMA_SPLIT.
+        let ng = [0.0, -0.1, -0.1];
+        let ll = [0.0, 3.0, 2.0];
+        assert_eq!(pick_masked_penalized(&ng, &ll, 1.4, 2.0, 0.0, &[false, true, false], &[], &[0, 0, 1]), 0);
+        assert_eq!(pick_masked_penalized(&ng, &[0.0, 3.0, 2.5], 1.4, 2.0, 0.0, &[false, true, false], &[], &[0, 0, 1]), 2);
+
+        // SINIT taught(i) gate: ng[0] - ng[1] >= tau (sure), candidate 1 is taught (learn[1] > learn[0]).
+        // SINIT opens the gate, but GAMMA_SPLIT = 3.0 still applies to candidate 1's score.
+        assert_eq!(pick_masked_penalized(&[0.0, -3.0], &[-2.0, 0.0], 1.0, 2.0, 0.0, &[], &[0.0, 2.5], &[0, 1]), 0);
+        assert_eq!(pick_masked_penalized(&[0.0, -3.0], &[-2.0, 0.0], 1.0, 2.0, 0.0, &[], &[0.0, 4.5], &[0, 1]), 1);
     }
 }

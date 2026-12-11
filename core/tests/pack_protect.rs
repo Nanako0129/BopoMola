@@ -123,13 +123,13 @@ fn shipping(e: &mut Engine, profile: Profile) {
     e.set_prediction(false).unwrap();
 }
 
-/// (the n-gram's first path, what is shown once the small model's job is applied) for ㄧˋ ㄙ ㄉㄜˊ typed from an empty composition, rerank on.
-fn typed(e: &mut Engine) -> (String, String) {
+/// (the n-gram's first path, what is shown once the small model's job is applied) for `syls` typed from an empty composition, rerank on.
+fn typed_syls(e: &mut Engine, syls: &[&str]) -> (String, String) {
     e.reset(ResetMode::Discard);
     e.set_rerank(true).unwrap();
     let layout = Layout::Standard;
     let mut out = None;
-    for syl in SYL {
+    for &syl in syls {
         for c in syl.chars() {
             let k = match layout.key_of_tone(c) {
                 Some(tk) => Key::ch(tk, 0),
@@ -149,21 +149,32 @@ fn typed(e: &mut Engine) -> (String, String) {
     (ngram, shown)
 }
 
-/// The engine, both profiles, standard strength (measured 2026-12-07 with the CLI on b310201f's models, shipping flags plus the medical pack): the
-/// n-gram puts the pack word 益斯得 first and the small model prefers 意思得 (the premise, no table); with the medical table loaded the shown word stays
-/// 益斯得. `new_shared` reads the table of its own mask: shared from an engine without the medical bit and built with it, it protects; shared from the
-/// protecting engine and built without the medical bit, the word is not there at all.
+/// A synthetic 2-char medical pack word competing against a same-span 2-char base word (`新鈔`, so `broken_curated == 0`
+/// and `GAMMA_SPLIT` does not penalize the replacement — isolating `<pack>-protect.tsv` hard `manual_mask`).
+const HOMOPHONE_ROW: &str = "ㄅㄧㄢˋ-ㄌㄧˋ-ㄉㄧㄢˋ\t弁利電\t-1.8\tmedical\n";
+const HOMOPHONE_PROTECT: &str = "# fixture\n弁利電\tㄅㄧㄢˋ ㄌㄧˋ ㄉㄧㄢˋ\tpin\n";
+const HOMOPHONE_SYL: [&str; 3] = ["ㄅㄧㄢˋ", "ㄌㄧˋ", "ㄉㄧㄢˋ"];
+
+/// The engine, both profiles, standard strength (shipping flags plus the medical pack): the n-gram puts the pack word
+/// 弁利電 first and the small model prefers the same-span homophone 便利店 (the premise, no protect table — `broken_curated == 0`
+/// so `GAMMA_SPLIT` does not intervene); with the medical protect table loaded the shown word stays 弁利電. `new_shared`
+/// reads the table of its own mask: shared from an engine without the medical bit and built with it, it protects;
+/// shared from the protecting engine and built without the medical bit, the word is not there at all.
 #[test]
 fn the_engine_keeps_the_protected_pack_word_and_share_follows_its_own_mask() {
-    let plain = packs("e-plain", &[("medical-add.tsv", ROW.as_bytes())]);
-    let prot = packs("e-prot", &[("medical-add.tsv", ROW.as_bytes()), ("medical-protect.tsv", PROTECT.as_bytes())]);
+    let plain = packs("e-plain", &[("medical-add.tsv", HOMOPHONE_ROW.as_bytes())]);
+    let prot = packs("e-prot", &[("medical-add.tsv", HOMOPHONE_ROW.as_bytes()), ("medical-protect.tsv", HOMOPHONE_PROTECT.as_bytes())]);
     for profile in [Profile::Chat, Profile::Formal] {
         let mut bare = Engine::new_with_packs(&lexicon_dir(), Layout::Standard, Some((&plain.0, DEFAULT | PACK_MEDICAL))).unwrap();
         shipping(&mut bare, profile);
-        assert_eq!(typed(&mut bare), ("益斯得".to_string(), "意思得".to_string()), "{profile:?} premise: without the table the rerank takes 益斯得 out");
+        assert_eq!(
+            typed_syls(&mut bare, &HOMOPHONE_SYL),
+            ("弁利電".to_string(), "便利店".to_string()),
+            "{profile:?} premise: without the table the rerank takes 弁利電 out"
+        );
         let mut e = Engine::new_with_packs(&lexicon_dir(), Layout::Standard, Some((&prot.0, DEFAULT | PACK_MEDICAL))).unwrap();
         shipping(&mut e, profile);
-        assert_eq!(typed(&mut e), ("益斯得".to_string(), "益斯得".to_string()), "{profile:?}: the table keeps 益斯得");
+        assert_eq!(typed_syls(&mut e, &HOMOPHONE_SYL), ("弁利電".to_string(), "弁利電".to_string()), "{profile:?}: the table keeps 弁利電");
 
         let mut off = Engine::new_with_packs(&lexicon_dir(), Layout::Standard, Some((&prot.0, DEFAULT))).unwrap();
         shipping(&mut off, profile);
@@ -171,11 +182,19 @@ fn the_engine_keeps_the_protected_pack_word_and_share_follows_its_own_mask() {
         on.set_profile(profile).unwrap();
         on.set_rerank_level(RerankLevel::Standard).unwrap();
         on.set_prediction(false).unwrap();
-        assert_eq!(typed(&mut on), ("益斯得".to_string(), "益斯得".to_string()), "{profile:?}: shared, built with the medical bit, protects");
+        assert_eq!(
+            typed_syls(&mut on, &HOMOPHONE_SYL),
+            ("弁利電".to_string(), "弁利電".to_string()),
+            "{profile:?}: shared, built with the medical bit, protects"
+        );
         let mut back = Engine::new_shared(&e.share().unwrap(), Layout::Standard, Some((&prot.0, DEFAULT))).unwrap();
         back.set_profile(profile).unwrap();
         back.set_rerank_level(RerankLevel::Standard).unwrap();
         back.set_prediction(false).unwrap();
-        assert_eq!(typed(&mut off).1, typed(&mut back).1, "{profile:?}: shared, built without the medical bit, equals the engine without it");
+        assert_eq!(
+            typed_syls(&mut off, &HOMOPHONE_SYL).1,
+            typed_syls(&mut back, &HOMOPHONE_SYL).1,
+            "{profile:?}: shared, built without the medical bit, equals the engine without it"
+        );
     }
 }

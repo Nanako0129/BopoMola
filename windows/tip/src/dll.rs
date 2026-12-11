@@ -27,12 +27,10 @@ use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
-#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64")))]
-use windows::Win32::System::Registry::{RegOpenKeyExW, KEY_READ, REG_OPTION_OPEN_LINK};
-#[cfg(all(windows, target_arch = "x86"))]
-use windows::Win32::System::Registry::KEY_WOW64_64KEY;
-#[cfg(all(windows, target_arch = "x86_64"))]
-use windows::Win32::System::Registry::KEY_WOW64_32KEY;
+#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+use windows::Win32::System::Registry::{RegOpenKeyExW, KEY_READ, REG_OPTION_OPEN_LINK, REG_SAM_FLAGS};
+#[cfg(windows)]
+use windows::Win32::System::Registry::{KEY_WOW64_32KEY, KEY_WOW64_64KEY};
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 #[cfg(windows)]
@@ -43,12 +41,34 @@ use windows::Win32::UI::TextServices::{
 #[cfg(windows)]
 use windows_core::{implement, Error, IUnknown, Interface, Ref, Result};
 
-/// Win32 error codes classified by `classify_other_view_open` (shared across platforms so unit tests run on macOS/Linux too).
+/// Win32 error codes and WOW64 registry view flags shared across platforms so unit tests run on macOS/Linux too.
 const WIN32_ERROR_SUCCESS: u32 = 0;
 const WIN32_ERROR_FILE_NOT_FOUND: u32 = 2;
 const WIN32_ERROR_PATH_NOT_FOUND: u32 = 3;
+const WIN32_KEY_WOW64_64KEY: u32 = 0x0100;
+const WIN32_KEY_WOW64_32KEY: u32 = 0x0200;
 
-/// Classifies the Win32 error code returned when probing the opposite registry view's `CLSID` key (`KEY_WOW64_64KEY` on x86, `KEY_WOW64_32KEY` on x86_64).
+/// Compile-time cross-check on Windows that the portable WOW64 flag constants match the Win32 SDK values.
+#[cfg(windows)]
+const _: () = {
+    assert!(WIN32_KEY_WOW64_64KEY == KEY_WOW64_64KEY.0);
+    assert!(WIN32_KEY_WOW64_32KEY == KEY_WOW64_32KEY.0);
+};
+
+/// Returns the Win32 `KEY_WOW64_*` access flag selecting the opposite registry view for a Windows `target_arch`:
+/// - `x86` (32-bit WOW64 `shanjie_tip32.dll`) -> `KEY_WOW64_64KEY` (`0x0100`, 64-bit native view)
+/// - `x86_64` / `aarch64` (64-bit native `shanjie_tip.dll`) -> `KEY_WOW64_32KEY` (`0x0200`, 32-bit `WOW6432Node` view)
+/// - Any unsupported arch -> `None` (paired with a compile-time `compile_error!` on Windows).
+pub(crate) const fn other_view_sam_for_arch(arch: &str) -> Option<u32> {
+    match arch.as_bytes() {
+        b"x86" => Some(WIN32_KEY_WOW64_64KEY),
+        b"x86_64" | b"aarch64" => Some(WIN32_KEY_WOW64_32KEY),
+        _ => None,
+    }
+}
+
+/// Classifies the Win32 error code returned when probing the opposite registry view's `CLSID` key
+/// (`KEY_WOW64_64KEY` on `x86`, `KEY_WOW64_32KEY` on `x86_64` and `aarch64`).
 /// - `Ok(true)`: the opposite bitness's `CLSID` key exists -> keep shared `HKLM\SOFTWARE\Microsoft\CTF\TIP\{CLSID}`.
 /// - `Ok(false)`: the opposite bitness's `CLSID` key is absent -> safe to unregister shared `CTF\TIP`.
 /// - `Err(code)`: unexpected error (e.g. `ERROR_ACCESS_DENIED`) -> fail closed (keep shared `CTF\TIP`, surface error).
@@ -272,21 +292,18 @@ fn register_tsf() -> Result<()> {
     })
 }
 
-/// Probes whether the opposite registry view still holds `HKLM\SOFTWARE\Classes\CLSID\{CLSID_SHANJIE}`.
-/// ARM64 never ships a 32-bit companion DLL, so it always returns `Ok(false)` (Issue #323, security finding F1/F6).
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn other_view_clsid_exists() -> std::result::Result<bool, u32> {
-    Ok(false)
-}
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+compile_error!("unsupported Windows target_arch for opposite-view CLSID probe");
 
-/// Probes whether the opposite registry view (`KEY_WOW64_64KEY` on x86, `KEY_WOW64_32KEY` on x86_64) still holds
+/// Probes whether the opposite registry view (`KEY_WOW64_64KEY` on `x86`, `KEY_WOW64_32KEY` on `x86_64` and `aarch64`) still holds
 /// `HKLM\SOFTWARE\Classes\CLSID\{CLSID_SHANJIE}`, using `REG_OPTION_OPEN_LINK` on the canonical path (never hardcoding `WOW6432Node`).
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 fn other_view_clsid_exists() -> std::result::Result<bool, u32> {
-    #[cfg(target_arch = "x86")]
-    let other_view = KEY_WOW64_64KEY;
-    #[cfg(target_arch = "x86_64")]
-    let other_view = KEY_WOW64_32KEY;
+    const OTHER_VIEW_BITS: u32 = match other_view_sam_for_arch(std::env::consts::ARCH) {
+        Some(bits) => bits,
+        None => panic!("unsupported Windows target_arch for opposite-view CLSID probe"),
+    };
+    let other_view = REG_SAM_FLAGS(OTHER_VIEW_BITS);
 
     let p = wide_nul(&clsid_key());
     let mut h = HKEY::default();
@@ -367,6 +384,16 @@ pub use win_impl::SjMarkTiming;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WIN-ARM64-TIP32 (security finding F1): opposite-view WOW64 SAM mapping covers x86, x86_64 and aarch64, and rejects unknown arches.
+    #[test]
+    fn other_view_sam_matches_supported_arches() {
+        assert_eq!(other_view_sam_for_arch("x86"), Some(WIN32_KEY_WOW64_64KEY));
+        assert_eq!(other_view_sam_for_arch("x86_64"), Some(WIN32_KEY_WOW64_32KEY));
+        assert_eq!(other_view_sam_for_arch("aarch64"), Some(WIN32_KEY_WOW64_32KEY));
+        assert_eq!(other_view_sam_for_arch("arm"), None);
+        assert_eq!(other_view_sam_for_arch(""), None);
+    }
 
     /// Issue #323 (security finding F6): opposite-view CLSID probe classification is fail-closed on unexpected Win32 errors.
     #[test]

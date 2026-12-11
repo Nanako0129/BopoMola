@@ -396,6 +396,19 @@ public final class MemoryMedicalPackStore: MedicalPackStore {
     public init(_ medicalPack: Bool? = nil) { self.medicalPack = medicalPack }
 }
 
+/// Where the "法律與法規詞" switch is kept (docs/spec/lexicon-and-packs.md §4.2): `nil` means never chosen, which is **off**, like `MedicalPackStore`.
+@MainActor
+public protocol LegalPackStore: AnyObject {
+    var legalPack: Bool? { get set }
+}
+
+/// The in-memory LegalPackStore.
+@MainActor
+public final class MemoryLegalPackStore: LegalPackStore {
+    public var legalPack: Bool?
+    public init(_ legalPack: Bool? = nil) { self.legalPack = legalPack }
+}
+
 /// Where the candidate glass tint slider is kept (docs/spec/macos-shell.md §8.7): 0...1,
 /// `nil` means never set, which is 0 (no tint). Same arrangement as `DemoteStore`.
 @MainActor
@@ -768,8 +781,11 @@ public final class Shell {
     /// The meme and livestream slang pack (default on, docs/spec/lexicon-and-packs.md §4.2, §9.3): a layer over the lexicon like the beauty pack, so a change builds another engine.
     private(set) var memePackOn = true
     private let medicalPackStore: MedicalPackStore
-    /// The medical and drug-name pack (default off, docs/spec/lexicon-and-packs.md §4.2): a bit of the same packs mask, so a change builds another engine. Last in the settings order.
+    /// The medical and drug-name pack (default off, docs/spec/lexicon-and-packs.md §4.2): a bit of the same packs mask, so a change builds another engine. Before the legal pack in the settings order.
     private(set) var medicalPackOn = false
+    private let legalPackStore: LegalPackStore
+    /// The law and regulation pack (default off, docs/spec/lexicon-and-packs.md §4.2): a bit of the same packs mask, so a change builds another engine. Last in the settings order.
+    private(set) var legalPackOn = false
     /// The packs in the settings order: mask bit, file in the packs directory, menu title. `packMask`, the missing-file check and the menu line all read this.
     private static let packTable: [(bit: UInt32, file: String, title: String)] = [
         (CoreEngine.packACG, "acg-add.tsv", MenuEntry.Text.acgPack),
@@ -778,10 +794,11 @@ public final class Shell {
         (CoreEngine.packBeauty, "beauty-add.tsv", MenuEntry.Text.beautyPack),
         (CoreEngine.packMeme, "meme-add.tsv", MenuEntry.Text.memePack),
         (CoreEngine.packMedical, "medical-add.tsv", MenuEntry.Text.medicalPack),
+        (CoreEngine.packLegal, "legal-add.tsv", MenuEntry.Text.legalPack),
     ]
     /// The mask `build()` passes to `shanjie_engine_new_packs`: one bit per switch that is on. The quote switch never chosen is off and the
-    /// IT, beauty and meme switches never chosen are on and the medical one is off, so an app that never touched any builds with the ACG, IT, meme and beauty bits (29).
-    var packMask: UInt32 { (acgPackOn ? CoreEngine.packACG : 0) | (quotePackOn ? CoreEngine.packQuotes : 0) | (itPackOn ? CoreEngine.packIT : 0) | (memePackOn ? CoreEngine.packMeme : 0) | (beautyPackOn ? CoreEngine.packBeauty : 0) | (medicalPackOn ? CoreEngine.packMedical : 0) }
+    /// IT, beauty and meme switches never chosen are on and the medical and legal ones are off, so an app that never touched any builds with the ACG, IT, meme and beauty bits (29).
+    var packMask: UInt32 { (acgPackOn ? CoreEngine.packACG : 0) | (quotePackOn ? CoreEngine.packQuotes : 0) | (itPackOn ? CoreEngine.packIT : 0) | (memePackOn ? CoreEngine.packMeme : 0) | (beautyPackOn ? CoreEngine.packBeauty : 0) | (medicalPackOn ? CoreEngine.packMedical : 0) | (legalPackOn ? CoreEngine.packLegal : 0) }
     /// The pack bits the current engine was really built with (docs/spec/lexicon-and-packs.md §4.2, §4.3): `packMask` when that build worked, less the bits
     /// whose file is missing (the core loads nothing for them); 0 after the pack-less retry and 0 with no engine. The menu's 已開啟的詞包 section reads this, never the stored choices.
     private(set) var loadedPackMask: UInt32 = 0
@@ -1045,6 +1062,9 @@ public final class Shell {
     /// The one-symbol typo checkbox and abbreviation composer only apply to Zhuyin layouts (`standard` / `eten`).
     var fuzzyOneSymEnabled: Bool { mode != .flypy && mode != .pinyin }
     var abbreviationEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
+    /// The browser first-syllable passive prediction row hiding only applies to Zhuyin layouts (`standard` / `eten`),
+    /// so in Flypy and Pinyin (always-open candidate bar) the toggle is greyed while keeping its stored value.
+    var browserFirstSyllableEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
     /// The 重打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
     var englishOverwriteEnabled: Bool { englishEnabled && englishOn }
     /// The 依按鍵順序判斷英文 choice is greyed on the same condition as the overwrite choice.
@@ -1161,6 +1181,7 @@ public final class Shell {
     /// `beautyPackStore`: the beauty and skincare word pack switch (docs/spec/lexicon-and-packs.md §4.2, §8.3). Defaults to an in-memory store like `itPackStore`; the app passes its own.
     /// `memePackStore`: the meme and livestream slang pack switch (docs/spec/lexicon-and-packs.md §4.2, §9.3). Defaults to an in-memory store like `beautyPackStore`; the app passes its own.
     /// `medicalPackStore`: the medical and drug-name pack switch (docs/spec/lexicon-and-packs.md §4.2). Defaults to an in-memory store like `memePackStore`; the app passes its own.
+    /// `legalPackStore`: the law and regulation pack switch (docs/spec/lexicon-and-packs.md §4.2). Defaults to an in-memory store like `medicalPackStore`; the app passes its own.
     /// `glassTintStore`: the candidate glass tint (docs/spec/macos-shell.md §8.7). Required, like `demoteStore`.
     /// `candidateOrientationStore`: the candidate window's orientation (docs/spec/macos-shell.md §8.6.1). Required, like `glassTintStore`.
     /// `rerankStore`: the 語意校正 switch (docs/spec/semantic-rerank.md §8.2). Required, like `predictionStore`.
@@ -1204,6 +1225,7 @@ public final class Shell {
                 beautyPackStore: BeautyPackStore = MemoryBeautyPackStore(),
                 memePackStore: MemePackStore = MemoryMemePackStore(),
                 medicalPackStore: MedicalPackStore = MemoryMedicalPackStore(),
+                legalPackStore: LegalPackStore = MemoryLegalPackStore(),
                 shiftToggleStore: ShiftToggleStore = MemoryShiftToggleStore(),
                 shiftHint: ShiftHintPanel? = nil,
                 englishNoticeStore: EnglishNoticeStore = MemoryEnglishNoticeStore(),
@@ -1289,6 +1311,8 @@ public final class Shell {
         memePackOn = memePackStore.memePack ?? true
         self.medicalPackStore = medicalPackStore
         medicalPackOn = medicalPackStore.medicalPack ?? false
+        self.legalPackStore = legalPackStore
+        legalPackOn = legalPackStore.legalPack ?? false
         // The preference is read before the one engine is built (about 240 MB): building first
         // and switching after would build twice.
         mode = layoutStore.layout.flatMap(InputMode.init(rawValue:)) ?? .standard
@@ -1853,6 +1877,16 @@ public final class Shell {
         packsChanged()
         changed()
         Log.shell.debug("medical pack switched")
+    }
+
+    /// The settings switch (docs/spec/lexicon-and-packs.md §4.2): the same as `setMedicalPack` for the law and regulation pack.
+    func setLegalPack(_ on: Bool) {
+        guard on != legalPackOn else { return }
+        legalPackOn = on
+        legalPackStore.legalPack = on
+        packsChanged()
+        changed()
+        Log.shell.debug("legal pack switched")
     }
 
     /// Whether the core's ASCII state is available, so that it keeps a composition through a switch to English (its `ascii_on()`): the
@@ -2828,8 +2862,8 @@ public final class Session {
         // decided, because the decision depends on whether one is coming.
         let took = takePred(seq: seq)
         if took == .failed { return }
-        // docs/spec/english-mixed.md §4.6: an open English run has no candidates, so the hint takes the window's place.
-        let hint = o.candidates.isEmpty && o.englishRunLength > 0
+        // docs/spec/english-mixed.md §4.6: an open English run in Chinese mode has no candidates, so the hint takes the window's place.
+        let hint = o.candidates.isEmpty && o.englishRunLength > 0 && !shell.engineAscii
         // docs/spec/macos-shell.md §14.3: waiting for a row, an output without one leaves the previous row drawn (inert) when it took a new job, and when it took none
         // but the core still owes the row (a key it ate, a setting that changes the look): the job in hand applies later and draws the row. Anything else decides
         // the panel as ever (an output with a row, a window or a hint; nothing owed any more).
@@ -2876,8 +2910,8 @@ public final class Session {
     }
 
     /// docs/spec/prediction.md §9.2, §9.4: a passive prediction row for the first syllable, in a browser, is not shown.
-    private func hidesFirstSyllableRow(_ o: CoreOutput) -> Bool {
-        guard o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
+    func hidesFirstSyllableRow(_ o: CoreOutput) -> Bool {
+        guard shell.mode != .flypy && shell.mode != .pinyin && o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
             && bundle.map(Shell.browserApps.contains) == true else { return false }
         let unfinished = shell.engine?.unfinishedSpan().map { NSRange(location: $0.start, length: $0.length) }
         return Shell.singleSyllable(o.preedit, unfinished: unfinished)

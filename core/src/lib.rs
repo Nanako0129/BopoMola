@@ -14,6 +14,7 @@ pub mod learn;
 pub mod learn_store;
 pub mod lexbin;
 pub mod lm;
+pub mod lmidx;
 pub mod mixed;
 mod mmap;
 pub mod pattern;
@@ -23,6 +24,7 @@ pub mod pinyin;
 pub mod predict;
 pub mod predidx;
 pub mod reading;
+pub mod symbols;
 pub mod tinylm;
 pub mod tone3;
 mod trigram;
@@ -158,6 +160,9 @@ struct CoreParts {
     overlay_extra: Box<[Box<str>]>,
     /// Length of the string pool after the base rows (the rows before the overlay): an entry whose string starts below it is a base row.
     base_pool: u32,
+    /// The digit table's eight sections (`digits::DigitTable::sections`), all empty for none: what `lexbin build` adds from `digits.tsv`. The
+    /// lexicon's own text gives none (the engine reads `digits.tsv` itself on the text route).
+    digits: [Vec<u8>; digits::NSEC],
 }
 
 /// The bytes a core reads its large tables from: one `SJLX0001` image (docs/spec/lexicon-binary.md), built in memory from the text
@@ -195,6 +200,9 @@ struct Core {
     overlay_bits: Tab,
     overlay_extra: Box<[Box<str>]>,
     base_pool: u32,
+    /// Where the digit table's eight sections sit in the image (docs/spec/lexicon-binary.md §4.4); all empty for an image without a table.
+    /// `digits::DigitTable::of_core` reads them in place.
+    digits: digits::Secs,
     /// The image's header fields that are not tables (docs/spec/lexicon-binary.md §2).
     meta: lexbin::Meta,
 }
@@ -347,6 +355,8 @@ struct Layer {
     by_word: Vec<u32>,
     /// One bit per word of `by_word` (the layer's own table): `is_overlay_only` of the word (the colloquial term's k).
     overlay_bits: Vec<u64>,
+    /// One bit per word of `by_word` (the layer's own table): `f & ROW_PACK != 0` (pack rows, excluding `--extra-overlay`).
+    pack_bits: Vec<u64>,
     /// The words of the layer's rows that the core has too (rare: the pack builders keep their words out of every always-on layer), each
     /// with its `flags`.
     hit: HashMap<String, u8>,
@@ -626,8 +636,9 @@ impl Builder {
     }
 }
 
-/// (reading, word, score, tag) of an overlay row.
-fn overlay_row(line: &str) -> Option<(&str, &str, f64, &str)> {
+/// (reading, word, score, tag) of an overlay row. The pack text's cross-pack dedupe (`engine::read_packs_split`) parses with this too, so it and
+/// the layer agree on what one row is.
+pub(crate) fn overlay_row(line: &str) -> Option<(&str, &str, f64, &str)> {
     let mut it = line.split('\t');
     let (Some(r), Some(w), Some(s), Some(tag), None) = (it.next(), it.next(), it.next(), it.next(), it.next()) else {
         return None;
@@ -637,7 +648,7 @@ fn overlay_row(line: &str) -> Option<(&str, &str, f64, &str)> {
 }
 
 /// The tag of the rows `ManualSet` collects (tools/build_overlay.py puts overlay-manual.tsv in with it).
-const MANUAL_TAG: &str = "manual";
+pub(crate) const MANUAL_TAG: &str = "manual";
 
 impl Lexicon {
     pub fn parse(text: &str) -> Result<Lexicon, Error> {
@@ -929,7 +940,7 @@ impl Builder {
             ents.push(*ent);
         }
         drop(rows);
-        let mut core = CoreParts { max_len, syl_ids, syl_names, key_pool: fkeys, readings, ents, words, by_word, manual, variants: Vec::new(), colloq, colloq_syls, main_ents, overlay_bits, overlay_extra: overlay_extra.into_boxed_slice(), base_pool };
+        let mut core = CoreParts { max_len, syl_ids, syl_names, key_pool: fkeys, readings, ents, words, by_word, manual, variants: Vec::new(), colloq, colloq_syls, main_ents, overlay_bits, overlay_extra: overlay_extra.into_boxed_slice(), base_pool, digits: Default::default() };
         core.variants = variants.map_or(&[][..], |v| &v.rows[..]).iter().filter_map(|(_, v)| Some((core.find(&core.ids(&v.reading))?, v.clone()))).collect();
         Ok(Lexicon::over(Arc::new(Core::from_parts(core)?)))
     }
@@ -1141,7 +1152,7 @@ impl Lexicon {
             return Ok(self.core_view());
         }
         let (n, cw) = (core.n_ents(), core.pool_len() as u32);
-        let mut l = Layer { syl_ids: HashMap::new(), syl_names: Vec::new(), key_pool: Vec::new(), readings: Vec::new(), over: Vec::new(), over_bits: vec![0; core.n_readings().div_ceil(64)], ents: Vec::new(), src: Vec::new(), words: String::new(), by_word: Vec::new(), overlay_bits: Vec::new(), hit: HashMap::new(), flags: Vec::new(), single: false, over_words: vec![0; core.n_words().div_ceil(64)], filter: vec![0; FILTER_BITS / 64] };
+        let mut l = Layer { syl_ids: HashMap::new(), syl_names: Vec::new(), key_pool: Vec::new(), readings: Vec::new(), over: Vec::new(), over_bits: vec![0; core.n_readings().div_ceil(64)], ents: Vec::new(), src: Vec::new(), words: String::new(), by_word: Vec::new(), overlay_bits: Vec::new(), pack_bits: Vec::new(), hit: HashMap::new(), flags: Vec::new(), single: false, over_words: vec![0; core.n_words().div_ceil(64)], filter: vec![0; FILTER_BITS / 64] };
         // The rows, in file order: (key offset, key length) into `keys`, and the entry (its string in the layer's pool).
         let (mut rows, mut keys): (Vec<(u32, u32, Ent)>, Vec<u32>) = (Vec::new(), Vec::new());
         let (mut bad_row, mut manual, mut new_names) = (None, core.manual.clone(), Vec::new());
@@ -1366,14 +1377,19 @@ impl Lexicon {
         // `is_overlay_only` of each word of the table (the colloquial term's k): a word with a pack row counts unless the core has a base row of it;
         // any other word (a copy of a core winner, or a word of `--extra-overlay` rows alone) is as the core has it.
         let mut obits = vec![0u64; winners.len() / 64 + 1];
+        let mut pbits = vec![0u64; winners.len() / 64 + 1];
         for (j, &p) in winners.iter().enumerate() {
             let w = at(p);
             let f = if p as usize >= n && l.src[p as usize - n] == u32::MAX { l.flags[p as usize - n] } else { l.hit.get(w).copied().unwrap_or(0) };
+            if f & ROW_PACK != 0 {
+                pbits[j / 64] |= 1 << (j % 64);
+            }
             if if f & ROW_PACK != 0 { !core.in_base(w) } else { core.is_overlay_only(w) } {
                 obits[j / 64] |= 1 << (j % 64);
             }
         }
         l.overlay_bits = obits;
+        l.pack_bits = pbits;
         l.by_word = winners;
         l.words = lwords;
         l.words.shrink_to_fit();
@@ -1478,6 +1494,12 @@ impl Lexicon {
     /// Where this lexicon's core came from: `mmap` (a mapped `lexicon-core.sjlx`) or `text` (built from the text files).
     pub fn core_source(&self) -> &'static str {
         if self.core.is_mapped() { "mmap" } else { "text" }
+    }
+    /// The digit table of a core mapped from a `lexicon-core.sjlx` (docs/spec/lexicon-binary.md §5): `Some(table)` read in place from the file
+    /// (`Some(None)`: the file holds no table, so the digit feature is off), `None` for a core built from the text (the caller reads
+    /// `digits.tsv` itself).
+    pub(crate) fn core_digit_table(&self) -> Option<Option<digits::DigitTable>> {
+        self.core.is_mapped().then(|| digits::DigitTable::of_core(self.core.clone()))
     }
     /// The content hash in the header of the `lexicon-core.sjlx` this lexicon's core is mapped from; `None` for a core built from the text
     /// (its in-memory image has no hash). What `predidx-core.sjpi` is bound to.
@@ -1593,6 +1615,22 @@ impl Lexicon {
         let key = c.key_of(&c.colloq_reading(i)).iter().map(name).collect();
         (key, c.colloq_range_of(i))
     }
+    #[inline]
+    pub(crate) fn source_range(&self, sid: flypy::TonelessSourceId) -> std::ops::Range<usize> {
+        if sid.is_colloq() {
+            self.core.colloq_range_of(sid.id())
+        } else {
+            self.range(sid.id())
+        }
+    }
+    #[inline]
+    pub(crate) fn source_reading(&self, sid: flypy::TonelessSourceId) -> Vec<String> {
+        if sid.is_colloq() {
+            self.colloq_entry(sid.id()).0
+        } else {
+            self.reading_key_names(sid.id())
+        }
+    }
     /// Whether `w` came in through overlay-add.tsv or an enabled pack and mcbpmf-data.txt lacks it: the words the colloquial term's k counts
     /// (`colloquial::Colloquial::k`). Sandhi, names and `--extra-overlay` rows do not count. The layer's own table first, then the core's.
     pub fn is_overlay_only(&self, w: &str) -> bool {
@@ -1663,6 +1701,17 @@ impl Lexicon {
             (Ok(i), _) => Some(c.by_word_at(i) as usize),
             (Err(_), l) => l.as_ref().and_then(mine),
         }
+    }
+    pub(crate) fn core_find_wix(&self, w: &str) -> Option<u32> {
+        self.core.word_index(w).ok().map(|i| i as u32)
+    }
+    /// Whether `word` has a pack row (`ROW_PACK`) in this lexicon's layer (excludes `--extra-overlay`).
+    pub fn is_pack_word(&self, word: &str) -> bool {
+        let Some(l) = &self.layer else { return false };
+        l.by_word
+            .binary_search_by(|&p| self.word(p as usize).cmp(word))
+            .ok()
+            .is_some_and(|j| bit(&l.pack_bits, j))
     }
     /// Read-only accessors of the prediction index (`predict::Index`), which shares this lexicon's words and readings.
     /// The `by_word` index of `w`, one numbering over both parts: the core's words first (their rank among the distinct words by bytes), then the
@@ -2390,8 +2439,85 @@ pub fn decode_beam_toneless(
 }
 
 impl Lexicon {
+    fn collect_toneless_bucket(&self, tl: &flypy::TonelessIndex, key: &[u16], span_len: usize, colloq: bool, cap: Option<usize>, items: &mut Vec<flypy::TonelessCand>) {
+        for &sid in tl.find_exact(key) {
+            if sid.is_colloq() && !colloq {
+                continue;
+            }
+            let reading = self.source_reading(sid);
+            let range = self.source_range(sid);
+            for p in range.take(cap.unwrap_or(usize::MAX)) {
+                items.push(flypy::TonelessCand {
+                    word: self.word(p).to_string(),
+                    span_len,
+                    reading: reading.clone(),
+                    score: self.ent(p).score,
+                    learned_new: false,
+                });
+            }
+        }
+    }
+
+    /// Trailing-key completions for Flypy without a loaded language model:
+    /// exact `(n + 1)`-syllable lexicon/new-word matches plus multi-word tail-lexicon re-segmentations.
+    pub fn flypy_trailing_completions(
+        &self,
+        segs: &[flypy::FlySeg],
+        tail_key: char,
+        decoded: &[flypy::FlypyDecodedSlice<'_>],
+        exact_cands: &[flypy::TonelessCand],
+        colloq: bool,
+        new_words: &[(&[String], &str, f64)],
+    ) -> Vec<flypy::FlypyCompletion> {
+        let mut out_comp: Vec<flypy::FlypyCompletion> = exact_cands
+            .iter()
+            .filter(|c| c.span_len == segs.len() + 1)
+            .map(|c| flypy::FlypyCompletion {
+                word: c.word.clone(),
+                span_len: c.span_len,
+                reading: c.reading.clone(),
+                score: c.score,
+                learned_weight: 0.0,
+                learned_new: c.learned_new,
+                exact_trailing: true,
+                is_lexicon_word: true,
+            })
+            .collect();
+        if decoded.len() < 2 || decoded.iter().any(|d| d.reading.is_empty()) {
+            return out_comp;
+        }
+        let n = segs.len();
+        let k = decoded.len();
+        let tail_start = n.saturating_sub(decoded[k - 1].span_len);
+        if tail_start == 0 || tail_start >= n {
+            return out_comp;
+        }
+        let tail_prefix_text: String = decoded[..k - 1].iter().map(|d| d.word).collect();
+        let tail_prefix_reading: Vec<String> = decoded[..k - 1].iter().flat_map(|d| d.reading.iter().cloned()).collect();
+        let tail_cands = self.toneless_candidates(&segs[tail_start..n], Some(tail_key), colloq, 0, new_words);
+        let target_tail_len = (n - tail_start) + 1;
+        for c in tail_cands.into_iter().filter(|c| c.span_len == target_tail_len).take(4) {
+            let full_word = format!("{tail_prefix_text}{}", c.word);
+            if !out_comp.iter().any(|e| e.word == full_word) {
+                let mut full_reading = tail_prefix_reading.clone();
+                full_reading.extend(c.reading);
+                out_comp.push(flypy::FlypyCompletion {
+                    word: full_word,
+                    span_len: full_reading.len(),
+                    reading: full_reading,
+                    score: c.score,
+                    learned_weight: 0.0,
+                    learned_new: false,
+                    exact_trailing: true,
+                    is_lexicon_word: true,
+                });
+            }
+        }
+        out_comp
+    }
+
     /// Unigram candidate list for Flypy without a loaded LM: longer spans first (`l = n..=1`),
-    /// or single-key matches (`incomplete_key`) when no complete segments exist.
+    /// or single-key / trailing `(n + 1)`-syllable matches (`incomplete_key`).
     pub fn toneless_candidates(
         &self,
         segs: &[flypy::FlySeg],
@@ -2406,64 +2532,46 @@ impl Lexicon {
         let mut seen: HashSet<(String, usize)> = HashSet::new();
 
         if let Some(key) = incomplete_key {
-            let mut single = Vec::new();
-            for &bid in tl.first_key_bodies(key) {
-                for &sid in tl.find_exact(&[bid]) {
-                    if sid.is_colloq() && !colloq {
-                        continue;
-                    }
-                    let (reading, range) = if sid.is_colloq() {
-                        self.colloq_entry(sid.id())
-                    } else {
-                        (self.reading_key_names(sid.id()), self.range(sid.id()))
-                    };
-                    for p in range.take(PER_KEY) {
-                        let w = self.word(p);
-                        single.push(flypy::TonelessCand {
-                            word: w.to_string(),
-                            span_len: 1,
-                            reading: reading.clone(),
-                            score: self.ent(p).score,
-                            learned_new: false,
+            let target_len = segs.len() + 1;
+            let mut trailing_items = Vec::new();
+            if segs.is_empty() {
+                for &bid in tl.first_key_bodies(key) {
+                    self.collect_toneless_bucket(tl, &[bid], 1, colloq, Some(PER_KEY), &mut trailing_items);
+                }
+            } else {
+                for combo in tl.span_trailing_exact_combos(segs, key) {
+                    self.collect_toneless_bucket(tl, &combo, target_len, colloq, Some(PER_KEY), &mut trailing_items);
+                }
+                for &(reading, word, wt) in new_words {
+                    if wt >= crate::learn::ACTIVE && tl.reading_matches_segs_and_tail(reading, segs, key) && !self.has_with(reading, word, colloq) {
+                        trailing_items.push(flypy::TonelessCand {
+                            word: word.to_string(),
+                            span_len: target_len,
+                            reading: reading.to_vec(),
+                            score: crate::learn::newword_score(wt),
+                            learned_new: true,
                         });
                     }
                 }
             }
-            single.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-            for c in single {
+            trailing_items.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+            for c in trailing_items {
                 if seen.insert((c.word.clone(), c.span_len)) {
                     out.push(c);
                 }
             }
-            return out;
+            if segs.is_empty() {
+                return out;
+            }
         }
 
         let n = segs.len();
         let max_l = self.max_len.max(new_words.iter().map(|(r, ..)| r.len()).max().unwrap_or(0));
         for l in (1..=n.min(max_l)).rev() {
             let span_segs = &segs[..l];
-            let combos = tl.span_body_combos(span_segs);
             let mut span_items: Vec<flypy::TonelessCand> = Vec::new();
-            for combo in &combos {
-                for &sid in tl.find_exact(combo) {
-                    if sid.is_colloq() && !colloq {
-                        continue;
-                    }
-                    let (reading, range) = if sid.is_colloq() {
-                        self.colloq_entry(sid.id())
-                    } else {
-                        (self.reading_key_names(sid.id()), self.range(sid.id()))
-                    };
-                    for p in range {
-                        span_items.push(flypy::TonelessCand {
-                            word: self.word(p).to_string(),
-                            span_len: l,
-                            reading: reading.clone(),
-                            score: self.ent(p).score,
-                            learned_new: false,
-                        });
-                    }
-                }
+            for combo in &tl.span_body_combos(span_segs) {
+                self.collect_toneless_bucket(tl, combo, l, colloq, None, &mut span_items);
             }
             for &(reading, word, wt) in new_words {
                 if flypy::reading_matches_segs(reading, span_segs) && !self.has_with(reading, word, colloq) {

@@ -255,15 +255,13 @@ $expectedFiles = @(
     'data\packs\it-add.tsv', 'data\packs\it-sources.tsv', 'data\packs\it.json',
     'data\packs\meme-add.tsv', 'data\packs\meme-sources.tsv', 'data\packs\meme.json',
     'data\packs\beauty-add.tsv', 'data\packs\beauty-sources.tsv', 'data\packs\beauty.json',
-    'data\lm\bigram.sjlm', 'data\lm\classes.sjc', 'data\lm\kn.sjkn', 'data\lm\trigram.sjt3', 'data\lm\trigram-chat.sjt3', 'data\lm\tinylm.sjtl', 'data\lm\colloquial.sjlm',
+    'data\lm\bigram.sjlm', 'data\lm\bigram.sjli', 'data\lm\classes.sjc', 'data\lm\kn.sjkn', 'data\lm\trigram.sjt3', 'data\lm\trigram-chat.sjt3', 'data\lm\tinylm.sjtl', 'data\lm\colloquial.sjlm',
     'LICENSES\McBopomofo-MIT.txt', 'LICENSES\data.md', 'LICENSES\name-suggestion-index-BSD-3-Clause.txt', 'LICENSES\colloquial-attribution.tsv',
     'LICENSES\ESDB-Copyright.txt', 'LICENSES\Linguist-MIT.txt', 'LICENSES\Homebrew-BSD-2-Clause.txt', 'LICENSES\GoogleBooksNgram-CC-BY-3.0.txt',
     'LICENSES\MOE-dict-revised-terms.txt', 'LICENSES\MOE-dict-concised-terms.txt',
     'LICENSES\CC-BY-SA-4.0-attribution.txt'
 )
-if ($Arch -eq 'x64') {
-    $expectedFiles = @('shanjie_tip32.dll') + $expectedFiles
-}
+$expectedFiles = @('shanjie_tip32.dll') + $expectedFiles
 $files = @{}
 foreach ($f in Nodes '//w:File') {
     $dirs = [Collections.Generic.List[Xml.XmlNode]]::new()
@@ -291,7 +289,7 @@ foreach ($k in ($files.Keys | Sort-Object)) {
     }
     $leafLower = (Split-Path -Leaf $k).ToLowerInvariant()
     if ($leafLower -eq 'shanjie_tip32.dll') {
-        Fail 'Files' "shanjie_tip32.dll is only allowed at InstallDir root in x64 MSIs (found: $k)"
+        Fail 'Files' "shanjie_tip32.dll is only allowed at InstallDir root (found: $k)"
         continue
     }
     if ($leafLower -eq 'onnxruntime.dll' -or $leafLower -eq 'directml.dll' -or
@@ -412,10 +410,33 @@ if ($files.ContainsKey('data\lexicon\predidx-core.sjpi')) {
     }
 }
 
-# The attribution file's first paragraph names exactly these files (as scripts/build-app.sh writes them).
+# bigram.sjli (docs/spec/models.md §2.4) is optional for the core the same way: rebuilt by the same evaluation CLI from the repository's data\lm\bigram.sjlm, checked
+# against its recorded hash first, it must equal the installed one byte for byte.
+Section 'bigram.sjli'
+if ($files.ContainsKey('data\lm\bigram.sjli')) {
+    $bigram = Join-Path $Repo 'data\lm\bigram.sjlm'
+    $bigramWant = ([IO.File]::ReadAllText((Join-Path $Repo 'data\bigram.sjlm.sha256')).Trim() -split '\s+')[0].ToLowerInvariant()
+    if (-not (Test-Path -LiteralPath $bigram -PathType Leaf) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $bigram).Hash.ToLowerInvariant() -ne $bigramWant) {
+        Fail 'Files' 'cannot rebuild bigram.sjli: data\lm\bigram.sjlm is missing or does not match data\bigram.sjlm.sha256'
+    } else {
+        & cargo build --release --locked --manifest-path (Join-Path $Repo 'Cargo.toml') -p cli --bin shanjie-eval
+        if ($LASTEXITCODE -ne 0) { throw "cargo build of shanjie-eval exited with $LASTEXITCODE" }
+        $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Repo 'target' }
+        $rebuiltIdx = Join-Path $Work 'bigram.sjli'
+        & (Join-Path $target 'release\shanjie-eval.exe') lmidx build --lm $bigram --out $rebuiltIdx
+        if ($LASTEXITCODE -ne 0) { throw "shanjie-eval lmidx build exited with $LASTEXITCODE" }
+        $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $files['data\lm\bigram.sjli']).Hash.ToLowerInvariant()
+        $want = (Get-FileHash -Algorithm SHA256 -LiteralPath $rebuiltIdx).Hash.ToLowerInvariant()
+        Write-Host "$got  data\lm\bigram.sjli (rebuilt $want)"
+        if ($got -ne $want) { Fail 'Files' 'data\lm\bigram.sjli differs from the one rebuilt from data\lm\bigram.sjlm' }
+    }
+}
+
+# The attribution file's first paragraph names exactly these files (the template scripts/cc-by-sa-4.0-attribution.txt.in, which
+# scripts/windows/build-msi.ps1 expands for the MSI and scripts/attribution.sh for the macOS app and the Linux data package).
 $attributed = @('overlay-add.tsv', 'names-add.tsv', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'packs/acg-add.tsv', 'packs/acg-sources.tsv', 'packs/acg.json', 'packs/it-add.tsv', 'packs/it-sources.tsv', 'packs/it.json',
     'packs/meme-add.tsv', 'packs/meme-sources.tsv', 'packs/meme.json',
-    'demote.tsv', 'std-exempt.tsv', 'digits.tsv', 'english.tsv', 'bigram.sjlm', 'classes.sjc', 'kn.sjkn', 'trigram.sjt3', 'trigram-chat.sjt3', 'tinylm.sjtl', 'colloquial.sjlm')
+    'demote.tsv', 'std-exempt.tsv', 'digits.tsv', 'english.tsv', 'bigram.sjlm', 'bigram.sjli', 'classes.sjc', 'kn.sjkn', 'trigram.sjt3', 'trigram-chat.sjt3', 'tinylm.sjtl', 'colloquial.sjlm')
 Section 'CC-BY-SA-4.0-attribution.txt'
 if ($files.ContainsKey('LICENSES\CC-BY-SA-4.0-attribution.txt')) {
     $text = [IO.File]::ReadAllText($files['LICENSES\CC-BY-SA-4.0-attribution.txt']) -replace "`r`n", "`n"
@@ -498,13 +519,9 @@ function Check-PeMachine([string]$Label, [string[]]$Headers, [string]$WantMachin
     }
 }
 
-Section 'shanjie_tip.dll, shanjie_tip32.dll (x64), shanjie-host.exe, shanjie-settings.exe and shanjie-maintain.exe'
+Section 'shanjie_tip.dll, shanjie_tip32.dll, shanjie-host.exe, shanjie-settings.exe and shanjie-maintain.exe'
 $s1AllowedImports = @('kernel32.dll', 'user32.dll', 'gdi32.dll', 'advapi32.dll', 'ntdll.dll', 'comctl32.dll')
-$binList = if ($Arch -eq 'x64') {
-    @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
-} else {
-    @('shanjie_tip.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
-}
+$binList = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe')
 $tipImports = @{}
 foreach ($rel in $binList) {
     if (-not $files.ContainsKey($rel)) { continue }
@@ -782,12 +799,10 @@ $expectedCa = [ordered]@{
     DeleteSettings     = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteSettings'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     DeleteMemory       = @{ BinaryKey = 'InstallerCa'; DllEntry = 'DeleteMemory'; Execute = 'deferred'; Impersonate = 'yes'; TerminalServerAware = 'yes'; Return = 'ignore' }
     StartHost          = @{ Directory = $installId; ExeCommand = '"[#FHost]" --resident --logon'; Return = 'asyncNoWait' }
-}
-if ($Arch -eq 'x64') {
-    $expectedCa['UnregisterRollback32'] = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
-    $expectedCa['Unregister32']         = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'ignore' }
-    $expectedCa['RegisterRollback32']   = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
-    $expectedCa['Register32']           = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'check' }
+    UnregisterRollback32 = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
+    Unregister32         = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'ignore' }
+    RegisterRollback32   = @{ Directory = $installId; ExeCommand = "$regsvr32 /s /u `"[#FTipDll32]`""; Execute = 'rollback'; Impersonate = 'no'; Return = 'ignore' }
+    Register32           = @{ Directory = $installId; ExeCommand = "$regsvr32 /s `"[#FTipDll32]`""; Execute = 'deferred'; Impersonate = 'no'; Return = 'check' }
 }
 function Normalised([hashtable]$h) {
     $o = @{}
@@ -838,12 +853,10 @@ $expectedConditions = [ordered]@{
     InstallTipLayout   = 'NOT Installed AND NOT WIX_UPGRADE_DETECTED'
     DeleteSettings     = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPSETTINGS="0"'
     DeleteMemory       = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND KEEPMEMORY="0"'
-}
-if ($Arch -eq 'x64') {
-    $expectedConditions['UnregisterRollback32'] = 'REMOVE="ALL"'
-    $expectedConditions['Unregister32']         = 'REMOVE="ALL"'
-    $expectedConditions['RegisterRollback32']   = 'NOT Installed'
-    $expectedConditions['Register32']           = 'NOT REMOVE="ALL"'
+    UnregisterRollback32 = 'REMOVE="ALL"'
+    Unregister32         = 'REMOVE="ALL"'
+    RegisterRollback32   = 'NOT Installed'
+    Register32           = 'NOT REMOVE="ALL"'
 }
 $customs = @($exec | Where-Object Custom)
 foreach ($id in $expectedConditions.Keys) {
@@ -854,16 +867,8 @@ foreach ($id in $expectedConditions.Keys) {
 foreach ($c in $customs) { if (-not $expectedConditions.Contains($c.Name)) { Fail "InstallExecuteSequence $($c.Name)" 'not in the table (unexpected scheduled action)' } }
 # Positions: each chain is consecutive in the sequence.
 $order = @($exec | ForEach-Object Name)
-$unregisterChain = if ($Arch -eq 'x64') {
-    @('UnregisterRollback32', 'Unregister32', 'UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles')
-} else {
-    @('UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles')
-}
-$registerChain = if ($Arch -eq 'x64') {
-    @('InstallFiles', 'RegisterRollback', 'Register', 'RegisterRollback32', 'Register32', 'InstallTipLayout')
-} else {
-    @('InstallFiles', 'RegisterRollback', 'Register', 'InstallTipLayout')
-}
+$unregisterChain = @('UnregisterRollback32', 'Unregister32', 'UnregisterRollback', 'Unregister', 'SetKillHost', 'KillHost', 'RemoveFiles')
+$registerChain = @('InstallFiles', 'RegisterRollback', 'Register', 'RegisterRollback32', 'Register32', 'InstallTipLayout')
 foreach ($chain in @(
         @('InstallValidate', 'AskKeep', 'SetKEEPSETTINGS', 'SetKEEPMEMORY'),
         $unregisterChain,

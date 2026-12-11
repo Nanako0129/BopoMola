@@ -122,7 +122,7 @@ class Domain(unittest.TestCase):
 
     def run_domain(self, cands, call=None, cdom=None, wiki=None, x=None, c2dom=None, base_over=None, hard=frozenset(), packwords=frozenset(), classes=None, tag="medical",
                    pins=frozenset(), collisions=(), exclude=frozenset(), dec=None, skip=frozenset(), readings_tsv=None, info=None, cand_words=frozenset(), soft=frozenset(),
-                   soft_ex=frozenset()):
+                   soft_ex=frozenset(), dec_alt=None):
         """T.build_domain on small fixtures. cands: {word: source or set of sources}; call/cdom: {word: (articles, boards)}; x: {word or (word, reading): (chat X, formal first)}, default
         ('？' + word, '？' + word); c2dom: the second domain-tree counts (default 1 article for every X)."""
         cands = {w: ({v} if isinstance(v, str) else set(v)) for w, v in cands.items()}
@@ -137,7 +137,7 @@ class Domain(unittest.TestCase):
             put(coll, "".join("\t".join(r) + "\n" for r in collisions))
             return T.build_domain(tag, cands, call, cdom, wiki, table, c2dom, dec or Dec(), base_over, hard, packwords, classes or {}, readings=M.fake_readings, collisions_tsv=coll,
                                   readings_tsv=readings_tsv, sc=M.SC, info=info, exclude=frozenset(exclude) - frozenset(soft_ex), pins=pins, boost_skip=skip,
-                                  cand_words=cand_words, soft=frozenset(soft), soft_ex=frozenset(soft_ex))
+                                  cand_words=cand_words, soft=frozenset(soft), soft_ex=frozenset(soft_ex), decode_alt=dec_alt)
 
     @staticmethod
     def adds(files, tag="medical"):
@@ -279,6 +279,24 @@ class Boost(Domain):
             return ["新鈔" if w == "心超" and prof == "chat" else "？" + w for w, _ in pairs]
         self.run_domain({"心超": "forum"}, cdom={"心超": (8, 3)}, x={"心超": ("新鈔", "新鈔")}, base_over=self.BASE, dec=dec)
         self.assertTrue(seen and all(f"心超\t{R1}\tbase" in t for t in seen))
+
+    def test_a_displacement_only_the_second_combination_sees_is_disposed_of_too(self):
+        """legal-pack contract §2: collisions are detected with the medical pack on (decode) and with the default mask alone (decode_alt); a type (c)
+        displacement that only the second one sees drops the word all the same, and without decode_alt the same build keeps it."""
+        kw = dict(cdom={"心超": (8, 3)}, x={"心超": ("新鈔", "新鈔")}, base_over={**self.BASE, "別的詞": frozenset({"q"})}, pins=frozenset())
+        main = Dec(off={("chat", "心超"): "新鈔"})                                      # the X it beat in chat: exempt
+        files, m, col, dropped, unread, ldrop = self.run_domain({"心超": "forum"}, dec=main, **kw)
+        self.assertEqual((self.boosts(files), ldrop), ({(R1, "心超")}, []))
+        seen = []
+        alt = Dec(off={("chat", "心超"): "新鈔", ("formal", "心超"): "別的詞"}, seen=seen)
+        files, m, col, dropped, unread, ldrop = self.run_domain({"心超": "forum"}, dec=main, dec_alt=alt, **kw)
+        self.assertEqual((self.boosts(files), ldrop), (set(), [(R1, "心超", "別的詞", "formal")]))
+        self.assertEqual(sorted(set(seen)), [("chat", False), ("chat", True), ("formal", False), ("formal", True)])
+
+    def test_the_legal_pack_names_its_second_combination(self):
+        self.assertEqual(T.DOMAIN["legal"]["decode_alt"], ("acg", "it", "meme", "beauty"))
+        self.assertEqual(T.DOMAIN["legal"]["decode"], ("acg", "it", "meme", "beauty", "medical"))
+        self.assertNotIn("decode_alt", T.DOMAIN["medical"])
 
     def test_a_boost_word_that_pushes_another_existing_word_off_first_is_taken_off_unless_that_is_its_x(self):
         cdom = {"心超": (8, 3)}
@@ -710,6 +728,68 @@ class CandidatesAndFilters(unittest.TestCase):
         self.assertIn("普拿疼", cands)
         self.assertEqual(cands["普拿疼"], {"tfda"})                              # the forum line is not a drug name: the mark text stays (and is split at the mark characters)
 
+    def test_tfda_names_keep_cjk_extension_characters_and_other_sources_split_there(self):
+        # PACK-READING-GAPS §3.1: U+20BE4 (𠯤) and U+2DEB7 (𭺷) are Han for the core; only the tfda strings are cut on that range.
+        cands, st, _ = self.read("頭孢哌𠯤酮鈉鹽\ttfda\n頭孢哌𠯤酮鈉鹽\tforum\n異菸𭺷醯肼\ttfda\n")
+        self.assertEqual(cands["頭孢哌𠯤酮鈉鹽"], {"tfda"})
+        self.assertIn("異菸𭺷醯肼", cands)
+        self.assertEqual(cands["頭孢哌"], {"forum"})                             # the forum copy is still cut at 𠯤 (and 酮鈉鹽 kept)
+        self.assertEqual(cands["酮鈉鹽"], {"forum"})
+        # the same through the candidate-source path, which reads its file with read_candidates(..., domain=True) too
+        self.assertIn("頭孢哌𠯤酮鈉鹽", self.read("頭孢哌𠯤酮鈉鹽\ttfda\n", name="tfda.tsv")[0])
+
+    def test_tfda_split_writings_map_to_the_standard_characters_and_a_pending_one_keeps_the_string_whole(self):
+        # PACK-READING-GAPS §3.6, with the table given here (the shipped table is read by tfda_split_table).
+        table = ([("異菸生僉醯", "異菸𭺷醯"), ("生僉", "鹼"), ("月井", "肼")], frozenset({"口普"}))
+        self.assertEqual(T.map_tfda_split("秋水仙生僉", table), "秋水仙鹼")
+        self.assertEqual(T.map_tfda_split("異菸生僉醯月井", table), "異菸𭺷醯肼")             # longest first: not 異菸鹼醯肼
+        self.assertEqual(T.map_tfda_split("氯化口普脂膽生僉", table), "氯化口普脂膽生僉")     # a pending pair leaves the whole string as written
+        self.assertEqual(T.map_tfda_split("氯化\u2f1d普脂膽生僉", table), "氯化口普脂膽生僉")  # NFKC runs before pending/split checks (Kangxi ⼝ -> 口)
+        self.assertEqual(T.map_tfda_split("普拿疼", table), "普拿疼")
+        pairs, pending = T.tfda_split_table()
+        self.assertEqual(pairs[:2], [("塩酸假麻黃生僉", "鹽酸假麻黃鹼"), ("異菸生僉醯", "異菸𭺷醯")])
+        self.assertEqual(T.map_tfda_split("塩酸假麻黃生僉"), "鹽酸假麻黃鹼")   # the whole-string pair wins over 生僉 alone (no 塩 writing kept)
+        self.assertEqual(T.map_tfda_split("硫酸假麻黃生僉"), "硫酸假麻黃鹼")
+        self.assertIn("口普", pending)
+        self.assertIn("口井", pending)
+        self.assertEqual(T.map_tfda_split("吡口井醯胺"), "吡口井醯胺")
+        self.assertEqual(T.map_tfda_split("鹽酸氯苯吡口井"), "鹽酸氯苯吡口井")
+        cands, st, _ = self.read("秋水仙生僉\ttfda\n秋水仙生僉\tforum\n異菸生僉醯月井\ttfda\n氯化口普脂膽生僉\ttfda\n氯化\u2f1d普脂膽生僉\ttfda\n")
+        self.assertEqual(cands["秋水仙鹼"], {"tfda"})
+        self.assertEqual(cands["秋水仙生僉"], {"forum"})                         # other sources are not mapped
+        self.assertNotIn("氯化口普脂膽鹼", cands)                                # Kangxi ⼝ normalizes to 口 before the pending check
+        self.assertEqual((st["tfda_split_mapped"], st["tfda_split:生僉"], st["tfda_split:異菸生僉醯"], st["tfda_split:月井"], st["tfda_split_pending_whole"]),
+                         (2, 1, 1, 1, 2))                                       # 生僉 inside 異菸生僉醯 is counted for the longer group only
+
+    def test_an_unreadable_candidate_is_admitted_with_a_readings_row_and_listed_without_one(self):
+        # PACK-READING-GAPS §3.2: the readings table reaches words the reading tool cannot read (a character with no single row).
+        args = ("medical", {"醯肼": {"tfda"}}, {}, {}, {}, {}, frozenset(), frozenset(), frozenset({"醯肼"}))
+        none = lambda ws: {}                                                     # the reading tool reads none of them
+        new, *_, st, unread, _ = T.prepare_domain(*args, readings=none)
+        self.assertEqual((new, unread, st["unreadable"]), ({}, ["醯肼"], 1))
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "medical-readings.tsv")
+            put(p, "醯肼\tㄒㄧ ㄐㄧㄥˇ\t兩個盲核一致\n")
+            new, check, *_, st, unread, _ = T.prepare_domain(*args, readings=none, readings_tsv=p)
+        self.assertEqual((new, check, unread, st["admitted"]), ({"醯肼": ["ㄒㄧ", "ㄐㄧㄥˇ"]}, {"醯肼": False}, [], 1))
+
+    def test_a_missing_or_malformed_split_table_stops(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                T.tfda_split_table(os.path.join(d, "none.tsv"))
+            p = os.path.join(d, "bad.tsv")
+            put(p, "生僉\t鹼\n")
+            with self.assertRaises(SystemExit):
+                T.tfda_split_table(p)
+            p2 = os.path.join(d, "blank_target.tsv")
+            put(p2, "生僉\t \tnote\n")
+            with self.assertRaises(SystemExit):
+                T.tfda_split_table(p2)
+            p3 = os.path.join(d, "blank_key.tsv")
+            put(p3, " \t鹼\tnote\n")
+            with self.assertRaises(SystemExit):
+                T.tfda_split_table(p3)
+
     def test_every_dosage_form_of_the_contract_is_on_the_list(self):
         self.assertEqual(len(T.DOSAGE_FORMS), 47)
         self.assertEqual(T.DOSAGE_FORMS[0], "持續性藥效錠")
@@ -838,7 +918,7 @@ class DomainPipeline(unittest.TestCase):
                       mock.patch.object(T, "pack_words", lambda tag=None: frozenset()), mock.patch.object(B, "make_readings", M.fake_readings),
                       mock.patch.object(B, "scores", lambda base: dict(M.SC)), mock.patch.object(B, "base_lexicon", lambda: None),
                       mock.patch.object(T, "simp_only", lambda: frozenset()), mock.patch.object(T, "reading_tables", lambda: (frozenset(), {})),
-                      mock.patch.object(T, "domain_decoder", lambda tag: Dec(off=self.OFF)), mock.patch.object(T, "PACKS", self.packs),
+                      mock.patch.object(T, "domain_decoder", lambda tag, names=None: Dec(off=self.OFF)), mock.patch.object(T, "PACKS", self.packs),
                       mock.patch.object(T, "WORD_BOOST_TSV", os.path.join(t, "none-word-boost.tsv")), mock.patch.object(T, "MIN_WORDS_DOMAIN", 1)):
             patch.start()
             self.addCleanup(patch.stop)

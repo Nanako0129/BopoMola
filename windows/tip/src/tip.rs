@@ -655,6 +655,11 @@ pub(crate) fn should_show_post_key_idle_hint(idle_due: bool, post_key_cfg: Optio
     idle_due && post_key_cfg.is_some_and(|c| c.shift_toggle) && !blocks_hint
 }
 
+/// Pure gate for the inline English break hint ("空白：英文斷開"): suppressed in ASCII mode (`set_ascii(1)` / `OPENCLOSE == 0`).
+pub(crate) fn should_show_break_hint(out: &Out, ascii_mode: bool) -> bool {
+    !ascii_mode && out.candidates.is_empty() && out.english_run_utf16_len > 0
+}
+
 /// Pure gate for `CjkSpacing` while `OPENCLOSE == 0`: only idle state (no active composition,
 /// no open candidate/prediction selection, no in-flight `PendingKey`) may eat a strict ASCII
 /// alnum after Han; while composing or pending, `!open` always passes through.
@@ -1067,7 +1072,10 @@ impl poll::Port for PollSession<'_> {
         self.svc.page_keys_open.set(keys::page_keys_open(out));
         self.svc.sel_open.set(out.candidate_selected >= 0);
         let action = match self.svc.comp.borrow().as_ref().map(|c| c.ctx.clone()) {
-            Some(ctx) => capture_action(self.ec, &ctx, &self.svc.comp, &self.svc.last_anchor, out, self.t_out.get(), false),
+            Some(ctx) => {
+                let ascii_mode = !self.svc.keyboard_open() || self.svc.is_ascii_mode(&ctx);
+                capture_action(self.ec, &ctx, &self.svc.comp, &self.svc.last_anchor, out, self.t_out.get(), false, ascii_mode)
+            }
             None => poll::row_action_for(out, None),
         };
         self.svc.schedule_poll_action(self.expected_ui_gen, action);
@@ -1222,6 +1230,32 @@ impl TextService {
         }
         let plan = self.compute_doc_edit_plan(ctx, out);
         doc::apply(ec, ctx, &self.comp, sink, atoms, out, plan, spacing_on, last_kind)
+    }
+
+    fn doc_mgr_for(&self, ctx: &ITfContext) -> Option<ITfDocumentMgr> {
+        // SAFETY: live interface.
+        unsafe { ctx.GetDocumentMgr() }.ok().or_else(|| {
+            let mgr = self.thread_mgr.borrow().clone()?;
+            // SAFETY: live interface; `thread_mgr` borrow dropped before COM call.
+            unsafe { mgr.GetFocus() }.ok()
+        })
+    }
+
+    fn is_ascii_dim(&self, dim: &ITfDocumentMgr) -> bool {
+        self.ascii_dims.borrow().iter().any(|x| same_com_identity(x, dim))
+    }
+
+    /// Per-document English mode toggled via the taskbar button.
+    fn is_ascii_mode(&self, ctx: &ITfContext) -> bool {
+        let Some(dim) = self.doc_mgr_for(ctx) else {
+            return false;
+        };
+        self.is_ascii_dim(&dim)
+    }
+
+    /// Whether this thread's keyboard is open (default: yes when the compartment is empty).
+    fn keyboard_open(&self) -> bool {
+        self.thread_mgr.borrow().as_ref().and_then(|m| m.cast::<ITfCompartmentMgr>().ok()).and_then(|cm| flag(&cm, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)).unwrap_or(true)
     }
 }
 
@@ -1499,7 +1533,8 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
         if !self.privacy_sampled.get() {
             let _ = self.sample_privacy_once();
         }
-        capture_action(self.ec, self.ctx, &self.svc.comp, &self.svc.last_anchor, out, t_out, self.suppress_cand.get())
+        let ascii_mode = !self.svc.keyboard_open() || self.svc.is_ascii_mode(self.ctx);
+        capture_action(self.ec, self.ctx, &self.svc.comp, &self.svc.last_anchor, out, t_out, self.suppress_cand.get(), ascii_mode)
     }
     fn now_us(&self) -> u64 {
         timing::now_us()
@@ -1535,6 +1570,7 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn capture_action(
     ec: u32,
     ctx: &ITfContext,
@@ -1543,6 +1579,7 @@ fn capture_action(
     out: &Out,
     t_out: u64,
     suppress_cand: bool,
+    ascii_mode: bool,
 ) -> RowAction<PopupShow> {
     if suppress_cand {
         return RowAction::Hide;
@@ -1563,11 +1600,11 @@ fn capture_action(
             .map(PopupShow::Cand);
         return poll::row_action_for(out, show);
     }
-    if out.english_run_utf16_len > 0 {
+    if should_show_break_hint(out, ascii_mode) {
         let comp = comp_slot.borrow().clone();
         let hint = comp
             .as_ref()
-            .and_then(|c| cand::capture_hint(ec, ctx, &c.composition, t_out, false));
+            .and_then(|c| cand::capture_hint(ec, ctx, &c.composition, t_out, false, cfg.candidate_size));
         if let Some(h) = hint {
             return RowAction::Replace(Some(PopupShow::Hint(h)));
         }
@@ -1604,7 +1641,7 @@ trait SetAsciiSessionPort {
 }
 
 #[cfg(windows)]
-fn process_set_ascii_reply<P: SetAsciiSessionPort>(port: &mut P, reply: Reply, t_out: u64) -> Outcome {
+fn process_set_ascii_reply<P: SetAsciiSessionPort>(port: &mut P, reply: Reply, t_out: u64, ascii_on: bool) -> Outcome {
     let out = match reply {
         Reply::Out(o) => o,
         Reply::Pass | Reply::Pending => {
@@ -1628,7 +1665,7 @@ fn process_set_ascii_reply<P: SetAsciiSessionPort>(port: &mut P, reply: Reply, t
     let sel_open = out.candidate_selected >= 0;
     let action = if !out.candidates.is_empty() {
         poll::row_action_for(&out, port.capture_cand(&out, t_out).map(PopupShow::Cand))
-    } else if out.english_run_utf16_len > 0 && port.has_comp() {
+    } else if should_show_break_hint(&out, ascii_on) && port.has_comp() {
         match port.capture_hint(&out, t_out) {
             Some(h) => RowAction::Replace(Some(PopupShow::Hint(h))),
             None => poll::row_action_for(&out, None),
@@ -1703,7 +1740,8 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
     }
     fn capture_hint(&mut self, _out: &Out, t_out: u64) -> Option<cand::HintShow> {
         let comp = self.svc.comp.borrow().clone()?;
-        cand::capture_hint(self.ec, self.ctx, &comp.composition, t_out, false)
+        let candidate_size = client::config().unwrap_or_default().candidate_size;
+        cand::capture_hint(self.ec, self.ctx, &comp.composition, t_out, false, candidate_size)
     }
     fn capture_modehint(&mut self) -> Option<modehint::HintTarget> {
         let comp = self.svc.comp.borrow().clone();
@@ -2611,15 +2649,6 @@ impl TextService_Impl {
         client::last_config().is_none_or(|c| c.layout == 0 && !c.abbreviation)
     }
 
-    fn doc_mgr_for(&self, ctx: &ITfContext) -> Option<ITfDocumentMgr> {
-        // SAFETY: live interface.
-        unsafe { ctx.GetDocumentMgr() }.ok().or_else(|| {
-            let mgr = self.thread_mgr.borrow().clone()?;
-            // SAFETY: live interface; `thread_mgr` borrow dropped before COM call.
-            unsafe { mgr.GetFocus() }.ok()
-        })
-    }
-
     fn focused_dim(&self) -> Option<ITfDocumentMgr> {
         let mgr = self.thread_mgr.borrow().clone();
         if let Some(m) = mgr {
@@ -2653,18 +2682,6 @@ impl TextService_Impl {
 
     fn is_seen_dim(&self, dim: &ITfDocumentMgr) -> bool {
         self.seen_dims.borrow().iter().any(|x| same_com_identity(x, dim))
-    }
-
-    fn is_ascii_dim(&self, dim: &ITfDocumentMgr) -> bool {
-        self.ascii_dims.borrow().iter().any(|x| same_com_identity(x, dim))
-    }
-
-    /// Per-document English mode toggled via the taskbar button.
-    fn is_ascii_mode(&self, ctx: &ITfContext) -> bool {
-        let Some(dim) = self.doc_mgr_for(ctx) else {
-            return false;
-        };
-        self.is_ascii_dim(&dim)
     }
 
     fn toggle_ascii_dim(&self, dim: &ITfDocumentMgr) -> bool {
@@ -2814,7 +2831,7 @@ impl TextService_Impl {
                     let reply = client::set_ascii(me, new_on);
                     let t_out = timing::now_us();
                     let mut port = RealSetAsciiPort { svc, ec, ctx: &ctx2, tid, me, atoms, sink: &sink, spacing_on };
-                    o2.set(process_set_ascii_reply(&mut port, reply, t_out));
+                    o2.set(process_set_ascii_reply(&mut port, reply, t_out, new_on));
                     Ok(())
                 });
                 if let Err(e) = &granted {
@@ -3171,11 +3188,6 @@ impl TextService_Impl {
             self.active.set(false);
             Ok(())
         })
-    }
-
-    /// Whether this thread's keyboard is open (default: yes when the compartment is empty).
-    fn keyboard_open(&self) -> bool {
-        self.thread_mgr.borrow().as_ref().and_then(|m| m.cast::<ITfCompartmentMgr>().ok()).and_then(|cm| flag(&cm, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)).unwrap_or(true)
     }
 
     /// Whether the context takes input (not disabled, not an empty context).
@@ -3736,7 +3748,7 @@ impl TextService_Impl {
                     // The text rectangle can only be read inside this session; the window itself is touched after it (docs/spec/windows-tip.md §3.15).
                     let page_keys_open = keys::page_keys_open(&out);
                     let sel_open = out.candidate_selected >= 0;
-                    let action = capture_action(ec, &ctx2, &svc.comp, &svc.last_anchor, &out, t_out, privacy.suppress_cand);
+                    let action = capture_action(ec, &ctx2, &svc.comp, &svc.last_anchor, &out, t_out, privacy.suppress_cand, ascii_mode);
                     let mode_hint = if should_show_post_key_idle_hint(idle_due, client::last_config(), privacy.blocks_hint()) {
                         let hint_comp = svc.comp.borrow().clone();
                         modehint::capture_from_context(ec, &ctx2, hint_comp.as_ref().map(|c| &c.composition))
@@ -4068,7 +4080,7 @@ impl TextService_Impl {
                             svc.record_last_preedit(&out, hl_applied);
                             let page_keys_open = keys::page_keys_open(&out);
                             let sel_open = out.candidate_selected >= 0;
-                            let action = capture_action(ec, &ctx2, &svc.comp, &svc.last_anchor, &out, t_out, privacy.suppress_cand);
+                            let action = capture_action(ec, &ctx2, &svc.comp, &svc.last_anchor, &out, t_out, privacy.suppress_cand, !svc.keyboard_open() || svc.is_ascii_mode(&ctx2));
                             o2.set(Outcome {
                                 ran: true,
                                 eaten: out.handled,
@@ -5892,6 +5904,21 @@ mod tests {
         assert!(rate_limit_allow(&mut slot, t0 + Duration::from_secs(2)), "call at >= 2s allowed");
     }
 
+    #[test]
+    fn break_hint_gate_matches_mode_and_run_state() {
+        let mut out = empty_out();
+        assert!(!should_show_break_hint(&out, false), "no open run: no break hint");
+        assert!(!should_show_break_hint(&out, true), "no open run in ASCII mode: no break hint");
+
+        out.english_run_utf16_len = 7;
+        assert!(should_show_break_hint(&out, false), "Chinese mode with open run and empty candidates shows break hint");
+        assert!(!should_show_break_hint(&out, true), "ASCII mode suppresses break hint even with open run and empty candidates");
+
+        out.candidates.push("English".encode_utf16().collect());
+        assert!(!should_show_break_hint(&out, false), "non-empty candidates suppress break hint in Chinese mode");
+        assert!(!should_show_break_hint(&out, true), "non-empty candidates suppress break hint in ASCII mode");
+    }
+
     #[cfg(windows)]
     mod win_tests {
         use super::*;
@@ -5951,7 +5978,7 @@ mod tests {
                 None
             }
             fn capture_hint(&mut self, _out: &Out, t_out: u64) -> Option<cand::HintShow> {
-                Some(cand::HintShow { rect: RECT::default(), owner: HWND::default(), t_out })
+                Some(cand::HintShow { rect: RECT::default(), owner: HWND::default(), t_out, candidate_size: 0 })
             }
             fn capture_modehint(&mut self) -> Option<modehint::HintTarget> {
                 Some(modehint::HintTarget { rect: RECT::default(), owner: HWND::default() })
@@ -6024,7 +6051,7 @@ mod tests {
         #[test]
         fn set_ascii_reply_pass_ends_stale_composition_closes_cand_and_stops_poller() {
             let mut port = MockPort::default();
-            let outcome = process_set_ascii_reply(&mut port, Reply::Pass, 42);
+            let outcome = process_set_ascii_reply(&mut port, Reply::Pass, 42, true);
             assert!(port.end_stale_called && port.reset_kind_called && !port.has_comp && !port.apply_called);
             let hint = finish_set_ascii(&port, true, outcome);
             assert!(hint.is_none());
@@ -6039,17 +6066,31 @@ mod tests {
             out.core_error = true;
             out.handled = false;
             out.preedit.clear();
-            let outcome = process_set_ascii_reply(&mut port, Reply::Out(out), 99);
+            let outcome = process_set_ascii_reply(&mut port, Reply::Out(out), 99, true);
             assert!(port.end_stale_called && port.reset_kind_called && !port.apply_called);
             let _ = finish_set_ascii(&port, true, outcome);
             assert!(port.cand_closed_called.get() && !port.page_keys_open.get() && !port.sel_open.get());
         }
 
         #[test]
-        fn set_ascii_english_run_shows_break_hint_while_keeping_cand_flags_false() {
+        fn set_ascii_english_run_suppresses_break_hint_in_ascii_mode_while_keeping_cand_flags_false() {
             let mut port = MockPort::default();
             let out = base_out();
-            let outcome = process_set_ascii_reply(&mut port, Reply::Out(out), 77);
+            let outcome = process_set_ascii_reply(&mut port, Reply::Out(out), 77, true);
+            assert!(port.apply_called && matches!(outcome.action, RowAction::Hide));
+            let mode_hint = finish_set_ascii(&port, true, outcome);
+            assert!(mode_hint.is_some());
+            assert!(
+                !port.hint_shown.get() && !port.page_keys_open.get() && !port.sel_open.get(),
+                "ASCII mode must suppress break hint while keeping page_keys_open == false and sel_open == false"
+            );
+        }
+
+        #[test]
+        fn set_ascii_english_run_shows_break_hint_when_not_ascii_while_keeping_cand_flags_false() {
+            let mut port = MockPort::default();
+            let out = base_out();
+            let outcome = process_set_ascii_reply(&mut port, Reply::Out(out), 77, false);
             assert!(port.apply_called && matches!(outcome.action, RowAction::Replace(Some(PopupShow::Hint(_)))));
             let mode_hint = finish_set_ascii(&port, true, outcome);
             assert!(mode_hint.is_some());
