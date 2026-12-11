@@ -159,12 +159,13 @@ fn the_owner_gets_the_rerank_by_asking_and_the_same_snapshot_until_it_confirms()
     s.end(&[a]);
 }
 
-/// LINUX-C8 review F2 and F-A: only key scheme 2 with punctuation layout 2 lists libchewing's rows and skips the Windows punctuation
-/// table, which goes in only when an engine is built; moving into or out of that pair needs a rebuild, anything else stays in place.
-/// The Linux reloader takes this decision (the Windows registry clamps `KeyScheme` and `PunctLayout` to 1).
+/// LINUX-C8 review F2 and F-A: key scheme 2 with punctuation layout 2 (or layout 3 on Zhuyin layouts) lists libchewing's rows and skips the Windows punctuation
+/// table, which goes in only when an engine is built; moving into or out of that condition needs a rebuild, anything else stays in place.
+/// The Linux reloader takes this decision.
 #[test]
 fn key_scheme_crossing_2_needs_a_rebuild_and_0_1_does_not() {
     let with = |ks: u8, pl: u8| Settings { key_scheme: ks, punct_layout: pl, ..Settings::default() };
+    let with_layout = |ks: u8, l: u8, pl: u8| Settings { key_scheme: ks, layout: l, punct_layout: pl, ..Settings::default() };
     let (zero, one, two, two_mcb) = (with(0, 2), with(1, 2), with(2, 2), with(2, 1));
     check(engine::chewing_lists(&two) && !engine::chewing_lists(&two_mcb) && !engine::chewing_lists(&zero), "only (2, 2) lists libchewing's rows");
     check(engine::affects_rebuild(&two, &zero) && engine::affects_rebuild(&one, &two), "into or out of 2 rebuilds");
@@ -173,6 +174,16 @@ fn key_scheme_crossing_2_needs_a_rebuild_and_0_1_does_not() {
     let mut horiz = two.clone();
     horiz.candidate_vertical = !two.candidate_vertical;
     check(!engine::affects_rebuild(&two, &horiz), "an in-place setting under 2 does not rebuild");
+
+    // Layout 3 on Zhuyin under key_scheme 2 falls back to Chewing lists; on Flypy/Pinyin (or key_scheme 0) it does not.
+    let zh_3 = with_layout(2, 0, 3);
+    let zh_0 = with_layout(2, 0, 0);
+    let flypy_3 = with_layout(2, 2, 3);
+    let mac_3 = with_layout(0, 0, 3);
+    check(engine::chewing_lists(&zh_3), "(scheme=2, layout=0, punct=3) falls back to Chewing lists");
+    check(engine::affects_rebuild(&zh_0, &zh_3), "PunctLayout 0 <-> 3 under key_scheme=2 on Zhuyin rebuilds");
+    check(!engine::affects_rebuild(&two, &zh_3), "PunctLayout 2 <-> 3 under key_scheme=2 on Zhuyin stays in place");
+    check(!engine::chewing_lists(&flypy_3) && !engine::chewing_lists(&mac_3), "Flypy/Pinyin or key_scheme=0 with punct=3 never uses Chewing lists");
 }
 
 #[test]

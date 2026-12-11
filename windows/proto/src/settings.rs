@@ -117,11 +117,11 @@ pub const HALF_PUNCT_ITEMS: [(u8, &str); 27] = [
     (13, "{（Shift+[ 『）"),
     (14, "}（Shift+] 』）"),
     (26, "'（‘／、）"),
-    (17, "\"（Shift+' “／；）"),
+    (17, "\"（Shift+' “／；／＂）"),
     (25, "\\（、／＼）"),
     // 中文句讀鍵位
-    (18, "<（Shift+, ，）"),
-    (19, ">（Shift+. 。）"),
+    (18, "<（Shift+, ，／《）"),
+    (19, ">（Shift+. 。／》）"),
     (20, "?（Shift+/ ？）"),
     (16, ":（Shift+; ：）"),
 ];
@@ -134,7 +134,7 @@ pub struct Settings {
     pub key_scheme: u8,
     /// 0 Standard / 1 ETen / 2 Flypy / 3 Pinyin (default 0).
     pub layout: u8,
-    /// 0 Apple / 1 McBopomofo (default 0; W1 stored-only in engine).
+    /// 0 Apple / 1 McBopomofo / 3 Pinyin-Shuangpin (default 0; 2 is Linux-only Chewing).
     pub punct_layout: u8,
     /// Half-width punctuation toggle (default false; W1 stored-only in engine).
     pub half_punct: bool,
@@ -244,6 +244,16 @@ pub fn clamp_enum(v: Option<u32>, max: u8, default: u8) -> u8 {
     }
 }
 
+/// Clamps Windows `PunctLayout` values (`0` Apple, `1` McBopomofo, `3` Pinyin-Shuangpin; `2` is Linux-only Chewing).
+pub fn clamp_win_punct_layout(v: Option<u32>, default: u8) -> u8 {
+    match v {
+        Some(0) => 0,
+        Some(1) => 1,
+        Some(3) => 3,
+        _ => default,
+    }
+}
+
 pub fn clamp_half_punct_mask(v: Option<u32>) -> u32 {
     match v {
         Some(x) => x & HALF_PUNCT_ALL_MASK,
@@ -292,7 +302,7 @@ impl Settings {
         Self {
             key_scheme: clamp_enum(get(VAL_KEY_SCHEME), 1, def.key_scheme),
             layout: clamp_enum(get(VAL_LAYOUT), 3, def.layout),
-            punct_layout: clamp_enum(get(VAL_PUNCT_LAYOUT), 1, def.punct_layout),
+            punct_layout: clamp_win_punct_layout(get(VAL_PUNCT_LAYOUT), def.punct_layout),
             half_punct: clamp_bool(get(VAL_HALF_PUNCT), def.half_punct),
             half_punct_mask: clamp_half_punct_mask(get(VAL_HALF_PUNCT_MASK)),
             profile_mode: clamp_enum(get(VAL_PROFILE_MODE), 2, def.profile_mode),
@@ -358,7 +368,10 @@ impl Settings {
             config_gen,
             key_scheme: self.key_scheme.min(1),
             layout: self.layout.min(3),
-            punct_layout: self.punct_layout.min(1),
+            punct_layout: match self.punct_layout {
+                0 | 1 | 3 => self.punct_layout,
+                _ => 0,
+            },
             half_punct_mask: self.effective_half_punct_mask(),
             english: self.english,
             shift_toggle: self.shift_toggle,
@@ -447,7 +460,7 @@ mod tests {
     }
 
     /// LINUX-C8: key scheme 2 and punctuation layout 2 exist only on Linux (`linux/engine/src/config.rs` sets them itself). A registry value of 2 is out of range here, so Windows
-    /// loads the defaults (1 and 0), and the `ClientConfig` the text service reads never carries a 2.
+    /// loads the defaults (1 and 0), and the `ClientConfig` the text service reads never carries a 2. Punctuation layout 3 (Pinyin/Shuangpin) is valid on Windows too.
     #[test]
     fn registry_key_scheme_2_and_punct_layout_2_load_as_the_windows_defaults() {
         let mut m = HashMap::new();
@@ -457,11 +470,23 @@ mod tests {
         assert_eq!((s.key_scheme, s.punct_layout), (1, 0));
         let c = s.to_client_config(1, 0, 0);
         assert_eq!((c.key_scheme, c.punct_layout), (1, 0));
-        // 0 and 1 still load as written.
-        m.insert(VAL_KEY_SCHEME, 0);
-        m.insert(VAL_PUNCT_LAYOUT, 1);
-        let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
-        assert_eq!((s.key_scheme, s.punct_layout), (0, 1));
+        // 0, 1, and 3 still load as written and project to ClientConfig.
+        for (ks, pl) in [(0u32, 1u32), (0, 3), (1, 3)] {
+            m.insert(VAL_KEY_SCHEME, ks);
+            m.insert(VAL_PUNCT_LAYOUT, pl);
+            let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+            assert_eq!((s.key_scheme, s.punct_layout), (ks as u8, pl as u8));
+            let c = s.to_client_config(1, 0, 0);
+            assert_eq!((c.key_scheme, c.punct_layout), (ks as u8, pl as u8));
+        }
+        // 4 and invalid values fall back to default 0.
+        m.insert(VAL_PUNCT_LAYOUT, 4);
+        assert_eq!(Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty()).punct_layout, 0);
+        let mut bad_s = Settings::default();
+        bad_s.punct_layout = 2;
+        assert_eq!(bad_s.to_client_config(1, 0, 0).punct_layout, 0);
+        bad_s.punct_layout = 4;
+        assert_eq!(bad_s.to_client_config(1, 0, 0).punct_layout, 0);
     }
 
     #[test]
