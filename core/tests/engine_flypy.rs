@@ -2271,24 +2271,39 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     let on = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
     assert!(on[0].1.iter().any(|w| w.0 == "蔥" && w.3), "FUZZY_SOUND on must reach 蔥 through ㄔ/ㄘ");
     assert!(core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, 0).is_err(), "FUZZY_SOUND off must not match `bz`");
-    let t_beam = std::time::Instant::now();
-    let _ = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
-    let dt_beam = t_beam.elapsed();
-    assert!(dt_beam.as_millis() < 50, "64-syl decode_beam_toneless with FUZZY_SOUND took {dt_beam:?}");
-
-    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
-    e.set_shuangpin_custom(custom_json.as_bytes()).unwrap();
-    e.set_fuzzy(FUZZY_SOUND).unwrap();
-
-    for c in keys63.chars() {
-        let _ = e.key(plain(c)).unwrap();
+    // Each wall-clock guard keeps the best of `RUNS` runs: one scheduler stall on a shared CI runner slows a single run
+    // (Windows runners measured 50.3 ms and 65.1 ms on single runs), while a combinatorial blow-up slows every run.
+    const RUNS: usize = 5;
+    let mut dt_beam = std::time::Duration::MAX;
+    for _ in 0..RUNS {
+        let t_beam = std::time::Instant::now();
+        let _ = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
+        dt_beam = dt_beam.min(t_beam.elapsed());
     }
-    // 63-syllable + odd trailing key 'b' completion < 50 ms.
-    let t_odd = std::time::Instant::now();
-    let odd_out = e.key(plain('b')).unwrap();
-    let dt_odd = t_odd.elapsed();
-    assert!(odd_out.handled);
-    assert!(dt_odd.as_millis() < 50, "63-syl + odd trailing completion took {dt_odd:?}");
+    assert!(dt_beam.as_millis() < 50, "64-syl decode_beam_toneless with FUZZY_SOUND took {dt_beam:?} (best of {RUNS})");
+
+    // 63-syllable + odd trailing key 'b' completion < 50 ms, then completing the 64th syllable (even 64-syl decode) < 50 ms;
+    // a fresh engine per run so every run times the same two keys.
+    let mut dt_odd = std::time::Duration::MAX;
+    let mut dt_even = std::time::Duration::MAX;
+    for _ in 0..RUNS {
+        let mut e = Engine::with_lexicon(lex.clone(), Layout::Flypy);
+        e.set_shuangpin_custom(custom_json.as_bytes()).unwrap();
+        e.set_fuzzy(FUZZY_SOUND).unwrap();
+        for c in keys63.chars() {
+            let _ = e.key(plain(c)).unwrap();
+        }
+        let t_odd = std::time::Instant::now();
+        let odd_out = e.key(plain('b')).unwrap();
+        dt_odd = dt_odd.min(t_odd.elapsed());
+        assert!(odd_out.handled);
+        let t_even = std::time::Instant::now();
+        let even_out = e.key(plain('a')).unwrap();
+        dt_even = dt_even.min(t_even.elapsed());
+        assert!(even_out.handled);
+    }
+    assert!(dt_odd.as_millis() < 50, "63-syl + odd trailing completion took {dt_odd:?} (best of {RUNS})");
+    assert!(dt_even.as_millis() < 50, "64-syl even decode with FUZZY_SOUND took {dt_even:?} (best of {RUNS})");
 
     // The same 63 keys and trailing `b` on the lexicon with the 64-syllable entry: the trailing key completes the whole buffer into 尾×64.
     // Its last reading is a `b`-first body that no key pair in the buffer reads, so the word can only come from trailing-key completion.
@@ -2301,13 +2316,6 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     let odd64 = e64.key(plain('b')).unwrap();
     let w64 = "尾".repeat(64);
     assert!(odd64.candidates.iter().any(|c| *c == w64), "odd trailing completion must list the 64-syllable word: {:?}", &odd64.candidates[..odd64.candidates.len().min(12)]);
-
-    // Completing the 64th syllable (even 64-syl decode) < 50 ms.
-    let t_even = std::time::Instant::now();
-    let even_out = e.key(plain('a')).unwrap();
-    let dt_even = t_even.elapsed();
-    assert!(even_out.handled);
-    assert!(dt_even.as_millis() < 50, "64-syl even decode with FUZZY_SOUND took {dt_even:?}");
 }
 
 #[test]
