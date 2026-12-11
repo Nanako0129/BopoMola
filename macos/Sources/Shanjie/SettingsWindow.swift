@@ -18,6 +18,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let appLabels = AppLabels()
     /// The selected sidebar page; `show(page:)` sets it (docs/spec/english-mixed.md §10.3 opens the 選字 page).
     private let navigation = SettingsNavigation()
+    /// The 匯入自訂方案… open panel while its sheet is up (docs/spec/macos-shell.md §9.3); at most one.
+    private var importPanel: NSOpenPanel?
 
     init(shell: Shell) {
         self.shell = shell
@@ -55,7 +57,41 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// the front (under cooperative activation that app could keep the focus).
     func close() {
         previous = nil
+        endImport()
         window?.close()
+    }
+
+    /// 匯入自訂方案… (docs/spec/macos-shell.md §9.3): a sheet on this window, so other apps keep working, the sheet sits at the window's floating level and
+    /// the window's controls are locked while it is up. One at a time (also while a read runs). Files only, one, no new folders, packages closed;
+    /// any file type (the core detects the format). The chosen URL goes to the model, which reads it off the main thread. Nothing here logs.
+    private func importShuangpin() {
+        guard importPanel == nil, let window, let model, !model.shuangpinImportBusy else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.canCreateDirectories = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.resolvesAliases = true
+        panel.prompt = MenuEntry.Text.shuangpinImportPrompt
+        importPanel = panel
+        panel.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard let self, self.importPanel === panel else { return }
+                self.importPanel = nil
+                guard response == .OK, let url = panel.url else { return }
+                self.model?.importShuangpinCustom(from: url)
+            }
+        }
+    }
+
+    /// The window is going away: the sheet is ended (its handler then finds no panel and does nothing) and a read still running is dropped.
+    private func endImport() {
+        if let panel = importPanel {
+            importPanel = nil
+            window?.endSheet(panel)
+        }
+        model?.cancelShuangpinImport()
     }
 
     /// Sizes the window (docs/spec/macos-shell.md §9.2): one fixed height, `SettingsLayout.frameHeight`, clamped to the usable
@@ -104,7 +140,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         glass.material = Self.backgroundMaterial
         glass.blendingMode = .behindWindow
         glass.state = .active
-        let host = NSHostingView(rootView: SettingsForm(model: model, appLabels: appLabels, navigation: navigation))
+        let host = NSHostingView(rootView: SettingsForm(model: model, appLabels: appLabels, navigation: navigation,
+                                                        importShuangpin: { [weak self] in self?.importShuangpin() }))
         host.safeAreaRegions = []  // placed below the title bar by its top constraint, so no second inset
         host.sizingOptions = []  // the window's size comes from fit() alone (docs/spec/macos-shell.md §9.2), not the content's
         let container = NSView()
@@ -149,6 +186,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        endImport()
         // Only while we are still the active app: otherwise the user has moved on and this would steal focus.
         if NSApp.isActive { previous?.activate() }
         previous = nil
@@ -200,6 +238,7 @@ struct SettingsForm: View {
     @ObservedObject var model: SettingsModel
     let appLabels: AppLabels
     @ObservedObject var navigation: SettingsNavigation
+    let importShuangpin: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
@@ -219,7 +258,7 @@ struct SettingsForm: View {
             }
             .frame(width: Self.sidebarWidth)
             // A fresh form per page, so a page opens at its top rather than at the previous page's scroll offset.
-            SettingsPageForm(page: navigation.page, model: model, appLabels: appLabels)
+            SettingsPageForm(page: navigation.page, model: model, appLabels: appLabels, importShuangpin: importShuangpin)
                 .id(navigation.page)
         }
     }
@@ -335,6 +374,8 @@ struct SettingsPageForm: View {
     let page: SettingsPage
     @ObservedObject var model: SettingsModel
     let appLabels: AppLabels
+    /// Opens the 匯入自訂方案… sheet (`SettingsWindowController.importShuangpin`).
+    let importShuangpin: () -> Void
     /// The 可省略韻母 try field's text; not saved.
     @State private var tryText = ""
 
@@ -346,8 +387,33 @@ struct SettingsPageForm: View {
                     Picker("鍵盤排列", selection: Binding(get: { model.layout }, set: { model.selectLayout($0) })) {
                         Text("標準").tag(InputMode.standard)
                         Text("倚天").tag(InputMode.eten)
-                        Text("小鶴雙拼").tag(InputMode.flypy)
+                        Text(MenuEntry.Text.layoutShuangpin).tag(InputMode.flypy)
                         Text("漢語拼音").tag(InputMode.pinyin)
+                    }
+                    // docs/spec/macos-shell.md §9.3: only for 雙拼. 自訂 is listed while a loadable file is stored; its basename is shown under the picker.
+                    if model.showsShuangpinScheme {
+                        Picker(MenuEntry.Text.shuangpinScheme, selection: Binding(get: { model.shuangpinScheme }, set: { model.selectShuangpinScheme($0) })) {
+                            Text(MenuEntry.Text.shuangpinMicrosoft).tag(ShuangpinScheme.microsoft)
+                            Text(MenuEntry.Text.shuangpinGB).tag(ShuangpinScheme.gb)
+                            if model.hasCustomShuangpin {
+                                Text(MenuEntry.Text.shuangpinCustom).tag(ShuangpinScheme.custom)
+                            }
+                        }
+                        .disabled(model.shuangpinImportBusy)
+                        if let name = model.shuangpinCustomName {
+                            Text(MenuEntry.Text.shuangpinCustomFile(name))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Button(MenuEntry.Text.shuangpinImport) { importShuangpin() }
+                            Button(MenuEntry.Text.shuangpinReset) { model.resetShuangpinScheme() }
+                        }
+                        .disabled(model.shuangpinImportBusy)
+                        Text(MenuEntry.Text.shuangpinNote)
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let error = model.shuangpinError {
+                            Text(error).font(.caption).foregroundStyle(.red)
+                        }
                     }
                     // docs/spec/keys-and-composition.md §8.1: a native Picker; the next key follows it.
                     Picker(MenuEntry.Text.punctLayout, selection: Binding(get: { model.punctLayout }, set: { model.setPunctLayout($0) })) {

@@ -834,6 +834,18 @@ public final class Shell {
     var effectiveHalfPunctMask: UInt32 { halfPunctOn ? halfPunctMask : 0 }
     /// What `setUp` sent to each engine it configured, in order (test hook, like `fuzzySent`).
     private(set) var halfPunctSent: [UInt32] = []
+    private let shuangpinStore: ShuangpinStore
+    /// Where the imported scheme file lives (docs/spec/privacy.md §6.1); `nil` (the tests' default) keeps none, so 自訂 never shows.
+    private let shuangpinFileStore: ShuangpinFileStore?
+    /// docs/spec/macos-shell.md §9.3: the Double Pinyin scheme layout 2 uses (default Microsoft). Falls back to Microsoft, in memory only, when
+    /// the custom file is missing or refused (fail closed).
+    public private(set) var shuangpinScheme = ShuangpinScheme.microsoft
+    /// Whether a custom scheme file is stored and loadable (read from the file, never from the preferences); 自訂 is offered only then.
+    public private(set) var hasCustomShuangpin = false
+    /// The sanitized basename of the imported file while one is stored, re-sanitized on every read; never a path.
+    public var shuangpinCustomName: String? {
+        hasCustomShuangpin ? ShuangpinNameSanitizer.sanitize(shuangpinStore.shuangpinCustomName) : nil
+    }
     /// docs/spec/macos-shell.md §13: the in-memory diagnostic log of the Shift toggle.
     public let diag: DiagLog
     /// docs/spec/macos-shell.md §13.1 (`flags`): the system's running count of `flagsChanged` events in this login session
@@ -1206,6 +1218,8 @@ public final class Shell {
     /// `Shell.shipsAbbreviation`, which the tests read.
     /// `halfPunctStore`: the 部分符號使用半形 switch and its 27-bit symbol mask (docs/spec/keys-and-composition.md §8.1). The default (in
     /// memory, off) is for the tests; the app passes its own.
+    /// `shuangpinStore`, `shuangpinFileStore`: the Double Pinyin scheme choice and the imported file (docs/spec/macos-shell.md §9.3). The defaults (in memory,
+    /// no file store) are for the tests; the app passes its UserDefaults-backed store and `DiskShuangpinFileStore(directory: Shell.shuangpinSchemesURL())`.
     /// `predictionAsyncStore`, `predRunner`: the diagnostic preferences of the prediction row's background mode and the timing log, and the runner of its jobs
     /// (docs/spec/macos-shell.md §14). The defaults (in memory with the background mode off, so the synchronous behaviour every other test rig expects; the
     /// app's queue runner) are for the tests; the app passes the `defaults`-backed store (absent means on) and `QueuePredRunner`.
@@ -1234,8 +1248,13 @@ public final class Shell {
                 flagsCounter: @escaping () -> UInt32 = { 0 },
                 halfPunctStore: HalfPunctStore = MemoryHalfPunctStore(),
                 predictionAsyncStore: PredictionAsyncStore = MemoryPredictionAsyncStore(),
-                predRunner: PredRunner = QueuePredRunner()) {
+                predRunner: PredRunner = QueuePredRunner(),
+                shuangpinStore: ShuangpinStore = MemoryShuangpinStore(),
+                shuangpinFileStore: ShuangpinFileStore? = nil) {
         self.resources = resources
+        self.shuangpinStore = shuangpinStore
+        self.shuangpinFileStore = shuangpinFileStore
+        shuangpinScheme = shuangpinStore.shuangpinScheme.flatMap(ShuangpinScheme.init(rawValue:)) ?? .microsoft
         self.predictionAsyncStore = predictionAsyncStore
         self.predRunner = predRunner
         diag = DiagLog(store: diagLogStore)
@@ -1936,6 +1955,9 @@ public final class Shell {
         engineBuilds += result.attempts
         packBuildShared.append(false)
         Shell.log(result.notes)
+        // docs/spec/macos-shell.md §9.3: whether 自訂 is offered comes from the file. Read on this synchronous path (start, layout change) only,
+        // and only for layout 2; with the custom scheme chosen, `setUp` reads it anyway.
+        if mode == .flypy, shuangpinScheme != .custom { hasCustomShuangpin = shuangpinFileStore?.load() != nil }
         guard let e = CoreEngine.adopt(result.takeEngine()) else { return }
         setUp(e, result)
     }
@@ -2069,8 +2091,141 @@ public final class Shell {
             learningOpenFailed = code != 0
             if code != 0 { Log.shell.error("shanjie_engine_learning_open failed, code \(code)") }
         }
+        // The Double Pinyin scheme (docs/spec/keys-and-composition.md §2.3): only a layout 2 engine gets it, and only the custom scheme reads the
+        // disk, so a pack swap of a built-in scheme or of another layout does no file I/O here.
+        if mode == .flypy { applyStoredShuangpin(to: e) }
         engine = e
     }
+
+    /// A new layout 2 engine starts with Microsoft; GB is sent, the custom file is loaded and sent. A custom file that is missing or refused
+    /// falls back to Microsoft, sent explicitly, in memory only (the caller posts the change: `installIfReady`, `selectLayout`; nothing in `init`).
+    private func applyStoredShuangpin(to e: CoreEngine) {
+        switch shuangpinScheme {
+        case .microsoft:
+            return
+        case .gb:
+            if case .failed(let c) = e.setShuangpinScheme(CoreEngine.shuangpinGB) {
+                Log.shell.error("shanjie_engine_set_shuangpin_scheme failed, code \(c)")
+            }
+        case .custom:
+            if let data = shuangpinFileStore?.load() {
+                switch e.setShuangpinCustom(data) {
+                case .ok:
+                    hasCustomShuangpin = true
+                    return
+                case .failed(let c):
+                    Log.shell.error("shanjie_engine_set_shuangpin_custom failed, code \(c)")
+                }
+            } else {
+                Log.shell.error("custom Double Pinyin scheme unavailable, using the default")
+            }
+            shuangpinScheme = .microsoft
+            hasCustomShuangpin = false
+            if case .failed(let c) = e.setShuangpinScheme(CoreEngine.shuangpinMicrosoft) {
+                Log.shell.error("shanjie_engine_set_shuangpin_scheme failed, code \(c)")
+            }
+        }
+    }
+
+    // MARK: the Double Pinyin scheme (docs/spec/macos-shell.md §9.3)
+
+    /// The settings window's 雙拼方案: stored, and sent to the current engine when it is layout 2 (other layouts get it when layout 2 is built).
+    /// 自訂 loads the stored file; a missing or refused one falls back to Microsoft (in memory, explicitly sent) and the choice is not stored.
+    func applyShuangpinScheme(_ s: ShuangpinScheme) {
+        defer { changed() }
+        let live = mode == .flypy ? engine : nil
+        switch s {
+        case .microsoft, .gb:
+            shuangpinScheme = s
+            shuangpinStore.shuangpinScheme = s.rawValue
+            if let live { finishShuangpinSwitch(live.setShuangpinScheme(s == .gb ? CoreEngine.shuangpinGB : CoreEngine.shuangpinMicrosoft)) }
+        case .custom:
+            var took = false
+            if let data = shuangpinFileStore?.load() {
+                took = live.map { finishShuangpinSwitch($0.setShuangpinCustom(data)) } ?? (CoreEngine.validateShuangpin(data) == 0)
+            }
+            if took {
+                shuangpinScheme = .custom
+                hasCustomShuangpin = true
+                shuangpinStore.shuangpinScheme = s.rawValue
+            } else {
+                Log.shell.error("custom Double Pinyin scheme unavailable, using the default")
+                shuangpinFallback()
+            }
+        }
+    }
+
+    /// An imported scheme, read and validated off the main thread (`ShuangpinImporter`): saved atomically first, then sent to the live layout 2
+    /// engine, then the choice and the sanitized name are stored. `nil` on success.
+    func importShuangpinCustom(_ data: ShuangpinSchemeData, name: String) -> ShuangpinImportFailure? {
+        defer { changed() }
+        guard let fileStore = shuangpinFileStore, fileStore.save(data) else {
+            Log.shell.error("custom Double Pinyin scheme: saving failed")
+            return .save
+        }
+        if mode == .flypy, let engine, !finishShuangpinSwitch(engine.setShuangpinCustom(data)) {
+            _ = fileStore.delete()
+            shuangpinStore.shuangpinCustomName = nil
+            shuangpinStore.shuangpinScheme = nil
+            shuangpinFallback()
+            return .invalid
+        }
+        shuangpinStore.shuangpinCustomName = ShuangpinNameSanitizer.sanitize(name)
+        shuangpinStore.shuangpinScheme = ShuangpinScheme.custom.rawValue
+        shuangpinScheme = .custom
+        hasCustomShuangpin = true
+        return nil
+    }
+
+    /// 恢復預設: the file (and a stale temporary file) deleted, the name and the choice cleared, Microsoft sent. False when the delete failed.
+    func resetShuangpinScheme() -> Bool {
+        defer { changed() }
+        let deleted = shuangpinFileStore?.delete() ?? true
+        if !deleted { Log.shell.error("custom Double Pinyin scheme: deleting failed") }
+        shuangpinStore.shuangpinCustomName = nil
+        shuangpinStore.shuangpinScheme = nil
+        shuangpinFallback()
+        hasCustomShuangpin = !deleted && shuangpinFileStore?.load() != nil
+        return deleted
+    }
+
+    /// Microsoft, in memory, sent to a live layout 2 engine.
+    private func shuangpinFallback() {
+        shuangpinScheme = .microsoft
+        hasCustomShuangpin = false
+        if mode == .flypy, let engine { finishShuangpinSwitch(engine.setShuangpinScheme(CoreEngine.shuangpinMicrosoft)) }
+    }
+
+    /// A live switch's result. 0: the core cleared the composition and made its jobs stale, so the waiting rerank and prediction jobs go (one running
+    /// gets 5 from the core) and the cleared snapshot is shown by the owner (or the panel hidden). 2: refused, state unchanged, nothing reset.
+    /// Anything else (4: the engine reset itself): handled like a failed key. Returns whether the switch took.
+    @discardableResult
+    private func finishShuangpinSwitch(_ r: CoreResult) -> Bool {
+        if case .failed(let c) = r, c == 2 {
+            Log.shell.error("Double Pinyin scheme refused, code \(c)")
+            return false
+        }
+#if SHANJIE_TIMING
+        if let dropped = rerankPending { Timing.end(dropped.job.timingSeq, 4) }
+#endif
+        rerankPending = nil
+        dropPredJobs()
+        switch r {
+        case .ok(let o):
+            if let o2 = owner { o2.applyShuangpinOutput(o) } else {
+                hideCandidates()
+                composing = false
+            }
+            return true
+        case .failed(let c):
+            if let o2 = owner { o2.failShuangpin(c) } else { dropOnFailure(r) }
+            return false
+        }
+    }
+
+    /// Test hooks: whether a rerank job waits for the runner, and whether a prediction job is queued behind the running one.
+    var hasPendingRerank: Bool { rerankPending != nil }
+    var hasQueuedPred: Bool { predQueued != nil }
 
     // MARK: pack switches (docs/spec/macos-shell.md §2.1, docs/spec/lexicon-and-packs.md §4.1–§4.3)
 
@@ -2958,4 +3113,11 @@ public final class Session {
     /// docs/spec/macos-shell.md §4: the marked text this session last sent to its client (nil after clearing it).
     private struct Marked: Equatable { let text: String; let cursor: Int; let runStart: Int; let runLength: Int }
     private var sentMarked: Marked?
+}
+
+extension Session {
+    /// The cleared snapshot of a Double Pinyin scheme switch (docs/spec/macos-shell.md §9.3): shown like any output, so the marked text goes.
+    func applyShuangpinOutput(_ o: CoreOutput) { apply(o) }
+    /// A failed scheme switch (4: the engine has reset itself): handled like a failed key.
+    func failShuangpin(_ code: Int32) { _ = fail(code) }
 }

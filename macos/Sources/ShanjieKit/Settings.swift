@@ -157,6 +157,17 @@ public final class SettingsModel: ObservableObject {
     /// 部分符號使用半形 (docs/spec/keys-and-composition.md §8.1): switch and 27-bit symbol mask (mask kept when off).
     @Published public private(set) var halfPunct = false
     @Published public private(set) var halfPunctMask: UInt32 = CoreEngine.halfPunctDefaultMask
+    /// 雙拼方案 (docs/spec/macos-shell.md §9.3), shown only while the layout is 雙拼: the choice, whether 自訂 is offered (a stored, loadable file),
+    /// the file's sanitized basename, whether an import is running (one at a time), and the last failure's fixed message.
+    @Published public private(set) var shuangpinScheme = ShuangpinScheme.microsoft
+    @Published public private(set) var hasCustomShuangpin = false
+    @Published public private(set) var shuangpinCustomName: String?
+    @Published public private(set) var shuangpinImportBusy = false
+    @Published public private(set) var shuangpinError: String?
+    /// Bumped by every import and cancel: a read that comes back to another generation is dropped.
+    private var shuangpinImportGeneration = 0
+    /// The importer's queue: serial, off the main thread (a slow file provider or network volume stalls only it).
+    private static let shuangpinImportQueue = DispatchQueue(label: "shanjie.shuangpin-import", qos: .userInitiated)
     /// The grey "資料更新至 …" line under the 動漫與遊戲詞 toggle (docs/spec/lexicon-and-packs.md §4.5): the same text as the menu's, `nil` for no line.
     public var acgDataLine: String? { shell.acgDataDate.map(MenuEntry.Text.acgDataDate) }
     @Published public private(set) var backupExcluded = false
@@ -244,6 +255,9 @@ public final class SettingsModel: ObservableObject {
         punctLayout = shell.punctLayout
         halfPunct = shell.halfPunctOn
         halfPunctMask = shell.halfPunctMask
+        shuangpinScheme = shell.shuangpinScheme
+        hasCustomShuangpin = shell.hasCustomShuangpin
+        shuangpinCustomName = shell.shuangpinCustomName
         glassTint = shell.glassTint
         candidateVertical = shell.candidateVertical
         candidateForward = shell.candidateForward
@@ -332,6 +346,51 @@ public final class SettingsModel: ObservableObject {
         case .flypy: return MenuEntry.Text.halfPunctFlypyNote
         case .pinyin: return MenuEntry.Text.halfPunctPinyinNote
         }
+    }
+    /// Whether the 雙拼方案 controls are shown (they hide for the other layouts).
+    public var showsShuangpinScheme: Bool { layout == .flypy }
+    public func selectShuangpinScheme(_ s: ShuangpinScheme) {
+        shuangpinError = nil
+        shell.applyShuangpinScheme(s)
+    }
+    /// 匯入自訂方案…: `url` is what the open panel returned. One import at a time: false (nothing done) while one runs. The file is read and
+    /// validated on a background queue; back on the main thread, unless cancelled meanwhile, it is saved and applied (`Shell.importShuangpinCustom`).
+    /// `done` gets whether it was imported.
+    @discardableResult
+    public func importShuangpinCustom(from url: URL, done: (@MainActor @Sendable (Bool) -> Void)? = nil) -> Bool {
+        guard !shuangpinImportBusy else { return false }
+        shuangpinImportBusy = true
+        shuangpinError = nil
+        shuangpinImportGeneration &+= 1
+        let generation = shuangpinImportGeneration
+        let name = ShuangpinNameSanitizer.sanitize(url.lastPathComponent)
+        Self.shuangpinImportQueue.async { [weak self] in
+            let result = ShuangpinImporter.read(url)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.finishShuangpinImport(generation, result, name: name, done: done) }
+            }
+        }
+        return true
+    }
+    private func finishShuangpinImport(_ generation: Int, _ result: ShuangpinImportResult, name: String, done: (@MainActor @Sendable (Bool) -> Void)?) {
+        guard generation == shuangpinImportGeneration else { return }
+        shuangpinImportBusy = false
+        let failure: ShuangpinImportFailure?
+        switch result {
+        case .ok(let data): failure = shell.importShuangpinCustom(data, name: name)
+        case .failed(let f): failure = f
+        }
+        shuangpinError = failure.map(MenuEntry.Text.shuangpinError)
+        done?(failure == nil)
+    }
+    /// The window closed or its sheet was dismissed: a read still running is dropped when it comes back.
+    public func cancelShuangpinImport() {
+        shuangpinImportGeneration &+= 1
+        shuangpinImportBusy = false
+    }
+    /// 恢復預設.
+    public func resetShuangpinScheme() {
+        shuangpinError = shell.resetShuangpinScheme() ? nil : MenuEntry.Text.shuangpinError(.save)
     }
     public func setBackupExcluded(_ on: Bool) {
         shell.setBackupExcluded(on)
