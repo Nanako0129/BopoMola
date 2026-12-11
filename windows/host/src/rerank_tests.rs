@@ -159,6 +159,22 @@ fn the_owner_gets_the_rerank_by_asking_and_the_same_snapshot_until_it_confirms()
     s.end(&[a]);
 }
 
+/// LINUX-C8 review F2 and F-A: only key scheme 2 with punctuation layout 2 lists libchewing's rows and skips the Windows punctuation
+/// table, which goes in only when an engine is built; moving into or out of that pair needs a rebuild, anything else stays in place.
+/// The Linux reloader takes this decision (the Windows registry clamps `KeyScheme` and `PunctLayout` to 1).
+#[test]
+fn key_scheme_crossing_2_needs_a_rebuild_and_0_1_does_not() {
+    let with = |ks: u8, pl: u8| Settings { key_scheme: ks, punct_layout: pl, ..Settings::default() };
+    let (zero, one, two, two_mcb) = (with(0, 2), with(1, 2), with(2, 2), with(2, 1));
+    check(engine::chewing_lists(&two) && !engine::chewing_lists(&two_mcb) && !engine::chewing_lists(&zero), "only (2, 2) lists libchewing's rows");
+    check(engine::affects_rebuild(&two, &zero) && engine::affects_rebuild(&one, &two), "into or out of 2 rebuilds");
+    check(engine::affects_rebuild(&two, &two_mcb), "PunctLayout 2 -> 1 under key scheme 2 rebuilds (the Windows table comes in)");
+    check(!engine::affects_rebuild(&zero, &one) && !engine::affects_rebuild(&two_mcb, &with(0, 1)), "0 <-> 1, and 2 <-> 0 with layout 1, stay in place");
+    let mut horiz = two.clone();
+    horiz.candidate_vertical = !two.candidate_vertical;
+    check(!engine::affects_rebuild(&two, &horiz), "an in-place setting under 2 does not rebuild");
+}
+
 #[test]
 fn a_snapshot_not_yet_confirmed_goes_when_the_owner_types_on() {
     let s = session();
@@ -2137,7 +2153,7 @@ fn shift_toggle_hot_reload_updates_client_config_in_place_without_rebuild_or_cle
 
     let discord = Some(AppIdentity::from_name("discord.exe"));
     let cc0 = engine::client_config_for(discord);
-    check(!cc0.shift_toggle && cc0.shift_side == 0, "default ClientConfig has shift_toggle=false, shift_side=0");
+    check(cc0.shift_toggle && cc0.shift_side == 0, "default ClientConfig has shift_toggle=true, shift_side=0");
 
     let eng_gen0 = probe::eng_gen();
     let cfg_gen0 = engine::config_gen();
@@ -2153,32 +2169,36 @@ fn shift_toggle_hot_reload_updates_client_config_in_place_without_rebuild_or_cle
     let o_x = key(a, Key { kind: 1, ch: u32::from('x'), modifiers: 0 });
     check(o_x.preedit == w("你x") && o_x.english_run_utf16_len == 1, "active ascii accepts 'x'");
 
-    // Hot-reload ShiftToggle=true, ShiftSide=1: no rebuild, no core setters, config_gen bumped, CONFIG_CACHE synced.
-    let mut on_right = base.clone();
-    on_right.shift_toggle = true;
-    on_right.shift_side = 1;
-    check(!engine::affects_rebuild(&base, &on_right), "ShiftToggle/ShiftSide never trigger engine rebuild");
-    check(!engine::affects_in_place_setter(&base, &on_right), "ShiftToggle/ShiftSide are not core setters");
-    check(engine::affects_anything(&base, &on_right), "ShiftToggle/ShiftSide affect host ClientConfig");
-    let gen1 = engine::apply_settings_in_place(&on_right);
+    // Hot-reload ShiftToggle=false, ShiftSide=1: no rebuild, no core setters, config_gen bumped, CONFIG_CACHE synced,
+    // and flipping ShiftToggle off MUST NOT clear active ascii.
+    let mut off_right = base.clone();
+    off_right.shift_toggle = false;
+    off_right.shift_side = 1;
+    check(!engine::affects_rebuild(&base, &off_right), "ShiftToggle/ShiftSide never trigger engine rebuild");
+    check(!engine::affects_in_place_setter(&base, &off_right), "ShiftToggle/ShiftSide are not core setters");
+    check(engine::affects_anything(&base, &off_right), "ShiftToggle/ShiftSide affect host ClientConfig");
+    let gen1 = engine::apply_settings_in_place(&off_right);
     check(gen1 > cfg_gen0 && gen1 == engine::config_gen(), "apply_settings_in_place bumps config_gen");
     check(probe::eng_gen() == eng_gen0, "engine NOT rebuilt when ShiftToggle/ShiftSide change");
     let cc1 = engine::client_config_for(discord);
-    check(cc1.shift_toggle && cc1.shift_side == 1 && cc1.config_gen == gen1, "client_config_for reflects ShiftToggle=true, ShiftSide=1");
+    check(!cc1.shift_toggle && cc1.shift_side == 1 && cc1.config_gen == gen1, "client_config_for reflects ShiftToggle=false, ShiftSide=1");
     check(cc1.app_chat_state == proto::APP_CHAT_CHAT, "client_config_for preserves app_chat_state overlay");
 
-    // Flipping ShiftToggle back to false (and ShiftSide=2) updates in place and MUST NOT clear active ascii.
-    let mut off_left = on_right.clone();
-    off_left.shift_toggle = false;
-    off_left.shift_side = 2;
-    let gen2 = engine::apply_settings_in_place(&off_left);
-    check(gen2 > gen1 && gen2 == engine::config_gen(), "flipping ShiftToggle=false bumps config_gen");
+    let o_y = key(a, Key { kind: 1, ch: u32::from('y'), modifiers: 0 });
+    check(o_y.preedit == w("你xy") && o_y.english_run_utf16_len == 2, "flipping ShiftToggle to false does NOT clear active ascii");
+
+    // Flipping ShiftToggle back to true (and ShiftSide=2) updates in place and keeps active ascii intact.
+    let mut on_left = off_right.clone();
+    on_left.shift_toggle = true;
+    on_left.shift_side = 2;
+    let gen2 = engine::apply_settings_in_place(&on_left);
+    check(gen2 > gen1 && gen2 == engine::config_gen(), "flipping ShiftToggle=true bumps config_gen");
     check(probe::eng_gen() == eng_gen0, "still zero engine rebuild");
     let cc2 = engine::client_config_for(discord);
-    check(!cc2.shift_toggle && cc2.shift_side == 2 && cc2.config_gen == gen2, "client_config_for reflects ShiftToggle=false, ShiftSide=2");
+    check(cc2.shift_toggle && cc2.shift_side == 2 && cc2.config_gen == gen2, "client_config_for reflects ShiftToggle=true, ShiftSide=2");
 
-    let o_y = key(a, Key { kind: 1, ch: u32::from('y'), modifiers: 0 });
-    check(o_y.preedit == w("你xy") && o_y.english_run_utf16_len == 2, "flipping ShiftToggle back to false does NOT clear active ascii");
+    let o_z = key(a, Key { kind: 1, ch: u32::from('z'), modifiers: 0 });
+    check(o_z.preedit == w("你xyz") && o_z.english_run_utf16_len == 3, "flipping ShiftToggle back to true keeps active ascii");
 
     engine::release(a);
     restore_test_baseline();
@@ -2526,6 +2546,44 @@ fn candidate_forward_survives_shared_rebuild_and_pending_engine_handoff() {
         "promoted pending_eng honors candidate_forward=true toggled while parked",
     );
     engine::release(b);
+
+    restore_test_baseline();
+    idle();
+}
+
+/// WIN-CAND-SIZE: cross-platform `apply_settings_in_place` hot-reloads `candidate_size` (`0 -> 1 -> 2 -> 0`)
+/// in `ClientConfig`, bumping `config_gen` without rebuilding the live engine (`eng_gen` unchanged).
+#[test]
+fn apply_settings_in_place_hot_reloads_candidate_size_without_rebuild() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+
+    let mut cfg = Settings::default();
+    cfg.candidate_size = 0;
+    let mut prev_gen = engine::apply_settings_in_place(&cfg);
+    let eng_gen0 = probe::eng_gen();
+    let discord = Some(AppIdentity::from_name("discord.exe"));
+    check(engine::client_config().candidate_size == 0, "baseline candidate_size is 0");
+
+    for next_size in [1u8, 2, 0] {
+        let mut next = cfg.clone();
+        next.candidate_size = next_size;
+        check(!engine::affects_rebuild(&cfg, &next), "candidate_size never triggers engine rebuild");
+        check(!engine::affects_in_place_setter(&cfg, &next), "candidate_size is not a core setter");
+        check(engine::affects_anything(&cfg, &next), "candidate_size affects host ClientConfig");
+        let gen = engine::apply_settings_in_place(&next);
+        check(gen > prev_gen && gen == engine::config_gen(), "candidate_size change bumps config_gen");
+        check(engine::client_config().candidate_size == next_size, "client_config reflects updated candidate_size");
+        let cc = engine::client_config_for(discord);
+        check(cc.candidate_size == next_size && cc.app_chat_state == proto::APP_CHAT_CHAT, "client_config_for propagates candidate_size and preserves app_chat_state");
+        check(probe::eng_gen() == eng_gen0, "candidate_size change never triggers engine rebuild");
+        let same_gen = engine::apply_settings_in_place(&next);
+        check(same_gen == gen, "unchanged candidate_size keeps config_gen steady");
+        cfg = next;
+        prev_gen = gen;
+    }
 
     restore_test_baseline();
     idle();

@@ -98,7 +98,7 @@ flowchart LR
 | 項目 | 說明 |
 |---|---|
 | 整句解碼與語意重排 | 內附 7 個本機模型：每鍵依詞庫與 6 張統計模型表即時解碼，停頓時由「會意」看前文重排前 8 名；提供聊天／書面設定並可依 App 自動切換；macOS 與 Windows（Mac 按鍵習慣）皆可開「從游標右側選字」（預設關，空白鍵與 ↓ 從游標右邊的字開始列候選，同 Windows 版微軟注音按鍵習慣的 ↓，詳見 [按鍵規格](docs/spec/keys-and-composition.md#61-候選範圍與排序)） |
-| 中英數混打與自動補空格 | 組字區內直接混打英文與數字並一起送出；macOS 與 Windows（v1.1.0 起，預設關）皆支援單按 Shift（可選左／右／雙側）切換中英，並可開啟中英文自動補空格；macOS 另有「未完成音節顯示原始按鍵」（預設關，標準排列混打且未開可省略韻母時生效，詳見 [混打規格](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵)） |
+| 中英數混打與自動補空格 | 組字區內直接混打英文與數字並一起送出；macOS（預設關）與 Windows（v1.1.0 起，v1.2.0 起預設開）皆支援單按 Shift（可選左／右／雙側）切換中英，並可開啟中英文自動補空格；macOS 另有「未完成音節顯示原始按鍵」（預設關，標準排列混打且未開可省略韻母時生效，詳見 [混打規格](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵)） |
 | 台灣詞庫與七大主題詞包 | 內建台灣常用詞庫與 8,516 個常見專有名詞（車站、醫院、公司、商場、地名等），並附動漫與遊戲、資訊與 AI、經典台詞、美妝與保養、迷因與實況用語詞包；醫學與藥品、法律與法規詞包目前只在 macOS 版 |
 | 容錯與省略韻母 | 支援三聲變調、口語讀音與輕聲容錯；可開啟四組模糊音、標準排列鄰鍵打錯、單一注音打錯，以及僅打聲母或無聲調的預測列「可省略韻母」 |
 | 標點排列與半形符號 | 支援標準、倚天鍵盤與小鶴雙拼，提供「macOS 注音」與「小麥注音」標點排列，並可自訂常用符號直接輸出半形並留在組字區 |
@@ -140,6 +140,19 @@ brew install --cask nanako0129/tap/bopomola
 下載後可核對同頁的 `.sha256`；裝好後按 `Win`＋空白鍵選「善解輸入法」，工作列會顯示「解／英」圖示可切換中英或按右鍵開啟設定。完整步驟見 https://bopomola.dev/install#windows 。
 
 **官方版本只從這裡發佈**：這個 repo 的 Releases、Homebrew 的 `nanako0129/tap/bopomola` 與 https://bopomola.dev 。
+
+---
+
+## 常見問題（FAQ）
+
+| 問題 | 解法 |
+|---|---|
+| 在 Chrome／Edge 開 Threads、Facebook、Messenger 或 Instagram，組字中按 `Tab` 進預測列焦點卻跳走？ | Chromium 在組字中仍會把 `Tab`（`keyCode 229`、`isComposing: true`）交給網頁，Meta 站群的焦點陷阱會把焦點移走並送出組字（Safari 不受影響）。安裝開源使用者腳本即可解決（Tampermonkey／Violentmonkey）：[Greasy Fork 安裝頁](https://greasyfork.org/scripts/604618) 或 [Nanako0129/shanjie-userscripts](https://github.com/Nanako0129/shanjie-userscripts)。新版 Chrome 須在 `chrome://extensions` → Tampermonkey「詳細資料」開啟「允許使用者腳本」。 |
+| 選單裡找不到善解，或更新後某個 App 打不出字？ | **macOS**：到「系統設定 → 鍵盤 → 輸入方式」按「+」加入「善解輸入法」（首次裝給「這台 Mac」需先登出再登入）；單一 App 打不出字請 `⌘Q` 完全結束再重開。**Windows**：按 `Win`＋空白鍵切換，必要時到語言選項「新增鍵盤」加入，勿移除微軟注音。 |
+| 為什麼有時善解會反灰、只剩 ABC（macOS）？ | 有程式開啟「安全輸入」（密碼欄、密碼管理器、終端機加密輸入）時，macOS 會暫停個人帳號下的輸入法；重裝並選「這台 Mac」即可在安全輸入時照常使用。 |
+| 改選過一次某個字，之後會一直被搶走嗎？ | 不會。選字記憶依前文分開記錄；macOS 候選窗可按 `⌘⌫` 忘記單詞，macOS／Windows 皆可在選單或設定中全部清除。 |
+
+完整疑難排解（含 Caps Lock、Google 文件位置與回報格式）見官網 [常見問題](https://bopomola.dev/faq)。
 
 ---
 

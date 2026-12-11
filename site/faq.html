@@ -78,6 +78,15 @@
 <li>這幾個開關在設定 → 選字；Windows 版（v1.1.0 起）與 macOS 皆可在設定 → 選字開關單按 Shift 切換中英。見<a href="/guide#english">中英混打</a>。</li>
 </ul>
 
+<h3 id="chromium-tab-meta">在 Chrome 等瀏覽器開 Threads、Facebook、Messenger 或 Instagram，組字中按 Tab 焦點會跳走</h3>
+<p>Chromium 系瀏覽器（Chrome、Edge、Brave 等）在組字中仍會把輸入法已處理的 <kbd>Tab</kbd> 鍵（<code>keyCode 229</code>、<code>isComposing: true</code>）交給網頁，Meta 站群的對話框焦點陷阱會把它當成一般 Tab 移走焦點，導致組字直接定稿送出、進不了預測列（Safari 不受影響）。</p>
+<p>安裝我們維護的開源使用者腳本（Tampermonkey、Violentmonkey 等皆可），會在組字中於網頁程式之前攔下 <kbd>Tab</kbd>，不影響非組字時的 Tab 切換焦點：</p>
+<ul>
+<li><a href="https://greasyfork.org/scripts/604618" target="_blank" rel="noopener noreferrer">Greasy Fork 安裝頁</a>（支援 Threads、Facebook、Messenger、Instagram）</li>
+<li><a href="https://github.com/Nanako0129/shanjie-userscripts" target="_blank" rel="noopener noreferrer">GitHub 原始碼（Nanako0129/shanjie-userscripts）</a></li>
+</ul>
+<p class="note">新版 Chrome 需到 <code>chrome://extensions</code> 開啟 Tampermonkey 的「詳細資料」並打開「允許使用者腳本」，腳本才會執行。</p>
+
 <h3 id="google-docs">在 Google 文件裡，預測列或「英／中」提示跑到視窗左上角</h3>
 <p>Chrome 156 以前的 Google 文件會把第一個字的預測列擺到左上角；Chrome 157 起位置正確。還在用舊版 Chrome（或同代的 Edge、Brave 等）的話，到設定 → 選字打開「在瀏覽器裡，第一個字不顯示預測」，組字區只有一個字時就不顯示預測列。v0.6.1 這個開關預設開，v0.7.0 起預設關。組字區空著或只有一個字時的「英／中」提示（macOS）在 Chrome 157 還沒量過，列在<a href="/updates#known-issues">已知問題</a>。</p>
 

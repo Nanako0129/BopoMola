@@ -748,7 +748,7 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_vertical(
     rc
 }
 
-/// docs/spec/keys-and-composition.md §6.1: under key scheme 0, Space and Down take rule 15d's candidate range (default 0).
+/// docs/spec/keys-and-composition.md §6.1: under key scheme 0 and 2, Space and Down take rule 15d's candidate range (default 0).
 /// A window already open keeps its range; the snapshot equals the output before the call. Any other value changes nothing and returns 2.
 ///
 /// # Safety
@@ -781,7 +781,6 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_forward(
     }
     rc
 }
-
 /// docs/spec/c-abi.md §4.2: statelessly auto-detects and validates a Double Pinyin scheme byte buffer
 /// (<= 64 KiB, checked strictly before `slice::from_raw_parts`). Supports vChewing Dualpin Config JSON,
 /// Shanjie Native JSON (`shanjie.shuangpin.v1`), Fcitx5 `libime` INI, and Rime `double_pinyin_*.schema.yaml`.
@@ -879,9 +878,9 @@ pub unsafe extern "C" fn shanjie_engine_set_shuangpin_custom(
     rc
 }
 
-/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1. `scheme` 0 (default) or 1: the key rules the engine follows; 1 adds the `m` rows (Microsoft Zhuyin habits, for the
-/// Windows text service). Returns the snapshot like `set_candidate_vertical`: an open candidate window keeps the scheme it opened with; any other value changes
-/// nothing and returns 2.
+/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1. `scheme` 0 (default), 1 or 2: the key rules the engine follows; 1 adds the `m` rows (Microsoft Zhuyin habits, for the
+/// Windows text service), 2 the symbol menu, the `Shift+Space` full-width state and, with layout 2, libchewing's punctuation keys (§4.1.2). Returns the snapshot like
+/// `set_candidate_vertical`: an open candidate window keeps the scheme it opened with; any other value changes nothing and returns 2.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
@@ -979,8 +978,8 @@ pub unsafe extern "C" fn shanjie_engine_page(
     rc
 }
 
-/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §8.1. `layout` 0 (default, Apple Zhuyin's punctuation keys) or 1 (McBopomofo's: ten cells differ). The next key reads
-/// it. Returns the snapshot like `set_candidate_vertical` (nothing shown changes); any other value changes nothing and returns 2.
+/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §8.1. `layout` 0 (default, Apple Zhuyin's punctuation keys), 1 (McBopomofo's: ten cells differ) or 2 (libchewing's, read
+/// only under key scheme 2). The next key reads it. Returns the snapshot like `set_candidate_vertical` (nothing shown changes); any other value changes nothing and returns 2.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
@@ -1009,6 +1008,52 @@ pub unsafe extern "C" fn shanjie_engine_set_punct_layout(
         unsafe { discard(engine) };
     }
     rc
+}
+
+/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1.2. `on` 0 (default) or 1: the full-width state, which changes keys only under key scheme 2. The shell sets it before
+/// every key (the same value again keeps the short-word mark). Returns the snapshot like `set_candidate_vertical` (nothing shown changes); any other value changes nothing and returns 2; 1 when `engine` or `out` is NULL.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_full_width(engine: *mut ShanjieEngine, on: u32, out: *mut *mut ShanjieOutput) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if on > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_full_width(on == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §4.1.2: `*on` is the full-width state, 0 or 1 (`Shift+Space` toggles it under key scheme 2). Reads only, so a 4 resets nothing.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `on` is NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_full_width(engine: *mut ShanjieEngine, on: *mut u32) -> i32 {
+    guard(|| {
+        if engine.is_null() || on.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: live handle; `on` non-NULL and writable per the caller contract.
+        unsafe { *on = u32::from((*engine).0.full_width()) };
+        SHANJIE_OK
+    })
 }
 
 /// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §8.1. `mask` is a 27-bit mask of non-Zhuyin symbol keys
@@ -2521,6 +2566,62 @@ mod tests {
         let (ok, out, _) = run_child("child_errors", false);
         assert!(ok, "error-code child failed");
         assert!(out.contains("1 passed"), "child test actually ran");
+    }
+
+    /// Key scheme 2 through the C ABI (docs/spec/keys-and-composition.md §4.1.2): the setters' codes, the full-width state read back after `Shift+Space`, and the symbol menu from the
+    /// file of the data folder.
+    #[test]
+    fn scheme_2_through_the_c_abi() {
+        let dir = tiny_dir("scheme2", "ㄒㄧㄣ 鑫 -1.0\n".as_bytes());
+        std::fs::write(dir.join("chewing-symbols.dat"), "※\n括號=（）\n").unwrap();
+        let e = new_engine(&dir, 0);
+        let mut o: *mut ShanjieOutput = ptr::null_mut();
+        for (scheme, layout) in [(2u32, 2u32), (1, 1), (0, 0), (2, 2)] {
+            let (mut a, mut b) = (ptr::null_mut(), ptr::null_mut());
+            assert!(unsafe { shanjie_engine_set_key_scheme(e, scheme, &mut a) } == 0 && !a.is_null());
+            assert!(unsafe { shanjie_engine_set_punct_layout(e, layout, &mut b) } == 0 && !b.is_null());
+            unsafe { shanjie_output_free(a) };
+            unsafe { shanjie_output_free(b) };
+        }
+        for bad in [3u32, u32::MAX] {
+            let mut a: *mut ShanjieOutput = sentinel();
+            assert!(unsafe { shanjie_engine_set_key_scheme(e, bad, &mut a) } == 2 && a.is_null());
+            let mut a: *mut ShanjieOutput = sentinel();
+            assert!(unsafe { shanjie_engine_set_punct_layout(e, bad, &mut a) } == 2 && a.is_null());
+        }
+        // The full-width setter and getter: codes, then Shift+Space toggles what the getter reads.
+        let mut on = 9u32;
+        assert!(unsafe { shanjie_engine_full_width(ptr::null_mut(), &mut on) } == 1 && on == 9);
+        assert!(unsafe { shanjie_engine_full_width(e, ptr::null_mut()) } == 1);
+        assert!(unsafe { shanjie_engine_full_width(e, &mut on) } == 0 && on == 0);
+        let mut a: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_full_width(ptr::null_mut(), 1, &mut a) } == 1 && a.is_null());
+        assert!(unsafe { shanjie_engine_set_full_width(e, 1, ptr::null_mut()) } == 1);
+        let mut a: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_full_width(e, 2, &mut a) } == 2 && a.is_null());
+        assert!(unsafe { shanjie_engine_full_width(e, &mut on) } == 0 && on == 0, "a refused value changes nothing");
+        assert!(unsafe { shanjie_engine_set_full_width(e, 1, &mut o) } == 0 && !o.is_null());
+        unsafe { shanjie_output_free(o) };
+        assert!(unsafe { shanjie_engine_full_width(e, &mut on) } == 0 && on == 1);
+        let shift_space = ShanjieKey { kind: SPACE, ch: 0, modifiers: 1 };
+        assert!(unsafe { shanjie_engine_key(e, shift_space, &mut o) } == 0 && unsafe { (*o).handled } == 1);
+        unsafe { shanjie_output_free(o) };
+        assert!(unsafe { shanjie_engine_full_width(e, &mut on) } == 0 && on == 0, "Shift+Space toggled it off");
+        // The symbol menu: the backtick opens two entries, a digit on the category opens its symbols, a digit on a symbol inserts it.
+        assert!(unsafe { shanjie_engine_key(e, key(CHAR, '`'), &mut o) } == 0);
+        let r = read_out(o);
+        unsafe { shanjie_output_free(o) };
+        assert!(r.0 == ["※", "括號"] && r.1 == 0 && r.4 == 2, "{r:?}");
+        assert!(unsafe { shanjie_engine_key(e, key(CHAR, '2'), &mut o) } == 0);
+        let r = read_out(o);
+        unsafe { shanjie_output_free(o) };
+        assert!(r.0 == ["（", "）"], "{r:?}");
+        assert!(unsafe { shanjie_engine_key(e, key(CHAR, '2'), &mut o) } == 0);
+        let r = read_out(o);
+        unsafe { shanjie_output_free(o) };
+        assert!(r.0.is_empty() && r.1 == -1 && r.5 == "）", "{r:?}");
+        unsafe { shanjie_engine_free(e) };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ---- s3b2 8.2: expand + pick ----

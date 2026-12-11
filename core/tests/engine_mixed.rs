@@ -733,8 +733,8 @@ fn only_a_shift_run_at_the_end_splits() {
     for c in ['K', 'g', 'j'] {
         e.key(Key::ch(c, 0)).unwrap();
     }
-    assert_eq!(run(&mut e, "_").preedit, "Kgj");
-    assert_eq!(units(&e), [token("Kgj")], "the ASCII state's run stays as typed");
+    assert_eq!(run(&mut e, "_").preedit, "Kgj ");
+    assert_eq!(units(&e), [token("Kgj"), "_punct_ ".to_string()], "the ASCII state's run stays as typed");
     // The cursor in the middle: the keys are today's.
     let (mut e, mut p) = (letters(), plain());
     for x in [&mut e, &mut p] {
