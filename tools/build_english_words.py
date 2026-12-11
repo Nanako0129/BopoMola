@@ -24,7 +24,7 @@ DEFAULT_INPUT = os.path.join(CACHE_ROOT, "english", "frequency_dictionary_en_82_
 
 LEN3_CAP = 3000
 LEN4_CAP = None  # 不設上限
-# 釘住的輸入在這組上限下一個字也不切（長度 3 過濾後 1,285 個 < 3000）：scripts/build-app.sh 的署名與 LICENSES/data.md 照這點寫成「全部的字」，改上限時兩處一起改。
+# 釘住的輸入在這組上限下一個字也不切（長度 3 過濾後 1,285 個 < 3000）：scripts/cc-by-sa-4.0-attribution.txt.in 的署名與 LICENSES/data.md 照這點寫成「全部的字」，改上限時兩處一起改。
 
 WORD = re.compile(r"[a-z]{3,32}")
 

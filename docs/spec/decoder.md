@@ -21,7 +21,7 @@
 ### 1.2 載入順序與失敗
 
 - 詞庫依序讀基底、`overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`、選用詞包、（評測用的額外疊加層），接在基底後面，同讀音的列最後一起穩定排序（高分在前）。上述每個檔缺檔或讀不了都是載入失敗（C ABI 回傳 3）；唯一例外是選用詞包的檔缺檔時當作沒有那個詞包。
-- `Engine::load_lm` 另外要求：`classes.sjc`（缺檔、魔數、模型雜湊、長度、機率範圍任一不符就失敗）、`std-exempt.tsv`、`variant-order.tsv`（再讀一次）、`overlay-add.tsv` 與 `names-add.tsv`（再讀一次，逐行串流、不留文字，§2.5；資料夾裡有 `predidx-core.sjpi` 時封頂後的分數從那個檔映射，`load_lm` 不讀這兩個檔，`docs/spec/prediction-index-binary.md` §5）、`mcbpmf-data.txt`（建讀音表，逐行串流，§5）。`kn.sjkn`、兩張 trigram 表是選用的：路徑不存在就是關閉，路徑存在（含壞掉的符號連結）卻讀不了或和模型不符就是載入失敗，不會靜默略過。App 的載入（`Engine::load_lm`）兩張 trigram 表都讀，所以任一張壞掉都讓整個載入失敗；評測 CLI 只讀該設定自己的那張（`--no-tri` 都不讀、`--no-kn` 不讀 `kn.sjkn`、`--no-classes` 不讀 `classes.sjc`）。
+- `Engine::load_lm` 另外要求：`classes.sjc`（缺檔、魔數、模型雜湊、長度、機率範圍任一不符就失敗）、`std-exempt.tsv`、`variant-order.tsv`（再讀一次）、`overlay-add.tsv` 與 `names-add.tsv`（再讀一次，逐行串流、不留文字，§2.5；資料夾裡有 `predidx-core.sjpi` 時封頂後的分數從那個檔映射，`load_lm` 不讀這兩個檔，`docs/spec/prediction-index-binary.md` §5）、`mcbpmf-data.txt`（建讀音表，逐行串流，§5）。`kn.sjkn`、兩張 trigram 表是選用的：路徑不存在就是關閉，路徑存在（含壞掉的符號連結）卻讀不了或和模型不符就是載入失敗，不會靜默略過。模型的索引檔 `bigram.sjli`（詞表位移與前文退讓值的預編譯檔，`docs/spec/models.md` §2.4）也是選用的，而且只有 `Engine::load_lm` 讀：不存在就在 heap 建這兩張表，存在卻有任何一筆和模型不符就是載入失敗；分數和不用這個檔時逐位元相同。App 的載入（`Engine::load_lm`）兩張 trigram 表都讀，所以任一張壞掉都讓整個載入失敗；評測 CLI 只讀該設定自己的那張（`--no-tri` 都不讀、`--no-kn` 不讀 `kn.sjkn`、`--no-classes` 不讀 `classes.sjc`）。
 - `word-boost.tsv`（§4.8）是選用的：缺檔時那一項關閉、不回錯誤；檔案在而有一列不成立，建立引擎就失敗（C ABI 回傳 3）。只在建立引擎時讀，`load_lm` 不再讀。
 - 沒有載入語言模型時，組字區走 `decode_beam`（只用詞庫分數，光束 64）；語言模型一旦載入，所有路徑都走 §4。
 
@@ -229,6 +229,7 @@
 - **讀檔時機**：建立引擎時讀一次（`Engine::new*`；`engine::load_word_boosts` 讀 `word-boost.tsv` 與遮罩內詞包的加分表，合成一張交給解碼器，兩者各自檢查，每張詞包加分表各逐行讀一次 `mcbpmf-data.txt` 與 `overlay-add.tsv`，約 45 ms）；`new_shared` 再讀一次（`docs/spec/c-abi.md` §5.4：`word-boost.tsv` 的位元組和來源引擎讀到的相同時沿用它檢查過的表，不同就重新檢查；共用部分只存 `word-boost.tsv` 的表，詞包加分表依新引擎自己的遮罩每次重讀、重新合成，所以從開著醫學切到關掉時新引擎不帶醫學的列）；`load_lm` 不再讀，把建立時讀到的表交給封頂後的詞庫。
 - **常數**：`WORD_BOOST` 是 `core/src/lm.rs` 的具名常數，一個值，聊天與書面、三檔語意校正強度、語意校正開或關都一樣，沒有使用者開關，不在 `shanjie.h`。選法：格點 {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0}，在學校檢查集（`eval/dev/names/schools.txt`）這張表與重排保護詞處理的列上、出貨的聊天設定，取第一名打出最多的值（同數取最小）：2.0（22 列中 10 列；不加分 4 列；同一個值只開 n-gram 17 列，其餘被語意校正與常談換成常用詞）。
 - **評測開關**：評測 CLI 與重播的 `--no-word-boost` 關掉這一項（含詞包加分表；輸出等於缺檔）；`--word-boost V`（V > 0，前提是至少載入一張加分表）換掉 `WORD_BOOST`（含詞包加分表），選值的格點用它跑、不重編；引擎端是 `Engine::set_word_boost(on, value)`（只有 Rust API，不在 `shanjie.h`，換世代號）。摘要行標記見 §9。
+- **語意校正精選防拆連動**：啟用中的加分表詞（`boost_on` 且值非 `0.0`）同時屬於語意校正的精選詞防拆集合（`CappedLexicon::is_curated`，見 `docs/spec/semantic-rerank.md` §3.4.1）；關閉或值為 `0.0` 時不計入。
 - Python 參考實作不實作這一項（§9）；和 Python 逐位元組比較的 golden 帶 `--no-word-boost`。
 
 ## 5. 讀音項
@@ -351,6 +352,7 @@
 - 音節序列用第一名路徑實際用的讀音（`Lexicon::path_readings_with_fuzzy`，帶 §6.6 的位置表與解碼用的旗標，只轉送位元 4、5，位元 0–3 不進手動詞遮罩；`path_readings` 是旗標 0 的同名介面、簽名不變）：鄰鍵與單一注音輸入把詞庫沒有的音節讀成替代讀音、三聲變調或輕聲來源讀成詞庫讀音時，用那個詞庫讀音，所以手動詞經由容錯或變調成為第一名時也受保護。
 - **只對這一次工作的保護**：n-gram 第一名經由中英混合詞的邊（§4.7）解出漢字部分時，引擎建這一段的重排工作時把（漢字部分、那幾個音節、段落開頭這個位置）當成這一次工作的受保護詞，規則和手動詞相同：沒有在段落開頭保有它的候選被遮掉。它不進 `ManualSet`、不寫進 `rerank-protect.tsv`，第一名沒有走那條邊時不保護任何東西，所以沒有英文在前面時同樣的讀音照常重排（`pool_lists` 的最後一個參數；`the_mixed_word_masks_for_its_job_only`、`every_shipped_row_alone_is_its_writing_in_the_six_settings`）。評測 CLI 沒有這條邊，也就沒有這個來源。
 - 沒有手動詞時完全照舊；`--tinylm-scores` 每列多一個欄位列出被遮掉的候選索引（沒有就是空）。
+- 另見 `docs/spec/semantic-rerank.md` §3.4.1（精選詞防拆軟門檻 `GAMMA_SPLIT = 3.0`）：與此節的硬遮罩正交，對精選詞僅加軟罰分而仍保留高似然拆詞路徑。
 - 重排的其餘部分（融合、τ、δ）見 `docs/spec/semantic-rerank.md`。
 
 ## 8. 詞庫讀音規則

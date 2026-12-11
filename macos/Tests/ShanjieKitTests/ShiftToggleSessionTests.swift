@@ -677,4 +677,46 @@ final class ShiftToggleSessionTests: XCTestCase {
         XCTAssertEqual(c.client.bundleReads, reads)
         XCTAssertFalse(shell.engineAscii)
     }
+
+    /// Issue #367: in-composition ASCII mode suppresses the "空白：英文斷開" hint while keeping thick underline,
+    /// and a single Space settles the run and inserts a half-width space.
+    func testInCompositionAsciiSuppressesBreakHintAndSingleSpaceInsertsSpace() {
+        let shell = makeShell(hint: FakeShiftHint())
+        let c = Controller(shell)
+        c.session.activate()
+        c.type("su3cl3")  // 你好
+        XCTAssertEqual(c.client.marked, "你好")
+        tap(c)            // 英
+        XCTAssertTrue(shell.engineAscii)
+        c.type("english")
+        XCTAssertEqual(c.client.marked, "你好english")
+        XCTAssertTrue(c.panel.items.isEmpty)
+        XCTAssertNil(c.panel.hint, "ASCII mode must suppress 空白：英文斷開")
+        XCTAssertEqual(c.client.underlineRuns, [
+            FakeClient.UnderlineRun(range: NSRange(location: 0, length: 2), style: NSUnderlineStyle.single.rawValue),
+            FakeClient.UnderlineRun(range: NSRange(location: 2, length: 7), style: NSUnderlineStyle.thick.rawValue),
+        ])
+        XCTAssertTrue(c.press(Keys.space))
+        XCTAssertEqual(c.client.marked, "你好english ")
+        c.type("ji")
+        XCTAssertEqual(c.client.marked, "你好english ji")
+        XCTAssertTrue(c.press(Keys.enter))
+        XCTAssertEqual(c.client.text, "你好english ji")
+    }
+
+    /// Chinese mode mixed English still shows "空白：英文斷開" and breaks on first Space without inserting a space.
+    func testChineseModeMixedEnglishStillShowsBreakHint() {
+        let shell = makeShell(hint: FakeShiftHint())
+        let c = Controller(shell)
+        c.session.activate()
+        c.session.perform(.togglePrediction)
+        XCTAssertFalse(shell.engineAscii)
+        XCTAssertTrue(c.session.handle(Keys.event(Keys.code(for: "e"), flags: .shift, characters: "E")))
+        c.type("nglish")
+        XCTAssertEqual(c.client.marked, "English")
+        XCTAssertEqual(c.panel.hint, Shell.englishRunHint)
+        XCTAssertTrue(c.press(Keys.space))
+        XCTAssertEqual(c.client.marked, "English")
+        XCTAssertNil(c.panel.hint)
+    }
 }

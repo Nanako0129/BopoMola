@@ -134,22 +134,29 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 
 ### 3.3 pick
 
-`pick_masked(ng, ll, α, τ, δ, masked, learn)`（`pick` 是沒有遮罩與學習項的特例，與 `tools/lib/fusegrid.py` 的 `pick` 逐條相同）：
+`pick_masked_penalized(ng, ll, α, τ, δ, masked, learn, broken)`（`pick_masked` 為 `broken = &[]` 的特例；`pick` 是沒有遮罩與學習項的特例，與 `tools/lib/fusegrid.py` 的 `pick` 逐條相同）：
 
-1. 少於 2 個候選回 0。`sure` = `ng[0] − ng[1] ≥ τ`。
+1. 少於 2 個候選回 0。`sure` = `ng[0] − ng[1] ≥ τ`（把握跳過條件 `skip_confident` 與 `sure` 不受 `broken` 影響）。
 2. `learn[i] > learn[0]` 的候選叫被教過；`masked[i]` 為真的候選不可選。`sure` 且沒有可選的被教過候選：回 0。
-3. s_i = ng_i + α·ll_i（被教過項見 3.4）；從 i = 1 起找 s 最大的可選候選（`sure` 時只看被教過的），同分取 n-gram 名次較前者（嚴格大於才取代）。
+3. s_i = ng_i + α·ll_i + (learn_i − learn_0) − `GAMMA_SPLIT`·`broken_i`（被教過項見 3.4，精選詞防拆軟門檻見 3.4.1）；從 i = 1 起找 s 最大的可選候選（`sure` 時只看被教過的），同分取 n-gram 名次較前者（嚴格大於才取代）。
 4. 只有最高分比第 0 名的分數高出 δ 以上（`s[j] − s[0] ≥ δ`，含等號）才回傳 j，否則回 0。δ = 0 是原本的 S7a 規則。
 
-第 0 名永遠不被遮罩，所以一定有候選可選。τ 與全部分數用的是整張候選表，不因遮罩而變。
+第 0 名永遠不被遮罩、`broken[0]` 恆為 0，所以一定有候選可選。τ 與全部分數用的是整張候選表，不因遮罩或防拆懲罰而變。
 
-`TinyLm::rerank(ng, cands, key, params, masked, learn)`：先過 2.1 的 `params` 檢查（不合回 `Format`），取前 `TOPK` 個候選；少於 2 個候選回 `Ok((0, None))`，任一候選超過 `ctx − 1` 字元回 `Err(TooLong)`。接著檢查 `ng[0] − ng[1] ≥ τ` 且 `learn.b[..n]` 全為 `0.0`：條件成立時略過 `rerank_ll` 前向計算並直接回 `Ok((0, None))`；否則算 `ll` 再做 `pick_masked`，回傳選中的索引與 `Some(ll)`。`TinyLm::rerank_with_ll` 在把握段照樣算 `ll`（供 `--tinylm-scores` 使用）。`masked` 是呼叫端算好的遮罩（3.4，和候選同順序；空的代表沒有遮罩）。`rerank_colloquial(ng, cands, words, key, co, level, masked, learn)` 收同一個 `masked`。
+`TinyLm::rerank(ng, cands, key, params, masked, learn)`（與帶 `broken` 的 `rerank_with_broken`／`rerank_with_ll_broken`）：先過 2.1 的 `params` 檢查（不合回 `Format`），取前 `TOPK` 個候選；少於 2 個候選回 `Ok((0, None))`，任一候選超過 `ctx − 1` 字元回 `Err(TooLong)`。接著檢查 `ng[0] − ng[1] ≥ τ` 且 `learn.b[..n]` 全為 `0.0`：條件成立時略過 `rerank_ll` 前向計算並直接回 `Ok((0, None))`；否則算 `ll` 再做 `pick_masked_penalized`，回傳選中的索引與 `Some(ll)`。`TinyLm::rerank_with_ll`／`rerank_with_ll_broken` 在把握段照樣算 `ll`（供 `--tinylm-scores` 使用）。`masked` 是呼叫端算好的遮罩（3.4，和候選同順序；空的代表沒有遮罩）。`rerank_colloquial`／`rerank_colloquial_with_broken` 收同一個 `masked`（及 `broken`）。
 
 ### 3.4 遮罩與學習項
 
 - **手動詞遮罩**（`manual_mask`，詞庫的 `manual` 詞加上重排保護詞，見 `docs/spec/lexicon-and-packs.md`）：n-gram 第一名在某些音節上用了手動詞（或 `data/lexicon/rerank-protect.tsv` 的重排保護詞，`docs/spec/lexicon-and-packs.md` §2.12）時，這些詞受保護；沒有把每個受保護詞留在同一位置的候選不可選。手動詞在別的音節上、或第一名沒用它，就不保護任何東西；沒有受保護的詞就沒有遮罩。書面與聊天、一般與常談兩條路都套用。判斷用的是第一名實際使用的讀音（相鄰鍵誤觸時是詞所經過的詞庫音節）。遮罩不在重排函式裡算：引擎建重排工作時、評測 CLI 建池時，照解碼器的順序、以解碼器的第一名為基準呼叫一次 `manual_mask`，有前文重現的加重時照 `order` 排列後交給 `rerank`／`rerank_colloquial`（3.1.1）。 引擎另有一個只對這一次工作的來源：n-gram 第一名經由中英混合詞的邊解出的漢字部分（`docs/spec/decoder.md` §4.7、§7），建工作時併進同一份遮罩（沒在段落開頭保有它的候選不可選）；它不進保護集合，第一名沒走那條邊就不存在，評測 CLI 沒有。
 - **學習項**（句首單字的紀錄，見 `docs/spec/learning.md`）：`Learning::term(ll)` 給每個候選一個相對第一名的加分：細鍵層 `EPS_SINIT_FINE·(b_i − b_0)`（兩個方向）；中鍵、粗鍵層 `EPS_SINIT_MID`、`EPS_SINIT_COARSE` 乘 `max(b_i − b_0, 0)`，且只在 `ll_i > ll_0` 時；`b` 是紀錄權重 w / (w + 1)。三層只用命中的最長一層，不相加。三檔強度共用同一組常數（學習不屬於強度）。
 - **學習守門**：某段 n-gram 第一條路徑有任何一個詞被學習加分（lp 高於該詞在該讀音下不加分時的最佳 lp）時，這段不放進工作，使用者教過的選擇不被重排改掉。句首單字紀錄（SINIT）不算加分；相鄰鍵誤觸的詞不算被教過；詞庫沒有的學到的新詞算被教過。只給評測用的 `set_learn_guard(false)`（`shanjie-replay --learn-guard off`）關閉，App 不呼叫。
+
+#### 3.4.1 精選詞防拆軟門檻（`GAMMA_SPLIT`）
+
+- **常數**：`tinylm::GAMMA_SPLIT = 3.0`（log10 尺度，聊天與書面、一般與常談含非有限 `col` 退回路徑、三檔強度皆相同；`skip_confident`、`manual_mask` 與 `taught(i)` 判斷皆不動）。
+- **精選詞集合**（`CappedLexicon::is_curated(word)`）：四個來源的聯集——(1) `names-add.tsv` 全收（CLI `--no-names` 時略過）；(2) `overlay-add.tsv` 第 4 欄為 `"slang"` 的詞（不含 `wikt`、`zhwiki`、`萌典補詞`、`manual` 等其他標籤）；(3) 已啟用詞包的詞（`Lexicon::is_pack_word`，只看 `ROW_PACK`、不含 `--extra-overlay`）；(4) 啟用中的指定詞加分表（`word-boost.tsv` 與已啟用詞包的 `<pack>-boost.tsv`，當 `boost_on` 且 `boost_value != 0.0`）。文字模式與映射模式（`load_capped_core` 透過 `stream_curated_word_bits` 讀入記憶體位元向量）一致，且不更動任何二進位格式或 `cap_bits_sha256`；`Engine::new_shared` 換詞包時，詞包詞與詞包加分表依新引擎自己的層與表更新。
+- **跨度計算**（`tinylm::broken_curated_counts(words, is_curated)`）：取重排錨點 `words[0]` 中 Unicode 純量值字數 `b − a ≥ 2` 且 `is_curated(w)` 的詞跨度 `[a, b)`；對每個非錨點候選 `i ≥ 1` 計算其斷詞跨度 `[c, d)`，統計 `words[0]` 有幾個上述精選跨度沒有被候選 `i` 的任何單一詞跨度完全覆蓋（`c ≤ a && d ≥ b`）。同跨度同音異體替換或更長合併覆蓋不計（`broken_i = 0`）；雙字／多字拆詞或錯位切分各計 1，每個被拆精選跨度從 `s_i` 扣 `GAMMA_SPLIT`（3.0），所以小模型只有在地道語意對數似然足以克服 `3.0` 門檻（加 `δ`）時才會拆開精選詞。
+- **錨點順序與呼叫點**：有 `pool_order`（3.1.1）時以重排後的順序（`view[0]` 為錨點）計算 `broken_curated_counts`（引擎透過 `stretch_broken_curated` 在建工作時依 `view` 計算並存回解碼器順序的 `Stretch::broken_curated`，使 `broken_curated[view[0]] == 0`）。涵蓋注音（標準／倚天）、小鶴雙拼、漢語拼音三種互動排列、同步 `Engine::rerank_pattern`（依 `lex.segment_words` 斷詞）、`shanjie-replay` 與 `shanjie-eval`。
 
 ### 3.5 融合參數與強度
 
@@ -183,12 +190,12 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 
 - 閘門 g_i = sigmoid((ll_i − ll_0) / `GATE_T`)（不溢位的寫法），`GATE_T = 1.0`。
 - ll_eff_i = ll_i + g_i·(`MU` / α)·(col_i − col_0)，`MU = 0.5`，α 是那一檔的 α。於是融合分數 ng + α·ll_eff = ng + α·ll + g_i·MU·(col_i − col_0)：常談項的權重與 α 無關。
-- 之後做 `pick_masked`（3.3），用那一檔的 (α, τ, δ)，帶手動詞遮罩與學習項。
+- 之後做 `pick_masked_penalized`（3.3、3.4.1），用那一檔的 (α, τ, δ)，帶手動詞遮罩、學習項與 `broken` 防拆罰分（`colloquial::fused_pick_penalized`）。
 - 第 0 名的項為 0（相對錨點），所以每個 col 加同一個常數不改變結果；閘門只讀 ll_0，不單看 ll_i。
-- 任何一個 col 不是有限值（`inf`、NaN）時，這一次呼叫整個不加常談項，用同一檔的檔頭 (α, τ, δ) 做原本的 `pick_masked`（`colloquial::guarded_pick`），不讓無限大或 NaN 左右選字；遮罩與學習項在退路上照樣套用。
+- 任何一個 col 不是有限值（`inf`、NaN）時，這一次呼叫整個不加常談項，用同一檔的檔頭 (α, τ, δ) 做原本的 `pick_masked_penalized`（`colloquial::guarded_pick_penalized`），不讓無限大或 NaN 左右選字；遮罩、學習項與 `broken` 防拆罰分在退路上照樣套用。
 - 取捨：常談項只放在重排裡、n-gram 第一名固定當錨點，因為量過 n-gram 分差 ≥ τ 的列不會少任何改對，不必動解碼器。
 
-`TinyLm::rerank_colloquial(ng, cands, words, key, co, level, masked, learn)` 是引擎與 CLI 共用的唯一入口（`masked` 由呼叫端算好，3.4），回傳選中的索引與原始的 `ll`：先截到前 `TOPK` 個候選，少於 2 個回 `Ok((0, None))`，任一候選超過 `ctx − 1` 字元回 `Err(TooLong)`；再計算一次 `col`，當所有 `col` 都是有限值時有效門檻 `eff_tau` 取該檔常談格 `cell.τ`，否則取同檔聊天檔頭的 `plain.τ`；若 `ng[0] − ng[1] ≥ eff_tau` 且 `learn.b[..n]` 全為 `0.0`，略過前向計算直接回 `Ok((0, None))`，否則呼叫 `rerank_ll` 並把同一份 `&col` 交給 `colloquial::guarded_pick`（不重複查表）。`TinyLm::rerank_colloquial_with_ll` 不跳過把握段，強制計算 `ll`（供 `--tinylm-scores` 使用）。
+`TinyLm::rerank_colloquial`（與帶 `broken` 的 `rerank_colloquial_with_broken`／`rerank_colloquial_with_ll_broken`）是引擎與 CLI 共用的唯一入口（`masked`、`broken` 由呼叫端算好，3.4、3.4.1），回傳選中的索引與原始的 `ll`：先截到前 `TOPK` 個候選，少於 2 個回 `Ok((0, None))`，任一候選超過 `ctx − 1` 字元回 `Err(TooLong)`；再計算一次 `col`，當所有 `col` 都是有限值時有效門檻 `eff_tau` 取該檔常談格 `cell.τ`，否則取同檔聊天檔頭的 `plain.τ`；若 `ng[0] − ng[1] ≥ eff_tau` 且 `learn.b[..n]` 全為 `0.0`，略過前向計算直接回 `Ok((0, None))`，否則呼叫 `rerank_ll` 並把同一份 `&col` 與 `broken` 交給 `colloquial::guarded_pick_penalized`（不重複查表）。`TinyLm::rerank_colloquial_with_ll`／`rerank_colloquial_with_ll_broken` 不跳過把握段，強制計算 `ll`（供 `--tinylm-scores` 使用）。
 
 ### 4.3 生效條件
 
@@ -274,7 +281,7 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 2. 通過學習守門（3.4）；
 3. 句首單字紀錄（SINIT）：有紀錄的段，候選池、n-gram 分數、第一條與守門看的路徑都用不看句首單字紀錄的解碼；另一次抬升的解碼只用來找含學到的字的路徑，那條路徑以不抬升的 lp 與分數換進池（取代池的最後一條，不取代第一條）。偏好由融合分數的學習項帶出（3.4）。
 
-一個工作含：世代號、`Arc<TinyLm>`、該檔的 (α, τ, δ)（`model.params(profile, level)`）、常談表（`applies` 成立才帶）、強度、學習項的倍率（出貨為 1）、前文（宣告 L 的模型：`left_full`；否則 `left`）、各段（在 `path` 裡的起點、候選路徑 `(詞, lp, 降權 δ, 音節數, 是否 SINIT 標記, 是否混合詞標記)`、n-gram 分數、`b`、層、手動詞遮罩 `masked`、前文重現的加分 `bonus`、重排索引 `order`、這一段與前一段之間的顯示文字 `gap`）。各段的每一欄都照解碼器的順序存（池在 `sinit_swap` 之後的順序；`paths[0]` 是顯示中的那條，`ng` 是解碼器的分數、不含加分）：`masked` 是建工作時對 `paths[0]` 與它實際用的讀音算的 `manual_mask`，`bonus` 是每條的 `RecurGrams::pool_bonus`（這一項不生效時全 0），`order` 是 `lm::pool_order` 給的重排後第 k 名在 `paths` 裡的索引（不重排時是空的）。字對集合、它的指標與那個數都不進工作（3.1.1、5.2）。沒有任何一段可重排時不產生工作。只有最新一次的工作留著；`take_rerank_job` 交出一次。
+一個工作含：世代號、`Arc<TinyLm>`、該檔的 (α, τ, δ)（`model.params(profile, level)`）、常談表（`applies` 成立才帶）、強度、學習項的倍率（出貨為 1）、前文（宣告 L 的模型：`left_full`；否則 `left`）、各段（在 `path` 裡的起點、候選路徑 `(詞, lp, 降權 δ, 音節數, 是否 SINIT 標記, 是否混合詞標記)`、n-gram 分數、`b`、層、手動詞遮罩 `masked`、精選詞防拆計數 `broken_curated`、前文重現的加分 `bonus`、重排索引 `order`、這一段與前一段之間的顯示文字 `gap`）。各段的每一欄都照解碼器的順序存（池在 `sinit_swap` 之後的順序；`paths[0]` 是顯示中的那條，`ng` 是解碼器的分數、不含加分）：`masked` 是建工作時對 `paths[0]` 與它實際用的讀音算的 `manual_mask`，`broken_curated` 是建工作時依 `view` 順序（有 `order` 時以 `view[0]` 為錨點，否則以解碼器順序）算好的 `broken_curated_counts` 並存回解碼器順序，`bonus` 是每條的 `RecurGrams::pool_bonus`（這一項不生效時全 0），`order` 是 `lm::pool_order` 給的重排後第 k 名在 `paths` 裡的索引（不重排時是空的）。字對集合、它的指標與那個數都不進工作（3.1.1、5.2）。沒有任何一段可重排時不產生工作。只有最新一次的工作留著；`take_rerank_job` 交出一次。
 
 ### 6.2 世代與作廢
 
@@ -397,6 +404,8 @@ Windows 版的殼分成兩半：引擎在常駐程序 `shanjie-host.exe`，每�
   - `core/src/colloquial.rs` 單元測試：sigmoid 不溢位、融合相對錨點且閘門讀 ll_0、`fused_pick_uses_the_registered_cell`、`each_level_picks_with_its_own_cell`、`the_term_weighs_the_same_at_every_alpha`（權重與 α 無關）、非有限 col 退回 plain pick 與遮罩在退路上也有效、學習項在每條路徑上都在。
   - `core/tests/colloquial.rs`：`lc`、`k`、`col` 在合成表上的手算值、疊加層與基本詞表都有的詞不算 k、詞包列只在給定時算、`rerank_colloquial_fuses_with_the_levels_cell`、`a_non_finite_col_falls_back_to_the_levels_header_triple`。
   - `core/tests/engine_colloquial.rs`：`the_term_applies_only_under_its_conditions`、`applies_is_chat_and_the_paired_model`、`each_level_uses_its_own_cell`、`load_order_does_not_matter`、`load_colloquial_turns_the_first_word_estimate_on`、`a_failed_load_changes_nothing_but_the_job`、`k_counts_the_pack_words_the_engine_was_built_with`、`the_colloquial_term_stands_alone`。
+  - `core/src/tinylm.rs` 與 `core/src/colloquial.rs` 的精選詞防拆測試（3.4.1）：`broken_curated_counts` 覆蓋空路徑／單路徑、單字忽略、同跨度同音替換（0）、超集覆蓋（0）、雙／多段拆詞（1）、錯位切分（1）、多跨度累加（2）與 Unicode 純量值長度；`pick_masked_penalized`、`fused_pick_penalized`、`guarded_pick_penalized` 驗 `GAMMA_SPLIT = 3.0` 門檻（含非有限 `col` 退路、`taught(i)`、`manual_mask`）。
+  - `core/tests/curated_antisplit.rs`：`CappedLexicon::is_curated` 在空 `curated_bits`（`CappedLexicon::new`、`with_packs_ceil(..., None)`）下安全回 `false`；涵蓋四個精選來源（`names-add.tsv`、`overlay-add.tsv` `slang` vs 非 `slang`、`ROW_PACK` 詞包詞 vs `--extra-overlay`、啟用中 `word-boost` vs 停用／`0.0`）與 `--no-names`；映射模式 `Engine`（`capped_source() == "mmap"`）與文字模式 `is_curated` 一致；`Engine::new_shared` 切換詞包時更新 `is_curated` 不殘留；實測真實出貨詞庫＋詞包＋會意下 `GAMMA_SPLIT = 3.0` 保護精選詞（含注音 `Engine` 與 `rerank_pattern`）及 `pool_order` 以 `view[0]` 為錨點。
   - `core/tests/engine_rerank.rs`：沒有模型或開關關掉時沒有工作且按鍵不變、套用顯示模型的選擇、過期丟棄、不重新解碼的鍵保留工作、`set_learning` 不作廢、後一段用前一段選定的字當前文、宣告的前文長度、英文前文不改解碼與重排輸入、換模型丟前文、兩個引擎不共用世代、工作套用一次且比引擎活得久、自動送出與英文 token 讓工作作廢、`demote_off_makes_no_job`、`new_ngram_model_drops_the_small_model`、預測列進入時 apply 無效、學習守門與 `learn_guard_off_reranks_the_learned_stretch`、`rerank_is_off_until_set_rerank`、`kneser_ney_side_file_refuses_the_model`、手動詞在最終檔上不被重排改掉、`replay_dev302_parity_and_measurements`（需要環境變數指到真的 `.sjtl`，沒給就略過：dev302 每列逐鍵打、每鍵後同步取算套用，送出的句子與 CLI 的第一名逐字相同）。
   - `core/tests/engine_english_next.rs`：英文前文與英文詞結尾的規則、左文隨組字清除、只留英文詞、長前文的學習只以漢字尾段（學習的鍵與學習檔不變；解碼相同的那一半在前文重現項關掉時斷言，開著時解碼本來就會因前文的字元對不同）。
   - `core/tests/engine_recur.rs`（前文重現項，`docs/spec/decoder.md` §4.6）：前文空或只有一個字元時與關掉它逐列相同；同音詞跟著前文走（語意校正關與開各一次）；G 只含兩個都是漢字的字元對、至多 63 個、只看最後 64 個字元；每次設前文都覆寫；每一個清除點（送出、Esc、兩種 `reset`、回傳碼 4、自動送出、達 `MAX_SYLLABLES` 的候選列選字送出、四個直通點）同時清空 `left_full` 與 G，換會意模型只清 `left_full`、G 不變；沒有先設前文就開始組字的路（Backspace 刪到空、只有未完成符號時按 Esc、Ctrl+\ 之後）舊前文不再生效；組字中（進行中的英文、未完成符號、數字緩衝）不清；引擎與評測 CLI 解碼相同；兩個共用模型的引擎各有自己的 G；終端機類的結尾兩個漢字是一個字元對。`core/tests/engine_newword.rs` 的 `r2_marker_characters_on_disk_with_a_recurring_left_text`：用會翻轉選字的 64 字前文做逐字改選，前文裡沒送出的漢字不在學習檔裡。

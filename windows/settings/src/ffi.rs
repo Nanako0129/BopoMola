@@ -836,11 +836,18 @@ mod tests {
         assert_eq!(helpers::normalize_crlf("a\nb\r\nc\n"), "a\r\nb\r\nc\r\n");
 
         let mut s_fwd = Settings::default();
+        assert!(s_fwd.shift_toggle);
         s_fwd.candidate_forward = true;
         s_fwd.candidate_size = 2;
         let json_fwd = build_state_json(&s_fwd, &upd, host_cfg, false, None, &models, &running, "none");
         assert!(json_fwd.contains(r#""candidate_forward":true,"prediction":true"#));
         assert!(json_fwd.contains(r#""candidate_vertical":true,"candidate_size":2,"diag_log":true"#));
+        assert!(json_fwd.contains(r#""shift_toggle":true,"shift_side":0"#));
+
+        let mut s_shift_off = Settings::default();
+        s_shift_off.shift_toggle = false;
+        let json_off = build_state_json(&s_shift_off, &upd, host_cfg, false, None, &models, &running, "none");
+        assert!(json_off.contains(r#""shift_toggle":false,"shift_side":0"#));
     }
 
     #[test]

@@ -251,12 +251,13 @@ shanjie-replay (--rows FILE | --dev N) [--profile chat|formal] [--no-tinylm] [--
                [--colloquial FILE | --no-colloquial] [--no-reading-decode] [--packs LIST]
                [--rerank-level conservative|standard|aggressive]
                [--no-recur] [--no-pool-recur] [--pred] [--rowstats FILE] [--keys FILE] [--key-times FILE] [--firsts FILE] [--sinit-stretches FILE]
-               [--lexicon-bin FILE] [--no-word-boost | --word-boost V]
+               [--lexicon-bin FILE [--predidx-bin FILE]] [--lmidx-bin FILE] [--no-word-boost | --word-boost V]
 ```
 
 - 讀列和 `shanjie-eval --lm` 用同一個函式（1.2），列號對得上；`--rows` 與 `--dev` 擇一。
-- `--lexicon-bin FILE`（量測用）：主詞庫改從這個預編譯檔映射，不從 `data/lexicon` 的文字建（重播的詞庫資料夾編譯時寫死成 checkout 的 `data/lexicon`，所以用旗標指定；檔頭記的五個來源檔的 SHA-256 要和那個資料夾的相同，`docs/spec/lexicon-binary.md` §5），輸出不變。`shanjie-eval --lm` 也有同名旗標（和 `--no-names` 不能併用）。兩者每次執行都在 stderr 印一行 `lexicon: source=mmap` 或 `lexicon: source=text`。
+- `--lexicon-bin FILE`（量測用）：主詞庫改從這個預編譯檔映射，不從 `data/lexicon` 的文字建（重播的詞庫資料夾編譯時寫死成 checkout 的 `data/lexicon`，所以用旗標指定；檔頭記的來源檔（必備的五個，加上建檔時在的 `digits.tsv`）的 SHA-256 要和那個資料夾的相同，`docs/spec/lexicon-binary.md` §5），輸出不變。`shanjie-eval --lm` 也有同名旗標（和 `--no-names` 不能併用）。兩者每次執行都在 stderr 印一行 `lexicon: source=mmap` 或 `lexicon: source=text`。重播另外印 `digits: source=mmap|text|none`：數字表是從映射的 `.sjlx` 就地讀、從 `digits.tsv` 建，還是沒有（`.sjlx` 第 2 版帶著數字表）。
 - `--predidx-bin FILE`（量測用，要和 `--lexicon-bin` 一起）：預測索引的主詞庫部分與主詞庫封頂後的分數改從這個預編譯檔映射（`docs/spec/prediction-index-binary.md` §6），輸出不變；stderr 印 `predidx: source=mmap` 或 `predidx: source=text`，以及 `capped: source=mmap` 或 `capped: source=text`。`shanjie-replay` 與 `shanjie-eval --pred-row-dump` 收這個旗標；`shanjie-eval` 的解碼路與 `--predict` 不讀引擎的預測索引，給了就報錯。
+- `--lmidx-bin FILE`（量測用）：通語的詞表位移與前文退讓值改從這個索引檔映射（`docs/spec/models.md` §2.4；不給時看模型旁有沒有 `bigram.sjli`，checkout 的 `data/lm` 裡不放這個檔，所以用旗標指定），每一筆和模型比對過才用，輸出不變；stderr 印 `lmidx: source=mmap` 或 `lmidx: source=text`。收這個旗標的同樣只有 `shanjie-replay` 與 `shanjie-eval --pred-row-dump`；解碼路與 `--predict` 載入模型時不讀索引檔，給了就報錯。檔有任何一條不符時印出種類（`load_lm failed: bad model index (.sjli) (<種類>)`）、以非零結束。三個旗標都給時五行來源都是 `mmap`。
 - 整次執行只照 App 的方式建**一個**引擎（4.2），之後每列：
   1. `set_left_context`（列的第一欄），逐鍵打出讀音；
   2. 每一鍵之後依 `--rerank` 的時序處理語意校正的工作（4.4）；

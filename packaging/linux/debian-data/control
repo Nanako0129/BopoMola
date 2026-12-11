@@ -1,0 +1,17 @@
+Source: bopomola-data
+Section: utils
+Priority: optional
+Maintainer: BopoMola maintainers <noreply@bopomola.dev>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Homepage: https://bopomola.dev
+Rules-Requires-Root: no
+
+Package: bopomola-data
+Architecture: all
+Multi-Arch: foreign
+Provides: bopomola-data-abi-@DATA_ABI@
+Description: BopoMola Zhuyin input method data (language models and lexicon)
+ The language models, the lexicon and the optional word packs of the BopoMola
+ Zhuyin (Bopomofo) input method, installed in /usr/share/bopomola/data. The
+ engine is in the bopomola-engine package.

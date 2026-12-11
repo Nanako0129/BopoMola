@@ -1,11 +1,11 @@
 use cli::common::{dev_rows, dev_rows_raw, format_rowstats, levenshtein, load_accept, load_forms, load_forms_v2, load_lenient, read_rows, read_rows_raw, root, three_field_rows};
 use core::colloquial::{self, Colloquial};
-use core::engine::{Engine, Key, KeyKind, Layout, ResetMode, capping_overlay_detailed, load_lexicon_extra_detailed, load_reading_decode, load_word_boosts, load_lexicon_packs_detailed, read_packs_detailed, PACK_ACG, PACK_BEAUTY, PACK_FILES, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_OOV, PACK_QUOTES};
+use core::engine::{Engine, Key, KeyKind, Layout, ResetMode, capping_overlay_detailed, load_curated_mask, load_lexicon_extra_detailed, load_reading_decode, load_word_boosts, load_lexicon_packs_detailed, read_packs_detailed, PACK_ACG, PACK_BEAUTY, PACK_FILES, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_OOV, PACK_QUOTES};
 use core::eval::*;
 use core::learn::{context_key, SENTINEL};
 use core::fuzzy::FUZZY_ALL;
 use core::lm::{decode_from_fuzzy_scored, history, pool_order, rerank_pool, CappedLexicon, Demote, Lm, Profile, RecurGrams, WORD_BOOST};
-use core::tinylm::{manual_mask, KnPairing, RerankLevel, TinyLm, TinyLmError, BATCH, TOPK};
+use core::tinylm::{broken_curated_counts, manual_mask, KnPairing, RerankLevel, TinyLm, TinyLmError, BATCH, TOPK};
 use core::predict::{parse_units, predict, unit_of_syllable, units_of, units_str, Index, Mode, Unit};
 use core::{decode_beam, Error, Lexicon, NoLearning, Syls, BEAM_S1};
 use std::collections::{BTreeMap, HashMap};
@@ -427,7 +427,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     // tools/build_names.py, which passes its own candidate list as --extra-overlay) leaves it out.
     let mut names = true;
     // `--lexicon-bin FILE` (evaluation only, docs/spec/lexicon-binary.md §5): the always-on lexicon mapped from this `.sjlx` instead of built from
-    // the text, its five source files' SHA-256 held against data/lexicon; the output is unchanged, stderr says `lexicon: source=mmap`.
+    // the text, its source files' SHA-256 held against data/lexicon; the output is unchanged, stderr says `lexicon: source=mmap`.
     let mut lexicon_bin = None::<String>;
     // `--no-recur` (evaluation only): leave the context recurrence term out (docs/spec/decoder.md §4.6); the pool weight goes with it.
     let mut recur = true;
@@ -736,7 +736,8 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     // The table is always loaded, so a malformed one stops the run even with --no-demote.
     // The rows of the pack-oov packs (not `--extra-overlay`, not other packs): their words are unknown to the model and keep the pack's score (docs/spec/decoder.md §2.5).
     let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| e.to_string())?;
-    let capped = CappedLexicon::with_packs_ceil(lex.clone(), &overlay, &pack_rows, &lm, Some(&table), unseen_ceil).ok_or("bad demote.tsv")?;
+    let curated = load_curated_mask(&lex, &dir, names).map_err(|e| e.to_string())?;
+    let capped = CappedLexicon::with_packs_ceil_curated(lex.clone(), &overlay, &pack_rows, &lm, Some(&table), unseen_ceil, Some(&curated)).ok_or("bad demote.tsv")?;
     // The reading term: the engine's own table (mcbpmf-data.txt for the mc estimate of the floor readings, std-exempt.tsv for the exemptions) and its tag.
     let (capped, rd_tag) = if reading_decode {
         let rd = load_reading_decode(&lex, &dir).map_err(|e| e.to_string())?;
@@ -923,20 +924,21 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
             let nbest: Vec<usize> = view.iter().map(|&k| pool[k]).collect();
             let top: Vec<&str> = view.iter().map(|&k| top0[k]).collect();
             let masked: Vec<bool> = view.iter().map(|&k| masked0[k]).collect();
+            let words: Vec<Vec<&str>> = nbest.iter().map(|&p| scored[p].1.iter().map(|w| w.0).collect()).collect();
+            let broken = broken_curated_counts(&words, |w| capped.is_curated(w));
             let picked = match colloq_on {
                 Some(co) => {
-                    let words: Vec<Vec<&str>> = nbest.iter().map(|&p| scored[p].1.iter().map(|w| w.0).collect()).collect();
                     if want_scores {
-                        tl.rerank_colloquial_with_ll(&ng, &top, &words, key, co, level, &masked, &Default::default())
+                        tl.rerank_colloquial_with_ll_broken(&ng, &top, &words, key, co, level, &masked, &Default::default(), &broken)
                     } else {
-                        tl.rerank_colloquial(&ng, &top, &words, key, co, level, &masked, &Default::default())
+                        tl.rerank_colloquial_with_broken(&ng, &top, &words, key, co, level, &masked, &Default::default(), &broken)
                     }
                 }
                 None => {
                     if want_scores {
-                        tl.rerank_with_ll(&ng, &top, key, tl.params(prof, level), &masked, &Default::default())
+                        tl.rerank_with_ll_broken(&ng, &top, key, tl.params(prof, level), &masked, &Default::default(), &broken)
                     } else {
-                        tl.rerank(&ng, &top, key, tl.params(prof, level), &masked, &Default::default())
+                        tl.rerank_with_broken(&ng, &top, key, tl.params(prof, level), &masked, &Default::default(), &broken)
                     }
                 }
             };
@@ -2023,16 +2025,18 @@ fn run_abbr_time_keys(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `--pred-row-dump OUT --rows FILE [--rows FILE …] --lm FILE [--profile chat|formal] [--lexicon-bin FILE [--predidx-bin FILE]]`: types every
+/// `--pred-row-dump OUT --rows FILE [--rows FILE …] --lm FILE [--profile chat|formal] [--lexicon-bin FILE [--predidx-bin FILE]] [--lmidx-bin FILE]`: types every
 /// row key by key with the prediction row on and the abbreviation composer off (macOS composition-time prediction settings) and writes
 /// `row\tkey\tcand1\t…\n` after each key. Self-contained so a baseline branch can compile it unchanged.
 ///
 /// `--lexicon-bin FILE` maps the always-on lexicon from that `.sjlx` (docs/spec/lexicon-binary.md §5) and, with it, `--predidx-bin FILE` maps
 /// the core part of the prediction index from that `.sjpi` (docs/spec/prediction-index-binary.md §6) instead of building them: the output is
-/// unchanged; stderr says `lexicon: source=…`, `predidx: source=mmap|text` and `capped: source=mmap|text`. A file that fails a check ends the run with the check's name.
+/// unchanged; stderr says `lexicon: source=…`, `predidx: source=mmap|text`, `capped: source=mmap|text`, `digits: source=mmap|text|none` and
+/// `lmidx: source=mmap|text`. `--lmidx-bin FILE` maps the model's word offsets and back-off weights from that `.sjli` (docs/spec/models.md §2.4)
+/// instead of the file beside the model, if any. A file that fails a check ends the run with the check's name.
 fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     let (mut out_file, mut files, mut lm_path, mut profile) = (None, Vec::new(), None, Profile::Chat);
-    let (mut lexicon_bin, mut predidx_bin) = (None::<PathBuf>, None::<PathBuf>);
+    let (mut lexicon_bin, mut predidx_bin, mut lmidx_bin) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or_else(|| "missing option value".to_string());
@@ -2049,6 +2053,7 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
             }
             "--lexicon-bin" => lexicon_bin = Some(PathBuf::from(val()?)),
             "--predidx-bin" => predidx_bin = Some(PathBuf::from(val()?)),
+            "--lmidx-bin" => lmidx_bin = Some(PathBuf::from(val()?)),
             _ => return Err("unknown argument".into()),
         }
     }
@@ -2056,7 +2061,7 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     if predidx_bin.is_some() && lexicon_bin.is_none() {
         return Err("--predidx-bin needs --lexicon-bin (the file is bound to the mapped lexicon)".into());
     }
-    for (flag, p) in [("--lexicon-bin", &lexicon_bin), ("--predidx-bin", &predidx_bin)] {
+    for (flag, p) in [("--lexicon-bin", &lexicon_bin), ("--predidx-bin", &predidx_bin), ("--lmidx-bin", &lmidx_bin)] {
         if p.as_deref().is_some_and(|p| !p.is_file()) {
             return Err(format!("{flag}: file not found"));
         }
@@ -2073,6 +2078,7 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     }
     core::engine::set_lexicon_bin(lexicon_bin);
     core::engine::set_predidx_bin(predidx_bin);
+    core::engine::set_lmidx_bin(lmidx_bin);
     // The engine's error names only a refused index; a refused lexicon is loaded once more on its own to name it, as shanjie-replay does.
     let mut e = cli::replay::build_engine_packs(&root(), &lm_path, None, None, profile, false, false, cli::replay::PACKS).map_err(|err| match core::engine::load_lexicon_packs_detailed(&root().join("data/lexicon"), None) {
         Err(why) => format!("{err}: {why}"),
@@ -2081,6 +2087,8 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     eprintln!("lexicon: source={}", e.lexicon_source());
     eprintln!("predidx: source={}", e.predidx_source());
     eprintln!("capped: source={}", e.capped_source());
+    eprintln!("digits: source={}", e.digits_source());
+    eprintln!("lmidx: source={}", e.lmidx_source());
     e.set_prediction(true).map_err(|_| "cannot switch the prediction row on".to_string())?;
     let mut buf = String::new();
     for (r_idx, (_, syls, ctx)) in rows.iter().enumerate() {
@@ -2562,6 +2570,36 @@ fn run_predidx(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `shanjie-eval lmidx build --lm FILE --out FILE` (docs/spec/models.md §2.4): the word offsets and back-off weights of the model FILE,
+/// computed by the engine's parse of it (a `.sjli` already beside the model, stale or not, is never read), checked like a load, written to
+/// the output through a new file renamed over it, and the written file checked once more by a load of the model with it.
+fn run_lmidx(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: shanjie-eval lmidx build --lm FILE --out FILE";
+    let mut it = args.iter();
+    if it.next().map(String::as_str) != Some("build") {
+        return Err(USAGE.into());
+    }
+    let (mut out, mut lm) = (None::<PathBuf>, None::<PathBuf>);
+    while let Some(a) = it.next() {
+        let mut val = || it.next().map(PathBuf::from).ok_or_else(|| format!("{a}: missing value"));
+        match a.as_str() {
+            "--out" => out = Some(val()?),
+            "--lm" => lm = Some(val()?),
+            _ => return Err(format!("unknown argument {a}; {USAGE}")),
+        }
+    }
+    let (out, lm) = (out.ok_or(USAGE)?, lm.ok_or(USAGE)?);
+    // The rename would put the index in the model's place. Same path or a link to it, compared after resolving both.
+    if std::fs::canonicalize(&out).is_ok_and(|o| std::fs::canonicalize(&lm).is_ok_and(|m| m == o)) {
+        return Err("--out is the model file; give the index its own path".into());
+    }
+    let image = core::lmidx::build_image(&lm)?;
+    core::lexbin::write_atomic(&out, &image)?;
+    core::lmidx::check_file(&lm, &out)?;
+    eprintln!("lmidx: wrote {} ({} bytes)", out.display(), image.len());
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if all.first().map(String::as_str) == Some("predidx") {
@@ -2574,6 +2612,10 @@ fn run() -> Result<(), String> {
     // caps its own lexicon and reads no prediction index, `--predict` builds its own.
     if all.iter().any(|a| a == "--predidx-bin") {
         return Err("--predidx-bin is only read by --pred-row-dump (and shanjie-replay): the decode route and --predict do not load the engine's prediction index".into());
+    }
+    // The model's index file likewise: only the engine's `load_lm` reads one (docs/spec/models.md §2.4).
+    if all.iter().any(|a| a == "--lmidx-bin") {
+        return Err("--lmidx-bin is only read by --pred-row-dump (and shanjie-replay): the decode route and --predict load the model without its index file".into());
     }
     // The abbreviated-typing measurement: drives the engine; reads no lenient table.
     if all.iter().any(|a| a == "--abbr") {
@@ -2588,6 +2630,9 @@ fn run() -> Result<(), String> {
     }
     if all.first().map(String::as_str) == Some("lexbin") {
         return run_lexbin(&all[1..]);
+    }
+    if all.first().map(String::as_str) == Some("lmidx") {
+        return run_lmidx(&all[1..]);
     }
     // docs/spec/english-mixed.md §13.4: drives the engine with and without the table; reads no lenient table.
     if all.iter().any(|a| a == "--english-next") {

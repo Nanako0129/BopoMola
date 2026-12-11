@@ -12,12 +12,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 /// The checkout; or `SHANJIE_TEST_ROOT` (scripts/test-predidx-mapped.sh): a mirror of it whose data/lexicon also holds `lexicon-core.sjlx` and
-/// `predidx-core.sjpi`, so every engine of this file maps the lexicon and the core part of the prediction index (docs/spec/prediction-index-binary.md §7).
+/// `predidx-core.sjpi` and whose data/lm also holds `bigram.sjli`, so every engine of this file maps the lexicon (the digit table with it), the
+/// core part of the prediction index and the model's index (docs/spec/prediction-index-binary.md §7).
 fn root() -> PathBuf {
     std::env::var_os("SHANJIE_TEST_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf(), PathBuf::from)
 }
 
-/// With `SHANJIE_TEST_ROOT` (the mapped run) the engines of this file read a mapped index: a run that built its tables would prove nothing.
+/// With `SHANJIE_TEST_ROOT` (the mapped run) the engines of this file read the mapped files: a run that built its tables would prove nothing.
+/// All five sources, for the engine `Engine::new` + `load_lm` make and for the one the tests share (`eng`, whose digit table and model are
+/// loaded the engine's way in `shared`): a mirror without `bigram.sjli`, or with a lexicon file that holds no digit table, fails here.
 #[test]
 fn the_mapped_run_maps_the_prediction_index() {
     if std::env::var_os("SHANJIE_TEST_ROOT").is_none() {
@@ -25,8 +28,12 @@ fn the_mapped_run_maps_the_prediction_index() {
     }
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
     e.load_lm(&root().join("data/lm/bigram.sjlm")).unwrap();
-    assert_eq!((e.lexicon_source(), e.predidx_source()), ("mmap", "mmap"));
-    assert_eq!(eng().predidx_source(), "mmap");
+    assert_eq!((e.lexicon_source(), e.predidx_source(), e.capped_source(), e.digits_source(), e.lmidx_source()), ("mmap", "mmap", "mmap", "mmap", "mmap"));
+    assert_eq!((eng().predidx_source(), eng().capped_source(), eng().digits_source(), eng().lmidx_source()), ("mmap", "mmap", "mmap", "mmap"));
+    // The indexed load keeps the trigram tables lazy (docs/spec/models.md §2.2): the chat table now, the formal one at `set_profile`.
+    assert!(e.tri_loaded(core::lm::Profile::Chat) && e.tri_deferred_pending(core::lm::Profile::Formal), "load_lm with the index maps only the current profile's table");
+    e.set_profile(core::lm::Profile::Formal).unwrap();
+    assert!(e.tri_loaded(core::lm::Profile::Formal) && e.lmidx_source() == "mmap");
 }
 
 struct Shared {
@@ -41,7 +48,8 @@ fn shared() -> &'static Shared {
     S.get_or_init(|| {
         let lm_file = root().join("data/lm/bigram.sjlm");
         assert!(lm_file.exists(), "data/lm/bigram.sjlm is missing: gh release download model-v6 -R Nanako0129/shanjie -p bigram.sjlm -D data/lm");
-        let lm = Lm::load(&lm_file).unwrap();
+        // As `Engine::load_lm` loads it: with `bigram.sjli` beside the model (the mapped run) the word offsets and back-off weights are read from it.
+        let lm = Lm::load_indexed(&lm_file, core::lm::LmIdxFrom::Beside).unwrap();
         let dir = root().join("data/lexicon");
         let (lex, pack_text) = load_lexicon_packs(&dir, None).unwrap();
         let overlay = capping_overlay(&dir, &pack_text).unwrap();
@@ -54,7 +62,8 @@ fn shared() -> &'static Shared {
         } else {
             Arc::new(CappedLexicon::new(lex.clone(), &overlay, &lm, None).unwrap())
         };
-        let table = Arc::new(DigitTable::parse(&std::fs::read_to_string(dir.join("digits.tsv")).unwrap()).expect("data/lexicon/digits.tsv parses"));
+        // As `Engine::new` gets it: the mapped lexicon's own table in the mapped run, `digits.tsv` otherwise.
+        let table = load_digit_table(&lex, &dir).expect("the digit table of data/lexicon");
         Shared { lex, lm: Arc::new(lm), capped, table }
     })
 }

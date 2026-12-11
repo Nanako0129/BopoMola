@@ -13,12 +13,15 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The checkout; or `SHANJIE_TEST_ROOT` (scripts/test-predidx-mapped.sh): a mirror of it whose data/lexicon also holds `lexicon-core.sjlx` and
-/// `predidx-core.sjpi`, so every engine of this file maps the lexicon and the core part of the prediction index (docs/spec/prediction-index-binary.md §7).
+/// `predidx-core.sjpi` and whose data/lm also holds `bigram.sjli`, so every engine of this file maps the lexicon (the digit table with it), the
+/// core part of the prediction index and the model's index (docs/spec/prediction-index-binary.md §7).
 fn root() -> PathBuf {
     std::env::var_os("SHANJIE_TEST_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf(), PathBuf::from)
 }
 
-/// With `SHANJIE_TEST_ROOT` (the mapped run) the engines of this file read a mapped index: a run that built its tables would prove nothing.
+/// With `SHANJIE_TEST_ROOT` (the mapped run) the engines of this file read the mapped files: a run that built its tables would prove nothing.
+/// All five sources, for the engine `Engine::new` + `load_lm` make and for the one the tests share (`engine`): a mirror without `bigram.sjli`, or
+/// with a lexicon file that holds no digit table, fails here.
 #[test]
 fn the_mapped_run_maps_the_prediction_index() {
     if std::env::var_os("SHANJIE_TEST_ROOT").is_none() {
@@ -26,8 +29,8 @@ fn the_mapped_run_maps_the_prediction_index() {
     }
     let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
     e.load_lm(&root().join("data/lm/bigram.sjlm")).unwrap();
-    assert_eq!((e.lexicon_source(), e.predidx_source()), ("mmap", "mmap"));
-    assert_eq!(engine().predidx_source(), "mmap");
+    assert_eq!((e.lexicon_source(), e.predidx_source(), e.capped_source(), e.digits_source(), e.lmidx_source()), ("mmap", "mmap", "mmap", "mmap", "mmap"));
+    assert_eq!((engine().predidx_source(), engine().capped_source(), engine().lmidx_source(), digit_table().source()), ("mmap", "mmap", "mmap", "mmap"));
 }
 fn lm_path() -> PathBuf {
     let p = root().join("data/lm/bigram.sjlm");
@@ -44,7 +47,8 @@ struct Shared {
 fn shared() -> &'static Shared {
     static S: OnceLock<Shared> = OnceLock::new();
     S.get_or_init(|| {
-        let lm = Lm::load(&lm_path()).unwrap();
+        // As `Engine::load_lm` loads it: with `bigram.sjli` beside the model (the mapped run) the word offsets and back-off weights are read from it.
+        let lm = Lm::load_indexed(&lm_path(), core::lm::LmIdxFrom::Beside).unwrap();
         let dir = root().join("data/lexicon");
         // `ACG_PACK` (only for `measure_start_range_acg`) is the word pack's acg-add.tsv; its directory is the packs dir.
         let pack = std::env::var("ACG_PACK").ok().map(PathBuf::from);
@@ -98,7 +102,8 @@ fn expected_readings(packs: Option<(PathBuf, u32)>) -> usize {
 }
 fn digit_table() -> Arc<core::digits::DigitTable> {
     static T: OnceLock<Arc<core::digits::DigitTable>> = OnceLock::new();
-    T.get_or_init(|| Arc::new(core::digits::DigitTable::parse(&std::fs::read_to_string(root().join("data/lexicon/digits.tsv")).unwrap()).unwrap())).clone()
+    // As `Engine::new` gets it: the mapped lexicon's own table in the mapped run, `digits.tsv` otherwise.
+    T.get_or_init(|| load_digit_table(&shared().lex, &root().join("data/lexicon")).expect("the digit table of data/lexicon")).clone()
 }
 /// `SHANJIE_TIMING_OUT`: when set, the timing tests below append their raw per-key times to that file, one line `test<TAB>pass<TAB>row<TAB>key<TAB>microseconds`
 /// (names and numbers only, no key content); the reversal-digits measurement (the contract's §3.2 and §6.3.f) takes its p95 from these.
@@ -1082,7 +1087,8 @@ fn digits_engine_load_cost() {
     let tmp = std::env::temp_dir().join(format!("shanjie-digits-load-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     for f in std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()) {
-        if f != "digits.tsv" {
+        // Without the mapped files too (the mapped run's folder has them): a lexicon file built with digits.tsv is stale in a folder without it.
+        if f != "digits.tsv" && f != LEXICON_BIN_FILE && f != PREDIDX_BIN_FILE {
             #[cfg(unix)]
             std::os::unix::fs::symlink(dir.join(&f), tmp.join(&f)).unwrap();
             #[cfg(windows)]
