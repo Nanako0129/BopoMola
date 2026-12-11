@@ -444,15 +444,15 @@ fn open_syllable_flypy(core: &Direct) {
     core.key(chr('n'));
 }
 
-/// A composing Flypy sequence `"nihc"` (你好).
+/// A composing Double Pinyin (Microsoft) sequence `"nihk"` (你好).
 fn open_composition_flypy(core: &Direct) {
     core.reset();
-    for c in ['n', 'i', 'h', 'c'] {
+    for c in ['n', 'i', 'h', 'k'] {
         core.key(chr(c));
     }
 }
 
-/// Opens a Flypy composition with selection moved off item 0 (`"nihc"` + Down).
+/// Opens a Flypy composition with selection moved off item 0 (`"nihk"` + Down).
 fn open_window_flypy(core: &Direct) {
     open_composition_flypy(core);
     let o = core.key(kind(DOWN));

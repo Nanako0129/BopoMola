@@ -95,6 +95,7 @@
 #ifndef SHANJIE_H
 #define SHANJIE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -127,7 +128,7 @@ typedef struct {
 } ShanjieOutput;
 typedef struct ShanjieEngine ShanjieEngine;
 
-int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Flypy (Xiaohe Shuangpin), 3 Pinyin (toneless continuous Hanyu Pinyin)
+int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Shuangpin (Double Pinyin, default Microsoft Double Pinyin), 3 Pinyin (toneless continuous Hanyu Pinyin)
 #define SHANJIE_PACK_ACG 1u     // bit0 of the packs mask below
 #define SHANJIE_PACK_QUOTES 2u  // bit1: the classic quote pack (docs/spec/lexicon-and-packs.md §7.2, §4.1, §4.2)
 #define SHANJIE_PACK_IT  4u     // bit2: the IT+AI pack, docs/spec/lexicon-and-packs.md §4.1
@@ -810,6 +811,36 @@ int32_t shanjie_engine_new_shared(const ShanjieShared *shared, uint32_t layout, 
 //   behaviour (nothing checks): releasing a handle while a new_shared that uses it is running, releasing it twice, using it after it
 //   is released, and releasing a pointer shanjie_engine_share did not hand out.
 void    shanjie_shared_free(ShanjieShared *shared);
+
+// Double Pinyin scheme selection and custom import (docs/spec/c-abi.md §4.2, docs/spec/keys-and-composition.md §2.3):
+//   layout = 2 defaults to built-in Microsoft Double Pinyin (scheme_id = 0). Built-in scheme_id = 1 selects GB/T 34947-2017.
+//   Custom scheme bytes (1..=65536 bytes, checked strictly after the NULL check and before dereferencing `data`;
+//   when entering parsing with non-NULL `data` and `1 <= len <= 65536`, `data` must point to a valid, contiguous,
+//   readable buffer of at least `len` bytes that is not mutated during the call; NULL or out-of-range `len` return
+//   codes 1 / 2 without dereferencing `data`) are auto-detected without fallback among:
+//   (1) vChewing Dualpin Config JSON, (2) Shanjie Native JSON ("shanjie.shuangpin.v1"), (3) Fcitx5 libime INI, and
+//   (4) Rime double_pinyin_*.schema.yaml (restricted YAML subset + Thompson NFA / PikeVM).
+//   No file paths enter core; platforms read bounded bytes in their own hardened layer and pass `(data, len)`.
+//   No metadata strings from custom files are retained in core or logged (R2).
+#define SHANJIE_SHUANGPIN_MICROSOFT 0u
+#define SHANJIE_SHUANGPIN_GB        1u
+#define SHANJIE_SHUANGPIN_MAX_BYTES 65536u
+// shuangpin_validate: stateless validation (callable on any thread without an engine handle).
+//   0 valid; 1 data == NULL (checked before len); 2 len == 0, len > 65536, or invalid scheme; 4 internal error.
+int32_t shanjie_shuangpin_validate(const uint8_t *data, size_t len);
+// engine_set_shuangpin_scheme: switches to a built-in scheme (0 Microsoft, 1 GB/T 34947-2017). Clears composition, cache,
+//   and invalidates pending RerankJob/PredJob on success, returning a cleared snapshot (handled 1, commit "").
+//   Per-engine FirstKeyBodies is rebuilt immediately only when layout == 2 or a FirstKeyBodies table already exists;
+//   otherwise (e.g. a newly created layout 0 engine), a valid switch still returns 0 and defers building until first Flypy lookup.
+//   1 engine or out NULL (*out set to NULL first whenever out != NULL); 2 scheme_id > 1 (state unchanged, *out NULL);
+//   4 internal error (engine reset in discard mode, *out NULL).
+int32_t shanjie_engine_set_shuangpin_scheme(ShanjieEngine *engine, uint32_t scheme_id, ShanjieOutput **out);
+// engine_set_shuangpin_custom: validates `(data, len)` (1..=65536 bytes) and atomically switches to the compiled scheme,
+//   clearing composition / invalidating pending async jobs (rebuilding per-engine FirstKeyBodies immediately only when
+//   layout == 2 or a FirstKeyBodies table already exists, otherwise deferring until first Flypy lookup).
+//   1 engine, data or out NULL (*out set to NULL first whenever out != NULL); 2 invalid length or scheme (state unchanged, *out NULL);
+//   4 internal error (engine reset in discard mode, *out NULL).
+int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t *data, size_t len, ShanjieOutput **out);
 
 #ifdef __cplusplus
 }
