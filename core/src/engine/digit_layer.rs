@@ -744,7 +744,25 @@ impl Engine {
                     .filter(|s| env.cache.legal.has_han_syllable(s))
             });
             if let Some(syl) = syl {
-                let word = self.lex.entries(std::slice::from_ref(&syl)).first().map(|(w, _)| w.to_string())?;
+                // docs/spec/english-mixed.md §7.7: the entry that continues the text before the tokens. A word of the lexicon that the
+                // last one or two Han characters and the entry make (its last syllable `syl`) wins, by the entry's in-word score
+                // (`12點` then `0 1 4` gives 半 of 點半, not ㄅㄢˋ's first entry 辦); otherwise the bigram with the history word.
+                let before = self.text_before(end - n);
+                let han: Vec<char> = before.chars().rev().take_while(|&c| is_han(c)).take(MAX_COMP_PREFIX_CHARS).collect::<Vec<_>>().into_iter().rev().collect();
+                let in_word = |w: &str| {
+                    (1..=han.len()).rev().find_map(|k| {
+                        let prefix: String = han[han.len() - k..].iter().collect();
+                        let (syls, comp_lp) = self.lex.word_info(&format!("{prefix}{w}"))?;
+                        (syls.last() == Some(&syl)).then_some(comp_lp - self.lex.best_word_score(&prefix)?)
+                    })
+                };
+                let v = self.history_of(&env.st, &before);
+                let lam = env.st.lm.scoring(self.profile).lam;
+                let entries = self.lex.entries(std::slice::from_ref(&syl));
+                let best = |score: &dyn Fn(&str, f64) -> Option<f64>| {
+                    entries.iter().filter_map(|&(w, lp)| Some((score(w, lp)?, w))).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, w)| w.to_string())
+                };
+                let word = best(&|w, _| in_word(w)).or_else(|| best(&|w, lp| Some(env.st.lm.word(lam, &v, w, lp))))?;
                 return Some((n, syl, word));
             }
         }

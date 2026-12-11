@@ -1642,21 +1642,19 @@ fn what_ends_the_kept_list_of_a_run() {
 // ---------- DIGIT-REORDER-349-1: Issue #349 (A5 + A5-alt + B1) ----------
 
 /// Exact Issue #349 replay (`5k4ke7532l4122u03014`): default settings keep the reversed digits `014` (A5 is off unless B1 is on) and
-/// the Down list offers the column-reordered syllable's first word; B1 ON (with A5) gives `這個只到12點半`;
+/// the Down list offers the column-reordered syllable's entry that continues the text before it (半 of 點半); B1 ON (with A5) gives `這個只到12點半`;
 /// plus the guard check (`english_reversal_guard` OFF).
 #[test]
 fn issue_349_exact_replay_default_and_zhuyin_first() {
     let script = "5 k 4 k e 7 5 3 2 l 4 1 2 2 u 0 3 0 1 4";
     let want_syls = ["ㄓㄜˋ", "ㄍㄜ˙", "ㄓˇ", "ㄉㄠˋ", "_punct_1", "_punct_2", "ㄉㄧㄢˇ", "ㄅㄢˋ"];
-    let first_ban4 = shared().lex.entries(&["ㄅㄢˋ".to_string()])[0].0.to_string();
-
-    // Default (B1 OFF): `014` stays digits, `12` stays digits, `ke7` is `個`; Down offers the ㄅㄢˋ reading.
+    // Default (B1 OFF): `014` stays digits, `12` stays digits, `ke7` is `個`; Down offers 半 (點半), not ㄅㄢˋ's first entry.
     let mut e = app();
     let (pre, commit) = screens(&mut e, "", script);
     assert!(commit.is_empty());
     assert_eq!(pre.last().unwrap(), "這個只到12點014", "default B1 OFF keeps 014");
     let down = send(&mut e, "Down");
-    assert_eq!(items(&mut e, &down).last().map(String::as_str), Some(first_ban4.as_str()), "Down offers the column-reordered reading");
+    assert_eq!(items(&mut e, &down).last().map(String::as_str), Some("半"), "Down offers the column-reordered reading that continues 點");
 
     // B1 ON (A5 and B1 together): the same keys give #349's 半.
     e.set_digit_reorder_zhuyin_first(true).unwrap();
@@ -1730,9 +1728,21 @@ fn a5_alt_down_round_trips() {
     }
     let down_out = outs.last().unwrap().clone();
     let list = items(&mut e, &down_out);
-    assert_eq!(list.last().map(String::as_str), Some(first_ban4.as_str()), "A5-alt offers ㄅㄢˋ first word: {list:?}");
+    let ban4_words: Vec<String> = shared().lex.entries(&["ㄅㄢˋ".to_string()]).into_iter().map(|(w, _)| w.to_string()).collect();
+    let alt = list.last().cloned().unwrap_or_default();
+    assert!(ban4_words.contains(&alt), "A5-alt offers a ㄅㄢˋ word: {list:?}");
     let picked = pick_item(&mut e, list.len() - 1);
-    assert_eq!(picked.preedit, first_ban4);
+    assert_eq!(picked.preedit, alt);
+    assert_eq!(e.syllables(), ["ㄅㄢˋ"]);
+
+    // #349: the item continues the text before the tokens: after `12點` it is 半, not ㄅㄢˋ's first entry.
+    assert_ne!(first_ban4, "半", "the case must tell context from the first entry");
+    let (pre, _) = screens(&mut e, "12點", "0 1 4");
+    assert_eq!(pre.last().unwrap(), "014", "default keeps digits after 12點");
+    let down_ctx = send(&mut e, "Down");
+    let list_ctx = items(&mut e, &down_ctx);
+    assert_eq!(list_ctx.last().map(String::as_str), Some("半"), "after 12點: {list_ctx:?}");
+    assert_eq!(pick_item(&mut e, list_ctx.len() - 1).preedit, "半");
     assert_eq!(e.syllables(), ["ㄅㄢˋ"]);
 
     // With reversal guard OFF, `0 1 4 Down` must NOT offer `ㄅㄢˋ`.
