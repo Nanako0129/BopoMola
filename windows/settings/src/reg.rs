@@ -392,8 +392,9 @@ pub fn write_shuangpin_import(key: &RegKey, name: Option<&str>) -> Result<(), u3
 /// kept as it is: the next import goes on from it, so a host that misses the reset still sees a new generation.
 pub fn write_shuangpin_reset_under(root: HKEY, subkey_path: &str) -> Result<(), u32> {
     let key = create_or_open_path_nolink(root, subkey_path, KEY_SET_VALUE)?;
-    delete_value_key(key.0, settings::VAL_SHUANGPIN_CUSTOM_NAME)?;
-    write_dword_key(key.0, settings::VAL_SHUANGPIN_SCHEME, 0)
+    // Scheme first: if it fails, nothing changed (the display name of the still-active custom scheme stays).
+    write_dword_key(key.0, settings::VAL_SHUANGPIN_SCHEME, 0)?;
+    delete_value_key(key.0, settings::VAL_SHUANGPIN_CUSTOM_NAME)
 }
 
 fn write_qword_key(key: HKEY, name: &str, val: u64) -> Result<(), u32> {

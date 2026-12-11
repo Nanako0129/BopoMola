@@ -803,8 +803,7 @@ mod imp {
             // A volatile child key whose DACL grants the user read only.
             let ro = sd_of(format!("D:P(A;;KR;;;{user})"));
             let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: ro.0 .0, bInheritHandle: false.into() };
-            let child = format!(r"{}
-o", f.reg_rel);
+            let child = format!(r"{}\ro", f.reg_rel);
             let wchild: Vec<u16> = child.encode_utf16().chain([0]).collect();
             let mut h = HKEY::default();
             // SAFETY: volatile key under the fixture's volatile key.
