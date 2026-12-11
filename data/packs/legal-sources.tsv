@@ -64,7 +64,6 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 刑事附民	法規名稱與簡稱	A	58	14	27	3	single	
 刑事傳票	程序用語	A	50	16	27	2	heteronym	
 丙三人	一般詞組	A	45	13	27	3	heteronym	
-返還不當得利	術語	model	91	28	26	3	heteronym	
 民事或刑事	一般詞組	A	74	19	26	3	single	
 訴訟實務	一般詞組	A	74	29	26	3	single	
 占有人	術語	A,model,mojtext	64	23	26	3	heteronym	
@@ -228,7 +227,6 @@ word	class	sources	all_articles	all_boards	domain_articles	domain_boards	reading
 職災補償	術語	model	67	25	10	3	single	
 林俊益	人名	wiki	37	15	10	2	heteronym	
 法院函文	一般詞組	A	26	11	10	2	heteronym	
-返還押金	一般詞組	A	26	15	10	2	heteronym	
 中止未遂	術語	A,model	25	10	10	2	heteronym	
 惠峰	人名	A	23	8	10	2	single	
 未委任律師	一般詞組	A	23	5	10	2	heteronym	

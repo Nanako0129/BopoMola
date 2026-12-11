@@ -60,7 +60,19 @@ const WORKER_EXE: &str = "/proc/self/exe";
 /// Wrong arguments.
 const EXIT_USAGE: i32 = 2;
 
+/// The package version (LINUX-C9a §2.2 item 7): the packaging build passes it as `BOPOMOLA_VERSION`; any other build says `0~dev`.
+/// The component's `<version>` and the package version carry the same string.
+const VERSION: &str = match option_env!("BOPOMOLA_VERSION") {
+    Some(v) => v,
+    None => "0~dev",
+};
+
 fn main() {
+    // `--version` prints the version and exits before anything else: no bus, no model.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--version") {
+        println!("{VERSION}");
+        return;
+    }
     // First: a silent panic hook (a panic message may hold typed text, R2; no log or tracing subscriber is ever installed),
     // then no core dump (LINUX-C2S §2.4).
     #[cfg(unix)]

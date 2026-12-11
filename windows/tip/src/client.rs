@@ -92,6 +92,8 @@ pub(crate) fn sanitize_mismatched_config(mut cfg: ClientConfig) -> ClientConfig 
     cfg.loaded_packs_mask = 0;
     cfg.app_chat_state = shanjie_win_proto::APP_CHAT_HIDDEN;
     cfg.update_avail = (0, 0, 0);
+    // PROTO 11 field degraded safely to standard size (WIN-CAND-SIZE).
+    cfg.candidate_size = 0;
     cfg
 }
 
@@ -2685,6 +2687,7 @@ mod guard_tests {
             loaded_packs_mask: 0x1F,
             app_chat_state: 2,
             update_avail: (1, 2, 3),
+            candidate_size: 2,
             ..ClientConfig::default()
         };
         let sanitized = sanitize_mismatched_config(cfg);
@@ -2699,6 +2702,7 @@ mod guard_tests {
         assert_eq!(sanitized.loaded_packs_mask, 0);
         assert_eq!(sanitized.app_chat_state, 0);
         assert_eq!(sanitized.update_avail, (0, 0, 0));
+        assert_eq!(sanitized.candidate_size, 0);
         assert_eq!(sanitized.key_scheme, 0);
         assert_eq!(sanitized.layout, 1);
         assert_eq!(sanitized.config_gen, 42);

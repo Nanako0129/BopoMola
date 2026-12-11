@@ -1,0 +1,2 @@
+Depends: bopomola-data-abi-@DATA_ABI@, libc6 (>= *), libgcc-s1 (>= *)
+Recommends: ibus

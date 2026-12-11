@@ -47,6 +47,48 @@ pub const fn may_register_langbar(session: u32, is_service_account: bool, integr
     session != 0 && !is_service_account && integrity < SYSTEM_RID && may_connect
 }
 
+/// Taskbar mode icon geometry in 100%-DPI (`SM_CXSMICON` = 16 DIP) coordinates (WIN-LANGBAR-ICON-SIZE Option 1).
+/// Named constants keep the rounded-square seal filling the 16 DIP tray slot to match adjacent Windows system
+/// icons (Ethernet/USB/volume) without clipping antialiased border strokes or crowding the CJK glyph at
+/// 100% (16 px), 125% (20 px), 150% (24 px), and 200% (32 px).
+const ICON_CANVAS_DIP: f32 = 16.0;
+/// Shrunk from 1.0 to 0.60 DIP so the outer stroke edge sits at `0.60 - 0.55 = 0.05 DIP` (zero edge clipping,
+/// full visual footprint matching adjacent tray icons).
+const ICON_FRAME_INSET_DIP: f32 = 0.60;
+/// Slightly tighter corner radius than the previous 3.0 DIP so the enlarged glyph has clean corner clearance.
+const ICON_CORNER_RADIUS_DIP: f32 = 2.6;
+/// Leaner stroke (was 1.2 DIP) keeps a crisp border at 100% DPI while widening the inner cavity to 13.7 DIP.
+const ICON_BORDER_STROKE_DIP: f32 = 1.1;
+/// Enlarged from 10.5 to 12.2 DIP so 「解」/「英」 match the optical weight of neighboring system tray icons
+/// while keeping breathing room inside the 13.7 DIP inner cavity.
+const ICON_FONT_SIZE_DIP: f32 = 12.2;
+/// Slight upward optical nudge centers CJK glyphs visually inside the rounded-square seal.
+const ICON_GLYPH_NUDGE_Y_DIP: f32 = -0.35;
+
+/// Scaled pixel geometry for the taskbar mode icon at a concrete `SM_CXSMICON` pixel size.
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug))]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct IconMetrics {
+    inset: f32,
+    radius: f32,
+    stroke: f32,
+    font_size: f32,
+    nudge_y: f32,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn icon_metrics(size: i32) -> IconMetrics {
+    let scale = (size as f32) / ICON_CANVAS_DIP;
+    IconMetrics {
+        inset: ICON_FRAME_INSET_DIP * scale,
+        radius: ICON_CORNER_RADIUS_DIP * scale,
+        stroke: ICON_BORDER_STROKE_DIP * scale,
+        font_size: ICON_FONT_SIZE_DIP * scale,
+        nudge_y: ICON_GLYPH_NUDGE_Y_DIP * scale,
+    }
+}
+
 /// Closed command-ID mapping for native TSF `ITfMenu` items (WIN-W12 S8).
 /// Headers, separators, disabled status rows, pack names, and unknown IDs map to `None`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -655,11 +697,7 @@ mod win_impl {
                 let brush = rt.CreateSolidColorBrush(&fg, None).ok()?;
 
                 let s = size as f32;
-                let scale = s / 16.0;
-                let inset = 1.0 * scale;
-                let radius = 3.0 * scale;
-                let stroke = 1.2 * scale;
-                let font_size = 10.5 * scale;
+                let m = icon_metrics(size);
 
                 let format = dw
                     .CreateTextFormat(
@@ -668,7 +706,7 @@ mod win_impl {
                         DWRITE_FONT_WEIGHT_SEMI_BOLD,
                         DWRITE_FONT_STYLE_NORMAL,
                         DWRITE_FONT_STRETCH_NORMAL,
-                        font_size,
+                        m.font_size,
                         w!("zh-TW"),
                     )
                     .ok()?;
@@ -678,16 +716,15 @@ mod win_impl {
                 let layout = dw.CreateTextLayout(&glyph_w, &format, s, s).ok()?;
 
                 let rounded = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: inset, top: inset, right: s - inset, bottom: s - inset },
-                    radiusX: radius,
-                    radiusY: radius,
+                    rect: D2D_RECT_F { left: m.inset, top: m.inset, right: s - m.inset, bottom: s - m.inset },
+                    radiusX: m.radius,
+                    radiusY: m.radius,
                 };
 
                 rt.BeginDraw();
                 rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-                rt.DrawRoundedRectangle(&rounded, &brush, stroke, None);
-                // Slight upward optical nudge (-0.35 * scale) centers CJK glyphs visually inside the rounded seal.
-                rt.DrawTextLayout(d2d_origin(0.0, -0.35 * scale), &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                rt.DrawRoundedRectangle(&rounded, &brush, m.stroke, None);
+                rt.DrawTextLayout(d2d_origin(0.0, m.nudge_y), &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 rt.EndDraw(None, None).ok()?;
             }
 
@@ -1664,6 +1701,7 @@ mod win_impl {
                 loaded_packs_mask: 0x1F,
                 app_chat_state: APP_CHAT_CHAT,
                 update_avail: (2, 1, 0),
+                candidate_size: 0,
             };
             let entries = build_menu_spec(
                 &cfg,
@@ -1777,6 +1815,7 @@ mod tests {
             loaded_packs_mask: 0,
             app_chat_state: APP_CHAT_FORMAL,
             update_avail: (0, 0, 0),
+            candidate_size: 0,
         }
     }
 
@@ -2010,5 +2049,20 @@ mod tests {
         assert_eq!(clamp_menu_point(-2000, 1200, -1920, 0, 0, 1040), (-1920, 1040));
         // Degenerate rect never panics.
         assert_eq!(clamp_menu_point(10, 20, 100, 100, 50, 50), (10, 20));
+    }
+
+    #[test]
+    fn icon_metrics_fill_canvas_without_clipping_across_dpis() {
+        for size in [16, 20, 24, 32] {
+            let s = size as f32;
+            let m = icon_metrics(size);
+            // Outer stroke edge stays strictly inside [0, size] so antialiased border never clips.
+            assert!(m.inset - m.stroke * 0.5 >= 0.0, "outer stroke clips at size={size}");
+            // Inner cavity keeps clear margin around the enlarged glyph.
+            let inner = s - 2.0 * (m.inset + m.stroke * 0.5);
+            assert!(inner > m.font_size, "inner cavity ({inner}) must exceed font_size ({}) at size={size}", m.font_size);
+            assert!(m.radius > 0.0 && m.radius < inner * 0.5, "corner radius fits cleanly at size={size}");
+            assert!(m.nudge_y < 0.0 && m.nudge_y.abs() < s * 0.1, "optical nudge stays subtle at size={size}");
+        }
     }
 }
