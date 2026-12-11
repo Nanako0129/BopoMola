@@ -1299,3 +1299,21 @@ fn ctrl_punct_does_in_flypy_what_key_scheme_1_does() {
     let o = on.key(Key::ch('\\', MOD_CONTROL)).unwrap();
     assert!(o.handled && o.commit == "、", "Ctrl+\\ stays key scheme 0's");
 }
+
+/// The ASCII state passes rule 1m's keys on in Flypy as in the other layouts, under key scheme 1 and with `set_ctrl_punct` alike.
+#[test]
+fn ctrl_punct_keys_pass_on_in_the_ascii_state_in_flypy() {
+    for scheme_1 in [true, false] {
+        let mut e = flypy();
+        if scheme_1 {
+            e.set_key_scheme(1).unwrap();
+        } else {
+            e.set_ctrl_punct(true).unwrap();
+        }
+        e.set_ascii(true).unwrap();
+        for (ch, m) in [(',', MOD_CONTROL), ('.', MOD_CONTROL), ('/', MOD_CONTROL | MOD_SHIFT), ('1', MOD_CONTROL | MOD_SHIFT)] {
+            let o = e.key(Key::ch(ch, m)).unwrap();
+            assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "{ch} mod {m}, scheme 1 {scheme_1}");
+        }
+    }
+}

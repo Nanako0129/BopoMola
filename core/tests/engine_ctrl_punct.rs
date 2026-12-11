@@ -263,3 +263,22 @@ fn an_open_symbol_menu_still_eats_the_keys() {
         assert!(k(&mut on, Key::ch(ch, m)) == k(&mut off, Key::ch(ch, m)), "{ch} mod {m}");
     }
 }
+
+/// Eten, where `'` is a Zhuyin key: `Ctrl+'` is still rule 1m's 、, as under key scheme 1 (the Control bit keeps it from being the Zhuyin key).
+#[test]
+fn ctrl_prime_in_eten_does_what_key_scheme_1_does() {
+    for typed in ["", "n"] {
+        let mut ms = Engine::with_lexicon(lex(), Layout::Eten);
+        ms.set_key_scheme(1).unwrap();
+        let mut on = Engine::with_lexicon(lex(), Layout::Eten);
+        on.set_ctrl_punct(true).unwrap();
+        for c in typed.chars() {
+            k(&mut ms, Key::ch(c, 0));
+            k(&mut on, Key::ch(c, 0));
+        }
+        let want = k(&mut ms, Key::ch('\'', MOD_CONTROL));
+        let got = k(&mut on, Key::ch('\'', MOD_CONTROL));
+        assert!(seen(&got) == seen(&want), "after {typed:?}");
+        assert!(got.handled && got.preedit == "、", "after {typed:?}: an unfinished syllable goes, the mark goes in");
+    }
+}

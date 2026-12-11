@@ -6571,7 +6571,8 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
-        if (ms || self.ctrl_punct) && is_char {
+        // Not in the ASCII state, as in `dispatch_key` and pinyin mode: the keys pass on.
+        if (ms || self.ctrl_punct) && is_char && !self.ascii {
             let ms_mark = if m == MOD_CONTROL {
                 MS_CTRL_PUNCT.iter().find(|&&(c, _)| c == k.ch).map(|&(_, p)| p)
             } else if m == (MOD_CONTROL | MOD_SHIFT) {
