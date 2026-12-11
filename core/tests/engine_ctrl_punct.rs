@@ -225,3 +225,41 @@ fn an_english_run_a_digit_run_and_the_ascii_state_pass_the_keys_on() {
         app.set_ascii(false).unwrap();
     }
 }
+
+/// Key scheme 2 (docs/spec/keys-and-composition.md §4.1.2) is key scheme 0 underneath, so the setting acts there too, with the same result as key scheme 1;
+/// off, the keys pass on as under key scheme 0 (`Ctrl+1` of the symbol menu has no Shift, so it is not one of them).
+#[test]
+fn key_scheme_2_takes_it_as_key_scheme_0_does() {
+    for (ch, m, mark) in MARKS {
+        for state in 0..4 {
+            let mut ms = eng(Some(1), None);
+            let mut on = eng(Some(2), Some(true));
+            let before = reach(&mut on, state);
+            reach(&mut ms, state);
+            let want = k(&mut ms, Key::ch(ch, m));
+            let got = k(&mut on, Key::ch(ch, m));
+            assert!(seen(&got) == seen(&want), "{ch} mod {m} in S{state}");
+            let kept = if state == 1 { String::new() } else { before.preedit.clone() };
+            assert!(got.preedit == format!("{kept}{mark}"), "{ch} mod {m} in S{state}");
+        }
+        let mut off = eng(Some(2), Some(false));
+        let before = typ(&mut off, "su3");
+        let o = k(&mut off, Key::ch(ch, m));
+        assert!(!o.handled && o == Output { handled: false, ..before }, "{ch} mod {m}: off, rule 1");
+    }
+}
+
+/// Key scheme 2's open symbol menu eats every key with any modifier before rule 1 (§4.1.2), and so before rule 1m: the setting changes nothing there.
+#[test]
+fn an_open_symbol_menu_still_eats_the_keys() {
+    for (ch, m, _) in MARKS {
+        let mut on = eng(Some(2), Some(true));
+        let mut off = eng(Some(2), Some(false));
+        for e in [&mut on, &mut off] {
+            assert!(e.set_symbol_menu("常用=，、。．\n括號=（）「」\n".as_bytes()));
+            let o = k(e, Key::ch('`', 0));
+            assert!(o.handled && !o.candidates.is_empty(), "the menu is open");
+        }
+        assert!(k(&mut on, Key::ch(ch, m)) == k(&mut off, Key::ch(ch, m)), "{ch} mod {m}");
+    }
+}
