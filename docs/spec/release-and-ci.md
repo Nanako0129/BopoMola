@@ -15,7 +15,7 @@
 
 ### 1.2 `changes` job：要不要跑測試
 
-- 用 `git diff --no-renames --name-only` 列出變動的路徑，交給 `scripts/ci-changes.sh`，按固定順序輸出八個值：`run`（要不要跑測試）、`core`（PR 要不要跑三個 release `core` job、`debug` 的核心／`cli`／rowstats 步驟、`debug-tests`、`windows` 的核心／rowstats 步驟、`windows-tests`、`rowstats`（與 `win` 同開時）及 `swift` 內的 `macOS-only core checks (PR)`）、`mac_app`（PR 要不要跑 macOS 的 `swift` 與 `shell`）、`win`（PR 要不要跑 `windows` 與 `debug` 內的八個 Windows crate 測試）、`win_msi`（PR 要不要跑 `windows-msi` 兩個架構打包 job）、`linux`（PR 要不要跑 `linux-engine`）、`linux_fcitx5_old`（PR 要不要跑 `linux-fcitx5-old` 兩個舊發行版容器 C++ 編譯檢查）、`python`（PR 要不要跑 `python`）。其餘 job 都 `needs: changes`；PR 階段依各自對應旗標過濾，且 `core` 三片跑在 `ubuntu-24.04`、只有 `swift` 與 `shell` 用 `macos-26`；推到 `main` 時只要 `run=true`，全部 19 個 job（含 5 個 `macos-26` job 與 `windows-msi`）一律全跑，不看七個分面旗標（發版關卡只看 `main` 的 push run，§5.3）。
+- 用 `git diff --no-renames --name-only` 列出變動的路徑，交給 `scripts/ci-changes.sh`，按固定順序輸出八個值：`run`（要不要跑測試）、`core`（PR 要不要跑三個 release `core` job、`debug` 的核心／`cli`／rowstats 步驟、`debug-tests`、`windows` 的核心／rowstats 步驟、`windows-tests`、`rowstats`（與 `win` 同開時）及 `swift` 內的 `macOS-only core checks (PR)`）、`mac_app`（PR 要不要跑 macOS 的 `swift` 與 `shell`）、`win`（PR 要不要跑 `windows` 與 `debug` 內的八個 Windows crate 測試）、`win_msi`（PR 要不要跑 `windows-msi` 兩個架構打包 job）、`linux`（PR 要不要跑 `linux-engine` 與 `linux-settings-old`）、`linux_fcitx5_old`（PR 要不要跑 `linux-fcitx5-old` 兩個舊發行版容器 C++ 編譯檢查）、`python`（PR 要不要跑 `python`）。其餘 job 都 `needs: changes`；PR 階段依各自對應旗標過濾，且 `core` 三片跑在 `ubuntu-24.04`、只有 `swift` 與 `shell` 用 `macos-26`；推到 `main` 時只要 `run=true`，全部 21 個 job（含 5 個 `macos-26` job 與 `windows-msi`）一律全跑，不看七個分面旗標（發版關卡只看 `main` 的 push run，§5.3）。
 - `changes` 先跑 `scripts/test-ci-changes.sh`（`scripts/ci-changes.sh` 每條規則的案例，含路徑字首的陷阱與空輸入），任一案例不對就整個 job 失敗；接著才算八個值。腳本沒印出的值當成 `true`（多跑不少跑）。
 - 比較範圍：PR 用 merge base（三個點）；推到 main 用兩棵樹直接比（兩個點），所以 force push 掉的 commit 也算。`--no-renames` 是為了不去取檔案內容；改名時舊路徑與新路徑都列出，結果偏向保守（多跑）。
 - checkout 用 `fetch-depth: 0` 加 `filter: blob:none`：要完整歷史，不要檔案內容。
@@ -24,7 +24,7 @@
   - 只有下列路徑時 `run=false`（全部略過）：`docs/*`（含 `docs/spec/*`）、`site/*`（含 `site/data/*`）、`scripts/deploy-site.sh`、`*.md`、`eval/bench/results/*`、`eval/bench/kpi/*`。這些沒有任何建置或測試會讀（`eval/bench/results/` 只有 `tools/bench.py` 讀、`eval/bench/kpi/` 只有 `tools/kpi.py` 讀，CI 不跑它們；`site/data/*` 只有網站頁讀）。
   - `macos/*`：`run=true`、`mac_app=true`。只跑 `swift` 與 `shell`，不跑 Linux、Windows、Python 與 `core` 分片。
   - `linux/fcitx5/*`、`linux/fcitx5-client/include/*`：`run=true`、`linux=true`、`linux_fcitx5_old=true`（`linux/fcitx5/src/bopomola.cpp` 直接 `#include` 該標頭檔）。
-  - `linux/*`（不含前兩項）：`run=true`、`linux=true`。只跑 `linux-engine`（`linux-fcitx5-old` 只編 `linux/fcitx5/` C++ 目的檔與 `linux/fcitx5-client/include/` 標頭）。
+  - `linux/*`（不含前兩項）：`run=true`、`linux=true`。只跑 `linux-engine` 與 `linux-settings-old`（`linux-fcitx5-old` 只編 `linux/fcitx5/` C++ 目的檔與 `linux/fcitx5-client/include/` 標頭）。
   - `windows/proto/*`、`windows/host/*`、`windows/tip/*`：`run=true`、`win=true`、`win_msi=true`、`linux=true`（`linux/engine` 與 `linux/fcitx5-client` 直接相依 `windows/proto` 並以 `#[path]` 編譯 `windows/host`、`windows/tip` 的共用模組）。
   - 其餘 `windows/*`、`scripts/windows/*`：`run=true`、`win=true`、`win_msi=true`。只跑 `windows`（略過核心測試與 rowstats 步驟）、`windows-msi` 與 `debug` 內的八個 Windows crate 測試，不佔 macOS、Linux、Python 或 `windows-tests`。
   - `core/*`：`run=true`、`core=true`、`mac_app=true`、`win=true`、`linux=true`、`python=true`；PR 階段略過 60 分鐘的 `windows-msi`（因 `windows` job 已編譯並測過 x64／i686／arm64 全部 Windows 二進位；`windows-msi` 留待 `main` push 全跑）與僅編 C++ 標頭的 `linux-fcitx5-old`。
@@ -45,7 +45,7 @@
 - 只改 `eval/bench/results/` 的 PR：`changes` 輸出 `run=false`，其餘 job 全是 skipped，run 結論 `success`。
 - 只改一個 `.md` 的 PR 同樣。
 - 只改 `site/data/*.json`、`eval/bench/kpi/*` 或 `docs/spec/*` 的 PR 同樣；同一個 PR 再加 `core/src/lib.rs` 之類的程式路徑就 `run=true`。
-- 只改 `macos/` 的 PR：`changes` 印 `run=true mac_app=true`、其餘六個為 `false`，只跑 `swift`（略過 PR macOS 專屬核心檢查）與 `shell`，其餘 job 全略過。只改 `linux/engine/` 的 PR 只跑 `linux-engine`；只改 `windows/settings/` 或 `scripts/windows/` 的 PR 只跑 `windows`（略過核心測試與 rowstats）、`windows-msi` 與 `debug` 內的八個 Windows crate 測試（不佔任何 macOS runner）；改到與 Linux 共用的 `windows/{proto,host,tip}/` 時另加 `linux-engine`；只改 `core/` 的 PR 略過 `windows-msi` 與 `linux-fcitx5-old`。
+- 只改 `macos/` 的 PR：`changes` 印 `run=true mac_app=true`、其餘六個為 `false`，只跑 `swift`（略過 PR macOS 專屬核心檢查）與 `shell`，其餘 job 全略過。只改 `linux/engine/`、`linux/settings/` 或 `linux/settings-file/` 的 PR 只跑 `linux-engine` 與 `linux-settings-old`；只改 `windows/settings/` 或 `scripts/windows/` 的 PR 只跑 `windows`（略過核心測試與 rowstats）、`windows-msi` 與 `debug` 內的八個 Windows crate 測試（不佔任何 macOS runner）；改到與 Linux 共用的 `windows/{proto,host,tip}/` 時另加 `linux-engine` 與 `linux-settings-old`；只改 `core/` 的 PR 略過 `windows-msi` 與 `linux-fcitx5-old`。
 - 規則的測試是 `scripts/test-ci-changes.sh`（`changes` job 每次都跑）；手動核對：`printf 'macos/a.swift\n' | scripts/ci-changes.sh` 印 `run=true`、`mac_app=true`、其餘六個為 `false`。
 
 ## 2. job 一覽
@@ -56,8 +56,9 @@
 | `core (cli)`、`core (share)`、`core (rest)` | PR：`ubuntu-24.04`；`main`：`macos-26` | 下載並核對模型；`core` 與 `cli` 套件的 release 測試分三片（§3.1）；PR 僅在 `core=true` 時跑（§1.2） | 各 45 分 |
 | `debug` | ubuntu-24.04 | 下載並核對模型；`core=true` 時跑 `core` examples/unit/doc、`cli` unit；`win=true` 時跑 `shanjie-win-proto` debug 與八個 Windows crate 的 release 測試；`core=true && win=true` 時建評測 CLI 並跑六份 rowstats（Windows 比對的 Linux 側）；PR 僅在 `core=true \|\| win=true` 時跑 | 30 分 |
 | `debug-tests (1)`、`debug-tests (2)` | ubuntu-24.04 | 下載並核對模型；`core/tests/*.rs`（debug）分兩片（§3.2）；PR 僅在 `core=true` 時跑 | 各 45 分 |
-| `linux-engine` | ubuntu-24.04 | 下載並核對模型；裝 ibus、gir1.2-ibus-1.0、python3-gi、dbus-bin、dbus-daemon、fcitx5、fcitx5-modules、fcitx5 開發套件、cmake、g++、bubblewrap；`cargo test --locked -p bopomola-engine` 與 `-p bopomola-fcitx5-client`；`bopomola-engine` 的 release 建置（`dev`）；不碰桌面的 IBus 按鍵 E2E（`linux/engine/e2e/e2e.sh`，`docs/spec/linux.md` §6）；socket 入口的 E2E（`linux/engine/e2e/socket_e2e.py`）；客戶端對真引擎的測試（`--test engine`）；以 CMake 建 fcitx5 addon 並核對 `.so` 只匯出 `fcitx_addon_factory_instance`；不碰桌面的 fcitx5 E2E（`linux/fcitx5/e2e/e2e.sh`，`docs/spec/linux.md` §7.8）；PR 僅在 `linux=true` 時跑 | 45 分 |
+| `linux-engine` | ubuntu-24.04 | 下載並核對模型；裝 ibus、gir1.2-ibus-1.0、python3-gi、dbus-bin、dbus-daemon、fcitx5、fcitx5-modules、fcitx5 開發套件、cmake、g++、bubblewrap、pkg-config、libgtk-4-dev、libadwaita-1-dev；`cargo test --locked -p bopomola-engine`、`-p bopomola-settings-file` 與 `-p bopomola-fcitx5-client`；設定程式的建置與測試（`cargo test --locked --manifest-path linux/settings/Cargo.toml`，`docs/spec/linux.md` §10）；`bopomola-engine` 的 release 建置（`dev`）；不碰桌面的 IBus 按鍵 E2E（`linux/engine/e2e/e2e.sh`，`docs/spec/linux.md` §6）；socket 入口的 E2E（`linux/engine/e2e/socket_e2e.py`）；客戶端對真引擎的測試（`--test engine`）；以 CMake 建 fcitx5 addon 並核對 `.so` 只匯出 `fcitx_addon_factory_instance`；不碰桌面的 fcitx5 E2E（`linux/fcitx5/e2e/e2e.sh`，`docs/spec/linux.md` §7.8）；PR 僅在 `linux=true` 時跑 | 45 分 |
 | `linux-fcitx5-old (ubuntu:22.04)`、`linux-fcitx5-old (debian:12)` | ubuntu-24.04 上的容器 | 容器裡裝 cmake、g++、fcitx5 開發套件，只編 fcitx5 addon 的目的檔（`bopomola_obj`，fcitx5 5.0.14 與 5.0.21；不連結、不跑 E2E，`docs/spec/linux.md` §7.7）；PR 僅在 `linux_fcitx5_old=true` 時跑 | 各 20 分 |
+| `linux-settings-old (ubuntu:22.04)`、`linux-settings-old (debian:12)` | ubuntu-24.04 上的容器 | 只建置設定程式（`cargo build --locked --manifest-path linux/settings/Cargo.toml`），確認最舊的 GTK 4 與 libadwaita（Ubuntu 22.04 的 GTK 4.6／libadwaita 1.1、Debian 12 的 libadwaita 1.2.2）編得過；容器以 root 執行，寫入端在 root 下照設計拒絕，所以不跑測試；PR 僅在 `linux=true` 時跑 | 各 30 分 |
 | `windows` | windows-2025 | 見 §3.3；`needs: changes`，PR 僅在 `win=true` 時跑（核心測試與 rowstats 步驟另要求 `core=true`） | 45 分 |
 | `windows-tests (1)`、`windows-tests (2)` | windows-2025 | 下載並核對模型；`core/tests/*.rs`（release）分兩片，與 `windows` 並行（§3.3）；PR 僅在 `core=true && win=true` 時跑 | 各 45 分 |
 | `windows-msi (x64)`、`windows-msi (arm64)` | windows-2025 | 正式版身分的測試（`x64`）；分架構建 Windows 安裝程式（MSI 三份，另建 `bopomola-<版本>-<架構>-setup.exe`）並核對；見 §3.7；PR 僅在 `win_msi=true` 時跑，`main` push 只要 `run=true` 必跑 | 各 90 分 |
@@ -73,7 +74,7 @@
 
 ### 2.1 工具鏈
 
-- 每個跑 cargo 的 job（`core`、`debug`、`debug-tests`、`windows`、`windows-tests`、`windows-msi`、`python`、`swift`、`shell`、`linux-engine`）都有同一個 `dtolnay/rust-toolchain` 步驟，`toolchain: 1.99.1`；action 本身釘在 master 的一個 commit（它的 `stable` 分支每次合併都重生）。`swift` 的這一步另外用 `targets` 輸入裝 `aarch64-apple-ios` 與 `aarch64-apple-ios-sim`（§3.5 的 iOS 檢查）。
+- 每個跑 cargo 的 job（`core`、`debug`、`debug-tests`、`windows`、`windows-tests`、`windows-msi`、`python`、`swift`、`shell`、`linux-engine`、`linux-settings-old`）都有同一個 `dtolnay/rust-toolchain` 步驟，`toolchain: 1.99.1`；action 本身釘在 master 的一個 commit（它的 `stable` 分支每次合併都重生）。`swift` 的這一步另外用 `targets` 輸入裝 `aarch64-apple-ios` 與 `aarch64-apple-ios-sim`（§3.5 的 iOS 檢查）。
 - repo 沒有 `rust-toolchain` 檔，工具鏈只靠這一步固定。理由：評測分數要與 Python 參考實作的 golden 逐位元組相同，編譯器的程式碼生成變動曾讓一個分數差 1 ulp（`powf` 被降成 `exp10`）。
 - `release.yml` 的 `build` 與 `build-windows` 都用同一個版本與同一個 action；改版本要兩個檔一起改。
 - 工作區的 debug 測試用 `[profile.test] opt-level = 1`（`Cargo.toml`），保留 debug assertions 與整數溢位檢查；完全不最佳化時，逐鍵的預測掃描讓 dev302 重播超過 job 上限（當時 20 分鐘；重播現在在 `debug-tests`，每片 45 分鐘）。
@@ -295,7 +296,7 @@
 | `make test` | `test-rust`、`test-python`、`test-swift` 三個目標依序跑；`make test-golden` 只跑 golden 比對。改動跑哪一塊：改 Rust 跑 `test-rust`，改任何 Python（含 `reference/proto/`、`tools/`）跑 `test-python`，改 Swift 跑 `test-swift`，跨語言就都跑 |
 | `make test-rust` | `cargo test --release --locked` |
 | `make test-python` | Python 單元測試（工具與評測，清單在 `Makefile`，逐檔列出、不自動搜尋，新增的測試檔要加進這份清單才會跑；需要 python3、numpy、真的模型與 cargo 建出來的評測 CLI）；詞包建置工具的兩個真 CLI 測試（`test_build_acg_pack`、`test_build_quote_pack`）需要環境變數 `SHANJIE_MOEDICT`（教育部辭典 JSON）與 `SHANJIE_HETERO`（破音字表），沒設時印 `NOTE: SHANJIE_MOEDICT and SHANJIE_HETERO are not both set …` 並跳過那兩個測試，所以「跳過」不等於「通過」 |
-| `make test-swift` | 先編評測 CLI（測試的資源資料夾用它建 `lexicon-core.sjlx` 與 `predidx-core.sjpi`），再跑 `macos/` 的 `swift test`（真核心＋真模型的殼測試、`log stream` 日誌測試、自測嚴格度） |
+| `make test-swift` | 先編評測 CLI（測試的資源資料夾用它建 `lexicon-core.sjlx`、`predidx-core.sjpi` 與 `bigram.sjli`），再跑 `macos/` 的 `swift test`（真核心＋真模型的殼測試、`log stream` 日誌測試、自測嚴格度） |
 | `make test-swift-timing` | 同一套 Swift 測試加上 `-Xswiftc -DSHANJIE_TIMING`（計時建置，`docs/spec/semantic-rerank.md` §8.6；`TimingTests` 只在這個旗標下編譯） |
 | `make selftest-bundled` | 用 release 設定、拋棄式 ID 組出 `build/selftest/善解（開發版）.app`（沙盒、沒有移轉清單），從 bundle 自己的 `Resources/` 跑 `--selftest`（含用 `Resources/packs` 打一個詞包詞） |
 | `scripts/test-install-ime.sh` | 在暫存 HOME 用只會 `exit 1` 的假 app 跑 `install-ime.sh` 的檔案處理（`SHANJIE_INSTALL_FILES_ONLY=1`，不結束行程、不註冊）；`lsregister`、`pkill`、`pgrep` 換成只記錄呼叫的替身，每個情況都斷言沒被呼叫 |

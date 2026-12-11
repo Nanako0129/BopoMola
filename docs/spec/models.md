@@ -80,7 +80,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 ### 2.2 載入規則
 
 - `shanjie_engine_load_lm`：`classes.sjc` 必須在模型旁邊，缺了或不符回 3；`kn.sjkn` 在模型旁邊就載入，沒有就關閉，存在但讀不了或不符回 3（不靜默略過，連指向不存在檔案的符號連結也算「存在」）；連文表依當前設定惰性單設定載入（TRIGRAM-SLIM-2A：`load_lm` 立即映射並驗證當前設定的表——預設聊天 `trigram-chat.sjt3`、書面 `trigram.sjt3`——存在但壞掉回 3，另一設定的連文表僅記下路徑、不開啟也不映射，直到首次 `shanjie_engine_set_profile` 切到該設定時才開啟映射與驗證；該表不存在時只是該設定不用連文，存在但壞掉或斷裂軟連結則 `shanjie_engine_set_profile` 回 3 並保留原本設定與組字狀態，不重設引擎）。`Arc<Lm>`（含 `ShanjieShared`）跨詞包重建共享同一組 `OnceLock`，載過一次就不重載。
-- 通語（`bigram.sjlm`）、辨類（`classes.sjc`）、承接（`kn.sjkn`）、兩張連文表（`trigram.sjt3`、`trigram-chat.sjt3`）、常談（`colloquial.sjlm`）與會意模型（`tinylm.sjtl`）皆以唯讀記憶體映射載入（同一個 `core/src/mmap.rs` 的消耗型型別狀態 `StagedMapped` → 驗證／雜湊 → `seal()` → `Mapped`：n-gram 各檔用 `StagedMapped::open`，會意用設上限的 `StagedMapped::open_bounded`，封存後釋放驗證頁表項且不保留 fd／handle；會意的 int8 矩陣在模型活著的期間直接從映射讀，`docs/spec/semantic-rerank.md` §2.2、`docs/spec/decoder.md` §3.5）。載入期間這些檔案不能被原地截斷或改寫（會讀到映射之外的頁而 SIGBUS，或讀到解析之後才改的值而破壞已驗過的不變量）；建置工具（`build_lm.py`、`build_classes.py`、`kn_cont.py`、`build_trigram.py`）一律先寫暫存檔再以 `os.replace` 取代，安裝路徑一律整個 bundle 以 rename 換掉，Windows 安裝程式先停常駐程序再換檔。
+- 通語（`bigram.sjlm`）、辨類（`classes.sjc`）、承接（`kn.sjkn`）、兩張連文表（`trigram.sjt3`、`trigram-chat.sjt3`）、常談（`colloquial.sjlm`）與會意模型（`tinylm.sjtl`）皆以唯讀記憶體映射載入（同一個 `core/src/mmap.rs` 的消耗型型別狀態 `StagedMapped` → 驗證／雜湊 → `seal()` → `Mapped`：n-gram 各檔用 `StagedMapped::open`，會意用設上限的 `StagedMapped::open_bounded`，封存後釋放驗證頁表項且不保留 fd／handle；會意的 int8 矩陣在模型活著的期間直接從映射讀，`docs/spec/semantic-rerank.md` §2.2、`docs/spec/decoder.md` §3.5）。主模型旁有索引檔 `bigram.sjli` 時也經 `StagedMapped::open_bounded` 映射並於驗證後封存（§2.4）。載入期間這些檔案不能被原地截斷或改寫（會讀到映射之外的頁而 SIGBUS，或讀到解析之後才改的值而破壞已驗過的不變量）；建置工具（`build_lm.py`、`build_classes.py`、`kn_cont.py`、`build_trigram.py`）一律先寫暫存檔再以 `os.replace` 取代，安裝路徑一律整個 bundle 以 rename 換掉，Windows 安裝程式先停常駐程序再換檔。
 - `shanjie_engine_load_tinylm`：要先有成功載入的通語；檔案必須是一般檔案、不超過 64 MiB、格式正確；通語雜湊與 KN 狀態要符合檔頭（§8.1）；失敗回 3，引擎保留原本的小模型（或沒有），n-gram 照常運作。
 - `shanjie_engine_load_colloquial`：把檔案當成純二元表讀（不載入旁邊的詞類表、KN、連文表）；讀不了或格式錯回 3。
 - 錯誤只帶種類，不帶任何內容。
@@ -88,6 +88,44 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 ### 2.3 來源辨識條目
 
 發佈的通語含少量用來辨識來源的條目，條目內容不公開。用 `tools/build_lm.py` 自己從計數重建的模型不含這些條目，雜湊和發佈版不同：`cli/tests/golden.rs` 的 `lm_file_is_the_released_model` 與 `data/*.sha256` 的核對會失敗，所以開發一律下載發佈版。條目要在算雜湊、建詞類表、產生 KN 側檔、匯出會意之前加進去，下游的檔才綁得到最終的雜湊。加入條目前後，受影響的打字情境裡解碼與預測的結果相同；這一項由維護流程在非公開的情境上核對，不隨 repo 散布。
+
+### 2.4 通語的索引檔（`bigram.sjli`，魔術字 `SJLI0001`，格式第 1 版）
+
+解析通語時會算出兩張表：詞表位移 `voff`（每個詞的記錄在模型檔裡從哪裡開始，V 筆，最後再加一筆 unigram 區的起點；u32）與每個前文的退讓值 `ctx_back`（§3.1 的 `back(v)`；f64，C 筆）。出貨的通語上兩張表合計 3.25 MiB（`voff` 1,587,712 B、`ctx_back` 1,821,992 B；`core_size::the_digit_table_and_model_index_fields_of_the_shipped_data`），以前建在 heap。這個檔把它們預先算好放在模型旁邊，引擎唯讀映射、就地讀。它不是模型：不在 `data/models.tsv`、不是 Release 資產、不進版控，建 App 與 Windows 安裝程式時從要出貨的 `bigram.sjlm` 建（`scripts/build-app.sh`、`scripts/windows/build-msi.ps1`；`docs/spec/macos-shell.md`、`docs/spec/windows-tip.md`）。程式在 `core/src/lmidx.rs`（格式、檔頭檢查、建檔）與 `core/src/lm.rs`（`Lm::parse_staged_idx` 的逐筆比對、`IdxTab`）。
+
+- **檔名**：模型檔名換成副檔名 `sjli`（`bigram.sjlm` → `bigram.sjli`），放在同一個資料夾。
+- **誰讀**：只有 `Lm::load_indexed` 與 `Lm::load_indexed_for_profile`（後者是引擎載入主模型的那一條路 `Engine::load_lm`：同一個解析，連文表照 §2.2 只映射當前設定那張）。模型旁邊有這個檔就映射；完全沒有（`symlink_metadata` 回 `NotFound`）就照舊在 heap 建兩張表；壞掉的符號連結算「有、但打不開」。評測工具的 `--lmidx-bin <檔>`（`shanjie-replay`、`shanjie-eval --pred-row-dump`）強制映射指定的檔。其他載入方式一律不讀：`Lm::load`、`load_with`、`load_opts`（評測 CLI 的解碼路、`--predict`、測試），以及常談表（`ColloquialTable::load` 走 `load_opts`；它和主模型在同一個資料夾，檔名推出來是 `colloquial.sjli`，本來就不存在，兩層都擋）。`lmidx build` 自己也不讀（旁邊放著過期的 `.sjli` 照樣建得出來）。
+- **為什麼不放進別的檔**：放進 `predidx-core.sjpi` 的話，那個檔要等模型載入之後才讀得到（它綁模型的雜湊、組索引要用模型），兩張表就得先在 heap 建一次再丟掉，最高 footprint 照樣算到它們。改 `.sjlm` 格式本身等於換模型、重發資產（`data/*.sha256` 綁著），研究工具也讀這個格式。前例：`classes.sjc`、`kn.sjkn` 都是模型旁的附屬檔。
+- **版面**（小端序）：
+
+  | 位移 | 長度 | 內容 |
+  |---|---|---|
+  | 0 | 8 | 魔術字 `SJLI0001` |
+  | 8 | 4 | 格式版本，必須是 1 |
+  | 12 | 4 | 保留，0 |
+  | 16 | 32 | `bigram.sjlm` 的 SHA-256（檔案全部位元組） |
+  | 48 | 8 | V（詞彙數） |
+  | 56 | 8 | C（前文數） |
+  | 64 | 16 | `voff` 段：位移（必須是 96）、長度（必須是 4 × (V + 1)） |
+  | 80 | 16 | `ctx_back` 段：位移（`voff` 段結尾往上對齊到 8）、長度（必須是 8 × C） |
+  | 96 | 4 × (V + 1) | `voff`：u32 |
+  | … | 0–4 | 補齊位元組，零 |
+  | … | 8 × C | `ctx_back`：f64 的位元 |
+
+  檔案剛好結束在 `ctx_back` 段的結尾。出貨的通語（V 396,927、C 227,749）建出來是 3,409,800 位元組。
+- **不放內容雜湊，檔案不帶任何「信任」**：解析模型本來就逐筆走過每個詞（長度、UTF-8、排序）與每個前文（`ctx_id` 遞增、位移範圍、`next_id` 遞增），並在同一個迴圈算出 `ctx_back`。有索引檔時照走同一個迴圈，只是把算出來的每一筆和檔裡的比，不再放進 heap 的陣列。檔裡每個會影響輸出的位元組都這樣對過（`every_single_bit_change_is_refused`：改任何一個位元都被拒絕），內容雜湊不帶額外資訊，卻要多讀一次整個檔。模型雜湊照樣比，讓「綁到別的模型」有自己的錯誤種類。所以這個檔只提供兩張表的存放位置；載入時的檢查一條不少，省下的是 heap。
+- **檢查的順序**（每一次載入都跑；每條一個 `LmIdxError`，經 `LmError::Index` 回報；只帶種類）：
+  1. 開檔：`StagedMapped::open_bounded`，上限是「模型檔長 + 128」（每個詞在模型裡至少佔 10 位元組、在這裡佔 4；每個前文至少 16、在這裡 8；檔頭、多出的一筆與補齊最多 107 位元組）；全數檢查完成後呼叫 `seal()` 轉為 `Mapped` 並釋放驗證頁表項。打不開 `Io`；空檔或超過上限 `Size`。
+  2. 讀完模型檔頭（知道 V）就先算模型的 SHA-256（沒有索引檔時照舊在最後才算，算法相同），再查：長度至少 12（`Size`）、魔術字（`Magic`）、版本（`Version`；在問檔頭長度之前，別的版本不論多短都回 `Version`）、長度至少 96（`Size`）、保留欄位（`Header`）、模型雜湊（`ModelHash`）、V 等於模型的（`Vocab`）、`voff` 段在 96、長度剛好 4 × (V + 1)、不超出檔案（`VoffLayout`）。模型雜湊在任何一筆表內容之前比，所以綁到別的模型回的是 `ModelHash`，不會被後面的不符蓋掉。
+  3. `voff`：走詞表的那一圈，每一筆和實際的記錄位置比，第 V 筆和 unigram 區的起點比（`Voff`）。V + 1 筆全部比完之後才經這張表取詞做排序檢查。
+  4. 讀到模型的 C 之後、進前文迴圈之前：C 等於模型的（`Contexts`）；`ctx_back` 段的位移、長度剛好 8 × C、補齊位元組是零、檔案剛好在段尾結束（`BackLayout`）。
+  5. `ctx_back`：前文迴圈裡每一筆和算出來的值比 `to_bits`（`CtxBack`）。算式是逐筆相加、最後一次除與一次減，Rust 不會自動把乘加合成 FMA，所以 Mac 建的檔在 Windows x86_64 讀應該是同樣的位元〔推論：Windows 上還沒實打；位元不同的話載入會以 `CtxBack` 失敗，不會靜靜用到別的值〕。
+  - 任何一條不符就是載入失敗（`shanjie_engine_load_lm` 回 3），**不退回**在 heap 建。模型本身解析不過仍是模型的錯誤（`Format`）。
+- **讀法**：`Lm` 的 `voff`、`ctx_back` 兩個欄位是 `IdxTab`：heap 的 `Vec`，或「映射＋位移」；一律經 `get(i)` 讀，映射那一邊每個元素用 `from_le_bytes` 解碼（範圍外讀到零，檢查過不會發生），不轉型、不重解讀切片，查詢路徑上沒有 `unsafe`、沒有 `unwrap`。新增的 `unsafe` 只有 `lmidx::open` 裡呼叫 `StagedMapped::open_bounded` 的那一處（`docs/spec/privacy.md`）；映射期間檔案不能被原地改寫或截斷，規則同 `docs/spec/lexicon-binary.md` §6。
+- **建檔**：`shanjie-eval lmidx build --lm <bigram.sjlm> --out <bigram.sjli>`：用不讀索引檔的載入方式（`load_opts`）解析模型、把兩張表寫成影像、在記憶體裡照載入的檢查驗一次，用 `lexbin::write_atomic`（同資料夾的暫存檔改名換上）寫出，寫完再用「模型＋這個檔」載入一次。`--out` 解析後就是模型檔本身（同一路徑，或指向它的連結）時，什麼都不寫就拒絕。同樣的模型建兩次逐位元組相同。
+- **來源記錄**：`Lm::index_source()`／`Engine::lmidx_source()` 回 `mmap` 或 `text`（在 heap 建的；還沒 `load_lm` 也是）。`shanjie-replay`、`shanjie-eval --pred-row-dump` 與 `pack_switch_bench` 在 stderr 印一行 `lmidx: source=mmap` 或 `lmidx: source=text`。失敗時 `Engine::lmidx_error()` 給工具印是哪一條（`bad model index (.sjli) (ModelHash)`）。C ABI 不變。
+- **測試**（`core/src/lmidx/tests.rs`）：往返與逐項相同（詞 id、機率按位元）；每條檢查至少一個壞檔並斷言錯誤種類（`voff` 每一筆加一、改成 0、超過檔長、兩筆對調；`ctx_back` 改一個位元、兩筆對調；檔頭的 V、C 各改大改小；兩段的長度各多 8、位移改掉、長度溢位；每個補齊位元組非零；檔尾多一個位元組、少一筆；綁到另一個 V、C 相同的模型；別的版本）；每一個位元各改一次全部被拒絕；誰讀誰不讀（同資料夾放合法的 `bigram.sjli` 時常談照常載入、來源 `text`；`colloquial.sjli` 放壞檔也不影響常談；過期的檔是錯誤、不退回；過期的檔在旁邊時建檔結果不變）；出貨的通語（release）建檔、映射、和 heap 建的兩張表逐筆相同（`ctx_back` 比位元）、建兩次相同。`cli/tests/lmidx.rs`：`lmidx build` 可重現、旁邊放過期檔照樣建、`--lmidx-bin` 的輸出和不帶時逐位元組相同而 stderr 是 `lmidx: source=mmap`、拒絕時回非零並印出種類、`--out` 就是模型檔時拒絕且模型不變。`make test-rust-mapped` 的三支引擎測試斷言 `lmidx` 來源是 `mmap`（`docs/spec/prediction-index-binary.md` §7）。
+- 常談表的 `voff`、`ctx_back` 合計 0.54 MiB（`voff` 277,832 B、`ctx_back` 287,976 B），低於 1 MiB，留在 heap。
 
 ## 3. 檔案格式
 
@@ -117,7 +155,7 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 - 載入檢查：V ≥ 2、N ≠ 0、D 有限、`vocab[0]` 是 `<s>`、`vocab[1]` 是 `</s>`、其餘嚴格依位元組遞增、UTF-8 合法、沒有多餘位元組。
 - 載入時算出 `back(v) = 1 − Σ(count − D) / t`（依檔案順序加總後除一次）與 `p_eos = eos_total / N`；機率公式本身見 `docs/spec/decoder.md`。
 - 常談表（`colloquial.sjlm`）是同一種格式：一般的二元詞頻表，不用詞類、不用 KN，D 0.75，剪枝門檻 2，不綁通語。
-- 載入與寫檔：核心以唯讀 mmap 載入（`Lm::load_opts`／`ColloquialTable::load`），詞彙（`vocab_word`）、unigram、前文與後繼陣列（`LeU32Slice`）皆從映射頁就地讀取而不複製進 heap 陣列；`tools/build_lm.py` 先寫暫存檔再 `os.replace`。
+- 載入與寫檔：核心以唯讀 mmap 載入（`Lm::load_opts`／`ColloquialTable::load`），詞彙（`vocab_word`）、unigram、前文與後繼陣列（`LeU32Slice`）皆從映射頁就地讀取而不複製進 heap 陣列；`tools/build_lm.py` 先寫暫存檔再 `os.replace`。解析時算出的兩張表（詞表位移與 `back(v)`）在 heap，或在引擎的主模型有索引檔時從那個檔就地讀（§2.4）。
 
 ### 3.2 辨類（`SJCL0001`）
 

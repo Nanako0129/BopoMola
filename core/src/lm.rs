@@ -3,6 +3,7 @@
 //! R2: errors carry no content; nothing here formats input text.
 
 use crate::learn::{context_key, fine_key, mid_key, is_single, newword_score, record_key, Learner, Level, NEWWORD_MAX, NEWWORD_MIN, NEXT_PREFIX};
+use crate::lmidx::{self, LmIdxError};
 use crate::trigram::{MapError, MappedBytes, StagedBytes, StagedMapped, Tri, TriCtx, TriMemo};
 use crate::{Error, Lexicon, PER_KEY};
 use std::collections::{HashMap, HashSet};
@@ -107,6 +108,8 @@ pub enum LmError {
     KnSide,
     /// The trigram table (`trigram.sjt3`) exists but cannot be read, or does not match the model (docs/spec/decoder.md §3.4).
     TriTable,
+    /// The model's index file (`<model>.sjli`, docs/spec/models.md §2.4) is there (or was named) and fails this check of it.
+    Index(LmIdxError),
 }
 
 impl fmt::Display for LmError {
@@ -116,7 +119,58 @@ impl fmt::Display for LmError {
             LmError::Format => "bad language model file",
             LmError::KnSide => "unreadable or mismatching Kneser-Ney side file (kn.sjkn)",
             LmError::TriTable => "unreadable or mismatching trigram table (trigram.sjt3)",
+            LmError::Index(e) => return e.fmt(f),
         })
+    }
+}
+
+/// Where `Lm::load_indexed` and `Lm::load_indexed_for_profile` take the model's index from (docs/spec/models.md §2.4).
+pub enum LmIdxFrom<'a> {
+    /// The file beside the model with its name and the extension `sjli`, when there is one (no directory entry of that name: the two
+    /// tables are built on the heap, as without this option; a dangling link is a file that fails to open).
+    Beside,
+    /// This file, which must be there (the evaluation tools' `--lmidx-bin`).
+    File(&'a Path),
+    /// These bytes (the builder's own check of an image, the tests).
+    Image(Vec<u8>),
+}
+
+/// One of the two tables a parse of the model builds: on the heap, or read in place from the model's index file (`lmidx`), each element
+/// decoded little-endian where it is read (no `unsafe`, no reinterpreted slice; the file's bytes need no alignment). A lookup reads an
+/// element with `get`: a range past the file's end reads as zeros, which the parse rules out by comparing every element with the model.
+enum IdxTab<T> {
+    Heap(Vec<T>),
+    Mapped { img: Arc<MappedBytes>, off: usize },
+}
+
+impl IdxTab<u32> {
+    #[inline]
+    fn get(&self, i: usize) -> u32 {
+        match self {
+            IdxTab::Heap(v) => v[i],
+            IdxTab::Mapped { img, off } => crate::le32(img, off + 4 * i),
+        }
+    }
+}
+
+impl IdxTab<f64> {
+    #[inline]
+    fn get(&self, i: usize) -> f64 {
+        match self {
+            IdxTab::Heap(v) => v[i],
+            IdxTab::Mapped { img, off } => f64::from_bits(crate::le64(img, off + 8 * i)),
+        }
+    }
+}
+
+impl<T> IdxTab<T> {
+    /// The table's heap bytes (`core_size` prints them): 0 when it is read from the index file.
+    #[cfg(test)]
+    fn heap_bytes(&self) -> usize {
+        match self {
+            IdxTab::Heap(v) => v.capacity() * std::mem::size_of::<T>(),
+            IdxTab::Mapped { .. } => 0,
+        }
     }
 }
 impl std::error::Error for LmError {}
@@ -180,14 +234,16 @@ pub struct Lm {
     v: usize,
     c: usize,
     e: usize,
-    voff: Vec<u32>,
+    /// Where each word's record starts in `raw` (V of them), then where the unigram counts start.
+    voff: IdxTab<u32>,
     uni_off: usize,
     ctx_id_off: usize,
     ctx_tot_off: usize,
     off_off: usize,
     nxt_off: usize,
     cnt_off: usize,
-    ctx_back: Vec<f64>,
+    /// The back-off weight of each context row.
+    ctx_back: IdxTab<f64>,
     /// S2k word-class term (classes.sjc); `None` only for the explicit class-less constructors.
     classes: Option<Classes>,
     /// SHA-256 (hex) of the model bytes, taken once in `parse`: classes.sjc and kn.sjkn are bound to it.
@@ -196,14 +252,14 @@ pub struct Lm {
     kn: Option<Kn>,
     /// Trigram tables beside the model (docs/spec/decoder.md §3.4, §3.6; TRIGRAM-SLIM-2A): `trigram.sjt3` is the formal profile's,
     /// `trigram-chat.sjt3` the chat profile's. Each profile scores with its own (`Lm::scoring`); an inactive profile loaded via
-    /// `Lm::load_for_profile` stays `Deferred` until `Lm::ensure_tri` is called.
+    /// `Lm::load_for_profile` or `Lm::load_indexed_for_profile` stays `Deferred` until `Lm::ensure_tri` is called.
     tri_formal: TriSlot,
     tri_chat: TriSlot,
 }
 
 /// Per-profile trigram table slot inside `Lm` (shared via `Arc<Lm>` and `Shared`).
 enum TriSlot {
-    /// Already resolved: either loaded eagerly (`load_opts` / `load_for_profile` active profile / `add_tri_for`) or off (`None`).
+    /// Already resolved: either loaded eagerly (`load_opts` / the active profile of `load_for_profile` or `load_indexed_for_profile` / `add_tri_for`) or off (`None`).
     Loaded(Option<Tri>),
     /// Inactive profile path beside `bigram.sjlm`; opened, mapped and parsed at most once on first `Lm::ensure_tri`.
     Deferred {
@@ -403,12 +459,59 @@ impl Lm {
 
     /// Cheap fingerprint of the loaded model (sizes of its tables), to tell two models apart.
     pub fn identity(&self) -> (u64, usize, usize) {
-        (self.n, self.voff.len(), self.e)
+        (self.n, self.v + 1, self.e)
     }
 
     #[cfg(test)]
     pub(crate) fn is_mapped(&self) -> bool {
         self.raw.is_mapped()
+    }
+
+    /// The bytes of the two tables built when the model is parsed (`core_size` prints them): the word-offset table and the contexts'
+    /// back-off weights; and how many of those weights are NaN or infinite.
+    #[cfg(test)]
+    pub(crate) fn index_bytes(&self) -> ([(&'static str, usize); 2], usize) {
+        ([("voff", self.voff.heap_bytes()), ("ctx_back", self.ctx_back.heap_bytes())], (0..self.c).filter(|&i| !self.ctx_back.get(i).is_finite()).count())
+    }
+
+    /// Where this model's word offsets and back-off weights are (docs/spec/models.md §2.4): `mmap` (read in place from a mapped
+    /// `<model>.sjli`) or `text` (built on the heap when the model was parsed).
+    pub fn index_source(&self) -> &'static str {
+        match &self.voff {
+            IdxTab::Mapped { img, .. } if matches!(**img, MappedBytes::Map(_)) => "mmap",
+            _ => "text",
+        }
+    }
+
+    /// Whether the two tables are read from index bytes (a mapped file or an image in memory) rather than built.
+    #[cfg(test)]
+    pub(crate) fn index_is_view(&self) -> bool {
+        matches!((&self.voff, &self.ctx_back), (IdxTab::Mapped { .. }, IdxTab::Mapped { .. }))
+    }
+
+    /// Whether `o`'s word offsets and back-off weights are this model's, element by element (the weights by their bits): the first difference.
+    #[cfg(test)]
+    pub(crate) fn index_same_as(&self, o: &Lm) -> Result<(), String> {
+        if (self.v, self.c) != (o.v, o.c) {
+            return Err("V or C".into());
+        }
+        if let Some(i) = (0..=self.v).find(|&i| self.voff.get(i) != o.voff.get(i)) {
+            return Err(format!("voff[{i}]"));
+        }
+        if let Some(i) = (0..self.c).find(|&i| self.ctx_back.get(i).to_bits() != o.ctx_back.get(i).to_bits()) {
+            return Err(format!("ctx_back[{i}]"));
+        }
+        Ok(())
+    }
+
+    /// The image of this model's index file (`lmidx::encode` of its two tables and the hash of its file).
+    pub(crate) fn index_image(&self) -> Vec<u8> {
+        let mut sha = [0u8; 32];
+        // `sha` is 64 hex digits, taken when the model was parsed.
+        for (i, pair) in self.sha.as_bytes().chunks_exact(2).take(32).enumerate() {
+            sha[i] = std::str::from_utf8(pair).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
+        }
+        lmidx::encode(&sha, (0..self.v + 1).map(|i| self.voff.get(i)), (0..self.c).map(|i| self.ctx_back.get(i)))
     }
 
     #[cfg(test)]
@@ -464,12 +567,43 @@ impl Lm {
     /// profile for the CLI, `&[Profile::Chat, Profile::Formal]` for the engine). For such a profile, a table file (`trigram.sjt3`
     /// formal, `trigram-chat.sjt3` chat) that exists (a dangling symlink included) but cannot be read or does not match the model is
     /// `TriTable`; no such path is off.
+    ///
+    /// The model's index file is never read here (`load_indexed` and `load_indexed_for_profile` are the entries that read it): a `.sjli` beside the model plays no part.
     pub fn load_opts(path: &Path, classes: bool, kn: bool, tri: &[Profile]) -> Result<Lm, LmError> {
+        Lm::load_full(path, classes, kn, tri, None)
+    }
+
+    /// `load` for the engine's main model, with the word offsets and the back-off weights read in place from the model's index file
+    /// (`idx`; docs/spec/models.md §2.4) instead of built on the heap. The parse checks every element of the file against the model; a
+    /// file that fails anything is `LmError::Index(kind)`, never the heap tables instead.
+    pub fn load_indexed(path: &Path, idx: LmIdxFrom<'_>) -> Result<Lm, LmError> {
+        Lm::load_full(path, true, true, &[Profile::Chat, Profile::Formal], Some(idx))
+    }
+
+    /// `load_indexed` of the model alone (no class file, no Kneser-Ney side file, no trigram table): what checks an index file.
+    pub(crate) fn load_plain_indexed(path: &Path, idx: LmIdxFrom<'_>) -> Result<Lm, LmError> {
+        Lm::load_full(path, false, false, &[], Some(idx))
+    }
+
+    fn load_full(path: &Path, classes: bool, kn: bool, tri: &[Profile], idx: Option<LmIdxFrom<'_>>) -> Result<Lm, LmError> {
         let model = staged_or_empty(path)?;
-        // Parse and seal (or drop on error) the main model first so its staged fd/section is released before opening `classes.sjc`,
-        // while still checking `classes.sjc`'s open error before unpacking `lm_res` to preserve exact error precedence
+        let idx = match idx {
+            None => None,
+            Some(LmIdxFrom::Image(b)) => Some(StagedBytes::Mem(b)),
+            Some(LmIdxFrom::File(f)) => Some(lmidx::open(f, model.len() as u64).map_err(LmError::Index)?),
+            Some(LmIdxFrom::Beside) => {
+                let side = path.with_extension(lmidx::EXT);
+                // `symlink_metadata`: only no entry at all means the heap tables (as for the lexicon file).
+                match std::fs::symlink_metadata(&side) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    _ => Some(lmidx::open(&side, model.len() as u64).map_err(LmError::Index)?),
+                }
+            }
+        };
+        // Parse and seal (or drop on error) the main model and any index first so their staged fd/section handles are released before
+        // opening `classes.sjc`, while still checking `classes.sjc`'s open error before unpacking `lm_res` to preserve exact error precedence
         // (e.g. 0-byte model + missing `classes.sjc` -> `LmError::Io`).
-        let lm_res = Lm::parse_staged(model);
+        let lm_res = Lm::parse_staged_idx(model, idx);
         let mut lm = if classes {
             let c = staged_or_empty(&path.with_file_name("classes.sjc"))?;
             let mut lm = lm_res?;
@@ -556,12 +690,22 @@ impl Lm {
     /// `load` with `active`'s trigram table mapped and verified immediately, and the other profile's table deferred
     /// until `Lm::ensure_tri` is called (TRIGRAM-SLIM-2A, A0a).
     pub fn load_for_profile(path: &Path, active: Profile) -> Result<Lm, LmError> {
-        Lm::load_opts_lazy(path, true, true, active)
+        Lm::load_lazy(path, true, true, active, None)
+    }
+
+    /// `load_for_profile` with the model's index file read as `load_indexed` reads it (docs/spec/models.md §2.4): the engine's main model.
+    pub fn load_indexed_for_profile(path: &Path, idx: LmIdxFrom<'_>, active: Profile) -> Result<Lm, LmError> {
+        Lm::load_lazy(path, true, true, active, Some(idx))
     }
 
     /// `load_opts` for a single active profile with the inactive profile deferred (`TriSlot::Deferred`, zero syscalls/mmap until `ensure_tri`).
+    #[cfg(test)]
     pub(crate) fn load_opts_lazy(path: &Path, classes: bool, kn: bool, active: Profile) -> Result<Lm, LmError> {
-        let mut lm = Lm::load_opts(path, classes, kn, &[active])?;
+        Lm::load_lazy(path, classes, kn, active, None)
+    }
+
+    fn load_lazy(path: &Path, classes: bool, kn: bool, active: Profile, idx: Option<LmIdxFrom<'_>>) -> Result<Lm, LmError> {
+        let mut lm = Lm::load_full(path, classes, kn, &[active], idx)?;
         let other = match active {
             Profile::Chat => Profile::Formal,
             Profile::Formal => Profile::Chat,
@@ -740,9 +884,28 @@ impl Lm {
     }
 
     fn parse_staged(raw: StagedBytes) -> Result<Lm, LmError> {
+        Lm::parse_staged_idx(raw, None)
+    }
+
+    /// The model `model` with the index image `idx` (tests: the checks of `parse_staged_idx` without files).
+    #[cfg(test)]
+    pub(crate) fn parse_indexed(model: &[u8], idx: &[u8]) -> Result<Lm, LmError> {
+        Lm::parse_staged_idx(StagedBytes::Mem(model.to_vec()), Some(StagedBytes::Mem(idx.to_vec())))
+    }
+
+    /// `parse_staged`, with the word offsets and the back-off weights read from the index bytes `idx` (docs/spec/models.md §2.4) when given,
+    /// instead of built. The walk is the same either way: every word's record and every context's entries are read and checked, and the
+    /// offset or weight computed for each is pushed (no `idx`) or compared with the file's (`idx`). The order of the file's checks, each
+    /// its own `LmIdxError`: (1) with the model's header read and its SHA-256 taken, the file's magic, version, model hash, V and the
+    /// word-offset section's place and length (`lmidx::check_head`); (2) each of the V + 1 offsets, all of them before a word is read
+    /// through the table; (3) with the model's context count read, C and the back-off section's place, length and padding, and the file's
+    /// end (`lmidx::check_back`); (4) each weight, by its bits. All validation and hashing run before `raw.seal()` and `idx.seal()`, so
+    /// post-verification PTEs drop immediately.
+    fn parse_staged_idx(raw: StagedBytes, idx: Option<StagedBytes>) -> Result<Lm, LmError> {
         let total_len = raw.len();
-        let (v, n, eos_total, d, voff, uni_off, ctx_id_off, ctx_tot_off, off_off, c, nxt_off, cnt_off, e, ctx_back, sha) = {
+        let (v, n, eos_total, d, built_voff, voff_at, uni_off, ctx_id_off, ctx_tot_off, off_off, c, nxt_off, cnt_off, e, built_back, back_at, sha) = {
             let b: &[u8] = &raw;
+            let idx_b: Option<&[u8]> = idx.as_deref();
             let mut r = Rd(b);
             if r.take(8)? != b"SJLM0001" {
                 return Err(LmError::Format);
@@ -756,22 +919,51 @@ impl Lm {
             if v.checked_mul(10).is_none_or(|min| min > r.0.len()) {
                 return Err(LmError::Format);
             }
-            let mut voff = Vec::with_capacity(v1);
-            for _ in 0..v {
-                let pos = total_len - r.0.len();
-                voff.push(u32::try_from(pos).map_err(|_| LmError::Format)?);
+            // The model's SHA-256: taken before the file's first check when there is an index (so a file of another model is named as that), at the end otherwise.
+            let mut sha_bytes = None;
+            let voff_at = match idx_b {
+                Some(x) => {
+                    let h = crate::eval::sha256(b);
+                    let at = lmidx::check_head(x, &h, v).map_err(LmError::Index)?;
+                    sha_bytes = Some(h);
+                    Some(at)
+                }
+                None => None,
+            };
+            let mut built_voff = Vec::with_capacity(if idx_b.is_some() { 0 } else { v1 });
+            // Offset `i` is `pos`: pushed, or compared with the file's.
+            let mut offset = |i: usize, pos: usize| -> Result<(), LmError> {
+                let pos = u32::try_from(pos).map_err(|_| LmError::Format)?;
+                match (idx_b, voff_at) {
+                    (Some(x), Some(at)) if crate::le32(x, at + 4 * i) != pos => return Err(LmError::Index(LmIdxError::Voff)),
+                    (Some(_), Some(_)) => {}
+                    _ => built_voff.push(pos),
+                }
+                Ok(())
+            };
+            for i in 0..v {
+                offset(i, total_len - r.0.len())?;
                 let len = r.u16()? as usize;
                 let w = r.take(len)?;
                 std::str::from_utf8(w).map_err(|_| LmError::Format)?;
             }
             let uni_off = total_len - r.0.len();
-            voff.push(u32::try_from(uni_off).map_err(|_| LmError::Format)?);
-            let word = |i: usize| &b[voff[i] as usize + 2..voff[i + 1] as usize];
+            offset(v, uni_off)?;
+            // All V + 1 offsets are the model's own from here on, whichever table holds them: `word` reads through it.
+            let voff_at_i = |i: usize| match (idx_b, voff_at) {
+                (Some(x), Some(at)) => crate::le32(x, at + 4 * i),
+                _ => built_voff[i],
+            };
+            let word = |i: usize| &b[voff_at_i(i) as usize + 2..voff_at_i(i + 1) as usize];
             if word(0) != b"<s>" || word(1) != b"</s>" || (3..v).any(|i| word(i - 1) >= word(i)) {
                 return Err(LmError::Format);
             }
             r.take(v.checked_mul(8).ok_or(LmError::Format)?)?;
             let c = r.u32()? as usize;
+            let back_at = match idx_b {
+                Some(x) => Some(lmidx::check_back(x, v, c).map_err(LmError::Index)?),
+                None => None,
+            };
             let ctx_id_off = total_len - r.0.len();
             r.take(c.checked_mul(4).ok_or(LmError::Format)?)?;
             let ctx_tot_off = total_len - r.0.len();
@@ -796,7 +988,7 @@ impl Lm {
             if off_at(0) != 0 || off_at(c) as usize != e {
                 return Err(LmError::Format);
             }
-            let mut ctx_back = Vec::with_capacity(c);
+            let mut built_back = Vec::with_capacity(if back_at.is_some() { 0 } else { c });
             for i in 0..c {
                 let cid = ctx_id_at(i);
                 let tot = ctx_tot_at(i);
@@ -814,10 +1006,28 @@ impl Lm {
                     }
                     kept_sum += cnt_at(j) as f64 - d;
                 }
-                ctx_back.push(1.0 - kept_sum / (tot as f64));
+                let back = 1.0 - kept_sum / (tot as f64);
+                match (idx_b, back_at) {
+                    // By the bits: the weight a lookup reads is the one this parse computes, on every platform that builds and reads the file.
+                    (Some(x), Some(at)) if crate::le64(x, at + 8 * i) != back.to_bits() => return Err(LmError::Index(LmIdxError::CtxBack)),
+                    (Some(_), Some(_)) => {}
+                    _ => built_back.push(back),
+                }
             }
-            let sha = crate::eval::sha256_hex(b);
-            (v, n, eos_total, d, voff, uni_off, ctx_id_off, ctx_tot_off, off_off, c, nxt_off, cnt_off, e, ctx_back, sha)
+            let sha = match sha_bytes {
+                Some(h) => h.iter().map(|byte| format!("{byte:02x}")).collect(),
+                None => crate::eval::sha256_hex(b),
+            };
+            (v, n, eos_total, d, built_voff, voff_at, uni_off, ctx_id_off, ctx_tot_off, off_off, c, nxt_off, cnt_off, e, built_back, back_at, sha)
+        };
+        let sealed_idx = idx.map(|x| Arc::new(x.seal()));
+        let voff = match (&sealed_idx, voff_at) {
+            (Some(img), Some(off)) => IdxTab::Mapped { img: img.clone(), off },
+            _ => IdxTab::Heap(built_voff),
+        };
+        let ctx_back = match (sealed_idx, back_at) {
+            (Some(img), Some(off)) => IdxTab::Mapped { img, off },
+            _ => IdxTab::Heap(built_back),
         };
         Ok(Lm {
             raw: raw.seal(),
@@ -872,7 +1082,7 @@ impl Lm {
         let (mut lo, mut hi) = (2usize, self.v);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let word = &raw[self.voff[mid] as usize + 2..self.voff[mid + 1] as usize];
+            let word = &raw[self.voff.get(mid) as usize + 2..self.voff.get(mid + 1) as usize];
             match word.cmp(wb) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
@@ -888,7 +1098,7 @@ impl Lm {
     /// marker, is looked up by `word_id` itself.
     pub(crate) fn word_ids<'a>(&self, words: impl Iterator<Item = &'a str>) -> Vec<u32> {
         let raw: &[u8] = &self.raw;
-        let word = |j: usize| &raw[self.voff[j] as usize + 2..self.voff[j + 1] as usize];
+        let word = |j: usize| &raw[self.voff.get(j) as usize + 2..self.voff.get(j + 1) as usize];
         let (mut j, mut top) = (2usize, &b""[..]);
         words
             .map(|w| {
@@ -958,9 +1168,9 @@ impl Lm {
                 let hi = le_u32(raw, self.off_off + 4 * (i + 1)) as usize;
                 let found = w.and_then(|w| LeU32Slice(&raw[self.nxt_off + 4 * lo..self.nxt_off + 4 * hi]).binary_search(&w).ok());
                 if let Some(k) = found.map(|j| le_u32(raw, self.cnt_off + 4 * (lo + j))).filter(|&k| k != 0) {
-                    return (k as f64 - self.d) / (le_u64(raw, self.ctx_tot_off + 8 * i) as f64) + self.ctx_back[i] * pb;
+                    return (k as f64 - self.d) / (le_u64(raw, self.ctx_tot_off + 8 * i) as f64) + self.ctx_back.get(i) * pb;
                 }
-                self.ctx_back[i]
+                self.ctx_back.get(i)
             }
         };
         if let (Some(c), Some(v), Some(w)) = (&self.classes, ctx.id, w) {
@@ -1017,7 +1227,7 @@ impl Lm {
     pub(crate) fn plain_ctx(&self, ctx: Ctx) -> PlainCtx<'_> {
         let (back, tot) = match ctx.idx {
             None => (1.0, 0.0),
-            Some(i) => (self.ctx_back[i], le_u64(&self.raw, self.ctx_tot_off + 8 * i) as f64),
+            Some(i) => (self.ctx_back.get(i), le_u64(&self.raw, self.ctx_tot_off + 8 * i) as f64),
         };
         let cv = match (&self.classes, ctx.id) {
             (Some(c), Some(v)) => Some(c.cls(v as usize)).filter(|&cv| cv != NO_CLASS).map(|cv| cv as usize),
@@ -1139,7 +1349,7 @@ impl Lm {
             let k = usize::from(pc.tot != 0.0) * 2 + usize::from(pc.cv.is_some());
             if out[k].len() < per {
                 let raw: &[u8] = &self.raw;
-                out[k].push(String::from_utf8_lossy(&raw[self.voff[id] as usize + 2..self.voff[id + 1] as usize]).into_owned());
+                out[k].push(String::from_utf8_lossy(&raw[self.voff.get(id) as usize + 2..self.voff.get(id + 1) as usize]).into_owned());
             }
             if out.iter().all(|v| v.len() == per) {
                 break;
@@ -1276,6 +1486,11 @@ pub struct CappedCore {
     /// overlay row (kept beside `overlay_bits` so `main_list` redoes the same capping). `None` and empty without it: today's scores.
     unseen_ceil: Option<f64>,
     ceil_bits: Vec<u64>,
+    /// Curated anti-split word bits over `base.core_find_wix` (`names-add.tsv` + `overlay-add.tsv` `slang` rows).
+    /// Deliberately excluded from `cap_bits_bytes` and `cap_bits_sha256` (`SJPI0001` binding invariant).
+    curated_bits: Vec<u64>,
+    /// Curated words with no core word index (`colloq_ranges` only). Excluded from `cap_bits_sha256`.
+    curated_extra: HashSet<String>,
     built_for: (u64, usize, usize),
 }
 
@@ -1370,9 +1585,10 @@ pub struct CappedLexicon {
     /// Evaluation switch (`set_reading_active`, `Engine::set_reading_decode`, the CLIs' `--no-reading-decode`): off, the decoder ignores `reading`.
     /// Atomic because the capped lexicon is shared (`Arc`) and the switch is flipped on a loaded model.
     reading_active: std::sync::atomic::AtomicBool,
-    /// The word-boost table (docs/spec/decoder.md §4.8, `with_word_boost`): the entry positions (this lexicon's numbering, sorted) of its rows and
-    /// the summary-line marks of the files it was read from (`WordBoost::marks`). `None` for a lexicon built without the table, whose arithmetic is then untouched.
-    boost: Option<(Vec<usize>, Vec<String>)>,
+    /// The word-boost table (docs/spec/decoder.md §4.8, `with_word_boost`): the entry positions (this lexicon's numbering, sorted) of its rows,
+    /// the summary-line marks of the files it was read from (`WordBoost::marks`), and the sorted deduplicated boosted word strings.
+    /// `None` for a lexicon built without the table, whose arithmetic is then untouched.
+    boost: Option<(Vec<usize>, Vec<String>, Vec<String>)>,
     /// Evaluation switch (`set_word_boost`; the CLIs' `--no-word-boost`): off, the decoder ignores `boost`. Atomic like `reading_active`.
     boost_on: std::sync::atomic::AtomicBool,
     /// The bits of the value one use of a table row adds (`WORD_BOOST`, or the CLIs' evaluation-only `--word-boost V`).
@@ -1497,26 +1713,66 @@ struct WordFlags {
 /// The overlay words of the capping as bits of the core's word index (`Lexicon::find_wix` of the lexicon's core view; `Engine::install_lm` builds it from
 /// overlay-add.tsv and names-add.tsv by `feed_line`; the packs' words are the layer's, not in it): `bits` for the words of the main entries, `extra` for a
 /// word that only a colloquial row has (no index; the shipped data has none), which is all `with_packs` could see of it.
-pub(crate) struct CapMask {
+pub struct CapMask {
     pub(crate) bits: Vec<u64>,
     pub(crate) extra: HashSet<String>,
+    pub(crate) curated_bits: Vec<u64>,
+    pub(crate) curated_extra: HashSet<String>,
 }
 
 impl CapMask {
     pub(crate) fn new(lex: &Lexicon) -> CapMask {
-        CapMask { bits: vec![0; lex.core_word_count().div_ceil(64)], extra: HashSet::new() }
+        let n = lex.core_word_count().div_ceil(64);
+        CapMask { bits: vec![0; n], extra: HashSet::new(), curated_bits: vec![0; n], curated_extra: HashSet::new() }
     }
 
     /// One row of an overlay file (line end removed): the word of its second column is an overlay word. `colloq` holds the words of the colloquial rows,
     /// the only entries a word with no index can name; any other word with no index names no entry and is not kept.
-    pub(crate) fn feed_line(&mut self, lex: &Lexicon, colloq: &HashSet<&str>, line: &str) {
-        let Some(w) = line.split('\t').nth(1) else { return };
+    /// When `curated_all` is true (`names-add.tsv`) or column 4 is `"slang"` (`overlay-add.tsv`), the word is also recorded in `curated_bits` / `curated_extra`.
+    pub(crate) fn feed_line(&mut self, lex: &Lexicon, colloq: &HashSet<&str>, line: &str, curated_all: bool) {
+        if line.trim().is_empty() || line.starts_with('#') {
+            return;
+        }
+        let mut cols = line.split('\t');
+        let Some(w) = cols.nth(1) else { return };
+        let curated = curated_all || cols.nth(1) == Some("slang");
         match lex.find_wix(w) {
             Some(i) => self.bits[i as usize >> 6] |= 1 << (i & 63),
             None if colloq.contains(w) => {
                 self.extra.insert(w.to_string());
             }
             None => {}
+        }
+        if curated {
+            match lex.core_find_wix(w) {
+                Some(i) => self.curated_bits[i as usize >> 6] |= 1 << (i & 63),
+                None if colloq.contains(w) => {
+                    self.curated_extra.insert(w.to_string());
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Curated-only line streaming for mapped `load_capped_core` and `load_curated_mask`: skips `lex.core_find_wix` on non-`slang` rows
+    /// and builds `colloq` lazily only if a curated word misses `core_find_wix`.
+    pub(crate) fn feed_curated_line(&mut self, lex: &Lexicon, colloq: &mut Option<HashSet<String>>, line: &str, curated_all: bool) {
+        if line.trim().is_empty() || line.starts_with('#') {
+            return;
+        }
+        let mut cols = line.split('\t');
+        let Some(w) = cols.nth(1) else { return };
+        if !curated_all && cols.nth(1) != Some("slang") {
+            return;
+        }
+        match lex.core_find_wix(w) {
+            Some(i) => self.curated_bits[i as usize >> 6] |= 1 << (i & 63),
+            None => {
+                let set = colloq.get_or_insert_with(|| lex.colloq_ranges().flatten().map(|p| lex.word(p).to_string()).collect());
+                if set.contains(w) {
+                    self.curated_extra.insert(w.to_string());
+                }
+            }
         }
     }
 }
@@ -1699,7 +1955,12 @@ impl CappedCore {
     /// (the lexicon's core view) and bound to `lm`, with `deltas`/`found` already resolved before `seal()`.
     pub(crate) fn from_mapped_resolved(base: &Lexicon, ents: CappedEnts, overlay_bits: Vec<u64>, deltas: Vec<(usize, f64)>, found: Vec<bool>, lm: &Lm) -> CappedCore {
         assert!(!base.has_layer() && ents.len() == base.core_ents(), "the capped core is the lexicon's core view's");
-        CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents, deltas, found, overlay_bits, pack_bits: Vec::new(), packs: Vec::new(), unseen_ceil: None, ceil_bits: Vec::new(), built_for: lm.identity() }
+        CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents, deltas, found, overlay_bits, pack_bits: Vec::new(), packs: Vec::new(), unseen_ceil: None, ceil_bits: Vec::new(), curated_bits: Vec::new(), curated_extra: HashSet::new(), built_for: lm.identity() }
+    }
+
+    pub(crate) fn set_curated(&mut self, cap: &CapMask) {
+        self.curated_bits = cap.curated_bits.clone();
+        self.curated_extra = cap.curated_extra.clone();
     }
 
     /// SHA-256 over the three capping bit vectors (`overlay_bits`, `pack_bits`, `ceil_bits`, in this order): for each, one tag byte (1, 2, 3),
@@ -1714,12 +1975,18 @@ impl CappedCore {
     /// (only when the core itself was parsed with pack rows) by their tag, as `CappedLexicon::with_packs_ceil` says. A row of the demotion table that
     /// names no entry is `found[i] == false`.
     pub fn build(base: &Lexicon, overlay: &str, pack_text: &str, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>) -> CappedCore {
+        Self::build_with_curated(base, overlay, pack_text, lm, demote, unseen_ceil, None)
+    }
+
+    pub(crate) fn build_with_curated(
+        base: &Lexicon, overlay: &str, pack_text: &str, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>, curated: Option<&CapMask>,
+    ) -> CappedCore {
         let generated: HashSet<&str> = if unseen_ceil.is_some() { generated_words(overlay) } else { HashSet::new() };
         let words: HashSet<&str> = col(overlay, 1).collect();
         let pack: HashSet<&str> = col(pack_text, 1).collect();
         let forced = forced_words(pack_text);
         let flags = |w: &str| WordFlags { overlay: words.contains(w), pack: pack.contains(w), forced: forced.contains(w), generated: generated.contains(w) };
-        Self::capped(base, lm, demote, unseen_ceil, !pack.is_empty(), flags)
+        Self::capped(base, lm, demote, unseen_ceil, !pack.is_empty(), flags, curated)
     }
 
     /// `build` for the engine (`Engine::install_lm`), with the overlay words as bits of the core's own word index instead of text, so neither the 21 MB
@@ -1735,12 +2002,12 @@ impl CappedCore {
             };
             WordFlags { overlay, pack: false, forced: false, generated: false }
         };
-        Self::capped(base, lm, demote, None, false, flags)
+        Self::capped(base, lm, demote, None, false, flags, Some(cap))
     }
 
     /// The one capping both constructors share: `flags` says, per word, whether it is an overlay word, a pack word of an enabled `PACK_OOV` pack,
     /// forced, or a generated one (the unseen ceiling); `has_pack` is whether there is any pack word (`pack` bits are kept only then).
-    fn capped(base: &Lexicon, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>, has_pack: bool, flags: impl Fn(&str) -> WordFlags) -> CappedCore {
+    fn capped(base: &Lexicon, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>, has_pack: bool, flags: impl Fn(&str) -> WordFlags, curated: Option<&CapMask>) -> CappedCore {
         assert!(!base.has_layer(), "the capped core is built on the lexicon's core view");
         let mut ents: Vec<crate::Ent> = (0..base.core_ents()).map(|p| base.core_ent(p)).collect();
         let mut bits = PartBits::new(ents.len(), has_pack, unseen_ceil.is_some());
@@ -1752,7 +2019,21 @@ impl CappedCore {
             Some(d) => d.resolve(base, |p| base.str_at(ents[p].off, ents[p].len), 0..ents.len(), false),
             None => (Vec::new(), Vec::new()),
         };
-        CappedCore { index: OnceLock::new(), legal: OnceLock::new(), ents: CappedEnts::Built(ents), deltas, found, overlay_bits: bits.overlay, pack_bits: bits.pack, packs, unseen_ceil, ceil_bits: bits.ceil, built_for: lm.identity() }
+        CappedCore {
+            index: OnceLock::new(),
+            legal: OnceLock::new(),
+            ents: CappedEnts::Built(ents),
+            deltas,
+            found,
+            overlay_bits: bits.overlay,
+            pack_bits: bits.pack,
+            packs,
+            unseen_ceil,
+            ceil_bits: bits.ceil,
+            curated_bits: curated.map_or_else(Vec::new, |c| c.curated_bits.clone()),
+            curated_extra: curated.map_or_else(HashSet::new, |c| c.curated_extra.clone()),
+            built_for: lm.identity(),
+        }
     }
 
     /// Whether every row of the demotion table named an entry of the core.
@@ -1839,14 +2120,18 @@ impl CappedLexicon {
     pub fn with_word_boost(mut self, wb: &WordBoost) -> CappedLexicon {
         let base = &*self.base;
         let mut pos: Vec<usize> = Vec::new();
+        let mut words: Vec<String> = Vec::with_capacity(wb.rows.len());
         for (syls, word) in &wb.rows {
             if let Some(r) = base.find(&base.ids(syls)) {
                 pos.extend(base.range(r).filter(|&p| self.word_of(&self.cent(p)) == word));
             }
+            words.push(word.clone());
         }
         pos.sort_unstable();
         pos.dedup();
-        self.boost = Some((pos, wb.marks.clone()));
+        words.sort_unstable();
+        words.dedup();
+        self.boost = Some((pos, wb.marks.clone(), words));
         self
     }
 
@@ -1861,7 +2146,7 @@ impl CappedLexicon {
     /// pack table's SHA-256>` for each pack table, in that order; `:b<V>` ends the first of them when the value is not `WORD_BOOST`.
     /// `None` without a table or while it is switched off.
     pub fn word_boost_tag(&self) -> Option<String> {
-        let (_, marks) = self.boost.as_ref().filter(|_| self.boost_on.load(std::sync::atomic::Ordering::Relaxed))?;
+        let (_, marks, _) = self.boost.as_ref().filter(|_| self.boost_on.load(std::sync::atomic::Ordering::Relaxed))?;
         let v = f64::from_bits(self.boost_value.load(std::sync::atomic::Ordering::Relaxed));
         Some(marks.iter().enumerate().map(|(i, m)| if i == 0 && v != WORD_BOOST { format!("+{m}:b{v}") } else { format!("+{m}") }).collect())
     }
@@ -1869,9 +2154,41 @@ impl CappedLexicon {
     /// The boosted entry positions and the value for one decode: `None` without a table, with it switched off, or at value 0 (the
     /// arithmetic is then exactly that of a lexicon without the table).
     fn boost_now(&self) -> Option<(&[usize], f64)> {
-        let (pos, _) = self.boost.as_ref().filter(|_| self.boost_on.load(std::sync::atomic::Ordering::Relaxed))?;
+        let (pos, _, _) = self.boost.as_ref().filter(|_| self.boost_on.load(std::sync::atomic::Ordering::Relaxed))?;
         let v = f64::from_bits(self.boost_value.load(std::sync::atomic::Ordering::Relaxed));
         (v != 0.0 && !pos.is_empty()).then_some((pos.as_slice(), v))
+    }
+
+    /// Whether `word` belongs to the curated anti-split set (`GAMMA_SPLIT`, docs/spec/semantic-rerank.md):
+    /// `names-add.tsv` (unless omitted via `--no-names`), `overlay-add.tsv` `slang` rows,
+    /// enabled pack words (`ROW_PACK`), or active `word-boost` words.
+    pub fn is_curated(&self, word: &str) -> bool {
+        match self.base.core_find_wix(word) {
+            Some(wix) => {
+                let i = wix as usize;
+                if self.core.curated_bits.get(i / 64).is_some_and(|&w| (w >> (i % 64)) & 1 != 0) {
+                    return true;
+                }
+            }
+            None => {
+                if self.core.curated_extra.contains(word) {
+                    return true;
+                }
+            }
+        }
+        if self.base.is_pack_word(word) {
+            return true;
+        }
+        if self.boost_on.load(std::sync::atomic::Ordering::Relaxed)
+            && f64::from_bits(self.boost_value.load(std::sync::atomic::Ordering::Relaxed)) != 0.0
+        {
+            if let Some((_, _, ws)) = &self.boost {
+                if ws.binary_search_by(|w| w.as_str().cmp(word)).is_ok() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Whether `word` is a forced pack word (a pack row tagged `PACK_OOV_TAG`, docs/spec/decoder.md §2.5).
@@ -1924,11 +2241,18 @@ impl CappedLexicon {
     /// a word seen about 4 (2 characters) to 15 (4 characters) times. `None` is `with_packs`, bit for bit. On a lexicon with a layer the ceiling
     /// is applied to the core's part and to the layer's part alike.
     pub fn with_packs_ceil(base: Arc<Lexicon>, overlay: &str, pack_text: &str, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>) -> Option<CappedLexicon> {
+        Self::with_packs_ceil_curated(base, overlay, pack_text, lm, demote, unseen_ceil, None)
+    }
+
+    /// `with_packs_ceil` with an optional pre-streamed `CapMask` supplying `curated_bits` / `curated_extra` for `is_curated`.
+    pub fn with_packs_ceil_curated(
+        base: Arc<Lexicon>, overlay: &str, pack_text: &str, lm: &Lm, demote: Option<&Demote>, unseen_ceil: Option<f64>, curated: Option<&CapMask>,
+    ) -> Option<CappedLexicon> {
         if base.has_layer() {
-            let core = Arc::new(CappedCore::build(&base.core_view(), overlay, "", lm, demote, unseen_ceil));
+            let core = Arc::new(CappedCore::build_with_curated(&base.core_view(), overlay, "", lm, demote, unseen_ceil, curated));
             return Self::layered_from_text(base, core, overlay, pack_text, lm, demote);
         }
-        let core = CappedCore::build(&base, overlay, pack_text, lm, demote, unseen_ceil);
+        let core = CappedCore::build_with_curated(&base, overlay, pack_text, lm, demote, unseen_ceil, curated);
         if !core.all_found() {
             return None;
         }
@@ -7820,5 +8144,27 @@ pub(crate) mod tests {
             comps.iter().any(|c| c.word == "長".repeat(11) && !c.exact_trailing),
             "257th prefix trailing long-prefix completion must be found: {found_words:?}"
         );
+    }
+
+    #[test]
+    fn curated_bits_do_not_change_cap_bits_sha256() {
+        let lm = Lm::parse(&tiny()).unwrap();
+        let lex = Arc::new(Lexicon::parse("ㄊㄞˊ-ㄅㄟˇ 台北 -2.0\nㄊㄞˊ 台 -3.0\nㄅㄟˇ 北 -3.0\n").unwrap());
+        let overlay = "ㄊㄞˊ-ㄅㄟˇ\t台北\t-2.5\tslang\n";
+        let colloq = HashSet::new();
+        let mut cap = CapMask::new(&lex);
+        cap.feed_line(&lex, &colloq, "ㄊㄞˊ-ㄅㄟˇ\t台北\t-2.5\tslang", false);
+        let without = CappedCore::build(&lex, overlay, "", &lm, None, None);
+        let with_curated = CappedCore::build_with_curated(&lex, overlay, "", &lm, None, None, Some(&cap));
+        let via_masks = CappedCore::with_word_masks(&lex, &cap, &lm, None);
+        assert_eq!(without.cap_bits_sha256(), with_curated.cap_bits_sha256());
+        assert_eq!(without.cap_bits_sha256(), via_masks.cap_bits_sha256());
+        without.same_as(&with_curated).unwrap();
+        without.same_as(&via_masks).unwrap();
+        // Empty curated_bits on CappedLexicon::new / with_packs_ceil(..., None) is safe and returns false.
+        let plain = CappedLexicon::new(lex.clone(), overlay, &lm, None).unwrap();
+        assert!(!plain.is_curated("台北"));
+        let with_cur = CappedLexicon::with_packs_ceil_curated(lex, overlay, "", &lm, None, None, Some(&cap)).unwrap();
+        assert!(with_cur.is_curated("台北"));
     }
 }

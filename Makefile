@@ -29,7 +29,7 @@ test: test-rust test-python test-swift
 test-rust:
 	cargo test --release --locked
 
-# docs/spec/prediction-index-binary.md §7: the engine tests once more with the lexicon and the prediction index mapped.
+# docs/spec/prediction-index-binary.md §7: the engine tests once more with the lexicon (and its digit table), the prediction index and the model's index mapped.
 test-rust-mapped:
 	sh scripts/test-predidx-mapped.sh
 
@@ -100,7 +100,7 @@ test-python:
 	# The tw-conv guard (docs/spec/models.md §9.10, §9.8), last so the other suites report first.
 	python3 -W ignore -m unittest tools/test_tw_conv_guard.py
 
-# The tests build their lexicon-core.sjlx and predidx-core.sjpi with target/release/shanjie-eval (macos/Tests/ShanjieKitTests/Support.swift): built here, so a fresh
+# The tests build their lexicon-core.sjlx, predidx-core.sjpi and bigram.sjli with target/release/shanjie-eval (macos/Tests/ShanjieKitTests/Support.swift): built here, so a fresh
 # tree has it and a stale one is never used.
 test-swift: rust
 	cargo build --release --locked -p cli --bin shanjie-eval

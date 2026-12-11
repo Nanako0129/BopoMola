@@ -117,8 +117,10 @@ jobs:
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-26' }}
     # A hung FFI child process should not hold the runner for the 6-hour default. As one job the release tests took 23-33 min
     # (2026-11-21) and 40-50 min with the larger re-ranker (會意 SJ-SR-10-31M, 2026-11-22); a shard is about a third of that plus
-    # the build (the measured times: docs/spec/release-and-ci.md §4), so 45 min leaves room above the slowest shard.
-    timeout-minutes: 45
+    # the build (the measured times: docs/spec/release-and-ci.md §4). After PR #372 moved PR `core` to ubuntu-24.04 (without Accelerate),
+    # `core (share)` took 35m13s on a fast runner (PR #376 run 48698398795) but hit the 45-min limit twice on slower ubuntu-24.04 SKUs
+    # (PR #356 attempts 1-2: 45m06s and 45m15s, +25-32% slower across untouched math/share tests). Raised 45 -> 75 on 2026-12-11.
+    timeout-minutes: 75
     # The per-key p95 assertions of the replay tests use 25 ms on this shared runner instead of 16 ms (core/tests/common/key_budget.rs:
     # after #218 the replay measured 16.05 and 16.22 ms here, 3.83 ms on the MacBook Air M1). Only this job sets it; the latency gate keeps 16 ms.
     env:
@@ -287,19 +289,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/fetch-models.sh
 
-      - name: IBus, fcitx5, PyGObject, dbus-run-session and bubblewrap for the E2Es
+      # GTK 4 and libadwaita: the settings program (linux/settings, docs/spec/linux.md §10).
+      - name: IBus, fcitx5, PyGObject, dbus-run-session, bubblewrap, GTK 4 and libadwaita
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends ibus gir1.2-ibus-1.0 python3-gi dbus-bin dbus-daemon \
-            fcitx5 fcitx5-modules libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev cmake g++ make bubblewrap
+            fcitx5 fcitx5-modules libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev cmake g++ make bubblewrap \
+            pkg-config libgtk-4-dev libadwaita-1-dev
           dpkg-query -W fcitx5 libfcitx5core-dev
 
       - name: Tests (debug, bopomola-engine)
         run: cargo test --locked -p bopomola-engine
 
+      - name: Tests (debug, bopomola-settings-file)
+        run: cargo test --locked -p bopomola-settings-file
+
       # docs/spec/linux.md §7.8 (LINUX-C5): the addon's Rust client, its unit tests and its fake-engine socket tests.
       - name: Tests (debug, bopomola-fcitx5-client)
         run: cargo test --locked -p bopomola-fcitx5-client
+
+      # Not a workspace member (its own Cargo.lock): the Mac has no GTK.
+      - name: Build and test the settings program (linux/settings)
+        run: cargo test --locked --manifest-path linux/settings/Cargo.toml
 
       # The E2E runs the binary from target/, owned by the runner and outside the installed path: a development build
       # (--features dev: the supervisor execs /proc/self/exe, BOPOMOLA_DATA is read). The tests above build the production cfg.
@@ -370,6 +381,39 @@ jobs:
         run: |
           cmake -S linux/fcitx5 -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target bopomola_obj
+
+  # docs/spec/linux.md §10 (LINUX-C7 §2.1 item 2): the settings program builds against the oldest supported GTK 4 and
+  # libadwaita (Ubuntu 22.04: GTK 4.6, libadwaita 1.1; Debian 12: libadwaita 1.2.2). Build only: the tests run in
+  # linux-engine, and the containers run as root, where the settings writer refuses by design.
+  linux-settings-old:
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.linux == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "debian:12"]
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    steps:
+      - name: Build tools, GTK 4 and libadwaita
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends ca-certificates curl git build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+          pkg-config --modversion gtk4 libadwaita-1
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: 1.99.1
+
+      - name: Build the settings program (linux/settings)
+        run: cargo build --locked --manifest-path linux/settings/Cargo.toml
 
   # docs/spec/release-and-ci.md §3.2: the core package's test files in debug, on two runners beside `debug` (scripts/ci-shards.tsv says which
   # file runs where; an unlisted file runs in shard 2). On PRs, runs when core=true (scripts/ci-changes.sh).
@@ -1643,9 +1687,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/fetch-models.sh
 
-      # `make rust`: the static library macos/Package.swift links. The evaluation CLI too: the Swift tests' Resources carry lexicon-core.sjlx
-      # and predidx-core.sjpi, which it builds from data/lexicon and, for the second, data/lm/bigram.sjlm (the Fetch step above has checked it against
-      # data/bigram.sjlm.sha256; macos/Tests/ShanjieKitTests/Support.swift, docs/spec/lexicon-binary.md §7, docs/spec/prediction-index-binary.md §5).
+      # `make rust`: the static library macos/Package.swift links. The evaluation CLI too: the Swift tests' Resources carry lexicon-core.sjlx,
+      # predidx-core.sjpi and bigram.sjli, which it builds from data/lexicon and, for the last two, data/lm/bigram.sjlm (the Fetch step above has checked it
+      # against data/bigram.sjlm.sha256; macos/Tests/ShanjieKitTests/Support.swift, docs/spec/lexicon-binary.md §7, docs/spec/prediction-index-binary.md §5,
+      # docs/spec/models.md §2.4).
       - name: Core static library
         run: |
           cargo build --release --locked -p core

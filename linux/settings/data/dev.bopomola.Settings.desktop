@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=BopoMola Settings
+Name[zh_TW]=善解設定
+Comment=Settings of the BopoMola Zhuyin input method
+Comment[zh_TW]=善解輸入法的設定
+Exec=/usr/libexec/bopomola/bopomola-settings
+Icon=preferences-desktop-keyboard
+Terminal=false
+Categories=Settings;
+StartupNotify=true

@@ -14,6 +14,7 @@ pub mod learn;
 pub mod learn_store;
 pub mod lexbin;
 pub mod lm;
+pub mod lmidx;
 pub mod mixed;
 mod mmap;
 pub mod pattern;
@@ -159,6 +160,9 @@ struct CoreParts {
     overlay_extra: Box<[Box<str>]>,
     /// Length of the string pool after the base rows (the rows before the overlay): an entry whose string starts below it is a base row.
     base_pool: u32,
+    /// The digit table's eight sections (`digits::DigitTable::sections`), all empty for none: what `lexbin build` adds from `digits.tsv`. The
+    /// lexicon's own text gives none (the engine reads `digits.tsv` itself on the text route).
+    digits: [Vec<u8>; digits::NSEC],
 }
 
 /// The bytes a core reads its large tables from: one `SJLX0001` image (docs/spec/lexicon-binary.md), built in memory from the text
@@ -196,6 +200,9 @@ struct Core {
     overlay_bits: Tab,
     overlay_extra: Box<[Box<str>]>,
     base_pool: u32,
+    /// Where the digit table's eight sections sit in the image (docs/spec/lexicon-binary.md §4.4); all empty for an image without a table.
+    /// `digits::DigitTable::of_core` reads them in place.
+    digits: digits::Secs,
     /// The image's header fields that are not tables (docs/spec/lexicon-binary.md §2).
     meta: lexbin::Meta,
 }
@@ -348,6 +355,8 @@ struct Layer {
     by_word: Vec<u32>,
     /// One bit per word of `by_word` (the layer's own table): `is_overlay_only` of the word (the colloquial term's k).
     overlay_bits: Vec<u64>,
+    /// One bit per word of `by_word` (the layer's own table): `f & ROW_PACK != 0` (pack rows, excluding `--extra-overlay`).
+    pack_bits: Vec<u64>,
     /// The words of the layer's rows that the core has too (rare: the pack builders keep their words out of every always-on layer), each
     /// with its `flags`.
     hit: HashMap<String, u8>,
@@ -931,7 +940,7 @@ impl Builder {
             ents.push(*ent);
         }
         drop(rows);
-        let mut core = CoreParts { max_len, syl_ids, syl_names, key_pool: fkeys, readings, ents, words, by_word, manual, variants: Vec::new(), colloq, colloq_syls, main_ents, overlay_bits, overlay_extra: overlay_extra.into_boxed_slice(), base_pool };
+        let mut core = CoreParts { max_len, syl_ids, syl_names, key_pool: fkeys, readings, ents, words, by_word, manual, variants: Vec::new(), colloq, colloq_syls, main_ents, overlay_bits, overlay_extra: overlay_extra.into_boxed_slice(), base_pool, digits: Default::default() };
         core.variants = variants.map_or(&[][..], |v| &v.rows[..]).iter().filter_map(|(_, v)| Some((core.find(&core.ids(&v.reading))?, v.clone()))).collect();
         Ok(Lexicon::over(Arc::new(Core::from_parts(core)?)))
     }
@@ -1143,7 +1152,7 @@ impl Lexicon {
             return Ok(self.core_view());
         }
         let (n, cw) = (core.n_ents(), core.pool_len() as u32);
-        let mut l = Layer { syl_ids: HashMap::new(), syl_names: Vec::new(), key_pool: Vec::new(), readings: Vec::new(), over: Vec::new(), over_bits: vec![0; core.n_readings().div_ceil(64)], ents: Vec::new(), src: Vec::new(), words: String::new(), by_word: Vec::new(), overlay_bits: Vec::new(), hit: HashMap::new(), flags: Vec::new(), single: false, over_words: vec![0; core.n_words().div_ceil(64)], filter: vec![0; FILTER_BITS / 64] };
+        let mut l = Layer { syl_ids: HashMap::new(), syl_names: Vec::new(), key_pool: Vec::new(), readings: Vec::new(), over: Vec::new(), over_bits: vec![0; core.n_readings().div_ceil(64)], ents: Vec::new(), src: Vec::new(), words: String::new(), by_word: Vec::new(), overlay_bits: Vec::new(), pack_bits: Vec::new(), hit: HashMap::new(), flags: Vec::new(), single: false, over_words: vec![0; core.n_words().div_ceil(64)], filter: vec![0; FILTER_BITS / 64] };
         // The rows, in file order: (key offset, key length) into `keys`, and the entry (its string in the layer's pool).
         let (mut rows, mut keys): (Vec<(u32, u32, Ent)>, Vec<u32>) = (Vec::new(), Vec::new());
         let (mut bad_row, mut manual, mut new_names) = (None, core.manual.clone(), Vec::new());
@@ -1368,14 +1377,19 @@ impl Lexicon {
         // `is_overlay_only` of each word of the table (the colloquial term's k): a word with a pack row counts unless the core has a base row of it;
         // any other word (a copy of a core winner, or a word of `--extra-overlay` rows alone) is as the core has it.
         let mut obits = vec![0u64; winners.len() / 64 + 1];
+        let mut pbits = vec![0u64; winners.len() / 64 + 1];
         for (j, &p) in winners.iter().enumerate() {
             let w = at(p);
             let f = if p as usize >= n && l.src[p as usize - n] == u32::MAX { l.flags[p as usize - n] } else { l.hit.get(w).copied().unwrap_or(0) };
+            if f & ROW_PACK != 0 {
+                pbits[j / 64] |= 1 << (j % 64);
+            }
             if if f & ROW_PACK != 0 { !core.in_base(w) } else { core.is_overlay_only(w) } {
                 obits[j / 64] |= 1 << (j % 64);
             }
         }
         l.overlay_bits = obits;
+        l.pack_bits = pbits;
         l.by_word = winners;
         l.words = lwords;
         l.words.shrink_to_fit();
@@ -1480,6 +1494,12 @@ impl Lexicon {
     /// Where this lexicon's core came from: `mmap` (a mapped `lexicon-core.sjlx`) or `text` (built from the text files).
     pub fn core_source(&self) -> &'static str {
         if self.core.is_mapped() { "mmap" } else { "text" }
+    }
+    /// The digit table of a core mapped from a `lexicon-core.sjlx` (docs/spec/lexicon-binary.md §5): `Some(table)` read in place from the file
+    /// (`Some(None)`: the file holds no table, so the digit feature is off), `None` for a core built from the text (the caller reads
+    /// `digits.tsv` itself).
+    pub(crate) fn core_digit_table(&self) -> Option<Option<digits::DigitTable>> {
+        self.core.is_mapped().then(|| digits::DigitTable::of_core(self.core.clone()))
     }
     /// The content hash in the header of the `lexicon-core.sjlx` this lexicon's core is mapped from; `None` for a core built from the text
     /// (its in-memory image has no hash). What `predidx-core.sjpi` is bound to.
@@ -1681,6 +1701,17 @@ impl Lexicon {
             (Ok(i), _) => Some(c.by_word_at(i) as usize),
             (Err(_), l) => l.as_ref().and_then(mine),
         }
+    }
+    pub(crate) fn core_find_wix(&self, w: &str) -> Option<u32> {
+        self.core.word_index(w).ok().map(|i| i as u32)
+    }
+    /// Whether `word` has a pack row (`ROW_PACK`) in this lexicon's layer (excludes `--extra-overlay`).
+    pub fn is_pack_word(&self, word: &str) -> bool {
+        let Some(l) = &self.layer else { return false };
+        l.by_word
+            .binary_search_by(|&p| self.word(p as usize).cmp(word))
+            .ok()
+            .is_some_and(|j| bit(&l.pack_bits, j))
     }
     /// Read-only accessors of the prediction index (`predict::Index`), which shares this lexicon's words and readings.
     /// The `by_word` index of `w`, one numbering over both parts: the core's words first (their rank among the distinct words by bytes), then the

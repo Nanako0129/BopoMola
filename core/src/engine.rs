@@ -174,6 +174,8 @@ struct Stretch {
     order: Vec<usize>,
     /// `tinylm::manual_mask` of the paths with `paths[0]` as the base (docs/spec/decoder.md §7), made once when the job is made.
     masked: Vec<bool>,
+    /// Precomputed `broken_curated_counts` in decoder order (zero at `view[0]`).
+    broken_curated: Vec<u16>,
     /// Their SINIT weights `b_i = w / (w + 1)` (docs/spec/learning.md §7.4): the record weight of the sentence-start single character the candidate starts with, else 0,
     /// of the records of `layer`. All 0 for almost every stretch.
     b: Vec<f64>,
@@ -253,6 +255,7 @@ impl RerankJob {
                 let ng: Vec<f64> = if s.order.is_empty() { s.ng.clone() } else { view.iter().map(|&i| s.ng[i] + s.bonus[i]).collect() };
                 let b: Vec<f64> = view.iter().map(|&i| s.b.get(i).copied().unwrap_or(0.0)).collect();
                 let masked: Vec<bool> = view.iter().map(|&i| s.masked.get(i).copied().unwrap_or(false)).collect();
+                let broken: Vec<u16> = view.iter().map(|&i| s.broken_curated.get(i).copied().unwrap_or(0)).collect();
                 let cands: Vec<&str> = view.iter().map(|&i| surfaces[i].as_str()).collect();
                 // The key of a boundary-format model depends on the longest candidate the rerank scores (docs/spec/semantic-rerank.md §5.2).
                 let key = self.model.key_for_len(&before, cands.iter().take(TOPK).map(|c| c.chars().count()).max().unwrap_or(0));
@@ -261,9 +264,9 @@ impl RerankJob {
                 let picked = match &self.colloquial {
                     Some(co) => {
                         let words: Vec<Vec<&str>> = view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
-                        self.model.rerank_colloquial(&ng, &cands, &words, &key, co, self.level, &masked, &learn)
+                        self.model.rerank_colloquial_with_broken(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken)
                     }
-                    None => self.model.rerank(&ng, &cands, &key, self.params, &masked, &learn),
+                    None => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
                 };
                 // (`paths` index, position in the view, the LLs); an error keeps the decoder's first and is no choice of the model.
                 let (pick, at, ll) = match picked {
@@ -1366,6 +1369,8 @@ pub struct Engine {
     data_dir: Option<PathBuf>,
     /// Why the last `load_lm` refused the data folder's `predidx-core.sjpi` (`None`: it did not).
     predidx_error: Option<crate::predidx::PredidxError>,
+    /// Why the last `load_lm` refused the model's index file (`None`: it did not).
+    lmidx_error: Option<crate::lmidx::LmIdxError>,
     lm: Option<LmState>,
     profile: Profile,
     /// Whether the table applies (default on; `set_demote`).
@@ -1995,6 +2000,15 @@ pub fn set_predidx_bin(path: Option<PathBuf>) {
     *PREDIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()) = path;
 }
 
+/// Evaluation only (`shanjie-eval --pred-row-dump --lmidx-bin`, `shanjie-replay --lmidx-bin`): the model index file (`.sjli`,
+/// docs/spec/models.md §2.4) every `load_lm` of this process maps instead of looking beside the model. `None`: the model's folder decides again.
+static LMIDX_BIN: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Evaluation only: sets the file of `LMIDX_BIN` (call it before `load_lm`), like `set_predidx_bin`.
+pub fn set_lmidx_bin(path: Option<PathBuf>) {
+    *LMIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
 /// The capped core of the always-on lexicon `core` (a lexicon without a layer) for the model `lm`, as `load_lm` gets it, the demote table
 /// `demote` resolved against it. With a `predidx-core.sjpi` in the data directory (or the `set_predidx_bin` file) the file is mapped and
 /// checked in full (`predidx::open`) and the capped core is the file's: its capped entries read in place, its part of the prediction index
@@ -2010,7 +2024,22 @@ pub fn load_capped_core(core: &Lexicon, data_dir: &Path, lm: &Lm, demote: Option
     if forced.is_none() && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return capped_core_streamed(core, data_dir, lm, demote).map_err(|_| None);
     }
-    crate::predidx::open(&path, Arc::new(core.core_view()), lm, demote).map_err(Some)
+    let mut mapped = crate::predidx::open(&path, Arc::new(core.core_view()), lm, demote).map_err(Some)?;
+    let cap = stream_curated_word_bits(&core.core_view(), data_dir, true).map_err(|_| None)?;
+    mapped.set_curated(&cap);
+    Ok(mapped)
+}
+
+/// The digit table of the lexicon `lex` in `data_dir`, as `Engine::new` gets it (docs/spec/english-mixed.md §7.8). With the always-on lexicon
+/// mapped from a `lexicon-core.sjlx` the table is the file's, read in place (docs/spec/lexicon-binary.md §5): `digits.tsv` is not read, and a
+/// file built without a table (no `digits.tsv`, or one that does not parse) gives none. Otherwise `digits.tsv` of `data_dir`: a missing or
+/// malformed table is no table and says nothing. Public for the engine tests, which give the engine's table to engines made without `Engine::new`.
+#[doc(hidden)]
+pub fn load_digit_table(lex: &Lexicon, data_dir: &Path) -> Option<Arc<DigitTable>> {
+    match lex.core_digit_table() {
+        Some(mapped) => mapped.map(Arc::new),
+        None => std::fs::read_to_string(data_dir.join(crate::lexbin::DIGITS_FILE)).ok().and_then(|t| DigitTable::parse(&t)).map(Arc::new),
+    }
 }
 
 /// The always-on lexicon of `data_dir` (see `load_lexicon_core_text`): mapped from `LEXICON_BIN_FILE` when the data directory has one (or from
@@ -2134,10 +2163,50 @@ pub fn capping_overlay_detailed(data_dir: &Path, layer_rows: &str) -> Result<Str
 pub(crate) fn stream_capping_word_bits(lex: &Lexicon, data_dir: &Path) -> Result<crate::lm::CapMask, EngineError> {
     let colloq: HashSet<&str> = lex.colloq_ranges().flatten().map(|p| lex.word(p)).collect();
     let mut cap = crate::lm::CapMask::new(lex);
-    for file in ["overlay-add.tsv", NAMES_FILE] {
-        stream_lines(data_dir.join(file), |line| cap.feed_line(lex, &colloq, line)).map_err(|_| EngineError::LoadFailed)?;
+    for (file, curated_all) in [("overlay-add.tsv", false), (NAMES_FILE, true)] {
+        stream_lines(data_dir.join(file), |line| cap.feed_line(lex, &colloq, line, curated_all)).map_err(|_| EngineError::LoadFailed)?;
     }
     Ok(cap)
+}
+
+/// Curated-only streaming over `overlay-add.tsv` (`slang`) and optionally `names-add.tsv` (`names`), for mapped `load_capped_core` and `load_curated_mask`.
+fn stream_curated_word_bits(core: &Lexicon, data_dir: &Path, names: bool) -> Result<crate::lm::CapMask, LoadError> {
+    let mut cap = crate::lm::CapMask::new(core);
+    let mut colloq: Option<HashSet<String>> = None;
+    let files: &[(&str, bool)] = if names { &[("overlay-add.tsv", false), (NAMES_FILE, true)] } else { &[("overlay-add.tsv", false)] };
+    for &(file, curated_all) in files {
+        stream_lines(data_dir.join(file), |line| cap.feed_curated_line(core, &mut colloq, line, curated_all))?;
+    }
+    Ok(cap)
+}
+
+/// Public CLI helper: build the curated anti-split word mask from `data_dir` (`overlay-add.tsv` `slang` rows and, when `names`, `names-add.tsv`).
+pub fn load_curated_mask(lex: &Lexicon, data_dir: &Path, names: bool) -> Result<crate::lm::CapMask, LoadError> {
+    if lex.has_layer() {
+        stream_curated_word_bits(&lex.core_view(), data_dir, names)
+    } else {
+        stream_curated_word_bits(lex, data_dir, names)
+    }
+}
+
+/// Precomputes `broken_curated_counts` in the rerank's `view` order (`order` when non-empty, else decoder order)
+/// and scatters the counts back into decoder order so `broken_curated[view[0]] == 0`.
+pub(super) fn stretch_broken_curated<W: AsRef<str>, P: AsRef<[W]>>(paths: &[P], order: &[usize], capped: &CappedLexicon) -> Vec<u16> {
+    if paths.len() < 2 {
+        return vec![0; paths.len()];
+    }
+    if order.is_empty() {
+        return crate::tinylm::broken_curated_counts(paths, |w| capped.is_curated(w));
+    }
+    let view_paths: Vec<&[W]> = order.iter().filter_map(|&i| paths.get(i).map(AsRef::as_ref)).collect();
+    let counts = crate::tinylm::broken_curated_counts(&view_paths, |w| capped.is_curated(w));
+    let mut out = vec![0u16; paths.len()];
+    for (&idx, &c) in order.iter().zip(&counts) {
+        if idx < out.len() {
+            out[idx] = c;
+        }
+    }
+    out
 }
 
 /// The capped core of `core` (a lexicon without a layer) as `Engine::install_lm` builds it without a `predidx-core.sjpi`
@@ -2346,9 +2415,10 @@ impl Engine {
         // Optional (docs/spec/keys-and-composition.md §4.1.2): a missing, oversized or unusable file leaves the symbol menu of key scheme 2 empty and says nothing.
         e.sym_menu = SymbolMenu::load(&data_dir.join("chewing-symbols.dat")).map(Arc::new);
         // Optional (docs/spec/english-mixed.md §7.2, §7.8): a missing or malformed table leaves the digit feature off and says nothing.
+        // With the always-on lexicon mapped the table is the lexicon file's (`load_digit_table`).
         e.digit_table = match shared {
             Some(s) => s.digit_table.clone(),
-            None => std::fs::read_to_string(data_dir.join("digits.tsv")).ok().and_then(|t| DigitTable::parse(&t)).map(Arc::new),
+            None => load_digit_table(&e.lex, data_dir),
         };
         // Optional (docs/spec/english-mixed.md §16.5): a missing or malformed table leaves the comparison off and says nothing.
         e.auto_table = match shared {
@@ -2394,10 +2464,30 @@ impl Engine {
         self.lm.as_ref().map_or("text", |st| st.capped.core().source())
     }
 
+    /// Where this engine's digit table came from (docs/spec/lexicon-binary.md §5): `mmap` (read in place from a mapped `lexicon-core.sjlx`),
+    /// `text` (built from `digits.tsv`, also a table a test or a tool set) or `none` (no table: the digit feature is off). The evaluation
+    /// CLI, the replay and `pack_switch_bench` print it as `digits: source=…`; the C ABI does not carry it.
+    pub fn digits_source(&self) -> &'static str {
+        self.digit_table.as_ref().map_or("none", |t| t.source())
+    }
+
     /// Why the last `load_lm` (or the build from shared parts) refused `predidx-core.sjpi`; `None` when it did not fail for that. `load_lm`
     /// itself answers `LoadFailed` as for every other file; this is for the tools' messages.
     pub fn predidx_error(&self) -> Option<crate::predidx::PredidxError> {
         self.predidx_error
+    }
+
+    /// Where the word offsets and back-off weights of this engine's n-gram model are (docs/spec/models.md §2.4): `mmap` (read in place from
+    /// the model's mapped `.sjli`) or `text` (built on the heap by `load_lm`; also before any `load_lm`). An engine built from shared parts
+    /// reports its source's. The evaluation CLI's `--pred-row-dump`, the replay and `pack_switch_bench` print it as `lmidx: source=…`; the
+    /// C ABI does not carry it.
+    pub fn lmidx_source(&self) -> &'static str {
+        self.lm.as_ref().map_or("text", |st| st.lm.index_source())
+    }
+
+    /// Why the last `load_lm` refused the model's index file (`.sjli`); `None` when it did not fail for that. For the tools' messages, like `predidx_error`.
+    pub fn lmidx_error(&self) -> Option<crate::lmidx::LmIdxError> {
+        self.lmidx_error
     }
 
     /// The parts of this engine a new engine can reuse (docs/spec/c-abi.md §5.4): only `Arc`s are copied, nothing is read. `None` without a data
@@ -2455,6 +2545,7 @@ impl Engine {
             lex,
             data_dir: None,
             predidx_error: None,
+            lmidx_error: None,
             lm: None,
             profile: Profile::Chat,
             demote: true,
@@ -3405,7 +3496,19 @@ impl Engine {
         // The model is read first, then `install_lm` reads the small files; every failure is the same `LoadFailed` and the state is set at the end only.
         #[cfg(feature = "phase-timing")]
         crate::phase::lap_reset();
-        let lm = Lm::load_for_profile(path, self.profile).map_err(|_| EngineError::LoadFailed)?;
+        // The engine's main model is the one load that reads the model's index file (docs/spec/models.md §2.4): `<model>.sjli` beside it when
+        // there is one (or the `set_lmidx_bin` file), every element checked against the model; the word offsets and the back-off weights
+        // are then read in place. A file that fails a check fails the load (`lmidx_error` names it), never the heap tables instead.
+        // Only the current profile's trigram table is mapped now; the other one waits for `set_profile` (TRIGRAM-SLIM-2A).
+        self.lmidx_error = None;
+        let forced = LMIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let idx = forced.as_deref().map_or(crate::lm::LmIdxFrom::Beside, crate::lm::LmIdxFrom::File);
+        let lm = Lm::load_indexed_for_profile(path, idx, self.profile).map_err(|e| {
+            if let crate::lm::LmError::Index(kind) = e {
+                self.lmidx_error = Some(kind);
+            }
+            EngineError::LoadFailed
+        })?;
         crate::lap!("lm_load");
         let r = self.install_lm(Arc::new(lm), None);
         crate::lap!("install_rest");
@@ -5047,23 +5150,26 @@ impl Engine {
         let masked: &[bool] = &[];
         let learn = Learning::default();
         let colloquial = self.colloquial.as_deref().filter(|_| colloquial::applies(self.profile, model));
+        let lex = self.lm.as_ref().map_or(&self.lex, |st| st.capped.base());
+        let owned: Vec<Vec<String>> = texts
+            .iter()
+            .map(|&c| {
+                lex.segment_words(c)
+                    .map(|ws| ws.into_iter().map(|(w, _)| w).collect())
+                    .unwrap_or_else(|| vec![c.to_string()])
+            })
+            .collect();
+        let words: Vec<Vec<&str>> = owned.iter().map(|ws| ws.iter().map(String::as_str).collect()).collect();
+        let broken = self
+            .lm
+            .as_ref()
+            .map(|st| crate::tinylm::broken_curated_counts(&words, |w| st.capped.is_curated(w)))
+            .unwrap_or_default();
         let picked = match colloquial {
-            Some(co) => {
-                let lex = self.lm.as_ref().map_or(&self.lex, |st| st.capped.base());
-                let owned: Vec<Vec<String>> = texts
-                    .iter()
-                    .map(|&c| {
-                        lex.segment_words(c)
-                            .map(|ws| ws.into_iter().map(|(w, _)| w).collect())
-                            .unwrap_or_else(|| vec![c.to_string()])
-                    })
-                    .collect();
-                let words: Vec<Vec<&str>> = owned.iter().map(|ws| ws.iter().map(String::as_str).collect()).collect();
-                model.rerank_colloquial(&ng, &texts, &words, &key, co, self.rerank_level, masked, &learn)
-            }
+            Some(co) => model.rerank_colloquial_with_broken(&ng, &texts, &words, &key, co, self.rerank_level, masked, &learn, &broken),
             None => {
                 let params = model.params(self.profile, self.rerank_level);
-                model.rerank(&ng, &texts, &key, params, masked, &learn)
+                model.rerank_with_broken(&ng, &texts, &key, params, masked, &learn, &broken)
             }
         };
         let pick = match picked {
@@ -6249,6 +6355,8 @@ impl Engine {
                     let ng: Vec<f64> = top.iter().map(|(score, _)| *score).collect();
                     let used = || self.lex.path_readings_with_fuzzy(&self.syls[start..stop], best[0].1.iter().map(|w| (w.0, w.3)), &t3[start..stop], fuzzy);
                     let (masked, bonus, order) = pool_lists(&cands, &ng, used, &manual, pool_recur.then_some(&self.recur), taken.map(|t| t.0));
+                    let word_paths: Vec<Vec<&str>> = top.iter().map(|(_, ws)| ws.iter().map(|w| w.0).collect()).collect();
+                    let broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
                     stretches.push(Stretch {
                         at: path.len(),
                         paths: top.iter().map(|(_, ws)| ws.iter().map(|&(w, lp, delta, l, _, sinit, mixed)| (w.to_string(), lp, delta, l, sinit.is_some(), mixed)).collect()).collect(),
@@ -6256,6 +6364,7 @@ impl Engine {
                         bonus,
                         order,
                         masked,
+                        broken_curated,
                         b: top.iter().map(|(_, ws)| sinit_b(ws, &sinit_chars)).collect(),
                         layer: sinit_layer,
                         gap: gap_text,
@@ -7439,6 +7548,8 @@ impl Engine {
                                 let params = model.params(self.profile, self.rerank_level);
                                 let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, model));
                                 let b = top_toneless.iter().map(|(_, ws)| sinit_b_toneless(ws, &sinit_chars)).collect();
+                                let word_paths: Vec<Vec<&str>> = top_toneless.iter().map(|(_, ws)| ws.iter().map(|((w, ..), _)| *w).collect()).collect();
+                                let broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
                                 let stretches = vec![Stretch {
                                     at: 0,
                                     paths,
@@ -7446,6 +7557,7 @@ impl Engine {
                                     bonus,
                                     order,
                                     masked,
+                                    broken_curated,
                                     b,
                                     layer: sinit_layer,
                                     gap: String::new(),
@@ -10151,6 +10263,7 @@ mod pool_recur_tests {
             bonus,
             order,
             masked,
+            broken_curated: Vec::new(),
             b: b.to_vec(),
             layer,
             gap: String::new(),
@@ -10336,8 +10449,9 @@ mod pool_recur_tests {
                 (generation, model, params, colloquial, level, eps_sinit, left, stretches);
         }
         fn stretch_fields(s: Stretch) {
-            let Stretch { at, paths, ng, bonus, order, masked, b, layer, gap } = s;
-            let _: (usize, Vec<Vec<JobWord>>, Vec<f64>, Vec<f64>, Vec<usize>, Vec<bool>, Vec<f64>, SinitLayer, String) = (at, paths, ng, bonus, order, masked, b, layer, gap);
+            let Stretch { at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap } = s;
+            let _: (usize, Vec<Vec<JobWord>>, Vec<f64>, Vec<f64>, Vec<usize>, Vec<bool>, Vec<u16>, Vec<f64>, SinitLayer, String) =
+                (at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap);
         }
         let _ = (job_fields, stretch_fields);
     }
@@ -10360,6 +10474,89 @@ mod pool_recur_tests {
         assert_eq!(j.pool_order(), [vec![1, 0]]);
         assert_eq!(j.stretches[0].masked, [false, false], "D is not masked");
         assert_eq!(j.run().picks(), [0], "D is chosen");
+    }
+
+    /// When `pool_order` reorders the pool so `view[0]` (paths[1]) becomes the rerank anchor, `stretch_broken_curated`
+    /// computes `broken_curated_counts` using `view[0]`'s word segmentation as the anchor (`broken_curated[view[0]] == 0`)
+    /// and penalizes `paths[0]` if `paths[0]` splits a curated span present in `view[0]`.
+    #[test]
+    fn broken_curated_uses_reordered_view0_as_anchor() {
+        let mut lm_bytes = b"SJLM0001".to_vec();
+        lm_bytes.extend(4u32.to_le_bytes());
+        lm_bytes.extend(10u64.to_le_bytes());
+        lm_bytes.extend(4u64.to_le_bytes());
+        lm_bytes.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            lm_bytes.extend((w.len() as u16).to_le_bytes());
+            lm_bytes.extend(w.as_bytes());
+        }
+        for u in [0u64, 0, 6, 4] {
+            lm_bytes.extend(u.to_le_bytes());
+        }
+        lm_bytes.extend(2u32.to_le_bytes());
+        for c in [0u32, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        for t in [5u64, 4] {
+            lm_bytes.extend(t.to_le_bytes());
+        }
+        for o in [0u32, 2, 3] {
+            lm_bytes.extend(o.to_le_bytes());
+        }
+        lm_bytes.extend(3u32.to_le_bytes());
+        for n in [2u32, 3, 1] {
+            lm_bytes.extend(n.to_le_bytes());
+        }
+        for c in [3u32, 2, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        let lm = Lm::parse(&lm_bytes).unwrap();
+        let lex = Arc::new(
+            Lexicon::parse("ㄋㄧˇ 你 -2.0\nㄏㄠˇ 好 -2.0\nㄋㄧˇ-ㄏㄠˇ 你好 -2.0\nㄨㄛˇ 我 -2.0\nㄨㄛˇ-ㄏㄠˇ 我好 -2.0\n").unwrap(),
+        );
+        let mut cap = crate::lm::CapMask::new(&lex);
+        let colloq = HashSet::new();
+        cap.feed_line(&lex, &colloq, "ㄋㄧˇ-ㄏㄠˇ\t你好\t-2.0\tslang", false);
+        cap.feed_line(&lex, &colloq, "ㄨㄛˇ-ㄏㄠˇ\t我好\t-2.0\tslang", false);
+        let core = Arc::new(crate::lm::CappedCore::with_word_masks(&lex, &cap, &lm, None));
+        let capped = CappedLexicon::layered(lex, core, &lm, None).unwrap();
+
+        let l = ll(&["你好", "我好"]);
+        assert!((l[0] - l[1]).abs() > 0.05, "premise: toy model clearly distinguishes 你好 and 我好 {l:?}");
+        // Pick `split_surf` (higher LL, paths[0], segmented as 2 single chars) and `cur_word` (lower LL, paths[1], curated 2-char word).
+        let (split_words, split_surf, cur_words, cur_surf) = if l[0] > l[1] {
+            (["你", "好"], "你好", "我好", "我好")
+        } else {
+            (["我", "好"], "我好", "你好", "你好")
+        };
+        let (ll_split, ll_cur) = (l[0].max(l[1]), l[0].min(l[1]));
+        let ng = [-1.0, -2.0];
+        let g = grams(cur_surf);
+        let (_, bonus, order) = pool_lists(&[split_surf, cur_surf], &ng, Vec::new, &none(), Some(&g), None);
+        assert_eq!(order, vec![1, 0], "premise: {cur_surf} (paths[1]) leads after pool_order");
+
+        let word_paths = vec![split_words.to_vec(), vec![cur_words]];
+        let bc = stretch_broken_curated(&word_paths, &order, &capped);
+        assert_eq!(bc, vec![1, 0], "decoder-order broken_curated: view[0]=paths[1] has 0, paths[0] splits {cur_words} so 1");
+
+        // Choose alpha so split_surf beats cur_surf by ~1.0 without GAMMA_SPLIT (gain 2.0 > ng' gap 1.0),
+        // but loses by ~2.0 once GAMMA_SPLIT = 3.0 is subtracted (2.0 - 1.0 - 3.0 = -2.0 < 0).
+        let alpha = 2.0 / (ll_split - ll_cur);
+        let mut s_no_pen = stretch(&[split_surf, cur_surf], &ng, &[0.0, 0.0], SinitLayer::Coarse, &[], &none(), Some(&g));
+        s_no_pen.paths = vec![
+            split_words.iter().map(|&w| (w.into(), 0.0, 0.0, 1, false, false)).collect(),
+            vec![(cur_words.into(), 0.0, 0.0, 2, false, false)],
+        ];
+        assert_eq!(s_no_pen.bonus, bonus);
+        assert_eq!(job(s_no_pen, (alpha, f64::INFINITY, 0.0)).run().picks(), [0], "premise: without penalty, paths[0] overturns view[0]");
+
+        let mut s_with_pen = stretch(&[split_surf, cur_surf], &ng, &[0.0, 0.0], SinitLayer::Coarse, &[], &none(), Some(&g));
+        s_with_pen.paths = vec![
+            split_words.iter().map(|&w| (w.into(), 0.0, 0.0, 1, false, false)).collect(),
+            vec![(cur_words.into(), 0.0, 0.0, 2, false, false)],
+        ];
+        s_with_pen.broken_curated = bc;
+        assert_eq!(job(s_with_pen, (alpha, f64::INFINITY, 0.0)).run().picks(), [1], "with broken_curated, view[0] (paths[1]) is protected");
     }
 }
 
@@ -10461,6 +10658,59 @@ mod core_size {
         println!("capped-core-size: CapMask.extra {extra} B {:.2} MiB heap (load time only; {} words)", mib(extra), cap.extra.len());
         println!("capped-core-size: counts ents {n} scores not finite {not_finite} (lexicon {}, capped {})", e.lexicon_source(), e.capped_source());
         assert_eq!(not_finite, 0, "a capped score that is NaN or infinite");
+    }
+
+    /// Step 0 of mapping the digit table and the model's two built tables (MAP-3 §1): after 20 typed sentences on the engine of
+    /// `pack_switch_bench memory` (mask 29, the models, the rerank on), the bytes of `voff` and `ctx_back` of the main model and of the
+    /// colloquial table's, of every section of the digit table and of the English-or-Zhuyin table, and of the English follower table when the
+    /// data has one; and how many back-off weights are NaN or infinite (none: the mapped file compares them by their bits).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "loads the models")]
+    fn the_digit_table_and_model_index_fields_of_the_shipped_data() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let (dir, packs, lm) = (root.join("data/lexicon"), root.join("data/packs"), root.join("data/lm"));
+        let mut e = Engine::new_with_packs(&dir, Layout::Standard, Some((&packs, 29))).unwrap();
+        e.load_lm(&lm.join("bigram.sjlm")).unwrap();
+        e.load_tinylm(&lm.join("tinylm.sjtl")).unwrap();
+        e.load_colloquial(&lm.join("colloquial.sjlm")).unwrap();
+        e.set_rerank(true).unwrap();
+        type_20_sentences(&mut e, &root);
+        let mib = |b: usize| b as f64 / (1 << 20) as f64;
+        let mut not_finite = 0;
+        let mut both = 0;
+        let models = [("bigram.sjlm", &*e.lm.as_ref().unwrap().lm), ("colloquial.sjlm", e.colloquial.as_ref().unwrap().table().lm())];
+        for (file, m) in models {
+            let (rows, bad) = m.index_bytes();
+            for (name, b) in rows {
+                println!("map3-size: {file} {name} {b} B {:.2} MiB heap", mib(b));
+            }
+            let sum = rows.iter().map(|r| r.1).sum::<usize>();
+            println!("map3-size: {file} voff+ctx_back {sum} B {:.2} MiB on the heap (index source {}); ctx_back not finite {bad}", mib(sum), m.index_source());
+            not_finite += bad;
+            if file == "bigram.sjlm" {
+                both += sum;
+            }
+        }
+        let table = |name: &str, rows: Option<(&'static str, Vec<(&'static str, usize, usize)>)>| {
+            let Some((kind, rows)) = rows else {
+                println!("map3-size: {name} not loaded");
+                return 0;
+            };
+            for (sec, b, n) in &rows {
+                println!("map3-size: {name} {sec} {b} B {:.2} MiB {kind} ({n} elements)", mib(*b));
+            }
+            let sum = rows.iter().map(|r| r.1).sum::<usize>();
+            println!("map3-size: {name} all sections {sum} B {:.2} MiB ({kind})", mib(sum));
+            sum
+        };
+        let digits = table("digits.tsv", e.digit_table.as_ref().map(|t| (if t.source() == "mmap" { "mmap" } else { "heap" }, t.field_bytes())));
+        table("english.tsv", e.auto_table.as_ref().map(|t| ("heap", t.field_bytes())));
+        match e.en_table.as_ref().map(|t| t.heap_bytes()) {
+            Some((b, words, rows)) => println!("map3-size: english-next.tsv (estimate) {b} B {:.2} MiB heap ({words} English words, {rows} rows)", mib(b)),
+            None => println!("map3-size: english-next.tsv not loaded (no such file in the data folder: {})", !dir.join("english-next.tsv").exists()),
+        }
+        println!("map3-size: digit table + the main model's voff and ctx_back {} B {:.2} MiB (lexicon {}, capped {})", digits + both, mib(digits + both), e.lexicon_source(), e.capped_source());
+        assert_eq!(not_finite, 0, "a back-off weight that is NaN or infinite");
     }
 
     /// Step 0 of the predidx contract: the bytes of every field of the core's part of the prediction index on the shipped data, the `words`
