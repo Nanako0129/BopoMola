@@ -553,6 +553,25 @@ fn decode_beam_toneless_keeps_highest_scoring_fuzzy_reading() {
 }
 
 #[test]
+fn fuzzy_ties_follow_lexicon_load_order_not_reading_bucket_order() {
+    // 乙 (reading ㄓㄨㄥˇ) is loaded before 甲 (ㄓㄨㄥ) at the same score: it must list first, though the
+    // ㄓㄨㄥ bucket is walked before ㄓㄨㄥˇ. 中 scores lower, so it comes after both.
+    let lex_text = "\
+ㄗㄨㄥ 宗 -10.0
+ㄓㄨㄥ 中 -10.0
+ㄓㄨㄥˇ 乙 -1.0
+ㄓㄨㄥ 甲 -1.0
+";
+    let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+    e.set_fuzzy(1 << 1).unwrap();
+    let out = typ(&mut e, "zs");
+    let at = |w: &str| out.candidates.iter().position(|c| c == w).unwrap_or_else(|| panic!("{w} missing: {:?}", out.candidates));
+    assert!(at("乙") < at("甲"), "{:?}", out.candidates);
+    assert!(at("甲") < at("中"), "{:?}", out.candidates);
+}
+
+#[test]
 fn in_place_setter_preserves_open_flypy_selection_and_candidate_list() {
     let mut e = flypy();
     let o0 = typ(&mut e, "nihk");
@@ -2063,6 +2082,9 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
         ("ba", "[\"ㄈㄣ\",\"ㄈㄥ\"]"),
         ("bf", "[\"ㄈㄣ\",\"ㄓㄨㄥ\"]"),
         ("na", "[\"ㄋㄧ\",\"ㄋㄚ\"]"),
+        // `bz` -> ㄔㄨㄥ: the lexicon has that body only inside a two-syllable word, so a lone `bz` only matches
+        // through the ㄔ/ㄘ fuzzy pair (`ㄘㄨㄥ 蔥`).
+        ("bz", "[\"ㄔㄨㄥ\"]"),
     ];
     for (i, (k, v)) in pairs_data.iter().enumerate() {
         if i > 0 {
@@ -2075,7 +2097,7 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
 
     // Build a lexicon whose untruncated combination counts exceed MAX_COMBOS (256) on all 5 paths,
     // plus shorter spans below MAX_COMBOS for control assertions.
-    let mut lex_text = String::from("ㄈㄣ 分 -1.0\nㄈㄥ 風 -1.0\nㄓㄨㄥ 中 -1.0\nㄗㄨㄥ 宗 -1.0\nㄋㄧ 你 -1.0\nㄋㄚ 那 -1.0\n");
+    let mut lex_text = String::from("ㄈㄣ 分 -1.0\nㄈㄥ 風 -1.0\nㄓㄨㄥ 中 -1.0\nㄗㄨㄥ 宗 -1.0\nㄋㄧ 你 -1.0\nㄋㄚ 那 -1.0\nㄘㄨㄥ 蔥 -1.0\nㄔㄨㄥ-ㄔㄨㄥ 重重 -1.0\nㄈㄣ-ㄈㄣ 補全 -1.0\n");
     // 4-syllable `ba`×4 (16 < 256) and 9-syllable `ba`×9 (512 > 256) + 10-syllable `ba`×8 + `na` + `ba` (512 > 256).
     let pool_ba = ["ㄈㄣ", "ㄈㄥ"];
     let w4_ba = "四".repeat(4);
@@ -2172,7 +2194,13 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     assert_eq!(tl.span_trailing_prefix_combos(&segs_ba8, 'n', &fkb).len(), MAX_COMBOS);
 
     // End-to-end 64-syllable (128 keys) + FUZZY_SOUND all bits: single 64-syl even decode AND 63-syl + odd trailing completion < 50 ms!
-    let segs64 = segment_with(&scheme, &"ba".repeat(64));
+    // The key string has one fuzzy-only syllable (`bz`) in the middle: 31 `ba`, `bz`, 31 `ba` (63 syllables), then `ba` for the 64th.
+    let keys63 = format!("{}bz{}", "ba".repeat(31), "ba".repeat(31));
+    let segs64 = segment_with(&scheme, &format!("{keys63}ba"));
+    // It decodes (through 蔥) only with the fuzzy sound bits on.
+    let on = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
+    assert!(on[0].1.iter().any(|w| w.0 == "蔥" && w.3), "FUZZY_SOUND on must reach 蔥 through ㄔ/ㄘ");
+    assert!(core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, 0).is_err(), "FUZZY_SOUND off must not match `bz`");
     let t_beam = std::time::Instant::now();
     let _ = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
     let dt_beam = t_beam.elapsed();
@@ -2182,15 +2210,16 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     e.set_shuangpin_custom(custom_json.as_bytes()).unwrap();
     e.set_fuzzy(FUZZY_SOUND).unwrap();
 
-    for _ in 0..63 {
-        let _ = e.key(plain('b')).unwrap();
-        let _ = e.key(plain('a')).unwrap();
+    for c in keys63.chars() {
+        let _ = e.key(plain(c)).unwrap();
     }
     // 63-syllable + odd trailing key 'b' completion < 50 ms.
     let t_odd = std::time::Instant::now();
     let odd_out = e.key(plain('b')).unwrap();
     let dt_odd = t_odd.elapsed();
     assert!(odd_out.handled);
+    // The trailing `b` completes the last decoded syllable into the two-syllable entry (ㄈㄣ-ㄈㄣ), not just "handled".
+    assert!(odd_out.candidates.iter().any(|c| c == "補全"), "odd trailing completion must list 補全: {:?}", &odd_out.candidates[..odd_out.candidates.len().min(12)]);
     assert!(dt_odd.as_millis() < 50, "63-syl + odd trailing completion took {dt_odd:?}");
 
     // Completing the 64th syllable (even 64-syl decode) < 50 ms.

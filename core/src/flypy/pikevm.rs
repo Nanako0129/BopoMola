@@ -372,6 +372,27 @@ impl PikeRegex {
         steps: &mut usize,
         max_steps: usize,
     ) -> Result<Self, SchemeError> {
+        Self::compile_inner(pat, false, scratch, steps, max_steps)
+    }
+
+    /// Like `compile`, but the program only matches when the pattern spans the whole input
+    /// (librime `regex_match`, used by `erase`); `is_match` then means "full match".
+    pub(crate) fn compile_full(
+        pat: &str,
+        scratch: &mut PikeVmScratch,
+        steps: &mut usize,
+        max_steps: usize,
+    ) -> Result<Self, SchemeError> {
+        Self::compile_inner(pat, true, scratch, steps, max_steps)
+    }
+
+    fn compile_inner(
+        pat: &str,
+        full: bool,
+        scratch: &mut PikeVmScratch,
+        steps: &mut usize,
+        max_steps: usize,
+    ) -> Result<Self, SchemeError> {
         if pat.is_empty() || pat.len() > MAX_PATTERN_BYTES {
             return Err(SchemeError::Invalid);
         }
@@ -381,12 +402,19 @@ impl PikeRegex {
             return Err(SchemeError::Invalid);
         }
         let mut insts = Vec::with_capacity(pat.len() * 2 + 8);
-        // Unanchored search prefix: prefer starting at current pos over advancing via Any.
-        insts.push(Inst::Split(3, 1));
-        insts.push(Inst::Any);
-        insts.push(Inst::Jmp(0));
-        insts.push(Inst::Save(0));
-        emit(&ast, &mut insts)?;
+        if full {
+            insts.push(Inst::AnchorStart);
+            insts.push(Inst::Save(0));
+            emit(&ast, &mut insts)?;
+            insts.push(Inst::AnchorEnd);
+        } else {
+            // Unanchored search prefix: prefer starting at current pos over advancing via Any.
+            insts.push(Inst::Split(3, 1));
+            insts.push(Inst::Any);
+            insts.push(Inst::Jmp(0));
+            insts.push(Inst::Save(0));
+            emit(&ast, &mut insts)?;
+        }
         insts.push(Inst::Save(1));
         insts.push(Inst::Match);
         if insts.len() > MAX_INSTS {

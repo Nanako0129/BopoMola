@@ -2397,7 +2397,6 @@ pub fn decode_beam_toneless(
             let mut fuzzy_list: Vec<(&str, f64, flypy::TonelessSourceId, bool, usize)> = Vec::new();
             if !fuzzy_combos.is_empty() {
                 let mut f_best: HashMap<&str, (f64, flypy::TonelessSourceId, usize)> = HashMap::new();
-                let mut f_seq = 0usize;
                 for fcombo in &fuzzy_combos {
                     for &sid in tl.find_exact(fcombo) {
                         if sid.is_colloq() {
@@ -2409,19 +2408,19 @@ pub fn decode_beam_toneless(
                             if exact_words.contains(word) {
                                 continue;
                             }
-                            let sc = norm_zero(lex.ent(p).score - fuzzy::DELTA_SOUND);
+                            let ent = lex.ent(p);
+                            let sc = norm_zero(ent.score - fuzzy::DELTA_SOUND);
+                            // Tie order is the winning row's place in the lexicon (the word pool grows in load order),
+                            // not the walk order over reading buckets; a score tie between readings keeps the earlier row.
+                            let at = ent.off as usize;
                             match f_best.get_mut(word) {
                                 Some(entry) => {
-                                    if sc > entry.0 {
-                                        entry.0 = sc;
-                                        entry.1 = sid;
-                                        entry.2 = f_seq;
-                                        f_seq += 1;
+                                    if sc > entry.0 || (sc == entry.0 && at < entry.2) {
+                                        *entry = (sc, sid, at);
                                     }
                                 }
                                 None => {
-                                    f_best.insert(word, (sc, sid, f_seq));
-                                    f_seq += 1;
+                                    f_best.insert(word, (sc, sid, at));
                                 }
                             }
                         }

@@ -4678,7 +4678,8 @@ fn decode_segment_toneless_impl<'a>(
     let tl = base.toneless();
     let fresh_on = learn.filter(|ln| ln.learner.has_new_words());
     let fresh_entries: Vec<(&[String], &str, f64)> = fresh_on.map(|ln| ln.learner.new_word_entries(ln.today, true)).unwrap_or_default();
-    let max_l = if fresh_on.is_some() { base.max_len.max(NEWWORD_MAX) } else { base.max_len };
+    let base_max = tl.max_len(colloq);
+    let max_l = if fresh_on.is_some() { base_max.max(NEWWORD_MAX) } else { base_max };
     let cfg: Scoring = scoring.into();
     let lam = cfg.lam;
     let tri_on = lm.tri_table(cfg).is_some();
@@ -5266,7 +5267,7 @@ impl CappedLexicon {
         }
 
         let n = segs.len();
-        let max_span = base.max_len.max(NEWWORD_MAX).min(n);
+        let max_span = tl.max_len(colloq).max(NEWWORD_MAX).min(n);
         for l in (1..=max_span).rev() {
             let span_segs = &segs[..l];
             let items = toneless_span_items(
@@ -8083,6 +8084,66 @@ pub(crate) mod tests {
         let mut tie_cache = TonelessDecodeCache::default();
         let tie_cached = decode_segment_toneless_cached(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, &mut tie_cache).unwrap();
         assert_toneless_bits_eq(&tie_uncached, &tie_cached, "flypy-beam1-tie-order");
+    }
+
+    #[test]
+    fn flypy_lm_decode_reads_colloquial_word_length_when_colloq_is_on() {
+        // The general lexicon only has one-syllable words; the colloquial table has the two-syllable `你好`.
+        let lex = Arc::new(
+            crate::Lexicon::parse_layers(
+                "ㄋㄧˇ 你 -1.0\n",
+                &[("ㄋㄧˇ-ㄏㄠ˙\t你好\t-1.5\tcolloq\n", crate::OverlayLayer::Extra)],
+                None,
+            )
+            .unwrap(),
+        );
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
+        let segs = crate::flypy::segment("nihk");
+        let run = |colloq: bool| {
+            decode_segment_toneless(
+                &capped,
+                &segs,
+                &lm,
+                lm.scoring(Profile::Chat),
+                "<s>",
+                End::Eos,
+                crate::BEAM_S1,
+                None,
+                false,
+                0,
+                crate::fuzzy::DELTA_SOUND,
+                None,
+                colloq,
+            )
+        };
+        let on = run(true).unwrap();
+        assert_eq!(on[0].1.len(), 1);
+        assert_eq!((on[0].1[0].0).0, "你好");
+        assert!(run(false).is_err(), "colloq off: `hk` has no general-lexicon reading");
+    }
+
+    #[test]
+    fn flypy_candidate_window_spans_colloquial_word_length_when_colloq_is_on() {
+        // A five-syllable colloquial word, longer than `NEWWORD_MAX` and than anything in the general lexicon.
+        let lex = Arc::new(
+            crate::Lexicon::parse_layers(
+                "ㄋㄧˇ 你 -1.0\n",
+                &[("ㄋㄧˇ-ㄋㄧˇ-ㄋㄧˇ-ㄋㄧˇ-ㄋㄧˇ\t你你你你你\t-1.5\tcolloq\n", crate::OverlayLayer::Extra)],
+                None,
+            )
+            .unwrap(),
+        );
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
+        let ms = crate::flypy::ShuangpinScheme::builtin_microsoft();
+        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let segs = crate::flypy::segment_with(&ms, &"ni".repeat(5));
+        let cands = |colloq: bool| {
+            capped.toneless_candidates(&segs, None, &fkb, &lm, Profile::Chat, "", None, false, 0, crate::fuzzy::DELTA_SOUND, colloq, &[])
+        };
+        assert!(cands(true).iter().any(|c| c.word == "你你你你你" && c.span_len == 5));
+        assert!(!cands(false).iter().any(|c| c.span_len == 5));
     }
 
     #[test]
