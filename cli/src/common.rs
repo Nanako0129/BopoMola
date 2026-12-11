@@ -9,6 +9,26 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
+/// Formats a pathless [`core::engine::LoadError`] with the CLI directory/file context so user-facing CLI errors name the path on disk.
+pub fn fmt_load_error(err: core::engine::LoadError, data_dir: &Path, packs_dir: Option<&Path>, extra_file: Option<&Path>) -> String {
+    let resolve = |file: &str| -> PathBuf {
+        if let Some(extra) = extra_file.filter(|p| p.file_name().is_some_and(|n| n == file)) {
+            return extra.to_path_buf();
+        }
+        if let Some(pdir) = packs_dir.filter(|p| std::fs::symlink_metadata(p.join(file)).is_ok()) {
+            return pdir.join(file);
+        }
+        if data_dir.file_name().is_some_and(|n| n == file) {
+            return data_dir.to_path_buf();
+        }
+        data_dir.join(file)
+    };
+    match err {
+        core::engine::LoadError::Read { file, kind } => format!("cannot read {} ({kind:?})", resolve(&file).display()),
+        core::engine::LoadError::Parse { file, detail } => format!("cannot parse the lexicon in {}: {detail}", resolve(&file).display()),
+    }
+}
+
 /// The summary-line mark of the checkout's word-boost table at the default value (`+wb:<first 8 hex of data/lexicon/word-boost.tsv>`,
 /// docs/spec/decoder.md §4.8), "" without the file: the tests that pin a default tag build it with this, so a new row in the table moves no pin.
 pub fn word_boost_mark() -> String {

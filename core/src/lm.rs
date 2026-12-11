@@ -544,6 +544,14 @@ impl Lm {
         self.tri_of_profile(profile).map(Tri::raw_bytes)
     }
 
+    #[cfg(test)]
+    pub(crate) fn lmidx_raw_bytes(&self) -> Option<&[u8]> {
+        match &self.voff {
+            IdxTab::Mapped { img, .. } => Some(&**img),
+            IdxTab::Heap(_) => None,
+        }
+    }
+
     /// The model at `path` and the `classes.sjc` beside it (docs/spec/models.md §2.2). A missing or mismatching class
     /// file is an error, never a silent fallback. A `kn.sjkn` beside the model switches the Kneser-Ney term on
     /// (docs/spec/decoder.md §3.3); one that does not match the model is an error too.
@@ -593,10 +601,14 @@ impl Lm {
             Some(LmIdxFrom::File(f)) => Some(lmidx::open(f, model.len() as u64).map_err(LmError::Index)?),
             Some(LmIdxFrom::Beside) => {
                 let side = path.with_extension(lmidx::EXT);
-                // `symlink_metadata`: only no entry at all means the heap tables (as for the lexicon file).
-                match std::fs::symlink_metadata(&side) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    _ => Some(lmidx::open(&side, model.len() as u64).map_err(LmError::Index)?),
+                if side == path {
+                    None
+                } else {
+                    // `symlink_metadata`: only no entry at all means the heap tables (as for the lexicon file).
+                    match std::fs::symlink_metadata(&side) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        _ => Some(lmidx::open(&side, model.len() as u64).map_err(LmError::Index)?),
+                    }
                 }
             }
         };
@@ -689,6 +701,8 @@ impl Lm {
 
     /// `load` with `active`'s trigram table mapped and verified immediately, and the other profile's table deferred
     /// until `Lm::ensure_tri` is called (TRIGRAM-SLIM-2A, A0a).
+    ///
+    /// Retained as a public/test API without `.sjli` index loading; `Engine::load_lm` uses [`Lm::load_indexed_for_profile`].
     pub fn load_for_profile(path: &Path, active: Profile) -> Result<Lm, LmError> {
         Lm::load_lazy(path, true, true, active, None)
     }

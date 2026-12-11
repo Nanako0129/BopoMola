@@ -1,4 +1,4 @@
-use cli::common::{dev_rows, dev_rows_raw, format_rowstats, levenshtein, load_accept, load_forms, load_forms_v2, load_lenient, read_rows, read_rows_raw, root, three_field_rows};
+use cli::common::{dev_rows, dev_rows_raw, fmt_load_error, format_rowstats, levenshtein, load_accept, load_forms, load_forms_v2, load_lenient, read_rows, read_rows_raw, root, three_field_rows};
 use core::colloquial::{self, Colloquial};
 use core::engine::{Engine, Key, KeyKind, Layout, ResetMode, capping_overlay_detailed, load_curated_mask, load_lexicon_extra_detailed, load_reading_decode, load_word_boosts, load_lexicon_packs_detailed, read_packs_detailed, PACK_ACG, PACK_BEAUTY, PACK_FILES, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_OOV, PACK_QUOTES};
 use core::eval::*;
@@ -227,9 +227,9 @@ fn colloquial_checked(path: Option<String>) -> Result<Option<PathBuf>, String> {
 /// `names` false is `--no-names`: names-add.tsv stays out of the lexicon (its words are then in no lexicon entry, so capping them changes nothing).
 fn load_with_packs(dir: &Path, packs: u32, pdir: &Path, extra: Option<&Path>, names: bool) -> Result<(std::sync::Arc<Lexicon>, String), String> {
     // The pack rows are read once and reused for the cap; overlay-add.tsv is read again by capping_overlay, as load_lm does.
-    let (lex, pack_text) = load_lexicon_extra_detailed(dir, Some((pdir, packs)), extra, names).map_err(|e| e.to_string())?;
+    let (lex, pack_text) = load_lexicon_extra_detailed(dir, Some((pdir, packs)), extra, names).map_err(|e| fmt_load_error(e, dir, Some(pdir), extra))?;
     eprintln!("lexicon: source={}", lex.core_source());
-    let overlay = capping_overlay_detailed(dir, &pack_text).map_err(|e| e.to_string())?;
+    let overlay = capping_overlay_detailed(dir, &pack_text).map_err(|e| fmt_load_error(e, dir, None, None))?;
     Ok((lex, overlay))
 }
 
@@ -709,12 +709,12 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     let table = Demote::parse(&demote_rows).filter(|d| d.check(&lex)).ok_or("bad demote.tsv")?;
     // The table is always loaded, so a malformed one stops the run even with --no-demote.
     // The rows of the pack-oov packs (not `--extra-overlay`, not other packs): their words are unknown to the model and keep the pack's score (docs/spec/decoder.md §2.5).
-    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| e.to_string())?;
-    let curated = load_curated_mask(&lex, &dir, names).map_err(|e| e.to_string())?;
+    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, None, None))?;
+    let curated = load_curated_mask(&lex, &dir, names).map_err(|e| fmt_load_error(e, &dir, None, None))?;
     let capped = CappedLexicon::with_packs_ceil_curated(lex.clone(), &overlay, &pack_rows, &lm, Some(&table), unseen_ceil, Some(&curated)).ok_or("bad demote.tsv")?;
     // The reading term: the engine's own table (mcbpmf-data.txt for the mc estimate of the floor readings, std-exempt.tsv for the exemptions) and its tag.
     let (capped, rd_tag) = if reading_decode {
-        let rd = load_reading_decode(&lex, &dir).map_err(|e| e.to_string())?;
+        let rd = load_reading_decode(&lex, &dir).map_err(|e| fmt_load_error(e, &dir, None, None))?;
         // The built-in table written out, then nothing else runs.
         if let Some(f) = &dump_reading_table {
             if Path::new(f).exists() {
@@ -738,7 +738,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
         (capped, String::new())
     };
     // The word-boost tables (docs/spec/decoder.md §4.8: `word-boost.tsv` and the `--packs` packs' `<pack>-boost.tsv`), the engine's own loader; their marks follow the reading marks.
-    let wb = if word_boost { load_word_boosts(&dir, Some((&pdir, packs)), names, None).map_err(|e| e.to_string())?.1 } else { None };
+    let wb = if word_boost { load_word_boosts(&dir, Some((&pdir, packs)), names, None).map_err(|e| fmt_load_error(e, &dir, Some(&pdir), None))?.1 } else { None };
     if word_boost_value.is_some() && wb.is_none() {
         return Err("--word-boost needs data/lexicon/word-boost.tsv or a --packs pack's boost table".into());
     }
@@ -1247,7 +1247,7 @@ fn run_predict(args: &[String]) -> Result<(), String> {
     let dir = root().join("data/lexicon");
     let (lex, overlay) = load_with_packs(&dir, packs, &pdir, None, true)?;
     // Prediction scores use the capped lp only; demotion applies to decoding (docs/spec/decoder.md §2.4).
-    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| e.to_string())?;
+    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, None, None))?;
     let capped = CappedLexicon::with_packs(lex.clone(), &overlay, &pack_rows, &lm, None).ok_or("cannot build the capped lexicon")?;
     let text = fs::read_to_string(file.ok_or("--predict is required")?).map_err(|e| format!("cannot read file ({:?})", e.kind()))?;
     let (rss0, t_idx) = (rss_kb(), Instant::now());
@@ -2039,12 +2039,13 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     for f in &files {
         rows.extend(read_rows(f)?);
     }
-    core::engine::set_lexicon_bin(lexicon_bin);
+    core::engine::set_lexicon_bin(lexicon_bin.clone());
     core::engine::set_predidx_bin(predidx_bin);
     core::engine::set_lmidx_bin(lmidx_bin);
     // The engine's error names only a refused index; a refused lexicon is loaded once more on its own to name it, as shanjie-replay does.
-    let mut e = cli::replay::build_engine_packs(&root(), &lm_path, None, None, profile, false, false, cli::replay::PACKS).map_err(|err| match core::engine::load_lexicon_packs_detailed(&root().join("data/lexicon"), None) {
-        Err(why) => format!("{err}: {why}"),
+    let lex_dir = root().join("data/lexicon");
+    let mut e = cli::replay::build_engine_packs(&root(), &lm_path, None, None, profile, false, false, cli::replay::PACKS).map_err(|err| match core::engine::load_lexicon_packs_detailed(&lex_dir, None) {
+        Err(why) => format!("{err}: {}", fmt_load_error(why, &lex_dir, None, lexicon_bin.as_deref())),
         Ok(_) => err,
     })?;
     eprintln!("lexicon: source={}", e.lexicon_source());
@@ -2231,7 +2232,7 @@ fn run_abbr(args: &[String]) -> Result<(), String> {
     // model with it, so the model file is read twice). The row and the full rank come from the engine alone.
     let lm = Lm::load(&lm_path).map_err(|e| e.to_string())?;
     let (lex, overlay) = load_with_packs(&root().join("data/lexicon"), packs, &pdir, None, true)?;
-    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| e.to_string())?;
+    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, None, None))?;
     let capped = CappedLexicon::with_packs(lex, &overlay, &pack_rows, &lm, None).ok_or("cannot build the capped lexicon")?;
     let sets = if style == Abbr::B { abbr_b_sets(capped.readings(&lm), false) } else { HashMap::new() };
     let tone_sets = if tone && style == Abbr::B { abbr_b_sets(capped.readings(&lm), true) } else { HashMap::new() };
@@ -2501,8 +2502,8 @@ fn run_lexbin(args: &[String]) -> Result<(), String> {
         }
     }
     let out = out.ok_or(USAGE)?;
-    let image = core::lexbin::build_image(&dir)?;
-    core::lexbin::write_atomic(&out, &image)?;
+    let image = core::lexbin::build_image(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("lexbin: wrote {} ({} bytes)", out.display(), image.len());
     Ok(())
 }
@@ -2527,8 +2528,8 @@ fn run_predidx(args: &[String]) -> Result<(), String> {
         }
     }
     let (out, dir, lm) = (out.ok_or(USAGE)?, dir.ok_or(USAGE)?, lm.ok_or(USAGE)?);
-    let image = core::predidx::build_image(&dir, &lm)?;
-    core::lexbin::write_atomic(&out, &image)?;
+    let image = core::predidx::build_image(&dir, &lm).map_err(|e| format!("{} ({}): {e}", dir.display(), lm.display()))?;
+    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("predidx: wrote {} ({} bytes)", out.display(), image.len());
     Ok(())
 }
@@ -2556,9 +2557,9 @@ fn run_lmidx(args: &[String]) -> Result<(), String> {
     if std::fs::canonicalize(&out).is_ok_and(|o| std::fs::canonicalize(&lm).is_ok_and(|m| m == o)) {
         return Err("--out is the model file; give the index its own path".into());
     }
-    let image = core::lmidx::build_image(&lm)?;
-    core::lexbin::write_atomic(&out, &image)?;
-    core::lmidx::check_file(&lm, &out)?;
+    let image = core::lmidx::build_image(&lm).map_err(|e| format!("{}: {e}", lm.display()))?;
+    core::lexbin::write_atomic_checked(&out, &image, |p| core::lmidx::check_file(&lm, p))
+        .map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("lmidx: wrote {} ({} bytes)", out.display(), image.len());
     Ok(())
 }
@@ -2660,7 +2661,8 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("cannot read lexicon ({:?})", e.kind()))?;
         std::sync::Arc::new(Lexicon::parse_with(&text, None).map_err(|e: Error| e.to_string())?)
     } else {
-        load_lexicon_packs_detailed(&root().join("data/lexicon"), None).map(|(lex, _)| lex).map_err(|e| e.to_string())?
+        let lex_dir = root().join("data/lexicon");
+        load_lexicon_packs_detailed(&lex_dir, None).map(|(lex, _)| lex).map_err(|e| fmt_load_error(e, &lex_dir, None, None))?
     };
     let load_time = t_load.elapsed();
 

@@ -1,7 +1,8 @@
 //! A whole file mapped read-only (docs/spec/decoder.md §3.5, docs/spec/semantic-rerank.md §2.2): the n-gram model and its side files
-//! (bigram/colloquial `.sjlm`, `classes.sjc`, `kn.sjkn`, the trigram tables; `StagedMapped::open`, re-exported by `trigram.rs` next to
-//! `MappedBytes` / `StagedBytes` for `lm.rs`), the small model's `.sjtl` (`tinylm.rs`), and the prebuilt lexicon/prediction binaries
-//! (`lexbin.rs`, `predidx.rs`; `StagedMapped::open_bounded` with a cap). The only read-only mapping in the crate.
+//! (bigram/colloquial `.sjlm`, `classes.sjc`, `kn.sjkn`, the trigram tables, the model index `.sjli`; `StagedMapped::open`, re-exported by
+//! `trigram.rs` next to `MappedBytes` / `StagedBytes` for `lm.rs`), the small model's `.sjtl` (`tinylm.rs`), and the prebuilt
+//! lexicon/prediction/index binaries (`lexbin.rs`, `predidx.rs`, `lmidx.rs`; `StagedMapped::open_bounded` with a cap). The only read-only
+//! mapping in the crate.
 //!
 //! Loading uses a consuming typestate (`StagedMapped` -> `seal(self) -> Mapped`): the loader validates and hashes the file through
 //! `&StagedMapped`, then calls `seal()` to close any staged descriptor/section handle and make a best-effort release of
@@ -21,9 +22,9 @@ use std::path::Path;
 
 /// `O_NONBLOCK`: opening a FIFO for reading must not wait for a writer (it is rejected right after, as not a regular file).
 #[cfg(target_os = "linux")]
-const O_NONBLOCK: i32 = 0o4000;
+pub(crate) const O_NONBLOCK: i32 = 0o4000;
 #[cfg(all(unix, not(target_os = "linux")))]
-const O_NONBLOCK: i32 = 0x0004; // macOS, iOS and the BSDs
+pub(crate) const O_NONBLOCK: i32 = 0x0004; // macOS, iOS and the BSDs
 
 // <sys/mman.h>: PROT_READ and MAP_PRIVATE have the same values on macOS, iOS, BSDs, x86_64 Linux and aarch64 Linux (the generic values;
 // this block is Unix only); `off_t` is 64 bits on all supported targets. std has no names for them and the crate has no libc dependency.
@@ -1026,21 +1027,21 @@ mod tests {
         crate::lexbin::write_atomic(&dir.join(crate::engine::PREDIDX_BIN_FILE), &sjpi).unwrap();
     }
 
-    /// Per-loader residency & lazy-hash regression test across all 8 mapped assets on multi-MiB synthetic fixtures (runs on macOS, Linux, Windows CI).
+    /// Per-loader residency & lazy-hash regression test across all 9 mapped assets on multi-MiB synthetic fixtures (runs on macOS, Linux, Windows CI).
     #[test]
-    fn all_eight_loaders_drop_resident_pages_synthetic() {
+    fn all_nine_loaders_drop_resident_pages_synthetic() {
         #[cfg(target_os = "macos")]
         {
             if std::env::var_os("SHANJIE_MMAP_RSS_CHILD").is_none() {
                 let exe = std::env::current_exe().expect("current_exe");
                 let out = std::process::Command::new(exe)
-                    .args(["--exact", "mmap::tests::all_eight_loaders_drop_resident_pages_synthetic", "--test-threads=1", "--nocapture"])
+                    .args(["--exact", "mmap::tests::all_nine_loaders_drop_resident_pages_synthetic", "--test-threads=1", "--nocapture"])
                     .env("SHANJIE_MMAP_RSS_CHILD", "1")
                     .output()
                     .expect("spawn isolated RSS test child");
                 assert!(
                     out.status.success(),
-                    "isolated macOS 8-loader synthetic RSS child failed:\nstdout:\n{}\nstderr:\n{}",
+                    "isolated macOS 9-loader synthetic RSS child failed:\nstdout:\n{}\nstderr:\n{}",
                     String::from_utf8_lossy(&out.stdout),
                     String::from_utf8_lossy(&out.stderr),
                 );
@@ -1048,8 +1049,8 @@ mod tests {
             }
         }
 
-        let dir = temp_dir("all8-synth");
-        let v = 393_216usize; // ~6.5 MiB bigram, ~3.75 MiB classes, ~1.5 MiB kn
+        let dir = temp_dir("all9-synth");
+        let v = 393_216usize; // ~6.5 MiB bigram, ~3.75 MiB classes, ~1.5 MiB kn, ~1.5 MiB sjli
         let model_bytes = synth_sjlm(v);
         let classes_bytes = synth_classes(&model_bytes, v);
         let kn_bytes = synth_kn(&model_bytes, v);
@@ -1068,14 +1069,19 @@ mod tests {
         std::fs::write(&colloq_path, &model_bytes).unwrap();
         std::fs::write(&sjtl_path, &sjtl_bytes).unwrap();
         drop((model_bytes, classes_bytes, kn_bytes, tri_chat_bytes, tri_formal_bytes, sjtl_bytes));
+        let sjli_bytes = crate::lmidx::build_image(&model_path).unwrap();
+        crate::lexbin::write_atomic(&dir.join("bigram.sjli"), &sjli_bytes).unwrap();
+        drop(sjli_bytes);
 
-        // 1-4: bigram.sjlm, classes.sjc, kn.sjkn, active trigram-chat.sjt3 + 6: tinylm.sjtl via load_paired (exercises kn_sha256 + file_sha!)
-        let lm = crate::lm::Lm::load_for_profile(&model_path, crate::lm::Profile::Chat).unwrap();
+        // 1-5: bigram.sjlm, bigram.sjli, classes.sjc, kn.sjkn, active trigram-chat.sjt3 + tinylm.sjtl via load_paired (exercises kn_sha256 + file_sha!)
+        let lm = crate::lm::Lm::load_indexed_for_profile(&model_path, crate::lm::LmIdxFrom::Beside, crate::lm::Profile::Chat).unwrap();
+        assert_eq!(lm.index_source(), "mmap");
         let tl = crate::tinylm::TinyLm::load_paired(&sjtl_path, &lm).unwrap();
         assert!(!tl.file_sha256().is_empty());
         assert!(lm.kn_sha256().is_some());
 
         assert_sealed_cold("synth bigram.sjlm", lm.raw_bytes());
+        assert_sealed_cold("synth bigram.sjli", lm.lmidx_raw_bytes().unwrap());
         assert_sealed_cold("synth classes.sjc", lm.classes_raw_bytes().unwrap());
         assert_sealed_cold("synth kn.sjkn (after TinyLm::load_paired)", lm.kn_raw_bytes().unwrap());
         assert_sealed_cold("synth trigram-chat.sjt3 (active)", lm.tri_raw_bytes(crate::lm::Profile::Chat).unwrap());
@@ -1162,9 +1168,18 @@ mod tests {
         let sjtl_path = lm_dir.join("tinylm.sjtl");
         let colloq_path = lm_dir.join("colloquial.sjlm");
 
-        let lm = crate::lm::Lm::load_for_profile(&model_path, crate::lm::Profile::Chat).unwrap();
+        // Build real bigram.sjli, lexicon-core.sjlx & predidx-core.sjpi in a temp dir (never writing into data/lm/).
+        let dir = temp_dir("real-lex");
+        let sjli_path = dir.join("bigram.sjli");
+        let sjli = crate::lmidx::build_image(&model_path).unwrap();
+        crate::lexbin::write_atomic(&sjli_path, &sjli).unwrap();
+        drop(sjli);
+
+        let lm = crate::lm::Lm::load_indexed_for_profile(&model_path, crate::lm::LmIdxFrom::File(&sjli_path), crate::lm::Profile::Chat).unwrap();
+        assert_eq!(lm.index_source(), "mmap");
         let tl = crate::tinylm::TinyLm::load_paired(&sjtl_path, &lm).unwrap();
         assert_sealed_cold("real bigram.sjlm", lm.raw_bytes());
+        assert_sealed_cold("real bigram.sjli", lm.lmidx_raw_bytes().unwrap());
         assert_sealed_cold("real classes.sjc", lm.classes_raw_bytes().unwrap());
         assert_sealed_cold("real kn.sjkn (after TinyLm::load_paired)", lm.kn_raw_bytes().unwrap());
         assert_sealed_cold("real trigram-chat.sjt3 (active)", lm.tri_raw_bytes(crate::lm::Profile::Chat).unwrap());
@@ -1176,8 +1191,6 @@ mod tests {
         let colloq_lm = crate::lm::Lm::load_opts(&colloq_path, false, false, &[]).unwrap();
         assert_sealed_cold("real colloquial.sjlm", colloq_lm.raw_bytes());
 
-        // Build real lexicon-core.sjlx & predidx-core.sjpi in a temp mirror of data/lexicon.
-        let dir = temp_dir("real-lex");
         for entry in std::fs::read_dir(root.join("data/lexicon")).unwrap() {
             let entry = entry.unwrap();
             let name = entry.file_name();

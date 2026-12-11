@@ -631,8 +631,12 @@ pub(crate) fn open(path: &Path, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Dem
 /// next are the ones the lexicon file was built from: the binding to that file's hash is a binding to their bytes), capped as
 /// `Engine::load_lm` caps a lexicon without this file (`capped_core_streamed`: overlay-add.tsv and names-add.tsv, no pack), `IndexCore::new`;
 /// checked by `load` (the same checks as loading) before it is returned.
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+}
+
 pub fn build_image(data_dir: &Path, lm_path: &Path) -> Result<Vec<u8>, String> {
-    let lm = Lm::load(lm_path).map_err(|e| format!("cannot load the model {}: {e}", lm_path.display()))?;
+    let lm = Lm::load(lm_path).map_err(|e| format!("cannot load the model {}: {e}", file_name(lm_path)))?;
     build_image_with(data_dir, &lm, TOOL)
 }
 
@@ -640,11 +644,11 @@ pub fn build_image(data_dir: &Path, lm_path: &Path) -> Result<Vec<u8>, String> {
 pub(crate) fn build_image_with(data_dir: &Path, lm: &Lm, tool: &str) -> Result<Vec<u8>, String> {
     let lex_path = data_dir.join(crate::engine::LEXICON_BIN_FILE);
     if matches!(std::fs::symlink_metadata(&lex_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        return Err(format!("no {} in {}: build it first (shanjie-eval lexbin build)", crate::engine::LEXICON_BIN_FILE, data_dir.display()));
+        return Err(format!("no {} in {}: build it first (shanjie-eval lexbin build)", crate::engine::LEXICON_BIN_FILE, file_name(data_dir)));
     }
-    let core = crate::lexbin::open(&lex_path, data_dir, true, crate::tone3::neutral_delta(), true).map_err(|e| format!("{}: {e}", lex_path.display()))?;
+    let core = crate::lexbin::open(&lex_path, data_dir, true, crate::tone3::neutral_delta(), true).map_err(|e| format!("{}: {e}", crate::engine::LEXICON_BIN_FILE))?;
     let base = Arc::new(Lexicon::over(Arc::new(core)));
-    let demote = std::fs::read_to_string(data_dir.join("demote.tsv")).map_err(|e| format!("cannot read {} ({:?})", data_dir.join("demote.tsv").display(), e.kind()))?;
+    let demote = std::fs::read_to_string(data_dir.join("demote.tsv")).map_err(|e| format!("cannot read demote.tsv ({:?})", e.kind()))?;
     let demote = crate::lm::Demote::parse(&demote).ok_or("cannot parse demote.tsv")?;
     let capped = crate::engine::capped_core_streamed(&base, data_dir, lm, Some(&demote)).map_err(|_| "cannot read overlay-add.tsv or names-add.tsv")?;
     let image = encode(&capped, &capped.index_core(base.clone(), lm), &Bind::of(&base, lm), tool);

@@ -1743,32 +1743,37 @@ pub const PACK_FILES: [(u32, &str); 7] = [
     (PACK_LEGAL, "legal-add.tsv"),
 ];
 
-/// Why a lexicon load failed, for messages: the file that could not be read and its `ErrorKind`, or the lexicon text
-/// that did not parse (`path` is the data directory the files came from, `detail` the `Lexicon` parse error). The C ABI
-/// and `EngineError` stay as they were; the plain functions map this to `LoadFailed`.
+/// Why a lexicon load failed, for messages: the file name that could not be read and its `ErrorKind`, or the lexicon text
+/// that did not parse (`file` is the file or directory name without parent directories, `detail` the `Lexicon` parse error).
+/// The C ABI and `EngineError` stay as they were; the plain functions map this to `LoadFailed`.
 #[derive(Debug)]
 pub enum LoadError {
-    Read { path: PathBuf, kind: std::io::ErrorKind },
-    Parse { path: PathBuf, detail: String },
+    Read { file: String, kind: std::io::ErrorKind },
+    Parse { file: String, detail: String },
 }
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoadError::Read { path, kind } => write!(f, "cannot read {} ({kind:?})", path.display()),
-            LoadError::Parse { path, detail } => write!(f, "cannot parse the lexicon in {}: {detail}", path.display()),
+            LoadError::Read { file, kind } => write!(f, "cannot read {file} ({kind:?})"),
+            LoadError::Parse { file, detail } => write!(f, "cannot parse the lexicon in {file}: {detail}"),
         }
     }
 }
 
+fn load_file_name(p: &Path) -> String {
+    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+}
+
 fn read_file(p: PathBuf) -> Result<String, LoadError> {
-    std::fs::read_to_string(&p).map_err(|e| LoadError::Read { kind: e.kind(), path: p })
+    std::fs::read_to_string(&p).map_err(|e| LoadError::Read { kind: e.kind(), file: load_file_name(&p) })
 }
 
 /// The lines of a file (line ends `\n` or `\r\n` removed, like `str::lines`), read through a 64 KiB buffer.
 fn stream_lines(path: PathBuf, on_line: impl FnMut(&str)) -> Result<(), LoadError> {
-    let f = std::fs::File::open(&path).map_err(|e| LoadError::Read { kind: e.kind(), path: path.clone() })?;
-    crate::reading::for_each_line(std::io::BufReader::with_capacity(64 * 1024, f), on_line).map_err(|e| LoadError::Read { kind: e.kind(), path })
+    let f = std::fs::File::open(&path).map_err(|e| LoadError::Read { kind: e.kind(), file: load_file_name(&path) })?;
+    crate::reading::for_each_line(std::io::BufReader::with_capacity(64 * 1024, f), on_line)
+        .map_err(|e| LoadError::Read { kind: e.kind(), file: load_file_name(&path) })
 }
 
 /// The enabled packs' overlay rows in `dir`, concatenated; a pack whose file is missing contributes
@@ -1911,7 +1916,7 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
 
 /// The pack file and the row in it that row `row` (from 1) of the text `read_packs_split` returns is: the files are read in that function's order,
 /// so a row's number over the whole text, counted back over the rows the dedupe dropped, counts the lines of the files before it.
-fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(PathBuf, usize)> {
+fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(&'static str, usize)> {
     let (_, _, dropped) = read_packs_parts(dir, mask).ok()?;
     let mut row = row;
     for d in dropped {
@@ -1929,7 +1934,7 @@ fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(PathBuf, usize)> 
             }
             let n = read_file(dir.join(name)).map_or(0, |t| t.lines().count());
             if row <= seen + n {
-                return Some((dir.join(name), row - seen));
+                return Some((name, row - seen));
             }
             seen += n;
         }
@@ -2047,7 +2052,7 @@ fn load_lexicon_core(data_dir: &Path, names: bool) -> Result<Lexicon, LoadError>
     if forced.is_none() && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return load_lexicon_core_text(data_dir, names);
     }
-    let core = crate::lexbin::open(&path, data_dir, names, crate::tone3::neutral_delta(), forced.is_some()).map_err(|e| LoadError::Parse { path, detail: e.to_string() })?;
+    let core = crate::lexbin::open(&path, data_dir, names, crate::tone3::neutral_delta(), forced.is_some()).map_err(|e| LoadError::Parse { file: load_file_name(&path), detail: e.to_string() })?;
     Ok(Lexicon::over(Arc::new(core)))
 }
 
@@ -2065,8 +2070,8 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
         stream_lines(data_dir.join(file), |line| b.feed_overlay_line(line, layer))?;
     }
     // Required like the other data files (docs/spec/decoder.md §2.3): missing, malformed, or naming a spelling the lexicon lacks is a load failure.
-    let variants = VariantOrder::parse(&read_file(data_dir.join(VARIANT_ORDER_FILE))?).map_err(|e| LoadError::Parse { path: data_dir.join(VARIANT_ORDER_FILE), detail: e.to_string() })?;
-    b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { path: data_dir.to_path_buf(), detail: e.to_string() })
+    let variants = VariantOrder::parse(&read_file(data_dir.join(VARIANT_ORDER_FILE))?).map_err(|e| LoadError::Parse { file: VARIANT_ORDER_FILE.into(), detail: e.to_string() })?;
+    b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { file: load_file_name(data_dir), detail: e.to_string() })
 }
 
 /// `load_lexicon_split` over an always-on lexicon that is already loaded (`core`: a lexicon without a layer; `None` reads it): the packs' rows and the
@@ -2097,11 +2102,11 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
     };
     let lex = core.with_layer_parts(&[(oov, OverlayLayer::PackOov), (rest, OverlayLayer::PackOther), (&extra_rows, OverlayLayer::Extra)]).map_err(|e| {
         if let (crate::Error::LayerColloqRow { row }, Some((dir, mask))) = (&e, packs) {
-            if let Some((path, k)) = pack_row_site(dir, mask, *row) {
-                return LoadError::Parse { path, detail: format!("{e} (row {k} of this pack file)") };
+            if let Some((file, k)) = pack_row_site(dir, mask, *row) {
+                return LoadError::Parse { file: file.into(), detail: format!("{e} (row {k} of this pack file)") };
             }
         }
-        LoadError::Parse { path: data_dir.to_path_buf(), detail: e.to_string() }
+        LoadError::Parse { file: load_file_name(data_dir), detail: e.to_string() }
     })?;
     crate::lap!("lex_layer");
     if !extra_rows.is_empty() {
@@ -2109,7 +2114,7 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
     }
     // Required too (docs/spec/lexicon-and-packs.md §2.12): the rerank-protect words join the manual mask; missing or malformed is a load failure.
     let protect = read_file(data_dir.join(RERANK_PROTECT_FILE))?;
-    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { path: data_dir.join(RERANK_PROTECT_FILE), detail })?;
+    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { file: RERANK_PROTECT_FILE.into(), detail })?;
     // Each loaded pack's own protect table (`<pack>-protect.tsv`, docs/spec/lexicon-and-packs.md §2.12), in `PACK_FILES` order: optional like
     // `<pack>-boost.tsv`, read only for a pack whose bit is set and whose `-add.tsv` is there, so with the packs off nothing here runs.
     if let Some((pdir, mask)) = packs {
@@ -2124,8 +2129,8 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
                 Err(e) => return Err(e),
             };
             // The file name and the row only (docs/spec/privacy.md §4): the pack folder is the caller's path.
-            let file = PathBuf::from(add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX));
-            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { path: file, detail })?;
+            let file = add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX);
+            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { file, detail })?;
         }
     }
     crate::lap!("lex_protect");
@@ -2225,11 +2230,11 @@ pub fn load_reading_decode(lex: &Lexicon, data_dir: &Path) -> Result<crate::read
     // `mcbpmf-data.txt` is read twice, line by line (the table, then the mass step), so its 7.5 MB text is never held; a file that is not UTF-8
     // fails the first read whatever the lexicon holds, as the whole-file read did.
     let base = data_dir.join("mcbpmf-data.txt");
-    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { kind: e.kind(), path: base.clone() });
-    let fail = |e: std::io::Error| LoadError::Read { kind: e.kind(), path: base.clone() };
+    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { kind: e.kind(), file: "mcbpmf-data.txt".into() });
+    let fail = |e: std::io::Error| LoadError::Read { kind: e.kind(), file: "mcbpmf-data.txt".into() };
     let rd = crate::reading::ReadingDecode::new_from_reader(lex, open()?).map_err(fail)?;
     let exempt = read_file(data_dir.join(READING_EXEMPT_FILE))?;
-    let rd = rd.with_exempt(&exempt).map_err(|detail| LoadError::Parse { path: data_dir.join(READING_EXEMPT_FILE), detail })?;
+    let rd = rd.with_exempt(&exempt).map_err(|detail| LoadError::Parse { file: READING_EXEMPT_FILE.into(), detail })?;
     Ok(rd.with_mass_from_reader(lex, open()?).map_err(fail)?.with_syllable_norm(lex))
 }
 
@@ -2259,14 +2264,14 @@ pub fn load_word_boost(data_dir: &Path, names: bool, reuse: Option<&Arc<WordBoos
     if let Some(wb) = reuse.filter(|wb| wb.sha256() == crate::eval::sha256_hex(text.as_bytes())) {
         return Ok(Some(wb.clone()));
     }
-    let bad = |detail: String| LoadError::Parse { path: path.clone(), detail };
+    let bad = |detail: String| LoadError::Parse { file: WORD_BOOST_FILE.into(), detail };
     let rows: Vec<WordBoostRow> = WordBoost::parse_rows(&text).map_err(bad)?.into_iter().filter(|r| names || !r.school).collect();
     check_word_boost_rows(data_dir, &path, rows, &text, "wb").map(|wb| Some(Arc::new(wb)))
 }
 
 /// The rows of a word-boost table checked against the layers of `data_dir` (the rules of `load_word_boost`), as the table whose summary mark is `<label>:<sha8 of text>`.
 fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, text: &str, label: &str) -> Result<WordBoost, LoadError> {
-    let bad = |detail: String| LoadError::Parse { path: path.to_path_buf(), detail };
+    let bad = |detail: String| LoadError::Parse { file: load_file_name(path), detail };
     // (reading with `-` between the syllables, word) of every row of each layer, and which of them a file of its layer held (a key is in one
     // layer only: `parse_rows` refuses it twice).
     let key = |r: &WordBoostRow| (r.syls.join("-"), r.word.clone());
@@ -2333,7 +2338,7 @@ pub fn load_word_boosts(data_dir: &Path, packs: Option<(&Path, u32)>, names: boo
             Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
             Err(e) => return Err(e),
         };
-        let bad = |detail: String| LoadError::Parse { path: path.clone(), detail };
+        let bad = |detail: String| LoadError::Parse { file: load_file_name(&path), detail };
         let rows = WordBoost::parse_rows(&text).map_err(bad)?;
         if let Some(r) = rows.iter().find(|r| r.school) {
             return Err(bad(format!("line {}: a pack's table takes layer base only", r.line)));
@@ -3474,6 +3479,8 @@ impl Engine {
     /// Failure leaves the previous state. The composition display is not recomputed;
     /// the next change to it decodes with the new model.
     pub fn load_lm(&mut self, path: &Path) -> Result<(), EngineError> {
+        self.predidx_error = None;
+        self.lmidx_error = None;
         self.catch_up_pred(); // docs/spec/prediction.md §12.4: a new model changes what the row queries and keeps the row; an owed row is computed first
         self.invalidate();
         if self.data_dir.is_none() {
@@ -3486,7 +3493,6 @@ impl Engine {
         // there is one (or the `set_lmidx_bin` file), every element checked against the model; the word offsets and the back-off weights
         // are then read in place. A file that fails a check fails the load (`lmidx_error` names it), never the heap tables instead.
         // Only the current profile's trigram table is mapped now; the other one waits for `set_profile` (TRIGRAM-SLIM-2A).
-        self.lmidx_error = None;
         let forced = LMIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let idx = forced.as_deref().map_or(crate::lm::LmIdxFrom::Beside, crate::lm::LmIdxFrom::File);
         let lm = Lm::load_indexed_for_profile(path, idx, self.profile).map_err(|e| {
@@ -11088,5 +11094,113 @@ mod chewing_rows_tests {
         assert_eq!(full_ascii('a'), 'ａ');
         assert_eq!(full_ascii(' '), '\u{3000}');
         assert_eq!(full_ascii('~'), '～');
+    }
+}
+
+#[cfg(test)]
+mod map_reads_tests {
+    use super::*;
+
+    #[test]
+    fn load_lm_clears_predidx_and_lmidx_errors_before_early_return() {
+        let dir = std::env::temp_dir().join(format!("shanjie-load-lm-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lex_dir = dir.join("lex");
+        let lm_dir = dir.join("lm");
+        std::fs::create_dir_all(&lex_dir).unwrap();
+        std::fs::create_dir_all(&lm_dir).unwrap();
+        for (f, t) in [
+            ("mcbpmf-data.txt", "ㄅㄚ 八 -2.0\n"),
+            ("overlay-add.tsv", ""),
+            ("sandhi-add.tsv", ""),
+            ("names-add.tsv", ""),
+            ("variant-order.tsv", ""),
+            ("rerank-protect.tsv", ""),
+            ("demote.tsv", ""),
+        ] {
+            std::fs::write(lex_dir.join(f), t).unwrap();
+        }
+        let sjlx = crate::lexbin::build_image(&lex_dir).unwrap();
+        crate::lexbin::write_atomic(&lex_dir.join(LEXICON_BIN_FILE), &sjlx).unwrap();
+        // Minimal valid bigram.sjlm (V = 3: "<s>", "</s>", "八") and matching classes.sjc.
+        let mut lm_bytes = Vec::new();
+        lm_bytes.extend_from_slice(b"SJLM0001");
+        lm_bytes.extend_from_slice(&3u32.to_le_bytes());
+        lm_bytes.extend_from_slice(&10u64.to_le_bytes());
+        lm_bytes.extend_from_slice(&1u64.to_le_bytes());
+        lm_bytes.extend_from_slice(&0.75f64.to_le_bytes());
+        for s in ["<s>", "</s>", "八"] {
+            lm_bytes.extend_from_slice(&(s.len() as u16).to_le_bytes());
+            lm_bytes.extend_from_slice(s.as_bytes());
+        }
+        for c in [0u64, 0, 10] {
+            lm_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+        lm_bytes.extend_from_slice(&0u32.to_le_bytes()); // C = 0
+        lm_bytes.extend_from_slice(&0u32.to_le_bytes()); // off[0] = 0
+        lm_bytes.extend_from_slice(&0u32.to_le_bytes()); // E = 0
+        let lm_path = lm_dir.join("bigram.sjlm");
+        std::fs::write(&lm_path, &lm_bytes).unwrap();
+        let mut cls = Vec::new();
+        cls.extend_from_slice(b"SJCL0001");
+        cls.extend_from_slice(&crate::eval::sha256(&lm_bytes));
+        cls.extend_from_slice(&1u32.to_le_bytes()); // K = 1
+        cls.extend_from_slice(&0.5f64.to_le_bytes()); // mu
+        cls.extend_from_slice(&3u32.to_le_bytes()); // V = 3
+        for cid in [u16::MAX, u16::MAX, 0] {
+            cls.extend_from_slice(&cid.to_le_bytes());
+        }
+        for emit in [1.0f64, 1.0, 1.0] {
+            cls.extend_from_slice(&emit.to_le_bytes());
+        }
+        for _ in 0..4 * 4 {
+            cls.extend_from_slice(&0.25f64.to_le_bytes());
+        }
+        std::fs::write(lm_dir.join("classes.sjc"), &cls).unwrap();
+
+        let mut e = Engine::new(&lex_dir, Layout::Standard).unwrap();
+        // 1) Set predidx_error via a corrupt predidx-core.sjpi, then fail early in Lm::load_indexed_for_profile via bad .sjli.
+        std::fs::write(lex_dir.join(PREDIDX_BIN_FILE), b"bad").unwrap();
+        assert!(e.load_lm(&lm_path).is_err());
+        assert_eq!(e.predidx_error(), Some(crate::predidx::PredidxError::Size));
+        assert_eq!(e.lmidx_error(), None);
+
+        std::fs::write(lm_dir.join("bigram.sjli"), b"bad").unwrap();
+        assert!(e.load_lm(&lm_path).is_err());
+        assert_eq!(e.predidx_error(), None, "predidx_error must be cleared before early return in Lm::load_indexed_for_profile");
+        assert_eq!(e.lmidx_error(), Some(crate::lmidx::LmIdxError::Size));
+
+        // 2) Fail early on missing model file (LmError::Io, not Index): lmidx_error must be cleared.
+        assert!(e.load_lm(&lm_dir.join("missing.sjlm")).is_err());
+        assert_eq!(e.predidx_error(), None);
+        assert_eq!(e.lmidx_error(), None, "lmidx_error must be cleared before early return on missing model");
+
+        // 3) Re-set predidx_error, then call load_lm on an engine with data_dir == None (early return at top of load_lm).
+        let mut e_nodir = Engine::with_lexicon(e.lex.clone(), Layout::Standard);
+        e_nodir.predidx_error = Some(crate::predidx::PredidxError::Hash);
+        e_nodir.lmidx_error = Some(crate::lmidx::LmIdxError::Magic);
+        assert!(e_nodir.load_lm(&lm_path).is_err());
+        assert_eq!(e_nodir.predidx_error(), None);
+        assert_eq!(e_nodir.lmidx_error(), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_error_display_omits_parent_directories() {
+        let dir = std::env::temp_dir().join(format!("shanjie-loaderr-{}", std::process::id()));
+        let parent_marker = "shanjie-secret-parent";
+        let nested = dir.join(parent_marker).join("lexicon");
+        std::fs::create_dir_all(&nested).unwrap();
+        let Err(err_read) = load_lexicon_packs_detailed(&nested, None) else {
+            panic!("expected LoadError");
+        };
+        let s_read = err_read.to_string();
+        assert!(s_read.contains("mcbpmf-data.txt") && !s_read.contains(parent_marker) && !s_read.contains(std::path::MAIN_SEPARATOR), "{s_read}");
+
+        let err_parse = LoadError::Parse { file: load_file_name(&nested), detail: "bad".into() };
+        let s_parse = err_parse.to_string();
+        assert!(s_parse.contains("lexicon") && !s_parse.contains(parent_marker) && !s_parse.contains(std::path::MAIN_SEPARATOR), "{s_parse}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
