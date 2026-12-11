@@ -117,7 +117,7 @@ final class DefaultsEnglishStore: EnglishStore {
         get { UserDefaults.standard.object(forKey: "english") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "english") }
     }
-    /// The 重打同一個位置算英文 choice (docs/spec/english-mixed.md §11), key `englishOverwrite`; absent means false (docs/spec/english-mixed.md §10.1; true before that).
+    /// The 重複打同一個位置算英文 choice (docs/spec/english-mixed.md §11), key `englishOverwrite`; absent means false (docs/spec/english-mixed.md §10.1; true before that).
     var englishOverwrite: Bool? {
         get { UserDefaults.standard.object(forKey: "englishOverwrite") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "englishOverwrite") }

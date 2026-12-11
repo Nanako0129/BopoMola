@@ -119,9 +119,10 @@ fn no_option_is_byte_identical_to_before() {
     // The scores gained a `masked` field in docs/spec/decoder.md §7 (empty on every one of these 16 rows); without it they are what they were.
     assert_eq!(h(&o.sc), "30fd932f7a00ba59862b4bd24a5a1c07b97b17ffdd0e704a92605ecd2b62d040");
     assert_eq!(h(&o.sc.replace(", \"masked\": []", "")), "33cd6098c279955602420d68844fdfb3f1b062f39ea1909de9181c6acdabd038");
-    // The summary line carries the model tags; with the fingerprint entries (new bigram, kn and tinylm hashes) only those 8-character tags changed
-    // (the old hash 03876095… is this line with the old tags put back).
-    assert_eq!(h(&o.stdout), "1ace393106b98f690cc4eac440bbac6c054add130f32df2833fc8510235e89b5");
+    // The summary line carries the model tags; with the fingerprint entries (new bigram, kn and tinylm hashes) and SJ-CX-3-950K (SJT30002,
+    // `+tri:d7f992ac` replacing `+tri:24ee8645`) only those 8-character tags changed (putting `+tri:24ee8645` back yields 1ace3931…).
+    assert_eq!(h(&o.stdout), "6b8f0fa3aaed3e8a3699fd067a650cc9c217282bdd3e6e2ece4b4313a3a15bbc");
+    assert_eq!(h(&o.stdout.replace("+tri:d7f992ac", "+tri:24ee8645")), "1ace393106b98f690cc4eac440bbac6c054add130f32df2833fc8510235e89b5");
 }
 
 /// The acceptance row: the shipping rerank keeps `城市` (c 0; it was row 202, 羅斯松 against 螺絲鬆, until 通語 SJ-LM-7-9.7M, whose n-gram gets that one right), the
@@ -228,7 +229,7 @@ fn the_term_applies_at_every_strength() {
         let new = full_run(&a, &BASE[..9], &set, &[&extra[..], &["--colloquial-core", TABLE]].concat());
         assert_eq!(chosen(&new.sc), with, "{level}: the level's own cell");
         let rl = if level == "standard" { String::new() } else { format!("+rl:{level}") };
-        assert!(new.stdout.contains(&format!("{rl}+acg+tri:24ee8645+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn{}+t3c  {{", cli::common::word_boost_mark())), "{level}: {}", new.stdout);
+        assert!(new.stdout.contains(&format!("{rl}+acg+tri:d7f992ac+colloq:81c2470d+rd+rx:d96f1e8f+rm+rn{}+t3c  {{", cli::common::word_boost_mark())), "{level}: {}", new.stdout);
         if let Some(plain) = without {
             let old = full_run(&b, &BASE[..9], &set, &extra);
             assert_eq!(chosen(&old.sc), plain, "{level}: the header triple, no term");

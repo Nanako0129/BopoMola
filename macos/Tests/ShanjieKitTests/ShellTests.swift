@@ -872,7 +872,7 @@ final class ShellTests: XCTestCase {
     /// rebuild makes (the word pack switch and a layout switch rebuild it), and a new shell reads the stored on.
     func testEnglishMenuItemTogglesStoresRebuildsAndSurvivesRestart() {
         let store = MemoryEnglishStore(false)  // saved off; the default is on since docs/spec/english-mixed.md §1.1, §11
-        // `rust` as one token needs 重打同一個位置算英文, absent-means-off since docs/spec/english-mixed.md §10.1: stored on here.
+        // `rust` as one token needs 重複打同一個位置算英文, absent-means-off since docs/spec/english-mixed.md §10.1: stored on here.
         store.englishOverwrite = true
         let make = {
             Shell(resources: self.resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),

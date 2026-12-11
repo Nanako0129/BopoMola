@@ -247,7 +247,7 @@ final class EnglishDefaultsNoticeTests: XCTestCase {
 
     func testNoticeTextIsTheSpecsWording() {
         XCTAssertEqual(EnglishNoticeText.title, "英打相關設定改成預設關")
-        XCTAssertTrue(EnglishNoticeText.overwrite.hasPrefix("重打同一個位置算英文：開著時"))
+        XCTAssertTrue(EnglishNoticeText.overwrite.hasPrefix("重複打同一個位置算英文：開著時"))
         XCTAssertTrue(EnglishNoticeText.shift.hasPrefix("單按 Shift 切換中英：開著時"))
         XCTAssertEqual(EnglishNoticeText.how, "要再打開，到「設定 → 選字」。")
         XCTAssertEqual([EnglishNoticeText.openSettings, EnglishNoticeText.acknowledge], ["打開設定", "知道了"])

@@ -1501,7 +1501,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         "EnglishKeyOrder",
         &m_ctrls.engKeyOrderToggle));
     root.Children().Append(MakeBoolToggleCard(
-        L"重打同一個位置算英文",
+        L"重複打同一個位置算英文",
         L"在同一組聲韻位置重複按鍵時視為英文輸入",
         307,
         s.english_overwrite,
