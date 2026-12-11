@@ -110,7 +110,7 @@ def parse_out(b):
     """(handled, commit, preedit, selected, candidates) of an Out body."""
     handled = b[11]
     (selected,) = struct.unpack_from("<i", b, 18)
-    i = 8 + 6 + 4 * 4 + 2 + 4 * 4
+    i = 8 + 6 + 4 * 4 + 2 + 6 * 4
     commit, i = utext(b, i)
     preedit, i = utext(b, i)
     (n,) = struct.unpack_from("<I", b, i)
