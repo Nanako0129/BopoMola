@@ -35,7 +35,7 @@
 - **英文後預測**（§8）：模型已載入、預測列開，並且載入了英文前文表；沒有表時預測列與沒有這個功能的引擎逐項相同。
 - 游標不在組字區尾端時，回退與英文段照樣生效：英文段開在游標處，兩邊的字分開解碼（§4.7）。
 - 數字列的串開著時，鍵先進數字層（§7.4），不經過回退規則；英文段開著時，數字層不介入，數字鍵接在英文段後面。
-- **各平台帶哪些表**：Mac 與 Windows 的套件兩張表都帶（`digits.tsv` 與 §16.5 的 `english.tsv`）。iOS 不做中英混打：iOS 的注音鍵本身就是注音符號，沒有「這串鍵其實是英文」要判斷，要打英文就切英文鍵盤，和 iOS 內建注音相同。所以 iOS 的 bundle 不放 `english.tsv`（缺檔就是 §16 的比較不生效、什麼都不說），英文表在 iOS 上不建；iOS 照樣放 `digits.tsv`。這是 iOS App 的打包規則，由建 iOS App 專案的那一片照做。英文表也因此不放進映射檔：Mac、Windows 上它留在 heap（2.40 MiB，`docs/spec/lexicon-binary.md` §5）。
+- **各平台帶哪些表**：Mac 與 Windows 的套件兩張表都帶（`digits.tsv` 與 §16.5 的 `english.tsv`）。iOS 不做中英混打：iOS 的注音鍵本身就是注音符號，沒有「這串鍵其實是英文」要判斷，要打英文就切英文鍵盤，和 iOS 內建注音相同。所以 iOS 的 bundle 不放 `english.tsv`（缺檔就是 §16 的比較不生效、什麼都不說），英文表在 iOS 上不建；iOS 照樣放 `digits.tsv`。這是 iOS App 的打包規則，由建 iOS App 專案的那一片照做。英文表也因此不放進映射檔：Mac、Windows 上它留在 heap（7.81 MiB，`docs/spec/lexicon-binary.md` §5）。
 
 ## 2. 名詞
 
@@ -256,7 +256,7 @@
 ### 7.2 評分用的機率
 
 - 數字表 `digits.tsv` 提供計數（§7.8）。前文 C 是 `lm::history(context_key(串前的文字))`，與建表時是同一個函式。
-- 表在記憶體裡是 `DigitTable`：8 段扁平的位元組（鍵的字串池、依鍵排序的各段），查詢用二分搜尋就地讀（版面與每一條檢查在 `docs/spec/lexicon-binary.md` §4.4）。它有兩個來源、同一份 `digits.tsv` 得到逐位元組相同的 8 段：主詞庫從文字建時，引擎讀 `digits.tsv` 用 `DigitTable::parse` 建在 heap；主詞庫映射自 `lexicon-core.sjlx` 時，表就是那個檔裡的 8 段，就地從映射讀。引擎的預設載入不讀 `digits.tsv` 的內容（只比它的大小）；評測 CLI 與重播用 `--lexicon-bin` 指定映像時，會讀它算 SHA-256 和檔頭比對，不同就是 `SourceHash`（`docs/spec/lexicon-binary.md` §5）。兩條路的數字表都從映像讀。兩個來源的分數逐位元相同。
+- 表在記憶體裡是 `DigitTable`：8 段扁平的位元組（鍵的字串池、依鍵排序的各段），查詢用二分搜尋就地讀（版面與每一條檢查在 `docs/spec/lexicon-binary.md` §4.4）。表有三個載入途徑、同一份 `digits.tsv` 得到逐位元組相同的 8 段：(1) 主詞庫從文字建時，引擎讀 `digits.tsv` 用 `DigitTable::parse` 建在 heap；(2) 預設載入映射 `lexicon-core.sjlx` 時，不讀 `digits.tsv` 內容（只比 `digits.tsv` 大小），表就地從映射讀；(3) 評測 CLI 與重播指定 `--lexicon-bin` 時，讀 `digits.tsv` 算 SHA-256 與檔頭比對（不同回 `SourceHash`，`docs/spec/lexicon-binary.md` §5），表同樣就地從映射讀。各途徑的分數逐位元相同。
 - 次數總和的上限：`W`、`L`、`C`、`P` 各自的次數總和要放得進 64 位元，超過就沒有表（兩個來源都一樣）；`T`、`N`、`C` 的總和要 > 0。
 - `P(D | C)` ＝ (N(C→D) ＋ β·P(D)) ／ (N(C) ＋ β)，P(D)＝N(D)／T；C 沒有 `D` 列時＝P(D)；β＝1。
 - `P_len(m | 結束)` ＝ N(L=m)／N(D)；`P_len(m | 未結束)` ＝ N(L≥m)／N(D)；m ≥ 10 都讀 `10+` 列。
