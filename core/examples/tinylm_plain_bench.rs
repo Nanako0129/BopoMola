@@ -4,10 +4,13 @@
 //! before/after comparison. CI builds it and does not run it.
 //!
 //! `cargo build --release --locked -p core --example tinylm_plain_bench`, then, in an idle window:
-//!   target/release/examples/tinylm_plain_bench data/lm/tinylm.sjtl [rounds, default 3]
+//!   target/release/examples/tinylm_plain_bench data/lm/tinylm.sjtl [rounds, default 3] [threads: 1 or 4]
 //! One line per round and a last line with the median: `tinylm-plain bench: round=<r> ms=<ms> sum=<sum of LLs>` / `... median_ms=<ms>`. The sum is the
 //! same in every round and on every build of the same kernel (a check that both builds scored the same pairs the same way).
-use core::tinylm::{Backend, TinyLm};
+//! With the third argument the rounds run inside `rowpool::scope` (4: the row-split pool of §2.4, built first; 1: no pool) and one more line follows,
+//! `rowpool builds=<n> segments=<n>`; the sum is the same with 1 and with 4. That argument needs a checkout with `rowpool`: an older checkout's own
+//! copy of this file takes the first two arguments only.
+use core::tinylm::{rowpool, Backend, TinyLm};
 use std::path::Path;
 use std::time::Instant;
 
@@ -36,17 +39,19 @@ fn pairs() -> Vec<(String, String)> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let Some(path) = args.get(1) else {
-        eprintln!("usage: tinylm_plain_bench <tinylm.sjtl> [rounds]");
+        eprintln!("usage: tinylm_plain_bench <tinylm.sjtl> [rounds] [threads: 1 or 4]");
         std::process::exit(2);
     };
     let rounds: usize = args.get(2).map(|r| r.parse().expect("rounds")).unwrap_or(3);
+    let threads: Option<u32> = args.get(3).map(|t| t.parse().ok().filter(|n| *n == 1 || *n == 4).expect("threads: 1 or 4"));
+    let pool = if threads == Some(4) { Some(rowpool::get_or_build().expect("the row-split pool could not be built")) } else { None };
     let model = TinyLm::load(Path::new(path)).expect("load");
     let owned = pairs();
     let items: Vec<(&str, &str)> = owned.iter().map(|(k, c)| (k.as_str(), c.as_str())).collect();
     let mut ms = Vec::with_capacity(rounds);
     for r in 1..=rounds {
         let t = Instant::now();
-        let ll = model.ll_many_with(Backend::Plain, &items).expect("ll_many_with");
+        let ll = rowpool::scope(pool, || model.ll_many_with(Backend::Plain, &items)).expect("ll_many_with");
         let el = t.elapsed().as_secs_f64() * 1000.0;
         let sum: f64 = ll.iter().sum();
         println!("tinylm-plain bench: round={r} ms={el:.1} sum={sum:.9}");
@@ -54,4 +59,8 @@ fn main() {
     }
     ms.sort_by(f64::total_cmp);
     println!("tinylm-plain bench: rounds={rounds} median_ms={:.1}", ms[ms.len() / 2]);
+    if threads.is_some() {
+        let st = rowpool::stats();
+        println!("rowpool builds={} segments={}", st.builds, st.segments);
+    }
 }

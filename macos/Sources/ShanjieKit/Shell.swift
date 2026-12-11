@@ -1071,7 +1071,7 @@ public final class Shell {
     /// The browser first-syllable passive prediction row hiding only applies to Zhuyin layouts (`standard` / `eten`),
     /// so in Flypy and Pinyin (always-open candidate bar) the toggle is greyed while keeping its stored value.
     var browserFirstSyllableEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
-    /// The 重打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
+    /// The 重複打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
     var englishOverwriteEnabled: Bool { englishEnabled && englishOn }
     /// The 依按鍵順序判斷英文 choice is greyed on the same condition as the overwrite choice.
     var englishKeyOrderEnabled: Bool { englishOverwriteEnabled }
@@ -1576,7 +1576,7 @@ public final class Shell {
         return engine?.setTone3(on)
     }
 
-    /// The settings window's 重打同一個位置算英文 choice (docs/spec/english-mixed.md §11): stored, and sent to the engine; the snapshot is for the
+    /// The settings window's 重複打同一個位置算英文 choice (docs/spec/english-mixed.md §11): stored, and sent to the engine; the snapshot is for the
     /// caller to show (nothing on screen changes: an English run is text).
     func setEnglishOverwrite(_ on: Bool) -> CoreResult? {
         englishOverwriteOn = on
@@ -2604,7 +2604,7 @@ public final class Session {
         }
     }
 
-    /// The settings window's 重打同一個位置算英文 choice: the snapshot is shown, if this session owns the composition.
+    /// The settings window's 重複打同一個位置算英文 choice: the snapshot is shown, if this session owns the composition.
     func applyEnglishOverwrite(_ on: Bool) {
         switch shell.setEnglishOverwrite(on) {
         case .ok(let o)? where shell.owner === self: apply(o)
