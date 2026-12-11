@@ -207,6 +207,9 @@ pub struct RerankJob {
     /// the last L characters of `Engine::left_full` (docs/spec/semantic-rerank.md §5.2; nothing longer is copied into a job).
     left: String,
     stretches: Vec<Stretch>,
+    /// docs/spec/semantic-rerank.md §2.4: the engine's row-split pool when the job was made (`Engine::set_rerank_pool`; `None`: one thread),
+    /// copied here because the job never reads the engine again. `run` puts it in its thread's scope.
+    pool: Option<&'static crate::tinylm::rowpool::Pool>,
 }
 
 /// One stretch's choice: index into the job's paths, and that path when it is not the first.
@@ -242,7 +245,14 @@ impl RerankJob {
     /// order (put together here, once per stretch): the gate, the colloquial term, the fusion, delta and the learning term all take the new first
     /// candidate as the anchor, and the chosen position is mapped back to a `paths` index (a position outside `order` is no choice: the new first).
     /// An error of the small model keeps `paths[0]`, the decoder's first, before any mapping. With an empty `order` every list is the stretch's own.
+    ///
+    /// The small model's not-transposed products go to the job's row-split pool when it has one (docs/spec/semantic-rerank.md §2.4): the same
+    /// bits as on one thread.
     pub fn run(&self) -> RerankResult {
+        crate::tinylm::rowpool::scope(self.pool, || self.run_scoped())
+    }
+
+    fn run_scoped(&self) -> RerankResult {
         let mut before = self.left.clone();
         let choices = self
             .stretches
@@ -1547,6 +1557,9 @@ pub struct Engine {
     generation: u64,
     /// The job of the last refresh, until `take_rerank_job` or the next change.
     rerank_job: Option<RerankJob>,
+    /// docs/spec/semantic-rerank.md §2.4: the row-split pool the jobs of this engine use (`set_rerank_pool`, from
+    /// `shanjie_engine_set_rerank_threads`); `None` (the default) is one thread. Not shared with engines made from this one's parts.
+    rerank_pool: Option<&'static crate::tinylm::rowpool::Pool>,
     /// zhen-mixed: the switch (default off; `set_english`).
     english: bool,
     /// Show an unfinished syllable's raw key record (default off); parsing and key dispatch are unchanged.
@@ -2628,6 +2641,7 @@ impl Engine {
             fuzzy_skips: 0,
             generation: next_generation(),
             rerank_job: None,
+            rerank_pool: None,
             english: false,
             english_raw_preedit: false,
             shadow_key: [None; 3],
@@ -2898,6 +2912,17 @@ impl Engine {
     /// The job of the last change, if it has one (none without a model, with rerank or demotion off, or with nothing to rerank).
     pub fn take_rerank_job(&mut self) -> Option<RerankJob> {
         self.rerank_job.take()
+    }
+
+    /// docs/spec/semantic-rerank.md §2.4: the row-split pool of the jobs made from now on (`None`: one thread). A job already made keeps
+    /// the value it was made with. Changes no decoding and no output.
+    pub fn set_rerank_pool(&mut self, pool: Option<&'static crate::tinylm::rowpool::Pool>) {
+        self.rerank_pool = pool;
+    }
+
+    /// The row-split pool of the jobs (`set_rerank_pool`).
+    pub fn rerank_pool(&self) -> Option<&'static crate::tinylm::rowpool::Pool> {
+        self.rerank_pool
     }
 
     /// docs/spec/semantic-rerank.md §6.4: puts the chosen paths into the composition and returns the new output. `None` (nothing changes) when the
@@ -6404,7 +6429,17 @@ impl Engine {
             // The conditions of docs/spec/semantic-rerank.md §4: a table is loaded, and `colloquial::applies` (chat, the
             // measured small model; any strength, docs/spec/semantic-rerank.md §4.4).
             let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, model));
-            self.rerank_job = Some(RerankJob { generation: self.generation, model: model.clone(), params, colloquial, level: self.rerank_level, eps_sinit: self.eps_sinit, left, stretches });
+            self.rerank_job = Some(RerankJob {
+                generation: self.generation,
+                model: model.clone(),
+                params,
+                colloquial,
+                level: self.rerank_level,
+                eps_sinit: self.eps_sinit,
+                left,
+                stretches,
+                pool: self.rerank_pool,
+            });
         }
         Ok(())
     }
@@ -7519,6 +7554,7 @@ impl Engine {
                                     eps_sinit: self.eps_sinit,
                                     left: job_left,
                                     stretches,
+                                    pool: self.rerank_pool,
                                 });
                             }
                         }
@@ -10224,7 +10260,17 @@ mod pool_recur_tests {
         assert_eq!(pool_lists(&cands, &ng, Vec::new, &manual, None, None).0, [false; 4]);
     }
     fn job(s: Stretch, params: (f64, f64, f64)) -> RerankJob {
-        RerankJob { generation: 1, model: toy(), params, colloquial: None, level: RerankLevel::Standard, eps_sinit: 1.0, left: String::new(), stretches: vec![s] }
+        RerankJob {
+            generation: 1,
+            model: toy(),
+            params,
+            colloquial: None,
+            level: RerankLevel::Standard,
+            eps_sinit: 1.0,
+            left: String::new(),
+            stretches: vec![s],
+            pool: None,
+        }
     }
     fn none() -> ManualSet {
         ManualSet::default()
@@ -10390,9 +10436,19 @@ mod pool_recur_tests {
     #[test]
     fn a_job_holds_no_recurrence_set() {
         fn job_fields(j: RerankJob) {
-            let RerankJob { generation, model, params, colloquial, level, eps_sinit, left, stretches } = j;
-            let _: (u64, Arc<TinyLm>, (f64, f64, f64), Option<Arc<Colloquial>>, RerankLevel, f64, String, Vec<Stretch>) =
-                (generation, model, params, colloquial, level, eps_sinit, left, stretches);
+            // `pool` is a reference to the process's thread pool (docs/spec/semantic-rerank.md §2.4): it holds no text of any kind.
+            let RerankJob { generation, model, params, colloquial, level, eps_sinit, left, stretches, pool } = j;
+            let _: (
+                u64,
+                Arc<TinyLm>,
+                (f64, f64, f64),
+                Option<Arc<Colloquial>>,
+                RerankLevel,
+                f64,
+                String,
+                Vec<Stretch>,
+                Option<&'static crate::tinylm::rowpool::Pool>,
+            ) = (generation, model, params, colloquial, level, eps_sinit, left, stretches, pool);
         }
         fn stretch_fields(s: Stretch) {
             let Stretch { at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap } = s;

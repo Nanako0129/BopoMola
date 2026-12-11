@@ -16,7 +16,9 @@ mkdir -p "$T/component" "$T/data" "$T/config" "$T/cache"
 python3 -c 'import sys, xml.etree.ElementTree as ET; t = ET.parse(sys.argv[1]); t.find(".//exec").text = f"{sys.argv[3]} --ibus"; t.write(sys.argv[2], encoding="utf-8", xml_declaration=True)' "$ROOT/linux/engine/data/bopomola.xml.in" "$T/component/bopomola.xml" "$ENGINE"
 cat >| "$T/inner.sh" <<'EOF'
 set -euo pipefail
-ibus-daemon --single --panel=disable --config=disable --cache=none --address="$IBUS_ADDRESS" 2>> "$T/daemon.err" &
+# --verbose: without it ibus-daemon starts components with stdout and stderr on /dev/null (bus/component.c), so the engine's
+# `rerank threads` line below would never reach daemon.err. It adds only DEBUG and WARNING lines of the daemon (CRITICAL is printed either way).
+ibus-daemon --single --panel=disable --config=disable --cache=none --verbose --address="$IBUS_ADDRESS" 2>> "$T/daemon.err" &
 DAEMON=$!
 # ibus-daemon refuses to start when IBUS_ADDRESS already reaches a daemon: B gets its own address in its environment.
 IBUS_ADDRESS="$IBUS_ADDRESS2" ibus-daemon --single --panel=disable --config=disable --cache=none --address="$IBUS_ADDRESS2" 2>> "$T/daemon2.err" &
@@ -36,5 +38,16 @@ for e in "$T/daemon.err" "$T/daemon2.err"; do
 done
 # R2: the engine's stderr (it shares the daemons') holds only fixed English lines, never typed text.
 if grep -q -e '測' -e '試' -e '你' -e '電' "$T/daemon.err" "$T/daemon2.err" 2>/dev/null; then echo "FAIL typed text in stderr"; rc=1; fi
+# LINUX-MT-2 (docs/spec/linux.md §2): the engine reads its rerank threads back before it is installed and prints them with the CPU count;
+# the engine that got installed is set to 4 on 4 or more CPUs, else it stays at 1.
+line=$(grep -a -m1 -E '^bopomola-engine: rerank threads [0-9]+ \(parallelism [0-9]+\)$' "$T/daemon.err" || true)
+if [ -z "$line" ]; then
+  echo "FAIL no 'bopomola-engine: rerank threads' line in the daemon's stderr"; rc=1
+else
+  n=$(printf '%s\n' "$line" | sed -E 's/^.*rerank threads ([0-9]+) .*$/\1/')
+  p=$(printf '%s\n' "$line" | sed -E 's/^.*\(parallelism ([0-9]+)\)$/\1/')
+  want=1; [ "$p" -ge 4 ] && want=4
+  if [ "$n" = "$want" ]; then echo "ok $line"; else echo "FAIL $line (want $want)"; rc=1; fi
+fi
 rm -rf "$T"
 exit "$rc"

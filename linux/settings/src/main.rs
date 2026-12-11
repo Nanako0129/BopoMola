@@ -242,7 +242,7 @@ fn build(app: &adw::Application) {
     info(&r, "快打時，同一個字的注音鍵先後顛倒（例如 ㄍㄜˋ 打成 ㄜㄍˋ）照注音處理，不會變成英文。關掉而且「依按鍵順序判斷英文」開著時，ls、mv 這類字不用按 Shift，但快打容易誤觸。");
     let r = cx.switch(&g, "依按鍵順序判斷英文", ws::VAL_ENGLISH_KEY_ORDER, |s| s.english_key_order);
     info(&r, "打了聲調鍵才發現音節不存在時，整段變成英文（馬上按 Esc 變回注音）；「快打時鍵序顛倒不當英文」關著時，注音鍵沒照順序也會變成英文。");
-    let r = cx.switch(&g, "重打同一個位置算英文", ws::VAL_ENGLISH_OVERWRITE, |s| s.english_overwrite);
+    let r = cx.switch(&g, "重複打同一個位置算英文", ws::VAL_ENGLISH_OVERWRITE, |s| s.english_overwrite);
     info(&r, "ok、rust、gta6 這類字要靠它。開了之後，用重打同一個位置來改錯的注音也會變成英文（馬上按 Esc 變回注音）。");
     let r = cx.switch(&g, "單按 Shift 切換中英", ws::VAL_SHIFT_TOGGLE, |s| s.shift_toggle);
     info(&r, "fcitx5 只認右邊的 Shift；GNOME 上中英提示顯示在頂列。");

@@ -132,7 +132,7 @@ public struct MenuEntry: Equatable, Sendable {
         public static let englishKeyOrder = "依按鍵順序判斷英文"
         public static let englishKeyOrderNote = "打了聲調鍵才發現音節不存在時，整段變成英文（馬上按 Esc 變回注音）；「快打時鍵序顛倒不當英文」關著時，注音鍵沒照順序也會變成英文。"
         /// The toggle after it and its line (docs/spec/english-mixed.md §11).
-        public static let englishOverwrite = "重打同一個位置算英文"
+        public static let englishOverwrite = "重複打同一個位置算英文"
         public static let englishOverwriteNote = "ok、rust、gta6 這類字要靠它。開了之後，用重打同一個位置來改錯的注音也會變成英文（馬上按 Esc 變回注音）。"
         /// The Shift-toggle switch in the settings window and the line under it (docs/spec/keys-and-composition.md §9.1).
         public static let shiftToggle = "單按 Shift 切換中英"
