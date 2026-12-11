@@ -394,6 +394,10 @@ struct SettingsPageForm: View {
                         .padding(.top, Self.halfPunctTopPadding)
                     }
                     .disabled(!model.halfPunct)
+                    // docs/spec/keys-and-composition.md §4.1.1: rule 1m's Ctrl keys under key scheme 0; every layout.
+                    Toggle(SettingsModel.ctrlPunctTitle, isOn: Binding(get: { model.ctrlPunct }, set: { model.setCtrlPunct($0) }))
+                    Text(SettingsModel.ctrlPunctNote)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("聊天／書面") {
                     Picker("切換方式", selection: Binding(get: { model.profileMode }, set: { model.setProfileMode($0) })) {
@@ -434,10 +438,10 @@ struct SettingsPageForm: View {
                     }
                     .disabled(!model.candidateForwardEnabled)
                     Toggle(MenuEntry.Text.prediction, isOn: Binding(get: { model.prediction }, set: { model.setPrediction($0) }))
-                    // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off; not in the menu.
+                    // docs/spec/prediction.md §9.4: right under 即時預測, greyed (setting kept) while it is off or in Flypy/Pinyin; not in the menu.
                     Toggle(MenuEntry.Text.browserFirstSyllable,
                            isOn: Binding(get: { model.browserFirstSyllable }, set: { model.setBrowserFirstSyllable($0) }))
-                        .disabled(!model.prediction)
+                        .disabled(!model.browserFirstSyllableEnabled)
                     Text(MenuEntry.Text.browserFirstSyllableNote)
                         .font(.caption).foregroundStyle(.secondary)
                     // Greyed while the prediction row is off or in Flypy (docs/spec/prediction.md §6).

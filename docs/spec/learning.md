@@ -68,6 +68,7 @@
   - 每個 IBus 引擎物件依 App 送來的 `ContentType`（purpose、hints 的原始位元）分三級：purpose 是 `PASSWORD`／`PIN` 或 hints 有 `HIDDEN_TEXT` 為 `PasswordOrPin`，按鍵全部直通、不呼叫核心、不讀不寫學習；hints 有 `PRIVATE` 為 `PrivateOnly`，照常組字、學習不寫、照常讀；其餘為 `Normal`。
   - 每次呼叫可能學習的核心函式之前（按鍵、點候選、捲動候選）用當下的等級算 `LearnAuth`；組字的隱私是黏著的，曾在 `PrivateOnly` 以上的組字到結束前都不寫。
   - 沒有程式名閘門（GNOME Wayland 與 Qt App 沒有程式名；GNOME on Xorg 的 GTK App 的閘門在之後的片 LINUX-C2S2）。
+- **Linux 版（fcitx5）**（`docs/spec/linux.md` §7.3、§7.5）：同一個 `privacy::Gate`；按鍵、點候選（`Pick`）與右 Shift 切換（`SetAscii`）都在送出前用當下的 `capabilityFlags()` 取樣，結果放進該訊息的 `allow_learning`，引擎照用並與組字的 `ctx_allow_learning` 取交集。
 
 ### 3.2 核心語意
 
@@ -96,7 +97,7 @@
 | Esc、Backspace／Delete 清空 | 不學 |
 | 解碼失敗（`key()` 回 4，引擎重置） | 不學 |
 
-- **小鶴雙拼（`layout = 2`）**：以空白鍵、數字鍵 `1`–`9` 或標點送出整段組字時呼叫 `learn_flypy_commit` 記錄已確認段落之選字與 2–4 字新詞；按 `Enter`／`Shift+Enter` 直接送出原始 ASCII 按鍵，不寫入中文學習；按 `Cmd+Backspace` 可遺忘目前反白之小鶴候選詞或使用者新詞。
+- **小鶴雙拼（`layout = 2`）**：以空白鍵、數字鍵 `1`–`9` 或標點送出整段組字時呼叫 `learn_flypy_commit` 記錄已確認段落之選字與 2–4 字新詞；其中選取非第 `0` 項（`index != 0`）之詞庫或二元接續補全項會記下空字串被取代詞 `displaced = Some("")`（以空白鍵或第 `0` 項接受預設尾鍵補全則不寫入學習記錄，維持 §4.2 僅學習改選的原則），而選取學習新詞補全（`learned_new`）則走 §8.4 既有新詞使用路徑。按 `Enter`／`Shift+Enter` 直接送出原始 ASCII 按鍵，不寫入中文學習；按 `Cmd+Backspace` 可遺忘目前反白之小鶴候選詞、補全項或使用者新詞。
 - **漢語拼音（`layout = 3`）**：沿用同一份 `learning.tsv` 與隱私閘門；透過 `Learner::by_first` 與 `matching_readings` 依詞庫實際帶聲調注音讀音讀寫，讓完整拼音、簡拼、容錯與注音共用紀錄（句首因拼音無法提供後續帶調音節，一律以 `^>$` 讀寫，與注音以 `^><下一音節>` 記下的句首紀錄不直接互通，全域化 `*` 與句尾 `^>$`、漢字前文紀錄則共用；見 `docs/spec/pinyin.md` §4）。
 
 ### 4.2 哪些選字算改選

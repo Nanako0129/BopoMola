@@ -10,15 +10,15 @@
 
 ## 1. 啟用方式
 
-- 透過既有 C ABI 的 `layout = 3` 建立引擎（`shanjie_engine_new`、`shanjie_engine_new_packs`、`shanjie_engine_new_shared`：`0` 標準注音、`1` 倚天注音、`2` 小鶴雙拼、`3` 漢語拼音；`>= 4` 回 `SHANJIE_ERR_INVALID` = 2）。不另開 `set_pinyin` 介面。
-- 切換排列走與標準／倚天／小鶴雙拼相同的重建生命週期（macOS `Shell.selectLayout`、Windows `MenuAction::SetLayoutPinyin`）。
+- 透過既有 C ABI 的 `layout = 3` 建立引擎（`shanjie_engine_new`、`shanjie_engine_new_packs`、`shanjie_engine_new_shared`：`0` 標準注音、`1` 倚天注音、`2` 雙拼（預設微軟雙拼）、`3` 漢語拼音；`>= 4` 回 `SHANJIE_ERR_INVALID` = 2）。不另開 `set_pinyin` 介面。
+- 切換排列走與標準／倚天／雙拼相同的重建生命週期（macOS `Shell.selectLayout`、Windows `MenuAction::SetLayoutPinyin`）。
 
 ## 2. 前端：一串字母到候選
 
 程式在 `core/src/pinyin/`：`segment`（切音節）、`zhuyin`（拼音轉無聲調注音）、`abbr`（簡拼）、`tolerant`（打錯字與未完成音節）、`decode`（`Frontend`）。
 
 - 正規化：去頭尾空白、轉小寫、`ü` 當 `v`，只留 a–z、`'` 與空白；`'` 與空白是強制分界。
-- 切法：每一段可以是完整音節、簡拼（只打聲母，`x`＝ㄒ；單打 `z`／`c`／`s` 也涵蓋 zh／ch／sh，`y` 是 ㄧ 或 ㄩ），或（只有最後一段）未完成音節。最長優先深度優先搜尋最多產生 2,000 種切法（`MAX_GENERATED`），先依音節數取前 64 種（`SEGMENTATIONS_RANKED`）交給前端依（音節數、簡拼數、未完成數）由小到大排；為了避免長句被多餘簡拼或母音拆音節（如 `ji+a`、`mi+an`）拖慢，過濾掉 `abbrs > best_abbrs` 與 `n > (best_n > 4 ? best_n : best_n + 1)` 的切法，長句（`n >= 7`）上限取前 2 種、短句取前 8 種（`SEGMENTATIONS`），並以 `BEAM`（32）執行純 n-gram 模式解碼。`PatternIndex` 採平鋪 CSR（`by_toneless` 精準無聲調索引＋`by_first` 壓縮首碼索引）並在載入 LM 時預熱，`PinyinState` 維護組字生命週期內的區段與前綴 DP 快取（`PatternDecodeCache`）與前綴詞快取；在 29 句冒煙句（590 鍵）release 建置實測每鍵平均約 `0.42 ms`、p95 約 `1.14 ms`、最大 `1.86 ms`（含第 1 鍵 `0.76 ms`；同批 29 句小鶴雙拼 404 鍵為平均 `2.10 ms`、p95 `5.76 ms`、最大 `8.63 ms`）。
+- 切法：每一段可以是完整音節、簡拼（只打聲母，`x`＝ㄒ；單打 `z`／`c`／`s` 也涵蓋 zh／ch／sh，`y` 是 ㄧ 或 ㄩ），或（只有最後一段）未完成音節。最長優先深度優先搜尋最多產生 2,000 種切法（`MAX_GENERATED`），先依音節數取前 64 種（`SEGMENTATIONS_RANKED`）交給前端依（音節數、簡拼數、未完成數）由小到大排；為了避免長句被多餘簡拼或母音拆音節（如 `ji+a`、`mi+an`）拖慢，過濾掉 `abbrs > best_abbrs` 與 `n > (best_n > 4 ? best_n : best_n + 1)` 的切法，長句（`n >= 7`）上限取前 2 種、短句取前 8 種（`SEGMENTATIONS`），並以 `BEAM`（32）執行純 n-gram 模式解碼。`PatternIndex` 採平鋪 CSR（`by_toneless` 精準無聲調索引＋`by_first` 壓縮首碼索引）並在載入 LM 時預熱，`PinyinState` 維護組字生命週期內的區段與前綴 DP 快取（`PatternDecodeCache`）與前綴詞快取；在 29 句冒煙句（590 鍵）release 建置實測每鍵平均約 `0.42 ms`、p95 約 `1.14 ms`、最大 `1.86 ms`（含第 1 鍵 `0.76 ms`；同批 29 句雙拼 404 鍵基準見 `core/tests/pinyin_compose.rs` 的 `timing_per_key_flypy`）。
 - 每段的單位（`crate::pattern::Unit`）：
   - 完整音節：本身罰 0，加上內建容錯替代音（聲母 z/zh、c/ch、s/sh 罰 2.75，n/l、f/h 罰 2.0；韻母 in/ing、en/eng、an/ang 罰 1.5；聲母、韻母各最多一條，可疊加）。
   - 最後一段：不是完整音節的（如 `zhon`）讀成以它開頭的音節，罰 0.5；本身是完整音節的（如 `qi`）延長成更長的音節罰 2.5；缺介音（如 `ha` → `hua…`）再加 1.0。
@@ -38,7 +38,7 @@
 |---|---|
 | a–z（無修飾鍵） | 開始組字 |
 | `key_scheme == 0`（Mac）標點鍵 | 沿用 `flypy_punct`：單按 `, . ; /` 出全形（`，。；／`）；`` ` [ ] \ ' `` 依 `half_punct_of` 與 `punct_layout` 輸出；`Shift+符號`、`Ctrl+\`、`Option`／`Option+Shift` 規則 1o 立即送出；單按 `=` 一律直通（與半形設定位元 22 反灰一致） |
-| `key_scheme == 1`（微軟）標點鍵 | 單按 `, . ; /` 出全形；`Ctrl+符號`（`MS_CTRL_PUNCT`）與 `Ctrl+Shift+符號`（`MS_CTRL_SHIFT_PUNCT`）立即送出全形；`Shift+符號` 與單按 `` ` [ ] \ ' = `` 直通 |
+| `key_scheme == 1`（微軟）標點鍵 | 單按 `, . ; /` 出全形；`Ctrl+符號`（`MS_CTRL_PUNCT`）與 `Ctrl+Shift+符號`（`MS_CTRL_SHIFT_PUNCT`）立即送出全形（`set_ctrl_punct` 開著時 `key_scheme == 0` 也一樣，`docs/spec/keys-and-composition.md` §4.1.1）；`Shift+符號` 與單按 `` ` [ ] \ ' = `` 直通 |
 | 其他鍵（數字、空白、Enter、Backspace、方向鍵、Shift+字母、不支援修飾鍵等）與 ASCII 狀態 | 直通（`handled` 0） |
 
 ### 3.2 組字中
@@ -54,7 +54,7 @@
 | Backspace（無修飾鍵） | 刪最後一個字母並重算；沒有字母時刪最後一個已選字並修剪待學段落；刪空時結束組字 |
 | Esc | 丟掉整個組字，不送出 |
 | ←／↑、→／↓（無修飾鍵） | 反白往前／往後一個（可跨頁） |
-| 其餘標點鍵 | `key_scheme == 0` 走 `flypy_punct`（規則 1o 吃掉）；`key_scheme == 1` 走 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT`、`, . ; /` 與 `ms_punct_of`（使 `Shift+符號` 與單按 `[ ] \` 以 `handled` 1 送出「已選字＋第一句＋標點」，單按 `` ` `` 吃掉，與 `Layout::Flypy` 及 Windows IMM32 `may_eat` 一致） |
+| 其餘標點鍵 | `key_scheme == 0` 走 `flypy_punct`（規則 1o 吃掉；`set_ctrl_punct` 開著時 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT` 照 `key_scheme == 1`）；`key_scheme == 1` 走 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT`、`, . ; /` 與 `ms_punct_of`（使 `Shift+符號` 與單按 `[ ] \` 以 `handled` 1 送出「已選字＋第一句＋標點」，單按 `` ` `` 吃掉，與 `Layout::Flypy` 及 Windows IMM32 `may_eat` 一致） |
 | ASCII 狀態下的可印字元（`0x21..=0x7E`，無修飾鍵） | 送出已選字＋原始字母，再直通（`handled` 0） |
 | 其他不支援修飾鍵（Command／Control／Option／Caps Lock） | 直通，組字不變 |
 

@@ -229,6 +229,7 @@ const fn max_eat_cfg(key_scheme: u8) -> ClientConfig {
         loaded_packs_mask: 0,
         app_chat_state: 0,
         update_avail: (0, 0, 0),
+        candidate_size: 0,
     }
 }
 
@@ -637,6 +638,8 @@ mod tests {
             english_run_utf16_len: 0,
             active_span_utf16_start: 0,
             active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
             candidates: vec![vec![0x597D], vec![0x5011]],
         };
         // Passive vertical/horizontal prediction rows: page_keys_open is false.

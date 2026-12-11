@@ -299,11 +299,13 @@ public final class MemoryFuzzyStore: FuzzyStore {
 }
 
 /// Where the "部分符號使用半形" switch and its 27-bit symbol mask are kept (docs/spec/keys-and-composition.md §8.1):
-/// `halfPunct` `nil` means never chosen (off); `halfPunctMask` `nil` means never chosen (`CoreEngine.halfPunctDefaultMask`).
+/// `halfPunct` `nil` means never chosen (off); `halfPunctMask` `nil` means never chosen (`CoreEngine.halfPunctDefaultMask`). It also keeps
+/// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1): `ctrlPunct` `nil` means never chosen (off).
 @MainActor
 public protocol HalfPunctStore: AnyObject {
     var halfPunct: Bool? { get set }
     var halfPunctMask: UInt32? { get set }
+    var ctrlPunct: Bool? { get set }
 }
 
 /// The in-memory HalfPunctStore.
@@ -311,9 +313,11 @@ public protocol HalfPunctStore: AnyObject {
 public final class MemoryHalfPunctStore: HalfPunctStore {
     public var halfPunct: Bool?
     public var halfPunctMask: UInt32?
-    public init(halfPunct: Bool? = nil, halfPunctMask: UInt32? = nil) {
+    public var ctrlPunct: Bool?
+    public init(halfPunct: Bool? = nil, halfPunctMask: UInt32? = nil, ctrlPunct: Bool? = nil) {
         self.halfPunct = halfPunct
         self.halfPunctMask = halfPunctMask
+        self.ctrlPunct = ctrlPunct
     }
 }
 
@@ -829,6 +833,8 @@ public final class Shell {
     private let halfPunctStore: HalfPunctStore
     /// docs/spec/keys-and-composition.md §8.1: whether selected symbol keys send half-width characters directly (default off); sent to every engine `setUp` configures.
     public private(set) var halfPunctOn = false
+    /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1, default off): sent to every engine `build()` makes and on every change.
+    public private(set) var ctrlPunctOn = false
     /// docs/spec/keys-and-composition.md §8.1: the 27-bit symbol mask kept even while `halfPunctOn` is off; unknown bits are masked off on load and write.
     public private(set) var halfPunctMask: UInt32 = CoreEngine.halfPunctDefaultMask
     var effectiveHalfPunctMask: UInt32 { halfPunctOn ? halfPunctMask : 0 }
@@ -1062,7 +1068,10 @@ public final class Shell {
     /// The one-symbol typo checkbox and abbreviation composer only apply to Zhuyin layouts (`standard` / `eten`).
     var fuzzyOneSymEnabled: Bool { mode != .flypy && mode != .pinyin }
     var abbreviationEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
-    /// The 重打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
+    /// The browser first-syllable passive prediction row hiding only applies to Zhuyin layouts (`standard` / `eten`),
+    /// so in Flypy and Pinyin (always-open candidate bar) the toggle is greyed while keeping its stored value.
+    var browserFirstSyllableEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
+    /// The 重複打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
     var englishOverwriteEnabled: Bool { englishEnabled && englishOn }
     /// The 依按鍵順序判斷英文 choice is greyed on the same condition as the overwrite choice.
     var englishKeyOrderEnabled: Bool { englishOverwriteEnabled }
@@ -1243,6 +1252,7 @@ public final class Shell {
         punctLayout = PunctLayout(stored: layoutStore.punctLayout)
         self.halfPunctStore = halfPunctStore
         halfPunctOn = halfPunctStore.halfPunct ?? false
+        ctrlPunctOn = halfPunctStore.ctrlPunct ?? false
         halfPunctMask = (halfPunctStore.halfPunctMask ?? CoreEngine.halfPunctDefaultMask) & CoreEngine.halfPunctAllMask
         self.shiftHint = shiftHint
         self.englishNoticeStore = englishNoticeStore
@@ -1409,6 +1419,10 @@ public final class Shell {
         if let o = owner { o.applyHalfPunctMask(mask) } else { dropOnFailure(setHalfPunctMask(mask)) }
     }
 
+    func applyCtrlPunct(_ on: Bool) {
+        if let o = owner { o.applyCtrlPunct(on) } else { dropOnFailure(setCtrlPunct(on)) }
+    }
+
     func applyEnglishOverwrite(_ on: Bool) {
         if let o = owner { o.applyEnglishOverwrite(on) } else { dropOnFailure(setEnglishOverwrite(on)) }
     }
@@ -1562,7 +1576,7 @@ public final class Shell {
         return engine?.setTone3(on)
     }
 
-    /// The settings window's 重打同一個位置算英文 choice (docs/spec/english-mixed.md §11): stored, and sent to the engine; the snapshot is for the
+    /// The settings window's 重複打同一個位置算英文 choice (docs/spec/english-mixed.md §11): stored, and sent to the engine; the snapshot is for the
     /// caller to show (nothing on screen changes: an English run is text).
     func setEnglishOverwrite(_ on: Bool) -> CoreResult? {
         englishOverwriteOn = on
@@ -1635,6 +1649,15 @@ public final class Shell {
         halfPunctStore.halfPunctMask = clean
         defer { changed() }
         return engine?.setHalfPunct(effectiveHalfPunctMask)
+    }
+
+    /// The settings window's 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1): stored, and sent to the engine, whose next key reads it.
+    /// Nothing shown changes, so the snapshot is not applied.
+    func setCtrlPunct(_ on: Bool) -> CoreResult? {
+        ctrlPunctOn = on
+        halfPunctStore.ctrlPunct = on
+        defer { changed() }
+        return engine?.setCtrlPunct(on)
     }
 
     /// The menu's choice (docs/spec/semantic-rerank.md §8.2): stored, and sent to the engine, which recomputes the composition (off: the n-gram
@@ -2038,6 +2061,10 @@ public final class Shell {
         halfPunctSent.append(halfPunct)
         if case .failed(let c) = e.setHalfPunct(halfPunct) {
             Log.shell.error("shanjie_engine_set_half_punct failed, code \(c)")
+        }
+        // And rule 1m's Ctrl keys (docs/spec/keys-and-composition.md §4.1.1), every time: the core's default is off.
+        if case .failed(let c) = e.setCtrlPunct(ctrlPunctOn) {
+            Log.shell.error("shanjie_engine_set_ctrl_punct failed, code \(c)")
         }
         // A rebuilt engine starts with the core's default (off since S7c-2c), and load_tinylm leaves the switch alone: the shell's
         // own value is sent every time, so the core's default never decides.
@@ -2577,7 +2604,7 @@ public final class Session {
         }
     }
 
-    /// The settings window's 重打同一個位置算英文 choice: the snapshot is shown, if this session owns the composition.
+    /// The settings window's 重複打同一個位置算英文 choice: the snapshot is shown, if this session owns the composition.
     func applyEnglishOverwrite(_ on: Bool) {
         switch shell.setEnglishOverwrite(on) {
         case .ok(let o)? where shell.owner === self: apply(o)
@@ -2658,6 +2685,11 @@ public final class Session {
     /// 部分符號使用半形: nothing shown changes, so only a failure is handled.
     func applyHalfPunct(_ on: Bool) {
         if case .failed(let c)? = shell.setHalfPunct(on) { _ = fail(c) }
+    }
+
+    /// 用 Ctrl 打全形標點: nothing shown changes, so only a failure is handled.
+    func applyCtrlPunct(_ on: Bool) {
+        if case .failed(let c)? = shell.setCtrlPunct(on) { _ = fail(c) }
     }
 
     func applyHalfPunctMask(_ mask: UInt32) {
@@ -2785,8 +2817,9 @@ public final class Session {
         self.bundle = bundle
         let paused = applyLearningGate(engine, bundle: bundle)
         // docs/spec/keys-and-composition.md §9.2: once per composition, before the key that may start it and so before its
-        // first setMarkedText. Only a character key without Control, Option, Command or Caps Lock
-        // can start one, so pass-through keys outside a composition never read the client.
+        // first setMarkedText. Only a character key without Control, Option, Command or Caps Lock reads the client here, so
+        // pass-through keys outside a composition never read it. The modified keys that can also start a composition (Ctrl+\, rule
+        // 1o's Option keys and, with set_ctrl_punct, rule 1m's Control keys) start it without a left context.
         // docs/spec/english-mixed.md §9: p starts as unknown for every key that may start a composition, modifiers or not, and is
         // taken from the same read.
         if !shell.composing {
@@ -2859,8 +2892,8 @@ public final class Session {
         // decided, because the decision depends on whether one is coming.
         let took = takePred(seq: seq)
         if took == .failed { return }
-        // docs/spec/english-mixed.md §4.6: an open English run has no candidates, so the hint takes the window's place.
-        let hint = o.candidates.isEmpty && o.englishRunLength > 0
+        // docs/spec/english-mixed.md §4.6: an open English run in Chinese mode has no candidates, so the hint takes the window's place.
+        let hint = o.candidates.isEmpty && o.englishRunLength > 0 && !shell.engineAscii
         // docs/spec/macos-shell.md §14.3: waiting for a row, an output without one leaves the previous row drawn (inert) when it took a new job, and when it took none
         // but the core still owes the row (a key it ate, a setting that changes the look): the job in hand applies later and draws the row. Anything else decides
         // the panel as ever (an output with a row, a window or a hint; nothing owed any more).
@@ -2907,8 +2940,8 @@ public final class Session {
     }
 
     /// docs/spec/prediction.md §9.2, §9.4: a passive prediction row for the first syllable, in a browser, is not shown.
-    private func hidesFirstSyllableRow(_ o: CoreOutput) -> Bool {
-        guard o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
+    func hidesFirstSyllableRow(_ o: CoreOutput) -> Bool {
+        guard shell.mode != .flypy && shell.mode != .pinyin && o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
             && bundle.map(Shell.browserApps.contains) == true else { return false }
         let unfinished = shell.engine?.unfinishedSpan().map { NSRange(location: $0.start, length: $0.length) }
         return Shell.singleSyllable(o.preedit, unfinished: unfinished)

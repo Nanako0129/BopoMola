@@ -468,7 +468,7 @@ impl ReloadDriver {
                 self.current = next;
                 return true;
             }
-            // Rebuild failed: preserve existing live engine (never exit the host), keep all 5 old pack bits and layout,
+            // Rebuild failed: preserve existing live engine (never exit the host), keep all 7 old pack bits and layout,
             // and still apply non-rebuild settings / ClientConfig updates.
             let mut kept = next;
             kept.pack_acg = self.current.pack_acg;
@@ -476,6 +476,8 @@ impl ReloadDriver {
             kept.pack_it = self.current.pack_it;
             kept.pack_meme = self.current.pack_meme;
             kept.pack_beauty = self.current.pack_beauty;
+            kept.pack_medical = self.current.pack_medical;
+            kept.pack_legal = self.current.pack_legal;
             kept.layout = self.current.layout;
             let gen = engine::apply_settings_in_place(&kept);
             diag::record_settings_reload(gen, kept.key_scheme, kept.rerank, engine::active_packs_mask(&kept), false);
@@ -679,9 +681,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
 
-        // Write 8 distinct DWORD values in a rapid burst (< 50 ms total), covering all 5 pack keys.
+        // Write 10 distinct DWORD values in a rapid burst (< 50 ms total), covering all 7 pack keys.
         let burst_start = Instant::now();
-        let writes: [(&str, u32); 8] = [
+        let writes: [(&str, u32); 10] = [
             (settings::VAL_KEY_SCHEME, 0),
             (settings::VAL_RERANK_LEVEL, 2),
             (settings::VAL_DEMOTE_SENSITIVE, 0),
@@ -690,6 +692,8 @@ mod tests {
             (settings::VAL_PACK_IT, 0),
             (settings::VAL_PACK_MEME, 0),
             (settings::VAL_PACK_BEAUTY, 0),
+            (settings::VAL_PACK_MEDICAL, 1),
+            (settings::VAL_PACK_LEGAL, 1),
         ];
         for (name, val) in writes {
             let nw = wide_nul(name);
@@ -719,18 +723,21 @@ mod tests {
         }
 
         let got = applies.lock().unwrap();
-        assert_eq!(got.len(), 1, "8 burst writes within <50 ms must coalesce into exactly 1 reload after 200 ms debounce");
+        assert_eq!(got.len(), 1, "10 burst writes within <50 ms must coalesce into exactly 1 reload after 200 ms debounce");
         let last = &got[0];
         assert_eq!(last.key_scheme, 0);
         assert_eq!(last.rerank_level, 2);
         assert!(!last.demote_sensitive);
-        assert!(!last.pack_acg && last.pack_quotes && !last.pack_it && !last.pack_meme && !last.pack_beauty);
-        assert_eq!(engine::active_packs_mask(last), settings::PACK_QUOTES);
+        assert!(!last.pack_acg && last.pack_quotes && !last.pack_it && !last.pack_meme && !last.pack_beauty && last.pack_medical && last.pack_legal);
+        assert_eq!(
+            engine::active_packs_mask(last),
+            settings::PACK_QUOTES | settings::PACK_MEDICAL | settings::PACK_LEGAL
+        );
     }
 
-    /// WIN-W6: `ReloadDriver` detects changes to `pack_meme`, `pack_beauty`, `pack_quotes` and preserves all 5 old pack bits on rebuild failure.
+    /// WIN-W6: `ReloadDriver` detects changes to all 7 packs (`meme`, `beauty`, `quotes`, `medical`, `legal`, etc.) and preserves all 7 old pack bits on rebuild failure.
     #[test]
-    fn reload_driver_tracks_and_preserves_all_five_packs_on_failure() {
+    fn reload_driver_tracks_and_preserves_all_seven_packs_on_failure() {
         let _one = crate::testkit::ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::testkit::installed();
         crate::testkit::quiet();
@@ -738,15 +745,18 @@ mod tests {
 
         let initial = Settings::default();
         let mut driver = ReloadDriver::new(crate::testkit::repo_root().to_path_buf(), None, initial.clone());
-        // Toggle meme, beauty, quotes with shared=None (simulates rebuild failure):
-        // ReloadDriver must detect pack change (`apply` returns true) and keep all 5 old pack bits.
+        // Toggle meme, beauty, quotes, medical, legal with shared=None (simulates rebuild failure):
+        // ReloadDriver must detect pack change (`apply` returns true) and keep all 7 old pack bits.
         let mut next = initial.clone();
         next.pack_meme = false;
         next.pack_beauty = false;
         next.pack_quotes = true;
+        next.pack_medical = true;
+        next.pack_legal = true;
         next.key_scheme = 0;
-        assert!(driver.apply(next), "toggling meme/beauty/quotes must trigger ReloadDriver");
-        assert_eq!(engine::active_packs_mask(&driver.current), 29, "failed rebuild must preserve all 5 old pack bits");
+        assert!(driver.apply(next), "toggling meme/beauty/quotes/medical/legal must trigger ReloadDriver");
+        assert!(!driver.current.pack_medical && !driver.current.pack_legal, "failed rebuild must preserve medical=false and legal=false");
+        assert_eq!(engine::active_packs_mask(&driver.current), 29, "failed rebuild must preserve all 7 old pack bits");
 
         crate::testkit::restore_test_baseline();
     }
@@ -822,6 +832,37 @@ mod tests {
         assert!(driver.apply(vert), "CandidateVertical 0 -> 1 triggers reload");
         let gen2 = engine::config_gen();
         assert!(gen2 > gen1 && engine::client_config().candidate_vertical, "config_gen bumped and client_config.candidate_vertical is true");
+    }
+
+    /// WIN-CAND-SIZE: `ReloadDriver::apply` propagates `CandidateSize` hot-reload (`0 -> 1 -> 2 -> 0`) without rebuild.
+    #[test]
+    fn reload_driver_propagates_candidate_size_changes() {
+        let _one = crate::testkit::ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::testkit::installed();
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::testkit::restore_test_baseline();
+            }
+        }
+        let _restore = Restore;
+
+        let mut base = Settings::default();
+        base.candidate_size = 0;
+        let gen0 = engine::apply_settings_in_place(&base);
+        let mut driver = ReloadDriver::new(crate::testkit::repo_root().to_path_buf(), None, base.clone());
+
+        let mut cur_gen = gen0;
+        for size in [1u8, 2, 0] {
+            let mut next = base.clone();
+            next.candidate_size = size;
+            assert!(driver.apply(next.clone()), "CandidateSize -> {size} triggers reload");
+            let new_gen = engine::config_gen();
+            assert!(new_gen > cur_gen && engine::client_config().candidate_size == size, "config_gen bumped and candidate_size == {size}");
+            assert!(!driver.apply(next), "unchanged CandidateSize={size} does not re-apply");
+            assert_eq!(engine::config_gen(), new_gen, "unchanged CandidateSize keeps config_gen steady");
+            cur_gen = new_gen;
+        }
     }
 
     /// WIN-W12 S1 / §3.1: host anti-symlink writer rejects `REG_LINK` keys without mutating the target.

@@ -2,7 +2,7 @@
 //! `ReloadDriver::apply` (windows/host/src/settings_reg.rs): nothing when `affects_anything` is false; a rebuild from the
 //! process's sole `SharedHandle` when `affects_rebuild` (500 ms cooldown between rebuilds; a failed rebuild keeps the live
 //! engine with its packs and layout and applies the rest); otherwise `apply_settings_in_place`. Rebuilding runs on the watcher
-//! thread, outside `SHARED`.
+//! thread, outside `SHARED`. A rebuilt engine gets the rerank threads the start-up engine got (LINUX-MT-2: an engine starts at 1).
 //! ponytail: a copy of the Windows decisions without the registry and update parts; extract a shared driver when a third user
 //! appears (the Windows one reads the registry, so it cannot be shared by #[path]).
 
@@ -20,11 +20,13 @@ pub struct Reloader {
     shared: Option<SharedHandle>,
     current: Settings,
     last_rebuild: Option<Instant>,
+    /// The start-up engine's rerank threads as read back (1 or 4; 0 when the read failed): a rebuilt engine is set to 4 when this is 4.
+    rerank_threads: u32,
 }
 
 impl Reloader {
-    pub fn new(dir: PathBuf, shared: Option<SharedHandle>, initial: Settings) -> Self {
-        Reloader { dir, shared, current: initial, last_rebuild: None }
+    pub fn new(dir: PathBuf, shared: Option<SharedHandle>, initial: Settings, rerank_threads: u32) -> Self {
+        Reloader { dir, shared, current: initial, last_rebuild: None, rerank_threads }
     }
 
     /// Applies a freshly read snapshot; true when anything active changed.
@@ -45,6 +47,11 @@ impl Reloader {
             }
             self.last_rebuild = Some(Instant::now());
             if let Some(new_eng) = self.shared.as_ref().and_then(|s| engine::rebuild_from_shared(s, &self.dir, &next)) {
+                if self.rerank_threads == 4 {
+                    // SAFETY: `new_eng` is a fresh, uniquely owned engine, not installed yet. The process's pool already exists (the
+                    // start-up engine built it), so this does not fail; were it to, the engine would stay at 1.
+                    let _ = unsafe { shanjie_core::ffi::shanjie_engine_set_rerank_threads(new_eng.as_ptr(), 4) };
+                }
                 let gen = engine::install_rebuilt(new_eng, &next);
                 diag::record_settings_reload(gen, next.key_scheme, next.rerank, engine::active_packs_mask(&next), true);
                 self.current = next;
@@ -57,7 +64,14 @@ impl Reloader {
             kept.pack_it = self.current.pack_it;
             kept.pack_meme = self.current.pack_meme;
             kept.pack_beauty = self.current.pack_beauty;
+            kept.pack_medical = self.current.pack_medical;
+            kept.pack_legal = self.current.pack_legal;
             kept.layout = self.current.layout;
+            // The punctuation table goes with the engine that was built, so the key habits stay with it too.
+            if engine::chewing_lists(&self.current) != engine::chewing_lists(&kept) {
+                kept.key_scheme = self.current.key_scheme;
+                kept.punct_layout = self.current.punct_layout;
+            }
             let gen = engine::apply_settings_in_place(&kept);
             diag::record_settings_reload(gen, kept.key_scheme, kept.rerank, engine::active_packs_mask(&kept), false);
             self.current = kept;
@@ -67,5 +81,10 @@ impl Reloader {
         diag::record_settings_reload(gen, next.key_scheme, next.rerank, engine::active_packs_mask(&next), true);
         self.current = next;
         true
+    }
+
+    /// The key scheme the live engine runs with (a failed rebuild keeps the old one).
+    pub fn key_scheme(&self) -> u8 {
+        self.current.key_scheme
     }
 }

@@ -924,7 +924,7 @@ impl OracleBuilder {
             ents.push(*ent);
         }
         drop(rows);
-        let mut core = crate::CoreParts { max_len, syl_ids, syl_names, key_pool: fkeys, readings, ents, words, by_word, manual, variants: Vec::new(), colloq, colloq_syls, main_ents, overlay_bits, overlay_extra: overlay_extra.into_boxed_slice(), base_pool: oracle_base_pool };
+        let mut core = crate::CoreParts { max_len, syl_ids, syl_names, key_pool: fkeys, readings, ents, words, by_word, manual, variants: Vec::new(), colloq, colloq_syls, main_ents, overlay_bits, overlay_extra: overlay_extra.into_boxed_slice(), base_pool: oracle_base_pool, digits: Default::default() };
         let found: Vec<(usize, VariantRow)> = variants.map_or(&[][..], |v| &v.rows[..]).iter().filter_map(|(_, v)| Some((core.find(&core.ids(&v.reading))?, v.clone()))).collect();
         core.variants = found;
         core.words.shrink_to_fit();
@@ -1234,4 +1234,25 @@ fn loads_in_any_order_repeated_or_retried_give_the_same_engine() {
     assert!(retried.load_lm(&lmd.join("no-such-model.sjlm")).is_err());
     retried.load_lm(&bigram).unwrap();
     assert!(typed(&mut retried, &rows) == want, "after failed loads");
+}
+
+#[test]
+fn decode_beam_toneless_tie_breaks_use_winning_source_order_and_treat_neg_zero_equal() {
+    let ms = flypy::ShuangpinScheme::builtin_microsoft();
+    let ni = flypy::segment_with(&ms, "ni");
+
+    // Item 6: `甲` gets a better score at `ㄋㄧˇ` after `乙`, so its tie-break index updates to the winning source.
+    let updated_order_lex = Lexicon::parse("ㄋㄧˊ 甲 -3\nㄋㄧˇ 乙 -1\nㄋㄧˇ 甲 -1\n").unwrap();
+    let paths = decode_beam_toneless(&updated_order_lex, &ni, 1, false, 0).unwrap();
+    assert_eq!(paths[0].1[0].0, "乙");
+
+    // Equal score does NOT overwrite the earlier index.
+    let equal_order_lex = Lexicon::parse("ㄋㄧˊ 甲 -1\nㄋㄧˇ 乙 -1\nㄋㄧˇ 甲 -1\n").unwrap();
+    let eq_paths = decode_beam_toneless(&equal_order_lex, &ni, 1, false, 0).unwrap();
+    assert_eq!(eq_paths[0].1[0].0, "甲");
+
+    // Item 7: `-0.0` and `0.0` are treated as equal before tie-breaking by order index.
+    let zero_lex = Lexicon::parse("ㄋㄧˇ 甲 -0.0\nㄋㄧˇ 乙 0.0\n").unwrap();
+    let z_paths = decode_beam_toneless(&zero_lex, &ni, 1, false, 0).unwrap();
+    assert_eq!(z_paths[0].1[0].0, "甲");
 }

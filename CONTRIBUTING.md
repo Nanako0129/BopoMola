@@ -56,16 +56,16 @@ gh release download sj-lm-7-9.7m -R Nanako0129/BopoMola -p bigram.sjlm -D data/l
 gh release download sj-wc-6-512c -R Nanako0129/BopoMola -p classes.sjc -D data/lm
 gh release download sj-kn-2-397k -R Nanako0129/BopoMola -p kn.sjkn -D data/lm
 gh release download sj-sr-10-31m -R Nanako0129/BopoMola -p tinylm.sjtl -D data/lm
-gh release download sj-cx-2-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D data/lm
-gh release download sj-cx-2-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D data/lm
+gh release download sj-cx-3-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D data/lm
+gh release download sj-cx-3-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D data/lm
 gh release download sj-cl-2-69k -R Nanako0129/BopoMola -p colloquial.sjlm -p colloquial-attribution.tsv -D data/lm
 # 沒有登入 gh 的話改用：
 # curl -L --create-dirs -o data/lm/bigram.sjlm https://github.com/Nanako0129/BopoMola/releases/download/sj-lm-7-9.7m/bigram.sjlm
 # curl -L --create-dirs -o data/lm/classes.sjc https://github.com/Nanako0129/BopoMola/releases/download/sj-wc-6-512c/classes.sjc
 # curl -L --create-dirs -o data/lm/kn.sjkn https://github.com/Nanako0129/BopoMola/releases/download/sj-kn-2-397k/kn.sjkn
 # curl -L --create-dirs -o data/lm/tinylm.sjtl https://github.com/Nanako0129/BopoMola/releases/download/sj-sr-10-31m/tinylm.sjtl
-# curl -L --create-dirs -o data/lm/trigram.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-2-7.7m/trigram.sjt3
-# curl -L --create-dirs -o data/lm/trigram-chat.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-2-950k/trigram-chat.sjt3
+# curl -L --create-dirs -o data/lm/trigram.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-3-7.7m/trigram.sjt3
+# curl -L --create-dirs -o data/lm/trigram-chat.sjt3 https://github.com/Nanako0129/BopoMola/releases/download/sj-cx-3-950k/trigram-chat.sjt3
 # curl -L --create-dirs -o data/lm/colloquial.sjlm https://github.com/Nanako0129/BopoMola/releases/download/sj-cl-2-69k/colloquial.sjlm
 # curl -L --create-dirs -o data/lm/colloquial-attribution.tsv https://github.com/Nanako0129/BopoMola/releases/download/sj-cl-2-69k/colloquial-attribution.tsv
 shasum -a 256 -c data/bigram.sjlm.sha256 data/classes.sjc.sha256 data/kn.sjkn.sha256 data/tinylm.sjtl.sha256 data/trigram.sjt3.sha256 data/trigram-chat.sjt3.sha256 data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha256
@@ -97,7 +97,9 @@ target/release/shanjie-eval lexbin build --out "$(mktemp -d)/lexicon-core.sjlx" 
 
 `shanjie-eval` 與 `shanjie-replay` 的 `--lexicon-bin <檔>` 改從這個檔映射主詞庫（stderr 印 `lexicon: source=mmap`），輸出不變。不要把它放進 `data/lexicon`：引擎看到資料目錄裡有它就會映射，測試與評測的文字那一邊就不再是文字建的。`make test-swift` 的資源資料夾會用 `target/release/shanjie-eval` 自己建一份（含下一段的 `predidx-core.sjpi`），所以它會先編評測 CLI。
 
-**預測索引的預編譯檔**：`predidx-core.sjpi`（格式、驗證與建法見 `docs/spec/prediction-index-binary.md`）也不在 repo 裡，同樣不要放進 `data/lexicon`；App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `data/lm/bigram.sjlm` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。改到預測索引、主詞庫的封頂、主詞庫讀音鍵或這個檔的讀寫時，除了 `make test-rust`，再跑一次 `make test-rust-mapped`：它把四個引擎測試檔在「主詞庫、預測索引與封頂後的分數都映射」的鏡像資料夾上重跑一遍。
+**預測索引的預編譯檔**：`predidx-core.sjpi`（格式、驗證與建法見 `docs/spec/prediction-index-binary.md`）也不在 repo 裡，同樣不要放進 `data/lexicon`；App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `data/lm/bigram.sjlm` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。改到預測索引、主詞庫的封頂、主詞庫讀音鍵或這個檔的讀寫時，除了 `make test-rust`，再跑一次 `make test-rust-mapped`：它把四個引擎測試檔在「主詞庫（含數字表）、預測索引、封頂後的分數與通語的索引檔都映射」的鏡像資料夾上重跑一遍。
+
+**通語的索引檔**：`bigram.sjli`（通語的詞表位移與前文退讓值，格式、驗證與建法見 `docs/spec/models.md` §2.4）也不在 repo 裡，不是模型、不在 `data/models.tsv`；不要把它放進 `data/lm`：引擎載入 `bigram.sjlm` 時看到旁邊有它就會映射，換模型之後留下的舊檔會讓載入失敗。App 與 Windows 安裝程式都帶它（`make bundle` 與 `build-msi.ps1 binaries` 用 `shanjie-eval lmidx build` 建，`check-app.sh`、`check-msi.ps1` 重建比對）。改到通語的解析、這個檔的讀寫，或數字表與它在 `lexicon-core.sjlx` 裡的段時，也跑 `make test-rust-mapped`。
 
 **量預測列的延遲（只給效能研究）**：core 有預設關的 cargo feature `pred-probe`。開著時，引擎在 `recompute_pred` 的 10 個呼叫點各記一筆（呼叫點、時間、查了幾個起點、每個起點的 `predict_*_capped` 時間與種類、有沒有走 `PREDICT_SCAN`、未完成單位的符號數）；不開時沒有任何行為或欄位改變。探針 `core/examples/pred_probe.rs`（`required-features`）照 App 的設定載入引擎，逐鍵打公開列（`eval/dev/user-typing.txt`、dev302）、開學習改選一輪、以及 `core/tests/data/pred_probe_keys.txt` 的合成按鍵序列，把每一鍵的紀錄與預測列全文寫進資料夾：
 

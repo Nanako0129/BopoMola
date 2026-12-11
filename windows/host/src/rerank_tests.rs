@@ -159,6 +159,22 @@ fn the_owner_gets_the_rerank_by_asking_and_the_same_snapshot_until_it_confirms()
     s.end(&[a]);
 }
 
+/// LINUX-C8 review F2 and F-A: only key scheme 2 with punctuation layout 2 lists libchewing's rows and skips the Windows punctuation
+/// table, which goes in only when an engine is built; moving into or out of that pair needs a rebuild, anything else stays in place.
+/// The Linux reloader takes this decision (the Windows registry clamps `KeyScheme` and `PunctLayout` to 1).
+#[test]
+fn key_scheme_crossing_2_needs_a_rebuild_and_0_1_does_not() {
+    let with = |ks: u8, pl: u8| Settings { key_scheme: ks, punct_layout: pl, ..Settings::default() };
+    let (zero, one, two, two_mcb) = (with(0, 2), with(1, 2), with(2, 2), with(2, 1));
+    check(engine::chewing_lists(&two) && !engine::chewing_lists(&two_mcb) && !engine::chewing_lists(&zero), "only (2, 2) lists libchewing's rows");
+    check(engine::affects_rebuild(&two, &zero) && engine::affects_rebuild(&one, &two), "into or out of 2 rebuilds");
+    check(engine::affects_rebuild(&two, &two_mcb), "PunctLayout 2 -> 1 under key scheme 2 rebuilds (the Windows table comes in)");
+    check(!engine::affects_rebuild(&zero, &one) && !engine::affects_rebuild(&two_mcb, &with(0, 1)), "0 <-> 1, and 2 <-> 0 with layout 1, stay in place");
+    let mut horiz = two.clone();
+    horiz.candidate_vertical = !two.candidate_vertical;
+    check(!engine::affects_rebuild(&two, &horiz), "an in-place setting under 2 does not rebuild");
+}
+
 #[test]
 fn a_snapshot_not_yet_confirmed_goes_when_the_owner_types_on() {
     let s = session();
@@ -612,6 +628,8 @@ fn hot_reload_key_scheme_rerank_packs_and_rebuild_failure() {
     no_packs.pack_it = false;
     no_packs.pack_meme = false;
     no_packs.pack_beauty = false;
+    no_packs.pack_medical = false;
+    no_packs.pack_legal = false;
     check(engine::active_packs_mask(&no_packs) == 0, "packs mask is 0");
     let rebuilt_0 = engine::rebuild_from_shared(&shared, root, &no_packs).need("rebuild with packs=0");
     let gen_before_swap = probe::eng_gen();
@@ -637,8 +655,8 @@ fn hot_reload_key_scheme_rerank_packs_and_rebuild_failure() {
     s.end(&[a]);
 }
 
-/// WIN-W6 §3.1: full 5-pack mask (`0x1F`, default `29` = ACG | IT | Meme | Beauty, Quotes off) across cold start and
-/// `ShanjieShared` hot-switch (off vs on for `meme`, `beauty`, `quotes`, including mid-composition without breaking composition).
+/// WIN-W6 §3.1 + WIN-PACKS-MED-LEGAL: full 7-pack mask (`0x7F`, default `29` = ACG | IT | Meme | Beauty, Quotes/Medical/Legal off) across cold start and
+/// `ShanjieShared` hot-switch (off vs on for `meme`, `beauty`, `quotes`, `medical`, `legal`, including mid-composition without breaking composition).
 #[test]
 fn all_five_packs_default_mask_29_and_hot_switch_via_shared() {
     // Representative unique words from data/packs/{acg,it,meme,beauty,quotes}-add.tsv:
@@ -715,50 +733,56 @@ fn all_five_packs_default_mask_29_and_hot_switch_via_shared() {
     let (p, c) = type_and_commit(BEAUTY_KEYS);
     check(p != w("眉彩膏") && c != w("眉彩膏"), "beauty off no longer decodes beauty word");
 
-    // 5. Mid-composition hot-switch to all 5 packs ON (mask 0x1F = 31):
+    // 5. Mid-composition hot-switch to all 7 packs ON (mask 0x7F = 127):
     //    must NOT break the active composition, and takes effect immediately once idle.
     let mid = type_keys(a, QUOTES_PREFIX_KEYS);
     check(!mid.preedit.is_empty(), "active composition before hot-switch");
     let mut all_on = cfg.clone();
     all_on.pack_quotes = true;
-    check(engine::active_packs_mask(&all_on) == engine::PACK_ALL && engine::PACK_ALL == 0x1F, "all 5 packs mask is 0x1F (31)");
-    let eng_31 = engine::rebuild_from_shared(&shared, root, &all_on).need("rebuild mask 31");
+    all_on.pack_medical = true;
+    all_on.pack_legal = true;
+    check(engine::active_packs_mask(&all_on) == engine::PACK_ALL && engine::PACK_ALL == 0x7F, "all 7 packs mask is 0x7F (127)");
+    let eng_127 = engine::rebuild_from_shared(&shared, root, &all_on).need("rebuild mask 127");
     let gen_before = probe::eng_gen();
-    engine::install_rebuilt(eng_31, &all_on);
-    check(probe::has_pending_eng() && probe::eng_gen() == gen_before, "mask 31 engine parked during composition");
+    engine::install_rebuilt(eng_127, &all_on);
+    check(probe::has_pending_eng() && probe::eng_gen() == gen_before, "mask 127 engine parked during composition");
+    check(engine::client_config().loaded_packs_mask == 5, "live_packs_mask stays 5 while mask 127 is parked");
 
     let tail = type_keys(a, QUOTES_TAIL_KEYS);
     check(!tail.took_over && tail.preedit.len() == 3 && tail.preedit != w("馬冬梅"), "active composition stays unbroken on old engine");
     let committed = key(a, kind(ENTER));
     check(!committed.commit.is_empty() && committed.commit != w("馬冬梅") && committed.preedit.is_empty(), "Enter commits old composition cleanly");
-    check(!probe::has_pending_eng() && probe::eng_gen() == gen_before + 1, "mask 31 promoted immediately at idle boundary");
+    check(!probe::has_pending_eng() && probe::eng_gen() == gen_before + 1, "mask 127 promoted immediately at idle boundary");
+    check(engine::client_config().loaded_packs_mask == 0x7F, "live_packs_mask updates to 0x7F (127) on promotion");
 
-    // Immediately verify all 5 packs decode on mask 31!
+    // Immediately verify decoded packs and live_packs_mask == 127!
     let (p, c) = type_and_commit(QUOTES_KEYS);
     check(p == w("馬冬梅") && c == w("馬冬梅"), "quotes on decodes quotes word immediately after idle boundary");
     let (p, c) = type_and_commit(MEME_KEYS);
-    check(p == w("可以色色") && c == w("可以色色"), "mask 31 decodes meme word");
+    check(p == w("可以色色") && c == w("可以色色"), "mask 127 decodes meme word");
     let (p, c) = type_and_commit(BEAUTY_KEYS);
-    check(p == w("眉彩膏") && c == w("眉彩膏"), "mask 31 decodes beauty word");
+    check(p == w("眉彩膏") && c == w("眉彩膏"), "mask 127 decodes beauty word");
     let (p, c) = type_and_commit(ACG_KEYS);
-    check(p == w("螺旋手裡劍") && c == w("螺旋手裡劍"), "mask 31 decodes ACG word");
+    check(p == w("螺旋手裡劍") && c == w("螺旋手裡劍"), "mask 127 decodes ACG word");
     let (p, c) = type_and_commit(IT_KEYS);
-    check(p == w("螢幕保護器") && c == w("螢幕保護器"), "mask 31 decodes IT word");
+    check(p == w("螢幕保護器") && c == w("螢幕保護器"), "mask 127 decodes IT word");
 
-    // 6. Mid-composition hot-switch quotes back OFF (mask 29):
+    // 6. Mid-composition hot-switch quotes, medical, and legal back OFF (mask 29):
     //    in-flight quotes composition finishes as 馬冬梅, then mask 29 takes effect on next composition.
     let mid2 = type_keys(a, QUOTES_PREFIX_KEYS);
-    check(!mid2.preedit.is_empty(), "active composition before switching quotes off");
+    check(!mid2.preedit.is_empty(), "active composition before switching quotes/medical/legal off");
     let eng_29 = engine::rebuild_from_shared(&shared, root, &cfg).need("rebuild mask 29");
     let gen_before2 = probe::eng_gen();
     engine::install_rebuilt(eng_29, &cfg);
     check(probe::has_pending_eng() && probe::eng_gen() == gen_before2, "mask 29 engine parked during composition");
+    check(engine::client_config().loaded_packs_mask == 0x7F, "live_packs_mask stays 0x7F while mask 29 is parked");
 
     let tail2 = type_keys(a, QUOTES_TAIL_KEYS);
-    check(!tail2.took_over && tail2.preedit == w("馬冬梅"), "in-flight composition completes on mask 31 without disruption");
+    check(!tail2.took_over && tail2.preedit == w("馬冬梅"), "in-flight composition completes on mask 127 without disruption");
     let committed2 = key(a, kind(ENTER));
     check(committed2.commit == w("馬冬梅") && committed2.preedit.is_empty(), "Enter commits in-flight 馬冬梅");
     check(!probe::has_pending_eng() && probe::eng_gen() == gen_before2 + 1, "mask 29 promoted immediately after commit");
+    check(engine::client_config().loaded_packs_mask == 29, "live_packs_mask returns to default 29 on promotion");
 
     let (p, c) = type_and_commit(QUOTES_KEYS);
     check(p != w("馬冬梅") && c != w("馬冬梅"), "quotes off again immediately after idle boundary");
@@ -1466,7 +1490,8 @@ fn mouse_pick_private_only_never_learns_while_authorized_pick_does() {
     // Medium non-elevated connection token allows write (`true`), narrowed by `allow_learning` per key:
     let key_auth_private = LearnAuth { write: false, read: true };
     let key_auth_normal = LearnAuth { write: true, read: true };
-    // `ClientMsg::Pick` / `Page` carry no `allow_learning` flag: host passes base token auth (`write: true`).
+    // `ClientMsg::Page` carries no `allow_learning` flag: host passes base token auth (`write: true`); `Pick` carries the
+    // text service's `allow_learning: true` (PROTO 10), so the host passes the same `write: true`.
     let token_auth_med = LearnAuth { write: true, read: true };
 
     let send_k = |me: Owner, k: Key, auth: LearnAuth| -> Out {
@@ -2136,7 +2161,7 @@ fn shift_toggle_hot_reload_updates_client_config_in_place_without_rebuild_or_cle
 
     let discord = Some(AppIdentity::from_name("discord.exe"));
     let cc0 = engine::client_config_for(discord);
-    check(!cc0.shift_toggle && cc0.shift_side == 0, "default ClientConfig has shift_toggle=false, shift_side=0");
+    check(cc0.shift_toggle && cc0.shift_side == 0, "default ClientConfig has shift_toggle=true, shift_side=0");
 
     let eng_gen0 = probe::eng_gen();
     let cfg_gen0 = engine::config_gen();
@@ -2152,32 +2177,36 @@ fn shift_toggle_hot_reload_updates_client_config_in_place_without_rebuild_or_cle
     let o_x = key(a, Key { kind: 1, ch: u32::from('x'), modifiers: 0 });
     check(o_x.preedit == w("你x") && o_x.english_run_utf16_len == 1, "active ascii accepts 'x'");
 
-    // Hot-reload ShiftToggle=true, ShiftSide=1: no rebuild, no core setters, config_gen bumped, CONFIG_CACHE synced.
-    let mut on_right = base.clone();
-    on_right.shift_toggle = true;
-    on_right.shift_side = 1;
-    check(!engine::affects_rebuild(&base, &on_right), "ShiftToggle/ShiftSide never trigger engine rebuild");
-    check(!engine::affects_in_place_setter(&base, &on_right), "ShiftToggle/ShiftSide are not core setters");
-    check(engine::affects_anything(&base, &on_right), "ShiftToggle/ShiftSide affect host ClientConfig");
-    let gen1 = engine::apply_settings_in_place(&on_right);
+    // Hot-reload ShiftToggle=false, ShiftSide=1: no rebuild, no core setters, config_gen bumped, CONFIG_CACHE synced,
+    // and flipping ShiftToggle off MUST NOT clear active ascii.
+    let mut off_right = base.clone();
+    off_right.shift_toggle = false;
+    off_right.shift_side = 1;
+    check(!engine::affects_rebuild(&base, &off_right), "ShiftToggle/ShiftSide never trigger engine rebuild");
+    check(!engine::affects_in_place_setter(&base, &off_right), "ShiftToggle/ShiftSide are not core setters");
+    check(engine::affects_anything(&base, &off_right), "ShiftToggle/ShiftSide affect host ClientConfig");
+    let gen1 = engine::apply_settings_in_place(&off_right);
     check(gen1 > cfg_gen0 && gen1 == engine::config_gen(), "apply_settings_in_place bumps config_gen");
     check(probe::eng_gen() == eng_gen0, "engine NOT rebuilt when ShiftToggle/ShiftSide change");
     let cc1 = engine::client_config_for(discord);
-    check(cc1.shift_toggle && cc1.shift_side == 1 && cc1.config_gen == gen1, "client_config_for reflects ShiftToggle=true, ShiftSide=1");
+    check(!cc1.shift_toggle && cc1.shift_side == 1 && cc1.config_gen == gen1, "client_config_for reflects ShiftToggle=false, ShiftSide=1");
     check(cc1.app_chat_state == proto::APP_CHAT_CHAT, "client_config_for preserves app_chat_state overlay");
 
-    // Flipping ShiftToggle back to false (and ShiftSide=2) updates in place and MUST NOT clear active ascii.
-    let mut off_left = on_right.clone();
-    off_left.shift_toggle = false;
-    off_left.shift_side = 2;
-    let gen2 = engine::apply_settings_in_place(&off_left);
-    check(gen2 > gen1 && gen2 == engine::config_gen(), "flipping ShiftToggle=false bumps config_gen");
+    let o_y = key(a, Key { kind: 1, ch: u32::from('y'), modifiers: 0 });
+    check(o_y.preedit == w("你xy") && o_y.english_run_utf16_len == 2, "flipping ShiftToggle to false does NOT clear active ascii");
+
+    // Flipping ShiftToggle back to true (and ShiftSide=2) updates in place and keeps active ascii intact.
+    let mut on_left = off_right.clone();
+    on_left.shift_toggle = true;
+    on_left.shift_side = 2;
+    let gen2 = engine::apply_settings_in_place(&on_left);
+    check(gen2 > gen1 && gen2 == engine::config_gen(), "flipping ShiftToggle=true bumps config_gen");
     check(probe::eng_gen() == eng_gen0, "still zero engine rebuild");
     let cc2 = engine::client_config_for(discord);
-    check(!cc2.shift_toggle && cc2.shift_side == 2 && cc2.config_gen == gen2, "client_config_for reflects ShiftToggle=false, ShiftSide=2");
+    check(cc2.shift_toggle && cc2.shift_side == 2 && cc2.config_gen == gen2, "client_config_for reflects ShiftToggle=true, ShiftSide=2");
 
-    let o_y = key(a, Key { kind: 1, ch: u32::from('y'), modifiers: 0 });
-    check(o_y.preedit == w("你xy") && o_y.english_run_utf16_len == 2, "flipping ShiftToggle back to false does NOT clear active ascii");
+    let o_z = key(a, Key { kind: 1, ch: u32::from('z'), modifiers: 0 });
+    check(o_z.preedit == w("你xyz") && o_z.english_run_utf16_len == 3, "flipping ShiftToggle back to true keeps active ascii");
 
     engine::release(a);
     restore_test_baseline();
@@ -2525,6 +2554,191 @@ fn candidate_forward_survives_shared_rebuild_and_pending_engine_handoff() {
         "promoted pending_eng honors candidate_forward=true toggled while parked",
     );
     engine::release(b);
+
+    restore_test_baseline();
+    idle();
+}
+
+/// WIN-CAND-SIZE: cross-platform `apply_settings_in_place` hot-reloads `candidate_size` (`0 -> 1 -> 2 -> 0`)
+/// in `ClientConfig`, bumping `config_gen` without rebuilding the live engine (`eng_gen` unchanged).
+#[test]
+fn apply_settings_in_place_hot_reloads_candidate_size_without_rebuild() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+
+    let mut cfg = Settings::default();
+    cfg.candidate_size = 0;
+    let mut prev_gen = engine::apply_settings_in_place(&cfg);
+    let eng_gen0 = probe::eng_gen();
+    let discord = Some(AppIdentity::from_name("discord.exe"));
+    check(engine::client_config().candidate_size == 0, "baseline candidate_size is 0");
+
+    for next_size in [1u8, 2, 0] {
+        let mut next = cfg.clone();
+        next.candidate_size = next_size;
+        check(!engine::affects_rebuild(&cfg, &next), "candidate_size never triggers engine rebuild");
+        check(!engine::affects_in_place_setter(&cfg, &next), "candidate_size is not a core setter");
+        check(engine::affects_anything(&cfg, &next), "candidate_size affects host ClientConfig");
+        let gen = engine::apply_settings_in_place(&next);
+        check(gen > prev_gen && gen == engine::config_gen(), "candidate_size change bumps config_gen");
+        check(engine::client_config().candidate_size == next_size, "client_config reflects updated candidate_size");
+        let cc = engine::client_config_for(discord);
+        check(cc.candidate_size == next_size && cc.app_chat_state == proto::APP_CHAT_CHAT, "client_config_for propagates candidate_size and preserves app_chat_state");
+        check(probe::eng_gen() == eng_gen0, "candidate_size change never triggers engine rebuild");
+        let same_gen = engine::apply_settings_in_place(&next);
+        check(same_gen == gen, "unchanged candidate_size keeps config_gen steady");
+        cfg = next;
+        prev_gen = gen;
+    }
+
+    restore_test_baseline();
+    idle();
+}
+
+/// WIN-RAW-PREEDIT: `EnglishRawPreedit` hot-reloads in place without rebuild, forwards valid
+/// `unfinished_span_utf16_{start,len}`, distinguishes Windows default `KeyScheme = 1` (`Enter` no-op
+/// on unfinished syllable) vs `KeyScheme = 0` (`Enter` commits shown raw keys), and falls back to
+/// Zhuyin when `Abbreviation = true` or `Layout != 0`.
+#[test]
+fn english_raw_preedit_hot_reload_unfinished_span_and_key_schemes() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+
+    let mut base = Settings::default();
+    base.key_scheme = 1;
+    base.layout = 0;
+    base.english = true;
+    base.abbreviation = false;
+    base.english_raw_preedit = false;
+    base.rerank = false;
+    base.prediction = false;
+    let gen0 = engine::apply_settings_in_place(&base);
+    let eng_gen0 = probe::eng_gen();
+
+    let mut raw_on = base.clone();
+    raw_on.english_raw_preedit = true;
+    check(!engine::affects_rebuild(&base, &raw_on), "EnglishRawPreedit never triggers rebuild");
+    check(engine::affects_w3_english_setter(&base, &raw_on), "EnglishRawPreedit is an English setter");
+    check(engine::affects_in_place_setter(&base, &raw_on), "EnglishRawPreedit is an in-place setter");
+    let gen1 = engine::apply_settings_in_place(&raw_on);
+    check(gen1 > gen0 && probe::eng_gen() == eng_gen0, "EnglishRawPreedit hot-reloads without rebuild");
+
+    // 1. KeyScheme = 1 (Windows default Microsoft Zhuyin): `s u` shows `su` with unfinished_span (0, 2);
+    //    `Enter` on an unfinished syllable is a K1 no-op; `3` completes 你 with unfinished_span (0, 0);
+    //    following `s u` shows `你su` with unfinished_span (1, 2).
+    let a = owner(330);
+    let o_su = type_keys(a, "s u");
+    check(
+        proto::out_ok(&o_su)
+            && o_su.preedit == w("su")
+            && o_su.unfinished_span_utf16_start == 0
+            && o_su.unfinished_span_utf16_len == 2,
+        "KeyScheme=1 EnglishRawPreedit=1: `s u` shows `su` with unfinished_span (0, 2)",
+    );
+    let o_enter_ms = key(a, kind(ENTER));
+    check(
+        proto::out_ok(&o_enter_ms)
+            && o_enter_ms.commit.is_empty()
+            && o_enter_ms.preedit == w("su")
+            && o_enter_ms.unfinished_span_utf16_start == 0
+            && o_enter_ms.unfinished_span_utf16_len == 2,
+        "KeyScheme=1: Enter on unfinished `su` is a no-op (keeps preedit and unfinished_span)",
+    );
+    let o_ni = type_keys(a, "3");
+    check(
+        proto::out_ok(&o_ni)
+            && o_ni.preedit == w("你")
+            && o_ni.unfinished_span_utf16_start == 0
+            && o_ni.unfinished_span_utf16_len == 0,
+        "KeyScheme=1: tone `3` completes 你 and clears unfinished_span",
+    );
+    let o_nisu = type_keys(a, "s u");
+    check(
+        proto::out_ok(&o_nisu)
+            && o_nisu.preedit == w("你su")
+            && o_nisu.unfinished_span_utf16_start == 1
+            && o_nisu.unfinished_span_utf16_len == 2,
+        "KeyScheme=1: `你` + `s u` shows `你su` with unfinished_span (1, 2)",
+    );
+    engine::release(a);
+
+    // 2. KeyScheme = 0 (Mac): `s u` + `Enter` commits shown raw keys `"su"` directly.
+    let mut mac_raw = raw_on.clone();
+    mac_raw.key_scheme = 0;
+    engine::apply_settings_in_place(&mac_raw);
+    let b = owner(331);
+    let o_su_mac = type_keys(b, "s u");
+    check(
+        proto::out_ok(&o_su_mac)
+            && o_su_mac.preedit == w("su")
+            && o_su_mac.unfinished_span_utf16_start == 0
+            && o_su_mac.unfinished_span_utf16_len == 2,
+        "KeyScheme=0 EnglishRawPreedit=1: `s u` shows `su`",
+    );
+    let o_enter_mac = key(b, kind(ENTER));
+    check(
+        proto::out_ok(&o_enter_mac)
+            && o_enter_mac.commit == w("su")
+            && o_enter_mac.preedit.is_empty()
+            && o_enter_mac.unfinished_span_utf16_start == 0
+            && o_enter_mac.unfinished_span_utf16_len == 0,
+        "KeyScheme=0: Enter commits raw `su` directly and clears unfinished_span",
+    );
+    engine::release(b);
+
+    // 3. Abbreviation = true disables raw preedit display even when EnglishRawPreedit = true.
+    let mut abbr_on = raw_on.clone();
+    abbr_on.abbreviation = true;
+    engine::apply_settings_in_place(&abbr_on);
+    let c = owner(332);
+    let o_abbr = type_keys(c, "s u");
+    check(
+        proto::out_ok(&o_abbr)
+            && o_abbr.preedit == w("ㄋㄧ")
+            && o_abbr.unfinished_span_utf16_start == 0
+            && o_abbr.unfinished_span_utf16_len == 2,
+        "Abbreviation=1 falls back to Zhuyin `ㄋㄧ` with unfinished_span (0, 2)",
+    );
+    engine::release(c);
+
+    // 4. Layout != 0 (ETen) falls back to Zhuyin even when EnglishRawPreedit = true.
+    let mut eten_cfg = raw_on.clone();
+    eten_cfg.layout = 1;
+    let e_base = engine::load_with_settings(repo_root(), &base).need("load base for shared");
+    // SAFETY: `e_base` is unexposed.
+    let shared = unsafe { engine::share(e_base) }.need("share base");
+    engine::install_with_settings(e_base, &base);
+    let box_eten = engine::rebuild_from_shared(&shared, repo_root(), &eten_cfg).need("rebuild ETen");
+    engine::install_rebuilt(box_eten, &eten_cfg);
+    let d = owner(333);
+    // In ETen, `n` is ㄋ and `e` is ㄧ.
+    let o_eten = type_keys(d, "n e");
+    check(
+        proto::out_ok(&o_eten)
+            && o_eten.preedit == w("ㄋㄧ")
+            && o_eten.unfinished_span_utf16_start == 0
+            && o_eten.unfinished_span_utf16_len == 2,
+        "Layout=1 (ETen) falls back to Zhuyin even with EnglishRawPreedit=1",
+    );
+    engine::release(d);
+
+    // 5. Restore standard layout + EnglishRawPreedit = false -> `s u` shows Zhuyin `ㄋㄧ`.
+    let box_std = engine::rebuild_from_shared(&shared, repo_root(), &base).need("rebuild Standard");
+    engine::install_rebuilt(box_std, &base);
+    let f = owner(334);
+    let o_off = type_keys(f, "s u");
+    check(
+        proto::out_ok(&o_off)
+            && o_off.preedit == w("ㄋㄧ")
+            && o_off.unfinished_span_utf16_start == 0
+            && o_off.unfinished_span_utf16_len == 2,
+        "EnglishRawPreedit=0 displays Zhuyin `ㄋㄧ` with unfinished_span (0, 2)",
+    );
+    engine::release(f);
 
     restore_test_baseline();
     idle();

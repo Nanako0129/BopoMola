@@ -754,6 +754,14 @@
           </details>
 
           <details class="faq-item">
+            <summary>在 Chrome 等瀏覽器開 Threads、Facebook、Messenger 或 Instagram，組字中按 Tab 進預測列焦點卻跳走？</summary>
+            <div class="faq-body">
+              <p>Chromium 系瀏覽器在組字中仍會把輸入法吃掉的 <kbd>Tab</kbd> 鍵（<code>keyCode 229</code>、<code>isComposing: true</code>）交給網頁，導致 Meta 站群的焦點陷阱直接把焦點移走並定稿送出（Safari 不受影響）。</p>
+              <p>可安裝我們提供的開源使用者腳本（Tampermonkey／Violentmonkey 等）：到 <a href="https://greasyfork.org/scripts/604618" target="_blank" rel="noopener noreferrer">Greasy Fork 一鍵安裝</a>，或查看原始碼 <a href="https://github.com/Nanako0129/shanjie-userscripts" target="_blank" rel="noopener noreferrer">Nanako0129/shanjie-userscripts</a>。新版 Chrome 需在 <code>chrome://extensions</code> → Tampermonkey「詳細資料」中打開「允許使用者腳本」才會生效；沒在組字時按 <kbd>Tab</kbd> 不受影響。</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
             <summary>可以關掉語意校正或即時預測嗎？</summary>
             <div class="faq-body">
               <p>可以。即時預測與語意校正都能在選單（macOS 輸入選單／Windows 工作列右鍵選單）或設定視窗裡關閉；語意校正另外提供保守、標準、積極三段強度可以調整。</p>
@@ -811,6 +819,7 @@
           <li><a href="/benchmark">基準測試</a></li>
           <li><a href="/kpi">每版 KPI</a></li>
           <li><a href="/paper">論文</a></li>
+          <li><a href="/project-key">Project Key 對照</a></li>
           <li><a href="/updates">更新紀錄</a></li>
           <li><a href="/roadmap">路線圖</a></li>
         </ul>

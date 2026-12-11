@@ -82,8 +82,9 @@ public final class SettingsModel: ObservableObject {
 
     @Published public private(set) var layout = InputMode.standard
     @Published public private(set) var prediction = true
-    /// 在瀏覽器裡，第一個字不顯示預測 (docs/spec/prediction.md §9.4), greyed while the prediction row is off.
+    /// 在瀏覽器裡，第一個字不顯示預測 (docs/spec/prediction.md §9.4), greyed while the prediction row is off or in Flypy/Pinyin.
     @Published public private(set) var browserFirstSyllable = false
+    @Published public private(set) var browserFirstSyllableEnabled = true
     @Published public private(set) var abbreviation = false
     /// The 中英混打（實驗） toggle (docs/spec/english-mixed.md §1.1, §11), and whether it is enabled: the standard layout, like
     /// the menu item (false: the toggle is greyed, the setting kept).
@@ -109,7 +110,7 @@ public final class SettingsModel: ObservableObject {
     /// The sentence about the 單一注音打錯 checkbox in the same note (the window shows it; FuzzyShellTests pins it).
     public static let oneSymNote = "單一注音打錯：打出詞庫沒有的讀音時，把聲母、介音或韻母換一個符號來猜（標準與倚天排列皆適用）。單獨開著時，多鍵小寫英文（如 line、steam）維持英文，部分簡短小寫英文（如 go、cp、cpu）會收成中文；同時開啟「鄰鍵打錯」時由鄰鍵規則優先；要英文可按住 Shift 打，或關閉此項。"
     public static let tone3Note = "變調與口語讀音：照實際讀音打的變調（眨眼打 ㄓㄚˊ ㄧㄢˇ、小姐打 ㄒㄧㄠˊ ˙ㄐㄧㄝ）與口語讀音（厲害打 ㄌㄧˋ ˙ㄏㄞ、熱騰騰打 ㄖㄜˋ ㄊㄥ ㄊㄥ）也解得出來。"
-    /// The 重打同一個位置算英文 choice under the 中英混打 toggle (docs/spec/english-mixed.md §11): a key over the symbol already in its column reverts
+    /// The 重複打同一個位置算英文 choice under the 中英混打 toggle (docs/spec/english-mixed.md §11): a key over the symbol already in its column reverts
     /// to the raw keys as English. Default false since docs/spec/english-mixed.md §10.1. Enabled when the toggle is enabled and on.
     @Published public private(set) var englishOverwrite = false
     @Published public private(set) var englishOverwriteEnabled = false
@@ -156,6 +157,10 @@ public final class SettingsModel: ObservableObject {
     /// 部分符號使用半形 (docs/spec/keys-and-composition.md §8.1): switch and 27-bit symbol mask (mask kept when off).
     @Published public private(set) var halfPunct = false
     @Published public private(set) var halfPunctMask: UInt32 = CoreEngine.halfPunctDefaultMask
+    /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1).
+    @Published public private(set) var ctrlPunct = false
+    public static let ctrlPunctTitle = "用 Ctrl 打全形標點"
+    public static let ctrlPunctNote = "Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」（同 Windows 版微軟注音按鍵習慣）。開啟後，中文狀態下這些組合鍵不再交給 App，例如終端機的 Ctrl+[ 不再當 Esc。"
     /// The grey "資料更新至 …" line under the 動漫與遊戲詞 toggle (docs/spec/lexicon-and-packs.md §4.5): the same text as the menu's, `nil` for no line.
     public var acgDataLine: String? { shell.acgDataDate.map(MenuEntry.Text.acgDataDate) }
     @Published public private(set) var backupExcluded = false
@@ -206,6 +211,7 @@ public final class SettingsModel: ObservableObject {
         layout = shell.layout
         prediction = shell.predictionOn
         browserFirstSyllable = shell.browserFirstSyllableOn
+        browserFirstSyllableEnabled = shell.browserFirstSyllableEnabled
         abbreviation = shell.abbreviationOn
         spacing = shell.spacingOn
         english = shell.englishOn
@@ -242,6 +248,7 @@ public final class SettingsModel: ObservableObject {
         punctLayout = shell.punctLayout
         halfPunct = shell.halfPunctOn
         halfPunctMask = shell.halfPunctMask
+        ctrlPunct = shell.ctrlPunctOn
         glassTint = shell.glassTint
         candidateVertical = shell.candidateVertical
         candidateForward = shell.candidateForward
@@ -318,6 +325,7 @@ public final class SettingsModel: ObservableObject {
         shell.applyHalfPunctMask(on ? (shell.halfPunctMask | bitMask) : (shell.halfPunctMask & ~bitMask))
     }
     public func resetHalfPunctMask() { shell.applyHalfPunctMask(CoreEngine.halfPunctDefaultMask) }
+    public func setCtrlPunct(_ on: Bool) { shell.applyCtrlPunct(on) }
     /// In Eten, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys; in Flypy and Pinyin, `=` (bit 22) pages candidates. Those checkboxes stay greyed while keeping their bits.
     public func isHalfPunctBitDisabled(_ bit: Int) -> Bool {
         (layout == .eten && (bit == 22 || bit == 26)) || ((layout == .flypy || layout == .pinyin) && bit == 22)

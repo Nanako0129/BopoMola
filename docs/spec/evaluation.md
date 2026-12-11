@@ -59,6 +59,7 @@
 - `--no-recur`（評測專用）：有 `--context` 時，解碼器預設會拿到每列前文欄的漢字對集合（前文重現項，`docs/spec/decoder.md` §4.6），摘要行標記在 `+ctx` 之後多一個 `+recur`；加 `--no-recur` 就不拿、也沒有這個標記，等於沒有這一項（逐位元組等於這一項加進來之前的輸出）。沒有 `--context` 時沒有前文，這一項不存在，也沒有 `+recur`。
 - `--no-pool-recur`（評測專用）：有 `--context` 與 `--tinylm` 時，語意校正的候選池預設照同一個集合再加重、重排（`docs/spec/semantic-rerank.md` §3.1.1），標記是 `+recur+pr`；加 `--no-pool-recur` 只關這一項、標記回到 `+recur`，選字等於這一項加進來之前的預設。`--no-recur` 兩者都關。沒有 `--tinylm` 時沒有候選池，這一項不存在，也沒有 `+pr`（輸出和 `--no-pool-recur` 逐位元組相同）。`--pool-mask-diff FILE`（評測專用，需要 `--context` 與 `--tinylm`、不能和 `--no-recur`／`--no-pool-recur` 或 `--set holdout` 並用，否則用法錯誤）把「遮罩不同的列」的列號寫進檔（只有數字），摘要行的字典最後多 `'pool_mask_diff': <列數>`；定義見 `docs/spec/semantic-rerank.md` §9。
 - `--threads N`（預設 1，只有 `--lm` 模式）：以每 32 列一塊分給 N 個執行緒、共用同一份模型；輸出檔與摘要行和 N = 1 逐位元組相同，stderr 的語意校正延遲行會註明是在競爭下量的。
+- `--rerank-threads 1|4`（預設 1，只有 `--lm` 模式；量測用，`docs/spec/semantic-rerank.md` §2.4）：4 在讀完參數後就建列切分的常駐池（建不起來印錯誤、結束碼 2，不默默改成單執行緒），每條解碼執行緒（主執行緒與 `--threads` 的每一條）的會意不轉置 int8 乘法都分列給它算；輸出檔與摘要行和 1 逐位元組相同。帶了這個參數（1 或 4）時，stderr 最後印 `rowpool builds=<n> segments=<n>`（建池次數、工作執行緒算完的段數；Apple 平台走 Accelerate，段數是 0），沒帶時不印。和 `--threads N` 一起用時 N 條解碼執行緒共用 3 條工作執行緒，結果不變、只會變慢；大量解碼的多程序池不帶它，免得每個程序各自再開 3 條。`--rejudge` 不解碼，拒絕這個參數。
 - 保留集（`--set holdout`）只許印指標：`--dump`、`--dump-words`、`--picks`、`--tinylm-scores`、`--pool-mask-diff` 都拒絕（`check_lm_opts` 與 `run_lm` 在讀任何檔之前檢查）；`--rowstats` 只有數字，允許，`--judge v2 --rowstats` 也是；`--accept` 與 `--rejudge` 拒絕（3.5）。`--rows` 沒有這道拒絕，見 5.3。
 
 ## 2. 逐列統計與配對比較
@@ -250,12 +251,13 @@ shanjie-replay (--rows FILE | --dev N) [--profile chat|formal] [--no-tinylm] [--
                [--colloquial FILE | --no-colloquial] [--no-reading-decode] [--packs LIST]
                [--rerank-level conservative|standard|aggressive]
                [--no-recur] [--no-pool-recur] [--pred] [--rowstats FILE] [--keys FILE] [--key-times FILE] [--firsts FILE] [--sinit-stretches FILE]
-               [--lexicon-bin FILE] [--no-word-boost | --word-boost V]
+               [--lexicon-bin FILE [--predidx-bin FILE]] [--lmidx-bin FILE] [--no-word-boost | --word-boost V]
 ```
 
 - 讀列和 `shanjie-eval --lm` 用同一個函式（1.2），列號對得上；`--rows` 與 `--dev` 擇一。
-- `--lexicon-bin FILE`（量測用）：主詞庫改從這個預編譯檔映射，不從 `data/lexicon` 的文字建（重播的詞庫資料夾編譯時寫死成 checkout 的 `data/lexicon`，所以用旗標指定；檔頭記的五個來源檔的 SHA-256 要和那個資料夾的相同，`docs/spec/lexicon-binary.md` §5），輸出不變。`shanjie-eval --lm` 也有同名旗標（和 `--no-names` 不能併用）。兩者每次執行都在 stderr 印一行 `lexicon: source=mmap` 或 `lexicon: source=text`。
+- `--lexicon-bin FILE`（量測用）：主詞庫改從這個預編譯檔映射，不從 `data/lexicon` 的文字建（重播的詞庫資料夾編譯時寫死成 checkout 的 `data/lexicon`，所以用旗標指定；檔頭記的來源檔（必備的五個，加上建檔時在的 `digits.tsv`）的 SHA-256 要和那個資料夾的相同，`docs/spec/lexicon-binary.md` §5），輸出不變。`shanjie-eval --lm` 也有同名旗標（和 `--no-names` 不能併用）。兩者每次執行都在 stderr 印一行 `lexicon: source=mmap` 或 `lexicon: source=text`。重播另外印 `digits: source=mmap|text|none`：數字表是從映射的 `.sjlx` 就地讀、從 `digits.tsv` 建，還是沒有（`.sjlx` 第 2 版帶著數字表）。
 - `--predidx-bin FILE`（量測用，要和 `--lexicon-bin` 一起）：預測索引的主詞庫部分與主詞庫封頂後的分數改從這個預編譯檔映射（`docs/spec/prediction-index-binary.md` §6），輸出不變；stderr 印 `predidx: source=mmap` 或 `predidx: source=text`，以及 `capped: source=mmap` 或 `capped: source=text`。`shanjie-replay` 與 `shanjie-eval --pred-row-dump` 收這個旗標；`shanjie-eval` 的解碼路與 `--predict` 不讀引擎的預測索引，給了就報錯。
+- `--lmidx-bin FILE`（量測用）：通語的詞表位移與前文退讓值改從這個索引檔映射（`docs/spec/models.md` §2.4；不給時看模型旁有沒有 `bigram.sjli`，checkout 的 `data/lm` 裡不放這個檔，所以用旗標指定），每一筆和模型比對過才用，輸出不變；stderr 印 `lmidx: source=mmap` 或 `lmidx: source=text`。收這個旗標的同樣只有 `shanjie-replay` 與 `shanjie-eval --pred-row-dump`；解碼路與 `--predict` 載入模型時不讀索引檔，給了就報錯。檔有任何一條不符時印出種類（`load_lm failed: bad model index (.sjli) (<種類>)`）、以非零結束。三個旗標都給時五行來源都是 `mmap`。
 - 整次執行只照 App 的方式建**一個**引擎（4.2），之後每列：
   1. `set_left_context`（列的第一欄），逐鍵打出讀音；
   2. 每一鍵之後依 `--rerank` 的時序處理語意校正的工作（4.4）；

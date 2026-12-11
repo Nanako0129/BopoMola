@@ -1,17 +1,29 @@
-//! The pure parts of the Linux engine (LINUX-C1 §2.2, LINUX-C2S): key mapping, the settings file, the privacy gate and the
-//! restart rules on every platform; the settings watcher, the watchdog and the IBus value builders on Unix; the learning lock
+//! The pure parts of the Linux engine (LINUX-C1 §2.2, LINUX-C2S, LINUX-MT-2): key mapping, the settings file, the privacy gate,
+//! the restart rules, the restart diagnostics, the order of the engine setup and the Linux chat app list on every platform; the
+//! settings watcher, the watchdog, the IBus value builders and the `--socket` transport (LINUX-C4) on Unix; the learning lock
 //! and the supervisor on Linux.
+pub mod chat_apps;
 pub mod config;
 pub mod keys;
 pub mod privacy;
 pub mod restart;
+pub mod restartlog;
+pub mod startup;
 #[cfg(unix)]
 pub mod ibus_types;
 #[cfg(target_os = "linux")]
 pub mod learnlock;
 #[cfg(unix)]
 pub mod reload;
+#[cfg(unix)]
+pub mod socket;
 #[cfg(target_os = "linux")]
 pub mod supervisor;
 #[cfg(unix)]
 pub mod watchdog;
+#[cfg(unix)]
+pub mod shift_keys;
+/// The Windows text service's single-Shift state machine, shared by path (pure; its Win32 helpers are `cfg(windows)`).
+#[cfg(unix)]
+#[path = "../../../windows/tip/src/shift_tap.rs"]
+pub mod shift_tap;

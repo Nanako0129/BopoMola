@@ -117,7 +117,7 @@ final class DefaultsEnglishStore: EnglishStore {
         get { UserDefaults.standard.object(forKey: "english") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "english") }
     }
-    /// The 重打同一個位置算英文 choice (docs/spec/english-mixed.md §11), key `englishOverwrite`; absent means false (docs/spec/english-mixed.md §10.1; true before that).
+    /// The 重複打同一個位置算英文 choice (docs/spec/english-mixed.md §11), key `englishOverwrite`; absent means false (docs/spec/english-mixed.md §10.1; true before that).
     var englishOverwrite: Bool? {
         get { UserDefaults.standard.object(forKey: "englishOverwrite") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "englishOverwrite") }
@@ -152,6 +152,11 @@ final class DefaultsFuzzyStore: FuzzyStore {
 /// means false) and `halfPunctMask` (integer, absent means `CoreEngine.halfPunctDefaultMask`) in the same domain.
 @MainActor
 final class DefaultsHalfPunctStore: HalfPunctStore {
+    /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1), key `ctrlPunct` (Bool); absent means off.
+    var ctrlPunct: Bool? {
+        get { UserDefaults.standard.object(forKey: "ctrlPunct") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "ctrlPunct") }
+    }
     var halfPunct: Bool? {
         get { UserDefaults.standard.object(forKey: "halfPunct") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "halfPunct") }

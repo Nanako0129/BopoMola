@@ -293,7 +293,7 @@ impl Engine {
     }
 
     /// A key on an empty pinyin composition:
-    /// - `key_scheme == 1` `Ctrl+<sym>` / `Ctrl+Shift+<sym>` (`MS_CTRL_PUNCT` / `MS_CTRL_SHIFT_PUNCT`) commit full-width punctuation;
+    /// - `key_scheme == 1` (or `ctrl_punct`) `Ctrl+<sym>` / `Ctrl+Shift+<sym>` (`MS_CTRL_PUNCT` / `MS_CTRL_SHIFT_PUNCT`) commit full-width punctuation;
     /// - `Option` / `Option+Shift` rule 1o commits its full-width character;
     /// - `a-z` without modifiers starts composing;
     /// - `flypy_punct` commits punctuation (`key_scheme == 0`: `, . ; /`, `` ` [ ] \ ' ``, `Shift+sym`, `Ctrl+\`; `key_scheme == 1`: `, . ; /`);
@@ -307,8 +307,8 @@ impl Engine {
             return (false, String::new());
         }
 
-        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation.
-        if ms && is_char {
+        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
+        if (ms || self.ctrl_punct) && is_char {
             let ms_mark = if m == MOD_CONTROL {
                 MS_CTRL_PUNCT.iter().find(|&&(c, _)| c == k.ch).map(|&(_, p)| p)
             } else if m == (MOD_CONTROL | MOD_SHIFT) {
@@ -375,8 +375,8 @@ impl Engine {
             return eaten;
         }
 
-        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> commit best sentence + full-width mark.
-        if ms && is_char && !self.ascii {
+        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> commit best sentence + full-width mark; under key scheme 0 with `ctrl_punct` too.
+        if (ms || self.ctrl_punct) && is_char && !self.ascii {
             let ms_mark = if m == MOD_CONTROL {
                 MS_CTRL_PUNCT.iter().find(|&&(c, _)| c == k.ch).map(|&(_, p)| p)
             } else if m == (MOD_CONTROL | MOD_SHIFT) {
@@ -790,6 +790,16 @@ impl Engine {
                 };
                 let params = model.params(self.profile, self.rerank_level);
                 let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, &model));
+                let word_paths: Vec<Vec<&str>> = st
+                    .rerank_pool
+                    .iter()
+                    .map(|(_, data)| data.words.iter().map(|pw| pw.word.as_str()).collect())
+                    .collect();
+                let broken_curated = self
+                    .lm
+                    .as_ref()
+                    .map(|lm_st| super::stretch_broken_curated(&word_paths, &[], &lm_st.capped))
+                    .unwrap_or_else(|| vec![0; n]);
                 let stretches = vec![Stretch {
                     at: 0,
                     paths,
@@ -797,6 +807,7 @@ impl Engine {
                     bonus: vec![0.0; n],
                     order: Vec::new(),
                     masked: vec![false; n],
+                    broken_curated,
                     b: vec![0.0; n],
                     layer: SinitLayer::default(),
                     gap: String::new(),
@@ -810,6 +821,7 @@ impl Engine {
                     eps_sinit: self.eps_sinit,
                     left: job_left,
                     stretches,
+                    pool: self.rerank_pool,
                 });
             }
         }

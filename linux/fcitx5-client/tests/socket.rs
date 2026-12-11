@@ -1,0 +1,607 @@
+//! The addon's client against fake engines on a real Unix socket (LINUX-C5 §3, the fcitx5-stability and pass-through checks
+//! that need no fcitx5): a server that closes before the key, one that never answers (a stopped engine), `NotReady`, a missing
+//! socket (start the engine, reap it, no zombie, only the allowed environment), and the messages a normal key sends.
+
+#![cfg(unix)]
+
+use bopomola_fcitx5_client::addon::{self, Client};
+use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Out, ServerMsg};
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const H_SYM: u32 = b'h' as u32;
+/// X keycode of KEY_H (evdev 35 + 8).
+const H_CODE: u32 = 43;
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("bpm-cl-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir(&d).unwrap();
+    d
+}
+
+fn read_frame(s: &mut UnixStream) -> Option<Vec<u8>> {
+    let mut h = [0u8; 4];
+    s.read_exact(&mut h).ok()?;
+    let n = proto::frame_len(h)?;
+    let mut f = vec![0u8; n];
+    f[..4].copy_from_slice(&h);
+    s.read_exact(&mut f[4..]).ok()?;
+    Some(f)
+}
+
+fn send(s: &mut UnixStream, seq: u64, m: &ServerMsg) {
+    s.write_all(&proto::encode_server(seq, m).unwrap()).unwrap();
+}
+
+fn welcome(s: &mut UnixStream) -> Option<()> {
+    let (seq, m) = proto::decode_client(&read_frame(s)?)?;
+    assert!(matches!(m, ClientMsg::Hello { ref app_id, .. } if app_id.is_empty()), "Hello first, with no app");
+    send(s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: ClientConfig::default() });
+    Some(())
+}
+
+fn w(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn out_with(preedit: &str) -> Out {
+    let preedit = w(preedit);
+    Out {
+        config_gen: ClientConfig::default().config_gen,
+        ran: true,
+        core_error: false,
+        took_over: false,
+        handled: true,
+        pending: false,
+        pred_pending: false,
+        commit: vec![],
+        cursor_utf16: preedit.len() as u32,
+        preedit,
+        candidate_selected: -1,
+        candidate_first: 0,
+        candidate_total: 0,
+        candidate_vertical: 0,
+        candidate_columns: 0,
+        english_run_utf16_start: 0,
+        english_run_utf16_len: 0,
+        active_span_utf16_start: 0,
+        active_span_utf16_len: 0,
+        unfinished_span_utf16_start: 0,
+        unfinished_span_utf16_len: 0,
+        candidates: vec![],
+    }
+}
+
+fn client(sock: &Path) -> Client {
+    Client::new(Some(sock.to_path_buf()), PathBuf::from("/nonexistent/bopomola-engine"), false)
+}
+
+#[test]
+fn a_normal_key_names_the_app_then_types_and_release_follows() {
+    let d = tmp("normal");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let Some(f) = read_frame(&mut s) else { break };
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::SetApp { ctx, app_id } => seen.push(format!("app {ctx} {}", String::from_utf16(&app_id).unwrap())),
+                ClientMsg::Key { ctx, key, allow_learning, left_context } => {
+                    seen.push(format!("key {ctx} {} {allow_learning} {}", char::from_u32(key.ch).unwrap(), left_context.len()));
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+                ClientMsg::Release { ctx } => {
+                    seen.push(format!("release {ctx}"));
+                    break;
+                }
+                _ => seen.push("other".into()),
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate\n");
+    assert_eq!(flags & (addon::EAT | addon::APPLY), addon::EAT | addon::APPLY);
+    assert_eq!(String::from_utf16(&o.unwrap().preedit).unwrap(), "ㄘ");
+    assert!(x.composing());
+    // A Sensitive field: the next key may not learn.
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, addon::CAP_SENSITIVE, b"kate");
+    assert!(flags & addon::EAT != 0);
+    c.release(&mut x);
+    let seen = server.join().unwrap();
+    assert_eq!(seen, vec![format!("app {} kate", x.id), format!("key {} h true 0", x.id), format!("key {} h false 0", x.id), format!("release {}", x.id)]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_sensitive_field_marks_only_a_composition_open_while_focus_passes_through() {
+    let d = tmp("passing");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let Some(f) = read_frame(&mut s) else { break };
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::SetApp { .. } => {}
+                ClientMsg::Key { allow_learning, .. } => {
+                    seen.push(allow_learning);
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+                ClientMsg::Release { .. } => break,
+                _ => panic!("unexpected message"),
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    // (a) Focus passes through a Sensitive field with no composition open: the next composition may learn.
+    assert_eq!(c.update(&mut x, addon::CAP_SENSITIVE, b"kate"), addon::PASS);
+    assert_eq!(c.update(&mut x, 0, b"kate"), addon::PASS);
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(x.composing());
+    // (b) The field turns Sensitive while this composition is open and Normal again before its next key: that key may not learn.
+    assert_eq!(c.update(&mut x, addon::CAP_SENSITIVE, b"kate"), addon::PASS);
+    assert_eq!(c.update(&mut x, 0, b"kate"), addon::PASS);
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    c.release(&mut x);
+    assert_eq!(server.join().unwrap(), vec![true, false]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn the_server_closing_before_the_key_passes_it_through() {
+    let d = tmp("closed");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        // Read the first key and answer it, then close: the next write meets a closed peer.
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        let _ = proto::decode_client(&read_frame(&mut s).unwrap());
+        send(&mut s, seq + 1, &ServerMsg::Out(out_with("ㄘ")));
+        drop(s);
+        drop(l);
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(flags & addon::EAT != 0);
+    server.join().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let t0 = Instant::now();
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    // Composing when the engine went away: the composition ends (its text stays), the key goes on.
+    assert_eq!(flags & addon::EAT, 0);
+    assert!(flags & addon::END != 0 && o.is_none());
+    assert!(t0.elapsed() < Duration::from_millis(600));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_stopped_engine_costs_at_most_500_ms_a_key_then_the_breaker_opens() {
+    let d = tmp("stopped");
+    let sock = d.join("engine.sock");
+    // Bound and listening but never accepting: the connect lands in the backlog, the Hello is never answered.
+    let _l = UnixListener::bind(&sock).unwrap();
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    for _ in 0..2 {
+        let t0 = Instant::now();
+        let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        let took = t0.elapsed();
+        assert_eq!(flags & addon::EAT, 0);
+        assert!(took >= Duration::from_millis(450) && took < Duration::from_millis(650), "{took:?}");
+    }
+    // Two timeouts in a row: the breaker passes keys at once for 10 s.
+    assert!(c.blocked());
+    let t0 = Instant::now();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert_eq!(flags, addon::PASS);
+    assert!(t0.elapsed() < Duration::from_millis(50));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_key_with_no_answer_is_owed_and_the_next_key_does_not_wait() {
+    let d = tmp("owed");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        // SetApp first (no answer), then the key.
+        let _ = read_frame(&mut s).unwrap();
+        let (seq, m) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        assert!(matches!(m, ClientMsg::Key { .. }));
+        // Stopped mid-key: answer only when told.
+        rx.recv().unwrap();
+        send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+        let _ = read_frame(&mut s);
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let t0 = Instant::now();
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(t0.elapsed() < Duration::from_millis(650));
+    assert_eq!(flags & (addon::EAT | addon::POLL), addon::EAT | addon::POLL, "owed: eaten, the timer reaps it");
+    assert!(o.is_none());
+    // Still owed: the next key is eaten at once.
+    let t0 = Instant::now();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(flags & addon::EAT != 0 && t0.elapsed() < Duration::from_millis(100));
+    tx.send(()).unwrap();
+    // The timer picks up the late answer.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut got = None;
+    while Instant::now() < deadline && got.is_none() {
+        std::thread::sleep(Duration::from_millis(30));
+        let (_, o) = c.tick(&mut x);
+        got = o;
+    }
+    assert_eq!(String::from_utf16(&got.expect("the owed answer is reaped").preedit).unwrap(), "ㄘ");
+    c.release(&mut x);
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn not_ready_passes_the_key_and_keeps_no_connection() {
+    let d = tmp("notready");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        send(&mut s, seq, &ServerMsg::NotReady);
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert_eq!(flags & addon::EAT, 0);
+    assert!(!c.connected() && !c.blocked());
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_password_field_never_reaches_the_engine() {
+    let d = tmp("password");
+    let sock = d.join("engine.sock");
+    // No server at all: a password key must not even try (no connect, no engine start).
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let t0 = Instant::now();
+    assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, addon::CAP_PASSWORD, b"kate").0, addon::PASS);
+    assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"KeePassXC").0, addon::PASS);
+    assert!(c.child().is_none() && !c.connected() && t0.elapsed() < Duration::from_millis(50));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_missing_engine_is_started_reaped_and_given_only_the_allowed_environment() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp("spawn");
+    let sock = d.join("engine.sock");
+    let env_out = d.join("env.txt");
+    let fake = d.join("fake-engine");
+    std::fs::write(&fake, format!("#!/bin/sh\n/usr/bin/env > '{}'\necho \"$1\" >> '{}'\nexit 0\n", env_out.display(), env_out.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut c = Client::new(Some(sock.clone()), fake, true);
+    let mut x = c.new_ctx();
+    let t0 = Instant::now();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert_eq!(flags & addon::EAT, 0, "the key passes through");
+    assert!(flags & addon::REAP != 0, "an engine was started");
+    assert!(t0.elapsed() < Duration::from_millis(500));
+    let pid = c.child().expect("child pid");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while c.reap() {
+        assert!(Instant::now() < deadline, "reap timer ran past its limit");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Reaped: not even a zombie answers kill(pid, 0).
+    // SAFETY: signal 0 only checks existence; the pid was this test's own child.
+    let gone = unsafe { libc::kill(pid, 0) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    assert!(gone, "no zombie left");
+    // A second miss within 10 s does not start another.
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert_eq!(flags & addon::REAP, 0);
+    let text = std::fs::read_to_string(&env_out).unwrap();
+    assert!(text.lines().last() == Some("--socket"), "argv[1] is --socket");
+    // The shell adds PWD, SHLVL, OLDPWD and _ itself, and macOS adds __CF_USER_TEXT_ENCODING to every process.
+    let added_below = ["PWD", "SHLVL", "OLDPWD", "_", "__CF_USER_TEXT_ENCODING"];
+    for line in text.lines().filter(|l| l.contains('=')) {
+        let name = line.split('=').next().unwrap();
+        assert!(bopomola_fcitx5_client::sys::engine_env_allowed(name.as_bytes(), true) || added_below.contains(&name), "unexpected variable {name}");
+    }
+    assert!(!text.contains("PATH="), "no PATH");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// P1-2 of the security review: an engine whose listen backlog is full must not hold fcitx5 in `connect`. The backlog is
+/// filled with non-blocking connects until the kernel refuses one; the client's connect then fails at once and the key passes.
+#[test]
+fn a_full_backlog_passes_the_key_at_once() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let d = tmp("backlog");
+    let sock = d.join("engine.sock");
+    let _l = UnixListener::bind(&sock).unwrap();
+    // SAFETY: an all-zero sockaddr_un is valid; the path fits (checked below).
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let bytes = sock.as_os_str().to_str().unwrap().as_bytes();
+    assert!(bytes.len() < addr.sun_path.len());
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
+        *d = *s as libc::c_char;
+    }
+    let mut held: Vec<OwnedFd> = Vec::new();
+    let mut full = false;
+    for _ in 0..4096 {
+        // SAFETY: plain socket/fcntl/connect on descriptors this test owns.
+        unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0);
+            let owned = OwnedFd::from_raw_fd(fd);
+            libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
+            let rc = libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t);
+            if rc != 0 {
+                full = true;
+                break;
+            }
+            held.push(owned);
+        }
+    }
+    if !full {
+        eprintln!("SKIP a_full_backlog_passes_the_key_at_once: the backlog never filled");
+        return;
+    }
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let t0 = Instant::now();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert_eq!(flags & addon::EAT, 0);
+    assert!(t0.elapsed() < Duration::from_millis(100), "{:?}", t0.elapsed());
+    drop(held);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// §7.4: an owed answer that arrives late is applied before the composition ends. The engine answers the owed key late (a
+/// preedit and an open window) and then goes away, so the next key's write fails mid-composition (`END`). `END` must not
+/// travel with that answer: the C++ side would commit the preedit shown before it and leave its window drawn. The answer's
+/// preedit is committed with its commit, and nothing it drew is left.
+#[test]
+fn a_late_owed_answer_then_end_commits_the_answer_and_draws_nothing() {
+    let d = tmp("owedend");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let (gone_tx, gone_rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let _ = read_frame(&mut s).unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        rx.recv().unwrap();
+        let mut late = out_with("ㄘㄜ");
+        late.commit = w("前");
+        late.candidates = vec![w("測"), w("側")];
+        late.candidate_selected = 0;
+        late.candidate_total = 2;
+        send(&mut s, seq, &ServerMsg::Out(late));
+        drop(s);
+        drop(l);
+        gone_tx.send(()).unwrap();
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(flags & addon::POLL != 0, "owed");
+    tx.send(()).unwrap();
+    gone_rx.recv().unwrap();
+    server.join().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let o = o.expect("the late answer is applied");
+    assert_eq!(flags & addon::END, 0, "END never comes with an answer");
+    assert!(flags & addon::APPLY != 0);
+    assert_eq!(String::from_utf16(&o.commit).unwrap(), "前ㄘㄜ", "the answer's commit, then its preedit");
+    assert!(o.preedit.is_empty() && o.candidates.is_empty() && o.candidate_selected < 0, "nothing the answer drew stays");
+    assert!(!x.composing());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// §7.6: a connection made again inside one key (`RetryReconnect` after the old one turned out closed) hears the context's
+/// app before the key, so the key is decoded with the right profile.
+#[test]
+fn a_reconnect_inside_a_key_names_the_app_before_the_key() {
+    let d = tmp("reconnapp");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (gone_tx, gone_rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let _ = read_frame(&mut s).unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        // Nothing composing after this key: the next key's failed write reconnects instead of passing.
+        send(&mut s, seq, &ServerMsg::Out(out_with("")));
+        drop(s);
+        gone_tx.send(()).unwrap();
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let mut seen = Vec::new();
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::SetApp { app_id, .. } => seen.push(format!("app {}", String::from_utf16(&app_id).unwrap())),
+                ClientMsg::Key { .. } => {
+                    seen.push("key".into());
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                    break;
+                }
+                _ => seen.push("other".into()),
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"org.telegram.desktop");
+    assert!(flags & addon::EAT != 0 && !x.composing());
+    gone_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"org.telegram.desktop");
+    assert!(flags & addon::EAT != 0, "typed on the new connection");
+    assert_eq!(String::from_utf16(&o.unwrap().preedit).unwrap(), "ㄘ");
+    assert_eq!(server.join().unwrap(), vec!["app org.telegram.desktop".to_string(), "key".to_string()]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// LINUX-C5 §2.2 item 5: into a password field while a key's answer is still owed, the answer is dropped (late, by seq) and
+/// nothing lands in the field.
+#[test]
+fn an_owed_answer_never_lands_in_a_password_field() {
+    let d = tmp("owedpw");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let _ = read_frame(&mut s).unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        rx.recv().unwrap();
+        send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+        // The Release that followed the password switch.
+        let mut seen_release = false;
+        while let Some(f) = read_frame(&mut s) {
+            if matches!(proto::decode_client(&f), Some((_, ClientMsg::Release { .. }))) {
+                seen_release = true;
+                break;
+            }
+        }
+        seen_release
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(flags & addon::POLL != 0, "owed");
+    assert_eq!(c.update(&mut x, addon::CAP_PASSWORD, b"kate"), addon::CLEAR);
+    tx.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    for _ in 0..10 {
+        let (_, o) = c.tick(&mut x);
+        assert!(o.is_none(), "nothing applied in a password field");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, addon::CAP_PASSWORD, b"kate").0, addon::PASS);
+    drop(c);
+    assert!(server.join().unwrap(), "Release sent");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// LINUX-C4C5 revision 3 (c): a mouse pick and a right-Shift toggle carry the gate sampled with them (§2.2 items 5, 6, 8). A
+/// pick in a field that turned `Sensitive` with no capability event says `false`; one after a `Sensitive` event and back to
+/// normal still says `false` (the composition is private for good); the next composition after the commit says `true`; the
+/// same for `SetAscii`. Controls: a pick and a toggle in a composition that was never private say `true`.
+#[test]
+fn a_pick_and_a_toggle_carry_the_gate_sampled_with_them() {
+    const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
+    let d = tmp("r3flag");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        let config = ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() };
+        send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
+        let mut seen = Vec::new();
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::Key { allow_learning, .. } => {
+                    seen.push(format!("key {allow_learning}"));
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+                // A pick commits: the composition ends.
+                ClientMsg::Pick { allow_learning, .. } => {
+                    seen.push(format!("pick {allow_learning}"));
+                    send(&mut s, seq, &ServerMsg::Out(Out { commit: w("測"), ..out_with("") }));
+                }
+                ClientMsg::SetAscii { allow_learning, .. } => {
+                    seen.push(format!("ascii {allow_learning}"));
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+                ClientMsg::SetApp { .. } => {}
+                _ => seen.push("other".into()),
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let type_h = |c: &mut Client, x: &mut addon::Ctx| {
+        let (flags, _) = c.key(x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        assert!(flags & addon::EAT != 0 && x.composing());
+    };
+    let pick = |c: &mut Client, x: &mut addon::Ctx, caps: u64| {
+        let (_, o) = c.pick(x, 1, caps, b"kate");
+        assert_eq!(String::from_utf16(&o.unwrap().commit).unwrap(), "測");
+        assert!(!x.composing());
+    };
+    let shift_tap = |c: &mut Client, x: &mut addon::Ctx, caps: u64| {
+        let _ = c.key(x, SHIFT_R.0, SHIFT_R.1, 0, false, caps, b"kate");
+        let (flags, o) = c.key(x, SHIFT_R.0, SHIFT_R.1, 0, true, caps, b"kate");
+        assert!(flags & addon::MODE != 0 && o.is_some(), "the right Shift tap toggled and was sent");
+    };
+    // Control: a composition never private picks with `true`.
+    type_h(&mut c, &mut x);
+    pick(&mut c, &mut x, 0);
+    // The field turned Sensitive with no capability event: the click itself carries the new flags.
+    type_h(&mut c, &mut x);
+    pick(&mut c, &mut x, addon::CAP_SENSITIVE);
+    // A Sensitive event mid-composition, then back to normal before the click: still private.
+    type_h(&mut c, &mut x);
+    assert_eq!(c.update(&mut x, addon::CAP_SENSITIVE, b"kate"), addon::PASS);
+    assert_eq!(c.update(&mut x, 0, b"kate"), addon::PASS);
+    pick(&mut c, &mut x, 0);
+    // The next composition after the commit starts clean.
+    type_h(&mut c, &mut x);
+    pick(&mut c, &mut x, 0);
+    // SetAscii: control, no-event Sensitive at the toggle, sticky after an event (each on a context of its own: the toggle
+    // keeps its 中／英 state per context).
+    let mut y = c.new_ctx();
+    type_h(&mut c, &mut y);
+    shift_tap(&mut c, &mut y, 0);
+    let mut z = c.new_ctx();
+    type_h(&mut c, &mut z);
+    shift_tap(&mut c, &mut z, addon::CAP_SENSITIVE);
+    let mut v = c.new_ctx();
+    type_h(&mut c, &mut v);
+    assert_eq!(c.update(&mut v, addon::CAP_SENSITIVE, b"kate"), addon::PASS);
+    assert_eq!(c.update(&mut v, 0, b"kate"), addon::PASS);
+    shift_tap(&mut c, &mut v, 0);
+    drop(c);
+    let seen = server.join().unwrap();
+    let expect = [
+        "key true", "pick true", "key true", "pick false", "key true", "pick false", "key true", "pick true", "key true", "ascii true",
+        "key true", "ascii false", "key true", "ascii false",
+    ];
+    assert_eq!(seen, expect);
+    std::fs::remove_dir_all(&d).unwrap();
+}

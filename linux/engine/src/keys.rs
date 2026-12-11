@@ -21,6 +21,9 @@ pub const IBUS_CONTROL_MASK: u32 = 1 << 2;
 pub const IBUS_MOD1_MASK: u32 = 1 << 3; // Alt
 /// AltGr (ISO_Level3_Shift) on XKB layouts that have it: AltGr+key types that layout's third-level character, as on Windows.
 pub const IBUS_MOD5_MASK: u32 = 1 << 7;
+/// Super on the usual XKB maps. GNOME Shell sends Super+Space with only this bit (state 0x40, IBus bus capture on GNOME 51),
+/// not `IBUS_SUPER_MASK`, so without it Super+Space reached the core as Space.
+pub const IBUS_MOD4_MASK: u32 = 1 << 6;
 pub const IBUS_SUPER_MASK: u32 = 1 << 26;
 pub const IBUS_HYPER_MASK: u32 = 1 << 27;
 pub const IBUS_META_MASK: u32 = 1 << 28;
@@ -68,7 +71,8 @@ fn keycap(code: u32) -> Option<char> {
 /// `None`: the key goes to the app untouched (a release, Alt/AltGr/Super/Hyper/Meta held, or a key outside the tables).
 /// `window_open`: the candidate window is open (`candidate_selected >= 0`); only then are Page Up and Page Down the core's.
 pub fn map_key(keyval: u32, keycode: u32, state: u32, window_open: bool) -> Option<Key> {
-    let passthrough = IBUS_RELEASE_MASK | IBUS_MOD1_MASK | IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
+    let passthrough =
+        IBUS_RELEASE_MASK | IBUS_MOD1_MASK | IBUS_MOD4_MASK | IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
     if state & passthrough != 0 {
         return None;
     }
@@ -93,9 +97,49 @@ pub fn map_key(keyval: u32, keycode: u32, state: u32, window_open: bool) -> Opti
     Some(Key { kind: KIND_CHAR, ch: u32::from(c), modifiers })
 }
 
+/// The key while the entry's flag is English and a composition exists (docs/keys-and-composition.md §9.2): a printable key without
+/// Control, Alt, AltGr, Super, Hyper, Meta or Caps Lock is the character the layout made of it (`Shift+1` is `!`, a Dvorak `d` is
+/// `d`), sent as a plain char key without `MOD_SHIFT`; every other key maps as in Chinese mode.
+pub fn map_key_english(keyval: u32, keycode: u32, state: u32, window_open: bool) -> Option<Key> {
+    let not_plain = IBUS_RELEASE_MASK | IBUS_CONTROL_MASK | IBUS_LOCK_MASK | IBUS_MOD1_MASK | IBUS_MOD4_MASK | IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
+    if state & not_plain == 0 && (0x21..=0x7e).contains(&keyval) {
+        return Some(Key { kind: KIND_CHAR, ch: keyval, modifiers: 0 });
+    }
+    map_key(keyval, keycode, state, window_open)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_mid_composition_sends_the_layouts_character_without_shift() {
+        let e = |keyval, code, state| map_key_english(keyval, code, state, false).map(|k| (k.kind, char::from_u32(k.ch).unwrap_or('?'), k.modifiers));
+        // Shift+1 on a US layout: keysym '!' on the 1 key (code 2): '!' and no MOD_SHIFT (Chinese mode would send keycap '1' with Shift).
+        assert_eq!(e(u32::from('!'), 2, IBUS_SHIFT_MASK), Some((KIND_CHAR, '!', 0)));
+        assert_eq!(e(u32::from('H'), 35, IBUS_SHIFT_MASK), Some((KIND_CHAR, 'H', 0)));
+        assert_eq!(e(u32::from('h'), 35, 0), Some((KIND_CHAR, 'h', 0)));
+        // A Dvorak user pressing the physical h key types 'd', not the zhuyin key.
+        assert_eq!(e(u32::from('d'), 35, 0), Some((KIND_CHAR, 'd', 0)));
+        assert_eq!(e(0x7e, 41, IBUS_SHIFT_MASK), Some((KIND_CHAR, '~', 0)));
+        assert_eq!(e(0x21, 2, IBUS_SHIFT_MASK | IBUS_MOD1_MASK), None); // Alt held: the app's
+    }
+
+    #[test]
+    fn english_mid_composition_leaves_other_keys_to_the_chinese_mapping() {
+        let k = |keyval, code, state| map_key_english(keyval, code, state, false).map(|k| (k.kind, k.modifiers));
+        assert_eq!(k(0x20, 57, 0), Some((2, 0))); // space is the composition's key
+        assert_eq!(k(0xff0d, 28, 0), Some((3, 0))); // Enter
+        assert_eq!(k(0xff08, 14, 0), Some((4, 0))); // BackSpace
+        assert_eq!(k(u32::from('h'), 35, IBUS_CONTROL_MASK), Some((KIND_CHAR, MOD_CONTROL))); // Control+h keeps the keycap and the bit
+        assert_eq!(k(u32::from('h'), 35, IBUS_LOCK_MASK), Some((KIND_CHAR, MOD_CAPS))); // Caps Lock: the core's rule 1, not an English char
+        assert_eq!(k(u32::from('h'), 35, IBUS_RELEASE_MASK), None);
+        assert_eq!(k(u32::from('h'), 35, IBUS_SUPER_MASK), None);
+        assert!(map_key_english(u32::from('l'), 38, IBUS_MOD4_MASK, false).is_none());
+        assert!(map_key_english(u32::from('L'), 38, IBUS_SHIFT_MASK | IBUS_MOD4_MASK, false).is_none());
+        assert_eq!(k(0x40, 16, IBUS_MOD5_MASK), None); // AltGr
+        assert_eq!(map_key_english(0xff56, 109, 0, true).map(|k| k.kind), Some(KIND_PAGE_DOWN));
+    }
 
     fn ch(keyval: u32, code: u32, state: u32) -> Option<(u32, char, u32)> {
         map_key(keyval, code, state, false).map(|k| (k.kind, char::from_u32(k.ch).unwrap_or('?'), k.modifiers))
@@ -150,6 +194,8 @@ mod tests {
         assert!(map_key(u32::from('h'), 35, IBUS_RELEASE_MASK, false).is_none());
         assert!(map_key(u32::from('h'), 35, IBUS_MOD1_MASK, false).is_none());
         assert!(map_key(u32::from('h'), 35, IBUS_SUPER_MASK, false).is_none());
+        // Super+Space as GNOME Shell sends it (Mod4 only): the switch shortcut, not a Space for the core.
+        assert!(map_key(0x20, 57, IBUS_MOD4_MASK, false).is_none());
         // AltGr+q on a German layout is '@' (keysym 0x40) with Mod5: the app gets it, not ㄆ.
         assert!(map_key(0x40, 16, IBUS_MOD5_MASK, false).is_none());
         assert!(map_key(0xffbe, 59, 0, false).is_none()); // F1

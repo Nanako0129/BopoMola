@@ -1,0 +1,17 @@
+Source: bopomola
+Section: utils
+Priority: optional
+Maintainer: BopoMola maintainers <noreply@bopomola.dev>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Homepage: https://bopomola.dev
+Rules-Requires-Root: no
+
+Package: bopomola-engine
+Architecture: any
+Depends: bopomola-data-abi-@DATA_ABI@, ${shlibs:Depends}, ${misc:Depends}
+Recommends: ibus
+Description: BopoMola Zhuyin input method engine for IBus
+ The resident engine of the BopoMola Zhuyin (Bopomofo) input method for
+ Traditional Chinese, with its IBus component. The language models and the
+ lexicon it loads are in the bopomola-data package.

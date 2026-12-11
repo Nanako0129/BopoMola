@@ -796,7 +796,8 @@ fn serve(p: &Pipe, conn: u64, sctx: &ServerCtx) {
         return;
     }
     // F2/F3/F6/F7: derive per-connection base learning read/write authority strictly from verified client token;
-    // `ClientMsg::Key.allow_learning` (and `g.ctx_allow_learning` for `Pick`/`Page`) may only narrow write authority, never widen it.
+    // `ClientMsg::Key.allow_learning`, `Pick.allow_learning`, `SetAscii.allow_learning` (and `g.ctx_allow_learning` for `Pick`/`Page`)
+    // may only narrow write authority, never widen it.
     let may_learn_write = startup::may_learn_write(client.app_container, client.restricted, client.elevated, client.integrity);
     let may_learn_read = startup::may_learn_read(client.app_container, client.restricted, client.integrity);
     loop {
@@ -829,8 +830,9 @@ fn serve(p: &Pipe, conn: u64, sctx: &ServerCtx) {
                     return;
                 }
             }
-            Accept::Msg(seq, ClientMsg::Pick { ctx, index }) => {
-                let auth = LearnAuth { write: may_learn_write, read: may_learn_read };
+            Accept::Msg(seq, ClientMsg::Pick { ctx, index, allow_learning }) => {
+                // PROTO 10: the client's flag only narrows the token's gate (the text service sends `true`).
+                let auth = LearnAuth { write: may_learn_write && allow_learning, read: may_learn_read };
                 let m = match engine::pick_with_auth(Owner { conn, ctx }, index, auth) {
                     Answer::Out(o) => ServerMsg::Out(o),
                     Answer::Busy => ServerMsg::Busy,
@@ -853,8 +855,8 @@ fn serve(p: &Pipe, conn: u64, sctx: &ServerCtx) {
                     return;
                 }
             }
-            Accept::Msg(seq, ClientMsg::SetAscii { ctx, on }) => {
-                let auth = LearnAuth { write: may_learn_write, read: may_learn_read };
+            Accept::Msg(seq, ClientMsg::SetAscii { ctx, on, allow_learning }) => {
+                let auth = LearnAuth { write: may_learn_write && allow_learning, read: may_learn_read };
                 let m = match engine::set_ascii_with_auth(Owner { conn, ctx }, on, auth) {
                     Answer::Out(o) => {
                         if !o.core_error && !o.took_over {

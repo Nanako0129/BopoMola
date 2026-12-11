@@ -1752,6 +1752,7 @@ fn every_setting_clears_the_short_word_mark() {
         ("set_english", Box::new(|e| drop(e.set_english(true).unwrap()))),
         ("set_learn_guard", Box::new(|e| e.set_learn_guard(true))),
         ("set_reading_decode", Box::new(|e| e.set_reading_decode(true))),
+        ("set_full_width", Box::new(|e| drop(e.set_full_width(true).unwrap()))),
         ("set_lm", Box::new(|e| {
             let (lm, capped) = lm_parts();
             e.set_lm(lm, capped);
@@ -1795,6 +1796,8 @@ fn the_calls_the_shell_makes_before_every_key_keep_the_short_word_mark() {
         ("set_punctuation", Box::new(|e| { let _ = e.set_punctuation(""); })),
         ("set_newword", Box::new(|e| e.set_newword(true))),
         ("set_today", Box::new(|e| e.set_today(Some(20_000)))),
+        // The Linux engine calls it before every key with the state it holds (LINUX-C8 review F1).
+        ("set_full_width (unchanged)", Box::new(|e| drop(e.set_full_width(false).unwrap()))),
     ];
     for (name, f) in &calls {
         assert!(total_with(true, Some(f.as_ref())) == base + 2, "{name} cleared the mark");
@@ -2003,7 +2006,7 @@ fn ascii_lone_digit_run_settles_as_the_digit_token() {
     e.set_ascii(true).unwrap();
     run(&mut e, "3");
     let o = run(&mut e, "_");
-    assert!(o.preedit == "3" && e.syllables() == ["_punct_3"], "{} {:?}", o.preedit, e.syllables());
+    assert!(o.preedit == "3 " && e.syllables() == ["_punct_3", "_punct_ "], "{} {:?}", o.preedit, e.syllables());
 }
 
 #[test]
@@ -2026,13 +2029,13 @@ fn ascii_run_is_limited_to_32_and_one_after_down_is_a_character() {
     e.set_ascii(true).unwrap();
     let o = run(&mut e, &"a ".repeat(33));
     assert!(fields(&o).1 == 1, "the 33rd starts a new run: {:?}", fields(&o));
-    // The run ends with Space, Down opens the writings list of the token, `1` closes it and opens a new run.
+    // The run ends with Space (which also appends a space), Left moves onto the token, Down opens the writings list of the token, `1` closes it and opens a new run.
     let mut e = eng();
     run(&mut e, "j i 3");
     e.set_ascii(true).unwrap();
-    run(&mut e, "o k _ Down");
+    run(&mut e, "o k _ Left Down");
     let o = run(&mut e, "1");
-    assert!(o.candidates.is_empty() && o.commit.is_empty() && o.preedit.ends_with("ok1") && fields(&o).1 == 1, "{} {:?}", o.preedit, fields(&o));
+    assert!(o.candidates.is_empty() && o.commit.is_empty() && o.preedit.ends_with("ok1 ") && fields(&o).1 == 1, "{} {:?}", o.preedit, fields(&o));
 }
 
 #[test]
@@ -2055,15 +2058,15 @@ fn ascii_space_after_a_token_types_a_space() {
     }
     for (name, mut e) in [("no digit table", eng()), ("digit table", asc_eng())] {
         e.set_ascii(true).unwrap();
-        run(&mut e, "3 _ _ a p p l e s");
+        run(&mut e, "3 _ a p p l e s");
         let o = run(&mut e, "Enter");
         assert!(o.commit == "3 apples", "{name}: {}", o.commit);
     }
-    // With a run open Space only ends it: `ok` Space Enter is `ok`, not `ok `.
+    // Single Space after an open run settles it and inserts a half-width space: `ok` Space Enter is `ok `.
     let mut e = eng();
     e.set_ascii(true).unwrap();
     run(&mut e, "o k _");
-    assert!(run(&mut e, "Enter").commit == "ok");
+    assert!(run(&mut e, "Enter").commit == "ok ");
 }
 
 /// A one-character run of `.`, `/` or `-` is in the digit alphabet, so it settles as a digit token (`digit_of`), as `3` does.
@@ -2073,7 +2076,7 @@ fn ascii_lone_dot_run_settles_as_a_digit_token() {
     e.set_ascii(true).unwrap();
     run(&mut e, ".");
     let o = run(&mut e, "_");
-    assert!(o.preedit == "." && e.syllables() == ["_punct_."], "{} {:?}", o.preedit, e.syllables());
+    assert!(o.preedit == ". " && e.syllables() == ["_punct_.", "_punct_ "], "{} {:?}", o.preedit, e.syllables());
 }
 
 /// The state is recorded without a shadow; when the shadow comes back the next character does the conversion itself.
@@ -2133,7 +2136,7 @@ fn a_name_of_the_names_layer_takes_its_writing() {
     assert_eq!(run(&mut e, "S-n a n a k o _").preedit, "Nanako");
     let mut e = eng();
     e.set_ascii(true).unwrap();
-    assert_eq!(run(&mut e, "c a b l a t e _").preedit, "cablate");
+    assert_eq!(run(&mut e, "c a b l a t e _").preedit, "cablate ");
 }
 
 /// Any other casing is what the user typed with Shift on purpose: it stays.
@@ -2202,7 +2205,7 @@ fn backspace_reopens_what_was_typed() {
     // So does a token typed in the ASCII state, reopened after the state is off.
     let mut e = eng();
     e.set_ascii(true).unwrap();
-    run(&mut e, "c h a t g p t _");
+    run(&mut e, "c h a t g p t");
     e.set_ascii(false).unwrap();
     assert_eq!(run(&mut e, "BS").preedit, "chatgp");
     assert_eq!(run(&mut e, "t _").preedit, "chatgpt");
@@ -2221,7 +2224,7 @@ fn a_run_typed_in_the_ascii_state_stays_as_typed() {
         (e, zh)
     };
     let (mut e, z) = zh();
-    assert_eq!(run(&mut e, "g i t h u b _").preedit, format!("{z}github"));
+    assert_eq!(run(&mut e, "g i t h u b _").preedit, format!("{z}github "));
     let (mut e, z) = zh();
     run(&mut e, "g i t h u b");
     assert_eq!(e.set_ascii(false).unwrap().preedit, format!("{z}github"), "set_ascii(0) ends the run after the state is off");
@@ -2234,7 +2237,7 @@ fn a_run_typed_in_the_ascii_state_stays_as_typed() {
     let mut e = eng();
     run(&mut e, "a");
     e.set_ascii(true).unwrap();
-    assert_eq!(run(&mut e, "p i _").preedit, "api");
+    assert_eq!(run(&mut e, "p i _").preedit, "api ");
 }
 
 /// A composition the system sends (`reset(Commit)`) with a run still open sends the run's writing, the text Enter would send; what
@@ -2735,11 +2738,11 @@ fn ascii_without_mixing_marks_and_space() {
     e.set_ascii(true).unwrap();
     run(&mut e, "H i ! _ t h e r e");
     assert!(run(&mut e, "Enter").commit == "Hi! there");
-    // With a run open Space only ends it.
+    // Single Space with a run open settles it and types a space.
     let mut e = plain_eng();
     e.set_ascii(true).unwrap();
-    run(&mut e, "o k _");
-    assert!(run(&mut e, "Enter").commit == "ok");
+    assert!(run(&mut e, "o k _").preedit == "ok ");
+    assert!(run(&mut e, "Enter").commit == "ok ");
 }
 
 /// Back in Chinese with mixing off, Space after the English token is what it always was after a token there (no space unit): the same
@@ -2772,7 +2775,9 @@ fn backspace_without_mixing_takes_the_whole_token() {
     e.set_ascii(true).unwrap();
     run(&mut e, "o k _");
     e.set_ascii(false).unwrap();
-    assert!(e.syllables().last().is_some_and(|s| s == "_punct_ok"));
+    assert!(e.syllables().ends_with(&["_punct_ok".to_string(), "_punct_ ".to_string()]));
+    let o = run(&mut e, "BS");
+    assert!(o.preedit == "我要ok" && e.syllables().last().is_some_and(|s| s == "_punct_ok"), "{} {:?}", o.preedit, e.syllables());
     let o = run(&mut e, "BS");
     assert!(o.preedit == "我要" && fields(&o) == (0, 0) && e.syllables().len() == 2, "{} {:?}", o.preedit, e.syllables());
 }
@@ -2871,4 +2876,113 @@ fn reset_commit_finished_drops_the_unfinished_syllable() {
     };
     assert!(both(ResetMode::CommitFinished) == both(ResetMode::Commit));
     assert!(both(ResetMode::Commit).commit.ends_with("Ok"));
+}
+
+// ---------- Issue #367: single Space in ASCII mode settles run and inserts half-width space ----------
+
+#[test]
+fn ascii_single_space_settles_run_and_inserts_space_across_schemes_and_mixing() {
+    for scheme in [0, 1] {
+        for mixing in [true, false] {
+            let mut e = if mixing { eng() } else { plain_eng() };
+            e.set_key_scheme(scheme).unwrap();
+            let zh = run(&mut e, "s u 3 c l 3").preedit;
+            assert_eq!(zh, "你好", "scheme={scheme} mixing={mixing}");
+            e.set_ascii(true).unwrap();
+            let o = run(&mut e, "e n g l i s h");
+            assert_eq!(o.preedit, "你好english");
+            assert_eq!(fields(&o), (2, 7), "open run keeps thick-underline span");
+            let o = run(&mut e, "_");
+            assert_eq!(o.preedit, "你好english ");
+            assert_eq!(fields(&o), (0, 0), "run settled by Space");
+            assert_eq!(e.syllables().last().map(String::as_str), Some("_punct_ "));
+            let o = run(&mut e, "j i");
+            assert_eq!(o.preedit, "你好english ji");
+            assert_eq!(run(&mut e, "Enter").commit, "你好english ji");
+
+            let mut e = if mixing { eng() } else { plain_eng() };
+            e.set_key_scheme(scheme).unwrap();
+            e.set_ascii(true).unwrap();
+            run(&mut e, "3 _ a p p l e s");
+            assert_eq!(run(&mut e, "Enter").commit, "3 apples");
+
+            let mut e = if mixing { eng() } else { plain_eng() };
+            e.set_key_scheme(scheme).unwrap();
+            e.set_ascii(true).unwrap();
+            run(&mut e, "o k _");
+            assert_eq!(run(&mut e, "Enter").commit, "ok ");
+        }
+    }
+}
+
+#[test]
+fn ascii_backspace_after_single_space_deletes_only_space_then_reopens_or_removes_token() {
+    // Mixing on: 1st BS removes space, 2nd BS reopens token as run minus last letter.
+    let mut e = eng();
+    e.set_ascii(true).unwrap();
+    run(&mut e, "e n g l i s h _");
+    let o = run(&mut e, "BS");
+    assert_eq!(o.preedit, "english");
+    assert_eq!(fields(&o), (0, 0));
+    assert_eq!(e.syllables(), ["_punct_english"]);
+    let o = run(&mut e, "BS");
+    assert_eq!(o.preedit, "englis");
+    assert_eq!(fields(&o), (0, 6));
+
+    // Mixing off: 1st BS removes space, 2nd BS removes the whole settled token.
+    let mut e = plain_eng();
+    e.set_ascii(true).unwrap();
+    run(&mut e, "e n g l i s h _");
+    let o = run(&mut e, "BS");
+    assert_eq!(o.preedit, "english");
+    assert_eq!(fields(&o), (0, 0));
+    assert_eq!(e.syllables(), ["_punct_english"]);
+    let o = run(&mut e, "BS");
+    assert!(o.preedit.is_empty() && fields(&o) == (0, 0) && e.syllables().is_empty());
+}
+
+#[test]
+fn ascii_single_space_boundary_auto_commits_preserve_order_by_scheme() {
+    // key_scheme == 0 (MAX_SYLLABLES = 128): 127 units + open run + Space commits all 128 units (`end_run` -> `take_commit`) and leaves `" "` in preedit.
+    let mut e = eng();
+    e.set_key_scheme(0).unwrap();
+    for _ in 0..(MAX_SYLLABLES - 1) {
+        run(&mut e, "S-,");
+    }
+    let prefix = "，".repeat(MAX_SYLLABLES - 1);
+    e.set_ascii(true).unwrap();
+    run(&mut e, "o k");
+    let o = run(&mut e, "_");
+    assert_eq!(o.commit, format!("{prefix}ok"));
+    assert_eq!(o.preedit, " ");
+    assert_eq!(e.syllables(), ["_punct_ "]);
+
+    // key_scheme == 1 (MS_MAX_SYLLABLES = 31): 31 units + open run + Space triggers `commit_leading()` in exact front-to-back order.
+    let mut e = eng();
+    e.set_key_scheme(1).unwrap();
+    for _ in 0..MS_MAX_SYLLABLES {
+        run(&mut e, "s u 3");
+    }
+    let prefix: String = e.syllables().iter().map(|_| "你").collect();
+    assert_eq!(e.syllables().len(), MS_MAX_SYLLABLES);
+    e.set_ascii(true).unwrap();
+    run(&mut e, "o k");
+    let o = run(&mut e, "_");
+    assert!(!o.commit.is_empty(), "exceeding MS_MAX_SYLLABLES must auto-commit leading units");
+    assert!(o.preedit.ends_with("ok "), "preedit must end with settled run + space: {}", o.preedit);
+    assert_eq!(format!("{}{}", o.commit, o.preedit), format!("{prefix}ok "));
+    assert!(e.syllables().len() <= MS_MAX_SYLLABLES);
+}
+
+#[test]
+fn chinese_mode_mixed_english_first_space_still_breaks_without_space() {
+    let mut e = eng();
+    // Stay in Chinese mode (`set_ascii(false)` default).
+    let o = run(&mut e, "S-e n g l i s h");
+    assert_eq!(o.preedit, "English");
+    assert_eq!(fields(&o), (0, 7));
+    let o = run(&mut e, "_");
+    assert_eq!(o.preedit, "English");
+    assert_eq!(fields(&o), (0, 0));
+    assert_eq!(e.syllables(), ["_punct_English"]);
 }

@@ -90,7 +90,8 @@ final class DiagLogTests: XCTestCase {
         let on: [String: [Int]] = [
             "activate": [1, 0, 0, 0], "key s": [1, 2, 0, 2], "key u": [1, 0, 0, 1], "key 3": [1, 0, 0, 1], "commitComposition": [1, 0, 0, 0],
             "tap 1": [1, 0, 1, 0], "key h (English)": [0, 0, 0, 0], "tap 2": [1, 0, 1, 0], "key s again": [1, 3, 0, 1],
-            "tap 3 (composing)": [1, 0, 0, 2], "tap 4 (composing)": [1, 0, 0, 1], "toggleAppChat": [1, 0, 0, 0], "key b claims": [3, 2, 0, 2],
+            // ASCII-SPACE-367-1: set_ascii(1) suppresses the "空白：英文斷開" hint, reducing tap 3 (composing) lineAsks from 2 to 1.
+            "tap 3 (composing)": [1, 0, 0, 1], "tap 4 (composing)": [1, 0, 0, 1], "toggleAppChat": [1, 0, 0, 0], "key b claims": [3, 2, 0, 2],
             "deactivate a (not owner)": [0, 0, 0, 0], "deactivate b (owner)": [1, 0, 0, 0], "activate a": [1, 0, 0, 0],
         ]
         let off: [String: [Int]] = [

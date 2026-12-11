@@ -6,38 +6,13 @@
 
 use crate::config;
 use shanjie_win_proto::settings::Settings;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
 pub const POLL: Duration = Duration::from_secs(1);
 
-/// What identifies one version of the file.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Stamp {
-    dev: u64,
-    ino: u64,
-    size: u64,
-    mtime_ns: i128,
-    ctime_ns: i128,
-}
-
-impl Stamp {
-    pub fn of(md: &std::fs::Metadata) -> Stamp {
-        let ns = |s: i64, n: i64| i128::from(s) * 1_000_000_000 + i128::from(n);
-        Stamp { dev: md.dev(), ino: md.ino(), size: md.size(), mtime_ns: ns(md.mtime(), md.mtime_nsec()), ctime_ns: ns(md.ctime(), md.ctime_nsec()) }
-    }
-
-    /// The path's own stamp, not following a symlink; `Ok(None)` only when it does not exist (`NotFound`). Any other error
-    /// (e.g. `EACCES` on a parent folder) is `Err`: the file's state is unknown, not gone.
-    pub fn at(p: &Path) -> std::io::Result<Option<Stamp>> {
-        match std::fs::symlink_metadata(p) {
-            Ok(m) => Ok(Some(Stamp::of(&m))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-}
+/// What identifies one version of the file (the shared reader's, `bopomola_settings_file::Stamp`).
+pub use bopomola_settings_file::Stamp;
 
 /// What a poll asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -192,7 +167,7 @@ mod tests {
         }
         std::fs::remove_file(&f).unwrap();
         assert!(poll_once(&f, &mut p).is_none(), "NotFound: first poll");
-        assert_eq!(poll_once(&f, &mut p).map(|s| s.key_scheme), Some(0), "NotFound twice: defaults");
+        assert_eq!(poll_once(&f, &mut p).map(|s| s.key_scheme), Some(crate::config::parse("").key_scheme), "NotFound twice: defaults");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -216,7 +191,7 @@ mod tests {
         // Gone: defaults after two polls.
         std::fs::remove_file(&f).unwrap();
         assert!(poll_once(&f, &mut p).is_none());
-        assert_eq!(poll_once(&f, &mut p).map(|s| s.key_scheme), Some(0));
+        assert_eq!(poll_once(&f, &mut p).map(|s| s.key_scheme), Some(crate::config::parse("").key_scheme));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

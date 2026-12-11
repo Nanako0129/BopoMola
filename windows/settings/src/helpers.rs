@@ -5,10 +5,10 @@
 use crate::updater::{UpdateState, UpdateStatus};
 use shanjie_win_proto::ids::IDS;
 use shanjie_win_proto::settings::{
-    self, APP_PROFILES_MAX, FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, VAL_ABBREVIATION, VAL_BROWSER_FIRST_SYLLABLE, VAL_CANDIDATE_FORWARD, VAL_CANDIDATE_VERTICAL, VAL_CJK_SPACING, VAL_DEMOTE_SENSITIVE,
-    VAL_DIAG_LOG, VAL_ENGLISH, VAL_ENGLISH_KEY_ORDER, VAL_ENGLISH_OVERWRITE, VAL_ENGLISH_REVERSAL_GUARD, VAL_FUZZY_FLAGS, VAL_HALF_PUNCT, VAL_HALF_PUNCT_MASK, VAL_KEY_SCHEME, VAL_LAYOUT,
-    VAL_PACK_ACG, VAL_PACK_BEAUTY, VAL_PACK_IT, VAL_PACK_MEME, VAL_PACK_QUOTES, VAL_PREDICTION, VAL_PROFILE_MODE, VAL_PUNCT_LAYOUT, VAL_RERANK, VAL_RERANK_LEVEL, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE,
-    VAL_TONE3_SANDHI,
+    self, APP_PROFILES_MAX, FUZZY_ALL_MASK, HALF_PUNCT_ALL_MASK, VAL_ABBREVIATION, VAL_BROWSER_FIRST_SYLLABLE, VAL_CANDIDATE_FORWARD, VAL_CANDIDATE_SIZE, VAL_CANDIDATE_VERTICAL, VAL_CJK_SPACING,
+    VAL_DEMOTE_SENSITIVE, VAL_DIAG_LOG, VAL_ENGLISH, VAL_ENGLISH_KEY_ORDER, VAL_ENGLISH_OVERWRITE, VAL_ENGLISH_RAW_PREEDIT, VAL_ENGLISH_REVERSAL_GUARD, VAL_FUZZY_FLAGS, VAL_HALF_PUNCT, VAL_HALF_PUNCT_MASK, VAL_KEY_SCHEME,
+    VAL_LAYOUT, VAL_PACK_ACG, VAL_PACK_BEAUTY, VAL_PACK_IT, VAL_PACK_LEGAL, VAL_PACK_MEDICAL, VAL_PACK_MEME, VAL_PACK_QUOTES, VAL_PREDICTION, VAL_PROFILE_MODE, VAL_PUNCT_LAYOUT, VAL_RERANK,
+    VAL_RERANK_LEVEL, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE, VAL_TONE3_SANDHI,
 };
 use shanjie_win_proto::{ClientConfig, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
 use std::collections::BTreeMap;
@@ -472,7 +472,7 @@ pub(crate) fn validate_and_upsert_app_profile(map: &mut BTreeMap<String, u8>, ra
     Ok(clean)
 }
 
-/// Allowlists and clamps every `VAL_*` setting stored directly under `HKCU\<IDS.settings_key>`.
+/// Allowlists and clamps every `VAL_*` setting (33 keys) stored directly under `HKCU\<IDS.settings_key>`.
 /// Rejects arbitrary registry value names (including `Update*` keys which live under `Update\`).
 pub(crate) fn validate_settings_dword(val_name: &str, value: u32) -> Option<u32> {
     match val_name {
@@ -486,6 +486,7 @@ pub(crate) fn validate_settings_dword(val_name: &str, value: u32) -> Option<u32>
         | VAL_ENGLISH_REVERSAL_GUARD
         | VAL_ENGLISH_KEY_ORDER
         | VAL_ENGLISH_OVERWRITE
+        | VAL_ENGLISH_RAW_PREEDIT
         | VAL_SHIFT_TOGGLE
         | VAL_CJK_SPACING
         | VAL_DEMOTE_SENSITIVE
@@ -495,13 +496,15 @@ pub(crate) fn validate_settings_dword(val_name: &str, value: u32) -> Option<u32>
         | VAL_PACK_IT
         | VAL_PACK_MEME
         | VAL_PACK_BEAUTY
+        | VAL_PACK_MEDICAL
+        | VAL_PACK_LEGAL
         | VAL_TONE3_SANDHI
         | VAL_CANDIDATE_VERTICAL
         | VAL_DIAG_LOG => Some(u32::from(value != 0)),
         // 2-choice enums (`0..=1`)
         VAL_KEY_SCHEME | VAL_PUNCT_LAYOUT => Some(value.min(1)),
         // 3-choice enums (`0..=2`)
-        VAL_PROFILE_MODE | VAL_SHIFT_SIDE | VAL_RERANK_LEVEL => Some(value.min(2)),
+        VAL_PROFILE_MODE | VAL_SHIFT_SIDE | VAL_RERANK_LEVEL | VAL_CANDIDATE_SIZE => Some(value.min(2)),
         // 4-choice enum (`0..=3`: Standard / ETen / Flypy / Pinyin)
         VAL_LAYOUT => Some(value.min(3)),
         // Bitmasks

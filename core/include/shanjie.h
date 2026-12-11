@@ -95,6 +95,7 @@
 #ifndef SHANJIE_H
 #define SHANJIE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -127,7 +128,7 @@ typedef struct {
 } ShanjieOutput;
 typedef struct ShanjieEngine ShanjieEngine;
 
-int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Flypy (Xiaohe Shuangpin), 3 Pinyin (toneless continuous Hanyu Pinyin)
+int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Shuangpin (Double Pinyin, default Microsoft Double Pinyin), 3 Pinyin (toneless continuous Hanyu Pinyin)
 #define SHANJIE_PACK_ACG 1u     // bit0 of the packs mask below
 #define SHANJIE_PACK_QUOTES 2u  // bit1: the classic quote pack (docs/spec/lexicon-and-packs.md §7.2, §4.1, §4.2)
 #define SHANJIE_PACK_IT  4u     // bit2: the IT+AI pack, docs/spec/lexicon-and-packs.md §4.1
@@ -205,7 +206,8 @@ int32_t shanjie_engine_set_demote(ShanjieEngine *engine, uint32_t enabled, Shanj
 // V3 (docs/spec/prediction.md §7): set_prediction 0 or 1 (2 otherwise, state unchanged), like
 //   set_demote in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. Default 1.
 //   0 clears the prediction row (an entered row is left) and computes none; 1 recomputes it, so a row that
-//   fits the display conditions shows in the returned snapshot. No effect without a loaded model.
+//   fits the display conditions shows in the returned snapshot. Under Flypy (layout 2) it controls multi-syllable
+//   phrase prefix and longer trailing-key completions and refreshes the open candidate snapshot. No effect without a loaded model.
 int32_t shanjie_engine_set_prediction(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // candidate-vertical (docs/spec/macos-shell.md §8.6.2): set_candidate_vertical 0 or 1 (2 otherwise, state
 //   unchanged), default 0, like set_prediction in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is
@@ -216,13 +218,19 @@ int32_t shanjie_engine_set_prediction(ShanjieEngine *engine, uint32_t enabled, S
 //   when vertical). In the entered vertical row Up / Down move the selection (stopping at both ends). Call it after every engine creation, like set_prediction.
 int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // candidate-forward (docs/spec/keys-and-composition.md §6.1): set_candidate_forward 0 or 1 (2 otherwise, state unchanged), default 0, like
-//   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0,
+//   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0 (and 2, which keeps scheme 0's rules),
 //   Space and Down on a composition with no unfinished syllable open the window over rule 15d's range (rightward from the cursor; the
 //   last unit when the cursor is at the end) with the item shown over its span first, and a pick moves the cursor to the end of its span,
 //   as Down does under key_scheme 1; the keys inside the window stay key_scheme 0's. key_scheme 1 ignores it. A window already open keeps
 //   the range it opened with, so the snapshot equals the output before the call. Call it after every engine creation, like set_candidate_vertical.
 int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
-// key-scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows): set_key_scheme 0 or 1 (2 otherwise, state unchanged), default 0, like
+// ctrl-punct (docs/spec/keys-and-composition.md §4.1.1): set_ctrl_punct 0 or 1 (2 otherwise, state unchanged), default 0, like
+//   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0,
+//   rule 1m's 11 keys (Ctrl+, . ; ' [ ] and Ctrl+Shift+1 / ; [ ]) put their full-width mark in as under key_scheme 1, in every layout, with
+//   the same conditions (none with an English run, a digit-showing run or the ASCII state); Ctrl+\ stays key_scheme 0's rule 2.
+//   key_scheme 1 ignores it. Nothing shown changes, so apart from handled 1 and commit "" the snapshot equals the output before the call. Call it after every engine creation.
+int32_t shanjie_engine_set_ctrl_punct(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
+// key-scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows): set_key_scheme 0, 1 or 2 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. 0 is the key rules
 //   as they are (the macOS shell never calls this). 1 adds the Microsoft Zhuyin habits the Windows text service uses: Enter and Shift+Enter
 //   do nothing on an unfinished syllable; Shift+letter types a half-width upper-case letter in a composition (dropping an unfinished syllable);
@@ -261,7 +269,22 @@ int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t ena
 //   current setting. So a window that is already open keeps its scheme for every key, also for the keys it closes under and lets go on (Ctrl+, Ctrl+.
 //   Shift+letter, Tab, Space ...); a setting changed with a window open reaches the next key after the window closed. Call it after every engine
 //   creation, like set_candidate_vertical.
-int32_t shanjie_engine_set_key_scheme(ShanjieEngine *engine, uint32_t scheme, ShanjieOutput **out); // 0 or 1; returns a snapshot
+//   2 (docs/spec/keys-and-composition.md §4.1.2) is scheme 0 with libchewing's habits added, for the Linux shells; switching to 0 or 2 drops the scheme 1 leader and tone hold. Everything under
+//   scheme 2 that differs from 0: (a) with no unfinished syllable and no window open, the plain backtick (`` ` ``), Control+0 and Control+1 (outside the ASCII state) open the symbol menu, a
+//   window of candidates of its own: the first level is the entries of the file `chewing-symbols.dat` in the data folder (libchewing-data's symbols.dat: 22 entries, each a symbol or a category), choosing a
+//   category (digit, Enter, mouse pick) opens its symbols as the second level, choosing a symbol inserts it at the cursor as a punctuation unit (reading starts with the punctuation prefix, so it is
+//   never learned or added as a word) and closes the menu; Esc or Backspace closes the whole menu at either level; the menu takes only the keys of a window (1-9, Space, Enter, Esc, Backspace, the arrows,
+//   Page Up / Down) and eats every other key. An unfinished syllable, an open window, or a missing, oversized (> 64 KiB) or non-UTF-8 file (an empty menu) makes the three keys eaten with no change.
+//   (b) Shift+Space toggles the full-width state (`set_full_width`, `full_width`) when nothing is unfinished and no run, row or digit run is open, also in the ASCII state; with a window open it is eaten; with an
+//   unfinished syllable it is the Space that closes it. With the state on: Space on an empty composition sends U+3000; Shift+letter is the full-width capital (sent at once, or a unit of the composition); in the
+//   ASCII state every printable character (and Space) settles the open run and goes in as a full-width unit. (c) With `set_punct_layout(2)` the punctuation keys are libchewing's (docs/spec/keys-and-composition.md §8.1)
+//   and Down on a mark lists the row of libchewing's 55-row table that has it, the mark first, unless `set_punctuation` installed a table. The small-crane (Flypy) layout keeps scheme 0's rules apart from layout 2's keys.
+int32_t shanjie_engine_set_key_scheme(ShanjieEngine *engine, uint32_t scheme, ShanjieOutput **out); // 0, 1 or 2; returns a snapshot
+// full-width (docs/spec/keys-and-composition.md §4.1.2): set_full_width 0 or 1 (2 otherwise, state unchanged), default 0, like set_candidate_vertical in its codes and its snapshot (handled 1, commit "";
+//   nothing shown changes); 1 when engine or out is NULL. The state changes keys only under key scheme 2 (above); it survives reset and commit like set_ascii. The shell, which keeps the state per owner,
+//   sets it before every key and reads it back with full_width after the key (Shift+Space toggles it); the same value again clears nothing (the short-word mark stays). full_width writes 0 or 1 to *on, changes nothing (a 4 resets nothing); 1 when engine or on is NULL.
+int32_t shanjie_engine_set_full_width(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
+int32_t shanjie_engine_full_width(ShanjieEngine *engine, uint32_t *on); // reads the state
 // vertical-expand (docs/spec/keys-and-composition.md §4.1.1, §4.3): set_vertical_expand 0 (default) or 1 (2 otherwise, state
 //   unchanged; 1 when engine or out is NULL). Latched on window open: when 1 and the window opened under key_scheme 1 and
 //   candidate_vertical 1 with candidate_total > 9, Tab, Shift+Tab or Right expands into 3x9 columns (candidate_columns = 3,
@@ -272,15 +295,18 @@ int32_t shanjie_engine_set_vertical_expand(ShanjieEngine *engine, int32_t on, Sh
 //   state is unchanged and handled = 0. When a candidate window is open, turns the page according to the window's orientation,
 //   expansion state and latched key scheme, and returns handled = 1.
 int32_t shanjie_engine_page(ShanjieEngine *engine, int32_t delta, ShanjieOutput **out); // -1 or 1; returns a snapshot
-// punctuation layout (docs/spec/keys-and-composition.md §8.1): set_punct_layout 0 or 1 (2 otherwise, state unchanged), default 0, like
+// punctuation layout (docs/spec/keys-and-composition.md §8.1): set_punct_layout 0, 1 or 2 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""; nothing shown changes); 1 when engine or out is NULL. 0 is
 //   Apple Zhuyin's punctuation keys. 1 is McBopomofo's, from its lexicon data/lexicon/mcbpmf-data.txt: ten cells differ and every other key
 //   is as with 0. ' is U+3001 (0: U+2018), SHIFT+' U+FF1B (0: U+201C), \ U+FF3C (0: U+3001), and SHIFT+2 to SHIFT+8 are U+FF20 U+FF03 U+FF04
 //   U+FF05 U+FE3F U+FF06 U+FF0A (0: no punctuation, rules 21 and 22). The added keys are rule 2 keys like the others (the unfinished syllable
 //   goes, a window closes, the mark goes into the composition), an unshifted one only where it is no Zhuyin or tone key of the keyboard layout
 //   (ETen's ' stays a Zhuyin key). Rules 1 and 1o, the ASCII state, an open English or digit run and the punctuation candidates are untouched.
+//   2 is libchewing's, read only under key_scheme 2 (under 0 and 1 it is 0): Shift + the 21 symbol keys give U+FF5E, U+FF01, U+FF20, U+FF03, U+FF04, U+FF05, U+FE3F, U+FF06, U+FF0A, U+FF08, U+FF09, U+2014 (for -), U+FF0B,
+//   U+300E, U+300F, U+FF5C, U+FF1A, U+FF1B (for '), U+FF0C, U+3002, U+FF1F (for ` 1 2 3 4 5 6 7 8 9 0 - = [ ] \ ; ' , . /), and the plain keys = [ ] \ ' give U+FF1D, U+300C, U+300D, U+FF3C, U+3001 (the plain backtick opens the symbol menu).
+//   Down on a mark opens the list of libchewing's 55-row table (the first row whose marks include it), the typed mark first; a mark it has no row for, or a table installed with set_punctuation, lists as under 0.
 //   The next key reads the value. Applies under key_scheme 0 (Mac); under key_scheme 1 (MS), rule 2m outputs half-width ASCII for all symbols. Call it after every engine creation, like set_candidate_vertical (the macOS shell does).
-int32_t shanjie_engine_set_punct_layout(ShanjieEngine *engine, uint32_t layout, ShanjieOutput **out); // 0 or 1; returns a snapshot
+int32_t shanjie_engine_set_punct_layout(ShanjieEngine *engine, uint32_t layout, ShanjieOutput **out); // 0, 1 or 2; returns a snapshot
 #define SHANJIE_HALF_PUNCT_DEFAULT_MASK 0x006099FFu // default 14 keys when enabled (bits 0..8, 11, 12, 15, 21, 22)
 #define SHANJIE_HALF_PUNCT_ALL_MASK     0x07FFFFFFu // all 27 non-Zhuyin symbol keys (bits 0..26)
 // partial half-width punctuation (docs/spec/keys-and-composition.md §8.1): set_half_punct takes a 27-bit mask of
@@ -310,9 +336,11 @@ int32_t shanjie_engine_set_abbreviation(ShanjieEngine *engine, uint32_t enabled,
 // set_candidate_length_cap 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation (docs/spec/prediction.md §3.3, §7);
 //   1 when engine or out is NULL. With 1, each prediction query during composition skips candidates whose character count
 //   exceeds the queried unit count (zero-unit queries after commit, digits or an English word, and the English-run
-//   prediction row, are exempt). When the composition is non-empty
-//   and the prediction row is on, recomputes the prediction row and returns the snapshot; when the composition is empty
-//   or the prediction row is off, only remembers `on` without recomputing and returns the snapshot.
+//   prediction row, are exempt). Under Flypy (layout 2), 1 suppresses multi-syllable completions longer than exact
+//   (n + 1) trailing / n decoded spans and refreshes an active Flypy composition when prediction is on (keeping the
+//   highlighted candidate selected if it remains). When the composition is non-empty and the prediction row is on,
+//   recomputes the prediction row and returns the snapshot; when the composition is empty or the prediction row is
+//   off, only remembers `on` without recomputing and returns the snapshot.
 int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // set_english 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, like set_abbreviation in its codes and its
 //   snapshot (handled 1; commit "" except as noted for turning it off, below); 1 when engine or out is NULL. With 1, and only with the
@@ -451,12 +479,22 @@ int32_t shanjie_engine_set_english_key_order(ShanjieEngine *engine, uint32_t ena
 //   in a column before one that is filled goes into its column (Apple Zhuyin), so trigger (b) of set_english never fires, whatever
 //   set_english_key_order says: `l s` Space is the Chinese ㄋㄠ, and a two-letter word only a reversal can type (`ls`, `mv`) needs 0
 //   (or Shift). It does not touch trigger (a) (set_english_overwrite) or trigger (c) (Space; a tone key under set_english_key_order).
-//   It also governs two rules that read a hurried syllable as typed in order (docs/spec/english-mixed.md §7.3, §7.4, §4.2): the digit
+//   It also governs three rules that read a hurried syllable as typed in order (docs/spec/english-mixed.md §7.3, §7.4, §7.7, §4.2): the digit
 //   layer reads digit-alphabet keys of a syllable typed out of order as that syllable (`. u 3` is 有, not `.以`; needs set_english(1) and
 //   the digit table; not set_english_key_order), and a tone key pressed one place early that opened an English run by trigger (c)
 //   (`q 6` is `q6`) turns back into Zhuyin at the next Zhuyin key when that makes a lexicon syllable (`q 6 8` is 爬; needs
-//   set_english_key_order 1 too, which opens the run). Call it after every engine creation, like set_english_key_order.
+//   set_english_key_order 1 too, which opens the run), and the Down list after digit tokens also offers the syllable of the last keys
+//   put in column order (`0 1 4` at a sentence start: 辦). Call it after every engine creation, like set_english_key_order.
 int32_t shanjie_engine_set_english_reversal_guard(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
+// set_digit_reorder_zhuyin_first 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, like set_english_reversal_guard
+//   in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §1.1, §7.3, §12).
+//   With 1 (and set_english_reversal_guard 1, set_english 1, and digits.tsv + model loaded), whole-run (d == 0) column-reordered
+//   closing digit-row syllables score with zero reorder penalty instead of RHO (a run that starts with `.` `/` `-` has RHO_SYM, which
+//   goes to zero too); numbers with leading digits (d >= 1) and late rejoin keep RHO. The compound-word continuation (A5: a Han
+//   prefix that forms a lexicon compound with the reversed syllable raises its model score) takes effect only with this switch on, so
+//   with 0 (the default) A5 changes no digit decision (the Down-list item after digit tokens reads the last Han characters
+//   before them either way, docs/spec/english-mixed.md §7.7). Call it after every engine creation when enabled.
+int32_t shanjie_engine_set_digit_reorder_zhuyin_first(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // set_english_auto 0 or 1 (2 otherwise, state unchanged), default 1 at engine creation, like set_english_reversal_guard in its codes
 //   and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §16). With 1, set_english(1), a
 //   model and the table english.tsv in the data folder (absent: nothing changes, no error), Space or a tone key that completes a
@@ -482,9 +520,9 @@ int32_t shanjie_engine_set_english_auto(ShanjieEngine *engine, uint32_t enabled,
 //   pass through; rule 1o does not apply in this state, the shell turns an Option key into the character without Option first), before the prediction row, the digit run, the English run and the window: a letter, digit or one of `,.;/-` goes
 //   on the English run as it is (no lower case, no tone key, no punctuation or Zhuyin meaning, no revert or split, at most 32
 //   characters a run, `1` is a character, never a pick); any other character settles the open run as a token (no space) and goes in
-//   as its own half-width punctuation unit. Every other key keeps its rule (Space ends an open run as a token, and with no open run
-//   and the cursor right after a token unit types a space unit, so `Hi! there` works; Down opens the writings list, Enter sends,
-//   Backspace deletes). With 0 an open run ends as a token (no space) and the usual rules return. An empty
+//   as its own half-width punctuation unit. Every other key keeps its rule (Space with an open run settles it as a token and types a
+//   half-width space unit, and with no open run and the cursor right after a token unit types a space unit, so `Hi there` and `Hi! there`
+//   both work; Down opens the writings list, Enter sends, Backspace deletes). With 0 an open run ends as a token (no space) and the usual rules return. An empty
 //   composition only records the state. The state survives reset and commit. The shell calls it on activate, owner change and toggle.
 int32_t shanjie_engine_set_ascii(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // s3e (docs/spec/keys-and-composition.md §8.3): punctuation alternatives, UTF-8 lines
@@ -666,6 +704,18 @@ int32_t shanjie_engine_set_rerank_level(ShanjieEngine *engine, uint32_t level, S
 //   values equal the standard ones, and whatever the profile). 0 success; 1 when engine or levels is NULL (*levels untouched);
 //   4 internal (nothing is reset: it changes nothing). Changes nothing.
 int32_t shanjie_engine_rerank_levels(ShanjieEngine *engine, uint32_t *levels);
+// Rerank threads (docs/spec/semantic-rerank.md §2.4): set_rerank_threads 1 (default at engine creation) or 4: how many threads the small
+//   model's not-transposed int8 products of this engine's jobs use on the portable path (rows split in 4 over a resident pool of 3 worker
+//   threads plus the thread running shanjie_rerank_run; the results are bit for bit those of one thread). 4 starts the process's one pool
+//   now if it is not running; 4 is returned when its threads cannot be started, and the engine stays at 1. 2 for any other value (state
+//   unchanged); 1 when engine is NULL. A job taken before keeps the value it was made with. Changes no decoding and no output, so no code
+//   resets anything. Default 1: only a shell that wants it calls this (the Linux shell, on 4 or more CPUs; docs/spec/linux.md); Apple
+//   builds run the products on Accelerate, where the pool stays idle. The pool's threads are never joined; a fork after the pool is
+//   running leaves the child without them (a product there would wait forever).
+int32_t shanjie_engine_set_rerank_threads(ShanjieEngine *engine, uint32_t threads);
+// rerank_threads: *threads is the value in force, 1 or 4. 0 success; 1 when engine or threads is NULL (*threads untouched);
+//   4 internal (nothing is reset: it changes nothing).
+int32_t shanjie_engine_rerank_threads(ShanjieEngine *engine, uint32_t *threads);
 // rerank_take: hands out the job of the last change, once; 0 with *job NULL when there is none. 1 when engine or job is NULL
 //   (*job is set to NULL first whenever job is non-NULL); 4 internal (the engine is reset in discard mode, *job NULL).
 //   Every job handed out must be freed exactly once with shanjie_rerank_free.
@@ -767,6 +817,36 @@ int32_t shanjie_engine_new_shared(const ShanjieShared *shared, uint32_t layout, 
 //   behaviour (nothing checks): releasing a handle while a new_shared that uses it is running, releasing it twice, using it after it
 //   is released, and releasing a pointer shanjie_engine_share did not hand out.
 void    shanjie_shared_free(ShanjieShared *shared);
+
+// Double Pinyin scheme selection and custom import (docs/spec/c-abi.md §4.2, docs/spec/keys-and-composition.md §2.3):
+//   layout = 2 defaults to built-in Microsoft Double Pinyin (scheme_id = 0). Built-in scheme_id = 1 selects GB/T 34947-2017.
+//   Custom scheme bytes (1..=65536 bytes, checked strictly after the NULL check and before dereferencing `data`;
+//   when entering parsing with non-NULL `data` and `1 <= len <= 65536`, `data` must point to a valid, contiguous,
+//   readable buffer of at least `len` bytes that is not mutated during the call; NULL or out-of-range `len` return
+//   codes 1 / 2 without dereferencing `data`) are auto-detected without fallback among:
+//   (1) vChewing Dualpin Config JSON, (2) Shanjie Native JSON ("shanjie.shuangpin.v1"), (3) Fcitx5 libime INI, and
+//   (4) Rime double_pinyin_*.schema.yaml (restricted YAML subset + Thompson NFA / PikeVM).
+//   No file paths enter core; platforms read bounded bytes in their own hardened layer and pass `(data, len)`.
+//   No metadata strings from custom files are retained in core or logged (R2).
+#define SHANJIE_SHUANGPIN_MICROSOFT 0u
+#define SHANJIE_SHUANGPIN_GB        1u
+#define SHANJIE_SHUANGPIN_MAX_BYTES 65536u
+// shuangpin_validate: stateless validation (callable on any thread without an engine handle).
+//   0 valid; 1 data == NULL (checked before len); 2 len == 0, len > 65536, or invalid scheme; 4 internal error.
+int32_t shanjie_shuangpin_validate(const uint8_t *data, size_t len);
+// engine_set_shuangpin_scheme: switches to a built-in scheme (0 Microsoft, 1 GB/T 34947-2017). Clears composition, cache,
+//   and invalidates pending RerankJob/PredJob on success, returning a cleared snapshot (handled 1, commit "").
+//   Per-engine FirstKeyBodies is rebuilt immediately only when layout == 2 or a FirstKeyBodies table already exists;
+//   otherwise (e.g. a newly created layout 0 engine), a valid switch still returns 0 and defers building until first Flypy lookup.
+//   1 engine or out NULL (*out set to NULL first whenever out != NULL); 2 scheme_id > 1 (state unchanged, *out NULL);
+//   4 internal error (engine reset in discard mode, *out NULL).
+int32_t shanjie_engine_set_shuangpin_scheme(ShanjieEngine *engine, uint32_t scheme_id, ShanjieOutput **out);
+// engine_set_shuangpin_custom: validates `(data, len)` (1..=65536 bytes) and atomically switches to the compiled scheme,
+//   clearing composition / invalidating pending async jobs (rebuilding per-engine FirstKeyBodies immediately only when
+//   layout == 2 or a FirstKeyBodies table already exists, otherwise deferring until first Flypy lookup).
+//   1 engine, data or out NULL (*out set to NULL first whenever out != NULL); 2 invalid length or scheme (state unchanged, *out NULL);
+//   4 internal error (engine reset in discard mode, *out NULL).
+int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t *data, size_t len, ShanjieOutput **out);
 
 #ifdef __cplusplus
 }

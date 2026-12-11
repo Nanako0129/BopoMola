@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import ShanjieKit
 
-/// Flypy (小鶴雙拼) integration inside `ShanjieKit`: menu selection, SettingsModel toggles,
+/// Double Pinyin (雙拼, default Microsoft Double Pinyin) integration inside `ShanjieKit`: menu selection, SettingsModel toggles,
 /// key dispatch / Space commit / Enter raw ASCII commit, and rerank wait rules.
 @MainActor
 final class FlypyShellTests: XCTestCase {
@@ -77,8 +77,9 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertTrue(model.fuzzyAdjacentEnabled)
         XCTAssertTrue(model.fuzzyOneSymEnabled)
         XCTAssertTrue(model.abbreviationEnabled)
+        XCTAssertTrue(model.browserFirstSyllableEnabled)
 
-        XCTAssertTrue(controller.session.menu.contains { $0.title == "小鶴雙拼" && $0.action == .layout(.flypy) && !$0.checked })
+        XCTAssertTrue(controller.session.menu.contains { !$0.title.isEmpty && $0.action == .layout(.flypy) && !$0.checked })
 
         controller.session.perform(.layout(.flypy))
         XCTAssertEqual(shell.layout, .flypy)
@@ -90,11 +91,16 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertFalse(model.fuzzyAdjacentEnabled, "鄰鍵打錯 disabled in Flypy")
         XCTAssertFalse(model.fuzzyOneSymEnabled, "單一注音打錯 disabled in Flypy")
         XCTAssertFalse(model.abbreviationEnabled, "可省略韻母 disabled in Flypy")
+        XCTAssertFalse(model.browserFirstSyllableEnabled, "瀏覽器首字不顯示預測 disabled in Flypy")
         let abbrEntry = controller.session.menu.first { $0.action == .toggleAbbreviation }
         XCTAssertEqual(abbrEntry?.enabled, false)
-
         controller.session.perform(.layout(.standard))
         XCTAssertTrue(model.candidateForwardEnabled, "從游標右側選字 re-enabled in Standard")
+        XCTAssertTrue(model.browserFirstSyllableEnabled)
+        controller.session.perform(.togglePrediction)
+        XCTAssertFalse(model.browserFirstSyllableEnabled, "瀏覽器首字不顯示預測 disabled when prediction off")
+        controller.session.perform(.togglePrediction)
+        XCTAssertTrue(model.browserFirstSyllableEnabled)
     }
 
     func testFlypyTypingSpaceCommitAndEnterRawAscii() {
@@ -102,7 +108,7 @@ final class FlypyShellTests: XCTestCase {
         let controller = Controller(shell)
         controller.session.activate()
 
-        controller.type("nihc")
+        controller.type("nihk")
         XCTAssertEqual(controller.client.marked, "你好")
         XCTAssertTrue(controller.panel.visible)
         XCTAssertEqual(controller.panel.items.first, "你好")
@@ -113,9 +119,9 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertEqual(controller.client.marked, "")
         XCTAssertFalse(controller.panel.visible)
 
-        controller.type("nihc")
+        controller.type("nihk")
         controller.press(Keys.enter)
-        XCTAssertEqual(controller.client.text, "你好nihc")
+        XCTAssertEqual(controller.client.text, "你好nihk")
         XCTAssertEqual(controller.client.marked, "")
     }
 
@@ -152,7 +158,7 @@ final class FlypyShellTests: XCTestCase {
     }
 
     func testFlypyRerankWaitRules() throws {
-        let flypyKeys = "wodgyixxzdgoqu"
+        let flypyKeys = "wodgyixwzlgoqu"
 
         // 1. Unmodified Space on page 0 item 0 unexpanded waits for rerank and commits reranked text.
         do {
@@ -231,5 +237,84 @@ final class FlypyShellTests: XCTestCase {
             XCTAssertEqual(runner.waited, 0)
             runner.drain()
         }
+    }
+
+    func testFlypyTrailingCompletionPhrasePrefixAndBrowserSwitchInShell() throws {
+        let dir = try XCTUnwrap(TestData.resources())
+        extraDirs.append(dir)
+        let predStore = MemoryPredictionStore(true, browserFirstSyllable: true)
+        let shell = Shell(
+            resources: dir,
+            panel: FakePanel(),
+            isSecureInput: { false },
+            layoutStore: MemoryLayoutStore("flypy"),
+            learningDirectory: nil,
+            dialogs: FakeDialogs(),
+            demoteStore: MemoryDemoteStore(),
+            predictionStore: predStore,
+            abbreviationStore: MemoryAbbreviationStore(),
+            englishStore: MemoryEnglishStore(overwrite: true),
+            acgPackStore: MemoryAcgPackStore(),
+            quotePackStore: MemoryQuotePackStore(),
+            glassTintStore: MemoryGlassTintStore(),
+            candidateOrientationStore: MemoryCandidateOrientationStore(),
+            rerankStore: MemoryRerankStore(false),
+            rerankRunner: HeldRerankRunner(),
+            profileModeStore: MemoryProfileModeStore(),
+            appProfileStore: MemoryAppProfileStore(),
+            spacingStore: MemorySpacingStore()
+        )
+        XCTAssertNotNil(shell.engine)
+
+        // BrowserFirstSyllable does not hide Flypy's open candidate bar in Chrome.
+        let chromeController = Controller(shell, bundle: "com.google.Chrome")
+        chromeController.session.activate()
+        chromeController.type("n")
+        XCTAssertTrue(chromeController.panel.visible)
+        chromeController.press(Keys.esc)
+        let passiveFirst = CoreOutput(
+            handled: true,
+            commit: "",
+            preedit: "你",
+            cursorUTF16: 1,
+            candidates: ["你好"],
+            selected: -1,
+            columns: 0,
+            first: 0,
+            total: 1,
+            vertical: 0
+        )
+        XCTAssertFalse(chromeController.session.hidesFirstSyllableRow(passiveFirst))
+        chromeController.session.perform(.layout(.pinyin))
+        XCTAssertFalse(chromeController.session.hidesFirstSyllableRow(passiveFirst))
+        chromeController.session.perform(.layout(.standard))
+        XCTAssertTrue(chromeController.session.hidesFirstSyllableRow(passiveFirst))
+        chromeController.session.perform(.layout(.flypy))
+        XCTAssertFalse(chromeController.session.hidesFirstSyllableRow(passiveFirst))
+
+        // Trailing-key completion in Shell (Microsoft Double Pinyin): nih -> 你好, jnt -> 今天, Space commits 今天.
+        chromeController.type("nih")
+        XCTAssertEqual(chromeController.client.marked, "你h")
+        XCTAssertTrue(chromeController.panel.items.contains("你好"))
+        chromeController.press(Keys.esc)
+
+        chromeController.type("jnt")
+        XCTAssertTrue(chromeController.client.marked.hasSuffix("t"))
+        XCTAssertEqual(chromeController.client.marked.count, 2)
+        XCTAssertEqual(chromeController.panel.items.first, "今天")
+        XCTAssertTrue(chromeController.press(Keys.space))
+        XCTAssertEqual(chromeController.client.text, "今天")
+
+        // Phrase prefix completion on jntm controlled by prediction toggle.
+        let model = SettingsModel(shell: shell)
+        chromeController.type("jntm")
+        XCTAssertEqual(chromeController.panel.items.first, "今天")
+        XCTAssertTrue(chromeController.panel.items.contains { $0.hasPrefix("今天") && $0.count > 2 })
+        model.setPrediction(false)
+        XCTAssertEqual(chromeController.panel.items.first, "今天")
+        XCTAssertFalse(chromeController.panel.items.contains { $0.count > 2 })
+        model.setPrediction(true)
+        XCTAssertTrue(chromeController.panel.items.contains { $0.hasPrefix("今天") && $0.count > 2 })
+        chromeController.press(Keys.esc)
     }
 }

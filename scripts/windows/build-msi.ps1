@@ -18,7 +18,8 @@ in this script.
       SHANJIE_BUILD_ID, when the caller sets it, goes into the build hash.
       It also builds the evaluation CLI (shanjie-eval, native x64 host build in the repository's own target folder, where check-msi.ps1 finds the same binary) and with it
       <dir>\bin\lexicon-core.sjlx from data\lexicon (docs/spec/lexicon-binary.md §7) and, from that lexicon and data\lm\bigram.sjlm (checked against
-      data\bigram.sjlm.sha256 first), <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5): data, not programs, so nothing signs them.
+      data\bigram.sjlm.sha256 first), <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5) and, from that model, <dir>\bin\bigram.sjli
+      (docs/spec/models.md §2.4): data, not programs, so nothing signs them.
 
   build-msi.ps1 arm64x-tip -Out <file.dll> -Arm64Lib <lib> -Arm64EcLib <lib> -Res <res> -Arm64Def <def> -EcDef <def>
       Links a merged ARM64X shanjie_tip.dll from prebuilt aarch64 + arm64ec staticlibs and explicit .def files; for ci.yml's
@@ -468,6 +469,10 @@ if ($Stage -eq 'binaries') {
     Invoke-Checked (Get-EvalCli $Repo) @('predidx', 'build', '--lexicon', $predSrc, '--lm', $bigram, '--out', (Join-Path $binDir 'predidx-core.sjpi'))
     Remove-Item -LiteralPath $predSrc -Recurse -Force
     '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'predidx-core.sjpi')), 'predidx-core.sjpi'
+    # The word offsets and back-off weights of that model (docs/spec/models.md §2.4), installed beside it: without the file the host builds the two tables on the heap
+    # at load time, and nothing says so. Built from the model just checked against its recorded hash; check-msi.ps1 rebuilds the file to compare.
+    Invoke-Checked (Get-EvalCli $Repo) @('lmidx', 'build', '--lm', $bigram, '--out', (Join-Path $binDir 'bigram.sjli'))
+    '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'bigram.sjli')), 'bigram.sjli'
     return
 }
 
@@ -538,7 +543,7 @@ if ($Stage -eq 'setup') {
 # ---- msi ----
 if (-not $Bin) { throw '-Bin is required for the msi stage' }
 $binDir = (Resolve-Path $Bin).Path
-$requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'predidx-core.sjpi')
+$requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'bigram.sjli')
 foreach ($f in $requiredBin) {
     if (-not (Test-Path -LiteralPath (Join-Path $binDir $f) -PathType Leaf)) { throw "missing $f in $binDir" }
 }
@@ -578,18 +583,19 @@ if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -For
 $gen = Join-Path $work 'gen'
 New-Item -ItemType Directory -Force $gen | Out-Null
 
-# ---- CC-BY-SA-4.0-attribution.txt: the text of scripts/build-app.sh (one copy of it), plus the Rust crates linked into the Windows binaries ----
-$buildApp = [IO.File]::ReadAllLines((Join-Path $Repo 'scripts\build-app.sh'))
-$open = 'cat > "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt" <<''EOF'''
-$starts = @(0..($buildApp.Count - 1) | Where-Object { $buildApp[$_] -ceq $open })
-if ($starts.Count -ne 1) { throw "build-app.sh: expected one line '$open', found $($starts.Count)" }
-$end = $starts[0] + 1
-while ($end -lt $buildApp.Count -and $buildApp[$end] -cne 'EOF') { $end++ }
-if ($end -ge $buildApp.Count) { throw 'build-app.sh: the attribution text has no closing EOF' }
-$appendNsi = 'cat LICENSES/name-suggestion-index-BSD-3-Clause.txt >> "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt"'
-if ($end + 1 -ge $buildApp.Count -or $buildApp[$end + 1] -cne $appendNsi) { throw "build-app.sh: the line after the attribution text is not '$appendNsi'" }
+# ---- CC-BY-SA-4.0-attribution.txt: the text of scripts/cc-by-sa-4.0-attribution.txt.in (one copy of it, scripts/attribution.sh), plus the Rust crates linked into the Windows binaries ----
+# The lines before the template's notice marker, then the notice, then the medical and legal packs' paragraphs after the marker (Windows ships all 7 packs, excluding only the chewing-symbols.dat paragraph at the end).
+$template = [IO.File]::ReadAllLines((Join-Path $Repo 'scripts\cc-by-sa-4.0-attribution.txt.in'))
+$marker = '@name-suggestion-index-BSD-3-Clause.txt@'
+$marks = @(0..($template.Count - 1) | Where-Object { $template[$_] -ceq $marker })
+if ($marks.Count -ne 1) { throw "cc-by-sa-4.0-attribution.txt.in: expected one line '$marker', found $($marks.Count)" }
+if ($marks[0] -lt 1) { throw 'cc-by-sa-4.0-attribution.txt.in: no text before the notice marker' }
+if ($marks[0] + 1 -ge $template.Count) { throw 'cc-by-sa-4.0-attribution.txt.in: no text after the notice marker' }
+$chewingMarks = @(($marks[0] + 1)..($template.Count - 1) | Where-Object { $template[$_] -cmatch '^chewing-symbols\.dat:' })
+if ($chewingMarks.Count -ne 1) { throw "cc-by-sa-4.0-attribution.txt.in: expected one line matching '^chewing-symbols\\.dat:' after the notice marker, found $($chewingMarks.Count)" }
+if ($chewingMarks[0] -le ($marks[0] + 1)) { throw 'cc-by-sa-4.0-attribution.txt.in: no tail paragraphs between the notice marker and chewing-symbols.dat' }
 $body = [Collections.Generic.List[string]]::new()
-foreach ($line in $buildApp[($starts[0] + 1)..($end - 1)]) {
+foreach ($line in $template[0..($marks[0] - 1)]) {
     $body.Add($line)
     if ($line.EndsWith('Details: data.md.')) {
         $body.Add('')
@@ -599,16 +605,24 @@ foreach ($line in $buildApp[($starts[0] + 1)..($end - 1)]) {
         $body.Add('and statically links the Rust settings backend (using the same Rust standard library and windows-* crates).')
     }
 }
-if (@($body | Where-Object { $_.EndsWith('Details: data.md.') }).Count -ne 1) { throw 'build-app.sh: expected one line ending "Details: data.md."' }
-$attribution = ($body -join "`n") + "`n" + ([IO.File]::ReadAllText((Join-Path $Repo 'LICENSES\name-suggestion-index-BSD-3-Clause.txt')) -replace "`r`n", "`n")
-# The Windows package ships all five packs (including the meme pack, whose 3 filenames and CC BY-SA 4.0 paragraph stay intact)
-# and ships english.tsv (English typing is on on Windows). Assert both stay intact in the attribution text.
+if (@($body | Where-Object { $_.EndsWith('Details: data.md.') }).Count -ne 1) { throw 'cc-by-sa-4.0-attribution.txt.in: expected one line ending "Details: data.md."' }
+$nsiNotice = ([IO.File]::ReadAllText((Join-Path $Repo 'LICENSES\name-suggestion-index-BSD-3-Clause.txt')) -replace "`r`n", "`n").TrimEnd("`n")
+$tailLines = @($template[($marks[0] + 1)..($chewingMarks[0] - 1)])
+$tailText = (($tailLines -join "`n").TrimEnd("`n"))
+$attribution = ($body -join "`n") + "`n" + $nsiNotice + "`n" + $tailText + "`n"
+# The Windows package ships all seven packs (including meme, medical, and legal, whose filenames and CC BY-SA 4.0 paragraphs stay intact)
+# and ships english.tsv (English typing is on on Windows). Assert all stay intact and unshipped items are absent.
 $memeBlock = [regex]'(?m)^packs/meme-add\.tsv: .*\n(?:  .*\n)*'
 if ($memeBlock.Matches($attribution).Count -ne 1) { throw 'the attribution text must retain exactly one packs/meme-add.tsv paragraph' }
-foreach ($name in 'packs/meme-add.tsv', 'packs/meme-sources.tsv', 'packs/meme.json', 'english.tsv') {
+$medicalBlock = [regex]'(?m)^packs/medical-add\.tsv, packs/medical-boost\.tsv, packs/medical-sources\.tsv and packs/medical\.json: .*\n(?:  .*\n?)*'
+if ($medicalBlock.Matches($attribution).Count -ne 1) { throw 'the attribution text must retain exactly one packs/medical-add.tsv paragraph' }
+$legalBlock = [regex]'(?m)^packs/legal-add\.tsv, packs/legal-boost\.tsv, packs/legal-sources\.tsv and packs/legal\.json: .*\n(?:  .*\n?)*'
+if ($legalBlock.Matches($attribution).Count -ne 1) { throw 'the attribution text must retain exactly one packs/legal-add.tsv paragraph' }
+foreach ($name in 'packs/meme-add.tsv', 'packs/meme-sources.tsv', 'packs/meme.json', 'packs/medical-add.tsv', 'packs/medical-boost.tsv', 'packs/medical-sources.tsv', 'packs/medical.json', 'packs/legal-add.tsv', 'packs/legal-boost.tsv', 'packs/legal-sources.tsv', 'packs/legal.json', 'english.tsv') {
     if ($attribution -notmatch [regex]::Escape($name)) { throw "the attribution text does not name $name, which the Windows package ships" }
 }
 if ($attribution -match 'Sparkle') { throw 'the attribution text names Sparkle, which the Windows package does not ship' }
+if ($attribution -match 'chewing-symbols\.dat') { throw 'the attribution text names chewing-symbols.dat, which the Windows package does not ship' }
 [IO.File]::WriteAllText((Join-Path $gen 'CC-BY-SA-4.0-attribution.txt'), $attribution, [Text.UTF8Encoding]::new($false))
 
 # ---- winui-payload.wxs (deterministic WiX 3.14 fragment for modular self-contained WinUI 3 payload) ----

@@ -96,8 +96,57 @@ fn a_damaged_file_names_its_reason_in_the_eval_and_the_replay() {
     std::fs::write(&a, &b).unwrap();
     let lm = root().join("data/lm/bigram.sjlm");
     let o = eval(&["--lm", lm.to_str().unwrap(), "--profile", "formal", "--dev", "302", "--limit", "1", "--lexicon-bin", a.to_str().unwrap()]);
-    assert!(!o.status.success() && text(&o.stderr).contains("bad lexicon-core.sjlx (Hash)"), "eval: {}", text(&o.stderr));
+    let eval_err = text(&o.stderr);
+    assert!(
+        !o.status.success()
+            && eval_err.contains("bad lexicon-core.sjlx (Hash)")
+            && eval_err.contains(a.to_str().unwrap())
+            && !eval_err.contains("data/lexicon/a.sjlx"),
+        "eval: {eval_err}"
+    );
     let o = Command::new(env!("CARGO_BIN_EXE_shanjie-replay")).args(["--dev", "302", "--no-tinylm", "--lexicon-bin", a.to_str().unwrap()]).output().unwrap();
-    assert!(!o.status.success() && text(&o.stderr).contains("bad lexicon-core.sjlx (Hash)"), "replay: {}", text(&o.stderr));
+    let replay_err = text(&o.stderr);
+    assert!(
+        !o.status.success()
+            && replay_err.contains("bad lexicon-core.sjlx (Hash)")
+            && replay_err.contains(a.to_str().unwrap())
+            && !replay_err.contains("data/lexicon/a.sjlx"),
+        "replay: {replay_err}"
+    );
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// docs/spec/lexicon-binary.md §5: `digits.tsv` is a source of the file like the five the lexicon needs. A file built from a folder whose
+/// digits.tsv has the same size and other bytes is refused by `--lexicon-bin` (the SHA-256 of the checkout's digits.tsv is not the header's),
+/// in both tools, by name, with a nonzero status that is not a panic's.
+#[cfg(unix)]
+#[test]
+fn a_file_built_from_another_digit_table_is_refused_by_its_hash() {
+    let d = scratch("digits");
+    let (src, dir) = (root().join("data/lexicon"), d.join("lexicon"));
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&src).unwrap() {
+        let e = e.unwrap();
+        if e.file_name() != "digits.tsv" {
+            std::os::unix::fs::symlink(e.path(), dir.join(e.file_name())).unwrap();
+        }
+    }
+    // The same size, one count changed: the last digit of the first `W` row.
+    let mut table = std::fs::read(src.join("digits.tsv")).unwrap();
+    let row = table.windows(3).position(|w| w == b"\nW\t").expect("a W row") + 1;
+    let end = row + table[row..].iter().position(|&c| c == b'\n').expect("the row ends");
+    table[end - 1] = if table[end - 1] == b'1' { b'2' } else { b'1' };
+    std::fs::write(dir.join("digits.tsv"), &table).unwrap();
+    let a = d.join("a.sjlx");
+    let o = eval(&["lexbin", "build", "--lexicon", dir.to_str().unwrap(), "--out", a.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let lm = root().join("data/lm/bigram.sjlm");
+    let needle = "lexicon-core.sjlx was not built from this digits.tsv (SHA-256 differs)";
+    let refused = |what: &str, o: Output| {
+        let err = text(&o.stderr);
+        assert!(!o.status.success() && o.status.code() != Some(101) && !err.contains("panicked") && err.contains(needle), "{what}: status {:?}: {err}", o.status.code());
+    };
+    refused("eval", eval(&["--lm", lm.to_str().unwrap(), "--profile", "formal", "--dev", "302", "--limit", "1", "--lexicon-bin", a.to_str().unwrap()]));
+    refused("replay", Command::new(env!("CARGO_BIN_EXE_shanjie-replay")).args(["--dev", "302", "--no-tinylm", "--lexicon-bin", a.to_str().unwrap()]).output().unwrap());
     std::fs::remove_dir_all(&d).unwrap();
 }

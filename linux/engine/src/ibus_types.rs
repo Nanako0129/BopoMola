@@ -1,14 +1,32 @@
 //! IBus serialised objects as D-Bus values (LINUX-C1 §2.2 item 4). IBus sends every object as a variant holding a struct whose first
 //! field is the type name and second an `a{sv}` of attachments: `IBusText` is `(sa{sv}sv)` with the attribute list in the last
-//! variant, `IBusAttrList` is `(sa{sv}av)`, `IBusAttribute` is `(sa{sv}uuuu)`, `IBusLookupTable` is `(sa{sv}uubbiavav)`.
+//! variant, `IBusAttrList` is `(sa{sv}av)`, `IBusAttribute` is `(sa{sv}uuuu)`, `IBusLookupTable` is `(sa{sv}uubbiavav)`, `IBusProperty` is
+//! `(sa{sv}suvsvbbuvv)` (key, type, label, icon, tooltip, sensitive, visible, state, sub-properties, symbol) and `IBusPropList` is `(sa{sv}av)`.
 //! Nothing here derives `Debug`: the values carry typed text (R2).
 
 use std::collections::HashMap;
-use zbus::zvariant::{StructureBuilder, Value};
+use zbus::zvariant::{Structure, StructureBuilder, Value};
 
 /// `IBUS_ATTR_TYPE_UNDERLINE` and `IBUS_ATTR_UNDERLINE_SINGLE`.
 pub const ATTR_TYPE_UNDERLINE: u32 = 1;
 pub const ATTR_UNDERLINE_SINGLE: u32 = 1;
+/// `IBUS_ATTR_TYPE_HINT` (IBus 1.5.33 and later) and the `IBusAttrPreedit` values used with it.
+pub const ATTR_TYPE_HINT: u32 = 4;
+pub const ATTR_PREEDIT_WHOLE: u32 = 1;
+pub const ATTR_PREEDIT_SELECTION: u32 = 2;
+/// The first IBus version with `IBUS_ATTR_TYPE_HINT`; older daemons get the underline only (docs/spec/linux.md §2).
+pub const TYPE_HINT_MIN_VERSION: (u32, u32, u32) = (1, 5, 33);
+/// Keys of the engine properties (`IBusProperty.key`).
+pub const PROP_INPUT_MODE: &str = "InputMode";
+pub const PROP_FULL_WIDTH: &str = "FullWidth";
+/// `IBusPropType` NORMAL (clicking sends `PropertyActivate`) and TOGGLE.
+pub const PROP_TYPE_NORMAL: u32 = 0;
+pub const PROP_TYPE_TOGGLE: u32 = 1;
+/// `IBusPropState` UNCHECKED and CHECKED.
+pub const PROP_STATE_UNCHECKED: u32 = 0;
+pub const PROP_STATE_CHECKED: u32 = 1;
+/// The label of the first cell of the passive prediction row: the Tab key glyph (docs/spec/prediction.md §8).
+pub const PASSIVE_FIRST_LABEL: &str = "\u{21e5}";
 /// `IBusOrientation`.
 pub const ORIENTATION_HORIZONTAL: i32 = 0;
 pub const ORIENTATION_VERTICAL: i32 = 1;
@@ -32,6 +50,27 @@ fn attribute(kind: u32, value: u32, start: u32, end: u32) -> Value<'static> {
     Value::new(Value::from(s))
 }
 
+fn text_struct(s: &str, attrs: Vec<Value<'static>>) -> Structure<'static> {
+    let list = StructureBuilder::new()
+        .add_field("IBusAttrList".to_string())
+        .add_field(no_attachments())
+        .add_field(attrs)
+        .build()
+        .expect("IBusAttrList has fields");
+    StructureBuilder::new()
+        .add_field("IBusText".to_string())
+        .add_field(no_attachments())
+        .add_field(s.to_string())
+        // add_field already wraps a Value in one variant: wrapping here too made it v(v(...)), which ibus-daemon rejects.
+        .add_field(Value::from(list))
+        .build()
+        .expect("IBusText has fields")
+}
+
+fn variant(s: Structure<'static>) -> Value<'static> {
+    Value::new(Value::from(s))
+}
+
 /// An `IBusText` variant. `underline_chars`: underline the whole text (`[0, len)` in characters) when true.
 pub fn text(s: &str, underline_chars: bool) -> Value<'static> {
     let attrs: Vec<Value<'static>> = if underline_chars && !s.is_empty() {
@@ -39,27 +78,95 @@ pub fn text(s: &str, underline_chars: bool) -> Value<'static> {
     } else {
         Vec::new()
     };
-    let list = StructureBuilder::new()
-        .add_field("IBusAttrList".to_string())
-        .add_field(no_attachments())
-        .add_field(attrs)
-        .build()
-        .expect("IBusAttrList has fields");
-    let t = StructureBuilder::new()
-        .add_field("IBusText".to_string())
-        .add_field(no_attachments())
-        .add_field(s.to_string())
-        // add_field already wraps a Value in one variant: wrapping here too made it v(v(...)), which ibus-daemon rejects.
-        .add_field(Value::from(list))
-        .build()
-        .expect("IBusText has fields");
-    Value::new(Value::from(t))
+    variant(text_struct(s, attrs))
 }
 
-/// An `IBusLookupTable` variant holding exactly one page: `candidates` with labels 1..n, the cursor on `cursor` (or hidden).
+/// An `IBusProperty` variant: a visible, sensitive toggle without icon or sub-properties. `symbol` is the short text GNOME's panel may show.
+pub fn toggle_property(key: &str, label: &str, tooltip: &str, symbol: &str, checked: bool) -> Value<'static> {
+    let empty_list = StructureBuilder::new()
+        .add_field("IBusPropList".to_string())
+        .add_field(no_attachments())
+        .add_field(Vec::<Value<'static>>::new())
+        .build()
+        .expect("IBusPropList has fields");
+    let p = StructureBuilder::new()
+        .add_field("IBusProperty".to_string())
+        .add_field(no_attachments())
+        .add_field(key.to_string())
+        .add_field(PROP_TYPE_TOGGLE)
+        .add_field(Value::from(text_struct(label, Vec::new())))
+        .add_field(String::new()) // icon
+        .add_field(Value::from(text_struct(tooltip, Vec::new())))
+        .add_field(true) // sensitive
+        .add_field(true) // visible
+        .add_field(if checked { PROP_STATE_CHECKED } else { PROP_STATE_UNCHECKED })
+        .add_field(Value::from(empty_list))
+        .add_field(Value::from(text_struct(symbol, Vec::new())))
+        .build()
+        .expect("IBusProperty has fields");
+    variant(p)
+}
+
+/// An `IBusPropList` variant of `props`.
+pub fn prop_list(props: Vec<Value<'static>>) -> Value<'static> {
+    let l = StructureBuilder::new()
+        .add_field("IBusPropList".to_string())
+        .add_field(no_attachments())
+        .add_field(props)
+        .build()
+        .expect("IBusPropList has fields");
+    variant(l)
+}
+
+/// The `(value, start, end)` hint attributes (character offsets) of a composition: the active word segment is `SELECTION`, the
+/// rest `WHOLE`. `active` is the core's `(start, len)` in UTF-16 units; an empty or out-of-range one makes the whole text `WHOLE`.
+pub fn hint_spans(units: &[u16], active: (u32, u32)) -> Vec<(u32, u32, u32)> {
+    let n = cursor_chars(units, units.len() as u32);
+    let (start, len) = (active.0 as usize, active.1 as usize);
+    let (s, e) = (cursor_chars(units, active.0), cursor_chars(units, active.0.saturating_add(active.1)));
+    if n == 0 {
+        return Vec::new();
+    }
+    if len == 0 || start >= units.len() || e <= s {
+        return vec![(ATTR_PREEDIT_WHOLE, 0, n)];
+    }
+    let mut v = Vec::new();
+    if s > 0 {
+        v.push((ATTR_PREEDIT_WHOLE, 0, s));
+    }
+    v.push((ATTR_PREEDIT_SELECTION, s, e));
+    if e < n {
+        v.push((ATTR_PREEDIT_WHOLE, e, n));
+    }
+    v
+}
+
+/// The composition as an `IBusText`: underlined whole, plus (`type_hint`, daemon 1.5.33 or later) the hint attributes of `hint_spans`.
+pub fn preedit_text(units: &[u16], active: (u32, u32), type_hint: bool) -> Value<'static> {
+    let s = utf16(units);
+    if s.is_empty() {
+        return text("", false);
+    }
+    let mut attrs = vec![attribute(ATTR_TYPE_UNDERLINE, ATTR_UNDERLINE_SINGLE, 0, s.chars().count() as u32)];
+    if type_hint {
+        attrs.extend(hint_spans(units, active).into_iter().map(|(v, a, b)| attribute(ATTR_TYPE_HINT, v, a, b)));
+    }
+    variant(text_struct(&s, attrs))
+}
+
+/// An `IBusLookupTable` variant holding exactly one page of `candidates`. With a `cursor` it is a candidate window (or the entered
+/// prediction row): labels 1..n, the cursor shown on that item. Without one it is the passive prediction row
+/// (docs/spec/prediction.md §8): the first label is the Tab glyph, the others are empty (the digit keys are still zhuyin keys then),
+/// and the cursor is not visible.
 pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool) -> Value<'static> {
     let cands: Vec<Value<'static>> = candidates.iter().map(|c| text(c, false)).collect();
-    let labels: Vec<Value<'static>> = (1..=candidates.len()).map(|i| text(&(i % 10).to_string(), false)).collect();
+    let labels: Vec<Value<'static>> = (0..candidates.len())
+        .map(|i| match (cursor, i) {
+            (Some(_), _) => text(&((i + 1) % 10).to_string(), false),
+            (None, 0) => text(PASSIVE_FIRST_LABEL, false),
+            (None, _) => text("", false),
+        })
+        .collect();
     let t = StructureBuilder::new()
         .add_field("IBusLookupTable".to_string())
         .add_field(no_attachments())
@@ -72,7 +179,99 @@ pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool) 
         .add_field(labels)
         .build()
         .expect("IBusLookupTable has fields");
-    Value::new(Value::from(t))
+    variant(t)
+}
+
+/// The `InputMode` property: symbol and label are the current mode (docs/spec/linux.md §2.4). Without a symbol GNOME's top bar has
+/// nothing to show; the label is what a panel lists.
+fn input_mode_property(english: bool) -> Value<'static> {
+    let (symbol, label) = if english { ("英", "英文") } else { ("中", "中文") };
+    let no_props = StructureBuilder::new()
+        .add_field("IBusPropList".to_string())
+        .add_field(no_attachments())
+        .add_field(Vec::<Value<'static>>::new())
+        .build()
+        .expect("IBusPropList has fields");
+    let p = StructureBuilder::new()
+        .add_field("IBusProperty".to_string())
+        .add_field(no_attachments())
+        .add_field(PROP_INPUT_MODE.to_string())
+        .add_field(PROP_TYPE_NORMAL)
+        .add_field(Value::from(text_struct(label, Vec::new())))
+        .add_field(String::new()) // icon
+        .add_field(Value::from(text_struct("", Vec::new()))) // tooltip
+        .add_field(true) // sensitive
+        .add_field(true) // visible
+        .add_field(PROP_STATE_UNCHECKED)
+        .add_field(Value::from(no_props))
+        .add_field(Value::from(text_struct(symbol, Vec::new())))
+        .build()
+        .expect("IBusProperty has fields");
+    variant(p)
+}
+
+/// `UpdateProperty`'s argument for `InputMode`: an `IBusProperty` variant.
+pub fn input_mode(english: bool) -> Value<'static> {
+    input_mode_property(english)
+}
+
+/// `UpdateProperty`'s argument for `FullWidth` (key scheme 2 only): an `IBusProperty` variant.
+pub fn full_width_property(full_width: bool) -> Value<'static> {
+    toggle_property(
+        PROP_FULL_WIDTH,
+        "全形",
+        "切換全形與半形（Shift+空白）",
+        if full_width { "全" } else { "半" },
+        full_width,
+    )
+}
+
+/// `RegisterProperties`' argument: `[InputMode, FullWidth]` under key scheme 2 (`full_width = Some(_)`), `[InputMode]` otherwise.
+pub fn engine_properties(english: bool, full_width: Option<bool>) -> Value<'static> {
+    let mut props = vec![input_mode_property(english)];
+    if let Some(fw) = full_width {
+        props.push(full_width_property(fw));
+    }
+    prop_list(props)
+}
+
+/// `RegisterProperties`' argument holding only `InputMode` (scheme != 2).
+pub fn input_mode_list(english: bool) -> Value<'static> {
+    engine_properties(english, None)
+}
+
+/// What a `PropertyActivate(name, state)` call targets under the current `scheme2` state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyActivate {
+    InputMode,
+    FullWidth(bool),
+}
+
+pub fn property_activate(name: &str, state: u32, scheme2: bool) -> Option<PropertyActivate> {
+    match name {
+        PROP_INPUT_MODE => Some(PropertyActivate::InputMode),
+        PROP_FULL_WIDTH if scheme2 => Some(PropertyActivate::FullWidth(state == PROP_STATE_CHECKED)),
+        _ => None,
+    }
+}
+
+/// `(major, minor, micro)` from the output of `ibus version` ("IBus 1.5.29"): the first word that starts with `N.N.N`, a suffix after
+/// the last number ("1.5.33-beta") ignored. `None` when no word does.
+pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+    s.split_whitespace().find_map(|w| {
+        let mut it = w.split('.');
+        let num = |p: Option<&str>| {
+            let p = p?;
+            let digits: &str = &p[..p.find(|c: char| !c.is_ascii_digit()).unwrap_or(p.len())];
+            digits.parse::<u32>().ok()
+        };
+        Some((num(it.next())?, num(it.next())?, num(it.next())?))
+    })
+}
+
+/// Whether a daemon of this version (`None`: unknown) understands `IBUS_ATTR_TYPE_HINT`.
+pub fn supports_type_hint(v: Option<(u32, u32, u32)>) -> bool {
+    v.is_some_and(|v| v >= TYPE_HINT_MIN_VERSION)
 }
 
 /// UTF-16 from the wire to a `String`; invalid sequences become U+FFFD (the core never produces them).
@@ -177,7 +376,8 @@ pub fn reselect_line(round: usize, seen: Option<Seen>, call: &CallOutcome, creat
     format!("bopomola-engine: reselect round {round} global={global} call={call} created={created}")
 }
 
-/// One datagram in journald's native protocol for `line` (which never holds a newline: `reselect_line` emits tokens only).
+/// One datagram in journald's native protocol for `line` (which never holds a newline: `reselect_line` and the `restartlog`
+/// lines are fixed words and numbers only).
 pub fn journal_datagram(line: &str) -> String {
     format!("MESSAGE={line}\nSYSLOG_IDENTIFIER=bopomola-engine\nPRIORITY=6\n")
 }
@@ -242,6 +442,177 @@ mod tests {
     fn lookup_table_has_the_ibus_layout() {
         let t = lookup_table(&["測試".to_string(), "側室".to_string()], Some(1), false);
         assert_eq!(inner_sig(&t), "(sa{sv}uubbiavav)");
+    }
+
+    /// The fields of the `IBusXxx` struct inside a variant.
+    fn fields<'a>(v: &'a Value<'static>) -> &'a [Value<'static>] {
+        match v {
+            Value::Value(inner) => fields(inner),
+            Value::Structure(st) => st.fields(),
+            other => panic!("not a struct: {}", other.value_signature()),
+        }
+    }
+
+    fn texts(v: &Value<'static>) -> Vec<String> {
+        let Value::Array(a) = v else { panic!("not an array") };
+        a.iter().map(|e| fields(e)[2].downcast_ref::<String>().expect("IBusText string")).collect()
+    }
+
+    #[test]
+    fn a_window_has_labels_one_to_nine_and_a_visible_cursor() {
+        let c: Vec<String> = (0..9).map(|i| format!("字{i}")).collect();
+        let f = fields(&lookup_table(&c, Some(2), true)).to_vec();
+        assert_eq!(texts(&f[8]), ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+        assert_eq!((f[3].downcast_ref::<u32>().ok(), f[4].downcast_ref::<bool>().ok()), (Some(2), Some(true)));
+        assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_VERTICAL));
+    }
+
+    #[test]
+    fn the_passive_row_has_the_tab_glyph_then_empty_labels_and_no_cursor() {
+        let c: Vec<String> = ["後", "候", "厚"].iter().map(|s| s.to_string()).collect();
+        let f = fields(&lookup_table(&c, None, false)).to_vec();
+        assert_eq!(texts(&f[8]), ["\u{21e5}", "", ""]);
+        assert_eq!(texts(&f[7]), ["後", "候", "厚"]);
+        assert_eq!(f[4].downcast_ref::<bool>().ok(), Some(false), "cursor not visible");
+        assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_HORIZONTAL));
+    }
+
+    #[test]
+    fn the_input_mode_property_carries_the_symbol_and_label() {
+        for (english, symbol, label) in [(false, "中", "中文"), (true, "英", "英文")] {
+            let p = input_mode(english);
+            assert_eq!(inner_sig(&p), "(sa{sv}suvsvbbuvv)");
+            let f = fields(&p);
+            assert_eq!(f[2].downcast_ref::<String>().ok().as_deref(), Some(PROP_INPUT_MODE));
+            let text_of = |v: &Value<'static>| {
+                let Value::Value(inner) = v else { panic!("not a variant") };
+                let Value::Structure(st) = inner.as_ref() else { panic!("not a struct") };
+                st.fields()[2].downcast_ref::<String>().expect("IBusText string")
+            };
+            assert_eq!(text_of(&f[4]), label);
+            assert_eq!(text_of(&f[11]), symbol);
+            let l = input_mode_list(english);
+            assert_eq!(inner_sig(&l), "(sa{sv}av)");
+            let Value::Array(a) = &fields(&l)[2] else { panic!("no property array") };
+            assert_eq!(a.len(), 1);
+        }
+    }
+
+    #[test]
+    fn hint_spans_split_the_text_around_the_active_word() {
+        let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let t = u("ㄘㄜˋ 測試");
+        assert_eq!(hint_spans(&t, (0, 0)), [(ATTR_PREEDIT_WHOLE, 0, 6)]);
+        assert_eq!(hint_spans(&t, (4, 2)), [(ATTR_PREEDIT_WHOLE, 0, 4), (ATTR_PREEDIT_SELECTION, 4, 6)]);
+        assert_eq!(hint_spans(&t, (0, 4)), [(ATTR_PREEDIT_SELECTION, 0, 4), (ATTR_PREEDIT_WHOLE, 4, 6)]);
+        assert_eq!(hint_spans(&t, (2, 2)), [(ATTR_PREEDIT_WHOLE, 0, 2), (ATTR_PREEDIT_SELECTION, 2, 4), (ATTR_PREEDIT_WHOLE, 4, 6)]);
+        assert_eq!(hint_spans(&t, (99, 3)), [(ATTR_PREEDIT_WHOLE, 0, 6)]);
+        assert!(hint_spans(&[], (0, 0)).is_empty());
+        // Astral characters count once: 𠮷 is two UTF-16 units.
+        assert_eq!(hint_spans(&u("𠮷a測"), (3, 1)), [(ATTR_PREEDIT_WHOLE, 0, 2), (ATTR_PREEDIT_SELECTION, 2, 3)]);
+    }
+
+    #[test]
+    fn the_preedit_carries_hint_attributes_only_when_asked() {
+        let u: Vec<u16> = "測試".encode_utf16().collect();
+        let attrs = |v: &Value<'static>| {
+            let Value::Value(list) = &fields(v)[3] else { panic!("no attr list") };
+            let Value::Structure(st) = list.as_ref() else { panic!("attr list is not a struct") };
+            let Value::Array(a) = &st.fields()[2] else { panic!("no attr array") };
+            a.iter().map(|e| fields(e)[2].downcast_ref::<u32>().expect("attr type")).collect::<Vec<u32>>()
+        };
+        assert_eq!(attrs(&preedit_text(&u, (1, 1), false)), [ATTR_TYPE_UNDERLINE]);
+        assert_eq!(attrs(&preedit_text(&u, (1, 1), true)), [ATTR_TYPE_UNDERLINE, ATTR_TYPE_HINT, ATTR_TYPE_HINT]);
+        assert_eq!(inner_sig(&preedit_text(&[], (0, 0), true)), "(sa{sv}sv)");
+    }
+
+    #[test]
+    fn version_strings_parse_and_gate_the_hint() {
+        assert_eq!(parse_version("IBus 1.5.26"), Some((1, 5, 26)));
+        assert_eq!(parse_version("IBus 1.5.29\n"), Some((1, 5, 29)));
+        assert_eq!(parse_version("IBus 1.5.33"), Some((1, 5, 33)));
+        assert_eq!(parse_version("1.5.35"), Some((1, 5, 35)));
+        assert_eq!(parse_version("IBus 1.5.33-beta1"), Some((1, 5, 33)));
+        assert_eq!(parse_version("IBus 2.0.0"), Some((2, 0, 0)));
+        for bad in ["", "IBus", "ibus: command not found", "IBus 1.5", "IBus x.y.z", "1..3"] {
+            assert_eq!(parse_version(bad), None, "{bad:?}");
+        }
+        assert!(!supports_type_hint(parse_version("IBus 1.5.26")));
+        assert!(!supports_type_hint(parse_version("IBus 1.5.29")));
+        assert!(supports_type_hint(parse_version("IBus 1.5.33")));
+        assert!(supports_type_hint(parse_version("IBus 1.5.35")));
+        assert!(supports_type_hint(parse_version("IBus 1.6.0")));
+        assert!(!supports_type_hint(parse_version("garbage")));
+        assert!(!supports_type_hint(None));
+    }
+
+    #[test]
+    fn engine_properties_combine_input_mode_and_full_width_by_scheme() {
+        let text_of = |v: &Value<'static>| {
+            let Value::Value(inner) = v else { panic!("not a variant") };
+            let Value::Structure(st) = inner.as_ref() else { panic!("not a struct") };
+            st.fields()[2].downcast_ref::<String>().expect("IBusText string")
+        };
+        let prop_info = |v: &Value<'static>| {
+            let f = fields(v);
+            (
+                f[2].downcast_ref::<String>().expect("key"),
+                f[3].downcast_ref::<u32>().expect("type"),
+                text_of(&f[4]),
+                f[9].downcast_ref::<u32>().expect("state"),
+                text_of(&f[11]),
+            )
+        };
+
+        // Scheme 2: PropList carries both [InputMode, FullWidth] in one list.
+        for (english, fw, mode_sym, fw_sym, fw_state) in [
+            (false, false, "中", "半", PROP_STATE_UNCHECKED),
+            (true, true, "英", "全", PROP_STATE_CHECKED),
+        ] {
+            let list = engine_properties(english, Some(fw));
+            assert_eq!(inner_sig(&list), "(sa{sv}av)");
+            let Value::Array(arr) = &fields(&list)[2] else { panic!("no property array") };
+            assert_eq!(arr.len(), 2);
+            let props: Vec<_> = arr.iter().map(prop_info).collect();
+            assert_eq!(props[0], (PROP_INPUT_MODE.into(), PROP_TYPE_NORMAL, if english { "英文" } else { "中文" }.into(), PROP_STATE_UNCHECKED, mode_sym.into()));
+            assert_eq!(props[1], (PROP_FULL_WIDTH.into(), PROP_TYPE_TOGGLE, "全形".into(), fw_state, fw_sym.into()));
+        }
+
+        // Scheme 0/1: PropList carries [InputMode] only.
+        let list = engine_properties(false, None);
+        assert_eq!(inner_sig(&list), "(sa{sv}av)");
+        let Value::Array(arr) = &fields(&list)[2] else { panic!("no property array") };
+        assert_eq!(arr.len(), 1);
+        assert_eq!(prop_info(&arr[0]).0, PROP_INPUT_MODE);
+    }
+
+    #[test]
+    fn property_activate_dispatches_both_properties_with_scheme2_gate() {
+        assert_eq!(property_activate(PROP_INPUT_MODE, PROP_STATE_UNCHECKED, false), Some(PropertyActivate::InputMode));
+        assert_eq!(property_activate(PROP_INPUT_MODE, PROP_STATE_CHECKED, true), Some(PropertyActivate::InputMode));
+        assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_CHECKED, true), Some(PropertyActivate::FullWidth(true)));
+        assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_UNCHECKED, true), Some(PropertyActivate::FullWidth(false)));
+        assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_CHECKED, false), None);
+        assert_eq!(property_activate("Unknown", PROP_STATE_UNCHECKED, true), None);
+    }
+
+    #[test]
+    fn property_and_list_have_the_ibus_layout() {
+        let p = toggle_property("FullWidth", "全形", "切換全形與半形", "全", true);
+        assert_eq!(inner_sig(&p), "(sa{sv}suvsvbbuvv)");
+        assert_eq!(inner_sig(&prop_list(vec![p])), "(sa{sv}av)");
+        assert_eq!(inner_sig(&prop_list(Vec::new())), "(sa{sv}av)");
+    }
+
+    #[test]
+    fn the_property_fields_sit_in_exactly_one_variant_each() {
+        let Value::Value(p) = toggle_property("FullWidth", "全形", "t", "全", false) else { panic!("property is not a variant") };
+        let Value::Structure(st) = p.as_ref() else { panic!("property is not a struct") };
+        for i in [4usize, 6, 10, 11] {
+            let Value::Value(inner) = &st.fields()[i] else { panic!("field {i} is not a variant") };
+            assert!(!matches!(inner.as_ref(), Value::Value(_)), "field {i} is wrapped twice");
+        }
+        assert_eq!(st.fields().len(), 12);
     }
 
     #[test]

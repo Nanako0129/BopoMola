@@ -545,11 +545,21 @@ void MainWindow::UpdateDynamicControls() {
                 L"按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選；游標在句尾時選最後一個字。例如「你｜好」會選「好」。");
         }
     }
-    setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction);
+    setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction && s.layout != 2 && s.layout != 3);
     setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2 && s.layout != 3);
 
     const bool stdLayout = (s.layout == 0);
     setToggleEnabled(m_ctrls.englishToggle, stdLayout);
+    setToggleEnabled(m_ctrls.engRawPreeditToggle, stdLayout && s.english && !s.abbreviation);
+    if (m_ctrls.engRawPreeditSubtitle) {
+        if (msScheme) {
+            m_ctrls.engRawPreeditSubtitle.Text(
+                L"先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字與刪除規則。離開輸入欄位時送出畫面上的文字（微軟注音按鍵習慣下按 Enter 不送出未完成音節；切回 Mac 時按 Enter 亦可送出）。");
+        } else {
+            m_ctrls.engRawPreeditSubtitle.Text(
+                L"先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字與刪除規則。Enter 或離開輸入欄位時送出畫面上的文字。");
+        }
+    }
     setToggleEnabled(m_ctrls.engKeyOrderToggle, stdLayout && s.english);
     setToggleEnabled(m_ctrls.engRevGuardToggle, stdLayout && s.english && s.english_key_order);
     setToggleEnabled(m_ctrls.engOverwriteToggle, stdLayout && s.english);
@@ -1453,6 +1463,29 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         s.english,
         "English",
         &m_ctrls.englishToggle));
+    {
+        auto rawPreeditBinding = MakeToggle(
+            330,
+            L"未完成音節顯示原始按鍵",
+            s.english_raw_preedit,
+            [&s](bool on) {
+                s.english_raw_preedit = on;
+                sj_settings_write_dword("EnglishRawPreedit", on ? 1u : 0u);
+            });
+        m_ctrls.engRawPreeditToggle = rawPreeditBinding;
+
+        muxc::StackPanel rightPanel;
+        rightPanel.Orientation(muxc::Orientation::Horizontal);
+        rightPanel.Spacing(12.0);
+        rightPanel.Children().Append(rawPreeditBinding.stateLabel);
+        rightPanel.Children().Append(rawPreeditBinding.toggle);
+
+        root.Children().Append(MakeSettingCard(
+            L"未完成音節顯示原始按鍵",
+            L"",
+            rightPanel,
+            &m_ctrls.engRawPreeditSubtitle));
+    }
     root.Children().Append(MakeBoolToggleCard(
         L"快打時鍵序顛倒不當英文",
         L"避免快速連打注音時因按鍵重疊誤判為英文",
@@ -1468,7 +1501,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         "EnglishKeyOrder",
         &m_ctrls.engKeyOrderToggle));
     root.Children().Append(MakeBoolToggleCard(
-        L"重打同一個位置算英文",
+        L"重複打同一個位置算英文",
         L"在同一組聲韻位置重複按鍵時視為英文輸入",
         307,
         s.english_overwrite,
@@ -1478,7 +1511,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         ToggleBinding shiftBinding;
         root.Children().Append(MakeBoolToggleCard(
             L"單按 Shift 切換中英",
-            L"按下並放開 Shift（中間不按其他鍵）切換目前視窗的中英模式；與工作列「解／英」圖示及 Ctrl+Space 同步。預設關閉。",
+            L"按下並放開 Shift（中間不按其他鍵）切換目前視窗的中英模式；與工作列「解／英」圖示及 Ctrl+Space 同步。預設開啟。",
             308,
             s.shift_toggle,
             "ShiftToggle",
@@ -1593,6 +1626,8 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
     root.Children().Append(MakeBoolToggleCard(L"資訊與 AI 詞", L"收錄程式開發、雲端與人工智慧專有名詞", 316, s.pack_it, "PackIt"));
     root.Children().Append(MakeBoolToggleCard(L"迷因與實況用語", L"收錄網路社群與實況常見用語", 317, s.pack_meme, "PackMeme"));
     root.Children().Append(MakeBoolToggleCard(L"美妝與保養詞", L"收錄彩妝、保養品與成分常見詞彙", 318, s.pack_beauty, "PackBeauty"));
+    root.Children().Append(MakeBoolToggleCard(L"醫學與藥品詞", L"收錄常見疾病、醫療術語與藥品名稱", 331, s.pack_medical, "PackMedical"));
+    root.Children().Append(MakeBoolToggleCard(L"法律與法規詞", L"收錄臺灣現行法規名稱與常見法律用語", 332, s.pack_legal, "PackLegal"));
 
     // Section: 模糊輸入
     root.Children().Append(MakeSectionHeader(L"模糊輸入"));
@@ -1668,6 +1703,14 @@ mux::UIElement MainWindow::BuildPage2Appearance() {
         MakeCombo(401, L"候選窗方向", {L"橫排", L"直排"}, s.candidate_vertical ? 1 : 0, [&s](int idx) {
             s.candidate_vertical = (idx == 1);
             sj_settings_write_dword("CandidateVertical", s.candidate_vertical ? 1u : 0u);
+        })));
+
+    root.Children().Append(MakeSettingCard(
+        L"候選窗字體大小",
+        L"調整候選字詞列表與預測列的文字及版面大小",
+        MakeCombo(402, L"候選窗字體大小", {L"標準", L"偏大", L"特大"}, s.candidate_size <= 2 ? static_cast<int>(s.candidate_size) : 0, [&s](int idx) {
+            s.candidate_size = static_cast<uint8_t>(std::clamp(idx, 0, 2));
+            sj_settings_write_dword("CandidateSize", s.candidate_size);
         })));
 
     root.Children().Append(MakeSettingCard(

@@ -255,7 +255,9 @@ $expectedFiles = @(
     'data\packs\it-add.tsv', 'data\packs\it-sources.tsv', 'data\packs\it.json',
     'data\packs\meme-add.tsv', 'data\packs\meme-sources.tsv', 'data\packs\meme.json',
     'data\packs\beauty-add.tsv', 'data\packs\beauty-sources.tsv', 'data\packs\beauty.json',
-    'data\lm\bigram.sjlm', 'data\lm\classes.sjc', 'data\lm\kn.sjkn', 'data\lm\trigram.sjt3', 'data\lm\trigram-chat.sjt3', 'data\lm\tinylm.sjtl', 'data\lm\colloquial.sjlm',
+    'data\packs\medical-add.tsv', 'data\packs\medical-boost.tsv', 'data\packs\medical-protect.tsv', 'data\packs\medical-sources.tsv', 'data\packs\medical.json',
+    'data\packs\legal-add.tsv', 'data\packs\legal-boost.tsv', 'data\packs\legal-protect.tsv', 'data\packs\legal-sources.tsv', 'data\packs\legal.json',
+    'data\lm\bigram.sjlm', 'data\lm\bigram.sjli', 'data\lm\classes.sjc', 'data\lm\kn.sjkn', 'data\lm\trigram.sjt3', 'data\lm\trigram-chat.sjt3', 'data\lm\tinylm.sjtl', 'data\lm\colloquial.sjlm',
     'LICENSES\McBopomofo-MIT.txt', 'LICENSES\data.md', 'LICENSES\name-suggestion-index-BSD-3-Clause.txt', 'LICENSES\colloquial-attribution.tsv',
     'LICENSES\ESDB-Copyright.txt', 'LICENSES\Linguist-MIT.txt', 'LICENSES\Homebrew-BSD-2-Clause.txt', 'LICENSES\GoogleBooksNgram-CC-BY-3.0.txt',
     'LICENSES\MOE-dict-revised-terms.txt', 'LICENSES\MOE-dict-concised-terms.txt',
@@ -410,10 +412,33 @@ if ($files.ContainsKey('data\lexicon\predidx-core.sjpi')) {
     }
 }
 
-# The attribution file's first paragraph names exactly these files (as scripts/build-app.sh writes them).
+# bigram.sjli (docs/spec/models.md §2.4) is optional for the core the same way: rebuilt by the same evaluation CLI from the repository's data\lm\bigram.sjlm, checked
+# against its recorded hash first, it must equal the installed one byte for byte.
+Section 'bigram.sjli'
+if ($files.ContainsKey('data\lm\bigram.sjli')) {
+    $bigram = Join-Path $Repo 'data\lm\bigram.sjlm'
+    $bigramWant = ([IO.File]::ReadAllText((Join-Path $Repo 'data\bigram.sjlm.sha256')).Trim() -split '\s+')[0].ToLowerInvariant()
+    if (-not (Test-Path -LiteralPath $bigram -PathType Leaf) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $bigram).Hash.ToLowerInvariant() -ne $bigramWant) {
+        Fail 'Files' 'cannot rebuild bigram.sjli: data\lm\bigram.sjlm is missing or does not match data\bigram.sjlm.sha256'
+    } else {
+        & cargo build --release --locked --manifest-path (Join-Path $Repo 'Cargo.toml') -p cli --bin shanjie-eval
+        if ($LASTEXITCODE -ne 0) { throw "cargo build of shanjie-eval exited with $LASTEXITCODE" }
+        $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Repo 'target' }
+        $rebuiltIdx = Join-Path $Work 'bigram.sjli'
+        & (Join-Path $target 'release\shanjie-eval.exe') lmidx build --lm $bigram --out $rebuiltIdx
+        if ($LASTEXITCODE -ne 0) { throw "shanjie-eval lmidx build exited with $LASTEXITCODE" }
+        $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $files['data\lm\bigram.sjli']).Hash.ToLowerInvariant()
+        $want = (Get-FileHash -Algorithm SHA256 -LiteralPath $rebuiltIdx).Hash.ToLowerInvariant()
+        Write-Host "$got  data\lm\bigram.sjli (rebuilt $want)"
+        if ($got -ne $want) { Fail 'Files' 'data\lm\bigram.sjli differs from the one rebuilt from data\lm\bigram.sjlm' }
+    }
+}
+
+# The attribution file's first paragraph names exactly these files (the template scripts/cc-by-sa-4.0-attribution.txt.in, which
+# scripts/windows/build-msi.ps1 expands for the MSI and scripts/attribution.sh for the macOS app and the Linux data package).
 $attributed = @('overlay-add.tsv', 'names-add.tsv', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'packs/acg-add.tsv', 'packs/acg-sources.tsv', 'packs/acg.json', 'packs/it-add.tsv', 'packs/it-sources.tsv', 'packs/it.json',
     'packs/meme-add.tsv', 'packs/meme-sources.tsv', 'packs/meme.json',
-    'demote.tsv', 'std-exempt.tsv', 'digits.tsv', 'english.tsv', 'bigram.sjlm', 'classes.sjc', 'kn.sjkn', 'trigram.sjt3', 'trigram-chat.sjt3', 'tinylm.sjtl', 'colloquial.sjlm')
+    'demote.tsv', 'std-exempt.tsv', 'digits.tsv', 'english.tsv', 'bigram.sjlm', 'bigram.sjli', 'classes.sjc', 'kn.sjkn', 'trigram.sjt3', 'trigram-chat.sjt3', 'tinylm.sjtl', 'colloquial.sjlm')
 Section 'CC-BY-SA-4.0-attribution.txt'
 if ($files.ContainsKey('LICENSES\CC-BY-SA-4.0-attribution.txt')) {
     $text = [IO.File]::ReadAllText($files['LICENSES\CC-BY-SA-4.0-attribution.txt']) -replace "`r`n", "`n"
@@ -437,6 +462,30 @@ if ($files.ContainsKey('LICENSES\CC-BY-SA-4.0-attribution.txt')) {
             }
         }
     }
+    $medicalMatch = [regex]::Match($text, '(?m)^packs/medical-add\.tsv, packs/medical-boost\.tsv, packs/medical-sources\.tsv and packs/medical\.json:.*\n(?:  .*\n?)*')
+    if (-not $medicalMatch.Success) {
+        Fail 'Attribution' 'missing packs/medical-add.tsv attribution paragraph'
+    } else {
+        $para = $medicalMatch.Value
+        foreach ($req in '國家教育研究院', '衛生福利部食品藥物管理署', 'Wikipedia') {
+            if ($para -notmatch [regex]::Escape($req)) {
+                Fail 'Attribution' "packs/medical-add.tsv paragraph missing attribution for '$req'"
+            }
+        }
+    }
+    $legalMatch = [regex]::Match($text, '(?m)^packs/legal-add\.tsv, packs/legal-boost\.tsv, packs/legal-sources\.tsv and packs/legal\.json:.*\n(?:  .*\n?)*')
+    if (-not $legalMatch.Success) {
+        Fail 'Attribution' 'missing packs/legal-add.tsv attribution paragraph'
+    } else {
+        $para = $legalMatch.Value
+        foreach ($req in '法務部', 'Wikipedia') {
+            if ($para -notmatch [regex]::Escape($req)) {
+                Fail 'Attribution' "packs/legal-add.tsv paragraph missing attribution for '$req'"
+            }
+        }
+    }
+    if ($text -match 'chewing-symbols\.dat') { Fail 'Attribution' 'attribution text must not name chewing-symbols.dat (not shipped on Windows)' }
+    if ($text -match 'Sparkle') { Fail 'Attribution' 'attribution text must not name Sparkle (not shipped on Windows)' }
 }
 
 # ---- the binaries ----

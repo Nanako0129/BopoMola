@@ -202,7 +202,8 @@ fn unigram_rows_mode_matches_python_golden_byte_for_byte() {
 }
 
 /// V3 core: `--predict` over the golden's own query lines. Candidate order, strings and successor flags equal the
-/// Python reference (reference/proto/golden_predict.py); scores are compared as f64 bit patterns.
+/// Python reference (reference/proto/golden_predict.py); scores are compared as exact f64 bit patterns on Apple
+/// platforms (Linux's libm differs by up to 1 ULP on log10, so non-Apple platforms assert finite same-sign <= 1 ULP).
 #[test]
 fn predict_matches_python_golden() {
     let path = format!("{}/../eval/golden/sp-predict.txt", env!("CARGO_MANIFEST_DIR"));
@@ -219,7 +220,18 @@ fn predict_matches_python_golden() {
             assert_eq!(g, w);
         } else {
             assert_eq!((g[0], g[2]), (w[0], w[2]), "candidate order or successor flag differs");
-            assert_eq!(g[1].parse::<f64>().unwrap().to_bits(), w[1].parse::<f64>().unwrap().to_bits(), "score differs for {}", w[0]);
+            let gv = g[1].parse::<f64>().unwrap();
+            let wv = w[1].parse::<f64>().unwrap();
+            let (gb, wb) = (gv.to_bits(), wv.to_bits());
+            if cfg!(target_vendor = "apple") {
+                assert_eq!(gb, wb, "score differs for {}", w[0]);
+            } else {
+                assert!(
+                    gv.is_finite() && wv.is_finite() && gv.is_sign_positive() == wv.is_sign_positive() && gb.abs_diff(wb) <= 1,
+                    "score differs by >1 ULP for {}: got {gv} ({gb:#x}), want {wv} ({wb:#x})",
+                    w[0]
+                );
+            }
         }
     }
 }
@@ -269,11 +281,11 @@ fn no_classes_flag_matches_its_pinned_numbers() {
     let line = |p: &str| run_py(&["--lm", &lm, "--no-classes", "--profile", p, "--dev", "302", "--context"]);
     assert_eq!(
         line("chat"),
-        "## dev302  lm-chat+ctx-noclasses+kn:880ee87c:θ1:β1+tri:24ee8645  {'n': 302, 'top1': 251, 'oracle@64': 302, 'top1_sha256': 'c28146c23c603af6a1d02cba1493ef9e5dde51050f6db101e1c72c1d7c7605be'}\n"
+        "## dev302  lm-chat+ctx-noclasses+kn:880ee87c:θ1:β1+tri:d7f992ac  {'n': 302, 'top1': 251, 'oracle@64': 302, 'top1_sha256': 'c28146c23c603af6a1d02cba1493ef9e5dde51050f6db101e1c72c1d7c7605be'}\n"
     );
     assert_eq!(
         line("formal"),
-        "## dev302  lm-formal+ctx-noclasses+kn:880ee87c:θ1:β0.75+tri:34305a2d  {'n': 302, 'top1': 261, 'oracle@64': 302, 'top1_sha256': '6fa7d20e6c865e3a859c8963529c59c9addc977b1c11d70c6a6996631f3303b8'}\n"
+        "## dev302  lm-formal+ctx-noclasses+kn:880ee87c:θ1:β0.75+tri:eb42bc3c  {'n': 302, 'top1': 261, 'oracle@64': 302, 'top1_sha256': '6fa7d20e6c865e3a859c8963529c59c9addc977b1c11d70c6a6996631f3303b8'}\n"
     );
 }
 
@@ -495,6 +507,24 @@ fn predict_no_kn_scores_differently_from_the_golden() {
 /// ㄅㄨˋ ㄕㄨˇ and ㄅㄨˋ ㄕㄨˋ, and the reading refills 偽造 (ㄨㄟˇ) and 哇靠 (ㄨㄚ˙). Measured with the command above on the final files; rows 1-122 are unchanged.
 /// Not first, pinned as misses: row 123 幀數 under ㄓㄣ (first: 真樹, or 真數 in chat with --colloquial-core at the standard and aggressive strengths) and row 124 under ㄓㄥˋ (first: 正數, the common word of that reading) at all nine settings,
 /// row 125 拭鏡布 in formal at all three strengths (first: 試鏡布 or 試鏡不). In their typo-report sentences all six words are first in both profiles.
+/// Rows 131-248 (2026-12-10) are the 118 manual rows that fix overlay words reading 還 as ㄏㄞˊ where the word means giving back or returning
+/// (ㄏㄨㄢˊ; two blind checks per row, in the order of overlay-manual.tsv). Measured with the command above on the final files; rows 1-130 are unchanged.
+/// Most of these words are rare literary entries, and 62 rows lose to a commoner homophone or to 還 ㄏㄨㄢˊ followed by a common single
+/// character; pinned as misses, first choice in brackets. At all nine settings: 132 上還 (上環), 133 付還 (復還), 140 取還 (取環/曲還), 146 小還 (小環), 151 抵還 (底還), 153 撥還
+/// (波還), 156 東還 (東環), 157 氧還 (養還), 161 直接還元 (直接還原), 163 般還 (班還), 173 還世 (還是), 174 還交 (環礁), 175 還付 (還附), 177 還元 (還原), 178 還元性 (還原性), 187 還叩 (還扣), 188 還味
+/// (還位/還未/還為), 190 還家 (還加), 191 還射 (還設), 192 還山 (環山), 193 還幸 (還性), 198 還揖 (還一), 202 還歸 (環規/還規), 203 還洋 (還陽), 205 還潮 (還朝), 208 還璧 (還必), 211 還稅 (還睡), 212 還童
+/// (還同), 213 還籍 (還擊), 214 還納 (還那), 217 還貸 (還帶), 218 還趙 (還照), 219 還路 (環路), 220 還踵 (還種), 222 還返 (還反), 223 還途 (環圖/還突), 225 還遷 (還簽), 226 還錦 (還緊), 227 還鐳 (還雷), 233
+/// 還音 (還因), 234 還項 (還像/還向), 235 還風 (還封/還瘋), 237 酬還 (仇還/稠環), 242 扣還 (扣環).
+/// At some settings: 138 出還 (初還; formal at conservative); 139 反本還元 (返本還原; formal at conservative/standard/aggressive); 142 周還 (周環; formal at conservative); 143
+/// 回還 (回環/迴環; chat at conservative/standard/aggressive, chat with --colloquial-core at conservative, formal at conservative); 144 大還 (大環; chat at
+/// conservative/standard/aggressive, chat with --colloquial-core at conservative, formal at conservative/standard/aggressive); 149 找還 (找環/爪還; chat at
+/// conservative/standard/aggressive, chat with --colloquial-core at conservative, formal at conservative/standard/aggressive); 154 替還 (替環; chat at
+/// conservative/standard/aggressive, formal at conservative); 162 給還 (給環; chat at conservative/standard/aggressive, formal at conservative); 165 賠還 (培還; formal
+/// at conservative); 179 還元染料 (還原染料; formal at conservative/standard/aggressive); 185 還劍 (還建; formal at conservative/standard/aggressive); 197 還拜 (還敗; chat at
+/// conservative/standard/aggressive, chat with --colloquial-core at conservative, formal at conservative/standard/aggressive); 199 還數 (環數; formal at
+/// conservative); 210 還福 (還符; formal at conservative/standard/aggressive); 238 零還 (靈還; chat at conservative/standard/aggressive, formal at conservative); 239
+/// 電解還元 (電解還原; formal at conservative/standard/aggressive); 245 王還 (王環; formal at conservative); 247 金還 (金環; chat at conservative/standard/aggressive, chat
+/// with --colloquial-core at conservative, formal at conservative/standard/aggressive).
 #[test]
 fn manual_words_come_first_in_the_shipping_setting() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
@@ -504,25 +534,25 @@ fn manual_words_come_first_in_the_shipping_setting() {
     let stats = std::env::temp_dir().join(format!("shanjie-manual-words-{}.rowstats", std::process::id()));
     let lm = lm_path();
     // (profile, with the colloquial table, [conservative, standard, aggressive] misses)
-    let chat_misses = vec!["8", "23", "25", "55", "60", "62", "65", "66", "97", "120", "123", "124"];
+    let chat_misses = vec!["8", "23", "25", "55", "60", "62", "65", "66", "97", "120", "123", "124", "132", "133", "140", "143", "144", "146", "149", "151", "153", "154", "156", "157", "161", "162", "163", "173", "174", "175", "177", "178", "187", "188", "190", "191", "192", "193", "197", "198", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "238", "242", "247"];
     let settings = [
         ("chat", false, [chat_misses.clone(), chat_misses.clone(), chat_misses]),
         (
             "chat",
             true,
             [
-                vec!["23", "25", "55", "60", "62", "65", "66", "97", "120", "123", "124"],
-                vec!["23", "25", "55", "60", "62", "65", "97", "123", "124"],
-                vec!["23", "25", "55", "60", "62", "65", "97", "123", "124"],
+                vec!["23", "25", "55", "60", "62", "65", "66", "97", "120", "123", "124", "132", "133", "140", "143", "144", "146", "149", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "187", "188", "190", "191", "192", "193", "197", "198", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "242", "247"],
+                vec!["23", "25", "55", "60", "62", "65", "97", "123", "124", "132", "133", "140", "146", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "187", "188", "190", "191", "192", "193", "198", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "242"],
+                vec!["23", "25", "55", "60", "62", "65", "97", "123", "124", "132", "133", "140", "146", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "187", "188", "190", "191", "192", "193", "198", "202", "203", "205", "208", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "242"],
             ],
         ),
         (
             "formal",
             false,
             [
-                vec!["23", "25", "31", "55", "60", "62", "65", "97", "120", "123", "124", "125"],
-                vec!["23", "31", "55", "60", "62", "65", "97", "123", "124", "125"],
-                vec!["23", "31", "55", "60", "62", "65", "97", "123", "124", "125"],
+                vec!["23", "25", "31", "55", "60", "62", "65", "97", "120", "123", "124", "125", "132", "133", "138", "139", "140", "142", "143", "144", "146", "149", "151", "153", "154", "156", "157", "161", "162", "163", "165", "173", "174", "175", "177", "178", "179", "185", "187", "188", "190", "191", "192", "193", "197", "198", "199", "202", "203", "205", "208", "210", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "238", "239", "242", "245", "247"],
+                vec!["23", "31", "55", "60", "62", "65", "97", "123", "124", "125", "132", "133", "139", "140", "144", "146", "149", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "179", "185", "187", "188", "190", "191", "192", "193", "197", "198", "202", "203", "205", "208", "210", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "239", "242", "247"],
+                vec!["23", "31", "55", "60", "62", "65", "97", "123", "124", "125", "132", "133", "139", "140", "144", "146", "149", "151", "153", "156", "157", "161", "163", "173", "174", "175", "177", "178", "179", "185", "187", "188", "190", "191", "192", "193", "197", "198", "202", "203", "205", "208", "210", "211", "212", "213", "214", "217", "218", "219", "220", "222", "223", "225", "226", "227", "233", "234", "235", "237", "239", "242", "247"],
             ],
         ),
     ];
@@ -536,7 +566,7 @@ fn manual_words_come_first_in_the_shipping_setting() {
             args.extend(["--rowstats", stats.to_str().unwrap()]);
             run(&args);
             let got = std::fs::read_to_string(&stats).unwrap();
-            assert_eq!(got.lines().count(), 130, "{profile} {level}");
+            assert_eq!(got.lines().count(), 248, "{profile} {level}");
             let got: Vec<&str> = got.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f[1] == "0").map(|f| f[0]).collect();
             assert_eq!(got, misses, "{profile} colloquial {with_colloquial} {level}: rows whose manual word is not first");
         }
