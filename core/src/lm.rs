@@ -7760,4 +7760,65 @@ pub(crate) mod tests {
         let tie_cached = decode_segment_toneless_cached(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, &mut tie_cache).unwrap();
         assert_toneless_bits_eq(&tie_uncached, &tie_cached, "flypy-beam1-tie-order");
     }
+
+    #[test]
+    fn flypy_completions_finds_trailing_match_beyond_256_prefixes() {
+        let ms = crate::flypy::ShuangpinScheme::builtin_microsoft();
+        let mut lines = String::new();
+        for mask in 0u16..512 {
+            let mut syls = Vec::with_capacity(11);
+            for bit in 0..9 {
+                syls.push(if (mask >> (8 - bit)) & 1 == 0 { "ㄌㄨㄢ" } else { "ㄌㄩㄢ" });
+            }
+            if mask < 256 {
+                syls.push("ㄋㄧˇ");
+                lines.push_str(&format!("{} {} -2.0\n", syls.join("-"), "甲".repeat(10)));
+                syls.push("ㄚ");
+                lines.push_str(&format!("{} {} -2.5\n", syls.join("-"), "乙".repeat(11)));
+            } else if mask == 256 {
+                syls.push("ㄏㄠˇ");
+                lines.push_str(&format!("{} {} -1.0\n", syls.join("-"), "標".repeat(10)));
+                syls.push("ㄚ");
+                lines.push_str(&format!("{} {} -1.5\n", syls.join("-"), "長".repeat(11)));
+            }
+        }
+        let lex = Arc::new(crate::Lexicon::parse(&lines).unwrap());
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
+        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let segs = crate::flypy::segment_with(&ms, &"lr".repeat(9));
+        let prefix_reading: Vec<String> = std::iter::once("ㄌㄩㄢ".to_string())
+            .chain(std::iter::repeat_n("ㄌㄨㄢ".to_string(), 8))
+            .collect();
+        let decoded = [crate::flypy::FlypyDecodedSlice {
+            word: "前九字詞語前九字詞",
+            span_len: 9,
+            reading: &prefix_reading,
+            lp: -1.0,
+            delta: 0.0,
+        }];
+        let comps = capped.flypy_completions(
+            &segs,
+            Some('h'),
+            &fkb,
+            &decoded,
+            &lm,
+            Profile::Chat,
+            "",
+            None,
+            false,
+            false,
+            &[],
+            true,
+        );
+        let found_words: Vec<(&str, bool)> = comps.iter().map(|c| (c.word.as_str(), c.exact_trailing)).collect();
+        assert!(
+            comps.iter().any(|c| c.word == "標".repeat(10) && c.exact_trailing),
+            "257th prefix trailing exact completion must be found: {found_words:?}"
+        );
+        assert!(
+            comps.iter().any(|c| c.word == "長".repeat(11) && !c.exact_trailing),
+            "257th prefix trailing long-prefix completion must be found: {found_words:?}"
+        );
+    }
 }

@@ -4541,28 +4541,56 @@ mod tests {
         assert_eq!(unsafe { shanjie_engine_set_shuangpin_custom(e, sample.as_ptr(), usize::MAX, &mut o) }, SHANJIE_ERR_INVALID);
         assert!(o.is_null());
 
-        // Privacy R2 payloads carrying `R2MARKER` across all 4 formats (both valid metadata & invalid inputs).
-        let payloads: &[&[u8]] = &[
-            // 1. vChewing JSON (valid metadata with R2MARKER + invalid unknown key with R2MARKER)
-            br#"{"rawID":"R2MARKER_id","rawTitle":"R2MARKER_title","initials":{"zh":"v","ch":"i","sh":"u"},"finals":{"ao":"k","ing":";"},"nullOnset":"o"}"#,
-            br#"{"rawID":"R2MARKER_bad","rawTitle":"R2MARKER_bad","R2MARKER_unknown":1,"initials":{},"finals":{},"nullOnset":"o"}"#,
-            // 2. Shanjie Native JSON (invalid key/value with R2MARKER)
-            r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["R2MARKER_body"]}}"#.as_bytes(),
-            // 3. Fcitx5 INI (valid comment/title with R2MARKER + invalid section with R2MARKER)
-            "# R2MARKER_comment\n[方案]\n方案名称=R2MARKER_ini\n[零声母标识]\n=o\n[声母]\nzh=v\n[韵母]\nao=k\n".as_bytes(),
-            "[R2MARKER_section]\na=b\n".as_bytes(),
-            // 4. Rime YAML (valid comment/title with R2MARKER + invalid operator with R2MARKER)
-            "schema:\n  name: R2MARKER_rime\n# R2MARKER_yaml_comment\nspeller:\n  algebra:\n    - xform/R2MARKER_bad/x/\n    - R2MARKER_op/a/b/\n".as_bytes(),
+        // Privacy R2 payloads carrying `R2MARKER` across all 4 formats (valid metadata & invalid inputs separated with exact expected codes).
+        let cases: &[(&[u8], i32)] = &[
+            // 1. vChewing JSON (valid metadata with R2MARKER -> 0; invalid unknown key with R2MARKER -> 2)
+            (
+                br#"{"rawID":"R2MARKER_id","rawTitle":"R2MARKER_title","initials":{"zh":"v","ch":"i","sh":"u"},"finals":{"ao":"k","ing":";"},"nullOnset":"o"}"#,
+                SHANJIE_OK,
+            ),
+            (
+                br#"{"rawID":"R2MARKER_bad","rawTitle":"R2MARKER_bad","R2MARKER_unknown":1,"initials":{},"finals":{},"nullOnset":"o"}"#,
+                SHANJIE_ERR_INVALID,
+            ),
+            // 2. Shanjie Native JSON (valid -> 0; invalid body with R2MARKER -> 2)
+            (
+                r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ"]}}"#.as_bytes(),
+                SHANJIE_OK,
+            ),
+            (
+                r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["R2MARKER_body"]}}"#.as_bytes(),
+                SHANJIE_ERR_INVALID,
+            ),
+            // 3. Fcitx5 INI (valid comment/title with R2MARKER -> 0; invalid section with R2MARKER -> 2)
+            (
+                "# R2MARKER_comment\n[方案]\n方案名称=R2MARKER_ini\n[零声母标识]\n=o\n[声母]\nzh=v\n[韵母]\nao=k\n".as_bytes(),
+                SHANJIE_OK,
+            ),
+            (
+                "[R2MARKER_section]\na=b\n".as_bytes(),
+                SHANJIE_ERR_INVALID,
+            ),
+            // 4. Rime YAML (valid metadata/comment with R2MARKER + valid rules -> 0; invalid rule/op with R2MARKER -> 2)
+            (
+                "schema:\n  name: R2MARKER_rime\n# R2MARKER_yaml_comment\nspeller:\n  algebra:\n    - xform/^zh/v/\n    - xform/^([bpmfdtnlgkhjqxrzcsywv])ao$/$1k/\n"
+                    .as_bytes(),
+                SHANJIE_OK,
+            ),
+            (
+                "schema:\n  name: R2MARKER_rime\n# R2MARKER_yaml_comment\nspeller:\n  algebra:\n    - xform/R2MARKER_bad/x/\n    - R2MARKER_op/a/b/\n"
+                    .as_bytes(),
+                SHANJIE_ERR_INVALID,
+            ),
         ];
-        for p in payloads {
-            let _ = unsafe { shanjie_shuangpin_validate(p.as_ptr(), p.len()) };
+        for &(p, expected_rc) in cases {
+            assert_eq!(unsafe { shanjie_shuangpin_validate(p.as_ptr(), p.len()) }, expected_rc);
             let mut o = sentinel;
             let rc = unsafe { shanjie_engine_set_shuangpin_custom(e, p.as_ptr(), p.len(), &mut o) };
-            if rc == SHANJIE_OK {
+            assert_eq!(rc, expected_rc);
+            if expected_rc == SHANJIE_OK {
                 assert!(!o.is_null());
                 unsafe { shanjie_output_free(o) };
             } else {
-                assert_eq!(rc, SHANJIE_ERR_INVALID);
                 assert!(o.is_null());
             }
         }

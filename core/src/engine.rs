@@ -2298,6 +2298,14 @@ fn join_overlays(mut overlay: String, sandhi: &str) -> String {
     overlay
 }
 
+fn trailing_completion_key(seg: &crate::flypy::FlySeg, fkb: &crate::flypy::FirstKeyBodies) -> Option<char> {
+    match *seg {
+        crate::flypy::FlySeg::Initial { key, .. } | crate::flypy::FlySeg::ZeroStart { key } => Some(key),
+        crate::flypy::FlySeg::Raw { first, second: None } if !fkb.get(first).is_empty() => Some(first),
+        _ => None,
+    }
+}
+
 impl Engine {
     pub fn new(data_dir: &Path, layout: Layout) -> Result<Engine, EngineError> {
         Engine::new_with_packs(data_dir, layout, None)
@@ -6939,10 +6947,7 @@ impl Engine {
 
         let valid_n = crate::flypy::valid_prefix_len(segs);
         let trailing_key = if decoded_n == valid_n && segs.len() == decoded_n + 1 {
-            match segs[decoded_n] {
-                crate::flypy::FlySeg::Initial { key, .. } | crate::flypy::FlySeg::ZeroStart { key } => Some(key),
-                _ => None,
-            }
+            trailing_completion_key(&segs[decoded_n], &fkb)
         } else {
             None
         };
@@ -7259,10 +7264,8 @@ impl Engine {
         let n = crate::flypy::valid_prefix_len(&segs);
 
         let incomplete_key = if n == 0 && segs.len() == 1 {
-            match segs[0] {
-                crate::flypy::FlySeg::Initial { key, .. } | crate::flypy::FlySeg::ZeroStart { key } => Some(key),
-                _ => None,
-            }
+            let fkb = self.flypy_first_key_bodies();
+            trailing_completion_key(&segs[0], &fkb)
         } else {
             None
         };

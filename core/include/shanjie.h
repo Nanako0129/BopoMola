@@ -792,7 +792,10 @@ void    shanjie_shared_free(ShanjieShared *shared);
 
 // Double Pinyin scheme selection and custom import (docs/spec/c-abi.md §4.2, docs/spec/keys-and-composition.md §2.3):
 //   layout = 2 defaults to built-in Microsoft Double Pinyin (scheme_id = 0). Built-in scheme_id = 1 selects GB/T 34947-2017.
-//   Custom scheme bytes (1..=65536 bytes, checked strictly before dereferencing `data`) are auto-detected without fallback among:
+//   Custom scheme bytes (1..=65536 bytes, checked strictly after the NULL check and before dereferencing `data`;
+//   when entering parsing with non-NULL `data` and `1 <= len <= 65536`, `data` must point to a valid, contiguous,
+//   readable buffer of at least `len` bytes that is not mutated during the call; NULL or out-of-range `len` return
+//   codes 1 / 2 without dereferencing `data`) are auto-detected without fallback among:
 //   (1) vChewing Dualpin Config JSON, (2) Shanjie Native JSON ("shanjie.shuangpin.v1"), (3) Fcitx5 libime INI, and
 //   (4) Rime double_pinyin_*.schema.yaml (restricted YAML subset + Thompson NFA / PikeVM).
 //   No file paths enter core; platforms read bounded bytes in their own hardened layer and pass `(data, len)`.

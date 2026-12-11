@@ -454,11 +454,8 @@ impl TonelessIndex {
         }
     }
 
-    fn span_combos_with(&self, segs: &[FlySeg], exact_last: bool) -> Vec<Vec<u32>> {
-        if segs.is_empty() || u32::try_from(segs.len()).is_err() {
-            return Vec::new();
-        }
-        let mut per_seg: Vec<Vec<u32>> = Vec::with_capacity(segs.len());
+    fn segs_to_body_ids(&self, segs: &[FlySeg], extra_cap: usize) -> Option<Vec<Vec<u32>>> {
+        let mut per_seg: Vec<Vec<u32>> = Vec::with_capacity(segs.len() + extra_cap);
         for seg in segs {
             let bodies = seg.bodies();
             let mut ids = Vec::with_capacity(bodies.len());
@@ -468,10 +465,20 @@ impl TonelessIndex {
                 }
             }
             if ids.is_empty() {
-                return Vec::new();
+                return None;
             }
             per_seg.push(ids);
         }
+        Some(per_seg)
+    }
+
+    fn span_combos_with(&self, segs: &[FlySeg], exact_last: bool) -> Vec<Vec<u32>> {
+        if segs.is_empty() || u32::try_from(segs.len()).is_err() {
+            return Vec::new();
+        }
+        let Some(per_seg) = self.segs_to_body_ids(segs, 0) else {
+            return Vec::new();
+        };
         if per_seg.iter().all(|v| v.len() == 1) {
             let single: Vec<u32> = per_seg.into_iter().map(|v| v[0]).collect();
             let keep = if exact_last { !self.find_exact(&single).is_empty() } else { self.has_prefix(&single) };
@@ -498,34 +505,17 @@ impl TonelessIndex {
 
     fn span_trailing_combos_with(&self, segs: &[FlySeg], tail_key: char, fkb: &FirstKeyBodies, exact_last: bool) -> Vec<Vec<u32>> {
         let tail_bodies = fkb.get(tail_key);
-        if tail_bodies.is_empty() {
+        if tail_bodies.is_empty() || u32::try_from(segs.len() + 1).is_err() {
             return Vec::new();
         }
-        let bases = if segs.is_empty() {
-            vec![Vec::new()]
-        } else {
-            let b = self.span_prefix_combos(segs);
-            if b.is_empty() {
-                return Vec::new();
-            }
-            b
+        let Some(mut per_seg) = self.segs_to_body_ids(segs, 1) else {
+            return Vec::new();
         };
+        per_seg.push(tail_bodies.to_vec());
         let mut out = Vec::new();
-        let mut scratch = Vec::with_capacity(segs.len() + 1);
-        'expand: for base in bases {
-            for &bid in tail_bodies {
-                if out.len() >= MAX_COMBOS {
-                    break 'expand;
-                }
-                scratch.clear();
-                scratch.extend_from_slice(&base);
-                scratch.push(bid);
-                let keep = if exact_last { !self.find_exact(&scratch).is_empty() } else { self.has_prefix(&scratch) };
-                if keep {
-                    out.push(scratch.clone());
-                }
-            }
-        }
+        let mut scratch = Vec::with_capacity(per_seg.len());
+        let mut probes = 0usize;
+        self.dfs_combos(&per_seg, 0, 0, self.buckets.len(), exact_last, &mut scratch, &mut out, &mut probes);
         out
     }
 
@@ -562,8 +552,62 @@ impl TonelessIndex {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn dfs_fuzzy_combos(
+        &self,
+        per_seg: &[(Vec<u32>, Vec<u32>)],
+        step: usize,
+        lo: usize,
+        hi: usize,
+        last_fuzzy_pos: usize,
+        used: bool,
+        scratch: &mut Vec<u32>,
+        out: &mut Vec<Vec<u32>>,
+        probes: &mut usize,
+    ) {
+        if out.len() >= MAX_COMBOS || *probes >= Self::MAX_COMBO_PROBES || lo >= hi {
+            return;
+        }
+        let start = if self.buckets[lo].key_len as usize == step {
+            lo + 1
+        } else {
+            lo
+        };
+        if start >= hi {
+            return;
+        }
+        let last = per_seg.len() - 1;
+        let (exact_ids, fuzzy_ids) = &per_seg[step];
+        let branches: [(&[u32], bool); 2] = [
+            if used || step < last_fuzzy_pos { (exact_ids.as_slice(), used) } else { (&[], used) },
+            if !used { (fuzzy_ids.as_slice(), true) } else { (&[], true) },
+        ];
+        for (ids, next_used) in branches {
+            for &id in ids {
+                if out.len() >= MAX_COMBOS || *probes >= Self::MAX_COMBO_PROBES {
+                    return;
+                }
+                *probes += 1;
+                let sub_lo = start + self.buckets[start..hi].partition_point(|b| self.bucket_key(b)[step] < id);
+                let sub_hi = sub_lo + self.buckets[sub_lo..hi].partition_point(|b| self.bucket_key(b)[step] <= id);
+                if sub_lo >= sub_hi {
+                    continue;
+                }
+                scratch.push(id);
+                if step == last {
+                    if self.buckets[sub_lo].key_len as usize == per_seg.len() {
+                        out.push(scratch.clone());
+                    }
+                } else {
+                    self.dfs_fuzzy_combos(per_seg, step + 1, sub_lo, sub_hi, last_fuzzy_pos, next_used, scratch, out, probes);
+                }
+                scratch.pop();
+            }
+        }
+    }
+
     /// One-syllable-at-a-time fuzzy-sound variants of `segs` present in the index (capped at `MAX_COMBOS = 256`),
-    /// pruning unindexed prefixes at each step without requiring the exact un-fuzzied combination to exist.
+    /// pruning unindexed prefixes at each step without truncating prefixes before matching later fuzzy syllables.
     pub fn span_fuzzy_indexed(&self, segs: &[FlySeg], sound_mask: u32) -> Vec<Vec<u32>> {
         let mask = sound_mask & fuzzy::FUZZY_SOUND;
         if mask == 0 || segs.is_empty() || u32::try_from(segs.len()).is_err() {
@@ -580,6 +624,8 @@ impl TonelessIndex {
             if exact_ids.is_empty() {
                 return Vec::new();
             }
+            exact_ids.sort_unstable();
+            exact_ids.dedup();
             let mut fuzzy_ids = Vec::new();
             for &eid in &exact_ids {
                 for &alt in self.fuzzy_body_alts(eid, mask) {
@@ -595,49 +641,12 @@ impl TonelessIndex {
         let Some(last_fuzzy_pos) = per_seg.iter().rposition(|(_, f)| !f.is_empty()) else {
             return Vec::new();
         };
-        let last = per_seg.len() - 1;
-        let mut states: Vec<(Vec<u32>, bool)> = vec![(Vec::with_capacity(segs.len()), false)];
+        let mut out = Vec::new();
         let mut scratch = Vec::with_capacity(segs.len());
-        for (step, (exact_ids, fuzzy_ids)) in per_seg.into_iter().enumerate() {
-            let mut next: Vec<(Vec<u32>, bool)> = Vec::new();
-            'expand: for (base, used) in &states {
-                if *used || step < last_fuzzy_pos {
-                    for &eid in &exact_ids {
-                        if next.len() >= MAX_COMBOS {
-                            break 'expand;
-                        }
-                        scratch.clear();
-                        scratch.extend_from_slice(base);
-                        scratch.push(eid);
-                        let keep = if step == last { !self.find_exact(&scratch).is_empty() } else { self.has_prefix(&scratch) };
-                        if keep {
-                            next.push((scratch.clone(), *used));
-                        }
-                    }
-                }
-                if !*used {
-                    for &fid in &fuzzy_ids {
-                        if next.len() >= MAX_COMBOS {
-                            break 'expand;
-                        }
-                        scratch.clear();
-                        scratch.extend_from_slice(base);
-                        scratch.push(fid);
-                        let keep = if step == last { !self.find_exact(&scratch).is_empty() } else { self.has_prefix(&scratch) };
-                        if keep {
-                            next.push((scratch.clone(), true));
-                        }
-                    }
-                }
-            }
-            if next.is_empty() {
-                return Vec::new();
-            }
-            next.sort_unstable();
-            next.dedup();
-            states = next;
-        }
-        states.into_iter().map(|(v, _)| v).collect()
+        let mut probes = 0usize;
+        self.dfs_fuzzy_combos(&per_seg, 0, 0, self.buckets.len(), last_fuzzy_pos, false, &mut scratch, &mut out, &mut probes);
+        out.sort_unstable();
+        out
     }
 
     /// One-syllable-at-a-time fuzzy-sound variants of `exact_combo` (capped at `MAX_COMBOS = 256`).
@@ -1034,6 +1043,68 @@ mod tests {
         let combos = idx.span_body_combos(&segs);
         assert_eq!(combos.len(), 1, "257th prefix matching `hk` must not be dropped by step-8 truncation");
         assert_eq!(idx.find_exact(&combos[0]).len(), 1);
+    }
+
+    #[test]
+    fn fuzzy_query_finds_match_beyond_256_prefixes() {
+        let ms = ShuangpinScheme::builtin_microsoft();
+        let mut lines = String::from("ㄗㄨㄥ 宗 -1.5\n");
+        for mask in 0u16..512 {
+            let mut syls = Vec::with_capacity(10);
+            for bit in 0..9 {
+                syls.push(if (mask >> (8 - bit)) & 1 == 0 { "ㄌㄨㄢ" } else { "ㄌㄩㄢ" });
+            }
+            if mask < 256 {
+                syls.push("ㄋㄧˇ");
+                lines.push_str(&format!("{} {} -2.0\n", syls.join("-"), "甲".repeat(10)));
+            } else if mask == 256 {
+                syls.push("ㄓㄨㄥ");
+                lines.push_str(&format!("{} {} -1.0\n", syls.join("-"), "標".repeat(10)));
+            }
+        }
+        let lex = Lexicon::parse(&lines).unwrap();
+        let idx = TonelessIndex::build(&lex);
+        let zhong = idx.body_id("ㄓㄨㄥ").unwrap();
+        let segs = segment_with(&ms, &"lr".repeat(9).chars().chain("zs".chars()).collect::<String>());
+        let fcombos = idx.span_fuzzy_indexed(&segs, 1 << 1);
+        assert_eq!(fcombos.len(), 1, "257th prefix matching fuzzy last syllable must not be dropped");
+        assert_eq!(fcombos[0].last().copied(), Some(zhong));
+    }
+
+    #[test]
+    fn trailing_queries_find_match_beyond_256_prefixes() {
+        let ms = ShuangpinScheme::builtin_microsoft();
+        let mut lines = String::new();
+        for mask in 0u16..512 {
+            let mut syls = Vec::with_capacity(11);
+            for bit in 0..9 {
+                syls.push(if (mask >> (8 - bit)) & 1 == 0 { "ㄌㄨㄢ" } else { "ㄌㄩㄢ" });
+            }
+            if mask < 256 {
+                syls.push("ㄋㄧˇ");
+                lines.push_str(&format!("{} {} -2.0\n", syls.join("-"), "甲".repeat(10)));
+                syls.push("ㄚ");
+                lines.push_str(&format!("{} {} -2.5\n", syls.join("-"), "乙".repeat(11)));
+            } else if mask == 256 {
+                syls.push("ㄏㄠˇ");
+                lines.push_str(&format!("{} {} -1.0\n", syls.join("-"), "標".repeat(10)));
+                syls.push("ㄚ");
+                lines.push_str(&format!("{} {} -1.5\n", syls.join("-"), "長".repeat(11)));
+            }
+        }
+        let lex = Lexicon::parse(&lines).unwrap();
+        let idx = TonelessIndex::build(&lex);
+        let fkb = FirstKeyBodies::build(&idx, &ms);
+        let hao = idx.body_id("ㄏㄠ").unwrap();
+        let segs = segment_with(&ms, &"lr".repeat(9));
+
+        let exact = idx.span_trailing_exact_combos(&segs, 'h', &fkb);
+        assert_eq!(exact.len(), 1, "257th prefix matching trailing exact `h` must be found");
+        assert_eq!(exact[0].last().copied(), Some(hao));
+
+        let pref = idx.span_trailing_prefix_combos(&segs, 'h', &fkb);
+        assert_eq!(pref.len(), 1, "257th prefix matching trailing prefix `h` must be found");
+        assert_eq!(pref[0].last().copied(), Some(hao));
     }
 
     #[test]

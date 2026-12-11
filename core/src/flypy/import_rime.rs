@@ -420,6 +420,18 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
                 }
             }
 
+            if lead_spaces == 0 && key == "speller" {
+                let val_no_comment = strip_unquoted_yaml_comment(val);
+                if !val_no_comment.is_empty() || seen_speller {
+                    return Err(SchemeError::Invalid);
+                }
+                check_yaml_value_line(val)?;
+                seen_speller = true;
+                in_speller = true;
+                key_stack.push((lead_spaces, key));
+                continue;
+            }
+
             let is_direct_speller_child =
                 in_speller && key_stack.len() == 1 && key_stack[0].0 == 0 && key_stack[0].1 == "speller";
 
@@ -435,17 +447,6 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
             }
 
             check_yaml_value_line(val)?;
-
-            if lead_spaces == 0 && key == "speller" {
-                let val_no_comment = strip_unquoted_yaml_comment(val);
-                if !val_no_comment.is_empty() || seen_speller {
-                    return Err(SchemeError::Invalid);
-                }
-                seen_speller = true;
-                in_speller = true;
-                key_stack.push((lead_spaces, key));
-                continue;
-            }
 
             if in_speller {
                 if matches!(key.as_str(), "__include" | "__patch" | "import_preset") {
@@ -577,6 +578,19 @@ fn compile_rime_rule(raw: &str, scratch: &mut PikeVmScratch, steps: &mut usize) 
 struct EvalOutcome {
     pairs: Vec<(char, char)>,
     erased: bool,
+    erased_pairs: Vec<(char, char)>,
+}
+
+fn parse_two_key_form(f: &str) -> Option<(char, char)> {
+    let bytes = f.as_bytes();
+    if bytes.len() == 2 {
+        let k1 = bytes[0] as char;
+        let k2 = bytes[1] as char;
+        if k1.is_ascii_lowercase() && (k2.is_ascii_lowercase() || k2 == ';') {
+            return Some((k1, k2));
+        }
+    }
+    None
 }
 
 fn eval_rime_syllable(
@@ -586,13 +600,20 @@ fn eval_rime_syllable(
     steps: &mut usize,
 ) -> Result<EvalOutcome, SchemeError> {
     let mut forms: Vec<String> = vec![seed.to_string()];
+    let mut erased_pairs: Vec<(char, char)> = Vec::new();
 
     for rule in rules {
         match rule {
             RimeRule::Erase(re) => {
                 let mut next = Vec::with_capacity(forms.len());
                 for f in forms {
-                    if !re.is_match(&f, scratch, steps, MAX_ALGEBRA_STEPS)? {
+                    if re.is_match(&f, scratch, steps, MAX_ALGEBRA_STEPS)? {
+                        if let Some(pair) = parse_two_key_form(&f) {
+                            if !erased_pairs.contains(&pair) {
+                                erased_pairs.push(pair);
+                            }
+                        }
+                    } else {
                         next.push(f);
                     }
                 }
@@ -668,16 +689,13 @@ fn eval_rime_syllable(
     let erased = forms.is_empty();
     let mut pairs = Vec::new();
     for f in forms {
-        let bytes = f.as_bytes();
-        if bytes.len() == 2 {
-            let k1 = bytes[0] as char;
-            let k2 = bytes[1] as char;
-            if k1.is_ascii_lowercase() && (k2.is_ascii_lowercase() || k2 == ';') && !pairs.contains(&(k1, k2)) {
-                pairs.push((k1, k2));
+        if let Some(pair) = parse_two_key_form(&f) {
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
             }
         }
     }
-    Ok(EvalOutcome { pairs, erased })
+    Ok(EvalOutcome { pairs, erased, erased_pairs })
 }
 
 pub(crate) fn parse_rime(text: &str) -> Result<ShuangpinScheme, SchemeError> {
@@ -704,7 +722,10 @@ pub(crate) fn parse_rime(text: &str) -> Result<ShuangpinScheme, SchemeError> {
                 _ => None,
             };
             if let Some(a) = alt {
-                out = eval_rime_syllable(a, &compiled, &mut scratch, &mut steps)?;
+                let mut alt_out = eval_rime_syllable(a, &compiled, &mut scratch, &mut steps)?;
+                alt_out.pairs.retain(|p| !out.erased_pairs.contains(p));
+                out.pairs = alt_out.pairs;
+                out.erased = alt_out.erased;
             }
         }
         if syl.pinyin == "luan" {
@@ -713,10 +734,14 @@ pub(crate) fn parse_rime(text: &str) -> Result<ShuangpinScheme, SchemeError> {
         per_syl.push((syl, out));
     }
 
-    // If a Rime schema only matched `luan` (not `lvan`, and did not `erase` `lvan`), let `ㄌㄩㄢ` inherit `luan`'s pair(s).
+    // If a Rime schema only matched `luan` (not `lvan`, and did not `erase` `lvan`), let `ㄌㄩㄢ` inherit `luan`'s non-erased pair(s).
     for (syl, out) in &mut per_syl {
         if syl.pinyin == "lvan" && out.pairs.is_empty() && !out.erased && !luan_pairs.is_empty() {
-            out.pairs = luan_pairs.clone();
+            out.pairs = luan_pairs
+                .iter()
+                .copied()
+                .filter(|p| !out.erased_pairs.contains(p))
+                .collect();
         }
     }
 
@@ -744,4 +769,85 @@ pub(crate) fn parse_rime(text: &str) -> Result<ShuangpinScheme, SchemeError> {
     }
 
     ShuangpinScheme::finalize(pairs, initials, zero_starts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rime_rejects_speller_block_scalar_before_or_after_valid_speller_while_allowing_description() {
+        let speller_block_before = "\
+speller: |
+  algebra:
+    - xform/^zh/v/
+speller:
+  algebra:
+    - xform/^zh/v/
+    - xform/^([bpmfdtnlgkhjqxrzcsywv])ao$/$1k/
+";
+        assert!(parse_rime(speller_block_before).is_err(), "`speller: |` before valid `speller:` must be rejected");
+
+        let speller_block_after = "\
+speller:
+  algebra:
+    - xform/^zh/v/
+    - xform/^([bpmfdtnlgkhjqxrzcsywv])ao$/$1k/
+speller: |
+  ignored
+";
+        assert!(parse_rime(speller_block_after).is_err(), "`speller: |` after valid `speller:` must be rejected");
+
+        let with_description_blocks = "\
+description: |
+  speller:
+    algebra:
+      - bad
+speller:
+  algebra:
+    - xform/^zh/v/
+    - xform/^([bpmfdtnlgkhjqxrzcsywv])ao$/$1k/
+notes: >
+  trailing block scalar
+";
+        let scheme = parse_rime(with_description_blocks).expect("unrelated block scalars remain allowed");
+        assert_eq!(scheme.parse_syllable('v', 'k'), Some(["ㄓㄠ"].as_slice()));
+    }
+
+    #[test]
+    fn rime_luan_to_lvan_fallback_preserves_erased_derived_pairs() {
+        let without_erase = "\
+speller:
+  algebra:
+    - xform/^luan$/lw/
+";
+        let s_fallback = parse_rime(without_erase).unwrap();
+        assert_eq!(s_fallback.parse_syllable('l', 'w'), Some(["ㄌㄨㄢ", "ㄌㄩㄢ"].as_slice()));
+
+        let with_erase = "\
+speller:
+  algebra:
+    - derive/^lvan$/lw/
+    - erase/^lw$/
+    - xform/^luan$/lw/
+";
+        let s_erased = parse_rime(with_erase).unwrap();
+        assert_eq!(
+            s_erased.parse_syllable('l', 'w'),
+            Some(["ㄌㄨㄢ"].as_slice()),
+            "erased `lw` must stay excluded from `ㄌㄩㄢ` despite `luan` fallback"
+        );
+
+        let partial_erase = "\
+speller:
+  algebra:
+    - derive/^lvan$/lw/
+    - erase/^lw$/
+    - derive/^luan$/lx/
+    - xform/^luan$/lw/
+";
+        let s_partial = parse_rime(partial_erase).unwrap();
+        assert_eq!(s_partial.parse_syllable('l', 'w'), Some(["ㄌㄨㄢ"].as_slice()));
+        assert_eq!(s_partial.parse_syllable('l', 'x'), Some(["ㄌㄨㄢ", "ㄌㄩㄢ"].as_slice()));
+    }
 }

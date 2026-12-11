@@ -1929,14 +1929,15 @@ speller:
 ";
     assert!(ShuangpinScheme::from_bytes(bomb2.as_bytes()).is_err());
 
-    // 2. Adversarial ReDoS patterns (`a?`×31 + `b` and `(a|a)*b`) execute in < 5 ms under PikeVM.
+    // 2. Adversarial ReDoS patterns (`a?`×30 + `q$` and `(a|a)*q$`) succeed cleanly with valid pairs in < 50 ms under PikeVM.
     let redos_yaml = format!(
-        "speller:\n  algebra:\n    - xform/{}b/z/\n    - xform/(a|a)*b/z/\n    - xform/^zh/v/\n",
-        "a?".repeat(31)
+        "speller:\n  algebra:\n    - xform/{}q$/z/\n    - xform/(a|a)*q$/z/\n    - xform/^zh/v/\n    - xform/^([bpmfdtnlgkhjqxrzcsywv])ao$/$1k/\n",
+        "a?".repeat(30)
     );
     let t0 = std::time::Instant::now();
-    let _ = ShuangpinScheme::from_bytes(redos_yaml.as_bytes());
+    let redos_scheme = ShuangpinScheme::from_bytes(redos_yaml.as_bytes()).expect("non-conflicting ReDoS test rules must import cleanly");
     let dt = t0.elapsed();
+    assert_eq!(redos_scheme.parse_syllable('v', 'k'), Some(["ㄓㄠ"].as_slice()));
     // Single-string PikeVM ReDoS < 5 ms is enforced in core/src/flypy/mod.rs; full 413-syllable YAML parse stays < 50 ms (release).
     let redos_limit_ms: u128 = if cfg!(debug_assertions) { 500 } else { 50 };
     assert!(dt.as_millis() < redos_limit_ms, "PikeVM ReDoS full-table YAML took {dt:?}, must be < {redos_limit_ms} ms");
@@ -2346,7 +2347,58 @@ fn toneless_beam_tie_order_and_colloq_completion_len() {
 
     let nihk = segment_with(&ms, "nihk");
     let beam_on = core::decode_beam_toneless(&colloq_lex, &nihk, core::BEAM_S1, true, 0).unwrap();
-    assert_eq!(beam_on[0].1.iter().map(|w| w.0.as_str()).collect::<String>(), "你好");
+    assert_eq!(beam_on[0].1.len(), 1, "colloq = true must decode as one 2-syllable entry");
+    assert_eq!(beam_on[0].1[0].0, "你好");
+    assert_eq!(beam_on[0].1[0].1, 2);
+    assert_eq!(beam_on[0].1[0].2, vec!["ㄋㄧˇ".to_string(), "ㄏㄠ˙".to_string()]);
     let beam_off = core::decode_beam_toneless(&colloq_lex, &nihk, core::BEAM_S1, false, 0).unwrap();
     assert_eq!(beam_off[0].1.len(), 2);
+}
+
+#[test]
+fn raw_first_key_with_custom_pairs_enters_completion_without_initial_or_zero_start() {
+    use core::flypy::{segment_with, FlySeg, ShuangpinScheme};
+
+    let custom_json = r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ"],"qa":["ㄅㄚ"]}}"#;
+    let scheme = ShuangpinScheme::from_bytes(custom_json.as_bytes()).unwrap();
+    assert!(scheme.initial_bopo('q').is_none(), "q must not be forced into initials");
+    assert!(!scheme.is_zero_start('q'), "q must not be forced into zero_starts");
+    assert!(matches!(segment_with(&scheme, "q").as_slice(), [FlySeg::Raw { first: 'q', second: None }]));
+
+    let lex = Arc::new(Lexicon::parse("ㄋㄧˇ 你 -1.0\nㄅㄚ 八 -1.0\nㄋㄧˇ-ㄅㄚ 你八 -1.5\n").unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+    e.set_shuangpin_custom(custom_json.as_bytes()).unwrap();
+
+    // Single `Raw { first: 'q', second: None }` enters single-key completion.
+    let o_q = typ(&mut e, "q");
+    assert_eq!(o_q.preedit, "q");
+    assert!(o_q.candidates.iter().any(|c| c == "八"), "single-key q must surface ㄅㄚ candidate: {:?}", o_q.candidates);
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    // Invalid 2-key pair `qx` (`Raw { second: Some('x') }`) and unmapped `z` stay on the raw input path.
+    let o_qx = typ(&mut e, "qx");
+    assert_eq!(o_qx.preedit, "qx");
+    assert!(o_qx.candidates.is_empty(), "invalid 2-key pair qx must stay raw: {:?}", o_qx.candidates);
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    let o_z = typ(&mut e, "z");
+    assert_eq!(o_z.preedit, "z");
+    assert!(o_z.candidates.is_empty(), "unmapped key z must stay raw: {:?}", o_z.candidates);
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    // Trailing `Raw { first: 'q', second: None }` after decoded prefix enters trailing-key completion.
+    let o_niq = typ(&mut e, "niq");
+    assert_eq!(o_niq.preedit, "你q");
+    assert!(o_niq.candidates.iter().any(|c| c == "你八"), "trailing q after ni must surface 你八: {:?}", o_niq.candidates);
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    // Trailing unmapped `z` and invalid 2-key `qx` after decoded prefix do not enter completion.
+    let o_niz = typ(&mut e, "niz");
+    assert_eq!(o_niz.preedit, "你z");
+    assert!(!o_niz.candidates.iter().any(|c| c == "你八"));
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    let o_niqx = typ(&mut e, "niqx");
+    assert_eq!(o_niqx.preedit, "你qx");
+    assert!(!o_niqx.candidates.iter().any(|c| c == "你八"));
 }

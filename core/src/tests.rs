@@ -1235,3 +1235,24 @@ fn loads_in_any_order_repeated_or_retried_give_the_same_engine() {
     retried.load_lm(&bigram).unwrap();
     assert!(typed(&mut retried, &rows) == want, "after failed loads");
 }
+
+#[test]
+fn decode_beam_toneless_tie_breaks_use_winning_source_order_and_treat_neg_zero_equal() {
+    let ms = flypy::ShuangpinScheme::builtin_microsoft();
+    let ni = flypy::segment_with(&ms, "ni");
+
+    // Item 6: `甲` gets a better score at `ㄋㄧˇ` after `乙`, so its tie-break index updates to the winning source.
+    let updated_order_lex = Lexicon::parse("ㄋㄧˊ 甲 -3\nㄋㄧˇ 乙 -1\nㄋㄧˇ 甲 -1\n").unwrap();
+    let paths = decode_beam_toneless(&updated_order_lex, &ni, 1, false, 0).unwrap();
+    assert_eq!(paths[0].1[0].0, "乙");
+
+    // Equal score does NOT overwrite the earlier index.
+    let equal_order_lex = Lexicon::parse("ㄋㄧˊ 甲 -1\nㄋㄧˇ 乙 -1\nㄋㄧˇ 甲 -1\n").unwrap();
+    let eq_paths = decode_beam_toneless(&equal_order_lex, &ni, 1, false, 0).unwrap();
+    assert_eq!(eq_paths[0].1[0].0, "甲");
+
+    // Item 7: `-0.0` and `0.0` are treated as equal before tie-breaking by order index.
+    let zero_lex = Lexicon::parse("ㄋㄧˇ 甲 -0.0\nㄋㄧˇ 乙 0.0\n").unwrap();
+    let z_paths = decode_beam_toneless(&zero_lex, &ni, 1, false, 0).unwrap();
+    assert_eq!(z_paths[0].1[0].0, "甲");
+}

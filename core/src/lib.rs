@@ -2321,6 +2321,13 @@ pub fn decode_beam_toneless(
             }
             let mut exact_best: HashMap<&str, (f64, flypy::TonelessSourceId, usize)> = HashMap::new();
             let mut exact_seq = 0usize;
+            let norm_zero = |sc: f64| if sc == 0.0 { 0.0 } else { sc };
+            let cmp_cand = |a: &(&str, f64, flypy::TonelessSourceId, bool, usize),
+                            b: &(&str, f64, flypy::TonelessSourceId, bool, usize)| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or_else(|| b.1.total_cmp(&a.1))
+                    .then_with(|| a.4.cmp(&b.4))
+            };
 
             for combo in &combos {
                 for &sid in tl.find_exact(combo) {
@@ -2330,12 +2337,14 @@ pub fn decode_beam_toneless(
                     let range = lex.source_range(sid);
                     for p in range.take(PER_KEY) {
                         let word = lex.word(p);
-                        let sc = lex.ent(p).score;
+                        let sc = norm_zero(lex.ent(p).score);
                         match exact_best.get_mut(word) {
                             Some(entry) => {
                                 if sc > entry.0 {
                                     entry.0 = sc;
                                     entry.1 = sid;
+                                    entry.2 = exact_seq;
+                                    exact_seq += 1;
                                 }
                             }
                             None => {
@@ -2350,7 +2359,7 @@ pub fn decode_beam_toneless(
                 .into_iter()
                 .map(|(word, (sc, sid, seq))| (word, sc, sid, false, seq))
                 .collect();
-            exact_list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.4.cmp(&b.4)));
+            exact_list.sort_by(cmp_cand);
             exact_list.truncate(PER_KEY * 2);
             let exact_words: HashSet<&str> = exact_list.iter().map(|&(w, ..)| w).collect();
 
@@ -2369,12 +2378,14 @@ pub fn decode_beam_toneless(
                             if exact_words.contains(word) {
                                 continue;
                             }
-                            let sc = lex.ent(p).score - fuzzy::DELTA_SOUND;
+                            let sc = norm_zero(lex.ent(p).score - fuzzy::DELTA_SOUND);
                             match f_best.get_mut(word) {
                                 Some(entry) => {
                                     if sc > entry.0 {
                                         entry.0 = sc;
                                         entry.1 = sid;
+                                        entry.2 = f_seq;
+                                        f_seq += 1;
                                     }
                                 }
                                 None => {
@@ -2386,7 +2397,7 @@ pub fn decode_beam_toneless(
                     }
                 }
                 fuzzy_list = f_best.into_iter().map(|(word, (sc, sid, seq))| (word, sc, sid, true, seq)).collect();
-                fuzzy_list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.4.cmp(&b.4)));
+                fuzzy_list.sort_by(cmp_cand);
                 fuzzy_list.truncate(PER_KEY);
             }
 

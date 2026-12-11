@@ -992,7 +992,7 @@ static int run_shuangpin_scheme(const char *dir) {
   CHECK(1421, shanjie_engine_set_shuangpin_custom(e, (const uint8_t *)custom_json, custom_len, &o) == 0 && o != 0 && str_eq(o->preedit, ""));
   shanjie_output_free(o);
   o = type_last(e, "b;");
-  CHECK(1422, o != 0 && o->handled == 1 && o->candidate_count >= 1 && !str_eq(o->preedit, "b;"));
+  CHECK(1422, o != 0 && o->handled == 1 && o->candidate_count >= 1 && has_cand(o, "\xe4\xb8\xa6") && !str_eq(o->preedit, "b;"));
   shanjie_output_free(o);
 
   shanjie_engine_free(e);
