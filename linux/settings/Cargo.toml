@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
-# docs/spec/linux.md §8 (LINUX-C7 §2.1): the Linux settings program. Not a member of the repository's cargo workspace (it is in
+# docs/spec/linux.md §10 (LINUX-C7 §2.1): the Linux settings program. Not a member of the repository's cargo workspace (it is in
 # the root Cargo.toml's `exclude`, with its own Cargo.lock): the Mac has no GTK and `make test-rust` builds the whole
 # workspace. Built and tested only on Linux CI (ubuntu-24.04; the ubuntu:22.04 and debian:12 containers only build it).
 #

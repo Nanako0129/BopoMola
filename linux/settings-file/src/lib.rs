@@ -85,7 +85,7 @@ pub fn parse(text: &str) -> Settings {
 /// up to the mask is valid.
 const RANGES: &[(&str, u32)] = &[
     (ws::VAL_KEY_SCHEME, 2),
-    (ws::VAL_LAYOUT, 2),
+    (ws::VAL_LAYOUT, 3),
     (ws::VAL_PUNCT_LAYOUT, 2),
     (ws::VAL_HALF_PUNCT, 1),
     (ws::VAL_HALF_PUNCT_MASK, ws::HALF_PUNCT_ALL_MASK),
@@ -264,8 +264,8 @@ mod tests {
         // 0 to 2 are taken as written (the shared Windows clamp would turn 2 into the Windows default).
         let s = parse("KeyScheme=2\nPunctLayout=1\nShiftToggle=0\n");
         assert_eq!((s.key_scheme, s.punct_layout, s.shift_toggle), (2, 1, false));
-        let s = parse("KeyScheme=0\nPunctLayout=2\n");
-        assert_eq!((s.key_scheme, s.punct_layout), (0, 2));
+        let s = parse("KeyScheme=0\nPunctLayout=2\nLayout=3\n");
+        assert_eq!((s.key_scheme, s.punct_layout, s.layout), (0, 2, 3));
         // The file's own value: the engine's overrides are the engine's.
         assert!(parse("Prediction=1\n").prediction);
         assert!(!parse("Prediction=0\n").prediction);
@@ -293,7 +293,7 @@ mod tests {
         assert!(valid("KeyScheme", 0) && valid("KeyScheme", 1) && valid("KeyScheme", 2) && !valid("KeyScheme", 3));
         assert!(valid("PunctLayout", 0) && valid("PunctLayout", 1) && valid("PunctLayout", 2) && !valid("PunctLayout", 3));
         assert!(valid("ShiftToggle", 0) && valid("ShiftToggle", 1) && !valid("ShiftToggle", 2));
-        assert!(valid("Layout", 2) && !valid("Layout", 3));
+        assert!(valid("Layout", 3) && !valid("Layout", 4));
         assert!(valid("FuzzyFlags", 63) && !valid("FuzzyFlags", 64));
         assert!(valid("HalfPunctMask", ws::HALF_PUNCT_ALL_MASK) && !valid("HalfPunctMask", ws::HALF_PUNCT_ALL_MASK + 1));
         for bad in ["", "keyscheme", "Bogus", "KeyScheme\n", "Key\nScheme", "KeyScheme=1", "UpdateAutoCheck"] {

@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
-# docs/spec/linux.md §4.1, §8 (LINUX-C2S §2.3, LINUX-C7 §2.3): the one Rust implementation of reading, changing and writing
+# docs/spec/linux.md §4.1, §10 (LINUX-C2S §2.3, LINUX-C7 §2.3): the one Rust implementation of reading, changing and writing
 # `settings.conf` and of its path, shared by the engine and the settings program. No GTK. The file parts are Unix-only
 # (`cfg(unix)`, as linux/engine), so the crate builds and tests on macOS too (`make test-rust`).
 

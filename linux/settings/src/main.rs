@@ -206,7 +206,7 @@ fn build(app: &adw::Application) {
     let p = page(&win, "一般", "preferences-system-symbolic");
     let g = group(&p, "鍵盤");
     cx.combo(&g, "按鍵習慣", &["Mac", "微軟注音", "新酷音"], ws::VAL_KEY_SCHEME, |s| s.key_scheme);
-    cx.combo(&g, "鍵盤排列", &["標準", "倚天", "小鶴雙拼"], ws::VAL_LAYOUT, |s| s.layout);
+    cx.combo(&g, "鍵盤排列", &["標準", "倚天", "小鶴雙拼", "漢語拼音"], ws::VAL_LAYOUT, |s| s.layout);
     cx.combo(&g, "標點排列", &["macOS 注音", "小麥注音", "新酷音"], ws::VAL_PUNCT_LAYOUT, |s| s.punct_layout);
     let r = cx.switch(&g, "部分符號使用半形", ws::VAL_HALF_PUNCT, |s| s.half_punct);
     info(&r, "開啟後，下方勾選的符號鍵一律直接送出半形（中英混打關著也有效）；原本的全形仍可按 ↓ 選取。");
@@ -220,7 +220,10 @@ fn build(app: &adw::Application) {
     b.set_valign(gtk::Align::Center);
     reset.add_suffix(&b);
     let me = cx.clone();
-    b.connect_clicked(move |_| me.save(ws::VAL_HALF_PUNCT_MASK, ws::HALF_PUNCT_DEFAULT_MASK));
+    b.connect_clicked(move |_| {
+        me.save(ws::VAL_HALF_PUNCT_MASK, ws::HALF_PUNCT_DEFAULT_MASK);
+        me.reload();
+    });
     exp.add_row(&reset);
     g.add(&exp);
     let g = group(&p, "聊天／書面");
@@ -329,7 +332,7 @@ mod tests {
     #[test]
     fn every_choice_is_a_valid_value() {
         // The item index is the stored value: the last item is the largest value the writer takes.
-        for (name, n) in [(ws::VAL_KEY_SCHEME, 3), (ws::VAL_LAYOUT, 3), (ws::VAL_PUNCT_LAYOUT, 3), (ws::VAL_PROFILE_MODE, 3), (ws::VAL_SHIFT_SIDE, 3), (ws::VAL_RERANK_LEVEL, 3), (ws::VAL_CANDIDATE_VERTICAL, 2)] {
+        for (name, n) in [(ws::VAL_KEY_SCHEME, 3), (ws::VAL_LAYOUT, 4), (ws::VAL_PUNCT_LAYOUT, 3), (ws::VAL_PROFILE_MODE, 3), (ws::VAL_SHIFT_SIDE, 3), (ws::VAL_RERANK_LEVEL, 3), (ws::VAL_CANDIDATE_VERTICAL, 2)] {
             assert!(sf::valid(name, n - 1) && !sf::valid(name, n), "{name}");
         }
         for (bit, _) in ws::HALF_PUNCT_ITEMS {
