@@ -1,0 +1,301 @@
+name: Linux packages
+
+# LINUX-C9a (docs/spec/linux.md §9): bopomola-engine and bopomola-data as .deb and .rpm, built in each distribution's official container
+# (packaging/linux/distros.json: images pinned by multi-arch index digest, tag in the reference) on x86_64 and aarch64 runners, then
+# installed and tested in a clean container of the same distribution. Build only: the packages and SHA256SUMS are CI artifacts (14 days)
+# and are published nowhere; SHA256SUMS is a list, not an integrity guarantee (signing and attestation are LINUX-C9b, which publishes only
+# what a v* tag built, never a pull request's).
+#
+# Two phases per build (§2.2 item 2): phase 1 (network) installs the build dependencies, rustup-init (hash in packaging/linux/rustup-init.sha256)
+# with the toolchain ci.yml pins, and vendors the crates; the container is committed to a local image and phase 2 (dpkg-buildpackage or
+# rpmbuild, the checks and the lint) runs from it with --network=none. A probe proves both (packaging/linux/build.sh probe).
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    # Not a required check, so the filter is plain `paths` (a required check would take ci.yml's `changes` job instead).
+    paths:
+      - 'linux/**'
+      - 'packaging/linux/**'
+      - 'core/**'
+      - 'windows/proto/**'
+      - 'windows/host/**'
+      - 'windows/tip/src/**'   # the engine compiles windows/host and windows/tip files by #[path] (linux/engine/src/main.rs)
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'cli/**'               # shanjie-eval builds lexicon-core.sjlx and predidx-core.sjpi of the data tree
+      - 'data/**'
+      - 'LICENSE'
+      - 'LICENSES/**'
+      - 'scripts/bundled-data.txt'
+      - 'scripts/cc-by-sa-4.0-attribution.txt.in'
+      - 'scripts/attribution.sh'
+      - 'scripts/fetch-models.sh'
+      - 'scripts/build-app.sh'
+      - '.github/workflows/ci.yml'   # the Rust toolchain version is its `toolchain:` constant
+      - '.github/workflows/linux-packages.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-packages-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# No actions/cache or rust-cache anywhere: a cache a pull request writes could be read back by a tag build (§2.2 item 5).
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      cells: ${{ steps.read.outputs.cells }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: read
+        run: echo "cells=$(jq -c . packaging/linux/distros.json)" >> "$GITHUB_OUTPUT"
+
+  # The data tree is built once (x86_64, Debian 12): different images could build different .sjlx/.sjpi bytes. The same job builds the data
+  # .deb; the data .rpm is built from the same tree below.
+  data:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0   # the data-version rule compares with the merge base
+          persist-credentials: false
+
+      - name: Self-test of the data-version rule
+        run: bash packaging/linux/data-tree.sh self-test
+
+      - name: Build environment
+        run: |
+          {
+            bash packaging/linux/build.sh host-env
+            echo "W=$RUNNER_TEMP/w"
+            echo "IMAGE=$(jq -r '.[] | select(.distro == "debian-12") | .image' packaging/linux/distros.json)"
+          } >> "$GITHUB_ENV"
+
+      # The only step with a token; it runs on the runner and the token never enters a container.
+      - name: Fetch the models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-models.sh
+
+      - name: Source tarball and models
+        run: |
+          bash packaging/linux/build.sh host-source "$W"
+          mkdir -p "$W/src/data/lm"
+          cp -L data/lm/* "$W/src/data/lm/"
+
+      - name: Phase 1 (network)
+        run: |
+          docker run --name phase1 -v "$W:/w" -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 "$IMAGE" bash /w/src/packaging/linux/build.sh phase1 deb
+          docker commit phase1 bopomola-build
+          docker rm phase1
+
+      - name: Cargo.lock unchanged, crates.io sources with checksums
+        run: bash packaging/linux/build.sh host-lock "$W"
+
+      - name: Phase 2 (no network) - data tree and data .deb
+        run: |
+          mkdir -p "$W/out"
+          docker run --rm --network=none -v "$W:/w" -e VERSION -e SOURCE_DATE_EPOCH bopomola-build \
+            bash -c 'B=/w/src/packaging/linux/build.sh; bash $B data-tree && bash $B data-deb /w/out'
+
+      - name: Data tree equals data-tree.sha256; data-version changes with it
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$PR_BASE" ]; then base="$(git merge-base "$PR_BASE" HEAD)"; else base="$(git merge-base origin/main HEAD)"; fi
+          bash packaging/linux/data-tree.sh check "$W/stage/data" . "$base"
+
+      - name: Check, white-list self-test and lint (no network)
+        run: |
+          bash packaging/linux/build.sh expected deb bopomola-data > "$W/expected-bopomola-data.txt"
+          docker run --rm --network=none -v "$W:/w" bopomola-build bash -c \
+            'B=/w/src/packaging/linux/build.sh; P=$(ls /w/out/bopomola-data_*.deb); bash $B check deb $P /w/expected-bopomola-data.txt && bash $B self-test deb $P /w/expected-bopomola-data.txt && bash $B lint deb $P'
+
+      - name: SHA256SUMS and the data stage
+        run: |
+          (cd "$W/out" && sha256sum -- *.deb > SHA256SUMS && cat SHA256SUMS)
+          tar -C "$W" -cf "$W/data-stage.tar" stage
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: data-deb
+          path: ${{ env.W }}/out/
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: data-stage
+          path: ${{ env.W }}/data-stage.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  # The noarch data .rpm from the same tree (x86_64, Fedora 45), with the data-only spec; every Fedora install cell installs this one.
+  data-rpm:
+    needs: data
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build environment
+        run: |
+          {
+            bash packaging/linux/build.sh host-env
+            echo "W=$RUNNER_TEMP/w"
+            echo "IMAGE=$(jq -r '.[] | select(.distro == "fedora-45") | .image' packaging/linux/distros.json)"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: data-stage
+          path: ${{ runner.temp }}/stage-artifact
+
+      - name: Source tarball and the data stage
+        run: |
+          bash packaging/linux/build.sh host-source "$W"
+          tar -C "$W" -xf "$RUNNER_TEMP/stage-artifact/data-stage.tar"
+          bash packaging/linux/data-tree.sh check "$W/stage/data" .
+
+      - name: Phase 1 (network)
+        run: |
+          docker run --name phase1 -v "$W:/w" "$IMAGE" bash /w/src/packaging/linux/build.sh phase1 data-rpm
+          docker commit phase1 bopomola-build
+          docker rm phase1
+
+      - name: Phase 2 (no network) - data .rpm, check, white-list self-test and lint
+        run: |
+          mkdir -p "$W/out"
+          bash packaging/linux/build.sh expected rpm bopomola-data > "$W/expected-bopomola-data.txt"
+          docker run --rm --network=none -v "$W:/w" -e SOURCE_DATE_EPOCH bopomola-build bash -c \
+            'B=/w/src/packaging/linux/build.sh; bash $B data-rpm /w/out && P=$(ls /w/out/bopomola-data-*.rpm) && bash $B check rpm $P /w/expected-bopomola-data.txt && bash $B self-test rpm $P /w/expected-bopomola-data.txt && bash $B lint rpm $P'
+
+      - name: SHA256SUMS
+        run: cd "$W/out" && sha256sum -- *.rpm > SHA256SUMS && cat SHA256SUMS
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: data-rpm
+          path: ${{ env.W }}/out/
+          retention-days: 14
+          if-no-files-found: error
+
+  engine:
+    needs: matrix
+    strategy:
+      fail-fast: false
+      matrix:
+        cell: ${{ fromJSON(needs.matrix.outputs.cells) }}
+        arch: [x86_64, aarch64]
+    name: engine (${{ matrix.cell.distro }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 75
+    env:
+      IMAGE: ${{ matrix.cell.image }}
+      FMT: ${{ matrix.cell.fmt }}
+      # One .deb cell and one .rpm cell build twice, from another path and with umask 077, and compare the bytes (§2.2 item 8).
+      REPRO: ${{ matrix.cell.repro && matrix.arch == 'x86_64' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build environment
+        run: |
+          bash packaging/linux/build.sh host-env >> "$GITHUB_ENV"
+          echo "W=$RUNNER_TEMP/w" >> "$GITHUB_ENV"
+
+      - name: Source tarball
+        run: bash packaging/linux/build.sh host-source "$W"
+
+      - name: Phase 1 (network)
+        run: |
+          docker run --name phase1 -v "$W:/w" -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 "$IMAGE" bash /w/src/packaging/linux/build.sh phase1 "$FMT"
+          docker commit phase1 bopomola-build
+          docker rm phase1
+
+      - name: Cargo.lock unchanged, crates.io sources with checksums
+        run: bash packaging/linux/build.sh host-lock "$W"
+
+      - name: Phase 2 (no network) - engine package, check, white-list self-test and lint
+        run: |
+          mkdir -p "$W/out"
+          bash packaging/linux/build.sh expected "$FMT" bopomola-engine > "$W/expected-bopomola-engine.txt"
+          docker run --rm --network=none -v "$W:/w" -e VERSION -e SOURCE_DATE_EPOCH -e FMT bopomola-build bash -c \
+            'B=/w/src/packaging/linux/build.sh; bash $B engine $FMT /build /w/out && P=$(ls /w/out/bopomola-engine*.$FMT) && bash $B check $FMT $P /w/expected-bopomola-engine.txt && bash $B self-test $FMT $P /w/expected-bopomola-engine.txt && bash $B lint $FMT $P'
+
+      - name: Second build from another path and umask; byte comparison
+        if: env.REPRO == 'true'
+        run: |
+          mkdir -p "$W/out-second"
+          docker run --rm --network=none -v "$W:/w" -e VERSION -e SOURCE_DATE_EPOCH -e FMT bopomola-build bash -c \
+            'umask 077 && bash /w/src/packaging/linux/build.sh engine $FMT /var/tmp/second-build-root /w/out-second'
+          a="$(ls "$W"/out/bopomola-engine*."$FMT")"; b="$(ls "$W"/out-second/bopomola-engine*."$FMT")"
+          sha256sum "$a" "$b"
+          cmp "$a" "$b"
+
+      - name: SHA256SUMS
+        run: cd "$W/out" && sha256sum -- *."$FMT" > SHA256SUMS && cat SHA256SUMS
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: engine-${{ matrix.cell.distro }}-${{ matrix.arch }}
+          path: ${{ env.W }}/out/
+          retention-days: 14
+          if-no-files-found: error
+
+  # §2.4: a clean container of the same distribution, no checkout inside (no data/): /t holds the two packages, the test scripts and the
+  # expected lists only.
+  install:
+    needs: [matrix, data, data-rpm, engine]
+    strategy:
+      fail-fast: false
+      matrix:
+        cell: ${{ fromJSON(needs.matrix.outputs.cells) }}
+        arch: [x86_64, aarch64]
+    name: install (${{ matrix.cell.distro }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    env:
+      IMAGE: ${{ matrix.cell.image }}
+      FMT: ${{ matrix.cell.fmt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build environment
+        run: |
+          bash packaging/linux/build.sh host-env >> "$GITHUB_ENV"
+          echo "T=$RUNNER_TEMP/t" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: engine-${{ matrix.cell.distro }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/engine
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: data-${{ matrix.cell.fmt }}
+          path: ${{ runner.temp }}/data
+
+      - name: Test folder
+        run: |
+          mkdir -p "$T"
+          cp "$RUNNER_TEMP"/engine/*."$FMT" "$RUNNER_TEMP"/data/*."$FMT" "$T/"
+          cp packaging/linux/install-test.sh linux/engine/e2e/e2e-installed.sh linux/engine/e2e/ibus_e2e.py "$T/"
+          bash packaging/linux/build.sh expected "$FMT" bopomola-engine > "$T/expected-bopomola-engine.txt"
+          bash packaging/linux/build.sh expected "$FMT" bopomola-data > "$T/expected-bopomola-data.txt"
+          ls -l "$T"
+
+      - name: Install test
+        run: docker run --rm -v "$T:/t:ro" "$IMAGE" bash /t/install-test.sh "$FMT" "$VERSION"

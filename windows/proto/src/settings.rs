@@ -198,7 +198,7 @@ impl Default for Settings {
             english_reversal_guard: true,
             english_key_order: true,
             english_overwrite: false,
-            shift_toggle: false,
+            shift_toggle: true,
             shift_side: 0,
             cjk_spacing: false,
             demote_sensitive: true,
@@ -412,7 +412,7 @@ mod tests {
         assert!(s.english_reversal_guard);
         assert!(s.english_key_order);
         assert!(!s.english_overwrite);
-        assert!(!s.shift_toggle);
+        assert!(s.shift_toggle);
         assert_eq!(s.shift_side, 0);
         assert!(!s.cjk_spacing);
         assert!(s.demote_sensitive);
@@ -549,6 +549,39 @@ mod tests {
     #[test]
     fn shift_toggle_and_side_parse_clamp_project_and_affect_client_config() {
         let def = Settings::default();
+        assert!(def.shift_toggle);
+        assert_eq!(def.shift_side, 0);
+
+        // Absent HKCU ShiftToggle -> default true; out-of-range (>= 2) clamps back to default true.
+        let s_none = Settings::from_lookup(|_| None, std::iter::empty());
+        assert!(s_none.shift_toggle);
+        assert_eq!(s_none.shift_side, 0);
+        assert!(!s_none.affects_client_config(&def));
+
+        let mut m_oob_toggle = HashMap::new();
+        m_oob_toggle.insert(VAL_SHIFT_TOGGLE, 2u32);
+        let s_oob_toggle = Settings::from_lookup(|k| m_oob_toggle.get(k).copied(), std::iter::empty());
+        assert!(s_oob_toggle.shift_toggle);
+        assert!(!s_oob_toggle.affects_client_config(&def));
+
+        // Explicit HKCU ShiftToggle = 0 stays false and differs from default ClientConfig.
+        for side in 0u32..=2 {
+            let mut m = HashMap::new();
+            m.insert(VAL_SHIFT_TOGGLE, 0u32);
+            m.insert(VAL_SHIFT_SIDE, side);
+            let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+            assert!(!s.shift_toggle);
+            assert_eq!(s.shift_side, side as u8);
+
+            let cc = s.to_client_config(1, 0, 0);
+            assert!(!cc.shift_toggle);
+            assert_eq!(cc.shift_side, side as u8);
+            assert!(s.affects_client_config(&def));
+            assert!(!s.affects_w1_engine_setter(&def));
+            assert!(!s.affects_w1_packs(&def));
+        }
+
+        // Explicit HKCU ShiftToggle = 1 stays true across all ShiftSide values (0..=2).
         for side in 0u32..=2 {
             let mut m = HashMap::new();
             m.insert(VAL_SHIFT_TOGGLE, 1u32);
@@ -560,7 +593,7 @@ mod tests {
             let cc = s.to_client_config(1, 0, 0);
             assert!(cc.shift_toggle);
             assert_eq!(cc.shift_side, side as u8);
-            assert!(s.affects_client_config(&def));
+            assert_eq!(s.affects_client_config(&def), side != 0);
             assert!(!s.affects_w1_engine_setter(&def));
             assert!(!s.affects_w1_packs(&def));
         }

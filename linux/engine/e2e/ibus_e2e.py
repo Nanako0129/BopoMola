@@ -23,6 +23,9 @@ Checks, in order:
   mid-composition: the composition stays and Shift+h, Shift+1 add `H!`); Shift+letter and the left Shift do not; a switch
   with a passive row showing hides it and later keys stay with the app; at PASSWORD neither a tap nor PropertyActivate switches;
   a daemon older than 1.5.33 gets underline attributes only.
+With --installed (run by e2e-installed.sh on the installed packages, LINUX-C9a §2.4 item 4): one private daemon, a release
+build, no second daemon and no DAEMON_PID; only hk4g4 + Enter commits 測試, then the learning base the engine opened at load sits in
+this account's XDG_DATA_HOME (bopomola/ 0700 and engine.lock 0600, owned by this account). Nothing is picked, so nothing is learned.
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Typed text appears only in this test's own output (fixed public
 strings), never from the engine. Signals go only to the worker PIDs this test read from the supervisor's children.
 """
@@ -117,6 +120,11 @@ class Client:
         self.ic.focus_in()
         self.ic.set_engine("bopomola")
         pump(0.5)
+        # IBus >= 1.5.31 enables use-global-engine by default even under --config=disable, so set_engine on the input context alone
+        # leaves GlobalEngine unset and does not spawn the engine until the global engine is set.
+        if self.bus.get_global_engine() is None:
+            self.bus.set_global_engine("bopomola")
+            pump(0.5)
 
     def _on_prop(self, _conn, _sender, _path, _iface, name, params, *_):
         (self.mode_registers if name == "RegisterProperties" else self.mode_updates).append(params.print_(False))
@@ -361,6 +369,26 @@ def second_engine():
 
 
 
+def installed():
+    """The installed-package check (--installed): the C1 commit and where the engine keeps its per-user files."""
+    c = Client("bopomola-e2e-installed")
+    if not c.wait_ready(90):
+        print("FAIL engine never handled a key within 90 s")
+        return 1
+    c.type(HK4G4)
+    c.press("Return")
+    check("hk4g4 Enter commits 測試", c.commits == ["測試"], repr(c.commits))
+    c.press("Escape")
+    c.commits.clear()
+    # The engine takes the learning lock at load (learnlock.rs), before it handles any key: the base exists by now.
+    owner = [os.stat(p).st_uid for p in (DATA, LOCK_FILE)] if os.path.exists(LOCK_FILE) else None
+    check("the engine's per-user files are bopomola/ 0700 and engine.lock 0600 in XDG_DATA_HOME, owned by this account",
+          owner == [os.getuid()] * 2 and (mode(DATA), mode(LOCK_FILE)) == (0o700, 0o600),
+          repr((DATA, owner, oct(mode(DATA)) if os.path.isdir(DATA) else None)))
+    print(f"RESULT {'PASS' if failures == 0 else 'FAIL'} failures={failures}")
+    return 0 if failures == 0 else 1
+
+
 def ibus_version():
     """The installed IBus version. The typelib has no get_*_version functions (AttributeError on ubuntu-24.04 CI), so try the
     MAJOR_VERSION/MINOR_VERSION/MICRO_VERSION constants of ibusversion.h, else parse `/usr/bin/ibus version` ("IBus 1.5.29")."""
@@ -546,6 +574,8 @@ def main():
     IBus.init()
     if "--second" in sys.argv:
         return second_engine()
+    if "--installed" in sys.argv:
+        return installed()
     version = ibus_version()
     print("IBus %d.%d.%d" % version, flush=True)
     check("IBus purpose and hint numbers match privacy.rs",

@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+# bopomola-data (LINUX-C9a §2.1, §2.2 item 6, docs/spec/linux.md §9): packaging/linux/build.sh copies this folder to the root of the data stage,
+# which holds data/{lexicon,packs,lm} (the tree built once, checked against packaging/linux/data-tree.sha256) and LICENSES/, writes
+# debian/changelog (packaging/linux/data-version) and fills @DATA_ABI@ in debian/control. Built with `dpkg-buildpackage -A`, no network.
+# Nothing is compiled; every build-system step is overridden.
+
+SHELL := /bin/bash
+
+%:
+	dh $@
+
+override_dh_auto_clean override_dh_auto_configure override_dh_auto_build override_dh_auto_test override_dh_dwz:
+	@:
+
+override_dh_auto_install:
+	set -euo pipefail; cd data && find . -type f | LC_ALL=C sort | while IFS= read -r f; do \
+	  install -Dm0644 "$$f" "$(CURDIR)/debian/bopomola-data/usr/share/bopomola/data/$$f"; done
+	set -euo pipefail; for f in LICENSES/*; do install -Dm0644 "$$f" "$(CURDIR)/debian/bopomola-data/usr/share/doc/bopomola-data/$$f"; done
+
+# The licence files ship as they are, like the macOS app's LICENSES folder (§2.3 item 5).
+override_dh_compress:
+	dh_compress -XLICENSES
