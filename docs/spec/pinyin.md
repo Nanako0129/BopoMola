@@ -37,15 +37,15 @@
 | 按鍵 | 結果 |
 |---|---|
 | a–z（無修飾鍵） | 開始組字 |
-| `key_scheme == 0`（Mac）標點鍵 | 沿用 `flypy_punct`：單按 `, . ; /` 出全形（`，。；／`）；`` ` [ ] \ ' `` 依 `half_punct_of` 與 `punct_layout` 輸出；`Shift+符號`、`Ctrl+\`、`Option`／`Option+Shift` 規則 1o 立即送出；單按 `=` 一律直通（與半形設定位元 22 反灰一致） |
-| `key_scheme == 1`（微軟）標點鍵 | 單按 `, . ; /` 出全形；`Ctrl+符號`（`MS_CTRL_PUNCT`）與 `Ctrl+Shift+符號`（`MS_CTRL_SHIFT_PUNCT`）立即送出全形（`set_ctrl_punct` 開著時 `key_scheme == 0` 也一樣，`docs/spec/keys-and-composition.md` §4.1.1）；`Shift+符號` 與單按 `` ` [ ] \ ' = `` 直通 |
+| `key_scheme == 0`／`2`（Mac／新酷音）標點鍵 | 沿用 `flypy_punct`：單按 `, . ; /` 出全形（`，。；／`）；`` ` [ ] \ ' `` 依 `half_punct_of` 與 `punct_layout` 輸出（`punct_layout = 3` 時全 21 個 `Shift+符號` 與 5 個單按非注音符號皆送出拼音／雙拼標點，含 `……` U+2026×2、`——` U+2014×2、`＂` U+FF02、`《`／`》`、`、`）；`Ctrl+\`、`Option`／`Option+Shift` 規則 1o 立即送出；單按 `=` 一律直通（與半形設定位元 22 反灰一致） |
+| `key_scheme == 1`（微軟）標點鍵 | 單按 `, . ; /` 出全形；`Ctrl+符號`（`MS_CTRL_PUNCT`）與 `Ctrl+Shift+符號`（`MS_CTRL_SHIFT_PUNCT`）立即送出全形（`set_ctrl_punct` 開著時 `key_scheme == 0`／`2` 也一樣，`docs/spec/keys-and-composition.md` §4.1.1）；`Shift+符號` 與單按 `` ` [ ] \ ' = `` 直通 |
 | 其他鍵（數字、空白、Enter、Backspace、方向鍵、Shift+字母、不支援修飾鍵等）與 ASCII 狀態 | 直通（`handled` 0） |
 
 ### 3.2 組字中
 
 | 按鍵 | 結果 |
 |---|---|
-| a–z、`'`（無修飾鍵，**優先於標點表**，兩種 `key_scheme` 皆同） | 加到字母尾端重算候選，最多 48 字元（`PINYIN_MAX_LETTERS`），超過吃掉；`'` 為音節分隔符，不接在開頭或另一個 `'` 後（例如 `key_scheme == 1` 下打 `xi'an` 解出「西安」） |
+| a–z、`'`（無修飾鍵，**優先於標點表**，各 `key_scheme` 與 `punct_layout` 皆同） | 加到字母尾端重算候選，最多 48 字元（`PINYIN_MAX_LETTERS`），超過吃掉；`'` 為音節分隔符，不接在開頭或另一個 `'` 後（即使 `punct_layout = 3` 或 `half_punct` 位元 26 開啟，組字中按 `'` 仍作音節分隔符，例如打 `xi'an` 解出「西安」） |
 | 1–9（無修飾鍵，優先於標點表） | 選目前這一頁的第 n 個（超出吃掉） |
 | `-`、`=`（無修飾鍵，優先於標點表，兩種 `key_scheme` 皆同） | 上一頁／下一頁，反白移到該頁第一個 |
 | `PageUp`、`PageDown`（無修飾鍵） | 僅在直排候選窗開著（`cand_vertical && !cands.is_empty()`）時翻頁（`handled` 1）；其餘直通（`handled` 0） |
@@ -54,7 +54,7 @@
 | Backspace（無修飾鍵） | 刪最後一個字母並重算；沒有字母時刪最後一個已選字並修剪待學段落；刪空時結束組字 |
 | Esc | 丟掉整個組字，不送出 |
 | ←／↑、→／↓（無修飾鍵） | 反白往前／往後一個（可跨頁） |
-| 其餘標點鍵 | `key_scheme == 0` 走 `flypy_punct`（規則 1o 吃掉；`set_ctrl_punct` 開著時 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT` 照 `key_scheme == 1`）；`key_scheme == 1` 走 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT`、`, . ; /` 與 `ms_punct_of`（使 `Shift+符號` 與單按 `[ ] \` 以 `handled` 1 送出「已選字＋第一句＋標點」，單按 `` ` `` 吃掉，與 `Layout::Flypy` 及 Windows IMM32 `may_eat` 一致） |
+| 其餘標點鍵 | `key_scheme == 0`／`2` 走 `flypy_punct`（含 `punct_layout = 3` 與 `half_punct_of`；規則 1o 吃掉；`set_ctrl_punct` 開著時 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT` 照 `key_scheme == 1`）；`key_scheme == 1` 走 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT`、`, . ; /` 與 `ms_punct_of`（使 `Shift+符號` 與單按 `[ ] \` 以 `handled` 1 送出「已選字＋第一句＋標點」，單按 `` ` `` 吃掉，與 `Layout::Flypy` 及 Windows IMM32 `may_eat` 一致） |
 | ASCII 狀態下的可印字元（`0x21..=0x7E`，無修飾鍵） | 送出已選字＋原始字母，再直通（`handled` 0） |
 | 其他不支援修飾鍵（Command／Control／Option／Caps Lock） | 直通，組字不變 |
 
