@@ -38,7 +38,7 @@
 |---|---|
 | a–z（無修飾鍵） | 開始組字 |
 | `key_scheme == 0`（Mac）標點鍵 | 沿用 `flypy_punct`：單按 `, . ; /` 出全形（`，。；／`）；`` ` [ ] \ ' `` 依 `half_punct_of` 與 `punct_layout` 輸出；`Shift+符號`、`Ctrl+\`、`Option`／`Option+Shift` 規則 1o 立即送出；單按 `=` 一律直通（與半形設定位元 22 反灰一致） |
-| `key_scheme == 1`（微軟）標點鍵 | 單按 `, . ; /` 出全形；`Ctrl+符號`（`MS_CTRL_PUNCT`）與 `Ctrl+Shift+符號`（`MS_CTRL_SHIFT_PUNCT`）立即送出全形；`Shift+符號` 與單按 `` ` [ ] \ ' = `` 直通 |
+| `key_scheme == 1`（微軟）標點鍵 | 單按 `, . ; /` 出全形；`Ctrl+符號`（`MS_CTRL_PUNCT`）與 `Ctrl+Shift+符號`（`MS_CTRL_SHIFT_PUNCT`）立即送出全形（`set_ctrl_punct` 開著時 `key_scheme == 0` 也一樣，`docs/spec/keys-and-composition.md` §4.1.1）；`Shift+符號` 與單按 `` ` [ ] \ ' = `` 直通 |
 | 其他鍵（數字、空白、Enter、Backspace、方向鍵、Shift+字母、不支援修飾鍵等）與 ASCII 狀態 | 直通（`handled` 0） |
 
 ### 3.2 組字中
@@ -54,7 +54,7 @@
 | Backspace（無修飾鍵） | 刪最後一個字母並重算；沒有字母時刪最後一個已選字並修剪待學段落；刪空時結束組字 |
 | Esc | 丟掉整個組字，不送出 |
 | ←／↑、→／↓（無修飾鍵） | 反白往前／往後一個（可跨頁） |
-| 其餘標點鍵 | `key_scheme == 0` 走 `flypy_punct`（規則 1o 吃掉）；`key_scheme == 1` 走 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT`、`, . ; /` 與 `ms_punct_of`（使 `Shift+符號` 與單按 `[ ] \` 以 `handled` 1 送出「已選字＋第一句＋標點」，單按 `` ` `` 吃掉，與 `Layout::Flypy` 及 Windows IMM32 `may_eat` 一致） |
+| 其餘標點鍵 | `key_scheme == 0` 走 `flypy_punct`（規則 1o 吃掉；`set_ctrl_punct` 開著時 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT` 照 `key_scheme == 1`）；`key_scheme == 1` 走 `MS_CTRL_PUNCT`／`MS_CTRL_SHIFT_PUNCT`、`, . ; /` 與 `ms_punct_of`（使 `Shift+符號` 與單按 `[ ] \` 以 `handled` 1 送出「已選字＋第一句＋標點」，單按 `` ` `` 吃掉，與 `Layout::Flypy` 及 Windows IMM32 `may_eat` 一致） |
 | ASCII 狀態下的可印字元（`0x21..=0x7E`，無修飾鍵） | 送出已選字＋原始字母，再直通（`handled` 0） |
 | 其他不支援修飾鍵（Command／Control／Option／Caps Lock） | 直通，組字不變 |
 
