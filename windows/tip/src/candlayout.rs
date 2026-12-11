@@ -187,13 +187,34 @@ impl FooterSpec {
     }
 }
 
+/// Discrete user size presets (`0` 標準 100% / `1` 偏大 115% / `2` 特大 130%) applied as an
+/// effective-DPI multiplier over the monitor's physical DPI so every box, margin, font, footer,
+/// and hit-test region scales proportionally while preset `0` stays bit-for-bit identical to
+/// Microsoft Zhuyin (§4.3).
+pub const CANDIDATE_SIZE_SCALE_PCT: [u32; 3] = [100, 115, 130];
+
+/// Highest effective DPI accepted by `Metrics`: matches `sane_dpi`'s upper bound so integer
+/// layout math cannot overflow even at 200%-300% Windows scaling + `特大`.
+const MAX_SANE_DPI: u32 = 768;
+
 /// A DPI the code will lay out for: Windows reports 96 (100%) to a few hundred; anything else is a failed query.
 pub fn sane_dpi(dpi: u32) -> u32 {
-    if (96..=768).contains(&dpi) {
+    if (96..=MAX_SANE_DPI).contains(&dpi) {
         dpi
     } else {
         96
     }
+}
+
+/// Computes the effective layout DPI for physical monitor `dpi` and user preset `candidate_size`
+/// (`0` standard 100%, `1` large 115%, `2` extra-large 130%; any out-of-range value falls back to `0`).
+pub fn effective_dpi(dpi: u32, candidate_size: u8) -> u32 {
+    let base = sane_dpi(dpi);
+    let pct = CANDIDATE_SIZE_SCALE_PCT.get(usize::from(candidate_size)).copied().unwrap_or(100);
+    if pct == 100 {
+        return base;
+    }
+    ((u64::from(base) * u64::from(pct) + 50) / 100).min(u64::from(MAX_SANE_DPI)) as u32
 }
 
 /// `px` at 100% scaled to `dpi`, rounded half up: 1 → 2, 4 → 6, 28 → 42, 32 → 48 at 150% (§4.3 150% column).
@@ -247,7 +268,11 @@ pub struct Metrics {
 
 impl Metrics {
     pub fn new(dpi: u32) -> Self {
-        let dpi = sane_dpi(dpi);
+        Self::for_size(dpi, 0)
+    }
+
+    pub fn for_size(dpi: u32, candidate_size: u8) -> Self {
+        let dpi = effective_dpi(dpi, candidate_size);
         let d = i64::from(dpi);
         let min_width = MIN_W_100 + (d - DPI_100) * (MIN_W_150 - MIN_W_100) / (DPI_150 - DPI_100);
         let expand_min_width = EXPAND_MIN_W_100 + (d - DPI_100) * (EXPAND_MIN_W_150 - EXPAND_MIN_W_100) / (DPI_150 - DPI_100);
@@ -1432,5 +1457,90 @@ mod tests {
 
         // Near bottom edge -> flips above to anchor.top - h.
         assert_eq!(place(r(496, 800, 512, 824), w, h, work), (496, 800 - h));
+    }
+
+    #[test]
+    fn candidate_size_presets_scale_monotonically_and_preserve_standard_exactly() {
+        // Preset 0 (standard) is bit-for-bit identical to Metrics::new across all valid & invalid DPIs.
+        for dpi in [0u32, 72, 96, 120, 144, 192, 288, 768, 999] {
+            assert_eq!(effective_dpi(dpi, 0), sane_dpi(dpi), "dpi={dpi}");
+            assert_eq!(Metrics::for_size(dpi, 0), Metrics::new(dpi), "dpi={dpi}");
+            // Out-of-range preset defensively falls back to standard (0).
+            assert_eq!(Metrics::for_size(dpi, 3), Metrics::new(dpi), "oob size 3 dpi={dpi}");
+            assert_eq!(Metrics::for_size(dpi, u8::MAX), Metrics::new(dpi), "oob size 255 dpi={dpi}");
+        }
+
+        // Exact planned numbers at 96 DPI (100%) and 144 DPI (150%).
+        assert_eq!(effective_dpi(96, 1), 110);
+        assert_eq!(effective_dpi(96, 2), 125);
+        assert_eq!(effective_dpi(144, 1), 166);
+        assert_eq!(effective_dpi(144, 2), 187);
+
+        let m96_0 = Metrics::for_size(96, 0);
+        let m96_1 = Metrics::for_size(96, 1);
+        let m96_2 = Metrics::for_size(96, 2);
+        assert_eq!((m96_0.font_px, m96_0.row, m96_0.min_width, m96_0.height_with_footer(9)), (14, 32, 142, 323));
+        assert_eq!((m96_1.font_px, m96_1.row, m96_1.min_width, m96_1.height_with_footer(9)), (16, 37, 163, 373));
+        assert_eq!((m96_2.font_px, m96_2.row, m96_2.min_width, m96_2.height_with_footer(9)), (18, 42, 186, 422));
+
+        let m144_0 = Metrics::for_size(144, 0);
+        let m144_1 = Metrics::for_size(144, 1);
+        let m144_2 = Metrics::for_size(144, 2);
+        assert_eq!((m144_0.font_px, m144_0.row, m144_0.min_width, m144_0.height_with_footer(9)), (21, 48, 215, 486));
+        assert_eq!((m144_1.font_px, m144_1.row, m144_1.min_width, m144_1.height_with_footer(9)), (24, 55, 248, 556));
+        assert_eq!((m144_2.font_px, m144_2.row, m144_2.min_width, m144_2.height_with_footer(9)), (27, 62, 280, 627));
+
+        // Strict monotonic growth across 96 / 144 / 192 DPI for all primary dimensions.
+        for dpi in [96u32, 144, 192] {
+            let m0 = Metrics::for_size(dpi, 0);
+            let m1 = Metrics::for_size(dpi, 1);
+            let m2 = Metrics::for_size(dpi, 2);
+            assert!(m0.font_px < m1.font_px && m1.font_px < m2.font_px);
+            assert!(m0.row < m1.row && m1.row < m2.row);
+            assert!(m0.block_h < m1.block_h && m1.block_h < m2.block_h);
+            assert!(m0.min_width < m1.min_width && m1.min_width < m2.min_width);
+            assert!(m0.expand_min_width < m1.expand_min_width && m1.expand_min_width < m2.expand_min_width);
+            assert!(m0.height_with_footer(9) < m1.height_with_footer(9) && m1.height_with_footer(9) < m2.height_with_footer(9));
+            assert!(m0.horiz_height() < m1.horiz_height() && m1.horiz_height() < m2.horiz_height());
+            assert!(m0.hint_size(120, 1920).1 < m1.hint_size(120, 1920).1 && m1.hint_size(120, 1920).1 < m2.hint_size(120, 1920).1);
+        }
+
+        // Extreme DPI + extra-large clamps cleanly to 768 DPI and stays inside MAX_FRAME_DIM & work area.
+        assert_eq!(effective_dpi(768, 2), MAX_SANE_DPI);
+        assert_eq!(effective_dpi(650, 2), MAX_SANE_DPI);
+        let m_max = Metrics::for_size(768, 2);
+        let footer = FooterSpec::from_parts(Mode::VerticalCand, 0, 27, 1, true);
+        let work = r(0, 0, 1920, 1080);
+        let lv = layout_vertical_cand(&m_max, 9, 80, footer, 1920, 1080);
+        assert!(lv.width <= 1920 && lv.width <= MAX_FRAME_DIM && lv.height <= 1080 && lv.height <= MAX_FRAME_DIM);
+        let (px, py) = place(r(1800, 900, 1820, 930), lv.width, lv.height, work);
+        assert!(px >= work.left && px + lv.width <= work.right && py >= work.top && py + lv.height <= work.bottom);
+
+        // Hit-testing remains consistent across all 6 modes for sizes 0, 1, 2.
+        for size in [0u8, 1, 2] {
+            let m = Metrics::for_size(144, size);
+            let f_v = FooterSpec::from_parts(Mode::VerticalCand, 0, 27, 1, true);
+            let v1 = layout_vertical_cand(&m, 9, 60, f_v, 1920, 1080);
+            assert_eq!(hit_test_regions(&v1.regions, v1.regions[0].rect.left + 1, v1.regions[0].rect.top + 1), Some(HitTarget::Item(0)));
+
+            let f_ve = FooterSpec::from_parts(Mode::VerticalCandExpand, 0, 27, 1, true);
+            let v3 = layout_vertical_expand(&m, 27, Some(0), 60, f_ve, 1920, 1080);
+            assert_eq!(hit_test_regions(&v3.regions, v3.regions[0].rect.left + 1, v3.regions[0].rect.top + 1), Some(HitTarget::Item(0)));
+
+            let f_h = FooterSpec::from_parts(Mode::HorizontalCand, 0, 27, 1, true);
+            let h1 = layout_horizontal_cand(&m, &[60; 9], f_h, 1920, 1080);
+            assert_eq!(hit_test_regions(&h1.regions, h1.regions[0].rect.left + 1, h1.regions[0].rect.top + 1), Some(HitTarget::Item(0)));
+
+            let f_he = FooterSpec::from_parts(Mode::HorizontalCandExpand, 0, 45, 1, true);
+            let h5 = layout_horizontal_expand(&m, &[60; 45], Some(0), f_he, 1920, 1080);
+            assert_eq!(hit_test_regions(&h5.regions, h5.regions[0].rect.left + 1, h5.regions[0].rect.top + 1), Some(HitTarget::Item(0)));
+
+            let (_vw, _vh, vp_cells) = layout_vertical(&m, 5, 60, 1920);
+            assert_eq!(hit_test(&vp_cells, vp_cells[0].left + 1, vp_cells[0].top + 1), Some(0));
+
+            let (_hw, _hh, hp_cells) = layout_horizontal(&m, &[60; 5], false, 1920);
+            let hp_rects: Vec<Rect> = hp_cells.iter().map(|c| c.block).collect();
+            assert_eq!(hit_test(&hp_rects, hp_rects[0].left + 1, hp_rects[0].top + 1), Some(0));
+        }
     }
 }

@@ -1,0 +1,26 @@
+[package]
+name = "bopomola-fcitx5-client"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# docs/spec/linux.md §7 (LINUX-C5): the Rust half of the fcitx5 addon, linked as a static library into the addon's .so
+# (linux/fcitx5, CMake; not in this workspace). It speaks the windows/proto wire format to `bopomola-engine --socket` and
+# shares the Windows text service's client state machine by #[path]. Every C ABI function catches panics (no panic = "abort"
+# here: fcitx5 must not go down with it). On non-Unix targets the library is empty.
+[lib]
+name = "bopomola_fcitx5_client"
+path = "src/lib.rs"
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# Declared so the shared windows/tip timing module's cfg(feature = "timing") resolves; never used here.
+timing = []
+# Development build: the engine file may be owned by the user and BOPOMOLA_DATA reaches the started engine. Never packaged.
+dev = []
+
+[dependencies]
+shanjie-win-proto = { path = "../../windows/proto" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

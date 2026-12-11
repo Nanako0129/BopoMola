@@ -275,6 +275,8 @@ pub struct Show {
     pub candidate_first: u32,
     pub candidate_total: u32,
     pub key_scheme: u8,
+    /// User candidate window size preset (`0` standard 100%, `1` large 115%, `2` extra-large 130%).
+    pub candidate_size: u8,
     /// Whether the settings gear button is permitted by the caller token (W8-01).
     pub show_settings: bool,
     /// When the `Out` arrived (`timing::now_us`): event 66 starts there.
@@ -449,6 +451,7 @@ pub fn capture(
             candidate_first: out.candidate_first,
             candidate_total: out.candidate_total,
             key_scheme: cfg.key_scheme,
+            candidate_size: cfg.candidate_size,
             show_settings: crate::tip::can_launch_settings(),
             t_out,
             needs_layout_retry,
@@ -464,13 +467,15 @@ pub struct HintShow {
     pub rect: RECT,
     pub owner: HWND,
     pub t_out: u64,
+    /// User candidate window size preset (`0..=2`), applied to hint bar layout/font too.
+    pub candidate_size: u8,
 }
 
 /// Captures the composition's screen rectangle for `"空白：英文斷開"`, suppressing `GetTextExt` in password/PIN
 /// fields, Win32 Edit/RichEdit `ES_PASSWORD` controls, and fail-closed `InputScope` errors via `privacy_gate`
 /// (preserving Win11 `RichEditNonPassword` initial `E_FAIL` allowance so Notepad still shows the hint).
 #[cfg(windows)]
-pub fn capture_hint(ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_out: u64, suppress_cand: bool) -> Option<HintShow> {
+pub fn capture_hint(ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_out: u64, suppress_cand: bool, candidate_size: u8) -> Option<HintShow> {
     if suppress_cand {
         return None;
     }
@@ -490,7 +495,7 @@ pub fn capture_hint(ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_o
         let mut clipped = BOOL(0);
         view.GetTextExt(ec, &range, &mut rect, &mut clipped).ok()?;
         let owner = view.GetWnd().unwrap_or_default();
-        Some(HintShow { rect, owner, t_out })
+        Some(HintShow { rect, owner, t_out, candidate_size })
     }
 }
 
@@ -1895,7 +1900,7 @@ fn show_inner(v: &Show, on_action: Option<ActionCb>) -> bool {
     let work = Rect { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
     let work_w = work.right.saturating_sub(work.left);
     let work_h = work.bottom.saturating_sub(work.top);
-    let m = Metrics::new(dpi);
+    let m = Metrics::for_size(dpi, v.candidate_size);
     let light = light_theme();
     let footer = FooterSpec::from_parts(v.mode, v.candidate_first, v.candidate_total, v.key_scheme, v.show_settings);
     let Some((frame, regions)) = draw_mode(&d2d, &dw, &m, v.mode, &v.items, v.selected, None, footer, light, work_w, work_h) else {
@@ -1996,7 +2001,7 @@ fn show_hint_inner(v: HintShow) -> bool {
     };
     let work = Rect { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
     let work_w = work.right.saturating_sub(work.left);
-    let m = Metrics::new(dpi);
+    let m = Metrics::for_size(dpi, v.candidate_size);
     let Some(frame) = draw_hint(&d2d, &dw, &m, light_theme(), work_w) else { return false };
     let comp = Rect { left: v.rect.left, top: v.rect.top, right: v.rect.right, bottom: v.rect.bottom };
     let (x, y) = candlayout::place(comp, frame.w, frame.h, work);
@@ -2201,6 +2206,7 @@ mod tests {
             candidate_first: 0,
             candidate_total: total,
             key_scheme: 1,
+            candidate_size: 0,
             show_settings: false,
             t_out: 0,
             needs_layout_retry: false,

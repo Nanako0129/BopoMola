@@ -2891,8 +2891,8 @@ public final class Session {
         // decided, because the decision depends on whether one is coming.
         let took = takePred(seq: seq)
         if took == .failed { return }
-        // docs/spec/english-mixed.md §4.6: an open English run has no candidates, so the hint takes the window's place.
-        let hint = o.candidates.isEmpty && o.englishRunLength > 0
+        // docs/spec/english-mixed.md §4.6: an open English run in Chinese mode has no candidates, so the hint takes the window's place.
+        let hint = o.candidates.isEmpty && o.englishRunLength > 0 && !shell.engineAscii
         // docs/spec/macos-shell.md §14.3: waiting for a row, an output without one leaves the previous row drawn (inert) when it took a new job, and when it took none
         // but the core still owes the row (a key it ate, a setting that changes the look): the job in hand applies later and draws the row. Anything else decides
         // the panel as ever (an output with a row, a window or a hint; nothing owed any more).

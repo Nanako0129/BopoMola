@@ -213,7 +213,7 @@ const DEFAULT_CLIENT_CONFIG: ClientConfig = ClientConfig {
     punct_layout: 0,
     half_punct_mask: 0,
     english: true,
-    shift_toggle: false,
+    shift_toggle: true,
     shift_side: 0,
     cjk_spacing: false,
     prediction: true,
@@ -229,6 +229,7 @@ const DEFAULT_CLIENT_CONFIG: ClientConfig = ClientConfig {
     loaded_packs_mask: 0,
     app_chat_state: shanjie_win_proto::APP_CHAT_HIDDEN,
     update_avail: (0, 0, 0),
+    candidate_size: 0,
 };
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
@@ -640,14 +641,22 @@ pub fn install_with_settings(e: *mut ShanjieEngine, settings: &Settings) {
 /// Compatibility wrapper for W0/W1 tests (`scheme`, `rerank`, `prediction = false`).
 #[cfg(test)]
 pub fn install(e: *mut ShanjieEngine, scheme: u32, rerank: bool) {
-    let s = Settings { key_scheme: (scheme as u8).min(1), rerank, prediction: false, ..Settings::default() };
+    let s = Settings { key_scheme: (scheme as u8).min(2), rerank, prediction: false, ..Settings::default() };
     install_with_settings(e, &s);
 }
 
-/// Whether `a` and `b` differ in a rebuild-requiring setting (`Packs & 0x1F` or `Layout`).
+/// Whether `a` and `b` differ in a rebuild-requiring setting (`Packs & 0x1F`, `Layout`, or `chewing_lists`: the Windows
+/// punctuation table is installed only when the engine is built (`configure_engine_raw`), so a switch into or out of libchewing's
+/// lists takes a rebuild to match a fresh start; the registry clamps `KeyScheme` and `PunctLayout` to 1, so on Windows it never changes).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn affects_rebuild(a: &Settings, b: &Settings) -> bool {
-    active_packs_mask(a) != active_packs_mask(b) || a.layout.min(3) != b.layout.min(3)
+    active_packs_mask(a) != active_packs_mask(b) || a.layout.min(3) != b.layout.min(3) || chewing_lists(a) != chewing_lists(b)
+}
+
+/// Whether the core lists libchewing's `↓` rows (docs/spec/keys-and-composition.md §8.3: key scheme 2 with punctuation layout 2),
+/// so no Windows punctuation table goes in; with any other pair the Windows table brings `—` and `…` (LINUX-C8 review F2 and F-A).
+pub(crate) fn chewing_lists(s: &Settings) -> bool {
+    s.key_scheme >= 2 && s.punct_layout >= 2
 }
 
 /// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`).
@@ -667,7 +676,7 @@ pub(crate) fn affects_in_place_setter(a: &Settings, b: &Settings) -> bool {
         || (a.fuzzy_flags & settings::FUZZY_ALL_MASK) != (b.fuzzy_flags & settings::FUZZY_ALL_MASK)
         || a.tone3_sandhi != b.tone3_sandhi
         || a.abbreviation != b.abbreviation
-        || a.punct_layout.min(1) != b.punct_layout.min(1)
+        || a.punct_layout.min(2) != b.punct_layout.min(2)
         || a.effective_half_punct_mask() != b.effective_half_punct_mask()
         || affects_w3_english_setter(a, b)
 }
@@ -694,7 +703,9 @@ unsafe fn reset_ascii_raw(e: *mut ShanjieEngine) {
 /// # Safety
 /// `e` is a live engine handle, used exclusively on the calling thread or under `SHARED`.
 unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool {
-    let scheme = u32::from(s.key_scheme.min(1));
+    // LINUX-C8: the core accepts key scheme 2 and punctuation layout 2 (docs/spec/linux.md). On Windows the settings values never exceed 1 (`windows/proto` clamps the
+    // registry to 1), so the `min(2)` here and below changes nothing there.
+    let scheme = u32::from(s.key_scheme.min(2));
     let forward = u32::from(s.candidate_forward);
     let demote = u32::from(s.demote_sensitive);
     let rerank = u32::from(s.rerank);
@@ -704,7 +715,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool 
     let fuzzy = s.fuzzy_flags & settings::FUZZY_ALL_MASK;
     let tone3 = u32::from(s.tone3_sandhi);
     let abbr = u32::from(s.abbreviation);
-    let punct_layout = u32::from(s.punct_layout.min(1));
+    let punct_layout = u32::from(s.punct_layout.min(2));
     let half_punct = s.effective_half_punct_mask();
     let english = u32::from(s.english);
     let rev_guard = u32::from(s.english_reversal_guard);
@@ -828,7 +839,8 @@ unsafe fn configure_engine_raw(e: *mut ShanjieEngine, settings: &Settings) -> bo
             && apply_active_setters_raw(e, settings)
             && snap(|o| core_ffi::shanjie_engine_set_ascii(e, 0, o))
             && core_ffi::shanjie_engine_set_learning(e, 0) == 0
-            && apply_windows_punctuation_raw(e)
+            // LINUX-C8: key scheme 2 with punctuation layout 2 (Linux only) brings libchewing's own `↓` lists, which an installed table would replace.
+            && (chewing_lists(settings) || apply_windows_punctuation_raw(e))
     }
 }
 
@@ -842,8 +854,8 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old: &Settings, new: 
         if old.demote_sensitive != new.demote_sensitive {
             let _ = snap(|o| core_ffi::shanjie_engine_set_demote(e, u32::from(new.demote_sensitive), o));
         }
-        if old.key_scheme.min(1) != new.key_scheme.min(1) {
-            let _ = snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, u32::from(new.key_scheme.min(1)), o));
+        if old.key_scheme.min(2) != new.key_scheme.min(2) {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, u32::from(new.key_scheme.min(2)), o));
         }
         if old.candidate_forward != new.candidate_forward {
             let _ = snap(|o| core_ffi::shanjie_engine_set_candidate_forward(e, u32::from(new.candidate_forward), o));
@@ -871,8 +883,8 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old: &Settings, new: 
         if old.abbreviation != new.abbreviation {
             let _ = snap(|o| core_ffi::shanjie_engine_set_abbreviation(e, u32::from(new.abbreviation), o));
         }
-        if old.punct_layout.min(1) != new.punct_layout.min(1) {
-            let _ = snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(new.punct_layout.min(1)), o));
+        if old.punct_layout.min(2) != new.punct_layout.min(2) {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(new.punct_layout.min(2)), o));
         }
         let old_hp = old.effective_half_punct_mask();
         let new_hp = new.effective_half_punct_mask();
@@ -1222,7 +1234,7 @@ pub fn load_with_settings(dir: &Path, settings: &Settings) -> Option<*mut Shanji
 /// Compatibility wrapper used by existing tests (`scheme`, `rerank`, `prediction = false`, default W6 packs `ACG | IT | MEME | BEAUTY = 29`).
 #[cfg(test)]
 pub fn load(dir: &Path, scheme: u32, rerank: bool) -> Option<*mut ShanjieEngine> {
-    let s = Settings { key_scheme: (scheme as u8).min(1), rerank, prediction: false, ..Settings::default() };
+    let s = Settings { key_scheme: (scheme as u8).min(2), rerank, prediction: false, ..Settings::default() };
     load_with_settings(dir, &s)
 }
 
@@ -1322,7 +1334,7 @@ pub fn warmed_with_settings(dir: &Path, settings: &Settings, e: *mut ShanjieEngi
 
 #[allow(dead_code)]
 pub fn warmed(dir: &Path, scheme: u32, rerank: bool, e: *mut ShanjieEngine) -> Option<*mut ShanjieEngine> {
-    let s = Settings { key_scheme: (scheme as u8).min(1), rerank, prediction: false, ..Settings::default() };
+    let s = Settings { key_scheme: (scheme as u8).min(2), rerank, prediction: false, ..Settings::default() };
     warmed_with_settings(dir, &s, e)
 }
 
@@ -1708,6 +1720,19 @@ pub fn key_with_context_and_auth(
     left_context: &[u16],
     auth: LearnAuth,
 ) -> Answer {
+    key_inner(me, k, policy, left_context, auth, None)
+}
+
+/// `key_with_context_and_auth` for the Linux IBus entry (LINUX-C8 §2.1 item 4): the owner's full-width state is set in the core under the same `SHARED` hold, right before the key, and
+/// read back right after it (`Shift+Space` toggles it under key scheme 2). The state lives in the shell, one per owner; the core only holds the one of the key in flight.
+#[allow(dead_code)]
+pub fn key_with_full_width(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth: LearnAuth, full_width: bool) -> (Answer, bool) {
+    let mut fw = full_width;
+    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw));
+    (a, fw)
+}
+
+fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth: LearnAuth, mut full_width: Option<&mut bool>) -> Answer {
     // F2: strip all non-allowlisted modifier bits (notably MOD_COMMAND) before touching the core.
     let k = Key { modifiers: crate::startup::sanitize_modifiers(k.modifiers), ..k };
     let mut g = match SHARED.try_lock() {
@@ -1809,8 +1834,20 @@ pub fn key_with_context_and_auth(
         let _ = core_ffi::shanjie_engine_set_learning(e, u32::from(auth.write));
     }
 
+    if let Some(fw) = full_width.as_deref() {
+        // SAFETY: `e` is the live `g.eng` under `SHARED`.
+        unsafe {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_full_width(e, u32::from(*fw), o));
+        }
+    }
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     let out = unsafe { send(e, k) };
+    if let Some(fw) = full_width.as_deref_mut() {
+        let mut on = u32::from(*fw);
+        // SAFETY: `e` is the live `g.eng` under `SHARED`; `on` is writable.
+        let _ = unsafe { core_ffi::shanjie_engine_full_width(e, &mut on) };
+        *fw = on != 0;
+    }
     sync_learning_flags_if_changed(&mut g);
     let Some(o) = out else {
         // F4 & F11: core returned non-zero — immediately clear left context, learning write, owner, and residual rerank/pred jobs.

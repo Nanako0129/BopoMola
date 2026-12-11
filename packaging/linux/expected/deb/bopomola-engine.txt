@@ -1,0 +1,15 @@
+# Every entry of bopomola-engine_*.deb as `dpkg-deb -c` lists it (LINUX-C9a §2.3 item 1); " elf" marks the ELF files (§2.3 item 2).
+./
+./usr/
+./usr/libexec/
+./usr/libexec/bopomola/
+./usr/libexec/bopomola/bopomola-engine elf
+./usr/share/
+./usr/share/doc/
+./usr/share/doc/bopomola-engine/
+./usr/share/doc/bopomola-engine/changelog.gz
+./usr/share/doc/bopomola-engine/copyright
+./usr/share/doc/bopomola-engine/vendored-crates.txt
+./usr/share/ibus/
+./usr/share/ibus/component/
+./usr/share/ibus/component/bopomola.xml

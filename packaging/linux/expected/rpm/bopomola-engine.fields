@@ -1,0 +1,7 @@
+requires: bopomola-data-abi = @DATA_ABI@
+requires: libc.so.6
+requires: libgcc_s.so.1
+requires: libm.so.6
+recommends: ibus
+provides: bopomola-engine = @EVR@
+provides: bopomola-engine(@ARCH@) = @EVR@
