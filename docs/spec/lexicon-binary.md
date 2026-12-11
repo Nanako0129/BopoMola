@@ -115,7 +115,7 @@
 - **分段計時**：`phase-timing` 編譯時，`new_with_packs` 的分段多出 `lexbin_map`、`lexbin_hash`（含檔頭檢查）、`lexbin_decode`、`lexbin_validate`、`lexbin_sources`（來源檔的大小或雜湊）。`pack_switch_bench phases <放了 .sjlx 的資料夾> data/packs data/lm <遮罩> <輪數>` 在 stderr 的 `laps new_with_packs` 那行印出。
 - **資料目錄裡的同名項目**：`lexicon-core.sjlx` 完全不存在才走文字建法；壞掉的符號連結（`symlink_metadata` 看得到、打不開）算載入失敗，不退回文字。
 - **記憶體**（1 列 `shanjie-eval --lm data/lm/bigram.sjlm --profile formal --dev 302 --limit 1`，`/usr/bin/time -l` 的 peak memory footprint，Mac、交錯 3 輪、1 分鐘負載約 3.1，不是閒置窗）：映射 95.6–95.8 MB；文字建法 130.8–131.2 MB；這個格式之前的文字建法（`d3f450ea`）117.7–119.4 MB；影像改成一次配到最終長度、邊寫邊釋放表之前的文字建法（`9b21a6bf`，影像邊寫邊倍增、最後再縮成剛好大小）150.4–150.7 MB。文字建法仍比 `d3f450ea` 高約 12 MB，沒有再拆是哪一段造成的。
-- 封頂後的主詞庫、預測索引與數字合法表的主詞庫部分不在這個檔裡：它們依賴模型（`load_lm` 之後才有）。前兩者在另一個預編譯檔 `predidx-core.sjpi`（`docs/spec/prediction-index-binary.md`）；沒有那個檔時 `load_lm` 為封頂遮罩逐行讀 `overlay-add.tsv` 與 `names-add.tsv`。不論有沒有它，映射這個檔時要比五份來源的大小、建立引擎時檢查指定詞加分表要讀 `mcbpmf-data.txt`、`overlay-add.tsv`、`names-add.tsv`、讀音表要讀 `mcbpmf-data.txt`，所以四份文字照舊留在 bundle 與安裝資料夾裡。
+- 封頂後的主詞庫、預測索引與數字合法表的主詞庫部分不在這個檔裡：它們依賴模型（`load_lm` 之後才有）。前兩者在另一個預編譯檔 `predidx-core.sjpi`（`docs/spec/prediction-index-binary.md`）；沒有那個檔時 `load_lm` 為封頂遮罩（含精選防拆位元 `curated_bits`，由 `stream_capping_word_bits`／`stream_curated_word_bits` 在記憶體建置、不進 `.sjlx`）逐行讀 `overlay-add.tsv` 與 `names-add.tsv`。不論有沒有它，映射這個檔時要比五份來源的大小、建立引擎時檢查指定詞加分表要讀 `mcbpmf-data.txt`、`overlay-add.tsv`、`names-add.tsv`、讀音表要讀 `mcbpmf-data.txt`，所以四份文字照舊留在 bundle 與安裝資料夾裡。
 
 ## 6. 映射期間的檔案
 
