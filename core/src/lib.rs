@@ -203,6 +203,9 @@ struct Core {
     /// Where the digit table's eight sections sit in the image (docs/spec/lexicon-binary.md §4.4); all empty for an image without a table.
     /// `digits::DigitTable::of_core` reads them in place.
     digits: digits::Secs,
+    /// The digit table's `Head` computed once during `CoreView::validate` (`digits::check`), cached so `DigitTable::of_core` needs no
+    /// second scan of `SEC_W`/`SEC_P_INNER` on the sealed mapping.
+    digits_head: Option<digits::Head>,
     /// The image's header fields that are not tables (docs/spec/lexicon-binary.md §2).
     meta: lexbin::Meta,
 }

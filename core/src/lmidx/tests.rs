@@ -203,6 +203,10 @@ fn only_load_indexed_reads_the_file_beside_the_model() {
         assert_eq!(source(plain(&main)), Ok("text"));
     }
     assert!(LmError::Index(LmIdxError::Voff).to_string().contains(".sjli") && LmError::Index(LmIdxError::Voff).to_string().contains("Voff"));
+    // A valid model whose own filename ends in `.sjli`: `side == path`, so `Beside` treats it as no side index and builds heap tables.
+    let self_sjli = d.join("model.sjli");
+    std::fs::write(&self_sjli, model()).unwrap();
+    assert_eq!(source(Lm::load_plain_indexed(&self_sjli, Beside)), Ok("text"));
     std::fs::remove_dir_all(&d).unwrap();
 }
 

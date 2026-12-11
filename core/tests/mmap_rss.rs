@@ -26,26 +26,44 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
-fn mirror_lexicon_with_bins(root: &Path, lm_path: &Path) -> PathBuf {
+fn mirror_assets_with_bins(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("shanjie-mmap-rss-e2e-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let base = std::env::temp_dir().join(format!("shanjie-mmap-rss-e2e-{}-{nanos}", std::process::id()));
+    let lex_dir = base.join("lexicon");
+    let lm_dir = base.join("lm");
+    std::fs::create_dir_all(&lex_dir).unwrap();
+    std::fs::create_dir_all(&lm_dir).unwrap();
+    for entry in std::fs::read_dir(root.join("data/lm")).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == "bigram.sjli" {
+            continue;
+        }
+        let dst = lm_dir.join(name);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(entry.path(), &dst).unwrap();
+        #[cfg(not(unix))]
+        std::fs::copy(entry.path(), &dst).unwrap();
+    }
+    let lm_path = lm_dir.join("bigram.sjlm");
+    let sjli = core::lmidx::build_image(&lm_path).unwrap();
+    core::lexbin::write_atomic(&lm_dir.join("bigram.sjli"), &sjli).unwrap();
     for entry in std::fs::read_dir(root.join("data/lexicon")).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name();
         if name == LEXICON_BIN_FILE || name == PREDIDX_BIN_FILE {
             continue;
         }
-        std::fs::copy(entry.path(), dir.join(name)).unwrap();
+        std::fs::copy(entry.path(), lex_dir.join(name)).unwrap();
     }
-    let sjlx = core::lexbin::build_image(&dir).unwrap();
-    core::lexbin::write_atomic(&dir.join(LEXICON_BIN_FILE), &sjlx).unwrap();
-    let sjpi = core::predidx::build_image(&dir, lm_path).unwrap();
-    core::lexbin::write_atomic(&dir.join(PREDIDX_BIN_FILE), &sjpi).unwrap();
-    dir
+    let sjlx = core::lexbin::build_image(&lex_dir).unwrap();
+    core::lexbin::write_atomic(&lex_dir.join(LEXICON_BIN_FILE), &sjlx).unwrap();
+    let sjpi = core::predidx::build_image(&lex_dir, &lm_path).unwrap();
+    core::lexbin::write_atomic(&lex_dir.join(PREDIDX_BIN_FILE), &sjpi).unwrap();
+    (base, lex_dir, lm_dir)
 }
 
-/// Verifies full `Engine` startup with all 8 mapped assets (`lexicon-core.sjlx`, `predidx-core.sjpi`, `bigram.sjlm`, `classes.sjc`,
+/// Verifies full `Engine` startup with all 9 mapped assets (`lexicon-core.sjlx`, `predidx-core.sjpi`, `bigram.sjlm`, `bigram.sjli`, `classes.sjc`,
 /// `kn.sjkn`, `trigram-chat.sjt3`, `tinylm.sjtl`, `colloquial.sjlm`, and deferred `trigram.sjt3` via `set_profile(Formal)`).
 ///
 /// Runs the measurement phase inside a fresh isolated single-threaded child process on macOS so `ri_resident_size` starts from a
@@ -60,19 +78,25 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         return;
     }
 
-    if let Some(lex_dir_os) = std::env::var_os("SHANJIE_E2E_RSS_LEXDIR") {
+    if let (Some(lex_dir_os), Some(lm_dir_os)) = (std::env::var_os("SHANJIE_E2E_RSS_LEXDIR"), std::env::var_os("SHANJIE_E2E_RSS_LMDIR")) {
         let lex_dir = PathBuf::from(lex_dir_os);
+        let lm_dir = PathBuf::from(lm_dir_os);
+        let lm_path = lm_dir.join("bigram.sjlm");
+        let tl_path = lm_dir.join("tinylm.sjtl");
+        let colloq_path = lm_dir.join("colloquial.sjlm");
         #[cfg(target_os = "macos")]
         let (rss0, fp0) = macos_rusage_bytes();
 
         let mut eng = Engine::new(&lex_dir, Layout::Standard).expect("Engine::new");
         assert_eq!(eng.lexicon_source(), "mmap");
+        assert_eq!(eng.digits_source(), "mmap");
         #[cfg(target_os = "macos")]
         let (rss_lex, fp_lex) = macos_rusage_bytes();
 
         eng.load_lm(&lm_path).expect("Engine::load_lm");
         assert_eq!(eng.predidx_source(), "mmap");
         assert_eq!(eng.capped_source(), "mmap");
+        assert_eq!(eng.lmidx_source(), "mmap");
         #[cfg(target_os = "macos")]
         let (rss_lm, fp_lm) = macos_rusage_bytes();
 
@@ -135,14 +159,15 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         return;
     }
 
-    let lex_dir = mirror_lexicon_with_bins(&root, &lm_path);
+    let (base, lex_dir, lm_dir) = mirror_assets_with_bins(&root);
     let exe = std::env::current_exe().expect("current_exe");
     let out = std::process::Command::new(exe)
         .args(["--exact", "engine_startup_and_profile_switch_rss_hygiene", "--test-threads=1", "--nocapture"])
         .env("SHANJIE_E2E_RSS_LEXDIR", &lex_dir)
+        .env("SHANJIE_E2E_RSS_LMDIR", &lm_dir)
         .output()
         .expect("spawn isolated e2e RSS child");
-    let _ = std::fs::remove_dir_all(&lex_dir);
+    let _ = std::fs::remove_dir_all(&base);
     eprint!("{}", String::from_utf8_lossy(&out.stderr));
     assert!(
         out.status.success(),

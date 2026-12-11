@@ -397,14 +397,12 @@ impl DigitTable {
         Some(DigitTable { img: Img::Owned(img.into_boxed_slice()), secs, head })
     }
 
-    /// The table in the digit sections of `core`'s image (a core `lexbin::Core::validate` passed: a mapped `lexicon-core.sjlx`); `None` when
-    /// the file carries no table (built without a `digits.tsv`, or with one that does not parse).
+    /// The table in the digit sections of `core`'s image (a core `lexbin::Core::validate` passed: a mapped `lexicon-core.sjlx`), reusing
+    /// the `Head` computed during `CoreView::validate` (`digits::check`) without rescanning `SEC_W`/`SEC_P_INNER`; `None` when the file
+    /// carries no table (built without a `digits.tsv`, or with one that does not parse).
     pub(crate) fn of_core(core: std::sync::Arc<crate::Core>) -> Option<DigitTable> {
+        let head = core.digits_head?;
         let secs = core.digits;
-        if secs[SEC_META].1 == 0 {
-            return None;
-        }
-        let head = View::new(core.b(), &secs).head().ok()?;
         Some(DigitTable { img: Img::Core(core), secs, head })
     }
 

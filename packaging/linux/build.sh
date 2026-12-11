@@ -224,6 +224,8 @@ data_tree() {
     sha256sum -c "data/$mf.sha256" >/dev/null || fail "data/lm/$mf does not match data/$mf.sha256"
     cp -L "data/lm/$mf" "$s/data/lm/"
   done < data/models.tsv
+  # Built after the models.tsv loop so data/lm/bigram.sjlm is verified against data/bigram.sjlm.sha256 first.
+  target/release/shanjie-eval lmidx build --lm "$s/data/lm/bigram.sjlm" --out "$s/data/lm/bigram.sjli"
   sha256sum -c data/colloquial-attribution.tsv.sha256 >/dev/null || fail "data/lm/colloquial-attribution.tsv does not match its hash"
   scripts/attribution.sh > "$s/LICENSES/CC-BY-SA-4.0-attribution.txt"
   find "$s" -type d -exec chmod 0755 {} +
@@ -289,6 +291,7 @@ expected() {
       done < "$REPO/scripts/bundled-data.txt"
       echo "$d/lexicon/lexicon-core.sjlx"
       echo "$d/lexicon/predidx-core.sjpi"
+      echo "$d/lm/bigram.sjli"
       while IFS=$'\t' read -r mf _; do echo "$d/lm/$mf"; done < "$REPO/data/models.tsv"
     fi
   } | LC_ALL=C sort

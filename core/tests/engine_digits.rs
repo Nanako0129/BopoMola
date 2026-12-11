@@ -49,7 +49,7 @@ fn shared() -> &'static Shared {
         let lm_file = root().join("data/lm/bigram.sjlm");
         assert!(lm_file.exists(), "data/lm/bigram.sjlm is missing: gh release download model-v6 -R Nanako0129/shanjie -p bigram.sjlm -D data/lm");
         // As `Engine::load_lm` loads it: with `bigram.sjli` beside the model (the mapped run) the word offsets and back-off weights are read from it.
-        let lm = Lm::load_indexed(&lm_file, core::lm::LmIdxFrom::Beside).unwrap();
+        let lm = Lm::load_indexed_for_profile(&lm_file, core::lm::LmIdxFrom::Beside, core::lm::Profile::Chat).unwrap();
         let dir = root().join("data/lexicon");
         let (lex, pack_text) = load_lexicon_packs(&dir, None).unwrap();
         let overlay = capping_overlay(&dir, &pack_text).unwrap();
