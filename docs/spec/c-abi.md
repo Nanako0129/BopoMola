@@ -91,12 +91,12 @@
   - `shanjie_engine_set_shuangpin_scheme(engine, scheme_id, out)`：切換內建雙拼方案（`0` 微軟雙拼預設、`1` 國標雙拼 GB/T 34947-2017）。先 `clear_out(out)` 再檢 NULL（回 1）；`scheme_id > 1` 回 2 且原方案與組字不變、`*out = NULL`；成功時呼叫 `setting_changed()`＋`clear_all()`（清空組字、`flypy_cache` 並作廢 pending `RerankJob`／`PredJob`）、原子換上 `Arc<ShuangpinScheme>` 並回傳清空快照（只有目前為雙拼排列 `layout = 2` 或已有首鍵表時才立即重建 per-engine `FirstKeyBodies`（含 `';'` 第 27 鍵）；新建 `layout = 0` 等非雙拼引擎一樣回 0，並延後至首次雙拼查詢才建立首鍵表）；回 4 時必呼叫 `discard(engine)`。
   - `shanjie_engine_set_shuangpin_custom(engine, data, len, out)`：先 `clear_out(out)` 再檢 NULL（回 1）與 `len == 0 || len > 65536`（早於 `slice::from_raw_parts` 回 2）；驗證通過後同上原子切換、清空狀態與依同條件立即或延後重建 `FirstKeyBodies`；驗證失敗回 2 且原方案與組字不變、`*out = NULL`；回 4 時必呼叫 `discard(engine)`。核心絕不接受檔案路徑，也不保留任何外部中繼／標題字串（R2）。
 - **回傳快照的設定函式**：碼 1、2、4（`set_profile` 另可回 3，表惰性載入目標設定連文表失敗，此時 `*out` 為 NULL、原設定與組字保留且不重設引擎），成功回 0 與快照（`handled` 1、`commit` 空，除非這次設定結束了一個英文段而讓組字區到達第 128 個單位，那時 `commit` 是送出的整串）。
-- **不回輸出的函式**（`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_*`、`rerank_levels`）：只有碼，沒有快照。`set_left_context` 收到不是 UTF-8 的字串回 2 並清掉前文；NULL 或空字串表示沒有前文。核心拿前文做三件事：結尾 ≤ 2 個漢字當 n-gram 的歷史詞與學習的鍵；最後 64 個字元裡兩個都是漢字的相鄰字元對集合給解碼的前文重現項（`docs/spec/decoder.md` §4.6，不保存原文）；會意模型宣告的前文長度，或結尾的英文詞，給重排與英文表。這些都不經 C ABI 回傳。
+- **不回輸出的函式**（`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_*`、`rerank_levels`、`set_rerank_threads`、`rerank_threads`）：只有碼，沒有快照。`set_left_context` 收到不是 UTF-8 的字串回 2 並清掉前文；NULL 或空字串表示沒有前文。核心拿前文做三件事：結尾 ≤ 2 個漢字當 n-gram 的歷史詞與學習的鍵；最後 64 個字元裡兩個都是漢字的相鄰字元對集合給解碼的前文重現項（`docs/spec/decoder.md` §4.6，不保存原文）；會意模型宣告的前文長度，或結尾的英文詞，給重排與英文表。這些都不經 C ABI 回傳。
 
 ### 4.3 碼 4 之後
 
 - 解碼、載入、設定、重排工作與按鍵這一類呼叫回 4 時，引擎自動 `reset`（丟棄模式）：組字區、固定詞與前文清空，語言模型、設定與 ASCII 狀態保留，之後的輸出和新建、載入相同模型、使用相同設定的引擎相同。`set_profile` 回 4 時新的設定保留，只丟棄組字（設定是殼的意圖，組字才可能只改一半）。
-- 不重設的例外：`shanjie_rerank_run`、`shanjie_pred_run`（沒有引擎）；沒有改任何狀態的函式（`rerank_levels`、`learning_status`、`pred_pending`、`pred_catch_ups`）；`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_open`、`learning_clear`（沒有組字狀態在半路上）。
+- 不重設的例外：`shanjie_rerank_run`、`shanjie_pred_run`（沒有引擎）；沒有改任何狀態的函式（`rerank_levels`、`rerank_threads`、`learning_status`、`pred_pending`、`pred_catch_ups`）；不改解碼與輸出的 `set_rerank_threads`（它的 4 是常駐池的執行緒開不起來，引擎維持 1）；`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_open`、`learning_clear`（沒有組字狀態在半路上）。
 - panic 一律變成碼 4，不會穿過 C 邊界。
 
 ## 5. 所有權與執行緒
@@ -124,6 +124,7 @@
 - 未定義行為：同一個工作 `free` 兩次、`free` 之後再 `run` 或 `apply`、`free` 不是 `rerank_take` 交出的指標、同一個工作同時在兩個執行緒使用（`run` 進行中同時 `apply` 或 `free`）。
 - 過期：只有會重新解碼的改變讓結果作廢（完成音節、刪除、選字、預測列選字、標點、⌘⌫ 遺忘、改變解碼的設定、換模型、選字記憶的開檔與清除、切換 `set_learning_read`）；不重新解碼的鍵（游標移動、未完成的注音符號、進入預測列、直通鍵）、`set_learning` 與未改變值的 `set_learning_read` 不讓結果作廢。送出時還沒套用的工作作廢。細節見 `docs/spec/semantic-rerank.md`。
 - 工作與結果內含候選文字：不寫進任何紀錄（含指標），`load_tinylm` 的路徑也不寫。
+- 重排的執行緒數（`docs/spec/semantic-rerank.md` §2.4，LINUX-MT-2）：`set_rerank_threads(e, n)` 只收 1（建立時的預設）與 4，其他值回 2、狀態不變，`e` 為 NULL 回 1。4 表示這個引擎之後交出的工作，在可攜路徑上把會意的不轉置 int8 乘法分列給程序裡唯一一個常駐池（3 條工作執行緒加上跑 `rerank_run` 的那一條）算，結果和 1 逐位元相同；設成 4 的當下就建池，開不出執行緒時回 4、引擎維持 1（之後也不再試）。已經交出的工作維持它被建立時的值。`rerank_threads(e, &n)` 讀回現在生效的值（1 或 4），`e` 或 `n` 為 NULL 回 1。兩者都不改解碼與輸出，回 4 也不重設引擎。只有要它的殼才呼叫（Linux 的殼，4 個以上的 CPU，`docs/spec/linux.md` §2）；Apple 平台的乘法走 Accelerate，池子建了也閒著。池子的執行緒不 join；池子建立之後 `fork` 出來的子程序沒有它們，在那裡算會永遠等。
 
 ### 5.4 共用部分的 handle
 
@@ -187,6 +188,7 @@
 | `set_english_overwrite` | 1 |
 | `set_english_key_order` | 1 |
 | `set_english_reversal_guard` | 1 |
+| `set_digit_reorder_zhuyin_first` | 0（與 `set_english_reversal_guard` 同碼；開時整串 `d = 0` 顛倒數字列音節收尾不扣 ρ） |
 | `set_english_auto` | 1（沒有 `english.tsv` 時不生效） |
 | `set_fuzzy` | 0 |
 | `set_tone3` | 1（三聲變調與口語變調，一個開關；`docs/spec/decoder.md` §6.6、§8.7） |

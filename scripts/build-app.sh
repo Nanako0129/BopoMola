@@ -70,16 +70,16 @@ shasum -a 256 -c data/kn.sjkn.sha256 >/dev/null \
 shasum -a 256 -c data/tinylm.sjtl.sha256 >/dev/null \
   || fail "data/lm/tinylm.sjtl does not match data/tinylm.sjtl.sha256; download sj-sr-10-31m (會意 SJ-SR-10-31M) again"
 # The trigram table of the formal profile (docs/spec/decoder.md §3.4): bound to the bigram model's hash; the core loads it from beside the model.
-[ -f data/lm/trigram.sjt3 ] || fail "data/lm/trigram.sjt3 is missing (the trigram table of the formal profile). Download the sj-cx-2-7.7m release asset:
-  gh release download sj-cx-2-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D data/lm"
+[ -f data/lm/trigram.sjt3 ] || fail "data/lm/trigram.sjt3 is missing (the trigram table of the formal profile). Download the sj-cx-3-7.7m release asset:
+  gh release download sj-cx-3-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D data/lm"
 shasum -a 256 -c data/trigram.sjt3.sha256 >/dev/null \
-  || fail "data/lm/trigram.sjt3 does not match data/trigram.sjt3.sha256; download sj-cx-2-7.7m again"
+  || fail "data/lm/trigram.sjt3 does not match data/trigram.sjt3.sha256; download sj-cx-3-7.7m again"
 # The trigram table of the chat profile (docs/spec/decoder.md §3.6): bound to the same bigram.sjlm; the core loads it from beside the model too, and a
 # missing one would silently leave chat on the bigram.
-[ -f data/lm/trigram-chat.sjt3 ] || fail "data/lm/trigram-chat.sjt3 is missing (the trigram table of the chat profile, docs/spec/decoder.md §3.4). Download the sj-cx-2-950k release asset:
-  gh release download sj-cx-2-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D data/lm"
+[ -f data/lm/trigram-chat.sjt3 ] || fail "data/lm/trigram-chat.sjt3 is missing (the trigram table of the chat profile, docs/spec/decoder.md §3.4). Download the sj-cx-3-950k release asset:
+  gh release download sj-cx-3-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D data/lm"
 shasum -a 256 -c data/trigram-chat.sjt3.sha256 >/dev/null \
-  || fail "data/lm/trigram-chat.sjt3 does not match data/trigram-chat.sjt3.sha256; download sj-cx-2-950k again"
+  || fail "data/lm/trigram-chat.sjt3 does not match data/trigram-chat.sjt3.sha256; download sj-cx-3-950k again"
 # The colloquial table of the chat rerank (docs/spec/semantic-rerank.md §4.6) and the list that attributes the public sentences
 # its counts come from (docs/spec/semantic-rerank.md §4.7): both are assets of the data release sj-cl-2-69k, and both must match the hashes recorded in git.
 [ -f data/lm/colloquial.sjlm ] || fail "data/lm/colloquial.sjlm is missing (the colloquial table, 常談). Download the sj-cl-2-69k release assets:

@@ -116,13 +116,15 @@ pub(crate) fn poll_snapshot_allowed(layout: u8, out: &Out) -> bool {
 /// vertical rows (`candidate_vertical = 1`, `candidate_columns = 0`), clamps
 /// `candidate_selected` into `0..(candidates.len() as i32)`, keeps `candidate_first` /
 /// `candidate_total` consistent with `proto::out_ok`, and clears newer UI metadata
-/// (`pred_pending`, `english_run_utf16_*`, `active_span_utf16_*`).
+/// (`pred_pending`, `english_run_utf16_*`, `active_span_utf16_*`, `unfinished_span_utf16_*`).
 pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
     out.pred_pending = false;
     out.english_run_utf16_start = 0;
     out.english_run_utf16_len = 0;
     out.active_span_utf16_start = 0;
     out.active_span_utf16_len = 0;
+    out.unfinished_span_utf16_start = 0;
+    out.unfinished_span_utf16_len = 0;
     if out.candidate_selected < 0 || out.candidates.is_empty() || out.preedit.is_empty() {
         out.candidates.clear();
         out.candidate_selected = -1;
@@ -1941,6 +1943,8 @@ mod tests {
             english_run_utf16_len: 0,
             active_span_utf16_start: 0,
             active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
             candidates: vec![],
         }
     }
@@ -2083,6 +2087,7 @@ mod tests {
         expanded.candidates = (0..27).map(|i| vec![0x4E00 + i as u16]).collect();
         expanded.english_run_utf16_len = 1;
         expanded.active_span_utf16_len = 1;
+        expanded.unfinished_span_utf16_len = 1;
         assert!(proto::out_ok(&expanded));
         server.write_all(&proto::encode_server(2, &ServerMsg::Out(expanded)).unwrap(), soon()).expect("out written");
         let Ok((o, keep)) = super::call(&mut l, 7, Key { kind: 1, ch: 's' as u32, modifiers: 0 }, true, &[]) else { panic!("key call") };
@@ -2092,6 +2097,7 @@ mod tests {
         assert!(o.candidates.len() == 9 && o.candidate_selected == 8);
         assert!(!o.pred_pending && o.english_run_utf16_start == 0 && o.english_run_utf16_len == 0);
         assert!(o.active_span_utf16_start == 0 && o.active_span_utf16_len == 0);
+        assert!(o.unfinished_span_utf16_start == 0 && o.unfinished_span_utf16_len == 0);
 
         // T_CONFIG refresh also sanitizes under version_mismatch == true.
         let raw_cfg_v2 = ClientConfig {
@@ -2546,6 +2552,8 @@ mod guard_tests {
             english_run_utf16_len: 2,
             active_span_utf16_start: 1,
             active_span_utf16_len: 1,
+            unfinished_span_utf16_start: 1,
+            unfinished_span_utf16_len: 1,
             candidates: (0..27).map(|i| vec![0x4E00 + i as u16]).collect(),
         }
     }
@@ -2570,6 +2578,8 @@ mod guard_tests {
                 assert_eq!(out.english_run_utf16_len, 0);
                 assert_eq!(out.active_span_utf16_start, 0);
                 assert_eq!(out.active_span_utf16_len, 0);
+                assert_eq!(out.unfinished_span_utf16_start, 0);
+                assert_eq!(out.unfinished_span_utf16_len, 0);
             }
         }
 
@@ -2595,6 +2605,8 @@ mod guard_tests {
             assert_eq!(empty.english_run_utf16_len, 0);
             assert_eq!(empty.active_span_utf16_start, 0);
             assert_eq!(empty.active_span_utf16_len, 0);
+            assert_eq!(empty.unfinished_span_utf16_start, 0);
+            assert_eq!(empty.unfinished_span_utf16_len, 0);
         }
 
         // Passive prediction row (candidate_vertical = 2, candidate_selected = -1, candidates.len() = 5)
@@ -2622,6 +2634,8 @@ mod guard_tests {
         assert_eq!(pred.english_run_utf16_len, 0);
         assert_eq!(pred.active_span_utf16_start, 0);
         assert_eq!(pred.active_span_utf16_len, 0);
+        assert_eq!(pred.unfinished_span_utf16_start, 0);
+        assert_eq!(pred.unfinished_span_utf16_len, 0);
 
         // Snapshot with empty candidates also remains snapshot_ok.
         let mut snap_empty = sample_out();
@@ -2795,6 +2809,8 @@ mod pending_key_tests {
             english_run_utf16_len: 0,
             active_span_utf16_start: 0,
             active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
             candidates: vec![],
         }
     }

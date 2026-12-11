@@ -9,6 +9,31 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
+/// Formats a pathless [`core::engine::LoadError`] with the CLI directory/file context so user-facing CLI errors name the exact path on disk
+/// according to [`core::engine::LoadSource`] (never guessing by basename).
+pub fn fmt_load_error(
+    err: core::engine::LoadError,
+    data_dir: &Path,
+    packs_dir: Option<&Path>,
+    extra_file: Option<&Path>,
+    lexicon_bin: Option<&Path>,
+) -> String {
+    use core::engine::LoadSource;
+    let resolve = |source: LoadSource, file: &str| -> PathBuf {
+        match source {
+            LoadSource::LexiconBin => lexicon_bin.map(Path::to_path_buf).unwrap_or_else(|| data_dir.join(file)),
+            LoadSource::ExtraFile => extra_file.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(file)),
+            LoadSource::PackDir => packs_dir.map(|p| p.join(file)).unwrap_or_else(|| data_dir.join(file)),
+            LoadSource::DataDirRoot => data_dir.to_path_buf(),
+            LoadSource::DataDir => data_dir.join(file),
+        }
+    };
+    match err {
+        core::engine::LoadError::Read { source, file, kind } => format!("cannot read {} ({kind:?})", resolve(source, &file).display()),
+        core::engine::LoadError::Parse { source, file, detail } => format!("cannot parse the lexicon in {}: {detail}", resolve(source, &file).display()),
+    }
+}
+
 /// The summary-line mark of the checkout's word-boost table at the default value (`+wb:<first 8 hex of data/lexicon/word-boost.tsv>`,
 /// docs/spec/decoder.md §4.8), "" without the file: the tests that pin a default tag build it with this, so a new row in the table moves no pin.
 pub fn word_boost_mark() -> String {
@@ -168,5 +193,29 @@ mod tests {
     #[test]
     fn rowstats_rows_count_from_one() {
         assert_eq!(format_rowstats(&[(true, "a".into(), "a".into()), (false, "ab".into(), "ac".into())]), "1\t1\t0\t1\n2\t0\t1\t2\n");
+    }
+
+    #[test]
+    fn fmt_load_error_uses_source_category_not_basename() {
+        use core::engine::{LoadError, LoadSource};
+        let data_dir = Path::new("/repo/data/lexicon");
+        let packs_dir = Path::new("/repo/data/packs");
+        let extra = Path::new("/tmp/mcbpmf-data.txt");
+        let lex_bin = Path::new("/tmp/custom.sjlx");
+
+        // Same basename as --extra-overlay, but LoadSource::DataDir must still point to data_dir.
+        let e1 = LoadError::Read { source: LoadSource::DataDir, file: "mcbpmf-data.txt".into(), kind: std::io::ErrorKind::NotFound };
+        let s1 = fmt_load_error(e1, data_dir, Some(packs_dir), Some(extra), Some(lex_bin));
+        assert!(s1.contains("/repo/data/lexicon/mcbpmf-data.txt") && !s1.contains("/tmp/mcbpmf-data.txt"), "{s1}");
+
+        // LoadSource::ExtraFile points to extra_file.
+        let e2 = LoadError::Read { source: LoadSource::ExtraFile, file: "mcbpmf-data.txt".into(), kind: std::io::ErrorKind::PermissionDenied };
+        let s2 = fmt_load_error(e2, data_dir, Some(packs_dir), Some(extra), Some(lex_bin));
+        assert!(s2.contains("/tmp/mcbpmf-data.txt"), "{s2}");
+
+        // LoadSource::LexiconBin points to lexicon_bin even when extra_file is also supplied.
+        let e3 = LoadError::Parse { source: LoadSource::LexiconBin, file: "custom.sjlx".into(), detail: "bad lexicon-core.sjlx (Hash)".into() };
+        let s3 = fmt_load_error(e3, data_dir, Some(packs_dir), Some(extra), Some(lex_bin));
+        assert!(s3.contains("/tmp/custom.sjlx") && !s3.contains("/repo/data/lexicon/custom.sjlx"), "{s3}");
     }
 }

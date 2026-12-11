@@ -289,8 +289,8 @@ pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
         enabled: act && cfg.demote_sensitive && cfg.rerank_levels_mask != 0,
     });
 
-    // 9. 已開啟的詞包 block (only when loaded_packs_mask != 0)
-    if cfg.loaded_packs_mask != 0 {
+    // 9. 已開啟的詞包 block (only when at least one menu-listed pack bit is loaded)
+    if PACK_MENU_ORDER.iter().any(|&(bit, _)| (cfg.loaded_packs_mask & bit) != 0) {
         items.push(MenuEntry::Separator);
         items.push(MenuEntry::Item {
             id: ID_HEADER_LOADED_PACKS,
@@ -2064,5 +2064,16 @@ mod tests {
             assert!(m.radius > 0.0 && m.radius < inner * 0.5, "corner radius fits cleanly at size={size}");
             assert!(m.nudge_y < 0.0 && m.nudge_y.abs() < s * 0.1, "optical nudge stays subtle at size={size}");
         }
+    }
+
+    #[test]
+    fn menu_omits_packs_header_when_only_unlisted_pack_bits_set() {
+        let mut cfg = base_cfg();
+        cfg.loaded_packs_mask = 0x60; // bits 5 and 6 only (unlisted in 5-pack menu)
+        let entries = build_menu_spec(&cfg, default_inputs());
+        assert!(
+            !entries.iter().any(|e| matches!(e, MenuEntry::Item { id, .. } if *id == ID_HEADER_LOADED_PACKS)),
+            "must not render an empty 已開啟的詞包 header when no listed pack bit is set"
+        );
     }
 }

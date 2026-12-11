@@ -57,7 +57,11 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// 11 (WIN-CAND-SIZE): appends `candidate_size: u8` (`0..=2`, default `0`) to the end of `ClientConfig` (body offset 37,
 /// after `update_avail`), preserving `learning_status_flags` at offset 26 and all existing bool offsets. A PROTO 10 host
 /// answers a PROTO 11 `Hello` with `Refuse { 1 }`, and vice versa.
-pub const PROTO: u16 = 11;
+/// 12 (WIN-RAW-PREEDIT / v1.2.0 unified wire bump): widens `LOADED_PACKS_MAX_MASK` from `0x1F` (5 packs) to `0x7F`
+/// (7 packs; `ClientConfig` stays 23 fields / 38 bytes), and appends `unfinished_span_utf16_start: u32` and
+/// `unfinished_span_utf16_len: u32` after `active_span_utf16_len` in `Out` (fixed header 48 -> 56 bytes). A PROTO 11 host
+/// answers a PROTO 12 `Hello` with `Refuse { 1 }`, and vice versa.
+pub const PROTO: u16 = 12;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -117,8 +121,8 @@ pub const REFUSE_CLIENT: u32 = 3;
 pub const LEARNING_STATUS_UNAVAILABLE: u8 = 1 << 0;
 pub const LEARNING_STATUS_CANNOT_SAVE: u8 = 1 << 1;
 
-/// `ClientConfig.loaded_packs_mask` valid bitmask (`0..=0x1F`, 5 word packs).
-pub const LOADED_PACKS_MAX_MASK: u8 = 0x1F;
+/// `ClientConfig.loaded_packs_mask` valid bitmask (`0..=0x7F`, up to 7 word packs).
+pub const LOADED_PACKS_MAX_MASK: u8 = 0x7F;
 
 /// Per-connection `ClientConfig.app_chat_state` values (WIN-W12 S3).
 pub const APP_CHAT_HIDDEN: u8 = 0;
@@ -224,7 +228,7 @@ pub struct ClientConfig {
     pub demote_sensitive: bool,
     /// Whether semantic reranking is enabled (`Rerank`).
     pub rerank: bool,
-    /// 5-bit mask of word packs actually loaded in the live engine (`0..=0x1F`).
+    /// 7-bit mask of word packs actually loaded in the live engine (`0..=0x7F`).
     pub loaded_packs_mask: u8,
     /// Per-connection chat/formal toggle state overlaid by the host (`0` hidden, `1` formal, `2` chat).
     pub app_chat_state: u8,
@@ -300,6 +304,8 @@ pub struct Out {
     pub english_run_utf16_len: u32,
     pub active_span_utf16_start: u32,
     pub active_span_utf16_len: u32,
+    pub unfinished_span_utf16_start: u32,
+    pub unfinished_span_utf16_len: u32,
     pub candidates: Vec<Vec<u16>>,
 }
 
@@ -490,6 +496,8 @@ fn enc_out(e: &mut Enc, o: &Out) {
     e.u32(o.english_run_utf16_len);
     e.u32(o.active_span_utf16_start);
     e.u32(o.active_span_utf16_len);
+    e.u32(o.unfinished_span_utf16_start);
+    e.u32(o.unfinished_span_utf16_len);
     e.text(&o.commit);
     e.text(&o.preedit);
     e.u32(o.candidates.len() as u32);
@@ -668,6 +676,8 @@ impl<'a> Dec<'a> {
             english_run_utf16_len: self.u32()?,
             active_span_utf16_start: self.u32()?,
             active_span_utf16_len: self.u32()?,
+            unfinished_span_utf16_start: self.u32()?,
+            unfinished_span_utf16_len: self.u32()?,
             commit: self.text()?,
             preedit: self.text()?,
             candidates: self.texts(CAND_MAX)?,
@@ -847,7 +857,8 @@ impl HostSession {
 /// The client's own checks of an `Out`, beyond parsing (WIN-W1 §1.2):
 /// - caret within `preedit`, no control characters in `commit` or `preedit`;
 /// - `candidate_vertical <= 2`, `candidate_columns` in `{0, 3, 9}`, `candidates.len() <= CAND_MAX`;
-/// - `english_run_utf16_*` and `active_span_utf16_*` fit within `preedit.len()` using `u64` widened addition;
+/// - `english_run_utf16_*`, `active_span_utf16_*`, and `unfinished_span_utf16_*` fit within `preedit.len()` using `u64`
+///   widened addition (and `unfinished_span_utf16_len == 0` requires `unfinished_span_utf16_start == 0`);
 /// - empty candidates: `candidate_selected == -1 && candidate_first == 0 && candidate_total == 0 && candidate_columns == 0`;
 /// - passive prediction row (`candidate_selected == -1 && !candidates.is_empty()`):
 ///   `candidates.len() <= 9 && candidate_first == 0 && candidate_total == candidates.len() as u32 && candidate_columns == 0 && (candidate_vertical == 0 || candidate_vertical == 2) && !preedit.is_empty() && candidates.iter().all(|c| cand_ok(c))`;
@@ -866,6 +877,11 @@ pub fn out_ok(o: &Out) -> bool {
         return false;
     }
     if u64::from(o.active_span_utf16_start) + u64::from(o.active_span_utf16_len) > pre_len {
+        return false;
+    }
+    if (o.unfinished_span_utf16_len == 0 && o.unfinished_span_utf16_start != 0)
+        || u64::from(o.unfinished_span_utf16_start) + u64::from(o.unfinished_span_utf16_len) > pre_len
+    {
         return false;
     }
     let n = o.candidates.len();
@@ -982,6 +998,8 @@ mod tests {
             english_run_utf16_len: 0,
             active_span_utf16_start: 0,
             active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
             candidates: vec![],
         }
     }
@@ -1131,16 +1149,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_11_version_and_refuse_and_pushed() {
-        assert!(PROTO == 11);
+    fn proto_12_version_and_refuse_and_pushed() {
+        assert!(PROTO == 12);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 11, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 12, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 11 client reads older Refuse { 1 }.
-        for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16] {
+        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 12 client reads older Refuse { 1 }.
+        for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16] {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1228,9 +1246,16 @@ mod tests {
             let mut sz_cfg = base;
             sz_cfg.candidate_size = sz;
             let frame = encode_server(1, &ServerMsg::Config(sz_cfg)).unwrap();
-            assert_eq!(frame.len(), HEADER_LEN + 38, "ClientConfig body length in PROTO 11 is 38 bytes");
+            assert_eq!(frame.len(), HEADER_LEN + 38, "ClientConfig body length in PROTO 12 is 38 bytes");
             assert_eq!(frame[HEADER_LEN + 37], sz, "candidate_size sits at trailing body offset 37");
             assert!(decode_server(&frame) == Some((1, ServerMsg::Config(sz_cfg))));
+        }
+        // PROTO 12 widens loaded_packs_mask to 7 bits (0x00..=0x7F).
+        for mask in [0x00u8, 0x1F, 0x20, 0x40, 0x7F] {
+            let mut m_cfg = base;
+            m_cfg.loaded_packs_mask = mask;
+            let frame = encode_server(1, &ServerMsg::Config(m_cfg)).unwrap();
+            assert!(decode_server(&frame) == Some((1, ServerMsg::Config(m_cfg))));
         }
         let bad: [fn(&mut ClientConfig); 15] = [
             |c| c.key_scheme = 2,
@@ -1242,7 +1267,7 @@ mod tests {
             |c| c.rerank_levels_mask = 8,
             |c| c.learning_status_flags = 4,
             |c| c.learning_status_flags = 0x80,
-            |c| c.loaded_packs_mask = 0x20,
+            |c| c.loaded_packs_mask = 0x80,
             |c| c.loaded_packs_mask = 0xFF,
             |c| c.app_chat_state = 3,
             |c| c.app_chat_state = 0xFF,
@@ -1311,7 +1336,7 @@ mod tests {
         let f46 = encode_server(1, &ServerMsg::Out(o46)).unwrap();
         assert!(decode_server(&f46).is_none(), "46 candidates refused at decode");
 
-        // u32::MAX overflow checks on english_run_utf16_* and active_span_utf16_*.
+        // u32::MAX overflow and zero-len non-zero-start checks on english_run_utf16_*, active_span_utf16_*, and unfinished_span_utf16_*.
         let mut o = out();
         o.english_run_utf16_start = u32::MAX;
         o.english_run_utf16_len = 2;
@@ -1320,6 +1345,28 @@ mod tests {
         o.active_span_utf16_start = u32::MAX;
         o.active_span_utf16_len = 2;
         assert!(!out_ok(&o), "active_span u32 overflow refused");
+        let mut o = out();
+        o.unfinished_span_utf16_start = u32::MAX;
+        o.unfinished_span_utf16_len = 0;
+        assert!(!out_ok(&o), "unfinished_span len==0 with non-zero start refused");
+        let mut o = out();
+        o.unfinished_span_utf16_start = 1;
+        o.unfinished_span_utf16_len = 0;
+        assert!(!out_ok(&o), "unfinished_span len==0 with start=1 refused");
+        let mut o = out();
+        o.unfinished_span_utf16_start = u32::MAX;
+        o.unfinished_span_utf16_len = 1;
+        assert!(!out_ok(&o), "unfinished_span u32 overflow refused");
+        let mut o = out();
+        o.unfinished_span_utf16_start = o.preedit.len() as u32;
+        o.unfinished_span_utf16_len = 1;
+        assert!(!out_ok(&o), "unfinished_span past end of preedit refused");
+        let mut o = out();
+        o.unfinished_span_utf16_start = 0;
+        o.unfinished_span_utf16_len = o.preedit.len() as u32;
+        assert!(out_ok(&o), "valid unfinished_span covering full preedit accepted");
+        let f_unf = encode_server(1, &ServerMsg::Out(o.clone())).unwrap();
+        assert!(decode_server(&f_unf) == Some((1, ServerMsg::Out(o))));
 
         // Empty candidates requires candidate_columns == 0.
         let mut o = out();

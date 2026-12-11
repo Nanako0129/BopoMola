@@ -1435,6 +1435,42 @@ pub unsafe extern "C" fn shanjie_engine_set_english_reversal_guard(
     rc
 }
 
+/// docs/spec/english-mixed.md §1.1, §7.3, §12. `enabled` 0 or 1 (default 0): while 1 (and `set_english_reversal_guard` 1,
+/// `set_english` 1, and `digits.tsv` + model loaded), whole-run (`d == 0`) column-reordered closing digit-row syllables score
+/// with zero reorder penalty instead of `RHO`/`RHO_COMP`; `d >= 1` and late rejoin keep `RHO`. Returns the snapshot like
+/// `set_english_reversal_guard`; any other value changes nothing and returns 2.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_digit_reorder_zhuyin_first(
+    engine: *mut ShanjieEngine,
+    enabled: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if enabled > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_digit_reorder_zhuyin_first(enabled == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// docs/spec/english-mixed.md §16.7. `enabled` 0 or 1 (default 1): while 1, and with the table `english.tsv` and a model loaded, the closing
 /// key of a syllable typed with a replaced key or a key out of column order is English when the comparison of §16 says so; 0 is the engine
 /// without that comparison. Returns the snapshot like `set_english_reversal_guard`; any other value changes nothing and returns 2.
@@ -1684,6 +1720,49 @@ pub unsafe extern "C" fn shanjie_engine_rerank_levels(engine: *mut ShanjieEngine
         }
         // SAFETY: live handle; `levels` non-NULL and writable per the caller contract.
         unsafe { *levels = (*engine).0.rerank_levels() };
+        SHANJIE_OK
+    })
+}
+
+/// docs/spec/semantic-rerank.md §2.4: how many threads the small model's not-transposed products of this engine's jobs use, 1 (default) or 4.
+/// 4 builds the process's row-split pool now (`rowpool::get_or_build`): when its threads cannot be started this returns 4 and the engine
+/// stays at 1 (so `rerank_threads` reads what is in force). Any other value is 2, state unchanged. A job already taken keeps the
+/// value it was made with. Changes no decoding and no output, so a 4 resets nothing (like `rerank_levels`).
+///
+/// # Safety
+/// `engine` is NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_rerank_threads(engine: *mut ShanjieEngine, threads: u32) -> i32 {
+    guard(|| {
+        if engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        let pool = match threads {
+            1 => None,
+            4 => match crate::tinylm::rowpool::get_or_build() {
+                Some(p) => Some(p),
+                None => return SHANJIE_ERR_INTERNAL,
+            },
+            _ => return SHANJIE_ERR_INVALID,
+        };
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        unsafe { (*engine).0.set_rerank_pool(pool) };
+        SHANJIE_OK
+    })
+}
+
+/// The value `set_rerank_threads` put in force: `*threads` is 1 or 4. Changes nothing, so a 4 resets nothing.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `threads` is NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_rerank_threads(engine: *mut ShanjieEngine, threads: *mut u32) -> i32 {
+    guard(|| {
+        if engine.is_null() || threads.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: live handle; `threads` non-NULL and writable per the caller contract.
+        unsafe { *threads = if (*engine).0.rerank_pool().is_some() { 4 } else { 1 } };
         SHANJIE_OK
     })
 }
@@ -2213,6 +2292,119 @@ mod tests {
             assert!(pool_type(e, &POOL_READING) == none, "{what}: as with no left text");
             assert!(send(e, key(ESC, '\0')).0 == 0);
         }
+        unsafe { shanjie_engine_free(e) };
+    }
+
+    // ---- LINUX-MT-2 (docs/spec/semantic-rerank.md §2.4): set_rerank_threads / rerank_threads ----
+
+    fn rerank_threads(e: *mut ShanjieEngine) -> u32 {
+        let mut n = 99u32;
+        assert!(unsafe { shanjie_engine_rerank_threads(e, &mut n) } == SHANJIE_OK, "rerank_threads");
+        n
+    }
+
+    /// The codes and the read-back: 1 by default; NULL is 1; a value other than 1 or 4 is 2 with the state unchanged; 4 and 1 read back.
+    /// (4 builds the process's pool in this test process; the tests that need a process without one run in children.)
+    #[test]
+    fn rerank_threads_codes_and_read_back() {
+        let e = new_engine(&root().join("data/lexicon"), 0);
+        let mut n = 0u32;
+        assert!(rerank_threads(e) == 1, "default");
+        assert!(unsafe { shanjie_engine_rerank_threads(ptr::null_mut(), &mut n) } == SHANJIE_ERR_NULL);
+        assert!(unsafe { shanjie_engine_rerank_threads(e, ptr::null_mut()) } == SHANJIE_ERR_NULL);
+        assert!(unsafe { shanjie_engine_set_rerank_threads(ptr::null_mut(), 4) } == SHANJIE_ERR_NULL);
+        for bad in [0u32, 2, 3, 5, 8, u32::MAX] {
+            assert!(unsafe { shanjie_engine_set_rerank_threads(e, bad) } == SHANJIE_ERR_INVALID, "{bad}");
+            assert!(rerank_threads(e) == 1, "{bad}: unchanged");
+        }
+        assert!(unsafe { shanjie_engine_set_rerank_threads(e, 4) } == SHANJIE_OK);
+        assert!(rerank_threads(e) == 4);
+        assert!(unsafe { shanjie_engine_set_rerank_threads(e, 7) } == SHANJIE_ERR_INVALID);
+        assert!(rerank_threads(e) == 4, "a bad value keeps 4");
+        assert!(unsafe { shanjie_engine_set_rerank_threads(e, 1) } == SHANJIE_OK);
+        assert!(rerank_threads(e) == 1);
+        unsafe { shanjie_engine_free(e) };
+    }
+
+    /// Design §9 (a), in a child process (the pool is one per process): when the pool's threads cannot be started, set 4 is code 4, the
+    /// engine reads back 1, no pool was counted as built, and a second set 4 fails the same way (nothing is tried again).
+    #[test]
+    fn child_rerank_threads_failed_build() {
+        if !is_child("child_rerank_threads_failed_build") {
+            return;
+        }
+        crate::tinylm::rowpool::test_hooks::arm_fail_next_build();
+        let e = new_engine(&root().join("data/lexicon"), 0);
+        assert!(unsafe { shanjie_engine_set_rerank_threads(e, 4) } == SHANJIE_ERR_INTERNAL, "a failed build is code 4");
+        assert!(rerank_threads(e) == 1, "and the engine stays at 1");
+        assert_eq!(crate::tinylm::rowpool::stats().builds, 0, "no pool counted");
+        assert!(unsafe { shanjie_engine_set_rerank_threads(e, 4) } == SHANJIE_ERR_INTERNAL, "not tried again");
+        assert!(rerank_threads(e) == 1);
+        unsafe { shanjie_engine_free(e) };
+        println!("child-ok");
+    }
+
+    #[test]
+    fn rerank_threads_failed_build() {
+        let (ok, out, err) = run_child("child_rerank_threads_failed_build", false);
+        assert!(ok && out.contains("child-ok"), "child failed: {out} {err}");
+    }
+
+    /// Design §9 (b), in a child process: with 1 (set explicitly) and the real models, running the jobs of a composition builds no pool
+    /// and no worker segment runs.
+    #[test]
+    fn child_rerank_threads_one_builds_nothing() {
+        if !is_child("child_rerank_threads_one_builds_nothing") {
+            return;
+        }
+        let e = pool_engine();
+        assert!(unsafe { shanjie_engine_set_rerank_threads(e, 1) } == SHANJIE_OK);
+        assert!(set_left(e, POOL_LEFT) == 0);
+        let _ = pool_type(e, &POOL_READING);
+        let s = crate::tinylm::rowpool::stats();
+        assert_eq!((s.builds, s.segments), (0, 0), "set 1: no pool, no segment");
+        unsafe { shanjie_engine_free(e) };
+        println!("child-ok");
+    }
+
+    #[test]
+    fn rerank_threads_one_builds_nothing() {
+        let (ok, out, err) = run_child("child_rerank_threads_one_builds_nothing", false);
+        assert!(ok && out.contains("child-ok"), "child failed: {out} {err}");
+    }
+
+    /// Design §4 and §9, the whole failure path (not on Apple, where the products run on Accelerate and never reach `gemm_q8`): a worker
+    /// segment's panic in a job of an engine set to 4 makes `shanjie_rerank_run` return 4 and keep no result (`apply` changes nothing);
+    /// the same job run again afterwards succeeds, so the pool is still usable; and its products did go through the pool.
+    #[cfg(all(panic = "unwind", not(target_vendor = "apple")))]
+    #[test]
+    fn a_worker_panic_makes_rerank_run_return_4_and_keeps_no_result() {
+        use crate::tinylm::rowpool::{stats, test_hooks};
+        let e = pool_engine();
+        assert!(unsafe { shanjie_engine_set_rerank_threads(e, 4) } == SHANJIE_OK);
+        assert!(set_left(e, POOL_LEFT) == 0);
+        let mut job: *mut ShanjieRerankJob = ptr::null_mut();
+        for k in POOL_READING.iter().flat_map(|s| keys_of(Layout::Standard, s)) {
+            assert!(send(e, k).0 == 0, "typing");
+            let (rc, j) = take(e);
+            assert!(rc == 0, "take");
+            if !j.is_null() {
+                if !job.is_null() {
+                    unsafe { shanjie_rerank_free(job) };
+                }
+                job = j;
+            }
+        }
+        assert!(!job.is_null(), "the composition made a job");
+        test_hooks::set(test_hooks::CallInject { job_panic: 0b111, ..Default::default() });
+        let rc = unsafe { shanjie_rerank_run(job) };
+        test_hooks::set(test_hooks::CallInject::default());
+        assert!(rc == SHANJIE_ERR_INTERNAL, "a worker's panic is code 4, got {rc}");
+        assert!(apply(e, job).0 == SHANJIE_NO_CHANGE, "no result kept");
+        let before = stats().segments;
+        assert!(unsafe { shanjie_rerank_run(job) } == SHANJIE_OK, "the pool still works");
+        assert!(stats().segments > before, "the job's products went through the pool");
+        unsafe { shanjie_rerank_free(job) };
         unsafe { shanjie_engine_free(e) };
     }
 
@@ -3214,6 +3406,20 @@ mod tests {
         assert!(unsafe { shanjie_engine_load_lm(e, c.as_ptr()) } == 0, "load_lm");
         let keys = |e, s: &str| s.chars().map(|ch| send(e, key(CHAR, ch))).last().unwrap();
         assert!(set_english(e, 1) == 0);
+        // set_digit_reorder_zhuyin_first: NULL / out-of-range / 0 / 1 return codes.
+        let mut o: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "b1 engine NULL");
+        assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, 1, ptr::null_mut()) } == 1, "b1 out NULL");
+        for v in [2, u32::MAX] {
+            let mut o: *mut ShanjieOutput = sentinel();
+            assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, v, &mut o) } == 2 && o.is_null(), "b1 out of range");
+        }
+        for v in [1, 0] {
+            let mut o: *mut ShanjieOutput = sentinel();
+            assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, v, &mut o) } == 0 && !o.is_null());
+            assert!(unsafe { (*o).handled } == 1);
+            unsafe { shanjie_output_free(o) };
+        }
         keys(e, "2026");
         let (rc, _, commit) = send(e, key(ENTER, '\0'));
         assert!(rc == 0 && commit == "2026", "set_english(1): 2026 Enter commits the digits");
@@ -3397,6 +3603,19 @@ mod tests {
             let mut o: *mut ShanjieOutput = sentinel();
             let rc = unsafe { shanjie_engine_set_english_auto(e, v, &mut o) };
             assert!(rc == if v > 1 { 2 } else { 0 } && o.is_null() == (v > 1), "auto codes");
+            if rc == 0 {
+                assert!(unsafe { (*o).handled } == 1);
+                unsafe { shanjie_output_free(o) };
+            }
+        }
+        // set_digit_reorder_zhuyin_first (docs/spec/english-mixed.md §1.1, §7.3, §12): default 0, same codes.
+        let mut o: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "zhuyin_first engine NULL");
+        assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, 1, ptr::null_mut()) } == 1, "zhuyin_first out NULL");
+        for v in [2, u32::MAX, 1, 0] {
+            let mut o: *mut ShanjieOutput = sentinel();
+            let rc = unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, v, &mut o) };
+            assert!(rc == if v > 1 { 2 } else { 0 } && o.is_null() == (v > 1), "zhuyin_first codes");
             if rc == 0 {
                 assert!(unsafe { (*o).handled } == 1);
                 unsafe { shanjie_output_free(o) };

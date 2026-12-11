@@ -454,7 +454,9 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
                 }
                 if is_direct_speller_child && key == "algebra" {
                     let val_no_comment = strip_unquoted_yaml_comment(val);
-                    if !val_no_comment.is_empty() || seen_algebra {
+                    // `algebra` must sit at the same indent as its `speller` siblings, else it is
+                    // a nested key of a sibling in real YAML (`alphabet:` at 2, `algebra:` at 4).
+                    if !val_no_comment.is_empty() || seen_algebra || speller_child_indent != Some(lead_spaces) {
                         return Err(SchemeError::Invalid);
                     }
                     seen_algebra = true;
@@ -534,7 +536,8 @@ fn compile_rime_rule(raw: &str, scratch: &mut PikeVmScratch, steps: &mut usize) 
     match op {
         "erase" => {
             let args = split_rule_args(rest, sep, 1)?;
-            let re = PikeRegex::compile(args[0], scratch, steps, MAX_ALGEBRA_STEPS)?;
+            // librime `Erasion::Apply` uses `regex_match` (whole string), unlike xform/derive's search.
+            let re = PikeRegex::compile_full(args[0], scratch, steps, MAX_ALGEBRA_STEPS)?;
             Ok(RimeRule::Erase(re))
         }
         "xform" => {
@@ -812,6 +815,48 @@ notes: >
 ";
         let scheme = parse_rime(with_description_blocks).expect("unrelated block scalars remain allowed");
         assert_eq!(scheme.parse_syllable('v', 'k'), Some(["ㄓㄠ"].as_slice()));
+    }
+
+    #[test]
+    fn rime_erase_is_a_whole_string_match() {
+        // librime `Erasion::Apply` uses `regex_match`: `erase/l/` must not delete `lw`, `erase/^lw$/` must.
+        let substring_only = "\
+speller:
+  algebra:
+    - xform/^luan$/lw/
+    - erase/l/
+";
+        let s = parse_rime(substring_only).unwrap();
+        assert_eq!(s.parse_syllable('l', 'w'), Some(["ㄌㄨㄢ", "ㄌㄩㄢ"].as_slice()), "`erase/l/` must not erase `lw`");
+
+        let whole = "\
+speller:
+  algebra:
+    - xform/^luan$/lw/
+    - erase/lw/
+";
+        let s = parse_rime(whole).unwrap();
+        assert_eq!(s.parse_syllable('l', 'w'), None, "`erase/lw/` matches the whole string and erases it");
+    }
+
+    #[test]
+    fn rime_algebra_indent_must_match_speller_children() {
+        let mismatched = "\
+speller:
+  alphabet: abc
+    algebra:
+      - xform/^zh/v/
+      - xform/^([bpmfdtnlgkhjqxrzcsywv])ao$/$1k/
+";
+        assert!(parse_rime(mismatched).is_err());
+        let same = "\
+speller:
+  alphabet: abc
+  algebra:
+    - xform/^zh/v/
+    - xform/^([bpmfdtnlgkhjqxrzcsywv])ao$/$1k/
+";
+        assert!(parse_rime(same).is_ok());
     }
 
     #[test]

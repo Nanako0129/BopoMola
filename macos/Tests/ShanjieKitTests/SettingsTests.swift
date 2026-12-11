@@ -114,7 +114,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(r.model.englishEnabled, "the window followed the menu's layout change")
     }
 
-    /// docs/spec/english-mixed.md §11 / 5.2 with docs/spec/english-mixed.md §10.1: the window's 重打同一個位置算英文 choice has no value false (the store stays nil until chosen), goes to the
+    /// docs/spec/english-mixed.md §11 / 5.2 with docs/spec/english-mixed.md §10.1: the window's 重複打同一個位置算英文 choice has no value false (the store stays nil until chosen), goes to the
     /// store, and is greyed with the 中英混打 switch off, and with the switch greyed (Eten); the setting is kept. The
     /// notes under the two choices are the spec's lines, and the "英文的顯示" choice is gone.
     func testEnglishOverwriteChoiceStoresAndFollowsTheSwitch() {
@@ -135,7 +135,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(r.model.englishOverwriteEnabled)
         r.controller.session.perform(.toggleEnglish)
         XCTAssertFalse(r.model.englishOverwriteEnabled, "the menu's switch off greys it too")
-        XCTAssertEqual(MenuEntry.Text.englishOverwrite, "重打同一個位置算英文")
+        XCTAssertEqual(MenuEntry.Text.englishOverwrite, "重複打同一個位置算英文")
         XCTAssertEqual(MenuEntry.Text.englishOverwriteNote, "ok、rust、gta6 這類字要靠它。開了之後，用重打同一個位置來改錯的注音也會變成英文（馬上按 Esc 變回注音）。")
         XCTAssertEqual(MenuEntry.Text.englishKeyOrderNote, "打了聲調鍵才發現音節不存在時，整段變成英文（馬上按 Esc 變回注音）；「快打時鍵序顛倒不當英文」關著時，注音鍵沒照順序也會變成英文。")
         XCTAssertEqual(MenuEntry.Text.englishReversalGuard, "快打時鍵序顛倒不當英文")

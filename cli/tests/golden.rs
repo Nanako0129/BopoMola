@@ -281,11 +281,11 @@ fn no_classes_flag_matches_its_pinned_numbers() {
     let line = |p: &str| run_py(&["--lm", &lm, "--no-classes", "--profile", p, "--dev", "302", "--context"]);
     assert_eq!(
         line("chat"),
-        "## dev302  lm-chat+ctx-noclasses+kn:880ee87c:θ1:β1+tri:24ee8645  {'n': 302, 'top1': 251, 'oracle@64': 302, 'top1_sha256': 'c28146c23c603af6a1d02cba1493ef9e5dde51050f6db101e1c72c1d7c7605be'}\n"
+        "## dev302  lm-chat+ctx-noclasses+kn:880ee87c:θ1:β1+tri:d7f992ac  {'n': 302, 'top1': 251, 'oracle@64': 302, 'top1_sha256': 'c28146c23c603af6a1d02cba1493ef9e5dde51050f6db101e1c72c1d7c7605be'}\n"
     );
     assert_eq!(
         line("formal"),
-        "## dev302  lm-formal+ctx-noclasses+kn:880ee87c:θ1:β0.75+tri:34305a2d  {'n': 302, 'top1': 261, 'oracle@64': 302, 'top1_sha256': '6fa7d20e6c865e3a859c8963529c59c9addc977b1c11d70c6a6996631f3303b8'}\n"
+        "## dev302  lm-formal+ctx-noclasses+kn:880ee87c:θ1:β0.75+tri:eb42bc3c  {'n': 302, 'top1': 261, 'oracle@64': 302, 'top1_sha256': '6fa7d20e6c865e3a859c8963529c59c9addc977b1c11d70c6a6996631f3303b8'}\n"
     );
 }
 

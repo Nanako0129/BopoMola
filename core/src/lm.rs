@@ -544,6 +544,14 @@ impl Lm {
         self.tri_of_profile(profile).map(Tri::raw_bytes)
     }
 
+    #[cfg(test)]
+    pub(crate) fn lmidx_raw_bytes(&self) -> Option<&[u8]> {
+        match &self.voff {
+            IdxTab::Mapped { img, .. } => Some(&**img),
+            IdxTab::Heap(_) => None,
+        }
+    }
+
     /// The model at `path` and the `classes.sjc` beside it (docs/spec/models.md §2.2). A missing or mismatching class
     /// file is an error, never a silent fallback. A `kn.sjkn` beside the model switches the Kneser-Ney term on
     /// (docs/spec/decoder.md §3.3); one that does not match the model is an error too.
@@ -593,10 +601,14 @@ impl Lm {
             Some(LmIdxFrom::File(f)) => Some(lmidx::open(f, model.len() as u64).map_err(LmError::Index)?),
             Some(LmIdxFrom::Beside) => {
                 let side = path.with_extension(lmidx::EXT);
-                // `symlink_metadata`: only no entry at all means the heap tables (as for the lexicon file).
-                match std::fs::symlink_metadata(&side) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    _ => Some(lmidx::open(&side, model.len() as u64).map_err(LmError::Index)?),
+                if side == path {
+                    None
+                } else {
+                    // `symlink_metadata`: only no entry at all means the heap tables (as for the lexicon file).
+                    match std::fs::symlink_metadata(&side) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        _ => Some(lmidx::open(&side, model.len() as u64).map_err(LmError::Index)?),
+                    }
                 }
             }
         };
@@ -689,6 +701,8 @@ impl Lm {
 
     /// `load` with `active`'s trigram table mapped and verified immediately, and the other profile's table deferred
     /// until `Lm::ensure_tri` is called (TRIGRAM-SLIM-2A, A0a).
+    ///
+    /// Retained as a public/test API without `.sjli` index loading; `Engine::load_lm` uses [`Lm::load_indexed_for_profile`].
     pub fn load_for_profile(path: &Path, active: Profile) -> Result<Lm, LmError> {
         Lm::load_lazy(path, true, true, active, None)
     }
@@ -4678,7 +4692,8 @@ fn decode_segment_toneless_impl<'a>(
     let tl = base.toneless();
     let fresh_on = learn.filter(|ln| ln.learner.has_new_words());
     let fresh_entries: Vec<(&[String], &str, f64)> = fresh_on.map(|ln| ln.learner.new_word_entries(ln.today, true)).unwrap_or_default();
-    let max_l = if fresh_on.is_some() { base.max_len.max(NEWWORD_MAX) } else { base.max_len };
+    let base_max = tl.max_len(colloq);
+    let max_l = if fresh_on.is_some() { base_max.max(NEWWORD_MAX) } else { base_max };
     let cfg: Scoring = scoring.into();
     let lam = cfg.lam;
     let tri_on = lm.tri_table(cfg).is_some();
@@ -5266,7 +5281,7 @@ impl CappedLexicon {
         }
 
         let n = segs.len();
-        let max_span = base.max_len.max(NEWWORD_MAX).min(n);
+        let max_span = tl.max_len(colloq).max(NEWWORD_MAX).min(n);
         for l in (1..=max_span).rev() {
             let span_segs = &segs[..l];
             let items = toneless_span_items(
@@ -8083,6 +8098,66 @@ pub(crate) mod tests {
         let mut tie_cache = TonelessDecodeCache::default();
         let tie_cached = decode_segment_toneless_cached(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, &mut tie_cache).unwrap();
         assert_toneless_bits_eq(&tie_uncached, &tie_cached, "flypy-beam1-tie-order");
+    }
+
+    #[test]
+    fn flypy_lm_decode_reads_colloquial_word_length_when_colloq_is_on() {
+        // The general lexicon only has one-syllable words; the colloquial table has the two-syllable `你好`.
+        let lex = Arc::new(
+            crate::Lexicon::parse_layers(
+                "ㄋㄧˇ 你 -1.0\n",
+                &[("ㄋㄧˇ-ㄏㄠ˙\t你好\t-1.5\tcolloq\n", crate::OverlayLayer::Extra)],
+                None,
+            )
+            .unwrap(),
+        );
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
+        let segs = crate::flypy::segment("nihk");
+        let run = |colloq: bool| {
+            decode_segment_toneless(
+                &capped,
+                &segs,
+                &lm,
+                lm.scoring(Profile::Chat),
+                "<s>",
+                End::Eos,
+                crate::BEAM_S1,
+                None,
+                false,
+                0,
+                crate::fuzzy::DELTA_SOUND,
+                None,
+                colloq,
+            )
+        };
+        let on = run(true).unwrap();
+        assert_eq!(on[0].1.len(), 1);
+        assert_eq!((on[0].1[0].0).0, "你好");
+        assert!(run(false).is_err(), "colloq off: `hk` has no general-lexicon reading");
+    }
+
+    #[test]
+    fn flypy_candidate_window_spans_colloquial_word_length_when_colloq_is_on() {
+        // A five-syllable colloquial word, longer than `NEWWORD_MAX` and than anything in the general lexicon.
+        let lex = Arc::new(
+            crate::Lexicon::parse_layers(
+                "ㄋㄧˇ 你 -1.0\n",
+                &[("ㄋㄧˇ-ㄋㄧˇ-ㄋㄧˇ-ㄋㄧˇ-ㄋㄧˇ\t你你你你你\t-1.5\tcolloq\n", crate::OverlayLayer::Extra)],
+                None,
+            )
+            .unwrap(),
+        );
+        let lm = Lm::parse(&tiny()).unwrap();
+        let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
+        let ms = crate::flypy::ShuangpinScheme::builtin_microsoft();
+        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let segs = crate::flypy::segment_with(&ms, &"ni".repeat(5));
+        let cands = |colloq: bool| {
+            capped.toneless_candidates(&segs, None, &fkb, &lm, Profile::Chat, "", None, false, 0, crate::fuzzy::DELTA_SOUND, colloq, &[])
+        };
+        assert!(cands(true).iter().any(|c| c.word == "你你你你你" && c.span_len == 5));
+        assert!(!cands(false).iter().any(|c| c.span_len == 5));
     }
 
     #[test]

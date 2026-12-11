@@ -143,6 +143,8 @@ private:
         ToggleBinding browserFirstToggle{};
         ToggleBinding abbrevToggle{};
         ToggleBinding englishToggle{};
+        ToggleBinding engRawPreeditToggle{};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock engRawPreeditSubtitle{nullptr};
         ToggleBinding engRevGuardToggle{};
         ToggleBinding engKeyOrderToggle{};
         ToggleBinding engOverwriteToggle{};

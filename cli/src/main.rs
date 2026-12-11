@@ -1,4 +1,4 @@
-use cli::common::{dev_rows, dev_rows_raw, format_rowstats, levenshtein, load_accept, load_forms, load_forms_v2, load_lenient, read_rows, read_rows_raw, root, three_field_rows};
+use cli::common::{dev_rows, dev_rows_raw, fmt_load_error, format_rowstats, levenshtein, load_accept, load_forms, load_forms_v2, load_lenient, read_rows, read_rows_raw, root, three_field_rows};
 use core::colloquial::{self, Colloquial};
 use core::engine::{Engine, Key, KeyKind, Layout, ResetMode, capping_overlay_detailed, load_curated_mask, load_lexicon_extra_detailed, load_reading_decode, load_word_boosts, load_lexicon_packs_detailed, read_packs_detailed, PACK_ACG, PACK_BEAUTY, PACK_FILES, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_OOV, PACK_QUOTES};
 use core::eval::*;
@@ -225,11 +225,11 @@ fn colloquial_checked(path: Option<String>) -> Result<Option<PathBuf>, String> {
 /// The lexicon with the chosen packs and the `--extra-overlay` rows, and the overlay text that caps the LM scores (the
 /// same helpers as the engine's `new` and `load_lm`). The extra rows travel with the pack rows, so they are capped too.
 /// `names` false is `--no-names`: names-add.tsv stays out of the lexicon (its words are then in no lexicon entry, so capping them changes nothing).
-fn load_with_packs(dir: &Path, packs: u32, pdir: &Path, extra: Option<&Path>, names: bool) -> Result<(std::sync::Arc<Lexicon>, String), String> {
+fn load_with_packs(dir: &Path, packs: u32, pdir: &Path, extra: Option<&Path>, lexicon_bin: Option<&Path>, names: bool) -> Result<(std::sync::Arc<Lexicon>, String), String> {
     // The pack rows are read once and reused for the cap; overlay-add.tsv is read again by capping_overlay, as load_lm does.
-    let (lex, pack_text) = load_lexicon_extra_detailed(dir, Some((pdir, packs)), extra, names).map_err(|e| e.to_string())?;
+    let (lex, pack_text) = load_lexicon_extra_detailed(dir, Some((pdir, packs)), extra, names).map_err(|e| fmt_load_error(e, dir, Some(pdir), extra, lexicon_bin))?;
     eprintln!("lexicon: source={}", lex.core_source());
-    let overlay = capping_overlay_detailed(dir, &pack_text).map_err(|e| e.to_string())?;
+    let overlay = capping_overlay_detailed(dir, &pack_text).map_err(|e| fmt_load_error(e, dir, None, None, None))?;
     Ok((lex, overlay))
 }
 
@@ -445,6 +445,10 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     let (mut packs, mut packs_dir) = (0u32, None::<String>);
     let mut extra_overlay = None::<String>;
     let mut threads = 1usize;
+    // docs/spec/semantic-rerank.md §2.4: `--rerank-threads 1|4` (default 1, the products of every decoding thread on that thread). 4 builds
+    // the row-split pool right after the options are read (exit 2 when its threads cannot be started: never a silent single thread) and
+    // puts every decoding thread's small-model products in it. Given (1 or 4), stderr gets `rowpool builds=<n> segments=<n>` at the end.
+    let mut rerank_threads = None::<u32>;
     let mut colloquial_core = None::<String>;
     // `--tinylm-paired`: the loaded small model counts as the colloquial term's paired model (the SHA-256 condition of
     // `colloquial::applies` is taken as met; chat and a loaded table still required). Evaluation only; the engine is unchanged.
@@ -480,6 +484,14 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
                 Some(n) if n >= 1 => threads = n,
                 _ => {
                     eprintln!("error: --threads takes a whole number of at least 1");
+                    std::process::exit(2);
+                }
+            },
+            "--rerank-threads" => match val().ok().as_deref() {
+                Some("1") => rerank_threads = Some(1),
+                Some("4") => rerank_threads = Some(4),
+                _ => {
+                    eprintln!("error: --rerank-threads takes 1 or 4");
                     std::process::exit(2);
                 }
             },
@@ -565,12 +577,26 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
             _ => return Err("unknown argument".into()),
         }
     }
+    // docs/spec/semantic-rerank.md §2.4: built as soon as the options are read; a pool that cannot start ends the run (never a silent single thread).
+    let row_pool = match rerank_threads {
+        Some(4) => match core::tinylm::rowpool::get_or_build() {
+            Some(p) => Some(p),
+            None => {
+                eprintln!("error: --rerank-threads 4: the row-split pool's threads cannot be started");
+                std::process::exit(2);
+            }
+        },
+        _ => None,
+    };
     check_lm_opts(set.as_deref(), dump.is_some() || dump_words.is_some(), picks.is_some(), packs, packs_dir.is_some())?;
     check_judge_opts(set.as_deref(), judge_v2, accept.is_some(), rejudge.is_some())?;
     if let Some(pk) = &rejudge {
         // No decoding: only --rowstats has anything to write.
         if dump.is_some() || dump_words.is_some() || picks.is_some() || tinylm_scores.is_some() || forms_rowstats.is_some() {
             return Err("--rejudge writes only --rowstats".into());
+        }
+        if rerank_threads.is_some() {
+            return Err("--rejudge does no decoding: --rerank-threads has nothing to run".into());
         }
         if set.is_some() {
             return Err("--rejudge takes the rows from --rows or --dev, not --set".into());
@@ -610,7 +636,8 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
             return Err(format!("--lexicon-bin: file not found: {p}"));
         }
     }
-    core::engine::set_lexicon_bin(lexicon_bin.map(PathBuf::from));
+    let lexicon_bin = lexicon_bin.map(PathBuf::from);
+    core::engine::set_lexicon_bin(lexicon_bin.clone());
     // The sound penalty only exists on a fuzzy-sound bit; without one the option would silently change nothing.
     if delta_given && fuzzy.unwrap_or(0) & core::fuzzy::FUZZY_SOUND == 0 {
         return Err("--fuzzy-delta-sound needs --fuzzy with a sound bit (0-3)".into());
@@ -681,7 +708,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     }
     let rss_after = tinylm.is_some().then(rss_kb).flatten();
     let dir = root().join("data/lexicon");
-    let (lex, overlay) = load_with_packs(&dir, packs, &pdir, extra_overlay.as_deref(), names)?;
+    let (lex, overlay) = load_with_packs(&dir, packs, &pdir, extra_overlay.as_deref(), lexicon_bin.as_deref(), names)?;
     // The colloquial table and the word sets of its k term, read off the lexicon just built (the engine's own way: its pack rows are the `--packs` rows,
     // `--extra-overlay` rows do not count).
     let colloq = match &colloquial_core {
@@ -709,12 +736,12 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     let table = Demote::parse(&demote_rows).filter(|d| d.check(&lex)).ok_or("bad demote.tsv")?;
     // The table is always loaded, so a malformed one stops the run even with --no-demote.
     // The rows of the pack-oov packs (not `--extra-overlay`, not other packs): their words are unknown to the model and keep the pack's score (docs/spec/decoder.md §2.5).
-    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| e.to_string())?;
-    let curated = load_curated_mask(&lex, &dir, names).map_err(|e| e.to_string())?;
+    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, Some(&pdir), None, None))?;
+    let curated = load_curated_mask(&lex, &dir, names).map_err(|e| fmt_load_error(e, &dir, None, None, None))?;
     let capped = CappedLexicon::with_packs_ceil_curated(lex.clone(), &overlay, &pack_rows, &lm, Some(&table), unseen_ceil, Some(&curated)).ok_or("bad demote.tsv")?;
     // The reading term: the engine's own table (mcbpmf-data.txt for the mc estimate of the floor readings, std-exempt.tsv for the exemptions) and its tag.
     let (capped, rd_tag) = if reading_decode {
-        let rd = load_reading_decode(&lex, &dir).map_err(|e| e.to_string())?;
+        let rd = load_reading_decode(&lex, &dir).map_err(|e| fmt_load_error(e, &dir, None, None, None))?;
         // The built-in table written out, then nothing else runs.
         if let Some(f) = &dump_reading_table {
             if Path::new(f).exists() {
@@ -738,7 +765,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
         (capped, String::new())
     };
     // The word-boost tables (docs/spec/decoder.md §4.8: `word-boost.tsv` and the `--packs` packs' `<pack>-boost.tsv`), the engine's own loader; their marks follow the reading marks.
-    let wb = if word_boost { load_word_boosts(&dir, Some((&pdir, packs)), names, None).map_err(|e| e.to_string())?.1 } else { None };
+    let wb = if word_boost { load_word_boosts(&dir, Some((&pdir, packs)), names, None).map_err(|e| fmt_load_error(e, &dir, Some(&pdir), None, None))?.1 } else { None };
     if word_boost_value.is_some() && wb.is_none() {
         return Err("--word-boost needs data/lexicon/word-boost.tsv or a --packs pack's boost table".into());
     }
@@ -1037,10 +1064,15 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
         firsts.push(out.first);
         Ok(())
     };
+    // docs/spec/semantic-rerank.md §2.4: each decoding thread (this one, or every `--threads` worker) puts its small-model products in the
+    // row-split pool around its whole body, so every rerank entry and `ll_many` of that thread uses it; with `None` nothing changes.
     if threads == 1 {
-        for i in 0..rows.len() {
-            emit(i, work(i)?)?;
-        }
+        core::tinylm::rowpool::scope(row_pool, || -> Result<(), String> {
+            for i in 0..rows.len() {
+                emit(i, work(i)?)?;
+            }
+            Ok(())
+        })?;
     } else {
         // N workers take the next block of BLOCK rows from a shared counter and send its outputs back; the main thread writes the
         // blocks in row order, holding the ones that arrive early. The first error in row order is the error: a block stops at its
@@ -1054,7 +1086,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
             let (tx, rx) = mpsc::channel::<(usize, Vec<Result<RowOut, String>>)>();
             for _ in 0..threads {
                 let (tx, work, next, written, failed, closed) = (tx.clone(), &work, &next, &written, &failed, &closed);
-                sc.spawn(move || {
+                sc.spawn(move || core::tinylm::rowpool::scope(row_pool, || {
                     while !failed.load(Ordering::Relaxed) {
                         let b = next.fetch_add(1, Ordering::Relaxed);
                         if b >= nblocks {
@@ -1081,7 +1113,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
                             return;
                         }
                     }
-                });
+                }));
             }
             drop(tx);
             let _release = Release(&closed);   // also on a panic of this thread: the workers waiting in the lookahead loop leave
@@ -1132,6 +1164,12 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     }
     if tl.is_some() && !want_scores {
         eprintln!("tinylm: rerank skipped={skipped}");
+    }
+    if rerank_threads.is_some() {
+        // docs/spec/semantic-rerank.md §2.4: with the option given, whether the run went through the row-split pool (builds) and how much of
+        // it (worker segments); without the option nothing is printed and the output is as before.
+        let s = core::tinylm::rowpool::stats();
+        eprintln!("rowpool builds={} segments={}", s.builds, s.segments);
     }
     if let Some(mut d) = dump {
         d.flush().map_err(|_| "cannot write dump".to_string())?;
@@ -1245,9 +1283,9 @@ fn run_predict(args: &[String]) -> Result<(), String> {
     // The trigram table is never read here: the prediction row scores with the bigram whatever the profile (docs/spec/decoder.md §3.4 (d)).
     let lm = Lm::load_opts(Path::new(&lm_path.ok_or("--lm is required")?), true, kn, &[]).map_err(|e| e.to_string())?;
     let dir = root().join("data/lexicon");
-    let (lex, overlay) = load_with_packs(&dir, packs, &pdir, None, true)?;
+    let (lex, overlay) = load_with_packs(&dir, packs, &pdir, None, None, true)?;
     // Prediction scores use the capped lp only; demotion applies to decoding (docs/spec/decoder.md §2.4).
-    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| e.to_string())?;
+    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, Some(&pdir), None, None))?;
     let capped = CappedLexicon::with_packs(lex.clone(), &overlay, &pack_rows, &lm, None).ok_or("cannot build the capped lexicon")?;
     let text = fs::read_to_string(file.ok_or("--predict is required")?).map_err(|e| format!("cannot read file ({:?})", e.kind()))?;
     let (rss0, t_idx) = (rss_kb(), Instant::now());
@@ -2039,12 +2077,13 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     for f in &files {
         rows.extend(read_rows(f)?);
     }
-    core::engine::set_lexicon_bin(lexicon_bin);
+    core::engine::set_lexicon_bin(lexicon_bin.clone());
     core::engine::set_predidx_bin(predidx_bin);
     core::engine::set_lmidx_bin(lmidx_bin);
     // The engine's error names only a refused index; a refused lexicon is loaded once more on its own to name it, as shanjie-replay does.
-    let mut e = cli::replay::build_engine_packs(&root(), &lm_path, None, None, profile, false, false, cli::replay::PACKS).map_err(|err| match core::engine::load_lexicon_packs_detailed(&root().join("data/lexicon"), None) {
-        Err(why) => format!("{err}: {why}"),
+    let lex_dir = root().join("data/lexicon");
+    let mut e = cli::replay::build_engine_packs(&root(), &lm_path, None, None, profile, false, false, cli::replay::PACKS).map_err(|err| match core::engine::load_lexicon_packs_detailed(&lex_dir, None) {
+        Err(why) => format!("{err}: {}", fmt_load_error(why, &lex_dir, None, None, lexicon_bin.as_deref())),
         Ok(_) => err,
     })?;
     eprintln!("lexicon: source={}", e.lexicon_source());
@@ -2230,8 +2269,8 @@ fn run_abbr(args: &[String]) -> Result<(), String> {
     // The tool's own lexicon, for cutting words and for style B's offline sets: built as `--predict` builds it (the engine's is private, and its
     // model with it, so the model file is read twice). The row and the full rank come from the engine alone.
     let lm = Lm::load(&lm_path).map_err(|e| e.to_string())?;
-    let (lex, overlay) = load_with_packs(&root().join("data/lexicon"), packs, &pdir, None, true)?;
-    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| e.to_string())?;
+    let (lex, overlay) = load_with_packs(&root().join("data/lexicon"), packs, &pdir, None, None, true)?;
+    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, Some(&pdir), None, None))?;
     let capped = CappedLexicon::with_packs(lex, &overlay, &pack_rows, &lm, None).ok_or("cannot build the capped lexicon")?;
     let sets = if style == Abbr::B { abbr_b_sets(capped.readings(&lm), false) } else { HashMap::new() };
     let tone_sets = if tone && style == Abbr::B { abbr_b_sets(capped.readings(&lm), true) } else { HashMap::new() };
@@ -2501,8 +2540,8 @@ fn run_lexbin(args: &[String]) -> Result<(), String> {
         }
     }
     let out = out.ok_or(USAGE)?;
-    let image = core::lexbin::build_image(&dir)?;
-    core::lexbin::write_atomic(&out, &image)?;
+    let image = core::lexbin::build_image(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("lexbin: wrote {} ({} bytes)", out.display(), image.len());
     Ok(())
 }
@@ -2527,8 +2566,8 @@ fn run_predidx(args: &[String]) -> Result<(), String> {
         }
     }
     let (out, dir, lm) = (out.ok_or(USAGE)?, dir.ok_or(USAGE)?, lm.ok_or(USAGE)?);
-    let image = core::predidx::build_image(&dir, &lm)?;
-    core::lexbin::write_atomic(&out, &image)?;
+    let image = core::predidx::build_image(&dir, &lm).map_err(|e| format!("{} ({}): {e}", dir.display(), lm.display()))?;
+    core::lexbin::write_atomic(&out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("predidx: wrote {} ({} bytes)", out.display(), image.len());
     Ok(())
 }
@@ -2556,9 +2595,9 @@ fn run_lmidx(args: &[String]) -> Result<(), String> {
     if std::fs::canonicalize(&out).is_ok_and(|o| std::fs::canonicalize(&lm).is_ok_and(|m| m == o)) {
         return Err("--out is the model file; give the index its own path".into());
     }
-    let image = core::lmidx::build_image(&lm)?;
-    core::lexbin::write_atomic(&out, &image)?;
-    core::lmidx::check_file(&lm, &out)?;
+    let image = core::lmidx::build_image(&lm).map_err(|e| format!("{}: {e}", lm.display()))?;
+    core::lexbin::write_atomic_checked(&out, &image, |p| core::lmidx::check_file(&lm, p))
+        .map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!("lmidx: wrote {} ({} bytes)", out.display(), image.len());
     Ok(())
 }
@@ -2660,7 +2699,8 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("cannot read lexicon ({:?})", e.kind()))?;
         std::sync::Arc::new(Lexicon::parse_with(&text, None).map_err(|e: Error| e.to_string())?)
     } else {
-        load_lexicon_packs_detailed(&root().join("data/lexicon"), None).map(|(lex, _)| lex).map_err(|e| e.to_string())?
+        let lex_dir = root().join("data/lexicon");
+        load_lexicon_packs_detailed(&lex_dir, None).map(|(lex, _)| lex).map_err(|e| fmt_load_error(e, &lex_dir, None, None, None))?
     };
     let load_time = t_load.elapsed();
 
@@ -2860,7 +2900,7 @@ mod tests {
         let (dir, pdir) = (root().join("data/lexicon"), root().join("data/packs"));
         let key = ["ㄒㄧㄢ".to_string(), "ㄓㄥ".to_string()];
         let score = |extra: Option<&Path>| {
-            let (lex, overlay) = load_with_packs(&dir, 0, &pdir, extra, false).unwrap();
+            let (lex, overlay) = load_with_packs(&dir, 0, &pdir, extra, None, false).unwrap();
             CappedLexicon::new(lex, &overlay, &lm, None).unwrap().best_lp(&key, "鮮爭")
         };
         let (with, without) = (score(Some(&file)), score(None));

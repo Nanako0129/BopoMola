@@ -550,6 +550,16 @@ void MainWindow::UpdateDynamicControls() {
 
     const bool stdLayout = (s.layout == 0);
     setToggleEnabled(m_ctrls.englishToggle, stdLayout);
+    setToggleEnabled(m_ctrls.engRawPreeditToggle, stdLayout && s.english && !s.abbreviation);
+    if (m_ctrls.engRawPreeditSubtitle) {
+        if (msScheme) {
+            m_ctrls.engRawPreeditSubtitle.Text(
+                L"先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字與刪除規則。離開輸入欄位時送出畫面上的文字（微軟注音按鍵習慣下按 Enter 不送出未完成音節；切回 Mac 時按 Enter 亦可送出）。");
+        } else {
+            m_ctrls.engRawPreeditSubtitle.Text(
+                L"先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字與刪除規則。Enter 或離開輸入欄位時送出畫面上的文字。");
+        }
+    }
     setToggleEnabled(m_ctrls.engKeyOrderToggle, stdLayout && s.english);
     setToggleEnabled(m_ctrls.engRevGuardToggle, stdLayout && s.english && s.english_key_order);
     setToggleEnabled(m_ctrls.engOverwriteToggle, stdLayout && s.english);
@@ -1453,6 +1463,29 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         s.english,
         "English",
         &m_ctrls.englishToggle));
+    {
+        auto rawPreeditBinding = MakeToggle(
+            330,
+            L"未完成音節顯示原始按鍵",
+            s.english_raw_preedit,
+            [&s](bool on) {
+                s.english_raw_preedit = on;
+                sj_settings_write_dword("EnglishRawPreedit", on ? 1u : 0u);
+            });
+        m_ctrls.engRawPreeditToggle = rawPreeditBinding;
+
+        muxc::StackPanel rightPanel;
+        rightPanel.Orientation(muxc::Orientation::Horizontal);
+        rightPanel.Spacing(12.0);
+        rightPanel.Children().Append(rawPreeditBinding.stateLabel);
+        rightPanel.Children().Append(rawPreeditBinding.toggle);
+
+        root.Children().Append(MakeSettingCard(
+            L"未完成音節顯示原始按鍵",
+            L"",
+            rightPanel,
+            &m_ctrls.engRawPreeditSubtitle));
+    }
     root.Children().Append(MakeBoolToggleCard(
         L"快打時鍵序顛倒不當英文",
         L"避免快速連打注音時因按鍵重疊誤判為英文",
@@ -1468,7 +1501,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         "EnglishKeyOrder",
         &m_ctrls.engKeyOrderToggle));
     root.Children().Append(MakeBoolToggleCard(
-        L"重打同一個位置算英文",
+        L"重複打同一個位置算英文",
         L"在同一組聲韻位置重複按鍵時視為英文輸入",
         307,
         s.english_overwrite,

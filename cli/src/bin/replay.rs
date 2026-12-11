@@ -280,14 +280,15 @@ fn run() -> Result<(), String> {
     if lmidx_bin.as_deref().is_some_and(|p| !p.is_file()) {
         return Err("--lmidx-bin: file not found".into());
     }
-    core::engine::set_lexicon_bin(lexicon_bin);
+    core::engine::set_lexicon_bin(lexicon_bin.clone());
     core::engine::set_predidx_bin(predidx_bin);
     core::engine::set_lmidx_bin(lmidx_bin);
     // The engine's error carries no reason; on a failure the lexicon is loaded once more on its own to name it (`bad lexicon-core.sjlx (Hash)`,
     // a stale or other source file), as shanjie-eval does.
+    let lex_dir = root.join("data/lexicon");
     let mut e = build_engine_packs(&root, &lm_path, tl.then_some(tl_path.as_path()), colloquial.as_deref(), profile, learn, false, packs_mask).map_err(|err| {
-        match core::engine::load_lexicon_packs_detailed(&root.join("data/lexicon"), None) {
-            Err(why) => format!("{err}: {why}"),
+        match core::engine::load_lexicon_packs_detailed(&lex_dir, None) {
+            Err(why) => format!("{err}: {}", cli::common::fmt_load_error(why, &lex_dir, None, None, lexicon_bin.as_deref())),
             Ok(_) => err,
         }
     })?;

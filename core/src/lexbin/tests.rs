@@ -555,6 +555,21 @@ fn the_build_replaces_the_file_by_rename() {
     std::fs::write(&tmp, b"someone else's").unwrap();
     assert!(write_atomic(&bin, &image).is_err());
     assert_eq!(std::fs::read(&tmp).unwrap(), b"someone else's", "the other file is kept");
+    std::fs::remove_file(&tmp).unwrap();
+    // `write_atomic_checked`: a failing check leaves the pre-existing target's inode and bytes unchanged and leaves no `.tmp*` file behind.
+    let old_bytes = b"preexisting-target-bytes".to_vec();
+    std::fs::write(&bin, &old_bytes).unwrap();
+    let old_ino = std::fs::metadata(&bin).unwrap().ino();
+    let err = write_atomic_checked(&bin, &image, |_| Err("post-write check failed".into())).unwrap_err();
+    assert_eq!(err, "post-write check failed");
+    assert_eq!(std::fs::metadata(&bin).unwrap().ino(), old_ino, "existing target inode unchanged");
+    assert_eq!(std::fs::read(&bin).unwrap(), old_bytes, "existing target bytes unchanged");
+    assert!(std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".tmp")), "no temporary file left after failed check");
+    // Item 12: `write_atomic` and `write_atomic_checked` errors never include parent directory paths.
+    let parent_marker = "shanjie-parent-marker-atomic";
+    let missing_dir = d.join(parent_marker).join("sub");
+    let err_w = write_atomic(&missing_dir.join("out.sjlx"), &image).unwrap_err();
+    assert!(err_w.contains("out.sjlx") && !err_w.contains(parent_marker) && !err_w.contains(std::path::MAIN_SEPARATOR), "{err_w}");
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -788,7 +803,7 @@ fn digit_queries(t: &crate::digits::DigitTable, lm: &Lm, capped: &CappedLexicon)
     // `1` is the key of ㄅ and `8` of ㄚ: after a digit sent, the buffer reads as more digits or as the start of ㄅㄚ.
     for c in ctxs {
         for (buf, extra, closing) in [(&['1'][..], None, false), (&['1', '8'][..], None, false), (&['1', '8'][..], Some(' '), true), (&['1'][..], Some(' '), true)] {
-            let d = sc.decide(c, &['2'], buf, extra, Some(1), closing, true, Some((crate::digits::RHO, crate::digits::RHO_SYM)), &mut PlainReuse::default());
+            let d = sc.decide(c, &['2'], buf, extra, Some(1), closing, true, Some((crate::digits::RHO, crate::digits::RHO_SYM)), None, false, &mut PlainReuse::default());
             assert!(d.pick.is_some() || d.splits.is_empty());
         }
     }
@@ -819,8 +834,13 @@ fn digit_mutations_are_refused_or_safe_within_the_time_limit() {
             let accepted = match parse(CoreBytes::Owned(b.clone().into_boxed_slice())) {
                 Ok(core) => {
                     assert_eq!(encode(core.to_parts(), &core.meta), b, "an accepted image round trips");
-                    if let Some(t) = crate::digits::DigitTable::of_core(Arc::new(core)) {
+                    let has_digits = core.digits[0].1 > 0;
+                    let table = crate::digits::DigitTable::of_core(Arc::new(core));
+                    if has_digits {
+                        let t = table.expect("accepted image with non-empty digit_meta must yield a DigitTable");
                         digit_queries(&t, &lm, &capped);
+                    } else {
+                        assert!(table.is_none());
                     }
                     true
                 }
@@ -917,5 +937,56 @@ fn the_digit_table_is_an_optional_source() {
         assert!(crate::digits::DigitTable::of_core(core).is_none());
         assert_eq!(sources(&d), ("mmap", "none"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn build_image_and_open_refuse_non_regular_sources_without_blocking() {
+    let delta = crate::tone3::neutral_delta();
+    for kind in ["fifo", "dir"] {
+        for file in ["mcbpmf-data.txt", "variant-order.tsv", DIGITS_FILE] {
+            // `build_image` must fail immediately before `load_lexicon_core_text` and name the source file.
+            let d = small_dir(&format!("nonreg-build-{kind}-{file}"));
+            let target = d.join(file);
+            let _ = std::fs::remove_file(&target);
+            match kind {
+                "fifo" => assert!(std::process::Command::new("mkfifo").arg(&target).status().unwrap().success(), "mkfifo"),
+                "dir" => std::fs::create_dir(&target).unwrap(),
+                _ => unreachable!(),
+            }
+            let err = build_image(&d).expect_err("non-regular source must fail build_image");
+            assert!(err.contains(file) && err.contains("not a regular file"), "{kind} {file}: {err}");
+            std::fs::remove_dir_all(&d).unwrap();
+
+            // `open` must refuse with `LexbinError::Stale(file)` for both `verify_hashes = false` and `true`,
+            // including `digits.tsv` when absent in header and when present in header.
+            for with_digits_in_header in [false, true] {
+                if file != DIGITS_FILE && with_digits_in_header {
+                    continue;
+                }
+                let d = small_dir(&format!("nonreg-open-{kind}-{file}-{with_digits_in_header}"));
+                if with_digits_in_header {
+                    std::fs::write(d.join(DIGITS_FILE), DIGITS).unwrap();
+                }
+                let bin = d.join(crate::engine::LEXICON_BIN_FILE);
+                write_atomic(&bin, &build_image(&d).unwrap()).unwrap();
+                let target = d.join(file);
+                let _ = std::fs::remove_file(&target);
+                match kind {
+                    "fifo" => assert!(std::process::Command::new("mkfifo").arg(&target).status().unwrap().success(), "mkfifo"),
+                    "dir" => std::fs::create_dir(&target).unwrap(),
+                    _ => unreachable!(),
+                }
+                for verify_hashes in [false, true] {
+                    assert_eq!(
+                        open(&bin, &d, true, delta, verify_hashes).err(),
+                        Some(LexbinError::Stale(file)),
+                        "{kind} {file} digits_in_header={with_digits_in_header} verify_hashes={verify_hashes}"
+                    );
+                }
+                std::fs::remove_dir_all(&d).unwrap();
+            }
+        }
     }
 }

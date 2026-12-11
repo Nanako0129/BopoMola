@@ -207,6 +207,9 @@ pub struct RerankJob {
     /// the last L characters of `Engine::left_full` (docs/spec/semantic-rerank.md §5.2; nothing longer is copied into a job).
     left: String,
     stretches: Vec<Stretch>,
+    /// docs/spec/semantic-rerank.md §2.4: the engine's row-split pool when the job was made (`Engine::set_rerank_pool`; `None`: one thread),
+    /// copied here because the job never reads the engine again. `run` puts it in its thread's scope.
+    pool: Option<&'static crate::tinylm::rowpool::Pool>,
 }
 
 /// One stretch's choice: index into the job's paths, and that path when it is not the first.
@@ -242,7 +245,14 @@ impl RerankJob {
     /// order (put together here, once per stretch): the gate, the colloquial term, the fusion, delta and the learning term all take the new first
     /// candidate as the anchor, and the chosen position is mapped back to a `paths` index (a position outside `order` is no choice: the new first).
     /// An error of the small model keeps `paths[0]`, the decoder's first, before any mapping. With an empty `order` every list is the stretch's own.
+    ///
+    /// The small model's not-transposed products go to the job's row-split pool when it has one (docs/spec/semantic-rerank.md §2.4): the same
+    /// bits as on one thread.
     pub fn run(&self) -> RerankResult {
+        crate::tinylm::rowpool::scope(self.pool, || self.run_scoped())
+    }
+
+    fn run_scoped(&self) -> RerankResult {
         let mut before = self.left.clone();
         let choices = self
             .stretches
@@ -1547,6 +1557,9 @@ pub struct Engine {
     generation: u64,
     /// The job of the last refresh, until `take_rerank_job` or the next change.
     rerank_job: Option<RerankJob>,
+    /// docs/spec/semantic-rerank.md §2.4: the row-split pool the jobs of this engine use (`set_rerank_pool`, from
+    /// `shanjie_engine_set_rerank_threads`); `None` (the default) is one thread. Not shared with engines made from this one's parts.
+    rerank_pool: Option<&'static crate::tinylm::rowpool::Pool>,
     /// zhen-mixed: the switch (default off; `set_english`).
     english: bool,
     /// Show an unfinished syllable's raw key record (default off); parsing and key dispatch are unchanged.
@@ -1662,6 +1675,11 @@ pub struct Engine {
     late_in: Option<Late>,
     /// The two penalties of the column-order reading (`digits::RHO`, `digits::RHO_SYM`); the tool hook `set_reorder_penalty` changes them.
     reorder: (f64, f64),
+    /// Opt-in B1 toggle (docs/spec/english-mixed.md §1.1, §7.3; default false): whole-run (`d == 0`) column-reordered closing syllables
+    /// score with `penalty = 0.0` (`set_digit_reorder_zhuyin_first`).
+    digit_reorder_zhuyin_first: bool,
+    /// Penalty of A5 compound-word continuation (`digits::RHO_COMP`); the tool hook `set_rho_comp` changes it.
+    rho_comp: f64,
     /// Test and tool hook: the rejoin tests made.
     ltrace: Option<Vec<LateEvent>>,
     /// docs/spec/keys-and-composition.md §5.3 step 3: the syllable ranges ⌘⌫ forgot an entry over in the latest `key()`; the head freeze leaves them alone, so
@@ -1747,32 +1765,47 @@ pub const PACK_FILES: [(u32, &str); 7] = [
     (PACK_LEGAL, "legal-add.tsv"),
 ];
 
-/// Why a lexicon load failed, for messages: the file that could not be read and its `ErrorKind`, or the lexicon text
-/// that did not parse (`path` is the data directory the files came from, `detail` the `Lexicon` parse error). The C ABI
-/// and `EngineError` stay as they were; the plain functions map this to `LoadFailed`.
+/// Which input slot a [`LoadError`] came from (pathless, so CLI callers can format the exact path without guessing by basename).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadSource {
+    DataDir,
+    DataDirRoot,
+    PackDir,
+    ExtraFile,
+    LexiconBin,
+}
+
+/// Why a lexicon load failed, for messages: the file name that could not be read and its `ErrorKind`, or the lexicon text
+/// that did not parse (`file` is the file or directory name without parent directories, `detail` the `Lexicon` parse error).
+/// The C ABI and `EngineError` stay as they were; the plain functions map this to `LoadFailed`.
 #[derive(Debug)]
 pub enum LoadError {
-    Read { path: PathBuf, kind: std::io::ErrorKind },
-    Parse { path: PathBuf, detail: String },
+    Read { source: LoadSource, file: String, kind: std::io::ErrorKind },
+    Parse { source: LoadSource, file: String, detail: String },
 }
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoadError::Read { path, kind } => write!(f, "cannot read {} ({kind:?})", path.display()),
-            LoadError::Parse { path, detail } => write!(f, "cannot parse the lexicon in {}: {detail}", path.display()),
+            LoadError::Read { file, kind, .. } => write!(f, "cannot read {file} ({kind:?})"),
+            LoadError::Parse { file, detail, .. } => write!(f, "cannot parse the lexicon in {file}: {detail}"),
         }
     }
 }
 
-fn read_file(p: PathBuf) -> Result<String, LoadError> {
-    std::fs::read_to_string(&p).map_err(|e| LoadError::Read { kind: e.kind(), path: p })
+fn load_file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "<dir>".into())
+}
+
+fn read_file(p: PathBuf, source: LoadSource) -> Result<String, LoadError> {
+    std::fs::read_to_string(&p).map_err(|e| LoadError::Read { source, kind: e.kind(), file: load_file_name(&p) })
 }
 
 /// The lines of a file (line ends `\n` or `\r\n` removed, like `str::lines`), read through a 64 KiB buffer.
-fn stream_lines(path: PathBuf, on_line: impl FnMut(&str)) -> Result<(), LoadError> {
-    let f = std::fs::File::open(&path).map_err(|e| LoadError::Read { kind: e.kind(), path: path.clone() })?;
-    crate::reading::for_each_line(std::io::BufReader::with_capacity(64 * 1024, f), on_line).map_err(|e| LoadError::Read { kind: e.kind(), path })
+fn stream_lines(path: PathBuf, source: LoadSource, on_line: impl FnMut(&str)) -> Result<(), LoadError> {
+    let f = std::fs::File::open(&path).map_err(|e| LoadError::Read { source, kind: e.kind(), file: load_file_name(&path) })?;
+    crate::reading::for_each_line(std::io::BufReader::with_capacity(64 * 1024, f), on_line)
+        .map_err(|e| LoadError::Read { source, kind: e.kind(), file: load_file_name(&path) })
 }
 
 /// The enabled packs' overlay rows in `dir`, concatenated; a pack whose file is missing contributes
@@ -1800,7 +1833,7 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
             if mask & bit == 0 || (bit & PACK_OOV != 0) != oov {
                 continue;
             }
-            match read_file(dir.join(name)) {
+            match read_file(dir.join(name), LoadSource::PackDir) {
                 Ok(t) => files.push((oov, t)),
                 Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => {}
                 Err(e) => return Err(e),
@@ -1915,7 +1948,7 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
 
 /// The pack file and the row in it that row `row` (from 1) of the text `read_packs_split` returns is: the files are read in that function's order,
 /// so a row's number over the whole text, counted back over the rows the dedupe dropped, counts the lines of the files before it.
-fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(PathBuf, usize)> {
+fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(&'static str, usize)> {
     let (_, _, dropped) = read_packs_parts(dir, mask).ok()?;
     let mut row = row;
     for d in dropped {
@@ -1931,9 +1964,9 @@ fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(PathBuf, usize)> 
             if mask & bit == 0 || (bit & PACK_OOV != 0) != oov {
                 continue;
             }
-            let n = read_file(dir.join(name)).map_or(0, |t| t.lines().count());
+            let n = read_file(dir.join(name), LoadSource::PackDir).map_or(0, |t| t.lines().count());
             if row <= seen + n {
-                return Some((dir.join(name), row - seen));
+                return Some((name, row - seen));
             }
             seen += n;
         }
@@ -2051,7 +2084,8 @@ fn load_lexicon_core(data_dir: &Path, names: bool) -> Result<Lexicon, LoadError>
     if forced.is_none() && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return load_lexicon_core_text(data_dir, names);
     }
-    let core = crate::lexbin::open(&path, data_dir, names, crate::tone3::neutral_delta(), forced.is_some()).map_err(|e| LoadError::Parse { path, detail: e.to_string() })?;
+    let source = if forced.is_some() { LoadSource::LexiconBin } else { LoadSource::DataDir };
+    let core = crate::lexbin::open(&path, data_dir, names, crate::tone3::neutral_delta(), forced.is_some()).map_err(|e| LoadError::Parse { source, file: load_file_name(&path), detail: e.to_string() })?;
     Ok(Lexicon::over(Arc::new(core)))
 }
 
@@ -2062,15 +2096,15 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
     // overlay) is ever held. The files are read in the order of the layers (base, overlay, sandhi, names), so a read error names the first
     // unreadable one; a bad base score or overlay row stops the feeding (the builder's own flags) while the reading goes on.
     let mut b = Builder::default();
-    stream_lines(data_dir.join("mcbpmf-data.txt"), |line| b.feed_base_line(line))?;
+    stream_lines(data_dir.join("mcbpmf-data.txt"), LoadSource::DataDir, |line| b.feed_base_line(line))?;
     b.finish_base();
     let layers = [("overlay-add.tsv", OverlayLayer::Overlay), ("sandhi-add.tsv", OverlayLayer::Sandhi), (NAMES_FILE, OverlayLayer::Names)];
     for (file, layer) in layers.into_iter().filter(|&(_, l)| names || l != OverlayLayer::Names) {
-        stream_lines(data_dir.join(file), |line| b.feed_overlay_line(line, layer))?;
+        stream_lines(data_dir.join(file), LoadSource::DataDir, |line| b.feed_overlay_line(line, layer))?;
     }
     // Required like the other data files (docs/spec/decoder.md §2.3): missing, malformed, or naming a spelling the lexicon lacks is a load failure.
-    let variants = VariantOrder::parse(&read_file(data_dir.join(VARIANT_ORDER_FILE))?).map_err(|e| LoadError::Parse { path: data_dir.join(VARIANT_ORDER_FILE), detail: e.to_string() })?;
-    b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { path: data_dir.to_path_buf(), detail: e.to_string() })
+    let variants = VariantOrder::parse(&read_file(data_dir.join(VARIANT_ORDER_FILE), LoadSource::DataDir)?).map_err(|e| LoadError::Parse { source: LoadSource::DataDir, file: VARIANT_ORDER_FILE.into(), detail: e.to_string() })?;
+    b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(data_dir), detail: e.to_string() })
 }
 
 /// `load_lexicon_split` over an always-on lexicon that is already loaded (`core`: a lexicon without a layer; `None` reads it): the packs' rows and the
@@ -2096,24 +2130,24 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
     // `read_packs_split` puts a line break between two files when the first lacks one: if it is the first byte of `rest`, it ends the last `PackOov` line.
     let rest = rest.strip_prefix('\n').filter(|_| !oov.is_empty() && !oov.ends_with('\n')).unwrap_or(rest);
     let extra_rows = match extra_file {
-        Some(f) => read_file(f.to_path_buf())?,
+        Some(f) => read_file(f.to_path_buf(), LoadSource::ExtraFile)?,
         None => String::new(),
     };
     let lex = core.with_layer_parts(&[(oov, OverlayLayer::PackOov), (rest, OverlayLayer::PackOther), (&extra_rows, OverlayLayer::Extra)]).map_err(|e| {
         if let (crate::Error::LayerColloqRow { row }, Some((dir, mask))) = (&e, packs) {
-            if let Some((path, k)) = pack_row_site(dir, mask, *row) {
-                return LoadError::Parse { path, detail: format!("{e} (row {k} of this pack file)") };
+            if let Some((file, k)) = pack_row_site(dir, mask, *row) {
+                return LoadError::Parse { source: LoadSource::PackDir, file: file.into(), detail: format!("{e} (row {k} of this pack file)") };
             }
         }
-        LoadError::Parse { path: data_dir.to_path_buf(), detail: e.to_string() }
+        LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(data_dir), detail: e.to_string() }
     })?;
     crate::lap!("lex_layer");
     if !extra_rows.is_empty() {
         extra = join_overlays(extra, &extra_rows);
     }
     // Required too (docs/spec/lexicon-and-packs.md §2.12): the rerank-protect words join the manual mask; missing or malformed is a load failure.
-    let protect = read_file(data_dir.join(RERANK_PROTECT_FILE))?;
-    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { path: data_dir.join(RERANK_PROTECT_FILE), detail })?;
+    let protect = read_file(data_dir.join(RERANK_PROTECT_FILE), LoadSource::DataDir)?;
+    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { source: LoadSource::DataDir, file: RERANK_PROTECT_FILE.into(), detail })?;
     // Each loaded pack's own protect table (`<pack>-protect.tsv`, docs/spec/lexicon-and-packs.md §2.12), in `PACK_FILES` order: optional like
     // `<pack>-boost.tsv`, read only for a pack whose bit is set and whose `-add.tsv` is there, so with the packs off nothing here runs.
     if let Some((pdir, mask)) = packs {
@@ -2122,14 +2156,14 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
                 continue;
             }
             let path = pdir.join(add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX));
-            let text = match read_file(path.clone()) {
+            let text = match read_file(path.clone(), LoadSource::PackDir) {
                 Ok(t) => t,
                 Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
                 Err(e) => return Err(e),
             };
             // The file name and the row only (docs/spec/privacy.md §4): the pack folder is the caller's path.
-            let file = PathBuf::from(add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX));
-            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { path: file, detail })?;
+            let file = add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX);
+            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { source: LoadSource::PackDir, file, detail })?;
         }
     }
     crate::lap!("lex_protect");
@@ -2152,8 +2186,8 @@ pub fn capping_overlay(data_dir: &Path, layer_rows: &str) -> Result<String, Engi
 }
 
 pub fn capping_overlay_detailed(data_dir: &Path, layer_rows: &str) -> Result<String, LoadError> {
-    let overlay = read_file(data_dir.join("overlay-add.tsv"))?;
-    let overlay = join_overlays(overlay, &read_file(data_dir.join(NAMES_FILE))?);
+    let overlay = read_file(data_dir.join("overlay-add.tsv"), LoadSource::DataDir)?;
+    let overlay = join_overlays(overlay, &read_file(data_dir.join(NAMES_FILE), LoadSource::DataDir)?);
     Ok(if layer_rows.is_empty() { overlay } else { join_overlays(overlay, layer_rows) })
 }
 
@@ -2164,7 +2198,7 @@ pub(crate) fn stream_capping_word_bits(lex: &Lexicon, data_dir: &Path) -> Result
     let colloq: HashSet<&str> = lex.colloq_ranges().flatten().map(|p| lex.word(p)).collect();
     let mut cap = crate::lm::CapMask::new(lex);
     for (file, curated_all) in [("overlay-add.tsv", false), (NAMES_FILE, true)] {
-        stream_lines(data_dir.join(file), |line| cap.feed_line(lex, &colloq, line, curated_all)).map_err(|_| EngineError::LoadFailed)?;
+        stream_lines(data_dir.join(file), LoadSource::DataDir, |line| cap.feed_line(lex, &colloq, line, curated_all)).map_err(|_| EngineError::LoadFailed)?;
     }
     Ok(cap)
 }
@@ -2175,7 +2209,7 @@ fn stream_curated_word_bits(core: &Lexicon, data_dir: &Path, names: bool) -> Res
     let mut colloq: Option<HashSet<String>> = None;
     let files: &[(&str, bool)] = if names { &[("overlay-add.tsv", false), (NAMES_FILE, true)] } else { &[("overlay-add.tsv", false)] };
     for &(file, curated_all) in files {
-        stream_lines(data_dir.join(file), |line| cap.feed_curated_line(core, &mut colloq, line, curated_all))?;
+        stream_lines(data_dir.join(file), LoadSource::DataDir, |line| cap.feed_curated_line(core, &mut colloq, line, curated_all))?;
     }
     Ok(cap)
 }
@@ -2229,11 +2263,11 @@ pub fn load_reading_decode(lex: &Lexicon, data_dir: &Path) -> Result<crate::read
     // `mcbpmf-data.txt` is read twice, line by line (the table, then the mass step), so its 7.5 MB text is never held; a file that is not UTF-8
     // fails the first read whatever the lexicon holds, as the whole-file read did.
     let base = data_dir.join("mcbpmf-data.txt");
-    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { kind: e.kind(), path: base.clone() });
-    let fail = |e: std::io::Error| LoadError::Read { kind: e.kind(), path: base.clone() };
+    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "mcbpmf-data.txt".into() });
+    let fail = |e: std::io::Error| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "mcbpmf-data.txt".into() };
     let rd = crate::reading::ReadingDecode::new_from_reader(lex, open()?).map_err(fail)?;
-    let exempt = read_file(data_dir.join(READING_EXEMPT_FILE))?;
-    let rd = rd.with_exempt(&exempt).map_err(|detail| LoadError::Parse { path: data_dir.join(READING_EXEMPT_FILE), detail })?;
+    let exempt = read_file(data_dir.join(READING_EXEMPT_FILE), LoadSource::DataDir)?;
+    let rd = rd.with_exempt(&exempt).map_err(|detail| LoadError::Parse { source: LoadSource::DataDir, file: READING_EXEMPT_FILE.into(), detail })?;
     Ok(rd.with_mass_from_reader(lex, open()?).map_err(fail)?.with_syllable_norm(lex))
 }
 
@@ -2255,7 +2289,7 @@ const SCHOOL_LIST_TAG: &str = "school-list";
 /// bytes are the ones it was read from, it is returned and no lexicon file is read.
 pub fn load_word_boost(data_dir: &Path, names: bool, reuse: Option<&Arc<WordBoost>>) -> Result<Option<Arc<WordBoost>>, LoadError> {
     let path = data_dir.join(WORD_BOOST_FILE);
-    let text = match read_file(path.clone()) {
+    let text = match read_file(path.clone(), LoadSource::DataDir) {
         Ok(t) => t,
         Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => return Ok(None),
         Err(e) => return Err(e),
@@ -2263,14 +2297,14 @@ pub fn load_word_boost(data_dir: &Path, names: bool, reuse: Option<&Arc<WordBoos
     if let Some(wb) = reuse.filter(|wb| wb.sha256() == crate::eval::sha256_hex(text.as_bytes())) {
         return Ok(Some(wb.clone()));
     }
-    let bad = |detail: String| LoadError::Parse { path: path.clone(), detail };
+    let bad = |detail: String| LoadError::Parse { source: LoadSource::DataDir, file: WORD_BOOST_FILE.into(), detail };
     let rows: Vec<WordBoostRow> = WordBoost::parse_rows(&text).map_err(bad)?.into_iter().filter(|r| names || !r.school).collect();
-    check_word_boost_rows(data_dir, &path, rows, &text, "wb").map(|wb| Some(Arc::new(wb)))
+    check_word_boost_rows(data_dir, &path, LoadSource::DataDir, rows, &text, "wb").map(|wb| Some(Arc::new(wb)))
 }
 
 /// The rows of a word-boost table checked against the layers of `data_dir` (the rules of `load_word_boost`), as the table whose summary mark is `<label>:<sha8 of text>`.
-fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, text: &str, label: &str) -> Result<WordBoost, LoadError> {
-    let bad = |detail: String| LoadError::Parse { path: path.to_path_buf(), detail };
+fn check_word_boost_rows(data_dir: &Path, path: &Path, source: LoadSource, rows: Vec<WordBoostRow>, text: &str, label: &str) -> Result<WordBoost, LoadError> {
+    let bad = |detail: String| LoadError::Parse { source, file: load_file_name(path), detail };
     // (reading with `-` between the syllables, word) of every row of each layer, and which of them a file of its layer held (a key is in one
     // layer only: `parse_rows` refuses it twice).
     let key = |r: &WordBoostRow| (r.syls.join("-"), r.word.clone());
@@ -2285,13 +2319,13 @@ fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, 
     };
     if !want.is_empty() {
         // As `Builder::feed_base_line` reads the base (three whitespace-separated fields; `#` and `_` lines are no rows).
-        stream_lines(data_dir.join("mcbpmf-data.txt"), |line| {
+        stream_lines(data_dir.join("mcbpmf-data.txt"), LoadSource::DataDir, |line| {
             let mut it = line.split_whitespace();
             if let (Some(r), Some(w), Some(_), None, false) = (it.next(), it.next(), it.next(), it.next(), line.starts_with(['#', '_'])) {
                 hit(&want, r, w);
             }
         })?;
-        stream_lines(data_dir.join("overlay-add.tsv"), |line| {
+        stream_lines(data_dir.join("overlay-add.tsv"), LoadSource::DataDir, |line| {
             let mut it = line.split('\t');
             if let (Some(r), Some(w), Some(_), Some(tag)) = (it.next(), it.next(), it.next(), it.next()) {
                 if tag != crate::tone3::COLLOQ_TAG {
@@ -2301,7 +2335,7 @@ fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, 
         })?;
     }
     if !want_school.is_empty() {
-        stream_lines(data_dir.join(NAMES_FILE), |line| {
+        stream_lines(data_dir.join(NAMES_FILE), LoadSource::DataDir, |line| {
             let mut it = line.split('\t');
             if let (Some(r), Some(w), Some(_), Some(SCHOOL_LIST_TAG)) = (it.next(), it.next(), it.next(), it.next()) {
                 hit(&want_school, r, w);
@@ -2332,12 +2366,12 @@ pub fn load_word_boosts(data_dir: &Path, packs: Option<(&Path, u32)>, names: boo
         if mask & bit == 0 || !pdir.join(add_file).is_file() {
             continue;
         }
-        let text = match read_file(path.clone()) {
+        let text = match read_file(path.clone(), LoadSource::PackDir) {
             Ok(t) => t,
             Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
             Err(e) => return Err(e),
         };
-        let bad = |detail: String| LoadError::Parse { path: path.clone(), detail };
+        let bad = |detail: String| LoadError::Parse { source: LoadSource::PackDir, file: load_file_name(&path), detail };
         let rows = WordBoost::parse_rows(&text).map_err(bad)?;
         if let Some(r) = rows.iter().find(|r| r.school) {
             return Err(bad(format!("line {}: a pack's table takes layer base only", r.line)));
@@ -2345,7 +2379,7 @@ pub fn load_word_boosts(data_dir: &Path, packs: Option<(&Path, u32)>, names: boo
         if let Some(r) = rows.iter().find(|r| !seen.insert((r.syls.clone(), r.word.clone()))) {
             return Err(bad(format!("line {}: this word under this reading is in word-boost.tsv or an earlier pack table", r.line)));
         }
-        tables.push(check_word_boost_rows(data_dir, &path, rows, &text, &format!("pb:{name}"))?);
+        tables.push(check_word_boost_rows(data_dir, &path, LoadSource::PackDir, rows, &text, &format!("pb:{name}"))?);
     }
     if tables.is_empty() {
         return Ok((file.clone(), file));
@@ -2624,6 +2658,7 @@ impl Engine {
             fuzzy_skips: 0,
             generation: next_generation(),
             rerank_job: None,
+            rerank_pool: None,
             english: false,
             english_raw_preedit: false,
             shadow_key: [None; 3],
@@ -2675,6 +2710,8 @@ impl Engine {
             late: None,
             late_in: None,
             reorder: (crate::digits::RHO, crate::digits::RHO_SYM),
+            digit_reorder_zhuyin_first: false,
+            rho_comp: crate::digits::RHO_COMP,
             ltrace: None,
             forgot: Vec::new(),
             cap: None,
@@ -2896,6 +2933,17 @@ impl Engine {
     /// The job of the last change, if it has one (none without a model, with rerank or demotion off, or with nothing to rerank).
     pub fn take_rerank_job(&mut self) -> Option<RerankJob> {
         self.rerank_job.take()
+    }
+
+    /// docs/spec/semantic-rerank.md §2.4: the row-split pool of the jobs made from now on (`None`: one thread). A job already made keeps
+    /// the value it was made with. Changes no decoding and no output.
+    pub fn set_rerank_pool(&mut self, pool: Option<&'static crate::tinylm::rowpool::Pool>) {
+        self.rerank_pool = pool;
+    }
+
+    /// The row-split pool of the jobs (`set_rerank_pool`).
+    pub fn rerank_pool(&self) -> Option<&'static crate::tinylm::rowpool::Pool> {
+        self.rerank_pool
     }
 
     /// docs/spec/semantic-rerank.md §6.4: puts the chosen paths into the composition and returns the new output. `None` (nothing changes) when the
@@ -3488,6 +3536,8 @@ impl Engine {
     /// Failure leaves the previous state. The composition display is not recomputed;
     /// the next change to it decodes with the new model.
     pub fn load_lm(&mut self, path: &Path) -> Result<(), EngineError> {
+        self.predidx_error = None;
+        self.lmidx_error = None;
         self.catch_up_pred(); // docs/spec/prediction.md §12.4: a new model changes what the row queries and keeps the row; an owed row is computed first
         self.invalidate();
         if self.data_dir.is_none() {
@@ -3500,7 +3550,6 @@ impl Engine {
         // there is one (or the `set_lmidx_bin` file), every element checked against the model; the word offsets and the back-off weights
         // are then read in place. A file that fails a check fails the load (`lmidx_error` names it), never the heap tables instead.
         // Only the current profile's trigram table is mapped now; the other one waits for `set_profile` (TRIGRAM-SLIM-2A).
-        self.lmidx_error = None;
         let forced = LMIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let idx = forced.as_deref().map_or(crate::lm::LmIdxFrom::Beside, crate::lm::LmIdxFrom::File);
         let lm = Lm::load_indexed_for_profile(path, idx, self.profile).map_err(|e| {
@@ -3553,7 +3602,7 @@ impl Engine {
             // Reusable (docs/spec/decoder.md §5): the table reads only one-syllable readings, which no enabled pack adds to. The exemption list is
             // still read and parsed, so a list gone bad fails the load as it does in `load_reading_decode`.
             Some(rd) => {
-                let exempt = read_file(dir.join(READING_EXEMPT_FILE)).map_err(|_| EngineError::LoadFailed)?;
+                let exempt = read_file(dir.join(READING_EXEMPT_FILE), LoadSource::DataDir).map_err(|_| EngineError::LoadFailed)?;
                 crate::reading::parse_exempt(&exempt).map_err(|_| EngineError::LoadFailed)?;
                 capped.with_reading(rd.clone())
             }
@@ -4084,6 +4133,15 @@ impl Engine {
     /// (Apple Zhuyin), so trigger (b) never fires; (a) overwrite and (c) are untouched. Returns the snapshot.
     pub fn set_english_reversal_guard(&mut self, on: bool) -> Result<Output, EngineError> {
         self.english_reversal_guard = on;
+        self.setting_changed();
+        self.handled()
+    }
+
+    /// docs/spec/english-mixed.md §1.1, §7.3, §12: opt-in toggle (default off) giving whole-run (`d == 0`) column-reordered closing
+    /// digit-row syllables zero reorder penalty (`penalty = 0.0`) when `english_reversal_guard` and `digits_active` are on; `d >= 1`
+    /// and late rejoin stay unchanged. Returns the snapshot.
+    pub fn set_digit_reorder_zhuyin_first(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.digit_reorder_zhuyin_first = on;
         self.setting_changed();
         self.handled()
     }
@@ -6401,7 +6459,17 @@ impl Engine {
             // The conditions of docs/spec/semantic-rerank.md §4: a table is loaded, and `colloquial::applies` (chat, the
             // measured small model; any strength, docs/spec/semantic-rerank.md §4.4).
             let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, model));
-            self.rerank_job = Some(RerankJob { generation: self.generation, model: model.clone(), params, colloquial, level: self.rerank_level, eps_sinit: self.eps_sinit, left, stretches });
+            self.rerank_job = Some(RerankJob {
+                generation: self.generation,
+                model: model.clone(),
+                params,
+                colloquial,
+                level: self.rerank_level,
+                eps_sinit: self.eps_sinit,
+                left,
+                stretches,
+                pool: self.rerank_pool,
+            });
         }
         Ok(())
     }
@@ -7571,6 +7639,7 @@ impl Engine {
                                     eps_sinit: self.eps_sinit,
                                     left: job_left,
                                     stretches,
+                                    pool: self.rerank_pool,
                                 });
                             }
                         }
@@ -10278,7 +10347,17 @@ mod pool_recur_tests {
         assert_eq!(pool_lists(&cands, &ng, Vec::new, &manual, None, None).0, [false; 4]);
     }
     fn job(s: Stretch, params: (f64, f64, f64)) -> RerankJob {
-        RerankJob { generation: 1, model: toy(), params, colloquial: None, level: RerankLevel::Standard, eps_sinit: 1.0, left: String::new(), stretches: vec![s] }
+        RerankJob {
+            generation: 1,
+            model: toy(),
+            params,
+            colloquial: None,
+            level: RerankLevel::Standard,
+            eps_sinit: 1.0,
+            left: String::new(),
+            stretches: vec![s],
+            pool: None,
+        }
     }
     fn none() -> ManualSet {
         ManualSet::default()
@@ -10444,9 +10523,19 @@ mod pool_recur_tests {
     #[test]
     fn a_job_holds_no_recurrence_set() {
         fn job_fields(j: RerankJob) {
-            let RerankJob { generation, model, params, colloquial, level, eps_sinit, left, stretches } = j;
-            let _: (u64, Arc<TinyLm>, (f64, f64, f64), Option<Arc<Colloquial>>, RerankLevel, f64, String, Vec<Stretch>) =
-                (generation, model, params, colloquial, level, eps_sinit, left, stretches);
+            // `pool` is a reference to the process's thread pool (docs/spec/semantic-rerank.md §2.4): it holds no text of any kind.
+            let RerankJob { generation, model, params, colloquial, level, eps_sinit, left, stretches, pool } = j;
+            let _: (
+                u64,
+                Arc<TinyLm>,
+                (f64, f64, f64),
+                Option<Arc<Colloquial>>,
+                RerankLevel,
+                f64,
+                String,
+                Vec<Stretch>,
+                Option<&'static crate::tinylm::rowpool::Pool>,
+            ) = (generation, model, params, colloquial, level, eps_sinit, left, stretches, pool);
         }
         fn stretch_fields(s: Stretch) {
             let Stretch { at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap } = s;
@@ -11159,5 +11248,119 @@ mod chewing_rows_tests {
         assert_eq!(full_ascii('a'), 'ａ');
         assert_eq!(full_ascii(' '), '\u{3000}');
         assert_eq!(full_ascii('~'), '～');
+    }
+}
+
+#[cfg(test)]
+mod map_reads_tests {
+    use super::*;
+
+    #[test]
+    fn load_lm_clears_predidx_and_lmidx_errors_before_early_return() {
+        let dir = std::env::temp_dir().join(format!("shanjie-load-lm-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lex_dir = dir.join("lex");
+        let lm_dir = dir.join("lm");
+        std::fs::create_dir_all(&lex_dir).unwrap();
+        std::fs::create_dir_all(&lm_dir).unwrap();
+        for (f, t) in [
+            ("mcbpmf-data.txt", "ㄅㄚ 八 -2.0\n"),
+            ("overlay-add.tsv", ""),
+            ("sandhi-add.tsv", ""),
+            ("names-add.tsv", ""),
+            ("variant-order.tsv", ""),
+            ("rerank-protect.tsv", ""),
+            ("demote.tsv", ""),
+        ] {
+            std::fs::write(lex_dir.join(f), t).unwrap();
+        }
+        let sjlx = crate::lexbin::build_image(&lex_dir).unwrap();
+        crate::lexbin::write_atomic(&lex_dir.join(LEXICON_BIN_FILE), &sjlx).unwrap();
+        // Minimal valid bigram.sjlm (V = 3: "<s>", "</s>", "八") and matching classes.sjc.
+        let mut lm_bytes = Vec::new();
+        lm_bytes.extend_from_slice(b"SJLM0001");
+        lm_bytes.extend_from_slice(&3u32.to_le_bytes());
+        lm_bytes.extend_from_slice(&10u64.to_le_bytes());
+        lm_bytes.extend_from_slice(&1u64.to_le_bytes());
+        lm_bytes.extend_from_slice(&0.75f64.to_le_bytes());
+        for s in ["<s>", "</s>", "八"] {
+            lm_bytes.extend_from_slice(&(s.len() as u16).to_le_bytes());
+            lm_bytes.extend_from_slice(s.as_bytes());
+        }
+        for c in [0u64, 0, 10] {
+            lm_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+        lm_bytes.extend_from_slice(&0u32.to_le_bytes()); // C = 0
+        lm_bytes.extend_from_slice(&0u32.to_le_bytes()); // off[0] = 0
+        lm_bytes.extend_from_slice(&0u32.to_le_bytes()); // E = 0
+        let lm_path = lm_dir.join("bigram.sjlm");
+        std::fs::write(&lm_path, &lm_bytes).unwrap();
+        let mut cls = Vec::new();
+        cls.extend_from_slice(b"SJCL0001");
+        cls.extend_from_slice(&crate::eval::sha256(&lm_bytes));
+        cls.extend_from_slice(&1u32.to_le_bytes()); // K = 1
+        cls.extend_from_slice(&0.5f64.to_le_bytes()); // mu
+        cls.extend_from_slice(&3u32.to_le_bytes()); // V = 3
+        for cid in [u16::MAX, u16::MAX, 0] {
+            cls.extend_from_slice(&cid.to_le_bytes());
+        }
+        for emit in [1.0f64, 1.0, 1.0] {
+            cls.extend_from_slice(&emit.to_le_bytes());
+        }
+        for _ in 0..4 * 4 {
+            cls.extend_from_slice(&0.25f64.to_le_bytes());
+        }
+        std::fs::write(lm_dir.join("classes.sjc"), &cls).unwrap();
+
+        let mut e = Engine::new(&lex_dir, Layout::Standard).unwrap();
+        // 1) Set predidx_error via a corrupt predidx-core.sjpi, then fail early in Lm::load_indexed_for_profile via bad .sjli.
+        std::fs::write(lex_dir.join(PREDIDX_BIN_FILE), b"bad").unwrap();
+        assert!(e.load_lm(&lm_path).is_err());
+        assert_eq!(e.predidx_error(), Some(crate::predidx::PredidxError::Size));
+        assert_eq!(e.lmidx_error(), None);
+
+        std::fs::write(lm_dir.join("bigram.sjli"), b"bad").unwrap();
+        assert!(e.load_lm(&lm_path).is_err());
+        assert_eq!(e.predidx_error(), None, "predidx_error must be cleared before early return in Lm::load_indexed_for_profile");
+        assert_eq!(e.lmidx_error(), Some(crate::lmidx::LmIdxError::Size));
+
+        // 2) Fail early on missing model file (LmError::Io, not Index): lmidx_error must be cleared.
+        assert!(e.load_lm(&lm_dir.join("missing.sjlm")).is_err());
+        assert_eq!(e.predidx_error(), None);
+        assert_eq!(e.lmidx_error(), None, "lmidx_error must be cleared before early return on missing model");
+
+        // 3) Re-set predidx_error, then call load_lm on an engine with data_dir == None (early return at top of load_lm).
+        let mut e_nodir = Engine::with_lexicon(e.lex.clone(), Layout::Standard);
+        e_nodir.predidx_error = Some(crate::predidx::PredidxError::Hash);
+        e_nodir.lmidx_error = Some(crate::lmidx::LmIdxError::Magic);
+        assert!(e_nodir.load_lm(&lm_path).is_err());
+        assert_eq!(e_nodir.predidx_error(), None);
+        assert_eq!(e_nodir.lmidx_error(), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_error_display_omits_parent_directories() {
+        let dir = std::env::temp_dir().join(format!("shanjie-loaderr-{}", std::process::id()));
+        let parent_marker = "shanjie-secret-parent";
+        let nested = dir.join(parent_marker).join("lexicon");
+        std::fs::create_dir_all(&nested).unwrap();
+        let Err(err_read) = load_lexicon_packs_detailed(&nested, None) else {
+            panic!("expected LoadError");
+        };
+        let s_read = err_read.to_string();
+        assert!(s_read.contains("mcbpmf-data.txt") && !s_read.contains(parent_marker) && !s_read.contains(std::path::MAIN_SEPARATOR), "{s_read}");
+
+        let err_parse = LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(&nested), detail: "bad".into() };
+        let s_parse = err_parse.to_string();
+        assert!(s_parse.contains("lexicon") && !s_parse.contains(parent_marker) && !s_parse.contains(std::path::MAIN_SEPARATOR), "{s_parse}");
+
+        // A `..`-terminated path has `Path::file_name() == None`; fallback must stay pathless.
+        let dotdot = nested.join("..");
+        let err_dotdot = LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(&dotdot), detail: "bad".into() };
+        let s_dotdot = err_dotdot.to_string();
+        assert!(s_dotdot.contains("<dir>") && !s_dotdot.contains(parent_marker) && !s_dotdot.contains(std::path::MAIN_SEPARATOR), "{s_dotdot}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

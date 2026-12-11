@@ -34,7 +34,7 @@ final class AbbreviationShellTests: XCTestCase {
     }
 
     /// English mixing does not act while the switch is on: o k (ㄟ then ㄜ, the same column) is English `ok` with the switch off
-    /// (重打同一個位置算英文 is on in this rig) and two unfinished units with it on. The shell's ASCII state follows the switch too.
+    /// (重複打同一個位置算英文 is on in this rig) and two unfinished units with it on. The shell's ASCII state follows the switch too.
     func testEnglishMixingDoesNotActWhileTheSwitchIsOn() {
         for (abbreviation, marked) in [(false, "ok"), (true, "ㄟㄜ")] {
             let shell = makeShell(abbreviation: abbreviation)

@@ -162,7 +162,7 @@
 - **資料目錄裡的同名項目**：`lexicon-core.sjlx` 完全不存在才走文字建法；壞掉的符號連結（`symlink_metadata` 看得到、打不開）算載入失敗，不退回文字。
 - **記憶體**（1 列 `shanjie-eval --lm data/lm/bigram.sjlm --profile formal --dev 302 --limit 1`，`/usr/bin/time -l` 的 peak memory footprint，Mac、交錯 3 輪、1 分鐘負載約 3.1，不是閒置窗）：映射 95.6–95.8 MB；文字建法 130.8–131.2 MB；這個格式之前的文字建法（`d3f450ea`）117.7–119.4 MB；影像改成一次配到最終長度、邊寫邊釋放表之前的文字建法（`9b21a6bf`，影像邊寫邊倍增、最後再縮成剛好大小）150.4–150.7 MB。文字建法仍比 `d3f450ea` 高約 12 MB，沒有再拆是哪一段造成的。
 - 封頂後的主詞庫、預測索引與數字合法表的主詞庫部分不在這個檔裡：它們依賴模型（`load_lm` 之後才有）。前兩者在另一個預編譯檔 `predidx-core.sjpi`（`docs/spec/prediction-index-binary.md`）；沒有那個檔時 `load_lm` 為封頂遮罩（含精選防拆位元 `curated_bits`，由 `stream_capping_word_bits`／`stream_curated_word_bits` 在記憶體建置、不進 `.sjlx`）逐行讀 `overlay-add.tsv` 與 `names-add.tsv`。不論有沒有它，映射這個檔時要比各份來源的大小、建立引擎時檢查指定詞加分表要讀 `mcbpmf-data.txt`、`overlay-add.tsv`、`names-add.tsv`、讀音表要讀 `mcbpmf-data.txt`，所以四份文字照舊留在 bundle 與安裝資料夾裡；`digits.tsv` 也照舊留著（載入時比它的大小）。
-- **量到的大小**（第 2 版加進數字表前，`core_size::the_digit_table_and_model_index_fields_of_the_shipped_data`，文字模式）：數字表在 heap 2.53 MiB（arena 591,363 B、`d` 493,200 B、`w` 152,240 B、`q` 287,552 B、`p_outer` 171,920 B、`p_inner` 951,664 B、`c` 208 B）；走映射後這些都在檔裡。同一支測試量到英文自動表（`english.tsv`）2.40 MiB：它不映射（iOS 的 bundle 不放 `english.tsv`，Mac、Windows 留在 heap；`docs/spec/english-mixed.md` §1.2）。
+- **量到的大小**（第 2 版加進數字表前，`core_size::the_digit_table_and_model_index_fields_of_the_shipped_data`，文字模式）：數字表在 heap 2.53 MiB（arena 591,363 B、`d` 493,200 B、`w` 152,240 B、`q` 287,552 B、`p_outer` 171,920 B、`p_inner` 951,664 B、`c` 208 B）；走映射後這些都在檔裡。同一支測試量到英文自動表（`english.tsv`）7.81 MiB（8,184,742 B：`arena` 1,944,166 B、`d` 1,219,344 B、`e` 4,800,000 B、`g3` 209,984 B、`g2` 11,248 B）：它不映射（iOS 的 bundle 不放 `english.tsv`，Mac、Windows 留在 heap；`docs/spec/english-mixed.md` §1.2）。
 
 ## 6. 映射期間的檔案
 
@@ -173,7 +173,7 @@
 - `shanjie-eval lexbin build --out <檔> [--lexicon <資料夾>]`（預設 `data/lexicon`）：建好影像、跑一次 §4.2 的全部檢查（含雜湊），再寫到 `<檔>` 旁邊的 `.<檔名>.tmp<PID>`（`create_new`）、`sync`、改名換上；建好暫存檔之後的任何失敗都刪掉它，暫存名已經有別的檔（`create_new` 拒絕）時不碰那個檔、直接失敗。
 - **macOS**：`scripts/build-app.sh` 先 `cargo build --release --locked -p cli --bin shanjie-eval`，把四份文字、`variant-order.tsv` 與 `digits.tsv` 複製進 `Contents/Resources` 之後（`digits.tsv` 要先就位：晚於建檔才複製，建出來的檔會記「`digits.tsv` 不在」、數字功能靜靜關掉，而且 bundle 裡有 `digits.tsv` 時載入是 `Stale`），從那幾份複本建 `Resources/lexicon-core.sjlx`，照現行規則簽章（bundle 的簽章封存它）。`scripts/check-app.sh` 要求這個檔存在，並用同一個評測 CLI 在新的 `mktemp -d` 資料夾從 repo 的 `data/lexicon` 重建一次，和 bundle 裡的逐位元組比對，不同就失敗。CC BY-SA 的署名檔列出它（它由 `overlay-add.tsv` 與 `names-add.tsv` 等建成）。同一個資料夾的 `predidx-core.sjpi` 照同樣的做法打包，見 `docs/spec/prediction-index-binary.md` §5。
 - **Windows**：`scripts/windows/build-msi.ps1 binaries` 另外編 `shanjie-eval`（repo 自己的 target 資料夾）並從 repo 的 `data\lexicon`（`digits.tsv` 本來就在裡面）建 `<dir>\bin\lexicon-core.sjlx`（資料，不簽章）；`windows/installer/shanjie.wxs` 把它裝到 `data\lexicon\`；`scripts/windows/check-msi.ps1` 用同一個評測 CLI 從 repo 的 `data\lexicon` 重建並比對雜湊，署名檔的第一段也要列出它。
-- `macos/Tests/ShanjieKitTests/Support.swift` 的資源資料夾也有這個檔（每次測試行程用 `target/release/shanjie-eval` 從 `data/lexicon` 建一次），所以 Swift 測試的引擎和 App 一樣走映射；CI 的 Swift 工作與 `make test-swift`（及 `test-swift-timing`）因此先編評測 CLI（`cargo build --release --locked -p cli --bin shanjie-eval`），新的樹不缺、舊的不會被沿用。
+- `macos/Tests/ShanjieKitTests/Support.swift` 的資源資料夾也有這個檔（缺檔或比 `target/release/shanjie-eval` 或輸入檔舊才重建，比對輸入檔的實際目標修改時間，與 `docs/spec/prediction-index-binary.md` §5 相同），所以 Swift 測試的引擎和 App 一樣走映射；CI 的 Swift 工作與 `make test-swift`（及 `test-swift-timing`）因此先編評測 CLI（`cargo build --release --locked -p cli --bin shanjie-eval`），新的樹不缺、舊的不會被沿用。
 
 ## 8. 測試
 
