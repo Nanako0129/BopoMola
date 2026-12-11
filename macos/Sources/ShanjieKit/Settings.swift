@@ -157,6 +157,10 @@ public final class SettingsModel: ObservableObject {
     /// 部分符號使用半形 (docs/spec/keys-and-composition.md §8.1): switch and 27-bit symbol mask (mask kept when off).
     @Published public private(set) var halfPunct = false
     @Published public private(set) var halfPunctMask: UInt32 = CoreEngine.halfPunctDefaultMask
+    /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1).
+    @Published public private(set) var ctrlPunct = false
+    public static let ctrlPunctTitle = "用 Ctrl 打全形標點"
+    public static let ctrlPunctNote = "Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」（同 Windows 版微軟注音按鍵習慣）。開啟後，中文狀態下這些組合鍵不再交給 App，例如終端機的 Ctrl+[ 不再當 Esc。"
     /// The grey "資料更新至 …" line under the 動漫與遊戲詞 toggle (docs/spec/lexicon-and-packs.md §4.5): the same text as the menu's, `nil` for no line.
     public var acgDataLine: String? { shell.acgDataDate.map(MenuEntry.Text.acgDataDate) }
     @Published public private(set) var backupExcluded = false
@@ -244,6 +248,7 @@ public final class SettingsModel: ObservableObject {
         punctLayout = shell.punctLayout
         halfPunct = shell.halfPunctOn
         halfPunctMask = shell.halfPunctMask
+        ctrlPunct = shell.ctrlPunctOn
         glassTint = shell.glassTint
         candidateVertical = shell.candidateVertical
         candidateForward = shell.candidateForward
@@ -320,6 +325,7 @@ public final class SettingsModel: ObservableObject {
         shell.applyHalfPunctMask(on ? (shell.halfPunctMask | bitMask) : (shell.halfPunctMask & ~bitMask))
     }
     public func resetHalfPunctMask() { shell.applyHalfPunctMask(CoreEngine.halfPunctDefaultMask) }
+    public func setCtrlPunct(_ on: Bool) { shell.applyCtrlPunct(on) }
     /// In Eten, `=` (bit 22, ㄦ) and `'` (bit 26, ㄘ) are Zhuyin keys; in Flypy and Pinyin, `=` (bit 22) pages candidates. Those checkboxes stay greyed while keeping their bits.
     public func isHalfPunctBitDisabled(_ bit: Int) -> Bool {
         (layout == .eten && (bit == 22 || bit == 26)) || ((layout == .flypy || layout == .pinyin) && bit == 22)

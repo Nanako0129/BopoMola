@@ -394,6 +394,10 @@ struct SettingsPageForm: View {
                         .padding(.top, Self.halfPunctTopPadding)
                     }
                     .disabled(!model.halfPunct)
+                    // docs/spec/keys-and-composition.md §4.1.1: rule 1m's Ctrl keys under key scheme 0; every layout.
+                    Toggle(SettingsModel.ctrlPunctTitle, isOn: Binding(get: { model.ctrlPunct }, set: { model.setCtrlPunct($0) }))
+                    Text(SettingsModel.ctrlPunctNote)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("聊天／書面") {
                     Picker("切換方式", selection: Binding(get: { model.profileMode }, set: { model.setProfileMode($0) })) {

@@ -152,6 +152,11 @@ final class DefaultsFuzzyStore: FuzzyStore {
 /// means false) and `halfPunctMask` (integer, absent means `CoreEngine.halfPunctDefaultMask`) in the same domain.
 @MainActor
 final class DefaultsHalfPunctStore: HalfPunctStore {
+    /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1), key `ctrlPunct` (Bool); absent means off.
+    var ctrlPunct: Bool? {
+        get { UserDefaults.standard.object(forKey: "ctrlPunct") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "ctrlPunct") }
+    }
     var halfPunct: Bool? {
         get { UserDefaults.standard.object(forKey: "halfPunct") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "halfPunct") }

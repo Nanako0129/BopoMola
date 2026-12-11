@@ -364,6 +364,13 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_half_punct(handle, mask, &out), out)
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.1: rule 1m's 11 Ctrl keys type full-width punctuation (the core's default is off).
+    /// Sent to every engine `Shell.build()` makes and on every change.
+    func setCtrlPunct(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_ctrl_punct(handle, on ? 1 : 0, &out), out)
+    }
+
     func pick(_ index: UInt32) -> CoreResult {
         var out: UnsafeMutablePointer<ShanjieOutput>?
         return Self.take(shanjie_engine_pick(handle, index, &out), out)
