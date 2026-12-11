@@ -21,3 +21,9 @@ pub mod socket;
 pub mod supervisor;
 #[cfg(unix)]
 pub mod watchdog;
+#[cfg(unix)]
+pub mod shift_keys;
+/// The Windows text service's single-Shift state machine, shared by path (pure; its Win32 helpers are `cfg(windows)`).
+#[cfg(unix)]
+#[path = "../../../windows/tip/src/shift_tap.rs"]
+pub mod shift_tap;
