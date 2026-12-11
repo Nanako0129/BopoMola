@@ -109,7 +109,8 @@ public final class DiskShuangpinFileStore: ShuangpinFileStore {
         var st = stat()
         guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == geteuid(),
               (1...Int64(CoreEngine.shuangpinMaxBytes)).contains(Int64(st.st_size)) else { return nil }
-        return ShuangpinImporter.readBounded(fd).map(ShuangpinSchemeData.init)
+        guard case .ok(let data) = ShuangpinImporter.readBounded(fd) else { return nil }
+        return data
     }
 
     public func save(_ data: ShuangpinSchemeData) -> Bool {
@@ -186,16 +187,15 @@ public enum ShuangpinImporter {
             var st = stat()
             guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return .failed(.unreadable) }
             guard (1...Int64(CoreEngine.shuangpinMaxBytes)).contains(Int64(st.st_size)) else { return .failed(.size) }
-            guard let bytes = readBounded(fd) else { return .failed(.size) }
-            return .ok(ShuangpinSchemeData(bytes))
+            return readBounded(fd)
         }
         guard case .ok(let data) = result else { return result }
         return CoreEngine.validateShuangpin(data) == 0 ? .ok(data) : .failed(.invalid)
     }
 
     /// Reads at most one byte past the cap, retrying EINTR (and EAGAIN, which a regular file opened `O_NONBLOCK` does not return);
-    /// nil for 0 bytes, more than the cap (the file grew), or a read error.
-    nonisolated static func readBounded(_ fd: Int32) -> [UInt8]? {
+    /// `.unreadable` for a read error, `.size` for 0 bytes or more than the cap (the file grew).
+    nonisolated static func readBounded(_ fd: Int32) -> ShuangpinImportResult {
         let cap = CoreEngine.shuangpinMaxBytes + 1
         var bytes = [UInt8](repeating: 0, count: cap)
         var got = 0
@@ -211,9 +211,10 @@ public enum ShuangpinImporter {
             }
             return true
         }
-        guard ok, (1...CoreEngine.shuangpinMaxBytes).contains(got) else { return nil }
+        guard ok else { return .failed(.unreadable) }
+        guard (1...CoreEngine.shuangpinMaxBytes).contains(got) else { return .failed(.size) }
         bytes.removeSubrange(got...)
-        return bytes
+        return .ok(ShuangpinSchemeData(bytes))
     }
 }
 

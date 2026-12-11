@@ -286,6 +286,17 @@ final class ShuangpinTests: XCTestCase {
         XCTAssertEqual(failure(big), .size)
         XCTAssertEqual(failure(try write("{\"format\":\"nothing\"}", "bad.json")), .invalid)
         XCTAssertEqual(failure(try write("[未知区段]\nx=y\n", "bad.ini")), .invalid, "an unknown INI section")
+
+        // readBounded keeps the failure kind: a read error (read(2) on a directory fails with EISDIR) is .unreadable,
+        // an empty file is .size.
+        let dirFD = open(temp.path, O_RDONLY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(dirFD, 0)
+        defer { close(dirFD) }
+        guard case .failed(.unreadable) = ShuangpinImporter.readBounded(dirFD) else { return XCTFail("a read error was not .unreadable") }
+        let emptyFD = open(try write("", "empty2.ini").path, O_RDONLY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(emptyFD, 0)
+        defer { close(emptyFD) }
+        guard case .failed(.size) = ShuangpinImporter.readBounded(emptyFD) else { return XCTFail("an empty file was not .size") }
     }
 
     func testFailedImportLeavesTheStoredSchemeAlone() throws {
