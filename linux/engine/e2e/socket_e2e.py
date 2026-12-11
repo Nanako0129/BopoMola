@@ -469,11 +469,22 @@ def revision3_flags(e, data):
                   repr((top, picked, got)))
             again, _, _ = t.pick_whole(letters, learn=True, pick_learn=False)
             check(f"Layout={layout}: the learner is unchanged (same top candidate next time)", again == top, repr((top, again)))
-            # The SetAscii toggle (ShiftToggle on) mid-composition commits what is finished, without learning.
-            t.type([(KIND_CHAR, ord(c)) for c in letters], True)
-            o = t.set_ascii(True, False)
-            check(f"Layout={layout}: SetAscii{{allow_learning=false}} mid-composition commits without learning",
-                  o is not None and o[1] != "" and o[2] == "" and file_bytes(lf) is None, repr(o))
+            if layout == 2:
+                # Layout=2 (Flypy) supports in-composition ASCII state: SetAscii(true) retains the confirmed
+                # composition until Space commits it, with allow_learning=false keeping learning.tsv untouched.
+                t.type([(KIND_CHAR, ord(c)) for c in letters], True)
+                o = t.set_ascii(True, False)
+                o2 = t.key(KIND_SPACE, 0, True)
+                check("Layout=2: SetAscii{allow_learning=false} retains composition and commits without learning",
+                      o is not None and o[1] == "" and o[2] != ""
+                      and o2 is not None and o2[1] != "" and o2[2] == ""
+                      and file_bytes(lf) is None, repr((o, o2)))
+            else:
+                # The SetAscii toggle (ShiftToggle on) mid-composition commits what is finished, without learning.
+                t.type([(KIND_CHAR, ord(c)) for c in letters], True)
+                o = t.set_ascii(True, False)
+                check(f"Layout={layout}: SetAscii{{allow_learning=false}} mid-composition commits without learning",
+                      o is not None and o[1] != "" and o[2] == "" and file_bytes(lf) is None, repr(o))
             t.set_ascii(False, True)
             top, picked, got = t.pick_whole(letters, learn=True, pick_learn=True)
             if LINUX:
