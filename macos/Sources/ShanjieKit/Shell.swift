@@ -2972,8 +2972,9 @@ public final class Session {
         self.bundle = bundle
         let paused = applyLearningGate(engine, bundle: bundle)
         // docs/spec/keys-and-composition.md §9.2: once per composition, before the key that may start it and so before its
-        // first setMarkedText. Only a character key without Control, Option, Command or Caps Lock
-        // can start one, so pass-through keys outside a composition never read the client.
+        // first setMarkedText. Only a character key without Control, Option, Command or Caps Lock reads the client here, so
+        // pass-through keys outside a composition never read it. The modified keys that can also start a composition (Ctrl+\, rule
+        // 1o's Option keys and, with set_ctrl_punct, rule 1m's Control keys) start it without a left context.
         // docs/spec/english-mixed.md §9: p starts as unknown for every key that may start a composition, modifiers or not, and is
         // taken from the same read.
         if !shell.composing {
