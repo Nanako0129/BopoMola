@@ -697,7 +697,7 @@
 
 ## 17. 未完成音節顯示原始按鍵
 
-- 核心 `set_english_raw_preedit`（C ABI `shanjie_engine_set_english_raw_preedit`），預設關。這是核心設定，語意不分平台，按鍵習慣 0、1 都適用；殼怎麼提供它寫在殼的規格（macOS 見 `docs/spec/macos-shell.md` §9.3；Windows 目前沒有接，維持預設）。顯示範圍另以唯讀的 `shanjie_engine_unfinished_span` 提供，殼可以用它把這段當成一個未完成音節計數。
+- 核心 `set_english_raw_preedit`（C ABI `shanjie_engine_set_english_raw_preedit`），預設關。這是核心設定，語意不分平台，按鍵習慣 0、1 都適用；殼怎麼提供它寫在殼的規格（macOS 見 `docs/spec/macos-shell.md` §9.3；Windows 見 `docs/spec/windows-tip.md` §5.3、§7，對應 HKCU `EnglishRawPreedit` 與設定頁 AutomationId `330`）。顯示範圍另以唯讀的 `shanjie_engine_unfinished_span` 提供，殼可以用它把這段當成一個未完成音節計數（macOS `Shell.singleSyllable` 與 Windows `poll::single_syllable` 皆經由 `unfinished_span` 計數）。
 - 只在 `shadow_on`（中英混打開、標準排列、可省略韻母關）且有未完成音節的按鍵紀錄時生效。其他模式保留設定但仍顯示注音。既有英文段、數字串本身與候選的內容不變。
 - 原文取現有 `typed`，不增加按鍵紀錄或背景工作；例如 `s u` 顯示 `su`，內部仍是 ㄋㄧ，接 `3` 照既有規則完成 ㄋㄧˇ。同欄覆寫也保留在顯示中，直到完成、取消或刪除。
 - 數字層的未完成尾音同樣依此設定顯示原始鍵：`12345` 內部可能暫分成 `1234`＋ㄓ，畫面仍是 `12345`，Enter／Shift+Enter 與失焦送出 `12345`。↓ 仍可選原本的注音尾音候選；完成的音節依原判定轉中文字，例如 `504` 仍可完成 ㄓㄢˋ。關閉設定時沿用原顯示。
@@ -705,4 +705,4 @@
 - Enter、Shift+Enter 與 `reset(Commit)` 送出畫面上的文字（`su` 尚未完成時送出 `su`，而非 ㄋㄧ）；`reset(CommitFinished)` 與丟棄仍照原規則。未完成原文本身不學習。
 - Backspace 仍按注音欄位刪除，並將按鍵紀錄重設為剩餘影子鍵（§3.1）；不是刪原文的最後一鍵。例如 `e k e` 顯示 `eke`，內部 ㄍㄜ，Backspace 後顯示 `e`（ㄍ）。Esc 仍取消未完成音節；由回退英文段按 Esc 明確還原的注音（`pend_plain`）顯示注音。
 - 按鍵紀錄長度達既有上限 `ENGLISH_RECORD_MAX`（31）時，可能已捨棄後續覆寫鍵，因此改回注音顯示與提交，避免送出截斷原文。Backspace 重設紀錄後可重新顯示原始鍵。按鍵習慣 1 暫存的聲調也顯示為原始聲調鍵。
-- 驗證：`core/tests/engine_raw_preedit.rs`（逐鍵顯示、完成、提交／丟棄、覆寫與刪除、Esc、句中 UTF-16、候選與關閉時等同性、排列／縮寫退讓、記錄上限），`core/src/ffi.rs` 與 C smoke test（設定回傳碼），macOS 的 `RawPreeditShellTests`（預設、持久化、擁有者即時更新、失焦與引擎重建）。
+- 驗證：`core/tests/engine_raw_preedit.rs`（逐鍵顯示、完成、提交／丟棄、覆寫與刪除、Esc、句中 UTF-16、候選與關閉時等同性、排列／縮寫退讓、記錄上限），`core/src/ffi.rs` 與 C smoke test（設定回傳碼），macOS 的 `RawPreeditShellTests`（預設、持久化、擁有者即時更新、失焦與引擎重建），Windows 的 `windows/host/src/rerank_tests.rs`（熱重載、`unfinished_span` 傳遞、按鍵習慣 0/1 與縮寫／排列退讓）與 `windows/tip/src/poll.rs`（`single_syllable` 與瀏覽器首音節隱藏）。

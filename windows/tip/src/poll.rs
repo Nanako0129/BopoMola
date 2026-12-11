@@ -33,26 +33,74 @@ pub fn is_browser_exe(basename: &str) -> bool {
 
 /// `docs/spec/prediction.md` §9.2: at most one syllable in `preedit`, where consecutive Zhuyin symbols (`U+3105..=U+3129`)
 /// and tones (`ˊ U+02CA`, `ˇ U+02C7`, `ˋ U+02CB`, `˙ U+02D9`) count as one unit and any other scalar counts as one.
-pub fn single_syllable(preedit: &[u16]) -> bool {
+/// When `unfinished` names a valid non-empty UTF-16 range inside `preedit` that does not split a surrogate pair,
+/// that entire span counts as one non-Zhuyin unit (mirroring macOS `Shell.singleSyllable` so raw-key preedit like
+/// `"su"` counts as one syllable). Any unpaired UTF-16 surrogate in `preedit` returns `false`.
+pub fn single_syllable(preedit: &[u16], unfinished: Option<(u32, u32)>) -> bool {
+    let is_high = |u: u16| (0xD800..=0xDBFF).contains(&u);
+    let is_low = |u: u16| (0xDC00..=0xDFFF).contains(&u);
+
+    let span = unfinished.and_then(|(s, l)| {
+        if l == 0 {
+            return None;
+        }
+        let start = usize::try_from(s).ok()?;
+        let len = usize::try_from(l).ok()?;
+        let end = start.checked_add(len)?;
+        if end > preedit.len() {
+            return None;
+        }
+        // Reject ranges that cut through a UTF-16 surrogate pair.
+        if start > 0 && is_high(preedit[start - 1]) && is_low(preedit[start]) {
+            return None;
+        }
+        if end < preedit.len() && is_high(preedit[end - 1]) && is_low(preedit[end]) {
+            return None;
+        }
+        Some((start, end))
+    });
+
+    fn scan(slice: &[u16], count: &mut u32, in_zhuyin: &mut bool) -> bool {
+        for r in char::decode_utf16(slice.iter().copied()) {
+            let Ok(ch) = r else { return false };
+            let u = ch as u32;
+            let zhuyin = matches!(u, 0x3105..=0x3129 | 0x02CA | 0x02C7 | 0x02CB | 0x02D9);
+            if !zhuyin || !*in_zhuyin {
+                *count += 1;
+                if *count > 1 {
+                    return false;
+                }
+            }
+            *in_zhuyin = zhuyin;
+        }
+        true
+    }
+
     let mut count = 0u32;
     let mut in_zhuyin = false;
-    for r in char::decode_utf16(preedit.iter().copied()) {
-        let Ok(ch) = r else { return false };
-        let u = ch as u32;
-        let zhuyin = matches!(u, 0x3105..=0x3129 | 0x02CA | 0x02C7 | 0x02CB | 0x02D9);
-        if !zhuyin || !in_zhuyin {
-            count += 1;
-            if count > 1 {
-                return false;
-            }
+    if let Some((start, end)) = span {
+        if !scan(&preedit[..start], &mut count, &mut in_zhuyin) {
+            return false;
         }
-        in_zhuyin = zhuyin;
+        // Unpaired surrogates inside the span still fail validation (matching UTF-8 String semantics on macOS).
+        if !char::decode_utf16(preedit[start..end].iter().copied()).all(|r| r.is_ok()) {
+            return false;
+        }
+        count += 1;
+        if count > 1 {
+            return false;
+        }
+        in_zhuyin = false;
+        scan(&preedit[end..], &mut count, &mut in_zhuyin)
+    } else {
+        scan(preedit, &mut count, &mut in_zhuyin)
     }
-    true
 }
 
-/// Whether `BrowserFirstSyllable` hides a passive prediction row for this `Out` / `Snapshot` (WIN-W2 §1.3).
+/// Whether `BrowserFirstSyllable` hides a passive prediction row for this `Out` / `Snapshot` (WIN-W2 §1.3, WIN-RAW-PREEDIT).
 pub fn hides_first_syllable_row(cfg: &ClientConfig, out: &Out, is_browser: bool) -> bool {
+    let unfinished = (out.unfinished_span_utf16_len > 0)
+        .then_some((out.unfinished_span_utf16_start, out.unfinished_span_utf16_len));
     !matches!(cfg.layout, 2 | 3)
         && cfg.browser_first_syllable
         && !cfg.abbreviation
@@ -60,7 +108,7 @@ pub fn hides_first_syllable_row(cfg: &ClientConfig, out: &Out, is_browser: bool)
         && !out.candidates.is_empty()
         && out.english_run_utf16_len == 0
         && is_browser
-        && single_syllable(&out.preedit)
+        && single_syllable(&out.preedit, unfinished)
 }
 
 /// What one poll came to.
@@ -526,6 +574,8 @@ mod tests {
             english_run_utf16_len: 0,
             active_span_utf16_start: 0,
             active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
             candidates: vec![],
         }
     }
@@ -1063,14 +1113,36 @@ mod tests {
         assert!(!is_browser_exe("notepad.exe") && !is_browser_exe("explorer.exe") && !is_browser_exe("electron.exe"));
 
         // single_syllable per docs/spec/prediction.md §9.2
-        assert!(single_syllable(&w("")));
-        assert!(single_syllable(&w("ㄘㄜ")));
-        assert!(single_syllable(&w("ㄘㄜˋ")));
-        assert!(single_syllable(&w("測")));
-        assert!(single_syllable(&w("1")));
-        assert!(!single_syllable(&w("測ㄕ")));
-        assert!(!single_syllable(&w("ㄘ測")));
-        assert!(!single_syllable(&w("你我")));
+        assert!(single_syllable(&w(""), None));
+        assert!(single_syllable(&w("ㄘㄜ"), None));
+        assert!(single_syllable(&w("ㄘㄜˋ"), None));
+        assert!(single_syllable(&w("測"), None));
+        assert!(single_syllable(&w("1"), None));
+        assert!(!single_syllable(&w("測ㄕ"), None));
+        assert!(!single_syllable(&w("ㄘ測"), None));
+        assert!(!single_syllable(&w("你我"), None));
+
+        // WIN-RAW-PREEDIT: unfinished span counts as 1 unit (even across multiple ASCII raw keys),
+        // with overflow, surrogate-pair split, and unpaired surrogate safety.
+        assert!(!single_syllable(&w("su"), None));
+        assert!(single_syllable(&w("su"), Some((0, 2))));
+        assert!(single_syllable(&w("eke"), Some((0, 3))));
+        assert!(!single_syllable(&w("你su"), Some((1, 2))));
+        assert!(!single_syllable(&w("ㄅsu"), Some((1, 2))));
+        assert!(!single_syllable(&w("suㄅ"), Some((0, 2))));
+        // Out-of-bounds / u32::MAX overflow falls back safely without panicking.
+        assert!(!single_syllable(&w("su"), Some((u32::MAX, 1))));
+        assert!(!single_syllable(&w("su"), Some((0, u32::MAX))));
+        assert!(!single_syllable(&w("su"), Some((1, 2))));
+        // Surrogate pair (U+1F600 = 2 UTF-16 units): splitting at (0, 1) falls back cleanly to 1 scalar;
+        // unpaired surrogate always returns false even if inside unfinished span.
+        let emoji = w("😀");
+        assert_eq!(emoji.len(), 2);
+        assert!(single_syllable(&emoji, None));
+        assert!(single_syllable(&emoji, Some((0, 1))));
+        assert!(single_syllable(&emoji, Some((0, 2))));
+        assert!(!single_syllable(&[0xD800], Some((0, 1))));
+        assert!(!single_syllable(&[0xD800, b's' as u16], Some((1, 1))));
 
         let mut cfg = ClientConfig::default();
         cfg.browser_first_syllable = true;
@@ -1109,6 +1181,25 @@ mod tests {
         let second_syl = Out { cursor_utf16: 2, ..out("測ㄕ", false) };
         let second_syl = Out { candidates: vec![w("測試")], candidate_total: 1, candidate_vertical: 2, ..second_syl };
         assert!(!hides_first_syllable_row(&cfg, &second_syl, true));
+        // Raw-key first syllable ("su", unfinished_span=(0, 2)) -> hide; second syllable ("你su", (1, 2)) -> keep!
+        let raw_first = Out {
+            candidates: vec![w("你好")],
+            candidate_total: 1,
+            candidate_vertical: 2,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 2,
+            ..out("su", false)
+        };
+        assert!(hides_first_syllable_row(&cfg, &raw_first, true));
+        let raw_second = Out {
+            candidates: vec![w("你好")],
+            candidate_total: 1,
+            candidate_vertical: 2,
+            unfinished_span_utf16_start: 1,
+            unfinished_span_utf16_len: 2,
+            ..out("你su", false)
+        };
+        assert!(!hides_first_syllable_row(&cfg, &raw_second, true));
     }
 
     #[test]

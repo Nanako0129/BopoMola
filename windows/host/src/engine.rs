@@ -659,12 +659,13 @@ pub(crate) fn chewing_lists(s: &Settings) -> bool {
     s.key_scheme >= 2 && s.punct_layout >= 2
 }
 
-/// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`).
+/// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`).
 pub(crate) fn affects_w3_english_setter(old: &Settings, new: &Settings) -> bool {
     old.english != new.english
         || old.english_reversal_guard != new.english_reversal_guard
         || old.english_key_order != new.english_key_order
         || old.english_overwrite != new.english_overwrite
+        || old.english_raw_preedit != new.english_raw_preedit
 }
 
 /// Whether `a` and `b` differ in any in-place engine setter active in WIN-W1/W2/W3/W7/W8.
@@ -698,7 +699,7 @@ unsafe fn reset_ascii_raw(e: *mut ShanjieEngine) {
 
 /// Applies all active in-place setters (`KeyScheme`, `CandidateForward`, `DemoteSensitive`, `Rerank`, `RerankLevel`,
 /// `Prediction`, `CandidateVertical`, `FuzzyFlags`, `Tone3Sandhi`, `Abbreviation`, `PunctLayout`, `HalfPunct`/`HalfPunctMask`,
-/// `English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`) to a single engine.
+/// `English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`) to a single engine.
 ///
 /// # Safety
 /// `e` is a live engine handle, used exclusively on the calling thread or under `SHARED`.
@@ -721,6 +722,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool 
     let rev_guard = u32::from(s.english_reversal_guard);
     let key_order = u32::from(s.english_key_order);
     let overwrite = u32::from(s.english_overwrite);
+    let raw_preedit = u32::from(s.english_raw_preedit);
     // SAFETY: caller contract; snapshots returned by setters are freed immediately by `snap`.
     unsafe {
         snap(|o| core_ffi::shanjie_engine_set_demote(e, demote, o))
@@ -739,6 +741,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool 
             && snap(|o| core_ffi::shanjie_engine_set_english_reversal_guard(e, rev_guard, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_key_order(e, key_order, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_overwrite(e, overwrite, o))
+            && snap(|o| core_ffi::shanjie_engine_set_english_raw_preedit(e, raw_preedit, o))
     }
 }
 
@@ -902,6 +905,9 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old: &Settings, new: 
         }
         if old.english_overwrite != new.english_overwrite {
             let _ = snap(|o| core_ffi::shanjie_engine_set_english_overwrite(e, u32::from(new.english_overwrite), o));
+        }
+        if old.english_raw_preedit != new.english_raw_preedit {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_english_raw_preedit(e, u32::from(new.english_raw_preedit), o));
         }
     }
 }
@@ -1354,16 +1360,21 @@ struct CoreOut {
     english_run_utf16_len: u32,
     active_span_utf16_start: u32,
     active_span_utf16_len: u32,
+    unfinished_span_utf16_start: u32,
+    unfinished_span_utf16_len: u32,
     candidates: Vec<String>,
 }
 
 /// Copies and frees one output of the core; `None` for NULL.
 /// Passes through both open windows (`candidate_selected >= 0`) and passive prediction rows
-/// (`candidate_selected == -1 && candidate_count > 0`, `candidate_vertical ∈ {0, 2}`).
+/// (`candidate_selected == -1 && candidate_count > 0`, `candidate_vertical ∈ {0, 2}`), and queries
+/// `shanjie_engine_unfinished_span` on `e` (clamped against `preedit` UTF-16 length so the host never
+/// emits an `Out` that fails `proto::out_ok`).
 ///
 /// # Safety
+/// `e` is NULL or a live engine handle under `SHARED` whose state matches `o`;
 /// `o` is NULL or a live output of the core that nothing else frees.
-unsafe fn copy_out(o: *mut ShanjieOutput) -> Option<CoreOut> {
+unsafe fn copy_out(e: *mut ShanjieEngine, o: *mut ShanjieOutput) -> Option<CoreOut> {
     if o.is_null() {
         return None;
     }
@@ -1375,10 +1386,24 @@ unsafe fn copy_out(o: *mut ShanjieOutput) -> Option<CoreOut> {
         let candidates = if has_cands { (0..r.candidate_count as usize).map(|i| s(*r.candidates.add(i))).collect() } else { Vec::new() };
         let vertical = if has_cands { (r.candidate_vertical.min(2)) as u8 } else { 0 };
         let cols = if r.candidate_selected >= 0 && matches!(r.candidate_columns, 0 | 3 | 9) { r.candidate_columns as u8 } else { 0 };
+        let preedit = s(r.preedit);
+        let pre_u16_len = preedit.encode_utf16().count() as u64;
+        let mut u_start = 0u32;
+        let mut u_len = 0u32;
+        let (unfinished_span_utf16_start, unfinished_span_utf16_len) =
+            if !e.is_null()
+                && core_ffi::shanjie_engine_unfinished_span(e, &mut u_start, &mut u_len) == 0
+                && u_len > 0
+                && u64::from(u_start) + u64::from(u_len) <= pre_u16_len
+            {
+                (u_start, u_len)
+            } else {
+                (0, 0)
+            };
         CoreOut {
             handled: r.handled != 0,
             commit: s(r.commit),
-            preedit: s(r.preedit),
+            preedit,
             cursor: r.cursor_utf16,
             candidate_selected: r.candidate_selected,
             candidate_first: if has_cands { r.candidate_first } else { 0 },
@@ -1389,6 +1414,8 @@ unsafe fn copy_out(o: *mut ShanjieOutput) -> Option<CoreOut> {
             english_run_utf16_len: r.english_run_utf16_len,
             active_span_utf16_start: r.active_span_utf16_start,
             active_span_utf16_len: r.active_span_utf16_len,
+            unfinished_span_utf16_start,
+            unfinished_span_utf16_len,
             candidates,
         }
     };
@@ -1403,8 +1430,8 @@ unsafe fn send(e: *mut ShanjieEngine, k: Key) -> Option<CoreOut> {
     let mut o: *mut ShanjieOutput = ptr::null_mut();
     // SAFETY: caller contract; `o` is a valid out pointer.
     let rc = unsafe { core_ffi::shanjie_engine_key(e, ShanjieKey { kind: k.kind, ch: k.ch, modifiers: k.modifiers }, &mut o) };
-    // SAFETY: the output of the call above.
-    let out = unsafe { copy_out(o) };
+    // SAFETY: the output of the call above, on the same live `e` under `SHARED`.
+    let out = unsafe { copy_out(e, o) };
     out.filter(|_| rc == 0)
 }
 
@@ -1443,6 +1470,8 @@ pub fn empty_out(handled: bool) -> Out {
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
         active_span_utf16_len: 0,
+        unfinished_span_utf16_start: 0,
+        unfinished_span_utf16_len: 0,
         candidates: Vec::new(),
     }
 }
@@ -1469,6 +1498,8 @@ fn wire(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bool, p
             english_run_utf16_len: o.english_run_utf16_len,
             active_span_utf16_start: o.active_span_utf16_start,
             active_span_utf16_len: o.active_span_utf16_len,
+            unfinished_span_utf16_start: o.unfinished_span_utf16_start,
+            unfinished_span_utf16_len: o.unfinished_span_utf16_len,
             candidates: o.candidates.iter().map(|c| c.encode_utf16().collect()).collect(),
         },
         None => Out {
@@ -1491,6 +1522,8 @@ fn wire(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bool, p
             english_run_utf16_len: 0,
             active_span_utf16_start: 0,
             active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
             candidates: Vec::new(),
         },
     }
@@ -1539,7 +1572,8 @@ unsafe fn pred_pending_raw(e: *mut ShanjieEngine) -> bool {
 unsafe fn apply(g: &mut Shared, e: *mut ShanjieEngine, job: Job) -> (Option<CoreOut>, Option<EngineBox>) {
     let mut o: *mut ShanjieOutput = ptr::null_mut();
     // SAFETY: caller contract; the job's run has returned and it is freed right after apply.
-    let (rc, out) = unsafe { (core_ffi::shanjie_engine_rerank_apply(e, job.0, &mut o), copy_out(o)) };
+    let rc = unsafe { core_ffi::shanjie_engine_rerank_apply(e, job.0, &mut o) };
+    let out = unsafe { copy_out(e, o) };
     drop(job);
     match rc {
         0 => (out, None),
@@ -1562,7 +1596,8 @@ unsafe fn apply(g: &mut Shared, e: *mut ShanjieEngine, job: Job) -> (Option<Core
 unsafe fn apply_pred(g: &mut Shared, e: *mut ShanjieEngine, job: PredJob) -> (Option<CoreOut>, Option<EngineBox>) {
     let mut o: *mut ShanjieOutput = ptr::null_mut();
     // SAFETY: caller contract; the job's run has returned and it is freed right after apply.
-    let (rc, out) = unsafe { (core_ffi::shanjie_engine_pred_apply(e, job.as_ptr(), &mut o), copy_out(o)) };
+    let rc = unsafe { core_ffi::shanjie_engine_pred_apply(e, job.as_ptr(), &mut o) };
+    let out = unsafe { copy_out(e, o) };
     drop(job);
     match rc {
         0 => (out, None),
@@ -1932,7 +1967,7 @@ pub fn pick_with_auth(me: Owner, index: u32, auth: LearnAuth) -> Answer {
     // SAFETY: `e` is the live `g.eng` under `SHARED`; `o_ptr` is a valid out pointer.
     let rc = unsafe { core_ffi::shanjie_engine_pick(e, index, &mut o_ptr) };
     // SAFETY: output of the call above, copied and freed once.
-    let out = unsafe { copy_out(o_ptr) };
+    let out = unsafe { copy_out(e, o_ptr) };
     sync_learning_flags_if_changed(&mut g);
     match rc {
         0 => {
@@ -2035,7 +2070,7 @@ pub fn page_with_auth(me: Owner, delta: i8, auth: LearnAuth) -> Answer {
     // SAFETY: `e` is the live `g.eng` under `SHARED`; `o_ptr` is a valid out pointer.
     let rc = unsafe { core_ffi::shanjie_engine_page(e, i32::from(delta), &mut o_ptr) };
     // SAFETY: output of the call above, copied and freed once.
-    let out = unsafe { copy_out(o_ptr) };
+    let out = unsafe { copy_out(e, o_ptr) };
     sync_learning_flags_if_changed(&mut g);
     match rc {
         0 => {
@@ -2128,7 +2163,7 @@ pub fn set_ascii_with_auth(me: Owner, on: bool, auth: LearnAuth) -> Answer {
         }
     };
     // SAFETY: output of the call above.
-    let out = unsafe { copy_out(o) }.filter(|_| rc == 0);
+    let out = unsafe { copy_out(e, o) }.filter(|_| rc == 0);
     sync_learning_flags_if_changed(&mut g);
     let mut j: *mut ShanjieRerankJob = ptr::null_mut();
     // SAFETY: `e` is still the live `g.eng` under `SHARED`.
@@ -2509,7 +2544,7 @@ mod tests {
         // SAFETY: live engine owned by this test; `o` is valid out pointer and freed by `copy_out`.
         let rc = unsafe { core_ffi::shanjie_engine_key(e, ShanjieKey { kind: k.kind, ch: k.ch, modifiers: k.modifiers }, &mut o) };
         // SAFETY: output returned by the core call above.
-        let out = unsafe { copy_out(o) };
+        let out = unsafe { copy_out(e, o) };
         check(rc == 0, "core accepts key");
         out.need("non-NULL output")
     }

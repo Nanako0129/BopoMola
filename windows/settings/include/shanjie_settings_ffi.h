@@ -37,7 +37,7 @@ const char* sj_settings_app_version(void);
 //     "app_profiles": [ {"name": "...", "mode": 0|1}, ... ],
 //     "candidate_forward": bool,
 //     "prediction": bool, "browser_first_syllable": bool, "abbreviation": bool,
-//     "english": bool, "english_reversal_guard": bool, "english_key_order": bool, "english_overwrite": bool,
+//     "english": bool, "english_reversal_guard": bool, "english_key_order": bool, "english_overwrite": bool, "english_raw_preedit": bool,
 //     "shift_toggle": bool, "shift_side": 0|1|2,
 //     "cjk_spacing": bool,
 //     "demote_sensitive": bool, "rerank": bool, "rerank_level": 0|1|2,

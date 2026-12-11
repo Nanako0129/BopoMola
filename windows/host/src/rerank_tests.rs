@@ -2588,3 +2588,150 @@ fn apply_settings_in_place_hot_reloads_candidate_size_without_rebuild() {
     restore_test_baseline();
     idle();
 }
+
+/// WIN-RAW-PREEDIT: `EnglishRawPreedit` hot-reloads in place without rebuild, forwards valid
+/// `unfinished_span_utf16_{start,len}`, distinguishes Windows default `KeyScheme = 1` (`Enter` no-op
+/// on unfinished syllable) vs `KeyScheme = 0` (`Enter` commits shown raw keys), and falls back to
+/// Zhuyin when `Abbreviation = true` or `Layout != 0`.
+#[test]
+fn english_raw_preedit_hot_reload_unfinished_span_and_key_schemes() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+
+    let mut base = Settings::default();
+    base.key_scheme = 1;
+    base.layout = 0;
+    base.english = true;
+    base.abbreviation = false;
+    base.english_raw_preedit = false;
+    base.rerank = false;
+    base.prediction = false;
+    let gen0 = engine::apply_settings_in_place(&base);
+    let eng_gen0 = probe::eng_gen();
+
+    let mut raw_on = base.clone();
+    raw_on.english_raw_preedit = true;
+    check(!engine::affects_rebuild(&base, &raw_on), "EnglishRawPreedit never triggers rebuild");
+    check(engine::affects_w3_english_setter(&base, &raw_on), "EnglishRawPreedit is an English setter");
+    check(engine::affects_in_place_setter(&base, &raw_on), "EnglishRawPreedit is an in-place setter");
+    let gen1 = engine::apply_settings_in_place(&raw_on);
+    check(gen1 > gen0 && probe::eng_gen() == eng_gen0, "EnglishRawPreedit hot-reloads without rebuild");
+
+    // 1. KeyScheme = 1 (Windows default Microsoft Zhuyin): `s u` shows `su` with unfinished_span (0, 2);
+    //    `Enter` on an unfinished syllable is a K1 no-op; `3` completes 你 with unfinished_span (0, 0);
+    //    following `s u` shows `你su` with unfinished_span (1, 2).
+    let a = owner(330);
+    let o_su = type_keys(a, "s u");
+    check(
+        proto::out_ok(&o_su)
+            && o_su.preedit == w("su")
+            && o_su.unfinished_span_utf16_start == 0
+            && o_su.unfinished_span_utf16_len == 2,
+        "KeyScheme=1 EnglishRawPreedit=1: `s u` shows `su` with unfinished_span (0, 2)",
+    );
+    let o_enter_ms = key(a, kind(ENTER));
+    check(
+        proto::out_ok(&o_enter_ms)
+            && o_enter_ms.commit.is_empty()
+            && o_enter_ms.preedit == w("su")
+            && o_enter_ms.unfinished_span_utf16_start == 0
+            && o_enter_ms.unfinished_span_utf16_len == 2,
+        "KeyScheme=1: Enter on unfinished `su` is a no-op (keeps preedit and unfinished_span)",
+    );
+    let o_ni = type_keys(a, "3");
+    check(
+        proto::out_ok(&o_ni)
+            && o_ni.preedit == w("你")
+            && o_ni.unfinished_span_utf16_start == 0
+            && o_ni.unfinished_span_utf16_len == 0,
+        "KeyScheme=1: tone `3` completes 你 and clears unfinished_span",
+    );
+    let o_nisu = type_keys(a, "s u");
+    check(
+        proto::out_ok(&o_nisu)
+            && o_nisu.preedit == w("你su")
+            && o_nisu.unfinished_span_utf16_start == 1
+            && o_nisu.unfinished_span_utf16_len == 2,
+        "KeyScheme=1: `你` + `s u` shows `你su` with unfinished_span (1, 2)",
+    );
+    engine::release(a);
+
+    // 2. KeyScheme = 0 (Mac): `s u` + `Enter` commits shown raw keys `"su"` directly.
+    let mut mac_raw = raw_on.clone();
+    mac_raw.key_scheme = 0;
+    engine::apply_settings_in_place(&mac_raw);
+    let b = owner(331);
+    let o_su_mac = type_keys(b, "s u");
+    check(
+        proto::out_ok(&o_su_mac)
+            && o_su_mac.preedit == w("su")
+            && o_su_mac.unfinished_span_utf16_start == 0
+            && o_su_mac.unfinished_span_utf16_len == 2,
+        "KeyScheme=0 EnglishRawPreedit=1: `s u` shows `su`",
+    );
+    let o_enter_mac = key(b, kind(ENTER));
+    check(
+        proto::out_ok(&o_enter_mac)
+            && o_enter_mac.commit == w("su")
+            && o_enter_mac.preedit.is_empty()
+            && o_enter_mac.unfinished_span_utf16_start == 0
+            && o_enter_mac.unfinished_span_utf16_len == 0,
+        "KeyScheme=0: Enter commits raw `su` directly and clears unfinished_span",
+    );
+    engine::release(b);
+
+    // 3. Abbreviation = true disables raw preedit display even when EnglishRawPreedit = true.
+    let mut abbr_on = raw_on.clone();
+    abbr_on.abbreviation = true;
+    engine::apply_settings_in_place(&abbr_on);
+    let c = owner(332);
+    let o_abbr = type_keys(c, "s u");
+    check(
+        proto::out_ok(&o_abbr)
+            && o_abbr.preedit == w("ㄋㄧ")
+            && o_abbr.unfinished_span_utf16_start == 0
+            && o_abbr.unfinished_span_utf16_len == 2,
+        "Abbreviation=1 falls back to Zhuyin `ㄋㄧ` with unfinished_span (0, 2)",
+    );
+    engine::release(c);
+
+    // 4. Layout != 0 (ETen) falls back to Zhuyin even when EnglishRawPreedit = true.
+    let mut eten_cfg = raw_on.clone();
+    eten_cfg.layout = 1;
+    let e_base = engine::load_with_settings(repo_root(), &base).need("load base for shared");
+    // SAFETY: `e_base` is unexposed.
+    let shared = unsafe { engine::share(e_base) }.need("share base");
+    engine::install_with_settings(e_base, &base);
+    let box_eten = engine::rebuild_from_shared(&shared, repo_root(), &eten_cfg).need("rebuild ETen");
+    engine::install_rebuilt(box_eten, &eten_cfg);
+    let d = owner(333);
+    // In ETen, `n` is ㄋ and `e` is ㄧ.
+    let o_eten = type_keys(d, "n e");
+    check(
+        proto::out_ok(&o_eten)
+            && o_eten.preedit == w("ㄋㄧ")
+            && o_eten.unfinished_span_utf16_start == 0
+            && o_eten.unfinished_span_utf16_len == 2,
+        "Layout=1 (ETen) falls back to Zhuyin even with EnglishRawPreedit=1",
+    );
+    engine::release(d);
+
+    // 5. Restore standard layout + EnglishRawPreedit = false -> `s u` shows Zhuyin `ㄋㄧ`.
+    let box_std = engine::rebuild_from_shared(&shared, repo_root(), &base).need("rebuild Standard");
+    engine::install_rebuilt(box_std, &base);
+    let f = owner(334);
+    let o_off = type_keys(f, "s u");
+    check(
+        proto::out_ok(&o_off)
+            && o_off.preedit == w("ㄋㄧ")
+            && o_off.unfinished_span_utf16_start == 0
+            && o_off.unfinished_span_utf16_len == 2,
+        "EnglishRawPreedit=0 displays Zhuyin `ㄋㄧ` with unfinished_span (0, 2)",
+    );
+    engine::release(f);
+
+    restore_test_baseline();
+    idle();
+}

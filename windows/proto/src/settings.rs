@@ -29,6 +29,7 @@ pub const VAL_ENGLISH: &str = "English";
 pub const VAL_ENGLISH_REVERSAL_GUARD: &str = "EnglishReversalGuard";
 pub const VAL_ENGLISH_KEY_ORDER: &str = "EnglishKeyOrder";
 pub const VAL_ENGLISH_OVERWRITE: &str = "EnglishOverwrite";
+pub const VAL_ENGLISH_RAW_PREEDIT: &str = "EnglishRawPreedit";
 pub const VAL_SHIFT_TOGGLE: &str = "ShiftToggle";
 pub const VAL_SHIFT_SIDE: &str = "ShiftSide";
 pub const VAL_CJK_SPACING: &str = "CjkSpacing";
@@ -149,6 +150,7 @@ pub struct Settings {
     pub english_reversal_guard: bool,
     pub english_key_order: bool,
     pub english_overwrite: bool,
+    pub english_raw_preedit: bool,
     pub shift_toggle: bool,
     /// 0 both / 1 right / 2 left (default 0).
     pub shift_side: u8,
@@ -198,6 +200,7 @@ impl Default for Settings {
             english_reversal_guard: true,
             english_key_order: true,
             english_overwrite: false,
+            english_raw_preedit: false,
             shift_toggle: true,
             shift_side: 0,
             cjk_spacing: false,
@@ -294,6 +297,7 @@ impl Settings {
             english_reversal_guard: clamp_bool(get(VAL_ENGLISH_REVERSAL_GUARD), def.english_reversal_guard),
             english_key_order: clamp_bool(get(VAL_ENGLISH_KEY_ORDER), def.english_key_order),
             english_overwrite: clamp_bool(get(VAL_ENGLISH_OVERWRITE), def.english_overwrite),
+            english_raw_preedit: clamp_bool(get(VAL_ENGLISH_RAW_PREEDIT), def.english_raw_preedit),
             shift_toggle: clamp_bool(get(VAL_SHIFT_TOGGLE), def.shift_toggle),
             shift_side: clamp_enum(get(VAL_SHIFT_SIDE), 2, def.shift_side),
             cjk_spacing: clamp_bool(get(VAL_CJK_SPACING), def.cjk_spacing),
@@ -412,6 +416,7 @@ mod tests {
         assert!(s.english_reversal_guard);
         assert!(s.english_key_order);
         assert!(!s.english_overwrite);
+        assert!(!s.english_raw_preedit);
         assert!(s.shift_toggle);
         assert_eq!(s.shift_side, 0);
         assert!(!s.cjk_spacing);
@@ -623,6 +628,23 @@ mod tests {
             let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
             assert_eq!(s.candidate_forward, want, "raw={raw}");
             assert!(!s.affects_client_config(&def));
+        }
+    }
+
+    #[test]
+    fn english_raw_preedit_parses_clamps_and_does_not_affect_client_config() {
+        let def = Settings::default();
+        assert!(!def.english_raw_preedit);
+        let s_none = Settings::from_lookup(|_| None, std::iter::empty());
+        assert!(!s_none.english_raw_preedit);
+        for (raw, want) in [(0u32, false), (1, true), (2, false), (u32::MAX, false)] {
+            let mut m = HashMap::new();
+            m.insert(VAL_ENGLISH_RAW_PREEDIT, raw);
+            let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+            assert_eq!(s.english_raw_preedit, want, "raw={raw}");
+            assert!(!s.affects_client_config(&def));
+            assert!(!s.affects_w1_engine_setter(&def));
+            assert!(!s.affects_w1_packs(&def));
         }
     }
 
