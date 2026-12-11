@@ -235,10 +235,10 @@ pub fn build_menu_spec(cfg: &ClientConfig, inp: MenuInputs) -> Vec<MenuEntry> {
         enabled: act,
     });
 
-    // 3b. 小鶴雙拼
+    // 3b. 雙拼 (layout 2; the scheme itself is chosen in the settings app, SHUANGPIN-SCHEME-2)
     items.push(MenuEntry::Item {
         id: MenuCmd::LayoutFlypy.id(),
-        label: "小鶴雙拼".to_owned(),
+        label: "雙拼".to_owned(),
         checked: cfg.layout == 2,
         enabled: act,
     });
@@ -1884,7 +1884,7 @@ mod tests {
                 "學習已暫停（安全輸入）",
                 "標準鍵盤",
                 "倚天鍵盤",
-                "小鶴雙拼",
+                "雙拼",
                 "漢語拼音",
                 "避免把敏感字詞排在前面",
                 "即時預測",
@@ -1969,7 +1969,7 @@ mod tests {
                 _ => None,
             })
         };
-        assert_eq!(find_flypy("小鶴雙拼"), Some((true, true)));
+        assert_eq!(find_flypy("雙拼"), Some((true, true)));
         assert_eq!(find_flypy("漢語拼音"), Some((false, true)));
         assert_eq!(find_flypy("可省略韻母"), Some((true, false)), "abbreviation preserves checkmark while grayed in Flypy");
         assert_eq!(find_flypy("中英混打（實驗）"), Some((true, false)), "english preserves checkmark while grayed in Flypy");
@@ -1986,7 +1986,7 @@ mod tests {
                 _ => None,
             })
         };
-        assert_eq!(find_pinyin("小鶴雙拼"), Some((false, true)));
+        assert_eq!(find_pinyin("雙拼"), Some((false, true)));
         assert_eq!(find_pinyin("漢語拼音"), Some((true, true)));
         assert_eq!(find_pinyin("可省略韻母"), Some((true, false)), "abbreviation preserves checkmark while grayed in Pinyin");
         assert_eq!(find_pinyin("中英混打（實驗）"), Some((true, false)), "english preserves checkmark while grayed in Pinyin");

@@ -2743,3 +2743,89 @@ fn english_raw_preedit_hot_reload_unfinished_span_and_key_schemes() {
     restore_test_baseline();
     idle();
 }
+
+/// SHUANGPIN-SCHEME-2 (SEC-02): the Double Pinyin scheme follows the payload read outside `SHARED` on every path. A custom scheme set in
+/// place while a rebuilt engine is parked behind a composition reaches both engines, so promotion keeps it (and leaves the window
+/// closed); a custom scheme the core refuses (bad JSON, empty) falls back to Microsoft and never keeps the earlier custom scheme.
+#[test]
+fn shuangpin_custom_scheme_survives_parking_and_promotion_and_fails_closed() {
+    use crate::engine::ShuangpinPayload;
+    use crate::testkit::CUSTOM_Q_JSON;
+    let s = session();
+    let root = repo_root();
+    let src = Direct::with(0, true);
+    // SAFETY: live engine exclusive to this thread.
+    let shared = unsafe { engine::share(src.0) }.need("shanjie_engine_share succeeds");
+    drop(src);
+    let a = owner(91);
+    let has = |o: &Out, t: &str| o.candidates.iter().any(|c| *c == w(t));
+    let microsoft = ShuangpinPayload::Builtin(0);
+    let custom = || ShuangpinPayload::Custom(CUSTOM_Q_JSON.as_bytes().to_vec());
+
+    // 1. Layout 2 on built-in Microsoft: `q;` is ㄑㄧㄥ, `b;` is ㄅㄧㄥ.
+    let mut ms = Settings::default();
+    ms.key_scheme = 0;
+    ms.rerank = true;
+    ms.prediction = false;
+    ms.layout = 2;
+    let eng = engine::rebuild_from_shared_with_payload(&shared, root, &ms, &microsoft).need("rebuild layout 2");
+    engine::install_rebuilt_with_payload(eng, &ms, &microsoft);
+    check(engine::client_config().layout == 2, "layout 2 is live");
+    check(!has(&type_keys(a, "q ;"), "並"), "Microsoft reads q; as ㄑㄧㄥ");
+    engine::release(a);
+    check(has(&type_keys(a, "b ;"), "並"), "Microsoft reads b; as ㄅㄧㄥ");
+    engine::release(a);
+
+    // 2. A rebuild parks behind a composition; the custom scheme then arrives in place and goes onto both engines.
+    let mid = type_keys(a, "n i");
+    check(!mid.preedit.is_empty(), "a composition is open");
+    let mut quotes = ms.clone();
+    quotes.pack_quotes = true;
+    let parked = engine::rebuild_from_shared_with_payload(&shared, root, &quotes, &microsoft).need("rebuild with quotes");
+    let gen_before = probe::eng_gen();
+    engine::install_rebuilt_with_payload(parked, &quotes, &microsoft);
+    check(probe::has_pending_eng() && probe::eng_gen() == gen_before, "the rebuilt engine is parked behind the composition");
+    let mut cust = quotes.clone();
+    cust.shuangpin_scheme = 2;
+    cust.shuangpin_custom_gen = 1;
+    engine::apply_settings_in_place_with_payload(&cust, &custom());
+    check(!probe::window(), "the scheme switch closes the window bookkeeping");
+    engine::release(a);
+    check(!probe::has_pending_eng() && probe::eng_gen() == gen_before + 1, "the parked engine is promoted at the idle boundary");
+    check(engine::client_config().loaded_packs_mask & 2 != 0, "the promoted engine is the parked one (quotes on)");
+    check(!probe::window(), "promotion leaves the window closed");
+    let o = type_keys(a, "q ;");
+    check(has(&o, "並") && o.preedit != w("q;"), "the promoted engine kept the custom scheme (q; reads ㄅㄧㄥ)");
+    engine::release(a);
+
+    // 3. Fail closed: refused custom bytes fall back to Microsoft, not to the custom scheme before them.
+    let bad_json = br#"{"format":"shanjie.shuangpin.v1","unknown":1}"#.to_vec();
+    for (gen, bad) in [(2u32, bad_json), (3, Vec::new())] {
+        let mut next = cust.clone();
+        next.shuangpin_custom_gen = gen;
+        engine::apply_settings_in_place_with_payload(&next, &ShuangpinPayload::Custom(bad));
+        check(!has(&type_keys(a, "q ;"), "並"), "a refused custom scheme leaves no custom mapping");
+        engine::release(a);
+        check(has(&type_keys(a, "b ;"), "並"), "a refused custom scheme falls back to Microsoft");
+        engine::release(a);
+    }
+    // A new generation with good bytes loads the custom scheme again; switching to GB goes through the plain wrapper.
+    let mut again = cust.clone();
+    again.shuangpin_custom_gen = 4;
+    engine::apply_settings_in_place_with_payload(&again, &custom());
+    check(has(&type_keys(a, "q ;"), "並"), "a new custom generation reloads the scheme");
+    engine::release(a);
+    let mut gb = again.clone();
+    gb.shuangpin_scheme = 1;
+    engine::apply_settings_in_place(&gb);
+    check(!has(&type_keys(a, "q ;"), "並"), "GB reads q as ㄑ");
+    engine::release(a);
+
+    // Back to the test baseline (layout 0, Microsoft), then the usual end with a rerank job.
+    let base = engine::rebuild_from_shared(&shared, root, &Settings { key_scheme: 0, rerank: true, prediction: false, ..Settings::default() }).need("rebuild baseline");
+    engine::install_rebuilt(base, &Settings { key_scheme: 0, rerank: true, prediction: false, ..Settings::default() });
+    restore_test_baseline();
+    type_sentence(a);
+    finished(a);
+    s.end(&[a]);
+}

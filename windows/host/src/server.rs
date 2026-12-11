@@ -397,10 +397,13 @@ pub fn run(launch: Launch) -> ! {
     diag::init(initial.settings.diag_log);
     diag::set_startup_priority(prio.prio_class, prio.mem_prio, prio.mem_ok, prio.eco_ctrl, prio.eco_state, prio.eco_err);
 
+    // SHUANGPIN-SCHEME-2: the custom Double Pinyin file is read once here, before any lock exists; both loads carry it.
+    let shuangpin = engine::load_shuangpin_payload(&initial.settings);
     let t0 = timing::now_us();
-    let e = engine::load_with_settings(&dir, &initial.settings).unwrap_or_else(|| exit(EXIT_LOAD));
+    let e = engine::load_with_settings_with_payload(&dir, &initial.settings, &shuangpin).unwrap_or_else(|| exit(EXIT_LOAD));
     let t1 = timing::now_us();
-    let e = engine::warmed_with_settings(&dir, &initial.settings, e).unwrap_or_else(|| exit(EXIT_LOAD));
+    let e = engine::warmed_with_settings_with_payload(&dir, &initial.settings, e, &shuangpin).unwrap_or_else(|| exit(EXIT_LOAD));
+    drop(shuangpin);
     // Acquire the process's sole `ShanjieShared` before installing `e` (held exclusively by the watcher thread).
     // SAFETY: `e` is live and not yet shared with any other thread.
     let shared = unsafe { engine::share(e) };

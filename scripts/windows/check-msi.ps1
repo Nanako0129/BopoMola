@@ -636,6 +636,20 @@ foreach ($rel in $binList) {
             }
         }
     }
+    # SHUANGPIN-SCHEME-2 (SEC-08): shanjie-settings.exe links the core (for shanjie_shuangpin_validate) and must not re-export any of its symbols.
+    if ($rel -ceq 'shanjie-settings.exe') {
+        $settingsCoreExports = 0
+        foreach ($line in $exports) {
+            if ($line -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)(?:\s|$)') {
+                $sym = $Matches[1]
+                if ($sym -match '(?i)^shanjie_') {
+                    $settingsCoreExports++
+                    Fail 'Binaries' "shanjie-settings.exe exports core symbol $sym"
+                }
+            }
+        }
+        Write-Host "  shanjie-settings.exe: $settingsCoreExports shanjie_* exports; size $((Get-Item -LiteralPath $files[$rel]).Length) bytes"
+    }
     $wantOrig = if ($isTip) { $rel } else { '' }
     Check-PeVersionInfo 'Binaries' $rel $files[$rel] $msiProductName $msiVersion $wantOrig
 }

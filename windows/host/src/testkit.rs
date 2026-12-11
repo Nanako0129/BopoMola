@@ -66,6 +66,10 @@ pub const ESC: u32 = 6;
 pub const DOWN: u32 = 10;
 pub const PAGE_DOWN: u32 = 15;
 
+/// SHUANGPIN-SCHEME-2: the custom scheme of `core/tests/c/abi_smoke.c` (`run_shuangpin_scheme`): `q` is the initial ㄅ and `q;` reads ㄅㄧㄥ, so
+/// its candidates hold 並; both built-in schemes read `q` as ㄑ.
+pub const CUSTOM_Q_JSON: &str = r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ","h":"ㄏ","q":"ㄅ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ"],"hk":["ㄏㄠ"],"q;":["ㄅㄧㄥ"]}}"#;
+
 pub fn repo_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).need("repository root")
 }

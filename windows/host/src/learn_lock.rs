@@ -63,7 +63,7 @@ impl Drop for HostLock {
     }
 }
 
-struct OwnedHandle(HANDLE);
+pub(crate) struct OwnedHandle(pub(crate) HANDLE);
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
@@ -99,7 +99,7 @@ pub enum LockOutcome {
     Failed,
 }
 
-fn wide_nul(p: &Path) -> Option<Vec<u16>> {
+pub(crate) fn wide_nul(p: &Path) -> Option<Vec<u16>> {
     let mut out = Vec::new();
     for u in p.as_os_str().encode_wide() {
         if u == 0 {
@@ -134,14 +134,14 @@ pub fn local_app_data() -> Option<PathBuf> {
     Some(path)
 }
 
-struct CallerSids {
+pub(crate) struct CallerSids {
     user: Vec<u8>,
     owner: Vec<u8>,
     user_str: String,
 }
 
 impl CallerSids {
-    fn current() -> Option<Self> {
+    pub(crate) fn current() -> Option<Self> {
         let facts = token::process_facts()?;
         let user_str = token::sid_string(&facts.user)?;
         if !user_str.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -167,7 +167,7 @@ impl CallerSids {
 
     /// On plain Medium desktop (`self_check`), `TokenOwner == TokenUser`; under elevated test runners,
     /// `TokenOwner` is `BUILTIN\Administrators` (matches `core/src/learn_store.rs`).
-    fn owns(&self, sid: &[u8]) -> bool {
+    pub(crate) fn owns(&self, sid: &[u8]) -> bool {
         sid == self.user.as_slice() || sid == self.owner.as_slice()
     }
 
@@ -180,7 +180,7 @@ impl CallerSids {
     }
 }
 
-fn handle_owner_sid(h: HANDLE) -> Option<Vec<u8>> {
+pub(crate) fn handle_owner_sid(h: HANDLE) -> Option<Vec<u8>> {
     let mut owner = PSID::default();
     let mut sd = PSECURITY_DESCRIPTOR::default();
     // SAFETY: valid out pointers; LocalAlloc SD freed immediately after copying SID bytes.
@@ -194,7 +194,7 @@ fn handle_owner_sid(h: HANDLE) -> Option<Vec<u8>> {
     }
 }
 
-fn handle_file_info(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
+pub(crate) fn handle_file_info(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
     // SAFETY: valid open file/directory handle.
     if unsafe { GetFileType(h) } != FILE_TYPE_DISK {
         return None;

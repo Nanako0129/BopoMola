@@ -596,6 +596,7 @@ dependencies = [
 name = "shanjie-settings"
 version = "0.0.0"
 dependencies = [
+ "core",
  "shanjie-win-proto",
  "windows",
  "windows-core",

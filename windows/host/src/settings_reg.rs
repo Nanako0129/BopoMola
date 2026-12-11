@@ -443,6 +443,13 @@ impl ReloadDriver {
     /// Processes a freshly read `Settings` snapshot. Returns `true` if any active state changed
     /// (`affects_anything` covers active engine setters, rebuilds, `ClientConfig`, and `DiagLog`; `app_profiles` covers per-app overrides).
     pub fn apply(&mut self, next: Settings) -> bool {
+        // SHUANGPIN-SCHEME-2 (SEC-02): the custom Double Pinyin file is read here, outside `SHARED`, once per pass; every path below gets this one payload.
+        let payload = engine::load_shuangpin_payload(&next);
+        self.apply_with_payload(next, &payload)
+    }
+
+    /// [`ReloadDriver::apply`] with the Double Pinyin payload already read (tests pass their own).
+    pub(crate) fn apply_with_payload(&mut self, next: Settings, payload: &engine::ShuangpinPayload) -> bool {
         let profiles_changed = self.current.app_profiles != next.app_profiles;
         if !engine::affects_anything(&self.current, &next) && !profiles_changed {
             // Unrelated change (e.g. `Update\*` subkey or unchanged values): do not touch engine or bump config_gen.
@@ -461,15 +468,15 @@ impl ReloadDriver {
                 }
             }
             self.last_rebuild = Some(Instant::now());
-            let rebuilt = self.shared.as_ref().and_then(|s| engine::rebuild_from_shared(s, &self.dir, &next));
+            let rebuilt = self.shared.as_ref().and_then(|s| engine::rebuild_from_shared_with_payload(s, &self.dir, &next, payload));
             if let Some(new_eng) = rebuilt {
-                let gen = engine::install_rebuilt(new_eng, &next);
+                let gen = engine::install_rebuilt_with_payload(new_eng, &next, payload);
                 diag::record_settings_reload(gen, next.key_scheme, next.rerank, engine::active_packs_mask(&next), true);
                 self.current = next;
                 return true;
             }
             // Rebuild failed: preserve existing live engine (never exit the host), keep all 7 old pack bits and layout,
-            // and still apply non-rebuild settings / ClientConfig updates.
+            // and still apply non-rebuild settings / ClientConfig updates (the Double Pinyin scheme and generation come from `next`).
             let mut kept = next;
             kept.pack_acg = self.current.pack_acg;
             kept.pack_quotes = self.current.pack_quotes;
@@ -479,12 +486,12 @@ impl ReloadDriver {
             kept.pack_medical = self.current.pack_medical;
             kept.pack_legal = self.current.pack_legal;
             kept.layout = self.current.layout;
-            let gen = engine::apply_settings_in_place(&kept);
+            let gen = engine::apply_settings_in_place_with_payload(&kept, payload);
             diag::record_settings_reload(gen, kept.key_scheme, kept.rerank, engine::active_packs_mask(&kept), false);
             self.current = kept;
             return true;
         }
-        let gen = engine::apply_settings_in_place(&next);
+        let gen = engine::apply_settings_in_place_with_payload(&next, payload);
         diag::record_settings_reload(gen, next.key_scheme, next.rerank, engine::active_packs_mask(&next), true);
         self.current = next;
         true
@@ -758,6 +765,56 @@ mod tests {
         assert!(!driver.current.pack_medical && !driver.current.pack_legal, "failed rebuild must preserve medical=false and legal=false");
         assert_eq!(engine::active_packs_mask(&driver.current), 29, "failed rebuild must preserve all 7 old pack bits");
 
+        crate::testkit::restore_test_baseline();
+    }
+
+    /// SHUANGPIN-SCHEME-2 (R3 item 1): a pass whose rebuild fails (`shared = None`) takes the `kept` path, which still applies the
+    /// payload read for `next`: switching from Microsoft to the custom `q=ㄅ` scheme there makes `q;` offer 並.
+    #[test]
+    fn reload_driver_kept_fallback_applies_the_custom_shuangpin_payload() {
+        use crate::engine::{Answer, Owner, ShuangpinPayload};
+        use crate::testkit::{chr, CUSTOM_Q_JSON};
+        let _one = crate::testkit::ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::testkit::installed();
+        crate::testkit::quiet();
+        crate::testkit::restore_test_baseline();
+        let root = crate::testkit::repo_root().to_path_buf();
+        let src = crate::testkit::Direct::with(0, true);
+        // SAFETY: live engine exclusive to this thread.
+        let shared = unsafe { engine::share(src.0) }.expect("shanjie_engine_share succeeds");
+        drop(src);
+
+        let mut base = Settings::default();
+        base.key_scheme = 0;
+        base.prediction = false;
+        base.layout = 2;
+        let eng = engine::rebuild_from_shared(&shared, &root, &base).expect("rebuild layout 2");
+        engine::install_rebuilt(eng, &base);
+        let me = Owner { conn: 1 << 41, ctx: 7 };
+        let q_semicolon_has_bing = || {
+            let mut last = None;
+            for c in ['q', ';'] {
+                if let Answer::Out(o) = engine::key(me, chr(c)) {
+                    last = Some(o);
+                }
+            }
+            engine::release(me);
+            last.is_some_and(|o| o.candidates.iter().any(|c| *c == "並".encode_utf16().collect::<Vec<u16>>()))
+        };
+        assert!(!q_semicolon_has_bing(), "Microsoft reads q; as ㄑㄧㄥ");
+
+        let mut driver = ReloadDriver::new(root.clone(), None, base.clone());
+        let mut next = base.clone();
+        next.pack_quotes = true; // needs a rebuild, which fails with `shared = None`
+        next.shuangpin_scheme = 2;
+        next.shuangpin_custom_gen = 1;
+        assert!(driver.apply_with_payload(next, &ShuangpinPayload::Custom(CUSTOM_Q_JSON.as_bytes().to_vec())));
+        assert!(!driver.current.pack_quotes && driver.current.shuangpin_scheme == 2, "kept: old packs, new scheme");
+        assert!(q_semicolon_has_bing(), "the kept path applied the custom scheme");
+
+        let default = Settings { key_scheme: 0, prediction: false, ..Settings::default() };
+        let eng = engine::rebuild_from_shared(&shared, &root, &default).expect("rebuild baseline");
+        engine::install_rebuilt(eng, &default);
         crate::testkit::restore_test_baseline();
     }
 

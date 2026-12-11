@@ -41,6 +41,92 @@ const _: () = assert!(
 pub fn active_packs_mask(settings: &Settings) -> u32 {
     settings.packs_mask() & PACK_ALL
 }
+
+/// The Double Pinyin scheme an engine must load (SHUANGPIN-SCHEME-2, SEC-02): a built-in id, or the bytes of the custom file read
+/// OUTSIDE `SHARED` (`load_shuangpin_payload`). R2: the bytes are never logged; this type does not derive `Debug`.
+pub enum ShuangpinPayload {
+    /// `0` Microsoft Double Pinyin, `1` GB/T 34947-2017.
+    Builtin(u32),
+    /// The custom scheme file as read (validated again by the core when applied).
+    Custom(Vec<u8>),
+}
+
+impl ShuangpinPayload {
+    /// The payload of `s` without reading any file: its built-in scheme (custom falls back to Microsoft). Used by the five
+    /// signature-stable entry points that tests and Linux call.
+    pub fn builtin_of(s: &Settings) -> Self {
+        Self::Builtin(s.shuangpin_builtin())
+    }
+}
+
+/// Reads the Double Pinyin payload for `s`. ALWAYS called outside `SHARED`: on Windows the custom scheme (`ShuangpinScheme = 2`) is read from
+/// `%LOCALAPPDATA%\<IDS.timing_dir>\shuangpin-custom.dat` through the hardened reader; a missing or rejected file fails closed to Microsoft.
+/// Off Windows (Linux shares this file) no file is read.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn load_shuangpin_payload(s: &Settings) -> ShuangpinPayload {
+    #[cfg(windows)]
+    {
+        if s.shuangpin_scheme == 2 {
+            return crate::shuangpin_io::read_custom_scheme().map_or(ShuangpinPayload::Builtin(0), ShuangpinPayload::Custom);
+        }
+    }
+    ShuangpinPayload::builtin_of(s)
+}
+
+/// Applies `payload` to one engine. A custom scheme the core refuses falls back to built-in Microsoft (fail-closed: no earlier scheme
+/// survives, nothing is logged). Returns `false` only when even the built-in switch failed.
+///
+/// # Safety
+/// `e` is a live engine handle, used exclusively on the calling thread or under `SHARED`.
+unsafe fn apply_shuangpin_payload_raw(e: *mut ShanjieEngine, payload: &ShuangpinPayload) -> bool {
+    // SAFETY: caller contract; `bytes` stays alive and unchanged for the call; snapshots are freed by `snap`.
+    unsafe {
+        match payload {
+            ShuangpinPayload::Builtin(id) => snap(|o| core_ffi::shanjie_engine_set_shuangpin_scheme(e, (*id).min(1), o)),
+            ShuangpinPayload::Custom(bytes) => {
+                snap(|o| core_ffi::shanjie_engine_set_shuangpin_custom(e, bytes.as_ptr(), bytes.len(), o))
+                    || snap(|o| core_ffi::shanjie_engine_set_shuangpin_scheme(e, 0, o))
+            }
+        }
+    }
+}
+
+/// [`apply_shuangpin_payload_raw`] for a freshly created engine, which already starts on built-in Microsoft (shanjie.h): skips that no-op
+/// switch so a layout 2 engine does not rebuild its first-key table twice.
+///
+/// # Safety
+/// `e` is a live, uniquely owned engine handle not yet installed.
+unsafe fn apply_fresh_shuangpin_raw(e: *mut ShanjieEngine, payload: &ShuangpinPayload) -> bool {
+    // ponytail: relies on the core's documented default (scheme 0 on a new engine); apply unconditionally if that default ever changes.
+    // SAFETY: caller contract.
+    matches!(payload, ShuangpinPayload::Builtin(0)) || unsafe { apply_shuangpin_payload_raw(e, payload) }
+}
+
+/// Under `SHARED`: puts `payload` on the live engine (and on the parked one when `pending` is set) and clears the composition bookkeeping.
+fn apply_shuangpin_locked(g: &mut Shared, payload: &ShuangpinPayload, pending: bool) {
+    if let Some(eng) = g.eng.as_ref() {
+        // SAFETY: live engine under `SHARED`.
+        let _ = unsafe { apply_shuangpin_payload_raw(eng.as_ptr(), payload) };
+    }
+    if pending {
+        if let Some(p) = g.pending_eng.as_ref() {
+            // SAFETY: live parked engine under `SHARED`.
+            let _ = unsafe { apply_shuangpin_payload_raw(p.eng.as_ptr(), payload) };
+        }
+    }
+    clear_after_shuangpin_switch(g);
+}
+
+/// Clears the owner's composition bookkeeping after a Double Pinyin scheme switch (the core cleared the composition and its jobs).
+fn clear_after_shuangpin_switch(g: &mut Shared) {
+    g.composing = false;
+    g.window = false;
+    g.selected_top = false;
+    g.snap = None;
+    drop(rr().discard());
+    RR_CHANGED.notify_all();
+    pred::discard();
+}
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
@@ -682,6 +768,7 @@ pub(crate) fn affects_in_place_setter(a: &Settings, b: &Settings) -> bool {
         || a.punct_layout.min(2) != b.punct_layout.min(2)
         || a.effective_half_punct_mask() != b.effective_half_punct_mask()
         || affects_w3_english_setter(a, b)
+        || a.affects_shuangpin(b)
 }
 
 /// Whether any host-relevant setting (rebuild setting, in-place engine setters, `ClientConfig`, or diagnostics) changed.
@@ -921,7 +1008,15 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old: &Settings, new: 
 /// (while leaving per-document ASCII mode untouched; WIN-W12 §1.1).
 /// Invariant (b): `ClientConfig.layout` strictly preserves `g.live_layout` (never changes while `pending_eng` is parked).
 /// Increments `config_gen` only when `ClientConfig` (at `g.live_layout`) or active engine setters changed.
+// The signature-stable wrapper (tests and Linux call it; the Windows host passes a payload read outside `SHARED`).
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub fn apply_settings_in_place(new: &Settings) -> u64 {
+    apply_settings_in_place_with_payload(new, &ShuangpinPayload::builtin_of(new))
+}
+
+/// [`apply_settings_in_place`] with the Double Pinyin `payload` read outside `SHARED` (SHUANGPIN-SCHEME-2): when the scheme (or the custom
+/// file's generation) changed, `payload` goes onto `g.eng` and `g.pending_eng` inside `SHARED`, and the composition bookkeeping is cleared.
+pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &ShuangpinPayload) -> u64 {
     if new.rerank {
         ensure_rerank_thread();
     }
@@ -953,6 +1048,9 @@ pub fn apply_settings_in_place(new: &Settings) -> u64 {
             // SAFETY: live parked engine under `SHARED`.
             unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &old, new) };
         }
+        if old.affects_shuangpin(new) {
+            apply_shuangpin_locked(&mut g, payload, true);
+        }
         // Re-read after setters: `set_english(false)` / `set_abbreviation(true)` can flush an open run and rewrite the learning store.
         next_cfg.learning_status_flags = compute_learning_status_flags(&g);
         if !new.rerank {
@@ -983,7 +1081,14 @@ pub fn apply_settings_in_place(new: &Settings) -> u64 {
 /// Builds a replacement engine from `shared` OUTSIDE the `SHARED` lock (WIN-W1 §1.3, W1-04; WIN-W2 §1.1; WIN-W3; WIN-W6; WIN-W7 §1.1).
 /// Uses `settings.layout.min(3)` and full 7-pack mask (`active_packs_mask(settings) & 0x7F`), then applies all active settings
 /// and enables async prediction (`set_pred_async(1)`). Returns `None` on any failure without affecting the live engine.
+// The signature-stable wrapper (tests and Linux call it; the Windows host passes a payload read outside `SHARED`).
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub fn rebuild_from_shared(shared: &SharedHandle, dir: &Path, settings: &Settings) -> Option<EngineBox> {
+    rebuild_from_shared_with_payload(shared, dir, settings, &ShuangpinPayload::builtin_of(settings))
+}
+
+/// [`rebuild_from_shared`] that also loads the Double Pinyin `payload` (read outside `SHARED`) onto the new engine.
+pub(crate) fn rebuild_from_shared_with_payload(shared: &SharedHandle, dir: &Path, settings: &Settings, payload: &ShuangpinPayload) -> Option<EngineBox> {
     let packs_dir = CString::new(dir.join("data").join("packs").to_str()?).ok()?;
     let packs = active_packs_mask(settings);
     let layout = settings.layout.min(3);
@@ -994,7 +1099,7 @@ pub fn rebuild_from_shared(shared: &SharedHandle, dir: &Path, settings: &Setting
         return None;
     }
     // SAFETY: uniquely owned fresh engine, not yet installed.
-    let ok = unsafe { configure_engine_raw(e, settings) };
+    let ok = unsafe { configure_engine_raw(e, settings) && apply_fresh_shuangpin_raw(e, payload) };
     if !ok {
         // SAFETY: failed fresh engine, freed once outside `SHARED`.
         unsafe { core_ffi::shanjie_engine_free(e) };
@@ -1033,7 +1138,16 @@ fn swap_engine_locked(g: &mut Shared, new_eng: EngineBox) -> Option<EngineBox> {
 /// - If `g.owner.is_some() && g.composing`, parks it in `g.pending_eng` (replacing any earlier parked engine)
 ///   while keeping `ClientConfig.layout` at `g.live_layout`, to be promoted via `promote_pending` -> `swap_engine_locked`.
 /// - Old engines (swapped-out `eng` or superseded `pending_eng`) are ALWAYS dropped AFTER releasing `SHARED`.
+// The signature-stable wrapper (tests and Linux call it; the Windows host passes a payload read outside `SHARED`).
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub fn install_rebuilt(new_eng: EngineBox, settings: &Settings) -> u64 {
+    install_rebuilt_with_payload(new_eng, settings, &ShuangpinPayload::builtin_of(settings))
+}
+
+/// [`install_rebuilt`] with the Double Pinyin `payload` read outside `SHARED`. `new_eng` already carries it (built by
+/// `rebuild_from_shared_with_payload`); when the engine is parked behind an active composition and the scheme changed, `payload`
+/// also goes onto the live `g.eng` so the new scheme takes effect at once.
+pub(crate) fn install_rebuilt_with_payload(new_eng: EngineBox, settings: &Settings, payload: &ShuangpinPayload) -> u64 {
     if settings.rerank {
         ensure_rerank_thread();
     }
@@ -1078,6 +1192,10 @@ pub fn install_rebuilt(new_eng: EngineBox, settings: &Settings) -> u64 {
                 if let Some(eng) = g.eng.as_ref() {
                     // SAFETY: live engine under `SHARED`.
                     unsafe { apply_changed_setters_raw(eng.as_ptr(), &old_settings, settings) };
+                }
+                if old_settings.affects_shuangpin(settings) {
+                    // The engine being parked already carries `payload`; any earlier parked engine is replaced below.
+                    apply_shuangpin_locked(&mut g, payload, false);
                 }
                 if !settings.rerank {
                     drop(rr().discard());
@@ -1212,7 +1330,14 @@ unsafe fn snap(f: impl FnOnce(*mut *mut ShanjieOutput) -> i32) -> bool {
 /// `PunctLayout`, `HalfPunct`/`HalfPunctMask`, `Packs & 0x7F`, `English`, `EnglishReversalGuard`,
 /// `EnglishKeyOrder`, `EnglishOverwrite` [default 0]) with async prediction (`set_pred_async(1)`),
 /// vertical 3-column expand (`set_vertical_expand(1)`), `ascii = 0`, and `Learning = 0`.
+// The signature-stable wrapper (tests and Linux call it; the Windows host passes a payload read outside `SHARED`).
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub fn load_with_settings(dir: &Path, settings: &Settings) -> Option<*mut ShanjieEngine> {
+    load_with_settings_with_payload(dir, settings, &ShuangpinPayload::builtin_of(settings))
+}
+
+/// [`load_with_settings`] that also loads the Double Pinyin `payload` (read outside `SHARED`).
+pub(crate) fn load_with_settings_with_payload(dir: &Path, settings: &Settings, payload: &ShuangpinPayload) -> Option<*mut ShanjieEngine> {
     fn c(p: PathBuf) -> Option<CString> {
         CString::new(p.to_str()?).ok()
     }
@@ -1230,7 +1355,8 @@ pub fn load_with_settings(dir: &Path, settings: &Settings) -> Option<*mut Shanji
         let ok = core_ffi::shanjie_engine_load_lm(e, lm.as_ptr()) == 0
             && core_ffi::shanjie_engine_load_tinylm(e, tiny.as_ptr()) == 0
             && core_ffi::shanjie_engine_load_colloquial(e, colloquial.as_ptr()) == 0
-            && configure_engine_raw(e, settings);
+            && configure_engine_raw(e, settings)
+            && apply_fresh_shuangpin_raw(e, payload);
         if !ok {
             core_ffi::shanjie_engine_free(e);
             return None;
@@ -1320,6 +1446,11 @@ pub unsafe fn warm_with(e: *mut ShanjieEngine, keys: &[Key]) -> bool {
 }
 
 pub fn warmed_with_settings(dir: &Path, settings: &Settings, e: *mut ShanjieEngine) -> Option<*mut ShanjieEngine> {
+    warmed_with_settings_with_payload(dir, settings, e, &ShuangpinPayload::builtin_of(settings))
+}
+
+/// [`warmed_with_settings`] whose fallback reload carries the same Double Pinyin `payload` as the engine it replaces.
+pub(crate) fn warmed_with_settings_with_payload(dir: &Path, settings: &Settings, e: *mut ShanjieEngine, payload: &ShuangpinPayload) -> Option<*mut ShanjieEngine> {
     if warm_disabled() {
         return Some(e);
     }
@@ -1337,7 +1468,7 @@ pub fn warmed_with_settings(dir: &Path, settings: &Settings, e: *mut ShanjieEngi
     }
     // SAFETY: freed once, never installed.
     unsafe { core_ffi::shanjie_engine_free(e) };
-    load_with_settings(dir, settings)
+    load_with_settings_with_payload(dir, settings, payload)
 }
 
 #[allow(dead_code)]
@@ -2473,6 +2604,9 @@ pub mod probe {
     }
     pub fn has_pending_eng() -> bool {
         lock_wait().pending_eng.is_some()
+    }
+    pub fn window() -> bool {
+        lock_wait().window
     }
     pub fn current_profile() -> u32 {
         lock_wait().profile
