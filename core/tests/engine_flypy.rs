@@ -2169,6 +2169,15 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
         }
     }
 
+    // Trailing-key completion completes the whole buffer plus the trailing key into one word, so the odd 63-syllable case needs a
+    // 64-syllable entry: the buffer's first readings (31 ㄈㄣ, ㄔㄨㄥ, 31 ㄈㄣ) then a `b`-first body no `ba` reads (ㄓㄨㄥ or ㄔㄨㄥ).
+    // It goes only into a second lexicon: a 64-syllable word raises the lexicon's longest word and so the decode's span length, which
+    // would change what the timing checks below measure.
+    let mut lex64_text = lex_text.clone();
+    for tail in ["ㄓㄨㄥ", "ㄔㄨㄥ"] {
+        let syls: Vec<&str> = std::iter::repeat_n("ㄈㄣ", 31).chain(std::iter::once("ㄔㄨㄥ")).chain(std::iter::repeat_n("ㄈㄣ", 31)).chain(std::iter::once(tail)).collect();
+        lex64_text.push_str(&format!("{} {} -3.0\n", syls.join("-"), "尾".repeat(64)));
+    }
     let lex = Arc::new(Lexicon::parse(&lex_text).unwrap());
     let tl = lex.toneless();
     let fkb = FirstKeyBodies::build(tl, &scheme);
@@ -2218,9 +2227,19 @@ fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
     let odd_out = e.key(plain('b')).unwrap();
     let dt_odd = t_odd.elapsed();
     assert!(odd_out.handled);
-    // The trailing `b` completes the last decoded syllable into the two-syllable entry (ㄈㄣ-ㄈㄣ), not just "handled".
-    assert!(odd_out.candidates.iter().any(|c| c == "補全"), "odd trailing completion must list 補全: {:?}", &odd_out.candidates[..odd_out.candidates.len().min(12)]);
     assert!(dt_odd.as_millis() < 50, "63-syl + odd trailing completion took {dt_odd:?}");
+
+    // The same 63 keys and trailing `b` on the lexicon with the 64-syllable entry: the trailing key completes the whole buffer into 尾×64.
+    // Its last reading is a `b`-first body that no key pair in the buffer reads, so the word can only come from trailing-key completion.
+    let mut e64 = Engine::with_lexicon(Arc::new(Lexicon::parse(&lex64_text).unwrap()), Layout::Flypy);
+    e64.set_shuangpin_custom(custom_json.as_bytes()).unwrap();
+    e64.set_fuzzy(FUZZY_SOUND).unwrap();
+    for c in keys63.chars() {
+        let _ = e64.key(plain(c)).unwrap();
+    }
+    let odd64 = e64.key(plain('b')).unwrap();
+    let w64 = "尾".repeat(64);
+    assert!(odd64.candidates.iter().any(|c| *c == w64), "odd trailing completion must list the 64-syllable word: {:?}", &odd64.candidates[..odd64.candidates.len().min(12)]);
 
     // Completing the 64th syllable (even 64-syl decode) < 50 ms.
     let t_even = std::time::Instant::now();
