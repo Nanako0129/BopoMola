@@ -659,6 +659,9 @@ mod imp {
             }
             let facts = token::process_facts().unwrap();
             let user = token::sid_string(&facts.user).unwrap();
+            // core's FFI installs a silent process-wide panic hook on first use (core/src/ffi.rs), so a failed assert here prints
+            // nothing once another test in this binary has called core; print the descriptor up front.
+            eprintln!("stored .dat SDDL: {sddl} (user {user})");
             assert!(sddl.contains("D:P"), "protected DACL: {sddl}");
             assert!(sddl.contains(&format!("(A;;FA;;;{user})")) && sddl.contains("(A;;FA;;;SY)"), "user {user} and SYSTEM only: {sddl}");
             // ConvertSecurityDescriptorToStringSecurityDescriptorW prints the label mask in bit order (NW = 0x1, NR = 0x2), so the
