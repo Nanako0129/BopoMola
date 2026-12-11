@@ -724,6 +724,22 @@ static int run_rerank_level(const char *dir, const char *lm) {
   CHECK(961, shanjie_engine_load_colloquial(0, "/nonexistent/shanjie-missing.sjlm") == 1);
   CHECK(962, shanjie_engine_load_colloquial(e, 0) == 1);
   CHECK(963, shanjie_engine_load_colloquial(e, "/nonexistent/shanjie-missing.sjlm") == 3);
+  /* set_rerank_threads/rerank_threads (docs/spec/semantic-rerank.md §2.4): 1 by default; 4 builds the row-split pool; any other value is 2,
+     state unchanged; the read-back is the value in force. */
+  m = 99u;
+  CHECK(12107, shanjie_engine_rerank_threads(e, &m) == 0 && m == 1u);
+  CHECK(12108, shanjie_engine_rerank_threads(0, &m) == 1);
+  CHECK(12109, shanjie_engine_rerank_threads(e, 0) == 1);
+  CHECK(12110, shanjie_engine_set_rerank_threads(0, 4) == 1);
+  CHECK(12111, shanjie_engine_set_rerank_threads(e, 2) == 2);
+  m = 99u;
+  CHECK(12112, shanjie_engine_rerank_threads(e, &m) == 0 && m == 1u);
+  CHECK(12113, shanjie_engine_set_rerank_threads(e, 4) == 0);
+  m = 99u;
+  CHECK(12114, shanjie_engine_rerank_threads(e, &m) == 0 && m == 4u);
+  CHECK(12115, shanjie_engine_set_rerank_threads(e, 1) == 0);
+  m = 99u;
+  CHECK(12116, shanjie_engine_rerank_threads(e, &m) == 0 && m == 1u);
   shanjie_engine_free(e);
   return 0;
 }
