@@ -1338,6 +1338,42 @@ pub unsafe extern "C" fn shanjie_engine_set_english_reversal_guard(
     rc
 }
 
+/// docs/spec/english-mixed.md §1.1, §7.3, §12. `enabled` 0 or 1 (default 0): while 1 (and `set_english_reversal_guard` 1,
+/// `set_english` 1, and `digits.tsv` + model loaded), whole-run (`d == 0`) column-reordered closing digit-row syllables score
+/// with zero reorder penalty instead of `RHO`/`RHO_COMP`; `d >= 1` and late rejoin keep `RHO`. Returns the snapshot like
+/// `set_english_reversal_guard`; any other value changes nothing and returns 2.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_digit_reorder_zhuyin_first(
+    engine: *mut ShanjieEngine,
+    enabled: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if enabled > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_digit_reorder_zhuyin_first(enabled == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// docs/spec/english-mixed.md §16.7. `enabled` 0 or 1 (default 1): while 1, and with the table `english.tsv` and a model loaded, the closing
 /// key of a syllable typed with a replaced key or a key out of column order is English when the comparison of §16 says so; 0 is the engine
 /// without that comparison. Returns the snapshot like `set_english_reversal_guard`; any other value changes nothing and returns 2.
@@ -3273,6 +3309,20 @@ mod tests {
         assert!(unsafe { shanjie_engine_load_lm(e, c.as_ptr()) } == 0, "load_lm");
         let keys = |e, s: &str| s.chars().map(|ch| send(e, key(CHAR, ch))).last().unwrap();
         assert!(set_english(e, 1) == 0);
+        // set_digit_reorder_zhuyin_first: NULL / out-of-range / 0 / 1 return codes.
+        let mut o: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "b1 engine NULL");
+        assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, 1, ptr::null_mut()) } == 1, "b1 out NULL");
+        for v in [2, u32::MAX] {
+            let mut o: *mut ShanjieOutput = sentinel();
+            assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, v, &mut o) } == 2 && o.is_null(), "b1 out of range");
+        }
+        for v in [1, 0] {
+            let mut o: *mut ShanjieOutput = sentinel();
+            assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, v, &mut o) } == 0 && !o.is_null());
+            assert!(unsafe { (*o).handled } == 1);
+            unsafe { shanjie_output_free(o) };
+        }
         keys(e, "2026");
         let (rc, _, commit) = send(e, key(ENTER, '\0'));
         assert!(rc == 0 && commit == "2026", "set_english(1): 2026 Enter commits the digits");
@@ -3456,6 +3506,19 @@ mod tests {
             let mut o: *mut ShanjieOutput = sentinel();
             let rc = unsafe { shanjie_engine_set_english_auto(e, v, &mut o) };
             assert!(rc == if v > 1 { 2 } else { 0 } && o.is_null() == (v > 1), "auto codes");
+            if rc == 0 {
+                assert!(unsafe { (*o).handled } == 1);
+                unsafe { shanjie_output_free(o) };
+            }
+        }
+        // set_digit_reorder_zhuyin_first (docs/spec/english-mixed.md §1.1, §7.3, §12): default 0, same codes.
+        let mut o: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "zhuyin_first engine NULL");
+        assert!(unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, 1, ptr::null_mut()) } == 1, "zhuyin_first out NULL");
+        for v in [2, u32::MAX, 1, 0] {
+            let mut o: *mut ShanjieOutput = sentinel();
+            let rc = unsafe { shanjie_engine_set_digit_reorder_zhuyin_first(e, v, &mut o) };
+            assert!(rc == if v > 1 { 2 } else { 0 } && o.is_null() == (v > 1), "zhuyin_first codes");
             if rc == 0 {
                 assert!(unsafe { (*o).handled } == 1);
                 unsafe { shanjie_output_free(o) };

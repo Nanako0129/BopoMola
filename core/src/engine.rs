@@ -1675,6 +1675,11 @@ pub struct Engine {
     late_in: Option<Late>,
     /// The two penalties of the column-order reading (`digits::RHO`, `digits::RHO_SYM`); the tool hook `set_reorder_penalty` changes them.
     reorder: (f64, f64),
+    /// Opt-in B1 toggle (docs/spec/english-mixed.md §1.1, §7.3; default false): whole-run (`d == 0`) column-reordered closing syllables
+    /// score with `penalty = 0.0` (`set_digit_reorder_zhuyin_first`).
+    digit_reorder_zhuyin_first: bool,
+    /// Penalty of A5 compound-word continuation (`digits::RHO_COMP`); the tool hook `set_rho_comp` changes it.
+    rho_comp: f64,
     /// Test and tool hook: the rejoin tests made.
     ltrace: Option<Vec<LateEvent>>,
     /// docs/spec/keys-and-composition.md §5.3 step 3: the syllable ranges ⌘⌫ forgot an entry over in the latest `key()`; the head freeze leaves them alone, so
@@ -2677,6 +2682,8 @@ impl Engine {
             late: None,
             late_in: None,
             reorder: (crate::digits::RHO, crate::digits::RHO_SYM),
+            digit_reorder_zhuyin_first: false,
+            rho_comp: crate::digits::RHO_COMP,
             ltrace: None,
             forgot: Vec::new(),
             cap: None,
@@ -4095,6 +4102,15 @@ impl Engine {
     /// (Apple Zhuyin), so trigger (b) never fires; (a) overwrite and (c) are untouched. Returns the snapshot.
     pub fn set_english_reversal_guard(&mut self, on: bool) -> Result<Output, EngineError> {
         self.english_reversal_guard = on;
+        self.setting_changed();
+        self.handled()
+    }
+
+    /// docs/spec/english-mixed.md §1.1, §7.3, §12: opt-in toggle (default off) giving whole-run (`d == 0`) column-reordered closing
+    /// digit-row syllables zero reorder penalty (`penalty = 0.0`) when `english_reversal_guard` and `digits_active` are on; `d >= 1`
+    /// and late rejoin stay unchanged. Returns the snapshot.
+    pub fn set_digit_reorder_zhuyin_first(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.digit_reorder_zhuyin_first = on;
         self.setting_changed();
         self.handled()
     }

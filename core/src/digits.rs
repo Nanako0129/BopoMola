@@ -28,6 +28,13 @@ pub const THETA: f64 = 3.0;
 pub const RHO: f64 = 7.0;
 /// `RHO` for a run that starts with `.` `/` `-` (a decimal point, a slash or a hyphen is a weaker start of a number: with `RHO` alone the hurried `. u 3` at a sentence start stayed `.以`).
 pub const RHO_SYM: f64 = 4.0;
+/// Penalty (log10) for A5 compound-word continuation at `d == 0` on a closing column-reordered syllable (docs/spec/english-mixed.md §7.3).
+/// ponytail: unreachable today. The engine builds `CompCtx` only when B1 (`digit_reorder_zhuyin_first`) is on, where the penalty is zero, and no other caller passes one; kept for the A5 redesign (GitHub issue #387). The value came from a calibration when A5 was on by default.
+pub const RHO_COMP: f64 = 4.5;
+/// Maximum `P(D | C)` for A5 compound-word continuation: excludes high-digit-frequency prefixes (e.g. `"第"` 0.887, `"約"` 0.631) so `第+81` and `約+024` stay numbers.
+pub const COMP_MAX_PD: f64 = 0.5;
+/// Maximum number of trailing Han characters in the preceding context examined by A5 compound-word continuation (2–3 char compounds).
+pub const MAX_COMP_PREFIX_CHARS: usize = 2;
 /// beta of P(D | C) and gamma of P(w | v, D) (docs/spec/english-mixed.md §7.2, §7.8, written in).
 const BETA: f64 = 1.0;
 const GAMMA: f64 = 1.0;
@@ -928,6 +935,75 @@ impl Found<'_> {
     }
 }
 
+/// Preceding Han context handed to `Scorer::decide` for A5 compound-word continuation at `d == 0` closing column-reordered splits.
+pub struct CompCtx<'a> {
+    /// Active capped lexicon (covers core + enabled packs).
+    pub capped: &'a CappedLexicon,
+    /// Trailing Han characters immediately before the cursor (at most `MAX_COMP_PREFIX_CHARS`, oldest first).
+    pub trailing_han: Vec<char>,
+    /// Syllables in the composition before the cursor (`&self.syls[..self.cursor]`).
+    pub cursor_syls: &'a [String],
+    /// For each `k` in `1..=trailing_han.len()`, whether the last `k` units before the cursor are non-punct Han units whose rendered display matches `trailing_han[len - k..]`.
+    pub han_units_match: [bool; MAX_COMP_PREFIX_CHARS],
+    /// Compound-continuation penalty (`RHO_COMP` by default, or overridden by `Engine::set_rho_comp`).
+    pub rho_comp: f64,
+}
+
+impl CompCtx<'_> {
+    /// Sum of capped in-word conditional probabilities `10^((comp_lp - prefix_lp).min(0.0))` across distinct 2–3 char lexicon compounds
+    /// formed by `trailing_han` followed by a single-character Han entry of `units[0]`.
+    fn p_comp_sum(&self, units: &[Unit]) -> f64 {
+        if self.trailing_han.is_empty() || units.len() != 1 || !units[0].done {
+            return 0.0;
+        }
+        let tail_syl: String = units[0].chars.iter().chain(units[0].tone.iter()).collect();
+        let entries = self.capped.entries(std::slice::from_ref(&tail_syl));
+        if entries.is_empty() {
+            return 0.0;
+        }
+        let max_k = self.trailing_han.len().min(MAX_COMP_PREFIX_CHARS);
+        let mut prefixes: Vec<(usize, String, f64, bool)> = Vec::with_capacity(max_k);
+        for k in 1..=max_k {
+            let prefix: String = self.trailing_han[self.trailing_han.len() - k..].iter().collect();
+            if let Some(prefix_lp) = self.capped.base().best_word_score(&prefix) {
+                prefixes.push((k, prefix, prefix_lp, self.han_units_match[k - 1]));
+            }
+        }
+        if prefixes.is_empty() {
+            return 0.0;
+        }
+        let mut seen_tail: HashSet<&str> = HashSet::new();
+        let mut sum = 0.0;
+        for (w_tail, _) in entries {
+            let mut cs = w_tail.chars();
+            let (Some(ch), None) = (cs.next(), cs.next()) else { continue };
+            if !is_han(ch) || !seen_tail.insert(w_tail) {
+                continue;
+            }
+            for &(k, ref prefix, prefix_lp, units_match) in &prefixes {
+                let comp = format!("{prefix}{w_tail}");
+                let comp_lp = if units_match && self.cursor_syls.len() >= k {
+                    let start = self.cursor_syls.len() - k;
+                    let mut key: Vec<String> = Vec::with_capacity(k + 1);
+                    key.extend_from_slice(&self.cursor_syls[start..]);
+                    key.push(tail_syl.clone());
+                    self.capped.best_lp(&key, &comp)
+                } else {
+                    self.capped.base().word_info(&comp).and_then(|(syls, _)| {
+                        (syls.last().map(String::as_str) == Some(tail_syl.as_str()))
+                            .then(|| self.capped.best_lp(&syls, &comp))
+                            .flatten()
+                    })
+                };
+                if let Some(comp_lp) = comp_lp {
+                    sum += 10f64.powf((comp_lp - prefix_lp).min(0.0));
+                }
+            }
+        }
+        sum
+    }
+}
+
 impl Scorer<'_> {
     /// `lp_z` with its time written into `rec` (feature `pred-probe`). It takes the path of `lp_z` and gives its value bit for bit. A tail that is one
     /// unfinished unit (`lp_z_split`): `scan_ns` finds the words the context has seen and reads the prefix tables, `score_ns` scores the seen words and
@@ -1142,9 +1218,11 @@ impl Scorer<'_> {
     /// or Space) a tail that is not a legal tail in the order typed is tried once more with its symbol keys in column order (each column at most once,
     /// the closing key last); a legal result is one more split, scored `rho` lower (`rho_sym` when the run starts with `.` `/` `-`).
     ///
+    /// `comp` (A5) and `zhuyin_first_d0` (B1) apply strictly inside the column-reordered closing fallback when `emitted.is_empty() && m == 0`.
+    ///
     /// `reuse`: the run's kept successor list (`PlainReuse`, contract digits-plain-reuse §1 step 1); it changes how fast the plain-context split is found, not what it gives.
     #[allow(clippy::too_many_arguments)]
-    pub fn decide(&self, c: &str, emitted: &[char], buf: &[char], extra: Option<char>, prev_d: Option<usize>, closing: bool, complete: bool, reorder: Option<(f64, f64)>, reuse: &mut PlainReuse) -> Decision {
+    pub fn decide(&self, c: &str, emitted: &[char], buf: &[char], extra: Option<char>, prev_d: Option<usize>, closing: bool, complete: bool, reorder: Option<(f64, f64)>, comp: Option<&CompCtx<'_>>, zhuyin_first_d0: bool, reuse: &mut PlainReuse) -> Decision {
         #[cfg(feature = "pred-probe")]
         let t_all = Instant::now();
         #[cfg(feature = "pred-probe")]
@@ -1153,12 +1231,18 @@ impl Scorer<'_> {
         let mut per: Vec<SplitProbe> = Vec::new();
         let n = buf.len();
         let boundary = extra == Some(' ');
-        // (m, t, units)
-        let mut cands: Vec<(usize, usize, Option<Vec<Unit>>, f64)> = Vec::new();
+        struct Cand {
+            m: usize,
+            t: usize,
+            units: Option<Vec<Unit>>,
+            penalty: f64,
+            p_comp_sum: f64,
+        }
+        let mut cands: Vec<Cand> = Vec::new();
         for m in (0..=n).rev() {
             let tail: Vec<char> = buf[m..].iter().copied().chain(extra).collect();
             if tail.is_empty() {
-                cands.push((m, 0, None, 0.0));
+                cands.push(Cand { m, t: 0, units: None, penalty: 0.0, p_comp_sum: 0.0 });
             } else if tail.len() <= MAX_BUF {
                 let ends_closed = tone_mark_of_key(*tail.last().unwrap_or(&'x')).is_some() || tail.last() == Some(&' ');
                 if ends_closed && !complete {
@@ -1174,7 +1258,7 @@ impl Scorer<'_> {
                 #[cfg(not(feature = "pred-probe"))]
                 let tu = self.legal.tail_units(&tail);
                 if let Some(units) = tu {
-                    cands.push((m, tail.len(), Some(units), 0.0));
+                    cands.push(Cand { m, t: tail.len(), units: Some(units), penalty: 0.0, p_comp_sum: 0.0 });
                 } else if let (Some((rho, rho_sym)), true) = (reorder, ends_closed) {
                     #[cfg(feature = "pred-probe")]
                     let tc = {
@@ -1187,13 +1271,30 @@ impl Scorer<'_> {
                     let tc = self.legal.tail_units_in_columns(&tail);
                     if let Some(units) = tc {
                         let sym = matches!(emitted.first().or(buf.first()), Some('.' | '/' | '-'));
-                        cands.push((m, tail.len(), Some(units), if sym { rho_sym } else { rho }));
+                        let base_rho = if sym { rho_sym } else { rho };
+                        if emitted.is_empty() && m == 0 {
+                            let p_comp_sum = if self.table.p_d_given(c) < COMP_MAX_PD {
+                                comp.map_or(0.0, |cc| cc.p_comp_sum(&units))
+                            } else {
+                                0.0
+                            };
+                            let penalty = if zhuyin_first_d0 {
+                                0.0
+                            } else if p_comp_sum > 0.0 {
+                                base_rho.min(comp.map_or(RHO_COMP, |cc| cc.rho_comp))
+                            } else {
+                                base_rho
+                            };
+                            cands.push(Cand { m, t: tail.len(), units: Some(units), penalty, p_comp_sum });
+                        } else {
+                            cands.push(Cand { m, t: tail.len(), units: Some(units), penalty: base_rho, p_comp_sum: 0.0 });
+                        }
                     }
                 }
             }
         }
         if boundary {
-            cands.push((n, 0, None, 0.0)); // all digits, the space is a boundary (the t = 0 split of buf + space)
+            cands.push(Cand { m: n, t: 0, units: None, penalty: 0.0, p_comp_sum: 0.0 }); // all digits, the space is a boundary (the t = 0 split of buf + space)
         }
         if cands.is_empty() {
             return Decision {
@@ -1204,7 +1305,7 @@ impl Scorer<'_> {
             };
         }
         let mut splits = Vec::with_capacity(cands.len());
-        for (m, t, units, rho) in &cands {
+        for Cand { m, t, units, penalty, p_comp_sum } in &cands {
             let digits: Vec<char> = emitted.iter().chain(&buf[..*m]).copied().collect();
             #[cfg(feature = "pred-probe")]
             let t_d = Instant::now();
@@ -1242,7 +1343,16 @@ impl Scorer<'_> {
             };
             #[cfg(feature = "pred-probe")]
             per.push(rec);
-            splits.push(Split { m: *m, t: *t, score: lpd + lpz - rho });
+            let lp_z_eff = if *p_comp_sum > 0.0 {
+                if lpz.is_finite() {
+                    (10f64.powf(lpz) + *p_comp_sum).log10()
+                } else {
+                    p_comp_sum.log10()
+                }
+            } else {
+                lpz
+            };
+            splits.push(Split { m: *m, t: *t, score: lpd + lp_z_eff - penalty });
         }
         let pick = Self::choose(&splits, emitted.len(), prev_d, closing, closing || extra.is_some());
         Decision {
