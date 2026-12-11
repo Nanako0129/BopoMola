@@ -156,7 +156,7 @@ fn bad_rows_fail_the_load_and_name_the_line() {
     for (i, (table, line, what)) in cases.iter().enumerate() {
         let d = dir_with(&format!("bad{i}"), Some(table));
         match load_word_boost(&d.0, true, None) {
-            Err(LoadError::Parse { file, detail }) => {
+            Err(LoadError::Parse { file, detail, .. }) => {
                 assert!(file == WORD_BOOST_FILE && detail.starts_with(&format!("line {line}:")), "{what}: {detail}");
             }
             _ => panic!("{what}: not a parse error"),
@@ -499,7 +499,7 @@ fn a_bad_pack_table_fails_the_load_naming_its_file_and_line_and_an_off_pack_is_n
         let pd = packs_dir(&format!("bad{i}"), &files);
         let mask = PACK_MEDICAL | PACK_LEGAL;
         match load_word_boosts(&d.0, Some((&pd.0, mask)), true, None) {
-            Err(LoadError::Parse { file: got, detail }) => assert!(got == *file && detail.starts_with(&format!("line {line}:")), "{what}: {got:?} {detail}"),
+            Err(LoadError::Parse { file: got, detail, .. }) => assert!(got == *file && detail.starts_with(&format!("line {line}:")), "{what}: {got:?} {detail}"),
             other => panic!("{what}: {other:?}"),
         }
         assert!(matches!(Engine::new_with_packs(&d.0, Layout::Standard, Some((&pd.0, mask))), Err(EngineError::LoadFailed)), "{what}: the engine was built");

@@ -1073,7 +1073,7 @@ mod tests {
         crate::lexbin::write_atomic(&dir.join("bigram.sjli"), &sjli_bytes).unwrap();
         drop(sjli_bytes);
 
-        // 1-5: bigram.sjlm, bigram.sjli, classes.sjc, kn.sjkn, active trigram-chat.sjt3 + tinylm.sjtl via load_paired (exercises kn_sha256 + file_sha!)
+        // 1-6: bigram.sjlm, bigram.sjli, classes.sjc, kn.sjkn, active trigram-chat.sjt3 + tinylm.sjtl via load_paired (exercises kn_sha256 + file_sha!)
         let lm = crate::lm::Lm::load_indexed_for_profile(&model_path, crate::lm::LmIdxFrom::Beside, crate::lm::Profile::Chat).unwrap();
         assert_eq!(lm.index_source(), "mmap");
         let tl = crate::tinylm::TinyLm::load_paired(&sjtl_path, &lm).unwrap();
@@ -1087,18 +1087,18 @@ mod tests {
         assert_sealed_cold("synth trigram-chat.sjt3 (active)", lm.tri_raw_bytes(crate::lm::Profile::Chat).unwrap());
         assert_sealed_cold("synth tinylm.sjtl (after load_paired)", tl.raw_bytes());
 
-        // 5: deferred trigram.sjt3 via Lm::ensure_tri(Formal)
+        // 7: deferred trigram.sjt3 via Lm::ensure_tri(Formal)
         assert!(lm.tri_deferred_pending(crate::lm::Profile::Formal));
         lm.ensure_tri(crate::lm::Profile::Formal).unwrap();
         assert_sealed_cold("synth trigram.sjt3 (deferred ensure_tri)", lm.tri_raw_bytes(crate::lm::Profile::Formal).unwrap());
 
-        // 6: colloquial.sjlm (via Lm::load_opts(..., false, false, &[]) which ColloquialTable::load delegates to, plus ColloquialTable::load)
+        // 8: colloquial.sjlm (via Lm::load_opts(..., false, false, &[]) which ColloquialTable::load delegates to, plus ColloquialTable::load)
         let colloq_lm = crate::lm::Lm::load_opts(&colloq_path, false, false, &[]).unwrap();
         assert_sealed_cold("synth colloquial.sjlm", colloq_lm.raw_bytes());
         let colloq_tbl = crate::colloquial::ColloquialTable::load(&colloq_path).unwrap();
         assert!(colloq_tbl.is_mapped());
 
-        // 7-8: lexicon-core.sjlx & predidx-core.sjpi
+        // 9-10 (lexicon + predidx): lexicon-core.sjlx & predidx-core.sjpi (the 8th and 9th mapped asset families alongside trigram)
         let lex_dir = dir.join("lex");
         std::fs::create_dir_all(&lex_dir).unwrap();
         write_synth_lexicon_dir(&lex_dir, &lm);

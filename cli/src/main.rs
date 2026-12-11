@@ -225,11 +225,11 @@ fn colloquial_checked(path: Option<String>) -> Result<Option<PathBuf>, String> {
 /// The lexicon with the chosen packs and the `--extra-overlay` rows, and the overlay text that caps the LM scores (the
 /// same helpers as the engine's `new` and `load_lm`). The extra rows travel with the pack rows, so they are capped too.
 /// `names` false is `--no-names`: names-add.tsv stays out of the lexicon (its words are then in no lexicon entry, so capping them changes nothing).
-fn load_with_packs(dir: &Path, packs: u32, pdir: &Path, extra: Option<&Path>, names: bool) -> Result<(std::sync::Arc<Lexicon>, String), String> {
+fn load_with_packs(dir: &Path, packs: u32, pdir: &Path, extra: Option<&Path>, lexicon_bin: Option<&Path>, names: bool) -> Result<(std::sync::Arc<Lexicon>, String), String> {
     // The pack rows are read once and reused for the cap; overlay-add.tsv is read again by capping_overlay, as load_lm does.
-    let (lex, pack_text) = load_lexicon_extra_detailed(dir, Some((pdir, packs)), extra, names).map_err(|e| fmt_load_error(e, dir, Some(pdir), extra))?;
+    let (lex, pack_text) = load_lexicon_extra_detailed(dir, Some((pdir, packs)), extra, names).map_err(|e| fmt_load_error(e, dir, Some(pdir), extra, lexicon_bin))?;
     eprintln!("lexicon: source={}", lex.core_source());
-    let overlay = capping_overlay_detailed(dir, &pack_text).map_err(|e| fmt_load_error(e, dir, None, None))?;
+    let overlay = capping_overlay_detailed(dir, &pack_text).map_err(|e| fmt_load_error(e, dir, None, None, None))?;
     Ok((lex, overlay))
 }
 
@@ -610,7 +610,8 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
             return Err(format!("--lexicon-bin: file not found: {p}"));
         }
     }
-    core::engine::set_lexicon_bin(lexicon_bin.map(PathBuf::from));
+    let lexicon_bin = lexicon_bin.map(PathBuf::from);
+    core::engine::set_lexicon_bin(lexicon_bin.clone());
     // The sound penalty only exists on a fuzzy-sound bit; without one the option would silently change nothing.
     if delta_given && fuzzy.unwrap_or(0) & core::fuzzy::FUZZY_SOUND == 0 {
         return Err("--fuzzy-delta-sound needs --fuzzy with a sound bit (0-3)".into());
@@ -681,7 +682,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     }
     let rss_after = tinylm.is_some().then(rss_kb).flatten();
     let dir = root().join("data/lexicon");
-    let (lex, overlay) = load_with_packs(&dir, packs, &pdir, extra_overlay.as_deref(), names)?;
+    let (lex, overlay) = load_with_packs(&dir, packs, &pdir, extra_overlay.as_deref(), lexicon_bin.as_deref(), names)?;
     // The colloquial table and the word sets of its k term, read off the lexicon just built (the engine's own way: its pack rows are the `--packs` rows,
     // `--extra-overlay` rows do not count).
     let colloq = match &colloquial_core {
@@ -709,12 +710,12 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     let table = Demote::parse(&demote_rows).filter(|d| d.check(&lex)).ok_or("bad demote.tsv")?;
     // The table is always loaded, so a malformed one stops the run even with --no-demote.
     // The rows of the pack-oov packs (not `--extra-overlay`, not other packs): their words are unknown to the model and keep the pack's score (docs/spec/decoder.md §2.5).
-    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, None, None))?;
-    let curated = load_curated_mask(&lex, &dir, names).map_err(|e| fmt_load_error(e, &dir, None, None))?;
+    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, Some(&pdir), None, None))?;
+    let curated = load_curated_mask(&lex, &dir, names).map_err(|e| fmt_load_error(e, &dir, None, None, None))?;
     let capped = CappedLexicon::with_packs_ceil_curated(lex.clone(), &overlay, &pack_rows, &lm, Some(&table), unseen_ceil, Some(&curated)).ok_or("bad demote.tsv")?;
     // The reading term: the engine's own table (mcbpmf-data.txt for the mc estimate of the floor readings, std-exempt.tsv for the exemptions) and its tag.
     let (capped, rd_tag) = if reading_decode {
-        let rd = load_reading_decode(&lex, &dir).map_err(|e| fmt_load_error(e, &dir, None, None))?;
+        let rd = load_reading_decode(&lex, &dir).map_err(|e| fmt_load_error(e, &dir, None, None, None))?;
         // The built-in table written out, then nothing else runs.
         if let Some(f) = &dump_reading_table {
             if Path::new(f).exists() {
@@ -738,7 +739,7 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
         (capped, String::new())
     };
     // The word-boost tables (docs/spec/decoder.md §4.8: `word-boost.tsv` and the `--packs` packs' `<pack>-boost.tsv`), the engine's own loader; their marks follow the reading marks.
-    let wb = if word_boost { load_word_boosts(&dir, Some((&pdir, packs)), names, None).map_err(|e| fmt_load_error(e, &dir, Some(&pdir), None))?.1 } else { None };
+    let wb = if word_boost { load_word_boosts(&dir, Some((&pdir, packs)), names, None).map_err(|e| fmt_load_error(e, &dir, Some(&pdir), None, None))?.1 } else { None };
     if word_boost_value.is_some() && wb.is_none() {
         return Err("--word-boost needs data/lexicon/word-boost.tsv or a --packs pack's boost table".into());
     }
@@ -1245,9 +1246,9 @@ fn run_predict(args: &[String]) -> Result<(), String> {
     // The trigram table is never read here: the prediction row scores with the bigram whatever the profile (docs/spec/decoder.md §3.4 (d)).
     let lm = Lm::load_opts(Path::new(&lm_path.ok_or("--lm is required")?), true, kn, &[]).map_err(|e| e.to_string())?;
     let dir = root().join("data/lexicon");
-    let (lex, overlay) = load_with_packs(&dir, packs, &pdir, None, true)?;
+    let (lex, overlay) = load_with_packs(&dir, packs, &pdir, None, None, true)?;
     // Prediction scores use the capped lp only; demotion applies to decoding (docs/spec/decoder.md §2.4).
-    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, None, None))?;
+    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, Some(&pdir), None, None))?;
     let capped = CappedLexicon::with_packs(lex.clone(), &overlay, &pack_rows, &lm, None).ok_or("cannot build the capped lexicon")?;
     let text = fs::read_to_string(file.ok_or("--predict is required")?).map_err(|e| format!("cannot read file ({:?})", e.kind()))?;
     let (rss0, t_idx) = (rss_kb(), Instant::now());
@@ -2045,7 +2046,7 @@ fn run_pred_row_dump(args: &[String]) -> Result<(), String> {
     // The engine's error names only a refused index; a refused lexicon is loaded once more on its own to name it, as shanjie-replay does.
     let lex_dir = root().join("data/lexicon");
     let mut e = cli::replay::build_engine_packs(&root(), &lm_path, None, None, profile, false, false, cli::replay::PACKS).map_err(|err| match core::engine::load_lexicon_packs_detailed(&lex_dir, None) {
-        Err(why) => format!("{err}: {}", fmt_load_error(why, &lex_dir, None, lexicon_bin.as_deref())),
+        Err(why) => format!("{err}: {}", fmt_load_error(why, &lex_dir, None, None, lexicon_bin.as_deref())),
         Ok(_) => err,
     })?;
     eprintln!("lexicon: source={}", e.lexicon_source());
@@ -2231,8 +2232,8 @@ fn run_abbr(args: &[String]) -> Result<(), String> {
     // The tool's own lexicon, for cutting words and for style B's offline sets: built as `--predict` builds it (the engine's is private, and its
     // model with it, so the model file is read twice). The row and the full rank come from the engine alone.
     let lm = Lm::load(&lm_path).map_err(|e| e.to_string())?;
-    let (lex, overlay) = load_with_packs(&root().join("data/lexicon"), packs, &pdir, None, true)?;
-    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, None, None))?;
+    let (lex, overlay) = load_with_packs(&root().join("data/lexicon"), packs, &pdir, None, None, true)?;
+    let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| fmt_load_error(e, &pdir, Some(&pdir), None, None))?;
     let capped = CappedLexicon::with_packs(lex, &overlay, &pack_rows, &lm, None).ok_or("cannot build the capped lexicon")?;
     let sets = if style == Abbr::B { abbr_b_sets(capped.readings(&lm), false) } else { HashMap::new() };
     let tone_sets = if tone && style == Abbr::B { abbr_b_sets(capped.readings(&lm), true) } else { HashMap::new() };
@@ -2662,7 +2663,7 @@ fn run() -> Result<(), String> {
         std::sync::Arc::new(Lexicon::parse_with(&text, None).map_err(|e: Error| e.to_string())?)
     } else {
         let lex_dir = root().join("data/lexicon");
-        load_lexicon_packs_detailed(&lex_dir, None).map(|(lex, _)| lex).map_err(|e| fmt_load_error(e, &lex_dir, None, None))?
+        load_lexicon_packs_detailed(&lex_dir, None).map(|(lex, _)| lex).map_err(|e| fmt_load_error(e, &lex_dir, None, None, None))?
     };
     let load_time = t_load.elapsed();
 
@@ -2862,7 +2863,7 @@ mod tests {
         let (dir, pdir) = (root().join("data/lexicon"), root().join("data/packs"));
         let key = ["ㄒㄧㄢ".to_string(), "ㄓㄥ".to_string()];
         let score = |extra: Option<&Path>| {
-            let (lex, overlay) = load_with_packs(&dir, 0, &pdir, extra, false).unwrap();
+            let (lex, overlay) = load_with_packs(&dir, 0, &pdir, extra, None, false).unwrap();
             CappedLexicon::new(lex, &overlay, &lm, None).unwrap().best_lp(&key, "鮮爭")
         };
         let (with, without) = (score(Some(&file)), score(None));

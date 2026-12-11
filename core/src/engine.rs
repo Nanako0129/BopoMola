@@ -1743,37 +1743,47 @@ pub const PACK_FILES: [(u32, &str); 7] = [
     (PACK_LEGAL, "legal-add.tsv"),
 ];
 
+/// Which input slot a [`LoadError`] came from (pathless, so CLI callers can format the exact path without guessing by basename).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadSource {
+    DataDir,
+    DataDirRoot,
+    PackDir,
+    ExtraFile,
+    LexiconBin,
+}
+
 /// Why a lexicon load failed, for messages: the file name that could not be read and its `ErrorKind`, or the lexicon text
 /// that did not parse (`file` is the file or directory name without parent directories, `detail` the `Lexicon` parse error).
 /// The C ABI and `EngineError` stay as they were; the plain functions map this to `LoadFailed`.
 #[derive(Debug)]
 pub enum LoadError {
-    Read { file: String, kind: std::io::ErrorKind },
-    Parse { file: String, detail: String },
+    Read { source: LoadSource, file: String, kind: std::io::ErrorKind },
+    Parse { source: LoadSource, file: String, detail: String },
 }
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoadError::Read { file, kind } => write!(f, "cannot read {file} ({kind:?})"),
-            LoadError::Parse { file, detail } => write!(f, "cannot parse the lexicon in {file}: {detail}"),
+            LoadError::Read { file, kind, .. } => write!(f, "cannot read {file} ({kind:?})"),
+            LoadError::Parse { file, detail, .. } => write!(f, "cannot parse the lexicon in {file}: {detail}"),
         }
     }
 }
 
 fn load_file_name(p: &Path) -> String {
-    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "<dir>".into())
 }
 
-fn read_file(p: PathBuf) -> Result<String, LoadError> {
-    std::fs::read_to_string(&p).map_err(|e| LoadError::Read { kind: e.kind(), file: load_file_name(&p) })
+fn read_file(p: PathBuf, source: LoadSource) -> Result<String, LoadError> {
+    std::fs::read_to_string(&p).map_err(|e| LoadError::Read { source, kind: e.kind(), file: load_file_name(&p) })
 }
 
 /// The lines of a file (line ends `\n` or `\r\n` removed, like `str::lines`), read through a 64 KiB buffer.
-fn stream_lines(path: PathBuf, on_line: impl FnMut(&str)) -> Result<(), LoadError> {
-    let f = std::fs::File::open(&path).map_err(|e| LoadError::Read { kind: e.kind(), file: load_file_name(&path) })?;
+fn stream_lines(path: PathBuf, source: LoadSource, on_line: impl FnMut(&str)) -> Result<(), LoadError> {
+    let f = std::fs::File::open(&path).map_err(|e| LoadError::Read { source, kind: e.kind(), file: load_file_name(&path) })?;
     crate::reading::for_each_line(std::io::BufReader::with_capacity(64 * 1024, f), on_line)
-        .map_err(|e| LoadError::Read { kind: e.kind(), file: load_file_name(&path) })
+        .map_err(|e| LoadError::Read { source, kind: e.kind(), file: load_file_name(&path) })
 }
 
 /// The enabled packs' overlay rows in `dir`, concatenated; a pack whose file is missing contributes
@@ -1801,7 +1811,7 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
             if mask & bit == 0 || (bit & PACK_OOV != 0) != oov {
                 continue;
             }
-            match read_file(dir.join(name)) {
+            match read_file(dir.join(name), LoadSource::PackDir) {
                 Ok(t) => files.push((oov, t)),
                 Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => {}
                 Err(e) => return Err(e),
@@ -1932,7 +1942,7 @@ fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(&'static str, usi
             if mask & bit == 0 || (bit & PACK_OOV != 0) != oov {
                 continue;
             }
-            let n = read_file(dir.join(name)).map_or(0, |t| t.lines().count());
+            let n = read_file(dir.join(name), LoadSource::PackDir).map_or(0, |t| t.lines().count());
             if row <= seen + n {
                 return Some((name, row - seen));
             }
@@ -2052,7 +2062,8 @@ fn load_lexicon_core(data_dir: &Path, names: bool) -> Result<Lexicon, LoadError>
     if forced.is_none() && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return load_lexicon_core_text(data_dir, names);
     }
-    let core = crate::lexbin::open(&path, data_dir, names, crate::tone3::neutral_delta(), forced.is_some()).map_err(|e| LoadError::Parse { file: load_file_name(&path), detail: e.to_string() })?;
+    let source = if forced.is_some() { LoadSource::LexiconBin } else { LoadSource::DataDir };
+    let core = crate::lexbin::open(&path, data_dir, names, crate::tone3::neutral_delta(), forced.is_some()).map_err(|e| LoadError::Parse { source, file: load_file_name(&path), detail: e.to_string() })?;
     Ok(Lexicon::over(Arc::new(core)))
 }
 
@@ -2063,15 +2074,15 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
     // overlay) is ever held. The files are read in the order of the layers (base, overlay, sandhi, names), so a read error names the first
     // unreadable one; a bad base score or overlay row stops the feeding (the builder's own flags) while the reading goes on.
     let mut b = Builder::default();
-    stream_lines(data_dir.join("mcbpmf-data.txt"), |line| b.feed_base_line(line))?;
+    stream_lines(data_dir.join("mcbpmf-data.txt"), LoadSource::DataDir, |line| b.feed_base_line(line))?;
     b.finish_base();
     let layers = [("overlay-add.tsv", OverlayLayer::Overlay), ("sandhi-add.tsv", OverlayLayer::Sandhi), (NAMES_FILE, OverlayLayer::Names)];
     for (file, layer) in layers.into_iter().filter(|&(_, l)| names || l != OverlayLayer::Names) {
-        stream_lines(data_dir.join(file), |line| b.feed_overlay_line(line, layer))?;
+        stream_lines(data_dir.join(file), LoadSource::DataDir, |line| b.feed_overlay_line(line, layer))?;
     }
     // Required like the other data files (docs/spec/decoder.md §2.3): missing, malformed, or naming a spelling the lexicon lacks is a load failure.
-    let variants = VariantOrder::parse(&read_file(data_dir.join(VARIANT_ORDER_FILE))?).map_err(|e| LoadError::Parse { file: VARIANT_ORDER_FILE.into(), detail: e.to_string() })?;
-    b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { file: load_file_name(data_dir), detail: e.to_string() })
+    let variants = VariantOrder::parse(&read_file(data_dir.join(VARIANT_ORDER_FILE), LoadSource::DataDir)?).map_err(|e| LoadError::Parse { source: LoadSource::DataDir, file: VARIANT_ORDER_FILE.into(), detail: e.to_string() })?;
+    b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(data_dir), detail: e.to_string() })
 }
 
 /// `load_lexicon_split` over an always-on lexicon that is already loaded (`core`: a lexicon without a layer; `None` reads it): the packs' rows and the
@@ -2097,24 +2108,24 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
     // `read_packs_split` puts a line break between two files when the first lacks one: if it is the first byte of `rest`, it ends the last `PackOov` line.
     let rest = rest.strip_prefix('\n').filter(|_| !oov.is_empty() && !oov.ends_with('\n')).unwrap_or(rest);
     let extra_rows = match extra_file {
-        Some(f) => read_file(f.to_path_buf())?,
+        Some(f) => read_file(f.to_path_buf(), LoadSource::ExtraFile)?,
         None => String::new(),
     };
     let lex = core.with_layer_parts(&[(oov, OverlayLayer::PackOov), (rest, OverlayLayer::PackOther), (&extra_rows, OverlayLayer::Extra)]).map_err(|e| {
         if let (crate::Error::LayerColloqRow { row }, Some((dir, mask))) = (&e, packs) {
             if let Some((file, k)) = pack_row_site(dir, mask, *row) {
-                return LoadError::Parse { file: file.into(), detail: format!("{e} (row {k} of this pack file)") };
+                return LoadError::Parse { source: LoadSource::PackDir, file: file.into(), detail: format!("{e} (row {k} of this pack file)") };
             }
         }
-        LoadError::Parse { file: load_file_name(data_dir), detail: e.to_string() }
+        LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(data_dir), detail: e.to_string() }
     })?;
     crate::lap!("lex_layer");
     if !extra_rows.is_empty() {
         extra = join_overlays(extra, &extra_rows);
     }
     // Required too (docs/spec/lexicon-and-packs.md §2.12): the rerank-protect words join the manual mask; missing or malformed is a load failure.
-    let protect = read_file(data_dir.join(RERANK_PROTECT_FILE))?;
-    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { file: RERANK_PROTECT_FILE.into(), detail })?;
+    let protect = read_file(data_dir.join(RERANK_PROTECT_FILE), LoadSource::DataDir)?;
+    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { source: LoadSource::DataDir, file: RERANK_PROTECT_FILE.into(), detail })?;
     // Each loaded pack's own protect table (`<pack>-protect.tsv`, docs/spec/lexicon-and-packs.md §2.12), in `PACK_FILES` order: optional like
     // `<pack>-boost.tsv`, read only for a pack whose bit is set and whose `-add.tsv` is there, so with the packs off nothing here runs.
     if let Some((pdir, mask)) = packs {
@@ -2123,14 +2134,14 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
                 continue;
             }
             let path = pdir.join(add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX));
-            let text = match read_file(path.clone()) {
+            let text = match read_file(path.clone(), LoadSource::PackDir) {
                 Ok(t) => t,
                 Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
                 Err(e) => return Err(e),
             };
             // The file name and the row only (docs/spec/privacy.md §4): the pack folder is the caller's path.
             let file = add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX);
-            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { file, detail })?;
+            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { source: LoadSource::PackDir, file, detail })?;
         }
     }
     crate::lap!("lex_protect");
@@ -2153,8 +2164,8 @@ pub fn capping_overlay(data_dir: &Path, layer_rows: &str) -> Result<String, Engi
 }
 
 pub fn capping_overlay_detailed(data_dir: &Path, layer_rows: &str) -> Result<String, LoadError> {
-    let overlay = read_file(data_dir.join("overlay-add.tsv"))?;
-    let overlay = join_overlays(overlay, &read_file(data_dir.join(NAMES_FILE))?);
+    let overlay = read_file(data_dir.join("overlay-add.tsv"), LoadSource::DataDir)?;
+    let overlay = join_overlays(overlay, &read_file(data_dir.join(NAMES_FILE), LoadSource::DataDir)?);
     Ok(if layer_rows.is_empty() { overlay } else { join_overlays(overlay, layer_rows) })
 }
 
@@ -2165,7 +2176,7 @@ pub(crate) fn stream_capping_word_bits(lex: &Lexicon, data_dir: &Path) -> Result
     let colloq: HashSet<&str> = lex.colloq_ranges().flatten().map(|p| lex.word(p)).collect();
     let mut cap = crate::lm::CapMask::new(lex);
     for (file, curated_all) in [("overlay-add.tsv", false), (NAMES_FILE, true)] {
-        stream_lines(data_dir.join(file), |line| cap.feed_line(lex, &colloq, line, curated_all)).map_err(|_| EngineError::LoadFailed)?;
+        stream_lines(data_dir.join(file), LoadSource::DataDir, |line| cap.feed_line(lex, &colloq, line, curated_all)).map_err(|_| EngineError::LoadFailed)?;
     }
     Ok(cap)
 }
@@ -2176,7 +2187,7 @@ fn stream_curated_word_bits(core: &Lexicon, data_dir: &Path, names: bool) -> Res
     let mut colloq: Option<HashSet<String>> = None;
     let files: &[(&str, bool)] = if names { &[("overlay-add.tsv", false), (NAMES_FILE, true)] } else { &[("overlay-add.tsv", false)] };
     for &(file, curated_all) in files {
-        stream_lines(data_dir.join(file), |line| cap.feed_curated_line(core, &mut colloq, line, curated_all))?;
+        stream_lines(data_dir.join(file), LoadSource::DataDir, |line| cap.feed_curated_line(core, &mut colloq, line, curated_all))?;
     }
     Ok(cap)
 }
@@ -2230,11 +2241,11 @@ pub fn load_reading_decode(lex: &Lexicon, data_dir: &Path) -> Result<crate::read
     // `mcbpmf-data.txt` is read twice, line by line (the table, then the mass step), so its 7.5 MB text is never held; a file that is not UTF-8
     // fails the first read whatever the lexicon holds, as the whole-file read did.
     let base = data_dir.join("mcbpmf-data.txt");
-    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { kind: e.kind(), file: "mcbpmf-data.txt".into() });
-    let fail = |e: std::io::Error| LoadError::Read { kind: e.kind(), file: "mcbpmf-data.txt".into() };
+    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "mcbpmf-data.txt".into() });
+    let fail = |e: std::io::Error| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "mcbpmf-data.txt".into() };
     let rd = crate::reading::ReadingDecode::new_from_reader(lex, open()?).map_err(fail)?;
-    let exempt = read_file(data_dir.join(READING_EXEMPT_FILE))?;
-    let rd = rd.with_exempt(&exempt).map_err(|detail| LoadError::Parse { file: READING_EXEMPT_FILE.into(), detail })?;
+    let exempt = read_file(data_dir.join(READING_EXEMPT_FILE), LoadSource::DataDir)?;
+    let rd = rd.with_exempt(&exempt).map_err(|detail| LoadError::Parse { source: LoadSource::DataDir, file: READING_EXEMPT_FILE.into(), detail })?;
     Ok(rd.with_mass_from_reader(lex, open()?).map_err(fail)?.with_syllable_norm(lex))
 }
 
@@ -2256,7 +2267,7 @@ const SCHOOL_LIST_TAG: &str = "school-list";
 /// bytes are the ones it was read from, it is returned and no lexicon file is read.
 pub fn load_word_boost(data_dir: &Path, names: bool, reuse: Option<&Arc<WordBoost>>) -> Result<Option<Arc<WordBoost>>, LoadError> {
     let path = data_dir.join(WORD_BOOST_FILE);
-    let text = match read_file(path.clone()) {
+    let text = match read_file(path.clone(), LoadSource::DataDir) {
         Ok(t) => t,
         Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => return Ok(None),
         Err(e) => return Err(e),
@@ -2264,14 +2275,14 @@ pub fn load_word_boost(data_dir: &Path, names: bool, reuse: Option<&Arc<WordBoos
     if let Some(wb) = reuse.filter(|wb| wb.sha256() == crate::eval::sha256_hex(text.as_bytes())) {
         return Ok(Some(wb.clone()));
     }
-    let bad = |detail: String| LoadError::Parse { file: WORD_BOOST_FILE.into(), detail };
+    let bad = |detail: String| LoadError::Parse { source: LoadSource::DataDir, file: WORD_BOOST_FILE.into(), detail };
     let rows: Vec<WordBoostRow> = WordBoost::parse_rows(&text).map_err(bad)?.into_iter().filter(|r| names || !r.school).collect();
-    check_word_boost_rows(data_dir, &path, rows, &text, "wb").map(|wb| Some(Arc::new(wb)))
+    check_word_boost_rows(data_dir, &path, LoadSource::DataDir, rows, &text, "wb").map(|wb| Some(Arc::new(wb)))
 }
 
 /// The rows of a word-boost table checked against the layers of `data_dir` (the rules of `load_word_boost`), as the table whose summary mark is `<label>:<sha8 of text>`.
-fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, text: &str, label: &str) -> Result<WordBoost, LoadError> {
-    let bad = |detail: String| LoadError::Parse { file: load_file_name(path), detail };
+fn check_word_boost_rows(data_dir: &Path, path: &Path, source: LoadSource, rows: Vec<WordBoostRow>, text: &str, label: &str) -> Result<WordBoost, LoadError> {
+    let bad = |detail: String| LoadError::Parse { source, file: load_file_name(path), detail };
     // (reading with `-` between the syllables, word) of every row of each layer, and which of them a file of its layer held (a key is in one
     // layer only: `parse_rows` refuses it twice).
     let key = |r: &WordBoostRow| (r.syls.join("-"), r.word.clone());
@@ -2286,13 +2297,13 @@ fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, 
     };
     if !want.is_empty() {
         // As `Builder::feed_base_line` reads the base (three whitespace-separated fields; `#` and `_` lines are no rows).
-        stream_lines(data_dir.join("mcbpmf-data.txt"), |line| {
+        stream_lines(data_dir.join("mcbpmf-data.txt"), LoadSource::DataDir, |line| {
             let mut it = line.split_whitespace();
             if let (Some(r), Some(w), Some(_), None, false) = (it.next(), it.next(), it.next(), it.next(), line.starts_with(['#', '_'])) {
                 hit(&want, r, w);
             }
         })?;
-        stream_lines(data_dir.join("overlay-add.tsv"), |line| {
+        stream_lines(data_dir.join("overlay-add.tsv"), LoadSource::DataDir, |line| {
             let mut it = line.split('\t');
             if let (Some(r), Some(w), Some(_), Some(tag)) = (it.next(), it.next(), it.next(), it.next()) {
                 if tag != crate::tone3::COLLOQ_TAG {
@@ -2302,7 +2313,7 @@ fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, 
         })?;
     }
     if !want_school.is_empty() {
-        stream_lines(data_dir.join(NAMES_FILE), |line| {
+        stream_lines(data_dir.join(NAMES_FILE), LoadSource::DataDir, |line| {
             let mut it = line.split('\t');
             if let (Some(r), Some(w), Some(_), Some(SCHOOL_LIST_TAG)) = (it.next(), it.next(), it.next(), it.next()) {
                 hit(&want_school, r, w);
@@ -2333,12 +2344,12 @@ pub fn load_word_boosts(data_dir: &Path, packs: Option<(&Path, u32)>, names: boo
         if mask & bit == 0 || !pdir.join(add_file).is_file() {
             continue;
         }
-        let text = match read_file(path.clone()) {
+        let text = match read_file(path.clone(), LoadSource::PackDir) {
             Ok(t) => t,
             Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
             Err(e) => return Err(e),
         };
-        let bad = |detail: String| LoadError::Parse { file: load_file_name(&path), detail };
+        let bad = |detail: String| LoadError::Parse { source: LoadSource::PackDir, file: load_file_name(&path), detail };
         let rows = WordBoost::parse_rows(&text).map_err(bad)?;
         if let Some(r) = rows.iter().find(|r| r.school) {
             return Err(bad(format!("line {}: a pack's table takes layer base only", r.line)));
@@ -2346,7 +2357,7 @@ pub fn load_word_boosts(data_dir: &Path, packs: Option<(&Path, u32)>, names: boo
         if let Some(r) = rows.iter().find(|r| !seen.insert((r.syls.clone(), r.word.clone()))) {
             return Err(bad(format!("line {}: this word under this reading is in word-boost.tsv or an earlier pack table", r.line)));
         }
-        tables.push(check_word_boost_rows(data_dir, &path, rows, &text, &format!("pb:{name}"))?);
+        tables.push(check_word_boost_rows(data_dir, &path, LoadSource::PackDir, rows, &text, &format!("pb:{name}"))?);
     }
     if tables.is_empty() {
         return Ok((file.clone(), file));
@@ -3545,7 +3556,7 @@ impl Engine {
             // Reusable (docs/spec/decoder.md §5): the table reads only one-syllable readings, which no enabled pack adds to. The exemption list is
             // still read and parsed, so a list gone bad fails the load as it does in `load_reading_decode`.
             Some(rd) => {
-                let exempt = read_file(dir.join(READING_EXEMPT_FILE)).map_err(|_| EngineError::LoadFailed)?;
+                let exempt = read_file(dir.join(READING_EXEMPT_FILE), LoadSource::DataDir).map_err(|_| EngineError::LoadFailed)?;
                 crate::reading::parse_exempt(&exempt).map_err(|_| EngineError::LoadFailed)?;
                 capped.with_reading(rd.clone())
             }
@@ -11198,9 +11209,15 @@ mod map_reads_tests {
         let s_read = err_read.to_string();
         assert!(s_read.contains("mcbpmf-data.txt") && !s_read.contains(parent_marker) && !s_read.contains(std::path::MAIN_SEPARATOR), "{s_read}");
 
-        let err_parse = LoadError::Parse { file: load_file_name(&nested), detail: "bad".into() };
+        let err_parse = LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(&nested), detail: "bad".into() };
         let s_parse = err_parse.to_string();
         assert!(s_parse.contains("lexicon") && !s_parse.contains(parent_marker) && !s_parse.contains(std::path::MAIN_SEPARATOR), "{s_parse}");
+
+        // A `..`-terminated path has `Path::file_name() == None`; fallback must stay pathless.
+        let dotdot = nested.join("..");
+        let err_dotdot = LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(&dotdot), detail: "bad".into() };
+        let s_dotdot = err_dotdot.to_string();
+        assert!(s_dotdot.contains("<dir>") && !s_dotdot.contains(parent_marker) && !s_dotdot.contains(std::path::MAIN_SEPARATOR), "{s_dotdot}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

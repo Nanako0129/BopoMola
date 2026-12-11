@@ -632,7 +632,7 @@ pub(crate) fn open(path: &Path, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Dem
 /// `Engine::load_lm` caps a lexicon without this file (`capped_core_streamed`: overlay-add.tsv and names-add.tsv, no pack), `IndexCore::new`;
 /// checked by `load` (the same checks as loading) before it is returned.
 fn file_name(p: &Path) -> String {
-    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "<dir>".into())
 }
 
 pub fn build_image(data_dir: &Path, lm_path: &Path) -> Result<Vec<u8>, String> {

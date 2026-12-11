@@ -769,5 +769,7 @@ fn build_image_errors_omit_parent_directories() {
     let lm = crate::lm::Lm::load(&root().join("eval/golden/kn-tiny/bigram.sjlm")).unwrap();
     let e2 = build_image_with(&nested, &lm, TOOL).unwrap_err();
     assert!(e2.contains("lex") && !e2.contains(marker) && !e2.contains(std::path::MAIN_SEPARATOR), "{e2}");
+    let e3 = build_image_with(&nested.join(".."), &lm, TOOL).unwrap_err();
+    assert!(e3.contains("<dir>") && !e3.contains(marker) && !e3.contains(std::path::MAIN_SEPARATOR), "{e3}");
     std::fs::remove_dir_all(&base).unwrap();
 }

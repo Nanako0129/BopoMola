@@ -288,7 +288,7 @@ fn run() -> Result<(), String> {
     let lex_dir = root.join("data/lexicon");
     let mut e = build_engine_packs(&root, &lm_path, tl.then_some(tl_path.as_path()), colloquial.as_deref(), profile, learn, false, packs_mask).map_err(|err| {
         match core::engine::load_lexicon_packs_detailed(&lex_dir, None) {
-            Err(why) => format!("{err}: {}", cli::common::fmt_load_error(why, &lex_dir, None, lexicon_bin.as_deref())),
+            Err(why) => format!("{err}: {}", cli::common::fmt_load_error(why, &lex_dir, None, None, lexicon_bin.as_deref())),
             Ok(_) => err,
         }
     })?;
