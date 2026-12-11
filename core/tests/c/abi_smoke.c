@@ -282,7 +282,7 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
     CHECK(878, shanjie_engine_set_full_width(e, 0, &o) == 0 && o != 0);
     shanjie_output_free(o);
   }
-  /* set_ctrl_punct (docs/spec/keys-and-composition.md §4.1.1): codes like set_candidate_forward; with 1 under key_scheme 0, Ctrl+, puts U+FF0C in. */
+  /* set_ctrl_punct (docs/spec/keys-and-composition.md §4.1.1): codes like set_candidate_forward; what the keys do is core/tests/engine_ctrl_punct.rs's. */
   o = 0;
   CHECK(880, shanjie_engine_set_ctrl_punct(0, 1, &o) == 1 && o == 0);
   CHECK(881, shanjie_engine_set_ctrl_punct(e, 1, 0) == 1);
