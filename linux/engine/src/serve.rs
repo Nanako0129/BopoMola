@@ -199,7 +199,6 @@ pub fn run() -> i32 {
         eprintln!("bopomola-engine: the socket entry does not run as root or setuid, or could not set itself up");
         return code;
     }
-    config::prediction_has_ui();
     let bound = match socket::bind(std::env::var_os("XDG_RUNTIME_DIR").as_deref()) {
         Ok(b) => b,
         Err(f) => {

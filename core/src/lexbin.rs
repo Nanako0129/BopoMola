@@ -1,20 +1,32 @@
-//! The always-on lexicon precompiled (docs/spec/lexicon-binary.md): `lexicon-core.sjlx`, format `SJLX0001`, little-endian. `encode` writes a
-//! core's tables (`CoreParts`) into one image; `decode` reads a core from an image (the header, the fixed layout, the heap tables); `parse` is the
-//! loader's order: the header's bounds, the content hash, then `Core::validate`, every time. The engine maps the file read-only (`open`) and
-//! reads the large tables in place. R2: errors carry a kind (and the name of a data file) only.
+//! The always-on lexicon precompiled (docs/spec/lexicon-binary.md): `lexicon-core.sjlx`, magic `SJLX0001`, format version 2, little-endian.
+//! `encode` writes a core's tables (`CoreParts`) into one image; `decode` reads a core from an image (the header, the fixed layout, the heap
+//! tables); `parse` is the loader's order: the header's bounds, the content hash, then `Core::validate`, every time. The engine maps the file
+//! read-only (`open`) and reads the large tables in place. Version 2 carries the digit table of `digits.tsv` too (eight more sections,
+//! `digits::DigitTable` reads them in place), an optional source: a file built without it holds no table. R2: errors carry a kind (and the
+//! name of a data file) only.
 
 use crate::{key_at, le32, le64, reading_at, search, Core, CoreBytes, CoreParts, Ent, KeyIds, ManualSet, Reading, Tab, VariantRow};
 use std::collections::HashMap;
 use std::path::Path;
 
 pub const MAGIC: &[u8; 8] = b"SJLX0001";
-pub const VERSION: u32 = 1;
+/// 2: the digit table joined the file (a sixth source, the optional-source bits, eight more sections, a longer header). A file of version
+/// 1 is refused (`Version`).
+pub const VERSION: u32 = 2;
 /// The builder's version string in the header (no date or host: two builds of one commit are the same bytes).
 pub const TOOL: &str = concat!("shanjie lexbin ", env!("CARGO_PKG_VERSION"));
 /// Invariant 1: the largest file accepted, 64 MiB: 2.6 times the shipped file (25,345,848 bytes when this format was made; docs/spec/lexicon-binary.md §4).
 pub const MAX_FILE: u64 = 64 << 20;
-/// The five source files whose size and SHA-256 the header records, in this order.
-pub const SOURCES: [&str; 5] = ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv"];
+/// The source files whose size and SHA-256 the header records, in this order: five the lexicon needs, then the optional ones.
+pub const SOURCES: [&str; 6] = ["mcbpmf-data.txt", "overlay-add.tsv", "sandhi-add.tsv", "names-add.tsv", "variant-order.tsv", DIGITS_FILE];
+/// The first `REQUIRED_SOURCES` of `SOURCES` must be there to build or load; each one after has a bit in the header (`SRC_PRESENT_AT`; bit
+/// `i - REQUIRED_SOURCES` for source `i`) saying whether the file was there when the image was built.
+pub const REQUIRED_SOURCES: usize = 5;
+/// The digit table's text (docs/spec/english-mixed.md §7.2): optional, as in a data folder without a `lexicon-core.sjlx`.
+pub const DIGITS_FILE: &str = "digits.tsv";
+const SRC_DIGITS: usize = 5;
+/// The bits of `SRC_PRESENT_AT` this version uses.
+const SRC_PRESENT_MASK: u64 = 1;
 /// Invariants 25-27: the most `overlay_extra` words, variant rows and manual rows accepted (the shipped data had 0, 35 and 38 when this format was made).
 pub const MAX_OVERLAY_EXTRA: usize = 4096;
 pub const MAX_VARIANTS: usize = 4096;
@@ -30,15 +42,18 @@ pub const MAX_SYLS: usize = 8192;
 /// to `MAX_KEY_LEN` syllables (`syls_of`), both before the string is split; neither needs a byte cap, since a string is at most its section.
 pub const MAX_WORD_BYTES: usize = MAX_KEY_LEN * 4;
 
-pub(crate) const HEADER_LEN: usize = 544;
+pub(crate) const HEADER_LEN: usize = 720;
 const TOOL_AT: usize = 16;
 const TOOL_MAX: usize = 64;
 const SOURCES_AT: usize = 80;
-const NAMES_AT: usize = 280;
-const DELTA_AT: usize = 288;
-const BASE_POOL_AT: usize = 296;
-const SEGS_AT: usize = 304;
-pub(crate) const HASH_AT: usize = 512;
+const SRC_PRESENT_AT: usize = 320;
+const NAMES_AT: usize = 328;
+const DELTA_AT: usize = 336;
+const BASE_POOL_AT: usize = 344;
+const SEGS_AT: usize = 352;
+pub(crate) const HASH_AT: usize = 688;
+// The source table ends where the optional-source bits start, the section table where the hash field starts, and the hash field ends the header.
+const _: () = assert!(SOURCES_AT + SOURCES.len() * 40 == SRC_PRESENT_AT && SEGS_AT + NSEG * 16 == HASH_AT && HASH_AT + 32 == HEADER_LEN);
 
 /// The sections, in their fixed order, with the size of one element (1 for a byte string or a list of length-prefixed strings).
 pub(crate) const SEG_SYL_NAMES: usize = 0;
@@ -54,15 +69,28 @@ pub(crate) const SEG_COLLOQ: usize = 9;
 pub(crate) const SEG_MAIN_ENTS: usize = 10;
 pub(crate) const SEG_OVERLAY_BITS: usize = 11;
 pub(crate) const SEG_OVERLAY_EXTRA: usize = 12;
-pub(crate) const NSEG: usize = 13;
-pub(crate) const ELEM: [usize; NSEG] = [1, 1, 4, 12, 16, 1, 4, 1, 1, 12, 8, 8, 1];
+/// The digit table's eight sections (`digits::ELEM`: meta, arena, `d`, `w`, `q`, `p_outer`, `p_inner`, `c`), all empty for no table.
+pub(crate) const SEG_DIGITS: usize = 13;
+pub(crate) const NSEG: usize = SEG_DIGITS + crate::digits::NSEC;
+pub(crate) const ELEM: [usize; NSEG] = {
+    let mut e = [1; NSEG];
+    let lex = [1, 1, 4, 12, 16, 1, 4, 1, 1, 12, 8, 8, 1];
+    let mut i = 0;
+    while i < NSEG {
+        e[i] = if i < SEG_DIGITS { lex[i] } else { crate::digits::ELEM[i - SEG_DIGITS] };
+        i += 1;
+    }
+    e
+};
 
 /// The header fields that are not tables.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Meta {
     pub(crate) tool: String,
-    /// (size in bytes, SHA-256) of each of `SOURCES`; zeros for an image built in memory from text.
-    pub(crate) sources: [(u64, [u8; 32]); 5],
+    /// (size in bytes, SHA-256) of each of `SOURCES`; zeros for an image built in memory from text, and for an optional source that was not there.
+    pub(crate) sources: [(u64, [u8; 32]); 6],
+    /// The optional-source bits: bit 0 set when `digits.tsv` was there when the image was built.
+    pub(crate) src_present: u64,
     /// Whether `names-add.tsv` is in the core.
     pub(crate) names: bool,
     /// The bits of the third-tone colloquial rows' neutral delta (`tone3::neutral_delta`) the core was built with.
@@ -71,7 +99,7 @@ pub(crate) struct Meta {
 
 impl Default for Meta {
     fn default() -> Meta {
-        Meta { tool: TOOL.to_string(), sources: [(0, [0; 32]); 5], names: true, neutral_delta_bits: crate::tone3::DELTA_NEUTRAL.to_bits() }
+        Meta { tool: TOOL.to_string(), sources: [(0, [0; 32]); 6], src_present: 0, names: true, neutral_delta_bits: crate::tone3::DELTA_NEUTRAL.to_bits() }
     }
 }
 
@@ -136,7 +164,32 @@ pub enum LexbinError {
     Variants,
     /// 27
     Manual,
-    /// Loading: the size of this data file differs from the header's (the file is stale).
+    /// 28: an optional-source bit this version does not use, or an optional source marked absent with a size or a hash.
+    SrcPresent,
+    /// 29: a digit meta section that is neither empty nor 13 values, another digit section with bytes when it is empty, or a table in a
+    /// file whose `digits.tsv` is marked absent.
+    DigitPresence,
+    /// 30: the digit arena is not UTF-8.
+    DigitArena,
+    /// 31: a digit key past the arena, off a character boundary at either end, or longer than 65,535 bytes; or the keys' lengths adding up
+    /// to more than the arena.
+    DigitSpan,
+    /// 32: a digit key or `C` character with a tab or a line feed (the text cannot hold one).
+    DigitKey,
+    /// 33: `d`, `w`, `q` or `p_outer` not strictly ascending by key.
+    DigitOrder,
+    /// 34: the runs of `p_outer` do not tile `p_inner` in order (an overlap, a gap, an empty run, a run past the end, rows left over).
+    DigitRuns,
+    /// 35: a run of `p_inner` not strictly ascending by key.
+    DigitRunOrder,
+    /// 36: a `C` value that is no Unicode scalar value, or the values not strictly ascending.
+    DigitChar,
+    /// 37: `t`, `nd` or the sum of the `C` counts is 0, or the `L` count of length 0 is not.
+    DigitCounts,
+    /// 38: the `W`, `L`, `C` or `P` counts do not sum within 64 bits.
+    DigitOverflow,
+    /// Loading: the size of this data file differs from the header's, or the file is there and the header says it was not, or the other way
+    /// round (the file is stale).
     Stale(&'static str),
     /// `--lexicon-bin`: the SHA-256 of this data file differs from the header's.
     SourceHash(&'static str),
@@ -147,7 +200,7 @@ pub enum LexbinError {
 impl std::fmt::Display for LexbinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LexbinError::Stale(file) => write!(f, "lexicon-core.sjlx is stale: the size of {file} differs from the one it was built from"),
+            LexbinError::Stale(file) => write!(f, "lexicon-core.sjlx is stale: {file} is not the file it was built from (its size, or whether it is there)"),
             LexbinError::SourceHash(file) => write!(f, "lexicon-core.sjlx was not built from this {file} (SHA-256 differs)"),
             LexbinError::Settings => write!(f, "lexicon-core.sjlx was built with other settings (names layer or neutral delta)"),
             e => write!(f, "bad lexicon-core.sjlx ({e:?})"),
@@ -184,12 +237,16 @@ fn joined_len(r: &[String]) -> usize {
 /// file, so there is no damage for a hash to catch, and the text route does not pay for hashing it. The image is allocated once at its final
 /// length and each table of `parts` is dropped as soon as its section is written, so the tables and the image are never both held whole.
 pub(crate) fn encode_unhashed(parts: CoreParts, meta: &Meta) -> Vec<u8> {
-    let CoreParts { max_len: _, syl_ids, syl_names, key_pool, readings, ents, words, by_word, manual, variants, colloq, colloq_syls, main_ents, overlay_bits, overlay_extra, base_pool } = parts;
+    let CoreParts { max_len: _, syl_ids, syl_names, key_pool, readings, ents, words, by_word, manual, variants, colloq, colloq_syls, main_ents, overlay_bits, overlay_extra, base_pool, digits } = parts;
     drop(syl_ids);
     let mut colloq_names: Vec<(String, u32)> = colloq_syls.into_iter().collect();
     colloq_names.sort_by_key(|&(_, i)| i);
     let manual = manual.words;
-    let lens: [usize; NSEG] = [
+    let mut lens = [0usize; NSEG];
+    for (i, d) in digits.iter().enumerate() {
+        lens[SEG_DIGITS + i] = d.len();
+    }
+    let lex_lens: [usize; SEG_DIGITS] = [
         syl_names.iter().map(|n| 4 + n.len()).sum(),
         colloq_names.iter().map(|(n, _)| 4 + n.len()).sum(),
         key_pool.len() * 4,
@@ -204,6 +261,7 @@ pub(crate) fn encode_unhashed(parts: CoreParts, meta: &Meta) -> Vec<u8> {
         overlay_bits.len() * 8,
         overlay_extra.iter().map(|w| 4 + w.len()).sum(),
     ];
+    lens[..SEG_DIGITS].copy_from_slice(&lex_lens);
     let total = lens.iter().fold(HEADER_LEN, |at, len| at.next_multiple_of(8) + len);
     let mut out = Vec::with_capacity(total);
     out.resize(HEADER_LEN, 0);
@@ -217,6 +275,7 @@ pub(crate) fn encode_unhashed(parts: CoreParts, meta: &Meta) -> Vec<u8> {
         out[at..at + 8].copy_from_slice(&size.to_le_bytes());
         out[at + 8..at + 40].copy_from_slice(sha);
     }
+    out[SRC_PRESENT_AT..SRC_PRESENT_AT + 8].copy_from_slice(&meta.src_present.to_le_bytes());
     out[NAMES_AT..NAMES_AT + 4].copy_from_slice(&(meta.names as u32).to_le_bytes());
     out[DELTA_AT..DELTA_AT + 8].copy_from_slice(&meta.neutral_delta_bits.to_le_bytes());
     out[BASE_POOL_AT..BASE_POOL_AT + 4].copy_from_slice(&base_pool.to_le_bytes());
@@ -277,6 +336,11 @@ pub(crate) fn encode_unhashed(parts: CoreParts, meta: &Meta) -> Vec<u8> {
     drop(overlay_bits);
     begin(&mut out, SEG_OVERLAY_EXTRA);
     overlay_extra.iter().for_each(|w| put_str(&mut out, w));
+    drop(overlay_extra);
+    for (i, d) in digits.iter().enumerate() {
+        begin(&mut out, SEG_DIGITS + i);
+        out.extend_from_slice(d);
+    }
     debug_assert_eq!((out.len(), out.capacity()), (total, total), "the image is exactly the length computed up front");
     out
 }
@@ -288,7 +352,9 @@ pub(crate) fn content_hash(b: &[u8]) -> [u8; 32] {
 
 /// Invariants 1-3 on an image: the length, the magic and version, the header fields, and the fixed layout. The sections as (offset, length).
 pub(crate) fn container(b: &[u8]) -> R<[(usize, usize); NSEG]> {
-    if b.len() < HEADER_LEN || b.len() as u64 > MAX_FILE {
+    // The magic and the version are read before the header's length is asked for: a file of version 1, whose header is shorter, is
+    // `Version` however small it is.
+    if b.len() < 12 || b.len() as u64 > MAX_FILE {
         return Err(LexbinError::Size);
     }
     if &b[..8] != MAGIC {
@@ -296,6 +362,9 @@ pub(crate) fn container(b: &[u8]) -> R<[(usize, usize); NSEG]> {
     }
     if le32(b, 8) != VERSION {
         return Err(LexbinError::Version);
+    }
+    if b.len() < HEADER_LEN {
+        return Err(LexbinError::Size);
     }
     let tool_len = le32(b, 12) as usize;
     let delta = f64::from_bits(le64(b, DELTA_AT));
@@ -309,6 +378,12 @@ pub(crate) fn container(b: &[u8]) -> R<[(usize, usize); NSEG]> {
         && le32(b, BASE_POOL_AT + 4) == 0;
     if !header_ok {
         return Err(LexbinError::Header);
+    }
+    // The optional sources: only the bits this version knows, and a source marked absent has neither a size nor a hash.
+    let present = le64(b, SRC_PRESENT_AT);
+    let absent_clean = (REQUIRED_SOURCES..SOURCES.len()).all(|i| present >> (i - REQUIRED_SOURCES) & 1 == 1 || b[SOURCES_AT + i * 40..SOURCES_AT + (i + 1) * 40].iter().all(|&c| c == 0));
+    if present & !SRC_PRESENT_MASK != 0 || !absent_clean {
+        return Err(LexbinError::SrcPresent);
     }
     let bad = LexbinError::Layout;
     let mut segs = [(0usize, 0usize); NSEG];
@@ -586,6 +661,10 @@ impl<'a> CoreView<'a> {
         if !self.all_entries(wanted) {
             return Err(E::Manual);
         }
+        // G: the digit table (invariants 29-38, `digits::check`), and no table in a file whose `digits.tsv` is marked absent.
+        if crate::digits::check(b, &core.digits)?.is_some() && core.meta.src_present >> (SRC_DIGITS - REQUIRED_SOURCES) & 1 == 0 {
+            return Err(E::DigitPresence);
+        }
         Ok(())
     }
 }
@@ -637,12 +716,14 @@ fn decode_with_bytes(b: &[u8], bytes: CoreBytes) -> R<Core> {
             let at = SOURCES_AT + i * 40;
             (le64(b, at), b[at + 8..at + 40].try_into().unwrap_or([0; 32]))
         }),
+        src_present: le64(b, SRC_PRESENT_AT),
         names: le32(b, NAMES_AT) == 1,
         neutral_delta_bits: le64(b, DELTA_AT),
     };
     let base_pool = le32(b, BASE_POOL_AT);
     let (ents, words, by_word, colloq, overlay_bits) = (tab(SEG_ENTS), tab(SEG_WORDS), tab(SEG_BY_WORD), tab(SEG_COLLOQ), tab(SEG_OVERLAY_BITS));
-    Ok(Core { bytes, max_len, syl_ids, syl_names, key_pool, readings, ents, words, by_word, manual, variants, colloq, colloq_syls, main_ents, overlay_bits, overlay_extra, base_pool, meta })
+    let digits: crate::digits::Secs = std::array::from_fn(|i| segs[SEG_DIGITS + i]);
+    Ok(Core { bytes, max_len, syl_ids, syl_names, key_pool, readings, ents, words, by_word, manual, variants, colloq, colloq_syls, main_ents, overlay_bits, overlay_extra, base_pool, digits, meta })
 }
 
 /// The core of an image: the header and the layout checked (`container`), the heap tables decoded, the large tables located. Neither the hash nor
@@ -689,7 +770,7 @@ fn name_ok(n: &str) -> bool {
 
 impl Core {
     /// Every check of docs/spec/lexicon-binary.md §4 but the content hash (invariant 4, which `parse` checks before decoding: an image built in
-    /// memory from the text has none): invariants 1-3 and 5-27, in that order. Runs on a mapped core after decoding, on an image before
+    /// memory from the text has none): invariants 1-3 and 5-38, in that order (28 with the header, in `container`). Runs on a mapped core after decoding, on an image before
     /// `write_atomic` writes it, and in the tests on the core built from the text. At most O(N log N); no allocation from a count read in the image.
     pub(crate) fn validate(&self) -> R<()> {
         CoreView { core: self, b: self.b() }.validate()
@@ -720,6 +801,7 @@ impl Core {
             overlay_bits: (0..self.overlay_bits.n).map(|i| le64(self.b(), self.overlay_bits.off + i * 8)).collect(),
             overlay_extra: self.overlay_extra.clone(),
             base_pool: self.base_pool,
+            digits: self.digits.map(|(off, len)| self.b().get(off..).and_then(|r| r.get(..len)).unwrap_or(&[]).to_vec()),
         }
     }
 
@@ -731,8 +813,10 @@ impl Core {
 }
 
 /// The core mapped from `path` (docs/spec/lexicon-binary.md §5): mapped read-only via `StagedMapped`, checked (container, hash,
-/// decode, validate, settings, source sizes and optional source SHA-256), then sealed into `CoreBytes::Mapped` before returning so
-/// post-verification PTEs drop immediately. Any difference is an error: never the text route instead.
+/// decode, `validate_on`, build settings `names`/`neutral_delta`, source sizes in `data_dir`, and with `verify_hashes` their SHA-256;
+/// an optional source `digits.tsv` the header marks absent must not be there (`NotFound`; anything else is `Stale`), one it marks present
+/// must be), then sealed into `CoreBytes::Mapped` before returning so post-verification PTEs drop immediately. Any difference is an error:
+/// never the text route instead.
 pub(crate) fn open(path: &Path, data_dir: &Path, names: bool, neutral_delta: f64, verify_hashes: bool) -> R<Core> {
     // SAFETY: the file must not be rewritten in place or truncated while it is mapped. The App's copy is replaced with the whole bundle, by
     // rename, and `write_atomic` (the only writer here) renames a new file over it (docs/spec/lexicon-binary.md §6). Everything else is the
@@ -757,14 +841,22 @@ pub(crate) fn open(path: &Path, data_dir: &Path, names: bool, neutral_delta: f64
     if core.meta.names != names || core.meta.neutral_delta_bits != neutral_delta.to_bits() {
         return Err(LexbinError::Settings);
     }
+    let present = |i: usize| i < REQUIRED_SOURCES || core.meta.src_present >> (i - REQUIRED_SOURCES) & 1 == 1;
     for (i, file) in SOURCES.iter().enumerate() {
-        let size = std::fs::metadata(data_dir.join(file)).map(|m| m.len()).map_err(|_| LexbinError::Stale(file))?;
+        let meta = std::fs::metadata(data_dir.join(file));
+        if !present(i) {
+            if !matches!(&meta, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                return Err(LexbinError::Stale(file));
+            }
+            continue;
+        }
+        let size = meta.map(|m| m.len()).map_err(|_| LexbinError::Stale(file))?;
         if size != core.meta.sources[i].0 {
             return Err(LexbinError::Stale(file));
         }
     }
     if verify_hashes {
-        for (i, file) in SOURCES.iter().enumerate() {
+        for (i, file) in SOURCES.iter().enumerate().filter(|&(i, _)| present(i)) {
             let text = std::fs::read(data_dir.join(file)).map_err(|_| LexbinError::Stale(file))?;
             if crate::eval::sha256(&text) != core.meta.sources[i].1 {
                 return Err(LexbinError::SourceHash(file));
@@ -777,15 +869,29 @@ pub(crate) fn open(path: &Path, data_dir: &Path, names: bool, neutral_delta: f64
 }
 
 /// The image of the always-on lexicon of `data_dir` built from its text (the engine's text route, names on, the current neutral delta), with
-/// the sources' sizes and hashes in its header; checked by `parse` (the same checks as loading) before it is returned.
+/// the sources' sizes and hashes in its header; checked by `parse` (the same checks as loading) before it is returned. The digit table is
+/// `DigitTable::parse` of `digits.tsv`, as the engine reads it without this file: no such file is recorded as absent and the image holds no
+/// table; a file that is there and gives no table (malformed, or not UTF-8) is recorded with its size and hash and the image holds no table
+/// either. Any other failure to read it is an error.
 pub fn build_image(data_dir: &Path) -> Result<Vec<u8>, String> {
     let lex = crate::engine::load_lexicon_core_text(data_dir, true).map_err(|e| e.to_string())?;
     let mut meta = Meta { neutral_delta_bits: crate::tone3::neutral_delta().to_bits(), ..Meta::default() };
+    let mut parts = lex.core.to_parts();
     for (i, file) in SOURCES.iter().enumerate() {
-        let text = std::fs::read(data_dir.join(file)).map_err(|e| format!("cannot read {} ({:?})", data_dir.join(file).display(), e.kind()))?;
+        let text = match std::fs::read(data_dir.join(file)) {
+            Ok(t) => t,
+            Err(e) if i >= REQUIRED_SOURCES && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("cannot read {file} ({:?})", e.kind())),
+        };
         meta.sources[i] = (text.len() as u64, crate::eval::sha256(&text));
+        if i == SRC_DIGITS {
+            meta.src_present |= 1 << (i - REQUIRED_SOURCES);
+            if let Some(t) = std::str::from_utf8(&text).ok().and_then(crate::digits::DigitTable::parse) {
+                parts.digits = t.sections().map(<[u8]>::to_vec);
+            }
+        }
     }
-    let image = encode(lex.core.to_parts(), &meta);
+    let image = encode(parts, &meta);
     parse(CoreBytes::Owned(image.clone().into_boxed_slice())).map_err(|e| format!("the built image fails its own checks: {e}"))?;
     Ok(image)
 }

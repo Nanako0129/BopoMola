@@ -61,7 +61,8 @@ fn write_dir(name: &str, base: &str) -> PathBuf {
     // version (and neither does the pinned image below).
     let lex = crate::engine::load_lexicon_core_text(&d, true).unwrap();
     let mut meta = crate::lexbin::Meta { tool: "shanjie lexbin test".into(), neutral_delta_bits: crate::tone3::neutral_delta().to_bits(), ..Default::default() };
-    for (i, file) in crate::lexbin::SOURCES.iter().enumerate() {
+    // The five sources the lexicon needs; no `digits.tsv` here, so the optional source stays marked absent.
+    for (i, file) in crate::lexbin::SOURCES.iter().enumerate().take(crate::lexbin::REQUIRED_SOURCES) {
         let text = std::fs::read(d.join(file)).unwrap();
         meta.sources[i] = (text.len() as u64, crate::eval::sha256(&text));
     }
@@ -602,7 +603,8 @@ fn random_mutations_are_refused_or_safe_within_the_time_limit() {
 /// The derivation is pinned: the image of the fixed input (the small lexicon, the model made here, a fixed tool string) is these bytes. A
 /// change to how the tables are derived or laid out moves this hash; then `DERIVE_VERSION` goes up by one with it (and files of the old
 /// version are refused). Built twice, the same bytes. (Version 2 of the format, with the capped entries and the overlay bits in the file,
-/// made the derivation version 2 and moved the hash from c296b646….)
+/// made the derivation version 2 and moved the hash from c296b646…. Version 2 of the lexicon file's format moved it again, from e457c744…,
+/// with no change to the derivation: the image holds the hash of the lexicon file it is bound to, and that file's header changed.)
 #[test]
 fn the_fixed_input_builds_the_pinned_image() {
     let t = toy("pinned");
@@ -611,7 +613,7 @@ fn the_fixed_input_builds_the_pinned_image() {
     assert_eq!(image, t.image);
     // The scores are log10 of counts: pinned where the other float goldens are made (macOS); elsewhere the last bit is the platform's.
     if cfg!(target_os = "macos") {
-        assert_eq!((DERIVE_VERSION, crate::eval::sha256_hex(&image).as_str()), (2, "e457c7448ac7ae3133b51ceeaef61dcbde93ef192a9e362e066867f7df37268a"), "the derivation changed: add one to DERIVE_VERSION and pin the new hash");
+        assert_eq!((DERIVE_VERSION, crate::eval::sha256_hex(&image).as_str()), (2, "4e19c3ae902bb28e6d9f87bf404df7592928fc78b1ff56c4ca6551bf97ee939e"), "the derivation changed: add one to DERIVE_VERSION and pin the new hash");
     }
     // Without the lexicon file there is nothing to bind to.
     std::fs::remove_file(t.dir.join(crate::engine::LEXICON_BIN_FILE)).unwrap();

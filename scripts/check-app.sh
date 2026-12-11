@@ -75,7 +75,7 @@ for lp in "zh-Hant|$NAME_ZH" "en|$NAME_EN"; do
     [ "$(pb "$k" "$S")" = "$name" ] || fail "$l InfoPlist.strings: $k"
   done
 done
-for f in mcbpmf-data.txt overlay-add.tsv sandhi-add.tsv names-add.tsv lexicon-core.sjlx predidx-core.sjpi demote.tsv variant-order.tsv std-exempt.tsv rerank-protect.tsv word-boost.tsv digits.tsv mixed-words.tsv english.tsv chewing-symbols.dat models.tsv shanjie.tiff \
+for f in mcbpmf-data.txt overlay-add.tsv sandhi-add.tsv names-add.tsv lexicon-core.sjlx predidx-core.sjpi bigram.sjli demote.tsv variant-order.tsv std-exempt.tsv rerank-protect.tsv word-boost.tsv digits.tsv mixed-words.tsv english.tsv chewing-symbols.dat models.tsv shanjie.tiff \
          packs/acg-add.tsv packs/acg-sources.tsv packs/acg.json packs/it-add.tsv packs/it-sources.tsv packs/it.json packs/beauty-add.tsv packs/beauty-sources.tsv packs/beauty.json packs/meme-add.tsv packs/meme-sources.tsv packs/meme.json packs/medical-add.tsv packs/medical-boost.tsv packs/medical-protect.tsv packs/medical-sources.tsv packs/medical.json packs/legal-add.tsv packs/legal-boost.tsv packs/legal-protect.tsv packs/legal-sources.tsv packs/legal.json packs/quotes-add.tsv packs/quotes.json LICENSES/LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/CC-BY-SA-4.0-attribution.txt \
          LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/ESDB-Copyright.txt LICENSES/Linguist-MIT.txt LICENSES/Homebrew-BSD-2-Clause.txt LICENSES/GoogleBooksNgram-CC-BY-3.0.txt LICENSES/Sparkle-MIT.txt LICENSES/colloquial-attribution.tsv LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt LICENSES/libchewing-data-CC-BY-4.0.txt; do
   [ -s "$R/$f" ] || fail "Resources/$f is missing or empty"
@@ -84,7 +84,8 @@ done
 "$(dirname "$0")/check-models.sh" bundle "$R" "$ROOT" || exit 1
 cmp -s "$R/models.tsv" "$(dirname "$0")/../data/models.tsv" || fail "Resources/models.tsv differs from data/models.tsv"
 # lexicon-core.sjlx is optional for the core too (without it the engine builds the lexicon from the texts, and nothing says so; docs/spec/lexicon-binary.md
-# §7): rebuilt here from the repository's texts by the same evaluation CLI in a fresh folder, it must equal the bundle's byte for byte.
+# §7): rebuilt here from the repository's texts by the same evaluation CLI in a fresh folder, it must equal the bundle's byte for byte. data/lexicon holds
+# digits.tsv, so the rebuilt file carries the digit table: a bundle whose file was built before its digits.tsv was in place (no table in it) differs here.
 cargo build --release --locked -p cli --bin shanjie-eval --manifest-path "$ROOT/Cargo.toml" >/dev/null 2>&1 || fail "cannot build shanjie-eval (cargo build --release --locked -p cli --bin shanjie-eval)"
 LEXBIN_TMP="$(mktemp -d)"
 trap 'rm -rf "$LEXBIN_TMP"' EXIT
@@ -102,6 +103,10 @@ done
 cp "$LEXBIN_TMP/lexicon-core.sjlx" "$PREDIDX_SRC/"
 "$ROOT/target/release/shanjie-eval" predidx build --lexicon "$PREDIDX_SRC" --lm "$ROOT/data/lm/bigram.sjlm" --out "$LEXBIN_TMP/predidx-core.sjpi" 2>/dev/null || fail "shanjie-eval predidx build failed on data/lexicon and data/lm/bigram.sjlm"
 cmp -s "$R/predidx-core.sjpi" "$LEXBIN_TMP/predidx-core.sjpi" || fail "Resources/predidx-core.sjpi differs from the one rebuilt from data/lexicon and data/lm/bigram.sjlm"
+# bigram.sjli likewise (docs/spec/models.md §2.4: without it the engine builds the model's word offsets and back-off weights on the heap, and nothing says so):
+# rebuilt from data/lm/bigram.sjlm (checked against its recorded hash above), it must equal the bundle's byte for byte.
+"$ROOT/target/release/shanjie-eval" lmidx build --lm "$ROOT/data/lm/bigram.sjlm" --out "$LEXBIN_TMP/bigram.sjli" 2>/dev/null || fail "shanjie-eval lmidx build failed on data/lm/bigram.sjlm"
+cmp -s "$R/bigram.sjli" "$LEXBIN_TMP/bigram.sjli" || fail "Resources/bigram.sjli differs from the one rebuilt from data/lm/bigram.sjlm"
 # digits.tsv is optional for the core (a missing table turns the feature off without a word), so the bundle must carry exactly the repo's.
 cmp -s "$R/digits.tsv" "$(dirname "$0")/../data/lexicon/digits.tsv" || fail "Resources/digits.tsv differs from data/lexicon/digits.tsv"
 # So is mixed-words.tsv (a missing or bad table leaves the mixed words out of the candidate list without a word).
@@ -110,6 +115,7 @@ cmp -s "$R/mixed-words.tsv" "$(dirname "$0")/../data/lexicon/mixed-words.tsv" ||
 cmp -s "$R/word-boost.tsv" "$(dirname "$0")/../data/lexicon/word-boost.tsv" || fail "Resources/word-boost.tsv differs from data/lexicon/word-boost.tsv"
 grep -q '^word-boost.tsv:' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list word-boost.tsv"
 grep -q 'predidx-core.sjpi' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list predidx-core.sjpi"
+grep -q '^bigram.sjli:' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list bigram.sjli"
 # So is english.tsv (without it the closing-key comparison of docs/spec/english-mixed.md §16 never happens, and nothing says so).
 cmp -s "$R/english.tsv" "$(dirname "$0")/../data/lexicon/english.tsv" || fail "Resources/english.tsv differs from data/lexicon/english.tsv"
 # So is chewing-symbols.dat (key scheme 2's symbol menu, docs/spec/keys-and-composition.md §4.1.2: without it the menu is empty and nothing says so), with its licence text and attribution.
