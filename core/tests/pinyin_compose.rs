@@ -1,5 +1,8 @@
 //! The engine's pinyin mode (docs/spec/pinyin.md) key by key, against the real lexicon and models in `data/lm/`.
-use core::engine::{Engine, Key, KeyKind, Layout, Output, ResetMode, Shared, MOD_COMMAND, MOD_CONTROL, MOD_SHIFT, PACK_ACG, PACK_BEAUTY, PACK_IT, PACK_MEME, PAGE_SIZE};
+use core::engine::{
+    Engine, Key, KeyKind, Layout, Output, ResetMode, Shared, HALF_PUNCT_ALL_MASK, HALF_PUNCT_DEFAULT_MASK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION,
+    MOD_SHIFT, PACK_ACG, PACK_BEAUTY, PACK_IT, PACK_MEME, PAGE_SIZE,
+};
 use core::lm::Profile;
 use core::tinylm::RerankLevel;
 use std::path::{Path, PathBuf};
@@ -805,4 +808,92 @@ fn ctrl_punct_does_in_pinyin_mode_what_key_scheme_1_does() {
             assert!(!off.key(Key::ch(sym, m)).unwrap().handled, "{sym} mod {m} after {typed:?}: off, the key passes on");
         }
     }
+}
+
+#[test]
+fn punct_layout_3_keys_separator_half_punct_and_schemes_in_pinyin() {
+    const SHIFT_KEYS: [(char, &str); 21] = [
+        ('`', "～"), ('1', "！"), ('2', "＠"), ('3', "＃"), ('4', "＄"), ('5', "％"), ('6', "\u{2026}\u{2026}"),
+        ('7', "＆"), ('8', "＊"), ('9', "（"), ('0', "）"), ('-', "\u{2014}\u{2014}"), ('=', "＋"), ('[', "『"),
+        (']', "』"), ('\\', "｜"), (';', "："), ('\'', "\u{FF02}"), (',', "《"), ('.', "》"), ('/', "？"),
+    ];
+    const PLAIN_KEYS: [(char, &str); 9] = [
+        (',', "，"), ('.', "。"), (';', "；"), ('/', "／"),
+        ('`', "·"), ('[', "「"), (']', "」"), ('\\', "、"), ('\'', "、"),
+    ];
+
+    for scheme in [0u32, 2] {
+        for (c, want) in SHIFT_KEYS {
+            let mut e = engine();
+            e.set_key_scheme(scheme).unwrap();
+            e.set_punct_layout(3).unwrap();
+            let o = e.key(Key::ch(c, MOD_SHIFT)).unwrap();
+            assert!(o.handled && o.commit == want && o.preedit.is_empty(), "scheme {scheme} empty Shift+{c}");
+
+            let best = typ(&mut e, "nihao").candidates[0].clone();
+            let o = e.key(Key::ch(c, MOD_SHIFT)).unwrap();
+            assert!(o.handled && o.commit == format!("{best}{want}") && o.preedit.is_empty(), "scheme {scheme} comp Shift+{c}");
+        }
+        for (c, want) in PLAIN_KEYS {
+            let mut e = engine();
+            e.set_key_scheme(scheme).unwrap();
+            e.set_punct_layout(3).unwrap();
+            let o = ch(&mut e, c);
+            assert!(o.handled && o.commit == want && o.preedit.is_empty(), "scheme {scheme} empty {c}");
+
+            if c != '\'' {
+                let best = typ(&mut e, "nihao").candidates[0].clone();
+                let o = ch(&mut e, c);
+                assert!(o.handled && o.commit == format!("{best}{want}") && o.preedit.is_empty(), "scheme {scheme} comp {c}");
+            }
+        }
+        // Plain '-' / '=' pass through on empty and page candidates while composing; Ctrl+\ gives 、.
+        let mut e = engine();
+        e.set_key_scheme(scheme).unwrap();
+        e.set_punct_layout(3).unwrap();
+        assert!(!ch(&mut e, '-').handled);
+        assert!(!ch(&mut e, '=').handled);
+        assert_eq!(e.key(Key::ch('\\', MOD_CONTROL)).unwrap().commit, "、");
+        let o = typ(&mut e, "shi");
+        assert!(o.total as usize > PAGE_SIZE, "scheme {scheme} total={}", o.total);
+        let paged = ch(&mut e, '=');
+        assert!(paged.handled && paged.commit.is_empty() && paged.first as usize == PAGE_SIZE && paged.selected == Some(0), "scheme {scheme} '='");
+        let back = ch(&mut e, '-');
+        assert!(back.handled && back.commit.is_empty() && back.first == 0 && back.selected == Some(0), "scheme {scheme} '-'");
+        let _ = special(&mut e, KeyKind::Esc);
+    }
+
+    // `'` remains syllable separator while composing in Pinyin even with punct_layout = 3 and half_punct bit 26.
+    for mask in [0u32, HALF_PUNCT_ALL_MASK] {
+        let mut e = engine();
+        e.set_punct_layout(3).unwrap();
+        e.set_half_punct(mask).unwrap();
+        let o = typ(&mut e, "xi'an");
+        assert!(o.handled && o.commit.is_empty() && o.preedit == "xi'an", "mask {mask:#x}");
+        let sp = special(&mut e, KeyKind::Space);
+        assert_eq!(sp.commit, "西安", "mask {mask:#x}");
+        let empty_apos = ch(&mut e, '\'');
+        assert_eq!(empty_apos.commit, if mask == 0 { "、" } else { "'" });
+    }
+
+    // key_scheme == 1 keeps MS behavior even when punct_layout == 3 is stored.
+    let mut ms = engine();
+    ms.set_key_scheme(1).unwrap();
+    ms.set_punct_layout(3).unwrap();
+    assert!(!ms.key(Key::ch(',', MOD_SHIFT)).unwrap().handled);
+    assert!(!ms.key(Key::ch('6', MOD_SHIFT)).unwrap().handled);
+    let best = typ(&mut ms, "nihao").candidates[0].clone();
+    assert_eq!(ms.key(Key::ch('6', MOD_SHIFT)).unwrap().commit, format!("{best}^"));
+
+    // half_punct_mask overrides layout 3 with single ASCII chars (and bit 22 `=` stays inactive; Rule 1o stays full-width).
+    let mut hp = engine();
+    hp.set_punct_layout(3).unwrap();
+    hp.set_half_punct(HALF_PUNCT_DEFAULT_MASK).unwrap();
+    assert_eq!(hp.key(Key::ch('6', MOD_SHIFT)).unwrap().commit, "^");
+    assert_eq!(hp.key(Key::ch('-', MOD_SHIFT)).unwrap().commit, "_");
+    assert_eq!(hp.key(Key::ch(',', MOD_SHIFT)).unwrap().commit, "《");
+    assert_eq!(hp.key(Key::ch('.', MOD_SHIFT)).unwrap().commit, "》");
+    assert_eq!(hp.key(Key::ch('\'', MOD_SHIFT)).unwrap().commit, "\u{FF02}");
+    assert_eq!(hp.key(Key::ch('6', MOD_OPTION | MOD_SHIFT)).unwrap().commit, "＾");
+    assert!(!ch(&mut hp, '=').handled);
 }
