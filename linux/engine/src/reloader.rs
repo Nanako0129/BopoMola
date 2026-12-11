@@ -64,6 +64,8 @@ impl Reloader {
             kept.pack_it = self.current.pack_it;
             kept.pack_meme = self.current.pack_meme;
             kept.pack_beauty = self.current.pack_beauty;
+            kept.pack_medical = self.current.pack_medical;
+            kept.pack_legal = self.current.pack_legal;
             kept.layout = self.current.layout;
             // The punctuation table goes with the engine that was built, so the key habits stay with it too.
             if engine::chewing_lists(&self.current) != engine::chewing_lists(&kept) {

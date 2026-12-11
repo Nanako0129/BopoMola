@@ -255,6 +255,8 @@ $expectedFiles = @(
     'data\packs\it-add.tsv', 'data\packs\it-sources.tsv', 'data\packs\it.json',
     'data\packs\meme-add.tsv', 'data\packs\meme-sources.tsv', 'data\packs\meme.json',
     'data\packs\beauty-add.tsv', 'data\packs\beauty-sources.tsv', 'data\packs\beauty.json',
+    'data\packs\medical-add.tsv', 'data\packs\medical-boost.tsv', 'data\packs\medical-protect.tsv', 'data\packs\medical-sources.tsv', 'data\packs\medical.json',
+    'data\packs\legal-add.tsv', 'data\packs\legal-boost.tsv', 'data\packs\legal-protect.tsv', 'data\packs\legal-sources.tsv', 'data\packs\legal.json',
     'data\lm\bigram.sjlm', 'data\lm\bigram.sjli', 'data\lm\classes.sjc', 'data\lm\kn.sjkn', 'data\lm\trigram.sjt3', 'data\lm\trigram-chat.sjt3', 'data\lm\tinylm.sjtl', 'data\lm\colloquial.sjlm',
     'LICENSES\McBopomofo-MIT.txt', 'LICENSES\data.md', 'LICENSES\name-suggestion-index-BSD-3-Clause.txt', 'LICENSES\colloquial-attribution.tsv',
     'LICENSES\ESDB-Copyright.txt', 'LICENSES\Linguist-MIT.txt', 'LICENSES\Homebrew-BSD-2-Clause.txt', 'LICENSES\GoogleBooksNgram-CC-BY-3.0.txt',
@@ -460,6 +462,30 @@ if ($files.ContainsKey('LICENSES\CC-BY-SA-4.0-attribution.txt')) {
             }
         }
     }
+    $medicalMatch = [regex]::Match($text, '(?m)^packs/medical-add\.tsv, packs/medical-boost\.tsv, packs/medical-sources\.tsv and packs/medical\.json:.*\n(?:  .*\n?)*')
+    if (-not $medicalMatch.Success) {
+        Fail 'Attribution' 'missing packs/medical-add.tsv attribution paragraph'
+    } else {
+        $para = $medicalMatch.Value
+        foreach ($req in '國家教育研究院', '衛生福利部食品藥物管理署', 'Wikipedia') {
+            if ($para -notmatch [regex]::Escape($req)) {
+                Fail 'Attribution' "packs/medical-add.tsv paragraph missing attribution for '$req'"
+            }
+        }
+    }
+    $legalMatch = [regex]::Match($text, '(?m)^packs/legal-add\.tsv, packs/legal-boost\.tsv, packs/legal-sources\.tsv and packs/legal\.json:.*\n(?:  .*\n?)*')
+    if (-not $legalMatch.Success) {
+        Fail 'Attribution' 'missing packs/legal-add.tsv attribution paragraph'
+    } else {
+        $para = $legalMatch.Value
+        foreach ($req in '法務部', 'Wikipedia') {
+            if ($para -notmatch [regex]::Escape($req)) {
+                Fail 'Attribution' "packs/legal-add.tsv paragraph missing attribution for '$req'"
+            }
+        }
+    }
+    if ($text -match 'chewing-symbols\.dat') { Fail 'Attribution' 'attribution text must not name chewing-symbols.dat (not shipped on Windows)' }
+    if ($text -match 'Sparkle') { Fail 'Attribution' 'attribution text must not name Sparkle (not shipped on Windows)' }
 }
 
 # ---- the binaries ----

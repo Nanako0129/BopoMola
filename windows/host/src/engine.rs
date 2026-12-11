@@ -24,8 +24,8 @@ use crate::timing;
 use shanjie_core::ffi::{self as core_ffi, ShanjieEngine, ShanjieKey, ShanjieOutput, ShanjiePredJob, ShanjieRerankJob, ShanjieShared};
 use shanjie_win_proto::settings::{self, Settings};
 use shanjie_win_proto::{ClientConfig, Key, Out, PollResult, Polled, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
-/// Full 5-pack mask enabled in W6 (`SHANJIE_PACK_ACG | SHANJIE_PACK_QUOTES | SHANJIE_PACK_IT | SHANJIE_PACK_MEME | SHANJIE_PACK_BEAUTY`).
-pub const PACK_ALL: u32 = 0x1F;
+/// Full 7-pack mask (`SHANJIE_PACK_ACG | SHANJIE_PACK_QUOTES | SHANJIE_PACK_IT | SHANJIE_PACK_MEME | SHANJIE_PACK_BEAUTY | SHANJIE_PACK_MEDICAL | SHANJIE_PACK_LEGAL`).
+pub const PACK_ALL: u32 = 0x7F;
 const _: () = assert!(
     PACK_ALL
         == settings::PACK_ACG
@@ -33,9 +33,11 @@ const _: () = assert!(
             | settings::PACK_IT
             | settings::PACK_MEME
             | settings::PACK_BEAUTY
+            | settings::PACK_MEDICAL
+            | settings::PACK_LEGAL
 );
 
-/// Effective 5-pack mask from `Settings` (`0..=0x1F`, default `29` = ACG + IT + Meme + Beauty).
+/// Effective 7-pack mask from `Settings` (`0..=0x7F`, default `29` = ACG + IT + Meme + Beauty).
 pub fn active_packs_mask(settings: &Settings) -> u32 {
     settings.packs_mask() & PACK_ALL
 }
@@ -66,10 +68,10 @@ unsafe impl Send for EngineBox {}
 
 impl EngineBox {
     /// Wraps a raw handle returned by `load` / `warmed` / `rebuild_from_shared` together with its `layout` (0..=3)
-    /// and loaded 5-pack mask (`0..=0x1F`).
+    /// and loaded 7-pack mask (`0..=0x7F`).
     ///
     /// # Safety
-    /// `p` must be a live, uniquely owned `ShanjieEngine` handle created with `layout.min(3)` and `loaded_packs_mask & 0x1F`.
+    /// `p` must be a live, uniquely owned `ShanjieEngine` handle created with `layout.min(3)` and `loaded_packs_mask & 0x7F`.
     pub unsafe fn from_raw_layout_packs(p: *mut ShanjieEngine, layout: u8, loaded_packs_mask: u8) -> Self {
         Self { ptr: p, layout: layout.min(3), loaded_packs_mask: loaded_packs_mask & shanjie_win_proto::LOADED_PACKS_MAX_MASK }
     }
@@ -164,7 +166,7 @@ pub struct Shared {
     eng: Option<EngineBox>,
     /// Keyboard layout (`0`, `1`, `2`, or `3`) of the currently installed live `eng` (never reflects a parked `pending_eng`).
     live_layout: u8,
-    /// 5-bit pack mask actually loaded in the currently installed live `eng` (never reflects a parked `pending_eng`).
+    /// 7-bit pack mask actually loaded in the currently installed live `eng` (never reflects a parked `pending_eng`).
     live_packs_mask: u8,
     /// Validated newer release version from `HKCU\<IDS.settings_key>\Update`, or `(0, 0, 0)` when none (WIN-W12 S5).
     update_avail: (u16, u16, u16),
@@ -645,7 +647,7 @@ pub fn install(e: *mut ShanjieEngine, scheme: u32, rerank: bool) {
     install_with_settings(e, &s);
 }
 
-/// Whether `a` and `b` differ in a rebuild-requiring setting (`Packs & 0x1F`, `Layout`, or `chewing_lists`: the Windows
+/// Whether `a` and `b` differ in a rebuild-requiring setting (`Packs & 0x7F`, `Layout`, or `chewing_lists`: the Windows
 /// punctuation table is installed only when the engine is built (`configure_engine_raw`), so a switch into or out of libchewing's
 /// lists takes a rebuild to match a fresh start; the registry clamps `KeyScheme` and `PunctLayout` to 1, so on Windows it never changes).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -979,7 +981,7 @@ pub fn apply_settings_in_place(new: &Settings) -> u64 {
 }
 
 /// Builds a replacement engine from `shared` OUTSIDE the `SHARED` lock (WIN-W1 §1.3, W1-04; WIN-W2 §1.1; WIN-W3; WIN-W6; WIN-W7 §1.1).
-/// Uses `settings.layout.min(3)` and full 5-pack mask (`active_packs_mask(settings) & 0x1F`), then applies all active settings
+/// Uses `settings.layout.min(3)` and full 7-pack mask (`active_packs_mask(settings) & 0x7F`), then applies all active settings
 /// and enables async prediction (`set_pred_async(1)`). Returns `None` on any failure without affecting the live engine.
 pub fn rebuild_from_shared(shared: &SharedHandle, dir: &Path, settings: &Settings) -> Option<EngineBox> {
     let packs_dir = CString::new(dir.join("data").join("packs").to_str()?).ok()?;
@@ -1207,7 +1209,7 @@ unsafe fn snap(f: impl FnOnce(*mut *mut ShanjieOutput) -> i32) -> bool {
 
 /// Loads the engine of `dir/data` using all active settings (`Layout`, `KeyScheme`, `DemoteSensitive`,
 /// `Rerank`, `RerankLevel`, `Prediction`, `CandidateVertical`, `FuzzyFlags`, `Tone3Sandhi`, `Abbreviation`,
-/// `PunctLayout`, `HalfPunct`/`HalfPunctMask`, `Packs & 0x1F`, `English`, `EnglishReversalGuard`,
+/// `PunctLayout`, `HalfPunct`/`HalfPunctMask`, `Packs & 0x7F`, `English`, `EnglishReversalGuard`,
 /// `EnglishKeyOrder`, `EnglishOverwrite` [default 0]) with async prediction (`set_pred_async(1)`),
 /// vertical 3-column expand (`set_vertical_expand(1)`), `ascii = 0`, and `Learning = 0`.
 pub fn load_with_settings(dir: &Path, settings: &Settings) -> Option<*mut ShanjieEngine> {

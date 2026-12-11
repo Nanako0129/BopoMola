@@ -97,6 +97,16 @@
       <Component Id="CPackBeautyAdd" Directory="PacksDir" Guid="*"><File Id="FPackBeautyAdd" Source="$(var.Repo)\data\packs\beauty-add.tsv" KeyPath="yes" /></Component>
       <Component Id="CPackBeautySources" Directory="PacksDir" Guid="*"><File Id="FPackBeautySources" Source="$(var.Repo)\data\packs\beauty-sources.tsv" KeyPath="yes" /></Component>
       <Component Id="CPackBeautyJson" Directory="PacksDir" Guid="*"><File Id="FPackBeautyJson" Source="$(var.Repo)\data\packs\beauty.json" KeyPath="yes" /></Component>
+      <Component Id="CPackMedicalAdd" Directory="PacksDir" Guid="*"><File Id="FPackMedicalAdd" Source="$(var.Repo)\data\packs\medical-add.tsv" KeyPath="yes" /></Component>
+      <Component Id="CPackMedicalBoost" Directory="PacksDir" Guid="*"><File Id="FPackMedicalBoost" Source="$(var.Repo)\data\packs\medical-boost.tsv" KeyPath="yes" /></Component>
+      <Component Id="CPackMedicalProtect" Directory="PacksDir" Guid="*"><File Id="FPackMedicalProtect" Source="$(var.Repo)\data\packs\medical-protect.tsv" KeyPath="yes" /></Component>
+      <Component Id="CPackMedicalSources" Directory="PacksDir" Guid="*"><File Id="FPackMedicalSources" Source="$(var.Repo)\data\packs\medical-sources.tsv" KeyPath="yes" /></Component>
+      <Component Id="CPackMedicalJson" Directory="PacksDir" Guid="*"><File Id="FPackMedicalJson" Source="$(var.Repo)\data\packs\medical.json" KeyPath="yes" /></Component>
+      <Component Id="CPackLegalAdd" Directory="PacksDir" Guid="*"><File Id="FPackLegalAdd" Source="$(var.Repo)\data\packs\legal-add.tsv" KeyPath="yes" /></Component>
+      <Component Id="CPackLegalBoost" Directory="PacksDir" Guid="*"><File Id="FPackLegalBoost" Source="$(var.Repo)\data\packs\legal-boost.tsv" KeyPath="yes" /></Component>
+      <Component Id="CPackLegalProtect" Directory="PacksDir" Guid="*"><File Id="FPackLegalProtect" Source="$(var.Repo)\data\packs\legal-protect.tsv" KeyPath="yes" /></Component>
+      <Component Id="CPackLegalSources" Directory="PacksDir" Guid="*"><File Id="FPackLegalSources" Source="$(var.Repo)\data\packs\legal-sources.tsv" KeyPath="yes" /></Component>
+      <Component Id="CPackLegalJson" Directory="PacksDir" Guid="*"><File Id="FPackLegalJson" Source="$(var.Repo)\data\packs\legal.json" KeyPath="yes" /></Component>
 
       <Component Id="CLmBigram" Directory="LmDir" Guid="*"><File Id="FLmBigram" Source="$(var.Repo)\data\lm\bigram.sjlm" KeyPath="yes" /></Component>
       <!-- docs/spec/models.md §2.4: the word offsets and back-off weights of bigram.sjlm, beside it (scripts/windows/build-msi.ps1 builds the file into the binaries folder). -->

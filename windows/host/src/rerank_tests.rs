@@ -628,6 +628,8 @@ fn hot_reload_key_scheme_rerank_packs_and_rebuild_failure() {
     no_packs.pack_it = false;
     no_packs.pack_meme = false;
     no_packs.pack_beauty = false;
+    no_packs.pack_medical = false;
+    no_packs.pack_legal = false;
     check(engine::active_packs_mask(&no_packs) == 0, "packs mask is 0");
     let rebuilt_0 = engine::rebuild_from_shared(&shared, root, &no_packs).need("rebuild with packs=0");
     let gen_before_swap = probe::eng_gen();
@@ -653,8 +655,8 @@ fn hot_reload_key_scheme_rerank_packs_and_rebuild_failure() {
     s.end(&[a]);
 }
 
-/// WIN-W6 §3.1: full 5-pack mask (`0x1F`, default `29` = ACG | IT | Meme | Beauty, Quotes off) across cold start and
-/// `ShanjieShared` hot-switch (off vs on for `meme`, `beauty`, `quotes`, including mid-composition without breaking composition).
+/// WIN-W6 §3.1 + WIN-PACKS-MED-LEGAL: full 7-pack mask (`0x7F`, default `29` = ACG | IT | Meme | Beauty, Quotes/Medical/Legal off) across cold start and
+/// `ShanjieShared` hot-switch (off vs on for `meme`, `beauty`, `quotes`, `medical`, `legal`, including mid-composition without breaking composition).
 #[test]
 fn all_five_packs_default_mask_29_and_hot_switch_via_shared() {
     // Representative unique words from data/packs/{acg,it,meme,beauty,quotes}-add.tsv:
@@ -731,50 +733,56 @@ fn all_five_packs_default_mask_29_and_hot_switch_via_shared() {
     let (p, c) = type_and_commit(BEAUTY_KEYS);
     check(p != w("眉彩膏") && c != w("眉彩膏"), "beauty off no longer decodes beauty word");
 
-    // 5. Mid-composition hot-switch to all 5 packs ON (mask 0x1F = 31):
+    // 5. Mid-composition hot-switch to all 7 packs ON (mask 0x7F = 127):
     //    must NOT break the active composition, and takes effect immediately once idle.
     let mid = type_keys(a, QUOTES_PREFIX_KEYS);
     check(!mid.preedit.is_empty(), "active composition before hot-switch");
     let mut all_on = cfg.clone();
     all_on.pack_quotes = true;
-    check(engine::active_packs_mask(&all_on) == engine::PACK_ALL && engine::PACK_ALL == 0x1F, "all 5 packs mask is 0x1F (31)");
-    let eng_31 = engine::rebuild_from_shared(&shared, root, &all_on).need("rebuild mask 31");
+    all_on.pack_medical = true;
+    all_on.pack_legal = true;
+    check(engine::active_packs_mask(&all_on) == engine::PACK_ALL && engine::PACK_ALL == 0x7F, "all 7 packs mask is 0x7F (127)");
+    let eng_127 = engine::rebuild_from_shared(&shared, root, &all_on).need("rebuild mask 127");
     let gen_before = probe::eng_gen();
-    engine::install_rebuilt(eng_31, &all_on);
-    check(probe::has_pending_eng() && probe::eng_gen() == gen_before, "mask 31 engine parked during composition");
+    engine::install_rebuilt(eng_127, &all_on);
+    check(probe::has_pending_eng() && probe::eng_gen() == gen_before, "mask 127 engine parked during composition");
+    check(engine::client_config().loaded_packs_mask == 5, "live_packs_mask stays 5 while mask 127 is parked");
 
     let tail = type_keys(a, QUOTES_TAIL_KEYS);
     check(!tail.took_over && tail.preedit.len() == 3 && tail.preedit != w("馬冬梅"), "active composition stays unbroken on old engine");
     let committed = key(a, kind(ENTER));
     check(!committed.commit.is_empty() && committed.commit != w("馬冬梅") && committed.preedit.is_empty(), "Enter commits old composition cleanly");
-    check(!probe::has_pending_eng() && probe::eng_gen() == gen_before + 1, "mask 31 promoted immediately at idle boundary");
+    check(!probe::has_pending_eng() && probe::eng_gen() == gen_before + 1, "mask 127 promoted immediately at idle boundary");
+    check(engine::client_config().loaded_packs_mask == 0x7F, "live_packs_mask updates to 0x7F (127) on promotion");
 
-    // Immediately verify all 5 packs decode on mask 31!
+    // Immediately verify decoded packs and live_packs_mask == 127!
     let (p, c) = type_and_commit(QUOTES_KEYS);
     check(p == w("馬冬梅") && c == w("馬冬梅"), "quotes on decodes quotes word immediately after idle boundary");
     let (p, c) = type_and_commit(MEME_KEYS);
-    check(p == w("可以色色") && c == w("可以色色"), "mask 31 decodes meme word");
+    check(p == w("可以色色") && c == w("可以色色"), "mask 127 decodes meme word");
     let (p, c) = type_and_commit(BEAUTY_KEYS);
-    check(p == w("眉彩膏") && c == w("眉彩膏"), "mask 31 decodes beauty word");
+    check(p == w("眉彩膏") && c == w("眉彩膏"), "mask 127 decodes beauty word");
     let (p, c) = type_and_commit(ACG_KEYS);
-    check(p == w("螺旋手裡劍") && c == w("螺旋手裡劍"), "mask 31 decodes ACG word");
+    check(p == w("螺旋手裡劍") && c == w("螺旋手裡劍"), "mask 127 decodes ACG word");
     let (p, c) = type_and_commit(IT_KEYS);
-    check(p == w("螢幕保護器") && c == w("螢幕保護器"), "mask 31 decodes IT word");
+    check(p == w("螢幕保護器") && c == w("螢幕保護器"), "mask 127 decodes IT word");
 
-    // 6. Mid-composition hot-switch quotes back OFF (mask 29):
+    // 6. Mid-composition hot-switch quotes, medical, and legal back OFF (mask 29):
     //    in-flight quotes composition finishes as 馬冬梅, then mask 29 takes effect on next composition.
     let mid2 = type_keys(a, QUOTES_PREFIX_KEYS);
-    check(!mid2.preedit.is_empty(), "active composition before switching quotes off");
+    check(!mid2.preedit.is_empty(), "active composition before switching quotes/medical/legal off");
     let eng_29 = engine::rebuild_from_shared(&shared, root, &cfg).need("rebuild mask 29");
     let gen_before2 = probe::eng_gen();
     engine::install_rebuilt(eng_29, &cfg);
     check(probe::has_pending_eng() && probe::eng_gen() == gen_before2, "mask 29 engine parked during composition");
+    check(engine::client_config().loaded_packs_mask == 0x7F, "live_packs_mask stays 0x7F while mask 29 is parked");
 
     let tail2 = type_keys(a, QUOTES_TAIL_KEYS);
-    check(!tail2.took_over && tail2.preedit == w("馬冬梅"), "in-flight composition completes on mask 31 without disruption");
+    check(!tail2.took_over && tail2.preedit == w("馬冬梅"), "in-flight composition completes on mask 127 without disruption");
     let committed2 = key(a, kind(ENTER));
     check(committed2.commit == w("馬冬梅") && committed2.preedit.is_empty(), "Enter commits in-flight 馬冬梅");
     check(!probe::has_pending_eng() && probe::eng_gen() == gen_before2 + 1, "mask 29 promoted immediately after commit");
+    check(engine::client_config().loaded_packs_mask == 29, "live_packs_mask returns to default 29 on promotion");
 
     let (p, c) = type_and_commit(QUOTES_KEYS);
     check(p != w("馬冬梅") && c != w("馬冬梅"), "quotes off again immediately after idle boundary");
