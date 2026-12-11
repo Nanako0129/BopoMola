@@ -1267,7 +1267,7 @@ pub(crate) const WARM_KEYS: [Key; 14] = [
     chr('4'),
 ];
 
-pub(crate) const WARM_KEYS_FLYPY: [Key; 4] = [chr('n'), chr('i'), chr('h'), chr('c')];
+pub(crate) const WARM_KEYS_FLYPY: [Key; 4] = [chr('n'), chr('i'), chr('h'), chr('k')];
 pub(crate) const WARM_KEYS_PINYIN: [Key; 5] = [chr('n'), chr('i'), chr('h'), chr('a'), chr('o')];
 
 #[cfg(feature = "timing")]
@@ -2764,7 +2764,7 @@ mod tests {
         };
         let prep_comp = |e| {
             prep_empty(e);
-            for c in ['n', 'i', 'h', 'c'] {
+            for c in ['n', 'i', 'h', 'k'] {
                 let _ = send_key(e, chr(c));
             }
         };
@@ -2796,10 +2796,10 @@ mod tests {
             }
             prep_comp(e);
             let space_commit = send_key(e, kind(SPACE));
-            check(space_commit.handled && space_commit.commit == "你好" && space_commit.preedit.is_empty(), "Flypy nihc + Space commits 你好");
+            check(space_commit.handled && space_commit.commit == "你好" && space_commit.preedit.is_empty(), "Flypy nihk + Space commits 你好");
             prep_comp(e);
             let enter_commit = send_key(e, kind(ENTER));
-            check(enter_commit.handled && enter_commit.commit == "nihc" && enter_commit.preedit.is_empty(), "Flypy nihc + Enter commits raw nihc");
+            check(enter_commit.handled && enter_commit.commit == "nihk" && enter_commit.preedit.is_empty(), "Flypy nihk + Enter commits raw nihk");
 
             let states: [(&str, &dyn Fn(*mut ShanjieEngine), bool, bool); 4] = [
                 ("empty", &prep_empty, false, false),

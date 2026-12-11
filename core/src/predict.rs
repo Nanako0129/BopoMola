@@ -908,7 +908,7 @@ impl Index {
 
     /// Precomputes a bitmask of `LpzCore` leaf indices whose syllable body matches sorted `allowed_bodies`.
     /// Returns `None` when `LpzCore::fast` is off (e.g., small indices without fast prefix tables).
-    pub(crate) fn first_body_leaf_mask(&self, allowed_bodies: &[u16], syl_body: impl Fn(usize) -> Option<u16>) -> Option<FirstBodyLeafMask> {
+    pub(crate) fn first_body_leaf_mask(&self, allowed_bodies: &[u32], syl_body: impl Fn(usize) -> Option<u32>) -> Option<FirstBodyLeafMask> {
         let c = &self.core.lpz;
         if !c.fast {
             return None;
@@ -934,8 +934,8 @@ impl Index {
         wid: u32,
         min_len: usize,
         max_len: usize,
-        syl_body: impl Fn(usize) -> Option<u16>,
-        allowed_first_bodies: Option<&[u16]>,
+        syl_body: impl Fn(usize) -> Option<u32>,
+        allowed_first_bodies: Option<&[u32]>,
         leaf_mask: Option<&FirstBodyLeafMask>,
     ) -> Option<Hit> {
         let c = &self.core.lpz;

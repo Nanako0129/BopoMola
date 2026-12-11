@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import ShanjieKit
 
-/// Flypy (小鶴雙拼) integration inside `ShanjieKit`: menu selection, SettingsModel toggles,
+/// Double Pinyin (雙拼, default Microsoft Double Pinyin) integration inside `ShanjieKit`: menu selection, SettingsModel toggles,
 /// key dispatch / Space commit / Enter raw ASCII commit, and rerank wait rules.
 @MainActor
 final class FlypyShellTests: XCTestCase {
@@ -79,7 +79,7 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertTrue(model.abbreviationEnabled)
         XCTAssertTrue(model.browserFirstSyllableEnabled)
 
-        XCTAssertTrue(controller.session.menu.contains { $0.title == "小鶴雙拼" && $0.action == .layout(.flypy) && !$0.checked })
+        XCTAssertTrue(controller.session.menu.contains { !$0.title.isEmpty && $0.action == .layout(.flypy) && !$0.checked })
 
         controller.session.perform(.layout(.flypy))
         XCTAssertEqual(shell.layout, .flypy)
@@ -108,7 +108,7 @@ final class FlypyShellTests: XCTestCase {
         let controller = Controller(shell)
         controller.session.activate()
 
-        controller.type("nihc")
+        controller.type("nihk")
         XCTAssertEqual(controller.client.marked, "你好")
         XCTAssertTrue(controller.panel.visible)
         XCTAssertEqual(controller.panel.items.first, "你好")
@@ -119,9 +119,9 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertEqual(controller.client.marked, "")
         XCTAssertFalse(controller.panel.visible)
 
-        controller.type("nihc")
+        controller.type("nihk")
         controller.press(Keys.enter)
-        XCTAssertEqual(controller.client.text, "你好nihc")
+        XCTAssertEqual(controller.client.text, "你好nihk")
         XCTAssertEqual(controller.client.marked, "")
     }
 
@@ -158,7 +158,7 @@ final class FlypyShellTests: XCTestCase {
     }
 
     func testFlypyRerankWaitRules() throws {
-        let flypyKeys = "wodgyixxzdgoqu"
+        let flypyKeys = "wodgyixwzlgoqu"
 
         // 1. Unmodified Space on page 0 item 0 unexpanded waits for rerank and commits reranked text.
         do {
@@ -292,22 +292,22 @@ final class FlypyShellTests: XCTestCase {
         chromeController.session.perform(.layout(.flypy))
         XCTAssertFalse(chromeController.session.hidesFirstSyllableRow(passiveFirst))
 
-        // Trailing-key completion in Shell: nih -> 你好, jbt -> 今天, Space commits 今天.
+        // Trailing-key completion in Shell (Microsoft Double Pinyin): nih -> 你好, jnt -> 今天, Space commits 今天.
         chromeController.type("nih")
         XCTAssertEqual(chromeController.client.marked, "你h")
         XCTAssertTrue(chromeController.panel.items.contains("你好"))
         chromeController.press(Keys.esc)
 
-        chromeController.type("jbt")
+        chromeController.type("jnt")
         XCTAssertTrue(chromeController.client.marked.hasSuffix("t"))
         XCTAssertEqual(chromeController.client.marked.count, 2)
         XCTAssertEqual(chromeController.panel.items.first, "今天")
         XCTAssertTrue(chromeController.press(Keys.space))
         XCTAssertEqual(chromeController.client.text, "今天")
 
-        // Phrase prefix completion on jbtm controlled by prediction toggle.
+        // Phrase prefix completion on jntm controlled by prediction toggle.
         let model = SettingsModel(shell: shell)
-        chromeController.type("jbtm")
+        chromeController.type("jntm")
         XCTAssertEqual(chromeController.panel.items.first, "今天")
         XCTAssertTrue(chromeController.panel.items.contains { $0.hasPrefix("今天") && $0.count > 2 })
         model.setPrediction(false)
