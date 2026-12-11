@@ -627,8 +627,9 @@ impl Builder {
     }
 }
 
-/// (reading, word, score, tag) of an overlay row.
-fn overlay_row(line: &str) -> Option<(&str, &str, f64, &str)> {
+/// (reading, word, score, tag) of an overlay row. The pack text's cross-pack dedupe (`engine::read_packs_split`) parses with this too, so it and
+/// the layer agree on what one row is.
+pub(crate) fn overlay_row(line: &str) -> Option<(&str, &str, f64, &str)> {
     let mut it = line.split('\t');
     let (Some(r), Some(w), Some(s), Some(tag), None) = (it.next(), it.next(), it.next(), it.next(), it.next()) else {
         return None;
@@ -638,7 +639,7 @@ fn overlay_row(line: &str) -> Option<(&str, &str, f64, &str)> {
 }
 
 /// The tag of the rows `ManualSet` collects (tools/build_overlay.py puts overlay-manual.tsv in with it).
-const MANUAL_TAG: &str = "manual";
+pub(crate) const MANUAL_TAG: &str = "manual";
 
 impl Lexicon {
     pub fn parse(text: &str) -> Result<Lexicon, Error> {

@@ -11,7 +11,7 @@
 #   win_msi=…          PR runs the 60-minute `windows-msi` (x64 & arm64) packaging jobs. Pure `core/*` / `cli/*` / `eval/*` PRs skip it
 #                      because `windows` already builds and tests all x64/i686/arm64 Windows binaries; `windows-msi` still runs on
 #                      `windows/*`, `scripts/windows/*`, `data/*`, `LICENSES/*`, root/packaging/CI changes, and every `main` push.
-#   linux=…            PR runs `linux-engine` (IBus, socket, and fcitx5 headless E2Es).
+#   linux=…            PR runs `linux-engine` (IBus, socket, and fcitx5 headless E2Es; `linux/settings` tests) and `linux-settings-old`.
 #   linux_fcitx5_old=… PR runs `linux-fcitx5-old` (C++ addon compile check on Ubuntu 22.04 and Debian 12; reads `linux/fcitx5/*` and
 #                      `linux/fcitx5-client/include/*`).
 #   python=…           PR runs `python` (tools/data/eval tests and Rust-vs-Python parity checks).

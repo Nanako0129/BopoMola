@@ -1,6 +1,6 @@
 # Linux 版：常駐引擎、IBus 入口與 fcitx5 入口
 
-範圍：Linux 版的組成、按鍵與輸出的資料流、檔案位置、隱私與已知限制。現在的內容是 LINUX-C1、LINUX-C2S、LINUX-C4＋C5、LINUX-C2 與 LINUX-C9a：一支常駐引擎，本身是 IBus 引擎，能在 GNOME 打字、開候選、選字、送出；IBus 的隱私閘門、學習檔獨占鎖與學習、設定檔熱重載、引擎當掉後自動重啟；預測列、背景結果推到畫面、中英提示、單按 Shift、組字屬性；fcitx5 入口（引擎的 Unix socket 模式加 fcitx5 程序裡的薄 addon，§7）；引擎與資料的 `.deb`／`.rpm` 建置（只建、不發佈，§9）。設定程式與套件的發佈是之後的片，這份規格跟著補。
+範圍：Linux 版的組成、按鍵與輸出的資料流、檔案位置、隱私與已知限制。現在的內容是 LINUX-C1、LINUX-C2S、LINUX-C2、LINUX-C4＋C5、LINUX-C7 的第一部分、LINUX-C8 與 LINUX-C9a：一支常駐引擎，本身是 IBus 引擎，能在 GNOME 打字、開候選、選字、送出；IBus 的隱私閘門、學習檔獨占鎖與學習、設定檔熱重載、引擎當掉後自動重啟；預測列、背景結果推到畫面、中英提示、單按 Shift、組字屬性；fcitx5 入口（引擎的 Unix socket 模式加 fcitx5 程序裡的薄 addon，§7）；引擎與資料的 `.deb`／`.rpm` 建置（只建、不發佈，§9）；設定程式與它的 IBus 入口（§10）。清除學習與套件的發佈是之後的片，這份規格跟著補。
 
 ## 1. 組成
 
@@ -8,7 +8,9 @@
 - 狀態機沿用 Windows 常駐程序（`windows/host/src` 的 `engine.rs`、`rerank.rs`、`pred.rs`、`profile.rs`、`diag.rs`、`guard.rs`、`startup.rs`，以及 `windows/tip/src/timing.rs`），用 `#[path]` 共用同一份原始碼，不複製、不改 Windows 的行為；線上格式與設定型別沿用 `windows/proto`。重排、預測、擁有者切換的規則與 `docs/spec/windows-tip.md` §5.2 相同。
 - 函式庫的部分不用匯流排就能測（Linux 的 CI 與 macOS 本機）：`keys`、`config`、`privacy`、`restart`、`chat_apps` 各平台都編；`ibus_types`、`shift_keys`、共用的 `windows/tip/src/shift_tap.rs`（Windows 文字服務的單按 Shift 狀態機，Win32 的部分只在 Windows 編）、`reload`、`watchdog`、`socket`（§7.3 的傳輸與檢查）只在 Unix；`learnlock`、`supervisor` 只在 Linux（`flock`、`prctl`、pidfd、`/proc`）。執行檔只在 Unix 有內容，其他平台編成空程式。
 - `linux/fcitx5-client`（套件 `bopomola-fcitx5-client`，靜態函式庫）與 `linux/fcitx5`（C++、CMake，不在 cargo workspace）：fcitx5 入口的兩半，見 §7。
-- 依賴：核心（`core`）、`windows/proto`、`zbus`（純 Rust 的 D-Bus）、`libc`（後兩者只在 Unix）。
+- `linux/settings-file`（套件 `bopomola-settings-file`）：設定檔的路徑、行的規則、讀取與寫入只有這一份實作，引擎與設定程式都用它（§4.1、§10.3）；不依賴 GTK，各平台都編，讀寫檔的部分只在 Unix。
+- `linux/settings`（套件與執行檔 `bopomola-settings`）：設定程式（§10），不在 cargo workspace 裡（自己的 `Cargo.lock`），只在 Linux 編。
+- 依賴：核心（`core`）、`windows/proto`、`linux/settings-file`、`zbus`（純 Rust 的 D-Bus）、`libc`（後兩者只在 Unix）。
 - cargo feature `dev`（開發建置，套件不開）：監督程序改執行 `/proc/self/exe`、引擎檔可以是使用者自己的、`BOPOMOLA_DATA` 才有效。CI 的 E2E 用它。
 
 ## 2. IBus 入口
@@ -97,9 +99,9 @@
 ### 4.1 設定檔
 
 - 位置：`$XDG_CONFIG_HOME/bopomola/settings.conf`（沒設或不是絕對路徑時用 `~/.config/bopomola/settings.conf`）。
-- **讀取**（啟動與每次重載同一個函式）：`open(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`，對檔案描述元 `fstat`：一般檔、擁有者是有效 uid、連結數 1、不超過 64 KiB（超過整份不用，不截斷）；讀完再 `fstat` 一次，變了就算讀不到；不是 UTF-8 或含 NUL 整份不用；開頭的 UTF-8 BOM 去掉。符號連結、FIFO、別人的檔、硬連結都不讀。
+- **讀取**（啟動與每次重載同一個函式，`bopomola-settings-file` 的 `read_hardened`；設定程式讀寫時也用同一組檢查）：`open(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`，對檔案描述元 `fstat`：一般檔、擁有者是有效 uid、連結數 1、不超過 64 KiB（超過整份不用，不截斷）；讀完再 `fstat` 一次，變了就算讀不到；不是 UTF-8 或含 NUL 整份不用；開頭的 UTF-8 BOM 去掉。符號連結、FIFO、別人的檔、硬連結都不讀。
 - 格式：一行一個 `名稱=數字`，名稱與值域和 Windows 的設定值相同（`KeyScheme`、`PunctLayout`、`Rerank`、`RerankLevel`、`CandidateVertical`、詞包 `PackAcg` 等，`windows/proto/src/settings.rs`）；`#` 開頭的行是註解；不認得的名稱、沒有 `=` 的行、不是數字的值都略過；超出範圍的值改用預設。另外：一行超過 256 位元組略過；同名重複時取最後一次；值後面接 `# 註解` 的那一行整行略過（值不是數字）；`+1` 照 Rust 的 `u32` 解析接受；CRLF 行尾照常處理。
-- 啟動時沒有檔、讀不到或被拒用預設：與 Windows 不同，`KeyScheme` 預設 2、`PunctLayout` 預設 2（新酷音）、`ShiftToggle` 預設 0；`KeyScheme` 與 `PunctLayout` 在檔裡可寫 0 到 2（超出範圍回到預設 2），`ShiftToggle` 僅 1 開啟（缺漏或超出範圍回到預設 0）。這三個值由 Linux 的設定程式碼（`linux/engine/src/config.rs`）在共用的 `Settings::from_lookup` 之後自己處理，因為 Windows 登錄值對 `KeyScheme`／`PunctLayout` 的上限仍是 1 且 `ShiftToggle` 預設開（Windows 行為不變）。
+- 啟動時沒有檔、讀不到或被拒用預設：與 Windows 不同，`KeyScheme` 預設 2、`PunctLayout` 預設 2（新酷音）、`ShiftToggle` 預設 0；`KeyScheme` 與 `PunctLayout` 在檔裡可寫 0 到 2（超出範圍回到預設 2），`ShiftToggle` 僅 1 開啟（缺漏或超出範圍回到預設 0）。這三個值由 Linux 共用的設定解析（`linux/settings-file/src/lib.rs`，引擎的 `linux/engine/src/config.rs` 與設定程式都透過它呼叫）在共用的 `Settings::from_lookup` 之後自己處理，因為 Windows 登錄值對 `KeyScheme`／`PunctLayout` 的上限仍是 1 且 `ShiftToggle` 預設開（Windows 行為不變）。
 - **熱重載**：一條背景執行緒每 1 秒以 `fstatat(AT_SYMLINK_NOFOLLOW)` 看設定檔的（裝置、inode、大小、mtime 奈秒、ctime 奈秒）；某次輪詢發現變了、下一次輪詢仍是同一組值才讀（最壞約 2 秒加讀取與套用），讀到的描述元那組值和兩次輪詢不同就下一輪再讀；檔案消失也要連續兩次才回預設；只有 `NotFound` 算消失，其他 stat 錯誤（例如上層資料夾失去搜尋權限的 `EACCES`）保留目前設定，並把消失的計數歸零（之後的消失要再連續兩次）。重載時被拒（上面的讀取規則）保留目前設定、不套用，到檔案再變才重讀。套用的判斷與 Windows 常駐程序相同（`windows/host/src/settings_reg.rs` 的 `ReloadDriver::apply`）：沒有任何影響就不動；詞包、排列變了，或「習慣 2 配標點排列 2」這個條件變了（Windows 的標點表只在建引擎時裝，這個組合不裝，切換要和用同一份設定啟動時相同），就從共用的 `ShanjieShared` 重建（重建之間至少隔 500 ms；重建失敗保留現有引擎與詞包、排列，這次重建若是因為「習慣 2 配標點排列 2」改變而起，`KeyScheme`、`PunctLayout` 也留在原值，其餘照套）；其他就地套用。
 - `Prediction` 預設開，照設定檔（`Prediction=0` 關；IBus 與 `--socket` 都畫得出被動預測列）；單按 Shift 的 `ShiftToggle`、`ShiftSide` 也在這個檔，預設關、兩側皆可；兩者都隨熱重載套用。
 
@@ -135,7 +137,8 @@
 
 ## 6. 驗證
 
-- `cargo test -p bopomola-engine`：鍵碼與鍵帽、Shift 標點保留不按 Shift 的鍵帽、特殊鍵與修飾鍵（含 AltGr 與 GNOME Shell `Mod4` 直通）、設定檔解析與夾限（`KeyScheme`／`PunctLayout` 預設 2 與 0–2、預測預設開、`ShiftToggle`、`ShiftSide`、256 位元組、重複、註解、`+1`、CRLF）、設定檔讀取的拒用條件（過大、NUL、非 UTF-8、符號連結、硬連結、資料夾、FIFO）、熱重載的兩次輪詢與消失回預設、隱私分級的原始位元與黏著、重啟後重選的每一輪決定（先收到 `CreateEngine` 不呼叫、`bopomola` 跳過到未設定才呼叫、讀不到跳過、別的名稱永久停、5 秒內都沒未設定就不呼叫）與時間表、每輪那一行只含固定字詞、重啟診斷三種行各自符合整行的格式（`^bopomola-engine: ready ms=[0-9]+ restarted=[01]$`、`^bopomola-engine: obj=[0-9]+ first=(focus_in|enable|key) ms=[0-9]+$`、`^bopomola-engine: keys notready=(0|1\+) busy=(0|1\+) unhandled=(0|1\+)$`）、閘門直通與 `map_key` 不收的鍵不計數也不產生 `first=key`、`(0, 0)` 欄位打 20 個鍵每欄最多 `1+`、物件行最多 8 個物件各 3 行、30 秒外不記、第一次啟動的程序不記物件行與 `keys` 行、Firefox 一般文字區的焦點序列結束時不留私密旗標、重啟退避與 60 秒視窗、環境清單、看門狗、英數組字中的鍵對應（`Shift+1` 是 `!`、不帶 `MOD_SHIFT`、`Mod4` 直通）、單按 Shift 的事件序列（`shift_keys`，含 `Mod4` 不誤判與共用的 `shift_tap.rs` 自己的測試）、預測列與候選窗的 label、游標與方向、`InputMode` 與 `FullWidth` property 依按鍵習慣合併註冊（習慣 2 含兩者、習慣 0/1 只含 `InputMode`）與 `PropertyActivate` 分派、作用中詞段的屬性切分、IBus 版本字串的解析（1.5.26、1.5.29、1.5.33、1.5.35、壞字串）、IBus 物件的 D-Bus 型別、UTF-16 游標換算。Linux 上另跑 `tests/learn_lock.rs`：兩個程序搶鎖（第二個進記憶體模式）、載入執行緒結束後鎖仍在、基底是符號連結／0750（改回 0700）／0770（拒用）、`XDG_DATA_HOME` 不存在或是相對路徑、鎖檔是符號連結或 FIFO、在 `PR_SET_DUMPABLE=0` 下經 `/proc/self/fd` 路徑寫學習（暫存檔 rename、隔離）並核對 0600／0700。
+- `cargo test -p bopomola-engine`：鍵碼與鍵帽、Shift 標點保留不按 Shift 的鍵帽、特殊鍵與修飾鍵（含 AltGr 與 GNOME Shell `Mod4` 直通）、設定檔解析與夾限（Linux 預設 `KeyScheme=2`／`PunctLayout=2`／`ShiftToggle=0`、預測預設開、`ShiftToggle`、`ShiftSide`、256 位元組、重複、註解、`+1`、CRLF）、熱重載的兩次輪詢與消失回預設、隱私分級的原始位元與黏著、重啟後重選的每一輪決定（先收到 `CreateEngine` 不呼叫、`bopomola` 跳過到未設定才呼叫、讀不到跳過、別的名稱永久停、5 秒內都沒未設定就不呼叫）與時間表、每輪那一行只含固定字詞、重啟診斷三種行各自符合整行的格式（`^bopomola-engine: ready ms=[0-9]+ restarted=[01]$`、`^bopomola-engine: obj=[0-9]+ first=(focus_in|enable|key) ms=[0-9]+$`、`^bopomola-engine: keys notready=(0|1\+) busy=(0|1\+) unhandled=(0|1\+)$`）、閘門直通與 `map_key` 不收的鍵不計數也不產生 `first=key`、`(0, 0)` 欄位打 20 個鍵每欄最多 `1+`、物件行最多 8 個物件各 3 行、30 秒外不記、第一次啟動的程序不記物件行與 `keys` 行、Firefox 一般文字區的焦點序列結束時不留私密旗標、重啟退避與 60 秒視窗、環境清單、看門狗、英數組字中的鍵對應（`Shift+1` 是 `!`、不帶 `MOD_SHIFT`、`Mod4` 直通）、單按 Shift 的事件序列（`shift_keys`，含 `Mod4` 不誤判與共用的 `shift_tap.rs` 自己的測試）、預測列與候選窗的 label、游標與方向、`InputMode` 與 `FullWidth` property 依按鍵習慣合併註冊（習慣 2 含兩者、習慣 0/1 只含 `InputMode`）與 `PropertyActivate` 分派、作用中詞段的屬性切分、IBus 版本字串的解析（1.5.26、1.5.29、1.5.33、1.5.35、壞字串）、IBus 物件的 D-Bus 型別、UTF-16 游標換算。Linux 上另跑 `tests/learn_lock.rs`：兩個程序搶鎖（第二個進記憶體模式）、載入執行緒結束後鎖仍在、基底是符號連結／0750（改回 0700）／0770（拒用）、`XDG_DATA_HOME` 不存在或是相對路徑、鎖檔是符號連結或 FIFO、在 `PR_SET_DUMPABLE=0` 下經 `/proc/self/fd` 路徑寫學習（暫存檔 rename、隔離）並核對 0600／0700。
+- `cargo test -p bopomola-settings-file`（Linux CI 與 macOS）：行的規則與 `str::lines` 一致、Linux 預設與夾限（`KeyScheme`／`PunctLayout` 0–2 預設 2、`ShiftToggle` 預設 0）、設定檔讀取的拒用條件（過大、NUL、非 UTF-8、符號連結、硬連結、資料夾、FIFO）、寫入端的全部規則（§10.3 的測試）。
 - `linux/engine/e2e/e2e.sh <開發建置的引擎執行檔>`：在私有的 D-Bus 工作階段與兩個私有 ibus-daemon（暫存資料夾裡的 socket、`IBUS_COMPONENT_PATH` 指到暫存的 component、共用一個 `XDG_DATA_HOME`）用 PyGObject 客戶端送鍵：`hk4g4` 加 Enter 送出「測試」；§3 的 19 個標點逐一送出相符（預設的新酷音習慣）；`` ` `` 開符號選單、選「常用符號」再選第一個符號、Enter 送出；`Shift+Space` 與 `PropertyActivate("FullWidth")` 切換全形空白與 `FullWidth` 屬性更新；隱私數值與安裝的 IBus 相符；一般欄位選一個與組字區不同的候選（預測列開著時，↓ 的清單先列預測列的項目，所以不固定選第 2 項）後 `learning.tsv`（0600）、`learning/`（0700）、`engine.lock`（0600）出現；`PASSWORD`、`PIN`、`HIDDEN_TEXT`（daemon ≥ 1.5.34，否則印跳過與版本）下 `hk4g4` 每鍵直通；組字到一半改成 `PASSWORD` 時組字清掉、沒有送出；`PRIVATE` 照常選一個候選、學習檔位元組與修改時間不變；`PRIVATE` 打一半改回一般再 Enter 學習檔不變；第二個 daemon 上的第二支引擎不建立、不改任何檔；同一個帳號讀不到監督程序與工作程序的 `/proc/<pid>/environ`、讀得到 daemon 的（對照）；預設下 `[` 再 ↓ 的清單是新酷音那一列（【在第 5 項）；改設定檔的 `CandidateVertical` 後 4 秒內候選窗方向照新設定；`KeyScheme` 改成 1 再改回預設（進出習慣 2 要重建）各在 15 秒內生效（`KeyScheme=1` 時組字區空的 `Shift+,` 直通且重新註冊只有 `InputMode`、改回 2 時重新註冊同時含 `InputMode` 與 `FullWidth`）；把注音排列切到倚天再切回（只有重建會改排列，各以 `hk4g4` 加 Enter 送出的字確認）後，選一個和組字區不同的候選，學習仍寫同一個 `learning.tsv`；這時 `KeyScheme=0`，`[` 再 ↓ 列的是 Windows 表那一列（【在第 7 項），改成 `KeyScheme=2` 後 15 秒內變回新酷音那一列；再只寫 `PunctLayout=1`（習慣仍是 2）後 15 秒內 `Shift+.` 再 ↓ 列的是 Windows 表的 。 列（含 …）；C2：`hk4g4` 之後不再按鍵就收到被動預測列（第一格 label `⇥`、其他格空、游標不可見）、等待期間沒有收到 `HideLookupTable`、Tab 之後 label 1–9 與游標可見、選第 1 項再 Enter 送出；不按 Enter，背景語意校正把「你在顯示一次」改成「你再顯示一次」（公開錯字回報列的句子）；`InputMode`（中）與 `FullWidth`（半）在 `Enable` 後一起註冊、`PropertyActivate` 切換後 `UpdateProperty` 帶「英」（測試在匯流排上直接訂閱這兩個訊號）；把 `ShiftToggle=1`、`ShiftSide=1` 寫進設定檔、等熱重載後，組字區空時單按右 Shift 後 `hk` 每鍵回 false、再按一次回中文；組字中（`hk4`）單按右 Shift 組字保留，`Shift+h`、`Shift+1` 在同一個組字區留下 `H!`；Shift+字母與左 Shift 不切；組出一個音節、看到被動預測列後單按右 Shift，下一鍵之前收到隱藏且不再收到候選表更新，Enter 送出後 `hk` 回 false 且不再收到候選表更新；`PASSWORD` 下單按 Shift 與 `PropertyActivate` 都不切換；daemon 1.5.33 以前組字屬性只有底線；`kill -KILL` 工作程序（PID 取自監督程序的子程序）後 3 秒內新的工作程序出現、15 秒內打得出字、再打 `hk4g4` 加 Enter 送出「測試」；60 秒內第 5 次殺掉後監督程序結束、沒有工作程序；兩個 daemon 的 stderr 沒有 `CRITICAL`、沒有打過的字。CI 的 `linux-engine` job（ubuntu-24.04）每次跑。
 - 實機：GNOME（Ubuntu 24.04 的 GNOME 46、Fedora 45 的 GNOME 51）在 GNOME 文字編輯器與 Firefox 打 `hk4g4` 加 Enter、↓ 開候選、按 2 選字；Ubuntu 24.04 另外在 Firefox 逐一打 §3 的 19 個標點；打字時出現首格 `⇥` 的預測列、Tab 進入可選；頂列顯示「中」、切換後顯示「英」；`ShiftToggle` 開時單按 Shift 切換；Fedora 45（GNOME 51）上組字的作用中詞段看得出不同。
 
@@ -206,7 +209,7 @@
 ## 8. 已知限制（這一片）
 
 - 學習檔的基底在 `~/.local/share` 底下時，`~/.local` 或 `~/.local/share` 是符號連結（例如 dotfile 工具建的）就不寫學習檔：路徑逐層以 `O_NOFOLLOW` 開，遇到連結判為不安全，學習只留在記憶體，stderr 印一行固定的英文說明。設 `XDG_DATA_HOME` 指到實際資料夾可避開。
-- 設定程式、清除學習都還沒有；fcitx5 入口的單按 Shift 只認右 Shift。
+- 清除學習還沒有；fcitx5 入口的單按 Shift 只認右 Shift。
 - 游標旁的印章提示、Tab 展開的候選網格、候選窗內的設定鈕在 IBus 原生面板沒有對應：中英提示用頂列的 `InputMode`，預測列的第一格用 `⇥` label，展開網格是一長串清單。
 - fcitx5 入口：同一帳號的各工作階段共用 `XDG_RUNTIME_DIR`（logind 每個帳號一個），所以共用一支 `--socket` 引擎與一把學習鎖。沙盒 App 預設看不到這個 socket（pathname socket 不在它的沙盒裡）；使用者自己給了 `--filesystem=xdg-run/bopomola` 或更寬的權限時，連線仍會被 §7.3 的沙盒檢查關掉。同一帳號、已能在沙盒外執行程式的程式不在防護範圍內。`program()` 是 App 自報的，只用來選語體與多擋密碼管理器。`PendingKey` 期間回覆還沒到時的下一鍵會被吃掉（不像 Windows 先等最多 500 ms），所以引擎卡住時可能少幾個鍵。前文一律不送。GNOME＋fcitx5 不支援。
 - 沒有程式名閘門：隱私只靠 App 送來的 purpose 與 hints，看不出 App 是不是密碼管理器。GNOME Wayland 與 Qt App 本來就沒有程式名；GNOME on Xorg 的 GTK App 有，閘門在 LINUX-C2S2。
@@ -241,3 +244,56 @@
 - **安裝測試**（每個發行版 × 架構，乾淨的同發行版容器、沒有 repo checkout）：只裝引擎必須被拒；兩個套件裝好後核對檔案清單與權限；之後的執行以一般使用者 `tester` 跑：讀遍 `/usr/share/bopomola` 的每個檔；`--version`、套件版本、component `<version>` 三者相同；`linux/engine/e2e/e2e-installed.sh`（不設 `IBUS_COMPONENT_PATH`、預設快取、`BOPOMOLA_DATA=/nonexistent`、`<exec>` 剛好是安裝的引擎；`ibus_e2e.py --installed` 只開一個 daemon）打出「測試」，引擎在載入時建的個人檔案只在 `tester` 的 `XDG_DATA_HOME` 底下（`bopomola/` 0700、`engine.lock` 0600，擁有者是 `tester`）；拿掉 `bigram.sjlm` 後同一個測試必須失敗；purge 後 `find /usr /etc /var/lib -xdev` 和安裝前相同（只排除套件資料庫 `/var/lib/{dpkg,apt,rpm,dnf}`，以及 Fedora 上它們實際所在的 `/usr/lib/sysimage/rpm` 與 dnf5 的 `/usr/lib/sysimage/libdnf5`）。lint：`lintian --fail-on error` 與 `rpmlint` 沒有 error。
 - **給發佈（LINUX-C9b）的約束**：只發佈 `v*` tag 建出的產物，從不發佈 PR 的產物；`SHA256SUMS` 只是清單，完整性由 C9b 的簽章或 attestation 負責。
 - **已知限制**：dpkg 解包期間新舊資料檔並存時，載入中的按鍵會直通；若剛啟動的工作程序因綁定檢查不符而載入失敗，工作程序會以結束碼 5 結束，重試上限用盡後的桌面按鍵行為與恢復方式同 §8（解包完成後重新選取輸入來源或重啟即恢復）。
+
+## 10. 設定程式
+
+### 10.1 程式與入口
+
+- `bopomola-settings`：一支 `gtk4-rs`＋`libadwaita` 的程式（gtk4-rs 0.11、libadwaita-rs 0.9，特性只開 `v4_6`、`v1_1`；這兩版的 -sys 套件本身只要求 GTK ≥ 4.0、libadwaita ≥ 1.0、GLib ≥ 2.56），一份建置同時對上 Ubuntu 22.04（GTK 4.6、libadwaita 1.1）、Debian 12（libadwaita 1.2.2）與現行版本。應用程式 ID `dev.bopomola.Settings`；已開著時再啟動只把那個視窗叫到前面。
+- **IBus**：component 的引擎描述加 `<setup>/usr/libexec/bopomola/bopomola-settings</setup>`（`linux/engine/data/bopomola.xml.in`）；`ibus-setup` 與 GNOME「設定 → 鍵盤 → 輸入來源」那一列的設定鈕（`ibus-setup-bopomola.desktop`）都執行它。另有一般的應用程式啟動項 `dev.bopomola.Settings.desktop`。兩個 desktop 檔在 `linux/settings/data/`。最後的安裝路徑由打包定（LINUX-C9a2），改時三處一起改（`linux/settings` 的測試核對三處相同）。
+- **輸入**：desktop 檔的 `Exec` 是不含空白的絕對路徑、不帶參數、不用 `%` 欄位碼，不設 `DBusActivatable`；程式不解析命令列參數（只把程式名交給 `GApplication`，沒有 `HANDLES_OPEN`），不公開任何 `app.*` 動作，自己的程式碼只讀 `XDG_CONFIG_HOME`、`HOME`（設定檔的位置，§4.1），不讀 gnome-control-center 帶的 `IBUS_ENGINE_NAME`。外部程式一律不執行。
+- **不以 root 執行**：`geteuid() == 0` 或 `geteuid() != getuid()` 時印一行固定英文並結束，不讀也不寫；寫入函式本身也同樣拒絕。
+
+### 10.2 分頁
+
+頁面與群組照 macOS 的設定視窗（`macos/Sources/Shanjie/SettingsWindow.swift`），選項文字沿用 macOS 的字串；macOS 寫在主畫面下的說明在這裡放在該列的 ⓘ（點開的說明框），Linux 才有的說明也放在 ⓘ。改了就寫檔，沒有「套用」鈕。
+
+| 頁 | 群組與選項（設定值） |
+|---|---|
+| 一般 | 鍵盤：按鍵習慣（`KeyScheme`：Mac／微軟注音／新酷音）、鍵盤排列（`Layout`：標準／倚天／小鶴雙拼／漢語拼音）、標點排列（`PunctLayout`：macOS 注音／小麥注音／新酷音）、部分符號使用半形（`HalfPunct`）與「自訂半形符號」的 27 個勾選（`HalfPunctMask`）及「回復預設勾選」；聊天／書面：切換方式（`ProfileMode`；ⓘ：Linux 認不出 App，「依 App 自動」一律用書面設定） |
+| 選字 | 選字：即時預測（`Prediction`）、可省略韻母（`Abbreviation`）、中英混打與三個子選項（`English`、`EnglishReversalGuard`、`EnglishKeyOrder`、`EnglishOverwrite`）、單按 Shift 切換中英（`ShiftToggle`；ⓘ：fcitx5 只認右 Shift、GNOME 上中英提示在頂列）、用哪一側的 Shift（`ShiftSide`）、中英文之間自動加空格（`CjkSpacing`）、避免把敏感字詞排在前面（`DemoteSensitive`）、語意校正與強度（`Rerank`、`RerankLevel`）；詞包：五個（`PackAcg`、`PackQuotes`、`PackIt`、`PackBeauty`、`PackMeme`）；模糊輸入：六個勾選（`FuzzyFlags` 的 6 個位元）與變調與口語讀音（`Tone3Sandhi`） |
+| 外觀 | 候選窗方向（`CandidateVertical`：橫排／直排） |
+| 選字記憶 | 「清除選字記憶…」：這一版顯示為停用，旁邊寫「下一版提供」 |
+| 診斷 | 記錄偶發問題的診斷資料（`DiagLog`）；沒有 Linux 的診斷畫面 |
+| 關於 | 版本（建置時的 `BOPOMOLA_VERSION`，沒設時寫「開發版」）、模型列表與代號（建置時讀 `data/models.tsv`）；沒有更新檢查（Linux 由套件管理器更新） |
+
+- **停用、寫「下一版提供」的列**（值照樣顯示、照樣保留在檔裡）：即時預測、可省略韻母（IBus 入口的預測列還沒有畫面並強制關閉預測，§4.1；fcitx5 入口已有被動預測列，§7.7）、單按 Shift 切換中英、用哪一側的 Shift、中英文之間自動加空格（IBus 入口還沒有單按 Shift；fcitx5 入口已支援右 Shift，§7.7；中英文之間自動加空格尚未實作；設定程式這一片先維持停用），以及清除選字記憶。
+- **macOS 有、這裡沒有的**：醫學與藥品詞、未完成音節顯示原始按鍵（Windows 的設定值沒有這兩個名稱）、個別設定的 App（IBus 入口認不出 App；fcitx5 入口的 App 身分僅用於內建聊天名單，§7.6）、在瀏覽器裡第一個字不顯示預測、候選窗玻璃深淺、不要備份選字記憶、複製診斷紀錄、更新。
+- **跟著檔案**：`GFileMonitor` 盯著設定檔，檔案一變（另一個視窗或編輯器寫入）就重讀並更新畫面，兩個視窗同時開時不顯示過期的狀態；從檔案更新畫面時不寫回。寫入失敗時在視窗底部顯示原因（§10.3 的固定句，不含路徑），畫面回到檔案的內容。
+- **位元遮罩**（`HalfPunctMask`、`FuzzyFlags`）：點一個勾選時先重讀檔案裡現在的遮罩，只改那一個位元。
+
+### 10.3 寫入設定檔
+
+一份實作（`bopomola-settings-file` 的 `write`），規則：
+
+- **只寫認得的值**：名稱必須是 `windows/proto/src/settings.rs` 的設定值名稱，值在它的範圍內（布林 0–1；`KeyScheme`、`PunctLayout`、`ProfileMode`、`ShiftSide`、`RerankLevel` 0–2；`Layout` 0–3；`HalfPunctMask` ≤ `0x07FFFFFF`；`FuzzyFlags` ≤ 63），否則不寫。
+- **資料夾**：有設 `XDG_CONFIG_HOME`（絕對路徑）時只建最後一層 `bopomola`（0700），`XDG_CONFIG_HOME` 不存在就不寫；沒設時從擁有者是有效 uid 的 `$HOME` 目錄描述元往下以 `mkdirat(0700)` 補建 `.config`（使用者自己的 `.config` 是符號連結時照樣跟過去，引擎的讀取也一樣）與 `bopomola`。`bopomola` 以 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` 開，對描述元 `fstat`：資料夾、擁有者是有效 uid、沒有群組與其他人的寫入位元，不符就不寫（不修權限）。之後的讀取、暫存檔、`renameat`、`fsync` 都對這個描述元做。
+- **現有的檔**：以 `openat(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)` 開，經過和引擎讀取相同的檢查。符號連結、不是一般檔（FIFO、socket、資料夾）、別人擁有或連結數不是 1：不寫並提示，不換成一般檔。內容被讀取規則拒用（超過 64 KiB、不是 UTF-8、含 NUL）：以 `renameat` 改名成 `settings.conf.invalid`（只留一份，舊的被蓋掉）再寫一份新的。開頭的 BOM 去掉。
+- **保留手寫的行**：用引擎同一個函式（`entry`）判斷每一行對引擎是否有效；改到的名稱，所有有效的同名行都改成新值（保留原本的行尾，CRLF 也是），其他行逐位元組保留；名稱還沒出現就加在最後（原檔最後沒有換行時先補一個）。寫出的結果超過 64 KiB 或有任何一行超過 256 位元組就不寫並提示。結果和原檔相同時不重寫。
+- **多個寫入端**：不加鎖、後寫的贏；每次寫入前重讀，只把這次改的名稱套到剛讀到的內容上。
+- **寫法**：暫存檔 `.settings.conf.<pid>.<隨機 64 位元>.tmp`（`getentropy`），`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`、0600；寫完 `fsync`、`renameat` 蓋過 `settings.conf`、`fsync` 資料夾；`rename` 之後不 `fchmod`；`rename` 之前任何一步失敗就 `unlinkat` 自己建的那個暫存檔名。別人留下的暫存檔不動，也不擋寫入。
+- **提示**（固定的中文句，不含路徑）：以 root 執行、值無效、找不到設定資料夾、資料夾不安全、`settings.conf` 不是自己的一般檔、超過大小、寫入失敗。
+
+### 10.4 驗證
+
+- `bopomola-settings-file` 的測試（Linux CI 與 macOS）：資料夾是符號連結、別人擁有、權限 0770 或 0702、`bopomola` 是一般檔時拒寫；`XDG_CONFIG_HOME` 不存在時不建任何東西、相對路徑時改用 `HOME/.config`、`HOME` 別人擁有時拒寫；`settings.conf` 是符號連結（目標不變、連結還是連結）、FIFO、硬連結、資料夾、別人擁有時拒寫；同名重複時全部改掉、CRLF 保留、原檔最後沒有換行、BOM 去掉；結果超過 64 KiB 或有一行超過 256 位元組時拒寫且原檔不變；不合法的檔（NUL、非 UTF-8、過大）被改名成 `.invalid`、只留最後一份；留一個殘檔後仍寫得進去、殘檔不動、沒有留下自己的暫存檔；名稱或值無效時拒寫、什麼都不建；root 與 set-uid 的判斷。「別人擁有」用傳入不同的 uid 模擬（真的別人的資料夾要 root 才建得出來）。
+- `linux/settings` 的測試（Linux CI）：每個下拉選單的最後一項正好是寫入端接受的最大值、每個半形勾選的位元都可寫；三個入口（component 的 `<setup>`、兩個 desktop 檔的 `Exec`）是同一個不含空白的絕對路徑、沒有 `%` 欄位碼與 `DBusActivatable`、`ibus-setup-bopomola.desktop` 有 `NoDisplay=true`；模型列表讀得出代號。
+- CI：`linux-engine`（ubuntu-24.04）跑上面兩組測試；`linux-settings-old` 在 `ubuntu:22.04` 與 `debian:12` 容器只建置 `linux/settings`（`docs/spec/release-and-ci.md` §2）。
+- 實機（M1，GNOME 46）：從「設定 → 鍵盤 → 輸入來源 → 善解 → 設定」開出這支程式；切「按鍵習慣」與「候選窗方向」後 4 秒內在 GNOME 文字編輯器打字就照新設定；「選字記憶」頁的清除鈕是停用狀態。
+
+### 10.5 已知限制
+
+- Ubuntu 22.04、Debian 12 只以容器編譯驗證，還沒有實機驗證（開得起來、畫面完整）。
+- 清除學習（引擎在跑時經 socket、不在時離線清除）是下一版。
+- fcitx5 的 `Configuration` 頁與「開啟善解設定」入口是下一版。
+- 寫入在畫面的主執行緒上做（包含 `fsync`）。
