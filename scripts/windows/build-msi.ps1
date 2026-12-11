@@ -15,7 +15,8 @@ in this script.
       SHANJIE_BUILD_ID, when the caller sets it, goes into the build hash.
       It also builds the evaluation CLI (shanjie-eval, native x64 host build in the repository's own target folder, where check-msi.ps1 finds the same binary) and with it
       <dir>\bin\lexicon-core.sjlx from data\lexicon (docs/spec/lexicon-binary.md §7) and, from that lexicon and data\lm\bigram.sjlm (checked against
-      data\bigram.sjlm.sha256 first), <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5): data, not programs, so nothing signs them.
+      data\bigram.sjlm.sha256 first), <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5) and, from that model, <dir>\bin\bigram.sjli
+      (docs/spec/models.md §2.4): data, not programs, so nothing signs them.
 
   build-msi.ps1 msi -Bin <dir> [-WinuiPayload <dir>] -Out <file.msi> [-Arch x64|arm64] [-Variant A|T] [-Source <wxs>] [-SkipValidation]
       Prints and checks the WiX version (the runner's WiX 3, at least 3.14.1), writes the generated files (CC-BY-SA-4.0-attribution.txt
@@ -146,6 +147,10 @@ if ($Stage -eq 'binaries') {
     Invoke-Checked (Get-EvalCli $Repo) @('predidx', 'build', '--lexicon', $predSrc, '--lm', $bigram, '--out', (Join-Path $binDir 'predidx-core.sjpi'))
     Remove-Item -LiteralPath $predSrc -Recurse -Force
     '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'predidx-core.sjpi')), 'predidx-core.sjpi'
+    # The word offsets and back-off weights of that model (docs/spec/models.md §2.4), installed beside it: without the file the host builds the two tables on the heap
+    # at load time, and nothing says so. Built from the model just checked against its recorded hash; check-msi.ps1 rebuilds the file to compare.
+    Invoke-Checked (Get-EvalCli $Repo) @('lmidx', 'build', '--lm', $bigram, '--out', (Join-Path $binDir 'bigram.sjli'))
+    '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'bigram.sjli')), 'bigram.sjli'
     return
 }
 
@@ -216,7 +221,7 @@ if ($Stage -eq 'setup') {
 # ---- msi ----
 if (-not $Bin) { throw '-Bin is required for the msi stage' }
 $binDir = (Resolve-Path $Bin).Path
-$requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'predidx-core.sjpi')
+$requiredBin = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe', 'shanjie-maintain.exe', 'installer-ca.dll', 'lexicon-core.sjlx', 'predidx-core.sjpi', 'bigram.sjli')
 foreach ($f in $requiredBin) {
     if (-not (Test-Path -LiteralPath (Join-Path $binDir $f) -PathType Leaf)) { throw "missing $f in $binDir" }
 }

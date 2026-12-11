@@ -1,6 +1,8 @@
 //! docs/spec/lexicon-binary.md §8: the image checks, one bad case per check and invariant (the content hash recomputed, so each case reaches
 //! the check it is about, and the exact error kind asserted), the round trip, random and structure-aware mutations with the whole query surface run
-//! on every accepted image, the source and settings refusals, the atomic write, and the shipped data (text against mapped, field by field).
+//! on every accepted image, the source and settings refusals, the atomic write, and the shipped data (text against mapped, field by field);
+//! then the digit table of version 2: its checks, the optional source, and mutations of its sections with the digits layer's reads run on
+//! every accepted table.
 
 use super::*;
 use crate::lm::{CapMask, CappedCore, CappedLexicon, Lm};
@@ -74,7 +76,7 @@ fn ri(p: &CoreParts, key: &[&str]) -> usize {
 
 #[test]
 fn the_hash_with_a_zeroed_range_is_the_hash_of_a_zeroed_copy() {
-    for len in [0usize, 1, 55, 56, 63, 64, 65, 119, 120, 128, 200, 544, 575, 576, 577, 700] {
+    for len in [0usize, 1, 55, 56, 63, 64, 65, 119, 120, 128, 200, 544, 575, 576, 577, 688, 700, 719, 720, 721, 800] {
         let data: Vec<u8> = (0..len).map(|i| (i * 31 + 7) as u8).collect();
         for zero in [0..0, 0..len.min(10), len / 2..(len / 2 + 40).min(len), HASH_AT.min(len)..(HASH_AT + 32).min(len), len.saturating_sub(3)..len] {
             let mut copy = data.clone();
@@ -118,7 +120,11 @@ fn container_cases() {
     assert_eq!(raw_case(|b| b.truncate(HEADER_LEN - 1)), Err(E::Size), "shorter than the header");
     assert_eq!(check_image(&vec![0u8; MAX_FILE as usize + 1]), Err(E::Size), "over the cap");
     assert_eq!(raw_case(|b| b[0] = b'X'), Err(E::Magic));
-    assert_eq!(raw_case(|b| put32(b, 8, 2)), Err(E::Version));
+    assert_eq!(raw_case(|b| put32(b, 8, 1)), Err(E::Version), "a file of version 1");
+    assert_eq!(raw_case(|b| put32(b, 8, 3)), Err(E::Version));
+    // A version 1 file is `Version` however small it is (its header was 544 bytes): the version is read before the header's length is asked for.
+    assert_eq!(raw_case(|b| { put32(b, 8, 1); b.truncate(544); }), Err(E::Version), "a version 1 file shorter than this version's header");
+    assert_eq!(raw_case(|b| b.truncate(11)), Err(E::Size), "shorter than the magic and the version");
     assert_eq!(raw_case(|b| put32(b, 12, 65)), Err(E::Header), "tool string over 64 bytes");
     assert_eq!(raw_case(|b| b[TOOL_AT] = 0x80), Err(E::Header), "tool string not ASCII");
     assert_eq!(raw_case(|b| b[TOOL_AT + 63] = b'x'), Err(E::Header), "tool padding not zero");
@@ -569,7 +575,7 @@ fn the_shipped_core_mapped_equals_the_core_built_from_the_text() {
     let image = build_image(&dir).unwrap();
     assert_eq!(image, build_image(&dir).unwrap(), "two builds, the same bytes");
     println!("lexbin: the shipped image is {} bytes", image.len());
-    let names = ["syl_names", "colloq_syl_names", "key_pool", "readings", "ents", "words", "by_word", "manual", "variants", "colloq", "main_ents", "overlay_bits", "overlay_extra"];
+    let names = ["syl_names", "colloq_syl_names", "key_pool", "readings", "ents", "words", "by_word", "manual", "variants", "colloq", "main_ents", "overlay_bits", "overlay_extra", "digit_meta", "digit_arena", "digit_d", "digit_w", "digit_q", "digit_p_outer", "digit_p_inner", "digit_c"];
     for (name, (off, len)) in names.iter().zip(container(&image).unwrap()) {
         println!("lexbin: section {name} at {off}, {len} bytes");
     }
@@ -577,7 +583,7 @@ fn the_shipped_core_mapped_equals_the_core_built_from_the_text() {
     let d = scratch("shipped");
     let bin = d.join(crate::engine::LEXICON_BIN_FILE);
     write_atomic(&bin, &image).unwrap();
-    let mapped = open(&bin, &dir, true, crate::tone3::neutral_delta(), true).unwrap();
+    let mapped = Arc::new(open(&bin, &dir, true, crate::tone3::neutral_delta(), true).unwrap());
     assert!(mapped.is_mapped());
     assert_eq!(encode(mapped.to_parts(), &mapped.meta), image, "serialize(parse(f)) == f");
     let (a, b) = (text.core.to_parts(), mapped.to_parts());
@@ -595,7 +601,321 @@ fn the_shipped_core_mapped_equals_the_core_built_from_the_text() {
     assert_eq!((a.main_ents, a.max_len, a.base_pool), (b.main_ents, b.max_len, b.base_pool));
     assert_eq!(a.overlay_bits, b.overlay_bits);
     assert_eq!(a.overlay_extra, b.overlay_extra);
-    assert_eq!(text.core.image()[HEADER_LEN..], image[HEADER_LEN..], "the tables' bytes are the same");
-    drop(mapped);
+    // The text core's own image holds no digit table (the engine reads digits.tsv itself on the text route): it ends where the file's digit sections start.
+    let first_digit = container(&image).unwrap()[SEG_DIGITS].0;
+    assert_eq!(text.core.image()[HEADER_LEN..], image[HEADER_LEN..first_digit], "the lexicon tables' bytes are the same");
+    // The digit table: built from the text, written into the file and read back mapped, it is the same element by element (each key as the
+    // string its span gives, each count by value, the sum of the C counts), and the same bytes section by section.
+    let from_text = crate::digits::DigitTable::parse(&std::fs::read_to_string(dir.join(DIGITS_FILE)).unwrap()).unwrap();
+    let from_file = crate::digits::DigitTable::of_core(mapped.clone()).unwrap();
+    assert_eq!((from_text.source(), from_file.source()), ("text", "mmap"));
+    from_text.same_as(&from_file).unwrap();
+    assert_eq!(from_text.sections(), from_file.sections(), "the digit sections' bytes");
+    assert_eq!((mapped.meta.src_present, mapped.meta.sources[5].0), (1, std::fs::metadata(dir.join(DIGITS_FILE)).unwrap().len()));
+    println!("lexbin: the digit table is {} bytes in the file", from_file.sections().iter().map(|s| s.len()).sum::<usize>());
+    drop((from_file, mapped));
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+// ---- G: the digit table (28-38) and the optional source ----
+
+/// A small count table: two `D` rows, four `W` rows (one ASCII key), two `Q` rows, two `P` runs of two rows each, three `C` rows.
+const DIGITS: &str = "T\t1000\nN\t100\nS\t5\nL\t1\t40\nL\t2\t30\nL\t10+\t5\nC\t0\t10\nC\t1\t20\nC\t.\t3\nD\t我\t3\t10\nD\t的\t1\t50\nW\tkg\t2\nW\t元\t8\nW\t個\t5\nW\t年\t7\nQ\t我\t9\nQ\t有\t4\nP\t我\t年\t2\nP\t我\t元\t1\nP\t有\t個\t3\nP\t有\t歲\t1\n";
+
+/// The digit sections in the order of the file.
+const D_META: usize = 0;
+const D_ARENA: usize = 1;
+const D_D: usize = 2;
+const D_W: usize = 3;
+const D_Q: usize = 4;
+const D_P_OUTER: usize = 5;
+const D_P_INNER: usize = 6;
+const D_C: usize = 7;
+
+/// A header for an image that holds `digits.tsv`'s table: the source marked present, with a size and a hash.
+fn digit_meta() -> Meta {
+    let mut meta = small().core.meta.clone();
+    meta.src_present = 1;
+    meta.sources[5] = (DIGITS.len() as u64, crate::eval::sha256(DIGITS.as_bytes()));
+    meta
+}
+
+/// The image of `small()` with the table of `DIGITS` in it, the table's sections changed by `f` first (the hash is the encoder's).
+fn digit_image(f: impl FnOnce(&mut [Vec<u8>; 8])) -> Vec<u8> {
+    let mut p = small().core.to_parts();
+    p.digits = crate::digits::DigitTable::parse(DIGITS).unwrap().sections().map(<[u8]>::to_vec);
+    f(&mut p.digits);
+    encode(p, &digit_meta())
+}
+
+fn digit_case(f: impl FnOnce(&mut [Vec<u8>; 8])) -> Result<(), LexbinError> {
+    check_image(&digit_image(f))
+}
+
+/// The table an accepted image holds (`None`: no table).
+fn digit_table_of(b: Vec<u8>) -> Option<crate::digits::DigitTable> {
+    crate::digits::DigitTable::of_core(Arc::new(parse(CoreBytes::Owned(b.into_boxed_slice())).unwrap()))
+}
+
+fn swap_rows(s: &mut [u8], size: usize, a: usize, b: usize) {
+    let (x, y) = (s[a * size..(a + 1) * size].to_vec(), s[b * size..(b + 1) * size].to_vec());
+    s[a * size..(a + 1) * size].copy_from_slice(&y);
+    s[b * size..(b + 1) * size].copy_from_slice(&x);
+}
+
+/// The digit sections round trip, and the table read from an image is the table of the text, element by element.
+#[test]
+fn a_digit_table_round_trips_through_the_image() {
+    let b = digit_image(|_| {});
+    let core = parse(CoreBytes::Owned(b.clone().into_boxed_slice())).unwrap();
+    assert_eq!(encode(core.to_parts(), &core.meta), b, "serialize(parse(f)) == f");
+    assert_eq!((core.meta.src_present, core.meta.sources[5].0), (1, DIGITS.len() as u64));
+    let (text, image) = (crate::digits::DigitTable::parse(DIGITS).unwrap(), crate::digits::DigitTable::of_core(Arc::new(core)).unwrap());
+    text.same_as(&image).unwrap();
+    assert_eq!(text.sections(), image.sections(), "the sections' bytes");
+    assert_eq!((text.source(), image.source()), ("text", "text"), "an image in memory is not a mapped file");
+    // The image without a table: every digit section empty, the source marked absent, and no table read from it.
+    let none = image_of(&small());
+    assert!((SEG_DIGITS..NSEG).all(|i| seg(&none, i).1 == 0) && le64(&none, SRC_PRESENT_AT) == 0);
+    assert!(digit_table_of(none).is_none());
+}
+
+#[test]
+fn digit_table_cases() {
+    use LexbinError as E;
+    digit_case(|_| {}).unwrap();
+    // 29: present or not.
+    assert_eq!(digit_case(|d| d[D_META].clear()), Err(E::DigitPresence), "no meta, the other sections not empty");
+    assert_eq!(digit_case(|d| d[D_META].truncate(5 * 8)), Err(E::DigitPresence), "a meta section of 5 values");
+    assert_eq!(digit_case(|d| d[D_META].extend_from_slice(&[0; 8])), Err(E::DigitPresence), "a meta section of 14 values");
+    // The table is there and the header says `digits.tsv` was not.
+    let mut p = small().core.to_parts();
+    p.digits = crate::digits::DigitTable::parse(DIGITS).unwrap().sections().map(<[u8]>::to_vec);
+    assert_eq!(check_image(&encode(p, &small().core.meta)), Err(E::DigitPresence), "a table in a file whose digits.tsv is marked absent");
+    // 30, 31: the arena and the keys' spans. Row 0 of `d` is 我 (3 bytes at offset 0).
+    assert_eq!(digit_case(|d| d[D_ARENA][0] = 0xff), Err(E::DigitArena), "the arena is not UTF-8");
+    assert_eq!(digit_case(|d| { let n = d[D_ARENA].len() as u32; put32(&mut d[D_D], 0, n); }), Err(E::DigitSpan), "a key past the arena");
+    assert_eq!(digit_case(|d| put32(&mut d[D_D], 0, u32::MAX)), Err(E::DigitSpan), "a key past the arena (u32 overflow)");
+    assert_eq!(digit_case(|d| put32(&mut d[D_D], 0, 1)), Err(E::DigitSpan), "a key that starts inside a character");
+    assert_eq!(digit_case(|d| put32(&mut d[D_D], 4, 2)), Err(E::DigitSpan), "a key that ends inside a character");
+    // 我 widened to 我的: inside the arena and on boundaries, but the keys now add up to 3 bytes more than the arena holds.
+    assert_eq!(digit_case(|d| put32(&mut d[D_D], 4, 6)), Err(E::DigitSpan), "keys longer in total than the arena");
+    assert_eq!(
+        digit_case(|d| {
+            let at = d[D_ARENA].len() as u32;
+            d[D_ARENA].extend(std::iter::repeat_n(b'a', 70_000));
+            put32(&mut d[D_D], 0, at);
+            put32(&mut d[D_D], 4, u16::MAX as u32 + 1);
+        }),
+        Err(E::DigitSpan),
+        "a key of 65,536 bytes"
+    );
+    // 32: a key or a `C` character the text cannot hold. `kg` is the first `W` key.
+    let kg = |d: &[Vec<u8>; 8]| le32(&d[D_W], 0) as usize;
+    assert_eq!(digit_case(|d| { let at = kg(d); d[D_ARENA][at] = b'\t'; }), Err(E::DigitKey), "a tab in a key");
+    assert_eq!(digit_case(|d| { let at = kg(d); d[D_ARENA][at + 1] = b'\n'; }), Err(E::DigitKey), "a line feed in a key");
+    assert_eq!(digit_case(|d| put32(&mut d[D_C], 0, '\t' as u32)), Err(E::DigitKey), "a tab as a C character");
+    // 33: the keyed sections ascend strictly.
+    assert_eq!(digit_case(|d| swap_rows(&mut d[D_D], 24, 0, 1)), Err(E::DigitOrder), "d out of order");
+    assert_eq!(digit_case(|d| swap_rows(&mut d[D_W], 16, 1, 2)), Err(E::DigitOrder), "w out of order");
+    assert_eq!(digit_case(|d| { let r = d[D_W][16..32].to_vec(); d[D_W][32..48].copy_from_slice(&r); }), Err(E::DigitOrder), "a w key twice");
+    assert_eq!(digit_case(|d| swap_rows(&mut d[D_Q], 16, 0, 1)), Err(E::DigitOrder), "q out of order");
+    assert_eq!(digit_case(|d| { let k = d[D_P_OUTER][..8].to_vec(); d[D_P_OUTER][16..24].copy_from_slice(&k); }), Err(E::DigitOrder), "a p_outer key twice");
+    // 34: the runs tile p_inner (run 0 is rows 0..2, run 1 rows 2..4).
+    assert_eq!(digit_case(|d| put32(&mut d[D_P_OUTER], 16 + 8, 1)), Err(E::DigitRuns), "two runs that overlap");
+    assert_eq!(digit_case(|d| put32(&mut d[D_P_OUTER], 16 + 8, 3)), Err(E::DigitRuns), "a gap between two runs");
+    assert_eq!(digit_case(|d| put32(&mut d[D_P_OUTER], 8, 1)), Err(E::DigitRuns), "the first run does not start at 0");
+    assert_eq!(digit_case(|d| put32(&mut d[D_P_OUTER], 12, 0)), Err(E::DigitRuns), "an empty run");
+    assert_eq!(digit_case(|d| put32(&mut d[D_P_OUTER], 16 + 12, u32::MAX)), Err(E::DigitRuns), "start + length past 32 bits");
+    assert_eq!(digit_case(|d| put32(&mut d[D_P_OUTER], 16 + 12, 1)), Err(E::DigitRuns), "rows of p_inner in no run");
+    assert_eq!(digit_case(|d| d[D_P_OUTER].clear()), Err(E::DigitRuns), "p_inner with no p_outer");
+    // 35: a run ascends by w.
+    assert_eq!(digit_case(|d| swap_rows(&mut d[D_P_INNER], 16, 2, 3)), Err(E::DigitRunOrder), "a run out of order");
+    // 36: the C characters.
+    assert_eq!(digit_case(|d| put32(&mut d[D_C], 2 * 12, 0xD800)), Err(E::DigitChar), "a surrogate");
+    assert_eq!(digit_case(|d| put32(&mut d[D_C], 2 * 12, 0x11_0000)), Err(E::DigitChar), "past U+10FFFF");
+    assert_eq!(digit_case(|d| swap_rows(&mut d[D_C], 12, 0, 1)), Err(E::DigitChar), "C out of order");
+    // 37: the counts.
+    assert_eq!(digit_case(|d| put64(&mut d[D_META], 0, 0)), Err(E::DigitCounts), "t is 0");
+    assert_eq!(digit_case(|d| put64(&mut d[D_META], 8, 0)), Err(E::DigitCounts), "nd is 0");
+    assert_eq!(digit_case(|d| put64(&mut d[D_META], 16, 1)), Err(E::DigitCounts), "an L count for a length of 0");
+    assert_eq!(digit_case(|d| d[D_C].clear()), Err(E::DigitCounts), "no C row");
+    assert_eq!(digit_case(|d| (0..3).for_each(|i| put64(&mut d[D_C], i * 12 + 4, 0))), Err(E::DigitCounts), "every C count 0");
+    // 38: the sums that the lookups add.
+    assert_eq!(digit_case(|d| put64(&mut d[D_W], 8, u64::MAX)), Err(E::DigitOverflow), "the W counts overflow");
+    assert_eq!(digit_case(|d| put64(&mut d[D_META], 16 + 8, u64::MAX)), Err(E::DigitOverflow), "the L counts overflow");
+    assert_eq!(digit_case(|d| put64(&mut d[D_C], 4, u64::MAX)), Err(E::DigitOverflow), "the C counts overflow");
+    assert_eq!(digit_case(|d| put64(&mut d[D_P_INNER], 8, u64::MAX)), Err(E::DigitOverflow), "the P counts overflow");
+    digit_case(|d| put64(&mut d[D_Q], 8, u64::MAX)).unwrap();
+    // 28: the optional-source bits and an absent source's fields, in the header.
+    let raw = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = image_of(&small());
+        f(&mut b);
+        rehash(&mut b);
+        check_image(&b)
+    };
+    assert_eq!(raw(&|b| put64(b, SRC_PRESENT_AT, 2)), Err(E::SrcPresent), "a bit this version does not use");
+    assert_eq!(raw(&|b| put64(b, SRC_PRESENT_AT, 1 << 63)), Err(E::SrcPresent), "the top bit");
+    assert_eq!(raw(&|b| put64(b, SOURCES_AT + 5 * 40, 1)), Err(E::SrcPresent), "digits.tsv marked absent, with a size");
+    assert_eq!(raw(&|b| b[SOURCES_AT + 5 * 40 + 39] = 1), Err(E::SrcPresent), "digits.tsv marked absent, with a hash");
+    // Present with no table is what a digits.tsv that does not parse builds: accepted.
+    raw(&|b| put64(b, SRC_PRESENT_AT, 1)).unwrap();
+    // A length that is no whole number of elements is the container's (3).
+    assert_eq!(digit_case(|d| d[D_C].push(0)), Err(E::Layout));
+}
+
+/// The fixed queries on an accepted table, with the digits layer's own reads of it: `p_len`, `DigitSums::build`, and a `decide` with a digit
+/// already sent (the digit context: `split_find`'s `P` run, then `choose`).
+fn digit_queries(t: &crate::digits::DigitTable, lm: &Lm, capped: &CappedLexicon) {
+    use crate::digits::{DigitSums, PlainReuse, Scorer};
+    let ctxs = ["我", "有", "的", "", "kg", "\u{1}"];
+    for m in 0..=12 {
+        let _ = (t.p_len(m, false), t.p_len(m, true));
+    }
+    for c in ['0', '1', '.', '\t', '我'] {
+        let _ = t.p_ch(c);
+    }
+    for v in ctxs {
+        let _ = (t.p_d_given(v), t.successors(v).count());
+        for w in ["年", "元", "個", "歲", "kg", ""] {
+            let _ = (t.p_w_given_vd(w, v, 0.01), t.is_successor(v, w));
+        }
+    }
+    let idx = capped.predict_index(lm);
+    let (legal, words) = (capped.legal(lm), idx.digit_words_shared(&t.all_words()));
+    let sums = DigitSums::build(t, idx, &words);
+    let sc = Scorer { table: t, lm, idx, legal: &legal, sums: &sums, cfg: lm.scoring(crate::lm::Profile::Chat) };
+    // `1` is the key of ㄅ and `8` of ㄚ: after a digit sent, the buffer reads as more digits or as the start of ㄅㄚ.
+    for c in ctxs {
+        for (buf, extra, closing) in [(&['1'][..], None, false), (&['1', '8'][..], None, false), (&['1', '8'][..], Some(' '), true), (&['1'][..], Some(' '), true)] {
+            let d = sc.decide(c, &['2'], buf, extra, Some(1), closing, true, Some((crate::digits::RHO, crate::digits::RHO_SYM)), &mut PlainReuse::default());
+            assert!(d.pick.is_some() || d.splits.is_empty());
+        }
+    }
+}
+
+/// 2,000 images with one to three random bits changed in the digit sections or the header fields about them (the hash recomputed): each is
+/// refused, or holds a table the fixed queries run on. Every image is handled on another thread and this one waits at most 5 s for it: a loop
+/// that does not end, or a panic, fails the test. (Debug builds run this with overflow checks on.)
+#[test]
+fn digit_mutations_are_refused_or_safe_within_the_time_limit() {
+    let (tx, rx) = std::sync::mpsc::channel::<(bool, bool)>();
+    let worker = std::thread::spawn(move || {
+        let lm = lm();
+        let l = small();
+        let capped = CappedLexicon::layered(Arc::new(l.core_view()), Arc::new(CappedCore::with_word_masks(&l, &CapMask::new(&l), &lm, None)), &lm, None).unwrap();
+        let base = digit_image(|_| {});
+        let first = seg(&base, SEG_DIGITS).0;
+        // Where a mutation lands: the digit sections' bytes, their entries of the section table, the optional-source bits, the sixth source.
+        let spots: Vec<usize> = (first..base.len()).chain(SEGS_AT + SEG_DIGITS * 16..HASH_AT).chain(SRC_PRESENT_AT..SRC_PRESENT_AT + 8).chain(SOURCES_AT + 5 * 40..SOURCES_AT + 6 * 40).collect();
+        let mut rng = Rng(0x5eed_d161_0003);
+        for _ in 0..2000 {
+            let mut b = base.clone();
+            for _ in 0..1 + rng.below(3) {
+                b[spots[rng.below(spots.len())]] ^= 1 << rng.below(8);
+            }
+            rehash(&mut b);
+            let changed = b != base;
+            let accepted = match parse(CoreBytes::Owned(b.clone().into_boxed_slice())) {
+                Ok(core) => {
+                    assert_eq!(encode(core.to_parts(), &core.meta), b, "an accepted image round trips");
+                    if let Some(t) = crate::digits::DigitTable::of_core(Arc::new(core)) {
+                        digit_queries(&t, &lm, &capped);
+                    }
+                    true
+                }
+                Err(_) => false,
+            };
+            if tx.send((accepted, changed)).is_err() {
+                return;
+            }
+        }
+    });
+    let (mut accepted, mut changed) = (0, 0);
+    for i in 0..2000 {
+        // The first answer also covers loading the model.
+        let wait = std::time::Duration::from_secs(if i == 0 { 120 } else { 5 });
+        let (a, c) = rx.recv_timeout(wait).unwrap_or_else(|e| panic!("mutation {i}: no answer within {wait:?} ({e:?}: a loop that does not end, or a panic)"));
+        accepted += a as usize;
+        changed += (a && c) as usize;
+    }
+    worker.join().unwrap();
+    println!("lexbin digit mutations: 2000 tried, {accepted} accepted, {changed} of them changed");
+    assert!(accepted > 0 && changed > 0 && accepted < 2000, "some mutants are accepted (a count, a key's bytes), most are refused");
+}
+
+/// A data folder for an engine: `small_dir` with an empty demotion table, and `digits.tsv` when `digits` is given.
+fn engine_dir(name: &str, digits: Option<&str>) -> std::path::PathBuf {
+    let d = small_dir(name);
+    std::fs::write(d.join("demote.tsv"), "").unwrap();
+    if let Some(t) = digits {
+        std::fs::write(d.join(DIGITS_FILE), t).unwrap();
+    }
+    d
+}
+
+/// The optional source (docs/spec/lexicon-binary.md §5): a folder without `digits.tsv` builds a file without a table and the engine runs
+/// with the digit feature off, as it does on the text route; a `digits.tsv` that appears or disappears after the build makes the file stale;
+/// one that does not parse builds a file without a table; and with the table in the file the engine reads it from there.
+#[test]
+fn the_digit_table_is_an_optional_source() {
+    use crate::engine::{Engine, Layout};
+    let delta = crate::tone3::neutral_delta();
+    let sources = |d: &std::path::Path| {
+        let e = Engine::new(d, Layout::Standard).unwrap();
+        (e.lexicon_source(), e.digits_source())
+    };
+    // No digits.tsv at build or at load.
+    let d = engine_dir("opt-none", None);
+    let bin = d.join(crate::engine::LEXICON_BIN_FILE);
+    assert_eq!(sources(&d), ("text", "none"), "the text route without the file");
+    let image = build_image(&d).unwrap();
+    assert_eq!(image, build_image(&d).unwrap(), "two builds, the same bytes");
+    write_atomic(&bin, &image).unwrap();
+    let core = open(&bin, &d, true, delta, true).unwrap();
+    assert_eq!((core.meta.src_present, core.meta.sources[5]), (0, (0, [0; 32])));
+    drop(core);
+    assert_eq!(sources(&d), ("mmap", "none"), "the lexicon loads, the digit feature is off");
+    // Absent at build, there at load: stale (never the text of the new file).
+    std::fs::write(d.join(DIGITS_FILE), DIGITS).unwrap();
+    assert_eq!(open(&bin, &d, true, delta, false).err(), Some(LexbinError::Stale(DIGITS_FILE)));
+    assert!(Engine::new(&d, Layout::Standard).is_err(), "a stale file fails the load");
+    // There at build: the table is the file's, digits.tsv is not read again.
+    let image = build_image(&d).unwrap();
+    assert_eq!(image, build_image(&d).unwrap(), "two builds, the same bytes");
+    write_atomic(&bin, &image).unwrap();
+    assert_eq!(sources(&d), ("mmap", "mmap"));
+    let mapped = Arc::new(open(&bin, &d, true, delta, true).unwrap());
+    assert_eq!((mapped.meta.src_present, mapped.meta.sources[5].0), (1, DIGITS.len() as u64));
+    let table = crate::digits::DigitTable::of_core(mapped.clone()).unwrap();
+    crate::digits::DigitTable::parse(DIGITS).unwrap().same_as(&table).unwrap();
+    assert_eq!(table.source(), "mmap");
+    drop((table, mapped));
+    // The same size, other bytes: only the hash check sees it.
+    let other = DIGITS.replace("W\t元\t8", "W\t元\t9");
+    assert_eq!(other.len(), DIGITS.len());
+    std::fs::write(d.join(DIGITS_FILE), &other).unwrap();
+    assert!(open(&bin, &d, true, delta, false).is_ok(), "premise: the sizes match");
+    assert_eq!(open(&bin, &d, true, delta, true).err(), Some(LexbinError::SourceHash(DIGITS_FILE)));
+    // Another size: stale.
+    std::fs::write(d.join(DIGITS_FILE), format!("{DIGITS}W\t月\t1\n")).unwrap();
+    assert_eq!(open(&bin, &d, true, delta, false).err(), Some(LexbinError::Stale(DIGITS_FILE)));
+    // There at build, gone at load: stale.
+    std::fs::remove_file(d.join(DIGITS_FILE)).unwrap();
+    assert_eq!(open(&bin, &d, true, delta, false).err(), Some(LexbinError::Stale(DIGITS_FILE)));
+    assert!(Engine::new(&d, Layout::Standard).is_err());
+    std::fs::remove_dir_all(&d).unwrap();
+    // A digits.tsv that does not parse (and one that is not UTF-8): recorded as there, no table, the lexicon as ever, the feature off as on the text route.
+    for (name, bad) in [("opt-bad", &b"T\t0\nnot a table\n"[..]), ("opt-utf8", &b"T\t1\nN\t1\nC\t\xff\t1\n"[..])] {
+        let d = engine_dir(name, None);
+        std::fs::write(d.join(DIGITS_FILE), bad).unwrap();
+        assert_eq!(sources(&d), ("text", "none"));
+        let bin = d.join(crate::engine::LEXICON_BIN_FILE);
+        write_atomic(&bin, &build_image(&d).unwrap()).unwrap();
+        let core = Arc::new(open(&bin, &d, true, delta, true).unwrap());
+        assert_eq!((core.meta.src_present, core.meta.sources[5].0), (1, bad.len() as u64));
+        assert!(crate::digits::DigitTable::of_core(core).is_none());
+        assert_eq!(sources(&d), ("mmap", "none"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

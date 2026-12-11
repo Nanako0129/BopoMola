@@ -218,7 +218,7 @@ fn a_one_symbol_first_path_is_reranked_and_not_skipped() {
 /// docs/spec/learning.md §4.5 and docs/spec/decoder.md §7: a manual word the n-gram's first path reads through a one-symbol alternative is protected from the rerank
 /// like one typed right (`path_readings_with_fuzzy` hands the mask the lexicon reading, not the typed syllable). 米雅歌 (the manual word of engine_rerank.rs, ㄇㄧˇ ㄧㄚˇ ㄍㄜ) with the
 /// middle syllable typed as an unknown one-symbol slip of ㄧㄚˇ, bit 5 alone, formal, standard strength, the shipping n-gram and small model: it stays 米雅歌 through the rerank. The same
-/// engine on a copy of the lexicon whose manual rows are tagged `slang` (no manual word in the mask) takes it out for another reading: the premise, and the check that fails without the mask.
+/// engine on a copy of the lexicon whose manual rows are tagged `wikt` (no manual word in the mask, and not curated by `GAMMA_SPLIT` unlike `slang`) takes it out for another reading: the premise, and the check that fails without the mask.
 #[test]
 fn a_manual_word_typed_with_a_one_symbol_slip_survives_the_rerank() {
     use core::tinylm::RerankLevel;
@@ -256,7 +256,7 @@ fn a_manual_word_typed_with_a_one_symbol_slip_survives_the_rerank() {
         let f = f.unwrap().path();
         let name = f.file_name().unwrap().to_owned();
         if name == "overlay-add.tsv" {
-            std::fs::write(plain.join(&name), std::fs::read_to_string(&f).unwrap().replace("\tmanual", "\tslang")).unwrap();
+            std::fs::write(plain.join(&name), std::fs::read_to_string(&f).unwrap().replace("\tmanual", "\twikt")).unwrap();
         } else {
             #[cfg(unix)]
             std::os::unix::fs::symlink(&f, plain.join(&name)).unwrap();

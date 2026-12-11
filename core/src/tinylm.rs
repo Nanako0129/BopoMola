@@ -1987,19 +1987,35 @@ impl TinyLm {
     pub fn rerank(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, true)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], true)
+    }
+
+    /// Like [`TinyLm::rerank`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rerank_with_broken(
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, true)
     }
 
     /// Like [`TinyLm::rerank`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
     pub fn rerank_with_ll(
         &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_inner(ng, cands, key, params, masked, learn, false)
+        self.rerank_inner(ng, cands, key, params, masked, learn, &[], false)
+    }
+
+    /// Like [`TinyLm::rerank_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rerank_with_ll_broken(
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16],
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_inner(ng, cands, key, params, masked, learn, broken, false)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_inner(
-        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, skip_confident: bool,
+        &self, ng: &[f64], cands: &[&str], key: &str, params: (f64, f64, f64), masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         // The header's check, for every caller: a NaN alpha or a negative delta from outside the file must not reach `pick`.
         if !valid_params(params) {
@@ -2018,7 +2034,7 @@ impl TinyLm {
         }
         let Some(ll) = self.rerank_ll(&cands[..n], key)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
-        Ok((pick_masked(&ng[..n], &ll, alpha, tau, delta, masked, &term), Some(ll)))
+        Ok((pick_masked_penalized(&ng[..n], &ll, alpha, tau, delta, masked, &term, broken), Some(ll)))
     }
 
     /// What `rerank` and `rerank_colloquial` share: the LLs of the (already cut to `TOPK`) candidates under the key (`key_for`; for versions
@@ -2305,7 +2321,16 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, true)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], true)
+    }
+
+    /// Like [`TinyLm::rerank_colloquial`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rerank_colloquial_with_broken(
+        &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
+        masked: &[bool], learn: &Learning, broken: &[u16],
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, true)
     }
 
     /// Like [`TinyLm::rerank_colloquial`], but never skips the forward pass on confident spans so callers such as `--tinylm-scores` always get `ll`.
@@ -2314,13 +2339,22 @@ impl TinyLm {
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
         masked: &[bool], learn: &Learning,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
-        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, false)
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, &[], false)
+    }
+
+    /// Like [`TinyLm::rerank_colloquial_with_ll`], passing precomputed `broken_curated_counts` for anti-split soft margin (`GAMMA_SPLIT`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rerank_colloquial_with_ll_broken(
+        &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
+        masked: &[bool], learn: &Learning, broken: &[u16],
+    ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
+        self.rerank_colloquial_inner(ng, cands, words, key, co, level, masked, learn, broken, false)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rerank_colloquial_inner(
         &self, ng: &[f64], cands: &[&str], words: &[Vec<&str>], key: &str, co: &Colloquial, level: RerankLevel,
-        masked: &[bool], learn: &Learning, skip_confident: bool,
+        masked: &[bool], learn: &Learning, broken: &[u16], skip_confident: bool,
     ) -> Result<(usize, Option<Vec<f64>>), TinyLmError> {
         let n = cands.len().min(ng.len()).min(words.len()).min(TOPK);
         if n < 2 {
@@ -2338,7 +2372,7 @@ impl TinyLm {
         }
         let Some(ll) = self.rerank_ll(&cands[..n], key)? else { return Ok((0, None)) };
         let term = learn.term(&ll);
-        Ok((colloquial::guarded_pick(&ng[..n], &ll, &col, cell, plain, masked, &term), Some(ll)))
+        Ok((colloquial::guarded_pick_penalized(&ng[..n], &ll, &col, cell, plain, masked, &term, broken), Some(ll)))
     }
 
     /// LL of each (k, c): the sum over the characters of c of log10 P(c_i | [BOS] + k + c_<i), as `tinylm.ll_many`
@@ -2829,7 +2863,61 @@ impl Learning {
 /// `learn[i] > learn[0]`, only such candidates may replace the first (a taught choice would otherwise be out of reach exactly where the n-gram
 /// is sure), and by `delta` like any other; the others are out. Without a learned candidate nothing changes, and with `learn` all 0 every result is the
 /// one `pick` always gave.
+/// Soft margin (in `log10` units) subtracted per curated multi-character span from the rerank anchor
+/// (`words[0]`) that a candidate splits (`broken_curated_counts`).
+pub const GAMMA_SPLIT: f64 = 3.0;
+
+/// For each candidate path in `words` (with `words[0]` as the rerank anchor), count how many
+/// curated multi-character word spans `[a, b)` (`b - a >= 2` Unicode scalar values, `is_curated(w)`)
+/// from `words[0]` are NOT contained inside any single word span `[c, d)` (`c <= a && d >= b`) of
+/// candidate `i`. `out[0]` is always `0`.
+pub fn broken_curated_counts<W: AsRef<str>, P: AsRef<[W]>>(words: &[P], mut is_curated: impl FnMut(&str) -> bool) -> Vec<u16> {
+    if words.len() < 2 {
+        return vec![0; words.len()];
+    }
+    let mut cur_spans: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0usize;
+    for w in words[0].as_ref() {
+        let ws = w.as_ref();
+        let len = ws.chars().count();
+        if len >= 2 && is_curated(ws) {
+            cur_spans.push((pos, pos + len));
+        }
+        pos += len;
+    }
+    if cur_spans.is_empty() {
+        return vec![0; words.len()];
+    }
+    let mut out = vec![0u16; words.len()];
+    let mut cand_spans: Vec<(usize, usize)> = Vec::new();
+    for (i, path) in words.iter().enumerate().skip(1) {
+        cand_spans.clear();
+        let mut cpos = 0usize;
+        for w in path.as_ref() {
+            let len = w.as_ref().chars().count();
+            cand_spans.push((cpos, cpos + len));
+            cpos += len;
+        }
+        let mut broken = 0u16;
+        for &(a, b) in &cur_spans {
+            if !cand_spans.iter().any(|&(c, d)| c <= a && d >= b) {
+                broken = broken.saturating_add(1);
+            }
+        }
+        out[i] = broken;
+    }
+    out
+}
+
 pub fn pick_masked(ng: &[f64], ll: &[f64], alpha: f64, tau: f64, delta: f64, masked: &[bool], learn: &[f64]) -> usize {
+    pick_masked_penalized(ng, ll, alpha, tau, delta, masked, learn, &[])
+}
+
+/// Like [`pick_masked`], subtracting `GAMMA_SPLIT * broken[i]` from each non-anchor candidate `i >= 1`
+/// (`broken.get(i).copied().unwrap_or(0)`). `s0`, `sure`, `taught(i)`, `usable(i)`, and `best_s - s0 >= delta`
+/// are unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn pick_masked_penalized(ng: &[f64], ll: &[f64], alpha: f64, tau: f64, delta: f64, masked: &[bool], learn: &[f64], broken: &[u16]) -> usize {
     if ng.len() < 2 {
         return 0;
     }
@@ -2846,7 +2934,8 @@ pub fn pick_masked(ng: &[f64], ll: &[f64], alpha: f64, tau: f64, delta: f64, mas
         if !usable(i) || (sure && !taught(i)) {
             continue;
         }
-        let s = ng[i] + alpha * ll[i] + (l(i) - l(0));
+        let bc = broken.get(i).copied().unwrap_or(0) as f64;
+        let s = ng[i] + alpha * ll[i] + (l(i) - l(0)) - GAMMA_SPLIT * bc;
         if s > best_s {
             (best, best_s) = (i, s);
         }
@@ -6157,5 +6246,65 @@ mod tests {
         } else {
             println!("SKIPPED: no SME");
         }
+    }
+
+    #[test]
+    fn broken_curated_counts_handles_spans_merges_splits_and_unicode() {
+        let curated = |w: &str| matches!(w, "台北" | "醫學" | "中心" | "我" | "𠀀𠀁" | "𠀀");
+        assert_eq!(broken_curated_counts::<&str, &[&str]>(&[], curated), Vec::<u16>::new());
+        assert_eq!(broken_curated_counts(&[vec!["台北"]], curated), vec![0]);
+
+        // Single-char curated word ("我", "𠀀") is ignored even if curated.
+        assert_eq!(broken_curated_counts(&[vec!["我", "𠀀"], vec!["我𠀀"]], curated), vec![0, 0]);
+
+        // Anchor has "台北" [0, 2) and "中心" [2, 4).
+        // Cand 1: same-span homophone replacement -> 0.
+        // Cand 2: superset merge -> 0.
+        // Cand 3: 2-way split of "台北" -> 1.
+        // Cand 4: 2-way split of both -> 2.
+        // Cand 5: misaligned overlapping split ("台" [0,1), "北中" [1,3), "心" [3,4)) -> breaks both -> 2.
+        let paths = vec![
+            vec!["台北", "中心"],
+            vec!["臺北", "忠信"],
+            vec!["台北中心"],
+            vec!["台", "北", "中心"],
+            vec!["台", "北", "中", "心"],
+            vec!["台", "北中", "心"],
+        ];
+        assert_eq!(broken_curated_counts(&paths, curated), vec![0, 0, 0, 1, 2, 2]);
+
+        // 3-way split & Unicode astral scalar value count (4-byte chars).
+        let curated3 = |w: &str| matches!(w, "台大醫" | "𠀀𠀁");
+        let u_paths = vec![
+            vec!["台大醫", "𠀀𠀁"],
+            vec!["台", "大", "醫", "𠀀𠀁"],
+            vec!["台大醫", "𠀀", "𠀁"],
+            vec!["台", "大", "醫", "𠀀", "𠀁"],
+        ];
+        assert_eq!(broken_curated_counts(&u_paths, curated3), vec![0, 1, 1, 2]);
+    }
+
+    #[test]
+    fn pick_masked_penalized_enforces_gamma_split_and_preserves_masks_and_sinit() {
+        // Gain 1.4 * 2.0 - 0.1 = 2.7 < GAMMA_SPLIT (3.0) -> rejected.
+        assert_eq!(pick_masked_penalized(&[0.0, -0.1], &[0.0, 2.0], 1.4, 2.0, 0.0, &[], &[], &[0, 1]), 0);
+        // Gain 1.4 * 2.5 - 0.1 = 3.4 >= GAMMA_SPLIT (3.0) with delta 0.0 -> accepted.
+        assert_eq!(pick_masked_penalized(&[0.0, -0.1], &[0.0, 2.5], 1.4, 2.0, 0.0, &[], &[], &[0, 1]), 1);
+        // With delta 0.5: 3.4 - 3.0 = 0.4 < 0.5 -> rejected; gain 3.5 >= 3.0 + 0.5 -> accepted.
+        assert_eq!(pick_masked_penalized(&[0.0, -0.1], &[0.0, 2.5], 1.4, 2.0, 0.5, &[], &[], &[0, 1]), 0);
+        assert_eq!(pick_masked_penalized(&[0.0, -0.0], &[0.0, 2.5], 1.4, 2.0, 0.5, &[], &[], &[0, 1]), 1);
+        // Multiple broken spans stack linearly (2 * 3.0 = 6.0).
+        assert_eq!(pick_masked_penalized(&[0.0, -0.1], &[0.0, 4.0], 1.4, 2.0, 0.0, &[], &[], &[0, 2]), 0);
+
+        // manual_mask still blocks masked candidates even when unpenalized; unmasked candidate still faces GAMMA_SPLIT.
+        let ng = [0.0, -0.1, -0.1];
+        let ll = [0.0, 3.0, 2.0];
+        assert_eq!(pick_masked_penalized(&ng, &ll, 1.4, 2.0, 0.0, &[false, true, false], &[], &[0, 0, 1]), 0);
+        assert_eq!(pick_masked_penalized(&ng, &[0.0, 3.0, 2.5], 1.4, 2.0, 0.0, &[false, true, false], &[], &[0, 0, 1]), 2);
+
+        // SINIT taught(i) gate: ng[0] - ng[1] >= tau (sure), candidate 1 is taught (learn[1] > learn[0]).
+        // SINIT opens the gate, but GAMMA_SPLIT = 3.0 still applies to candidate 1's score.
+        assert_eq!(pick_masked_penalized(&[0.0, -3.0], &[-2.0, 0.0], 1.0, 2.0, 0.0, &[], &[0.0, 2.5], &[0, 1]), 0);
+        assert_eq!(pick_masked_penalized(&[0.0, -3.0], &[-2.0, 0.0], 1.0, 2.0, 0.0, &[], &[0.0, 4.5], &[0, 1]), 1);
     }
 }
