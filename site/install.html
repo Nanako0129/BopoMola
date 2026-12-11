@@ -69,13 +69,12 @@
 </tbody>
 </table>
 </div>
-<p class="note">兩種之間可以重新打開安裝程式切換，學習資料與設定不受影響；換了位置之後要登出再登入一次。第一次裝給這台 Mac 時，登入後還要到系統設定加入，安裝程式最後一頁會寫步驟。</p>
+<p class="note">兩種之間可以重新打開安裝程式切換，學習資料與設定不受影響；換了位置之後要登出再登入一次。第一次安裝後，照安裝程式最後一頁的步驟到系統設定加入善解。</p>
 
 <h2 id="homebrew">Homebrew（macOS）</h2>
 <p>Homebrew 只裝在你的帳號。原本透過 <code>nanako0129/tap/shanjie</code> 安裝的使用者，執行 <code>brew update</code> 時會依 tap 的 <code>cask_renames.json</code> 自動移轉到 <code>bopomola</code>。</p>
-<pre><code>brew install --cask nanako0129/tap/bopomola
-"$HOME/Library/Input Methods/善解輸入法.app/Contents/MacOS/shanjie" install</code></pre>
-<p>第二行在系統還不認得善解時註冊並啟用輸入方式；已經啟用的話什麼都不改。結束碼是 3 時，表示系統還沒接受：到「系統設定 → 鍵盤 → 輸入方式」按「+」，選「繁體中文」裡的「善解輸入法」，按「加入」。</p>
+<pre><code>brew install --cask nanako0129/tap/bopomola</code></pre>
+<p>首次安裝後，到「系統設定 → 鍵盤 → 輸入方式」按「編輯⋯」和「+」，選「繁體中文」裡的「善解輸入法」，按「加入」。</p>
 
 <section class="sponsor-box" id="sponsor" aria-labelledby="sponsor-heading">
   <div class="sponsor-box-copy">

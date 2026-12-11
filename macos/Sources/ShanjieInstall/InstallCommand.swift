@@ -12,7 +12,7 @@ public enum InstallCommand {
         }
     }
 
-    static let settingsSteps = "install: open System Settings > Keyboard > Input Sources, press +, choose BopoMola under Chinese (Traditional) and press Add"
+    static let settingsSteps = "install: if the input method is missing from the input menu, go to System Settings > Keyboard > Input Sources > Edit… > + > Chinese (Traditional) / 繁體中文, choose 善解輸入法 (BopoMola) or 善解（開發版）, then press Add"
 
     /// `acceptedAfterWait` is the result of `Registration.waitUntilAccepted` (only read for a
     /// skipped `notAccepted`).
@@ -37,7 +37,7 @@ public enum InstallCommand {
             if result.legacyDisableFailed {
                 messages.append("install: warning: TISDisableInputSource failed for an input mode of an earlier version")
             }
-            return Report(exitCode: 0, messages: messages + ["install: registered and enabled"])
+            return Report(exitCode: 0, messages: messages + ["install: registered and enabled", settingsSteps])
         }
     }
 }

@@ -3,7 +3,7 @@ import XCTest
 
 // docs/spec/install-and-update.md §10.1: the exit code and message of `shanjie install`.
 final class InstallCommandTests: XCTestCase {
-    private let steps = "install: open System Settings > Keyboard > Input Sources, press +, choose BopoMola under Chinese (Traditional) and press Add"
+    private let steps = "install: if the input method is missing from the input menu, go to System Settings > Keyboard > Input Sources > Edit… > + > Chinese (Traditional) / 繁體中文, choose 善解輸入法 (BopoMola) or 善解（開發版）, then press Add"
 
     func testSkippedDoneExitsZero() {
         let r = InstallCommand.report(.init(outcome: .done, skipped: true), acceptedAfterWait: true)
@@ -37,9 +37,9 @@ final class InstallCommandTests: XCTestCase {
 
     func testFullFlowDone() {
         XCTAssertEqual(InstallCommand.report(.init(outcome: .done), acceptedAfterWait: true),
-                       .init(exitCode: 0, messages: ["install: registered and enabled"]))
+                       .init(exitCode: 0, messages: ["install: registered and enabled", steps]))
         XCTAssertEqual(InstallCommand.report(.init(outcome: .done, legacyDisableFailed: true), acceptedAfterWait: true),
                        .init(exitCode: 0, messages: ["install: warning: TISDisableInputSource failed for an input mode of an earlier version",
-                                                     "install: registered and enabled"]))
+                                                     "install: registered and enabled", steps]))
     }
 }

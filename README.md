@@ -118,10 +118,9 @@ Mac 版需要 macOS 26（Tahoe）以上、Apple 晶片，下面三種方式擇�
 
 ```bash
 brew install --cask nanako0129/tap/bopomola
-"$HOME/Library/Input Methods/善解輸入法.app/Contents/MacOS/shanjie" install
 ```
 
-第二行在系統還不認得善解時註冊並啟用輸入方式；結束碼是 3 時，到「系統設定 → 鍵盤 → 輸入方式」按「+」，選「繁體中文」裡的「善解輸入法」，按「加入」。
+首次安裝後，到「系統設定 → 鍵盤 → 輸入方式」按「編輯⋯」和「+」，選「繁體中文」裡的「善解輸入法」，按「加入」。
 
 **手動安裝**（只裝在你的帳號）：從 Releases 下載 `bopomola-<版本>-macos.zip`（v1.0.0 為 `bopomola-<版本>.zip`，v0.9.1 及以前為 `shanjie-<版本>.zip`），用 Finder 解壓，在這個 repo 的根目錄執行 `scripts/install-ime.sh <解壓出來的 善解輸入法.app 路徑>`。
 
@@ -148,7 +147,7 @@ brew install --cask nanako0129/tap/bopomola
 | 問題 | 解法 |
 |---|---|
 | 在 Chrome／Edge 開 Threads、Facebook、Messenger 或 Instagram，組字中按 `Tab` 進預測列焦點卻跳走？ | Chromium 在組字中仍會把 `Tab`（`keyCode 229`、`isComposing: true`）交給網頁，Meta 站群的焦點陷阱會把焦點移走並送出組字（Safari 不受影響）。安裝開源使用者腳本即可解決（Tampermonkey／Violentmonkey）：[Greasy Fork 安裝頁](https://greasyfork.org/scripts/604618) 或 [Nanako0129/shanjie-userscripts](https://github.com/Nanako0129/shanjie-userscripts)。新版 Chrome 須在 `chrome://extensions` → Tampermonkey「詳細資料」開啟「允許使用者腳本」。 |
-| 選單裡找不到善解，或更新後某個 App 打不出字？ | **macOS**：到「系統設定 → 鍵盤 → 輸入方式」按「+」加入「善解輸入法」（首次裝給「這台 Mac」需先登出再登入）；單一 App 打不出字請 `⌘Q` 完全結束再重開。**Windows**：按 `Win`＋空白鍵切換，必要時到語言選項「新增鍵盤」加入，勿移除微軟注音。 |
+| 選單裡找不到善解，或更新後某個 App 打不出字？ | **macOS**：到「系統設定 → 鍵盤 → 輸入方式」，按「編輯⋯」和「+」，選「繁體中文」裡的「善解輸入法」，按「加入」；單一 App 打不出字請 `⌘Q` 完全結束再重開。**Windows**：按 `Win`＋空白鍵切換，必要時到語言選項「新增鍵盤」加入，勿移除微軟注音。 |
 | 為什麼有時善解會反灰、只剩 ABC（macOS）？ | 有程式開啟「安全輸入」（密碼欄、密碼管理器、終端機加密輸入）時，macOS 會暫停個人帳號下的輸入法；重裝並選「這台 Mac」即可在安全輸入時照常使用。 |
 | 改選過一次某個字，之後會一直被搶走嗎？ | 不會。選字記憶依前文分開記錄；macOS 候選窗可按 `⌘⌫` 忘記單詞，macOS／Windows 皆可在選單或設定中全部清除。 |
 

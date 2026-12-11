@@ -58,6 +58,55 @@ PAT="$(HOMEBREW_NO_AUTO_UPDATE=1 brew ruby -e '
   abort "terminate_process must use match: :full" unless kills.first["match"] == "full"
   puts kills.first["name"]' "$T/cask.rb")" || fail "the cask's postflight step (message above)"
 
+HOMEBREW_NO_AUTO_UPDATE=1 brew ruby -e '
+  class CaptureCommand < SystemCommand
+    def self.run!(executable, args:, env:, must_succeed:, **)
+      abort "unexpected postflight executable" unless executable == "/bin/bash"
+      abort "expected a best-effort postflight" if must_succeed
+      abort "unexpected postflight environment" unless env["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin"
+      abort "expected an inline shell script" unless args[0] == "-c" && args.size == 4
+      puts args[3]
+      puts args[1]
+    end
+  end
+
+  config = Cask::Config.new(explicit: { input_methoddir: ARGV[1] })
+  cask = Cask::CaskLoader::FromContentLoader.new(File.read(ARGV[0])).load(config:)
+  artifacts = cask.artifacts.sort
+  move = artifacts.index { |artifact| artifact.is_a?(Cask::Artifact::InputMethod) }
+  stop = artifacts.index { |artifact| artifact.is_a?(Cask::Artifact::PostflightSteps) }
+  refresh = artifacts.index { |artifact| artifact.is_a?(Cask::Artifact::PostflightBlock) }
+  abort "expected move, stop old copy, then refresh" unless move && stop && refresh && move < stop && stop < refresh
+  dsl = Cask::DSL::Postflight.new(cask, CaptureCommand)
+  dsl.instance_eval(&artifacts[refresh].directives.fetch(:postflight))
+' "$T/cask.rb" "$T/custom input methods" > "$T/flight" || fail "could not read the keyboard cache refresh step"
+IFS= read -r binary < "$T/flight"
+[ "$binary" = "$T/custom input methods/善解輸入法.app/Contents/MacOS/shanjie" ] || fail "cask used the wrong input method directory"
+sed '1d' "$T/flight" > "$T/flight.sh"
+refresh_function() { sed -n '/^refresh_keyboard_settings() {$/,/^}$/p' "$1"; }
+[ -n "$(refresh_function "$T/flight.sh")" ] || fail "missing refresh in the cask"
+[ "$(refresh_function "$T/flight.sh")" = "$(refresh_function "$ROOT/scripts/install-ime.sh")" ] \
+  || fail "the cask and install-ime.sh use different refresh commands"
+
+mkdir -p "$T/tools" "$(dirname "$binary")"
+printf '#!/bin/sh\necho "$*" >> "$FLIGHT_CALLS"\nexit "$FLIGHT_RC"\n' > "$binary"
+for tool in pkill pgrep getconf open; do
+  printf '#!/bin/sh\nprintf "%%s %%s\\n" "%s" "$*" >> "$FLIGHT_CALLS"\nexit 1\n' "$tool" > "$T/tools/$tool"
+done
+chmod +x "$binary" "$T/tools/"*
+for rc in 0 3 1; do
+  calls="$T/flight-calls-$rc"
+  status=0
+  PATH="$T/tools:$PATH" FLIGHT_RC="$rc" FLIGHT_CALLS="$calls" bash "$T/flight.sh" "$binary" || status=$?
+  [ "$(head -n 1 "$calls")" = install ] || fail "the cask did not register before refreshing"
+  if [ "$rc" -eq 1 ]; then
+    [ "$status" -eq 1 ] && [ "$(cat "$calls")" = install ] || fail "the cask refreshed after registration failed"
+  else
+    [ "$status" -eq 0 ] && grep -qx 'open x-apple.systempreferences:com.apple.Keyboard-Settings.extension' "$calls" \
+      || fail "the cask did not open Keyboard settings after registration exit $rc"
+  fi
+done
+
 # Its pattern, through pgrep, which matches like the pkill Homebrew runs: stand-in processes (cat on
 # a pipe, command line set with exec -a) that look like a running input method match, including a
 # system-wide one (--input-methoddir=/Library/Input Methods); ones that only mention its path, the

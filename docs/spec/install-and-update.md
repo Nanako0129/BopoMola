@@ -307,7 +307,7 @@ host 是善解更新往上三層的 bundle（`<host>/Contents/Helpers/善解更�
 | 選擇 | S | U | 動作 | 密碼 | 登記 | 完成頁要求登出 |
 |---|---|---|---|---|---|---|
 | 這台 Mac | 任意 | 有，而且比內附版本新 | `accountNewer`：停下來，畫面說明「你的帳號裡是更新的版本 X」，請用 X 的安裝程式；不改任何東西 | — | — | — |
-| 這台 Mac | 沒有 | 沒有 | 安裝到 `/Library` | 要 | 強制 | 要 |
+| 這台 Mac | 沒有 | 沒有 | 安裝到 `/Library` | 要 | 強制 | 首次安裝成功後直接加入。已有系統紀錄（換位置）或登記／啟用失敗時要 |
 | 這台 Mac | 沒有 | 有 | 安裝到 `/Library`；帳號層那份移走 | 要 | 強制 | 要 |
 | 這台 Mac | 較舊（含讀不到版本） | 沒有 | 更新 `/Library`，舊版留成 `/Library/Input Methods/.shanjie-previous` | 要 | 照舊 | 不要 |
 | 這台 Mac | 較舊 | 有 | 同上；帳號層那份移走 | 要 | 強制 | 要 |
@@ -319,9 +319,9 @@ host 是善解更新往上三層的 bundle（`<host>/Contents/Helpers/善解更�
 | 只有我的帳號 | 沒有 | 其他 | `InstallerPlan.decide(installed:bundled:)`：沒裝或讀不到版本→安裝；較舊→更新；同版→只啟用（次要動作「重新安裝」）；較新→只啟用，不降版 | 不要 | 照舊 | 照舊 |
 
 - `InstallerPlan.decide` 用數字比較（`.numeric`）比對版本字串。
-- 「強制登記」＝不看 §5.8 的跳過規則，對這次安裝的位置呼叫 `TISRegisterInputSource` 並啟用（`moved`）；「照舊」＝§5.8 的規則（系統已認得就不碰）。`moved` 只在換了位置時為真：選「這台 Mac」而帳號層那份被移走或 `/Library` 原本沒有；或選「只有我的帳號」而帳號層原本沒有、系統卻已列出善解。同位置的更新不強制，以免觸發 Caps Lock 的問題（§5.8）。
+- 「強制登記」＝不看 §5.8 的跳過規則，對這次安裝的位置呼叫 `TISRegisterInputSource` 並啟用。「照舊」依 §5.8 的規則。換位置（`moved`）包括把帳號層那份移走，或目標位置和另一層都沒有副本、系統卻已列出善解。首次裝給「這台 Mac」也強制登記。同位置的更新不強制，以免觸發 Caps Lock 的問題（§5.8）。
 - 「帳號層那份移走」在 root 階段成功之後才做；使用者在密碼框按取消時什麼都不動。
-- `firstInstall`（`InstallDecision.firstInstall`）：選「這台 Mac」、`/Library` 沒有善解、帳號層沒有、`listedBeforeCopy` 為假；在任何 TIS 呼叫之前就知道，換位置後走哪個登出畫面由它定（§5.9）。
+- `firstInstall`（`InstallDecision.firstInstall`）：`/Library` 和帳號層都沒有善解，且複製前的 `listedBeforeCopy` 為假。兩個安裝位置的首次安裝都會引導使用者在同一次登入加入善解（§5.9）。
 
 ### 5.4 畫面
 
@@ -338,7 +338,7 @@ host 是善解更新往上三層的 bundle（`<host>/Contents/Helpers/善解更�
 | 失敗 | 「沒有裝好」加白話說明，下面是可選取的錯誤細節（家目錄顯示成 `~`）與「拷貝錯誤細節」；只有「完成」 |
 | 啟用（到系統設定加入） | 「還差一步：到系統設定加入」，三步：按「打開輸入方式設定」；在「文字輸入」的「輸入方式」按「編輯⋯」再按「+」；選「繁體中文」裡的「善解輸入法」按「加入」。按鈕「打開輸入方式設定」（`NSWorkspace.open` 開 `x-apple.systempreferences:com.apple.Keyboard-Settings.extension`）、「重新檢查」、「完成」。重新檢查沒偵測到時加一句「還沒偵測到，請照上面三步加入。」 |
 | 試打 | §5.11 |
-| 請登出、請登出再加入 | §5.9 |
+| 請登出 | §5.9 |
 
 沒有「現在登出」按鈕：要送 Apple Event 給 loginwindow，hardened runtime 下需要 `automation.apple-events` entitlement，與安裝程式沒有 entitlements 的規則衝突。
 
@@ -386,11 +386,11 @@ root 階段成功之後（或 `moveToSystem` 時不經 root 階段），在安�
 
 | 情況 | 動作 | 回傳 |
 |---|---|---|
-| `moved` 為真，或系統不認得模式（第一次安裝），或有舊模式 | 完整流程 | 依流程 |
+| 強制登記，或系統不認得模式，或有舊模式 | 完整流程 | 依流程 |
 | 已接受、沒有舊模式 | 什麼都不改 | `done`，`skipped = true` |
 | 認得、還沒接受、沒有舊模式 | 什麼都不改 | `notAccepted`，`skipped = true` |
 
-3. 模式不在清單且不是 `moved` 時，先每 0.25 秒重讀，最多 2 秒（剛換完檔，系統可能晚一點才列出），所以全新安裝會等滿 2 秒。`moved` 不重讀。
+3. 模式不在清單且沒有強制登記時，先每 0.25 秒重讀，最多 2 秒（剛換完檔，系統可能晚一點才列出）。強制登記不重讀。
 4. 完整流程：`TISRegisterInputSource(bundleURL)`；找 `.zhuyin` 模式（找不到→ `modeNotListed`，或註冊也失敗時 `registrationFailed`）；啟用本體（沒有模式 ID 的那個 source）與 `.zhuyin`（任一失敗→ `enableFailed`）；確認 `accepted`（否→ `notAccepted`）；倚天延續（§5.10）；停用舊的 `.standard`、`.eten`（失敗只記 `legacyDisableFailed`，不改結果）。本體必須一併啟用，否則模式在任何地方都不列出。
 5. 傳給 `run` 的 bundle URL 與 ID 是參數：安裝程式傳**已安裝那一份**（`/Library` 或 `~/Library` 那份）與從那個 bundle 讀出的 ID，用 `UserDefaults(suiteName: <ID>)`，絕不傳自己 bundle 裡的路徑（被 App Translocation 時那是隨機的唯讀路徑）；`shanjie install` 傳 `Bundle.main`、`UserDefaults.standard`。
 6. `listedOrEnabled(bundleID:)`（歡迎頁、複製之前讀一次，不重讀）：系統列出善解的模式，**或**使用者的已啟用清單裡有善解的 bundle ID（`com.apple.inputsources` 的 `AppleEnabledThirdPartyInputSources`、`com.apple.HIToolbox` 的 `AppleEnabledInputSources`）。為什麼兩者都看：用 `sudo rm -rf` 刪掉 `/Library` 那份之後，系統的輸入法列表數秒內不再列出善解，但已啟用清單還留著它（系統設定看到的就是它）；只看前者會把退回當成全新安裝。不能用 `run` 開頭的那次讀取，因為它在複製之後。
@@ -402,21 +402,25 @@ root 階段成功之後（或 `moveToSystem` 時不經 root 階段），在安�
 
 「重新檢查」：先用新程序確認系統已接受，沒接受就回「啟用」並加「還沒偵測到…」，不碰任何會改 TIS 的函式；接受了才呼叫 `Registration.run`，這時 `notAccepted` 是本程序列表過期，仍到試打。
 
-**換位置後**（`moved`）`InstallerFlow.next(after:moved:firstInstall:)`：登記完成之前不輪詢，也不帶使用者去系統設定，因為換位置後到登出之前，系統設定裡都還沒有善解：
+**首次安裝與換位置**由 `InstallerFlow.next(after:decision:)` 選擇畫面。換位置時，舊 bundle 曾在程序執行中被替換，仍請使用者登出再登入（§5.7）。
 
-| 登記結果 | 第一次安裝 | 畫面 |
-|---|---|---|
-| `done` | 任何 | 「請登出」 |
-| `notAccepted`、`modeNotListed` | 否 | 「請登出」 |
-| `notAccepted`、`modeNotListed` | 是 | 「請登出，再加入」（步驟列停在「啟用」） |
-| `registrationFailed`、`enableFailed` | 任何 | 失敗畫面，加同一句登出提示（失敗文字是「系統沒有登記這個輸入法。」或「系統沒有啟用這個輸入法。」，不叫使用者去系統設定） |
+| 登記結果 | 首次裝給這台 Mac | 首次只裝在我的帳號 | 換位置 |
+|---|---|---|---|
+| `done`、`notAccepted`、`modeNotListed` | 啟用（到系統設定加入） | 啟用（到系統設定加入） | 請登出 |
+| `registrationFailed`、`enableFailed` | 失敗，加登出提示 | 失敗，加手動加入步驟 | 失敗，加登出提示 |
+
+2026-12-11 在 macOS 27.2.1（26B131）用 `~/Library/Input Methods` 的開發版實測：
+
+1. `TISRegisterInputSource` 回來後，`TISCreateInputSourceList(nil, true)` 立刻列出新 bundle。`.zhuyin` 的 `kTISPropertyInputSourceIsEnabled` 在 `tsInputModeDefaultStateKey = true` 時是 `true`，但還沒進使用者的已啟用清單。把預設值設成 `false` 時該旗標也變成 `false`。短命 CLI 的 `TISEnableInputSource` 回 `noErr` 後，`com.apple.inputsources` 的 `AppleEnabledThirdPartyInputSources` 要等 `cfprefsd` 寫入磁碟，另一專案量到約兩分鐘。這次實測中善解沒有自己出現在輸入選單，使用者仍要手動加入。
+2. 「+」對話框在 `/System/Library/ExtensionKit/Extensions/KeyboardSettings.appex/Contents/MacOS/KeyboardSettings` 裡。擴充程序啟動時讀相同使用者的 `$(getconf DARWIN_USER_CACHE_DIR)/com.apple.Keyboard-Settings.extension/` 內的 `com.apple.IntlDataCache.le` 和 `com.apple.IntlDataCache.le.kbdx`。刷新前對 `.kbdx` 跑 `strings` 找不到 `com.nyanako.inputmethod.shanjie.dev`。
+3. 先以 `pkill -x "System Settings"` 結束系統設定，再以完整執行檔路徑精確比對並結束鍵盤設定擴充程序。只刪該資料夾下一層以 `com.apple.IntlDataCache` 開頭的一般檔案，略過符號連結和子資料夾。接著用 `pkill -KILL -x` 結束 `TextInputSwitcher` 和 `CursorUIViewService`，兩者會自行重啟。開啟 `x-apple.systempreferences:com.apple.Keyboard-Settings.extension` 後，重建的 `.kbdx` 包含開發版 ID，使用者在同一次登入中從「+」加入善解並成功打字。[msime PR #11992](https://github.com/metasequoiaime/msime/pull/11992) 在同一組建也驗證了 root 裝到 `/Library/Input Methods`、再由登入使用者登記的做法。
+
+安裝程式在登記後，引導使用者按「打開輸入方式設定」，在首次開啟前刷新一次。獨立的 `install-ime.sh` 和 Homebrew 安裝後步驟在 `shanjie install` 回傳 0 或 3 時刷新並開啟鍵盤設定。沙盒內的 `shanjie install` 只做登記和啟用，刷新由沙盒外的呼叫端執行。程序沒在執行、快取不存在或無法移除時仍可繼續。
 
 - 「請登出」：「✓ 已經裝好了，請登出再登入」＋「系統設定如果問要不要允許善解，先按『允許』再登出。」＋「請登出再登入一次，善解才會在所有 App 裡正常。登入後輸入法選單裡如果沒有善解，請重新打開這個安裝程式。」只有「好」一個按鈕（結束安裝程式，不替使用者登出）。
-- 「請登出，再加入」：「1. 請登出再登入一次。2. 登入後到『系統設定 → 鍵盤』，在『文字輸入』的『輸入方式』按『編輯⋯』，再按『+』。3. 選『繁體中文』裡的『善解輸入法』，按『加入』。」加「系統設定如果現在自己打開了：問要不要允許善解，就先按『允許』；然後可以關掉，登入後再加。登入後如果找不到善解，請重新打開這個安裝程式。」第一次安裝的系統不接受，登出後輸入選單裡也沒有善解；從別的位置換過來的善解是系統原本就列出的，登出後照樣列出，所以不叫使用者加入。
-- 換位置且結果是 `notAccepted` 時，登記後在背景等系統的答覆（每 0.5 秒一個新程序，最多 240 次，約 2 分鐘），讀到已接受時：第一次安裝的畫面從「請登出，再加入」換成「請登出」，並寫一行 `return:` log（接受時安裝程式在不在前景，或逾時）。這個等待本身不叫回安裝程式。
-- **系統設定叫回來**：系統在啟用呼叫的同一刻自己打開系統設定，蓋住安裝程式的最後一頁。`InstallerFlow.watchesSystemSettings`：只在兩個登出頁，而且這次登記真的呼叫了啟用（沒有跳過、結果是 `done`、`notAccepted` 或 `enableFailed`）才監看。接下來 10 秒內，`com.apple.systempreferences` 一拿到前景，就把安裝程式帶回前面（`activate`、`orderFrontRegardless`、`makeKeyAndOrderFront`）並讓 Dock 圖示跳（`.criticalRequest`，安裝程式變成 active 時自動停）；當下系統設定已在前面就立刻做；使用者按了任何按鈕就停止監看。叫使用者去系統設定的頁面（啟用、失敗）一律不叫回來。〔推論〕系統設定若問「允許」，那個問題會在安裝程式後面，所以兩個登出頁都寫「先按允許再登出」。
-- 靜態 log（subsystem `com.nyanako.shanjie.installer`）：`registration: forced (location changed)` 或 `registration: as before`；`registration outcome: <結果>`；`return: accepted, not in front`／`return: accepted, in front`／`return: not accepted within the wait`；倚天延續沒在換檔前寫進檔案時 `layout carry-over not on disk before the swap; continuing`。
-- 登出再登入後重開安裝程式，會落在「同版、沒有帳號層」：只啟用、照舊登記，系統還沒接受時才照一般流程引導到系統設定加入。所以「到系統設定加入」一律在登出之後。
+- 換位置且結果是 `notAccepted` 時，登記後在背景等系統的答覆（每 0.5 秒一個新程序，最多 240 次，約 2 分鐘），只寫 `return:` log。
+- **系統設定叫回來**：系統可能在啟用時自行打開系統設定，蓋住安裝程式。`InstallerFlow.watchesSystemSettings` 只在「請登出」且真的呼叫了啟用時監看。接下來 10 秒內，`com.apple.systempreferences` 一拿到前景，就把安裝程式帶回前面並讓 Dock 圖示跳。系統設定已在前景時立即叫回，使用者按下按鈕時停止監看。登出頁會請使用者先回答系統設定的「允許」詢問。
+- 靜態 log（subsystem `com.nyanako.shanjie.installer`）：`registration: forced (location changed)`、`registration: forced (first install)` 或 `registration: as before`。`registration outcome: <結果>` 記登記結果。`return: accepted, not in front`、`return: accepted, in front` 或 `return: not accepted within the wait` 記換位置後的等待結果。倚天延續沒在換檔前寫進檔案時記 `layout carry-over not on disk before the swap; continuing`。
 
 ### 5.10 倚天排列沿用
 
@@ -438,7 +442,7 @@ root 階段成功之後（或 `moveToSystem` 時不經 root 階段），在安�
 
 安裝程式的執行檔只認兩個特殊形式，其餘一律照一般啟動：
 
-- `shanjie-installer --render-steps <資料夾>`（剛好這兩個參數）：資料夾必須已存在；把每個畫面在淺色、深色下各畫成一張 2× 的 PNG（`<名稱>-light.png`、`<名稱>-dark.png`），以不覆蓋的方式寫（同名檔已存在就失敗），然後結束。畫面共 16 個（歡迎的三種狀態、同版、被擋下、安裝中、密碼、失敗、啟用中、啟用、試打、請登出、請登出再加入、失敗加登出、較新、帳號層較新），共 32 張；版本號與錯誤文字是寫死的假資料。不開視窗，不讀 `~/Library/Input Methods`，不呼叫複製、登記、TIS，也不寫那個資料夾以外的東西。真正的流程與畫面輸出共用同一份建畫面程式碼（`Screen`／`StepView`），建畫面的函式只接參數、不引用 `Paths`、`InstallerPlan.decide`、複製或登記。這是「agent 與 CI 不啟動安裝程式」之外唯一允許執行的形式，只由 main 在 repo 外的暫存資料夾對 `swift build` 出的裸執行檔執行。
+- `shanjie-installer --render-steps <資料夾>`（剛好這兩個參數）：資料夾必須已存在。把 15 個畫面在淺色、深色下各畫成一張 2× 的 PNG（`<名稱>-light.png`、`<名稱>-dark.png`），共 30 張。同名檔已存在就失敗。版本號與錯誤文字使用固定的假資料。真正的流程與畫面輸出共用 `Screen`／`StepView`。輸出模式只畫圖到指定資料夾，不開視窗、不執行安裝、登記或刷新。這是「agent 與 CI 不啟動安裝程式」之外唯一允許執行的形式，只由 main 在 repo 外的暫存資料夾對 `swift build` 出的裸執行檔執行。
 - `shanjie-installer --accepted-check <bundle ID>`（剛好這兩個參數）：在建立 `NSApplication` 之前，讀 `Registration.isAccepted`，已接受結束碼 0，否則 1。安裝程式用自己的執行檔以新程序呼叫它，逾時 5 秒當未接受。
 
 安裝程式不寫自己的偏好設定（只有 §5.10 寫進輸入法網域的 `layout`）、不連網、不留下背景程序；按「完成」或關閉視窗就結束。agent 與 CI 都不啟動它、不執行它的執行檔（CI 只檢查 bundle 結構與簽章）。
@@ -455,7 +459,7 @@ root 階段成功之後（或 `moveToSystem` 時不經 root 階段），在安�
 - 一台 Mac 一份正式 ID：要把正式 ID 裝進 `~/Library`、而 `/Library/Input Methods/善解輸入法.app` 存在（含懸空連結）時，什麼都不改，印出：`sudo rm -rf "/Library/Input Methods/善解輸入法.app" "/Library/Input Methods/.shanjie-previous"` 後結束碼 1。
 - `SHANJIE_INSTALL_NO_COPY=1` 且參數剛好是 `/Library/Input Methods/善解輸入法.app`（安裝程式的使用者階段）：不複製，只做 §5.7 的三步，登記留給安裝程式。
 - 步驟：(1) 複製到 `~/Library/Input Methods/.shanjie-staging-XXXXXX`（`ditto`；失敗不動已安裝的）；(2) 把舊版（DEST，或只裝了舊名時的 `shanjie.app`）移成上一版（先 `chmod -R u+w` 再刪原有的上一版），新的 `mv` 到位；兩個名稱都裝過時，新名稱的那份當上一版、舊名稱的只刪除；(3) `lsregister -f` 新的、結束執行中的舊程序（`pkill -U <uid> -f` 全路徑樣式，家目錄的正規表示式字元跳脫，正式 ID 比對兩個名稱與兩個位置，開發版只比對自己的資料夾，所以裝開發版不會停掉正式版），最多等 5 秒（10×0.5）；(4) 除非 `SHANJIE_INSTALL_SKIP_REGISTER=1` 或不複製模式，執行 `<目的地>/Contents/MacOS/shanjie install`。中途被打斷且舊版已移開、新版還沒到位時，清理程序把新版放到位並印出補救指令。
-- 結束碼：`shanjie install` 回 3 → 印「系統還沒接受新的輸入法：請打開『系統設定 → 鍵盤 → 輸入方式』，按『+』，選『繁體中文』裡的『<名稱>』，按『加入』。」並以 3 結束（不重跑整個腳本：那會把剛裝的當上一版、刪掉真正的上一版）；其他非 0 → 印失敗訊息、依上一版是兩模式舊版或一般舊版印出退回指令，正式 ID 另提醒退回沒有沙盒的版本時看不到學習資料與設定（§9）；成功印最後一行「Next:…」。
+- 結束碼：`shanjie install` 回 0 或 3 時會刷新快取並開啟鍵盤設定（§5.9），提示在「輸入方式」按「編輯⋯」和「+」，從「繁體中文」選善解再按「加入」。回 3 時保留結束碼（重跑整個腳本會把剛裝的當上一版，刪掉真正的上一版）。其他非 0 時印失敗訊息，依上一版是兩模式舊版或一般舊版印出退回指令，正式 ID 另提醒退回沒有沙盒的版本時看不到學習資料與設定（§9）。
 - 沒有 `--deep`、沒有 sudo、不寫系統目錄。
 
 ### 6.2 `shanjie install`
@@ -464,7 +468,7 @@ root 階段成功之後（或 `moveToSystem` 時不經 root 階段），在安�
 
 | 結果 | 訊息 | 結束碼 |
 |---|---|---|
-| 完整流程 `done` | `install: registered and enabled`（停用舊模式失敗時另加警告） | 0 |
+| 完整流程 `done` | `install: registered and enabled` ＋選單缺少善解時到系統設定加入的步驟（停用舊模式失敗時另加警告） | 0 |
 | 跳過的 `done`，或跳過的 `notAccepted` 在等待內接受 | `install: already enabled; registration skipped` | 0 |
 | `modeNotListed` | `install: the input mode is not listed yet` ＋系統設定的步驟 | 3 |
 | `notAccepted`（完整流程後，或跳過而等不到） | `install: the system has not accepted the input method yet` ＋系統設定的步驟 | 3 |
@@ -536,7 +540,7 @@ sign 工作不 checkout、不跑任何 repo 的程式：只用 Apple 的工具�
 - 安裝指令：`brew install --cask nanako0129/tap/bopomola`。範本必須放在路徑含 `Casks/` 的位置，`brew style` 才套 cask 規則。`Nanako0129/homebrew-tap` 內附 `cask_renames.json`（`{"shanjie": "bopomola"}`），既有以舊名 `shanjie` 安裝的 Homebrew 使用者在 `brew update` 時會自動移轉到 `bopomola`。
 - 內容：`url` 指向 Release 的 `bopomola-#{version}-macos.zip`；`name`「善解輸入法」、「BopoMola」；`depends_on arch: :arm64`、`macos: :sonoma`；`input_method "善解輸入法.app"`（Homebrew 搬到 `~/Library/Input Methods`，只做帳號層；`/Library` 用安裝程式。brew 裝的時候 `/Library` 已有一份會變成兩份，cask 不擋）。
 - `auto_updates true`：brew 不再主動升級，交給 Sparkle。因此一般的 `brew upgrade` 可能略過這個 cask；指名升級用 `brew upgrade --cask nanako0129/tap/bopomola`。實際行為未量（範本的註解標明）。
-- **不在 cask 裡執行 `shanjie install`**：`postflight do` 會被 `brew style` 判為違規，`postflight_steps` 在 Homebrew 的沙盒裡執行（`HOME` 是暫存資料夾、擋住讀取真正的家目錄），`~` 開頭的指令路徑也不展開；就算放行，TIS 在那個沙盒裡能不能註冊也沒有量過。所以由 `caveats` 請使用者執行 `"$HOME/Library/Input Methods/善解輸入法.app/Contents/MacOS/shanjie" install`，結束碼 3 時到系統設定 → 鍵盤 → 輸入方式加入。
+- cask 在 `postflight_steps` 停止舊版後，由第三方 tap 仍支援的 `postflight` 執行已安裝的 `shanjie install`，以 Homebrew 設定的輸入法目錄定位。結束碼 0 或 3 時，shell 依 §5.9 刷新並開啟鍵盤設定，`caveats` 提示使用者到「輸入方式」加入。結構化步驟的 Homebrew 沙盒限制快取寫入和開啟系統設定，因此這個 cask 的樣式檢查排除 `Cask/InstallSteps`。Homebrew 將舊式安裝後區塊標為棄用。[Homebrew Cask Cookbook](https://docs.brew.sh/Cask-Cookbook#stanza-flight_steps)
 - 升級後由新版接手：`postflight_steps` 裡一步 `terminate_process`（`match: :full`，帶一句 notice），pattern 是 `^[^ ]*/Library/Input Methods/(善解輸入法|shanjie)\.app/Contents/MacOS/shanjie$`。結尾錨定執行檔，所以帶參數的 `shanjie install` 與別的程式只是在參數裡提到這個路徑都不符合；開頭 `[^ ]*` 可為空，所以系統層的 `/Library/Input Methods` 也符合；`.shanjie-previous` 裡的上一版不符合；家目錄路徑含空白的帳號不會被結束（要手動結束舊程序或登出）。pattern 不錨定家目錄，因為 postflight 在 Homebrew 沙盒裡、HOME 是暫存資料夾，而 `pkill` 本來就只能結束自己帳號的程序。為什麼在 postflight 而不用 `uninstall on_upgrade`：升級時 Homebrew 從已安裝那一版的 receipt 讀解除安裝步驟，`on_upgrade` 在 JSON 裡是字串，`uninstall_phase` 只認 Symbol 或 Array，所以被略過（Homebrew 7.0.7 實測）；就算修好，`Uninstall` 也排在把新 bundle 搬進來之前，只會讓舊版有機會被重新啟動。postflight 是安裝階段最後一步，系統之後啟動的一定是新版。
 - `uninstall signal: ["TERM", "com.nyanako.inputmethod.shanjie"]`：解除安裝時結束執行中的程序。
 - `zap trash`：`~/Library/Application Support/shanjie`、`~/Library/Containers/com.nyanako.inputmethod.shanjie`、`~/Library/Preferences/com.nyanako.inputmethod.shanjie.plist`（沙盒版把前兩者以外的資料搬進 container）。
@@ -623,7 +627,8 @@ EOF
 | `InstallerPlanTests` | `macos/Tests/ShanjieInstallTests/InstallerPlanTests.swift` | `InstallerPlan.decide` 與 §5.3 的決策表每一列一個案例（含反方向換位置、帳號層較新、`/Library` 讀不到版本、「複製前沒有列出」才算換位置） |
 | `RootStageTests` | `macos/Tests/ShanjieInstallTests/RootStageTests.swift` | root 指令以一般使用者對暫存根目錄執行：成功安裝與模式、重新安裝保留上一版、改名失敗保留上一版、staging 不被打開、更新、來源帶 ACL 時結果沒有 ACL、指向外面的連結不被跟隨、副本裡的連結保留、正式需求拒絕 ad-hoc 與未簽章的副本與開發版 ID、上層可寫／別人擁有／是符號連結都停、版本低於或高於常數被拒、降版被拒、目的地是符號連結被拒、路徑含不預期字元被拒、版本缺或格式錯被拒、正式參數值、AppleScript 來源還原後與指令逐字相同（含路徑裡的空格與全形字）、指定需求可解析且提早檢查用同一份 |
 | `RegistrationTests` | `macos/Tests/ShanjieInstallTests/RegistrationTests.swift` | 已啟用清單的判定、`decide` 全部組合、`accepted` 需要本體與 `.zhuyin`、未列出會重讀 2 秒、`moved` 永遠走完整流程、跳過時不改任何東西（以注入的計數斷言）、`waitUntilAccepted`（5 秒內接受／一直沒接受）、完整流程後不等 |
-| `InstallerFlowTests` | `macos/Tests/ShanjieInstallTests/InstallerFlowTests.swift` | 每個結果對應的畫面、換位置後的表格每一格、系統設定監看條件、挑 `.zhuyin` 模式、複製路徑的倚天延續（等檔案到磁碟才換檔、等待有上限、沒有延續時只換檔）、`layoutOnDisk` |
+| `InstallerFlowTests` | `macos/Tests/ShanjieInstallTests/InstallerFlowTests.swift` | 首次安裝、換位置、同位置更新各結果對應的畫面、系統設定監看條件、挑 `.zhuyin` 模式、複製路徑的倚天延續（等檔案到磁碟才換檔、等待有上限、沒有延續時只換檔）、`layoutOnDisk` |
+| `KeyboardSettingsRefreshTests` | `macos/Tests/ShanjieInstallTests/KeyboardSettingsRefreshTests.swift` | 模擬結束程序的順序。用暫存目錄驗證只刪前綴符合的一般檔案，略過連結、子目錄和缺少的快取 |
 | `InstallCommandTests` | `macos/Tests/ShanjieInstallTests/InstallCommandTests.swift` | `shanjie install` 的結束碼與訊息 |
 
 - 不呼叫 TIS：狀態用注入的；沒有 `UpdateHost` 以外的 Sparkle 呼叫在測試裡。
@@ -680,7 +685,7 @@ EOF
 - **沙盒拒絕的允許清單**：從按下更新到新版啟動的 `log`，由腳本逐筆比對，**只允許**程序名稱是輸入法、操作是 `mach-lookup`、服務名稱整串等於 `<ID>-spks` 的那一種（輸入法裡只做探測的 Sparkle 會查它，沙盒擋下、Sparkle 當成沒有，探測與更新都不受影響）；其他任何一筆（含 `-spki`）都算失敗。`log` 會合併重複的報告、也有不記錄的規則，所以「沒有其他拒絕」只是煙霧測試，不是證明；證明靠下面的正面量測。
 - **偏好設定左右不了更新**：在輸入法 container 的偏好設定與 `~/Library/Preferences/<ID>.plist` 各寫 `SUFeedURL=http://127.0.0.1:<另一個埠>/x`，啟動善解更新與按「立即檢查」：那個埠收不到任何請求、照常讀測試 feed；兩個網域都寫 `SUSkippedVersion=999`：「立即檢查」照樣顯示新版、按「更新到 X」照樣出現 Sparkle 對話框；在善解更新的對話框按「跳過這個版本」再按「更新到 X」：對話框照常出現。
 - **沙盒擋不擋 `SMJobSubmit`**：對輸入法的程式套一個不進 repo 的小 patch，讓關於頁的一個按鈕直接呼叫一次 `SMJobSubmit(kSMDomainUserLaunchd, …)` 送良性工作（在 container 外建一個標記檔）。先在拿掉沙盒的組建上跑對照組，必須回傳 true 且標記檔出現；沙盒組建回傳 false、沒有標記檔、`launchctl print` 查不到才算關住。結果只作為資訊，本規格不把沙盒當成擋住已在程序內執行程式的保證（§1.3）。
-- **安裝程式**：全新安裝「這台 Mac」（出廠的 `/Library/Input Methods` 擁有者與權限、有沒有「Allow … to enable "BopoMola"?」詢問、完成頁走哪個畫面、`log show` 的 `registration outcome:` 與畫面對照、登出再登入後新開的 App 能打字、背景持有安全輸入時不反灰且選單顯示學習暫停）；取消密碼框（回歡迎頁、`/Library/Input Methods` 沒有新檔含 staging）；帳號層 → 「這台 Mac」的移轉（帳號層只剩 `.shanjie-previous`、log 有強制登記、container 裡的學習檔雜湊不變、0 沙盒拒絕）；「只有我的帳號」被擋下（印移除指令、什麼都沒改）；全新「只有我的帳號」（`registration: as before`、不停在「請登出」）；「這台 Mac」同版重新安裝（成功、上一版在 `.shanjie-previous`、不要求登出）；退回（`sudo rm -rf` 兩個路徑後選「只有我的帳號」，log 有強制登記、停在「請登出」、登出後新開的 App 能打字）。「搬了沒登記」的壞狀態由三條抓到：log 讀不到 `registration: forced (location changed)`、登入後新開的 App 打不了字、系統設定看不到善解（程序路徑抓不到它，只記錄、不當判準）。
+- **安裝程式**：全新安裝「這台 Mac」（出廠的 `/Library/Input Methods` 擁有者與權限、有沒有「Allow … to enable "BopoMola"?」詢問、完成頁走哪個畫面、`log show` 的 `registration outcome:` 與畫面對照、同一次登入從系統設定加入後新開的 App 能打字、背景持有安全輸入時不反灰且選單顯示學習暫停）；取消密碼框（回歡迎頁、`/Library/Input Methods` 沒有新檔含 staging）；帳號層 → 「這台 Mac」的移轉（帳號層只剩 `.shanjie-previous`、log 有強制登記、container 裡的學習檔雜湊不變、0 沙盒拒絕）；「只有我的帳號」被擋下（印移除指令、什麼都沒改）；全新「只有我的帳號」（`registration: as before`、同一次登入能從系統設定加入）；「這台 Mac」同版重新安裝（成功、上一版在 `.shanjie-previous`、不要求登出）；退回（`sudo rm -rf` 兩個路徑後選「只有我的帳號」，log 有強制登記、停在「請登出」、登出後新開的 App 能打字）。「搬了沒登記」的壞狀態由三條抓到：log 讀不到 `registration: forced (location changed)`、登入後新開的 App 打不了字、系統設定看不到善解（程序路徑抓不到它，只記錄、不當判準）。
 - **實機換位置兩次**（Caps Lock 在虛擬機測不了）：退回帳號層、再裝回這台 Mac，每次登出後 Caps Lock 切換仍正常；壞掉先用慢速按鍵修（系統設定 → 輔助使用 → 鍵盤打開慢速按鍵、按一次 Caps Lock、再關掉），修得回來就記下，修不回來是停止條件。
 - **正式路徑**（推 tag 之後）：main 的 `appcast.xml` 有新項目，enclosure 網址等於 Release 的 zip、`length` 等於上傳的 zip 大小；該網址回 200，下載的 SHA-256 等於 `.sha256`；已安裝的新版在關於頁「立即檢查」顯示「已是最新」而不是「檢查失敗」（證明出貨的版本讀得到正式 feed、驗得過 feed 簽章）。第一次真正的更新（上一版 → 這一版）在下一次發版時實機看：`/Library` 與 `~/Library` 兩條都過，container 裡的學習資料還在，`log` 沒有允許清單以外的沙盒拒絕；兩條都過之前不發別的版本。
 - **更新測試版的其他量測**：背景檢查查到新版時沒有彈出任何視窗；把測試 feed 改一個字（簽章失效）檢查要被拒、不顯示新版；錄下檢查與下載的實際請求（目的主機、標頭）；Caps Lock 切換仍有效（Sparkle 不呼叫 TIS 註冊）；更新前就開著的 App 能不能繼續打字、要不要重開。

@@ -66,13 +66,10 @@ public struct InstallDecision: Equatable, Sendable {
     /// The user stage moves the account-layer copy (and the legacy shanjie.app) to .shanjie-previous;
     /// the installer says so while it runs.
     public var movesAccountCopy: Bool
-    /// The location changed: registration is forced (`Registration.decide(moved:)`) and the last
-    /// screen asks for a log out (`InstallerFlow.next(after:moved:firstInstall:)`).
     public var moved: Bool
-    /// A "This Mac" install where the system had no copy before (no account copy, `listedBeforeCopy` false at the welcome screen): after
-    /// the log out the user still adds it in System Settings. A move keeps the
-    /// system's listing, so it only logs out.
     public var firstInstall: Bool
+
+    public var forcesRegistration: Bool { moved || (firstInstall && action == .copyToSystem) }
 
     public init(action: Action, movesAccountCopy: Bool = false, moved: Bool = false, firstInstall: Bool = false) {
         self.action = action
@@ -105,8 +102,8 @@ public struct InstallDecision: Equatable, Sendable {
             }
             switch systemPlan {
             case .install:
-                return InstallDecision(action: .copyToSystem, movesAccountCopy: accountCopy, moved: true,
-                                       firstInstall: !accountCopy && !listedBeforeCopy)
+                let moved = accountCopy || listedBeforeCopy
+                return InstallDecision(action: .copyToSystem, movesAccountCopy: accountCopy, moved: moved, firstInstall: !moved)
             case .update:
                 return InstallDecision(action: .copyToSystem, movesAccountCopy: accountCopy, moved: accountCopy)
             case .enableSame, .enableNewer:
@@ -118,7 +115,7 @@ public struct InstallDecision: Equatable, Sendable {
             if system != nil { return InstallDecision(action: .blocked) }
             // The reverse move: installed in /Library before, removed per the uninstall steps (site/install.html), still in the enabled list.
             if !accountCopy && listedBeforeCopy { return InstallDecision(action: .account(.install), moved: true) }
-            return InstallDecision(action: .account(InstallerPlan.decide(installed: account, bundled: bundled)))
+            return InstallDecision(action: .account(InstallerPlan.decide(installed: account, bundled: bundled)), firstInstall: !accountCopy)
         }
     }
 }
