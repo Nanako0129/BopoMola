@@ -661,7 +661,10 @@ mod imp {
             let user = token::sid_string(&facts.user).unwrap();
             assert!(sddl.contains("D:P"), "protected DACL: {sddl}");
             assert!(sddl.contains(&format!("(A;;FA;;;{user})")) && sddl.contains("(A;;FA;;;SY)"), "user {user} and SYSTEM only: {sddl}");
-            assert!(sddl.contains("ML;;NRNW;;;ME"), "Medium mandatory label: {sddl}");
+            // ConvertSecurityDescriptorToStringSecurityDescriptorW prints the label mask in bit order (NW = 0x1, NR = 0x2), so the
+            // `NRNW` written in LABEL_SDDL reads back as `NWNR` (measured on Windows 11 ARM64: `S:(ML;;NRNW;;;ME)` round-trips to
+            // `S:(ML;;NWNR;;;ME)`).
+            assert!(sddl.contains("ML;;NWNR;;;ME"), "Medium mandatory label: {sddl}");
         }
 
         /// The four formats import; empty, oversize and malformed files are refused and leave the stored scheme as it was.
