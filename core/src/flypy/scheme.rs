@@ -12,7 +12,9 @@ use std::sync::{Arc, OnceLock};
 
 use super::import_ini::parse_ini;
 use super::import_json::parse_json;
-use super::import_rime::parse_rime;
+use super::import_rime::{
+    is_block_scalar_header, parse_rime, split_yaml_mapping, strip_unquoted_yaml_comment,
+};
 use super::pinyin_table::{intern_body, intern_initial_bopo, CANONICAL_SYLLABLES};
 
 /// Maximum raw input size accepted by custom scheme import / validation (64 KiB, checked pre-BOM).
@@ -133,11 +135,10 @@ pub(crate) fn check_text_hygiene(s: &str, raw_input: bool) -> Result<(), SchemeE
 }
 
 /// Splits a line-oriented text (Fcitx5 INI or Rime YAML) enforcing `SCHEME_MAX_LINES` and
-/// `SCHEME_MAX_LINE_BYTES` (excluding CR/LF line endings).
+/// `SCHEME_MAX_LINE_BYTES` (excluding CR/LF line endings; trailing newline at EOF is not an extra line).
 pub(crate) fn check_line_limits(text: &str) -> Result<Vec<&str>, SchemeError> {
     let mut lines = Vec::new();
-    for raw_line in text.split('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    for line in text.lines() {
         if line.len() > SCHEME_MAX_LINE_BYTES {
             return Err(SchemeError::Invalid);
         }
@@ -151,8 +152,7 @@ pub(crate) fn check_line_limits(text: &str) -> Result<Vec<&str>, SchemeError> {
 
 /// Checks whether the first non-empty, non-`#`-comment line is a known Fcitx5 INI section header.
 fn is_ini_header(text: &str) -> bool {
-    for raw_line in text.split('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    for line in text.lines() {
         let trimmed = line.trim_matches(|c| c == ' ' || c == '\t');
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -162,44 +162,42 @@ fn is_ini_header(text: &str) -> bool {
     false
 }
 
-/// Checks whether a validated line-oriented file contains a top-level `speller:` key outside
-/// block scalars and comments.
+/// Checks whether a validated line-oriented file contains a top-level `speller:` (or quoted
+/// `"speller":` / `'speller':`) key outside block scalars and comments, sharing key parsing
+/// with `import_rime`.
 fn looks_like_rime_yaml(text: &str) -> bool {
     let mut in_block: Option<usize> = None;
-    for raw_line in text.split('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    for line in text.lines() {
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        let trimmed = line.trim_matches(|c| c == ' ' || c == '\t');
         if let Some(parent_indent) = in_block {
-            let trimmed = line.trim_matches(|c| c == ' ' || c == '\t');
             if trimmed.is_empty() {
                 continue;
             }
-            let indent = line.bytes().take_while(|&b| b == b' ').count();
             if indent > parent_indent {
                 continue;
             }
             in_block = None;
         }
-        let trimmed = line.trim_matches(|c| c == ' ' || c == '\t');
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if !line.starts_with(' ') && !line.starts_with('\t') {
-            if let Some(rest) = line.strip_prefix("speller:") {
-                let r = rest.trim_matches(|c| c == ' ' || c == '\t');
-                if r.is_empty() || r.starts_with('#') {
-                    return true;
-                }
+        if trimmed == "-" || trimmed.starts_with("- ") || trimmed.starts_with("-\t") {
+            let item_trimmed = trimmed[1..].trim_start_matches(|c| c == ' ' || c == '\t');
+            if is_block_scalar_header(item_trimmed) {
+                in_block = Some(indent);
             }
-            if let Some((_, val)) = line.split_once(':') {
-                let v = val.trim_matches(|c| c == ' ' || c == '\t');
-                if v.starts_with('|') || v.starts_with('>') {
-                    in_block = Some(0);
-                }
+            continue;
+        }
+        if let Ok(Some((key, val))) = split_yaml_mapping(trimmed) {
+            if !line.starts_with(' ')
+                && !line.starts_with('\t')
+                && key == "speller"
+                && strip_unquoted_yaml_comment(val).is_empty()
+            {
+                return true;
             }
-        } else if let Some((_, val)) = trimmed.split_once(':') {
-            let v = val.trim_matches(|c| c == ' ' || c == '\t');
-            if v.starts_with('|') || v.starts_with('>') {
-                let indent = line.bytes().take_while(|&b| b == b' ').count();
+            if is_block_scalar_header(val) {
                 in_block = Some(indent);
             }
         }

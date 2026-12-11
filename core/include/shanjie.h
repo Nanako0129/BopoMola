@@ -805,11 +805,14 @@ void    shanjie_shared_free(ShanjieShared *shared);
 int32_t shanjie_shuangpin_validate(const uint8_t *data, size_t len);
 // engine_set_shuangpin_scheme: switches to a built-in scheme (0 Microsoft, 1 GB/T 34947-2017). Clears composition, cache,
 //   and invalidates pending RerankJob/PredJob on success, returning a cleared snapshot (handled 1, commit "").
+//   Per-engine FirstKeyBodies is rebuilt immediately only when layout == 2 or a FirstKeyBodies table already exists;
+//   otherwise (e.g. a newly created layout 0 engine), a valid switch still returns 0 and defers building until first Flypy lookup.
 //   1 engine or out NULL (*out set to NULL first whenever out != NULL); 2 scheme_id > 1 (state unchanged, *out NULL);
 //   4 internal error (engine reset in discard mode, *out NULL).
 int32_t shanjie_engine_set_shuangpin_scheme(ShanjieEngine *engine, uint32_t scheme_id, ShanjieOutput **out);
 // engine_set_shuangpin_custom: validates `(data, len)` (1..=65536 bytes) and atomically switches to the compiled scheme,
-//   rebuilding per-engine FirstKeyBodies and clearing composition / invalidating pending async jobs.
+//   clearing composition / invalidating pending async jobs (rebuilding per-engine FirstKeyBodies immediately only when
+//   layout == 2 or a FirstKeyBodies table already exists, otherwise deferring until first Flypy lookup).
 //   1 engine, data or out NULL (*out set to NULL first whenever out != NULL); 2 invalid length or scheme (state unchanged, *out NULL);
 //   4 internal error (engine reset in discard mode, *out NULL).
 int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t *data, size_t len, ShanjieOutput **out);

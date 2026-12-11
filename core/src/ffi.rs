@@ -840,7 +840,8 @@ pub unsafe extern "C" fn shanjie_engine_set_shuangpin_scheme(
 
 /// docs/spec/c-abi.md §4.2: validates and switches to a custom Double Pinyin scheme from raw bytes
 /// (`1 <= len <= 65536`, checked strictly before `slice::from_raw_parts`). Atomically swaps scheme,
-/// rebuilds per-engine `FirstKeyBodies`, clears composition and invalidates pending async jobs on success;
+/// rebuilds per-engine `FirstKeyBodies` when on `layout = 2` or already built (otherwise defers until
+/// first Flypy lookup), clears composition and invalidates pending async jobs on success;
 /// preserves state and sets `*out = NULL` on code `2`. Calls `discard(engine)` on code `4`.
 ///
 /// # Safety

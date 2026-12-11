@@ -785,7 +785,20 @@ fn compile_vchewing(root: Vec<(String, JsonValue)>) -> Result<ShuangpinScheme, S
         }
     }
 
+    let mut pair_bodies: BTreeMap<(char, char), Vec<&'static str>> = BTreeMap::new();
+    for &(pair, body) in &pairs {
+        let entry = pair_bodies.entry(pair).or_default();
+        if !entry.contains(&body) {
+            entry.push(body);
+        }
+    }
+
     for (pair, bodies) in alias_pairs {
+        if let Some(existing) = pair_bodies.get(&pair) {
+            if existing.iter().any(|b| !bodies.contains(b)) {
+                return Err(SchemeError::Invalid);
+            }
+        }
         for &body in bodies {
             pairs.push((pair, body));
         }

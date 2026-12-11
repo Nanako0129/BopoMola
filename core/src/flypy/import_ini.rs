@@ -27,11 +27,11 @@ enum Section {
 
 #[derive(Clone, Copy)]
 enum IniZeroMode {
-    /// `=O*`: 1-char doubled (`aa`), 2-char verbatim (`ai`, `er`), 3-char `first + final_key`.
+    /// `=O*`: both fixed `'o'` prefix (`o + final_key`) and direct (`1-char doubled`, `2-char verbatim`, `3-char first + final_key`).
     OStar,
-    /// `=OO`: `finalInitial` (`a->aa`, `ai->a+final(ai)`, `ang->a+final(ang)`).
+    /// `=OO`: direct only (`1-char doubled`, `2-char verbatim`, `3-char first + final_key`).
     DoubleO,
-    /// `=O`: 1-char doubled (`aa`), 2-char verbatim, 3-char `first + final_key` (distinct from `=o`).
+    /// `=O`: fixed `'o'` prefix (`o + final_key`).
     SingleO,
     /// `=o`, `=a`, etc. (lowercase single ASCII letter): fixed carrier key.
     Fixed(char),
@@ -254,42 +254,54 @@ pub(crate) fn parse_ini(text: &str) -> Result<ShuangpinScheme, SchemeError> {
                     pairs.push((pair, body));
                 }
             }
-            continue;
         }
-        let pair_opt = if syl.initial.is_empty() {
-            match zero_mode {
-                Some(IniZeroMode::Fixed(fk)) => {
-                    zero_starts.insert(fk);
-                    lookup_final(syl.final_py).map(|k2| (fk, k2))
-                }
-                Some(IniZeroMode::DoubleO) => {
-                    let k1 = syl.pinyin.as_bytes()[0] as char;
-                    zero_starts.insert(k1);
-                    lookup_final(syl.final_py).map(|k2| (k1, k2))
-                }
-                Some(IniZeroMode::OStar | IniZeroMode::SingleO) => {
-                    let b = syl.pinyin.as_bytes();
-                    let k1 = b[0] as char;
-                    zero_starts.insert(k1);
-                    match b.len() {
-                        1 => Some((k1, k1)),
-                        2 => Some((k1, b[1] as char)),
-                        _ => lookup_final(syl.final_py).map(|k2| (k1, k2)),
-                    }
-                }
-                None => None,
-            }
-        } else {
-            match (py_init_to_key.get(syl.initial).copied(), lookup_final(syl.final_py)) {
-                (Some(k1), Some(k2)) => Some((k1, k2)),
-                _ => None,
-            }
-        };
-
-        if let Some(pair) = pair_opt {
+        let push_pair = |pairs: &mut Vec<((char, char), &'static str)>, pair: (char, char)| {
             for &body in syl.bodies {
                 pairs.push((pair, body));
             }
+        };
+        if syl.initial.is_empty() {
+            let direct_pair = |pinyin: &str, final_py: &str, zero_starts: &mut BTreeSet<char>| -> Option<(char, char)> {
+                let b = pinyin.as_bytes();
+                let k1 = b[0] as char;
+                zero_starts.insert(k1);
+                match b.len() {
+                    1 => Some((k1, k1)),
+                    2 => Some((k1, b[1] as char)),
+                    _ => lookup_final(final_py).map(|k2| (k1, k2)),
+                }
+            };
+            match zero_mode {
+                Some(IniZeroMode::Fixed(fk)) => {
+                    zero_starts.insert(fk);
+                    if let Some(k2) = lookup_final(syl.final_py) {
+                        push_pair(&mut pairs, (fk, k2));
+                    }
+                }
+                Some(IniZeroMode::SingleO) => {
+                    zero_starts.insert('o');
+                    if let Some(k2) = lookup_final(syl.final_py) {
+                        push_pair(&mut pairs, ('o', k2));
+                    }
+                }
+                Some(IniZeroMode::DoubleO) => {
+                    if let Some(pair) = direct_pair(syl.pinyin, syl.final_py, &mut zero_starts) {
+                        push_pair(&mut pairs, pair);
+                    }
+                }
+                Some(IniZeroMode::OStar) => {
+                    zero_starts.insert('o');
+                    if let Some(k2) = lookup_final(syl.final_py) {
+                        push_pair(&mut pairs, ('o', k2));
+                    }
+                    if let Some(pair) = direct_pair(syl.pinyin, syl.final_py, &mut zero_starts) {
+                        push_pair(&mut pairs, pair);
+                    }
+                }
+                None => {}
+            }
+        } else if let (Some(k1), Some(k2)) = (py_init_to_key.get(syl.initial).copied(), lookup_final(syl.final_py)) {
+            push_pair(&mut pairs, (k1, k2));
         }
     }
 

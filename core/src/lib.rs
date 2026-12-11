@@ -2305,7 +2305,7 @@ pub fn decode_beam_toneless(
     for i in 1..=n {
         let mut cand: Vec<(f64, String, Vec<(&str, usize, flypy::TonelessSourceId, bool)>)> = Vec::new();
         let mut idx: HashMap<String, usize> = HashMap::new();
-        for l in 1..=lex.max_len.min(i) {
+        for l in 1..=tl.max_len(colloq).min(i) {
             if hyps[i - l].is_empty() {
                 continue;
             }
@@ -2319,7 +2319,8 @@ pub fn decode_beam_toneless(
             if combos.is_empty() && fuzzy_combos.is_empty() {
                 continue;
             }
-            let mut exact_best: HashMap<&str, (f64, flypy::TonelessSourceId)> = HashMap::new();
+            let mut exact_best: HashMap<&str, (f64, flypy::TonelessSourceId, usize)> = HashMap::new();
+            let mut exact_seq = 0usize;
 
             for combo in &combos {
                 for &sid in tl.find_exact(combo) {
@@ -2330,23 +2331,33 @@ pub fn decode_beam_toneless(
                     for p in range.take(PER_KEY) {
                         let word = lex.word(p);
                         let sc = lex.ent(p).score;
-                        if exact_best.get(word).is_none_or(|&(old_sc, _)| sc > old_sc) {
-                            exact_best.insert(word, (sc, sid));
+                        match exact_best.get_mut(word) {
+                            Some(entry) => {
+                                if sc > entry.0 {
+                                    entry.0 = sc;
+                                    entry.1 = sid;
+                                }
+                            }
+                            None => {
+                                exact_best.insert(word, (sc, sid, exact_seq));
+                                exact_seq += 1;
+                            }
                         }
                     }
                 }
             }
-            let mut exact_list: Vec<(&str, f64, flypy::TonelessSourceId, bool)> = exact_best
+            let mut exact_list: Vec<(&str, f64, flypy::TonelessSourceId, bool, usize)> = exact_best
                 .into_iter()
-                .map(|(word, (sc, sid))| (word, sc, sid, false))
+                .map(|(word, (sc, sid, seq))| (word, sc, sid, false, seq))
                 .collect();
-            exact_list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            exact_list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.4.cmp(&b.4)));
             exact_list.truncate(PER_KEY * 2);
             let exact_words: HashSet<&str> = exact_list.iter().map(|&(w, ..)| w).collect();
 
-            let mut fuzzy_list: Vec<(&str, f64, flypy::TonelessSourceId, bool)> = Vec::new();
+            let mut fuzzy_list: Vec<(&str, f64, flypy::TonelessSourceId, bool, usize)> = Vec::new();
             if !fuzzy_combos.is_empty() {
-                let mut f_best: HashMap<&str, (f64, flypy::TonelessSourceId)> = HashMap::new();
+                let mut f_best: HashMap<&str, (f64, flypy::TonelessSourceId, usize)> = HashMap::new();
+                let mut f_seq = 0usize;
                 for fcombo in &fuzzy_combos {
                     for &sid in tl.find_exact(fcombo) {
                         if sid.is_colloq() {
@@ -2359,18 +2370,27 @@ pub fn decode_beam_toneless(
                                 continue;
                             }
                             let sc = lex.ent(p).score - fuzzy::DELTA_SOUND;
-                            if f_best.get(word).is_none_or(|&(old_sc, _)| sc > old_sc) {
-                                f_best.insert(word, (sc, sid));
+                            match f_best.get_mut(word) {
+                                Some(entry) => {
+                                    if sc > entry.0 {
+                                        entry.0 = sc;
+                                        entry.1 = sid;
+                                    }
+                                }
+                                None => {
+                                    f_best.insert(word, (sc, sid, f_seq));
+                                    f_seq += 1;
+                                }
                             }
                         }
                     }
                 }
-                fuzzy_list = f_best.into_iter().map(|(word, (sc, sid))| (word, sc, sid, true)).collect();
-                fuzzy_list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+                fuzzy_list = f_best.into_iter().map(|(word, (sc, sid, seq))| (word, sc, sid, true, seq)).collect();
+                fuzzy_list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.4.cmp(&b.4)));
                 fuzzy_list.truncate(PER_KEY);
             }
 
-            for (word, lp, sid, sound) in exact_list.into_iter().chain(fuzzy_list) {
+            for (word, lp, sid, sound, _) in exact_list.into_iter().chain(fuzzy_list) {
                 for (s, surf, ws) in &hyps[i - l] {
                     let sc = s + lp;
                     scratch.clear();
@@ -2410,7 +2430,7 @@ pub fn decode_beam_toneless(
 }
 
 impl Lexicon {
-    fn collect_toneless_bucket(&self, tl: &flypy::TonelessIndex, key: &[u16], span_len: usize, colloq: bool, cap: Option<usize>, items: &mut Vec<flypy::TonelessCand>) {
+    fn collect_toneless_bucket(&self, tl: &flypy::TonelessIndex, key: &[u32], span_len: usize, colloq: bool, cap: Option<usize>, items: &mut Vec<flypy::TonelessCand>) {
         for &sid in tl.find_exact(key) {
             if sid.is_colloq() && !colloq {
                 continue;
@@ -2513,7 +2533,7 @@ impl Lexicon {
                     self.collect_toneless_bucket(tl, &[bid], 1, colloq, Some(PER_KEY), &mut trailing_items);
                 }
             } else {
-                if target_len <= self.max_len {
+                if target_len <= tl.max_len(colloq) {
                     for combo in tl.span_trailing_exact_combos(segs, key, fkb) {
                         self.collect_toneless_bucket(tl, &combo, target_len, colloq, Some(PER_KEY), &mut trailing_items);
                     }
@@ -2542,7 +2562,7 @@ impl Lexicon {
         }
 
         let n = segs.len();
-        let max_l = self.max_len.max(new_words.iter().map(|(r, ..)| r.len()).max().unwrap_or(0));
+        let max_l = tl.max_len(colloq).max(new_words.iter().map(|(r, ..)| r.len()).max().unwrap_or(0));
         for l in (1..=n.min(max_l)).rev() {
             let span_segs = &segs[..l];
             let mut span_items: Vec<flypy::TonelessCand> = Vec::new();

@@ -3993,7 +3993,7 @@ struct TonelessItem<'a> {
 #[allow(clippy::too_many_arguments)]
 fn toneless_span_items<'a, 'f>(
     lex: &'a CappedLexicon,
-    combos: Vec<Vec<u16>>,
+    combos: Vec<Vec<u32>>,
     span_segs: &[crate::flypy::FlySeg],
     l: usize,
     learn: Option<&Learner>,
@@ -4914,7 +4914,7 @@ impl CappedLexicon {
         let mut seen: HashSet<(String, usize)> = HashSet::new();
 
         if let Some(key) = incomplete_key {
-            let combos: Vec<Vec<u16>> = fkb.get(key).iter().map(|&id| vec![id]).collect();
+            let combos: Vec<Vec<u32>> = fkb.get(key).iter().map(|&id| vec![id]).collect();
             let items = toneless_span_items(self, combos, &[], 1, None, &[], 0, delta_sound, colloq, None);
             let mut scored: Vec<(crate::flypy::TonelessCand, bool)> = items
                 .iter()
@@ -5047,7 +5047,7 @@ impl CappedLexicon {
             let pcombos = env.tl.span_prefix_combos(segs);
             env.scan_prefix_buckets(&pcombos, 64, false, &mut by_word);
             if n == 1 && !pcombos.is_empty() {
-                let mut first_bodies: Vec<u16> = pcombos.iter().filter_map(|c| c.first().copied()).collect();
+                let mut first_bodies: Vec<u32> = pcombos.iter().filter_map(|c| c.first().copied()).collect();
                 first_bodies.sort_unstable();
                 first_bodies.dedup();
                 env.collect_single_syl_ctx_recall(&first_bodies, &mut by_word);
@@ -5267,7 +5267,7 @@ impl<'a> FlypyCompEnv<'a> {
         }
     }
 
-    fn scan_prefix_buckets(&self, prefixes: &[Vec<u16>], cap: usize, exact_trailing: bool, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+    fn scan_prefix_buckets(&self, prefixes: &[Vec<u32>], cap: usize, exact_trailing: bool, map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
         let mut pool: Vec<(f64, usize, crate::flypy::TonelessSourceId)> = Vec::new();
         for prefix in prefixes {
             for (bkey, sids) in self.tl.find_prefix_buckets(prefix) {
@@ -5422,7 +5422,7 @@ impl<'a> FlypyCompEnv<'a> {
         &self,
         min_len: usize,
         max_len: usize,
-        allowed_bodies: Option<&[u16]>,
+        allowed_bodies: Option<&[u32]>,
         single_cap: usize,
         multi_cap: usize,
         map: &mut HashMap<String, crate::flypy::FlypyCompletion>,
@@ -5478,7 +5478,7 @@ impl<'a> FlypyCompEnv<'a> {
         }
     }
 
-    fn collect_single_syl_ctx_recall(&self, first_bodies: &[u16], map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
+    fn collect_single_syl_ctx_recall(&self, first_bodies: &[u32], map: &mut HashMap<String, crate::flypy::FlypyCompletion>) {
         if self.scfg0.hist_key == crate::learn::SENTINEL || self.env0.ctx.idx.is_none() {
             return;
         }

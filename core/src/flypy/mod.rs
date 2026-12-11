@@ -146,7 +146,7 @@ pub fn valid_prefix_len(segs: &[FlySeg]) -> usize {
 /// Per-engine table mapping each first key `'a'..='z'` to every sorted lexicon `body_id`
 /// reachable via `scheme.parse_syllable(key, second)` across all 27 second keys (`'a'..='z'` + `';'`).
 pub struct FirstKeyBodies {
-    keys: [Vec<u16>; 26],
+    keys: [Vec<u32>; 26],
 }
 
 impl FirstKeyBodies {
@@ -172,7 +172,7 @@ impl FirstKeyBodies {
     }
 
     #[inline]
-    pub fn get(&self, key: char) -> &[u16] {
+    pub fn get(&self, key: char) -> &[u32] {
         let lower = key.to_ascii_lowercase();
         if !lower.is_ascii_lowercase() {
             return &[];
@@ -209,7 +209,7 @@ struct Bucket {
     key_off: u32,
     key_len: u32,
     reading_off: u32,
-    reading_len: u16,
+    reading_len: u32,
 }
 
 /// Lazy, scheme-independent CSR index mapping toneless Bopomofo body sequences to every matching
@@ -217,13 +217,15 @@ struct Bucket {
 /// using different Double Pinyin schemes via `Arc<Lexicon>`.
 pub struct TonelessIndex {
     body_names: Vec<String>,
-    body_map: HashMap<String, u16>,
-    syl_to_body: Vec<u16>,
-    key_pool: Vec<u16>,
+    body_map: HashMap<String, u32>,
+    syl_to_body: Vec<u32>,
+    key_pool: Vec<u32>,
     buckets: Vec<Bucket>,
     readings: Vec<TonelessSourceId>,
+    max_std_len: usize,
+    max_any_len: usize,
     /// Per fuzzy-sound mask `1..16`, lists the other lexicon `body_id`s equivalent under `FUZZY_PAIRS`.
-    fuzzy_alts: [HashMap<u16, Vec<u16>>; 16],
+    fuzzy_alts: [HashMap<u32, Vec<u32>>; 16],
 }
 
 fn fuzzy_canonical(body: &str, mask: u32) -> String {
@@ -238,15 +240,17 @@ fn fuzzy_canonical(body: &str, mask: u32) -> String {
 }
 
 impl TonelessIndex {
+    const MAX_COMBO_PROBES: usize = MAX_COMBOS * 32;
+
     /// Builds the scheme-independent toneless index from `lex`. Called once lazily on first lookup.
     pub fn build(lex: &Lexicon) -> Self {
         let mut body_names: Vec<String> = Vec::new();
-        let mut body_map: HashMap<String, u16> = HashMap::new();
-        let mut intern_body = |b: &str| -> u16 {
+        let mut body_map: HashMap<String, u32> = HashMap::new();
+        let mut intern_body = |b: &str| -> u32 {
             if let Some(&id) = body_map.get(b) {
                 return id;
             }
-            let id = u16::try_from(body_names.len()).expect("toneless body count fits u16");
+            let id = u32::try_from(body_names.len()).expect("toneless body count fits u32");
             body_names.push(b.to_string());
             body_map.insert(b.to_string(), id);
             id
@@ -258,18 +262,22 @@ impl TonelessIndex {
             syl_to_body.push(intern_body(strip_tone(s)));
         }
         let n_colloq = lex.n_colloq();
-        let mut colloq_keys: Vec<(Vec<u16>, TonelessSourceId)> = Vec::with_capacity(n_colloq);
+        let mut colloq_keys: Vec<(Vec<u32>, TonelessSourceId)> = Vec::with_capacity(n_colloq);
+        let mut max_colloq_len = 0usize;
         for c in 0..n_colloq {
             let (syls, _) = lex.colloq_entry(c);
+            max_colloq_len = max_colloq_len.max(syls.len());
             let mut body_ids = Vec::with_capacity(syls.len());
             for s in &syls {
                 body_ids.push(intern_body(strip_tone(s)));
             }
             colloq_keys.push((body_ids, TonelessSourceId::new(c, true)));
         }
+        let max_std_len = lex.max_len;
+        let max_any_len = max_std_len.max(max_colloq_len);
 
         let n_readings = lex.n_readings();
-        let mut grouped: BTreeMap<Vec<u16>, Vec<TonelessSourceId>> = BTreeMap::new();
+        let mut grouped: BTreeMap<Vec<u32>, Vec<TonelessSourceId>> = BTreeMap::new();
         for r in 0..n_readings {
             let mut body_ids = Vec::with_capacity(lex.key_of(r).len());
             for sid in lex.key_of(r).iter() {
@@ -289,24 +297,24 @@ impl TonelessIndex {
             let key_len = u32::try_from(k.len()).expect("reading length fits u32");
             key_pool.extend_from_slice(&k);
             let reading_off = u32::try_from(readings.len()).expect("toneless reading list fits u32");
-            let reading_len = u16::try_from(rids.len()).expect("toneless bucket count fits u16");
+            let reading_len = u32::try_from(rids.len()).expect("toneless bucket count fits u32");
             readings.extend_from_slice(&rids);
             buckets.push(Bucket { key_off, key_len, reading_off, reading_len });
         }
 
-        let mut fuzzy_alts: [HashMap<u16, Vec<u16>>; 16] = std::array::from_fn(|_| HashMap::new());
+        let mut fuzzy_alts: [HashMap<u32, Vec<u32>>; 16] = std::array::from_fn(|_| HashMap::new());
         for (mask_idx, table) in fuzzy_alts.iter_mut().enumerate().skip(1) {
             let mask = mask_idx as u32;
-            let mut classes: HashMap<String, Vec<u16>> = HashMap::new();
+            let mut classes: HashMap<String, Vec<u32>> = HashMap::new();
             for (id, name) in body_names.iter().enumerate() {
-                classes.entry(fuzzy_canonical(name, mask)).or_default().push(id as u16);
+                classes.entry(fuzzy_canonical(name, mask)).or_default().push(id as u32);
             }
             for members in classes.into_values() {
                 if members.len() < 2 {
                     continue;
                 }
                 for &id in &members {
-                    let alts: Vec<u16> = members.iter().copied().filter(|&m| m != id).collect();
+                    let alts: Vec<u32> = members.iter().copied().filter(|&m| m != id).collect();
                     table.insert(id, alts);
                 }
             }
@@ -319,33 +327,44 @@ impl TonelessIndex {
             key_pool,
             buckets,
             readings,
+            max_std_len,
+            max_any_len,
             fuzzy_alts,
         }
     }
 
     #[inline]
-    pub fn body_id(&self, body: &str) -> Option<u16> {
+    pub fn max_len(&self, colloq: bool) -> usize {
+        if colloq {
+            self.max_any_len
+        } else {
+            self.max_std_len
+        }
+    }
+
+    #[inline]
+    pub fn body_id(&self, body: &str) -> Option<u32> {
         self.body_map.get(body).copied()
     }
 
     #[inline]
-    pub fn body_name(&self, id: u16) -> &str {
+    pub fn body_name(&self, id: u32) -> &str {
         &self.body_names[id as usize]
     }
 
     #[inline]
-    pub fn syl_body(&self, syl_id: usize) -> Option<u16> {
+    pub fn syl_body(&self, syl_id: usize) -> Option<u32> {
         self.syl_to_body.get(syl_id).copied()
     }
 
     #[inline]
-    fn bucket_key(&self, b: &Bucket) -> &[u16] {
+    fn bucket_key(&self, b: &Bucket) -> &[u32] {
         let s = b.key_off as usize;
         &self.key_pool[s..s + b.key_len as usize]
     }
 
     /// Iterates every indexed bucket whose key begins with `prefix`, in sorted key order.
-    pub fn find_prefix_buckets<'a>(&'a self, prefix: &'a [u16]) -> impl Iterator<Item = (&'a [u16], &'a [TonelessSourceId])> {
+    pub fn find_prefix_buckets<'a>(&'a self, prefix: &'a [u32]) -> impl Iterator<Item = (&'a [u32], &'a [TonelessSourceId])> {
         let i = if prefix.is_empty() {
             0
         } else {
@@ -361,7 +380,7 @@ impl TonelessIndex {
     }
 
     /// Returns whether any indexed bucket key begins with `prefix`.
-    pub fn has_prefix(&self, prefix: &[u16]) -> bool {
+    pub fn has_prefix(&self, prefix: &[u32]) -> bool {
         if prefix.is_empty() {
             return !self.buckets.is_empty();
         }
@@ -370,7 +389,7 @@ impl TonelessIndex {
     }
 
     /// Returns every lexicon reading matching the toneless `body_ids` sequence.
-    pub fn find_exact(&self, body_ids: &[u16]) -> &[TonelessSourceId] {
+    pub fn find_exact(&self, body_ids: &[u32]) -> &[TonelessSourceId] {
         let Ok(i) = self.buckets.binary_search_by(|b| self.bucket_key(b).cmp(body_ids)) else {
             return &[];
         };
@@ -381,7 +400,7 @@ impl TonelessIndex {
 
     /// Fuzzy-sound body alternatives of `body_id` under bits 0..3 (`fuzzy::FUZZY_SOUND`).
     #[inline]
-    pub fn fuzzy_body_alts(&self, body_id: u16, sound_mask: u32) -> &[u16] {
+    pub fn fuzzy_body_alts(&self, body_id: u32, sound_mask: u32) -> &[u32] {
         let idx = (sound_mask & fuzzy::FUZZY_SOUND) as usize;
         if idx == 0 {
             return &[];
@@ -389,11 +408,57 @@ impl TonelessIndex {
         self.fuzzy_alts[idx].get(&body_id).map_or(&[], Vec::as_slice)
     }
 
-    fn span_combos_with(&self, segs: &[FlySeg], exact_last: bool) -> Vec<Vec<u16>> {
+    #[allow(clippy::too_many_arguments)]
+    fn dfs_combos(
+        &self,
+        per_seg: &[Vec<u32>],
+        step: usize,
+        lo: usize,
+        hi: usize,
+        exact_last: bool,
+        scratch: &mut Vec<u32>,
+        out: &mut Vec<Vec<u32>>,
+        probes: &mut usize,
+    ) {
+        if out.len() >= MAX_COMBOS || *probes >= Self::MAX_COMBO_PROBES || lo >= hi {
+            return;
+        }
+        let start = if self.buckets[lo].key_len as usize == step {
+            lo + 1
+        } else {
+            lo
+        };
+        if start >= hi {
+            return;
+        }
+        let last = per_seg.len() - 1;
+        for &id in &per_seg[step] {
+            if out.len() >= MAX_COMBOS || *probes >= Self::MAX_COMBO_PROBES {
+                break;
+            }
+            *probes += 1;
+            let sub_lo = start + self.buckets[start..hi].partition_point(|b| self.bucket_key(b)[step] < id);
+            let sub_hi = sub_lo + self.buckets[sub_lo..hi].partition_point(|b| self.bucket_key(b)[step] <= id);
+            if sub_lo >= sub_hi {
+                continue;
+            }
+            scratch.push(id);
+            if step == last {
+                if !exact_last || self.buckets[sub_lo].key_len as usize == per_seg.len() {
+                    out.push(scratch.clone());
+                }
+            } else {
+                self.dfs_combos(per_seg, step + 1, sub_lo, sub_hi, exact_last, scratch, out, probes);
+            }
+            scratch.pop();
+        }
+    }
+
+    fn span_combos_with(&self, segs: &[FlySeg], exact_last: bool) -> Vec<Vec<u32>> {
         if segs.is_empty() || u32::try_from(segs.len()).is_err() {
             return Vec::new();
         }
-        let mut per_seg: Vec<Vec<u16>> = Vec::with_capacity(segs.len());
+        let mut per_seg: Vec<Vec<u32>> = Vec::with_capacity(segs.len());
         for seg in segs {
             let bodies = seg.bodies();
             let mut ids = Vec::with_capacity(bodies.len());
@@ -408,50 +473,30 @@ impl TonelessIndex {
             per_seg.push(ids);
         }
         if per_seg.iter().all(|v| v.len() == 1) {
-            let single: Vec<u16> = per_seg.into_iter().map(|v| v[0]).collect();
+            let single: Vec<u32> = per_seg.into_iter().map(|v| v[0]).collect();
             let keep = if exact_last { !self.find_exact(&single).is_empty() } else { self.has_prefix(&single) };
             return if keep { vec![single] } else { Vec::new() };
         }
-        let last = per_seg.len() - 1;
-        let mut combos: Vec<Vec<u16>> = vec![Vec::with_capacity(segs.len())];
+        let mut out = Vec::new();
         let mut scratch = Vec::with_capacity(segs.len());
-        for (step, ids) in per_seg.into_iter().enumerate() {
-            let mut next = Vec::new();
-            'expand: for base in &combos {
-                for &id in &ids {
-                    if next.len() >= MAX_COMBOS {
-                        break 'expand;
-                    }
-                    scratch.clear();
-                    scratch.extend_from_slice(base);
-                    scratch.push(id);
-                    let keep = if exact_last && step == last { !self.find_exact(&scratch).is_empty() } else { self.has_prefix(&scratch) };
-                    if keep {
-                        next.push(scratch.clone());
-                    }
-                }
-            }
-            if next.is_empty() {
-                return Vec::new();
-            }
-            combos = next;
-        }
-        combos
+        let mut probes = 0usize;
+        self.dfs_combos(&per_seg, 0, 0, self.buckets.len(), exact_last, &mut scratch, &mut out, &mut probes);
+        out
     }
 
     /// Converts a sequence of `Full` Flypy segments into every indexed lexicon `body_id` combination
-    /// (capped at `MAX_COMBOS = 256`), pruning prefixes absent from the index before expanding later segments.
-    pub fn span_body_combos(&self, segs: &[FlySeg]) -> Vec<Vec<u16>> {
+    /// (capped at `MAX_COMBOS = 256`), pruning incompatible prefixes before capping matches.
+    pub fn span_body_combos(&self, segs: &[FlySeg]) -> Vec<Vec<u32>> {
         self.span_combos_with(segs, true)
     }
 
     /// Converts a sequence of `Full` Flypy segments into every `body_id` prefix present in the index
     /// (capped at `MAX_COMBOS = 256`, allowing prefixes that only exist inside longer multi-syllable words).
-    pub fn span_prefix_combos(&self, segs: &[FlySeg]) -> Vec<Vec<u16>> {
+    pub fn span_prefix_combos(&self, segs: &[FlySeg]) -> Vec<Vec<u32>> {
         self.span_combos_with(segs, false)
     }
 
-    fn span_trailing_combos_with(&self, segs: &[FlySeg], tail_key: char, fkb: &FirstKeyBodies, exact_last: bool) -> Vec<Vec<u16>> {
+    fn span_trailing_combos_with(&self, segs: &[FlySeg], tail_key: char, fkb: &FirstKeyBodies, exact_last: bool) -> Vec<Vec<u32>> {
         let tail_bodies = fkb.get(tail_key);
         if tail_bodies.is_empty() {
             return Vec::new();
@@ -485,12 +530,12 @@ impl TonelessIndex {
     }
 
     /// Returns indexed exact `(segs.len() + 1)`-syllable `body_id` sequences ending in a syllable reachable from `tail_key`.
-    pub fn span_trailing_exact_combos(&self, segs: &[FlySeg], tail_key: char, fkb: &FirstKeyBodies) -> Vec<Vec<u16>> {
+    pub fn span_trailing_exact_combos(&self, segs: &[FlySeg], tail_key: char, fkb: &FirstKeyBodies) -> Vec<Vec<u32>> {
         self.span_trailing_combos_with(segs, tail_key, fkb, true)
     }
 
     /// Returns indexed prefix `body_id` sequences matching `segs` followed by a syllable reachable from `tail_key`.
-    pub fn span_trailing_prefix_combos(&self, segs: &[FlySeg], tail_key: char, fkb: &FirstKeyBodies) -> Vec<Vec<u16>> {
+    pub fn span_trailing_prefix_combos(&self, segs: &[FlySeg], tail_key: char, fkb: &FirstKeyBodies) -> Vec<Vec<u32>> {
         self.span_trailing_combos_with(segs, tail_key, fkb, false)
     }
 
@@ -519,12 +564,12 @@ impl TonelessIndex {
 
     /// One-syllable-at-a-time fuzzy-sound variants of `segs` present in the index (capped at `MAX_COMBOS = 256`),
     /// pruning unindexed prefixes at each step without requiring the exact un-fuzzied combination to exist.
-    pub fn span_fuzzy_indexed(&self, segs: &[FlySeg], sound_mask: u32) -> Vec<Vec<u16>> {
+    pub fn span_fuzzy_indexed(&self, segs: &[FlySeg], sound_mask: u32) -> Vec<Vec<u32>> {
         let mask = sound_mask & fuzzy::FUZZY_SOUND;
         if mask == 0 || segs.is_empty() || u32::try_from(segs.len()).is_err() {
             return Vec::new();
         }
-        let mut per_seg: Vec<(Vec<u16>, Vec<u16>)> = Vec::with_capacity(segs.len());
+        let mut per_seg: Vec<(Vec<u32>, Vec<u32>)> = Vec::with_capacity(segs.len());
         for seg in segs {
             let mut exact_ids = Vec::with_capacity(seg.bodies().len());
             for &b in seg.bodies() {
@@ -551,10 +596,10 @@ impl TonelessIndex {
             return Vec::new();
         };
         let last = per_seg.len() - 1;
-        let mut states: Vec<(Vec<u16>, bool)> = vec![(Vec::with_capacity(segs.len()), false)];
+        let mut states: Vec<(Vec<u32>, bool)> = vec![(Vec::with_capacity(segs.len()), false)];
         let mut scratch = Vec::with_capacity(segs.len());
         for (step, (exact_ids, fuzzy_ids)) in per_seg.into_iter().enumerate() {
-            let mut next: Vec<(Vec<u16>, bool)> = Vec::new();
+            let mut next: Vec<(Vec<u32>, bool)> = Vec::new();
             'expand: for (base, used) in &states {
                 if *used || step < last_fuzzy_pos {
                     for &eid in &exact_ids {
@@ -596,7 +641,7 @@ impl TonelessIndex {
     }
 
     /// One-syllable-at-a-time fuzzy-sound variants of `exact_combo` (capped at `MAX_COMBOS = 256`).
-    pub fn span_fuzzy_combos(&self, exact_combo: &[u16], sound_mask: u32) -> Vec<Vec<u16>> {
+    pub fn span_fuzzy_combos(&self, exact_combo: &[u32], sound_mask: u32) -> Vec<Vec<u32>> {
         let mask = sound_mask & fuzzy::FUZZY_SOUND;
         if mask == 0 {
             return Vec::new();
@@ -618,7 +663,7 @@ impl TonelessIndex {
     }
 
     /// Converts a toned reading (`&[String]`) to toneless `body_id`s if every syllable is indexed.
-    pub fn reading_bodies(&self, reading: &[String]) -> Option<Vec<u16>> {
+    pub fn reading_bodies(&self, reading: &[String]) -> Option<Vec<u32>> {
         reading.iter().map(|s| self.body_id(strip_tone(s))).collect()
     }
 }
@@ -824,7 +869,7 @@ mod tests {
         let fen = idx.body_id("ㄈㄣ").unwrap();
         let feng = idx.body_id("ㄈㄥ").unwrap();
         assert_eq!(idx.fuzzy_body_alts(fen, 1 << 0), &[feng]);
-        assert_eq!(idx.fuzzy_body_alts(fen, 1 << 1), &[] as &[u16]);
+        assert_eq!(idx.fuzzy_body_alts(fen, 1 << 1), &[] as &[u32]);
 
         let zhong = idx.body_id("ㄓㄨㄥ").unwrap();
         let zong = idx.body_id("ㄗㄨㄥ").unwrap();
@@ -922,7 +967,7 @@ mod tests {
         assert!(idx.span_body_combos(&mzgr).is_empty());
         let pcombos = idx.span_prefix_combos(&mzgr);
         assert_eq!(pcombos.len(), 1);
-        let prefix_hits: Vec<Vec<u16>> = idx.find_prefix_buckets(&pcombos[0]).map(|(k, _)| k.to_vec()).collect();
+        let prefix_hits: Vec<Vec<u32>> = idx.find_prefix_buckets(&pcombos[0]).map(|(k, _)| k.to_vec()).collect();
         assert_eq!(prefix_hits.len(), 1);
 
         // Trailing exact & prefix combos for Initial ('h') and ZeroStart ('y', 'o').
@@ -950,22 +995,83 @@ mod tests {
     }
 
     #[test]
-    fn pikevm_handles_adversarial_redos_patterns_in_under_5ms() {
+    fn pikevm_handles_adversarial_redos_patterns_within_step_budget() {
         let input = "aaaaaaaaaaaaaaaa"; // MAX_SYL_BYTES = 16
         let pat1 = format!("{}b", "a?".repeat(31)); // 63 bytes <= 64
         let mut scratch = pikevm::PikeVmScratch::new();
         let mut steps = 0usize;
-        let t0 = std::time::Instant::now();
         let re1 = pikevm::PikeRegex::compile(&pat1, &mut scratch, &mut steps, import_rime::MAX_ALGEBRA_STEPS).unwrap();
         assert!(!re1.is_match(input, &mut scratch, &mut steps, import_rime::MAX_ALGEBRA_STEPS).unwrap());
-        let elapsed1 = t0.elapsed();
-        assert!(elapsed1.as_millis() < 5, "a?x31+b took {elapsed1:?}");
+        assert!(steps <= 10_000, "a?x31+b steps {steps} exceeded linear PikeVM budget");
 
-        let t1 = std::time::Instant::now();
         let mut steps2 = 0usize;
         let re2 = pikevm::PikeRegex::compile("(a|a)*b", &mut scratch, &mut steps2, import_rime::MAX_ALGEBRA_STEPS).unwrap();
         assert!(!re2.is_match(input, &mut scratch, &mut steps2, import_rime::MAX_ALGEBRA_STEPS).unwrap());
-        let elapsed2 = t1.elapsed();
-        assert!(elapsed2.as_millis() < 5, "(a|a)*b took {elapsed2:?}");
+        assert!(steps2 <= 2_000, "(a|a)*b steps {steps2} exceeded linear PikeVM budget");
+    }
+
+    #[test]
+    fn exact_query_prunes_incompatible_prefixes_before_capping() {
+        let ms = ShuangpinScheme::builtin_microsoft();
+        // 256 prefixes of `lr`×9 followed by `ni`, plus 1 (the 257th in DFS order) followed by `hk`.
+        let mut lines = String::new();
+        for mask in 0u16..512 {
+            let mut syls = Vec::with_capacity(10);
+            for bit in 0..9 {
+                syls.push(if (mask >> (8 - bit)) & 1 == 0 { "ㄌㄨㄢ" } else { "ㄌㄩㄢ" });
+            }
+            if mask < 256 {
+                syls.push("ㄋㄧˇ");
+                lines.push_str(&format!("{} {}\n", syls.join("-"), format!("{} -2.0", "甲".repeat(10))));
+            } else if mask == 256 {
+                syls.push("ㄏㄠˇ");
+                lines.push_str(&format!("{} {} -1.0\n", syls.join("-"), "標".repeat(10)));
+            }
+        }
+        let lex = Lexicon::parse(&lines).unwrap();
+        let idx = TonelessIndex::build(&lex);
+        let segs = segment_with(&ms, &"lr".repeat(9).chars().chain("hk".chars()).collect::<String>());
+        let combos = idx.span_body_combos(&segs);
+        assert_eq!(combos.len(), 1, "257th prefix matching `hk` must not be dropped by step-8 truncation");
+        assert_eq!(idx.find_exact(&combos[0]).len(), 1);
+    }
+
+    #[test]
+    fn toneless_index_handles_65536_readings_in_one_bucket_and_65537_bodies() {
+        // #8: 65,535 and 65,536 distinct toned readings mapping to one toneless 7-syllable bucket (`5^7 = 78,125`).
+        let tones = ["ㄚ", "ㄚˊ", "ㄚˇ", "ㄚˋ", "ㄚ˙"];
+        let mut text_65535 = String::with_capacity(65536 * 32);
+        for idx in 0..65_536usize {
+            let mut n = idx;
+            let mut syls = [""; 7];
+            for pos in (0..7).rev() {
+                syls[pos] = tones[n % 5];
+                n /= 5;
+            }
+            let row = format!("{}-{}-{}-{}-{}-{}-{} 測試詞語七字組 -1.0\n", syls[0], syls[1], syls[2], syls[3], syls[4], syls[5], syls[6]);
+            if idx < 65_535 {
+                text_65535.push_str(&row);
+            } else {
+                let lex_65535 = Lexicon::parse(&text_65535).unwrap();
+                let tl_65535 = TonelessIndex::build(&lex_65535);
+                let a = tl_65535.body_id("ㄚ").unwrap();
+                assert_eq!(tl_65535.find_exact(&[a; 7]).len(), 65_535);
+                text_65535.push_str(&row);
+            }
+        }
+        let lex_65536 = Lexicon::parse(&text_65535).unwrap();
+        let tl_65536 = TonelessIndex::build(&lex_65536);
+        let a = tl_65536.body_id("ㄚ").unwrap();
+        assert_eq!(tl_65536.find_exact(&[a; 7]).len(), 65_536);
+
+        // #7: > 65,536 distinct toneless bodies across base + layer must index without panicking.
+        let base = Lexicon::parse("ㄋㄧˇ 你 -1.0\n").unwrap();
+        let mut layer_rows = String::with_capacity(65_537 * 16);
+        for i in 0..65_537usize {
+            layer_rows.push_str(&format!("b{i}\t詞\t-1.0\tlayer\n"));
+        }
+        let layered = base.with_layer_parts(&[(&layer_rows, crate::OverlayLayer::Extra)]).unwrap();
+        let tl_wide = TonelessIndex::build(&layered);
+        assert!(tl_wide.body_id("b65536").is_some());
     }
 }

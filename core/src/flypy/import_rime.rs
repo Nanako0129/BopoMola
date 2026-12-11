@@ -178,7 +178,7 @@ fn check_yaml_value_line(val: &str) -> Result<(), SchemeError> {
 
 /// Splits a YAML mapping line `key: value` outside quotes; returns `Some((key_str, value_str))`.
 /// Validates quoted keys if the key itself is single- or double-quoted (e.g. `'*': '＊'`).
-fn split_yaml_mapping(trimmed: &str) -> Result<Option<(String, &str)>, SchemeError> {
+pub(crate) fn split_yaml_mapping(trimmed: &str) -> Result<Option<(String, &str)>, SchemeError> {
     if trimmed.starts_with('\'') {
         let (key, rest) = parse_yaml_single_quoted(trimmed)?;
         let rest_t = rest.trim_start_matches(' ');
@@ -220,7 +220,7 @@ fn split_yaml_mapping(trimmed: &str) -> Result<Option<(String, &str)>, SchemeErr
     Ok(None)
 }
 
-fn is_block_scalar_header(val: &str) -> bool {
+pub(crate) fn is_block_scalar_header(val: &str) -> bool {
     let mut it = val.chars();
     let Some(first) = it.next() else { return false };
     if first != '|' && first != '>' {
@@ -246,7 +246,7 @@ fn is_block_scalar_header(val: &str) -> bool {
     tail.is_empty() || tail.starts_with('#')
 }
 
-fn strip_unquoted_yaml_comment(s: &str) -> &str {
+pub(crate) fn strip_unquoted_yaml_comment(s: &str) -> &str {
     let bytes = s.as_bytes();
     for i in 0..bytes.len() {
         if bytes[i] == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
@@ -294,9 +294,11 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
     let lines = check_line_limits(text)?;
 
     let mut indent_stack: Vec<usize> = Vec::new();
+    let mut key_stack: Vec<(usize, String)> = Vec::new();
     let mut in_block: Option<usize> = None;
     let mut seen_speller = false;
     let mut in_speller = false;
+    let mut speller_child_indent: Option<usize> = None;
     let mut seen_algebra = false;
     let mut algebra_indent: Option<usize> = None;
     let mut rules: Vec<String> = Vec::new();
@@ -355,12 +357,17 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
         }
 
         if lead_spaces == 0 {
+            key_stack.clear();
             in_speller = false;
+            speller_child_indent = None;
             algebra_indent = None;
         }
 
         // Sequence item line (`- ...`)
         if trimmed == "-" || trimmed.starts_with("- ") || trimmed.starts_with("-\t") {
+            while key_stack.last().is_some_and(|(ind, _)| *ind > lead_spaces) {
+                key_stack.pop();
+            }
             let item_raw = if trimmed.len() > 1 { &trimmed[1..] } else { "" };
             let item_trimmed = item_raw.trim_start_matches(|c| c == ' ' || c == '\t');
             if in_speller {
@@ -392,6 +399,9 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
 
         // Mapping line (`key: value`)
         if let Some((key, val)) = split_yaml_mapping(trimmed)? {
+            while key_stack.last().is_some_and(|(ind, _)| *ind >= lead_spaces) {
+                key_stack.pop();
+            }
             if let Some(alg_ind) = algebra_indent {
                 if lead_spaces <= alg_ind {
                     algebra_indent = None;
@@ -400,9 +410,24 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
                     return Err(SchemeError::Invalid);
                 }
             }
+            if in_speller {
+                if let Some(ci) = speller_child_indent {
+                    if lead_spaces < ci {
+                        return Err(SchemeError::Invalid);
+                    }
+                } else if lead_spaces > 0 {
+                    speller_child_indent = Some(lead_spaces);
+                }
+            }
+
+            let is_direct_speller_child =
+                in_speller && key_stack.len() == 1 && key_stack[0].0 == 0 && key_stack[0].1 == "speller";
 
             if is_block_scalar_header(val) {
-                if in_speller && matches!(key.as_str(), "__include" | "__patch" | "import_preset" | "algebra") {
+                if in_speller
+                    && (matches!(key.as_str(), "__include" | "__patch" | "import_preset")
+                        || (is_direct_speller_child && key == "algebra"))
+                {
                     return Err(SchemeError::Invalid);
                 }
                 in_block = Some(lead_spaces);
@@ -418,6 +443,7 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
                 }
                 seen_speller = true;
                 in_speller = true;
+                key_stack.push((lead_spaces, key));
                 continue;
             }
 
@@ -425,7 +451,7 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
                 if matches!(key.as_str(), "__include" | "__patch" | "import_preset") {
                     return Err(SchemeError::Invalid);
                 }
-                if key == "algebra" {
+                if is_direct_speller_child && key == "algebra" {
                     let val_no_comment = strip_unquoted_yaml_comment(val);
                     if !val_no_comment.is_empty() || seen_algebra {
                         return Err(SchemeError::Invalid);
@@ -434,7 +460,14 @@ fn extract_rime_algebra_rules(text: &str) -> Result<Vec<String>, SchemeError> {
                     algebra_indent = Some(lead_spaces);
                 }
             }
+            if strip_unquoted_yaml_comment(val).is_empty() {
+                key_stack.push((lead_spaces, key));
+            }
             continue;
+        }
+
+        while key_stack.last().is_some_and(|(ind, _)| *ind >= lead_spaces) {
+            key_stack.pop();
         }
 
         // Standalone non-mapping, non-sequence scalar line (e.g. inside flow or unexpected text):
@@ -541,12 +574,17 @@ fn compile_rime_rule(raw: &str, scratch: &mut PikeVmScratch, steps: &mut usize) 
     }
 }
 
+struct EvalOutcome {
+    pairs: Vec<(char, char)>,
+    erased: bool,
+}
+
 fn eval_rime_syllable(
     seed: &str,
     rules: &[RimeRule],
     scratch: &mut PikeVmScratch,
     steps: &mut usize,
-) -> Result<Vec<(char, char)>, SchemeError> {
+) -> Result<EvalOutcome, SchemeError> {
     let mut forms: Vec<String> = vec![seed.to_string()];
 
     for rule in rules {
@@ -627,6 +665,7 @@ fn eval_rime_syllable(
         }
     }
 
+    let erased = forms.is_empty();
     let mut pairs = Vec::new();
     for f in forms {
         let bytes = f.as_bytes();
@@ -638,7 +677,7 @@ fn eval_rime_syllable(
             }
         }
     }
-    Ok(pairs)
+    Ok(EvalOutcome { pairs, erased })
 }
 
 pub(crate) fn parse_rime(text: &str) -> Result<ShuangpinScheme, SchemeError> {
@@ -650,33 +689,34 @@ pub(crate) fn parse_rime(text: &str) -> Result<ShuangpinScheme, SchemeError> {
         compiled.push(compile_rime_rule(r, &mut scratch, &mut steps)?);
     }
 
-    let mut per_syl: Vec<(&'static super::pinyin_table::CanonicalSyllable, Vec<(char, char)>)> =
+    let mut per_syl: Vec<(&'static super::pinyin_table::CanonicalSyllable, EvalOutcome)> =
         Vec::with_capacity(CANONICAL_SYLLABLES.len());
     let mut luan_pairs: Vec<(char, char)> = Vec::new();
 
     for syl in &CANONICAL_SYLLABLES {
-        let mut codes = eval_rime_syllable(syl.pinyin, &compiled, &mut scratch, &mut steps)?;
-        // Upstream Rime luna_pinyin spelling fallback when nve/lve is written as nue/lue.
-        if codes.is_empty() {
+        let mut out = eval_rime_syllable(syl.pinyin, &compiled, &mut scratch, &mut steps)?;
+        // Upstream Rime luna_pinyin spelling fallback when nve/lve is written as nue/lue
+        // (only when no pairs were produced and the syllable was not explicitly `erase`d).
+        if out.pairs.is_empty() && !out.erased {
             let alt = match syl.pinyin {
                 "nve" => Some("nue"),
                 "lve" => Some("lue"),
                 _ => None,
             };
             if let Some(a) = alt {
-                codes = eval_rime_syllable(a, &compiled, &mut scratch, &mut steps)?;
+                out = eval_rime_syllable(a, &compiled, &mut scratch, &mut steps)?;
             }
         }
         if syl.pinyin == "luan" {
-            luan_pairs = codes.clone();
+            luan_pairs = out.pairs.clone();
         }
-        per_syl.push((syl, codes));
+        per_syl.push((syl, out));
     }
 
-    // If a Rime schema only matched `luan` (not `lvan`), let `ㄌㄩㄢ` inherit `luan`'s pair(s).
-    for (syl, codes) in &mut per_syl {
-        if syl.pinyin == "lvan" && codes.is_empty() && !luan_pairs.is_empty() {
-            *codes = luan_pairs.clone();
+    // If a Rime schema only matched `luan` (not `lvan`, and did not `erase` `lvan`), let `ㄌㄩㄢ` inherit `luan`'s pair(s).
+    for (syl, out) in &mut per_syl {
+        if syl.pinyin == "lvan" && out.pairs.is_empty() && !out.erased && !luan_pairs.is_empty() {
+            out.pairs = luan_pairs.clone();
         }
     }
 
@@ -684,8 +724,8 @@ pub(crate) fn parse_rime(text: &str) -> Result<ShuangpinScheme, SchemeError> {
     let mut initials: BTreeMap<char, &'static str> = BTreeMap::new();
     let mut zero_starts: BTreeSet<char> = BTreeSet::new();
 
-    for (syl, codes) in per_syl {
-        for (k1, k2) in codes {
+    for (syl, out) in per_syl {
+        for (k1, k2) in out.pairs {
             for &body in syl.bodies {
                 pairs.push(((k1, k2), body));
             }
