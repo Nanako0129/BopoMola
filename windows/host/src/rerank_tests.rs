@@ -2153,7 +2153,7 @@ fn shift_toggle_hot_reload_updates_client_config_in_place_without_rebuild_or_cle
 
     let discord = Some(AppIdentity::from_name("discord.exe"));
     let cc0 = engine::client_config_for(discord);
-    check(!cc0.shift_toggle && cc0.shift_side == 0, "default ClientConfig has shift_toggle=false, shift_side=0");
+    check(cc0.shift_toggle && cc0.shift_side == 0, "default ClientConfig has shift_toggle=true, shift_side=0");
 
     let eng_gen0 = probe::eng_gen();
     let cfg_gen0 = engine::config_gen();
@@ -2169,32 +2169,36 @@ fn shift_toggle_hot_reload_updates_client_config_in_place_without_rebuild_or_cle
     let o_x = key(a, Key { kind: 1, ch: u32::from('x'), modifiers: 0 });
     check(o_x.preedit == w("你x") && o_x.english_run_utf16_len == 1, "active ascii accepts 'x'");
 
-    // Hot-reload ShiftToggle=true, ShiftSide=1: no rebuild, no core setters, config_gen bumped, CONFIG_CACHE synced.
-    let mut on_right = base.clone();
-    on_right.shift_toggle = true;
-    on_right.shift_side = 1;
-    check(!engine::affects_rebuild(&base, &on_right), "ShiftToggle/ShiftSide never trigger engine rebuild");
-    check(!engine::affects_in_place_setter(&base, &on_right), "ShiftToggle/ShiftSide are not core setters");
-    check(engine::affects_anything(&base, &on_right), "ShiftToggle/ShiftSide affect host ClientConfig");
-    let gen1 = engine::apply_settings_in_place(&on_right);
+    // Hot-reload ShiftToggle=false, ShiftSide=1: no rebuild, no core setters, config_gen bumped, CONFIG_CACHE synced,
+    // and flipping ShiftToggle off MUST NOT clear active ascii.
+    let mut off_right = base.clone();
+    off_right.shift_toggle = false;
+    off_right.shift_side = 1;
+    check(!engine::affects_rebuild(&base, &off_right), "ShiftToggle/ShiftSide never trigger engine rebuild");
+    check(!engine::affects_in_place_setter(&base, &off_right), "ShiftToggle/ShiftSide are not core setters");
+    check(engine::affects_anything(&base, &off_right), "ShiftToggle/ShiftSide affect host ClientConfig");
+    let gen1 = engine::apply_settings_in_place(&off_right);
     check(gen1 > cfg_gen0 && gen1 == engine::config_gen(), "apply_settings_in_place bumps config_gen");
     check(probe::eng_gen() == eng_gen0, "engine NOT rebuilt when ShiftToggle/ShiftSide change");
     let cc1 = engine::client_config_for(discord);
-    check(cc1.shift_toggle && cc1.shift_side == 1 && cc1.config_gen == gen1, "client_config_for reflects ShiftToggle=true, ShiftSide=1");
+    check(!cc1.shift_toggle && cc1.shift_side == 1 && cc1.config_gen == gen1, "client_config_for reflects ShiftToggle=false, ShiftSide=1");
     check(cc1.app_chat_state == proto::APP_CHAT_CHAT, "client_config_for preserves app_chat_state overlay");
 
-    // Flipping ShiftToggle back to false (and ShiftSide=2) updates in place and MUST NOT clear active ascii.
-    let mut off_left = on_right.clone();
-    off_left.shift_toggle = false;
-    off_left.shift_side = 2;
-    let gen2 = engine::apply_settings_in_place(&off_left);
-    check(gen2 > gen1 && gen2 == engine::config_gen(), "flipping ShiftToggle=false bumps config_gen");
+    let o_y = key(a, Key { kind: 1, ch: u32::from('y'), modifiers: 0 });
+    check(o_y.preedit == w("你xy") && o_y.english_run_utf16_len == 2, "flipping ShiftToggle to false does NOT clear active ascii");
+
+    // Flipping ShiftToggle back to true (and ShiftSide=2) updates in place and keeps active ascii intact.
+    let mut on_left = off_right.clone();
+    on_left.shift_toggle = true;
+    on_left.shift_side = 2;
+    let gen2 = engine::apply_settings_in_place(&on_left);
+    check(gen2 > gen1 && gen2 == engine::config_gen(), "flipping ShiftToggle=true bumps config_gen");
     check(probe::eng_gen() == eng_gen0, "still zero engine rebuild");
     let cc2 = engine::client_config_for(discord);
-    check(!cc2.shift_toggle && cc2.shift_side == 2 && cc2.config_gen == gen2, "client_config_for reflects ShiftToggle=false, ShiftSide=2");
+    check(cc2.shift_toggle && cc2.shift_side == 2 && cc2.config_gen == gen2, "client_config_for reflects ShiftToggle=true, ShiftSide=2");
 
-    let o_y = key(a, Key { kind: 1, ch: u32::from('y'), modifiers: 0 });
-    check(o_y.preedit == w("你xy") && o_y.english_run_utf16_len == 2, "flipping ShiftToggle back to false does NOT clear active ascii");
+    let o_z = key(a, Key { kind: 1, ch: u32::from('z'), modifiers: 0 });
+    check(o_z.preedit == w("你xyz") && o_z.english_run_utf16_len == 3, "flipping ShiftToggle back to true keeps active ascii");
 
     engine::release(a);
     restore_test_baseline();

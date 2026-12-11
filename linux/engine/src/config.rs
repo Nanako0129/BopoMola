@@ -5,7 +5,7 @@
 //! hardened reader ([`read_hardened`]) and [`parse`]; a missing, refused or empty file gives the Linux defaults at startup and
 //! keeps the current settings on a reload.
 
-use shanjie_win_proto::settings::{Settings, VAL_KEY_SCHEME, VAL_PUNCT_LAYOUT};
+use shanjie_win_proto::settings::{Settings, VAL_KEY_SCHEME, VAL_PUNCT_LAYOUT, VAL_SHIFT_TOGGLE};
 use std::collections::HashMap;
 use std::path::PathBuf;
 #[cfg(unix)]
@@ -17,7 +17,7 @@ pub const FILE_MAX: u64 = 64 * 1024;
 pub const LINE_MAX: usize = 256;
 
 /// The Linux defaults of `KeyScheme` and `PunctLayout` (LINUX-C8): libchewing's habits, key scheme 2 with punctuation layout 2. Also what an out-of-range value falls back to.
-/// `windows/proto` clamps both to 1 (the Windows registry has no scheme 2), so they are set here after `Settings::from_lookup`, the way `prediction` is below.
+/// `windows/proto` clamps both to 1 (the Windows registry has no scheme 2), so they are set here after `Settings::from_lookup`, the way `shift_toggle` and `prediction` are below.
 const DEFAULT_KEY_HABIT: u8 = 2;
 
 /// Settings from the file's text. Unknown names, lines without `=`, lines longer than [`LINE_MAX`] bytes and non-numeric values
@@ -44,6 +44,8 @@ pub fn parse(text: &str) -> Settings {
     };
     s.key_scheme = habit(VAL_KEY_SCHEME);
     s.punct_layout = habit(VAL_PUNCT_LAYOUT);
+    // Linux default for `ShiftToggle` stays off (docs/spec/linux.md §4.1); missing or out-of-range falls back to false.
+    s.shift_toggle = matches!(vals.get(VAL_SHIFT_TOGGLE), Some(&1));
     // ponytail: the prediction row (Tab, LINUX-C2) has no UI on IBus yet; with prediction on, Tab would enter a row nobody sees
     // and Down would list its items first. Forced off there, whatever the file says; the fcitx5 addon draws the row (LINUX-C5
     // §2.2 item 6), so `--socket` turns the file's value back on with `prediction_has_ui`.
@@ -138,17 +140,17 @@ mod tests {
     #[test]
     fn no_file_gives_the_linux_defaults() {
         let s = parse("");
-        assert_eq!((s.key_scheme, s.punct_layout, s.prediction), (2, 2, false));
+        assert_eq!((s.key_scheme, s.punct_layout, s.prediction, s.shift_toggle), (2, 2, false, false));
         assert!(s.rerank && s.candidate_vertical);
     }
 
     #[test]
     fn values_are_read_and_clamped() {
-        let s = parse("# comment\nKeyScheme = 1\nPunctLayout=0\nRerank=0\nCandidateVertical=0\nRerankLevel=2\n");
-        assert_eq!((s.key_scheme, s.punct_layout, s.rerank, s.candidate_vertical, s.rerank_level), (1, 0, false, false, 2));
-        // Out of range falls back to the Linux default for the two Linux-specific values, to the shared default for the rest.
-        let s = parse("KeyScheme=7\nPunctLayout=9\nRerankLevel=9\nRerank=5\n");
-        assert_eq!((s.key_scheme, s.punct_layout, s.rerank_level, s.rerank), (2, 2, 1, true));
+        let s = parse("# comment\nKeyScheme = 1\nPunctLayout=0\nShiftToggle=1\nRerank=0\nCandidateVertical=0\nRerankLevel=2\n");
+        assert_eq!((s.key_scheme, s.punct_layout, s.shift_toggle, s.rerank, s.candidate_vertical, s.rerank_level), (1, 0, true, false, false, 2));
+        // Out of range falls back to the Linux default for Linux-specific values, to the shared default for the rest.
+        let s = parse("KeyScheme=7\nPunctLayout=9\nShiftToggle=5\nRerankLevel=9\nRerank=5\n");
+        assert_eq!((s.key_scheme, s.punct_layout, s.shift_toggle, s.rerank_level, s.rerank), (2, 2, false, 1, true));
         // 0 to 2 are taken as written (the shared clamp would turn 2 into the Windows default).
         let s = parse("KeyScheme=2\nPunctLayout=1\n");
         assert_eq!((s.key_scheme, s.punct_layout), (2, 1));

@@ -1478,7 +1478,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         ToggleBinding shiftBinding;
         root.Children().Append(MakeBoolToggleCard(
             L"單按 Shift 切換中英",
-            L"按下並放開 Shift（中間不按其他鍵）切換目前視窗的中英模式；與工作列「解／英」圖示及 Ctrl+Space 同步。預設關閉。",
+            L"按下並放開 Shift（中間不按其他鍵）切換目前視窗的中英模式；與工作列「解／英」圖示及 Ctrl+Space 同步。預設開啟。",
             308,
             s.shift_toggle,
             "ShiftToggle",
