@@ -20,7 +20,7 @@ SHIPPING_ID=com.nyanako.inputmethod.shanjie
 # Stand-ins that only record their calls.
 CALLS="$T/calls"
 mkdir -p "$T/tools"
-for tool in lsregister pkill pgrep; do
+for tool in lsregister pkill pgrep getconf open; do
   printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 0\n' "$tool" "$CALLS" > "$T/tools/$tool"
   chmod +x "$T/tools/$tool"
 done
@@ -277,3 +277,78 @@ done
 no_calls "no-copy refusals"
 
 echo "install-ime.sh file handling: ok"
+
+mkdir -p "$T/refresh-tools" "$T/cache root/com.apple.Keyboard-Settings.extension"
+for tool in pkill pgrep open; do
+  printf '#!/bin/sh\nprintf "%%s %%s\\n" "%s" "$*" >> "$REFRESH_CALLS"\nexit 1\n' "$tool" > "$T/refresh-tools/$tool"
+  chmod +x "$T/refresh-tools/$tool"
+done
+printf '#!/bin/sh\n[ "$1" = DARWIN_USER_CACHE_DIR ] && printf "%%s\\n" "$REFRESH_CACHE_ROOT"\n' > "$T/refresh-tools/getconf"
+chmod +x "$T/refresh-tools/getconf"
+
+cache_root="$T/cache root"
+cache="$cache_root/com.apple.Keyboard-Settings.extension"
+prefix=com.apple.IntlDataCache
+mkdir "$cache/$prefix.folder"
+touch "$cache/$prefix.le" "$cache/$prefix.le.kbdx" "$cache/$prefix.future" "$cache/other-$prefix" "$cache_root/$prefix.outside" "$cache/$prefix.folder/$prefix.nested"
+ln -s "$cache_root/$prefix.outside" "$cache/$prefix.link"
+ln -s "$cache_root/missing" "$cache/$prefix.dangling"
+
+sed -n '/^refresh_keyboard_settings() {$/,/^}$/p' "$ROOT/scripts/install-ime.sh" > "$T/refresh.sh"
+run_refresh() (
+  export PATH="$T/refresh-tools:$PATH" REFRESH_CACHE_ROOT="$1" REFRESH_CALLS="$T/refresh-calls"
+  source "$T/refresh.sh"
+  refresh_keyboard_settings
+)
+run_refresh "$cache_root"
+uid=$(id -u)
+expected=$(printf '%s\n' \
+  "pkill -U $uid -x System Settings" \
+  "pkill -KILL -U $uid -f ^/System/Library/ExtensionKit/Extensions/KeyboardSettings\.appex/Contents/MacOS/KeyboardSettings( |\$)" \
+  "pkill -KILL -U $uid -x TextInputSwitcher" \
+  "pkill -KILL -U $uid -x CursorUIViewService" \
+  "open x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+[ "$(cat "$T/refresh-calls")" = "$expected" ] || fail "unexpected refresh commands"
+
+settings_extension=$(sed -n "s/^  local settings_extension='\(.*\)'\$/\1/p" "$ROOT/scripts/install-ime.sh")
+[ -n "$settings_extension" ] || fail "missing settings_extension in install-ime.sh"
+grep -qF "#\"$settings_extension\"#" "$ROOT/macos/Sources/ShanjieInstall/KeyboardSettingsRefresh.swift" \
+  || fail "KeyboardSettingsRefresh.swift and install-ime.sh match the settings extension differently"
+extension_exe=/System/Library/ExtensionKit/Extensions/KeyboardSettings.appex/Contents/MacOS/KeyboardSettings
+intents_exe=/System/Library/ExtensionKit/Extensions/KeyboardSettingsIntents.appex/Contents/MacOS/KeyboardSettingsIntents
+extension_cases=("yes|$extension_exe -BSServiceDomains {\"XPCService\":{}} -LaunchArguments e30="
+                 "yes|$extension_exe"
+                 "no|$intents_exe -BSServiceDomains {\"XPCService\":{}}"
+                 "no|/usr/bin/editor $extension_exe")
+extension_pids=()
+for c in "${extension_cases[@]}"; do
+  sleep 30 2>/dev/null | (exec -a "${c#*|}" cat) &
+  extension_pids+=("$!")
+done
+for i in "${!extension_cases[@]}"; do
+  for _ in $(seq 50); do
+    [ "$(LC_ALL=en_US.UTF-8 ps -o command= -p "${extension_pids[$i]}")" = "${extension_cases[$i]#*|}" ] && continue 2
+    sleep 0.1
+  done
+  kill "${extension_pids[@]}" 2>/dev/null || true
+  fail "stand-in '${extension_cases[$i]#*|}' did not start"
+done
+found=" $(pgrep -U "$uid" -f "$settings_extension" | tr '\n' ' ' || true)"
+kill "${extension_pids[@]}" 2>/dev/null || true
+for i in "${!extension_cases[@]}"; do
+  want="${extension_cases[$i]%%|*}"; got=no
+  [ "${found/ ${extension_pids[$i]} /}" = "$found" ] || got=yes
+  [ "$got" = "$want" ] || fail "settings extension match for '${extension_cases[$i]#*|}': $got, expected $want"
+done
+[ ! -e "$cache/$prefix.le" ] && [ ! -e "$cache/$prefix.le.kbdx" ] && [ ! -e "$cache/$prefix.future" ] || fail "matching caches survived"
+[ -f "$cache/other-$prefix" ] && [ -f "$cache_root/$prefix.outside" ] && [ -f "$cache/$prefix.folder/$prefix.nested" ] \
+  || fail "refresh removed an unrelated file"
+[ -L "$cache/$prefix.link" ] && [ -L "$cache/$prefix.dangling" ] || fail "refresh removed a symlink"
+
+run_refresh ""
+run_refresh "$T/nonexistent"
+mkdir "$T/linked"
+ln -s "$cache_root" "$T/linked/com.apple.Keyboard-Settings.extension"
+run_refresh "$T/linked"
+[ -f "$cache_root/$prefix.outside" ] || fail "refresh followed a cache directory symlink"
+echo "install-ime.sh keyboard cache refresh: ok"

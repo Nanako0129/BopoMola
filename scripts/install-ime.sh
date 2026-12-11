@@ -34,6 +34,35 @@
 set -euo pipefail
 
 fail() { echo "error: $*" >&2; exit 1; }
+
+refresh_keyboard_settings() {
+  local owner cache_root cache_dir file attempt
+  local settings_extension='^/System/Library/ExtensionKit/Extensions/KeyboardSettings\.appex/Contents/MacOS/KeyboardSettings( |$)'
+  owner=$(id -u)
+  if pkill -U "$owner" -x "System Settings" 2>/dev/null; then
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+      pgrep -U "$owner" -x "System Settings" >/dev/null 2>&1 || break
+      sleep 0.05
+    done
+  fi
+  pkill -KILL -U "$owner" -f "$settings_extension" 2>/dev/null || true
+  cache_root=$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null) || cache_root=
+  if [[ "$cache_root" == /* ]]; then
+    cache_dir="${cache_root%/}/com.apple.Keyboard-Settings.extension"
+    (
+      [[ -d "$cache_dir" && ! -L "$cache_dir" ]] || exit 0
+      cd -P -- "$cache_dir" || exit 0
+      [[ "$PWD" == "$(cd -P -- "$cache_root" && pwd -P)/com.apple.Keyboard-Settings.extension" ]] || exit 0
+      for file in com.apple.IntlDataCache*; do
+        if [[ -f "$file" && ! -L "$file" ]]; then rm -f -- "$file" || true; fi
+      done
+    )
+  fi
+  pkill -KILL -U "$owner" -x TextInputSwitcher 2>/dev/null || true
+  pkill -KILL -U "$owner" -x CursorUIViewService 2>/dev/null || true
+  open 'x-apple.systempreferences:com.apple.Keyboard-Settings.extension' 2>/dev/null || true
+}
+
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 [ -n "${HOME:-}" ] || fail "HOME is empty"
@@ -210,11 +239,14 @@ fi
 #    mode yet, so an update of an enabled copy changes nothing and prints "registration skipped".
 rc=0
 "$DEST/Contents/MacOS/shanjie" install || rc=$?
+if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
+  refresh_keyboard_settings
+fi
 if [ "$rc" -eq 3 ]; then
   # Not accepted yet is fixed in System Settings, not by running anything again; rerunning the
   # whole script would keep the version just installed as the previous one and delete the real
   # previous version.
-  echo "系統還沒接受新的輸入法：請打開「系統設定 → 鍵盤 → 輸入方式」，按「+」，選「繁體中文」裡的「${NAME}」，按「加入」。" >&2
+  echo "請到「系統設定 → 鍵盤」，在「輸入方式」按「編輯⋯」和「+」，選「繁體中文」裡的「${NAME}」，按「加入」。" >&2
   exit 3
 fi
 if [ "$rc" -ne 0 ]; then
@@ -249,5 +281,5 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 echo
-echo "Next: if $NAME is not in System Settings > Keyboard > Input Sources yet, open it, press +,"
+echo "Next: if $NAME is missing from the input menu, go to System Settings > Keyboard > Input Sources > Edit… > +,"
 echo "choose $NAME under 繁體中文 and press 加入. Nothing to do if it is already there."

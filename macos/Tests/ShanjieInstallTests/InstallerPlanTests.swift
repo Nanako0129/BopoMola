@@ -40,16 +40,16 @@ final class InstallerPlanTests: XCTestCase {
                        first: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(d.action, action, file: file, line: line)
         XCTAssertEqual(d.movesAccountCopy, moves, "moves the account copy", file: file, line: line)
-        // The password column: only the root stage asks for it. The log-out column is `moved`.
         XCTAssertEqual(d.action == .copyToSystem, password, "password", file: file, line: line)
-        XCTAssertEqual(d.moved, moved, "forced registration and log out", file: file, line: line)
-        XCTAssertEqual(d.firstInstall, first, "first install: add it after the log out", file: file, line: line)
+        XCTAssertEqual(d.moved, moved, "location changed", file: file, line: line)
+        XCTAssertEqual(d.firstInstall, first, "first install: add it in System Settings", file: file, line: line)
+        XCTAssertEqual(d.forcesRegistration, moved || (first && password), "forced registration", file: file, line: line)
     }
 
     func testThisMacNothingInstalled() {
         // Listed at the welcome screen without any copy (a /Library copy removed while still listed) is a move, not a first install.
         for listed in [false, true] {
-            check(decide(.thisMac, system: nil, account: false, listed: listed), .copyToSystem, moves: false, password: true, moved: true,
+            check(decide(.thisMac, system: nil, account: false, listed: listed), .copyToSystem, moves: false, password: true, moved: listed,
                   first: !listed)
         }
     }
@@ -95,7 +95,7 @@ final class InstallerPlanTests: XCTestCase {
         // Not listed before the copy: a fresh account, the path before docs/spec/install-and-update.md. The
         // listed read is the one from the welcome screen; whatever the system lists after the copy
         // is not an input here, so a first install is never taken for a move.
-        check(decide(.accountOnly, system: nil, account: false, listed: false), .account(.install), moves: false, password: false, moved: false)
+        check(decide(.accountOnly, system: nil, account: false, listed: false), .account(.install), moves: false, password: false, moved: false, first: true)
         for (version, plan) in [("0.4.7", InstallerPlan.update), ("0.5.0", .enableSame), ("0.6.0", .enableNewer)] {
             for listed in [false, true] {
                 check(decide(.accountOnly, system: nil, account: true, accountVersion: version, listed: listed),

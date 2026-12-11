@@ -233,10 +233,6 @@ public enum Registration {
         Set(inputSources(bundleID: bundleID, includeAllInstalled: true).filter(isEnabled).compactMap(inputModeID))
     }
 
-    /// Measured 2026-10-04: before the first log out after registration, both enable calls return
-    /// noErr and this process's enabled list shows the mode, but not the input method itself,
-    /// which stays disabled. Accepted means both the input method (no mode ID) and its `.zhuyin`
-    /// mode are in the enabled list; the parent alone is "known, not accepted".
     public static func isAccepted(bundleID: String) -> Bool {
         accepted(enabledModeIDs: inputSources(bundleID: bundleID, includeAllInstalled: false).map(inputModeID), bundleID: bundleID)
     }

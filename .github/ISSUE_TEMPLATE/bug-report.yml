@@ -68,5 +68,5 @@ body:
       options:
         - label: 這篇 issue 只回報單一問題，而且是我親自重現確認過的現象。
           required: true
-        - label: （macOS）若為安裝或升級後異常，我已確認登出再登入 macOS 並排除重複安裝兩份；若為 Windows，我已確認重開受影響 App 仍可重現。
+        - label: （macOS）若為首次安裝後異常，我已確認是否能在系統設定加入善解。若為換安裝位置或升級後異常，我已登出再登入。兩種情況均已排除重複安裝兩份。（Windows）我已確認重開受影響 App 仍可重現。
           required: true

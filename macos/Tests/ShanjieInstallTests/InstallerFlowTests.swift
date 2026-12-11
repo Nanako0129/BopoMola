@@ -11,39 +11,33 @@ final class InstallerFlowTests: XCTestCase {
         XCTAssertEqual(InstallerFlow.next(after: .enableFailed), .failed)
     }
 
-    /// docs/spec/install-and-update.md §5.7, §5.9, the table of screens after a location change, every cell.
-    func testMovedScreens() {
-        let all: [Registration.Outcome] = [.done, .modeNotListed, .notAccepted, .registrationFailed, .enableFailed]
-        // A move (P1: listed again after the log out) is never told to add it; a first install is, unless the system
-        // already accepted it.
-        let move: [Registration.Outcome: InstallerScreen] = [
-            .done: .logOut, .notAccepted: .logOut, .modeNotListed: .logOut,
-            .registrationFailed: .failedLogOut, .enableFailed: .failedLogOut,
+    func testFirstInstallsGoStraightToAddingAndMovesStillLogOut() {
+        let moved = InstallDecision(action: .copyToSystem, movesAccountCopy: true, moved: true)
+        let firstSystem = InstallDecision(action: .copyToSystem, firstInstall: true)
+        let firstAccount = InstallDecision(action: .account(.install), firstInstall: true)
+        let update = InstallDecision(action: .copyToSystem)
+        let cases: [(Registration.Outcome, InstallerScreen, InstallerScreen, InstallerScreen)] = [
+            (.done, .tryIt, .activate, .activate),
+            (.notAccepted, .waiting, .activate, .activate),
+            (.modeNotListed, .activate, .activate, .activate),
+            (.registrationFailed, .failed, .failedLogOut, .failed),
+            (.enableFailed, .failed, .failedLogOut, .failed),
         ]
-        let first: [Registration.Outcome: InstallerScreen] = [
-            .done: .logOut, .notAccepted: .logOutThenAdd, .modeNotListed: .logOutThenAdd,
-            .registrationFailed: .failedLogOut, .enableFailed: .failedLogOut,
-        ]
-        for outcome in all {
-            XCTAssertEqual(InstallerFlow.next(after: outcome, moved: true, firstInstall: false), move[outcome], "move, \(outcome)")
-            XCTAssertEqual(InstallerFlow.next(after: outcome, moved: true, firstInstall: true), first[outcome], "first install, \(outcome)")
-            for firstInstall in [false, true] {
-                XCTAssertEqual(InstallerFlow.next(after: outcome, moved: false, firstInstall: firstInstall), InstallerFlow.next(after: outcome),
-                               "not moved, \(outcome)")
-                // Never a poll or a trip to System Settings before the log out.
-                XCTAssertNotEqual(InstallerFlow.next(after: outcome, moved: true, firstInstall: firstInstall), .waiting)
-                XCTAssertNotEqual(InstallerFlow.next(after: outcome, moved: true, firstInstall: firstInstall), .activate)
-            }
+        for (outcome, updateScreen, firstSystemScreen, firstAccountScreen) in cases {
+            XCTAssertEqual(InstallerFlow.next(after: outcome, decision: update), updateScreen)
+            XCTAssertEqual(InstallerFlow.next(after: outcome, decision: firstSystem), firstSystemScreen)
+            XCTAssertEqual(InstallerFlow.next(after: outcome, decision: firstAccount), firstAccountScreen)
+            XCTAssertEqual(InstallerFlow.next(after: outcome, decision: moved), updateScreen == .failed ? .failedLogOut : .logOut)
         }
     }
 
     /// docs/spec/install-and-update.md §5.7, §5.9: the System Settings watch only after an enable call, only for the log-out pages.
     func testWatchesSystemSettingsOnlyAfterAnEnableCallOnTheLogOutPages() {
-        let screens: [InstallerScreen] = [.tryIt, .activate, .waiting, .failed, .logOut, .logOutThenAdd, .failedLogOut]
+        let screens: [InstallerScreen] = [.tryIt, .activate, .waiting, .failed, .logOut, .failedLogOut]
         for screen in screens {
             for outcome in [Registration.Outcome.done, .notAccepted, .enableFailed] {
                 XCTAssertEqual(InstallerFlow.watchesSystemSettings(after: Registration.Result(outcome: outcome), screen: screen),
-                               screen == .logOut || screen == .logOutThenAdd, "\(outcome) \(screen)")
+                               screen == .logOut, "\(outcome) \(screen)")
                 // A skipped registration made no TIS call, so System Settings was not opened.
                 XCTAssertFalse(InstallerFlow.watchesSystemSettings(after: Registration.Result(outcome: outcome, skipped: true), screen: screen))
             }

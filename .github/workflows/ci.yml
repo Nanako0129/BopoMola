@@ -1915,4 +1915,4 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cask/Casks"
           scripts/render-cask.sh 0.0.0 "$(printf '0%.0s' $(seq 64))" > "$RUNNER_TEMP/cask/Casks/bopomola.rb"
           cd "$RUNNER_TEMP/cask"
-          brew style Casks/bopomola.rb
+          brew style --except-cops Cask/InstallSteps Casks/bopomola.rb

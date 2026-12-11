@@ -13,10 +13,6 @@ public enum InstallerScreen: Equatable, Sendable {
     case failed
     /// docs/spec/install-and-update.md §5.7, §5.9: after a location change, "log out and back in" (one OK button).
     case logOut
-    /// docs/spec/install-and-update.md §5.7, §5.9: after a first "This Mac" install that the system has not
-    /// accepted or listed yet: log out and back in, then add Shanjie in System Settings (one OK button).
-    case logOutThenAdd
-    /// The failure screen with the same log-out sentence.
     case failedLogOut
 }
 
@@ -30,35 +26,31 @@ public enum InstallerFlow {
         }
     }
 
-    /// docs/spec/install-and-update.md §5.7, §5.9: after a location change the system shows the input method
-    /// only after a log out (P1), so there is no polling and no trip to System Settings.
-    /// `firstInstall` is `InstallDecision.firstInstall`, known before any TIS call.
-    public static func next(after outcome: Registration.Outcome, moved: Bool, firstInstall: Bool) -> InstallerScreen {
-        guard moved else { return next(after: outcome) }
+    public static func next(after outcome: Registration.Outcome, decision: InstallDecision) -> InstallerScreen {
         switch outcome {
-        case .done: return .logOut
-        // A first install the system has not accepted is not in the input menu after the log out either (seen on a VM,
-        // 2026-10-21): the user adds it in System Settings once logged back in. A move is listed again after the log out
-        // (P1), so it is never told to add it.
-        case .notAccepted, .modeNotListed: return firstInstall ? .logOutThenAdd : .logOut
-        case .registrationFailed, .enableFailed: return .failedLogOut
+        case .done, .notAccepted, .modeNotListed:
+            if decision.moved { return .logOut }
+            return decision.firstInstall ? .activate : next(after: outcome)
+        case .registrationFailed, .enableFailed:
+            return decision.forcesRegistration ? .failedLogOut : .failed
         }
     }
 
-    /// docs/spec/install-and-update.md §5.7, §5.9: whether the installer watches for System Settings coming to the
-    /// front after this registration, to bring its last page back (the system opens System Settings at the enable call). Only for the
-    /// two log-out pages, whose text says to answer an allow question first, and only when the enable call ran: a skipped
-    /// registration, or one that stopped before enabling (modeNotListed, registrationFailed), never opens System Settings. Pages that
-    /// send the user to System Settings (activate, failed) never call back; the poll's waiting screen calls back when it ends.
     public static func watchesSystemSettings(after result: Registration.Result, screen: InstallerScreen) -> Bool {
         let enableRan = !result.skipped && [.done, .notAccepted, .enableFailed].contains(result.outcome)
-        return enableRan && (screen == .logOut || screen == .logOutThenAdd)
+        return enableRan && screen == .logOut
     }
 
     /// docs/spec/install-and-update.md §5.8, §5.9: one static line per installer registration, read with
     /// `log show --predicate 'subsystem == "com.nyanako.shanjie.installer"'` (docs/spec/install-and-update.md §10.1).
-    public static func logRegistration(moved: Bool) {
-        if moved { log.notice("registration: forced (location changed)") } else { log.notice("registration: as before") }
+    public static func logRegistration(decision: InstallDecision) {
+        if decision.moved {
+            log.notice("registration: forced (location changed)")
+        } else if decision.forcesRegistration {
+            log.notice("registration: forced (first install)")
+        } else {
+            log.notice("registration: as before")
+        }
     }
 
     /// After a location change the installer waits for the system to accept the input method; one static line for each end of that

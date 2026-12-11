@@ -28,7 +28,7 @@
   - **問題回報**必附作業系統與完整版本（macOS 請附 `sw_vers` 輸出；Windows 請附版本與組建號）、善解版本、安裝方式（macOS 是「這台 Mac」`/Library/Input Methods` 還是「只有我的帳號」`~/Library/Input Methods`／Homebrew；Windows 是 x64 還是 ARM64 安裝檔），以及受影響的 App 名稱與版本。
   - **功能建議**必附適用平台、目前使用的系統與善解版本（不須強求組建號與安裝方式，除非與提案直接相關）。
 - **只回報實際遇到的問題，建議須有佐證**：
-  - 回報 bug 必附重現步驟、預期結果與實際結果。macOS 新安裝或升級後異常，請先確認已**登出再登入 macOS**、沒有同時裝兩份，且沒有背景程式開著「安全輸入」（Secure Keyboard Entry）。
+  - 回報 bug 必附重現步驟、預期結果與實際結果。macOS 首次安裝後異常，請先確認已在「系統設定 → 鍵盤 → 輸入方式」加入善解。若為換安裝位置或升級後異常，請先確認已**登出再登入 macOS**。兩種情況都請排除同時裝兩份，以及背景程式開著「安全輸入」（Secure Keyboard Entry）。
   - 不要把只看原始碼、log 或 release notes 湊出來的零碎觀察直接貼成問題或建議。若主張效能退步、IPC 瓶頸或架構問題，請附實際量測數據或使用者可感知的影響，並先看過 `docs/spec/`、既有 issue 與 [路線圖](https://bopomola.dev/roadmap) 確認是否為已知取捨或已有設計。
 - **AI 輔助撰寫由提交者本人負責**：送出前請親自核對所有陳述、版本與重現步驟，確認確實是真實使用痛點而非湊題產出。
 
@@ -82,7 +82,7 @@ make bundle    # 組出 build/善解（開發版）.app（開發版 bundle ID）
 scripts/install-ime.sh "build/善解（開發版）.app"
 ```
 
-- 本機組建裝成「善解（開發版）」：`~/Library/Input Methods/善解（開發版）.app`，上一版留在 `.shanjie-dev-previous`。第一次要在「系統設定 → 鍵盤 → 輸入方式」加入一次。
+- 本機組建裝成「善解（開發版）」：`~/Library/Input Methods/善解（開發版）.app`，上一版留在 `.shanjie-dev-previous`。首次安裝後，到「系統設定 → 鍵盤 → 輸入方式」按「編輯⋯」和「+」，選「繁體中文」裡的「善解（開發版）」，按「加入」。
 - 它的 bundle ID 是 `com.nyanako.inputmethod.shanjie.dev`，輸入模式、偏好設定與學習資料（App 沙盒的 container）都和正式版分開，不會覆蓋或搬走已裝好的「善解輸入法」（正式版或 Homebrew 版），所以不必先移除 Homebrew 版。
 - 正式 bundle ID 的組建（`make bundle BUNDLE_ID=com.nyanako.inputmethod.shanjie`）只給 CI 與發版用；不要在自己的機器上執行或安裝：它第一次啟動就會把正式版的學習資料搬進它的 container（`docs/spec/install-and-update.md` §2.1）。
 

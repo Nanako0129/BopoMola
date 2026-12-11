@@ -396,17 +396,6 @@ enum Screens {
     static let pressPlus = L("在「文字輸入」的「輸入方式」按「編輯⋯」，再按「+」。", "Under Text Input, next to Input Sources, choose Edit…, then press +.")
     static let chooseShanjie = L("選「繁體中文」裡的「善解輸入法」，按「加入」。", "Choose BopoMola under Chinese (Traditional) and press Add.")
 
-    /// docs/spec/install-and-update.md §5.7, §5.9: after a first "This Mac" install, the system may open System Settings by itself;
-    /// the input method is added only after the log out. Step 2, like `activate`: activation is still to do.
-    static func logOutThenAdd() -> Screen {
-        Screen(step: 2, title: L("✓ 已經裝好了，請登出再登入，再加入善解", "✓ Installed: log out and back in, then add BopoMola"),
-               body: L("1. 請登出再登入一次。\n2. 登入後到「系統設定 → 鍵盤」，", "1. Log out and back in once.\n2. Then open System Settings > Keyboard. ")
-                   + pressPlus + "\n3. " + chooseShanjie + "\n\n"
-                   + L("系統設定如果現在自己打開了：問要不要允許善解，就先按「允許」；然後可以關掉，登入後再加。登入後如果找不到善解，請重新打開這個安裝程式。",
-                       "If System Settings opened by itself just now: if it asks whether to allow BopoMola, choose Allow first; then you can close it and add BopoMola after you log back in. If you cannot find BopoMola then, open this installer again."),
-               primary: L("好", "OK"))
-    }
-
     static func working(_ status: String) -> Screen {
         Screen(step: 1, title: L("正在安裝", "Installing"), body: "", status: status, busy: true)
     }
@@ -435,8 +424,8 @@ enum Screens {
     /// adds it in System Settings. `note` is the line after a recheck that found nothing.
     static func activate(note: String? = nil) -> Screen {
         Screen(step: 2, title: L("還差一步：到系統設定加入", "One more step: add it in System Settings"),
-               body: L("系統要在「輸入方式」裡加入，才會開始使用善解輸入法。\n\n1. 按「打開輸入方式設定」。\n2. ",
-                       "The system uses BopoMola only after you add it under Input Sources.\n\n1. Choose Open Input Sources Settings.\n2. ")
+               body: L("1. 按「打開輸入方式設定」，前往「系統設定 → 鍵盤」。\n2. ",
+                       "1. Choose Open Input Sources Settings to open System Settings > Keyboard.\n2. ")
                    + pressPlus + "\n3. " + chooseShanjie + (note.map { "\n\n" + $0 } ?? ""),
                primary: L("打開輸入方式設定", "Open Input Sources Settings"), secondary: L("重新檢查", "Check Again"),
                close: L("完成", "Done"))
@@ -445,8 +434,6 @@ enum Screens {
     static let notAcceptedMessage = L("系統沒有接受這個輸入法。可以到「系統設定 → 鍵盤」手動加入：", "The system did not accept the input method. Add it in System Settings > Keyboard: ")
         + pressPlus + chooseShanjie
 
-    /// The failure screen after a location change (docs/spec/install-and-update.md §5.9): what failed, never "add it in
-    /// System Settings" (that comes only after the log out).
     static let registrationFailedMessage = L("系統沒有登記這個輸入法。", "The system did not register the input method.")
     static let enableFailedMessage = L("系統沒有啟用這個輸入法。", "The system did not turn on the input method.")
 
@@ -695,7 +682,6 @@ func reviewScreens() -> [(String, Screen)] {
      ("10-activate", Screens.activate()),
      ("11-try", Screens.tryIt(note: nil)),
      ("12-log-out", Screens.logOut()),
-     ("12b-log-out-then-add", Screens.logOutThenAdd()),
      ("13-failed-log-out", Screens.failedLogOut(Failure(message: Screens.enableFailedMessage))),
      ("14-newer", Screens.newer(installed: "0.6.0", bundled: "0.5.0")),
      ("15-account-newer", Screens.accountNewer(installed: "0.6.0", bundled: "0.5.0"))]
@@ -768,6 +754,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var accountVersion: String?
     private var listedBeforeCopy = false
     private var decision = InstallDecision(action: .account(.install))
+    private var refreshBeforeOpeningSettings = false
     /// The copy this run enables: /Library's for "This Mac", the account's otherwise.
     private var target = Paths.installed
     /// docs/spec/install-and-update.md §5.10: the installed copy's bundle ID and its enabled input modes, read
@@ -992,23 +979,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             fail(Failure(message: L("找不到已安裝的善解輸入法。", "The installed input method was not found.")))
             return
         }
-        let moved = decision.moved
-        InstallerFlow.logRegistration(moved: moved)
-        let result = Registration.run(bundleURL: target, bundleID: bundleID, defaults: defaults, moved: moved)
+        InstallerFlow.logRegistration(decision: decision)
+        let result = Registration.run(bundleURL: target, bundleID: bundleID, defaults: defaults, moved: decision.forcesRegistration)
         InstallerFlow.logOutcome(result.outcome)
-        let screen = InstallerFlow.next(after: result.outcome, moved: moved, firstInstall: decision.firstInstall)
+        let screen = InstallerFlow.next(after: result.outcome, decision: decision)
+        refreshBeforeOpeningSettings = screen == .activate || screen == .waiting
         switch screen {
         case .tryIt: showTry(note: result.legacyDisableFailed ? Screens.legacyNote : nil)
         case .activate: showActivate()
         case .waiting: if afterCopy { poll(bundleID: bundleID) } else { showActivate() }
         case .failed: fail(Failure(message: Screens.notAcceptedMessage))
         case .logOut: show(Screens.logOut(), primary: { NSApp.terminate(nil) })
-        case .logOutThenAdd: show(Screens.logOutThenAdd(), primary: { NSApp.terminate(nil) })
         case .failedLogOut:
             let message = result.outcome == .registrationFailed ? Screens.registrationFailedMessage : Screens.enableFailedMessage
             show(Screens.failedLogOut(Failure(message: message)))
         }
-        if moved && result.outcome == .notAccepted { returnWhenAccepted(bundleID: bundleID, firstInstall: decision.firstInstall) }
+        if decision.moved && result.outcome == .notAccepted { returnWhenAccepted(bundleID: bundleID) }
         if InstallerFlow.watchesSystemSettings(after: result, screen: screen) { watchSystemSettings() }
     }
 
@@ -1051,13 +1037,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         watchObserver = nil
     }
 
-    /// After a location change whose registration is not accepted yet: wait (up to 240 checks) for the system's answer, then show the
-    /// log-out screen if the first-install screen was up (accepted now: docs/spec/install-and-update.md §5.9's moved table maps it to log out) and write the
-    /// `return:` line. It does not call the user back; `watchSystemSettings` does that when System Settings comes to the front.
-    private func returnWhenAccepted(bundleID: String, firstInstall: Bool) {
-        waitForAcceptance(bundleID: bundleID, limit: returnLimit, accepted: { [weak self] in
-            guard let self else { return }
-            if firstInstall { self.show(Screens.logOut(), primary: { NSApp.terminate(nil) }) }
+    private func returnWhenAccepted(bundleID: String) {
+        waitForAcceptance(bundleID: bundleID, limit: returnLimit, accepted: {
             InstallerFlow.logReturn(accepted: true, wasActive: NSApp.isActive)
         }, timedOut: { InstallerFlow.logReturn(accepted: false, wasActive: NSApp.isActive) })
     }
@@ -1105,8 +1086,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showActivate(note: String? = nil) {
         show(Screens.activate(note: note),
-             primary: { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!) },
+             primary: { [weak self] in self?.openKeyboardSettings() },
              secondary: { [weak self] in self?.recheck() })
+    }
+
+    private func openKeyboardSettings() {
+        if refreshBeforeOpeningSettings {
+            refreshBeforeOpeningSettings = false
+            KeyboardSettingsRefresh.refresh()
+        }
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
     }
 
     /// docs/spec/install-and-update.md §5.4, §5.9: reads whether the system accepted it first, and only an
@@ -1129,7 +1118,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // A .notAccepted here is this process's stale list (the fresh check said accepted): the try screen, as for .done.
             switch result.outcome == .notAccepted ? .tryIt : InstallerFlow.next(after: result.outcome) {
             case .tryIt: self.showTry(note: result.legacyDisableFailed ? Screens.legacyNote : nil)
-            case .activate, .waiting, .logOut, .logOutThenAdd, .failedLogOut: self.showActivate(note: Screens.notDetected)
+            case .activate, .waiting, .logOut, .failedLogOut: self.showActivate(note: Screens.notDetected)
             case .failed: self.fail(Failure(message: L("系統沒有接受這個輸入法。", "The system did not accept the input method.")))
             }
         }

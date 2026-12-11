@@ -34,6 +34,49 @@ cask "bopomola" do
                       match:   :full,
                       notices: ["Stopping any running copy of the input method so the new version is used"]
   end
+  postflight do
+    binary = cask.config.input_methoddir.join("善解輸入法.app/Contents/MacOS/shanjie").to_s
+    script = <<~'BASH'
+      refresh_keyboard_settings() {
+        local owner cache_root cache_dir file attempt
+        local settings_extension='^/System/Library/ExtensionKit/Extensions/KeyboardSettings\.appex/Contents/MacOS/KeyboardSettings( |$)'
+        owner=$(id -u)
+        if pkill -U "$owner" -x "System Settings" 2>/dev/null; then
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            pgrep -U "$owner" -x "System Settings" >/dev/null 2>&1 || break
+            sleep 0.05
+          done
+        fi
+        pkill -KILL -U "$owner" -f "$settings_extension" 2>/dev/null || true
+        cache_root=$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null) || cache_root=
+        if [[ "$cache_root" == /* ]]; then
+          cache_dir="${cache_root%/}/com.apple.Keyboard-Settings.extension"
+          (
+            [[ -d "$cache_dir" && ! -L "$cache_dir" ]] || exit 0
+            cd -P -- "$cache_dir" || exit 0
+            [[ "$PWD" == "$(cd -P -- "$cache_root" && pwd -P)/com.apple.Keyboard-Settings.extension" ]] || exit 0
+            for file in com.apple.IntlDataCache*; do
+              if [[ -f "$file" && ! -L "$file" ]]; then rm -f -- "$file" || true; fi
+            done
+          )
+        fi
+        pkill -KILL -U "$owner" -x TextInputSwitcher 2>/dev/null || true
+        pkill -KILL -U "$owner" -x CursorUIViewService 2>/dev/null || true
+        open 'x-apple.systempreferences:com.apple.Keyboard-Settings.extension' 2>/dev/null || true
+      }
+
+      rc=0
+      "$1" install || rc=$?
+      if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+        exit "$rc"
+      fi
+      refresh_keyboard_settings
+    BASH
+    system_command "/bin/bash",
+                   args:         ["-c", script, "bopomola-postflight", binary],
+                   env:          { "PATH" => "/usr/bin:/bin:/usr/sbin:/sbin" },
+                   must_succeed: false
+  end
 
   uninstall signal: ["TERM", "com.nyanako.inputmethod.shanjie"]
 
@@ -46,10 +89,7 @@ cask "bopomola" do
   ]
 
   caveats <<~EOS
-    After the first install, register and enable the input method:
-      "$HOME/Library/Input Methods/善解輸入法.app/Contents/MacOS/shanjie" install
-    If the command exits with 3, macOS has not accepted the input method yet:
-    add 善解輸入法 in System Settings > Keyboard > Input Sources (+ → 繁體中文 →
-    善解輸入法 → Add).
+    After the first install, go to System Settings > Keyboard > Input Sources >
+    Edit… > + > Chinese (Traditional) / 繁體中文, choose 善解輸入法 (BopoMola), then press Add.
   EOS
 end
