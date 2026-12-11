@@ -361,6 +361,24 @@ final class DefaultsAppProfileStore: AppProfileStore {
     }
 }
 
+/// The 雙拼方案 choice and the imported file's sanitized basename (docs/spec/macos-shell.md §9.3), keys `shuangpinScheme` (`microsoft`, `gb` or
+/// `custom`; absent or anything else is `microsoft`) and `shuangpinCustomName` in the same domain. Read as `String` only (`object(forKey:) as? String`:
+/// a number planted there reads as absent); `nil` removes the key. No path is ever stored.
+@MainActor
+final class DefaultsShuangpinStore: ShuangpinStore {
+    var shuangpinScheme: String? {
+        get { UserDefaults.standard.object(forKey: "shuangpinScheme") as? String }
+        set { write(newValue, "shuangpinScheme") }
+    }
+    var shuangpinCustomName: String? {
+        get { UserDefaults.standard.object(forKey: "shuangpinCustomName") as? String }
+        set { write(newValue, "shuangpinCustomName") }
+    }
+    private func write(_ value: String?, _ key: String) {
+        if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+}
+
 /// The update settings and the last check (docs/spec/install-and-update.md §2.2, §3.3, §3.7, §3.8, §7.2–§7.4): keys `updateAutoCheck` (Bool, absent
 /// means on), `updateLastCheck` (Date), `updateStatus` (a dictionary of strings, see `UpdateStore`) and `updateNotify` (Bool, absent
 /// means on) in the same domain.
@@ -417,7 +435,9 @@ func runServer() -> Never {
         // docs/spec/macos-shell.md §13.1: the only place the real counter is passed; no permission needed.
         flagsCounter: { CGEventSource.counterForEventType(.combinedSessionState, eventType: .flagsChanged) },
         halfPunctStore: DefaultsHalfPunctStore(),
-        predictionAsyncStore: DefaultsPredictionAsyncStore(), predRunner: QueuePredRunner())
+        predictionAsyncStore: DefaultsPredictionAsyncStore(), predRunner: QueuePredRunner(),
+        // docs/spec/privacy.md §6: the imported scheme file in the container, next to (not inside) the learning folder.
+        shuangpinStore: DefaultsShuangpinStore(), shuangpinFileStore: Shell.shuangpinSchemesURL().map { DiskShuangpinFileStore(directory: $0) })
     // docs/spec/install-and-update.md §2.2, §3.7, §7.2–§7.4: the state always exists (the 關於 page shows the version); Sparkle starts only inside the .app.
     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
     let updates = Updates(store: DefaultsUpdateStore(), version: version)

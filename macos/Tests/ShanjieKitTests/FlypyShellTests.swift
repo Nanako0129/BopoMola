@@ -79,7 +79,7 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertTrue(model.abbreviationEnabled)
         XCTAssertTrue(model.browserFirstSyllableEnabled)
 
-        XCTAssertTrue(controller.session.menu.contains { !$0.title.isEmpty && $0.action == .layout(.flypy) && !$0.checked })
+        XCTAssertTrue(controller.session.menu.contains { $0.title == "雙拼" && $0.action == .layout(.flypy) && !$0.checked })
 
         controller.session.perform(.layout(.flypy))
         XCTAssertEqual(shell.layout, .flypy)

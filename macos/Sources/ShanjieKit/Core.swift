@@ -388,6 +388,30 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_profile(handle, profile, &out), out)
     }
 
+    /// The built-in Double Pinyin schemes and the custom scheme's byte cap (`SHANJIE_SHUANGPIN_*` in shanjie.h).
+    nonisolated static let shuangpinMicrosoft = UInt32(SHANJIE_SHUANGPIN_MICROSOFT)
+    nonisolated static let shuangpinGB = UInt32(SHANJIE_SHUANGPIN_GB)
+    nonisolated static let shuangpinMaxBytes = Int(SHANJIE_SHUANGPIN_MAX_BYTES)
+
+    /// `shanjie_shuangpin_validate`: stateless, callable on any thread (no engine). 0 valid; 1 NULL (an empty buffer); 2 bad length or
+    /// scheme; 4 internal. The bytes are user data: never logged.
+    nonisolated static func validateShuangpin(_ data: ShuangpinSchemeData) -> Int32 {
+        data.bytes.withUnsafeBufferPointer { shanjie_shuangpin_validate($0.baseAddress, $0.count) }
+    }
+
+    /// `shanjie_engine_set_shuangpin_scheme` (0 Microsoft, 1 GB): clears the composition and invalidates pending jobs; returns the cleared snapshot.
+    func setShuangpinScheme(_ id: UInt32) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_shuangpin_scheme(handle, id, &out), out)
+    }
+
+    /// `shanjie_engine_set_shuangpin_custom`: validates and switches atomically (2: invalid, state unchanged; 4: the engine has reset itself).
+    func setShuangpinCustom(_ data: ShuangpinSchemeData) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        let code = data.bytes.withUnsafeBufferPointer { shanjie_engine_set_shuangpin_custom(handle, $0.baseAddress, $0.count, &out) }
+        return Self.take(code, out)
+    }
+
     /// Copies every field into Swift values, then frees the C output at once.
     fileprivate static func take(_ code: Int32, _ out: UnsafeMutablePointer<ShanjieOutput>?) -> CoreResult {
         guard code == 0, let out else {
