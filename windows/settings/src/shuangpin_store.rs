@@ -663,7 +663,10 @@ mod imp {
             // nothing once another test in this binary has called core; print the descriptor up front.
             eprintln!("stored .dat SDDL: {sddl} (user {user})");
             assert!(sddl.contains("D:P"), "protected DACL: {sddl}");
-            assert!(sddl.contains(&format!("(A;;FA;;;{user})")) && sddl.contains("(A;;FA;;;SY)"), "user {user} and SYSTEM only: {sddl}");
+            // The SDDL writer prints well-known SIDs as their alias: the built-in Administrator (RID 500, the CI runner's account)
+            // comes back as `LA` (measured in the release MSI job: `D:P(A;;FA;;;LA)(A;;FA;;;SY)S:(ML;;NWNR;;;ME)`).
+            let user_tok = if user.ends_with("-500") { "LA".to_string() } else { user.clone() };
+            assert!(sddl.contains(&format!("(A;;FA;;;{user_tok})")) && sddl.contains("(A;;FA;;;SY)"), "user {user} and SYSTEM only: {sddl}");
             // ConvertSecurityDescriptorToStringSecurityDescriptorW prints the label mask in bit order (NW = 0x1, NR = 0x2), so the
             // `NRNW` written in LABEL_SDDL reads back as `NWNR` (measured on Windows 11 ARM64: `S:(ML;;NRNW;;;ME)` round-trips to
             // `S:(ML;;NWNR;;;ME)`).
