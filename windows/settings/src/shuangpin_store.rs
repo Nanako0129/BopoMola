@@ -649,9 +649,9 @@ mod imp {
             }
             let facts = token::process_facts().unwrap();
             let user = token::sid_string(&facts.user).unwrap();
-            assert!(sddl.contains("D:P"), "protected DACL");
-            assert!(sddl.contains(&format!("(A;;FA;;;{user})")) && sddl.contains("(A;;FA;;;SY)"), "user and SYSTEM only");
-            assert!(sddl.contains("ML;;NRNW;;;ME"), "Medium mandatory label");
+            assert!(sddl.contains("D:P"), "protected DACL: {sddl}");
+            assert!(sddl.contains(&format!("(A;;FA;;;{user})")) && sddl.contains("(A;;FA;;;SY)"), "user {user} and SYSTEM only: {sddl}");
+            assert!(sddl.contains("ML;;NRNW;;;ME"), "Medium mandatory label: {sddl}");
         }
 
         /// The four formats import; empty, oversize and malformed files are refused and leave the stored scheme as it was.
