@@ -852,31 +852,8 @@ jobs:
       - name: Preflight and target for arm64
         if: matrix.arch == 'arm64'
         run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vsInst = @(& $vswhere -latest -products '*' -property installationPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1
-          if (-not $vsInst) { throw 'Visual Studio installationPath not found on runner' }
-          $msvcRoot = Join-Path ([string]$vsInst).Trim() 'VC\Tools\MSVC'
-          $picked = @(Get-ChildItem -LiteralPath $msvcRoot -Directory |
-            Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
-            Sort-Object { [version]$_.Name } -Descending |
-            Where-Object {
-              (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\Hostx64\x64\link.exe') -PathType Leaf) -and
-              (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\Hostx64\x64\cvtres.exe') -PathType Leaf) -and
-              (Test-Path -LiteralPath (Join-Path $_.FullName 'lib\arm64\libcmt.lib') -PathType Leaf) -and
-              (Test-Path -LiteralPath (Join-Path $_.FullName 'lib\arm64\libvcruntime.lib') -PathType Leaf)
-            }) | Select-Object -First 1
-          if (-not $picked) { throw "no single MSVC toolset under '$msvcRoot' provides link.exe, cvtres.exe, lib\arm64\libcmt.lib and libvcruntime.lib" }
-          $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Lib'
-          $pickedSdk = @(Get-ChildItem -LiteralPath $sdkRoot -Directory |
-            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
-            Sort-Object { [version]$_.Name } -Descending |
-            Where-Object {
-              (Test-Path -LiteralPath (Join-Path $_.FullName 'ucrt\arm64\libucrt.lib') -PathType Leaf) -and
-              (Test-Path -LiteralPath (Join-Path $_.FullName 'um\arm64\kernel32.lib') -PathType Leaf) -and
-              (Test-Path -LiteralPath (Join-Path $_.FullName 'um\arm64\softintrin.lib') -PathType Leaf)
-            }) | Select-Object -First 1
-          if (-not $pickedSdk) { throw "no single Windows SDK under '$sdkRoot' provides ucrt\arm64\libucrt.lib, um\arm64\kernel32.lib and um\arm64\softintrin.lib" }
-          Write-Host "Found matched MSVC=$($picked.Name) SDK=$($pickedSdk.Name)"
+          . ./scripts/windows/arm64x-toolchain.ps1
+          $null = Resolve-Arm64xToolchain
           rustup target add aarch64-pc-windows-msvc arm64ec-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
