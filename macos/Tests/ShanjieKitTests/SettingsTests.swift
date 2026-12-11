@@ -253,6 +253,39 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(PunctLayout(stored: "vchewing"), .apple, "an unknown value")
         XCTAssertEqual(PunctLayout(stored: nil), .apple)
         XCTAssertEqual(PunctLayout(stored: "mcbopomofo"), .mcbopomofo)
+        XCTAssertEqual(PunctLayout(stored: "pinyin"), .pinyin)
+        XCTAssertEqual(PunctLayout.pinyin.code, 3)
+
+        // Layout-aware picker preserves .pinyin when switching to Zhuyin and shows fallback + note.
+        XCTAssertFalse(r.model.punctLayoutSupportsPinyin)
+        r.model.selectLayout(.flypy)
+        XCTAssertTrue(r.model.punctLayoutSupportsPinyin)
+        r.model.setPunctLayout(.pinyin)
+        XCTAssertEqual(r.layout.punctLayout, "pinyin")
+        XCTAssertEqual(r.model.punctLayout, .pinyin)
+        XCTAssertEqual(r.model.displayedPunctLayout, .pinyin)
+        XCTAssertNil(r.model.punctLayoutPreservedNote)
+
+        for zhuyin in [InputMode.standard, InputMode.eten] {
+            r.model.selectLayout(zhuyin)
+            XCTAssertFalse(r.model.punctLayoutSupportsPinyin)
+            XCTAssertEqual(r.layout.punctLayout, "pinyin", "stored value preserved on switch to Zhuyin")
+            XCTAssertEqual(r.model.punctLayout, .pinyin)
+            XCTAssertEqual(r.model.displayedPunctLayout, .apple)
+            XCTAssertEqual(r.model.punctLayoutPreservedNote, MenuEntry.Text.punctLayoutPreservedNote)
+        }
+
+        r.model.selectLayout(.pinyin)
+        XCTAssertTrue(r.model.punctLayoutSupportsPinyin)
+        XCTAssertEqual(r.model.displayedPunctLayout, .pinyin)
+        XCTAssertNil(r.model.punctLayoutPreservedNote)
+
+        // Actively picking another layout in Zhuyin updates the stored setting and clears the note.
+        r.model.selectLayout(.standard)
+        r.model.setPunctLayout(.mcbopomofo)
+        XCTAssertEqual(r.layout.punctLayout, "mcbopomofo")
+        XCTAssertEqual(r.model.displayedPunctLayout, .mcbopomofo)
+        XCTAssertNil(r.model.punctLayoutPreservedNote)
     }
 
     func testLayoutPickerCallsSelectLayout() {

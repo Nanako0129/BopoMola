@@ -59,12 +59,12 @@ public enum HalfPunctCatalog: Sendable {
             HalfPunctItem(bit: 13, label: "{（Shift+[ 『）"),
             HalfPunctItem(bit: 14, label: "}（Shift+] 』）"),
             HalfPunctItem(bit: 26, label: "'（‘／、）"),
-            HalfPunctItem(bit: 17, label: "\"（Shift+' “／；）"),
+            HalfPunctItem(bit: 17, label: "\"（Shift+' “／；／＂）"),
             HalfPunctItem(bit: 25, label: "\\（、／＼）"),
         ]),
         HalfPunctGroup(title: "中文句讀鍵位", items: [
-            HalfPunctItem(bit: 18, label: "<（Shift+, ，）"),
-            HalfPunctItem(bit: 19, label: ">（Shift+. 。）"),
+            HalfPunctItem(bit: 18, label: "<（Shift+, ，／《）"),
+            HalfPunctItem(bit: 19, label: ">（Shift+. 。／》）"),
             HalfPunctItem(bit: 20, label: "?（Shift+/ ？）"),
             HalfPunctItem(bit: 16, label: ":（Shift+; ：）"),
         ]),
@@ -331,6 +331,13 @@ public final class SettingsModel: ObservableObject {
     public func setShiftToggle(_ on: Bool) { shell.applyShiftToggle(on) }
     public func setShiftSide(_ side: ShiftTap.Side) { shell.setShiftSide(side) }
     public func setPunctLayout(_ layout: PunctLayout) { shell.applyPunctLayout(layout) }
+    public var punctLayoutSupportsPinyin: Bool { layout == .flypy || layout == .pinyin }
+    public var displayedPunctLayout: PunctLayout {
+        (!punctLayoutSupportsPinyin && punctLayout == .pinyin) ? .apple : punctLayout
+    }
+    public var punctLayoutPreservedNote: String? {
+        (!punctLayoutSupportsPinyin && punctLayout == .pinyin) ? MenuEntry.Text.punctLayoutPreservedNote : nil
+    }
     public func setHalfPunct(_ on: Bool) { shell.applyHalfPunct(on) }
     /// One checkbox of 自訂半形符號: `bit` is a bit of the 27-bit mask (`0..<27`).
     public func setHalfPunct(bit: Int, _ on: Bool) {
