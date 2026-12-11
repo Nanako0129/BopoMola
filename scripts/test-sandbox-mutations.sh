@@ -11,7 +11,7 @@
 #   1 re-signed without --preserve-metadata           check-entitlements.sh fails (the entitlements are gone)
 #   2 re-signed with --preserve-metadata=entitlements check-entitlements.sh passes
 #   3 one more entitlement                            check-entitlements.sh fails
-#   4 the Sparkle mach-lookup exception -spks back    check-entitlements.sh fails (exactly three keys)
+#   4 the Sparkle mach-lookup exception -spks back    check-entitlements.sh fails (exactly four keys)
 #   5 an .xpc in the input method's framework         check-app.sh check 3 fails (no .xpc anywhere)
 #   6 an .xpc in the helper's framework               check-app.sh check 3 fails
 #   7 Autoupdate back in the input method's framework check-app.sh check 3 fails
@@ -32,6 +32,7 @@
 #  22 a setuid file                                   check-app.sh check 3 fails
 #  23 a setgid file                                   check-app.sh check 3 fails
 #  24 CFBundleLocalizations gone from the helper       check-app.sh check 3 fails (Sparkle's dialogs in English)
+#  25 user-selected.read-write added (write access)  check-entitlements.sh fails (exactly four keys)
 # release.yml's verify() has its own copy of the comparison and is not mutated here (`sign` runs only on main).
 set -euo pipefail
 
@@ -81,13 +82,13 @@ A="$(copy 3)"; ents "$A" "$T/3.plist"
 # PlistBuddy, not plutil: plutil reads the dots in an entitlement name as a key path.
 /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$T/3.plist"
 codesign --force --sign - --entitlements "$T/3.plist" "$A" 2>/dev/null
-ent_fails 3 "$A" "are not exactly the three keys"
+ent_fails 3 "$A" "are not exactly the four keys"
 
 A="$(copy 4)"; ents "$A" "$T/4.plist"
 K=:com.apple.security.temporary-exception.mach-lookup.global-name
 /usr/libexec/PlistBuddy -c "Add $K array" -c "Add $K:0 string com.nyanako.inputmethod.shanjie-spks" "$T/4.plist"
 codesign --force --sign - --entitlements "$T/4.plist" "$A" 2>/dev/null
-ent_fails 4 "$A" "are not exactly the three keys"
+ent_fails 4 "$A" "are not exactly the four keys"
 
 # From here on each mutation re-signs, inside out, what it touched and everything that contains it, keeping only the input
 # method's entitlements, so only the mutation differs.
@@ -168,4 +169,10 @@ app_fails 23 "$A" 3 "a file in the bundle is setuid or setgid"
 A="$(copy 24)"; plutil -remove CFBundleLocalizations "$A/$H/Contents/Info.plist"; resign_all "$A"
 app_fails 24 "$A" 3 "the helper's CFBundleLocalizations lacks zh-Hant"
 
-echo "sandbox mutations: all 24 as expected"
+# The open panel's access stays read-only: the write variant next to the read-only key fails.
+A="$(copy 25)"; ents "$A" "$T/25.plist"
+/usr/libexec/PlistBuddy -c 'Add :com.apple.security.files.user-selected.read-write bool true' "$T/25.plist"
+codesign --force --sign - --entitlements "$T/25.plist" "$A" 2>/dev/null
+ent_fails 25 "$A" "are not exactly the four keys"
+
+echo "sandbox mutations: all 25 as expected"
