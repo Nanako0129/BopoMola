@@ -29,6 +29,7 @@ dev = []
 
 [dependencies]
 shanjie-win-proto = { path = "../../windows/proto" }
+bopomola-settings-file = { path = "../settings-file" }
 
 [target.'cfg(unix)'.dependencies]
 shanjie_core = { package = "core", path = "../../core" }

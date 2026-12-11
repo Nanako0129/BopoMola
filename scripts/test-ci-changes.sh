@@ -54,8 +54,10 @@ check "$NONE" macos/README.md windows/README.md linux/README.md scripts/deploy-s
 # macOS shell only: swift and shell only.
 check "true false true false false false false false" macos/Sources/ShanjieKit/Shell.swift
 check "true false true false false false false false" macos/Tests/ShanjieKitTests/PackSwitchTests.swift docs/x.md
-# Linux engine only: linux-engine only (not linux-fcitx5-old).
+# Linux engine / settings only: linux-engine and linux-settings-old (not linux-fcitx5-old).
 check "true false false false false true false false" linux/engine/src/main.rs
+check "true false false false false true false false" linux/settings/src/main.rs
+check "true false false false false true false false" linux/settings-file/src/lib.rs
 check "true false false false false true false false" linux/packaging/build.sh
 # Linux fcitx5 addon and C header: linux-engine and linux-fcitx5-old.
 check "true false false false false true true false" linux/fcitx5/src/bopomola.cpp

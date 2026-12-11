@@ -1,11 +1,11 @@
 use cli::common::{dev_rows, dev_rows_raw, format_rowstats, levenshtein, load_accept, load_forms, load_forms_v2, load_lenient, read_rows, read_rows_raw, root, three_field_rows};
 use core::colloquial::{self, Colloquial};
-use core::engine::{Engine, Key, KeyKind, Layout, ResetMode, capping_overlay_detailed, load_lexicon_extra_detailed, load_reading_decode, load_word_boosts, load_lexicon_packs_detailed, read_packs_detailed, PACK_ACG, PACK_BEAUTY, PACK_FILES, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_OOV, PACK_QUOTES};
+use core::engine::{Engine, Key, KeyKind, Layout, ResetMode, capping_overlay_detailed, load_curated_mask, load_lexicon_extra_detailed, load_reading_decode, load_word_boosts, load_lexicon_packs_detailed, read_packs_detailed, PACK_ACG, PACK_BEAUTY, PACK_FILES, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_OOV, PACK_QUOTES};
 use core::eval::*;
 use core::learn::{context_key, SENTINEL};
 use core::fuzzy::FUZZY_ALL;
 use core::lm::{decode_from_fuzzy_scored, history, pool_order, rerank_pool, CappedLexicon, Demote, Lm, Profile, RecurGrams, WORD_BOOST};
-use core::tinylm::{manual_mask, KnPairing, RerankLevel, TinyLm, TinyLmError, BATCH, TOPK};
+use core::tinylm::{broken_curated_counts, manual_mask, KnPairing, RerankLevel, TinyLm, TinyLmError, BATCH, TOPK};
 use core::predict::{parse_units, predict, unit_of_syllable, units_of, units_str, Index, Mode, Unit};
 use core::{decode_beam, Error, Lexicon, NoLearning, Syls, BEAM_S1};
 use std::collections::{BTreeMap, HashMap};
@@ -710,7 +710,8 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
     // The table is always loaded, so a malformed one stops the run even with --no-demote.
     // The rows of the pack-oov packs (not `--extra-overlay`, not other packs): their words are unknown to the model and keep the pack's score (docs/spec/decoder.md §2.5).
     let pack_rows = read_packs_detailed(&pdir, packs & PACK_OOV).map_err(|e| e.to_string())?;
-    let capped = CappedLexicon::with_packs_ceil(lex.clone(), &overlay, &pack_rows, &lm, Some(&table), unseen_ceil).ok_or("bad demote.tsv")?;
+    let curated = load_curated_mask(&lex, &dir, names).map_err(|e| e.to_string())?;
+    let capped = CappedLexicon::with_packs_ceil_curated(lex.clone(), &overlay, &pack_rows, &lm, Some(&table), unseen_ceil, Some(&curated)).ok_or("bad demote.tsv")?;
     // The reading term: the engine's own table (mcbpmf-data.txt for the mc estimate of the floor readings, std-exempt.tsv for the exemptions) and its tag.
     let (capped, rd_tag) = if reading_decode {
         let rd = load_reading_decode(&lex, &dir).map_err(|e| e.to_string())?;
@@ -897,20 +898,21 @@ fn run_lm(args: &[String], len: &Lenient) -> Result<(), String> {
             let nbest: Vec<usize> = view.iter().map(|&k| pool[k]).collect();
             let top: Vec<&str> = view.iter().map(|&k| top0[k]).collect();
             let masked: Vec<bool> = view.iter().map(|&k| masked0[k]).collect();
+            let words: Vec<Vec<&str>> = nbest.iter().map(|&p| scored[p].1.iter().map(|w| w.0).collect()).collect();
+            let broken = broken_curated_counts(&words, |w| capped.is_curated(w));
             let picked = match colloq_on {
                 Some(co) => {
-                    let words: Vec<Vec<&str>> = nbest.iter().map(|&p| scored[p].1.iter().map(|w| w.0).collect()).collect();
                     if want_scores {
-                        tl.rerank_colloquial_with_ll(&ng, &top, &words, key, co, level, &masked, &Default::default())
+                        tl.rerank_colloquial_with_ll_broken(&ng, &top, &words, key, co, level, &masked, &Default::default(), &broken)
                     } else {
-                        tl.rerank_colloquial(&ng, &top, &words, key, co, level, &masked, &Default::default())
+                        tl.rerank_colloquial_with_broken(&ng, &top, &words, key, co, level, &masked, &Default::default(), &broken)
                     }
                 }
                 None => {
                     if want_scores {
-                        tl.rerank_with_ll(&ng, &top, key, tl.params(prof, level), &masked, &Default::default())
+                        tl.rerank_with_ll_broken(&ng, &top, key, tl.params(prof, level), &masked, &Default::default(), &broken)
                     } else {
-                        tl.rerank(&ng, &top, key, tl.params(prof, level), &masked, &Default::default())
+                        tl.rerank_with_broken(&ng, &top, key, tl.params(prof, level), &masked, &Default::default(), &broken)
                     }
                 }
             };

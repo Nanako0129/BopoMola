@@ -790,6 +790,16 @@ impl Engine {
                 };
                 let params = model.params(self.profile, self.rerank_level);
                 let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, &model));
+                let word_paths: Vec<Vec<&str>> = st
+                    .rerank_pool
+                    .iter()
+                    .map(|(_, data)| data.words.iter().map(|pw| pw.word.as_str()).collect())
+                    .collect();
+                let broken_curated = self
+                    .lm
+                    .as_ref()
+                    .map(|lm_st| super::stretch_broken_curated(&word_paths, &[], &lm_st.capped))
+                    .unwrap_or_else(|| vec![0; n]);
                 let stretches = vec![Stretch {
                     at: 0,
                     paths,
@@ -797,6 +807,7 @@ impl Engine {
                     bonus: vec![0.0; n],
                     order: Vec::new(),
                     masked: vec![false; n],
+                    broken_curated,
                     b: vec![0.0; n],
                     layer: SinitLayer::default(),
                     gap: String::new(),

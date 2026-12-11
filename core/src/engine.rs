@@ -174,6 +174,8 @@ struct Stretch {
     order: Vec<usize>,
     /// `tinylm::manual_mask` of the paths with `paths[0]` as the base (docs/spec/decoder.md §7), made once when the job is made.
     masked: Vec<bool>,
+    /// Precomputed `broken_curated_counts` in decoder order (zero at `view[0]`).
+    broken_curated: Vec<u16>,
     /// Their SINIT weights `b_i = w / (w + 1)` (docs/spec/learning.md §7.4): the record weight of the sentence-start single character the candidate starts with, else 0,
     /// of the records of `layer`. All 0 for almost every stretch.
     b: Vec<f64>,
@@ -253,6 +255,7 @@ impl RerankJob {
                 let ng: Vec<f64> = if s.order.is_empty() { s.ng.clone() } else { view.iter().map(|&i| s.ng[i] + s.bonus[i]).collect() };
                 let b: Vec<f64> = view.iter().map(|&i| s.b.get(i).copied().unwrap_or(0.0)).collect();
                 let masked: Vec<bool> = view.iter().map(|&i| s.masked.get(i).copied().unwrap_or(false)).collect();
+                let broken: Vec<u16> = view.iter().map(|&i| s.broken_curated.get(i).copied().unwrap_or(0)).collect();
                 let cands: Vec<&str> = view.iter().map(|&i| surfaces[i].as_str()).collect();
                 // The key of a boundary-format model depends on the longest candidate the rerank scores (docs/spec/semantic-rerank.md §5.2).
                 let key = self.model.key_for_len(&before, cands.iter().take(TOPK).map(|c| c.chars().count()).max().unwrap_or(0));
@@ -261,9 +264,9 @@ impl RerankJob {
                 let picked = match &self.colloquial {
                     Some(co) => {
                         let words: Vec<Vec<&str>> = view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
-                        self.model.rerank_colloquial(&ng, &cands, &words, &key, co, self.level, &masked, &learn)
+                        self.model.rerank_colloquial_with_broken(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken)
                     }
-                    None => self.model.rerank(&ng, &cands, &key, self.params, &masked, &learn),
+                    None => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
                 };
                 // (`paths` index, position in the view, the LLs); an error keeps the decoder's first and is no choice of the model.
                 let (pick, at, ll) = match picked {
@@ -1775,35 +1778,149 @@ pub fn read_packs_detailed(dir: &Path, mask: u32) -> Result<String, LoadError> {
 }
 
 /// `read_packs_detailed` and the length of its `PACK_OOV` prefix: the `PACK_OOV` packs are read first, so their rows are
-/// `text[..len]`, exactly what `read_packs_detailed(dir, mask & PACK_OOV)` returns.
-fn read_packs_split(dir: &Path, mask: u32) -> Result<(String, usize), LoadError> {
-    let (mut text, mut oov_len) = (String::new(), 0);
+/// `text[..len]`, exactly what `read_packs_detailed(dir, mask & PACK_OOV)` returns (the dedupe below never drops a row of the pack read first).
+pub fn read_packs_split(dir: &Path, mask: u32) -> Result<(String, usize), LoadError> {
+    read_packs_parts(dir, mask).map(|(text, oov_len, _)| (text, oov_len))
+}
+
+/// The enabled packs' files in reading order (`PACK_OOV` first, then `PACK_FILES` order), joined, with a row dropped when its (reading, word)
+/// is a row of a pack file read earlier (PACK-DUP, docs/spec/lexicon-and-packs.md §1.1): the pack read first keeps its row, so turning on a later
+/// pack never changes an earlier pack's rows. Kept as they are, for the layer to refuse as before: a repeat inside one file (`OverlayDuplicate`),
+/// a `colloq` row (`LayerColloqRow`), a `manual` row, and a row that does not parse (`BadOverlayRow`); a row is dropped only when the layer's own
+/// `overlay_row` parses it. Also returns the dropped rows' numbers (from 1) over the plain join, ascending, for `pack_row_site`. With no row
+/// dropped the text is byte for byte the plain join; with one pack file or none no key table is built.
+fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>), LoadError> {
+    let mut files: Vec<(bool, String)> = Vec::new();
     for oov in [true, false] {
         for (bit, name) in PACK_FILES {
             if mask & bit == 0 || (bit & PACK_OOV != 0) != oov {
                 continue;
             }
             match read_file(dir.join(name)) {
-                Ok(t) => {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&t);
-                }
+                Ok(t) => files.push((oov, t)),
                 Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => {}
                 Err(e) => return Err(e),
             }
         }
-        if oov {
+    }
+    // A row's (reading, word) from its four fields, without parsing the score; None for a row the dedupe leaves alone (not four fields,
+    // `colloq`, `manual`). A row whose score does not parse can still give a key here, but such a row fails the whole load in the layer.
+    fn key(line: &str) -> Option<(&str, &str)> {
+        let mut it = line.split('\t');
+        let (Some(r), Some(w), Some(_), Some(tag), None) = (it.next(), it.next(), it.next(), it.next(), it.next()) else {
+            return None;
+        };
+        (tag != crate::tone3::COLLOQ_TAG && tag != crate::MANUAL_TAG).then_some((r, w))
+    }
+    // Whether the join inserts a `\n` right after `files[i]` inside the same `with_layer_parts` partition (`PackOov` or `PackOther`):
+    // only then does a trailing bare `\r` on the file's last line become `\r\n` and get stripped by `str::lines()` in the layer builder.
+    let joined_lf = |i: usize| !files[i].1.is_empty() && !files[i].1.ends_with('\n') && files.get(i + 1).is_some_and(|f| f.0 == files[i].0);
+    let file_text = |i: usize| if joined_lf(i) { files[i].1.strip_suffix('\r').unwrap_or(&files[i].1) } else { files[i].1.as_str() };
+    // (reading, word) -> the index of the first file it is a row of, built from the files after the first only. The first file (the largest
+    // when the animation pack is on: 45,016 rows against about 3,000 in the rest on 2026-12-10) is looked up against this small table and copied
+    // whole, never inserted row by row: inserting every one of its rows into a table that size was most of the dedupe's time.
+    // A multiply-rotate hasher for `first` (built and probed per row of every file after the first, plus filter hits of file 0) and `dropped_here`:
+    // std's default SipHash was a visible part of the lookup cost.
+    #[derive(Default)]
+    struct Fx(u64);
+    impl std::hash::Hasher for Fx {
+        fn write(&mut self, b: &[u8]) {
+            for c in b.chunks(8) {
+                let mut a = [0u8; 8];
+                a[..c.len()].copy_from_slice(c);
+                self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(a)).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+            }
+        }
+        fn finish(&self) -> u64 {
+            self.0
+        }
+    }
+    type FxBuild = std::hash::BuildHasherDefault<Fx>;
+    let mut first: HashMap<(&str, &str), usize, FxBuild> = HashMap::default();
+    if files.len() > 1 {
+        for i in 1..files.len() {
+            for l in file_text(i).lines() {
+                if let Some(k) = key(l) {
+                    first.entry(k).or_insert(i);
+                }
+            }
+        }
+        if !first.is_empty() {
+            // A 2^16-bit filter over a cheap hash of the word, from the later files' keys: a first-file row whose word misses it (about 95% of
+            // them with 3,000 later keys) is passed over after two tab searches, without splitting the row or hashing the key in full.
+            fn word_bit(w: &str) -> usize {
+                let x = w.bytes().take(8).fold(w.len() as u64, |x, c| x.wrapping_mul(31).wrapping_add(c as u64));
+                ((x ^ (x >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 48) as usize
+            }
+            let mut filter = vec![0u64; 1 << 10];
+            for &(_, w) in first.keys() {
+                let b = word_bit(w);
+                filter[b >> 6] |= 1 << (b & 63);
+            }
+            for l in file_text(0).lines() {
+                let Some(w) = l.split_once('\t').and_then(|(_, rest)| rest.split_once('\t')).map(|(w, _)| w) else { continue };
+                let b = word_bit(w);
+                if filter[b >> 6] & (1 << (b & 63)) == 0 {
+                    continue;
+                }
+                if let Some(v) = key(l).and_then(|k| first.get_mut(&k)) {
+                    *v = 0;
+                }
+            }
+        }
+    }
+    let (mut text, mut oov_len, mut dropped) = (String::new(), 0, Vec::new());
+    // Rows counted so far, and the files copied whole whose rows are not counted yet: a row number is needed only when a row is dropped,
+    // so the large first file is not scanned for line breaks on every build.
+    let (mut row, mut uncounted) = (0, Vec::new());
+    for (i, (oov, t)) in files.iter().enumerate() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        if i == 0 || first.is_empty() {
+            text.push_str(t);
+            uncounted.push(t.as_str());
+        } else {
+            // The keys of this file already dropped once: a second row of this file stays for the layer to refuse.
+            let mut dropped_here: HashSet<(&str, &str), FxBuild> = HashSet::default();
+            let add_lf = joined_lf(i);
+            for piece in t.split_inclusive('\n') {
+                row += 1;
+                // The line as `str::lines` gives it in the layer's partition.
+                let line = match piece.strip_suffix('\n') {
+                    Some(l) => l.strip_suffix('\r').unwrap_or(l),
+                    None if add_lf => piece.strip_suffix('\r').unwrap_or(piece),
+                    None => piece,
+                };
+                if let Some(k) = key(line) {
+                    if first.get(&k).is_some_and(|&f| f < i) && crate::overlay_row(line).is_some() && dropped_here.insert(k) {
+                        row += uncounted.drain(..).map(|t: &str| t.lines().count()).sum::<usize>();
+                        dropped.push(row);
+                        continue;
+                    }
+                }
+                text.push_str(piece);
+            }
+        }
+        if *oov && files.get(i + 1).is_none_or(|f| !f.0) {
             oov_len = text.len();
         }
     }
-    Ok((text, oov_len))
+    Ok((text, oov_len, dropped))
 }
 
 /// The pack file and the row in it that row `row` (from 1) of the text `read_packs_split` returns is: the files are read in that function's order,
-/// so a row's number over the whole text counts the lines of the files before it.
+/// so a row's number over the whole text, counted back over the rows the dedupe dropped, counts the lines of the files before it.
 fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(PathBuf, usize)> {
+    let (_, _, dropped) = read_packs_parts(dir, mask).ok()?;
+    let mut row = row;
+    for d in dropped {
+        if d <= row {
+            row += 1;
+        } else {
+            break;
+        }
+    }
     let mut seen = 0;
     for oov in [true, false] {
         for (bit, name) in PACK_FILES {
@@ -1903,7 +2020,10 @@ pub fn load_capped_core(core: &Lexicon, data_dir: &Path, lm: &Lm, demote: Option
     if forced.is_none() && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return capped_core_streamed(core, data_dir, lm, demote).map_err(|_| None);
     }
-    crate::predidx::open(&path, Arc::new(core.core_view()), lm, demote).map_err(Some)
+    let mut mapped = crate::predidx::open(&path, Arc::new(core.core_view()), lm, demote).map_err(Some)?;
+    let cap = stream_curated_word_bits(&core.core_view(), data_dir, true).map_err(|_| None)?;
+    mapped.set_curated(&cap);
+    Ok(mapped)
 }
 
 /// The digit table of the lexicon `lex` in `data_dir`, as `Engine::new` gets it (docs/spec/english-mixed.md §7.8). With the always-on lexicon
@@ -2039,10 +2159,50 @@ pub fn capping_overlay_detailed(data_dir: &Path, layer_rows: &str) -> Result<Str
 pub(crate) fn stream_capping_word_bits(lex: &Lexicon, data_dir: &Path) -> Result<crate::lm::CapMask, EngineError> {
     let colloq: HashSet<&str> = lex.colloq_ranges().flatten().map(|p| lex.word(p)).collect();
     let mut cap = crate::lm::CapMask::new(lex);
-    for file in ["overlay-add.tsv", NAMES_FILE] {
-        stream_lines(data_dir.join(file), |line| cap.feed_line(lex, &colloq, line)).map_err(|_| EngineError::LoadFailed)?;
+    for (file, curated_all) in [("overlay-add.tsv", false), (NAMES_FILE, true)] {
+        stream_lines(data_dir.join(file), |line| cap.feed_line(lex, &colloq, line, curated_all)).map_err(|_| EngineError::LoadFailed)?;
     }
     Ok(cap)
+}
+
+/// Curated-only streaming over `overlay-add.tsv` (`slang`) and optionally `names-add.tsv` (`names`), for mapped `load_capped_core` and `load_curated_mask`.
+fn stream_curated_word_bits(core: &Lexicon, data_dir: &Path, names: bool) -> Result<crate::lm::CapMask, LoadError> {
+    let mut cap = crate::lm::CapMask::new(core);
+    let mut colloq: Option<HashSet<String>> = None;
+    let files: &[(&str, bool)] = if names { &[("overlay-add.tsv", false), (NAMES_FILE, true)] } else { &[("overlay-add.tsv", false)] };
+    for &(file, curated_all) in files {
+        stream_lines(data_dir.join(file), |line| cap.feed_curated_line(core, &mut colloq, line, curated_all))?;
+    }
+    Ok(cap)
+}
+
+/// Public CLI helper: build the curated anti-split word mask from `data_dir` (`overlay-add.tsv` `slang` rows and, when `names`, `names-add.tsv`).
+pub fn load_curated_mask(lex: &Lexicon, data_dir: &Path, names: bool) -> Result<crate::lm::CapMask, LoadError> {
+    if lex.has_layer() {
+        stream_curated_word_bits(&lex.core_view(), data_dir, names)
+    } else {
+        stream_curated_word_bits(lex, data_dir, names)
+    }
+}
+
+/// Precomputes `broken_curated_counts` in the rerank's `view` order (`order` when non-empty, else decoder order)
+/// and scatters the counts back into decoder order so `broken_curated[view[0]] == 0`.
+pub(super) fn stretch_broken_curated<W: AsRef<str>, P: AsRef<[W]>>(paths: &[P], order: &[usize], capped: &CappedLexicon) -> Vec<u16> {
+    if paths.len() < 2 {
+        return vec![0; paths.len()];
+    }
+    if order.is_empty() {
+        return crate::tinylm::broken_curated_counts(paths, |w| capped.is_curated(w));
+    }
+    let view_paths: Vec<&[W]> = order.iter().filter_map(|&i| paths.get(i).map(AsRef::as_ref)).collect();
+    let counts = crate::tinylm::broken_curated_counts(&view_paths, |w| capped.is_curated(w));
+    let mut out = vec![0u16; paths.len()];
+    for (&idx, &c) in order.iter().zip(&counts) {
+        if idx < out.len() {
+            out[idx] = c;
+        }
+    }
+    out
 }
 
 /// The capped core of `core` (a lexicon without a layer) as `Engine::install_lm` builds it without a `predidx-core.sjpi`
@@ -4976,23 +5136,26 @@ impl Engine {
         let masked: &[bool] = &[];
         let learn = Learning::default();
         let colloquial = self.colloquial.as_deref().filter(|_| colloquial::applies(self.profile, model));
+        let lex = self.lm.as_ref().map_or(&self.lex, |st| st.capped.base());
+        let owned: Vec<Vec<String>> = texts
+            .iter()
+            .map(|&c| {
+                lex.segment_words(c)
+                    .map(|ws| ws.into_iter().map(|(w, _)| w).collect())
+                    .unwrap_or_else(|| vec![c.to_string()])
+            })
+            .collect();
+        let words: Vec<Vec<&str>> = owned.iter().map(|ws| ws.iter().map(String::as_str).collect()).collect();
+        let broken = self
+            .lm
+            .as_ref()
+            .map(|st| crate::tinylm::broken_curated_counts(&words, |w| st.capped.is_curated(w)))
+            .unwrap_or_default();
         let picked = match colloquial {
-            Some(co) => {
-                let lex = self.lm.as_ref().map_or(&self.lex, |st| st.capped.base());
-                let owned: Vec<Vec<String>> = texts
-                    .iter()
-                    .map(|&c| {
-                        lex.segment_words(c)
-                            .map(|ws| ws.into_iter().map(|(w, _)| w).collect())
-                            .unwrap_or_else(|| vec![c.to_string()])
-                    })
-                    .collect();
-                let words: Vec<Vec<&str>> = owned.iter().map(|ws| ws.iter().map(String::as_str).collect()).collect();
-                model.rerank_colloquial(&ng, &texts, &words, &key, co, self.rerank_level, masked, &learn)
-            }
+            Some(co) => model.rerank_colloquial_with_broken(&ng, &texts, &words, &key, co, self.rerank_level, masked, &learn, &broken),
             None => {
                 let params = model.params(self.profile, self.rerank_level);
-                model.rerank(&ng, &texts, &key, params, masked, &learn)
+                model.rerank_with_broken(&ng, &texts, &key, params, masked, &learn, &broken)
             }
         };
         let pick = match picked {
@@ -6178,6 +6341,8 @@ impl Engine {
                     let ng: Vec<f64> = top.iter().map(|(score, _)| *score).collect();
                     let used = || self.lex.path_readings_with_fuzzy(&self.syls[start..stop], best[0].1.iter().map(|w| (w.0, w.3)), &t3[start..stop], fuzzy);
                     let (masked, bonus, order) = pool_lists(&cands, &ng, used, &manual, pool_recur.then_some(&self.recur), taken.map(|t| t.0));
+                    let word_paths: Vec<Vec<&str>> = top.iter().map(|(_, ws)| ws.iter().map(|w| w.0).collect()).collect();
+                    let broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
                     stretches.push(Stretch {
                         at: path.len(),
                         paths: top.iter().map(|(_, ws)| ws.iter().map(|&(w, lp, delta, l, _, sinit, mixed)| (w.to_string(), lp, delta, l, sinit.is_some(), mixed)).collect()).collect(),
@@ -6185,6 +6350,7 @@ impl Engine {
                         bonus,
                         order,
                         masked,
+                        broken_curated,
                         b: top.iter().map(|(_, ws)| sinit_b(ws, &sinit_chars)).collect(),
                         layer: sinit_layer,
                         gap: gap_text,
@@ -7313,6 +7479,8 @@ impl Engine {
                                 let params = model.params(self.profile, self.rerank_level);
                                 let colloquial = self.colloquial.clone().filter(|_| colloquial::applies(self.profile, model));
                                 let b = top_toneless.iter().map(|(_, ws)| sinit_b_toneless(ws, &sinit_chars)).collect();
+                                let word_paths: Vec<Vec<&str>> = top_toneless.iter().map(|(_, ws)| ws.iter().map(|((w, ..), _)| *w).collect()).collect();
+                                let broken_curated = stretch_broken_curated(&word_paths, &order, &st.capped);
                                 let stretches = vec![Stretch {
                                     at: 0,
                                     paths,
@@ -7320,6 +7488,7 @@ impl Engine {
                                     bonus,
                                     order,
                                     masked,
+                                    broken_curated,
                                     b,
                                     layer: sinit_layer,
                                     gap: String::new(),
@@ -10023,6 +10192,7 @@ mod pool_recur_tests {
             bonus,
             order,
             masked,
+            broken_curated: Vec::new(),
             b: b.to_vec(),
             layer,
             gap: String::new(),
@@ -10208,8 +10378,9 @@ mod pool_recur_tests {
                 (generation, model, params, colloquial, level, eps_sinit, left, stretches);
         }
         fn stretch_fields(s: Stretch) {
-            let Stretch { at, paths, ng, bonus, order, masked, b, layer, gap } = s;
-            let _: (usize, Vec<Vec<JobWord>>, Vec<f64>, Vec<f64>, Vec<usize>, Vec<bool>, Vec<f64>, SinitLayer, String) = (at, paths, ng, bonus, order, masked, b, layer, gap);
+            let Stretch { at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap } = s;
+            let _: (usize, Vec<Vec<JobWord>>, Vec<f64>, Vec<f64>, Vec<usize>, Vec<bool>, Vec<u16>, Vec<f64>, SinitLayer, String) =
+                (at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap);
         }
         let _ = (job_fields, stretch_fields);
     }
@@ -10232,6 +10403,89 @@ mod pool_recur_tests {
         assert_eq!(j.pool_order(), [vec![1, 0]]);
         assert_eq!(j.stretches[0].masked, [false, false], "D is not masked");
         assert_eq!(j.run().picks(), [0], "D is chosen");
+    }
+
+    /// When `pool_order` reorders the pool so `view[0]` (paths[1]) becomes the rerank anchor, `stretch_broken_curated`
+    /// computes `broken_curated_counts` using `view[0]`'s word segmentation as the anchor (`broken_curated[view[0]] == 0`)
+    /// and penalizes `paths[0]` if `paths[0]` splits a curated span present in `view[0]`.
+    #[test]
+    fn broken_curated_uses_reordered_view0_as_anchor() {
+        let mut lm_bytes = b"SJLM0001".to_vec();
+        lm_bytes.extend(4u32.to_le_bytes());
+        lm_bytes.extend(10u64.to_le_bytes());
+        lm_bytes.extend(4u64.to_le_bytes());
+        lm_bytes.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            lm_bytes.extend((w.len() as u16).to_le_bytes());
+            lm_bytes.extend(w.as_bytes());
+        }
+        for u in [0u64, 0, 6, 4] {
+            lm_bytes.extend(u.to_le_bytes());
+        }
+        lm_bytes.extend(2u32.to_le_bytes());
+        for c in [0u32, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        for t in [5u64, 4] {
+            lm_bytes.extend(t.to_le_bytes());
+        }
+        for o in [0u32, 2, 3] {
+            lm_bytes.extend(o.to_le_bytes());
+        }
+        lm_bytes.extend(3u32.to_le_bytes());
+        for n in [2u32, 3, 1] {
+            lm_bytes.extend(n.to_le_bytes());
+        }
+        for c in [3u32, 2, 2] {
+            lm_bytes.extend(c.to_le_bytes());
+        }
+        let lm = Lm::parse(&lm_bytes).unwrap();
+        let lex = Arc::new(
+            Lexicon::parse("ㄋㄧˇ 你 -2.0\nㄏㄠˇ 好 -2.0\nㄋㄧˇ-ㄏㄠˇ 你好 -2.0\nㄨㄛˇ 我 -2.0\nㄨㄛˇ-ㄏㄠˇ 我好 -2.0\n").unwrap(),
+        );
+        let mut cap = crate::lm::CapMask::new(&lex);
+        let colloq = HashSet::new();
+        cap.feed_line(&lex, &colloq, "ㄋㄧˇ-ㄏㄠˇ\t你好\t-2.0\tslang", false);
+        cap.feed_line(&lex, &colloq, "ㄨㄛˇ-ㄏㄠˇ\t我好\t-2.0\tslang", false);
+        let core = Arc::new(crate::lm::CappedCore::with_word_masks(&lex, &cap, &lm, None));
+        let capped = CappedLexicon::layered(lex, core, &lm, None).unwrap();
+
+        let l = ll(&["你好", "我好"]);
+        assert!((l[0] - l[1]).abs() > 0.05, "premise: toy model clearly distinguishes 你好 and 我好 {l:?}");
+        // Pick `split_surf` (higher LL, paths[0], segmented as 2 single chars) and `cur_word` (lower LL, paths[1], curated 2-char word).
+        let (split_words, split_surf, cur_words, cur_surf) = if l[0] > l[1] {
+            (["你", "好"], "你好", "我好", "我好")
+        } else {
+            (["我", "好"], "我好", "你好", "你好")
+        };
+        let (ll_split, ll_cur) = (l[0].max(l[1]), l[0].min(l[1]));
+        let ng = [-1.0, -2.0];
+        let g = grams(cur_surf);
+        let (_, bonus, order) = pool_lists(&[split_surf, cur_surf], &ng, Vec::new, &none(), Some(&g), None);
+        assert_eq!(order, vec![1, 0], "premise: {cur_surf} (paths[1]) leads after pool_order");
+
+        let word_paths = vec![split_words.to_vec(), vec![cur_words]];
+        let bc = stretch_broken_curated(&word_paths, &order, &capped);
+        assert_eq!(bc, vec![1, 0], "decoder-order broken_curated: view[0]=paths[1] has 0, paths[0] splits {cur_words} so 1");
+
+        // Choose alpha so split_surf beats cur_surf by ~1.0 without GAMMA_SPLIT (gain 2.0 > ng' gap 1.0),
+        // but loses by ~2.0 once GAMMA_SPLIT = 3.0 is subtracted (2.0 - 1.0 - 3.0 = -2.0 < 0).
+        let alpha = 2.0 / (ll_split - ll_cur);
+        let mut s_no_pen = stretch(&[split_surf, cur_surf], &ng, &[0.0, 0.0], SinitLayer::Coarse, &[], &none(), Some(&g));
+        s_no_pen.paths = vec![
+            split_words.iter().map(|&w| (w.into(), 0.0, 0.0, 1, false, false)).collect(),
+            vec![(cur_words.into(), 0.0, 0.0, 2, false, false)],
+        ];
+        assert_eq!(s_no_pen.bonus, bonus);
+        assert_eq!(job(s_no_pen, (alpha, f64::INFINITY, 0.0)).run().picks(), [0], "premise: without penalty, paths[0] overturns view[0]");
+
+        let mut s_with_pen = stretch(&[split_surf, cur_surf], &ng, &[0.0, 0.0], SinitLayer::Coarse, &[], &none(), Some(&g));
+        s_with_pen.paths = vec![
+            split_words.iter().map(|&w| (w.into(), 0.0, 0.0, 1, false, false)).collect(),
+            vec![(cur_words.into(), 0.0, 0.0, 2, false, false)],
+        ];
+        s_with_pen.broken_curated = bc;
+        assert_eq!(job(s_with_pen, (alpha, f64::INFINITY, 0.0)).run().picks(), [1], "with broken_curated, view[0] (paths[1]) is protected");
     }
 }
 
