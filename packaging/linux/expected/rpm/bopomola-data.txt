@@ -1,0 +1,9 @@
+# The paths of bopomola-data-*.rpm besides the data and licence files, which packaging/linux/build.sh adds from scripts/bundled-data.txt
+# and data/models.tsv (LINUX-C9a §2.2 item 6, §2.3 item 1). No ELF file.
+/usr/share/bopomola
+/usr/share/bopomola/data
+/usr/share/bopomola/data/lexicon
+/usr/share/bopomola/data/lm
+/usr/share/bopomola/data/packs
+/usr/share/licenses/bopomola-data
+/usr/share/licenses/bopomola-data/CC-BY-SA-4.0-attribution.txt

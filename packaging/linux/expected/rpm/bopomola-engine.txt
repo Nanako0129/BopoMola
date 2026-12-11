@@ -1,0 +1,7 @@
+# Every path of bopomola-engine-*.rpm as `rpm -qpl` lists it (LINUX-C9a §2.3 item 1); " elf" marks the ELF files (§2.3 item 2).
+/usr/libexec/bopomola
+/usr/libexec/bopomola/bopomola-engine elf
+/usr/share/ibus/component/bopomola.xml
+/usr/share/licenses/bopomola-engine
+/usr/share/licenses/bopomola-engine/LICENSE
+/usr/share/licenses/bopomola-engine/vendored-crates.txt
