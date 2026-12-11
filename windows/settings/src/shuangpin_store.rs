@@ -503,12 +503,17 @@ mod imp {
     /// Deletes `.dat` and `.tmp` (absent is fine) and writes the Microsoft default to the registry. The registry is written even when a
     /// file was refused (the safe default). The answer is [`RESET_REGISTRY_WRITTEN`] | [`RESET_FILES_REMOVED`] for what succeeded.
     pub(super) fn reset_in(local_app_data: &Path, timing_dir_name: &str, reg_root: HKEY, reg_subkey: &str) -> i32 {
+        // Registry first: when it cannot be written, the stored file stays, so the registry (still scheme 2) and the file agree and
+        // the user can retry; deleting first would leave scheme 2 pointing at no file.
+        let reg_ok = reg::write_shuangpin_reset_under(reg_root, reg_subkey).is_ok();
+        if !reg_ok {
+            return 0;
+        }
         let files_ok = match pin(local_app_data, timing_dir_name, false) {
             Ok(Some(p)) => delete_checked(&p, CUSTOM_FILE_NAME).is_ok() & delete_checked(&p, TMP_FILE_NAME).is_ok(),
             Ok(None) => true,
             Err(()) => false,
         };
-        let reg_ok = reg::write_shuangpin_reset_under(reg_root, reg_subkey).is_ok();
         (if reg_ok { RESET_REGISTRY_WRITTEN } else { 0 }) | (if files_ok { RESET_FILES_REMOVED } else { 0 })
     }
 
