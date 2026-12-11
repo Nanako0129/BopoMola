@@ -15,8 +15,8 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 | `bigram.sjlm` | 通語 | SJ-LM-7-9.7M | 二元語言模型 |
 | `classes.sjc` | 辨類 | SJ-WC-6-512C | 詞類表 |
 | `kn.sjkn` | 承接 | SJ-KN-2-397K | Kneser–Ney 接續次數側檔 |
-| `trigram.sjt3` | 連文 | SJ-CX-2-7.7M | 書面設定的三連詞表 |
-| `trigram-chat.sjt3` | 連文 | SJ-CX-2-950K | 聊天設定的三連詞表 |
+| `trigram.sjt3` | 連文 | SJ-CX-3-7.7M | 書面設定的三連詞表 |
+| `trigram-chat.sjt3` | 連文 | SJ-CX-3-950K | 聊天設定的三連詞表 |
 | `tinylm.sjtl` | 會意 | SJ-SR-10-31M | 語意校正用的小型字元模型 |
 | `colloquial.sjlm` | 常談 | SJ-CL-2-69K | 口語詞頻表 |
 
@@ -363,10 +363,10 @@ App 內附的模型只有一份清單：`data/models.tsv`。每列 `檔名<TAB>S
 
 ## 7. 連文
 
-- 兩張表各服務一個設定，每個設定只載入自己那張：聊天用 `trigram-chat.sjt3`（SJ-CX-2-950K，聊天開連文、KN 開，β 1），書面用 `trigram.sjt3`（SJ-CX-2-7.7M，書面開連文、KN β 0.75）。
+- 兩張表各服務一個設定，每個設定只載入自己那張：聊天用 `trigram-chat.sjt3`（SJ-CX-3-950K，聊天開連文、KN 開，β 1），書面用 `trigram.sjt3`（SJ-CX-3-7.7M，書面開連文、KN β 0.75）。
 - 聊天表：通語的全部語料與同樣的權重數三元組，相對熵剪到 950,000 條（剪成 7.7M、3.85M、1.9M、0.95M 四個大小比過，守得住記憶體預算的只有 1.9M 與 0.95M，選較小的，記憶體只多約 25 MiB）。書面表：維基 ×1＋舊口語池 ×5 的三元組，剪到 7,700,964 條；不含 g0v 與論壇語料，因為含論壇語料的三元組讓書面更像口語，書面的調參集與 dev302 變差。
 - 三元組計數與通語用同一個詞庫與計數詞表、同一套轉換（§9），保留每個前文剪枝前的總次數；折扣 D 固定 0.75。
-- 規模（Release 說明記錄）：聊天表 15,114,784 bytes、375,736 個前文；書面表 133,297,536 bytes、3,584,488 個前文。
+- 規模（Release 說明記錄，`SJT30002` 無損緊湊格式）：聊天表 9,112,172 bytes、375,736 個前文；書面表 51,750,792 bytes、3,584,488 個前文（舊 `SJT30001` 版 `sj-cx-2-*` 分別為 15,114,784 與 133,297,536 bytes，計數完全相同）。
 - 連文計數與剪枝用的研究工具不在追蹤的樹裡；repo 裡驗證的是格式與改綁（`tools/test_build_trigram.py`、`core/tests/tri_tiny.rs`、`eval/golden/tri-tiny`）。
 
 ## 8. 會意與常談的配對
@@ -537,8 +537,8 @@ OpenCC 的對照表（`STCharacters`、`STPhrases`、`TWVariants`、`TWPhrases`�
 | `bigram.sjlm` | `sj-lm-7-9.7m` | 88,467,490 | `data/bigram.sjlm.sha256` |
 | `classes.sjc` | `sj-wc-6-512c` | 6,091,126 | `data/classes.sjc.sha256` |
 | `kn.sjkn` | `sj-kn-2-397k` | 1,587,772 | `data/kn.sjkn.sha256` |
-| `trigram.sjt3` | `sj-cx-2-7.7m` | 133,297,536 | `data/trigram.sjt3.sha256` |
-| `trigram-chat.sjt3` | `sj-cx-2-950k` | 15,114,784 | `data/trigram-chat.sjt3.sha256` |
+| `trigram.sjt3` | `sj-cx-3-7.7m` | 51,750,792 | `data/trigram.sjt3.sha256` |
+| `trigram-chat.sjt3` | `sj-cx-3-950k` | 9,112,172 | `data/trigram-chat.sjt3.sha256` |
 | `tinylm.sjtl` | `sj-sr-10-31m` | 30,927,424 | `data/tinylm.sjtl.sha256` |
 | `colloquial.sjlm` | `sj-cl-2-69k` | 4,713,933 | `data/colloquial.sjlm.sha256` |
 | `colloquial-attribution.tsv` | `sj-cl-2-69k`（同一個 Release 的另一個附件） | 2,000,233 | `data/colloquial-attribution.tsv.sha256` |
@@ -553,8 +553,8 @@ t=$(mktemp -d) && gh release download sj-wc-6-512c -R Nanako0129/BopoMola -p cla
 t=$(mktemp -d) && gh release download sj-kn-2-397k -R Nanako0129/BopoMola -p kn.sjkn -D "$t" && mv "$t/kn.sjkn" data/lm/ && rmdir "$t"
 gh release download sj-sr-10-31m -R Nanako0129/BopoMola -p tinylm.sjtl -D data/lm
 t=$(mktemp -d) && gh release download sj-cl-2-69k -R Nanako0129/BopoMola -p colloquial.sjlm -p colloquial-attribution.tsv -D "$t" && mv "$t/colloquial.sjlm" "$t/colloquial-attribution.tsv" data/lm/ && rmdir "$t"
-t=$(mktemp -d) && gh release download sj-cx-2-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D "$t" && mv "$t/trigram.sjt3" data/lm/ && rmdir "$t"
-t=$(mktemp -d) && gh release download sj-cx-2-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D "$t" && mv "$t/trigram-chat.sjt3" data/lm/ && rmdir "$t"
+t=$(mktemp -d) && gh release download sj-cx-3-7.7m -R Nanako0129/BopoMola -p trigram.sjt3 -D "$t" && mv "$t/trigram.sjt3" data/lm/ && rmdir "$t"
+t=$(mktemp -d) && gh release download sj-cx-3-950k -R Nanako0129/BopoMola -p trigram-chat.sjt3 -D "$t" && mv "$t/trigram-chat.sjt3" data/lm/ && rmdir "$t"
 shasum -a 256 -c data/bigram.sjlm.sha256 data/classes.sjc.sha256 data/kn.sjkn.sha256 data/tinylm.sjtl.sha256 data/trigram.sjt3.sha256 data/trigram-chat.sjt3.sha256 data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha256
 ```
 
