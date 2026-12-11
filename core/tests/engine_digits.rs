@@ -1629,3 +1629,222 @@ fn what_ends_the_kept_list_of_a_run() {
         assert_eq!(hits, [0, 0], "{name}: the key after the change walks the row");
     }
 }
+
+// ---------- DIGIT-REORDER-349-1: Issue #349 (A5 + A5-alt + B1) ----------
+
+/// Exact Issue #349 replay (`5k4ke7532l4122u03014` → `這個只到12點半`) under default settings (B1 OFF) and B1 ON,
+/// plus guard checks (`english_reversal_guard` OFF and `set_english(false)`).
+#[test]
+fn issue_349_exact_replay_default_and_zhuyin_first() {
+    let script = "5 k 4 k e 7 5 3 2 l 4 1 2 2 u 0 3 0 1 4";
+    let want_syls = ["ㄓㄜˋ", "ㄍㄜ˙", "ㄓˇ", "ㄉㄠˋ", "_punct_1", "_punct_2", "ㄉㄧㄢˇ", "ㄅㄢˋ"];
+
+    // Default (B1 OFF): A5 recovers `12點半` while keeping `12` as digits and `ke7` as `個`.
+    let mut e = app();
+    let (pre, commit) = screens(&mut e, "", script);
+    assert!(commit.is_empty());
+    assert_eq!(pre.last().unwrap(), "這個只到12點半", "default B1 OFF #349");
+    assert_eq!(e.syllables(), want_syls);
+
+    // B1 ON: same outcome for #349.
+    e.set_digit_reorder_zhuyin_first(true).unwrap();
+    let (pre, commit) = screens(&mut e, "", script);
+    assert!(commit.is_empty());
+    assert_eq!(pre.last().unwrap(), "這個只到12點半", "B1 ON #349");
+    assert_eq!(e.syllables(), want_syls);
+
+    // With reversal guard OFF, neither A5 nor B1 reorders `014`.
+    e.set_english_reversal_guard(false).unwrap();
+    let (pre, _) = screens(&mut e, "這個只到12點", "0 1 4");
+    assert_eq!(pre.last().unwrap(), "014", "guard OFF leaves 014 as digits");
+}
+
+/// A5 compound-word continuation under default settings (B1 OFF):
+/// positive compounds (`老闆`, `上班`, `帳單`, `車站`, `地板`, `回答`, `cursor == 0` `left = "12點"`, and spanning `left` `"火"` + `車` + `054`)
+/// AND killing negative tests (`約+024` & `第+81 ` for `COMP_MAX_PD`, `帝+013` & `弟+013` for exact-surface homophone guard).
+#[test]
+fn a5_compound_continuation_and_negative_guards() {
+    let mut e = app();
+    for (script, want_text, want_syls) in [
+        ("x l 3 0 1 3", "老闆", vec!["ㄌㄠˇ", "ㄅㄢˇ"]),
+        ("g ; 4 0 1 _", "上班", vec!["ㄕㄤˋ", "ㄅㄢ"]),
+        ("5 ; 4 0 2 _", "帳單", vec!["ㄓㄤˋ", "ㄉㄢ"]),
+        ("t k _ 0 5 4", "車站", vec!["ㄔㄜ", "ㄓㄢˋ"]),
+        ("w j 3 2 u 4 0 1 3", "土地版", vec!["ㄊㄨˇ", "ㄉㄧˋ", "ㄅㄢˇ"]),
+        ("c j o 6 8 2 6", "回答", vec!["ㄏㄨㄟˊ", "ㄉㄚˊ"]),
+    ] {
+        let (pre, _) = screens(&mut e, "", script);
+        assert_eq!(pre.last().unwrap(), want_text, "A5 compound {script}");
+        assert_eq!(e.syllables(), want_syls, "A5 units {script}");
+    }
+
+    // `cursor == 0` / `set_left_context` only (`left = "12點"` + `014` → `ㄅㄢˋ`, `left = "地"` + `013` → `ㄅㄢˇ`).
+    let (pre, _) = screens(&mut e, "12點", "0 1 4");
+    assert_ne!(pre.last().unwrap(), "014", "cursor == 0 left=12點 + 014 decodes as Han");
+    assert_eq!(e.syllables(), ["ㄅㄢˋ"], "cursor == 0 left=12點 + 014");
+    let (pre, _) = screens(&mut e, "地", "0 1 3");
+    assert_ne!(pre.last().unwrap(), "013", "cursor == 0 left=地 + 013 decodes as Han");
+    assert_eq!(e.syllables(), ["ㄅㄢˇ"]);
+
+    // Spanning `left` boundary (`left = "火"` + `車` + `054` → `車站`).
+    let (pre, _) = screens(&mut e, "火", "t k _ 0 5 4");
+    assert_eq!(pre.last().unwrap(), "車站", "spanning left boundary 火+車+054");
+    assert_eq!(e.syllables(), ["ㄔㄜ", "ㄓㄢˋ"]);
+
+    // Killing negative 1: high-P(D|C) (`COMP_MAX_PD = 0.5`) keeps `約+024`, `第+013`, and `第+81 ` as digits.
+    let (pre, _) = screens(&mut e, "", "2 u 4 0 1 3");
+    assert_eq!(pre.last().unwrap(), "第013", "COMP_MAX_PD kills 第+013 (typed 2u4 decodes as 第)");
+    assert_eq!(e.syllables(), ["ㄉㄧˋ"]);
+    let (pre, _) = screens(&mut e, "約", "0 2 4");
+    assert_eq!(pre.last().unwrap(), "024", "COMP_MAX_PD kills 約+024 (left)");
+    assert!(e.syllables().is_empty());
+    let (pre, _) = screens(&mut e, "", "m , _ 0 2 4");
+    assert_eq!(pre.last().unwrap(), "約024", "COMP_MAX_PD kills 約+024 (typed)");
+    assert_eq!(e.syllables(), ["ㄩㄝ"]);
+    let (pre, _) = screens(&mut e, "第", "8 1 _");
+    assert_eq!(pre.last().unwrap(), "81 ", "COMP_MAX_PD kills 第+81 Space");
+    assert_eq!(e.syllables(), ["_punct_8", "_punct_1", "_punct_ "]);
+
+    // Killing negative 2: exact-surface homophone guard keeps `帝+013` and `弟+013` as digits (never `地板`).
+    for hom in ["帝", "弟"] {
+        let (pre, _) = screens(&mut e, hom, "0 1 3");
+        assert_eq!(pre.last().unwrap(), "013", "homophone {hom}+013 must stay digits");
+        assert!(e.syllables().is_empty());
+    }
+}
+
+/// A5-alt (`digit_syllable_alt`):
+/// (a) B1 OFF, sentence-initial `014` outputs digits, then `↓` offers column-reordered Han candidate (`ㄅㄢˋ`);
+/// (b) B1 ON, `014` outputs Han, then `↓` tail item offers `"014"`.
+#[test]
+fn a5_alt_down_round_trips() {
+    let first_ban4 = shared().lex.entries(&["ㄅㄢˋ".to_string()])[0].0.to_string();
+
+    // (a) B1 OFF: `0 1 4` stays digits, `Down` lists `first_ban4`, picking it replaces tokens with `ㄅㄢˋ`.
+    let mut e = app();
+    let mut outs = Vec::new();
+    e.reset(ResetMode::Discard);
+    for t in "0 1 4 Down".split_whitespace() {
+        outs.push(send(&mut e, t));
+    }
+    let down_out = outs.last().unwrap().clone();
+    let list = items(&mut e, &down_out);
+    assert_eq!(list.last().map(String::as_str), Some(first_ban4.as_str()), "A5-alt offers ㄅㄢˋ first word: {list:?}");
+    let picked = pick_item(&mut e, list.len() - 1);
+    assert_eq!(picked.preedit, first_ban4);
+    assert_eq!(e.syllables(), ["ㄅㄢˋ"]);
+
+    // With reversal guard OFF, `0 1 4 Down` must NOT offer `ㄅㄢˋ`.
+    e.set_english_reversal_guard(false).unwrap();
+    e.reset(ResetMode::Discard);
+    let mut down_off = None;
+    for t in "0 1 4 Down".split_whitespace() {
+        down_off = Some(send(&mut e, t));
+    }
+    let list_off = items(&mut e, &down_off.unwrap());
+    assert_ne!(list_off.last().map(String::as_str), Some(first_ban4.as_str()));
+
+    // (b) B1 ON: `0 1 4` outputs `ㄅㄢˋ`, `Down` ends with `"014"`, picking it restores `_punct_0 _punct_1 _punct_4`.
+    let mut e = app();
+    e.set_digit_reorder_zhuyin_first(true).unwrap();
+    e.reset(ResetMode::Discard);
+    let mut down_b1 = None;
+    for t in "0 1 4 Down".split_whitespace() {
+        down_b1 = Some(send(&mut e, t));
+    }
+    let list_b1 = items(&mut e, &down_b1.unwrap());
+    assert_eq!(list_b1.last().map(String::as_str), Some("014"));
+    let picked_b1 = pick_item(&mut e, list_b1.len() - 1);
+    assert_eq!(picked_b1.preedit, "014");
+    assert_eq!(e.syllables(), ["_punct_0", "_punct_1", "_punct_4"]);
+}
+
+/// B1 ON: exhaustive recovery across all 34 pure-digit two-symbol syllables + 17 `. /` digit-alphabet syllables,
+/// plus explicit regression lock on `的是+054` and `空軍的+054` (must decode as `ㄓㄢˋ`, NEVER `0至`).
+#[test]
+fn b1_exhaustive_digit_row_reversals_and_partial_split_lock() {
+    let lex = &shared().lex;
+    let seen: std::collections::BTreeSet<&str> = (0..lex.reading_count()).flat_map(|r| lex.reading_syllables(r)).collect();
+    let mut pure = Vec::new();
+    let mut sym = Vec::new();
+    for syl in seen {
+        let mut keys = Vec::new();
+        let mut tone = '_';
+        let mut ok = true;
+        for c in syl.chars() {
+            if let Some(t) = Layout::Standard.key_of_tone(c) {
+                tone = t;
+            } else if let Some(k) = Layout::Standard.key_of_symbol(c) {
+                if core::digits::is_alphabet(k) {
+                    keys.push(k);
+                } else {
+                    ok = false;
+                }
+            } else {
+                ok = false;
+            }
+        }
+        if !ok || keys.len() < 2 {
+            continue;
+        }
+        if keys.iter().all(|k| k.is_ascii_digit()) {
+            pure.push((syl.to_string(), keys, tone));
+        } else {
+            sym.push((syl.to_string(), keys, tone));
+        }
+    }
+    assert_eq!(pure.len(), 34, "expected 34 pure-digit two-symbol syllables");
+    assert_eq!(sym.len(), 17, "expected 17 ./- digit-alphabet syllables");
+
+    let mut e = app();
+    e.set_digit_reorder_zhuyin_first(true).unwrap();
+    let mut fwd_engine = app();
+    for (syl, keys, tone) in pure.iter().chain(&sym) {
+        assert_eq!(keys.len(), 2);
+        let rev_script = format!("{} {} {tone}", keys[1], keys[0]);
+        let fwd_script = format!("{} {} {tone}", keys[0], keys[1]);
+        for ctx in ["", "的"] {
+            let (fwd_pre, _) = screens(&mut fwd_engine, ctx, &fwd_script);
+            let fwd_syls = fwd_engine.syllables().to_vec();
+            let (rev_pre, _) = screens(&mut e, ctx, &rev_script);
+            let rev_syls = e.syllables().to_vec();
+            // B1 ON (`penalty = 0.0`) gives every reversed digit-row syllable the exact same outcome as forward typing
+            // (ultra-rare neutral-tone-only readings like `ㄉㄚ˙` stay digits even when typed forward).
+            assert_eq!(rev_syls, fwd_syls, "B1 ON mismatch vs forward for {syl} ({rev_script} vs {fwd_script}) under ctx {ctx:?}, rev_pre={:?}, fwd_pre={:?}", rev_pre.last(), fwd_pre.last());
+        }
+    }
+
+    // Explicit `5` (`ㄓ`) partial-split regression lock (`的是+054` and `空軍的+054`, NOT `0至`).
+    for (ctx, script, want) in [
+        ("的是", "0 5 4", vec!["ㄓㄢˋ"]),
+        ("", "2 k 7 g 4 0 5 4", vec!["ㄉㄜ˙", "ㄕˋ", "ㄓㄢˋ"]),
+        ("空軍的", "0 5 4", vec!["ㄓㄢˋ"]),
+        ("", "d j / _ r m p _ 2 k 7 0 5 4", vec!["ㄎㄨㄥ", "ㄐㄩㄣ", "ㄉㄜ˙", "ㄓㄢˋ"]),
+    ] {
+        screens(&mut e, ctx, script);
+        assert_eq!(e.syllables(), want, "B1 ON 054 partial-split lock failed for ctx={ctx:?} script={script}");
+    }
+}
+
+/// B1 ON `d >= 1` guard & mutation-killer tests: decimals, dates, numbers, and flushed prefixes MUST remain digits.
+#[test]
+fn b1_d_ge_1_guard_and_mutation_killers() {
+    let mut e = app();
+    e.set_digit_reorder_zhuyin_first(true).unwrap();
+    for (script, want_preedit, want_syls) in [
+        ("3 . 1 4", "3.14", vec!["_punct_3"]),
+        ("3 . 2 4", "3.24", vec!["_punct_3"]),
+        ("3 / 2 4", "3/24", vec!["_punct_3"]),
+        ("1 / 5 4", "1/54", vec![]),
+        ("1 2 . 5 _", "12.5 ", vec!["_punct_1", "_punct_2", "_punct_.", "_punct_5", "_punct_ "]),
+        ("2 0 2 6", "2026", vec![]),
+        ("8 s u 0 6", "8年", vec!["_punct_8", "ㄋㄧㄢˊ"]),
+        ("1 2 3 0 1 4", "123014", vec!["_punct_1", "_punct_2"]),
+    ] {
+        let (pre, _) = screens(&mut e, "", script);
+        assert_eq!(pre.last().unwrap(), want_preedit, "B1 ON d >= 1 guard failed on {script}");
+        assert_eq!(e.syllables(), want_syls, "B1 ON d >= 1 units failed on {script}");
+    }
+    let (_, commit) = screens(&mut e, "", "2 0 2 6 Enter");
+    assert_eq!(commit, "2026");
+}

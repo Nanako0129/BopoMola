@@ -467,6 +467,17 @@ static int run_english(const char *dir) {
   o = 0;
   CHECK(1034, shanjie_engine_set_english_reversal_guard(e, 1, &o) == 0 && o != 0 && o->handled == 1);
   shanjie_output_free(o);
+  /* digit-reorder-349 (B1): set_digit_reorder_zhuyin_first (default 0) has the same codes. */
+  o = 0;
+  CHECK(10350, shanjie_engine_set_digit_reorder_zhuyin_first(0, 1, &o) == 1 && o == 0);
+  CHECK(10351, shanjie_engine_set_digit_reorder_zhuyin_first(e, 1, 0) == 1);
+  o = &dummy;
+  CHECK(10352, shanjie_engine_set_digit_reorder_zhuyin_first(e, 2, &o) == 2 && o == 0);
+  CHECK(10353, shanjie_engine_set_digit_reorder_zhuyin_first(e, 1, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(10354, shanjie_engine_set_digit_reorder_zhuyin_first(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
   /* zhen-late-2: set_english_auto has the same codes. */
   o = 0;
   CHECK(1035, shanjie_engine_set_english_auto(0, 1, &o) == 1 && o == 0);

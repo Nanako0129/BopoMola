@@ -457,6 +457,12 @@ int32_t shanjie_engine_set_english_key_order(ShanjieEngine *engine, uint32_t ena
 //   (`q 6` is `q6`) turns back into Zhuyin at the next Zhuyin key when that makes a lexicon syllable (`q 6 8` is 爬; needs
 //   set_english_key_order 1 too, which opens the run). Call it after every engine creation, like set_english_key_order.
 int32_t shanjie_engine_set_english_reversal_guard(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
+// set_digit_reorder_zhuyin_first 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, like set_english_reversal_guard
+//   in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §1.1, §7.3, §12).
+//   With 1 (and set_english_reversal_guard 1, set_english 1, and digits.tsv + model loaded), whole-run (d == 0) column-reordered
+//   closing digit-row syllables score with zero reorder penalty instead of RHO/RHO_COMP; numbers with leading digits (d >= 1) and
+//   late rejoin keep RHO. Call it after every engine creation when enabled.
+int32_t shanjie_engine_set_digit_reorder_zhuyin_first(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // set_english_auto 0 or 1 (2 otherwise, state unchanged), default 1 at engine creation, like set_english_reversal_guard in its codes
 //   and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §16). With 1, set_english(1), a
 //   model and the table english.tsv in the data folder (absent: nothing changes, no error), Space or a tone key that completes a

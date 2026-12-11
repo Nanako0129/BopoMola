@@ -379,3 +379,57 @@ fn the_main_mode_takes_the_options_and_changes_nothing() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `DIGIT-REORDER-349-1`: `--keys` with A5 compound continuation (default B1 OFF), `--rho-comp`, and `--digit-reorder-zhuyin-first` (B1 ON).
+#[test]
+fn keys_probe_digit_reorder_349() {
+    let dir = std::env::temp_dir().join(format!("shanjie-english-sim-349-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("keys.tsv");
+    std::fs::write(
+        &input,
+        concat!(
+            "k1\t\t\t5k4ke7532l4122u03014\n",
+            "k2\t12點\t\t014\n",
+            "k3\t\t\t014\n",
+            "k4\t約\t\t024\n",
+            "k5\t帝\t\t013\n",
+            "k6\t的是\t\t054\n",
+            "k7\t\t\t3.24\n",
+            "k8\t\t\t3/24\n",
+            "k9\t\t\t12.5_\n",
+        ),
+    )
+    .unwrap();
+    let inp = input.to_str().unwrap();
+    let (def_out, b1_out, hi_out) = (dir.join("def.tsv"), dir.join("b1.tsv"), dir.join("hi.tsv"));
+    run(&["--keys", inp, "--out", def_out.to_str().unwrap()]);
+    let def_lines: Vec<Vec<String>> = std::fs::read_to_string(&def_out).unwrap().lines().map(|l| l.split('\t').map(String::from).collect()).collect();
+    assert_eq!(def_lines[0][8], "這個只到12點半", "default B1 OFF solves #349: {:?}", def_lines[0]);
+    assert_eq!(def_lines[1][2].as_str(), "ㄅㄢˋ", "cursor == 0 left=12點 + 014 decodes as ㄅㄢˋ: {:?}", def_lines[1]);
+    assert_eq!(def_lines[2][8], "014", "sentence-initial 014 stays digits under B1 OFF");
+    assert_eq!(def_lines[3][8], "024", "COMP_MAX_PD excludes high-P(D|C) 約+024");
+    assert_eq!(def_lines[4][8], "013", "exact-surface guard excludes homophone 帝+013");
+
+    // `--rho-comp 10` suppresses A5 compound continuation (`12點+014` stays digits).
+    run(&["--keys", inp, "--out", hi_out.to_str().unwrap(), "--rho-comp", "10"]);
+    let hi_lines: Vec<Vec<String>> = std::fs::read_to_string(&hi_out).unwrap().lines().map(|l| l.split('\t').map(String::from).collect()).collect();
+    assert_eq!(hi_lines[1][8], "014", "--rho-comp 10 restores digits on 12點+014");
+
+    // `--digit-reorder-zhuyin-first` (B1 ON) recovers `014` and `的是+054` while preserving `d >= 1` numbers.
+    run(&["--keys", inp, "--out", b1_out.to_str().unwrap(), "--digit-reorder-zhuyin-first"]);
+    let b1_lines: Vec<Vec<String>> = std::fs::read_to_string(&b1_out).unwrap().lines().map(|l| l.split('\t').map(String::from).collect()).collect();
+    assert_eq!(b1_lines[0][8], "這個只到12點半");
+    assert_eq!(b1_lines[2][2], "ㄅㄢˋ", "B1 ON recovers sentence-initial 014");
+    assert_eq!(b1_lines[5][2], "ㄓㄢˋ", "B1 ON recovers 的是+054 (not 0至)");
+    assert_eq!(b1_lines[6][8], "3.24", "d >= 1 guard keeps 3.24");
+    assert_eq!(b1_lines[7][8], "3/24", "d >= 1 guard keeps 3/24");
+    assert_eq!(b1_lines[8][8], "12.5 ", "d >= 1 guard keeps 12.5 ");
+
+    for bad in ["-1", "inf", "nan", "x"] {
+        assert!(fails(&["--keys", inp, "--out", dir.join("bad.tsv").to_str().unwrap(), "--rho-comp", bad]), "--rho-comp {bad}");
+    }
+    assert!(fails(&["--rows", inp, "--digit-reorder-zhuyin-first"]));
+    assert!(fails(&["--rows", inp, "--rho-comp", "4.5"]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

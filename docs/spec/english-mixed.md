@@ -17,8 +17,9 @@
 | 重打同一個位置算英文 | `set_english_overwrite`（開） | `englishOverwrite`（關） | 重打同一個位置算英文 |
 | 依按鍵順序判斷英文 | `set_english_key_order`（開） | `englishKeyOrder`（開） | 依按鍵順序判斷英文 |
 | 快打時鍵序顛倒不當英文 | `set_english_reversal_guard`（開） | `englishReversalGuard`（開） | 快打時鍵序顛倒不當英文 |
+| 顛倒的數字列音節優先讀成注音 | `set_digit_reorder_zhuyin_first`（關） | —（核心開關，預設關） | — |
 
-「快打時鍵序顛倒不當英文」管三件事：(b) 不回退（§3.2）、數字列把顛倒的音節鍵序讀回音節（§7.3 的顛倒尾段、§7.4 的待歸鍵）、聲調提前時變回注音（§3.2、§4.2）。核心預設不變。
+「快打時鍵序顛倒不當英文」管三件事：(b) 不回退（§3.2）、數字列把顛倒的音節鍵序讀回音節（§7.3 的顛倒尾段、§7.4 的待歸鍵）、聲調提前時變回注音（§3.2、§4.2）。「顛倒的數字列音節優先讀成注音」（`set_digit_reorder_zhuyin_first`，預設關）開著時（需同時開著總開關、數字表與模型、以及 `set_english_reversal_guard`），整串 `d = 0`（前面沒有任何數字鍵）的顛倒數字列音節收尾不扣 ρ（§7.3）；前面已有數字（`d ≥ 1`）與待歸鍵（§7.4）照舊。核心預設不變。
 
 - 總開關同時是數字列的開關（見 §7），沒有另外的數字開關。
 - 完成鍵上「英文或注音」的比較（§16）另有一個核心開關 `set_english_auto`（預設開），殼沒有對應的設定；沒有英文表 `english.tsv` 時它不生效。
@@ -274,7 +275,9 @@
     - **前綴表**：核心部分跟著主詞庫建一次（`IndexCore`，所有詞包組合共用）；詞包層的部分在層建好時算：只重算「層帶來的詞」與「核心條目被層接管的詞」對各前綴的貢獻（差值），不重掃桶。換詞包時層的部分跟著換。前綴沒有相容詞時（含層把它的詞都換掉）總和是 0，`lp_z` 為 −∞。
     - 浮點只差順序：三份 digits golden 照 `reference/proto/golden_digits.py` 重做後，和重做前相比，每一列的非分數欄位（選擇、緩衝、flush、語境、切法清單）逐項相同，分數差 ≤ 1e-9（`reference/proto/compare_digits_golden.py`）。
 - **θ ＝ 3**：尾段是完成的音節（聲調或空白）時，不含任何數字（d＝0）的注音切分分數加 θ 再比，含數字的注音切分不加；全數字切分的分數要**嚴格大於**最好的注音切分（加過 θ）才贏，否則取最好的注音切分（注音之間平手取尾段較長）。θ 只保護「整串都當注音」的讀法；串裡已經有數字時只是在判定數字串在哪裡結束。不在字母表的注音鍵（`u j m i k , o l p ;` 與字母）當場判定、之後改不回來，所以也算「完成」，同樣套 θ。
-- **顛倒的尾段**（`decide` 的參數 `reorder`，保護開著時由引擎傳 `Some((RHO, RHO_SYM))`，關著傳 `None`；只在 closing，也就是聲調鍵或空白）：尾段照打的順序不是合法尾段時，把尾段收尾鍵以外的鍵照欄位排（每欄至多一鍵，同欄兩鍵、不是符號鍵都不成立）、收尾鍵放最後，再問一次合法性；成立就多一個切分，分數扣 ρ。`RHO` ＝ 7、`RHO_SYM` ＝ 4（用於這一串的第一個鍵——已吐出的第一個，否則緩衝的第一個——是 `.` `/` `-` 時）；常數在 `core/src/digits.rs`，為什麼是這兩個值見 §15。其餘切分、θ 的套用、選擇規則不變。`reorder` 為 `None` 時輸出與沒有這條規則時逐位元相同。
+- **顛倒的尾段**（`decide` 的參數 `reorder`，保護開著時由引擎傳 `Some((RHO, RHO_SYM))`，關著傳 `None`；只在 closing，也就是聲調鍵或空白）：尾段照打的順序不是合法尾段時，把尾段收尾鍵以外的鍵照欄位排（每欄至多一鍵，同欄兩鍵、不是符號鍵都不成立）、收尾鍵放最後，再問一次合法性；成立就多一個切分，分數 `lpD + lp_z_eff - penalty`。`RHO` ＝ 7、`RHO_SYM` ＝ 4（用於這一串的第一個鍵——已吐出的第一個，否則緩衝的第一個——是 `.` `/` `-` 時）；常數在 `core/src/digits.rs`，為什麼是這兩個值見 §15。其餘切分、θ 的套用、選擇規則不變（`Split.score` 不加 θ，`Scorer::choose` 只在終局、t > 0 且 d＝0 時加一次 `+ θ`）。`reorder` 為 `None` 時輸出與沒有這條規則時逐位元相同。
+  - **複合詞接續（A5）**：只在這個顛倒尾段分支裡，而且 `emitted.is_empty() && m == 0`（`d == 0`）、收尾、`digits_active` 與 `english_reversal_guard` 皆開、`P(D | C) < COMP_MAX_PD`（0.5，排除「第」「約」等高數字機率前文）時：讀游標前文字（`text_before(cursor)`）結尾至多 `MAX_COMP_PREFIX_CHARS`（2）個連續漢字（遇到非漢字即停，游標在開頭且前文 `left` 有漢字時也一樣），對 `tail_syl` 的每個單字漢詞條 `w_tail`（`CappedLexicon::entries`）與長度 k ∈ {1, 2} 的前綴組成 2–3 字詞 `comp`；若前 k 個單位都在組字區內且是非標點漢音節，查 `CappedLexicon::best_lp(&[syls[cursor-k..cursor]..., tail_syl], comp)`，否則以 `Lexicon::word_info` 確認尾音節等於 `tail_syl` 後查 `CappedLexicon::best_lp`，前綴分取 `Lexicon::best_word_score`。`p_comp_sum = Σ_{相異命中詞} 10^((comp_lp - prefix_lp).min(0.0))`；若 `p_comp_sum > 0`，`lp_z_eff = log10(10^lpz + p_comp_sum)`（`lpz = -∞` 時為 `log10(p_comp_sum)`），否則 `lp_z_eff = lpz`。預設（`digit_reorder_zhuyin_first` 關）下，`p_comp_sum > 0` 時懲罰 `penalty = base_rho.min(RHO_COMP)`（`RHO_COMP = 4.5`，工具鉤子 `set_rho_comp` 可覆寫；不抬高較小的 `RHO_SYM = 4` 或 `--rho 0,0`），`p_comp_sum == 0` 時維持 `base_rho`（與沒有這條規則逐位元相同）。
+  - **B1 選項（`digit_reorder_zhuyin_first`，預設關）**：開著且 `english_reversal_guard` 開時，上述顛倒尾段且 `d == 0`（`emitted.is_empty() && m == 0`）的切分一律 `penalty = 0.0`（`Split.score = lpD + lp_z_eff`，`choose` 加一次 `+ θ`）；`d ≥ 1` 與待歸鍵（§7.4 `late_decision`）維持 `base_rho`（7／4）。照打順序的切分（非顛倒尾段）完全不受 A5 或 B1 影響。
 - **其他鍵**：分數最大的切分。平手：目前顯示的數字總數不變的優先，沒有就取 t 較大者（偏注音）；串的第一個鍵沒有「目前顯示」，平手取注音。
 - 同一串每鍵重算、可以翻轉（「ㄅㄞ」→「198」→「1984」）；翻轉只影響緩衝，已吐出的 token 不動。每鍵最多 5 個切分，各一次 `lp_z`（尾段是一個未完成單位時不掃桶，見「lpZ 的拆法」），只在緩衝非空時。
 
@@ -329,8 +332,8 @@
 ### 7.7 ↓ 清單裡的另一種讀法
 
 - **音節剛由字母表鍵完成**（聲調或空白、注音贏）：記住尾段的鍵（`last_digits`，下一個改狀態的鍵清掉）。這時 ↓（或空白）開的清單＝預測項目＋詞庫項目＋**最後一項那串數字**（例：句首 `8 4` → 啊；↓ 最後是「84」）；選它：拿掉那個音節，在原位逐字插入數字串 token。音節隨 128 單位整串送出時不記。
-- **緩衝剛吐成 token**（數字贏或邊界吐出）且最後 ≤ 4 個 token 的鍵能組成含漢字詞條的完整音節（最後一鍵為聲調）：↓ 的清單在全形項之後加**那個音節的第一個詞條**（例：下午 `2 0 3` 判成數字後 ↓ 最後是「膽」）；選它：拿掉那幾個 token，插入那個音節並固定那個詞（不學）。取最長的符合者。
-- 待歸鍵併回音節（§7.4）之後，清單不加另一種讀法（照打的 `.以`）；沒有併回時，清單也不加「併回的字」（`8 2 4` 的 ↓ 清單不加「大」）。`digit_syllable_alt` 只看照打的順序（§14）。
+- **緩衝剛吐成 token**（數字贏或邊界吐出）且最後 ≤ 4 個 token 的鍵能組成含漢字詞條的完整音節（最後一鍵為聲調）：↓ 的清單在全形項之後加**那個音節的第一個詞條**（例：下午 `2 0 3` 判成數字後 ↓ 最後是「膽」）；選它：拿掉那幾個 token，插入那個音節並固定那個詞（不學）。取最長的符合者。`digit_syllable_alt` 對每個長度先查照打順序；照打不成詞庫含漢字音節且 `english_reversal_guard` 開著時，再試欄位重排（`tail_units_in_columns`），所以句首等退回成數字的顛倒音節（例：`0 1 4`）按 ↓ 也看得到該音節的第一個詞條（如「辦」／「半」）。
+- 待歸鍵併回音節（§7.4）之後，清單不加另一種讀法（照打的 `.以`）；沒有併回時，清單也不加「併回的字」。
 - 兩種都以「索引在清單的哪一段」判斷，不用長度欄位。⌘⌫ 忘掉預測項目後重建清單時，把這個尾項接回去；滑鼠點預測列會清掉 `last_digits`。
 
 ### 7.8 數字表 `data/lexicon/digits.tsv`
@@ -404,10 +407,10 @@
 
 ## 12. 核心設定函式與 C ABI
 
-- `shanjie_engine_set_english`、`_set_english_overwrite`、`_set_english_key_order`、`_set_english_reversal_guard`、`_set_english_auto`（§16.7）：參數 `enabled` 為 0 或 1，其他值回 2 且狀態不變；engine 或 out 為 NULL 回 1；成功回 0 並回快照（`handled` 1，`commit` 空，唯一例外：`set_english(0)` 結束開著的英文段或數字緩衝時，若第 128 個單位使組字區整串送出，`commit` 為那串文字）。`set_english` 預設 0，其餘四個預設 1。前四個每次建引擎後都要呼叫（殼在 `build()` 裡送）；`_set_english_auto` 殼不呼叫，用預設值（§16.7）。
+- `shanjie_engine_set_english`、`_set_english_overwrite`、`_set_english_key_order`、`_set_english_reversal_guard`、`_set_digit_reorder_zhuyin_first`、`_set_english_auto`（§16.7）：參數 `enabled` 為 0 或 1，其他值回 2 且狀態不變；engine 或 out 為 NULL 回 1；成功回 0 並回快照（`handled` 1，`commit` 空，唯一例外：`set_english(0)` 結束開著的英文段或數字緩衝時，若第 128 個單位使組字區整串送出，`commit` 為那串文字）。`set_english` 與 `set_digit_reorder_zhuyin_first` 預設 0，其餘四個預設 1。前四個每次建引擎後都要呼叫（殼在 `build()` 裡送）；`_set_english_auto` 殼不呼叫，用預設值（§16.7），`_set_digit_reorder_zhuyin_first` 的跨平台設定介面在下一片補齊前殼尚不呼叫（維持預設 0）。
 - 輸出結構末尾的 `english_run_utf16_start`、`english_run_utf16_len` 見 §4.6。
 - 沒有載入單字表的函式（早期的英文單字表已移除）。`set_left_context` 的前文用途見 §8。
-- 工具鉤子（`#[doc(hidden)]`，不進 C ABI）：`english_reverted() -> Option<Revert>`（`Revert::{Overwrite, Order, Missing, Auto}`，最近一次 `key()` 是否回退、哪一種；`Auto` 是 §16 的比較取了英文）、`english_split()`、`english_shadow()`（影子的鍵）、`english_record()`（按鍵紀錄）、`english_replay(keys)`（注音重播完成的音節與剩下的三欄）、`english_columns()`、`digits_shown()`／`digits_emitted()`／`digits_typed()`、`set_digits_trace`、`set_late_trace`／`take_late_trace`（待歸鍵的重判：引擎交給 `late_decision` 的輸入與結果）、`late_keys()`、`late_decision(…)`（`Scorer::late_decision` 在引擎的模型上直接呼叫）、`set_reorder_penalty(rho, rho_sym)`（量測用：只改這個引擎的 ρ，不改常數）、`set_digit_table`／`load_digits`、`set_english_next`／`load_english_next`。每次 `key()` 開頭清除 `reverted`／`split`。
+- 工具鉤子（`#[doc(hidden)]`，不進 C ABI）：`english_reverted() -> Option<Revert>`（`Revert::{Overwrite, Order, Missing, Auto}`，最近一次 `key()` 是否回退、哪一種；`Auto` 是 §16 的比較取了英文）、`english_split()`、`english_shadow()`（影子的鍵）、`english_record()`（按鍵紀錄）、`english_replay(keys)`（注音重播完成的音節與剩下的三欄）、`english_columns()`、`digits_shown()`／`digits_emitted()`／`digits_typed()`、`set_digits_trace`、`set_late_trace`／`take_late_trace`（待歸鍵的重判：引擎交給 `late_decision` 的輸入與結果）、`late_keys()`、`late_decision(…)`（`Scorer::late_decision` 在引擎的模型上直接呼叫）、`set_reorder_penalty(rho, rho_sym)`（量測用：只改這個引擎的 ρ，不改常數）、`set_rho_comp(rho_comp)`（量測用：只改這個引擎的 `RHO_COMP`，不改常數）、`set_digit_table`／`load_digits`、`set_english_next`／`load_english_next`。每次 `key()` 開頭清除 `reverted`／`split`。
 - 所有英文、影子、按鍵紀錄、數字的內容不進訊息與紀錄，錯誤只有碼。
 
 ## 13. 驗證
@@ -441,7 +444,7 @@
 - 出貨前的檢查（照順序、不打錯）：所有集合與開關組合的 `revert_*`、`split`、`english_final` 全部為 0；數字的最後 token 在 `--p 0` 與 `--p 0.02 --repair backspace` 也是 0。用覆寫改錯的 `--p 0.02 --repair overwrite` 只報、不擋——那就是「重打同一個位置算英文」的代價。
 - 測試：`cli/tests/english_sim.rs` 的固定種子數字（`fixed_seed_numbers`、`the_switches_take_on_or_off`、`reversal_guard_stops_trigger_b`、`recall_counts_the_classes_and_the_probes`、`digits_columns`、`digits_backspace_repair_reads_the_screen`、`a_row_that_keeps_reverting_is_stopped_and_the_run_goes_on`）；改錯打模型要同時改這些數字。
 - `--swap P`、`--tone-early P`（打字模式；量顛倒的音節鍵序用 `--digits --reversal-guard on`）：一個音節以機率 P 在兩個以上符號時內部相鄰兩鍵對調一次（`--swap`），否則以機率 P 在有聲調鍵、兩個以上符號時聲調鍵提前一位（`--tone-early`）；這樣的音節不套用上面的錯打與修正，鍵原樣送給引擎。輸出多最後一欄 `hurried_bad_mean`：這些音節打完後組字區最後一個單位不是該音節的，每千音節（跨種子的平均）；失敗後組字區丟掉，一次失敗不決定後面的音節。兩個選項都沒給時輸出和原來相同。測試 `hurried_syllables_column`。
-- `--keys FILE --out FILE [--lm FILE] [--profile chat|formal] [--overwrite on|off] [--key-order on|off] [--reversal-guard on|off] [--rho RHO,RHO_SYM]`：量測用的探針（顛倒的音節鍵序的量測）。引擎是 App 的建法（`cli::replay::build_engine_packs`、預設詞包、不載入會意與常談、預測開、數字表與模型載入），四個英打開關預設是 App 的預設（中英混打開、`--overwrite off`、`--key-order on`、`--reversal-guard on`，和 `--rows` 模式的工具預設不同）。輸入每行 `id<TAB>left<TAB>prefix<TAB>keys`（鍵帽字元，`_` 是空白、大寫字母是 Shift＋字母、`<` 是 Backspace）；每行開始前重設引擎，先打 `prefix`，只判 `keys`。`--out` 已存在就拒絕；每行十欄（`keys` 之前的單位數、之後新增的單位、未完成的符號、英文段長度、回退、切分次數、吐出的數字 token 數、`commit` 加最後的組字區、判斷點（§16.8）），stdout 只印輸入檔的 sha256 與行數。`--rho RHO,RHO_SYM`（兩個 0 以上的有限小數）只改這一趟的兩個 ρ（`Engine::set_reorder_penalty`），不改常數；`--rho 7,4` 的輸出與不帶 `--rho` 逐位元組相同。`--list-syllables` 印詞庫讀音的所有相異音節。測試 `keys_probe_columns`。
+- `--keys FILE --out FILE [--lm FILE] [--profile chat|formal] [--overwrite on|off] [--key-order on|off] [--reversal-guard on|off] [--digit-reorder-zhuyin-first on|off] [--rho RHO,RHO_SYM] [--rho-comp RHO_COMP]`：量測用的探針（顛倒的音節鍵序的量測）。引擎是 App 的建法（`cli::replay::build_engine_packs`、預設詞包、不載入會意與常談、預測開、數字表與模型載入），四個英打開關預設是 App 的預設（中英混打開、`--overwrite off`、`--key-order on`、`--reversal-guard on`，和 `--rows` 模式的工具預設不同），`--digit-reorder-zhuyin-first` 預設 `off`（對應 `set_digit_reorder_zhuyin_first`）。輸入每行 `id<TAB>left<TAB>prefix<TAB>keys`（鍵帽字元，`_` 是空白、大寫字母是 Shift＋字母、`<` 是 Backspace）；每行開始前重設引擎，先打 `prefix`，只判 `keys`。`--out` 已存在就拒絕；每行十欄（`keys` 之前的單位數、之後新增的單位、未完成的符號、英文段長度、回退、切分次數、吐出的數字 token 數、`commit` 加最後的組字區、判斷點（§16.8）），stdout 只印輸入檔的 sha256 與行數。`--rho RHO,RHO_SYM`（兩個 0 以上的有限小數）只改這一趟的兩個 ρ（`Engine::set_reorder_penalty`），不改常數；`--rho 7,4` 的輸出與不帶 `--rho` 逐位元組相同。`--rho-comp RHO_COMP`（0 以上的有限小數，對應 `Engine::set_rho_comp`）只改這一趟的複合詞補強係數 `RHO_COMP`，不改常數。`--list-syllables` 印詞庫讀音的所有相異音節。測試 `keys_probe_columns`。
 - 這個工具不看選字結果，所以量不到 (c) 在聲調鍵的代價（模擬器在錯鍵之後立刻修正，聲調鍵到的時候欄位已是對的）。
 
 ### 13.4 `--english-next`（量測 CLI）
@@ -467,12 +470,12 @@
   - 開頭判斷靠 App 回報的游標前文字；回報不可靠的 App（部分瀏覽器與程式編輯器）可能多一個或少一個開頭空白。
 - 模式提示（§11）在 Google 文件等游標位置回報不準的 App 可能落在視窗左上角；英數狀態下在終端機翻頁，每次停 30 秒以上再按鍵都會閃一次「英」。時鐘依 `clock_gettime(CLOCK_MONOTONIC)` 的文件行為會計入睡眠時間，沒有在實機睡眠後量過。
 - 顛倒的音節鍵序（§7.3、§7.4、§4.2）：
-  - 句首純數字鍵開頭的顛倒仍可能留成數字：`9 y 4` 是 `9自`、`2 0 u 4` 是 `20意`、`0 1 4` 是 `014`（句首的語境偏數字，ρ＝7 救不回來，實測 `9 y 4` 的併回邊際是 −0.245（log10，正才併回）；調低 ρ 救它們，數字被吃掉的例子會快速增加）。
+  - 沒有複合詞前文時，句首純數字鍵開頭的顛倒在預設（B1 關）仍可能留成數字：`9 y 4` 是 `9自`、`2 0 u 4` 是 `20意`、`0 1 4` 是 `014`（句首的語境偏數字，ρ＝7 救不回來，實測 `9 y 4` 的併回邊際是 −0.245（log10，正才併回）；調低 ρ 救它們，數字被吃掉的例子會快速增加）；若前文與尾段構成詞庫複合詞（如 `12點` 後接 `0 1 4` 得 `12點半`），A5 在預設即解出中文，句首單獨的 `0 1 4` 可按 ↓ 選讀音項（§7.7）或開啟 `set_digit_reorder_zhuyin_first`（§7.3）在 `d == 0` 直接解成中文。
   - 數字緊接沒有韻母的音節（N0億、8時、0度）有一小部分被讀成注音；合成數字集（57,140 例）量到改壞 93 例（約 0.16%）、修好 85 例。
   - `. u` 這一鍵仍顯示 `.ㄧ`，聲調鍵（或空白）才變成「有」；要在打字途中顯示 ㄧㄡ，得把顯示也接上評分。
   - 聲調提前的代價：不按 Shift、打「字母＋聲調數字＋字母」且前兩個字元能成注音時變成中文（`a3o` 變「美」、`c3po` 變「很ㄟ」）；專門建的 2,704 種組合，基準成為英文 token 的 1,716 種有 216 種（12.6%）變中文；75 個真實寫法裡基準正確的 41 個有 1 個改壞（`c3po`）。
   - `8 s ␣` 這類尾端單獨一個聲母的收尾，併回的是罕用字，不是 `8ㄋ`。
-  - 併回後的 ↓ 清單不含照打的讀法，沒併回時不含併回的字（§7.7）。
+  - 待歸鍵併回後的 ↓ 清單不含照打的讀法；沒併回時（在 `drun_tail_key` 記下待歸鍵的路線）↓ 清單也不含待歸鍵併回的字（§7.7），而純數字層緩衝吐出後按 ↓ 的 `digit_syllable_alt` 在保護開著時已可查欄位重排讀音（如 `0 1 4 ↓` 提供「半」／「辦」）。
   - 待歸鍵的 token 若是第 128 個單位，整串在那個鍵送出，之後的收尾鍵不併回（與沒有這條規則時的輸出相同）；有 `pend_prev`（可省略韻母）時也不併回。
   - 併回的鍵放進影子與按鍵紀錄時排在最後（實際最早打），只影響之後再回退成英文時的字母順序。
   - 設定頁在「依按鍵順序判斷英文」關著時把「快打時鍵序顛倒不當英文」反灰，使用者那時關不掉 A（存值預設是開，§11）。

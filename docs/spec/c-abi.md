@@ -182,6 +182,7 @@
 | `set_english_overwrite` | 1 |
 | `set_english_key_order` | 1 |
 | `set_english_reversal_guard` | 1 |
+| `set_digit_reorder_zhuyin_first` | 0（與 `set_english_reversal_guard` 同碼；開時整串 `d = 0` 顛倒數字列音節收尾不扣 ρ） |
 | `set_english_auto` | 1（沒有 `english.tsv` 時不生效） |
 | `set_fuzzy` | 0 |
 | `set_tone3` | 1（三聲變調與口語變調，一個開關；`docs/spec/decoder.md` §6.6、§8.7） |
