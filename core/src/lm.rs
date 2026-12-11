@@ -699,6 +699,7 @@ impl Lm {
     }
 
     /// `load_opts` for a single active profile with the inactive profile deferred (`TriSlot::Deferred`, zero syscalls/mmap until `ensure_tri`).
+    #[cfg(test)]
     pub(crate) fn load_opts_lazy(path: &Path, classes: bool, kn: bool, active: Profile) -> Result<Lm, LmError> {
         Lm::load_lazy(path, classes, kn, active, None)
     }

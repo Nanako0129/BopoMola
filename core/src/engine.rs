@@ -10366,20 +10366,20 @@ mod core_size {
                 both += sum;
             }
         }
-        let table = |name: &str, rows: Option<Vec<(&'static str, usize, usize)>>| {
-            let Some(rows) = rows else {
+        let table = |name: &str, rows: Option<(&'static str, Vec<(&'static str, usize, usize)>)>| {
+            let Some((kind, rows)) = rows else {
                 println!("map3-size: {name} not loaded");
                 return 0;
             };
             for (sec, b, n) in &rows {
-                println!("map3-size: {name} {sec} {b} B {:.2} MiB heap ({n} elements)", mib(*b));
+                println!("map3-size: {name} {sec} {b} B {:.2} MiB {kind} ({n} elements)", mib(*b));
             }
             let sum = rows.iter().map(|r| r.1).sum::<usize>();
-            println!("map3-size: {name} all sections {sum} B {:.2} MiB", mib(sum));
+            println!("map3-size: {name} all sections {sum} B {:.2} MiB ({kind})", mib(sum));
             sum
         };
-        let digits = table("digits.tsv", e.digit_table.as_ref().map(|t| t.field_bytes()));
-        table("english.tsv", e.auto_table.as_ref().map(|t| t.field_bytes()));
+        let digits = table("digits.tsv", e.digit_table.as_ref().map(|t| (if t.source() == "mmap" { "mmap" } else { "heap" }, t.field_bytes())));
+        table("english.tsv", e.auto_table.as_ref().map(|t| ("heap", t.field_bytes())));
         match e.en_table.as_ref().map(|t| t.heap_bytes()) {
             Some((b, words, rows)) => println!("map3-size: english-next.tsv (estimate) {b} B {:.2} MiB heap ({words} English words, {rows} rows)", mib(b)),
             None => println!("map3-size: english-next.tsv not loaded (no such file in the data folder: {})", !dir.join("english-next.tsv").exists()),
