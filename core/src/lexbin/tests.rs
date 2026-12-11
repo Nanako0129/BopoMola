@@ -788,7 +788,7 @@ fn digit_queries(t: &crate::digits::DigitTable, lm: &Lm, capped: &CappedLexicon)
     // `1` is the key of ㄅ and `8` of ㄚ: after a digit sent, the buffer reads as more digits or as the start of ㄅㄚ.
     for c in ctxs {
         for (buf, extra, closing) in [(&['1'][..], None, false), (&['1', '8'][..], None, false), (&['1', '8'][..], Some(' '), true), (&['1'][..], Some(' '), true)] {
-            let d = sc.decide(c, &['2'], buf, extra, Some(1), closing, true, Some((crate::digits::RHO, crate::digits::RHO_SYM)), &mut PlainReuse::default());
+            let d = sc.decide(c, &['2'], buf, extra, Some(1), closing, true, Some((crate::digits::RHO, crate::digits::RHO_SYM)), None, false, &mut PlainReuse::default());
             assert!(d.pick.is_some() || d.splits.is_empty());
         }
     }
