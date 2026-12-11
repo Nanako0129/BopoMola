@@ -1,9 +1,10 @@
 #!/bin/bash
-# docs/spec/install-and-update.md §2.3, §2.2, §3.6: the input method's entitlements must be exactly these three keys, nothing more (no
+# docs/spec/install-and-update.md §2.3, §2.2, §3.6: the input method's entitlements must be exactly these four keys, nothing more (no
 # get-task-allow, no disable-library-validation) and nothing less (a re-sign without --preserve-metadata=entitlements drops
 # them all):
 #   com.apple.security.app-sandbox                                     true
 #   com.apple.security.network.client                                  true (the feed probe)
+#   com.apple.security.files.user-selected.read-only                   true (the 雙拼 scheme import's open panel; read-only)
 #   com.apple.security.temporary-exception.mach-register.global-name   [<ID>_Connection]
 # <ID> is the bundle's own CFBundleIdentifier, and the connection name must also equal its InputMethodConnectionName. The
 # comparison is the whole plutil-normalized property list, so an extra key fails. Reads only; never runs
@@ -33,6 +34,7 @@ cat > "$T/expected.plist" <<EOF
 <dict>
   <key>com.apple.security.app-sandbox</key><true/>
   <key>com.apple.security.network.client</key><true/>
+  <key>com.apple.security.files.user-selected.read-only</key><true/>
   <key>com.apple.security.temporary-exception.mach-register.global-name</key>
   <array><string>${ID}_Connection</string></array>
 </dict>
@@ -44,6 +46,6 @@ plutil -convert xml1 "$T/expected.plist"
 cmp -s "$T/actual.plist" "$T/expected.plist" || {
   echo "expected:" >&2; cat "$T/expected.plist" >&2
   echo "actual:" >&2; cat "$T/actual.plist" >&2
-  fail "the entitlements of $APP are not exactly the three keys for $ID"
+  fail "the entitlements of $APP are not exactly the four keys for $ID"
 }
 echo "entitlements: ok ($ID)"

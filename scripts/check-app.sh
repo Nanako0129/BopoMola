@@ -281,7 +281,7 @@ grep -q 'trigram.sjt3' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the a
 grep -q 'trigram-chat.sjt3' "$R/LICENSES/CC-BY-SA-4.0-attribution.txt" || fail "the attribution file does not list trigram-chat.sjt3"
 echo "check 2: ok"
 
-# --- 3: signature: valid, exactly the three App Sandbox entitlements on the app (docs/spec/install-and-update.md §2.3,
+# --- 3: signature: valid, exactly the four App Sandbox entitlements on the app (docs/spec/install-and-update.md §2.3,
 # scripts/check-entitlements.sh), and the layout and permissions of docs/spec/install-and-update.md §2.4, §2.5, §7.2, the same assertions as
 # release.yml's verify() except Team and hardened runtime: the ad-hoc build has no runtime (scripts/build-app.sh: library
 # validation refuses the ad-hoc Sparkle.framework) and no Team.

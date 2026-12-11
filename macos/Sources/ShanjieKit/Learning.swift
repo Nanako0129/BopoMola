@@ -152,7 +152,29 @@ public struct MenuEntry: Equatable, Sendable {
         public static let halfPunctCustomize = "自訂半形符號"
         public static let halfPunctReset = "回復預設勾選"
         public static let halfPunctEtenNote = "倚天排列下 '、= 為注音鍵，維持注音。"
-        public static let halfPunctFlypyNote = "小鶴雙拼下 = 用於候選翻頁（組字區空時直接送出半形）。"
+        public static let halfPunctFlypyNote = "雙拼下 = 用於候選翻頁（組字區空時直接送出半形）。"
+        /// Layout 2's name in the menu and the settings window (the preference value stays `flypy`).
+        public static let layoutShuangpin = "雙拼"
+        /// The 雙拼方案 controls of the 鍵盤 section (docs/spec/macos-shell.md §9.3), shown only while the layout is 雙拼.
+        public static let shuangpinScheme = "雙拼方案"
+        public static let shuangpinMicrosoft = "微軟雙拼"
+        public static let shuangpinGB = "國標雙拼"
+        public static let shuangpinCustom = "自訂"
+        public static let shuangpinImport = "匯入自訂方案…"
+        public static let shuangpinReset = "恢復預設"
+        /// The open panel's confirm button.
+        public static let shuangpinImportPrompt = "匯入"
+        public static let shuangpinNote = "可匯入 vChewing、Fcitx5、Rime 的雙拼方案檔或善解自己的 JSON（64 KB 以內）。切回內建方案時保留匯入的檔案；按「恢復預設」才刪除並改回微軟雙拼。"
+        public static func shuangpinCustomFile(_ name: String) -> String { "自訂方案：\(name)" }
+        /// One fixed message per failure (R2: no path, name, length or system error).
+        public static func shuangpinError(_ f: ShuangpinImportFailure) -> String {
+            switch f {
+            case .unreadable: "無法讀取這個檔案。"
+            case .size: "檔案必須在 64 KB 以內，而且不能是空的。"
+            case .invalid: "這個檔案不是可用的雙拼方案。"
+            case .save: "無法存取方案檔，請再試一次。"
+            }
+        }
         public static let halfPunctPinyinNote = "漢語拼音下 = 用於候選翻頁（組字區空時直接送出半形）。"
         /// The spacing toggle in the settings window and the line under it (docs/spec/english-mixed.md §9, §11).
         public static let spacing = "中英文之間自動加空格"
@@ -318,7 +340,7 @@ extension Session {
         }
         items.append(MenuEntry(title: "標準鍵盤", action: .layout(.standard), checked: layout == .standard))
         items.append(MenuEntry(title: "倚天鍵盤", action: .layout(.eten), checked: layout == .eten))
-        items.append(MenuEntry(title: "小鶴雙拼", action: .layout(.flypy), checked: layout == .flypy))
+        items.append(MenuEntry(title: T.layoutShuangpin, action: .layout(.flypy), checked: layout == .flypy))
         items.append(MenuEntry(title: "漢語拼音", action: .layout(.pinyin), checked: layout == .pinyin))
         items.append(MenuEntry(title: T.demote, action: .toggleDemote, checked: shell.demoteOn))
         items.append(MenuEntry(title: T.prediction, action: .togglePrediction, checked: shell.predictionOn))
