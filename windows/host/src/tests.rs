@@ -187,14 +187,14 @@ fn the_rerank_comes_back_through_a_poll_and_only_to_its_owner() {
     check(sent.commit == w("我等一下再過去") && !sent.pending, "Enter sends the reranked text");
 }
 
-/// A client of an older protocol (PROTO 4..=10) is told so with `Refuse { 1 }`, and nothing else (WIN-W12 §1.3, WIN-CAND-SIZE).
+/// A client of an older protocol (PROTO 4..=11) is told so with `Refuse { 1 }`, and nothing else (WIN-W12 §1.3, WIN-CAND-SIZE, WIN-RAW-PREEDIT).
 #[test]
 fn a_proto_5_hello_is_refused_with_reason_1() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let name = server_name();
     let access = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
     let flags = FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_OVERLAPPED.0 | SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0);
-    for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16] {
+    for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16] {
         // SAFETY: NUL-terminated name.
         let h = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, flags, None) }.need("the test pipe opens");
         let pipe = Pipe::new(h).need("event");
@@ -444,15 +444,15 @@ fn open_syllable_flypy(core: &Direct) {
     core.key(chr('n'));
 }
 
-/// A composing Flypy sequence `"nihc"` (你好).
+/// A composing Double Pinyin (Microsoft) sequence `"nihk"` (你好).
 fn open_composition_flypy(core: &Direct) {
     core.reset();
-    for c in ['n', 'i', 'h', 'c'] {
+    for c in ['n', 'i', 'h', 'k'] {
         core.key(chr(c));
     }
 }
 
-/// Opens a Flypy composition with selection moved off item 0 (`"nihc"` + Down).
+/// Opens a Flypy composition with selection moved off item 0 (`"nihk"` + Down).
 fn open_window_flypy(core: &Direct) {
     open_composition_flypy(core);
     let o = core.key(kind(DOWN));
@@ -913,6 +913,8 @@ fn out_of(s: &Snap) -> Out {
         english_run_utf16_len: s.english_run_utf16_len,
         active_span_utf16_start: s.active_span_start,
         active_span_utf16_len: s.active_span_len,
+        unfinished_span_utf16_start: 0,
+        unfinished_span_utf16_len: 0,
         candidates: if open { s.candidates.clone() } else { Vec::new() },
     }
 }
@@ -2004,7 +2006,7 @@ fn prediction_row_tab_digit_esc_and_t_pick_over_pipe() {
     // 5. `T_PICK` while `RR` is in flight (`GATE` held): returns immediately without `catch_up` (`ENTER_WAITS` unchanged).
     {
         let _rr_gate = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut last = Out { ran: true, core_error: false, handled: true, took_over: false, config_gen: 0, pending: false, pred_pending: false, commit: Vec::new(), preedit: Vec::new(), cursor_utf16: 0, candidate_selected: -1, candidate_first: 0, candidate_total: 0, candidate_vertical: 0, candidate_columns: 0, english_run_utf16_start: 0, english_run_utf16_len: 0, active_span_utf16_start: 0, active_span_utf16_len: 0, candidates: Vec::new() };
+        let mut last = Out { ran: true, core_error: false, handled: true, took_over: false, config_gen: 0, pending: false, pred_pending: false, commit: Vec::new(), preedit: Vec::new(), cursor_utf16: 0, candidate_selected: -1, candidate_first: 0, candidate_total: 0, candidate_vertical: 0, candidate_columns: 0, english_run_utf16_start: 0, english_run_utf16_len: 0, active_span_utf16_start: 0, active_span_utf16_len: 0, unfinished_span_utf16_start: 0, unfinished_span_utf16_len: 0, candidates: Vec::new() };
         for k in parse_keys("j i 3 2 / 3 u space v u 8 4 y 9 4 e j i 4 f m 4") {
             last = a.keyk(ctx, k);
         }

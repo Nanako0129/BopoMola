@@ -95,6 +95,7 @@
 #ifndef SHANJIE_H
 #define SHANJIE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -127,7 +128,7 @@ typedef struct {
 } ShanjieOutput;
 typedef struct ShanjieEngine ShanjieEngine;
 
-int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Flypy (Xiaohe Shuangpin), 3 Pinyin (toneless continuous Hanyu Pinyin)
+int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine **out); // layout 0 standard, 1 ETen, 2 Shuangpin (Double Pinyin, default Microsoft Double Pinyin), 3 Pinyin (toneless continuous Hanyu Pinyin)
 #define SHANJIE_PACK_ACG 1u     // bit0 of the packs mask below
 #define SHANJIE_PACK_QUOTES 2u  // bit1: the classic quote pack (docs/spec/lexicon-and-packs.md §7.2, §4.1, §4.2)
 #define SHANJIE_PACK_IT  4u     // bit2: the IT+AI pack, docs/spec/lexicon-and-packs.md §4.1
@@ -478,12 +479,22 @@ int32_t shanjie_engine_set_english_key_order(ShanjieEngine *engine, uint32_t ena
 //   in a column before one that is filled goes into its column (Apple Zhuyin), so trigger (b) of set_english never fires, whatever
 //   set_english_key_order says: `l s` Space is the Chinese ㄋㄠ, and a two-letter word only a reversal can type (`ls`, `mv`) needs 0
 //   (or Shift). It does not touch trigger (a) (set_english_overwrite) or trigger (c) (Space; a tone key under set_english_key_order).
-//   It also governs two rules that read a hurried syllable as typed in order (docs/spec/english-mixed.md §7.3, §7.4, §4.2): the digit
+//   It also governs three rules that read a hurried syllable as typed in order (docs/spec/english-mixed.md §7.3, §7.4, §7.7, §4.2): the digit
 //   layer reads digit-alphabet keys of a syllable typed out of order as that syllable (`. u 3` is 有, not `.以`; needs set_english(1) and
 //   the digit table; not set_english_key_order), and a tone key pressed one place early that opened an English run by trigger (c)
 //   (`q 6` is `q6`) turns back into Zhuyin at the next Zhuyin key when that makes a lexicon syllable (`q 6 8` is 爬; needs
-//   set_english_key_order 1 too, which opens the run). Call it after every engine creation, like set_english_key_order.
+//   set_english_key_order 1 too, which opens the run), and the Down list after digit tokens also offers the syllable of the last keys
+//   put in column order (`0 1 4` at a sentence start: 辦). Call it after every engine creation, like set_english_key_order.
 int32_t shanjie_engine_set_english_reversal_guard(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
+// set_digit_reorder_zhuyin_first 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, like set_english_reversal_guard
+//   in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §1.1, §7.3, §12).
+//   With 1 (and set_english_reversal_guard 1, set_english 1, and digits.tsv + model loaded), whole-run (d == 0) column-reordered
+//   closing digit-row syllables score with zero reorder penalty instead of RHO (a run that starts with `.` `/` `-` has RHO_SYM, which
+//   goes to zero too); numbers with leading digits (d >= 1) and late rejoin keep RHO. The compound-word continuation (A5: a Han
+//   prefix that forms a lexicon compound with the reversed syllable raises its model score) takes effect only with this switch on, so
+//   with 0 (the default) A5 changes no digit decision (the Down-list item after digit tokens reads the last Han characters
+//   before them either way, docs/spec/english-mixed.md §7.7). Call it after every engine creation when enabled.
+int32_t shanjie_engine_set_digit_reorder_zhuyin_first(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // set_english_auto 0 or 1 (2 otherwise, state unchanged), default 1 at engine creation, like set_english_reversal_guard in its codes
 //   and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §16). With 1, set_english(1), a
 //   model and the table english.tsv in the data folder (absent: nothing changes, no error), Space or a tone key that completes a
@@ -806,6 +817,36 @@ int32_t shanjie_engine_new_shared(const ShanjieShared *shared, uint32_t layout, 
 //   behaviour (nothing checks): releasing a handle while a new_shared that uses it is running, releasing it twice, using it after it
 //   is released, and releasing a pointer shanjie_engine_share did not hand out.
 void    shanjie_shared_free(ShanjieShared *shared);
+
+// Double Pinyin scheme selection and custom import (docs/spec/c-abi.md §4.2, docs/spec/keys-and-composition.md §2.3):
+//   layout = 2 defaults to built-in Microsoft Double Pinyin (scheme_id = 0). Built-in scheme_id = 1 selects GB/T 34947-2017.
+//   Custom scheme bytes (1..=65536 bytes, checked strictly after the NULL check and before dereferencing `data`;
+//   when entering parsing with non-NULL `data` and `1 <= len <= 65536`, `data` must point to a valid, contiguous,
+//   readable buffer of at least `len` bytes that is not mutated during the call; NULL or out-of-range `len` return
+//   codes 1 / 2 without dereferencing `data`) are auto-detected without fallback among:
+//   (1) vChewing Dualpin Config JSON, (2) Shanjie Native JSON ("shanjie.shuangpin.v1"), (3) Fcitx5 libime INI, and
+//   (4) Rime double_pinyin_*.schema.yaml (restricted YAML subset + Thompson NFA / PikeVM).
+//   No file paths enter core; platforms read bounded bytes in their own hardened layer and pass `(data, len)`.
+//   No metadata strings from custom files are retained in core or logged (R2).
+#define SHANJIE_SHUANGPIN_MICROSOFT 0u
+#define SHANJIE_SHUANGPIN_GB        1u
+#define SHANJIE_SHUANGPIN_MAX_BYTES 65536u
+// shuangpin_validate: stateless validation (callable on any thread without an engine handle).
+//   0 valid; 1 data == NULL (checked before len); 2 len == 0, len > 65536, or invalid scheme; 4 internal error.
+int32_t shanjie_shuangpin_validate(const uint8_t *data, size_t len);
+// engine_set_shuangpin_scheme: switches to a built-in scheme (0 Microsoft, 1 GB/T 34947-2017). Clears composition, cache,
+//   and invalidates pending RerankJob/PredJob on success, returning a cleared snapshot (handled 1, commit "").
+//   Per-engine FirstKeyBodies is rebuilt immediately only when layout == 2 or a FirstKeyBodies table already exists;
+//   otherwise (e.g. a newly created layout 0 engine), a valid switch still returns 0 and defers building until first Flypy lookup.
+//   1 engine or out NULL (*out set to NULL first whenever out != NULL); 2 scheme_id > 1 (state unchanged, *out NULL);
+//   4 internal error (engine reset in discard mode, *out NULL).
+int32_t shanjie_engine_set_shuangpin_scheme(ShanjieEngine *engine, uint32_t scheme_id, ShanjieOutput **out);
+// engine_set_shuangpin_custom: validates `(data, len)` (1..=65536 bytes) and atomically switches to the compiled scheme,
+//   clearing composition / invalidating pending async jobs (rebuilding per-engine FirstKeyBodies immediately only when
+//   layout == 2 or a FirstKeyBodies table already exists, otherwise deferring until first Flypy lookup).
+//   1 engine, data or out NULL (*out set to NULL first whenever out != NULL); 2 invalid length or scheme (state unchanged, *out NULL);
+//   4 internal error (engine reset in discard mode, *out NULL).
+int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t *data, size_t len, ShanjieOutput **out);
 
 #ifdef __cplusplus
 }

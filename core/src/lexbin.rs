@@ -543,7 +543,7 @@ impl<'a> CoreView<'a> {
         Ok(())
     }
 
-    fn validate(&self) -> R<()> {
+    fn validate(&self) -> R<Option<crate::digits::Head>> {
         use LexbinError as E;
         let b = self.b;
         let core = self.core;
@@ -662,10 +662,11 @@ impl<'a> CoreView<'a> {
             return Err(E::Manual);
         }
         // G: the digit table (invariants 29-38, `digits::check`), and no table in a file whose `digits.tsv` is marked absent.
-        if crate::digits::check(b, &core.digits)?.is_some() && core.meta.src_present >> (SRC_DIGITS - REQUIRED_SOURCES) & 1 == 0 {
+        let head = crate::digits::check(b, &core.digits)?;
+        if head.is_some() && core.meta.src_present >> (SRC_DIGITS - REQUIRED_SOURCES) & 1 == 0 {
             return Err(E::DigitPresence);
         }
-        Ok(())
+        Ok(head)
     }
 }
 
@@ -723,7 +724,7 @@ fn decode_with_bytes(b: &[u8], bytes: CoreBytes) -> R<Core> {
     let base_pool = le32(b, BASE_POOL_AT);
     let (ents, words, by_word, colloq, overlay_bits) = (tab(SEG_ENTS), tab(SEG_WORDS), tab(SEG_BY_WORD), tab(SEG_COLLOQ), tab(SEG_OVERLAY_BITS));
     let digits: crate::digits::Secs = std::array::from_fn(|i| segs[SEG_DIGITS + i]);
-    Ok(Core { bytes, max_len, syl_ids, syl_names, key_pool, readings, ents, words, by_word, manual, variants, colloq, colloq_syls, main_ents, overlay_bits, overlay_extra, base_pool, digits, meta })
+    Ok(Core { bytes, max_len, syl_ids, syl_names, key_pool, readings, ents, words, by_word, manual, variants, colloq, colloq_syls, main_ents, overlay_bits, overlay_extra, base_pool, digits, digits_head: None, meta })
 }
 
 /// The core of an image: the header and the layout checked (`container`), the heap tables decoded, the large tables located. Neither the hash nor
@@ -756,9 +757,9 @@ pub(crate) fn parse(bytes: CoreBytes) -> R<Core> {
         }
     }
     crate::lap!("lexbin_hash");
-    let core = decode(bytes)?;
+    let mut core = decode(bytes)?;
     crate::lap!("lexbin_decode");
-    core.validate()?;
+    core.validate_mut()?;
     crate::lap!("lexbin_validate");
     Ok(core)
 }
@@ -770,15 +771,23 @@ fn name_ok(n: &str) -> bool {
 
 impl Core {
     /// Every check of docs/spec/lexicon-binary.md §4 but the content hash (invariant 4, which `parse` checks before decoding: an image built in
-    /// memory from the text has none): invariants 1-3 and 5-38, in that order (28 with the header, in `container`). Runs on a mapped core after decoding, on an image before
-    /// `write_atomic` writes it, and in the tests on the core built from the text. At most O(N log N); no allocation from a count read in the image.
+    /// memory from the text has none): invariants 1-3 and 5-38, in that order (28 with the header, in `container`). Runs in the tests on the core built from the text.
+    #[cfg(test)]
     pub(crate) fn validate(&self) -> R<()> {
-        CoreView { core: self, b: self.b() }.validate()
+        CoreView { core: self, b: self.b() }.validate().map(|_| ())
     }
 
-    /// Runs `validate` against an external slice `b` (used by `lexbin::open` to validate `&StagedMapped` before `seal()`).
-    fn validate_on(&self, b: &[u8]) -> R<()> {
-        CoreView { core: self, b }.validate()
+    /// Runs `validate` against `self`'s bytes and caches the validated `digits::Head` on `self`.
+    fn validate_mut(&mut self) -> R<()> {
+        self.digits_head = CoreView { core: self, b: self.b() }.validate()?;
+        Ok(())
+    }
+
+    /// Runs `validate` against an external slice `b` (used by `lexbin::open` to validate `&StagedMapped` before `seal()`),
+    /// caching the validated `digits::Head` on `self`.
+    fn validate_on(&mut self, b: &[u8]) -> R<()> {
+        self.digits_head = CoreView { core: self, b }.validate()?;
+        Ok(())
     }
 
     /// The tables of this core, decoded to the heap (`encode` of them and this core's `meta` is its image again).
@@ -812,6 +821,37 @@ impl Core {
     }
 }
 
+enum OpenSource {
+    File(std::fs::File, std::fs::Metadata),
+    NotFound,
+    NotRegular,
+    Io(std::io::ErrorKind),
+}
+
+/// Opens `path` once with `O_NONBLOCK` on Unix (preventing FIFOs from blocking) and verifies `fstat` (`meta.is_file()`).
+fn open_source(path: &Path) -> OpenSource {
+    #[cfg(unix)]
+    let res = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(crate::mmap::O_NONBLOCK).open(path)
+    };
+    #[cfg(not(unix))]
+    let res = std::fs::File::open(path);
+    let f = match res {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OpenSource::NotFound,
+        Err(e) => return OpenSource::Io(e.kind()),
+    };
+    let meta = match f.metadata() {
+        Ok(m) => m,
+        Err(e) => return OpenSource::Io(e.kind()),
+    };
+    if !meta.is_file() {
+        return OpenSource::NotRegular;
+    }
+    OpenSource::File(f, meta)
+}
+
 /// The core mapped from `path` (docs/spec/lexicon-binary.md §5): mapped read-only via `StagedMapped`, checked (container, hash,
 /// decode, `validate_on`, build settings `names`/`neutral_delta`, source sizes in `data_dir`, and with `verify_hashes` their SHA-256;
 /// an optional source `digits.tsv` the header marks absent must not be there (`NotFound`; anything else is `Stale`), one it marks present
@@ -842,22 +882,31 @@ pub(crate) fn open(path: &Path, data_dir: &Path, names: bool, neutral_delta: f64
         return Err(LexbinError::Settings);
     }
     let present = |i: usize| i < REQUIRED_SOURCES || core.meta.src_present >> (i - REQUIRED_SOURCES) & 1 == 1;
+    let mut opened: Vec<(usize, &'static str, std::fs::File, u64)> = Vec::with_capacity(SOURCES.len());
     for (i, file) in SOURCES.iter().enumerate() {
-        let meta = std::fs::metadata(data_dir.join(file));
+        let p = data_dir.join(file);
         if !present(i) {
-            if !matches!(&meta, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            if !matches!(std::fs::symlink_metadata(&p), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
                 return Err(LexbinError::Stale(file));
             }
             continue;
         }
-        let size = meta.map(|m| m.len()).map_err(|_| LexbinError::Stale(file))?;
-        if size != core.meta.sources[i].0 {
+        let (f, meta) = match open_source(&p) {
+            OpenSource::File(f, meta) => (f, meta),
+            OpenSource::NotFound | OpenSource::NotRegular | OpenSource::Io(_) => return Err(LexbinError::Stale(file)),
+        };
+        if meta.len() != core.meta.sources[i].0 {
             return Err(LexbinError::Stale(file));
+        }
+        if verify_hashes {
+            opened.push((i, file, f, meta.len()));
         }
     }
     if verify_hashes {
-        for (i, file) in SOURCES.iter().enumerate().filter(|&(i, _)| present(i)) {
-            let text = std::fs::read(data_dir.join(file)).map_err(|_| LexbinError::Stale(file))?;
+        use std::io::Read;
+        for (i, file, mut f, len) in opened {
+            let mut text = Vec::with_capacity(len.min(MAX_FILE) as usize);
+            f.read_to_end(&mut text).map_err(|_| LexbinError::Stale(file))?;
             if crate::eval::sha256(&text) != core.meta.sources[i].1 {
                 return Err(LexbinError::SourceHash(file));
             }
@@ -874,15 +923,24 @@ pub(crate) fn open(path: &Path, data_dir: &Path, names: bool, neutral_delta: f64
 /// table; a file that is there and gives no table (malformed, or not UTF-8) is recorded with its size and hash and the image holds no table
 /// either. Any other failure to read it is an error.
 pub fn build_image(data_dir: &Path) -> Result<Vec<u8>, String> {
+    let mut opened: [Option<(std::fs::File, u64)>; SOURCES.len()] = Default::default();
+    for (i, file) in SOURCES.iter().enumerate() {
+        match open_source(&data_dir.join(file)) {
+            OpenSource::File(f, meta) => opened[i] = Some((f, meta.len())),
+            OpenSource::NotFound if i >= REQUIRED_SOURCES => {}
+            OpenSource::NotFound => return Err(format!("cannot read {file} ({:?})", std::io::ErrorKind::NotFound)),
+            OpenSource::NotRegular => return Err(format!("cannot read {file}: not a regular file")),
+            OpenSource::Io(kind) => return Err(format!("cannot read {file} ({kind:?})")),
+        }
+    }
     let lex = crate::engine::load_lexicon_core_text(data_dir, true).map_err(|e| e.to_string())?;
     let mut meta = Meta { neutral_delta_bits: crate::tone3::neutral_delta().to_bits(), ..Meta::default() };
     let mut parts = lex.core.to_parts();
     for (i, file) in SOURCES.iter().enumerate() {
-        let text = match std::fs::read(data_dir.join(file)) {
-            Ok(t) => t,
-            Err(e) if i >= REQUIRED_SOURCES && e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("cannot read {file} ({:?})", e.kind())),
-        };
+        let Some((mut f, len)) = opened[i].take() else { continue };
+        use std::io::Read;
+        let mut text = Vec::with_capacity(len.min(MAX_FILE) as usize);
+        f.read_to_end(&mut text).map_err(|e| format!("cannot read {file} ({:?})", e.kind()))?;
         meta.sources[i] = (text.len() as u64, crate::eval::sha256(&text));
         if i == SRC_DIGITS {
             meta.src_present |= 1 << (i - REQUIRED_SOURCES);
@@ -896,26 +954,33 @@ pub fn build_image(data_dir: &Path) -> Result<Vec<u8>, String> {
     Ok(image)
 }
 
-/// Writes `image` to `out` by writing a new file in the same folder and renaming it over `out`: `out` itself is never opened for writing
-/// (another process may have it mapped). The new file is removed when anything after creating it fails; a file already at the temporary
-/// name (`create_new` refuses it) is not this call's and is left alone.
-pub fn write_atomic(out: &Path, image: &[u8]) -> Result<(), String> {
+/// Writes `image` to `out` by writing a new file in the same folder, running `check(&tmp)` after `sync_all`, and only then renaming it over
+/// `out`: `out` itself is never opened for writing (another process may have it mapped). The new file is removed when anything after creating
+/// it fails (leaving any pre-existing `out` untouched); a file already at the temporary name (`create_new` refuses it) is not this call's and
+/// is left alone.
+pub fn write_atomic_checked<F: FnOnce(&Path) -> Result<(), String>>(out: &Path, image: &[u8], check: F) -> Result<(), String> {
     use std::io::Write;
     let dir = out.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = out.file_name().ok_or("the output path has no file name")?.to_string_lossy().into_owned();
     let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
-    let fail = |e: std::io::Error| format!("cannot write {} ({:?})", out.display(), e.kind());
+    let fail = |e: std::io::Error| format!("cannot write {name} ({:?})", e.kind());
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(fail)?;
-    let res = (|| -> std::io::Result<()> {
-        f.write_all(image)?;
-        f.sync_all()?;
+    let res = (|| -> Result<(), String> {
+        f.write_all(image).map_err(&fail)?;
+        f.sync_all().map_err(&fail)?;
         drop(f);
-        std::fs::rename(&tmp, out)
+        check(&tmp)?;
+        std::fs::rename(&tmp, out).map_err(&fail)
     })();
-    res.map_err(|e| {
+    if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        fail(e)
-    })
+    }
+    res
+}
+
+/// Writes `image` to `out` atomically via [`write_atomic_checked`] with no extra post-write check.
+pub fn write_atomic(out: &Path, image: &[u8]) -> Result<(), String> {
+    write_atomic_checked(out, image, |_| Ok(()))
 }
 
 /// `parse` of `bytes` (a copy): `Ok` when a loader would accept the image (the build settings and source files aside).

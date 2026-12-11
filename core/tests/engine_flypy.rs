@@ -1,4 +1,5 @@
-//! Integration tests for the Xiaohe Shuangpin (小鶴雙拼 / Flypy) frontend (`Layout::Flypy`).
+//! Integration tests for the Double Pinyin (`Layout::Flypy`, default Microsoft Double Pinyin) frontend,
+//! built-in Microsoft (`0`) & GB/T 34947-2017 (`1`) schemes, four-format custom import, and security matrix.
 
 use core::engine::*;
 use core::fuzzy::{FUZZY_ALL, FUZZY_SOUND};
@@ -39,7 +40,7 @@ fn typ(e: &mut Engine, s: &str) -> Output {
 #[test]
 fn basic_shuangpin_sentence_and_space_commit() {
     let mut e = flypy();
-    let o = typ(&mut e, "nihc");
+    let o = typ(&mut e, "nihk");
     assert!(o.handled);
     assert_eq!(o.preedit, "你好");
     assert_eq!(o.selected, Some(0));
@@ -53,8 +54,8 @@ fn basic_shuangpin_sentence_and_space_commit() {
     assert!(committed.candidates.is_empty());
     assert!(committed.selected.is_none());
 
-    // Multi-syllable continuous sentence: jbtmtmqihfhc -> 今天天氣很好
-    let o2 = typ(&mut e, "jbtmtmqihfhc");
+    // Multi-syllable continuous sentence (Microsoft Double Pinyin): jntmtmqihfhk -> 今天天氣很好
+    let o2 = typ(&mut e, "jntmtmqihfhk");
     assert_eq!(o2.preedit, "今天天氣很好");
     assert_eq!(o2.candidates.first().map(String::as_str), Some("今天天氣很好"));
     let c2 = e.key(Key::new(KeyKind::Space)).unwrap();
@@ -64,7 +65,7 @@ fn basic_shuangpin_sentence_and_space_commit() {
 #[test]
 fn partial_prefix_pick_and_backspace_into_confirmed() {
     let mut e = flypy();
-    let o = typ(&mut e, "jbtmtm");
+    let o = typ(&mut e, "jntmtm");
     assert_eq!(o.preedit, "今天天");
     // Locate a 2-syllable prefix "今天" in candidates; page with '=' if needed.
     let mut page_out = o;
@@ -88,7 +89,7 @@ fn partial_prefix_pick_and_backspace_into_confirmed() {
     let b2 = e.key(Key::new(KeyKind::Backspace)).unwrap();
     assert_eq!(b2.preedit, "今天");
     assert!(b2.candidates.is_empty());
-    // Next Backspace pops confirmed "今天" back to its raw "jbtm".
+    // Next Backspace pops confirmed "今天" back to its raw "jntm".
     let b3 = e.key(Key::new(KeyKind::Backspace)).unwrap();
     assert_eq!(b3.preedit, "今天");
     assert!(!b3.candidates.is_empty());
@@ -100,18 +101,18 @@ fn partial_prefix_pick_and_backspace_into_confirmed() {
 fn enter_commits_raw_ascii_without_learning_and_shift_enter_passes_through() {
     let mut e = flypy();
     e.set_learning(true);
-    let _ = typ(&mut e, "nihc");
+    let _ = typ(&mut e, "nihk");
     let raw = e.key(Key::new(KeyKind::Enter)).unwrap();
     assert!(raw.handled);
-    assert_eq!(raw.commit, "nihc");
+    assert_eq!(raw.commit, "nihk");
     assert!(raw.preedit.is_empty());
     assert!(e.learner().is_empty());
 
     // Shift+Enter commits raw ASCII and lets the host submit/pass through (handled == false).
-    let _ = typ(&mut e, "nihc");
+    let _ = typ(&mut e, "nihk");
     let sraw = e.key(Key { kind: KeyKind::Enter, ch: '\0', modifiers: MOD_SHIFT }).unwrap();
     assert!(!sraw.handled);
-    assert_eq!(sraw.commit, "nihc");
+    assert_eq!(sraw.commit, "nihk");
     assert!(sraw.preedit.is_empty());
 }
 
@@ -127,7 +128,7 @@ fn empty_keys_digits_minus_equals_and_paging_while_composing() {
     }
 
     // Composing: '-' and '=' turn pages cleanly.
-    let o0 = typ(&mut e, "nihc");
+    let o0 = typ(&mut e, "nihk");
     assert!(o0.total as usize > PAGE_SIZE);
     let p1 = e.key(plain('=')).unwrap();
     assert!(p1.handled);
@@ -165,7 +166,7 @@ fn punctuation_empty_and_composing_both_schemes_and_half_punct() {
 
     // Composing + punctuation commits best Chinese + punctuation mark.
     e.set_half_punct(0).unwrap();
-    let _ = typ(&mut e, "nihc");
+    let _ = typ(&mut e, "nihk");
     let sent = e.key(plain(',')).unwrap();
     assert!(sent.handled);
     assert_eq!(sent.commit, "你好，");
@@ -183,11 +184,11 @@ fn punctuation_empty_and_composing_both_schemes_and_half_punct() {
     let ctrl_sh_q = e.key(Key::ch('/', MOD_CONTROL | MOD_SHIFT)).unwrap();
     assert!(ctrl_sh_q.handled && ctrl_sh_q.commit == "？");
 
-    let _ = typ(&mut e, "nihc");
+    let _ = typ(&mut e, "nihk");
     let comp_lb = e.key(plain('[')).unwrap();
     assert!(comp_lb.handled && comp_lb.commit == "你好[");
 
-    let _ = typ(&mut e, "nihc");
+    let _ = typ(&mut e, "nihk");
     let comp_cs1 = e.key(Key::ch('1', MOD_CONTROL | MOD_SHIFT)).unwrap();
     assert!(comp_cs1.handled && comp_cs1.commit == "你好！");
 }
@@ -215,7 +216,7 @@ fn esc_incomplete_key_invalid_pair_and_reset_modes() {
     assert!(r_fin.preedit.is_empty());
 
     // ResetMode::Discard drops everything.
-    let _ = typ(&mut e, "nihc");
+    let _ = typ(&mut e, "nihk");
     let r_disc = e.reset(ResetMode::Discard);
     assert!(r_disc.commit.is_empty() && r_disc.preedit.is_empty());
 }
@@ -278,7 +279,7 @@ fn effective_fuzzy_strips_non_sound_bits_and_learning_forgets() {
     e.set_today(Some(100));
     e.set_left_context("他");
 
-    let o = typ(&mut e, "nihc");
+    let o = typ(&mut e, "nihk");
     let idx = o.candidates.iter().position(|w| w == "匿號").unwrap();
     assert!(idx > 0);
     let c = e.pick(idx).unwrap().unwrap();
@@ -287,7 +288,7 @@ fn effective_fuzzy_strips_non_sound_bits_and_learning_forgets() {
 
     // Repeating with context "他": "匿號" is now top candidate via learned weight; forget with Cmd+Backspace.
     e.set_left_context("他");
-    let o2 = typ(&mut e, "nihc");
+    let o2 = typ(&mut e, "nihk");
     assert_eq!(o2.candidates[0], "匿號");
     let after_forget = e.key(Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_COMMAND }).unwrap();
     assert_eq!(after_forget.candidates[0], "你好");
@@ -313,38 +314,38 @@ fn undecodable_tail_preserves_prefix_and_raw_keys_in_both_modes() {
             e.set_lm(lm.clone(), capped);
         }
 
-        let o = typ(&mut e, "nihc");
+        let o = typ(&mut e, "nihk");
         assert!(o.handled);
-        assert_eq!(o.preedit, "你hc");
+        assert_eq!(o.preedit, "你hk");
         assert_eq!(o.candidates.first().map(String::as_str), Some("你"));
 
         let raw = e.key(Key::new(KeyKind::Enter)).unwrap();
-        assert_eq!(raw.commit, "nihc");
+        assert_eq!(raw.commit, "nihk");
         assert!(raw.preedit.is_empty());
 
         // Confirming decoded prefix leaves undecodable tail raw; Enter still commits full raw keys.
-        let _ = typ(&mut e, "nihc");
+        let _ = typ(&mut e, "nihk");
         let after_sp = e.key(Key::new(KeyKind::Space)).unwrap();
-        assert_eq!(after_sp.preedit, "你hc");
+        assert_eq!(after_sp.preedit, "你hk");
         assert!(after_sp.commit.is_empty());
         assert!(after_sp.candidates.is_empty());
         let raw2 = e.key(Key::new(KeyKind::Enter)).unwrap();
-        assert_eq!(raw2.commit, "nihc");
+        assert_eq!(raw2.commit, "nihk");
 
         // Backspace trims trailing raw key, then Enter commits "nih".
-        let _ = typ(&mut e, "nihc");
+        let _ = typ(&mut e, "nihk");
         let b1 = e.key(Key::new(KeyKind::Backspace)).unwrap();
         assert_eq!(b1.preedit, "你h");
         let raw3 = e.key(Key::new(KeyKind::Enter)).unwrap();
         assert_eq!(raw3.commit, "nih");
 
         // All-undecodable syntactically valid pair stays raw without clearing or erroring.
-        let only_bad = typ(&mut e, "hc");
+        let only_bad = typ(&mut e, "hk");
         assert!(only_bad.handled);
-        assert_eq!(only_bad.preedit, "hc");
+        assert_eq!(only_bad.preedit, "hk");
         assert!(only_bad.candidates.is_empty());
         let raw4 = e.key(Key::new(KeyKind::Enter)).unwrap();
-        assert_eq!(raw4.commit, "hc");
+        assert_eq!(raw4.commit, "hk");
     }
 }
 
@@ -365,7 +366,7 @@ fn learning_pause_and_clear_drop_flypy_pending_picks() {
 
     // 1. Re-pick while learning is off, then re-enable learning before commit: must not learn.
     e.set_learning(false);
-    let o = typ(&mut e, "nihc");
+    let o = typ(&mut e, "nihk");
     let idx = o.candidates.iter().position(|w| w == "逆").unwrap();
     let _ = e.pick(idx).unwrap().unwrap();
     e.set_learning(true);
@@ -374,7 +375,7 @@ fn learning_pause_and_clear_drop_flypy_pending_picks() {
     assert!(e.learner().is_empty());
 
     // 2. Re-pick while learning is on, pause mid-composition, then re-enable before commit: must not learn.
-    let o = typ(&mut e, "nihc");
+    let o = typ(&mut e, "nihk");
     let idx = o.candidates.iter().position(|w| w == "逆").unwrap();
     let _ = e.pick(idx).unwrap().unwrap();
     e.set_learning(false);
@@ -384,7 +385,7 @@ fn learning_pause_and_clear_drop_flypy_pending_picks() {
     assert!(e.learner().is_empty());
 
     // 3. Re-pick while learning is on, call learning_clear() mid-composition, then commit: must not learn.
-    let o = typ(&mut e, "nihc");
+    let o = typ(&mut e, "nihk");
     let idx = o.candidates.iter().position(|w| w == "逆").unwrap();
     let _ = e.pick(idx).unwrap().unwrap();
     let _ = e.learning_clear();
@@ -474,14 +475,18 @@ fn flypy_new_word_creation_reuse_and_boundaries() {
 }
 
 #[test]
-fn zero_initial_compat_aliases_decode_like_canonical_and_keep_raw_keys() {
+fn microsoft_ue_u_compat_aliases_decode_like_canonical_and_keep_raw_keys() {
     let pairs = [
-        ("ac", "ao"),
-        ("ad", "ai"),
-        ("aj", "an"),
-        ("ef", "en"),
-        ("ew", "ei"),
-        ("oz", "ou"),
+        ("nt", "nv"),
+        ("lt", "lv"),
+        ("jv", "jt"),
+        ("qv", "qt"),
+        ("xv", "xt"),
+        ("yv", "yt"),
+        ("jy", "ju"),
+        ("qy", "qu"),
+        ("xy", "xu"),
+        ("yy", "yu"),
     ];
     for (alias, canonical) in pairs {
         let mut e_alias = flypy();
@@ -502,41 +507,12 @@ fn zero_initial_compat_aliases_decode_like_canonical_and_keep_raw_keys() {
         assert_eq!(raw.commit, alias, "Enter must commit typed raw keys {alias}");
     }
 
-    // Multi-syllable word: "ajqr" decodes identically to "anqr" ("安全"), while Enter preserves "ajqr".
-    let mut e_aj = flypy();
-    let mut e_an = flypy();
-    let o_aj = typ(&mut e_aj, "ajqr");
-    let o_an = typ(&mut e_an, "anqr");
-    assert_eq!(o_aj.preedit, "安全");
-    assert_eq!(o_aj.preedit, o_an.preedit);
-    assert_eq!(o_aj.candidates, o_an.candidates);
-    let raw_aj = e_aj.key(Key::new(KeyKind::Enter)).unwrap();
-    assert_eq!(raw_aj.commit, "ajqr");
-
-    // Fuzzy-sound rescue (bit 0: ㄣ/ㄥ): "ef" rescues "ㄥ" identically to "en".
-    let lex_fz = Arc::new(Lexicon::parse("ㄣ 恩 -6.5\nㄥ 鞥 -1.0\n").unwrap());
-    let mut e_fz_ef = Engine::with_lexicon(lex_fz.clone(), Layout::Flypy);
-    let mut e_fz_en = Engine::with_lexicon(lex_fz, Layout::Flypy);
-    e_fz_ef.set_fuzzy(1 << 0).unwrap();
-    e_fz_en.set_fuzzy(1 << 0).unwrap();
-    let o_fz_ef = typ(&mut e_fz_ef, "ef");
-    let o_fz_en = typ(&mut e_fz_en, "en");
-    assert_eq!(o_fz_ef.preedit, "鞥");
-    assert_eq!(o_fz_ef.preedit, o_fz_en.preedit);
-    assert_eq!(o_fz_ef.candidates, o_fz_en.candidates);
-
-    let mut e_real_plain = flypy();
-    let o_real_plain = typ(&mut e_real_plain, "ef");
-    let mut e_real_ef = flypy();
-    let mut e_real_en = flypy();
-    e_real_ef.set_fuzzy(1 << 0).unwrap();
-    e_real_en.set_fuzzy(1 << 0).unwrap();
-    let o_real_ef = typ(&mut e_real_ef, "ef");
-    let o_real_en = typ(&mut e_real_en, "en");
-    assert!(o_real_ef.total > o_real_plain.total);
-    assert_eq!(o_real_ef.total, o_real_en.total);
-    assert_eq!(o_real_ef.preedit, o_real_en.preedit);
-    assert_eq!(o_real_ef.candidates, o_real_en.candidates);
+    // Multi-syllable word: "ojqr" (an quan) decodes "安全" under Microsoft Double Pinyin (`an=j`, `uan=r`, zero=`o`).
+    let mut e_ms = flypy();
+    let o_ms = typ(&mut e_ms, "ojqr");
+    assert_eq!(o_ms.preedit, "安全");
+    let raw_ms = e_ms.key(Key::new(KeyKind::Enter)).unwrap();
+    assert_eq!(raw_ms.commit, "ojqr");
 }
 
 #[test]
@@ -577,9 +553,28 @@ fn decode_beam_toneless_keeps_highest_scoring_fuzzy_reading() {
 }
 
 #[test]
+fn fuzzy_ties_follow_lexicon_load_order_not_reading_bucket_order() {
+    // 乙 (reading ㄓㄨㄥˇ) is loaded before 甲 (ㄓㄨㄥ) at the same score: it must list first, though the
+    // ㄓㄨㄥ bucket is walked before ㄓㄨㄥˇ. 中 scores lower, so it comes after both.
+    let lex_text = "\
+ㄗㄨㄥ 宗 -10.0
+ㄓㄨㄥ 中 -10.0
+ㄓㄨㄥˇ 乙 -1.0
+ㄓㄨㄥ 甲 -1.0
+";
+    let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+    e.set_fuzzy(1 << 1).unwrap();
+    let out = typ(&mut e, "zs");
+    let at = |w: &str| out.candidates.iter().position(|c| c == w).unwrap_or_else(|| panic!("{w} missing: {:?}", out.candidates));
+    assert!(at("乙") < at("甲"), "{:?}", out.candidates);
+    assert!(at("甲") < at("中"), "{:?}", out.candidates);
+}
+
+#[test]
 fn in_place_setter_preserves_open_flypy_selection_and_candidate_list() {
     let mut e = flypy();
-    let o0 = typ(&mut e, "nihc");
+    let o0 = typ(&mut e, "nihk");
     assert_eq!(o0.selected, Some(0));
     let o1 = e.key(Key::new(KeyKind::Right)).unwrap();
     assert_eq!(o1.selected, Some(1));
@@ -606,8 +601,8 @@ fn in_place_setter_preserves_open_flypy_selection_and_candidate_list() {
 #[test]
 fn space_commits_confirmed_prefix_when_unconfirmed_buffer_is_backspaced_empty() {
     let mut e = flypy();
-    let o0 = typ(&mut e, "nihc");
-    // Find a single-char candidate for `ni` so choosing it leaves `hc` in `raw_buf`.
+    let o0 = typ(&mut e, "nihk");
+    // Find a single-char candidate for `ni` so choosing it leaves `hk` in `raw_buf`.
     let single_idx = o0
         .candidates
         .iter()
@@ -619,7 +614,7 @@ fn space_commits_confirmed_prefix_when_unconfirmed_buffer_is_backspaced_empty() 
     assert!(after_pick.commit.is_empty(), "partial pick must stay composing");
     assert!(after_pick.preedit.starts_with(&chosen_prefix));
 
-    // Backspace both unconfirmed keys (`c`, `h`) so confirmed prefix remains while raw_buf is empty.
+    // Backspace both unconfirmed keys (`k`, `h`) so confirmed prefix remains while raw_buf is empty.
     let _ = e.key(Key::new(KeyKind::Backspace)).unwrap();
     let after_bs = e.key(Key::new(KeyKind::Backspace)).unwrap();
     assert_eq!(after_bs.preedit, chosen_prefix);
@@ -649,7 +644,7 @@ fn candidate_forward_does_not_change_flypy_mode() {
         let mut off = flypy();
         let mut on = flypy();
         on.set_candidate_forward(true).unwrap();
-        for c in "nihc".chars() {
+        for c in "nihk".chars() {
             assert!(off.key(plain(c)).unwrap() == on.key(plain(c)).unwrap(), "typing {c}");
         }
         for &kind in keys {
@@ -730,15 +725,15 @@ fn trailing_key_completion_works_without_and_with_real_lm() {
     let o_nih_nolm = typ(&mut e_nolm, "nih");
     assert_eq!(o_nih_nolm.preedit, "你h");
     assert!(o_nih_nolm.candidates.iter().any(|w| w == "你好"), "nih without LM surfaces 你好: {:?}", o_nih_nolm.candidates);
-    let mut e_jbt_nolm = flypy();
-    let o_jbt = typ(&mut e_jbt_nolm, "jbt");
-    assert_eq!(o_jbt.preedit, "進t");
-    assert_eq!(o_jbt.candidates.first().map(String::as_str), Some("今天"));
-    let c_jbt = e_jbt_nolm.key(Key::new(KeyKind::Space)).unwrap();
-    assert_eq!(c_jbt.commit, "今天");
+    let mut e_jnt_nolm = flypy();
+    let o_jnt = typ(&mut e_jnt_nolm, "jnt");
+    assert_eq!(o_jnt.preedit, "進t");
+    assert_eq!(o_jnt.candidates.first().map(String::as_str), Some("今天"));
+    let c_jnt = e_jnt_nolm.key(Key::new(KeyKind::Space)).unwrap();
+    assert_eq!(c_jnt.commit, "今天");
 
-    // 2. Real LM mode: nih, jbt, ZeroStart (woy/woa), multi-word tail-lexicon (womfjbt),
-    //    and bigram continuations (womfh, jbtmt).
+    // 2. Real LM mode: nih, jnt, ZeroStart (woy/woo), multi-word tail-lexicon (womfjnt),
+    //    and bigram continuations (womfh, jntmt).
     let mut e = flypy_real_lm();
     let o_nih = typ(&mut e, "nih");
     assert_eq!(o_nih.preedit, "你h");
@@ -750,46 +745,46 @@ fn trailing_key_completion_works_without_and_with_real_lm() {
     assert_eq!(c_nh.commit, "你好");
     assert!(c_nh.preedit.is_empty());
 
-    let o_jbt_lm = typ(&mut e, "jbt");
-    assert_eq!(o_jbt_lm.preedit, "金t");
-    assert_eq!(o_jbt_lm.candidates.first().map(String::as_str), Some("今天"));
+    let o_jnt_lm = typ(&mut e, "jnt");
+    assert_eq!(o_jnt_lm.preedit, "金t");
+    assert_eq!(o_jnt_lm.candidates.first().map(String::as_str), Some("今天"));
     assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "今天");
 
-    // ZeroStart trailing keys: woy -> 我要, woa -> 我愛
+    // ZeroStart trailing keys in Microsoft Double Pinyin: woy -> 我要, woo -> 我愛
     let o_woy = typ(&mut e, "woy");
     assert_eq!(o_woy.preedit, "我y");
     assert!(o_woy.candidates.iter().any(|w| w == "我要"), "woy has 我要: {:?}", o_woy.candidates);
     let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
-    let o_woa = typ(&mut e, "woa");
-    assert_eq!(o_woa.preedit, "我a");
-    assert!(o_woa.candidates.iter().any(|w| w == "我愛"), "woa has 我愛: {:?}", o_woa.candidates);
+    let o_woo = typ(&mut e, "woo");
+    assert_eq!(o_woo.preedit, "我o");
+    assert!(o_woo.candidates.iter().any(|w| w == "我愛"), "woo has 我愛: {:?}", o_woo.candidates);
     let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
 
-    // Multi-word tail-lexicon: womfjbt -> 我們今天
-    let o_womfjbt = typ(&mut e, "womfjbt");
-    assert!(o_womfjbt.candidates.iter().any(|w| w == "我們今天"), "womfjbt has 我們今天: {:?}", o_womfjbt.candidates);
+    // Multi-word tail-lexicon: womfjnt -> 我們今天
+    let o_womfjnt = typ(&mut e, "womfjnt");
+    assert!(o_womfjnt.candidates.iter().any(|w| w == "我們今天"), "womfjnt has 我們今天: {:?}", o_womfjnt.candidates);
     let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
 
-    // Bigram continuations with trailing key: womfh -> 我們會 / 我們還, jbtmt -> 今天天氣
+    // Bigram continuations with trailing key: womfh -> 我們會 / 我們還, jntmt -> 今天天氣
     let o_womfh = typ(&mut e, "womfh");
     assert!(o_womfh.candidates.iter().any(|w| w == "我們會"), "womfh has 我們會: {:?}", o_womfh.candidates);
     assert!(o_womfh.candidates.iter().any(|w| w == "我們還"), "womfh has 我們還: {:?}", o_womfh.candidates);
     let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
 
-    let o_jbtmt = typ(&mut e, "jbtmt");
-    assert!(o_jbtmt.candidates.iter().any(|w| w == "今天天氣"), "jbtmt has 今天天氣: {:?}", o_jbtmt.candidates);
-    let off_jbtmt = e.set_prediction(false).unwrap();
+    let o_jntmt = typ(&mut e, "jntmt");
+    assert!(o_jntmt.candidates.iter().any(|w| w == "今天天氣"), "jntmt has 今天天氣: {:?}", o_jntmt.candidates);
+    let off_jntmt = e.set_prediction(false).unwrap();
     assert!(
-        !off_jbtmt.candidates.iter().any(|w| w == "今天天氣"),
+        !off_jntmt.candidates.iter().any(|w| w == "今天天氣"),
         "set_prediction(false) drops longer trailing completion 今天天氣: {:?}",
-        off_jbtmt.candidates
+        off_jntmt.candidates
     );
     let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
     let o_nih_off = typ(&mut e, "nih");
     assert!(o_nih_off.candidates.iter().any(|w| w == "你好"));
     let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
-    let o_jbt_off = typ(&mut e, "jbt");
-    assert_eq!(o_jbt_off.candidates.first().map(String::as_str), Some("今天"));
+    let o_jnt_off = typ(&mut e, "jnt");
+    assert_eq!(o_jnt_off.candidates.first().map(String::as_str), Some("今天"));
     let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
     let _ = e.set_prediction(true).unwrap();
 
@@ -821,15 +816,15 @@ fn trailing_key_completion_works_without_and_with_real_lm() {
 
 #[test]
 fn phrase_prefix_completion_and_prediction_toggles() {
-    // 1. Real LM: jbtm keeps "今天" at index 0, includes longer completions, and toggles cleanly.
+    // 1. Real LM: jntm keeps "今天" at index 0, includes longer completions, and toggles cleanly.
     let mut e = flypy_real_lm();
-    let o_jbtm = typ(&mut e, "jbtm");
-    assert_eq!(o_jbtm.preedit, "今天");
-    assert_eq!(o_jbtm.candidates.first().map(String::as_str), Some("今天"));
+    let o_jntm = typ(&mut e, "jntm");
+    assert_eq!(o_jntm.preedit, "今天");
+    assert_eq!(o_jntm.candidates.first().map(String::as_str), Some("今天"));
     assert!(
-        o_jbtm.candidates.iter().any(|w| w.starts_with("今天") && w.chars().count() > 2),
-        "jbtm suggests phrase prefix completions: {:?}",
-        o_jbtm.candidates
+        o_jntm.candidates.iter().any(|w| w.starts_with("今天") && w.chars().count() > 2),
+        "jntm suggests phrase prefix completions: {:?}",
+        o_jntm.candidates
     );
 
     // Turning prediction off immediately removes >2 char completions while preserving candidate 0 "今天".
@@ -894,7 +889,7 @@ fn phrase_prefix_completion_and_prediction_toggles() {
     let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
 
     // Spec §2.3 (#15): phrase-prefix completions do NOT appear when an undecodable Raw tail or NoPath truncation exists.
-    let raw_tail = typ(&mut e, "jbtmbq");
+    let raw_tail = typ(&mut e, "jntmbq");
     assert_eq!(raw_tail.preedit, "今天bq");
     assert!(
         raw_tail.candidates.iter().all(|w| w.chars().count() <= 2),
@@ -911,7 +906,7 @@ fn phrase_prefix_completion_and_prediction_toggles() {
     let nopath_capped = Arc::new(core::lm::CappedLexicon::with_packs(nopath_lex.clone(), "", "", &nopath_lm, None).unwrap());
     let mut e_nopath = Engine::with_lexicon(nopath_lex, Layout::Flypy);
     e_nopath.set_lm(nopath_lm, nopath_capped);
-    let o_nopath_base = typ(&mut e_nopath, "jbtm");
+    let o_nopath_base = typ(&mut e_nopath, "jntm");
     assert!(o_nopath_base.candidates.iter().any(|w| w == "今天天氣"));
     let o_nopath = typ(&mut e_nopath, "hh"); // "hh" (ㄏㄤ) is FlySeg::Full but absent in synthetic lex -> NoPath fallback to decoded_n = 2 < valid_n = 3
     assert!(
@@ -920,7 +915,7 @@ fn phrase_prefix_completion_and_prediction_toggles() {
         o_nopath.candidates
     );
 
-    // 2. Synthetic LM bigram continuation: 今天 -> 天氣 surfaces "今天天氣" on jbtm and commits it.
+    // 2. Synthetic LM bigram continuation: 今天 -> 天氣 surfaces "今天天氣" on jntm and commits it.
     let lex_text = "\
 ㄐㄧㄣ 今 -2.0
 ㄊㄧㄢ 天 -2.0
@@ -934,16 +929,16 @@ fn phrase_prefix_completion_and_prediction_toggles() {
     e_syn.set_lm(lm, capped_lex);
     e_syn.set_demote(false).unwrap();
 
-    let o_syn = typ(&mut e_syn, "jbtm");
+    let o_syn = typ(&mut e_syn, "jntm");
     assert_eq!(o_syn.candidates[0], "今天");
-    let tq_idx = o_syn.candidates.iter().position(|w| w == "今天天氣").expect("bigram continuation 今天天氣 appears on jbtm");
+    let tq_idx = o_syn.candidates.iter().position(|w| w == "今天天氣").expect("bigram continuation 今天天氣 appears on jntm");
     let committed = e_syn.pick(tq_idx).unwrap().unwrap();
     assert_eq!(committed.commit, "今天天氣");
     assert!(committed.preedit.is_empty());
 
-    // Without prediction, jbtm drops 今天天氣.
+    // Without prediction, jntm drops 今天天氣.
     e_syn.set_prediction(false).unwrap();
-    let o_syn_off = typ(&mut e_syn, "jbtm");
+    let o_syn_off = typ(&mut e_syn, "jntm");
     assert!(!o_syn_off.candidates.iter().any(|w| w == "今天天氣"));
 }
 
@@ -992,13 +987,13 @@ fn flypy_completion_learning_and_cmd_backspace_forgetting() {
     assert_eq!(after_forget.candidates[0], "你好", "Cmd+Backspace forgets learned trailing completion");
     let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
 
-    // 2. Learning + Cmd+Backspace forgetting on phrase prefix completion (jbtm -> "今天天氣" at sentence start).
-    let o3 = typ(&mut e, "jbtm");
+    // 2. Learning + Cmd+Backspace forgetting on phrase prefix completion (jntm -> "今天天氣" at sentence start).
+    let o3 = typ(&mut e, "jntm");
     let tq_idx = o3.candidates.iter().position(|w| w == "今天天氣").unwrap();
     assert!(tq_idx > 0);
     assert_eq!(e.pick(tq_idx).unwrap().unwrap().commit, "今天天氣");
-    // Re-typing jbtm keeps "今天" at #0 and promotes "今天天氣" to #1 (right after decoded_text).
-    let o4 = typ(&mut e, "jbtm");
+    // Re-typing jntm keeps "今天" at #0 and promotes "今天天氣" to #1 (right after decoded_text).
+    let o4 = typ(&mut e, "jntm");
     assert_eq!(o4.candidates[0], "今天");
     assert_eq!(o4.candidates[1], "今天天氣");
     let right = e.key(Key::new(KeyKind::Right)).unwrap(); // select #1 ("今天天氣")
@@ -1146,7 +1141,7 @@ fn flypy_decayed_newword_excluded_from_completions_and_compound_tail_newword_lea
 #[test]
 fn flypy_completions_handle_high_fanout_and_long_sequences_on_real_model() {
     let mut e = flypy_real_lm();
-    let seqs = ["nihc", "jbtmtmqihfhc", "womfjbt", "yiyiyi", "buhcyi", "de", "wo", "ui", "nih", "jbt", "jbtm", "jbtmt"];
+    let seqs = ["nihk", "jntmtmqihfhk", "womfjnt", "yiyiyi", "buhkyi", "de", "wo", "ui", "nih", "jnt", "jntm", "jntmt"];
     for seq in seqs {
         for ch in seq.chars() {
             let o = e.key(plain(ch)).unwrap();
@@ -1164,7 +1159,7 @@ fn timing_flypy_completions_real_model_and_50k_records() {
     use core::learn_store::LearnStore;
 
     let bench = |e: &mut Engine, label: &str| {
-        let seqs = ["nihc", "jbtmtmqihfhc", "womfjbt", "yiyiyi", "buhcyi", "de", "wo", "ui", "nih", "jbt", "jbtm", "jbtmt"];
+        let seqs = ["nihk", "jntmtmqihfhk", "womfjnt", "yiyiyi", "buhkyi", "de", "wo", "ui", "nih", "jnt", "jntm", "jntmt"];
         // Warm up lazy TonelessIndex & PredictIndex once.
         let _ = typ(e, "ni");
         let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
@@ -1275,7 +1270,7 @@ fn ctrl_punct_does_in_flypy_what_key_scheme_1_does() {
         (']', MOD_CONTROL | MOD_SHIFT, '｝'),
     ];
     for (ch, m, mark) in marks {
-        for typed in ["", "nihc"] {
+        for typed in ["", "nihk"] {
             let mut ms = flypy();
             ms.set_key_scheme(1).unwrap();
             let mut on = flypy();
@@ -1316,4 +1311,1203 @@ fn ctrl_punct_keys_pass_on_in_the_ascii_state_in_flypy() {
             assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "{ch} mod {m}, scheme 1 {scheme_1}");
         }
     }
+}
+
+// ============================================================================
+// SHUANGPIN-SCHEME-1: Built-in completeness, `;` routing, 4-format equivalence,
+// full security matrix, DoS caps, Shared/async isolation, and 10k+ fuzz tests.
+// ============================================================================
+
+fn serialize_shanjie_json(scheme: &core::flypy::ShuangpinScheme) -> String {
+    let mut out = String::from("{\"format\":\"shanjie.shuangpin.v1\",\"initials\":{");
+    for (i, (k, b)) in scheme.iter_initials().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("\"{k}\":\"{b}\""));
+    }
+    out.push_str("},\"zero_starts\":[");
+    for (i, k) in scheme.iter_zero_starts().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("\"{k}\""));
+    }
+    out.push_str("],\"pairs\":{");
+    for (i, ((k1, k2), bodies)) in scheme.iter_pairs().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("\"{k1}{k2}\":["));
+        for (j, &b) in bodies.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("\"{b}\""));
+        }
+        out.push(']');
+    }
+    out.push_str("}}");
+    out
+}
+
+#[test]
+fn semicolon_positive_and_negative_routing_and_first_key_bodies() {
+    use core::flypy::{ShuangpinScheme, SCHEME_ID_GB, SCHEME_ID_MICROSOFT};
+
+    let ms = ShuangpinScheme::builtin(SCHEME_ID_MICROSOFT).unwrap();
+    let gb = ShuangpinScheme::builtin(SCHEME_ID_GB).unwrap();
+    assert_eq!(ms.unique_body_count(), 414);
+    assert_eq!(ms.pair_count(), 422);
+    assert_eq!(ms.max_bodies_per_pair(), 2);
+    assert_eq!(gb.unique_body_count(), 414);
+    assert_eq!(gb.pair_count(), 412);
+    assert_eq!(gb.max_bodies_per_pair(), 2);
+
+    // 1. Positive Microsoft `;` routing & FirstKeyBodies inclusion (`b;` -> ㄅㄧㄥ; single-key & trailing `b` include ㄅㄧㄥ).
+    let lex_text = "\
+ㄋㄧˇ 你 -1.0
+ㄅㄚ 八 -1.2
+ㄅㄧㄥ 冰 -1.0
+ㄋㄧˇ-ㄅㄧㄥ 你冰 -1.0
+";
+    let lex = Arc::new(Lexicon::parse(lex_text).unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+
+    // Idle `;` -> commits full-width `；`.
+    let idle_semi = e.key(plain(';')).unwrap();
+    assert!(idle_semi.handled && idle_semi.commit == "；" && idle_semi.preedit.is_empty());
+
+    // Odd-key `b` followed by `;` -> decodes `ㄅㄧㄥ` ("冰").
+    let single_b = e.key(plain('b')).unwrap();
+    assert!(
+        single_b.candidates.iter().any(|c| c == "冰"),
+        "single-key 'b' must include ㄅㄧㄥ ('冰') from FirstKeyBodies: {:?}",
+        single_b.candidates
+    );
+    let b_semi = e.key(plain(';')).unwrap();
+    assert!(b_semi.handled && b_semi.commit.is_empty());
+    assert_eq!(b_semi.preedit, "冰");
+    assert_eq!(e.key(Key::new(KeyKind::Space)).unwrap().commit, "冰");
+
+    // Trailing-key `b` after `ni` -> suggests "你冰" (`FirstKeyBodies` includes `;`).
+    let nib = typ(&mut e, "nib");
+    assert_eq!(nib.preedit, "你b");
+    assert!(
+        nib.candidates.iter().any(|c| c == "你冰"),
+        "trailing 'b' after 'ni' must surface ㄅㄧㄥ completion '你冰': {:?}",
+        nib.candidates
+    );
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    // 2. Negative `;` routing in Microsoft:
+    // (a) `f;` is not a valid syllable -> commits `f` + `；`, never enters raw_buf.
+    let _ = e.key(plain('f')).unwrap();
+    let f_semi = e.key(plain(';')).unwrap();
+    assert!(f_semi.handled && f_semi.commit == "f；" && f_semi.preedit.is_empty());
+
+    // (b) Even position `ni;` -> commits `你；`, never enters raw_buf.
+    let _ = typ(&mut e, "ni");
+    let ni_semi = e.key(plain(';')).unwrap();
+    assert!(ni_semi.handled && ni_semi.commit == "你；" && ni_semi.preedit.is_empty());
+
+    // (c) Shift+; on odd `b` -> punctuation (`：`), never enters raw_buf.
+    let _ = e.key(plain('b')).unwrap();
+    let sh_semi = e.key(shift(';')).unwrap();
+    assert!(sh_semi.handled && sh_semi.commit == "b：" && sh_semi.preedit.is_empty());
+
+    // (d) Ctrl+; on odd `b`: under scheme 0 passes through without altering raw_buf; under scheme 1 commits `b；`.
+    let _ = e.key(plain('b')).unwrap();
+    let ctrl_semi_0 = e.key(Key::ch(';', MOD_CONTROL)).unwrap();
+    assert!(!ctrl_semi_0.handled && ctrl_semi_0.preedit == "b");
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+    e.set_key_scheme(1).unwrap();
+    let _ = e.key(plain('b')).unwrap();
+    let ctrl_semi_1 = e.key(Key::ch(';', MOD_CONTROL)).unwrap();
+    assert!(ctrl_semi_1.handled && ctrl_semi_1.commit == "b；" && ctrl_semi_1.preedit.is_empty());
+    e.set_key_scheme(0).unwrap();
+
+    // 3. Negative `;` routing in GB/T 34947-2017 (`scheme_id = 1`): `b;` commits `b；` (no `;` in GB/T).
+    e.set_shuangpin_scheme(SCHEME_ID_GB).unwrap();
+    let _ = e.key(plain('b')).unwrap();
+    let gb_b_semi = e.key(plain(';')).unwrap();
+    assert!(gb_b_semi.handled && gb_b_semi.commit == "b；" && gb_b_semi.preedit.is_empty());
+    let gb_bj = typ(&mut e, "bj");
+    assert_eq!(gb_bj.preedit, "冰");
+}
+
+#[test]
+fn four_format_import_exact_equivalence() {
+    use core::flypy::ShuangpinScheme;
+
+    let ms = ShuangpinScheme::builtin_microsoft();
+    let gb = ShuangpinScheme::builtin_gb();
+
+    // --- (a) vChewing Dualpin Config JSON ---
+    // Microsoft Double Pinyin as single-line minified vChewing JSON (using fixedKey object + aliases + optional display fields).
+    let vchewing_ms = concat!(
+        r#"{"$schema":"https://example.invalid/vChewing_dualpin_Schema.schema.json","rawID":"ms_sp","rawTitle":"Microsoft Double Pinyin","#,
+        r#""localizedTitle":{"zh-Hant":"微軟雙拼","en":"Microsoft"},"keyInterception":{"semicolon":true},"autochopPolicy":"default","acknowledgedUnreachable":[],"#,
+        r#""initials":{"zh":"v","ch":"i","sh":"u","b":"b","p":"p","m":"m","f":"f","d":"d","t":"t","n":"n","l":"l","g":"g","k":"k","h":"h","j":"j","q":"q","x":"x","r":"r","z":"z","c":"c","s":"s","y":"y","w":"w"},"#,
+        r#""finals":{"a":"a","o":"o","uo":"o","e":"e","i":"i","u":"u","iu":"q","ia":"w","ua":"w","er":"r","uan":"r","ue":"t","uai":"y","v":"y","un":"p","ong":"s","iong":"s","iang":"d","uang":"d","en":"f","eng":"g","ang":"h","an":"j","ao":"k","ai":"l","ing":";","ei":"z","ie":"x","iao":"c","ui":"v","ve":"v","ou":"b","in":"n","ian":"m"},"#,
+        r#""nullOnset":{"fixedKey":"o"},"#,
+        r#""aliases":{"nt":"nve","lt":"lve","jv":"jue","qv":"que","xv":"xue","yv":"yue","jy":"ju","qy":"qu","xy":"xu","yy":"yu"}}"#
+    );
+    let parsed_vc_ms = ShuangpinScheme::from_bytes(vchewing_ms.as_bytes()).expect("vChewing MS JSON");
+    assert!(parsed_vc_ms.equivalent_to(&ms), "vChewing MS must match built-in MS bit-for-bit");
+
+    // GB/T 34947-2017 as vChewing JSON (string fixedKey `"a"`).
+    let vchewing_gb = concat!(
+        r#"{"rawID":"gb_sp","rawTitle":"GB/T 34947-2017","#,
+        r#""initials":{"zh":"v","ch":"i","sh":"u"},"#,
+        r#""finals":{"ia":"q","ua":"q","uan":"w","en":"r","ie":"t","iu":"y","uai":"y","ou":"p","ong":"s","iong":"s","ian":"d","an":"f","ang":"g","eng":"h","ing":"j","ai":"k","er":"l","in":"l","un":"z","ue":"x","ve":"x","ao":"c","ui":"v","v":"v","ei":"b","iang":"n","uang":"n","iao":"m","uo":"o"},"#,
+        r#""nullOnset":"a"}"#
+    );
+    let parsed_vc_gb = ShuangpinScheme::from_bytes(vchewing_gb.as_bytes()).expect("vChewing GB JSON");
+    assert!(parsed_vc_gb.equivalent_to(&gb), "vChewing GB must match built-in GB bit-for-bit");
+
+    // vChewing `finalInitial`, `finalInitialOrVerbatimDigraph`, `overrides`, and `aliases` (Pinyin Jiajia style).
+    let vchewing_fi = concat!(
+        r#"{"rawID":"fi_test","rawTitle":"FinalInitial","#,
+        r#""initials":{"zh":"v","ch":"u","sh":"i"},"#,
+        r#""finals":{"er":"q","ing":"q","ei":"w","en":"r","eng":"t","ong":"y","iong":"y","ou":"p","uo":"o","ai":"s","ao":"d","an":"f","ang":"g","iang":"h","uang":"h","ian":"j","iao":"k","in":"l","un":"z","ue":"x","ve":"x","uan":"c","ui":"v","v":"v","ia":"b","ua":"b","iu":"n","ie":"m"},"#,
+        r#""nullOnset":"finalInitial","overrides":{"dei":"dw"},"aliases":{"ae":"ai"}}"#
+    );
+    let parsed_fi = ShuangpinScheme::from_bytes(vchewing_fi.as_bytes()).expect("vChewing finalInitial");
+    assert_eq!(parsed_fi.parse_syllable('a', 's'), Some(["ㄞ"].as_slice())); // a + final(ai)=s
+    assert_eq!(parsed_fi.parse_syllable('a', 'e'), Some(["ㄞ"].as_slice())); // alias
+    assert_eq!(parsed_fi.parse_syllable('d', 'w'), Some(["ㄉㄟ"].as_slice())); // override
+
+    let vchewing_vd = vchewing_fi.replace("\"finalInitial\"", "\"finalInitialOrVerbatimDigraph\"");
+    let parsed_vd = ShuangpinScheme::from_bytes(vchewing_vd.as_bytes()).expect("vChewing verbatim digraph");
+    assert_eq!(parsed_vd.parse_syllable('a', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(parsed_vd.parse_syllable('a', 'i'), Some(["ㄞ"].as_slice())); // verbatim digraph
+    assert_eq!(parsed_vd.parse_syllable('a', 'g'), Some(["ㄤ"].as_slice())); // 3-char first + final(ang)=g
+
+    // --- (b) Shanjie Native JSON (`shanjie.shuangpin.v1`) ---
+    let native_ms = serialize_shanjie_json(&ms);
+    assert!(!native_ms.contains('\n'), "minified single-line JSON");
+    assert!(native_ms.len() > 2048, "minified JSON exceeds 512 B line cap and must still pass");
+    let parsed_nat_ms = ShuangpinScheme::from_bytes(native_ms.as_bytes()).expect("native MS JSON");
+    assert!(parsed_nat_ms.equivalent_to(&ms));
+
+    let native_gb = serialize_shanjie_json(&gb);
+    let parsed_nat_gb = ShuangpinScheme::from_bytes(native_gb.as_bytes()).expect("native GB JSON");
+    assert!(parsed_nat_gb.equivalent_to(&gb));
+
+    // Full 702-pair `MAX_PAIRS` boundary (`26 * 27 = 702`) in minified single-line JSON!
+    let mut full702 = String::from(r#"{"format":"shanjie.shuangpin.v1","initials":{"b":"ㄅ"},"zero_starts":["a"],"pairs":{"#);
+    let mut first = true;
+    for k1 in 'a'..='z' {
+        for k2 in ('a'..='z').chain(std::iter::once(';')) {
+            if !first {
+                full702.push(',');
+            }
+            first = false;
+            full702.push_str(&format!("\"{k1}{k2}\":[\"ㄅㄚ\"]"));
+        }
+    }
+    full702.push_str("}}");
+    let parsed_702 = ShuangpinScheme::from_bytes(full702.as_bytes()).expect("702-pair MAX_PAIRS boundary must pass");
+    assert_eq!(parsed_702.pair_count(), 702);
+
+    // --- (c) Fcitx5 `libime` INI ---
+    // GB/T 34947-2017 INI with uppercase RHS keys and `[音节]`.
+    let ini_gb = "\
+# GB/T 34947-2017
+[方案]
+方案名称=国标双拼
+[零声母标识]
+=a
+[声母]
+zh=V
+ch=I
+sh=U
+[韵母]
+ia=Q
+ua=q
+uan=W
+en=r
+ie=t
+iu=y
+uai=Y
+ou=p
+ong=s
+iong=S
+ian=d
+an=f
+ang=g
+eng=h
+ing=j
+ai=k
+in=l
+un=z
+ue=x
+ve=X
+ao=c
+ui=v
+v=V
+ei=b
+iang=n
+uang=N
+iao=m
+uo=o
+[音节]
+er=AL
+";
+    let parsed_ini_gb = ShuangpinScheme::from_bytes(ini_gb.as_bytes()).expect("Fcitx5 INI GB");
+    assert!(parsed_ini_gb.equivalent_to(&gb), "INI GB must match built-in GB bit-for-bit");
+
+    // Microsoft Double Pinyin INI (`=o`, `;`, `[音节]` with compat aliases).
+    let ini_ms = "\
+[方案]
+方案名称=微软双拼
+[零声母标识]
+=o
+[声母]
+zh=V
+ch=I
+sh=U
+[韵母]
+iu=Q
+ia=W
+ua=w
+uan=R
+ue=t
+uai=Y
+v=y
+un=P
+ong=s
+iong=S
+iang=d
+uang=D
+en=f
+eng=g
+ang=h
+an=j
+ao=k
+ai=l
+ing=;
+ei=z
+ie=x
+iao=c
+ui=v
+ve=V
+ou=b
+in=n
+ian=m
+uo=o
+[音节]
+er=OR
+nve=nv,nt
+lve=lv,lt
+jue=jt,jv
+que=qt,qv
+xue=xt,xv
+yue=yt,yv
+ju=ju,jy
+qu=qu,qy
+xu=xu,xy
+yu=yu,yy
+";
+    let parsed_ini_ms = ShuangpinScheme::from_bytes(ini_ms.as_bytes()).expect("Fcitx5 INI MS");
+    assert!(parsed_ini_ms.equivalent_to(&ms), "INI MS must match built-in MS bit-for-bit");
+
+    // Case-sensitive `=O*`, `=OO`, `=O` vs `=o` tested against the exact same finals table.
+    let ini_base = "[零声母标识]\n={MODE}\n[声母]\nzh=v\nch=i\nsh=u\n[韵母]\nai=l\nang=h\neng=g\ner=r\n";
+    let s_ostar = ShuangpinScheme::from_bytes(ini_base.replace("{MODE}", "O*").as_bytes()).unwrap();
+    let s_oo = ShuangpinScheme::from_bytes(ini_base.replace("{MODE}", "OO").as_bytes()).unwrap();
+    let s_cap_o = ShuangpinScheme::from_bytes(ini_base.replace("{MODE}", "O").as_bytes()).unwrap();
+    let s_low_o = ShuangpinScheme::from_bytes(ini_base.replace("{MODE}", "o").as_bytes()).unwrap();
+
+    // `=OO`: direct only (1-char doubled, 2-char verbatim, 3-char first + final_key; no `o` prefix).
+    assert_eq!(s_oo.parse_syllable('a', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(s_oo.parse_syllable('a', 'i'), Some(["ㄞ"].as_slice()));
+    assert_eq!(s_oo.parse_syllable('a', 'l'), None);
+    assert_eq!(s_oo.parse_syllable('a', 'h'), Some(["ㄤ"].as_slice()));
+    assert_eq!(s_oo.parse_syllable('e', 'g'), Some(["ㄥ"].as_slice()));
+    assert_eq!(s_oo.parse_syllable('e', 'r'), Some(["ㄦ"].as_slice()));
+    assert_eq!(s_oo.parse_syllable('o', 'a'), None);
+    assert_eq!(s_oo.parse_syllable('o', 'l'), None);
+
+    // `=O`: fixed `'o'` prefix only (same pairs as `=o`).
+    assert_eq!(s_cap_o.parse_syllable('o', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(s_cap_o.parse_syllable('o', 'l'), Some(["ㄞ"].as_slice()));
+    assert_eq!(s_cap_o.parse_syllable('o', 'h'), Some(["ㄤ"].as_slice()));
+    assert_eq!(s_cap_o.parse_syllable('o', 'g'), Some(["ㄥ"].as_slice()));
+    assert_eq!(s_cap_o.parse_syllable('o', 'r'), Some(["ㄦ"].as_slice()));
+    assert_eq!(s_cap_o.parse_syllable('a', 'a'), None);
+    assert_eq!(s_cap_o.parse_syllable('a', 'i'), None);
+    assert_eq!(s_cap_o.parse_syllable('a', 'h'), None);
+
+    // `=O*`: both fixed `'o'` prefix AND direct input.
+    assert_eq!(s_ostar.parse_syllable('o', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(s_ostar.parse_syllable('a', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(s_ostar.parse_syllable('o', 'l'), Some(["ㄞ"].as_slice()));
+    assert_eq!(s_ostar.parse_syllable('a', 'i'), Some(["ㄞ"].as_slice()));
+    assert_eq!(s_ostar.parse_syllable('o', 'h'), Some(["ㄤ"].as_slice()));
+    assert_eq!(s_ostar.parse_syllable('a', 'h'), Some(["ㄤ"].as_slice()));
+    assert_eq!(s_ostar.parse_syllable('o', 'g'), Some(["ㄥ"].as_slice()));
+    assert_eq!(s_ostar.parse_syllable('e', 'g'), Some(["ㄥ"].as_slice()));
+    assert_eq!(s_ostar.parse_syllable('o', 'r'), Some(["ㄦ"].as_slice()));
+    assert_eq!(s_ostar.parse_syllable('e', 'r'), Some(["ㄦ"].as_slice()));
+
+    // `=o`: fixed `'o'` prefix.
+    assert_eq!(s_low_o.parse_syllable('o', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(s_low_o.parse_syllable('o', 'l'), Some(["ㄞ"].as_slice()));
+    assert_eq!(s_low_o.parse_syllable('o', 'h'), Some(["ㄤ"].as_slice()));
+    assert_eq!(s_low_o.parse_syllable('o', 'g'), Some(["ㄥ"].as_slice()));
+    assert_eq!(s_low_o.parse_syllable('o', 'r'), Some(["ㄦ"].as_slice()));
+    assert_eq!(s_low_o.parse_syllable('a', 'a'), None);
+
+    // `[音节]` keeps normal initial+final pairs alongside added syllable pairs.
+    let ini_keep_normal = "[零声母标识]\n=o\n[声母]\nzh=v\n[韵母]\ni=i\n[音节]\nni=nz\n";
+    let s_keep = ShuangpinScheme::from_bytes(ini_keep_normal.as_bytes()).unwrap();
+    assert_eq!(s_keep.parse_syllable('n', 'i'), Some(["ㄋㄧ"].as_slice()));
+    assert_eq!(s_keep.parse_syllable('n', 'z'), Some(["ㄋㄧ"].as_slice()));
+
+    // --- (d) Rime `double_pinyin_*.schema.yaml` ---
+    let rime_ms = "\
+---
+schema:
+  schema_id: double_pinyin_mspy
+  name: Microsoft Double Pinyin
+  description: |
+    Block scalar text that mentions speller: and &anchor safely.
+    speller:
+      __include: fake_inside_block
+
+punctuator:
+  import_preset: default
+  half_shape:
+    '*': '＊'
+    '!': '！'
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba;
+  delimiter: \" '\"
+  algebra:
+    - 'erase/^xx$/'
+    - \"derive/^([jqxy])u$/$1v/\"
+    - xform/^([aoe].*)$/O$1/
+    - xform/iu$/Q/
+    - xform/[iu]a$/W/
+    - xform/er$|[uv]an$/R/
+    - xform/[uv]e$/T/
+    - xform/v$|uai$/Y/
+    - xform/^sh/U/
+    - xform/^ch/I/
+    - xform/^zh/V/
+    - xform/uo$/O/
+    - xform/[uv]n$/P/
+    - xform/i?ong$/S/
+    - xform/[iu]ang$/D/
+    - xform/(.)en$/$1F/
+    - xform/(.)eng$/$1G/
+    - xform/(.)ang$/$1H/
+    - xform/ian$/M/
+    - xform/(.)an$/$1J/
+    - xform/iao$/C/
+    - xform/(.)ao$/$1K/
+    - xform/(.)ai$/$1L/
+    - xform/(.)ei$/$1Z/
+    - xform/ie$/X/
+    - xform/ui$/V/
+    - derive/T$/V/
+    - xform/(.)ou$/$1B/
+    - xform/in$/N/
+    - 'xform/ing$/;/'
+    - abbrev/^([a-z]).+$/$1/
+    - xlit/QWRTYUIOPSDFGHJKLZXCVBNM/qwrtyuiopsdfghjklzxcvbnm/
+";
+    let parsed_rime_ms = ShuangpinScheme::from_bytes(rime_ms.as_bytes()).expect("Rime MSPY YAML");
+    assert!(parsed_rime_ms.equivalent_to(&ms), "Rime MSPY must match built-in MS bit-for-bit");
+
+    let rime_gb = "\
+schema:
+  schema_id: double_pinyin_gb
+  name: GB/T 34947-2017
+speller:
+  algebra:
+    - xform/^([aoe].*)$/A$1/
+    - xform/[iu]ang$/N/
+    - xform/iao$/M/
+    - xform/ian$/D/
+    - xform/[iu]a$/Q/
+    - xform/[uv]an$/W/
+    - xform/(.)en$/$1R/
+    - xform/ie$/T/
+    - xform/iu$|uai$/Y/
+    - xform/(.)ou$/$1P/
+    - xform/^sh/U/
+    - xform/^ch/I/
+    - xform/^zh/V/
+    - xform/uo$/O/
+    - xform/i?ong$/S/
+    - xform/(.)an$/$1F/
+    - xform/(.)ang$/$1G/
+    - xform/(.)eng$/$1H/
+    - xform/ing$/J/
+    - xform/(.)ai$/$1K/
+    - xform/er$|in$/L/
+    - xform/[uv]n$/Z/
+    - xform/[uv]e$/X/
+    - xform/(.)ao$/$1C/
+    - xform/ui$|v$/V/
+    - xform/(.)ei$/$1B/
+    - xlit/QWRTYUIOPSDFGHJKLZXCVBNMA/qwrtyuiopsdfghjklzxcvbnma/
+";
+    let parsed_rime_gb = ShuangpinScheme::from_bytes(rime_gb.as_bytes()).expect("Rime GB YAML");
+    assert!(parsed_rime_gb.equivalent_to(&gb), "Rime GB must match built-in GB bit-for-bit");
+}
+
+#[test]
+fn security_common_hygiene_and_exclusive_autodetect() {
+    use core::flypy::{ShuangpinScheme, SCHEME_MAX_BYTES, SCHEME_MAX_LINES, SCHEME_MAX_LINE_BYTES};
+
+    let base_json = r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ"]}}"#;
+
+    // 1. Pre-BOM 64 KiB boundary.
+    assert!(ShuangpinScheme::from_bytes(b"").is_err());
+    let pad_65536 = format!("{}{}", " ".repeat(SCHEME_MAX_BYTES - base_json.len()), base_json);
+    assert_eq!(pad_65536.len(), SCHEME_MAX_BYTES);
+    assert!(ShuangpinScheme::from_bytes(pad_65536.as_bytes()).is_ok());
+
+    let pad_65537 = format!(" {pad_65536}");
+    assert_eq!(pad_65537.len(), SCHEME_MAX_BYTES + 1);
+    assert!(ShuangpinScheme::from_bytes(pad_65537.as_bytes()).is_err());
+
+    // 3B BOM + 65533B = 65536B (pass), 3B BOM + 65534B = 65537B (fail pre-BOM!).
+    let mut bom_ok = vec![0xEF, 0xBB, 0xBF];
+    bom_ok.extend(std::iter::repeat_n(b' ', SCHEME_MAX_BYTES - 3 - base_json.len()));
+    bom_ok.extend_from_slice(base_json.as_bytes());
+    assert_eq!(bom_ok.len(), SCHEME_MAX_BYTES);
+    assert!(ShuangpinScheme::from_bytes(&bom_ok).is_ok());
+
+    let mut bom_too_big = vec![0xEF, 0xBB, 0xBF];
+    bom_too_big.extend(std::iter::repeat_n(b' ', SCHEME_MAX_BYTES - 2 - base_json.len()));
+    bom_too_big.extend_from_slice(base_json.as_bytes());
+    assert_eq!(bom_too_big.len(), SCHEME_MAX_BYTES + 1);
+    assert!(ShuangpinScheme::from_bytes(&bom_too_big).is_err());
+
+    // 2. INI & YAML line length (512 pass / 513 fail) and line count (2048 pass / 2049 fail).
+    let ini_core = "[零声母标识]\n=o\n[声母]\nzh=v\n";
+    let line_512 = format!("#{}\n{ini_core}", "a".repeat(SCHEME_MAX_LINE_BYTES - 1));
+    assert!(ShuangpinScheme::from_bytes(line_512.as_bytes()).is_ok());
+    let line_513 = format!("#{}\n{ini_core}", "a".repeat(SCHEME_MAX_LINE_BYTES));
+    assert!(ShuangpinScheme::from_bytes(line_513.as_bytes()).is_err());
+
+    let ini_2048 = format!("{}{ini_core}", "#\n".repeat(SCHEME_MAX_LINES - 4));
+    assert_eq!(ini_2048.lines().count(), SCHEME_MAX_LINES);
+    assert!(ShuangpinScheme::from_bytes(ini_2048.as_bytes()).is_ok());
+    let ini_2049 = format!("#\n{ini_2048}");
+    assert_eq!(ini_2049.lines().count(), SCHEME_MAX_LINES + 1);
+    assert!(ShuangpinScheme::from_bytes(ini_2049.as_bytes()).is_err());
+
+    let rime_core = "speller:\n  algebra:\n    - xform/^zh/v/\n";
+    let yaml_512 = format!("#{}\n{rime_core}", "a".repeat(SCHEME_MAX_LINE_BYTES - 1));
+    assert!(ShuangpinScheme::from_bytes(yaml_512.as_bytes()).is_ok());
+    let yaml_513 = format!("#{}\n{rime_core}", "a".repeat(SCHEME_MAX_LINE_BYTES));
+    assert!(ShuangpinScheme::from_bytes(yaml_513.as_bytes()).is_err());
+    let yaml_2049 = format!("{}{rime_core}", "#\n".repeat(SCHEME_MAX_LINES));
+    assert!(ShuangpinScheme::from_bytes(yaml_2049.as_bytes()).is_err());
+
+    // 3. Disallowed raw scalars (NUL, lone CR, ASCII ctrl, C1 U+0085, U+061C, U+180E, U+2028/U+2029, bidi, ZWSP, non-leading BOM).
+    let bad_chars: &[char] = &[
+        '\0', '\r', '\x01', '\x1B', '\x7F', '\u{0085}', '\u{009F}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{200F}',
+        '\u{2028}', '\u{2029}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{FEFF}',
+    ];
+    for &c in bad_chars {
+        let mut s = format!("# {c}x\n{ini_core}");
+        assert!(ShuangpinScheme::from_bytes(s.as_bytes()).is_err(), "scalar U+{:04X} must be rejected", c as u32);
+        s = format!("{{\"format\":\"shanjie.shuangpin.v1\",\"initials\":{{\"n\":\"ㄋ\"}},\"zero_starts\":[\"o\"],\"pairs\":{{\"ni\":[\"ㄋㄧ\"]}}}} {c}x");
+        assert!(ShuangpinScheme::from_bytes(s.as_bytes()).is_err(), "trailing scalar U+{:04X} must be rejected", c as u32);
+    }
+
+    // 4. Exclusive auto-detect: invalid JSON containing valid Rime YAML never falls back to YAML.
+    let fake_json_yaml = "{\n  bad json\nspeller:\n  algebra:\n    - xform/^zh/v/\n";
+    assert!(ShuangpinScheme::from_bytes(fake_json_yaml.as_bytes()).is_err());
+}
+
+#[test]
+fn security_json_matrix() {
+    use core::flypy::ShuangpinScheme;
+
+    let vc_with_extra = |extra: &str| {
+        format!(
+            r#"{{"rawID":"t","rawTitle":"T","initials":{{"zh":"v"}},"finals":{{"a":"a"}},"nullOnset":"o","keyInterception":{extra}}}"#
+        )
+    };
+
+    // Depth 8 pass / depth 9 fail (root `{` = 1, `[`×7 = depths 2..8 pass; `[`×8 = depths 2..9 fail).
+    assert!(ShuangpinScheme::from_bytes(vc_with_extra("[[[[[[[]]]]]]]").as_bytes()).is_ok());
+    assert!(ShuangpinScheme::from_bytes(vc_with_extra("[[[[[[[[]]]]]]]]").as_bytes()).is_err());
+
+    // Keys > 1024 fail.
+    let mut keys_1025 = String::from("{");
+    for i in 0..1025 {
+        if i > 0 {
+            keys_1025.push(',');
+        }
+        keys_1025.push_str(&format!("\"k{i}\":1"));
+    }
+    keys_1025.push('}');
+    assert!(ShuangpinScheme::from_bytes(vc_with_extra(&keys_1025).as_bytes()).is_err());
+
+    // Tokens > 8192 fail (array of 256 arrays of 32 ints = > 8192 tokens, well under 64 KiB).
+    let inner_arr = format!("[{}]", vec!["0"; 40].join(","));
+    let big_toks = format!("[{}]", vec![inner_arr.as_str(); 220].join(","));
+    assert!(big_toks.len() < 60_000);
+    assert!(ShuangpinScheme::from_bytes(vc_with_extra(&big_toks).as_bytes()).is_err());
+
+    // Number > 64 B, leading zero, +1, NaN, Infinity, trailing comma, comment, trailing garbage.
+    let num_65 = "1".repeat(65);
+    for bad_extra in [
+        num_65.as_str(),
+        "01",
+        "+1",
+        "NaN",
+        "Infinity",
+        "[1,]",
+        "{\"a\":1,}",
+        "1 /* comment */",
+        "1 // comment\n",
+    ] {
+        assert!(
+            ShuangpinScheme::from_bytes(vc_with_extra(bad_extra).as_bytes()).is_err(),
+            "malformed JSON value `{bad_extra}` must be rejected"
+        );
+    }
+    let trailing_garbage = format!("{} trailing", vc_with_extra("1"));
+    assert!(ShuangpinScheme::from_bytes(trailing_garbage.as_bytes()).is_err());
+
+    // Escaped disallowed scalars inside JSON strings (including inside discarded `rawTitle`!).
+    for esc in ["\\u0000", "\\u001B", "\\u0085", "\\u061C", "\\u200B", "\\u2028", "\\u202E", "\\uFEFF"] {
+        let s = format!(
+            r#"{{"rawID":"t","rawTitle":"bad{esc}title","initials":{{"zh":"v"}},"finals":{{"a":"a"}},"nullOnset":"o"}}"#
+        );
+        assert!(
+            ShuangpinScheme::from_bytes(s.as_bytes()).is_err(),
+            "escaped `{esc}` in rawTitle must be rejected"
+        );
+    }
+
+    // Post-unescape duplicate key `{"a":...,"\u0061":...}` and case-folded `"A"` + `"a"` collision.
+    let dup_unesc = r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ","\u006e":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ"]}}"#;
+    assert!(ShuangpinScheme::from_bytes(dup_unesc.as_bytes()).is_err());
+    let dup_case = r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ","N":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ"]}}"#;
+    assert!(ShuangpinScheme::from_bytes(dup_case.as_bytes()).is_err());
+
+    // Lone high and lone low UTF-16 surrogates.
+    assert!(ShuangpinScheme::from_bytes(vc_with_extra(r#""\uD800""#).as_bytes()).is_err());
+    assert!(ShuangpinScheme::from_bytes(vc_with_extra(r#""\uDC00""#).as_bytes()).is_err());
+    // Valid surrogate pair (U+1F600) passes hygiene!
+    assert!(ShuangpinScheme::from_bytes(vc_with_extra(r#""\uD83D\uDE00""#).as_bytes()).is_ok());
+
+    // Mixed `format` + vChewing keys rejected.
+    let mixed = r#"{"format":"shanjie.shuangpin.v1","rawID":"x","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ"]}}"#;
+    assert!(ShuangpinScheme::from_bytes(mixed.as_bytes()).is_err());
+
+    // I ∩ Z != empty rejected.
+    let overlap_iz = r#"{"format":"shanjie.shuangpin.v1","initials":{"o":"ㄋ"},"zero_starts":["o"],"pairs":{"oi":["ㄋㄧ"]}}"#;
+    assert!(ShuangpinScheme::from_bytes(overlap_iz.as_bytes()).is_err());
+
+    // > 2 bodies per pair rejected.
+    let three_bodies = r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ","ㄋㄚ","ㄋㄜ"]}}"#;
+    assert!(ShuangpinScheme::from_bytes(three_bodies.as_bytes()).is_err());
+}
+
+#[test]
+fn security_ini_matrix() {
+    use core::flypy::ShuangpinScheme;
+
+    // `=O` vs `=OO` vs `=o` distinction; uppercase non-O fixed key `=A` rejected.
+    let ini_cap_o = "[零声母标识]\n=O\n[声母]\nzh=v\n[韵母]\na=a\n";
+    let ini_double_o = "[零声母标识]\n=OO\n[声母]\nzh=v\n[韵母]\na=a\n";
+    let ini_low_o = "[零声母标识]\n=o\n[声母]\nzh=v\n[韵母]\na=a\n";
+    let s1 = ShuangpinScheme::from_bytes(ini_cap_o.as_bytes()).unwrap();
+    let s2 = ShuangpinScheme::from_bytes(ini_double_o.as_bytes()).unwrap();
+    let s3 = ShuangpinScheme::from_bytes(ini_low_o.as_bytes()).unwrap();
+    assert_eq!(s1.parse_syllable('o', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(s1.parse_syllable('a', 'a'), None);
+    assert_eq!(s2.parse_syllable('a', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(s2.parse_syllable('o', 'a'), None);
+    assert_eq!(s3.parse_syllable('o', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(s3.parse_syllable('a', 'a'), None);
+
+    // #4: vChewing alias colliding with a different syllable rejected, same-syllable dedup accepted.
+    let vc_alias_collide = concat!(
+        r#"{"rawID":"ms_sp","rawTitle":"MS","#,
+        r#""initials":{"zh":"v"},"finals":{"i":"i","ve":"v"},"nullOnset":"o","#,
+        r#""aliases":{"ni":"lve"}}"#
+    );
+    assert!(ShuangpinScheme::from_bytes(vc_alias_collide.as_bytes()).is_err());
+    let vc_alias_same = concat!(
+        r#"{"rawID":"ms_sp","rawTitle":"MS","#,
+        r#""initials":{"zh":"v"},"finals":{"i":"i","ve":"v"},"nullOnset":"o","#,
+        r#""aliases":{"ni":"ni","lt":"lve"}}"#
+    );
+    let parsed_vc_same = ShuangpinScheme::from_bytes(vc_alias_same.as_bytes()).unwrap();
+    assert_eq!(parsed_vc_same.parse_syllable('n', 'i'), Some(["ㄋㄧ"].as_slice()));
+    assert_eq!(parsed_vc_same.parse_syllable('l', 't'), Some(["ㄌㄩㄝ"].as_slice()));
+
+    // #11: 2,048-line INI passes with no trailing newline, LF, or CRLF; 2,049 lines rejected.
+    let mut lines_2048 = String::from("[零声母标识]\n=o\n[声母]\nzh=v\n[韵母]\na=a\n");
+    for _ in 6..2048 {
+        lines_2048.push_str("# pad\n");
+    }
+    let no_eof_nl = lines_2048.trim_end_matches('\n');
+    let with_lf = format!("{no_eof_nl}\n");
+    let with_crlf = with_lf.replace('\n', "\r\n");
+    let s_no_nl = ShuangpinScheme::from_bytes(no_eof_nl.as_bytes()).expect("2048 lines without trailing newline");
+    let s_lf = ShuangpinScheme::from_bytes(with_lf.as_bytes()).expect("2048 lines with trailing LF");
+    let s_crlf = ShuangpinScheme::from_bytes(with_crlf.as_bytes()).expect("2048 lines with trailing CRLF");
+    assert!(s_no_nl.equivalent_to(&s_lf));
+    assert!(s_no_nl.equivalent_to(&s_crlf));
+    let lines_2049 = format!("{with_lf}# line 2049\n");
+    assert!(ShuangpinScheme::from_bytes(lines_2049.as_bytes()).is_err());
+
+    let bad_inis = [
+        "[零声母标识]\n=A\n[声母]\nzh=v\n",                       // uppercase non-O fixed carrier
+        "garbage=1\n[零声母标识]\n=o\n[声母]\nzh=v\n",             // line before section
+        "[未知区段]\na=b\n",                                      // unknown section
+        "[声母]\nzh=v\n[声母]\nch=i\n",                           // duplicate section
+        "[声母]\nzh=v\nZH=v\n",                                   // duplicate LHS key
+        "[声母]\nzhv\n",                                          // missing '='
+        "[零声母标识]\n=o\n=a\n[声母]\nzh=v\n",                    // double directive in [零声母标识]
+        "[零声母标识]\nx=o\n[声母]\nzh=v\n",                       // non-empty LHS in [零声母标识]
+        "[零声母标识]\n=b\n[声母]\nb=b\n",                         // I ∩ Z != empty
+        "[零声母标识]\n=o\n[声母]\nzh=v\n[韵母]\na=a\ni=i\ne=e\n[音节]\ne=oa\n", // >2 bodies on `oa` (`ㄚ`,`ㄜ`,`ㄝ`)
+    ];
+    for bad in bad_inis {
+        assert!(ShuangpinScheme::from_bytes(bad.as_bytes()).is_err(), "INI must reject:\n{bad}");
+    }
+}
+
+#[test]
+fn security_rime_yaml_and_pikevm_matrix() {
+    use core::flypy::ShuangpinScheme;
+
+    // 1. Expansion bombs hitting MAX_SYL_BYTES = 16.
+    let bomb1 = "\
+speller:
+  algebra:
+    - xform/a/aaaaaaaaaa/
+    - xform/a/aaaaaaaaaa/
+    - xform/a/aaaaaaaaaa/
+    - xform/a/aaaaaaaaaa/
+    - xform/a/aaaaaaaaaa/
+    - xform/a/aaaaaaaaaa/
+";
+    assert!(ShuangpinScheme::from_bytes(bomb1.as_bytes()).is_err());
+
+    let bomb2 = "\
+speller:
+  algebra:
+    - xform/(a)/$1$1$1$1$1$1$1$1/
+    - xform/(a)/$1$1$1$1$1$1$1$1/
+";
+    assert!(ShuangpinScheme::from_bytes(bomb2.as_bytes()).is_err());
+
+    // 2. Adversarial ReDoS patterns (`a?`×30 + `q$` and `(a|a)*q$`) succeed cleanly with valid pairs in < 50 ms under PikeVM.
+    let redos_yaml = format!(
+        "speller:\n  algebra:\n    - xform/{}q$/z/\n    - xform/(a|a)*q$/z/\n    - xform/^zh/v/\n    - xform/^([bpmfdtnlgkhjqxrzcsywv])ao$/$1k/\n",
+        "a?".repeat(30)
+    );
+    let t0 = std::time::Instant::now();
+    let redos_scheme = ShuangpinScheme::from_bytes(redos_yaml.as_bytes()).expect("non-conflicting ReDoS test rules must import cleanly");
+    let dt = t0.elapsed();
+    assert_eq!(redos_scheme.parse_syllable('v', 'k'), Some(["ㄓㄠ"].as_slice()));
+    // Single-string PikeVM ReDoS < 5 ms is enforced in core/src/flypy/mod.rs; full 413-syllable YAML parse stays < 50 ms (release).
+    let redos_limit_ms: u128 = if cfg!(debug_assertions) { 500 } else { 50 };
+    assert!(dt.as_millis() < redos_limit_ms, "PikeVM ReDoS full-table YAML took {dt:?}, must be < {redos_limit_ms} ms");
+
+    // 3. Empty match, out-of-bounds $9 / $0, xlit Unicode length mismatch, >128 rules, >500,000 steps.
+    let bad_rules: &[&str] = &[
+        "speller:\n  algebra:\n    - xform/a?/x/\n",
+        "speller:\n  algebra:\n    - xform//x/\n",
+        "speller:\n  algebra:\n    - xform/(a)/$9/\n",
+        "speller:\n  algebra:\n    - xform/(a)/$0/\n",
+        "speller:\n  algebra:\n    - xlit/ab/一/\n",
+        "speller:\n  algebra:\n    - xlit/aa/bc/\n",
+        "speller:\n  algebra:\n    - xform/(a)\\1/x/\n",     // pattern backreference
+        "speller:\n  algebra:\n    - xform/(?=a)a/x/\n",     // lookahead
+        "speller:\n  algebra:\n    - xform/a{1,2}/x/\n",     // bounded quantifier
+        "speller:\n  algebra:\n    - unknown/a/b/\n",        // unknown op
+        "speller:\n  algebra:\n    - xform/a/b/extra\n",     // trailing garbage
+    ];
+    for bad in bad_rules {
+        assert!(ShuangpinScheme::from_bytes(bad.as_bytes()).is_err(), "Rime must reject:\n{bad}");
+    }
+
+    // > 128 rules rejected.
+    let mut rules_129 = String::from("speller:\n  algebra:\n");
+    for _ in 0..129 {
+        rules_129.push_str("    - erase/^xx$/\n");
+    }
+    assert!(ShuangpinScheme::from_bytes(rules_129.as_bytes()).is_err());
+
+    // #15: > 500,000 NFA steps rejected strictly by step budget (non-matching high-cost rules; lower-rule control passes).
+    let wide_pat = format!("{}Q", "a?".repeat(30)); // 61 bytes; 'Q' never matches lowercase pinyin
+    let mut heavy_ok = String::from("speller:\n  algebra:\n    - xform/^a$/aa/\n");
+    for _ in 0..2 {
+        heavy_ok.push_str(&format!("    - xform/{wide_pat}/x/\n"));
+    }
+    let ok_scheme = ShuangpinScheme::from_bytes(heavy_ok.as_bytes()).expect("2 wide non-matching rules within step budget");
+    assert_eq!(ok_scheme.parse_syllable('a', 'a'), Some(["ㄚ"].as_slice()));
+
+    let mut heavy_steps = String::from("speller:\n  algebra:\n    - xform/^a$/aa/\n");
+    for _ in 0..120 {
+        heavy_steps.push_str(&format!("    - xform/{wide_pat}/x/\n"));
+    }
+    assert!(ShuangpinScheme::from_bytes(heavy_steps.as_bytes()).is_err());
+
+    // #5, #6, #12: Rime quoted top-level `speller`, direct `speller/algebra` only, and explicit `erase` suppression.
+    let quoted_speller = "\"speller\":\n  algebra:\n    - xform/^a$/aa/\n";
+    assert_eq!(ShuangpinScheme::from_bytes(quoted_speller.as_bytes()).unwrap().parse_syllable('a', 'a'), Some(["ㄚ"].as_slice()));
+    let single_quoted_speller = "'speller':\n  algebra:\n    - xform/^a$/aa/\n";
+    assert_eq!(ShuangpinScheme::from_bytes(single_quoted_speller.as_bytes()).unwrap().parse_syllable('a', 'a'), Some(["ㄚ"].as_slice()));
+
+    // Nested `speller -> other -> algebra` without direct `speller/algebra` must be rejected.
+    let nested_only_algebra = "speller:\n  other:\n    algebra:\n      - xform/^a$/aa/\n";
+    assert!(ShuangpinScheme::from_bytes(nested_only_algebra.as_bytes()).is_err());
+    // Direct `speller/algebra` works even when `speller/other/algebra` is also present.
+    let nested_plus_direct = "speller:\n  other:\n    algebra:\n      - xform/^a$/ab/\n  algebra:\n    - xform/^a$/aa/\n";
+    let parsed_nested_plus = ShuangpinScheme::from_bytes(nested_plus_direct.as_bytes()).unwrap();
+    assert_eq!(parsed_nested_plus.parse_syllable('a', 'a'), Some(["ㄚ"].as_slice()));
+    assert_eq!(parsed_nested_plus.parse_syllable('a', 'b'), None);
+
+    // Explicit `erase` must not be resurrected by `luan` -> `lvan` or `nue`/`lue` -> `nve`/`lve` fallbacks.
+    let erase_lvan = "speller:\n  algebra:\n    - xform/^luan$/lw/\n    - erase/^lvan$/\n";
+    let parsed_erase_lvan = ShuangpinScheme::from_bytes(erase_lvan.as_bytes()).unwrap();
+    assert_eq!(parsed_erase_lvan.parse_syllable('l', 'w'), Some(["ㄌㄨㄢ"].as_slice()));
+    let erase_nve_lve = "speller:\n  algebra:\n    - erase/^nve$/\n    - erase/^lve$/\n    - xform/ue$/t/\n";
+    let parsed_erase_nl = ShuangpinScheme::from_bytes(erase_nve_lve.as_bytes()).unwrap();
+    assert_eq!(parsed_erase_nl.parse_syllable('n', 't'), None);
+    assert_eq!(parsed_erase_nl.parse_syllable('l', 't'), None);
+
+    // 4. YAML structural attacks: &anchor, *alias, !tag, non-first `---`/`...`, Tab indent,
+    //    `__include`/`__patch`/`import_preset` in `speller:`, double-quoted `\u202E`, conflicting `derive/^zh/z/`.
+    let bad_yamls: &[&str] = &[
+        "a: &anc x\nspeller:\n  algebra:\n    - xform/^zh/v/\n",
+        "a: *anc\nspeller:\n  algebra:\n    - xform/^zh/v/\n",
+        "a: !tag x\nspeller:\n  algebra:\n    - xform/^zh/v/\n",
+        "schema:\n  name: x\n---\nspeller:\n  algebra:\n    - xform/^zh/v/\n",
+        "schema:\n  name: x\n...\nspeller:\n  algebra:\n    - xform/^zh/v/\n",
+        "speller:\n\talgebra:\n    - xform/^zh/v/\n",
+        "speller:\n  __include: double_pinyin:/speller\n  algebra:\n    - xform/^zh/v/\n",
+        "speller:\n  __patch: other\n  algebra:\n    - xform/^zh/v/\n",
+        "speller:\n  import_preset: default\n  algebra:\n    - xform/^zh/v/\n",
+        "speller:\n  algebra:\n    - \"xform/a/\\u202Eb/\"\n",
+        "--- &anc\nspeller:\n  algebra:\n    - xform/^zh/v/\n",
+        "--- !tag\nspeller:\n  algebra:\n    - xform/^zh/v/\n",
+        "--- \"\\u202E\"\nspeller:\n  algebra:\n    - xform/^zh/v/\n",
+        "speller:\n  other:\n    - __include: other\n  algebra:\n    - xform/^zh/v/\n",
+        "speller:\n  algebra:\n    - derive/^zh/z/\n    - xform/^sh/u/\n    - xform/^ch/i/\n    - xform/^zh/v/\n",
+    ];
+    for bad in bad_yamls {
+        assert!(ShuangpinScheme::from_bytes(bad.as_bytes()).is_err(), "YAML must reject:\n{bad}");
+    }
+
+    // 5. Linear-time O(N) guard on 64 KiB multibyte string-dense JSON (catches O(N^2) UTF-8 re-validation).
+    let mut dense = String::from("{\"rawID\":\"dualPin.Dense\",\"rawTitle\":\"Dense\",\"acknowledgedUnreachable\":[");
+    let big_str = "中".repeat(170); // 510 bytes <= MAX_JSON_STR_BYTES (512)
+    for i in 0..120 {
+        if i > 0 {
+            dense.push(',');
+        }
+        dense.push('"');
+        dense.push_str(&big_str);
+        dense.push('"');
+    }
+    dense.push_str("],\"initials\":{\"zh\":\"v\"},\"finals\":{\"a\":\"a\"},\"nullOnset\":\"o\"}");
+    assert!(dense.len() < 65536);
+    let t_json = std::time::Instant::now();
+    let dense_parsed = ShuangpinScheme::from_bytes(dense.as_bytes()).expect("64 KiB multibyte string-dense JSON must succeed");
+    let dt_json = t_json.elapsed();
+    assert_eq!(dense_parsed.parse_syllable('o', 'a'), Some(["ㄚ"].as_slice()));
+    let json_limit_ms: u128 = if cfg!(debug_assertions) { 500 } else { 50 };
+    assert!(dt_json.as_millis() < json_limit_ms, "64 KiB string-dense JSON took {dt_json:?} (expected O(N) < {json_limit_ms} ms)");
+}
+
+#[test]
+fn security_dos_64_syl_fuzzy_even_and_odd_trailing_under_50ms() {
+    use core::flypy::{segment_with, FirstKeyBodies, ShuangpinScheme, MAX_COMBOS};
+
+    // Build a custom scheme where pairs have 2 bodies with distinct fuzzy alternatives outside exact choices:
+    // `ba` -> ["ㄈㄣ", "ㄈㄥ"] (2^9 = 512 > 256 for body/prefix/trailing),
+    // `bf` -> ["ㄈㄣ", "ㄓㄨㄥ"] (fuzzy alts `ㄈㄥ`, `ㄗㄨㄥ` are NOT in exact `bf`, giving >256 fuzzy combos),
+    // `na` -> ["ㄋㄧ", "ㄋㄚ"] (2 trailing bodies for `'n'`).
+    let mut custom_json = String::from(r#"{"format":"shanjie.shuangpin.v1","initials":{"b":"ㄅ","n":"ㄋ"},"zero_starts":["o"],"pairs":{"#);
+    let pairs_data = [
+        ("ba", "[\"ㄈㄣ\",\"ㄈㄥ\"]"),
+        ("bf", "[\"ㄈㄣ\",\"ㄓㄨㄥ\"]"),
+        ("na", "[\"ㄋㄧ\",\"ㄋㄚ\"]"),
+        // `bz` -> ㄔㄨㄥ: the lexicon has that body only inside a two-syllable word, so a lone `bz` only matches
+        // through the ㄔ/ㄘ fuzzy pair (`ㄘㄨㄥ 蔥`).
+        ("bz", "[\"ㄔㄨㄥ\"]"),
+    ];
+    for (i, (k, v)) in pairs_data.iter().enumerate() {
+        if i > 0 {
+            custom_json.push(',');
+        }
+        custom_json.push_str(&format!("\"{k}\":{v}"));
+    }
+    custom_json.push_str("}}");
+    let scheme = ShuangpinScheme::from_bytes(custom_json.as_bytes()).unwrap();
+
+    // Build a lexicon whose untruncated combination counts exceed MAX_COMBOS (256) on all 5 paths,
+    // plus shorter spans below MAX_COMBOS for control assertions.
+    let mut lex_text = String::from("ㄈㄣ 分 -1.0\nㄈㄥ 風 -1.0\nㄓㄨㄥ 中 -1.0\nㄗㄨㄥ 宗 -1.0\nㄋㄧ 你 -1.0\nㄋㄚ 那 -1.0\nㄘㄨㄥ 蔥 -1.0\nㄔㄨㄥ-ㄔㄨㄥ 重重 -1.0\nㄈㄣ-ㄈㄣ 補全 -1.0\n");
+    // 4-syllable `ba`×4 (16 < 256) and 9-syllable `ba`×9 (512 > 256) + 10-syllable `ba`×8 + `na` + `ba` (512 > 256).
+    let pool_ba = ["ㄈㄣ", "ㄈㄥ"];
+    let w4_ba = "四".repeat(4);
+    for a in pool_ba {
+        for b in pool_ba {
+            for c in pool_ba {
+                for d in pool_ba {
+                    lex_text.push_str(&format!("{a}-{b}-{c}-{d} {w4_ba} -2.0\n"));
+                }
+            }
+        }
+    }
+    let w9 = "九".repeat(9);
+    let w10 = "長".repeat(10);
+    for mask in 0u16..512 {
+        let s9: Vec<&str> = (0..9).map(|bit| pool_ba[((mask >> bit) & 1) as usize]).collect();
+        lex_text.push_str(&format!("{} {w9} -2.5\n", s9.join("-")));
+        let tail_n = if (mask & 1) == 0 { "ㄋㄧ" } else { "ㄋㄚ" };
+        let s8_n: Vec<&str> = (1..9).map(|bit| pool_ba[((mask >> bit) & 1) as usize]).chain(std::iter::once(tail_n)).collect();
+        lex_text.push_str(&format!("{} {w9} -2.6\n", s8_n.join("-")));
+        lex_text.push_str(&format!("{}-ㄈㄣ {w10} -2.7\n", s8_n.join("-")));
+    }
+    // 6-syllable `ba`×6 + `na` control (`2^6 * 2 = 128 < 256` exact & prefix trailing).
+    let w7 = "控".repeat(7);
+    let w8 = "前".repeat(8);
+    for mask in 0u16..64 {
+        for tail_n in ["ㄋㄧ", "ㄋㄚ"] {
+            let s6: Vec<&str> = (0..6).map(|bit| pool_ba[((mask >> bit) & 1) as usize]).chain(std::iter::once(tail_n)).collect();
+            lex_text.push_str(&format!("{} {w7} -2.4\n", s6.join("-")));
+            lex_text.push_str(&format!("{}-ㄈㄣ {w8} -2.5\n", s6.join("-")));
+        }
+    }
+    // Fuzzy combos: `bf`×4 control (4 * 2 * 2^3 = 64 < 256) and `bf`×8 overflow (8 * 2 * 2^7 = 2048 > 256).
+    let pool_bf = ["ㄈㄣ", "ㄓㄨㄥ"];
+    let fuzzy_of = ["ㄈㄥ", "ㄗㄨㄥ"];
+    let w4 = "模".repeat(4);
+    for fpos in 0..4usize {
+        for falt in fuzzy_of {
+            for mask in 0u8..8 {
+                let mut cur = Vec::with_capacity(4);
+                let mut m = mask;
+                for pos in 0..4usize {
+                    if pos == fpos {
+                        cur.push(falt);
+                    } else {
+                        cur.push(pool_bf[(m & 1) as usize]);
+                        m >>= 1;
+                    }
+                }
+                lex_text.push_str(&format!("{} {w4} -3.0\n", cur.join("-")));
+            }
+        }
+    }
+    for fpos in 0..2usize {
+        for falt in fuzzy_of {
+            for mask in 0u8..128 {
+                let mut cur = Vec::with_capacity(8);
+                let mut m = mask;
+                for pos in 0..8usize {
+                    if pos == fpos {
+                        cur.push(falt);
+                    } else {
+                        cur.push(pool_bf[(m & 1) as usize]);
+                        m >>= 1;
+                    }
+                }
+                lex_text.push_str(&format!("{} {w8} -3.0\n", cur.join("-")));
+            }
+        }
+    }
+
+    // Trailing-key completion completes the whole buffer plus the trailing key into one word, so the odd 63-syllable case needs a
+    // 64-syllable entry: the buffer's first readings (31 ㄈㄣ, ㄔㄨㄥ, 31 ㄈㄣ) then a `b`-first body no `ba` reads (ㄓㄨㄥ or ㄔㄨㄥ).
+    // It goes only into a second lexicon: a 64-syllable word raises the lexicon's longest word and so the decode's span length, which
+    // would change what the timing checks below measure.
+    let mut lex64_text = lex_text.clone();
+    for tail in ["ㄓㄨㄥ", "ㄔㄨㄥ"] {
+        let syls: Vec<&str> = std::iter::repeat_n("ㄈㄣ", 31).chain(std::iter::once("ㄔㄨㄥ")).chain(std::iter::repeat_n("ㄈㄣ", 31)).chain(std::iter::once(tail)).collect();
+        lex64_text.push_str(&format!("{} {} -3.0\n", syls.join("-"), "尾".repeat(64)));
+    }
+    let lex = Arc::new(Lexicon::parse(&lex_text).unwrap());
+    let tl = lex.toneless();
+    let fkb = FirstKeyBodies::build(tl, &scheme);
+
+    // Below-limit controls verify normal expansion is untruncated.
+    let segs_ba4 = segment_with(&scheme, "babababa");
+    assert_eq!(tl.span_body_combos(&segs_ba4).len(), 16);
+    assert_eq!(tl.span_prefix_combos(&segs_ba4).len(), 16);
+    let segs_bf4 = segment_with(&scheme, "bfbfbfbf");
+    assert_eq!(tl.span_fuzzy_indexed(&segs_bf4, FUZZY_SOUND).len(), 64);
+    let segs_ba6 = segment_with(&scheme, &"ba".repeat(6));
+    assert_eq!(tl.span_trailing_exact_combos(&segs_ba6, 'n', &fkb).len(), 128);
+    assert_eq!(tl.span_trailing_prefix_combos(&segs_ba6, 'n', &fkb).len(), 128);
+
+    // Overflow cases verify every expansion helper truncates strictly at MAX_COMBOS (256).
+    let segs_ba9 = segment_with(&scheme, &"ba".repeat(9));
+    assert_eq!(tl.span_body_combos(&segs_ba9).len(), MAX_COMBOS);
+    assert_eq!(tl.span_prefix_combos(&segs_ba9).len(), MAX_COMBOS);
+    let segs_bf8 = segment_with(&scheme, &"bf".repeat(8));
+    assert_eq!(tl.span_fuzzy_indexed(&segs_bf8, FUZZY_SOUND).len(), MAX_COMBOS);
+    let segs_ba8 = segment_with(&scheme, &"ba".repeat(8));
+    assert_eq!(tl.span_trailing_exact_combos(&segs_ba8, 'n', &fkb).len(), MAX_COMBOS);
+    assert_eq!(tl.span_trailing_prefix_combos(&segs_ba8, 'n', &fkb).len(), MAX_COMBOS);
+
+    // End-to-end 64-syllable (128 keys) + FUZZY_SOUND all bits: single 64-syl even decode AND 63-syl + odd trailing completion < 50 ms!
+    // The key string has one fuzzy-only syllable (`bz`) in the middle: 31 `ba`, `bz`, 31 `ba` (63 syllables), then `ba` for the 64th.
+    let keys63 = format!("{}bz{}", "ba".repeat(31), "ba".repeat(31));
+    let segs64 = segment_with(&scheme, &format!("{keys63}ba"));
+    // It decodes (through 蔥) only with the fuzzy sound bits on.
+    let on = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
+    assert!(on[0].1.iter().any(|w| w.0 == "蔥" && w.3), "FUZZY_SOUND on must reach 蔥 through ㄔ/ㄘ");
+    assert!(core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, 0).is_err(), "FUZZY_SOUND off must not match `bz`");
+    let t_beam = std::time::Instant::now();
+    let _ = core::decode_beam_toneless(&lex, &segs64, core::BEAM_S1, false, FUZZY_SOUND).unwrap();
+    let dt_beam = t_beam.elapsed();
+    assert!(dt_beam.as_millis() < 50, "64-syl decode_beam_toneless with FUZZY_SOUND took {dt_beam:?}");
+
+    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+    e.set_shuangpin_custom(custom_json.as_bytes()).unwrap();
+    e.set_fuzzy(FUZZY_SOUND).unwrap();
+
+    for c in keys63.chars() {
+        let _ = e.key(plain(c)).unwrap();
+    }
+    // 63-syllable + odd trailing key 'b' completion < 50 ms.
+    let t_odd = std::time::Instant::now();
+    let odd_out = e.key(plain('b')).unwrap();
+    let dt_odd = t_odd.elapsed();
+    assert!(odd_out.handled);
+    assert!(dt_odd.as_millis() < 50, "63-syl + odd trailing completion took {dt_odd:?}");
+
+    // The same 63 keys and trailing `b` on the lexicon with the 64-syllable entry: the trailing key completes the whole buffer into 尾×64.
+    // Its last reading is a `b`-first body that no key pair in the buffer reads, so the word can only come from trailing-key completion.
+    let mut e64 = Engine::with_lexicon(Arc::new(Lexicon::parse(&lex64_text).unwrap()), Layout::Flypy);
+    e64.set_shuangpin_custom(custom_json.as_bytes()).unwrap();
+    e64.set_fuzzy(FUZZY_SOUND).unwrap();
+    for c in keys63.chars() {
+        let _ = e64.key(plain(c)).unwrap();
+    }
+    let odd64 = e64.key(plain('b')).unwrap();
+    let w64 = "尾".repeat(64);
+    assert!(odd64.candidates.iter().any(|c| *c == w64), "odd trailing completion must list the 64-syllable word: {:?}", &odd64.candidates[..odd64.candidates.len().min(12)]);
+
+    // Completing the 64th syllable (even 64-syl decode) < 50 ms.
+    let t_even = std::time::Instant::now();
+    let even_out = e.key(plain('a')).unwrap();
+    let dt_even = t_even.elapsed();
+    assert!(even_out.handled);
+    assert!(dt_even.as_millis() < 50, "64-syl even decode with FUZZY_SOUND took {dt_even:?}");
+}
+
+#[test]
+fn dual_engine_shared_isolation_and_pending_async_job_invalidation() {
+    use core::flypy::{SCHEME_ID_GB, SCHEME_ID_MICROSOFT};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut base = Engine::new(&root.join("data/lexicon"), Layout::Flypy).unwrap();
+    base.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+    let tinylm = root.join("data/lm/tinylm.sjtl");
+    if tinylm.exists() {
+        base.load_tinylm(&tinylm).unwrap();
+    }
+    let shared = base.share().expect("share engine");
+
+    let mut eng_a = Engine::new_shared(&shared, Layout::Flypy, None).unwrap();
+    let mut eng_b = Engine::new_shared(&shared, Layout::Flypy, None).unwrap();
+
+    // Engine A switches to GB/T 34947-2017 (`1`); Engine B remains Microsoft (`0`) with zero cross-contamination.
+    eng_a.set_shuangpin_scheme(SCHEME_ID_GB).unwrap();
+    assert_eq!(typ(&mut eng_a, "nihc").preedit, "你好");
+    assert_eq!(typ(&mut eng_b, "nihk").preedit, "你好");
+    // In Engine A (GB/T), `b;` does NOT enter syllable; in Engine B (MS), `b;` decodes ㄅㄧㄥ.
+    let _ = eng_a.key(Key::new(KeyKind::Esc)).unwrap();
+    let _ = eng_b.key(Key::new(KeyKind::Esc)).unwrap();
+    let _ = eng_a.key(plain('b')).unwrap();
+    assert_eq!(eng_a.key(plain(';')).unwrap().commit, "b；");
+    let ms_bsemi = typ(&mut eng_b, "b;");
+    assert!(!ms_bsemi.preedit.contains(';') && !ms_bsemi.candidates.is_empty());
+
+    // Invalid scheme switch preserves active scheme and active composition.
+    assert!(eng_b.set_shuangpin_scheme(99).is_err());
+    assert!(eng_b.set_shuangpin_custom(b"not a valid scheme").is_err());
+    assert!(!eng_b.key(Key::new(KeyKind::Space)).unwrap().commit.is_empty());
+
+    // Pending RerankJob invalidation on scheme switch -> apply_rerank returns Ok(None) (C ABI SHANJIE_NO_CHANGE = 5).
+    if tinylm.exists() {
+        eng_b.set_rerank(true).unwrap();
+        let _ = typ(&mut eng_b, "wodgyixwzlgoqu");
+        let job = eng_b.take_rerank_job().expect("pending Flypy rerank job");
+        eng_b.set_shuangpin_scheme(SCHEME_ID_GB).unwrap();
+        let res = job.run();
+        assert!(eng_b.apply_rerank(res).unwrap().is_none(), "rerank job must be stale after scheme switch");
+    }
+
+    // Pending PredJob invalidation on scheme switch (Standard layout Engine with pred_async -> SHANJIE_NO_CHANGE).
+    let mut eng_pred = Engine::new_shared(&shared, Layout::Standard, None).unwrap();
+    eng_pred.set_pred_async(true);
+    let _ = eng_pred.key(plain('s')).unwrap(); // ㄋ triggers owed prediction row
+    let pjob = eng_pred.take_pred_job().expect("pending pred job");
+    eng_pred.set_shuangpin_scheme(SCHEME_ID_MICROSOFT).unwrap();
+    let pres = pjob.run();
+    assert!(eng_pred.apply_pred_job(pres).unwrap().is_none(), "pred job must be stale after scheme switch");
+}
+
+#[test]
+fn fuzz_four_formats_10000_randomized_and_mutated_zero_panic() {
+    use core::flypy::ShuangpinScheme;
+
+    let seeds: &[&[u8]] = &[
+        r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ"]}}"#.as_bytes(),
+        br#"{"rawID":"a","rawTitle":"b","initials":{"zh":"v"},"finals":{"a":"a","ing":";"},"nullOnset":"o"}"#,
+        "[方案]\n方案名称=x\n[零声母标识]\n=o\n[声母]\nzh=v\n[韵母]\nao=k\n[音节]\ner=or\n".as_bytes(),
+        "schema:\n  name: x\nspeller:\n  algebra:\n    - xform/^([aoe].*)$/O$1/\n    - xform/ao$/K/\n    - xlit/OK/ok/\n".as_bytes(),
+    ];
+
+    // Deterministic xorshift64 PRNG (zero external deps, 10,240 iterations).
+    let mut state: u64 = 0x5EED_CAFE_BABE_1337;
+    let mut next_u64 = || -> u64 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+
+    for i in 0..10_240usize {
+        let mode = i % 4;
+        let mut buf: Vec<u8> = if mode < 3 {
+            seeds[(next_u64() as usize) % seeds.len()].to_vec()
+        } else {
+            let len = (next_u64() as usize) % 512;
+            (0..len).map(|_| (next_u64() & 0xFF) as u8).collect()
+        };
+
+        // Apply 1..=6 random mutations (flip, insert, delete, truncate, splice control/special bytes).
+        let n_mut = ((next_u64() as usize) % 6) + 1;
+        for _ in 0..n_mut {
+            let op = (next_u64() as usize) % 5;
+            match op {
+                0 if !buf.is_empty() => {
+                    let pos = (next_u64() as usize) % buf.len();
+                    buf[pos] ^= (next_u64() & 0xFF) as u8;
+                }
+                1 => {
+                    let pos = if buf.is_empty() { 0 } else { (next_u64() as usize) % buf.len() };
+                    const SPECIALS: &[u8] = b"{}[]\":,\\u0000\n\r\t#=*&!/-^$.+?()|;$123456789";
+                    let b = SPECIALS[(next_u64() as usize) % SPECIALS.len()];
+                    buf.insert(pos, b);
+                }
+                2 if !buf.is_empty() => {
+                    let pos = (next_u64() as usize) % buf.len();
+                    buf.remove(pos);
+                }
+                3 if !buf.is_empty() => {
+                    let new_len = (next_u64() as usize) % buf.len();
+                    buf.truncate(new_len);
+                }
+                _ => {
+                    let pos = if buf.is_empty() { 0 } else { (next_u64() as usize) % buf.len() };
+                    buf.insert(pos, (next_u64() & 0xFF) as u8);
+                }
+            }
+        }
+        // Must NEVER panic regardless of input bytes!
+        let _ = ShuangpinScheme::from_bytes(&buf);
+    }
+}
+
+#[test]
+fn toneless_beam_tie_order_and_colloq_completion_len() {
+    use core::flypy::{segment_with, FirstKeyBodies, ShuangpinScheme};
+
+    let ms = ShuangpinScheme::builtin_microsoft();
+
+    // #13: Equal-score ties in decode_beam_toneless preserve lexicon load order (`甲` before `乙`, even though `"乙" < "甲"` in UTF-8 bytes).
+    let tie_lex = Lexicon::parse("ㄋㄧˇ 甲 -1.0\nㄋㄧˇ 乙 -1.0\n").unwrap();
+    let ni = segment_with(&ms, "ni");
+    let paths = core::decode_beam_toneless(&tie_lex, &ni, core::BEAM_S1, false, 0).unwrap();
+    assert_eq!(paths[0].1[0].0, "甲", "equal-score tie must keep lexicon load order");
+
+    // #14: General lexicon has max_len == 1, while separate `colloq` table holds a 2-syllable colloquial word.
+    let colloq_lex = Lexicon::parse_layers(
+        "ㄋㄧˇ 你 -1.0\nㄏㄠˇ 好 -1.0\n",
+        &[("ㄋㄧˇ-ㄏㄠ˙\t你好\t-1.5\tcolloq\n", core::OverlayLayer::Extra)],
+        None,
+    )
+    .unwrap();
+    assert_eq!(colloq_lex.max_len, 1);
+    let fkb = FirstKeyBodies::build(colloq_lex.toneless(), &ms);
+
+    let with_colloq = colloq_lex.toneless_candidates(&ni, Some('h'), &fkb, true, 0, &[]);
+    assert!(with_colloq.iter().any(|c| c.word == "你好" && c.span_len == 2), "colloq = true must surface 2-syl colloquial completion");
+
+    let without_colloq = colloq_lex.toneless_candidates(&ni, Some('h'), &fkb, false, 0, &[]);
+    assert!(!without_colloq.iter().any(|c| c.word == "你好"), "colloq = false must exclude colloquial completion");
+
+    let nihk = segment_with(&ms, "nihk");
+    let beam_on = core::decode_beam_toneless(&colloq_lex, &nihk, core::BEAM_S1, true, 0).unwrap();
+    assert_eq!(beam_on[0].1.len(), 1, "colloq = true must decode as one 2-syllable entry");
+    assert_eq!(beam_on[0].1[0].0, "你好");
+    assert_eq!(beam_on[0].1[0].1, 2);
+    assert_eq!(beam_on[0].1[0].2, vec!["ㄋㄧˇ".to_string(), "ㄏㄠ˙".to_string()]);
+    let beam_off = core::decode_beam_toneless(&colloq_lex, &nihk, core::BEAM_S1, false, 0).unwrap();
+    assert_eq!(beam_off[0].1.len(), 2);
+}
+
+#[test]
+fn raw_first_key_with_custom_pairs_enters_completion_without_initial_or_zero_start() {
+    use core::flypy::{segment_with, FlySeg, ShuangpinScheme};
+
+    let custom_json = r#"{"format":"shanjie.shuangpin.v1","initials":{"n":"ㄋ"},"zero_starts":["o"],"pairs":{"ni":["ㄋㄧ"],"qa":["ㄅㄚ"]}}"#;
+    let scheme = ShuangpinScheme::from_bytes(custom_json.as_bytes()).unwrap();
+    assert!(scheme.initial_bopo('q').is_none(), "q must not be forced into initials");
+    assert!(!scheme.is_zero_start('q'), "q must not be forced into zero_starts");
+    assert!(matches!(segment_with(&scheme, "q").as_slice(), [FlySeg::Raw { first: 'q', second: None }]));
+
+    let lex = Arc::new(Lexicon::parse("ㄋㄧˇ 你 -1.0\nㄅㄚ 八 -1.0\nㄋㄧˇ-ㄅㄚ 你八 -1.5\n").unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Flypy);
+    e.set_shuangpin_custom(custom_json.as_bytes()).unwrap();
+
+    // Single `Raw { first: 'q', second: None }` enters single-key completion.
+    let o_q = typ(&mut e, "q");
+    assert_eq!(o_q.preedit, "q");
+    assert!(o_q.candidates.iter().any(|c| c == "八"), "single-key q must surface ㄅㄚ candidate: {:?}", o_q.candidates);
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    // Invalid 2-key pair `qx` (`Raw { second: Some('x') }`) and unmapped `z` stay on the raw input path.
+    let o_qx = typ(&mut e, "qx");
+    assert_eq!(o_qx.preedit, "qx");
+    assert!(o_qx.candidates.is_empty(), "invalid 2-key pair qx must stay raw: {:?}", o_qx.candidates);
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    let o_z = typ(&mut e, "z");
+    assert_eq!(o_z.preedit, "z");
+    assert!(o_z.candidates.is_empty(), "unmapped key z must stay raw: {:?}", o_z.candidates);
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    // Trailing `Raw { first: 'q', second: None }` after decoded prefix enters trailing-key completion.
+    let o_niq = typ(&mut e, "niq");
+    assert_eq!(o_niq.preedit, "你q");
+    assert!(o_niq.candidates.iter().any(|c| c == "你八"), "trailing q after ni must surface 你八: {:?}", o_niq.candidates);
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    // Trailing unmapped `z` and invalid 2-key `qx` after decoded prefix do not enter completion.
+    let o_niz = typ(&mut e, "niz");
+    assert_eq!(o_niz.preedit, "你z");
+    assert!(!o_niz.candidates.iter().any(|c| c == "你八"));
+    let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+
+    let o_niqx = typ(&mut e, "niqx");
+    assert_eq!(o_niqx.preedit, "你qx");
+    assert!(!o_niqx.candidates.iter().any(|c| c == "你八"));
 }

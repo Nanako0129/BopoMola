@@ -877,7 +877,7 @@ impl Layout {
 }
 
 /// The fuzzy flags the decoder, the window and the learning guard read (docs/spec/decoder.md §6.1): the Eten layout has no standard
-/// keyboard rows, so it never reads the adjacent-key bit; Flypy (Xiaohe Shuangpin) only applies the four sound pairs (`FUZZY_SOUND`);
+/// keyboard rows, so it never reads the adjacent-key bit; Double Pinyin (`Layout::Flypy`) only applies the four sound pairs (`FUZZY_SOUND`);
 /// every other bit, and the standard layout, as set.
 pub fn effective_fuzzy_for(layout: Layout, flags: u32) -> u32 {
     match layout {
@@ -1678,6 +1678,11 @@ pub struct Engine {
     late_in: Option<Late>,
     /// The two penalties of the column-order reading (`digits::RHO`, `digits::RHO_SYM`); the tool hook `set_reorder_penalty` changes them.
     reorder: (f64, f64),
+    /// Opt-in B1 toggle (docs/spec/english-mixed.md §1.1, §7.3; default false): whole-run (`d == 0`) column-reordered closing syllables
+    /// score with `penalty = 0.0` (`set_digit_reorder_zhuyin_first`).
+    digit_reorder_zhuyin_first: bool,
+    /// Penalty of A5 compound-word continuation (`digits::RHO_COMP`); the tool hook `set_rho_comp` changes it.
+    rho_comp: f64,
     /// Test and tool hook: the rejoin tests made.
     ltrace: Option<Vec<LateEvent>>,
     /// docs/spec/keys-and-composition.md §5.3 step 3: the syllable ranges ⌘⌫ forgot an entry over in the latest `key()`; the head freeze leaves them alone, so
@@ -1691,15 +1696,19 @@ pub struct Engine {
     free: Vec<(usize, usize)>,
     /// Test hook (`decodes`): how many times `refresh` decoded the composition.
     decodes: u64,
-    /// State of the Xiaohe Shuangpin (`Layout::Flypy`) frontend.
+    /// State of the Double Pinyin (`Layout::Flypy`) frontend.
     flypy: FlypyState,
+    /// Active Double Pinyin scheme (default built-in Microsoft Double Pinyin, `scheme_id = 0`).
+    shuangpin_scheme: Arc<crate::flypy::ShuangpinScheme>,
+    /// Per-engine `FirstKeyBodies` table paired with `shuangpin_scheme.gen()` (built lazily on first lookup / scheme switch).
+    shuangpin_fkb: Option<(u64, Arc<crate::flypy::FirstKeyBodies>)>,
     /// Cached pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity.
     pattern_index: Option<(Arc<Lexicon>, Arc<crate::pattern::PatternIndex>)>,
     /// State of the toneless continuous Hanyu Pinyin (`Layout::Pinyin`) frontend.
     pinyin: pinyin_mode::PinyinState,
     /// Composition-scoped lossless prefix DP caches for Zhuyin free stretches (cleared on `clear_all` / setting changes).
     zhuyin_caches: Vec<ZhuyinDecodeCache>,
-    /// Composition-scoped lossless prefix DP cache for Xiaohe Shuangpin (`Layout::Flypy`).
+    /// Composition-scoped lossless prefix DP cache for Double Pinyin (`Layout::Flypy`).
     flypy_cache: TonelessDecodeCache,
     /// Monotonic counter incremented whenever `self.recur` is rebuilt or cleared.
     recur_gen: u64,
@@ -1759,32 +1768,47 @@ pub const PACK_FILES: [(u32, &str); 7] = [
     (PACK_LEGAL, "legal-add.tsv"),
 ];
 
-/// Why a lexicon load failed, for messages: the file that could not be read and its `ErrorKind`, or the lexicon text
-/// that did not parse (`path` is the data directory the files came from, `detail` the `Lexicon` parse error). The C ABI
-/// and `EngineError` stay as they were; the plain functions map this to `LoadFailed`.
+/// Which input slot a [`LoadError`] came from (pathless, so CLI callers can format the exact path without guessing by basename).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadSource {
+    DataDir,
+    DataDirRoot,
+    PackDir,
+    ExtraFile,
+    LexiconBin,
+}
+
+/// Why a lexicon load failed, for messages: the file name that could not be read and its `ErrorKind`, or the lexicon text
+/// that did not parse (`file` is the file or directory name without parent directories, `detail` the `Lexicon` parse error).
+/// The C ABI and `EngineError` stay as they were; the plain functions map this to `LoadFailed`.
 #[derive(Debug)]
 pub enum LoadError {
-    Read { path: PathBuf, kind: std::io::ErrorKind },
-    Parse { path: PathBuf, detail: String },
+    Read { source: LoadSource, file: String, kind: std::io::ErrorKind },
+    Parse { source: LoadSource, file: String, detail: String },
 }
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoadError::Read { path, kind } => write!(f, "cannot read {} ({kind:?})", path.display()),
-            LoadError::Parse { path, detail } => write!(f, "cannot parse the lexicon in {}: {detail}", path.display()),
+            LoadError::Read { file, kind, .. } => write!(f, "cannot read {file} ({kind:?})"),
+            LoadError::Parse { file, detail, .. } => write!(f, "cannot parse the lexicon in {file}: {detail}"),
         }
     }
 }
 
-fn read_file(p: PathBuf) -> Result<String, LoadError> {
-    std::fs::read_to_string(&p).map_err(|e| LoadError::Read { kind: e.kind(), path: p })
+fn load_file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "<dir>".into())
+}
+
+fn read_file(p: PathBuf, source: LoadSource) -> Result<String, LoadError> {
+    std::fs::read_to_string(&p).map_err(|e| LoadError::Read { source, kind: e.kind(), file: load_file_name(&p) })
 }
 
 /// The lines of a file (line ends `\n` or `\r\n` removed, like `str::lines`), read through a 64 KiB buffer.
-fn stream_lines(path: PathBuf, on_line: impl FnMut(&str)) -> Result<(), LoadError> {
-    let f = std::fs::File::open(&path).map_err(|e| LoadError::Read { kind: e.kind(), path: path.clone() })?;
-    crate::reading::for_each_line(std::io::BufReader::with_capacity(64 * 1024, f), on_line).map_err(|e| LoadError::Read { kind: e.kind(), path })
+fn stream_lines(path: PathBuf, source: LoadSource, on_line: impl FnMut(&str)) -> Result<(), LoadError> {
+    let f = std::fs::File::open(&path).map_err(|e| LoadError::Read { source, kind: e.kind(), file: load_file_name(&path) })?;
+    crate::reading::for_each_line(std::io::BufReader::with_capacity(64 * 1024, f), on_line)
+        .map_err(|e| LoadError::Read { source, kind: e.kind(), file: load_file_name(&path) })
 }
 
 /// The enabled packs' overlay rows in `dir`, concatenated; a pack whose file is missing contributes
@@ -1812,7 +1836,7 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
             if mask & bit == 0 || (bit & PACK_OOV != 0) != oov {
                 continue;
             }
-            match read_file(dir.join(name)) {
+            match read_file(dir.join(name), LoadSource::PackDir) {
                 Ok(t) => files.push((oov, t)),
                 Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => {}
                 Err(e) => return Err(e),
@@ -1927,7 +1951,7 @@ fn read_packs_parts(dir: &Path, mask: u32) -> Result<(String, usize, Vec<usize>)
 
 /// The pack file and the row in it that row `row` (from 1) of the text `read_packs_split` returns is: the files are read in that function's order,
 /// so a row's number over the whole text, counted back over the rows the dedupe dropped, counts the lines of the files before it.
-fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(PathBuf, usize)> {
+fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(&'static str, usize)> {
     let (_, _, dropped) = read_packs_parts(dir, mask).ok()?;
     let mut row = row;
     for d in dropped {
@@ -1943,9 +1967,9 @@ fn pack_row_site(dir: &Path, mask: u32, row: usize) -> Option<(PathBuf, usize)> 
             if mask & bit == 0 || (bit & PACK_OOV != 0) != oov {
                 continue;
             }
-            let n = read_file(dir.join(name)).map_or(0, |t| t.lines().count());
+            let n = read_file(dir.join(name), LoadSource::PackDir).map_or(0, |t| t.lines().count());
             if row <= seen + n {
-                return Some((dir.join(name), row - seen));
+                return Some((name, row - seen));
             }
             seen += n;
         }
@@ -2063,7 +2087,8 @@ fn load_lexicon_core(data_dir: &Path, names: bool) -> Result<Lexicon, LoadError>
     if forced.is_none() && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return load_lexicon_core_text(data_dir, names);
     }
-    let core = crate::lexbin::open(&path, data_dir, names, crate::tone3::neutral_delta(), forced.is_some()).map_err(|e| LoadError::Parse { path, detail: e.to_string() })?;
+    let source = if forced.is_some() { LoadSource::LexiconBin } else { LoadSource::DataDir };
+    let core = crate::lexbin::open(&path, data_dir, names, crate::tone3::neutral_delta(), forced.is_some()).map_err(|e| LoadError::Parse { source, file: load_file_name(&path), detail: e.to_string() })?;
     Ok(Lexicon::over(Arc::new(core)))
 }
 
@@ -2074,15 +2099,15 @@ pub(crate) fn load_lexicon_core_text(data_dir: &Path, names: bool) -> Result<Lex
     // overlay) is ever held. The files are read in the order of the layers (base, overlay, sandhi, names), so a read error names the first
     // unreadable one; a bad base score or overlay row stops the feeding (the builder's own flags) while the reading goes on.
     let mut b = Builder::default();
-    stream_lines(data_dir.join("mcbpmf-data.txt"), |line| b.feed_base_line(line))?;
+    stream_lines(data_dir.join("mcbpmf-data.txt"), LoadSource::DataDir, |line| b.feed_base_line(line))?;
     b.finish_base();
     let layers = [("overlay-add.tsv", OverlayLayer::Overlay), ("sandhi-add.tsv", OverlayLayer::Sandhi), (NAMES_FILE, OverlayLayer::Names)];
     for (file, layer) in layers.into_iter().filter(|&(_, l)| names || l != OverlayLayer::Names) {
-        stream_lines(data_dir.join(file), |line| b.feed_overlay_line(line, layer))?;
+        stream_lines(data_dir.join(file), LoadSource::DataDir, |line| b.feed_overlay_line(line, layer))?;
     }
     // Required like the other data files (docs/spec/decoder.md §2.3): missing, malformed, or naming a spelling the lexicon lacks is a load failure.
-    let variants = VariantOrder::parse(&read_file(data_dir.join(VARIANT_ORDER_FILE))?).map_err(|e| LoadError::Parse { path: data_dir.join(VARIANT_ORDER_FILE), detail: e.to_string() })?;
-    b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { path: data_dir.to_path_buf(), detail: e.to_string() })
+    let variants = VariantOrder::parse(&read_file(data_dir.join(VARIANT_ORDER_FILE), LoadSource::DataDir)?).map_err(|e| LoadError::Parse { source: LoadSource::DataDir, file: VARIANT_ORDER_FILE.into(), detail: e.to_string() })?;
+    b.finish(Some(&variants), crate::apply_variant_order).map_err(|e| LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(data_dir), detail: e.to_string() })
 }
 
 /// `load_lexicon_split` over an always-on lexicon that is already loaded (`core`: a lexicon without a layer; `None` reads it): the packs' rows and the
@@ -2108,24 +2133,24 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
     // `read_packs_split` puts a line break between two files when the first lacks one: if it is the first byte of `rest`, it ends the last `PackOov` line.
     let rest = rest.strip_prefix('\n').filter(|_| !oov.is_empty() && !oov.ends_with('\n')).unwrap_or(rest);
     let extra_rows = match extra_file {
-        Some(f) => read_file(f.to_path_buf())?,
+        Some(f) => read_file(f.to_path_buf(), LoadSource::ExtraFile)?,
         None => String::new(),
     };
     let lex = core.with_layer_parts(&[(oov, OverlayLayer::PackOov), (rest, OverlayLayer::PackOther), (&extra_rows, OverlayLayer::Extra)]).map_err(|e| {
         if let (crate::Error::LayerColloqRow { row }, Some((dir, mask))) = (&e, packs) {
-            if let Some((path, k)) = pack_row_site(dir, mask, *row) {
-                return LoadError::Parse { path, detail: format!("{e} (row {k} of this pack file)") };
+            if let Some((file, k)) = pack_row_site(dir, mask, *row) {
+                return LoadError::Parse { source: LoadSource::PackDir, file: file.into(), detail: format!("{e} (row {k} of this pack file)") };
             }
         }
-        LoadError::Parse { path: data_dir.to_path_buf(), detail: e.to_string() }
+        LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(data_dir), detail: e.to_string() }
     })?;
     crate::lap!("lex_layer");
     if !extra_rows.is_empty() {
         extra = join_overlays(extra, &extra_rows);
     }
     // Required too (docs/spec/lexicon-and-packs.md §2.12): the rerank-protect words join the manual mask; missing or malformed is a load failure.
-    let protect = read_file(data_dir.join(RERANK_PROTECT_FILE))?;
-    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { path: data_dir.join(RERANK_PROTECT_FILE), detail })?;
+    let protect = read_file(data_dir.join(RERANK_PROTECT_FILE), LoadSource::DataDir)?;
+    let mut lex = lex.with_protected(&protect).map_err(|detail| LoadError::Parse { source: LoadSource::DataDir, file: RERANK_PROTECT_FILE.into(), detail })?;
     // Each loaded pack's own protect table (`<pack>-protect.tsv`, docs/spec/lexicon-and-packs.md §2.12), in `PACK_FILES` order: optional like
     // `<pack>-boost.tsv`, read only for a pack whose bit is set and whose `-add.tsv` is there, so with the packs off nothing here runs.
     if let Some((pdir, mask)) = packs {
@@ -2134,14 +2159,14 @@ fn load_lexicon_over(core: Option<&Lexicon>, data_dir: &Path, packs: Option<(&Pa
                 continue;
             }
             let path = pdir.join(add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX));
-            let text = match read_file(path.clone()) {
+            let text = match read_file(path.clone(), LoadSource::PackDir) {
                 Ok(t) => t,
                 Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
                 Err(e) => return Err(e),
             };
             // The file name and the row only (docs/spec/privacy.md §4): the pack folder is the caller's path.
-            let file = PathBuf::from(add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX));
-            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { path: file, detail })?;
+            let file = add_file.replace("-add.tsv", PACK_PROTECT_SUFFIX);
+            lex = lex.with_protected(&text).map_err(|detail| LoadError::Parse { source: LoadSource::PackDir, file, detail })?;
         }
     }
     crate::lap!("lex_protect");
@@ -2164,8 +2189,8 @@ pub fn capping_overlay(data_dir: &Path, layer_rows: &str) -> Result<String, Engi
 }
 
 pub fn capping_overlay_detailed(data_dir: &Path, layer_rows: &str) -> Result<String, LoadError> {
-    let overlay = read_file(data_dir.join("overlay-add.tsv"))?;
-    let overlay = join_overlays(overlay, &read_file(data_dir.join(NAMES_FILE))?);
+    let overlay = read_file(data_dir.join("overlay-add.tsv"), LoadSource::DataDir)?;
+    let overlay = join_overlays(overlay, &read_file(data_dir.join(NAMES_FILE), LoadSource::DataDir)?);
     Ok(if layer_rows.is_empty() { overlay } else { join_overlays(overlay, layer_rows) })
 }
 
@@ -2176,7 +2201,7 @@ pub(crate) fn stream_capping_word_bits(lex: &Lexicon, data_dir: &Path) -> Result
     let colloq: HashSet<&str> = lex.colloq_ranges().flatten().map(|p| lex.word(p)).collect();
     let mut cap = crate::lm::CapMask::new(lex);
     for (file, curated_all) in [("overlay-add.tsv", false), (NAMES_FILE, true)] {
-        stream_lines(data_dir.join(file), |line| cap.feed_line(lex, &colloq, line, curated_all)).map_err(|_| EngineError::LoadFailed)?;
+        stream_lines(data_dir.join(file), LoadSource::DataDir, |line| cap.feed_line(lex, &colloq, line, curated_all)).map_err(|_| EngineError::LoadFailed)?;
     }
     Ok(cap)
 }
@@ -2187,7 +2212,7 @@ fn stream_curated_word_bits(core: &Lexicon, data_dir: &Path, names: bool) -> Res
     let mut colloq: Option<HashSet<String>> = None;
     let files: &[(&str, bool)] = if names { &[("overlay-add.tsv", false), (NAMES_FILE, true)] } else { &[("overlay-add.tsv", false)] };
     for &(file, curated_all) in files {
-        stream_lines(data_dir.join(file), |line| cap.feed_curated_line(core, &mut colloq, line, curated_all))?;
+        stream_lines(data_dir.join(file), LoadSource::DataDir, |line| cap.feed_curated_line(core, &mut colloq, line, curated_all))?;
     }
     Ok(cap)
 }
@@ -2241,11 +2266,11 @@ pub fn load_reading_decode(lex: &Lexicon, data_dir: &Path) -> Result<crate::read
     // `mcbpmf-data.txt` is read twice, line by line (the table, then the mass step), so its 7.5 MB text is never held; a file that is not UTF-8
     // fails the first read whatever the lexicon holds, as the whole-file read did.
     let base = data_dir.join("mcbpmf-data.txt");
-    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { kind: e.kind(), path: base.clone() });
-    let fail = |e: std::io::Error| LoadError::Read { kind: e.kind(), path: base.clone() };
+    let open = || std::fs::File::open(&base).map(std::io::BufReader::new).map_err(|e| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "mcbpmf-data.txt".into() });
+    let fail = |e: std::io::Error| LoadError::Read { source: LoadSource::DataDir, kind: e.kind(), file: "mcbpmf-data.txt".into() };
     let rd = crate::reading::ReadingDecode::new_from_reader(lex, open()?).map_err(fail)?;
-    let exempt = read_file(data_dir.join(READING_EXEMPT_FILE))?;
-    let rd = rd.with_exempt(&exempt).map_err(|detail| LoadError::Parse { path: data_dir.join(READING_EXEMPT_FILE), detail })?;
+    let exempt = read_file(data_dir.join(READING_EXEMPT_FILE), LoadSource::DataDir)?;
+    let rd = rd.with_exempt(&exempt).map_err(|detail| LoadError::Parse { source: LoadSource::DataDir, file: READING_EXEMPT_FILE.into(), detail })?;
     Ok(rd.with_mass_from_reader(lex, open()?).map_err(fail)?.with_syllable_norm(lex))
 }
 
@@ -2267,7 +2292,7 @@ const SCHOOL_LIST_TAG: &str = "school-list";
 /// bytes are the ones it was read from, it is returned and no lexicon file is read.
 pub fn load_word_boost(data_dir: &Path, names: bool, reuse: Option<&Arc<WordBoost>>) -> Result<Option<Arc<WordBoost>>, LoadError> {
     let path = data_dir.join(WORD_BOOST_FILE);
-    let text = match read_file(path.clone()) {
+    let text = match read_file(path.clone(), LoadSource::DataDir) {
         Ok(t) => t,
         Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => return Ok(None),
         Err(e) => return Err(e),
@@ -2275,14 +2300,14 @@ pub fn load_word_boost(data_dir: &Path, names: bool, reuse: Option<&Arc<WordBoos
     if let Some(wb) = reuse.filter(|wb| wb.sha256() == crate::eval::sha256_hex(text.as_bytes())) {
         return Ok(Some(wb.clone()));
     }
-    let bad = |detail: String| LoadError::Parse { path: path.clone(), detail };
+    let bad = |detail: String| LoadError::Parse { source: LoadSource::DataDir, file: WORD_BOOST_FILE.into(), detail };
     let rows: Vec<WordBoostRow> = WordBoost::parse_rows(&text).map_err(bad)?.into_iter().filter(|r| names || !r.school).collect();
-    check_word_boost_rows(data_dir, &path, rows, &text, "wb").map(|wb| Some(Arc::new(wb)))
+    check_word_boost_rows(data_dir, &path, LoadSource::DataDir, rows, &text, "wb").map(|wb| Some(Arc::new(wb)))
 }
 
 /// The rows of a word-boost table checked against the layers of `data_dir` (the rules of `load_word_boost`), as the table whose summary mark is `<label>:<sha8 of text>`.
-fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, text: &str, label: &str) -> Result<WordBoost, LoadError> {
-    let bad = |detail: String| LoadError::Parse { path: path.to_path_buf(), detail };
+fn check_word_boost_rows(data_dir: &Path, path: &Path, source: LoadSource, rows: Vec<WordBoostRow>, text: &str, label: &str) -> Result<WordBoost, LoadError> {
+    let bad = |detail: String| LoadError::Parse { source, file: load_file_name(path), detail };
     // (reading with `-` between the syllables, word) of every row of each layer, and which of them a file of its layer held (a key is in one
     // layer only: `parse_rows` refuses it twice).
     let key = |r: &WordBoostRow| (r.syls.join("-"), r.word.clone());
@@ -2297,13 +2322,13 @@ fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, 
     };
     if !want.is_empty() {
         // As `Builder::feed_base_line` reads the base (three whitespace-separated fields; `#` and `_` lines are no rows).
-        stream_lines(data_dir.join("mcbpmf-data.txt"), |line| {
+        stream_lines(data_dir.join("mcbpmf-data.txt"), LoadSource::DataDir, |line| {
             let mut it = line.split_whitespace();
             if let (Some(r), Some(w), Some(_), None, false) = (it.next(), it.next(), it.next(), it.next(), line.starts_with(['#', '_'])) {
                 hit(&want, r, w);
             }
         })?;
-        stream_lines(data_dir.join("overlay-add.tsv"), |line| {
+        stream_lines(data_dir.join("overlay-add.tsv"), LoadSource::DataDir, |line| {
             let mut it = line.split('\t');
             if let (Some(r), Some(w), Some(_), Some(tag)) = (it.next(), it.next(), it.next(), it.next()) {
                 if tag != crate::tone3::COLLOQ_TAG {
@@ -2313,7 +2338,7 @@ fn check_word_boost_rows(data_dir: &Path, path: &Path, rows: Vec<WordBoostRow>, 
         })?;
     }
     if !want_school.is_empty() {
-        stream_lines(data_dir.join(NAMES_FILE), |line| {
+        stream_lines(data_dir.join(NAMES_FILE), LoadSource::DataDir, |line| {
             let mut it = line.split('\t');
             if let (Some(r), Some(w), Some(_), Some(SCHOOL_LIST_TAG)) = (it.next(), it.next(), it.next(), it.next()) {
                 hit(&want_school, r, w);
@@ -2344,12 +2369,12 @@ pub fn load_word_boosts(data_dir: &Path, packs: Option<(&Path, u32)>, names: boo
         if mask & bit == 0 || !pdir.join(add_file).is_file() {
             continue;
         }
-        let text = match read_file(path.clone()) {
+        let text = match read_file(path.clone(), LoadSource::PackDir) {
             Ok(t) => t,
             Err(LoadError::Read { kind: std::io::ErrorKind::NotFound, .. }) => continue,
             Err(e) => return Err(e),
         };
-        let bad = |detail: String| LoadError::Parse { path: path.clone(), detail };
+        let bad = |detail: String| LoadError::Parse { source: LoadSource::PackDir, file: load_file_name(&path), detail };
         let rows = WordBoost::parse_rows(&text).map_err(bad)?;
         if let Some(r) = rows.iter().find(|r| r.school) {
             return Err(bad(format!("line {}: a pack's table takes layer base only", r.line)));
@@ -2357,7 +2382,7 @@ pub fn load_word_boosts(data_dir: &Path, packs: Option<(&Path, u32)>, names: boo
         if let Some(r) = rows.iter().find(|r| !seen.insert((r.syls.clone(), r.word.clone()))) {
             return Err(bad(format!("line {}: this word under this reading is in word-boost.tsv or an earlier pack table", r.line)));
         }
-        tables.push(check_word_boost_rows(data_dir, &path, rows, &text, &format!("pb:{name}"))?);
+        tables.push(check_word_boost_rows(data_dir, &path, LoadSource::PackDir, rows, &text, &format!("pb:{name}"))?);
     }
     if tables.is_empty() {
         return Ok((file.clone(), file));
@@ -2377,6 +2402,14 @@ fn join_overlays(mut overlay: String, sandhi: &str) -> String {
     }
     overlay.push_str(sandhi);
     overlay
+}
+
+fn trailing_completion_key(seg: &crate::flypy::FlySeg, fkb: &crate::flypy::FirstKeyBodies) -> Option<char> {
+    match *seg {
+        crate::flypy::FlySeg::Initial { key, .. } | crate::flypy::FlySeg::ZeroStart { key } => Some(key),
+        crate::flypy::FlySeg::Raw { first, second: None } if !fkb.get(first).is_empty() => Some(first),
+        _ => None,
+    }
 }
 
 impl Engine {
@@ -2681,12 +2714,16 @@ impl Engine {
             late: None,
             late_in: None,
             reorder: (crate::digits::RHO, crate::digits::RHO_SYM),
+            digit_reorder_zhuyin_first: false,
+            rho_comp: crate::digits::RHO_COMP,
             ltrace: None,
             forgot: Vec::new(),
             cap: None,
             free: Vec::new(),
             decodes: 0,
             flypy: FlypyState::default(),
+            shuangpin_scheme: crate::flypy::ShuangpinScheme::builtin_microsoft(),
+            shuangpin_fkb: None,
             pattern_index: None,
             pinyin: pinyin_mode::PinyinState::default(),
             zhuyin_caches: Vec::new(),
@@ -2966,7 +3003,7 @@ impl Engine {
                 .cands
                 .as_ref()
                 .map_or((self.cand_vertical, self.key_scheme == 1, self.vertical_expand), |c| (c.vertical, c.ms, c.win_expand));
-            let segs = crate::flypy::segment(&self.flypy.raw_buf);
+            let segs = crate::flypy::segment_with(&self.shuangpin_scheme, &self.flypy.raw_buf);
             let total_span: usize = self.flypy.decoded.iter().map(|w| w.span_len).sum();
             let decoded_n = total_span.min(crate::flypy::valid_prefix_len(&segs));
             self.rebuild_flypy_cands(&segs, decoded_n, &decoded_text, vertical, ms, win_expand);
@@ -3503,6 +3540,8 @@ impl Engine {
     /// Failure leaves the previous state. The composition display is not recomputed;
     /// the next change to it decodes with the new model.
     pub fn load_lm(&mut self, path: &Path) -> Result<(), EngineError> {
+        self.predidx_error = None;
+        self.lmidx_error = None;
         self.catch_up_pred(); // docs/spec/prediction.md §12.4: a new model changes what the row queries and keeps the row; an owed row is computed first
         self.invalidate();
         if self.data_dir.is_none() {
@@ -3515,7 +3554,6 @@ impl Engine {
         // there is one (or the `set_lmidx_bin` file), every element checked against the model; the word offsets and the back-off weights
         // are then read in place. A file that fails a check fails the load (`lmidx_error` names it), never the heap tables instead.
         // Only the current profile's trigram table is mapped now; the other one waits for `set_profile` (TRIGRAM-SLIM-2A).
-        self.lmidx_error = None;
         let forced = LMIDX_BIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let idx = forced.as_deref().map_or(crate::lm::LmIdxFrom::Beside, crate::lm::LmIdxFrom::File);
         let lm = Lm::load_indexed_for_profile(path, idx, self.profile).map_err(|e| {
@@ -3568,7 +3606,7 @@ impl Engine {
             // Reusable (docs/spec/decoder.md §5): the table reads only one-syllable readings, which no enabled pack adds to. The exemption list is
             // still read and parsed, so a list gone bad fails the load as it does in `load_reading_decode`.
             Some(rd) => {
-                let exempt = read_file(dir.join(READING_EXEMPT_FILE)).map_err(|_| EngineError::LoadFailed)?;
+                let exempt = read_file(dir.join(READING_EXEMPT_FILE), LoadSource::DataDir).map_err(|_| EngineError::LoadFailed)?;
                 crate::reading::parse_exempt(&exempt).map_err(|_| EngineError::LoadFailed)?;
                 capped.with_reading(rd.clone())
             }
@@ -4107,6 +4145,15 @@ impl Engine {
     /// (Apple Zhuyin), so trigger (b) never fires; (a) overwrite and (c) are untouched. Returns the snapshot.
     pub fn set_english_reversal_guard(&mut self, on: bool) -> Result<Output, EngineError> {
         self.english_reversal_guard = on;
+        self.setting_changed();
+        self.handled()
+    }
+
+    /// docs/spec/english-mixed.md §1.1, §7.3, §12: opt-in toggle (default off) giving whole-run (`d == 0`) column-reordered closing
+    /// digit-row syllables zero reorder penalty (`penalty = 0.0`) when `english_reversal_guard` and `digits_active` are on; `d >= 1`
+    /// and late rejoin stay unchanged. Returns the snapshot.
+    pub fn set_digit_reorder_zhuyin_first(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.digit_reorder_zhuyin_first = on;
         self.setting_changed();
         self.handled()
     }
@@ -6655,6 +6702,50 @@ impl Engine {
         r
     }
 
+    /// Active Double Pinyin scheme (default built-in Microsoft Double Pinyin, `0`).
+    pub fn shuangpin_scheme(&self) -> &Arc<crate::flypy::ShuangpinScheme> {
+        &self.shuangpin_scheme
+    }
+
+    /// Switches to a built-in Double Pinyin scheme (`0` Microsoft Double Pinyin, `1` GB/T 34947-2017).
+    /// On invalid `scheme_id`, preserves the active scheme and composition without modifying state.
+    pub fn set_shuangpin_scheme(&mut self, scheme_id: u32) -> Result<Output, crate::flypy::SchemeError> {
+        let scheme = crate::flypy::ShuangpinScheme::builtin(scheme_id)?;
+        Ok(self.apply_shuangpin_scheme(scheme))
+    }
+
+    /// Validates and switches to a custom Double Pinyin scheme from raw bytes (<= 64 KiB).
+    /// On invalid input, preserves the active scheme and composition without modifying state.
+    pub fn set_shuangpin_custom(&mut self, data: &[u8]) -> Result<Output, crate::flypy::SchemeError> {
+        let scheme = Arc::new(crate::flypy::ShuangpinScheme::from_bytes(data)?);
+        Ok(self.apply_shuangpin_scheme(scheme))
+    }
+
+    fn apply_shuangpin_scheme(&mut self, scheme: Arc<crate::flypy::ShuangpinScheme>) -> Output {
+        self.setting_changed();
+        self.clear_all();
+        let new_fkb = if self.layout == Layout::Flypy || self.shuangpin_fkb.is_some() {
+            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &scheme))))
+        } else {
+            None
+        };
+        self.shuangpin_scheme = scheme;
+        self.shuangpin_fkb = new_fkb;
+        self.view(true, String::new())
+    }
+
+    fn flypy_first_key_bodies(&mut self) -> Arc<crate::flypy::FirstKeyBodies> {
+        let gen = self.shuangpin_scheme.gen();
+        if let Some((cached_gen, ref fkb)) = self.shuangpin_fkb {
+            if cached_gen == gen {
+                return Arc::clone(fkb);
+            }
+        }
+        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &self.shuangpin_scheme));
+        self.shuangpin_fkb = Some((gen, Arc::clone(&fkb)));
+        fkb
+    }
+
     fn reset_flypy(&mut self, mode: ResetMode) -> Output {
         let commit = match mode {
             ResetMode::CommitFinished => {
@@ -6769,7 +6860,7 @@ impl Engine {
         }
 
         // Composing state:
-        // 1. ASCII lowercase letter appends to buffer (capped at MAX_SYLLABLES * 2 keys).
+        // 1. ASCII lowercase letter (or scheme-valid `';'` on odd key position) appends to buffer (capped at MAX_SYLLABLES * 2 keys).
         if is_char && m == 0 && k.ch.is_ascii_lowercase() {
             let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
             if self.flypy.raw_buf.len() < max_keys {
@@ -6777,6 +6868,17 @@ impl Engine {
                 self.refresh_flypy()?;
             }
             return self.handled();
+        }
+        if is_char && m == 0 && k.ch == ';' && self.flypy.raw_buf.len() % 2 == 1 {
+            let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
+            if self.flypy.raw_buf.len() < max_keys {
+                let prev = self.flypy.raw_buf.as_bytes()[self.flypy.raw_buf.len() - 1] as char;
+                if self.shuangpin_scheme.accepts_semicolon_after(prev) {
+                    self.flypy.raw_buf.push(';');
+                    self.refresh_flypy()?;
+                    return self.handled();
+                }
+            }
         }
 
         // 2. Digit 1..=9 picks corresponding item on current candidate page (or eats out-of-range).
@@ -7005,6 +7107,7 @@ impl Engine {
         if decoded_n == 0 {
             return;
         }
+        let fkb = self.flypy_first_key_bodies();
         let fuzzy = self.effective_fuzzy();
         let colloq = self.colloq_on();
         let today = if self.learning_read && !self.learner.is_empty() { self.today() } else { 0 };
@@ -7034,10 +7137,7 @@ impl Engine {
 
         let valid_n = crate::flypy::valid_prefix_len(segs);
         let trailing_key = if decoded_n == valid_n && segs.len() == decoded_n + 1 {
-            match segs[decoded_n] {
-                crate::flypy::FlySeg::Initial { key, .. } | crate::flypy::FlySeg::ZeroStart { key } => Some(key),
-                _ => None,
-            }
+            trailing_completion_key(&segs[decoded_n], &fkb)
         } else {
             None
         };
@@ -7063,6 +7163,7 @@ impl Engine {
             st.capped.toneless_candidates(
                 &segs[..decoded_n],
                 None,
+                &fkb,
                 &st.lm,
                 self.profile,
                 &before_confirmed,
@@ -7074,7 +7175,7 @@ impl Engine {
                 &new_words,
             )
         } else {
-            self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, colloq, fuzzy, &new_words)
+            self.lex.toneless_candidates(&segs[..decoded_n], trailing_key, &fkb, colloq, fuzzy, &new_words)
         };
 
         if let Some(tail_key) = trailing_key {
@@ -7082,6 +7183,7 @@ impl Engine {
                 st.capped.flypy_completions(
                     &segs[..decoded_n],
                     Some(tail_key),
+                    &fkb,
                     &decoded_info,
                     &st.lm,
                     self.profile,
@@ -7094,7 +7196,7 @@ impl Engine {
                 )
             } else {
                 self.lex
-                    .flypy_trailing_completions(&segs[..decoded_n], tail_key, &decoded_info, &exact_cands, colloq, &active_new_words)
+                    .flypy_trailing_completions(&segs[..decoded_n], tail_key, &fkb, &decoded_info, &exact_cands, colloq, &active_new_words)
             };
 
             let has_lex_exact = completions.iter().any(|c| c.exact_trailing && c.is_lexicon_word);
@@ -7172,6 +7274,7 @@ impl Engine {
                 let mut completions = st.capped.flypy_completions(
                     &segs[..decoded_n],
                     None,
+                    &fkb,
                     &decoded_info,
                     &st.lm,
                     self.profile,
@@ -7347,14 +7450,12 @@ impl Engine {
             return Ok(());
         }
 
-        let segs = crate::flypy::segment(&self.flypy.raw_buf);
+        let segs = crate::flypy::segment_with(&self.shuangpin_scheme, &self.flypy.raw_buf);
         let n = crate::flypy::valid_prefix_len(&segs);
 
         let incomplete_key = if n == 0 && segs.len() == 1 {
-            match segs[0] {
-                crate::flypy::FlySeg::Initial { key, .. } | crate::flypy::FlySeg::ZeroStart { key } => Some(key),
-                _ => None,
-            }
+            let fkb = self.flypy_first_key_bodies();
+            trailing_completion_key(&segs[0], &fkb)
         } else {
             None
         };
@@ -7400,6 +7501,7 @@ impl Engine {
                         crate::fuzzy::DELTA_SOUND,
                         self.recur_on.then_some(&self.recur),
                         self.recur_gen,
+                        self.shuangpin_scheme.gen(),
                         colloq,
                         &mut self.flypy_cache,
                     ) {
@@ -7589,10 +7691,12 @@ impl Engine {
         } else if let Some(key) = incomplete_key {
             let mut list: Vec<(String, usize)> = Vec::new();
             let mut meta: Vec<FlypyCandMeta> = Vec::new();
+            let fkb = self.flypy_first_key_bodies();
             let cands = if let Some(st) = self.lm.clone() {
                 st.capped.toneless_candidates(
                     &[],
                     Some(key),
+                    &fkb,
                     &st.lm,
                     self.profile,
                     &before_confirmed,
@@ -7604,7 +7708,7 @@ impl Engine {
                     &[],
                 )
             } else {
-                self.lex.toneless_candidates(&[], Some(key), colloq, 0, &[])
+                self.lex.toneless_candidates(&[], Some(key), &fkb, colloq, 0, &[])
             };
             for c in cands {
                 list.push((c.word, c.span_len));
@@ -10789,7 +10893,7 @@ mod core_size {
         e.set_lm(lm, capped);
         e.set_demote(false).unwrap();
 
-        for ch in ['n', 'i', 'h', 'c'] {
+        for ch in ['n', 'i', 'h', 'k'] {
             e.key(Key::ch(ch, 0)).unwrap();
         }
         assert_eq!(e.shown().0, "你好");
@@ -10871,7 +10975,7 @@ mod core_size {
         e.set_rerank(true).unwrap();
 
         e.set_demote(false).unwrap();
-        for ch in ['n', 'i', 'h', 'c'] {
+        for ch in ['n', 'i', 'h', 'k'] {
             e.key(Key::ch(ch, 0)).unwrap();
         }
         assert!(e.take_rerank_job().is_none(), "demotion off must suppress Flypy rerank job");
@@ -10950,7 +11054,7 @@ mod core_size {
         let fine = crate::learn::fine_key(Some("ㄏㄠˇ"), Some("ㄇㄚ"), None).unwrap();
         assert_eq!(e.learner.teach(&fine, &["ㄋㄧˊ".into()], "霓", "你", 100).len(), 1);
 
-        for ch in ['n', 'i', 'h', 'c', 'm', 'a'] {
+        for ch in ['n', 'i', 'h', 'k', 'm', 'a'] {
             e.key(Key::ch(ch, 0)).unwrap();
         }
         let stats = e.sinit_stats();
@@ -11158,5 +11262,119 @@ mod chewing_rows_tests {
         assert_eq!(full_ascii('a'), 'ａ');
         assert_eq!(full_ascii(' '), '\u{3000}');
         assert_eq!(full_ascii('~'), '～');
+    }
+}
+
+#[cfg(test)]
+mod map_reads_tests {
+    use super::*;
+
+    #[test]
+    fn load_lm_clears_predidx_and_lmidx_errors_before_early_return() {
+        let dir = std::env::temp_dir().join(format!("shanjie-load-lm-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lex_dir = dir.join("lex");
+        let lm_dir = dir.join("lm");
+        std::fs::create_dir_all(&lex_dir).unwrap();
+        std::fs::create_dir_all(&lm_dir).unwrap();
+        for (f, t) in [
+            ("mcbpmf-data.txt", "ㄅㄚ 八 -2.0\n"),
+            ("overlay-add.tsv", ""),
+            ("sandhi-add.tsv", ""),
+            ("names-add.tsv", ""),
+            ("variant-order.tsv", ""),
+            ("rerank-protect.tsv", ""),
+            ("demote.tsv", ""),
+        ] {
+            std::fs::write(lex_dir.join(f), t).unwrap();
+        }
+        let sjlx = crate::lexbin::build_image(&lex_dir).unwrap();
+        crate::lexbin::write_atomic(&lex_dir.join(LEXICON_BIN_FILE), &sjlx).unwrap();
+        // Minimal valid bigram.sjlm (V = 3: "<s>", "</s>", "八") and matching classes.sjc.
+        let mut lm_bytes = Vec::new();
+        lm_bytes.extend_from_slice(b"SJLM0001");
+        lm_bytes.extend_from_slice(&3u32.to_le_bytes());
+        lm_bytes.extend_from_slice(&10u64.to_le_bytes());
+        lm_bytes.extend_from_slice(&1u64.to_le_bytes());
+        lm_bytes.extend_from_slice(&0.75f64.to_le_bytes());
+        for s in ["<s>", "</s>", "八"] {
+            lm_bytes.extend_from_slice(&(s.len() as u16).to_le_bytes());
+            lm_bytes.extend_from_slice(s.as_bytes());
+        }
+        for c in [0u64, 0, 10] {
+            lm_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+        lm_bytes.extend_from_slice(&0u32.to_le_bytes()); // C = 0
+        lm_bytes.extend_from_slice(&0u32.to_le_bytes()); // off[0] = 0
+        lm_bytes.extend_from_slice(&0u32.to_le_bytes()); // E = 0
+        let lm_path = lm_dir.join("bigram.sjlm");
+        std::fs::write(&lm_path, &lm_bytes).unwrap();
+        let mut cls = Vec::new();
+        cls.extend_from_slice(b"SJCL0001");
+        cls.extend_from_slice(&crate::eval::sha256(&lm_bytes));
+        cls.extend_from_slice(&1u32.to_le_bytes()); // K = 1
+        cls.extend_from_slice(&0.5f64.to_le_bytes()); // mu
+        cls.extend_from_slice(&3u32.to_le_bytes()); // V = 3
+        for cid in [u16::MAX, u16::MAX, 0] {
+            cls.extend_from_slice(&cid.to_le_bytes());
+        }
+        for emit in [1.0f64, 1.0, 1.0] {
+            cls.extend_from_slice(&emit.to_le_bytes());
+        }
+        for _ in 0..4 * 4 {
+            cls.extend_from_slice(&0.25f64.to_le_bytes());
+        }
+        std::fs::write(lm_dir.join("classes.sjc"), &cls).unwrap();
+
+        let mut e = Engine::new(&lex_dir, Layout::Standard).unwrap();
+        // 1) Set predidx_error via a corrupt predidx-core.sjpi, then fail early in Lm::load_indexed_for_profile via bad .sjli.
+        std::fs::write(lex_dir.join(PREDIDX_BIN_FILE), b"bad").unwrap();
+        assert!(e.load_lm(&lm_path).is_err());
+        assert_eq!(e.predidx_error(), Some(crate::predidx::PredidxError::Size));
+        assert_eq!(e.lmidx_error(), None);
+
+        std::fs::write(lm_dir.join("bigram.sjli"), b"bad").unwrap();
+        assert!(e.load_lm(&lm_path).is_err());
+        assert_eq!(e.predidx_error(), None, "predidx_error must be cleared before early return in Lm::load_indexed_for_profile");
+        assert_eq!(e.lmidx_error(), Some(crate::lmidx::LmIdxError::Size));
+
+        // 2) Fail early on missing model file (LmError::Io, not Index): lmidx_error must be cleared.
+        assert!(e.load_lm(&lm_dir.join("missing.sjlm")).is_err());
+        assert_eq!(e.predidx_error(), None);
+        assert_eq!(e.lmidx_error(), None, "lmidx_error must be cleared before early return on missing model");
+
+        // 3) Re-set predidx_error, then call load_lm on an engine with data_dir == None (early return at top of load_lm).
+        let mut e_nodir = Engine::with_lexicon(e.lex.clone(), Layout::Standard);
+        e_nodir.predidx_error = Some(crate::predidx::PredidxError::Hash);
+        e_nodir.lmidx_error = Some(crate::lmidx::LmIdxError::Magic);
+        assert!(e_nodir.load_lm(&lm_path).is_err());
+        assert_eq!(e_nodir.predidx_error(), None);
+        assert_eq!(e_nodir.lmidx_error(), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_error_display_omits_parent_directories() {
+        let dir = std::env::temp_dir().join(format!("shanjie-loaderr-{}", std::process::id()));
+        let parent_marker = "shanjie-secret-parent";
+        let nested = dir.join(parent_marker).join("lexicon");
+        std::fs::create_dir_all(&nested).unwrap();
+        let Err(err_read) = load_lexicon_packs_detailed(&nested, None) else {
+            panic!("expected LoadError");
+        };
+        let s_read = err_read.to_string();
+        assert!(s_read.contains("mcbpmf-data.txt") && !s_read.contains(parent_marker) && !s_read.contains(std::path::MAIN_SEPARATOR), "{s_read}");
+
+        let err_parse = LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(&nested), detail: "bad".into() };
+        let s_parse = err_parse.to_string();
+        assert!(s_parse.contains("lexicon") && !s_parse.contains(parent_marker) && !s_parse.contains(std::path::MAIN_SEPARATOR), "{s_parse}");
+
+        // A `..`-terminated path has `Path::file_name() == None`; fallback must stay pathless.
+        let dotdot = nested.join("..");
+        let err_dotdot = LoadError::Parse { source: LoadSource::DataDirRoot, file: load_file_name(&dotdot), detail: "bad".into() };
+        let s_dotdot = err_dotdot.to_string();
+        assert!(s_dotdot.contains("<dir>") && !s_dotdot.contains(parent_marker) && !s_dotdot.contains(std::path::MAIN_SEPARATOR), "{s_dotdot}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

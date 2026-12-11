@@ -48,7 +48,7 @@ fn shared() -> &'static Shared {
     static S: OnceLock<Shared> = OnceLock::new();
     S.get_or_init(|| {
         // As `Engine::load_lm` loads it: with `bigram.sjli` beside the model (the mapped run) the word offsets and back-off weights are read from it.
-        let lm = Lm::load_indexed(&lm_path(), core::lm::LmIdxFrom::Beside).unwrap();
+        let lm = Lm::load_indexed_for_profile(&lm_path(), core::lm::LmIdxFrom::Beside, Profile::Chat).unwrap();
         let dir = root().join("data/lexicon");
         // `ACG_PACK` (only for `measure_start_range_acg`) is the word pack's acg-add.tsv; its directory is the packs dir.
         let pack = std::env::var("ACG_PACK").ok().map(PathBuf::from);

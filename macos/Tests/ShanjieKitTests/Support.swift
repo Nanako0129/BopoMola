@@ -80,7 +80,6 @@ enum TestData {
         let model = repo.appendingPathComponent("data/lm/bigram.sjlm").path
         // `swift test --parallel` starts one process per test, so a file is rebuilt only when it is older than the CLI or one of its inputs
         // (make's rule); rebuilding all three in every process made the suite about 30% slower on CI.
-        func mtime(_ p: String) -> Date? { (try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date }
         func fresh(_ out: URL, _ inputs: [String]) -> Bool {
             guard let t = mtime(out.path) else { return false }
             return ([cli.path] + inputs).allSatisfy { mtime($0).map { $0 <= t } ?? false }
@@ -92,6 +91,10 @@ enum TestData {
         else { return nil }
         return (lex, pred, idx)
     }()
+    static func mtime(_ p: String) -> Date? {
+        let resolved = URL(fileURLWithPath: p).resolvingSymlinksInPath().path
+        return (try? FileManager.default.attributesOfItem(atPath: resolved))?[.modificationDate] as? Date
+    }
     static var lexiconBin: URL? { built?.lexicon }
     static var predidxBin: URL? { built?.predidx }
     static var lmidxBin: URL? { built?.lmidx }
@@ -682,4 +685,29 @@ func spin(timeout: TimeInterval = 30, until condition: () -> Bool = { false }) -
     let end = Date(timeIntervalSinceNow: timeout)
     while !condition() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005)) }
     return condition()
+}
+
+final class TestDataMtimeTests: XCTestCase {
+    func testMtimeFollowsSymlinkToUpdatedTarget() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("shanjie-mtime-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let target = dir.appendingPathComponent("target.txt")
+        let link = dir.appendingPathComponent("link.txt")
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = Date(timeIntervalSince1970: 1_700_001_000)
+
+        try Data("v1".utf8).write(to: target)
+        try fm.setAttributes([.modificationDate: t0], ofItemAtPath: target.path)
+        try fm.createSymbolicLink(at: link, withDestinationURL: target)
+
+        XCTAssertEqual(TestData.mtime(link.path), t0)
+
+        try fm.setAttributes([.modificationDate: t1], ofItemAtPath: target.path)
+        let linkLstatMtime = (try fm.attributesOfItem(atPath: link.path))[.modificationDate] as? Date
+        XCTAssertNotEqual(linkLstatMtime, t1)
+        XCTAssertEqual(TestData.mtime(link.path), t1)
+    }
 }

@@ -96,9 +96,23 @@ fn a_damaged_file_names_its_reason_in_the_eval_and_the_replay() {
     std::fs::write(&a, &b).unwrap();
     let lm = root().join("data/lm/bigram.sjlm");
     let o = eval(&["--lm", lm.to_str().unwrap(), "--profile", "formal", "--dev", "302", "--limit", "1", "--lexicon-bin", a.to_str().unwrap()]);
-    assert!(!o.status.success() && text(&o.stderr).contains("bad lexicon-core.sjlx (Hash)"), "eval: {}", text(&o.stderr));
+    let eval_err = text(&o.stderr);
+    assert!(
+        !o.status.success()
+            && eval_err.contains("bad lexicon-core.sjlx (Hash)")
+            && eval_err.contains(a.to_str().unwrap())
+            && !eval_err.contains("data/lexicon/a.sjlx"),
+        "eval: {eval_err}"
+    );
     let o = Command::new(env!("CARGO_BIN_EXE_shanjie-replay")).args(["--dev", "302", "--no-tinylm", "--lexicon-bin", a.to_str().unwrap()]).output().unwrap();
-    assert!(!o.status.success() && text(&o.stderr).contains("bad lexicon-core.sjlx (Hash)"), "replay: {}", text(&o.stderr));
+    let replay_err = text(&o.stderr);
+    assert!(
+        !o.status.success()
+            && replay_err.contains("bad lexicon-core.sjlx (Hash)")
+            && replay_err.contains(a.to_str().unwrap())
+            && !replay_err.contains("data/lexicon/a.sjlx"),
+        "replay: {replay_err}"
+    );
     std::fs::remove_dir_all(&d).unwrap();
 }
 

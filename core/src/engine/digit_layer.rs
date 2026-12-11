@@ -8,7 +8,7 @@
 //! `DRun::buf` and in the preedit until they are flushed to tokens.
 
 use super::*;
-use crate::digits::{is_alphabet, Decision, DigitSums, Legal, PlainReuse, Scorer, MAX_BUF};
+use crate::digits::{is_alphabet, CompCtx, Decision, DigitSums, Legal, PlainReuse, Scorer, MAX_BUF, MAX_COMP_PREFIX_CHARS};
 use crate::predict::DigitWords;
 
 /// A run of digit-alphabet keys (docs/spec/english-mixed.md §7.1 "串").
@@ -224,6 +224,33 @@ impl Engine {
         self.reorder = (rho, rho_sym);
     }
 
+    /// Tool hook (`--rho-comp`): overrides `digits::RHO_COMP` for A5 compound-word continuation on this engine.
+    #[doc(hidden)]
+    pub fn set_rho_comp(&mut self, rho_comp: f64) {
+        self.rho_comp = rho_comp;
+    }
+
+    /// Preceding Han prefix extraction for A5 compound continuation (`CompCtx`; only built when B1 `digit_reorder_zhuyin_first` is on): returns `(trailing_han, han_units_match)` when `text_before(cursor)`
+    /// ends with `1..=MAX_COMP_PREFIX_CHARS` Han characters, or `None` when no Han character precedes the cursor.
+    fn comp_prefix_match(&self) -> Option<(Vec<char>, [bool; MAX_COMP_PREFIX_CHARS])> {
+        let chars: Vec<char> = self.display.chars().collect();
+        let at = (0..self.cursor).map(|i| self.token_width(i)).sum::<usize>().min(chars.len());
+        let prefix_text = self.text_before(self.cursor);
+        let mut trailing_han: Vec<char> = prefix_text.chars().rev().take_while(|&c| is_han(c)).take(MAX_COMP_PREFIX_CHARS).collect();
+        if trailing_han.is_empty() {
+            return None;
+        }
+        trailing_han.reverse();
+        let mut han_units_match = [false; MAX_COMP_PREFIX_CHARS];
+        let len = trailing_han.len();
+        for k in 1..=len {
+            if self.cursor >= k && at >= k && (self.cursor - k..self.cursor).all(|i| !self.is_punct(i)) && chars[at - k..at] == trailing_han[len - k..] {
+                han_units_match[k - 1] = true;
+            }
+        }
+        Some((trailing_han, han_units_match))
+    }
+
     /// The table, the model and what is built from them (once per lexicon and model); `None` when the feature has no data.
     pub(super) fn digit_env(&mut self) -> Option<DigitEnv> {
         let (st, table) = (self.lm.clone()?, self.digit_table.clone()?);
@@ -392,7 +419,7 @@ impl Engine {
         }
         self.d_reuse.new_run();
         let mut run = DRun { ctx, emitted: Vec::new(), buf: vec![c], m: 0 };
-        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, true, env.reorder, env.reuse(&mut self.d_reuse));
+        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, true, env.reorder, None, false, env.reuse(&mut self.d_reuse));
         self.trace(&run, 0, &dec);
         run.m = Self::picked(&dec, 1).0;
         self.set_pend_from(&run.buf[run.m..]);
@@ -452,7 +479,16 @@ impl Engine {
         run.emitted.extend(&flushed);
         let commit = self.emit_tokens(&flushed)?;
         let tone = Layout::Standard.key_tone_mark(c).is_some();
-        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, Some(prev_d), tone, true, env.reorder, env.reuse(&mut self.d_reuse));
+        let zhuyin_first_d0 = self.digit_reorder_zhuyin_first && self.english_reversal_guard;
+        let comp_match = (zhuyin_first_d0 && run.emitted.is_empty() && tone).then(|| self.comp_prefix_match()).flatten();
+        let comp = comp_match.map(|(trailing_han, han_units_match)| CompCtx {
+            capped: &env.st.capped,
+            trailing_han,
+            cursor_syls: &self.syls[..self.cursor],
+            han_units_match,
+            rho_comp: self.rho_comp,
+        });
+        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, Some(prev_d), tone, true, env.reorder, comp.as_ref(), zhuyin_first_d0, env.reuse(&mut self.d_reuse));
         self.trace(&run, flushed.len(), &dec);
         let (m, t) = Self::picked(&dec, run.buf.len());
         if tone && t > 0 {
@@ -487,7 +523,16 @@ impl Engine {
     fn drun_space(&mut self, k: Key) -> Result<Output, EngineError> {
         let (Some(env), Some(run)) = (self.digit_env(), self.drun.take()) else { return self.handled() };
         let prev_d = run.emitted.len() + run.m;
-        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(' '), Some(prev_d), true, true, env.reorder, env.reuse(&mut self.d_reuse));
+        let zhuyin_first_d0 = self.digit_reorder_zhuyin_first && self.english_reversal_guard;
+        let comp_match = (zhuyin_first_d0 && run.emitted.is_empty()).then(|| self.comp_prefix_match()).flatten();
+        let comp = comp_match.map(|(trailing_han, han_units_match)| CompCtx {
+            capped: &env.st.capped,
+            trailing_han,
+            cursor_syls: &self.syls[..self.cursor],
+            han_units_match,
+            rho_comp: self.rho_comp,
+        });
+        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(' '), Some(prev_d), true, true, env.reorder, comp.as_ref(), zhuyin_first_d0, env.reuse(&mut self.d_reuse));
         self.trace(&run, 0, &dec);
         let (m, t) = Self::picked(&dec, run.buf.len());
         if t > 0 {
@@ -508,7 +553,7 @@ impl Engine {
     fn drun_tail_key(&mut self, c: char) -> Result<Output, EngineError> {
         let (Some(env), Some(run)) = (self.digit_env(), self.drun.take()) else { return self.handled() };
         let prev_d = run.emitted.len() + run.m;
-        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(c), Some(prev_d), false, true, env.reorder, env.reuse(&mut self.d_reuse));
+        let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, Some(c), Some(prev_d), false, true, env.reorder, None, false, env.reuse(&mut self.d_reuse));
         self.trace(&run, 0, &dec);
         self.pred_dirty = true;
         let Some(pick) = dec.pick else {
@@ -617,7 +662,7 @@ impl Engine {
             self.clear_pend();
         } else {
             // Only the display is scored again: no tail may close a syllable (that is a key's job).
-            let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, false, None, env.reuse(&mut self.d_reuse));
+            let dec = env.scorer().decide(&run.ctx, &run.emitted, &run.buf, None, None, false, false, None, None, false, env.reuse(&mut self.d_reuse));
             self.trace(&run, 0, &dec);
             run.m = Self::picked(&dec, run.buf.len()).0;
             self.set_pend_from(&run.buf[run.m..]);
@@ -681,10 +726,43 @@ impl Engine {
             let tail = &keys[keys.len() - n..];
             let (body, last) = (&tail[..n - 1], tail[n - 1]);
             let Some(mark) = Layout::Standard.key_tone_mark(last) else { continue };
-            let Some(mut syl) = body.iter().map(|&k| Layout::Standard.symbol_of(k).map(|x| x.1)).collect::<Option<String>>() else { continue };
-            syl.push(mark);
-            if env.cache.legal.has_han_syllable(&syl) {
-                let word = self.lex.entries(std::slice::from_ref(&syl)).first().map(|(w, _)| w.to_string())?;
+            let typed_syl = body
+                .iter()
+                .map(|&k| Layout::Standard.symbol_of(k).map(|x| x.1))
+                .collect::<Option<String>>()
+                .map(|mut s| {
+                    s.push(mark);
+                    s
+                })
+                .filter(|s| env.cache.legal.has_han_syllable(s));
+            let syl = typed_syl.or_else(|| {
+                self.english_reversal_guard
+                    .then(|| env.cache.legal.tail_units_in_columns(tail))
+                    .flatten()
+                    .filter(|u| u.len() == 1)
+                    .map(|u| u[0].chars.iter().chain(u[0].tone.iter()).collect::<String>())
+                    .filter(|s| env.cache.legal.has_han_syllable(s))
+            });
+            if let Some(syl) = syl {
+                // docs/spec/english-mixed.md §7.7: the entry that continues the text before the tokens. A word of the lexicon that the
+                // last one or two Han characters and the entry make (its last syllable `syl`) wins, by the entry's in-word score
+                // (`12點` then `0 1 4` gives 半 of 點半, not ㄅㄢˋ's first entry 辦); otherwise the bigram with the history word.
+                let before = self.text_before(end - n);
+                let han: Vec<char> = before.chars().rev().take_while(|&c| is_han(c)).take(MAX_COMP_PREFIX_CHARS).collect::<Vec<_>>().into_iter().rev().collect();
+                let in_word = |w: &str| {
+                    (1..=han.len()).rev().find_map(|k| {
+                        let prefix: String = han[han.len() - k..].iter().collect();
+                        let (syls, comp_lp) = self.lex.word_info(&format!("{prefix}{w}"))?;
+                        (syls.last() == Some(&syl)).then_some(comp_lp - self.lex.best_word_score(&prefix)?)
+                    })
+                };
+                let v = self.history_of(&env.st, &before);
+                let lam = env.st.lm.scoring(self.profile).lam;
+                let entries = self.lex.entries(std::slice::from_ref(&syl));
+                let best = |score: &dyn Fn(&str, f64) -> Option<f64>| {
+                    entries.iter().filter_map(|&(w, lp)| Some((score(w, lp)?, w))).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, w)| w.to_string())
+                };
+                let word = best(&|w, _| in_word(w)).or_else(|| best(&|w, lp| Some(env.st.lm.word(lam, &v, w, lp))))?;
                 return Some((n, syl, word));
             }
         }
