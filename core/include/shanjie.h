@@ -472,11 +472,12 @@ int32_t shanjie_engine_set_english_key_order(ShanjieEngine *engine, uint32_t ena
 //   in a column before one that is filled goes into its column (Apple Zhuyin), so trigger (b) of set_english never fires, whatever
 //   set_english_key_order says: `l s` Space is the Chinese ㄋㄠ, and a two-letter word only a reversal can type (`ls`, `mv`) needs 0
 //   (or Shift). It does not touch trigger (a) (set_english_overwrite) or trigger (c) (Space; a tone key under set_english_key_order).
-//   It also governs two rules that read a hurried syllable as typed in order (docs/spec/english-mixed.md §7.3, §7.4, §4.2): the digit
+//   It also governs three rules that read a hurried syllable as typed in order (docs/spec/english-mixed.md §7.3, §7.4, §7.7, §4.2): the digit
 //   layer reads digit-alphabet keys of a syllable typed out of order as that syllable (`. u 3` is 有, not `.以`; needs set_english(1) and
 //   the digit table; not set_english_key_order), and a tone key pressed one place early that opened an English run by trigger (c)
 //   (`q 6` is `q6`) turns back into Zhuyin at the next Zhuyin key when that makes a lexicon syllable (`q 6 8` is 爬; needs
-//   set_english_key_order 1 too, which opens the run). Call it after every engine creation, like set_english_key_order.
+//   set_english_key_order 1 too, which opens the run), and the Down list after digit tokens also offers the syllable of the last keys
+//   put in column order (`0 1 4` at a sentence start: 辦). Call it after every engine creation, like set_english_key_order.
 int32_t shanjie_engine_set_english_reversal_guard(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // set_digit_reorder_zhuyin_first 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, like set_english_reversal_guard
 //   in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §1.1, §7.3, §12).
@@ -484,7 +485,8 @@ int32_t shanjie_engine_set_english_reversal_guard(ShanjieEngine *engine, uint32_
 //   closing digit-row syllables score with zero reorder penalty instead of RHO (a run that starts with `.` `/` `-` has RHO_SYM, which
 //   goes to zero too); numbers with leading digits (d >= 1) and late rejoin keep RHO. The compound-word continuation (A5: a Han
 //   prefix that forms a lexicon compound with the reversed syllable raises its model score) takes effect only with this switch on, so
-//   with 0 (the default) the digit layer does not look at the Han text before the run at all. Call it after every engine creation when enabled.
+//   with 0 (the default) A5 changes no digit decision (the Down-list item after digit tokens reads the last Han characters
+//   before them either way, docs/spec/english-mixed.md §7.7). Call it after every engine creation when enabled.
 int32_t shanjie_engine_set_digit_reorder_zhuyin_first(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // set_english_auto 0 or 1 (2 otherwise, state unchanged), default 1 at engine creation, like set_english_reversal_guard in its codes
 //   and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §16). With 1, set_english(1), a

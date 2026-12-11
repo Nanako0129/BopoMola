@@ -526,7 +526,7 @@ fn row39_down_after_digits() {
     assert_eq!(syls(&e), toks(&["_punct_1", "_punct_0"]), "the reading stays");
 }
 
-/// docs/spec/english-mixed.md §7.7: after digits whose last keys could be a syllable, Down ends with that syllable's first word; choosing it replaces the tokens.
+/// docs/spec/english-mixed.md §7.7: after digits whose last keys could be a syllable, Down ends with that syllable's word that continues the text before; choosing it replaces the tokens.
 #[test]
 fn a36_the_syllable_of_the_last_digits() {
     let mut e = eng();
@@ -1730,7 +1730,7 @@ fn a5_alt_down_round_trips() {
     let list = items(&mut e, &down_out);
     let ban4_words: Vec<String> = shared().lex.entries(&["ㄅㄢˋ".to_string()]).into_iter().map(|(w, _)| w.to_string()).collect();
     let alt = list.last().cloned().unwrap_or_default();
-    assert!(ban4_words.contains(&alt), "A5-alt offers a ㄅㄢˋ word: {list:?}");
+    assert_eq!(alt, "辦", "sentence start, no text before: {list:?}");
     let picked = pick_item(&mut e, list.len() - 1);
     assert_eq!(picked.preedit, alt);
     assert_eq!(e.syllables(), ["ㄅㄢˋ"]);
@@ -1744,6 +1744,13 @@ fn a5_alt_down_round_trips() {
     assert_eq!(list_ctx.last().map(String::as_str), Some("半"), "after 12點: {list_ctx:?}");
     assert_eq!(pick_item(&mut e, list_ctx.len() - 1).preedit, "半");
     assert_eq!(e.syllables(), ["ㄅㄢˋ"]);
+    let (pre, _) = screens(&mut e, "老", "0 1 3");
+    assert_eq!(pre.last().unwrap(), "013", "default keeps digits after 老");
+    let down_lao = send(&mut e, "Down");
+    let list_lao = items(&mut e, &down_lao);
+    assert_eq!(list_lao.last().map(String::as_str), Some("闆"), "after 老: {list_lao:?}");
+    assert_eq!(pick_item(&mut e, list_lao.len() - 1).preedit, "闆");
+    assert_eq!(e.syllables(), ["ㄅㄢˇ"]);
 
     // With reversal guard OFF, `0 1 4 Down` must NOT offer `ㄅㄢˋ`.
     e.set_english_reversal_guard(false).unwrap();
@@ -1753,7 +1760,7 @@ fn a5_alt_down_round_trips() {
         down_off = Some(send(&mut e, t));
     }
     let list_off = items(&mut e, &down_off.unwrap());
-    assert_ne!(list_off.last().map(String::as_str), Some(first_ban4.as_str()));
+    assert!(!list_off.last().is_some_and(|w| ban4_words.contains(w)), "guard off offers no ㄅㄢˋ word: {list_off:?}");
 
     // (b) B1 ON: `0 1 4` outputs `ㄅㄢˋ`, `Down` ends with `"014"`, picking it restores `_punct_0 _punct_1 _punct_4`.
     let mut e = app();

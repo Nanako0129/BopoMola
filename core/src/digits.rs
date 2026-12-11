@@ -29,7 +29,7 @@ pub const RHO: f64 = 7.0;
 /// `RHO` for a run that starts with `.` `/` `-` (a decimal point, a slash or a hyphen is a weaker start of a number: with `RHO` alone the hurried `. u 3` at a sentence start stayed `.以`).
 pub const RHO_SYM: f64 = 4.0;
 /// Penalty (log10) for A5 compound-word continuation at `d == 0` on a closing column-reordered syllable (docs/spec/english-mixed.md §7.3).
-/// Calibrated in `[4.0, 4.5]` against ten public reversed-digit sets (passes `n_num <= 0.20%` and `real <= 0.10%` while recovering `#349` `12點半`). The engine builds `CompCtx` only when B1 (`digit_reorder_zhuyin_first`) is on, where this penalty is zeroed, so it only matters to direct `Scorer::decide` callers.
+/// ponytail: unreachable today. The engine builds `CompCtx` only when B1 (`digit_reorder_zhuyin_first`) is on, where the penalty is zero, and no other caller passes one; kept for the A5 redesign (GitHub issue #387). The value came from a calibration when A5 was on by default.
 pub const RHO_COMP: f64 = 4.5;
 /// Maximum `P(D | C)` for A5 compound-word continuation: excludes high-digit-frequency prefixes (e.g. `"第"` 0.887, `"約"` 0.631) so `第+81` and `約+024` stay numbers.
 pub const COMP_MAX_PD: f64 = 0.5;
