@@ -70,6 +70,14 @@ final class DefaultsPredictionStore: PredictionStore {
     }
 }
 
+@MainActor
+final class DefaultsSimplifiedOutputStore: SimplifiedOutputStore {
+    var simplifiedOutput: Bool? {
+        get { UserDefaults.standard.object(forKey: "simplifiedOutput") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "simplifiedOutput") }
+    }
+}
+
 /// The diagnostic preferences of the prediction row's background mode (docs/spec/macos-shell.md §14.1, §14.4), not in the settings window; `defaults write` only.
 /// `predictionAsync`: absent means on, read when an engine is built. `predictionTimingLog`: absent means off. `predictionTimingLogFile`: where the log is appended.
 @MainActor
@@ -412,7 +420,8 @@ func runServer() -> Never {
         // docs/spec/macos-shell.md §13.1: the only place the real counter is passed; no permission needed.
         flagsCounter: { CGEventSource.counterForEventType(.combinedSessionState, eventType: .flagsChanged) },
         halfPunctStore: DefaultsHalfPunctStore(),
-        predictionAsyncStore: DefaultsPredictionAsyncStore(), predRunner: QueuePredRunner())
+        predictionAsyncStore: DefaultsPredictionAsyncStore(), predRunner: QueuePredRunner(),
+        simplifiedOutputStore: DefaultsSimplifiedOutputStore())
     // docs/spec/install-and-update.md §2.2, §3.7, §7.2–§7.4: the state always exists (the 關於 page shows the version); Sparkle starts only inside the .app.
     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
     let updates = Updates(store: DefaultsUpdateStore(), version: version)

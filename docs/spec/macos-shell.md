@@ -142,11 +142,19 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 `Session.apply` 的順序：
 
-1. `commit` 非空：`insertText(commit, replacementRange: NSRange(location: NSNotFound, length: 0))`；「中英文之間自動加空格」開著時先交給 `CJKSpacing.apply`（`docs/spec/english-mixed.md`）。英文狀態、組字區空時另有一條補空白的路徑，不經過這裡（`docs/spec/english-mixed.md` §9「英數狀態」）。
+1. `commit` 非空：開啟「簡體中文輸出」時先轉換，再依「中英文之間自動加空格」設定套用 `CJKSpacing.apply`，最後以 `insertText` 送出（`replacementRange: NSRange(location: NSNotFound, length: 0)`）。英文狀態、組字區空時的補空白與 Option 字元也走同一個送出函式。這兩條路徑只送 ASCII 字元與空格，轉換表沒有這些鍵，所以補空白與轉換的順序對結果相同（`docs/spec/english-mixed.md` §9「英數狀態」）。
 2. `preedit` 非空：`setMarkedText`，整段單線底線，中英混打的英文段改粗底線（範圍夾在文字長度內，核心給錯範圍也不會丟例外）；選取範圍 `NSRange(location: cursor_utf16, length: 0)`。`preedit` 變成空而原本有組字時，用空字串清掉。組字字串、游標、英文段的起點與長度都和這個 session 上一次送出的相同、而且這次沒有 `commit` 時，不重送 `setMarkedText`（例如 Tab 進入或移動預測列）：Chromium 先把輸入法吃下的鍵交給網頁（keyCode 229、`key` 保留原鍵），再套用這次的組字；網頁在 Tab 上移走焦點時（對話框的焦點陷阱），遲到的組字會讓欄位拿回焦點、多出一份文字。用空字串清掉組字時一併忘記上一次送出的值，所以之後打出相同的組字照樣會送；有 `commit` 時一定重送，因為 `insertText` 已經換掉 client 的 marked text。
 3. `handled = 0` 且 `commit` 為空是純直通（核心狀態沒變）：殼完全不碰 client，App 看到的和沒按過一樣。`handled = 0` 但有 `commit`：先套用再回傳 `false` 讓 App 處理這個鍵。
 4. 候選：`candidates` 為空且沒有英文段提示，或被「瀏覽器第一個字不顯示預測」隱藏（`docs/spec/prediction.md`）時，隱藏候選窗並清掉游標行快取；否則取游標所在行矩形（同一個 `preedit` 與游標的重複輸出重用上一次的答案，因為問 client 是同步 IPC）交給候選窗。英文段開著時，候選窗的位置改以那一段的起點為準，並顯示一行提示（`docs/spec/english-mixed.md`）。
 5. 最後取出核心留下的語意校正工作交給執行器（`docs/spec/semantic-rerank.md`）。
+
+### 4.1 簡體中文輸出
+
+`SimplifiedConverter` 從左至右比對 OpenCC `ver.1.4.2` 的 `TSPhrases.txt`，每個位置採最長相符詞組，找不到詞組時以 `TSCharacters.txt` 查單字。兩張表都取第一個候選，原樣內附，雜湊與授權見 `data/opencc/SHA256SUMS` 與 `LICENSES/data.md`。例如「乾隆乾燥」送出為「乾隆干燥」，「這個」送出為「这个」。未命中的字元原樣送出。
+
+首次開啟時才載入兩張表。若啟動時偏好已開，首次送出時才載入。表留在行程記憶體，切換開關可重用。表讀取失敗時記固定錯誤訊息並照原文字送出。轉換只套在送出文字，組字、候選窗和預測列仍顯示繁體。
+
+驗證：`SimplifiedConverterTests`（`testLongestPhraseWinsAndUsesFirstCandidate`、`testBundledTablesPreferPhrasesAndConvertSingleCharacters`、`testUnmappedScalarsAndEmptyStringPassThrough`）、`ShellTests.testSimplifiedOutputConvertsCommitsAfterTraditionalCandidates`。打包由 `scripts/bundled-data-macos.txt` 列出兩份表與授權檔，`scripts/check-app.sh` 核對 bundle 內的 SHA-256 與授權檔內容。
 
 ## 5. 聊天／書面的判斷
 
@@ -234,6 +242,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 |---|---|---|
 | 學習已暫停（安全輸入）或（此 App） | 無 | 學習被暫停時才有，見 `docs/spec/learning.md` |
 | 標準鍵盤、倚天鍵盤、小鶴雙拼、漢語拼音 | `layout` | 互斥打勾；`selectLayout` 先走 `switchMode`（§2.1），再存偏好（`"standard"`／`"eten"`／`"flypy"`／`"pinyin"`）；選目前的排列不重建，仍寫一次偏好 |
+| 簡體中文輸出 | `toggleSimplifiedOutput` | 預設關，鍵 `simplifiedOutput`；選單、善解設定「選字」頁與 ⌃⌘G 共用同一偏好，各排列都可切換 |
 | 避免把敏感字詞排在前面 | `toggleDemote` | 預設開，鍵 `demoteSensitive` |
 | 即時預測 | `togglePrediction` | 預設開，鍵 `prediction` |
 | 可省略韻母 | `toggleAbbreviation` | App 傳 `Shell.shipsAbbreviation`（true），顯示、預設關；預測關閉、小鶴雙拼或漢語拼音排列時反灰（仍顯示勾選狀態） |
@@ -247,11 +256,14 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 | 不要備份選字記憶 | `toggleBackup` | 對學習資料夾設 `isExcludedFromBackup` |
 | 選字記憶無法存檔 | 無 | 只在核心回報寫入失敗或資料夾開不了時出現 |
 
-- 開關類項目在擁有者組字中切換：核心重算並回傳快照，擁有組字的 session 立刻顯示（例如「搞完這波」與「睪丸這波」之間馬上變）；不是擁有者的 session 按選單不改別人的組字。
+- 影響核心選字的開關在擁有者組字中切換：核心重算並回傳快照，擁有組字的 session 立刻顯示（例如「搞完這波」與「睪丸這波」之間馬上變）；不是擁有者的 session 按選單不改別人的組字。
+- 簡體中文輸出從下一次送出起使用目前設定（§4.1）。組字中切換時，組字和選字位置照舊。⌃⌘G 在送進核心前以 ANSI 實體鍵碼 5 和 Control＋Command 修飾鍵辨識並吃下，長按重複事件也吃下，每次按下只切換一次。有游標位置時顯示「簡體中文輸出：開」或「簡體中文輸出：關」。
 - 項目標題都是固定字串（不含 App 名稱、路徑或數量）。
 - **清除選字記憶…**的視窗是 `NSAlert`，不用 `runModal`（會讓輸入法在視窗開著時停止服務其他 App），按鈕的 target／action 回呼。「取消」排第一個、是預設鈕（Return），「清除」標為破壞性。輸入法是 agent app（`LSUIElement`）：開窗時記下前景 App，`NSApp.activate()`，視窗層級 `.modalPanel`，置中；按下按鈕後把焦點還給記下的 App（後續的失敗視窗開著時不還）。清除失敗另開一個「清除選字記憶失敗」視窗，不假裝完成。同時只開一個。
 
 驗證：`ShellTests` 的選單與偏好案例（`testMenuSelectionCommitsSwitchesAndStores`、`testStoredEtenLayoutAppliesFromTheStart`、`testMissingOrInvalidLayoutIsStandard`、各開關的 `…MenuItemTogglesStoresAndSurvivesRestart`）、`FlypyShellTests`（`testMenuAndSettingsModelExposeFlypyAndDisableZhuyinOnlyToggles`、`testFlypyTypingSpaceCommitAndEnterRawAscii`、`testFlypyRerankWaitRules`、`testFlypyTrailingCompletionPhrasePrefixAndBrowserSwitchInShell`）、`PinyinShellTests`（`testMenuAndSettingsModelExposePinyinAndDisableUnsupportedTogglesPreservingValues`、`testPinyinTypingSpaceCommitAndEnterRawAscii`、`testPinyinRerankWaitRules`）、`SettingsTests.testMenuHasTheSettingsItemBeforeClear`；詞包那一段：`ShellTests` 的 `testPackLineNamesTheLoadedPacks`、`testPackLineNamesTheBeautyPackInSettingsOrder`（含位置緊接「語意校正」），都經過檢查整段形狀的 `packLines`（一個小標題、前後各一條分隔線、詞包行不能點也不打勾；沒有詞包時選單裡沒有分隔線）。不合法的排列偏好（不存在、空字串、大小寫不同、`zhuyin`、完整模式 ID）一律當標準。
+
+「簡體中文輸出」驗證：`ShellTests.testSimplifiedOutputMenuItemTogglesStoresAndSurvivesRestart`、`ShellTests.testSimplifiedOutputHotkeyIsConsumedWithoutChangingComposition`。
 
 ## 8. 候選窗
 
@@ -425,6 +437,8 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 ### 9.3 頁面內容與 view model
 
 每一項設定和輸入選單改的是同一份設定（同一個 store 與 `Shell` setter），任一邊改了另一邊馬上看到。每個控制項都是系統元件。
+
+「簡體中文輸出」在「選字」頁的「中英文之間自動加空格」下方，與選單和 ⌃⌘G 同步（§7）。
 
 | 頁 | 區塊與項目 |
 |---|---|
