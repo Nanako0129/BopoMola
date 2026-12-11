@@ -161,9 +161,11 @@ pub fn build_engine_packs(root: &Path, lm: &Path, tinylm: Option<&Path>, colloqu
     }
     // Set target profile before load_lm so lazy single-profile trigram loading (TRIGRAM-SLIM-2A) maps only that profile's table.
     e.set_profile(profile).map_err(fail("set_profile"))?;
-    // A refused `predidx-core.sjpi` is the one load failure the engine names (`Engine::predidx_error`): the message carries its kind.
+    // A refused `predidx-core.sjpi` or model index file (`.sjli`) are the load failures the engine names (`Engine::predidx_error`,
+    // `Engine::lmidx_error`): the message carries the kind.
     if e.load_lm(lm).is_err() {
-        return Err(e.predidx_error().map_or("load_lm failed".to_string(), |why| format!("load_lm failed: {why}")));
+        let why = e.predidx_error().map(|w| w.to_string()).or_else(|| e.lmidx_error().map(|w| w.to_string()));
+        return Err(why.map_or("load_lm failed".to_string(), |why| format!("load_lm failed: {why}")));
     }
     if let Some(t) = tinylm {
         e.load_tinylm(t).map_err(fail("load_tinylm"))?;

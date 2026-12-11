@@ -7,7 +7,7 @@
 //! caller never caps the lexicon or builds the tables instead. R2: errors carry a kind only.
 
 use crate::lm::{capped_ent_from_le, CappedCore, CappedEnts, Demote, Lm, CAPPED_ENT_BYTES};
-use crate::predict::{ent_order, Ent, Ents, IndexCore, Prefixes, SylTables, U32s, ENT_BYTES};
+use crate::predict::{ent_order, Ent, Ents, EntsView, IndexCore, LpzCore, Prefixes, PrefixesView, Syl, SylTables, U32View, U32s, ENT_BYTES};
 use crate::{le32, le64, Lexicon};
 use std::cmp::Ordering;
 use std::path::Path;
@@ -331,11 +331,11 @@ fn check_bind(b: &[u8], bind: &Bind) -> R<()> {
 /// `rd_to_lex` is exactly the main readings the index lists, in the order the build numbers them (`SylTables::reading_cmp`, the one comparison
 /// the build sorts with): every index a main reading, every syllable of it with a zhuyin character, strictly ascending (so none twice), and
 /// as many as the lexicon has of that kind. O(the keys' total length); nothing allocated.
-fn check_rd_to_lex(rd: &U32s, base: &Lexicon, t: &SylTables) -> R<()> {
+fn check_rd_to_lex(rd: U32View<'_>, base: &Lexicon, t: &SylTables) -> R<()> {
     use PredidxError as E;
     let n_readings = base.reading_count();
     let mut prev = None;
-    for r in rd.all().iter() {
+    for r in rd.iter() {
         if r as usize >= n_readings {
             return Err(E::RdRange);
         }
@@ -358,7 +358,7 @@ fn check_rd_to_lex(rd: &U32s, base: &Lexicon, t: &SylTables) -> R<()> {
 /// often (so a word has exactly the entries the build gives it, which bounds the chains `LpzCore::build` walks). The sum of the first
 /// syllables' character counts over the entries is returned for the buckets' check. O(N + W + V) but for the readings with several entries,
 /// whose words are sorted; the allocations are sized by the sections' lengths and the lexicon's word count.
-fn check_ents(ents: &Ents, rd: &U32s, base: &Lexicon, lm: &Lm, t: &SylTables) -> R<u64> {
+fn check_ents(ents: EntsView<'_>, rd: U32View<'_>, base: &Lexicon, lm: &Lm, t: &SylTables) -> R<u64> {
     use PredidxError as E;
     let (n_rd, n_words) = (rd.len(), base.core_word_count());
     // The model's id of every word of the lexicon, by word number: one walk of the two sorted vocabularies (`Lm::word_ids`) instead of a
@@ -376,7 +376,7 @@ fn check_ents(ents: &Ents, rd: &U32s, base: &Lexicon, lm: &Lm, t: &SylTables) ->
         if !e.lp.is_finite() {
             return Err(E::EntScore);
         }
-        let r = rd.get(e.rd as usize);
+        let r = rd.at(e.rd as usize);
         if e.wlen == 0 || e.wlen as usize != base.reading_syl_ids(r as usize).len() {
             return Err(E::EntWordLen);
         }
@@ -406,7 +406,7 @@ fn check_ents(ents: &Ents, rd: &U32s, base: &Lexicon, lm: &Lm, t: &SylTables) ->
     // per row. A row whose word has no number equals no entry's word.
     let (mut start, mut got, mut want) = (0usize, Vec::<&str>::new(), Vec::<&str>::new());
     for (k, &end) in ends.iter().enumerate() {
-        let (group, rows) = (&wixs[start..end as usize], base.range(rd.get(k) as usize));
+        let (group, rows) = (&wixs[start..end as usize], base.range(rd.at(k) as usize));
         start = end as usize;
         if group.len() != rows.len() {
             return Err(E::EntWords);
@@ -434,7 +434,7 @@ fn check_ents(ents: &Ents, rd: &U32s, base: &Lexicon, lm: &Lm, t: &SylTables) ->
 /// entries of its key, each once, so the sum being that of the whole says every prefix of every entry's first syllable has its key and every
 /// bucket is complete: what loading and every key rely on (`LpzCore::build`'s `parent`, `LayerLpz::build`). O(the buckets' total length);
 /// one key's characters are the only allocation.
-fn check_prefixes(p: &Prefixes, ents: &Ents, rd: &U32s, base: &Lexicon, t: &SylTables, first_total: u64) -> R<()> {
+fn check_prefixes(p: PrefixesView<'_>, ents: EntsView<'_>, rd: U32View<'_>, base: &Lexicon, t: &SylTables, first_total: u64) -> R<()> {
     use PredidxError as E;
     let k = p.len();
     if k >= MAX_KEYS {
@@ -442,7 +442,7 @@ fn check_prefixes(p: &Prefixes, ents: &Ents, rd: &U32s, base: &Lexicon, t: &SylT
     }
     let (mut c_at, mut b_at) = (0u64, 0u64);
     for i in 0..k {
-        let row = p.tab.view(i * 4, 4);
+        let row = p.tab.slice(i * 4, 4);
         if row.at(0) as u64 != c_at || row.at(2) as u64 != b_at {
             return Err(E::PrefixLayout);
         }
@@ -481,7 +481,7 @@ fn check_prefixes(p: &Prefixes, ents: &Ents, rd: &U32s, base: &Lexicon, t: &SylT
                 return Err(E::BucketOrder);
             }
             let e = ents.get(pos as usize);
-            if !t.first_chars(base, rd.get(e.rd as usize)).is_some_and(|c| c.starts_with(&key)) {
+            if !t.first_chars(base, rd.at(e.rd as usize)).is_some_and(|c| c.starts_with(&key)) {
                 return Err(E::BucketMember);
             }
             last = Some(pos);
@@ -542,53 +542,87 @@ fn check_capped(ents: &[[u8; CAPPED_ENT_BYTES]], bits: &[u8], base: &Lexicon) ->
     Ok(())
 }
 
-/// The capped core over `image` (docs/spec/prediction-index-binary.md §4), with its part of the prediction index in it, for the lexicon
-/// core `base` (a lexicon without a layer) and the model `lm` that this run loaded: the header's bounds, the content hash, the binding, then
-/// every structural check, in this order and every time (a matching hash skips nothing); then the capped core is put together from the two
-/// checked sections (`CappedCore::from_mapped`: `demote`, this run's table, is resolved on them), and the index's small tables and `lp_z`
-/// tables are built from its checked tables. The caller gets the two only together, so a file's index is never on another capped core.
-/// Nothing here panics or loops on any bytes.
-pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Demote>) -> R<CappedCore> {
-    let segs = container(&image)?;
-    if image[HASH_AT..HASH_AT + 32] != content_hash(&image) {
+/// All checked layout offsets and heap tables computed over borrowed `&[u8]` strictly before `StagedMapped::seal()` + `Arc::new`.
+struct ValidatedPredidx {
+    segs: [(usize, usize); NSEG],
+    syls: Vec<Option<Syl>>,
+    overlay_bits: Vec<u64>,
+    deltas: Vec<(usize, f64)>,
+    found: Vec<bool>,
+    lpz: LpzCore,
+}
+
+/// Runs container, content hash, binding, all structural checks, overlay-bit extraction, `demote` resolution, and `LpzCore::build_from`
+/// purely over borrowed `&[u8]`, shared by both `load` (in-memory `Image::Owned`) and `open` (`&StagedMapped` before `seal()`).
+fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&Demote>) -> R<ValidatedPredidx> {
+    let segs = container(b)?;
+    if b[HASH_AT..HASH_AT + 32] != content_hash(b) {
         return Err(PredidxError::Hash);
     }
     crate::lap!("predidx_hash");
-    check_bind(&image, &Bind::of(&base, lm))?;
+    check_bind(b, &Bind::of(base, lm))?;
+    let section = |i: usize| &b[segs[i].0..segs[i].0 + segs[i].1];
+    let u32_view = |i: usize| U32View::Le(section(i).as_chunks::<4>().0);
+    let ents = EntsView::Le(section(SEG_ENTS).as_chunks::<ENT_BYTES>().0);
+    let rd_to_lex = u32_view(SEG_RD_TO_LEX);
+    let prefixes = PrefixesView { chars: u32_view(SEG_KEY_CHARS), tab: u32_view(SEG_KEY_TAB), pos: u32_view(SEG_BUCKETS) };
+    let t = SylTables::new(base);
+    check_rd_to_lex(rd_to_lex, base, &t)?;
+    crate::lap!("predidx_rd");
+    let first_total = check_ents(ents, rd_to_lex, base, lm, &t)?;
+    crate::lap!("predidx_ents");
+    check_prefixes(prefixes, ents, rd_to_lex, base, &t, first_total)?;
+    crate::lap!("predidx_validate");
+    let capped_slice = section(SEG_CAPPED_ENTS).as_chunks::<CAPPED_ENT_BYTES>().0;
+    let bits_slice = section(SEG_CAP_BITS);
+    check_capped(capped_slice, bits_slice, base)?;
+    crate::lap!("predidx_capped");
+    let overlay_bits: Vec<u64> = bits_slice.as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w)).collect();
+    let (deltas, found) = CappedCore::resolve_demote_le(base, capped_slice, demote);
+    let lpz = LpzCore::build_from(base, ents, &t.syls, rd_to_lex, prefixes, lm);
+    Ok(ValidatedPredidx { segs, syls: t.syls, overlay_bits, deltas, found, lpz })
+}
+
+/// Attaches offset-only mapped table handles over `image` without touching any bytes of `image`.
+fn finish_load(v: ValidatedPredidx, image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm) -> CappedCore {
+    let segs = v.segs;
     let table = |i: usize| U32s::Mapped { image: image.clone(), off: segs[i].0, n: segs[i].1 / 4 };
     let ents = Ents::Mapped { image: image.clone(), off: segs[SEG_ENTS].0, n: segs[SEG_ENTS].1 / ENT_BYTES };
     let rd_to_lex = table(SEG_RD_TO_LEX);
     let prefixes = Prefixes { chars: table(SEG_KEY_CHARS), tab: table(SEG_KEY_TAB), pos: table(SEG_BUCKETS) };
-    let t = SylTables::new(&base);
-    check_rd_to_lex(&rd_to_lex, &base, &t)?;
-    crate::lap!("predidx_rd");
-    let first_total = check_ents(&ents, &rd_to_lex, &base, lm, &t)?;
-    crate::lap!("predidx_ents");
-    check_prefixes(&prefixes, &ents, &rd_to_lex, &base, &t, first_total)?;
-    crate::lap!("predidx_validate");
-    let section = |i: usize| &image[segs[i].0..segs[i].0 + segs[i].1];
-    check_capped(section(SEG_CAPPED_ENTS).as_chunks::<CAPPED_ENT_BYTES>().0, section(SEG_CAP_BITS), &base)?;
-    crate::lap!("predidx_capped");
-    let overlay_bits: Vec<u64> = section(SEG_CAP_BITS).as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w)).collect();
-    let capped_ents = CappedEnts::Mapped { image: image.clone(), off: segs[SEG_CAPPED_ENTS].0, n: segs[SEG_CAPPED_ENTS].1 / CAPPED_ENT_BYTES };
-    let capped = CappedCore::from_mapped(&base, capped_ents, overlay_bits, lm, demote);
-    let fresh = capped.set_index(IndexCore::assemble(base, ents, t.syls, rd_to_lex, prefixes, lm));
+    let capped_ents = CappedEnts::Mapped { image, off: segs[SEG_CAPPED_ENTS].0, n: segs[SEG_CAPPED_ENTS].1 / CAPPED_ENT_BYTES };
+    let capped = CappedCore::from_mapped_resolved(&base, capped_ents, v.overlay_bits, v.deltas, v.found, lm);
+    let fresh = capped.set_index(IndexCore::assemble_with_lpz(base, ents, v.syls, rd_to_lex, prefixes, v.lpz));
     debug_assert!(fresh, "a capped core just made has no index yet");
-    Ok(capped)
+    capped
 }
 
-/// `load` of the file at `path`, mapped read-only.
+/// The capped core over `image` (docs/spec/prediction-index-binary.md §4), with its part of the prediction index in it, for the lexicon
+/// core `base` (a lexicon without a layer) and the model `lm` that this run loaded: the header's bounds, the content hash, the binding, then
+/// every structural check, in this order and every time (a matching hash skips nothing); then the capped core is put together from the two
+/// checked sections (`demote`, this run's table, is resolved on them), and the index's small tables and `lp_z` tables are built from its
+/// checked tables. The caller gets the two only together, so a file's index is never on another capped core.
+/// Nothing here panics or loops on any bytes.
+pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Demote>) -> R<CappedCore> {
+    let validated = validate_and_precompute(&image, &base, lm, demote)?;
+    Ok(finish_load(validated, image, base, lm))
+}
+
+/// `load` of the file at `path`, mapped read-only via `StagedMapped`: all checks, `demote` resolution, and `LpzCore::build_from` run on
+/// `&StagedMapped` strictly before `staged.seal()` + `Arc::new(Image::Mapped(...))` so post-verification PTEs drop immediately.
 pub(crate) fn open(path: &Path, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Demote>) -> R<CappedCore> {
     // SAFETY: as for `lexbin::open`: the file must not be rewritten in place or truncated while it is mapped. The App's copy is replaced with
     // the whole bundle, by rename, and `lexbin::write_atomic` (the only writer here) renames a new file over it; a file given to
-    // `--predidx-bin` is the operator's promise. Breaking it is a SIGBUS, or bytes that change after `load` checked them: every read of the
-    // tables is bounds-checked, so that is a panic, never a read outside the mapping. The mapping is checked in full before anything reads it.
-    let m = unsafe { crate::mmap::Mapped::open_bounded(path, Some(MAX_FILE)) }.map_err(|e| match e {
+    // `--predidx-bin` is the operator's promise. Breaking it is a SIGBUS, or bytes that change after `validate_and_precompute` checked them:
+    // every read of the tables is bounds-checked, so that is a panic, never a read outside the mapping. The mapping is checked in full before `seal()`.
+    let staged = unsafe { crate::mmap::StagedMapped::open_bounded(path, Some(MAX_FILE)) }.map_err(|e| match e {
         crate::mmap::MapError::Io => PredidxError::Io,
         crate::mmap::MapError::Empty | crate::mmap::MapError::TooLarge => PredidxError::Size,
     })?;
     crate::lap!("predidx_map");
-    load(Arc::new(Image::Mapped(m)), base, lm, demote)
+    let validated = validate_and_precompute(&staged, &base, lm, demote)?;
+    let image = Arc::new(Image::Mapped(staged.seal()));
+    Ok(finish_load(validated, image, base, lm))
 }
 
 /// The image of the core's part of the prediction index of `data_dir` and the model at `lm_path`, built by the engine's own code: the

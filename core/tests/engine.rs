@@ -1094,7 +1094,7 @@ fn punct_layout_1_leaves_the_other_keys() {
     assert!(k(&mut e, plain('\\')).preedit == "＼");
     // An unknown value: refused, the layout stays 1.
     let mut e = layout1(Layout::Standard);
-    assert!(e.set_punct_layout(2).unwrap().is_none());
+    assert!(e.set_punct_layout(3).unwrap().is_none());
     assert!(k(&mut e, plain('\'')).preedit == "、");
     // The snapshot of the call equals the output before it.
     let mut e = std();

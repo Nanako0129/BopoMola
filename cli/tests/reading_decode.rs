@@ -81,7 +81,9 @@ const DUMP_BEFORE: [(&str, &str, &str); 4] = [
     // Both dev302 dumps remade again for the lex-1204 manual words (was 54645b1f… chat, 94268ab3… formal): only rows 275 and 300 (拭鏡布) differ; the typing76 dumps are unchanged.
     ("chat", "dev302", "f830e5ab38ee0ddb11418d9ee18386a121b0c301507097416db1512a55d02ab6"),
     ("chat", "typing76", "1d3d6ba502957131797bef94714132b36670554bfba282c8f7ca8dfc094b1645"),
-    ("formal", "dev302", "082e9020a3172375cdb9ea5d45d930ed72d72b3563520c39beeaffd50eda66ac"),
+    // The formal dev302 dump remade again for the overlay's 還 reading fixes (PACK-READING-GAPS, was 082e9020…): only row 73 differs, in a lower-rank
+    // candidate (你要喝咖啡骸是查 enters the list); its first candidate, and the other three dumps, are unchanged.
+    ("formal", "dev302", "fa2ba0961652b4d118f839f867c692d2cbf39781d65a34d24cd23287cbf39d97"),
     ("formal", "typing76", "a70bc5832953874adc5eda2e1160212e19fb048ae2bfc2883dd31fe44916d15e"),
 ];
 

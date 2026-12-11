@@ -1062,6 +1062,9 @@ public final class Shell {
     /// The one-symbol typo checkbox and abbreviation composer only apply to Zhuyin layouts (`standard` / `eten`).
     var fuzzyOneSymEnabled: Bool { mode != .flypy && mode != .pinyin }
     var abbreviationEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
+    /// The browser first-syllable passive prediction row hiding only applies to Zhuyin layouts (`standard` / `eten`),
+    /// so in Flypy and Pinyin (always-open candidate bar) the toggle is greyed while keeping its stored value.
+    var browserFirstSyllableEnabled: Bool { mode != .flypy && mode != .pinyin && predictionOn }
     /// The 重打同一個位置算英文 choice under it is enabled on the same condition and while the switch itself is on.
     var englishOverwriteEnabled: Bool { englishEnabled && englishOn }
     /// The 依按鍵順序判斷英文 choice is greyed on the same condition as the overwrite choice.
@@ -2859,8 +2862,8 @@ public final class Session {
         // decided, because the decision depends on whether one is coming.
         let took = takePred(seq: seq)
         if took == .failed { return }
-        // docs/spec/english-mixed.md §4.6: an open English run has no candidates, so the hint takes the window's place.
-        let hint = o.candidates.isEmpty && o.englishRunLength > 0
+        // docs/spec/english-mixed.md §4.6: an open English run in Chinese mode has no candidates, so the hint takes the window's place.
+        let hint = o.candidates.isEmpty && o.englishRunLength > 0 && !shell.engineAscii
         // docs/spec/macos-shell.md §14.3: waiting for a row, an output without one leaves the previous row drawn (inert) when it took a new job, and when it took none
         // but the core still owes the row (a key it ate, a setting that changes the look): the job in hand applies later and draws the row. Anything else decides
         // the panel as ever (an output with a row, a window or a hint; nothing owed any more).
@@ -2907,8 +2910,8 @@ public final class Session {
     }
 
     /// docs/spec/prediction.md §9.2, §9.4: a passive prediction row for the first syllable, in a browser, is not shown.
-    private func hidesFirstSyllableRow(_ o: CoreOutput) -> Bool {
-        guard o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
+    func hidesFirstSyllableRow(_ o: CoreOutput) -> Bool {
+        guard shell.mode != .flypy && shell.mode != .pinyin && o.selected == -1 && !o.candidates.isEmpty && shell.browserFirstSyllableOn && !shell.abbreviationOn
             && bundle.map(Shell.browserApps.contains) == true else { return false }
         let unfinished = shell.engine?.unfinishedSpan().map { NSRange(location: $0.start, length: $0.length) }
         return Shell.singleSyllable(o.preedit, unfinished: unfinished)

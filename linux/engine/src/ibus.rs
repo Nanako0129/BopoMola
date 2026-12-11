@@ -6,17 +6,21 @@
 //! the object's privacy gate at that moment (`privacy`, LINUX-C2S §2.1); learning opens under the cross-session lock (`learnlock`,
 //! §2.2); the settings file is watched and hot-reloaded (§2.3). A worker the supervisor restarted retries re-selecting the engine
 //! for up to 5 s until ibus-daemon creates an engine object again (§2.4 item 1, `SET_GLOBAL_ENGINE_ON_RESTART`), logging one
-//! token line per round to stderr and the journal. R2: no typed text, candidate or key reaches stderr, a log or an error.
+//! token line per round to stderr and the journal. The restart diagnostics (`restartlog`, LINUX-C2S-HEAL step 0) write a `ready`
+//! line, and in a restarted worker per-object `first=` lines and one `keys` line, through the same path. R2: no typed text,
+//! candidate or key reaches stderr, a log or an error.
 
 use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
 use bopomola_engine::privacy::Gate;
+use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
 use bopomola_engine::watchdog::{self, Busy};
 use bopomola_engine::{config, ibus_types as t, keys};
 use shanjie_win_proto::{Key, Out};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, Value};
@@ -28,6 +32,10 @@ const ENGINE_NAME: &str = "bopomola";
 /// All IBus input contexts share one connection id; each engine object is one context (`Owner.ctx`).
 const CONN: u64 = 1;
 static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
+/// Key scheme 2 is in force (read from the settings file before any engine object exists): only then is the full-width property registered.
+static SCHEME2: AtomicBool = AtomicBool::new(false);
+/// The `Shift+Space` full-width state, one property in the IBus menu (GNOME's top bar shows only `InputMode`'s symbol; this one is in the drop-down).
+const PROP_FULL_WIDTH: &str = "FullWidth";
 
 /// `FocusId` (LINUX-C2S §2.1 item 4, probe P2). Stays false: with it true ibus-daemon serves every input context with one engine
 /// object (so the per-object privacy state would be shared) and calls `FocusInId` instead of `FocusIn`. The X11 program-name
@@ -45,6 +53,10 @@ const SET_GLOBAL_ENGINE_ON_RESTART: bool = true;
 const RESELECT_CALL_TIMEOUT: Duration = Duration::from_secs(1);
 /// Set by the Factory's first successful `CreateEngine`: the daemon has a live engine object of this worker.
 static CREATED: AtomicBool = AtomicBool::new(false);
+/// When the worker joined the bus (set right after it did); the reselection, the restart diagnostics and their `ms=` count from it.
+static JOINED: OnceLock<Instant> = OnceLock::new();
+/// The restart diagnostics (LINUX-C2S-HEAL step 0, `restartlog`); `run` sets whether this worker was restarted before joining.
+static DIAG: Mutex<Diag> = Mutex::new(Diag::new(false));
 /// journald's native socket; fixed, never from the environment (ibus-daemon starts components with stderr on /dev/null).
 #[cfg(target_os = "linux")]
 const JOURNAL_SOCKET: &str = "/run/systemd/journal/socket";
@@ -69,11 +81,16 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3).
-fn load_and_install() {
-    // Mac rules with the McBopomofo punctuation layout unless the file says otherwise; `engine::load_with_settings` adds the
-    // Linux punctuation table (the Windows one).
-    let (s, stamp) = config::load();
+/// Loads, opens learning under the lock, installs, and starts the settings watcher (LINUX-C2S §2.2 item 5, §2.3). Also the
+/// `--socket` entry's loading thread (LINUX-C4 §2.1 item 1). `s` and `stamp` come from `config::load()` read by the caller:
+/// on IBus, `run` reads them before any engine object can exist (LINUX-C8: `SCHEME2` is set from them first). On IBus
+/// (`Some(restarted)`) it then writes the `ready` line (LINUX-C2S-HEAL step 0), on the first start too; the `--socket` entry
+/// passes `None` and writes none (that line times the IBus worker's bus join, which the socket entry does not have).
+pub(crate) fn load_and_install(
+    s: shanjie_win_proto::settings::Settings,
+    stamp: Option<bopomola_engine::reload::Stamp>,
+    restarted: Option<bool>,
+) {
     let dir = data_root();
     let Some(e) = engine::load_with_settings(&dir, &s) else {
         eprintln!("bopomola-engine: model load failed");
@@ -88,12 +105,19 @@ fn load_and_install() {
     let shared = unsafe { engine::share(e) };
     let learning = open_learning(e);
     engine::install_with_learning(e, &s, learning);
+    // Keys stop being NotReady here. 0 ms when the models were ready before the worker joined the bus.
+    if let Some(restarted) = restarted {
+        record(rl::ready_line(JOINED.get().map_or(0, |j| j.elapsed().as_millis()), restarted));
+    }
     if let Some(path) = config::path() {
         let _ = std::thread::Builder::new().spawn(move || {
             crate::guard::run((), || {
                 let mut r = crate::reloader::Reloader::new(dir, shared, s);
                 bopomola_engine::reload::watch(&path, stamp, |next| {
+                    // LINUX-C8: the full-width property follows the key scheme the engine runs with after the reload (shown from the
+                    // next FocusIn/Enable on; a failed rebuild keeps the old scheme).
                     r.apply(next);
+                    SCHEME2.store(r.key_scheme() == 2, Ordering::Relaxed);
                 })
             })
         });
@@ -161,7 +185,7 @@ fn set_global_engine(conn: &zbus::blocking::Connection) -> t::CallOutcome {
     }
 }
 
-/// The round's line to stderr (on /dev/null under ibus-daemon) and, as one non-blocking datagram, to the journal; a missing
+/// Every journal line (the reselect rounds and the restart diagnostics) to stderr (on /dev/null under ibus-daemon) and, as one non-blocking datagram, to the journal; a missing
 /// socket or a failed send is skipped.
 fn record(line: String) {
     eprintln!("{line}");
@@ -170,6 +194,28 @@ fn record(line: String) {
         if s.set_nonblocking(true).is_ok() {
             let _ = s.send_to(t::journal_datagram(&line).as_bytes(), JOURNAL_SOCKET);
         }
+    }
+}
+
+fn since_joined() -> Duration {
+    JOINED.get().map_or(Duration::ZERO, Instant::elapsed)
+}
+
+/// The object's line for the first `kind` (restarted worker, first 30 s, first 8 objects only; `restartlog`).
+fn note_first(obj: u64, kind: First) {
+    let line = rl::lock(&DIAG).first(obj, kind, since_joined());
+    if let Some(l) = line {
+        record(l);
+    }
+}
+
+/// The diagnostics' reading of the core's answer to a key.
+fn answered(a: &Answer) -> Answered {
+    match a {
+        Answer::NotReady => Answered::NotReady,
+        Answer::Busy => Answered::Busy,
+        Answer::Out(o) if o.handled => Answered::Handled,
+        Answer::Out(_) => Answered::Unhandled,
     }
 }
 
@@ -197,8 +243,14 @@ pub fn run(restarted: bool) -> i32 {
         return 3;
     };
     watchdog::spawn();
+    *rl::lock(&DIAG) = Diag::new(restarted);
+    // LINUX-C8: libchewing's habits (key scheme 2, punctuation layout 2) unless the file says otherwise; `engine::load_with_settings`
+    // adds the Linux punctuation table (the Windows one) for the other habits. Read here, before the bus is joined, so `SCHEME2`
+    // is set before any engine object exists.
+    let (s, stamp) = config::load();
+    SCHEME2.store(s.key_scheme == 2, Ordering::Relaxed);
     // Models load off the bus thread: until `engine::ready()`, keys pass through to the app (the host's NotReady).
-    std::thread::spawn(load_and_install);
+    std::thread::spawn(move || load_and_install(s, stamp, Some(restarted)));
     let conn = zbus::blocking::connection::Builder::address(addr.as_str())
         .and_then(|b| b.serve_at(FACTORY_PATH, Factory))
         .and_then(|b| b.name(BUS_NAME))
@@ -210,10 +262,22 @@ pub fn run(restarted: bool) -> i32 {
             return 4;
         }
     };
+    let joined = *JOINED.get_or_init(Instant::now);
     if SET_GLOBAL_ENGINE_ON_RESTART && restarted {
-        let joined = Instant::now();
         let c = conn.clone();
         let _ = std::thread::Builder::new().spawn(move || crate::guard::run((), || reselect_after_restart(&c, joined)));
+    }
+    if restarted {
+        // The `keys` line, once, when the 30 s window ends.
+        let _ = std::thread::Builder::new().spawn(move || {
+            crate::guard::run((), || {
+                std::thread::sleep(rl::WINDOW.saturating_sub(joined.elapsed()));
+                let line = rl::lock(&DIAG).keys_line();
+                if let Some(l) = line {
+                    record(l);
+                }
+            })
+        });
     }
     // The stream ends when the bus connection closes (ibus-daemon exited or restarted): the worker exits 0, the supervisor goes
     // with it, and a restarted daemon starts a new one from the component's <exec>.
@@ -232,7 +296,12 @@ impl Factory {
         }
         let id = NEXT_ENGINE.fetch_add(1, Ordering::Relaxed);
         let path = OwnedObjectPath::try_from(format!("/org/freedesktop/IBus/Engine/{id}")).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-        server.at(&path, Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0), gate: Gate::default(), composing: false }).await?;
+        server
+            .at(
+                &path,
+                Engine { owner: Owner { conn: CONN, ctx: id }, window_open: false, window_vertical: true, content_type: (0, 0), gate: Gate::default(), composing: false, full_width: false },
+            )
+            .await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
         CREATED.store(true, Ordering::Release);
         Ok(path)
@@ -268,6 +337,8 @@ struct Engine {
     gate: Gate,
     /// A composition is open: the core's last answered preedit was not empty and it has not been dropped since.
     composing: bool,
+    /// The full-width state of this input context (LINUX-C8): `engine::key_with_full_width` hands it to the core with each key and reads it back (`Shift+Space` toggles it).
+    full_width: bool,
 }
 
 impl Engine {
@@ -310,6 +381,44 @@ impl Engine {
         let _ = Engine::update_preedit_text(em, t::text("", false), 0, false, t::PREEDIT_COMMIT).await;
     }
 
+    /// One key into `engine::key_with_full_width`, past the password/PIN gate and `key` (`None`: not for the core), with
+    /// its learning authority sampled at the call (LINUX-C2S) and the full-width state riding along (LINUX-C8); noted for the
+    /// restart diagnostics (`restartlog::send_key`). `None`: the key goes to the app and the core was not called.
+    fn send_key(&mut self, key: impl FnOnce() -> Option<Key>) -> Option<(Answer, bool)> {
+        let owner = self.owner;
+        let passthrough = self.gate.passthrough();
+        let full_width = self.full_width;
+        let (a, fw) = rl::send_key(
+            &DIAG,
+            owner.ctx,
+            since_joined(),
+            passthrough,
+            key,
+            |k| {
+                let auth = self.auth();
+                engine::key_with_full_width(owner, k, policy(), &[], auth, full_width)
+            },
+            |(a, _)| answered(a),
+            record,
+        )?;
+        let toggled = fw != self.full_width;
+        self.full_width = fw;
+        Some((a, toggled))
+    }
+
+    /// The `FullWidth` property as it stands now (key scheme 2 only).
+    async fn show_full_width(&self, em: &SignalEmitter<'_>, register: bool) {
+        if !SCHEME2.load(Ordering::Relaxed) {
+            return;
+        }
+        let p = t::toggle_property(PROP_FULL_WIDTH, "全形", "切換全形與半形（Shift+空白）", if self.full_width { "全" } else { "半" }, self.full_width);
+        if register {
+            let _ = Engine::register_properties(em, t::prop_list(vec![p])).await;
+        } else {
+            let _ = Engine::update_property(em, p).await;
+        }
+    }
+
     async fn answer(&mut self, em: &SignalEmitter<'_>, a: Answer) -> bool {
         match a {
             Answer::Out(o) => {
@@ -330,16 +439,17 @@ impl Engine {
 impl Engine {
     async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
         let _busy = Busy::enter();
-        // PasswordOrPin: every key goes to the app untouched; the core never sees it.
-        if self.gate.passthrough() {
-            return false;
-        }
-        let Some(k) = keys::map_key(keyval, keycode, state, self.window_open) else {
+        // PasswordOrPin: every key goes to the app untouched; the core never sees it, and neither do the diagnostics. Nor do
+        // keys map_key drops (releases, Alt, keys off the table).
+        let window_open = self.window_open;
+        let Some((a, toggled)) = self.send_key(|| keys::map_key(keyval, keycode, state, window_open)) else {
             return false;
         };
-        let auth = self.auth();
-        let a = engine::key_with_context_and_auth(self.owner, k, policy(), &[], auth);
-        self.answer(&em, a).await
+        let handled = self.answer(&em, a).await;
+        if toggled {
+            self.show_full_width(&em, false).await;
+        }
+        handled
     }
 
     async fn candidate_clicked(&mut self, index: u32, _button: u32, _state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
@@ -349,10 +459,19 @@ impl Engine {
         }
         let auth = self.auth();
         let a = engine::pick_with_auth(self.owner, index, auth);
+        // Not a key: no first=key line; only NotReady and Busy are counted.
+        let noted = match &a {
+            Answer::NotReady | Answer::Busy => answered(&a),
+            Answer::Out(_) => Answered::Handled,
+        };
+        rl::lock(&DIAG).answered(noted, since_joined());
         let _ = self.answer(&em, a).await;
     }
 
-    async fn focus_in(&mut self) {}
+    async fn focus_in(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        note_first(self.owner.ctx, First::FocusIn);
+        self.show_full_width(&em, true).await;
+    }
     async fn focus_out(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
         // IBus commits the shown preedit itself (PREEDIT_COMMIT); the engine only clears its state.
@@ -362,9 +481,10 @@ impl Engine {
         self.window_open = false;
         let _ = Engine::hide_lookup_table(&em).await;
     }
-    /// Called instead of `FocusIn` only when `FocusId` is true (never in this slice). `client` is not read.
-    async fn focus_in_id(&mut self, _object_path: &str, _client: &str) {
-        self.focus_in().await;
+    /// Called instead of `FocusIn` only when `FocusId` is true (never in this slice). `client` is not read. Counts as `FocusIn`
+    /// for the restart diagnostics.
+    async fn focus_in_id(&mut self, _object_path: &str, _client: &str, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        self.focus_in(em).await;
     }
     async fn focus_out_id(&mut self, _object_path: &str, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         self.focus_out(em).await;
@@ -374,7 +494,10 @@ impl Engine {
         // Clear any shown preedit immediately (PREEDIT_COMMIT only covers focus_out, not Reset).
         self.drop_composition(&em).await;
     }
-    async fn enable(&mut self) {}
+    async fn enable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        note_first(self.owner.ctx, First::Enable);
+        self.show_full_width(&em, true).await;
+    }
     async fn disable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         self.focus_out(em).await;
     }
@@ -386,23 +509,28 @@ impl Engine {
     async fn page_down(&mut self) {}
     async fn cursor_up(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
-        if self.window_open && !self.gate.passthrough() {
-            let kind = if self.window_vertical { keys::KIND_UP } else { keys::KIND_LEFT };
-            let auth = self.auth();
-            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], auth);
+        // Only with the candidate window open, and never under PasswordOrPin (`send_key`).
+        let kind = if self.window_vertical { keys::KIND_UP } else { keys::KIND_LEFT };
+        let open = self.window_open;
+        if let Some((a, _)) = self.send_key(|| open.then_some(Key { kind, ch: 0, modifiers: 0 })) {
             let _ = self.answer(&em, a).await;
         }
     }
     async fn cursor_down(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
-        if self.window_open && !self.gate.passthrough() {
-            let kind = if self.window_vertical { keys::KIND_DOWN } else { keys::KIND_RIGHT };
-            let auth = self.auth();
-            let a = engine::key_with_context_and_auth(self.owner, Key { kind, ch: 0, modifiers: 0 }, policy(), &[], auth);
+        let kind = if self.window_vertical { keys::KIND_DOWN } else { keys::KIND_RIGHT };
+        let open = self.window_open;
+        if let Some((a, _)) = self.send_key(|| open.then_some(Key { kind, ch: 0, modifiers: 0 })) {
             let _ = self.answer(&em, a).await;
         }
     }
-    async fn property_activate(&mut self, _name: &str, _state: u32) {}
+    /// A click on the `FullWidth` toggle in the IBus menu: the state goes into the core with the next key.
+    async fn property_activate(&mut self, name: &str, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
+        if name == PROP_FULL_WIDTH && SCHEME2.load(Ordering::Relaxed) {
+            self.full_width = state == t::PROP_STATE_CHECKED;
+            self.show_full_width(&em, false).await;
+        }
+    }
     async fn property_show(&mut self, _name: &str) {}
     async fn property_hide(&mut self, _name: &str) {}
 
@@ -438,4 +566,8 @@ impl Engine {
     async fn update_lookup_table(em: &SignalEmitter<'_>, table: Value<'_>, visible: bool) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn hide_lookup_table(em: &SignalEmitter<'_>) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn register_properties(em: &SignalEmitter<'_>, props: Value<'_>) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn update_property(em: &SignalEmitter<'_>, prop: Value<'_>) -> zbus::Result<()>;
 }

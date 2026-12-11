@@ -824,6 +824,37 @@ mod tests {
         assert!(gen2 > gen1 && engine::client_config().candidate_vertical, "config_gen bumped and client_config.candidate_vertical is true");
     }
 
+    /// WIN-CAND-SIZE: `ReloadDriver::apply` propagates `CandidateSize` hot-reload (`0 -> 1 -> 2 -> 0`) without rebuild.
+    #[test]
+    fn reload_driver_propagates_candidate_size_changes() {
+        let _one = crate::testkit::ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::testkit::installed();
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::testkit::restore_test_baseline();
+            }
+        }
+        let _restore = Restore;
+
+        let mut base = Settings::default();
+        base.candidate_size = 0;
+        let gen0 = engine::apply_settings_in_place(&base);
+        let mut driver = ReloadDriver::new(crate::testkit::repo_root().to_path_buf(), None, base.clone());
+
+        let mut cur_gen = gen0;
+        for size in [1u8, 2, 0] {
+            let mut next = base.clone();
+            next.candidate_size = size;
+            assert!(driver.apply(next.clone()), "CandidateSize -> {size} triggers reload");
+            let new_gen = engine::config_gen();
+            assert!(new_gen > cur_gen && engine::client_config().candidate_size == size, "config_gen bumped and candidate_size == {size}");
+            assert!(!driver.apply(next), "unchanged CandidateSize={size} does not re-apply");
+            assert_eq!(engine::config_gen(), new_gen, "unchanged CandidateSize keeps config_gen steady");
+            cur_gen = new_gen;
+        }
+    }
+
     /// WIN-W12 S1 / §3.1: host anti-symlink writer rejects `REG_LINK` keys without mutating the target.
     #[test]
     fn host_reg_link_write_is_rejected_and_target_untouched() {

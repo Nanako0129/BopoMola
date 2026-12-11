@@ -21,7 +21,7 @@
 ### 1.2 載入順序與失敗
 
 - 詞庫依序讀基底、`overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`、選用詞包、（評測用的額外疊加層），接在基底後面，同讀音的列最後一起穩定排序（高分在前）。上述每個檔缺檔或讀不了都是載入失敗（C ABI 回傳 3）；唯一例外是選用詞包的檔缺檔時當作沒有那個詞包。
-- `Engine::load_lm` 另外要求：`classes.sjc`（缺檔、魔數、模型雜湊、長度、機率範圍任一不符就失敗）、`std-exempt.tsv`、`variant-order.tsv`（再讀一次）、`overlay-add.tsv` 與 `names-add.tsv`（再讀一次，逐行串流、不留文字，§2.5；資料夾裡有 `predidx-core.sjpi` 時封頂後的分數從那個檔映射，`load_lm` 不讀這兩個檔，`docs/spec/prediction-index-binary.md` §5）、`mcbpmf-data.txt`（建讀音表，逐行串流，§5）。`kn.sjkn`、兩張 trigram 表是選用的：路徑不存在就是關閉，路徑存在（含壞掉的符號連結）卻讀不了或和模型不符就是載入失敗，不會靜默略過。App 的載入（`Engine::load_lm`）兩張 trigram 表都讀，所以任一張壞掉都讓整個載入失敗；評測 CLI 只讀該設定自己的那張（`--no-tri` 都不讀、`--no-kn` 不讀 `kn.sjkn`、`--no-classes` 不讀 `classes.sjc`）。
+- `Engine::load_lm` 另外要求：`classes.sjc`（缺檔、魔數、模型雜湊、長度、機率範圍任一不符就失敗）、`std-exempt.tsv`、`variant-order.tsv`（再讀一次）、`overlay-add.tsv` 與 `names-add.tsv`（再讀一次，逐行串流、不留文字，§2.5；資料夾裡有 `predidx-core.sjpi` 時封頂後的分數從那個檔映射，`load_lm` 不讀這兩個檔，`docs/spec/prediction-index-binary.md` §5）、`mcbpmf-data.txt`（建讀音表，逐行串流，§5）。`kn.sjkn`、兩張 trigram 表是選用的：路徑不存在就是關閉，路徑存在（含壞掉的符號連結）卻讀不了或和模型不符就是載入失敗，不會靜默略過。模型的索引檔 `bigram.sjli`（詞表位移與前文退讓值的預編譯檔，`docs/spec/models.md` §2.4）也是選用的，而且只有 `Engine::load_lm` 讀：不存在就在 heap 建這兩張表，存在卻有任何一筆和模型不符就是載入失敗；分數和不用這個檔時逐位元相同。App 的載入（`Engine::load_lm`）兩張 trigram 表都讀，所以任一張壞掉都讓整個載入失敗；評測 CLI 只讀該設定自己的那張（`--no-tri` 都不讀、`--no-kn` 不讀 `kn.sjkn`、`--no-classes` 不讀 `classes.sjc`）。
 - `word-boost.tsv`（§4.8）是選用的：缺檔時那一項關閉、不回錯誤；檔案在而有一列不成立，建立引擎就失敗（C ABI 回傳 3）。只在建立引擎時讀，`load_lm` 不再讀。
 - 沒有載入語言模型時，組字區走 `decode_beam`（只用詞庫分數，光束 64）；語言模型一旦載入，所有路徑都走 §4。
 
@@ -104,7 +104,7 @@
 - 載入檢查（失敗都是 `LmError::KnSide`）：魔數、V、模型雜湊、β ∈ [0,1]、長度、ΣN′ > 0、且 ΣN′ 介於「最大的 N′」與「id ≥ 2 的 N′ 總和」之間。
 - 作用：詞彙內的詞（id ≥ 2）的 `pb` 換成 `β·N′/ΣN′ + (1−β)·pb`，在三個分支之前做一次。β：聊天用檔頭的值，書面一律用 `FORMAL_KN_BETA` = 0.75，不論檔頭記多少。預測列與數字層用該設定的 β，但不用 trigram 表。
 - 例外：解碼時被學習加分的詞條（`was_boosted`）與 `Engine::total_score` 裡同樣的詞，改走 `prob_learned`（等於沒有側檔時的公式，`pb` 是加分後的值），不做 KN 替換、也不經過 trigram（§3.4），否則加分會被縮掉。
-- 摘要行標記 `+kn:<側檔 SHA-256 前 8 碼>:θ<θ>:β<該設定的 β>`；側檔本身的雜湊在第一次用到標記時才算。`--no-kn` 兩種設定都關。
+- 摘要行標記 `+kn:<側檔 SHA-256 前 8 碼>:θ<θ>:β<該設定的 β>`；側檔本身的 SHA-256 在載入驗證階段（`add_kn_staged`、`seal()` 之前）即時計算並快取，避免配對（`TinyLm::load_paired`）或標記查詢重觸已封存頁面。`--no-kn` 兩種設定都關。
 - 取捨：把 ΣN′ 存進檔頭，因為 Rust 核心（`core/src/lm.rs`）沒有詞庫的異體類輸入，只在執行時讀檔頭的 ΣN′ 與索引 `N[id]`（詞彙外直接略過 KN、`pb = 10^lp`），無法也不必重算；上游 Python（`lm.kn_total` 與 `tools/kn_cont.py::continuation` 的 `once(v)`）改取每個異體類（類 tuple 順序）裡第一個落在模型詞彙 `vocab`（id ≥ 2）裡的成員（`lm.kn_class_reps`）作為詞彙內代表、每類只算一次，而非無條件只認詞庫疊加後的整體最高分代表 `cls[w][0]`。這樣即使後續詞庫層（例如 `names-add.tsv`）加入一個在 `build_lm.variant_classes` 裡排名高於既有詞彙內詞的詞彙外 `MERGE` 異體詞，既定異體類對 ΣN′ 的單次貢獻仍能保持穩定，不會因整體代表變成詞彙外詞而整類歸零；同時若兩個本就在 `vocab` 裡的詞被新併入同一類，或既有的類被漏算，ΣN′ 檔頭比對仍會失敗並抓出不一致。
 
 ### 3.4 trigram 表（`trigram.sjt3`、`trigram-chat.sjt3`）
@@ -120,9 +120,9 @@
 
 ### 3.5 模型與伴生表的唯讀映射
 
-- 通語與常談模型（`.sjlm`）、辨類（`classes.sjc`）、承接（`kn.sjkn`）與兩張 trigram 表（`trigram*.sjt3`）全部經 `core/src/mmap.rs` 的 `Mapped::open`（`trigram.rs` 轉匯出）／`trigram.rs` 的 `MappedBytes` 以唯讀、私有映射載入（Unix 為 `mmap(PROT_READ, MAP_PRIVATE)`；Windows 為 `CreateFileMappingW(PAGE_READONLY)`／`MapViewOfFile(FILE_MAP_READ)`，開檔只允許 `FILE_SHARE_READ` 共享讀取），核心不加依賴，`mmap`、`munmap` 直接宣告。檔案必須是一般檔案、長度非 0 且不超過 `isize::MAX`；`Mapped::open` 回傳 `MapError::{Io, Empty, TooLarge}`（`open` 不設上限，`TooLarge` 只會是超過 `isize::MAX`），供 `lm.rs` 的 `map_or_empty` 與 `load_opts` 保持原本的錯誤優先序（0 位元組 `.sjlm`／`classes.sjc` 轉由 `parse_bytes*` 報 `LmError::Format`，不存在／非一般檔／超限則報 `LmError::Io`；`kn.sjkn` 依存在檢查後固定回 `LmError::KnSide`；trigram 表維持 `LmError::TriTable`）。解析與查詢直接在映射位元組上以小端序（`from_le_bytes`）就地讀取、不複製成 heap 陣列。測試與記憶體建構 API（`Lm::parse`、`Lm::parse_with_classes`、`Lm::add_kn`、`Lm::add_tri_for`）可用 `MappedBytes::Mem(Vec<u8>)` 當位元組來源，解析與打分相同。
+- 通語與常談模型（`.sjlm`）、辨類（`classes.sjc`）、承接（`kn.sjkn`）與兩張 trigram 表（`trigram*.sjt3`，含 `Lm::ensure_tri` 的惰性載入）全部經 `core/src/mmap.rs` 的消耗型型別狀態 `StagedMapped::open`（`trigram.rs` 轉匯出，搭配 `StagedBytes` → `seal()` → `MappedBytes`）以唯讀、私有映射載入（Unix 為 `mmap(PROT_READ, MAP_PRIVATE)`；Windows 為 `CreateFileMappingW(PAGE_READONLY)`／`MapViewOfFile(FILE_MAP_READ)`，開檔只允許 `FILE_SHARE_READ` 共享讀取），核心不加依賴，`mmap`、`munmap`（與 Linux 的 `madvise`）直接宣告。檔案必須是一般檔案、長度非 0 且不超過 `isize::MAX`；`StagedMapped::open` 回傳 `MapError::{Io, Empty, TooLarge}`（`open` 不設上限，`TooLarge` 只會是超過 `isize::MAX`），供 `lm.rs` 的 `staged_or_empty` 與 `load_opts` 保持原本的錯誤優先序（0 位元組 `.sjlm`／`classes.sjc` 轉由 `parse_staged*` 報 `LmError::Format`，不存在／非一般檔／超限則報 `LmError::Io`；主模型會先完成解析與封存／釋放 fd 再開啟 `classes.sjc`，並保留 `classes.sjc` 的開啟錯誤優先序；`kn.sjkn` 依存在檢查後固定回 `LmError::KnSide`；trigram 表維持 `LmError::TriTable`）。載入時的模型綁定驗證與 `kn.sjkn` 的摘要 SHA-256 快取在 `&StagedMapped` 上完成後即呼叫 `seal(self) -> Mapped`，關閉暫存的 fd／section handle 並盡力釋放驗證掃描留下的常駐頁表項（Apple／BSD 採同 inode 的先映射新視圖 `mmap`、後 `munmap` 舊視圖並關閉 fd；Linux 以 `madvise(MADV_DONTNEED = 4)` 盡力清除頁表項且於 `open_bounded` 結束即關閉 fd，忽略如鎖定頁的 `EINVAL`；Windows 經 RAII `OwnedSection` 先映射新視圖 `MapViewOfFile`、後 `UnmapViewOfFile` 舊視圖並 `CloseHandle`；任一平台若回收建議或重新映射失敗，仍靜默保留原有效映射並關閉 fd／section handle，不保證清除常駐頁，零日誌／路徑輸出）。注意：trigram 表的 CLI 摘要標記（`core/src/trigram.rs` 的 `Tri::tag`，經 `Lm::tri_tag` 呼叫）仍於首次查詢時延遲對已封存映射算整檔 SHA-256，該次查詢會使頁面重新進入常駐集。封存後的 `Mapped` 只存 `{ ptr, len }`，不保留任何 fd 或 section handle，也沒有內部可變性。解析與查詢直接在映射位元組上以小端序（`from_le_bytes`）就地讀取、不複製成 heap 陣列。測試與記憶體建構 API（`Lm::parse`、`Lm::parse_with_classes`、`Lm::add_kn`、`Lm::add_tri_for`）可用 `StagedBytes::Mem(Vec<u8>)` 當位元組來源，解析與打分相同。
 - 映射期間這些檔案都不能原地截短或改寫（被截掉的頁面會 SIGBUS，改寫會破壞載入時驗過的不變量）；建置工具（`build_lm.py`、`build_classes.py`、`kn_cont.py`、`build_trigram.py`）與安裝流程一律先寫暫存檔再以 rename／`os.replace` 換上，舊版移走。這件事寫在 `core/include/shanjie.h`、映射型別與 `lm.rs` 的註解。
-- 記憶體：映射的頁面是乾淨的檔案頁，系統可隨時丟掉，不計入程序的 phys_footprint（活動監視器的「記憶體」欄）；載入檢查（檔頭驗證、SHA-256 計算、排序與範圍檢查）會順序讀過映射頁，所以 max RSS 仍會把讀過的頁面算進去。看記憶體成本時以 peak memory footprint 與載入後常駐 `phys_footprint` 為準。
+- 記憶體：映射的頁面是乾淨的檔案頁，系統可隨時丟掉，在 Apple 平台上原本就不計入程序的 `phys_footprint`（活動監視器的「記憶體」欄）；`seal()` 盡力讓每個檔案驗證完的立即常駐頁數（`ri_resident_size`／`vmmap` Resident／Linux `/proc/self/smaps` `Rss`／Windows Working Set）降回接近 0 MiB，同時保留乾淨頁在作業系統頁快取／Standby List 裡。實際累計 `ru_maxrss` 峰值視載入流程與設定而定：獨立循序載入單檔時各檔的驗證常駐不互相疊加，但像引擎載入 `predidx-core.sjpi` 時，`core/src/predidx.rs` 驗證詞庫與 `core/src/lm.rs` 走訪已封存模型詞彙會讓多份映射頁面同時駐留（詳見 `core/tests/mmap_rss.rs` 實測流程）。`phys_footprint`（匿名髒頁）不受 `seal()` 改變；看記憶體成本時區分常駐頁（`ri_resident_size`／`ru_maxrss`）與髒頁足跡（`phys_footprint`）。
 - 取捨：用映射並就地讀取而不是 `std::fs::read` 加 heap `Vec` 複本，因為 133 MB 的書面 trigram 表、88 MB 的通語、6 MB 的辨類、1.6 MB 的承接與 4.7 MB 的常談表若整檔讀進匿名記憶體或保留堆上陣列，會讓使用者看到的記憶體大幅增加。
 
 ### 3.6 各設定的打分
@@ -229,6 +229,7 @@
 - **讀檔時機**：建立引擎時讀一次（`Engine::new*`；`engine::load_word_boosts` 讀 `word-boost.tsv` 與遮罩內詞包的加分表，合成一張交給解碼器，兩者各自檢查，每張詞包加分表各逐行讀一次 `mcbpmf-data.txt` 與 `overlay-add.tsv`，約 45 ms）；`new_shared` 再讀一次（`docs/spec/c-abi.md` §5.4：`word-boost.tsv` 的位元組和來源引擎讀到的相同時沿用它檢查過的表，不同就重新檢查；共用部分只存 `word-boost.tsv` 的表，詞包加分表依新引擎自己的遮罩每次重讀、重新合成，所以從開著醫學切到關掉時新引擎不帶醫學的列）；`load_lm` 不再讀，把建立時讀到的表交給封頂後的詞庫。
 - **常數**：`WORD_BOOST` 是 `core/src/lm.rs` 的具名常數，一個值，聊天與書面、三檔語意校正強度、語意校正開或關都一樣，沒有使用者開關，不在 `shanjie.h`。選法：格點 {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0}，在學校檢查集（`eval/dev/names/schools.txt`）這張表與重排保護詞處理的列上、出貨的聊天設定，取第一名打出最多的值（同數取最小）：2.0（22 列中 10 列；不加分 4 列；同一個值只開 n-gram 17 列，其餘被語意校正與常談換成常用詞）。
 - **評測開關**：評測 CLI 與重播的 `--no-word-boost` 關掉這一項（含詞包加分表；輸出等於缺檔）；`--word-boost V`（V > 0，前提是至少載入一張加分表）換掉 `WORD_BOOST`（含詞包加分表），選值的格點用它跑、不重編；引擎端是 `Engine::set_word_boost(on, value)`（只有 Rust API，不在 `shanjie.h`，換世代號）。摘要行標記見 §9。
+- **語意校正精選防拆連動**：啟用中的加分表詞（`boost_on` 且值非 `0.0`）同時屬於語意校正的精選詞防拆集合（`CappedLexicon::is_curated`，見 `docs/spec/semantic-rerank.md` §3.4.1）；關閉或值為 `0.0` 時不計入。
 - Python 參考實作不實作這一項（§9）；和 Python 逐位元組比較的 golden 帶 `--no-word-boost`。
 
 ## 5. 讀音項
@@ -351,6 +352,7 @@
 - 音節序列用第一名路徑實際用的讀音（`Lexicon::path_readings_with_fuzzy`，帶 §6.6 的位置表與解碼用的旗標，只轉送位元 4、5，位元 0–3 不進手動詞遮罩；`path_readings` 是旗標 0 的同名介面、簽名不變）：鄰鍵與單一注音輸入把詞庫沒有的音節讀成替代讀音、三聲變調或輕聲來源讀成詞庫讀音時，用那個詞庫讀音，所以手動詞經由容錯或變調成為第一名時也受保護。
 - **只對這一次工作的保護**：n-gram 第一名經由中英混合詞的邊（§4.7）解出漢字部分時，引擎建這一段的重排工作時把（漢字部分、那幾個音節、段落開頭這個位置）當成這一次工作的受保護詞，規則和手動詞相同：沒有在段落開頭保有它的候選被遮掉。它不進 `ManualSet`、不寫進 `rerank-protect.tsv`，第一名沒有走那條邊時不保護任何東西，所以沒有英文在前面時同樣的讀音照常重排（`pool_lists` 的最後一個參數；`the_mixed_word_masks_for_its_job_only`、`every_shipped_row_alone_is_its_writing_in_the_six_settings`）。評測 CLI 沒有這條邊，也就沒有這個來源。
 - 沒有手動詞時完全照舊；`--tinylm-scores` 每列多一個欄位列出被遮掉的候選索引（沒有就是空）。
+- 另見 `docs/spec/semantic-rerank.md` §3.4.1（精選詞防拆軟門檻 `GAMMA_SPLIT = 3.0`）：與此節的硬遮罩正交，對精選詞僅加軟罰分而仍保留高似然拆詞路徑。
 - 重排的其餘部分（融合、τ、δ）見 `docs/spec/semantic-rerank.md`。
 
 ## 8. 詞庫讀音規則

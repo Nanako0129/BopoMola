@@ -99,6 +99,8 @@
       <Component Id="CPackBeautyJson" Directory="PacksDir" Guid="*"><File Id="FPackBeautyJson" Source="$(var.Repo)\data\packs\beauty.json" KeyPath="yes" /></Component>
 
       <Component Id="CLmBigram" Directory="LmDir" Guid="*"><File Id="FLmBigram" Source="$(var.Repo)\data\lm\bigram.sjlm" KeyPath="yes" /></Component>
+      <!-- docs/spec/models.md §2.4: the word offsets and back-off weights of bigram.sjlm, beside it (scripts/windows/build-msi.ps1 builds the file into the binaries folder). -->
+      <Component Id="CLmBigramIdx" Directory="LmDir" Guid="*"><File Id="FLmBigramIdx" Source="$(var.Bin)\bigram.sjli" KeyPath="yes" /></Component>
       <Component Id="CLmClasses" Directory="LmDir" Guid="*"><File Id="FLmClasses" Source="$(var.Repo)\data\lm\classes.sjc" KeyPath="yes" /></Component>
       <Component Id="CLmKn" Directory="LmDir" Guid="*"><File Id="FLmKn" Source="$(var.Repo)\data\lm\kn.sjkn" KeyPath="yes" /></Component>
       <Component Id="CLmTrigram" Directory="LmDir" Guid="*"><File Id="FLmTrigram" Source="$(var.Repo)\data\lm\trigram.sjt3" KeyPath="yes" /></Component>
