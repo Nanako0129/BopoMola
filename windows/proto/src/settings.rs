@@ -43,6 +43,8 @@ pub const VAL_PACK_QUOTES: &str = "PackQuotes";
 pub const VAL_PACK_IT: &str = "PackIt";
 pub const VAL_PACK_MEME: &str = "PackMeme";
 pub const VAL_PACK_BEAUTY: &str = "PackBeauty";
+pub const VAL_PACK_MEDICAL: &str = "PackMedical";
+pub const VAL_PACK_LEGAL: &str = "PackLegal";
 
 // Fuzzy input (Candidates page)
 pub const VAL_FUZZY_FLAGS: &str = "FuzzyFlags";
@@ -80,7 +82,9 @@ pub const PACK_QUOTES: u32 = 2;
 pub const PACK_IT: u32 = 4;
 pub const PACK_MEME: u32 = 8;
 pub const PACK_BEAUTY: u32 = 16;
-/// Packs shipped in the W1 MSI (`SHANJIE_PACK_ACG | SHANJIE_PACK_IT`). W6 expands this to `0x1F`.
+pub const PACK_MEDICAL: u32 = 32;
+pub const PACK_LEGAL: u32 = 64;
+/// Packs shipped in the W1 MSI (`SHANJIE_PACK_ACG | SHANJIE_PACK_IT`). W6 expanded this to `0x1F`; v1.2.0 expands to `0x7F` (7 packs).
 pub const W1_PACKS_MASK: u32 = PACK_ACG | PACK_IT;
 
 /// Maximum number of `AppProfiles` entries loaded from HKCU.
@@ -166,6 +170,8 @@ pub struct Settings {
     pub pack_it: bool,
     pub pack_meme: bool,
     pub pack_beauty: bool,
+    pub pack_medical: bool,
+    pub pack_legal: bool,
 
     // Fuzzy input
     /// 6-bit mask `0..=63` (default 0).
@@ -212,6 +218,8 @@ impl Default for Settings {
             pack_it: true,
             pack_meme: true,
             pack_beauty: true,
+            pack_medical: false,
+            pack_legal: false,
             fuzzy_flags: 0,
             tone3_sandhi: true,
             candidate_vertical: true,
@@ -309,6 +317,8 @@ impl Settings {
             pack_it: clamp_bool(get(VAL_PACK_IT), def.pack_it),
             pack_meme: clamp_bool(get(VAL_PACK_MEME), def.pack_meme),
             pack_beauty: clamp_bool(get(VAL_PACK_BEAUTY), def.pack_beauty),
+            pack_medical: clamp_bool(get(VAL_PACK_MEDICAL), def.pack_medical),
+            pack_legal: clamp_bool(get(VAL_PACK_LEGAL), def.pack_legal),
             fuzzy_flags: clamp_fuzzy_flags(get(VAL_FUZZY_FLAGS)),
             tone3_sandhi: clamp_bool(get(VAL_TONE3_SANDHI), def.tone3_sandhi),
             candidate_vertical: clamp_bool(get(VAL_CANDIDATE_VERTICAL), def.candidate_vertical),
@@ -317,13 +327,15 @@ impl Settings {
         }
     }
 
-    /// Full 5-bit pack mask (`SHANJIE_PACK_*`).
+    /// Full 7-bit pack mask (`SHANJIE_PACK_*`).
     pub fn packs_mask(&self) -> u32 {
         (u32::from(self.pack_acg) * PACK_ACG)
             | (u32::from(self.pack_quotes) * PACK_QUOTES)
             | (u32::from(self.pack_it) * PACK_IT)
             | (u32::from(self.pack_meme) * PACK_MEME)
             | (u32::from(self.pack_beauty) * PACK_BEAUTY)
+            | (u32::from(self.pack_medical) * PACK_MEDICAL)
+            | (u32::from(self.pack_legal) * PACK_LEGAL)
     }
 
     /// W1-active pack mask: restricted to the packs currently shipped in the MSI (`ACG | IT = 0x5`).
@@ -423,8 +435,9 @@ mod tests {
         assert!(s.demote_sensitive);
         assert!(s.rerank);
         assert_eq!(s.rerank_level, 1);
-        assert!(s.pack_acg && !s.pack_quotes && s.pack_it && s.pack_meme && s.pack_beauty);
+        assert!(s.pack_acg && !s.pack_quotes && s.pack_it && s.pack_meme && s.pack_beauty && !s.pack_medical && !s.pack_legal);
         assert_eq!(s.packs_mask(), PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY);
+        assert_eq!(s.packs_mask(), 29);
         assert_eq!(s.w1_packs_mask(), 0x5);
         assert_eq!(s.fuzzy_flags, 0);
         assert!(s.tone3_sandhi);
@@ -674,5 +687,46 @@ mod tests {
         let mut oob = Settings::default();
         oob.candidate_size = 9;
         assert_eq!(oob.to_client_config(1, 0, 0).candidate_size, CANDIDATE_SIZE_MAX);
+    }
+
+    #[test]
+    fn medical_and_legal_packs_parse_clamp_and_mask() {
+        let def = Settings::default();
+        assert_eq!(def.packs_mask(), 29);
+
+        // Absent -> default false, mask 29.
+        let s_none = Settings::from_lookup(|_| None, std::iter::empty());
+        assert!(!s_none.pack_medical && !s_none.pack_legal);
+        assert_eq!(s_none.packs_mask(), 29);
+
+        // 0 -> false, 1 -> true, out-of-range (2, u32::MAX) -> default false via clamp_bool.
+        for (raw, want) in [(0u32, false), (1, true), (2, false), (u32::MAX, false)] {
+            let mut m = HashMap::new();
+            m.insert(VAL_PACK_MEDICAL, raw);
+            m.insert(VAL_PACK_LEGAL, raw);
+            let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+            assert_eq!(s.pack_medical, want, "medical raw={raw}");
+            assert_eq!(s.pack_legal, want, "legal raw={raw}");
+            let expected_mask = if want { 29 | PACK_MEDICAL | PACK_LEGAL } else { 29 };
+            assert_eq!(s.packs_mask(), expected_mask, "raw={raw}");
+        }
+
+        // All 7 packs enabled -> 0x7F (127).
+        let mut all = HashMap::new();
+        for key in [
+            VAL_PACK_ACG,
+            VAL_PACK_QUOTES,
+            VAL_PACK_IT,
+            VAL_PACK_MEME,
+            VAL_PACK_BEAUTY,
+            VAL_PACK_MEDICAL,
+            VAL_PACK_LEGAL,
+        ] {
+            all.insert(key, 1u32);
+        }
+        let s_all = Settings::from_lookup(|k| all.get(k).copied(), std::iter::empty());
+        assert!(s_all.pack_acg && s_all.pack_quotes && s_all.pack_it && s_all.pack_meme && s_all.pack_beauty && s_all.pack_medical && s_all.pack_legal);
+        assert_eq!(s_all.packs_mask(), 0x7F);
+        assert_eq!(s_all.packs_mask(), 127);
     }
 }
