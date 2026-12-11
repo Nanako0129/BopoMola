@@ -1419,6 +1419,9 @@ pub struct Engine {
     /// docs/spec/keys-and-composition.md §6.1: under key scheme 0, Space and Down on a composition open the window over the range rule 15d
     /// takes under key scheme 1 (rightward from the cursor, the last unit at the end), with the shown item first (default off; `set_candidate_forward`).
     candidate_forward: bool,
+    /// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys put their full-width
+    /// mark in as they do under key scheme 1 (default off; `set_ctrl_punct`). Key scheme 1 always takes them.
+    ctrl_punct: bool,
     /// Key scheme (`set_key_scheme`): 0 the rules of docs/spec/keys-and-composition.md §4.1 (default), 1 the `m` rows. A candidate window keeps the one it opened with (`Cands::ms`).
     key_scheme: u8,
     /// Vertical 3-column expand (`set_vertical_expand`, default false): latched at window open (`Cands::win_expand`).
@@ -2602,6 +2605,7 @@ impl Engine {
             predict_on: true,
             cand_vertical: false,
             candidate_forward: false,
+            ctrl_punct: false,
             key_scheme: 0,
             vertical_expand: false,
             punct_layout: 0,
@@ -3756,6 +3760,14 @@ impl Engine {
     pub fn set_candidate_forward(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
         self.candidate_forward = on;
+        self.handled()
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.1: rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys under key scheme 0 (default off). On, they act
+    /// as under key scheme 1, the same code; `Ctrl+\` stays key scheme 0's (rule 2). Key scheme 1 always takes them. Nothing shown changes.
+    pub fn set_ctrl_punct(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.ctrl_punct = on;
         self.handled()
     }
 
@@ -6793,8 +6805,9 @@ impl Engine {
             return self.handled();
         }
 
-        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation.
-        if ms && is_char {
+        // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
+        // Not in the ASCII state, as in `dispatch_key` and pinyin mode: the keys pass on.
+        if (ms || self.ctrl_punct) && is_char && !self.ascii {
             let ms_mark = if m == MOD_CONTROL {
                 MS_CTRL_PUNCT.iter().find(|&&(c, _)| c == k.ch).map(|&(_, p)| p)
             } else if m == (MOD_CONTROL | MOD_SHIFT) {
@@ -8022,7 +8035,8 @@ impl Engine {
         // an exception to rule 1 (any unfinished syllable goes, including `drun_is_s1()`, and an open window closes);
         // `Ctrl+\` and all other `Ctrl+<key>` / `Ctrl+Shift+<key>` pass through.
         // Not with an English run or digit-showing `drun` open, nor in the ASCII state: those pass on as rule 1 says.
-        if ms && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
+        // Key scheme 0 with `ctrl_punct` (docs/spec/keys-and-composition.md §4.1.1) takes the same keys here; `Ctrl+\` stays its rule 2.
+        if (ms || self.ctrl_punct) && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
             let ms_mark = if m == MOD_CONTROL {
                 MS_CTRL_PUNCT.iter().find(|&&(c, _)| c == k.ch).map(|&(_, p)| p)
             } else if m == (MOD_CONTROL | MOD_SHIFT) {

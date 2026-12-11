@@ -1321,6 +1321,10 @@ fn pipe_server_default_mask_29_and_quotes_hot_reload() {
     check(type_word(&mut c, MEME_KEYS) == w("可以色色"), "pipe default mask 29 decodes meme");
     check(type_word(&mut c, BEAUTY_KEYS) == w("眉彩膏"), "pipe default mask 29 decodes beauty");
     check(type_word(&mut c, QUOTES_KEYS) != w("馬冬梅"), "pipe default mask 29 keeps quotes off");
+    match c.call(&ClientMsg::GetConfig) {
+        ServerMsg::Config(wire_cfg) => check(wire_cfg.loaded_packs_mask == 29, "pipe GetConfig reports default loaded_packs_mask 29"),
+        _ => fail("GetConfig did not return Config"),
+    }
 
     let mut initial = Settings::default();
     initial.key_scheme = 0;
@@ -1328,11 +1332,24 @@ fn pipe_server_default_mask_29_and_quotes_hot_reload() {
 
     let mut quotes_on = initial.clone();
     quotes_on.pack_quotes = true;
-    check(driver.apply(quotes_on), "ReloadDriver applies quotes=true");
+    check(driver.apply(quotes_on.clone()), "ReloadDriver applies quotes=true");
     check(type_word(&mut c, QUOTES_KEYS) == w("馬冬梅"), "pipe hot-reloaded quotes=true decodes 馬冬梅");
+
+    let mut all_on = quotes_on;
+    all_on.pack_medical = true;
+    all_on.pack_legal = true;
+    check(driver.apply(all_on), "ReloadDriver applies medical=true and legal=true");
+    match c.call(&ClientMsg::GetConfig) {
+        ServerMsg::Config(wire_cfg) => check(wire_cfg.loaded_packs_mask == 0x7F, "pipe GetConfig propagates loaded_packs_mask 0x7F"),
+        _ => fail("GetConfig did not return Config"),
+    }
 
     check(driver.apply(initial), "ReloadDriver restores default mask 29");
     check(type_word(&mut c, QUOTES_KEYS) != w("馬冬梅"), "pipe restored mask 29 turns quotes off");
+    match c.call(&ClientMsg::GetConfig) {
+        ServerMsg::Config(wire_cfg) => check(wire_cfg.loaded_packs_mask == 29, "pipe GetConfig restores loaded_packs_mask 29"),
+        _ => fail("GetConfig did not return Config"),
+    }
     restore_test_baseline();
 }
 

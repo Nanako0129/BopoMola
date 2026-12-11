@@ -1252,6 +1252,67 @@ fn timing_flypy_completions_real_model_and_50k_records() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, `set_ctrl_punct` gives Flypy rule 1m's 11 keys as key scheme 1 does (the same code in
+/// `dispatch_flypy`): on an empty composition the mark is sent, while composing the sentence is sent with the mark after it. `Ctrl+\` stays key scheme 0's.
+#[test]
+fn ctrl_punct_does_in_flypy_what_key_scheme_1_does() {
+    let marks = [
+        (',', MOD_CONTROL, '，'),
+        ('.', MOD_CONTROL, '。'),
+        (';', MOD_CONTROL, '；'),
+        ('\'', MOD_CONTROL, '、'),
+        ('[', MOD_CONTROL, '【'),
+        (']', MOD_CONTROL, '】'),
+        ('1', MOD_CONTROL | MOD_SHIFT, '！'),
+        ('/', MOD_CONTROL | MOD_SHIFT, '？'),
+        (';', MOD_CONTROL | MOD_SHIFT, '：'),
+        ('[', MOD_CONTROL | MOD_SHIFT, '｛'),
+        (']', MOD_CONTROL | MOD_SHIFT, '｝'),
+    ];
+    for (ch, m, mark) in marks {
+        for typed in ["", "nihk"] {
+            let mut ms = flypy();
+            ms.set_key_scheme(1).unwrap();
+            let mut on = flypy();
+            on.set_ctrl_punct(true).unwrap();
+            let mut off = flypy();
+            for c in typed.chars() {
+                ms.key(plain(c)).unwrap();
+                on.key(plain(c)).unwrap();
+                off.key(plain(c)).unwrap();
+            }
+            let want = ms.key(Key::ch(ch, m)).unwrap();
+            let got = on.key(Key::ch(ch, m)).unwrap();
+            assert!(got.handled == want.handled && got.commit == want.commit && got.preedit == want.preedit, "{ch} mod {m} after {typed:?}");
+            let sent = if typed.is_empty() { mark.to_string() } else { format!("你好{mark}") };
+            assert!(got.handled && got.commit == sent && got.preedit.is_empty(), "{ch} mod {m} after {typed:?}");
+            assert!(!off.key(Key::ch(ch, m)).unwrap().handled, "{ch} mod {m} after {typed:?}: off, rule 1 passes it on");
+        }
+    }
+    let mut on = flypy();
+    on.set_ctrl_punct(true).unwrap();
+    let o = on.key(Key::ch('\\', MOD_CONTROL)).unwrap();
+    assert!(o.handled && o.commit == "、", "Ctrl+\\ stays key scheme 0's");
+}
+
+/// The ASCII state passes rule 1m's keys on in Flypy as in the other layouts, under key scheme 1 and with `set_ctrl_punct` alike.
+#[test]
+fn ctrl_punct_keys_pass_on_in_the_ascii_state_in_flypy() {
+    for scheme_1 in [true, false] {
+        let mut e = flypy();
+        if scheme_1 {
+            e.set_key_scheme(1).unwrap();
+        } else {
+            e.set_ctrl_punct(true).unwrap();
+        }
+        e.set_ascii(true).unwrap();
+        for (ch, m) in [(',', MOD_CONTROL), ('.', MOD_CONTROL), ('/', MOD_CONTROL | MOD_SHIFT), ('1', MOD_CONTROL | MOD_SHIFT)] {
+            let o = e.key(Key::ch(ch, m)).unwrap();
+            assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty(), "{ch} mod {m}, scheme 1 {scheme_1}");
+        }
+    }
+}
+
 // ============================================================================
 // SHUANGPIN-SCHEME-1: Built-in completeness, `;` routing, 4-format equivalence,
 // full security matrix, DoS caps, Shared/async isolation, and 10k+ fuzz tests.

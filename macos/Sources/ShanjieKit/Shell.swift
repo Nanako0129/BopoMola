@@ -299,11 +299,13 @@ public final class MemoryFuzzyStore: FuzzyStore {
 }
 
 /// Where the "部分符號使用半形" switch and its 27-bit symbol mask are kept (docs/spec/keys-and-composition.md §8.1):
-/// `halfPunct` `nil` means never chosen (off); `halfPunctMask` `nil` means never chosen (`CoreEngine.halfPunctDefaultMask`).
+/// `halfPunct` `nil` means never chosen (off); `halfPunctMask` `nil` means never chosen (`CoreEngine.halfPunctDefaultMask`). It also keeps
+/// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1): `ctrlPunct` `nil` means never chosen (off).
 @MainActor
 public protocol HalfPunctStore: AnyObject {
     var halfPunct: Bool? { get set }
     var halfPunctMask: UInt32? { get set }
+    var ctrlPunct: Bool? { get set }
 }
 
 /// The in-memory HalfPunctStore.
@@ -311,9 +313,11 @@ public protocol HalfPunctStore: AnyObject {
 public final class MemoryHalfPunctStore: HalfPunctStore {
     public var halfPunct: Bool?
     public var halfPunctMask: UInt32?
-    public init(halfPunct: Bool? = nil, halfPunctMask: UInt32? = nil) {
+    public var ctrlPunct: Bool?
+    public init(halfPunct: Bool? = nil, halfPunctMask: UInt32? = nil, ctrlPunct: Bool? = nil) {
         self.halfPunct = halfPunct
         self.halfPunctMask = halfPunctMask
+        self.ctrlPunct = ctrlPunct
     }
 }
 
@@ -829,6 +833,8 @@ public final class Shell {
     private let halfPunctStore: HalfPunctStore
     /// docs/spec/keys-and-composition.md §8.1: whether selected symbol keys send half-width characters directly (default off); sent to every engine `setUp` configures.
     public private(set) var halfPunctOn = false
+    /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1, default off): sent to every engine `build()` makes and on every change.
+    public private(set) var ctrlPunctOn = false
     /// docs/spec/keys-and-composition.md §8.1: the 27-bit symbol mask kept even while `halfPunctOn` is off; unknown bits are masked off on load and write.
     public private(set) var halfPunctMask: UInt32 = CoreEngine.halfPunctDefaultMask
     var effectiveHalfPunctMask: UInt32 { halfPunctOn ? halfPunctMask : 0 }
@@ -1265,6 +1271,7 @@ public final class Shell {
         punctLayout = PunctLayout(stored: layoutStore.punctLayout)
         self.halfPunctStore = halfPunctStore
         halfPunctOn = halfPunctStore.halfPunct ?? false
+        ctrlPunctOn = halfPunctStore.ctrlPunct ?? false
         halfPunctMask = (halfPunctStore.halfPunctMask ?? CoreEngine.halfPunctDefaultMask) & CoreEngine.halfPunctAllMask
         self.shiftHint = shiftHint
         self.englishNoticeStore = englishNoticeStore
@@ -1429,6 +1436,10 @@ public final class Shell {
 
     func applyHalfPunctMask(_ mask: UInt32) {
         if let o = owner { o.applyHalfPunctMask(mask) } else { dropOnFailure(setHalfPunctMask(mask)) }
+    }
+
+    func applyCtrlPunct(_ on: Bool) {
+        if let o = owner { o.applyCtrlPunct(on) } else { dropOnFailure(setCtrlPunct(on)) }
     }
 
     func applyEnglishOverwrite(_ on: Bool) {
@@ -1657,6 +1668,15 @@ public final class Shell {
         halfPunctStore.halfPunctMask = clean
         defer { changed() }
         return engine?.setHalfPunct(effectiveHalfPunctMask)
+    }
+
+    /// The settings window's 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1): stored, and sent to the engine, whose next key reads it.
+    /// Nothing shown changes, so the snapshot is not applied.
+    func setCtrlPunct(_ on: Bool) -> CoreResult? {
+        ctrlPunctOn = on
+        halfPunctStore.ctrlPunct = on
+        defer { changed() }
+        return engine?.setCtrlPunct(on)
     }
 
     /// The menu's choice (docs/spec/semantic-rerank.md §8.2): stored, and sent to the engine, which recomputes the composition (off: the n-gram
@@ -2063,6 +2083,10 @@ public final class Shell {
         halfPunctSent.append(halfPunct)
         if case .failed(let c) = e.setHalfPunct(halfPunct) {
             Log.shell.error("shanjie_engine_set_half_punct failed, code \(c)")
+        }
+        // And rule 1m's Ctrl keys (docs/spec/keys-and-composition.md §4.1.1), every time: the core's default is off.
+        if case .failed(let c) = e.setCtrlPunct(ctrlPunctOn) {
+            Log.shell.error("shanjie_engine_set_ctrl_punct failed, code \(c)")
         }
         // A rebuilt engine starts with the core's default (off since S7c-2c), and load_tinylm leaves the switch alone: the shell's
         // own value is sent every time, so the core's default never decides.
@@ -2816,6 +2840,11 @@ public final class Session {
     /// 部分符號使用半形: nothing shown changes, so only a failure is handled.
     func applyHalfPunct(_ on: Bool) {
         if case .failed(let c)? = shell.setHalfPunct(on) { _ = fail(c) }
+    }
+
+    /// 用 Ctrl 打全形標點: nothing shown changes, so only a failure is handled.
+    func applyCtrlPunct(_ on: Bool) {
+        if case .failed(let c)? = shell.setCtrlPunct(on) { _ = fail(c) }
     }
 
     func applyHalfPunctMask(_ mask: UInt32) {

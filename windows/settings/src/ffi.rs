@@ -129,6 +129,8 @@ fn write_settings_fields(o: &mut ObjWriter<'_>, s: &Settings) {
     o.kv_bool("pack_it", s.pack_it);
     o.kv_bool("pack_meme", s.pack_meme);
     o.kv_bool("pack_beauty", s.pack_beauty);
+    o.kv_bool("pack_medical", s.pack_medical);
+    o.kv_bool("pack_legal", s.pack_legal);
     o.kv_u32("fuzzy_flags", s.fuzzy_flags);
     o.kv_bool("tone3_sandhi", s.tone3_sandhi);
     o.kv_bool("candidate_vertical", s.candidate_vertical);
@@ -767,7 +769,7 @@ mod tests {
     use shanjie_win_proto::settings::{
         VAL_ABBREVIATION, VAL_BROWSER_FIRST_SYLLABLE, VAL_CANDIDATE_FORWARD, VAL_CANDIDATE_SIZE, VAL_CANDIDATE_VERTICAL, VAL_CJK_SPACING, VAL_DEMOTE_SENSITIVE, VAL_DIAG_LOG, VAL_ENGLISH,
         VAL_ENGLISH_KEY_ORDER, VAL_ENGLISH_OVERWRITE, VAL_ENGLISH_RAW_PREEDIT, VAL_ENGLISH_REVERSAL_GUARD, VAL_FUZZY_FLAGS, VAL_HALF_PUNCT, VAL_HALF_PUNCT_MASK, VAL_KEY_SCHEME, VAL_LAYOUT, VAL_PACK_ACG, VAL_PACK_BEAUTY,
-        VAL_PACK_IT, VAL_PACK_MEME, VAL_PACK_QUOTES, VAL_PREDICTION, VAL_PROFILE_MODE, VAL_PUNCT_LAYOUT, VAL_RERANK, VAL_RERANK_LEVEL, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE, VAL_TONE3_SANDHI,
+        VAL_PACK_IT, VAL_PACK_LEGAL, VAL_PACK_MEDICAL, VAL_PACK_MEME, VAL_PACK_QUOTES, VAL_PREDICTION, VAL_PROFILE_MODE, VAL_PUNCT_LAYOUT, VAL_RERANK, VAL_RERANK_LEVEL, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE, VAL_TONE3_SANDHI,
     };
 
     #[test]
@@ -806,6 +808,7 @@ mod tests {
         assert!(json.contains(r#""app_profiles":[{"name":"code.exe","mode":1},{"name":"notepad.exe","mode":0}]"#));
         assert!(json.contains(r#""candidate_forward":false,"prediction":true"#));
         assert!(json.contains(r#""english_overwrite":false,"english_raw_preedit":false,"shift_toggle":true,"shift_side":1,"cjk_spacing":false"#));
+        assert!(json.contains(r#""pack_beauty":true,"pack_medical":false,"pack_legal":false"#));
         assert!(json.contains(r#""win_shift_hotkey_mode":"alt_shift""#));
         assert!(json.contains(r#""status":"available","available_version":[1,2,3],"status_text":"更新狀態：有新版本可用（1.2.3）。""#));
         assert!(json.contains(r#""connected":true,"learning_status_flags":0"#));
@@ -852,8 +855,8 @@ mod tests {
     }
 
     #[test]
-    fn dword_allowlist_accepts_all_31_settings_keys_and_rejects_unknown_or_update_keys() {
-        let all_31 = [
+    fn dword_allowlist_accepts_all_33_settings_keys_and_rejects_unknown_or_update_keys() {
+        let all_33 = [
             VAL_KEY_SCHEME,
             VAL_LAYOUT,
             VAL_PUNCT_LAYOUT,
@@ -880,16 +883,24 @@ mod tests {
             VAL_PACK_IT,
             VAL_PACK_MEME,
             VAL_PACK_BEAUTY,
+            VAL_PACK_MEDICAL,
+            VAL_PACK_LEGAL,
             VAL_FUZZY_FLAGS,
             VAL_TONE3_SANDHI,
             VAL_CANDIDATE_VERTICAL,
             VAL_CANDIDATE_SIZE,
             VAL_DIAG_LOG,
         ];
-        assert_eq!(all_31.len(), 31);
-        for key in all_31 {
+        assert_eq!(all_33.len(), 33);
+        for key in all_33 {
             assert!(helpers::validate_settings_dword(key, 1).is_some(), "{key} must be allowlisted");
         }
+        assert_eq!(helpers::validate_settings_dword(VAL_PACK_MEDICAL, 0), Some(0));
+        assert_eq!(helpers::validate_settings_dword(VAL_PACK_MEDICAL, 1), Some(1));
+        assert_eq!(helpers::validate_settings_dword(VAL_PACK_MEDICAL, 42), Some(1));
+        assert_eq!(helpers::validate_settings_dword(VAL_PACK_LEGAL, 0), Some(0));
+        assert_eq!(helpers::validate_settings_dword(VAL_PACK_LEGAL, 1), Some(1));
+        assert_eq!(helpers::validate_settings_dword(VAL_PACK_LEGAL, 42), Some(1));
         assert_eq!(helpers::validate_settings_dword(VAL_ENGLISH_RAW_PREEDIT, 0), Some(0));
         assert_eq!(helpers::validate_settings_dword(VAL_ENGLISH_RAW_PREEDIT, 1), Some(1));
         assert_eq!(helpers::validate_settings_dword(VAL_ENGLISH_RAW_PREEDIT, 42), Some(1));
