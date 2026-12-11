@@ -1,4 +1,4 @@
-//! Writing `settings.conf` (LINUX-C7 §2.3 items 2-6; docs/spec/linux.md §8.3).
+//! Writing `settings.conf` (LINUX-C7 §2.3 items 2-6; docs/spec/linux.md §10.3).
 //!
 //! - Folder: with an absolute `XDG_CONFIG_HOME` only the last level `bopomola` is created (0700) and a missing
 //!   `XDG_CONFIG_HOME` means no write; otherwise `.config` and `bopomola` are created under the `$HOME` descriptor (owner
@@ -291,6 +291,10 @@ mod tests {
         assert_eq!(std::fs::metadata(conf(&x)).unwrap().ino(), ino);
         put(&x, &[("KeyScheme", 0)]).unwrap();
         assert_ne!(std::fs::metadata(conf(&x)).unwrap().ino(), ino, "a changed file is a new inode (rename)");
+        // Linux C8 scheme 2 and punctuation layout 2 round-trip through write and read_hardened/parse.
+        put(&x, &[("KeyScheme", 2), ("PunctLayout", 2)]).unwrap();
+        let (text, _) = crate::read_hardened(&conf(&x)).unwrap();
+        assert_eq!((parse(&text).key_scheme, parse(&text).punct_layout), (2, 2));
         std::fs::remove_dir_all(&x).unwrap();
     }
 
@@ -456,7 +460,7 @@ mod tests {
     #[test]
     fn invalid_names_and_values_are_refused() {
         let x = scratch();
-        for c in [("KeyScheme", 2), ("Bogus", 0), ("Key\nScheme", 0), ("KeyScheme\n# x", 1), ("FuzzyFlags", 64)] {
+        for c in [("KeyScheme", 3), ("PunctLayout", 3), ("ShiftToggle", 2), ("Bogus", 0), ("Key\nScheme", 0), ("KeyScheme\n# x", 1), ("FuzzyFlags", 64)] {
             assert_eq!(put(&x, &[c]), Err(WriteError::Invalid), "{c:?}");
         }
         assert!(!x.join("bopomola").exists(), "refused before anything is created");

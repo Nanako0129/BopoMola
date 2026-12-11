@@ -1,4 +1,4 @@
-//! `bopomola-settings`, the Linux settings program (docs/spec/linux.md §8; LINUX-C7 §2.1, §2.2, §2.5 item 1): one libadwaita
+//! `bopomola-settings`, the Linux settings program (docs/spec/linux.md §10; LINUX-C7 §2.1, §2.2, §2.5 item 1): one libadwaita
 //! window with the pages of the macOS settings window (macos/Sources/Shanjie/SettingsWindow.swift). Every change is written at
 //! once through `bopomola-settings-file` (no 套用 button); the engine reloads the file within about 2 s.
 //!
@@ -22,7 +22,7 @@ use std::rc::Rc;
 const APP_ID: &str = "dev.bopomola.Settings";
 /// The rows of settings the Linux engine does not use yet show this and are greyed (the value is kept).
 const NEXT_VERSION: &str = "下一版提供";
-/// docs/spec/linux.md §8: the installed path in the IBus component's `<setup>` and both desktop files (final path: packaging,
+/// docs/spec/linux.md §10: the installed path in the IBus component's `<setup>` and both desktop files (final path: packaging,
 /// LINUX-C9a2). The test below keeps the three equal.
 #[cfg(test)]
 const SETUP_PATH: &str = "/usr/libexec/bopomola/bopomola-settings";
@@ -205,9 +205,9 @@ fn build(app: &adw::Application) {
     // 一般
     let p = page(&win, "一般", "preferences-system-symbolic");
     let g = group(&p, "鍵盤");
-    cx.combo(&g, "按鍵習慣", &["Mac", "微軟注音"], ws::VAL_KEY_SCHEME, |s| s.key_scheme);
+    cx.combo(&g, "按鍵習慣", &["Mac", "微軟注音", "新酷音"], ws::VAL_KEY_SCHEME, |s| s.key_scheme);
     cx.combo(&g, "鍵盤排列", &["標準", "倚天", "小鶴雙拼"], ws::VAL_LAYOUT, |s| s.layout);
-    cx.combo(&g, "標點排列", &["macOS 注音", "小麥注音"], ws::VAL_PUNCT_LAYOUT, |s| s.punct_layout);
+    cx.combo(&g, "標點排列", &["macOS 注音", "小麥注音", "新酷音"], ws::VAL_PUNCT_LAYOUT, |s| s.punct_layout);
     let r = cx.switch(&g, "部分符號使用半形", ws::VAL_HALF_PUNCT, |s| s.half_punct);
     info(&r, "開啟後，下方勾選的符號鍵一律直接送出半形（中英混打關著也有效）；原本的全形仍可按 ↓ 選取。");
     let exp = adw::ExpanderRow::new();
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn every_choice_is_a_valid_value() {
         // The item index is the stored value: the last item is the largest value the writer takes.
-        for (name, n) in [(ws::VAL_KEY_SCHEME, 2), (ws::VAL_LAYOUT, 3), (ws::VAL_PUNCT_LAYOUT, 2), (ws::VAL_PROFILE_MODE, 3), (ws::VAL_SHIFT_SIDE, 3), (ws::VAL_RERANK_LEVEL, 3), (ws::VAL_CANDIDATE_VERTICAL, 2)] {
+        for (name, n) in [(ws::VAL_KEY_SCHEME, 3), (ws::VAL_LAYOUT, 3), (ws::VAL_PUNCT_LAYOUT, 3), (ws::VAL_PROFILE_MODE, 3), (ws::VAL_SHIFT_SIDE, 3), (ws::VAL_RERANK_LEVEL, 3), (ws::VAL_CANDIDATE_VERTICAL, 2)] {
             assert!(sf::valid(name, n - 1) && !sf::valid(name, n), "{name}");
         }
         for (bit, _) in ws::HALF_PUNCT_ITEMS {

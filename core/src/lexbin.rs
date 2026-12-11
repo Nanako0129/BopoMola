@@ -3,7 +3,7 @@
 //! loader's order: the header's bounds, the content hash, then `Core::validate`, every time. The engine maps the file read-only (`open`) and
 //! reads the large tables in place. R2: errors carry a kind (and the name of a data file) only.
 
-use crate::{le32, le64, Core, CoreBytes, CoreParts, ManualSet, Reading, Tab, VariantRow};
+use crate::{key_at, le32, le64, reading_at, search, Core, CoreBytes, CoreParts, Ent, KeyIds, ManualSet, Reading, Tab, VariantRow};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -367,22 +367,231 @@ fn syls_of(r: &str, err: LexbinError) -> R<Vec<String>> {
     Ok(r.split('-').map(String::from).collect())
 }
 
-/// The core of an image: the header and the layout checked (`container`), the heap tables decoded, the large tables located. Neither the hash nor
-/// `Core::validate` is run here (`parse` runs both). Nothing here panics on any bytes, and what it allocates is bounded by the caps counted
-/// here (`MAX_SYLS`, the row caps of invariants 25-27, the character counts of manual words and the syllable counts of manual and variant readings, `MAX_WORD_BYTES` for variant words): a small constant
-/// multiple of the sections' length, never a count read in the image.
-pub(crate) fn decode(bytes: CoreBytes) -> R<Core> {
-    let segs = {
-        let b = match &bytes {
-            CoreBytes::Owned(b) => &b[..],
-            CoreBytes::Mapped(m) => &m[..],
+/// Borrowed view over a `Core` and its image bytes, sharing one validation implementation between `Core::validate` (which reads
+/// `self.b()`) and `lexbin::open` (which validates against `&StagedMapped` before calling `staged.seal()`).
+struct CoreView<'a> {
+    core: &'a Core,
+    b: &'a [u8],
+}
+
+impl<'a> CoreView<'a> {
+    #[inline]
+    fn reading(&self, i: usize) -> Reading {
+        reading_at(self.b, self.core.readings, i)
+    }
+    #[inline]
+    fn colloq_reading(&self, i: usize) -> Reading {
+        reading_at(self.b, self.core.colloq, i)
+    }
+    #[inline]
+    fn ent(&self, p: usize) -> Ent {
+        let at = self.core.ents.off + p * 16;
+        Ent { off: le32(self.b, at), len: le32(self.b, at + 4), score: f64::from_bits(le64(self.b, at + 8)) }
+    }
+    #[inline]
+    fn by_word_at(&self, i: usize) -> u32 {
+        le32(self.b, self.core.by_word.off + i * 4)
+    }
+    #[inline]
+    fn pool_bytes(&self, off: u32, len: u32) -> &'a [u8] {
+        let (off, len) = (off as usize, len as usize);
+        if off + len > self.core.words.n {
+            return &[];
+        }
+        self.b.get(self.core.words.off + off..self.core.words.off + off + len).unwrap_or(&[])
+    }
+    #[inline]
+    fn pool_str(&self, off: u32, len: u32) -> &'a str {
+        std::str::from_utf8(self.pool_bytes(off, len)).unwrap_or("")
+    }
+    #[inline]
+    fn word_bytes(&self, p: usize) -> &'a [u8] {
+        let e = self.ent(p);
+        self.pool_bytes(e.off, e.len)
+    }
+    #[inline]
+    fn word(&self, p: usize) -> &'a str {
+        let e = self.ent(p);
+        self.pool_str(e.off, e.len)
+    }
+    #[inline]
+    fn key_of(&self, r: &Reading) -> KeyIds<'a> {
+        key_at(self.b, self.core.key_pool, r)
+    }
+    fn find(&self, ids: &[u32]) -> Option<usize> {
+        search(self.core.readings.n, |i| self.key_of(&self.reading(i)).cmp_ids(ids)).ok()
+    }
+    fn range(&self, r: usize) -> std::ops::Range<usize> {
+        let end = if r + 1 < self.core.readings.n { self.reading(r + 1).start as usize } else { self.core.main_ents };
+        self.reading(r).start as usize..end
+    }
+    fn colloq_range_of(&self, i: usize) -> std::ops::Range<usize> {
+        let end = if i + 1 < self.core.colloq.n { self.colloq_reading(i + 1).start as usize } else { self.core.ents.n };
+        self.colloq_reading(i).start as usize..end
+    }
+    fn word_index(&self, w: &str) -> Result<usize, usize> {
+        search(self.core.by_word.n, |i| self.word_bytes(self.by_word_at(i) as usize).cmp(w.as_bytes()))
+    }
+
+    fn all_entries(&self, mut wanted: Vec<(usize, String)>) -> bool {
+        wanted.sort_unstable();
+        wanted.chunk_by(|a, b| a.0 == b.0).all(|run| {
+            let words: std::collections::HashSet<&str> = self.range(run[0].0).map(|p| self.word(p)).collect();
+            run.iter().all(|(_, w)| words.contains(w.as_str()))
+        })
+    }
+
+    fn validate_variants(&self) -> R<()> {
+        let bad = Err(LexbinError::Variants);
+        let v = &self.core.variants;
+        if v.len() > MAX_VARIANTS {
+            return bad;
+        }
+        for (ri, row) in v {
+            if *ri >= self.core.readings.n || row.less == row.more || self.key_of(&self.reading(*ri)).cmp_ids(&self.core.ids(&row.reading)).is_ne() {
+                return bad;
+            }
+        }
+        if !self.all_entries(v.iter().flat_map(|(ri, r)| [(*ri, r.less.clone()), (*ri, r.more.clone())]).collect()) {
+            return bad;
+        }
+        let mut keys: Vec<(usize, &str)> = v.iter().map(|(ri, r)| (*ri, r.less.as_str())).collect();
+        keys.sort_unstable();
+        if keys.windows(2).any(|p| p[0] == p[1]) {
+            return bad;
+        }
+        let mut less: Vec<&str> = v.iter().map(|(_, r)| r.less.as_str()).collect();
+        less.sort_unstable();
+        if v.iter().any(|(_, r)| less.binary_search(&r.more.as_str()).is_ok()) {
+            return bad;
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> R<()> {
+        use LexbinError as E;
+        let b = self.b;
+        let core = self.core;
+        container(b)?;
+        // B: syllables.
+        let s = core.syl_names.len();
+        if s == 0 || !core.syl_names.iter().all(|n| name_ok(n)) || core.syl_ids.len() != s {
+            return Err(E::SylNames);
+        }
+        // A repeated colloquial name makes the map shorter than the section, and the last name's number (S + its index) is then S + c or
+        // more: the range check below refuses it.
+        let c = core.colloq_syls.len();
+        if !core.colloq_syls.keys().all(|n| name_ok(n) && !core.syl_ids.contains_key(n)) || !core.colloq_syls.values().all(|&i| (i as usize) >= s && (i as usize) < s + c) {
+            return Err(E::ColloqSyls);
+        }
+        if (s as u64) + (c as u64) >= u32::MAX as u64 {
+            return Err(E::SylCount);
+        }
+        // C: keys and readings (main readings, then colloquial ones: they tile the key pool in that order).
+        let mut key_at_pos: u64 = 0;
+        let mut walk = |n: usize, at: &dyn Fn(usize) -> Reading, max_id: usize| -> R<()> {
+            let mut prev: Option<Reading> = None;
+            for i in 0..n {
+                let r = at(i);
+                if r.key_len == 0 || r.key_len as usize > MAX_KEY_LEN {
+                    return Err(E::KeyLen);
+                }
+                if r.key_off as u64 != key_at_pos || key_at_pos + r.key_len as u64 > core.key_pool.n as u64 {
+                    return Err(E::KeyPool);
+                }
+                key_at_pos += r.key_len as u64;
+                let key = self.key_of(&r);
+                if key.iter().any(|k| k as usize >= max_id) {
+                    return Err(E::KeyIds);
+                }
+                if prev.is_some_and(|p| self.key_of(&p) >= key) {
+                    return Err(E::KeyOrder);
+                }
+                prev = Some(r);
+            }
+            Ok(())
         };
-        container(b)?
-    };
-    let b = match &bytes {
-        CoreBytes::Owned(b) => &b[..],
-        CoreBytes::Mapped(m) => &m[..],
-    };
+        walk(core.readings.n, &|i| self.reading(i), s)?;
+        walk(core.colloq.n, &|i| self.colloq_reading(i), s + c)?;
+        if key_at_pos != core.key_pool.n as u64 {
+            return Err(E::KeyPool);
+        }
+        let n = core.ents.n;
+        let starts_ok = |cnt: usize, at: &dyn Fn(usize) -> Reading, first: usize, end: usize| {
+            cnt > 0 && at(0).start as usize == first && (1..cnt).all(|i| at(i).start > at(i - 1).start) && (at(cnt - 1).start as usize) < end
+        };
+        if core.main_ents > n || !starts_ok(core.readings.n, &|i| self.reading(i), 0, core.main_ents) {
+            return Err(E::Readings);
+        }
+        if if core.colloq.n == 0 { core.main_ents != n } else { !starts_ok(core.colloq.n, &|i| self.colloq_reading(i), core.main_ents, n) } {
+            return Err(E::Colloq);
+        }
+        // D: entries and strings.
+        let pool = b.get(core.words.off..core.words.off + core.words.n).unwrap_or(&[]);
+        let Ok(pool) = std::str::from_utf8(pool) else { return Err(E::PoolUtf8) };
+        for p in 0..n {
+            let e = self.ent(p);
+            let end = e.off as u64 + e.len as u64;
+            if e.len == 0 || end > pool.len() as u64 || !pool.is_char_boundary(e.off as usize) || !pool.is_char_boundary(end as usize) || !e.score.is_finite() {
+                return Err(E::Entry);
+            }
+        }
+        // Invariant 18: one character per syllable, the colloquial rows and (the shipped data's self-check holds for them too) the main entries.
+        let ranges = (0..core.readings.n).map(|r| (self.range(r), self.reading(r).key_len)).chain((0..core.colloq.n).map(|i| (self.colloq_range_of(i), self.colloq_reading(i).key_len)));
+        for (range, klen) in ranges {
+            if range.clone().skip(1).any(|p| self.ent(p).score > self.ent(p - 1).score) {
+                return Err(E::ScoreOrder);
+            }
+            if range.into_iter().any(|p| self.word(p).chars().count() != klen as usize) {
+                return Err(E::WordLen);
+            }
+        }
+        if core.base_pool as usize > pool.len() {
+            return Err(E::BasePool);
+        }
+        // E: by_word.
+        let w = core.by_word.n;
+        if (0..w).any(|i| self.by_word_at(i) as usize >= core.main_ents) {
+            return Err(E::ByWordRange);
+        }
+        if (1..w).any(|i| self.word_bytes(self.by_word_at(i - 1) as usize) >= self.word_bytes(self.by_word_at(i) as usize)) {
+            return Err(E::ByWordOrder);
+        }
+        for p in 0..core.main_ents {
+            let Ok(i) = self.word_index(self.word(p)) else { return Err(E::ByWordMissing) };
+            // The winner: the highest score of the word, a tie going to the row first in the file (the smallest pool offset).
+            let (q, e, x) = (self.by_word_at(i) as usize, self.ent(p), self.ent(self.by_word_at(i) as usize));
+            if q != p && (e.score > x.score || (e.score == x.score && e.off < x.off)) {
+                return Err(E::ByWordWinner);
+            }
+        }
+        // F: bits, extra words, variant rows, manual rows.
+        if core.overlay_bits.n != w / 64 + 1 || le64(b, core.overlay_bits.off + w / 64 * 8) >> (w % 64) != 0 {
+            return Err(E::OverlayBits);
+        }
+        let x = &core.overlay_extra;
+        if x.len() > MAX_OVERLAY_EXTRA || x.iter().any(|s| s.is_empty() || self.word_index(s).is_ok()) || x.windows(2).any(|p| p[0] >= p[1]) {
+            return Err(E::OverlayExtra);
+        }
+        self.validate_variants()?;
+        let m = &core.manual.words;
+        if m.len() > MAX_MANUAL {
+            return Err(E::Manual);
+        }
+        let mut wanted = Vec::with_capacity(m.len());
+        for (wd, r) in m {
+            let ri = self.find(&core.ids(r)).filter(|_| wd.len() == r.len() && r.iter().all(|s| core.syl_ids.contains_key(s))).ok_or(E::Manual)?;
+            wanted.push((ri, wd.iter().collect::<String>()));
+        }
+        if !self.all_entries(wanted) {
+            return Err(E::Manual);
+        }
+        Ok(())
+    }
+}
+
+fn decode_with_bytes(b: &[u8], bytes: CoreBytes) -> R<Core> {
+    let segs = container(b)?;
     let sec = |i: usize| &b[segs[i].0..segs[i].0 + segs[i].1];
     let tab = |i: usize| Tab { off: segs[i].0, n: segs[i].1 / ELEM[i] };
     let syl_names = strings(sec(SEG_SYL_NAMES), LexbinError::SylNames, MAX_SYLS, usize::MAX)?;
@@ -436,6 +645,22 @@ pub(crate) fn decode(bytes: CoreBytes) -> R<Core> {
     Ok(Core { bytes, max_len, syl_ids, syl_names, key_pool, readings, ents, words, by_word, manual, variants, colloq, colloq_syls, main_ents, overlay_bits, overlay_extra, base_pool, meta })
 }
 
+/// The core of an image: the header and the layout checked (`container`), the heap tables decoded, the large tables located. Neither the hash nor
+/// `Core::validate` is run here (`parse` runs both). Nothing here panics on any bytes, and what it allocates is bounded by the caps counted
+/// here (`MAX_SYLS`, the row caps of invariants 25-27, the character counts of manual words and the syllable counts of manual and variant readings, `MAX_WORD_BYTES` for variant words): a small constant
+/// multiple of the sections' length, never a count read in the image.
+pub(crate) fn decode(bytes: CoreBytes) -> R<Core> {
+    let mut core = {
+        let b = match &bytes {
+            CoreBytes::Owned(b) => &b[..],
+            CoreBytes::Mapped(m) => &m[..],
+        };
+        decode_with_bytes(b, CoreBytes::Owned(Box::new([])))?
+    };
+    core.bytes = bytes;
+    Ok(core)
+}
+
 /// The loader's order on an image (docs/spec/lexicon-binary.md §4): the header's bounds, the content hash, then every structural check. The
 /// hash only guards against damage: the structural checks run whatever it says.
 pub(crate) fn parse(bytes: CoreBytes) -> R<Core> {
@@ -467,162 +692,12 @@ impl Core {
     /// memory from the text has none): invariants 1-3 and 5-27, in that order. Runs on a mapped core after decoding, on an image before
     /// `write_atomic` writes it, and in the tests on the core built from the text. At most O(N log N); no allocation from a count read in the image.
     pub(crate) fn validate(&self) -> R<()> {
-        use LexbinError as E;
-        let b = self.b();
-        container(b)?;
-        // B: syllables.
-        let s = self.syl_names.len();
-        if s == 0 || !self.syl_names.iter().all(|n| name_ok(n)) || self.syl_ids.len() != s {
-            return Err(E::SylNames);
-        }
-        // A repeated colloquial name makes the map shorter than the section, and the last name's number (S + its index) is then S + c or
-        // more: the range check below refuses it.
-        let c = self.colloq_syls.len();
-        if !self.colloq_syls.keys().all(|n| name_ok(n) && !self.syl_ids.contains_key(n)) || !self.colloq_syls.values().all(|&i| (i as usize) >= s && (i as usize) < s + c) {
-            return Err(E::ColloqSyls);
-        }
-        if (s as u64) + (c as u64) >= u32::MAX as u64 {
-            return Err(E::SylCount);
-        }
-        // C: keys and readings (main readings, then colloquial ones: they tile the key pool in that order).
-        let mut key_at: u64 = 0;
-        let mut walk = |n: usize, at: &dyn Fn(usize) -> Reading, max_id: usize| -> R<()> {
-            let mut prev: Option<Reading> = None;
-            for i in 0..n {
-                let r = at(i);
-                if r.key_len == 0 || r.key_len as usize > MAX_KEY_LEN {
-                    return Err(E::KeyLen);
-                }
-                if r.key_off as u64 != key_at || key_at + r.key_len as u64 > self.key_pool.n as u64 {
-                    return Err(E::KeyPool);
-                }
-                key_at += r.key_len as u64;
-                let key = self.key_of(&r);
-                if key.iter().any(|k| k as usize >= max_id) {
-                    return Err(E::KeyIds);
-                }
-                if prev.is_some_and(|p| self.key_of(&p) >= key) {
-                    return Err(E::KeyOrder);
-                }
-                prev = Some(r);
-            }
-            Ok(())
-        };
-        walk(self.readings.n, &|i| self.reading(i), s)?;
-        walk(self.colloq.n, &|i| self.colloq_reading(i), s + c)?;
-        if key_at != self.key_pool.n as u64 {
-            return Err(E::KeyPool);
-        }
-        let n = self.ents.n;
-        let starts_ok = |cnt: usize, at: &dyn Fn(usize) -> Reading, first: usize, end: usize| {
-            cnt > 0 && at(0).start as usize == first && (1..cnt).all(|i| at(i).start > at(i - 1).start) && (at(cnt - 1).start as usize) < end
-        };
-        if self.main_ents > n || !starts_ok(self.readings.n, &|i| self.reading(i), 0, self.main_ents) {
-            return Err(E::Readings);
-        }
-        if if self.colloq.n == 0 { self.main_ents != n } else { !starts_ok(self.colloq.n, &|i| self.colloq_reading(i), self.main_ents, n) } {
-            return Err(E::Colloq);
-        }
-        // D: entries and strings.
-        let pool = self.b().get(self.words.off..self.words.off + self.words.n).unwrap_or(&[]);
-        let Ok(pool) = std::str::from_utf8(pool) else { return Err(E::PoolUtf8) };
-        for p in 0..n {
-            let e = self.ent(p);
-            let end = e.off as u64 + e.len as u64;
-            if e.len == 0 || end > pool.len() as u64 || !pool.is_char_boundary(e.off as usize) || !pool.is_char_boundary(end as usize) || !e.score.is_finite() {
-                return Err(E::Entry);
-            }
-        }
-        // Invariant 18: one character per syllable, the colloquial rows and (the shipped data's self-check holds for them too) the main entries.
-        let ranges = (0..self.readings.n).map(|r| (self.range(r), self.reading(r).key_len)).chain((0..self.colloq.n).map(|i| (self.colloq_range_of(i), self.colloq_reading(i).key_len)));
-        for (range, klen) in ranges {
-            if range.clone().skip(1).any(|p| self.ent(p).score > self.ent(p - 1).score) {
-                return Err(E::ScoreOrder);
-            }
-            if range.into_iter().any(|p| self.word(p).chars().count() != klen as usize) {
-                return Err(E::WordLen);
-            }
-        }
-        if self.base_pool as usize > pool.len() {
-            return Err(E::BasePool);
-        }
-        // E: by_word.
-        let w = self.by_word.n;
-        if (0..w).any(|i| self.by_word_at(i) as usize >= self.main_ents) {
-            return Err(E::ByWordRange);
-        }
-        if (1..w).any(|i| self.word_bytes(self.by_word_at(i - 1) as usize) >= self.word_bytes(self.by_word_at(i) as usize)) {
-            return Err(E::ByWordOrder);
-        }
-        for p in 0..self.main_ents {
-            let Ok(i) = self.word_index(self.word(p)) else { return Err(E::ByWordMissing) };
-            // The winner: the highest score of the word, a tie going to the row first in the file (the smallest pool offset).
-            let (q, e, x) = (self.by_word_at(i) as usize, self.ent(p), self.ent(self.by_word_at(i) as usize));
-            if q != p && (e.score > x.score || (e.score == x.score && e.off < x.off)) {
-                return Err(E::ByWordWinner);
-            }
-        }
-        // F: bits, extra words, variant rows, manual rows.
-        if self.overlay_bits.n != w / 64 + 1 || le64(b, self.overlay_bits.off + w / 64 * 8) >> (w % 64) != 0 {
-            return Err(E::OverlayBits);
-        }
-        let x = &self.overlay_extra;
-        if x.len() > MAX_OVERLAY_EXTRA || x.iter().any(|s| s.is_empty() || self.word_index(s).is_ok()) || x.windows(2).any(|p| p[0] >= p[1]) {
-            return Err(E::OverlayExtra);
-        }
-        self.validate_variants()?;
-        let m = &self.manual.words;
-        if m.len() > MAX_MANUAL {
-            return Err(E::Manual);
-        }
-        let mut wanted = Vec::with_capacity(m.len());
-        for (wd, r) in m {
-            let ri = self.find(&self.ids(r)).filter(|_| wd.len() == r.len() && r.iter().all(|s| self.syl_ids.contains_key(s))).ok_or(E::Manual)?;
-            wanted.push((ri, wd.iter().collect::<String>()));
-        }
-        if !self.all_entries(wanted) {
-            return Err(E::Manual);
-        }
-        Ok(())
+        CoreView { core: self, b: self.b() }.validate()
     }
 
-    /// Whether every (reading index, word) of `wanted` is an entry of that main reading: each reading's entries are read once however many pairs
-    /// name it, so the cost is the entries of the readings named plus the pairs, not their product.
-    fn all_entries(&self, mut wanted: Vec<(usize, String)>) -> bool {
-        wanted.sort_unstable();
-        wanted.chunk_by(|a, b| a.0 == b.0).all(|run| {
-            let words: std::collections::HashSet<&str> = self.range(run[0].0).map(|p| self.word(p)).collect();
-            run.iter().all(|(_, w)| words.contains(w.as_str()))
-        })
-    }
-
-    /// Invariant 26: each row's reading index names a main reading whose key is the row's syllables, `less` != `more` and both are entries of it,
-    /// (reading, less) once, no chain; the rows stay in the table's order (checked on sorted copies).
-    fn validate_variants(&self) -> R<()> {
-        let bad = Err(LexbinError::Variants);
-        let v = &self.variants;
-        if v.len() > MAX_VARIANTS {
-            return bad;
-        }
-        for (ri, row) in v {
-            if *ri >= self.readings.n || row.less == row.more || self.key_of(&self.reading(*ri)).cmp_ids(&self.ids(&row.reading)).is_ne() {
-                return bad;
-            }
-        }
-        if !self.all_entries(v.iter().flat_map(|(ri, r)| [(*ri, r.less.clone()), (*ri, r.more.clone())]).collect()) {
-            return bad;
-        }
-        let mut keys: Vec<(usize, &str)> = v.iter().map(|(ri, r)| (*ri, r.less.as_str())).collect();
-        keys.sort_unstable();
-        if keys.windows(2).any(|p| p[0] == p[1]) {
-            return bad;
-        }
-        let mut less: Vec<&str> = v.iter().map(|(_, r)| r.less.as_str()).collect();
-        less.sort_unstable();
-        if v.iter().any(|(_, r)| less.binary_search(&r.more.as_str()).is_ok()) {
-            return bad;
-        }
-        Ok(())
+    /// Runs `validate` against an external slice `b` (used by `lexbin::open` to validate `&StagedMapped` before `seal()`).
+    fn validate_on(&self, b: &[u8]) -> R<()> {
+        CoreView { core: self, b }.validate()
     }
 
     /// The tables of this core, decoded to the heap (`encode` of them and this core's `meta` is its image again).
@@ -655,22 +730,30 @@ impl Core {
     }
 }
 
-/// The core mapped from `path` (docs/spec/lexicon-binary.md §5): mapped read-only, `parse`d, then held against this run: the build settings
-/// (`names`, `neutral_delta`), the five source files' sizes in `data_dir` (`stat`) and, with `verify_hashes` (the evaluation CLI's
-/// `--lexicon-bin`), their SHA-256. Any difference is an error: never the text route instead.
+/// The core mapped from `path` (docs/spec/lexicon-binary.md §5): mapped read-only via `StagedMapped`, checked (container, hash,
+/// decode, validate, settings, source sizes and optional source SHA-256), then sealed into `CoreBytes::Mapped` before returning so
+/// post-verification PTEs drop immediately. Any difference is an error: never the text route instead.
 pub(crate) fn open(path: &Path, data_dir: &Path, names: bool, neutral_delta: f64, verify_hashes: bool) -> R<Core> {
     // SAFETY: the file must not be rewritten in place or truncated while it is mapped. The App's copy is replaced with the whole bundle, by
     // rename, and `write_atomic` (the only writer here) renames a new file over it (docs/spec/lexicon-binary.md §6). Everything else is the
     // operator's promise, not something this code can enforce: a file given to `--lexicon-bin` (any path), a copy a developer overwrites in
     // place (`cp` opens the existing file with O_TRUNC), a data folder on a disk that is unplugged while the engine runs. Breaking it is a
-    // SIGBUS on the next read of a page past the new end, or bytes that change after `parse` checked them. The mapping is checked in full
-    // (`parse`) before anything reads it, and is unmapped with the last core that holds it.
-    let m = unsafe { crate::mmap::Mapped::open_bounded(path, Some(MAX_FILE)) }.map_err(|e| match e {
+    // SIGBUS on the next read of a page past the new end, or bytes that change after `validate` checked them. The mapping is checked in full
+    // before `seal()`, and is unmapped with the last core that holds it.
+    let staged = unsafe { crate::mmap::StagedMapped::open_bounded(path, Some(MAX_FILE)) }.map_err(|e| match e {
         crate::mmap::MapError::Io => LexbinError::Io,
         crate::mmap::MapError::Empty | crate::mmap::MapError::TooLarge => LexbinError::Size,
     })?;
     crate::lap!("lexbin_map");
-    let core = parse(CoreBytes::Mapped(m))?;
+    container(&staged)?;
+    if staged[HASH_AT..HASH_AT + 32] != content_hash(&staged) {
+        return Err(LexbinError::Hash);
+    }
+    crate::lap!("lexbin_hash");
+    let mut core = decode_with_bytes(&staged, CoreBytes::Owned(Box::new([])))?;
+    crate::lap!("lexbin_decode");
+    core.validate_on(&staged)?;
+    crate::lap!("lexbin_validate");
     if core.meta.names != names || core.meta.neutral_delta_bits != neutral_delta.to_bits() {
         return Err(LexbinError::Settings);
     }
@@ -689,6 +772,7 @@ pub(crate) fn open(path: &Path, data_dir: &Path, names: bool, neutral_delta: f64
         }
     }
     crate::lap!("lexbin_sources");
+    core.bytes = CoreBytes::Mapped(staged.seal());
     Ok(core)
 }
 

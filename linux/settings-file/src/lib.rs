@@ -1,12 +1,12 @@
-//! `settings.conf` (docs/spec/linux.md §4.1, §8; LINUX-C2S §2.3, LINUX-C7 §2.3.1): the one Rust implementation of its path,
-//! its line rule, reading it and writing it, used by the engine (`bopomola-engine`) and the settings program
+//! `settings.conf` (docs/spec/linux.md §4.1, §10; LINUX-C2S §2.3, LINUX-C7 §2.3.1, LINUX-C8): the one Rust implementation of
+//! its path, its line rule, reading it and writing it, used by the engine (`bopomola-engine`) and the settings program
 //! (`bopomola-settings`). `$XDG_CONFIG_HOME/bopomola/settings.conf` (`~/.config/...` when unset or not absolute), one
 //! `Name=number` per line with the Windows value names; `#` starts a comment. Values are validated and clamped by the shared
-//! `Settings::from_lookup`.
+//! `Settings::from_lookup`, except the Linux defaults (`KeyScheme` / `PunctLayout` 0..=2 default 2, `ShiftToggle` default false).
 //!
 //! R2: nothing here prints, and no error carries a path or the file's content.
 
-use shanjie_win_proto::settings::{self as ws, Settings, VAL_KEY_SCHEME, VAL_PUNCT_LAYOUT};
+use shanjie_win_proto::settings::{self as ws, Settings, VAL_KEY_SCHEME, VAL_PUNCT_LAYOUT, VAL_SHIFT_TOGGLE};
 use std::collections::HashMap;
 use std::path::PathBuf;
 #[cfg(unix)]
@@ -26,15 +26,10 @@ pub const FILE_NAME: &str = "settings.conf";
 /// The folder under `XDG_CONFIG_HOME`.
 pub const DIR_NAME: &str = "bopomola";
 
-/// Linux defaults that differ from the Windows ones: Mac rules (key_scheme 0) with the McBopomofo punctuation layout
-/// (LINUX-C1 §2.2 item 6). Also what an out-of-range value of these two falls back to.
-fn linux_default(name: &str) -> Option<u32> {
-    match name {
-        VAL_KEY_SCHEME => Some(0),
-        VAL_PUNCT_LAYOUT => Some(1),
-        _ => None,
-    }
-}
+/// The Linux defaults of `KeyScheme` and `PunctLayout` (LINUX-C8): libchewing's habits, key scheme 2 with punctuation layout 2.
+/// Also what an out-of-range value falls back to. `windows/proto` clamps both to 1 (the Windows registry has no scheme 2), so
+/// they are set here after `Settings::from_lookup`, the way `shift_toggle` is below.
+const DEFAULT_KEY_HABIT: u8 = 2;
 
 /// The file's lines without their ends: split after each `\n`, then drop the `\n` and a `\r` right before it (`str::lines`).
 /// The reader and the writer both split with this.
@@ -73,19 +68,25 @@ pub fn parse(text: &str) -> Settings {
     for (name, n) in lines(text).filter_map(entry) {
         vals.insert(name, n);
     }
-    let get = |name: &str| match (vals.get(name).copied(), linux_default(name)) {
-        (Some(v), Some(d)) => Some(if v <= 1 { v } else { d }),
-        (v, d) => v.or(d),
+    let mut s = Settings::from_lookup(|name: &str| vals.get(name).copied(), std::iter::empty());
+    let habit = |name: &str| match vals.get(name) {
+        Some(&v) if v <= 2 => v as u8,
+        _ => DEFAULT_KEY_HABIT,
     };
-    Settings::from_lookup(get, std::iter::empty())
+    s.key_scheme = habit(VAL_KEY_SCHEME);
+    s.punct_layout = habit(VAL_PUNCT_LAYOUT);
+    // Linux default for `ShiftToggle` stays off (docs/spec/linux.md §4.1); missing or out-of-range falls back to false.
+    s.shift_toggle = matches!(vals.get(VAL_SHIFT_TOGGLE), Some(&1));
+    s
 }
 
-/// The names the settings file may carry and the largest value of each (`windows/proto/src/settings.rs`, `from_lookup`).
-/// The writer takes nothing else. Bit masks: every value up to the mask is valid.
+/// The names the settings file may carry and the largest value of each (`windows/proto/src/settings.rs`, `from_lookup`,
+/// plus `KeyScheme` and `PunctLayout` up to 2 on Linux per LINUX-C8). The writer takes nothing else. Bit masks: every value
+/// up to the mask is valid.
 const RANGES: &[(&str, u32)] = &[
-    (ws::VAL_KEY_SCHEME, 1),
+    (ws::VAL_KEY_SCHEME, 2),
     (ws::VAL_LAYOUT, 2),
-    (ws::VAL_PUNCT_LAYOUT, 1),
+    (ws::VAL_PUNCT_LAYOUT, 2),
     (ws::VAL_HALF_PUNCT, 1),
     (ws::VAL_HALF_PUNCT_MASK, ws::HALF_PUNCT_ALL_MASK),
     (ws::VAL_PROFILE_MODE, 2),
@@ -255,11 +256,16 @@ mod tests {
     #[test]
     fn values_are_read_and_clamped() {
         let s = parse("");
-        assert_eq!((s.key_scheme, s.punct_layout), (0, 1));
-        let s = parse("# comment\nKeyScheme = 1\nPunctLayout=0\nRerank=0\nCandidateVertical=0\nRerankLevel=2\n");
-        assert_eq!((s.key_scheme, s.punct_layout, s.rerank, s.candidate_vertical, s.rerank_level), (1, 0, false, false, 2));
-        let s = parse("KeyScheme=7\nPunctLayout=9\nRerankLevel=9\nRerank=5\n");
-        assert_eq!((s.key_scheme, s.punct_layout, s.rerank_level, s.rerank), (0, 1, 1, true));
+        assert_eq!((s.key_scheme, s.punct_layout, s.shift_toggle), (2, 2, false));
+        let s = parse("# comment\nKeyScheme = 1\nPunctLayout=0\nShiftToggle=1\nRerank=0\nCandidateVertical=0\nRerankLevel=2\n");
+        assert_eq!((s.key_scheme, s.punct_layout, s.shift_toggle, s.rerank, s.candidate_vertical, s.rerank_level), (1, 0, true, false, false, 2));
+        let s = parse("KeyScheme=7\nPunctLayout=9\nShiftToggle=5\nRerankLevel=9\nRerank=5\n");
+        assert_eq!((s.key_scheme, s.punct_layout, s.shift_toggle, s.rerank_level, s.rerank), (2, 2, false, 1, true));
+        // 0 to 2 are taken as written (the shared Windows clamp would turn 2 into the Windows default).
+        let s = parse("KeyScheme=2\nPunctLayout=1\nShiftToggle=0\n");
+        assert_eq!((s.key_scheme, s.punct_layout, s.shift_toggle), (2, 1, false));
+        let s = parse("KeyScheme=0\nPunctLayout=2\n");
+        assert_eq!((s.key_scheme, s.punct_layout), (0, 2));
         // The file's own value: the engine's overrides are the engine's.
         assert!(parse("Prediction=1\n").prediction);
         assert!(!parse("Prediction=0\n").prediction);
@@ -284,7 +290,9 @@ mod tests {
 
     #[test]
     fn valid_names_and_ranges() {
-        assert!(valid("KeyScheme", 0) && valid("KeyScheme", 1) && !valid("KeyScheme", 2));
+        assert!(valid("KeyScheme", 0) && valid("KeyScheme", 1) && valid("KeyScheme", 2) && !valid("KeyScheme", 3));
+        assert!(valid("PunctLayout", 0) && valid("PunctLayout", 1) && valid("PunctLayout", 2) && !valid("PunctLayout", 3));
+        assert!(valid("ShiftToggle", 0) && valid("ShiftToggle", 1) && !valid("ShiftToggle", 2));
         assert!(valid("Layout", 2) && !valid("Layout", 3));
         assert!(valid("FuzzyFlags", 63) && !valid("FuzzyFlags", 64));
         assert!(valid("HalfPunctMask", ws::HALF_PUNCT_ALL_MASK) && !valid("HalfPunctMask", ws::HALF_PUNCT_ALL_MASK + 1));

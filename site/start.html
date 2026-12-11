@@ -133,7 +133,7 @@
     <h3>3. 習慣「單按 Shift 切換中英」的人</h3>
     <ul>
       <li><strong>macOS</strong>：預設是關的。到<strong>設定 → 選字</strong>打開「<strong>單按 Shift 切換中英</strong>」，就能單按一下 <kbd>Shift</kbd> 切換中英，游標旁會短暫提示「英」或「中」（每個 App 各自記住）。下方的「<strong>用哪一側的 Shift</strong>」可以選「左右都可（預設）」「只有右邊」或「只有左邊」。切換時組字區的字會留著，英文直接接在後面，切回中文繼續打、按 <kbd>Enter</kbd> 一起送出。</li>
-      <li><strong>Windows（v1.1.0 起）</strong>：預設也是關的。到<strong>善解輸入法設定 → 選字</strong>打開「<strong>單按 Shift 切換中英</strong>」，可選兩側皆可、右 Shift 或左 Shift（含系統 Shift 熱鍵衝突偵測），與 <kbd>Ctrl</kbd>＋空白鍵及工作列「解／英」圖示雙向同步，並在游標旁顯示朱紅印章「中／英」提示（換視窗或停打 30 秒以上後也會提示一次；亦可開 Caps Lock 打大寫英文）。</li>
+      <li><strong>Windows（v1.1.0 起）</strong>：v1.2.0 起預設開啟（對齊微軟注音習慣）。需要關閉或避開系統熱鍵時，可到<strong>善解輸入法設定 → 選字</strong>調整「<strong>單按 Shift 切換中英</strong>」，並可選兩側皆可、右 Shift 或左 Shift（含系統 Shift 熱鍵衝突偵測）；與 <kbd>Ctrl</kbd>＋空白鍵及工作列「解／英」圖示雙向同步，並在游標旁顯示朱紅印章「中／英」提示（換視窗或停打 30 秒以上後也會提示一次；亦可開 Caps Lock 打大寫英文）。</li>
     </ul>
   </div></div>
   <div class="layer"><div>
@@ -162,7 +162,7 @@
 <tr><td><strong>快打時鍵序顛倒不當英文</strong></td><td>開</td><td>macOS、Windows</td><td>打很快常把同字注音按反時保持開啟；想不按 Shift 直接打 <code>mv</code> 等短英文時才考慮關</td></tr>
 <tr><td><strong>依按鍵順序判斷英文</strong></td><td>開</td><td>macOS、Windows</td><td>打到聲調鍵發現無此音節時整段變英文；不想這樣自動轉換時關掉</td></tr>
 <tr><td><strong>重打同一個位置算英文</strong></td><td>關</td><td>macOS、Windows</td><td>常打 <code>gta6</code>、<code>rust</code> 這類重複按同個注音位置的英文時打開（代價是重打覆蓋錯音會變英文）</td></tr>
-<tr><td><strong>單按 Shift 切換中英</strong>（＋<strong>用哪一側的 Shift</strong>）</td><td>關</td><td>macOS、Windows（v1.1.0 起）</td><td>習慣單按一下 Shift 切中英時打開；容易誤觸可改成「只有右邊」或「只有左邊」</td></tr>
+<tr><td><strong>單按 Shift 切換中英</strong>（＋<strong>用哪一側的 Shift</strong>）</td><td>macOS 關／Windows 開</td><td>macOS、Windows（v1.1.0 起；Windows v1.2.0 起預設開）</td><td>macOS 習慣單按一下 Shift 切中英時打開；Windows 預設開啟，不想誤觸可關掉或改成「右 Shift」／「左 Shift」</td></tr>
 <tr><td><strong>中英文之間自動加空格</strong></td><td>關</td><td>macOS、Windows</td><td>希望送出文字時自動在中英文與數字之間加空格時打開</td></tr>
 </tbody>
 </table>
@@ -192,7 +192,7 @@
 <tr><td>開啟候選窗改選</td><td><kbd>↓</kbd> 或空白鍵</td><td><kbd>↓</kbd>（空白鍵是在組字裡插入空白）</td></tr>
 <tr><td>候選窗翻頁／展開</td><td>空白鍵下一頁；<kbd>↓</kbd> 往下疊出更多列</td><td>空白鍵或 <kbd>Page Down</kbd> 翻整頁；<kbd>Tab</kbd>／<kbd>→</kbd> 展開三欄</td></tr>
 <tr><td>進入即時預測列</td><td><kbd>Tab</kbd>，再按 <kbd>1</kbd>–<kbd>9</kbd> 或 <kbd>Enter</kbd></td><td><kbd>Tab</kbd>，再按 <kbd>1</kbd>–<kbd>9</kbd> 或 <kbd>Enter</kbd></td></tr>
-<tr><td>切換中英</td><td>打開設定後單按 <kbd>Shift</kbd>，或用系統輸入法切換</td><td>打開設定後單按 <kbd>Shift</kbd>、<kbd>Ctrl</kbd>＋空白鍵、點工作列「解／英」圖示，或開 Caps Lock 打大寫英文</td></tr>
+<tr><td>切換中英</td><td>打開設定後單按 <kbd>Shift</kbd>，或用系統輸入法切換</td><td>單按 <kbd>Shift</kbd>（預設開）、<kbd>Ctrl</kbd>＋空白鍵、點工作列「解／英」圖示，或開 Caps Lock 打大寫英文</td></tr>
 <tr><td>切換輸入法</td><td>依系統設定（<kbd>Caps Lock</kbd> 或 <kbd>⌃</kbd><kbd>Space</kbd>）</td><td><kbd>Win</kbd>＋空白鍵（Caps Lock 不切換輸入法）</td></tr>
 <tr><td>退回誤判英文／清空組字</td><td><kbd>Esc</kbd></td><td><kbd>Esc</kbd></td></tr>
 <tr><td>常用全形標點快捷</td><td><kbd>Option</kbd>＋符號鍵（如 <kbd>Option</kbd>＋<kbd>;</kbd> 出「；」），或單按 <code>[ ] \ `</code>（標準鍵盤另含 <code>' =</code>）</td><td><kbd>Ctrl</kbd>＋<code>,</code>（，）、<code>.</code>（。）、<code>;</code>（；）、<code>'</code>（、）、<code>[</code>（【）、<code>]</code>（】）</td></tr>
