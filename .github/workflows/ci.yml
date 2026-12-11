@@ -117,8 +117,10 @@ jobs:
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-26' }}
     # A hung FFI child process should not hold the runner for the 6-hour default. As one job the release tests took 23-33 min
     # (2026-11-21) and 40-50 min with the larger re-ranker (會意 SJ-SR-10-31M, 2026-11-22); a shard is about a third of that plus
-    # the build (the measured times: docs/spec/release-and-ci.md §4), so 45 min leaves room above the slowest shard.
-    timeout-minutes: 45
+    # the build (the measured times: docs/spec/release-and-ci.md §4). After PR #372 moved PR `core` to ubuntu-24.04 (without Accelerate),
+    # `core (share)` took 35m13s on a fast runner (PR #376 run 48698398795) but hit the 45-min limit twice on slower ubuntu-24.04 SKUs
+    # (PR #356 attempts 1-2: 45m06s and 45m15s, +25-32% slower across untouched math/share tests). Raised 45 -> 75 on 2026-12-11.
+    timeout-minutes: 75
     # The per-key p95 assertions of the replay tests use 25 ms on this shared runner instead of 16 ms (core/tests/common/key_budget.rs:
     # after #218 the replay measured 16.05 and 16.22 ms here, 3.83 ms on the MacBook Air M1). Only this job sets it; the latency gate keeps 16 ms.
     env:
