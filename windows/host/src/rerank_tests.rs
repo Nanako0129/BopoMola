@@ -2815,6 +2815,26 @@ fn shuangpin_custom_scheme_survives_parking_and_promotion_and_fails_closed() {
     engine::apply_settings_in_place_with_payload(&again, &custom());
     check(has(&type_keys(a, "q ;"), "並"), "a new custom generation reloads the scheme");
     engine::release(a);
+
+    // 4. A menu toggle whose snapshot predates a watcher switch to Microsoft must not write the stale custom settings back
+    // (failure: reselecting the same custom generation is skipped as "unchanged" and the engine stays on Microsoft).
+    let mut to_ms = again.clone();
+    to_ms.shuangpin_scheme = 0;
+    let fired = std::cell::Cell::new(false);
+    engine::update_in_place_field(|st| {
+        if !fired.replace(true) {
+            // Runs on the snapshot, outside `SHARED`: the watcher lands between the snapshot and the write-back.
+            engine::apply_settings_in_place(&to_ms);
+        }
+        st.demote_sensitive = true;
+    });
+    check(has(&type_keys(a, "b ;"), "並"), "the watcher's Microsoft switch is live after the menu toggle");
+    engine::release(a);
+    let mut reselect = again.clone();
+    reselect.demote_sensitive = true;
+    engine::apply_settings_in_place_with_payload(&reselect, &custom());
+    check(has(&type_keys(a, "q ;"), "並"), "reselecting the same custom generation after the menu toggle loads it again");
+    engine::release(a);
     let mut gb = again.clone();
     gb.shuangpin_scheme = 1;
     engine::apply_settings_in_place(&gb);

@@ -27,6 +27,12 @@ pub(crate) const TMP_FILE_NAME: &str = "shuangpin-custom.dat.tmp";
 pub(crate) const MAX_BYTES: usize = 65_536;
 /// Exclusive upper bound on the UTF-16 units of a source path (the Win32 long-path limit).
 pub(crate) const PATH_MAX_UNITS: usize = 32_768;
+/// Reset result bit: the registry now selects Microsoft Double Pinyin.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const RESET_REGISTRY_WRITTEN: i32 = 1;
+/// Reset result bit: `.dat` and `.tmp` are gone (or were never there).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const RESET_FILES_REMOVED: i32 = 2;
 
 /// Why an import failed; the message is a fixed zh-TW string with no path or file content.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -478,8 +484,12 @@ mod imp {
         }
         let name = source_basename(path);
         let bytes = read_source(path)?;
+        // The settings key must open for writing before the file is replaced: a readable but not writable key refuses the import here,
+        // with the stored file and the registry still matching. Should a value write fail after the replace anyway, the new file stays
+        // under the earlier registry values (or a prefix of the three writes); another import or Restore default brings both in line.
+        let key = reg::open_shuangpin_key_under(reg_root, reg_subkey).map_err(|_| ImportError::Registry)?;
         store_in(local_app_data, timing_dir_name, &bytes)?;
-        reg::write_shuangpin_import_under(reg_root, reg_subkey, name.as_deref()).map_err(|_| ImportError::Registry)?;
+        reg::write_shuangpin_import(&key, name.as_deref()).map_err(|_| ImportError::Registry)?;
         Ok(name)
     }
 
@@ -491,23 +501,23 @@ mod imp {
     }
 
     /// Deletes `.dat` and `.tmp` (absent is fine) and writes the Microsoft default to the registry. The registry is written even when a
-    /// file was refused (the safe default); the answer is `true` only when both succeeded.
-    pub(super) fn reset_in(local_app_data: &Path, timing_dir_name: &str, reg_root: HKEY, reg_subkey: &str) -> bool {
+    /// file was refused (the safe default). The answer is [`RESET_REGISTRY_WRITTEN`] | [`RESET_FILES_REMOVED`] for what succeeded.
+    pub(super) fn reset_in(local_app_data: &Path, timing_dir_name: &str, reg_root: HKEY, reg_subkey: &str) -> i32 {
         let files_ok = match pin(local_app_data, timing_dir_name, false) {
             Ok(Some(p)) => delete_checked(&p, CUSTOM_FILE_NAME).is_ok() & delete_checked(&p, TMP_FILE_NAME).is_ok(),
             Ok(None) => true,
             Err(()) => false,
         };
         let reg_ok = reg::write_shuangpin_reset_under(reg_root, reg_subkey).is_ok();
-        files_ok && reg_ok
+        (if reg_ok { RESET_REGISTRY_WRITTEN } else { 0 }) | (if files_ok { RESET_FILES_REMOVED } else { 0 })
     }
 
-    pub(crate) fn reset() -> bool {
+    pub(crate) fn reset() -> i32 {
         let Some(base) = local_app_data() else {
-            return false;
+            return 0;
         };
         let Ok(hkcu) = reg::open_hkcu(KEY_READ | KEY_WRITE) else {
-            return false;
+            return 0;
         };
         reset_in(&base, IDS.timing_dir, hkcu.0, IDS.settings_key)
     }
@@ -720,7 +730,7 @@ mod imp {
             std::fs::hard_link(f.dat(), &other).unwrap();
             assert_eq!(f.import(&src), Err(ImportError::Store), "a hard-linked .dat is not replaced");
             assert!(installed_bytes_in(&f.base, "ShanjieSp").is_none(), "a hard-linked .dat does not count as installed");
-            assert!(!reset_in(&f.base, "ShanjieSp", f.hkcu.0, &f.reg_rel), "reset refuses to delete a hard-linked .dat");
+            assert_eq!(reset_in(&f.base, "ShanjieSp", f.hkcu.0, &f.reg_rel), RESET_REGISTRY_WRITTEN, "reset refuses to delete a hard-linked .dat");
             assert!(f.dat().exists() && other.exists());
             assert_eq!(f.reg_settings().shuangpin_scheme, 0, "the registry still goes back to Microsoft");
             std::fs::remove_file(&other).unwrap();
@@ -737,19 +747,68 @@ mod imp {
             }
         }
 
-        /// Reset deletes `.dat` and `.tmp`, treats absence as success, and writes the Microsoft default.
+        /// Reset deletes `.dat` and `.tmp`, treats absence as success, and writes the Microsoft default. The generation is kept, so the
+        /// next import is a generation the host has never seen (failure: reset wrote 0, the next import wrote 1 again, and a host that
+        /// missed the reset saw `(2, 1)` twice and kept the old file's scheme).
         #[test]
         fn reset_deletes_files_and_writes_microsoft_default() {
+            let all = RESET_REGISTRY_WRITTEN | RESET_FILES_REMOVED;
             let f = Fixture::new("reset");
-            assert!(reset_in(&f.base, "ShanjieSp", f.hkcu.0, &f.reg_rel), "nothing stored: success");
+            assert_eq!(reset_in(&f.base, "ShanjieSp", f.hkcu.0, &f.reg_rel), all, "nothing stored: success");
             let src = f.src("a.json", SHANJIE_JSON.as_bytes());
             f.import(&src).expect("import");
+            assert_eq!(f.reg_settings().shuangpin_custom_gen, 1);
             std::fs::write(f.base.join("ShanjieSp").join(TMP_FILE_NAME), b"x").unwrap();
-            assert!(reset_in(&f.base, "ShanjieSp", f.hkcu.0, &f.reg_rel));
+            assert_eq!(reset_in(&f.base, "ShanjieSp", f.hkcu.0, &f.reg_rel), all);
             assert!(!f.dat().exists() && !f.base.join("ShanjieSp").join(TMP_FILE_NAME).exists());
             let s = f.reg_settings();
-            assert_eq!((s.shuangpin_scheme, s.shuangpin_custom_gen), (0, 0));
+            assert_eq!((s.shuangpin_scheme, s.shuangpin_custom_gen), (0, 1), "Microsoft, generation kept");
             assert!(reg::read_shuangpin_custom_name_under(f.hkcu.0, &f.reg_rel).is_none());
+            f.import(&src).expect("import after reset");
+            let s = f.reg_settings();
+            assert_eq!((s.shuangpin_scheme, s.shuangpin_custom_gen), (2, 2), "the import after a reset never reuses a generation");
+        }
+
+        /// A settings key that is readable but not writable refuses the import before the stored file is replaced (failure: the new file
+        /// was published, the registry kept the old name and generation, and the next host start read a file the UI did not show).
+        #[test]
+        fn read_only_settings_key_refuses_import_before_the_file_is_replaced() {
+            use windows::Win32::System::Registry::{RegSetKeySecurity, REG_SAM_FLAGS};
+            let f = Fixture::new("rokey");
+            let src = f.src("a.json", SHANJIE_JSON.as_bytes());
+            f.import(&src).expect("first import");
+            let before = std::fs::read(f.dat()).unwrap();
+            let user = token::sid_string(&token::process_facts().unwrap().user).unwrap();
+            let sd_of = |sddl: String| {
+                let w: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+                let mut sd = PSECURITY_DESCRIPTOR::default();
+                // SAFETY: NUL-terminated SDDL; freed by `OwnedSd`.
+                unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(w.as_ptr()), SDDL_REVISION_1, &mut sd, None) }.expect("SDDL");
+                OwnedSd(sd)
+            };
+            // A volatile child key whose DACL grants the user read only.
+            let ro = sd_of(format!("D:P(A;;KR;;;{user})"));
+            let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: ro.0 .0, bInheritHandle: false.into() };
+            let child = format!(r"{}
+o", f.reg_rel);
+            let wchild: Vec<u16> = child.encode_utf16().chain([0]).collect();
+            let mut h = HKEY::default();
+            // SAFETY: volatile key under the fixture's volatile key.
+            let rc = unsafe { RegCreateKeyExW(f.hkcu.0, PCWSTR(wchild.as_ptr()), None, PCWSTR::null(), REG_OPTION_VOLATILE, KEY_READ, Some(&sa), &mut h, None) };
+            assert_eq!(rc, ERROR_SUCCESS);
+            drop(reg::RegKey(h));
+            assert!(reg::open_path_nolink(f.hkcu.0, &child, KEY_READ).is_ok(), "the key is readable");
+
+            let other = f.src("b.json", four_formats()[1].1.as_bytes());
+            assert_eq!(import_in(&other, &f.base, "ShanjieSp", f.hkcu.0, &child), Err(ImportError::Registry));
+            assert_eq!(std::fs::read(f.dat()).unwrap(), before, "the stored file is untouched");
+            assert!(!f.base.join("ShanjieSp").join(TMP_FILE_NAME).exists(), "no .tmp left");
+
+            // Give the key back to the user (the owner keeps WRITE_DAC) so the fixture can delete it.
+            let full = sd_of(format!("D:P(A;;KA;;;{user})(A;;KA;;;BA)"));
+            let key = reg::open_path_nolink(f.hkcu.0, &child, REG_SAM_FLAGS(WRITE_DAC.0)).expect("owner opens for WRITE_DAC");
+            // SAFETY: live key opened with WRITE_DAC; live descriptor.
+            assert_eq!(unsafe { RegSetKeySecurity(key.0, DACL_SECURITY_INFORMATION, full.0) }, ERROR_SUCCESS);
         }
 
         /// SEC-06: the FFIs clear their out-pointers before anything else and refuse NULL paths.

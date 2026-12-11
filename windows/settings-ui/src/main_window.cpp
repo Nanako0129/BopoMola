@@ -528,7 +528,7 @@ void MainWindow::UpdateDynamicControls() {
         m_ctrls.shuangpinCard.Visibility(s.layout == 2 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
     }
     if (m_ctrls.shuangpinResetBtn) {
-        m_ctrls.shuangpinResetBtn.IsEnabled(s.shuangpin_scheme != 0 || s.shuangpin_custom_installed);
+        m_ctrls.shuangpinResetBtn.IsEnabled(s.shuangpin_scheme != 0 || s.shuangpin_custom_installed || m_shuangpinResetIncomplete);
     }
     if (m_ctrls.appToggleBtn) {
         m_ctrls.appToggleBtn.IsEnabled(!s.app_profiles.empty());
@@ -908,13 +908,23 @@ mux::UIElement MainWindow::BuildPage0General() {
                 return;
             }
             auto& st = self->m_state.settings;
-            const int idx = sender.as<muxc::ComboBox>().SelectedIndex();
+            auto combo = sender.as<muxc::ComboBox>();
+            const int idx = combo.SelectedIndex();
             if (idx < 0 || idx > 2 || (idx == 2 && !st.shuangpin_custom_installed)) {
                 return;
             }
-            // Switching to 0 or 1 keeps the stored custom file and its name (the third item stays).
+            // Switching to 0 or 1 keeps the stored custom file and its name (the third item stays). The state follows only a written value.
+            if (!sj_settings_write_dword("ShuangpinScheme", static_cast<uint32_t>(idx))) {
+                // Same index RepopulateShuangpinCombo would pick for the unchanged state.
+                const int keep = st.shuangpin_custom_installed ? std::clamp<int>(st.shuangpin_scheme, 0, 2) : (st.shuangpin_scheme == 1 ? 1 : 0);
+                {
+                    SyncGuard guard(self->m_syncing);
+                    combo.SelectedIndex(keep);
+                }
+                self->ShowShuangpinError(L"無法變更雙拼方案", L"無法寫入設定。");
+                return;
+            }
             st.shuangpin_scheme = static_cast<uint8_t>(idx);
-            sj_settings_write_dword("ShuangpinScheme", st.shuangpin_scheme);
             self->UpdateDynamicControls();
         });
         m_ctrls.shuangpinCombo = spCombo;
@@ -938,15 +948,26 @@ mux::UIElement MainWindow::BuildPage0General() {
             if (!self) {
                 return;
             }
-            const int32_t ok = sj_settings_reset_shuangpin_scheme();
+            const int32_t r = sj_settings_reset_shuangpin_scheme();
+            const bool regOk = (r & SJ_SHUANGPIN_RESET_REGISTRY) != 0;
+            const bool filesOk = (r & SJ_SHUANGPIN_RESET_FILES) != 0;
             auto& st = self->m_state.settings;
-            st.shuangpin_scheme = 0;
-            st.shuangpin_custom_installed = false;
-            st.shuangpin_custom_name.reset();
+            if (regOk) {
+                st.shuangpin_scheme = 0;
+            }
+            if (filesOk) {
+                st.shuangpin_custom_installed = false;
+                st.shuangpin_custom_name.reset();
+            }
+            // Files left behind keep the button enabled (and a still valid file keeps its combo item) so the user can retry.
+            self->m_shuangpinResetIncomplete = !filesOk;
             self->RepopulateShuangpinCombo();
             self->UpdateDynamicControls();
-            if (!ok) {
-                self->ShowShuangpinError(L"無法完全恢復預設", L"已改回微軟雙拼，但自訂方案檔沒有全部刪除。");
+            if (!regOk) {
+                self->ShowShuangpinError(L"無法恢復預設", filesOk ? L"已刪除自訂方案檔，但無法寫入設定。"
+                                                                  : L"無法寫入設定，雙拼方案沒有改變。");
+            } else if (!filesOk) {
+                self->ShowShuangpinError(L"無法完全恢復預設", L"已改回微軟雙拼，但自訂方案檔沒有全部刪除。可以再按一次「恢復預設」。");
             }
         });
         m_ctrls.shuangpinResetBtn = resetBtn;
@@ -1901,18 +1922,22 @@ void MainWindow::ImportShuangpinFile() {
         ~ImportingFlag() { flag = false; }
     } importing{m_importingShuangpin};
 
+    // Only a cancelled picker returns silently; every other failure shows a fixed text (never a path or an HRESULT).
+    auto pickerFailed = [this] { ShowShuangpinError(L"無法匯入雙拼方案", L"無法開啟檔案選擇視窗。"); };
     winrt::com_ptr<IFileOpenDialog> dlg;
     if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dlg.put())))) {
-        ShowShuangpinError(L"無法匯入雙拼方案", L"無法開啟檔案選擇視窗。");
+        pickerFailed();
         return;
     }
     FILEOPENDIALOGOPTIONS opts = 0;
     if (FAILED(dlg->GetOptions(&opts))) {
+        pickerFailed();
         return;
     }
     // SEC-03: file-system items only, no shortcut resolution (a .lnk to a UNC path must never trigger SMB authentication).
     if (FAILED(dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT |
                                FOS_NODEREFERENCELINKS | FOS_NOCHANGEDIR))) {
+        pickerFailed();
         return;
     }
     const COMDLG_FILTERSPEC filters[] = {
@@ -1922,12 +1947,17 @@ void MainWindow::ImportShuangpinFile() {
     dlg->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
     dlg->SetTitle(L"匯入雙拼方案");
     const HRESULT shown = dlg->Show(m_hwnd);
-    if (FAILED(shown) || !m_hwnd) {
-        // Cancelled, failed, or the window closed while the picker was open.
+    if (!m_hwnd || shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        // The window closed while the picker was open, or the user cancelled.
+        return;
+    }
+    if (FAILED(shown)) {
+        pickerFailed();
         return;
     }
     winrt::com_ptr<IShellItem> item;
     if (FAILED(dlg->GetResult(item.put())) || !item) {
+        ShowShuangpinError(L"無法匯入雙拼方案", L"無法讀取這個檔案。");
         return;
     }
     struct CoTaskPath {
@@ -1935,6 +1965,7 @@ void MainWindow::ImportShuangpinFile() {
         ~CoTaskPath() { CoTaskMemFree(p); }
     } path;
     if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path.p)) || !path.p) {
+        ShowShuangpinError(L"無法匯入雙拼方案", L"無法讀取這個檔案。");
         return;
     }
     char* nameRaw = nullptr;
@@ -1949,6 +1980,7 @@ void MainWindow::ImportShuangpinFile() {
     auto& s = m_state.settings;
     s.shuangpin_scheme = 2;
     s.shuangpin_custom_installed = true;
+    m_shuangpinResetIncomplete = false;
     const std::string clean(name.View());
     if (clean.empty()) {
         s.shuangpin_custom_name.reset();

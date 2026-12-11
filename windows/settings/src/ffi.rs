@@ -821,7 +821,8 @@ pub extern "C" fn sj_settings_import_shuangpin_file(path_utf16: *const u16, out_
 }
 
 /// SHUANGPIN-SCHEME-2: back to Microsoft Double Pinyin: deletes the stored custom file and its `.tmp` (absent is fine), writes
-/// `ShuangpinScheme = 0`, `ShuangpinCustomGen = 0` and removes `ShuangpinCustomName`. Returns 1 when all of it succeeded.
+/// `ShuangpinScheme = 0` and removes `ShuangpinCustomName` (`ShuangpinCustomGen` is kept). Returns a bit set: 1 the registry now selects
+/// Microsoft, 2 the files are gone; 3 is full success, 0 nothing was done.
 #[no_mangle]
 pub extern "C" fn sj_settings_reset_shuangpin_scheme() -> i32 {
     guard::run(0, || {
@@ -830,7 +831,7 @@ pub extern "C" fn sj_settings_reset_shuangpin_scheme() -> i32 {
             if crate::token::process_facts().filter(helpers::self_check).is_none() {
                 return 0;
             }
-            i32::from(crate::shuangpin_store::reset())
+            crate::shuangpin_store::reset()
         }
         #[cfg(not(windows))]
         {

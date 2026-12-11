@@ -513,21 +513,27 @@ pub fn client_config_for(identity: Option<profile::AppIdentity>) -> ClientConfig
 }
 
 /// Applies an in-place single-field mutation to the live `Settings` without touching `SharedHandle` (WIN-W12 S7).
+/// `mutate` runs twice: once on a snapshot (only to start worker threads outside `SHARED`), then on the
+/// latest `g.settings` under the same lock that writes it back, so a field the watcher changed in between
+/// (e.g. `ShuangpinScheme`/`ShuangpinCustomGen`) is never overwritten by a stale copy.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub fn update_in_place_field(mutate: impl FnOnce(&mut Settings)) -> u64 {
-    let mut updated = {
+pub fn update_in_place_field(mutate: impl Fn(&mut Settings)) -> u64 {
+    let mut probe = {
         let g = lock_wait();
         g.settings.clone().unwrap_or_default()
     };
-    mutate(&mut updated);
-    if updated.rerank {
+    mutate(&mut probe);
+    if probe.rerank {
         ensure_rerank_thread();
     }
-    if updated.prediction {
+    if probe.prediction {
         pred::ensure_pred_thread();
     }
     let mut g = lock_wait();
     let old = g.settings.clone().unwrap_or_default();
+    let mut updated = old.clone();
+    // If the watcher turned rerank/prediction on in between, its own path already started that thread.
+    mutate(&mut updated);
     let setters_changed = affects_in_place_setter(&old, &updated);
     let flags = compute_learning_status_flags(&g);
     let mut next_cfg = updated.to_client_config(g.client_config.config_gen, g.rerank_levels_mask, flags);

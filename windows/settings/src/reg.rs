@@ -367,10 +367,16 @@ fn delete_value_key(key: HKEY, name: &str) -> Result<(), u32> {
     }
 }
 
-/// After a stored import, through ONE verified non-link key: `ShuangpinCustomName` (the sanitized basename, deleted when there is none),
-/// `ShuangpinScheme = 2`, then `ShuangpinCustomGen = previous + 1` (never 0), last so the host sees a complete change.
-pub fn write_shuangpin_import_under(root: HKEY, subkey_path: &str, name: Option<&str>) -> Result<(), u32> {
-    let key = create_or_open_path_nolink(root, subkey_path, KEY_SET_VALUE)?;
+/// The settings key the import writes, opened (and created when absent) as ONE verified non-link key with `KEY_SET_VALUE |
+/// KEY_QUERY_VALUE` BEFORE the custom file is replaced, so a key that is readable but not writable refuses the import up front.
+pub fn open_shuangpin_key_under(root: HKEY, subkey_path: &str) -> Result<RegKey, u32> {
+    create_or_open_path_nolink(root, subkey_path, KEY_SET_VALUE)
+}
+
+/// After a stored import, through the key from [`open_shuangpin_key_under`]: `ShuangpinCustomName` (the sanitized basename, deleted when
+/// there is none), `ShuangpinScheme = 2`, then `ShuangpinCustomGen = previous + 1` (never 0), last so the host sees a complete change.
+/// The generation only ever grows (Restore default keeps it), so the host never sees the same `(2, generation)` for two different files.
+pub fn write_shuangpin_import(key: &RegKey, name: Option<&str>) -> Result<(), u32> {
     let (rc, prev) = query_dword(key.0, settings::VAL_SHUANGPIN_CUSTOM_GEN);
     let prev = if rc == ERROR_SUCCESS.0 { prev } else { 0 };
     match name.and_then(settings::sanitize_shuangpin_custom_name) {
@@ -381,12 +387,12 @@ pub fn write_shuangpin_import_under(root: HKEY, subkey_path: &str, name: Option<
     write_dword_key(key.0, settings::VAL_SHUANGPIN_CUSTOM_GEN, prev.wrapping_add(1).max(1))
 }
 
-/// "Restore default", through ONE verified non-link key: `ShuangpinScheme = 0`, `ShuangpinCustomGen = 0`, no `ShuangpinCustomName`.
+/// "Restore default", through ONE verified non-link key: `ShuangpinScheme = 0`, no `ShuangpinCustomName`. `ShuangpinCustomGen` is
+/// kept as it is: the next import goes on from it, so a host that misses the reset still sees a new generation.
 pub fn write_shuangpin_reset_under(root: HKEY, subkey_path: &str) -> Result<(), u32> {
     let key = create_or_open_path_nolink(root, subkey_path, KEY_SET_VALUE)?;
     delete_value_key(key.0, settings::VAL_SHUANGPIN_CUSTOM_NAME)?;
-    write_dword_key(key.0, settings::VAL_SHUANGPIN_SCHEME, 0)?;
-    write_dword_key(key.0, settings::VAL_SHUANGPIN_CUSTOM_GEN, 0)
+    write_dword_key(key.0, settings::VAL_SHUANGPIN_SCHEME, 0)
 }
 
 fn write_qword_key(key: HKEY, name: &str, val: u64) -> Result<(), u32> {

@@ -131,7 +131,10 @@ int32_t sj_settings_open_website(intptr_t hwnd);
 // content). The stored scheme becomes active (ShuangpinScheme = 2). Caller frees non-NULL out strings with sj_settings_free_str.
 int32_t sj_settings_import_shuangpin_file(const uint16_t* path_utf16, char** out_name_utf8, char** out_err_utf8);
 
-// SHUANGPIN-SCHEME-2: back to Microsoft Double Pinyin; deletes the stored custom file and clears its name. Returns 1 on success.
+// SHUANGPIN-SCHEME-2: back to Microsoft Double Pinyin; deletes the stored custom file and clears its name (the generation is kept).
+// Returns a bit set: SJ_SHUANGPIN_RESET_REGISTRY (the registry now selects Microsoft) | SJ_SHUANGPIN_RESET_FILES (the files are gone).
+#define SJ_SHUANGPIN_RESET_REGISTRY 1
+#define SJ_SHUANGPIN_RESET_FILES 2
 int32_t sj_settings_reset_shuangpin_scheme(void);
 
 #ifdef __cplusplus

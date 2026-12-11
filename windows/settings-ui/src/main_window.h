@@ -115,6 +115,8 @@ private:
     bool m_checkingUpdate = false;
     bool m_dialogOpen = false;
     bool m_importingShuangpin = false;
+    // Set when "恢復預設" could not delete every custom scheme file: keeps the reset button enabled for a retry.
+    bool m_shuangpinResetIncomplete = false;
     bool m_subclassed = false;
 
     // Theme-tracked elements for the currently built page
