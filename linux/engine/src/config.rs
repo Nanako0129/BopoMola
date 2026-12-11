@@ -1,9 +1,9 @@
 //! Settings (LINUX-C2S §2.3; docs/spec/linux.md §4.1): `$XDG_CONFIG_HOME/bopomola/settings.conf` (`~/.config/...` when unset or
 //! not absolute), one `Name=number` per line with the Windows value names (`KeyScheme`, `PunctLayout`, `Rerank`, ...); `#`
-//! starts a comment. Values are validated and clamped by the shared `Settings::from_lookup`, except the two key habits, which
-//! Linux takes itself (0 to 2, default 2: LINUX-C8). Startup and every hot reload (`reload`) read the file through the same
-//! hardened reader ([`read_hardened`]) and [`parse`]; a missing, refused or empty file gives the Linux defaults at startup and
-//! keeps the current settings on a reload.
+//! starts a comment. Values are validated and clamped by the shared `Settings::from_lookup`, except the two key habits (0 to 2,
+//! default 2: LINUX-C8) and `ShiftToggle` (only 1 enables it, default off), which Linux takes itself. Startup and every hot
+//! reload (`reload`) read the file through the same hardened reader ([`read_hardened`]) and [`parse`]; a missing, refused or
+//! empty file gives the Linux defaults at startup and keeps the current settings on a reload.
 
 use shanjie_win_proto::settings::{Settings, VAL_KEY_SCHEME, VAL_PUNCT_LAYOUT, VAL_SHIFT_TOGGLE};
 use std::collections::HashMap;

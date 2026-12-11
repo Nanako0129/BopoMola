@@ -653,18 +653,21 @@ impl Engine {
             return false;
         }
         self.sync_scheme_properties(&em).await;
-        // Single Shift (default off): the entry sees the presses and releases itself; the app always gets the Shift key too.
-        let cfg = engine::client_config();
-        if cfg.shift_toggle {
-            match self.shift.on_event(keyval, state, now_ms()) {
-                Seen::Tap(side) => {
-                    if side_allowed(cfg.shift_side, side) {
-                        self.toggle(&em).await;
+        // Single Shift (default off): only once the models and settings are installed (before `engine::ready()`,
+        // `client_config()` returns Windows' default with `shift_toggle: true`). The app always gets the Shift key too.
+        if engine::ready() {
+            let cfg = engine::client_config();
+            if cfg.shift_toggle {
+                match self.shift.on_event(keyval, state, now_ms()) {
+                    Seen::Tap(side) => {
+                        if side_allowed(cfg.shift_side, side) {
+                            self.toggle(&em).await;
+                        }
+                        return false;
                     }
-                    return false;
+                    Seen::Shift => return false,
+                    Seen::Other => {}
                 }
-                Seen::Shift => return false,
-                Seen::Other => {}
             }
         }
         let (english, composing, window_open) = (self.english, self.composing, self.window_open);
