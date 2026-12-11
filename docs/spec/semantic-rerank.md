@@ -147,7 +147,7 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 - **常數**：`tinylm::GAMMA_SPLIT = 3.0`（log10 尺度，聊天與書面、一般與常談含非有限 `col` 退回路徑、三檔強度皆相同；`skip_confident`、`manual_mask` 與 `taught(i)` 判斷皆不動）。
 - **精選詞集合**（`CappedLexicon::is_curated(word)`）：四個來源的聯集——(1) `names-add.tsv` 全收（CLI `--no-names` 時略過）；(2) `overlay-add.tsv` 第 4 欄為 `"slang"` 的詞（不含 `wikt`、`zhwiki`、`萌典補詞`、`manual` 等其他標籤）；(3) 已啟用詞包的詞（`Lexicon::is_pack_word`，只看 `ROW_PACK`、不含 `--extra-overlay`）；(4) 啟用中的指定詞加分表（`word-boost.tsv` 與已啟用詞包的 `<pack>-boost.tsv`，當 `boost_on` 且 `boost_value != 0.0`）。文字模式與映射模式（`load_capped_core` 透過 `stream_curated_word_bits` 讀入記憶體位元向量）一致，且不更動任何二進位格式或 `cap_bits_sha256`；`Engine::new_shared` 換詞包時，詞包詞與詞包加分表依新引擎自己的層與表更新。
 - **跨度計算**（`tinylm::broken_curated_counts(words, is_curated)`）：取重排錨點 `words[0]` 中 Unicode 純量值字數 `b − a ≥ 2` 且 `is_curated(w)` 的詞跨度 `[a, b)`；對每個非錨點候選 `i ≥ 1` 計算其斷詞跨度 `[c, d)`，統計 `words[0]` 有幾個上述精選跨度沒有被候選 `i` 的任何單一詞跨度完全覆蓋（`c ≤ a && d ≥ b`）。同跨度同音異體替換或更長合併覆蓋不計（`broken_i = 0`）；雙字／多字拆詞或錯位切分各計 1，每個被拆精選跨度從 `s_i` 扣 `GAMMA_SPLIT`（3.0），所以小模型只有在地道語意對數似然足以克服 `3.0` 門檻（加 `δ`）時才會拆開精選詞。
-- **錨點順序與呼叫點**：有 `pool_order`（3.1.1）時以重排後的順序（`view[0]` 為錨點）計算 `broken_curated_counts`（引擎透過 `stretch_broken_curated` 在建工作時依 `view` 計算並存回解碼器順序的 `Stretch::broken_curated`，使 `broken_curated[view[0]] == 0`）。涵蓋注音（標準／倚天）、小鶴雙拼、漢語拼音三種互動排列、同步 `Engine::rerank_pattern`（依 `lex.segment_words` 斷詞）、`shanjie-replay` 與 `shanjie-eval`。
+- **錨點順序與呼叫點**：有 `pool_order`（3.1.1）時以重排後的順序（`view[0]` 為錨點）計算 `broken_curated_counts`（引擎透過 `stretch_broken_curated` 在建工作時依 `view` 計算並存回解碼器順序的 `Stretch::broken_curated`，使 `broken_curated[view[0]] == 0`）。涵蓋注音（標準／倚天）、雙拼、漢語拼音三種互動排列、同步 `Engine::rerank_pattern`（依 `lex.segment_words` 斷詞）、`shanjie-replay` 與 `shanjie-eval`。
 
 ### 3.5 融合參數與強度
 
@@ -286,7 +286,7 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 
 ### 6.4 套用
 
-`Engine::apply_rerank(result)` 回傳 `None`（不改變）的情形：世代號不同；候選窗開著（小鶴雙拼 `layout = 2` 與漢語拼音 `layout = 3` 例外：頁首第 0 項且未展開 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0` 時允許套用，移動選取、翻頁或展開後則不套用）；預測列已進入（`pred_sel` 有值，不踢掉使用者在列裡的選取）；任一段的 `path` 已不是工作建立時的詞列（核對起點起的每個詞）；每一段都選 0。否則從右到左把選中路徑換進 `path`，重建 `display`，預測列只在套用當下非空時才重算（被按鍵規則清掉的列不會因套用而再出現），回傳新的輸出。注音排列下音節、游標、固定詞與候選窗不動；小鶴雙拼下則一併無條件重建頁首未展開候選清單使第 0 項與畫面重排結果一致且不重複（保持 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`），確保空白鍵（`flypy_choose(0)`）一律送出畫面上的重排文字。之後選字時記下的前文（`pre`）用重排後的文字。
+`Engine::apply_rerank(result)` 回傳 `None`（不改變）的情形：世代號不同；候選窗開著（雙拼 `layout = 2` 與漢語拼音 `layout = 3` 例外：頁首第 0 項且未展開 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0` 時允許套用，移動選取、翻頁或展開後則不套用）；預測列已進入（`pred_sel` 有值，不踢掉使用者在列裡的選取）；任一段的 `path` 已不是工作建立時的詞列（核對起點起的每個詞）；每一段都選 0。否則從右到左把選中路徑換進 `path`，重建 `display`，預測列只在套用當下非空時才重算（被按鍵規則清掉的列不會因套用而再出現），回傳新的輸出。注音排列下音節、游標、固定詞與候選窗不動；雙拼下則一併無條件重建頁首未展開候選清單使第 0 項與畫面重排結果一致且不重複（保持 `candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`），確保空白鍵（`flypy_choose(0)`）一律送出畫面上的重排文字。之後選字時記下的前文（`pre`）用重排後的文字。
 
 送出（Enter、自動送出、`reset`）一律送畫面上的內容；還沒套用的工作因世代號改變而作廢。
 
@@ -307,7 +307,7 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 | `shanjie_engine_rerank_levels(engine, *levels)` | 位元遮罩（bit0 保守、bit1 標準、bit2 積極）：沒有小模型 0、版本 1 或 2 為 2、版本 3 以上為 7（不管值是否與標準相同、也不管設定）；engine 或 levels 為 NULL 回 1；不改任何狀態，所以回 4 也不重設 |
 | `shanjie_engine_rerank_take(engine, *job)` | 交出最新的工作一次；沒有工作回 0 且 `*job` 為 NULL；`job` 非 NULL 時一律先設 NULL；engine 或 job 為 NULL 回 1；4 時引擎重設且 `*job` 為 NULL。交出的每個工作都要由呼叫端 `free` 恰好一次 |
 | `shanjie_rerank_run(job)` | 0 成功；1 job 為 NULL；4 攔下的 panic（沒有碰任何引擎，組字不變，不留結果，連同一個工作更早一次的結果也清掉）。不需要引擎，可在任何執行緒，引擎已釋放後仍可 run 或 free；不可取消，新按鍵只能讓結果作廢 |
-| `shanjie_engine_rerank_apply(engine, job, out)` | 取走工作裡的結果：有改變回 0 與快照（handled 1，commit ""）；沒有結果（還沒 run、run 回 4、已套用過）、過期、組字已不是工作建立時的、候選窗開著（小鶴雙拼 `layout = 2` 與漢語拼音 `layout = 3` 頁首第 0 項且未展開時除外）、預測列已進入、每段都選 0，回 `SHANJIE_NO_CHANGE`（5）且 `*out` 為 NULL；NULL 參數回 1；4 時引擎重設。不釋放工作；同一個工作第二次 apply 一律回 5 |
+| `shanjie_engine_rerank_apply(engine, job, out)` | 取走工作裡的結果：有改變回 0 與快照（handled 1，commit ""）；沒有結果（還沒 run、run 回 4、已套用過）、過期、組字已不是工作建立時的、候選窗開著（雙拼 `layout = 2` 與漢語拼音 `layout = 3` 頁首第 0 項且未展開時除外）、預測列已進入、每段都選 0，回 `SHANJIE_NO_CHANGE`（5）且 `*out` 為 NULL；NULL 參數回 1；4 時引擎重設。不釋放工作；同一個工作第二次 apply 一律回 5 |
 | `shanjie_rerank_free(job)` | `NULL` 不做事；run 回傳之後可在任何執行緒呼叫 |
 
 `take`、`run`、`apply` 的非 0 碼不代表按鍵直通（它們沒有對應的按鍵）。結果放在 `Mutex<Option<RerankResult>>`，`apply` 用 `take()` 取走，所以即使殼違規讓 run 與 apply 同時發生也不會有資料競爭。未定義行為：同一個工作 free 兩次、free 之後再 run 或 apply、free 一個不是 `take` 交出的指標、run 進行中同時 apply 或 free、同一個工作同時在兩個執行緒使用。工作內有候選文字與前文：不記 log，`load_tinylm` 的路徑也不記。
@@ -322,7 +322,7 @@ k（前文鍵）怎麼來見 5.2。k 對版本 1 到 4 的模型：`SENTINEL`（
 - 每次把引擎輸出套到組字區之後呼叫 `take`；一次只跑一個：已有在跑的，新工作留著（只留最新一個，被取代的立刻 free），跑完再接著跑。`take` 回非 0 與 `apply` 回 4 一樣處理（清組字區與候選窗，只記回傳碼）。
 - 完成時在主執行緒：用 weak 參照以 `===` 確認 session 仍擁有組字、引擎仍是目前的那個（不用位址比較，不強參照舊引擎），開關仍開，才 `apply`；0 套用輸出、5 不做事、4 照處理碼 4。核心的世代號是第二道防線。無論結果為何，完成處理一進來就用 `defer` 清掉「執行中」並接著跑留著的工作，不會卡住。
 - 工作由 Swift 包裝類別持有：原始指標私有，只提供 `run()`（nonisolated）與 `apply(on:)`（主執行緒）；`deinit` 呼叫可注入的 free 函式，所以每條路徑（被取代、引擎重建、開關關掉、過期、碼 4、正常套用）都恰好 free 一次；runner 的 closure 持有包裝物件而不是指標。`@unchecked Sendable` 的三個不變條件：一次只跑一個；apply 只在 run 回傳之後；free 只在 deinit。
-- 主執行緒不無限期等背景。唯一的等候依排列分開：標準／倚天排列在按 `Enter` 時等候（候選窗沒開時），小鶴雙拼 `layout = 2` 與漢語拼音 `layout = 3` 僅在無修飾鍵的空白鍵且候選列位於頁首第 0 項未展開（`candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0`）時等候（按 `Enter` 直接送出原始字母，不等候）。只要這個 session 有重排工作在跑或排隊時，主執行緒最多等 `ENTER_RERANK_WAIT_MS`（100 ms，整次按鍵一個期限），用每個工作各自的信號量（`run()` 回傳後才發訊號），等到就套用，等不到就送出畫面上的字。
+- 主執行緒不無限期等背景。唯一的等候依排列分開：標準／倚天排列在按 `Enter` 時等候（候選窗沒開時），雙拼 `layout = 2` 與漢語拼音 `layout = 3` 僅在無修飾鍵的空白鍵且候選列位於頁首第 0 項未展開（`candidateSelected == 0 && candidateFirst == 0 && candidateColumns == 0`）時等候（按 `Enter` 直接送出原始字母，不等候）。只要這個 session 有重排工作在跑或排隊時，主執行緒最多等 `ENTER_RERANK_WAIT_MS`（100 ms，整次按鍵一個期限），用每個工作各自的信號量（`run()` 回傳後才發訊號），等到就套用，等不到就送出畫面上的字。
 - 殼不寫任何與工作有關的 log：run 非 0 時只記碼。
 
 ### 8.2 開關與強度
@@ -352,7 +352,7 @@ Windows 版的殼分成兩半：引擎在常駐程序 `shanjie-host.exe`，每�
 - 引擎建好後 `set_rerank(1)`（登錄值 `Rerank` 是 0 時 0），強度是核心預設的標準；不傳前文（`set_left_context` 不呼叫），所以會意只看組字區裡的字。
 - **取**：每處理完一個按鍵，握著引擎鎖時 `take`。一次只跑一個：整個程序一條重排執行緒（低於一般的優先順序），只呼叫 `run` 與 `free`，不碰引擎、不拿引擎鎖。新工作取代排隊中的舊工作，也取代已跑完還沒套用的舊工作；正在跑的那一個標成不要，跑完由重排執行緒釋放。
 - **套用是拉取，不是完成時回主執行緒**：跑完的工作等擁有者 `(連線, ctx)` 的客戶端來問（`Poll`），那時才在引擎鎖裡 `apply`：0 把整個組字當快照回給客戶端（客戶端確認寫入之前，常駐程序留著同一份），5 回「沒有變化」。客戶端在帶旗標的按鍵回應之後每 30 ms 問一次、最多 600 ms，在非同步 edit session 裡問與寫（`docs/spec/windows-tip.md` §5.4）。非擁有者的問只得到固定的回應。
-- **Enter（非小鶴雙拼）及小鶴雙拼空白鍵**：同 8.1 的等候，由常駐程序做：標準／倚天排列在擁有者按 `Enter` 且候選窗沒開時，或小鶴雙拼 `layout = 2`／漢語拼音 `layout = 3` 在頁首第 0 項且未展開（`candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`）時按無修飾鍵空白鍵（按 `Enter` 直接送出原始字母，不等候），已跑完的工作直接套用；排隊中或正在跑的最多等 100 ms（等的時候放掉引擎鎖），等不到就送出畫面上的字。背景輪詢端 `Poller` 在一般排列接受未開候選窗（`candidate_selected == -1`）之重排快照，於 `config.layout == 2 || config.layout == 3` 時照常輪詢重排結果，客戶端除未開窗（`candidate_selected == -1`）外另放行頁首第 0 項且未展開（`candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`）之快照。
+- **Enter（非雙拼）及雙拼空白鍵**：同 8.1 的等候，由常駐程序做：標準／倚天排列在擁有者按 `Enter` 且候選窗沒開時，或雙拼 `layout = 2`／漢語拼音 `layout = 3` 在頁首第 0 項且未展開（`candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`）時按無修飾鍵空白鍵（按 `Enter` 直接送出原始字母，不等候），已跑完的工作直接套用；排隊中或正在跑的最多等 100 ms（等的時候放掉引擎鎖），等不到就送出畫面上的字。背景輪詢端 `Poller` 在一般排列接受未開候選窗（`candidate_selected == -1`）之重排快照，於 `config.layout == 2 || config.layout == 3` 時照常輪詢重排結果，客戶端除未開窗（`candidate_selected == -1`）外另放行頁首第 0 項且未展開（`candidate_selected == 0 && candidate_first == 0 && candidate_columns == 0`）之快照。
 - **釋放**：工作由一個在 `Drop` 裡 `free` 的型別持有，同時只在一個地方（排隊格、重排執行緒手上、跑完格），所以每條路徑恰好 free 一次：正在跑的只由重排執行緒 free（跑完時在重排鎖裡核對擁有者與工作的號碼，不要就自己 free）；其餘由連線執行緒在重排鎖裡 free（被新的 `take` 取代、換擁有者、`Release`／`Reset`、斷線、組字結束、套用之後）。
 - 鎖的順序固定是引擎鎖 → 重排鎖。`take` 或 `apply` 回 4 時引擎已自己重設：擁有者清掉，客戶端下一個鍵照換擁有者處理。常駐程序不寫任何與工作有關的 log。
 - 驗證：`windows/host/src/rerank.rs` 的單元測試與 `rerank_tests.rs`（對真的核心），`windows/tip/src/poll.rs` 的單元測試（`docs/spec/windows-tip.md` §5.11 第 12 點）。
