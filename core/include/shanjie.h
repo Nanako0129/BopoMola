@@ -481,8 +481,10 @@ int32_t shanjie_engine_set_english_reversal_guard(ShanjieEngine *engine, uint32_
 // set_digit_reorder_zhuyin_first 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, like set_english_reversal_guard
 //   in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §1.1, §7.3, §12).
 //   With 1 (and set_english_reversal_guard 1, set_english 1, and digits.tsv + model loaded), whole-run (d == 0) column-reordered
-//   closing digit-row syllables score with zero reorder penalty instead of RHO/RHO_COMP; numbers with leading digits (d >= 1) and
-//   late rejoin keep RHO. Call it after every engine creation when enabled.
+//   closing digit-row syllables score with zero reorder penalty instead of RHO (a run that starts with `.` `/` `-` has RHO_SYM, which
+//   goes to zero too); numbers with leading digits (d >= 1) and late rejoin keep RHO. The compound-word continuation (A5: a Han
+//   prefix that forms a lexicon compound with the reversed syllable raises its model score) takes effect only with this switch on, so
+//   with 0 (the default) the digit layer does not look at the Han text before the run at all. Call it after every engine creation when enabled.
 int32_t shanjie_engine_set_digit_reorder_zhuyin_first(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // set_english_auto 0 or 1 (2 otherwise, state unchanged), default 1 at engine creation, like set_english_reversal_guard in its codes
 //   and its snapshot (handled 1, commit ""); 1 when engine or out is NULL (docs/spec/english-mixed.md §16). With 1, set_english(1), a

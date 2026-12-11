@@ -230,12 +230,12 @@ impl Engine {
         self.rho_comp = rho_comp;
     }
 
-    /// Preceding Han prefix extraction for A5 compound continuation (`CompCtx`): returns `(trailing_han, han_units_match)` when `text_before(cursor)`
+    /// Preceding Han prefix extraction for A5 compound continuation (`CompCtx`; only built when B1 `digit_reorder_zhuyin_first` is on): returns `(trailing_han, han_units_match)` when `text_before(cursor)`
     /// ends with `1..=MAX_COMP_PREFIX_CHARS` Han characters, or `None` when no Han character precedes the cursor.
     fn comp_prefix_match(&self) -> Option<(Vec<char>, [bool; MAX_COMP_PREFIX_CHARS])> {
         let chars: Vec<char> = self.display.chars().collect();
         let at = (0..self.cursor).map(|i| self.token_width(i)).sum::<usize>().min(chars.len());
-        let prefix_text = format!("{}{}", self.left, chars[..at].iter().collect::<String>());
+        let prefix_text = self.text_before(self.cursor);
         let mut trailing_han: Vec<char> = prefix_text.chars().rev().take_while(|&c| is_han(c)).take(MAX_COMP_PREFIX_CHARS).collect();
         if trailing_han.is_empty() {
             return None;
@@ -480,7 +480,7 @@ impl Engine {
         let commit = self.emit_tokens(&flushed)?;
         let tone = Layout::Standard.key_tone_mark(c).is_some();
         let zhuyin_first_d0 = self.digit_reorder_zhuyin_first && self.english_reversal_guard;
-        let comp_match = (self.english_reversal_guard && run.emitted.is_empty() && tone).then(|| self.comp_prefix_match()).flatten();
+        let comp_match = (zhuyin_first_d0 && run.emitted.is_empty() && tone).then(|| self.comp_prefix_match()).flatten();
         let comp = comp_match.map(|(trailing_han, han_units_match)| CompCtx {
             capped: &env.st.capped,
             trailing_han,
@@ -524,7 +524,7 @@ impl Engine {
         let (Some(env), Some(run)) = (self.digit_env(), self.drun.take()) else { return self.handled() };
         let prev_d = run.emitted.len() + run.m;
         let zhuyin_first_d0 = self.digit_reorder_zhuyin_first && self.english_reversal_guard;
-        let comp_match = (self.english_reversal_guard && run.emitted.is_empty()).then(|| self.comp_prefix_match()).flatten();
+        let comp_match = (zhuyin_first_d0 && run.emitted.is_empty()).then(|| self.comp_prefix_match()).flatten();
         let comp = comp_match.map(|(trailing_han, han_units_match)| CompCtx {
             capped: &env.st.capped,
             trailing_han,

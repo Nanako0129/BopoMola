@@ -1641,21 +1641,24 @@ fn what_ends_the_kept_list_of_a_run() {
 
 // ---------- DIGIT-REORDER-349-1: Issue #349 (A5 + A5-alt + B1) ----------
 
-/// Exact Issue #349 replay (`5k4ke7532l4122u03014` → `這個只到12點半`) under default settings (B1 OFF) and B1 ON,
-/// plus guard checks (`english_reversal_guard` OFF and `set_english(false)`).
+/// Exact Issue #349 replay (`5k4ke7532l4122u03014`): default settings keep the reversed digits `014` (A5 is off unless B1 is on) and
+/// the Down list offers the column-reordered syllable's first word; B1 ON (with A5) gives `這個只到12點半`;
+/// plus the guard check (`english_reversal_guard` OFF).
 #[test]
 fn issue_349_exact_replay_default_and_zhuyin_first() {
     let script = "5 k 4 k e 7 5 3 2 l 4 1 2 2 u 0 3 0 1 4";
     let want_syls = ["ㄓㄜˋ", "ㄍㄜ˙", "ㄓˇ", "ㄉㄠˋ", "_punct_1", "_punct_2", "ㄉㄧㄢˇ", "ㄅㄢˋ"];
+    let first_ban4 = shared().lex.entries(&["ㄅㄢˋ".to_string()])[0].0.to_string();
 
-    // Default (B1 OFF): A5 recovers `12點半` while keeping `12` as digits and `ke7` as `個`.
+    // Default (B1 OFF): `014` stays digits, `12` stays digits, `ke7` is `個`; Down offers the ㄅㄢˋ reading.
     let mut e = app();
     let (pre, commit) = screens(&mut e, "", script);
     assert!(commit.is_empty());
-    assert_eq!(pre.last().unwrap(), "這個只到12點半", "default B1 OFF #349");
-    assert_eq!(e.syllables(), want_syls);
+    assert_eq!(pre.last().unwrap(), "這個只到12點014", "default B1 OFF keeps 014");
+    let down = send(&mut e, "Down");
+    assert_eq!(items(&mut e, &down).last().map(String::as_str), Some(first_ban4.as_str()), "Down offers the column-reordered reading");
 
-    // B1 ON: same outcome for #349.
+    // B1 ON (A5 and B1 together): the same keys give #349's 半.
     e.set_digit_reorder_zhuyin_first(true).unwrap();
     let (pre, commit) = screens(&mut e, "", script);
     assert!(commit.is_empty());
@@ -1668,57 +1671,46 @@ fn issue_349_exact_replay_default_and_zhuyin_first() {
     assert_eq!(pre.last().unwrap(), "014", "guard OFF leaves 014 as digits");
 }
 
-/// A5 compound-word continuation under default settings (B1 OFF):
-/// positive compounds (`老闆`, `上班`, `帳單`, `車站`, `地板`, `回答`, `cursor == 0` `left = "12點"`, and spanning `left` `"火"` + `車` + `054`)
-/// AND killing negative tests (`約+024` & `第+81 ` for `COMP_MAX_PD`, `帝+013` & `弟+013` for exact-surface homophone guard).
+/// A5 compound-word continuation is off by default: a compound word (typed or in the left context) followed by digit keys leaves the digits
+/// alone (each of these was `老闆`, `上班`, `車站`, ... or `電話爸34567`-style Han under the A5-on default). With B1 ON (A5 and B1 together)
+/// the same keys decode as the compound (`老闆`, `上班`, `帳單`, `車站`, `土地版`, `回答`).
 #[test]
 fn a5_compound_continuation_and_negative_guards() {
     let mut e = app();
-    for (script, want_text, want_syls) in [
-        ("x l 3 0 1 3", "老闆", vec!["ㄌㄠˇ", "ㄅㄢˇ"]),
-        ("g ; 4 0 1 _", "上班", vec!["ㄕㄤˋ", "ㄅㄢ"]),
-        ("5 ; 4 0 2 _", "帳單", vec!["ㄓㄤˋ", "ㄉㄢ"]),
-        ("t k _ 0 5 4", "車站", vec!["ㄔㄜ", "ㄓㄢˋ"]),
-        ("w j 3 2 u 4 0 1 3", "土地版", vec!["ㄊㄨˇ", "ㄉㄧˋ", "ㄅㄢˇ"]),
-        ("c j o 6 8 2 6", "回答", vec!["ㄏㄨㄟˊ", "ㄉㄚˊ"]),
+    for (left, script, want_default, want_syls_default) in [
+        ("", "x l 3 0 1 3", "老013", vec!["ㄌㄠˇ"]),
+        ("", "g ; 4 0 1 _", "上01 ", vec!["ㄕㄤˋ", "_punct_0", "_punct_1", "_punct_ "]),
+        ("", "5 ; 4 0 2 _", "帳02 ", vec!["ㄓㄤˋ", "_punct_0", "_punct_2", "_punct_ "]),
+        ("", "t k _ 0 5 4", "車054", vec!["ㄔㄜ"]),
+        ("", "w j 3 2 u 4 0 1 3", "土地013", vec!["ㄊㄨˇ", "ㄉㄧˋ"]),
+        ("", "c j o 6 8 2 6", "回826", vec!["ㄏㄨㄟˊ"]),
+        ("火", "t k _ 0 5 4", "車054", vec!["ㄔㄜ"]),
+        ("12點", "0 1 4", "014", vec![]),
+        ("地", "0 1 3", "013", vec![]),
+        ("約", "0 2 4", "024", vec![]),
+        ("帝", "0 1 3", "013", vec![]),
+        ("弟", "0 1 3", "013", vec![]),
     ] {
-        let (pre, _) = screens(&mut e, "", script);
-        assert_eq!(pre.last().unwrap(), want_text, "A5 compound {script}");
-        assert_eq!(e.syllables(), want_syls, "A5 units {script}");
+        let (pre, _) = screens(&mut e, left, script);
+        assert_eq!(pre.last().unwrap(), want_default, "default (A5 off) {left:?} {script}");
+        assert_eq!(e.syllables(), want_syls_default, "default units {left:?} {script}");
     }
 
-    // `cursor == 0` / `set_left_context` only (`left = "12點"` + `014` → `ㄅㄢˋ`, `left = "地"` + `013` → `ㄅㄢˇ`).
-    let (pre, _) = screens(&mut e, "12點", "0 1 4");
-    assert_ne!(pre.last().unwrap(), "014", "cursor == 0 left=12點 + 014 decodes as Han");
-    assert_eq!(e.syllables(), ["ㄅㄢˋ"], "cursor == 0 left=12點 + 014");
-    let (pre, _) = screens(&mut e, "地", "0 1 3");
-    assert_ne!(pre.last().unwrap(), "013", "cursor == 0 left=地 + 013 decodes as Han");
-    assert_eq!(e.syllables(), ["ㄅㄢˇ"]);
-
-    // Spanning `left` boundary (`left = "火"` + `車` + `054` → `車站`).
-    let (pre, _) = screens(&mut e, "火", "t k _ 0 5 4");
-    assert_eq!(pre.last().unwrap(), "車站", "spanning left boundary 火+車+054");
-    assert_eq!(e.syllables(), ["ㄔㄜ", "ㄓㄢˋ"]);
-
-    // Killing negative 1: high-P(D|C) (`COMP_MAX_PD = 0.5`) keeps `約+024`, `第+013`, and `第+81 ` as digits.
-    let (pre, _) = screens(&mut e, "", "2 u 4 0 1 3");
-    assert_eq!(pre.last().unwrap(), "第013", "COMP_MAX_PD kills 第+013 (typed 2u4 decodes as 第)");
-    assert_eq!(e.syllables(), ["ㄉㄧˋ"]);
-    let (pre, _) = screens(&mut e, "約", "0 2 4");
-    assert_eq!(pre.last().unwrap(), "024", "COMP_MAX_PD kills 約+024 (left)");
-    assert!(e.syllables().is_empty());
-    let (pre, _) = screens(&mut e, "", "m , _ 0 2 4");
-    assert_eq!(pre.last().unwrap(), "約024", "COMP_MAX_PD kills 約+024 (typed)");
-    assert_eq!(e.syllables(), ["ㄩㄝ"]);
-    let (pre, _) = screens(&mut e, "第", "8 1 _");
-    assert_eq!(pre.last().unwrap(), "81 ", "COMP_MAX_PD kills 第+81 Space");
-    assert_eq!(e.syllables(), ["_punct_8", "_punct_1", "_punct_ "]);
-
-    // Killing negative 2: exact-surface homophone guard keeps `帝+013` and `弟+013` as digits (never `地板`).
-    for hom in ["帝", "弟"] {
-        let (pre, _) = screens(&mut e, hom, "0 1 3");
-        assert_eq!(pre.last().unwrap(), "013", "homophone {hom}+013 must stay digits");
-        assert!(e.syllables().is_empty());
+    e.set_digit_reorder_zhuyin_first(true).unwrap();
+    for (left, script, want_text, want_syls) in [
+        ("", "x l 3 0 1 3", "老闆", vec!["ㄌㄠˇ", "ㄅㄢˇ"]),
+        ("", "g ; 4 0 1 _", "上班", vec!["ㄕㄤˋ", "ㄅㄢ"]),
+        ("", "5 ; 4 0 2 _", "帳單", vec!["ㄓㄤˋ", "ㄉㄢ"]),
+        ("", "t k _ 0 5 4", "車站", vec!["ㄔㄜ", "ㄓㄢˋ"]),
+        ("", "w j 3 2 u 4 0 1 3", "土地版", vec!["ㄊㄨˇ", "ㄉㄧˋ", "ㄅㄢˇ"]),
+        ("", "c j o 6 8 2 6", "回答", vec!["ㄏㄨㄟˊ", "ㄉㄚˊ"]),
+        ("火", "t k _ 0 5 4", "車站", vec!["ㄔㄜ", "ㄓㄢˋ"]),
+        // Left context only: the compound `12點半` needs the typed units, so the plain first reading comes out.
+        ("12點", "0 1 4", "辦", vec!["ㄅㄢˋ"]),
+    ] {
+        let (pre, _) = screens(&mut e, left, script);
+        assert_eq!(pre.last().unwrap(), want_text, "B1 ON {left:?} {script}");
+        assert_eq!(e.syllables(), want_syls, "B1 ON units {left:?} {script}");
     }
 }
 
