@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CShanjie
 import os
 
@@ -214,6 +215,17 @@ public final class MemoryPredictionStore: PredictionStore {
         self.prediction = prediction
         self.browserFirstSyllable = browserFirstSyllable
     }
+}
+
+@MainActor
+public protocol SimplifiedOutputStore: AnyObject {
+    var simplifiedOutput: Bool? { get set }
+}
+
+@MainActor
+public final class MemorySimplifiedOutputStore: SimplifiedOutputStore {
+    public var simplifiedOutput: Bool?
+    public init(_ simplifiedOutput: Bool? = nil) { self.simplifiedOutput = simplifiedOutput }
 }
 
 /// Where the "可省略韻母" switch is kept (docs/spec/prediction.md §6): `nil` means never chosen, which is off.
@@ -710,6 +722,16 @@ public final class Shell {
     }
 
     private let resources: URL
+    private let simplifiedOutputStore: SimplifiedOutputStore
+    private(set) var simplifiedOutputOn: Bool
+    private lazy var simplifiedConverter: SimplifiedConverter? = {
+        do {
+            return try SimplifiedConverter(resources: resources)
+        } catch {
+            Log.shell.error("could not load Simplified Chinese output tables")
+            return nil
+        }
+    }()
     /// s3e: the converted system punctuation table, `nil` when unavailable (the core keeps its own).
     private let punctuation: String?
     /// s3f: Apple's punctuation names; empty when unavailable (candidates show without names).
@@ -1234,8 +1256,11 @@ public final class Shell {
                 flagsCounter: @escaping () -> UInt32 = { 0 },
                 halfPunctStore: HalfPunctStore = MemoryHalfPunctStore(),
                 predictionAsyncStore: PredictionAsyncStore = MemoryPredictionAsyncStore(),
-                predRunner: PredRunner = QueuePredRunner()) {
+                predRunner: PredRunner = QueuePredRunner(),
+                simplifiedOutputStore: SimplifiedOutputStore = MemorySimplifiedOutputStore()) {
         self.resources = resources
+        self.simplifiedOutputStore = simplifiedOutputStore
+        simplifiedOutputOn = simplifiedOutputStore.simplifiedOutput ?? false
         self.predictionAsyncStore = predictionAsyncStore
         self.predRunner = predRunner
         diag = DiagLog(store: diagLogStore)
@@ -1519,6 +1544,18 @@ public final class Shell {
         spacingOn = on
         spacingStore.spacing = on
         changed()
+    }
+
+    func setSimplifiedOutput(_ on: Bool) {
+        if on { _ = simplifiedConverter }
+        simplifiedOutputOn = on
+        simplifiedOutputStore.simplifiedOutput = on
+        changed()
+    }
+
+    func convertCommit(_ text: String) -> String {
+        guard simplifiedOutputOn else { return text }
+        return simplifiedConverter?.convert(text) ?? text
     }
 
     /// The menu's choice (docs/spec/prediction.md §6): stored, and sent to the engine; the snapshot is for the caller to show.
@@ -2260,6 +2297,14 @@ public final class Session {
     /// Returns whether the key was consumed. `event` is nil when IMK passes nil.
     public func handle(_ event: NSEvent?) -> Bool {
         shell.flagsHandle(event)  // docs/spec/macos-shell.md §13.1: counted before anything can return, with no engine and with the Shift toggle off too
+        if let event, event.type == .keyDown, event.keyCode == UInt16(kVK_ANSI_G),
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.control, .command] {
+            if !event.isARepeat {
+                perform(.toggleSimplifiedOutput)
+                showCaretHint(shell.simplifiedOutputOn ? "簡體中文輸出：開" : "簡體中文輸出：關")
+            }
+            return true
+        }
         guard shell.engine != nil else { return false }
         if let event, event.type == .flagsChanged { return handleFlags(event) }
         guard event == nil || event?.type == .keyDown else { return false }
@@ -2287,7 +2332,7 @@ public final class Session {
             shell.lastTypingAt = now
             showModeHint = due && !shell.composing && shell.shiftToggleOn
         }
-        defer { if showModeHint { showShiftHint(shell.engineAscii ? "英" : "中") } }
+        defer { if showModeHint { showCaretHint(shell.engineAscii ? "英" : "中") } }
         // docs/spec/keys-and-composition.md §9.2: English state with nothing composed: keys go to the app, not through the core, except the first letter
         // or digit after a Han character when cjk-spacing is on (`asciiSpacing`, docs/spec/english-mixed.md §9).
         // Rule 1o there (docs/spec/keys-and-composition.md §9.2): Option with a key of the main block types the character the key gives without Option, as Apple
@@ -2300,8 +2345,7 @@ public final class Session {
             }
             // p is the character the shell typed, as after any commit: an app that updates its text late cannot make the next letter read a Han
             // character and get a space.
-            spacingPrev = Character(c)
-            client.insertText(String(Character(c)), replacementRange: NSRange(location: NSNotFound, length: 0))
+            insertCommit(String(c))
             return true
         }
         // The same key with a composition where the core's ASCII state is not available (`asciiOn` false; reached only when the setting or the app changed under an
@@ -2360,7 +2404,7 @@ public final class Session {
         spacingPrev = c
         let text = CJKSpacing.apply(previous: p, text: String(c))
         guard text.count > 1 else { return false }
-        client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        insertCommit(text)
         return true
     }
 
@@ -2402,7 +2446,7 @@ public final class Session {
         if on { shell.asciiApps.insert(app) } else { shell.asciiApps.remove(app) }
         pushAscii(on)
         shell.lastTypingAt = shell.idleClock()  // docs/spec/english-mixed.md §11: this hint already shows the mode
-        let shown = showShiftHint(on ? "英" : "中")
+        let shown = showCaretHint(on ? "英" : "中")
         shell.diag.record(.toggle(bundle: DiagLog.clean(bundle), english: on, hintShown: shown))
     }
 
@@ -2444,9 +2488,9 @@ public final class Session {
     /// docs/spec/keys-and-composition.md §9.4: the hint above the cursor line: the marked text's rectangle while composing, the insertion point's otherwise. No
     /// rectangle, no hint (not the screen corner, not the last place). Returns whether it was shown (docs/spec/macos-shell.md §13.1).
     @discardableResult
-    private func showShiftHint(_ text: String) -> Bool {
+    private func showCaretHint(_ text: String) -> Bool {
         guard let panel = shell.shiftHint else { return false }
-        guard let rect = currentLineRect() else { return false }
+        guard let rect = shell.owner === self ? currentLineRect() : client.caretRect() else { return false }
         panel.show(text, lineRect: rect, appearance: client.appearance, glassTint: shell.glassTint,
                    level: PanelLevel.above(client: client.windowLevel))
         return true
@@ -2826,6 +2870,13 @@ public final class Session {
         }
     }
 
+    private func insertCommit(_ text: String, addSpacing: Bool = false) {
+        let converted = shell.convertCommit(text)
+        let output = addSpacing ? CJKSpacing.apply(previous: spacingPrev, text: converted) : converted
+        spacingPrev = output.last
+        client.insertText(output, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
     /// docs/spec/macos-shell.md §4: commit first, then the preedit (single underline with a thick one over the open English run, caret at
     /// cursor_utf16), then the candidates.
     private func apply(_ o: CoreOutput, seq: Int? = nil) {
@@ -2835,12 +2886,7 @@ public final class Session {
         let seq = seq ?? shell.predLog.seq
         shell.composingCursor = Int(o.cursorUTF16)
         if !o.commit.isEmpty {
-            var text = o.commit
-            if shell.spacingOn {
-                text = CJKSpacing.apply(previous: spacingPrev, text: text)
-            }
-            spacingPrev = text.last
-            client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            insertCommit(o.commit, addSpacing: shell.spacingOn)
         }
         if !o.preedit.isEmpty {
             // docs/spec/macos-shell.md §4: an unchanged composition (Tab into the prediction row) is not sent again. Chromium hands the key

@@ -88,6 +88,7 @@ public struct MenuEntry: Equatable, Sendable {
         case toggleBackup
         case toggleDemote
         case togglePrediction
+        case toggleSimplifiedOutput
         case toggleEnglish
         case toggleAbbreviation
         case toggleRerank
@@ -119,6 +120,7 @@ public struct MenuEntry: Equatable, Sendable {
         public static let pausedApp = "學習已暫停（此 App）"
         public static let demote = "避免把敏感字詞排在前面"
         public static let prediction = "即時預測"
+        public static let simplifiedOutput = "簡體中文輸出"
         /// The browser toggle under 即時預測 in the settings window and the line under it (docs/spec/prediction.md §9.4).
         public static let browserFirstSyllable = "在瀏覽器裡，第一個字不顯示預測"
         public static let browserFirstSyllableNote = "給 Chrome 156 以前（或同代的 Edge、Brave 等 Chromium 瀏覽器）的 Google 文件用：那些版本會把第一個字的預測列擺到視窗左上角。打開後，在這些瀏覽器裡第一個字一律不顯示預測列。Chrome 157 起不需要。"
@@ -320,6 +322,7 @@ extension Session {
         items.append(MenuEntry(title: "倚天鍵盤", action: .layout(.eten), checked: layout == .eten))
         items.append(MenuEntry(title: "小鶴雙拼", action: .layout(.flypy), checked: layout == .flypy))
         items.append(MenuEntry(title: "漢語拼音", action: .layout(.pinyin), checked: layout == .pinyin))
+        items.append(MenuEntry(title: T.simplifiedOutput, action: .toggleSimplifiedOutput, checked: shell.simplifiedOutputOn))
         items.append(MenuEntry(title: T.demote, action: .toggleDemote, checked: shell.demoteOn))
         items.append(MenuEntry(title: T.prediction, action: .togglePrediction, checked: shell.predictionOn))
         // Greyed while the prediction row is off or in Flypy: the units it makes are Zhuyin-only (docs/spec/prediction.md §6).
@@ -371,6 +374,8 @@ extension Session {
             applyDemote(!shell.demoteOn)
         case .togglePrediction:
             applyPrediction(!shell.predictionOn)
+        case .toggleSimplifiedOutput:
+            shell.setSimplifiedOutput(!shell.simplifiedOutputOn)
         case .toggleEnglish:
             applyEnglish(!shell.englishOn)
         case .toggleAbbreviation:

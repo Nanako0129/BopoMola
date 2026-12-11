@@ -83,6 +83,8 @@ done
 # The models: the bundled models.tsv is the list (docs/spec/models.md §1.3), checked both ways against the files.
 "$(dirname "$0")/check-models.sh" bundle "$R" "$ROOT" || exit 1
 cmp -s "$R/models.tsv" "$(dirname "$0")/../data/models.tsv" || fail "Resources/models.tsv differs from data/models.tsv"
+(cd "$R" && shasum -a 256 -c "$ROOT/data/opencc/SHA256SUMS") || fail "the bundled OpenCC tables are missing or do not match data/opencc/SHA256SUMS"
+cmp -s "$R/LICENSES/OpenCC-Apache-2.0.txt" "$ROOT/LICENSES/OpenCC-Apache-2.0.txt" || fail "Resources/LICENSES/OpenCC-Apache-2.0.txt differs from LICENSES/OpenCC-Apache-2.0.txt"
 # lexicon-core.sjlx is optional for the core too (without it the engine builds the lexicon from the texts, and nothing says so; docs/spec/lexicon-binary.md
 # §7): rebuilt here from the repository's texts by the same evaluation CLI in a fresh folder, it must equal the bundle's byte for byte. data/lexicon holds
 # digits.tsv, so the rebuilt file carries the digit table: a bundle whose file was built before its digits.tsv was in place (no table in it) differs here.

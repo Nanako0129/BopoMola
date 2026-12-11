@@ -493,6 +493,7 @@ struct SettingsPageForm: View {
                     Toggle(MenuEntry.Text.spacing, isOn: Binding(get: { model.spacing }, set: { model.setSpacing($0) }))
                     Text(MenuEntry.Text.spacingNote)
                         .font(.caption).foregroundStyle(.secondary)
+                    Toggle(MenuEntry.Text.simplifiedOutput, isOn: Binding(get: { model.simplifiedOutput }, set: { model.setSimplifiedOutput($0) }))
                     Toggle(MenuEntry.Text.demote, isOn: Binding(get: { model.demote }, set: { model.setDemote($0) }))
                     // Right after the toggle that greys it. Greyed while 避免把敏感字詞排在前面 is off or the small model did not load,
                     // like the menu item: the core makes no rerank job then (docs/spec/semantic-rerank.md §8.2, §8.3).

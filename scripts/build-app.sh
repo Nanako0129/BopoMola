@@ -92,11 +92,13 @@ shasum -a 256 -c data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha
 scripts/check-models.sh build "$ROOT" || exit 1
 # The lexicon, pack and licence files every package carries: scripts/bundled-data.txt is the one list (LINUX-C9a §2.2 item 6).
 BUNDLED=()
-while IFS=$'\t' read -r kind f; do
-  case "$kind" in '' | '#'*) continue ;; lexicon | pack | license) ;; *) fail "scripts/bundled-data.txt: unknown kind '$kind'" ;; esac
-  [ -f "$f" ] || fail "$f is missing"
-  BUNDLED+=("$kind" "$f")
-done < scripts/bundled-data.txt
+for manifest in scripts/bundled-data.txt scripts/bundled-data-macos.txt; do
+  while IFS=$'\t' read -r kind f; do
+    case "$kind" in '' | '#'*) continue ;; lexicon | pack | license | resource) ;; *) fail "$manifest: unknown kind '$kind'" ;; esac
+    [ -f "$f" ] || fail "$f is missing"
+    BUNDLED+=("$kind" "$f")
+  done < "$manifest"
+done
 [ "${#BUNDLED[@]}" -gt 0 ] || fail "scripts/bundled-data.txt lists no file"
 [ -f LICENSES/Sparkle-MIT.txt ] || fail "LICENSES/Sparkle-MIT.txt is missing"
 
@@ -219,7 +221,7 @@ RES="$APP/Contents/Resources"
 # digits.tsv is copied in this loop before lexicon-core.sjlx is built: the lexicon file carries the digit table (docs/spec/lexicon-binary.md §5).
 mkdir -p "$RES/packs"
 for ((i = 0; i < ${#BUNDLED[@]}; i += 2)); do
-  case "${BUNDLED[i]}" in lexicon) cp "${BUNDLED[i+1]}" "$RES/" ;; pack) cp "${BUNDLED[i+1]}" "$RES/packs/" ;; esac
+  case "${BUNDLED[i]}" in lexicon | resource) cp "${BUNDLED[i+1]}" "$RES/" ;; pack) cp "${BUNDLED[i+1]}" "$RES/packs/" ;; esac
 done
 # lexicon-core.sjlx: the always-on lexicon precompiled from the four texts and variant-order.tsv just copied, and the digit table of the digits.tsv
 # just copied (docs/spec/lexicon-binary.md §7). Optional for the core (without it the engine builds the lexicon and the digit table from the texts, and

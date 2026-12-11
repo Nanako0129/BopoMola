@@ -67,6 +67,15 @@
 | `data/packs/legal-protect.tsv` | 由 `tools/build_meme_pack.py --pack legal` 產生（`docs/spec/lexicon-and-packs.md` §2.12、§11）：詞包開著時才讀的重排保護表，格式同 `medical-protect.tsv`；法律詞包沒有手寫的指定詞，所以只有表頭、沒有列。隨 App 內附 | CC0 | — |
 | `data/packs/legal-collisions.tsv`、`data/packs/legal-readings.tsv`、`data/packs/legal-exclude.tsv` | 法律詞包的同音衝突處置、人工確認過的讀音（詞、讀音、依據）與分類及人工審後剔除的字串與剔除類別。建置輸入 | CC0 | — |
 
+## macOS 簡體中文輸出
+
+| 路徑 | 來源 | 授權 | 署名 |
+|---|---|---|---|
+| `data/opencc/TSPhrases.txt` | [OpenCC `ver.1.4.2` 詞組表](https://github.com/BYVoid/OpenCC/blob/ver.1.4.2/data/dictionary/TSPhrases.txt)，原樣內附於 macOS App 的 `Resources/` | Apache-2.0（`LICENSES/OpenCC-Apache-2.0.txt`） | OpenCC contributors |
+| `data/opencc/TSCharacters.txt` | [OpenCC `ver.1.4.2` 單字表](https://github.com/BYVoid/OpenCC/blob/ver.1.4.2/data/dictionary/TSCharacters.txt)，原樣內附於 macOS App 的 `Resources/` | Apache-2.0（`LICENSES/OpenCC-Apache-2.0.txt`） | OpenCC contributors |
+
+兩份表的 SHA-256 記在 `data/opencc/SHA256SUMS`。
+
 ## 模型檔（不在 git，GitHub Release 附件）
 
 下列模型檔的訓練文字只寫類型與規模，語料來源身分與原始文字不公開；公開部分的授權與署名如下。所有模型檔都不含私人對話資料。
@@ -124,7 +133,7 @@
 |---|---|---|---|
 | `packaging/AppIcon.icon/`（macOS App 與 macOS 安裝程式的圖示） | 本專案的設計；圖層 `glyph.svg` 的「解」是 Noto Serif CJK TC Black（Adobe／Google）的字形外框，由 `scripts/make-app-icon.swift` 轉成路徑；字型檔不進 repo、不隨 App 內附 | 圖示：Apache-2.0（和專案程式一致）；字型：SIL Open Font License 1.1。OFL FAQ 1.1 允許把字型用在 logo 與設計，1.13 寫明用字型做出的圖不受 OFL 約束（https://openfontlicense.org/ofl-faq/ ） | Noto Serif CJK TC（Adobe／Google） |
 | 執行期模型（S5 起） | Gemma 4 E2B 等；不隨安裝檔散布，第一次啟用時下載並顯示授權 | 各自授權（Gemma 4：Apache-2.0） | — |
-| `tools/vanguard_textmap.py` 產生的唯音辭典（`vchewing-dict-*`，`VanguardFactoryDict4Typing.txtMap`） | 由本專案的詞庫、詞包與模型轉成唯音（vChewing）讀的辭典（`docs/spec/vanguard-textmap.md`）：`mcbpmf-data.txt`、`sandhi-add.tsv`、疊加層、名單層、詞包（定版用 `acg`、`it`、`meme`、`beauty`），分數由 `bigram.sjlm`、`kn.sjkn` 算出，上面各列的授權與署名都帶進來。開 `--simplified` 時簡體字形由 OpenCC 的 `TSPhrases.txt`、`TSCharacters.txt`（Apache-2.0）轉出，表本身不在 repo 內、也不在輸出檔裡。不隨 App 內附 | 整份以 **CC BY-SA 4.0** 散布（內含 MIT、BSD、BSD-3-Clause 與政府資料開放授權條款第 1 版的成分，聲明照上面各列保留）；OpenCC 為 Apache-2.0 | 上面各列的署名，加 OpenCC contributors（`--simplified` 時） |
+| `tools/vanguard_textmap.py` 產生的唯音辭典（`vchewing-dict-*`，`VanguardFactoryDict4Typing.txtMap`） | 由本專案的詞庫、詞包與模型轉成唯音（vChewing）讀的辭典（`docs/spec/vanguard-textmap.md`）：`mcbpmf-data.txt`、`sandhi-add.tsv`、疊加層、名單層、詞包（定版用 `acg`、`it`、`meme`、`beauty`），分數由 `bigram.sjlm`、`kn.sjkn` 算出，上面各列的授權與署名都帶進來。開 `--simplified` 時簡體字形由工具另行指定版本的 OpenCC `TSPhrases.txt`、`TSCharacters.txt`（Apache-2.0）轉出，輸出檔只含轉換後的字形。唯音辭典不隨 App 內附 | 整份以 **CC BY-SA 4.0** 散布（內含 MIT、BSD、BSD-3-Clause 與政府資料開放授權條款第 1 版的成分，聲明照上面各列保留）；OpenCC 為 Apache-2.0 | 上面各列的署名，加 OpenCC contributors（`--simplified` 時） |
 
 ## Windows 安裝程式（MSI）
 
