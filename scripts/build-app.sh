@@ -90,9 +90,15 @@ shasum -a 256 -c data/colloquial.sjlm.sha256 data/colloquial-attribution.tsv.sha
   || fail "data/lm/colloquial.sjlm or colloquial-attribution.tsv does not match its data/*.sha256; download sj-cl-2-69k again"
 # The one list of bundled models and their About-page names (docs/spec/models.md): hashes against data/*.sha256 and data/lm.
 scripts/check-models.sh build "$ROOT" || exit 1
-for f in data/lexicon/mcbpmf-data.txt data/lexicon/overlay-add.tsv data/lexicon/sandhi-add.tsv data/lexicon/names-add.tsv data/lexicon/mixed-words.tsv data/lexicon/english.tsv data/lexicon/demote.tsv data/lexicon/variant-order.tsv data/lexicon/std-exempt.tsv data/lexicon/rerank-protect.tsv data/lexicon/word-boost.tsv data/lexicon/digits.tsv data/lexicon/chewing-symbols.dat data/packs/acg-add.tsv data/packs/acg-sources.tsv data/packs/acg.json data/packs/it-add.tsv data/packs/it-sources.tsv data/packs/it.json data/packs/beauty-add.tsv data/packs/beauty-sources.tsv data/packs/beauty.json data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-protect.tsv data/packs/medical-sources.tsv data/packs/medical.json data/packs/legal-add.tsv data/packs/legal-boost.tsv data/packs/legal-protect.tsv data/packs/legal-sources.tsv data/packs/legal.json data/packs/quotes-add.tsv data/packs/quotes.json LICENSE LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt LICENSES/Sparkle-MIT.txt LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt LICENSES/libchewing-data-CC-BY-4.0.txt; do
+# The lexicon, pack and licence files every package carries: scripts/bundled-data.txt is the one list (LINUX-C9a §2.2 item 6).
+BUNDLED=()
+while IFS=$'\t' read -r kind f; do
+  case "$kind" in '' | '#'*) continue ;; lexicon | pack | license) ;; *) fail "scripts/bundled-data.txt: unknown kind '$kind'" ;; esac
   [ -f "$f" ] || fail "$f is missing"
-done
+  BUNDLED+=("$kind" "$f")
+done < scripts/bundled-data.txt
+[ "${#BUNDLED[@]}" -gt 0 ] || fail "scripts/bundled-data.txt lists no file"
+[ -f LICENSES/Sparkle-MIT.txt ] || fail "LICENSES/Sparkle-MIT.txt is missing"
 
 SHIPPING_ID=com.nyanako.inputmethod.shanjie
 BUNDLE_ID="${BUNDLE_ID:-$SHIPPING_ID.dev}"
@@ -208,13 +214,13 @@ HSPARKLE="$HELPER/Contents/Frameworks/Sparkle.framework"
 strip_xpc "$HSPARKLE"
 
 RES="$APP/Contents/Resources"
-# names-add.tsv: the always-on common proper nouns (docs/spec/lexicon-and-packs.md §1.1, §3); the core fails to start without it.
-cp data/lexicon/mcbpmf-data.txt data/lexicon/overlay-add.tsv data/lexicon/sandhi-add.tsv data/lexicon/names-add.tsv data/lexicon/demote.tsv data/lexicon/variant-order.tsv data/lexicon/std-exempt.tsv data/lexicon/rerank-protect.tsv "$RES/"
-# digits.tsv: the count table of digits in the composition (docs/spec/english-mixed.md §7.2, §7.8). Optional for the core, but a bundle without it
-# silently loses the feature, so check-app.sh requires it and compares it with this file. Copied before lexicon-core.sjlx is built, never after: the
-# lexicon file carries the table (docs/spec/lexicon-binary.md §5), and one built while digits.tsv is not there yet records "no digits.tsv", holds no
-# table, and is stale beside the digits.tsv copied later (the engine then fails to load).
-cp data/lexicon/digits.tsv "$RES/"
+# The lexicon and the optional word packs, as scripts/bundled-data.txt lists them (the comments there say what each file is): lexicon files in
+# Resources, pack files in Resources/packs (the shell passes Resources/packs to shanjie_engine_new_packs). Licences go in below.
+# digits.tsv is copied in this loop before lexicon-core.sjlx is built: the lexicon file carries the digit table (docs/spec/lexicon-binary.md §5).
+mkdir -p "$RES/packs"
+for ((i = 0; i < ${#BUNDLED[@]}; i += 2)); do
+  case "${BUNDLED[i]}" in lexicon) cp "${BUNDLED[i+1]}" "$RES/" ;; pack) cp "${BUNDLED[i+1]}" "$RES/packs/" ;; esac
+done
 # lexicon-core.sjlx: the always-on lexicon precompiled from the four texts and variant-order.tsv just copied, and the digit table of the digits.tsv
 # just copied (docs/spec/lexicon-binary.md §7). Optional for the core (without it the engine builds the lexicon and the digit table from the texts, and
 # nothing says so), so check-app.sh requires it and rebuilds it to compare.
@@ -223,36 +229,6 @@ target/release/shanjie-eval lexbin build --lexicon "$RES" --out "$RES/lexicon-co
 # file this script has just hashed against data/bigram.sjlm.sha256 and copies below. Optional for the core (without it the engine builds the index at run
 # time, and nothing says so), so check-app.sh requires it and rebuilds it to compare.
 target/release/shanjie-eval predidx build --lexicon "$RES" --lm data/lm/bigram.sjlm --out "$RES/predidx-core.sjpi"
-# mixed-words.tsv: the English+Chinese words of the candidate list (docs/spec/english-mixed.md §5.7). Optional for the core like digits.tsv,
-# so check-app.sh requires it and compares it with this file.
-cp data/lexicon/mixed-words.tsv "$RES/"
-# word-boost.tsv: the school abbreviations the decoder lifts (docs/spec/decoder.md §4.8). Optional for the core like digits.tsv (a missing table
-# turns the boost off without a word), so check-app.sh requires it and compares it with this file.
-cp data/lexicon/word-boost.tsv "$RES/"
-# english.tsv: the count table of "English or Zhuyin at the closing key" (docs/spec/english-mixed.md §16.5). Optional for the core like digits.tsv
-# (a missing table turns the comparison off without a word), so check-app.sh requires it and compares it with this file.
-cp data/lexicon/english.tsv "$RES/"
-# chewing-symbols.dat: the symbol menu of key scheme 2 (docs/spec/keys-and-composition.md §4.1.2; libchewing-data, CC BY 4.0). Optional for the core like digits.tsv
-# (a missing file leaves the menu empty and nothing says so; the macOS shell does not use key scheme 2 today), so check-app.sh requires it and compares it with this file.
-cp data/lexicon/chewing-symbols.dat "$RES/"
-# The optional word packs (docs/spec/lexicon-and-packs.md §4.1, §4.2): the runtime files only, not the build inputs
-# (acg-groups.tsv, acg-collisions.tsv, acg-exclude.tsv, acg-manual.tsv, quotes-manual.tsv). The shell passes Resources/packs to shanjie_engine_new_packs.
-mkdir -p "$RES/packs"
-cp data/packs/acg-add.tsv data/packs/acg-sources.tsv data/packs/acg.json data/packs/quotes-add.tsv data/packs/quotes.json "$RES/packs/"
-# The IT+AI pack (docs/spec/lexicon-and-packs.md §4.2, §4.3), same arrangement (build inputs it-manual.tsv, it-collisions.tsv stay out).
-cp data/packs/it-add.tsv data/packs/it-sources.tsv data/packs/it.json "$RES/packs/"
-# The beauty pack (docs/spec/lexicon-and-packs.md §4.4, §8.3), same arrangement (build inputs beauty-exclude.tsv, beauty-collisions.tsv, beauty-readings.tsv stay out).
-# CC0, so there is no paragraph for it in the CC BY-SA attribution file below.
-cp data/packs/beauty-add.tsv data/packs/beauty-sources.tsv data/packs/beauty.json "$RES/packs/"
-# The meme pack (docs/spec/lexicon-and-packs.md §4.4, §9.3), same arrangement (build inputs meme-allow.tsv, meme-collisions.tsv and meme-extra-readings.tsv stay out). CC BY-SA 4.0: its paragraph is in the attribution file below.
-cp data/packs/meme-add.tsv data/packs/meme-sources.tsv data/packs/meme.json "$RES/packs/"
-# The medical pack (docs/spec/lexicon-and-packs.md §4.4), same arrangement plus the pack's word-boost table medical-boost.tsv and protect table medical-protect.tsv (build inputs medical-manual.tsv, medical-exclude.tsv,
-# medical-collisions.tsv and medical-readings.tsv stay out). Off until chosen, but always bundled: the five files are required inputs (the check above), and check-app.sh
-# requires them in the bundle and checks them against medical.json, so a lost file fails the build instead of shipping a switch that loads nothing.
-cp data/packs/medical-add.tsv data/packs/medical-boost.tsv data/packs/medical-protect.tsv data/packs/medical-sources.tsv data/packs/medical.json "$RES/packs/"
-# The law and regulation pack (docs/spec/lexicon-and-packs.md §4.4, §11), the same arrangement as the medical pack (build inputs legal-exclude.tsv, legal-collisions.tsv and legal-readings.tsv
-# stay out): off until chosen, always bundled, the five files required and checked by check-app.sh against legal.json.
-cp data/packs/legal-add.tsv data/packs/legal-boost.tsv data/packs/legal-protect.tsv data/packs/legal-sources.tsv data/packs/legal.json "$RES/packs/"
 while IFS=$'\t' read -r mf _; do cp -L "data/lm/$mf" "$RES/"; done < data/models.tsv   # -L: the worktree's model may be a symlink; models.tsv is the one list
 # bigram.sjli: the word offsets and back-off weights of the bigram.sjlm just copied (the file this script hashed against data/bigram.sjlm.sha256), precompiled
 # beside it (docs/spec/models.md §2.4). Not a model (no row in models.tsv): derived from one. Optional for the core (without it the engine builds the two
@@ -288,222 +264,14 @@ cat > "$HELPER/Contents/Info.plist" <<EOF
 EOF
 plutil -lint "$HELPER/Contents/Info.plist" >/dev/null
 
-cp LICENSE "$RES/LICENSES/LICENSE"
-cp LICENSES/McBopomofo-MIT.txt LICENSES/data.md LICENSES/name-suggestion-index-BSD-3-Clause.txt "$RES/LICENSES/"
-# The English table's sources (docs/spec/english-mixed.md §16.5): ESDB's notice, the Linguist and Homebrew licences, the Google Books Ngram attribution.
-cp LICENSES/ESDB-Copyright.txt LICENSES/Linguist-MIT.txt LICENSES/Homebrew-BSD-2-Clause.txt LICENSES/GoogleBooksNgram-CC-BY-3.0.txt "$RES/LICENSES/"
-# The Ministry of Education's notices of use for its two dictionaries (CC BY-ND 3.0 TW), whole, as their section 二 requires: the dictionaries decide which
-# words get the `colloq` rows of sandhi-add.tsv and overlay-add.tsv (docs/spec/decoder.md §8.7) and readings of overlay-add.tsv and std-exempt.tsv.
-cp LICENSES/MOE-dict-revised-terms.txt LICENSES/MOE-dict-concised-terms.txt "$RES/LICENSES/"
-# libchewing-data (chewing-symbols.dat): the CC BY 4.0 text, whole; the attribution paragraph is appended to the attribution file below.
-cp LICENSES/libchewing-data-CC-BY-4.0.txt "$RES/LICENSES/"
+# The licence files of scripts/bundled-data.txt (-L: the worktree's colloquial-attribution.tsv may be a symlink), then the attribution file
+# (scripts/attribution.sh: the one copy of its text, shared with the Linux packages and the Windows installer).
+for ((i = 0; i < ${#BUNDLED[@]}; i += 2)); do
+  case "${BUNDLED[i]}" in license) cp -L "${BUNDLED[i+1]}" "$RES/LICENSES/" ;; esac
+done
 # Sparkle.framework ships in Contents/Frameworks/Updater: its MIT notice with the bundled third-party notices (Sparkle's LICENSE, 2.10.0).
 cp LICENSES/Sparkle-MIT.txt "$RES/LICENSES/"
-# The per-unit attribution of the colloquial table's public sentences (docs/spec/semantic-rerank.md §4.7); no corpus text in it.
-cp -L data/lm/colloquial-attribution.tsv "$RES/LICENSES/"
-cat > "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt" <<'EOF'
-overlay-add.tsv, names-add.tsv, lexicon-core.sjlx, predidx-core.sjpi, packs/acg-add.tsv, packs/acg-sources.tsv, packs/acg.json, packs/it-add.tsv, packs/it-sources.tsv, packs/it.json, packs/meme-add.tsv, packs/meme-sources.tsv, packs/meme.json, demote.tsv, std-exempt.tsv, digits.tsv, english.tsv, bigram.sjlm, bigram.sjli,
-classes.sjc, kn.sjkn, trigram.sjt3, trigram-chat.sjt3, tinylm.sjtl and colloquial.sjlm are licensed under the Creative Commons Attribution-ShareAlike 4.0 International license
-(CC BY-SA 4.0):
-https://creativecommons.org/licenses/by-sa/4.0/
-
-overlay-add.tsv: built from Wikipedia and Wiktionary page titles; its `slang` rows (internet set phrases) also from
-  PTT 鄉民百科 (Fandom) category titles and Fandom 迷因 Wiki page titles, whose CC BY-SA 3.0 text is used under
-  CC BY-SA 4.0 by the 3.0 later-version clause.
-  Attribution: Wikipedia contributors, Wiktionary contributors, PTT 鄉民百科 contributors, 迷因 Wiki contributors (Fandom).
-  Its `補詞` rows also use the Traditional headwords of CC-CEDICT (published by MDBG, CC BY-SA 4.0, version of 2026-11-30,
-  https://www.mdbg.net/chinese/dictionary?page=cc-cedict ); only the Traditional headwords are taken, not the pinyin or the definitions.
-  Attribution: CC-CEDICT contributors (MDBG).
-  Its `萌典補詞` rows take their headwords as they are from the 《重編國語辭典修訂本》 (Revised Mandarin Chinese Dictionary) of the
-  Ministry of Education of the Republic of China (中華民國教育部), published under CC BY-ND 3.0 臺灣 (Taiwan); the readings come from the
-  dictionary. That license applies to the headwords of the `萌典補詞` rows.
-  Attribution: 中華民國教育部《重編國語辭典修訂本》.
-packs/acg-add.tsv: the optional anime and game word pack, built from Chinese Wikipedia (common
-  conversion groups, anime article titles, character names in those articles). The page and revision
-  every word comes from are listed in packs/acg-sources.tsv.
-  Attribution: Wikipedia contributors.
-packs/it-add.tsv: the optional IT and AI word pack (words and readings only, no definitions). Sources, listed per word in
-  packs/it-sources.tsv: (1) the National Academy for Educational Research (國家教育研究院) 電子計算機學術名詞 and
-  兩岸對照名詞—計算機學術名詞 (data.gov.tw datasets 15416 and 15275), released under the Open Government Data License
-  (政府資料開放授權條款, https://data.gov.tw/license ); (2) Chinese Wikipedia conversion groups Module:CGroup/IT and
-  Module:CGroup/Electronics and the titles of articles in its AI categories (Wikipedia contributors, CC BY-SA 4.0);
-  (3) a hand-written list by the project (CC0).
-packs/meme-add.tsv: the optional meme and livestream slang word pack (words and readings only, no definitions). Titles come from
-  Fandom 迷因 Wiki and PTT 鄉民百科 (Fandom) (CC BY-SA 3.0, used under CC BY-SA 4.0 by the 3.0 later-version clause) and Chinese
-  Wikipedia (CC BY-SA 4.0); the usage counts that admitted each word are in packs/meme-sources.tsv. Some candidate strings
-  also came from model suggestions and from a public website that was used only as a source of candidate strings (no text, no definitions).
-  Attribution: 迷因 Wiki contributors, PTT 鄉民百科 contributors (Fandom), Wikipedia contributors.
-names-add.tsv: common proper nouns (brands, shops, companies, transit stations,
-  hospitals, venues, geographic places and trails, schools), always on. Built
-  from three groups of sources; the source of every word is listed in
-  data/lexicon/names-sources.tsv of the project repository. Attribution, one
-  per source:
-  (1) name-suggestion-index (https://github.com/osmlab/name-suggestion-index ),
-      commit ac22bfd445b729b567070c1b0900be6d0c6ef924 (32 categories under
-      /data/brands/), BSD-3-Clause. Its copyright notice and conditions are
-      reproduced in full at the end of this file and in
-      name-suggestion-index-BSD-3-Clause.txt. Neither the copyright holder nor
-      its contributors endorse this product.
-  (2) Wikipedia contributors (CC BY-SA 4.0; category pages, article titles, and
-      hospital and school abbreviation redirects); Wikidata structured data is CC0.
-  (3) Government Open Data License v1 (政府資料開放授權條款第 1 版,
-      https://data.gov.tw/license ), used under its terms:
-      - 2026 年 10 月取得：教育部統計處〈大專校院名錄〉（資料集 6091）與〈一般高級中等學校名錄〉（資料集 6089），
-        兩份名錄皆為 115 學年度（專案儲存庫 data/lexicon/names.json 的 moe 欄記有檔案與學年度）。
-      - 2026 年 11 月取得之 47 份政府開放資料集（專案儲存庫 data/lexicon/names.json 的 opendata 欄記有各檔雜湊與列數，
-        共 30 個提供機關）：
-        * 國營臺灣鐵路股份有限公司：〈TRA official station registry／臺鐵車站基本資料〉（資料集 33425）
-        * 內政部國土測繪中心：〈THSR stations／高鐵車站地標〉（資料集 73225）、
-          〈TRA + Alishan Forest Railway stations／鐵路車站地標〉（資料集 73226）、
-          〈Danhai LRT + Ankeng LRT + Kaohsiung Circular LRT／輕軌捷運車站地標〉（資料集 73230）、
-          〈TRTC/NTMC/TYMetro/TMRT/KRTC/Maokong stations and exits／捷運車站地標〉（資料集 73233）
-        * 臺北大眾捷運股份有限公司：〈Taipei Metro BR/R/G/O/BL stations／臺北捷運車站基本資料〉（資料集 131734）
-        * 臺北市政府捷運工程局：〈Taipei Metro network point GeoJSON／臺北捷運路網車站點位〉（資料集 121140）
-        * 桃園市政府桃園捷運公司：〈Taoyuan Airport MRT stations／桃園機場捷運車站資料〉（資料集 128394）
-        * 臺中捷運股份有限公司：〈Taichung Metro Green Line stations／臺中捷運綠線車站資料〉（資料集 144164）
-        * 高雄市政府捷運工程局：〈Kaohsiung Metro Red/Orange Line stations／高雄捷運紅橘線車站資料〉（資料集 88233）、
-          〈Kaohsiung Circular LRT stations／高雄環狀輕軌車站資料〉（資料集 102184）
-        * 衛生福利部中央健康保險署：〈NHI contracted medical centers／健保特約醫學中心〉（資料集 39280）、
-          〈NHI contracted regional hospitals／健保特約區域醫院〉（資料集 39281）、
-          〈NHI contracted district hospitals／健保特約地區醫院〉（資料集 39282）
-        * 勞動部勞工保險局：〈衛生福利部評鑑合格之醫院名單／MOHW-accredited hospitals & teaching hospitals〉（資料集 6271）
-        * 國防部軍醫局：〈國軍醫院基本資料／Military hospitals directory〉（資料集 136354）
-        * 金融監督管理委員會：〈All FSC financial institutions／金融機構基本資料（總機構）〉（資料集 6041）
-        * 金融監督管理委員會證券期貨局：〈TWSE listed companies／上市公司基本資料〉（資料集 18419）、
-          〈TPEx OTC companies／上櫃公司基本資料〉（資料集 25036）、
-          〈TPEx emerging (興櫃) companies／興櫃公司基本資料〉（資料集 28568）、
-          〈FSC public reporting (公開發行) companies／公開發行公司基本資料〉（資料集 28567）、
-          〈64 securities firms with short names／證券商基本資料〉（資料集 20765）、
-          〈64 securities firm HQs／證券商總公司基本資料〉（資料集 11545）
-        * 金融監督管理委員會銀行局：〈14 unique FHCs／金融控股公司及直接投資之子公司〉（資料集 28775）
-        * 金融監督管理委員會保險局：〈52 insurers／保險公司基本資料〉（資料集 7186）
-        * 文化部：〈全國博物館名錄〉（資料集 6242）、〈全國地方文化館名錄〉（資料集 6244）
-        * 文化部影視及流行音樂產業局：〈2025年全國電影院位置資料〉（資料集 22213）
-        * 原住民族委員會：〈臺灣原住民族地方文化館〉（資料集 164242）、〈原住民族相關博物館〉（資料集 164266）
-        * 交通部觀光署：〈民營遊樂園基本資料〉（資料集 38257）、〈觀光資訊資料庫-景點〉（資料集 7777）
-        * 經濟部產業發展署：〈全國觀光工廠名錄〉（資料集 6848）
-        * 農業部林業及自然保育署：〈自然步道基本資料〉（資料集 71520）、〈所轄森林遊樂區基本資料〉（資料集 37675）
-        * 內政部國家公園署：〈國家公園內遊憩資訊-步道簡介〉（資料集 9963）、〈國家公園景點-遊憩據點〉（資料集 9968）
-        * 臺北市市場處：〈臺北市攤販集中場〉（資料集 121594）
-        * 桃園市政府經濟發展局：〈桃園市內觀光夜市〉（資料集 25965）
-        * 桃園市政府地政局：〈桃園市公辦市地重劃區〉（資料集 46397）
-        * 臺中市政府經濟發展局：〈臺中市列管夜市〉（資料集 85028）
-        * 臺南市政府：〈臺南市地名舊稱對照〉（資料集 140066）
-        * 臺南市政府經濟發展局：〈臺南市已取得設置許可夜市名冊〉（資料集 53634）
-        * 臺南市政府地政局：〈臺南市政府公辦市地重劃執行情形〉（資料集 53421）
-        * 高雄市政府經濟發展局：〈高雄市攤集場名冊〉（資料集 47005）
-        * 新北市政府地政局：〈新北市公辦市地重劃成果〉（資料集 125432）、〈新北市自辦市地重劃成果〉（資料集 123714）
-      上述開放資料依政府資料開放授權條款第 1 版 (Open Government Data License) 進行公眾釋出，
-      使用者於遵守本條款各項規定之前提下，得利用之（https://data.gov.tw/license ）。
-  Courtesy note on the school names (rows of names-add.tsv tagged school-list): the candidate school names and
-  abbreviations were drawn with reference to the school-name list of VanguardLexicon
-  (https://github.com/vChewing/vChewing-VanguardLexicon , phrases-custom-schoolnames-cht.txt, commit
-  d2b587032607cbfb483e807c68ac551d298a521c). Only the names themselves were taken, not its frequencies, readings or
-  arrangement; full names are checked against the official school directories listed above (abbreviations have no
-  official directory). Its copyright notice,
-  as in its LICENSE files:
-      © 2021-2022 vChewing Project, Maintained by Shiki Suen.
-      © 2021-2022 vChewing Project (唯音專案). 先鋒語料庫維護：孫志貴 (Shiki Suen)。
-  Its license is 木蘭寬鬆許可證第 2 版 (Mulan Permissive Software License, Version 2, http://license.coscl.org.cn/MulanPSL2 ).
-demote.tsv: written for this project; no third-party data.
-variant-order.tsv: written for this project and dedicated to the public domain (CC0 1.0); no third-party data. It is not part of the CC BY-SA list above.
-rerank-protect.tsv: written for this project and dedicated to the public domain (CC0 1.0); no third-party data. The words the semantic rerank may not
-  take out of the n-gram's first choice. It is not part of the CC BY-SA list above.
-word-boost.tsv: written for this project and dedicated to the public domain (CC0 1.0); no third-party data. The school abbreviations the
-  n-gram decoder lifts. It is not part of the CC BY-SA list above.
-std-exempt.tsv: the 16 (reading, character) pairs the decoder's reading term does not charge. Chosen by comparing the readings of
-  mcbpmf-data.txt with the first reading of each character in the Ministry of Education's 《國語辭典簡編本》 (12 pairs) and with
-  the characters its 《重編國語辭典修訂本》 gives a single reading (4 pairs)
-  (both CC BY-ND 3.0 Taiwan; only used to decide these readings, none of their data is in the file or distributed).
-bigram.sjlm: word counts from Wikipedia articles, Mozilla Common Voice
-  sentences (CC0), Tatoeba sentences (CC BY 2.0 FR), synthetic sentences,
-  public messages of the g0v Slack #rand0m channel (CC0) and articles and
-  replies of public Taiwanese web forums (counted only, no original text);
-  the anime and game pack words (Chinese Wikipedia, and Wikidata, CC0) and
-  the words of names-add.tsv (sources above) are also counted as words.
-  Attribution: Wikipedia contributors, Tatoeba contributors.
-bigram.sjli: the offsets of the words and the back-off weights of bigram.sjlm,
-  computed from that file; same sources and attribution.
-classes.sjc: word classes and class transition probabilities computed from
-  the same counts as bigram.sjlm; same sources and attribution.
-kn.sjkn: Kneser-Ney continuation counts computed from the same counts as
-  bigram.sjlm; same sources and attribution.
-trigram.sjt3, trigram-chat.sjt3: pruned trigram counts of the same corpus as bigram.sjlm, mapped to
-  its word ids (the formal profile's and the chat profile's table); same sources and attribution.
-tinylm.sjtl: a small character model (the 語意校正 rerank) trained on text
-  from the same sources as bigram.sjlm: Wikipedia articles, Mozilla Common
-  Voice sentences (CC0), Tatoeba sentences (CC BY 2.0 FR), synthetic
-  sentences, g0v Slack #rand0m messages (CC0), public Taiwanese web forum articles and
-  replies (no original text), and OPUS OpenSubtitles v2018 Traditional-script
-  subtitles (training only, no original text). No private conversation data.
-  Attribution: Wikipedia contributors, Tatoeba contributors, OpenSubtitles
-  (P. Lison and J. Tiedemann, 2016, OpenSubtitles2016: Extracting Large
-  Parallel Corpora from Movie and TV Subtitles, LREC 2016; http://www.opensubtitles.org/ ).
-colloquial.sjlm: the colloquial table (常談 SJ-CL-2-69K, the chat rerank's colloquial term): word counts of colloquial text only,
-  from two groups of sources.
-  (1) The colloquial text counted under the SJ-LM-7 word list (no g0v or forum text): Mozilla Common Voice sentences (CC0), Tatoeba sentences
-      (CC BY 2.0 FR) and synthetic sentences. Attribution: Tatoeba contributors.
-  (2) A public pool of 143,895 colloquial sentences from four sources, each used under its own licence (all of them only ask for
-      attribution, which this paragraph and colloquial-attribution.tsv give):
-      - WildChat-1M, Taiwan subset (allenai/WildChat-1M, https://huggingface.co/datasets/allenai/WildChat-1M ), Allen Institute for AI,
-        Open Data Commons Attribution License v1.0 (ODC-BY 1.0, https://opendatacommons.org/licenses/by/1-0/ ): 3,491 sentences.
-      - YODAS zh000 Traditional-script subtitles (espnet/yodas, https://huggingface.co/datasets/espnet/yodas ) of YouTube videos
-        published under the Creative Commons Attribution 3.0 licence (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/ ):
-        90,080 sentences from 1,138 videos. The dataset supplies the video id only (no channel name), so each video is attributed
-        by its id and URL in colloquial-attribution.tsv.
-      - Tatoeba Traditional-script Mandarin sentences (https://tatoeba.org ), Creative Commons Attribution 2.0 France
-        (CC BY 2.0 FR, https://creativecommons.org/licenses/by/2.0/fr/ ): 36,839 sentences, each attributed to its author by sentence id
-        in colloquial-attribution.tsv.
-      - MASSIVE zh-TW (AmazonScience/massive, https://huggingface.co/datasets/AmazonScience/massive ), Amazon.com Inc.,
-        Creative Commons Attribution 4.0 (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ ): 13,485 sentences.
-  The counts are not the sentences: the table holds words and word-pair counts, no sentence text. No private conversation data.
-  Attribution: Tatoeba contributors, the sources above; per-video and per-sentence attributions: LICENSES/colloquial-attribution.tsv.
-
-english.tsv also lists English words of other sources, each with count 1: the ESDB word list (notice: ESDB-Copyright.txt), the programming language
-names of GitHub Linguist (Linguist-MIT.txt), the formula names of Homebrew (Homebrew-BSD-2-Clause.txt), brand names of the name-suggestion-index (Taiwan and worldwide;
-notice below), and strings of Wikidata (CC0). The words of the ESDB list were ordered by the Google Books Ngram English 1-gram data (version 20120701,
-Copyright Google Inc., Creative Commons Attribution 3.0, https://creativecommons.org/licenses/by/3.0/ ; Michel et al., Science 331(6014), 2011); no
-count of it is in the table. Details: GoogleBooksNgram-CC-BY-3.0.txt.
-
-The program itself is Apache-2.0 (LICENSE); mcbpmf-data.txt is MIT
-(McBopomofo-MIT.txt). Details: data.md.
-
-The name-suggestion-index notice (names-add.tsv, source 1), in full:
-
-EOF
-cat LICENSES/name-suggestion-index-BSD-3-Clause.txt >> "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt"
-# The medical pack's paragraph (docs/spec/lexicon-and-packs.md §4.4), after the notices above: scripts/windows/build-msi.ps1 reads the text between
-# the two lines above and requires the next line to be the one just above, so the Windows installer, which does not bundle this pack, is not touched.
-cat >> "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt" <<'EOF'
-
-packs/medical-add.tsv, packs/medical-boost.tsv, packs/medical-sources.tsv and packs/medical.json: the optional medical and drug-name word pack (words and
-  readings only, no definitions), licensed under CC BY-SA 4.0 like the files in the first paragraph. Sources, listed per word in packs/medical-sources.tsv:
-  (1) the National Academy for Educational Research (國家教育研究院) terminology datasets and (2) the Taiwan Food and Drug Administration
-  (衛生福利部食品藥物管理署) drug permit dataset, both released under the Open Government Data License v1 (政府資料開放授權條款第 1 版,
-  https://data.gov.tw/license ), with the datasets' identifiers, sizes and hashes in packs/medical.json; (3) titles of Chinese Wikipedia articles in medical
-  categories (Wikipedia contributors, CC BY-SA 4.0); (4) word counts from a public Taiwanese web forum (counted only, no original text); (5) a hand-written
-  list by the project (CC0) and candidate strings suggested by language models (strings only).
-  Attribution: 國家教育研究院 and 衛生福利部食品藥物管理署 (Open Government Data License v1), Wikipedia contributors.
-EOF
-# The law and regulation pack's paragraph (docs/spec/lexicon-and-packs.md §11), after the medical one, so the Windows installer text is still untouched.
-cat >> "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt" <<'EOF'
-
-packs/legal-add.tsv, packs/legal-boost.tsv, packs/legal-sources.tsv and packs/legal.json: the optional law and regulation word pack (words and readings
-  only, no definitions), licensed under CC BY-SA 4.0 like the files in the first paragraph. Sources, listed per word in packs/legal-sources.tsv:
-  (1) the names and article text of current laws and regulations in the open data files of the Ministry of Justice (法務部), released under the Open
-  Government Data License v1 (政府資料開放授權條款第 1 版, https://data.gov.tw/license ), with the files' identifiers, sizes and hashes in packs/legal.json;
-  (2) titles of Chinese Wikipedia articles in law-related categories (Wikipedia contributors, CC BY-SA 4.0); (3) word counts from a public Taiwanese web
-  forum (counted only, no original text); (4) candidate strings suggested by language models (strings only).
-  Attribution: 法務部 (Open Government Data License v1), Wikipedia contributors.
-EOF
-
-# The symbol menu's source (a different licence from the paragraphs above, so it is a paragraph of its own after them).
-cat >> "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt" <<'EOF'
-
-chewing-symbols.dat: the symbol menu of key scheme 2, taken without change from libchewing-data (misc/symbols.dat, https://codeberg.org/chewing/libchewing-data ,
-  commit f02d98c29aff9e0c471becad15b665d53aedcc77), licensed under the Creative Commons Attribution 4.0 International license (CC BY 4.0,
-  https://creativecommons.org/licenses/by/4.0/ ; text: libchewing-data-CC-BY-4.0.txt). Attribution: the Chewing project contributors (libchewing-data).
-EOF
+scripts/attribution.sh > "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt"
 
 # One input mode (docs/spec/macos-shell.md §7); the keyboard layout is chosen in its menu, not by mode.
 MODE="$BUNDLE_ID.zhuyin"

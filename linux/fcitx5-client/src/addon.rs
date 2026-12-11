@@ -350,7 +350,8 @@ impl Client {
             next_ctx: 1,
             shift: ShiftTap::default(),
             shift_down: (false, false),
-            config: ClientConfig::default(),
+            // Linux keeps ShiftToggle off by default until Welcome delivers the engine's settings (docs/spec/linux.md §4.1).
+            config: ClientConfig { shift_toggle: false, ..ClientConfig::default() },
         }
     }
 
@@ -869,5 +870,17 @@ mod tests {
             assert!(!sys::engine_env_allowed(n.as_bytes(), false), "{n}");
         }
         assert!(sys::engine_env_allowed(b"BOPOMOLA_DATA", true));
+    }
+
+    #[test]
+    fn client_starts_with_shift_toggle_off_for_linux() {
+        let mut c = Client::new(None, PathBuf::from("/nonexistent"), false);
+        assert!(!c.config.shift_toggle);
+        let mut x = c.new_ctx();
+        let (f_down, _) = c.key(&mut x, XK_SHIFT_R, 54 + 8, 0, false, 0, b"kate");
+        let (f_up, _) = c.key(&mut x, XK_SHIFT_R, 54 + 8, 0, true, 0, b"kate");
+        assert_eq!(f_down, PASS);
+        assert_eq!(f_up, PASS);
+        assert!(!x.ascii);
     }
 }

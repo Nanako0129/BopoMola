@@ -1,10 +1,10 @@
 {
  "bonus": 3.0,
  "boost": {
-  "rows": 74,
-  "sha256": "ed8575c4d8f761a99eba0f43716c201d6824bb6fd8cd4451fb24831edf44e94e"
+  "rows": 73,
+  "sha256": "d391e8e8709d66df98cf7c269f83aeed04172576e43d416416ca6612e4a15f23"
  },
- "boost_rows": 74,
+ "boost_rows": 73,
  "candidate_files": {
   "A-legal-av.tsv": "8460c064a09d2479b829c3f06b254e193ae0457819e1e640d50dabc88a037ea0",
   "model-legal.tsv": "87cbcd7939adc7d791884b61c916e633ce511b3efbad5c1fb271453fd14100ae",
@@ -20,15 +20,15 @@
  "classes": {
   "口語": 56,
   "法規名稱與簡稱": 51,
-  "程序用語": 74,
-  "術語": 175
+  "程序用語": 73,
+  "術語": 174
  },
  "classes_file": {
   "sha256": "cf63ac877b621d2757550cb40b2c2818bdb981784550da8247f3fd39cdc27d98",
   "strings": 1880
  },
  "classes_other": {
-  "一般詞組": 212,
+  "一般詞組": 211,
   "人名": 69,
   "其他": 85,
   "機構或網站名": 23
@@ -41,8 +41,8 @@
    "tree_sha256": "305034b59a3439b8ac4a4b3ac7689ce1ad09207a8273b689c5ec60ce8ff75b57"
   },
   "x": {
-   "input_sha256": "adf7c5f73a0415b5e3f82ea9e4a6a2e560716b8d2d6aaf8b79dae89688e06fae",
-   "sha256": "dfcab7fbdfc836323f2503af88d1c5de5134ae5d7c4b6f97007c3a57540d4cf3",
+   "input_sha256": "eda6d9989ffa756e86bebf838fb20c5984891c6a3339302a0f7bc2f865641fc4",
+   "sha256": "010a5dfa048b7f0755ca723ca7ebe0954b3520f039350d3e3a6909c33696ddfc",
    "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
    "tree_sha256": "305034b59a3439b8ac4a4b3ac7689ce1ad09207a8273b689c5ec60ce8ff75b57"
   }
@@ -55,8 +55,8 @@
    "tree_sha256": "185b9c022efe845268da184eb82f89178abddc4fdb07d1155525427e97bada8f"
   },
   "x": {
-   "input_sha256": "adf7c5f73a0415b5e3f82ea9e4a6a2e560716b8d2d6aaf8b79dae89688e06fae",
-   "sha256": "109d30338b3d3b83af430afc932935a3d482d2d57395de420c84fd0a6c75582a",
+   "input_sha256": "eda6d9989ffa756e86bebf838fb20c5984891c6a3339302a0f7bc2f865641fc4",
+   "sha256": "3029167bfacb60de95bb201726faa8f2c578e9e326dc52c6a624c552557718a8",
    "tool_commit": "55ce083c5a169b3ebd18279e976a4a7aa1d08a2b",
    "tree_sha256": "185b9c022efe845268da184eb82f89178abddc4fdb07d1155525427e97bada8f"
   }
@@ -88,14 +88,14 @@
  },
  "files": {
   "legal-add.tsv": {
-   "bytes": 46076,
-   "lines": 684,
-   "sha256": "c80b783278b0c6d38dc54caeff536325b7b6059cdfcc7a042807681015045ad0"
+   "bytes": 45819,
+   "lines": 681,
+   "sha256": "e944c563f0853e9b881272d48c102c41e20067c5e17f26e2bb965ee6d9da19c6"
   },
   "legal-boost.tsv": {
-   "bytes": 4991,
-   "lines": 76,
-   "sha256": "ed8575c4d8f761a99eba0f43716c201d6824bb6fd8cd4451fb24831edf44e94e"
+   "bytes": 4938,
+   "lines": 75,
+   "sha256": "d391e8e8709d66df98cf7c269f83aeed04172576e43d416416ca6612e4a15f23"
   },
   "legal-protect.tsv": {
    "bytes": 271,
@@ -103,14 +103,14 @@
    "sha256": "bd602daf52a650e742d2095b35d12843bb77cfe44c6ba4390f936cd9b1e43194"
   },
   "legal-sources.tsv": {
-   "bytes": 31757,
-   "lines": 672,
-   "sha256": "0b42cd4a06291d29e526cb9b9b8ea1f04104d46915554535b9a3c33fb2a69cfd"
+   "bytes": 31653,
+   "lines": 670,
+   "sha256": "3d9046a75fe21fa440349e4bdc12cc547988cf74cdd5d2ee88f81c84b39182ed"
   }
  },
  "legal_x": {
-  "legal-x-decode.tsv": "5c05078e96995389dc19807c45c48e153dab85e64f5347861529b37ff0e84b24",
-  "legal-x-strings.txt": "adf7c5f73a0415b5e3f82ea9e4a6a2e560716b8d2d6aaf8b79dae89688e06fae"
+  "legal-x-decode.tsv": "b76967890d9886ee9e3cfb1fa0981a219e6424d13674b0ce9f681d195ce198c0",
+  "legal-x-strings.txt": "eda6d9989ffa756e86bebf838fb20c5984891c6a3339302a0f7bc2f865641fc4"
  },
  "mainland": {
   "sha256": "aa71018d4e80281b69dbfc3507fe5608f4dedd077bf2c27b87d20bed9c1a920f",
@@ -119,17 +119,17 @@
  "protect_rows": 0,
  "reading_paths": {
   "dictionary": 3,
-  "heteronym": 402,
+  "heteronym": 400,
   "single": 266
  },
- "readings_overridden": 18,
- "rows": 684,
+ "readings_overridden": 25,
+ "rows": 681,
  "sources": {
-  "A": 419,
-  "model": 133,
+  "A": 418,
+  "model": 132,
   "moj": 14,
   "mojtext": 23,
-  "wiki": 213
+  "wiki": 212
  },
  "stages": {
   "admitted": 9260,
@@ -140,7 +140,7 @@
   "candidates": 19020,
   "dedupe_packs": 9,
   "dedupe_sandhi_names": 16,
-  "dropped_already_right": 7273,
+  "dropped_already_right": 7275,
   "dropped_boost_listed": 0,
   "dropped_boost_x_not_fewer": 119,
   "dropped_boost_x_not_fewer_wiki": 26,
@@ -172,7 +172,7 @@
   "wiki": 50
  },
  "unresolved_collision_readings": 0,
- "version": "c80b7832",
+ "version": "e944c563",
  "wiki_counts": [
   {
    "candidates_sha256": "896125604d33633d4d3f7b33d67b49df214b56af86d7fce8df8d434794d98c6f",
@@ -181,11 +181,11 @@
    "tool_commit": ""
   },
   {
-   "candidates_sha256": "adf7c5f73a0415b5e3f82ea9e4a6a2e560716b8d2d6aaf8b79dae89688e06fae",
+   "candidates_sha256": "eda6d9989ffa756e86bebf838fb20c5984891c6a3339302a0f7bc2f865641fc4",
    "dump_sha256": "5db9052efe9ca97aa3da05ffe5b2f12c8ffe5e040f0a9d1ced82ec2fda5d7e2f",
-   "sha256": "8f0a6ee3fb454afa52070f5ec233eece6487be1a9c58ad3939148e5cf2f88363",
+   "sha256": "0cba1e09b889641e5bc140c29fb3e042a5a93e3a542fa9f0c029822b63ba5e5d",
    "tool_commit": ""
   }
  ],
- "words": 671
+ "words": 669
 }

@@ -30,9 +30,14 @@ jobs:
       actions: read
     outputs:
       run: ${{ steps.diff.outputs.run }}
-      # Only a pull request reads these two: a push runs every macOS job whenever run is true (the job conditions below say so).
-      mac_core: ${{ steps.diff.outputs.mac_core }}
+      # Only a pull request reads the surface flags below: a push to main runs every job whenever run is true (the job conditions say so).
+      core: ${{ steps.diff.outputs.core }}
       mac_app: ${{ steps.diff.outputs.mac_app }}
+      win: ${{ steps.diff.outputs.win }}
+      win_msi: ${{ steps.diff.outputs.win_msi }}
+      linux: ${{ steps.diff.outputs.linux }}
+      linux_fcitx5_old: ${{ steps.diff.outputs.linux_fcitx5_old }}
+      python: ${{ steps.diff.outputs.python }}
     steps:
       # Full history without file contents: enough for `git diff --name-only`.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -53,7 +58,7 @@ jobs:
           # A new branch (all-zero before) or a base outside the history (force
           # push) cannot be diffed, so everything runs.
           if [[ "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            run=true mac_core=true mac_app=true
+            run=true core=true mac_app=true win=true win_msi=true linux=true linux_fcitx5_old=true python=true
           else
             # A PR compares against the merge base (three dots); a push compares
             # the two trees directly (two dots), so commits a force push dropped
@@ -64,8 +69,13 @@ jobs:
             [[ "$GITHUB_EVENT_NAME" == pull_request ]] && range="$BASE...$GITHUB_SHA"
             out=$(git diff --no-renames --name-only "$range" | scripts/ci-changes.sh)
             run=$(sed -n 's/^run=//p' <<< "$out")
-            mac_core=$(sed -n 's/^mac_core=//p' <<< "$out")
+            core=$(sed -n 's/^core=//p' <<< "$out")
             mac_app=$(sed -n 's/^mac_app=//p' <<< "$out")
+            win=$(sed -n 's/^win=//p' <<< "$out")
+            win_msi=$(sed -n 's/^win_msi=//p' <<< "$out")
+            linux=$(sed -n 's/^linux=//p' <<< "$out")
+            linux_fcitx5_old=$(sed -n 's/^linux_fcitx5_old=//p' <<< "$out")
+            python=$(sed -n 's/^python=//p' <<< "$out")
           fi
           # On main, a skip is only safe when the previous commit's run passed:
           # otherwise a docs-only commit after a red, cancelled or unfinished
@@ -79,18 +89,20 @@ jobs:
             echo "previous main run for $BASE: $prev"
             [[ "$prev" == success ]] || run=true
           fi
-          # A value the script did not print counts as true (run more, never less). On a push the two macOS flags follow run: the job
+          # A value the script did not print counts as true (run more, never less). On a push all surface flags follow run: the job
           # conditions ignore them on a push anyway, and the log should say what runs.
-          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$run" != false ]]; then mac_core=true mac_app=true; fi
-          [[ "$run" == false ]] || run=true
-          [[ "$mac_core" == false ]] || mac_core=true
-          [[ "$mac_app" == false ]] || mac_app=true
-          printf 'run=%s\nmac_core=%s\nmac_app=%s\n' "$run" "$mac_core" "$mac_app" | tee -a "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$run" != false ]]; then
+            core=true mac_app=true win=true win_msi=true linux=true linux_fcitx5_old=true python=true
+          fi
+          for v in run core mac_app win win_msi linux linux_fcitx5_old python; do
+            [[ "${!v}" == false ]] || printf -v "$v" true
+            printf '%s=%s\n' "$v" "${!v}" | tee -a "$GITHUB_OUTPUT"
+          done
 
   core:
     needs: changes
-    # A pull request that changes only macos/ or the Windows folders skips these three (scripts/ci-changes.sh, mac_core); a push to main never does.
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_core == 'true')
+    # On PRs, runs only when core=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.core == 'true')
     # docs/spec/release-and-ci.md §3.1: the release tests of the core and cli packages (the shipping profile, with the per-key p95 assertions and
     # the f64 goldens made on macOS) on three runners. `cli` runs the cli package; `share` the core package's unit and doc tests, its test files
     # that scripts/ci-shards.tsv gives it and the example's build; `rest` every other core/tests file. Together they run what
@@ -102,7 +114,7 @@ jobs:
       matrix:
         # The names scripts/ci-shard.sh knows for `macos`; the first step fails when the two differ.
         shard: [cli, share, rest]
-    runs-on: xcode-27
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-26' }}
     # A hung FFI child process should not hold the runner for the 6-hour default. As one job the release tests took 23-33 min
     # (2026-11-21) and 40-50 min with the larger re-ranker (會意 SJ-SR-10-31M, 2026-11-22); a shard is about a third of that plus
     # the build (the measured times: docs/spec/release-and-ci.md §4), so 45 min leaves room above the slowest shard.
@@ -176,10 +188,10 @@ jobs:
   # `debug-tests`. Not checked in debug any more: the macOS-only
   # branches (the small model's Accelerate calls, learn_store.rs's macOS constants) and the two f64 goldens in engine_digits.rs that
   # return early on Linux (row49_scores_match_the_python_golden_bit_for_bit, predict_digits_matches_the_python_golden_bit_for_bit);
-  # all of them run in the `core` jobs. Skipped when run is false (not with mac_core: a pull request that skips `core` still runs this).
+  # all of them run in the `core` jobs (or `swift` on PRs). On PRs, runs when core=true or win=true (each step gated by its own flag).
   debug:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.core == 'true' || needs.changes.outputs.win == 'true')
     # The image the Linux results were measured on, not ubuntu-latest: the goldens and libm-dependent tests are image facts.
     runs-on: ubuntu-24.04
     # A hung child process should not hold the runner for the 6-hour default. With the core test files still in this job, the last 25 runs
@@ -203,41 +215,50 @@ jobs:
 
       # core/examples/pack_switch_bench.rs is built and never run, here in the dev profile (why its own build: the `core` job's comment).
       - name: Example builds (debug)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         run: |
           cargo build --locked -p core --examples
           test -f target/debug/examples/pack_switch_bench
 
       # The core package's unit tests and doc tests; its test files are the `debug-tests` job.
       - name: Tests (debug, core unit tests)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         run: cargo test --locked -p core --lib --bins
 
       - name: Tests (debug, core doc tests)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         run: cargo test --locked -p core --doc
 
       - name: Tests (debug, cli unit tests)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         run: cargo test --locked -p cli --lib --bins
 
       # docs/spec/windows-tip.md §5.10: the wire format of the Windows client and host is plain Rust; here in debug, in release below and in
       # the `windows` job.
       - name: Tests (debug, Windows wire format)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.win == 'true'
         run: cargo test --locked -p shanjie-win-proto
 
       # docs/spec/windows-tip.md §5.10: the eight Windows crates are plain Rust outside cfg(windows). Their release tests ran in the macOS
       # `core (share)` job until 2026-12; they run here so a pull request that changes only the Windows folders needs no macOS runner. On
       # Windows they run in `windows` (wire format, client, host, settings, setup-ui, maintain, setup) and `windows-msi` (with the release identity).
       - name: Tests (release, Windows crates)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.win == 'true'
         run: cargo test --release --locked -p shanjie-win-proto -p shanjie-tip -p shanjie-host -p shanjie-settings -p shanjie-installer-ca -p shanjie-setup-ui -p shanjie-maintain -p shanjie-setup
 
       # docs/spec/windows-tip.md §2.9: the Linux side of the Windows comparison. The evaluation CLI in release, the six rowstats
       # (dev302, the typing test and the user-reported rows, chat and formal) with the shipping flags, and the files as an artifact for the
       # `rowstats` job to compare byte for byte with the `windows` job's (scripts/ci-rowstats.sh is the one copy of the six commands). Both sides run Rust 1.99.1.
       - name: Evaluation CLI (release)
+        if: github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true')
         run: cargo build --release --locked -p cli --bin shanjie-eval
 
       - name: Evaluation rowstats (the Linux side of the Windows comparison)
+        if: github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true')
         run: scripts/ci-rowstats.sh rowstats-linux
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true')
         with:
           name: rowstats-linux
           path: rowstats-linux
@@ -246,10 +267,10 @@ jobs:
 
   # docs/spec/linux.md §6: the Linux engine (bopomola-engine). Its unit tests, a release build, and the headless IBus key E2E: a private
   # D-Bus session and ibus-daemon on the runner, the shipping models, hk4g4 -> 測試, a candidate pick and the 19 everyday full-width marks,
-  # and no learning folder. Skipped when run is false.
+  # and no learning folder. On PRs, runs when linux=true (scripts/ci-changes.sh).
   linux-engine:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.linux == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -324,7 +345,7 @@ jobs:
   # are the container image's, not anything on a maintainer's machine.
   linux-fcitx5-old:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.linux_fcitx5_old == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -351,10 +372,10 @@ jobs:
           cmake --build build --target bopomola_obj
 
   # docs/spec/release-and-ci.md §3.2: the core package's test files in debug, on two runners beside `debug` (scripts/ci-shards.tsv says which
-  # file runs where; an unlisted file runs in shard 2). Skipped when run is false (not with mac_core).
+  # file runs where; an unlisted file runs in shard 2). On PRs, runs when core=true (scripts/ci-changes.sh).
   debug-tests:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.core == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -397,11 +418,11 @@ jobs:
   # docs/spec/windows-tip.md §2.9: the core on x86_64-pc-windows-msvc. The tests pass (minus the per-key p95 assertions, which a
   # 4 vCPU runner cannot measure and which the Linux and macOS jobs keep), the evaluation CLI's six rowstats go up as an artifact for the
   # `rowstats` job, the checkout has LF line endings where the data and tests need them, and the core also builds for i686 and aarch64 (build only).
-  # Starts beside the other jobs (the comparison with `debug` is the `rowstats` job); skipped when run is false (not with mac_core). Every step runs in bash
-  # (Git Bash on the runner), not PowerShell. The core package's test files run in `windows-tests` beside it.
+  # Starts beside the other jobs (the comparison with `debug` is the `rowstats` job); on PRs, runs when win=true (core/rowstats steps inside
+  # are gated by core=true). Every step runs in bash (Git Bash on the runner), not PowerShell. The core package's test files run in `windows-tests` beside it.
   windows:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.win == 'true')
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -426,18 +447,23 @@ jobs:
 
       # The core package's unit tests and doc tests; its test files are the `windows-tests` job.
       - name: Tests (release, core unit tests)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         run: cargo test -p core --release --locked --lib --bins
 
       - name: Tests (release, core doc tests)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         run: cargo test -p core --release --locked --doc
 
       - name: Evaluation CLI (release)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         run: cargo build --release --locked -p cli --bin shanjie-eval
 
       - name: Evaluation rowstats
+        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         run: scripts/ci-rowstats.sh rowstats-windows
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         with:
           name: rowstats-windows
           path: rowstats-windows
@@ -681,10 +707,10 @@ jobs:
   # docs/spec/windows-tip.md §2.9: the core package's test files on x86_64-pc-windows-msvc in release, on two runners beside `windows`
   # (scripts/ci-shards.tsv says which file runs where; an unlisted file runs in shard 2, so a new test file runs without an edit).
   # core/tests/engine_cap.rs is the longest file here (no Accelerate on Windows: the small model's rerank runs on the portable kernels for
-  # every key of 70-128 syllables). Skipped when run is false (not with mac_core).
+  # every key of 70-128 syllables). On PRs, runs when both core=true and win=true (scripts/ci-changes.sh).
   windows-tests:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'))
     strategy:
       fail-fast: false
       matrix:
@@ -737,11 +763,11 @@ jobs:
   # The Windows installer (windows/installer/shanjie.wxs, windows/installer-ca): the release-identity tests, the binaries, three MSIs and
   # scripts/windows/check-msi.ps1 on the shipped one across [x64, arm64]. A ships; T (A plus a deferred action that fails on WIXFAILWHENDEFERRED=1)
   # and C (version N+1, binaries built again with another SHANJIE_BUILD_ID so their bytes differ) are for the VM acceptance runs only.
-  # The check must also fail on nineteen broken copies of A (plus wrong-arch) and on T, each at the place broken. Skipped when run is false (not with mac_core).
+  # The check must also fail on nineteen broken copies of A (plus wrong-arch) and on T, each at the place broken. On PRs, runs when win_msi=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
   # The two signing steps are empty: certificates live only in the release workflow's protected environment, never in pull_request CI.
   windows-msi:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.win_msi == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -1377,7 +1403,7 @@ jobs:
   # wait for `debug`. It runs whenever both succeed (the implicit success() of `if`); when either fails it is skipped and the run fails anyway.
   rowstats:
     needs: [changes, debug, windows]
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1406,10 +1432,10 @@ jobs:
 
   # docs/spec/release-and-ci.md: the Python steps, which used to follow the release tests in `core`, on Linux. They are development
   # tools; their goldens (the dev302 rowstats among them) match byte for byte on Linux. A golden that only matches on macOS
-  # would move its step back to a macOS job. Skipped when run is false (not with mac_core).
+  # would move its step back to a macOS job. On PRs, runs when python=true (scripts/ci-changes.sh).
   python:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.python == 'true')
     # The measured image, as in `debug`.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -1596,9 +1622,9 @@ jobs:
   # them, and they need only target/release/libcore.a (macos/Package.swift), the lexicon and the models: no `make bundle`.
   swift:
     needs: changes
-    # A pull request that changes only the Windows folders skips this (scripts/ci-changes.sh, mac_app); a push to main never does.
+    # On PRs, runs only when mac_app=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
     if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_app == 'true')
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 90  # the Swift tests took 394-479 s on runners up to twice as slow as each other; the timing-build run doubles it (first run 2026-11-23: 16 min untimed, still running at 12 min when the 30-minute limit hit). 45 min was then hit twice (2026-12-03: one main push and one PR run whose steps had all passed 2 s before the limit), with a 35-min green run in between. Raised 60 -> 90 on 2026-12-10: the last 17 green runs before that took 37m24s-57m21s (most 50-57 min), and three runs hit the 60-minute limit inside the timing-build Swift tests step (two PR runs and one main push)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -1625,6 +1651,18 @@ jobs:
         run: |
           cargo build --release --locked -p core
           cargo build --release --locked -p cli --bin shanjie-eval
+
+      # When pull_request runs the `core` shards on ubuntu-24.04 to keep macOS runner usage at 2 per PR (swift + shell),
+      # run the macOS-only core checks here: Apple Accelerate TinyLm unit tests, predidx macOS hash pin, and macOS-libm f64 goldens.
+      - name: macOS-only core checks (PR)
+        if: github.event_name == 'pull_request' && needs.changes.outputs.core == 'true'
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p core --lib -- tinylm:: predidx::tests::the_fixed_input_builds_the_pinned_image
+          cargo test --release --locked -p core --test engine_digits -- row49_scores_match_the_python_golden_bit_for_bit predict_digits_matches_the_python_golden_bit_for_bit reorder_scores_match_the_python_golden_bit_for_bit late_inputs_in_the_engine_are_the_golden_rows
+          cargo test --release --locked -p core --test pack_oov -- pack_oov_decode_matches_python_golden
+          cargo test --release --locked -p core --test engine_auto_english -- scores_match_the_python_golden_bit_for_bit
+          cargo test --release --locked -p cli --test golden -- predict_matches_python_golden
 
       # docs/spec/release-and-ci.md §3.5: the core still compiles for iOS (device and Apple-silicon simulator), lib, tests and
       # examples. `check` only: nothing is linked or run; the iOS tests run in a local simulator (docs/spec/release-and-ci.md §3.1).
@@ -1681,9 +1719,9 @@ jobs:
   # the `swift` job (docs/spec/release-and-ci.md).
   shell:
     needs: changes
-    # A pull request that changes only the Windows folders skips this (scripts/ci-changes.sh, mac_app); a push to main never does.
+    # On PRs, runs only when mac_app=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
     if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_app == 'true')
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

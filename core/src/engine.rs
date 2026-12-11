@@ -7780,14 +7780,18 @@ impl Engine {
         // typed (the characters `english_of` accepts: no lower case, no tone key, no revert or split) or, being any other character,
         // settles the open run as a token and goes in as its own half-width punctuation unit, so every English token keeps `english_of`'s
         // invariants.
-        // Space with no run open, right after a token unit (English token, space unit, digit token, or a half-width mark of this branch),
-        // types a space unit as rule 16a does after an English token; with a run open it ends the run (the next Space types the space).
-        if self.ascii && k.kind == KeyKind::Space && m == 0 && self.ascii_on() && self.run.is_empty() && self.cands.is_none()
-            && self.pred_sel.is_none() && self.drun.is_none() && self.cursor > 0 && self.is_ascii_token(self.cursor - 1)
+        // Space with an open run settles the run as a token and types a half-width space unit; with no run open, right after a token unit
+        // (English token, space unit, digit token, or a half-width mark of this branch), it types a space unit as rule 16a does after an English token.
+        if self.ascii && k.kind == KeyKind::Space && m == 0 && self.ascii_on() && self.cands.is_none()
+            && self.pred_sel.is_none() && self.drun.is_none()
+            && (!self.run.is_empty() || (self.cursor > 0 && self.is_ascii_token(self.cursor - 1)))
         {
+            let sent = if self.run.is_empty() { String::new() } else { self.end_run()? };
             self.clear_pred();
             self.pred_dirty = true;
-            return self.insert_token(format!("{PUNCT_PREFIX} "), Some(" ".to_string()), None);
+            let mut o = self.insert_token(format!("{PUNCT_PREFIX} "), Some(" ".to_string()), None)?;
+            o.commit.insert_str(0, &sent);
+            return Ok(o);
         }
         if self.ascii && is_char && m == 0 && ('!'..='~').contains(&k.ch) && self.ascii_on() {
             self.cands = None;
