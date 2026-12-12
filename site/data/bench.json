@@ -4110,6 +4110,258 @@
      "p": 0.5
     }
    }
+  },
+  {
+   "accuracy": {
+    "dev302/chat": {
+     "n": 302,
+     "oracle64": 302,
+     "top1": 289
+    },
+    "dev302/formal": {
+     "n": 302,
+     "oracle64": 302,
+     "top1": 291
+    },
+    "fw/chat": {
+     "n": 186,
+     "oracle64": 186,
+     "top1": 178
+    },
+    "fw/formal": {
+     "n": 186,
+     "oracle64": 186,
+     "top1": 175
+    },
+    "probe/chat": {
+     "n": 83,
+     "oracle64": 83,
+     "top1": 79
+    },
+    "probe/formal": {
+     "n": 83,
+     "oracle64": 83,
+     "top1": 79
+    },
+    "typing76/chat": {
+     "n": 76,
+     "oracle64": 76,
+     "top1": 74
+    },
+    "typing76/formal": {
+     "n": 76,
+     "oracle64": 76,
+     "top1": 74
+    },
+    "user-reported/chat": {
+     "n": 80,
+     "oracle64": 80,
+     "top1": 73
+    },
+    "user-reported/formal": {
+     "n": 80,
+     "oracle64": 80,
+     "top1": 75
+    }
+   },
+   "date": "2026-12-12",
+   "holdout_chat": {
+    "commit": "c82d102a4b4bb1f03217f6bcb609861ec2c6a84b",
+    "n": 150,
+    "rows_sha256": "743d3687f74e43c9a0d5ea40f7c6b463cb360b0e60bd7bd5b11265f291d984d3",
+    "top1": 131
+   },
+   "label": "v1.1.0+v1.2.0",
+   "load_avg_end": 1.26,
+   "load_avg_start": 1.44,
+   "machine": "Macmini9,1",
+   "macos": "26.7.3",
+   "models": {
+    "bigram.sjlm": "e3fb60561ea0c9a1908e8c4fc2cd8c28c36ffacd015ba45c17223a046148eb5a",
+    "classes.sjc": "4c1071f2d6fb609c47724ddb1aace69f9b458c2cc69026ea9fe4d4b749a8ff43",
+    "colloquial.sjlm": "81c2470d3956ee3a2c9377d7b8bc317739c1fe5b0c4793c29d6228a848fec8c4",
+    "kn.sjkn": "880ee87c6cbedf4097a8f73540de335a5bfe6abb48413513a83e7f75254e985a",
+    "tinylm.sjtl": "ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4",
+    "trigram-chat.sjt3": "24ee8645817060508f12ec2731995244df00b913b305161f46e46527ea122275",
+    "trigram.sjt3": "34305a2d749dcd7f8528250e03f24a8cb7f1042a940669a415374cdfbbc8d8eb"
+   },
+   "ref": "v1.1.0",
+   "sha": "c82d102a4b4bb1f03217f6bcb609861ec2c6a84b",
+   "speed": {
+    "formal": {
+     "keys": 8336,
+     "load_ms": 1791.6,
+     "max_us": 11997.0,
+     "p95_us": 3330.0,
+     "rounds": 3,
+     "rows_match": "302/302",
+     "rss_mb": 378.6875
+    },
+    "keys": 8336,
+    "load_ms": 1795.1,
+    "max_us": 11556.7,
+    "p95_us": 3278.9,
+    "rerank_p50_ms": 19.47,
+    "rerank_p95_ms": 24.95,
+    "rounds": 3,
+    "rows_match": "302/302",
+    "rss_mb": 383.203125
+   },
+   "version": "v1.1.0"
+  },
+  {
+   "accuracy": {
+    "dev302/chat": {
+     "n": 302,
+     "oracle64": 302,
+     "top1": 289
+    },
+    "dev302/formal": {
+     "n": 302,
+     "oracle64": 302,
+     "top1": 291
+    },
+    "fw/chat": {
+     "n": 186,
+     "oracle64": 186,
+     "top1": 178
+    },
+    "fw/formal": {
+     "n": 186,
+     "oracle64": 186,
+     "top1": 175
+    },
+    "probe/chat": {
+     "n": 83,
+     "oracle64": 83,
+     "top1": 79
+    },
+    "probe/formal": {
+     "n": 83,
+     "oracle64": 83,
+     "top1": 79
+    },
+    "typing76/chat": {
+     "n": 76,
+     "oracle64": 76,
+     "top1": 74
+    },
+    "typing76/formal": {
+     "n": 76,
+     "oracle64": 76,
+     "top1": 74
+    },
+    "user-reported/chat": {
+     "n": 80,
+     "oracle64": 80,
+     "top1": 73
+    },
+    "user-reported/formal": {
+     "n": 80,
+     "oracle64": 80,
+     "top1": 75
+    }
+   },
+   "date": "2026-12-12",
+   "holdout_chat": {
+    "broken": 0,
+    "commit": "75df98fd90d92f9be5b03cf94d7167112a6579c8",
+    "fixed": 0,
+    "n": 150,
+    "p": 1.0,
+    "rows_sha256": "743d3687f74e43c9a0d5ea40f7c6b463cb360b0e60bd7bd5b11265f291d984d3",
+    "top1": 131
+   },
+   "label": "v1.1.0+v1.2.0",
+   "load_avg_end": 1.26,
+   "load_avg_start": 1.44,
+   "machine": "Macmini9,1",
+   "macos": "26.7.3",
+   "models": {
+    "bigram.sjlm": "e3fb60561ea0c9a1908e8c4fc2cd8c28c36ffacd015ba45c17223a046148eb5a",
+    "classes.sjc": "4c1071f2d6fb609c47724ddb1aace69f9b458c2cc69026ea9fe4d4b749a8ff43",
+    "colloquial.sjlm": "81c2470d3956ee3a2c9377d7b8bc317739c1fe5b0c4793c29d6228a848fec8c4",
+    "kn.sjkn": "880ee87c6cbedf4097a8f73540de335a5bfe6abb48413513a83e7f75254e985a",
+    "tinylm.sjtl": "ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4",
+    "trigram-chat.sjt3": "d7f992acad76adcc828043d8e5c7423503cc10954147e2c9b6fe014362137fd7",
+    "trigram.sjt3": "eb42bc3cfae7b1fc8bafef8726f2927ac75ac9d81db5005f2972570d323d147d"
+   },
+   "ref": "75df98fd90d92f9be5b03cf94d7167112a6579c8",
+   "sha": "75df98fd90d92f9be5b03cf94d7167112a6579c8",
+   "speed": {
+    "formal": {
+     "keys": 8336,
+     "load_ms": 1811.2,
+     "max_us": 4261.3,
+     "p95_us": 3210.5,
+     "rounds": 3,
+     "rows_match": "302/302",
+     "rss_mb": 268.484375
+    },
+    "keys": 8336,
+    "load_ms": 1765.8,
+    "max_us": 4300.1,
+    "p95_us": 3178.6,
+    "rerank_p50_ms": 19.381,
+    "rerank_p95_ms": 24.942,
+    "rounds": 3,
+    "rows_match": "302/302",
+    "rss_mb": 234.546875
+   },
+   "version": "v1.2.0",
+   "vs": "v1.1.0",
+   "vs_prev": {
+    "dev302/chat": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    },
+    "dev302/formal": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    },
+    "fw/chat": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    },
+    "fw/formal": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    },
+    "probe/chat": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    },
+    "probe/formal": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    },
+    "typing76/chat": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    },
+    "typing76/formal": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    },
+    "user-reported/chat": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    },
+    "user-reported/formal": {
+     "broken": 0,
+     "fixed": 0,
+     "p": 1.0
+    }
+   }
   }
  ]
 }
