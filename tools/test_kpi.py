@@ -949,7 +949,7 @@ class RunWikitune(Tmp):
 
     def test_rows_under_eval_holdout_are_refused(self):
         link = os.path.join(self.td, "innocent.txt")
-        os.symlink(os.path.join(kpi.ROOT, "eval/holdout/next/shard-3/talk.txt"), link)  # only the resolved path is looked at, nothing is read
+        os.symlink(os.path.join(kpi.ROOT, "eval/holdout/retired/shard-2/talk.txt"), link)  # only the resolved path is looked at, nothing is read
         for path in (os.path.join(kpi.ROOT, "eval/holdout/talk.txt"), link):
             with self.subTest(path), mock.patch.object(kpi, "die", side_effect=SystemExit) as die, self.assertRaises(SystemExit):
                 self.run_cmd(rows=path)

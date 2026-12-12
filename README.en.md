@@ -11,12 +11,12 @@
 <h1 align="center">BopoMola (善解輸入法)</h1>
 
 <p align="center">
-  <strong>An open-source Traditional Chinese Bopomofo IME built for first-pass accuracy: whole-sentence decoding on every keystroke, local neural reranking on pause.</strong>
+  <strong>An open-source Traditional Chinese IME (Bopomofo, Double Pinyin, and Hanyu Pinyin) built for first-pass accuracy: whole-sentence decoding on every keystroke, local neural reranking on pause.</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/Nanako0129/BopoMola/releases/latest"><img src="https://img.shields.io/github/v/release/Nanako0129/BopoMola?style=flat-square&color=B83B28&label=Release" alt="GitHub Release"></a>
-  <img src="https://img.shields.io/badge/macOS-26%2B%20Apple%20Silicon-111111?style=flat-square&logo=apple" alt="macOS 26+ Apple Silicon">
+  <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111111?style=flat-square&logo=apple" alt="macOS 14+ Apple Silicon">
   <img src="https://img.shields.io/badge/Windows-10%2022H2%20%2F%2011%20x64%20%26%20ARM64-0078D4?style=flat-square" alt="Windows 10/11 x64 & ARM64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License"></a>
   <a href="https://bopomola.dev/try"><img src="https://img.shields.io/badge/Try%20Online-bopomola.dev%2Ftry-2E6F95?style=flat-square" alt="Try Online at bopomola.dev/try"></a>
@@ -34,7 +34,7 @@
   <a href="#sponsor">Sponsor</a>
 </p>
 
-**BopoMola (善解輸入法)** (formerly `shanjie`) is an open-source Traditional Chinese Bopomofo (Zhuyin) input method for macOS and Windows focused on picking the right homophone on the first pass.
+**BopoMola (善解輸入法)** (formerly `shanjie`) is an open-source Traditional Chinese input method (Standard/Eten Bopomofo, Double Pinyin, and toneless continuous Hanyu Pinyin) for macOS and Windows focused on picking the right homophone on the first pass.
 
 On every keystroke, BopoMola decodes the entire sentence locally using text already committed before the cursor. When you pause or commit, a compact on-device language model reranks the top candidates in the background. Other than checking for updates, BopoMola does not connect to the internet.
 
@@ -82,7 +82,7 @@ Each clip below was recorded unedited (BopoMola v0.9.1) inside a macOS virtual m
 flowchart LR
   K["Keystrokes and cursor context
 (up to 64 chars on same line)"] --> D["Whole-sentence decoder
-(every keystroke, 3.28 ms p95 on M1)
+(every keystroke, 3.18 ms p95 on M1)
 Bigram, trigram, word-class, KN models"]
   D -->|"Top 64 paths"| M["Local selection memory
 (per-context corrections
@@ -95,13 +95,15 @@ Background pass, no unseen words"]
   M --> C
 ```
 
-1. **Whole-sentence decoding**: Every keystroke scores word sequences across the composition buffer using the lexicon, bigram (`SJ-LM-7-9.7M`), word-class (`SJ-WC-6-512C`), Kneser–Ney (`SJ-KN-2-397K`), trigram (`SJ-CX-2-7.7M` / `SJ-CX-2-950K`), and colloquial (`SJ-CL-2-69K`) tables, alongside pronunciation priors and same-line context repetition (up to 64 characters before the cursor, 2 characters in terminals, none in password fields).
+1. **Whole-sentence decoding**: Every keystroke scores word sequences across the composition buffer using the lexicon, bigram (`SJ-LM-7-9.7M`), word-class (`SJ-WC-6-512C`), Kneser–Ney (`SJ-KN-2-397K`), trigram (`SJ-CX-3-7.7M` / `SJ-CX-3-950K`), and colloquial (`SJ-CL-2-69K`) tables, alongside pronunciation priors and same-line context repetition (up to 64 characters before the cursor, 2 characters in terminals, none in password fields).
 2. **Background semantic reranking**: On a typing pause or before commit, the ~30.57M-parameter character language model (`SJ-SR-10-31M`) reads up to 62 characters before the cursor and reranks the top 8 candidates without introducing unseen characters.
 3. **Local selection memory**: Corrections made in the candidate window and picks from prediction are saved per context inside the local app sandbox and never leave the device.
 
-On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 ms** (Chat) / **3.33 ms** (Formal) per-key p95 latency, **67.8 MiB** (no packs) / **77.7 MiB** (default 4 packs) private memory footprint (`phys_footprint`, with TinyLM loaded), **382 MiB** (Chat) / **378 MiB** (Formal) replay-process peak RSS (`bench.py`, without TinyLM), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. A separate full-engine `vmmap` measurement (with default 4 packs + TinyLM loaded and 299 reranks completed) has an engine resident sum of **390.0 MiB** (excluding macOS shared system libraries), of which **312.3 MiB** is clean, OS-reclaimable read-only `mmap` model and lexicon page cache (`0 KB dirty`). Full methodology, proportion chart, and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+On v1.2.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **0.67 ms** (Chat) / **0.67 ms** (Formal) per-key p50 and **3.18 ms** (Chat) / **3.21 ms** (Formal) per-key p95 latency, **234.5 MiB** (Chat) / **268.5 MiB** (Formal) replay-process peak RSS (`bench.py`, without TinyLM; v1.1.0: `383.2 MiB` / `378.7 MiB`), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. Full methodology and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
 
 ### Memory Breakdown (v1.1.0)
+
+This is the v1.1.0 measurement. v1.2.0 stores the trigram models (`SJ-CX-3-7.7M`, `SJ-CX-3-950K`) in a lossless compact format with unchanged picks: the files shrink from `141.5 MiB` to `58.0 MiB`, and the v1.2.0 replay-process peak RSS is given above.
 
 Why is total RSS ~380–390 MiB when the int8 semantic reranker (`tinylm.sjtl`) is only ~29.5 MiB (`30.9 MB` on disk)? Because RSS counts every clean read-only `mmap` page cached from disk. The table below is a full-engine `vmmap` breakdown (default 4 packs + TinyLM loaded and 299 reranks completed, `390.0 MiB` engine resident sum excluding macOS shared system libraries); macOS Activity Monitor's Memory column (`phys_footprint`) only charges private dirty memory (**under 80 MiB**):
 
@@ -120,11 +122,11 @@ Why is total RSS ~380–390 MiB when the int8 semantic reranker (`tinylm.sjtl`) 
 
 | Area | What BopoMola provides |
 |---|---|
-| **Keyboard & Punctuation** | Standard and Eten Bopomofo layouts plus Xiaohe Shuangpin (Flypy); Microsoft Bopomofo key habits option on Windows; optional Wheat Bopomofo (`小麥注音`) punctuation layout; customizable half-width symbol keys; `Option` + symbol full-width characters and Chinese punctuation on macOS; and an optional macOS "full-width punctuation with Ctrl" (`用 Ctrl 打全形標點`, off by default: `Ctrl` + `,` `.` `;` `'` `[` `]` and `Ctrl+Shift` + `1` `/` `;` `[` `]` type full-width marks, as in the Windows Microsoft Bopomofo key scheme; see the [key spec](docs/spec/keys-and-composition.md#411-按鍵習慣-1-的-m-規則)) |
+| **Keyboard & Punctuation** | Standard and Eten Bopomofo layouts, Double Pinyin (built-in Microsoft and GB/T schemes; Xiaohe and other custom schemes can be imported), and toneless continuous Hanyu Pinyin (abbreviations, typo tolerance, apostrophe separator); Microsoft Bopomofo key habits option on Windows; optional Wheat Bopomofo (`小麥注音`) punctuation layout; customizable half-width symbol keys; `Option` + symbol full-width characters and Chinese punctuation on macOS; and an optional macOS "full-width punctuation with Ctrl" (`用 Ctrl 打全形標點`, off by default: `Ctrl` + `,` `.` `;` `'` `[` `]` and `Ctrl+Shift` + `1` `/` `;` `[` `]` type full-width marks, as in the Windows Microsoft Bopomofo key scheme; see the [key spec](docs/spec/keys-and-composition.md#411-按鍵習慣-1-的-m-規則)) |
 | **Decoding & Profiles** | Per-keystroke whole-sentence decoding with pronunciation priors, tone-sandhi and colloquial reading support, and Chat / Formal profiles (automatic per-app switching or manual override) |
 | **Semantic Reranking** | Background ~30.57M-parameter character LM (`SJ-SR-10-31M`) reranking the top 8 candidates with selectable strength: Conservative, Standard, Aggressive, or Off |
 | **Prediction & Fuzzy Input** | Live next-word and multi-syllable prediction (`Tab` to enter, `↓` to expand); optional omit-finals prediction (initials-only or toneless); optional fuzzy pairs (`ㄣ`/`ㄥ`, `ㄓ`/`ㄗ`, `ㄔ`/`ㄘ`, `ㄕ`/`ㄙ`), adjacent-key tolerance on Standard layout, and single-symbol typo recovery |
-| **Mixed English** | Inline English without switching input modes (`Shift`-started words with completions and automatic detection when keys cannot form Bopomofo), canonical casing for 200+ brands and acronyms, 82 EN–ZH hybrid terms (84 readings, `K書`, `CP值`), optional single-`Shift` toggle (left, right, or both on macOS and Windows), optional auto-spacing, and an optional macOS "show raw keys for unfinished syllables" (`未完成音節顯示原始按鍵`, off by default, Standard layout with omit-finals off; see the [mixing spec](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵)) |
+| **Mixed English** | Inline English without switching input modes (`Shift`-started words with completions and automatic detection when keys cannot form Bopomofo), canonical casing for 200+ brands and acronyms, 82 EN–ZH hybrid terms (84 readings, `K書`, `CP值`), optional single-`Shift` toggle (left, right, or both on macOS and Windows), optional auto-spacing, and an optional "show raw keys for unfinished syllables" on both platforms (`未完成音節顯示原始按鍵`, off by default, Standard layout with omit-finals off; see the [mixing spec](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵)) |
 | **Lexicon & Domain Packs** | 6 built-in packs on macOS—Anime & Games, Tech & AI, Beauty & Skincare, Memes & Streaming, Movie Quotes, and Medical & Drug Names (the last two off by default; 5 packs on Windows, excluding Medical & Drug Names)—plus an 8,516-entry proper-noun layer |
 | **Candidate Window & Memory** | Horizontal or vertical candidate window, light/dark appearance (plus Liquid Glass depth on macOS), per-context correction memory, 2–4 character word learning, `⌘⌫` (macOS) to forget an entry, and an optional "pick from the right of the cursor" on macOS and Windows under the Mac key scheme (`從游標右側選字`, off by default: Space and `↓` list candidates starting at the character after the cursor, as `↓` does in the Windows Microsoft Bopomofo key scheme; see the [key spec](docs/spec/keys-and-composition.md#61-候選範圍與排序)) |
 
@@ -134,7 +136,7 @@ Why is total RSS ~380–390 MiB when the int8 semantic reranker (`tinylm.sjtl`) 
 
 ### macOS
 
-Requires **macOS 26 (Tahoe) or later** on **Apple Silicon**. Choose one installation method below and do not mix them. Full installation, switching, and uninstall steps are at [bopomola.dev/install](https://bopomola.dev/install).
+Requires **macOS 14 (Sonoma) or later** on **Apple Silicon**. Choose one installation method below and do not mix them. Full installation, switching, and uninstall steps are at [bopomola.dev/install](https://bopomola.dev/install).
 
 **Installer (recommended)**: Download `bopomola-<version>-macos-installer.zip` (`bopomola-installer-<version>.zip` for v1.0.0, `shanjie-installer-<version>.zip` for v0.9.1 and earlier) from [GitHub Releases](https://github.com/Nanako0129/BopoMola/releases/latest), unzip it, and open **安裝善解輸入法** (BopoMola Installer). The welcome screen offers two installation scopes:
 
@@ -156,7 +158,7 @@ After installing, select **善解輸入法** from the menu bar input menu and op
 
 ### Windows
 
-Supports **Windows 10 22H2** and **Windows 11** (64-bit, **x64** and **ARM64**). Installation requires administrator privileges and installs BopoMola for all users on the machine. **Systems with UAC disabled are not supported.**
+Supports **Windows 10 22H2** and **Windows 11** (64-bit, **x64** and **ARM64**; both installers include 32-bit WOW64 support for 32-bit desktop apps on 64-bit Windows, and the ARM64 installer also covers x64 apps emulated on ARM64, while 32-bit Windows OS is unsupported). Installation requires administrator privileges and installs BopoMola for all users on the machine. **Systems with UAC disabled are not supported.**
 
 > **Unsigned installer notice:** The Windows installers are currently **unsigned**. Windows SmartScreen will block execution—click **"More info" → "Run anyway"**—and the UAC prompt will show **"Unknown publisher"**. Check the `.sha256` file on the release page before installing (`Get-FileHash .\<installer-file> -Algorithm SHA256` in PowerShell).
 

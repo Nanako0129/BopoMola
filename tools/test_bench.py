@@ -302,16 +302,18 @@ class LegacyExport(Tmp):
             w.build()
         self.assertEqual(open(os.path.join(w.dir, "Cargo.toml")).read(), "new")
         self.assertFalse(os.path.exists(os.path.join(v.dir, "windows")))   # a tree without windows/ exports without it
+        self.assertFalse(os.path.exists(os.path.join(v.dir, "linux")))     # nor linux/
 
-    def test_a_tree_with_windows_members_exports_them_and_a_stale_export_is_redone(self):
+    def test_a_tree_with_windows_and_linux_members_exports_them_and_a_stale_export_is_redone(self):
         def stop_at_cargo(cmd, **kw):
             if cmd[0] == "cargo":
                 raise Stop
             return real_sh(cmd, **kw)
         real_sh = bench.sh
-        fp = os.path.join(self.new, "windows/proto/Cargo.toml")
-        os.makedirs(os.path.dirname(fp))
-        open(fp, "w").write("member")
+        for m in ("windows/proto", "linux/engine"):
+            fp = os.path.join(self.new, m, "Cargo.toml")
+            os.makedirs(os.path.dirname(fp))
+            open(fp, "w").write("member")
         git(self.new, "add", "-A")
         git(self.new, "commit", "-q", "-m", "windows")
         git(self.new, "branch", "-f", "feature")
@@ -323,6 +325,7 @@ class LegacyExport(Tmp):
         with mock.patch.object(bench, "sh", stop_at_cargo), self.assertRaises(Stop):
             x.build()
         self.assertEqual(open(os.path.join(x.dir, "windows/proto/Cargo.toml")).read(), "member")
+        self.assertEqual(open(os.path.join(x.dir, "linux/engine/Cargo.toml")).read(), "member")
         self.assertEqual(open(os.path.join(x.dir, "Cargo.toml")).read(), "new")   # exported again, not the stale copy
         self.assertTrue(os.path.isfile(os.path.join(x.dir, ".exported")))
 
@@ -830,9 +833,9 @@ class SuiteV2(Tmp):
                     bench.run_cell2(self.ctx, v, "pub", "chat", False)
         with self.assertRaises(RuntimeError):
             bench.tone3_tag({"colloq_sandhi": True})     # the colloquial mark is a form of the sandhi mark: never without `"tone3"`
-        for label in bench.VERSIONS2:   # v0.9.0 is the first release with tone3, v0.9.1 the first with the colloquial readings, v1.0.0 and v1.1.0 keep both
-            self.assertEqual("tone3" in bench.VERSIONS2[label], label in ("v0.9.0", "v0.9.1", "v1.0.0", "v1.1.0"))
-            self.assertEqual("colloq_sandhi" in bench.VERSIONS2[label], label in ("v0.9.1", "v1.0.0", "v1.1.0"))
+        for label in bench.VERSIONS2:   # v0.9.0 is the first release with tone3, v0.9.1 the first with the colloquial readings, v1.0.0 to v1.2.0 keep both
+            self.assertEqual("tone3" in bench.VERSIONS2[label], label in ("v0.9.0", "v0.9.1", "v1.0.0", "v1.1.0", "v1.2.0"))
+            self.assertEqual("colloq_sandhi" in bench.VERSIONS2[label], label in ("v0.9.1", "v1.0.0", "v1.1.0", "v1.2.0"))
 
     def test_word_boost_version_marks_every_tag_after_the_reading_marks_and_the_others_do_not(self):
         """docs/spec/decoder.md §4.8: a version with `"word_boost": True` ships the word-boost table and marks every tag (the replay-setting cell's too)
@@ -876,8 +879,8 @@ class SuiteV2(Tmp):
                 f.write("ㄅㄛ\t波\n")
             with mock_hash(), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 bench.setup_models(v, spec, os.path.join(self.td, "mfw2"))
-        for label in bench.VERSIONS2:   # v1.0.0 is the first release with the word-boost table, v1.1.0 keeps it
-            self.assertEqual("word_boost" in bench.VERSIONS2[label], label in ("v1.0.0", "v1.1.0"))
+        for label in bench.VERSIONS2:   # v1.0.0 is the first release with the word-boost table, v1.1.0 and v1.2.0 keep it
+            self.assertEqual("word_boost" in bench.VERSIONS2[label], label in ("v1.0.0", "v1.1.0", "v1.2.0"))
 
     def test_recur_version_marks_every_context_tag_after_ctx(self):
         """docs/spec/decoder.md §4.6: a version with `"recur": True` ships the context recurrence term. The CLI prints `+recur` right after `+ctx` in every
