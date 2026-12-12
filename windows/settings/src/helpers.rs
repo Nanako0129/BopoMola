@@ -501,8 +501,13 @@ pub(crate) fn validate_settings_dword(val_name: &str, value: u32) -> Option<u32>
         | VAL_TONE3_SANDHI
         | VAL_CANDIDATE_VERTICAL
         | VAL_DIAG_LOG => Some(u32::from(value != 0)),
-        // 2-choice enums (`0..=1`)
-        VAL_KEY_SCHEME | VAL_PUNCT_LAYOUT => Some(value.min(1)),
+        // 2-choice enum (`0..=1`: Mac / Microsoft Zhuyin)
+        VAL_KEY_SCHEME => Some(value.min(1)),
+        // Windows punctuation layout (`0` Apple / `1` McBopomofo / `3` Pinyin-Shuangpin; `2` is Linux-only Chewing)
+        VAL_PUNCT_LAYOUT => Some(match value {
+            0 | 1 | 3 => value,
+            _ => 0,
+        }),
         // 3-choice enums (`0..=2`)
         VAL_PROFILE_MODE | VAL_SHIFT_SIDE | VAL_RERANK_LEVEL | VAL_CANDIDATE_SIZE => Some(value.min(2)),
         // 4-choice enum (`0..=3`: Standard / ETen / Flypy / Pinyin)

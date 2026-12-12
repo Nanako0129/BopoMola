@@ -1013,8 +1013,9 @@ pub unsafe extern "C" fn shanjie_engine_page(
     rc
 }
 
-/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §8.1. `layout` 0 (default, Apple Zhuyin's punctuation keys), 1 (McBopomofo's: ten cells differ) or 2 (libchewing's, read
-/// only under key scheme 2). The next key reads it. Returns the snapshot like `set_candidate_vertical` (nothing shown changes); any other value changes nothing and returns 2.
+/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §8.1. `layout` 0 (default, Apple Zhuyin's punctuation keys), 1 (McBopomofo's: ten cells differ), 2 (libchewing's, read
+/// only under key scheme 2) or 3 (Pinyin/Shuangpin's, active under `Layout::Flypy`/`Layout::Pinyin` with `key_scheme != 1`; falls back on Zhuyin layouts to 0 under scheme 0 and 2 under scheme 2).
+/// The next key reads it. Returns the snapshot like `set_candidate_vertical` (nothing shown changes); any other value changes nothing and returns 2.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
@@ -2803,7 +2804,7 @@ mod tests {
         std::fs::write(dir.join("chewing-symbols.dat"), "※\n括號=（）\n").unwrap();
         let e = new_engine(&dir, 0);
         let mut o: *mut ShanjieOutput = ptr::null_mut();
-        for (scheme, layout) in [(2u32, 2u32), (1, 1), (0, 0), (2, 2)] {
+        for (scheme, layout) in [(2u32, 2u32), (1, 1), (0, 3), (0, 0), (2, 2)] {
             let (mut a, mut b) = (ptr::null_mut(), ptr::null_mut());
             assert!(unsafe { shanjie_engine_set_key_scheme(e, scheme, &mut a) } == 0 && !a.is_null());
             assert!(unsafe { shanjie_engine_set_punct_layout(e, layout, &mut b) } == 0 && !b.is_null());
@@ -2813,6 +2814,8 @@ mod tests {
         for bad in [3u32, u32::MAX] {
             let mut a: *mut ShanjieOutput = sentinel();
             assert!(unsafe { shanjie_engine_set_key_scheme(e, bad, &mut a) } == 2 && a.is_null());
+        }
+        for bad in [4u32, u32::MAX] {
             let mut a: *mut ShanjieOutput = sentinel();
             assert!(unsafe { shanjie_engine_set_punct_layout(e, bad, &mut a) } == 2 && a.is_null());
         }

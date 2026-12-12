@@ -61,7 +61,10 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// (7 packs; `ClientConfig` stays 23 fields / 38 bytes), and appends `unfinished_span_utf16_start: u32` and
 /// `unfinished_span_utf16_len: u32` after `active_span_utf16_len` in `Out` (fixed header 48 -> 56 bytes). A PROTO 11 host
 /// answers a PROTO 12 `Hello` with `Refuse { 1 }`, and vice versa.
-pub const PROTO: u16 = 12;
+/// 13 (#338 Pinyin/Shuangpin punctuation layout): extends `ClientConfig.punct_layout` domain from `{0, 1}` to `{0, 1, 3}`
+/// (`3` = 拼音／雙拼; `2` remains rejected on Windows wire; `ClientConfig` stays 23 fields / 38 bytes). A PROTO 12 host
+/// answers a PROTO 13 `Hello` with `Refuse { 1 }`, and vice versa.
+pub const PROTO: u16 = 13;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -204,7 +207,7 @@ pub struct ClientConfig {
     pub key_scheme: u8,
     /// 0 Standard / 1 ETen / 2 Flypy / 3 Pinyin.
     pub layout: u8,
-    /// 0 Apple / 1 McBopomofo.
+    /// 0 Apple / 1 McBopomofo / 3 Pinyin-Shuangpin (`2` is Linux-only Chewing).
     pub punct_layout: u8,
     /// Effective 27-bit half-width punctuation mask (`0` when `HalfPunct == 0`; high 5 bits must be 0).
     pub half_punct_mask: u32,
@@ -611,7 +614,7 @@ impl<'a> Dec<'a> {
         let config_gen = self.u64()?;
         let key_scheme = self.u8().filter(|&v| v <= 1)?;
         let layout = self.u8().filter(|&v| v <= 3)?;
-        let punct_layout = self.u8().filter(|&v| v <= 1)?;
+        let punct_layout = self.u8().filter(|&v| matches!(v, 0 | 1 | 3))?;
         let half_punct_mask = self.u32().filter(|&v| v <= settings::HALF_PUNCT_ALL_MASK)?;
         let english = self.flag()?;
         let shift_toggle = self.flag()?;
@@ -1149,16 +1152,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_12_version_and_refuse_and_pushed() {
-        assert!(PROTO == 12);
+    fn proto_13_version_and_refuse_and_pushed() {
+        assert!(PROTO == 13);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 12, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 13, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 12 client reads older Refuse { 1 }.
-        for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16] {
+        // Earlier PROTO Hello gets VersionMismatch (Refuse { 1 }), and PROTO 13 client reads older Refuse { 1 }.
+        for old_proto in [4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16, 12u16] {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1242,11 +1245,17 @@ mod tests {
         let mut pinyin_cfg = base;
         pinyin_cfg.layout = 3;
         assert!(decode_server(&encode_server(1, &ServerMsg::Config(pinyin_cfg)).unwrap()).is_some());
+        for pl in [0u8, 1, 3] {
+            let mut pl_cfg = base;
+            pl_cfg.punct_layout = pl;
+            let frame = encode_server(1, &ServerMsg::Config(pl_cfg)).unwrap();
+            assert!(decode_server(&frame) == Some((1, ServerMsg::Config(pl_cfg))));
+        }
         for sz in 0u8..=settings::CANDIDATE_SIZE_MAX {
             let mut sz_cfg = base;
             sz_cfg.candidate_size = sz;
             let frame = encode_server(1, &ServerMsg::Config(sz_cfg)).unwrap();
-            assert_eq!(frame.len(), HEADER_LEN + 38, "ClientConfig body length in PROTO 12 is 38 bytes");
+            assert_eq!(frame.len(), HEADER_LEN + 38, "ClientConfig body length in PROTO 13 is 38 bytes");
             assert_eq!(frame[HEADER_LEN + 37], sz, "candidate_size sits at trailing body offset 37");
             assert!(decode_server(&frame) == Some((1, ServerMsg::Config(sz_cfg))));
         }
@@ -1257,10 +1266,12 @@ mod tests {
             let frame = encode_server(1, &ServerMsg::Config(m_cfg)).unwrap();
             assert!(decode_server(&frame) == Some((1, ServerMsg::Config(m_cfg))));
         }
-        let bad: [fn(&mut ClientConfig); 15] = [
+        let bad: [fn(&mut ClientConfig); 17] = [
             |c| c.key_scheme = 2,
             |c| c.layout = 4,
             |c| c.punct_layout = 2,
+            |c| c.punct_layout = 4,
+            |c| c.punct_layout = 0xFF,
             |c| c.half_punct_mask = 0x0800_0000,
             |c| c.shift_side = 3,
             |c| c.profile_mode = 3,

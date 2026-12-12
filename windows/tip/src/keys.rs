@@ -142,7 +142,8 @@ const HALF_PUNCT_SHIFT: [(char, u8); 21] = [
 /// - `MOD_SHIFT`:
 ///   - `Shift+A..Z` when `english_shadow` (`cfg.english && cfg.layout == 0 && !cfg.abbreviation`) is true (both schemes);
 ///   - `key_scheme == 1`: all shifted symbols pass through to the app as half-width ASCII (regardless of `half_punct_mask` / `punct_layout`);
-///   - `key_scheme == 0`: any keycap whose bit is set in `cfg.half_punct_mask`, else `SHIFT_PUNCT`, plus `'2'..='8'` when `cfg.punct_layout == 1` (McBopomofo);
+///   - `key_scheme == 0`: any keycap whose bit is set in `cfg.half_punct_mask`, else `SHIFT_PUNCT`, plus `'2'..='8'` when `cfg.punct_layout == 1` (McBopomofo),
+///     or all 21 `HALF_PUNCT_SHIFT` keys when `cfg.punct_layout == 3` and `cfg.layout ∈ {2, 3}` (on Zhuyin layouts `0`/`1`, `punct_layout == 3` falls back to `SHIFT_PUNCT`);
 /// - `MOD_CONTROL`: `\` in scheme 0; `,` `.` `;` `'` `[` `]` in scheme 1 (`Ctrl+\` passes through in scheme 1).
 /// - `MOD_CONTROL | MOD_SHIFT`: `1` `/` `;` `[` `]` in scheme 1 (passes through in scheme 0).
 /// Everything else the core passes through (rules 1 and 22): Space, Shift+letter when `!english_shadow`, Caps Lock on, other modifiers. Those must be
@@ -187,7 +188,9 @@ pub fn may_eat(cfg: &ClientConfig, composing: bool, window: bool, k: Key) -> boo
                 return false;
             }
             if let Some(&(_, bit)) = HALF_PUNCT_SHIFT.iter().find(|(c, _)| *c == ch) {
-                if (cfg.half_punct_mask >> u32::from(bit)) & 1 == 1 {
+                if (cfg.half_punct_mask >> u32::from(bit)) & 1 == 1
+                    || (flypy_or_pinyin && cfg.punct_layout == 3)
+                {
                     return true;
                 }
             }
@@ -613,6 +616,37 @@ mod tests {
         let ms_all = ClientConfig { punct_layout: 1, half_punct_mask: HALF_PUNCT_ALL_MASK, ..cfg(1) };
         for vk in (0x30..=0x39).chain([0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE]) {
             assert!(!may_eat(&ms_all, false, false, key(vk, shift)), "scheme 1 ignores punct_layout/half_punct for Shift+{vk:#x}");
+        }
+
+        // Under key_scheme == 0 + punct_layout == 3:
+        // - Flypy (2) / Pinyin (3): all 21 Shift+symbol keys eaten, Shift+A..Z passed, plain ,.;/`[]\' eaten, -/= /digits passed.
+        // - Standard (0) / ETen (1): falls back to layout 0 (Shift+2..8 and Shift+- pass through when half_punct_mask == 0).
+        // - key_scheme == 1 + layout 2/3 + punct_layout == 3: all 21 Shift+symbol keys pass through.
+        let sym_vks = [0x30u32, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE];
+        for layout in [2u8, 3] {
+            let p3 = ClientConfig { layout, punct_layout: 3, ..cfg(0) };
+            for &vk in &sym_vks {
+                assert!(may_eat(&p3, false, false, key(vk, shift)), "layout {layout} punct_layout=3 Shift+{vk:#x} eaten");
+            }
+            for vk in 0x41..=0x5A {
+                assert!(!may_eat(&p3, false, false, key(vk, shift)), "layout {layout} punct_layout=3 Shift+{vk:#x} passes through");
+            }
+            for vk in [0xBC, 0xBE, 0xBA, 0xBF, 0xC0, 0xDB, 0xDD, 0xDC, 0xDE] {
+                assert!(may_eat(&p3, false, false, key(vk, plain())), "layout {layout} punct_layout=3 plain {vk:#x} eaten");
+            }
+            for vk in [0xBDu32, 0xBB].into_iter().chain(0x30..=0x39) {
+                assert!(!may_eat(&p3, false, false, key(vk, plain())), "layout {layout} punct_layout=3 plain {vk:#x} passes through");
+            }
+            let ms_p3 = ClientConfig { layout, punct_layout: 3, half_punct_mask: HALF_PUNCT_ALL_MASK, ..cfg(1) };
+            for &vk in &sym_vks {
+                assert!(!may_eat(&ms_p3, false, false, key(vk, shift)), "scheme 1 ignores punct_layout=3 for Shift+{vk:#x}");
+            }
+        }
+        for layout in [0u8, 1] {
+            let zhuyin_p3 = ClientConfig { layout, punct_layout: 3, half_punct_mask: 0, ..cfg(0) };
+            for vk in (0x32u32..=0x38).chain([0xBD]) {
+                assert!(!may_eat(&zhuyin_p3, false, false, key(vk, shift)), "Zhuyin layout {layout} punct_layout=3 falls back to layout 0 for Shift+{vk:#x}");
+            }
         }
     }
 

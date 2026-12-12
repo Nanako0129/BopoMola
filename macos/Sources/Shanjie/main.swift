@@ -39,7 +39,7 @@ final class DefaultsLayoutStore: LayoutStore {
         get { UserDefaults.standard.string(forKey: "layout") }
         set { UserDefaults.standard.set(newValue, forKey: "layout") }
     }
-    /// The 標點排列 choice (docs/spec/keys-and-composition.md §8.1), key `punctLayout`: `apple` or `mcbopomofo`; absent means `apple`.
+    /// The 標點排列 choice (docs/spec/keys-and-composition.md §8.1), key `punctLayout`: `apple`, `mcbopomofo`, or `pinyin`; absent means `apple`.
     var punctLayout: String? {
         get { UserDefaults.standard.string(forKey: "punctLayout") }
         set { UserDefaults.standard.set(newValue, forKey: "punctLayout") }

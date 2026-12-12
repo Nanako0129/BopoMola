@@ -474,18 +474,24 @@ void MainWindow::UpdateDynamicControls() {
 
     // Page 0
     const bool msScheme = (s.key_scheme == 1);
+    const bool pinyinLayout = (s.layout == 2 || s.layout == 3);
     if (m_ctrls.punctLayoutCombo) {
-        const int wantMode = msScheme ? 1 : 0;
+        const int wantMode = msScheme ? 1 : (pinyinLayout ? 2 : 0);
         if (m_ctrls.punctLayoutComboMode != wantMode) {
             SyncGuard guard(m_syncing);
             m_ctrls.punctLayoutCombo.Items().Clear();
-            if (msScheme) {
+            if (wantMode == 1) {
                 m_ctrls.punctLayoutCombo.Items().Append(winrt::box_value(L"微軟注音（原廠）"));
                 m_ctrls.punctLayoutCombo.SelectedIndex(0);
+            } else if (wantMode == 2) {
+                m_ctrls.punctLayoutCombo.Items().Append(winrt::box_value(L"蘋果"));
+                m_ctrls.punctLayoutCombo.Items().Append(winrt::box_value(L"小麥"));
+                m_ctrls.punctLayoutCombo.Items().Append(winrt::box_value(L"拼音／雙拼"));
+                m_ctrls.punctLayoutCombo.SelectedIndex(s.punct_layout == 3 ? 2 : (s.punct_layout == 1 ? 1 : 0));
             } else {
                 m_ctrls.punctLayoutCombo.Items().Append(winrt::box_value(L"蘋果"));
                 m_ctrls.punctLayoutCombo.Items().Append(winrt::box_value(L"小麥"));
-                m_ctrls.punctLayoutCombo.SelectedIndex(std::clamp<int>(s.punct_layout, 0, 1));
+                m_ctrls.punctLayoutCombo.SelectedIndex(s.punct_layout == 1 ? 1 : 0);
             }
             m_ctrls.punctLayoutComboMode = wantMode;
         }
@@ -494,7 +500,10 @@ void MainWindow::UpdateDynamicControls() {
     if (m_ctrls.punctSubtitle) {
         if (msScheme) {
             m_ctrls.punctSubtitle.Text(
-                L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac 可選擇蘋果或小麥");
+                L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac 可選擇蘋果或小麥（雙拼／拼音可另選拼音／雙拼）");
+        } else if (!pinyinLayout && s.punct_layout == 3) {
+            m_ctrls.punctSubtitle.Text(
+                L"已保留拼音／雙拼標點設定，切回小鶴雙拼或漢語拼音時自動恢復");
         } else {
             m_ctrls.punctSubtitle.Text(L"選擇全形標點符號的按鍵組合");
         }
@@ -886,15 +895,29 @@ mux::UIElement MainWindow::BuildPage0General() {
             sj_settings_write_dword("Layout", s.layout);
         })));
     {
-        auto punctCombo = MakeCombo(203, L"標點排列", {L"蘋果", L"小麥"}, s.punct_layout, [&s](int idx) {
+        const bool pinyinLayout = (s.layout == 2 || s.layout == 3);
+        const std::vector<std::wstring_view> initialItems = pinyinLayout
+            ? std::vector<std::wstring_view>{L"蘋果", L"小麥", L"拼音／雙拼"}
+            : std::vector<std::wstring_view>{L"蘋果", L"小麥"};
+        const int initialIdx = (pinyinLayout && s.punct_layout == 3)
+            ? 2
+            : (s.punct_layout == 1 ? 1 : 0);
+        auto punctCombo = MakeCombo(203, L"標點排列", initialItems, initialIdx, [&s](int idx) {
             if (s.key_scheme == 1) {
                 return;
             }
-            s.punct_layout = static_cast<uint8_t>(std::clamp(idx, 0, 1));
+            const bool isPinyin = (s.layout == 2 || s.layout == 3);
+            if (isPinyin && idx == 2) {
+                s.punct_layout = 3;
+            } else if (idx == 1) {
+                s.punct_layout = 1;
+            } else {
+                s.punct_layout = 0;
+            }
             sj_settings_write_dword("PunctLayout", s.punct_layout);
         });
         m_ctrls.punctLayoutCombo = punctCombo;
-        m_ctrls.punctLayoutComboMode = 0;
+        m_ctrls.punctLayoutComboMode = -1;
         root.Children().Append(MakeSettingCard(
             L"標點排列",
             L"選擇全形標點符號的按鍵組合",

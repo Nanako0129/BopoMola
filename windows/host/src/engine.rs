@@ -655,10 +655,13 @@ pub(crate) fn affects_rebuild(a: &Settings, b: &Settings) -> bool {
     active_packs_mask(a) != active_packs_mask(b) || a.layout.min(3) != b.layout.min(3) || chewing_lists(a) != chewing_lists(b)
 }
 
-/// Whether the core lists libchewing's `↓` rows (docs/spec/keys-and-composition.md §8.3: key scheme 2 with punctuation layout 2),
-/// so no Windows punctuation table goes in; with any other pair the Windows table brings `—` and `…` (LINUX-C8 review F2 and F-A).
+/// Whether the core lists libchewing's `↓` rows (docs/spec/keys-and-composition.md §8.3: key scheme 2 with punctuation layout 2,
+/// or punctuation layout 3 on Zhuyin layouts where it falls back to layout 2), so no Windows punctuation table goes in;
+/// with any other combination the Windows table brings `—` and `…` (LINUX-C8 review F2 and F-A).
 pub(crate) fn chewing_lists(s: &Settings) -> bool {
-    s.key_scheme >= 2 && s.punct_layout >= 2
+    s.key_scheme >= 2
+        && (s.punct_layout == 2
+            || (s.punct_layout >= 3 && !matches!(s.layout, 2 | 3)))
 }
 
 /// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`).
@@ -679,7 +682,7 @@ pub(crate) fn affects_in_place_setter(a: &Settings, b: &Settings) -> bool {
         || (a.fuzzy_flags & settings::FUZZY_ALL_MASK) != (b.fuzzy_flags & settings::FUZZY_ALL_MASK)
         || a.tone3_sandhi != b.tone3_sandhi
         || a.abbreviation != b.abbreviation
-        || a.punct_layout.min(2) != b.punct_layout.min(2)
+        || a.punct_layout.min(3) != b.punct_layout.min(3)
         || a.effective_half_punct_mask() != b.effective_half_punct_mask()
         || affects_w3_english_setter(a, b)
 }
@@ -706,8 +709,7 @@ unsafe fn reset_ascii_raw(e: *mut ShanjieEngine) {
 /// # Safety
 /// `e` is a live engine handle, used exclusively on the calling thread or under `SHARED`.
 unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool {
-    // LINUX-C8: the core accepts key scheme 2 and punctuation layout 2 (docs/spec/linux.md). On Windows the settings values never exceed 1 (`windows/proto` clamps the
-    // registry to 1), so the `min(2)` here and below changes nothing there.
+    // LINUX-C8: the core accepts key scheme 2 and punctuation layouts 2 and 3 (docs/spec/linux.md).
     let scheme = u32::from(s.key_scheme.min(2));
     let forward = u32::from(s.candidate_forward);
     let demote = u32::from(s.demote_sensitive);
@@ -718,7 +720,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, s: &Settings) -> bool 
     let fuzzy = s.fuzzy_flags & settings::FUZZY_ALL_MASK;
     let tone3 = u32::from(s.tone3_sandhi);
     let abbr = u32::from(s.abbreviation);
-    let punct_layout = u32::from(s.punct_layout.min(2));
+    let punct_layout = u32::from(s.punct_layout.min(3));
     let half_punct = s.effective_half_punct_mask();
     let english = u32::from(s.english);
     let rev_guard = u32::from(s.english_reversal_guard);
@@ -888,8 +890,8 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old: &Settings, new: 
         if old.abbreviation != new.abbreviation {
             let _ = snap(|o| core_ffi::shanjie_engine_set_abbreviation(e, u32::from(new.abbreviation), o));
         }
-        if old.punct_layout.min(2) != new.punct_layout.min(2) {
-            let _ = snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(new.punct_layout.min(2)), o));
+        if old.punct_layout.min(3) != new.punct_layout.min(3) {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(new.punct_layout.min(3)), o));
         }
         let old_hp = old.effective_half_punct_mask();
         let new_hp = new.effective_half_punct_mask();
@@ -2733,7 +2735,7 @@ mod tests {
 
         let mut configs = Vec::new();
         for scheme in [0u8, 1] {
-            for punct_layout in [0u8, 1] {
+            for punct_layout in [0u8, 1, 3] {
                 for hp_mask in [0u32, HALF_PUNCT_DEFAULT_MASK, HALF_PUNCT_ALL_MASK] {
                     let mut s = Settings::default();
                     s.layout = 2;
@@ -2881,7 +2883,7 @@ mod tests {
 
         let mut configs = Vec::new();
         for scheme in [0u8, 1] {
-            for punct_layout in [0u8, 1] {
+            for punct_layout in [0u8, 1, 3] {
                 for hp_mask in [0u32, HALF_PUNCT_DEFAULT_MASK, HALF_PUNCT_ALL_MASK] {
                     let mut s = Settings::default();
                     s.layout = 3;

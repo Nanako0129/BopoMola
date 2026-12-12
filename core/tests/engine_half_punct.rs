@@ -126,7 +126,7 @@ fn mask_constants_match_contract() {
 
 #[test]
 fn mask_zero_matches_baseline_across_punct_layouts_and_guards_ascii_and_rule2m() {
-    for punct_layout in [0u32, 1] {
+    for punct_layout in [0u32, 1, 3] {
         for s in &SPECS {
             let key = spec_key(s);
             for pre in ["", "su3", "s"] {
@@ -380,14 +380,14 @@ fn full_width_recovery_via_rule1o_and_down_list() {
         }
     }
 
-    // Explicit layout 0 vs 1 checks for Shift+', \, ', Shift+6.
+    // Explicit layout 0 vs 1 vs 3 (falls back to 0 on Zhuyin) checks for Shift+', \, ', Shift+6.
     for (key, l0, l1) in [
         (shift('\''), "“", "；"),
         (plain('\\'), "、", "＼"),
         (plain('\''), "‘", "、"),
         (shift('6'), "＾", "︿"),
     ] {
-        for (layout, want) in [(0u32, l0), (1u32, l1)] {
+        for (layout, want) in [(0u32, l0), (1u32, l1), (3u32, l0)] {
             let mut e = eng(Layout::Standard);
             e.set_punct_layout(layout).unwrap();
             e.set_half_punct(HALF_PUNCT_ALL_MASK).unwrap();

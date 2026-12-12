@@ -416,9 +416,16 @@ struct SettingsPageForm: View {
                         }
                     }
                     // docs/spec/keys-and-composition.md §8.1: a native Picker; the next key follows it.
-                    Picker(MenuEntry.Text.punctLayout, selection: Binding(get: { model.punctLayout }, set: { model.setPunctLayout($0) })) {
+                    Picker(MenuEntry.Text.punctLayout, selection: Binding(get: { model.displayedPunctLayout }, set: { model.setPunctLayout($0) })) {
                         Text(MenuEntry.Text.punctLayoutApple).tag(PunctLayout.apple)
                         Text(MenuEntry.Text.punctLayoutMcbopomofo).tag(PunctLayout.mcbopomofo)
+                        if model.punctLayoutSupportsPinyin {
+                            Text(MenuEntry.Text.punctLayoutPinyin).tag(PunctLayout.pinyin)
+                        }
+                    }
+                    if let note = model.punctLayoutPreservedNote {
+                        Text(note)
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // docs/spec/keys-and-composition.md §8.1: native Toggle, caption note, and collapsed DisclosureGroup with 2-column checkboxes.
                     Toggle(MenuEntry.Text.halfPunct, isOn: Binding(get: { model.halfPunct }, set: { model.setHalfPunct($0) }))

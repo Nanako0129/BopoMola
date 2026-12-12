@@ -57,16 +57,52 @@ fn is_punct_unit(e: &Engine, i: usize, mark: &str) -> bool {
 // ---------- the setting ----------
 
 #[test]
-fn scheme_2_and_layout_2_are_accepted_and_3_is_not() {
+fn scheme_2_and_layouts_2_3_are_accepted_and_out_of_range_is_not() {
     let mut e = Engine::with_lexicon(lex(), Layout::Standard);
     for bad in [3u32, 4, u32::MAX] {
         assert!(e.set_key_scheme(bad).unwrap().is_none());
+    }
+    for bad in [4u32, u32::MAX] {
         assert!(e.set_punct_layout(bad).unwrap().is_none());
     }
     for good in [2u32, 1, 0, 2] {
         assert!(e.set_key_scheme(good).unwrap().is_some());
+    }
+    for good in [2u32, 3, 1, 0, 2] {
         assert!(e.set_punct_layout(good).unwrap().is_some());
     }
+}
+
+#[test]
+fn punct_layout_3_falls_back_to_chewing_layout_2_on_zhuyin_under_scheme_2() {
+    for (c, shift, mark) in KEYS {
+        let mut e = eng();
+        e.set_punct_layout(3).unwrap();
+        let o = if shift { sh(&mut e, c) } else { ch(&mut e, c) };
+        assert!(o.handled && o.preedit == mark && o.commit.is_empty(), "{} {c}: {mark}", if shift { "Shift+" } else { "" });
+        assert!(is_punct_unit(&e, 0, mark), "the mark is a punctuation unit");
+    }
+    // Down list falls back to CHEWING_DOWN_ROWS (e.g. [ -> 「『《〈【〔, Shift+- -> —-－...).
+    let mut e = eng();
+    e.set_punct_layout(3).unwrap();
+    ch(&mut e, '[');
+    let d = kind(&mut e, KeyKind::Down);
+    assert!(list(&d) == ["「", "『", "《", "〈", "【", "〔"], "{:?}", list(&d));
+
+    let mut e = eng();
+    e.set_punct_layout(3).unwrap();
+    sh(&mut e, '-');
+    let d = kind(&mut e, KeyKind::Down);
+    assert_eq!(d.candidates[0], "—");
+
+    // Partial half-width punctuation Down on Shift+- (bit 11) also falls back to layout 2's `—`.
+    let mut e = eng();
+    e.set_punct_layout(3).unwrap();
+    e.set_half_punct(1 << 11).unwrap();
+    let o = sh(&mut e, '-');
+    assert_eq!(o.preedit, "_");
+    let d = kind(&mut e, KeyKind::Down);
+    assert_eq!(d.candidates[0..2], ["_", "—"]);
 }
 
 #[test]

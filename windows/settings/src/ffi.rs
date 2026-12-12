@@ -821,7 +821,9 @@ mod tests {
         assert!(json.contains(r#"{"bit":15,"label":"|（Shift+\\ ｜）","group":0}"#));
         assert!(json.contains(r#"{"bit":9,"label":"(（Shift+9 （）","group":1}"#));
         assert!(json.contains(r#"{"bit":25,"label":"\\（、／＼）","group":1}"#));
-        assert!(json.contains(r#"{"bit":18,"label":"<（Shift+, ，）","group":2}"#));
+        assert!(json.contains(r#"{"bit":17,"label":"\"（Shift+' “／；／＂）","group":1}"#));
+        assert!(json.contains(r#"{"bit":18,"label":"<（Shift+, ，／《）","group":2}"#));
+        assert!(json.contains(r#"{"bit":19,"label":">（Shift+. 。／》）","group":2}"#));
         assert!(json.contains(r#"{"bit":16,"label":":（Shift+; ：）","group":2}"#));
 
         // Check external, running_apps, update, diag_preview JSON helpers too
@@ -911,7 +913,14 @@ mod tests {
         assert_eq!(helpers::validate_settings_dword(VAL_CANDIDATE_FORWARD, 0), Some(0));
         assert_eq!(helpers::validate_settings_dword(VAL_CANDIDATE_FORWARD, 1), Some(1));
         assert_eq!(helpers::validate_settings_dword(VAL_CANDIDATE_FORWARD, 42), Some(1));
+        assert_eq!(helpers::validate_settings_dword(VAL_KEY_SCHEME, 2), Some(1));
         assert_eq!(helpers::validate_settings_dword(VAL_KEY_SCHEME, 99), Some(1));
+        assert_eq!(helpers::validate_settings_dword(VAL_PUNCT_LAYOUT, 0), Some(0));
+        assert_eq!(helpers::validate_settings_dword(VAL_PUNCT_LAYOUT, 1), Some(1));
+        assert_eq!(helpers::validate_settings_dword(VAL_PUNCT_LAYOUT, 2), Some(0));
+        assert_eq!(helpers::validate_settings_dword(VAL_PUNCT_LAYOUT, 3), Some(3));
+        assert_eq!(helpers::validate_settings_dword(VAL_PUNCT_LAYOUT, 4), Some(0));
+        assert_eq!(helpers::validate_settings_dword(VAL_PUNCT_LAYOUT, u32::MAX), Some(0));
         assert_eq!(helpers::validate_settings_dword(VAL_LAYOUT, 2), Some(2));
         assert_eq!(helpers::validate_settings_dword(VAL_LAYOUT, 3), Some(3));
         assert_eq!(helpers::validate_settings_dword(VAL_LAYOUT, 99), Some(3));

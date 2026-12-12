@@ -26,6 +26,7 @@ pub mod pred_probe;
 use digit_layer::{DRun, DigitAlt, DigitCache, DigitEvent, Late, LateEvent};
 use crate::tinylm::{manual_mask, Learning, RerankLevel, TinyLm, TOPK};
 use crate::{decode_beam, decode_beam_toneless, Builder, Lexicon, ManualSet, NoLearning, OverlayLayer, VariantOrder, BEAM_S1};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -575,6 +576,16 @@ const SHIFT_PUNCT_2: [(char, char); 21] = [
     ('-', '—'), ('=', '＋'), ('[', '『'), (']', '』'), ('\\', '｜'), (';', '：'), ('\'', '；'), (',', '，'), ('.', '。'), ('/', '？'),
 ];
 const PLAIN_PUNCT_2: [(char, char); 5] = [('=', '＝'), ('[', '「'), (']', '」'), ('\\', '＼'), ('\'', '、')];
+/// Punctuation layout 3 (`set_punct_layout`, docs/spec/keys-and-composition.md §8.1; `Layout::Flypy` and `Layout::Pinyin` under `key_scheme != 1`):
+/// every Shift+<symbol> key (21 keys, including two-char `……` U+2026×2 and `——` U+2014×2) and the 5 plain non-comma/period/semicolon/slash marks.
+const SHIFT_PUNCT_3: [(char, &str); 21] = [
+    ('`', "～"), ('1', "！"), ('2', "＠"), ('3', "＃"), ('4', "＄"), ('5', "％"), ('6', "……"),
+    ('7', "＆"), ('8', "＊"), ('9', "（"), ('0', "）"), ('-', "——"), ('=', "＋"), ('[', "『"),
+    (']', "』"), ('\\', "｜"), (';', "："), ('\'', "＂"), (',', "《"), ('.', "》"), ('/', "？"),
+];
+const PLAIN_PUNCT_3: [(char, &str); 5] = [
+    ('`', "·"), ('[', "「"), (']', "」"), ('\\', "、"), ('\'', "、"),
+];
 /// docs/spec/keys-and-composition.md §8.3 (layout 2): the lists `↓` opens on a punctuation mark. Each row is the key character, then the marks of its list; a mark
 /// opens the list of the first row that has it among its marks (the key character is not one of them).
 const CHEWING_DOWN_ROWS: [&str; 55] = [
@@ -713,42 +724,44 @@ struct HalfPunctEntry {
     bit: u32,
     keycap: char,
     ascii: char,
-    full0: char,
-    full1: char,
-    sec: Option<char>,
+    full0: &'static str,
+    full1: &'static str,
+    full3: &'static str,
+    sec: Option<&'static str>,
+    sec3: Option<&'static str>,
 }
 
 const HALF_PUNCT_SHIFT: [HalfPunctEntry; 21] = [
-    HalfPunctEntry { bit: 0,  keycap: '`',  ascii: '~', full0: '～', full1: '～', sec: None },
-    HalfPunctEntry { bit: 1,  keycap: '1',  ascii: '!', full0: '！', full1: '！', sec: None },
-    HalfPunctEntry { bit: 2,  keycap: '2',  ascii: '@', full0: '＠', full1: '＠', sec: None },
-    HalfPunctEntry { bit: 3,  keycap: '3',  ascii: '#', full0: '＃', full1: '＃', sec: None },
-    HalfPunctEntry { bit: 4,  keycap: '4',  ascii: '$', full0: '＄', full1: '＄', sec: None },
-    HalfPunctEntry { bit: 5,  keycap: '5',  ascii: '%', full0: '％', full1: '％', sec: None },
-    HalfPunctEntry { bit: 6,  keycap: '6',  ascii: '^', full0: '＾', full1: '︿', sec: None },
-    HalfPunctEntry { bit: 7,  keycap: '7',  ascii: '&', full0: '＆', full1: '＆', sec: None },
-    HalfPunctEntry { bit: 8,  keycap: '8',  ascii: '*', full0: '＊', full1: '＊', sec: None },
-    HalfPunctEntry { bit: 9,  keycap: '9',  ascii: '(', full0: '（', full1: '（', sec: None },
-    HalfPunctEntry { bit: 10, keycap: '0',  ascii: ')', full0: '）', full1: '）', sec: None },
-    HalfPunctEntry { bit: 11, keycap: '-',  ascii: '_', full0: '＿', full1: '＿', sec: None },
-    HalfPunctEntry { bit: 12, keycap: '=',  ascii: '+', full0: '＋', full1: '＋', sec: None },
-    HalfPunctEntry { bit: 13, keycap: '[',  ascii: '{', full0: '『', full1: '『', sec: Some('｛') },
-    HalfPunctEntry { bit: 14, keycap: ']',  ascii: '}', full0: '』', full1: '』', sec: Some('｝') },
-    HalfPunctEntry { bit: 15, keycap: '\\', ascii: '|', full0: '｜', full1: '｜', sec: None },
-    HalfPunctEntry { bit: 16, keycap: ';',  ascii: ':', full0: '：', full1: '：', sec: None },
-    HalfPunctEntry { bit: 17, keycap: '\'', ascii: '"', full0: '“', full1: '；', sec: None },
-    HalfPunctEntry { bit: 18, keycap: ',',  ascii: '<', full0: '，', full1: '，', sec: Some('＜') },
-    HalfPunctEntry { bit: 19, keycap: '.',  ascii: '>', full0: '。', full1: '。', sec: Some('＞') },
-    HalfPunctEntry { bit: 20, keycap: '/',  ascii: '?', full0: '？', full1: '？', sec: None },
+    HalfPunctEntry { bit: 0,  keycap: '`',  ascii: '~', full0: "～", full1: "～", full3: "～", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 1,  keycap: '1',  ascii: '!', full0: "！", full1: "！", full3: "！", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 2,  keycap: '2',  ascii: '@', full0: "＠", full1: "＠", full3: "＠", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 3,  keycap: '3',  ascii: '#', full0: "＃", full1: "＃", full3: "＃", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 4,  keycap: '4',  ascii: '$', full0: "＄", full1: "＄", full3: "＄", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 5,  keycap: '5',  ascii: '%', full0: "％", full1: "％", full3: "％", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 6,  keycap: '6',  ascii: '^', full0: "＾", full1: "︿", full3: "……", sec: None,       sec3: Some("＾") },
+    HalfPunctEntry { bit: 7,  keycap: '7',  ascii: '&', full0: "＆", full1: "＆", full3: "＆", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 8,  keycap: '8',  ascii: '*', full0: "＊", full1: "＊", full3: "＊", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 9,  keycap: '9',  ascii: '(', full0: "（", full1: "（", full3: "（", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 10, keycap: '0',  ascii: ')', full0: "）", full1: "）", full3: "）", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 11, keycap: '-',  ascii: '_', full0: "＿", full1: "＿", full3: "——", sec: None,       sec3: Some("＿") },
+    HalfPunctEntry { bit: 12, keycap: '=',  ascii: '+', full0: "＋", full1: "＋", full3: "＋", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 13, keycap: '[',  ascii: '{', full0: "『", full1: "『", full3: "『", sec: Some("｛"), sec3: Some("｛") },
+    HalfPunctEntry { bit: 14, keycap: ']',  ascii: '}', full0: "』", full1: "』", full3: "』", sec: Some("｝"), sec3: Some("｝") },
+    HalfPunctEntry { bit: 15, keycap: '\\', ascii: '|', full0: "｜", full1: "｜", full3: "｜", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 16, keycap: ';',  ascii: ':', full0: "：", full1: "：", full3: "：", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 17, keycap: '\'', ascii: '"', full0: "“",  full1: "；", full3: "＂", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 18, keycap: ',',  ascii: '<', full0: "，", full1: "，", full3: "《", sec: Some("＜"), sec3: Some("＜") },
+    HalfPunctEntry { bit: 19, keycap: '.',  ascii: '>', full0: "。", full1: "。", full3: "》", sec: Some("＞"), sec3: Some("＞") },
+    HalfPunctEntry { bit: 20, keycap: '/',  ascii: '?', full0: "？", full1: "？", full3: "？", sec: None,       sec3: None },
 ];
 
 const HALF_PUNCT_PLAIN: [HalfPunctEntry; 6] = [
-    HalfPunctEntry { bit: 21, keycap: '`',  ascii: '`',  full0: '·', full1: '·', sec: Some('｀') },
-    HalfPunctEntry { bit: 22, keycap: '=',  ascii: '=',  full0: '＝', full1: '＝', sec: None },
-    HalfPunctEntry { bit: 23, keycap: '[',  ascii: '[',  full0: '「', full1: '「', sec: Some('［') },
-    HalfPunctEntry { bit: 24, keycap: ']',  ascii: ']',  full0: '」', full1: '」', sec: Some('］') },
-    HalfPunctEntry { bit: 25, keycap: '\\', ascii: '\\', full0: '、', full1: '＼', sec: None },
-    HalfPunctEntry { bit: 26, keycap: '\'', ascii: '\'', full0: '‘', full1: '、', sec: None },
+    HalfPunctEntry { bit: 21, keycap: '`',  ascii: '`',  full0: "·",  full1: "·",  full3: "·",  sec: Some("｀"), sec3: Some("｀") },
+    HalfPunctEntry { bit: 22, keycap: '=',  ascii: '=',  full0: "＝", full1: "＝", full3: "＝", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 23, keycap: '[',  ascii: '[',  full0: "「", full1: "「", full3: "「", sec: Some("［"), sec3: Some("［") },
+    HalfPunctEntry { bit: 24, keycap: ']',  ascii: ']',  full0: "」", full1: "」", full3: "」", sec: Some("］"), sec3: Some("］") },
+    HalfPunctEntry { bit: 25, keycap: '\\', ascii: '\\', full0: "、", full1: "＼", full3: "、", sec: None,       sec3: None },
+    HalfPunctEntry { bit: 26, keycap: '\'', ascii: '\'', full0: "‘",  full1: "、", full3: "、", sec: None,       sec3: None },
 ];
 /// Option + key and Option + Shift + key -> the character rule 1o puts into the composition (docs/spec/keys-and-composition.md §8.1), position by position
 /// the keys of `OPTION_KEYS`. Apple's Zhuyin, measured 2026-11-20 in a VM (macOS 26.6.2) with HID-level key events, every cell.
@@ -1426,7 +1439,8 @@ pub struct Engine {
     key_scheme: u8,
     /// Vertical 3-column expand (`set_vertical_expand`, default false): latched at window open (`Cands::win_expand`).
     vertical_expand: bool,
-    /// Punctuation layout (`set_punct_layout`): 0 Apple Zhuyin's (default), 1 McBopomofo's, 2 libchewing's (used only under key scheme 2).
+    /// Punctuation layout (`set_punct_layout`): 0 Apple Zhuyin's (default), 1 McBopomofo's, 2 libchewing's (used only under key scheme 2),
+    /// 3 Pinyin/Shuangpin's (used only under `Layout::Flypy` / `Layout::Pinyin` with `key_scheme != 1`; falls back on Zhuyin layouts to 0 under scheme 0 and 2 under scheme 2).
     punct_layout: u8,
     /// Key scheme 2 (docs/spec/keys-and-composition.md §4.1.2): the menu `` ` `` / `Ctrl+0` / `Ctrl+1` open, read from `chewing-symbols.dat` in the data folder; `None` when the file is
     /// missing or unusable (the three keys are then eaten).
@@ -3864,10 +3878,11 @@ impl Engine {
     }
 
     /// The punctuation layout (docs/spec/keys-and-composition.md §8.1; default 0): 0 Apple Zhuyin's keys, 1 McBopomofo's (ten cells differ, `SHIFT_PUNCT_1` and
-    /// `PLAIN_PUNCT_1`), 2 libchewing's (`SHIFT_PUNCT_2`, `PLAIN_PUNCT_2` and the `↓` lists of `CHEWING_DOWN_ROWS`; read only under key scheme 2, layout 0's otherwise). Any other value changes
-    /// nothing and gives `Ok(None)` (the C ABI's 2). The next key reads it; nothing shown changes, so the snapshot equals the output before the call.
+    /// `PLAIN_PUNCT_1`), 2 libchewing's (`SHIFT_PUNCT_2`, `PLAIN_PUNCT_2` and the `↓` lists of `CHEWING_DOWN_ROWS`; read only under key scheme 2, layout 0's otherwise),
+    /// 3 Pinyin/Shuangpin's (`SHIFT_PUNCT_3`, `PLAIN_PUNCT_3`; active under `Layout::Flypy` / `Layout::Pinyin` with `key_scheme != 1`, falling back on Zhuyin layouts to 0 under key scheme 0 and 2 under key scheme 2).
+    /// Any other value changes nothing and gives `Ok(None)` (the C ABI's 2). The next key reads it; nothing shown changes, so the snapshot equals the output before the call.
     pub fn set_punct_layout(&mut self, layout: u32) -> Result<Option<Output>, EngineError> {
-        if layout > 2 {
+        if layout > 3 {
             return Ok(None);
         }
         self.setting_changed();
@@ -6760,28 +6775,40 @@ impl Engine {
         self.view(true, commit)
     }
 
-    fn flypy_punct(&self, ch: char, m: u32, ms: bool, ctrl_bs: bool) -> Option<char> {
+    fn flypy_punct(&self, ch: char, m: u32, ms: bool, ctrl_bs: bool) -> Option<Cow<'static, str>> {
         if ctrl_bs {
-            return Some('、');
+            return Some(Cow::Borrowed("、"));
         }
         if m == MOD_SHIFT {
             if ms {
                 return None;
             }
+            if let Some(c) = self.half_punct_of(ch, MOD_SHIFT, true) {
+                return Some(Cow::Owned(c.to_string()));
+            }
+            if self.pinyin_punct_layout() {
+                return SHIFT_PUNCT_3.iter().find(|&&(k, _)| k == ch).map(|&(_, p)| Cow::Borrowed(p));
+            }
             return self
-                .half_punct_of(ch, MOD_SHIFT, true)
-                .or_else(|| self.punct_of(&SHIFT_PUNCT_2, &SHIFT_PUNCT_1, &SHIFT_PUNCT, ch));
+                .punct_of(&SHIFT_PUNCT_2, &SHIFT_PUNCT_1, &SHIFT_PUNCT, ch)
+                .map(|c| Cow::Owned(c.to_string()));
         }
         if m == 0 {
             match ch {
-                ',' => return Some('，'),
-                '.' => return Some('。'),
-                ';' => return Some('；'),
-                '/' => return Some('／'),
+                ',' => return Some(Cow::Borrowed("，")),
+                '.' => return Some(Cow::Borrowed("。")),
+                ';' => return Some(Cow::Borrowed("；")),
+                '/' => return Some(Cow::Borrowed("／")),
                 '`' | '[' | ']' | '\\' | '\'' if !ms => {
+                    if let Some(c) = self.half_punct_of(ch, 0, true) {
+                        return Some(Cow::Owned(c.to_string()));
+                    }
+                    if self.pinyin_punct_layout() {
+                        return PLAIN_PUNCT_3.iter().find(|&&(k, _)| k == ch).map(|&(_, p)| Cow::Borrowed(p));
+                    }
                     return self
-                        .half_punct_of(ch, 0, true)
-                        .or_else(|| self.punct_of(&PLAIN_PUNCT_2, &PLAIN_PUNCT_1, &PLAIN_PUNCT, ch));
+                        .punct_of(&PLAIN_PUNCT_2, &PLAIN_PUNCT_1, &PLAIN_PUNCT, ch)
+                        .map(|c| Cow::Owned(c.to_string()));
                 }
                 _ => return None,
             }
@@ -6852,9 +6879,11 @@ impl Engine {
                 self.refresh_flypy()?;
                 return self.handled();
             }
-            if let Some(p) = self.flypy_punct(k.ch, m, ms, ctrl_bs) {
-                self.clear_left();
-                return Ok(self.view(true, p.to_string()));
+            if is_char {
+                if let Some(p) = self.flypy_punct(k.ch, m, ms, ctrl_bs) {
+                    self.clear_left();
+                    return Ok(self.view(true, p.into_owned()));
+                }
             }
             return self.passthrough(String::new());
         }
@@ -6965,15 +6994,17 @@ impl Engine {
         }
 
         // 9. Punctuation while composing commits best Chinese + punctuation mark.
-        let punct = self
-            .flypy_punct(k.ch, m, ms, ctrl_bs)
-            .or_else(|| if ms { self.ms_punct_of(k.ch, m, is_char) } else { None });
-        if let Some(p) = punct {
-            let mut commit = self.shown().0;
-            commit.push(p);
-            self.learn_flypy_commit();
-            self.clear_all();
-            return Ok(self.view(true, commit));
+        if is_char {
+            let punct = self
+                .flypy_punct(k.ch, m, ms, ctrl_bs)
+                .or_else(|| if ms { self.ms_punct_of(k.ch, m, true).map(|c| Cow::Owned(c.to_string())) } else { None });
+            if let Some(p) = punct {
+                let mut commit = self.shown().0;
+                commit.push_str(&p);
+                self.learn_flypy_commit();
+                self.clear_all();
+                return Ok(self.view(true, commit));
+            }
         }
 
         // Eat all other keys while composing so Windows `may_eat == true` never loses keys.
@@ -8720,9 +8751,20 @@ impl Engine {
         self.layout.symbol_of(ch).is_some() || self.layout.tone_of(ch).is_some()
     }
 
-    /// Key scheme 2 with punctuation layout 2: libchewing's punctuation keys and `↓` lists.
+    /// Punctuation layout 3 (docs/spec/keys-and-composition.md §8.1): Pinyin / Shuangpin punctuation keys,
+    /// active only under `Layout::Flypy` / `Layout::Pinyin` when `key_scheme != 1`.
+    fn pinyin_punct_layout(&self) -> bool {
+        self.punct_layout == 3
+            && self.key_scheme != 1
+            && matches!(self.layout, Layout::Flypy | Layout::Pinyin)
+    }
+
+    /// Key scheme 2 with punctuation layout 2, or with layout 3 on Zhuyin layouts (fallback to scheme 2's default):
+    /// libchewing's punctuation keys and `↓` lists.
     fn chewing_layout(&self) -> bool {
-        self.key_scheme == 2 && self.punct_layout == 2
+        self.key_scheme == 2
+            && (self.punct_layout == 2
+                || (self.punct_layout == 3 && !matches!(self.layout, Layout::Flypy | Layout::Pinyin)))
     }
 
     /// The full-width state in force: set, and under key scheme 2.
@@ -8806,14 +8848,21 @@ impl Engine {
     }
 
     /// Full-width base (and optional secondary mark) for an ASCII character inserted via `set_half_punct`.
-    fn half_punct_full(&self, ch: char) -> Option<(char, Option<char>)> {
+    fn half_punct_full(&self, ch: char) -> Option<(&'static str, Option<&'static str>)> {
         HALF_PUNCT_SHIFT
             .iter()
             .chain(HALF_PUNCT_PLAIN.iter())
             .find(|e| e.ascii == ch)
             .map(|e| {
-                let full = if self.punct_layout == 1 || self.chewing_layout() { e.full1 } else { e.full0 };
-                (if self.chewing_layout() && e.ascii == '_' { '—' } else { full }, e.sec)
+                if self.pinyin_punct_layout() {
+                    (e.full3, e.sec3)
+                } else if self.chewing_layout() && e.ascii == '_' {
+                    ("—", e.sec)
+                } else if self.punct_layout == 1 || self.chewing_layout() {
+                    (e.full1, e.sec)
+                } else {
+                    (e.full0, e.sec)
+                }
             })
     }
 
@@ -9223,7 +9272,16 @@ impl Engine {
             } else {
                 None
             };
-            let alts_key = half_full.map(|(f, _)| f).or_else(|| typed.chars().next());
+            let alts_key = match half_full {
+                Some((f, _)) => {
+                    let mut it = f.chars();
+                    match (it.next(), it.next()) {
+                        (Some(c), None) => Some(c),
+                        _ => None,
+                    }
+                }
+                None => typed.chars().next(),
+            };
             let alts = alts_key
                 .and_then(|c| {
                     if self.key_scheme == 1 && c.is_ascii() {
@@ -9240,7 +9298,7 @@ impl Engine {
                 .unwrap_or_default();
             let full_items: Vec<String> = half_full
                 .into_iter()
-                .flat_map(|(f, sec)| std::iter::once(f.to_string()).chain(sec.map(|s| s.to_string())))
+                .flat_map(|(f, sec)| std::iter::once(f.to_string()).chain(sec.map(str::to_string)))
                 .collect();
             let mut listed = HashSet::new();
             for w in std::iter::once(typed).chain(full_items).chain(alts) {
@@ -11376,5 +11434,62 @@ mod map_reads_tests {
         let s_dotdot = err_dotdot.to_string();
         assert!(s_dotdot.contains("<dir>") && !s_dotdot.contains(parent_marker) && !s_dotdot.contains(std::path::MAIN_SEPARATOR), "{s_dotdot}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod punct_layout_3_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn tiny_lex() -> Arc<Lexicon> {
+        Arc::new(Lexicon::parse("ㄋㄧˇ 你 -1.0\n").unwrap())
+    }
+
+    #[test]
+    fn half_punct_full_handles_layout_3_and_zhuyin_fallbacks() {
+        for layout in [Layout::Flypy, Layout::Pinyin] {
+            for scheme in [0u32, 2] {
+                let mut e = Engine::with_lexicon(tiny_lex(), layout);
+                e.set_key_scheme(scheme).unwrap();
+                e.set_punct_layout(3).unwrap();
+                assert_eq!(e.half_punct_full('^'), Some(("……", Some("＾"))));
+                assert_eq!(e.half_punct_full('_'), Some(("——", Some("＿"))));
+                assert_eq!(e.half_punct_full('<'), Some(("《", Some("＜"))));
+                assert_eq!(e.half_punct_full('>'), Some(("》", Some("＞"))));
+                assert_eq!(e.half_punct_full('"'), Some(("＂", None)));
+                assert_eq!(e.half_punct_full('\\'), Some(("、", None)));
+                assert_eq!(e.half_punct_full('\''), Some(("、", None)));
+                assert_eq!(e.half_punct_full('`'), Some(("·", Some("｀"))));
+                assert_eq!(e.half_punct_full('='), Some(("＝", None)));
+            }
+        }
+
+        // Key scheme 0 + Zhuyin layout + punct_layout 3 falls back to layout 0.
+        for layout in [Layout::Standard, Layout::Eten] {
+            let mut e = Engine::with_lexicon(tiny_lex(), layout);
+            e.set_key_scheme(0).unwrap();
+            e.set_punct_layout(3).unwrap();
+            assert_eq!(e.half_punct_full('^'), Some(("＾", None)));
+            assert_eq!(e.half_punct_full('_'), Some(("＿", None)));
+            assert_eq!(e.half_punct_full('<'), Some(("，", Some("＜"))));
+            assert_eq!(e.half_punct_full('>'), Some(("。", Some("＞"))));
+            assert_eq!(e.half_punct_full('"'), Some(("“", None)));
+            assert_eq!(e.half_punct_full('\\'), Some(("、", None)));
+            assert_eq!(e.half_punct_full('\''), Some(("‘", None)));
+        }
+
+        // Key scheme 2 + Zhuyin layout + punct_layout 3 falls back to layout 2 (Chewing).
+        for layout in [Layout::Standard, Layout::Eten] {
+            let mut e = Engine::with_lexicon(tiny_lex(), layout);
+            e.set_key_scheme(2).unwrap();
+            e.set_punct_layout(3).unwrap();
+            assert!(e.chewing_layout());
+            assert_eq!(e.half_punct_full('^'), Some(("︿", None)));
+            assert_eq!(e.half_punct_full('_'), Some(("—", None)));
+            assert_eq!(e.half_punct_full('"'), Some(("；", None)));
+            assert_eq!(e.half_punct_full('\\'), Some(("＼", None)));
+            assert_eq!(e.half_punct_full('\''), Some(("、", None)));
+        }
     }
 }

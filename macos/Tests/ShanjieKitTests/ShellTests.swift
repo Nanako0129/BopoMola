@@ -736,6 +736,48 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(sent(again, "'"), "‘", "a new shell reads the stored macOS 注音")
     }
 
+    func testPunctLayoutPinyinWorksInFlypyPinyinAndPreservesAcrossZhuyinSwitch() {
+        let store = MemoryLayoutStore("flypy", punctLayout: "pinyin")
+        let shell = makeShell(store: store)
+        let c = Controller(shell)
+        c.session.activate()
+
+        func typed(_ key: Character, flags: NSEvent.ModifierFlags = []) -> String {
+            let before = c.client.text
+            c.type(String(key), flags: flags)
+            if !c.client.marked.isEmpty {
+                c.press(Keys.enter)
+            }
+            return String(c.client.text.dropFirst(before.count))
+        }
+
+        // Flypy with PunctLayout.pinyin
+        XCTAssertEqual(typed(",", flags: .shift), "《")
+        XCTAssertEqual(typed(".", flags: .shift), "》")
+        XCTAssertEqual(typed("6", flags: .shift), "……")
+        XCTAssertEqual(typed("-", flags: .shift), "——")
+        XCTAssertEqual(typed("'", flags: .shift), "\u{FF02}")
+        XCTAssertEqual(typed("'"), "、")
+
+        // Switch to Standard: stored preference stays "pinyin", engine falls back to macOS Zhuyin (layout 0)
+        c.session.perform(.layout(.standard))
+        XCTAssertEqual(store.punctLayout, "pinyin")
+        XCTAssertEqual(typed(",", flags: .shift), "，")
+        XCTAssertEqual(typed("'"), "‘")
+
+        // Switch to Pinyin: automatically restores PunctLayout.pinyin
+        c.session.perform(.layout(.pinyin))
+        XCTAssertEqual(store.punctLayout, "pinyin")
+        XCTAssertEqual(typed(",", flags: .shift), "《")
+        XCTAssertEqual(typed("6", flags: .shift), "……")
+        XCTAssertEqual(typed("-", flags: .shift), "——")
+        XCTAssertEqual(typed("'"), "、")
+
+        // Switch back to Flypy: still active
+        c.session.perform(.layout(.flypy))
+        XCTAssertEqual(typed(".", flags: .shift), "》")
+    }
+
     private func englishController(vertical: Bool = false) -> Controller {
         Controller(Shell(resources: resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
                   learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: MemoryEnglishStore(true, overwrite: true), acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(vertical), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore()))

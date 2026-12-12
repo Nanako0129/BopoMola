@@ -166,7 +166,7 @@ public enum InputMode: String, Sendable {
 @MainActor
 public protocol LayoutStore: AnyObject {
     var layout: String? { get set }
-    /// The 標點排列 choice (docs/spec/keys-and-composition.md §8.1): `apple` or `mcbopomofo` (`PunctLayout`); absent or unknown is `apple`.
+    /// The 標點排列 choice (docs/spec/keys-and-composition.md §8.1): `apple`, `mcbopomofo`, or `pinyin` (`PunctLayout`); absent or unknown is `apple`.
     var punctLayout: String? { get set }
 }
 
@@ -474,11 +474,19 @@ public enum PunctLayout: String, CaseIterable, Sendable {
     case apple
     /// McBopomofo's: ten cells differ.
     case mcbopomofo
+    /// Pinyin / Shuangpin punctuation keys (`3`, active under `.flypy` / `.pinyin`).
+    case pinyin
 
     /// The stored preference: absent or unknown is `apple`.
     public init(stored: String?) { self = stored.flatMap(PunctLayout.init(rawValue:)) ?? .apple }
 
-    var code: UInt32 { self == .mcbopomofo ? 1 : 0 }
+    var code: UInt32 {
+        switch self {
+        case .apple: return 0
+        case .mcbopomofo: return 1
+        case .pinyin: return 3
+        }
+    }
 }
 
 /// 語意校正的強度 (docs/spec/semantic-rerank.md §8.2): stored by raw value; `code` is the C ABI's level, fixed per case.

@@ -142,10 +142,12 @@ public struct MenuEntry: Equatable, Sendable {
         public static let shiftSideBoth = "左右都可"
         public static let shiftSideRight = "只有右邊"
         public static let shiftSideLeft = "只有左邊"
-        /// The punctuation layout picker of the 鍵盤 section (docs/spec/keys-and-composition.md §8.1) and its two choices.
+        /// The punctuation layout picker of the 鍵盤 section (docs/spec/keys-and-composition.md §8.1) and its choices.
         public static let punctLayout = "標點排列"
         public static let punctLayoutApple = "macOS 注音"
         public static let punctLayoutMcbopomofo = "小麥注音"
+        public static let punctLayoutPinyin = "拼音／雙拼"
+        public static let punctLayoutPreservedNote = "已保留拼音／雙拼標點設定，切回雙拼或漢語拼音時自動恢復。"
         /// The 部分符號使用半形 switch and its customize disclosure group of the 鍵盤 section (docs/spec/keys-and-composition.md §8.1).
         public static let halfPunct = "部分符號使用半形"
         public static let halfPunctNote = "開啟後，下方勾選的符號鍵一律直接送出半形（中英混打關著也有效）；原本的全形仍可用 Option 組合鍵或按 ↓ 選取。"

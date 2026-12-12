@@ -2519,3 +2519,110 @@ fn raw_first_key_with_custom_pairs_enters_completion_without_initial_or_zero_sta
     assert_eq!(o_niqx.preedit, "你qx");
     assert!(!o_niqx.candidates.iter().any(|c| c == "你八"));
 }
+
+#[test]
+fn punct_layout_3_keys_half_punct_and_schemes_in_flypy() {
+    const SHIFT_KEYS: [(char, &str); 21] = [
+        ('`', "～"), ('1', "！"), ('2', "＠"), ('3', "＃"), ('4', "＄"), ('5', "％"), ('6', "\u{2026}\u{2026}"),
+        ('7', "＆"), ('8', "＊"), ('9', "（"), ('0', "）"), ('-', "\u{2014}\u{2014}"), ('=', "＋"), ('[', "『"),
+        (']', "』"), ('\\', "｜"), (';', "："), ('\'', "\u{FF02}"), (',', "《"), ('.', "》"), ('/', "？"),
+    ];
+    const PLAIN_KEYS: [(char, &str); 9] = [
+        (',', "，"), ('.', "。"), (';', "；"), ('/', "／"),
+        ('`', "·"), ('[', "「"), (']', "」"), ('\\', "、"), ('\'', "、"),
+    ];
+
+    for scheme in [0u32, 2] {
+        for (ch, want) in SHIFT_KEYS {
+            let mut e = flypy();
+            e.set_key_scheme(scheme).unwrap();
+            e.set_punct_layout(3).unwrap();
+            let o = e.key(shift(ch)).unwrap();
+            assert!(o.handled && o.commit == want && o.preedit.is_empty(), "scheme {scheme} empty Shift+{ch}: got {:?}", o.commit);
+
+            typ(&mut e, "nihk");
+            let o = e.key(shift(ch)).unwrap();
+            assert!(o.handled && o.commit == format!("你好{want}") && o.preedit.is_empty(), "scheme {scheme} comp Shift+{ch}");
+        }
+        for (ch, want) in PLAIN_KEYS {
+            let mut e = flypy();
+            e.set_key_scheme(scheme).unwrap();
+            e.set_punct_layout(3).unwrap();
+            let o = e.key(plain(ch)).unwrap();
+            assert!(o.handled && o.commit == want && o.preedit.is_empty(), "scheme {scheme} empty {ch}");
+
+            typ(&mut e, "nihk");
+            let o = e.key(plain(ch)).unwrap();
+            assert!(o.handled && o.commit == format!("你好{want}") && o.preedit.is_empty(), "scheme {scheme} comp {ch}");
+        }
+        // Plain '-' / '=' pass through on empty and page candidates while composing; Ctrl+\ gives 、.
+        let mut e = flypy();
+        e.set_key_scheme(scheme).unwrap();
+        e.set_punct_layout(3).unwrap();
+        assert!(!e.key(plain('-')).unwrap().handled);
+        assert!(!e.key(plain('=')).unwrap().handled);
+        let cbs = e.key(Key::ch('\\', MOD_CONTROL)).unwrap();
+        assert!(cbs.handled && cbs.commit == "、");
+        typ(&mut e, "nihk");
+        let paged = e.key(plain('=')).unwrap();
+        assert!(paged.handled && paged.commit.is_empty() && !paged.preedit.is_empty());
+        let _ = e.key(Key::new(KeyKind::Esc)).unwrap();
+    }
+
+    // key_scheme == 1 keeps MS behavior even when punct_layout == 3 is stored.
+    let mut ms = flypy();
+    ms.set_key_scheme(1).unwrap();
+    ms.set_punct_layout(3).unwrap();
+    assert!(!ms.key(shift(',')).unwrap().handled);
+    assert!(!ms.key(shift('6')).unwrap().handled);
+    assert!(!ms.key(shift('-')).unwrap().handled);
+    assert!(!ms.key(plain('\'')).unwrap().handled);
+    typ(&mut ms, "nihk");
+    assert_eq!(ms.key(shift(',')).unwrap().commit, "你好<");
+    typ(&mut ms, "nihk");
+    assert_eq!(ms.key(shift('6')).unwrap().commit, "你好^");
+    typ(&mut ms, "nihk");
+    assert_eq!(ms.key(shift('-')).unwrap().commit, "你好_");
+
+    // half_punct_mask overrides layout 3 with single ASCII characters (even for …… and ——).
+    let mut hp = flypy();
+    hp.set_punct_layout(3).unwrap();
+    hp.set_half_punct(HALF_PUNCT_ALL_MASK).unwrap();
+    for (key, ascii) in [
+        (shift('6'), "^"),
+        (shift('-'), "_"),
+        (shift(','), "<"),
+        (shift('.'), ">"),
+        (shift('\''), "\""),
+        (plain('\\'), "\\"),
+        (plain('\''), "'"),
+        (plain('`'), "`"),
+    ] {
+        let o = hp.key(key).unwrap();
+        assert!(o.handled && o.commit == ascii, "all-mask {ascii}");
+        typ(&mut hp, "nihk");
+        let o = hp.key(key).unwrap();
+        assert_eq!(o.commit, format!("你好{ascii}"));
+    }
+    // Bit 22 (`=`) stays inactive in Flypy.
+    assert!(!hp.key(plain('=')).unwrap().handled);
+
+    // Default mask splits: Shift+6/^ and Shift+-/_ give single ASCII, while Shift+,/. Shift+' and plain '/\ give layout 3.
+    let mut def_hp = flypy();
+    def_hp.set_punct_layout(3).unwrap();
+    def_hp.set_half_punct(HALF_PUNCT_DEFAULT_MASK).unwrap();
+    assert_eq!(def_hp.key(shift('6')).unwrap().commit, "^");
+    assert_eq!(def_hp.key(shift('-')).unwrap().commit, "_");
+    assert_eq!(def_hp.key(shift(',')).unwrap().commit, "《");
+    assert_eq!(def_hp.key(shift('.')).unwrap().commit, "》");
+    assert_eq!(def_hp.key(shift('\'')).unwrap().commit, "\u{FF02}");
+    assert_eq!(def_hp.key(plain('\'')).unwrap().commit, "、");
+    assert_eq!(def_hp.key(plain('\\')).unwrap().commit, "、");
+
+    // Rule 1o and set_ctrl_punct stay intact under punct_layout = 3.
+    let mut opt_e = flypy();
+    opt_e.set_punct_layout(3).unwrap();
+    opt_e.set_ctrl_punct(true).unwrap();
+    assert_eq!(opt_e.key(Key::ch('6', MOD_OPTION | MOD_SHIFT)).unwrap().commit, "＾");
+    assert_eq!(opt_e.key(Key::ch(',', MOD_CONTROL)).unwrap().commit, "，");
+}

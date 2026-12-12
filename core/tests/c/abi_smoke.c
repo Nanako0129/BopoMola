@@ -298,7 +298,7 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
   CHECK(860, shanjie_engine_set_punct_layout(0, 1, &o) == 1 && o == 0);
   CHECK(861, shanjie_engine_set_punct_layout(e, 1, 0) == 1);
   o = &dummy;
-  CHECK(862, shanjie_engine_set_punct_layout(e, 3, &o) == 2 && o == 0);
+  CHECK(862, shanjie_engine_set_punct_layout(e, 4, &o) == 2 && o == 0);
   CHECK(863, shanjie_engine_set_punct_layout(e, 1, &o) == 0 && o != 0 && o->handled == 1 && str_eq(o->preedit, ""));
   shanjie_output_free(o);
   o = type_last(e, "'s"); /* the mark, then an unfinished syllable */
@@ -310,6 +310,9 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
   shanjie_output_free(o);
   o = &dummy;
   CHECK(866, shanjie_engine_reset(e, 3, &o) == 2 && o == 0);
+  CHECK(890, shanjie_engine_set_punct_layout(e, 3, &o) == 0 && o != 0 && o->handled == 1 && str_eq(o->preedit, ""));
+  shanjie_output_free(o);
+  o = 0;
   CHECK(867, shanjie_engine_set_punct_layout(e, 0, &o) == 0 && o != 0);
   shanjie_output_free(o);
   /* set_abbreviation / set_candidate_length_cap (docs/spec/prediction.md §3.3, §6, §7): codes like set_prediction; with abbreviation on, s then t are two units (preedit ㄋㄔ) and turning it off drops them; toggling candidate_length_cap recomputes the row. */
