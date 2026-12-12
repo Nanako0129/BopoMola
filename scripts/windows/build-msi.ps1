@@ -7,9 +7,12 @@ in this script.
   build-msi.ps1 binaries -Out <dir> [-Arch x64|arm64] [-Timing]
       cargo builds shanjie-tip, shanjie-host, shanjie-maintain and shanjie-installer-ca plus shanjie-settings (--lib staticlib)
       with the release identity (`release-ids`; `-Timing` adds `timing`, for the marker check only, never for a package) in
-      <dir>\cargo (`--target aarch64-pc-windows-msvc` when `-Arch arm64`), then builds the C++/WinRT WinUI 3 settings UI via
-      windows/settings-ui/build-winui.ps1 into <dir>\bin\shanjie-settings.exe and <dir>\winui. For both `-Arch x64` and `-Arch arm64`,
-      it also builds 32-bit WOW64 shanjie-tip (`--target i686-pc-windows-msvc`, same env and features) into <dir>\bin\shanjie_tip32.dll.
+      <dir>\cargo (`--target aarch64-pc-windows-msvc` when `-Arch arm64`; for `-Arch arm64`, `shanjie-tip` is built twice as
+      `staticlib` for `aarch64-pc-windows-msvc` and `arm64ec-pc-windows-msvc` and linked into a single-file merged ARM64X
+      `shanjie_tip.dll` via `link.exe /DLL /MACHINE:ARM64X` with pure-Rust `version.res` and static CRT), then builds the
+      C++/WinRT WinUI 3 settings UI via windows/settings-ui/build-winui.ps1 into <dir>\bin\shanjie-settings.exe and <dir>\winui.
+      For both `-Arch x64` and `-Arch arm64`, it also builds 32-bit WOW64 shanjie-tip (`--target i686-pc-windows-msvc`, same env
+      and features) into <dir>\bin\shanjie_tip32.dll.
       <dir>\bin holds all six PEs on both x64 and arm64: shanjie_tip.dll, shanjie_tip32.dll, shanjie-host.exe,
       shanjie-settings.exe, shanjie-maintain.exe, installer-ca.dll.
       SHANJIE_BUILD_ID, when the caller sets it, goes into the build hash.
@@ -17,6 +20,10 @@ in this script.
       <dir>\bin\lexicon-core.sjlx from data\lexicon (docs/spec/lexicon-binary.md §7) and, from that lexicon and data\lm\bigram.sjlm (checked against
       data\bigram.sjlm.sha256 first), <dir>\bin\predidx-core.sjpi (docs/spec/prediction-index-binary.md §5) and, from that model, <dir>\bin\bigram.sjli
       (docs/spec/models.md §2.4): data, not programs, so nothing signs them.
+
+  build-msi.ps1 arm64x-tip -Out <file.dll> -Arm64Lib <lib> -Arm64EcLib <lib> -Res <res> -Arm64Def <def> -EcDef <def>
+      Links a merged ARM64X shanjie_tip.dll from prebuilt aarch64 + arm64ec staticlibs and explicit .def files; for ci.yml's
+      ARM64X negative broken copies only, never for a package.
 
   build-msi.ps1 msi -Bin <dir> [-WinuiPayload <dir>] -Out <file.msi> [-Arch x64|arm64] [-Variant A|T] [-Source <wxs>] [-SkipValidation]
       Prints and checks the WiX version (the runner's WiX 3, at least 3.14.1), writes the generated files (CC-BY-SA-4.0-attribution.txt
@@ -38,7 +45,7 @@ Runs in PowerShell 7 on Windows with cargo, and WiX 3 under %WIX%.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('binaries', 'msi', 'setup')][string]$Stage,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('binaries', 'msi', 'setup', 'arm64x-tip')][string]$Stage,
     [Parameter(Mandatory)][string]$Out,
     [string]$Bin,
     [string]$WinuiPayload,
@@ -46,6 +53,11 @@ param(
     [string]$Msi,
     [ValidateSet('A', 'T')][string]$Variant = 'A',
     [string]$Source,
+    [string]$Arm64Lib,
+    [string]$Arm64EcLib,
+    [string]$Res,
+    [string]$Arm64Def,
+    [string]$EcDef,
     [switch]$Timing,
     [switch]$TestFail,
     [switch]$SkipValidation
@@ -79,6 +91,178 @@ function Get-EvalCli([string]$Root) {
     Join-Path $target 'release\shanjie-eval.exe'
 }
 
+# ARM64X requires Rust >= 1.98.0 (rust-lang/rust#148799 FLS fix for #145154 x64 0xc0000096 crash).
+function Assert-RustcMinVersion([version]$MinVersion) {
+    $verOut = (& rustc --version) 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "rustc --version exited with $LASTEXITCODE" }
+    $verLine = ($verOut | Out-String).Trim()
+    if ($verLine -notmatch 'rustc\s+(\d+\.\d+\.\d+)') {
+        throw "could not parse rustc version from '$verLine'"
+    }
+    $got = [version]$Matches[1]
+    Write-Host "rustc: $verLine (minimum required for ARM64X: $MinVersion)"
+    if ($got -lt $MinVersion) {
+        throw "ARM64X build requires rustc >= $MinVersion (rust-lang/rust#148799), got $got"
+    }
+}
+
+# Resolve-Arm64xToolchain (the one toolchain-eligibility test; ci.yml and release.yml preflight call the same file).
+. (Join-Path $PSScriptRoot 'arm64x-toolchain.ps1')
+
+function Write-TipDefFile([string]$Path, [string[]]$Exports) {
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add('LIBRARY shanjie_tip.dll')
+    $lines.Add('EXPORTS')
+    foreach ($e in $Exports) { $lines.Add("    $e") }
+    [IO.File]::WriteAllText($Path, ($lines -join "`r`n") + "`r`n", [Text.ASCIIEncoding]::new())
+}
+
+function Export-TipCrateObjects([string]$LinkExe, [string]$StaticLibPath, [string]$OutDir, [string]$Prefix) {
+    if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
+    New-Item -ItemType Directory -Force $OutDir | Out-Null
+    $listOut = @(& $LinkExe '/LIB' '/NOLOGO' '/LIST' $StaticLibPath)
+    if ($LASTEXITCODE -ne 0) { throw "link.exe /LIB /LIST failed with $LASTEXITCODE for $StaticLibPath" }
+    $members = @($listOut | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '(?i)(?:^|[\\/])shanjie_tip-[^\\/]+\.rcgu\.o$' })
+    if ($members.Count -lt 1) { throw "no shanjie_tip-*.rcgu.o members found in $StaticLibPath" }
+    $objs = [Collections.Generic.List[string]]::new()
+    $idx = 0
+    foreach ($m in $members) {
+        $dst = Join-Path $OutDir ("{0}_{1:D3}.obj" -f $Prefix, $idx)
+        Invoke-Checked $LinkExe @('/LIB', '/NOLOGO', "/EXTRACT:$m", "/OUT:$dst", $StaticLibPath)
+        $objs.Add($dst)
+        $idx++
+    }
+    return $objs.ToArray()
+}
+
+function Invoke-LinkArm64xTip(
+    [string]$Arm64LibPath,
+    [string]$Arm64EcLibPath,
+    [string]$ResPath,
+    [string]$Arm64DefPath,
+    [string]$EcDefPath,
+    [string]$OutDllPath,
+    [string]$WorkDir
+) {
+    foreach ($req in $Arm64LibPath, $Arm64EcLibPath, $ResPath, $Arm64DefPath, $EcDefPath) {
+        if (-not (Test-Path -LiteralPath $req -PathType Leaf) -or (Get-Item -LiteralPath $req).Length -le 0) {
+            throw "ARM64X link input missing or empty: $req"
+        }
+    }
+    $tc = Resolve-Arm64xToolchain
+    New-Item -ItemType Directory -Force $WorkDir | Out-Null
+    New-Item -ItemType Directory -Force ([IO.Path]::GetDirectoryName($OutDllPath)) | Out-Null
+    $stagedDll = Join-Path $WorkDir 'shanjie_tip.staged.dll'
+    $implib = Join-Path $WorkDir 'shanjie_tip.implib.lib'
+    $mapFile = Join-Path $WorkDir 'shanjie_tip.map'
+    foreach ($old in $stagedDll, $implib, $mapFile) {
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
+    }
+
+    $arm64ObjDir = Join-Path $WorkDir 'obj-arm64'
+    $ecObjDir = Join-Path $WorkDir 'obj-ec'
+    $arm64Objs = @(Export-TipCrateObjects $tc.LinkExe $Arm64LibPath $arm64ObjDir 'shanjie_tip_arm64')
+    $ecObjs = @(Export-TipCrateObjects $tc.LinkExe $Arm64EcLibPath $ecObjDir 'shanjie_tip_ec')
+    Write-Host "Extracted $($arm64Objs.Count) aarch64 + $($ecObjs.Count) arm64ec shanjie_tip crate objects for object-first DllMain linking"
+
+    $linkArgs = [Collections.Generic.List[string]]::new()
+    foreach ($arg in @(
+        '/NOLOGO', '/DLL', '/MACHINE:ARM64X',
+        "/OUT:$stagedDll",
+        "/IMPLIB:$implib",
+        "/MAP:$mapFile",
+        '/DEBUG:NONE', '/INCREMENTAL:NO',
+        '/DYNAMICBASE', '/NXCOMPAT', '/HIGHENTROPYVA',
+        # /OPT:REF dead-strips unreferenced std::net / ws2_32.lib COMDATs; /OPT:NOICF prevents cross-ISA folding of
+        # identical AArch64 instruction sequences (e.g. trivial `ret` markers like SjMarkReleaseIds) across arm64/arm64ec CodeMap ranges.
+        '/OPT:REF', '/OPT:NOICF',
+        '/INCLUDE:DllMain', '/INCLUDE:#DllMain',
+        '/NODEFAULTLIB:msvcrt.lib', '/NODEFAULTLIB:msvcrtd.lib',
+        '/NODEFAULTLIB:vcruntime.lib', '/NODEFAULTLIB:vcruntimed.lib',
+        '/NODEFAULTLIB:ucrt.lib', '/NODEFAULTLIB:ucrtd.lib',
+        '/NODEFAULTLIB:libcmtd.lib', '/NODEFAULTLIB:libvcruntimed.lib', '/NODEFAULTLIB:libucrtd.lib',
+        '/NODEFAULTLIB:msvcprt.lib', '/NODEFAULTLIB:msvcprtd.lib',
+        '/NODEFAULTLIB:winhttp.lib', '/NODEFAULTLIB:wininet.lib', '/NODEFAULTLIB:dnsapi.lib',
+        "/DEF:$EcDefPath",
+        "/DEFARM64NATIVE:$Arm64DefPath",
+        "/LIBPATH:$($tc.VcLibArm64)"
+    )) { $linkArgs.Add($arg) }
+    if ($tc.VcLibArm64Ec) { $linkArgs.Add("/LIBPATH:$($tc.VcLibArm64Ec)") }
+    $linkArgs.Add("/LIBPATH:$($tc.SdkUcrtArm64)")
+    $linkArgs.Add("/LIBPATH:$($tc.SdkUmArm64)")
+    # Order matters (F2): pass extracted crate .obj files BEFORE any .lib archive (matching Cargo cdylib link order)
+    # so DllMain / #DllMain are defined before libcmt.lib resolves _DllMainCRTStartup and never pull dll_dllmain_stub.obj.
+    # ws2_32.lib satisfies unreferenced std::net symbols inside precompiled std CGU objects before /OPT:REF strips them;
+    # check-msi.ps1 rejects ws2_32.dll in BOTH native ARM64 and post-DVRT EC import tables so zero network import can survive.
+    foreach ($o in $arm64Objs) { $linkArgs.Add($o) }
+    foreach ($o in $ecObjs) { $linkArgs.Add($o) }
+    foreach ($inp in @(
+        $Arm64LibPath, $Arm64EcLibPath, $ResPath,
+        'libcmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'softintrin.lib',
+        'kernel32.lib', 'advapi32.lib', 'ntdll.lib', 'userenv.lib', 'bcrypt.lib', 'ws2_32.lib'
+    )) { $linkArgs.Add($inp) }
+
+    # Isolate LIB/LINK/_LINK_ and put the selected toolset bin dir first on PATH (so link.exe finds the matching cvtres.exe).
+    $prevLib = $env:LIB; $prevLink = $env:LINK; $prevULink = $env:_LINK_; $prevPath = $env:PATH
+    Remove-Item Env:LIB, Env:LINK, Env:_LINK_ -ErrorAction SilentlyContinue
+    $env:PATH = "$($tc.BinDir);$prevPath"
+    try {
+        Invoke-Checked $tc.LinkExe ($linkArgs.ToArray())
+    } finally {
+        if ($null -eq $prevLib) { Remove-Item Env:LIB -ErrorAction SilentlyContinue } else { $env:LIB = $prevLib }
+        if ($null -eq $prevLink) { Remove-Item Env:LINK -ErrorAction SilentlyContinue } else { $env:LINK = $prevLink }
+        if ($null -eq $prevULink) { Remove-Item Env:_LINK_ -ErrorAction SilentlyContinue } else { $env:_LINK_ = $prevULink }
+        $env:PATH = $prevPath
+    }
+
+    try {
+        if (-not (Test-Path -LiteralPath $stagedDll -PathType Leaf) -or (Get-Item -LiteralPath $stagedDll).Length -le 0) {
+            throw "link.exe did not produce non-empty $stagedDll"
+        }
+        if (-not (Test-Path -LiteralPath $mapFile -PathType Leaf)) {
+            throw "link.exe did not produce linker map $mapFile"
+        }
+        $mapLines = [IO.File]::ReadAllLines($mapFile)
+        $stubHits = @($mapLines | Where-Object { $_ -match '(?i)\bdll_dllmain_stub\b' })
+        if ($stubHits.Count -gt 0) {
+            throw "ARM64X link pulled fallback CRT dll_dllmain_stub instead of shanjie_tip DllMain: $($stubHits[0])"
+        }
+        $nativeDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip_arm64_\d+\.obj\b' })
+        $ecDllMain = @($mapLines | Where-Object { $_ -match '^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+#DllMain\s+[0-9A-Fa-f]+\s+.*\bshanjie_tip_ec_\d+\.obj\b' })
+        if ($nativeDllMain.Count -lt 1) {
+            $diag = (@($mapLines | Where-Object { $_ -match 'DllMain' } | Select-Object -First 8) -join ' | ')
+            throw "ARM64X linker map does not confirm native DllMain resolved from shanjie_tip_arm64_*.obj ($mapFile); seen: $diag"
+        }
+        if ($ecDllMain.Count -lt 1) {
+            $diag = (@($mapLines | Where-Object { $_ -match 'DllMain' } | Select-Object -First 8) -join ' | ')
+            throw "ARM64X linker map does not confirm ARM64EC #DllMain resolved from shanjie_tip_ec_*.obj ($mapFile); seen: $diag"
+        }
+        Move-Item -LiteralPath $stagedDll -Destination $OutDllPath -Force
+        Write-Host "ARM64X DllMain map check OK: native='$($nativeDllMain[0].Trim())' ec='$($ecDllMain[0].Trim())'"
+    } finally {
+        if (Test-Path -LiteralPath $stagedDll) { Remove-Item -LiteralPath $stagedDll -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+if ($Stage -eq 'arm64x-tip') {
+    foreach ($reqName in 'Arm64Lib', 'Arm64EcLib', 'Res', 'Arm64Def', 'EcDef') {
+        if (-not (Get-Variable -Name $reqName -ValueOnly)) { throw "-$reqName is required for the arm64x-tip stage" }
+    }
+    Assert-RustcMinVersion ([version]'1.98.0')
+    $outDll = [IO.Path]::GetFullPath($Out, (Get-Location).Path)
+    $workDir = "$outDll.work"
+    Invoke-LinkArm64xTip `
+        -Arm64LibPath (Resolve-Path $Arm64Lib).Path `
+        -Arm64EcLibPath (Resolve-Path $Arm64EcLib).Path `
+        -ResPath (Resolve-Path $Res).Path `
+        -Arm64DefPath (Resolve-Path $Arm64Def).Path `
+        -EcDefPath (Resolve-Path $EcDef).Path `
+        -OutDllPath $outDll `
+        -WorkDir $workDir
+    '{0}  {1}' -f (Get-Sha256 $outDll), [IO.Path]::GetFileName($outDll)
+    return
+}
+
 if ($Stage -eq 'binaries') {
     $version = Get-ValidatedVersion
     if (-not $env:SHANJIE_PRODUCT_NAME) {
@@ -90,22 +274,93 @@ if ($Stage -eq 'binaries') {
     $outDir = [IO.Path]::GetFullPath($Out, (Get-Location).Path)
     $features = if ($Timing) { 'release-ids,timing' } else { 'release-ids' }
     Write-Host "SHANJIE_VERSION=$version SHANJIE_PRODUCT_NAME=$($env:SHANJIE_PRODUCT_NAME) SHANJIE_BUILD_ID=$($env:SHANJIE_BUILD_ID) arch=$Arch features=$features target-dir=$outDir\cargo"
-    # Two cargo calls sharing --target-dir: release-ids applies to shanjie-tip, shanjie-host, shanjie-settings (--lib staticlib) and shanjie-maintain (shanjie-installer-ca always uses the release identity's table).
-    $cargoBase = @('build', '--release', '--locked', '--target-dir', "$outDir\cargo")
-    if ($Arch -eq 'arm64') { $cargoBase += @('--target', 'aarch64-pc-windows-msvc') }
-    Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-tip', '-p', 'shanjie-host', '-p', 'shanjie-maintain', '-p', 'shanjie-installer-ca', '--features', $features))
-    Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-settings', '--lib', '--features', $features))
     $binDir = Join-Path $outDir 'bin'
     New-Item -ItemType Directory -Force $binDir | Out-Null
-    $release = if ($Arch -eq 'arm64') { Join-Path $outDir 'cargo\aarch64-pc-windows-msvc\release' } else { Join-Path $outDir 'cargo\release' }
-    foreach ($pair in @(
-        @('shanjie_tip.dll', 'shanjie_tip.dll'),
-        @('shanjie-host.exe', 'shanjie-host.exe'),
-        @('shanjie-maintain.exe', 'shanjie-maintain.exe'),
-        @('installer_ca.dll', 'installer-ca.dll')
-    )) {
+    $cargoBase = @('build', '--release', '--locked', '--target-dir', "$outDir\cargo")
+    if ($Arch -eq 'arm64') {
+        Assert-RustcMinVersion ([version]'1.98.0')
+        $null = Resolve-Arm64xToolchain
+        $cargoBase += @('--target', 'aarch64-pc-windows-msvc')
+        Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-host', '-p', 'shanjie-maintain', '-p', 'shanjie-installer-ca', '--features', $features))
+        Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-settings', '--lib', '--features', $features))
+        # Build aarch64 + arm64ec shanjie-tip staticlibs in identical env (BUILD_HASH parity) and read pure-Rust version.res from Cargo JSON out_dir (F5).
+        $arm64TipArgs = @(
+            'rustc', '--release', '--locked', '--target-dir', "$outDir\cargo",
+            '--target', 'aarch64-pc-windows-msvc', '-p', 'shanjie-tip', '--lib',
+            '--crate-type', 'staticlib', '--features', $features,
+            '--message-format=json-render-diagnostics'
+        )
+        $jsonLines = & cargo @arm64TipArgs
+        if ($LASTEXITCODE -ne 0) { throw "cargo rustc (aarch64 shanjie-tip staticlib) exited with $LASTEXITCODE" }
+        $tipOutDir = $null
+        foreach ($line in $jsonLines) {
+            if (-not $line -or -not $line.StartsWith('{')) { continue }
+            $msg = $line | ConvertFrom-Json
+            if ($msg.reason -eq 'build-script-executed' -and $msg.package_id -match '(^|[/#])shanjie-tip([@#]|\s|$)') {
+                $tipOutDir = [string]$msg.out_dir
+            }
+        }
+        if (-not $tipOutDir) { throw 'cargo rustc JSON output did not report build-script-executed out_dir for shanjie-tip' }
+        $builtRes = Join-Path $tipOutDir 'version.res'
+        if (-not (Test-Path -LiteralPath $builtRes -PathType Leaf) -or (Get-Item -LiteralPath $builtRes).Length -le 0) {
+            throw "missing or empty pure-Rust version.res at $builtRes"
+        }
+        Invoke-Checked 'cargo' @(
+            'rustc', '--release', '--locked', '--target-dir', "$outDir\cargo",
+            '--target', 'arm64ec-pc-windows-msvc', '-p', 'shanjie-tip', '--lib',
+            '--crate-type', 'staticlib', '--features', $features
+        )
+        $arm64xWork = Join-Path $outDir 'arm64x'
+        New-Item -ItemType Directory -Force $arm64xWork | Out-Null
+        $savedRes = Join-Path $arm64xWork 'shanjie_tip.res'
+        Copy-Item -LiteralPath $builtRes -Destination $savedRes -Force
+        $tipExports = [Collections.Generic.List[string]]::new()
+        foreach ($sym in 'DllGetClassObject PRIVATE', 'DllCanUnloadNow PRIVATE', 'DllRegisterServer PRIVATE', 'DllUnregisterServer PRIVATE', 'SjMarkReleaseIds') {
+            $tipExports.Add($sym)
+        }
+        if ($Timing) { $tipExports.Add('SjMarkTiming') }
+        $arm64Def = Join-Path $arm64xWork 'shanjie_tip_arm64.def'
+        $ecDef = Join-Path $arm64xWork 'shanjie_tip_ec.def'
+        Write-TipDefFile $arm64Def ($tipExports.ToArray())
+        Write-TipDefFile $ecDef ($tipExports.ToArray())
+        $arm64TipLib = Join-Path $outDir 'cargo\aarch64-pc-windows-msvc\release\shanjie_tip.lib'
+        $arm64ecTipLib = Join-Path $outDir 'cargo\arm64ec-pc-windows-msvc\release\shanjie_tip.lib'
+        $outTipDll = Join-Path $binDir 'shanjie_tip.dll'
+        Invoke-LinkArm64xTip `
+            -Arm64LibPath $arm64TipLib `
+            -Arm64EcLibPath $arm64ecTipLib `
+            -ResPath $savedRes `
+            -Arm64DefPath $arm64Def `
+            -EcDefPath $ecDef `
+            -OutDllPath $outTipDll `
+            -WorkDir $arm64xWork
+        '{0}  {1}' -f (Get-Sha256 $outTipDll), 'shanjie_tip.dll'
+        $release = Join-Path $outDir 'cargo\aarch64-pc-windows-msvc\release'
+        $copyPairs = @(
+            @('shanjie-host.exe', 'shanjie-host.exe'),
+            @('shanjie-maintain.exe', 'shanjie-maintain.exe'),
+            @('installer_ca.dll', 'installer-ca.dll')
+        )
+    } else {
+        # Two cargo calls sharing --target-dir: release-ids applies to shanjie-tip, shanjie-host, shanjie-settings (--lib staticlib) and shanjie-maintain (shanjie-installer-ca always uses the release identity's table).
+        Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-tip', '-p', 'shanjie-host', '-p', 'shanjie-maintain', '-p', 'shanjie-installer-ca', '--features', $features))
+        Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-settings', '--lib', '--features', $features))
+        $release = Join-Path $outDir 'cargo\release'
+        $copyPairs = @(
+            @('shanjie_tip.dll', 'shanjie_tip.dll'),
+            @('shanjie-host.exe', 'shanjie-host.exe'),
+            @('shanjie-maintain.exe', 'shanjie-maintain.exe'),
+            @('installer_ca.dll', 'installer-ca.dll')
+        )
+    }
+    foreach ($pair in $copyPairs) {
         Copy-Item -LiteralPath (Join-Path $release $pair[0]) -Destination (Join-Path $binDir $pair[1]) -Force
         '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir $pair[1])), $pair[1]
+    }
+    # Assert no linker/debug side-artifacts leaked into binDir (F4).
+    $leakedBinFiles = @(Get-ChildItem -LiteralPath $binDir -File | Where-Object { $_.Extension -match '^\.(lib|exp|pdb|ilk|map)$' })
+    if ($leakedBinFiles.Count -gt 0) {
+        throw "forbidden linker/debug artifact(s) in ${binDir}: $(($leakedBinFiles | ForEach-Object Name) -join ', ')"
     }
     # Build 32-bit WOW64 TSF DLL for both x64 and arm64 in the same environment (SHANJIE_VERSION, SHANJIE_PRODUCT_NAME,
     # SHANJIE_BUILD_ID, features) so its BUILD_HASH matches 64-bit shanjie_tip.dll and shanjie-host.exe.
