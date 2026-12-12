@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>更新紀錄：每一版的變化與已知問題｜善解輸入法</title>
-<meta name="description" content="善解輸入法每一版對使用者的變化（v1.1.0、v1.0.0、v0.9.1…）、已合併還沒發版的改動，以及目前的已知問題。">
+<meta name="description" content="善解輸入法每一版對使用者的變化（v1.2.0、v1.1.0、v1.0.0…）、已合併還沒發版的改動，以及目前的已知問題。">
 <meta property="og:title" content="更新紀錄：每一版的變化與已知問題｜善解輸入法">
-<meta property="og:description" content="善解輸入法每一版對使用者的變化（v1.1.0、v1.0.0、v0.9.1…）、已合併還沒發版的改動，以及目前的已知問題。">
+<meta property="og:description" content="善解輸入法每一版對使用者的變化（v1.2.0、v1.1.0、v1.0.0…）、已合併還沒發版的改動，以及目前的已知問題。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://bopomola.dev/updates">
 <meta property="og:site_name" content="善解輸入法">
@@ -17,7 +17,7 @@
 <meta property="og:image:alt" content="善解輸入法（BopoMola）：朱紅「解」字印章與海藍曼波魚副識別，標語「善解，所以選對。」支援 macOS 與 Windows（注音、雙拼、漢語拼音）">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="更新紀錄：每一版的變化與已知問題｜善解輸入法">
-<meta name="twitter:description" content="善解輸入法每一版對使用者的變化（v1.1.0、v1.0.0、v0.9.1…）、已合併還沒發版的改動，以及目前的已知問題。">
+<meta name="twitter:description" content="善解輸入法每一版對使用者的變化（v1.2.0、v1.1.0、v1.0.0…）、已合併還沒發版的改動，以及目前的已知問題。">
 <meta name="twitter:image" content="https://bopomola.dev/og.png?v=4">
 <link rel="canonical" href="https://bopomola.dev/updates">
 <meta name="theme-color" content="#F6F1E7" media="(prefers-color-scheme: light)">
@@ -50,22 +50,60 @@
 
 <h2 id="unreleased">已合併、還沒發版</h2>
 <p class="sub">已經進了主線，隨下一版出貨；現在的 App 還沒有。</p>
-<ul>
-<li>法律與法規詞包（macOS 與 Windows，預設關閉）：669 詞、73 條加分列，可在設定的「詞包」開啟，涵蓋法規名稱與簡稱（例如「刑附民」）、法律術語與程序用語。</li>
-<li>Windows 版也內附醫學與藥品詞包（預設關閉），可在設定的「詞包」開啟。</li>
-<li>醫學與藥品詞包（macOS）開著時，九個藥名（例如「益斯得」「安得卡」「贊安諾」）在聊天與書面都排第一；以前語意校正會把「益斯得」「安得卡」換成同音的「意思得」「安德卡」。</li>
-<li>醫學與藥品詞包（macOS）增加到 17,297 個詞：加入台灣醫院常用的藥品名稱與食藥署藥品許可證上的中文品名，放在候選裡可以選，不會換掉原本排第一的字。</li>
-</ul>
+<p class="note">目前沒有；剛發佈 <a href="#v1.2.0">v1.2.0</a>。</p>
 
 <h2 id="known-issues">目前的已知問題</h2>
-<p class="sub">v1.1.0 仍有的問題；修好的會從這裡移到對應的版本。</p>
+<p class="sub">v1.2.0 仍有的問題；修好的會從這裡移到對應的版本。</p>
 <ul>
+<li>Windows ARM64 上，在 32 位元（x86）程式裡快速打字時偶爾會掉一個鍵（<a href="https://github.com/Nanako0129/BopoMola/issues/402">issue #402</a>），調查中。</li>
 <li>Google 文件裡，組字區空著或只有一個字時，「英／中」的提示（macOS）可能出現在視窗左上角（Chrome 157 還沒量過）；Chrome 156 以前，只有一個字時按 Tab、↓ 叫出的候選列也一樣。</li>
 <li>候選窗在 Orca（Electron 終端機）裡會跑位，還在收集紀錄。</li>
 </ul>
 <p class="note">遇到問題先看<a href="/faq">常見問題</a>。</p>
 
 <h2>發佈的版本</h2>
+
+<article id="v1.2.0">
+  <h3>v1.2.0 <time datetime="2026-12-13">2026-12-13</time></h3>
+  <p>新增兩種鍵盤排列：雙拼（微軟雙拼、國標雙拼，也能匯入自訂方案）與不打聲調連打的漢語拼音；Windows 版補齊醫學與藥品、法律與法規兩個詞包，32 位元程式與 ARM64 上的 x64 程式也能用善解打字，單按 Shift 切換中英改為預設開啟，並新增候選窗字級設定；macOS 版新增法律與法規詞包、「用 Ctrl 打全形標點」與「從游標右側選字」兩個選項，並支援 macOS 14 以上；兩個平台都可以開「未完成音節顯示原始按鍵」；醫學詞包擴充到 17,294 詞；連文模型改用無損的精簡格式，安裝後少佔約 83 MiB。</p>
+  <ul>
+    <li>新的鍵盤排列：雙拼（macOS 與 Windows）：設定的「鍵盤排列」選「雙拼」，一個音節按兩個鍵、不打聲調，空白鍵選第一個候選、Enter 送出原本按的英文字母。內建微軟雙拼（預設）與國標雙拼兩種方案，也可以按「匯入自訂方案…」匯入唯音、Fcitx5、Rime 的雙拼方案檔或善解自己的 JSON（64 KB 以內）；核心檢查不過的檔不會換掉現在的方案，會顯示錯誤；切回內建方案時匯入的檔會留著，按「恢復預設」才刪掉。打到一半時，候選會補上打得到的詞：例如音節後面接一個聲母鍵，就先列出多一個音節的詞。雙拼下「從游標右側選字」不作用，設定裡會反灰。</li>
+    <li>新的鍵盤排列：漢語拼音（macOS 與 Windows）：設定的「鍵盤排列」選「漢語拼音」，不打聲調、整句連打，輸出繁體中文，常見的拼錯與只打前幾個字母也能解出。這個排列改寫自 Alston Hsiao 的漢語拼音原型（Apache-2.0）。</li>
+    <li>Windows 醫學與藥品、法律與法規兩個詞包（預設關閉）：在「善解輸入法設定 → 詞包」開啟；開著的詞包會列在工作列圖示的右鍵選單裡。Windows 版的七個詞包和 macOS 版相同。</li>
+    <li>Windows 32 位元程式也能用善解：x64 與 ARM64 版的安裝檔都附上 32 位元的元件，以前在 32 位元程式裡切不到善解、只能打出英文字母的情形（例如 <code>su3cl3</code>）改為正常組字。ARM64 版另外讓 ARM64 機器上用模擬執行的 x64 程式也能用善解。</li>
+    <li>Windows 單按 Shift 切換中英改為預設開啟：和微軟注音相同，單按 Shift（左右兩側都可以）切換中英。沒有動過這個開關的人，更新後就會開啟；在設定裡關過的維持關閉。不想要的話在「善解輸入法設定 → 選字」關掉。</li>
+    <li>Windows 候選窗字級：「善解輸入法設定」新增候選窗大小，有標準、偏大（115%）與特大（130%）三段，改了馬上生效，不用重開程式。</li>
+    <li>Windows 工作列「解／英」圖示加大：圖示的外框與字放大，和旁邊的網路、音量等系統圖示看起來一樣大，100% 到 200% 的縮放都不會被裁到。</li>
+    <li>Windows 反引號打全形符號：預設的微軟注音習慣下，中文模式按反引號 <code>`</code> 再按其他鍵，可以打出全形符號與全形數字，和微軟注音相同。</li>
+    <li>Windows 候選窗不再閃爍：組字在螢幕下緣、候選窗翻到文字上方時，按 ↓ 移動選取不會再讓候選窗閃一下；設定視窗往右拉寬時，內容維持置中，不會超出右緣。</li>
+    <li>Windows 更新或修復後的提示：安裝精靈在更新與修復完成時會提醒重開已經打開的程式（包括檔案總管），或登出再登入；新開的程式不用重開機就能用。</li>
+    <li>macOS 法律與法規詞包（預設關閉）：669 詞、73 條加分列，在設定 → 選字 →「詞包」開啟，收錄法規名稱與簡稱（例如「刑附民」）、法律術語與程序用語。</li>
+    <li>macOS 用 Ctrl 打全形標點（預設關閉）：設定裡開啟後，可以用 Ctrl 加符號鍵打全形標點，按法和微軟注音習慣相同；不開時行為和以前一樣。</li>
+    <li>macOS 從游標右側選字（預設關閉）：開啟後，按空白鍵或 ↓ 叫出的候選，範圍從游標往右取，句尾取最後一個字，和微軟注音的 ↓ 相同。</li>
+    <li>macOS 候選窗不再被啟動器的搜尋框蓋住：在 Monarch 這類把搜尋框放在很高層的啟動器裡，候選窗會畫在搜尋框上面。</li>
+    <li>macOS 支援 macOS 14（Sonoma）以上：以前要 macOS 26，現在 macOS 14 以上就能安裝使用。</li>
+    <li>未完成音節顯示原始按鍵（macOS 與 Windows，預設關閉）：開啟後，還沒打完的音節顯示原本按的鍵，不顯示注音，例如按 <code>s u</code> 顯示 <code>su</code>，接著按 <code>3</code> 照常完成 ㄋㄧˇ。只在標準排列、中英混打開著、可省略韻母關著時生效。</li>
+    <li>數字列按顛倒的鍵也能選回注音：在數字列照欄位順序按到一個音節的鍵（例如 ㄅㄢˋ 的 <code>0 1 4</code>），預設照舊是數字；按 ↓ 時，候選最後會多一個接得上前文的字，例如前面打了「12點」，<code>0 1 4</code> 再按 ↓ 最後一個是「半」。真的數字不會被吃掉：「電話」後面的 <code>81434567</code> 照樣是數字。</li>
+    <li>英文模式下按一次空白就斷開：組字中切到英文、打完一個英文字按一次空白，就會結束這段英文並空一格，不用再按兩次；也不會再跳出「空白：英文斷開」的提示。</li>
+    <li>英文字表擴充到 200,000 字：開著中英混打時，更多英文字會直接打成英文（例如 affordable），品牌與縮寫照正式寫法（例如 Advantech、IKEA）；少數不適合出現在補全裡的字不會列在預測列，但照樣打得出來。</li>
+    <li>設定「重打同一個位置算英文」改名「重複打同一個位置算英文」，意思不變。</li>
+    <li>語意校正不再拆開詞包與名單裡的多字詞：語意校正不會隨意把詞包與常見專有名詞名單裡的多字詞，換成拆開的同音短詞。</li>
+    <li>醫學與藥品詞包擴充到 17,294 詞：加入台灣醫院常用的藥品名稱與食藥署藥品許可證上的中文品名，放在候選裡可以選，不會換掉原本排第一的字；開著詞包時，九個藥名（例如「益斯得」「安得卡」「贊安諾」）在聊天與書面都排第一。罕用字與拆字寫法的藥名改成標準寫法（例如「鹽酸假麻黃鹼」）。</li>
+    <li>「還」的讀音修正：詞庫裡 122 個把「還」讀成 ㄏㄞˊ 的詞，改回 ㄏㄨㄢˊ（36 個本來就讀 ㄏㄞˊ 的詞不動）。</li>
+    <li>連文模型改用無損的精簡格式：連文 SJ-CX-3-7.7M（書面）與 SJ-CX-3-950K（聊天）內容和上一版相同、選字不變，檔案從 141.5 MiB 變成 58.0 MiB，安裝後少佔約 83 MiB。</li>
+    <li>效能與記憶體：在 AWS EC2 mac2（Apple M1）與 v1.1.0 同場交錯 3 輪實測，重播開發集 dev302 的子行程峰值記憶體（RSS）聊天由 383.2 MiB 降為 234.5 MiB、書面由 378.7 MiB 降為 268.5 MiB；每鍵處理時間 p50 聊天 1.18 → 0.67 ms、書面 1.25 → 0.67 ms，p95 聊天 3.28 → 3.18 ms、書面 3.33 → 3.21 ms，最長一鍵聊天 11.6 → 4.3 ms、書面 12.0 → 4.3 ms；語意校正每列持平（p50 19.47 → 19.38 ms、p95 24.95 → 24.94 ms）。</li>
+    <li>正確率：開發集 dev302、打字測驗、探針句、錯字回報與功能字測試句，聊天與書面兩種設定和 v1.1.0 逐句相同（改對 0、改壞 0）。保留集（發版前由獨立審查者量一次）：口語半邊本版起換用新的一份（150 句，聊天），131 → 131（87.3%，改對 0、改壞 0，p 1.0）；新聞半邊（150 句，書面）131 → 131（87.3%，改對 0、改壞 0，p 1.0）。逐格數字見<a href="/benchmark">基準測試</a>。</li>
+    <li>更新後如果某個 App 打不出字：請把那個 App 完全結束（macOS 按 ⌘Q，Windows 關閉整個程式）再打開。</li>
+  </ul>
+  <p>感謝本次參與貢獻的社群開發者：</p>
+  <ul>
+    <li><a href="https://github.com/stanfc">stanfc</a>：未完成音節顯示原始按鍵、從游標右側選字、用 Ctrl 打全形標點（<a href="https://github.com/Nanako0129/BopoMola/pull/314">#314</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/333">#333</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/357">#357</a>）</li>
+    <li><a href="https://github.com/madmaxieee">madmaxieee</a>：雙拼輸入前端與打到一半的補全、macOS 候選窗不被啟動器蓋住（<a href="https://github.com/Nanako0129/BopoMola/pull/288">#288</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/335">#335</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/287">#287</a>）</li>
+    <li><a href="https://github.com/8eoyw">8eoyw</a>：Windows 候選窗閃爍修正、設定視窗拉寬時內容被裁修正（<a href="https://github.com/Nanako0129/BopoMola/pull/317">#317</a>、<a href="https://github.com/Nanako0129/BopoMola/pull/318">#318</a>）</li>
+    <li><a href="https://github.com/AsherJingkongChen">AsherJingkongChen</a>：macOS 14 支援（<a href="https://github.com/Nanako0129/BopoMola/pull/319">#319</a>）</li>
+    <li><a href="https://github.com/PttCodingMan">PttCodingMan</a>：給 AI 代理的導引檔（<a href="https://github.com/Nanako0129/BopoMola/pull/302">#302</a>）</li>
+  </ul>
+</article>
 
 <article id="v1.1.0">
   <h3>v1.1.0 <time datetime="2026-12-07">2026-12-07</time></h3>
@@ -261,7 +299,7 @@
       </ul>
     </nav>
   </div>
-  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-07">2026-12-07</time></span></span></div>
+  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-13">2026-12-13</time></span></span></div>
 </div></footer>
 </body>
 </html>

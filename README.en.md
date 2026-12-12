@@ -82,7 +82,7 @@ Each clip below was recorded unedited (BopoMola v0.9.1) inside a macOS virtual m
 flowchart LR
   K["Keystrokes and cursor context
 (up to 64 chars on same line)"] --> D["Whole-sentence decoder
-(every keystroke, 3.28 ms p95 on M1)
+(every keystroke, 3.18 ms p95 on M1)
 Bigram, trigram, word-class, KN models"]
   D -->|"Top 64 paths"| M["Local selection memory
 (per-context corrections
@@ -95,13 +95,15 @@ Background pass, no unseen words"]
   M --> C
 ```
 
-1. **Whole-sentence decoding**: Every keystroke scores word sequences across the composition buffer using the lexicon, bigram (`SJ-LM-7-9.7M`), word-class (`SJ-WC-6-512C`), Kneser–Ney (`SJ-KN-2-397K`), trigram (`SJ-CX-2-7.7M` / `SJ-CX-2-950K`), and colloquial (`SJ-CL-2-69K`) tables, alongside pronunciation priors and same-line context repetition (up to 64 characters before the cursor, 2 characters in terminals, none in password fields).
+1. **Whole-sentence decoding**: Every keystroke scores word sequences across the composition buffer using the lexicon, bigram (`SJ-LM-7-9.7M`), word-class (`SJ-WC-6-512C`), Kneser–Ney (`SJ-KN-2-397K`), trigram (`SJ-CX-3-7.7M` / `SJ-CX-3-950K`), and colloquial (`SJ-CL-2-69K`) tables, alongside pronunciation priors and same-line context repetition (up to 64 characters before the cursor, 2 characters in terminals, none in password fields).
 2. **Background semantic reranking**: On a typing pause or before commit, the ~30.57M-parameter character language model (`SJ-SR-10-31M`) reads up to 62 characters before the cursor and reranks the top 8 candidates without introducing unseen characters.
 3. **Local selection memory**: Corrections made in the candidate window and picks from prediction are saved per context inside the local app sandbox and never leave the device.
 
-On v1.1.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **3.28 ms** (Chat) / **3.33 ms** (Formal) per-key p95 latency, **67.8 MiB** (no packs) / **77.7 MiB** (default 4 packs) private memory footprint (`phys_footprint`, with TinyLM loaded), **382 MiB** (Chat) / **378 MiB** (Formal) replay-process peak RSS (`bench.py`, without TinyLM), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. A separate full-engine `vmmap` measurement (with default 4 packs + TinyLM loaded and 299 reranks completed) has an engine resident sum of **390.0 MiB** (excluding macOS shared system libraries), of which **312.3 MiB** is clean, OS-reclaimable read-only `mmap` model and lexicon page cache (`0 KB dirty`). Full methodology, proportion chart, and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+On v1.2.0 measured on AWS EC2 mac2 (Apple M1), replaying `dev302` gives **0.67 ms** (Chat) / **0.67 ms** (Formal) per-key p50 and **3.18 ms** (Chat) / **3.21 ms** (Formal) per-key p95 latency, **234.5 MiB** (Chat) / **268.5 MiB** (Formal) replay-process peak RSS (`bench.py`, without TinyLM; v1.1.0: `383.2 MiB` / `378.7 MiB`), and **95.7%** (Chat) / **96.4%** (Formal) whole-sentence accuracy. Full methodology and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
 
 ### Memory Breakdown (v1.1.0)
+
+This is the v1.1.0 measurement. v1.2.0 stores the trigram models (`SJ-CX-3-7.7M`, `SJ-CX-3-950K`) in a lossless compact format with unchanged picks: the files shrink from `141.5 MiB` to `58.0 MiB`, and the v1.2.0 replay-process peak RSS is given above.
 
 Why is total RSS ~380–390 MiB when the int8 semantic reranker (`tinylm.sjtl`) is only ~29.5 MiB (`30.9 MB` on disk)? Because RSS counts every clean read-only `mmap` page cached from disk. The table below is a full-engine `vmmap` breakdown (default 4 packs + TinyLM loaded and 299 reranks completed, `390.0 MiB` engine resident sum excluding macOS shared system libraries); macOS Activity Monitor's Memory column (`phys_footprint`) only charges private dirty memory (**under 80 MiB**):
 
@@ -156,7 +158,7 @@ After installing, select **善解輸入法** from the menu bar input menu and op
 
 ### Windows
 
-Supports **Windows 10 22H2** and **Windows 11** (64-bit, **x64** and **ARM64**; the x64 installer also includes 32-bit WOW64 support for 32-bit desktop apps on 64-bit Windows, while 32-bit Windows OS is unsupported). Installation requires administrator privileges and installs BopoMola for all users on the machine. **Systems with UAC disabled are not supported.**
+Supports **Windows 10 22H2** and **Windows 11** (64-bit, **x64** and **ARM64**; both installers include 32-bit WOW64 support for 32-bit desktop apps on 64-bit Windows, and the ARM64 installer also covers x64 apps emulated on ARM64, while 32-bit Windows OS is unsupported). Installation requires administrator privileges and installs BopoMola for all users on the machine. **Systems with UAC disabled are not supported.**
 
 > **Unsigned installer notice:** The Windows installers are currently **unsigned**. Windows SmartScreen will block execution—click **"More info" → "Run anyway"**—and the UAC prompt will show **"Unknown publisher"**. Check the `.sha256` file on the release page before installing (`Get-FileHash .\<installer-file> -Algorithm SHA256` in PowerShell).
 
