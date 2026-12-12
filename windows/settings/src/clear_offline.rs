@@ -46,7 +46,7 @@ const LOCK_FILE_NAME: &str = "host.lock";
 const LEARNING_SUBDIR: &str = "learning";
 const LEARNING_FILES: [&str; 3] = ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt"];
 
-struct OwnedHandle(HANDLE);
+pub(crate) struct OwnedHandle(pub(crate) HANDLE);
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
@@ -59,7 +59,7 @@ impl Drop for OwnedHandle {
     }
 }
 
-struct OwnedSd(PSECURITY_DESCRIPTOR);
+pub(crate) struct OwnedSd(pub(crate) PSECURITY_DESCRIPTOR);
 
 impl Drop for OwnedSd {
     fn drop(&mut self) {
@@ -72,7 +72,7 @@ impl Drop for OwnedSd {
     }
 }
 
-fn wide_nul(p: &Path) -> Option<Vec<u16>> {
+pub(crate) fn wide_nul(p: &Path) -> Option<Vec<u16>> {
     let mut out = Vec::new();
     for u in p.as_os_str().encode_wide() {
         if u == 0 {
@@ -87,7 +87,7 @@ fn wide_nul(p: &Path) -> Option<Vec<u16>> {
     Some(out)
 }
 
-fn local_app_data() -> Option<PathBuf> {
+pub(crate) fn local_app_data() -> Option<PathBuf> {
     // SAFETY: valid KNOWNFOLDERID; CoTaskMem string freed below.
     let raw: PWSTR = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION, None) }.ok()?;
     if raw.0.is_null() {
@@ -106,14 +106,14 @@ fn local_app_data() -> Option<PathBuf> {
     Some(path)
 }
 
-struct CallerSids {
+pub(crate) struct CallerSids {
     user: Vec<u8>,
     owner: Vec<u8>,
     user_str: String,
 }
 
 impl CallerSids {
-    fn current() -> Option<Self> {
+    pub(crate) fn current() -> Option<Self> {
         let facts = token::process_facts()?;
         let user_str = token::sid_string(&facts.user)?;
         if !user_str.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -137,11 +137,11 @@ impl CallerSids {
         Some(Self { user: facts.user, owner, user_str })
     }
 
-    fn owns(&self, sid: &[u8]) -> bool {
+    pub(crate) fn owns(&self, sid: &[u8]) -> bool {
         sid == self.user.as_slice() || sid == self.owner.as_slice()
     }
 
-    fn strict_sd(&self) -> Option<OwnedSd> {
+    pub(crate) fn strict_sd(&self) -> Option<OwnedSd> {
         let sddl: Vec<u16> = format!("D:P(A;;FA;;;{})(A;;FA;;;SY)", self.user_str).encode_utf16().chain([0]).collect();
         let mut sd = PSECURITY_DESCRIPTOR::default();
         // SAFETY: NUL-terminated SDDL; returned descriptor freed by `OwnedSd`.
@@ -150,7 +150,7 @@ impl CallerSids {
     }
 }
 
-fn handle_owner_sid(h: HANDLE) -> Option<Vec<u8>> {
+pub(crate) fn handle_owner_sid(h: HANDLE) -> Option<Vec<u8>> {
     let mut owner = PSID::default();
     let mut sd = PSECURITY_DESCRIPTOR::default();
     // SAFETY: valid out pointers; LocalAlloc SD freed after copying SID bytes.
@@ -164,7 +164,7 @@ fn handle_owner_sid(h: HANDLE) -> Option<Vec<u8>> {
     }
 }
 
-fn handle_file_info(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
+pub(crate) fn handle_file_info(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
     // SAFETY: valid open handle.
     if unsafe { GetFileType(h) } != FILE_TYPE_DISK {
         return None;
@@ -175,7 +175,7 @@ fn handle_file_info(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
     Some(info)
 }
 
-fn mark_delete(h: HANDLE) -> bool {
+pub(crate) fn mark_delete(h: HANDLE) -> bool {
     let ex = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_INFO_EX_FLAGS(FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0),
     };

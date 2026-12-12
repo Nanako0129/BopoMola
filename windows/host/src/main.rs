@@ -36,6 +36,8 @@ mod pipeio;
 mod server;
 #[cfg(windows)]
 mod settings_reg;
+#[cfg(windows)]
+mod shuangpin_io;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod startup;
 #[cfg(any(windows, test))]

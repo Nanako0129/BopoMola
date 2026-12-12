@@ -90,10 +90,13 @@ private:
     void ToggleSelectedAppProfile();
     void RemoveSelectedAppProfile();
     void RefreshRunningApps();
+    void RepopulateShuangpinCombo();
+    void ImportShuangpinFile();
 
     // Async dialogs & background tasks
     winrt::fire_and_forget RunClearLearningFlow();
     winrt::fire_and_forget RunDiagPreviewFlow();
+    winrt::fire_and_forget ShowShuangpinError(winrt::hstring title, winrt::hstring message);
     void StartUpdateCheck();
 
     HINSTANCE m_hInstance = nullptr;
@@ -111,6 +114,9 @@ private:
     bool m_syncing = false;
     bool m_checkingUpdate = false;
     bool m_dialogOpen = false;
+    bool m_importingShuangpin = false;
+    // Set when "恢復預設" could not delete every custom scheme file: keeps the reset button enabled for a retry.
+    bool m_shuangpinResetIncomplete = false;
     bool m_subclassed = false;
 
     // Theme-tracked elements for the currently built page
@@ -136,6 +142,9 @@ private:
         winrt::Microsoft::UI::Xaml::Controls::ListView appList{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button appToggleBtn{nullptr};
         winrt::Microsoft::UI::Xaml::Controls::Button appRemoveBtn{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::Border shuangpinCard{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox shuangpinCombo{nullptr};
+        winrt::Microsoft::UI::Xaml::Controls::Button shuangpinResetBtn{nullptr};
 
         // Page 1
         ToggleBinding candidateForwardToggle{};

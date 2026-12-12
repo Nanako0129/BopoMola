@@ -93,7 +93,7 @@ fn write_host_fields(o: &mut ObjWriter<'_>, host_cfg: Option<ClientConfig>, diag
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn write_settings_fields(o: &mut ObjWriter<'_>, s: &Settings) {
+fn write_settings_fields(o: &mut ObjWriter<'_>, s: &Settings, shuangpin_custom: Option<Option<&str>>) {
     o.kv_u8("key_scheme", s.key_scheme);
     o.kv_u8("layout", s.layout);
     o.kv_u8("punct_layout", s.punct_layout);
@@ -136,11 +136,16 @@ fn write_settings_fields(o: &mut ObjWriter<'_>, s: &Settings) {
     o.kv_bool("candidate_vertical", s.candidate_vertical);
     o.kv_u8("candidate_size", s.candidate_size);
     o.kv_bool("diag_log", s.diag_log);
+    // SHUANGPIN-SCHEME-2: the name is shown only for a stored file the host would accept (`shuangpin_custom` is `Some`).
+    o.kv_u8("shuangpin_scheme", s.shuangpin_scheme);
+    o.kv_bool("shuangpin_custom_installed", shuangpin_custom.is_some());
+    o.kv_opt_str("shuangpin_custom_name", shuangpin_custom.flatten());
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn build_state_json(
     settings: &Settings,
+    shuangpin_custom: Option<Option<&str>>,
     update: &UpdateState,
     host_cfg: Option<ClientConfig>,
     diag_empty: bool,
@@ -151,7 +156,7 @@ pub(crate) fn build_state_json(
 ) -> String {
     let mut j = JsonWriter::new();
     j.obj(|o| {
-        o.kv_obj("settings", |so| write_settings_fields(so, settings));
+        o.kv_obj("settings", |so| write_settings_fields(so, settings, shuangpin_custom));
         o.kv_obj("update", |uo| write_update_fields(uo, update));
         o.kv_obj("host", |ho| write_host_fields(ho, host_cfg, diag_empty));
         o.kv_opt_str("acg_date", acg_date);
@@ -427,8 +432,10 @@ pub extern "C" fn sj_settings_load_state_json() -> *mut c_char {
             let models = crate::models::load_installed_models();
             let running_apps = me.as_ref().map(helpers::enumerate_same_user_running_apps).unwrap_or_default();
             let win_shift_hotkey_mode = crate::reg::read_win_shift_hotkey_mode();
+            let shuangpin_custom = crate::shuangpin_store::installed_name();
             into_c_str(build_state_json(
                 &settings,
+                shuangpin_custom.as_ref().map(|n| n.as_deref()),
                 &update,
                 host_cfg,
                 diag_empty,
@@ -763,6 +770,76 @@ pub extern "C" fn sj_settings_open_website(hwnd: isize) -> i32 {
     })
 }
 
+/// SHUANGPIN-SCHEME-2: imports a custom Double Pinyin file (`path_utf16` NUL-terminated, `1..32768` units). Out-pointers are cleared
+/// before anything else. Returns 1 and sets `*out_name_utf8` to the sanitized basename (or an empty string), or 0 and sets
+/// `*out_err_utf8` to a fixed zh-TW text that never contains the path or file content.
+#[no_mangle]
+pub extern "C" fn sj_settings_import_shuangpin_file(path_utf16: *const u16, out_name_utf8: *mut *mut c_char, out_err_utf8: *mut *mut c_char) -> i32 {
+    if !out_name_utf8.is_null() {
+        // SAFETY: caller provides a valid writable out-pointer when non-NULL.
+        unsafe { *out_name_utf8 = ptr::null_mut() };
+    }
+    if !out_err_utf8.is_null() {
+        // SAFETY: caller provides a valid writable out-pointer when non-NULL.
+        unsafe { *out_err_utf8 = ptr::null_mut() };
+    }
+    guard::run(0, || {
+        let fail = |e: crate::shuangpin_store::ImportError| {
+            if !out_err_utf8.is_null() {
+                // SAFETY: non-NULL out pointer checked above.
+                unsafe { *out_err_utf8 = into_c_str(e.message().to_owned()) };
+            }
+            0
+        };
+        #[cfg(windows)]
+        {
+            use crate::shuangpin_store::{self, ImportError};
+            if crate::token::process_facts().filter(helpers::self_check).is_none() {
+                return fail(ImportError::NotAllowed);
+            }
+            // SAFETY: caller provides NULL or a NUL-terminated UTF-16 string (read up to its NUL or 32768 units).
+            let Some(path) = (unsafe { shuangpin_store::scan_path(path_utf16) }) else {
+                return fail(ImportError::BadPath);
+            };
+            match shuangpin_store::import(&path) {
+                Ok(name) => {
+                    if !out_name_utf8.is_null() {
+                        // SAFETY: non-NULL out pointer checked above.
+                        unsafe { *out_name_utf8 = into_c_str(name.unwrap_or_default()) };
+                    }
+                    1
+                }
+                Err(e) => fail(e),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path_utf16, out_name_utf8);
+            fail(crate::shuangpin_store::ImportError::NotAllowed)
+        }
+    })
+}
+
+/// SHUANGPIN-SCHEME-2: back to Microsoft Double Pinyin: deletes the stored custom file and its `.tmp` (absent is fine), writes
+/// `ShuangpinScheme = 0` and removes `ShuangpinCustomName` (`ShuangpinCustomGen` is kept). Returns a bit set: 1 the registry now selects
+/// Microsoft, 2 the files are gone; 3 is full success, 0 nothing was done.
+#[no_mangle]
+pub extern "C" fn sj_settings_reset_shuangpin_scheme() -> i32 {
+    guard::run(0, || {
+        #[cfg(windows)]
+        {
+            if crate::token::process_facts().filter(helpers::self_check).is_none() {
+                return 0;
+            }
+            crate::shuangpin_store::reset()
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,6 +847,7 @@ mod tests {
         VAL_ABBREVIATION, VAL_BROWSER_FIRST_SYLLABLE, VAL_CANDIDATE_FORWARD, VAL_CANDIDATE_SIZE, VAL_CANDIDATE_VERTICAL, VAL_CJK_SPACING, VAL_DEMOTE_SENSITIVE, VAL_DIAG_LOG, VAL_ENGLISH,
         VAL_ENGLISH_KEY_ORDER, VAL_ENGLISH_OVERWRITE, VAL_ENGLISH_RAW_PREEDIT, VAL_ENGLISH_REVERSAL_GUARD, VAL_FUZZY_FLAGS, VAL_HALF_PUNCT, VAL_HALF_PUNCT_MASK, VAL_KEY_SCHEME, VAL_LAYOUT, VAL_PACK_ACG, VAL_PACK_BEAUTY,
         VAL_PACK_IT, VAL_PACK_LEGAL, VAL_PACK_MEDICAL, VAL_PACK_MEME, VAL_PACK_QUOTES, VAL_PREDICTION, VAL_PROFILE_MODE, VAL_PUNCT_LAYOUT, VAL_RERANK, VAL_RERANK_LEVEL, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE, VAL_TONE3_SANDHI,
+        VAL_SHUANGPIN_CUSTOM_GEN, VAL_SHUANGPIN_CUSTOM_NAME, VAL_SHUANGPIN_SCHEME,
     };
 
     #[test]
@@ -802,7 +880,7 @@ mod tests {
         }];
         let running = vec!["notepad.exe".to_owned(), "wt.exe".to_owned()];
 
-        let json = build_state_json(&s, &upd, host_cfg, false, Some("2026-10-22"), &models, &running, "alt_shift");
+        let json = build_state_json(&s, None, &upd, host_cfg, false, Some("2026-10-22"), &models, &running, "alt_shift");
         assert!(json.contains(r#""key_scheme":1,"layout":0,"punct_layout":0"#));
         assert!(json.contains(r#""half_punct_default_mask":6330879"#));
         assert!(json.contains(r#""app_profiles":[{"name":"code.exe","mode":1},{"name":"notepad.exe","mode":0}]"#));
@@ -843,20 +921,29 @@ mod tests {
         assert!(s_fwd.shift_toggle);
         s_fwd.candidate_forward = true;
         s_fwd.candidate_size = 2;
-        let json_fwd = build_state_json(&s_fwd, &upd, host_cfg, false, None, &models, &running, "none");
+        let json_fwd = build_state_json(&s_fwd, None, &upd, host_cfg, false, None, &models, &running, "none");
         assert!(json_fwd.contains(r#""candidate_forward":true,"prediction":true"#));
         assert!(json_fwd.contains(r#""candidate_vertical":true,"candidate_size":2,"diag_log":true"#));
         assert!(json_fwd.contains(r#""shift_toggle":true,"shift_side":0"#));
 
         let mut s_shift_off = Settings::default();
         s_shift_off.shift_toggle = false;
-        let json_off = build_state_json(&s_shift_off, &upd, host_cfg, false, None, &models, &running, "none");
+        let json_off = build_state_json(&s_shift_off, None, &upd, host_cfg, false, None, &models, &running, "none");
         assert!(json_off.contains(r#""shift_toggle":false,"shift_side":0"#));
+
+        // SHUANGPIN-SCHEME-2: scheme, presence and name (only with a stored file; JSON-escaped).
+        assert!(json.contains(r#""diag_log":true,"shuangpin_scheme":0,"shuangpin_custom_installed":false,"shuangpin_custom_name":null"#));
+        let mut s_sp = Settings::default();
+        s_sp.shuangpin_scheme = 2;
+        let json_sp = build_state_json(&s_sp, Some(Some("a\"b.json")), &upd, host_cfg, false, None, &models, &running, "none");
+        assert!(json_sp.contains(r#""shuangpin_scheme":2,"shuangpin_custom_installed":true,"shuangpin_custom_name":"a\"b.json""#));
+        let json_noname = build_state_json(&s_sp, Some(None), &upd, host_cfg, false, None, &models, &running, "none");
+        assert!(json_noname.contains(r#""shuangpin_custom_installed":true,"shuangpin_custom_name":null"#));
     }
 
     #[test]
-    fn dword_allowlist_accepts_all_33_settings_keys_and_rejects_unknown_or_update_keys() {
-        let all_33 = [
+    fn dword_allowlist_accepts_all_34_settings_keys_and_rejects_unknown_or_update_keys() {
+        let all_34 = [
             VAL_KEY_SCHEME,
             VAL_LAYOUT,
             VAL_PUNCT_LAYOUT,
@@ -890,9 +977,10 @@ mod tests {
             VAL_CANDIDATE_VERTICAL,
             VAL_CANDIDATE_SIZE,
             VAL_DIAG_LOG,
+            VAL_SHUANGPIN_SCHEME,
         ];
-        assert_eq!(all_33.len(), 33);
-        for key in all_33 {
+        assert_eq!(all_34.len(), 34);
+        for key in all_34 {
             assert!(helpers::validate_settings_dword(key, 1).is_some(), "{key} must be allowlisted");
         }
         assert_eq!(helpers::validate_settings_dword(VAL_PACK_MEDICAL, 0), Some(0));
@@ -926,8 +1014,12 @@ mod tests {
         assert_eq!(helpers::validate_settings_dword(VAL_HALF_PUNCT_MASK, 0xFFFF_FFFF), Some(0x07FF_FFFF));
         assert_eq!(helpers::validate_settings_dword(VAL_FUZZY_FLAGS, 0xFFFF_FFFF), Some(0x3F));
         assert_eq!(helpers::validate_settings_dword(VAL_PREDICTION, 42), Some(1));
+        assert_eq!(helpers::validate_settings_dword(VAL_SHUANGPIN_SCHEME, 1), Some(1));
+        assert_eq!(helpers::validate_settings_dword(VAL_SHUANGPIN_SCHEME, 2), Some(2));
+        assert_eq!(helpers::validate_settings_dword(VAL_SHUANGPIN_SCHEME, 99), Some(2));
 
-        for rejected in ["", "ArbitraryKey", "UpdateAutoCheck", "UpdateNotify", "UpdateStatus", "KeyScheme\0"] {
+        // The generation and the name are written only by the import / reset FFIs, never through `sj_settings_write_dword`.
+        for rejected in ["", "ArbitraryKey", "UpdateAutoCheck", "UpdateNotify", "UpdateStatus", "KeyScheme\0", VAL_SHUANGPIN_CUSTOM_GEN, VAL_SHUANGPIN_CUSTOM_NAME] {
             assert_eq!(helpers::validate_settings_dword(rejected, 1), None, "{rejected:?} must be rejected");
         }
     }
@@ -965,6 +1057,14 @@ mod tests {
 
         // Both out pointers NULL is also safe.
         assert_eq!(sj_settings_upsert_app_profile(ptr::null(), 0, ptr::null_mut(), ptr::null_mut()), 0);
+
+        // SHUANGPIN-SCHEME-2: NULL path refused, out name cleared, an error text given; NULL out-pointers are safe.
+        let mut sp_name = 1usize as *mut c_char;
+        let mut sp_err: *mut c_char = ptr::null_mut();
+        assert_eq!(sj_settings_import_shuangpin_file(ptr::null(), &mut sp_name, &mut sp_err), 0);
+        assert!(sp_name.is_null() && !sp_err.is_null());
+        sj_settings_free_str(sp_err);
+        assert_eq!(sj_settings_import_shuangpin_file(ptr::null(), ptr::null_mut(), ptr::null_mut()), 0);
     }
 
     #[test]

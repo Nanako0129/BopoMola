@@ -610,7 +610,39 @@ fn delete_settings(h: MSIHANDLE) -> u32 {
         let _ = RegCloseKey(root);
     }
     log(h, &format!("DeleteSettings: {outcome}"));
+    delete_shuangpin_files(h);
     ERROR_SUCCESS.0
+}
+
+/// The custom Double Pinyin scheme is a setting (SHUANGPIN-SCHEME-2, SEC-04): `DeleteSettings` also removes `shuangpin-custom.dat` and its
+/// `.tmp` from `<LocalAppData>\<memory_timing_dir()>`, keeping `host.lock` and `learning\` (those belong to `DeleteMemory`). Only for the
+/// effective user (thread token user == process token user, never a service account); handle-relative deletes with the same checks as
+/// `DeleteMemory`; the directory itself goes only if it is then empty. Logs fixed ASCII counts only.
+fn delete_shuangpin_files(h: MSIHANDLE) {
+    let Some(user_sid) = effective_user_sid() else {
+        log(h, "DeleteSettings: shuangpin bad-token");
+        return;
+    };
+    let shanjie_h = match open_user_shanjie_dir(&user_sid) {
+        Ok(d) => d,
+        Err(word) => {
+            log(h, &format!("DeleteSettings: shuangpin {word}"));
+            return;
+        }
+    };
+    let (mut del, mut absent, mut rejected, mut skipped) = (0u32, 0u32, 0u32, 0u32);
+    for name in ["shuangpin-custom.dat", "shuangpin-custom.dat.tmp"] {
+        match delete_file_rel(shanjie_h.0, name, &user_sid) {
+            FileDel::Deleted => del += 1,
+            FileDel::Absent => absent += 1,
+            FileDel::Rejected => rejected += 1,
+            FileDel::Skipped => skipped += 1,
+        }
+    }
+    // Best effort: succeeds only when the directory is now empty (no `host.lock`, no `learning`).
+    let _ = mark_delete(shanjie_h.0);
+    drop(shanjie_h);
+    log(h, &format!("DeleteSettings: shuangpin del={del} absent={absent} rejected={rejected} skipped={skipped}"));
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -916,93 +948,60 @@ fn delete_file_rel(parent: HANDLE, name: &str, user_sid: &[u8]) -> FileDel {
     }
 }
 
+/// Opens `<profile>\AppData\Local\<memory_timing_dir()>` of `user_sid` handle-relative from `ProfileList`'s `ProfileImagePath`: every
+/// layer with `FILE_OPEN_REPARSE_POINT` and checked not to be a reparse point; the last layer pinned (`DELETE`, no `FILE_SHARE_DELETE`) and
+/// owned by `user_sid` (`TokenUser` only). `Err` carries the fixed ASCII log word (`absent`, `bad-profile`, `open-…-err`, `rejected-…`).
+fn open_user_shanjie_dir(user_sid: &[u8]) -> Result<OwnedHandle, &'static str> {
+    let profile_nt = read_profile_image_path_nt(user_sid).ok_or("bad-profile")?;
+    let dir_opts = (FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT).0;
+    let traverse_access = (FILE_READ_ATTRIBUTES | SYNCHRONIZE).0;
+    let traverse_share = (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0;
+    let absent = |st: NTSTATUS| st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND;
+
+    // Layer 1: `\??\<profile_root>`
+    let profile_h = nt_open_rel(HANDLE::default(), &profile_nt, traverse_access, traverse_share, dir_opts).map_err(|st| if absent(st) { "absent" } else { "open-profile-err" })?;
+    if !verify_dir(profile_h.0, None) {
+        return Err("rejected-profile");
+    }
+    // Layer 2: `AppData`
+    let appdata_w: Vec<u16> = "AppData".encode_utf16().collect();
+    let appdata_h = nt_open_rel(profile_h.0, &appdata_w, traverse_access, traverse_share, dir_opts).map_err(|st| if absent(st) { "absent" } else { "open-appdata-err" })?;
+    if !verify_dir(appdata_h.0, None) {
+        return Err("rejected-appdata");
+    }
+    // Layer 3: `Local`
+    let local_w: Vec<u16> = "Local".encode_utf16().collect();
+    let local_h = nt_open_rel(appdata_h.0, &local_w, traverse_access, traverse_share, dir_opts).map_err(|st| if absent(st) { "absent" } else { "open-local-err" })?;
+    if !verify_dir(local_h.0, None) {
+        return Err("rejected-local");
+    }
+    // Layer 4: `Shanjie` (pinned: `DELETE`, no `FILE_SHARE_DELETE`; strict `Owner == user_sid`)
+    let pin_access = (FILE_DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE).0;
+    let pin_share = (FILE_SHARE_READ | FILE_SHARE_WRITE).0;
+    let shanjie_w: Vec<u16> = memory_timing_dir().encode_utf16().collect();
+    let shanjie_h = nt_open_rel(local_h.0, &shanjie_w, pin_access, pin_share, dir_opts).map_err(|st| if absent(st) { "absent" } else { "open-shanjie-err" })?;
+    if !verify_dir(shanjie_h.0, Some(user_sid)) {
+        return Err("rejected-shanjie");
+    }
+    Ok(shanjie_h)
+}
+
 fn delete_memory(h: MSIHANDLE) -> u32 {
     let Some(user_sid) = effective_user_sid() else {
         log(h, "DeleteMemory: bad-token");
         return ERROR_SUCCESS.0;
     };
-    let Some(profile_nt) = read_profile_image_path_nt(&user_sid) else {
-        log(h, "DeleteMemory: bad-profile");
-        return ERROR_SUCCESS.0;
+    let shanjie_h = match open_user_shanjie_dir(&user_sid) {
+        Ok(d) => d,
+        Err(word) => {
+            log(h, &format!("DeleteMemory: {word}"));
+            return ERROR_SUCCESS.0;
+        }
     };
-
     let dir_opts = (FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT).0;
-    let traverse_access = (FILE_READ_ATTRIBUTES | SYNCHRONIZE).0;
-    let traverse_share = (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0;
-    // Pinned handles for `Shanjie` and `learning`: `DELETE`, NO `FILE_SHARE_DELETE`.
+    // Pinned handle for `learning`: `DELETE`, NO `FILE_SHARE_DELETE`.
     let pin_access = (FILE_DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE).0;
     let pin_share = (FILE_SHARE_READ | FILE_SHARE_WRITE).0;
-
-    // Layer 1: `\??\<profile_root>`
-    let profile_h = match nt_open_rel(HANDLE::default(), &profile_nt, traverse_access, traverse_share, dir_opts) {
-        Ok(h) => h,
-        Err(st) if st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND => {
-            log(h, "DeleteMemory: absent");
-            return ERROR_SUCCESS.0;
-        }
-        Err(_) => {
-            log(h, "DeleteMemory: open-profile-err");
-            return ERROR_SUCCESS.0;
-        }
-    };
-    if !verify_dir(profile_h.0, None) {
-        log(h, "DeleteMemory: rejected-profile");
-        return ERROR_SUCCESS.0;
-    }
-
-    // Layer 2: `AppData`
-    let appdata_w: Vec<u16> = "AppData".encode_utf16().collect();
-    let appdata_h = match nt_open_rel(profile_h.0, &appdata_w, traverse_access, traverse_share, dir_opts) {
-        Ok(h) => h,
-        Err(st) if st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND => {
-            log(h, "DeleteMemory: absent");
-            return ERROR_SUCCESS.0;
-        }
-        Err(_) => {
-            log(h, "DeleteMemory: open-appdata-err");
-            return ERROR_SUCCESS.0;
-        }
-    };
-    if !verify_dir(appdata_h.0, None) {
-        log(h, "DeleteMemory: rejected-appdata");
-        return ERROR_SUCCESS.0;
-    }
-
-    // Layer 3: `Local`
-    let local_w: Vec<u16> = "Local".encode_utf16().collect();
-    let local_h = match nt_open_rel(appdata_h.0, &local_w, traverse_access, traverse_share, dir_opts) {
-        Ok(h) => h,
-        Err(st) if st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND => {
-            log(h, "DeleteMemory: absent");
-            return ERROR_SUCCESS.0;
-        }
-        Err(_) => {
-            log(h, "DeleteMemory: open-local-err");
-            return ERROR_SUCCESS.0;
-        }
-    };
-    if !verify_dir(local_h.0, None) {
-        log(h, "DeleteMemory: rejected-local");
-        return ERROR_SUCCESS.0;
-    }
-
-    // Layer 4: `Shanjie` (pinned, no `FILE_SHARE_DELETE`, strict `Owner == user_sid`)
-    let shanjie_w: Vec<u16> = memory_timing_dir().encode_utf16().collect();
-    let shanjie_h = match nt_open_rel(local_h.0, &shanjie_w, pin_access, pin_share, dir_opts) {
-        Ok(h) => h,
-        Err(st) if st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND => {
-            log(h, "DeleteMemory: absent");
-            return ERROR_SUCCESS.0;
-        }
-        Err(_) => {
-            log(h, "DeleteMemory: open-shanjie-err");
-            return ERROR_SUCCESS.0;
-        }
-    };
-    if !verify_dir(shanjie_h.0, Some(&user_sid)) {
-        log(h, "DeleteMemory: rejected-shanjie");
-        return ERROR_SUCCESS.0;
-    }
 
     let (mut del, mut absent, mut rejected, mut skipped) = (0u32, 0u32, 0u32, 0u32);
     let mut count = |r: FileDel| match r {

@@ -61,6 +61,11 @@ struct SettingsData {
     bool candidate_vertical = true;
     uint8_t candidate_size = 0;
     bool diag_log = true;
+
+    // SHUANGPIN-SCHEME-2: 0 Microsoft (default) / 1 GB / 2 custom; the name exists only for a stored custom file.
+    uint8_t shuangpin_scheme = 0;
+    bool shuangpin_custom_installed = false;
+    std::optional<std::string> shuangpin_custom_name;
 };
 
 struct UpdateState {
@@ -209,6 +214,11 @@ inline AppState LoadInitialState() {
         if (auto* p = s->Get("candidate_vertical")) dst.candidate_vertical = p->AsBool(true);
         if (auto* p = s->Get("candidate_size")) dst.candidate_size = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("diag_log")) dst.diag_log = p->AsBool(true);
+        if (auto* p = s->Get("shuangpin_scheme")) dst.shuangpin_scheme = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
+        if (auto* p = s->Get("shuangpin_custom_installed")) dst.shuangpin_custom_installed = p->AsBool(false);
+        if (auto* p = s->Get("shuangpin_custom_name"); p && p->IsString() && dst.shuangpin_custom_installed) {
+            dst.shuangpin_custom_name = p->AsString();
+        }
     }
 
     if (auto* u = root.Get("update"); u && u->IsObject()) {

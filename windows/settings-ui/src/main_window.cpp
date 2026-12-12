@@ -2,6 +2,8 @@
 #include "main_window.h"
 #include "../resource.h"
 
+#include <shobjidl.h>
+
 namespace sj {
 
 namespace mux = winrt::Microsoft::UI::Xaml;
@@ -513,7 +515,7 @@ void MainWindow::UpdateDynamicControls() {
             m_ctrls.etenNote.Text(L"倚天排列下 '、= 為注音鍵，維持注音。");
             m_ctrls.etenNote.Visibility(mux::Visibility::Visible);
         } else if (s.layout == 2) {
-            m_ctrls.etenNote.Text(L"小鶴雙拼下 = 用於候選翻頁（組字區空時直接送出半形）。");
+            m_ctrls.etenNote.Text(L"雙拼下 = 用於候選翻頁（組字區空時直接送出半形）。");
             m_ctrls.etenNote.Visibility(mux::Visibility::Visible);
         } else if (s.layout == 3) {
             m_ctrls.etenNote.Text(L"漢語拼音下 = 用於候選翻頁（組字區空時直接送出半形）。");
@@ -521,6 +523,12 @@ void MainWindow::UpdateDynamicControls() {
         } else {
             m_ctrls.etenNote.Visibility(mux::Visibility::Collapsed);
         }
+    }
+    if (m_ctrls.shuangpinCard) {
+        m_ctrls.shuangpinCard.Visibility(s.layout == 2 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+    }
+    if (m_ctrls.shuangpinResetBtn) {
+        m_ctrls.shuangpinResetBtn.IsEnabled(s.shuangpin_scheme != 0 || s.shuangpin_custom_installed || m_shuangpinResetIncomplete);
     }
     if (m_ctrls.appToggleBtn) {
         m_ctrls.appToggleBtn.IsEnabled(!s.app_profiles.empty());
@@ -536,7 +544,7 @@ void MainWindow::UpdateDynamicControls() {
     if (m_ctrls.candidateForwardSubtitle) {
         if (!zhuyinLayout) {
             m_ctrls.candidateForwardSubtitle.Text(
-                L"小鶴雙拼與漢語拼音不使用此設定；鍵盤排列切回注音（標準／倚天）且按鍵習慣為 Mac 時生效。");
+                L"雙拼與漢語拼音不使用此設定；鍵盤排列切回注音（標準／倚天）且按鍵習慣為 Mac 時生效。");
         } else if (msScheme) {
             m_ctrls.candidateForwardSubtitle.Text(
                 L"微軟注音按鍵習慣的 ↓ 已固定從游標右側選字；按鍵習慣切回 Mac 可調整此項。");
@@ -881,10 +889,110 @@ mux::UIElement MainWindow::BuildPage0General() {
     root.Children().Append(MakeSettingCard(
         L"鍵盤排列",
         L"選擇注音、雙拼或拼音對應的實體鍵位",
-        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"小鶴雙拼", L"漢語拼音"}, s.layout, [&s](int idx) {
+        MakeCombo(202, L"鍵盤排列", {L"標準", L"倚天", L"雙拼", L"漢語拼音"}, s.layout, [&s](int idx) {
             s.layout = static_cast<uint8_t>(std::clamp(idx, 0, 3));
             sj_settings_write_dword("Layout", s.layout);
         })));
+    {
+        // SHUANGPIN-SCHEME-2: the Double Pinyin scheme card, shown only while the layout is 雙拼 (UpdateDynamicControls).
+        std::weak_ptr<MainWindow> weak = weak_from_this();
+
+        muxc::ComboBox spCombo;
+        muxa::AutomationProperties::SetAutomationId(spCombo, L"216");
+        muxa::AutomationProperties::SetName(spCombo, L"雙拼方案");
+        spCombo.FontFamily(FontText());
+        spCombo.MinWidth(160.0);
+        spCombo.SelectionChanged([weak](winrt::Windows::Foundation::IInspectable const& sender, muxc::SelectionChangedEventArgs const&) {
+            auto self = weak.lock();
+            if (!self || self->m_syncing) {
+                return;
+            }
+            auto& st = self->m_state.settings;
+            auto combo = sender.as<muxc::ComboBox>();
+            const int idx = combo.SelectedIndex();
+            if (idx < 0 || idx > 2 || (idx == 2 && !st.shuangpin_custom_installed)) {
+                return;
+            }
+            // Switching to 0 or 1 keeps the stored custom file and its name (the third item stays). The state follows only a written value.
+            if (!sj_settings_write_dword("ShuangpinScheme", static_cast<uint32_t>(idx))) {
+                // Same index RepopulateShuangpinCombo would pick for the unchanged state.
+                const int keep = st.shuangpin_custom_installed ? std::clamp<int>(st.shuangpin_scheme, 0, 2) : (st.shuangpin_scheme == 1 ? 1 : 0);
+                {
+                    SyncGuard guard(self->m_syncing);
+                    combo.SelectedIndex(keep);
+                }
+                self->ShowShuangpinError(L"無法變更雙拼方案", L"無法寫入設定。");
+                return;
+            }
+            st.shuangpin_scheme = static_cast<uint8_t>(idx);
+            self->UpdateDynamicControls();
+        });
+        m_ctrls.shuangpinCombo = spCombo;
+
+        muxc::Button importBtn;
+        muxa::AutomationProperties::SetAutomationId(importBtn, L"217");
+        importBtn.Content(winrt::box_value(L"匯入自訂方案…"));
+        importBtn.FontFamily(FontText());
+        importBtn.Click([weak](auto&&, auto&&) {
+            if (auto self = weak.lock()) {
+                self->ImportShuangpinFile();
+            }
+        });
+
+        muxc::Button resetBtn;
+        muxa::AutomationProperties::SetAutomationId(resetBtn, L"218");
+        resetBtn.Content(winrt::box_value(L"恢復預設"));
+        resetBtn.FontFamily(FontText());
+        resetBtn.Click([weak](auto&&, auto&&) {
+            auto self = weak.lock();
+            if (!self) {
+                return;
+            }
+            const int32_t r = sj_settings_reset_shuangpin_scheme();
+            const bool regOk = (r & SJ_SHUANGPIN_RESET_REGISTRY) != 0;
+            const bool filesOk = (r & SJ_SHUANGPIN_RESET_FILES) != 0;
+            auto& st = self->m_state.settings;
+            if (regOk) {
+                st.shuangpin_scheme = 0;
+            }
+            if (filesOk) {
+                st.shuangpin_custom_installed = false;
+                st.shuangpin_custom_name.reset();
+            }
+            // Files left behind keep the button enabled (and a still valid file keeps its combo item) so the user can retry.
+            self->m_shuangpinResetIncomplete = !filesOk;
+            self->RepopulateShuangpinCombo();
+            self->UpdateDynamicControls();
+            if (!regOk) {
+                self->ShowShuangpinError(L"無法恢復預設", filesOk ? L"已刪除自訂方案檔，但無法寫入設定。"
+                                                                  : L"無法寫入設定，雙拼方案沒有改變。");
+            } else if (!filesOk) {
+                self->ShowShuangpinError(L"無法完全恢復預設", L"已改回微軟雙拼，但自訂方案檔沒有全部刪除。可以再按一次「恢復預設」。");
+            }
+        });
+        m_ctrls.shuangpinResetBtn = resetBtn;
+
+        muxc::StackPanel rightStack;
+        rightStack.Orientation(muxc::Orientation::Horizontal);
+        rightStack.Spacing(8.0);
+        rightStack.Children().Append(importBtn);
+        rightStack.Children().Append(resetBtn);
+        rightStack.Children().Append(spCombo);
+
+        muxc::TextBlock spSubtitle{nullptr};
+        auto spCard = MakeSettingCard(
+            L"雙拼方案",
+            L"支援匯入善解 JSON、唯音 JSON、fcitx5 INI 與 Rime YAML（上限 64 KiB）",
+            rightStack,
+            &spSubtitle);
+        if (spSubtitle) {
+            muxa::AutomationProperties::SetAutomationId(spSubtitle, L"219");
+        }
+        spCard.Visibility(s.layout == 2 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+        m_ctrls.shuangpinCard = spCard;
+        root.Children().Append(spCard);
+        RepopulateShuangpinCombo();
+    }
     {
         auto punctCombo = MakeCombo(203, L"標點排列", {L"蘋果", L"小麥"}, s.punct_layout, [&s](int idx) {
             if (s.key_scheme == 1) {
@@ -1775,6 +1883,142 @@ mux::UIElement MainWindow::BuildPage3Memory() {
     }
 
     return root;
+}
+
+void MainWindow::RepopulateShuangpinCombo() {
+    if (!m_ctrls.shuangpinCombo) {
+        return;
+    }
+    auto const& s = m_state.settings;
+    SyncGuard guard(m_syncing);
+    auto items = m_ctrls.shuangpinCombo.Items();
+    items.Clear();
+    items.Append(winrt::box_value(L"微軟雙拼（預設）"));
+    items.Append(winrt::box_value(L"國標雙拼"));
+    if (s.shuangpin_custom_installed) {
+        std::wstring label;
+        if (s.shuangpin_custom_name && !s.shuangpin_custom_name->empty()) {
+            label = L"自訂（";
+            label += json::Utf8ToWide(*s.shuangpin_custom_name);
+            label += L"）";
+        } else {
+            label = L"自訂方案";
+        }
+        items.Append(winrt::box_value(winrt::hstring(label)));
+        m_ctrls.shuangpinCombo.SelectedIndex(std::clamp<int>(s.shuangpin_scheme, 0, 2));
+    } else {
+        // No stored file: there is no third item, so index 2 would throw E_INVALIDARG; a custom setting shows Microsoft (the host's fallback).
+        m_ctrls.shuangpinCombo.SelectedIndex(s.shuangpin_scheme == 1 ? 1 : 0);
+    }
+}
+
+void MainWindow::ImportShuangpinFile() {
+    if (m_importingShuangpin || m_dialogOpen || !m_hwnd) {
+        return;
+    }
+    m_importingShuangpin = true;
+    struct ImportingFlag {
+        bool& flag;
+        ~ImportingFlag() { flag = false; }
+    } importing{m_importingShuangpin};
+
+    // Only a cancelled picker returns silently; every other failure shows a fixed text (never a path or an HRESULT).
+    auto pickerFailed = [this] { ShowShuangpinError(L"無法匯入雙拼方案", L"無法開啟檔案選擇視窗。"); };
+    winrt::com_ptr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dlg.put())))) {
+        pickerFailed();
+        return;
+    }
+    FILEOPENDIALOGOPTIONS opts = 0;
+    if (FAILED(dlg->GetOptions(&opts))) {
+        pickerFailed();
+        return;
+    }
+    // SEC-03: file-system items only, no shortcut resolution (a .lnk to a UNC path must never trigger SMB authentication).
+    if (FAILED(dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT |
+                               FOS_NODEREFERENCELINKS | FOS_NOCHANGEDIR))) {
+        pickerFailed();
+        return;
+    }
+    const COMDLG_FILTERSPEC filters[] = {
+        {L"雙拼方案（*.json、*.ini、*.yaml、*.yml）", L"*.json;*.ini;*.yaml;*.yml"},
+        {L"所有檔案", L"*.*"},
+    };
+    dlg->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
+    dlg->SetTitle(L"匯入雙拼方案");
+    const HRESULT shown = dlg->Show(m_hwnd);
+    if (!m_hwnd || shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        // The window closed while the picker was open, or the user cancelled.
+        return;
+    }
+    if (FAILED(shown)) {
+        pickerFailed();
+        return;
+    }
+    winrt::com_ptr<IShellItem> item;
+    if (FAILED(dlg->GetResult(item.put())) || !item) {
+        ShowShuangpinError(L"無法匯入雙拼方案", L"無法讀取這個檔案。");
+        return;
+    }
+    struct CoTaskPath {
+        PWSTR p = nullptr;
+        ~CoTaskPath() { CoTaskMemFree(p); }
+    } path;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path.p)) || !path.p) {
+        ShowShuangpinError(L"無法匯入雙拼方案", L"無法讀取這個檔案。");
+        return;
+    }
+    char* nameRaw = nullptr;
+    char* errRaw = nullptr;
+    const int32_t ok = sj_settings_import_shuangpin_file(reinterpret_cast<const uint16_t*>(path.p), &nameRaw, &errRaw);
+    FfiString name(nameRaw);
+    FfiString errMsg(errRaw);
+    if (!ok) {
+        ShowShuangpinError(L"無法匯入雙拼方案", errMsg.ptr ? json::Utf8ToHstring(errMsg.View()) : winrt::hstring(L"無法匯入這個檔案。"));
+        return;
+    }
+    auto& s = m_state.settings;
+    s.shuangpin_scheme = 2;
+    s.shuangpin_custom_installed = true;
+    m_shuangpinResetIncomplete = false;
+    const std::string clean(name.View());
+    if (clean.empty()) {
+        s.shuangpin_custom_name.reset();
+    } else {
+        s.shuangpin_custom_name = clean;
+    }
+    RepopulateShuangpinCombo();
+    UpdateDynamicControls();
+}
+
+winrt::fire_and_forget MainWindow::ShowShuangpinError(winrt::hstring title, winrt::hstring message) {
+    if (m_dialogOpen || !m_rootGrid.XamlRoot()) {
+        co_return;
+    }
+    m_dialogOpen = true;
+    auto weak = weak_from_this();
+
+    muxc::ContentDialog dlg;
+    dlg.XamlRoot(m_rootGrid.XamlRoot());
+    dlg.Language(L"zh-TW");
+    dlg.FontFamily(FontText());
+    dlg.Title(winrt::box_value(title));
+    {
+        muxc::TextBlock body;
+        body.Text(message);
+        body.FontFamily(FontText());
+        body.TextWrapping(mux::TextWrapping::Wrap);
+        dlg.Content(body);
+    }
+    dlg.CloseButtonText(L"確定");
+    dlg.DefaultButton(muxc::ContentDialogButton::Close);
+    try {
+        co_await dlg.ShowAsync();
+    } catch (...) {
+    }
+    if (auto self = weak.lock()) {
+        self->m_dialogOpen = false;
+    }
 }
 
 winrt::fire_and_forget MainWindow::RunClearLearningFlow() {

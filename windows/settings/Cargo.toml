@@ -20,6 +20,9 @@ update-test = []
 
 [dependencies]
 shanjie-win-proto = { path = "../proto" }
+# SHUANGPIN-SCHEME-2: only `shanjie_core::ffi::shanjie_shuangpin_validate` is called (offline check of an imported Double Pinyin file before it is
+# stored). The core's package is named `core`, which shadows `::core` paths emitted by the windows macros: renamed (docs/spec/windows-tip.md §3.1).
+shanjie_core = { package = "core", path = "../../core" }
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"

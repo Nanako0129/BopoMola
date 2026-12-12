@@ -31,6 +31,8 @@ mod pipe;
 #[cfg(windows)]
 mod reg;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod shuangpin_store;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod updater;
 
 pub use ffi::*;

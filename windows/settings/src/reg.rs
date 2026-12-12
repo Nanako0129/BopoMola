@@ -314,6 +314,8 @@ fn query_qword(key: HKEY, name: &str) -> (u32, u64) {
     (ERROR_SUCCESS.0, data)
 }
 
+/// Reads a bounded `REG_SZ` (SHUANGPIN-SCHEME-2, SEC-06): the byte count of the second read must be even and fit the buffer; the
+/// string is cut to it, trailing NULs go, and an embedded NUL or an unpaired surrogate refuses the value.
 fn query_sz_bounded(key: HKEY, name: &str, max_bytes: u32) -> Option<String> {
     let wname = wide_nul(name);
     let mut ty = REG_VALUE_TYPE::default();
@@ -326,13 +328,74 @@ fn query_sz_bounded(key: HKEY, name: &str, max_bytes: u32) -> Option<String> {
     let mut buf = vec![0u16; (cb / 2) as usize];
     // SAFETY: `buf` holds `cb` bytes.
     let rc2 = unsafe { RegQueryValueExW(key, PCWSTR(wname.as_ptr()), None, Some(&mut ty), Some(buf.as_mut_ptr().cast::<u8>()), Some(&mut cb)) };
-    if rc2 != ERROR_SUCCESS || ty != REG_SZ {
+    if rc2 != ERROR_SUCCESS || ty != REG_SZ || cb % 2 != 0 || (cb as usize) > buf.len() * 2 {
         return None;
     }
+    buf.truncate((cb / 2) as usize);
     while buf.last() == Some(&0) {
         buf.pop();
     }
+    if buf.contains(&0) {
+        return None;
+    }
     String::from_utf16(&buf).ok()
+}
+
+/// Bytes read at most for `ShuangpinCustomName` (64 scalars of up to 2 UTF-16 units plus the NUL fit well inside).
+const SHUANGPIN_NAME_MAX_REG_BYTES: u32 = 512;
+
+/// The custom Double Pinyin display name under `root\subkey_path`, re-sanitized on every read (never trusted as stored).
+pub fn read_shuangpin_custom_name_under(root: HKEY, subkey_path: &str) -> Option<String> {
+    let key = open_path_nolink(root, subkey_path, KEY_READ).ok()?;
+    query_sz_bounded(key.0, settings::VAL_SHUANGPIN_CUSTOM_NAME, SHUANGPIN_NAME_MAX_REG_BYTES).and_then(|s| settings::sanitize_shuangpin_custom_name(&s))
+}
+
+/// [`read_shuangpin_custom_name_under`] for `HKCU\<IDS.settings_key>`.
+pub fn read_shuangpin_custom_name() -> Option<String> {
+    let hkcu = open_hkcu(KEY_READ).ok()?;
+    read_shuangpin_custom_name_under(hkcu.0, IDS.settings_key)
+}
+
+fn delete_value_key(key: HKEY, name: &str) -> Result<(), u32> {
+    let wname = wide_nul(name);
+    // SAFETY: NUL-terminated value name on a verified non-link key.
+    let rc = unsafe { RegDeleteValueW(key, PCWSTR(wname.as_ptr())) };
+    if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        Err(rc.0)
+    }
+}
+
+/// The settings key the import writes, opened (and created when absent) as ONE verified non-link key with `KEY_SET_VALUE |
+/// KEY_QUERY_VALUE` BEFORE the custom file is replaced, so a key that is readable but not writable refuses the import up front.
+pub fn open_shuangpin_key_under(root: HKEY, subkey_path: &str) -> Result<RegKey, u32> {
+    create_or_open_path_nolink(root, subkey_path, KEY_SET_VALUE)
+}
+
+/// After a stored import, through the key from [`open_shuangpin_key_under`]: `ShuangpinCustomName` (the sanitized basename, deleted when
+/// there is none), `ShuangpinScheme = 2`, then `ShuangpinCustomGen = previous + 1` (never 0), last so the host sees a complete change.
+/// Restore default keeps the generation, so the first import after it still gets a new one. An unreadable previous value counts as 0 and
+/// the value wraps to 1 after `u32::MAX`. The host can see the same `(2, generation)` for two different files in those two cases, and
+/// when the file was replaced but this write then failed (the import reports failure; the spec records that path).
+pub fn write_shuangpin_import(key: &RegKey, name: Option<&str>) -> Result<(), u32> {
+    let (rc, prev) = query_dword(key.0, settings::VAL_SHUANGPIN_CUSTOM_GEN);
+    let prev = if rc == ERROR_SUCCESS.0 { prev } else { 0 };
+    match name.and_then(settings::sanitize_shuangpin_custom_name) {
+        Some(clean) => write_sz_key(key.0, settings::VAL_SHUANGPIN_CUSTOM_NAME, &clean)?,
+        None => delete_value_key(key.0, settings::VAL_SHUANGPIN_CUSTOM_NAME)?,
+    }
+    write_dword_key(key.0, settings::VAL_SHUANGPIN_SCHEME, 2)?;
+    write_dword_key(key.0, settings::VAL_SHUANGPIN_CUSTOM_GEN, prev.wrapping_add(1).max(1))
+}
+
+/// "Restore default", through ONE verified non-link key: `ShuangpinScheme = 0`, no `ShuangpinCustomName`. `ShuangpinCustomGen` is
+/// kept as it is: the next import goes on from it, so a host that misses the reset still sees a new generation.
+pub fn write_shuangpin_reset_under(root: HKEY, subkey_path: &str) -> Result<(), u32> {
+    let key = create_or_open_path_nolink(root, subkey_path, KEY_SET_VALUE)?;
+    // Scheme first: if it fails, nothing changed (the display name of the still-active custom scheme stays).
+    write_dword_key(key.0, settings::VAL_SHUANGPIN_SCHEME, 0)?;
+    delete_value_key(key.0, settings::VAL_SHUANGPIN_CUSTOM_NAME)
 }
 
 fn write_qword_key(key: HKEY, name: &str, val: u64) -> Result<(), u32> {

@@ -42,9 +42,13 @@ const char* sj_settings_app_version(void);
 //     "cjk_spacing": bool,
 //     "demote_sensitive": bool, "rerank": bool, "rerank_level": 0|1|2,
 //     "pack_acg": bool, "pack_quotes": bool, "pack_it": bool, "pack_meme": bool, "pack_beauty": bool,
+//     "pack_medical": bool, "pack_legal": bool,
 //     "fuzzy_flags": u32, "tone3_sandhi": bool,
-//     "candidate_vertical": bool,
-//     "diag_log": bool
+//     "candidate_vertical": bool, "candidate_size": 0|1|2,
+//     "diag_log": bool,
+//     "shuangpin_scheme": 0|1|2,              // 0 Microsoft (default), 1 GB/T 34947-2017, 2 custom
+//     "shuangpin_custom_installed": bool,     // a stored custom file the host would accept
+//     "shuangpin_custom_name": "..." | null   // sanitized basename, only when installed
 //   },
 //   "update": {
 //     "auto_check": bool, "notify": bool,
@@ -120,6 +124,18 @@ int32_t sj_settings_open_download_page(intptr_t hwnd, uint32_t major, uint32_t m
 
 // Opens https://bopomola.dev/ in the default browser. Returns 1 on success, 0 on failure.
 int32_t sj_settings_open_website(intptr_t hwnd);
+
+// SHUANGPIN-SCHEME-2: imports a custom Double Pinyin scheme (Shanjie JSON, vChewing JSON, fcitx5 INI or Rime YAML, at most 64 KiB)
+// from a local drive path (NUL-terminated UTF-16). Out-pointers are cleared first. Returns 1 on success and sets *out_name_utf8 to the
+// sanitized basename (possibly empty); returns 0 on failure and sets *out_err_utf8 to a fixed zh-TW message (never a path or file
+// content). The stored scheme becomes active (ShuangpinScheme = 2). Caller frees non-NULL out strings with sj_settings_free_str.
+int32_t sj_settings_import_shuangpin_file(const uint16_t* path_utf16, char** out_name_utf8, char** out_err_utf8);
+
+// SHUANGPIN-SCHEME-2: back to Microsoft Double Pinyin; deletes the stored custom file and clears its name (the generation is kept).
+// Returns a bit set: SJ_SHUANGPIN_RESET_REGISTRY (the registry now selects Microsoft) | SJ_SHUANGPIN_RESET_FILES (the files are gone).
+#define SJ_SHUANGPIN_RESET_REGISTRY 1
+#define SJ_SHUANGPIN_RESET_FILES 2
+int32_t sj_settings_reset_shuangpin_scheme(void);
 
 #ifdef __cplusplus
 }
