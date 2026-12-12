@@ -376,7 +376,8 @@ pub fn open_shuangpin_key_under(root: HKEY, subkey_path: &str) -> Result<RegKey,
 /// After a stored import, through the key from [`open_shuangpin_key_under`]: `ShuangpinCustomName` (the sanitized basename, deleted when
 /// there is none), `ShuangpinScheme = 2`, then `ShuangpinCustomGen = previous + 1` (never 0), last so the host sees a complete change.
 /// Restore default keeps the generation, so the first import after it still gets a new one. An unreadable previous value counts as 0 and
-/// the value wraps to 1 after `u32::MAX`; only then can the host see the same `(2, generation)` for two different files.
+/// the value wraps to 1 after `u32::MAX`. The host can see the same `(2, generation)` for two different files in those two cases, and
+/// when the file was replaced but this write then failed (the import reports failure; the spec records that path).
 pub fn write_shuangpin_import(key: &RegKey, name: Option<&str>) -> Result<(), u32> {
     let (rc, prev) = query_dword(key.0, settings::VAL_SHUANGPIN_CUSTOM_GEN);
     let prev = if rc == ERROR_SUCCESS.0 { prev } else { 0 };
