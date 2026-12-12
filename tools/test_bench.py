@@ -302,16 +302,18 @@ class LegacyExport(Tmp):
             w.build()
         self.assertEqual(open(os.path.join(w.dir, "Cargo.toml")).read(), "new")
         self.assertFalse(os.path.exists(os.path.join(v.dir, "windows")))   # a tree without windows/ exports without it
+        self.assertFalse(os.path.exists(os.path.join(v.dir, "linux")))     # nor linux/
 
-    def test_a_tree_with_windows_members_exports_them_and_a_stale_export_is_redone(self):
+    def test_a_tree_with_windows_and_linux_members_exports_them_and_a_stale_export_is_redone(self):
         def stop_at_cargo(cmd, **kw):
             if cmd[0] == "cargo":
                 raise Stop
             return real_sh(cmd, **kw)
         real_sh = bench.sh
-        fp = os.path.join(self.new, "windows/proto/Cargo.toml")
-        os.makedirs(os.path.dirname(fp))
-        open(fp, "w").write("member")
+        for m in ("windows/proto", "linux/engine"):
+            fp = os.path.join(self.new, m, "Cargo.toml")
+            os.makedirs(os.path.dirname(fp))
+            open(fp, "w").write("member")
         git(self.new, "add", "-A")
         git(self.new, "commit", "-q", "-m", "windows")
         git(self.new, "branch", "-f", "feature")
@@ -323,6 +325,7 @@ class LegacyExport(Tmp):
         with mock.patch.object(bench, "sh", stop_at_cargo), self.assertRaises(Stop):
             x.build()
         self.assertEqual(open(os.path.join(x.dir, "windows/proto/Cargo.toml")).read(), "member")
+        self.assertEqual(open(os.path.join(x.dir, "linux/engine/Cargo.toml")).read(), "member")
         self.assertEqual(open(os.path.join(x.dir, "Cargo.toml")).read(), "new")   # exported again, not the stale copy
         self.assertTrue(os.path.isfile(os.path.join(x.dir, ".exported")))
 

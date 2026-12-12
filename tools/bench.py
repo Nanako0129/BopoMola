@@ -208,9 +208,10 @@ class Ver:
         if self.built:
             return
         paths = ["Cargo.toml", "Cargo.lock", "core", "cli", "data", "eval/variants.tsv"]
-        # The new repository's workspace also lists windows/* members; cargo loads every member's manifest even for `-p cli`.
-        if subprocess.run(["git", "-C", self.src, "cat-file", "-e", f"{self.sha}:windows"], capture_output=True).returncode == 0:
-            paths.append("windows")
+        # The new repository's workspace also lists windows/* and linux/* members; cargo loads every member's manifest even for `-p cli`.
+        for extra in ("windows", "linux"):
+            if subprocess.run(["git", "-C", self.src, "cat-file", "-e", f"{self.sha}:{extra}"], capture_output=True).returncode == 0:
+                paths.append(extra)
         # An export made before a path joined the list lacks it: export again rather than build a tree cargo cannot load.
         if not (os.path.exists(os.path.join(self.dir, ".exported")) and all(os.path.exists(os.path.join(self.dir, p)) for p in paths)):
             shutil.rmtree(self.dir, ignore_errors=True)
