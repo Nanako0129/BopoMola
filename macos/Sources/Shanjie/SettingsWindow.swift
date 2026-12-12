@@ -523,7 +523,7 @@ struct SettingsPageForm: View {
                         // A plain system text field the input method composes into: typing here is typing with 善解 itself.
                         TextField(MenuEntry.Text.abbreviationTry, text: $tryText)
                     }
-                    // Same place as in the menu (after 即時預測 and 可省略韻母 when shown); greyed (setting kept) when the layout is Eten, like the menu item (docs/spec/english-mixed.md §1.1, §11).
+                    // Same place as in the menu (after 即時預測 and 可省略韻母 when shown); greyed (setting kept) when the layout is Eten or Pinyin, like the menu item (docs/spec/english-mixed.md §1.1, §11).
                     Toggle(MenuEntry.Text.english, isOn: Binding(get: { model.english }, set: { model.setEnglish($0) }))
                         .disabled(!model.englishEnabled)
                     // docs/spec/english-mixed.md §1.1: one line under the toggle, as the 聊天／書面 note above is written.

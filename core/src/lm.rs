@@ -1316,6 +1316,25 @@ impl Lm {
         cfg.lam * self.prob_tri(cfg, tri, self.ctx_of(vid), Some(1), self.p_eos).log10()
     }
 
+    /// Pure LM log10 probability of a decoded word sequence given `start` (no EOS, no lambda blend, no penalties),
+    /// in the same scale as `AutoTable::lp_e` for Flypy valid-pair English promotion.
+    pub(crate) fn path_lp(&self, lex: &CappedLexicon, cfg: Scoring, start: &str, words: &[(&str, f64)]) -> f64 {
+        let mut memo = TriMemo::default();
+        let mut last_id = lex.model_id(self, start);
+        let mut prev_id = if start == "<s>" { last_id } else { None };
+        let mut total = 0.0f64;
+        for &(w, lp) in words {
+            let wid = lex.model_id(self, w);
+            let ctx = self.ctx_of(last_id);
+            let tri = self.tri_of(cfg, prev_id, last_id, &mut memo);
+            let p = self.prob_tri(cfg, tri, ctx, wid, pow10(lp));
+            total += p.log10();
+            prev_id = last_id;
+            last_id = wid;
+        }
+        total
+    }
+
     /// lm.py `eos`: lam * log10 P(</s>|v).
     pub fn eos(&self, lam: f64, v: &str) -> f64 {
         lam * self.prob(v, "</s>", self.p_eos).log10()
@@ -2521,6 +2540,9 @@ pub const MIXED_BONUS: f64 = 2.0;
 /// docs/spec/decoder.md §4.7: the mixed words that may start the segment: each (the syllables its Han part covers from the segment's start, the Han part), and
 /// the bonus (`MIXED_BONUS`; another value only from the engine's evaluation hook). The caller decides that the segment stands right behind the English part.
 pub type MixedEdges<'e, 'a> = (&'e [(usize, &'a str)], f64);
+
+/// Mixed-word edges for toneless Flypy decoding: `(syllable_count, han_part, toned_reading)` and bonus (`MIXED_BONUS`).
+pub type TonelessMixedEdges<'e, 'a> = (&'e [(usize, &'a str, &'a [String])], f64);
 
 /// A path: total score and its words.
 pub type Scored<'a> = (f64, Vec<DecodedWord<'a>>);
@@ -4625,8 +4647,9 @@ pub fn decode_segment_toneless<'a>(
     delta_sound: f64,
     recur: Option<&RecurGrams>,
     colloq: bool,
+    mixed: Option<TonelessMixedEdges<'_, 'a>>,
 ) -> Result<Vec<ScoredToneless<'a>>, Error> {
-    decode_segment_toneless_impl(lex, segs, lm, scoring, start, end, beam, learn, demote, fuzzy, delta_sound, recur, colloq, None)
+    decode_segment_toneless_impl(lex, segs, lm, scoring, start, end, beam, learn, demote, fuzzy, delta_sound, recur, colloq, mixed, None)
 }
 
 /// Lossless composition-cached equivalent of `decode_segment_toneless`: reuses DP prefix columns across
@@ -4649,6 +4672,7 @@ pub(crate) fn decode_segment_toneless_cached<'a>(
     recur_gen: u64,
     scheme_gen: u64,
     colloq: bool,
+    mixed: Option<TonelessMixedEdges<'_, 'a>>,
     cache: &mut TonelessDecodeCache,
 ) -> Result<Vec<ScoredToneless<'a>>, Error> {
     decode_segment_toneless_impl(
@@ -4665,6 +4689,7 @@ pub(crate) fn decode_segment_toneless_cached<'a>(
         delta_sound,
         recur,
         colloq,
+        mixed,
         Some((cache, recur_gen, scheme_gen)),
     )
 }
@@ -4684,6 +4709,7 @@ fn decode_segment_toneless_impl<'a>(
     delta_sound: f64,
     recur: Option<&RecurGrams>,
     colloq: bool,
+    mixed: Option<TonelessMixedEdges<'_, 'a>>,
     mut toneless_cache: Option<(&mut TonelessDecodeCache, u64, u64)>,
 ) -> Result<Vec<ScoredToneless<'a>>, Error> {
     let recur = recur.filter(|r| !r.is_empty());
@@ -4719,7 +4745,7 @@ fn decode_segment_toneless_impl<'a>(
         tri: lm.tri_of(cfg, start_prev, start_id, &mut memo),
     });
 
-    let use_tcache = toneless_cache.is_some();
+    let use_tcache = mixed.is_none() && toneless_cache.is_some();
     let mut reuse_k = 0usize;
     let mut tcache_open = use_tcache;
     if use_tcache {
@@ -5006,6 +5032,36 @@ fn decode_segment_toneless_impl<'a>(
                             }
                         }
                     }
+                }
+            }
+        }
+        for &(_, han, r_span) in mixed.iter().flat_map(|m| m.0).filter(|e| e.0 == i) {
+            let Some(s) = cand.iter().filter(|h| h.words.first().is_some_and(|w| !w.0.6)).map(|h| h.score).max_by(f64::total_cmp) else {
+                continue;
+            };
+            let sc = s + mixed.map_or(0.0, |m| m.1);
+            let nh = TonelessHyp {
+                score: sc,
+                surface: han.to_string(),
+                words: vec![((han, sc, 0.0, i, false, None, true), None, Arc::<[String]>::from(r_span))],
+                prev: start_id,
+                last: lex.model_id(lm, han),
+                ctx: lm.ctx_of(None),
+                tri: None,
+            };
+            let before = if tri_on { start } else { "" };
+            match idx.get(han).and_then(|s| s.find(before, han)) {
+                Some(q) if !(sc > cand[q].score) => {}
+                Some(q) => cand[q] = nh,
+                None => {
+                    let q = cand.len();
+                    match idx.get_mut(han) {
+                        Some(slot) => slot.push(before, han, q),
+                        None => {
+                            idx.insert(han.to_string(), TCandSlot::One(before, han, q));
+                        }
+                    }
+                    cand.push(nh);
                 }
             }
         }
@@ -7488,10 +7544,61 @@ pub(crate) mod tests {
             crate::fuzzy::DELTA_SOUND,
             None,
             false,
+            None,
         )
         .unwrap();
         assert_eq!((paths[0].1[0].0).0, "你好");
         assert_eq!(paths[0].1[0].1, vec!["ㄋㄧˇ".to_string(), "ㄏㄠˇ".to_string()]);
+
+        // Mixed-word edge ("值" under ["ㄓˊ"]) beats a higher-unigram homophone ("直") on toneless "vi".
+        let mixed_lex_text = "\
+ㄓˊ 直 -0.5
+ㄓˊ 值 -3.0
+";
+        let mixed_lex = Arc::new(crate::Lexicon::parse(mixed_lex_text).unwrap());
+        let mixed_capped = CappedLexicon::with_packs(mixed_lex, "", "", &lm, None).unwrap();
+        let vi_segs = crate::flypy::segment("vi");
+        let plain_vi = decode_segment_toneless(
+            &mixed_capped,
+            &vi_segs,
+            &lm,
+            lm.scoring(Profile::Chat),
+            "<s>",
+            End::Eos,
+            crate::BEAM_S1,
+            None,
+            false,
+            0,
+            crate::fuzzy::DELTA_SOUND,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!((plain_vi[0].1[0].0).0, "直");
+        assert!(!(plain_vi[0].1[0].0).6);
+        let r_val = vec!["ㄓˊ".to_string()];
+        let edges = [(1usize, "值", r_val.as_slice())];
+        let mixed_vi = decode_segment_toneless(
+            &mixed_capped,
+            &vi_segs,
+            &lm,
+            lm.scoring(Profile::Chat),
+            "<s>",
+            End::Eos,
+            crate::BEAM_S1,
+            None,
+            false,
+            0,
+            crate::fuzzy::DELTA_SOUND,
+            None,
+            false,
+            Some((edges.as_slice(), MIXED_BONUS)),
+        )
+        .unwrap();
+        assert_eq!((mixed_vi[0].1[0].0).0, "值");
+        assert!((mixed_vi[0].1[0].0).6, "mixed-word edge marker must be set");
+        assert_eq!(mixed_vi[0].1[0].1, r_val);
 
         // Cross-tone learning under ["ㄋㄧˋ", "ㄏㄠˋ"] with context "他" boosts "匿號" above "你好".
         let mut learner = Learner::default();
@@ -7524,6 +7631,7 @@ pub(crate) mod tests {
             crate::fuzzy::DELTA_SOUND,
             None,
             false,
+            None,
         )
         .unwrap();
         assert_eq!((learned_paths[0].1[0].0).0, "匿號");
@@ -7566,6 +7674,7 @@ pub(crate) mod tests {
             crate::fuzzy::DELTA_SOUND,
             None,
             false,
+            None,
         )
         .unwrap();
         assert_eq!((f_paths[0].1[0].0).0, "宗");
@@ -7997,10 +8106,10 @@ pub(crate) mod tests {
             let rec_ref = recur.map(|(r, _)| r);
             let rec_gen = recur.map_or(0, |(_, g)| g);
             let uncached = decode_segment_toneless(
-                &capped, segs, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, colloq,
+                &capped, segs, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, colloq, None,
             );
             let cached = decode_segment_toneless_cached(
-                &capped, segs, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, rec_gen, 1, colloq, cache,
+                &capped, segs, &lm, 0.5, start, end, 12, learn, demote, fuzzy, crate::fuzzy::DELTA_SOUND, rec_ref, rec_gen, 1, colloq, None, cache,
             );
             match (uncached, cached) {
                 (Ok(a), Ok(b)) => assert_toneless_bits_eq(&a, &b, label),
@@ -8070,11 +8179,11 @@ pub(crate) mod tests {
         );
         let mut tcache = TonelessDecodeCache::default();
         assert_eq!(
-            decode_segment_toneless_cached(&tiny_capped, &segs[..1], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, &mut tcache).unwrap_err(),
+            decode_segment_toneless_cached(&tiny_capped, &segs[..1], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, None, &mut tcache).unwrap_err(),
             Error::NoPath { len: 1 }
         );
         assert_eq!(
-            decode_segment_toneless_cached(&tiny_capped, &segs[..2], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, &mut tcache).unwrap_err(),
+            decode_segment_toneless_cached(&tiny_capped, &segs[..2], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, None, &mut tcache).unwrap_err(),
             Error::NoPath { len: 2 }
         );
 
@@ -8093,11 +8202,26 @@ pub(crate) mod tests {
         let tie_dem = Demote::parse("ㄋㄧ\t乙\t3.5\ttest\ttest\nㄋㄧ\t甲\t3.5\ttest\ttest\n").unwrap();
         let tie_capped = CappedLexicon::new(tie_lex, "", &lm, Some(&tie_dem)).unwrap();
         let ni = crate::flypy::segment("ni");
-        let tie_uncached = decode_segment_toneless(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, false).unwrap();
+        let tie_uncached = decode_segment_toneless(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, false, None).unwrap();
         assert_eq!(tie_uncached[0].1[0].0 .0, "甲", "first-seen tie order must keep 甲 ahead of 丙");
         let mut tie_cache = TonelessDecodeCache::default();
-        let tie_cached = decode_segment_toneless_cached(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, &mut tie_cache).unwrap();
+        let tie_cached = decode_segment_toneless_cached(&tie_capped, &ni, &lm, 0.0, "<s>", End::Eos, 1, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, None, &mut tie_cache).unwrap();
         assert_toneless_bits_eq(&tie_uncached, &tie_cached, "flypy-beam1-tie-order");
+
+        // 7. Mixed edges bypass the cache without polluting cached plain prefix columns.
+        let mixed_r = vec!["ㄋㄧˇ".to_string(), "ㄏㄠˇ".to_string()];
+        let mixed_edges = [(2usize, "你號", mixed_r.as_slice())];
+        let mixed_uncached = decode_segment_toneless(
+            &capped, &segs[..2], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, false, Some((&mixed_edges, MIXED_BONUS)),
+        )
+        .unwrap();
+        let mixed_cached = decode_segment_toneless_cached(
+            &capped, &segs[..2], &lm, 0.5, "<s>", End::Eos, 12, None, true, 0, crate::fuzzy::DELTA_SOUND, None, 0, 1, false, Some((&mixed_edges, MIXED_BONUS)), &mut cache,
+        )
+        .unwrap();
+        assert_toneless_bits_eq(&mixed_uncached, &mixed_cached, "flypy-mixed-bypass");
+        assert!((mixed_cached[0].1[0].0).6);
+        check(&mut cache, &segs[..3], "<s>", End::Eos, None, true, 0, None, false, "flypy-after-mixed-bypass");
     }
 
     #[test]
@@ -8129,6 +8253,7 @@ pub(crate) mod tests {
                 crate::fuzzy::DELTA_SOUND,
                 None,
                 colloq,
+                None,
             )
         };
         let on = run(true).unwrap();

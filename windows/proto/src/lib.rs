@@ -238,6 +238,13 @@ pub struct ClientConfig {
     pub candidate_size: u8,
 }
 
+impl ClientConfig {
+    /// Whether in-composition ASCII mode (`set_ascii(1)`) and Shift-letter English runs are supported for this config.
+    pub const fn ascii_on(&self) -> bool {
+        (self.layout == 0 && !self.abbreviation) || self.layout == 2
+    }
+}
+
 impl Default for ClientConfig {
     fn default() -> Self {
         settings::Settings::default().to_client_config(0, 0, LEARNING_STATUS_UNAVAILABLE)

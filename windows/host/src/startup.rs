@@ -141,7 +141,7 @@ pub fn menu_action_precondition_ok(
         | MenuAction::OpenSettings
         | MenuAction::OpenClearLearning => true,
         MenuAction::ToggleAbbreviation => cfg.prediction && !matches!(cfg.layout, 2 | 3),
-        MenuAction::ToggleEnglish => cfg.layout == 0,
+        MenuAction::ToggleEnglish => matches!(cfg.layout, 0 | 2),
         MenuAction::ToggleRerank => cfg.demote_sensitive && cfg.rerank_levels_mask != 0,
         MenuAction::ToggleThisAppChat => may_toggle_chat && cfg.profile_mode == 0,
         MenuAction::OpenUpdatePage => release_ids && !timing && cfg.update_avail != (0, 0, 0) && cfg.update_avail > current_ver,
@@ -417,13 +417,15 @@ mod tests {
         assert!(!menu_action_precondition_ok(MenuAction::ToggleAbbreviation, &cfg, true, true, false, (1, 0, 0)));
         cfg.prediction = true;
 
-        // ToggleEnglish requires layout == 0 (neither ETen, Flypy, nor Pinyin).
+        // ToggleEnglish requires layout in {0 (Standard), 2 (Flypy)} (neither ETen nor Pinyin).
+        cfg.layout = 0;
+        assert!(menu_action_precondition_ok(MenuAction::ToggleEnglish, &cfg, true, true, false, (1, 0, 0)));
         cfg.layout = 1;
         assert!(!menu_action_precondition_ok(MenuAction::ToggleEnglish, &cfg, true, true, false, (1, 0, 0)));
         cfg.layout = 2;
         assert!(menu_action_precondition_ok(MenuAction::SetLayoutFlypy, &cfg, true, true, false, (1, 0, 0)));
         assert!(!menu_action_precondition_ok(MenuAction::ToggleAbbreviation, &cfg, true, true, false, (1, 0, 0)));
-        assert!(!menu_action_precondition_ok(MenuAction::ToggleEnglish, &cfg, true, true, false, (1, 0, 0)));
+        assert!(menu_action_precondition_ok(MenuAction::ToggleEnglish, &cfg, true, true, false, (1, 0, 0)));
         cfg.layout = 3;
         assert!(menu_action_precondition_ok(MenuAction::SetLayoutPinyin, &cfg, true, true, false, (1, 0, 0)));
         assert!(!menu_action_precondition_ok(MenuAction::ToggleAbbreviation, &cfg, true, true, false, (1, 0, 0)));

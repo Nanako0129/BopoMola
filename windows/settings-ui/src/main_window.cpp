@@ -549,7 +549,7 @@ void MainWindow::UpdateDynamicControls() {
     setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2 && s.layout != 3);
 
     const bool stdLayout = (s.layout == 0);
-    setToggleEnabled(m_ctrls.englishToggle, stdLayout);
+    setToggleEnabled(m_ctrls.englishToggle, stdLayout || s.layout == 2);
     setToggleEnabled(m_ctrls.engRawPreeditToggle, stdLayout && s.english && !s.abbreviation);
     if (m_ctrls.engRawPreeditSubtitle) {
         if (msScheme) {
