@@ -57,6 +57,9 @@ fn the_entered_row_keeps_its_space_with_an_english_run_open() {
         let mut e = app(scheme, 0);
         let want = trace(&mut e, "s u 3 H i Tab _");
         assert!(!e.syllables().iter().any(|r| r == "_punct_ "), "the original rules end the run without a space");
+        let mut inline = app(scheme, 0);
+        inline.set_english_space_after_run(true).unwrap();
+        assert!(trace(&mut inline, "s u 3 H i Tab _") == want);
         for b in [1, 2] {
             assert!(trace(&mut app(scheme, b), "s u 3 H i Tab _") == want, "scheme {scheme}, preference {b}");
         }

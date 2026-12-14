@@ -262,6 +262,7 @@ public final class MemorySpacingStore: SpacingStore {
 public protocol EnglishStore: AnyObject {
     var english: Bool? { get set }
     var englishRawPreedit: Bool? { get set }
+    var englishSpaceAfterRun: Bool? { get set }
     /// The choice under it (docs/spec/english-mixed.md §11): a key typed over the symbol already in its column is English
     /// (`ok`, `rust`, `gta6`). `nil` means never chosen, which is false (docs/spec/english-mixed.md §10.1; true earlier).
     var englishOverwrite: Bool? { get set }
@@ -278,6 +279,7 @@ public protocol EnglishStore: AnyObject {
 public final class MemoryEnglishStore: EnglishStore {
     public var english: Bool?
     public var englishRawPreedit: Bool?
+    public var englishSpaceAfterRun: Bool?
     public var englishOverwrite: Bool?
     public var englishKeyOrder: Bool?
     public var englishReversalGuard: Bool?
@@ -811,6 +813,7 @@ public final class Shell {
     /// switch it ships (the app shows it).
     private(set) var englishOn = false
     private(set) var englishRawPreeditOn = false
+    private(set) var englishSpaceAfterRunOn = false
     /// docs/spec/english-mixed.md §11: whether a key typed over the symbol already in its column is English (default false since
     /// docs/spec/english-mixed.md §10.1: `UserDefaults` key `englishOverwrite`, absent is false); sent to every
     /// engine `build()` makes. Only matters while `englishOn`.
@@ -1142,6 +1145,9 @@ public final class Shell {
     /// The 中英混打（實驗） menu item and settings toggle: available on Standard Zhuyin and Flypy (in Eten and Pinyin
     /// English mixing does nothing, so the switch is greyed while the checkmark/toggle still shows the stored choice).
     var englishEnabled: Bool { mode == .standard || mode == .flypy }
+    var englishSpaceAfterRunEnabled: Bool {
+        mode == .standard && englishOn && !abbreviationOn && spaceBehavior == .original
+    }
     /// docs/spec/english-mixed.md §17: raw-key display is a Zhuyin shadow feature (standard layout, English mixing on, abbreviation off).
     var englishRawPreeditEnabled: Bool { mode == .standard && englishOn && !abbreviationOn }
     /// The four fuzzy sound-pair checkboxes: disabled in Pinyin, which has built-in tolerant fuzzy matching (`effective_fuzzy_for` == 0).
@@ -1386,6 +1392,7 @@ public final class Shell {
         spacingOn = spacingStore.spacing == true
         self.englishStore = englishStore
         englishRawPreeditOn = englishStore.englishRawPreedit ?? false
+        englishSpaceAfterRunOn = englishStore.englishSpaceAfterRun ?? false
         englishOn = englishStore.english ?? true // docs/spec/english-mixed.md §1.1, §11: on unless the person turned it off (a saved value wins)
         englishOverwriteOn = englishStore.englishOverwrite ?? false // docs/spec/english-mixed.md §10.1: was true
         englishKeyOrderOn = englishStore.englishKeyOrder ?? true // zhen-revert: was false; a saved false stays false
@@ -1485,6 +1492,10 @@ public final class Shell {
 
     func applyAbbreviation(_ on: Bool) {
         if let o = owner { o.applyAbbreviation(on) } else { dropOnFailure(setAbbreviation(on)) }
+    }
+
+    func applyEnglishSpaceAfterRun(_ on: Bool) {
+        if let o = owner { o.applyEnglishSpaceAfterRun(on) } else { dropOnFailure(setEnglishSpaceAfterRun(on)) }
     }
 
     func applyEnglishRawPreedit(_ on: Bool) {
@@ -1670,6 +1681,13 @@ public final class Shell {
         abbreviationStore.abbreviation = on
         defer { changed() }
         return engine?.setAbbreviation(on)
+    }
+
+    func setEnglishSpaceAfterRun(_ on: Bool) -> CoreResult? {
+        englishSpaceAfterRunOn = on
+        englishStore.englishSpaceAfterRun = on
+        defer { changed() }
+        return engine?.setEnglishSpaceAfterRun(on)
     }
 
     /// Display-only preference; update the current owner without settling the composition.
@@ -2170,6 +2188,9 @@ public final class Shell {
         if case .failed(let c) = e.setEnglishRawPreedit(englishRawPreeditOn) {
             Log.shell.error("shanjie_engine_set_english_raw_preedit failed, code \(c)")
         }
+        if case .failed(let c) = e.setEnglishSpaceAfterRun(englishSpaceAfterRunOn) {
+            Log.shell.error("shanjie_engine_set_english_space_after_run failed, code \(c)")
+        }
         // And the overwrite choice (docs/spec/english-mixed.md §11), every time for the same reason.
         if case .failed(let c) = e.setEnglishOverwrite(englishOverwriteOn) {
             Log.shell.error("shanjie_engine_set_english_overwrite failed, code \(c)")
@@ -2500,6 +2521,17 @@ public final class Shell {
 
     /// The hint shown while an English run is open (docs/spec/english-mixed.md §4.6).
     static let englishRunHint = "空白：英文斷開"
+    static let englishRunSpaceHint = "空白：英文斷開並插入空格"
+    static let englishRunCommitHint = "空白：送出並加空格"
+
+    private var englishRunHintText: String {
+        if spaceBehaviorEnabled && spaceBehavior != .original {
+            return spaceBehavior == .commit && composingCursor == composingLength
+                ? Self.englishRunCommitHint
+                : Self.englishRunSpaceHint
+        }
+        return englishSpaceAfterRunEnabled && englishSpaceAfterRunOn ? Self.englishRunSpaceHint : Self.englishRunHint
+    }
 
     /// The hint in the candidate window's place, in the prediction row's orientation. It is not a candidate list, so Page Up /
     /// Down see no vertical window (`verticalOpen` is false for the prediction row).
@@ -2511,7 +2543,7 @@ public final class Shell {
         hintShown = true
         rowShown = false
         endPredWait()
-        panel.showHint(Self.englishRunHint, vertical: shownVertical, lineRect: lineRect, appearance: appearance, glassTint: glassTint,
+        panel.showHint(englishRunHintText, vertical: shownVertical, lineRect: lineRect, appearance: appearance, glassTint: glassTint,
                         level: level)
     }
 
@@ -2887,6 +2919,14 @@ public final class Session {
         }
     }
 
+    func applyEnglishSpaceAfterRun(_ on: Bool) {
+        switch shell.setEnglishSpaceAfterRun(on) {
+        case .ok(let o)? where shell.owner === self && shell.hintShown: apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
     func applyEnglishRawPreedit(_ on: Bool) {
         switch shell.setEnglishRawPreedit(on) {
         case .ok(let o)? where shell.owner === self: apply(o)
@@ -2992,9 +3032,13 @@ public final class Session {
         if case .failed(let c)? = shell.setCtrlPunct(on) { _ = fail(c) }
     }
 
-    /// 空白鍵: nothing shown changes, so only a failure is handled.
+    /// 空白鍵: refresh the hint if a run is open and the hint is already visible.
     func applySpaceBehavior(_ b: SpaceBehavior) {
-        if case .failed(let c)? = shell.setSpaceBehavior(b) { _ = fail(c) }
+        switch shell.setSpaceBehavior(b) {
+        case .ok(let o)? where shell.owner === self && shell.hintShown: apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
     }
 
     func applyHalfPunctMask(_ mask: UInt32) {

@@ -438,7 +438,8 @@ int32_t shanjie_engine_set_candidate_length_cap(ShanjieEngine *engine, uint32_t 
 //   - Shift+letter starts a run too (the unfinished syllable's key record, then the shifted letter); the output
 //     fields mark the run in preedit (0 and 0 otherwise). Without set_english the Shift rules (docs/spec/keys-and-composition.md §4.1 rules 13, 21, 22) are unchanged.
 //   - With the cursor right after an English token or a space unit, no unfinished syllable and no window open, Space inserts
-//     a half-width space as one unit (like a punctuation mark): the first Space after a run ends it, the second types a space.
+//     a half-width space as one unit (like a punctuation mark). By default the first Space ends a run and the second types a space.
+//     See set_english_space_after_run and set_space_behavior for one-press spacing.
 //     With the cursor at 0 in front of one of them Space opens nothing; a space unit has no list at all (Down opens nothing).
 //   - An English token or space unit that reaches the composition cap sends the whole composition (at 128 under scheme 0) or the leading
 //     segment (past 31 under scheme 1) in `commit` of that call's output (the key that did it, the pick, or the settings call), never in a later one.
@@ -464,6 +465,9 @@ int32_t shanjie_engine_set_english_overwrite(ShanjieEngine *engine, uint32_t ena
 // Esc-restored Zhuyin and a key record at its length limit retain Zhuyin display (docs/spec/english-mixed.md §17).
 // Returns a snapshot without committing or resetting composition. Codes as set_english_overwrite; invalid values leave state unchanged.
 int32_t shanjie_engine_set_english_raw_preedit(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
+// With set_space_behavior(0), plain Space ending an open mixed-input English run also inserts a half-width space.
+// Default 0; same snapshot and codes as set_english_overwrite.
+int32_t shanjie_engine_set_english_space_after_run(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
 // Read-only UTF-16 range, in the current preedit, of the unfinished Zhuyin syllable(s) as displayed: their symbols, or their
 // raw keys with set_english_raw_preedit. A shell can count the range as one syllable however it is shown (the macOS browser
 // first-syllable rule, docs/spec/prediction.md §9.2). Both outputs are 0 without unfinished Zhuyin (an open English run is excluded).

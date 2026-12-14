@@ -1700,6 +1700,7 @@ pub struct Engine {
     /// column order and a tone key that makes a syllable the lexicon lacks: `set_english_key_order`). Both default on. The
     /// out-of-order trigger (b) fires only while `english_key_order` is on and `english_reversal_guard` is off.
     english_overwrite: bool,
+    english_space_after_run: bool,
     english_key_order: bool,
     /// docs/spec/english-mixed.md §1.1, §3.2: while on (default), a key in a column before a filled one is never English (trigger (b) does not fire,
     /// whatever `english_key_order` says): `set_english_reversal_guard`.
@@ -2989,6 +2990,7 @@ impl Engine {
             shadow_key: [None; 3],
             typed: String::new(),
             english_overwrite: true,
+            english_space_after_run: false,
             english_key_order: true,
             english_reversal_guard: true,
             ascii: false,
@@ -4525,6 +4527,13 @@ impl Engine {
         self.handled()
     }
 
+    /// Under the original Space rules, whether plain Space ending an open mixed-input English run also inserts a space unit.
+    pub fn set_english_space_after_run(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.english_space_after_run = on;
+        self.setting_changed();
+        self.handled()
+    }
+
     /// docs/spec/english-mixed.md §11 as docs/spec/english-mixed.md §1.1, §1.2, §3.2 changes it: the key-order switch (default on) covers the keys out of
     /// column order (rule 9) and the tone key that makes a syllable the lexicon lacks (rule 10). Only where `shadow_on`; an English
     /// run is text and stays. Returns the snapshot.
@@ -5362,7 +5371,7 @@ impl Engine {
     }
 
     /// A key while the run is open (docs/spec/english-mixed.md §4.1, §4.2, §4.3, §4.5): letters and the Zhuyin keys that are not letters
-    /// go on it, a tone key goes on it or splits it, Backspace and Esc take it off, Space ends it and is eaten, every other key ends it
+    /// go on it, a tone key goes on it or splits it, Backspace and Esc take it off, Space ends it under the configured rules, every other key ends it
     /// and is then handled as it would be. Esc on a run a revert opened puts the Zhuyin replay of its characters in its place.
     fn run_key(&mut self, k: Key) -> Result<Output, EngineError> {
         let m = k.modifiers;
@@ -5426,9 +5435,12 @@ impl Engine {
             }
             KeyKind::Space => {
                 // docs/spec/keys-and-composition.md §4.1.4: with the Space preference set, one press ends the run and types the space (or commits).
-                if m == 0 {
+                if m == 0 && !self.space_hold {
                     if let Some(r) = self.pref_space_after_run() {
                         return r;
+                    }
+                    if self.english_space_after_run && self.shadow_on() && !self.ascii {
+                        return self.end_run_with_space(' ');
                     }
                 }
                 let commit = self.end_run()?;

@@ -561,6 +561,25 @@ static int run_english(const char *dir) {
   o = 0;
   CHECK(1023, shanjie_engine_key(e, kind_key(2), &o) == 0 && o != 0 && str_eq(o->preedit, "ok") && o->candidate_count == 0 && o->english_run_utf16_len == 0);
   shanjie_output_free(o);
+  o = 0;
+  CHECK(1064, shanjie_engine_reset(e, 1, &o) == 0 && o != 0);
+  shanjie_output_free(o);
+  o = type_last(e, "ok");
+  CHECK(1065, o != 0 && o->english_run_utf16_len == 2);
+  shanjie_output_free(o);
+  o = &dummy;
+  CHECK(1066, shanjie_engine_set_english_space_after_run(0, 1, &o) == 1 && o == 0);
+  CHECK(1067, shanjie_engine_set_english_space_after_run(e, 1, 0) == 1);
+  CHECK(1068, shanjie_engine_set_english_space_after_run(e, 1, &o) == 0 && o != 0 && o->handled == 1 &&
+                  str_eq(o->commit, "") && str_eq(o->preedit, "ok") && o->english_run_utf16_len == 2);
+  shanjie_output_free(o);
+  o = &dummy;
+  CHECK(1069, shanjie_engine_set_english_space_after_run(e, 2, &o) == 2 && o == 0);
+  CHECK(1070, shanjie_engine_key(e, kind_key(2), &o) == 0 && o != 0 && str_eq(o->preedit, "ok ") && o->english_run_utf16_len == 0);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1071, shanjie_engine_set_english_space_after_run(e, 0, &o) == 0 && o != 0 && str_eq(o->preedit, "ok "));
+  shanjie_output_free(o);
   shanjie_engine_free(e);
   return 0;
 }

@@ -187,6 +187,7 @@
 | `set_abbreviation` | 0 |
 | `set_candidate_length_cap` | 0 |
 | `set_english` | 0 |
+| `set_english_space_after_run` | 0（空白鍵使用原有規則時，結束行內英文段不插入空格，`docs/spec/english-mixed.md` §5.4）；接受 0、1，快照與回傳碼同 `set_english_overwrite` |
 | `set_english_raw_preedit` | 0（未完成音節顯示原始按鍵；不改判定） |
 | `set_english_overwrite` | 1 |
 | `set_english_key_order` | 1 |

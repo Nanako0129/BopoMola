@@ -92,14 +92,16 @@ impl Engine {
             commit.push(self.pref_space());
             return Some(Ok(self.view(true, commit)));
         }
-        Some((|| {
-            let sent = self.end_run()?;
-            self.clear_pred();
-            self.pred_dirty = true;
-            let p = self.pref_space();
-            let mut o = self.insert_token(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None)?;
-            o.commit.insert_str(0, &sent);
-            Ok(o)
-        })())
+        Some(self.end_run_with_space(self.pref_space()))
+    }
+
+    /// Settle the run and insert an editable space, keeping any automatic sends in order.
+    pub(super) fn end_run_with_space(&mut self, space: char) -> Result<Output, EngineError> {
+        let sent = self.end_run()?;
+        self.clear_pred();
+        self.pred_dirty = true;
+        let mut o = self.insert_token(format!("{PUNCT_PREFIX}{space}"), Some(space.to_string()), None)?;
+        o.commit.insert_str(0, &sent);
+        Ok(o)
     }
 }

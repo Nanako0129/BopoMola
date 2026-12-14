@@ -499,6 +499,54 @@ fn space_twice_types_a_space_unit_and_one_backspace_takes_it() {
 }
 
 #[test]
+fn space_after_run_can_break_and_insert_a_space_with_one_key() {
+    let mut e = win();
+    run(&mut e, "S-w i n");
+    e.set_english_space_after_run(true).unwrap();
+    let o = run(&mut e, "_");
+    assert_eq!(o.preedit, "Win ");
+    assert_eq!(o.english_run_utf16_len, 0);
+    assert_eq!(run(&mut e, "BS").preedit, "Win");
+    assert_eq!(run(&mut e, "Enter").commit, "Win");
+
+    let o = run(&mut e, "s u 3 _");
+    assert!(!o.candidates.is_empty(), "Space still opens Chinese candidates");
+    e.reset(ResetMode::Discard);
+    assert_eq!(run(&mut e, "o k _").preedit, "ok ");
+    assert_eq!(run(&mut e, "Esc").preedit, "");
+
+    let marks = "，".repeat(MAX_SYLLABLES - 1);
+    for _ in 0..MAX_SYLLABLES - 1 {
+        e.key(Key::ch(',', MOD_SHIFT)).unwrap();
+    }
+    let o = run(&mut e, "S-w i n _");
+    assert_eq!(o.commit, format!("{marks}Win"));
+    assert_eq!(o.preedit, " ");
+    assert_eq!(run(&mut e, "Esc").preedit, "");
+}
+
+#[test]
+fn space_after_run_leaves_explicit_space_preferences_in_charge() {
+    for (behavior, commit, preedit) in [(1, "Win ", ""), (2, "", "Win ")] {
+        let mut e = win();
+        e.set_space_behavior(behavior).unwrap();
+        e.set_english_space_after_run(true).unwrap();
+        let o = run(&mut e, "S-w i n _");
+        assert_eq!((o.commit.as_str(), o.preedit.as_str()), (commit, preedit));
+    }
+}
+
+#[test]
+fn space_after_run_requires_an_open_run_before_space() {
+    let mut e = win();
+    e.set_english_space_after_run(true).unwrap();
+    let o = run(&mut e, "c u p _");
+    assert_eq!(o.preedit, "cup");
+    assert_eq!(o.english_run_utf16_len, 0);
+    assert_eq!(run(&mut e, "Esc").preedit, "");
+}
+
+#[test]
 fn space_after_chinese_a_mark_or_an_unfinished_syllable_is_as_before() {
     // Chinese in front: Space lists the candidates (rules 15 and 16), no space unit.
     let mut e = win();

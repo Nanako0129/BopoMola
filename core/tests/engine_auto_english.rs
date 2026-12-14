@@ -200,6 +200,12 @@ fn space_makes_the_token_and_esc_right_after_brings_the_syllable_back() {
     assert!(e.english_reverted() == Some(Revert::Auto));
     let l = list(&mut e);
     assert!(l.first().map(String::as_str) == Some("speech") && l.last() == Some(&first_entry(&e, "ㄘㄣ")), "{l:?}");
+    // The inline option only applies to a run already open before Space.
+    let mut inline = app();
+    inline.set_english_space_after_run(true).unwrap();
+    assert_eq!(run(&mut inline, "s p e e c h _").preedit, "speech");
+    run(&mut inline, "Esc");
+    assert_eq!(inline.syllables(), ["ㄘㄣ"]);
     // Esc right after: the syllable those keys are today, the cursor behind it, and the two English items at the end of its list.
     let mut e = app();
     run(&mut e, "s p e e c h _");

@@ -576,6 +576,15 @@ fn same(a: &[Output], b: &[Output]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 
+#[test]
+fn mixed_word_split_takes_priority_over_space_after_run() {
+    let mut e = letters();
+    e.set_english_space_after_run(true).unwrap();
+    let o = run(&mut e, "S-k g j _");
+    assert_eq!(o.preedit, "K書");
+    assert!(e.english_split());
+}
+
 /// Shift+K, ㄕㄨ, Space: the run splits at Space into the token `K` and the syllable, and the table's word shows.
 #[test]
 fn shift_letter_and_a_reading_split_at_space() {

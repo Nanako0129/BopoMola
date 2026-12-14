@@ -545,6 +545,8 @@ struct SettingsPageForm: View {
                     // docs/spec/english-mixed.md §1.1: one line under the toggle, as the 聊天／書面 note above is written.
                     Text(MenuEntry.Text.englishDigitsNote)
                         .font(.caption).foregroundStyle(.secondary)
+                    Toggle(SettingsModel.englishSpaceAfterRunTitle, isOn: Binding(get: { model.englishSpaceAfterRun }, set: { model.setEnglishSpaceAfterRun($0) }))
+                        .disabled(!model.englishSpaceAfterRunEnabled)
                     Toggle(SettingsModel.englishRawPreeditTitle, isOn: Binding(get: { model.englishRawPreedit }, set: { model.setEnglishRawPreedit($0) }))
                         .disabled(!model.englishRawPreeditEnabled)
                     Text(SettingsModel.englishRawPreeditNote)
