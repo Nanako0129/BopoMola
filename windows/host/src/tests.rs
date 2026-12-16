@@ -2036,13 +2036,18 @@ fn prediction_row_tab_digit_esc_and_t_pick_over_pipe() {
         _ => fail("out-of-range T_PICK did not return Out"),
     }
 
-    // Valid `Pick(0)` selects item 0 and invokes `pred_take`.
+    // Valid `Pick(0)` selects item 0, invokes `pred_take`, and schedules the async continuation row (`PRED-CHAIN-2`).
     let t_before = probe::PRED_TAKE_CALLS.load(Ordering::SeqCst);
-    match a.call(&ClientMsg::Pick { ctx, index: 0, allow_learning: true }) {
-        ServerMsg::Out(o) => check(o.ran && !o.core_error && o.handled && !o.preedit.is_empty() && !o.pred_pending && o.candidates.is_empty() && proto::out_ok(&o), "valid T_PICK selects prediction"),
+    let picked = match a.call(&ClientMsg::Pick { ctx, index: 0, allow_learning: true }) {
+        ServerMsg::Out(o) => {
+            check(o.ran && !o.core_error && o.handled && !o.preedit.is_empty() && o.pred_pending && o.candidates.is_empty() && proto::out_ok(&o), "valid T_PICK selects prediction and schedules continuation row");
+            o
+        }
         _ => fail("valid T_PICK did not return Out"),
-    }
+    };
     check(probe::PRED_TAKE_CALLS.load(Ordering::SeqCst) > t_before, "T_PICK invokes pred_take");
+    let chain_row = pipe_wait_pred_snapshot(&mut a, ctx, 0, picked);
+    check(!chain_row.candidates.is_empty() && chain_row.candidate_selected == -1 && !chain_row.pred_pending, "T_PICK continuation row delivered over pipe");
 
     a.send(&ClientMsg::Release { ctx });
     std::thread::sleep(Duration::from_millis(50));

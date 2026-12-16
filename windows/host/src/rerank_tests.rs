@@ -1042,7 +1042,7 @@ fn async_prediction_triggers_poll_order_zero_cand_and_no_change() {
     idle();
     pred_idle();
 
-    // 3. Trigger 3 (`pick`): invokes both `rerank_take` and `pred_take`, and clears the passive row.
+    // 3. Trigger 3 (`pick`): invokes both `rerank_take` and `pred_take`, and schedules the async continuation row (`PRED-CHAIN-2`).
     let o_ni = type_keys(a, "s u 3");
     let _ = if o_ni.pred_pending { wait_pred_snapshot(a, 0).1 } else { o_ni };
     let rr_before_pick = probe::RERANK_TAKE_CALLS.load(Ordering::SeqCst);
@@ -1056,9 +1056,14 @@ fn async_prediction_triggers_poll_order_zero_cand_and_no_change() {
     check(
         probe::RERANK_TAKE_CALLS.load(Ordering::SeqCst) > rr_before_pick
             && probe::PRED_TAKE_CALLS.load(Ordering::SeqCst) > t_before_pick
-            && !picked.pred_pending
+            && picked.pred_pending
             && picked.candidates.is_empty(),
-        "engine::pick invokes rerank_take + pred_take and clears passive row",
+        "engine::pick invokes rerank_take + pred_take and schedules async continuation row",
+    );
+    let (_, chain_snap) = wait_pred_snapshot(a, 0);
+    check(
+        !chain_snap.candidates.is_empty() && chain_snap.candidate_selected == -1 && !chain_snap.pred_pending,
+        "async continuation pred_apply delivers passive next-word row",
     );
     engine::release(a);
     idle();

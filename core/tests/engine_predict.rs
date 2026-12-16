@@ -522,7 +522,7 @@ fn digits_select_and_out_of_range_digits_are_swallowed() {
     e.key(kind(KeyKind::Tab)).unwrap();
     let o = e.key(digit(2)).unwrap();
     assert_eq!(o.preedit, r[1], "digit 2 picks the second item");
-    assert_no_row(&o);
+    assert_passive(&o);
     // A short row: digit 9 is beyond it and does nothing (still entered, same row).
     let (mut e, o) = build(A.0, A.1, "ㄌㄧㄚ");
     let r = row(&o);
@@ -591,7 +591,7 @@ fn selection_replaces_the_readings_moves_the_cursor_and_fixes_the_word() {
     let i = r.iter().position(|w| w == "奶茶").unwrap();
     let o = e.pick(i).unwrap().unwrap();
     assert_eq!((o.preedit.as_str(), o.cursor_utf16), ("奶茶", 2));
-    assert_no_row(&o);
+    assert_passive(&o);
     // The cursor is behind the word: one more syllable goes to its right.
     let o = send(&mut e, syl_keys("ㄅㄚ"));
     assert!(o.preedit.starts_with("奶茶"), "the fixed word stays: {}", o.preedit);
@@ -616,7 +616,7 @@ fn selection_replaces_the_readings_moves_the_cursor_and_fixes_the_word() {
     let i = row(&o).iter().position(|w| w == "早上").expect("早上 in the row");
     let o = e.pick(i).unwrap().unwrap();
     assert_eq!((o.preedit.as_str(), o.cursor_utf16), ("明天早上", 4));
-    assert_no_row(&o);
+    assert_passive(&o);
     // The word is fixed: a further syllable does not change it.
     let o = send(&mut e, syl_keys("ㄗㄞˋ"));
     assert!(o.preedit.starts_with("明天早上"), "{}", o.preedit);
@@ -666,6 +666,11 @@ fn pick_selects_from_the_passive_row_and_fails_without_any_row() {
     assert!(e.pick(r.len()).unwrap().is_none(), "outside the row");
     let o = e.pick(1).unwrap().expect("click on the not-entered row selects at once");
     assert_eq!(o.preedit, r[1]);
+    assert_passive(&o);
+    let r2 = row(&o);
+    let o2 = e.pick(0).unwrap().expect("click on the passive continuation row selects the next word");
+    assert_eq!(o2.preedit, format!("{}{}", r[1], r2[0]));
+    e.key(kind(KeyKind::Esc)).unwrap();
     assert!(e.pick(0).unwrap().is_none(), "no row and no candidate window");
     // Entered row: same.
     let (mut e, o) = build(A.0, A.1, A.2);
@@ -2260,7 +2265,7 @@ fn abbreviation_two_units_show_and_select_milk_tea() {
     assert!(row(&o).contains(&"奶茶".to_string()), "{:?}", row(&o));
     let o = pick_word(&mut e, "奶茶");
     assert_eq!((o.preedit.as_str(), o.cursor_utf16), ("奶茶", 2));
-    assert_no_row(&o);
+    assert_passive(&o);
     assert_eq!(e.key(kind(KeyKind::Enter)).unwrap().commit, "奶茶");
     let r = e.learner().records();
     assert_eq!(r.len(), 1);
@@ -3080,7 +3085,10 @@ fn a_row_item_chosen_with_a_pending_syllable_equals_tab_then_the_digit() {
     let (oa, ob) = (must(a.key(digit(2))), must(b.key(digit(2))));
     assert_eq!(oa.preedit, ob.preedit);
     assert_ne!(oa.preedit, o.preedit, "something was chosen");
-    assert!(oa == ob);
+    // Option 1 (docs/spec/prediction.md §3.4 / §5): candidate-window pick closes cleanly, while direct row pick chains; all other Output fields match.
+    assert_no_row(&oa);
+    assert_passive(&ob);
+    assert!(oa == Output { candidates: Vec::new(), total: 0, ..ob.clone() });
 }
 
 #[test]
@@ -3094,7 +3102,9 @@ fn a_row_item_chosen_from_the_window_equals_tab_then_the_digit() {
     b.key(kind(KeyKind::Tab)).unwrap();
     let ob = must(b.key(digit(2)));
     assert_eq!(oa.preedit, row(&o)[1], "the second item of the row was chosen");
-    assert!(oa == ob);
+    assert_no_row(&oa);
+    assert_passive(&ob);
+    assert!(oa == Output { candidates: Vec::new(), total: 0, ..ob.clone() });
     let (ca, cb) = (a.key(kind(KeyKind::Enter)).unwrap(), b.key(kind(KeyKind::Enter)).unwrap());
     assert_eq!(ca.commit, row(&o)[1]);
     assert!(ca == cb);
@@ -3673,4 +3683,785 @@ fn a_learned_item_stays_in_front_of_the_model_order() {
     e.set_left_context("我想喝一杯");
     let o = typ(&mut e, &[], "ㄋ");
     assert_eq!(row(&settle(&mut e, o)), want, "no weights in the job (scan_gate off): the same row");
+}
+
+// ---------- PRED-CHAIN-2: zero-key continuation prediction after apply_pred_at (docs/spec/prediction.md §3.4) ----------
+
+fn layout_engine(layout: Layout) -> Engine {
+    let s = shared();
+    let mut e = Engine::with_lexicon(s.lex.clone(), layout);
+    e.set_lm(s.lm.clone(), s.capped.clone());
+    e.set_today(Some(DAY));
+    e
+}
+
+fn layout_pend_keys(layout: Layout, chars: &str) -> Vec<Key> {
+    chars.chars().map(|c| Key::ch(layout.key_of_symbol(c).expect("symbol has a key"), 0)).collect()
+}
+
+#[test]
+fn pred_chain_multistep_keyboard_and_mouse_standard_and_eten() {
+    for layout in [Layout::Standard, Layout::Eten] {
+        // Keyboard multi-step: Tab -> Enter, Tab -> Enter, Tab -> digit 2.
+        let mut ek = layout_engine(layout);
+        ek.set_left_context("我想");
+        let o0 = send(&mut ek, layout_pend_keys(layout, "ㄇㄧㄥ"));
+        assert_passive(&o0);
+        let idx_ming = row(&o0).iter().position(|w| w == "明天").expect("明天 in initial row");
+        ek.key(kind(KeyKind::Tab)).unwrap();
+        let o1 = ek.key(digit(idx_ming + 1)).unwrap();
+        assert_eq!(o1.preedit, "明天");
+        assert_passive(&o1);
+        let r1 = row(&o1);
+        assert!(r1.len() >= 2, "chain row after 明天: {r1:?}");
+
+        ek.key(kind(KeyKind::Tab)).unwrap();
+        let o2 = ek.key(kind(KeyKind::Enter)).unwrap();
+        assert_eq!(o2.preedit, format!("明天{}", r1[0]));
+        assert_passive(&o2);
+        let r2 = row(&o2);
+        assert!(r2.len() >= 2, "2nd chain row: {r2:?}");
+
+        ek.key(kind(KeyKind::Tab)).unwrap();
+        let o3 = ek.key(digit(2)).unwrap();
+        assert_eq!(o3.preedit, format!("明天{}{}", r1[0], r2[1]));
+        assert_passive(&o3);
+
+        // Mouse pick multi-step must be bit-for-bit equivalent to keyboard.
+        let mut em = layout_engine(layout);
+        em.set_left_context("我想");
+        send(&mut em, layout_pend_keys(layout, "ㄇㄧㄥ"));
+        let m1 = em.pick(idx_ming).unwrap().unwrap();
+        assert_eq!((m1.preedit.as_str(), row(&m1), m1.selected), (o1.preedit.as_str(), r1.clone(), None));
+        let m2 = em.pick(0).unwrap().unwrap();
+        assert_eq!((m2.preedit.as_str(), row(&m2), m2.selected), (o2.preedit.as_str(), r2.clone(), None));
+        let m3 = em.pick(1).unwrap().unwrap();
+        assert_eq!((m3.preedit.as_str(), row(&m3), m3.selected), (o3.preedit.as_str(), row(&o3), None));
+    }
+
+    // Non-interference: Enter commits, Zhuyin key clears chain & starts syllable, Backspace clears chain & deletes syllable, Esc clears all.
+    let start_chain = || {
+        let mut e = engine();
+        e.set_left_context("我想");
+        typ(&mut e, &[], "ㄇㄧㄥ");
+        let o = pick_word(&mut e, "明天");
+        assert_passive(&o);
+        e
+    };
+    let mut e = start_chain();
+    let oc = e.key(kind(KeyKind::Enter)).unwrap();
+    assert_eq!(oc.commit, "明天");
+    assert!(oc.preedit.is_empty());
+    assert_no_row(&oc);
+
+    let mut e = start_chain();
+    let oz = send(&mut e, pend_keys("ㄗ"));
+    assert_eq!(oz.preedit, "明天ㄗ");
+    assert_eq!(oz.selected, None);
+    let expected_zy = {
+        let mut e2 = engine();
+        e2.set_left_context("我想");
+        typ(&mut e2, &["ㄇㄧㄥˊ", "ㄊㄧㄢ"], "ㄗ");
+        e2.key(kind(KeyKind::Tab)).unwrap().candidates
+    };
+    assert_eq!(row(&oz), expected_zy, "typing Zhuyin after chain must exit chain mode and query normal prediction");
+
+    let mut e = start_chain();
+    let ob = e.key(kind(KeyKind::Backspace)).unwrap();
+    assert_eq!(ob.preedit, "明");
+    assert_no_row(&ob);
+
+    let mut e = start_chain();
+    let oe = e.key(kind(KeyKind::Esc)).unwrap();
+    assert_eq!(oe.preedit, "");
+    assert_no_row(&oe);
+    assert!(e.pick(0).unwrap().is_none());
+}
+
+#[test]
+fn pred_chain_slot_structure_demote_and_low_tot_guard() {
+    // 1. Verify hybrid_next_first slot structure on "明天":
+    //    Next items come first (at least 6 when available), trailing Long extensions from prev_start (start < cursor) at tail <= 3, total <= 9, all unique.
+    let mut e = engine();
+    typ(&mut e, &[], "ㄇㄧㄥ");
+    let o = pick_word(&mut e, "明天");
+    assert_passive(&o);
+    let r = row(&o);
+    assert!(r.len() <= PREDICT_MAX && !r.is_empty());
+    let uniq: std::collections::HashSet<&str> = r.iter().map(String::as_str).collect();
+    assert_eq!(uniq.len(), r.len(), "no duplicates in chain row: {r:?}");
+    let ext_count = r.iter().filter(|w| w.starts_with("明天") && w.as_str() != "明天").count();
+    assert!(ext_count <= 3, "at most 3 trailing Long extensions: {r:?}");
+    if ext_count > 0 {
+        // Extensions appear at the tail after at least 6 Next items (or all Next items if fewer).
+        let first_ext = r.iter().position(|w| w.starts_with("明天") && w.as_str() != "明天").unwrap();
+        assert!(first_ext >= 6 || r.len() < PREDICT_MAX, "Next items occupy first 6 slots before tail extensions: {r:?}");
+        assert!(r[first_ext..].iter().all(|w| w.starts_with("明天")), "tail extensions stay grouped at the tail: {r:?}");
+    }
+
+    // 2. When there are no Long extensions, Next fills all 9 slots.
+    let s = shared();
+    let probe_word = ["沒辦法", "怎麼辦", "差不多", "不好意思", "為什麼", "不知道", "不可能", "沒有人", "謝謝你", "對不起", "輸入法", "電腦"]
+        .into_iter()
+        .find(|w| {
+            let Some((syls, _)) = s.lex.word_info(w) else { return false };
+            if s.lm.successor_ids(w).len() < 9 {
+                return false;
+            }
+            let mut probe_e = engine();
+            let refs: Vec<&str> = syls[..syls.len() - 1].iter().map(String::as_str).collect();
+            let o = typ(&mut probe_e, &refs, &syls.last().unwrap().chars().take(1).collect::<String>());
+            if !row(&o).iter().any(|x| x == *w) {
+                return false;
+            }
+            let o_after = pick_word(&mut probe_e, w);
+            let r = row(&o_after);
+            r.len() == 9 && r.iter().all(|x| !x.starts_with(*w))
+        })
+        .expect("at least one probe word with 0 Long extensions, >= 9 Next successors, and reachable in row");
+    let mut e = engine();
+    let (syls, _) = s.lex.word_info(probe_word).unwrap();
+    let refs: Vec<&str> = syls[..syls.len() - 1].iter().map(String::as_str).collect();
+    typ(&mut e, &refs, &syls.last().unwrap().chars().take(1).collect::<String>());
+    let o = pick_word(&mut e, probe_word);
+    let r = row(&o);
+    assert_eq!(r.len(), 9, "without Long extensions, Next must fill all 9 slots for {probe_word}: {r:?}");
+    assert!(r.iter().all(|x| !x.starts_with(probe_word)), "all 9 items are Next successors: {r:?}");
+
+    // 3. Low-count context (PlainCtx.tot < 10.0) returns no Next noise,
+    //    and 4. Demote penalty subtracts full delta when demote=true and 0.0 when demote=false.
+    let lex_tiny = Arc::new(Lexicon::parse("ㄧˇ 乙 -1.0\nㄅㄧㄥˇ 丙 -1.2\nㄐㄧㄚˇ 甲 -1.0\n").unwrap());
+    let mut lm_bytes = b"SJLM0001".to_vec();
+    // Tiny LM: vocab <s> (0), </s> (1), 丙 (2), 乙 (3), 甲 (4) in UTF-8 order; tot(甲)=2 < 10.0
+    lm_bytes.extend(5u32.to_le_bytes()); // V
+    lm_bytes.extend(20u64.to_le_bytes()); // N
+    lm_bytes.extend(4u64.to_le_bytes()); // eos_cnt
+    lm_bytes.extend(0.75f64.to_le_bytes()); // d
+    for w in ["<s>", "</s>", "丙", "乙", "甲"] {
+        lm_bytes.extend((w.len() as u16).to_le_bytes());
+        lm_bytes.extend(w.as_bytes());
+    }
+    for u in [0u64, 0, 4, 4, 6] {
+        lm_bytes.extend(u.to_le_bytes());
+    }
+    lm_bytes.extend(2u32.to_le_bytes()); // C
+    for c in [0u32, 4] {
+        lm_bytes.extend(c.to_le_bytes());
+    }
+    for t in [5u64, 2] {
+        lm_bytes.extend(t.to_le_bytes());
+    }
+    for o in [0u32, 1, 2] {
+        lm_bytes.extend(o.to_le_bytes());
+    }
+    lm_bytes.extend(2u32.to_le_bytes()); // E
+    for n in [4u32, 3] {
+        lm_bytes.extend(n.to_le_bytes());
+    }
+    for c in [2u32, 2] {
+        lm_bytes.extend(c.to_le_bytes());
+    }
+    let lm_tiny = Arc::new(Lm::parse(&lm_bytes).unwrap());
+    let capped_tiny = Arc::new(CappedLexicon::new(lex_tiny.clone(), "", &lm_tiny, None).unwrap());
+    let mut e_tiny = Engine::with_lexicon(lex_tiny.clone(), Layout::Standard);
+    e_tiny.set_lm(lm_tiny, capped_tiny);
+    let o_tiny = typ(&mut e_tiny, &[], "ㄐ");
+    assert!(row(&o_tiny).contains(&"甲".to_string()));
+    let o_after = pick_word(&mut e_tiny, "甲");
+    assert_no_row(&o_after);
+
+    // Same tiny vocab with tot(甲) = 20 >= 10.0 and Demote on 乙 (delta = 3.0):
+    // demote=true ranks 丙 before 乙; demote=false ranks 乙 before 丙.
+    let mut lm_dem = b"SJLM0001".to_vec();
+    lm_dem.extend(5u32.to_le_bytes()); // V
+    lm_dem.extend(40u64.to_le_bytes()); // N
+    lm_dem.extend(4u64.to_le_bytes()); // eos_cnt
+    lm_dem.extend(0.75f64.to_le_bytes()); // d
+    for w in ["<s>", "</s>", "丙", "乙", "甲"] {
+        lm_dem.extend((w.len() as u16).to_le_bytes());
+        lm_dem.extend(w.as_bytes());
+    }
+    for u in [0u64, 0, 10, 10, 20] {
+        lm_dem.extend(u.to_le_bytes());
+    }
+    lm_dem.extend(2u32.to_le_bytes()); // C
+    for c in [0u32, 4] {
+        lm_dem.extend(c.to_le_bytes());
+    }
+    for t in [5u64, 20] {
+        lm_dem.extend(t.to_le_bytes());
+    }
+    for o in [0u32, 1, 3] {
+        lm_dem.extend(o.to_le_bytes());
+    }
+    lm_dem.extend(3u32.to_le_bytes()); // E
+    for n in [4u32, 2, 3] {
+        lm_dem.extend(n.to_le_bytes());
+    }
+    for c in [2u32, 10, 10] {
+        lm_dem.extend(c.to_le_bytes());
+    }
+    let lm_dem = Arc::new(Lm::parse(&lm_dem).unwrap());
+    let dem = core::lm::Demote::parse("*\t乙\t3.0\treading\ttest\n").unwrap();
+    let capped_dem = Arc::new(CappedLexicon::new(lex_tiny.clone(), "", &lm_dem, Some(&dem)).unwrap());
+    let mut e_on = Engine::with_lexicon(lex_tiny.clone(), Layout::Standard);
+    e_on.set_lm(lm_dem.clone(), capped_dem.clone());
+    e_on.set_demote(true).unwrap();
+    typ(&mut e_on, &[], "ㄐ");
+    let r_on = row(&pick_word(&mut e_on, "甲"));
+    assert_eq!(r_on, vec!["丙", "乙"], "demote=true subtracts delta=3.0 from 乙: {r_on:?}");
+
+    let mut e_off = Engine::with_lexicon(lex_tiny, Layout::Standard);
+    e_off.set_lm(lm_dem, capped_dem);
+    e_off.set_demote(false).unwrap();
+    typ(&mut e_off, &[], "ㄐ");
+    let r_off = row(&pick_word(&mut e_off, "甲"));
+    assert_eq!(r_off, vec!["乙", "丙"], "demote=false subtracts 0.0 from 乙: {r_off:?}");
+}
+
+#[test]
+fn pred_chain_down_and_space_open_clean_homophone_window() {
+    // Test across key_scheme 0, 1, 2 and candidate_forward false/true.
+    for (scheme, cand_fwd, open_keys) in [
+        (0u32, false, vec![KeyKind::Down, KeyKind::Space]),
+        (0u32, true, vec![KeyKind::Down, KeyKind::Space]),
+        (1u32, false, vec![KeyKind::Down]),
+        (2u32, false, vec![KeyKind::Down, KeyKind::Space]),
+        (2u32, true, vec![KeyKind::Down, KeyKind::Space]),
+    ] {
+        for open_key in open_keys {
+            // 1. Passive chain row -> Down/Space opens homophone window for 明天 (NO p.start == cursor Next items, NO tail Long extension jumping to slot 0).
+            let mut e = engine();
+            e.set_key_scheme(scheme).unwrap();
+            e.set_candidate_forward(cand_fwd).unwrap();
+            typ(&mut e, &[], "ㄇㄧㄥ");
+            let o = pick_word(&mut e, "明天");
+            assert_passive(&o);
+            let chain_items = row(&o);
+            assert!(chain_items.iter().any(|w| w.starts_with("明天") && w != "明天"), "premise: chain row has tail Long extension: {chain_items:?}");
+
+            let w = e.key(kind(open_key)).unwrap();
+            assert!(w.selected.is_some(), "scheme {scheme} fwd {cand_fwd}: window must open");
+            assert!(!w.candidates.is_empty());
+            // None of the Next items (like 早上/有空/etc., which are not homophones of ㄇㄧㄥˊ ㄊㄧㄢ) may leak into the window,
+            // and the first item must be a 2-char homophone of 明天 (not a 3+ char tail extension!).
+            let next_only: Vec<&String> = chain_items.iter().filter(|x| !x.starts_with("明天")).collect();
+            for nw in &next_only {
+                assert!(!w.candidates.contains(nw), "scheme {scheme}: zero-key Next item {nw:?} leaked into homophone window: {:?}", w.candidates);
+            }
+            let expected_len = if scheme == 1 || cand_fwd { 1 } else { 2 };
+            assert_eq!(w.candidates[0].chars().count(), expected_len, "slot 0 must be homophone of 明天 (not tail extension): {:?}", w.candidates);
+            assert!(!w.candidates[0].starts_with("明天") || w.candidates[0] == "明天", "slot 0 must not be a tail extension: {:?}", w.candidates);
+
+            // Selecting slot 0 or 1 replaces 明天 (or 天 under forward/ms anchor) with a homophone, never inserting a next word.
+            let picked_hom = w.candidates[0].clone();
+            let after_enter = e.key(kind(KeyKind::Enter)).unwrap();
+            let want_preedit = if scheme == 1 || cand_fwd { format!("明{picked_hom}") } else { picked_hom };
+            assert_eq!(after_enter.preedit, want_preedit);
+
+            // 2. Entered horizontal chain row (Tab) -> Down/Space exits and opens the exact same clean homophone window.
+            let mut e2 = engine();
+            e2.set_key_scheme(scheme).unwrap();
+            e2.set_candidate_forward(cand_fwd).unwrap();
+            typ(&mut e2, &[], "ㄇㄧㄥ");
+            pick_word(&mut e2, "明天");
+            if scheme != 1 {
+                let tab_o = e2.key(kind(KeyKind::Tab)).unwrap();
+                assert_eq!(tab_o.selected, Some(0));
+                let w2 = e2.key(kind(open_key)).unwrap();
+                assert_eq!(w2.candidates, w.candidates, "entered chain row Down/Space must match passive Down/Space");
+            }
+        }
+    }
+
+    // Confirm S1 unfinished syllable Down window and English CORE-ISSUE445 Down window are unaffected.
+    let mut e_s1 = engine();
+    let o_s1 = typ(&mut e_s1, &[], "ㄋ");
+    assert_passive(&o_s1);
+    let w_s1 = e_s1.key(kind(KeyKind::Down)).unwrap();
+    assert_eq!(w_s1.candidates, o_s1.candidates, "S1 unfinished syllable Down window must still list prediction row");
+
+    let mut e_en = engine();
+    e_en.set_english(true).unwrap();
+    let o_en = send(&mut e_en, "Api".chars().map(|c| Key::ch(c, if c.is_ascii_uppercase() { MOD_SHIFT } else { 0 })).collect());
+    assert!(o_en.english_run_utf16_len > 0);
+    let w_en = e_en.key(kind(KeyKind::Down)).unwrap();
+    assert!(w_en.selected.is_some() && !w_en.candidates.is_empty(), "English run Down window unaffected");
+
+    // Confirm PCall::Digits Down window is unaffected.
+    let mut e_dig = engine();
+    e_dig.set_digit_table(Some(digit_table()));
+    e_dig.set_english(true).unwrap();
+    e_dig.set_left_context("下午");
+    e_dig.key(digit(3)).unwrap();
+    let w_dig = e_dig.key(kind(KeyKind::Down)).unwrap();
+    assert!(w_dig.selected.is_some() && w_dig.candidates.contains(&"點".to_string()), "Digits Down window unaffected: {:?}", w_dig.candidates);
+}
+
+#[test]
+fn pred_chain_clear_and_noop_boundaries() {
+    let setup_chain = || {
+        let mut e = engine();
+        e.set_left_context("我想");
+        typ(&mut e, &[], "ㄇㄧㄥ");
+        let o = pick_word(&mut e, "明天");
+        assert_passive(&o);
+        (e, o)
+    };
+
+    // 1. Clearing entry points must clear pred_chain so set_candidate_length_cap / set_prediction(true) cannot resurrect chain row.
+    // Option+Backspace (Rule 1w)
+    let (mut e, _) = setup_chain();
+    e.key(Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_OPTION }).unwrap();
+    assert_no_row(&e.set_candidate_length_cap(true).unwrap());
+
+    // Option+, (Rule 1o)
+    let (mut e, _) = setup_chain();
+    let o = e.key(Key::ch(',', MOD_OPTION)).unwrap();
+    assert_eq!(o.preedit, "明天，");
+    assert_no_row(&e.set_candidate_length_cap(true).unwrap());
+
+    // Ctrl+, (key_scheme 1 Rule 1m)
+    let (mut e, _) = setup_chain();
+    e.set_key_scheme(1).unwrap();
+    let o = e.key(Key::ch(',', MOD_CONTROL)).unwrap();
+    assert_eq!(o.preedit, "明天，");
+    assert_no_row(&e.set_candidate_length_cap(true).unwrap());
+
+    // set_demote(false): clears row and pred_chain; subsequent set_candidate_length_cap recomputes normal Long row (only 明天* extensions, NO Next items).
+    let (mut e, _) = setup_chain();
+    assert_no_row(&e.set_demote(false).unwrap());
+    let o_cap = e.set_candidate_length_cap(true).unwrap();
+    assert!(o_cap.candidates.iter().all(|w| w.starts_with("明天")), "set_demote cleared pred_chain (no Next items): {:?}", o_cap.candidates);
+
+    // set_rerank(true): clears row and pred_chain; subsequent set_candidate_length_cap has NO Next items.
+    let (mut e, _) = setup_chain();
+    assert_no_row(&e.set_rerank(true).unwrap());
+    let o_cap = e.set_candidate_length_cap(true).unwrap();
+    assert!(o_cap.candidates.iter().all(|w| w.starts_with("明天")), "set_rerank cleared pred_chain (no Next items): {:?}", o_cap.candidates);
+
+    // set_prediction(false) -> set_prediction(true) must NOT resurrect chain Next items.
+    let (mut e, _) = setup_chain();
+    assert_no_row(&e.set_prediction(false).unwrap());
+    let o_on = e.set_prediction(true).unwrap();
+    assert!(o_on.candidates.iter().all(|w| w.starts_with("明天")), "set_prediction(false) cleared pred_chain (no Next items): {:?}", o_on.candidates);
+
+    // 2. No-op / passthrough keys preserve pred_chain and keep Down/Space homophone protection working.
+    let (mut e, o0) = setup_chain();
+    let r0 = row(&o0);
+    for noop_key in [
+        kind(KeyKind::Right),
+        kind(KeyKind::End),
+        kind(KeyKind::Up),
+        Key::ch('c', MOD_COMMAND),
+    ] {
+        let o = e.key(noop_key).unwrap();
+        assert_eq!(row(&o), r0, "no-op key must preserve chain row");
+    }
+    let w = e.key(kind(KeyKind::Down)).unwrap();
+    assert_eq!(w.candidates[0].chars().count(), 2, "after no-op keys, Down must still open clean homophone window: {:?}", w.candidates);
+}
+
+#[test]
+fn pred_chain_50k_last_char_from_next_and_cmd_backspace() {
+    // 1. 50k learner + Level::LastChar injection of a word outside bigram Top-64 (sync & background model mode).
+    let dir = tmp_dir("pred-chain-50k");
+    let mut records = synthetic_records(core::learn::CAPACITY - 1);
+    // Pick a rare multi-char word from the lexicon that is NOT in Top-64 after "把" (e.g. a 3-4 char word).
+    let s = shared();
+    let target_word = "一塌糊塗";
+    let (target_rd, _) = s.lex.word_info(target_word).expect("一塌糊塗 in lexicon");
+    let mut e_base = engine();
+    e_base.set_left_context("肯");
+    typ(&mut e_base, &[], "ㄅㄚ");
+    let o_base = pick_word(&mut e_base, "把");
+    assert!(!row(&o_base).contains(&target_word.to_string()), "premise: {target_word} not in unlearned chain row after 把");
+    records.push(rec("管把", &target_rd, target_word));
+    seed(&dir, &records);
+    assert_eq!(records.len(), core::learn::CAPACITY);
+
+    for use_model in [false, true] {
+        let mut e = engine();
+        e.learning_open(&dir).unwrap();
+        e.set_learning(true);
+        if use_model {
+            e.load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
+            e.set_rerank(true).unwrap();
+            e.set_pred_async(true);
+            e.set_pred_model(true);
+        }
+        e.set_left_context("肯");
+        let o_init = typ(&mut e, &[], "ㄅㄚ");
+        let o_init = if use_model { settle(&mut e, o_init) } else { o_init };
+        let ba_idx = row(&o_init).iter().position(|w| w == "把").expect("把 in row");
+        let o_chain = e.pick(ba_idx).unwrap().unwrap();
+        let o_chain = if use_model { settle(&mut e, o_chain) } else { o_chain };
+        assert_eq!(row(&o_chain).first().map(String::as_str), Some(target_word), "use_model={use_model}: Level::LastChar injected {target_word} to slot 0");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 2. from_next multi-reading protection (bidirectional):
+    // Reverse: Zhuyin prefix ㄔ -> Tab -> Enter picks multi-reading 長 (under 2-char Han context 非常) -> learned normally.
+    let mut e_rev = engine();
+    e_rev.set_learning(true);
+    e_rev.set_left_context("非常");
+    let o_rev = typ(&mut e_rev, &[], "ㄔ");
+    assert!(row(&o_rev).contains(&"長".to_string()), "長 in ㄔ row: {:?}", row(&o_rev));
+    pick_word(&mut e_rev, "長");
+    e_rev.key(kind(KeyKind::Enter)).unwrap();
+    assert!(e_rev.learner().records().iter().any(|r| r.word == "長"), "Zhuyin-prefix pick of multi-reading 長 must still be learned");
+
+    // Forward: zero-key continuation pick of a multi-reading word suppresses learning, while single-reading continuation learns normally.
+    let known_multi = ["長", "好", "會", "都", "要", "為", "看", "行", "中", "和", "著", "得", "過", "當", "還", "發", "只", "了"];
+    let known_single = ["就", "是", "在", "他", "高"];
+    let (mut multi_ctx, mut multi_pick) = (None, None);
+    let (mut single_ctx, mut single_pick) = (None, None);
+    for (left_ctx, syl_p, w_first) in [("我", "ㄇㄧㄥ", "明天"), ("我", "ㄈ", "非常"), ("他", "ㄒㄧ", "喜歡"), ("很", "ㄓ", "重要"), ("去", "ㄇ", "買"), ("我", "ㄧ", "一直"), ("我", "ㄐㄧㄣ", "今天")] {
+        let mut e = engine();
+        e.set_left_context(left_ctx);
+        let o = typ(&mut e, &[], syl_p);
+        if !row(&o).contains(&w_first.to_string()) {
+            continue;
+        }
+        let oc = pick_word(&mut e, w_first);
+        for w in row(&oc) {
+            if w.starts_with(w_first) {
+                continue; // only check PGroup::Next items (from_next == true)
+            }
+            if known_multi.contains(&w.as_str()) && multi_ctx.is_none() {
+                multi_ctx = Some((left_ctx, syl_p, w_first));
+                multi_pick = Some(w);
+            } else if known_single.contains(&w.as_str()) && single_ctx.is_none() {
+                single_ctx = Some((left_ctx, syl_p, w_first));
+                single_pick = Some(w);
+            }
+        }
+    }
+    let (mc, mp) = (multi_ctx.expect("found multi-reading Next item"), multi_pick.unwrap());
+    let mut e_fwd_m = engine();
+    e_fwd_m.set_learning(true);
+    e_fwd_m.set_left_context(mc.0);
+    typ(&mut e_fwd_m, &[], mc.1);
+    pick_word(&mut e_fwd_m, mc.2);
+    pick_word(&mut e_fwd_m, &mp);
+    e_fwd_m.key(kind(KeyKind::Enter)).unwrap();
+    assert!(!e_fwd_m.learner().records().iter().any(|r| r.word == mp), "zero-key from_next pick of multi-reading {mp} must NOT be learned");
+
+    let (sc, sp) = (single_ctx.expect("found single-reading Next item"), single_pick.unwrap());
+    let mut e_fwd_s = engine();
+    e_fwd_s.set_learning(true);
+    e_fwd_s.set_left_context(sc.0);
+    typ(&mut e_fwd_s, &[], sc.1);
+    pick_word(&mut e_fwd_s, sc.2);
+    pick_word(&mut e_fwd_s, &sp);
+    e_fwd_s.key(kind(KeyKind::Enter)).unwrap();
+    assert!(e_fwd_s.learner().records().iter().any(|r| r.word == sp), "zero-key from_next pick of single-reading {sp} MUST be learned");
+
+    // 3. Sentence-start first pick + chained second pick keeps ^>$ for the first word and Han context for the second word.
+    let mut e_sent = engine();
+    e_sent.set_learning(true);
+    typ(&mut e_sent, &[], sc.1);
+    pick_word(&mut e_sent, sc.2);
+    pick_word(&mut e_sent, &sp);
+    e_sent.key(kind(KeyKind::Enter)).unwrap();
+    let recs = e_sent.learner().records();
+    assert!(recs.iter().any(|r| r.context == "^>$" && r.word == sc.2), "sentence-start word {} must stay ^>$: {:?}", sc.2, recs.iter().map(|r| (&r.context, &r.word)).collect::<Vec<_>>());
+    assert!(recs.iter().any(|r| r.context == sc.2 && r.word == sp), "chained second word {sp} must record under {}", sc.2);
+
+    // 4. Cmd+Backspace forget: passive passthrough vs entered forgets & recomputes chain row.
+    let mut e_fg = engine();
+    e_fg.set_learning(true);
+    e_fg.set_left_context(sc.0);
+    typ(&mut e_fg, &[], sc.1);
+    pick_word(&mut e_fg, sc.2);
+    pick_word(&mut e_fg, &sp);
+    e_fg.key(kind(KeyKind::Enter)).unwrap();
+    assert!(e_fg.learner().records().iter().any(|r| r.word == sp));
+
+    e_fg.set_left_context(sc.0);
+    typ(&mut e_fg, &[], sc.1);
+    let oc = pick_word(&mut e_fg, sc.2);
+    assert_eq!(row(&oc)[0], sp, "learned {sp} at slot 0");
+    // Passive Cmd+Backspace passes through without forgetting.
+    let op = e_fg.key(cmd_bs()).unwrap();
+    assert!(!op.handled);
+    assert!(e_fg.learner().records().iter().any(|r| r.word == sp));
+    // Entered Cmd+Backspace forgets and recomputes chain row while staying entered.
+    e_fg.key(kind(KeyKind::Tab)).unwrap();
+    let of = e_fg.key(cmd_bs()).unwrap();
+    assert!(of.handled && of.selected.is_some());
+    assert!(!e_fg.learner().records().iter().any(|r| r.word == sp), "entered Cmd+Backspace must forget {sp}");
+    assert!(!of.candidates.is_empty(), "recomputed chain row remains non-empty");
+}
+
+#[test]
+fn pred_chain_limits_settings_and_non_goals() {
+    // 1. MAX_SYLLABLES (128, scheme 0 & 2) auto-commits and leaves NO chain row.
+    for scheme in [0u32, 2u32] {
+        let mut e = engine();
+        e.set_key_scheme(scheme).unwrap();
+        let pad = vec!["ㄅㄚ"; 127];
+        typ(&mut e, &pad, "");
+        let o = typ(&mut e, &[], "ㄇㄧㄥ");
+        let idx = row(&o).iter().position(|w| w.chars().count() == 1).expect("1-char word in row");
+        let o_pick = e.pick(idx).unwrap().unwrap();
+        assert!(!o_pick.commit.is_empty(), "scheme {scheme}: reaching 128 auto-commits");
+        assert!(o_pick.preedit.is_empty());
+        assert_no_row(&o_pick);
+        assert!(e.pick(0).unwrap().is_none());
+        assert!(!e.key(kind(KeyKind::Tab)).unwrap().handled);
+    }
+
+    // 2. MS_MAX_SYLLABLES (31, scheme 1) rolls off leading segment and STILL produces tail chain row.
+    let mut e = engine();
+    e.set_key_scheme(1).unwrap();
+    let pad = vec!["ㄅㄚ"; 31];
+    typ(&mut e, &pad, "");
+    let o = typ(&mut e, &[], "ㄇㄧㄥ");
+    let idx = row(&o).iter().position(|w| w.chars().count() == 1).expect("1-char word in row");
+    let o_pick = e.pick(idx).unwrap().unwrap();
+    assert!(!o_pick.commit.is_empty(), "scheme 1: rolling commit at >31 syllables");
+    assert!(!o_pick.preedit.is_empty());
+    assert_passive(&o_pick);
+
+    // 3. set_candidate_length_cap(true) must NOT wipe out PGroup::Next (units.len() == 0), while capping Long extensions.
+    let mut e = engine();
+    e.set_candidate_length_cap(true).unwrap();
+    typ(&mut e, &["ㄇㄧㄥˊ"], "ㄊ");
+    let o_cap = pick_word(&mut e, "明天");
+    assert_passive(&o_cap);
+    assert!(row(&o_cap).iter().any(|w| !w.starts_with("明天")), "Next items not wiped out by cand_len_cap: {:?}", row(&o_cap));
+    assert!(row(&o_cap).iter().filter(|w| w.starts_with("明天") && w.as_str() != "明天").all(|w| w.chars().count() <= 2), "Long extensions capped at 2 chars");
+
+    // 4. set_learning_read(false) hides learned items without deleting records.
+    let mut e = engine();
+    e.set_learning(true);
+    e.set_left_context("我想");
+    typ(&mut e, &[], "ㄇㄧㄥ");
+    let o_base = pick_word(&mut e, "明天");
+    let base_row = row(&o_base);
+    let known_single = ["就", "是", "在", "我", "你", "也", "來", "吃", "到", "看", "做", "買", "給", "找", "問", "早上", "下午", "晚上", "開會", "上班", "休息", "回家", "出門"];
+    let pick_tail = base_row
+        .iter()
+        .rev()
+        .find(|w| !w.starts_with("明天") && known_single.contains(&w.as_str()))
+        .expect("single-reading Next candidate behind 明天")
+        .clone();
+    pick_word(&mut e, &pick_tail);
+    e.key(kind(KeyKind::Enter)).unwrap();
+    assert!(e.learner().records().iter().any(|r| r.word == pick_tail), "premise: single-reading {pick_tail} was learned");
+    e.set_learning_read(false);
+    e.set_left_context("我想");
+    typ(&mut e, &[], "ㄇㄧㄥ");
+    let o_hidden = pick_word(&mut e, "明天");
+    assert_eq!(row(&o_hidden), base_row, "learning_read(false) hides learned boost in chain row");
+    assert!(!e.learner().records().is_empty());
+
+    // 5. apply_word_pred & apply_mixed_pred do NOT enter chain mode (both tested unconditionally).
+    let mut e_en = engine();
+    e_en.set_english(true).unwrap();
+    assert!(e_en.set_mixed_words(&std::fs::read_to_string(root().join("data/lexicon/mixed-words.tsv")).unwrap()));
+    // (a) apply_word_pred (English completion via built-in english-extra.txt: Chatg -> ChatGPT)
+    let o_word = send(&mut e_en, "Chatg".chars().map(|c| Key::ch(c, if c.is_ascii_uppercase() { MOD_SHIFT } else { 0 })).collect());
+    assert!(o_word.candidates.iter().any(|w| w == "ChatGPT"), "premise: Chatg has ChatGPT completion: {:?}", o_word.candidates);
+    let o_picked_word = e_en.pick(0).unwrap().unwrap();
+    assert_no_row(&o_picked_word);
+    e_en.reset(ResetMode::Discard);
+    // (b) apply_mixed_pred (English-Han mixed word)
+    let o_mix = send(&mut e_en, vec![Key::ch('C', MOD_SHIFT), Key::ch('P', MOD_SHIFT)]);
+    let cp_idx = o_mix.candidates.iter().position(|w| w == "CP值").expect("premise: CP has CP值 in run row");
+    let o_picked_mix = e_en.pick(cp_idx).unwrap().unwrap();
+    assert_no_row(&o_picked_mix);
+
+    // 6. Layout::Flypy & Layout::Pinyin remain unaffected.
+    let mut e_fl = layout_engine(Layout::Flypy);
+    let ofl = send(&mut e_fl, "ming".chars().map(|c| Key::ch(c, 0)).collect());
+    assert!(!ofl.candidates.is_empty(), "premise: Flypy has candidates for ming");
+    let ofl_pick = e_fl.pick(0).unwrap().unwrap();
+    assert!(
+        ofl_pick.candidates.is_empty() || ofl_pick.selected.is_some(),
+        "Flypy pick does not trigger Zhuyin passive chain row: candidates={:?} selected={:?}",
+        ofl_pick.candidates,
+        ofl_pick.selected
+    );
+
+    let mut e_py = layout_engine(Layout::Pinyin);
+    e_py.key(Key::ch('n', 0)).unwrap();
+    let opy = e_py.key(Key::ch('i', 0)).unwrap();
+    assert_ne!(opy.selected, None, "Pinyin layout unaffected");
+
+    // 7. Picking a carried extended prediction item from INSIDE the candidate window (`choose`) closes the window with NO chain row.
+    let mut e_win = engine();
+    typ(&mut e_win, &["ㄋㄧˇ"], "");
+    let o_open = e_win.key(kind(KeyKind::Space)).unwrap();
+    assert_eq!(o_open.selected, Some(0), "Space opens candidate window");
+    let ext_idx = o_open
+        .candidates
+        .iter()
+        .position(|w| w.chars().count() > 1)
+        .expect("premise: candidate window over ㄋㄧˇ carries a multi-char prediction item");
+    assert!(ext_idx < 9, "carried item within digit range 1..=9: {ext_idx}");
+    let ext_word = o_open.candidates[ext_idx].clone();
+    let o_win_key = e_win.key(digit(ext_idx + 1)).unwrap();
+    assert_eq!(o_win_key.preedit, ext_word);
+    assert_no_row(&o_win_key);
+
+    let mut e_win_mouse = engine();
+    typ(&mut e_win_mouse, &["ㄋㄧˇ"], "");
+    let o_open_m = e_win_mouse.key(kind(KeyKind::Down)).unwrap();
+    let ext_idx_m = o_open_m
+        .candidates
+        .iter()
+        .position(|w| w.chars().count() > 1)
+        .expect("premise: Down candidate window carries a multi-char prediction item");
+    let ext_word_m = o_open_m.candidates[ext_idx_m].clone();
+    let o_win_pick = e_win_mouse.pick(ext_idx_m).unwrap().unwrap();
+    assert_eq!(o_win_pick.preedit, ext_word_m);
+    assert_no_row(&o_win_pick);
+}
+
+#[test]
+#[ignore]
+fn pred_chain_latency_bench_typing76_empty_50k_and_model() {
+    // Public dev set ONLY (eval/dev/user-typing.txt, never eval/holdout/).
+    let text = std::fs::read_to_string(root().join("eval/dev/user-typing.txt")).unwrap();
+    struct Trigger {
+        left: String,
+        keys: Vec<Key>,
+        pick_idx: usize,
+    }
+    let mut triggers = Vec::new();
+    let mut probe = engine();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let f: Vec<&str> = line.split('|').collect();
+        if f.len() != 3 {
+            continue;
+        }
+        let syls: Vec<&str> = f[2].split(' ').collect();
+        for upto in 0..syls.len().min(2) {
+            probe.reset(ResetMode::Discard);
+            probe.set_left_context(f[0]);
+            let mut keys: Vec<Key> = syls[..upto].iter().flat_map(|y| syl_keys(y)).collect();
+            keys.extend(syl_keys(syls[upto]).into_iter().take(1));
+            let o = send(&mut probe, keys.clone());
+            if !o.candidates.is_empty() {
+                triggers.push(Trigger { left: f[0].to_string(), keys, pick_idx: 0 });
+            }
+        }
+    }
+    assert!(triggers.len() >= 50, "enough real typing76 apply_pred_at trigger points: {}", triggers.len());
+
+    let pct_ms = |v: &mut Vec<Duration>, q: f64| -> f64 {
+        v.sort();
+        let idx = ((v.len() - 1) as f64 * q).round() as usize;
+        v[idx].as_secs_f64() * 1000.0
+    };
+
+    // 1. Sync empty learner.
+    let mut e_empty = engine();
+    // Warmup
+    for t in triggers.iter().take(10) {
+        e_empty.reset(ResetMode::Discard);
+        e_empty.set_left_context(&t.left);
+        send(&mut e_empty, t.keys.clone());
+        let _ = e_empty.pick(t.pick_idx).unwrap();
+    }
+    let mut times_empty = Vec::with_capacity(triggers.len() * 5);
+    for _ in 0..5 {
+        for t in &triggers {
+            e_empty.reset(ResetMode::Discard);
+            e_empty.set_left_context(&t.left);
+            send(&mut e_empty, t.keys.clone());
+            let start = Instant::now();
+            let _ = e_empty.pick(t.pick_idx).unwrap();
+            times_empty.push(start.elapsed());
+        }
+    }
+    let empty_p50 = pct_ms(&mut times_empty, 0.50);
+    let empty_p95 = pct_ms(&mut times_empty, 0.95);
+
+    // 2. Sync 50k learner.
+    let dir = tmp_dir("pred-chain-bench-50k");
+    let taught = teach_typing76_picks(&dir);
+    let (store, mut records, _) = LearnStore::open(&dir).unwrap();
+    records.extend(synthetic_records(core::learn::CAPACITY - taught));
+    store.save(&records).unwrap();
+    drop(store);
+    let mut e_50k = engine();
+    e_50k.learning_open(&dir).unwrap();
+    for t in triggers.iter().take(10) {
+        e_50k.reset(ResetMode::Discard);
+        e_50k.set_left_context(&t.left);
+        send(&mut e_50k, t.keys.clone());
+        let _ = e_50k.pick(t.pick_idx).unwrap();
+    }
+    let mut times_50k = Vec::with_capacity(triggers.len() * 5);
+    for _ in 0..5 {
+        for t in &triggers {
+            e_50k.reset(ResetMode::Discard);
+            e_50k.set_left_context(&t.left);
+            send(&mut e_50k, t.keys.clone());
+            let start = Instant::now();
+            let _ = e_50k.pick(t.pick_idx).unwrap();
+            times_50k.push(start.elapsed());
+        }
+    }
+    let k50_p50 = pct_ms(&mut times_50k, 0.50);
+    let k50_p95 = pct_ms(&mut times_50k, 0.95);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 3. Background TinyLM PredJob::run (single ll_pred call) + main-thread pick+plan latency (with rerank=true as shipped).
+    let mut e_model = model_engine(true, true);
+    for t in triggers.iter().take(20) {
+        e_model.reset(ResetMode::Discard);
+        e_model.set_left_context(&t.left);
+        send(&mut e_model, t.keys.clone());
+        drop(e_model.take_pred_job());
+        drop(e_model.take_rerank_job());
+        let _ = e_model.pick(t.pick_idx).unwrap();
+        if let Some(j) = e_model.take_pred_job() {
+            let _ = j.run();
+        }
+    }
+    let mut times_plan = Vec::with_capacity(triggers.len() * 3);
+    let mut times_job = Vec::with_capacity(triggers.len());
+    let mut scored_jobs = 0usize;
+    for round in 0..3 {
+        for t in &triggers {
+            e_model.reset(ResetMode::Discard);
+            e_model.set_left_context(&t.left);
+            send(&mut e_model, t.keys.clone());
+            drop(e_model.take_pred_job());
+            drop(e_model.take_rerank_job());
+            let start = Instant::now();
+            let _ = e_model.pick(t.pick_idx).unwrap();
+            times_plan.push(start.elapsed());
+            if let Some(j) = e_model.take_pred_job() {
+                if round == 0 {
+                    let jstart = Instant::now();
+                    let res = j.run();
+                    let jd = jstart.elapsed();
+                    if res.model_scored() {
+                        scored_jobs += 1;
+                        times_job.push(jd);
+                    }
+                } else {
+                    drop(j);
+                }
+            }
+        }
+    }
+    assert!(scored_jobs > 0, "at least one background chain job ran TinyLM");
+    let plan_p50 = pct_ms(&mut times_plan, 0.50);
+    let plan_p95 = pct_ms(&mut times_plan, 0.95);
+    let job_p50 = pct_ms(&mut times_job, 0.50);
+    let job_p95 = pct_ms(&mut times_job, 0.95);
+
+    println!(
+        "PRED-CHAIN-2 latency (n_triggers={}, scored_jobs={scored_jobs}):\n  sync_empty: p50={empty_p50:.3} ms  p95={empty_p95:.3} ms\n  sync_50k:   p50={k50_p50:.3} ms  p95={k50_p95:.3} ms\n  bg_plan:    p50={plan_p50:.3} ms  p95={plan_p95:.3} ms\n  bg_job:     p50={job_p50:.3} ms  p95={job_p95:.3} ms",
+        triggers.len()
+    );
+    assert!(empty_p50 < 1.0 && empty_p95 < 2.0, "sync empty latency budget exceeded: p50={empty_p50:.3} p95={empty_p95:.3}");
+    assert!(k50_p95 < 2.5, "sync 50k latency budget exceeded: p95={k50_p95:.3}");
+    assert!(plan_p50 < 1.5, "bg pick+plan median latency budget exceeded: p50={plan_p50:.3}");
 }

@@ -139,6 +139,7 @@ fn kind_name(k: core::engine::pred_probe::PredKind) -> &'static str {
         English => "english",
         Digits => "digits",
         RunRow => "run_row",
+        NextWord => "next_word",
     }
 }
 
@@ -764,6 +765,7 @@ fn parse_rows(text: &str) -> Parsed {
                     "english" => PredKind::English,
                     "digits" => PredKind::Digits,
                     "run_row" => PredKind::RunRow,
+                    "next_word" => PredKind::NextWord,
                     _ => PredKind::General,
                 };
                 evs.last_mut().unwrap().calls.last_mut().unwrap().recs.push(PredStart { kind, nanos: f[2].parse().unwrap(), scan: f[3] == "1", pa: f[4] == "1" });
@@ -1044,7 +1046,7 @@ fn report(dir: &Path) -> R<()> {
         // The share of each kind of start, and each site's time.
         let calls: Vec<&core::engine::pred_probe::PredCall> = a.evs.iter().flat_map(|v| &v.calls).collect();
         let total: f64 = calls.iter().map(|c| c.nanos as f64).sum();
-        for k in [core::engine::pred_probe::PredKind::General, core::engine::pred_probe::PredKind::English, core::engine::pred_probe::PredKind::Digits, core::engine::pred_probe::PredKind::RunRow] {
+        for k in [core::engine::pred_probe::PredKind::General, core::engine::pred_probe::PredKind::English, core::engine::pred_probe::PredKind::Digits, core::engine::pred_probe::PredKind::RunRow, core::engine::pred_probe::PredKind::NextWord] {
             let (n, ns): (usize, f64) = calls.iter().flat_map(|c| &c.recs).filter(|r| r.kind == k).fold((0, 0.0), |(n, s), r| (n + 1, s + r.nanos as f64));
             println!("starts {:<8} {n:>6} queries, {:.1}% of all recompute_pred time", kind_name(k), 100.0 * ns / total.max(1.0));
         }

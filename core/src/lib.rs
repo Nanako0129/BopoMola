@@ -2997,7 +2997,6 @@ impl Lexicon {
     /// Read-only accessors of the prediction index (`predict::Index`), which shares this lexicon's words and readings.
     /// The `by_word` index of `w`, one numbering over both parts: the core's words first (their rank among the distinct words by bytes), then the
     /// layer's own words (the layer's `by_word` index after the core's count). A dense number per distinct word, equal for equal words.
-    #[cfg(test)]
     pub(crate) fn find_wix(&self, w: &str) -> Option<u32> {
         let c = &self.core;
         if let Ok(i) = c.word_index(w) {

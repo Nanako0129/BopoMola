@@ -177,8 +177,9 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
     o = 0;
     CHECK(b + 2, row_shows(e, FORMAL) && enter_commits(e, FORMAL));
   }
-  /* V3 (docs/spec/prediction.md §1.1): the first key shows the prediction row in the candidate
-   * fields, not entered (selected -1, one row); pick selects from it; with no row pick is 2. */
+  /* V3 + PRED-CHAIN-2 (docs/spec/prediction.md §1.1, §3.6): the first key shows the prediction row in the
+   * candidate fields, not entered (selected -1, one row); pick selects from it and opens the continuous
+   * next-word prediction row (still passive, selected -1); after reset (no row) pick is 2 with *out NULL. */
   o = type_last(e, "s"); /* ㄋ */
   CHECK(801, o != 0 && o->candidate_count >= 1 && o->candidate_count <= 9 && o->candidates != 0);
   CHECK(802, o->candidate_selected == -1 && o->candidate_columns == 0 && o->candidate_first == 0);
@@ -186,13 +187,16 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
   shanjie_output_free(o);
   o = 0;
   CHECK(804, shanjie_engine_pick(e, 0u, &o) == 0 && o != 0 && o->handled == 1);
-  CHECK(805, o->candidate_count == 0 && str_eq(o->commit, "") && !str_eq(o->preedit, ""));
+  CHECK(805, o->candidate_count >= 1 && o->candidate_count <= 9 && o->candidates != 0
+             && o->candidate_selected == -1 && o->candidate_columns == 0 && o->candidate_first == 0
+             && o->candidate_total == o->candidate_count
+             && str_eq(o->commit, "") && !str_eq(o->preedit, ""));
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(806, shanjie_engine_reset(e, 1, &o) == 0 && o != 0);
   shanjie_output_free(o);
   o = &dummy;
-  CHECK(806, shanjie_engine_pick(e, 0u, &o) == 2 && o == 0);
-  o = 0;
-  CHECK(807, shanjie_engine_reset(e, 1, &o) == 0 && o != 0);
-  shanjie_output_free(o);
+  CHECK(807, shanjie_engine_pick(e, 0u, &o) == 2 && o == 0);
   o = 0;
   /* set_prediction (docs/spec/prediction.md §7): NULL -> 1, other values -> 2 with *out NULL, 0 clears the row in the
    * snapshot, 1 brings it back for the same composition. */

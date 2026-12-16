@@ -1506,6 +1506,83 @@ impl Index {
         best
     }
 
+    /// Best live entry for `wid` in O(1) via `LpzCore::pos_by_wid` and `LayerLpz::of_wid` (0 B extra memory).
+    pub(crate) fn primary_wid_entry(&self, wid: u32) -> Option<(String, f64, Vec<String>)> {
+        let c = &self.core.lpz;
+        if !c.fast {
+            return None;
+        }
+        let mut best: Option<Hit> = None;
+        if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
+            let mut pos = c.pos_by_wid[wid as usize];
+            loop {
+                let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
+                if !dead {
+                    best = Some(Hit(self.core.ents.get(pos as usize), false));
+                    break;
+                }
+                if v & LEAF_MULTI == 0 {
+                    break;
+                }
+                match c.next(pos) {
+                    Some(n) => pos = n,
+                    None => break,
+                }
+            }
+        }
+        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
+            if let Some(i) = l.lpz.of_wid(wid).next() {
+                let h = Hit(l.ents[i as usize], true);
+                if best.is_none_or(|b| h.0.lp > b.0.lp) {
+                    best = Some(h);
+                }
+            }
+        }
+        best.map(|h| (self.hword(h).to_string(), h.0.lp, self.reading_names(h)))
+    }
+
+    /// Whether `word` has two or more distinct live readings in the index (0 B extra memory).
+    pub(crate) fn word_has_multiple_readings(&self, word: &str) -> bool {
+        let Some(wix) = self.lex.find_wix(word) else {
+            return false;
+        };
+        let mut first_rd: Option<u32> = None;
+        let mut seen_diff = |lex_rd: u32| -> bool {
+            match first_rd {
+                None => {
+                    first_rd = Some(lex_rd);
+                    false
+                }
+                Some(r) => r != lex_rd,
+            }
+        };
+        if let Some(&f) = self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT) {
+            let mut pos = f;
+            loop {
+                let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
+                if !dead {
+                    let e = self.core.ents.get(pos as usize);
+                    if seen_diff(self.core.rd_to_lex.get(e.rd as usize)) {
+                        return true;
+                    }
+                }
+                match self.core.lpz.next(pos) {
+                    Some(n) => pos = n,
+                    None => break,
+                }
+            }
+        }
+        if let Some(l) = &self.layer {
+            for i in l.lpz.of_wix(wix) {
+                let e = l.ents[i as usize];
+                if seen_diff(l.rd_to_lex[e.rd as usize]) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// The entries of the bucket of `prefix`, in index order.
     fn bucket<'i>(&'i self, prefix: &[char]) -> Option<Merge<'i>> {
         let a = self.core.by_prefix.get(prefix);
@@ -2276,6 +2353,70 @@ pub(crate) fn predict_capped(
     tiered(idx, units, mode, limit, max_chars, pre_filter, classify)
         .into_iter()
         .map(|(h, s, t)| (idx.hword(h).to_string(), s, t == 0, idx.reading_names(h)))
+        .collect()
+}
+
+const PREDICT_CHAIN_MIN_TOT: f64 = 10.0;
+const PREDICT_CHAIN_PREFILTER: usize = 64;
+
+/// Zero-key next-word prediction after selecting a Chinese word (`PRED-CHAIN-2`, docs/spec/prediction.md §3.4):
+/// prefilters `PlainCtx::seen()` with a Top-64 raw-count min-heap, scores via `Index::primary_wid_entry`,
+/// `CappedLexicon::best_lp_delta`, `demote`, and `Lm::word3_in`, and resolves canonical readings for the final `limit` hits.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn predict_next_word(
+    idx: &Index,
+    lm: &Lm,
+    capped: &CappedLexicon,
+    cfg: Scoring,
+    demote: bool,
+    u: Option<&str>,
+    v: &str,
+    limit: usize,
+) -> Vec<(String, f64, Vec<String>)> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    if limit == 0 {
+        return Vec::new();
+    }
+    let ctx = lm.context_of(v);
+    let pc = lm.plain_ctx(ctx);
+    if pc.tot < PREDICT_CHAIN_MIN_TOT {
+        return Vec::new();
+    }
+    let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::with_capacity(PREDICT_CHAIN_PREFILTER + 1);
+    for (wid, count) in pc.seen() {
+        if heap.len() < PREDICT_CHAIN_PREFILTER {
+            heap.push(Reverse((count, wid)));
+        } else if let Some(&Reverse(min)) = heap.peek() {
+            if (count, wid) > min {
+                heap.pop();
+                heap.push(Reverse((count, wid)));
+            }
+        }
+    }
+    let uid = u.and_then(|s| lm.word_id(s));
+    let vid = lm.word_id(v);
+    let mut memo = crate::trigram::TriMemo::default();
+    let mut scored: Vec<(f64, String, Vec<String>)> = Vec::with_capacity(heap.len());
+    for Reverse((_, wid)) in heap {
+        let Some((word, _, fallback_reading)) = idx.primary_wid_entry(wid) else { continue };
+        if word.is_empty() || !word.chars().all(crate::learn::is_han) {
+            continue;
+        }
+        let Some((lp, delta)) = capped.best_lp_delta(&fallback_reading, &word) else { continue };
+        let score = lm.word3_in(&mut memo, cfg, uid, vid, Some(wid), lp) - if demote { delta } else { 0.0 };
+        scored.push((score, word, fallback_reading));
+    }
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
+    scored.truncate(limit);
+    let base = capped.base();
+    scored
+        .into_iter()
+        .map(|(score, word, fallback_reading)| {
+            let reading = base.word_info(&word).map_or(fallback_reading, |(syls, _)| syls);
+            (word, score, reading)
+        })
         .collect()
 }
 

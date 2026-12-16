@@ -9,13 +9,15 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 /// What a start's query ran: the general `predict_capped`, the English `predict_english_capped`, the digit-context
-/// `predict_digits_capped`, or the `run_row` of an open English run (it returns before any `predict_*_capped`).
+/// `predict_digits_capped`, the `run_row` of an open English run (it returns before any `predict_*_capped`), or the
+/// zero-key next-word prediction `predict_next_word`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PredKind {
     General,
     English,
     Digits,
     RunRow,
+    NextWord,
 }
 
 /// One query of one start (`PredKind::RunRow`: the `run_row` call itself).

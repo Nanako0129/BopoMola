@@ -965,3 +965,376 @@ fn two_engines_sharing_the_model() {
     assert_eq!(set(&rowa), set(&rowb));
     assert_eq!(set(&rowa), set(&step7_row(s)));
 }
+
+// ---------- PRED-CHAIN-2 async & TinyLM fusion tests (docs/spec/prediction.md §3.3 step 8, §3.4, §12) ----------
+
+fn chain_setup_keys(e: &mut Engine, left: &str, pend: &str, pick_word: &str) -> Output {
+    e.set_left_context(left);
+    for key in pend_keys(pend) {
+        e.key(key).unwrap();
+    }
+    let o = if let Some(j) = e.take_pred_job() {
+        e.apply_pred_job(j.run()).unwrap().unwrap()
+    } else {
+        e.key(k(KeyKind::Tab)).unwrap()
+    };
+    let idx = o.candidates.iter().position(|w| w == pick_word).unwrap_or_else(|| panic!("{pick_word} not in {:?}", o.candidates));
+    e.key(k(KeyKind::Tab)).unwrap();
+    e.key(digit(idx + 1)).unwrap()
+}
+
+#[test]
+fn pred_chain_async_sync_equivalence_and_model_fusion() {
+    let _one = one_at_a_time();
+
+    // 1. pred_async=true, pred_model=false must be bit-for-bit identical to synchronous mode (both keyboard and mouse pick).
+    let mut p = Pair::new(Timing::Now);
+    p.left("我想");
+    p.pending("ㄇㄧㄥ");
+    let idx = p.s.key(k(KeyKind::Tab)).unwrap().candidates.iter().position(|w| w == "明天").unwrap();
+    p.a.key(k(KeyKind::Tab)).unwrap();
+    p.key("pick 明天 via digit", digit(idx + 1));
+    p.key("Tab into chain", k(KeyKind::Tab));
+    p.key("pick 1st chained", k(KeyKind::Enter));
+    assert!(p.compared > 0 && p.owed == 0);
+
+    let mut pm = Pair::new(Timing::Now);
+    pm.left("我想");
+    pm.pending("ㄇㄧㄥ");
+    pm.pick("mouse pick 明天", idx).unwrap();
+    pm.pick("mouse pick 1st chained", 0).unwrap();
+    assert!(pm.compared > 0 && pm.owed == 0);
+
+    // 2. pred_async=true, pred_model=true (keyboard and mouse): single ll_pred call, fused score ordering, preserves Long tail extensions.
+    for use_mouse in [false, true] {
+        let mut e = model_app();
+        e.set_left_context("我想");
+        let mut o0 = None;
+        for key in pend_keys("ㄇㄧㄥ") {
+            o0 = Some(e.key(key).unwrap());
+        }
+        let o0 = settle_now(&mut e, o0.unwrap());
+        let idx = o0.candidates.iter().position(|w| w == "明天").expect("明天 in row");
+        let o1 = if use_mouse {
+            e.pick(idx).unwrap().unwrap()
+        } else {
+            e.key(k(KeyKind::Tab)).unwrap();
+            e.key(digit(idx + 1)).unwrap()
+        };
+        assert!(o1.candidates.is_empty() && e.pred_pending(), "use_mouse={use_mouse}: chain job owed after apply_pred_at");
+        let job = e.take_pred_job().expect("chain PredJob created");
+        let res = job.run();
+        assert!(res.model_scored(), "use_mouse={use_mouse}: TinyLM scored chain job");
+        let done = e.apply_pred_job(res).unwrap().expect("applied chain job");
+        assert!(!done.candidates.is_empty() && done.selected.is_none());
+        assert!(
+            done.candidates.iter().any(|w| w.starts_with("明天") && w != "明天"),
+            "use_mouse={use_mouse}: trailing Long extensions preserved: {:?}",
+            done.candidates
+        );
+    }
+
+    // Verify fused score = ll/len + 0.4 * stat_score against independent calculation.
+    let mut e = model_app();
+    e.set_left_context("我想");
+    let o1 = chain_setup_keys(&mut e, "我想", "ㄇㄧㄥ", "明天");
+    assert!(o1.candidates.is_empty() && e.pred_pending());
+    let res = e.take_pred_job().unwrap().run();
+    assert!(res.model_scored());
+    let model_row = e.apply_pred_job(res).unwrap().unwrap().candidates;
+    let next_items_model: Vec<&String> = model_row.iter().filter(|w| !w.starts_with("明天")).collect();
+
+    let mut e_sync = engine(false);
+    let sync_row = chain_setup_keys(&mut e_sync, "我想", "ㄇㄧㄥ", "明天").candidates;
+    let next_items_sync: Vec<&String> = sync_row.iter().filter(|w| !w.starts_with("明天")).collect();
+    assert_eq!(next_items_model.len(), next_items_sync.len());
+    assert!(next_items_model.len() >= 2);
+
+    // Independently compute fused = ll_pred / len + 0.4 * (word3 - delta) on the returned Next items
+    // using the exact same shipped TinyLm + Lm + CappedLexicon and assert descending order.
+    let s = shared();
+    let tl = core::tinylm::TinyLm::load(&root().join("data/lm/tinylm.sjtl")).unwrap();
+    let cfg = s.lm.scoring(Profile::Chat);
+    let max_len = next_items_model.iter().map(|w| w.chars().count()).max().unwrap_or(1);
+    let key_str = tl.key_for_len("我想明天", max_len);
+    let words_ref: Vec<&str> = next_items_model.iter().map(|w| w.as_str()).collect();
+    let lls = tl.ll_pred(&words_ref, &key_str).expect("scratch free").expect("ll_pred ok");
+    let fused: Vec<f64> = next_items_model
+        .iter()
+        .zip(lls)
+        .map(|(w, ll)| {
+            let (syls, _) = s.capped.base().word_info(w).expect("word_info");
+            let (lp, delta) = s.capped.best_lp_delta(&syls, w).expect("best_lp_delta");
+            let stat = s.lm.word3(cfg, None, "明天", w, lp) - delta;
+            ll / w.chars().count().max(1) as f64 + 0.4 * stat
+        })
+        .collect();
+    for pair in fused.windows(2) {
+        assert!(
+            pair[0] >= pair[1] - 1e-6,
+            "Next items must be sorted descending by fused ll/len + 0.4*stat: words={words_ref:?}, fused={fused:?}"
+        );
+    }
+}
+
+#[test]
+fn pred_chain_async_punct_english_digits_and_long_learned_guards() {
+    let _one = one_at_a_time();
+
+    // 1. After punctuation (，明天), English token (API明天), and digit tokens (2026明天), PGroup::Next still scores with TinyLM!
+    // Punctuation case:
+    let mut ep = model_app();
+    ep.key(Key::ch(',', MOD_SHIFT)).unwrap();
+    let mut o0 = None;
+    for key in pend_keys("ㄇㄧㄥ") {
+        o0 = Some(ep.key(key).unwrap());
+    }
+    let o0 = settle_now(&mut ep, o0.unwrap());
+    let idx = o0.candidates.iter().position(|w| w == "明天").expect("明天 after ，");
+    ep.pick(idx).unwrap().unwrap();
+    let res_p = ep.take_pred_job().expect("chain job after ，明天").run();
+    assert!(res_p.model_scored(), "，明天 must allow TinyLM scoring for PGroup::Next");
+
+    // English token case (API + 明天):
+    let mut ee = model_app();
+    ee.set_english(true).unwrap();
+    for c in "API".chars() {
+        ee.key(Key::ch(c, MOD_SHIFT)).unwrap();
+    }
+    ee.key(k(KeyKind::Space)).unwrap(); // ends run as English token
+    let mut o0 = None;
+    for key in pend_keys("ㄇㄧㄥ") {
+        o0 = Some(ee.key(key).unwrap());
+    }
+    let o0 = settle_now(&mut ee, o0.unwrap());
+    let idx = o0.candidates.iter().position(|w| w == "明天").expect("明天 after API");
+    ee.pick(idx).unwrap().unwrap();
+    let res_e = ee.take_pred_job().expect("chain job after API明天").run();
+    assert!(res_e.model_scored(), "API明天 must allow TinyLM scoring for PGroup::Next");
+
+    // Digit token case (2026 + 明天):
+    let table = core::digits::DigitTable::parse(&std::fs::read_to_string(root().join("data/lexicon/digits.tsv")).unwrap()).unwrap();
+    let mut ed = model_app();
+    ed.set_digit_table(Some(Arc::new(table)));
+    ed.set_english(true).unwrap();
+    for c in "2026".chars() {
+        ed.key(Key::ch(c, 0)).unwrap();
+    }
+    ed.key(k(KeyKind::Space)).unwrap();
+    let mut o0 = None;
+    for key in pend_keys("ㄇㄧㄥ") {
+        o0 = Some(ed.key(key).unwrap());
+    }
+    let o0 = settle_now(&mut ed, o0.unwrap());
+    let idx = o0.candidates.iter().position(|w| w == "明天").expect("明天 after 2026");
+    ed.pick(idx).unwrap().unwrap();
+    let res_d = ed.take_pred_job().expect("chain job after 2026明天").run();
+    assert!(res_d.model_scored(), "2026明天 must allow TinyLM scoring for PGroup::Next");
+
+    // 2. Long learned guards:
+    // (a) When long_q.shown ("明天") is itself learned under long_q.key ("我想"), AND an unrelated Long reading is learned under "我想",
+    //     neither counts toward learned slots nor suppresses TinyLM!
+    let mut el = model_app();
+    el.set_today(Some(DAY));
+    el.set_learning(true);
+    let dir = std::env::temp_dir().join(format!("shanjie-async-chain-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (store, _, _) = core::learn_store::LearnStore::open(&dir).unwrap();
+    let mut recs = vec![
+        core::learn::Record { context: "我想".to_string(), reading: vec!["ㄇㄧㄥˊ".into(), "ㄊㄧㄢ".into()], word: "明天".to_string(), weight: 5.0, day: DAY },
+    ];
+    // Add 9 unrelated records matching ㄇㄧㄥˊ ㄊㄧㄢ prefix in reading? No, add records under "我想" with reading ㄇㄧㄥˊ-ㄊㄧㄢ-ㄓㄨㄥ (outside long_hits) or different words!
+    // Even simpler: teach 8 other words under ㄇㄧㄥˊ-ㄊㄧㄢ that are NOT in the lexicon/long_hits (Wait: if not in lexicon they don't appear in long_hits!).
+    for i in 0..9 {
+        recs.push(core::learn::Record {
+            context: "我想".to_string(),
+            reading: vec!["ㄇㄧㄥˊ".into(), "ㄊㄧㄢ".into(), "ㄇㄠ".into()],
+            word: format!("測試詞{i}"),
+            weight: 3.0,
+            day: DAY,
+        });
+    }
+    store.save(&recs).unwrap();
+    drop(store);
+    el.learning_open(&dir).unwrap();
+    el.set_left_context("我想");
+    let mut o0 = None;
+    for key in pend_keys("ㄇㄧㄥ") {
+        o0 = Some(el.key(key).unwrap());
+    }
+    let o0 = settle_now(&mut el, o0.unwrap());
+    let idx = o0.candidates.iter().position(|w| w == "明天").expect("明天 in row");
+    el.pick(idx).unwrap().unwrap();
+    let res_l = el.take_pred_job().expect("chain job").run();
+    assert!(res_l.model_scored(), "long_q.shown and un-hit Long records must NOT suppress TinyLM");
+
+    // (b) When 9 distinct Next words ARE learned under "明天", TinyLM must early-return without calling ll_pred (model_scored() == false).
+    let (store2, _, _) = core::learn_store::LearnStore::open(&dir).unwrap();
+    let mut recs9 = Vec::new();
+    for (w, r) in [
+        ("早上", vec!["ㄗㄠˇ", "ㄕㄤˋ"]),
+        ("晚上", vec!["ㄨㄢˇ", "ㄕㄤˋ"]),
+        ("下午", vec!["ㄒㄧㄚˋ", "ㄨˇ"]),
+        ("中午", vec!["ㄓㄨㄥ", "ㄨˇ"]),
+        ("開會", vec!["ㄎㄞ", "ㄏㄨㄟˋ"]),
+        ("上班", vec!["ㄕㄤˋ", "ㄅㄢ"]),
+        ("休息", vec!["ㄒㄧㄡ", "ㄒㄧˊ"]),
+        ("回家", vec!["ㄏㄨㄟˊ", "ㄐㄧㄚ"]),
+        ("出門", vec!["ㄔㄨ", "ㄇㄣˊ"]),
+    ] {
+        recs9.push(core::learn::Record {
+            context: "明天".to_string(),
+            reading: r.into_iter().map(String::from).collect(),
+            word: w.to_string(),
+            weight: 2.0,
+            day: DAY,
+        });
+    }
+    store2.save(&recs9).unwrap();
+    drop(store2);
+    el.learning_open(&dir).unwrap();
+    el.reset(ResetMode::Discard);
+    el.set_left_context("我想");
+    let mut o0 = None;
+    for key in pend_keys("ㄇㄧㄥ") {
+        o0 = Some(el.key(key).unwrap());
+    }
+    let o0 = settle_now(&mut el, o0.unwrap());
+    let idx = o0.candidates.iter().position(|w| w == "明天").expect("明天 in row");
+    el.pick(idx).unwrap().unwrap();
+    let res_9 = el.take_pred_job().expect("chain job with 9 learned").run();
+    assert!(!res_9.model_scored(), "learned >= 9 must skip ll_pred (model_scored == false)");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // (c) When learned < 9 (here 0) and fewer than 2 unlearned Next hits exist (1 successor),
+    //     TinyLM must early-return without calling ll_pred (model_scored() == false).
+    let lex_one = Arc::new(Lexicon::parse("ㄧˇ 乙 -1.0\nㄐㄧㄚˇ 甲 -1.0\n").unwrap());
+    let mut lm_one = b"SJLM0001".to_vec();
+    // Vocab: <s> (0), </s> (1), 乙 (2), 甲 (3); tot(甲) = 20 >= 10.0, only 1 successor (乙).
+    lm_one.extend(4u32.to_le_bytes()); // V
+    lm_one.extend(30u64.to_le_bytes()); // N
+    lm_one.extend(4u64.to_le_bytes()); // eos_cnt
+    lm_one.extend(0.75f64.to_le_bytes()); // d
+    for w in ["<s>", "</s>", "乙", "甲"] {
+        lm_one.extend((w.len() as u16).to_le_bytes());
+        lm_one.extend(w.as_bytes());
+    }
+    for u in [0u64, 0, 10, 20] {
+        lm_one.extend(u.to_le_bytes());
+    }
+    lm_one.extend(2u32.to_le_bytes()); // C
+    for c in [0u32, 3] {
+        lm_one.extend(c.to_le_bytes());
+    }
+    for t in [5u64, 20] {
+        lm_one.extend(t.to_le_bytes());
+    }
+    for o in [0u32, 1, 2] {
+        lm_one.extend(o.to_le_bytes());
+    }
+    lm_one.extend(2u32.to_le_bytes()); // E
+    for n in [3u32, 2] {
+        lm_one.extend(n.to_le_bytes());
+    }
+    for cnt in [5u32, 15] {
+        lm_one.extend(cnt.to_le_bytes());
+    }
+    let lm_one_path = std::env::temp_dir().join(format!("shanjie-pred-chain-one-{}.sjlm", std::process::id()));
+    std::fs::write(&lm_one_path, &lm_one).unwrap();
+    let lm_one = Arc::new(Lm::load_with(&lm_one_path, false, false).unwrap());
+    let capped_one = Arc::new(CappedLexicon::new(lex_one.clone(), "", &lm_one, None).unwrap());
+    let mut e_one = Engine::with_lexicon(lex_one, Layout::Standard);
+    e_one.set_lm(lm_one, capped_one);
+    let toy_tl = sjtl_for(100.0, f64::INFINITY, Some(&lm_one_path));
+    e_one.load_tinylm(&toy_tl.0).unwrap();
+    let _ = std::fs::remove_file(&lm_one_path);
+    e_one.set_rerank(true).unwrap();
+    e_one.set_demote(true).unwrap();
+    e_one.set_prediction(true).unwrap();
+    e_one.set_pred_async(true);
+    e_one.set_pred_model(true);
+    let mut o0 = None;
+    for key in pend_keys("ㄐ") {
+        o0 = Some(e_one.key(key).unwrap());
+    }
+    let o0 = settle_now(&mut e_one, o0.unwrap());
+    let idx = o0.candidates.iter().position(|w| w == "甲").expect("甲 in row");
+    e_one.pick(idx).unwrap().unwrap();
+    let res_1 = e_one.take_pred_job().expect("chain job with 1 Next hit").run();
+    assert!(!res_1.model_scored(), "unlearned_next.len() < 2 must skip ll_pred (model_scored == false)");
+    let done_1 = e_one.apply_pred_job(res_1).unwrap().expect("applied 1-hit chain job");
+    assert_eq!(done_1.candidates, ["乙"]);
+}
+
+#[test]
+fn pred_chain_async_stale_rerank_and_catch_up() {
+    let _one = one_at_a_time();
+
+    // 1. pred_live cancellation: planning a newer row cancels old chain PredJob's TinyLM call.
+    let mut e = model_app();
+    e.set_left_context("我想");
+    let mut o0 = None;
+    for key in pend_keys("ㄇㄧㄥ") {
+        o0 = Some(e.key(key).unwrap());
+    }
+    let o0 = settle_now(&mut e, o0.unwrap());
+    let idx = o0.candidates.iter().position(|w| w == "明天").unwrap();
+    e.pick(idx).unwrap().unwrap();
+    let old_job = e.take_pred_job().expect("chain job");
+    // Type a new Zhuyin key -> plans a newer row, bumping pred_live.
+    e.key(Key::ch('z', 0)).unwrap();
+    let old_res = old_job.run();
+    assert!(!old_res.model_scored(), "stale chain job skips TinyLM");
+    assert!(e.apply_pred_job(old_res).unwrap().is_none(), "stale chain result rejected");
+
+    // 2. rerank_pending() yield: another engine sharing Arc<TinyLm> has a pending RerankJob -> chain PredJob skips TinyLM and uses Bigram+Trigram.
+    let mut e1 = model_app();
+    e1.set_left_context("我想");
+    let mut o0 = None;
+    for key in pend_keys("ㄇㄧㄥ") {
+        o0 = Some(e1.key(key).unwrap());
+    }
+    let o0 = settle_now(&mut e1, o0.unwrap());
+    let idx = o0.candidates.iter().position(|w| w == "明天").unwrap();
+    e1.pick(idx).unwrap().unwrap();
+    let chain_job = e1.take_pred_job().expect("chain job");
+
+    let mut e2 = model_app();
+    let s = unchanged_script();
+    play(&mut e2, s); // plans a RerankJob on the shared Arc<TinyLm>
+    let res_yielded = chain_job.run();
+    assert!(!res_yielded.model_scored(), "chain job yields to pending RerankJob");
+    let row_yielded = e1.apply_pred_job(res_yielded).unwrap().unwrap().candidates;
+    drop(e2.take_rerank_job());
+
+    let mut e_sync = model_app();
+    e_sync.set_pred_async(false);
+    e_sync.set_pred_model(false);
+    e_sync.set_left_context("我想");
+    for key in pend_keys("ㄇㄧㄥ") {
+        e_sync.key(key).unwrap();
+    }
+    let row_sync = e_sync.pick(idx).unwrap().unwrap().candidates;
+    assert_eq!(row_yielded, row_sync, "yielded chain job falls back to Bigram+Trigram order");
+
+    // 3. pred_owed == true catch-up on Tab: computes chain row synchronously without TinyLM and preserves pred_chain.
+    let mut ec = model_app();
+    ec.set_left_context("我想");
+    let mut o0 = None;
+    for key in pend_keys("ㄇㄧㄥ") {
+        o0 = Some(ec.key(key).unwrap());
+    }
+    let o0 = settle_now(&mut ec, o0.unwrap());
+    let idx = o0.candidates.iter().position(|w| w == "明天").unwrap();
+    ec.pick(idx).unwrap().unwrap();
+    assert!(ec.pred_pending());
+    drop(ec.take_pred_job());
+    let cu_before = ec.pred_catch_ups();
+    let tab_out = ec.key(k(KeyKind::Tab)).unwrap();
+    assert_eq!(ec.pred_catch_ups(), cu_before + 1, "Tab triggers synchronous catch-up");
+    assert_eq!(tab_out.selected, Some(0));
+    assert_eq!(tab_out.candidates, row_sync, "caught-up chain row matches synchronous Bigram+Trigram row");
+    // Pressing Down from entered caught-up chain row must still open clean homophone window (pred_chain preserved!).
+    let down_out = ec.key(k(KeyKind::Down)).unwrap();
+    assert_eq!(down_out.candidates[0].chars().count(), 2, "pred_chain preserved through catch-up: {:?}", down_out.candidates);
+}
