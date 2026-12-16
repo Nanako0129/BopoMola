@@ -781,7 +781,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 
 ## 14. 觸發詞輔助候選對照表
 
-`data/lexicon/trigger-emoji.tsv`、`trigger-punct.tsv`、`trigger-kaomoji.tsv`（另有建置輸入 `trigger-emoji-tw.tsv` 與建置清單 `trigger-manifest.json`）；由 `python3 tools/build_trigger_tables.py` 純離線建置與驗證。不屬於詞庫或選用詞包，不進入解碼圖、不影響 Viterbi 路徑與 n-gram／TinyLM 分數，也不寫入學習檔；完整候選展開與選字行為見 `docs/spec/keys-and-composition.md` §5.11，C ABI 見 `docs/spec/c-abi.md` §4.14，隱私隔離見 `docs/spec/privacy.md` §4。
+`data/lexicon/trigger-emoji.tsv`、`trigger-punct.tsv`、`trigger-kaomoji.tsv`（另有建置輸入 `trigger-emoji-tw.tsv` 與建置清單 `trigger-manifest.json`）；由 `python3 tools/build_trigger_tables.py` 純離線建置與驗證。不屬於詞庫或選用詞包，不進入解碼圖、不影響 Viterbi 路徑與 n-gram／TinyLM 分數，也不寫入學習檔；完整候選展開與選字行為見 `docs/spec/keys-and-composition.md` §6.1，C ABI 見 `docs/spec/c-abi.md` §4.2 與 §6.2，隱私隔離見 `docs/spec/privacy.md` §10。
 
 ### 14.1 檔案、來源與授權
 
@@ -796,7 +796,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 
 ### 14.2 離線建置、安全限額與載入規則
 
-- **純離線與雜湊釘選（`tools/build_trigger_tables.py`、`tools/test_build_trigger_tables.py`）**：建置腳本零網路匯入；讀取外部下載之 CLDR `zh_Hant.xml` 時必須由 `--cldr-xml` 顯式傳入本機路徑，於 XML 解析前先比對預期 SHA-256（與 `trigger-manifest.json` 一致，不符即以非 0 停止），並以停用 DTD／外部實體之 Expat 解析器讀取，排除 9 個在 macOS CoreText 回退至 `LastResort` 豆腐方框之 Unicode 18 草稿碼位。台灣精選表 `trigger-emoji-tw.tsv` 優先於 CLDR，其後依字元數與碼位補齊每詞最多 2 個候選，且每份輸出皆以原子寫入確保雙次建置逐位元組確定。
+- **純離線與雜湊釘選（`tools/build_trigger_tables.py`、`tools/test_build_trigger_tables.py`）**：建置腳本零網路匯入；讀取外部下載之 CLDR `zh_Hant.xml` 時必須由 `--cldr`（或環境變數 `SHANJIE_CLDR_ZH_HANT`）顯式傳入本機路徑，於 XML 解析前先比對預期 SHA-256（與 `trigger-manifest.json` 一致，不符即以非 0 停止），並以停用 DTD／外部實體之 Expat 解析器讀取，排除 9 個在 macOS CoreText 回退至 `LastResort` 豆腐方框之 Unicode 18 草稿碼位。台灣精選表 `trigger-emoji-tw.tsv` 的同一觸發詞整列取代 CLDR 的那一列（不和 CLDR 合併補齊），每詞最多 3 個候選，且每份輸出皆以原子寫入確保雙次建置逐位元組確定。
 - **字元衛生與硬限額（核心 `core/src/trigger.rs` 與建置工具雙重把關）**：單檔上限 512 KiB（`TRIGGER_FILE_MAX`）、單表上限 4,096 條（`TRIGGER_MAX_ENTRIES`）、每詞上限 4 個候選（`TRIGGER_MAX_PER_KEY`）、觸發詞上限 32 UTF-16 units、輔助候選上限 24 UTF-16 units；全數拒收 C0／C1 控制字元（含 NUL、CR）、DEL（`0x7F`）、`U+061C`、零寬字元（`U+200B–U+200C`）、雙向控制與隔離字元（`U+200E–U+200F`、`U+202A–U+202E`、`U+2066–U+2069`）、行段分隔符（`U+2028–U+2029`）、不可見運算子（`U+2060–U+2064`）、`U+FEFF`、Unicode Tags（`U+E0000–U+E007F`），以及孤立／起訖／連續 `U+200D`（ZWJ）與孤立 `U+FE0F`（註解行亦不得含上述禁止字元）。
 - **核心載入與 fail-closed**：`Engine::new_with_packs` 啟動時由 `TriggerTables::load_dir` 讀入三張表並以 `Arc<TriggerTables>` 掛在 `Shared`；Unix 端以 `O_NONBLOCK` 開檔後檢核 `metadata().is_file()`（允許符號連結、拒絕 FIFO 與目錄），以 `.take(TRIGGER_FILE_MAX + 1)` 限讀。單一檔案缺檔、超限、非一般檔案或含違規行時，僅該張表靜默降級為空表，不記錄路徑或內容（R2），且不影響另外兩張表。
 - **字形檢核**：三張出貨表（1,090 + 62 + 80 條）全數經 macOS CoreText 字體回退鏈（拒絕 `LastResort`）檢核為 0 個缺失字形（0 豆腐方框）。

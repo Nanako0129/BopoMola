@@ -423,9 +423,8 @@ fn sec2_learning_and_r2_isolation_disk_and_memory() {
     e.key(Key::new(KeyKind::Left)).unwrap();
     e.key(Key::new(KeyKind::Left)).unwrap();
     let o4 = e.key(Key::new(KeyKind::Down)).unwrap();
-    if o4.candidates.len() > 1 {
-        pick(&mut e, 1);
-    }
+    assert!(o4.candidates.len() > 1, "the 哭 window must offer a re-pick");
+    pick(&mut e, 1);
     e.key(Key::new(KeyKind::End)).unwrap();
     let o5 = e.key(Key::new(KeyKind::Down)).unwrap();
     let k_pos = o5.candidates.iter().position(|w| w == "哭哭").unwrap();
@@ -476,35 +475,44 @@ fn sec4_forget_highlighted_sync() {
     assert_eq!(picked.preedit, "🤣");
     e.reset(ResetMode::Discard);
 
-    // 2. Teach a non-lexicon 2-char combination `孝死` under `ㄒㄧㄠˋ ㄙˇ`
-    //    so `孝死` appears BEFORE `笑死` in the candidate window, then ⌘⌫ forgets `孝死`, then select `🤣`!
-    for _ in 0..3 {
-        e.reset(ResetMode::Discard);
-        type_syls(&mut e, &["ㄒㄧㄠˋ"]);
-        let c1 = e.key(Key::new(KeyKind::Down)).unwrap();
-        let xiao_i = c1.candidates.iter().position(|w| w == "孝").expect("孝 present");
-        pick(&mut e, xiao_i);
-        type_syls(&mut e, &["ㄙˇ"]);
-        let c2 = e.key(Key::new(KeyKind::Down)).unwrap();
-        let si_i = c2.candidates.iter().position(|w| w == "死").expect("死 present");
-        pick(&mut e, si_i);
-        e.key(Key::new(KeyKind::Enter)).unwrap();
-    }
-    e.reset(ResetMode::Discard);
-    type_syls(&mut e, &["ㄒㄧㄠˋ", "ㄙˇ"]);
+    // 2. Forget a learned new word in a window that also holds an auxiliary item. 正彬 (ㄓㄥˋ ㄅㄧㄣ) has no lexicon word
+    //    under its reading, so re-picking 彬 at sentence start learns it as a new word (a strong lexicon word such as 笑死
+    //    would block new-word learning). A test table puts 🙂 after the one-syllable 賓 in the same window.
+    e.set_newword(true);
+    e.set_trigger_tables(TriggerTables {
+        emoji: TriggerTable::parse("賓\t🙂\n").unwrap(),
+        punct: TriggerTable::default(),
+        kaomoji: TriggerTable::default(),
+    });
+    e.set_left_context("");
+    assert_eq!(type_syls(&mut e, &["ㄓㄥˋ", "ㄅㄧㄣ"]).preedit, "正賓");
+    let c = e.key(Key::new(KeyKind::Down)).unwrap();
+    let bin_i = c.candidates.iter().position(|w| w == "彬").expect("彬 present");
+    pick(&mut e, bin_i);
+    assert_eq!(e.key(Key::new(KeyKind::Enter)).unwrap().commit, "正彬");
+    e.set_left_context("");
+    assert_eq!(type_syls(&mut e, &["ㄓㄥˋ", "ㄅㄧㄣ"]).preedit, "正彬", "正彬 learned as a new word");
     let o_new = e.key(Key::new(KeyKind::Down)).unwrap();
-    if let Some(new_idx) = o_new.candidates.iter().position(|w| w == "孝死") {
-        // Navigate to `孝死` and forget it with ⌘⌫
-        for _ in 0..new_idx {
-            e.key(Key::new(KeyKind::Right)).unwrap();
-        }
-        let after = cmd_backspace(&mut e);
-        assert!(!after.candidates.iter().any(|w| w == "孝死"));
-        let pos = after.candidates.iter().position(|w| w == "笑死").expect("笑死 still present");
-        assert_eq!(after.candidates[pos + 1], "🤣");
-        let picked = pick(&mut e, pos + 1);
-        assert_eq!(picked.preedit, "🤣");
+    let new_idx = o_new.candidates.iter().position(|w| w == "正彬").expect("正彬 listed");
+    let bin_pos = o_new.candidates.iter().position(|w| w == "賓").expect("賓 listed");
+    assert_eq!(o_new.candidates[bin_pos + 1], "🙂");
+    // Move the highlight to 正彬 (from wherever the window opened) and forget it with ⌘⌫.
+    let cur = o_new.selected.unwrap_or(0);
+    for _ in cur..new_idx {
+        e.key(Key::new(KeyKind::Right)).unwrap();
     }
+    for _ in new_idx..cur {
+        e.key(Key::new(KeyKind::Left)).unwrap();
+    }
+    let after = cmd_backspace(&mut e);
+    assert!(!after.candidates.iter().any(|w| w == "正彬"), "forgotten new word leaves the window");
+    let pos = after.candidates.iter().position(|w| w == "賓").expect("賓 still present");
+    assert_eq!(after.candidates[pos + 1], "🙂", "aux item stays right after its trigger word");
+    assert_eq!(after.candidates.iter().filter(|w| *w == "🙂").count(), 1);
+    let picked = pick(&mut e, pos + 1);
+    assert!(picked.preedit.ends_with("🙂"), "picking the aux item replaces 賓's span");
+    assert!(e.learner().records().iter().all(|r| r.word != "正彬"), "no record of the forgotten word is left");
+    assert!(e.learner().records().iter().all(|r| !r.word.contains('🙂')), "aux item never learned");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

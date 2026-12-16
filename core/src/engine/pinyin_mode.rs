@@ -245,11 +245,12 @@ impl PinyinState {
         }
     }
 
-    /// Clears the composition (keeps the front end).
+    /// Whether any pinyin letters are typed.
     pub(super) fn has_letters(&self) -> bool {
         !self.letters.is_empty()
     }
 
+    /// Clears the composition (keeps the front end).
     pub(super) fn clear(&mut self) {
         self.picked.clear();
         self.picked_word_starts.clear();

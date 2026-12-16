@@ -796,7 +796,7 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_forward(
     rc
 }
 
-/// Issue #425/#316 (docs/spec/c-abi.md §4.4): set the active auxiliary trigger-word bitmask
+/// Issue #425/#316 (docs/spec/c-abi.md §4.2): set the active auxiliary trigger-word bitmask
 /// (`SHANJIE_TRIGGER_EMOJI=1`, `SHANJIE_TRIGGER_PUNCT=2`, `SHANJIE_TRIGGER_KAOMOJI=4`,
 /// default `SHANJIE_TRIGGER_DEFAULT=3`). Any unknown bit (`mask & !TRIGGER_ALL != 0`) leaves state
 /// unchanged, sets `*out = NULL`, and returns 2.

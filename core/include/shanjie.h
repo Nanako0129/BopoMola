@@ -909,7 +909,7 @@ int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t
 //   0 ok; 1 engine is NULL; 4 internal error (does NOT reset the engine).
 int32_t shanjie_engine_trim_memory(ShanjieEngine *engine);
 
-// Auxiliary trigger-word candidates (Issue #425 emoji/kaomoji + Issue #316 punctuation names; docs/spec/c-abi.md §4.4):
+// Auxiliary trigger-word candidates (Issue #425 emoji/kaomoji + Issue #316 punctuation names; docs/spec/c-abi.md §4.2):
 //   Bitmask controlling which optional trigger tables (`data/lexicon/trigger-{emoji,punct,kaomoji}.tsv`, loaded once at engine
 //   creation and shared via `ShanjieShared`) expand auxiliary non-learning candidates immediately after matching exact-span Han
 //   candidates. Default on `shanjie_engine_new` / `shanjie_engine_new_packs` / `shanjie_engine_new_shared` is
