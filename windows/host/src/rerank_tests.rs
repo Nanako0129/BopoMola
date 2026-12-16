@@ -3320,3 +3320,235 @@ fn simplified_output_wire_mid_composition_toggle_and_pending_promotion() {
     finished(b);
     s.end(&[b]);
 }
+
+/// WIN-SHIFT-ENTER-1: end-to-end live-engine host tests covering `ShiftEnterCommitOnly` across:
+/// - `KeyScheme = 0` Zhuyin (`layout = 0`) & Shuangpin (`layout = 2`): OFF vs ON, candidate window open, entered prediction
+/// - `KeyScheme = 1` MS Zhuyin: S1 no-op, S2 commit, S3 K23 candidate-window close preserved
+/// - `Layout = 3` Hanyu Pinyin: OFF leaves composition, ON commits picked + raw letters
+/// - Edge cases: idle/empty composition, `took_over`, `Ctrl+Shift+Enter` / `Caps+Shift+Enter`, and in-place hot-reload
+///   without rebuild or clearing active composition (including across parked `pending_eng` promotion).
+#[test]
+fn shift_enter_commit_only_end_to_end_across_layouts_schemes_and_hot_reload() {
+    use crate::testkit::{DOWN, ESC};
+    let s = session();
+    let root = repo_root();
+    let src = Direct::with(0, true);
+    // SAFETY: live engine exclusive to this thread.
+    let shared = unsafe { engine::share(src.0) }.need("shanjie_engine_share succeeds");
+    drop(src);
+
+    let shift_enter = Key { kind: 3 /* KIND_ENTER */, ch: 0, modifiers: 1 /* MOD_SHIFT */ };
+    let ctrl_shift_enter = Key { kind: 3, ch: 0, modifiers: 3 /* MOD_SHIFT | MOD_CONTROL */ };
+    let caps_shift_enter = Key { kind: 3, ch: 0, modifiers: 17 /* MOD_SHIFT | MOD_CAPS */ };
+
+    // 1. KeyScheme = 0 Zhuyin (`layout = 0`): OFF -> handled=false; ON -> handled=true;
+    //    candidate window open -> selects candidate cleanly; entered prediction -> selects into preedit then commits on second Shift+Enter;
+    //    idle / took_over / Ctrl+Shift+Enter / Caps+Shift+Enter stay unaffected.
+    let mut zy0 = Settings::default();
+    zy0.key_scheme = 0;
+    zy0.layout = 0;
+    zy0.rerank = false;
+    zy0.prediction = true;
+    zy0.shift_enter_commit_only = false;
+    engine::apply_settings_in_place(&zy0);
+
+    let a = owner(450);
+    // Idle empty composition -> unhandled.
+    let idle_off = key(a, shift_enter);
+    check(!idle_off.handled && idle_off.commit.is_empty(), "idle Shift+Enter with setting OFF is unhandled");
+
+    let comp = type_keys(a, "s u 3");
+    check(comp.preedit == w("你"), "composed 你");
+    let off_out = key(a, shift_enter);
+    check(!off_out.handled && off_out.commit == w("你") && off_out.preedit.is_empty(), "KeyScheme=0 OFF commits with handled=false");
+
+    // Hot-reload ON in-place without rebuild or clearing active composition.
+    let comp_mid = type_keys(a, "s u 3");
+    check(comp_mid.preedit == w("你"), "re-composed 你");
+    let eng_before = probe::eng_gen();
+    let cfg_before = engine::config_gen();
+    let mut zy0_on = zy0.clone();
+    zy0_on.shift_enter_commit_only = true;
+    engine::apply_settings_in_place(&zy0_on);
+    check(probe::eng_gen() == eng_before, "ShiftEnterCommitOnly hot-reload never rebuilds engine");
+    check(engine::config_gen() == cfg_before, "ShiftEnterCommitOnly hot-reload does not bump ClientConfig.config_gen");
+    check(probe::owner() == Some(a) && probe::space_commits_ready(), "mid-composition hot-reload preserves active composition");
+
+    let on_out = key(a, shift_enter);
+    check(on_out.handled && on_out.commit == w("你") && on_out.preedit.is_empty(), "KeyScheme=0 ON commits with handled=true");
+    // After commit, composition and prediction are cleared (`g.composing == false`), so idle Shift+Enter passes through.
+    let idle_on = key(a, shift_enter);
+    check(!idle_on.handled && idle_on.commit.is_empty(), "idle Shift+Enter with setting ON passes through");
+
+    // Entered prediction (passive row while composing -> `Tab` enters -> `Shift+Enter` selects into preedit -> second `Shift+Enter` commits with `handled = true`).
+    const TAB: u32 = 13;
+    let o_pred = type_keys(a, "s");
+    let passive = if o_pred.pred_pending { wait_pred_snapshot(a, 0).1 } else { o_pred };
+    check(passive.candidate_selected == -1 && !passive.candidates.is_empty(), "passive prediction row appeared while composing");
+    let pred_entered = key(a, kind(TAB));
+    check(pred_entered.candidate_selected == 0 && !pred_entered.candidates.is_empty(), "Tab entered prediction row");
+    let pred_pick = key(a, shift_enter);
+    check(
+        pred_pick.handled
+            && pred_pick.commit.is_empty()
+            && pred_pick.preedit == pred_entered.candidates[0]
+            && pred_pick.candidate_selected == -1,
+        "entered prediction + Shift+Enter selects prediction into preedit without newline",
+    );
+    let pred_commit = key(a, shift_enter);
+    check(
+        pred_commit.handled
+            && pred_commit.commit == pred_entered.candidates[0]
+            && pred_commit.preedit.is_empty(),
+        "second Shift+Enter commits selected prediction with handled=true",
+    );
+
+    // Candidate window open in KeyScheme = 0: Shift+Enter selects highlighted candidate with handled=true without newline.
+    let mut zy0_nopred = zy0_on.clone();
+    zy0_nopred.prediction = false;
+    engine::apply_settings_in_place(&zy0_nopred);
+    let _ = type_keys(a, "s u 3");
+    let opened0 = key(a, kind(DOWN));
+    check(opened0.candidate_selected == 0 && opened0.candidates.len() >= 2, "candidate window opened in KeyScheme=0");
+    let moved0 = key(a, kind(DOWN));
+    check(moved0.candidate_selected == 1, "moved to second candidate");
+    let picked0 = key(a, shift_enter);
+    check(picked0.handled && picked0.candidate_selected == -1 && picked0.preedit == moved0.candidates[1], "KeyScheme=0 candidate window Shift+Enter selects candidate with handled=true");
+    let _ = key(a, kind(ESC));
+    engine::apply_settings_in_place(&zy0_on);
+
+    // Ctrl+Shift+Enter and Caps+Shift+Enter do NOT trigger `commit_only`.
+    let _ = type_keys(a, "s u 3");
+    let ctrl_out = key(a, ctrl_shift_enter);
+    check(!ctrl_out.handled && ctrl_out.commit.is_empty(), "Ctrl+Shift+Enter remains Rule 1 passthrough in KeyScheme=0");
+    let _ = key(a, kind(ESC));
+    let _ = type_keys(a, "s u 3");
+    let caps_out = key(a, caps_shift_enter);
+    check(!caps_out.handled && caps_out.commit.is_empty(), "Caps+Shift+Enter remains unhandled Rule 1 passthrough");
+    let _ = key(a, kind(ESC));
+
+    // `took_over` resets `e`, forcing `composing_before = false`: other owner sending Shift+Enter gets handled=false.
+    let _ = type_keys(a, "s u 3");
+    let b = owner(451);
+    let took_out = key(b, shift_enter);
+    check(took_out.took_over && !took_out.handled && took_out.commit.is_empty(), "took_over forces composing_before=false");
+    engine::release(b);
+
+    // Parked `pending_eng` promotion preserves in-place `shift_enter_commit_only = true`.
+    let mut zy0_off_park = zy0.clone();
+    zy0_off_park.shift_enter_commit_only = false;
+    engine::apply_settings_in_place(&zy0_off_park);
+    let _ = type_keys(a, "s u 3");
+    let mut parked_cfg = zy0_off_park.clone();
+    parked_cfg.pack_quotes = true;
+    let parked_box = engine::rebuild_from_shared(&shared, root, &parked_cfg).need("rebuild for pending_eng");
+    engine::install_rebuilt(parked_box, &parked_cfg);
+    check(probe::has_pending_eng(), "rebuilt engine parked behind active composition");
+
+    let mut parked_on = parked_cfg.clone();
+    parked_on.shift_enter_commit_only = true;
+    engine::apply_settings_in_place(&parked_on);
+    let commit_and_promote = key(a, shift_enter);
+    check(commit_and_promote.handled && commit_and_promote.commit == w("你"), "mid-composition toggle + Shift+Enter commits with handled=true");
+    check(!probe::has_pending_eng(), "composition end promoted parked pending_eng");
+    let _ = type_keys(a, "s u 3");
+    let post_promote = key(a, shift_enter);
+    check(post_promote.handled && post_promote.commit == w("你"), "promoted engine preserves ShiftEnterCommitOnly=true");
+    engine::release(a);
+
+    // 2. KeyScheme = 1 MS Zhuyin: S1 no-op, S2 commit, S3 K23 candidate-window close preserved with ON.
+    let mut ms1 = Settings::default();
+    ms1.key_scheme = 1;
+    ms1.layout = 0;
+    ms1.rerank = false;
+    ms1.prediction = false;
+    ms1.shift_enter_commit_only = true;
+    engine::apply_settings_in_place(&ms1);
+    let c = owner(452);
+    // S1: unfinished syllable ('s' -> 'ㄋ') -> handled=true, commit empty, preedit stays.
+    let s1 = type_keys(c, "s");
+    check(s1.preedit == w("ㄋ"), "MS S1 preedit ㄋ");
+    let s1_se = key(c, shift_enter);
+    check(s1_se.handled && s1_se.commit.is_empty() && s1_se.preedit == w("ㄋ"), "MS S1 Shift+Enter stays handled no-op");
+    let _ = key(c, kind(ESC));
+    // S2: finished syllable ('s u 3' -> '你') -> handled=true, commits '你'.
+    let _ = type_keys(c, "s u 3");
+    let s2_se = key(c, shift_enter);
+    check(s2_se.handled && s2_se.commit == w("你") && s2_se.preedit.is_empty(), "MS S2 Shift+Enter commits with handled=true");
+    // S3 K23: candidate window open -> closes window without committing.
+    let _ = type_keys(c, "s u 3");
+    let ms_open = key(c, kind(DOWN));
+    check(ms_open.candidate_selected >= 0, "MS candidate window opened");
+    let s3_k23 = key(c, shift_enter);
+    check(s3_k23.handled && s3_k23.commit.is_empty() && s3_k23.candidate_selected == -1 && s3_k23.preedit == w("你"), "MS S3 K23 closes window");
+    let _ = key(c, kind(ESC));
+    engine::release(c);
+
+    // 3. Layout = 2 Shuangpin (`key_scheme = 0`): OFF -> handled=false, ON -> handled=true.
+    let mut sp_off = Settings::default();
+    sp_off.key_scheme = 0;
+    sp_off.layout = 2;
+    sp_off.rerank = false;
+    sp_off.prediction = false;
+    sp_off.shift_enter_commit_only = false;
+    let sp_box = engine::rebuild_from_shared(&shared, root, &sp_off).need("rebuild Shuangpin");
+    engine::install_rebuilt(sp_box, &sp_off);
+    let d = owner(453);
+    let _ = type_keys(d, "n i");
+    let sp_off_se = key(d, shift_enter);
+    check(!sp_off_se.handled && !sp_off_se.commit.is_empty(), "Shuangpin OFF commits with handled=false");
+
+    let mut sp_on = sp_off;
+    sp_on.shift_enter_commit_only = true;
+    engine::apply_settings_in_place(&sp_on);
+    let _ = type_keys(d, "n i");
+    let sp_on_se = key(d, shift_enter);
+    check(sp_on_se.handled && !sp_on_se.commit.is_empty() && sp_on_se.preedit.is_empty(), "Shuangpin ON commits with handled=true");
+    engine::release(d);
+
+    // 4. Layout = 3 Hanyu Pinyin: OFF leaves composition intact; ON commits picked + raw letters.
+    let mut py_off = Settings::default();
+    py_off.key_scheme = 0;
+    py_off.layout = 3;
+    py_off.rerank = false;
+    py_off.prediction = false;
+    py_off.shift_enter_commit_only = false;
+    let py_box = engine::rebuild_from_shared(&shared, root, &py_off).need("rebuild Pinyin");
+    engine::install_rebuilt(py_box, &py_off);
+    let f = owner(454);
+    let _ = type_keys(f, "n i");
+    let py_off_se = key(f, shift_enter);
+    check(py_off_se.handled && py_off_se.commit.is_empty() && py_off_se.preedit == w("ni"), "Pinyin OFF preserves composition");
+
+    let mut py_on = py_off;
+    py_on.shift_enter_commit_only = true;
+    engine::apply_settings_in_place(&py_on);
+    // Remaining `ni` from previous composition commits as raw `ni`.
+    let py_on_raw = key(f, shift_enter);
+    check(py_on_raw.handled && py_on_raw.commit == w("ni") && py_on_raw.preedit.is_empty(), "Pinyin ON commits raw ni");
+    // Picked Chinese + raw trailing pinyin letters (`n i h a o` -> page to `"你"`, pick it -> `你hao`).
+    let mut page = type_keys(f, "n i h a o");
+    let mut ni_idx = None;
+    for _ in 0..5 {
+        if let Some(pos) = page.candidates.iter().position(|c| *c == w("你")) {
+            ni_idx = Some(pos);
+            break;
+        }
+        page = key(f, crate::testkit::chr('='));
+    }
+    let ni_idx = ni_idx.need("Pinyin n i h a o lists 你 in prefix candidates");
+    let picked_py = key(f, crate::testkit::chr((b'1' + ni_idx as u8) as char));
+    check(picked_py.commit.is_empty() && picked_py.preedit == w("你hao"), "Pinyin holds picked 你 + raw hao");
+    let py_on_mixed = key(f, shift_enter);
+    check(py_on_mixed.handled && py_on_mixed.commit == w("你hao") && py_on_mixed.preedit.is_empty(), "Pinyin ON commits picked + raw letters");
+    engine::release(f);
+
+    // Restore baseline with a clean rerank job.
+    let clean = engine::rebuild_from_shared(&shared, root, &Settings { key_scheme: 0, rerank: true, prediction: false, ..Settings::default() }).need("rebuild baseline");
+    engine::install_rebuilt(clean, &Settings { key_scheme: 0, rerank: true, prediction: false, ..Settings::default() });
+    restore_test_baseline();
+    let end_owner = owner(459);
+    type_sentence(end_owner);
+    finished(end_owner);
+    s.end(&[end_owner]);
+}

@@ -4,17 +4,18 @@
 #   run=…              whether any test job runs at all: true unless every path is documentation (docs/, specs included), the website
 #                      (site/, its data files included) or a cross-version benchmark record (eval/bench/results/ and eval/bench/kpi/),
 #                      which no build or test reads. LICENSES/ is bundled into the app and MSI, so it always turns everything on.
-#   core=…             PR runs the three release `core` shards, `debug` core/cli steps, `debug-tests`, `windows` core/rowstats steps,
+#   core=…             PR runs the five release `core-pr` shards, `debug` core/cli steps, `debug-tests`, `windows` core/rowstats steps,
 #                      `windows-tests`, `rowstats` (with `win`), and `swift`'s `macOS-only core checks (PR)`.
 #   mac_app=…          PR runs the macOS `swift` and `shell` jobs.
-#   win=…              PR runs `windows` (and the Linux-side Windows crate tests in `debug`).
-#   win_msi=…          PR runs the 60-minute `windows-msi` (x64 & arm64) packaging jobs. Pure `core/*` / `cli/*` / `eval/*` PRs skip it
-#                      because `windows` already builds and tests all x64/i686/arm64 Windows binaries; `windows-msi` still runs on
-#                      `windows/*`, `scripts/windows/*`, `data/*`, `LICENSES/*`, root/packaging/CI changes, and every `main` push.
+#   win=…              PR runs `windows`, `windows-crates` (and the Linux-side Windows crate tests in `debug`).
+#   win_msi=…          PR runs `windows-msi` (x64 & arm64) and `windows-release-ids`. Pure `core/*` / `cli/*` / `eval/*` PRs skip them
+#                      because `windows` and `windows-crates` already build and test all x64/i686/arm64 Windows binaries; `windows-msi`
+#                      and `windows-release-ids` still run on `windows/*`, `scripts/windows/*`, `data/*`, `LICENSES/*`,
+#                      root/non-Linux-packaging/CI changes, and every `main` push.
 #   linux=…            PR runs `linux-engine` (IBus, socket, and fcitx5 headless E2Es; `linux/settings` tests) and `linux-settings-old`.
 #   linux_fcitx5_old=… PR runs `linux-fcitx5-old` (C++ addon compile check on Ubuntu 22.04 and Debian 12; reads `linux/fcitx5/*` and
 #                      `linux/fcitx5-client/include/*`).
-#   python=…           PR runs `python` (tools/data/eval tests and Rust-vs-Python parity checks).
+#   python=…           PR runs `python` (tools/data/eval tests, Linux/Windows release workflow tests, and Rust-vs-Python parity checks).
 # The seven surface flags only narrow a pull request: ci.yml runs every job on a push to main whenever run=true.
 # Unrecognized paths or empty input turn everything on (run more, never less). scripts/test-ci-changes.sh tests these rules.
 #
@@ -51,6 +52,7 @@ while IFS= read -r f || [ -n "$f" ]; do
     macos/*) run=true; mac_app=true ;;
     linux/fcitx5/* | linux/fcitx5-client/include/*) run=true; linux=true; linux_fcitx5_old=true ;;
     linux/*) run=true; linux=true ;;
+    packaging/linux/*) run=true; linux=true; python=true ;;
     windows/proto/* | windows/host/* | windows/tip/*) run=true; win=true; win_msi=true; linux=true ;;
     scripts/windows/sign-windows.ps1 | scripts/windows/test-sign-windows.ps1) run=true; win=true; win_msi=true; python=true ;;
     windows/* | scripts/windows/*) run=true; win=true; win_msi=true ;;

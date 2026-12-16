@@ -185,14 +185,14 @@ jobs:
 
   core-pr:
     needs: changes
-    # PR-only release test matrix on ubuntu-24.04 (4 shards instead of 3): separates `pack_layer` + `engine_cap` into `pack` so no
-    # single portable-path shard runs 35-45 min on slower ubuntu-24.04 SKUs, while `main` pushes keep 3 macOS shards in `core`.
+    # PR-only release test matrix on ubuntu-24.04 (5 shards instead of 3): separates `pack_layer` + `engine_cap` into `pack` and
+    # `engine_share` into `extra` so no single portable-path shard runs 35-45 min on slower ubuntu-24.04 SKUs, while `main` pushes keep 3 macOS shards in `core`.
     if: needs.changes.outputs.run == 'true' && github.event_name == 'pull_request' && needs.changes.outputs.core == 'true'
     strategy:
       fail-fast: false
       matrix:
         # The names scripts/ci-shard.sh knows for `pr`; the first step fails when the two differ.
-        shard: [cli, share, pack, rest]
+        shard: [cli, share, pack, extra, rest]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -235,7 +235,7 @@ jobs:
           cargo test -p core --release --locked --doc
 
       - name: Tests (release, this shard's core test files)
-        if: matrix.shard == 'pack' || matrix.shard == 'rest'
+        if: matrix.shard == 'pack' || matrix.shard == 'extra' || matrix.shard == 'rest'
         run: |
           set -euo pipefail
           targets=$(scripts/ci-shard.sh pr "${{ matrix.shard }}")
@@ -296,7 +296,7 @@ jobs:
         run: cargo test --locked -p cli --lib --bins
 
       # docs/spec/windows-tip.md §5.10: the wire format of the Windows client and host is plain Rust; here in debug, in release below and in
-      # the `windows` job.
+      # the `windows-crates` job.
       - name: Tests (debug, Windows wire format)
         if: github.event_name != 'pull_request' || needs.changes.outputs.win == 'true'
         run: cargo test --locked -p shanjie-win-proto
@@ -608,7 +608,8 @@ jobs:
           cargo build --locked -p core --target aarch64-pc-windows-msvc
 
       # docs/spec/windows-tip.md §3.13 and §5.10: the text service DLL and the resident host build (each without
-      # and with the `timing` feature), then the tests of the seven Windows crates run: the wire format, the client's impersonation level,
+      # and with the `timing` feature), then binary/export/CRT checks run here while the seven Windows crates' tests
+      # run in parallel in `windows-crates`: the wire format, the client's impersonation level,
       # the host against a real server and engine (two connections, the rate limit), and the R2 behaviour tests of the DLL and the host.
       # COM, TSF and the apps are covered by the VM run of docs/spec/windows-tip.md §5.11, not here. The timing builds come first, so the
       # binaries checked below are the builds without timing.
@@ -680,9 +681,6 @@ jobs:
             exit 1
           fi
           ls -l target/release/shanjie_tip.dll target/release/shanjie-host.exe target/release/shanjie-settings.exe
-
-      - name: Windows client, host, settings and setup tests (release)
-        run: cargo test --release --locked -p shanjie-win-proto -p shanjie-tip -p shanjie-host -p shanjie-settings -p shanjie-setup-ui -p shanjie-maintain -p shanjie-setup
 
       # Issue #323: 32-bit WOW64 shanjie-tip (i686-pc-windows-msvc) build, PE/SafeSEH/export checks, and native WOW64 unit tests.
       - name: 32-bit WOW64 shanjie-tip (i686-pc-windows-msvc)
@@ -880,10 +878,84 @@ jobs:
             --skip replay_with_english_and_digits_on \
             --skip perf_two_thousand_new_words_per_key
 
-  # The Windows installer (windows/installer/shanjie.wxs, windows/installer-ca): the release-identity tests, the binaries, three MSIs and
-  # scripts/windows/check-msi.ps1 on the shipped one across [x64, arm64]. A ships; T (A plus a deferred action that fails on WIXFAILWHENDEFERRED=1)
+  # docs/spec/windows-tip.md §5.10: the seven Windows crates' release tests (`shanjie-host` dominates at ~29 min while the
+  # other six take ~7 s total), split out of `windows` so they run in parallel with `windows` core/rowstats and multi-arch builds.
+  # On PRs, runs when win=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
+  windows-crates:
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.win == 'true')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # The pinned toolchain of the core job (why: its comment).
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: 1.99.1
+
+      # The one copy of the model download and hash check (see the `windows` job).
+      - name: Fetch the language model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-models.sh
+
+      - name: Windows client, host, settings and setup tests (release)
+        run: cargo test --release --locked -p shanjie-win-proto -p shanjie-tip -p shanjie-host -p shanjie-settings -p shanjie-setup-ui -p shanjie-maintain -p shanjie-setup
+
+  # docs/spec/windows-tip.md §6.1, §6.8, §6.9: the release-identity unit/integration tests (x64 + i686 WOW64 TIP) and the
+  # installer custom-action DLL tests, split out of `windows-msi (x64)` so they run in parallel with MSI/setup packaging.
+  # (arm64 executables cannot run on the x64 runner.) On PRs, runs when win_msi=true; a push to main runs whenever run=true.
+  windows-release-ids:
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.win_msi == 'true')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # The pinned toolchain of the core job (why: its comment).
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: 1.99.1
+
+      - name: Target for i686 WOW64 TIP tests
+        run: |
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # The one copy of the model download and hash check (see the `windows` job).
+      - name: Fetch the language model
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-models.sh
+
+      # The identity table with `release-ids` (each value equals its documented literal), Stage 1 maintain/setup-ui (zero MSI input), and the custom action DLL's rules.
+      - name: Tests with the release identity
+        run: |
+          cargo test --release --locked --target-dir build/msi/release-ids/cargo -p shanjie-win-proto -p shanjie-host -p shanjie-tip -p shanjie-settings -p shanjie-setup-ui -p shanjie-maintain --features release-ids
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target-dir build/msi/release-ids/cargo --target i686-pc-windows-msvc -p shanjie-tip --features release-ids --lib -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked --target-dir build/msi/release-ids/cargo -p shanjie-installer-ca
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # The Windows installer (windows/installer/shanjie.wxs, windows/installer-ca): the binaries, three MSIs and
+  # scripts/windows/check-msi.ps1 on the shipped one across [x64, arm64] (the release-identity tests run in parallel in `windows-release-ids`).
+  # A ships; T (A plus a deferred action that fails on WIXFAILWHENDEFERRED=1)
   # and C (version N+1, binaries built again with another SHANJIE_BUILD_ID so their bytes differ) are for the VM acceptance runs only.
-  # The check must also fail on nineteen broken copies of A (plus wrong-arch) and on T, each at the place broken. On PRs, runs when win_msi=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
+  # The check must also fail on broken copies of A (plus wrong-arch) and on T, each at the place broken. On PRs, runs when win_msi=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
   # The two signing steps are empty: certificates live only in the release workflow's protected environment, never in pull_request CI.
   windows-msi:
     needs: changes
@@ -937,25 +1009,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/fetch-models.sh
 
-      # The identity table with `release-ids` (each value equals its documented literal), Stage 1 maintain/setup-ui (zero MSI input), and the custom action DLL's rules. Same target
-      # dir as x64 A's binaries below, so the core is compiled once for both. (arm64 executables cannot run on the x64 runner.)
-      - name: Tests with the release identity
-        if: matrix.arch == 'x64'
-        run: |
-          cargo test --release --locked --target-dir build/msi/a/cargo -p shanjie-win-proto -p shanjie-host -p shanjie-tip -p shanjie-settings -p shanjie-setup-ui -p shanjie-maintain --features release-ids
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release --locked --target-dir build/msi/a/cargo --target i686-pc-windows-msvc -p shanjie-tip --features release-ids --lib -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release --locked --target-dir build/msi/a/cargo -p shanjie-installer-ca
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
+      # All cargo builds inside this runner share `build/msi/cargo` via `-CargoTargetDir` / `--target-dir` so external crates compile once per arch;
+      # every Windows build.rs emits rerun-if-env-changed for SHANJIE_VERSION/SHANJIE_PRODUCT_NAME/SHANJIE_EMBED_MSI, proto uses option_env!("SHANJIE_BUILD_ID"),
+      # and build-msi.ps1 snapshots ARM64X staticlibs per invocation under `<out>\arm64x\`.
       - name: Binaries (A; C's with another build id)
         run: |
           $env:SHANJIE_VERSION = "0.0.$env:RUN"
-          ./scripts/windows/build-msi.ps1 binaries -Arch $env:ARCH -Out build/msi/a
+          ./scripts/windows/build-msi.ps1 binaries -Arch $env:ARCH -Out build/msi/a -CargoTargetDir build/msi/cargo
           $env:SHANJIE_VERSION = "0.0.$([int]$env:RUN + 1)"
           $env:SHANJIE_BUILD_ID = "msi-upgrade-test-$env:RUN"
-          ./scripts/windows/build-msi.ps1 binaries -Arch $env:ARCH -Out build/msi/c
+          ./scripts/windows/build-msi.ps1 binaries -Arch $env:ARCH -Out build/msi/c -CargoTargetDir build/msi/cargo
 
       # Signing goes here (release workflow only): the six PEs (shanjie_tip.dll, shanjie_tip32.dll, shanjie-host.exe,
       # shanjie-settings.exe, shanjie-maintain.exe and installer-ca.dll) in build/msi/a/bin, before they are packed. Nothing is signed in CI.
@@ -1295,9 +1358,9 @@ jobs:
             Copy-Item -Recurse -Force build/msi/a/bin $mixBin
             [xml]$wxsXml = Get-Content -LiteralPath windows/installer/shanjie.wxs -Raw -Encoding UTF8
             $env:SHANJIE_PRODUCT_NAME = $wxsXml.Wix.Product.Name
-            cargo build --release --locked --target-dir build/msi/broken/x64-tip -p shanjie-tip --features release-ids
+            cargo build --release --locked --target-dir build/msi/cargo -p shanjie-tip --features release-ids
             if ($LASTEXITCODE -ne 0) { throw 'cargo build of x64 shanjie-tip for wrong-arch-binary failed' }
-            Copy-Item -Force build/msi/broken/x64-tip/release/shanjie_tip.dll "$mixBin/shanjie_tip.dll"
+            Copy-Item -Force build/msi/cargo/release/shanjie_tip.dll "$mixBin/shanjie_tip.dll"
             ./scripts/windows/build-msi.ps1 msi -Arch arm64 -Bin $mixBin -WinuiPayload build/msi/a/winui -Source $baseNoComp -SkipValidation -Out 'build/msi/broken/wrong-arch-binary.msi'
             $wb = Fails 'build/msi/broken/wrong-arch-binary.msi'
             $wbNew = @($wb.Lines | Where-Object { $a.Lines -notcontains $_ })
@@ -1309,9 +1372,9 @@ jobs:
             # ARM64X negative 1: plain native aarch64 cdylib (AA64 without ARM64X hybrid header) must fail strictly in FAIL [Arch].
             $plainBin = 'build/msi/broken/arm64-plain-bin'
             Copy-Item -Recurse -Force build/msi/a/bin $plainBin
-            cargo build --release --locked --target-dir build/msi/broken/arm64-plain-tip --target aarch64-pc-windows-msvc -p shanjie-tip --features release-ids
+            cargo build --release --locked --target-dir build/msi/cargo --target aarch64-pc-windows-msvc -p shanjie-tip --features release-ids
             if ($LASTEXITCODE -ne 0) { throw 'cargo build of plain aarch64 shanjie-tip for arm64-tip-not-arm64x failed' }
-            Copy-Item -Force build/msi/broken/arm64-plain-tip/aarch64-pc-windows-msvc/release/shanjie_tip.dll "$plainBin/shanjie_tip.dll"
+            Copy-Item -Force build/msi/cargo/aarch64-pc-windows-msvc/release/shanjie_tip.dll "$plainBin/shanjie_tip.dll"
             ./scripts/windows/build-msi.ps1 msi -Arch arm64 -Bin $plainBin -WinuiPayload build/msi/a/winui -Source $baseNoComp -SkipValidation -Out 'build/msi/broken/arm64-tip-not-arm64x.msi'
             $na = Fails 'build/msi/broken/arm64-tip-not-arm64x.msi'
             $naNew = @($na.Lines | Where-Object { $a.Lines -notcontains $_ })
@@ -1327,8 +1390,8 @@ jobs:
             $badEcDefContent = "LIBRARY shanjie_tip.dll`r`nEXPORTS`r`n    DllCanUnloadNow PRIVATE`r`n    DllRegisterServer PRIVATE`r`n    DllUnregisterServer PRIVATE`r`n    SjMarkReleaseIds`r`n"
             [IO.File]::WriteAllText($badEcDef, $badEcDefContent, [Text.ASCIIEncoding]::new())
             ./scripts/windows/build-msi.ps1 arm64x-tip `
-              -Arm64Lib 'build/msi/a/cargo/aarch64-pc-windows-msvc/release/shanjie_tip.lib' `
-              -Arm64EcLib 'build/msi/a/cargo/arm64ec-pc-windows-msvc/release/shanjie_tip.lib' `
+              -Arm64Lib 'build/msi/a/arm64x/shanjie_tip_arm64.lib' `
+              -Arm64EcLib 'build/msi/a/arm64x/shanjie_tip_ec.lib' `
               -Res 'build/msi/a/arm64x/shanjie_tip.res' `
               -Arm64Def 'build/msi/a/arm64x/shanjie_tip_arm64.def' `
               -EcDef $badEcDef `
@@ -1348,11 +1411,11 @@ jobs:
           # every check above failed as it should; without this the step ends with the last check's exit code (1), which GitHub's pwsh wrapper returns
           exit 0
 
-      # A build with `timing` (its own target dir) carries the timing markers, so their absence in A means something.
+      # A build with `timing` (sharing `build/msi/cargo` deps; outputs isolated in `build/msi/timing`) carries the timing markers, so their absence in A means something.
       - name: The timing build has the timing markers
         run: |
           $env:SHANJIE_VERSION = "0.0.$env:RUN"
-          ./scripts/windows/build-msi.ps1 binaries -Arch $env:ARCH -Out build/msi/timing -Timing
+          ./scripts/windows/build-msi.ps1 binaries -Arch $env:ARCH -Out build/msi/timing -Timing -CargoTargetDir build/msi/cargo
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $dumpbin = @(& $vswhere -latest -products '*' -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe') | Select-Object -First 1
           $timingFiles = @('shanjie_tip.dll', 'shanjie_tip32.dll', 'shanjie-host.exe', 'shanjie-settings.exe')
@@ -1368,8 +1431,8 @@ jobs:
             $ecTimBin = 'build/msi/broken/arm64-ec-timing-bin'
             Copy-Item -Recurse -Force build/msi/a/bin $ecTimBin
             ./scripts/windows/build-msi.ps1 arm64x-tip `
-              -Arm64Lib 'build/msi/a/cargo/aarch64-pc-windows-msvc/release/shanjie_tip.lib' `
-              -Arm64EcLib 'build/msi/timing/cargo/arm64ec-pc-windows-msvc/release/shanjie_tip.lib' `
+              -Arm64Lib 'build/msi/a/arm64x/shanjie_tip_arm64.lib' `
+              -Arm64EcLib 'build/msi/timing/arm64x/shanjie_tip_ec.lib' `
               -Res 'build/msi/a/arm64x/shanjie_tip.res' `
               -Arm64Def 'build/msi/a/arm64x/shanjie_tip_arm64.def' `
               -EcDef 'build/msi/timing/arm64x/shanjie_tip_ec.def' `
@@ -1402,15 +1465,15 @@ jobs:
           $env:SHANJIE_VERSION = "0.0.$env:RUN"
           [xml]$wxsXml = Get-Content -LiteralPath windows/installer/shanjie.wxs -Raw -Encoding UTF8
           $env:SHANJIE_PRODUCT_NAME = $wxsXml.Wix.Product.Name
-          $cargoArgs = @('build', '--release', '--locked', '--target-dir', 'build/msi/update-test/cargo')
+          $cargoArgs = @('build', '--release', '--locked', '--target-dir', 'build/msi/cargo')
           if ($env:ARCH -eq 'arm64') { $cargoArgs += @('--target', 'aarch64-pc-windows-msvc') }
           $cargoArgs += @('-p', 'shanjie-settings', '--lib', '--features', 'release-ids,update-test')
           & cargo @cargoArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $rustLibDir = if ($env:ARCH -eq 'arm64') {
-            'build/msi/update-test/cargo/aarch64-pc-windows-msvc/release'
+            'build/msi/cargo/aarch64-pc-windows-msvc/release'
           } else {
-            'build/msi/update-test/cargo/release'
+            'build/msi/cargo/release'
           }
           New-Item -ItemType Directory -Force build/msi/update-test/bin | Out-Null
           foreach ($item in Get-ChildItem -LiteralPath build/msi/a/bin -File) {
@@ -1453,7 +1516,7 @@ jobs:
 
           # 1. Fail-closed build.rs: missing SHANJIE_EMBED_MSI must fail under --features release-ids.
           Remove-Item Env:SHANJIE_EMBED_MSI -ErrorAction SilentlyContinue
-          cargo build --release --locked --target-dir build/msi/setup-neg/cargo -p shanjie-setup --features release-ids 2>&1 | Out-Host
+          cargo build --release --locked --target-dir build/msi/cargo -p shanjie-setup --features release-ids 2>&1 | Out-Host
           if ($LASTEXITCODE -eq 0) { throw 'shanjie-setup release-ids unexpectedly succeeded without SHANJIE_EMBED_MSI' }
 
           # 2. Fail-closed build.rs: non-OLE2-magic SHANJIE_EMBED_MSI must fail under --features release-ids.
@@ -1461,21 +1524,21 @@ jobs:
           $fakeMsi = (Join-Path (Resolve-Path build/msi/setup-neg).Path 'not-an-msi.msi')
           [IO.File]::WriteAllBytes($fakeMsi, [Text.Encoding]::ASCII.GetBytes('NOT_AN_OLE2_MSI_HEADER'))
           $env:SHANJIE_EMBED_MSI = $fakeMsi
-          cargo build --release --locked --target-dir build/msi/setup-neg/cargo -p shanjie-setup --features release-ids 2>&1 | Out-Host
+          cargo build --release --locked --target-dir build/msi/cargo -p shanjie-setup --features release-ids 2>&1 | Out-Host
           $rcFake = $LASTEXITCODE
           Remove-Item Env:SHANJIE_EMBED_MSI -ErrorAction SilentlyContinue
           if ($rcFake -eq 0) { throw 'shanjie-setup release-ids unexpectedly succeeded with non-OLE2 MSI' }
 
           # 3. Build real setup.exe embedding MSI A and run full check-setup.ps1 + release-ids unit tests.
           $global:LASTEXITCODE = 0
-          ./scripts/windows/build-msi.ps1 setup -Msi $msi -Out $setupExe
+          ./scripts/windows/build-msi.ps1 setup -Msi $msi -Out $setupExe -CargoTargetDir build/msi/cargo
           if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 setup exited with $LASTEXITCODE" }
           $global:LASTEXITCODE = 0
           ./scripts/windows/check-setup.ps1 -Setup $setupExe -Msi $msi -ExpectedVersion $ver
           if ($LASTEXITCODE -ne 0) { throw "check-setup.ps1 exited with $LASTEXITCODE" }
           $env:SHANJIE_EMBED_MSI = (Resolve-Path $msi).Path
           try {
-            cargo test --release --locked --target-dir build/msi/setup-test/cargo -p shanjie-setup --features release-ids
+            cargo test --release --locked --target-dir build/msi/cargo -p shanjie-setup --features release-ids
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Remove-Item Env:SHANJIE_EMBED_MSI -ErrorAction SilentlyContinue
@@ -1501,7 +1564,7 @@ jobs:
 
           # 4c. test-fail build exports SjMarkTestFail and check-setup rejects it in [Exports].
           $setupFailExe = 'build/msi/setup-neg/bopomola-setup-test-fail.exe'
-          ./scripts/windows/build-msi.ps1 setup -Msi $msi -Out $setupFailExe -TestFail
+          ./scripts/windows/build-msi.ps1 setup -Msi $msi -Out $setupFailExe -TestFail -CargoTargetDir build/msi/cargo
           $rTf = Run-SetupCheck $setupFailExe $msi $ver 'build/msi/setup-neg/chk-testfail'
           if ($rTf.Rc -eq 0 -or -not ($rTf.Lines | Where-Object { $_.StartsWith('FAIL [Exports]') -and $_.Contains('SjMarkTestFail') })) {
             throw "check-setup did not reject SjMarkTestFail in [Exports]: $($rTf.Lines -join '; ')"
@@ -1555,7 +1618,7 @@ jobs:
           $setupExe = "build/msi/out/bopomola-$ver-arm64-setup.exe"
           $env:SHANJIE_VERSION = $ver
           $global:LASTEXITCODE = 0
-          ./scripts/windows/build-msi.ps1 setup -Arch arm64 -Msi $msi -Out $setupExe
+          ./scripts/windows/build-msi.ps1 setup -Arch arm64 -Msi $msi -Out $setupExe -CargoTargetDir build/msi/cargo
           if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 setup -Arch arm64 exited with $LASTEXITCODE" }
           $global:LASTEXITCODE = 0
           ./scripts/windows/check-setup.ps1 -Arch arm64 -Setup $setupExe -Msi $msi -ExpectedVersion $ver
@@ -1820,6 +1883,16 @@ jobs:
       # WIN-CODESIGN-1: offline static/YAML security regression checks for release.yml, ci.yml, and sign-windows.ps1.
       - name: Windows signing workflow security checks (Python)
         run: python3 -m unittest tools/test_sign_windows_workflow.py
+
+      - name: Install sqv (Sequoia OpenPGP verifier)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends sqv
+          command -v sqv
+
+      # LINUX-C9b: offline static/YAML security regression checks, build.sh host-env guards, GPG key policy, and R2 mock-S3 self-test.
+      - name: Linux release repository security checks (Python)
+        run: python3 -m unittest tools/test_linux_release_workflow.py
 
       # docs/spec/lexicon-and-packs.md §13: the offline anime meme quotes pack builder (8-pack dedup, control/bidi hygiene,
       # type (c) lexicon rule, byte determinism, and shipped acgmeme-add.tsv/acgmeme.json integrity).

@@ -32,7 +32,7 @@ const char* sj_settings_app_version(void);
 // {
 //   "settings": {
 //     "key_scheme": 0|1, "layout": 0|1|2|3, "punct_layout": 0|1|3,
-//     "ctrl_punct": bool, "space_behavior": 0|1|2,
+//     "ctrl_punct": bool, "space_behavior": 0|1|2, "shift_enter_commit_only": bool,
 //     "half_punct": bool, "half_punct_mask": u32, "half_punct_default_mask": u32,
 //     "profile_mode": 0|1|2,
 //     "app_profiles": [ {"name": "...", "mode": 0|1}, ... ],

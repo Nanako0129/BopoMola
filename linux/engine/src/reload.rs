@@ -352,11 +352,11 @@ mod tests {
         let f = d.join("settings.conf");
         let mut p = Poller::new(None);
         let default_settings = crate::config::parse("");
-        // Write only ShiftEnterCommitOnly=1 (leaving all `Settings` fields equal to defaults).
+        // Write only ShiftEnterCommitOnly=1 (default_settings has shift_enter_commit_only=false).
         std::fs::write(&f, "ShiftEnterCommitOnly=1\n").unwrap();
         assert!(poll_once(&f, &mut p).is_none(), "first poll debounced");
         let got = poll_once(&f, &mut p).expect("second poll delivers snapshot");
-        assert!(got.0 == default_settings);
+        assert!(got.0 == shanjie_win_proto::settings::Settings { shift_enter_commit_only: true, ..default_settings.clone() });
         assert_eq!(got.1, config::LinuxExtras { shift_enter_commit_only: true });
         assert!(poll_once(&f, &mut p).is_none(), "unchanged");
         // Remove file: two NotFound polls reset ShiftEnterCommitOnly to false.

@@ -375,6 +375,8 @@ const ENTER_WAIT: Duration = Duration::from_millis(100);
 /// `ShanjieKey.kind` of Space and Enter (shanjie.h).
 const KIND_SPACE: u32 = 2;
 const KIND_ENTER: u32 = 3;
+/// `ShanjieKey.modifiers` bit for Shift (shanjie.h).
+const MOD_SHIFT: u32 = 1;
 /// The model is loaded (the pipe exists before it is: until then every `Hello` and `Key` gets `NotReady`).
 static READY: AtomicBool = AtomicBool::new(false);
 /// Lock-free copy of the active `key_scheme` (0 or 1).
@@ -864,10 +866,14 @@ pub(crate) fn affects_in_place_setter(a: &Settings, b: &Settings) -> bool {
         || a.affects_shuangpin(b)
 }
 
-/// Whether any host-relevant setting (rebuild setting, in-place engine setters, `ClientConfig`, or diagnostics) changed.
+/// Whether any host-relevant setting (rebuild setting, in-place engine setters, `ClientConfig`, diagnostics, or `ShiftEnterCommitOnly`) changed.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn affects_anything(a: &Settings, b: &Settings) -> bool {
-    affects_rebuild(a, b) || affects_in_place_setter(a, b) || a.affects_client_config(b) || a.diag_log != b.diag_log
+    affects_rebuild(a, b)
+        || affects_in_place_setter(a, b)
+        || a.affects_client_config(b)
+        || a.diag_log != b.diag_log
+        || a.shift_enter_commit_only != b.shift_enter_commit_only
 }
 
 /// Resets core `self.ascii` to 0 under `SHARED` so a subsequent owner or session never inherits `ascii = 1`.
@@ -2030,6 +2036,25 @@ pub fn key_with_full_width(me: Owner, k: Key, policy: ClientPolicy, left_context
     (a, fw)
 }
 
+/// Prepares a key for the core under `ShiftEnterCommitOnly` (docs/spec/keys-and-composition.md §7.1).
+/// Returns `(core_key, commit_only)`:
+/// - `commit_only` is true iff `enabled && composing_before && k.kind == KIND_ENTER && k.modifiers == MOD_SHIFT`.
+/// - Only in Hanyu Pinyin (`layout == 3`) is `MOD_SHIFT` cleared to `0` so the core commits picked text + raw letters
+///   instead of eating `Shift+Enter` without committing. Zhuyin (`0`/`1`) and Shuangpin (`2`) keep `MOD_SHIFT` intact
+///   so MS Zhuyin K23/S1/S2 and candidate/prediction rules stay untouched.
+fn shift_enter_prepare(k: Key, composing_before: bool, layout: u8, enabled: bool) -> (Key, bool) {
+    let commit_only = enabled && composing_before && k.kind == KIND_ENTER && k.modifiers == MOD_SHIFT;
+    let core_key = if commit_only && layout == 3 { Key { modifiers: 0, ..k } } else { k };
+    (core_key, commit_only)
+}
+
+/// Suppresses unhandled passthrough when `commit_only` produced a non-empty commit.
+fn shift_enter_apply(o: &mut CoreOut, commit_only: bool) {
+    if commit_only && !o.commit.is_empty() {
+        o.handled = true;
+    }
+}
+
 fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth: LearnAuth, mut full_width: Option<&mut bool>) -> Answer {
     // F2: strip all non-allowlisted modifier bits (notably MOD_COMMAND) before touching the core.
     let k = Key { modifiers: crate::startup::sanitize_modifiers(k.modifiers), ..k };
@@ -2074,6 +2099,9 @@ fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth
         }
         own(&mut g, Some(me));
     }
+    let composing_before = !took_over && g.composing;
+    let shift_enter_commit_only = g.settings.as_ref().is_some_and(|s| s.shift_enter_commit_only);
+    let (core_key, commit_only) = shift_enter_prepare(k, composing_before, g.live_layout, shift_enter_commit_only);
     // F7 & F10: synchronize profile under `SHARED` against live `Settings.profile_mode` + hashed `AppProfiles`.
     let profile_mode = g.settings.as_ref().map_or(0, |s| s.profile_mode);
     let desired_profile = profile::resolve_profile_opt(profile_mode, g.app_profiles_hashed.as_ref(), policy);
@@ -2174,7 +2202,7 @@ fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth
         }
     }
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
-    let out = unsafe { send(e, k) };
+    let out = unsafe { send(e, core_key) };
     if let Some(fw) = full_width.as_deref_mut() {
         let mut on = u32::from(*fw);
         // SAFETY: `e` is the live `g.eng` under `SHARED`; `on` is writable.
@@ -2182,7 +2210,7 @@ fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth
         *fw = on != 0;
     }
     sync_learning_flags_if_changed(&mut g);
-    let Some(o) = out else {
+    let Some(mut o) = out else {
         // F4 & F11: core returned non-zero — immediately clear left context, learning write, owner, and residual rerank/pred jobs.
         // SAFETY: `e` is the live `g.eng` under `SHARED`.
         unsafe {
@@ -2196,6 +2224,7 @@ fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth
         drop(old_b);
         return Answer::Out(wire(cfg_gen, took_over, None, false, false));
     };
+    shift_enter_apply(&mut o, commit_only);
     g.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
     g.window = o.candidate_selected >= 0;
     g.selected_top = o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0;
@@ -3415,5 +3444,83 @@ mod tests {
         check(affects_anything(&a, &b), "simplified_output change affects host");
         a.simplified_output = true;
         check(!affects_anything(&a, &b), "unchanged simplified_output is a no-op");
+    }
+
+    #[test]
+    fn shift_enter_prepare_apply_truth_table_and_affects_anything() {
+        const KIND_CHAR: u32 = 1;
+        const MOD_CONTROL: u32 = 2;
+        const MOD_CAPS: u32 = 16;
+
+        for layout in 0u8..=3 {
+            for enabled in [false, true] {
+                for composing_before in [false, true] {
+                    for mods in [0u32, MOD_SHIFT, MOD_SHIFT | MOD_CONTROL, MOD_SHIFT | MOD_CAPS] {
+                        for (kind, ch) in [(KIND_ENTER, 0), (KIND_SPACE, 0), (KIND_CHAR, u32::from('a'))] {
+                            let input = Key { kind, ch, modifiers: mods };
+                            let (core_key, commit_only) = shift_enter_prepare(input, composing_before, layout, enabled);
+                            let want_commit_only = enabled && composing_before && kind == KIND_ENTER && mods == MOD_SHIFT;
+                            assert_eq!(commit_only, want_commit_only, "layout={layout} enabled={enabled} comp={composing_before} kind={kind} mods={mods}");
+                            assert_eq!(core_key.kind, input.kind);
+                            assert_eq!(core_key.ch, input.ch);
+                            let want_mods = if want_commit_only && layout == 3 { 0 } else { mods };
+                            assert_eq!(core_key.modifiers, want_mods, "layout={layout} enabled={enabled} comp={composing_before} kind={kind} mods={mods}");
+                        }
+                    }
+                }
+            }
+        }
+
+        let blank_out = || CoreOut {
+            handled: false,
+            commit: String::new(),
+            preedit: String::new(),
+            cursor: 0,
+            candidate_selected: -1,
+            candidate_first: 0,
+            candidate_total: 0,
+            candidate_vertical: 0,
+            candidate_columns: 0,
+            english_run_utf16_start: 0,
+            english_run_utf16_len: 0,
+            active_span_utf16_start: 0,
+            active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
+            candidates: Vec::new(),
+        };
+
+        // Non-empty commit + commit_only -> handled flips to true.
+        let mut o = blank_out();
+        o.commit = "測試".to_owned();
+        shift_enter_apply(&mut o, true);
+        assert!(o.handled);
+
+        // Empty commit + commit_only -> handled stays false (preserves MS Zhuyin S1 no-op).
+        let mut o_empty = blank_out();
+        shift_enter_apply(&mut o_empty, true);
+        assert!(!o_empty.handled);
+
+        // commit_only == false -> handled stays false even with non-empty commit.
+        let mut o_off = blank_out();
+        o_off.commit = "測試".to_owned();
+        shift_enter_apply(&mut o_off, false);
+        assert!(!o_off.handled);
+
+        // Already handled + empty commit (e.g. MS Zhuyin K23 candidate-window close) -> stays true.
+        let mut o_already = blank_out();
+        o_already.handled = true;
+        shift_enter_apply(&mut o_already, true);
+        assert!(o_already.handled);
+
+        // `shift_enter_commit_only` is NOT an in-place core setter and NEVER triggers rebuild, while `affects_anything` sees it.
+        let mut a = Settings::default();
+        let mut b = Settings::default();
+        b.shift_enter_commit_only = true;
+        check(!affects_in_place_setter(&a, &b), "shift_enter_commit_only is not an in-place core setter");
+        check(!affects_rebuild(&a, &b), "shift_enter_commit_only never triggers rebuild");
+        check(affects_anything(&a, &b), "shift_enter_commit_only change affects host");
+        a.shift_enter_commit_only = true;
+        check(!affects_anything(&a, &b), "unchanged shift_enter_commit_only is a no-op");
     }
 }

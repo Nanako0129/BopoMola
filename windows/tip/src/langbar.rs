@@ -1,4 +1,4 @@
-//! Windows taskbar input-indicator mode icon (「解」/「英」) and native 14-item TSF right-click menu
+//! Windows taskbar input-indicator mode icon (「解」/「簡」/「英」) and native 17-item TSF right-click menu
 //! (`ITfLangBarItem` / `ITfLangBarItemButton` / `ITfSource` with `GUID_LBI_INPUTMODE`; WIN-W12 §§1–3).
 //!
 //! Pure logic (`may_register_langbar`, `MenuCmd`, `build_menu_spec`, cookie allocation, static labels)
@@ -393,28 +393,40 @@ pub fn alloc_cookie(next: &mut u32, is_used: impl Fn(u32) -> bool) -> Option<u32
     None
 }
 
-/// Static mode glyph for taskbar icon and `GetText` (`"解"` Chinese / `"英"` English).
-pub const fn icon_glyph(ascii: bool) -> &'static str {
+/// Static mode glyph for taskbar icon and `GetText`:
+/// `"英"` (English, takes precedence), `"簡"` (Chinese + Simplified output), `"解"` (Traditional Chinese).
+pub const fn icon_glyph(ascii: bool, simplified: bool) -> &'static str {
     if ascii {
         "英"
+    } else if simplified {
+        "簡"
     } else {
         "解"
     }
 }
 
 /// Static tooltip text (compile-time literals only, WIN-W12 S11).
-pub const fn tooltip_text(ascii: bool) -> &'static str {
+pub const fn tooltip_text(ascii: bool, simplified: bool) -> &'static str {
     if cfg!(feature = "release-ids") {
         if ascii {
             "善解輸入法（英文）"
+        } else if simplified {
+            "善解輸入法（簡體中文）"
         } else {
             "善解輸入法（中文）"
         }
     } else if ascii {
         "善解輸入法（開發版）（英文）"
+    } else if simplified {
+        "善解輸入法（開發版）（簡體中文）"
     } else {
         "善解輸入法（開發版）（中文）"
     }
+}
+
+/// Cache key for the rendered taskbar icon pixel buffer: `(size, ascii, simplified, light_theme)`.
+pub const fn icon_cache_key(size: i32, ascii: bool, simplified: bool, light_theme: bool) -> (i32, bool, bool, bool) {
+    (size, ascii, simplified, light_theme)
 }
 
 /// Clamps a screen popup anchor point into the target monitor's work area (`rcWork`).
@@ -650,10 +662,10 @@ mod win_impl {
         unsafe { std::mem::transmute_copy(&[x, y]) }
     }
 
-    /// Renders the rounded-square 「解」/「英」 taskbar mode icon matching `scripts/make-icon.swift` proportions
+    /// Renders the rounded-square 「解」/「簡」/「英」 taskbar mode icon matching `scripts/make-icon.swift` proportions
     /// into a premultiplied BGRA byte buffer (`size * size * 4` bytes). All GDI/D2D resources are released
     /// strictly before returning.
-    fn render_icon_bgra(size: i32, ascii: bool, light_theme: bool) -> Option<Vec<u8>> {
+    fn render_icon_bgra(size: i32, ascii: bool, simplified: bool, light_theme: bool) -> Option<Vec<u8>> {
         let byte_len = (size as usize).checked_mul(size as usize)?.checked_mul(4)?;
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -726,7 +738,7 @@ mod win_impl {
                     .ok()?;
                 let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                let glyph_w: Vec<u16> = icon_glyph(ascii).encode_utf16().collect();
+                let glyph_w: Vec<u16> = icon_glyph(ascii, simplified).encode_utf16().collect();
                 let layout = dw.CreateTextLayout(&glyph_w, &format, s, s).ok()?;
 
                 let rounded = D2D1_ROUNDED_RECT {
@@ -958,11 +970,12 @@ mod win_impl {
         active: bool,
         detached: bool,
         ascii: bool,
+        simplified: bool,
         light_theme: bool,
         sinks: Vec<(u32, ITfLangBarItemSink)>,
         next_cookie: u32,
-        /// Pure heap byte cache `(size, ascii, light_theme) -> BGRA bytes` (holds ZERO GDI handles).
-        pixel_cache: Option<((i32, bool, bool), Vec<u8>)>,
+        /// Pure heap byte cache `(size, ascii, simplified, light_theme) -> BGRA bytes` (holds ZERO GDI handles).
+        pixel_cache: Option<((i32, bool, bool, bool), Vec<u8>)>,
     }
 
     static ATTEMPTED: AtomicBool = AtomicBool::new(false);
@@ -984,7 +997,7 @@ mod win_impl {
     }
 
     impl LangBarButton {
-        pub fn new(svc: ComObject<TextService>, initial_ascii: bool) -> Self {
+        pub fn new(svc: ComObject<TextService>, initial_ascii: bool, initial_simplified: bool) -> Self {
             crate::dll::OBJECTS.fetch_add(1, Ordering::AcqRel);
             Self {
                 state: RefCell::new(LangBarState {
@@ -992,6 +1005,7 @@ mod win_impl {
                     active: true,
                     detached: false,
                     ascii: initial_ascii,
+                    simplified: initial_simplified,
                     light_theme: system_uses_light_theme(),
                     sinks: Vec::new(),
                     next_cookie: 1,
@@ -1002,7 +1016,7 @@ mod win_impl {
         }
 
         #[cfg(test)]
-        pub(crate) fn new_standalone_for_test(initial_ascii: bool, light_theme: bool) -> Self {
+        pub(crate) fn new_standalone_for_test(initial_ascii: bool, initial_simplified: bool, light_theme: bool) -> Self {
             crate::dll::OBJECTS.fetch_add(1, Ordering::AcqRel);
             Self {
                 state: RefCell::new(LangBarState {
@@ -1010,6 +1024,7 @@ mod win_impl {
                     active: true,
                     detached: false,
                     ascii: initial_ascii,
+                    simplified: initial_simplified,
                     light_theme,
                     sinks: Vec::new(),
                     next_cookie: 1,
@@ -1100,8 +1115,14 @@ mod win_impl {
             }
         }
 
-        /// Updates mode (`ascii`) and re-checks `SystemUsesLightTheme`; notifies TSF iff changed (zero borrow held across `OnUpdate`).
-        pub fn sync_state(&self, ascii: bool, force_notify: bool) {
+        /// Zero-syscall read of cached `simplified` state when active and not detached.
+        pub fn cached_simplified(&self) -> Option<bool> {
+            let st = self.state.try_borrow().ok()?;
+            (st.active && !st.detached).then_some(st.simplified)
+        }
+
+        /// Updates mode (`ascii`, `simplified`) and re-checks `SystemUsesLightTheme`; notifies TSF iff changed (zero borrow held across `OnUpdate`).
+        pub fn sync_state(&self, ascii: bool, simplified: bool, force_notify: bool) {
             let light = system_uses_light_theme();
             let changed = {
                 let Ok(mut st) = self.state.try_borrow_mut() else {
@@ -1110,8 +1131,9 @@ mod win_impl {
                 if !st.active || st.detached {
                     return;
                 }
-                let diff = st.ascii != ascii || st.light_theme != light;
+                let diff = st.ascii != ascii || st.simplified != simplified || st.light_theme != light;
                 st.ascii = ascii;
+                st.simplified = simplified;
                 st.light_theme = light;
                 diff
             };
@@ -1288,8 +1310,11 @@ mod win_impl {
                 if !self.is_live() {
                     return Err(Error::from_hresult(E_FAIL));
                 }
-                let ascii = self.state.try_borrow().map_err(|_| guard::fail())?.ascii;
-                Ok(BSTR::from(tooltip_text(ascii)))
+                let (ascii, simplified) = {
+                    let st = self.state.try_borrow().map_err(|_| guard::fail())?;
+                    (st.ascii, st.simplified)
+                };
+                Ok(BSTR::from(tooltip_text(ascii, simplified)))
             })
         }
     }
@@ -1371,20 +1396,20 @@ mod win_impl {
                 }
                 let size = icon_pixel_size();
                 let light = system_uses_light_theme();
-                let (ascii, cached_pixels) = {
+                let (ascii, simplified, cached_pixels) = {
                     let mut st = self.state.try_borrow_mut().map_err(|_| guard::fail())?;
                     st.light_theme = light;
-                    let key = (size, st.ascii, light);
+                    let key = icon_cache_key(size, st.ascii, st.simplified, light);
                     let hit = st.pixel_cache.as_ref().and_then(|(k, v)| (*k == key).then(|| v.clone()));
-                    (st.ascii, hit)
+                    (st.ascii, st.simplified, hit)
                 };
                 let pixels = match cached_pixels {
                     Some(p) => p,
                     None => {
-                        let rendered = render_icon_bgra(size, ascii, light).ok_or_else(guard::fail)?;
+                        let rendered = render_icon_bgra(size, ascii, simplified, light).ok_or_else(guard::fail)?;
                         if let Ok(mut st) = self.state.try_borrow_mut() {
                             if !st.detached {
-                                st.pixel_cache = Some(((size, ascii, light), rendered.clone()));
+                                st.pixel_cache = Some((icon_cache_key(size, ascii, simplified, light), rendered.clone()));
                             }
                         }
                         rendered
@@ -1399,8 +1424,11 @@ mod win_impl {
                 if !self.is_live() {
                     return Err(Error::from_hresult(E_FAIL));
                 }
-                let ascii = self.state.try_borrow().map_err(|_| guard::fail())?.ascii;
-                Ok(BSTR::from(icon_glyph(ascii)))
+                let (ascii, simplified) = {
+                    let st = self.state.try_borrow().map_err(|_| guard::fail())?;
+                    (st.ascii, st.simplified)
+                };
+                Ok(BSTR::from(icon_glyph(ascii, simplified)))
             })
         }
     }
@@ -1510,12 +1538,12 @@ mod win_impl {
         #[test]
         fn get_icon_1000_iterations_zero_gdi_leak() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, true));
+            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, false, true));
             let iface: ITfLangBarItemButton = btn.to_interface();
-            // Warm up D2D/DWrite once for BOTH Chinese ('解') and English ('英') so first-call
+            // Warm up D2D/DWrite once for Traditional ('解'), Simplified ('簡'), and English ('英') so first-call
             // lazy system/font-cache allocations don't skew the process-wide GR_GDIOBJECTS delta.
-            for ascii in [false, true] {
-                btn.sync_state(ascii, false);
+            for (ascii, simplified) in [(false, false), (false, true), (true, false)] {
+                btn.sync_state(ascii, simplified, false);
                 // SAFETY: live COM interface.
                 let warm = unsafe { iface.GetIcon() }.expect("warm GetIcon");
                 // SAFETY: caller-owned HICON.
@@ -1523,13 +1551,15 @@ mod win_impl {
                     assert!(DestroyIcon(warm).is_ok());
                 }
             }
-            btn.sync_state(false, false);
+            btn.sync_state(false, false, false);
 
             // SAFETY: current process pseudo-handle.
             let before = unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
             for i in 0..1000 {
-                if i == 500 {
-                    btn.sync_state(true, false);
+                if i == 333 {
+                    btn.sync_state(false, true, false);
+                } else if i == 666 {
+                    btn.sync_state(true, true, false);
                 }
                 // SAFETY: live COM interface.
                 let h = unsafe { iface.GetIcon() }.expect("GetIcon");
@@ -1542,9 +1572,9 @@ mod win_impl {
             // Also exercise fresh D2D/DirectWrite + GDI DC/DIBSection render cycles directly.
             let size = icon_pixel_size();
             let light = system_uses_light_theme();
-            for ascii in [false, true] {
+            for (ascii, simplified) in [(false, false), (false, true), (true, false)] {
                 for _ in 0..5 {
-                    assert!(render_icon_bgra(size, ascii, light).is_some());
+                    assert!(render_icon_bgra(size, ascii, simplified, light).is_some());
                 }
             }
             // SAFETY: current process pseudo-handle.
@@ -1557,7 +1587,7 @@ mod win_impl {
         #[test]
         fn synchronous_reentrant_on_update_never_panics() {
             let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, false));
+            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, false, false));
             let sink = ComObject::new(ReentrantSink {
                 btn: RefCell::new(Some(btn.clone())),
                 cookie: Cell::new(0),
@@ -1597,12 +1627,12 @@ mod win_impl {
             }
         }
 
-        /// Bug 4: `sync_state(..., force_notify = true)` notifies `TF_LBI_ICON | TF_LBI_TOOLTIP | TF_LBI_STATUS`
-        /// even when `ascii` and `light_theme` are unchanged (Excel post-Enter focus bounce recovery).
+        /// Bug 4 + WIN-SIMPLIFIED-UX: `sync_state(..., force_notify = true)` and `simplified` flips emit
+        /// `TF_LBI_ICON | TF_LBI_TOOLTIP | TF_LBI_STATUS`, updating `GetText`, `GetTooltipString`, and `cached_simplified`.
         #[test]
         fn sync_state_force_notify_emits_icon_tooltip_and_status_on_unchanged_ascii() {
             let light = system_uses_light_theme();
-            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, light));
+            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, false, light));
             let sink = ComObject::new(CaptureFlagsSink { flags: RefCell::new(Vec::new()) });
             let src: ITfSource = btn.to_interface();
             let unk: IUnknown = sink.to_interface::<ITfLangBarItemSink>().cast().unwrap();
@@ -1611,19 +1641,39 @@ mod win_impl {
             assert!(cookie != 0 && cookie != TF_INVALID_COOKIE);
 
             let want = TF_LBI_ICON | TF_LBI_TOOLTIP | TF_LBI_STATUS;
+            assert_eq!(btn.cached_simplified(), Some(false));
             // Unchanged state with force_notify = false emits nothing.
-            btn.sync_state(false, false);
+            btn.sync_state(false, false, false);
             assert!(sink.flags.borrow().is_empty(), "unchanged sync without force_notify must not fire");
 
             // Unchanged state with force_notify = true must still emit ICON | TOOLTIP | STATUS.
-            btn.sync_state(false, true);
+            btn.sync_state(false, false, true);
             assert_eq!(*sink.flags.borrow(), vec![want]);
 
-            // Changed ascii with force_notify = false emits the same full flag set.
-            btn.sync_state(true, false);
+            // Flipping simplified false -> true emits ICON | TOOLTIP | STATUS and updates GetText/GetTooltipString.
+            btn.sync_state(false, true, false);
             assert_eq!(*sink.flags.borrow(), vec![want, want]);
+            assert_eq!(btn.cached_simplified(), Some(true));
+            let item: ITfLangBarItem = btn.to_interface::<ITfLangBarItemButton>().into();
+            let button: ITfLangBarItemButton = btn.to_interface();
+            // SAFETY: live COM interfaces.
+            unsafe {
+                assert_eq!(button.GetText().unwrap().to_string(), "簡");
+                assert_eq!(item.GetTooltipString().unwrap().to_string(), tooltip_text(false, true));
+            }
+
+            // Changed ascii with force_notify = false switches icon to "英" while preserving simplified = true.
+            btn.sync_state(true, true, false);
+            assert_eq!(*sink.flags.borrow(), vec![want, want, want]);
+            assert_eq!(btn.cached_simplified(), Some(true));
+            // SAFETY: live COM interfaces.
+            unsafe {
+                assert_eq!(button.GetText().unwrap().to_string(), "英");
+                assert_eq!(item.GetTooltipString().unwrap().to_string(), tooltip_text(true, true));
+            }
 
             btn.detach();
+            assert_eq!(btn.cached_simplified(), None, "detached button returns None from cached_simplified");
         }
 
         /// WIN-W12 S6, S8, S9 / §3.1: `dll::OBJECTS` tracks `LangBarButton` lifecycle, `GetInfo` uses identity GUIDs,
@@ -1631,7 +1681,7 @@ mod win_impl {
         #[test]
         fn objects_lifecycle_advise_cap_and_detached_rejection() {
             let obj_before = crate::dll::OBJECTS.load(Ordering::Acquire);
-            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, true));
+            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, false, true));
             assert_eq!(crate::dll::OBJECTS.load(Ordering::Acquire), obj_before + 1);
 
             // S9: GetInfo uses CLSID_SHANJIE + GUID_LBI_INPUTMODE + PROFILE_NAME.
@@ -1777,7 +1827,7 @@ mod win_impl {
         /// WIN-W12 S8 / §1.2: re-entrant `OnClick(TF_LBI_CLK_RIGHT)` returns `Ok(())` immediately while `menu_open` is set.
         #[test]
         fn right_click_reentrancy_guard_returns_without_nesting() {
-            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, true));
+            let btn = ComObject::new(LangBarButton::new_standalone_for_test(false, false, true));
             btn.menu_open.set(true);
             let iface: ITfLangBarItemButton = btn.to_interface();
             // SAFETY: live COM interface; `menu_open` is set so no modal menu is entered.
@@ -2134,5 +2184,40 @@ mod tests {
                 assert_eq!(demote_pos, pos + 1);
             }
         }
+    }
+
+    #[test]
+    fn icon_glyph_tooltip_and_cache_key_separate_traditional_simplified_and_english() {
+        // Glyph matrix: ascii always wins ("英"), else simplified -> "簡", traditional -> "解".
+        assert_eq!(icon_glyph(false, false), "解");
+        assert_eq!(icon_glyph(false, true), "簡");
+        assert_eq!(icon_glyph(true, false), "英");
+        assert_eq!(icon_glyph(true, true), "英");
+
+        // Tooltip matrix matches dev vs release-ids contract.
+        if cfg!(feature = "release-ids") {
+            assert_eq!(tooltip_text(false, false), "善解輸入法（中文）");
+            assert_eq!(tooltip_text(false, true), "善解輸入法（簡體中文）");
+            assert_eq!(tooltip_text(true, false), "善解輸入法（英文）");
+            assert_eq!(tooltip_text(true, true), "善解輸入法（英文）");
+        } else {
+            assert_eq!(tooltip_text(false, false), "善解輸入法（開發版）（中文）");
+            assert_eq!(tooltip_text(false, true), "善解輸入法（開發版）（簡體中文）");
+            assert_eq!(tooltip_text(true, false), "善解輸入法（開發版）（英文）");
+            assert_eq!(tooltip_text(true, true), "善解輸入法（開發版）（英文）");
+        }
+
+        // 4-tuple pixel cache keys keep Traditional ('解'), Simplified ('簡'), English ('英'),
+        // themes, and DPI sizes strictly distinct.
+        let trad_light = icon_cache_key(24, false, false, true);
+        let simp_light = icon_cache_key(24, false, true, true);
+        let eng_light = icon_cache_key(24, true, false, true);
+        let simp_dark = icon_cache_key(24, false, true, false);
+        let simp_32 = icon_cache_key(32, false, true, true);
+        assert_ne!(trad_light, simp_light);
+        assert_ne!(trad_light, eng_light);
+        assert_ne!(simp_light, eng_light);
+        assert_ne!(simp_light, simp_dark);
+        assert_ne!(simp_light, simp_32);
     }
 }

@@ -8,13 +8,14 @@ pub const BACKOFF: [Duration; 4] = [Duration::from_millis(500), Duration::from_s
 /// The 5th abnormal exit within this window is not restarted; a worker that ran this long resets the count.
 pub const WINDOW: Duration = Duration::from_secs(60);
 
-/// Whether the worker gets this variable: `IBUS_ADDRESS`, `HOME`, `LANG`, `XDG_*`, `LC_*`; `BOPOMOLA_DATA` in a development
-/// build only. Everything else (`LD_*`, `PATH`, `RUST_LOG`, ...) is cleared.
+/// Whether the worker gets this variable: `IBUS_ADDRESS`, `HOME`, `LANG`, `XDG_*`, `LC_*`;
+/// `BOPOMOLA_DATA` and `BOPOMOLA_TEST_LOAD_DELAY_MS` in a development build only.
+/// Everything else (`LD_*`, `PATH`, `RUST_LOG`, ...) is cleared.
 pub fn passes_env(name: &[u8], dev: bool) -> bool {
     matches!(name, b"IBUS_ADDRESS" | b"HOME" | b"LANG")
         || (name.starts_with(b"XDG_") && name.len() > 4)
         || (name.starts_with(b"LC_") && name.len() > 3)
-        || (dev && name == b"BOPOMOLA_DATA")
+        || (dev && matches!(name, b"BOPOMOLA_DATA" | b"BOPOMOLA_TEST_LOAD_DELAY_MS"))
 }
 
 /// The IBus address the supervisor hands to the worker (LINUX-C2S §2.4 item 2, as revised after probe P1: ibus-daemon does not
@@ -59,10 +60,16 @@ mod tests {
         for n in ["IBUS_ADDRESS", "HOME", "LANG", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "LC_ALL", "LC_CTYPE"] {
             assert!(passes_env(n.as_bytes(), false), "{n}");
         }
-        for n in ["LD_PRELOAD", "LD_LIBRARY_PATH", "PATH", "RUST_LOG", "RUST_BACKTRACE", "XDG_", "LC_", "BOPOMOLA_DATA", "DISPLAY", "home", "LANGUAGE"] {
+        for n in [
+            "LD_PRELOAD", "LD_LIBRARY_PATH", "PATH", "RUST_LOG", "RUST_BACKTRACE",
+            "XDG_", "LC_", "BOPOMOLA_DATA", "BOPOMOLA_TEST_LOAD_DELAY_MS",
+            "DISPLAY", "home", "LANGUAGE",
+        ] {
             assert!(!passes_env(n.as_bytes(), false), "{n}");
         }
         assert!(passes_env(b"BOPOMOLA_DATA", true));
+        assert!(passes_env(b"BOPOMOLA_TEST_LOAD_DELAY_MS", true));
+        assert!(!passes_env(b"BOPOMOLA_TEST_LOAD_DELAY_MS", false));
         assert!(!passes_env(b"LD_PRELOAD", true));
     }
 

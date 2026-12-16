@@ -30,7 +30,7 @@ arg_what="${2-}"
 names_of() {
   case "$1" in
     macos) echo "cli share rest" ;;
-    pr) echo "cli share pack rest" ;;
+    pr) echo "cli share pack extra rest" ;;
     windows | debug) echo "1 2" ;;
     *) return 1 ;;
   esac

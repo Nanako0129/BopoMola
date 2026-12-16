@@ -58,7 +58,7 @@ jobs:
   core-pr:
     strategy:
       matrix:
-        shard: [cli, share, pack, rest]
+        shard: [cli, share, pack, extra, rest]
   windows-tests:
     strategy:
       matrix:
@@ -81,7 +81,7 @@ refused() {   # refused "<text of the message>" <args...>
   [ ! -s "$T/out" ] || fail "ci-shard.sh $* printed arguments before failing: $(cat "$T/out")"
   grep -q -F -- "$text" "$T/err" || fail "ci-shard.sh $*: the message is '$(cat "$T/err")', without '$text'"
 }
-BASE=("macos share core/a" "pr share core/a" "pr pack core/b" "windows 1 core/a" "windows 1 core/c" "debug 1 core/b")
+BASE=("macos share core/a" "pr share core/a" "pr pack core/b" "pr extra core/c" "windows 1 core/a" "windows 1 core/c" "debug 1 core/b")
 
 tree "${BASE[@]}"
 is "--test a" macos share
@@ -89,7 +89,8 @@ is "--test b --test c --test d" macos rest
 is "" macos cli
 is "--test a" pr share
 is "--test b" pr pack
-is "--test c --test d" pr rest
+is "--test c" pr extra
+is "--test d" pr rest
 is "" pr cli
 is "--test a --test c" windows 1
 is "--test b --test d" windows 2
@@ -101,6 +102,7 @@ rest" macos --names
 is "cli
 share
 pack
+extra
 rest" pr --names
 is "1
 2" windows --names
@@ -116,7 +118,8 @@ is "--test a" macos share
 is "--test b --test c --test d --test e" macos rest
 is "--test a" pr share
 is "--test b" pr pack
-is "--test c --test d --test e" pr rest
+is "--test c" pr extra
+is "--test d --test e" pr rest
 is "--test a --test c" windows 1
 is "--test b --test d --test e" windows 2
 is "--test b" debug 1
@@ -133,12 +136,12 @@ echo "ok: a new cli/tests file changes nothing"
 
 # Refusals: whichever shard is asked for, the whole table is checked first.
 tree "${BASE[@]}" "debug 1 core/gone"
-refused "line 9: core/tests/gone.rs does not exist" macos rest
+refused "line 10: core/tests/gone.rs does not exist" macos rest
 refused "core/tests/gone.rs does not exist" debug --names
 tree "${BASE[@]}" "windows 2 core/a"
-refused "line 9: core/a is listed twice for platform windows" macos share
+refused "line 10: core/a is listed twice for platform windows" macos share
 tree "${BASE[@]}" "macos shar core/b"
-refused "line 9: shard 'shar' is not one of platform macos's: cli share rest" windows 1
+refused "line 10: shard 'shar' is not one of platform macos's: cli share rest" windows 1
 tree "${BASE[@]}" "windows rest core/b"
 refused "shard 'rest' is not one of platform windows's: 1 2" windows 1
 tree "${BASE[@]}" "macos cli core/b"

@@ -13,10 +13,10 @@ macos	share	core/engine_pool_recur
 macos	share	core/engine_fuzzy
 macos	share	core/engine_pack
 macos	share	core/engine_lm
-# pr (pull_request on ubuntu-24.04, 4 shards):
-# share ~760 s (after parallel assert_same); pack ~725 s; rest ~935 s; cli ~1350 s.
-pr	share	core/engine_share
+# pr (pull_request on ubuntu-24.04, 5 shards; measured on run 49599991770, 2026-12-15):
+# share ~430 s (--lib 346 s + engine_auto_english 83 s); extra ~1381 s (engine_share alone); pack ~950 s; rest ~1330 s; cli ~1880 s.
 pr	share	core/engine_auto_english
+pr	extra	core/engine_share
 pr	pack	core/pack_layer
 pr	pack	core/engine_cap
 # windows 1, about 512 s; 2 about 512 s.

@@ -721,14 +721,23 @@ fn get_config_on(link: &mut Link) -> bool {
 /// Sends `T_MENU_ACTION` on `link` with a 40 ms deadline (`POLL_MS`), following `get_config_on` semantics:
 /// 0-byte timeout keeps the connection and never trips the key circuit breaker; partial-frame timeout or
 /// malformed answer closes the connection; `ServerMsg::Config` updates `link.config` and `LAST_CONFIG` (WIN-W12 §1.3).
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn menu_action_on(link: &mut Link, action: proto::MenuAction) -> (Option<ClientConfig>, bool) {
     let mut port = WinPort { pipe: &link.pipe, last: &mut link.last };
     menu_action_conn(&mut link.core, &mut port, action)
 }
 
+#[cfg(windows)]
+fn menu_action_with_prev_on(link: &mut Link, action: proto::MenuAction) -> (Option<(Option<bool>, ClientConfig)>, bool) {
+    let mut port = WinPort { pipe: &link.pipe, last: &mut link.last };
+    menu_action_with_prev_conn(&mut link.core, &mut port, action)
+}
+
 pub(crate) fn menu_action_conn(core: &mut ConnState, port: &mut impl ClientPort, action: proto::MenuAction) -> (Option<ClientConfig>, bool) {
     if core.pending_key.is_some() {
+        return (None, true);
+    }
+    if core.version_mismatch && action == proto::MenuAction::ToggleSimplifiedOutput {
         return (None, true);
     }
     let deadline_ms = port.now_ms().saturating_add(POLL_MS);
@@ -759,10 +768,24 @@ pub(crate) fn menu_action_conn(core: &mut ConnState, port: &mut impl ClientPort,
     }
 }
 
-/// Sends a closed-enum taskbar menu action (`T_MENU_ACTION`) to the host and returns the refreshed `ClientConfig`.
-/// Caller MUST hold zero `TextService` / `LangBarButton` `RefCell` borrows (WIN-W12 §1.3, S2, S8).
+/// Captures `prev_simplified = Some(core.config.simplified_output)` immediately before invoking
+/// `menu_action_conn`, allowing callers to distinguish a cold-start `1 -> 0` toggle from a `<150 ms`
+/// `MENU_WRITE_LAST` rate-limited no-op.
+pub(crate) fn menu_action_with_prev_conn(
+    core: &mut ConnState,
+    port: &mut impl ClientPort,
+    action: proto::MenuAction,
+) -> (Option<(Option<bool>, ClientConfig)>, bool) {
+    let prev_simplified = Some(core.config.simplified_output);
+    let (cfg, keep) = menu_action_conn(core, port, action);
+    (cfg.map(|c| (prev_simplified, c)), keep)
+}
+
+/// Sends a closed-enum taskbar/hotkey menu action (`T_MENU_ACTION`) to the host and returns
+/// `(prev_simplified, updated_config)`, capturing `prev_simplified` after `ready()` and before
+/// writing `T_MENU_ACTION`. Caller MUST hold zero `TextService` / `LangBarButton` `RefCell` borrows (WIN-W12 §1.3, S2, S8).
 #[cfg(windows)]
-pub fn menu_action(action: proto::MenuAction) -> Option<ClientConfig> {
+pub fn menu_action_with_prev(action: proto::MenuAction) -> Option<(Option<bool>, ClientConfig)> {
     if blocked() || !may_menu_action() || has_pending_key() {
         return None;
     }
@@ -775,14 +798,21 @@ pub fn menu_action(action: proto::MenuAction) -> Option<ClientConfig> {
         if link.core.pending_key.is_some() {
             return None;
         }
-        let (cfg, keep) = menu_action_on(link, action);
+        let (res, keep) = menu_action_with_prev_on(link, action);
         if !keep {
             *slot = None;
         }
-        cfg
+        res
     })
     .ok()
     .flatten()
+}
+
+/// Sends a closed-enum taskbar menu action (`T_MENU_ACTION`) to the host and returns the refreshed `ClientConfig`.
+/// Caller MUST hold zero `TextService` / `LangBarButton` `RefCell` borrows (WIN-W12 §1.3, S2, S8).
+#[cfg(windows)]
+pub fn menu_action(action: proto::MenuAction) -> Option<ClientConfig> {
+    menu_action_with_prev(action).map(|(_, cfg)| cfg)
 }
 
 /// Zeroes a temporary UTF-16 left-context buffer on every exit path (R2 / F5 defense-in-depth).
@@ -1461,6 +1491,17 @@ pub fn config() -> Option<ClientConfig> {
 #[cfg(windows)]
 pub fn last_config() -> Option<ClientConfig> {
     config().or_else(|| LAST_CONFIG.try_with(|c| c.try_borrow().ok().and_then(|g| *g)).ok().flatten())
+}
+
+/// True iff this thread's live connection observed `Welcome.build_hash != proto::BUILD_HASH`.
+#[cfg(windows)]
+pub fn version_mismatch() -> bool {
+    LINK.try_with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .is_some_and(|slot| slot.as_ref().is_some_and(|l| l.core.version_mismatch))
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(all(windows, test))]
@@ -3509,5 +3550,62 @@ mod pending_key_tests {
         expanded.candidate_columns = 9;
         assert!(!poll_snapshot_allowed(2, &expanded), "expanded grid snapshot must fail for Flypy");
         assert!(!poll_snapshot_allowed(3, &expanded), "expanded grid snapshot must fail for Pinyin");
+    }
+
+    #[test]
+    fn menu_action_short_circuits_toggle_simplified_on_version_mismatch_and_keeps_link() {
+        let mut p = MockPipe::new(1_000);
+        let mut core = ConnState::new();
+        core.version_mismatch = true;
+        core.config.simplified_output = false;
+
+        let (cfg, keep) = menu_action_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
+        assert!(cfg.is_none(), "version_mismatch must refuse ToggleSimplifiedOutput");
+        assert!(keep, "short-circuit must keep connection alive");
+        assert!(p.written.is_empty(), "zero frames may be written on pipe under version_mismatch");
+        assert_eq!(core.seq, 0, "seq must not advance on short-circuit");
+
+        let (res, keep2) = menu_action_with_prev_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
+        assert!(res.is_none() && keep2);
+        assert!(p.written.is_empty(), "menu_action_with_prev_conn must also write zero frames");
+    }
+
+    #[test]
+    fn menu_action_with_prev_captures_pre_toggle_state_for_cold_start_and_rate_limit() {
+        let mut p = MockPipe::new(2_000);
+        let mut core = ConnState::new();
+        // Simulate cold-start Welcome having populated simplified_output = true before sending T_MENU_ACTION.
+        core.config = ClientConfig { config_gen: 3, simplified_output: true, ..ClientConfig::default() };
+
+        // 1. Cold-start 1 -> 0 toggle: prev_simplified = Some(true), updated = false.
+        let cfg_off = ClientConfig { config_gen: 4, simplified_output: false, ..ClientConfig::default() };
+        p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Config(cfg_off)).unwrap()));
+        let (res, keep) = menu_action_with_prev_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
+        assert!(keep);
+        let (prev, got) = res.expect("cold-start toggle succeeded");
+        assert_eq!(prev, Some(true), "prev_simplified captured from post-Welcome config");
+        assert!(!got.simplified_output);
+        assert_eq!(p.written.len(), 1);
+        assert!(matches!(
+            proto::decode_client(&p.written[0]),
+            Some((1, ClientMsg::MenuAction { action })) if action == MenuAction::ToggleSimplifiedOutput as u8
+        ));
+
+        // 2. Normal 0 -> 1 toggle: prev_simplified = Some(false), updated = true.
+        let cfg_on = ClientConfig { config_gen: 5, simplified_output: true, ..ClientConfig::default() };
+        p.reads.push_back(MockRead::Frame(proto::encode_server(2, &ServerMsg::Config(cfg_on)).unwrap()));
+        let (res2, keep2) = menu_action_with_prev_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
+        assert!(keep2);
+        let (prev2, got2) = res2.expect("0 -> 1 toggle succeeded");
+        assert_eq!(prev2, Some(false));
+        assert!(got2.simplified_output);
+
+        // 3. Host <150 ms MENU_WRITE_LAST rate-limited no-op (1 -> 1): prev == Some(got.simplified_output).
+        p.reads.push_back(MockRead::Frame(proto::encode_server(3, &ServerMsg::Config(cfg_on)).unwrap()));
+        let (res3, keep3) = menu_action_with_prev_conn(&mut core, &mut p, MenuAction::ToggleSimplifiedOutput);
+        assert!(keep3);
+        let (prev3, got3) = res3.expect("rate-limited Config reply returned");
+        assert_eq!(prev3, Some(true));
+        assert!(got3.simplified_output);
     }
 }

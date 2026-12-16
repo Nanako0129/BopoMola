@@ -20,6 +20,7 @@ use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
 use bopomola_engine::cjk_spacing::{self, LastCharKind};
+use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutcome, ReplayRegistry};
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
 use bopomola_engine::shift_keys::{Seen, ShiftKeys};
@@ -35,7 +36,7 @@ use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use zbus::object_server::SignalEmitter;
@@ -52,11 +53,33 @@ static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
 static SCHEME2: AtomicBool = AtomicBool::new(false);
 /// Simplified Chinese output is in force (read from the settings file before any engine object exists; updated on hot-reload).
 static SIMPLIFIED: AtomicBool = AtomicBool::new(false);
+/// Keyboard layout (`0`..=`3`, mirrored from `config::load()` and every hot-reload for `NotReadyBuf` digit gating; `SEC-03`).
+static LAYOUT: AtomicU8 = AtomicU8::new(0);
 /// `Shift + Enter` commit-only mode (read from `settings.conf` at startup and updated unconditionally on every hot-reload).
 static SHIFT_ENTER_COMMIT_ONLY: AtomicBool = AtomicBool::new(false);
 /// Non-blocking channel from IBus `PropertyActivate("SimplifiedOutput")` and `Ctrl+Alt+G` to the reloader thread (`SEC-01`).
 type SimplifiedWriteMeta = Option<(ObjectServer, OwnedObjectPath)>;
 static SIMPLIFIED_WRITER: OnceLock<reload::WriteChannel<bool, SimplifiedWriteMeta>> = OnceLock::new();
+/// Bounded registry of engine objects with buffered `NotReady` keys awaiting the single sequential drain thread (leaf lock L7; `SEC-01`).
+static REPLAY_REG: Mutex<ReplayRegistry<ObjectServer, OwnedObjectPath>> = Mutex::new(ReplayRegistry::new());
+/// Shared timestamp captured once right when `engine::install_with_learning` completes so background and foreground
+/// replay paths judge `BUF_TTL` against the same readiness instant.
+static READY_AT: OnceLock<Instant> = OnceLock::new();
+
+fn replay_now() -> Instant {
+    READY_AT.get().copied().unwrap_or_else(Instant::now)
+}
+
+fn drain_pending_replays(pending: Vec<(ObjectServer, OwnedObjectPath)>, ready_at: Instant) {
+    for (server, path) in pending {
+        zbus::block_on(async {
+            let Ok(r) = server.interface::<_, Engine>(ObjectPath::from(&path)).await else { return };
+            let mut g = r.get_mut().await;
+            let _busy = Busy::enter();
+            g.replay_notready(r.signal_emitter(), ready_at).await;
+        });
+    }
+}
 
 fn scheme2() -> bool {
     SCHEME2.load(Ordering::Acquire)
@@ -64,6 +87,18 @@ fn scheme2() -> bool {
 
 fn simplified() -> bool {
     SIMPLIFIED.load(Ordering::Acquire)
+}
+
+fn layout() -> u8 {
+    LAYOUT.load(Ordering::Acquire)
+}
+
+fn replay_register(server: ObjectServer, path: OwnedObjectPath) -> RegisterOutcome {
+    REPLAY_REG.lock().unwrap_or_else(|e| e.into_inner()).register(server, path)
+}
+
+fn replay_unregister(path: &OwnedObjectPath) {
+    REPLAY_REG.lock().unwrap_or_else(|e| e.into_inner()).unregister(path);
 }
 
 pub(crate) fn shift_enter_commit_only() -> bool {
@@ -84,8 +119,10 @@ const FOCUS_ID: bool = false;
 /// writes one token line to stderr and to the journal (`bopomola-engine`).
 const SET_GLOBAL_ENGINE_ON_RESTART: bool = true;
 const RESELECT_CALL_TIMEOUT: Duration = Duration::from_secs(1);
-/// Set by the Factory's first successful `CreateEngine`: the daemon has a live engine object of this worker.
-static CREATED: AtomicBool = AtomicBool::new(false);
+/// Timestamp (ms since `JOINED`) of the Factory's first successful `CreateEngine`, or `t::CREATED_UNSET` before it (`SEC-07`).
+static CREATED_MS: AtomicU64 = AtomicU64::new(t::CREATED_UNSET);
+/// Set on the worker's first `FocusIn` (or `FocusInId`) so `reselect_rounds_with_focus` knows focus attached (`SEC-07`).
+static FOCUSED: AtomicBool = AtomicBool::new(false);
 /// When the worker joined the bus (set right after it did); the reselection, the restart diagnostics and their `ms=` count from it.
 static JOINED: OnceLock<Instant> = OnceLock::new();
 /// The restart diagnostics (LINUX-C2S-HEAL step 0, `restartlog`); `run` sets whether this worker was restarted before joining.
@@ -215,11 +252,35 @@ pub(crate) fn load_and_install(
     // SAFETY: `e` is live and not yet shared with any other thread.
     let shared = unsafe { engine::share(e) };
     let learning = open_learning(e);
+    LAYOUT.store(s.layout, Ordering::Release);
     SHIFT_ENTER_COMMIT_ONLY.store(extras.shift_enter_commit_only, Ordering::Release);
     engine::install_with_learning(e, &s, learning);
     // Keys stop being NotReady here. 0 ms when the models were ready before the worker joined the bus.
+    let ready_at = *READY_AT.get_or_init(Instant::now);
     if let Some(restarted) = restarted {
         record(rl::ready_line(JOINED.get().map_or(0, |j| j.elapsed().as_millis()), restarted));
+        // SEC-01: acquire leaf lock L7 strictly after `engine::install_with_learning` released `SHARED` (L3);
+        // spawn at most ONE thread to drain buffered objects sequentially (eliminates thread-DoS and Busy contention).
+        // If OS thread creation fails, fall back inline on this load thread so accepted keys are never stranded.
+        let pending = REPLAY_REG.lock().unwrap_or_else(|e| e.into_inner()).mark_ready_and_take();
+        if !pending.is_empty() {
+            let slot = std::sync::Arc::new(Mutex::new(Some(pending)));
+            let worker_slot = std::sync::Arc::clone(&slot);
+            if std::thread::Builder::new()
+                .spawn(move || {
+                    crate::guard::run((), || {
+                        if let Some(batch) = worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            drain_pending_replays(batch, ready_at);
+                        }
+                    })
+                })
+                .is_err()
+            {
+                if let Some(batch) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    drain_pending_replays(batch, ready_at);
+                }
+            }
+        }
     }
     if let Some(path) = config::path() {
         if restarted.is_some() {
@@ -230,10 +291,11 @@ pub(crate) fn load_and_install(
                     crate::guard::run((), || {
                         let mut r = crate::reloader::Reloader::new(dir, shared, s, threads);
                         let apply_snapshot = |next: ws::Settings, next_extras: config::LinuxExtras| {
-                            // LINUX-C8 / SEC-03: keep `SCHEME2`, `SIMPLIFIED`, and `SHIFT_ENTER_COMMIT_ONLY` synced on every reload.
+                            // LINUX-C8 / SEC-03: keep `SCHEME2`, `SIMPLIFIED`, `LAYOUT`, and `SHIFT_ENTER_COMMIT_ONLY` synced on every reload.
                             r.apply(next);
                             SCHEME2.store(r.key_scheme() == 2, Ordering::Release);
                             SIMPLIFIED.store(r.simplified_output(), Ordering::Release);
+                            LAYOUT.store(engine::client_config().layout, Ordering::Release);
                             SHIFT_ENTER_COMMIT_ONLY.store(next_extras.shift_enter_commit_only, Ordering::Release);
                         };
                         reload::watch_with_writes(
@@ -249,6 +311,9 @@ pub(crate) fn load_and_install(
                                     if let Ok(iface) = server.interface::<_, Engine>(ObjectPath::from(&obj_path)).await {
                                         let mut g = iface.get_mut().await;
                                         let _busy = Busy::enter();
+                                        if g.destroyed {
+                                            return;
+                                        }
                                         g.registered_simplified = Some(applied);
                                         let _ = Engine::update_property(
                                             iface.signal_emitter(),
@@ -273,6 +338,7 @@ pub(crate) fn load_and_install(
                         r.apply(next);
                         SCHEME2.store(r.key_scheme() == 2, Ordering::Release);
                         SIMPLIFIED.store(r.simplified_output(), Ordering::Release);
+                        LAYOUT.store(engine::client_config().layout, Ordering::Release);
                         SHIFT_ENTER_COMMIT_ONLY.store(next_extras.shift_enter_commit_only, Ordering::Release);
                     })
                 })
@@ -378,15 +444,18 @@ fn answered(a: &Answer) -> Answered {
 
 /// The retried reselection (`SET_GLOBAL_ENGINE_ON_RESTART`), timed from `joined`.
 fn reselect_after_restart(conn: &zbus::blocking::Connection, joined: Instant) {
-    t::reselect_rounds(
+    t::reselect_rounds_with_focus(
         |at| match t::reselect_wait(at, joined.elapsed()) {
             Some(d) => {
                 std::thread::sleep(d);
-                true
+                let after = joined.elapsed();
+                (after <= t::RESELECT_CAP).then(|| u64::try_from(after.as_millis()).unwrap_or(u64::MAX))
             }
-            None => false,
+            None => None,
         },
-        || CREATED.load(Ordering::Acquire),
+        || u64::try_from(joined.elapsed().as_millis()).unwrap_or(u64::MAX),
+        || t::first_created_ms(&CREATED_MS),
+        || FOCUSED.load(Ordering::Acquire),
         || read_global_engine(conn),
         || set_global_engine(conn),
         record,
@@ -500,6 +569,7 @@ pub fn run(restarted: bool) -> i32 {
     let (s, extras, stamp) = config::load();
     SCHEME2.store(s.key_scheme == 2, Ordering::Release);
     SIMPLIFIED.store(s.simplified_output, Ordering::Release);
+    LAYOUT.store(s.layout, Ordering::Release);
     SHIFT_ENTER_COMMIT_ONLY.store(extras.shift_enter_commit_only, Ordering::Release);
     // Synchronously bind `ibus.sock` before spawning model loading; RAII guard unlinks it on every exit path (including bus-join return 4).
     // Any bind failure (RuntimeDir, Unsafe, Busy) logs a fixed line and lets the IBus input method continue serving normally.
@@ -530,7 +600,8 @@ pub fn run(restarted: bool) -> i32 {
             None
         }
     };
-    // Models load off the bus thread: until `engine::ready()`, keys pass through to the app (the host's NotReady).
+    // Models load off the bus thread: until `engine::ready()`, allowlisted Chinese composing keys are buffered in
+    // `NotReadyBuf` and replayed once installed, while `PasswordOrPin`, English mode, and non-allowlisted keys pass through.
     std::thread::spawn(move || {
         #[cfg(feature = "dev")]
         if let Some(ms) = std::env::var("BOPOMOLA_TEST_LOAD_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
@@ -606,10 +677,13 @@ impl Factory {
             pending: false,
             timer_on: false,
             acked: 0,
+            destroyed: false,
+            notready_buf: NotReadyBuf::new(),
         };
         server.at(&path, engine).await?;
         server.at(&path, Service { owner: Owner { conn: CONN, ctx: id } }).await?;
-        CREATED.store(true, Ordering::Release);
+        let ms = u64::try_from(since_joined().as_millis()).unwrap_or(u64::MAX);
+        t::note_first_created_ms(&CREATED_MS, ms);
         Ok(path)
     }
 }
@@ -623,10 +697,24 @@ struct Service {
 impl Service {
     async fn destroy(&self, #[zbus(object_server)] server: &ObjectServer, #[zbus(header)] hdr: zbus::message::Header<'_>) {
         let _busy = Busy::enter();
-        engine::release(self.owner);
         if let Some(path) = hdr.path().map(|p| p.to_owned()) {
+            // SEC-02: mark `Engine.destroyed` and clear `notready_buf` under `Engine`'s lock BEFORE
+            // unregistering, releasing core state, and removing from `ObjectServer`.
+            if let Ok(r) = server.interface::<_, Engine>(ObjectPath::from(&path)).await {
+                let mut g = r.get_mut().await;
+                g.destroyed = true;
+                g.notready_buf.clear();
+                g.pending = false;
+                g.hold_until = None;
+                g.timer_on = false;
+            }
+            let owned = OwnedObjectPath::from(path.clone());
+            replay_unregister(&owned);
+            engine::release(self.owner);
             let _ = server.remove::<Engine, _>(&path).await;
             let _ = server.remove::<Service, _>(&path).await;
+        } else {
+            engine::release(self.owner);
         }
     }
 }
@@ -675,9 +763,78 @@ struct Engine {
     timer_on: bool,
     /// The last snapshot number applied (`engine::poll`'s ack).
     acked: u64,
+    /// Set under `Engine`'s lock in `Service::destroy` before `engine::release` and `server.remove` (`SEC-02`).
+    destroyed: bool,
+    /// Per-object inline composing-key buffer for keys arriving while `!engine::ready()` (`SEC-01`, `SEC-04`).
+    notready_buf: NotReadyBuf,
 }
 
 impl Engine {
+    /// Lifecycle clear: wipes any buffered `NotReady` keys, resets `abandoned`, and unregisters from `REPLAY_REG`.
+    fn clear_notready(&mut self) {
+        self.notready_buf.clear();
+        replay_unregister(&self.path);
+    }
+
+    /// Non-allowlisted key during `NotReady`: wipes pending keys (preserving `abandoned`) and unregisters from `REPLAY_REG`.
+    fn drop_notready_pending(&mut self) {
+        self.notready_buf.drop_pending();
+        replay_unregister(&self.path);
+    }
+
+    /// Replays buffered `NotReady` keys FIFO once `engine::ready()` is true, bounded by `REPLAY_BUDGET` (`SEC-02`, `SEC-06`).
+    async fn replay_notready(&mut self, em: &SignalEmitter<'_>, now: Instant) {
+        if self.destroyed || !engine::ready() || self.gate.passthrough() || self.english {
+            self.clear_notready();
+            return;
+        }
+        let Some(batch) = self.notready_buf.take_for_replay(now) else {
+            self.notready_buf.reset_ready();
+            return;
+        };
+        const REPLAY_BUDGET: Duration = Duration::from_secs(3);
+        const BUSY_BACKOFF: Duration = Duration::from_millis(5);
+        let started = Instant::now();
+        'keys: for k in batch.as_slice() {
+            loop {
+                if self.destroyed || !engine::ready() || self.gate.passthrough() || self.english || started.elapsed() >= REPLAY_BUDGET {
+                    break 'keys;
+                }
+                let Some((a, toggled)) = self.send_key(|| Some(*k)) else {
+                    break 'keys;
+                };
+                match a {
+                    Answer::Out(o) => {
+                        let _ = self.apply(em, &o).await;
+                        if toggled {
+                            self.update_full_width(em).await;
+                        }
+                        break;
+                    }
+                    Answer::Busy => {
+                        // Transient `SHARED.try_lock()` contention (e.g. concurrent `ClearLearning` on `ibus.sock`):
+                        // retry the same key within `REPLAY_BUDGET` without dropping or duplicating applied keys.
+                        let Some(rem) = REPLAY_BUDGET.checked_sub(started.elapsed()) else {
+                            self.last_char_kind = LastCharKind::Unknown;
+                            break 'keys;
+                        };
+                        if rem.is_zero() {
+                            self.last_char_kind = LastCharKind::Unknown;
+                            break 'keys;
+                        }
+                        std::thread::sleep(BUSY_BACKOFF.min(rem));
+                    }
+                    Answer::NotReady => {
+                        self.last_char_kind = LastCharKind::Unknown;
+                        break 'keys;
+                    }
+                }
+            }
+        }
+        if !self.destroyed {
+            self.ensure_timer();
+        }
+    }
     /// Samples `(spacing_on, blocked)` for `CjkSpacing` before `gate.composition_ended()`.
     fn cjk_spacing_state(&self) -> (bool, bool) {
         let spacing_on = engine::ready() && engine::client_config().cjk_spacing;
@@ -754,6 +911,7 @@ impl Engine {
     /// Focus left, `Reset` or `Disable`: nothing of the composition stays on screen or in the entry. The shown preedit is left to
     /// IBus (`PREEDIT_COMMIT` on focus out).
     async fn clear_view(&mut self, em: &SignalEmitter<'_>) {
+        self.clear_notready();
         self.window_open = false;
         self.composing = false;
         self.pending = false;
@@ -866,6 +1024,7 @@ impl Engine {
     /// apply what it returns, and tell the daemon (docs/spec/linux.md §2.4). Not the owner: the core only answers `took_over` and is
     /// untouched. The core call takes its `LearnAuth` from the gate now, like a key; at `PasswordOrPin` nothing runs at all.
     async fn toggle(&mut self, em: &SignalEmitter<'_>) {
+        self.clear_notready();
         if self.gate.passthrough() {
             return;
         }
@@ -900,8 +1059,16 @@ impl Engine {
     /// One timer tick (15 ms, under the object's lock, so a key never interleaves): ask the shared engine for a finished job, show it, end
     /// a passive row's hold when it ran out. Returns whether to go on.
     async fn tick(&mut self, em: &SignalEmitter<'_>) -> bool {
+        if self.destroyed {
+            self.clear_notready();
+            self.pending = false;
+            self.hold_until = None;
+            self.timer_on = false;
+            return false;
+        }
         // PasswordOrPin: the composition was dropped on entering it; nothing is polled or shown.
         if self.gate.passthrough() {
+            self.clear_notready();
             self.pending = false;
             self.hold_until = None;
             self.timer_on = false;
@@ -930,20 +1097,25 @@ impl Engine {
         }
         self.timer_on = true;
         let (server, path) = (self.server.clone(), self.path.clone());
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(TICK);
-                let keep = zbus::block_on(async {
-                    let Ok(r) = server.interface::<_, Engine>(ObjectPath::from(&path)).await else { return false };
-                    let mut g = r.get_mut().await;
-                    let _busy = Busy::enter();
-                    g.tick(r.signal_emitter()).await
-                });
-                if !keep {
-                    break;
+        if std::thread::Builder::new()
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(TICK);
+                    let keep = zbus::block_on(async {
+                        let Ok(r) = server.interface::<_, Engine>(ObjectPath::from(&path)).await else { return false };
+                        let mut g = r.get_mut().await;
+                        let _busy = Busy::enter();
+                        g.tick(r.signal_emitter()).await
+                    });
+                    if !keep {
+                        break;
+                    }
                 }
-            }
-        });
+            })
+            .is_err()
+        {
+            self.timer_on = false;
+        }
     }
 }
 
@@ -951,13 +1123,26 @@ impl Engine {
 impl Engine {
     async fn process_key_event(&mut self, keyval: u32, keycode: u32, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) -> bool {
         let _busy = Busy::enter();
-        // PasswordOrPin: every key goes to the app untouched; the core never sees it (nor the Shift tracker, nor the switch,
-        // nor the restart diagnostics). Nor do keys dropped by English-empty passthrough or map_key / map_key_english.
+        if self.destroyed {
+            self.clear_notready();
+            self.timer_on = false;
+            return false;
+        }
+        // PasswordOrPin: every key goes to the app untouched; the core never sees it (nor NotReadyBuf, nor the Shift tracker,
+        // nor the switch, nor the restart diagnostics). Nor do keys dropped by English-empty passthrough or map_key / map_key_english.
         if self.gate.passthrough() {
+            self.clear_notready();
             self.simplified_hotkey_held = false;
             return false;
         }
         self.sync_engine_properties(&em).await;
+        if engine::ready() {
+            if !self.notready_buf.is_empty() {
+                self.replay_notready(&em, replay_now()).await;
+            } else if self.notready_buf.is_abandoned() {
+                self.notready_buf.reset_ready();
+            }
+        }
         // Ctrl+Alt+G Simplified Chinese toggle hotkey (SEC-01, SEC-05): works in Chinese/English, composing or idle,
         // preserves active composition and `last_char_kind`, suppresses repeats via `simplified_hotkey_held`.
         if state & keys::IBUS_RELEASE_MASK != 0 {
@@ -966,8 +1151,12 @@ impl Engine {
             }
         } else if keys::is_simplified_hotkey(keyval, state) {
             self.shift.reset();
+            if !engine::ready() {
+                self.drop_notready_pending();
+                return false;
+            }
             if !self.simplified_hotkey_held {
-                let Some(writer) = SIMPLIFIED_WRITER.get().filter(|_| engine::ready()) else {
+                let Some(writer) = SIMPLIFIED_WRITER.get() else {
                     return false;
                 };
                 self.simplified_hotkey_held = true;
@@ -996,7 +1185,8 @@ impl Engine {
         }
         // Key releases (e.g. `Return` release after a Chinese commit), bare `Shift_L`/`Shift_R` (when `ShiftToggle=0`),
         // and bare `Control_L/R` / `Alt_L/R` (leading into `Ctrl+Alt+G`; strictly AFTER `ShiftToggle`, PV-02) pass
-        // straight through without wiping `last_char_kind`.
+        // straight through without wiping `last_char_kind`. During `!engine::ready()`, releases and bare Shift do not
+        // clear `notready_buf`, whereas bare `Control_L/R` or `Alt_L/R` clears pending buffered keys (`SEC-05`).
         let extra_mods = keys::IBUS_MOD4_MASK
             | keys::IBUS_MOD5_MASK
             | keys::IBUS_SUPER_MASK
@@ -1004,9 +1194,58 @@ impl Engine {
             | keys::IBUS_META_MASK;
         if state & keys::IBUS_RELEASE_MASK != 0
             || (cjk_spacing::is_shift_keysym(keyval) && !cjk_spacing::has_non_shift_mod(state))
-            || (keys::is_ctrl_or_alt_keysym(keyval) && (state & extra_mods) == 0)
         {
             return false;
+        }
+        if keys::is_ctrl_or_alt_keysym(keyval) && (state & extra_mods) == 0 {
+            if !engine::ready() {
+                self.drop_notready_pending();
+            }
+            return false;
+        }
+        if !engine::ready() {
+            if self.english {
+                self.clear_notready();
+                self.last_char_kind = LastCharKind::Unknown;
+                return false;
+            }
+            let Some(k) = notready_buf::allow_key(keyval, keycode, state, self.notready_buf.is_empty(), layout()) else {
+                self.drop_notready_pending();
+                self.last_char_kind = LastCharKind::Unknown;
+                return false;
+            };
+            match self.notready_buf.push(k, Instant::now()) {
+                PushOutcome::Buffered => match replay_register(self.server.clone(), self.path.clone()) {
+                    RegisterOutcome::Registered => return true,
+                    RegisterOutcome::AlreadyReady => {
+                        self.replay_notready(&em, replay_now()).await;
+                        return true;
+                    }
+                    RegisterOutcome::Full => {
+                        self.notready_buf.abandon();
+                    }
+                },
+                PushOutcome::OverflowOrExpired | PushOutcome::Abandoned => {
+                    replay_unregister(&self.path);
+                }
+            }
+            // Overflow / TTL expiry / abandoned / registry Full: fall through to `send_key` (`Answer::NotReady`)
+            // so `restartlog` honestly records `keys notready=1+` (`SEC-09`) and returns `false`.
+            let Some((a, toggled)) = self.send_key(|| Some(k)) else {
+                self.last_char_kind = LastCharKind::Unknown;
+                return false;
+            };
+            let handled = self.answer(&em, a).await;
+            if toggled {
+                self.update_full_width(&em).await;
+            }
+            return handled;
+        }
+        // Close the race where `engine::ready()` became true after the top check above: replay FIFO before the new key.
+        if !self.notready_buf.is_empty() {
+            self.replay_notready(&em, replay_now()).await;
+        } else if self.notready_buf.is_abandoned() {
+            self.notready_buf.reset_ready();
         }
         let (english, composing, window_open) = (self.english, self.composing, self.window_open);
         if english && !composing {
@@ -1078,6 +1317,10 @@ impl Engine {
 
     async fn candidate_clicked(&mut self, index: u32, _button: u32, _state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
+        if self.destroyed {
+            return;
+        }
+        self.clear_notready();
         if self.gate.passthrough() {
             return;
         }
@@ -1094,6 +1337,11 @@ impl Engine {
 
     async fn focus_in(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
+        if self.destroyed {
+            return;
+        }
+        FOCUSED.store(true, Ordering::Release);
+        self.clear_notready();
         note_first(self.owner.ctx, First::FocusIn);
         self.last_char_kind = LastCharKind::Unknown;
         // A panel that started after `Enable` has not seen the properties: a focus in is the point engines announce them again.
@@ -1101,6 +1349,9 @@ impl Engine {
     }
     async fn focus_out(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
+        if self.destroyed {
+            return;
+        }
         // IBus commits the shown preedit itself (PREEDIT_COMMIT); the engine only clears its state. Chinese/English stays.
         engine::release(self.owner);
         self.gate.composition_ended();
@@ -1116,11 +1367,18 @@ impl Engine {
     }
     async fn reset(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
+        if self.destroyed {
+            return;
+        }
         // Clear any shown preedit immediately (PREEDIT_COMMIT only covers focus_out, not Reset).
         self.drop_composition(&em).await;
     }
     async fn enable(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
+        if self.destroyed {
+            return;
+        }
+        self.clear_notready();
         note_first(self.owner.ctx, First::Enable);
         self.english = false;
         self.last_char_kind = LastCharKind::Unknown;
@@ -1137,6 +1395,9 @@ impl Engine {
     async fn page_down(&mut self) {}
     async fn cursor_up(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
+        if self.destroyed {
+            return;
+        }
         // Only with the candidate window open, and never under PasswordOrPin (`send_key`).
         let kind = if self.window_vertical { keys::KIND_UP } else { keys::KIND_LEFT };
         let open = self.window_open;
@@ -1146,6 +1407,9 @@ impl Engine {
     }
     async fn cursor_down(&mut self, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
+        if self.destroyed {
+            return;
+        }
         let kind = if self.window_vertical { keys::KIND_DOWN } else { keys::KIND_RIGHT };
         let open = self.window_open;
         if let Some((a, _)) = self.send_key(|| open.then_some(Key { kind, ch: 0, modifiers: 0 })) {
@@ -1155,6 +1419,10 @@ impl Engine {
     /// A click on `InputMode` (toggle Chinese/English), `FullWidth` (key scheme 2 only), or `SimplifiedOutput` (non-blocking reloader persistence).
     async fn property_activate(&mut self, name: &str, state: u32, #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
+        if self.destroyed {
+            return;
+        }
+        self.clear_notready();
         if self.gate.passthrough() {
             return;
         }
@@ -1190,6 +1458,10 @@ impl Engine {
     #[zbus(property)]
     async fn set_content_type(&mut self, v: (u32, u32), #[zbus(signal_emitter)] em: SignalEmitter<'_>) {
         let _busy = Busy::enter();
+        if self.destroyed {
+            return;
+        }
+        self.clear_notready();
         self.content_type = v;
         if self.gate.set_content_type(v.0, v.1, self.composing) {
             self.drop_composition(&em).await;

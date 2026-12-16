@@ -76,9 +76,23 @@ const KEYPAD: [(u32, char); 15] = [
 
 const VK_PRIOR: u32 = 0x21;
 const VK_NEXT: u32 = 0x22;
+/// `VK_G` (`0x47`), used by the unified `Ctrl+Alt+G` Simplified Chinese output toggle hotkey.
+pub const VK_G: u32 = 0x47;
 /// `PAGE_UP` and `PAGE_DOWN` of shanjie.h.
 const KIND_PAGE_UP: u32 = 14;
 const KIND_PAGE_DOWN: u32 = 15;
+
+/// True iff `(vk, mods)` is the unified Windows/Linux `Ctrl+Alt+G` shortcut for toggling
+/// Simplified Chinese output (`Shift` and `Win` must be clear; `Caps Lock` is ignored).
+pub const fn is_simplified_hotkey(vk: u32, mods: Mods) -> bool {
+    vk == VK_G && mods.ctrl && mods.alt && !mods.shift && !mods.win
+}
+
+/// True iff `vk` is a bare `Ctrl` or `Alt` virtual key (`VK_CONTROL`, `VK_LCONTROL`, `VK_RCONTROL`,
+/// `VK_MENU`, `VK_LMENU`, `VK_RMENU`).
+pub const fn is_ctrl_or_alt_vk(vk: u32) -> bool {
+    matches!(vk, 0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0xA5)
+}
 
 /// `None` for a key the core never sees (Alt or Win held, or a key outside the table): the key goes to the app.
 /// `page_keys_open`: `out.candidate_vertical == 1 && out.candidate_selected >= 0` (vertical candidate window open).
@@ -1027,6 +1041,43 @@ mod tests {
                 assert!(!may_eat(&mac_on, false, false, k));
                 assert!(!may_eat_either(k));
             }
+        }
+    }
+
+    #[test]
+    fn simplified_hotkey_matches_ctrl_alt_g_and_ignores_caps() {
+        let p = plain();
+        assert_eq!(VK_G, 0x47);
+        assert!(is_simplified_hotkey(VK_G, Mods { ctrl: true, alt: true, ..p }));
+        assert!(is_simplified_hotkey(VK_G, Mods { ctrl: true, alt: true, caps: true, ..p }));
+
+        // Extra Shift or Win must NOT match.
+        assert!(!is_simplified_hotkey(VK_G, Mods { ctrl: true, alt: true, shift: true, ..p }));
+        assert!(!is_simplified_hotkey(VK_G, Mods { ctrl: true, alt: true, win: true, ..p }));
+        assert!(!is_simplified_hotkey(VK_G, Mods { ctrl: true, alt: true, shift: true, win: true, ..p }));
+
+        // Missing Ctrl or Alt must NOT match.
+        assert!(!is_simplified_hotkey(VK_G, p));
+        assert!(!is_simplified_hotkey(VK_G, Mods { ctrl: true, ..p }));
+        assert!(!is_simplified_hotkey(VK_G, Mods { alt: true, ..p }));
+        assert!(!is_simplified_hotkey(VK_G, Mods { shift: true, ..p }));
+        assert!(!is_simplified_hotkey(VK_G, Mods { win: true, ..p }));
+        assert!(!is_simplified_hotkey(VK_G, Mods { caps: true, ..p }));
+
+        // Non-G keys with Ctrl+Alt must NOT match.
+        let ctrl_alt = Mods { ctrl: true, alt: true, ..p };
+        for vk in [0x00u32, 0x20, 0x41, 0x46, 0x48, 0x5A, 0x31, 0xBA] {
+            assert!(!is_simplified_hotkey(vk, ctrl_alt), "non-G vk {vk:#x}");
+        }
+    }
+
+    #[test]
+    fn is_ctrl_or_alt_vk_matches_exactly_six_modifier_vks() {
+        for vk in [0x11u32, 0xA2, 0xA3, 0x12, 0xA4, 0xA5] {
+            assert!(is_ctrl_or_alt_vk(vk), "expected Ctrl/Alt vk {vk:#x}");
+        }
+        for vk in [0x00u32, 0x10, 0xA0, 0xA1, 0x14, 0x20, 0x47, 0x5B, 0x5C, 0x70] {
+            assert!(!is_ctrl_or_alt_vk(vk), "unexpected non-Ctrl/Alt vk {vk:#x}");
         }
     }
 }

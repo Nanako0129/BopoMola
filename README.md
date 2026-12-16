@@ -18,6 +18,7 @@
   <a href="https://github.com/Nanako0129/BopoMola/releases/latest"><img src="https://img.shields.io/github/v/release/Nanako0129/BopoMola?style=flat-square&color=B83B28" alt="GitHub Release"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111111?style=flat-square&logo=apple" alt="macOS 14+ Apple Silicon">
   <img src="https://img.shields.io/badge/Windows-10%2022H2%20%2F%2011%20x64%20%26%20ARM64-0078D4?style=flat-square" alt="Windows 10/11 x64 & ARM64">
+  <img src="https://img.shields.io/badge/Linux-Ubuntu%20%2F%20Debian%20%2F%20Fedora-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux Ubuntu / Debian / Fedora">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="License Apache-2.0"></a>
   <a href="https://bopomola.dev/try"><img src="https://img.shields.io/badge/線上試打-bopomola.dev%2Ftry-2E6F95?style=flat-square" alt="線上試打 bopomola.dev/try"></a>
 </p>
@@ -34,7 +35,7 @@
   <a href="#贊助">贊助</a>
 </p>
 
-**善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 14（Sonoma）以上（Apple 晶片）與 Windows 10 22H2／Windows 11（x64 與 ARM64，皆支援 32 位元程式），內建標準注音、倚天鍵盤、雙拼與無聲調連續漢語拼音四種鍵盤排列，所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。在 AWS EC2 mac2（Apple M1）實測 v1.2.2，重播開發集 `dev302` 的每鍵處理時間，p50 為聊天 `0.67 ms`／書面 `0.67 ms`，p95 為聊天 `3.17 ms`／書面 `3.16 ms`，語意校正每列 p50 `16.41 ms`／p95 `22.84 ms`；`bench.py` 重播子行程（未載會意）峰值 RSS 為聊天 `229.5 MiB`／書面 `263.5 MiB`（同場 v1.2.0 為 `233.8 MiB`／`268.1 MiB`）；開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；詳細方法與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
+**善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 14（Sonoma）以上（Apple 晶片）、Windows 10 22H2／Windows 11（x64 與 ARM64，皆支援 32 位元程式）與 Linux（Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45，x86_64 與 ARM64，支援 IBus 與 fcitx5），內建標準注音、倚天鍵盤、雙拼與無聲調連續漢語拼音四種鍵盤排列，所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。在 AWS EC2 mac2（Apple M1）實測 v1.2.2，重播開發集 `dev302` 的每鍵處理時間，p50 為聊天 `0.67 ms`／書面 `0.67 ms`，p95 為聊天 `3.17 ms`／書面 `3.16 ms`，語意校正每列 p50 `16.41 ms`／p95 `22.84 ms`；`bench.py` 重播子行程（未載會意）峰值 RSS 為聊天 `229.5 MiB`／書面 `263.5 MiB`（同場 v1.2.0 為 `233.8 MiB`／`268.1 MiB`）；開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；詳細方法與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
 
 ---
 
@@ -104,7 +105,7 @@ flowchart LR
 | 簡體中文輸出 | macOS 可用輸入選單、善解設定或 `⌃⌘G` 切換（預設關）。組字與候選仍顯示繁體，送出時才轉成簡體 |
 | 鍵盤排列與標點符號 | 支援標準注音、倚天鍵盤、雙拼（內建微軟雙拼、國標雙拼，可匯入自訂方案，例如 Rime 公開的[小鶴雙拼方案檔](https://raw.githubusercontent.com/rime/rime-double-pinyin/master/double_pinyin_flypy.schema.yaml)）與無聲調連續漢語拼音（簡拼、容錯與撇號分隔）；提供「macOS 注音」與「小麥注音」標點排列，並可自訂常用符號直接輸出半形並留在組字區；macOS 可開「用 Ctrl 打全形標點」（預設關，`Ctrl` 加 `,` `.` `;` `'` `[` `]` 與 `Ctrl+Shift` 加 `1` `/` `;` `[` `]` 打出全形標點，同 Windows 版微軟注音按鍵習慣，詳見 [按鍵規格](docs/spec/keys-and-composition.md#411-按鍵習慣-1-的-m-規則)）；macOS 的「空白鍵」可改成「句尾送出並加空格」或「插入空格」，改用 ↓ 選字（預設照原有規則選字，[按鍵規格](docs/spec/keys-and-composition.md#414-空白鍵set_space_behavior三種按鍵習慣共用)） |
 | macOS 組字編輯 | 標準注音、倚天、雙拼與漢語拼音組字時，`Option+Delete` 刪除未完成的尾段或前一個詞。組字區空時由 App 處理。 |
-| 本機隱私與雙平台架構 | 解碼、預測與選字記憶皆在本機完成，密碼欄不學不讀；macOS 與 Windows 共用同一核心引擎 |
+| 本機隱私與跨平台架構 | 解碼、預測與選字記憶皆在本機完成，密碼欄不學不讀；macOS、Windows 與 Linux 共用同一核心引擎 |
 
 ---
 
@@ -141,7 +142,90 @@ brew install --cask nanako0129/tap/bopomola
 
 下載後可核對同頁的 `.sha256`；裝好後按 `Win`＋空白鍵選「善解輸入法」，工作列會顯示「解／英」圖示可切換中英或按右鍵開啟設定。完整步驟見 https://bopomola.dev/install#windows 。
 
-**官方版本只從這裡發佈**：這個 repo 的 Releases、Homebrew 的 `nanako0129/tap/bopomola` 與 https://bopomola.dev 。
+### Linux
+
+支援 Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45（`x86_64` 與 `arm64`／`aarch64`），支援 IBus（GNOME）與 fcitx5（KDE Plasma 等）。官方套件庫為 https://pkg.bopomola.dev ，設定前請核對離線 Ed25519 主金鑰指紋 `4B8BB98026FF13EF7843713890B6CBC9051F9E24`；完整步驟見 https://bopomola.dev/install#linux 。
+
+**Ubuntu／Debian（官方 APT 套件庫）**：
+
+```bash
+# 1. 下載公鑰至暫存檔，核對主指紋（4B8BB98026FF13EF7843713890B6CBC9051F9E24）通過後再安裝
+tmp="$(mktemp)"
+curl -fsSL https://pkg.bopomola.dev/gpg.asc -o "$tmp" &&
+  gpg --show-keys --with-fingerprint "$tmp" &&
+  keys="$(gpg --batch --show-keys --with-colons --with-fingerprint "$tmp")" &&
+  printf '%s\n' "$keys" | awk -F: '$1=="sec"||$1=="ssb"{bad=1} $1=="pub"{p++; want=1} $1=="fpr"&&want{f=$10; want=0} END{exit !(p==1 && !bad && f=="4B8BB98026FF13EF7843713890B6CBC9051F9E24")}' &&
+  sudo install -D -m 0644 "$tmp" /usr/share/keyrings/bopomola.asc
+rm -f "$tmp"
+
+# 2. 建立 deb822 來源設定
+cat <<EOF | sudo tee /etc/apt/sources.list.d/bopomola.sources >/dev/null
+Types: deb
+URIs: https://pkg.bopomola.dev/apt
+Suites: $(. /etc/os-release && echo "$VERSION_CODENAME")
+Components: main
+By-Hash: force
+Signed-By: /usr/share/keyrings/bopomola.asc
+EOF
+
+# 3. 安裝（使用 fcitx5 請另裝 bopomola-fcitx5）
+sudo apt update && sudo apt install bopomola-engine bopomola-settings
+# sudo apt install bopomola-fcitx5
+```
+
+更新：`sudo apt update && sudo apt upgrade`。解除安裝（移除套件、套件庫與本機使用者資料；僅採用絕對路徑的 XDG 變數，未設或相對路徑時清預設的 `~/.config`、`~/.local/share`、`~/.cache`）：
+
+```bash
+sudo apt purge 'bopomola-*'
+sudo rm -f /etc/apt/sources.list.d/bopomola.sources /usr/share/keyrings/bopomola.asc
+case "${XDG_CONFIG_HOME:-}" in /*) c="$XDG_CONFIG_HOME" ;; *) c="$HOME/.config" ;; esac
+case "${XDG_DATA_HOME:-}" in /*) d="$XDG_DATA_HOME" ;; *) d="$HOME/.local/share" ;; esac
+case "${XDG_CACHE_HOME:-}" in /*) k="$XDG_CACHE_HOME" ;; *) k="$HOME/.cache" ;; esac
+for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done
+```
+
+**Fedora 44／45（官方 DNF 套件庫）**：
+
+```bash
+# 1. 下載公鑰至暫存檔，核對主指紋（4B8BB98026FF13EF7843713890B6CBC9051F9E24）通過後再安裝
+tmp="$(mktemp)"
+curl -fsSL https://pkg.bopomola.dev/gpg.asc -o "$tmp" &&
+  gpg --show-keys --with-fingerprint "$tmp" &&
+  keys="$(gpg --batch --show-keys --with-colons --with-fingerprint "$tmp")" &&
+  printf '%s\n' "$keys" | awk -F: '$1=="sec"||$1=="ssb"{bad=1} $1=="pub"{p++; want=1} $1=="fpr"&&want{f=$10; want=0} END{exit !(p==1 && !bad && f=="4B8BB98026FF13EF7843713890B6CBC9051F9E24")}' &&
+  sudo install -D -m 0644 "$tmp" /etc/pki/rpm-gpg/RPM-GPG-KEY-bopomola
+rm -f "$tmp"
+
+# 2. 建立本機金鑰套件庫設定（同時啟用套件與中繼資料簽章驗證）
+sudo tee /etc/yum.repos.d/bopomola.repo >/dev/null <<'EOF'
+[bopomola]
+name=BopoMola
+baseurl=https://pkg.bopomola.dev/rpm/fedora/$releasever/$basearch/
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-bopomola
+EOF
+
+# 3. 安裝（使用 fcitx5 請另裝 bopomola-fcitx5）
+sudo dnf install bopomola-engine bopomola-settings
+# sudo dnf install bopomola-fcitx5
+```
+
+更新：`sudo dnf upgrade`。解除安裝（移除套件、套件庫與本機使用者資料；僅採用絕對路徑的 XDG 變數，未設或相對路徑時清預設的 `~/.config`、`~/.local/share`、`~/.cache`）：
+
+```bash
+sudo dnf remove 'bopomola-*'
+sudo rm -f /etc/yum.repos.d/bopomola.repo /etc/pki/rpm-gpg/RPM-GPG-KEY-bopomola
+case "${XDG_CONFIG_HOME:-}" in /*) c="$XDG_CONFIG_HOME" ;; *) c="$HOME/.config" ;; esac
+case "${XDG_DATA_HOME:-}" in /*) d="$XDG_DATA_HOME" ;; *) d="$HOME/.local/share" ;; esac
+case "${XDG_CACHE_HOME:-}" in /*) k="$XDG_CACHE_HOME" ;; *) k="$HOME/.cache" ;; esac
+for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done
+```
+
+**手動下載（GitHub Releases）**：亦可從 [Releases 的 Latest](https://github.com/Nanako0129/BopoMola/releases/latest) 下載對應發行版與架構的 `bopomola-<版本>-linux-<發行版>-<架構>.tar.gz`、共用 `bopomola-data` 套件與 `bopomola-linux-<版本>-SHA256SUMS{,.asc}`，並以上述同一把公鑰驗證後安裝。裝好後重新登入桌面（或執行 `ibus restart`），在 GNOME「設定 → 鍵盤 → 輸入來源」或 fcitx5 設定工具加入善解輸入法，從應用程式啟動器開啟「善解設定」（或執行 `/usr/libexec/bopomola/bopomola-settings`）。
+
+**官方版本只從這裡發佈**：這個 repo 的 Releases、官方 Linux 套件庫 https://pkg.bopomola.dev 、Homebrew 的 `nanako0129/tap/bopomola` 與 https://bopomola.dev 。
 
 ---
 

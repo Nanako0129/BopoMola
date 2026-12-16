@@ -36,7 +36,7 @@ pub const FILE_NAME: &str = "settings.conf";
 /// The folder under `XDG_CONFIG_HOME`.
 pub const DIR_NAME: &str = "bopomola";
 /// Linux setting for `Shift + Enter` commit-only (docs/spec/keys-and-composition.md §7.1; default off).
-pub const VAL_SHIFT_ENTER_COMMIT_ONLY: &str = "ShiftEnterCommitOnly";
+pub use shanjie_win_proto::settings::VAL_SHIFT_ENTER_COMMIT_ONLY;
 
 /// Linux-only settings parsed from `settings.conf` alongside `shanjie_win_proto::settings::Settings`.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]

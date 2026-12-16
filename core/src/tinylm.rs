@@ -526,10 +526,74 @@ fn check_gemm(a: &[f32], b: &[f32], c: &[f32], (m, k, n): (usize, usize, usize))
     );
 }
 
+/// Maximum rows per `cblas_sgemm` call on non-SME Apple targets (#401): on M1/M1 Pro running
+/// macOS 27, Accelerate switches `fc1` (`K = 512, N = 2048, trans_b = false`) floating-point
+/// accumulation order between `m <= 16` and `m >= 17` (matching the 16-row micro-kernel boundary
+/// previously observed on M1 macOS 26 for `d = 256` `fc1`). Tiling `m > 16` into `<= 16`-row
+/// slabs (and padding any 1-row slab to `m = 2`) keeps every non-SME call strictly in `2..=16`.
+#[cfg(target_vendor = "apple")]
+const NON_SME_MAX_M: usize = 16;
+
+// Structurally guarantees `chunk_m == 1` can occur at most once (on the final tail slab when
+// `m % NON_SME_MAX_M == 1`), so a single preallocated 2-row scratch stays zero-initialized in
+// its second row without re-zeroing.
+#[cfg(target_vendor = "apple")]
+const _: () = assert!(NON_SME_MAX_M >= 2);
+
+#[cfg(all(test, target_vendor = "apple"))]
+std::thread_local! {
+    static FORCE_NON_SME_TILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test-only RAII guard (#401): forces `use_non_sme_row_tile()` to return `true` on the calling
+/// thread so SME hosts (M4–M6) can exercise the non-SME row-tiling path and assert 0 ULP parity.
+/// Restores the prior thread-local value on `Drop`.
+#[cfg(all(test, target_vendor = "apple"))]
+struct ForceNonSmeTileGuard {
+    prev: bool,
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+impl ForceNonSmeTileGuard {
+    fn enter() -> Self {
+        let prev = FORCE_NON_SME_TILE.with(|f| {
+            let p = f.get();
+            f.set(true);
+            p
+        });
+        Self { prev }
+    }
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+impl Drop for ForceNonSmeTileGuard {
+    fn drop(&mut self) {
+        FORCE_NON_SME_TILE.with(|f| f.set(self.prev));
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn use_non_sme_row_tile() -> bool {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        #[cfg(test)]
+        if FORCE_NON_SME_TILE.with(|f| f.get()) {
+            return true;
+        }
+        !tinylm_sme::sme_available()
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    {
+        true
+    }
+}
+
 /// c (m x n) += a (m x k) . b, with b (k x n), or b (n x k) transposed when `trans_b`. All row-major.
 /// On Apple (`Backend::Accelerate`), `m == 1` is padded with one zero row to `m = 2` (Route A, ITEM-E §3.6)
-/// so Accelerate `cblas_sgemm` never downgrades to `cblas_sgemv` with a different accumulation order; `m >= 2`
-/// calls `cblas_sgemm` unchanged.
+/// so Accelerate `cblas_sgemm` never downgrades to `cblas_sgemv` with a different accumulation order; on
+/// non-SME Apple targets (`use_non_sme_row_tile()`), `m > NON_SME_MAX_M` is additionally tiled into
+/// `<= 16`-row slabs (padding a 1-row tail slab to `m = 2`, #401) while SME Macs (M4–M6) call
+/// `cblas_sgemm` untiled for `m >= 2`.
 fn gemm(be: Backend, a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (usize, usize, usize), trans_b: bool) {
     check_gemm(a, b, c, (m, k, n));
     match be {
@@ -543,41 +607,85 @@ fn gemm(be: Backend, a: &[f32], b: &[f32], c: &mut [f32], (m, k, n): (usize, usi
                 return;
             }
             assert!(m.max(k).max(n) < i32::MAX as usize, "gemm: dimension too large");
-            if m == 1 {
-                let mut a_pad = vec![0f32; k.checked_mul(2).expect("gemm: a_pad overflow")];
-                a_pad[..k].copy_from_slice(a);
-                let mut c_pad = vec![0f32; n.checked_mul(2).expect("gemm: c_pad overflow")];
-                c_pad[..n].copy_from_slice(c);
-                // CblasRowMajor 101, CblasNoTrans 111, CblasTrans 112
-                with_signals_blocked(|| {
-                    with_blas_single_threaded(|| {
-                        #[cfg(test)]
-                        blas_single::record_call_site_threading();
-                        // SAFETY: `a_pad` has `2 * k`, `b` has `k * n`, and `c_pad` has `2 * n` f32s;
-                        // dimensions fit in `i32` (asserted above).
-                        unsafe {
-                            cblas_sgemm(
-                                101, 111, if trans_b { 112 } else { 111 }, 2, n as i32, k as i32, 1.0, a_pad.as_ptr(), k as i32, b.as_ptr(),
-                                if trans_b { k } else { n } as i32, 1.0, c_pad.as_mut_ptr(), n as i32,
-                            );
-                        }
-                    });
-                });
-                c.copy_from_slice(&c_pad[..n]);
-                return;
-            }
+            let tile = use_non_sme_row_tile() && m > NON_SME_MAX_M;
+            let needs_pad = m == 1 || (tile && m % NON_SME_MAX_M == 1);
+            // Allocate 2-row scratch only when a 1-row slab is present, and strictly before
+            // entering `with_signals_blocked` / `with_blas_single_threaded`.
+            let (mut a_pad, mut c_pad) = if needs_pad {
+                (
+                    vec![0f32; k.checked_mul(2).expect("gemm: a_pad overflow")],
+                    vec![0f32; n.checked_mul(2).expect("gemm: c_pad overflow")],
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let trans_b_flag = if trans_b { 112 } else { 111 };
+            let ldb = if trans_b { k } else { n } as i32;
             // CblasRowMajor 101, CblasNoTrans 111, CblasTrans 112
             with_signals_blocked(|| {
                 with_blas_single_threaded(|| {
-                    #[cfg(test)]
-                    blas_single::record_call_site_threading();
-                    // SAFETY: `a` has `m * k`, `b` has `k * n`, and `c` has `m * n` f32s;
-                    // dimensions fit in `i32` (asserted above).
-                    unsafe {
-                        cblas_sgemm(
-                            101, 111, if trans_b { 112 } else { 111 }, m as i32, n as i32, k as i32, 1.0, a.as_ptr(), k as i32, b.as_ptr(),
-                            if trans_b { k } else { n } as i32, 1.0, c.as_mut_ptr(), n as i32,
-                        );
+                    if !tile {
+                        if m == 1 {
+                            a_pad[..k].copy_from_slice(a);
+                            c_pad[..n].copy_from_slice(c);
+                            #[cfg(test)]
+                            blas_single::record_call_site_threading();
+                            // SAFETY: `a_pad` has `2 * k`, `b` has `k * n`, and `c_pad` has `2 * n` f32s;
+                            // dimensions fit in `i32` (asserted above).
+                            unsafe {
+                                cblas_sgemm(
+                                    101, 111, trans_b_flag, 2, n as i32, k as i32, 1.0, a_pad.as_ptr(), k as i32,
+                                    b.as_ptr(), ldb, 1.0, c_pad.as_mut_ptr(), n as i32,
+                                );
+                            }
+                            c.copy_from_slice(&c_pad[..n]);
+                        } else {
+                            #[cfg(test)]
+                            blas_single::record_call_site_threading();
+                            // SAFETY: `a` has `m * k`, `b` has `k * n`, and `c` has `m * n` f32s;
+                            // dimensions fit in `i32` (asserted above).
+                            unsafe {
+                                cblas_sgemm(
+                                    101, 111, trans_b_flag, m as i32, n as i32, k as i32, 1.0, a.as_ptr(), k as i32,
+                                    b.as_ptr(), ldb, 1.0, c.as_mut_ptr(), n as i32,
+                                );
+                            }
+                        }
+                    } else {
+                        for row in (0..m).step_by(NON_SME_MAX_M) {
+                            let chunk_m = (m - row).min(NON_SME_MAX_M);
+                            let a_slab = &a[row * k..(row + chunk_m) * k];
+                            let c_slab = &mut c[row * n..(row + chunk_m) * n];
+                            if chunk_m == 1 {
+                                a_pad[..k].copy_from_slice(a_slab);
+                                c_pad[..n].copy_from_slice(c_slab);
+                                #[cfg(test)]
+                                blas_single::record_call_site_threading();
+                                // SAFETY: `NON_SME_MAX_M >= 2` guarantees `chunk_m == 1` only occurs on the
+                                // final tail slab (`m % NON_SME_MAX_M == 1`), so `needs_pad == true`,
+                                // `a_pad` has `2 * k` f32s (`a_pad[k..]` is 0.0), `b` has `k * n`, and
+                                // `c_pad` has `2 * n` f32s (`c_pad[n..]` is 0.0); dimensions fit in `i32`.
+                                unsafe {
+                                    cblas_sgemm(
+                                        101, 111, trans_b_flag, 2, n as i32, k as i32, 1.0, a_pad.as_ptr(), k as i32,
+                                        b.as_ptr(), ldb, 1.0, c_pad.as_mut_ptr(), n as i32,
+                                    );
+                                }
+                                c_slab.copy_from_slice(&c_pad[..n]);
+                            } else {
+                                #[cfg(test)]
+                                blas_single::record_call_site_threading();
+                                // SAFETY: `a_slab` has `chunk_m * k`, `b` has `k * n`, and `c_slab` has
+                                // `chunk_m * n` f32s; `2 <= chunk_m <= NON_SME_MAX_M` and all dimensions fit
+                                // in `i32` (asserted above).
+                                unsafe {
+                                    cblas_sgemm(
+                                        101, 111, trans_b_flag, chunk_m as i32, n as i32, k as i32, 1.0,
+                                        a_slab.as_ptr(), k as i32, b.as_ptr(), ldb, 1.0, c_slab.as_mut_ptr(), n as i32,
+                                    );
+                                }
+                            }
+                        }
                     }
                 });
             });
@@ -5014,9 +5122,10 @@ mod tests {
 
     // ---- ITEM-E Commit 1 (§0, §3.6, §3.7 F1–F9b, §5 #3): permanent probes, SME/Route A & security checks ----
 
-    /// §0 / §5 #3 permanent guard: on Apple (`Backend::Accelerate`), `qkv`, `proj`, `fc1`, `fc2`
-    /// at shipping shapes produce bit-identical rows across `m in {2..=64, 600}` and row offsets `lo`,
-    /// and `vvtanhf` / `vvexpf` produce bit-identical elements across slice lengths.
+    /// §0 / §5 #3 permanent guard (#401 expanded): on Apple (`Backend::Accelerate`), `qkv`, `proj`,
+    /// `fc1`, `fc2` and `emb` (`logits`, `trans_b = true`) at shipping shapes produce bit-identical
+    /// rows across `m in {1..=65, 600}` and row offsets `lo` (including slab boundaries `16` and
+    /// tail `m - 1`), and `vvtanhf` / `vvexpf` produce bit-identical elements across slice lengths.
     #[cfg(all(test, target_vendor = "apple"))]
     #[test]
     fn item_e_probe_accelerate_is_row_count_independent() {
@@ -5039,7 +5148,7 @@ mod tests {
 
         let mut st = 0x51a7_9e37_79b9_7f4au64;
         let max_m = 600usize;
-        let ms = [2usize, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 42, 64, 600];
+        let ms = [1usize, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 42, 64, 65, 600];
         let bits32 = |v: &[f32]| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };
 
         for (name, mat, bias) in [
@@ -5055,11 +5164,15 @@ mod tests {
             let anchor = &a_pool[..k];
             let mut ref_row: Option<Vec<u32>> = None;
             for &m in &ms {
-                let los: &[usize] = if m <= 8 { &[0, 1] } else { &[0, 1, 3, 7] };
-                for &lo in los {
-                    if lo >= m {
-                        continue;
-                    }
+                let mut los: Vec<usize> = if m <= 8 { vec![0, 1] } else { vec![0, 1, 3, 7] };
+                if m > 16 {
+                    los.push(16);
+                }
+                los.push(m - 1);
+                los.retain(|&lo| lo < m);
+                los.sort_unstable();
+                los.dedup();
+                for lo in los {
                     let mut a = a_pool[k..(m + 1) * k].to_vec();
                     a[lo * k..(lo + 1) * k].copy_from_slice(anchor);
                     let mut c = bias_rows(bias, m);
@@ -5068,6 +5181,34 @@ mod tests {
                     match &ref_row {
                         None => ref_row = Some(got),
                         Some(want) => assert_eq!(&got, want, "Accelerate {name} differed at m={m} lo={lo}"),
+                    }
+                }
+            }
+        }
+
+        // Also probe `emb` (`logits`, `trans_b = true`, K = 512, N = V = 10_378).
+        {
+            let (k, n) = (tl.emb.cols, tl.emb.rows);
+            assert_eq!((k, n), (512, 10_378));
+            let w_emb = restore_mat(&tl.emb);
+            let emb_ms = [1usize, 2, 3, 8, 16, 17, 32, 33, 64];
+            let a_pool: Vec<f32> = (0..(64 + 8) * k).map(|_| rnd(&mut st, 1.5)).collect();
+            let anchor = &a_pool[..k];
+            let mut ref_row: Option<Vec<u32>> = None;
+            for &m in &emb_ms {
+                let mut los = vec![0usize, 16, m - 1];
+                los.retain(|&lo| lo < m);
+                los.sort_unstable();
+                los.dedup();
+                for lo in los {
+                    let mut a = a_pool[k..(m + 1) * k].to_vec();
+                    a[lo * k..(lo + 1) * k].copy_from_slice(anchor);
+                    let mut c = vec![0f32; m * n];
+                    gemm(Backend::Accelerate, &a, &w_emb, &mut c, (m, k, n), true);
+                    let got = bits32(&c[lo * n..(lo + 1) * n]);
+                    match &ref_row {
+                        None => ref_row = Some(got),
+                        Some(want) => assert_eq!(&got, want, "Accelerate emb differed at m={m} lo={lo}"),
                     }
                 }
             }
@@ -5108,6 +5249,206 @@ mod tests {
         exp_into(Backend::Accelerate, &seg[..1], &mut e1);
         assert_eq!(t1[0].to_bits(), ref_tanh.unwrap()[0], "vvtanhf len=1 mismatch");
         assert_eq!(e1[0].to_bits(), ref_exp.unwrap()[0], "vvexpf len=1 mismatch");
+    }
+
+    /// Issue #401 regression & parity test for non-SME Apple `NON_SME_MAX_M = 16` row-tiling:
+    /// (a) On SME macOS hosts, forced-tiled `gemm` matches default untiled SME `gemm` bit-for-bit
+    ///     (0 ULP) across all 5 shipping shapes (`qkv`, `proj`, `fc1`, `fc2`, `emb`).
+    /// (b) On all Apple targets (including M1 macOS 27 & iOS test builds), forced-tiled `gemm` is
+    ///     row-count independent at 0 ULP vs its single-slab `m = 2` reference across all 5 shapes
+    ///     and enters `with_signals_blocked` / `with_blas_single_threaded` exactly once per call
+    ///     while restoring both `MULTI` and `SINGLE` prior threading states on `m = 17` and `m = 33`.
+    #[cfg(all(test, target_vendor = "apple"))]
+    #[test]
+    fn issue_401_non_sme_row_tiling_matches_untiled_bit_for_bit() {
+        // Default policy & RAII nested restoration check.
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        assert_eq!(
+            use_non_sme_row_tile(),
+            !tinylm_sme::sme_available(),
+            "use_non_sme_row_tile() must default to !sme_available() on macOS aarch64"
+        );
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+        assert!(use_non_sme_row_tile(), "non-macOS-aarch64 Apple targets must enable row tiling");
+
+        {
+            let _outer = ForceNonSmeTileGuard::enter();
+            assert!(use_non_sme_row_tile());
+            {
+                let _inner = ForceNonSmeTileGuard::enter();
+                assert!(use_non_sme_row_tile());
+            }
+            assert!(
+                FORCE_NON_SME_TILE.with(|f| f.get()),
+                "inner ForceNonSmeTileGuard::drop must restore prev=true"
+            );
+        }
+        assert!(
+            !FORCE_NON_SME_TILE.with(|f| f.get()),
+            "outer ForceNonSmeTileGuard::drop must restore prev=false"
+        );
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let tl = TinyLm::load(&root.join("data/lm/tinylm.sjtl")).unwrap();
+        let l0 = &tl.layers[0];
+        assert_eq!(tl.d, 512);
+
+        let restore_mat = |m: &Matrix| -> Vec<f32> {
+            match &m.w {
+                Weights::F32(v) => v.clone(),
+                Weights::Q8 { at, scales, .. } => {
+                    let mut out = vec![0f32; m.rows * m.cols];
+                    restore_rows(&tl.raw[*at..*at + m.rows * m.cols], scales, m.cols, &mut out);
+                    out
+                }
+            }
+        };
+
+        let mut st = 0x401a_9e37_79b9_7f4au64;
+        let bits32 = |v: &[f32]| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };
+        let shapes: [(&str, &Matrix, Option<&[f32]>, bool); 5] = [
+            ("qkv", &l0.qkv_w, Some(&l0.qkv_b), false),
+            ("proj", &l0.proj_w, Some(&l0.proj_b), false),
+            ("fc1", &l0.fc1_w, Some(&l0.fc1_b), false),
+            ("fc2", &l0.fc2_w, Some(&l0.fc2_b), false),
+            ("emb", &tl.emb, None, true),
+        ];
+
+        for (name, mat, bias, trans_b) in shapes {
+            let (k, n) = if trans_b { (mat.cols, mat.rows) } else { (mat.rows, mat.cols) };
+            let w = restore_mat(mat);
+            let make_c = |m: usize| -> Vec<f32> {
+                match bias {
+                    Some(b) => bias_rows(b, m),
+                    None => vec![0f32; m * n],
+                }
+            };
+
+            // (a) SME parity oracle: forced-tiled vs default untiled SME gemm at 0 ULP.
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            if tinylm_sme::sme_available() {
+                assert!(!use_non_sme_row_tile(), "SME host must keep untiled default when guard is inactive");
+                let sme_ms: &[usize] = if trans_b {
+                    &[1, 2, 15, 16, 17, 31, 32, 33, 42, 64, 65]
+                } else {
+                    &[1, 2, 15, 16, 17, 31, 32, 33, 42, 64, 65, 600]
+                };
+                let max_sme_m = *sme_ms.last().unwrap();
+                let a_sme: Vec<f32> = (0..max_sme_m * k).map(|_| rnd(&mut st, 1.5)).collect();
+                for &m in sme_ms {
+                    let a = &a_sme[..m * k];
+                    let mut c_untiled = make_c(m);
+                    gemm(Backend::Accelerate, a, &w, &mut c_untiled, (m, k, n), trans_b);
+
+                    let mut c_tiled = make_c(m);
+                    {
+                        let _force = ForceNonSmeTileGuard::enter();
+                        gemm(Backend::Accelerate, a, &w, &mut c_tiled, (m, k, n), trans_b);
+                    }
+                    assert_eq!(
+                        bits32(&c_tiled),
+                        bits32(&c_untiled),
+                        "issue #401 SME parity mismatch on {name} (trans_b={trans_b}) at m={m}"
+                    );
+                }
+            }
+
+            // (b) All-Apple row-independence oracle: forced-tiled vs single-slab m=2 reference at 0 ULP.
+            let tile_ms = [1usize, 2, 15, 16, 17, 31, 32, 33, 42, 64, 65];
+            let a_pool: Vec<f32> = (0..(65 + 8) * k).map(|_| rnd(&mut st, 1.5)).collect();
+            let anchor = &a_pool[..k];
+
+            let _force = ForceNonSmeTileGuard::enter();
+            let mut a_ref = a_pool[k..3 * k].to_vec();
+            a_ref[..k].copy_from_slice(anchor);
+            let mut c_ref = make_c(2);
+            gemm(Backend::Accelerate, &a_ref, &w, &mut c_ref, (2, k, n), trans_b);
+            let ref_row = bits32(&c_ref[..n]);
+
+            for &m in &tile_ms {
+                let mut los = vec![0usize, 16, m - 1];
+                los.retain(|&lo| lo < m);
+                los.sort_unstable();
+                los.dedup();
+                for lo in los {
+                    let mut a = a_pool[k..(m + 1) * k].to_vec();
+                    a[lo * k..(lo + 1) * k].copy_from_slice(anchor);
+                    let mut c = make_c(m);
+                    gemm(Backend::Accelerate, &a, &w, &mut c, (m, k, n), trans_b);
+                    let got = bits32(&c[lo * n..(lo + 1) * n]);
+                    assert_eq!(
+                        got, ref_row,
+                        "issue #401 tiled row-independence mismatch on {name} (trans_b={trans_b}) at m={m} lo={lo}"
+                    );
+                }
+            }
+        }
+
+        // (b) Wrapper oracle: hoisted sigmask (delta == 1) & BLAS single-threaded hook/restore
+        // for m = 17 and m = 33 (both NT and TB, both MULTI and SINGLE initial states).
+        {
+            #[link(name = "Accelerate", kind = "framework")]
+            extern "C" {
+                fn BLASGetThreading() -> u32;
+                fn BLASSetThreading(threading: u32) -> i32;
+            }
+            const MULTI: u32 = 0;
+            const SINGLE: u32 = 1;
+
+            struct Restore(u32);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    // SAFETY: restores the calling thread's original BLAS threading setting.
+                    unsafe { BLASSetThreading(self.0) };
+                }
+            }
+
+            // SAFETY: queries calling thread's TLS BLAS threading setting.
+            let orig = unsafe { BLASGetThreading() };
+            let _restore = Restore(orig);
+            let _force = ForceNonSmeTileGuard::enter();
+
+            let (k, n) = (8usize, 16usize);
+            let a33: Vec<f32> = (0..33 * k).map(|_| rnd(&mut st, 1.0)).collect();
+            let b_nt: Vec<f32> = (0..k * n).map(|_| rnd(&mut st, 1.0)).collect();
+            let b_tb: Vec<f32> = (0..n * k).map(|_| rnd(&mut st, 1.0)).collect();
+
+            for (round_name, initial) in [("Round1-MULTI", MULTI), ("Round2-SINGLE", SINGLE)] {
+                // SAFETY: sets calling thread's TLS BLAS threading for this round (must return 0).
+                assert_eq!(
+                    unsafe { BLASSetThreading(initial) },
+                    0,
+                    "{round_name}: BLASSetThreading({initial}) must return 0"
+                );
+                // SAFETY: queries calling thread's TLS BLAS threading setting (read-only).
+                assert_eq!(unsafe { BLASGetThreading() }, initial);
+
+                for &m in &[17usize, 33] {
+                    for (tb_name, b, trans_b) in [("NT", &b_nt, false), ("TB", &b_tb, true)] {
+                        let mut c = vec![0f32; m * n];
+                        blas_single::clear_call_site_threading();
+                        let sig_before = sigmask::call_count();
+                        gemm(Backend::Accelerate, &a33[..m * k], b, &mut c, (m, k, n), trans_b);
+                        assert_eq!(
+                            sigmask::call_count() - sig_before,
+                            1,
+                            "{round_name} tiled gemm(m={m}, {tb_name}): must enter with_signals_blocked exactly once"
+                        );
+                        assert_eq!(
+                            blas_single::last_call_site_threading(),
+                            Some(SINGLE),
+                            "{round_name} tiled gemm(m={m}, {tb_name}): hook before cblas_sgemm must observe SINGLE (1)"
+                        );
+                        // SAFETY: queries calling thread's TLS BLAS threading setting (read-only).
+                        assert_eq!(
+                            unsafe { BLASGetThreading() },
+                            initial,
+                            "{round_name} tiled gemm(m={m}, {tb_name}): post-call BLASGetThreading() must restore {initial}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Pure-Rust reference matching §3.6 SME definition: sequential `p = 0..k-1` FMA

@@ -51,7 +51,7 @@
 | `PageUp`、`PageDown`（無修飾鍵） | 僅在直排候選窗開著（`cand_vertical && !cands.is_empty()`）時翻頁（`handled` 1）；其餘直通（`handled` 0） |
 | 空白鍵（無修飾鍵） | 有候選時選反白候選（若位於頁首第 0 項，macOS／Windows 殼會先等待執行中的語意重排最多 `ENTER_RERANK_WAIT_MS`）；沒有候選時，若只剩已選字（無原始字母）則送出已選字，否則吃掉（`handled` 1，不直通，避免 Windows IMM32 吃字） |
 | Enter（無修飾鍵） | 送出已選字＋原始字母（`handled` 1） |
-| Shift+Enter | 核心吃掉並保留組字。macOS／Linux 開啟「Shift + Enter 只確認組字」（`shiftEnterCommitOnly`／`ShiftEnterCommitOnly`）時，殼改送無修飾鍵的 Enter（見 `keys-and-composition.md` §7.1） |
+| Shift+Enter | 核心吃掉並保留組字。macOS／Linux／Windows 開啟「Shift + Enter 只確認組字」（`shiftEnterCommitOnly`／`ShiftEnterCommitOnly`）時，殼／常駐程序改送無修飾鍵的 Enter（見 `keys-and-composition.md` §7.1） |
 | Backspace（無修飾鍵） | 刪最後一個字母並重算；沒有字母時刪最後一個已選字並修剪待學段落；刪空時結束組字 |
 | Option+Backspace（按鍵習慣 0，候選窗未鎖存習慣 1） | 字母段有未解碼的尾端時先刪尾端，其餘情況依首選解碼的最後一個詞刪除對應字母。沒有解碼結果時移除最後一段未轉換字母。沒有字母時刪最後一個已選詞並修剪待學段落。刪空時結束組字，不送出 |
 | Esc | 丟掉整個組字，不送出 |

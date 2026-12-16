@@ -19,6 +19,7 @@ pub const VAL_CTRL_PUNCT: &str = "CtrlPunct";
 pub const VAL_SPACE_BEHAVIOR: &str = "SpaceBehavior";
 /// Highest valid `SpaceBehavior` (`0` open candidates / `1` commit at end + space / `2` insert space unit).
 pub const SPACE_BEHAVIOR_MAX: u8 = 2;
+pub const VAL_SHIFT_ENTER_COMMIT_ONLY: &str = "ShiftEnterCommitOnly";
 pub const VAL_HALF_PUNCT: &str = "HalfPunct";
 pub const VAL_HALF_PUNCT_MASK: &str = "HalfPunctMask";
 pub const VAL_PROFILE_MODE: &str = "ProfileMode";
@@ -156,6 +157,8 @@ pub struct Settings {
     pub ctrl_punct: bool,
     /// Zhuyin plain Space behavior (`0` open candidates / `1` commit at end + space / `2` insert space unit, default 0).
     pub space_behavior: u8,
+    /// Whether `Shift+Enter` commits active composition without forwarding the key to the app (default false). Not in `ClientConfig`.
+    pub shift_enter_commit_only: bool,
     /// Half-width punctuation toggle (default false; W1 stored-only in engine).
     pub half_punct: bool,
     /// 27-bit half-width punctuation mask (default `HALF_PUNCT_DEFAULT_MASK`).
@@ -222,6 +225,7 @@ impl Default for Settings {
             punct_layout: 0,
             ctrl_punct: false,
             space_behavior: 0,
+            shift_enter_commit_only: false,
             half_punct: false,
             half_punct_mask: HALF_PUNCT_DEFAULT_MASK,
             profile_mode: 0,
@@ -390,6 +394,7 @@ impl Settings {
             punct_layout: clamp_win_punct_layout(get(VAL_PUNCT_LAYOUT), def.punct_layout),
             ctrl_punct: clamp_bool(get(VAL_CTRL_PUNCT), def.ctrl_punct),
             space_behavior: clamp_enum(get(VAL_SPACE_BEHAVIOR), SPACE_BEHAVIOR_MAX, def.space_behavior),
+            shift_enter_commit_only: clamp_bool(get(VAL_SHIFT_ENTER_COMMIT_ONLY), def.shift_enter_commit_only),
             half_punct: clamp_bool(get(VAL_HALF_PUNCT), def.half_punct),
             half_punct_mask: clamp_half_punct_mask(get(VAL_HALF_PUNCT_MASK)),
             profile_mode: clamp_enum(get(VAL_PROFILE_MODE), 2, def.profile_mode),
@@ -526,6 +531,7 @@ mod tests {
         assert_eq!(s.punct_layout, 0);
         assert!(!s.ctrl_punct);
         assert_eq!(s.space_behavior, 0);
+        assert!(!s.shift_enter_commit_only);
         assert!(!s.half_punct);
         assert_eq!(s.half_punct_mask, 0x0060_99FF);
         assert_eq!(s.profile_mode, 0);
@@ -963,6 +969,26 @@ mod tests {
             assert_eq!(s.to_client_config(1, 0, 0).simplified_output, want);
             assert_eq!(s.affects_client_config(&def), want);
             assert_eq!(s.affects_w1_anything(&def), want);
+            assert!(!s.affects_w1_engine_setter(&def));
+            assert!(!s.affects_w1_packs(&def));
+        }
+    }
+
+    #[test]
+    fn shift_enter_commit_only_parses_clamps_and_stays_out_of_client_config() {
+        let def = Settings::default();
+        assert!(!def.shift_enter_commit_only);
+
+        let s_none = Settings::from_lookup(|_| None, std::iter::empty());
+        assert!(!s_none.shift_enter_commit_only);
+        assert!(!s_none.affects_client_config(&def));
+
+        for (raw, want) in [(0u32, false), (1, true), (2, false), (u32::MAX, false)] {
+            let mut m = HashMap::new();
+            m.insert(VAL_SHIFT_ENTER_COMMIT_ONLY, raw);
+            let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
+            assert_eq!(s.shift_enter_commit_only, want, "shift_enter_commit_only raw={raw}");
+            assert!(!s.affects_client_config(&def));
             assert!(!s.affects_w1_engine_setter(&def));
             assert!(!s.affects_w1_packs(&def));
         }

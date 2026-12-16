@@ -1,5 +1,5 @@
 # The pairs the reading term's syllable normalisation (core/src/reading.rs `ReadingDecode::with_syllable_norm`, docs/spec/decoder.md §5) moves on the
-# shipping lexicon: `character TAB reading TAB t`, t after the rule and before the `LAMBDA * max(t, -CAP)` step. 61 rows on 59 syllables, sorted by
+# shipping lexicon: `character TAB reading TAB t`, t after the rule and before the `LAMBDA * max(t, -CAP)` step. 58 rows on 56 syllables, sorted by
 # character then reading; every other pair of the dump equals the table before the rule (core/tests/reading_mass.rs).
 #
 # Made from the evaluation CLI's reading-table dump (`shanjie-eval --lm data/lm/bigram.sjlm --profile chat --dump-reading-table FILE`): the rows whose t
@@ -25,7 +25,6 @@
 奶	ㄋㄞ˙	0.0
 姊	ㄐㄧㄝ˙	0.0
 姥	ㄌㄠ˙	0.0
-娃	ㄨㄚ˙	0.0
 子	ㄗ˙	0.0
 尋	ㄒㄧㄣˊ	0.0
 弄	ㄌㄨㄥˋ	0.0
@@ -42,7 +41,6 @@
 摟	ㄌㄡ	0.0
 撩	ㄌㄧㄠ	0.0
 擰	ㄋㄧㄥˇ	0.0
-橫	ㄏㄥˋ	0.0
 欸	ㄟˋ	0.0
 汆	ㄊㄨㄣˇ	0.0
 混	ㄏㄨㄣˇ	0.0
@@ -58,7 +56,6 @@
 謝	ㄒㄧㄝ˙	0.0
 這	ㄓㄟˋ	0.0
 那	ㄋㄚ	0.0
-阿	ㄚˋ	0.0
 難	ㄋㄢˋ	0.0
 頭	ㄊㄡ˙	0.0
 骨	ㄍㄨˊ	0.0

@@ -368,7 +368,30 @@ impl Seen {
 
 /// Milliseconds after joining the bus at which a restarted worker checks (elapsed time); nothing runs after the last one.
 pub const RESELECT_AT_MS: [u64; 8] = [0, 250, 500, 1000, 2000, 3000, 4000, 5000];
-const RESELECT_CAP: std::time::Duration = std::time::Duration::from_secs(5);
+pub const RESELECT_CAP: std::time::Duration = std::time::Duration::from_secs(5);
+/// Grace period after the first `CreateEngine` before a 1-shot no-`FocusIn` reconnect may run (LINUX-M6-ISSUE-348; `SEC-07`).
+pub const FOCUS_RECONNECT_GRACE_MS: u64 = 1000;
+/// Sentinel value meaning no `CreateEngine` has been observed yet (`SEC-07`).
+pub const CREATED_UNSET: u64 = u64::MAX;
+
+/// Records the first `CreateEngine` timestamp (ms since bus join), clamped to `CREATED_UNSET - 1`
+/// so a saturated value can never collide with the unset sentinel (`SEC-07`). Subsequent calls are
+/// no-ops so a second `CreateEngine` never resets the grace clock.
+pub fn note_first_created_ms(slot: &std::sync::atomic::AtomicU64, elapsed_ms: u64) {
+    let clamped = elapsed_ms.min(CREATED_UNSET - 1);
+    let _ = slot.compare_exchange(
+        CREATED_UNSET,
+        clamped,
+        std::sync::atomic::Ordering::AcqRel,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Returns `Some(first_created_ms)` once `CreateEngine` has occurred, or `None` before it.
+pub fn first_created_ms(slot: &std::sync::atomic::AtomicU64) -> Option<u64> {
+    let v = slot.load(std::sync::atomic::Ordering::Acquire);
+    (v != CREATED_UNSET).then_some(v)
+}
 
 /// How long to sleep before the round scheduled at `at`, `elapsed` after joining the bus; `None` once past the 5 s cap (a slow
 /// D-Bus call delayed the rounds). An overdue round runs at once.
@@ -402,35 +425,89 @@ pub fn journal_datagram(line: &str) -> String {
     format!("MESSAGE={line}\nSYSLOG_IDENTIFIER=bopomola-engine\nPRIORITY=6\n")
 }
 
-/// The reselection after a restart (LINUX-C2S §2.4 item 1, revised 2026-12-10: one call is missed on IBus 1.5.35 when it lands
-/// before ibus-daemon has dropped the dead engine). Round by round at `RESELECT_AT_MS`: `wait(at)` sleeps until then (false: past
-/// the cap, stop); a received `CreateEngine` (`created`) stops; otherwise `read` the global engine and call `SetGlobalEngine` only
-/// when it is unset. `ours` (only the dead engine can still be attached: a new one always goes through our Factory) and unknown
-/// skip the round; another name stops for good (the user switched away; never switch them back). `SetGlobalEngine` cancels any
-/// pending engine change on the focused context, GNOME Shell's included, hence the call on unset only. One `record` per round.
-pub fn reselect_rounds(
-    mut wait: impl FnMut(std::time::Duration) -> bool,
-    created: impl Fn() -> bool,
+/// Unified reselection after a restart with bounded 1-shot no-`FocusIn` reconnect (LINUX-C2S §2.4 item 1,
+/// LINUX-M6-ISSUE-348, `SEC-07`).
+///
+/// Round by round at `RESELECT_AT_MS`: `wait(at)` sleeps until then and returns `Some(elapsed_ms)` (or `None`
+/// once past the 5 s cap):
+/// 1. `created_ms().is_some() && focused()`: stops immediately without calling `SetGlobalEngine`.
+/// 2. `created_ms().is_none()`: reads `GlobalEngine` and calls `SetGlobalEngine` only on `Seen::Unset`; stops permanently on `Seen::Other`.
+/// 3. `created_ms() == Some(c_ms) && !focused()`: waits while `elapsed_ms < c_ms + FOCUS_RECONNECT_GRACE_MS`; once past grace,
+///    reads `GlobalEngine`, rechecks `focused()` post-`read()` (`SEC-07`), stops permanently on `Seen::Other`, fires at most one
+///    `SetGlobalEngine` on `Seen::Ours | Seen::Unset` and returns immediately, or retries on `Seen::Unknown` within the 5 s cap.
+pub fn reselect_rounds_with_focus(
+    mut wait: impl FnMut(std::time::Duration) -> Option<u64>,
+    now_ms: impl Fn() -> u64,
+    created_ms: impl Fn() -> Option<u64>,
+    focused: impl Fn() -> bool,
     mut read: impl FnMut() -> Seen,
     mut call: impl FnMut() -> CallOutcome,
     mut record: impl FnMut(String),
 ) {
+    let cap_ms = RESELECT_CAP.as_millis() as u64;
     for (i, ms) in RESELECT_AT_MS.iter().enumerate() {
         let round = i + 1;
-        if !wait(std::time::Duration::from_millis(*ms)) {
+        let Some(elapsed_ms) = wait(std::time::Duration::from_millis(*ms)) else {
+            return;
+        };
+        if elapsed_ms > cap_ms {
             return;
         }
-        if created() {
-            record(reselect_line(round, None, &CallOutcome::None, true));
-            return;
-        }
-        let seen = read();
-        let outcome = if seen == Seen::Unset { call() } else { CallOutcome::None };
-        record(reselect_line(round, Some(seen), &outcome, created()));
-        if seen == Seen::Other {
-            return;
+        match created_ms() {
+            Some(_) if focused() => {
+                record(reselect_line(round, None, &CallOutcome::None, true));
+                return;
+            }
+            None => {
+                let seen = read();
+                let outcome = if seen == Seen::Unset && now_ms() <= cap_ms { call() } else { CallOutcome::None };
+                record(reselect_line(round, Some(seen), &outcome, created_ms().is_some()));
+                if seen == Seen::Other {
+                    return;
+                }
+            }
+            Some(c_ms) => {
+                if elapsed_ms < c_ms.saturating_add(FOCUS_RECONNECT_GRACE_MS) {
+                    record(reselect_line(round, None, &CallOutcome::None, true));
+                    continue;
+                }
+                let seen = read();
+                if focused() || now_ms() > cap_ms {
+                    record(reselect_line(round, Some(seen), &CallOutcome::None, true));
+                    return;
+                }
+                if seen == Seen::Other {
+                    record(reselect_line(round, Some(seen), &CallOutcome::None, true));
+                    return;
+                }
+                if matches!(seen, Seen::Ours | Seen::Unset) {
+                    let outcome = call();
+                    record(reselect_line(round, Some(seen), &outcome, true));
+                    return;
+                }
+                record(reselect_line(round, Some(seen), &CallOutcome::None, true));
+            }
         }
     }
+}
+
+/// Legacy wrapper over [`reselect_rounds_with_focus`] with `focused = || true` (keeps existing callers and tests intact).
+pub fn reselect_rounds(
+    mut wait: impl FnMut(std::time::Duration) -> bool,
+    created: impl Fn() -> bool,
+    read: impl FnMut() -> Seen,
+    call: impl FnMut() -> CallOutcome,
+    record: impl FnMut(String),
+) {
+    reselect_rounds_with_focus(
+        |at| wait(at).then_some(at.as_millis() as u64),
+        || 0,
+        || created().then_some(0),
+        || true,
+        read,
+        call,
+        record,
+    );
 }
 
 #[cfg(test)]
@@ -793,5 +870,301 @@ mod tests {
         assert_eq!(seen(Err(Some("Connection closed"))), Seen::Unknown);
         assert_eq!(seen(Err(None)), Seen::Unknown);
         assert_eq!(seen(Ok(&Value::from(7u32))), Seen::Unknown);
+    }
+
+    fn is_valid_reselect_line(line: &str) -> bool {
+        let Some(rest) = line.strip_prefix("bopomola-engine: reselect round ") else { return false };
+        let parts: Vec<&str> = rest.split(' ').collect();
+        if parts.len() != 4 {
+            return false;
+        }
+        let round_ok = !parts[0].is_empty() && parts[0].bytes().all(|b| b.is_ascii_digit());
+        let global_ok = matches!(
+            parts[1],
+            "global=none" | "global=unset" | "global=ours" | "global=other" | "global=unknown"
+        );
+        let call_ok = match parts[2].strip_prefix("call=") {
+            Some("none" | "ok") => true,
+            Some(err) => !err.is_empty() && err.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.'),
+            None => false,
+        };
+        let created_ok = matches!(parts[3], "created=true" | "created=false");
+        round_ok && global_ok && call_ok && created_ok
+    }
+
+    #[test]
+    fn focus_reconnect_stops_when_created_and_focused_before_round_2() {
+        use std::cell::{Cell, RefCell};
+        let calls = Cell::new(0usize);
+        let lines = RefCell::new(Vec::new());
+        reselect_rounds_with_focus(
+            |at| Some(at.as_millis() as u64),
+            || 0,
+            || Some(5),
+            || true,
+            || panic!("must not read when already created and focused"),
+            || {
+                calls.set(calls.get() + 1);
+                CallOutcome::Ok
+            },
+            |l| lines.borrow_mut().push(l),
+        );
+        assert_eq!(calls.get(), 0);
+        let lines = lines.into_inner();
+        assert_eq!(lines, ["bopomola-engine: reselect round 1 global=none call=none created=true"]);
+        assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
+    }
+
+    #[test]
+    fn focus_reconnect_waits_through_grace_then_calls_once_at_round_5_and_returns() {
+        use std::cell::{Cell, RefCell};
+        let reads = Cell::new(0usize);
+        let calls = RefCell::new(Vec::new());
+        let lines = RefCell::new(Vec::new());
+        let cur_round = Cell::new(0usize);
+        let clock = Cell::new(0u64);
+        reselect_rounds_with_focus(
+            |at| {
+                cur_round.set(cur_round.get() + 1);
+                let ms = at.as_millis() as u64;
+                clock.set(ms);
+                Some(ms)
+            },
+            || clock.get(),
+            || Some(5), // c_ms = 5 -> Round 4 (1000 < 1005) waits; Round 5 (2000 >= 1005) fires
+            || false,
+            || {
+                reads.set(reads.get() + 1);
+                Seen::Ours
+            },
+            || {
+                calls.borrow_mut().push(cur_round.get());
+                CallOutcome::Ok
+            },
+            |l| lines.borrow_mut().push(l),
+        );
+        assert_eq!(reads.get(), 1);
+        assert_eq!(calls.into_inner(), [5]);
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), 5, "must return immediately after 1-shot call with no trailing round");
+        assert_eq!(lines[3], "bopomola-engine: reselect round 4 global=none call=none created=true");
+        assert_eq!(lines[4], "bopomola-engine: reselect round 5 global=ours call=ok created=true");
+        assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
+    }
+
+    #[test]
+    fn focus_reconnect_post_read_focused_recheck_aborts_without_calling() {
+        use std::cell::{Cell, RefCell};
+        let focused = Cell::new(false);
+        let calls = Cell::new(0usize);
+        let lines = RefCell::new(Vec::new());
+        let clock = Cell::new(0u64);
+        reselect_rounds_with_focus(
+            |at| {
+                let ms = at.as_millis() as u64;
+                clock.set(ms);
+                Some(ms)
+            },
+            || clock.get(),
+            || Some(5),
+            || focused.get(),
+            || {
+                // FocusIn arrives while `Properties.Get("GlobalEngine")` is in flight (`SEC-07`).
+                focused.set(true);
+                Seen::Ours
+            },
+            || {
+                calls.set(calls.get() + 1);
+                CallOutcome::Ok
+            },
+            |l| lines.borrow_mut().push(l),
+        );
+        assert_eq!(calls.get(), 0);
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[4], "bopomola-engine: reselect round 5 global=ours call=none created=true");
+        assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
+    }
+
+    #[test]
+    fn focus_reconnect_stops_permanently_on_other_engine() {
+        use std::cell::{Cell, RefCell};
+        let calls = Cell::new(0usize);
+        let lines = RefCell::new(Vec::new());
+        let clock = Cell::new(0u64);
+        reselect_rounds_with_focus(
+            |at| {
+                let ms = at.as_millis() as u64;
+                clock.set(ms);
+                Some(ms)
+            },
+            || clock.get(),
+            || Some(5),
+            || false,
+            || Seen::Other,
+            || {
+                calls.set(calls.get() + 1);
+                CallOutcome::Ok
+            },
+            |l| lines.borrow_mut().push(l),
+        );
+        assert_eq!(calls.get(), 0);
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[4], "bopomola-engine: reselect round 5 global=other call=none created=true");
+        assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
+    }
+
+    #[test]
+    fn focus_reconnect_past_5s_cap_makes_zero_calls() {
+        use std::cell::{Cell, RefCell};
+        let calls = Cell::new(0usize);
+        let lines = RefCell::new(Vec::new());
+        // Created at 4500 ms -> grace expires at 5500 ms, past the 5 s cap.
+        let clock = Cell::new(0u64);
+        reselect_rounds_with_focus(
+            |at| {
+                let ms = at.as_millis() as u64;
+                clock.set(ms);
+                Some(ms)
+            },
+            || clock.get(),
+            || Some(4500),
+            || false,
+            || panic!("grace never expired before 5 s cap"),
+            || {
+                calls.set(calls.get() + 1);
+                CallOutcome::Ok
+            },
+            |l| lines.borrow_mut().push(l),
+        );
+        assert_eq!(calls.get(), 0);
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), RESELECT_AT_MS.len());
+        assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
+    }
+
+    #[test]
+    fn focus_reconnect_focus_in_before_grace_expires_makes_zero_calls() {
+        use std::cell::{Cell, RefCell};
+        let round = Cell::new(0usize);
+        let calls = Cell::new(0usize);
+        let lines = RefCell::new(Vec::new());
+        let clock = Cell::new(0u64);
+        reselect_rounds_with_focus(
+            |at| {
+                round.set(round.get() + 1);
+                let ms = at.as_millis() as u64;
+                clock.set(ms);
+                Some(ms)
+            },
+            || clock.get(),
+            || Some(5),
+            || round.get() >= 3, // FocusIn arrives at round 3 (500 ms), before grace (1005 ms)
+            || panic!("focused before grace expired; must not read"),
+            || {
+                calls.set(calls.get() + 1);
+                CallOutcome::Ok
+            },
+            |l| lines.borrow_mut().push(l),
+        );
+        assert_eq!(calls.get(), 0);
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[2], "bopomola-engine: reselect round 3 global=none call=none created=true");
+        assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
+    }
+
+    #[test]
+    fn first_created_ms_ignores_second_create_engine_and_clamps_sentinel() {
+        use std::sync::atomic::AtomicU64;
+        let slot = AtomicU64::new(CREATED_UNSET);
+        assert_eq!(first_created_ms(&slot), None);
+        note_first_created_ms(&slot, 12);
+        assert_eq!(first_created_ms(&slot), Some(12));
+        // Second CreateEngine does not reset first_created_ms.
+        note_first_created_ms(&slot, 999);
+        assert_eq!(first_created_ms(&slot), Some(12));
+
+        // Saturated u64::MAX clamps to u64::MAX - 1 so it is never mistaken for CREATED_UNSET (`SEC-07`).
+        let sat = AtomicU64::new(CREATED_UNSET);
+        note_first_created_ms(&sat, u64::MAX);
+        assert_eq!(first_created_ms(&sat), Some(CREATED_UNSET - 1));
+    }
+
+    #[test]
+    fn focus_reconnect_retries_unknown_then_calls_once_and_emits_valid_lines() {
+        use std::cell::{Cell, RefCell};
+        let seen_seq = [Seen::Unknown, Seen::Unset, Seen::Ours];
+        let idx = Cell::new(0usize);
+        let calls = RefCell::new(Vec::new());
+        let cur_round = Cell::new(0usize);
+        let lines = RefCell::new(Vec::new());
+        let clock = Cell::new(0u64);
+        reselect_rounds_with_focus(
+            |at| {
+                cur_round.set(cur_round.get() + 1);
+                let ms = at.as_millis() as u64;
+                clock.set(ms);
+                Some(ms)
+            },
+            || clock.get(),
+            || Some(5),
+            || false,
+            || {
+                let s = seen_seq[idx.get()];
+                idx.set(idx.get() + 1);
+                s
+            },
+            || {
+                calls.borrow_mut().push(cur_round.get());
+                CallOutcome::Err("org.freedesktop.DBus.Error.NoReply".into())
+            },
+            |l| lines.borrow_mut().push(l),
+        );
+        // Round 5 reads Unknown (continues), Round 6 reads Unset -> 1 call and returns immediately.
+        assert_eq!(calls.into_inner(), [6]);
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), 6);
+        assert_eq!(lines[4], "bopomola-engine: reselect round 5 global=unknown call=none created=true");
+        assert_eq!(
+            lines[5],
+            "bopomola-engine: reselect round 6 global=unset call=org.freedesktop.DBus.Error.NoReply created=true"
+        );
+        assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
+    }
+
+    #[test]
+    fn focus_reconnect_post_read_past_5s_cap_aborts_without_calling() {
+        use std::cell::{Cell, RefCell};
+        let clock = Cell::new(0u64);
+        let calls = Cell::new(0usize);
+        let lines = RefCell::new(Vec::new());
+        // Created at 3900 ms -> grace expires at 4900 ms; Round 8 (5000 ms) reads GlobalEngine,
+        // which takes 500 ms (clock advances to 5500 ms > 5000 ms cap) -> must NOT call SetGlobalEngine.
+        reselect_rounds_with_focus(
+            |at| {
+                let ms = at.as_millis() as u64;
+                clock.set(ms);
+                Some(ms)
+            },
+            || clock.get(),
+            || Some(3900),
+            || false,
+            || {
+                clock.set(clock.get() + 500);
+                Seen::Ours
+            },
+            || {
+                calls.set(calls.get() + 1);
+                CallOutcome::Ok
+            },
+            |l| lines.borrow_mut().push(l),
+        );
+        assert_eq!(calls.get(), 0);
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), RESELECT_AT_MS.len());
+        assert_eq!(lines[7], "bopomola-engine: reselect round 8 global=ours call=none created=true");
+        assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
     }
 }

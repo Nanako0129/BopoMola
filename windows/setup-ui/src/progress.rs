@@ -73,22 +73,24 @@ impl OperationKind {
     }
 
     /// Finish-page body when the MSI returns `3010` (`ERROR_SUCCESS_REBOOT_REQUIRED`): a locked
-    /// `shanjie-settings.exe` or an injected `shanjie_tip.dll` is only replaced after a reboot
-    /// (Issue #439). `Install` keeps its own wording and the keyboard-list guidance, because a
-    /// fresh install can also come back `3010` when a leftover file is still locked.
+    /// `shanjie-settings.exe` or an injected `shanjie_tip.dll` is only replaced after a true
+    /// restart (Issue #439). Explicitly warns against "Shut down" followed by power-on because
+    /// Windows Fast Startup (`Hiberboot`) skips `PendingFileRenameOperations`. `Install` keeps its
+    /// own wording and the keyboard-list guidance, because a fresh install can also come back
+    /// `3010` when a leftover file is still locked.
     pub const fn finish_body_reboot(self) -> &'static str {
         match self {
             Self::Install => {
-                "安裝已經完成，但有些正在被使用的檔案要等重新啟動電腦才會換成新版。\r\n\r\n請重新啟動電腦，完整套用這次安裝；重新啟動後再開啟的程式就會使用新版。\r\n\r\n如果輸入法清單裡沒有看到善解輸入法：到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」。"
+                "安裝已經完成，但有些正在被使用的檔案要等重新啟動電腦才會換成新版。\r\n\r\n請點選「重新啟動」（而非「關機」後再開機），完整套用這次安裝；重新啟動後再開啟的程式就會使用新版。\r\n\r\n如果輸入法清單裡沒有看到善解輸入法：到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」。"
             }
             Self::Upgrade => {
-                "更新已經完成，但有些正在被使用的檔案要等重新啟動電腦才會換成新版。\r\n\r\n請重新啟動電腦，完整套用這次更新；重新啟動後再開啟的程式就會使用新版。\r\n\r\n如果輸入法清單裡沒有看到善解輸入法：到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」。"
+                "更新已經完成，但有些正在被使用的檔案要等重新啟動電腦才會換成新版。\r\n\r\n請點選「重新啟動」（而非「關機」後再開機），完整套用這次更新；重新啟動後再開啟的程式就會使用新版。\r\n\r\n如果輸入法清單裡沒有看到善解輸入法：到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」。"
             }
             Self::Repair => {
-                "修復已經完成，但有些正在被使用的檔案要等重新啟動電腦才會換成新版。請重新啟動電腦，完整套用這次修復。"
+                "修復已經完成，但有些正在被使用的檔案要等重新啟動電腦才會換成新版。請點選「重新啟動」（而非「關機」後再開機），完整套用這次修復。"
             }
             Self::Uninstall => {
-                "已從這台電腦移除善解輸入法，部分檔案會在重新啟動電腦後清除。"
+                "已從這台電腦移除善解輸入法，部分檔案會在重新啟動電腦後清除（請點選「重新啟動」，而非「關機」後再開機）。"
             }
         }
     }
@@ -778,7 +780,9 @@ mod tests {
             OperationKind::Repair,
             OperationKind::Uninstall,
         ] {
-            assert!(op.finish_body_reboot().contains("重新啟動"), "{op:?}");
+            let body = op.finish_body_reboot();
+            assert!(body.contains("重新啟動"), "{op:?}: {body}");
+            assert!(body.contains("而非「關機」後再開機"), "{op:?}: {body}");
         }
     }
 

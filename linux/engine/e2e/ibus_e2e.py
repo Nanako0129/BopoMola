@@ -95,7 +95,7 @@ def pump(seconds=0.05):
 
 
 class Client:
-    def __init__(self, name):
+    def __init__(self, name, settle_s=0.5):
         self.commits = []
         self.table = []
         self.orientation = None
@@ -125,12 +125,12 @@ class Client:
             conn.signal_subscribe(None, "org.freedesktop.IBus.Engine", member, None, None, Gio.DBusSignalFlags.NONE, self._on_prop)
         self.ic.focus_in()
         self.ic.set_engine("bopomola")
-        pump(0.5)
+        pump(settle_s)
         # IBus >= 1.5.31 enables use-global-engine by default even under --config=disable, so set_engine on the input context alone
         # leaves GlobalEngine unset and does not spawn the engine until the global engine is set.
         if self.bus.get_global_engine() is None:
             self.bus.set_global_engine("bopomola")
-            pump(0.5)
+            pump(settle_s)
 
     def _on_prop(self, _conn, _sender, _path, _iface, name, params, *_):
         (self.mode_registers if name == "RegisterProperties" else self.mode_updates).append(params.print_(False))
@@ -208,15 +208,20 @@ class Client:
         pump(0.3)
 
     def wait_ready(self, limit=60):
-        """Until the models load the engine passes keys through."""
+        """Wait until models finish loading (probe key produces non-empty preedit, not just NotReady buffering)."""
         deadline = time.time() + limit
-        while not self.press("h"):
+        while True:
+            self.preedit = ""
+            handled = self.press("h")
+            if handled and self.preedit != "":
+                self.press("Escape")
+                self.commits.clear()
+                return True
+            self.press("Escape")
+            self.commits.clear()
             if time.time() > deadline:
                 return False
             time.sleep(0.2)
-        self.press("Escape")
-        self.commits.clear()
-        return True
 
     def pick_other(self, keys):
         """Types `keys`, opens candidates, picks the first one that differs from the composition, Enter.
@@ -1554,6 +1559,512 @@ def ibus_ctrl_socket_steps(c):
         os.close(lock_fd)
 
 
+def _wait_bus_name(conn, name, limit=5.0):
+    deadline = time.time() + limit
+    while time.time() < deadline:
+        try:
+            owned = conn.call_sync(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameHasOwner",
+                GLib.Variant("(s)", (name,)),
+                GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE,
+                1000,
+                None,
+            ).unpack()[0]
+            if owned:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.03)
+    return False
+
+
+def _unpack_ibus_text(params):
+    v = params.unpack()
+    while isinstance(v, tuple) and len(v) == 1:
+        v = v[0]
+    if isinstance(v, tuple) and len(v) >= 3 and v[0] == "IBusText":
+        return v[2]
+    return None
+
+
+def _ready_ms_from_stderr(path, restarted=None):
+    try:
+        text = open(path, "r", encoding="utf-8", errors="replace").read()
+    except OSError:
+        return []
+    pat = r"bopomola-engine: ready ms=(\d+) restarted=([01])"
+    out = []
+    for m in re.finditer(pat, text):
+        ms, r = int(m.group(1)), int(m.group(2))
+        if restarted is None or r == restarted:
+            out.append(ms)
+    return out
+
+
+def _stderr_has_typed_text(path):
+    try:
+        data = open(path, "rb").read()
+    except OSError:
+        return False
+    return any(tok in data for tok in ("測".encode(), "試".encode(), "你".encode(), "電".encode()))
+
+
+def notready_replay_client():
+    """Subprocess check (§3.2 item 1): NotReady buffering & async replay with BOPOMOLA_TEST_LOAD_DELAY_MS=2000."""
+    c = Client("bopomola-e2e-nr-replay", settle_s=0.15)
+    _wait_bus_name(c.bus.get_connection(), "org.freedesktop.IBus.Bopomola", 5.0)
+    pump(0.1)
+    c.commits.clear()
+    c.preedit = ""
+    handled_seq = []
+    preedit_seq = []
+    commits_during = []
+    for k in list(HK4G4) + ["Return"]:
+        handled_seq.append(c.press(k))
+        preedit_seq.append(c.preedit)
+        commits_during.append(list(c.commits))
+    buffered_ok = handled_seq == [True] * 6 and all(p == "" for p in preedit_seq) and all(cm == [] for cm in commits_during)
+    check("NotReady buffering: hk4g4 + Return all return handled=True with empty preedit and zero premature commits",
+          buffered_ok, repr((handled_seq, preedit_seq, commits_during)))
+    replayed = wait_for(lambda: c.commits == ["測試"], 15)
+    check("NotReady async replay: 測試 commits once models finish loading", replayed, repr(c.commits))
+    return 0 if failures == 0 else 1
+
+
+def notready_password_client():
+    """Subprocess check (§3.2 item 2): PasswordOrPin gate passes keys through during NotReady with zero replay."""
+    stderr_path = os.environ["NR_STDERR"]
+    c = Client("bopomola-e2e-nr-pw", settle_s=0.15)
+    _wait_bus_name(c.bus.get_connection(), "org.freedesktop.IBus.Bopomola", 5.0)
+    pump(0.1)
+    c.content(int(IBus.InputPurpose.PASSWORD), 0)
+    c.commits.clear()
+    c.preedit = ""
+    handled = c.type(HK4G4)
+    check("NotReady + PASSWORD: hk4g4 passes through key by key (handled=False)",
+          handled == [False] * 5 and c.preedit == "" and c.commits == [],
+          repr((handled, c.preedit, c.commits)))
+    loaded = wait_for(lambda: bool(_ready_ms_from_stderr(stderr_path, restarted=0)), 15)
+    pump(0.5)
+    check("NotReady + PASSWORD: zero replay after models finish loading",
+          loaded and c.commits == [] and c.preedit == "",
+          repr((loaded, c.commits, c.preedit)))
+    c.content(0, 0)
+    got = hk4g4_commit(c)
+    check("NotReady + PASSWORD: normal typing works after leaving password field", got == "測試", repr(got))
+    return 0 if failures == 0 else 1
+
+
+def notready_sigkill_client():
+    """Subprocess check (§3.2 item 5): delayed-load supervised SIGKILL buffers 'h' during NotReady and commits 測試."""
+    daemon = int(os.environ["DAEMON_PID"])
+    stderr_path = os.environ["NR_STDERR"]
+    c = Client("bopomola-e2e-sigkill-delay")
+    if not c.wait_ready(30):
+        check("delayed SIGKILL: initial worker ready", False, "timeout")
+        return 1
+    got0 = hk4g4_commit(c)
+    check("delayed SIGKILL: initial hk4g4 commits 測試", got0 == "測試", repr(got0))
+    sups = children(daemon)
+    workers = children(sups[0]) if len(sups) == 1 else []
+    check("delayed SIGKILL: found supervisor and worker", len(sups) == 1 and len(workers) == 1, repr((sups, workers)))
+    if len(sups) != 1 or len(workers) != 1:
+        return 1
+    sup, old_worker = sups[0], workers[0]
+    c.commits.clear()
+    c.preedit = ""
+    t_kill = time.monotonic()
+    os.kill(old_worker, signal.SIGKILL)
+    new = wait_for(lambda: [w for w in children(sup) if w != old_worker], 5)
+    check("delayed SIGKILL: new worker spawned within 5 s", len(new) == 1, repr(new))
+    if len(new) != 1:
+        return 1
+    # Do NOT call wait_ready(): poll 'h' until reselect attaches the new engine while !engine::ready().
+    deadline = time.time() + 5
+    h_handled = False
+    while time.time() < deadline:
+        c.preedit = ""
+        if c.press("h"):
+            h_handled = True
+            break
+        time.sleep(0.02)
+    check("delayed SIGKILL: 'h' buffered during NotReady (handled=True, preedit=='')",
+          h_handled and c.preedit == "", repr((h_handled, c.preedit)))
+    # Immediately type the remaining k4g4 + Return (continuing the buffered 'h').
+    rest_handled = c.type("k4g4")
+    ret_handled = c.press("Return")
+    check("delayed SIGKILL: remaining k4g4 + Return handled",
+          rest_handled == [True] * 4 and ret_handled is True, repr((rest_handled, ret_handled)))
+    replayed = wait_for(lambda: c.commits == ["測試"] and bool(_ready_ms_from_stderr(stderr_path, restarted=1)), 15)
+    elapsed_s = time.monotonic() - t_kill
+    ready_ms = _ready_ms_from_stderr(stderr_path, restarted=1)
+    check("delayed SIGKILL: commits 測試 after restarted worker loads (elapsed >= 2.0 s)",
+          replayed and bool(ready_ms) and elapsed_s >= 2.0,
+          repr((replayed, c.commits, ready_ms, round(elapsed_s, 3))))
+    return 0 if failures == 0 else 1
+
+
+def notready_buf_steps():
+    """LINUX-M6-ISSUE-348 (§3.2 items 1-5): NotReady buffering, PasswordOrPin gate, invalidation,
+    direct D-Bus 20-object ReplayRegistry cap + Service::destroy race, and delayed supervised SIGKILL."""
+    engine_bin = os.environ.get("ENGINE")
+    tmp_root = os.environ["T"]
+    if not engine_bin:
+        check("ENGINE exported by e2e.sh for NotReady buffer tests", False)
+        return
+
+    def mk_dirs(tag):
+        base = os.path.join(tmp_root, tag)
+        run_d = os.path.join(base, "r")
+        data_d = os.path.join(base, "d")
+        cfg_d = os.path.join(base, "c")
+        for d in (base, run_d, data_d, cfg_d):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            os.chmod(d, 0o700)
+        bus = os.path.join(base, "i.sock")
+        err = os.path.join(base, "err.log")
+        return run_d, data_d, cfg_d, bus, f"unix:path={bus}", err
+
+    def wait_sock(path, limit=10.0):
+        deadline = time.time() + limit
+        while not os.path.exists(path) and time.time() < deadline:
+            time.sleep(0.05)
+        return os.path.exists(path)
+
+    # 1. NotReady buffering & async replay (BOPOMOLA_TEST_LOAD_DELAY_MS=2000).
+    run_d, data_d, cfg_d, bus, addr, err = mk_dirs("nr1")
+    d_env = dict(
+        os.environ,
+        IBUS_ADDRESS=addr,
+        XDG_RUNTIME_DIR=run_d,
+        XDG_DATA_HOME=data_d,
+        XDG_CONFIG_HOME=cfg_d,
+        BOPOMOLA_TEST_LOAD_DELAY_MS="2000",
+    )
+    daemon = None
+    try:
+        with open(err, "wb") as errf:
+            daemon = subprocess.Popen(
+                ["ibus-daemon", "--single", "--panel=disable", "--config=disable", "--cache=none", "--verbose", f"--address={addr}"],
+                env=d_env, stdout=subprocess.DEVNULL, stderr=errf,
+            )
+        if not wait_sock(bus):
+            check("nr1 daemon started", False, bus)
+        else:
+            t_spawn = time.monotonic()
+            rc = subprocess.run([sys.executable, os.path.abspath(__file__), "--notready-replay"], env=d_env, timeout=60).returncode
+            elapsed_s = time.monotonic() - t_spawn
+            daemon.terminate()
+            daemon.wait(timeout=5)
+            ready_ms = _ready_ms_from_stderr(err, restarted=0)
+            check("NotReady buffering & async replay subprocess passed with elapsed >= 2.0 s and R2 clean",
+                  rc == 0 and bool(ready_ms) and elapsed_s >= 2.0 and not _stderr_has_typed_text(err),
+                  repr((rc, ready_ms, round(elapsed_s, 3), _stderr_has_typed_text(err))))
+    finally:
+        if daemon is not None and daemon.poll() is None:
+            daemon.kill()
+            daemon.wait()
+
+    # 2. NotReady + PasswordOrPin gate (BOPOMOLA_TEST_LOAD_DELAY_MS=2500).
+    run_d, data_d, cfg_d, bus, addr, err = mk_dirs("nr2")
+    d_env = dict(
+        os.environ,
+        IBUS_ADDRESS=addr,
+        XDG_RUNTIME_DIR=run_d,
+        XDG_DATA_HOME=data_d,
+        XDG_CONFIG_HOME=cfg_d,
+        BOPOMOLA_TEST_LOAD_DELAY_MS="2500",
+        NR_STDERR=err,
+    )
+    daemon = None
+    try:
+        with open(err, "wb") as errf:
+            daemon = subprocess.Popen(
+                ["ibus-daemon", "--single", "--panel=disable", "--config=disable", "--cache=none", "--verbose", f"--address={addr}"],
+                env=d_env, stdout=subprocess.DEVNULL, stderr=errf,
+            )
+        if not wait_sock(bus):
+            check("nr2 daemon started", False, bus)
+        else:
+            rc = subprocess.run([sys.executable, os.path.abspath(__file__), "--notready-password"], env=d_env, timeout=60).returncode
+            daemon.terminate()
+            daemon.wait(timeout=5)
+            check("NotReady + PasswordOrPin subprocess passed with R2 clean",
+                  rc == 0 and not _stderr_has_typed_text(err), repr((rc, _stderr_has_typed_text(err))))
+    finally:
+        if daemon is not None and daemon.poll() is None:
+            daemon.kill()
+            daemon.wait()
+
+    # Helper for direct Gio.DBusConnection tests (items 3 & 4).
+    def dbus_press(conn, path, key, state=0):
+        if key in SPECIAL:
+            code, sym = SPECIAL[key]
+        else:
+            code, plain, _ = KEYS[key]
+            sym = plain
+        handled = conn.call_sync(
+            "org.freedesktop.IBus.Bopomola", path, "org.freedesktop.IBus.Engine", "ProcessKeyEvent",
+            GLib.Variant("(uuu)", (sym, code, state)), GLib.VariantType("(b)"),
+            Gio.DBusCallFlags.NONE, 2000, None,
+        ).unpack()[0]
+        conn.call_sync(
+            "org.freedesktop.IBus.Bopomola", path, "org.freedesktop.IBus.Engine", "ProcessKeyEvent",
+            GLib.Variant("(uuu)", (sym, code, state | RELEASE)), GLib.VariantType("(b)"),
+            Gio.DBusCallFlags.NONE, 2000, None,
+        )
+        return handled
+
+    def dbus_raw_press(conn, path, sym, code, state):
+        return conn.call_sync(
+            "org.freedesktop.IBus.Bopomola", path, "org.freedesktop.IBus.Engine", "ProcessKeyEvent",
+            GLib.Variant("(uuu)", (sym, code, state)), GLib.VariantType("(b)"),
+            Gio.DBusCallFlags.NONE, 2000, None,
+        ).unpack()[0]
+
+    def dbus_call_empty(conn, path, iface, method):
+        conn.call_sync(
+            "org.freedesktop.IBus.Bopomola", path, iface, method,
+            None, None, Gio.DBusCallFlags.NONE, 2000, None,
+        )
+
+    # 3. NotReady invalidation (SEC-05): FocusOut / Enable / SetContentType / Ctrl+c / Ctrl+Alt+G / bare Alt_L
+    # tested independently on 6 separate engine objects + 1 positive control object.
+    run_d, data_d, cfg_d, bus, addr, err = mk_dirs("nr3")
+    w_env = dict(
+        os.environ,
+        IBUS_ADDRESS=addr,
+        XDG_RUNTIME_DIR=run_d,
+        XDG_DATA_HOME=data_d,
+        XDG_CONFIG_HOME=cfg_d,
+        BOPOMOLA_TEST_LOAD_DELAY_MS="2000",
+    )
+    daemon = worker = conn = None
+    try:
+        daemon = subprocess.Popen(
+            ["ibus-daemon", "--single", "--panel=disable", "--config=disable", "--cache=none", f"--address={addr}"],
+            env=dict(os.environ, IBUS_ADDRESS=addr, XDG_RUNTIME_DIR=run_d),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        assert wait_sock(bus), "nr3 daemon socket missing"
+        t_spawn = time.monotonic()
+        with open(err, "wb") as errf:
+            worker = subprocess.Popen([engine_bin, "--ibus-worker"], env=w_env, stdout=subprocess.DEVNULL, stderr=errf)
+        conn = Gio.DBusConnection.new_for_address_sync(
+            addr,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None,
+        )
+        joined = _wait_bus_name(conn, "org.freedesktop.IBus.Bopomola", 5.0)
+        sig_log = {}
+        commits_by_path = {}
+
+        def on_sig_inv(_conn, _sender, path, _iface, member, params, *_):
+            sig_log.setdefault(path, []).append(member)
+            if member == "CommitText":
+                txt = _unpack_ibus_text(params)
+                if txt is not None:
+                    commits_by_path.setdefault(path, []).append(txt)
+
+        for member in ("CommitText", "UpdatePreeditText", "UpdateLookupTable", "HidePreeditText", "HideLookupTable"):
+            conn.signal_subscribe(None, "org.freedesktop.IBus.Engine", member, None, None, Gio.DBusSignalFlags.NONE, on_sig_inv)
+
+        paths = []
+        for _ in range(7):
+            p = conn.call_sync(
+                "org.freedesktop.IBus.Bopomola", "/org/freedesktop/IBus/Factory",
+                "org.freedesktop.IBus.Factory", "CreateEngine",
+                GLib.Variant("(s)", ("bopomola",)), GLib.VariantType("(o)"),
+                Gio.DBusCallFlags.NONE, 2000, None,
+            ).unpack()[0]
+            paths.append(p)
+            dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", "FocusIn")
+            dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", "Enable")
+
+        # Keep first_at inside the 2000 ms delay with >=1.5 s TTL headroom even when CI model load takes ~2.5 s.
+        time.sleep(0.8)
+
+        # Buffer hk4 on objects 0..5, then apply each distinct invalidation trigger independently.
+        buf_ok = []
+        for p in paths[:6]:
+            buf_ok.append([dbus_press(conn, p, k) for k in "hk4"])
+        dbus_call_empty(conn, paths[0], "org.freedesktop.IBus.Engine", "FocusOut")
+        dbus_call_empty(conn, paths[1], "org.freedesktop.IBus.Engine", "Enable")
+        conn.call_sync(
+            "org.freedesktop.IBus.Bopomola", paths[2], "org.freedesktop.DBus.Properties", "Set",
+            GLib.Variant("(ssv)", ("org.freedesktop.IBus.Engine", "ContentType", GLib.Variant("(uu)", (0, 2048)))),
+            None, Gio.DBusCallFlags.NONE, 2000, None,
+        )
+        inv_ctrl_c = dbus_press(conn, paths[3], "c", state=CTRL)
+        inv_ctrl_alt_g = dbus_press(conn, paths[4], "g", state=CTRL | ALT)
+        inv_alt_l = dbus_raw_press(conn, paths[5], 0xFFE9, 56, 0)
+        pump(0.05)
+        for p in paths[:6]:
+            sig_log[p] = []
+            commits_by_path[p] = []
+
+        # Positive control (object 6): hk4g4 + Return without invalidation.
+        ctrl_handled = [dbus_press(conn, paths[6], k) for k in list(HK4G4) + ["Return"]]
+
+        ctrl_committed = wait_for(lambda: commits_by_path.get(paths[6]) == ["測試"], 15)
+        elapsed_s = time.monotonic() - t_spawn
+        pump(0.5)
+        leaked = {i: sig_log.get(paths[i], []) for i in range(6) if sig_log.get(paths[i])}
+        ready_ms = _ready_ms_from_stderr(err, restarted=0)
+        check("NotReady invalidation (FocusOut/Enable/SetContentType/Ctrl+c/Ctrl+Alt+G/bare Alt_L): zero replay while positive control commits 測試",
+              joined and all(b == [True, True, True] for b in buf_ok)
+              and inv_ctrl_c is False and inv_ctrl_alt_g is False and inv_alt_l is False
+              and ctrl_handled == [True] * 6 and ctrl_committed and not leaked
+              and bool(ready_ms) and elapsed_s >= 2.0 and not _stderr_has_typed_text(err),
+              repr((joined, buf_ok, inv_ctrl_c, inv_ctrl_alt_g, inv_alt_l, ctrl_handled, ctrl_committed, leaked, ready_ms, round(elapsed_s, 3))))
+    finally:
+        if conn is not None:
+            try:
+                conn.close_sync(None)
+            except Exception:
+                pass
+        for p in (worker, daemon):
+            if p is not None and p.poll() is None:
+                p.kill()
+                p.wait()
+
+    # 4. Direct D-Bus 20-object ReplayRegistry cap (16) & Service::destroy race (SEC-01, SEC-02).
+    run_d, data_d, cfg_d, bus, addr, err = mk_dirs("nr4")
+    w_env = dict(
+        os.environ,
+        IBUS_ADDRESS=addr,
+        XDG_RUNTIME_DIR=run_d,
+        XDG_DATA_HOME=data_d,
+        XDG_CONFIG_HOME=cfg_d,
+        BOPOMOLA_TEST_LOAD_DELAY_MS="2000",
+    )
+    daemon = worker = conn = None
+    try:
+        daemon = subprocess.Popen(
+            ["ibus-daemon", "--single", "--panel=disable", "--config=disable", "--cache=none", f"--address={addr}"],
+            env=dict(os.environ, IBUS_ADDRESS=addr, XDG_RUNTIME_DIR=run_d),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        assert wait_sock(bus), "nr4 daemon socket missing"
+        t_spawn = time.monotonic()
+        with open(err, "wb") as errf:
+            worker = subprocess.Popen([engine_bin, "--ibus-worker"], env=w_env, stdout=subprocess.DEVNULL, stderr=errf)
+        conn = Gio.DBusConnection.new_for_address_sync(
+            addr,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None,
+        )
+        joined = _wait_bus_name(conn, "org.freedesktop.IBus.Bopomola", 5.0)
+        all_sigs = {}
+        commits_by_path = {}
+        commit_order = []
+        destroyed_paths = set()
+        post_destroy_sigs = {}
+
+        def on_sig_20(_conn, _sender, path, _iface, member, params, *_):
+            all_sigs.setdefault(path, []).append(member)
+            if path in destroyed_paths:
+                post_destroy_sigs.setdefault(path, []).append(member)
+            if member == "CommitText":
+                txt = _unpack_ibus_text(params)
+                if txt is not None:
+                    commits_by_path.setdefault(path, []).append(txt)
+                    commit_order.append(path)
+
+        for member in ("CommitText", "UpdatePreeditText", "UpdateLookupTable", "HidePreeditText", "HideLookupTable"):
+            conn.signal_subscribe(None, "org.freedesktop.IBus.Engine", member, None, None, Gio.DBusSignalFlags.NONE, on_sig_20)
+
+        paths = []
+        for _ in range(20):
+            p = conn.call_sync(
+                "org.freedesktop.IBus.Bopomola", "/org/freedesktop/IBus/Factory",
+                "org.freedesktop.IBus.Factory", "CreateEngine",
+                GLib.Variant("(s)", ("bopomola",)), GLib.VariantType("(o)"),
+                Gio.DBusCallFlags.NONE, 2000, None,
+            ).unpack()[0]
+            paths.append(p)
+
+        # Keep first_at inside the 2000 ms delay with >=1.5 s TTL headroom even when CI model load takes ~2.5 s.
+        time.sleep(0.8)
+
+        handled_matrix = []
+        for p in paths:
+            handled_matrix.append([dbus_press(conn, p, k) for k in list(HK4G4) + ["Return"]])
+
+        # Destroy objects 1..4 (indices 0..3) before models finish loading.
+        for p in paths[:4]:
+            dbus_call_empty(conn, p, "org.freedesktop.IBus.Service", "Destroy")
+            destroyed_paths.add(p)
+
+        surviving = paths[4:16]
+        all_replayed = wait_for(lambda: all(commits_by_path.get(p) == ["測試"] for p in surviving), 15)
+        elapsed_s = time.monotonic() - t_spawn
+        pump(0.5)
+
+        cap_1_16_ok = all(row == [True] * 6 for row in handled_matrix[:16])
+        cap_17_20_full = all(row == [False] * 6 for row in handled_matrix[16:])
+        destroyed_clean = all(not post_destroy_sigs.get(p) for p in paths[:4])
+        overflow_clean = all(not commits_by_path.get(p) and not all_sigs.get(p) for p in paths[16:])
+        order_ok = commit_order == surviving
+        alive = worker.poll() is None
+        ready_ms = _ready_ms_from_stderr(err, restarted=0)
+
+        check("direct D-Bus 20-object cap: objects 1-16 buffered (True) and 17-20 hit Full (False)",
+              joined and cap_1_16_ok and cap_17_20_full,
+              repr((joined, handled_matrix[:2], handled_matrix[15:18])))
+        check("direct D-Bus Service::destroy: destroyed objects 1-4 emit zero post-Destroy signals",
+              destroyed_clean, repr(post_destroy_sigs))
+        check("direct D-Bus sequential drain: surviving objects 5-16 commit 測試 in order, 17-20 silent, worker alive",
+              all_replayed and order_ok and overflow_clean and alive and bool(ready_ms) and elapsed_s >= 2.0 and not _stderr_has_typed_text(err),
+              repr((all_replayed, order_ok, commit_order, {p: commits_by_path.get(p) for p in surviving}, overflow_clean, alive, ready_ms, round(elapsed_s, 3))))
+    finally:
+        if conn is not None:
+            try:
+                conn.close_sync(None)
+            except Exception:
+                pass
+        for p in (worker, daemon):
+            if p is not None and p.poll() is None:
+                p.kill()
+                p.wait()
+
+    # 5. Dedicated delayed-load supervised SIGKILL test (BOPOMOLA_TEST_LOAD_DELAY_MS=2000, SEC-08).
+    run_d, data_d, cfg_d, bus, addr, err = mk_dirs("nr5")
+    d_env = dict(
+        os.environ,
+        IBUS_ADDRESS=addr,
+        XDG_RUNTIME_DIR=run_d,
+        XDG_DATA_HOME=data_d,
+        XDG_CONFIG_HOME=cfg_d,
+        BOPOMOLA_TEST_LOAD_DELAY_MS="2000",
+        NR_STDERR=err,
+    )
+    daemon = None
+    try:
+        with open(err, "wb") as errf:
+            daemon = subprocess.Popen(
+                ["ibus-daemon", "--single", "--panel=disable", "--config=disable", "--cache=none", "--verbose", f"--address={addr}"],
+                env=d_env, stdout=subprocess.DEVNULL, stderr=errf,
+            )
+        if not wait_sock(bus):
+            check("nr5 daemon started", False, bus)
+        else:
+            c_env = dict(d_env, DAEMON_PID=str(daemon.pid))
+            rc = subprocess.run([sys.executable, os.path.abspath(__file__), "--notready-sigkill"], env=c_env, timeout=90).returncode
+            daemon.terminate()
+            daemon.wait(timeout=5)
+            check("delayed-load supervised SIGKILL subprocess passed with R2 clean",
+                  rc == 0 and not _stderr_has_typed_text(err), repr((rc, _stderr_has_typed_text(err))))
+    finally:
+        if daemon is not None and daemon.poll() is None:
+            daemon.kill()
+            daemon.wait()
+
+
 def main():
     IBus.init()
     if "--second" in sys.argv:
@@ -1562,6 +2073,12 @@ def main():
         return busy_check()
     if "--installed" in sys.argv:
         return installed()
+    if "--notready-replay" in sys.argv:
+        return notready_replay_client()
+    if "--notready-password" in sys.argv:
+        return notready_password_client()
+    if "--notready-sigkill" in sys.argv:
+        return notready_sigkill_client()
     version = ibus_version()
     print("IBus %d.%d.%d" % version, flush=True)
     check("IBus purpose and hint numbers match privacy.rs",
@@ -1854,6 +2371,7 @@ def main():
     simplified_output_steps(c)
     shift_enter_commit_only_steps(c)
     ibus_ctrl_socket_steps(c)
+    notready_buf_steps()
 
     # Restart: kill -KILL the worker; a new one within 3 s; typing again within 15 s.
     killed_at = time.time()
@@ -1864,14 +2382,7 @@ def main():
         return 1
     worker = new[0]
     t0 = time.time()
-    back = False
-    while time.time() - t0 < 15:
-        if c.press("h"):
-            back = True
-            break
-        time.sleep(0.2)
-    c.press("Escape")
-    c.commits.clear()
+    back = c.wait_ready(15)
     check("typing works again within 15 s", back, "%.1f s" % (time.time() - t0))
     c.type(HK4G4)
     c.press("Return")

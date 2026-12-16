@@ -1107,4 +1107,58 @@ mod tests {
         assert!(driver.apply(Settings::default()), "HKCU deletion fallback resets SimplifiedOutput");
         assert!(!engine::client_config().simplified_output && !engine::simplified_output_enabled());
     }
+
+    #[test]
+    fn reload_driver_propagates_shift_enter_commit_only_and_resets_on_missing_key() {
+        let _one = crate::testkit::ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::testkit::installed();
+
+        let pid = std::process::id();
+        let hkcu = open_hkcu(KEY_READ | KEY_WRITE).expect("RegOpenCurrentUser");
+        let rel = format!(r"Software\shanjie-shift-enter-reg-test-{pid}");
+        let rel_w = wide_nul(&rel);
+
+        struct Restore<'a> {
+            hkcu: &'a RegKey,
+            rel_w: &'a [u16],
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                // SAFETY: `self.hkcu.0` is an open HKCU handle and `self.rel_w` is NUL-terminated UTF-16 naming the test subkey.
+                unsafe {
+                    let _ = RegDeleteTreeW(self.hkcu.0, PCWSTR(self.rel_w.as_ptr()));
+                }
+                crate::testkit::restore_test_baseline();
+            }
+        }
+        let _restore = Restore { hkcu: &hkcu, rel_w: &rel_w };
+
+        // SAFETY: clean slate before writing test registry key.
+        unsafe {
+            let _ = RegDeleteTreeW(hkcu.0, PCWSTR(rel_w.as_ptr()));
+        }
+
+        let base = Settings::default();
+        let cfg_gen0 = engine::apply_settings_in_place(&base);
+        let eng_gen0 = engine::probe::eng_gen();
+        let mut driver = ReloadDriver::new(crate::testkit::repo_root().to_path_buf(), None, base);
+
+        write_dword_under(hkcu.0, &rel, settings::VAL_SHIFT_ENTER_COMMIT_ONLY, 1).expect("write ShiftEnterCommitOnly=1");
+        let loaded_on = read_settings_from_key(hkcu.0, &rel).settings;
+        assert!(loaded_on.shift_enter_commit_only, "ShiftEnterCommitOnly=1 parsed from HKCU");
+        assert!(driver.apply(loaded_on.clone()), "toggling ONLY ShiftEnterCommitOnly triggers ReloadDriver::apply");
+        assert_eq!(engine::probe::eng_gen(), eng_gen0, "ShiftEnterCommitOnly must not rebuild engine");
+        assert_eq!(engine::config_gen(), cfg_gen0, "ShiftEnterCommitOnly must not bump ClientConfig.config_gen");
+        assert!(!driver.apply(loaded_on), "unchanged Settings with ShiftEnterCommitOnly=1 does not re-apply");
+
+        // Deleting the HKCU key resets ShiftEnterCommitOnly to false without engine rebuild.
+        // SAFETY: `hkcu.0` is open and `rel_w` is the NUL-terminated UTF-16 test subkey created above.
+        unsafe {
+            let _ = RegDeleteTreeW(hkcu.0, PCWSTR(rel_w.as_ptr()));
+        }
+        let missing = read_settings_from_key(hkcu.0, &rel).settings;
+        assert!(!missing.shift_enter_commit_only, "missing HKCU key resets ShiftEnterCommitOnly to false");
+        assert!(driver.apply(missing), "missing/deleted key triggers ReloadDriver::apply reset");
+        assert_eq!(engine::probe::eng_gen(), eng_gen0, "reset must not rebuild engine");
+    }
 }

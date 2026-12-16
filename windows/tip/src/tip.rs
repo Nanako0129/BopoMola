@@ -40,8 +40,9 @@ use crate::timing;
 use crate::token;
 use shanjie_win_proto::ClientConfig;
 use shanjie_win_proto::Out;
+use std::cell::Cell;
 #[cfg(windows)]
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 #[cfg(windows)]
@@ -54,7 +55,7 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use windows::core::{BOOL, BSTR, PCWSTR};
 #[cfg(windows)]
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, FALSE, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, HANDLE, HWND, LPARAM, WPARAM};
 #[cfg(windows)]
 use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 #[cfg(windows)]
@@ -78,7 +79,7 @@ use windows::Win32::UI::TextServices::{
     ITfFunction, ITfFunctionProvider, ITfFunctionProvider_Impl, ITfFunction_Impl, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr,
     ITfSource, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfTextInputProcessor_Impl, ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl, ITfThreadMgr,
     ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, ITfUIElementMgr, TfLayoutCode, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-    GUID_PROP_ATTRIBUTE, TF_LC_CHANGE, TF_LC_DESTROY, TF_TMAE_SECUREMODE,
+    GUID_PROP_ATTRIBUTE, TF_LC_CHANGE, TF_LC_DESTROY, TF_MOD_ALT, TF_MOD_CONTROL, TF_MOD_ON_KEYUP, TF_PRESERVEDKEY, TF_TMAE_SECUREMODE,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow, KillTimer, SetTimer, USER_TIMER_MINIMUM};
@@ -711,6 +712,9 @@ pub(crate) fn decide_test_key_down(
     if has_pending_key && vk == 0x1B && !mods.alt && !mods.win && !mods.ctrl {
         return TestKeyDecision::Eat;
     }
+    if preserves_last_char_kind(vk, mods) {
+        return TestKeyDecision::PassKeepKind;
+    }
     let composing = has_comp || window || has_pending_key;
     if ascii_mode && !composing {
         if cjk_spacing_han && cjk_spacing::strict_ascii_alnum(vk, mods).is_some() {
@@ -740,6 +744,175 @@ pub(crate) fn decide_test_key_down(
     }
 }
 
+/// True for bare `Ctrl` / `Alt` modifier key-downs (`!mods.win && !mods.shift`) that must preserve
+/// `CjkSpacing`'s `last_char_kind` across `Ctrl+Alt+G` sequences instead of resetting `Han` to `Unknown`.
+pub(crate) const fn preserves_last_char_kind(vk: u32, mods: Mods) -> bool {
+    keys::is_ctrl_or_alt_vk(vk) && !mods.win && !mods.shift
+}
+
+/// Maximum gap (ms) between consecutive `Ctrl+Alt+G` key-downs while held down before the latch self-heals.
+/// Exceeds the slowest Windows `SPI_GETKEYBOARDDELAY` (~1000 ms) while still self-healing if a host skips
+/// `OnKeyUp` / `TF_MOD_ON_KEYUP` on an exotic modifier release order.
+pub(crate) const SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS: u64 = 1200;
+
+/// True iff `advise()` may register `ITfKeystrokeMgr::PreserveKey` for `Ctrl+Alt+G` in this process
+/// (process-level gates only; per-context `ES_PASSWORD` / `InputScope` and dynamic `version_mismatch`
+/// remain enforced on every keystroke inside `handle_simplified_hotkey_down`).
+pub(crate) const fn should_preserve_simplified_hotkey(
+    may_connect: bool,
+    may_menu_action: bool,
+    allow_learning_process: bool,
+) -> bool {
+    may_connect && may_menu_action && allow_learning_process
+}
+
+/// True iff an earlier `Ctrl+Alt+G` press that already passed eligibility and the `SYNC_READ` privacy gate
+/// is still latched within `SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS` (suppresses `OnPreservedKey` autorepeat
+/// and any duplicate `OnKeyDown` delivery without re-running `SYNC_READ` or IPC).
+pub(crate) const fn is_simplified_hotkey_held(held_since_ms: Option<u64>, now_ms: u64) -> bool {
+    match held_since_ms {
+        Some(last_ms) => now_ms.saturating_sub(last_ms) <= SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS,
+        None => false,
+    }
+}
+
+/// Post-`SYNC_READ` action for an unlatched `Ctrl+Alt+G` press in `handle_simplified_hotkey_down`:
+/// ensures `PASSWORD_OR_PIN` / `FAIL_CLOSED` never eat or latch even when `lparam_repeat == true`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SimplifiedHotkeyPostPrivacyAction {
+    /// Privacy gate denied (`PASSWORD_OR_PIN`, `FAIL_CLOSED`, or `SYNC_READ` refused): pass through, keep unlatched.
+    DenyPass,
+    /// Privacy gate allowed, but `lParam` indicates autorepeat: latch & consume without sending IPC.
+    RepeatEatNoIpc,
+    /// Privacy gate allowed and initial press: latch, send `ToggleSimplifiedOutput`, and consume.
+    ToggleAndEat,
+}
+
+pub(crate) const fn decide_simplified_hotkey_post_privacy(
+    allow_toggle: bool,
+    lparam_repeat: bool,
+) -> SimplifiedHotkeyPostPrivacyAction {
+    if !allow_toggle {
+        SimplifiedHotkeyPostPrivacyAction::DenyPass
+    } else if lparam_repeat {
+        SimplifiedHotkeyPostPrivacyAction::RepeatEatNoIpc
+    } else {
+        SimplifiedHotkeyPostPrivacyAction::ToggleAndEat
+    }
+}
+
+/// True iff a key-down `(vk, mods, is_repeat)` proves `Ctrl+Alt+G` is no longer held.
+pub(crate) const fn clears_simplified_hotkey_held_on_down(vk: u32, mods: Mods, is_repeat: bool) -> bool {
+    if keys::is_simplified_hotkey(vk, mods) {
+        false
+    } else if keys::is_ctrl_or_alt_vk(vk) {
+        !is_repeat
+    } else {
+        true
+    }
+}
+
+/// True iff a key-up `vk` releases part of the `Ctrl+Alt+G` chord.
+pub(crate) const fn clears_simplified_hotkey_held_on_up(vk: u32) -> bool {
+    vk == keys::VK_G || keys::is_ctrl_or_alt_vk(vk)
+}
+
+/// Shared authorization & eligibility gate for `Ctrl+Alt+G` in `test_key_down`, `key_down`, and `preserved_key`
+/// (evaluated strictly before repeat suppression and without calling `client::ready()`).
+pub(crate) const fn simplified_hotkey_eligible(
+    may_connect: bool,
+    may_menu_action: bool,
+    allow_learning_process: bool,
+    version_mismatch: bool,
+    edit_kind: crate::privacy_gate::HwndEditKind,
+) -> bool {
+    may_connect
+        && may_menu_action
+        && allow_learning_process
+        && !version_mismatch
+        && !matches!(edit_kind, crate::privacy_gate::HwndEditKind::Password)
+}
+
+/// Pre-`SYNC_READ` action for `Ctrl+Alt+G` in `key_down`: enforces eligibility strictly before repeat suppression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SimplifiedHotkeyKeyDownAction {
+    /// Ineligible context: pass through (`Ok(false)`), zero `SYNC_READ`, zero IPC.
+    IneligiblePass,
+    /// Eligible autorepeat press: consume (`Ok(true)`) without re-toggling, zero `SYNC_READ`, zero IPC.
+    RepeatEat,
+    /// Eligible initial press: proceed to fail-closed `SYNC_READ` privacy gate.
+    ProceedToPrivacyGate,
+}
+
+pub(crate) const fn decide_simplified_hotkey_key_down(eligible: bool, is_repeat: bool) -> SimplifiedHotkeyKeyDownAction {
+    if !eligible {
+        SimplifiedHotkeyKeyDownAction::IneligiblePass
+    } else if is_repeat {
+        SimplifiedHotkeyKeyDownAction::RepeatEat
+    } else {
+        SimplifiedHotkeyKeyDownAction::ProceedToPrivacyGate
+    }
+}
+
+/// Fail-closed evaluation of `Ctrl+Alt+G`'s `SYNC_READ` privacy sampling in `key_down`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SimplifiedPrivacyOutcome {
+    pub allow_toggle: bool,
+    pub field_sensitive: Option<bool>,
+    pub reset_last_char_kind: bool,
+}
+
+pub(crate) fn eval_simplified_hotkey_privacy(
+    granted_ok: bool,
+    verdict: Option<crate::privacy_gate::ScopeVerdict>,
+) -> SimplifiedPrivacyOutcome {
+    let field_sensitive = if granted_ok {
+        verdict.map(|v| !v.allow_learning)
+    } else {
+        None
+    };
+    let allow_toggle = granted_ok && verdict.is_some_and(|v| !v.blocks_hint());
+    let reset_last_char_kind = !granted_ok || verdict.is_none_or(|v| v.blocks_cjk_spacing());
+    SimplifiedPrivacyOutcome {
+        allow_toggle,
+        field_sensitive,
+        reset_last_char_kind,
+    }
+}
+
+/// True iff the caret `'簡'`/`'繁'` Vermilion Seal popup should appear after `ToggleSimplifiedOutput`:
+/// shows on cold start (`prev == None`) or actual toggle (`prev != Some(next)`), suppressing redundant
+/// popups when the host's `<150 ms` `MENU_WRITE_LAST` rate limit returned an unchanged config.
+pub(crate) const fn should_show_simplified_popup(prev_simplified: Option<bool>, next_simplified: bool) -> bool {
+    match prev_simplified {
+        Some(prev) => prev != next_simplified,
+        None => true,
+    }
+}
+
+/// Zero-syscall check: true iff a live taskbar button's cached `simplified` state mismatches `latest_simplified`.
+pub(crate) const fn simplified_state_mismatched(cached: Option<bool>, latest_simplified: bool) -> bool {
+    match cached {
+        Some(cur) => cur != latest_simplified,
+        None => false,
+    }
+}
+
+/// Records deferred taskbar sync inside `DoEditSession` (zero COM / zero registry calls).
+pub(crate) fn note_deferred_langbar_sync(pending: &Cell<bool>, cached: Option<bool>, latest_simplified: bool) -> bool {
+    if simplified_state_mismatched(cached, latest_simplified) {
+        pending.set(true);
+        true
+    } else {
+        false
+    }
+}
+
+/// Consumes `pending` outside `DoEditSession` and returns `true` iff taskbar sync is still needed.
+pub(crate) fn take_deferred_langbar_sync(pending: &Cell<bool>, cached: Option<bool>, latest_simplified: bool) -> bool {
+    pending.replace(false) && simplified_state_mismatched(cached, latest_simplified)
+}
+
 pub(crate) trait FocusTransferPort {
     fn clear_pending_meta(&mut self);
     fn transfer_pending_to_late(&mut self);
@@ -761,6 +934,27 @@ const PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_OVERRIDE: u32 = 4;
 const SHOW_RATE_LIMIT: Duration = Duration::from_secs(2);
 #[cfg(windows)]
 static LAST_SHOW: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Compile-time `ITfKeystrokeMgr::PreserveKey` GUIDs for `Ctrl+Alt+G` (distinct per `release-ids` build so
+/// release and dev TIPs never collide in TSF's preserved-key table).
+#[cfg(all(windows, feature = "release-ids"))]
+const GUID_PRESERVEDKEY_SIMPLIFIED: GUID = GUID::from_u128(0x9b6e_3e2a_8f4c_4d1a_9a3c_1f7e_2b8d_4c01);
+#[cfg(all(windows, not(feature = "release-ids")))]
+const GUID_PRESERVEDKEY_SIMPLIFIED: GUID = GUID::from_u128(0x9b6e_3e2a_8f4c_4d1a_9a3c_1f7e_2b8d_4c02);
+#[cfg(all(windows, feature = "release-ids"))]
+const GUID_PRESERVEDKEY_SIMPLIFIED_UP: GUID = GUID::from_u128(0x9b6e_3e2a_8f4c_4d1a_9a3c_1f7e_2b8d_4c03);
+#[cfg(all(windows, not(feature = "release-ids")))]
+const GUID_PRESERVEDKEY_SIMPLIFIED_UP: GUID = GUID::from_u128(0x9b6e_3e2a_8f4c_4d1a_9a3c_1f7e_2b8d_4c04);
+#[cfg(windows)]
+const SIMPLIFIED_PRESERVED_KEY: TF_PRESERVEDKEY = TF_PRESERVEDKEY {
+    uVKey: keys::VK_G,
+    uModifiers: TF_MOD_CONTROL | TF_MOD_ALT,
+};
+#[cfg(windows)]
+const SIMPLIFIED_PRESERVED_KEY_UP: TF_PRESERVEDKEY = TF_PRESERVEDKEY {
+    uVKey: keys::VK_G,
+    uModifiers: TF_MOD_CONTROL | TF_MOD_ALT | TF_MOD_ON_KEYUP,
+};
 
 #[cfg(windows)]
 /// Pending `ITfTextLayoutSink::OnLayoutChange` anchor retry state (R2: omits `Debug`; owns `cand::Show` which zeroes on `Drop`).
@@ -788,6 +982,12 @@ pub struct TextService {
     /// False before `ActivateEx`, after `Deactivate`, and in secure mode: the TIP does nothing.
     active: Cell<bool>,
     key_sink_on: Cell<bool>,
+    /// True when `ITfKeystrokeMgr::PreserveKey` registered `Ctrl+Alt+G` down/up on this thread.
+    simplified_key_preserved: Cell<bool>,
+    simplified_key_up_preserved: Cell<bool>,
+    /// Monotonic ms timestamp of the last handled `Ctrl+Alt+G` key-down while the chord remains held
+    /// (suppresses `OnPreservedKey` autorepeat and any duplicate `OnKeyDown` delivery).
+    simplified_hotkey_held: Cell<Option<u64>>,
     mgr_cookie: Cell<Option<u32>>,
     focus_cookie: Cell<Option<u32>>,
     /// `ITfSource` of `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and its advise cookie (broken in `unadvise()`).
@@ -823,6 +1023,10 @@ pub struct TextService {
     last_field_sensitive: Cell<bool>,
     /// Native TSF taskbar input-indicator button (`GUID_LBI_INPUTMODE`, WIN-W12).
     langbar: RefCell<Option<ComObject<LangBarButton>>>,
+    /// Deferred taskbar sync flag set inside `DoEditSession` (`poll_session`/`pending_key_session`)
+    /// when `cached_simplified()` mismatches `client::last_config()`, flushed strictly outside
+    /// `DoEditSession` in `poll_tick` and `flush_presentation` (zero COM re-entrancy).
+    langbar_sync_pending: Cell<bool>,
     /// Lone Shift tap state machine (`shift_tap.rs`).
     shift_tap: RefCell<ShiftTap>,
     /// Focus-switch and >= 30 s idle reminder tracker (`shift_tap.rs`, docs/spec/keys-and-composition.md §9.4).
@@ -1127,6 +1331,9 @@ impl TextService {
             thread_mgr: RefCell::new(None),
             active: Cell::new(false),
             key_sink_on: Cell::new(false),
+            simplified_key_preserved: Cell::new(false),
+            simplified_key_up_preserved: Cell::new(false),
+            simplified_hotkey_held: Cell::new(None),
             mgr_cookie: Cell::new(None),
             focus_cookie: Cell::new(None),
             openclose_source: RefCell::new(None),
@@ -1144,6 +1351,7 @@ impl TextService {
             last_focus_dim: RefCell::new(None),
             last_field_sensitive: Cell::new(false),
             langbar: RefCell::new(None),
+            langbar_sync_pending: Cell::new(false),
             shift_tap: RefCell::new(ShiftTap::default()),
             idle_hint: RefCell::new(IdleModeHintTracker::default()),
             last_char_kind: Cell::new(LastCharKind::Unknown),
@@ -1841,9 +2049,11 @@ impl TextService_Impl {
             let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
             let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
             self.last_char_kind.set(LastCharKind::Unknown);
+            self.simplified_hotkey_held.set(None);
             self.cand_closed();
             modehint::hide();
             self.poll_ended();
+            self.langbar_sync_pending.set(false);
             if self.layout_source.try_borrow().ok().is_some_and(|s| s.is_some()) {
                 self.schedule_layout_unadvise();
             }
@@ -1863,9 +2073,11 @@ impl TextService_Impl {
             let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
             let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
             self.last_char_kind.set(LastCharKind::Unknown);
+            self.simplified_hotkey_held.set(None);
             self.cand_closed();
             modehint::hide();
             self.poll_ended();
+            self.langbar_sync_pending.set(false);
             if self.layout_source.try_borrow().ok().is_some_and(|s| s.is_some()) {
                 self.schedule_layout_unadvise();
             }
@@ -2361,6 +2573,8 @@ impl TextService_Impl {
             self.apply_row_action(action);
             self.sync_layout_sink_for_comp();
         }
+        // Flush deferred taskbar sync unconditionally even when `due` is `None` (zero borrows held).
+        self.flush_pending_langbar_sync();
     }
 
     fn check_inertia(&self) {
@@ -2479,6 +2693,13 @@ impl TextService_Impl {
     /// The poll timer fired: when the poller says so, ask for an asynchronous edit session on the context the composition lives in; the poll and the write
     /// happen inside it (`poll_session`), now if the app grants it at once, else when it runs it.
     fn poll_tick(&self) {
+        self.poll_tick_inner();
+        // Flush any deferred taskbar sync unconditionally on EVERY poll_tick exit path
+        // (`in_pending_key()`, `req == None`, and normal `poll_session`), strictly outside `DoEditSession`.
+        self.flush_pending_langbar_sync();
+    }
+
+    fn poll_tick_inner(&self) {
         if self.poller.borrow().in_pending_key() {
             match client::peek_pending_key() {
                 PeekPending::None => {
@@ -2577,6 +2798,7 @@ impl TextService_Impl {
         );
         let outcome = process_pending_timer_reap(&mut port);
         self.finish_pending_key_reap(expected_ui_gen, outcome);
+        self.note_langbar_sync_if_mismatched();
     }
 
     fn finish_pending_key_reap(&self, expected_ui_gen: u64, outcome: TimerReapOutcome<PopupShow>) {
@@ -2631,6 +2853,7 @@ impl TextService_Impl {
         if let Ok(mut p) = self.poller.try_borrow_mut() {
             p.session(req, &mut PollSession { ec, svc: self, expected_ui_gen, t_out: Cell::new(0) });
         }
+        self.note_langbar_sync_if_mismatched();
     }
 
     /// The core's candidate window / prediction row is gone, or the composition it belonged to ended.
@@ -2759,7 +2982,8 @@ impl TextService_Impl {
             return;
         };
         let initial_ascii = self.current_ascii_mode();
-        let btn = ComObject::new(LangBarButton::new(self.to_object(), initial_ascii));
+        let initial_simplified = client::last_config().is_some_and(|c| c.simplified_output);
+        let btn = ComObject::new(LangBarButton::new(self.to_object(), initial_ascii, initial_simplified));
         let item: ITfLangBarItem = btn.to_interface::<ITfLangBarItemButton>().into();
         // Zero `RefCell` borrows held across `AddItem`, because TSF synchronously calls `GetInfo`/`GetStatus`/`GetIcon`/`AdviseSink`.
         // SAFETY: live `ITfLangBarItemMgr` and live COM `ITfLangBarItem`.
@@ -2773,12 +2997,195 @@ impl TextService_Impl {
         }
     }
 
+    /// Zero-syscall read of the live taskbar button's cached `simplified` state.
+    fn cached_langbar_simplified(&self) -> Option<bool> {
+        self.langbar
+            .try_borrow()
+            .ok()
+            .and_then(|slot| slot.as_ref().and_then(|b| b.cached_simplified()))
+    }
+
     /// Synchronizes the taskbar icon and tooltip with the focused document's current mode (zero borrow across `OnUpdate`).
     pub(crate) fn sync_langbar_icon(&self, force_notify: bool) {
+        self.langbar_sync_pending.set(false);
         let btn = self.langbar.try_borrow().ok().and_then(|slot| slot.clone());
         if let Some(btn) = btn {
-            btn.sync_state(self.current_ascii_mode(), force_notify);
+            let simplified = client::last_config().is_some_and(|c| c.simplified_output);
+            btn.sync_state(self.current_ascii_mode(), simplified, force_notify);
         }
+    }
+
+    /// Zero-syscall mismatch check against `client::last_config().simplified_output`;
+    /// invokes `sync_langbar_icon(false)` ONLY when mismatched.
+    /// MUST be called strictly outside `DoEditSession` with zero `RefCell` borrows held.
+    fn sync_langbar_if_simplified_mismatched(&self) {
+        let latest = client::last_config().is_some_and(|c| c.simplified_output);
+        if simplified_state_mismatched(self.cached_langbar_simplified(), latest) {
+            self.sync_langbar_icon(false);
+        }
+    }
+
+    /// Records a deferred taskbar sync inside `DoEditSession` (zero COM / zero registry / zero `RefCell` borrows held across calls).
+    fn note_langbar_sync_if_mismatched(&self) {
+        let latest = client::last_config().is_some_and(|c| c.simplified_output);
+        let _ = note_deferred_langbar_sync(&self.langbar_sync_pending, self.cached_langbar_simplified(), latest);
+    }
+
+    /// Flushes `langbar_sync_pending` outside `DoEditSession` with zero `RefCell` borrows held.
+    fn flush_pending_langbar_sync(&self) {
+        let latest = client::last_config().is_some_and(|c| c.simplified_output);
+        if take_deferred_langbar_sync(&self.langbar_sync_pending, self.cached_langbar_simplified(), latest) {
+            self.sync_langbar_icon(false);
+        }
+    }
+
+    /// Shared authorization & eligibility gate for `Ctrl+Alt+G` (runs in `test_key_down`, `key_down`, and
+    /// `preserved_key`, strictly before repeat suppression and without calling `client::ready()`).
+    fn is_simplified_hotkey_eligible(&self, ctx: &ITfContext) -> bool {
+        if !client::may_connect()
+            || !client::may_menu_action()
+            || !client::allow_learning_process()
+            || client::version_mismatch()
+        {
+            return false;
+        }
+        // SAFETY: live `ITfContext`; read-only TSF view/window query (zero `SendMessage`, zero `RefCell` borrows held).
+        let edit_kind = unsafe { crate::privacy_gate::classify_context_edit(ctx) };
+        simplified_hotkey_eligible(true, true, true, false, edit_kind)
+    }
+
+    /// Handles `Ctrl+Alt+G` from either `OnPreservedKey` (native TSF hosts) or `key_down` (IMM32/CUAS fallback),
+    /// with zero `RefCell` borrows held across COM or pipe calls.
+    fn handle_simplified_hotkey_down(&self, ctx: &ITfContext, lparam_repeat: bool) -> Result<bool> {
+        let now = client::now_ms();
+        // Only an already-latched press (which previously passed eligibility + SYNC_READ in this focus) may
+        // short-circuit before SYNC_READ; an unlatched `lparam_repeat` still runs SYNC_READ so PASSWORD_OR_PIN
+        // / FAIL_CLOSED contexts never eat or latch on autorepeat.
+        let held_repeat = is_simplified_hotkey_held(self.simplified_hotkey_held.get(), now);
+        match decide_simplified_hotkey_key_down(
+            self.is_simplified_hotkey_eligible(ctx),
+            held_repeat,
+        ) {
+            SimplifiedHotkeyKeyDownAction::IneligiblePass => {
+                self.simplified_hotkey_held.set(None);
+                self.last_char_kind.set(LastCharKind::Unknown);
+                return Ok(false);
+            }
+            SimplifiedHotkeyKeyDownAction::RepeatEat => {
+                self.simplified_hotkey_held.set(Some(now));
+                return Ok(true);
+            }
+            SimplifiedHotkeyKeyDownAction::ProceedToPrivacyGate => {}
+        }
+        // Fail-closed SYNC_READ privacy gate + best-effort caret target capture strictly before any pipe IPC.
+        let sampled = Rc::new(Cell::new(None));
+        let target = Rc::new(Cell::new(None));
+        let (s2, t2, ctx2) = (sampled.clone(), target.clone(), ctx.clone());
+        let svc = self.to_object();
+        let granted = doc::request(ctx, self.tid.get(), doc::SYNC_READ, move |ec| {
+            let svc = svc.get();
+            // Clone `Comp` out of `self.comp` BEFORE any COM call (`same_com_identity` / `GetRange`).
+            let comp_owned = svc.comp.try_borrow().ok().and_then(|slot| slot.clone());
+            let matching_comp = comp_owned
+                .filter(|c| same_com_identity(&c.ctx, &ctx2))
+                .map(|c| c.composition);
+            let comp_range = matching_comp.as_ref().and_then(|comp| {
+                // SAFETY: live composition verified to belong to `ctx2` in `ec`.
+                unsafe { comp.GetRange().ok() }
+            });
+            // SAFETY: `ec` is the active read edit session for `ctx2`.
+            let verdict = unsafe { crate::privacy_gate::sample_context(ec, &ctx2, comp_range.as_ref()) };
+            s2.set(Some(verdict));
+            if !verdict.blocks_hint() {
+                t2.set(modehint::capture_from_context(ec, &ctx2, matching_comp.as_ref()));
+            }
+            Ok(())
+        });
+        let privacy = eval_simplified_hotkey_privacy(granted.is_ok(), sampled.get());
+        if let Some(sens) = privacy.field_sensitive {
+            self.last_field_sensitive.set(sens);
+        }
+        if privacy.reset_last_char_kind {
+            self.last_char_kind.set(LastCharKind::Unknown);
+        }
+        match decide_simplified_hotkey_post_privacy(privacy.allow_toggle, lparam_repeat) {
+            SimplifiedHotkeyPostPrivacyAction::DenyPass => {
+                self.simplified_hotkey_held.set(None);
+                return Ok(false);
+            }
+            SimplifiedHotkeyPostPrivacyAction::RepeatEatNoIpc => {
+                self.simplified_hotkey_held.set(Some(now));
+                return Ok(true);
+            }
+            SimplifiedHotkeyPostPrivacyAction::ToggleAndEat => {}
+        }
+        // Latch before IPC so held autorepeat or any duplicate OnKeyDown delivery is eaten without double-toggling.
+        self.simplified_hotkey_held.set(Some(now));
+        // All security/privacy gates passed: toggle via host (zero RefCell borrows held).
+        // Return Ok(true) even if `menu_action_with_prev` returns `None` so IMM32/CUAS matches `test_key_down`.
+        match client::menu_action_with_prev(shanjie_win_proto::MenuAction::ToggleSimplifiedOutput) {
+            Some((prev_simplified, cfg)) => {
+                if self.active.get() {
+                    self.sync_langbar_icon(true);
+                    if should_show_simplified_popup(prev_simplified, cfg.simplified_output) {
+                        if let Some(hint_target) = target.take() {
+                            modehint::show_simplified(hint_target, cfg.simplified_output);
+                        }
+                    }
+                }
+            }
+            None => {
+                if self.active.get() {
+                    self.sync_langbar_if_simplified_mismatched();
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Handles `ITfKeyEventSink::OnPreservedKey` for `Ctrl+Alt+G` (required on native TSF hosts such as
+    /// Windows 11 Notepad and Chromium, where TSF bypasses `OnTestKeyDown`/`OnKeyDown` for `Alt`-modified chords).
+    fn preserved_key(&self, pic: Ref<'_, ITfContext>, rguid: *const GUID) -> Result<bool> {
+        if rguid.is_null() {
+            return Ok(false);
+        }
+        // SAFETY: checked non-null; TSF passes a valid GUID pointer.
+        let guid = unsafe { *rguid };
+        if guid == GUID_PRESERVEDKEY_SIMPLIFIED_UP {
+            self.simplified_hotkey_held.set(None);
+            return Ok(false);
+        }
+        if guid != GUID_PRESERVEDKEY_SIMPLIFIED {
+            return Ok(false);
+        }
+        self.shift_tap.borrow_mut().interrupt();
+        if !self.active.get() || client::blocked() {
+            self.simplified_hotkey_held.set(None);
+            self.last_char_kind.set(LastCharKind::Unknown);
+            return Ok(false);
+        }
+        if client::has_pending_key() {
+            self.simplified_hotkey_held.set(None);
+            return Ok(false);
+        }
+        let Ok(ctx) = pic.ok() else {
+            self.simplified_hotkey_held.set(None);
+            return Ok(false);
+        };
+        let ctx = ctx.clone();
+        self.on_key_focus_reconcile(&ctx);
+        let _ = self.sync_observed_openclose();
+        if !Self::context_usable(&ctx) {
+            self.simplified_hotkey_held.set(None);
+            self.last_char_kind.set(LastCharKind::Unknown);
+            return Ok(false);
+        }
+        // Verify exact Ctrl+Alt (!Shift, !Win) via GetKeyState so Ctrl+Alt+Shift+G / Ctrl+Alt+Win+G pass through.
+        if !keys::is_simplified_hotkey(keys::VK_G, read_mods()) {
+            self.simplified_hotkey_held.set(None);
+            return Ok(false);
+        }
+        self.handle_simplified_hotkey_down(&ctx, false)
     }
 
     /// Shared mode-toggle entry point for both taskbar `OnClick` and lone Shift release (WIN-SHIFT-TOGGLE §2.1).
@@ -2978,6 +3385,23 @@ impl TextService_Impl {
             let ks: ITfKeystrokeMgr = mgr.cast()?;
             ks.AdviseKeyEventSink(tid, &self.to_interface::<ITfKeyEventSink>(), true)?;
             self.key_sink_on.set(true);
+            // Best-effort TSF PreserveKey for Ctrl+Alt+G (native TSF hosts skip OnTestKeyDown/OnKeyDown
+            // for Alt-modified chords). Gated on process-level privileges (zero pipe, zero HKCU) and never
+            // fails ActivateEx if another TIP already reserved the chord.
+            if should_preserve_simplified_hotkey(
+                client::may_connect(),
+                client::may_menu_action(),
+                client::allow_learning_process(),
+            ) {
+                let desc_down: Vec<u16> = "Shanjie Toggle Simplified Output".encode_utf16().collect();
+                if ks.PreserveKey(tid, &GUID_PRESERVEDKEY_SIMPLIFIED, &SIMPLIFIED_PRESERVED_KEY, &desc_down).is_ok() {
+                    self.simplified_key_preserved.set(true);
+                    let desc_up: Vec<u16> = "Shanjie Toggle Simplified Output (Up)".encode_utf16().collect();
+                    if ks.PreserveKey(tid, &GUID_PRESERVEDKEY_SIMPLIFIED_UP, &SIMPLIFIED_PRESERVED_KEY_UP, &desc_up).is_ok() {
+                        self.simplified_key_up_preserved.set(true);
+                    }
+                }
+            }
             let src: ITfSource = mgr.cast()?;
             let a: IUnknown = self.to_interface::<ITfThreadMgrEventSink>().cast()?;
             self.mgr_cookie.set(Some(src.AdviseSink(&ITfThreadMgrEventSink::IID, &a)?));
@@ -3144,6 +3568,18 @@ impl TextService_Impl {
                     let _ = src.UnadviseSink(c);
                 }
             }
+            let unpreserve_down = self.simplified_key_preserved.replace(false);
+            let unpreserve_up = self.simplified_key_up_preserved.replace(false);
+            if unpreserve_down || unpreserve_up {
+                if let Ok(ks) = mgr.cast::<ITfKeystrokeMgr>() {
+                    if unpreserve_up {
+                        let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_SIMPLIFIED_UP, &SIMPLIFIED_PRESERVED_KEY_UP);
+                    }
+                    if unpreserve_down {
+                        let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_SIMPLIFIED, &SIMPLIFIED_PRESERVED_KEY);
+                    }
+                }
+            }
             if self.key_sink_on.replace(false) {
                 if let Ok(ks) = mgr.cast::<ITfKeystrokeMgr>() {
                     let _ = ks.UnadviseKeyEventSink(self.tid.get());
@@ -3181,6 +3617,8 @@ impl TextService_Impl {
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
             self.last_field_sensitive.set(false);
+            self.langbar_sync_pending.set(false);
+            self.simplified_hotkey_held.set(None);
             cand::destroy();
             self.kill_present_timer();
             self.kill_inertia_timer();
@@ -3231,6 +3669,7 @@ impl TextService_Impl {
     fn test_key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
         if self.observe_shift_or_interrupt_down(vk, lparam) {
+            self.simplified_hotkey_held.set(None);
             return Ok(false);
         }
 
@@ -3249,36 +3688,45 @@ impl TextService_Impl {
         let ctx = pic.ok()?;
         self.on_key_focus_reconcile(ctx);
         let open = self.sync_observed_openclose();
-        if !open {
-            if Self::context_usable(ctx) {
-                let mods = read_mods();
-                if closed_openclose_allows_cjk_spacing(
-                    self.comp.borrow().is_some(),
-                    self.sel_open.get(),
-                    client::has_pending_key(),
-                    self.cjk_spacing_active(),
-                    self.last_char_kind.get() == LastCharKind::Han,
-                    cjk_spacing::strict_ascii_alnum(vk, mods).is_some(),
-                ) {
-                    // SAFETY: no preconditions.
-                    timing::diag_value(timing::EV_TEST_TRUE_THREAD, unsafe { GetCurrentThreadId() } as u64);
-                    return Ok(true);
-                }
-                self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
-                self.maybe_show_passthrough_idle_hint(ctx, vk, mods, true);
-            } else {
-                self.last_char_kind.set(LastCharKind::Unknown);
-            }
-            timing::diag(timing::EV_TEST_CLOSED);
-            return Ok(false);
-        }
         if !Self::context_usable(ctx) {
             self.last_char_kind.set(LastCharKind::Unknown);
-            timing::diag(timing::EV_TEST_CONTEXT);
+            timing::diag(if open { timing::EV_TEST_CONTEXT } else { timing::EV_TEST_CLOSED });
             return Ok(false);
         }
         let mods = read_mods();
+        if clears_simplified_hotkey_held_on_down(vk, mods, shift_tap::is_repeat_lparam(lparam.0)) {
+            self.simplified_hotkey_held.set(None);
+        }
         let has_pending = client::has_pending_key();
+        if !has_pending && keys::is_simplified_hotkey(vk, mods) {
+            if self.is_simplified_hotkey_eligible(ctx) {
+                // SAFETY: no preconditions.
+                timing::diag_value(timing::EV_TEST_TRUE_THREAD, unsafe { GetCurrentThreadId() } as u64);
+                return Ok(true);
+            }
+            self.last_char_kind.set(LastCharKind::Unknown);
+            return Ok(false);
+        }
+        if !open {
+            if closed_openclose_allows_cjk_spacing(
+                self.comp.borrow().is_some(),
+                self.sel_open.get(),
+                has_pending,
+                self.cjk_spacing_active(),
+                self.last_char_kind.get() == LastCharKind::Han,
+                cjk_spacing::strict_ascii_alnum(vk, mods).is_some(),
+            ) {
+                // SAFETY: no preconditions.
+                timing::diag_value(timing::EV_TEST_TRUE_THREAD, unsafe { GetCurrentThreadId() } as u64);
+                return Ok(true);
+            }
+            if !preserves_last_char_kind(vk, mods) {
+                self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
+            }
+            self.maybe_show_passthrough_idle_hint(ctx, vk, mods, true);
+            timing::diag(timing::EV_TEST_CLOSED);
+            return Ok(false);
+        }
         let has_comp = self.comp.borrow().is_some();
         let ascii_mode = self.is_ascii_mode(ctx);
         let cjk_spacing_han = self.cjk_spacing_active() && self.last_char_kind.get() == LastCharKind::Han;
@@ -3307,6 +3755,9 @@ impl TextService_Impl {
                     self.maybe_show_passthrough_idle_hint(ctx, vk, mods, ascii_mode);
                     return Ok(false);
                 }
+                // Cold-start / post-60s-idle reconnect: Welcome just populated `LAST_CONFIG`;
+                // zero-syscall mismatch check updates taskbar "解" <-> "簡" outside any edit session.
+                self.sync_langbar_if_simplified_mismatched();
                 // A connection made or replaced just now may belong to a host with another ClientConfig: decide again with the live one.
                 let eat = client::config().is_some_and(|cfg| may_eat(&cfg, false, false, k));
                 if eat {
@@ -3348,13 +3799,18 @@ impl TextService_Impl {
         if !self.active.get() || client::blocked() || client::has_pending_key() {
             return Ok(false);
         }
-        let ctx = pic.ok()?.clone();
+        let Ok(ctx) = pic.ok() else {
+            self.simplified_hotkey_held.set(None);
+            return Ok(false);
+        };
+        let ctx = ctx.clone();
         if !Self::context_usable(&ctx) {
             return Ok(false);
         }
         let Some(cfg) = client::config_for_shift_tap() else {
             return Ok(false);
         };
+        self.sync_langbar_if_simplified_mismatched();
         if !cfg.shift_toggle || !shift_tap::side_allowed(cfg.shift_side, side) {
             return Ok(false);
         }
@@ -3366,23 +3822,26 @@ impl TextService_Impl {
     }
 
     fn test_key_up(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
+        if clears_simplified_hotkey_held_on_up(wparam.0 as u32) {
+            self.simplified_hotkey_held.set(None);
+        }
         self.handle_shift_up(pic, wparam, lparam)
     }
 
     fn key_up(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
+        if clears_simplified_hotkey_held_on_up(wparam.0 as u32) {
+            self.simplified_hotkey_held.set(None);
+        }
         self.handle_shift_up(pic, wparam, lparam)
     }
 
     fn key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
         if self.observe_shift_or_interrupt_down(vk, lparam) {
+            self.simplified_hotkey_held.set(None);
             return Ok(false);
         }
         let t0 = timing::now_us();
-        // Every key: an edit session the poll timer asked for before it must not ask or write after it,
-        // and any deferred poll presentation is invalidated.
-        self.poller.borrow_mut().key();
-        self.invalidate_presentation();
         // SAFETY: no preconditions.
         timing::diag_value(timing::EV_KEYDOWN_THREAD, unsafe { GetCurrentThreadId() } as u64);
         if !self.active.get() {
@@ -3395,16 +3854,30 @@ impl TextService_Impl {
             timing::diag(timing::EV_KD_UNUSABLE);
             return Ok(false);
         }
-        let ctx = pic.ok()?.clone();
+        let Ok(ctx) = pic.ok() else {
+            self.simplified_hotkey_held.set(None);
+            return Ok(false);
+        };
+        let ctx = ctx.clone();
         self.on_key_focus_reconcile(&ctx);
         let open = self.sync_observed_openclose();
         let mods = read_mods();
+        if clears_simplified_hotkey_held_on_down(vk, mods, shift_tap::is_repeat_lparam(lparam.0)) {
+            self.simplified_hotkey_held.set(None);
+        }
+        if !Self::context_usable(&ctx) {
+            self.last_char_kind.set(LastCharKind::Unknown);
+            timing::diag(if open { timing::EV_KD_CONTEXT } else { timing::EV_KD_CLOSED });
+            return Ok(false);
+        }
+        if !client::has_pending_key() && keys::is_simplified_hotkey(vk, mods) {
+            return self.handle_simplified_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
+        }
+        // Every normal key: an edit session the poll timer asked for before it must not ask or write after it,
+        // and any deferred poll presentation is invalidated.
+        self.poller.borrow_mut().key();
+        self.invalidate_presentation();
         if !open {
-            if !Self::context_usable(&ctx) {
-                self.last_char_kind.set(LastCharKind::Unknown);
-                timing::diag(timing::EV_KD_CLOSED);
-                return Ok(false);
-            }
             if !closed_openclose_allows_cjk_spacing(
                 self.comp.borrow().is_some(),
                 self.sel_open.get(),
@@ -3413,16 +3886,13 @@ impl TextService_Impl {
                 self.last_char_kind.get() == LastCharKind::Han,
                 cjk_spacing::strict_ascii_alnum(vk, mods).is_some(),
             ) {
-                self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
+                if !preserves_last_char_kind(vk, mods) {
+                    self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
+                }
                 self.maybe_show_passthrough_idle_hint(&ctx, vk, mods, true);
                 timing::diag(timing::EV_KD_CLOSED);
                 return Ok(false);
             }
-        }
-        if !Self::context_usable(&ctx) {
-            self.last_char_kind.set(LastCharKind::Unknown);
-            timing::diag(timing::EV_KD_CONTEXT);
-            return Ok(false);
         }
         let ascii_mode = !open || self.is_ascii_mode(&ctx);
         let shift_toggle_on = client::last_config().is_some_and(|c| c.shift_toggle);
@@ -3521,12 +3991,14 @@ impl TextService_Impl {
                 timing::diag_value(timing::EV_KEY_SESSION_REFUSED, e.code().0 as u32 as u64);
                 self.poll_sync();
                 self.sync_layout_sink_for_comp();
+                self.sync_langbar_if_simplified_mismatched();
                 return Ok(false);
             }
             let o = outcome.take();
             if o.still_pending {
                 cand::prewarm();
                 self.poll_sync();
+                self.sync_langbar_if_simplified_mismatched();
                 return Ok(true);
             }
             if o.entered_pending {
@@ -3539,6 +4011,7 @@ impl TextService_Impl {
                 self.poller.borrow_mut().enter_pending_key(client::now_ms());
                 self.poll_sync();
                 self.sync_layout_sink_for_comp();
+                self.sync_langbar_if_simplified_mismatched();
                 return Ok(true);
             }
             if o.pass {
@@ -3546,6 +4019,7 @@ impl TextService_Impl {
                 self.poll_ended();
                 self.sync_layout_sink_for_comp();
                 self.sync_openclose_if_idle_ascii();
+                self.sync_langbar_if_simplified_mismatched();
                 return Ok(o.eaten);
             }
             if o.ran || o.eaten {
@@ -3572,6 +4046,7 @@ impl TextService_Impl {
                 self.sync_layout_sink_for_comp();
                 self.sync_openclose_if_idle_ascii();
             }
+            self.sync_langbar_if_simplified_mismatched();
             return Ok(o.eaten);
         }
         let window = self.sel_open.get();
@@ -3614,14 +4089,16 @@ impl TextService_Impl {
             if idle_due && shift_toggle_on {
                 self.show_idle_mode_hint(&ctx, true);
             }
-            self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
+            if !preserves_last_char_kind(vk, mods) {
+                self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
+            }
             return Ok(false);
         }
         let Some(raw_k) = map_key(vk, mods, self.page_keys_open.get()) else {
             if idle_due && shift_toggle_on {
                 self.show_idle_mode_hint(&ctx, ascii_mode);
             }
-            if !composing_now {
+            if !composing_now && !preserves_last_char_kind(vk, mods) {
                 self.last_char_kind.set(cjk_spacing::passthrough_next_kind(vk, mods));
             }
             timing::diag(timing::EV_KD_UNMAPPED);
@@ -3811,6 +4288,7 @@ impl TextService_Impl {
                 self.poller.borrow_mut().enter_pending_key(client::now_ms());
                 self.poll_sync();
                 self.sync_layout_sink_for_comp();
+                self.sync_langbar_if_simplified_mismatched();
                 return Ok(true);
             }
             self.clear_pending_key_meta();
@@ -3819,6 +4297,7 @@ impl TextService_Impl {
             self.cand_closed();
             self.poll_ended();
             self.sync_layout_sink_for_comp();
+            self.sync_langbar_if_simplified_mismatched();
             return Ok(false);
         }
         // The candidate window / prediction bar follows the answer, outside the edit session.
@@ -3866,6 +4345,7 @@ impl TextService_Impl {
         } else if granted.is_err() {
             self.sync_layout_sink_for_comp();
         }
+        self.sync_langbar_if_simplified_mismatched();
         Ok(o.eaten && granted.is_ok())
     }
 
@@ -3969,6 +4449,7 @@ impl TextService_Impl {
                                     self.sync_layout_sink_for_comp();
                                 }
                             }
+                            self.sync_langbar_if_simplified_mismatched();
                             return;
                         }
                         CandPendingAction::Proceed => {}
@@ -4131,6 +4612,7 @@ impl TextService_Impl {
                         self.poller.borrow_mut().enter_pending_key(client::now_ms());
                         self.poll_sync();
                         self.sync_layout_sink_for_comp();
+                        self.sync_langbar_if_simplified_mismatched();
                         return;
                     }
                     self.clear_pending_key_meta();
@@ -4139,6 +4621,7 @@ impl TextService_Impl {
                     self.cand_closed();
                     self.poll_ended();
                     self.sync_layout_sink_for_comp();
+                    self.sync_langbar_if_simplified_mismatched();
                     return;
                 }
                 if o.ran || o.eaten {
@@ -4175,6 +4658,7 @@ impl TextService_Impl {
                 } else {
                     self.sync_layout_sink_for_comp();
                 }
+                self.sync_langbar_if_simplified_mismatched();
             },
             || {
                 self.clear_null_focus_defer();
@@ -4190,6 +4674,7 @@ impl TextService_Impl {
                 self.cand_closed();
                 modehint::hide();
                 self.poll_ended();
+                self.langbar_sync_pending.set(false);
                 if self.layout_source.try_borrow().ok().is_some_and(|s| s.is_some()) {
                     self.schedule_layout_unadvise();
                 }
@@ -4266,6 +4751,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         self.guarded(|| {
             let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
             let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
+            self.simplified_hotkey_held.set(None);
             Ok(())
         })
     }
@@ -4281,8 +4767,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnKeyUp(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         self.guarded_key(|| self.key_up(pic, wparam, lparam))
     }
-    fn OnPreservedKey(&self, _pic: Ref<'_, ITfContext>, _rguid: *const GUID) -> Result<BOOL> {
-        Ok(FALSE)
+    fn OnPreservedKey(&self, pic: Ref<'_, ITfContext>, rguid: *const GUID) -> Result<BOOL> {
+        self.guarded_key(|| self.preserved_key(pic, rguid))
     }
 }
 
@@ -4357,6 +4843,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
             self.last_field_sensitive.set(false);
+            self.simplified_hotkey_held.set(None);
             if let Ok(d) = pdimfocus.ok() {
                 let _ = self.cancel_null_focus_timer();
                 let since = self.null_focus_since_ms.take();
@@ -4459,6 +4946,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
             self.last_field_sensitive.set(false);
+            self.simplified_hotkey_held.set(None);
             let cur_dim = self
                 .thread_mgr
                 .borrow()
@@ -4489,6 +4977,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
             self.last_field_sensitive.set(false);
+            self.simplified_hotkey_held.set(None);
             modehint::hide();
             self.end_own_composition();
             self.sync_openclose_if_idle_ascii();
@@ -5857,6 +6346,64 @@ mod tests {
         assert!(!should_show_post_key_idle_hint(idle_due_4, Some(welcome_mismatch), false));
     }
 
+    #[test]
+    fn shift_enter_commit_only_tip_preserves_cjk_spacing_and_interrupts_shift_tap() {
+        use crate::cjk_spacing::{self, LastCharKind};
+        use crate::shift_tap::{ShiftEnv, ShiftSide, ShiftTap};
+
+        let shift = Mods { shift: true, ..Mods::default() };
+        let shift_bits = mods_to_bits(shift);
+        let shift_enter_key = keys::map_key(0x0D, shift, false).expect("VK_RETURN maps to Key");
+        assert_eq!(shift_enter_key.kind, 3);
+        assert_eq!(shift_enter_key.modifiers, keys::MOD_SHIFT);
+        let cfg = ClientConfig::default();
+
+        // 1. may_eat claims Shift+Enter while composing and passes it through when idle.
+        assert!(keys::may_eat(&cfg, true, false, shift_enter_key));
+        assert!(!keys::may_eat(&cfg, false, false, shift_enter_key));
+
+        // 2. When host sets `out.handled == true` with non-empty `out.commit` (`ShiftEnterCommitOnly = 1`),
+        //    `apply_key_out_port` eats the key (`eaten = true`), skips `note_unhandled_passthrough`, and
+        //    `cjk_spacing::apply` preserves `LastCharKind::Han`.
+        let mut out_handled = out_with("", "你", -1, 0, vec![]);
+        out_handled.handled = true;
+        assert_eq!(passthrough_commit_char(true, &out_handled, 0x0D, shift), None);
+        let (_, kind_after_commit) = cjk_spacing::apply(LastCharKind::Unknown, &out_handled.commit);
+        assert_eq!(kind_after_commit, LastCharKind::Han);
+
+        let make_meta = || PendingKeyMeta {
+            vk: 0x0D,
+            mods: shift_bits,
+            composing_before: true,
+            t_start_us: 1_000,
+        };
+        let mut port_on = MockTipPort::new(make_meta());
+        let applied_on = apply_key_out_port(&mut port_on, make_meta(), &out_handled, 2_000, 1).expect("apply ok");
+        assert!(applied_on.eaten, "Shift+Enter commit-only must be eaten (no newline to app)");
+        assert!(port_on.unhandled_passthroughs.is_empty(), "handled=true must not call note_unhandled_passthrough");
+        assert_eq!(port_on.kind_reset_calls, 0);
+
+        // Contrast: `out.handled == false` (`ShiftEnterCommitOnly = 0`) notifies unhandled passthrough
+        // so `LastCharKind` resets to `Unknown` via `passthrough_next_kind(0x0D, shift)`.
+        let mut out_unhandled = out_with("", "你", -1, 0, vec![]);
+        out_unhandled.handled = false;
+        assert_eq!(passthrough_commit_char(true, &out_unhandled, 0x0D, shift), None);
+        let mut port_off = MockTipPort::new(make_meta());
+        let applied_off = apply_key_out_port(&mut port_off, make_meta(), &out_unhandled, 2_000, 1).expect("apply ok");
+        assert!(!applied_off.eaten);
+        assert_eq!(port_off.unhandled_passthroughs, vec![0x0D]);
+        assert_eq!(cjk_spacing::passthrough_next_kind(0x0D, shift), LastCharKind::Unknown);
+
+        // 3. `VK_RETURN` (0x0D) is a non-Shift key -> `observe_shift_or_interrupt_down` calls `shift_tap.interrupt()`,
+        //    so releasing Shift after `Shift+Enter` never triggers a Chinese/English toggle.
+        #[cfg(windows)]
+        assert!(!crate::shift_tap::is_shift_vk(0x0D));
+        let mut tap = ShiftTap::default();
+        tap.on_shift_down(ShiftSide::Left, false, ShiftEnv { left_down: true, ..Default::default() }, 1_000);
+        tap.interrupt();
+        assert_eq!(tap.on_shift_up(ShiftSide::Left, ShiftEnv::default(), 1_050), None);
+    }
+
     #[cfg(windows)]
     fn well_known_sid_bytes(kind: windows::Win32::Security::WELL_KNOWN_SID_TYPE) -> Vec<u8> {
         use windows::Win32::Security::{CreateWellKnownSid, PSID};
@@ -5939,11 +6486,228 @@ mod tests {
         assert!(!should_show_break_hint(&out, true), "non-empty candidates suppress break hint in ASCII mode");
     }
 
+    #[test]
+    fn simplified_hotkey_eligibility_enforces_all_five_security_gates() {
+        use crate::privacy_gate::HwndEditKind;
+        assert!(simplified_hotkey_eligible(true, true, true, false, HwndEditKind::Other));
+        assert!(simplified_hotkey_eligible(true, true, true, false, HwndEditKind::RichEditNonPassword));
+        // Each gate fails closed independently.
+        assert!(!simplified_hotkey_eligible(false, true, true, false, HwndEditKind::Other), "!may_connect refused");
+        assert!(!simplified_hotkey_eligible(true, false, true, false, HwndEditKind::Other), "!may_menu_action refused");
+        assert!(!simplified_hotkey_eligible(true, true, false, false, HwndEditKind::Other), "password manager refused");
+        assert!(!simplified_hotkey_eligible(true, true, true, true, HwndEditKind::Other), "version_mismatch refused");
+        assert!(!simplified_hotkey_eligible(true, true, true, false, HwndEditKind::Password), "ES_PASSWORD refused");
+    }
+
+    #[test]
+    fn simplified_hotkey_preserve_key_gate_and_repeat_latch_rules() {
+        assert!(should_preserve_simplified_hotkey(true, true, true));
+        assert!(!should_preserve_simplified_hotkey(false, true, true), "!may_connect skips PreserveKey");
+        assert!(!should_preserve_simplified_hotkey(true, false, true), "!may_menu_action skips PreserveKey");
+        assert!(!should_preserve_simplified_hotkey(true, true, false), "password manager skips PreserveKey");
+
+        // Only an already-latched press suppresses pre-SYNC_READ within SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS.
+        assert!(!is_simplified_hotkey_held(None, 1000));
+        assert!(is_simplified_hotkey_held(Some(1000), 1000));
+        assert!(is_simplified_hotkey_held(Some(1000), 1000 + SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS));
+        // Self-heals after SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS if a host skipped key-up.
+        assert!(!is_simplified_hotkey_held(Some(1000), 1000 + SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS + 1));
+
+        // Post-SYNC_READ decision: PASSWORD_OR_PIN / FAIL_CLOSED (allow_toggle == false) NEVER eats or latches,
+        // even when lparam_repeat == true; allowed unlatched autorepeat eats without IPC.
+        assert_eq!(
+            decide_simplified_hotkey_post_privacy(false, false),
+            SimplifiedHotkeyPostPrivacyAction::DenyPass
+        );
+        assert_eq!(
+            decide_simplified_hotkey_post_privacy(false, true),
+            SimplifiedHotkeyPostPrivacyAction::DenyPass
+        );
+        assert_eq!(
+            decide_simplified_hotkey_post_privacy(true, true),
+            SimplifiedHotkeyPostPrivacyAction::RepeatEatNoIpc
+        );
+        assert_eq!(
+            decide_simplified_hotkey_post_privacy(true, false),
+            SimplifiedHotkeyPostPrivacyAction::ToggleAndEat
+        );
+
+        // Key-down clearing: Ctrl+Alt+G keeps latch; fresh Ctrl/Alt down or any other key clears latch.
+        let plain = Mods::default();
+        let ctrl_alt = Mods { ctrl: true, alt: true, ..plain };
+        let ctrl = Mods { ctrl: true, ..plain };
+        assert!(!clears_simplified_hotkey_held_on_down(keys::VK_G, ctrl_alt, false));
+        assert!(!clears_simplified_hotkey_held_on_down(keys::VK_G, ctrl_alt, true));
+        assert!(clears_simplified_hotkey_held_on_down(keys::VK_G, plain, false), "plain G clears stale latch");
+        assert!(clears_simplified_hotkey_held_on_down(0x11, ctrl, false), "fresh Ctrl down clears latch");
+        assert!(!clears_simplified_hotkey_held_on_down(0x11, ctrl, true), "autorepeat Ctrl keeps latch");
+        assert!(clears_simplified_hotkey_held_on_down(0x20, plain, false), "other key clears latch");
+
+        // Key-up clearing: G or any Ctrl/Alt releases latch; unrelated keys do not.
+        for vk in [keys::VK_G, 0x11, 0xA2, 0xA3, 0x12, 0xA4, 0xA5] {
+            assert!(clears_simplified_hotkey_held_on_up(vk), "vk {vk:#x} up clears latch");
+        }
+        assert!(!clears_simplified_hotkey_held_on_up(0x41));
+        assert!(!clears_simplified_hotkey_held_on_up(0x20));
+    }
+
+    #[test]
+    fn simplified_hotkey_key_down_checks_eligibility_strictly_before_repeat() {
+        // Ineligible autorepeat MUST pass through (never eat VK_PROCESSKEY in disallowed contexts).
+        assert_eq!(decide_simplified_hotkey_key_down(false, true), SimplifiedHotkeyKeyDownAction::IneligiblePass);
+        assert_eq!(decide_simplified_hotkey_key_down(false, false), SimplifiedHotkeyKeyDownAction::IneligiblePass);
+        // Eligible autorepeat eats without re-toggling.
+        assert_eq!(decide_simplified_hotkey_key_down(true, true), SimplifiedHotkeyKeyDownAction::RepeatEat);
+        // Eligible initial press proceeds to fail-closed SYNC_READ privacy gate.
+        assert_eq!(decide_simplified_hotkey_key_down(true, false), SimplifiedHotkeyKeyDownAction::ProceedToPrivacyGate);
+    }
+
+    #[test]
+    fn simplified_hotkey_privacy_gate_is_fail_closed_and_updates_sensitive_and_cjk_spacing() {
+        use crate::privacy_gate::ScopeVerdict;
+
+        // NORMAL: toggle allowed, field not sensitive, CjkSpacing last_char_kind preserved.
+        assert_eq!(
+            eval_simplified_hotkey_privacy(true, Some(ScopeVerdict::NORMAL)),
+            SimplifiedPrivacyOutcome {
+                allow_toggle: true,
+                field_sensitive: Some(false),
+                reset_last_char_kind: false,
+            }
+        );
+
+        // PRIVATE_ONLY: toggle allowed (!blocks_hint()), marks field sensitive, resets CjkSpacing last_char_kind.
+        assert_eq!(
+            eval_simplified_hotkey_privacy(true, Some(ScopeVerdict::PRIVATE_ONLY)),
+            SimplifiedPrivacyOutcome {
+                allow_toggle: true,
+                field_sensitive: Some(true),
+                reset_last_char_kind: true,
+            }
+        );
+
+        // PASSWORD_OR_PIN: toggle blocked, marks field sensitive, resets CjkSpacing.
+        assert_eq!(
+            eval_simplified_hotkey_privacy(true, Some(ScopeVerdict::PASSWORD_OR_PIN)),
+            SimplifiedPrivacyOutcome {
+                allow_toggle: false,
+                field_sensitive: Some(true),
+                reset_last_char_kind: true,
+            }
+        );
+
+        // FAIL_CLOSED: toggle blocked, marks field sensitive, resets CjkSpacing.
+        assert_eq!(
+            eval_simplified_hotkey_privacy(true, Some(ScopeVerdict::FAIL_CLOSED)),
+            SimplifiedPrivacyOutcome {
+                allow_toggle: false,
+                field_sensitive: Some(true),
+                reset_last_char_kind: true,
+            }
+        );
+
+        // SYNC_READ refused or missing verdict: fail-closed, toggle blocked, resets CjkSpacing.
+        assert_eq!(
+            eval_simplified_hotkey_privacy(false, None),
+            SimplifiedPrivacyOutcome {
+                allow_toggle: false,
+                field_sensitive: None,
+                reset_last_char_kind: true,
+            }
+        );
+        assert_eq!(
+            eval_simplified_hotkey_privacy(false, Some(ScopeVerdict::NORMAL)),
+            SimplifiedPrivacyOutcome {
+                allow_toggle: false,
+                field_sensitive: None,
+                reset_last_char_kind: true,
+            }
+        );
+        assert_eq!(
+            eval_simplified_hotkey_privacy(true, None),
+            SimplifiedPrivacyOutcome {
+                allow_toggle: false,
+                field_sensitive: None,
+                reset_last_char_kind: true,
+            }
+        );
+    }
+
+    #[test]
+    fn simplified_popup_shows_on_cold_start_and_toggle_and_suppresses_rate_limited_noop() {
+        assert!(should_show_simplified_popup(None, false), "cold start None -> false shows popup");
+        assert!(should_show_simplified_popup(None, true), "cold start None -> true shows popup");
+        assert!(should_show_simplified_popup(Some(true), false), "cold start 1 -> 0 shows '繁'");
+        assert!(should_show_simplified_popup(Some(false), true), "toggle 0 -> 1 shows '簡'");
+        assert!(!should_show_simplified_popup(Some(true), true), "<150ms rate-limited 1 -> 1 suppresses popup");
+        assert!(!should_show_simplified_popup(Some(false), false), "<150ms rate-limited 0 -> 0 suppresses popup");
+    }
+
+    #[test]
+    fn bare_ctrl_and_alt_preserve_last_char_kind_across_test_key_down_and_key_down() {
+        let plain = Mods::default();
+        let ctrl = Mods { ctrl: true, ..plain };
+        let alt = Mods { alt: true, ..plain };
+        let ctrl_alt = Mods { ctrl: true, alt: true, ..plain };
+        let cfg = Some(ClientConfig::default());
+
+        for vk in [0x11u32, 0xA2, 0xA3, 0x12, 0xA4, 0xA5] {
+            for mods in [plain, ctrl, alt, ctrl_alt, Mods { ctrl: true, caps: true, ..plain }] {
+                assert!(preserves_last_char_kind(vk, mods), "bare Ctrl/Alt vk {vk:#x}");
+                for ascii_mode in [false, true] {
+                    assert!(
+                        decide_test_key_down(vk, mods, false, false, false, false, ascii_mode, true, cfg)
+                            == TestKeyDecision::PassKeepKind,
+                        "vk {vk:#x} ascii={ascii_mode} must keep LastCharKind::Han"
+                    );
+                }
+            }
+            // Shift or Win held alongside Ctrl/Alt does NOT qualify as bare Ctrl/Alt.
+            assert!(!preserves_last_char_kind(vk, Mods { ctrl: true, shift: true, ..plain }));
+            assert!(!preserves_last_char_kind(vk, Mods { alt: true, win: true, ..plain }));
+        }
+        // Non-Ctrl/Alt keys (e.g. G, Space, Shift) do not use preserves_last_char_kind.
+        assert!(!preserves_last_char_kind(keys::VK_G, ctrl_alt));
+        assert!(!preserves_last_char_kind(0x20, plain));
+        assert!(!preserves_last_char_kind(0x10, Mods { shift: true, ..plain }));
+    }
+
+    #[test]
+    fn deferred_and_mismatch_langbar_sync_flush_outside_edit_session() {
+        // Detached / absent button (None) never reports mismatch or arms pending.
+        let pending = Cell::new(false);
+        assert!(!simplified_state_mismatched(None, true));
+        assert!(!note_deferred_langbar_sync(&pending, None, true));
+        assert!(!pending.get());
+
+        // Matching state (false == false, true == true) is a zero-syscall no-op.
+        assert!(!simplified_state_mismatched(Some(false), false));
+        assert!(!simplified_state_mismatched(Some(true), true));
+        assert!(!note_deferred_langbar_sync(&pending, Some(false), false));
+        assert!(!pending.get());
+
+        // Cold-start / poll_session / pending_key_session mismatch sets pending inside DoEditSession.
+        assert!(simplified_state_mismatched(Some(false), true));
+        assert!(note_deferred_langbar_sync(&pending, Some(false), true));
+        assert!(pending.get());
+
+        // Flushing outside DoEditSession (poll_tick on in_pending_key / normal / idle, or flush_presentation with due == None)
+        // consumes the flag and triggers sync once.
+        assert!(take_deferred_langbar_sync(&pending, Some(false), true));
+        assert!(!pending.get(), "pending cleared after flush");
+        assert!(!take_deferred_langbar_sync(&pending, Some(false), true), "second flush without re-arming is no-op");
+
+        // If another path already synced the button before deferred flush ran, flush clears flag without redundant sync.
+        assert!(note_deferred_langbar_sync(&pending, Some(false), true));
+        assert!(!take_deferred_langbar_sync(&pending, Some(true), true));
+        assert!(!pending.get());
+    }
+
     #[cfg(windows)]
     mod win_tests {
         use super::*;
         use std::cell::Cell;
-        use windows::Win32::Foundation::{E_NOTIMPL, RECT, TRUE};
+        use windows::Win32::Foundation::{E_NOTIMPL, FALSE, RECT, TRUE};
         use windows::Win32::UI::TextServices::{
             IEnumTfContextViews, IEnumTfContexts, IEnumTfProperties, ITfCompartmentMgr_Impl, ITfContextView, ITfContext_Impl, ITfDocumentMgr_Impl, ITfEditSession, ITfProperty, ITfRange,
             ITfRangeBackup, ITfReadOnlyProperty, ITfThreadMgr_Impl, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_SELECTION, TS_STATUS,
@@ -6548,7 +7312,7 @@ mod tests {
             let dim: ITfDocumentMgr = ComObject::new(FakeDocMgr).to_interface();
             *svc.last_focus_dim.borrow_mut() = Some(dim.clone());
 
-            let btn = ComObject::new(LangBarButton::new(svc.clone(), false));
+            let btn = ComObject::new(LangBarButton::new(svc.clone(), false, false));
             *svc.langbar.borrow_mut() = Some(btn.clone());
 
             let sink_obj = ComObject::new(CountingLangBarSink { flags: RefCell::new(Vec::new()) });
@@ -7355,6 +8119,25 @@ mod tests {
 
             svc.deactivate().unwrap();
             cand::destroy();
+        }
+
+        #[test]
+        fn on_preserved_key_handles_null_unknown_up_and_inactive() {
+            let svc = ComObject::new(TextService::new());
+            svc.simplified_hotkey_held.set(Some(1234));
+            assert_eq!(svc.OnPreservedKey(Ref::default(), std::ptr::null()).unwrap(), FALSE);
+            assert_eq!(svc.simplified_hotkey_held.get(), Some(1234), "null GUID leaves held state untouched");
+
+            let other = GUID::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888);
+            assert_eq!(svc.OnPreservedKey(Ref::default(), &other).unwrap(), FALSE);
+            assert_eq!(svc.simplified_hotkey_held.get(), Some(1234), "unknown GUID leaves held state untouched");
+
+            assert_eq!(svc.OnPreservedKey(Ref::default(), &GUID_PRESERVEDKEY_SIMPLIFIED_UP).unwrap(), FALSE);
+            assert_eq!(svc.simplified_hotkey_held.get(), None, "UP preserved key clears held latch without eating");
+
+            svc.simplified_hotkey_held.set(Some(5678));
+            assert_eq!(svc.OnPreservedKey(Ref::default(), &GUID_PRESERVEDKEY_SIMPLIFIED).unwrap(), FALSE);
+            assert_eq!(svc.simplified_hotkey_held.get(), None, "inactive service clears held latch and does not eat");
         }
     }
 }

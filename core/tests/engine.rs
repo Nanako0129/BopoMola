@@ -1219,3 +1219,125 @@ fn punct_layout_3_falls_back_to_layout_0_on_zhuyin_under_scheme_0() {
     eten.set_punct_layout(3).unwrap();
     assert_eq!(k(&mut eten, plain('\'')).preedit, "ㄘ");
 }
+
+/// Helper: convert a space-separated Bopomofo reading string into Standard-layout key presses.
+fn keys_for_reading(reading: &str) -> String {
+    let mut out = String::new();
+    for syl in reading.split_whitespace() {
+        let mut tone = ' ';
+        for ch in syl.chars() {
+            match ch {
+                'ˊ' => tone = '6',
+                'ˇ' => tone = '3',
+                'ˋ' => tone = '4',
+                '˙' => tone = '7',
+                sym => out.push(Layout::Standard.key_of_symbol(sym).expect("standard key")),
+            }
+        }
+        out.push(tone);
+    }
+    out
+}
+
+/// Collect every candidate page from an open candidate window on `e`.
+fn collect_all_candidates(e: &mut Engine) -> Vec<String> {
+    let first_page = kk(e, KeyKind::Down);
+    let total = first_page.total as usize;
+    let mut all = first_page.candidates.clone();
+    let pages = (total + 8) / 9;
+    for _ in 1..pages {
+        let page = kk(e, KeyKind::Space);
+        all.extend(page.candidates);
+    }
+    assert_eq!(all.len(), total, "collected every candidate page");
+    all
+}
+
+/// LEX-INTERJ-1 Slice A1 (2026-12-15): 16 single-char base reading refills for Taiwan oral interjections/particles on existing base syllables.
+/// Eight win top-1 on their syllable (no other common word competes); eight stay below higher-ranked base words and appear in the candidate window.
+/// Multi-char neutral words (`娃娃`) stay untouched, and the 18 `ㄨㄛˇ ㄅㄚ˙` sentences prefer `我吧` over `我爸`.
+#[test]
+fn slice_a1_interjection_single_char_refills_and_wo_ba_regression() {
+    use core::lm::Profile;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let top1_cases: &[(&str, &str)] = &[
+        ("ㄜ", "呃"),
+        ("ㄨㄚ˙", "哇"),
+        ("ㄟ", "欸"),
+        ("ㄚˋ", "啊"),
+        ("ㄝ", "誒"),
+        ("ㄣˇ", "嗯"),
+        ("ㄣˋ", "嗯"),
+        ("ㄏㄥˋ", "哼"),
+    ];
+    let non_takeover_cases: &[(&str, &str, &str)] = &[
+        ("ㄛ", "喔", "噢"),
+        ("ㄛ", "喔", "哦"),
+        ("ㄟ", "欸", "誒"),
+        ("ㄨㄟˊ", "為", "喂"),
+        ("ㄞˋ", "愛", "唉"),
+        ("ㄞˋ", "愛", "哎"),
+        ("ㄇㄚ", "嗎", "嘛"),
+        ("ㄆㄟˋ", "配", "呸"),
+    ];
+    let wo_ba_sentences: &[&str] = &[
+        "ㄨㄛˇ ㄅㄚ˙",
+        "ㄍㄟˇ ㄨㄛˇ ㄅㄚ˙",
+        "ㄓㄠˇ ㄨㄛˇ ㄅㄚ˙",
+        "ㄅㄤ ㄨㄛˇ ㄅㄚ˙",
+        "ㄉㄥˇ ㄨㄛˇ ㄅㄚ˙",
+        "ㄨㄣˋ ㄨㄛˇ ㄅㄚ˙",
+        "ㄎㄢˋ ㄨㄛˇ ㄅㄚ˙",
+        "ㄊㄧㄥ ㄨㄛˇ ㄅㄚ˙",
+        "ㄒㄧㄤ ㄒㄧㄣˋ ㄨㄛˇ ㄅㄚ˙",
+        "ㄍㄠˋ ㄙㄨˋ ㄨㄛˇ ㄅㄚ˙",
+        "ㄅㄧㄝˊ ㄍㄨㄢˇ ㄨㄛˇ ㄅㄚ˙",
+        "ㄅㄨˊ ㄧㄠˋ ㄌㄧˇ ㄨㄛˇ ㄅㄚ˙",
+        "ㄉㄞˋ ㄨㄛˇ ㄅㄚ˙",
+        "ㄌㄚ ㄨㄛˇ ㄅㄚ˙",
+        "ㄈㄤˋ ㄍㄨㄛˋ ㄨㄛˇ ㄅㄚ˙",
+        "ㄐㄧㄡˋ ㄨㄛˇ ㄅㄚ˙",
+        "ㄌㄧㄠˇ ㄐㄧㄝˇ ㄨㄛˇ ㄅㄚ˙",
+        "ㄐㄧㄠˋ ㄨㄛˇ ㄅㄚ˙",
+    ];
+
+    for profile in [Profile::Chat, Profile::Formal] {
+        let mut e = Engine::new_with_packs(&root.join("data/lexicon"), Layout::Standard, None).unwrap();
+        e.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+        e.set_profile(profile).unwrap();
+        e.set_prediction(false).unwrap();
+
+        for &(syl, want) in top1_cases {
+            let out = typ(&mut e, &keys_for_reading(syl));
+            assert_eq!(out.preedit, want, "{profile:?}: {syl} should rank {want} first");
+            e.reset(ResetMode::Discard);
+        }
+
+        for &(syl, want_top, want_cand) in non_takeover_cases {
+            let out = typ(&mut e, &keys_for_reading(syl));
+            assert_eq!(out.preedit, want_top, "{profile:?}: {syl} must keep {want_top} first");
+            let all = collect_all_candidates(&mut e);
+            assert!(all.iter().any(|c| c == want_cand), "{profile:?}: {syl} candidate window must include {want_cand}");
+            e.reset(ResetMode::Discard);
+        }
+
+        // Phrase context for `哇 ㄨㄚ˙` vs 2-char neutral base word `娃娃 ㄨㄚˊ-ㄨㄚ˙`.
+        let out_haowa = typ(&mut e, &keys_for_reading("ㄏㄠˇ ㄨㄚ˙"));
+        assert_eq!(out_haowa.preedit, "好哇", "{profile:?}: ㄏㄠˇ ㄨㄚ˙ should decode to 好哇");
+        e.reset(ResetMode::Discard);
+        let out_wawa = typ(&mut e, &keys_for_reading("ㄨㄚˊ ㄨㄚ˙"));
+        assert_eq!(out_wawa.preedit, "娃娃", "{profile:?}: ㄨㄚˊ ㄨㄚ˙ must stay 娃娃");
+        e.reset(ResetMode::Discard);
+
+        // PVTI-b: `ㄅㄚ˙ 爸` stays in base without breaking `我吧` across 18 `ㄨㄛˇ ㄅㄚ˙` sentences.
+        for &reading in wo_ba_sentences {
+            let out = typ(&mut e, &keys_for_reading(reading));
+            assert!(
+                out.preedit.ends_with("我吧") && !out.preedit.contains("我爸"),
+                "{profile:?}: {reading} got {:?}, expected ending with \"我吧\" and not containing 我爸",
+                out.preedit
+            );
+            e.reset(ResetMode::Discard);
+        }
+    }
+}

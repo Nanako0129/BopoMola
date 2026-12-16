@@ -31,15 +31,18 @@ permissions: {}
 #   secrets    DEVELOPER_ID_P12_BASE64, DEVELOPER_ID_P12_PASSWORD, NOTARY_KEY_P8,
 #              SPARKLE_PRIVATE_KEY (the EdDSA seed of the update feed, docs/spec/install-and-update.md),
 #              HOMEBREW_TAP_DEPLOY_KEY (write deploy key of Nanako0129/homebrew-tap),
-#              WIN_SIGN_EMAIL, WIN_SIGN_TOTP_SECRET, optional WIN_SIGN_CARD
+#              WIN_SIGN_EMAIL, WIN_SIGN_TOTP_SECRET, optional WIN_SIGN_CARD,
+#              LINUX_GPG_PRIVATE_KEY, LINUX_GPG_PASSPHRASE (Ed25519 sec# signing subkey, docs/spec/linux.md §9),
+#              R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY (Cloudflare R2 pkg.bopomola.dev)
 #   variables  NOTARY_KEY_ID, NOTARY_ISSUER_ID, APPLE_TEAM_ID,
 #              WIN_SIGN_CERT_SHA1, WIN_SIGN_STORETYPE, WIN_SIGN_TSA_URLS
-# `sign`, `sign-windows`, `sign-windows-feed`, and `publish` enter it. An Environment secret reaches a job only where
+# `sign`, `sign-windows`, `sign-windows-feed`, `sign-linux`, `publish`, and `publish-linux-repo` enter it. An Environment secret reaches a job only where
 # the job references it: `sign` references only the macOS signing material and the Sparkle key, `sign-windows` only
 # the Windows signing credentials inside its three signing steps (never during prep, packing, offline setup build,
 # cache wipe, or verification), `sign-windows-feed` only the Sparkle key (with zero `actions/checkout` and zero
-# repository code), and `publish` only the tap key.
-# `build`, `build-jsign`, `build-windows`, and `verify-windows-feed` run the toolchains with zero secrets.
+# repository code), `sign-linux` only `LINUX_GPG_*` inside its S1 and S2 signing steps, `publish` only the tap key,
+# and `publish-linux-repo` only `R2_*` inside its single upload step.
+# `build`, `build-jsign`, `build-windows`, `verify-windows-feed`, `build-linux`, and `verify-linux-repo` run with zero secrets.
 # `publish` depends on `[build, sign, sign-windows, sign-windows-feed, verify-windows-feed]` so the GitHub
 # release atomically attaches both macOS signed zips and the signed Windows installers (x64 and ARM64, MSI +
 # self-made setup.exe each, docs/spec/windows-tip.md §8), and windows-update.txt names exactly the signed x64
@@ -701,14 +704,15 @@ jobs:
   # The Windows update manifest windows-update.txt (docs/spec/windows-tip.md §7, WIN-W9; contract WIN-UPDFEED), signed with
   # the Sparkle key: the Windows client (windows/settings/src/updater.rs) verifies it with the same public key, kept apart from
   # the macOS feed by its first line `format=shanjie-windows-update-v1`. Runs no repository code: no checkout, no scripts/, no
-  # cargo; the artifact's setup.exe is only hashed, never executed or signed, and no string from any artifact reaches the
-  # body. The body is three lines built from literals, the checked version and the hash this job computes; the key goes to
-  # Sparkle's own sign_update (2.10.0, the tarball `sign` pins) on stdin and is never written or passed in argv. Tags sign
+  # cargo, and no network downloads; the artifact's setup.exe is only hashed, never executed or signed, and no string from any
+  # artifact reaches the body. The body is three lines built from literals, the checked version and the hash this job computes;
+  # the 32-byte Ed25519 seed is popped from the step env before spawning OpenSSL 3, wrapped as RFC 8410 PKCS#8 DER inside an
+  # anonymous RAM-only memfd (zeroed and closed in `finally`), and never written to disk or passed in argv. Tags sign
   # vX.Y.Z's manifest for `publish`; a dry run signs the literal version 0.0.0 and keeps it as an artifact only
   # (docs/spec/install-and-update.md §7.6).
   sign-windows-feed:
     needs: [build, sign-windows]
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
     permissions:
@@ -797,57 +801,144 @@ jobs:
           mkdir "$RUNNER_TEMP/feed-body"
           feed_body "$VERSION" "$SHA" "$RUNNER_TEMP/feed-body/body.txt"
 
-      # The only step with the key, in a fresh mktemp -d folder: first the public key derived from it must be the
-      # client's (the same Swift as `sign`'s key-pair check; the key on stdin, only the public half out), then the body is
-      # checked once more against the exact three-line pattern, then sign_update -p signs that .txt (a .txt is signed as
-      # is, never rewritten; the cmp below proves it) and prints only the signature.
+      # The only step with the key, in a fresh mktemp -d folder: a single isolated python3 -I pops SPARKLE_PRIVATE_KEY from
+      # os.environ before spawning OpenSSL 3, wraps the 32-byte Ed25519 seed as RFC 8410 PKCS#8 DER inside an anonymous
+      # RAM-only memfd (zeroed and closed in finally; never written to disk, /dev/shm, or argv), checks the derived public
+      # key against FEED_PUBLIC_KEY, re-checks the exact three-line manifest body, and signs it via `openssl pkeyutl -sign -rawin`.
       - name: Sign the manifest
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           umask 077
-          fail() { echo "error: $*" >&2; exit 1; }
           W=$(mktemp -d "$RUNNER_TEMP/sign-feed.XXXXXX")
           cd "$W"
-          cat > edpub.swift <<'SWIFT'
-          import CryptoKit
-          import Foundation
-          // generate_keys exports a new key as the base64 of its 32-byte Ed25519 seed.
-          let line = (readLine(strippingNewline: true) ?? "").trimmingCharacters(in: .whitespaces)
-          guard let seed = Data(base64Encoded: line), seed.count == 32,
-                let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: seed) else {
-              FileHandle.standardError.write(Data("error: SPARKLE_PRIVATE_KEY is not the base64 of a 32-byte Ed25519 seed\n".utf8))
-              exit(1)
-          }
-          print(key.publicKey.rawRepresentation.base64EncodedString())
-          SWIFT
-          FROM_SECRET=$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | swift edpub.swift)
-          [ "$FROM_SECRET" = "$FEED_PUBLIC_KEY" ] || fail "SPARKLE_PRIVATE_KEY does not belong to $FEED_PUBLIC_KEY"
-          curl -fsSL --retry 3 -o Sparkle-2.10.0.tar.xz \
-            https://github.com/sparkle-project/Sparkle/releases/download/2.10.0/Sparkle-2.10.0.tar.xz
-          echo "c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c  Sparkle-2.10.0.tar.xz" | shasum -a 256 -c -
-          mkdir sparkle
-          tar -xJf Sparkle-2.10.0.tar.xz -C sparkle
-          SIGN="$W/sparkle/bin/sign_update"
-          [ -x "$SIGN" ] || fail "sign_update is not in Sparkle-2.10.0.tar.xz"
-          cp "$RUNNER_TEMP/feed-body/body.txt" body.txt
-          cp body.txt body.ref
-          python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"format=shanjie-windows-update-v1\nversion=\d+\.\d+\.\d+\nsha256_x64=[0-9a-f]{64}\n", open(sys.argv[1], "rb").read()) is None)' body.txt \
-            || fail "the manifest body is not exactly the three lines"
-          SIG=$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$SIGN" --ed-key-file - -p "$W/body.txt")
-          unset SPARKLE_PRIVATE_KEY
-          cmp -s body.txt body.ref || fail "sign_update changed the body"
-          [[ "$SIG" =~ ^[A-Za-z0-9+/]{86}==$ ]] || fail "sign_update did not print one 88-character signature"
-          mkdir "$RUNNER_TEMP/windows-feed"
-          { cat body.txt; printf 'ed25519=%s\n' "$SIG"; } > "$RUNNER_TEMP/windows-feed/windows-update.txt"
+          python3 -I - <<'PY'
+          import base64
+          import os
+          import re
+          import subprocess
+          import sys
 
-      # No secret in scope: CryptoKit checks the manifest's signature over its first three lines with the public key, the
-      # way the client will (the client's own parser runs in verify-windows-feed).
-      - name: Verify the signature with CryptoKit
+          PKCS8_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
+          SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+          BODY_RE = re.compile(
+              rb"format=shanjie-windows-update-v1\nversion=\d+\.\d+\.\d+\nsha256_x64=[0-9a-f]{64}\n"
+          )
+          SIG_RE = re.compile(r"^[A-Za-z0-9+/]{86}==$")
+
+          def fail(msg: str) -> None:
+              sys.stderr.write(f"error: {msg}\n")
+              sys.exit(1)
+
+          def decode_b64_exact(text: str, want_len: int) -> bytes:
+              raw = base64.b64decode(text, validate=True)
+              if len(raw) != want_len or base64.b64encode(raw).decode("ascii") != text:
+                  raise ValueError("non-canonical base64")
+              return raw
+
+          # Pop secret immediately so child openssl processes never inherit it in /proc/<pid>/environ.
+          raw_secret = os.environ.pop("SPARKLE_PRIVATE_KEY", "").strip()
+          try:
+              seed = decode_b64_exact(raw_secret, 32)
+              pkcs8_der = PKCS8_PREFIX + seed
+          except Exception:
+              fail("SPARKLE_PRIVATE_KEY is not the base64 of a 32-byte Ed25519 seed")
+          finally:
+              raw_secret = ""
+
+          feed_pubkey = os.environ.get("FEED_PUBLIC_KEY", "").strip()
+          try:
+              decode_b64_exact(feed_pubkey, 32)
+          except Exception:
+              fail("FEED_PUBLIC_KEY is not the base64 of a 32-byte Ed25519 public key")
+
+          runner_temp = os.environ.get("RUNNER_TEMP", "")
+          if not runner_temp:
+              fail("RUNNER_TEMP is not set")
+
+          body_src = os.path.join(runner_temp, "feed-body", "body.txt")
+          with open(body_src, "rb") as f:
+              body = f.read()
+          if BODY_RE.fullmatch(body) is None:
+              fail("the manifest body is not exactly the three lines")
+
+          with open("body.txt", "wb") as f:
+              f.write(body)
+          with open("body.ref", "wb") as f:
+              f.write(body)
+
+          fd = os.memfd_create("ed25519", os.MFD_CLOEXEC)
+          try:
+              written = 0
+              while written < len(pkcs8_der):
+                  n = os.write(fd, pkcs8_der[written:])
+                  if n <= 0:
+                      fail("failed to write key material to memfd")
+                  written += n
+              os.lseek(fd, 0, os.SEEK_SET)
+              key_path = f"/proc/self/fd/{fd}"
+
+              try:
+                  pub_res = subprocess.run(
+                      ["openssl", "pkey", "-inform", "DER", "-in", key_path, "-pubout", "-outform", "DER"],
+                      pass_fds=(fd,),
+                      capture_output=True,
+                      check=True,
+                  )
+              except subprocess.CalledProcessError:
+                  fail("openssl failed to derive Ed25519 public key")
+
+              spki = pub_res.stdout
+              if len(spki) != 44 or spki[:12] != SPKI_PREFIX:
+                  fail("openssl returned unexpected Ed25519 SPKI DER")
+              from_secret = base64.b64encode(spki[12:]).decode("ascii")
+              if from_secret != feed_pubkey:
+                  fail(f"SPARKLE_PRIVATE_KEY does not belong to {feed_pubkey}")
+
+              os.lseek(fd, 0, os.SEEK_SET)
+              try:
+                  sig_res = subprocess.run(
+                      ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key_path, "-keyform", "DER", "-in", "body.txt"],
+                      pass_fds=(fd,),
+                      capture_output=True,
+                      check=True,
+                  )
+              except subprocess.CalledProcessError:
+                  fail("openssl failed to sign manifest body")
+          finally:
+              try:
+                  os.lseek(fd, 0, os.SEEK_SET)
+                  os.write(fd, b"\x00" * 48)
+              except OSError:
+                  pass
+              os.close(fd)
+
+          with open("body.txt", "rb") as f1, open("body.ref", "rb") as f2:
+              if f1.read() != f2.read():
+                  fail("openssl changed the body")
+
+          sig_raw = sig_res.stdout
+          if len(sig_raw) != 64:
+              fail("openssl did not produce a 64-byte Ed25519 signature")
+          sig_b64 = base64.b64encode(sig_raw).decode("ascii")
+          if SIG_RE.fullmatch(sig_b64) is None:
+              fail("openssl did not produce one 88-character base64 signature")
+
+          out_dir = os.path.join(runner_temp, "windows-feed")
+          os.makedirs(out_dir, mode=0o700, exist_ok=False)
+          out_path = os.path.join(out_dir, "windows-update.txt")
+          with open(out_path, "wb") as f:
+              f.write(body + b"ed25519=" + sig_b64.encode("ascii") + b"\n")
+          PY
+
+      # No secret in scope: OpenSSL 3 checks the manifest's signature over its first three lines with the public key, the
+      # way the client will (the client's own pure-Rust verifier runs in verify-windows-feed).
+      - name: Verify the signature with OpenSSL
         id: verify
         run: |
           set -euo pipefail
+          umask 077
           fail() { echo "error: $*" >&2; exit 1; }
           M="$RUNNER_TEMP/windows-feed/windows-update.txt"
           V=$(mktemp -d "$RUNNER_TEMP/verify-feed.XXXXXX")
@@ -856,19 +947,31 @@ jobs:
           cmp -s "$V/body.txt" "$RUNNER_TEMP/feed-body/body.txt" || fail "windows-update.txt does not start with the built body"
           SIG=$(tail -n 1 "$M")
           [[ "$SIG" =~ ^ed25519=[A-Za-z0-9+/]{86}==$ ]] || fail "the last line is not ed25519=<signature>"
-          cat > "$V/verify.swift" <<'SWIFT'
-          import CryptoKit
-          import Foundation
-          let a = CommandLine.arguments
-          guard a.count == 4, let pk = Data(base64Encoded: a[1]), let sig = Data(base64Encoded: a[3]),
-                let body = FileManager.default.contents(atPath: a[2]),
-                let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pk),
-                key.isValidSignature(sig, for: body) else {
-              FileHandle.standardError.write(Data("error: the signature does not verify with the public key\n".utf8))
-              exit(1)
-          }
-          SWIFT
-          (cd "$V" && swift verify.swift "$FEED_PUBLIC_KEY" "$V/body.txt" "${SIG#ed25519=}")
+          python3 -I - "$FEED_PUBLIC_KEY" "${SIG#ed25519=}" "$V/pub.der" "$V/sig.bin" <<'PY'
+          import base64
+          import sys
+
+          SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+          def decode_b64_exact(text: str, want_len: int) -> bytes:
+              raw = base64.b64decode(text, validate=True)
+              if len(raw) != want_len or base64.b64encode(raw).decode("ascii") != text:
+                  raise ValueError("non-canonical base64")
+              return raw
+
+          pk_b64, sig_b64, pub_out, sig_out = sys.argv[1:5]
+          try:
+              pk = decode_b64_exact(pk_b64, 32)
+              sig = decode_b64_exact(sig_b64, 64)
+          except Exception:
+              sys.stderr.write("error: invalid base64 public key or signature\n")
+              sys.exit(1)
+          with open(pub_out, "wb") as f:
+              f.write(SPKI_PREFIX + pk)
+          with open(sig_out, "wb") as f:
+              f.write(sig)
+          PY
+          openssl pkeyutl -verify -rawin -pubin -inkey "$V/pub.der" -keyform DER -in "$V/body.txt" -sigfile "$V/sig.bin"
           cat "$M"
           echo "manifest-sha256=$(shasum -a 256 "$M" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
@@ -964,7 +1067,7 @@ jobs:
   # tap (docs/spec/release-and-ci.md). Tags only; a dry run never gets here. Rerunning it with the same artifact
   # finishes a release whose manifest write or cask bump failed.
   publish:
-    needs: [build, sign, sign-windows, sign-windows-feed, verify-windows-feed]
+    needs: [build, sign, sign-windows, sign-windows-feed, verify-windows-feed, build-linux, sign-linux, verify-linux-repo]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: release
@@ -974,6 +1077,9 @@ jobs:
       VERSION: ${{ needs.build.outputs.version }}
       WIN_VERSION: ${{ needs.sign-windows.outputs.version }}
       WIN_SUMS_SHA256: ${{ needs.sign-windows.outputs.sums-sha256 }}
+      LINUX_VERSION: ${{ needs.sign-linux.outputs.version }}
+      LINUX_DATA_VERSION: ${{ needs.sign-linux.outputs.data-version }}
+      LINUX_RELEASE_ASSETS_SUMS_SHA256: ${{ needs.sign-linux.outputs.release-assets-sums-sha256 }}
       ZIP: bopomola-${{ needs.build.outputs.version }}-macos.zip
       IZIP: bopomola-${{ needs.build.outputs.version }}-macos-installer.zip
       WIN_X64_MSI: bopomola-${{ needs.build.outputs.version }}-x64.msi
@@ -1020,6 +1126,12 @@ jobs:
         with:
           name: windows-feed
           path: ${{ runner.temp }}/windows-feed
+
+      # Isolated staging folder for the 18 Linux GitHub Release assets + release-assets-sums.sha256.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-release-assets
+          path: ${{ runner.temp }}/linux-release-assets
 
       # Before anything is published (Syrtis's pattern, docs/spec/install-and-update.md §2.2, §3.7, §7.2–§7.4): the
       # new feed extends the tagged commit's appcast.xml. If main's has changed since (another release
@@ -1141,6 +1253,52 @@ jobs:
             cp -P -- "$WIN_DIR/$w" "$WIN_DIR/$w.sha256" .
           done
 
+          # Validate `linux-release-assets` in isolation (exact 18 assets + verified release-assets-sums.sha256 +
+          # cross-platform version & data-version parity + zero filename overlap with macOS/Windows assets).
+          [ "$LINUX_VERSION" = "$VERSION" ] \
+            || { echo "error: version mismatch between build ($VERSION) and sign-linux ($LINUX_VERSION)" >&2; exit 1; }
+          REPO_DATA_VER="$(awk '!/^#/ && NF {print $1; exit}' "$GITHUB_WORKSPACE/packaging/linux/data-version")"
+          [ "$LINUX_DATA_VERSION" = "$REPO_DATA_VER" ] \
+            || { echo "error: data-version mismatch between sign-linux ($LINUX_DATA_VERSION) and packaging/linux/data-version ($REPO_DATA_VER)" >&2; exit 1; }
+          [[ "$LINUX_RELEASE_ASSETS_SUMS_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "error: LINUX_RELEASE_ASSETS_SUMS_SHA256 is not 64 lowercase hex digits" >&2; exit 1; }
+          LINUX_DIR="$RUNNER_TEMP/linux-release-assets"
+          LINUX_SUMS_FILE="$LINUX_DIR/release-assets-sums.sha256"
+          [ -f "$LINUX_SUMS_FILE" ] && [ ! -L "$LINUX_SUMS_FILE" ] \
+            || { echo "error: release-assets-sums.sha256 missing in linux-release-assets" >&2; exit 1; }
+          GOT_LINUX_SUMS="$(sha256sum "$LINUX_SUMS_FILE" | cut -d ' ' -f 1)"
+          [ "$GOT_LINUX_SUMS" = "$LINUX_RELEASE_ASSETS_SUMS_SHA256" ] \
+            || { echo "error: release-assets-sums.sha256 mismatch ($GOT_LINUX_SUMS != $LINUX_RELEASE_ASSETS_SUMS_SHA256)" >&2; exit 1; }
+          LINUX_SUMS_ASSET="bopomola-linux-$VERSION-SHA256SUMS"
+          LINUX_ASSETS=(
+            "bopomola-data_${LINUX_DATA_VERSION}_all.deb"
+            "bopomola-data-${LINUX_DATA_VERSION}-1.noarch.rpm"
+            "$LINUX_SUMS_ASSET"
+            "$LINUX_SUMS_ASSET.asc"
+          )
+          while IFS= read -r distro; do
+            LINUX_ASSETS+=(
+              "bopomola-$VERSION-linux-$distro-x86_64.tar.gz"
+              "bopomola-$VERSION-linux-$distro-aarch64.tar.gz"
+            )
+          done < <(jq -r '.[].distro' "$GITHUB_WORKSPACE/packaging/linux/distros.json")
+          [ "${#LINUX_ASSETS[@]}" -eq 18 ] \
+            || { echo "error: expected 18 Linux assets, got ${#LINUX_ASSETS[@]}" >&2; exit 1; }
+          ACTUAL_LINUX="$(find "$LINUX_DIR" -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
+          WANT_LINUX="$(printf '%s\n' "${LINUX_ASSETS[@]}" release-assets-sums.sha256 | LC_ALL=C sort)"
+          [ "$ACTUAL_LINUX" = "$WANT_LINUX" ] \
+            || { echo "error: unexpected linux-release-assets contents: $ACTUAL_LINUX" >&2; exit 1; }
+          for lf in "${LINUX_ASSETS[@]}"; do
+            [ -f "$LINUX_DIR/$lf" ] && [ ! -L "$LINUX_DIR/$lf" ] \
+              || { echo "error: $lf is not a regular file in linux-release-assets" >&2; exit 1; }
+          done
+          (cd "$LINUX_DIR" && sha256sum -c --strict release-assets-sums.sha256)
+          (cd "$LINUX_DIR" && sha256sum -c --strict "$LINUX_SUMS_ASSET")
+          for lf in "${LINUX_ASSETS[@]}"; do
+            [ ! -e "$lf" ] || { echo "error: filename clash with macOS/Windows release assets for $lf" >&2; exit 1; }
+            cp -P -- "$LINUX_DIR/$lf" .
+          done
+
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             # Captured first: `gh | grep -q` under pipefail can fail on SIGPIPE.
             PUBLISHED=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
@@ -1153,6 +1311,51 @@ jobs:
               gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p "$a.sha256" -O "$RUNNER_TEMP/published.sha256"
               cmp -s "$RUNNER_TEMP/published.sha256" "$a.sha256" \
                 || { echo "error: release $GITHUB_REF_NAME has a different $a.sha256" >&2; exit 1; }
+            done
+            for lf in "${LINUX_ASSETS[@]}"; do
+              grep -qxF "$lf" <<<"$PUBLISHED" \
+                || { echo "error: release $GITHUB_REF_NAME exists without $lf" >&2; exit 1; }
+            done
+            RELEASE_JSON="$RUNNER_TEMP/published-release.json"
+            TMP_VERIFY="$(mktemp -d "$RUNNER_TEMP/verify-linux-rerun-XXXXXX")"
+            rm -f "$RELEASE_JSON"
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" > "$RELEASE_JSON"
+            LINUX_VERIFIED=0
+            while IFS= read -r sum_line; do
+              expected_sha256="${sum_line%%  *}"
+              name="${sum_line#*  }"
+              [[ "$expected_sha256" =~ ^[0-9a-f]{64}$ ]] && [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$name" != "$sum_line" ] \
+                || { echo "error: malformed line in release-assets-sums.sha256: $sum_line" >&2; exit 1; }
+              grep -qxF "$name" <<<"$PUBLISHED" \
+                || { echo "error: release $GITHUB_REF_NAME exists without $name" >&2; exit 1; }
+              asset_count="$(jq --arg n "$name" '[.assets[] | select(.name == $n)] | length' "$RELEASE_JSON")"
+              [ "$asset_count" -eq 1 ] \
+                || { echo "error: expected exactly 1 published asset named $name, found $asset_count" >&2; exit 1; }
+              api_digest="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest // ""' "$RELEASE_JSON")"
+              if [[ "$api_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                got_sha256="${api_digest#sha256:}"
+                [ "$got_sha256" = "$expected_sha256" ] \
+                  || { echo "error: release $GITHUB_REF_NAME asset $name API digest mismatch ($got_sha256 != $expected_sha256)" >&2; exit 1; }
+              else
+                rm -f "$TMP_VERIFY/$name"
+                gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p "$name" -D "$TMP_VERIFY"
+                [ -f "$TMP_VERIFY/$name" ] && [ ! -L "$TMP_VERIFY/$name" ] \
+                  || { echo "error: downloaded $name is missing or not a regular file" >&2; exit 1; }
+                got_sha256="$(sha256sum "$TMP_VERIFY/$name" | cut -d ' ' -f 1)"
+                rm -f "$TMP_VERIFY/$name"
+                [ "$got_sha256" = "$expected_sha256" ] \
+                  || { echo "error: release $GITHUB_REF_NAME asset $name SHA-256 mismatch ($got_sha256 != $expected_sha256)" >&2; exit 1; }
+              fi
+              LINUX_VERIFIED=$((LINUX_VERIFIED + 1))
+            done < "$LINUX_SUMS_FILE"
+            rm -rf "$TMP_VERIFY" "$RELEASE_JSON"
+            [ "$LINUX_VERIFIED" -eq 18 ] \
+              || { echo "error: expected 18 verified Linux assets on rerun, got $LINUX_VERIFIED" >&2; exit 1; }
+            for ls_check in "$LINUX_SUMS_ASSET" "$LINUX_SUMS_ASSET.asc"; do
+              rm -f "$RUNNER_TEMP/published-linux.check"
+              gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p "$ls_check" -O "$RUNNER_TEMP/published-linux.check"
+              cmp -s "$RUNNER_TEMP/published-linux.check" "$ls_check" \
+                || { echo "error: release $GITHUB_REF_NAME has a different $ls_check" >&2; exit 1; }
             done
             echo "release $GITHUB_REF_NAME already published with these assets; not creating it again"
             # The repo is the source of truth for the notes (docs/releases/README.md): say so when they differ.
@@ -1171,6 +1374,7 @@ jobs:
             [ "$NEWEST" = "$GITHUB_REF_NAME" ] && LATEST=true
             UPLOAD_FILES=()
             for a in "${ASSETS[@]}"; do UPLOAD_FILES+=("$a" "$a.sha256"); done
+            UPLOAD_FILES+=("${LINUX_ASSETS[@]}")
             gh release create "$GITHUB_REF_NAME" \
               "${UPLOAD_FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" --title "善解 $VERSION" \
@@ -1413,6 +1617,7 @@ jobs:
         id: build
         env:
           SHANJIE_VERSION: ${{ steps.version.outputs.version }}
+          SHANJIE_BUILD_ID: v${{ steps.version.outputs.version }}-${{ github.sha }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
@@ -1460,6 +1665,7 @@ jobs:
         id: build-arm64
         env:
           SHANJIE_VERSION: ${{ steps.version.outputs.version }}
+          SHANJIE_BUILD_ID: v${{ steps.version.outputs.version }}-${{ github.sha }}
           SHANJIE_PRODUCT_NAME: ${{ steps.build.outputs.product-name }}
         run: |
           Set-StrictMode -Version Latest
@@ -2306,3 +2512,382 @@ jobs:
           path: build/win/release
           if-no-files-found: error
           retention-days: 1
+
+  # ---- Linux unsigned package builds (LINUX-C9b; NO environment, ZERO secrets) ----
+  build-linux:
+    needs: gate
+    uses: ./.github/workflows/linux-packages.yml
+    with:
+      dry_run: ${{ github.event_name == 'workflow_dispatch' }}
+    permissions:
+      contents: read
+
+  # ---- Step-isolated Linux GPG signing (LINUX-C9b; S0 -> S1 -> B1 -> S2 -> Upload) ----
+  # Signing secrets (`LINUX_GPG_PRIVATE_KEY`, `LINUX_GPG_PASSPHRASE`) are mounted ONLY in Steps S1 and S2
+  # (never job-level, never during S0 prep/APT staging, B1 createrepo_c/tarballs, cleanup, manifests, or upload).
+  sign-linux:
+    needs: [build-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+    env:
+      LINUX_VERSION: ${{ needs.build-linux.outputs.version }}
+      LINUX_DATA_VERSION: ${{ needs.build-linux.outputs.data-version }}
+      UNSIGNED_SUMS_SHA256: ${{ needs.build-linux.outputs.unsigned-sums-sha256 }}
+      # Pinned 40-hex primary [C] Ed25519 fingerprint matching packaging/linux/bopomola-archive-keyring.asc.
+      EXPECTED_LINUX_GPG_PRIMARY_FPR: "4B8BB98026FF13EF7843713890B6CBC9051F9E24"
+    outputs:
+      version: ${{ steps.s0.outputs.version }}
+      data-version: ${{ steps.s0.outputs.data-version }}
+      repo-sums-sha256: ${{ steps.manifests.outputs.repo-sums-sha256 }}
+      release-assets-sums-sha256: ${{ steps.manifests.outputs.release-assets-sums-sha256 }}
+    steps:
+      - name: "Step S0a: Require release ref, version, fingerprint pin, and manifest digest"
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            push:refs/tags/v*|workflow_dispatch:refs/heads/main) ;;
+            *) echo "error: sign-linux refused for $GITHUB_EVENT_NAME on $GITHUB_REF" >&2; exit 1 ;;
+          esac
+          [[ "$LINUX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "error: invalid LINUX_VERSION '$LINUX_VERSION'" >&2; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            [ "v$LINUX_VERSION" = "$GITHUB_REF_NAME" ] \
+              || { echo "error: LINUX_VERSION v$LINUX_VERSION != GITHUB_REF_NAME $GITHUB_REF_NAME" >&2; exit 1; }
+          else
+            [ "$LINUX_VERSION" = "0.0.0" ] \
+              || { echo "error: workflow_dispatch dry run requires literal version 0.0.0, got $LINUX_VERSION" >&2; exit 1; }
+          fi
+          [[ "$EXPECTED_LINUX_GPG_PRIMARY_FPR" =~ ^[0-9A-F]{40}$ ]] \
+            || { echo "error: EXPECTED_LINUX_GPG_PRIMARY_FPR is not a pinned 40-char uppercase hex fingerprint" >&2; exit 1; }
+          [[ "$UNSIGNED_SUMS_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "error: UNSIGNED_SUMS_SHA256 is not 64 lowercase hex digits" >&2; exit 1; }
+
+      - name: "Step S0b: Sparse-checkout packaging/linux"
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: |
+            packaging/linux
+
+      - name: "Step S0c: Require committed keyring and record SOURCE_DATE_EPOCH"
+        run: |
+          set -euo pipefail
+          K="packaging/linux/bopomola-archive-keyring.asc"
+          [ -f "$K" ] && [ ! -L "$K" ] \
+            || { echo "error: $K is missing or not a regular file" >&2; exit 1; }
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)" >> "$GITHUB_ENV"
+
+      - name: "Step S0d: Install repo signing and packaging tools"
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends rpm createrepo-c apt-utils sqv gnupg
+
+      - name: "Step S0e: Download data-deb"
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: data-deb
+          path: ${{ runner.temp }}/in/data-deb
+
+      - name: "Step S0f: Download data-rpm"
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: data-rpm
+          path: ${{ runner.temp }}/in/data-rpm
+
+      - name: "Step S0g: Download engine artifacts"
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: engine-*
+          path: ${{ runner.temp }}/in
+
+      - name: "Step S0h: Download linux-unsigned-sums"
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-unsigned-sums
+          path: ${{ runner.temp }}/sums
+
+      - name: "Step S0: Verify unsigned manifest and stage APT metadata (zero secrets)"
+        id: s0
+        run: |
+          set -euo pipefail
+          bash packaging/linux/repo-build.sh s0 \
+            --in "$RUNNER_TEMP/in" \
+            --unsigned-sums "$RUNNER_TEMP/sums/unsigned-sums.sha256" \
+            --expected-unsigned-sums-sha256 "$UNSIGNED_SUMS_SHA256" \
+            --version "$LINUX_VERSION" \
+            --data-version "$LINUX_DATA_VERSION" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH" \
+            --repo-out "$RUNNER_TEMP/repo-out" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: "Step S1: Sign bopomola-data RPM once and 12 Fedora binary RPMs (step-scoped LINUX_GPG_* ONLY)"
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          bash packaging/linux/repo-build.sh s1 \
+            --in "$RUNNER_TEMP/in" \
+            --signed-rpms-out "$RUNNER_TEMP/signed-rpms" \
+            --version "$LINUX_VERSION" \
+            --data-version "$LINUX_DATA_VERSION" \
+            --expected-primary-fpr "$EXPECTED_LINUX_GPG_PRIMARY_FPR" \
+            --expected-keyring packaging/linux/bopomola-archive-keyring.asc
+
+      - name: "Step B1: Build DNF repodata, 14 deterministic tarballs, and SHA256SUMS (zero secrets)"
+        run: |
+          set -euo pipefail
+          bash packaging/linux/repo-build.sh b1 \
+            --in "$RUNNER_TEMP/in" \
+            --signed-rpms "$RUNNER_TEMP/signed-rpms" \
+            --repo-out "$RUNNER_TEMP/repo-out" \
+            --release-out "$RUNNER_TEMP/release-out" \
+            --version "$LINUX_VERSION" \
+            --data-version "$LINUX_DATA_VERSION" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH"
+
+      - name: "Step S2: Sign APT InRelease/Release.gpg, DNF repomd.xml.asc, and SHA256SUMS.asc (step-scoped LINUX_GPG_* ONLY)"
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          bash packaging/linux/repo-build.sh s2 \
+            --repo-out "$RUNNER_TEMP/repo-out" \
+            --release-out "$RUNNER_TEMP/release-out" \
+            --version "$LINUX_VERSION" \
+            --expected-primary-fpr "$EXPECTED_LINUX_GPG_PRIMARY_FPR" \
+            --expected-keyring packaging/linux/bopomola-archive-keyring.asc
+
+      - name: "Step Cleanup: Kill any stray gpg-agent and wipe ephemeral GPG dirs"
+        if: always()
+        run: |
+          for d in /tmp/gpg-sign-* "$RUNNER_TEMP"/gpg-sign-*; do
+            if [ -d "$d" ]; then
+              GNUPGHOME="$d" gpgconf --kill gpg-agent 2>/dev/null || true
+            fi
+          done
+          gpgconf --kill gpg-agent 2>/dev/null || true
+          rm -rf /tmp/gpg-sign-* "$RUNNER_TEMP"/gpg-sign-* 2>/dev/null || true
+
+      - name: "Step Manifests: Emit separate repo-sums.sha256 and release-assets-sums.sha256 (zero secrets)"
+        id: manifests
+        run: |
+          set -euo pipefail
+          bash packaging/linux/repo-build.sh manifests \
+            --repo-out "$RUNNER_TEMP/repo-out" \
+            --release-out "$RUNNER_TEMP/release-out" \
+            --version "$LINUX_VERSION" \
+            --data-version "$LINUX_DATA_VERSION" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: "Step Upload: linux-repo-signed"
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-repo-signed
+          path: ${{ runner.temp }}/repo-out
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: "Step Upload: linux-release-assets"
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-release-assets
+          path: ${{ runner.temp }}/release-out
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---- Independent secret-less Linux repo & asset verification (LINUX-C9b; NO environment, ZERO secrets) ----
+  verify-linux-repo:
+    needs: [sign-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      LINUX_VERSION: ${{ needs.sign-linux.outputs.version }}
+      LINUX_DATA_VERSION: ${{ needs.sign-linux.outputs.data-version }}
+      REPO_SUMS_SHA256: ${{ needs.sign-linux.outputs.repo-sums-sha256 }}
+      RELEASE_ASSETS_SUMS_SHA256: ${{ needs.sign-linux.outputs.release-assets-sums-sha256 }}
+      EXPECTED_LINUX_GPG_PRIMARY_FPR: "4B8BB98026FF13EF7843713890B6CBC9051F9E24"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: |
+            packaging/linux
+
+      - name: Install verification tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends rpm createrepo-c sqv gnupg
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-repo-signed
+          path: ${{ runner.temp }}/repo-signed
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-release-assets
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Verify signed repo, 18 GitHub Release assets, 7 distros, and 7 tamper tests
+        run: |
+          set -euo pipefail
+          bash packaging/linux/repo-verify.sh \
+            --repo-dir "$RUNNER_TEMP/repo-signed" \
+            --release-dir "$RUNNER_TEMP/release-assets" \
+            --repo-sums-sha256 "$REPO_SUMS_SHA256" \
+            --release-assets-sums-sha256 "$RELEASE_ASSETS_SUMS_SHA256" \
+            --version "$LINUX_VERSION" \
+            --data-version "$LINUX_DATA_VERSION" \
+            --expected-keyring packaging/linux/bopomola-archive-keyring.asc \
+            --expected-primary-fpr "$EXPECTED_LINUX_GPG_PRIMARY_FPR"
+
+  # ---- Serialized Cloudflare R2 APT/DNF repo publish (LINUX-C9b; tags ONLY, AFTER GitHub Release publish) ----
+  publish-linux-repo:
+    needs: [build, sign-linux, verify-linux-repo, publish]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    concurrency:
+      group: publish-linux-repo-release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      LINUX_VERSION: ${{ needs.sign-linux.outputs.version }}
+      REPO_SUMS_SHA256: ${{ needs.sign-linux.outputs.repo-sums-sha256 }}
+      EXPECTED_LINUX_GPG_PRIMARY_FPR: "4B8BB98026FF13EF7843713890B6CBC9051F9E24"
+    steps:
+      - name: Require release tag and version parity
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            push:refs/tags/v*) ;;
+            *) echo "error: publish-linux-repo refused for $GITHUB_EVENT_NAME on $GITHUB_REF" >&2; exit 1 ;;
+          esac
+          [ "$LINUX_VERSION" = "$VERSION" ] \
+            || { echo "error: version mismatch between build ($VERSION) and sign-linux ($LINUX_VERSION)" >&2; exit 1; }
+          [ "$VERSION" != "0.0.0" ] || { echo "error: refusing to publish 0.0.0" >&2; exit 1; }
+          [ "v$VERSION" = "$GITHUB_REF_NAME" ] \
+            || { echo "error: version v$VERSION != GITHUB_REF_NAME $GITHUB_REF_NAME" >&2; exit 1; }
+          [[ "$REPO_SUMS_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "error: REPO_SUMS_SHA256 is not 64 lowercase hex digits" >&2; exit 1; }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: |
+            packaging/linux
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-repo-signed
+          path: ${{ runner.temp }}/repo-signed
+
+      - name: Re-verify repo-sums.sha256 and keyring parity (zero secrets)
+        run: |
+          set -euo pipefail
+          R="$RUNNER_TEMP/repo-signed"
+          [ -f "$R/repo-sums.sha256" ] && [ ! -L "$R/repo-sums.sha256" ] \
+            || { echo "error: repo-sums.sha256 missing" >&2; exit 1; }
+          GOT="$(sha256sum "$R/repo-sums.sha256" | cut -d ' ' -f 1)"
+          [ "$GOT" = "$REPO_SUMS_SHA256" ] \
+            || { echo "error: repo-sums.sha256 mismatch ($GOT != $REPO_SUMS_SHA256)" >&2; exit 1; }
+          if [ -n "$(find "$R" -type l)" ]; then
+            echo "error: symlink forbidden in $R" >&2; exit 1
+          fi
+          (cd "$R" && sha256sum -c --strict repo-sums.sha256)
+          diff -u \
+            <(cd "$R" && find . -type f ! -path './repo-sums.sha256' | sed 's|^\./||' | LC_ALL=C sort) \
+            <(sed 's/^[0-9a-f]\{64\}  //' "$R/repo-sums.sha256" | LC_ALL=C sort) \
+            || { echo "error: $R file set does not match repo-sums.sha256" >&2; exit 1; }
+          cmp -s "$R/gpg.asc" packaging/linux/bopomola-archive-keyring.asc \
+            || { echo "error: staged gpg.asc does not match committed keyring" >&2; exit 1; }
+          [ "$(cat "$R/release-version.txt")" = "$VERSION" ] \
+            || { echo "error: staged release-version.txt does not match $VERSION" >&2; exit 1; }
+
+      - name: Upload ordered 4-phase repo to Cloudflare R2 (step-scoped R2_* ONLY)
+        id: upload
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          bash packaging/linux/repo-publish-r2.sh \
+            --repo-dir "$RUNNER_TEMP/repo-signed" \
+            --version "$VERSION" \
+            --expected-keyring packaging/linux/bopomola-archive-keyring.asc \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Post-publish live HTTPS, GPG signature, and Cloudflare cache verification (zero secrets)
+        env:
+          PUBLISHED: ${{ steps.upload.outputs.published }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends sqv gnupg
+          D="$RUNNER_TEMP/live-check"
+          mkdir -p "$D"
+          BASE="https://pkg.bopomola.dev"
+          fetch() {
+            local url="$1" out="$2" hdr="$3"
+            curl --proto '=https' --tlsv1.2 -fsSL -D "$hdr" -o "$out" "$url"
+          }
+          fetch "$BASE/gpg.asc" "$D/gpg.asc" "$D/gpg.hdr"
+          fetch "$BASE/apt/dists/noble/Release" "$D/Release" "$D/release.hdr"
+          fetch "$BASE/apt/dists/noble/Release.gpg" "$D/Release.gpg" "$D/release-gpg.hdr"
+          fetch "$BASE/apt/dists/noble/InRelease" "$D/InRelease" "$D/inrelease.hdr"
+          fetch "$BASE/rpm/fedora/45/x86_64/repodata/repomd.xml" "$D/repomd.xml" "$D/repomd.hdr"
+          fetch "$BASE/rpm/fedora/45/x86_64/repodata/repomd.xml.asc" "$D/repomd.xml.asc" "$D/repomd-asc.hdr"
+          fetch "$BASE/release-version.txt" "$D/release-version.txt" "$D/ver.hdr"
+
+          cmp -s "$D/gpg.asc" packaging/linux/bopomola-archive-keyring.asc \
+            || { echo "error: live /gpg.asc does not match committed keyring" >&2; exit 1; }
+          sqv --keyring packaging/linux/bopomola-archive-keyring.asc "$D/Release.gpg" "$D/Release"
+          sqv --keyring packaging/linux/bopomola-archive-keyring.asc "$D/repomd.xml.asc" "$D/repomd.xml"
+
+          gpg --batch --no-tty --dearmor --output "$D/keyring.gpg" packaging/linux/bopomola-archive-keyring.asc
+          gpgv --keyring "$D/keyring.gpg" "$D/InRelease"
+          LIVE_GNUPGHOME="$(mktemp -d "$D/gnupg-XXXXXX")"
+          chmod 0700 "$LIVE_GNUPGHOME"
+          trap 'GNUPGHOME="$LIVE_GNUPGHOME" gpgconf --kill gpg-agent 2>/dev/null || true; rm -rf "$LIVE_GNUPGHOME"' EXIT
+          GNUPGHOME="$LIVE_GNUPGHOME" gpg --batch --no-tty --no-default-keyring --keyring "$D/keyring.gpg" \
+            --decrypt --output "$D/InRelease.body" "$D/InRelease"
+          cmp -s "$D/InRelease.body" "$D/Release" \
+            || { echo "error: live InRelease verified payload does not match live Release" >&2; exit 1; }
+          grep -qx 'Origin: BopoMola' "$D/InRelease.body" \
+            || { echo "error: live InRelease payload missing Origin: BopoMola" >&2; exit 1; }
+          grep -qx 'Suite: noble' "$D/InRelease.body" \
+            || { echo "error: live InRelease payload missing Suite: noble" >&2; exit 1; }
+
+          for hf in "$D/gpg.hdr" "$D/inrelease.hdr" "$D/release.hdr" "$D/release-gpg.hdr" "$D/repomd.hdr" "$D/repomd-asc.hdr" "$D/ver.hdr"; do
+            cf_st="$(awk -F: 'tolower($1) == "cf-cache-status" { gsub(/[[:space:]\r]/, "", $2); print toupper($2); exit }' "$hf")"
+            case "$cf_st" in
+              DYNAMIC|BYPASS) echo "pointer cache ok ($hf): cf-cache-status=$cf_st" ;;
+              *) echo "error: unexpected cf-cache-status='$cf_st' on pointer $hf (expected DYNAMIC or BYPASS)" >&2; exit 1 ;;
+            esac
+          done
+
+          LIVE_VER="$(tr -d '\r\n' < "$D/release-version.txt")"
+          if [ "$PUBLISHED" = "1" ]; then
+            [ "$LIVE_VER" = "$VERSION" ] \
+              || { echo "error: live release-version.txt ($LIVE_VER) != published version ($VERSION)" >&2; exit 1; }
+            echo "post-publish ok: live pkg.bopomola.dev verified at $LIVE_VER"
+          elif [ "$PUBLISHED" = "0" ]; then
+            echo "post-publish ok: older maintenance tag $VERSION skipped pointer overwrite; live repo healthy at $LIVE_VER"
+          else
+            echo "error: unexpected PUBLISHED output '$PUBLISHED'" >&2; exit 1
+          fi

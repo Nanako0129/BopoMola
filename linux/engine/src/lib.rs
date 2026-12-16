@@ -6,6 +6,7 @@ pub mod chat_apps;
 pub mod cjk_spacing;
 pub mod config;
 pub mod keys;
+pub mod notready_buf;
 pub mod privacy;
 pub mod reload_plan;
 pub mod restart;

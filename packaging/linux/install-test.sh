@@ -222,7 +222,7 @@ rc=0; root_ver_err="$("$SETUP_TARGET" --version 2>&1)" || rc=$?
 pass "bopomola-settings CLI (--version=0, bad args=2) and root refusal (no args & --version)"
 
 # ---- E2Es on the installed paths BEFORE deleting bigram.sjlm ----
-as_tester bash "$T/fcitx5-e2e-installed.sh" || fail "the installed fcitx5 E2E failed"
+as_tester bash "$T/fcitx5-e2e-installed.sh" "$want_version" || fail "the installed fcitx5 E2E failed"
 pass "installed fcitx5 E2E"
 
 as_tester bash "$T/e2e-installed.sh" "$T/ibus_e2e.py" || fail "the installed IBus E2E failed"

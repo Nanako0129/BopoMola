@@ -185,11 +185,18 @@ impl MenuAction {
     }
 }
 
-/// Identifies a build. Compared, never a reason to refuse: FNV-1a of `SHANJIE_BUILD_ID` when the build sets it, else of the crate version.
-pub const BUILD_HASH: u64 = fnv1a(match option_env!("SHANJIE_BUILD_ID") {
-    Some(s) => s.as_bytes(),
-    None => env!("CARGO_PKG_VERSION").as_bytes(),
-});
+/// Computes the FNV-1a build hash from an optional `SHANJIE_BUILD_ID` and a fallback
+/// version string (`APP_VERSION_STR`). Empty `SHANJIE_BUILD_ID` falls back to `version`.
+pub const fn build_hash_for(build_id: Option<&str>, version: &str) -> u64 {
+    match build_id {
+        Some(s) if !s.is_empty() => fnv1a(s.as_bytes()),
+        _ => fnv1a(version.as_bytes()),
+    }
+}
+
+/// Identifies a build. Compared, never a reason to refuse: FNV-1a of `SHANJIE_BUILD_ID` when the
+/// build sets a non-empty value, else of `APP_VERSION_STR` (parsed from `SHANJIE_VERSION`).
+pub const BUILD_HASH: u64 = build_hash_for(option_env!("SHANJIE_BUILD_ID"), APP_VERSION_STR);
 
 const fn fnv1a(b: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -1567,6 +1574,35 @@ mod tests {
         if f.len() >= 4 {
             let _ = frame_len(f[..4].try_into().unwrap());
         }
+    }
+
+    #[test]
+    fn build_hash_for_distinguishes_versions_and_handles_empty_build_id() {
+        let zero = fnv1a(b"0.0.0");
+        let h_121 = build_hash_for(None, "1.2.1");
+        let h_122 = build_hash_for(None, "1.2.2");
+        assert_ne!(h_121, h_122);
+        assert_ne!(h_121, zero);
+        assert_ne!(h_122, zero);
+
+        // Empty SHANJIE_BUILD_ID falls back to version instead of hashing "".
+        assert_eq!(build_hash_for(Some(""), "1.2.1"), h_121);
+        assert_eq!(build_hash_for(Some(""), "1.2.2"), h_122);
+        assert_ne!(build_hash_for(Some(""), "1.2.2"), fnv1a(b""));
+
+        // Non-empty SHANJIE_BUILD_ID overrides version and distinguishes commit SHAs.
+        let h_sha1 = build_hash_for(Some("v1.3.0-aaaa1111"), "1.3.0");
+        let h_sha2 = build_hash_for(Some("v1.3.0-bbbb2222"), "1.3.0");
+        assert_ne!(h_sha1, build_hash_for(None, "1.3.0"));
+        assert_ne!(h_sha1, h_sha2);
+    }
+
+    #[test]
+    fn build_hash_observed_matches_compiled_env() {
+        // Printed for external multi-build env-var verification (non-tautological check across
+        // distinct SHANJIE_VERSION / SHANJIE_BUILD_ID invocations).
+        println!("BUILD_HASH_OBSERVED version={APP_VERSION_STR} hash={BUILD_HASH:#018x}");
+        assert_eq!(BUILD_HASH, build_hash_for(option_env!("SHANJIE_BUILD_ID"), APP_VERSION_STR));
     }
 
     #[test]

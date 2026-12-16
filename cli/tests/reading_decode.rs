@@ -79,12 +79,13 @@ const DUMP_BEFORE: [(&str, &str, &str); 4] = [
     // Remade again when MOEDICT-BACK put the 萌典補詞 rows back into overlay-add.tsv (docs/spec/lexicon-and-packs.md §2.7; was e92acd95… / aa2cfa1c… / d24d1669… / ccef211f… on main ca702197):
     // the summary pins of this test (n, top1, oracle@64, top1_sha256) did not change, so every first candidate string is unchanged; the dumps differ in lower-rank candidates.
     // Both dev302 dumps remade again for the lex-1204 manual words (was 54645b1f… chat, 94268ab3… formal): only rows 275 and 300 (拭鏡布) differ; the typing76 dumps are unchanged.
-    ("chat", "dev302", "f830e5ab38ee0ddb11418d9ee18386a121b0c301507097416db1512a55d02ab6"),
-    ("chat", "typing76", "1d3d6ba502957131797bef94714132b36670554bfba282c8f7ca8dfc094b1645"),
-    // The formal dev302 dump remade again for the overlay's 還 reading fixes (PACK-READING-GAPS, was 082e9020…): only row 73 differs, in a lower-rank
-    // candidate (你要喝咖啡骸是查 enters the list); its first candidate, and the other three dumps, are unchanged.
-    ("formal", "dev302", "fa2ba0961652b4d118f839f867c692d2cbf39781d65a34d24cd23287cbf39d97"),
-    ("formal", "typing76", "a70bc5832953874adc5eda2e1160212e19fb048ae2bfc2883dd31fe44916d15e"),
+    // All four dumps remade again for LEX-INTERJ-1 Slice A1 (16 single-char oral interjection/particle refills in overlay-manual.tsv,
+    // was f830e5ab… / 1d3d6ba5… / fa2ba096… / a70bc583…): 8 / 3 / 8 / 2 rows differ in lower-rank 64-candidate entries (ㄇㄚ/ㄨㄟˊ/ㄛ/ㄆㄟˋ);
+    // every first candidate (BEFORE and FORMAL_TYPING76_DEFAULT) is unchanged.
+    ("chat", "dev302", "87f0f88c35647f76ba3fb1c4f3b397746339f5c626b7a4a8d38a19bf4e1838eb"),
+    ("chat", "typing76", "5f19d4ba8e6326b6f2edd8fda360a5f25c0848e8c57d2da9e38ecda41373b12f"),
+    ("formal", "dev302", "1e85201fc32ab76410872e0564597b8cc0db91e50f51cafdb9778e275240879b"),
+    ("formal", "typing76", "1a1eec45a506d9cf3bbf614de623165d3fa9bec05735f61b6f667cc4f9e37a07"),
 ];
 
 fn args<'a>(profile: &'a str, tinylm: bool, rows: &'a str) -> Vec<&'a str> {

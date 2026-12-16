@@ -44,6 +44,7 @@
 | Xcode | 27（CI 用 `xcode-27`） |
 | Rust | 1.99.1（和 CI 相同；評測的 golden 檔亦以此版本核對通過） |
 | GitHub CLI（已 `gh auth login`）或 curl | 下載語言模型與詞類表 |
+| GnuPG（`gpg`、`gpgv`） | 執行 `make test-python` 中的 Linux 發佈簽章測試 |
 
 步驟：
 

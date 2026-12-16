@@ -31,13 +31,13 @@ fn the_shipping_table_differs_from_the_table_without_the_rule_in_the_pinned_pair
     let base = std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap();
     let exempt = std::fs::read_to_string(dir.join(READING_EXEMPT_FILE)).unwrap();
     let without = ReadingDecode::new(&lex, &base).with_exempt(&exempt).unwrap();
-    // the table before the syllable normalisation: 11 of the 132 pinned pairs are moved by it (the second test pins those)
+    // the table before the syllable normalisation: 11 of the 133 pinned pairs are moved by it (the second test pins those)
     let with = ReadingDecode::new(&lex, &base).with_exempt(&exempt).unwrap().with_mass(&lex, &base);
     assert_eq!(with.tag(), format!("{}+rm", without.tag()));
 
     let pins: HashMap<(String, String), f64> =
         rows(&std::fs::read_to_string(root().join("core/tests/fixtures/reading-mass-pins.tsv")).unwrap()).into_iter().map(|(c, r, t)| ((c, r), t.parse().unwrap())).collect();
-    assert_eq!(pins.len(), 132);
+    assert_eq!(pins.len(), 133);
     assert!(pins.values().all(|&t| t <= -MASS_MIN_DEDUCTION), "a pinned t is a deduction of at least {MASS_MIN_DEDUCTION}");
 
     let (new, old) = (rows(&with.dump_table(&lex)), rows(&without.dump_table(&lex)));
@@ -59,7 +59,7 @@ fn the_shipping_table_differs_from_the_table_without_the_rule_in_the_pinned_pair
     assert_eq!(seen, pins.len(), "every pinned pair is in the dump");
 }
 
-/// The syllable normalisation on the shipping lexicon: 61 pairs on 59 syllables move, each to the pinned t (60 to 0, one keeps a smaller deduction);
+/// The syllable normalisation on the shipping lexicon: 58 pairs on 56 syllables move, each to the pinned t (57 to 0, one keeps a smaller deduction);
 /// 11 of them are pairs the mass rule set. Every other pair of the dump is, text for text, the table before the rule.
 #[test]
 fn the_syllable_normalisation_moves_the_pinned_pairs_only() {
@@ -73,8 +73,8 @@ fn the_syllable_normalisation_moves_the_pinned_pairs_only() {
 
     let pin_rows = rows(&std::fs::read_to_string(root().join("core/tests/fixtures/reading-norm-pins.tsv")).unwrap());
     let pins: HashMap<(String, String), f64> = pin_rows.iter().map(|(c, r, t)| ((c.clone(), r.clone()), t.parse().unwrap())).collect();
-    assert_eq!((pin_rows.len(), pins.len()), (61, 61));
-    assert_eq!(pins.keys().map(|(_, r)| r).collect::<std::collections::HashSet<_>>().len(), 59);
+    assert_eq!((pin_rows.len(), pins.len()), (58, 58));
+    assert_eq!(pins.keys().map(|(_, r)| r).collect::<std::collections::HashSet<_>>().len(), 56);
     let mass: Vec<(String, String, String)> = rows(&std::fs::read_to_string(root().join("core/tests/fixtures/reading-mass-pins.tsv")).unwrap());
     assert_eq!(mass.iter().filter(|(c, r, _)| pins.contains_key(&(c.clone(), r.clone()))).count(), 11);
 

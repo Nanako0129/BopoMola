@@ -4,11 +4,11 @@ Builds the Windows installer (windows/installer/shanjie.wxs and windows/setup) i
 in the workflow that calls this script (ci.yml's windows-msi job and release.yml's 6-job SignPath pipeline). Signing steps themselves are not
 in this script.
 
-  build-msi.ps1 binaries -Out <dir> [-Arch x64|arm64] [-Timing]
+  build-msi.ps1 binaries -Out <dir> [-Arch x64|arm64] [-CargoTargetDir <dir>] [-Timing]
       cargo builds shanjie-tip, shanjie-host, shanjie-maintain and shanjie-installer-ca plus shanjie-settings (--lib staticlib)
       with the release identity (`release-ids`; `-Timing` adds `timing`, for the marker check only, never for a package) in
-      <dir>\cargo (`--target aarch64-pc-windows-msvc` when `-Arch arm64`; for `-Arch arm64`, `shanjie-tip` is built twice as
-      `staticlib` for `aarch64-pc-windows-msvc` and `arm64ec-pc-windows-msvc` and linked into a single-file merged ARM64X
+      `-CargoTargetDir` (default `<dir>\cargo`; `--target aarch64-pc-windows-msvc` when `-Arch arm64`; for `-Arch arm64`, `shanjie-tip` is built twice as
+      `staticlib` for `aarch64-pc-windows-msvc` and `arm64ec-pc-windows-msvc`, snapshotted into `<dir>\arm64x\shanjie_tip_{arm64,ec}.lib`, and linked into a single-file merged ARM64X
       `shanjie_tip.dll` via `link.exe /DLL /MACHINE:ARM64X` with pure-Rust `version.res` and static CRT), then builds the
       C++/WinRT WinUI 3 settings UI via windows/settings-ui/build-winui.ps1 into <dir>\bin\shanjie-settings.exe and <dir>\winui.
       For both `-Arch x64` and `-Arch arm64`, it also builds 32-bit WOW64 shanjie-tip (`--target i686-pc-windows-msvc`, same env
@@ -34,7 +34,7 @@ in this script.
       When -SkipValidation is not set, any ICE\d+ warning other than ICE61 fails the build. -Source and -SkipValidation (light -sval) are for the check's broken
       copies only (ci.yml), never for a package.
 
-  build-msi.ps1 setup -Msi <file.msi> -Out <file.exe> [-Arch x64|arm64] [-TestFail]
+  build-msi.ps1 setup -Msi <file.msi> -Out <file.exe> [-Arch x64|arm64] [-CargoTargetDir <dir>] [-TestFail]
       Builds shanjie-setup.exe (--features release-ids; `-TestFail` adds `test-fail`, for VM Variant-T rollback testing only and strictly
       rejected by check-setup.ps1 and release.yml) with SHANJIE_EMBED_MSI pointing at -Msi, and writes the resulting executable to -Out
       (bopomola-<version>-x64-setup.exe, or bopomola-<version>-arm64-setup.exe for `-Arch arm64`, which builds with
@@ -50,6 +50,7 @@ param(
     [string]$Bin,
     [string]$WinuiPayload,
     [ValidateSet('x64', 'arm64')][string]$Arch = 'x64',
+    [string]$CargoTargetDir,
     [string]$Msi,
     [ValidateSet('A', 'T')][string]$Variant = 'A',
     [string]$Source,
@@ -272,11 +273,12 @@ if ($Stage -eq 'binaries') {
         $env:SHANJIE_PRODUCT_NAME = $wxsProductName
     }
     $outDir = [IO.Path]::GetFullPath($Out, (Get-Location).Path)
+    $cargoDir = if ($CargoTargetDir) { [IO.Path]::GetFullPath($CargoTargetDir, (Get-Location).Path) } else { Join-Path $outDir 'cargo' }
     $features = if ($Timing) { 'release-ids,timing' } else { 'release-ids' }
-    Write-Host "SHANJIE_VERSION=$version SHANJIE_PRODUCT_NAME=$($env:SHANJIE_PRODUCT_NAME) SHANJIE_BUILD_ID=$($env:SHANJIE_BUILD_ID) arch=$Arch features=$features target-dir=$outDir\cargo"
+    Write-Host "SHANJIE_VERSION=$version SHANJIE_PRODUCT_NAME=$($env:SHANJIE_PRODUCT_NAME) SHANJIE_BUILD_ID=$($env:SHANJIE_BUILD_ID) arch=$Arch features=$features target-dir=$cargoDir"
     $binDir = Join-Path $outDir 'bin'
     New-Item -ItemType Directory -Force $binDir | Out-Null
-    $cargoBase = @('build', '--release', '--locked', '--target-dir', "$outDir\cargo")
+    $cargoBase = @('build', '--release', '--locked', '--target-dir', $cargoDir)
     if ($Arch -eq 'arm64') {
         Assert-RustcMinVersion ([version]'1.98.0')
         $null = Resolve-Arm64xToolchain
@@ -285,7 +287,7 @@ if ($Stage -eq 'binaries') {
         Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-settings', '--lib', '--features', $features))
         # Build aarch64 + arm64ec shanjie-tip staticlibs in identical env (BUILD_HASH parity) and read pure-Rust version.res from Cargo JSON out_dir (F5).
         $arm64TipArgs = @(
-            'rustc', '--release', '--locked', '--target-dir', "$outDir\cargo",
+            'rustc', '--release', '--locked', '--target-dir', $cargoDir,
             '--target', 'aarch64-pc-windows-msvc', '-p', 'shanjie-tip', '--lib',
             '--crate-type', 'staticlib', '--features', $features,
             '--message-format=json-render-diagnostics'
@@ -306,7 +308,7 @@ if ($Stage -eq 'binaries') {
             throw "missing or empty pure-Rust version.res at $builtRes"
         }
         Invoke-Checked 'cargo' @(
-            'rustc', '--release', '--locked', '--target-dir', "$outDir\cargo",
+            'rustc', '--release', '--locked', '--target-dir', $cargoDir,
             '--target', 'arm64ec-pc-windows-msvc', '-p', 'shanjie-tip', '--lib',
             '--crate-type', 'staticlib', '--features', $features
         )
@@ -323,19 +325,24 @@ if ($Stage -eq 'binaries') {
         $ecDef = Join-Path $arm64xWork 'shanjie_tip_ec.def'
         Write-TipDefFile $arm64Def ($tipExports.ToArray())
         Write-TipDefFile $ecDef ($tipExports.ToArray())
-        $arm64TipLib = Join-Path $outDir 'cargo\aarch64-pc-windows-msvc\release\shanjie_tip.lib'
-        $arm64ecTipLib = Join-Path $outDir 'cargo\arm64ec-pc-windows-msvc\release\shanjie_tip.lib'
+        $arm64TipLib = Join-Path $cargoDir 'aarch64-pc-windows-msvc\release\shanjie_tip.lib'
+        $arm64ecTipLib = Join-Path $cargoDir 'arm64ec-pc-windows-msvc\release\shanjie_tip.lib'
+        # Snapshot both staticlibs into $arm64xWork so sharing -CargoTargetDir across A/C/timing never overwrites A's clean staticlibs.
+        $savedArm64Lib = Join-Path $arm64xWork 'shanjie_tip_arm64.lib'
+        $savedEcLib = Join-Path $arm64xWork 'shanjie_tip_ec.lib'
+        Copy-Item -LiteralPath $arm64TipLib -Destination $savedArm64Lib -Force
+        Copy-Item -LiteralPath $arm64ecTipLib -Destination $savedEcLib -Force
         $outTipDll = Join-Path $binDir 'shanjie_tip.dll'
         Invoke-LinkArm64xTip `
-            -Arm64LibPath $arm64TipLib `
-            -Arm64EcLibPath $arm64ecTipLib `
+            -Arm64LibPath $savedArm64Lib `
+            -Arm64EcLibPath $savedEcLib `
             -ResPath $savedRes `
             -Arm64DefPath $arm64Def `
             -EcDefPath $ecDef `
             -OutDllPath $outTipDll `
             -WorkDir $arm64xWork
         '{0}  {1}' -f (Get-Sha256 $outTipDll), 'shanjie_tip.dll'
-        $release = Join-Path $outDir 'cargo\aarch64-pc-windows-msvc\release'
+        $release = Join-Path $cargoDir 'aarch64-pc-windows-msvc\release'
         $copyPairs = @(
             @('shanjie-host.exe', 'shanjie-host.exe'),
             @('shanjie-maintain.exe', 'shanjie-maintain.exe'),
@@ -345,7 +352,7 @@ if ($Stage -eq 'binaries') {
         # Two cargo calls sharing --target-dir: release-ids applies to shanjie-tip, shanjie-host, shanjie-settings (--lib staticlib) and shanjie-maintain (shanjie-installer-ca always uses the release identity's table).
         Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-tip', '-p', 'shanjie-host', '-p', 'shanjie-maintain', '-p', 'shanjie-installer-ca', '--features', $features))
         Invoke-Checked 'cargo' ($cargoBase + @('-p', 'shanjie-settings', '--lib', '--features', $features))
-        $release = Join-Path $outDir 'cargo\release'
+        $release = Join-Path $cargoDir 'release'
         $copyPairs = @(
             @('shanjie_tip.dll', 'shanjie_tip.dll'),
             @('shanjie-host.exe', 'shanjie-host.exe'),
@@ -364,8 +371,8 @@ if ($Stage -eq 'binaries') {
     }
     # Build 32-bit WOW64 TSF DLL for both x64 and arm64 in the same environment (SHANJIE_VERSION, SHANJIE_PRODUCT_NAME,
     # SHANJIE_BUILD_ID, features) so its BUILD_HASH matches 64-bit shanjie_tip.dll and shanjie-host.exe.
-    Invoke-Checked 'cargo' @('build', '--release', '--locked', '--target-dir', "$outDir\cargo", '--target', 'i686-pc-windows-msvc', '-p', 'shanjie-tip', '--features', $features)
-    Copy-Item -LiteralPath (Join-Path $outDir 'cargo\i686-pc-windows-msvc\release\shanjie_tip.dll') -Destination (Join-Path $binDir 'shanjie_tip32.dll') -Force
+    Invoke-Checked 'cargo' @('build', '--release', '--locked', '--target-dir', $cargoDir, '--target', 'i686-pc-windows-msvc', '-p', 'shanjie-tip', '--features', $features)
+    Copy-Item -LiteralPath (Join-Path $cargoDir 'i686-pc-windows-msvc\release\shanjie_tip.dll') -Destination (Join-Path $binDir 'shanjie_tip32.dll') -Force
     '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'shanjie_tip32.dll')), 'shanjie_tip32.dll'
     $winuiDir = Join-Path $outDir 'winui'
     $buildWinuiScript = Join-Path $Repo 'windows\settings-ui\build-winui.ps1'
@@ -449,7 +456,7 @@ if ($Stage -eq 'setup') {
     $setupOut = [IO.Path]::GetFullPath($Out, (Get-Location).Path)
     New-Item -ItemType Directory -Force ([IO.Path]::GetDirectoryName($setupOut)) | Out-Null
     $work = "$setupOut.work"
-    $cargoDir = Join-Path $work 'cargo'
+    $cargoDir = if ($CargoTargetDir) { [IO.Path]::GetFullPath($CargoTargetDir, (Get-Location).Path) } else { Join-Path $work 'cargo' }
     New-Item -ItemType Directory -Force $cargoDir | Out-Null
     $features = if ($TestFail) { 'release-ids,test-fail' } else { 'release-ids' }
     $cargoArgs = @('build', '--release', '--locked', '--target-dir', $cargoDir)

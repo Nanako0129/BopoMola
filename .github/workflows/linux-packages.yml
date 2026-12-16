@@ -10,6 +10,22 @@ name: Linux packages
 # with the toolchain ci.yml pins, and vendors both lockfiles; the container is committed to a local image and phase 2 (dpkg-buildpackage or
 # rpmbuild, the checks and the lint) runs from it with --network=none. A probe proves both (packaging/linux/build.sh probe).
 on:
+  workflow_call:
+    inputs:
+      dry_run:
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      unsigned-sums-sha256:
+        description: "SHA-256 of canonical unsigned-sums.sha256 across all 44 Linux packages"
+        value: ${{ jobs.unsigned-manifest.outputs.unsigned-sums-sha256 }}
+      version:
+        description: "Resolved Linux package version"
+        value: ${{ jobs.unsigned-manifest.outputs.version }}
+      data-version:
+        description: "Resolved bopomola-data version"
+        value: ${{ jobs.unsigned-manifest.outputs.data-version }}
   workflow_dispatch:
   push:
     tags: ['v*']
@@ -73,6 +89,8 @@ jobs:
         run: bash packaging/linux/data-tree.sh self-test
 
       - name: Build environment
+        env:
+          BOPOMOLA_RELEASE_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: |
           {
             bash packaging/linux/build.sh host-env
@@ -94,7 +112,7 @@ jobs:
 
       - name: Phase 1 (network)
         run: |
-          docker run --name phase1 -v "$W:/w" -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 "$IMAGE" bash /w/src/packaging/linux/build.sh phase1 deb
+          docker run --name phase1 -v "$W:/w" -e DISTRO=debian-12 -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 "$IMAGE" bash /w/src/packaging/linux/build.sh phase1 deb
           docker commit phase1 bopomola-build
           docker rm phase1
 
@@ -117,7 +135,7 @@ jobs:
       - name: Check, white-list self-test and lint (no network)
         run: |
           bash packaging/linux/build.sh expected deb bopomola-data > "$W/expected-bopomola-data.txt"
-          docker run --rm --network=none -v "$W:/w" bopomola-build bash -c \
+          docker run --rm --network=none -v "$W:/w" -e DISTRO=debian-12 bopomola-build bash -c \
             'B=/w/src/packaging/linux/build.sh; P=$(ls /w/out/bopomola-data_*.deb); bash $B check deb $P /w/expected-bopomola-data.txt && bash $B self-test deb $P /w/expected-bopomola-data.txt && bash $B lint deb $P'
 
       - name: SHA256SUMS and the data stage
@@ -149,6 +167,8 @@ jobs:
           persist-credentials: false
 
       - name: Build environment
+        env:
+          BOPOMOLA_RELEASE_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: |
           {
             bash packaging/linux/build.sh host-env
@@ -169,7 +189,7 @@ jobs:
 
       - name: Phase 1 (network)
         run: |
-          docker run --name phase1 -v "$W:/w" "$IMAGE" bash /w/src/packaging/linux/build.sh phase1 data-rpm
+          docker run --name phase1 -v "$W:/w" -e DISTRO=fedora-45 "$IMAGE" bash /w/src/packaging/linux/build.sh phase1 data-rpm
           docker commit phase1 bopomola-build
           docker rm phase1
 
@@ -177,7 +197,7 @@ jobs:
         run: |
           mkdir -p "$W/out"
           bash packaging/linux/build.sh expected rpm bopomola-data > "$W/expected-bopomola-data.txt"
-          docker run --rm --network=none -v "$W:/w" -e SOURCE_DATE_EPOCH bopomola-build bash -c \
+          docker run --rm --network=none -v "$W:/w" -e DISTRO=fedora-45 -e SOURCE_DATE_EPOCH bopomola-build bash -c \
             'B=/w/src/packaging/linux/build.sh; bash $B data-rpm /w/out && P=$(ls /w/out/bopomola-data-*.rpm) && bash $B check rpm $P /w/expected-bopomola-data.txt && bash $B self-test rpm $P /w/expected-bopomola-data.txt && bash $B lint rpm $P'
 
       - name: SHA256SUMS
@@ -201,6 +221,7 @@ jobs:
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 75
     env:
+      DISTRO: ${{ matrix.cell.distro }}
       IMAGE: ${{ matrix.cell.image }}
       FMT: ${{ matrix.cell.fmt }}
       # One .deb cell and one .rpm cell build twice, from another path and with umask 077, and compare all three packages byte-for-byte.
@@ -211,6 +232,8 @@ jobs:
           persist-credentials: false
 
       - name: Build environment
+        env:
+          BOPOMOLA_RELEASE_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: |
           bash packaging/linux/build.sh host-env >> "$GITHUB_ENV"
           echo "W=$RUNNER_TEMP/w" >> "$GITHUB_ENV"
@@ -220,7 +243,7 @@ jobs:
 
       - name: Phase 1 (network)
         run: |
-          docker run --name phase1 -v "$W:/w" -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 "$IMAGE" bash /w/src/packaging/linux/build.sh phase1 "$FMT"
+          docker run --name phase1 -v "$W:/w" -e DISTRO -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 "$IMAGE" bash /w/src/packaging/linux/build.sh phase1 "$FMT"
           docker commit phase1 bopomola-build
           docker rm phase1
 
@@ -233,7 +256,7 @@ jobs:
           for name in bopomola-engine bopomola-settings bopomola-fcitx5; do
             bash packaging/linux/build.sh expected "$FMT" "$name" > "$W/expected-$name.txt"
           done
-          docker run --rm --network=none -v "$W:/w" -e VERSION -e SOURCE_DATE_EPOCH -e FMT bopomola-build bash -c '
+          docker run --rm --network=none -v "$W:/w" -e DISTRO -e VERSION -e SOURCE_DATE_EPOCH -e FMT bopomola-build bash -c '
             set -euo pipefail
             B=/w/src/packaging/linux/build.sh
             bash "$B" engine "$FMT" /build /w/out
@@ -289,6 +312,8 @@ jobs:
           persist-credentials: false
 
       - name: Build environment
+        env:
+          BOPOMOLA_RELEASE_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: |
           bash packaging/linux/build.sh host-env >> "$GITHUB_ENV"
           echo "T=$RUNNER_TEMP/t" >> "$GITHUB_ENV"
@@ -314,3 +339,262 @@ jobs:
 
       - name: Install test
         run: docker run --rm -v "$T:/t:ro" "$IMAGE" bash /t/install-test.sh "$FMT" "$VERSION"
+
+  # Post-install canonical manifest over all 44 unsigned packages (SEC-07): hands a single
+  # SHA-256 commitment + version + data-version to release.yml's sign-linux before environment: release approval.
+  unsigned-manifest:
+    needs: [matrix, data, data-rpm, engine, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      unsigned-sums-sha256: ${{ steps.manifest.outputs.unsigned-sums-sha256 }}
+      version: ${{ steps.manifest.outputs.version }}
+      data-version: ${{ steps.manifest.outputs.data-version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build environment
+        env:
+          BOPOMOLA_RELEASE_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: bash packaging/linux/build.sh host-env >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: data-deb
+          path: ${{ runner.temp }}/in/data-deb
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: data-rpm
+          path: ${{ runner.temp }}/in/data-rpm
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: engine-*
+          path: ${{ runner.temp }}/in
+
+      - name: Compute canonical unsigned-sums.sha256 (44 packages)
+        id: manifest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/unsigned-sums"
+          python3 -I - "$RUNNER_TEMP/in" "$RUNNER_TEMP/unsigned-sums/unsigned-sums.sha256" "$VERSION" "$DATA_VERSION" "$GITHUB_OUTPUT" <<'PY'
+          import hashlib, json, os, pathlib, stat, sys
+
+          in_dir = pathlib.Path(sys.argv[1])
+          out_sums = pathlib.Path(sys.argv[2])
+          version = sys.argv[3]
+          data_ver = sys.argv[4]
+          gh_out = sys.argv[5]
+
+          distros = json.loads(pathlib.Path("packaging/linux/distros.json").read_text(encoding="utf-8"))
+          deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}
+          bins = ("bopomola-engine", "bopomola-fcitx5", "bopomola-settings")
+          want = [
+              f"data-deb/bopomola-data_{data_ver}_all.deb",
+              f"data-rpm/bopomola-data-{data_ver}-1.noarch.rpm",
+          ]
+          for c in distros:
+              for arch in ("x86_64", "aarch64"):
+                  pref = f"engine-{c['distro']}-{arch}"
+                  if c["fmt"] == "deb":
+                      da = deb_arch[arch]
+                      for p in bins:
+                          want.append(f"{pref}/{p}_{version}_{da}.deb")
+                  else:
+                      for p in bins:
+                          want.append(f"{pref}/{p}-{version}-1.{arch}.rpm")
+          want.sort()
+          assert len(want) == 44, f"expected 44 packages, got {len(want)}"
+
+          found_pkgs = []
+          for cur, dirs, files in os.walk(in_dir, followlinks=False):
+              for d in dirs:
+                  st = os.lstat(os.path.join(cur, d))
+                  if stat.S_ISLNK(st.st_mode):
+                      sys.exit(f"error: symlink forbidden: {os.path.join(cur, d)}")
+              for f in files:
+                  fp = pathlib.Path(cur) / f
+                  st = os.lstat(fp)
+                  if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                      sys.exit(f"error: non-regular file forbidden: {fp}")
+                  rel = fp.relative_to(in_dir).as_posix()
+                  if f == "SHA256SUMS":
+                      continue
+                  found_pkgs.append(rel)
+          found_pkgs.sort()
+          if found_pkgs != want:
+              sys.exit(f"error: unsigned package set mismatch (found {len(found_pkgs)}, expected {len(want)})")
+
+          lines = []
+          for rel in want:
+              h = hashlib.sha256()
+              with (in_dir / rel).open("rb") as fh:
+                  while chunk := fh.read(1024 * 1024):
+                      h.update(chunk)
+              lines.append(f"{h.hexdigest()}  {rel}\n")
+          raw = "".join(lines).encode("ascii")
+          out_sums.write_bytes(raw)
+          digest = hashlib.sha256(raw).hexdigest()
+          print(f"unsigned-sums.sha256 SHA-256 ({len(want)} packages): {digest}")
+          with open(gh_out, "a", encoding="ascii") as fh:
+              fh.write(f"unsigned-sums-sha256={digest}\n")
+              fh.write(f"version={version}\n")
+              fh.write(f"data-version={data_ver}\n")
+          PY
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-unsigned-sums
+          path: ${{ runner.temp }}/unsigned-sums/unsigned-sums.sha256
+          retention-days: 7
+          if-no-files-found: error
+
+  # PR-only throwaway Ed25519 [C]+[S] (sec#) repo build & 7-distro + 7-tamper verification smoke job (LINUX-C9b).
+  # Strictly locked to github.event_name == 'pull_request' so release.yml's push/workflow_dispatch workflow_call
+  # can NEVER trigger it; uploads zero artifacts.
+  repo-smoke:
+    needs: [unsigned-manifest]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build environment
+        run: bash packaging/linux/build.sh host-env >> "$GITHUB_ENV"
+
+      - name: Install repo build & verify tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends rpm createrepo-c apt-utils sqv gnupg
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: data-deb
+          path: ${{ runner.temp }}/in/data-deb
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: data-rpm
+          path: ${{ runner.temp }}/in/data-rpm
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: engine-*
+          path: ${{ runner.temp }}/in
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: linux-unsigned-sums
+          path: ${{ runner.temp }}/sums
+
+      - name: Build & verify APT/DNF repo with throwaway Ed25519 sec# subkey (7 distros + 7 tamper tests)
+        env:
+          UNSIGNED_SUMS_SHA256: ${{ needs.unsigned-manifest.outputs.unsigned-sums-sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          T="$RUNNER_TEMP/smoke"
+          GPG_GEN="$T/gen-gpg"
+          mkdir -p "$GPG_GEN" "$T/out"
+          chmod 0700 "$GPG_GEN"
+          trap 'GNUPGHOME="$GPG_GEN" gpgconf --kill gpg-agent 2>/dev/null || true; rm -rf "$GPG_GEN"' EXIT
+
+          cat > "$GPG_GEN/gpg-agent.conf" <<'EOF'
+          default-cache-ttl 0
+          max-cache-ttl 0
+          allow-loopback-pinentry
+          no-grab
+          EOF
+          PASS="$(python3 -c 'import os; print(os.urandom(24).hex())')"
+          GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --passphrase "$PASS" --pinentry-mode loopback \
+            --quick-generate-key "BopoMola PR Smoke <smoke@invalid>" ed25519 cert never
+          PRIMARY_FPR="$(GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --with-colons --list-secret-keys --with-fingerprint | awk -F: '$1=="fpr"{print $10; exit}')"
+          GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --passphrase "$PASS" --pinentry-mode loopback \
+            --quick-add-key "$PRIMARY_FPR" ed25519 sign 2y
+          GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --armor --export "$PRIMARY_FPR" > "$T/test-keyring.asc"
+          chmod 0644 "$T/test-keyring.asc"
+
+          FULL_KEY="$(GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --passphrase "$PASS" --pinentry-mode loopback --export-secret-keys --armor "$PRIMARY_FPR")"
+          SUB_KEY="$(GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --passphrase "$PASS" --pinentry-mode loopback --export-secret-subkeys --armor "$PRIMARY_FPR")"
+          GNUPGHOME="$GPG_GEN" gpgconf --kill gpg-agent || true
+          rm -rf "$GPG_GEN"
+
+          # Negative key-policy smoke checks: full primary key and wrong FPR MUST be rejected.
+          if LINUX_GPG_PRIVATE_KEY="$FULL_KEY" LINUX_GPG_PASSPHRASE="$PASS" \
+            bash packaging/linux/repo-build.sh --test-keyring check-key \
+              --expected-primary-fpr "$PRIMARY_FPR" --expected-keyring "$T/test-keyring.asc"; then
+            echo "error: full non-sec# primary key was not rejected" >&2; exit 1
+          fi
+          WRONG_FPR="$(printf '0%.0s' $(seq 40))"
+          if LINUX_GPG_PRIVATE_KEY="$SUB_KEY" LINUX_GPG_PASSPHRASE="$PASS" \
+            bash packaging/linux/repo-build.sh --test-keyring check-key \
+              --expected-primary-fpr "$WRONG_FPR" --expected-keyring "$T/test-keyring.asc"; then
+            echo "error: wrong primary fingerprint was not rejected" >&2; exit 1
+          fi
+          unset FULL_KEY
+
+          bash packaging/linux/repo-build.sh --test-keyring s0 \
+            --in "$RUNNER_TEMP/in" \
+            --unsigned-sums "$RUNNER_TEMP/sums/unsigned-sums.sha256" \
+            --expected-unsigned-sums-sha256 "$UNSIGNED_SUMS_SHA256" \
+            --version "$VERSION" \
+            --data-version "$DATA_VERSION" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH" \
+            --repo-out "$T/repo-out"
+
+          LINUX_GPG_PRIVATE_KEY="$SUB_KEY" LINUX_GPG_PASSPHRASE="$PASS" \
+            bash packaging/linux/repo-build.sh --test-keyring s1 \
+              --in "$RUNNER_TEMP/in" \
+              --signed-rpms-out "$T/signed-rpms" \
+              --version "$VERSION" \
+              --data-version "$DATA_VERSION" \
+              --expected-primary-fpr "$PRIMARY_FPR" \
+              --expected-keyring "$T/test-keyring.asc"
+
+          bash packaging/linux/repo-build.sh --test-keyring b1 \
+            --in "$RUNNER_TEMP/in" \
+            --signed-rpms "$T/signed-rpms" \
+            --repo-out "$T/repo-out" \
+            --release-out "$T/release-out" \
+            --version "$VERSION" \
+            --data-version "$DATA_VERSION" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH"
+
+          LINUX_GPG_PRIVATE_KEY="$SUB_KEY" LINUX_GPG_PASSPHRASE="$PASS" \
+            bash packaging/linux/repo-build.sh --test-keyring s2 \
+              --repo-out "$T/repo-out" \
+              --release-out "$T/release-out" \
+              --version "$VERSION" \
+              --expected-primary-fpr "$PRIMARY_FPR" \
+              --expected-keyring "$T/test-keyring.asc"
+          unset SUB_KEY PASS
+
+          bash packaging/linux/repo-build.sh --test-keyring manifests \
+            --repo-out "$T/repo-out" \
+            --release-out "$T/release-out" \
+            --version "$VERSION" \
+            --data-version "$DATA_VERSION" \
+            --github-output "$T/manifests.out"
+
+          REPO_SUMS_SHA256="$(sed -n 's/^repo-sums-sha256=//p' "$T/manifests.out")"
+          REL_SUMS_SHA256="$(sed -n 's/^release-assets-sums-sha256=//p' "$T/manifests.out")"
+
+          bash packaging/linux/repo-verify.sh --test-keyring \
+            --repo-dir "$T/repo-out" \
+            --release-dir "$T/release-out" \
+            --repo-sums-sha256 "$REPO_SUMS_SHA256" \
+            --release-assets-sums-sha256 "$REL_SUMS_SHA256" \
+            --version "$VERSION" \
+            --data-version "$DATA_VERSION" \
+            --expected-keyring "$T/test-keyring.asc" \
+            --expected-primary-fpr "$PRIMARY_FPR"

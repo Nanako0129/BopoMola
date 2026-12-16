@@ -6,16 +6,17 @@
 # Checks: hk4g4 + Enter commits 測試; /proc/<pid>/cmdline is exact; $XDG_RUNTIME_DIR/bopomola is 0700 and engine.sock has no
 # group/other bits; PR_SET_DUMPABLE=0; fcitx5 stderr leaks no typed text (R2); trap terminates the double-forked --socket engine
 # so engine.lock is released before subsequent checks.
-# usage: fcitx5-e2e-installed.sh    Needs: fcitx5 (with dbusfrontend), dbus-run-session, python3 with gi.
+# usage: fcitx5-e2e-installed.sh [want_version]    Needs: fcitx5 (with dbusfrontend), dbus-run-session, python3 with gi.
 set -euo pipefail
 
 [ "$(id -u)" != 0 ] || { echo "FAIL run as an ordinary user, not root"; exit 2; }
 
+WANT_VERSION="${1:-}"
 ADDON_CONF=/usr/share/fcitx5/addon/bopomola.conf
 IM_CONF=/usr/share/fcitx5/inputmethod/bopomola.conf
 [ -f "$ADDON_CONF" ] || { echo "FAIL missing $ADDON_CONF"; exit 1; }
 [ -f "$IM_CONF" ] || { echo "FAIL missing $IM_CONF"; exit 1; }
-if grep -qE '^Version=0\.0\.0$|@[A-Za-z_]+@' "$ADDON_CONF"; then
+if grep -qE '@[A-Za-z_]+@' "$ADDON_CONF" || { [ "$WANT_VERSION" != "0.0.0" ] && grep -qE '^Version=0\.0\.0$' "$ADDON_CONF"; }; then
   echo "FAIL $ADDON_CONF still has placeholder version"
   exit 1
 fi

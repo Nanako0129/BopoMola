@@ -17,6 +17,10 @@ use crate::candlayout::Rect;
 pub const GLYPH_CHINESE: u16 = 0x4E2D;
 /// `'英'` (`U+82F1`) shown for English mode (`ascii == true`), matching macOS §9.4.
 pub const GLYPH_ENGLISH: u16 = 0x82F1;
+/// `'簡'` (`U+7C21`) shown when toggling Simplified Chinese output on (`Ctrl+Alt+G`).
+pub const GLYPH_SIMPLIFIED: u16 = 0x7C21;
+/// `'繁'` (`U+7E41`) shown when toggling Simplified Chinese output off (`Ctrl+Alt+G`).
+pub const GLYPH_TRADITIONAL: u16 = 0x7E41;
 
 /// Shanjie light-theme vermilion seal color (`#B83A2E`, matched to `windows/setup-ui/src/theme.rs`).
 pub const SEAL_VERMILION_LIGHT: u32 = 0xB83A2E;
@@ -52,6 +56,15 @@ pub const fn mode_hint_glyph(ascii: bool) -> u16 {
         GLYPH_ENGLISH
     } else {
         GLYPH_CHINESE
+    }
+}
+
+/// Returns the UTF-16 code unit for the Simplified/Traditional output toggle glyph (`'簡'` when `simplified`, `'繁'` otherwise).
+pub const fn simplified_hint_glyph(simplified: bool) -> u16 {
+    if simplified {
+        GLYPH_SIMPLIFIED
+    } else {
+        GLYPH_TRADITIONAL
     }
 }
 
@@ -105,7 +118,7 @@ pub fn place_mode_hint(anchor: Rect, w: i32, h: i32, work: Rect) -> (i32, i32) {
 
 #[cfg(windows)]
 mod win_impl {
-    use super::{mode_hint_glyph, place_mode_hint, seal_style};
+    use super::{mode_hint_glyph, place_mode_hint, seal_style, simplified_hint_glyph};
     use crate::candlayout::{self, Metrics, Rect};
     use crate::dll;
     use crate::guard;
@@ -484,12 +497,21 @@ mod win_impl {
         }
     }
 
-    fn draw(d2d: &ID2D1Factory, dw: &IDWriteFactory, m: &Metrics, dpi: u32, ascii: bool, light: bool) -> Option<Frame> {
-        let style = seal_style(ascii, light);
+    #[derive(Clone, Copy)]
+    enum HintKind {
+        Mode { ascii: bool },
+        Simplified { simplified: bool },
+    }
+
+    fn draw(d2d: &ID2D1Factory, dw: &IDWriteFactory, m: &Metrics, dpi: u32, kind: HintKind, light: bool) -> Option<Frame> {
+        let (style, glyph_u16) = match kind {
+            HintKind::Mode { ascii } => (seal_style(ascii, light), mode_hint_glyph(ascii)),
+            HintKind::Simplified { simplified } => (seal_style(false, light), simplified_hint_glyph(simplified)),
+        };
         let border_px = candlayout::scale(style.border_dip, dpi).max(1);
         let (w, h) = m.mode_hint_size();
         let frame = Frame::new(w, h)?;
-        let glyph: [u16; 1] = [mode_hint_glyph(ascii)];
+        let glyph: [u16; 1] = [glyph_u16];
         let fmt = text_format(dw, m.number_font_px)?;
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -566,12 +588,20 @@ mod win_impl {
 
     /// Shows `"英"` (`ascii == true`) or `"中"` (`ascii == false`) near `target`, auto-hiding after 1.0 s.
     pub fn show(target: HintTarget, ascii: bool) {
-        if !guard::run(false, || show_inner(target, ascii), hide_now) {
+        if !guard::run(false, || show_inner(target, HintKind::Mode { ascii }), hide_now) {
             hide();
         }
     }
 
-    fn show_inner(target: HintTarget, ascii: bool) -> bool {
+    /// Shows `"簡"` (`simplified == true`) or `"繁"` (`simplified == false`) in filled Vermilion Seal style
+    /// near `target`, auto-hiding after 1.0 s (closed API; R2 / S11).
+    pub fn show_simplified(target: HintTarget, simplified: bool) {
+        if !guard::run(false, || show_inner(target, HintKind::Simplified { simplified }), hide_now) {
+            hide();
+        }
+    }
+
+    fn show_inner(target: HintTarget, kind: HintKind) -> bool {
         if let Some((h, _, _)) = state() {
             if mine(h) {
                 // SAFETY: own window timer.
@@ -597,7 +627,7 @@ mod win_impl {
         let work = Rect { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
         let dpi = candlayout::sane_dpi(dpi);
         let m = Metrics::new(dpi);
-        let Some(frame) = draw(&d2d, &dw, &m, dpi, ascii, light_theme()) else { return false };
+        let Some(frame) = draw(&d2d, &dw, &m, dpi, kind, light_theme()) else { return false };
         let anchor = Rect { left: target.rect.left, top: target.rect.top, right: target.rect.right, bottom: target.rect.bottom };
         let (x, y) = place_mode_hint(anchor, frame.w, frame.h, work);
         if !present(hwnd, &frame, x, y) {
@@ -664,7 +694,7 @@ mod win_impl {
 }
 
 #[cfg(windows)]
-pub use win_impl::{attempted, capture_from_context, destroy, hide, show, HintTarget};
+pub use win_impl::{attempted, capture_from_context, destroy, hide, show, show_simplified, HintTarget};
 #[cfg(all(windows, test))]
 pub use win_impl::window_for_test;
 
@@ -678,6 +708,21 @@ mod tests {
         assert_eq!(char::from_u32(u32::from(mode_hint_glyph(false))), Some('中'));
         assert_eq!(mode_hint_glyph(true), 0x82F1);
         assert_eq!(char::from_u32(u32::from(mode_hint_glyph(true))), Some('英'));
+    }
+
+    #[test]
+    fn simplified_hint_glyph_returns_simplified_and_traditional_chars() {
+        assert_eq!(GLYPH_SIMPLIFIED, 0x7C21);
+        assert_eq!(GLYPH_TRADITIONAL, 0x7E41);
+        assert_eq!(simplified_hint_glyph(true), GLYPH_SIMPLIFIED);
+        assert_eq!(char::from_u32(u32::from(simplified_hint_glyph(true))), Some('簡'));
+        assert_eq!(simplified_hint_glyph(false), GLYPH_TRADITIONAL);
+        assert_eq!(char::from_u32(u32::from(simplified_hint_glyph(false))), Some('繁'));
+        // Distinct from Chinese/English mode glyphs.
+        assert_ne!(GLYPH_SIMPLIFIED, GLYPH_CHINESE);
+        assert_ne!(GLYPH_SIMPLIFIED, GLYPH_ENGLISH);
+        assert_ne!(GLYPH_TRADITIONAL, GLYPH_CHINESE);
+        assert_ne!(GLYPH_TRADITIONAL, GLYPH_ENGLISH);
     }
 
     #[test]

@@ -534,6 +534,15 @@ void MainWindow::UpdateDynamicControls() {
                 L"雙拼與漢語拼音以空白鍵選字，不適用此設定（已保留設定值）。");
         }
     }
+    if (m_ctrls.shiftEnterCommitOnlySubtitle) {
+        if (s.layout == 3) {
+            m_ctrls.shiftEnterCommitOnlySubtitle.Text(
+                L"關閉時，按下會保留組字。開啟後，會把已選字和還沒轉換的拼音字母輸入到 App。組字區空白時，按鍵照常交給 App。");
+        } else {
+            m_ctrls.shiftEnterCommitOnlySubtitle.Text(
+                L"關閉時，確認組字後，App 仍可能換行。開啟後，善解會攔下這次按鍵，讓你留在同一行繼續輸入。組字區空白時，按鍵照常交給 App。");
+        }
+    }
     if (m_ctrls.halfPunctResetBtn) {
         m_ctrls.halfPunctResetBtn.IsEnabled(s.half_punct);
     }
@@ -1103,6 +1112,29 @@ mux::UIElement MainWindow::BuildPage0General() {
             L"",
             spaceBehCombo,
             &m_ctrls.spaceBehaviorSubtitle));
+    }
+    {
+        auto shiftEnterBinding = MakeToggle(
+            249,
+            L"Shift + Enter 只確認組字",
+            s.shift_enter_commit_only,
+            [&s](bool on) {
+                s.shift_enter_commit_only = on;
+                sj_settings_write_dword("ShiftEnterCommitOnly", on ? 1u : 0u);
+            });
+        m_ctrls.shiftEnterCommitOnlyToggle = shiftEnterBinding;
+
+        muxc::StackPanel rightPanel;
+        rightPanel.Orientation(muxc::Orientation::Horizontal);
+        rightPanel.Spacing(12.0);
+        rightPanel.Children().Append(shiftEnterBinding.stateLabel);
+        rightPanel.Children().Append(shiftEnterBinding.toggle);
+
+        root.Children().Append(MakeSettingCard(
+            L"Shift + Enter 只確認組字",
+            L"",
+            rightPanel,
+            &m_ctrls.shiftEnterCommitOnlySubtitle));
     }
 
     // Section: 半形符號
@@ -1772,7 +1804,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         "CjkSpacing"));
     root.Children().Append(MakeBoolToggleCard(
         L"簡體中文輸出",
-        L"送出文字時以 OpenCC 詞組表轉成簡體中文；組字、候選字與選字記憶維持繁體。",
+        L"送出文字時以 OpenCC 詞組表轉成簡體中文（快捷鍵 Ctrl+Alt+G）；組字、候選字與選字記憶維持繁體。",
         334,
         s.simplified_output,
         "SimplifiedOutput"));

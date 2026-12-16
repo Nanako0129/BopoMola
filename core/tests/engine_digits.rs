@@ -819,12 +819,17 @@ fn review_p3_1_forget_in_the_window_keeps_the_digits_item() {
     let list = items(&mut e, &o);
     assert_eq!(list.last().map(String::as_str), Some("84"));
     assert!(list.len() > 5, "premise: row items before the lexicon's: {list:?}");
+    // Select a multi-char row item (not a 1-char lexicon entry of ㄚˋ) so forgetting it removes one item from the window.
+    if list.first().is_some_and(|w| w.chars().count() == 1) {
+        e.key(Key::new(KeyKind::Right)).unwrap();
+    }
     let o = e.key(cmd_bs()).unwrap();
     let after = items(&mut e, &o);
     assert_eq!(after.last().map(String::as_str), Some("84"), "{after:?}");
     assert_eq!(after.len() + 1, list.len(), "one row item gone: {after:?}");
     // Choosing the word before the digits item is the lexicon's candidate, not the other reading.
-    let at = after.iter().position(|w| w.chars().count() == 1 && w != "84").expect("a single-character lexicon item");
+    let at = after.iter().rposition(|w| w.chars().count() == 1 && w != "84").expect("a single-character lexicon item");
+    assert_eq!(at, after.len() - 2, "must pick the last lexicon item immediately before 84: {after:?}");
     let o = e.pick(at).unwrap().unwrap();
     assert_eq!(syls(&e), toks(&["ㄚˋ"]), "{:?}", o.preedit);
     assert_eq!(o.preedit, after[at]);
