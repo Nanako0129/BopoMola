@@ -21,6 +21,12 @@ pub const FINE_SEP: char = '\u{1f}';
 /// docs/spec/keys-and-composition.md §8.2: punctuation in the composition is a one-cell token under this reserved reading prefix (`_punct_，`); the
 /// lexicon has no such reading. An English word kept in the composition (docs/spec/english-mixed.md §4.4, §5.2) is one too (`_punct_rust`).
 pub const PUNCT_PREFIX: &str = "_punct_";
+/// Auxiliary trigger-word non-learning token prefix (Issue #425/#316, SEC-2/SEC-8).
+/// Starts with `PUNCT_PREFIX` so `is_punct` holds everywhere while remaining disjoint from
+/// `english_of`, `digit_of`, `is_space_unit`, and punctuation-alternative lookup.
+pub const AUX_PREFIX: &str = "_punct_aux_";
+/// Collapsed sentence-start next-class key for auxiliary tokens (never persisted or learned, SEC-2).
+pub const AUX_NEXT: &str = "_punct_aux";
 /// The reading every English token counts as in a sentence-start key.
 const ENGLISH_NEXT: &str = "_punct_en";
 /// The reading every digit-string token counts as in a sentence-start key.
@@ -131,11 +137,21 @@ pub fn english_or_space(reading: &str) -> bool {
     english_of(reading).is_some() || is_space_unit(reading)
 }
 
+/// Whether `context` is a sentence-start key whose neighbour is an auxiliary trigger token (SEC-2).
+/// Blocked for all word lengths in `Learner::teach`, `single_key_ok`, and `learn_store::legal_context`.
+pub fn is_aux_context(context: &str) -> bool {
+    context
+        .strip_prefix(NEXT_PREFIX)
+        .is_some_and(|next| next == AUX_NEXT || next.starts_with(AUX_PREFIX))
+}
+
 /// The key a word under `SENTINEL` is learned and looked up with; `next` is the reading of the syllable
 /// right after the word (`None`: the word ends the composition). An English token or a space unit after the word counts as
 /// one kind of neighbour, not as the word it holds (docs/spec/english-mixed.md §5.5): `^>_punct_en`. Every sentence-start key comes through here.
 pub fn next_key(next: Option<&str>) -> String {
-    let next = if next.is_some_and(english_or_space) {
+    let next = if next.is_some_and(|r| r.starts_with(AUX_PREFIX)) {
+        Some(AUX_NEXT)
+    } else if next.is_some_and(english_or_space) {
         Some(ENGLISH_NEXT)
     } else if next.is_some_and(|r| digit_of(r).is_some()) {
         Some(DIGIT_NEXT) // docs/spec/english-mixed.md §7.4: a digit string counts as one kind of neighbour, whichever digit it is
@@ -229,10 +245,11 @@ pub fn is_full_context(key: &str) -> bool {
 /// teach would boost the word before any English word or any number, not only before the same reading), not bare `^`. A punctuation mark after the word is a plain
 /// coarse key (`^>_punct_，`: the coarse layer only lifts and the reranker gates it); only the mid and fine keys refuse punctuation.
 pub fn single_key_ok(key: &str) -> bool {
-    is_full_context(key)
-        || is_mid_key(key)
-        || is_fine_key(key)
-        || key.strip_prefix(NEXT_PREFIX).is_some_and(|next| !matches!(next, "" | "$" | ENGLISH_NEXT | DIGIT_NEXT) && !next.contains(FINE_SEP))
+    !is_aux_context(key)
+        && (is_full_context(key)
+            || is_mid_key(key)
+            || is_fine_key(key)
+            || key.strip_prefix(NEXT_PREFIX).is_some_and(|next| !matches!(next, "" | "$" | ENGLISH_NEXT | DIGIT_NEXT | AUX_NEXT) && !next.contains(FINE_SEP)))
 }
 
 /// One learned record (docs/spec/learning.md §5.1, §10.1). `day` is the local calendar day as days since 1970-01-01.
@@ -649,7 +666,7 @@ impl Learner {
         // docs/spec/learning.md §5.3, §7.1: a single character learns only under a full two-character Han context or a
         // sentence-start key `^>` plus a syllable reading (not "^", not a one-character key, not `^>$` or the
         // English/digit classes); see `single_key_ok`.
-        if context == SENTINEL || (is_single(word) && !single_key_ok(context)) {
+        if context == SENTINEL || is_aux_context(context) || (is_single(word) && !single_key_ok(context)) {
             return Vec::new();
         }
         let mut touched = Vec::with_capacity(3);

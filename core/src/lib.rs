@@ -44,6 +44,7 @@ pub mod reading;
 pub mod symbols;
 pub mod tinylm;
 pub mod tone3;
+pub mod trigger;
 mod trigram;
 
 use std::collections::{HashMap, HashSet};

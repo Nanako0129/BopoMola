@@ -50,6 +50,7 @@ test-python:
 	python3 -m unittest tools/test_build_acg_pack.py
 	python3 -m unittest tools/test_build_quote_pack.py
 	python3 -W ignore -m unittest tools/test_build_acgmeme_pack.py
+	python3 -m unittest tools/test_build_trigger_tables.py
 	python3 -B -m unittest tools/test_pack_oov.py
 	python3 -m unittest tools/test_build_names.py
 	python3 -m unittest tools/test_slowkey3_judge0.py

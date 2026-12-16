@@ -909,6 +909,24 @@ int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t
 //   0 ok; 1 engine is NULL; 4 internal error (does NOT reset the engine).
 int32_t shanjie_engine_trim_memory(ShanjieEngine *engine);
 
+// Auxiliary trigger-word candidates (Issue #425 emoji/kaomoji + Issue #316 punctuation names; docs/spec/c-abi.md §4.2):
+//   Bitmask controlling which optional trigger tables (`data/lexicon/trigger-{emoji,punct,kaomoji}.tsv`, loaded once at engine
+//   creation and shared via `ShanjieShared`) expand auxiliary non-learning candidates immediately after matching exact-span Han
+//   candidates. Default on `shanjie_engine_new` / `shanjie_engine_new_packs` / `shanjie_engine_new_shared` is
+//   `SHANJIE_TRIGGER_DEFAULT` (`SHANJIE_TRIGGER_EMOJI | SHANJIE_TRIGGER_PUNCT = 3u`: emoji and punctuation on, kaomoji off).
+//   In-place switch (no engine rebuild): Flypy and Pinyin refresh any open candidate list; Zhuyin preserves an already-open
+//   candidate window and applies the new mask on the next opened window.
+//   0 ok (*out allocated, free with shanjie_output_free);
+//   1 engine or out NULL (*out set to NULL whenever out != NULL);
+//   2 unknown bit set (`mask & ~SHANJIE_TRIGGER_ALL != 0`, state unchanged, *out NULL);
+//   4 internal error (engine reset in discard mode, *out NULL).
+#define SHANJIE_TRIGGER_EMOJI   1u
+#define SHANJIE_TRIGGER_PUNCT   2u
+#define SHANJIE_TRIGGER_KAOMOJI 4u
+#define SHANJIE_TRIGGER_ALL     7u
+#define SHANJIE_TRIGGER_DEFAULT 3u
+int32_t shanjie_engine_set_trigger_cands(ShanjieEngine *engine, uint32_t mask, ShanjieOutput **out);
+
 #ifdef __cplusplus
 }
 #endif

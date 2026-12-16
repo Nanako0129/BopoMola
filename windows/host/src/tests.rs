@@ -2573,6 +2573,15 @@ fn install_test_engine_with_learning(learning_dir: &std::path::Path) -> engine::
     s.rerank = true;
     s.prediction = false;
     let e = engine::load_with_settings(crate::testkit::repo_root(), &s).need("load engine");
+    // The core lists trigger-word auxiliary items by default (an emoji after 火); `teach_newword` teaches by candidate position,
+    // so these learning tests turn them off to keep picking a Han character.
+    let mut o: *mut ShanjieOutput = ptr::null_mut();
+    // SAFETY: `e` is live and not yet shared; `o` is freed right after.
+    check(unsafe { core_ffi::shanjie_engine_set_trigger_cands(e, 0, &mut o) } == 0, "trigger-word auxiliary items off");
+    if !o.is_null() {
+        // SAFETY: `o` came from the call above.
+        unsafe { core_ffi::shanjie_output_free(o) };
+    }
     // SAFETY: `e` is live and not yet shared.
     let shared = unsafe { engine::share(e) }.need("share engine");
     // SAFETY: `e` is unexposed.

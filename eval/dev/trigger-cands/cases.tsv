@@ -1,0 +1,22 @@
+# Issue #425 (emoji/kaomoji) & Issue #316 (punctuation names) trigger-word check cases (CC0)
+# trigger_word	reading	kind	expected_first_aux
+笑死	ㄒㄧㄠˋ ㄙˇ	emoji	🤣
+哭笑	ㄎㄨ ㄒㄧㄠˋ	emoji	😂
+哈哈	ㄏㄚ ㄏㄚ	emoji	😂
+加油	ㄐㄧㄚ ㄧㄡˊ	emoji	💪
+融化	ㄖㄨㄥˊ ㄏㄨㄚˋ	emoji	🫠
+苦笑	ㄎㄨˇ ㄒㄧㄠˋ	emoji	🥲
+逗號	ㄉㄡˋ ㄏㄠˋ	punct	，
+頓號	ㄉㄨㄣˋ ㄏㄠˋ	punct	、
+句號	ㄐㄩˋ ㄏㄠˋ	punct	。
+問號	ㄨㄣˋ ㄏㄠˋ	punct	？
+驚嘆號	ㄐㄧㄥ ㄊㄢˋ ㄏㄠˋ	punct	！
+冒號	ㄇㄠˋ ㄏㄠˋ	punct	：
+分號	ㄈㄣ ㄏㄠˋ	punct	；
+破折號	ㄆㄛˋ ㄓㄜˊ ㄏㄠˋ	punct	——
+刪節號	ㄕㄢ ㄐㄧㄝˊ ㄏㄠˋ	punct	……
+上引號	ㄕㄤˋ ㄧㄣˇ ㄏㄠˋ	punct	「
+下引號	ㄒㄧㄚˋ ㄧㄣˇ ㄏㄠˋ	punct	」
+哭哭	ㄎㄨ ㄎㄨ	kaomoji	(´;ω;`)
+崩潰	ㄅㄥ ㄎㄨㄟˋ	kaomoji	orz
+無奈	ㄨˊ ㄋㄞˋ	kaomoji	¯\_(ツ)_/¯

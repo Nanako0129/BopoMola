@@ -3,7 +3,7 @@
 //!
 //! shanjie-replay (--rows FILE | --dev N) [--profile chat|formal] [--no-tinylm] [--learn off|on] [--rerank each|final]
 //!                [--learn-file FILE] [--learn-guard on|off] [--correct] [--colloquial FILE | --no-colloquial] [--no-reading-decode] [--rowstats FILE] [--keys FILE]
-//!                [--firsts FILE] [--packs LIST] [--rerank-level conservative|standard|aggressive] [--sinit-stretches FILE]
+//!                [--firsts FILE] [--packs LIST] [--trigger-cands LIST] [--rerank-level conservative|standard|aggressive] [--sinit-stretches FILE]
 //!                [--no-recur] [--no-pool-recur] [--no-tone3] [--no-word-boost | --word-boost V] [--key-times FILE] [--pred [--pred-async-now | --pred-async-drop]] [--lexicon-bin FILE [--predidx-bin FILE]] [--lmidx-bin FILE]
 //!
 //! `--lexicon-bin FILE` (measurement only, docs/spec/lexicon-binary.md §5) maps the always-on lexicon from that `.sjlx` (its source files' SHA-256 held against
@@ -58,7 +58,7 @@
 //! `Engine::set_tone3(false)`) turns it off and leaves the mark out.
 use cli::common::{dev_rows, format_rowstats, load_lenient, read_rows, root};
 use cli::replay::{build_engine_packs, format_key_times, format_keys, format_sinit_stretches, replay_row, sinit_line, summary_line, Cfg, PredAsync, Rerank, RowIn};
-use core::engine::{PACK_ACG, PACK_ACGMEME, PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES};
+use core::engine::{PACK_ACG, PACK_ACGMEME, PACK_ASTRO, PACK_BEAUTY, PACK_IT, PACK_LEGAL, PACK_MEDICAL, PACK_MEME, PACK_QUOTES, TRIGGER_DEFAULT, TRIGGER_EMOJI, TRIGGER_KAOMOJI, TRIGGER_PUNCT};
 use core::eval::sha256_hex;
 use core::learn_store::{Opened, FILE};
 use core::lm::Profile;
@@ -110,6 +110,7 @@ fn run() -> Result<(), String> {
     let (mut learn_file, mut guard) = (None::<String>, true);
     let (mut colloquial, mut no_colloquial, mut reading_decode) = (None::<String>, false, true);
     let (mut packs_mask, mut packs_given) = (cli::replay::PACKS, false);
+    let (mut trigger_mask, mut trigger_given) = (TRIGGER_DEFAULT, false);
     let mut level = None::<RerankLevel>;
     let (mut lexicon_bin, mut predidx_bin, mut lmidx_bin) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
     let mut it = std::env::args().skip(1);
@@ -197,6 +198,22 @@ fn run() -> Result<(), String> {
                         _ => Err("--packs is a comma list of acg, it, quotes, meme, beauty, medical, legal, astro, acgmeme, or none"),
                     })
                     .try_fold(0, |m, b| b.map(|b| m | b))?
+            }
+            "--trigger-cands" => {
+                let list = val()?;
+                trigger_given = true;
+                trigger_mask = if list == "none" {
+                    0
+                } else {
+                    list.split(',')
+                        .map(|n| match n {
+                            "emoji" => Ok(TRIGGER_EMOJI),
+                            "punct" => Ok(TRIGGER_PUNCT),
+                            "kaomoji" => Ok(TRIGGER_KAOMOJI),
+                            _ => Err("--trigger-cands is a comma list of emoji, punct, kaomoji, or none"),
+                        })
+                        .try_fold(0, |m, b| b.map(|b| m | b))?
+                };
             }
             _ => return Err("unknown argument".into()),
         }
@@ -318,6 +335,7 @@ fn run() -> Result<(), String> {
     e.set_word_boost(word_boost, word_boost_value.unwrap_or(core::lm::WORD_BOOST));
     e.set_pool_recur(pool_recur);
     e.set_tone3(tone3).map_err(|_| "set_tone3 failed")?;
+    e.set_trigger_cands(trigger_mask).map_err(|_| "set_trigger_cands failed")?;
     if pred {
         e.set_prediction(true).map_err(|_| "set_prediction failed")?;
         e.set_pred_async(cfg.pred_async != PredAsync::Off);
@@ -356,6 +374,20 @@ fn run() -> Result<(), String> {
         if tone3 { "+t3c" } else { "" },
     );
     let tag = if cfg.strict { format!("{tag}+strict") } else { tag };
+    let tag = if trigger_given {
+        let tc = if trigger_mask == 0 {
+            "none".to_string()
+        } else {
+            let mut parts = Vec::new();
+            if trigger_mask & TRIGGER_EMOJI != 0 { parts.push("emoji"); }
+            if trigger_mask & TRIGGER_PUNCT != 0 { parts.push("punct"); }
+            if trigger_mask & TRIGGER_KAOMOJI != 0 { parts.push("kaomoji"); }
+            parts.join(",")
+        };
+        format!("{tag}+trig:{tc}")
+    } else {
+        tag
+    };
     if let Some(l) = level {
         e.set_rerank_level(l).map_err(|_| "set_rerank_level failed")?;
     }

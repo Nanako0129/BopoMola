@@ -28,7 +28,7 @@
 //! NTFS File-ID-verified `CreateFileW` and `SetFileInformationByHandle` (`FileRenameInfoEx` / `FileDispositionInfoEx`).
 #![cfg_attr(not(any(unix, windows)), allow(dead_code, unused_imports))]
 
-use crate::learn::{context_key, is_han, is_single, single_key_ok, EN_PREFIX, FINE_SEP, Record, GLOBAL, NEWWORD, NEWWORD_MAX, NEWWORD_MIN, NEXT_PREFIX, SENTINEL};
+use crate::learn::{context_key, is_aux_context, is_han, is_single, single_key_ok, EN_PREFIX, FINE_SEP, Record, GLOBAL, NEWWORD, NEWWORD_MAX, NEWWORD_MIN, NEXT_PREFIX, SENTINEL};
 use std::fmt::Write as _;
 #[cfg(unix)]
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
@@ -186,6 +186,9 @@ fn legal_context(r: &Record) -> bool {
             && r.reading.iter().all(|s| !s.starts_with(crate::learn::PUNCT_PREFIX));
     }
     if let Some(next) = c.strip_prefix(NEXT_PREFIX) {
+        if is_aux_context(c) {
+            return false;
+        }
         // A mid or fine key (docs/spec/learning.md §7.1): a single character only, and exactly the well-formed shape (`single_key_ok`); it holds a control character, so `clean` would refuse it.
         if next.contains(FINE_SEP) {
             return is_single(&r.word) && single_key_ok(c);

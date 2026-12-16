@@ -2,7 +2,7 @@
 
 這份寫的是現在的行為。
 
-範圍：詞庫有哪些層、每一層的檔案格式與載入規則，以及產生這些檔案的建置工具；選用詞包（動漫與遊戲、資訊與 AI、經典台詞、迷因與實況用語、美妝與保養、醫學與藥品、法律與法規、命理與占星、動畫迷因台詞）的檔案、位元、App 開關與打包；醫學與藥品、法律與法規、命理與占星、動畫迷因台詞詞包的建置規則（§10–§13）。解碼器怎麼用這些分數、封頂與詞包詞當未知詞的算法、異體排序表、一／不變調與輕聲本調列的規則見 `docs/spec/decoder.md`；詞包開關在設定視窗的位置見 `docs/spec/macos-shell.md`；C ABI 的總則見 `docs/spec/c-abi.md`；模型檔本身見 `docs/spec/models.md`；評測集合見 `docs/spec/evaluation.md`。實作在 `core/src/lib.rs`（詞庫）、`core/src/engine.rs`（載入與詞包位元）、`core/src/ffi.rs`、`cli/src/main.rs`，建置工具在 `tools/`（`build_overlay.py`、`build_sandhi.py`、`build_names.py`、`build_acg_pack.py`、`build_it_pack.py`、`it_sources.py`、`it_wiki_counts.py`、`build_quote_pack.py`、`build_meme_pack.py`、`build_acgmeme_pack.py`、`readings.py`），App 端的開關在 `macos/Sources/ShanjieKit/Shell.swift`。
+範圍：詞庫有哪些層、每一層的檔案格式與載入規則，以及產生這些檔案的建置工具；選用詞包（動漫與遊戲、資訊與 AI、經典台詞、迷因與實況用語、美妝與保養、醫學與藥品、法律與法規、命理與占星、動畫迷因台詞）的檔案、位元、App 開關與打包；醫學與藥品、法律與法規、命理與占星、動畫迷因台詞詞包的建置規則（§10–§13），以及觸發詞輔助候選對照表（§14）。解碼器怎麼用這些分數、封頂與詞包詞當未知詞的算法、異體排序表、一／不變調與輕聲本調列的規則見 `docs/spec/decoder.md`；詞包開關在設定視窗的位置見 `docs/spec/macos-shell.md`；C ABI 的總則見 `docs/spec/c-abi.md`；模型檔本身見 `docs/spec/models.md`；評測集合見 `docs/spec/evaluation.md`。實作在 `core/src/lib.rs`（詞庫）、`core/src/trigger.rs`（觸發詞表）、`core/src/engine.rs`（載入與詞包位元）、`core/src/ffi.rs`、`cli/src/main.rs`，建置工具在 `tools/`（`build_overlay.py`、`build_sandhi.py`、`build_names.py`、`build_acg_pack.py`、`build_it_pack.py`、`it_sources.py`、`it_wiki_counts.py`、`build_quote_pack.py`、`build_meme_pack.py`、`build_acgmeme_pack.py`、`build_trigger_tables.py`、`readings.py`），App 端的開關在 `macos/Sources/ShanjieKit/Shell.swift`。
 
 ## 1. 詞庫的層與載入
 
@@ -30,6 +30,7 @@
 - 詞包加分表 `data/packs/<詞包>-boost.tsv`（`<詞包>` 是詞包檔名去掉 `-add.tsv`）同樣不是詞庫的一層：選用，缺檔就是這個詞包沒有加分表；只在那個詞包載入時讀（位元開著而且 `<詞包>-add.tsv` 在；缺了詞包檔，加分表也不讀），和 `word-boost.tsv` 合成一張，規則在 §2.13 與 `docs/spec/decoder.md` §4.8。
 - `names-english.txt`（名單層的英文寫法，§3.1）屬於名單層，但不是解碼的一層：一行一個英文寫法、沒有讀音與標籤欄，編進核心而不是載入的檔，所以沒有缺檔的情況，評測 CLI 的 `--no-names` 也不影響它；只在英文段結束時換大小寫（`docs/spec/english-mixed.md` §4.4）。
 - `mixed-words.tsv`（中英混合詞，`docs/spec/english-mixed.md` §5.7）也不是詞庫的一層：候選清單多一項，解碼器在英文 token 後面把它的列當成一個可以選的詞（`docs/spec/decoder.md` §4.7），Shift＋字母的英文段照它切分、列預測；選用，缺檔或有一列不合規就整張不載入、不回錯誤。
+- `trigger-emoji.tsv`、`trigger-punct.tsv`、`trigger-kaomoji.tsv`（觸發詞輔助候選對照表，§14）同樣不是詞庫的一層：不參與解碼、不影響任何詞條分數或語言模型，僅於候選視窗展開後就地附加輔助候選；三張表皆選用，單一檔案缺檔、超限、非一般檔案或含違規字元時靜默降級為空表，不影響引擎建立與另外兩張表。
 - 載入分兩部分（`engine::load_lexicon_split`）：
   - **主詞庫**（`engine::load_lexicon_core`）：基底（`mcbpmf-data.txt`），接著依序 `overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`（評測 CLI 的 `--no-names` 略過名單層），套異體排序表。每一層依序串流餵給 `Builder`（`feed_base_line`／`feed_overlay_line`，層別 `OverlayLayer`），單趟用 64 KiB 的 `BufReader`（`engine::stream_lines`）逐行讀，沒有任何一個檔案的整份文字留在記憶體裡；效果等同依這個順序把各層文字串接成一份，每一段之間補一個換行。讀檔失敗回報的是依這個順序最先壞的檔；壞列與壞基底分數的停止規則照舊：壞基底分數最先回報，壞疊加層列使後面所有層的列都不再餵入（檔案照樣讀完），`OverlayDuplicate` 先於 `BadOverlayRow`。同一個讀音下的所有列最後一起穩定排序（見 §1.3）。建一次、之後不改；引擎之間共用同一份（§1.5）。這是 `engine::load_lexicon_core_text`（文字建法）；資料目錄裡有預編譯檔 `lexicon-core.sjlx` 時，`load_lexicon_core` 改成於載入期以 `TempMapped` 驗證後解除映射，並轉為 `BlockFile`＋`BlockCache` 隨需讀取當主詞庫用（不留持久 `mmap` VMA），檔與文字對不上（來源檔大小不同、建檔設定不同、任何一條檢查不成立）是載入失敗，不退回文字建法（格式、驗證與來源選擇在 `docs/spec/lexicon-binary.md`）。評測 CLI 與測試預設走文字建法（`data/lexicon` 裡沒有這個檔），評測 CLI 與重播的 `--lexicon-bin` 強制走預編譯檔。兩條路建出的主詞庫逐項相同（`docs/spec/lexicon-binary.md` §8）。
   - **詞包層**（引擎端 `Lexicon::layer_builder`／公開與評測端 `Lexicon::with_layer_parts`）：詞包列（動漫詞包先讀，其餘詞包依 `PACK_FILES` 的順序：動漫、經典台詞、資訊、迷因、美妝、醫學、法律）、評測專用的 `--extra-overlay` 檔，疊在主詞庫上，查詢時才看（§1.5）。引擎建立時（`Engine::new_with_packs`／`Engine::new_shared`）以 64 KiB `BufReader` 逐行串流讀入各詞包檔、完成 `PACK-DUP` 去重後直接餵進 `LayerBuilder`，不將各詞包檔整檔讀進暫時文字；公開與評測路徑（`engine::read_packs_split`／`load_lexicon_packs*`）仍回傳串接文字以供評測與測試使用，兩條路建出的詞包層逐項相同。詞包檔不得有 `colloq` 列（§1.2）。
@@ -590,7 +591,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 - 公開的地方只寫代號，網站、通路、媒體的名稱與網域不進 repo；`beauty-sources.tsv` 的來源欄只記類別代號，沒有一列能對到單一網站。品牌的中文名是詞，照 §8.2 的規則收不收。
 - 所有來源只取字串；收不收只看 §8.2 的規則（論壇 A 的用量、現在打不對、讓不讓第一名）。
 - 詞包檔是 CC0（名稱清單與用量判定）；沒有 CC BY-SA 的來源，所以署名檔不列它。
-- 挖詞、計數、分類的腳本與候選檔不隨 repo 散布（§13）。
+- 挖詞、計數、分類的腳本與候選檔不隨 repo 散布（§15）。
 
 ### 8.2 建置規則
 
@@ -646,7 +647,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 - **現在就打得對的詞也收**：聊天與書面的第一名都已經是這個詞的，照樣收成詞條。詞包只加詞條，不壓制任何字串：關掉詞包時，逐字拼得出來的詞照樣由較短的詞條組出來。
 - 候選來自六類來源，`meme-sources.tsv` 的來源欄記代號：`mined`（從語料挖出）、`fandom`（Fandom 的迷因 Wiki 頁面標題）、`pttpedia`（Fandom 上 PTT 鄉民百科的分類標題）、`muse`（模型建議）、`discord`（社群的公開用語）、`siteA`（迷因網站 A：沒有開放授權的迷因詞條網站，只當候選字串，不取定義）；審定清單的指定詞另記來源代號 `pin`（§9.2）。
 - 詞包檔以 CC BY-SA 4.0 散布：標題來自 Fandom 上的迷因 Wiki 與 PTT 鄉民百科（CC BY-SA 3.0，依「或更新版本」改用 4.0）與中文維基（CC BY-SA 4.0），App 的署名檔 `LICENSES/CC-BY-SA-4.0-attribution.txt` 有 `packs/meme-add.tsv` 一段，`LICENSES/data.md` 有一列（審定清單是建置輸入，列在同一列）。沒有開放授權的來源（迷因網站 A、模型建議）只當候選字串，公開處只寫代號與類型；論壇只寫「論壇 A」。
-- 挖詞、計數、分類的腳本與候選檔不隨 repo 散布（§13）；`meme.json` 的 `candidate_files` 只記候選檔的檔名與雜湊，`allow` 記清單的檔名、SHA-256、筆數與各類別收進的詞數。
+- 挖詞、計數、分類的腳本與候選檔不隨 repo 散布（§15）；`meme.json` 的 `candidate_files` 只記候選檔的檔名與雜湊，`allow` 記清單的檔名、SHA-256、筆數與各類別收進的詞數。
 
 ### 9.2 建置規則
 
@@ -712,7 +713,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 | `manual` | `data/packs/medical-manual.tsv` | CC0 | 候選；第四欄 `pin` 是指定詞 |
 
 - 公開的地方論壇只寫「論壇 A」與類型，不寫討論區名稱；模型的名稱不寫，來源欄只記 `model`。只收詞（字串）與讀音，不收定義、說明或內文。
-- 挖詞、計數、分類的腳本與候選檔不隨 repo 散布（§13）。
+- 挖詞、計數、分類的腳本與候選檔不隨 repo 散布（§15）。
 
 ### 10.2 建置規則
 
@@ -780,7 +781,29 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 - **純離線建置與輸入衛生（`tools/build_acgmeme_pack.py`、`tools/test_build_acgmeme_pack.py`）**：嚴格純離線（零網路模組匯入、不讀快取資料夾）；對主詞庫（`mcbpmf-data.txt`、`overlay-add.tsv`、`sandhi-add.tsv`、`names-add.tsv`）與全部 8 個既有出貨詞包（`acg`、`quotes`、`it`、`meme`、`beauty`、`medical`、`legal`、`astro`）去重，確保 `core/tests/pack_dup.rs` 0 重疊；拒收任何 C0/C1 控制字元（含 NUL、CR）、DEL（`0x7F`）、行段分隔符（`U+2028`、`U+2029`）與雙向控制字元（`U+202A–U+202E`、`U+2066–U+2069`）；依 `(c)` 既有詞優先規則（以預設 4 詞包 `acg,it,meme,beauty` 對照加開 `acgmeme`）確保不擠下既有詞第一名；雙次建置逐位元組確定。
 - **目前規模與實測檢核**：110 條詞條（125 列，含一／不變調；0 筆 `(c)` 衝突淘汰；0 筆 `CHECK` 待核讀音；309 個不重複漢字於 macOS CoreText 0 個缺失字形）。檢查集 `eval/dev/acgmeme/examples.txt`（6 列）關包時聊天與會意三檔皆 0/6、開包時聊天／書面與會意三檔皆 6/6（100%）；`eval/dev/acgmeme/words.txt`（110 列）開包時聊天／書面與會意標準檔 `oracle@64` 皆 100%（110/110）、top-1 104/110（其餘 6 條同音短詞留作候選窗條目，原已正確列 0 退步）。
 
-## 14. 已知限制
+## 14. 觸發詞輔助候選對照表
+
+`data/lexicon/trigger-emoji.tsv`、`trigger-punct.tsv`、`trigger-kaomoji.tsv`（另有建置輸入 `trigger-emoji-tw.tsv` 與建置清單 `trigger-manifest.json`）；由 `python3 tools/build_trigger_tables.py` 純離線建置與驗證。不屬於詞庫或選用詞包，不進入解碼圖、不影響 Viterbi 路徑與 n-gram／TinyLM 分數，也不寫入學習檔；完整候選展開與選字行為見 `docs/spec/keys-and-composition.md` §6.1，C ABI 見 `docs/spec/c-abi.md` §4.2 與 §6.2，隱私隔離見 `docs/spec/privacy.md` §10。
+
+### 14.1 檔案、來源與授權
+
+| 檔案（`data/lexicon/`） | 位元（`SHANJIE_TRIGGER_*`） | 引擎預設 | 來源與授權 | 目前規模 |
+|---|---|---|---|---|
+| `trigger-emoji.tsv` | 1（`SHANJIE_TRIGGER_EMOJI`） | 開 | `trigger-emoji-tw.tsv`（CC0 1.0，台灣日常精選表，249 條／367 值）＋Unicode CLDR `release-49` `common/annotations/zh_Hant.xml`（`Unicode-3.0`，全文置於 `LICENSES/Unicode-3.0.txt`） | 1,090 詞／1,225 值 |
+| `trigger-punct.tsv` | 2（`SHANJIE_TRIGGER_PUNCT`） | 開 | 原創人工整理常見標點名稱對照表（CC0 1.0） | 62 詞／78 值 |
+| `trigger-kaomoji.tsv` | 4（`SHANJIE_TRIGGER_KAOMOJI`） | 關 | 原創人工整理台灣日常精選顏文字對照表（CC0 1.0） | 80 詞／159 值 |
+
+- 引擎預設遮罩為 `SHANJIE_TRIGGER_DEFAULT = 3u`（表情符號開、標點名稱開、顏文字關）；三個位元皆可獨立開關（`SHANJIE_TRIGGER_ALL = 7u`）。
+- 格式：UTF-8 無 BOM、LF 換行，`#` 開頭為註解行，空行略過；每筆資料為 `<觸發詞>\t<輔助候選1>[\t<輔助候選2>...]`。
+
+### 14.2 離線建置、安全限額與載入規則
+
+- **純離線與雜湊釘選（`tools/build_trigger_tables.py`、`tools/test_build_trigger_tables.py`）**：建置腳本零網路匯入；讀取外部下載之 CLDR `zh_Hant.xml` 時必須由 `--cldr`（或環境變數 `SHANJIE_CLDR_ZH_HANT`）顯式傳入本機路徑，於 XML 解析前先比對預期 SHA-256（與 `trigger-manifest.json` 一致，不符即以非 0 停止），並以停用 DTD／外部實體之 Expat 解析器讀取，排除 9 個在 macOS CoreText 回退至 `LastResort` 豆腐方框之 Unicode 18 草稿碼位。台灣精選表 `trigger-emoji-tw.tsv` 的同一觸發詞整列取代 CLDR 的那一列（不和 CLDR 合併補齊），每詞最多 3 個候選，且每份輸出皆以原子寫入確保雙次建置逐位元組確定。
+- **字元衛生與硬限額（核心 `core/src/trigger.rs` 與建置工具雙重把關）**：單檔上限 512 KiB（`TRIGGER_FILE_MAX`）、單表上限 4,096 條（`TRIGGER_MAX_ENTRIES`）、每詞上限 4 個候選（`TRIGGER_MAX_PER_KEY`）、觸發詞上限 32 UTF-16 units、輔助候選上限 24 UTF-16 units；全數拒收 C0／C1 控制字元（含 NUL、CR）、DEL（`0x7F`）、`U+061C`、零寬字元（`U+200B–U+200C`）、雙向控制與隔離字元（`U+200E–U+200F`、`U+202A–U+202E`、`U+2066–U+2069`）、行段分隔符（`U+2028–U+2029`）、不可見運算子（`U+2060–U+2064`）、`U+FEFF`、Unicode Tags（`U+E0000–U+E007F`），以及孤立／起訖／連續 `U+200D`（ZWJ）與孤立 `U+FE0F`（註解行亦不得含上述禁止字元）。
+- **核心載入與 fail-closed**：`Engine::new_with_packs` 啟動時由 `TriggerTables::load_dir` 讀入三張表並以 `Arc<TriggerTables>` 掛在 `Shared`；Unix 端以 `O_NONBLOCK` 開檔後檢核 `metadata().is_file()`（允許符號連結、拒絕 FIFO 與目錄），以 `.take(TRIGGER_FILE_MAX + 1)` 限讀。單一檔案缺檔、超限、非一般檔案或含違規行時，僅該張表靜默降級為空表，不記錄路徑或內容（R2），且不影響另外兩張表。
+- **字形檢核**：三張出貨表（1,090 + 62 + 80 條）全數經 macOS CoreText 字體回退鏈（拒絕 `LastResort`）檢核為 0 個缺失字形（0 豆腐方框）。
+
+## 15. 已知限制
 
 - 重建 `build_acg_pack.py`、`build_it_pack.py`、`build_quote_pack.py` 的輸出時，這三支不讀 `meme-add.tsv`：迷因詞包建置時已對它們現在的輸出去重，所以現在的檔沒有交集，但重建之後可能出現同一個詞串在兩個檔裡：同一個（讀音, 詞）重複時，核心載入照 §1.1 留讀檔在前的詞包的列，迷因那一列在兩包同開時不生效；詞串相同、讀音不同時兩列都留，封頂的旗標照 §1.4 依詞合併，要另外檢查。兩種情況都要另外處理和迷因詞包的去重。
 
