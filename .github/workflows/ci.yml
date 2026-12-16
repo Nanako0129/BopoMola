@@ -1826,6 +1826,11 @@ jobs:
       - name: Anime meme quotes pack builder (Python)
         run: python3 -W ignore -m unittest tools/test_build_acgmeme_pack.py
 
+      # Trigger-word auxiliary candidate tables (Issues #425, #316): offline zero-network check, Expat XXE/Billion Laughs
+      # hardening, CLDR SHA-256 pin, full SEC-6 hygiene, 2-run byte determinism, and shipped trigger-*.tsv/manifest integrity.
+      - name: Trigger candidate tables builder (Python)
+        run: python3 -m unittest tools/test_build_trigger_tables.py
+
   # docs/spec/release-and-ci.md: the Swift tests through the real core and model, on their own runner beside `shell`. They launch
   # no sandboxed build (the installer tests make their own throwaway bundles), so docs/spec/install-and-update.md §10.2's order does not bind
   # them, and they need only target/release/libcore.a (macos/Package.swift), the lexicon and the models: no `make bundle`.

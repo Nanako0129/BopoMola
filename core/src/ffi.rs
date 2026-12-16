@@ -5,7 +5,7 @@
 #[cfg(panic = "abort")]
 compile_error!("C ABI requires panic=unwind");
 
-use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, Output, PredJob, PredResult, RerankJob, RerankResult, ResetMode, Shared, PACK_ALL};
+use crate::engine::{Engine, EngineError, Key, KeyKind, Layout, Output, PredJob, PredResult, RerankJob, RerankResult, ResetMode, Shared, PACK_ALL, TRIGGER_ALL};
 use crate::lm::Profile;
 use crate::tinylm::RerankLevel;
 use std::ffi::{c_char, CStr, CString};
@@ -795,6 +795,43 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_forward(
     }
     rc
 }
+
+/// Issue #425/#316 (docs/spec/c-abi.md §4.4): set the active auxiliary trigger-word bitmask
+/// (`SHANJIE_TRIGGER_EMOJI=1`, `SHANJIE_TRIGGER_PUNCT=2`, `SHANJIE_TRIGGER_KAOMOJI=4`,
+/// default `SHANJIE_TRIGGER_DEFAULT=3`). Any unknown bit (`mask & !TRIGGER_ALL != 0`) leaves state
+/// unchanged, sets `*out = NULL`, and returns 2.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_trigger_cands(
+    engine: *mut ShanjieEngine,
+    mask: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if mask & !TRIGGER_ALL != 0 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_trigger_cands(mask) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// docs/spec/c-abi.md §4.2: statelessly auto-detects and validates a Double Pinyin scheme byte buffer
 /// (<= 64 KiB, checked strictly before `slice::from_raw_parts`). Supports vChewing Dualpin Config JSON,
 /// Shanjie Native JSON (`shanjie.shuangpin.v1`), Fcitx5 `libime` INI, and Rime `double_pinyin_*.schema.yaml`.

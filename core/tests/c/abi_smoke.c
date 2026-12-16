@@ -1123,6 +1123,33 @@ static int run_trim_memory(const char *dir, const char *lm) {
   return 0;
 }
 
+static int run_trigger_cands(const char *dir) {
+  static ShanjieOutput dummy;
+  ShanjieEngine *e = 0;
+  ShanjieOutput *o = 0;
+  uint32_t masks[6] = {0u, SHANJIE_TRIGGER_EMOJI, SHANJIE_TRIGGER_PUNCT, SHANJIE_TRIGGER_DEFAULT, SHANJIE_TRIGGER_KAOMOJI, SHANJIE_TRIGGER_ALL};
+  size_t i;
+  CHECK(1701, SHANJIE_TRIGGER_EMOJI == 1u && SHANJIE_TRIGGER_PUNCT == 2u && SHANJIE_TRIGGER_KAOMOJI == 4u && SHANJIE_TRIGGER_ALL == 7u && SHANJIE_TRIGGER_DEFAULT == 3u);
+  CHECK(1702, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
+  /* NULL engine or out -> 1; non-NULL out cleared to NULL */
+  o = &dummy;
+  CHECK(1703, shanjie_engine_set_trigger_cands(0, SHANJIE_TRIGGER_DEFAULT, &o) == 1 && o == 0);
+  CHECK(1704, shanjie_engine_set_trigger_cands(e, SHANJIE_TRIGGER_DEFAULT, 0) == 1);
+  /* Unknown bit 8 -> 2, *out cleared to NULL */
+  o = &dummy;
+  CHECK(1705, shanjie_engine_set_trigger_cands(e, 8u, &o) == 2 && o == 0);
+  o = &dummy;
+  CHECK(1706, shanjie_engine_set_trigger_cands(e, SHANJIE_TRIGGER_ALL | 8u, &o) == 2 && o == 0);
+  /* All valid masks succeed and return a freeable snapshot */
+  for (i = 0; i < 6; i++) {
+    o = 0;
+    CHECK(1707, shanjie_engine_set_trigger_cands(e, masks[i], &o) == 0 && o != 0 && o->handled == 1 && str_eq(o->preedit, "") && str_eq(o->commit, ""));
+    shanjie_output_free(o);
+  }
+  shanjie_engine_free(e);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int rc;
   if (argc != 3 && argc != 4) return 2;
@@ -1145,6 +1172,7 @@ int main(int argc, char **argv) {
   if (rc == 0) rc = run_shuangpin_scheme(argv[1]);
   if (rc == 0) rc = run_keypad(argv[1]);
   if (rc == 0) rc = run_trim_memory(argv[1], argv[2]);
+  if (rc == 0) rc = run_trigger_cands(argv[1]);
   shanjie_engine_free(0);
   shanjie_output_free(0);
   if (rc != 0) {

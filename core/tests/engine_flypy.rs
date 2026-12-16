@@ -2680,6 +2680,9 @@ fn flypy_open_run_prediction_row_mixed_words_completions_and_learning() {
 #[test]
 fn flypy_set_ascii_retains_composition_types_verbatim_and_symbols() {
     let mut e = flypy_real_lm();
+    // This test is about ASCII toggling and raw-key commits; trigger-word auxiliary items (default on) would add a one-character
+    // emoji after 你好 and shift the picks below. Their positions are covered by tests/trigger_cands.rs.
+    e.set_trigger_cands(0).unwrap();
     e.set_english(true).unwrap();
 
     // Decode Chinese prefix, toggle ASCII on, type verbatim English + Space unit + non-run symbols, return to Flypy.
@@ -2836,6 +2839,8 @@ fn flypy_mixed_word_decoding_lm_and_no_lm_casing_sync_and_reset() {
 #[test]
 fn flypy_raw_key_english_candidates_and_completions() {
     let mut e = flypy_real_lm();
+    // Raw-key English item positions are tested without trigger-word auxiliary items (default on; see tests/trigger_cands.rs).
+    e.set_trigger_cands(0).unwrap();
     e.set_english(true).unwrap();
     e.set_learning(true);
 
@@ -3009,6 +3014,8 @@ fn flypy_review_regressions_enter_promoted_english_and_row_reopen() {
 #[test]
 fn flypy_lm_english_promotion_and_trailing_raw_english_suffix() {
     let mut e = flypy_real_lm();
+    // Raw-key English item positions are tested without trigger-word auxiliary items (default on; see tests/trigger_cands.rs).
+    e.set_trigger_cands(0).unwrap();
     e.set_english(true).unwrap();
     e.set_prediction(true).unwrap();
     e.set_learning(true);

@@ -79,6 +79,8 @@ enum Cover {
     Sentence(SentenceData),
     /// A word for the start of the letters: covers their first `letters` bytes, with its toned lexicon reading.
     Word { letters: usize, reading: Vec<String> },
+    /// An auxiliary trigger-word candidate (Issue #425/#316): covers `letters` bytes, never learned.
+    Aux { letters: usize },
 }
 
 /// One candidate. Holds input text: no `Debug`.
@@ -116,6 +118,8 @@ pub(super) struct PinyinState {
     picked: String,
     /// Byte offsets of picked words, including one shortened by Backspace.
     picked_word_starts: Vec<usize>,
+    /// Byte spans `(start, end)` in `picked` belonging to picked auxiliary trigger tokens (atomic Backspace).
+    picked_aux_spans: Vec<(usize, usize)>,
     /// Pinyin not yet converted: only a-z and `'`.
     letters: String,
     /// Up to `TOPK` (8) distinct non-empty whole-line sentences from the latest n-gram decode,
@@ -176,8 +180,9 @@ impl PinyinState {
     }
 
     /// Rebuilds the displayed candidate list (`<= PINYIN_SENTENCES` sentences from `rerank_pool`,
-    /// followed by non-duplicate prefix words from `prefix_words`).
-    pub(super) fn rebuild_cands(&mut self) {
+    /// followed by non-duplicate prefix words from `prefix_words`), then expands active trigger-word
+    /// auxiliary candidates immediately after their triggering Han candidate.
+    pub(super) fn rebuild_cands(&mut self, triggers: &crate::trigger::TriggerTables, mask: u32) {
         self.cands.clear();
         let mut taken: HashSet<String> = HashSet::new();
         for (text, data) in self.rerank_pool.iter().take(PINYIN_SENTENCES) {
@@ -196,15 +201,59 @@ impl PinyinState {
                 });
             }
         }
+        if mask != 0 && !triggers.is_empty_for(mask) && !self.cands.is_empty() {
+            let full_letters = self.letters.len();
+            let old = std::mem::take(&mut self.cands);
+            let mut out = Vec::with_capacity(old.len() + crate::trigger::TRIGGER_MAX_PER_WINDOW);
+            let mut seen_aux: HashSet<String> = HashSet::new();
+            let mut scanned = 0usize;
+            let mut aux_added = 0usize;
+            for (idx, cand) in old.into_iter().enumerate() {
+                // Skip buried -8 duplicates after we already inserted the same aux item earlier (never drop index 0).
+                if idx > 0 && seen_aux.contains(&cand.text) {
+                    continue;
+                }
+                let trig_letters = match &cand.cover {
+                    Cover::Sentence(data) if data.words.len() == 1 && full_letters > 0 => Some(full_letters),
+                    Cover::Word { letters, .. } if *letters > 0 => Some(*letters),
+                    _ => None,
+                };
+                let text_key = cand.text.clone();
+                out.push(cand);
+                if let Some(letters) = trig_letters {
+                    if scanned < crate::trigger::TRIGGER_SCAN_LIMIT && aux_added < crate::trigger::TRIGGER_MAX_PER_WINDOW {
+                        scanned += 1;
+                        for (_, aux_word) in triggers.lookup(mask, &text_key) {
+                            if aux_added >= crate::trigger::TRIGGER_MAX_PER_WINDOW {
+                                break;
+                            }
+                            if seen_aux.insert(aux_word.to_string()) {
+                                out.push(Cand {
+                                    text: aux_word.to_string(),
+                                    cover: Cover::Aux { letters },
+                                });
+                                aux_added += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            self.cands = out;
+        }
         if self.sel >= self.cands.len() {
             self.sel = 0;
         }
     }
 
     /// Clears the composition (keeps the front end).
+    pub(super) fn has_letters(&self) -> bool {
+        !self.letters.is_empty()
+    }
+
     pub(super) fn clear(&mut self) {
         self.picked.clear();
         self.picked_word_starts.clear();
+        self.picked_aux_spans.clear();
         self.letters.clear();
         self.rerank_pool.clear();
         self.prefix_words.clear();
@@ -544,7 +593,16 @@ impl Engine {
                         self.pinyin_refresh(st);
                     }
                 } else {
-                    st.picked.pop();
+                    if let Some(&(start, end)) = st.picked_aux_spans.last() {
+                        if end == st.picked.len() {
+                            st.picked_aux_spans.pop();
+                            st.picked.truncate(start);
+                        } else {
+                            st.picked.pop();
+                        }
+                    } else {
+                        st.picked.pop();
+                    }
                     self.pinyin_after_picked_delete(st);
                 }
                 eaten
@@ -591,6 +649,7 @@ impl Engine {
 
     fn pinyin_after_picked_delete(&mut self, st: &mut PinyinState) {
         st.picked_word_starts.retain(|&start| start < st.picked.len());
+        st.picked_aux_spans.retain(|&(_, end)| end <= st.picked.len());
         let kept = st.picked.chars().count();
         st.pending.retain(|s| s.picked_end <= kept);
         if st.picked.is_empty() {
@@ -650,6 +709,28 @@ impl Engine {
                 self.pinyin_learn_commit(st);
                 self.pinyin_done(st);
                 Some((true, text))
+            }
+            Cover::Aux { letters } => {
+                // Non-learning auxiliary trigger candidate: never modifies `st.pending` or `Learner`.
+                let start_byte = st.picked.len();
+                st.picked_word_starts.push(start_byte);
+                st.picked.push_str(&c.text);
+                st.picked_aux_spans.push((start_byte, st.picked.len()));
+                st.clear_cache();
+                let rest = st.letters.get(letters..).unwrap_or("").trim_start_matches('\'').to_string();
+                st.letters = rest;
+                if st.letters.is_empty() {
+                    let text = std::mem::take(&mut st.picked);
+                    self.pinyin_learn_commit(st);
+                    self.pinyin_done(st);
+                    Some((true, text))
+                } else {
+                    let ctx = format!("{}{}", st.base, st.picked);
+                    self.set_left_context(&ctx);
+                    self.left_fresh = false;
+                    self.pinyin_refresh(st);
+                    Some((true, String::new()))
+                }
             }
             Cover::Word { letters, reading } => {
                 let same_as_top = top_sentence
@@ -821,7 +902,7 @@ impl Engine {
             };
         }
         st.front = Some((index, front));
-        st.rebuild_cands();
+        st.rebuild_cands(&self.triggers, self.trigger_cands);
         if st.cands.is_empty() {
             st.cand_vertical = false;
             st.cand_ms = false;

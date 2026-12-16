@@ -1,0 +1,35 @@
+{
+  "cldr": {
+    "sha256": "af3512dfbb82e71d2d4dc2ca2fa42c62d689cc5457639fabca84b4f555e7cda7",
+    "tag": "release-49"
+  },
+  "files": {
+    "trigger-emoji.tsv": {
+      "bytes": 15808,
+      "entries": 1090,
+      "lines": 1094,
+      "sha256": "eee2d477992745ac9e353be0e3b9786ebd4935bf51d2491398ebb3cd033442ae"
+    },
+    "trigger-kaomoji.tsv": {
+      "bytes": 3142,
+      "entries": 80,
+      "lines": 84,
+      "sha256": "697d590e962745294474e918d9333515841d9e7afe2de6f2f3698997f8165477"
+    },
+    "trigger-punct.tsv": {
+      "bytes": 1226,
+      "entries": 62,
+      "lines": 65,
+      "sha256": "d5b2688a63d7d0f91b4ccae3a796550a30710a4bc9db2d1b75d4d3ab8492bd55"
+    }
+  },
+  "schema": 1,
+  "sources": {
+    "trigger-emoji-tw.tsv": {
+      "bytes": 4452,
+      "entries": 249,
+      "lines": 261,
+      "sha256": "ac121814d7abeff8c2cb7b9db588e4c4b5907c61a231cce8f63d933d2b05ebc3"
+    }
+  }
+}

@@ -418,6 +418,7 @@
 - 異體寫法：詞庫載入時已把少用寫法的分數壓到常用寫法之下，所以清單裡常用寫法在前；預測列帶進窗之後少用寫法在前時，再把少用寫法移到常用寫法的緊後面（少用寫法帶學習權重時不移）。不受任何設定影響（`docs/spec/decoder.md`）。
 - 模糊輸入開著時，清單在所有完全吻合的詞之後列出容錯得到的詞（長讀音在前、同讀音照分數；含詞庫沒有的音節時，鄰鍵的詞在前、單一注音裡鄰鍵沒有的詞在後）；變調與口語讀音開著時（預設），完全吻合的詞裡含那個讀音的 `colloq` 列（`docs/spec/decoder.md` §8.7），同一段再接變調、輕聲音節的單字替代讀音與輕聲來源得到的詞（`docs/spec/decoder.md` §6.6）；選了經替代讀音得到的詞以後那一段換成詞的詞庫讀音。
 - 分頁：收合每頁 9 個；開啟時在第一頁、選取第 0 個。
+- **觸發詞輔助候選**（`set_trigger_cands`／C ABI `shanjie_engine_set_trigger_cands`，Issue #425／#316，預設 `SHANJIE_TRIGGER_DEFAULT = 3u`：表情符號 bit 0 開、標點名稱 bit 1 開、顏文字 bit 2 關，三者獨立開關）：在候選清單最終組裝完成（含 `shown_first` 置首）後，掃描前 9 個精確音節漢字候選（不含預測補全、模糊音、中英混合／數字尾項），依序於命中觸發詞的**正後方（`idx(trigger_word) + 1`）**插入對應之非學習輔助候選（多位元同詞固定順序：`PUNCT → EMOJI → KAOMOJI`，單窗總上限 12 項，同窗去重並略過重複的沉底 `-8` 讀音式表情，不移走 `shown_first` 選中項）。絕不進入解碼器或改動整句解碼與既有漢字／`c.rows` 相對順序。選取時（注音、雙拼、漢語拼音三布局皆然）：直接凍結區間外漢字並置換 `[start, end)` 為非學習標記（全形單標點走 `_punct_<標點>` 保留 `↓` 替代；其餘表情、顏文字、多字元標點走 `_punct_aux_<字面>`，不受 `english_of`/`digit_of` 誤判且按 `↓` 不誤開標點選單），零 `LearnStore`／`learning.tsv` 寫入；`⌘⌫` 停在輔助項上為安全 no-op；雙拼與漢語拼音退格對已選輔助項整顆原子刪除（避免 ZWJ 表情或顏文字殘留斷裂碼點）。驗證：`core/tests/trigger_cands.rs` 與 `shanjie-replay --trigger-cands`。
 - 驗證：`core/tests/engine.rs` 的 `row15_candidate_range_order_and_dedup`、`candidates_never_span_punctuation`。
 
 ### 6.2 選字與固定詞

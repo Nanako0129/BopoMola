@@ -2,7 +2,8 @@
 //! R2: no input text in errors or panics; types holding input text do not derive Debug.
 
 use crate::colloquial::{self, Colloquial, ColloquialTable};
-use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PUNCT_PREFIX};
+use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, AUX_PREFIX, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PUNCT_PREFIX};
+pub use crate::trigger::{TriggerKind, TriggerTable, TriggerTables, TRIGGER_ALL, TRIGGER_DEFAULT, TRIGGER_EMOJI, TRIGGER_KAOMOJI, TRIGGER_MAX_PER_WINDOW, TRIGGER_PUNCT, TRIGGER_SCAN_LIMIT};
 use crate::learn_store::{LearnStore, Opened, StoreError, JOURNAL_MAX};
 use crate::predict::{
     abbr_cuts, predict_capped, predict_digits_capped, predict_english_capped, reading_matches_in, unit_of_syllable, DigitWords,
@@ -29,7 +30,7 @@ use digit_layer::{DRun, DigitAlt, DigitCache, DigitEvent, Late, LateEvent};
 use crate::tinylm::{manual_mask, Learning, RerankLevel, TinyLm, TOPK};
 use crate::{decode_beam, decode_beam_toneless, Builder, Lexicon, ManualSet, NoLearning, OverlayLayer, VariantOrder, BEAM_S1};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1396,15 +1397,16 @@ struct Cands {
     /// docs/spec/english-mixed.md §3.3, §5.2: the window of an English token that a revert made (docs/spec/english-mixed.md §3.2); its last item is the
     /// Chinese syllable the keys typed, and this is that syllable's reading (the token's reading is replaced by it when it is chosen).
     zh: Option<String>,
-    /// docs/spec/english-mixed.md §5.7: the list's mixed-word item, its first, as it stands in `list` (the writing, and the English
-    /// token plus its syllables as the length). No lexicon item has that length (the candidate range stops at the token), so the
-    /// pair names the item; a window that has it carries no prediction row items.
+    /// docs/spec/english-mixed.md §5.7: the list's mixed-word item, as it stands in `list`, plus its exact index.
     mixed: Option<(String, usize)>,
-    /// docs/spec/prediction.md §5: the prediction row's items the window opened with. They are the first `rows.len()`
-    /// entries of `list` (the length field of a list entry cannot mark them). Choosing one whose
-    /// reading is longer than or differs from the typed syllables is choosing it from the row; one over exactly those
-    /// syllables is a re-pick (`choose`). They go with the window when it closes.
-    rows: Vec<Pred>,
+    mixed_idx: Option<usize>,
+    /// docs/spec/english-mixed.md §4.3: index of the split-whole English word item in `list`, if present.
+    whole_idx: Option<usize>,
+    /// docs/spec/prediction.md §5: the prediction row's items keyed by their exact index in `list`
+    /// (index-safe across auxiliary trigger candidate insertion and `forget_highlighted`).
+    rows: BTreeMap<usize, Pred>,
+    /// Issue #425/#316: auxiliary trigger-word candidates keyed by their exact index in `list`.
+    aux: HashMap<usize, TriggerKind>,
     /// docs/spec/english-mixed.md §7.7: the last item is not a lexicon entry but the other reading of digit keys (the digits of a syllable
     /// that just closed, or the syllable of the last digit tokens). Judged by the item's index, never by a length field.
     dalt: Option<DigitAlt>,
@@ -1417,7 +1419,7 @@ struct Cands {
 
 impl Cands {
     fn new(list: Vec<(String, usize)>, vertical: bool, ms: bool, win_expand: bool) -> Cands {
-        Cands { list, sel: 0, expanded: false, top: 0, vertical, first: 0, ms, win_expand, short: None, alt: HashMap::new(), zh: None, mixed: None, rows: Vec::new(), dalt: None, anchor_start: None, sym: 0 }
+        Cands { list, sel: 0, expanded: false, top: 0, vertical, first: 0, ms, win_expand, short: None, alt: HashMap::new(), zh: None, mixed: None, mixed_idx: None, whole_idx: None, rows: BTreeMap::new(), aux: HashMap::new(), dalt: None, anchor_start: None, sym: 0 }
     }
 
     fn scroll(&mut self) {
@@ -1517,6 +1519,8 @@ pub struct Shared {
     /// The table of `word-boost.tsv` alone, as the source engine checked it against the lexicon files (docs/spec/decoder.md §4.8): reused when the
     /// file still holds the bytes it was read from. The pack tables are not kept: each engine reads those of its own packs.
     word_boost: Option<Arc<WordBoost>>,
+    /// Immutable auxiliary trigger-word tables (`trigger-{emoji,punct,kaomoji}.tsv`, optional, no user input).
+    triggers: Arc<TriggerTables>,
 }
 
 impl Shared {
@@ -1549,6 +1553,7 @@ struct FlypyConfirmed {
     displaced_new: Vec<(Vec<String>, String)>,
     is_english: bool,
     is_ascii_symbol: bool,
+    is_aux: bool,
     en_verbatim: bool,
     en_own: Option<String>,
     en_mixed_learn: Option<(String, Vec<String>, String)>,
@@ -1567,6 +1572,7 @@ impl FlypyConfirmed {
             displaced_new: Vec::new(),
             is_english: true,
             is_ascii_symbol: false,
+            is_aux: false,
             en_verbatim,
             en_own: None,
             en_mixed_learn: None,
@@ -1585,6 +1591,26 @@ impl FlypyConfirmed {
             displaced_new: Vec::new(),
             is_english: false,
             is_ascii_symbol: true,
+            is_aux: false,
+            en_verbatim: false,
+            en_own: None,
+            en_mixed_learn: None,
+        }
+    }
+
+    fn aux(word: String, raw: String) -> Self {
+        Self {
+            word,
+            reading: Vec::new(),
+            raw,
+            displaced: None,
+            is_new: false,
+            is_single_key: false,
+            decoded_parts: Vec::new(),
+            displaced_new: Vec::new(),
+            is_english: false,
+            is_ascii_symbol: false,
+            is_aux: true,
             en_verbatim: false,
             en_own: None,
             en_mixed_learn: None,
@@ -1626,6 +1652,7 @@ struct FlypyCandMeta {
     is_single_key: bool,
     is_completion: bool,
     is_english: bool,
+    is_aux: bool,
     en_verbatim: bool,
     keep_prefix_mixed: bool,
 }
@@ -1983,6 +2010,10 @@ pub struct Engine {
     digit_table: Option<Arc<DigitTable>>,
     /// docs/spec/english-mixed.md §5.7: the mixed words (`mixed-words.tsv`, optional). `None`: no item is ever added.
     mixed: Option<Arc<MixedTable>>,
+    /// Issue #425/#316: optional auxiliary trigger-word tables (`trigger-{emoji,punct,kaomoji}.tsv`), immutable and shared via `Arc`.
+    triggers: Arc<TriggerTables>,
+    /// Active trigger-word bitmask (`TRIGGER_EMOJI | TRIGGER_PUNCT | TRIGGER_KAOMOJI`, default `TRIGGER_DEFAULT` = 3).
+    trigger_cands: u32,
     /// docs/spec/decoder.md §4.7: the bonus of the mixed word's edge: `lm::MIXED_BONUS`, or the evaluation hook's value (`set_mixed_bonus`).
     mixed_bonus: f64,
     /// docs/spec/prediction.md §3.5: the English words the completions of an open run are taken from, in lower case with the count of the `E` row
@@ -2996,6 +3027,11 @@ impl Engine {
             Some(s) => s.auto_table.clone(),
             None => AutoTable::load(&data_dir.join("english.tsv")).map(Arc::new),
         };
+        // Optional (Issue #425/#316): missing or malformed trigger tables degrade silently to empty tables.
+        e.triggers = match shared {
+            Some(s) => s.triggers.clone(),
+            None => Arc::new(TriggerTables::load_dir(data_dir)),
+        };
         // Optional (docs/spec/english-mixed.md §5.7): a missing table, or one with a row that breaks a rule, loads nothing and says nothing.
         if let Ok(t) = std::fs::read_to_string(data_dir.join("mixed-words.tsv")) {
             e.set_mixed_words(&t);
@@ -3080,6 +3116,7 @@ impl Engine {
             en_table: self.en_table.clone(),
             auto_table: self.auto_table.clone(),
             word_boost: self.word_boost_file.clone(),
+            triggers: self.triggers.clone(),
         })
     }
 
@@ -3238,6 +3275,8 @@ impl Engine {
             run_rev: false,
             digit_table: None,
             mixed: None,
+            triggers: Arc::new(TriggerTables::default()),
+            trigger_cands: TRIGGER_DEFAULT,
             mixed_bonus: crate::lm::MIXED_BONUS,
             en_index: None,
             en_complete: true,
@@ -3567,7 +3606,7 @@ impl Engine {
         if self.layout == Layout::Pinyin {
             if pinyin_pick < self.pinyin.rerank_pool.len() {
                 self.pinyin.rerank_pool[..=pinyin_pick].rotate_right(1);
-                self.pinyin.rebuild_cands();
+                self.pinyin.rebuild_cands(&self.triggers, self.trigger_cands);
             }
             return self.handled().map(Some);
         }
@@ -4572,6 +4611,37 @@ impl Engine {
         self.handled()
     }
 
+    /// Issue #425/#316: set the active auxiliary trigger-word bitmask (`TRIGGER_EMOJI=1`, `TRIGGER_PUNCT=2`, `TRIGGER_KAOMOJI=4`,
+    /// default `TRIGGER_DEFAULT=3`). Unknown bits (`mask & !TRIGGER_ALL != 0`) are rejected by the C ABI with code 2.
+    /// In-place switch (SEC-5): Flypy and Pinyin refresh their open candidate lists; Zhuyin preserves an already-open candidate
+    /// window (matching `set_candidate_forward` / `set_candidate_vertical`) so background host reloads never desync `Shared.window`.
+    pub fn set_trigger_cands(&mut self, mask: u32) -> Result<Output, EngineError> {
+        self.trigger_cands = mask & TRIGGER_ALL;
+        if self.layout == Layout::Flypy {
+            if !self.flypy.raw_buf.is_empty() {
+                return self.refresh_flypy_preserving_selection();
+            }
+            return self.handled();
+        }
+        if self.layout == Layout::Pinyin {
+            if self.pinyin.has_letters() {
+                self.pinyin.rebuild_cands(&self.triggers, self.trigger_cands);
+            }
+            return self.handled();
+        }
+        self.handled()
+    }
+
+    /// Current active auxiliary trigger-word bitmask.
+    pub fn trigger_cands(&self) -> u32 {
+        self.trigger_cands
+    }
+
+    /// Install in-memory trigger-word tables directly (tests).
+    pub fn set_trigger_tables(&mut self, tables: TriggerTables) {
+        self.triggers = Arc::new(tables);
+    }
+
     /// zhen-mixed (docs/spec/english-mixed.md §1.1): the switch, default off. Takes effect only with the standard layout and the
     /// abbreviation composer off (`shadow_on`). Off clears the shadow and
     /// keeps an open English run as a token. Returns the snapshot.
@@ -5440,6 +5510,7 @@ impl Engine {
                 displaced_new: Vec::new(),
                 is_english: false,
                 is_ascii_symbol: false,
+                is_aux: false,
                 en_verbatim: false,
                 en_own: None,
                 en_mixed_learn,
@@ -6979,8 +7050,7 @@ impl Engine {
         };
         let res = if let Some(c) = &self.cands {
             // 2a. Prediction row item
-            if c.sel < c.rows.len() {
-                let p = &c.rows[c.sel];
+            if let Some(p) = c.rows.get(&c.sel) {
                 let pend_str = self.unfinished(); // as `shown` puts it at the cursor (raw keys or Zhuyin)
                 let pend_utf16 = pend_str.encode_utf16().count() as u32;
                 let s = p.start.min(self.cursor).min(self.syls.len());
@@ -7001,17 +7071,16 @@ impl Engine {
                     };
                     (start, disp_len + pend_utf16)
                 }
-            } else if let Some(alt) = c.dalt.as_ref().filter(|_| c.sel + 1 == c.list.len() && c.sel >= c.rows.len()) {
+            } else if let Some(alt) = c.dalt.as_ref().filter(|_| c.sel + 1 == c.list.len() && !c.rows.contains_key(&c.sel)) {
                 // 2b. Digit alternative item
                 let s = match alt {
                     DigitAlt::Syllable { n, .. } => self.cursor.saturating_sub(*n),
                     DigitAlt::Digits(_) => self.cursor.saturating_sub(1),
                 };
                 span_utf16(s, self.cursor)
-            } else if let Some((word, l)) = c.list.get(c.sel) {
-                // 2c. Remaining candidate items
-                let is_mixed_or_whole = c.mixed.as_ref().is_some_and(|m| m.0 == *word && m.1 == *l)
-                    || (*l == 2 && self.whole_item().is_some_and(|w| w.0 == *word && w.1 == *l));
+            } else if let Some((_, l)) = c.list.get(c.sel) {
+                // 2c. Remaining candidate items (including auxiliary trigger candidates, which carry their trigger word's span `l`)
+                let is_mixed_or_whole = c.mixed_idx == Some(c.sel) || c.whole_idx == Some(c.sel);
                 let (s, e) = if is_mixed_or_whole {
                     (self.cursor.saturating_sub(*l), self.cursor)
                 } else {
@@ -7691,6 +7760,7 @@ impl Engine {
                     is_single_key: false,
                     is_completion: false,
                     is_english: true,
+                    is_aux: false,
                     en_verbatim: *verbatim,
                     keep_prefix_mixed: false,
                 });
@@ -7716,6 +7786,7 @@ impl Engine {
                     is_single_key: false,
                     is_completion: false,
                     is_english: false,
+                    is_aux: false,
                     en_verbatim: false,
                     keep_prefix_mixed: false,
                 });
@@ -7782,6 +7853,7 @@ impl Engine {
                 displaced_new: Vec::new(),
                 is_english: false,
                 is_ascii_symbol: false,
+                is_aux: false,
                 en_verbatim: false,
                 en_own: None,
                 en_mixed_learn: None,
@@ -7803,6 +7875,7 @@ impl Engine {
                         displaced_new: Vec::new(),
                         is_english: false,
                         is_ascii_symbol: false,
+                        is_aux: false,
                         en_verbatim: false,
                         en_own: None,
                         en_mixed_learn: None,
@@ -8552,7 +8625,7 @@ impl Engine {
                         }
                         return self.handled();
                     }
-                    if last.is_ascii_symbol {
+                    if last.is_ascii_symbol || last.is_aux {
                         if self.flypy.is_empty() {
                             self.clear_all();
                         }
@@ -8870,6 +8943,7 @@ impl Engine {
                     is_single_key: false,
                     is_completion: true,
                     is_english: false,
+                    is_aux: false,
                     en_verbatim: false,
                     keep_prefix_mixed: false,
                 });
@@ -8887,6 +8961,7 @@ impl Engine {
                 is_single_key: false,
                 is_completion: false,
                 is_english: false,
+                is_aux: false,
                 en_verbatim: false,
                 keep_prefix_mixed: false,
             });
@@ -8933,6 +9008,7 @@ impl Engine {
                         is_single_key: false,
                         is_completion: true,
                         is_english: false,
+                        is_aux: false,
                         en_verbatim: false,
                         keep_prefix_mixed: false,
                     });
@@ -8958,6 +9034,7 @@ impl Engine {
                 is_single_key: false,
                 is_completion: false,
                 is_english: false,
+                is_aux: false,
                 en_verbatim: false,
                 keep_prefix_mixed: false,
             });
@@ -9019,6 +9096,7 @@ impl Engine {
                                 is_single_key: false,
                                 is_completion: false,
                                 is_english,
+                                is_aux: false,
                                 en_verbatim: verbatim,
                                 keep_prefix_mixed: prefix_mixed,
                             });
@@ -9077,6 +9155,7 @@ impl Engine {
             list.splice(insert_at..insert_at, tail_list);
             meta.splice(insert_at..insert_at, tail_meta);
         }
+        self.expand_flypy_trigger_cands(&mut list, &mut meta);
         self.flypy.cand_meta = meta;
         self.cands = Some(Cands::new(list, view.vertical, view.ms, view.win_expand));
         if promote_en {
@@ -9085,6 +9164,59 @@ impl Engine {
             FlypyCandPromo::Mixed(word, key_len)
         } else {
             FlypyCandPromo::None
+        }
+    }
+
+    fn expand_flypy_trigger_cands(&self, list: &mut Vec<(String, usize)>, meta: &mut Vec<FlypyCandMeta>) {
+        if self.trigger_cands == 0 || self.triggers.is_empty_for(self.trigger_cands) || list.is_empty() {
+            return;
+        }
+        let single_decoded = self.flypy.decoded.len() == 1;
+        let old_list = std::mem::take(list);
+        let old_meta = std::mem::take(meta);
+        let mut seen_aux: HashSet<String> = HashSet::new();
+        let mut scanned = 0usize;
+        let mut aux_added = 0usize;
+        for (idx, ((word, span), m)) in old_list.into_iter().zip(old_meta).enumerate() {
+            // Skip buried -8 duplicates after we already emitted the same aux item earlier (never drop index 0).
+            if idx > 0 && !m.is_english && !m.is_completion && !m.is_whole_sentence && seen_aux.contains(&word) {
+                continue;
+            }
+            let eligible = !m.is_english
+                && !m.is_completion
+                && !m.is_single_key
+                && m.key_len > 0
+                && (!m.is_whole_sentence || single_decoded);
+            let m_span = m.span_len;
+            let m_key = m.key_len;
+            let key_word = word.clone();
+            list.push((word, span));
+            meta.push(m);
+            if eligible && scanned < TRIGGER_SCAN_LIMIT && aux_added < TRIGGER_MAX_PER_WINDOW {
+                scanned += 1;
+                for (_, aux_word) in self.triggers.lookup(self.trigger_cands, &key_word) {
+                    if aux_added >= TRIGGER_MAX_PER_WINDOW {
+                        break;
+                    }
+                    if seen_aux.insert(aux_word.to_string()) {
+                        list.push((aux_word.to_string(), m_span));
+                        meta.push(FlypyCandMeta {
+                            reading: Vec::new(),
+                            span_len: m_span,
+                            key_len: m_key,
+                            is_new: false,
+                            is_whole_sentence: false,
+                            is_single_key: false,
+                            is_completion: false,
+                            is_english: false,
+                            is_aux: true,
+                            en_verbatim: false,
+                            keep_prefix_mixed: false,
+                        });
+                        aux_added += 1;
+                    }
+                }
+            }
         }
     }
 
@@ -9543,6 +9675,7 @@ impl Engine {
                     is_single_key: true,
                     is_completion: false,
                     is_english: false,
+                    is_aux: false,
                     en_verbatim: false,
                     keep_prefix_mixed: false,
                 });
@@ -9602,6 +9735,7 @@ impl Engine {
         let is_single_key = meta.is_single_key;
         let is_completion = meta.is_completion;
         let is_english = meta.is_english;
+        let is_aux = meta.is_aux;
         let en_verbatim = meta.en_verbatim;
         let keep_prefix_mixed = meta.keep_prefix_mixed;
 
@@ -9609,7 +9743,11 @@ impl Engine {
             self.flypy_restore_last_en_own();
         }
 
-        if is_english {
+        if is_aux {
+            // Non-learning auxiliary trigger candidate (SEC-8): atomic Backspace, never treated as ASCII token, never learned.
+            let raw: String = self.flypy.raw_buf.drain(..key_len).collect();
+            self.flypy.confirmed.push(FlypyConfirmed::aux(word, raw));
+        } else if is_english {
             let raw: String = self.flypy.raw_buf.drain(..key_len).collect();
             self.flypy.confirmed.push(FlypyConfirmed::english(word, raw, en_verbatim));
         } else {
@@ -9617,7 +9755,7 @@ impl Engine {
             let displaced = if !self.learning || is_whole_sentence || is_single_key || is_new || reading.is_empty() {
                 None
             } else if is_completion {
-                let first_zh_idx = self.flypy.cand_meta.iter().position(|m| !m.is_english).unwrap_or(0);
+                let first_zh_idx = self.flypy.cand_meta.iter().position(|m| !m.is_english && !m.is_aux).unwrap_or(0);
                 (index != first_zh_idx).then(String::new)
             } else if self.in_lexicon(&reading, &word) {
                 let shown_prefix: String = self.flypy.decoded_text().chars().take(span_len).collect();
@@ -9676,6 +9814,7 @@ impl Engine {
                 displaced_new,
                 is_english: false,
                 is_ascii_symbol: false,
+                is_aux: false,
                 en_verbatim: false,
                 en_own: None,
                 en_mixed_learn: None,
@@ -10454,12 +10593,17 @@ impl Engine {
             KeyKind::Down if ms => {
                 self.open_candidates_with_anchor(Vec::new(), self.ms_down_anchor(), None);
                 self.shown_first();
+                self.expand_trigger_cands();
             }
             KeyKind::Space | KeyKind::Down if self.candidate_forward => {
                 self.open_candidates_with_anchor(Vec::new(), self.ms_down_anchor(), None);
                 self.shown_first();
+                self.expand_trigger_cands();
             }
-            KeyKind::Space | KeyKind::Down => self.open_candidates_with_anchor(old, None, None),
+            KeyKind::Space | KeyKind::Down => {
+                self.open_candidates_with_anchor(old, None, None);
+                self.expand_trigger_cands();
+            }
             // Key scheme 1, rule 16u: Up swaps the character before the cursor.
             KeyKind::Up if ms => return self.up_swap(old),
             KeyKind::Up => self.nothing(old),
@@ -11322,9 +11466,13 @@ impl Engine {
                     }
                 }
                 c.list = list;
-                c.rows = rows;
+                c.rows = rows.into_iter().enumerate().collect();
                 c.anchor_start = anchor_start;
                 self.cands = Some(c);
+                return;
+            }
+            // Issue #425/#316 (SEC-8): an auxiliary emoji/kaomoji/multi-char token never opens punctuation alternatives.
+            if self.syls[touching].starts_with(AUX_PREFIX) {
                 return;
             }
             let typed = self.syls[touching][PUNCT_PREFIX.len()..].to_string();
@@ -11550,7 +11698,7 @@ impl Engine {
 
     /// Close an open candidate window carrying English-run row items when English mixing turns off or abbreviation turns on.
     fn close_english_row_window(&mut self) {
-        if self.cands.as_ref().is_some_and(|c| c.rows.iter().any(|p| p.key == EN_WORD_KEY || p.key.starts_with(EN_PREFIX))) {
+        if self.cands.as_ref().is_some_and(|c| c.rows.values().any(|p| p.key == EN_WORD_KEY || p.key.starts_with(EN_PREFIX))) {
             self.cands = None;
         }
     }
@@ -11580,7 +11728,7 @@ impl Engine {
     fn open_english_run_candidates(&mut self, touching: usize, rows: Vec<Pred>) {
         let Some((list, zh)) = self.english_run_cand_list(touching, &rows) else { return };
         let mut c = Cands::new(list, self.cand_vertical, self.key_scheme == 1, self.vertical_expand);
-        c.rows = rows;
+        c.rows = rows.into_iter().enumerate().collect();
         c.zh = zh;
         self.cands = Some(c);
     }
@@ -11606,14 +11754,137 @@ impl Engine {
             list.push((word.to_ascii_uppercase(), 1));
         }
         if !list.is_empty() {
+            let rows_len = rows.len();
+            let mixed_idx = mixed.as_ref().map(|_| rows_len);
+            let whole_slot = rows_len + usize::from(mixed.is_some());
+            let whole_idx = self.whole_item().is_some_and(|w| list.get(whole_slot) == Some(&w)).then_some(whole_slot);
             let mut c = Cands::new(list, self.cand_vertical, self.key_scheme == 1, self.vertical_expand);
             c.alt = alt;
-            c.rows = rows;
+            c.rows = rows.into_iter().enumerate().collect();
             c.mixed = mixed;
+            c.mixed_idx = mixed_idx;
+            c.whole_idx = whole_idx;
             c.dalt = digits.map(DigitAlt::Digits);
             c.short = short;
             c.anchor_start = anchor_start;
             self.cands = Some(c);
+        }
+    }
+
+    /// Issue #425/#316: post-pass after `open_with_rows_for` and `shown_first` that inserts active
+    /// trigger-word auxiliary candidates immediately after their triggering exact-span Han candidate.
+    /// Single atomic rebuild pass remapping `rows`, `alt`, `mixed_idx`, `whole_idx`, `sel`, and `aux` (SEC-9).
+    fn expand_trigger_cands(&mut self) {
+        if let Some(mut c) = self.cands.take() {
+            self.expand_trigger_cands_on(&mut c);
+            self.cands = Some(c);
+        }
+    }
+
+    fn expand_trigger_cands_on(&self, c: &mut Cands) {
+        if self.trigger_cands == 0
+            || self.triggers.is_empty_for(self.trigger_cands)
+            || c.sym != 0
+            || c.list.is_empty()
+            || self.pend.iter().any(Option::is_some)
+        {
+            return;
+        }
+        // Only expand lexicon candidate windows (not punctuation/English/digit-only windows where `avail == 0`).
+        if self.avail_for(c.anchor_start) == 0 {
+            return;
+        }
+        let tail = (if c.short.is_some() { 2 } else { usize::from(c.dalt.is_some()) }) + usize::from(c.zh.is_some());
+        let body_end = c.list.len().saturating_sub(tail);
+        let old_list = std::mem::take(&mut c.list);
+        let mut old_rows = std::mem::take(&mut c.rows);
+        let mut old_alt = std::mem::take(&mut c.alt);
+        let old_mixed = c.mixed_idx.take();
+        let old_whole = c.whole_idx.take();
+        let old_sel = c.sel;
+        c.aux.clear();
+
+        let mut new_list = Vec::with_capacity(old_list.len() + TRIGGER_MAX_PER_WINDOW);
+        let mut new_rows = BTreeMap::new();
+        let mut new_alt = HashMap::new();
+        let mut new_aux = HashMap::new();
+        let mut new_mixed = None;
+        let mut new_whole = None;
+        let mut new_sel = 0usize;
+        let mut seen_aux: HashSet<String> = HashSet::new();
+        let mut scanned = 0usize;
+        let mut aux_added = 0usize;
+
+        for (i, (word, l)) in old_list.into_iter().enumerate() {
+            let is_tail = i >= body_end;
+            let row = old_rows.remove(&i);
+            let alt_r = old_alt.remove(&i);
+            let is_mixed = old_mixed == Some(i);
+            let is_whole = old_whole == Some(i);
+            let is_sel = i == old_sel;
+
+            // SEC-9: strip buried `-8` reading-based duplicate emojis appearing AFTER the inserted aux copy,
+            // never dropping special entries (`rows`, `mixed`, `whole`, `short`, `dalt`, `zh`) or `shown_first` `c.sel`.
+            if !is_tail && row.is_none() && alt_r.is_none() && !is_mixed && !is_whole && !is_sel && seen_aux.contains(&word) {
+                continue;
+            }
+
+            let new_idx = new_list.len();
+            if is_sel {
+                new_sel = new_idx;
+            }
+            if is_mixed {
+                new_mixed = Some(new_idx);
+            }
+            if is_whole {
+                new_whole = Some(new_idx);
+            }
+            let exact_row = match &row {
+                None => true,
+                Some(p) => p.start <= self.cursor && self.cursor <= self.syls.len() && p.reading[..] == self.syls[p.start..self.cursor],
+            };
+            if let Some(p) = row {
+                new_rows.insert(new_idx, p);
+            }
+            let is_alt = alt_r.is_some();
+            if let Some(r) = alt_r {
+                new_alt.insert(new_idx, r);
+            }
+            let key_word = word.clone();
+            new_list.push((word, l));
+
+            let eligible = !is_tail && !is_alt && !is_mixed && !is_whole && exact_row && l > 0;
+            if eligible && scanned < TRIGGER_SCAN_LIMIT && aux_added < TRIGGER_MAX_PER_WINDOW {
+                scanned += 1;
+                for (kind, aux_word) in self.triggers.lookup(self.trigger_cands, &key_word) {
+                    if aux_added >= TRIGGER_MAX_PER_WINDOW {
+                        break;
+                    }
+                    if seen_aux.insert(aux_word.to_string()) {
+                        let aux_idx = new_list.len();
+                        new_list.push((aux_word.to_string(), l));
+                        new_aux.insert(aux_idx, kind);
+                        aux_added += 1;
+                    }
+                }
+            }
+        }
+
+        c.list = new_list;
+        c.rows = new_rows;
+        c.alt = new_alt;
+        c.aux = new_aux;
+        c.mixed_idx = new_mixed;
+        c.whole_idx = new_whole;
+        c.sel = new_sel.min(c.list.len().saturating_sub(1));
+        let page = if c.vertical && c.expanded { WIN_EXPAND_PAGE } else { PAGE_SIZE };
+        if c.ms && c.vertical {
+            c.first = c.sel / page * page;
+        } else {
+            c.first = c.first.min(c.sel).min(c.list.len().saturating_sub(page));
+            if c.sel >= c.first + page {
+                c.first = c.sel + 1 - page;
+            }
         }
     }
 
@@ -11679,6 +11950,7 @@ impl Engine {
         if run.steps.is_empty() {
             self.open_candidates_with_anchor(Vec::new(), Some(a - 1), Some(1));
             self.shown_first();
+            self.expand_trigger_cands();
             return self.handled();
         }
         let i = run.steps.remove(0);
@@ -11741,7 +12013,7 @@ impl Engine {
         let Some((word, l)) = c.list.get(c.sel).cloned() else { return Ok(()) };
         if self.layout == Layout::Flypy {
             let Some(meta) = self.flypy.cand_meta.get(c.sel) else { return Ok(()) };
-            if meta.is_whole_sentence || meta.is_single_key || meta.is_english || meta.reading.is_empty() {
+            if meta.is_whole_sentence || meta.is_single_key || meta.is_english || meta.is_aux || meta.reading.is_empty() {
                 return Ok(());
             }
             let reading = meta.reading.clone();
@@ -11772,18 +12044,21 @@ impl Engine {
             self.refresh_flypy()?;
             return Ok(());
         }
+        if c.aux.contains_key(&c.sel) {
+            return Ok(()); // auxiliary trigger candidates are never learned (SEC-4)
+        }
         if c.short.is_some() && c.sel + 2 >= c.list.len() {
             return Ok(()); // a short word's English item (docs/spec/english-mixed.md §6) has nothing to forget
         }
-        if c.sel < c.rows.len() {
-            if c.rows[c.sel].key == EN_WORD_KEY {
+        if let Some(row) = c.rows.get(&c.sel) {
+            if row.key == EN_WORD_KEY {
                 return Ok(()); // an English completion has no record: nothing to forget (docs/spec/prediction.md §3.5)
             }
             // docs/spec/prediction.md §5: a row item forgets as in the entered row (docs/spec/prediction.md §4.4): re-decode, recompute the row
             // (its keys and its "not the shown word" filter follow the new decoding), then the window stays open on the
             // rebuilt list, selected on the same word if it is still there.
-            let reading = c.rows[c.sel].reading.clone();
-            let is_en_mixed = c.rows[c.sel].key.starts_with(EN_PREFIX);
+            let reading = row.reading.clone();
+            let is_en_mixed = row.key.starts_with(EN_PREFIX);
             self.note_forgot(&reading);
             self.forget_entry(&reading, &word);
             self.refresh()?;
@@ -11794,41 +12069,55 @@ impl Engine {
                     let touching = self.cursor - 1;
                     let new_rows = self.run_row_for(&raw, touching);
                     if let Some((list, zh)) = self.english_run_cand_list(touching, &new_rows) {
-                        c.rows = new_rows;
+                        c.rows = new_rows.into_iter().enumerate().collect();
                         c.list = list;
                         c.zh = zh;
+                        c.aux.clear();
                         c.sel = c.list.iter().position(|(w, _)| *w == word).unwrap_or(0);
                         self.cands = Some(c.reclamped());
                     }
                     return Ok(());
                 }
             }
-            // docs/spec/english-mixed.md §7.7: the items the window had behind the row that are not the lexicon's (the other reading of the digit keys,
-            // and after digit tokens the digit and its full-width form) stay its last items; `dalt` still says what the last one is.
+            // docs/spec/english-mixed.md §7.7: keep non-lexicon tail items using fixed tail lengths (SEC-4, never slicing by `c.rows.len()`).
             let after_digit_token = self.avail() == 0 && self.cursor > 0 && digit_of(&self.syls[self.cursor - 1]).is_some();
-            let kept: Vec<(String, usize)> = match &c.dalt {
-                _ if after_digit_token => c.list[c.rows.len()..].to_vec(),
-                _ if c.short.is_some() => c.list[c.list.len() - 2..].to_vec(),
-                Some(_) => c.list[c.list.len() - 1..].to_vec(),
-                None => Vec::new(),
+            let tail_n = if after_digit_token {
+                2 + usize::from(c.dalt.is_some())
+            } else if c.short.is_some() {
+                2
+            } else if c.dalt.is_some() {
+                1
+            } else {
+                0
             };
+            let kept: Vec<(String, usize)> = c.list[c.list.len().saturating_sub(tail_n)..].to_vec();
             #[cfg(feature = "pred-probe")]
             let pp = self.pred_probe_begin("forget_window");
             self.recompute_pred();
             #[cfg(feature = "pred-probe")]
             self.pred_probe_end(pp);
-            c.rows = std::mem::take(&mut self.pred);
-            c.rows.retain(|p| p.word != word);
-            (c.list, c.alt, c.rows, c.mixed) = self.window_list_for(std::mem::take(&mut c.rows), c.anchor_start, None);
+            let mut next_rows = std::mem::take(&mut self.pred);
+            next_rows.retain(|p| p.word != word);
+            let (list, alt, rows_vec, mixed) = self.window_list_for(next_rows, c.anchor_start, None);
+            let rows_len = rows_vec.len();
+            c.mixed_idx = mixed.as_ref().map(|_| rows_len);
+            let whole_slot = rows_len + usize::from(mixed.is_some());
+            c.whole_idx = self.whole_item().is_some_and(|w| list.get(whole_slot) == Some(&w)).then_some(whole_slot);
+            c.list = list;
+            c.alt = alt;
+            c.rows = rows_vec.into_iter().enumerate().collect();
+            c.mixed = mixed;
+            c.aux.clear();
             c.list.extend(kept);
             if c.list.is_empty() {
                 return Ok(()); // closed, as by Esc
             }
             c.sel = c.list.iter().position(|(w, _)| *w == word).unwrap_or(0);
+            self.expand_trigger_cands_on(&mut c);
             self.cands = Some(c.reclamped());
             return Ok(());
         }
-        if c.mixed.as_ref() == Some(&(word.clone(), l)) || (l == 2 && self.whole_item() == Some((word.clone(), l))) {
+        if c.mixed_idx == Some(c.sel) || c.whole_idx == Some(c.sel) {
             return Ok(());
         }
         let (start, end) = self.cand_span(c.anchor_start, l);
@@ -11856,23 +12145,55 @@ impl Engine {
             return Ok(());
         }
         let Some(mut c) = self.cands.take() else { return Ok(()) };
-        // `alt` is keyed by list position: the items behind a removed one move up, and so do their readings.
+        // SEC-4: strip `c.aux`, remove the forgotten new word while shifting `alt`, `rows`, `mixed_idx`, `whole_idx`,
+        // then re-expand auxiliary trigger candidates so every index remains 100% synchronized.
         let mut alt = std::mem::take(&mut c.alt);
-        let mut shifted = HashMap::new();
-        let mut kept = 0;
+        let mut rows = std::mem::take(&mut c.rows);
+        let old_aux = std::mem::take(&mut c.aux);
+        let old_mixed = c.mixed_idx.take();
+        let old_whole = c.whole_idx.take();
+        let old_sel = c.sel;
+        let mut shifted_alt = HashMap::new();
+        let mut shifted_rows = BTreeMap::new();
+        let mut new_mixed = None;
+        let mut new_whole = None;
+        let mut new_sel = None;
+        let mut kept = 0usize;
         for (i, (w, n)) in std::mem::take(&mut c.list).into_iter().enumerate() {
             let reading = alt.remove(&i);
+            let row = rows.remove(&i);
+            if old_aux.contains_key(&i) {
+                continue;
+            }
             if !(w == word && n == l) {
-                shifted.extend(reading.map(|r| (kept, r)));
+                if new_sel.is_none() && i >= old_sel {
+                    new_sel = Some(kept);
+                }
+                if old_mixed == Some(i) {
+                    new_mixed = Some(kept);
+                }
+                if old_whole == Some(i) {
+                    new_whole = Some(kept);
+                }
+                if let Some(r) = reading {
+                    shifted_alt.insert(kept, r);
+                }
+                if let Some(p) = row {
+                    shifted_rows.insert(kept, p);
+                }
                 c.list.push((w, n));
                 kept += 1;
             }
         }
-        c.alt = shifted;
+        c.alt = shifted_alt;
+        c.rows = shifted_rows;
+        c.mixed_idx = new_mixed;
+        c.whole_idx = new_whole;
         if c.list.is_empty() {
             return Ok(()); // closed, as by Esc
         }
-        c.sel = c.sel.min(c.list.len() - 1);
+        c.sel = new_sel.unwrap_or_else(|| c.list.len() - 1).min(c.list.len() - 1);
+        self.expand_trigger_cands_on(&mut c);
         self.cands = Some(c.reclamped());
         Ok(())
     }
@@ -11958,6 +12279,42 @@ impl Engine {
         if c.sym != 0 {
             return self.choose_symbol(&c, idx);
         }
+        // Issue #425/#316 (SEC-1, SEC-8, Envelope r1): non-learning auxiliary trigger candidate replacement.
+        // Directly replaces `[start, end)` after `freeze_outside` (without calling `remove_syllables`, avoiding
+        // duplicate `Fixed` pieces when cutting a multi-syllable `PathWord`), resets `cursor = start`, inserts a
+        // non-learning `_punct_` / `_punct_aux_` token, and propagates any MAX_SYLLABLES auto-commit via `commit_out`.
+        if let Some(kind) = c.aux.get(&idx).copied() {
+            let Some((word, l)) = c.list.get(idx).cloned() else { return Ok(()) };
+            let (start, end) = self.cand_span(c.anchor_start, l);
+            if start >= end || end > self.syls.len() {
+                return Ok(());
+            }
+            let frozen = self.freeze_outside(start, end);
+            self.fixed.retain(|f| !(f.start < end && start < f.end));
+            self.fixed.extend(frozen);
+            let removed = end - start;
+            self.syls.drain(start..end);
+            for f in &mut self.fixed {
+                if f.start >= end {
+                    f.start -= removed;
+                    f.end -= removed;
+                    f.key = None;
+                }
+            }
+            self.fixed.sort_by_key(|f| f.start);
+            self.cursor = start;
+            self.pred_dirty = true;
+            let reading = if kind == TriggerKind::Punct && word.chars().count() == 1 && !word.is_ascii() {
+                format!("{PUNCT_PREFIX}{word}")
+            } else {
+                format!("{AUX_PREFIX}{word}")
+            };
+            let commit = self.insert_token(reading, Some(word), None)?.commit;
+            if !commit.is_empty() {
+                self.commit_out = Some(commit);
+            }
+            return Ok(());
+        }
         // docs/spec/english-mixed.md §6: the last two items swap the one syllable they are for for an English token, nothing else.
         if let Some((i, _)) = c.short.take().filter(|_| idx + 2 >= c.list.len()) {
             let word = c.list[idx].0.clone();
@@ -11969,7 +12326,7 @@ impl Engine {
             }
             return Ok(());
         }
-        if let Some(alt) = c.dalt.take().filter(|_| idx + 1 == c.list.len() && idx >= c.rows.len()) {
+        if let Some(alt) = c.dalt.take().filter(|_| idx + 1 == c.list.len() && !c.rows.contains_key(&idx)) {
             let word = c.list[idx].0.clone();
             let commit = self.choose_digit_alt(alt, word)?;
             if !commit.is_empty() {
@@ -11982,10 +12339,12 @@ impl Engine {
         // length); one whose reading is longer or differs (it completes an unfinished unit or an abbreviation, or runs past the
         // typed syllables) is chosen from the row, and the commit of a unit that reaches `MAX_SYLLABLES` waits in `commit_out` for `chosen`, as an English
         // item's does.
-        if c.rows.get(idx).is_some_and(|p| p.reading[..] != self.syls[p.start..self.cursor]) {
-            let o = self.apply_pred(c.rows.swap_remove(idx))?;
-            if !o.commit.is_empty() {
-                self.commit_out = Some(o.commit);
+        if c.rows.get(&idx).is_some_and(|p| p.reading[..] != self.syls[p.start..self.cursor]) {
+            if let Some(p) = c.rows.remove(&idx) {
+                let o = self.apply_pred(p)?;
+                if !o.commit.is_empty() {
+                    self.commit_out = Some(o.commit);
+                }
             }
             return Ok(());
         }
@@ -11993,7 +12352,7 @@ impl Engine {
         // docs/spec/english-mixed.md §5.7: the mixed word takes the place of the English token and its syllables as one token of the
         // punctuation kind (reading `PUNCT_PREFIX` + the writing, fixed to the writing): not a re-pick, nothing is learned.
         // docs/spec/english-mixed.md §4.3: the English word the split took apart goes back in as one English token; the table leaves it alone.
-        if idx >= c.rows.len() && l == 2 && c.mixed.as_ref() != Some(&(word.clone(), l)) && self.whole_item() == Some((word.clone(), l)) {
+        if c.whole_idx == Some(idx) && l == 2 && self.whole_item() == Some((word.clone(), l)) {
             let start = self.cursor - l;
             let keys = self.fixed.iter().find(|f| f.start == start).and_then(|f| f.whole.clone()).map_or(word.clone(), |w| w.0);
             for i in (start..self.cursor).rev() {
@@ -12011,7 +12370,7 @@ impl Engine {
             }
             return Ok(());
         }
-        if idx >= c.rows.len() && c.mixed.as_ref() == Some(&(word.clone(), l)) && l <= self.cursor {
+        if c.mixed_idx == Some(idx) && c.mixed.as_ref() == Some(&(word.clone(), l)) && l <= self.cursor {
             let start = self.cursor - l;
             for i in (start..self.cursor).rev() {
                 self.remove_syllable(i)?;
@@ -12487,10 +12846,12 @@ mod shared_fields {
     #[test]
     fn shared_holds_only_models_tables_and_the_data_folder() {
         fn fields(s: Shared) {
-            let Shared { data_dir, lex_core, capped_core, lm, tinylm, colloquial, reading, src_pack_single, digit_table, en_table, auto_table, word_boost } = s;
+            let Shared { data_dir, lex_core, capped_core, lm, tinylm, colloquial, reading, src_pack_single, digit_table, en_table, auto_table, word_boost, triggers } = s;
             let _: Option<Arc<AutoTable>> = auto_table;
             // The word-boost table: the rows of the data folder's word-boost.tsv and that file's hash, no user input.
             let _: Option<Arc<WordBoost>> = word_boost;
+            // Immutable auxiliary trigger-word tables (trigger-{emoji,punct,kaomoji}.tsv), no user input.
+            let _: Arc<TriggerTables> = triggers;
             // The always-on lexicon and its capped entries: built from the data folder's files, no user input.
             let _: (Arc<Lexicon>, Arc<crate::lm::CappedCore>) = (lex_core, capped_core);
             let _: (PathBuf, Arc<Lm>, Option<Arc<TinyLm>>, Option<Arc<ColloquialTable>>) = (data_dir, lm, tinylm, colloquial);
