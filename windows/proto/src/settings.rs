@@ -77,7 +77,8 @@ pub const CANDIDATE_SIZE_MAX: u8 = 2;
 pub const VAL_DIAG_LOG: &str = "DiagLog";
 
 // Loading mode (MEM-MODE-SWITCH-1; docs/spec/c-abi.md §5.6): 0 memory first (`SHANJIE_ASSET_MEMORY_FIRST`), 1 speed first
-// (`SHANJIE_ASSET_SPEED_FIRST`). A missing or out-of-range value loads as 0, on Windows (registry DWORD) and Linux (settings file) alike.
+// (`SHANJIE_ASSET_SPEED_FIRST`). On Windows (registry DWORD) a missing or out-of-range value loads as 0. Linux shares this
+// name but has no switch: its settings file always reads `AssetMode` as 0, whatever is stored (docs/spec/linux.md §4.1).
 pub const VAL_ASSET_MODE: &str = "AssetMode";
 /// Highest valid `AssetMode`.
 pub const ASSET_MODE_MAX: u8 = 1;
