@@ -1072,7 +1072,9 @@ jobs:
             @{ Name = 'delete-memory-not-impersonated'; Area = 'FAIL [CustomAction DeleteMemory]'; Marker = 'Impersonate is no'
                Find = 'Id="DeleteMemory" BinaryKey="InstallerCa" DllEntry="DeleteMemory" Execute="deferred" Impersonate="yes" TerminalServerAware="yes"'; With = 'Id="DeleteMemory" BinaryKey="InstallerCa" DllEntry="DeleteMemory" Execute="deferred" Impersonate="no"' },
             @{ Name = 'start-host-no-condition'; Area = 'FAIL [DoAction]'; Marker = "StartHost has condition '1'"
-               Find = 'Value="StartHost" Order="1">NOT Installed</Publish>'; With = 'Value="StartHost" Order="1">1</Publish>' },
+               Find = 'Value="StartHost" Order="1">NOT Installed OR WixUI_InstallMode="Repair"</Publish>'; With = 'Value="StartHost" Order="1">1</Publish>' },
+            @{ Name = 'start-host-not-on-repair'; Area = 'FAIL [DoAction]'; Marker = "StartHost has condition 'NOT Installed'"
+               Find = 'Value="StartHost" Order="1">NOT Installed OR WixUI_InstallMode="Repair"</Publish>'; With = 'Value="StartHost" Order="1">NOT Installed</Publish>' },
             @{ Name = 'start-host-in-ui-sequence'; Area = 'FAIL [InstallUISequence]'; Marker = 'custom action StartHost'
                Find = '<UI Id="ShanjieDialogs">'
                With = '<InstallUISequence><Custom Action="StartHost" After="ExecuteAction">NOT Installed</Custom></InstallUISequence><UI Id="ShanjieDialogs">' },

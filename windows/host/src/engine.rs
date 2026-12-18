@@ -137,7 +137,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -434,9 +434,32 @@ enum SimplifiedState {
 struct SimplifiedLoader {
     dir: OnceLock<PathBuf>,
     state: Mutex<SimplifiedState>,
-    /// Bumped (under `state`) by every trim's `unload_if_loaded`, loaded or not: a load that started before a trim and finds
-    /// Simplified output off when it ends is stale and must not publish over that trim (`SEC-3B-04`).
-    evict_epoch: AtomicU64,
+}
+
+/// OPENCC-PIN-1: settings paths turning Simplified output on, each counted from before its OpenCC preload until after its
+/// commit has published `simplified_output == true`. While it is above 0 a trim leaves the converter loaded, so a commit
+/// after the setting is published always finds it and the reply path never reads the tables.
+static SIMPLIFIED_PIN: AtomicUsize = AtomicUsize::new(0);
+
+/// One count of `SIMPLIFIED_PIN`, released on drop.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub struct SimplifiedPin(());
+
+impl SimplifiedPin {
+    /// Takes the pin when `on` (the settings value being committed turns Simplified output on), else nothing.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    pub fn when(on: bool) -> Option<Self> {
+        on.then(|| {
+            SIMPLIFIED_PIN.fetch_add(1, Ordering::SeqCst);
+            Self(())
+        })
+    }
+}
+
+impl Drop for SimplifiedPin {
+    fn drop(&mut self) {
+        SIMPLIFIED_PIN.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl SimplifiedLoader {
@@ -444,7 +467,6 @@ impl SimplifiedLoader {
         Self {
             dir: OnceLock::new(),
             state: Mutex::new(SimplifiedState::Unloaded),
-            evict_epoch: AtomicU64::new(0),
         }
     }
 
@@ -458,16 +480,18 @@ impl SimplifiedLoader {
 
     /// Loads bundled OpenCC tables strictly outside `SIMPLIFIED` and `SHARED` locks (`SEC-3B-04`).
     /// Missing/corrupt tables transition to single-shot `Failed` with one `record_opencc_load_failed()`.
+    /// Called only at start-up (before any trim runs) and by settings paths holding a `SimplifiedPin`, so no trim can
+    /// unload the converter between this read and its use (OPENCC-PIN-1).
     fn ensure_loaded(&self) -> bool {
-        self.ensure_loaded_with(SimplifiedConverter::load_from_install_dir, || SIMPLIFIED_OUTPUT.load(Ordering::Acquire))
+        self.ensure_loaded_with(|dir| {
+            #[cfg(test)]
+            probe::on_table_load();
+            SimplifiedConverter::load_from_install_dir(dir)
+        })
     }
 
-    /// `ensure_loaded` with the table read and the Simplified-output state passed in (tests drive the trim race with them).
-    fn ensure_loaded_with<E>(
-        &self,
-        load: impl FnOnce(&Path) -> Result<SimplifiedConverter, E>,
-        output_on: impl Fn() -> bool,
-    ) -> bool {
+    /// `ensure_loaded` with the table read passed in (tests drive it with their own tables).
+    fn ensure_loaded_with<E>(&self, load: impl FnOnce(&Path) -> Result<SimplifiedConverter, E>) -> bool {
         let Some(dir) = self.dir.get() else {
             return false;
         };
@@ -479,7 +503,6 @@ impl SimplifiedLoader {
                 SimplifiedState::Unloaded => {}
             }
         }
-        let epoch = self.evict_epoch.load(Ordering::Acquire);
         let loaded = load(dir);
         let mut record_failed = false;
         let (ok, displaced) = {
@@ -487,11 +510,6 @@ impl SimplifiedLoader {
             match &*g {
                 SimplifiedState::Loaded(_) => (true, loaded.ok().map(Arc::new)),
                 SimplifiedState::Failed => (false, loaded.ok().map(Arc::new)),
-                // A trim ran during the read and Simplified output is off now: this load is stale. Drop it unpublished; a
-                // later commit of Simplified on reloads (`recheck_simplified_after_commit`).
-                SimplifiedState::Unloaded if self.evict_epoch.load(Ordering::Acquire) != epoch && !output_on() => {
-                    (false, loaded.ok().map(Arc::new))
-                }
                 SimplifiedState::Unloaded => match loaded {
                     Ok(conv) => {
                         *g = SimplifiedState::Loaded(Arc::new(conv));
@@ -521,15 +539,19 @@ impl SimplifiedLoader {
         }
     }
 
+    #[cfg(test)]
     fn is_unloaded(&self) -> bool {
         matches!(*self.lock_state(), SimplifiedState::Unloaded)
     }
 
-    /// Transitions `Loaded(arc) -> Unloaded`, leaving `Failed` untouched (`SEC-3B-04`).
+    /// Transitions `Loaded(arc) -> Unloaded`, leaving `Failed` untouched (`SEC-3B-04`), unless a settings path is turning
+    /// Simplified output on (`SIMPLIFIED_PIN` above 0, read under `state`; OPENCC-PIN-1).
     /// Returns the displaced `Arc` so the caller drops it strictly outside `SIMPLIFIED` and `SHARED`.
     fn unload_if_loaded(&self) -> Option<Arc<SimplifiedConverter>> {
         let mut g = self.lock_state();
-        self.evict_epoch.fetch_add(1, Ordering::AcqRel);
+        if SIMPLIFIED_PIN.load(Ordering::SeqCst) > 0 {
+            return None;
+        }
         match std::mem::replace(&mut *g, SimplifiedState::Unloaded) {
             SimplifiedState::Loaded(arc) => Some(arc),
             SimplifiedState::Failed => {
@@ -549,19 +571,29 @@ pub fn init_data_dir(dir: &Path) {
     SIMPLIFIED.init_dir(dir);
 }
 
-/// Loads bundled OpenCC tables strictly outside `SHARED` (`SEC-3B-04`, F1).
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+/// Loads bundled OpenCC tables strictly outside `SHARED` (`SEC-3B-04`, F1). Shipped code reaches it only through
+/// `preload_simplified`; tests call it directly to set up interleavings.
+#[cfg(test)]
 pub fn ensure_simplified_loaded() {
     let _ = SIMPLIFIED.ensure_loaded();
 }
+#[cfg(not(test))]
+fn ensure_simplified_loaded() {
+    let _ = SIMPLIFIED.ensure_loaded();
+}
 
-/// Closes the post-`ensure_simplified_loaded()` -> pre-`SHARED` TOCTOU window (`SEC-3B-04`):
-/// if `trim_memory()` evicted `SIMPLIFIED` while `g.client_config.simplified_output` was still `false`,
-/// re-loading after `SHARED` commits `simplified_output == true` is now protected against eviction.
-fn recheck_simplified_after_commit(committed_simplified: bool) {
-    if committed_simplified && SIMPLIFIED.is_unloaded() {
+/// OPENCC-PIN-1: the only way to preload the converter. When `on` (the settings value about to be committed turns Simplified
+/// output on), takes a `SimplifiedPin` and loads the tables strictly outside `SHARED`. The caller holds the pin until that setting
+/// is committed, so a trim in between cannot unload the converter; every path (Windows menu, registry watcher and start-up; Linux
+/// reload and start-up) goes through here, so none can preload without the pin.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[must_use = "hold the pin until the setting is committed"]
+pub fn preload_simplified(on: bool) -> Option<SimplifiedPin> {
+    let pin = SimplifiedPin::when(on);
+    if on {
         ensure_simplified_loaded();
     }
+    pin
 }
 
 /// Asks Windows to empty the current process's working set (`SEC-3B-06`).
@@ -832,12 +864,10 @@ pub fn update_in_place_field(mutate: impl Fn(&mut Settings)) -> u64 {
     if probe.prediction {
         pred::ensure_pred_thread();
     }
-    if probe.simplified_output {
-        ensure_simplified_loaded();
-    }
+    let _pin = preload_simplified(probe.simplified_output);
     #[cfg(test)]
     probe::run_before_update_in_place_lock();
-    let (config_gen, committed_simplified) = {
+    let config_gen = {
         let mut g = lock_wait();
         let old = g.settings.clone().unwrap_or_default();
         let mut updated = old.clone();
@@ -882,9 +912,10 @@ pub fn update_in_place_field(mutate: impl Fn(&mut Settings)) -> u64 {
             RERANK.store(updated.rerank, Ordering::Release);
         }
         sync_config_cache(&g);
-        (g.config_gen, g.client_config.simplified_output)
+        g.config_gen
     };
-    recheck_simplified_after_commit(committed_simplified);
+    #[cfg(test)]
+    probe::run_after_commit_unlocked();
     config_gen
 }
 
@@ -1013,7 +1044,7 @@ pub fn install_with_learning(e: *mut ShanjieEngine, settings: &Settings, learnin
     let hashed_profiles = profile::build_hashed_profiles(&settings.app_profiles);
     // SAFETY: uniquely owned handle from `load_with_settings` / `warmed_with_settings`, created with `layout` and `packs_mask`.
     let eng_box = unsafe { EngineBox::from_raw_layout_packs(e, layout, packs_mask) };
-    let (old, old_pending, committed_simplified) = {
+    let (old, old_pending) = {
         let mut g = lock_wait();
         let old_pending = g.pending_eng.take().map(|p| p.eng);
         g.live_layout = layout;
@@ -1039,11 +1070,10 @@ pub fn install_with_learning(e: *mut ShanjieEngine, settings: &Settings, learnin
         KEY_SCHEME.store(g.client_config.key_scheme, Ordering::Release);
         RERANK.store(settings.rerank, Ordering::Release);
         sync_config_cache(&g);
-        (old, old_pending, g.client_config.simplified_output)
+        (old, old_pending)
     };
     // Old engines (if any, e.g. in tests) dropped strictly OUTSIDE `SHARED`.
     drop_displaced_engines(old, old_pending);
-    recheck_simplified_after_commit(committed_simplified);
     touch_activity();
     READY.store(true, Ordering::Release);
 }
@@ -1379,7 +1409,7 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
         pred::ensure_pred_thread();
     }
     let new_hashed = profile::build_hashed_profiles(&new.app_profiles);
-    let (config_gen, committed_simplified) = {
+    let config_gen = {
         let mut g = lock_wait();
         let old = g.settings.clone().unwrap_or_default();
         let setters_changed = affects_in_place_setter(&old, new);
@@ -1393,7 +1423,7 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
         let profiles_changed = g.app_profiles_hashed.as_ref().map_or(!new_hashed.is_empty(), |old_h| *old_h != new_hashed);
         if !setters_changed && !cfg_changed && !profiles_changed {
             g.settings = Some(strip_plaintext_profiles(new));
-            (g.config_gen, g.client_config.simplified_output)
+            g.config_gen
         } else {
             if setters_changed {
                 if let Some(eng) = g.eng.as_ref() {
@@ -1431,10 +1461,11 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
                 RERANK.store(new.rerank, Ordering::Release);
             }
             sync_config_cache(&g);
-            (g.config_gen, g.client_config.simplified_output)
+            g.config_gen
         }
     };
-    recheck_simplified_after_commit(committed_simplified);
+    #[cfg(test)]
+    probe::run_after_commit_unlocked();
     config_gen
 }
 
@@ -1575,7 +1606,7 @@ pub(crate) fn install_rebuilt_with_payload(new_eng: EngineBox, settings: &Settin
     let new_layout = new_eng.layout();
     let new_packs_mask = new_eng.loaded_packs_mask();
     let hashed_profiles = profile::build_hashed_profiles(&settings.app_profiles);
-    let (config_gen, old_a, old_b, committed_simplified) = {
+    let (config_gen, old_a, old_b) = {
         let mut g = lock_wait();
         let old_settings = g.settings.clone().unwrap_or_default();
         if g.owner.is_none() || !g.composing {
@@ -1599,7 +1630,7 @@ pub(crate) fn install_rebuilt_with_payload(new_eng: EngineBox, settings: &Settin
             KEY_SCHEME.store(g.client_config.key_scheme, Ordering::Release);
             RERANK.store(settings.rerank, Ordering::Release);
             sync_config_cache(&g);
-            (g.config_gen, old_eng, old_pending, g.client_config.simplified_output)
+            (g.config_gen, old_eng, old_pending)
         } else {
             // While active composition keeps `g.eng` live, sync any changed non-rebuild setters onto `g.eng`
             // without changing `ClientConfig.layout` or `loaded_packs_mask` (Invariant (b)).
@@ -1642,12 +1673,13 @@ pub(crate) fn install_rebuilt_with_payload(new_eng: EngineBox, settings: &Settin
             g.settings = Some(strip_plaintext_profiles(settings));
             sync_config_cache(&g);
             let old_pending = g.pending_eng.replace(PendingEngine { eng: new_eng, levels_mask }).map(|p| p.eng);
-            (g.config_gen, old_pending, None, g.client_config.simplified_output)
+            (g.config_gen, old_pending, None)
         }
     };
     // Drop old engines strictly OUTSIDE `SHARED`.
     drop_displaced_engines(old_a, old_b);
-    recheck_simplified_after_commit(committed_simplified);
+    #[cfg(test)]
+    probe::run_after_commit_unlocked();
     config_gen
 }
 
@@ -2103,13 +2135,10 @@ fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bo
 
 fn wire(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bool, pred_pending: bool) -> Out {
     let simplified_on = SIMPLIFIED_OUTPUT.load(Ordering::Acquire);
-    let mut conv = if simplified_on { SIMPLIFIED.get() } else { None };
-    // Runs outside `SHARED`. A trim can evict the converter between a settings path's preload and its commit of
-    // `simplified_output == true`; until that path's post-commit reload lands, a commit here loads the tables itself rather than
-    // send unconverted text. A failed load stays the existing Traditional fallback (`SEC-3B-04`).
-    if conv.is_none() && simplified_on && out.as_ref().is_some_and(|o| !o.commit.is_empty()) && SIMPLIFIED.ensure_loaded() {
-        conv = SIMPLIFIED.get();
-    }
+    let conv = if simplified_on { SIMPLIFIED.get() } else { None };
+    // Copies the `Arc` only: a settings path that turns Simplified output on keeps the converter pinned until its commit has
+    // published the setting (OPENCC-PIN-1), so the reply path never reads the tables. `None` here means the tables failed to
+    // load: the commit is sent in Traditional (`SEC-3B-04`).
     wire_with(config_gen, took_over, out, pending, pred_pending, simplified_on, conv.as_deref())
 }
 
@@ -3091,6 +3120,54 @@ pub mod probe {
     pub static LAST_LEFT_CTX_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
     pub static OS_TRIM_AFTER_DROP_CALLS: AtomicU64 = AtomicU64::new(0);
     static BEFORE_UPDATE_IN_PLACE_LOCK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    static AFTER_COMMIT_UNLOCKED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    static AFTER_PRELOAD_BEFORE_COMMIT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    /// OPENCC-PIN-1: delay injected into every OpenCC table read (`SimplifiedLoader::ensure_loaded`), in milliseconds.
+    pub static TABLE_LOAD_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static TABLE_LOADS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    fn take_hook(slot: &Mutex<Option<Box<dyn FnOnce() + Send>>>) -> Option<Box<dyn FnOnce() + Send>> {
+        slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    /// OPENCC-PIN-1 seam (i): runs once, on the settings thread, after a settings commit released `SHARED` and before the
+    /// commit function returns.
+    pub fn set_after_commit_unlocked(hook: impl FnOnce() + Send + 'static) {
+        *AFTER_COMMIT_UNLOCKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    pub fn run_after_commit_unlocked() {
+        if let Some(f) = take_hook(&AFTER_COMMIT_UNLOCKED) {
+            f();
+        }
+    }
+
+    /// OPENCC-PIN-1 seam (ii): runs once in `ReloadDriver::apply_with_payload` after the OpenCC preload, before the commit.
+    pub fn set_after_preload_before_commit(hook: impl FnOnce() + Send + 'static) {
+        *AFTER_PRELOAD_BEFORE_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    pub fn run_after_preload_before_commit() {
+        if let Some(f) = take_hook(&AFTER_PRELOAD_BEFORE_COMMIT) {
+            f();
+        }
+    }
+
+    /// OPENCC-PIN-1 seam (iii): counts a table read on the calling thread and sleeps for the injected delay.
+    pub fn on_table_load() {
+        TABLE_LOADS_HERE.with(|c| c.set(c.get() + 1));
+        let ms = TABLE_LOAD_DELAY_MS.load(Ordering::SeqCst);
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+
+    /// Table reads made on the calling thread so far.
+    pub fn table_loads_here() -> u64 {
+        TABLE_LOADS_HERE.with(std::cell::Cell::get)
+    }
 
     pub fn set_before_update_in_place_lock(hook: impl FnOnce() + Send + 'static) {
         *BEFORE_UPDATE_IN_PLACE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
@@ -3109,12 +3186,6 @@ pub mod probe {
 
     pub fn simplified_is_unloaded() -> bool {
         SIMPLIFIED.is_unloaded()
-    }
-
-    /// Unloads the converter whatever `simplified_output` says: the state a trim leaves between a settings path's commit of
-    /// `simplified_output == true` and its post-commit reload.
-    pub fn evict_simplified() {
-        drop(SIMPLIFIED.unload_if_loaded());
     }
 
     pub fn set_last_activity_secs(secs: u64) {
@@ -3952,31 +4023,35 @@ mod tests {
         check(!affects_anything(&a, &b), "unchanged shift_enter_commit_only is a no-op");
     }
 
-    /// `SEC-3B-04`: a load that a trim overtook does not publish once Simplified output is off; it still publishes while it is on,
-    /// and a load no trim overtook publishes either way (the settings paths preload before they commit Simplified on).
+    /// OPENCC-PIN-1 §1.1 (b), (d): while a `SimplifiedPin` is held a trim leaves the converter loaded, also when the trim
+    /// lands during a pinned load; two pins keep it until both are released; with none, a trim unloads it.
     #[test]
-    fn simplified_loader_stale_load_does_not_undo_a_trim() {
+    fn simplified_pin_keeps_the_converter_through_trims() {
+        // `SIMPLIFIED_PIN` is process-wide: hold the lock the installed-engine tests hold, so none of them trims meanwhile.
+        let _one = crate::testkit::ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let tables = || SimplifiedConverter::from_tables("乾隆\t乾隆", "乾\t干");
         let loader = SimplifiedLoader::new();
         loader.init_dir(Path::new("/unused"));
 
+        let pin = SimplifiedPin::when(true);
         let raced = |_: &Path| {
-            assert!(loader.unload_if_loaded().is_none());
+            assert!(loader.unload_if_loaded().is_none(), "nothing loaded yet");
             tables()
         };
-        assert!(!loader.ensure_loaded_with(raced, || false), "stale load with Simplified off");
-        assert!(loader.is_unloaded(), "the trim stands: nothing published");
-
-        let raced = |_: &Path| {
-            assert!(loader.unload_if_loaded().is_none());
-            tables()
-        };
-        assert!(loader.ensure_loaded_with(raced, || true), "overtaken load with Simplified on");
+        assert!(loader.ensure_loaded_with(raced), "a pinned load publishes even when a trim lands during it");
+        assert!(loader.unload_if_loaded().is_none(), "(b) a trim leaves the converter while pinned");
         assert!(loader.get().is_some());
 
-        assert!(loader.unload_if_loaded().is_some());
-        assert!(loader.ensure_loaded_with(|_: &Path| tables(), || false), "preload before the commit");
+        let second = SimplifiedPin::when(true);
+        drop(pin);
+        assert!(loader.unload_if_loaded().is_none(), "(d) one of two pins released: still pinned");
         assert!(loader.get().is_some());
+        drop(second);
+        assert!(loader.unload_if_loaded().is_some(), "no pin: the trim unloads");
+        assert!(loader.is_unloaded());
+
+        assert!(SimplifiedPin::when(false).is_none(), "turning Simplified off takes no pin");
+        assert_eq!(SIMPLIFIED_PIN.load(Ordering::SeqCst), 0, "every pin released");
     }
 
     /// `SEC-3B-04`: missing OpenCC directory transitions `SimplifiedLoader` to single-shot `Failed`,

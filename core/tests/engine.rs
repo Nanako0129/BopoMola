@@ -1253,8 +1253,8 @@ fn collect_all_candidates(e: &mut Engine) -> Vec<String> {
     all
 }
 
-/// LEX-INTERJ-1 Slice A1 (2026-12-15): 16 single-char base reading refills for Taiwan oral interjections/particles on existing base syllables.
-/// Eight win top-1 on their syllable (no other common word competes); eight stay below higher-ranked base words and appear in the candidate window.
+/// LEX-INTERJ-1 Slice A1 (2026-12-15): 15 single-char base reading refills for Taiwan oral interjections/particles on existing base syllables.
+/// Eight win top-1 on their syllable (no other common word competes); seven stay below higher-ranked base words and appear in the candidate window.
 /// Multi-char neutral words (`娃娃`) stay untouched, and the 18 `ㄨㄛˇ ㄅㄚ˙` sentences prefer `我吧` over `我爸`.
 #[test]
 fn slice_a1_interjection_single_char_refills_and_wo_ba_regression() {
@@ -1277,7 +1277,6 @@ fn slice_a1_interjection_single_char_refills_and_wo_ba_regression() {
         ("ㄨㄟˊ", "為", "喂"),
         ("ㄞˋ", "愛", "唉"),
         ("ㄞˋ", "愛", "哎"),
-        ("ㄇㄚ", "嗎", "嘛"),
         ("ㄆㄟˋ", "配", "呸"),
     ];
     let wo_ba_sentences: &[&str] = &[

@@ -162,9 +162,9 @@
 
 - 用途：選兩份大型隨附檔 `lexicon-core.sjlx`（主詞庫）與 `tinylm.sjtl`（會意）的讀法。記憶體優先（`SHANJIE_ASSET_MEMORY_FIRST`，0）隨需讀進小的可重用緩衝區；速度優先（`SHANJIE_ASSET_SPEED_FIRST`，1）在引擎存活期間常駐映射。出貨模型在兩種模式的分數逐位元組相同；Apple 上會切成欄塊、而且各塊和整個矩陣的乘積不同的形狀（例如 M1 上的 `d = 768` 合成模型），以及 `PurgeableSlab` 的 Mach 呼叫失敗、那一次乘法改走可攜核心時，兩種模式的分數可以差在最後幾位（`docs/spec/semantic-rerank.md` §2.4）。其他隨附檔在兩種模式都照 §5.4 列的讀法。
 - 函式：`shanjie_set_asset_mode(mode)`（任何執行緒；0 成功，`mode` 不是 0 或 1 回 2、值不變；iOS 上傳 1 也回 2，鍵盤延伸固定記憶體優先）、`shanjie_asset_mode()`（任何執行緒；讀上面那個值）、`shanjie_engine_asset_mode(engine)`（引擎建立時取得的模式，`engine` 為 NULL 回 0；執行緒規則同其他引擎呼叫，§5.2）。三個函式都在和其他入口相同的 panic 攔截裡。
-- 程序層級的值每個程序開始時是 0（記憶體優先），和殼的產品預設分開：殼要用別的預設就在建第一個引擎前自己設。產品預設也是記憶體優先：macOS、Windows、Linux 的設定沒有值時都用 0；iOS 鍵盤延伸固定記憶體優先、不給開關。
+- 程序層級的值每個程序開始時是 0（記憶體優先），和殼的產品預設分開：殼要用別的預設就在建第一個引擎前自己設。產品預設也是記憶體優先：macOS、Windows 的設定沒有值時用 0；Linux 沒有開關，一律 0（設定檔裡留下的 `AssetMode` 也讀成 0，`docs/spec/linux.md` §4.1）；iOS 鍵盤延伸固定記憶體優先、不給開關。
 - 模式屬於引擎：`shanjie_engine_new`、`shanjie_engine_new_packs` 在建立的那一刻讀一次程序層級的值、存到引擎，之後這個引擎的 `load_*` 都用它；之後改程序層級的值不影響已經存在的引擎。`shanjie_engine_new_shared` 沿用來源引擎的模式（`ShanjieShared` 帶著它），所以換模式一定要整個重建。
-- 殼的規則（三個平台一致，看狀態、不看事件）：每個要決定「重建還是 `new_shared`」的地方（換詞包、換設定、組字結束時檢查擱著的工作），先比 `shanjie_engine_asset_mode(現在的引擎)` 和設定值；不同就 `shanjie_set_asset_mode(設定值)` 後走 `new_packs` 加三個 `load_*` 的完整重建，不走 `new_shared`。所以組字中改模式、接著又換詞包、最後組字結束，也會在組字結束後重建成新模式。重建完成前舊引擎照常服務；組字中不換引擎。
+- 殼的規則（三個平台的重建程式一致，看狀態、不看事件；Linux 的設定值一律是 0，所以 Linux 實際上不會換模式）：每個要決定「重建還是 `new_shared`」的地方（換詞包、換設定、組字結束時檢查擱著的工作），先比 `shanjie_engine_asset_mode(現在的引擎)` 和設定值；不同就 `shanjie_set_asset_mode(設定值)` 後走 `new_packs` 加三個 `load_*` 的完整重建，不走 `new_shared`。所以組字中改模式、接著又換詞包、最後組字結束，也會在組字結束後重建成新模式。重建完成前舊引擎照常服務；組字中不換引擎。
 - Rust API：`engine::AssetMode`、`Engine::new_with_mode`、`Engine::asset_mode`；`Engine::new`、`Engine::new_with_packs` 是記憶體優先。核心測試要用哪個模式就明確傳參數；會改程序層級值的測試只放在 `core/tests/asset_mode_global.rs`（獨立的測試程序）。
 
 ## 6. 呼叫順序與預設值

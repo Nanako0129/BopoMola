@@ -263,8 +263,8 @@
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="RepairRemoveDlg" Order="2">Installed AND WixUI_InstallMode&lt;&gt;"Remove"</Publish>
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="KeepDlg" Order="3">Installed AND WixUI_InstallMode="Remove"</Publish>
       <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="RepairRemoveDlg">1</Publish>
-      <!-- The one action a dialog starts. -->
-      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartHost" Order="1">NOT Installed</Publish>
+      <!-- The one action a dialog starts: after a fresh install, an upgrade and a repair (KillHost ends the host on a repair too); not after a remove. -->
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartHost" Order="1">NOT Installed OR WixUI_InstallMode="Repair"</Publish>
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
 
       <!-- Custom FilesInUse dialog (Issue #414): Ignore is the default button and the text states that in-place MSI upgrades prompt twice. -->

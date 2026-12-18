@@ -400,9 +400,8 @@ pub fn run(launch: Launch) -> ! {
     diag::init(initial.settings.diag_log);
     diag::set_startup_priority(prio.prio_class, prio.mem_prio, prio.mem_ok, prio.eco_ctrl, prio.eco_state, prio.eco_err);
     engine::init_data_dir(&dir);
-    if initial.settings.simplified_output {
-        engine::ensure_simplified_loaded();
-    }
+    // OPENCC-PIN-1: dropped right after `install_with_learning` publishes the setting (this function never returns).
+    let simplified_pin = engine::preload_simplified(initial.settings.simplified_output);
 
     // SHUANGPIN-SCHEME-2: the custom Double Pinyin file is read once here, before any lock exists; both loads carry it.
     let shuangpin = engine::load_shuangpin_payload(&initial.settings);
@@ -430,6 +429,7 @@ pub fn run(launch: Launch) -> ! {
         LockOutcome::AlreadyHeld | LockOutcome::Failed => (None, None),
     };
     engine::install_with_learning(e, &initial.settings, learning_dir);
+    drop(simplified_pin);
     let _ = engine::set_update_avail(initial_update_avail);
     timing::record(timing::EV_LOAD, t0, t1);
     engine::trim_process_working_set();

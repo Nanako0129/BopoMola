@@ -59,7 +59,7 @@ fn the_shipping_table_differs_from_the_table_without_the_rule_in_the_pinned_pair
     assert_eq!(seen, pins.len(), "every pinned pair is in the dump");
 }
 
-/// The syllable normalisation on the shipping lexicon: 58 pairs on 56 syllables move, each to the pinned t (57 to 0, one keeps a smaller deduction);
+/// The syllable normalisation on the shipping lexicon: 58 pairs on 56 syllables move, each to the pinned t (56 to 0, two keep a smaller deduction);
 /// 11 of them are pairs the mass rule set. Every other pair of the dump is, text for text, the table before the rule.
 #[test]
 fn the_syllable_normalisation_moves_the_pinned_pairs_only() {

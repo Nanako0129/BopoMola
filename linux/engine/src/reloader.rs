@@ -33,10 +33,9 @@ impl Reloader {
 
     /// Applies a freshly read snapshot; true when anything active changed.
     pub fn apply(&mut self, next: Settings) -> bool {
-        // SEC-07: lazily load bundled OpenCC tables strictly outside `SHARED` before `reload_plan::apply`.
-        if next.simplified_output {
-            engine::ensure_simplified_loaded();
-        }
+        // SEC-07: lazily load bundled OpenCC tables strictly outside `SHARED` before `reload_plan::apply`. OPENCC-PIN-1: the pin is
+        // held until this function returns, after the commit, so the idle trim cannot unload the converter in between.
+        let _pin = engine::preload_simplified(next.simplified_output);
         let dir = &self.dir;
         let shared = &mut self.shared;
         let last_rebuild = &mut self.last_rebuild;

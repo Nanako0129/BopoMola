@@ -341,7 +341,6 @@ fn child_opencc_simplified_r2_flow() {
 
     // 2. Real Simplified commit flow: preedit Traditional -> commit Simplified.
     engine::init_data_dir(repo_root());
-    engine::ensure_simplified_loaded();
     engine::update_in_place_field(|s| s.simplified_output = true);
     let owner = Owner { conn: 1 << 42, ctx: 1 };
     for k in parse_keys("x j i 6 v m 0 6 g . 3 x u 3 r u 0 4") {

@@ -882,10 +882,6 @@ fn build(app: &adw::Application) {
     let r = cx.combo(&g, "切換方式", &["依 App 自動", "一律聊天", "一律書面"], ws::VAL_PROFILE_MODE, |s| s.profile_mode);
     // Linux: no app identity (docs/spec/linux.md §5), so auto resolves to formal (windows/host/src/profile.rs).
     info(&r, "Linux 版認不出是哪個 App，「依 App 自動」一律用書面設定。");
-    // MEM-MODE-SWITCH-1: `AssetMode` 0 memory first (default) / 1 speed first; the engine rebuilds on a change.
-    let g = group(&p, "記憶體");
-    let r = cx.switch(&g, "速度優先", ws::VAL_ASSET_MODE, |s| s.asset_mode == 1);
-    info(&r, "開啟後，主詞庫與會意模型在輸入法執行期間留在記憶體裡；關閉時用到才讀取。切換後輸入法會重新載入。");
 
     // 選字
     let p = page(&win, "選字", "input-keyboard-symbolic");

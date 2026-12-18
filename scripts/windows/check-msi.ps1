@@ -1732,7 +1732,7 @@ foreach ($p in $doActions) {
     $where = "$dialog/$control DoAction $(Attr $p 'Value') condition '$($p.InnerText.Trim())'"
     Write-Host "DoAction: $where"
     if ($dialog -cne 'ExitDialog' -or $control -cne 'Finish' -or (Attr $p 'Value') -cne 'StartHost') { Fail 'DoAction' "unexpected: $where" }
-    elseif ($p.InnerText.Trim() -cne 'NOT Installed') { Fail 'DoAction' "ExitDialog/Finish StartHost has condition '$($p.InnerText.Trim())', expected 'NOT Installed'" }
+    elseif ($p.InnerText.Trim() -cne 'NOT Installed OR WixUI_InstallMode="Repair"') { Fail 'DoAction' "ExitDialog/Finish StartHost has condition '$($p.InnerText.Trim())', expected 'NOT Installed OR WixUI_InstallMode=""Repair""'" }
 }
 if ($doActions.Count -ne 1) { Fail 'DoAction' "$($doActions.Count) DoAction events, expected exactly one (ExitDialog/Finish StartHost)" }
 

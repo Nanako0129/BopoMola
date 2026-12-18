@@ -260,9 +260,9 @@ pub(crate) fn load_and_install(
     let dir = data_root();
     // SEC-07: pin `<data_root>` unconditionally before startup load & install; lazily load OpenCC tables strictly outside `SHARED`.
     engine::init_data_dir(&dir);
-    if s.simplified_output {
-        engine::ensure_simplified_loaded();
-    }
+    // OPENCC-PIN-1: the idle-trim thread may already run (keys start it); the pin is dropped once `install_with_learning` publishes
+    // the setting.
+    let simplified_pin = engine::preload_simplified(s.simplified_output);
     let payload = shuangpin_payload(&s);
     // LINUX-MT-2 (docs/spec/linux.md §2): on 4 or more CPUs the engine that gets installed (the one warm-up returns, which may be a
     // reloaded one) runs its small-model products on 4 threads; the value is read back and printed, which the E2E checks. A rebuild
@@ -310,6 +310,7 @@ pub(crate) fn load_and_install(
     LAYOUT.store(s.layout, Ordering::Release);
     SHIFT_ENTER_COMMIT_ONLY.store(extras.shift_enter_commit_only, Ordering::Release);
     engine::install_with_learning(e, &s, learning);
+    drop(simplified_pin);
     // Keys stop being NotReady here. 0 ms when the models were ready before the worker joined the bus.
     let ready_at = *READY_AT.get_or_init(Instant::now);
     if let Some(restarted) = restarted {

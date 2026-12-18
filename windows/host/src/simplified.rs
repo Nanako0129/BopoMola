@@ -621,4 +621,19 @@ mod tests {
             assert!(matches!(SimplifiedConverter::load_from_install_dir(&dir.0), Err(LoadError::Io)));
         }
     }
+
+    /// OPENCC-PIN-1 §1.2: times `load_from_install_dir` on an installed copy, one line of microseconds per read. Run it by hand
+    /// (release build, `--ignored --nocapture --test-threads 1`) with `SHANJIE_OPENCC_INSTALL_DIR` set to the install folder
+    /// that holds `data\opencc`, and `SHANJIE_OPENCC_RUNS` reads (default 20).
+    #[test]
+    #[ignore = "measurement, run by hand on the target machine"]
+    fn opencc_load_timing() {
+        let dir = std::env::var_os("SHANJIE_OPENCC_INSTALL_DIR").map(PathBuf::from).unwrap_or_else(repo_root);
+        let runs: usize = std::env::var("SHANJIE_OPENCC_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+        for i in 0..runs {
+            let t0 = std::time::Instant::now();
+            let ok = SimplifiedConverter::load_from_install_dir(&dir).is_ok();
+            println!("opencc_load_us\t{i}\t{}\t{}", t0.elapsed().as_micros(), u8::from(ok));
+        }
+    }
 }

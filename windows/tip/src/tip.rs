@@ -554,15 +554,36 @@ pub(crate) fn decide_null_focus_return(
 }
 
 /// Pure guard for recording an external `OPENCLOSE = 0` transition into `ascii_dims`:
-/// ignores unseen documents (pre-focus window construction) and unfocused threads.
+/// ignores unseen documents (pre-focus window construction) and unfocused threads. `dim_seen` is asked about the
+/// document that holds the TSF focus at that moment: with none focused there is no document to take the transition.
 pub(crate) fn should_record_external_english(dim_seen: bool, thread_unfocused: bool) -> bool {
     dim_seen && !thread_unfocused
 }
 
+/// Pure decision for whether the keyboard is known to be on another thread. `receiver_thread` owns the window that gets
+/// the keys of the foreground queue (its focus window, else its active window); `None` (nothing to read) is not a proof.
+pub(crate) fn keyboard_is_elsewhere(receiver_thread: Option<u32>, this_thread: u32) -> bool {
+    receiver_thread.is_some_and(|t| t != this_thread)
+}
+
 /// Pure decision for whether `OnSetFocus(Some(d))` must restore `d`'s saved `ascii_dims` state
-/// into `OPENCLOSE` instead of reading a potentially stale external `OPENCLOSE`.
-pub(crate) fn should_restore_doc_openclose(switched_doc: bool, returning_from_thread_loss: bool) -> bool {
-    switched_doc || returning_from_thread_loss
+/// into `OPENCLOSE` instead of reading a potentially stale external `OPENCLOSE`: on a document switch, on the return
+/// after `OnKillThreadFocus`, and while `OPENCLOSE` holds a close that no document took (`unattributed_close`).
+pub(crate) fn should_restore_doc_openclose(switched_doc: bool, returning_from_thread_loss: bool, unattributed_close: bool) -> bool {
+    switched_doc || returning_from_thread_loss || unattributed_close
+}
+
+/// Pure decision on a key arriving (`on_key_focus_reconcile`): a key proves this thread has the keyboard, and it can be
+/// here before `OnSetThreadFocus` or `OnSetFocus`. The document's saved mode goes back into `OPENCLOSE` when the thread
+/// was marked unfocused or a close is unattributed, but never under a live composition or an in-flight `PendingKey`.
+pub(crate) fn key_restores_doc_openclose(returning_from_thread_loss: bool, unattributed_close: bool, composing: bool, has_pending_key: bool) -> bool {
+    (returning_from_thread_loss || unattributed_close) && !composing && !has_pending_key
+}
+
+/// Pure decision for whether `OPENCLOSE` holds an open that this text service has not taken in yet: it reads open while
+/// `last_openclose` (the last value seen by `OnChange`, by a read-back or in a write of our own) is still closed.
+pub(crate) fn open_awaits_read_back(open: bool, last_openclose: bool) -> bool {
+    open && !last_openclose
 }
 
 /// Pure decision for `ITfCompartmentEventSink::OnChange(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)` (WIN-SHIFT-TOGGLE §2.1).
@@ -1057,6 +1078,9 @@ pub struct TextService {
     layout_retry: RefCell<Option<LayoutRetry>>,
     /// True after `OnKillThreadFocus` until focus returns to a concrete document or keystroke on this thread.
     thread_unfocused: Cell<bool>,
+    /// `OPENCLOSE` holds a `0` that this text service did not write and that no document took (it came with no document
+    /// focused, or with the keyboard on another thread): the next focus arrival or key restores the document's own mode.
+    unattributed_close: Cell<bool>,
     /// Monotonic ms timestamp recorded when `OnSetFocus(NULL)` deferred composition teardown (decoupled from timer arming).
     null_focus_since_ms: Cell<Option<u64>>,
     /// Per-slot armed guards so disarm/kill paths never initialize `thread_local!` timer slots on untouched threads.
@@ -1368,6 +1392,7 @@ impl TextService {
             layout_retry_seq: Cell::new(0),
             layout_retry: RefCell::new(None),
             thread_unfocused: Cell::new(false),
+            unattributed_close: Cell::new(false),
             null_focus_since_ms: Cell::new(None),
             poll_timer_armed: Cell::new(false),
             present_timer_armed: Cell::new(false),
@@ -1536,6 +1561,34 @@ fn read_mods() -> Mods {
     // SAFETY: plain query; the low bit of VK_CAPITAL is the toggle.
     let caps = unsafe { GetKeyState(0x14) } & 1 != 0;
     Mods { shift: down(0x10), ctrl: down(0x11), alt: down(0x12), win: down(0x5B) || down(0x5C), caps }
+}
+
+/// Whether the keyboard is on another thread right now, read from the foreground queue itself. `OnKillThreadFocus`
+/// arrives about 100 ms after the window lost the focus, so `thread_unfocused` alone still says "focused" in between.
+#[cfg(all(windows, not(test)))]
+fn keyboard_elsewhere_now() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+    let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: `gui` is a sized out structure; thread id 0 asks for the foreground thread. The two ids are plain queries.
+    unsafe {
+        if GetGUIThreadInfo(0, &mut gui).is_err() {
+            return false;
+        }
+        let receiver = if gui.hwndFocus.is_invalid() { gui.hwndActive } else { gui.hwndFocus };
+        let tid = if receiver.is_invalid() { 0 } else { GetWindowThreadProcessId(receiver, None) };
+        keyboard_is_elsewhere((tid != 0).then_some(tid), GetCurrentThreadId())
+    }
+}
+
+/// The test process never owns the foreground: the tests say where the keyboard is.
+#[cfg(all(windows, test))]
+fn keyboard_elsewhere_now() -> bool {
+    TEST_KEYBOARD_ELSEWHERE.with(Cell::get)
+}
+
+#[cfg(all(windows, test))]
+thread_local! {
+    static TEST_KEYBOARD_ELSEWHERE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A compartment holding a non-zero number.
@@ -2238,13 +2291,33 @@ impl TextService_Impl {
 
     /// Called on entering `test_key_down` / `key_down`: clears `thread_unfocused` and resolves any pending
     /// `OnSetFocus(NULL)` deferral (disarming the timer; keeping `null_focus_since_ms` only for a matching `ctx`).
+    /// A key that gets here before the focus sinks, or while `OPENCLOSE` holds an unattributed close, first puts the
+    /// saved mode of its document back into `OPENCLOSE` (`key_restores_doc_openclose`). An open that no `OnChange`
+    /// reported is taken before that (`open_awaits_read_back`), as `sync_observed_openclose` would take it.
     fn on_key_focus_reconcile(&self, ctx: &ITfContext) {
-        self.thread_unfocused.set(false);
+        let returning = self.thread_unfocused.replace(false);
         let was_armed = self.cancel_null_focus_timer();
         if was_armed || self.null_focus_since_ms.get().is_some() {
             if !self.active_comp_matches_ctx(ctx) {
                 self.null_focus_since_ms.set(None);
                 self.end_own_composition();
+            }
+        }
+        if !self.active.get() {
+            return;
+        }
+        let composing = self.comp.borrow().is_some();
+        if key_restores_doc_openclose(returning, self.unattributed_close.get(), composing, client::has_pending_key()) {
+            if let Some(d) = self.doc_mgr_for(ctx) {
+                // The restore would write this open back to closed, and the read-back after it could no longer tell it apart.
+                if open_awaits_read_back(self.keyboard_open(), self.last_openclose.get()) {
+                    self.last_openclose.set(true);
+                    self.unattributed_close.set(false);
+                    let _ = self.remove_ascii_dim(&d);
+                }
+                // `open_if_new` clears `unattributed_close` once `OPENCLOSE` matches the document: a failed write leaves it for the next key.
+                self.open_if_new(Some(&d), true);
+                self.sync_langbar_icon(false);
             }
         }
     }
@@ -2891,6 +2964,26 @@ impl TextService_Impl {
         self.last_focus_dim.borrow().clone()
     }
 
+    /// The document that holds the TSF focus right now. Unlike `focused_dim` it never falls back to the last one:
+    /// Windows reports `OnSetFocus(NULL)` as soon as a window is left, and what is written then belongs to no document.
+    fn tsf_focus_dim(&self) -> Option<ITfDocumentMgr> {
+        let mgr = self.thread_mgr.borrow().clone()?;
+        // SAFETY: live interface; `thread_mgr` borrow dropped before COM call.
+        unsafe { mgr.GetFocus() }.ok()
+    }
+
+    /// Files an `OPENCLOSE = 0` that this text service did not write. It becomes the English choice of a document only
+    /// where the user can have made it (`should_record_external_english` on the document that holds the TSF focus);
+    /// anything else is kept as `unattributed_close`. Returns the document that took it.
+    fn take_external_close(&self, thread_unfocused: bool) -> Option<ITfDocumentMgr> {
+        let dim = self.tsf_focus_dim().filter(|d| should_record_external_english(self.is_seen_dim(d), thread_unfocused));
+        if let Some(d) = dim.as_ref() {
+            self.add_ascii_dim(d);
+        }
+        self.unattributed_close.set(dim.is_none());
+        dim
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.active.get()
     }
@@ -3463,22 +3556,25 @@ impl TextService_Impl {
         };
         if wrote_ok {
             self.last_openclose.set(open);
+            self.unattributed_close.set(false);
         }
         was_closed
     }
 
     /// Reads `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and reconciles `ascii_dims` + taskbar icon
     /// if the compartment changed externally (e.g. `Ctrl+Space`) without a prior `OnChange` call.
+    /// A close goes through `take_external_close`, under the same guard as in `OnChange`.
     fn sync_observed_openclose(&self) -> bool {
         let open = self.keyboard_open();
         let prev = self.last_openclose.replace(open);
         if open != prev && self.comp.borrow().is_none() && !client::has_pending_key() {
-            if let Some(d) = self.focused_dim() {
-                if open {
+            if open {
+                self.unattributed_close.set(false);
+                if let Some(d) = self.focused_dim() {
                     let _ = self.remove_ascii_dim(&d);
-                } else {
-                    self.add_ascii_dim(&d);
                 }
+            } else {
+                let _ = self.take_external_close(self.thread_unfocused.get() || keyboard_elsewhere_now());
             }
             self.sync_langbar_icon(false);
         }
@@ -3527,6 +3623,7 @@ impl TextService_Impl {
                 let _ = self.set_open_val(&m, self.tid.get(), want_open);
             } else {
                 self.last_openclose.set(want_open);
+                self.unattributed_close.set(false);
             }
         }
     }
@@ -3610,6 +3707,7 @@ impl TextService_Impl {
         self.guarded(|| {
             self.clear_null_focus_defer();
             self.thread_unfocused.set(false);
+            self.unattributed_close.set(false);
             self.end_own_composition();
             self.clear_anchor_cache();
             self.clear_layout_retry();
@@ -4861,7 +4959,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                     self.end_own_composition();
                 }
                 let returning = self.thread_unfocused.replace(false);
-                let restore_doc = should_restore_doc_openclose(switched_doc, returning);
+                let restore_doc = should_restore_doc_openclose(switched_doc, returning, self.unattributed_close.get());
                 if !restore_doc {
                     let _ = self.sync_observed_openclose();
                 }
@@ -5003,13 +5101,16 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
             }
             let open = self.keyboard_open();
             self.last_openclose.set(open);
+            if open {
+                self.unattributed_close.set(false);
+            }
             let composing = self.comp.borrow().is_some();
             let has_pending_key = client::has_pending_key();
-            let thread_unfocused = self.thread_unfocused.get();
-            let dim = self.focused_dim();
+            // `OnKillThreadFocus` is about 100 ms late: the foreground queue says where the keyboard is right now.
+            let thread_unfocused = self.thread_unfocused.get() || keyboard_elsewhere_now();
             match decide_openclose_change(open, composing, has_pending_key, thread_unfocused) {
                 OpenCloseAction::SyncChineseIdle => {
-                    if let Some(d) = dim {
+                    if let Some(d) = self.focused_dim() {
                         let _ = self.remove_ascii_dim(&d);
                         // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrows held.
                         if let Ok(ctx) = unsafe { d.GetTop() } {
@@ -5022,21 +5123,22 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
                     self.sync_langbar_icon(false);
                 }
                 OpenCloseAction::SyncEnglishIdle => {
-                    if let Some(d) = dim {
-                        if should_record_external_english(self.is_seen_dim(&d), thread_unfocused) {
-                            self.add_ascii_dim(&d);
-                            // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrows held.
-                            if let Ok(ctx) = unsafe { d.GetTop() } {
-                                if Self::context_usable(&ctx) {
-                                    self.show_idle_mode_hint(&ctx, true);
-                                }
+                    if let Some(d) = self.take_external_close(thread_unfocused) {
+                        // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrows held.
+                        if let Ok(ctx) = unsafe { d.GetTop() } {
+                            if Self::context_usable(&ctx) {
+                                self.show_idle_mode_hint(&ctx, true);
                             }
-                            self.idle_hint.borrow_mut().on_toggle_shown(client::now_ms());
                         }
+                        self.idle_hint.borrow_mut().on_toggle_shown(client::now_ms());
                     }
                     self.sync_langbar_icon(false);
                 }
                 OpenCloseAction::SyncIconOnly => {
+                    // A close that lands while the keyboard is on another thread is nobody's choice either.
+                    if !open && thread_unfocused {
+                        self.unattributed_close.set(true);
+                    }
                     self.sync_langbar_icon(false);
                 }
             }
@@ -5804,10 +5906,36 @@ mod tests {
         assert!(!should_record_external_english(false, true));
 
         // Focus restoration triggers on either doc switch OR returning after OnKillThreadFocus (incl. OnSetThreadFocus cur_dim==None).
-        assert!(!should_restore_doc_openclose(false, false));
-        assert!(should_restore_doc_openclose(true, false));
-        assert!(should_restore_doc_openclose(false, true));
-        assert!(should_restore_doc_openclose(true, true));
+        assert!(!should_restore_doc_openclose(false, false, false));
+        assert!(should_restore_doc_openclose(true, false, false));
+        assert!(should_restore_doc_openclose(false, true, false));
+        assert!(should_restore_doc_openclose(true, true, false));
+        // ... OR while OPENCLOSE holds a close that no document took, even on the same document with no thread loss.
+        assert!(should_restore_doc_openclose(false, false, true));
+    }
+
+    #[test]
+    fn keyboard_is_elsewhere_needs_a_positive_reading() {
+        assert!(!keyboard_is_elsewhere(None, 7), "nothing to read is not a proof");
+        assert!(!keyboard_is_elsewhere(Some(7), 7));
+        assert!(keyboard_is_elsewhere(Some(8), 7));
+    }
+
+    #[test]
+    fn key_restores_doc_openclose_only_while_idle() {
+        assert!(!key_restores_doc_openclose(false, false, false, false), "an ordinary key restores nothing");
+        assert!(key_restores_doc_openclose(true, false, false, false), "first key after OnKillThreadFocus, before any focus sink");
+        assert!(key_restores_doc_openclose(false, true, false, false), "a key that meets an unattributed close");
+        assert!(!key_restores_doc_openclose(true, true, true, false), "never under a live composition");
+        assert!(!key_restores_doc_openclose(true, true, false, true), "never with a PendingKey in flight");
+    }
+
+    #[test]
+    fn open_awaits_read_back_only_while_the_last_seen_value_is_closed() {
+        assert!(open_awaits_read_back(true, false), "open now, closed when last seen");
+        assert!(!open_awaits_read_back(true, true), "an open already seen is not new");
+        assert!(!open_awaits_read_back(false, false));
+        assert!(!open_awaits_read_back(false, true), "a close is not taken here: it goes through take_external_close");
     }
 
     #[test]
@@ -5897,7 +6025,7 @@ mod tests {
         // unchanged `ascii` is verified behaviorally on Windows by
         // `langbar::win_tests::sync_state_force_notify_emits_icon_tooltip_and_status_on_unchanged_ascii`.
         assert!(!should_defer_null_focus(false, false));
-        assert!(!should_restore_doc_openclose(false, false));
+        assert!(!should_restore_doc_openclose(false, false, false));
         assert_eq!(decide_null_focus_return(false, false, true), NullFocusReturnAction::EndComp);
     }
 
@@ -7407,6 +7535,310 @@ mod tests {
             fn EnumCompartments(&self) -> Result<windows::Win32::System::Com::IEnumGUID> {
                 Err(Error::from(E_NOTIMPL))
             }
+        }
+
+        #[implement(windows::Win32::UI::TextServices::ITfCompartment)]
+        struct MockModeCompartment {
+            open: Rc<Cell<i32>>,
+            set_fails: Rc<Cell<bool>>,
+        }
+
+        impl windows::Win32::UI::TextServices::ITfCompartment_Impl for MockModeCompartment_Impl {
+            fn SetValue(&self, _tid: u32, pvarvalue: *const VARIANT) -> Result<()> {
+                if self.set_fails.get() {
+                    return Err(Error::from(windows::Win32::Foundation::E_FAIL));
+                }
+                // SAFETY: the text service passes a live VARIANT.
+                let value = unsafe { pvarvalue.as_ref() }.and_then(|v| i32::try_from(v).ok()).ok_or_else(|| Error::from(E_INVALIDARG))?;
+                self.open.set(value);
+                Ok(())
+            }
+            fn GetValue(&self) -> Result<VARIANT> {
+                Ok(VARIANT::from(self.open.get()))
+            }
+        }
+
+        /// A thread manager with the two things the mode logic reads: a real `OPENCLOSE` value and the TSF focus.
+        #[implement(ITfThreadMgr, ITfCompartmentMgr)]
+        struct MockModeThreadMgr {
+            open: Rc<Cell<i32>>,
+            set_fails: Rc<Cell<bool>>,
+            focus: RefCell<Option<ITfDocumentMgr>>,
+        }
+
+        impl ITfThreadMgr_Impl for MockModeThreadMgr_Impl {
+            fn Activate(&self) -> Result<u32> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn Deactivate(&self) -> Result<()> {
+                Ok(())
+            }
+            fn CreateDocumentMgr(&self) -> Result<ITfDocumentMgr> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EnumDocumentMgrs(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfDocumentMgrs> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetFocus(&self) -> Result<ITfDocumentMgr> {
+                self.focus.borrow().clone().ok_or_else(|| Error::from(E_NOTIMPL))
+            }
+            fn SetFocus(&self, _pdimfocus: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+                Ok(())
+            }
+            fn AssociateFocus(&self, _hwnd: HWND, _pdimnew: Ref<'_, ITfDocumentMgr>) -> Result<ITfDocumentMgr> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn IsThreadFocus(&self) -> Result<BOOL> {
+                Ok(TRUE)
+            }
+            fn GetFunctionProvider(&self, _clsid: *const GUID) -> Result<ITfFunctionProvider> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EnumFunctionProviders(&self) -> Result<windows::Win32::UI::TextServices::IEnumTfFunctionProviders> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetGlobalCompartment(&self) -> Result<ITfCompartmentMgr> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        impl ITfCompartmentMgr_Impl for MockModeThreadMgr_Impl {
+            fn GetCompartment(&self, rguid: *const GUID) -> Result<windows::Win32::UI::TextServices::ITfCompartment> {
+                // SAFETY: caller passes valid GUID pointer in test.
+                if !rguid.is_null() && unsafe { *rguid } == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE {
+                    Ok(ComObject::new(MockModeCompartment { open: self.open.clone(), set_fails: self.set_fails.clone() }).to_interface())
+                } else {
+                    Err(Error::from(E_NOTIMPL))
+                }
+            }
+            fn ClearCompartment(&self, _tid: u32, _rguid: *const GUID) -> Result<()> {
+                Ok(())
+            }
+            fn EnumCompartments(&self) -> Result<windows::Win32::System::Com::IEnumGUID> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        /// An active text service on `MockModeThreadMgr`, driven through its real sinks in the order Windows calls them.
+        struct ModeRig {
+            svc: ComObject<TextService>,
+            mgr: ComObject<MockModeThreadMgr>,
+            open: Rc<Cell<i32>>,
+            /// While set, every `SetValue` on `OPENCLOSE` fails and leaves the value as it was.
+            set_fails: Rc<Cell<bool>>,
+        }
+
+        impl ModeRig {
+            fn new() -> Self {
+                TEST_KEYBOARD_ELSEWHERE.with(|k| k.set(false));
+                let open = Rc::new(Cell::new(1));
+                let set_fails = Rc::new(Cell::new(false));
+                let mgr = ComObject::new(MockModeThreadMgr { open: open.clone(), set_fails: set_fails.clone(), focus: RefCell::new(None) });
+                let svc = ComObject::new(TextService::new());
+                svc.active.set(true);
+                svc.last_openclose.set(true);
+                *svc.thread_mgr.borrow_mut() = Some(mgr.to_interface());
+                Self { svc, mgr, open, set_fails }
+            }
+            /// A document that has had the focus once, in Chinese mode, and has it now.
+            fn focused_doc(&self) -> ITfDocumentMgr {
+                let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                self.set_focus(Some(&dim), None);
+                assert!(self.svc.keyboard_open() && !self.svc.is_ascii_dim(&dim));
+                dim
+            }
+            fn set_focus(&self, to: Option<&ITfDocumentMgr>, prev: Option<&ITfDocumentMgr>) {
+                let (to, prev) = (to.cloned(), prev.cloned());
+                *self.mgr.focus.borrow_mut() = to.clone();
+                <TextService_Impl as ITfThreadMgrEventSink_Impl>::OnSetFocus(&self.svc, Ref::from(&to), Ref::from(&prev)).unwrap();
+            }
+            /// `OPENCLOSE` written by somebody else (Windows, the host, or the user's `Ctrl+Space`).
+            fn external_write(&self, open: bool) {
+                self.open.set(i32::from(open));
+                self.svc.OnChange(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE).unwrap();
+            }
+            fn is_chinese(&self, dim: &ITfDocumentMgr) -> bool {
+                self.svc.keyboard_open() && !self.svc.is_ascii_dim(dim)
+            }
+        }
+
+        #[test]
+        fn close_written_right_after_the_window_was_left_does_not_stick_as_english() {
+            // Order measured on Windows 11 (build 26300) with a TSF host that loses the foreground to another process:
+            // OnSetFocus(NULL) at once, WM_KILLFOCUS 1 ms later, OnKillThreadFocus only about 110 ms after that.
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+
+            rig.set_focus(None, Some(&a));
+            rig.external_write(false);
+            assert!(!rig.svc.is_ascii_dim(&a), "a close with no document focused is not the last document's English choice");
+            rig.svc.OnKillThreadFocus().unwrap();
+
+            // Back: OnSetFocus(same document) first, OnSetThreadFocus about 100 ms later.
+            rig.set_focus(Some(&a), None);
+            assert!(rig.is_chinese(&a), "the document's own mode is back as soon as it has the focus");
+            rig.svc.OnSetThreadFocus().unwrap();
+            assert!(rig.is_chinese(&a));
+            assert!(!rig.svc.unattributed_close.get());
+        }
+
+        #[test]
+        fn close_written_with_no_document_focused_is_undone_when_the_same_document_returns() {
+            // Same thread throughout (no OnKillThreadFocus): the focus goes to nothing and comes back to the same document.
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+
+            rig.set_focus(None, Some(&a));
+            rig.external_write(false);
+            assert!(rig.svc.unattributed_close.get());
+            assert!(!rig.svc.is_ascii_dim(&a));
+
+            rig.set_focus(Some(&a), None);
+            assert!(rig.is_chinese(&a), "same document, no thread loss: the unattributed close alone asks for the restore");
+            assert!(!rig.svc.unattributed_close.get());
+        }
+
+        #[test]
+        fn close_written_while_the_keyboard_is_on_another_thread_is_not_recorded() {
+            // The document still holds the TSF focus and OnKillThreadFocus has not arrived yet: only the foreground queue tells.
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+
+            TEST_KEYBOARD_ELSEWHERE.with(|k| k.set(true));
+            rig.external_write(false);
+            assert!(!rig.svc.is_ascii_dim(&a));
+            assert!(rig.svc.unattributed_close.get());
+            rig.svc.OnKillThreadFocus().unwrap();
+
+            TEST_KEYBOARD_ELSEWHERE.with(|k| k.set(false));
+            rig.svc.OnSetThreadFocus().unwrap();
+            assert!(rig.is_chinese(&a));
+            assert!(!rig.svc.unattributed_close.get());
+        }
+
+        #[test]
+        fn first_key_after_the_return_restores_the_mode_before_any_focus_sink() {
+            // OnSetThreadFocus comes about 100 ms after the window has the focus again: a key can be here first.
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+            let ctx: ITfContext = ComObject::new(MockContext::new(a.clone())).to_interface();
+
+            rig.svc.OnKillThreadFocus().unwrap();
+            rig.external_write(false);
+            assert!(!rig.svc.keyboard_open() && !rig.svc.is_ascii_dim(&a));
+
+            rig.svc.on_key_focus_reconcile(&ctx);
+            assert!(rig.is_chinese(&a), "the key must not meet a close that nobody chose");
+            assert!(!rig.svc.thread_unfocused.get() && !rig.svc.unattributed_close.get());
+            assert!(rig.svc.sync_observed_openclose(), "nothing is left for the read-back to record");
+            assert!(!rig.svc.is_ascii_dim(&a));
+        }
+
+        #[test]
+        fn key_whose_restore_write_fails_leaves_the_restore_to_the_next_key() {
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+            let ctx: ITfContext = ComObject::new(MockContext::new(a.clone())).to_interface();
+
+            rig.svc.OnKillThreadFocus().unwrap();
+            rig.external_write(false);
+            assert!(rig.svc.unattributed_close.get());
+
+            rig.set_fails.set(true);
+            rig.svc.on_key_focus_reconcile(&ctx);
+            assert!(!rig.svc.keyboard_open(), "the write failed: OPENCLOSE is still the close nobody chose");
+            assert!(rig.svc.unattributed_close.get(), "so the close is still unattributed");
+            assert!(!rig.svc.is_ascii_dim(&a));
+
+            // No focus sink in between: the next key alone has to try again.
+            rig.set_fails.set(false);
+            rig.svc.on_key_focus_reconcile(&ctx);
+            assert!(rig.is_chinese(&a));
+            assert!(!rig.svc.unattributed_close.get());
+        }
+
+        #[test]
+        fn first_key_takes_an_open_that_no_onchange_reported_before_it_restores() {
+            // The OPENCLOSE sink is advised fail-soft, so a write can reach no `OnChange`.
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+            let ctx: ITfContext = ComObject::new(MockContext::new(a.clone())).to_interface();
+            rig.external_write(false);
+            assert!(rig.svc.is_ascii_dim(&a) && !rig.svc.last_openclose.get());
+
+            rig.svc.OnKillThreadFocus().unwrap();
+            rig.open.set(1);
+
+            rig.svc.on_key_focus_reconcile(&ctx);
+            assert!(rig.is_chinese(&a), "the restore must not write the open back to closed");
+            assert!(rig.svc.last_openclose.get() && !rig.svc.unattributed_close.get());
+            assert!(rig.svc.sync_observed_openclose());
+            assert!(!rig.svc.is_ascii_dim(&a));
+        }
+
+        #[test]
+        fn first_key_keeps_english_over_an_open_that_onchange_reported_while_away() {
+            // Same return, but the open went through `OnChange` while the thread was unfocused: the document's own mode wins,
+            // as it does when a focus sink is first (`ctrl_space_on_the_focused_document_still_sets_and_keeps_english`).
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+            let ctx: ITfContext = ComObject::new(MockContext::new(a.clone())).to_interface();
+            rig.external_write(false);
+
+            rig.svc.OnKillThreadFocus().unwrap();
+            rig.external_write(true);
+            assert!(rig.svc.is_ascii_dim(&a) && rig.svc.last_openclose.get());
+
+            rig.svc.on_key_focus_reconcile(&ctx);
+            assert!(!rig.svc.keyboard_open() && rig.svc.is_ascii_dim(&a));
+        }
+
+        #[test]
+        fn ctrl_space_on_the_focused_document_still_sets_and_keeps_english() {
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+
+            rig.external_write(false);
+            assert!(rig.svc.is_ascii_dim(&a), "focused, seen, keyboard here: this is the user's Ctrl+Space");
+            assert!(!rig.svc.unattributed_close.get());
+
+            // English survives leaving and coming back, even if something opened the keyboard meanwhile.
+            rig.set_focus(None, Some(&a));
+            rig.svc.OnKillThreadFocus().unwrap();
+            rig.external_write(true);
+            assert!(rig.svc.is_ascii_dim(&a));
+            rig.set_focus(Some(&a), None);
+            rig.svc.OnSetThreadFocus().unwrap();
+            assert!(!rig.svc.keyboard_open() && rig.svc.is_ascii_dim(&a));
+
+            // A key in this state restores nothing: English stays English.
+            let ctx: ITfContext = ComObject::new(MockContext::new(a.clone())).to_interface();
+            rig.svc.on_key_focus_reconcile(&ctx);
+            assert!(!rig.svc.keyboard_open() && rig.svc.is_ascii_dim(&a));
+
+            // Ctrl+Space again: back to Chinese.
+            rig.external_write(true);
+            assert!(rig.is_chinese(&a));
+        }
+
+        #[test]
+        fn read_back_of_a_close_follows_the_same_guard() {
+            // `sync_observed_openclose` is the path for a change that reached no `OnChange`.
+            let rig = ModeRig::new();
+            let a = rig.focused_doc();
+
+            *rig.mgr.focus.borrow_mut() = None;
+            rig.open.set(0);
+            assert!(!rig.svc.sync_observed_openclose());
+            assert!(!rig.svc.is_ascii_dim(&a), "no document focused: the last one does not take the close");
+            assert!(rig.svc.unattributed_close.get());
+
+            rig.set_focus(Some(&a), None);
+            assert!(rig.is_chinese(&a));
+
+            rig.open.set(0);
+            assert!(!rig.svc.sync_observed_openclose());
+            assert!(rig.svc.is_ascii_dim(&a), "focused and seen: recorded as before");
         }
 
         struct LastConfigGuard(Option<ClientConfig>);

@@ -96,6 +96,9 @@ pub fn parse_all(text: &str) -> (Settings, LinuxExtras) {
     s.punct_layout = clamp_max(VAL_PUNCT_LAYOUT, 3);
     // Linux default for `ShiftToggle` stays off (docs/spec/linux.md §4.1); missing or out-of-range falls back to false.
     s.shift_toggle = matches!(vals.get(VAL_SHIFT_TOGGLE), Some(&1));
+    // MEM-MODE-SWITCH-1: Linux has no load-mode switch and always loads memory first (docs/spec/linux.md §4.1); an `AssetMode`
+    // left in the file reads as 0.
+    s.asset_mode = 0;
     let extras = LinuxExtras {
         shift_enter_commit_only: matches!(vals.get(VAL_SHIFT_ENTER_COMMIT_ONLY), Some(&1)),
     };
@@ -153,7 +156,6 @@ const RANGES: &[(&str, u32)] = &[
     (ws::VAL_TONE3_SANDHI, 1),
     (ws::VAL_CANDIDATE_VERTICAL, 1),
     (ws::VAL_DIAG_LOG, 1),
-    (ws::VAL_ASSET_MODE, ws::ASSET_MODE_MAX as u32),
 ];
 
 /// Whether `name=value` is a setting the writer may write: a known name and a value in its range.
@@ -293,6 +295,15 @@ pub(crate) fn read_open(f: &std::fs::File, uid: u32) -> Result<(String, Stamp), 
 
 #[cfg(test)]
 mod tests {
+    /// MEM-MODE-SWITCH-1: an `AssetMode` from an earlier build (speed first, or anything else) reads as memory first.
+    #[test]
+    fn an_old_speed_first_value_reads_as_memory_first() {
+        for text in ["AssetMode=1\n", "AssetMode=0\n", "AssetMode=7\n", "KeyScheme=1\nAssetMode=1\n", ""] {
+            assert_eq!(super::parse(text).asset_mode, 0, "{text:?}");
+        }
+        assert_eq!(super::parse("KeyScheme=1\nAssetMode=1\n").key_scheme, 1, "the other lines still apply");
+    }
+
     use super::*;
 
     #[test]
@@ -366,6 +377,8 @@ mod tests {
 
     #[test]
     fn valid_names_and_ranges() {
+        // MEM-MODE-SWITCH-1: no load-mode switch on Linux, so the writer takes no `AssetMode`.
+        assert!(!valid(ws::VAL_ASSET_MODE, 0) && !valid(ws::VAL_ASSET_MODE, 1));
         assert!(valid("KeyScheme", 0) && valid("KeyScheme", 1) && valid("KeyScheme", 2) && !valid("KeyScheme", 3));
         assert!(valid("PunctLayout", 0) && valid("PunctLayout", 1) && valid("PunctLayout", 2) && valid("PunctLayout", 3) && !valid("PunctLayout", 4));
         assert!(valid(ws::VAL_CTRL_PUNCT, 0) && valid(ws::VAL_CTRL_PUNCT, 1) && !valid(ws::VAL_CTRL_PUNCT, 2));
