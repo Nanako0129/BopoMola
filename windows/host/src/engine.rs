@@ -616,7 +616,8 @@ fn drop_displaced_engines(a: Option<EngineBox>, b: Option<EngineBox>) {
 ///   parked rebuild engine, or any queued/running/unapplied `RR`/`PRED` job is present. A focused
 ///   owner alone does not block it: after a commit the owner stays set until focus leaves, and
 ///   `shanjie_engine_trim_memory` leaves composition, context and ownership untouched.
-/// - `force` (OS low-memory notification): acquires `SHARED.lock()` and trims non-destructively.
+/// - `force`: acquires `SHARED.lock()` and trims non-destructively. Only tests call it now: the OS low-memory notification waits
+///   for a quiet moment and goes through `!force` (LOWMEM-DEFER-1, `server.rs::low_mem_check`).
 /// Returns `true` when trim ran, `false` when skipped (busy or not idle).
 #[cfg_attr(not(any(windows, unix, test)), allow(dead_code))]
 pub fn trim_memory(force: bool) -> bool {

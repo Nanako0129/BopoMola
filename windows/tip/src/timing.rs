@@ -99,6 +99,9 @@ pub const EV_TRIM_IDLE: u32 = 83;
 /// 84: one low-memory trim on the host (the system's low-memory notification, whatever the activity): engine trim and
 /// working-set trim, start and end, µs (docs/spec/windows-tip.md §5.8). Written by the host only.
 pub const EV_TRIM_LOW_MEM: u32 = 84;
+/// 85: one deferred low-memory trim (LOWMEM-DEFER-1): from the first notification that found the user typing to the start of
+/// the trim that finally ran, µs. Written right before that trim's 84, whose start column it equals. Written by the host only.
+pub const EV_TRIM_LOW_MEM_DEFERRED: u32 = 85;
 
 /// Numeric `col1` tags for event 81 (`EV_PENDING_KEY`).
 pub mod pending_key_ev {
@@ -365,7 +368,7 @@ mod tests {
         assert!(l == "3\t12\t4000000000000\n");
         assert!(l.bytes().all(|b| b.is_ascii_digit() || b == b'\t' || b == b'\n'));
         assert!(l.matches('\t').count() == 2 && l.matches('\n').count() == 1 && l.ends_with('\n'));
-        for ev in [EV_ACTIVATE, EV_LOAD, EV_KEY, EV_WAIT, EV_LAUNCHED, EV_IO_FAILED, EV_PASS, EV_HOST_APPCONTAINER, EV_HOST_PEAK, EV_CAND_UPDATE, EV_CAND_FIRST, EV_CAND_POS, EV_WARM, EV_WARM_FAILED, EV_KEY_SCHEME, EV_POLL, EV_RERANK_SHOWN, EV_KEY_PENDING, EV_RERANK_RUN, EV_RERANK_SETTING, EV_LEFT_CTX, EV_BUILD_MISMATCH, EV_DOC_APPLY_FAILED, EV_HOST_PRIO, EV_PENDING_KEY, EV_PRED_RUN, EV_TRIM_IDLE, EV_TRIM_LOW_MEM] {
+        for ev in [EV_ACTIVATE, EV_LOAD, EV_KEY, EV_WAIT, EV_LAUNCHED, EV_IO_FAILED, EV_PASS, EV_HOST_APPCONTAINER, EV_HOST_PEAK, EV_CAND_UPDATE, EV_CAND_FIRST, EV_CAND_POS, EV_WARM, EV_WARM_FAILED, EV_KEY_SCHEME, EV_POLL, EV_RERANK_SHOWN, EV_KEY_PENDING, EV_RERANK_RUN, EV_RERANK_SETTING, EV_LEFT_CTX, EV_BUILD_MISMATCH, EV_DOC_APPLY_FAILED, EV_HOST_PRIO, EV_PENDING_KEY, EV_PRED_RUN, EV_TRIM_IDLE, EV_TRIM_LOW_MEM, EV_TRIM_LOW_MEM_DEFERRED] {
             let l = format_line(ev, 0, u64::MAX);
             assert!(l.bytes().all(|b| b.is_ascii_digit() || b == b'\t' || b == b'\n'));
         }
@@ -377,7 +380,7 @@ mod tests {
         assert_ne!(EV_PRED_RUN, EV_RERANK_RUN);
         assert_eq!(format_line(EV_PRED_RUN, 10, 25), "82\t10\t25\n");
         // The two trim causes are told apart by the code alone.
-        assert_eq!((EV_TRIM_IDLE, EV_TRIM_LOW_MEM), (83, 84));
+        assert_eq!((EV_TRIM_IDLE, EV_TRIM_LOW_MEM, EV_TRIM_LOW_MEM_DEFERRED), (83, 84, 85));
     }
 
     #[test]
