@@ -67,6 +67,98 @@ final class TrimMemoryTests: XCTestCase {
         XCTAssertEqual(c.client.text, "你好你好")
     }
 
+    /// LOWMEM-DEFER-1: a pressure event while composing, or within 5 s of the last typing key, owes one trim; the 1 s check runs it once the
+    /// user is quiet and not composing, and further events while owed add nothing.
+    func testPressureTrimWaitsForTypingToStop() {
+        let shell = makeShell()
+        let checks = HeldTimers()
+        shell.pressureTrimSchedule = { ms, fire in checks.schedule(ms, fire) }
+        shell.idleTrimSchedule = { _, _ in }
+        var clock: TimeInterval = 1_000
+        shell.idleClock = { clock }
+        var trims = 0
+        shell.onTrimMemory = { trims += 1 }
+
+        let c = Controller(shell)
+        c.session.activate()
+        c.type("su3cl3")
+        XCTAssertTrue(shell.composing)
+        shell.memoryPressureTrim()
+        shell.memoryPressureTrim()  // the same deferral: no second check, no second trim
+        XCTAssertEqual(trims, 0)
+        XCTAssertTrue(shell.pressureTrimOwed)
+        XCTAssertEqual(checks.pending.count, 1)
+        XCTAssertEqual(checks.pending[0].ms, 1_000)
+
+        checks.fireLast()  // still composing: checks again
+        XCTAssertEqual(trims, 0)
+        XCTAssertEqual(checks.pending.count, 1)
+
+        c.press(Keys.enter)
+        XCTAssertFalse(shell.composing)
+        shell.lastTypingAt = clock
+        clock += 4.9
+        checks.fireLast()  // not composing, but the last typing key is 4.9 s old
+        XCTAssertEqual(trims, 0)
+        XCTAssertEqual(checks.pending.count, 1)
+
+        clock += 0.2
+        checks.fireLast()  // 5.1 s quiet: the owed trim runs once
+        XCTAssertEqual(trims, 1)
+        XCTAssertFalse(shell.pressureTrimOwed)
+        XCTAssertTrue(checks.pending.isEmpty)
+
+        c.type("su3cl3")
+        c.press(Keys.enter)
+        XCTAssertEqual(c.client.text, "你好你好")
+    }
+
+    /// LOWMEM-DEFER-1: with no composition and no typing key in the last 5 s (or none since activation), pressure trims at once.
+    func testPressureTrimRunsAtOnceWhenQuiet() {
+        let shell = makeShell()
+        let checks = HeldTimers()
+        shell.pressureTrimSchedule = { ms, fire in checks.schedule(ms, fire) }
+        var clock: TimeInterval = 1_000
+        shell.idleClock = { clock }
+        var trims = 0
+        shell.onTrimMemory = { trims += 1 }
+        Controller(shell).session.activate()
+
+        shell.memoryPressureTrim()  // no typing key yet
+        XCTAssertEqual(trims, 1)
+
+        shell.lastTypingAt = clock
+        clock += 5.1
+        shell.memoryPressureTrim()
+        XCTAssertEqual(trims, 2)
+        XCTAssertFalse(shell.pressureTrimOwed)
+        XCTAssertTrue(checks.pending.isEmpty)
+    }
+
+    /// LOWMEM-DEFER-1: any trim while a pressure trim is owed (the idle timer's, say) pays it; the pending check then does nothing.
+    func testAnyTrimPaysAnOwedPressureTrim() {
+        let shell = makeShell()
+        let checks = HeldTimers()
+        shell.pressureTrimSchedule = { ms, fire in checks.schedule(ms, fire) }
+        var clock: TimeInterval = 1_000
+        shell.idleClock = { clock }
+        var trims = 0
+        shell.onTrimMemory = { trims += 1 }
+        Controller(shell).session.activate()
+
+        shell.lastTypingAt = clock
+        shell.memoryPressureTrim()
+        XCTAssertTrue(shell.pressureTrimOwed)
+        shell.trimMemory()
+        XCTAssertEqual(trims, 1)
+        XCTAssertFalse(shell.pressureTrimOwed)
+
+        clock += 10
+        checks.fireLast()
+        XCTAssertEqual(trims, 1)
+        XCTAssertTrue(checks.pending.isEmpty)
+    }
+
     /// (a) Idle trim arms with 60_000 ms after composition ends or deactivate while `!composing`,
     /// clears idle caches, and invokes `onTrimMemory` at the end (`SEC-3B-08`).
     func testIdleTrimFiresAfter60sWhenIdle() {

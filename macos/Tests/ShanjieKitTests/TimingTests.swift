@@ -48,7 +48,7 @@ final class TimingTests: XCTestCase {
     /// flush ends with a kind 8 line (skipped, lines written so far) and writes nothing when nothing happened.
     func testFlushedLinesAreDigitsAndTabs() throws {
         let b = TimingBuffer(capacity: 16)
-        for kind in UInt64(1)...7 { b.record(kind, .max, 12, 3) }
+        for kind in UInt64(1)...7 { b.record(kind, .max, 12, 3) }  // kinds 9 and 10 have their own tests
         b.record(5, 9, UInt64(UInt32(bitPattern: -1)))  // a negative code is written as its bit pattern, never with a sign
         var lines: [String] = []
         b.flush { lines.append($0) }
@@ -199,6 +199,28 @@ final class TimingTests: XCTestCase {
         XCTAssertEqual(Timing.shared.drain().filter { $0.kind == 9 }.map(\.b), [1, 2])
         XCTAssertEqual(Timing.trimCause, 2)
         XCTAssertEqual(TimingBuffer.fields[9], 2, "kind 9 has two fields after the time")
+    }
+
+    /// Kind 10 (LOWMEM-DEFER-1): a pressure event that came while typing writes one line timed at the event, with the microseconds until
+    /// its trim began, right before that trim's kind 9 (cause 1). A pressure trim that ran at once writes no kind 10.
+    func testDeferredPressureTrimWritesKind10ThenKind9() throws {
+        let (shell, _) = try rig(HeldRerankRunner())
+        let checks = HeldTimers()
+        shell.pressureTrimSchedule = { ms, fire in checks.schedule(ms, fire) }
+        var clock: TimeInterval = 1_000
+        shell.idleClock = { clock }
+        _ = Timing.shared.drain()
+
+        shell.memoryPressureTrim()  // quiet: at once
+        shell.lastTypingAt = clock
+        shell.memoryPressureTrim()  // typing: owed
+        clock += 6
+        checks.fireLast()
+        let e = Timing.shared.drain().filter { $0.kind == 9 || $0.kind == 10 }
+        XCTAssertEqual(e.map(\.kind), [9, 10, 9])
+        XCTAssertEqual(e.filter { $0.kind == 9 }.map(\.b), [1, 1])
+        XCTAssertLessThanOrEqual(e[1].micros, e[2].micros, "kind 10 is timed at the event, before its trim")
+        XCTAssertEqual(TimingBuffer.fields[10], 1, "kind 10 has one field after the time")
     }
 
     /// Enter's bounded wait writes one event per Enter: the time, the jobs it got and whether it ran out; an Enter with nothing

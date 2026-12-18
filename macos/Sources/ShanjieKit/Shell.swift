@@ -1192,6 +1192,54 @@ public final class Shell {
         idleTrimGen &+= 1
         idleTrimArmed = false
     }
+
+    /// LOWMEM-DEFER-1: a memory-pressure trim waits while the user is typing: composing, or the last typing key (`lastTypingAt`, on `idleClock`)
+    /// less than this many seconds ago. Same 5 s as the Windows host's `LOW_MEM_QUIET_SECS`; not tuned for macOS.
+    static let pressureTrimQuietSeconds: TimeInterval = 5
+    /// How often an owed pressure trim checks again (ms), and its injectable timer.
+    var pressureTrimPollMS = 1_000
+    var pressureTrimSchedule: (Int, @escaping @MainActor @Sendable () -> Void) -> Void = { ms, fire in
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { MainActor.assumeIsolated { fire() } }
+    }
+    /// A pressure event came while typing and its trim has not run yet. Further events while owed add nothing; any trim clears it.
+    private(set) var pressureTrimOwed = false
+    #if SHANJIE_TIMING
+    private var pressureOwedAt: UInt64 = 0
+    #endif
+
+    private var typingNow: Bool {
+        composing || lastTypingAt.map { idleClock() - $0 < Self.pressureTrimQuietSeconds } ?? false
+    }
+
+    /// The memory-pressure entry (`main.swift`'s `DispatchSource`): trims now when the user is not typing, else owes one trim that runs at the
+    /// first 1 s check that finds them quiet and not composing (docs/spec/macos-shell.md, LOWMEM-DEFER-1).
+    public func memoryPressureTrim() {
+        guard !pressureTrimOwed else { return }
+        guard typingNow else { return trimForPressure() }
+        pressureTrimOwed = true
+        #if SHANJIE_TIMING
+        pressureOwedAt = Timing.now()
+        #endif
+        schedulePressureCheck()
+    }
+
+    private func schedulePressureCheck() {
+        pressureTrimSchedule(pressureTrimPollMS) { [weak self] in
+            guard let self, self.pressureTrimOwed else { return }  // an idle trim ran meanwhile
+            guard !self.typingNow else { return self.schedulePressureCheck() }
+            #if SHANJIE_TIMING
+            Timing.pressureDeferred(since: self.pressureOwedAt, trimStart: Timing.now())
+            #endif
+            self.trimForPressure()
+        }
+    }
+
+    private func trimForPressure() {
+        #if SHANJIE_TIMING
+        Timing.trimCause = 1
+        #endif
+        trimMemory()
+    }
     /// The waiting state: set when an output took a new job, ended by a row (or window, or hint) in an output, by an output that took none while nothing is owed
     /// any more, by the timer, and by anything that draws or hides the panel. While it is set the row on screen is the previous one and clicks on it send nothing.
     private(set) var predWaitGen = 0
@@ -1699,6 +1747,7 @@ public final class Shell {
         defer { Timing.trimmed(since: trimStart) }
         #endif
         cancelIdleTrim()
+        pressureTrimOwed = false
         if let engine {
             let code = engine.trimMemory()
             if code != 0 {

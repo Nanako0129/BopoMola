@@ -16,7 +16,7 @@ final class TimingBuffer: @unchecked Sendable {
     }
 
     /// How many fields follow the time, by event kind (index 0 is unused; 8 is the flush's own count line).
-    static let fields = [0, 1, 2, 2, 1, 2, 2, 3, 2, 2]
+    static let fields = [0, 1, 2, 2, 1, 2, 2, 3, 2, 2, 1]
 
     let capacity: Int
     private var events: UnsafeMutablePointer<Event>
@@ -120,6 +120,9 @@ public enum Timing {
     @MainActor public static var trimCause: UInt64 = 2
 
     /// Kind 9: one `Shell.trimMemory()` that started at `start`; resets the cause.
+    /// LOWMEM-DEFER-1: a memory-pressure trim that waited for typing to stop: time = when the event came, a = µs until its trim began.
+    @MainActor static func pressureDeferred(since owed: UInt64, trimStart: UInt64) { shared.record(10, trimStart &- owed, at: owed) }
+
     @MainActor static func trimmed(since start: UInt64) {
         shared.record(9, now() &- start, trimCause, at: start)
         trimCause = 2
