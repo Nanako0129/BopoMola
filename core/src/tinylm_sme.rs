@@ -408,6 +408,11 @@ pub(super) fn stream_chunk_rows(k: usize) -> usize {
 /// `PANEL_COLS`-aligned chunks (`<= 1 MiB` for `d <= 2048`, `SEC-3B-01`), then invoking the exact
 /// fixed-order `shanjie_sme_panel_fmopa` kernel (0 ULP bit-identical to `gemm_q8_panel`/`gemm_q8_direct`).
 ///
+/// MEMFIRST-SPEED-1: each 64-column panel is transposed as int8 bytes into a `[k, 64]` Q8 panel and handed to the
+/// kernel's `panel_q8` mode, which dequantizes inside streaming mode (`scvtf` then one `fmul` by `scales[j]`, the
+/// same single rounding as `(q as i8 as f32) * scales[j]`). Columns past the last valid one are left as they are:
+/// their `scales` lanes load as zero (`whilelo` against `n`) and their `c` stores are predicated off.
+///
 /// Preconditions (checked in release per F3):
 /// - `a.len() == m * k`, `c.len() == m * n`, `scales.len() == n`, `q_buf.len() >= stream_chunk_rows(k) * k`.
 pub(super) fn gemm_q8_direct_stream<F>(
@@ -422,7 +427,7 @@ where
     F: FnMut(usize, usize, &mut [u8]),
 {
     let _nk = n.checked_mul(k).expect("sme gemm_q8_direct_stream: n * k overflow");
-    let n_pad = panel_n_pad(n).expect("sme gemm_q8_direct_stream: n_pad overflow");
+    let _n_pad = panel_n_pad(n).expect("sme gemm_q8_direct_stream: n_pad overflow");
     let chunk_rows = stream_chunk_rows(k);
     let chunk_bytes = chunk_rows.checked_mul(k).expect("sme gemm_q8_direct_stream: chunk_rows * k overflow");
     assert!(
@@ -443,8 +448,11 @@ where
         return SmeStatus::UnsupportedSvl;
     }
 
-    let a_pack = pack_a_16(a, m, k);
-    let mut b_panel = vec![0f32; k.checked_mul(PANEL_COLS).expect("sme panel overflow")];
+    // m == 1 (one prediction row) runs the m1 kernel, which reads `a` directly: no 16-row `a` pack and no f32 scratch.
+    let a_pack = if m == 1 { Vec::new() } else { pack_a_16(a, m, k) };
+    let panel_len = k.checked_mul(PANEL_COLS).expect("sme panel overflow");
+    let mut q_panel = vec![0u8; panel_len];
+    let mut b_scratch = if m == 1 { Vec::new() } else { vec![0f32; panel_len] };
 
     for chunk_start in (0..n).step_by(chunk_rows) {
         let cur_rows = (n - chunk_start).min(chunk_rows);
@@ -455,29 +463,44 @@ where
         for local_j0 in (0..cur_rows).step_by(PANEL_COLS) {
             let j0 = chunk_start + local_j0;
             let valid = (cur_rows - local_j0).min(PANEL_COLS);
-            b_panel.fill(0.0);
-            for col in 0..valid {
-                let row = &dst[(local_j0 + col) * k..(local_j0 + col + 1) * k];
-                let sc = scales[j0 + col];
-                for p in 0..k {
-                    b_panel[p * PANEL_COLS + col] = (row[p] as i8 as f32) * sc;
+            transpose_q8_panel(&dst[local_j0 * k..(local_j0 + valid) * k], k, valid, &mut q_panel);
+            if m == 1 {
+                let (sc, cc) = (&scales[j0..j0 + valid], &mut c[j0..j0 + valid]);
+                // SAFETY: `sme_available()` confirmed FEAT_SME, FEAT_SME2, and SVL == 64; `a` holds `k` f32s (m == 1);
+                // `panel` is one `[k, 64]` byte panel and `n_pad == 64`; `scales` and `c` are this panel's `valid`
+                // columns, and the kernel predicates every `scales` load and `c` store against `n == valid`.
+                let rc = super::with_signals_blocked(|| unsafe {
+                    shanjie_sme_q8_m1(&Q8M1Args {
+                        a: a.as_ptr(),
+                        panel: q_panel.as_ptr(),
+                        scales: sc.as_ptr(),
+                        c: cc.as_mut_ptr(),
+                        k,
+                        n: valid,
+                        n_pad: PANEL_COLS,
+                    })
+                });
+                let st = SmeStatus::from_asm_rc(rc);
+                if st != SmeStatus::Ok {
+                    return st;
                 }
+                continue;
             }
-            // SAFETY: `sme_available()` confirmed FEAT_SME, FEAT_SME2, and SVL == 64; `panel_q8` is
-            // null so the kernel runs one pre-filled f32 panel at column offset `j0` (`j0 < n`);
-            // `scales` is never dereferenced in this mode; `c` accesses are strictly predicated
-            // against actual `n`.
+            // SAFETY: `sme_available()` confirmed FEAT_SME, FEAT_SME2, and SVL == 64; `panel_q8` points at one
+            // `[k, 64]` byte panel (`q_panel.len() == k * 64`) and `n_pad == j0 + 64`, so the kernel reads exactly
+            // that panel; `scales` (length `n`) and `c` accesses are strictly predicated against actual `n`
+            // (`j0 < n`); `b_scratch` holds `k * 64` f32s.
             let rc = super::with_signals_blocked(|| unsafe {
                 shanjie_sme_panel_fmopa(&PanelFmopaArgs {
                     a_pack: a_pack.as_ptr(),
-                    panel_q8: std::ptr::null(),
-                    scales: std::ptr::null(),
-                    b_f32: b_panel.as_mut_ptr(),
+                    panel_q8: q_panel.as_ptr(),
+                    scales: scales.as_ptr(),
+                    b_f32: b_scratch.as_mut_ptr(),
                     c: c.as_mut_ptr(),
                     m,
                     k,
                     n,
-                    n_pad,
+                    n_pad: j0 + PANEL_COLS,
                     j0_start: j0,
                 })
             });
@@ -488,6 +511,66 @@ where
         }
     }
     SmeStatus::Ok
+}
+
+/// MEMFIRST-SPEED-1: writes `rows` (`valid` row-major Q8 rows of length `k`) into the kernel's `[k, 64]` panel layout,
+/// `panel[p * 64 + col] = rows[col * k + p]`. Columns `valid..64` keep whatever the buffer held (see
+/// `gemm_q8_direct_stream`). Bytes only: no conversion, so the result is exact. `m == 1` runs `shanjie_sme_q8_m1` on the
+/// same panel (the same unpack, `fmul` and sequential `fma` order as `panel_fmopa`).
+fn transpose_q8_panel(rows: &[u8], k: usize, valid: usize, panel: &mut [u8]) {
+    debug_assert!(valid <= PANEL_COLS && rows.len() == valid * k && panel.len() == k * PANEL_COLS);
+    const B: usize = 16;
+    let full_cols = valid / B * B;
+    let full_p = k / B * B;
+    for c0 in (0..full_cols).step_by(B) {
+        for p0 in (0..full_p).step_by(B) {
+            transpose_16x16(rows, k, c0, p0, panel);
+        }
+    }
+    // Edges the 16x16 blocks do not cover: the last `valid % 16` columns, and `p` past the last multiple of 16.
+    for col in 0..valid {
+        let row = &rows[col * k..(col + 1) * k];
+        let p_start = if col < full_cols { full_p } else { 0 };
+        for p in p_start..k {
+            panel[p * PANEL_COLS + col] = row[p];
+        }
+    }
+}
+
+/// One 16x16 byte block: `rows[(c0 + i) * k + p0 + j]` to `panel[(p0 + j) * 64 + c0 + i]`, by four `trn` stages
+/// (8, 16, 32 and 64-bit lanes). NEON runs here, outside streaming mode (F5 restricts only `smstart`..`smstop`).
+#[inline]
+fn transpose_16x16(rows: &[u8], k: usize, c0: usize, p0: usize, panel: &mut [u8]) {
+    use std::arch::aarch64::*;
+    // SAFETY: the caller passes blocks with `c0 + 16 <= valid` and `p0 + 16 <= k`, so every 16-byte load
+    // `rows[(c0 + i) * k + p0..+16]` is inside `rows` (`valid * k` bytes) and every 16-byte store
+    // `panel[(p0 + j) * 64 + c0..+16]` is inside `panel` (`k * 64` bytes, `c0 + 16 <= 64`); the asserts check it.
+    assert!((c0 + 15) * k + p0 + 16 <= rows.len() && (p0 + 15) * PANEL_COLS + c0 + 16 <= panel.len());
+    unsafe {
+        let mut r: [uint8x16_t; 16] = [vdupq_n_u8(0); 16];
+        for (i, v) in r.iter_mut().enumerate() {
+            *v = vld1q_u8(rows.as_ptr().add((c0 + i) * k + p0));
+        }
+        macro_rules! stage {
+            ($s:expr, $t1:ident, $t2:ident, $to:ident, $from:ident) => {
+                for i in 0..16 {
+                    if i & $s == 0 {
+                        let (a, b) = ($to(r[i]), $to(r[i + $s]));
+                        r[i] = $from($t1(a, b));
+                        r[i + $s] = $from($t2(a, b));
+                    }
+                }
+            };
+        }
+        let id = |x: uint8x16_t| x;
+        stage!(1, vtrn1q_u8, vtrn2q_u8, id, id);
+        stage!(2, vtrn1q_u16, vtrn2q_u16, vreinterpretq_u16_u8, vreinterpretq_u8_u16);
+        stage!(4, vtrn1q_u32, vtrn2q_u32, vreinterpretq_u32_u8, vreinterpretq_u8_u32);
+        stage!(8, vtrn1q_u64, vtrn2q_u64, vreinterpretq_u64_u8, vreinterpretq_u8_u64);
+        for (j, v) in r.iter().enumerate() {
+            vst1q_u8(panel.as_mut_ptr().add((p0 + j) * PANEL_COLS + c0), *v);
+        }
+    }
 }
 
 /// Computes `c (m × n) += a (m × k) · B^T` directly from the byte slice `&raw[at..at + n*k]`
@@ -1506,6 +1589,63 @@ std::arch::global_asm!(
 #[cfg(test)]
 pub(super) mod test_hooks {
     use super::*;
+
+    /// MEMFIRST-SPEED-1: the streaming product as it was before the Q8-panel change (Rust transposes and dequantizes each
+    /// panel to f32, zero-fills it, and runs the kernel with `panel_q8 = null`). The reference the new path must match
+    /// bit for bit.
+    pub(in super::super) fn gemm_q8_direct_stream_f32_panels(
+        a: &[f32],
+        raw: &[u8],
+        scales: &[f32],
+        c: &mut [f32],
+        (m, k, n): (usize, usize, usize),
+    ) -> SmeStatus {
+        assert!(a.len() == m * k && c.len() == m * n && scales.len() == n && raw.len() == n * k);
+        if m == 0 || n == 0 || k == 0 || !sme_available() {
+            return SmeStatus::UnsupportedSvl;
+        }
+        let n_pad = panel_n_pad(n).unwrap();
+        let chunk_rows = stream_chunk_rows(k);
+        let a_pack = pack_a_16(a, m, k);
+        let mut b_panel = vec![0f32; k * PANEL_COLS];
+        for chunk_start in (0..n).step_by(chunk_rows) {
+            let cur_rows = (n - chunk_start).min(chunk_rows);
+            let dst = &raw[chunk_start * k..(chunk_start + cur_rows) * k];
+            for local_j0 in (0..cur_rows).step_by(PANEL_COLS) {
+                let j0 = chunk_start + local_j0;
+                let valid = (cur_rows - local_j0).min(PANEL_COLS);
+                b_panel.fill(0.0);
+                for col in 0..valid {
+                    let row = &dst[(local_j0 + col) * k..(local_j0 + col + 1) * k];
+                    let sc = scales[j0 + col];
+                    for p in 0..k {
+                        b_panel[p * PANEL_COLS + col] = (row[p] as i8 as f32) * sc;
+                    }
+                }
+                // SAFETY: as in the pre-change `gemm_q8_direct_stream`: SME confirmed, one pre-filled f32 panel at `j0 < n`,
+                // `scales` unused in this mode, `c` predicated against `n`.
+                let rc = super::super::with_signals_blocked(|| unsafe {
+                    shanjie_sme_panel_fmopa(&PanelFmopaArgs {
+                        a_pack: a_pack.as_ptr(),
+                        panel_q8: std::ptr::null(),
+                        scales: std::ptr::null(),
+                        b_f32: b_panel.as_mut_ptr(),
+                        c: c.as_mut_ptr(),
+                        m,
+                        k,
+                        n,
+                        n_pad,
+                        j0_start: j0,
+                    })
+                });
+                let st = SmeStatus::from_asm_rc(rc);
+                if st != SmeStatus::Ok {
+                    return st;
+                }
+            }
+        }
+        SmeStatus::Ok
+    }
 
     extern "C" {
         fn shanjie_sme_test_set_tpidr2(val: u64);

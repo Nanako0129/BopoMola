@@ -6974,6 +6974,55 @@ mod tests {
         println!("item_e_sme_matches_accelerate_on_shipped_model PASSED: {total} elements across m=2..=256, 0 bit diffs");
     }
 
+    /// MEMFIRST-SPEED-1: the streaming SME product (int8 panels dequantized in the kernel) equals the pre-change path
+    /// (f32 panels built in Rust) bit for bit, over the batch sizes that take each kernel branch (1, the m16 tail, the
+    /// m32 body, 32 + a tail), odd and non-multiple-of-16 `k` (the kernel's 2-row unpack tail), `n` below, at and past a
+    /// panel, and several 1 MiB chunks (`k = 2048` streams 512 rows per chunk, so `n = 1100` takes three).
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    #[test]
+    fn memfirst_q8_panel_stream_matches_f32_panel_stream_bit_for_bit() {
+        if !tinylm_sme::sme_available() {
+            println!("SKIPPED: no SME");
+            return;
+        }
+        let bits = |v: &[f32]| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };
+        let mut st = 0x5eed_0f_f1_57_ea_7u64;
+        let mut cases = 0usize;
+        let mut shapes: Vec<(usize, usize, usize)> = Vec::new();
+        for &m in &[1usize, 2, 9, 16, 17, 31, 32, 33, 50] {
+            for &k in &[1usize, 7, 16, 33, 256] {
+                for &n in &[1usize, 63, 64, 65, 200] {
+                    shapes.push((m, k, n));
+                }
+            }
+        }
+        for &m in &[1usize, 17, 33] {
+            shapes.push((m, 2048, 1100));
+        }
+        for (m, k, n) in shapes {
+            let a: Vec<f32> = (0..m * k).map(|_| rnd(&mut st, 1.5)).collect();
+            let raw: Vec<u8> = (0..n * k).map(|_| (rnd(&mut st, 128.0) as i32).clamp(-127, 127) as i8 as u8).collect();
+            let scales: Vec<f32> = (0..n).map(|_| rnd(&mut st, 0.02).abs() + 1e-4).collect();
+            let c0: Vec<f32> = (0..m * n).map(|_| rnd(&mut st, 0.5)).collect();
+            let mut want = c0.clone();
+            assert_eq!(tinylm_sme::test_hooks::gemm_q8_direct_stream_f32_panels(&a, &raw, &scales, &mut want, (m, k, n)), tinylm_sme::SmeStatus::Ok);
+            let mut got = c0.clone();
+            let mut q_buf = vec![0u8; tinylm_sme::stream_chunk_rows(k) * k];
+            let status = tinylm_sme::gemm_q8_direct_stream(
+                &a,
+                &mut q_buf,
+                |row0, rows, dst| dst.copy_from_slice(&raw[row0 * k..(row0 + rows) * k]),
+                &scales,
+                &mut got,
+                (m, k, n),
+            );
+            assert_eq!(status, tinylm_sme::SmeStatus::Ok);
+            assert_eq!(bits(&got), bits(&want), "m={m} k={k} n={n}");
+            cases += 1;
+        }
+        println!("memfirst_q8_panel_stream_matches_f32_panel_stream_bit_for_bit PASSED: {cases} shapes");
+    }
+
     /// §3.6 (iii): Route A (`gemm(Backend::Accelerate, ...)` with `m == 1` padded to `2`) gives
     /// bit-identical results at `m = 1` vs row 0 of `m in {2, 8, 64}` on every shipping shape.
     #[cfg(all(test, target_vendor = "apple"))]
