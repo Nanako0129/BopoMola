@@ -501,7 +501,12 @@ func runServer() -> Never {
     // warnings/critical events (only in the long-lived IMK server, never in install/--selftest).
     let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     memoryPressure.setEventHandler {
-        MainActor.assumeIsolated { App.shell?.trimMemory() }
+        MainActor.assumeIsolated {
+            #if SHANJIE_TIMING
+            Timing.trimCause = 1
+            #endif
+            App.shell?.trimMemory()
+        }
     }
     memoryPressure.resume()
     withExtendedLifetime((server, updater, notifier, memoryPressure)) { app.run() }

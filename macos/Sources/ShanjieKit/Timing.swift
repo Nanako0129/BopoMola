@@ -16,7 +16,7 @@ final class TimingBuffer: @unchecked Sendable {
     }
 
     /// How many fields follow the time, by event kind (index 0 is unused; 8 is the flush's own count line).
-    static let fields = [0, 1, 2, 2, 1, 2, 2, 3, 2]
+    static let fields = [0, 1, 2, 2, 1, 2, 2, 3, 2, 2]
 
     let capacity: Int
     private var events: UnsafeMutablePointer<Event>
@@ -109,11 +109,21 @@ final class TimingBuffer: @unchecked Sendable {
 /// called setMarkedText); 3 job taken (job number, the key being handled or 0); 4 job started on the queue (job number); 5
 /// `run()` returned (job number, code); 6 the job's end, once per job (job number, reason: 0 applied and the composition
 /// changed, 1 applied with no change, 2 apply returned another code, 3 replaced while waiting, 4 engine rebuilt or session
-/// changed, 5 the switch is off, 6 run's code was not 0); 7 Enter's bounded wait (microseconds, jobs it got, timed out).
+/// changed, 5 the switch is off, 6 run's code was not 0); 7 Enter's bounded wait (microseconds, jobs it got, timed out); 9 one
+/// `Shell.trimMemory()`, timed at its start (microseconds it took, cause: 1 memory pressure, 2 anything else; LOWMEM-DEFER-1).
 public enum Timing {
     static let shared = TimingBuffer()
 
     static func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1000 }
+
+    /// The cause kind 9 reports for the next trim: the memory-pressure handler sets 1 right before it trims; any other trim is 2.
+    @MainActor public static var trimCause: UInt64 = 2
+
+    /// Kind 9: one `Shell.trimMemory()` that started at `start`; resets the cause.
+    @MainActor static func trimmed(since start: UInt64) {
+        shared.record(9, now() &- start, trimCause, at: start)
+        trimCause = 2
+    }
 
     @MainActor private static var keys: UInt64 = 0
     @MainActor private static var jobs: UInt64 = 0

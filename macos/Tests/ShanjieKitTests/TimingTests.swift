@@ -188,6 +188,19 @@ final class TimingTests: XCTestCase {
         XCTAssertTrue(e.allSatisfy { (1...7).contains($0.kind) })
     }
 
+    /// Kind 9 (LOWMEM-DEFER-1): every `Shell.trimMemory()` writes one line timed at its start, with the microseconds it took and its
+    /// cause. The memory-pressure handler's cause (1) lasts for that one trim; any other trim is 2.
+    func testEachTrimWritesKind9WithItsCause() throws {
+        let (shell, _) = try rig(HeldRerankRunner())
+        _ = Timing.shared.drain()
+        Timing.trimCause = 1
+        shell.trimMemory()
+        shell.trimMemory()
+        XCTAssertEqual(Timing.shared.drain().filter { $0.kind == 9 }.map(\.b), [1, 2])
+        XCTAssertEqual(Timing.trimCause, 2)
+        XCTAssertEqual(TimingBuffer.fields[9], 2, "kind 9 has two fields after the time")
+    }
+
     /// Enter's bounded wait writes one event per Enter: the time, the jobs it got and whether it ran out; an Enter with nothing
     /// to wait for writes zeros.
     func testEnterWritesOneWaitEvent() throws {

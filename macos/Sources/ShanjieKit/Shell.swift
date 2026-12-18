@@ -1694,6 +1694,10 @@ public final class Shell {
     /// (`docs/spec/c-abi.md` §4.3, §5.4, `SEC-3A-07`, `SEC-3B-08`). Non-destructive: preserves active
     /// composition, user context, candidate/prediction windows, learner, and pending jobs.
     public func trimMemory() {
+        #if SHANJIE_TIMING
+        let trimStart = Timing.now()
+        defer { Timing.trimmed(since: trimStart) }
+        #endif
         cancelIdleTrim()
         if let engine {
             let code = engine.trimMemory()
