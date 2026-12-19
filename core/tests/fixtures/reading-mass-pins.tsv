@@ -1,5 +1,5 @@
 # The pairs the reading-mass rule (core/src/reading.rs `ReadingDecode::with_mass`, variant T3b of the reading-counts B research, minimum deduction 1) sets
-# on the shipping lexicon: `character TAB reading TAB t`, t before the `LAMBDA * max(t, -CAP)` step. 142 rows; every other pair of the dump equals the
+# on the shipping lexicon: `character TAB reading TAB t`, t before the `LAMBDA * max(t, -CAP)` step. 143 rows; every other pair of the dump equals the
 # table without the rule (core/tests/reading_mass.rs).
 #
 # Made from the evaluation CLI's reading-table dump of the table before the rule (`shanjie-eval --lm data/lm/bigram.sjlm --profile chat --packs acg
@@ -48,6 +48,7 @@
 峇	ㄎㄜ	-4.045233289942638
 嵌	ㄎㄢˇ	-1.2102859165001414
 嵌	ㄑㄧㄢˋ	-4.3155891857235975
+幀	ㄓㄣ	-2.651964491014582
 弄	ㄌㄨㄥˋ	-1.4536904813388918
 弛	ㄕˇ	-1.4418497610888146
 彉	ㄎㄨㄤˋ	-1.8348990908148328
