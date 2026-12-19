@@ -125,62 +125,46 @@
 <h3>速度</h3>
 <p>每鍵速度改用更貼近實際打字的量法（按鍵到字出現、按鍵到畫面不再變），各版本重新量測中，量完補在這裡。</p>
 
-<h3 id="memory">記憶體組成比例（為什麼 RSS 比活動監視器看到的大）</h3>
-<p>常見疑問是「活動監視器顯示的記憶體不到 100 MiB，為什麼 RSS 大得多？」——因為 <strong>RSS（Resident Set Size）把作業系統從硬碟直接映射（<code>mmap</code>）進頁快取的唯讀模型與詞庫檔全部算了進去</strong>，而這些唯讀頁全部是 <code>0 KB dirty</code>，系統記憶體吃緊時作業系統會零成本直接回收，<strong>不計入 macOS 活動監視器顯示的「記憶體」（<code>phys_footprint</code>）</strong>。上表是真 App 的整個 RSS；下圖與下表則是 v1.2.0 另行載入預設 4 詞包與會意、以聊天設定打完後同一行程的 <code>vmmap</code> 逐檔拆解（引擎常駐合計 <code>262.0 MiB</code>，不含 macOS 系統共用程式庫）。</p>
+<h3 id="memory">記憶體組成（v1.3.0）</h3>
+<p>v1.3.0 預設<strong>記憶體優先</strong>：模型與詞庫檔不再用 <code>mmap</code> 映射進記憶體，用到哪一段才讀那一段，所以引擎的映射檔常駐是 <strong>0 MiB</strong>，行程 RSS 和 macOS 活動監視器顯示的「記憶體」（<code>phys_footprint</code>）幾乎相同。上表是真 App 的整個 RSS（另含介面與系統框架）；下圖與下表是 v1.3.0 引擎另行載入預設 4 詞包與會意、以聊天設定打完後，依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>71.6 MiB</strong>；同一支量測程式量 v1.2.0 是 262.0 MiB，其中 175.0 MiB 是映射檔）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，記憶體較多。</p>
 
-<figure class="mem-chart-card" aria-label="善解 v1.2.0 引擎記憶體組成比例圖">
+<figure class="mem-chart-card" aria-label="善解 v1.3.0 引擎記憶體組成比例圖">
   <div class="mem-bar-group">
     <div class="mem-bar-head">
-      <span class="mem-bar-title">總覽：程序私有 vs 作業系統可回收唯讀頁快取</span>
-      <span class="mem-bar-total">262.0 MiB（聊天設定、預設 4 詞包＋會意重排實測）</span>
+      <span class="mem-bar-title">依載入順序（<code>phys_footprint</code> 增量）</span>
+      <span class="mem-bar-total">合計 71.6 MiB（聊天設定、預設 4 詞包＋會意重排實測）</span>
     </div>
-    <div class="mem-bar" role="img" aria-label="程序私有佔用 87.0 MiB（33.2%），唯讀 mmap 檔案頁快取 175.0 MiB（66.8%）">
-      <div class="mem-seg mem-seg-priv mem-w-priv" title="程序私有常駐（phys_footprint）：87.0 MiB（33.2%）">33%</div>
-      <div class="mem-seg mem-seg-mmap mem-w-mmap" title="唯讀 mmap 檔案頁快取（0 KB dirty）：175.0 MiB（66.8%）">67% 唯讀 mmap 頁快取（0 KB dirty）</div>
-    </div>
-    <ul class="mem-legend">
-      <li><span class="sw mem-seg-priv"></span><span>程序私有常駐（<code>phys_footprint</code>）：<strong>87.0 MiB</strong>（33.2%）</span></li>
-      <li><span class="sw mem-seg-mmap"></span><span>唯讀 <code>mmap</code> 頁快取（OS 可直接回收）：<strong>175.0 MiB</strong>（66.8%）</span></li>
-    </ul>
-  </div>
-
-  <div class="mem-bar-group">
-    <div class="mem-bar-head">
-      <span class="mem-bar-title">細分組成（依 <code>vmmap</code> 逐檔量測）</span>
-      <span class="mem-bar-total">合計 262.0 MiB</span>
-    </div>
-    <div class="mem-bar" role="img" aria-label="私有常駐 87.0 MiB（33.2%）、三元語言模型 8.7 MiB（3.3%）、二元語言模型與統計表 86.5 MiB（33.0%）、預編譯詞庫與預測索引 50.4 MiB（19.2%）、會意 int8 權重 29.4 MiB（11.2%）">
-      <div class="mem-seg mem-seg-priv mem-w-priv" title="程序私有常駐（phys_footprint）：87.0 MiB（33.2%）">33%</div>
-      <div class="mem-seg mem-seg-tri mem-w-tri" title="三元語言模型（連文，聊天）：8.7 MiB（3.3%）"></div>
-      <div class="mem-seg mem-seg-bi mem-w-bi" title="二元語言模型與統計表：86.5 MiB（33.0%）">33%</div>
-      <div class="mem-seg mem-seg-lex mem-w-lex" title="預編譯主詞庫與預測索引：50.4 MiB（19.2%）">19%</div>
-      <div class="mem-seg mem-seg-sr mem-w-sr" title="會意 int8 語意重排權重：29.4 MiB（11.2%）">11%</div>
+    <div class="mem-bar" role="img" aria-label="程序基線 1.8 MiB（2.5%）、建引擎與詞包 15.8 MiB（22.1%）、語言模型 31.0 MiB（43.3%）、會意 0.2 MiB（0.3%）、打字之後 22.8 MiB（31.8%）">
+      <div class="mem-seg mem-seg-sr mem-w-base" title="程序基線：1.8 MiB（2.5%）"></div>
+      <div class="mem-seg mem-seg-lex mem-w-lex" title="建引擎與詞包：15.8 MiB（22.1%）">22%</div>
+      <div class="mem-seg mem-seg-bi mem-w-bi" title="語言模型：31.0 MiB（43.3%）">43%</div>
+      <div class="mem-seg mem-seg-mmap mem-w-tl" title="會意：0.2 MiB（0.3%）"></div>
+      <div class="mem-seg mem-seg-priv mem-w-priv" title="打字之後：22.8 MiB（31.8%）">32%</div>
     </div>
     <ul class="mem-legend">
-      <li><span class="sw mem-seg-priv"></span><span>程序私有常駐（執行期＋詞包＋配置器）：<strong>87.0 MiB</strong>（33.2%）</span></li>
-      <li><span class="sw mem-seg-tri"></span><span>三元語言模型 <code>trigram-chat.sjt3</code>：<strong>8.7 MiB</strong>（3.3%）</span></li>
-      <li><span class="sw mem-seg-bi"></span><span>二元模型／索引／詞類／平滑／口語表：<strong>86.5 MiB</strong>（33.0%）</span></li>
-      <li><span class="sw mem-seg-lex"></span><span>預編譯主詞庫與預測索引：<strong>50.4 MiB</strong>（19.2%）</span></li>
-      <li><span class="sw mem-seg-sr"></span><span>會意 int8 權重 <code>tinylm.sjtl</code>：<strong>29.4 MiB</strong>（11.2%）</span></li>
+      <li><span class="sw mem-seg-sr"></span><span>程序基線：<strong>1.8 MiB</strong>（2.5%）</span></li>
+      <li><span class="sw mem-seg-lex"></span><span>建引擎與預設 4 詞包：<strong>15.8 MiB</strong>（22.1%）</span></li>
+      <li><span class="sw mem-seg-bi"></span><span>二元／三元語言模型、詞類、平滑與口語表：<strong>31.0 MiB</strong>（43.3%）</span></li>
+      <li><span class="sw mem-seg-mmap"></span><span>會意小模型（權重不常駐）：<strong>0.2 MiB</strong>（0.3%）</span></li>
+      <li><span class="sw mem-seg-priv"></span><span>打字之後多出來的記憶體：<strong>22.8 MiB</strong>（31.8%）</span></li>
     </ul>
-    <p class="mem-purge-note"><strong>會意運算暫存（Mach 可清除記憶體）</strong>：推論時還原的權重矩陣（共 101.1 MiB 虛擬位址）在用完後標為可清除，<strong>不計入 <code>phys_footprint</code></strong>，系統記憶體吃緊時由核心直接清空（本次 <code>vmmap</code> 快照記錄為 0 KB 常駐；系統沒有記憶體壓力時仍可能暫留常駐）。</p>
   </div>
 </figure>
 
 <div class="table">
 <table>
-<thead><tr><th>部分</th><th>包含項目／檔案</th><th class="num">常駐（MiB）</th><th class="num">佔比</th><th>記憶體性質</th></tr></thead>
+<thead><tr><th>階段</th><th>包含項目</th><th class="num">增加（MiB）</th><th class="num">佔比</th></tr></thead>
 <tbody>
-<tr><td>程序私有常駐<br><code>phys_footprint</code></td><td>引擎執行期狀態、預設 4 詞包、英文／數字表與配置器頁（仍在使用的配置 27.2 MiB，其餘主要是配置器保留的已釋放區塊與碎片；不載詞包 79.3–81.0 MiB）</td><td class="num">87.0</td><td class="num">33.2%</td><td>私有（dirty），活動監視器計入</td></tr>
-<tr><td>三元語言模型（連文）</td><td><code>trigram-chat.sjt3</code>（聊天；三元表用到才映射，書面設定用 <code>trigram.sjt3</code>，常駐 45.1）</td><td class="num">8.7</td><td class="num">3.3%</td><td>唯讀 <code>mmap</code>（0 KB dirty，OS 可直接回收）</td></tr>
-<tr><td>二元語言模型與統計表</td><td><code>bigram.sjlm</code>（71.4）＋<code>bigram.sjli</code>（3.3）＋<code>classes.sjc</code>（5.8）＋<code>colloquial.sjlm</code>（4.5）＋<code>kn.sjkn</code>（1.5）</td><td class="num">86.5</td><td class="num">33.0%</td><td>唯讀 <code>mmap</code>（0 KB dirty，OS 可直接回收）</td></tr>
-<tr><td>預編譯主詞庫與預測索引</td><td><code>lexicon-core.sjlx</code>（27.0）＋<code>predidx-core.sjpi</code>（23.4）</td><td class="num">50.4</td><td class="num">19.2%</td><td>唯讀 <code>mmap</code>（0 KB dirty，OS 可直接回收）</td></tr>
-<tr><td>會意語意重排權重</td><td><code>tinylm.sjtl</code>（int8 量化權重）</td><td class="num">29.4</td><td class="num">11.2%</td><td>唯讀 <code>mmap</code>（0 KB dirty，OS 可直接回收）</td></tr>
-<tr><td>會意運算還原暫存</td><td>Apple Mach 可清除記憶體（101.1 MiB 虛擬位址）</td><td class="num">0.0（本次量測）</td><td class="num">—</td><td>可清除記憶體（不計入 <code>phys_footprint</code>，吃緊時 OS 直接回收）</td></tr>
+<tr><td>程序基線</td><td>建引擎之前</td><td class="num">1.8</td><td class="num">2.5%</td></tr>
+<tr><td>建引擎與詞包</td><td>建立引擎並載入預設 4 詞包（不載詞包時 9.0）</td><td class="num">15.8</td><td class="num">22.1%</td></tr>
+<tr><td>語言模型</td><td>載入二元與三元語言模型、詞類、平滑與口語表</td><td class="num">31.0</td><td class="num">43.3%</td></tr>
+<tr><td>會意</td><td>載入會意小模型（權重不常駐，推論時才讀）</td><td class="num">0.2</td><td class="num">0.3%</td></tr>
+<tr><td>打字之後</td><td>重播 <code>dev302</code>（302 句、8,336 鍵）並每列重排之後多出來的記憶體</td><td class="num">22.8</td><td class="num">31.8%</td></tr>
+<tr><td><strong>合計</strong></td><td>三輪 71.5–71.7；書面設定 71.9；不載詞包 64.6；映射檔常駐 0</td><td class="num"><strong>71.6</strong></td><td class="num">100%</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">量測方法：取 v1.2.0 正式版 App 內附的資料檔，以同版核心在本機 Apple M6（macOS 27.2.1）載入預設 4 詞包與會意小模型、以聊天設定重播 <code>dev302</code>（302 句、8,336 鍵）並在每列打完後執行會意重排，再以 <code>vmmap -wide</code> 與 <code>proc_pid_rusage</code> 讀取同一行程的逐檔常駐頁與 <code>phys_footprint</code>；表中的私有常駐是這一行程的快照，同條件量三輪為 87.0–87.6 MiB。書面設定改映射 <code>trigram.sjt3</code>，私有常駐三輪 87.8–90.2 MiB。私有常駐會隨打過的句子起伏：重播開發集前 613 句、每 10 句取樣，兩輪為 68.1–99.5 MiB，重播完仍在使用的配置 27.3 MiB。同一支量測程式、同一台機器量 v1.1.0（兩張三元表都映射）：映射檔常駐 312.3 MiB，同樣取樣兩輪 76.3–90.2 MiB，重播完仍在使用的配置 36.8 MiB。</p>
+<p class="note">量測方法：取 v1.3.0 App 內附的資料檔，以同版核心在本機 Apple M6（macOS 27.2.1）建立引擎（預設的記憶體優先），載入預設 4 詞包與會意小模型、以聊天設定重播 <code>dev302</code> 並在每列打完後執行會意重排；每個載入階段之後以 <code>proc_pid_rusage</code> 讀 <code>phys_footprint</code>，重播完再以 <code>vmmap -wide</code> 確認沒有映射的模型或詞庫檔。三輪取中位數；書面設定三輪 71.3–72.0 MiB，不載詞包三輪 64.5–65.0 MiB。這和 v1.2.0 用的是同一支量測程式與同一台機器。</p>
 <p>每一版、每個公開集合的數字在<a href="/benchmark">基準測試</a>；每一版的使用者指標在<a href="/kpi">每版 KPI</a>。每條公式、評測方法與沒過標準的做法，完整寫在<a href="/paper">論文</a>。</p>
 
 <h2 id="honest">怎麼避免背題目</h2>

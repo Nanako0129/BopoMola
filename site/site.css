@@ -338,7 +338,7 @@ figure.shot figcaption strong { color: var(--ink); }
 .cmp-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; list-style: none; padding: 0; margin: 12px 0 0; font-size: 15px; color: var(--ink-2); }
 .cmp-legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 
-/* 怎麼選字頁「記憶體組成」堆疊比例圖：純 CSS 呈現，無內嵌樣式，自動跟隨深淺色 */
+/* 怎麼選字頁「記憶體組成」堆疊比例圖（v1.3.0 依載入順序的增量）：純 CSS 呈現，無內嵌樣式，自動跟隨深淺色 */
 .mem-chart-card { max-width: var(--prose-max); margin: 16px 0 20px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-elevated); }
 .mem-bar-group + .mem-bar-group { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .mem-bar-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
@@ -364,12 +364,11 @@ figure.shot figcaption strong { color: var(--ink); }
 :root[data-theme="dark"] .mem-seg-bi,
 :root[data-theme="dark"] .mem-seg-lex { color: #161413; }
 :root[data-theme="dark"] .mem-seg-sr { background: #8E857B; color: #161413; }
-.mem-w-priv { flex: 87.0 0 0%; }
-.mem-w-mmap { flex: 175.0 0 0%; }
-.mem-w-tri { flex: 8.7 0 0%; }
-.mem-w-bi { flex: 86.5 0 0%; }
-.mem-w-lex { flex: 50.4 0 0%; }
-.mem-w-sr { flex: 29.4 0 0%; }
+.mem-w-base { flex: 1.8 0 0%; }
+.mem-w-lex { flex: 15.8 0 0%; }
+.mem-w-bi { flex: 31.0 0 0%; }
+.mem-w-tl { flex: 0.2 0 0%; }
+.mem-w-priv { flex: 22.8 0 0%; }
 .mem-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; list-style: none; padding: 0; margin: 12px 0 0; font-size: 14px; color: var(--ink-2); }
 .mem-legend li { display: flex; align-items: baseline; gap: 6px; }
 .mem-legend .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; flex-shrink: 0; transform: translateY(1px); }

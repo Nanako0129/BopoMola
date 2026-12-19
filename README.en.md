@@ -102,18 +102,18 @@ Background pass, no unseen words"]
 
 On v1.3.0 the whole RSS of the real input-method process on macOS is about **120 MiB** while typing and **82–88 MiB** 100 seconds after typing stops (default memory-first mode, measured in a macOS VM on Apple silicon); `dev302` whole-sentence accuracy is **95.7%** (Chat) / **96.4%** (Formal). Latency is being re-measured for every version with a method closer to real typing. Full methodology and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
 
-### Memory Breakdown (v1.2.0)
+### Memory Breakdown (v1.3.0)
 
-Process RSS counts every clean read-only `mmap` page the OS has cached from the model and lexicon files; macOS Activity Monitor's Memory column (`phys_footprint`) only charges private memory. The table below is a `vmmap` breakdown of one process on a local Mac (Apple M6, macOS 27.2.1) with the default 4 packs and TinyLM loaded, after replaying `dev302` in the Chat profile with a rerank after each row (`262.0 MiB` engine resident sum, excluding macOS shared system libraries). v1.2.0 maps a trigram table on first use: a process that only uses Chat maps only `trigram-chat.sjt3`; Formal uses `trigram.sjt3` (`45.1 MiB` resident). Charts and full conditions are at [bopomola.dev/how#memory](https://bopomola.dev/how#memory).
+v1.3.0 defaults to memory-first mode: the model and lexicon files are no longer mapped into memory, and only the part in use is read, so the engine has `0 MiB` of mapped-file residency and the process RSS is close to macOS Activity Monitor's Memory column (`phys_footprint`). The table below was measured on a local Mac (Apple M6, macOS 27.2.1) with the data files shipped in the v1.3.0 App and the same version's core: default 4 packs and TinyLM loaded, `dev302` replayed in the Chat profile with a rerank after each row, `phys_footprint` read after each loading stage (median of three runs). The same probe gives `262.0 MiB` for v1.2.0 (`87.0` private plus `175.0` mapped files). The "Speed first" setting keeps the files mapped for the engine's life and uses more memory. The real App's whole RSS also includes the UI and system frameworks; see above. Charts and full conditions are at [bopomola.dev/how#memory](https://bopomola.dev/how#memory).
 
-| Component | Contents / Files | Resident (MiB) | Share | Nature |
-|---|---|---:|---:|---|
-| Private resident (`phys_footprint`) | Engine runtime, default 4 packs, English/digit tables, allocator pages (`27.2` live allocations, the rest mostly freed blocks and fragmentation the allocator keeps; three runs `87.0`–`87.6`; sampled every 10 rows over the first 613 dev-set rows, two runs `68.1`–`99.5`) | `87.0` | `33.2%` | Private (dirty), charged to Activity Monitor |
-| Trigram LM (`SJ-CX`) | `trigram-chat.sjt3` (Chat) | `8.7` | `3.3%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
-| Bigram & statistical tables | `bigram.sjlm` (`71.4`) + `bigram.sjli` (`3.3`) + `classes.sjc` (`5.8`) + `colloquial.sjlm` (`4.5`) + `kn.sjkn` (`1.5`) | `86.5` | `33.0%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
-| Precompiled lexicon & prediction index | `lexicon-core.sjlx` (`27.0`) + `predidx-core.sjpi` (`23.4`) | `50.4` | `19.2%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
-| Semantic reranker weights (`SJ-SR`) | `tinylm.sjtl` (int8 weights) | `29.4` | `11.2%` | Read-only `mmap` (`0 KB dirty`, OS-reclaimable) |
-| Reranker working slabs | Apple Mach purgeable memory (`101.1 MiB` virtual; `0 KB` resident in this `vmmap` run) | `0.0` (this run) | — | Purgeable (excluded from `phys_footprint`, OS-reclaimable under pressure) |
+| Stage | Contents | Added (MiB) | Share |
+|---|---|---:|---:|
+| Process baseline | Before the engine is built | `1.8` | `2.5%` |
+| Engine and packs | Building the engine with the default 4 packs (`9.0` without packs) | `15.8` | `22.1%` |
+| Language models | Loading the bigram and trigram models, word classes, smoothing and colloquial tables | `31.0` | `43.3%` |
+| TinyLM | Loading the small model (weights are not kept resident; read during inference) | `0.2` | `0.3%` |
+| After typing | Added after replaying `dev302` (302 rows, 8,336 keys) with a rerank after each row | `22.8` | `31.8%` |
+| **Total** | Three runs `71.5`–`71.7`; Formal `71.9`; without packs `64.6`; mapped files `0` | **`71.6`** | `100%` |
 
 ---
 
