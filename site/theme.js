@@ -272,14 +272,57 @@
       }
     });
 
-    // Progressive enhancement: keyboard-focusable wide tables
-    var tableWraps = document.querySelectorAll("main .table");
-    for (var tw = 0; tw < tableWraps.length; tw++) {
-      var wrap = tableWraps[tw];
-      if (!wrap.hasAttribute("tabindex")) wrap.setAttribute("tabindex", "0");
-      if (!wrap.hasAttribute("role")) wrap.setAttribute("role", "region");
-      if (!wrap.hasAttribute("aria-label")) wrap.setAttribute("aria-label", "資料表格（可水平捲動）");
+    // Progressive enhancement: keyboard-focusable wide tables (including dynamically injected tables)
+    var enhancedTables = [];
+    function updateTableScrollState(wrap) {
+      var scrollable = wrap.scrollWidth > wrap.clientWidth + 1;
+      wrap.setAttribute("data-scrollable", scrollable ? "true" : "false");
+      if (!scrollable) {
+        wrap.setAttribute("data-scrolled-start", "true");
+        wrap.setAttribute("data-scrolled-end", "true");
+        return;
+      }
+      var sl = wrap.scrollLeft || 0;
+      wrap.setAttribute("data-scrolled-start", sl <= 1 ? "true" : "false");
+      wrap.setAttribute("data-scrolled-end", sl + wrap.clientWidth >= wrap.scrollWidth - 1 ? "true" : "false");
     }
+
+    function enhanceTables(rootEl) {
+      var scope = rootEl || document;
+      var tableWraps = scope.querySelectorAll("main .table, #numbers .table");
+      for (var tw = 0; tw < tableWraps.length; tw++) {
+        var wrap = tableWraps[tw];
+        if (!wrap.hasAttribute("tabindex")) wrap.setAttribute("tabindex", "0");
+        if (!wrap.hasAttribute("role")) wrap.setAttribute("role", "region");
+        if (!wrap.hasAttribute("aria-label")) wrap.setAttribute("aria-label", "資料表格（可水平捲動）");
+        if (!wrap.__sjTableBound) {
+          wrap.__sjTableBound = true;
+          enhancedTables.push(wrap);
+          (function (w) {
+            w.addEventListener("scroll", function () { updateTableScrollState(w); }, { passive: true });
+          })(wrap);
+        }
+        updateTableScrollState(wrap);
+      }
+    }
+
+    enhanceTables(document);
+
+    var numbersRoot = document.getElementById("numbers");
+    if (numbersRoot && typeof MutationObserver === "function") {
+      var tableObserver = new MutationObserver(function () {
+        enhanceTables(document);
+      });
+      tableObserver.observe(numbersRoot, { childList: true, subtree: true });
+    }
+
+    window.addEventListener("resize", function () {
+      for (var et = 0; et < enhancedTables.length; et++) {
+        if (document.body && document.body.contains(enhancedTables[et])) {
+          updateTableScrollState(enhancedTables[et]);
+        }
+      }
+    }, { passive: true });
 
     // Mobile collapsible TOC: collapse after selecting a section link
     var mobileTocs = document.querySelectorAll("details.doc-toc-mobile");

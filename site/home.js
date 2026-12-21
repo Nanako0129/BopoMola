@@ -2038,20 +2038,34 @@
    * ========================================================= */
   var labTabs = Array.prototype.slice.call(document.querySelectorAll("[data-lab-tab]"));
   var labPanes = Array.prototype.slice.call(document.querySelectorAll("[data-lab-pane]"));
+  var labSelect = document.getElementById("lab-select");
+
+  function selectLabTab(id) {
+    if (!id) return;
+    labTabs.forEach(function (t) {
+      var active = t.getAttribute("data-lab-tab") === id;
+      t.classList.toggle("is-active", active);
+      t.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    labPanes.forEach(function (p) {
+      p.classList.toggle("is-active", p.getAttribute("data-lab-pane") === id);
+    });
+    if (labSelect && labSelect.value !== id) {
+      labSelect.value = id;
+    }
+  }
 
   labTabs.forEach(function (tab) {
     tab.addEventListener("click", function () {
-      var id = tab.getAttribute("data-lab-tab");
-      labTabs.forEach(function (t) {
-        var active = t.getAttribute("data-lab-tab") === id;
-        t.classList.toggle("is-active", active);
-        t.setAttribute("aria-selected", active ? "true" : "false");
-      });
-      labPanes.forEach(function (p) {
-        p.classList.toggle("is-active", p.getAttribute("data-lab-pane") === id);
-      });
+      selectLabTab(tab.getAttribute("data-lab-tab"));
     });
   });
+
+  if (labSelect) {
+    labSelect.addEventListener("change", function () {
+      selectLabTab(labSelect.value);
+    });
+  }
 
   // Lab 1: Pangu live input
   var labPanguInput = document.getElementById("lab-pangu-input");

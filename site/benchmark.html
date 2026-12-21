@@ -28,11 +28,13 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/site.css?v=3">
+<link rel="stylesheet" href="/data.css?v=1">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "怎麼選字", "item": "https://bopomola.dev/how"}, {"@type": "ListItem", "position": 3, "name": "基準測試", "item": "https://bopomola.dev/benchmark"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/benchmark", "name": "基準測試：每一版的公開評測數字｜善解輸入法", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 <script src="/numbers.js" defer></script>
 </head>
-<body>
+<body class="page-data page-benchmark">
+<a class="skip-link" href="#main-content">跳到主要內容</a>
 <header class="site-nav">
   <div class="in shell">
     <a class="home" href="/">
@@ -64,13 +66,13 @@
     </div>
   </div>
 </header>
-<main>
+<main id="main-content">
 
 <h1>善解輸入法基準測試</h1>
 <p class="sub">每一版發佈前，用凍結的評測集在聊天與書面兩種設定下量選字的準確率，再量保留集、速度與記憶體。這頁列出每一版所有公開集合的數字；選字流程與重點數字的說明在<a href="/how">怎麼選字</a>，每一版的使用者指標在<a href="/kpi">每版 KPI</a>。</p>
 
 <ul class="toc" aria-label="本頁目錄">
-  <li><a href="#v2">套件 v2</a></li><li><a href="#ime-acc">和其他注音輸入法比</a></li><li><a href="#static">實打對照</a></li><li><a href="#v1">套件 v1</a></li>
+  <li><a href="#v2-acc">最新版本比較</a></li><li><a href="#v2-holdout">保留集</a></li><li><a href="#ime-acc">和其他注音輸入法比</a></li><li><a href="#static">實打對照</a></li><li><a href="#v2-models">出貨設定</a></li><li><a href="#v2-speed">速度與記憶體</a></li><li><a href="#v1">套件 v1（歷史資料）</a></li>
 </ul>
 
 <div id="numbers" data-src="/data/bench.json" data-kind="bench">
@@ -79,19 +81,19 @@
 <h2 id="v2">套件 v2（每一版用自己出貨的設定）</h2>
 <p>每一版用它出貨時的模型、詞包與前文設定量，聊天與書面兩種設定都量。評測工具沒有模擬 App 的這幾件事：本機的選字記憶（工具不學）；App 每按一鍵就在背景重排，工具每句只排一次；App 的前文來自輸入框，工具用評測集裡寫好的前文。所以這些數字和 App 裡的實際體驗不完全相同。私人集合與調參集的數字不放在網站上。</p>
 
-<h3>出貨設定</h3>
-<p class="note">被量的 commit 與那一版內附的模型。</p>
-<div data-fill="v2-models"></div>
-
-<h3>準確率（top1，寬鬆對照）</h3>
+<h3 id="v2-acc">準確率（top1，寬鬆對照）</h3>
 <p class="note">每格：第一名正確的比例、答對／句數，以及和前一版逐句比的「改對 / 改壞，McNemar 雙尾精確 p」。dev302 是挑戰集，只當參考；錯字回報與 fw 在調整時看過；沒被看過的只有保留集。</p>
 <div data-fill="v2-accuracy"></div>
 
-<h3>保留集</h3>
+<h3 id="v2-holdout">保留集</h3>
 <p class="note">開發過程中不看內容，只在推出新版前由沒參與實作的審查者量一次。這裡是口語那一半；不同份的保留集分欄，數字不跨欄比。</p>
 <div data-fill="v2-holdout"></div>
 
-<h3>速度與記憶體（舊量法：純解碼器重播）</h3>
+<h3 id="v2-models">出貨設定</h3>
+<p class="note">被量的 commit 與那一版內附的模型。</p>
+<div data-fill="v2-models"></div>
+
+<h3 id="v2-speed">速度與記憶體（舊量法：純解碼器重播）</h3>
 <p class="note">這張表是舊量法，只量解碼器本身，不含詞包、預測與語意校正；更貼近實際打字的新量法（按鍵到字出現、按鍵到畫面不再變，記憶體量真 App 的整個 RSS）正在重新量測各版本，量完會換掉這張表。用開發集 dev302 的按鍵逐鍵重播（標準排列，不載詞包、沒有前文、沒有語意校正），每版三輪輪流跑取中位數；每版一列聊天、一列書面。「重排」是語意校正每句的耗時，在獨立子行程與背景執行。表內記憶體為重播子行程峰值 RSS（表內沿用舊欄標記為 MB，實際以 <code>ru_maxrss / 2^20</code> 計算，數值單位為 MiB，不含會意）；載入預設 4 詞包與會意、打完並重排之後的完整引擎記憶體，依載入階段的拆解與比例圖見<a href="/how#memory">怎麼選字 → 記憶體組成</a>（v1.3.0 預設記憶體優先，模型與詞庫檔不映射，合計 71.6 MiB；同一支量測程式量 v1.2.0 的單次快照是 262.0 MiB，其中 175.0 MiB 是唯讀 <code>mmap</code> 頁快取）。速度只在同一列的「同場」裡比，負載高時量的數字只適合看兩版的差距。</p>
 <div data-fill="v2-speed"></div>
 

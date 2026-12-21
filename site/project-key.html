@@ -28,10 +28,12 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/site.css?v=3">
+<link rel="stylesheet" href="/data.css?v=1">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "Project Key 對照報告", "item": "https://bopomola.dev/project-key"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/project-key", "name": "Project Key 與善解（BopoMola）技術架構與模型訓練對照報告｜善解輸入法", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 </head>
-<body>
+<body class="page-report">
+<a class="skip-link" href="#main-content">跳到主要內容</a>
 <header class="site-nav">
   <div class="in shell">
     <a class="home" href="/">
@@ -63,12 +65,36 @@
     </div>
   </div>
 </header>
-<main>
+<main id="main-content">
 
 <h1>Project Key 與善解（BopoMola）技術架構與模型訓練對照報告</h1>
-<blockquote>
-<p><strong>核對基準與時區口徑：</strong> 善解 <code>BopoMola</code> <code>b310201f</code>（含 <code>2026-11-09</code> 起之公開倉庫紀錄，以及 <code>2026-10-03</code>～<code>11-08</code> 當時公開開發、現已轉私存檔之早期倉庫 <code>shanjie-legacy</code> 紀錄）對照 <code>KoukeNeko/Project-Key</code> <code>f5603dfa</code> 與發行模型包 <code>models-2026-12-10</code>。本報告所有日期與天數差一律統一以 <strong>UTC+8（台北時間）</strong> 計算，並嚴格區分「可驗證事實」與「技術判讀」。</p>
-</blockquote>
+<dl class="report-meta" aria-label="核對基準與時區口徑">
+  <div class="report-meta-item">
+    <dt>善解核對基準</dt>
+    <dd><code>BopoMola</code> <code>b310201f</code>（含 <code>2026-11-09</code> 起之公開倉庫紀錄，以及 <code>2026-10-03</code>～<code>11-08</code> 當時公開開發、現已轉私存檔之早期倉庫 <code>shanjie-legacy</code> 紀錄）</dd>
+  </div>
+  <div class="report-meta-item">
+    <dt>對照基準</dt>
+    <dd><code>KoukeNeko/Project-Key</code> <code>f5603dfa</code> 與發行模型包 <code>models-2026-12-10</code></dd>
+  </div>
+  <div class="report-meta-item">
+    <dt>時區與撰寫口徑</dt>
+    <dd>所有日期與天數差一律統一以 <strong>UTC+8（台北時間）</strong> 計算，並嚴格區分「可驗證事實」與「技術判讀」</dd>
+  </div>
+</dl>
+
+<ul class="toc" aria-label="報告章節目錄">
+  <li><a href="#報告目的與範圍">報告目的與範圍</a></li>
+  <li><a href="#核心結論摘要">核心結論摘要</a></li>
+  <li><a href="#公開時間軸對照">公開時間軸對照</a></li>
+  <li><a href="#模型設計與推論架構比較">模型設計與推論架構比較</a></li>
+  <li><a href="#訓練方式與語料管線比較">訓練方式與語料管線比較</a></li>
+  <li><a href="#二進位格式與記憶體管理比較">二進位格式與記憶體管理比較</a></li>
+  <li><a href="#命名風格與設計對照細節">命名風格與設計對照細節</a></li>
+  <li><a href="#模型成品詞庫與獨立性檢驗">模型成品、詞庫與獨立性檢驗</a></li>
+  <li><a href="#技術互補與共同訓練空間">技術互補與共同訓練空間</a></li>
+  <li><a href="#技術判讀與邊界說明">技術判讀與邊界說明</a></li>
+</ul>
 <h2 id="報告目的與範圍">報告目的與範圍</h2>
 <p>本報告針對兩套開源繁體中文注音輸入法 <code>KoukeNeko/Project-Key</code>（MIT 授權）與善解輸入法（BopoMola，Apache-2.0 授權），從模型設計、訓練方式、二進位格式、命名風格與原始碼實作五個層面進行逐項對照，並對實際發行的模型二進位檔與詞庫進行量化核對，藉此釐清兩者在成品資料、底層程式碼與設計規格上的異同，以及開源輸入法社群在模型訓練與語料建設上的互補空間。</p>
 <p>檢驗對象的版本與檔案雜湊如下表所列，所有比對數據皆對應下列確切狀態：</p>

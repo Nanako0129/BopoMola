@@ -30,7 +30,7 @@
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/try", "name": "線上試打：自由試打、實測例句庫與功能示範｜善解輸入法（BopoMola）", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/site.css?v=3">
-<link rel="stylesheet" href="/try.css?v=1">
+<link rel="stylesheet" href="/try.css?v=2">
 </head>
 <body class="page-try">
 <a class="skip-link" href="#main-content">跳到主要內容</a>
@@ -77,11 +77,6 @@
       <div class="try-stage">
 <div class="workbench" role="region" aria-label="善解實境試打與對決台" data-wasm-base="/wasm-assets/v1-p35-2ff55dcc" data-wasm-worker="/wasm/shanjie-worker.js" data-engine-mode="table" data-wasm-stage="idle">
         <div class="workbench-bar">
-          <div class="window-dots" aria-hidden="true">
-            <span class="dot dot-close"></span>
-            <span class="dot dot-min"></span>
-            <span class="dot dot-zoom"></span>
-          </div>
           <div class="mode-tabs" role="tablist" aria-label="工作台模式">
             <button type="button" class="mode-tab is-active" role="tab" id="tab-free" aria-selected="true" aria-controls="panel-free" data-mode="free">自由試打</button>
             <button type="button" class="mode-tab" role="tab" id="tab-corpus" aria-selected="false" aria-controls="panel-corpus" data-mode="corpus">分類例句實測庫</button>
@@ -156,21 +151,8 @@
           </div>
         </div>
 
-        <!-- Mode 1: Free Typing Fake-Engine Workbench (Default Active) -->
+        <!-- Mode 1: Free Typing Workbench (Default Active) -->
         <div class="workbench-panel" id="panel-free" role="tabpanel" aria-labelledby="tab-free">
-          <div class="free-top-bar">
-            <div class="genre-pills" id="free-genre-pills" role="tablist" aria-label="快速選取分類例句">
-              <button type="button" class="chip" data-free-cat="colloquial">口語</button>
-              <button type="button" class="chip" data-free-cat="long">長句</button>
-              <button type="button" class="chip" data-free-cat="news">新聞</button>
-              <button type="button" class="chip" data-free-cat="fiction">小說</button>
-              <button type="button" class="chip is-active" data-free-cat="mixed">中英數混打</button>
-            </div>
-            <button type="button" class="ctrl-btn" id="jump-duel-btn">自動對決示範 →</button>
-          </div>
-
-          <div class="free-sample-strip" id="free-sample-strip" aria-label="載入例句到試打區"></div>
-
           <div class="free-inputs">
             <div class="input-field-row">
               <label class="field-tag" for="free-context">前文</label>
@@ -187,15 +169,7 @@
             </div>
           </div>
 
-          <div class="wasm-bar" id="wasm-bar">
-            <div class="wasm-bar-top">
-              <button type="button" class="wasm-enable-btn" id="wasm-enable-btn" aria-pressed="false">啟用瀏覽器真引擎（WASM）</button>
-              <span class="wasm-status-badge" id="wasm-status-badge" aria-live="polite">目前：54 句實測對照</span>
-            </div>
-            <p class="wasm-memory-note" id="wasm-memory-note">約 19 MiB 先開打、背景 +13 MiB 語意校正，佔用約 300 MiB 記憶體（建議桌機；按鍵不出本機）</p>
-          </div>
-
-          <!-- Live Simulated Composition Stage -->
+          <!-- Live Composition Stage -->
           <div class="sim-stage" aria-live="polite">
             <div class="sim-header">
               <span class="sim-mode-tag">善解 v0.9.1 組字區</span>
@@ -205,7 +179,7 @@
               <span class="editor-context" id="free-stage-context"></span><span class="editor-output is-right" id="free-stage-output">這個 bug 明天再修</span><span class="caret" aria-hidden="true"></span>
             </div>
 
-            <!-- Authentic macOS 26 Single-Row Liquid Glass Prediction / Candidate Bar -->
+            <!-- Single-Row Candidate / Prediction Bar -->
             <div class="pill-stage-row">
               <div class="liquid-pill" id="free-pill" data-bar-mode="prediction">
                 <div class="pill-candidates" id="free-candidates" aria-label="即時預測或游標候選列">
@@ -222,6 +196,7 @@
               </div>
               <div class="pill-right-actions">
                 <button type="button" class="ctrl-btn" id="free-down-btn" aria-pressed="false" title="模擬按 ↓ 開啟游標處單排候選窗">↓ 游標候選</button>
+                <button type="button" class="ctrl-btn" id="toggle-keypad-btn" aria-expanded="false" aria-controls="virtual-keypad">展開大千鍵盤</button>
                 <button type="button" class="pred-pill" id="free-prediction-btn" hidden>
                   <kbd>Tab</kbd> <span id="free-prediction-text"></span>
                 </button>
@@ -234,24 +209,50 @@
               <span class="sim-apple-text" id="free-apple-output">這個咪贏天在修</span>
               <span class="sim-source-note" id="free-source-note"></span>
             </div>
+
+            <div class="keypad-wrap">
+              <span class="keypad-label" id="free-hint">點虛擬大千鍵或直接打標準鍵盤英文鍵；按 ↓ 開啟游標候選窗</span>
+              <div class="virtual-keypad" id="virtual-keypad" hidden></div>
+            </div>
+
+            <!-- Collapsible Technical Metadata & Source Notice -->
+            <details class="trace-details">
+              <summary>引擎來源與實測說明</summary>
+              <div class="trace-footer">
+                <div class="trace-pills" id="free-trace-pills">
+                  <span class="trace-chip">通語 SJ-LM-7-9.7M</span>
+                  <span class="trace-chip">會意重排：標準</span>
+                </div>
+                <p class="honest-notice" id="free-honest-notice">網頁預設對照表介面（54 句已全數經實機 VM 或真實核心 2ff55dcc 實測驗證；完整自由打字請啟用 WASM 或安裝善解輸入法 v1.3.1）。</p>
+              </div>
+            </details>
           </div>
 
-          <!-- Compact Virtual Daqian Key Strip -->
-          <div class="keypad-wrap">
-            <div class="keypad-head">
-              <span class="keypad-label" id="free-hint">點虛擬大千鍵或直接打標準鍵盤英文鍵／注音；按 ↓ 或點「游標候選」看真實單排候選窗</span>
-              <button type="button" class="ctrl-btn" id="toggle-keypad-btn" aria-expanded="false" aria-controls="virtual-keypad">展開大千鍵盤</button>
+          <!-- Single-line Persistent WASM Engine Status Strip -->
+          <div class="wasm-bar" id="wasm-bar">
+            <div class="wasm-bar-info">
+              <span class="wasm-status-badge" id="wasm-status-badge" aria-live="polite">目前：54 句實測對照</span>
+              <p class="wasm-memory-note" id="wasm-memory-note">桌機打例句表外句子將自動啟用 WASM（約 19 MiB 先開打＋13 MiB 語意校正，佔用約 300 MiB 記憶體；按鍵不出本機）</p>
             </div>
-            <div class="virtual-keypad" id="virtual-keypad" hidden></div>
+            <button type="button" class="wasm-enable-btn" id="wasm-enable-btn" aria-pressed="false">啟用瀏覽器真引擎（WASM）</button>
           </div>
 
-          <!-- Engine Trace & Honest Notice -->
-          <div class="trace-footer">
-            <div class="trace-pills" id="free-trace-pills">
-              <span class="trace-chip">通語 SJ-LM-7-9.7M</span>
-              <span class="trace-chip">會意重排：標準</span>
+          <!-- Secondary Sample Sentences Shelf -->
+          <div class="free-samples-shelf">
+            <div class="free-top-bar">
+              <div class="free-samples-head">
+                <span class="samples-label">試試其他例句</span>
+                <div class="genre-pills" id="free-genre-pills" role="tablist" aria-label="快速選取分類例句">
+                  <button type="button" class="chip" data-free-cat="colloquial">口語</button>
+                  <button type="button" class="chip" data-free-cat="long">長句</button>
+                  <button type="button" class="chip" data-free-cat="news">新聞</button>
+                  <button type="button" class="chip" data-free-cat="fiction">小說</button>
+                  <button type="button" class="chip is-active" data-free-cat="mixed">中英數混打</button>
+                </div>
+              </div>
+              <button type="button" class="ctrl-btn" id="jump-duel-btn">自動對決示範 →</button>
             </div>
-            <p class="honest-notice" id="free-honest-notice">網頁預設對照表介面（54 句已全數經實機 VM 或真實核心 2ff55dcc 實測驗證；完整自由打字請啟用 WASM 或安裝善解輸入法 v1.3.1）。</p>
+            <div class="free-sample-strip" id="free-sample-strip" aria-label="載入例句到試打區"></div>
           </div>
         </div>
 
@@ -381,6 +382,21 @@
       </div>
 
       <div class="lab-shell">
+        <div class="lab-select-wrap">
+          <label class="lab-select-label" for="lab-select">選擇要示範的功能</label>
+          <select id="lab-select" class="lab-select">
+            <option value="pangu">1. 盤古之白（中英空格）</option>
+            <option value="context">2. 看前文選字（64 字）</option>
+            <option value="rerank">3. 語意校正（三段強度）</option>
+            <option value="prediction">4. 即時預測按 Tab</option>
+            <option value="english">5. 中英混打與混合詞</option>
+            <option value="packs">6. 五類內建詞包</option>
+            <option value="fuzzy">7. 模糊輸入與鄰鍵容錯</option>
+            <option value="memory">8. 選字記憶</option>
+            <option value="profile">9. 聊天／書面・變調・標點</option>
+          </select>
+        </div>
+
         <div class="lab-nav" role="tablist" aria-label="選擇要示範的功能">
           <button type="button" class="lab-tab is-active" role="tab" aria-selected="true" data-lab-tab="pangu">1. 盤古之白（中英空格）</button>
           <button type="button" class="lab-tab" role="tab" aria-selected="false" data-lab-tab="context">2. 看前文選字（64 字）</button>

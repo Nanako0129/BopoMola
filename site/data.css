@@ -1,0 +1,467 @@
+/* 善解輸入法（BopoMola）評測資料表、比較圖、記憶體組成與技術報告樣式。 */
+
+@layer pages {
+  /* ---------------------------------------------------------
+   * 評測與報告頁共用版心：1200px 寬表舞台＋744px 閱讀欄
+   * --------------------------------------------------------- */
+  body.page-data main,
+  body.page-report main {
+    width: min(var(--shell-max), calc(100% - 2 * var(--gutter)));
+    margin: 0 auto;
+    padding: 32px 0 80px;
+  }
+
+  body.page-data main > h1,
+  body.page-data main > .sub,
+  body.page-data main > .data-guide,
+  body.page-data main > :is(p, ul:not(.toc):not(.cmp-legend):not(.mem-legend), ol, dl, pre, blockquote, details),
+  body.page-data main > #numbers > :is(p, ul:not(.cmp-legend):not(.mem-legend), ol, dl, pre) {
+    max-width: var(--prose-max);
+  }
+
+  body.page-report main > h1 {
+    max-width: 1000px;
+    line-height: 1.28;
+  }
+
+  body.page-report main > :is(p, ul:not(.toc), ol, dl:not(.report-meta), blockquote, details) {
+    max-width: var(--prose-max);
+  }
+
+  body.page-report main > .toc + h2 {
+    border-top: 0;
+    margin-top: 24px;
+    padding-top: 0;
+  }
+
+  body.page-report main > pre {
+    max-width: 100%;
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+
+  /* 頁首章節目錄 */
+  body.page-data .toc,
+  body.page-report .toc {
+    max-width: 100%;
+    gap: 6px 20px;
+    margin: 22px 0 28px;
+    padding: 12px 0;
+    border-top: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+  }
+
+  body.page-data .toc a,
+  body.page-report .toc a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 36px;
+    font-size: 14.5px;
+    font-weight: 500;
+  }
+
+  /* KPI 頁首短導讀 */
+  .data-guide {
+    margin: 18px 0 24px;
+    padding: 14px 18px;
+    border-left: 2px solid var(--ocean);
+    background: var(--subtle);
+    border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  }
+
+  .data-guide-title {
+    margin: 0 0 6px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .data-guide p {
+    margin: 0;
+    font-size: 14.5px;
+    line-height: 1.65;
+    color: var(--ink-secondary);
+  }
+
+  /* 工程報告緊湊核對條件列（取代大塊有色引用框） */
+  .report-meta {
+    max-width: 1000px;
+    margin: 20px 0 24px;
+    padding: 14px 0;
+    border-top: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px 28px;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  @media (min-width: 860px) {
+    .report-meta {
+      grid-template-columns: 1.35fr 1fr 1fr;
+    }
+  }
+
+  .report-meta-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .report-meta-item dt {
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--ink-muted);
+  }
+
+  .report-meta-item dd {
+    margin: 0;
+    color: var(--ink-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .report-meta-item dd code {
+    font-size: 0.9em;
+  }
+
+  /* ---------------------------------------------------------
+   * 寬表與固定首欄（benchmark / kpi / project-key / how 共用）
+   * --------------------------------------------------------- */
+  :is(.page-data, .page-report, .page-doc) .table {
+    position: relative;
+    overflow-x: auto;
+    max-width: 100%;
+    margin: 16px 0 0;
+    border-top: 1px solid var(--rule);
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* 橫向捲動邊緣提示：有溢位且尚未捲到底時右側顯示細淡陰影 */
+  :is(.page-data, .page-report, .page-doc) .table[data-scrollable="true"]:not([data-scrolled-end="true"]) {
+    box-shadow: inset -12px 0 12px -12px rgba(20, 23, 24, 0.22);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) :is(.page-data, .page-report, .page-doc) .table[data-scrollable="true"]:not([data-scrolled-end="true"]) {
+      box-shadow: inset -14px 0 14px -12px rgba(0, 0, 0, 0.65);
+    }
+  }
+
+  :root[data-theme="dark"] :is(.page-data, .page-report, .page-doc) .table[data-scrollable="true"]:not([data-scrolled-end="true"]) {
+    box-shadow: inset -14px 0 14px -12px rgba(0, 0, 0, 0.65);
+  }
+
+  :is(.page-data, .page-report) table {
+    border-collapse: separate;
+    border-spacing: 0;
+    width: 100%;
+    font-size: 14.5px;
+    line-height: 1.55;
+    font-variant-numeric: tabular-nums;
+  }
+
+  :is(.page-data, .page-report) th,
+  :is(.page-data, .page-report) td {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+
+  :is(.page-data, .page-report) thead th {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+    background: var(--subtle);
+    border-bottom: 1px solid var(--control-border);
+  }
+
+  :is(.page-data, .page-report) tbody th[scope="row"] {
+    background: var(--canvas);
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  :is(.page-data, .page-report) tbody td {
+    background: var(--canvas);
+    color: var(--ink-secondary);
+  }
+
+  :is(.page-data, .page-report) tbody td code,
+  :is(.page-data, .page-report) tbody th code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+  }
+
+  /* 資料頁 #numbers 固定首欄（版本／集合識別） */
+  body.page-data #numbers table th:first-child,
+  body.page-data #numbers table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    box-shadow: inset -1px 0 0 var(--rule);
+  }
+
+  body.page-data #numbers table thead th:first-child {
+    z-index: 4;
+    background: var(--subtle);
+  }
+
+  body.page-data #numbers table tbody th:first-child,
+  body.page-data #numbers table tbody td:first-child {
+    background: var(--canvas);
+  }
+
+  /* 數值欄位靠右（套件 v2/v1 動態表中非首欄皆含準確率或數值） */
+  body.page-benchmark #numbers [data-fill="v2-accuracy"] td,
+  body.page-benchmark #numbers [data-fill="v2-accuracy"] thead th:not(:first-child),
+  body.page-benchmark #numbers [data-fill="v2-holdout"] td,
+  body.page-benchmark #numbers [data-fill="v2-holdout"] thead th:not(:first-child),
+  body.page-benchmark #numbers [data-fill="v1-accuracy"] td,
+  body.page-benchmark #numbers [data-fill="v1-accuracy"] thead th:not(:first-child),
+  body.page-benchmark #numbers [data-fill="v1-holdout"] td,
+  body.page-benchmark #numbers [data-fill="v1-holdout"] thead th:not(:first-child),
+  body.page-benchmark #numbers [data-fill="static"] td,
+  body.page-benchmark #numbers [data-fill="static"] thead th:not(:first-child) {
+    text-align: right;
+  }
+
+  body.page-data.page-benchmark #numbers [data-fill="v2-models"] td:last-child {
+    white-space: normal;
+    min-width: 360px;
+  }
+
+  body.page-data.page-benchmark #numbers [data-md="和其他注音輸入法比/各自讀到的輸入與量法"] td,
+  body.page-data.page-benchmark #numbers [data-md="和其他注音輸入法比/各自讀到的輸入與量法"] th {
+    white-space: normal;
+  }
+
+  body.page-data.page-benchmark #numbers [data-md="和其他注音輸入法比/各自讀到的輸入與量法"] td:first-child,
+  body.page-data.page-benchmark #numbers [data-md="和其他注音輸入法比/各自讀到的輸入與量法"] th:first-child {
+    white-space: nowrap;
+  }
+
+  /* 基準測試：每張準確率表節奏與小標題 */
+  body.page-data.page-benchmark #numbers h3 {
+    margin-top: 34px;
+  }
+
+  body.page-data.page-benchmark #numbers h4 {
+    margin: 26px 0 8px;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* KPI 寬表：允許表頭合理折行、依欄位寬度保底、最新版本極淺選取底色 */
+  body.page-data.page-kpi #numbers thead th {
+    white-space: normal;
+    min-width: 148px;
+    line-height: 1.45;
+    vertical-align: bottom;
+  }
+
+  body.page-data.page-kpi #numbers thead th:first-child,
+  body.page-data.page-kpi #numbers tbody th:first-child {
+    min-width: 88px;
+    white-space: nowrap;
+  }
+
+  body.page-data.page-kpi #numbers thead th:last-child,
+  body.page-data.page-kpi #numbers tbody td:last-child {
+    min-width: 240px;
+  }
+
+  body.page-data.page-kpi #numbers tbody tr:first-child th,
+  body.page-data.page-kpi #numbers tbody tr:first-child td {
+    background: var(--selected);
+    color: var(--ink);
+  }
+
+  body.page-data.page-kpi #numbers tbody tr:first-child th:first-child {
+    color: var(--seal);
+  }
+
+  body.page-data.page-kpi #numbers tbody td {
+    white-space: nowrap;
+  }
+
+  /* 工程報告寬表：文字欄位自然換行 */
+  body.page-report table th,
+  body.page-report table td {
+    white-space: normal;
+  }
+
+  body.page-report table th:first-child,
+  body.page-report table td:first-child {
+    min-width: 140px;
+  }
+
+  /* ---------------------------------------------------------
+   * 評測比較圖（8 組高辨識度淺深資料色＋置中 940px 舞台）
+   * --------------------------------------------------------- */
+  .cmp-wrap {
+    max-width: 940px;
+    margin: 20px auto 0;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .cmp-wrap + .cmp-wrap {
+    margin-top: 24px;
+  }
+
+  .cmp-chart {
+    width: 100%;
+    min-width: 640px;
+    height: auto;
+    display: block;
+  }
+
+  .cmp-chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .cmp-chart text { fill: var(--ink-secondary); font: 11px var(--font-sans); }
+  .cmp-chart .val { fill: var(--ink); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .cmp-chart .lab { fill: var(--ink); font-size: 14px; font-weight: 500; }
+
+  .c-sj { fill: #AD3226; background: #AD3226; }
+  .c-sjn { fill: #125D76; background: #125D76; }
+  .c-ap { fill: #484D96; background: #484D96; }
+  .c-zg { fill: #815187; background: #815187; }
+  .c-go { fill: #32705E; background: #32705E; }
+  .c-vc { fill: #845309; background: #845309; }
+  .c-vd { fill: #4D5F74; background: #4D5F74; }
+  .c-mb { fill: #924259; background: #924259; }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .c-sj { fill: #FF8975; background: #FF8975; }
+    :root:not([data-theme="light"]) .c-sjn { fill: #82CEE6; background: #82CEE6; }
+    :root:not([data-theme="light"]) .c-ap { fill: #ABA8F0; background: #ABA8F0; }
+    :root:not([data-theme="light"]) .c-zg { fill: #C998D6; background: #C998D6; }
+    :root:not([data-theme="light"]) .c-go { fill: #8DBBA7; background: #8DBBA7; }
+    :root:not([data-theme="light"]) .c-vc { fill: #F2C074; background: #F2C074; }
+    :root:not([data-theme="light"]) .c-vd { fill: #B3C0CC; background: #B3C0CC; }
+    :root:not([data-theme="light"]) .c-mb { fill: #E6A9B6; background: #E6A9B6; }
+  }
+
+  :root[data-theme="dark"] .c-sj { fill: #FF8975; background: #FF8975; }
+  :root[data-theme="dark"] .c-sjn { fill: #82CEE6; background: #82CEE6; }
+  :root[data-theme="dark"] .c-ap { fill: #ABA8F0; background: #ABA8F0; }
+  :root[data-theme="dark"] .c-zg { fill: #C998D6; background: #C998D6; }
+  :root[data-theme="dark"] .c-go { fill: #8DBBA7; background: #8DBBA7; }
+  :root[data-theme="dark"] .c-vc { fill: #F2C074; background: #F2C074; }
+  :root[data-theme="dark"] .c-vd { fill: #B3C0CC; background: #B3C0CC; }
+  :root[data-theme="dark"] .c-mb { fill: #E6A9B6; background: #E6A9B6; }
+
+  /* 圖例：編號順序＋色塊形狀差異（不單靠色相辨識） */
+  .cmp-legend {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px 18px;
+    list-style: none;
+    padding: 0;
+    margin: 16px auto 0;
+    max-width: 940px;
+    font-size: 13.5px;
+    color: var(--ink-secondary);
+    counter-reset: cmp-series;
+  }
+
+  .cmp-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    counter-increment: cmp-series;
+  }
+
+  .cmp-legend li::before {
+    content: counter(cmp-series) ".";
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .cmp-legend .sw {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+
+  .cmp-legend .sw.c-sjn { border-radius: 999px; }
+  .cmp-legend .sw.c-ap { transform: rotate(45deg) scale(0.84); }
+  .cmp-legend .sw.c-vd { border-radius: 999px; box-shadow: inset 0 0 0 2px var(--canvas); }
+
+  /* ---------------------------------------------------------
+   * 記憶體組成比例圖（how.html）
+   * --------------------------------------------------------- */
+  .mem-chart-card { max-width: var(--prose-max); margin: 16px 0 20px; padding: 16px 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+  .mem-bar-group + .mem-bar-group { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  .mem-bar-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
+  .mem-bar-title { font-size: 15px; font-weight: 600; color: var(--ink); }
+  .mem-bar-total { font-size: 13px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+  .mem-bar { display: flex; width: 100%; height: 28px; border-radius: 4px; overflow: hidden; background: var(--subtle); gap: 2px; }
+  .mem-seg { display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; color: #FFFFFF; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+  .mem-seg-priv { background: var(--seal); color: var(--on-seal); }
+  .mem-seg-mmap { background: var(--ocean); color: #FFFFFF; }
+  .mem-seg-bi { background: var(--success); color: #FFFFFF; }
+  .mem-seg-lex { background: var(--warning); color: #FFFFFF; }
+  .mem-seg-sr { background: #5A656A; color: #FFFFFF; }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .mem-seg-mmap,
+    :root:not([data-theme="light"]) .mem-seg-bi,
+    :root:not([data-theme="light"]) .mem-seg-lex,
+    :root:not([data-theme="light"]) .mem-seg-sr { color: #15191B; }
+    :root:not([data-theme="light"]) .mem-seg-sr { background: #A6B3B6; }
+  }
+
+  :root[data-theme="dark"] .mem-seg-mmap,
+  :root[data-theme="dark"] .mem-seg-bi,
+  :root[data-theme="dark"] .mem-seg-lex,
+  :root[data-theme="dark"] .mem-seg-sr { color: #15191B; }
+  :root[data-theme="dark"] .mem-seg-sr { background: #A6B3B6; }
+
+  .mem-w-base { flex: 1.8 0 0%; }
+  .mem-w-lex { flex: 15.8 0 0%; }
+  .mem-w-bi { flex: 31.0 0 0%; }
+  .mem-w-tl { flex: 0.2 0 0%; }
+  .mem-w-priv { flex: 22.8 0 0%; }
+
+  .mem-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; list-style: none; padding: 0; margin: 12px 0 0; font-size: 14px; color: var(--ink-secondary); }
+  .mem-legend li { display: flex; align-items: baseline; gap: 6px; }
+  .mem-legend .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; flex-shrink: 0; transform: translateY(1px); }
+  .mem-legend strong { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  @media (max-width: 640px) {
+    body.page-data main,
+    body.page-report main {
+      padding: 20px 0 64px;
+    }
+
+    body.page-data #numbers table th:first-child,
+    body.page-data #numbers table td:first-child {
+      max-width: 140px;
+      white-space: normal;
+    }
+
+    .cmp-legend {
+      justify-content: flex-start;
+    }
+
+    .mem-legend {
+      grid-template-columns: 1fr;
+    }
+
+    .mem-seg {
+      font-size: 11px;
+    }
+  }
+}

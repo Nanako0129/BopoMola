@@ -28,11 +28,13 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/site.css?v=3">
+<link rel="stylesheet" href="/data.css?v=1">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "怎麼選字", "item": "https://bopomola.dev/how"}, {"@type": "ListItem", "position": 3, "name": "每版 KPI", "item": "https://bopomola.dev/kpi"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/kpi", "name": "每版 KPI：每一版的使用者指標｜善解輸入法", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 <script src="/numbers.js" defer></script>
 </head>
-<body>
+<body class="page-data page-kpi">
+<a class="skip-link" href="#main-content">跳到主要內容</a>
 <header class="site-nav">
   <div class="in shell">
     <a class="home" href="/">
@@ -64,10 +66,15 @@
     </div>
   </div>
 </header>
-<main>
+<main id="main-content">
 
 <h1>善解輸入法每版 KPI</h1>
 <p class="sub">每一版的使用者指標，最新的版本在上。錯字回報與開發集用真的引擎逐鍵重播；表頭的 n 是句數，「#」開頭的 8 碼是那份評測集的雜湊，換了評測集就另開一欄。「—」是沒有這個數字：舊版沒有重播工具、保留集不回填，或速度是在機器忙的時候量的。私人集合的數字不放在網站上；各集合的準確率在<a href="/benchmark">基準測試</a>。</p>
+
+<div class="data-guide" aria-label="如何閱讀這張表">
+  <p class="data-guide-title">如何閱讀這張表</p>
+  <p>最左側「版本」欄在左右捲動時會固定；表頭第一行是指標名稱、第二行標註句數 <code>n</code> 與評測集識別碼（<code>#</code> 後 8 碼），不同集合不合併在同一欄。若要看逐版準確率比較與外部輸入法對照，見<a href="/benchmark">基準測試</a>。</p>
+</div>
 
 <div id="numbers" data-src="/data/kpi.json" data-kind="kpi">
 <noscript><p class="note">這頁用 JavaScript 把 <a href="/data/kpi.json">/data/kpi.json</a> 畫成表格；瀏覽器關了 JavaScript 時，可以直接看那個檔。</p></noscript>
