@@ -20,40 +20,78 @@
 <meta name="twitter:description" content="善解輸入法依版本分階段的路線圖：每個階段完成了什麼、研究的結論、進行中與之後要做的事。">
 <meta name="twitter:image" content="https://bopomola.dev/og.png?v=4">
 <link rel="canonical" href="https://bopomola.dev/roadmap">
-<meta name="theme-color" content="#F6F1E7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#161413" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FCFBF8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15191B" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
 <link rel="icon" href="/favicon.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/site.css?v=3">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "路線圖", "item": "https://bopomola.dev/roadmap"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/roadmap", "name": "路線圖｜善解輸入法", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 </head>
-<body>
-<nav class="site-nav" aria-label="網站"><div class="in">
-  <a class="home" href="/"><img class="nav-seal" src="/assets/shanjie-icon-64.png" alt="" width="24" height="24"><span>善解</span><span class="brand-en">BopoMola</span></a>
-  <a href="/try">試打</a>
-  <a href="/how">怎麼選字</a>
-  <a href="/install">安裝</a>
-  <a href="/start">新手教學</a>
-  <a href="/guide">使用說明</a>
-  <a href="/updates">更新紀錄</a>
-  <a class="nav-sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
-  <a class="btn primary dl" href="/install#download">下載</a>
-</div></nav>
+<body class="page-doc">
+<header class="site-nav">
+  <div class="in shell">
+    <a class="home" href="/">
+      <img class="nav-seal" src="/assets/shanjie-icon-64.png" alt="" width="30" height="30" decoding="async">
+      <span class="brand-zh">善解</span>
+      <span class="brand-en">BopoMola</span>
+    </a>
+
+    <nav id="site-links" class="site-nav-links" aria-label="主要導覽">
+      <a href="/try">線上試打</a>
+      <a href="/how">怎麼選字</a>
+      <a class="nav-mobile-only" href="/install">安裝</a>
+      <a href="/start">新手教學</a>
+      <a href="/guide">使用說明</a>
+      <a class="nav-mobile-only" href="/faq">常見問題</a>
+      <a href="/updates">更新紀錄</a>
+      <a class="nav-mobile-only" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
+    </nav>
+
+    <div class="end">
+      <a class="nav-sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
+      <div class="theme-control" data-theme-slot></div>
+      <a class="btn primary dl" href="/install">下載</a>
+      <button type="button" class="nav-toggle" aria-controls="site-links" aria-expanded="false" aria-label="開啟導覽選單">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 7h16M4 12h16M4 17h16"></path>
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
 <main>
+<div class="doc-layout">
+<div class="doc-body">
 
 <h1>善解輸入法路線圖</h1>
 <p class="sub">依版本分階段，研究插在它進行的那個階段，寫明結論。日期是發佈日（台灣時間）。每一版改了什麼見<a href="/updates">更新紀錄</a>。</p>
+
+<details class="doc-toc-mobile">
+  <summary>版本階段快速索引</summary>
+  <nav aria-label="本頁目錄（行動版）">
+    <ul class="side-toc-list">
+      <li><a href="#stage-next">之後（已排定）</a></li>
+      <li><a href="#stage-unscheduled">未排定（規劃中）</a></li>
+      <li><a href="#stage-v13">v1.3 Linux 與簽章</a></li>
+      <li><a href="#stage-v12">v1.2 雙拼與拼音</a></li>
+      <li><a href="#stage-v11">v1.1 單按 Shift</a></li>
+      <li><a href="#stage-v10">v1.0 Windows 與更名</a></li>
+      <li><a href="#stage-v09">v0.9 變調與讀音</a></li>
+      <li><a href="#stage-v01">v0.1–v0.8 早期歷程</a></li>
+    </ul>
+  </nav>
+</details>
 
 <ul class="legend" aria-label="圖例">
   <li><i class="l-done"></i>完成</li><li><i class="l-wip"></i>進行中</li><li><i></i>規劃中</li><li><i class="l-res"></i>研究</li><li><i class="l-res l-res-done"></i>研究完成</li>
 </ul>
 <div class="stages">
 
-  <details class="stage">
+  <details class="stage" id="stage-v01">
     <summary><span class="ver">v0.1</span><span class="st-title">輸入法本體</span><span class="tag done">完成</span>
       <span class="meta">2026-10-04～10-05・v0.1.0～v0.1.2</span></summary>
     <ul class="items">
@@ -149,7 +187,7 @@
     </ul>
   </details>
 
-  <details class="stage">
+  <details class="stage" id="stage-v09">
     <summary><span class="ver">v0.9</span><span class="st-title">變調、口語讀音與預設打得出英文</span><span class="tag done">完成</span>
       <span class="meta">2026-11-23・v0.9.0；2026-11-25・v0.9.1</span></summary>
     <ul class="items">
@@ -163,7 +201,7 @@
     </ul>
   </details>
 
-  <details class="stage">
+  <details class="stage" id="stage-v10">
     <summary><span class="ver">v1.0</span><span class="st-title">Windows 版、更名 BopoMola、大幅省記憶體、小麥標點與半形符號</span><span class="tag done">完成</span>
       <span class="meta">2026-12-06・v1.0.0</span></summary>
     <ul class="items">
@@ -176,7 +214,7 @@
     </ul>
   </details>
 
-  <details class="stage">
+  <details class="stage" id="stage-v11">
     <summary><span class="ver">v1.1</span><span class="st-title">Windows 單按 Shift、首次安裝加鍵盤清單、候選窗修復、ARM64 setup.exe、醫學詞包與提速</span><span class="tag done">完成</span>
       <span class="meta">2026-12-07・v1.1.0</span></summary>
     <ul class="items">
@@ -186,7 +224,7 @@
     </ul>
   </details>
 
-  <details class="stage">
+  <details class="stage" id="stage-v12">
     <summary><span class="ver">v1.2</span><span class="st-title">雙拼與漢語拼音、Windows 詞包與 32 位元程式、macOS 14、連文精簡格式</span><span class="tag done">完成</span>
       <span class="meta">2026-12-13・v1.2.0～v1.2.2</span></summary>
     <ul class="items">
@@ -197,7 +235,7 @@
     </ul>
   </details>
 
-  <details class="stage">
+  <details class="stage" id="stage-v13">
     <summary><span class="ver">v1.3</span><span class="st-title">Linux 版、Windows 數位簽章、簡體輸出、預測詞接續、速度優先設定</span><span class="tag done">完成</span>
       <span class="meta">2026-12-19・v1.3.0</span></summary>
     <ul class="items">
@@ -208,7 +246,7 @@
     </ul>
   </details>
 
-  <details class="stage" open>
+  <details class="stage" id="stage-next" open>
     <summary><span class="ver">之後</span><span class="st-title">已排定</span><span class="tag wip">進行中</span>
       <span class="meta">順序依實測與回報調整</span></summary>
     <ul class="items">
@@ -218,7 +256,7 @@
     </ul>
   </details>
 
-  <details class="stage">
+  <details class="stage" id="stage-unscheduled">
     <summary><span class="ver">未排定</span><span class="st-title">雲端校正與新手測驗</span><span class="tag">規劃中</span>
       <span class="meta">還沒排定時程</span></summary>
     <ul class="items">
@@ -230,44 +268,74 @@
 
 <p class="next"><a href="/updates">更新紀錄 →</a><a href="/how">怎麼選字 →</a></p>
 
+</div>
+<aside class="doc-aside">
+  <nav aria-label="本頁目錄" data-toc-spy>
+    <p class="side-toc-title">版本階段</p>
+    <ul class="side-toc-list">
+      <li><a href="#stage-v01" aria-current="location">v0.1–v0.8 早期歷程</a></li>
+      <li><a href="#stage-v09">v0.9 變調與口語讀音</a></li>
+      <li><a href="#stage-v10">v1.0 Windows 與更名</a></li>
+      <li><a href="#stage-v11">v1.1 單按 Shift 與醫學詞包</a></li>
+      <li><a href="#stage-v12">v1.2 雙拼、拼音與 32 位元</a></li>
+      <li><a href="#stage-v13">v1.3 Linux 版與數位簽章</a></li>
+      <li><a href="#stage-next">之後（已排定）</a></li>
+      <li><a href="#stage-unscheduled">未排定（規劃中）</a></li>
+    </ul>
+  </nav>
+</aside>
+</div>
 </main>
-<footer class="site-foot"><div class="in">
-  <div class="footer-grid">
-    <nav class="footer-col" aria-labelledby="foot-use">
-      <p class="footer-heading" id="foot-use">開始使用</p>
-      <ul class="footer-list">
-        <li><a href="/">首頁</a></li>
-        <li><a href="/try">線上試打</a></li>
-        <li><a href="/install">安裝</a></li>
-        <li><a href="/start">新手教學</a></li>
-        <li><a href="/guide">使用說明</a></li>
-        <li><a href="/faq">常見問題</a></li>
-      </ul>
-    </nav>
-    <nav class="footer-col" aria-labelledby="foot-tech">
-      <p class="footer-heading" id="foot-tech">原理與數據</p>
-      <ul class="footer-list">
-        <li><a href="/how">怎麼選字</a></li>
-        <li><a href="/benchmark">基準測試</a></li>
-        <li><a href="/kpi">每版 KPI</a></li>
-        <li><a href="/paper">論文</a></li>
-        <li><a href="/project-key">Project Key 對照</a></li>
-        <li><a href="/updates">更新紀錄</a></li>
-        <li><a href="/roadmap" aria-current="page">路線圖</a></li>
-      </ul>
-    </nav>
-    <nav class="footer-col" aria-labelledby="foot-about">
-      <p class="footer-heading" id="foot-about">專案與支援</p>
-      <ul class="footer-list">
-        <li><a href="/privacy">隱私與資料</a></li>
-        <li><a href="/licenses">開源與授權</a></li>
-        <li><a href="https://github.com/Nanako0129/BopoMola">GitHub</a></li>
-        <li><a href="https://github.com/Nanako0129/BopoMola/releases/latest">Releases 下載</a></li>
-        <li><a href="https://www.patreon.com/cw/Nanako0129/membership">Patreon 支持</a></li>
-      </ul>
-    </nav>
+<footer class="site-foot">
+  <div class="in shell">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="footer-brand-head" href="/">
+          <img src="/assets/shanjie-icon-64.png" alt="" width="26" height="26" decoding="async">
+          <span class="footer-brand-zh">善解</span>
+          <span class="footer-brand-en">BopoMola</span>
+        </a>
+        <p class="footer-brand-desc">免費開源繁體輸入法，支援注音、雙拼與漢語拼音。</p>
+      </div>
+      <nav class="footer-col" aria-labelledby="foot-use">
+        <p class="footer-heading" id="foot-use">開始使用</p>
+        <ul class="footer-list">
+          <li><a href="/">首頁</a></li>
+          <li><a href="/try">線上試打</a></li>
+          <li><a href="/install">安裝</a></li>
+          <li><a href="/start">新手教學</a></li>
+          <li><a href="/guide">使用說明</a></li>
+          <li><a href="/faq">常見問題</a></li>
+        </ul>
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-tech">
+        <p class="footer-heading" id="foot-tech">原理與數據</p>
+        <ul class="footer-list">
+          <li><a href="/how">怎麼選字</a></li>
+          <li><a href="/benchmark">基準測試</a></li>
+          <li><a href="/kpi">每版 KPI</a></li>
+          <li><a href="/paper">論文</a></li>
+          <li><a href="/project-key">技術對照</a></li>
+          <li><a href="/updates">更新紀錄</a></li>
+          <li><a href="/roadmap" aria-current="page">路線圖</a></li>
+        </ul>
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-about">
+        <p class="footer-heading" id="foot-about">專案與支援</p>
+        <ul class="footer-list">
+          <li><a href="/privacy">隱私與資料</a></li>
+          <li><a href="/licenses">開源與授權</a></li>
+          <li><a href="https://github.com/Nanako0129/BopoMola">GitHub</a></li>
+          <li><a href="https://github.com/Nanako0129/BopoMola/releases/latest">Releases</a></li>
+          <li><a href="https://www.patreon.com/cw/Nanako0129/membership">Patreon</a></li>
+        </ul>
+      </nav>
+    </div>
+    <div class="footer-meta">
+      <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-19">2026-12-19</time></span>
+    </div>
   </div>
-  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-19">2026-12-19</time></span></span></div>
-</div></footer>
+</footer>
 </body>
 </html>

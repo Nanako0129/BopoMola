@@ -20,143 +20,236 @@
 <meta name="twitter:description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）與 Fedora（DNF）官方簽章套件庫。">
 <meta name="twitter:image" content="https://bopomola.dev/og.png?v=4">
 <link rel="canonical" href="https://bopomola.dev/install">
-<meta name="theme-color" content="#F6F1E7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#161413" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FCFBF8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15191B" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
 <link rel="icon" href="/favicon.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/site.css?v=3">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "安裝", "item": "https://bopomola.dev/install"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/install", "name": "善解注音輸入法下載｜Mac、Windows 11、Linux 安裝教學", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 </head>
-<body>
-<nav class="site-nav" aria-label="網站"><div class="in">
-  <a class="home" href="/"><img class="nav-seal" src="/assets/shanjie-icon-64.png" alt="" width="24" height="24"><span>善解</span><span class="brand-en">BopoMola</span></a>
-  <a href="/try">試打</a>
-  <a href="/how">怎麼選字</a>
-  <a href="/install" aria-current="page">安裝</a>
-  <a href="/start">新手教學</a>
-  <a href="/guide">使用說明</a>
-  <a href="/updates">更新紀錄</a>
-  <a class="nav-sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
-  <a class="btn primary dl" href="/install#download">下載</a>
-</div></nav>
+<body class="page-install">
+<header class="site-nav">
+  <div class="in shell">
+    <a class="home" href="/">
+      <img class="nav-seal" src="/assets/shanjie-icon-64.png" alt="" width="30" height="30" decoding="async">
+      <span class="brand-zh">善解</span>
+      <span class="brand-en">BopoMola</span>
+    </a>
+
+    <nav id="site-links" class="site-nav-links" aria-label="主要導覽">
+      <a href="/try">線上試打</a>
+      <a href="/how">怎麼選字</a>
+      <a class="nav-mobile-only" href="/install" aria-current="page">安裝</a>
+      <a href="/start">新手教學</a>
+      <a href="/guide">使用說明</a>
+      <a class="nav-mobile-only" href="/faq">常見問題</a>
+      <a href="/updates">更新紀錄</a>
+      <a class="nav-mobile-only" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
+    </nav>
+
+    <div class="end">
+      <a class="nav-sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
+      <div class="theme-control" data-theme-slot></div>
+      <a class="btn primary dl" href="/install" aria-current="page">下載</a>
+      <button type="button" class="nav-toggle" aria-controls="site-links" aria-expanded="false" aria-label="開啟導覽選單">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 7h16M4 12h16M4 17h16"></path>
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
 <main>
 
-<h1>安裝善解輸入法</h1>
-<p class="sub">支援 macOS 14（Sonoma）以上（Apple 晶片）、<a href="#windows">Windows 10 22H2／11（x64 與 ARM64，皆支援 32 位元程式）</a>與 <a href="#linux">Linux（Ubuntu／Debian／Fedora，x86_64 與 ARM64）</a>，內建注音、雙拼與漢語拼音。善解是開源軟體（Apache-2.0），除了檢查更新不連網；三平台皆具官方簽章與驗證：macOS 經 Apple Developer ID 簽章與 Apple 公證，Windows 具 Authenticode 數位簽章，Linux 套件庫與手動下載校驗檔以離線 Ed25519 GPG 主金鑰認證的簽章子金鑰簽章。</p>
-
-<ul class="toc" aria-label="本頁目錄">
-  <li><a href="#download">macOS 安裝程式</a></li><li><a href="#homebrew">Homebrew（macOS）</a></li><li><a href="#first-use">第一次使用（macOS）</a></li>
-  <li><a href="#update">更新（macOS）</a></li><li><a href="#switch">換安裝方式（macOS）</a></li><li><a href="#uninstall">解除安裝（macOS）</a></li>
-  <li><a href="#windows">Windows 版</a></li><li><a href="#linux">Linux 版</a></li>
-</ul>
-
-<h2 id="download">Mac 注音輸入法下載：macOS 安裝程式（推薦）</h2>
-<p>到 GitHub Releases 下載 <code>bopomola-&lt;版本&gt;-macos-installer.zip</code>（v1.0.0 為 <code>bopomola-installer-&lt;版本&gt;.zip</code>，v0.9.1 及以前為 <code>shanjie-installer-&lt;版本&gt;.zip</code>），解壓縮後打開「安裝善解輸入法」，照四個步驟：歡迎、安裝、到系統設定加入、試打。</p>
-<p class="note"><strong>簽章與公證：</strong><code>善解輸入法.app</code> 與 <code>安裝善解輸入法.app</code> 皆經 Apple Developer ID Application 數位簽章、啟用 Hardened Runtime，並通過 Apple 公證且附帶公證票據（Notarized &amp; stapled），通過 macOS Gatekeeper 驗證；內建 Sparkle 更新於安裝前驗證 EdDSA 簽章。</p>
-<div class="actions"><a class="btn primary" href="https://github.com/Nanako0129/BopoMola/releases/latest">到 GitHub Releases 下載最新版</a></div>
-<p>歡迎頁有兩個並列的選項，沒有預設：</p>
-<div class="table">
-<table>
-<thead><tr><th></th><th>這台 Mac</th><th>只有我的帳號</th></tr></thead>
-<tbody>
-<tr><th>位置</th><td><code>/Library/Input Methods</code>，檔案由系統保護</td><td><code>~/Library/Input Methods</code></td></tr>
-<tr><th>安全輸入</th><td>有程式開著安全輸入時（密碼管理器、終端機的「加密的鍵盤輸入」），善解照常能用</td><td>系統會暫時停用善解</td></tr>
-<tr><th>安裝與更新</th><td>各要輸入一次管理員密碼</td><td>不需要密碼、一鍵更新</td></tr>
-<tr><th>其他帳號</th><td>都能用</td><td>看不到</td></tr>
-</tbody>
-</table>
+<div class="guide-head">
+  <h1>安裝善解輸入法</h1>
+  <p class="sub">選擇你的作業系統，依步驟完成安裝與啟用。開源免費（Apache-2.0）、除檢查更新外不連網；macOS、Windows、Linux 三平台皆具官方簽章與驗證。</p>
+  <nav class="platform-nav" aria-label="選擇作業系統">
+    <a href="#download" data-platform="macos" aria-current="location">macOS <span class="platform-sub">Apple 晶片</span></a>
+    <a href="#windows" data-platform="windows">Windows <span class="platform-sub">10／11 x64・ARM64</span></a>
+    <a href="#linux" data-platform="linux">Linux <span class="platform-sub">Ubuntu／Debian／Fedora</span></a>
+  </nav>
 </div>
-<p class="note">兩種之間可以重新打開安裝程式切換，學習資料與設定不受影響；換了位置之後要登出再登入一次。第一次裝給這台 Mac 時，登入後還要到系統設定加入，安裝程式最後一頁會寫步驟。</p>
 
-<h2 id="homebrew">Homebrew（macOS）</h2>
-<p>Homebrew 只裝在你的帳號。原本透過 <code>nanako0129/tap/shanjie</code> 安裝的使用者，執行 <code>brew update</code> 時會依 tap 的 <code>cask_renames.json</code> 自動移轉到 <code>bopomola</code>。</p>
-<pre><code>brew install --cask nanako0129/tap/bopomola
+<details class="doc-toc-mobile">
+  <summary>本頁內容</summary>
+  <nav aria-label="本頁目錄（行動版）">
+    <ul class="side-toc-list">
+      <li><a href="#download">macOS 安裝程式</a></li>
+      <li><a href="#homebrew">Homebrew（macOS）</a></li>
+      <li><a href="#first-use">第一次使用（macOS）</a></li>
+      <li><a href="#update">更新（macOS）</a></li>
+      <li><a href="#switch">換安裝方式（macOS）</a></li>
+      <li><a href="#uninstall">解除安裝（macOS）</a></li>
+      <li><a href="#windows">Windows 版</a></li>
+      <li><a href="#linux">Linux 版（APT／DNF）</a></li>
+      <li><a href="#linux-first-use">Linux 首次使用與手動下載</a></li>
+    </ul>
+  </nav>
+</details>
+
+<div class="guide-layout">
+  <aside class="guide-aside">
+    <nav aria-label="本頁目錄" data-toc-spy>
+      <p class="side-toc-title">本頁內容</p>
+      <div class="side-toc-group">
+        <p class="side-toc-group-label">macOS</p>
+        <ul class="side-toc-list">
+          <li><a href="#download" data-platform-group="macos" aria-current="location">安裝程式（推薦）</a></li>
+          <li><a href="#homebrew" data-platform-group="macos">Homebrew</a></li>
+          <li><a href="#first-use" data-platform-group="macos">第一次使用</a></li>
+          <li><a href="#update" data-platform-group="macos">更新</a></li>
+          <li><a href="#switch" data-platform-group="macos">換安裝方式</a></li>
+          <li><a href="#uninstall" data-platform-group="macos">解除安裝與資料位置</a></li>
+        </ul>
+      </div>
+      <div class="side-toc-group">
+        <p class="side-toc-group-label">Windows</p>
+        <ul class="side-toc-list">
+          <li><a href="#windows" data-platform-group="windows">Windows 10／11 安裝與設定</a></li>
+        </ul>
+      </div>
+      <div class="side-toc-group">
+        <p class="side-toc-group-label">Linux</p>
+        <ul class="side-toc-list">
+          <li><a href="#linux" data-platform-group="linux">Linux 套件庫與驗證</a></li>
+          <li><a href="#linux-apt" data-platform-group="linux">Ubuntu／Debian（APT）</a></li>
+          <li><a href="#linux-dnf" data-platform-group="linux">Fedora 44／45（DNF）</a></li>
+          <li><a href="#linux-first-use" data-platform-group="linux">首次使用與手動下載</a></li>
+        </ul>
+      </div>
+    </nav>
+  </aside>
+
+  <div class="guide-body">
+    <section class="platform-section" aria-labelledby="download">
+      <h2 id="download">macOS 安裝程式（推薦）</h2>
+      <div class="platform-meta">
+        <span>macOS 14（Sonoma）以上 · Apple 晶片</span>
+        <span><span class="platform-trust-ok" aria-hidden="true">✓</span> Apple Developer ID 簽章與公證（Notarized &amp; stapled），Sparkle 更新驗證 EdDSA 簽章</span>
+      </div>
+      <div class="platform-cta">
+        <a class="btn primary" href="https://github.com/Nanako0129/BopoMola/releases/latest">前往 GitHub Releases 下載最新版</a>
+        <span class="platform-cta-hint">檔案：<code>bopomola-&lt;版本&gt;-macos-installer.zip</code></span>
+      </div>
+
+      <p>到 GitHub Releases 下載 <code>bopomola-&lt;版本&gt;-macos-installer.zip</code>（v1.0.0 為 <code>bopomola-installer-&lt;版本&gt;.zip</code>，v0.9.1 及以前為 <code>shanjie-installer-&lt;版本&gt;.zip</code>），解壓縮後打開「安裝善解輸入法」，依四個步驟完成：歡迎、安裝、到系統設定加入、試打。</p>
+      <p class="note"><strong>簽章與公證：</strong><code>善解輸入法.app</code> 與 <code>安裝善解輸入法.app</code> 皆經 Apple Developer ID Application 數位簽章、啟用 Hardened Runtime，並通過 Apple 公證且附帶公證票據（Notarized &amp; stapled），通過 macOS Gatekeeper 驗證；內建 Sparkle 更新於安裝前驗證 EdDSA 簽章。</p>
+
+      <p>歡迎頁提供兩個並列的安裝位置，沒有預設：</p>
+      <div class="table">
+        <table>
+          <thead><tr><th></th><th>這台 Mac</th><th>只有我的帳號</th></tr></thead>
+          <tbody>
+            <tr><th>位置</th><td><code>/Library/Input Methods</code>，檔案由系統保護</td><td><code>~/Library/Input Methods</code></td></tr>
+            <tr><th>安全輸入</th><td>有程式開著安全輸入時（密碼管理器、終端機的「加密的鍵盤輸入」），善解照常能用</td><td>系統會暫時停用善解</td></tr>
+            <tr><th>安裝與更新</th><td>各要輸入一次管理員密碼</td><td>不需要密碼、一鍵更新</td></tr>
+            <tr><th>其他帳號</th><td>都能用</td><td>看不到</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">兩種之間可以重新打開安裝程式切換，學習資料與設定不受影響；換了位置之後要登出再登入一次。第一次裝給這台 Mac 時，登入後還要到系統設定加入，安裝程式最後一頁會寫步驟。</p>
+
+      <h2 id="homebrew">Homebrew（macOS）</h2>
+      <p>Homebrew 只裝在你的帳號。原本透過 <code>nanako0129/tap/shanjie</code> 安裝的使用者，執行 <code>brew update</code> 時會依 tap 的 <code>cask_renames.json</code> 自動移轉到 <code>bopomola</code>。</p>
+      <pre><code>brew install --cask nanako0129/tap/bopomola
 "$HOME/Library/Input Methods/善解輸入法.app/Contents/Helpers/善解輸入法"</code></pre>
-<p>第二行登記並啟用善解：macOS 問要不要允許「善解輸入法」啟用時按「允許」。結束碼是 3、輸入選單裡也還沒有善解時，表示系統還沒接受：到「系統設定 → 鍵盤 → 輸入方式」按「+」，選「繁體中文」裡的「善解輸入法」，按「加入」。</p>
+      <p>第二行登記並啟用善解：macOS 問要不要允許「善解輸入法」啟用時按「允許」。結束碼是 3、輸入選單裡也還沒有善解時，表示系統還沒接受：到「系統設定 → 鍵盤 → 輸入方式」按「+」，選「繁體中文」裡的「善解輸入法」，按「加入」。</p>
 
-<section class="sponsor-box" id="sponsor" aria-labelledby="sponsor-heading">
-  <div class="sponsor-box-copy">
-    <p class="sponsor-box-title" id="sponsor-heading">支持善解持續開發</p>
-    <p>善解是一個人利用空閒時間開發、免費開源的專案。贊助會用在模型訓練的雲端運算、測試與發版的基礎設施，以及持續改進選字的時間。</p>
-  </div>
-  <a class="btn sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">在 Patreon 贊助</a>
-</section>
+      <h2 id="first-use">第一次使用（macOS）</h2>
+      <ul>
+        <li>在選單列的輸入法選單選「善解輸入法」。選單裡找不到時，到「系統設定 → 鍵盤 → 輸入方式」按「+」，在「繁體中文」裡加入「善解輸入法」。</li>
+        <li>標準注音、倚天鍵盤、雙拼與漢語拼音皆在善解的輸入選單或設定裡切換。</li>
+        <li>選單裡的「善解設定…」打開設定視窗：選單上的各項設定都能在裡面改，另外有候選窗的方向（橫排或直排）與玻璃深淺。</li>
+        <li>剛裝好先看 5 分鐘<a href="/start">新手教學</a>（含中英混打設定）；完整規則與每個開關的預設值見<a href="/guide">使用說明</a>。</li>
+      </ul>
 
-<h2 id="first-use">第一次使用（macOS）</h2>
-<ul>
-<li>在選單列的輸入法選單選「善解輸入法」。選單裡找不到時，到「系統設定 → 鍵盤 → 輸入方式」按「+」，在「繁體中文」裡加入「善解輸入法」。</li>
-<li>標準注音、倚天鍵盤、雙拼與漢語拼音皆在善解的輸入選單或設定裡切換。</li>
-<li>選單裡的「善解設定…」打開設定視窗：選單上的各項設定都能在裡面改，另外有候選窗的方向（橫排或直排）與玻璃深淺。</li>
-<li>剛裝好先看 5 分鐘<a href="/start">新手教學</a>（含中英混打設定）；完整規則與每個開關的預設值見<a href="/guide">使用說明</a>。</li>
-</ul>
+      <h2 id="update">更新（macOS）</h2>
+      <p>設定的「關於」頁有版本、內附模型的列表、「自動檢查更新」（預設開）與「立即檢查」。開著時善解每天最多連線一次，到 GitHub 讀取有沒有新版本；有新版本時，「關於」頁多一顆「更新到 X」、輸入選單多一項「有新版本 X，按此更新…」，按下才下載，安裝前驗證簽章。v0.8.0 起，有新版本時也會發一則系統通知提醒（每天最多一則，可以在「關於」頁關掉）。善解不會自己跳出視窗，也不會沒經過你按下就安裝。連線的細節見<a href="/privacy#update-check">隱私與資料</a>。</p>
+      <ul>
+        <li>v0.4.6 以前的版本還沒有自動更新，要照當初安裝的方式手動升級一次：安裝程式重新裝，或 <code>brew upgrade --cask nanako0129/tap/bopomola</code>（要指名，一般的 <code>brew upgrade</code> 可能略過這個 cask）。</li>
+        <li>選字記憶和設定放在 App 外面，升級不會動到。</li>
+        <li>升級後選單裡找不到善解時，到「系統設定 → 鍵盤 → 輸入方式」把它加回來。</li>
+        <li>更新後如果某個 App 打不出字，把那個 App 完全結束（<kbd>⌘</kbd><kbd>Q</kbd>）再打開。</li>
+      </ul>
 
-<h2 id="update">更新（macOS）</h2>
-<p>設定的「關於」頁有版本、內附模型的列表、「自動檢查更新」（預設開）與「立即檢查」。開著時善解每天最多連線一次，到 GitHub 讀取有沒有新版本；有新版本時，「關於」頁多一顆「更新到 X」、輸入選單多一項「有新版本 X，按此更新…」，按下才下載，安裝前驗證簽章。v0.8.0 起，有新版本時也會發一則系統通知提醒（每天最多一則，可以在「關於」頁關掉）。善解不會自己跳出視窗，也不會沒經過你按下就安裝。連線的細節見<a href="/privacy#update-check">隱私與資料</a>。</p>
-<ul>
-<li>v0.4.6 以前的版本還沒有自動更新，要照當初安裝的方式手動升級一次：安裝程式重新裝，或 <code>brew upgrade --cask nanako0129/tap/bopomola</code>（要指名，一般的 <code>brew upgrade</code> 可能略過這個 cask）。</li>
-<li>選字記憶和設定放在 App 外面，升級不會動到。</li>
-<li>升級後選單裡找不到善解時，到「系統設定 → 鍵盤 → 輸入方式」把它加回來。</li>
-<li>更新後如果某個 App 打不出字，把那個 App 完全結束（<kbd>⌘</kbd><kbd>Q</kbd>）再打開。</li>
-</ul>
+      <h2 id="switch">換安裝方式（macOS）</h2>
+      <p>兩種方式不要混用。從 Homebrew 換成安裝程式，先執行：</p>
+      <pre><code>brew uninstall --cask nanako0129/tap/bopomola</code></pre>
+      <p>從安裝程式換成 Homebrew，先刪掉 <code>~/Library/Input Methods/善解輸入法.app</code>；裝給「這台 Mac」的那份要用管理員刪（見下面的解除安裝）。</p>
 
-<h2 id="switch">換安裝方式（macOS）</h2>
-<p>兩種方式不要混用。從 Homebrew 換成安裝程式，先執行：</p>
-<pre><code>brew uninstall --cask nanako0129/tap/bopomola</code></pre>
-<p>從安裝程式換成 Homebrew，先刪掉 <code>~/Library/Input Methods/善解輸入法.app</code>；裝給「這台 Mac」的那份要用管理員刪（見下面的解除安裝）。</p>
+      <h2 id="uninstall">解除安裝與資料位置（macOS）</h2>
+      <p>只有我的帳號：</p>
+      <pre><code>rm -rf "$HOME/Library/Input Methods/善解輸入法.app" "$HOME/Library/Input Methods/.shanjie-previous"</code></pre>
+      <p>這台 Mac（要管理員）：</p>
+      <pre><code>sudo rm -rf "/Library/Input Methods/善解輸入法.app" "/Library/Input Methods/.shanjie-previous"</code></pre>
+      <p>學習資料與設定在每個帳號自己的沙盒資料夾，用過善解的每個帳號各自刪：</p>
+      <pre><code>rm -rf "$HOME/Library/Containers/com.nyanako.inputmethod.shanjie"</code></pre>
+      <p>最後到「系統設定 → 鍵盤 → 輸入方式」把善解移除，登出再登入一次。</p>
+    </section>
 
-<h2 id="uninstall">解除安裝與資料位置（macOS）</h2>
-<p>只有我的帳號：</p>
-<pre><code>rm -rf "$HOME/Library/Input Methods/善解輸入法.app" "$HOME/Library/Input Methods/.shanjie-previous"</code></pre>
-<p>這台 Mac（要管理員）：</p>
-<pre><code>sudo rm -rf "/Library/Input Methods/善解輸入法.app" "/Library/Input Methods/.shanjie-previous"</code></pre>
-<p>學習資料與設定在每個帳號自己的沙盒資料夾，用過善解的每個帳號各自刪：</p>
-<pre><code>rm -rf "$HOME/Library/Containers/com.nyanako.inputmethod.shanjie"</code></pre>
-<p>最後到「系統設定 → 鍵盤 → 輸入方式」把善解移除，登出再登入一次。</p>
+    <section class="platform-section" aria-labelledby="windows">
+      <h2 id="windows">Windows 版（Windows 10 22H2／11）</h2>
+      <div class="platform-meta">
+        <span>64 位元 x64 與 ARM64（皆支援 32 位元程式；ARM64 另支援模擬 x64 程式）</span>
+        <span><span class="platform-trust-ok" aria-hidden="true">✓</span> Authenticode 數位簽章（發行者：Open Source Developer Tsung-Han Tsai）</span>
+      </div>
+      <div class="platform-cta">
+        <a class="btn primary" href="https://github.com/Nanako0129/BopoMola/releases/latest">前往 GitHub Releases 下載 Windows 版</a>
+        <span class="platform-cta-hint"><code>bopomola-&lt;版本&gt;-x64-setup.exe</code> ／ <code>bopomola-&lt;版本&gt;-arm64-setup.exe</code></span>
+      </div>
 
-<h2 id="windows">Windows 11／10 注音輸入法下載：Windows 版</h2>
-<p>需要 Windows 10 22H2 或 Windows 11 的 64 位元版本（x64 或 ARM64）；x64 與 ARM64 的安裝檔都一併支援 64 位元 Windows 上執行的 32 位元應用程式，ARM64 版另外支援 ARM64 機器上模擬執行的 x64 應用程式（不支援 32 位元 Windows 作業系統）。安裝要系統管理員授權，裝好後這台電腦的所有使用者都能用；UAC（使用者帳戶控制）不能關掉。</p>
-<ol>
-<li>到 GitHub Releases 下載 <code>bopomola-&lt;版本&gt;-x64-setup.exe</code>（ARM64 版 Windows 下載 <code>bopomola-&lt;版本&gt;-arm64-setup.exe</code>）。可以用旁邊的 <code>.sha256</code> 核對：在 PowerShell 執行 <code>Get-FileHash .\bopomola-&lt;版本&gt;-x64-setup.exe -Algorithm SHA256</code>（檔名換成你下載的那一個），結果要和 <code>.sha256</code> 裡的那一串相同（大小寫不計），對不上就不要裝。</li>
-<li>按兩下執行。v1.3.0 起安裝檔有數位簽章；如果 SmartScreen 攔下，按「其他資訊」確認發行者是 Open Source Developer Tsung-Han Tsai，再按「仍要執行」。</li>
-<li>歡迎頁顯示「善解輸入法 &lt;版本&gt;」，按「安裝」。UAC 視窗寫著「已驗證的發行者: Open Source Developer Tsung-Han Tsai」，按「是」。</li>
-<li>完成頁顯示「已經裝好了」。按 <kbd>Win</kbd>＋<kbd>空白鍵</kbd> 選「善解輸入法」；v1.1.0 起首次安裝會嘗試自動將善解加入安裝者帳號的「已安裝的鍵盤」清單。若是從舊版升級、其他本機帳號或清單裡沒看到，到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」（Windows 10 是「設定 → 時間與語言 → 語言 → 繁體中文 (台灣) → 選項 → 新增鍵盤」）；清單裡還沒有善解時請勿先移除微軟注音。</li>
-</ol>
-<div class="actions"><a class="btn primary" href="https://github.com/Nanako0129/BopoMola/releases/latest">到 GitHub Releases 下載最新版</a></div>
-<ul>
-<li>工作列的「解／英」圖示：按左鍵切換中英，按右鍵開常用開關與設定；開始功能表的「善解輸入法設定」也能打開設定。</li>
-<li>和 Mac 版的差別：
-  <ul>
-    <li>按鍵預設照微軟注音習慣（設定的「按鍵習慣」可切回 Mac；小麥注音標點排列與自訂半形符號只在 Mac 習慣下生效）。</li>
-    <li>中英切換可直接單按 <kbd>Shift</kbd>（v1.2.0 起預設開，可在「善解輸入法設定 → 選字」調整開關或選擇兩側／左／右 <kbd>Shift</kbd>），也可用 <kbd>Ctrl</kbd>＋空白鍵或點工作列「解／英」圖示，三者雙向同步；v1.3.0 起，預設微軟注音按鍵習慣下，Caps Lock 開啟時在中文模式仍可輸入注音，切到英文模式後可打大寫英文；切換輸入法仍用 <kbd>Win</kbd>＋空白鍵（Caps Lock 不切換輸入法）。</li>
-    <li>組字中途按 <kbd>Shift</kbd>＋字母只插入一個半形大寫字母（照微軟注音），不開英文段；要打整段英文，請在組字區空著時以 <kbd>Shift</kbd>＋字母起頭、切到英文（<kbd>Ctrl</kbd>＋空白鍵或工作列「解／英」圖示），或將按鍵習慣改回 Mac。</li>
-    <li>沒有毛玻璃透明度設定；有新版時由系統通知、設定 → 關於或工作列「解／英」圖示右鍵選單提示，需自行從 GitHub Releases 下載安裝檔更新。</li>
-    <li>Windows 系統設定的「鍵盤選項」開不了善解設定，請從工作列「解／英」圖示按右鍵或開始功能表的「善解輸入法設定」開啟。</li>
-  </ul>
-</li>
-<li>更新：單機桌面環境請下載新的 <code>setup.exe</code> 執行，按「更新」（設定與選字記憶會保留；升級前已開著的程式若被提示檔案使用中，按一次「繼續」即可，完成後重開這些程式即套用新版）。</li>
-<li>大量部署：以系統管理員開命令列，執行 <code>msiexec /i bopomola-&lt;版本&gt;-x64.msi /qn</code>（無介面靜默升級，不需立即重開機）。若單機直接雙擊 <code>.msi</code> 覆蓋升級而跳出「檔案使用中」視窗，因 Windows Installer 會在驗證新版與移除舊版兩階段各檢查一次，請<strong>兩次都按「忽略」</strong>即可完成，或改用 <code>setup.exe</code>／<code>/qn</code> 靜默升級。</li>
-<li>ARM64 版 Windows：用 <code>bopomola-&lt;版本&gt;-arm64-setup.exe</code>，步驟相同；大量部署用 <code>msiexec /i bopomola-&lt;版本&gt;-arm64.msi /qn</code>。x64 的安裝程式在 ARM64 上會提示改用 <code>arm64</code> 的檔並結束，什麼都不會裝。</li>
-<li>解除安裝：設定 → 應用程式 → 已安裝的應用程式（Windows 10 是「應用程式與功能」）→ 善解輸入法 → 解除安裝，可以選要不要保留設定與選字記憶（預設都保留）。</li>
-</ul>
+      <p>需要 Windows 10 22H2 或 Windows 11 的 64 位元版本（x64 或 ARM64，不支援 32 位元 Windows 作業系統）。安裝要系統管理員授權，裝好後這台電腦的所有使用者都能用；UAC（使用者帳戶控制）不能關掉。</p>
+      <ol>
+        <li>到 GitHub Releases 下載 <code>bopomola-&lt;版本&gt;-x64-setup.exe</code>（ARM64 版 Windows 下載 <code>bopomola-&lt;版本&gt;-arm64-setup.exe</code>）。可以用旁邊的 <code>.sha256</code> 核對：在 PowerShell 執行 <code>Get-FileHash .\bopomola-&lt;版本&gt;-x64-setup.exe -Algorithm SHA256</code>（檔名換成你下載的那一個），結果要和 <code>.sha256</code> 裡的那一串相同（大小寫不計），對不上就不要裝。</li>
+        <li>按兩下執行。v1.3.0 起安裝檔有數位簽章；如果 SmartScreen 攔下，按「其他資訊」確認發行者是 Open Source Developer Tsung-Han Tsai，再按「仍要執行」。</li>
+        <li>歡迎頁顯示「善解輸入法 &lt;版本&gt;」，按「安裝」。UAC 視窗寫著「已驗證的發行者: Open Source Developer Tsung-Han Tsai」，按「是」。</li>
+        <li>完成頁顯示「已經裝好了」。按 <kbd>Win</kbd>＋<kbd>空白鍵</kbd> 選「善解輸入法」；v1.1.0 起首次安裝會嘗試自動將善解加入安裝者帳號的「已安裝的鍵盤」清單。若是從舊版升級、其他本機帳號或清單裡沒看到，到「設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤」加入「善解輸入法」（Windows 10 是「設定 → 時間與語言 → 語言 → 繁體中文 (台灣) → 選項 → 新增鍵盤」）；清單裡還沒有善解時請勿先移除微軟注音。</li>
+      </ol>
+      <ul>
+        <li>工作列的「解／英」圖示：按左鍵切換中英，按右鍵開常用開關與設定；開始功能表的「善解輸入法設定」也能打開設定。</li>
+        <li>和 Mac 版的差別：
+          <ul>
+            <li>按鍵預設照微軟注音習慣（設定的「按鍵習慣」可切回 Mac；小麥注音標點排列與自訂半形符號只在 Mac 習慣下生效）。</li>
+            <li>中英切換可直接單按 <kbd>Shift</kbd>（v1.2.0 起預設開，可在「善解輸入法設定 → 選字」調整開關或選擇兩側／左／右 <kbd>Shift</kbd>），也可用 <kbd>Ctrl</kbd>＋空白鍵或點工作列「解／英」圖示，三者雙向同步；v1.3.0 起，預設微軟注音按鍵習慣下，Caps Lock 開啟時在中文模式仍可輸入注音，切到英文模式後可打大寫英文；切換輸入法仍用 <kbd>Win</kbd>＋空白鍵（Caps Lock 不切換輸入法）。</li>
+            <li>組字中途按 <kbd>Shift</kbd>＋字母只插入一個半形大寫字母（照微軟注音），不開英文段；要打整段英文，請在組字區空著時以 <kbd>Shift</kbd>＋字母起頭、切到英文（<kbd>Ctrl</kbd>＋空白鍵或工作列「解／英」圖示），或將按鍵習慣改回 Mac。</li>
+            <li>沒有毛玻璃透明度設定；有新版時由系統通知、設定 → 關於或工作列「解／英」圖示右鍵選單提示，需自行從 GitHub Releases 下載安裝檔更新。</li>
+            <li>Windows 系統設定的「鍵盤選項」開不了善解設定，請從工作列「解／英」圖示按右鍵或開始功能表的「善解輸入法設定」開啟。</li>
+          </ul>
+        </li>
+        <li>更新：單機桌面環境請下載新的 <code>setup.exe</code> 執行，按「更新」（設定與選字記憶會保留；升級前已開著的程式若被提示檔案使用中，按一次「繼續」即可，完成後重開這些程式即套用新版）。</li>
+        <li>大量部署：以系統管理員開命令列，執行 <code>msiexec /i bopomola-&lt;版本&gt;-x64.msi /qn</code>（無介面靜默升級，不需立即重開機）。若單機直接雙擊 <code>.msi</code> 覆蓋升級而跳出「檔案使用中」視窗，因 Windows Installer 會在驗證新版與移除舊版兩階段各檢查一次，請<strong>兩次都按「忽略」</strong>即可完成，或改用 <code>setup.exe</code>／<code>/qn</code> 靜默升級。</li>
+        <li>ARM64 版 Windows：用 <code>bopomola-&lt;版本&gt;-arm64-setup.exe</code>，步驟相同；大量部署用 <code>msiexec /i bopomola-&lt;版本&gt;-arm64.msi /qn</code>。x64 的安裝程式在 ARM64 上會提示改用 <code>arm64</code> 的檔並結束，什麼都不會裝。</li>
+        <li>解除安裝：設定 → 應用程式 → 已安裝的應用程式（Windows 10 是「應用程式與功能」）→ 善解輸入法 → 解除安裝，可以選要不要保留設定與選字記憶（預設都保留）。</li>
+      </ul>
+    </section>
 
-<h2 id="linux">Linux 注音輸入法下載：Linux 版（Ubuntu／Debian／Fedora）</h2>
-<p>支援 Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45（<code>x86_64</code> 與 <code>arm64</code>／<code>aarch64</code>），支援 IBus（GNOME）與 fcitx5（KDE Plasma 等）。官方套件庫（<code>https://pkg.bopomola.dev</code>）以離線 Ed25519 主金鑰認證的簽章子金鑰簽章，設定前請先下載並核對公鑰指紋 <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>。</p>
+    <section class="platform-section" aria-labelledby="linux">
+      <h2 id="linux">Linux 版（Ubuntu／Debian／Fedora）</h2>
+      <div class="platform-meta">
+        <span>Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45（<code>x86_64</code> 與 <code>arm64</code>／<code>aarch64</code>）· IBus（GNOME）與 fcitx5（KDE Plasma 等）</span>
+        <span><span class="platform-trust-ok" aria-hidden="true">✓</span> 官方套件庫 <code>https://pkg.bopomola.dev</code>（離線 Ed25519 GPG 主金鑰認證子金鑰簽章）</span>
+      </div>
+      <div class="fingerprint-box">
+        官方簽章公鑰主指紋（設定套件庫前請核對）：<br>
+        <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>
+      </div>
 
-<h3>Ubuntu／Debian（官方 APT 套件庫）</h3>
-<p>1. 下載官方簽章公鑰至暫存檔，顯示並核對主指紋（須為 <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>）通過後再安裝至本機（下載或驗證失敗時不會覆寫既有金鑰）：</p>
-<pre><code>tmp="$(mktemp)"
+      <h3 id="linux-apt">Ubuntu／Debian（官方 APT 套件庫）</h3>
+      <p>1. 下載官方簽章公鑰至暫存檔，顯示並核對主指紋（須為 <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>）通過後再安裝至本機（下載或驗證失敗時不會覆寫既有金鑰）：</p>
+      <pre><code>tmp="$(mktemp)"
 curl -fsSL https://pkg.bopomola.dev/gpg.asc -o "$tmp" &amp;&amp;
   gpg --show-keys --with-fingerprint "$tmp" &amp;&amp;
   keys="$(gpg --batch --show-keys --with-colons --with-fingerprint "$tmp")" &amp;&amp;
   printf '%s\n' "$keys" | awk -F: '$1=="sec"||$1=="ssb"{bad=1} $1=="pub"{p++; want=1} $1=="fpr"&amp;&amp;want{f=$10; want=0} END{exit !(p==1 &amp;&amp; !bad &amp;&amp; f=="4B8BB98026FF13EF7843713890B6CBC9051F9E24")}' &amp;&amp;
   sudo install -D -m 0644 "$tmp" /usr/share/keyrings/bopomola.asc
 rm -f "$tmp"</code></pre>
-<p>2. 建立 deb822 來源設定檔 <code>/etc/apt/sources.list.d/bopomola.sources</code>：</p>
-<pre><code>cat &lt;&lt;EOF | sudo tee /etc/apt/sources.list.d/bopomola.sources &gt;/dev/null
+      <p>2. 建立 deb822 來源設定檔 <code>/etc/apt/sources.list.d/bopomola.sources</code>：</p>
+      <pre><code>cat &lt;&lt;EOF | sudo tee /etc/apt/sources.list.d/bopomola.sources &gt;/dev/null
 Types: deb
 URIs: https://pkg.bopomola.dev/apt
 Suites: $(. /etc/os-release &amp;&amp; echo "$VERSION_CODENAME")
@@ -164,29 +257,29 @@ Components: main
 By-Hash: force
 Signed-By: /usr/share/keyrings/bopomola.asc
 EOF</code></pre>
-<p>3. 更新索引並安裝（IBus 使用者裝 <code>bopomola-engine</code> 與 <code>bopomola-settings</code>；使用 fcitx5 請一併安裝 <code>bopomola-fcitx5</code>）：</p>
-<pre><code>sudo apt update &amp;&amp; sudo apt install bopomola-engine bopomola-settings
+      <p>3. 更新索引並安裝（IBus／GNOME 使用者裝 <code>bopomola-engine</code> 與 <code>bopomola-settings</code>；使用 fcitx5／KDE 請一併安裝 <code>bopomola-fcitx5</code>）：</p>
+      <pre><code>sudo apt update &amp;&amp; sudo apt install bopomola-engine bopomola-settings
 # 若使用 fcitx5：
 # sudo apt install bopomola-fcitx5</code></pre>
-<p>更新：<code>sudo apt update &amp;&amp; sudo apt upgrade</code>。解除安裝並移除套件庫與本機使用者資料（僅採用絕對路徑的 <code>XDG_CONFIG_HOME</code>／<code>XDG_DATA_HOME</code>／<code>XDG_CACHE_HOME</code>，未設或相對路徑時改清預設的 <code>~/.config</code>、<code>~/.local/share</code>、<code>~/.cache</code>）：</p>
-<pre><code>sudo apt purge 'bopomola-*'
+      <p>更新：<code>sudo apt update &amp;&amp; sudo apt upgrade</code>。解除安裝並移除套件庫與本機使用者資料（僅採用絕對路徑的 <code>XDG_CONFIG_HOME</code>／<code>XDG_DATA_HOME</code>／<code>XDG_CACHE_HOME</code>，未設或相對路徑時改清預設的 <code>~/.config</code>、<code>~/.local/share</code>、<code>~/.cache</code>）：</p>
+      <pre><code>sudo apt purge 'bopomola-*'
 sudo rm -f /etc/apt/sources.list.d/bopomola.sources /usr/share/keyrings/bopomola.asc
 case "${XDG_CONFIG_HOME:-}" in /*) c="$XDG_CONFIG_HOME" ;; *) c="$HOME/.config" ;; esac
 case "${XDG_DATA_HOME:-}" in /*) d="$XDG_DATA_HOME" ;; *) d="$HOME/.local/share" ;; esac
 case "${XDG_CACHE_HOME:-}" in /*) k="$XDG_CACHE_HOME" ;; *) k="$HOME/.cache" ;; esac
 for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done</code></pre>
 
-<h3>Fedora 44／45（官方 DNF 套件庫）</h3>
-<p>1. 下載官方簽章公鑰至暫存檔，顯示並核對主指紋（須為 <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>）通過後再安裝至本機（下載或驗證失敗時不會覆寫既有金鑰）：</p>
-<pre><code>tmp="$(mktemp)"
+      <h3 id="linux-dnf">Fedora 44／45（官方 DNF 套件庫）</h3>
+      <p>1. 下載官方簽章公鑰至暫存檔，顯示並核對主指紋（須為 <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>）通過後再安裝至本機（下載或驗證失敗時不會覆寫既有金鑰）：</p>
+      <pre><code>tmp="$(mktemp)"
 curl -fsSL https://pkg.bopomola.dev/gpg.asc -o "$tmp" &amp;&amp;
   gpg --show-keys --with-fingerprint "$tmp" &amp;&amp;
   keys="$(gpg --batch --show-keys --with-colons --with-fingerprint "$tmp")" &amp;&amp;
   printf '%s\n' "$keys" | awk -F: '$1=="sec"||$1=="ssb"{bad=1} $1=="pub"{p++; want=1} $1=="fpr"&amp;&amp;want{f=$10; want=0} END{exit !(p==1 &amp;&amp; !bad &amp;&amp; f=="4B8BB98026FF13EF7843713890B6CBC9051F9E24")}' &amp;&amp;
   sudo install -D -m 0644 "$tmp" /etc/pki/rpm-gpg/RPM-GPG-KEY-bopomola
 rm -f "$tmp"</code></pre>
-<p>2. 建立套件庫設定檔 <code>/etc/yum.repos.d/bopomola.repo</code>（固定使用本機金鑰檔並同時驗證套件與套件庫中繼資料簽章）：</p>
-<pre><code>sudo tee /etc/yum.repos.d/bopomola.repo &gt;/dev/null &lt;&lt;'EOF'
+      <p>2. 建立套件庫設定檔 <code>/etc/yum.repos.d/bopomola.repo</code>（固定使用本機金鑰檔並同時驗證套件與套件庫中繼資料簽章）：</p>
+      <pre><code>sudo tee /etc/yum.repos.d/bopomola.repo &gt;/dev/null &lt;&lt;'EOF'
 [bopomola]
 name=BopoMola
 baseurl=https://pkg.bopomola.dev/rpm/fedora/$releasever/$basearch/
@@ -195,65 +288,89 @@ gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-bopomola
 EOF</code></pre>
-<p>3. 安裝（使用 fcitx5 請一併安裝 <code>bopomola-fcitx5</code>）：</p>
-<pre><code>sudo dnf install bopomola-engine bopomola-settings
+      <p>3. 安裝（IBus／GNOME 使用者裝 <code>bopomola-engine</code> 與 <code>bopomola-settings</code>；使用 fcitx5／KDE 請一併安裝 <code>bopomola-fcitx5</code>）：</p>
+      <pre><code>sudo dnf install bopomola-engine bopomola-settings
 # 若使用 fcitx5：
 # sudo dnf install bopomola-fcitx5</code></pre>
-<p>更新：<code>sudo dnf upgrade</code>。解除安裝並移除套件庫與本機使用者資料（僅採用絕對路徑的 <code>XDG_CONFIG_HOME</code>／<code>XDG_DATA_HOME</code>／<code>XDG_CACHE_HOME</code>，未設或相對路徑時改清預設的 <code>~/.config</code>、<code>~/.local/share</code>、<code>~/.cache</code>）：</p>
-<pre><code>sudo dnf remove 'bopomola-*'
+      <p>更新：<code>sudo dnf upgrade</code>。解除安裝並移除套件庫與本機使用者資料（僅採用絕對路徑的 <code>XDG_CONFIG_HOME</code>／<code>XDG_DATA_HOME</code>／<code>XDG_CACHE_HOME</code>，未設或相對路徑時改清預設的 <code>~/.config</code>、<code>~/.local/share</code>、<code>~/.cache</code>）：</p>
+      <pre><code>sudo dnf remove 'bopomola-*'
 sudo rm -f /etc/yum.repos.d/bopomola.repo /etc/pki/rpm-gpg/RPM-GPG-KEY-bopomola
 case "${XDG_CONFIG_HOME:-}" in /*) c="$XDG_CONFIG_HOME" ;; *) c="$HOME/.config" ;; esac
 case "${XDG_DATA_HOME:-}" in /*) d="$XDG_DATA_HOME" ;; *) d="$HOME/.local/share" ;; esac
 case "${XDG_CACHE_HOME:-}" in /*) k="$XDG_CACHE_HOME" ;; *) k="$HOME/.cache" ;; esac
 for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done</code></pre>
 
-<h3>第一次使用與手動下載（Linux）</h3>
-<ul>
-<li>裝好後請重新登入桌面（或在 IBus 環境執行 <code>ibus restart</code>），再到 GNOME「設定 → 鍵盤 → 輸入來源」加入「善解輸入法（BopoMola）」，或於 fcitx5 設定工具加入「善解輸入法」。</li>
-<li>可從應用程式啟動器開啟「善解設定」，或執行 <code>/usr/libexec/bopomola/bopomola-settings</code> 調整鍵盤排列、詞包與各項開關。</li>
-<li><strong>手動下載（GitHub Releases）</strong>：若不透過套件庫，也可從 <a href="https://github.com/Nanako0129/BopoMola/releases/latest">GitHub Releases</a> 下載對應發行版與架構的 <code>bopomola-&lt;版本&gt;-linux-&lt;發行版&gt;-&lt;架構&gt;.tar.gz</code>、共用資料包 <code>bopomola-data</code>（<code>.deb</code> 或 <code>.noarch.rpm</code>），以及 <code>bopomola-linux-&lt;版本&gt;-SHA256SUMS</code> 與 <code>bopomola-linux-&lt;版本&gt;-SHA256SUMS.asc</code>，並以上述同一把官方公鑰（指紋 <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>）驗證簽章與雜湊後再安裝。</li>
-</ul>
+      <h3 id="linux-first-use">第一次使用與手動下載（Linux）</h3>
+      <ul>
+        <li>裝好後請重新登入桌面（或在 IBus 環境執行 <code>ibus restart</code>），再到 GNOME「設定 → 鍵盤 → 輸入來源」加入「善解輸入法（BopoMola）」，或於 fcitx5 設定工具加入「善解輸入法」。</li>
+        <li>可從應用程式啟動器開啟「善解設定」，或執行 <code>/usr/libexec/bopomola/bopomola-settings</code> 調整鍵盤排列、詞包與各項開關。</li>
+        <li><strong>手動下載（GitHub Releases）</strong>：若不透過套件庫，也可從 <a href="https://github.com/Nanako0129/BopoMola/releases/latest">GitHub Releases</a> 下載對應發行版與架構的 <code>bopomola-&lt;版本&gt;-linux-&lt;發行版&gt;-&lt;架構&gt;.tar.gz</code>、共用資料包 <code>bopomola-data</code>（<code>.deb</code> 或 <code>.noarch.rpm</code>），以及 <code>bopomola-linux-&lt;版本&gt;-SHA256SUMS</code> 與 <code>bopomola-linux-&lt;版本&gt;-SHA256SUMS.asc</code>，並以上述同一把官方公鑰（指紋 <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>）驗證簽章與雜湊後再安裝。</li>
+      </ul>
+    </section>
 
-<p class="next"><a href="/start">5 分鐘新手教學 →</a><a href="/guide">完整使用說明 →</a><a href="/faq">遇到狀況 →</a></p>
+    <section class="sponsor-box" id="sponsor" aria-labelledby="sponsor-heading">
+      <div class="sponsor-box-copy">
+        <p class="sponsor-box-title" id="sponsor-heading">支持善解持續開發</p>
+        <p>善解是一個人利用空閒時間開發、免費開源的專案。贊助會用在模型訓練的雲端運算、測試與發版的基礎設施，以及持續改進選字的時間。</p>
+      </div>
+      <a class="btn sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">在 Patreon 贊助</a>
+    </section>
+
+    <p class="next"><a href="/start">5 分鐘新手教學 →</a><a href="/guide">完整使用說明 →</a><a href="/faq">遇到狀況 →</a></p>
+  </div>
+</div>
 
 </main>
-<footer class="site-foot"><div class="in">
-  <div class="footer-grid">
-    <nav class="footer-col" aria-labelledby="foot-use">
-      <p class="footer-heading" id="foot-use">開始使用</p>
-      <ul class="footer-list">
-        <li><a href="/">首頁</a></li>
-        <li><a href="/try">線上試打</a></li>
-        <li><a href="/install" aria-current="page">安裝</a></li>
-        <li><a href="/start">新手教學</a></li>
-        <li><a href="/guide">使用說明</a></li>
-        <li><a href="/faq">常見問題</a></li>
-      </ul>
-    </nav>
-    <nav class="footer-col" aria-labelledby="foot-tech">
-      <p class="footer-heading" id="foot-tech">原理與數據</p>
-      <ul class="footer-list">
-        <li><a href="/how">怎麼選字</a></li>
-        <li><a href="/benchmark">基準測試</a></li>
-        <li><a href="/kpi">每版 KPI</a></li>
-        <li><a href="/paper">論文</a></li>
-        <li><a href="/project-key">Project Key 對照</a></li>
-        <li><a href="/updates">更新紀錄</a></li>
-        <li><a href="/roadmap">路線圖</a></li>
-      </ul>
-    </nav>
-    <nav class="footer-col" aria-labelledby="foot-about">
-      <p class="footer-heading" id="foot-about">專案與支援</p>
-      <ul class="footer-list">
-        <li><a href="/privacy">隱私與資料</a></li>
-        <li><a href="/licenses">開源與授權</a></li>
-        <li><a href="https://github.com/Nanako0129/BopoMola">GitHub</a></li>
-        <li><a href="https://github.com/Nanako0129/BopoMola/releases/latest">Releases 下載</a></li>
-        <li><a href="https://www.patreon.com/cw/Nanako0129/membership">Patreon 支持</a></li>
-      </ul>
-    </nav>
+<footer class="site-foot">
+  <div class="in shell">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="footer-brand-head" href="/">
+          <img src="/assets/shanjie-icon-64.png" alt="" width="26" height="26" decoding="async">
+          <span class="footer-brand-zh">善解</span>
+          <span class="footer-brand-en">BopoMola</span>
+        </a>
+        <p class="footer-brand-desc">免費開源繁體輸入法，支援注音、雙拼與漢語拼音。</p>
+      </div>
+      <nav class="footer-col" aria-labelledby="foot-use">
+        <p class="footer-heading" id="foot-use">開始使用</p>
+        <ul class="footer-list">
+          <li><a href="/">首頁</a></li>
+          <li><a href="/try">線上試打</a></li>
+          <li><a href="/install" aria-current="page">安裝</a></li>
+          <li><a href="/start">新手教學</a></li>
+          <li><a href="/guide">使用說明</a></li>
+          <li><a href="/faq">常見問題</a></li>
+        </ul>
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-tech">
+        <p class="footer-heading" id="foot-tech">原理與數據</p>
+        <ul class="footer-list">
+          <li><a href="/how">怎麼選字</a></li>
+          <li><a href="/benchmark">基準測試</a></li>
+          <li><a href="/kpi">每版 KPI</a></li>
+          <li><a href="/paper">論文</a></li>
+          <li><a href="/project-key">技術對照</a></li>
+          <li><a href="/updates">更新紀錄</a></li>
+          <li><a href="/roadmap">路線圖</a></li>
+        </ul>
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-about">
+        <p class="footer-heading" id="foot-about">專案與支援</p>
+        <ul class="footer-list">
+          <li><a href="/privacy">隱私與資料</a></li>
+          <li><a href="/licenses">開源與授權</a></li>
+          <li><a href="https://github.com/Nanako0129/BopoMola">GitHub</a></li>
+          <li><a href="https://github.com/Nanako0129/BopoMola/releases/latest">Releases</a></li>
+          <li><a href="https://www.patreon.com/cw/Nanako0129/membership">Patreon</a></li>
+        </ul>
+      </nav>
+    </div>
+    <div class="footer-meta">
+      <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-16">2026-12-16</time></span>
+    </div>
   </div>
-  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-16">2026-12-16</time></span></span></div>
-</div></footer>
+</footer>
 </body>
 </html>

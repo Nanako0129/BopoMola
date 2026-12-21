@@ -20,45 +20,49 @@
 <meta name="twitter:description" content="在瀏覽器裡直接試打善解輸入法（BopoMola）：54 句實測對照、瀏覽器 WASM 真引擎即時解碼、情境對決與功能互動示範。">
 <meta name="twitter:image" content="https://bopomola.dev/og.png?v=4">
 <link rel="canonical" href="https://bopomola.dev/try">
-<meta name="theme-color" content="#F6F1E7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#161413" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FCFBF8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15191B" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
 <link rel="icon" href="/favicon.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "線上試打", "item": "https://bopomola.dev/try"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/try", "name": "線上試打：自由試打、實測例句庫與功能示範｜善解輸入法（BopoMola）", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
-<script src="/home-init.js"></script>
-<link rel="stylesheet" href="/home.css">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/site.css?v=3">
+<link rel="stylesheet" href="/try.css?v=1">
 </head>
-<body>
+<body class="page-try">
 <a class="skip-link" href="#main-content">跳到主要內容</a>
 
-<header class="topbar">
-  <div class="topbar-inner">
-    <a class="brand" href="/">
-      <img src="/assets/shanjie-icon-64.png" alt="" width="28" height="28" decoding="async">
-      <span class="brand-name">善解</span>
+<header class="site-nav">
+  <div class="in shell">
+    <a class="home" href="/">
+      <img class="nav-seal" src="/assets/shanjie-icon-64.png" alt="" width="30" height="30" decoding="async">
+      <span class="brand-zh">善解</span>
       <span class="brand-en">BopoMola</span>
     </a>
 
-    <nav class="site-nav" aria-label="主要導覽">
-      <a href="/try" aria-current="page">試打</a>
+    <nav id="site-links" class="site-nav-links" aria-label="主要導覽">
+      <a href="/try" aria-current="page">線上試打</a>
       <a href="/how">怎麼選字</a>
-      <a href="/install">安裝</a>
+      <a class="nav-mobile-only" href="/install">安裝</a>
       <a href="/start">新手教學</a>
       <a href="/guide">使用說明</a>
+      <a class="nav-mobile-only" href="/faq">常見問題</a>
       <a href="/updates">更新紀錄</a>
-      <a class="nav-sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
+      <a class="nav-mobile-only" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
     </nav>
 
-    <div class="topbar-actions">
-      <div class="theme-switch" role="group" aria-label="頁面深淺色設定">
-        <button type="button" class="theme-opt" data-theme-choice="system" aria-pressed="true">跟隨系統</button>
-        <button type="button" class="theme-opt" data-theme-choice="light" aria-pressed="false">淺色</button>
-        <button type="button" class="theme-opt" data-theme-choice="dark" aria-pressed="false">深色</button>
-      </div>
-      <a class="btn btn-primary nav-dl" href="/install#download">下載 v1.3.0</a>
+    <div class="end">
+      <a class="nav-sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
+      <div class="theme-control" data-theme-slot></div>
+      <a class="btn primary dl" href="/install">下載</a>
+      <button type="button" class="nav-toggle" aria-controls="site-links" aria-expanded="false" aria-label="開啟導覽選單">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 7h16M4 12h16M4 17h16"></path>
+        </svg>
+      </button>
     </div>
   </div>
 </header>
@@ -641,7 +645,7 @@
     <div class="container">
       <div class="try-cta-bar">
         <div class="try-cta-copy">
-          <h2 id="try-cta-heading">在 Mac 與 Windows 上完整使用善解輸入法</h2>
+          <h2 id="try-cta-heading">在 macOS、Windows 與 Linux 上完整使用善解輸入法</h2>
           <p>支援 macOS 14+（Apple 晶片）、Windows 10 22H2／11（x64、ARM64）與 Linux（Ubuntu／Debian、Fedora）・Apache-2.0 開源・除了檢查更新不連網。</p>
         </div>
         <div class="try-cta-actions">
@@ -654,9 +658,17 @@
   </section>
 </main>
 
-<footer class="site-footer">
-  <div class="container">
+<footer class="site-foot">
+  <div class="in shell">
     <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="footer-brand-head" href="/">
+          <img src="/assets/shanjie-icon-64.png" alt="" width="26" height="26" decoding="async">
+          <span class="footer-brand-zh">善解</span>
+          <span class="footer-brand-en">BopoMola</span>
+        </a>
+        <p class="footer-brand-desc">免費開源繁體輸入法，支援注音、雙拼與漢語拼音。</p>
+      </div>
       <nav class="footer-col" aria-labelledby="foot-use">
         <p class="footer-heading" id="foot-use">開始使用</p>
         <ul class="footer-list">
@@ -675,7 +687,7 @@
           <li><a href="/benchmark">基準測試</a></li>
           <li><a href="/kpi">每版 KPI</a></li>
           <li><a href="/paper">論文</a></li>
-          <li><a href="/project-key">Project Key 對照</a></li>
+          <li><a href="/project-key">技術對照</a></li>
           <li><a href="/updates">更新紀錄</a></li>
           <li><a href="/roadmap">路線圖</a></li>
         </ul>
@@ -686,25 +698,15 @@
           <li><a href="/privacy">隱私與資料</a></li>
           <li><a href="/licenses">開源與授權</a></li>
           <li><a href="https://github.com/Nanako0129/BopoMola">GitHub</a></li>
-          <li><a href="https://github.com/Nanako0129/BopoMola/releases/latest">Releases 下載</a></li>
-          <li><a href="https://www.patreon.com/cw/Nanako0129/membership">Patreon 支持</a></li>
+          <li><a href="https://github.com/Nanako0129/BopoMola/releases/latest">Releases</a></li>
+          <li><a href="https://www.patreon.com/cw/Nanako0129/membership">Patreon</a></li>
         </ul>
       </nav>
     </div>
-    <p class="footer-meta">
-      <span class="footer-colophon">
-        <svg class="mola-mark" viewBox="0 0 64 64" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z" />
-          <path d="M34 28.5 C38 28 38.5 33.5 33.5 34" />
-          <circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none" />
-          <path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5" />
-          <path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5" />
-        </svg>
-        <span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em></span>
-      </span>
-      <span aria-hidden="true">・</span>
-      <span>v1.3.0・Apache-2.0・最後更新：<time datetime="2026-12-19">2026-12-19</time></span>
-    </p>
+    <div class="footer-meta">
+      <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-19">2026-12-19</time></span>
+    </div>
   </div>
 </footer>
 
@@ -712,6 +714,6 @@
 <script src="/engine-data.js" defer></script>
 <script src="/engine.js" defer></script>
 <script src="/wasm/shanjie-wasm-adapter.js" defer></script>
-<script src="/home.js" defer></script>
+<script src="/home.js?v=3" defer></script>
 </body>
 </html>

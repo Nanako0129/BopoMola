@@ -20,227 +20,287 @@
 <meta name="twitter:description" content="剛裝好善解輸入法（macOS／Windows）的 5 分鐘上手指南：切出輸入法、打開設定、整句打字與選字、中英混打怎麼用與設定（含單按 Shift 與盤古之白）、新手最常調的 5 個開關與快捷鍵速查。">
 <meta name="twitter:image" content="https://bopomola.dev/og.png?v=4">
 <link rel="canonical" href="https://bopomola.dev/start">
-<meta name="theme-color" content="#F6F1E7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#161413" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#FCFBF8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15191B" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
 <link rel="icon" href="/favicon.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/site.css?v=2">
+<link rel="stylesheet" href="/site.css?v=3">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "善解輸入法", "item": "https://bopomola.dev/"}, {"@type": "ListItem", "position": 2, "name": "新手教學", "item": "https://bopomola.dev/start"}]}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "url": "https://bopomola.dev/start", "name": "新手教學：裝好善解後的 5 分鐘上手與中英混打設定｜善解輸入法", "isPartOf": {"@type": "WebSite", "@id": "https://bopomola.dev/#website", "name": "善解輸入法（BopoMola）", "url": "https://bopomola.dev/"}, "publisher": {"@type": "Organization", "@id": "https://bopomola.dev/#org", "name": "善解輸入法", "url": "https://bopomola.dev/"}}</script>
 </head>
-<body>
-<nav class="site-nav" aria-label="網站"><div class="in">
-  <a class="home" href="/"><img class="nav-seal" src="/assets/shanjie-icon-64.png" alt="" width="24" height="24"><span>善解</span><span class="brand-en">BopoMola</span></a>
-  <a href="/try">試打</a>
-  <a href="/how">怎麼選字</a>
-  <a href="/install">安裝</a>
-  <a href="/start" aria-current="page">新手教學</a>
-  <a href="/guide">使用說明</a>
-  <a href="/updates">更新紀錄</a>
-  <a class="nav-sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
-  <a class="btn primary dl" href="/install#download">下載</a>
-</div></nav>
+<body class="page-start">
+<header class="site-nav">
+  <div class="in shell">
+    <a class="home" href="/">
+      <img class="nav-seal" src="/assets/shanjie-icon-64.png" alt="" width="30" height="30" decoding="async">
+      <span class="brand-zh">善解</span>
+      <span class="brand-en">BopoMola</span>
+    </a>
+
+    <nav id="site-links" class="site-nav-links" aria-label="主要導覽">
+      <a href="/try">線上試打</a>
+      <a href="/how">怎麼選字</a>
+      <a class="nav-mobile-only" href="/install">安裝</a>
+      <a href="/start" aria-current="page">新手教學</a>
+      <a href="/guide">使用說明</a>
+      <a class="nav-mobile-only" href="/faq">常見問題</a>
+      <a href="/updates">更新紀錄</a>
+      <a class="nav-mobile-only" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
+    </nav>
+
+    <div class="end">
+      <a class="nav-sponsor" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">贊助</a>
+      <div class="theme-control" data-theme-slot></div>
+      <a class="btn primary dl" href="/install">下載</a>
+      <button type="button" class="nav-toggle" aria-controls="site-links" aria-expanded="false" aria-label="開啟導覽選單">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 7h16M4 12h16M4 17h16"></path>
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
 <main>
 
-<h1>善解輸入法新手教學</h1>
-<p class="sub">剛裝好善解（v1.3.0）不知道從哪開始調？這頁用 5 分鐘帶你走完第一次啟用、基本打字、中英混打設定與最常改的幾個開關，macOS 與 Windows 都適用。完整的逐項規則與版本沿革見<a href="/guide">使用說明</a>。</p>
+<div class="guide-head">
+  <h1>善解輸入法新手教學</h1>
+  <p class="sub">剛裝好善解（v1.3.0）不知道從哪開始調？這頁用 5 分鐘帶你走完第一次啟用、基本打字、中英混打設定與最常改的幾個開關，適用 macOS 與 Windows（Linux 首次啟用見<a href="/install#linux">安裝頁 Linux 版</a>）。完整規則見<a href="/guide">使用說明</a>。</p>
+</div>
 
-<ul class="toc" aria-label="本頁目錄">
-  <li><a href="#first">裝好第一步</a></li><li><a href="#typing">打字與選字</a></li><li><a href="#english">中英混打設定</a></li>
-  <li><a href="#recommend">最常調的 5 個設定</a></li><li><a href="#shortcuts">常用快捷鍵</a></li>
-</ul>
-
-<h2 id="first">一、裝好第一步：切出善解、找到設定</h2>
-<p class="sub">還沒安裝的話，先到<a href="/install">安裝頁</a>（macOS 與 Windows 步驟都在同一頁）。裝好後照下面三步確認。</p>
-<div class="layers">
-  <div class="layer"><div>
-    <h3>切到善解輸入法</h3>
-    <ul>
-      <li><strong>macOS</strong>：點選單列的輸入法選單選「善解輸入法」。選單裡找不到時，到「系統設定 → 鍵盤 → 輸入方式」按「+」，從「繁體中文」加入「善解輸入法」（裝給「這台 Mac」時第一次要先登出再登入）。</li>
-      <li><strong>Windows</strong>：按 <kbd>Win</kbd>＋<kbd>空白鍵</kbd> 切換到「善解輸入法」（Caps Lock 不切換輸入法）。v1.1.0 起首次安裝會嘗試自動將善解加入安裝者帳號的「已安裝的鍵盤」清單；若是從舊版升級、其他本機帳號或清單裡沒看到，到語言選項「新增鍵盤」加入，步驟見<a href="/install#windows">安裝頁 Windows 版</a>（清單裡還沒有善解時請勿先移除微軟注音）。</li>
+<details class="doc-toc-mobile">
+  <summary>本頁內容</summary>
+  <nav aria-label="本頁目錄（行動版）">
+    <ul class="side-toc-list">
+      <li><a href="#first">一、裝好第一步</a></li>
+      <li><a href="#typing">二、打字與選字</a></li>
+      <li><a href="#english">三、中英混打設定</a></li>
+      <li><a href="#recommend">四、最常調的 5 個設定</a></li>
+      <li><a href="#shortcuts">五、常用快捷鍵</a></li>
     </ul>
-  </div></div>
-  <div class="layer"><div>
-    <h3>打開善解設定視窗</h3>
-    <ul>
-      <li><strong>macOS</strong>：點選單列的善解輸入法選單 →「善解設定…」。</li>
-      <li><strong>Windows</strong>：對工作列「解／英」圖示按右鍵 →「善解輸入法設定…」，或從開始功能表開「善解輸入法設定」。Windows 系統設定裡的「鍵盤選項」開不了善解設定。</li>
-    </ul>
-  </div></div>
-  <div class="layer"><div>
-    <h3>確認鍵盤排列與按鍵習慣</h3>
-    <ul>
-      <li><strong>鍵盤排列（標準／倚天／雙拼／漢語拼音）</strong>：在善解選單或「設定 → 一般 → 鍵盤 → 鍵盤排列」切換。注意：鄰鍵打錯與注音專用中英混打子開關僅支援<strong>標準排列</strong>（雙拼另支援組字內中英混打）。</li>
-      <li><strong>Windows 按鍵習慣</strong>：預設照「微軟注音」習慣（空白鍵插空白、直排候選窗、標點用 <kbd>Ctrl</kbd> 組合鍵）。習慣 Mac 蘋果注音的人，可以到「設定 → 一般 → 鍵盤 → 按鍵習慣」改選「Mac」。</li>
-    </ul>
-  </div></div>
-</div>
-<div class="shot-grid">
-  <figure class="shot shot-mac">
-    <a href="/assets/start-macos-general.webp" target="_blank" rel="noopener"><img src="/assets/start-macos-general.webp" alt="macOS 版善解設定「一般」頁面，顯示鍵盤排列、標點排列、部分符號使用半形與聊天／書面設定" width="1314" height="1394" decoding="async"></a>
-    <figcaption><strong>macOS 設定 → 一般</strong>：調整鍵盤排列（標準／倚天）、標點排列、部分符號使用半形與聊天／書面切換方式（點擊可看原圖）。</figcaption>
-  </figure>
-  <figure class="shot">
-    <a href="/assets/start-win-general.webp?v=2" target="_blank" rel="noopener"><img src="/assets/start-win-general.webp?v=2" alt="Windows 11 版善解輸入法設定「一般」頁面，顯示按鍵習慣（微軟注音）、鍵盤排列、標點排列與半形符號區" width="900" height="802" decoding="async"></a>
-    <figcaption><strong>Windows 設定 → 一般</strong>：最上方可將「按鍵習慣」在微軟注音（預設）與 Mac 之間切換，下方為鍵盤排列、標點排列與半形符號清單（點擊可看原圖）。</figcaption>
-  </figure>
-</div>
+  </nav>
+</details>
 
-<h2 id="typing">二、30 秒上手：打字、改字、預測列</h2>
-<div class="layers">
-  <div class="layer"><div>
-    <h3>直接把整句打完，最後再按 Enter</h3>
-    <p>不用每打兩三個字就按 <kbd>Enter</kbd>。善解每按一鍵都會參考整句和游標前最多 64 個已送出的字重新選詞；打完稍微停一下，背景小模型「會意」還會把組字區重排成最順的一句，確認沒問題再按 <kbd>Enter</kbd> 送出。</p>
-  </div></div>
-  <div class="layer"><div>
-    <h3>想改某個詞：把游標移過去按 ↓</h3>
-    <p>按 <kbd>↓</kbd> 開啟候選窗（Mac 按鍵習慣按空白鍵也可以；Windows 預設微軟注音習慣下空白鍵會插入半形空白，開候選窗請按 <kbd>↓</kbd>）。按 <kbd>1</kbd>–<kbd>9</kbd> 或 <kbd>Enter</kbd> 改選後，這句裡其他已經顯示的字會固定不動，不會整句亂跳。</p>
-    <p>改選過的詞會依前文分開記在本機，單字只在相同前文時套用，不會改一次就污染其他句子。</p>
-  </div></div>
-  <div class="layer"><div>
-    <h3>打到一半看到 ⇥ 預測列：按 Tab 就能直接選</h3>
-    <p>打下一個詞的第一個注音時，游標旁會列出接得上前文的詞（開頭標 <code>⇥</code>）。它不會擅自替換你打的字；想採用時按 <kbd>Tab</kbd> 進入預測列，再按數字鍵或 <kbd>Enter</kbd> 即可。不想看預測列可在選單或設定 → 選字關掉「即時預測」。</p>
-  </div></div>
-</div>
-<figure class="shot shot-single">
-  <a href="/assets/start-prediction-bar.webp" target="_blank" rel="noopener"><img src="/assets/start-prediction-bar.webp" alt="macOS 實機畫面：輸入「可是瑞」時游標下方出現帶 ⇥ 符號的即時預測列，列出可是瑞凡、瑞士、瑞典、銳等接續詞" width="1158" height="188" decoding="async"></a>
-  <figcaption><strong>即時預測列實機畫面（macOS）</strong>：開頭帶 <code>⇥</code> 提示表示尚未進入；按 <kbd>Tab</kbd> 進入後再按數字鍵或 <kbd>Enter</kbd> 採納，繼續打字則不受干擾。</figcaption>
-</figure>
+<div class="guide-layout">
+  <aside class="guide-aside">
+    <nav aria-label="本頁目錄" data-toc-spy>
+      <p class="side-toc-title">本頁內容</p>
+      <ul class="side-toc-list">
+        <li><a href="#first" aria-current="location">一、裝好第一步</a></li>
+        <li><a href="#typing">二、打字與選字</a></li>
+        <li><a href="#english">三、中英混打設定</a></li>
+        <li><a href="#recommend">四、最常調的 5 個設定</a></li>
+        <li><a href="#shortcuts">五、常用快捷鍵</a></li>
+      </ul>
+    </nav>
+  </aside>
 
-<h2 id="english">三、中英混打怎麼用、怎麼設定</h2>
-<blockquote>
-  <p><strong>先說重點：中英混打預設就是開的，裝好就能直接打。</strong>總開關在「設定 → 選字」（macOS 顯示「中英混打（實驗）」，Windows 顯示「中英混打」），支援標準鍵盤排列與雙拼（雙拼支援行內英文段、中英混合詞與原鍵英文候選；注音專用的進階子開關僅適用標準排列，且標準排列開啟「可省略韻母」時注音英打規則會暫停作用）。</p>
-</blockquote>
+  <div class="guide-body">
+    <h2 id="first">一、裝好第一步：切出善解、找到設定</h2>
+    <p class="sub">還沒安裝的話，先到<a href="/install">安裝頁</a>（macOS、Windows 與 Linux 步驟都在同一頁）。裝好後照下面三步確認。</p>
+    <div class="layers">
+      <div class="layer"><div>
+        <h3>切到善解輸入法</h3>
+        <ul>
+          <li><strong>macOS</strong>：點選單列的輸入法選單選「善解輸入法」。選單裡找不到時，到「系統設定 → 鍵盤 → 輸入方式」按「+」，從「繁體中文」加入「善解輸入法」（裝給「這台 Mac」時第一次要先登出再登入）。</li>
+          <li><strong>Windows</strong>：按 <kbd>Win</kbd>＋<kbd>空白鍵</kbd> 切換到「善解輸入法」（Caps Lock 不切換輸入法）。v1.1.0 起首次安裝會嘗試自動將善解加入安裝者帳號的「已安裝的鍵盤」清單；若是從舊版升級、其他本機帳號或清單裡沒看到，到語言選項「新增鍵盤」加入，步驟見<a href="/install#windows">安裝頁 Windows 版</a>（清單裡還沒有善解時請勿先移除微軟注音）。</li>
+        </ul>
+      </div></div>
+      <div class="layer"><div>
+        <h3>打開善解設定視窗</h3>
+        <ul>
+          <li><strong>macOS</strong>：點選單列的善解輸入法選單 →「善解設定…」。</li>
+          <li><strong>Windows</strong>：對工作列「解／英」圖示按右鍵 →「善解輸入法設定…」，或從開始功能表開「善解輸入法設定」。Windows 系統設定裡的「鍵盤選項」開不了善解設定。</li>
+        </ul>
+      </div></div>
+      <div class="layer"><div>
+        <h3>確認鍵盤排列與按鍵習慣</h3>
+        <ul>
+          <li><strong>鍵盤排列（標準／倚天／雙拼／漢語拼音）</strong>：在善解選單或「設定 → 一般 → 鍵盤 → 鍵盤排列」切換。注意：鄰鍵打錯與注音專用中英混打子開關僅支援<strong>標準排列</strong>（雙拼另支援組字內中英混打）。</li>
+          <li><strong>Windows 按鍵習慣</strong>：預設照「微軟注音」習慣（空白鍵插空白、直排候選窗、標點用 <kbd>Ctrl</kbd> 組合鍵）。習慣 Mac 蘋果注音的人，可以到「設定 → 一般 → 鍵盤 → 按鍵習慣」改選「Mac」。</li>
+        </ul>
+      </div></div>
+    </div>
+    <div class="shot-grid">
+      <figure class="shot shot-mac">
+        <a href="/assets/start-macos-general.webp" target="_blank" rel="noopener"><img src="/assets/start-macos-general.webp" alt="macOS 版善解設定「一般」頁面，顯示鍵盤排列、標點排列、部分符號使用半形與聊天／書面設定" width="1314" height="1394" decoding="async"></a>
+        <figcaption><strong>macOS 設定 → 一般</strong>：調整鍵盤排列（標準／倚天）、標點排列、部分符號使用半形與聊天／書面切換方式（點擊可看原圖）。</figcaption>
+      </figure>
+      <figure class="shot">
+        <a href="/assets/start-win-general.webp?v=2" target="_blank" rel="noopener"><img src="/assets/start-win-general.webp?v=2" alt="Windows 11 版善解輸入法設定「一般」頁面，顯示按鍵習慣（微軟注音）、鍵盤排列、標點排列與半形符號區" width="900" height="802" decoding="async"></a>
+        <figcaption><strong>Windows 設定 → 一般</strong>：最上方可將「按鍵習慣」在微軟注音（預設）與 Mac 之間切換，下方為鍵盤排列、標點排列與半形符號清單（點擊可看原圖）。</figcaption>
+      </figure>
+    </div>
 
-<h3>四種最常用的中英混打方式</h3>
-<div class="layers alt">
-  <div class="layer"><div>
-    <h3>1. 常見英文直接打，不用切換輸入法</h3>
-    <p>在中文組字區裡直接打 <code>push</code>、<code>review</code>、<code>bug</code>、<code>hello</code>、<code>ok</code>、<code>speech</code>、<code>ls</code>，這些按鍵拼不成注音或明顯更像英文時，善解會自動轉成英文留在組字區，最後和中文一起按 <kbd>Enter</kbd> 送出。像 <code>Github</code>、<code>Chatgpt</code>、<code>Macos</code> 還會自動寫成 <code>GitHub</code>、<code>ChatGPT</code>、<code>macOS</code>；英文接中文如 <code>cp</code>＋「值」也會直接出「CP值」。</p>
-    <p>萬一被誤判成英文，立刻按 <kbd>Esc</kbd> 就能退回注音（按空白整串送出的英文如 <code>hello</code>，按 <kbd>Esc</kbd> 是清掉組字區）。</p>
-  </div></div>
-  <div class="layer"><div>
-    <h3>2. 怕被當成注音時：按住 Shift＋字母起頭</h3>
-    <ul>
-      <li><strong>Mac 按鍵習慣</strong>：組字區任何時候按住 <kbd>Shift</kbd>＋字母，就會開一段英文（<kbd>Backspace</kbd> 逐字母刪），候選列也會列出接續詞，按 <kbd>Tab</kbd> 可選（例如按住 <kbd>Shift</kbd> 打 <code>K</code> 再打「書」的注音直接出「K書」）。</li>
-      <li><strong>Windows 預設微軟注音習慣</strong>：只有在<strong>組字區空著時</strong>按 <kbd>Shift</kbd>＋字母才會開英文段；組字中途按 <kbd>Shift</kbd>＋字母照微軟注音只會插入單一半形大寫字母。想在句子中間順打一段英文，有三種做法：① 按 <kbd>Ctrl</kbd>＋空白鍵（或點工作列「解／英」圖示）切到英文、② 先按 <kbd>Enter</kbd> 送出前段再以 <kbd>Shift</kbd>＋字母起頭、③ 到「設定 → 一般 → 鍵盤 → 按鍵習慣」改選「Mac」。</li>
-    </ul>
-  </div></div>
-  <div class="layer"><div>
-    <h3>3. 習慣「單按 Shift 切換中英」的人</h3>
-    <ul>
-      <li><strong>macOS</strong>：預設是關的。到<strong>設定 → 選字</strong>打開「<strong>單按 Shift 切換中英</strong>」，就能單按一下 <kbd>Shift</kbd> 切換中英，游標旁會短暫提示「英」或「中」（每個 App 各自記住）。下方的「<strong>用哪一側的 Shift</strong>」可以選「左右都可（預設）」「只有右邊」或「只有左邊」。切換時組字區的字會留著，英文直接接在後面，切回中文繼續打、按 <kbd>Enter</kbd> 一起送出。</li>
-      <li><strong>Windows（v1.1.0 起）</strong>：v1.2.0 起預設開啟（對齊微軟注音習慣）。需要關閉或避開系統熱鍵時，可到<strong>善解輸入法設定 → 選字</strong>調整「<strong>單按 Shift 切換中英</strong>」，並可選兩側皆可、右 Shift 或左 Shift（含系統 Shift 熱鍵衝突偵測）；與 <kbd>Ctrl</kbd>＋空白鍵及工作列「解／英」圖示雙向同步，並在游標旁顯示朱紅印章「中／英」提示（換視窗或停打 30 秒以上後也會提示一次；亦可開 Caps Lock 打大寫英文）。</li>
-    </ul>
-  </div></div>
-  <div class="layer"><div>
-    <h3>4. 想讓中英文之間自動加空格（盤古之白）</h3>
-    <p>預設關閉。到<strong>設定 → 選字</strong>打開「<strong>中英文之間自動加空格</strong>」，送出「我用claude寫」時就會自動變成「我用 claude 寫」。macOS 開著單按 <kbd>Shift</kbd> 切英文時，漢字後面接著打英文或數字也會補上空格（終端機與有 Vim 模式的編輯器不補）。</p>
-  </div></div>
-</div>
+    <h2 id="typing">二、30 秒上手：打字、改字、預測列</h2>
+    <div class="layers">
+      <div class="layer"><div>
+        <h3>直接把整句打完，最後再按 Enter</h3>
+        <p>不用每打兩三個字就按 <kbd>Enter</kbd>。善解每按一鍵都會參考整句和游標前最多 64 個已送出的字重新選詞；打完稍微停一下，背景小模型「會意」還會把組字區重排成最順的一句，確認沒問題再按 <kbd>Enter</kbd> 送出。</p>
+      </div></div>
+      <div class="layer"><div>
+        <h3>想改某個詞：把游標移過去按 ↓</h3>
+        <p>按 <kbd>↓</kbd> 開啟候選窗（Mac 按鍵習慣按空白鍵也可以；Windows 預設微軟注音習慣下空白鍵會插入半形空白，開候選窗請按 <kbd>↓</kbd>）。按 <kbd>1</kbd>–<kbd>9</kbd> 或 <kbd>Enter</kbd> 改選後，這句裡其他已經顯示的字會固定不動，不會整句亂跳。</p>
+        <p>改選過的詞會依前文分開記在本機，單字只在相同前文時套用，不會改一次就污染其他句子。</p>
+      </div></div>
+      <div class="layer"><div>
+        <h3>打到一半看到 ⇥ 預測列：按 Tab 就能直接選</h3>
+        <p>打下一個詞的第一個注音時，游標旁會列出接得上前文的詞（開頭標 <code>⇥</code>）。它不會擅自替換你打的字；想採用時按 <kbd>Tab</kbd> 進入預測列，再按數字鍵或 <kbd>Enter</kbd> 即可。不想看預測列可在選單或設定 → 選字關掉「即時預測」。</p>
+      </div></div>
+    </div>
+    <figure class="shot shot-single">
+      <a href="/assets/start-prediction-bar.webp" target="_blank" rel="noopener"><img src="/assets/start-prediction-bar.webp" alt="macOS 實機畫面：輸入「可是瑞」時游標下方出現帶 ⇥ 符號的即時預測列，列出可是瑞凡、瑞士、瑞典、銳等接續詞" width="1158" height="188" decoding="async"></a>
+      <figcaption><strong>即時預測列實機畫面（macOS）</strong>：開頭帶 <code>⇥</code> 提示表示尚未進入；按 <kbd>Tab</kbd> 進入後再按數字鍵或 <kbd>Enter</kbd> 採納，繼續打字則不受干擾。</figcaption>
+    </figure>
 
-<h3>「設定 → 選字」裡的中英混打開關總表</h3>
-<p>如果你覺得太常把注音誤判成英文，或反過來有些英文打不出來，打開「設定 → 選字」對照下面的實機畫面與開關表調整就好：</p>
-<div class="shot-grid">
-  <figure class="shot shot-mac">
-    <a href="/assets/start-macos-english.webp" target="_blank" rel="noopener"><img src="/assets/start-macos-english.webp" alt="macOS 版善解設定「選字」頁面，顯示中英混打（實驗）、快打時鍵序顛倒不當英文、依按鍵順序判斷英文、重打同一個位置算英文、單按 Shift 切換中英與用哪一側的 Shift" width="1314" height="1394" decoding="async"></a>
-    <figcaption><strong>macOS 設定 → 選字</strong>：中英混打預設開啟；往下捲即可看到「單按 Shift 切換中英」、「用哪一側的 Shift」與「中英文之間自動加空格」（點擊可看原圖）。</figcaption>
-  </figure>
-  <figure class="shot">
-    <a href="/assets/start-win-english.webp?v=2" target="_blank" rel="noopener"><img src="/assets/start-win-english.webp?v=2" alt="Windows 11 版善解輸入法設定「選字」頁面，顯示智慧輸入與預測，以及中英混打與切換區塊的五個開關" width="900" height="896" decoding="async"></a>
-    <figcaption><strong>Windows 設定 → 選字</strong>：「中英混打與切換」集中列出五個開關（含中英文之間自動加空格）；本截圖拍於 v1.0.0，v1.1.0 起於同頁新增單按 Shift 切換中英與 Shift 鍵位置（點擊可看原圖）。</figcaption>
-  </figure>
-</div>
-<div class="table">
-<table>
-<thead><tr><th>設定項目（位置：設定 → 選字）</th><th>預設</th><th>支援平台</th><th>什麼時候要改</th></tr></thead>
-<tbody>
-<tr><td><strong>中英混打（實驗）</strong>（macOS）／<strong>中英混打</strong>（Windows）</td><td>開</td><td>macOS、Windows（標準排列、雙拼）</td><td>完全不想在中文模式下自動出英文時關掉</td></tr>
-<tr><td><strong>快打時鍵序顛倒不當英文</strong></td><td>開</td><td>macOS、Windows</td><td>打很快常把同字注音按反時保持開啟；想不按 Shift 直接打 <code>mv</code> 等短英文時才考慮關</td></tr>
-<tr><td><strong>依按鍵順序判斷英文</strong></td><td>開</td><td>macOS、Windows</td><td>打到聲調鍵發現無此音節時整段變英文；不想這樣自動轉換時關掉</td></tr>
-<tr><td><strong>重複打同一個位置算英文</strong></td><td>關</td><td>macOS、Windows</td><td>常打 <code>gta6</code>、<code>rust</code> 這類重複按同個注音位置的英文時打開（代價是重打覆蓋錯音會變英文）</td></tr>
-<tr><td><strong>單按 Shift 切換中英</strong>（＋<strong>用哪一側的 Shift</strong>）</td><td>macOS 關／Windows 開</td><td>macOS、Windows（v1.1.0 起；Windows v1.2.0 起預設開）</td><td>macOS 習慣單按一下 Shift 切中英時打開；Windows 預設開啟，不想誤觸可關掉或改成「右 Shift」／「左 Shift」</td></tr>
-<tr><td><strong>中英文之間自動加空格</strong></td><td>關</td><td>macOS、Windows</td><td>希望送出文字時自動在中英文與數字之間加空格時打開</td></tr>
-</tbody>
-</table>
-</div>
-<p class="note">所有中英混打的細部規則（數字列、200+ 正式大小寫、82 個中英混合詞與例外情形）見<a href="/guide#english">使用說明：中英混打</a>。</p>
+    <h2 id="english">三、中英混打怎麼用、怎麼設定</h2>
+    <blockquote>
+      <p><strong>先說重點：中英混打預設就是開的，裝好就能直接打。</strong>總開關在「設定 → 選字」（macOS 顯示「中英混打（實驗）」，Windows 顯示「中英混打」），支援標準鍵盤排列與雙拼（雙拼支援行內英文段、中英混合詞與原鍵英文候選；注音專用的進階子開關僅適用標準排列，且標準排列開啟「可省略韻母」時注音英打規則會暫停作用）。</p>
+    </blockquote>
 
-<h2 id="recommend">四、新手最常調的 5 個設定</h2>
-<div class="table">
-<table>
-<thead><tr><th>需求</th><th>在哪裡調</th><th>預設值與建議</th></tr></thead>
-<tbody>
-<tr><td><strong>換候選窗方向（橫排／直排）</strong></td><td>設定 → 外觀 →「候選窗方向」</td><td>macOS 預設橫排、Windows 預設直排，兩邊都能互換；macOS 另可調玻璃透明度（Windows 無此項）。</td></tr>
-<tr><td><strong>換小麥標點或寫程式半形符號</strong></td><td>設定 → 一般 → 鍵盤（Windows 半形符號在設定 → 一般 →「半形符號」）</td><td>Mac 按鍵習慣下可將「標點排列」改選「小麥注音」（Windows 顯示「小麥」），並打開「部分符號使用半形」讓 <code>~ ! _ + = |</code> 等鍵直接出半形；Windows 預設微軟注音習慣下符號鍵原本就送半形 ASCII，全形標點改用 <kbd>Ctrl</kbd>＋符號鍵。</td></tr>
-<tr><td><strong>調整聊天／書面語氣</strong></td><td>設定 → 一般 → 聊天／書面 →「切換方式」</td><td>預設「依 App 自動」，聊天多參考口語詞頻、書面多看前文搭配；也可在選單的「這個 App 用聊天設定」逐個 App 切換。</td></tr>
-<tr><td><strong>開關流行語與專名詞包</strong></td><td>設定 → 選字 → 詞包</td><td>動漫與遊戲、資訊與 AI、美妝與保養、迷因與實況用語四類預設開，「經典台詞」預設關；用不到哪類隨時可關。</td></tr>
-<tr><td><strong>只打聲母不打聲調選詞</strong></td><td>選單或設定 → 選字 →「可省略韻母」</td><td>預設關；打開後打 ㄇ ㄊ 就能從預測列選「明天」（開著時中英混打不作用）。</td></tr>
-</tbody>
-</table>
-</div>
+    <h3>四種最常用的中英混打方式</h3>
+    <div class="layers alt">
+      <div class="layer"><div>
+        <h3>1. 常見英文直接打，不用切換輸入法</h3>
+        <p>在中文組字區裡直接打 <code>push</code>、<code>review</code>、<code>bug</code>、<code>hello</code>、<code>ok</code>、<code>speech</code>、<code>ls</code>，這些按鍵拼不成注音或明顯更像英文時，善解會自動轉成英文留在組字區，最後和中文一起按 <kbd>Enter</kbd> 送出。像 <code>Github</code>、<code>Chatgpt</code>、<code>Macos</code> 還會自動寫成 <code>GitHub</code>、<code>ChatGPT</code>、<code>macOS</code>；英文接中文如 <code>cp</code>＋「值」也會直接出「CP值」。</p>
+        <p>萬一被誤判成英文，立刻按 <kbd>Esc</kbd> 就能退回注音（按空白整串送出的英文如 <code>hello</code>，按 <kbd>Esc</kbd> 是清掉組字區）。</p>
+      </div></div>
+      <div class="layer"><div>
+        <h3>2. 怕被當成注音時：按住 Shift＋字母起頭</h3>
+        <ul>
+          <li><strong>Mac 按鍵習慣</strong>：組字區任何時候按住 <kbd>Shift</kbd>＋字母，就會開一段英文（<kbd>Backspace</kbd> 逐字母刪），候選列也會列出接續詞，按 <kbd>Tab</kbd> 可選（例如按住 <kbd>Shift</kbd> 打 <code>K</code> 再打「書」的注音直接出「K書」）。</li>
+          <li><strong>Windows 預設微軟注音習慣</strong>：只有在<strong>組字區空著時</strong>按 <kbd>Shift</kbd>＋字母才會開英文段；組字中途按 <kbd>Shift</kbd>＋字母照微軟注音只會插入單一半形大寫字母。想在句子中間順打一段英文，有三種做法：① 按 <kbd>Ctrl</kbd>＋空白鍵（或點工作列「解／英」圖示）切到英文、② 先按 <kbd>Enter</kbd> 送出前段再以 <kbd>Shift</kbd>＋字母起頭、③ 到「設定 → 一般 → 鍵盤 → 按鍵習慣」改選「Mac」。</li>
+        </ul>
+      </div></div>
+      <div class="layer"><div>
+        <h3>3. 習慣「單按 Shift 切換中英」的人</h3>
+        <ul>
+          <li><strong>macOS</strong>：預設是關的。到<strong>設定 → 選字</strong>打開「<strong>單按 Shift 切換中英</strong>」，就能單按一下 <kbd>Shift</kbd> 切換中英，游標旁會短暫提示「英」或「中」（每個 App 各自記住）。下方的「<strong>用哪一側的 Shift</strong>」可以選「左右都可（預設）」「只有右邊」或「只有左邊」。切換時組字區的字會留著，英文直接接在後面，切回中文繼續打、按 <kbd>Enter</kbd> 一起送出。</li>
+          <li><strong>Windows（v1.1.0 起）</strong>：v1.2.0 起預設開啟（對齊微軟注音習慣）。需要關閉或避開系統熱鍵時，可到<strong>善解輸入法設定 → 選字</strong>調整「<strong>單按 Shift 切換中英</strong>」，並可選兩側皆可、右 Shift 或左 Shift（含系統 Shift 熱鍵衝突偵測）；與 <kbd>Ctrl</kbd>＋空白鍵及工作列「解／英」圖示雙向同步，並在游標旁顯示朱紅印章「中／英」提示（換視窗或停打 30 秒以上後也會提示一次；亦可開 Caps Lock 打大寫英文）。</li>
+        </ul>
+      </div></div>
+      <div class="layer"><div>
+        <h3>4. 想讓中英文之間自動加空格（盤古之白）</h3>
+        <p>預設關閉。到<strong>設定 → 選字</strong>打開「<strong>中英文之間自動加空格</strong>」，送出「我用claude寫」時就會自動變成「我用 claude 寫」。macOS 開著單按 <kbd>Shift</kbd> 切英文時，漢字後面接著打英文或數字也會補上空格（終端機與有 Vim 模式的編輯器不補）。</p>
+      </div></div>
+    </div>
 
-<h2 id="shortcuts">五、常用按鍵一張表</h2>
-<div class="table">
-<table>
-<thead><tr><th>動作</th><th>macOS（預設橫排）</th><th>Windows（預設微軟注音習慣）</th></tr></thead>
-<tbody>
-<tr><td>送出整句</td><td><kbd>Enter</kbd>（<kbd>Shift</kbd>＋<kbd>Enter</kbd> 送出後換行）</td><td><kbd>Enter</kbd>（<kbd>Shift</kbd>＋<kbd>Enter</kbd> 照原樣送出不換行）</td></tr>
-<tr><td>開啟候選窗改選</td><td><kbd>↓</kbd> 或空白鍵</td><td><kbd>↓</kbd>（空白鍵是在組字裡插入空白）</td></tr>
-<tr><td>候選窗翻頁／展開</td><td>空白鍵下一頁；<kbd>↓</kbd> 往下疊出更多列</td><td>空白鍵或 <kbd>Page Down</kbd> 翻整頁；<kbd>Tab</kbd>／<kbd>→</kbd> 展開三欄</td></tr>
-<tr><td>進入即時預測列</td><td><kbd>Tab</kbd>，再按 <kbd>1</kbd>–<kbd>9</kbd> 或 <kbd>Enter</kbd></td><td><kbd>Tab</kbd>，再按 <kbd>1</kbd>–<kbd>9</kbd> 或 <kbd>Enter</kbd></td></tr>
-<tr><td>切換中英</td><td>打開設定後單按 <kbd>Shift</kbd>，或用系統輸入法切換</td><td>單按 <kbd>Shift</kbd>（預設開）、<kbd>Ctrl</kbd>＋空白鍵、點工作列「解／英」圖示，或開 Caps Lock 打大寫英文</td></tr>
-<tr><td>切換輸入法</td><td>依系統設定（<kbd>Caps Lock</kbd> 或 <kbd>⌃</kbd><kbd>Space</kbd>）</td><td><kbd>Win</kbd>＋空白鍵（Caps Lock 不切換輸入法）</td></tr>
-<tr><td>退回誤判英文／清空組字</td><td><kbd>Esc</kbd></td><td><kbd>Esc</kbd></td></tr>
-<tr><td>常用全形標點快捷</td><td><kbd>Option</kbd>＋符號鍵（如 <kbd>Option</kbd>＋<kbd>;</kbd> 出「；」），或單按 <code>[ ] \ `</code>（標準鍵盤另含 <code>' =</code>）</td><td><kbd>Ctrl</kbd>＋<code>,</code>（，）、<code>.</code>（。）、<code>;</code>（；）、<code>'</code>（、）、<code>[</code>（【）、<code>]</code>（】）</td></tr>
-<tr><td>忘記／清除選字記憶</td><td>候選窗按 <kbd>⌘</kbd><kbd>⌫</kbd> 忘記單詞；輸入選單「清除選字記憶…」全部刪除</td><td>設定程式「選字記憶」頁或工作列右鍵選單「清除選字記憶…」全部刪除</td></tr>
-</tbody>
-</table>
-</div>
+    <h3>「設定 → 選字」裡的中英混打開關總表</h3>
+    <p>如果你覺得太常把注音誤判成英文，或反過來有些英文打不出來，打開「設定 → 選字」對照下面的實機畫面與開關表調整就好：</p>
+    <div class="shot-grid">
+      <figure class="shot shot-mac">
+        <a href="/assets/start-macos-english.webp" target="_blank" rel="noopener"><img src="/assets/start-macos-english.webp" alt="macOS 版善解設定「選字」頁面，顯示中英混打（實驗）、快打時鍵序顛倒不當英文、依按鍵順序判斷英文、重打同一個位置算英文、單按 Shift 切換中英與用哪一側的 Shift" width="1314" height="1394" decoding="async"></a>
+        <figcaption><strong>macOS 設定 → 選字</strong>：中英混打預設開啟；往下捲即可看到「單按 Shift 切換中英」、「用哪一側的 Shift」與「中英文之間自動加空格」（點擊可看原圖）。</figcaption>
+      </figure>
+      <figure class="shot">
+        <a href="/assets/start-win-english.webp?v=2" target="_blank" rel="noopener"><img src="/assets/start-win-english.webp?v=2" alt="Windows 11 版善解輸入法設定「選字」頁面，顯示智慧輸入與預測，以及中英混打與切換區塊的五個開關" width="900" height="896" decoding="async"></a>
+        <figcaption><strong>Windows 設定 → 選字</strong>：「中英混打與切換」集中列出五個開關（含中英文之間自動加空格）；本截圖拍於 v1.0.0，v1.1.0 起於同頁新增單按 Shift 切換中英與 Shift 鍵位置（點擊可看原圖）。</figcaption>
+      </figure>
+    </div>
+    <div class="table">
+      <table>
+        <thead><tr><th>設定項目（位置：設定 → 選字）</th><th>預設</th><th>支援平台</th><th>什麼時候要改</th></tr></thead>
+        <tbody>
+          <tr><td><strong>中英混打（實驗）</strong>（macOS）／<strong>中英混打</strong>（Windows）</td><td>開</td><td>macOS、Windows（標準排列、雙拼）</td><td>完全不想在中文模式下自動出英文時關掉</td></tr>
+          <tr><td><strong>快打時鍵序顛倒不當英文</strong></td><td>開</td><td>macOS、Windows</td><td>打很快常把同字注音按反時保持開啟；想不按 Shift 直接打 <code>mv</code> 等短英文時才考慮關</td></tr>
+          <tr><td><strong>依按鍵順序判斷英文</strong></td><td>開</td><td>macOS、Windows</td><td>打到聲調鍵發現無此音節時整段變英文；不想這樣自動轉換時關掉</td></tr>
+          <tr><td><strong>重複打同一個位置算英文</strong></td><td>關</td><td>macOS、Windows</td><td>常打 <code>gta6</code>、<code>rust</code> 這類重複按同個注音位置的英文時打開（代價是重打覆蓋錯音會變英文）</td></tr>
+          <tr><td><strong>單按 Shift 切換中英</strong>（＋<strong>用哪一側的 Shift</strong>）</td><td>macOS 關／Windows 開</td><td>macOS、Windows（v1.1.0 起；Windows v1.2.0 起預設開）</td><td>macOS 習慣單按一下 Shift 切中英時打開；Windows 預設開啟，不想誤觸可關掉或改成「右 Shift」／「左 Shift」</td></tr>
+          <tr><td><strong>中英文之間自動加空格</strong></td><td>關</td><td>macOS、Windows</td><td>希望送出文字時自動在中英文與數字之間加空格時打開</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">所有中英混打的細部規則（數字列、200+ 正式大小寫、82 個中英混合詞與例外情形）見<a href="/guide#english">使用說明：中英混打</a>。</p>
 
-<p class="next"><a href="/try">線上試打 →</a><a href="/guide">完整使用說明 →</a><a href="/faq">常見問題 →</a><a href="/install">安裝步驟 →</a></p>
+    <h2 id="recommend">四、新手最常調的 5 個設定</h2>
+    <div class="table">
+      <table>
+        <thead><tr><th>需求</th><th>在哪裡調</th><th>預設值與建議</th></tr></thead>
+        <tbody>
+          <tr><td><strong>換候選窗方向（橫排／直排）</strong></td><td>設定 → 外觀 →「候選窗方向」</td><td>macOS 預設橫排、Windows 預設直排，兩邊都能互換；macOS 另可調玻璃透明度（Windows 無此項）。</td></tr>
+          <tr><td><strong>換小麥標點或寫程式半形符號</strong></td><td>設定 → 一般 → 鍵盤（Windows 半形符號在設定 → 一般 →「半形符號」）</td><td>Mac 按鍵習慣下可將「標點排列」改選「小麥注音」（Windows 顯示「小麥」），並打開「部分符號使用半形」讓 <code>~ ! _ + = |</code> 等鍵直接出半形；Windows 預設微軟注音習慣下符號鍵原本就送半形 ASCII，全形標點改用 <kbd>Ctrl</kbd>＋符號鍵。</td></tr>
+          <tr><td><strong>調整聊天／書面語氣</strong></td><td>設定 → 一般 → 聊天／書面 →「切換方式」</td><td>預設「依 App 自動」，聊天多參考口語詞頻、書面多看前文搭配；也可在選單的「這個 App 用聊天設定」逐個 App 切換。</td></tr>
+          <tr><td><strong>開關流行語與專名詞包</strong></td><td>設定 → 選字 → 詞包</td><td>動漫與遊戲、資訊與 AI、美妝與保養、迷因與實況用語四類預設開，「經典台詞」預設關；用不到哪類隨時可關。</td></tr>
+          <tr><td><strong>只打聲母不打聲調選詞</strong></td><td>選單或設定 → 選字 →「可省略韻母」</td><td>預設關；打開後打 ㄇ ㄊ 就能從預測列選「明天」（開著時中英混打不作用）。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="shortcuts">五、常用按鍵一張表</h2>
+    <div class="table">
+      <table>
+        <thead><tr><th>動作</th><th>macOS（預設橫排）</th><th>Windows（預設微軟注音習慣）</th></tr></thead>
+        <tbody>
+          <tr><td>送出整句</td><td><kbd>Enter</kbd>（<kbd>Shift</kbd>＋<kbd>Enter</kbd> 送出後換行）</td><td><kbd>Enter</kbd>（<kbd>Shift</kbd>＋<kbd>Enter</kbd> 照原樣送出不換行）</td></tr>
+          <tr><td>開啟候選窗改選</td><td><kbd>↓</kbd> 或空白鍵</td><td><kbd>↓</kbd>（空白鍵是在組字裡插入空白）</td></tr>
+          <tr><td>候選窗翻頁／展開</td><td>空白鍵下一頁；<kbd>↓</kbd> 往下疊出更多列</td><td>空白鍵或 <kbd>Page Down</kbd> 翻整頁；<kbd>Tab</kbd>／<kbd>→</kbd> 展開三欄</td></tr>
+          <tr><td>進入即時預測列</td><td><kbd>Tab</kbd>，再按 <kbd>1</kbd>–<kbd>9</kbd> 或 <kbd>Enter</kbd></td><td><kbd>Tab</kbd>，再按 <kbd>1</kbd>–<kbd>9</kbd> 或 <kbd>Enter</kbd></td></tr>
+          <tr><td>切換中英</td><td>打開設定後單按 <kbd>Shift</kbd>，或用系統輸入法切換</td><td>單按 <kbd>Shift</kbd>（預設開）、<kbd>Ctrl</kbd>＋空白鍵、點工作列「解／英」圖示，或開 Caps Lock 打大寫英文</td></tr>
+          <tr><td>切換輸入法</td><td>依系統設定（<kbd>Caps Lock</kbd> 或 <kbd>⌃</kbd><kbd>Space</kbd>）</td><td><kbd>Win</kbd>＋空白鍵（Caps Lock 不切換輸入法）</td></tr>
+          <tr><td>退回誤判英文／清空組字</td><td><kbd>Esc</kbd></td><td><kbd>Esc</kbd></td></tr>
+          <tr><td>常用全形標點快捷</td><td><kbd>Option</kbd>＋符號鍵（如 <kbd>Option</kbd>＋<kbd>;</kbd> 出「；」），或單按 <code>[ ] \ `</code>（標準鍵盤另含 <code>' =</code>）</td><td><kbd>Ctrl</kbd>＋<code>,</code>（，）、<code>.</code>（。）、<code>;</code>（；）、<code>'</code>（、）、<code>[</code>（【）、<code>]</code>（】）</td></tr>
+          <tr><td>忘記／清除選字記憶</td><td>候選窗按 <kbd>⌘</kbd><kbd>⌫</kbd> 忘記單詞；輸入選單「清除選字記憶…」全部刪除</td><td>設定程式「選字記憶」頁或工作列右鍵選單「清除選字記憶…」全部刪除</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="next"><a href="/try">線上試打 →</a><a href="/guide">完整使用說明 →</a><a href="/faq">常見問題 →</a><a href="/install">安裝步驟 →</a></p>
+  </div>
+</div>
 
 </main>
-<footer class="site-foot"><div class="in">
-  <div class="footer-grid">
-    <nav class="footer-col" aria-labelledby="foot-use">
-      <p class="footer-heading" id="foot-use">開始使用</p>
-      <ul class="footer-list">
-        <li><a href="/">首頁</a></li>
-        <li><a href="/try">線上試打</a></li>
-        <li><a href="/install">安裝</a></li>
-        <li><a href="/start" aria-current="page">新手教學</a></li>
-        <li><a href="/guide">使用說明</a></li>
-        <li><a href="/faq">常見問題</a></li>
-      </ul>
-    </nav>
-    <nav class="footer-col" aria-labelledby="foot-tech">
-      <p class="footer-heading" id="foot-tech">原理與數據</p>
-      <ul class="footer-list">
-        <li><a href="/how">怎麼選字</a></li>
-        <li><a href="/benchmark">基準測試</a></li>
-        <li><a href="/kpi">每版 KPI</a></li>
-        <li><a href="/paper">論文</a></li>
-        <li><a href="/project-key">Project Key 對照</a></li>
-        <li><a href="/updates">更新紀錄</a></li>
-        <li><a href="/roadmap">路線圖</a></li>
-      </ul>
-    </nav>
-    <nav class="footer-col" aria-labelledby="foot-about">
-      <p class="footer-heading" id="foot-about">專案與支援</p>
-      <ul class="footer-list">
-        <li><a href="/privacy">隱私與資料</a></li>
-        <li><a href="/licenses">開源與授權</a></li>
-        <li><a href="https://github.com/Nanako0129/BopoMola">GitHub</a></li>
-        <li><a href="https://github.com/Nanako0129/BopoMola/releases/latest">Releases 下載</a></li>
-        <li><a href="https://www.patreon.com/cw/Nanako0129/membership">Patreon 支持</a></li>
-      </ul>
-    </nav>
+<footer class="site-foot">
+  <div class="in shell">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="footer-brand-head" href="/">
+          <img src="/assets/shanjie-icon-64.png" alt="" width="26" height="26" decoding="async">
+          <span class="footer-brand-zh">善解</span>
+          <span class="footer-brand-en">BopoMola</span>
+        </a>
+        <p class="footer-brand-desc">免費開源繁體輸入法，支援注音、雙拼與漢語拼音。</p>
+      </div>
+      <nav class="footer-col" aria-labelledby="foot-use">
+        <p class="footer-heading" id="foot-use">開始使用</p>
+        <ul class="footer-list">
+          <li><a href="/">首頁</a></li>
+          <li><a href="/try">線上試打</a></li>
+          <li><a href="/install">安裝</a></li>
+          <li><a href="/start" aria-current="page">新手教學</a></li>
+          <li><a href="/guide">使用說明</a></li>
+          <li><a href="/faq">常見問題</a></li>
+        </ul>
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-tech">
+        <p class="footer-heading" id="foot-tech">原理與數據</p>
+        <ul class="footer-list">
+          <li><a href="/how">怎麼選字</a></li>
+          <li><a href="/benchmark">基準測試</a></li>
+          <li><a href="/kpi">每版 KPI</a></li>
+          <li><a href="/paper">論文</a></li>
+          <li><a href="/project-key">技術對照</a></li>
+          <li><a href="/updates">更新紀錄</a></li>
+          <li><a href="/roadmap">路線圖</a></li>
+        </ul>
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-about">
+        <p class="footer-heading" id="foot-about">專案與支援</p>
+        <ul class="footer-list">
+          <li><a href="/privacy">隱私與資料</a></li>
+          <li><a href="/licenses">開源與授權</a></li>
+          <li><a href="https://github.com/Nanako0129/BopoMola">GitHub</a></li>
+          <li><a href="https://github.com/Nanako0129/BopoMola/releases/latest">Releases</a></li>
+          <li><a href="https://www.patreon.com/cw/Nanako0129/membership">Patreon</a></li>
+        </ul>
+      </nav>
+    </div>
+    <div class="footer-meta">
+      <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-19">2026-12-19</time></span>
+    </div>
   </div>
-  <div class="footer-meta"><span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>善解輸入法（BopoMola）・台灣東岸曼波魚 <em>Mola mola</em>・最後更新：<time datetime="2026-12-19">2026-12-19</time></span></span></div>
-</div></footer>
+</footer>
 </body>
 </html>
