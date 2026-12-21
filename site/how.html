@@ -141,18 +141,20 @@
 </div>
 <p class="note">口語半邊從公開語料切出、放在 repo 裡；新聞半邊是不公開的新聞句子，只在本機驗證。v1.3.0 → v1.3.1、v1.2.2 → v1.3.0 與 v1.2.0 → v1.2.2：兩個半邊皆為改對 0 句、改壞 0 句（p 1.0；新聞半邊在 v1.3.1 用滿 8 次，下一版將換用新份）。v1.1.0 → v1.2.0：兩個半邊都是改對 0 句、改壞 0 句（p 1.0）；口語半邊的前一份在 v1.1.0 用滿 8 次，v1.2.0 起換用新的一份，v1.1.0 在這一份是 131 句，和前一份的 135 句不能互相比。v1.0.0 → v1.1.0：兩個半邊都是改對 0 句、改壞 0 句（p 1.0）。v0.9.1 → v1.0.0：口語半邊改對 0 句、改壞 0 句（p 1.0），新聞半邊換用新的一份，改對 1 句、改壞 0 句（p 1.0）。v0.9.0 → v0.9.1 兩個半邊都是改對 0 句、改壞 0 句。v0.8.0 → v0.9.0 口語改對 6 句、改壞 3 句（p 0.51），新聞改對 4 句、改壞 0 句（p 0.13），都不顯著；v0.7.0 → v0.8.0 口語改對 2 句、改壞 0 句（p 0.50），新聞改對 1 句、改壞 0 句（p 1.0），都不顯著。口語半邊在 v0.7.0 之後換成新的一份，v0.7.0 在新的一份是 130 句，和舊的一份的 127 句不能互相比；新聞半邊的舊份量到 v0.9.1 用滿 8 次，v1.0.0 起換成新的一份，v0.9.1 在新的一份是 130 句，和舊的一份的 131 句不能互相比。舊的一份與新聞半邊的 150 句是 2026-10-29 換的，不能和更早的保留集數字比。</p>
 
-<h3>記憶體（v1.3.0，2026-12-19，macOS 真 App）</h3>
+<h3>記憶體（v1.3.1，2026-12-21，macOS 真 App）</h3>
 <div class="table">
 <table>
-<thead><tr><th>版本</th><th class="num">打字中尖峰</th><th class="num">停手 100 秒後</th></tr></thead>
+<thead><tr><th>版本</th><th class="num">打字中尖峰：RSS</th><th class="num">打字中尖峰：phys_footprint</th><th class="num">停手 100 秒後：RSS</th><th class="num">停手 100 秒後：phys_footprint</th></tr></thead>
 <tbody>
-<tr><td>v1.3.0（預設：記憶體優先）</td><td class="num">119.8／120.4 MiB</td><td class="num">81.8／87.6 MiB</td></tr>
-<tr><td>v1.3.0（開「速度優先」）</td><td class="num">323.8／322.6 MiB</td><td class="num">201.4／204.1 MiB</td></tr>
-<tr><td>v1.2.2</td><td class="num">325.8／325.0 MiB</td><td class="num">302.1／314.9 MiB</td></tr>
+<tr><td>v1.3.1（預設：記憶體優先）</td><td class="num">115.0／114.9 MiB</td><td class="num">58.1／57.2 MiB</td><td class="num">90.6／91.6 MiB</td><td class="num">46.0／43.8 MiB</td></tr>
+<tr><td>v1.3.1（開「速度優先」）</td><td class="num">312.8／320.0 MiB</td><td class="num">48.8／47.3 MiB</td><td class="num">204.6／200.8 MiB</td><td class="num">46.2／40.2 MiB</td></tr>
+<tr><td>v1.3.0（預設：記憶體優先，同場對照）</td><td class="num">115.5／123.1 MiB</td><td class="num">65.3／65.7 MiB</td><td class="num">91.1／80.3 MiB</td><td class="num">49.8／50.6 MiB</td></tr>
+<tr><td>v1.3.0（開「速度優先」，12-19 基準）</td><td class="num">323.8／322.6 MiB</td><td class="num">59.3／56.4 MiB</td><td class="num">201.4／204.1 MiB</td><td class="num">49.8／50.8 MiB</td></tr>
+<tr><td>v1.2.2（12-19 基準）</td><td class="num">325.8／325.0 MiB</td><td class="num">59.8／59.6 MiB</td><td class="num">302.1／314.9 MiB</td><td class="num">57.0／57.1 MiB</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）：打字時每秒取樣取最大值，停手 100 秒後再量一次；每版兩趟、交錯量，表中兩個數字是兩趟。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
+<p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組兩趟、交錯量，表中兩個數字是兩趟。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
 
 <h3>記憶體（v1.3.0，2026-12-20，Windows）</h3>
 <div class="table">
@@ -194,28 +196,28 @@
 <h3>速度</h3>
 <p>每鍵速度改用更貼近實際打字的量法（按鍵到字出現、按鍵到畫面不再變），各版本重新量測中，量完補在這裡。</p>
 
-<h3 id="memory">記憶體組成（v1.3.0）</h3>
-<p>v1.3.0 預設<strong>記憶體優先</strong>：模型與詞庫檔不再用 <code>mmap</code> 映射進記憶體，用到哪一段才讀那一段，所以引擎的映射檔常駐是 <strong>0 MiB</strong>，行程 RSS 和 macOS 活動監視器顯示的「記憶體」（<code>phys_footprint</code>）相近（這次量到 78.2 對 71.6 MiB）。上面那張 macOS 真 App 表是整個 RSS（另含介面與系統框架），M1 實機表則是只打 5 句；下圖與下表是 v1.3.0 引擎在本機 Apple M6 載入預設 4 詞包與會意、以聊天設定重播 302 句 <code>dev302</code> 後，依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>71.6 MiB</strong>；作為對照，同一支量測程式在 v1.2.0 時期以 <code>vmmap</code> 量的常駐頁合計為 262.0 MiB，其中 175.0 MiB 是映射進來的模型與詞庫檔，不是 <code>phys_footprint</code>）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。</p>
+<h3 id="memory">記憶體組成（v1.3.1）</h3>
+<p>v1.3.1 預設<strong>記憶體優先</strong>：模型與詞庫檔不再用 <code>mmap</code> 映射進記憶體，用到哪一段才讀那一段，所以引擎的映射檔常駐是 <strong>0 MiB</strong>，行程 RSS 和 macOS 活動監視器顯示的「記憶體」（<code>phys_footprint</code>）相近（這次量到 71.5 對 64.7 MiB）。上面那張 macOS 真 App 表是整個 App（另含介面與系統框架），M1 實機表則是 v1.3.0 只打 5 句；下圖與下表是 v1.3.1 引擎在本機 Apple M6 載入預設 4 詞包與會意、以聊天設定重播 302 句 <code>dev302</code> 後，依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>64.7 MiB</strong>；同條件下 v1.3.0 為 71.6 MiB；作為對照，同一支量測程式在 v1.2.0 時期以 <code>vmmap</code> 量的常駐頁合計為 262.0 MiB，其中 175.0 MiB 是映射進來的模型與詞庫檔，不是 <code>phys_footprint</code>）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。</p>
 
-<figure class="mem-chart-card" aria-label="善解 v1.3.0 引擎記憶體組成比例圖">
+<figure class="mem-chart-card" aria-label="善解 v1.3.1 引擎記憶體組成比例圖">
   <div class="mem-bar-group">
     <div class="mem-bar-head">
       <span class="mem-bar-title">依載入順序（<code>phys_footprint</code> 增量）</span>
-      <span class="mem-bar-total">合計 71.6 MiB（聊天設定、預設 4 詞包＋會意重排實測）</span>
+      <span class="mem-bar-total">合計 64.7 MiB（聊天設定、預設 4 詞包＋會意重排實測）</span>
     </div>
-    <div class="mem-bar" role="img" aria-label="程序基線 1.8 MiB（2.5%）、建引擎與詞包 15.8 MiB（22.1%）、語言模型 31.0 MiB（43.3%）、會意 0.2 MiB（0.3%）、打字之後 22.8 MiB（31.8%）">
-      <div class="mem-seg mem-seg-sr mem-w-base" title="程序基線：1.8 MiB（2.5%）"></div>
-      <div class="mem-seg mem-seg-lex mem-w-lex" title="建引擎與詞包：15.8 MiB（22.1%）">22%</div>
-      <div class="mem-seg mem-seg-bi mem-w-bi" title="語言模型：31.0 MiB（43.3%）">43%</div>
-      <div class="mem-seg mem-seg-mmap mem-w-tl" title="會意：0.2 MiB（0.3%）"></div>
-      <div class="mem-seg mem-seg-priv mem-w-priv" title="打字之後：22.8 MiB（31.8%）">32%</div>
+    <div class="mem-bar" role="img" aria-label="程序基線 1.7 MiB（2.7%）、建引擎與詞包 12.5 MiB（19.3%）、語言模型 28.3 MiB（43.8%）、會意 0.3 MiB（0.4%）、打字之後 21.9 MiB（33.9%）">
+      <div class="mem-seg mem-seg-sr mem-w-base" title="程序基線：1.7 MiB（2.7%）"></div>
+      <div class="mem-seg mem-seg-lex mem-w-lex" title="建引擎與詞包：12.5 MiB（19.3%）">19%</div>
+      <div class="mem-seg mem-seg-bi mem-w-bi" title="語言模型：28.3 MiB（43.8%）">44%</div>
+      <div class="mem-seg mem-seg-mmap mem-w-tl" title="會意：0.3 MiB（0.4%）"></div>
+      <div class="mem-seg mem-seg-priv mem-w-priv" title="打字之後：21.9 MiB（33.9%）">34%</div>
     </div>
     <ul class="mem-legend">
-      <li><span class="sw mem-seg-sr"></span><span>程序基線：<strong>1.8 MiB</strong>（2.5%）</span></li>
-      <li><span class="sw mem-seg-lex"></span><span>建引擎與預設 4 詞包：<strong>15.8 MiB</strong>（22.1%）</span></li>
-      <li><span class="sw mem-seg-bi"></span><span>語言模型、預測索引與讀音表：<strong>31.0 MiB</strong>（43.3%）</span></li>
-      <li><span class="sw mem-seg-mmap"></span><span>會意小模型（權重不常駐）：<strong>0.2 MiB</strong>（0.3%）</span></li>
-      <li><span class="sw mem-seg-priv"></span><span>打字之後多出來的記憶體：<strong>22.8 MiB</strong>（31.8%）</span></li>
+      <li><span class="sw mem-seg-sr"></span><span>程序基線：<strong>1.7 MiB</strong>（2.7%）</span></li>
+      <li><span class="sw mem-seg-lex"></span><span>建引擎與預設 4 詞包：<strong>12.5 MiB</strong>（19.3%）</span></li>
+      <li><span class="sw mem-seg-bi"></span><span>語言模型、預測索引與讀音表：<strong>28.3 MiB</strong>（43.8%）</span></li>
+      <li><span class="sw mem-seg-mmap"></span><span>會意小模型（權重不常駐）：<strong>0.3 MiB</strong>（0.4%）</span></li>
+      <li><span class="sw mem-seg-priv"></span><span>打字之後多出來的記憶體：<strong>21.9 MiB</strong>（33.9%）</span></li>
     </ul>
   </div>
 </figure>
@@ -224,16 +226,16 @@
 <table>
 <thead><tr><th>階段</th><th>包含項目</th><th class="num">增加（MiB）</th><th class="num">佔比</th></tr></thead>
 <tbody>
-<tr><td>程序基線</td><td>建引擎之前</td><td class="num">1.8</td><td class="num">2.5%</td></tr>
-<tr><td>建引擎與詞包</td><td>建立引擎並載入預設 4 詞包（不載詞包時 9.0）</td><td class="num">15.8</td><td class="num">22.1%</td></tr>
-<tr><td>語言模型</td><td>載入二元與三元語言模型、詞類與平滑表，並載入預測索引、建立讀音表</td><td class="num">31.0</td><td class="num">43.3%</td></tr>
-<tr><td>會意</td><td>載入會意小模型（權重不常駐，推論時才讀）；之後載入口語表與套用設定時沒有再增加</td><td class="num">0.2</td><td class="num">0.3%</td></tr>
-<tr><td>打字之後</td><td>重播 <code>dev302</code>（302 句、8,336 鍵）並每列重排之後多出來的記憶體</td><td class="num">22.8</td><td class="num">31.8%</td></tr>
-<tr><td><strong>合計</strong></td><td>三輪 71.5–71.7；書面設定 71.9；不載詞包 64.6；映射檔常駐 0</td><td class="num"><strong>71.6</strong></td><td class="num">100%</td></tr>
+<tr><td>程序基線</td><td>建引擎之前</td><td class="num">1.7</td><td class="num">2.7%</td></tr>
+<tr><td>建引擎與詞包</td><td>建立引擎並載入預設 4 詞包（不載詞包時 2.6，v1.3.0 為 9.0）</td><td class="num">12.5</td><td class="num">19.3%</td></tr>
+<tr><td>語言模型</td><td>載入二元與三元語言模型、詞類與平滑表，並載入預測索引、建立讀音表</td><td class="num">28.3</td><td class="num">43.8%</td></tr>
+<tr><td>會意</td><td>載入會意小模型（權重不常駐，推論時才讀）；之後載入口語表與套用設定時中位數沒有再增加</td><td class="num">0.3</td><td class="num">0.4%</td></tr>
+<tr><td>打字之後</td><td>重播 <code>dev302</code>（302 句、8,336 鍵）並每列重排之後多出來的記憶體</td><td class="num">21.9</td><td class="num">33.9%</td></tr>
+<tr><td><strong>合計</strong></td><td>三輪 64.3–64.9；書面設定 63.9；不載詞包 57.2；映射檔常駐 0</td><td class="num"><strong>64.7</strong></td><td class="num">100%</td></tr>
 </tbody>
 </table>
 </div>
-<p class="note">量測方法：取 v1.3.0 App 內附的資料檔，以同版核心在本機 Apple M6（macOS 27.2.1）建立引擎（預設的記憶體優先），載入預設 4 詞包與會意小模型、以聊天設定、預測列關閉重播 <code>dev302</code> 並在每列打完後執行會意重排；每個載入階段之後以 <code>proc_pid_rusage</code> 讀 <code>phys_footprint</code>，重播完再以 <code>vmmap -wide</code> 確認沒有映射的模型或詞庫檔。三輪取中位數；書面設定三輪 71.3–72.0 MiB，不載詞包三輪 64.5–65.0 MiB。這和 v1.2.0 用的是同一支量測程式與同一台機器。</p>
+<p class="note">量測方法：取 v1.3.1 App 內附的資料檔，以同版核心在本機 Apple M6（macOS 27.2.1）建立引擎（預設的記憶體優先），載入預設 4 詞包與會意小模型、以聊天設定、預測列關閉重播 <code>dev302</code> 並在每列打完後執行會意重排；每個載入階段之後以 <code>proc_pid_rusage</code> 讀 <code>phys_footprint</code>，重播完再以 <code>vmmap -wide</code> 確認沒有映射的模型或詞庫檔。三輪取累積中位數差（會意精確值 0.25 MiB 四捨五入至 0.3 MiB；各列佔比因四捨五入至小數一位而略異於 100%）；聊天預設三輪 64.3–64.9 MiB，書面設定三輪 62.5–64.7 MiB（中位 63.9 MiB），不載詞包三輪 56.3–58.9 MiB（中位 57.2 MiB）。這和 v1.3.0、v1.2.0 用的是同一支量測程式與同一台機器。</p>
 <p>每一版、每個公開集合的數字在<a href="/benchmark">基準測試</a>；每一版的使用者指標在<a href="/kpi">每版 KPI</a>。每條公式、評測方法與沒過標準的做法，完整寫在<a href="/paper">論文</a>。</p>
 
 <h2 id="honest">怎麼避免背題目</h2>
