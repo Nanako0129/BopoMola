@@ -68,7 +68,7 @@
 <div class="doc-body">
 
 <h1>善解輸入法使用說明</h1>
-<p class="sub">善解（v1.3.0）在 Mac 與 Windows 上怎麼打字。每一節寫它做什麼、預設值、在哪裡開關、從哪一版起有。Mac 版設定在輸入選單的「善解設定…」，Windows 版在工作列「解／英」圖示按右鍵或開始功能表的「善解輸入法設定」（按鍵預設照微軟注音習慣，可在設定的「按鍵習慣」切回 Mac，差異整理見<a href="/install#windows">安裝頁 Windows 版</a>）。剛裝好想快速上手（含中英混打怎麼設定），可以先看 5 分鐘<a href="/start">新手教學</a>。</p>
+<p class="sub">善解（v1.3.1）在 Mac 與 Windows 上怎麼打字。每一節寫它做什麼、預設值、在哪裡開關、從哪一版起有。Mac 版設定在輸入選單的「善解設定…」，Windows 版在工作列「解／英」圖示按右鍵或開始功能表的「善解輸入法設定」（按鍵預設照微軟注音習慣，可在設定的「按鍵習慣」切回 Mac，差異整理見<a href="/install#windows">安裝頁 Windows 版</a>）。剛裝好想快速上手（含中英混打怎麼設定），可以先看 5 分鐘<a href="/start">新手教學</a>。</p>
 
 <details class="doc-toc-mobile">
   <summary>本頁內容（12 節）</summary>
@@ -127,7 +127,7 @@
 <h2 id="punctuation">標點</h2>
 <ul>
 <li><strong>同類標點候選</strong>：標點留在組字區、和字一起送出。Mac 按鍵習慣下，游標左邊是標點時開候選窗，列出同類標點（macOS 附和蘋果相同的名稱，Windows 使用內建標點表）；Windows 預設微軟注音習慣不展開標點候選表。</li>
-<li><strong>預設標點按鍵</strong>：Mac 按鍵習慣下，<code>[</code>、<code>]</code>、<code>\</code>、<code>`</code> 不按 Shift 也打出全形標點，標準鍵盤的 <code>'</code>、<code>=</code> 也是（比照蘋果注音；倚天鍵盤這兩個鍵是注音）。Windows 預設微軟注音習慣下，單按與 <kbd>Shift</kbd> 加符號鍵一律送出半形 ASCII（倚天 <code>'</code>、<code>=</code> 維持注音），全形標點改用 <kbd>Ctrl</kbd>＋<code>,</code>（，）、<code>.</code>（。）、<code>;</code>（；）、<code>'</code>（、）、<code>[</code>（【）、<code>]</code>（】）。</li>
+<li><strong>預設標點按鍵</strong>：Mac 按鍵習慣下，<code>[</code>、<code>]</code>、<code>\</code>、<code>`</code> 不按 Shift 也打出全形標點，標準鍵盤的 <code>'</code>、<code>=</code> 也是（比照蘋果注音；倚天鍵盤這兩個鍵是注音）。Windows 預設微軟注音習慣下，全形關閉時（預設）單按與 <kbd>Shift</kbd> 加符號鍵送出半形 ASCII（倚天 <code>'</code>、<code>=</code> 維持注音），全形標點改用 <kbd>Ctrl</kbd>＋<code>,</code>（，）、<code>.</code>（。）、<code>;</code>（；）、<code>'</code>（、）、<code>[</code>（【）、<code>]</code>（】）；標準與倚天注音排列可按 <kbd>Shift</kbd>＋空白鍵切換全形／半形（v1.3.1 起，需關閉候選窗且無未完成音節、英文段或數字串，亦可在工作列右鍵選單切換；開啟全形後符號與由輸入法送出的字母改出全形，惟中文模式組字區空著且開著 Caps Lock 按 <kbd>Shift</kbd>＋字母仍直通半形）。</li>
 <li><strong>標點排列</strong>（設定 → 一般 → 鍵盤；macOS 預設「macOS 注音」、可選「小麥注音」；Windows 在微軟注音習慣下顯示「微軟注音（原廠）」且不可切換，按鍵習慣切回 Mac 後可選「蘋果」或「小麥」）：選小麥標點後，<code>'</code> 打「、」、<kbd>Shift</kbd>＋<code>'</code> 打「；」、<code>\</code> 打「＼」，<kbd>Shift</kbd>＋<code>2</code>～<code>8</code> 打全形的 ＠＃＄％︿＆＊；其他鍵不變，改了馬上生效。<span class="ver-note">（v1.0.0 起）</span></li>
 <li><strong>部分符號使用半形</strong>（預設關閉；macOS 在設定 → 一般 → 鍵盤，Windows 在設定 → 一般 →「半形符號」；僅在 Mac 按鍵習慣下生效）：開啟後，勾選的符號鍵（預設 14 個程式／指令常用鍵如 <code>~</code>、<code>!</code>、<code>_</code>、<code>+</code>、<code>=</code>、<code>|</code> 等，其餘可在設定清單勾選（macOS 在「自訂半形符號」展開，Windows 列於「半形符號」下方）；倚天排列的 <code>'</code> 與 <code>=</code> 維持注音）直接送出半形並留在組字區，中英混打關著也有效；全形仍可用 macOS <kbd>Option</kbd> 組合鍵或按 <kbd>↓</kbd> 選取。<span class="ver-note">（v1.0.0 起）</span></li>
 <li><strong>macOS Option 全形標點</strong>（Windows 無 <kbd>Option</kbd> 組合鍵）：中文模式下 <kbd>Option</kbd> 加符號鍵照蘋果注音打出全形字與中文標點，如 <kbd>Option</kbd>＋<kbd>;</kbd> 出「；」、<kbd>Option</kbd>＋<kbd>Shift</kbd>＋<kbd>;</kbd> 出「：」、<kbd>Option</kbd>＋<kbd>,</kbd> 出「，」、<kbd>Option</kbd>＋<kbd>[</kbd> 出「「」、<kbd>Option</kbd>＋<kbd>\</kbd> 出「、」，數字與字母出全形。組字區有字時照樣插入；有還沒打完的音節時這一鍵不作用；英數模式出一般的半形字。<span class="ver-note">（v0.9.0 起）</span></li>
@@ -299,7 +299,7 @@
     </div>
     <div class="footer-meta">
       <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
-      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-19">2026-12-19</time></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-21">2026-12-21</time></span>
     </div>
   </div>
 </footer>

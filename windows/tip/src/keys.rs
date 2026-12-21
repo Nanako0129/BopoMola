@@ -89,6 +89,12 @@ pub const fn is_simplified_hotkey(vk: u32, mods: Mods) -> bool {
     vk == VK_G && mods.ctrl && mods.alt && !mods.shift && !mods.win
 }
 
+/// True iff `(vk, mods)` is `Ctrl+A` (select all: `Shift`, `Alt`, and `Win` must be clear;
+/// `Caps Lock` is ignored so `Caps+Ctrl+A` still triggers select-all).
+pub const fn is_ctrl_a(vk: u32, mods: Mods) -> bool {
+    vk == 0x41 && mods.ctrl && !mods.shift && !mods.alt && !mods.win
+}
+
 /// True iff `vk` is a bare `Ctrl` or `Alt` virtual key (`VK_CONTROL`, `VK_LCONTROL`, `VK_RCONTROL`,
 /// `VK_MENU`, `VK_LMENU`, `VK_RMENU`).
 pub const fn is_ctrl_or_alt_vk(vk: u32) -> bool {
@@ -1292,6 +1298,38 @@ mod tests {
         for (vk, m) in [(0x41, Mods { shift: true, ..caps }), (0xBC, Mods { shift: true, ..caps }), (0x20, caps)] {
             let routed = route_caps(vk, m, Some(0), false, true);
             assert!(!may_eat(&c0, false, false, false, key(vk, routed)), "vk {vk:#x}");
+        }
+    }
+
+    #[test]
+    fn is_ctrl_a_matrix() {
+        let p = plain();
+        assert!(is_ctrl_a(0x41, Mods { ctrl: true, ..p }));
+        assert!(is_ctrl_a(0x41, Mods { ctrl: true, caps: true, ..p }));
+
+        assert!(!is_ctrl_a(0x41, Mods { ctrl: true, shift: true, ..p }));
+        assert!(!is_ctrl_a(0x41, Mods { ctrl: true, alt: true, ..p }));
+        assert!(!is_ctrl_a(0x41, Mods { ctrl: true, win: true, ..p }));
+        assert!(!is_ctrl_a(0x41, p));
+        assert!(!is_ctrl_a(0x41, Mods { caps: true, ..p }));
+        assert!(!is_ctrl_a(0x43, Mods { ctrl: true, ..p })); // Ctrl+C
+    }
+
+    #[test]
+    fn may_eat_refuses_caps_ctrl_a_invariant() {
+        let caps_ctrl = Mods { ctrl: true, caps: true, ..plain() };
+        let k = key(0x41, caps_ctrl);
+        assert_eq!(k.modifiers, MOD_CONTROL | MOD_CAPS);
+        for scheme in [0u8, 1] {
+            let c = cfg(scheme);
+            for full_width in [false, true] {
+                for (composing, window) in [(false, false), (true, false), (false, true), (true, true)] {
+                    assert!(
+                        !may_eat(&c, composing, window, full_width, k),
+                        "scheme={scheme} fw={full_width} comp={composing} win={window}"
+                    );
+                }
+            }
         }
     }
 }

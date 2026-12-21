@@ -315,11 +315,11 @@
   var decodeSeq = 0;
   var wasmRerankTimer = null;
 
-  var DEFAULT_NOTICE = "網頁預設對照表介面（54 句與即時預測／游標候選均經實機 VM 或真實核心實測，無編造候選；完整自由打字請安裝善解輸入法 v1.3.0）。";
+  var DEFAULT_NOTICE = "網頁預設對照表介面（54 句與即時預測／游標候選均經實機 VM 或真實核心實測，無編造候選；完整自由打字請安裝善解輸入法 v1.3.1）。";
   var WASM_DEFAULT_NOTICE = "瀏覽器 WASM 真引擎即時解碼（按鍵不出本機；按 ↓ 可開啟真實游標候選窗並點選）";
   var WASM_UNSUPPORTED_FILE_NOTICE = "本機檔案（file://）無法載入 Web Worker，目前使用 54 句 CLI 實測對照模式；透過本機伺服器或官網 HTTPS 開啟即可啟用瀏覽器 WASM 真引擎。";
-  var WASM_UNSUPPORTED_ENV_NOTICE = "此瀏覽器或預覽環境不支援 WebAssembly Web Worker，目前維持 54 句實測對照模式；完整體驗請安裝善解輸入法 v1.3.0。";
-  var WASM_FETCH_FAIL_NOTICE = "此預覽環境未掛載 WASM 模型檔，已維持 54 句實測對照模式；完整體驗請安裝善解輸入法 v1.3.0。";
+  var WASM_UNSUPPORTED_ENV_NOTICE = "此瀏覽器或預覽環境不支援 WebAssembly Web Worker，目前維持 54 句實測對照模式；完整體驗請安裝善解輸入法 v1.3.1。";
+  var WASM_FETCH_FAIL_NOTICE = "此預覽環境未掛載 WASM 模型檔，已維持 54 句實測對照模式；完整體驗請安裝善解輸入法 v1.3.1。";
 
   function syncWasmUI() {
     var isWasm = engineMode === "wasm";
@@ -1568,7 +1568,7 @@
       finalBar: { mode: "prediction", items: ["修正", "休", "修改", "休息", "修法", "修煉"] },
       appleBadge: "同音／英文誤判",
       shanjieBadge: "整句解碼",
-      readout: "通語 SJ-LM-7-9.7M 整句解碼（v1.3.0）＋英文片段保留為 bug，游標下方僅顯示單排即時預測。"
+      readout: "通語 SJ-LM-7-9.7M 整句解碼（v1.3.1）＋英文片段保留為 bug，游標下方僅顯示單排即時預測。"
     },
     {
       id: "chang",

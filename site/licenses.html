@@ -68,7 +68,7 @@
 <div class="doc-body">
 
 <h1>善解輸入法開源與授權</h1>
-<p class="sub">善解的程式碼、詞庫、詞包與模型各自的來源與授權。隨 App 內附的部分，署名與授權全文也在 App 裡；原始碼在 <a href="https://github.com/Nanako0129/BopoMola">github.com/Nanako0129/BopoMola</a> 。這頁描述最新發佈的 v1.3.0。</p>
+<p class="sub">善解的程式碼、詞庫、詞包與模型各自的來源與授權。隨 App 內附的部分，署名與授權全文也在 App 裡；原始碼在 <a href="https://github.com/Nanako0129/BopoMola">github.com/Nanako0129/BopoMola</a> 。這頁描述最新發佈的 v1.3.1。</p>
 
 <details class="doc-toc-mobile">
   <summary>本頁內容</summary>
@@ -108,7 +108,7 @@
 <tr><td>會意 SJ-SR-10-31M（語意校正，<code>tinylm.sjtl</code>，預設開）</td><td>約 3,057 萬參數的字元語言模型（註 6）</td><td>CC BY-SA 4.0</td></tr>
 <tr><td>常談 SJ-CL-2-69K（口語詞頻表，<code>colloquial.sjlm</code>）</td><td>只有詞與詞對的次數，沒有句子（註 7）</td><td>CC BY-SA 4.0</td></tr>
 <tr><td>數字語境的計數表（<code>digits.tsv</code>）</td><td>中文維基百科與 Common Voice、Tatoeba 的句子裡，詞與數字前後相接的次數</td><td>CC BY-SA 4.0</td></tr>
-<tr><td>英文或注音的計數表（<code>english.tsv</code>，v0.9.0 起）</td><td>和通語同一批語料裡，夾在中文旁的英文字串與它前面的詞的次數（只有字串與次數）；v1.2.0 起另補英文字（計數 1）：ESDB 字表（依 Google Books Ngram 次數取，次數不進表）、品牌名、程式語言與指令名、Wikidata 的英文名稱</td><td>CC BY-SA 4.0；補的字：ESDB 的許可聲明（Kevin Atkinson）、Google Books Ngram（Google Inc.，CC BY 3.0）、name-suggestion-index（BSD-3-Clause）、GitHub Linguist（MIT）、Homebrew（BSD-2-Clause）、Wikidata（CC0）</td></tr>
+<tr><td>英文或注音的計數表（<code>english.tsv</code>，v0.9.0 起；v1.3.1 起另隨 App 內附由其編譯的二進位檔 <code>english-auto.sjea</code>）</td><td>和通語同一批語料裡，夾在中文旁的英文字串與它前面的詞的次數（只有字串與次數）；v1.2.0 起另補英文字（計數 1）：ESDB 字表（依 Google Books Ngram 次數取，次數不進表）、品牌名、程式語言與指令名、Wikidata 的英文名稱</td><td>CC BY-SA 4.0；補的字：ESDB 的許可聲明（Kevin Atkinson）、Google Books Ngram（Google Inc.，CC BY 3.0）、name-suggestion-index（BSD-3-Clause）、GitHub Linguist（MIT）、Homebrew（BSD-2-Clause）、Wikidata（CC0）</td></tr>
 </tbody>
 </table>
 </div>
@@ -201,7 +201,7 @@
     </div>
     <div class="footer-meta">
       <span class="foot-colophon"><svg class="mola-mark" viewBox="0 0 64 64" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M51 30 C49 21.5 40 17.5 31 17.5 C29.5 11.5 26.5 6 22 6 C19.5 6 18.5 12 18.5 18.5 C14 20.5 13.5 24 16.5 26 C12.5 28 12.5 32 16.5 34 C13.5 36 14 39.5 18.5 41.5 C18.5 48 19.5 53.5 22 53.5 C26.5 53.5 29.5 48 31 42.5 C40 42.5 49 38.5 51 30 Z"/><path d="M34 28.5 C38 28 38.5 33.5 33.5 34"/><circle cx="43.5" cy="27" r="1.5" fill="currentColor" stroke="none"/><path d="M12 57.5 Q19 55.2 26 57.5 T40 57.5 T52 57.5"/><path d="M18 61.5 Q24.5 59.5 31 61.5 T44 61.5"/></svg><span>台灣東岸曼波魚 <em>Mola mola</em></span></span>
-      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-19">2026-12-19</time></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-21">2026-12-21</time></span>
     </div>
   </div>
 </footer>
