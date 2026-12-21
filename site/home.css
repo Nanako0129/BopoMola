@@ -407,6 +407,12 @@
     56%, 100% { opacity: 0; }
   }
 
+  .page-home .table-wrap:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+    border-radius: var(--radius-control);
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .page-home .ime-caret {
       animation: none;
@@ -871,6 +877,28 @@
     height: 100%;
     object-fit: contain;
     display: block;
+  }
+
+  .page-home .theatre-poster-img {
+    display: none;
+  }
+
+  .page-home .theatre-frame[data-motion-override="pause"] .theatre-poster-img {
+    display: block;
+  }
+
+  .page-home .theatre-frame[data-motion-override="pause"] .theatre-video {
+    display: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .page-home .theatre-frame:not([data-motion-override="play"]) .theatre-video {
+      display: none;
+    }
+
+    .page-home .theatre-frame:not([data-motion-override="play"]) .theatre-poster-img {
+      display: block;
+    }
   }
 
   .page-home .theatre-caption {

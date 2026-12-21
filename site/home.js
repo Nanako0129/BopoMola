@@ -60,6 +60,7 @@
           if (labelEl) labelEl.textContent = origLabel;
         }, 2000);
       }).catch(function () {
+        btn.classList.remove("is-copied");
         if (labelEl) labelEl.textContent = "請手動選取";
         clearTimeout(timer);
         timer = setTimeout(function () {
