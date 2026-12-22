@@ -1,14 +1,11 @@
 {
  "allow": {
   "file": "meme-allow.tsv",
-  "pinned": [
-   "近平坐下"
-  ],
-  "rows": 140,
-  "sha256": "9adf6c47d3c15d3b54ad08524d238739572d8a73dc3136d59740ef62be1ee0d9",
+  "rows": 125,
+  "sha256": "016a528609340f4d7bbf7770a69478e10be8f5e993b7337c42765b79f6e87c99",
   "shipped": {
-   "meme": 112,
-   "offensive": 28
+   "meme": 110,
+   "offensive": 15
   }
  },
  "bonus": 3.0,
@@ -32,41 +29,40 @@
   "tree_sha256": "1f1ac2c0cdd379e5baa9c4083686e1644061438328e9fa281b890f8b7937042f"
  },
  "dropped_unreadable": 1,
- "extra_readings": 7,
+ "extra_readings": 6,
  "files": {
   "meme-add.tsv": {
-   "bytes": 11456,
-   "lines": 156,
-   "sha256": "ec94c59f966e5a8abd5c01756d009a6e076d746e53ee0dfb94168844181db9b5"
+   "bytes": 10492,
+   "lines": 140,
+   "sha256": "aab3071cbbc1630360f7f3fb503cf99b1a216829bf67963053f560ff078caad4"
   },
   "meme-sources.tsv": {
-   "bytes": 5029,
-   "lines": 141,
-   "sha256": "a3046a37afc81951254dc504f08cc9a966aee1f48d68f50d0860a50ca36fee7b"
+   "bytes": 4527,
+   "lines": 126,
+   "sha256": "ad2c2c71408ebb5944ec47c2de9aec8e5e0bf5178582841f00d778f03f87a130"
   }
  },
  "meme_x": {
   "meme-x-strings.txt": "5b49509294349ef18e26987f7360dcf0c0d6c7a00753da653052386d75840e46",
   "meme-x.tsv": "cf62fe3a7f621df2268385d17679f70af056ff70259d3cba4af4115f14a04520"
  },
- "rows": 156,
+ "rows": 140,
  "sources": {
   "discord": 1,
   "fandom": 11,
   "fandom,mined": 1,
-  "mined": 18,
+  "mined": 16,
   "mined,pttpedia": 1,
   "mined,siteA": 2,
   "muse": 6,
-  "pin": 1,
-  "pttpedia": 52,
+  "pttpedia": 48,
   "pttpedia,siteA": 1,
-  "siteA": 46
+  "siteA": 38
  },
  "stages": {
-  "admitted": 555,
+  "admitted": 554,
   "below_threshold": 530,
-  "candidates": 2132,
+  "candidates": 2131,
   "dedupe_lexicon": 1007,
   "dedupe_packs": 39,
   "dropped_already_right": 0,
@@ -76,8 +72,7 @@
   "dropped_x_other_pack": 0,
   "excluded_by_meme_collisions_tsv": 0,
   "no_count": 0,
-  "not_allowed": 415,
-  "pinned": 1,
+  "not_allowed": 429,
   "unreadable": 1
  },
  "thresholds": {
@@ -85,6 +80,6 @@
   "min_boards": 3
  },
  "unresolved_collision_readings": 0,
- "version": "ec94c59f",
- "words": 140
+ "version": "aab3071c",
+ "words": 125
 }

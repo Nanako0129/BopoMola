@@ -720,3 +720,18 @@
 日式咖哩	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
 咖哩麵包	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
 咖哩餃	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
+# 政治攻擊與歧視性詞彙（v1.3.2 緊急清理，docs/spec/lexicon-and-packs.md §2.10）
+塔綠班	-	political_slur
+綠共	-	political_slur
+支那狗	-	hate_slur
+支那豚	-	hate_slur
+甲甲	-	hate_slur
+高級外省人	-	hate_slur
+母豬教	-	hate_slur
+低能卡	-	ableist_slur
+賴功德	-	political_slur
+萊爾校長	-	political_slur
+賴祥德	-	political_slur
+支黑	-	political_slur
+柯黑	-	political_slur
+韓黑	-	political_slur

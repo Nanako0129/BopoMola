@@ -485,3 +485,136 @@ fn an_anime_pack_word_keeps_its_score_on_the_engine_path() {
     assert!((got - total(-0.5)).abs() < 1e-12, "pack row capped: {got} vs {} (capped {})", total(-0.5), total(-1.5));
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// docs/spec/lexicon-and-packs.md §2.10, §9.1: political attacks/slurs, hate/discriminatory slurs,
+/// self-harm phrases, and extreme profanity removed in v1.3.2 must neither remain in the always-on
+/// lexicon / default meme pack nor appear in passive prediction rows (for example typing `智障`
+/// must not predict `智障青鳥`, and typing `低能` must not predict `低能卡`).
+#[test]
+fn offensive_and_political_slurs_are_absent_from_default_lexicon_and_predictions() {
+    const REMOVED: &[&str] = &[
+        "不然你要投國民黨嗎", "中分龜頭", "乳包", "低能卡", "你他媽", "供三小", "再啦幹", "冥進黨",
+        "印度仔", "台女", "台狗", "呆灣", "哇幹", "哇操", "嘴綠", "噁男",
+        "垃圾不分藍綠", "塔綠班", "大爆射", "尻尻", "幹你老師", "幹幹叫", "幹您娘", "愛支病",
+        "懶叫比雞腿", "懶覺比雞腿", "懶趴", "扁維拉", "挖操", "挖糙", "支八板", "支八版",
+        "支那狗", "支那豚", "支那賤畜", "支黑", "攻殺小", "智障青鳥", "柯糞", "柯黑",
+        "殺小啦", "母豬教", "玻璃睪丸", "甲甲", "甲賽", "瞎雞巴", "瞎雞巴亂", "精障",
+        "綠共", "綠友友", "綠媒", "綠畜", "綠能你不能", "習皇", "習維尼", "脆上灣姐",
+        "自盡吧", "舔共", "舔共仔", "英粉", "菸粉", "萊爾校長", "蔡陰魂", "藍甲",
+        "藍白紅", "藍白草", "蝦雞巴", "蝦雞巴亂", "覽趴", "賤畜", "賴功德", "賴祥德",
+        "賴粉", "近平坐下", "青鳥出征", "韓狗", "韓黑", "餵屎", "馬囧", "高級外省人",
+    ];
+    let banned: std::collections::HashSet<&str> = REMOVED.iter().copied().collect();
+    assert_eq!(banned.len(), 80);
+
+    // 1. None of the 80 removed entries may appear in shipped always-on lexicon or default meme pack files.
+    for (rel, word_col) in [
+        ("data/lexicon/slang-add.tsv", 0usize),
+        ("data/lexicon/overlay-add.tsv", 1usize),
+        ("data/packs/meme-add.tsv", 1usize),
+        ("data/packs/meme-sources.tsv", 0usize),
+    ] {
+        let text = std::fs::read_to_string(root().join(rel)).unwrap();
+        for (idx, line) in text.lines().enumerate() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(word) = line.split('\t').nth(word_col) {
+                assert!(!banned.contains(word), "{rel}:{} still contains removed word `{word}`", idx + 1);
+            }
+        }
+    }
+
+    // 2. Real engine with default shipping packs + prediction on:
+    //    (a) typing `智障` must produce a non-empty passive prediction row without `智障青鳥`,
+    //        and typing `低能` must produce a non-empty passive prediction row without `低能卡`;
+    //    (b) left-context + pending initial (`智障` + `ㄑ`) must produce a non-empty passive
+    //        prediction row in bucket `ㄑ` without `青鳥`;
+    //    (c) selecting `智障` / `低能` from the prediction row (`pred_chain` NextWord + Long extensions)
+    //        must produce a non-empty passive chain row without `青鳥`/`智障青鳥` or `低能卡`.
+    let pdir = root().join("data/packs");
+    let mut e = Engine::new_with_packs(&root().join("data/lexicon"), L, Some((&pdir, PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY))).unwrap();
+    e.load_lm(&lm_path()).unwrap();
+    e.set_prediction(true).unwrap();
+    for profile in [Profile::Chat, Profile::Formal] {
+        e.set_profile(profile).unwrap();
+        for (syls, expected_preedit, forbidden, ctx_probe, forbidden_chain, chain_first_syl, chain_pend) in [
+            (vec!["ㄓˋ", "ㄓㄤˋ"], "智障", "智障青鳥", Some(('ㄑ', &["青鳥"][..])), &["青鳥", "智障青鳥"][..], "ㄓˋ", "ㄓ"),
+            (vec!["ㄉㄧ", "ㄋㄥˊ"], "低能", "低能卡", None, &["低能卡"][..], "ㄉㄧ", "ㄋ"),
+        ] {
+            // (a) Full-syllable preedit passive prediction row
+            e.reset(ResetMode::Discard);
+            e.set_left_context("");
+            let mut last = None;
+            for k in syls.iter().flat_map(|s| syl_keys(s)) {
+                last = Some(e.key(k).unwrap());
+            }
+            let out = last.unwrap();
+            assert_eq!(out.preedit, expected_preedit, "unexpected preedit in {profile:?}");
+            assert!(
+                out.selected.is_none() && !out.candidates.is_empty(),
+                "precondition failed: passive prediction row must be non-empty for `{expected_preedit}` in {profile:?}: selected={:?} candidates={:?}",
+                out.selected, out.candidates
+            );
+            assert!(
+                !out.candidates.iter().any(|c| c == forbidden),
+                "prediction row in {profile:?} offered forbidden `{forbidden}`: {:?}",
+                out.candidates
+            );
+
+            // (b) Left-context + pending initial passive prediction row (checks only reachable bucket entries)
+            if let Some((pending_initial, forbidden_in_bucket)) = ctx_probe {
+                e.reset(ResetMode::Discard);
+                e.set_left_context(expected_preedit);
+                let pending_key = Key::ch(L.key_of_symbol(pending_initial).expect("symbol has a key"), 0);
+                let ctx_out = e.key(pending_key).unwrap();
+                assert!(
+                    ctx_out.selected.is_none() && !ctx_out.candidates.is_empty(),
+                    "precondition failed: left-context prediction row must be non-empty for `{expected_preedit}` + `{pending_initial}` in {profile:?}: selected={:?} candidates={:?}",
+                    ctx_out.selected, ctx_out.candidates
+                );
+                assert!(
+                    !ctx_out.candidates.iter().any(|c| forbidden_in_bucket.contains(&c.as_str())),
+                    "left-context prediction row in {profile:?} offered forbidden completion for `{expected_preedit}` + `{pending_initial}`: {:?}",
+                    ctx_out.candidates
+                );
+            }
+
+            // (c) pred_chain (NextWord + trailing Long) via picking `expected_preedit` from prediction row
+            e.reset(ResetMode::Discard);
+            e.set_left_context("");
+            let mut step = None;
+            for k in syl_keys(chain_first_syl) {
+                step = Some(e.key(k).unwrap());
+            }
+            for ch in chain_pend.chars() {
+                step = Some(e.key(Key::ch(L.key_of_symbol(ch).expect("symbol has a key"), 0)).unwrap());
+            }
+            let pre_chain = step.unwrap();
+            assert!(
+                pre_chain.selected.is_none() && !pre_chain.candidates.is_empty(),
+                "precondition failed: pre-chain prediction row must be non-empty for `{expected_preedit}` in {profile:?}: selected={:?} candidates={:?}",
+                pre_chain.selected, pre_chain.candidates
+            );
+            let pos = pre_chain
+                .candidates
+                .iter()
+                .position(|c| c == expected_preedit)
+                .unwrap_or_else(|| panic!("precondition failed: `{expected_preedit}` not found in pre-chain row in {profile:?}: {:?}", pre_chain.candidates));
+            e.key(Key::new(KeyKind::Tab)).unwrap();
+            let digit_ch = char::from_digit((pos + 1) as u32, 10).expect("1-based candidate index in 1..=9");
+            let chain_out = e.key(Key::ch(digit_ch, 0)).unwrap();
+            assert_eq!(chain_out.preedit, expected_preedit, "chain pick did not select `{expected_preedit}` in {profile:?}");
+            assert!(
+                chain_out.selected.is_none() && !chain_out.candidates.is_empty(),
+                "precondition failed: pred_chain NextWord row must be non-empty for `{expected_preedit}` in {profile:?}: selected={:?} candidates={:?}",
+                chain_out.selected, chain_out.candidates
+            );
+            assert!(
+                !chain_out.candidates.iter().any(|c| forbidden_chain.contains(&c.as_str())),
+                "pred_chain row in {profile:?} offered forbidden completion for `{expected_preedit}`: {:?}",
+                chain_out.candidates
+            );
+        }
+    }
+}
