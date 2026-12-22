@@ -113,7 +113,8 @@ impl Port for Near {
             std::panic::resume_unwind(Box::new(()));
         }
         if self.plan.leaks {
-            drop(frame.to_vec());
+            // Seen by `black_box`: a copy nobody looks at is not made at all in some builds.
+            drop(std::hint::black_box(frame.to_vec()));
         }
         self.plan.gone_at != Some(n) && self.tx.send(frame.to_vec()).is_ok()
     }
@@ -772,6 +773,9 @@ fn say_everything(a: &mut App) {
     a.out(&ClientMsg::Pick { ctx: 1, index: 0, allow_learning: false });
     if a.ver == WireVer::V19 {
         a.out(&ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("——"), allow_learning: false });
+        // Letters take fewer bytes than an estimate of the length from UTF-8 allows for: a buffer that is not sized first grows with the text in it.
+        let m = ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("abcdefgh"), allow_learning: false };
+        check(a.out(&m).preedit == w("測試——abcdefgh"), "a composition with letters");
         a.keys("bksp bksp");
     }
     if matches!(a.ver, WireVer::V18 | WireVer::V19) {
