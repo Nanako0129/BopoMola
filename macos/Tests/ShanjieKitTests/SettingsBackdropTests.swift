@@ -28,7 +28,10 @@ final class SettingsBackdropTests: XCTestCase {
     func testTheSheetDrawsOpaqueInBothAppearances() throws {
         var brightness: [CGFloat] = []
         for name in [NSAppearance.Name.aqua, .darkAqua] {
-            let sheet = laidOut(name).sheet
+            // Kept until the last pixel is read: the appearance is set on it, and a view does not own its superview.
+            let backdrop = laidOut(name)
+            defer { withExtendedLifetime(backdrop) {} }
+            let sheet = backdrop.sheet
             let rep = try XCTUnwrap(sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds))
             sheet.cacheDisplay(in: sheet.bounds, to: rep)
             for (x, y) in [(0, 0), (rep.pixelsWide - 1, 0), (0, rep.pixelsHigh - 1), (rep.pixelsWide - 1, rep.pixelsHigh - 1)] {

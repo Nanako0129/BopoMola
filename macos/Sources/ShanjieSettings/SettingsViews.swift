@@ -181,6 +181,8 @@ private struct NotedToggle: View {
         }
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityHint(Text(verbatim: note ?? ""))
+        // Hints can be turned off in VoiceOver; as custom content the caption can still be read on request.
+        .accessibilityCustomContent(AccessibilityCustomContentKey(Text(verbatim: "說明"), id: "note"), note.map { Text(verbatim: $0) })
     }
 }
 
