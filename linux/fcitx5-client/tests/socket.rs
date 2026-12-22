@@ -7,6 +7,7 @@
 use bopomola_fcitx5_client::addon::{self, Client};
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Out, ServerMsg};
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -1321,6 +1322,247 @@ fn browser_first_syllable_filters_passive_row_across_browsers_and_preserves_othe
     assert_eq!(o6.candidates.len(), 2);
     assert_eq!(o6.candidate_total, 2);
 
+    drop(c);
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+// ---- the engine's doorbell (LINUX-WAKE-1) ----
+
+/// `buf` on `s` with `fds` attached (one SCM_RIGHTS message).
+fn send_fds(s: &UnixStream, buf: &[u8], fds: &[OwnedFd]) {
+    let raw: Vec<i32> = fds.iter().map(AsRawFd::as_raw_fd).collect();
+    let mut control = [0u64; 16];
+    let mut iov = libc::iovec { iov_base: buf.as_ptr().cast_mut().cast(), iov_len: buf.len() };
+    let size = std::mem::size_of_val(raw.as_slice()) as libc::c_uint;
+    // SAFETY: `control` holds CMSG_SPACE of the few descriptors a test sends; every pointer outlives the call.
+    let n = unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = libc::CMSG_SPACE(size) as _;
+        let c = libc::CMSG_FIRSTHDR(&msg);
+        (*c).cmsg_level = libc::SOL_SOCKET;
+        (*c).cmsg_type = libc::SCM_RIGHTS;
+        (*c).cmsg_len = libc::CMSG_LEN(size) as _;
+        std::ptr::copy_nonoverlapping(raw.as_ptr(), libc::CMSG_DATA(c).cast::<i32>(), raw.len());
+        libc::sendmsg(s.as_raw_fd(), &msg, 0)
+    };
+    assert_eq!(n, buf.len() as isize, "{}", std::io::Error::last_os_error());
+}
+
+/// `n` bells: the ends the fake engine keeps, and the ends it sends.
+fn bells(n: usize) -> (Vec<UnixStream>, Vec<OwnedFd>) {
+    (0..n).map(|_| UnixStream::pair().unwrap()).map(|(a, b)| (a, OwnedFd::from(b))).unzip()
+}
+
+/// Whether the client closed the other end of `kept` (its only copy) within `ms`.
+fn closed(kept: &mut UnixStream, ms: u64) -> bool {
+    let mut p = libc::pollfd { fd: kept.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd.
+    let ready = unsafe { libc::poll(&mut p, 1, ms as libc::c_int) } == 1;
+    ready && matches!(kept.read(&mut [0u8; 1]), Ok(0))
+}
+
+/// A fake engine for `conns` connections in turn: reads the Hello, lets `greet` answer it (its frame, and the stream), then answers
+/// keys until the client goes. What `greet` returns is the engine's copies of what it sent; they are closed once the client's next
+/// message (or its end) shows that it has the Welcome: macOS may discard a socket that is only in flight.
+fn belled(l: UnixListener, conns: usize, greet: impl Fn(usize, &UnixStream, Vec<u8>) -> Vec<OwnedFd> + Send + 'static, refuse: bool) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        for i in 0..conns {
+            let (mut s, _) = l.accept().unwrap();
+            let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+            let m = if refuse {
+                ServerMsg::Refuse { reason: 3 }
+            } else {
+                ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: ClientConfig::default() }
+            };
+            let mut copies = greet(i, &s, proto::encode_server(seq, &m).unwrap());
+            loop {
+                let f = read_frame(&mut s);
+                copies.clear();
+                let Some(f) = f else { break };
+                if let Some((seq, ClientMsg::Key { .. })) = proto::decode_client(&f) {
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+            }
+        }
+    })
+}
+
+fn press(c: &mut Client) -> u32 {
+    let mut x = c.new_ctx();
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0
+}
+
+/// Types one key at an engine that sends the bells of `sent` with its Welcome, `cut` saying which of them go with which first bytes.
+fn with_bells(tag: &str, sent: Vec<OwnedFd>, cut: &'static [usize], refuse: bool) -> (Client, u32, PathBuf, std::thread::JoinHandle<()>) {
+    let d = tmp(tag);
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let sent = std::sync::Mutex::new(sent);
+    let server = belled(
+        l,
+        1,
+        move |_, s, frame| {
+            let sent = std::mem::take(&mut *sent.lock().unwrap());
+            let (mut off, mut next) = (0, 0);
+            for &n in cut {
+                let last = next + n == sent.len();
+                let end = if last { frame.len() } else { off + 1 };
+                send_fds(s, &frame[off..end], &sent[next..next + n]);
+                (off, next) = (end, next + n);
+            }
+            assert_eq!((off, next), (frame.len(), sent.len()));
+            sent
+        },
+        refuse,
+    );
+    let mut c = client(&sock);
+    let flags = press(&mut c);
+    (c, flags, d, server)
+}
+
+#[test]
+fn the_bell_of_the_welcome_is_handed_over_once_and_survives_the_connection() {
+    let (mut kept, sent) = bells(1);
+    let (mut c, flags, d, server) = with_bells("bell1", sent, &[1], false);
+    assert!(flags & addon::EAT != 0);
+    let bell = c.take_bell().expect("the bell");
+    assert!(c.take_bell().is_none(), "once per connection");
+    // SAFETY: a live descriptor.
+    assert_eq!(unsafe { libc::fcntl(bell.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+    c.disconnect();
+    assert!(!closed(&mut kept[0], 200), "the caller's bell outlives the connection");
+    kept[0].write_all(&[0]).unwrap();
+    let mut b = [9u8];
+    UnixStream::from(bell).read_exact(&mut b).unwrap();
+    assert_eq!(b, [0]);
+    assert!(closed(&mut kept[0], 2000), "and goes with its owner");
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_bell_nobody_took_is_closed_with_the_connection() {
+    let (mut kept, sent) = bells(1);
+    let (mut c, _, d, server) = with_bells("bell2", sent, &[1], false);
+    assert!(!closed(&mut kept[0], 200));
+    c.disconnect();
+    assert!(closed(&mut kept[0], 2000));
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn of_several_bells_the_first_is_kept_and_every_other_one_closed() {
+    // Two in one message, three in one message, and one with each of the first two header bytes.
+    for (tag, n, cut) in [("bell3a", 2, &[2usize][..]), ("bell3b", 3, &[3]), ("bell3c", 2, &[1, 1])] {
+        let (mut kept, sent) = bells(n);
+        let (mut c, flags, d, server) = with_bells(tag, sent, cut, false);
+        assert!(flags & addon::EAT != 0, "{tag}: the key is typed");
+        for k in &mut kept[1..] {
+            assert!(closed(k, 2000), "{tag}: a further descriptor is closed");
+        }
+        let bell = c.take_bell();
+        assert!(bell.is_some() && !closed(&mut kept[0], 200), "{tag}");
+        drop((bell, c));
+        server.join().unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[test]
+fn a_descriptor_that_is_no_socket_is_closed_and_typing_goes_on() {
+    let mut p = [0i32; 2];
+    // SAFETY: a valid out array; both ends are new and owned from here on.
+    let (r, w) = unsafe {
+        assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+        use std::os::fd::FromRawFd;
+        (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1]))
+    };
+    let (mut c, flags, d, server) = with_bells("bell4", vec![w], &[1], false);
+    assert!(flags & addon::EAT != 0);
+    assert!(c.take_bell().is_none());
+    let mut pfd = libc::pollfd { fd: r.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd.
+    assert_eq!(unsafe { libc::poll(&mut pfd, 1, 2000) }, 1, "the pipe's reader sees the end: its writer was closed");
+    drop(c);
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_refused_hello_leaves_no_descriptor_open() {
+    let (mut kept, sent) = bells(1);
+    let (mut c, flags, d, server) = with_bells("bell5", sent, &[1], true);
+    assert_eq!(flags & addon::EAT, 0);
+    assert!(closed(&mut kept[0], 2000) && c.take_bell().is_none());
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn an_engine_without_a_bell_is_typed_into_as_before_and_a_new_connection_brings_a_new_bell() {
+    let d = tmp("bell6");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (mut kept, sent) = bells(2);
+    let sent = std::sync::Mutex::new(sent);
+    let server = belled(
+        l,
+        3,
+        move |i, s, frame| {
+            if i == 0 {
+                (&mut &*s).write_all(&frame).unwrap();
+                return vec![];
+            }
+            let one = vec![sent.lock().unwrap().remove(0)];
+            send_fds(s, &frame, &one);
+            one
+        },
+        false,
+    );
+    let mut c = client(&sock);
+    assert!(press(&mut c) & addon::EAT != 0);
+    assert!(c.take_bell().is_none(), "no bell from this engine");
+    for k in &mut kept {
+        c.disconnect();
+        assert!(press(&mut c) & addon::EAT != 0);
+        let bell = c.take_bell().expect("this connection's bell");
+        k.write_all(&[0]).unwrap();
+        UnixStream::from(bell).read_exact(&mut [0u8]).unwrap();
+    }
+    drop(c);
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The kernel closes a descriptor nobody asks for: only a header's read takes any.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_descriptor_with_the_body_of_a_frame_is_never_received() {
+    let d = tmp("bell7");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (mut kept, sent) = bells(1);
+    let sent = std::sync::Mutex::new(sent);
+    let server = belled(
+        l,
+        1,
+        move |_, s, frame| {
+            (&mut &*s).write_all(&frame[..4]).unwrap();
+            let sent = std::mem::take(&mut *sent.lock().unwrap());
+            send_fds(s, &frame[4..], &sent);
+            sent
+        },
+        false,
+    );
+    let mut c = client(&sock);
+    assert!(press(&mut c) & addon::EAT != 0);
+    assert!(c.take_bell().is_none());
+    assert!(closed(&mut kept[0], 2000), "closed while the connection is still open");
     drop(c);
     server.join().unwrap();
     std::fs::remove_dir_all(&d).unwrap();

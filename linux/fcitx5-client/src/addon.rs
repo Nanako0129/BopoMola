@@ -314,6 +314,8 @@ struct Breaker {
 
 struct Conn {
     fd: OwnedFd,
+    /// The engine's doorbell (LINUX-WAKE-1) until the caller takes it (`Client::take_bell`); an old engine sends none.
+    bell: Option<OwnedFd>,
     core: ConnState,
     /// The last `SetApp` sent on this connection.
     last_app: Option<(u64, Vec<u16>)>,
@@ -329,6 +331,9 @@ struct Port<'a> {
     base: Instant,
     hard_ms: u64,
     br: &'a mut Breaker,
+    /// Where descriptors that come with a frame's first bytes go; `None` (every read but the `Welcome`'s): not asked for, and the
+    /// Linux kernel closes any.
+    fds: Option<&'a mut Vec<OwnedFd>>,
 }
 
 impl Port<'_> {
@@ -339,7 +344,12 @@ impl Port<'_> {
     fn read_exact(&mut self, buf: &mut [u8], by: u64, before: usize) -> Result<(), (u32, usize)> {
         let mut got = 0;
         while got < buf.len() {
-            match sys::recv_some(self.fd, &mut buf[got..], false) {
+            // `before == 0`: the frame's header, whose first byte carries the descriptor.
+            let read = match self.fds.as_deref_mut().filter(|_| before == 0) {
+                Some(fds) => sys::recv_with_fds(self.fd, &mut buf[got..], fds),
+                None => sys::recv_some(self.fd, &mut buf[got..], false),
+            };
+            match read {
                 Ok(Some(n)) => got += n,
                 Ok(None) => {
                     let now = self.now();
@@ -1057,6 +1067,13 @@ impl Client {
         self.conn.is_some()
     }
 
+    /// The doorbell of the current connection, once: the caller owns it from then on, so dropping the connection cannot close a
+    /// descriptor the caller's event loop still watches. Readable (one zero byte per ring): call `tick` now. End of file: the
+    /// connection is gone.
+    pub fn take_bell(&mut self) -> Option<OwnedFd> {
+        self.conn.as_mut()?.bell.take()
+    }
+
     /// Drops the connection and bumps `fw_gen` so every context's full-width flag reads `false` across disconnects.
     pub fn disconnect(&mut self) {
         self.conn = None;
@@ -1067,7 +1084,7 @@ impl Client {
         let base = self.base;
         let conn = self.conn.as_mut()?;
         let fd = conn.fd.as_raw_fd();
-        Some((conn, Port { fd, base, hard_ms, br: &mut self.br }))
+        Some((conn, Port { fd, base, hard_ms, br: &mut self.br, fds: None }))
     }
 
     /// Starts the engine, at most once per [`SPAWN_GAP_MS`], when its file passes the packaging check. True when a child was
@@ -1128,7 +1145,9 @@ impl Client {
             return false;
         }
         let mut core = ConnState::new();
-        let mut port = Port { fd: fd.as_raw_fd(), base, hard_ms, br: &mut self.br };
+        // On every path out of here but the last, what arrived is closed.
+        let mut fds = Vec::new();
+        let mut port = Port { fd: fd.as_raw_fd(), base, hard_ms, br: &mut self.br, fds: Some(&mut fds) };
         // SAFETY: getpid cannot fail.
         let pid = unsafe { libc::getpid() } as u32;
         // One connection serves every app: Hello names none (each context's app goes in SetApp).
@@ -1150,7 +1169,9 @@ impl Client {
             }
         };
         self.sync_engine_config(welcome_cfg);
-        self.conn = Some(Conn { fd, core, last_app: None, pending_key_ctx: None, fw_ctxs: HashSet::new() });
+        // The first one, if it is a socket; the others are closed here.
+        let bell = fds.into_iter().next().filter(sys::is_socket);
+        self.conn = Some(Conn { fd, bell, core, last_app: None, pending_key_ctx: None, fw_ctxs: HashSet::new() });
         true
     }
 
@@ -1688,7 +1709,7 @@ impl Client {
             return (PASS, None);
         };
         let fd = conn.fd.as_raw_fd();
-        let mut p = PollPort { core: &mut conn.core, sock: Port { fd, base, hard_ms: hard, br: &mut self.br }, ctx: ctx.id, comp, out: None, gave_up: false };
+        let mut p = PollPort { core: &mut conn.core, sock: Port { fd, base, hard_ms: hard, br: &mut self.br, fds: None }, ctx: ctx.id, comp, out: None, gave_up: false };
         ctx.poller.session(req, &mut p);
         let (mut out, gave_up) = (p.out.take(), p.gave_up);
         if gave_up {

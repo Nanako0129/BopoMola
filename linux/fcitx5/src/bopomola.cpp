@@ -16,6 +16,8 @@
 #include <fcitx-config/option.h>
 #include <fcitx-config/rawconfig.h>
 #include <fcitx-utils/event.h>
+#include <fcitx-utils/trackableobject.h>
+#include <fcitx-utils/unixfd.h>
 #include <fcitx/action.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
@@ -32,7 +34,10 @@
 #include <fcitx/userinterface.h>
 #include <fcitx/userinterfacemanager.h>
 
+#include <sys/socket.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <memory>
 #include <string>
 #include <utility>
@@ -113,7 +118,7 @@ BopomolaQuickSettings quickFromConfig(const fcitx::BopomolaConfig &cfg) {
     return out;
 }
 
-// poll.rs TICK_MS and the reap timer of LINUX-C5 §2.2 item 4.
+// poll.rs TICK_MS (the fallback behind the engine's doorbell, takeBell) and the reap timer of LINUX-C5 §2.2 item 4.
 constexpr uint64_t kPollUs = 30 * 1000;
 constexpr uint64_t kReapUs = 50 * 1000;
 
@@ -503,6 +508,7 @@ private:
         if (flags & BOPOMOLA_REAP) {
             armReap();
         }
+        takeBell();
     }
 
     void show(fcitx::InputContext *ic, const BopomolaOut *out) {
@@ -554,17 +560,73 @@ private:
         ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
     }
 
+    // What the poll timer and the doorbell do: ask for a finished rerank or prediction and show it.
+    void tick(fcitx::InputContext *ic) {
+        auto *st = ic->propertyFor(&factory_);
+        BopomolaOut *raw = nullptr;
+        uint32_t flags = bopomola_tick(client_.get(), st->ctx, &raw);
+        OutPtr out(raw);
+        apply(ic, st, flags, out.get());
+    }
+
+    // The engine's doorbell (LINUX-WAKE-1), one per connection: watched from here on. Without one, or when it cannot be watched, the
+    // poll timer alone does the work. Not from the doorbell's own callback, which must not destroy its own source.
+    void takeBell() {
+        if (ringing_) {
+            return;
+        }
+        int fd = bopomola_take_bell(client_.get());
+        if (fd < 0) {
+            return;
+        }
+        // The old source goes before the descriptor it watches.
+        bellSource_.reset();
+        bellFd_.reset();
+        bellFd_ = fcitx::UnixFD::own(fd);
+        try {
+            bellSource_ = instance_->eventLoop().addIOEvent(
+                bellFd_.fd(), fcitx::IOEventFlag::In,
+                [this](fcitx::EventSourceIO *source, int bell, fcitx::IOEventFlags flags) { return onBell(source, bell, flags); });
+        } catch (...) {
+            // addIOEvent throws when the loop does not take the descriptor; typing must not depend on it.
+            bellSource_.reset();
+            bellFd_.reset();
+        }
+    }
+
+    bool onBell(fcitx::EventSourceIO *source, int bell, fcitx::IOEventFlags flags) {
+        char rings[64];
+        ssize_t n = recv(bell, rings, sizeof(rings), MSG_DONTWAIT);
+        if (n > 0) {
+            // The context whose poll timer was armed last, if it still waits: the engine composes for one context at a time.
+            auto *ic = polling_.get();
+            auto *st = ic ? ic->propertyFor(&factory_) : nullptr;
+            if (st && st->timer && st->timer->isEnabled()) {
+                struct Scope {
+                    bool &on;
+                    explicit Scope(bool &b) : on(b) { on = true; }
+                    ~Scope() { on = false; }
+                } scope(ringing_);
+                tick(ic);
+            }
+            return true;
+        }
+        bool again = n < 0 && (errno == EINTR || errno == EAGAIN);
+        if (!again || flags.test(fcitx::IOEventFlag::Err) || flags.test(fcitx::IOEventFlag::Hup)) {
+            // The connection is gone (or the descriptor is broken): the event is level-triggered and would fire forever.
+            source->setEnabled(false);
+        }
+        return true;
+    }
+
     // The poll timer is made once per context and re-armed from its own callback; it is never destroyed inside it.
     void armPoll(fcitx::InputContext *ic, BopomolaState *st) {
+        polling_ = ic->watch();
         if (!st->timer) {
             // The timer lives in the context's property, so it never outlives `ic`.
             st->timer = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kPollUs, 0,
                                                             [this, ic](fcitx::EventSourceTime *, uint64_t) {
-                                                                auto *s = ic->propertyFor(&factory_);
-                                                                BopomolaOut *raw = nullptr;
-                                                                uint32_t flags = bopomola_tick(client_.get(), s->ctx, &raw);
-                                                                OutPtr out(raw);
-                                                                apply(ic, s, flags, out.get());
+                                                                tick(ic);
                                                                 return true;
                                                             });
         } else {
@@ -645,6 +707,11 @@ private:
     std::vector<std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>> watchers_;
     // Destroyed before `client_` so every context's handle is freed while the client is still alive.
     fcitx::FactoryFor<BopomolaState> factory_;
+    // The engine's doorbell. The source is declared after its descriptor, so it is destroyed first.
+    fcitx::UnixFD bellFd_;
+    std::unique_ptr<fcitx::EventSourceIO> bellSource_;
+    fcitx::TrackableObjectReference<fcitx::InputContext> polling_;
+    bool ringing_ = false;
     bool fullWidthRegistered_ = false;
     bool simplifiedRegistered_ = false;
     // Last: destroyed first (after explicit unregisterAction in ~BopomolaEngine), strictly before `factory_` and `client_`.
