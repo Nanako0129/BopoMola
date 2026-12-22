@@ -22,9 +22,14 @@ use crate::rerank::Slots;
 use crate::simplified::SimplifiedConverter;
 use crate::startup::{exit, EXIT_POISONED, EXIT_RERANK};
 use crate::timing;
-use shanjie_core::ffi::{self as core_ffi, ShanjieEngine, ShanjieKey, ShanjieOutput, ShanjiePredJob, ShanjieRerankJob, ShanjieShared};
+#[cfg(test)]
+use crate::core_watch as core_ffi;
+#[cfg(not(test))]
+use shanjie_core::ffi as core_ffi;
+use shanjie_core::ffi::{ShanjieEngine, ShanjieKey, ShanjieOutput, ShanjiePredJob, ShanjieRerankJob, ShanjieShared};
 use shanjie_win_proto::compat::WireVer;
 use shanjie_win_proto::settings::{self, Settings};
+use shanjie_win_proto::wipe::{utf16_of, utf8_of, Zeroed};
 use shanjie_win_proto::{ClientConfig, Key, Out, PollResult, Polled, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
 /// Full 9-pack mask (`SHANJIE_PACK_ACG | SHANJIE_PACK_QUOTES | SHANJIE_PACK_IT | SHANJIE_PACK_MEME | SHANJIE_PACK_BEAUTY | SHANJIE_PACK_MEDICAL | SHANJIE_PACK_LEGAL | SHANJIE_PACK_ASTRO | SHANJIE_PACK_ACGMEME`).
 pub const PACK_ALL: u32 = 0x1FF;
@@ -250,12 +255,13 @@ impl Drop for Job {
     }
 }
 
-/// The composition as the last applied rerank or prediction job left it, kept until its owner confirms it wrote it (`poll`) or anything else happens.
+/// The composition as the last applied rerank or prediction job left it, kept until its owner confirms it wrote it (`poll`) or anything else happens;
+/// zeroed then.
 struct Snapshot {
     owner: Owner,
     id: u64,
     from_rerank: bool,
-    out: Out,
+    out: Zeroed<Out>,
 }
 
 struct PendingEngine {
@@ -2019,10 +2025,11 @@ pub fn warmed(dir: &Path, scheme: u32, rerank: bool, e: *mut ShanjieEngine) -> O
 
 // ---- keys ----
 
+/// The host's copy of one answer of the core; its texts are zeroed with it.
 struct CoreOut {
     handled: bool,
-    commit: String,
-    preedit: String,
+    commit: Zeroed<String>,
+    preedit: Zeroed<String>,
     cursor: u32,
     candidate_selected: i32,
     candidate_first: u32,
@@ -2035,7 +2042,7 @@ struct CoreOut {
     active_span_utf16_len: u32,
     unfinished_span_utf16_start: u32,
     unfinished_span_utf16_len: u32,
-    candidates: Vec<String>,
+    candidates: Vec<Zeroed<String>>,
 }
 
 /// Copies and frees one output of the core; `None` for NULL.
@@ -2054,7 +2061,7 @@ unsafe fn copy_out(e: *mut ShanjieEngine, o: *mut ShanjieOutput) -> Option<CoreO
     // SAFETY: a live output of the core; its strings are valid NUL-terminated UTF-8 until freed.
     let out = unsafe {
         let r = &*o;
-        let s = |p: *const std::os::raw::c_char| CStr::from_ptr(p).to_string_lossy().into_owned();
+        let s = |p: *const std::os::raw::c_char| Zeroed::new(CStr::from_ptr(p).to_string_lossy().into_owned());
         let has_cands = r.candidate_count > 0 && !r.candidates.is_null();
         let candidates = if has_cands { (0..r.candidate_count as usize).map(|i| s(*r.candidates.add(i))).collect() } else { Vec::new() };
         let vertical = if has_cands { (r.candidate_vertical.min(2)) as u8 } else { 0 };
@@ -2153,14 +2160,14 @@ pub fn empty_out(handled: bool) -> Out {
 fn convert_commit_utf16(raw_commit: &str, simplified_on: bool, conv: Option<&SimplifiedConverter>) -> Vec<u16> {
     if simplified_on && !raw_commit.is_empty() {
         if let Some(conv) = conv {
-            let converted = conv.convert(raw_commit);
-            let u16_commit: Vec<u16> = converted.encode_utf16().collect();
+            let converted = Zeroed::new(conv.convert(raw_commit));
+            let u16_commit = Zeroed::new(utf16_of(&converted));
             if u16_commit.len() <= MAX_CONVERTED_COMMIT_UTF16 && shanjie_win_proto::text_ok(&u16_commit) {
-                return u16_commit;
+                return u16_commit.into_inner();
             }
         }
     }
-    raw_commit.encode_utf16().collect()
+    utf16_of(raw_commit)
 }
 
 fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bool, pred_pending: bool, simplified_on: bool, conv: Option<&SimplifiedConverter>) -> Out {
@@ -2175,7 +2182,7 @@ fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bo
             pred_pending,
             full_width: false,
             commit: convert_commit_utf16(&o.commit, simplified_on, conv),
-            preedit: o.preedit.encode_utf16().collect(),
+            preedit: utf16_of(&o.preedit),
             cursor_utf16: o.cursor,
             candidate_selected: o.candidate_selected,
             candidate_first: o.candidate_first,
@@ -2188,7 +2195,7 @@ fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bo
             active_span_utf16_len: o.active_span_utf16_len,
             unfinished_span_utf16_start: o.unfinished_span_utf16_start,
             unfinished_span_utf16_len: o.unfinished_span_utf16_len,
-            candidates: o.candidates.iter().map(|c| c.encode_utf16().collect()).collect(),
+            candidates: o.candidates.iter().map(|c| utf16_of(c)).collect(),
         },
         None => Out {
             config_gen,
@@ -2224,7 +2231,10 @@ fn wire(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bool, p
     // Copies the `Arc` only: a settings path that turns Simplified output on keeps the converter pinned until its commit has
     // published the setting (OPENCC-PIN-1), so the reply path never reads the tables. `None` here means the tables failed to
     // load: the commit is sent in Traditional (`SEC-3B-04`).
-    wire_with(config_gen, took_over, out, pending, pred_pending, simplified_on, conv.as_deref())
+    let o = wire_with(config_gen, took_over, out, pending, pred_pending, simplified_on, conv.as_deref());
+    #[cfg(test)]
+    let o = Out { candidate_vertical: if probe::SPOIL_ANSWER.swap(false, Ordering::SeqCst) { 3 } else { o.candidate_vertical }, ..o };
+    o
 }
 
 fn space_commits_ready_from(o: &CoreOut) -> bool {
@@ -2480,7 +2490,7 @@ pub fn key_with_full_width(me: Owner, k: Key, policy: ClientPolicy, left_context
 
 /// `key_with_full_width` for a Windows connection of protocol `ver` (WIN-PROTO-COMPAT §4.3.1): when it takes over the engine and `ver` is an old one,
 /// the core runs with the settings that version can draw until the next takeover.
-#[allow(dead_code)]
+#[allow(dead_code)] // Linux shares this file
 pub fn key_from_version(
     ver: WireVer,
     me: Owner,
@@ -2550,6 +2560,24 @@ unsafe fn fail_before_key(mut g: MutexGuard<'static, Shared>, e: *mut ShanjieEng
     drop(g);
     drop_displaced_engines(old_a, old_b);
     Answer::Out(wire(cfg_gen, took_over, None, false, false))
+}
+
+/// The left context as the core takes it: NUL-terminated UTF-8, without the spaces at its end when `trim_spaces`. One buffer, zeroed when it is dropped.
+/// `None` when there is nothing to hand over.
+fn left_context_utf8(left_context: &[u16], trim_spaces: bool) -> Option<Zeroed<Vec<u8>>> {
+    let mut text = utf8_of(left_context)?;
+    if trim_spaces {
+        let kept = std::str::from_utf8(&text)
+            .ok()?
+            .trim_end_matches(|c: char| c.is_whitespace() && !matches!(c, '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
+            .len();
+        text.truncate(kept);
+    }
+    if text.is_empty() {
+        return None;
+    }
+    text.push(0);
+    Some(text)
 }
 
 fn key_inner(
@@ -2657,31 +2685,15 @@ fn key_inner(
         #[cfg(test)]
         let mut applied_len = 0usize;
         let trim_spaces = !matches!(g.live_layout, 2 | 3) && g.settings.as_ref().is_some_and(|s| s.space_behavior == 1);
-        if let Ok(utf8) = String::from_utf16(left_context) {
-            let trimmed_len = if trim_spaces {
-                utf8.trim_end_matches(|c: char| {
-                    c.is_whitespace() && !matches!(c, '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}')
-                })
-                .len()
-            } else {
-                utf8.len()
-            };
-            let mut bytes = utf8.into_bytes();
-            if trimmed_len > 0 {
-                if let Ok(cstr) = CString::new(&bytes[..trimmed_len]) {
-                    // SAFETY: `e` is live under `SHARED` and `cstr` is valid NUL-terminated UTF-8.
-                    applied = unsafe { core_ffi::shanjie_engine_set_left_context(e, cstr.as_ptr()) } == 0;
-                    #[cfg(test)]
-                    if applied {
-                        applied_len = trimmed_len;
-                    }
-                    let mut raw = cstr.into_bytes();
-                    raw.fill(0);
-                    std::hint::black_box(&raw);
+        if let Some(text) = left_context_utf8(left_context, trim_spaces) {
+            if let Ok(cstr) = CStr::from_bytes_with_nul(&text) {
+                // SAFETY: `e` is live under `SHARED` and `cstr` is valid NUL-terminated UTF-8.
+                applied = unsafe { core_ffi::shanjie_engine_set_left_context(e, cstr.as_ptr()) } == 0;
+                #[cfg(test)]
+                if applied {
+                    applied_len = cstr.count_bytes();
                 }
             }
-            bytes.fill(0);
-            std::hint::black_box(&bytes);
         }
         if !applied {
             // SAFETY: `e` is live under `SHARED`.
@@ -2774,22 +2786,12 @@ pub fn key(me: Owner, k: Key) -> Answer {
     key_with_context_and_auth(me, k, ClientPolicy::chat_desktop(), &[], LearnAuth { write: false, read: true })
 }
 
-/// Zeroes a temporary UTF-8 byte buffer on every exit path (R2 / `[F8]`).
-struct ZeroUtf8Buf(Vec<u8>);
-
-impl Drop for ZeroUtf8Buf {
-    fn drop(&mut self) {
-        self.0.fill(0);
-        std::hint::black_box(&self.0);
-    }
-}
-
 /// Inserts a validated punctuation/symbol UTF-16 slice for `me` with verified learning authority (`WIN-PUNCT-KEYPAD-1` §2.3, `[F2]`, `[F8]`):
 /// - If `g.owner != Some(me)`: zero side effects (does NOT call `touch_activity()`), returns
 ///   `Out { ran: true, core_error: true, took_over: true, handled: false, .. }`.
 /// - Monotonically narrows `LearnAuth`: `set_learning_read(auth.read)` and
 ///   `set_learning(auth.write && g.ctx_allow_learning)` so overflow commits in sensitive/private fields never learn.
-/// - Converts `symbol_utf16` to a temporary UTF-8 buffer wrapped in `ZeroUtf8Buf` (zeroed on every exit path),
+/// - Converts `symbol_utf16` to a temporary UTF-8 buffer (`Zeroed`: zeroed on every exit path),
 ///   calls `shanjie_engine_insert_symbol`, drains `RR`/`PRED` and promotes `pending_eng` outside `SHARED` via
 ///   `take_jobs_after_engine_call`.
 pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth) -> Answer {
@@ -2821,7 +2823,7 @@ pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth)
         drop(g);
         return Answer::Out(wire(cfg_gen, false, None, pending, pred_pending));
     }
-    let Ok(sym_str) = String::from_utf16(symbol_utf16) else {
+    let Some(utf8) = utf8_of(symbol_utf16) else {
         let pred_owed = unsafe { pred_pending_raw(e) };
         let pending = rr().pending(me);
         let pred_pending = pred_owed || pred::pending(me);
@@ -2829,7 +2831,6 @@ pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth)
         drop(g);
         return Answer::Out(wire(cfg_gen, false, None, pending, pred_pending));
     };
-    let utf8 = ZeroUtf8Buf(sym_str.into_bytes());
     let allow_write = auth.write && g.ctx_allow_learning;
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     unsafe {
@@ -2837,8 +2838,8 @@ pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth)
         let _ = core_ffi::shanjie_engine_set_learning(e, u32::from(allow_write));
     }
     let mut o_ptr: *mut ShanjieOutput = ptr::null_mut();
-    // SAFETY: `e` is the live `g.eng` under `SHARED`; `utf8.0` is valid UTF-8 of 1..=32 bytes; `o_ptr` is a valid out pointer.
-    let rc = unsafe { core_ffi::shanjie_engine_insert_symbol(e, utf8.0.as_ptr(), utf8.0.len(), &mut o_ptr) };
+    // SAFETY: `e` is the live `g.eng` under `SHARED`; `utf8` is valid UTF-8 of 1..=32 bytes; `o_ptr` is a valid out pointer.
+    let rc = unsafe { core_ffi::shanjie_engine_insert_symbol(e, utf8.as_ptr(), utf8.len(), &mut o_ptr) };
     drop(utf8);
     // SAFETY: output of the call above, copied and freed once.
     let out = unsafe { copy_out(e, o_ptr) };
@@ -3294,7 +3295,7 @@ pub fn poll(me: Owner, acked: u64) -> Polled {
         Some(s) if s.owner == me && s.id != acked => {
             let pending = s.from_rerank || rr().pending(me);
             let pred_pending = unsafe { pred_pending_raw(e) } || pred::pending(me);
-            return Polled { config_gen: cfg_gen, pending, pred_pending, what: PollResult::Snapshot { snap: s.id, out: s.out.clone() } };
+            return Polled { config_gen: cfg_gen, pending, pred_pending, what: PollResult::Snapshot { snap: s.id, out: Out::clone(&s.out) } };
         }
         Some(_) => g.snap = None,
         None => {}
@@ -3324,7 +3325,7 @@ pub fn poll(me: Owner, acked: u64) -> Polled {
             let pred_pending = unsafe { pred_pending_raw(e) } || pred::pending(me);
             g.snaps += 1;
             let (id, out) = (g.snaps, wire(cfg_gen, false, Some(o), true, pred_pending));
-            g.snap = Some(Snapshot { owner: me, id, from_rerank: true, out: out.clone() });
+            g.snap = Some(Snapshot { owner: me, id, from_rerank: true, out: Zeroed::new(out.clone()) });
             drop(g);
             drop_displaced_engines(old_eng, displaced2);
             return Polled { config_gen: cfg_gen, pending: true, pred_pending, what: PollResult::Snapshot { snap: id, out } };
@@ -3353,7 +3354,7 @@ pub fn poll(me: Owner, acked: u64) -> Polled {
             let pred_pending = unsafe { pred_pending_raw(e) } || pred::pending(me);
             g.snaps += 1;
             let (id, out) = (g.snaps, wire(cfg_gen, false, Some(o), pending, pred_pending));
-            g.snap = Some(Snapshot { owner: me, id, from_rerank: false, out: out.clone() });
+            g.snap = Some(Snapshot { owner: me, id, from_rerank: false, out: Zeroed::new(out.clone()) });
             drop(g);
             drop_displaced_engines(old_eng, None);
             return Polled { config_gen: cfg_gen, pending, pred_pending, what: PollResult::Snapshot { snap: id, out } };
@@ -3451,6 +3452,8 @@ pub mod probe {
     pub static OS_TRIM_AFTER_DROP_CALLS: AtomicU64 = AtomicU64::new(0);
     /// The next takeover cannot apply its settings (`apply_owner_settings_raw`); the next profile switch fails.
     pub static FAIL_OWNER_SETTINGS: AtomicBool = AtomicBool::new(false);
+    /// The next `Out` or snapshot is one no DLL takes (`wire`): the defect the last check of an answer is there for.
+    pub static SPOIL_ANSWER: AtomicBool = AtomicBool::new(false);
     pub static FAIL_PROFILE: AtomicBool = AtomicBool::new(false);
     static BEFORE_UPDATE_IN_PLACE_LOCK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_COMMIT_UNLOCKED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
@@ -3600,6 +3603,14 @@ pub mod probe {
     pub fn owner() -> Option<Owner> {
         lock_wait().owner
     }
+    /// Whether clients are welcome (`ready`).
+    pub fn set_ready(on: bool) {
+        READY.store(on, Ordering::Release);
+    }
+    /// The address of the installed engine.
+    pub fn eng_addr() -> usize {
+        lock_wait().eng.as_ref().map_or(0, |e| e.ptr as usize)
+    }
     pub fn eng_gen() -> u64 {
         lock_wait().eng_gen
     }
@@ -3697,7 +3708,7 @@ mod tests {
         }
         let o = send_key(e, kind(DOWN));
         check(o.candidate_selected == 0 && !o.candidates.is_empty(), "down opens punctuation candidates");
-        o.candidates
+        o.candidates.into_iter().map(Zeroed::into_inner).collect()
     }
 
     fn pick_and_commit(e: *mut ShanjieEngine, seq: &str, target: &str) -> String {
@@ -3705,10 +3716,10 @@ mod tests {
         let pos = cands.iter().position(|c| c == target).need("target alternative present in candidates");
         let digit = char::from_digit((pos + 1) as u32, 10).need("candidate within single-digit page");
         let picked = send_key(e, chr(digit));
-        check(picked.candidate_selected == -1 && picked.preedit == target, "digit pick updates preedit");
+        check(picked.candidate_selected == -1 && *picked.preedit == target, "digit pick updates preedit");
         let committed = send_key(e, kind(ENTER));
         check(committed.preedit.is_empty(), "enter clears preedit");
-        committed.commit
+        committed.commit.into_inner()
     }
 
     #[test]
@@ -3932,7 +3943,7 @@ mod tests {
         let prep_backtick_leader = |e| {
             prep_empty(e);
             let out = send_key(e, chr('`'));
-            check(out.handled && out.preedit == "`" && out.candidate_selected < 0, "Flypy empty ` opens backtick leader");
+            check(out.handled && *out.preedit == "`" && out.candidate_selected < 0, "Flypy empty ` opens backtick leader");
         };
         let prep_punct_window = |e| {
             prep_empty(e);
@@ -3965,10 +3976,10 @@ mod tests {
             }
             prep_comp(e);
             let space_commit = send_key(e, kind(SPACE));
-            check(space_commit.handled && space_commit.commit == "你好" && space_commit.preedit.is_empty(), "Flypy nihk + Space commits 你好");
+            check(space_commit.handled && *space_commit.commit == "你好" && space_commit.preedit.is_empty(), "Flypy nihk + Space commits 你好");
             prep_comp(e);
             let enter_commit = send_key(e, kind(ENTER));
-            check(enter_commit.handled && enter_commit.commit == "nihk" && enter_commit.preedit.is_empty(), "Flypy nihk + Enter commits raw nihk");
+            check(enter_commit.handled && *enter_commit.commit == "nihk" && enter_commit.preedit.is_empty(), "Flypy nihk + Enter commits raw nihk");
 
             let mut states: Vec<(&str, &dyn Fn(*mut ShanjieEngine), bool, bool)> = vec![
                 ("empty", &prep_empty, false, false),
@@ -4108,7 +4119,7 @@ mod tests {
         let prep_backtick_leader = |e| {
             prep_empty(e);
             let out = send_key(e, chr('`'));
-            check(out.handled && out.preedit == "`" && out.candidate_selected < 0, "Pinyin empty ` opens backtick leader");
+            check(out.handled && *out.preedit == "`" && out.candidate_selected < 0, "Pinyin empty ` opens backtick leader");
         };
         let prep_punct_window = |e| {
             prep_empty(e);
@@ -4141,10 +4152,10 @@ mod tests {
             }
             prep_comp(e);
             let space_commit = send_key(e, kind(SPACE));
-            check(space_commit.handled && space_commit.commit == "你好" && space_commit.preedit.is_empty(), "Pinyin nihao + Space commits 你好");
+            check(space_commit.handled && *space_commit.commit == "你好" && space_commit.preedit.is_empty(), "Pinyin nihao + Space commits 你好");
             prep_comp(e);
             let enter_commit = send_key(e, kind(ENTER));
-            check(enter_commit.handled && enter_commit.commit == "nihao" && enter_commit.preedit.is_empty(), "Pinyin nihao + Enter commits raw nihao");
+            check(enter_commit.handled && *enter_commit.commit == "nihao" && enter_commit.preedit.is_empty(), "Pinyin nihao + Enter commits raw nihao");
 
             let mut states: Vec<(&str, &dyn Fn(*mut ShanjieEngine), bool, bool)> = vec![
                 ("empty", &prep_empty, false, false),
@@ -4222,8 +4233,8 @@ mod tests {
 
         let sample = || CoreOut {
             handled: true,
-            commit: "回覆乾隆乾燥".to_owned(),
-            preedit: "回覆乾隆".to_owned(),
+            commit: "回覆乾隆乾燥".to_owned().into(),
+            preedit: "回覆乾隆".to_owned().into(),
             cursor: 4,
             candidate_selected: 0,
             candidate_first: 0,
@@ -4236,7 +4247,7 @@ mod tests {
             active_span_utf16_len: 4,
             unfinished_span_utf16_start: 2,
             unfinished_span_utf16_len: 2,
-            candidates: vec!["回覆".to_owned(), "回復".to_owned()],
+            candidates: vec!["回覆".to_owned().into(), "回復".to_owned().into()],
         };
 
         // Disabled -> commit stays Traditional.
@@ -4306,8 +4317,8 @@ mod tests {
 
         let blank_out = || CoreOut {
             handled: false,
-            commit: String::new(),
-            preedit: String::new(),
+            commit: String::new().into(),
+            preedit: String::new().into(),
             cursor: 0,
             candidate_selected: -1,
             candidate_first: 0,
@@ -4325,7 +4336,7 @@ mod tests {
 
         // Non-empty commit + commit_only -> handled flips to true.
         let mut o = blank_out();
-        o.commit = "測試".to_owned();
+        o.commit = "測試".to_owned().into();
         shift_enter_apply(&mut o, true);
         assert!(o.handled);
 
@@ -4336,7 +4347,7 @@ mod tests {
 
         // commit_only == false -> handled stays false even with non-empty commit.
         let mut o_off = blank_out();
-        o_off.commit = "測試".to_owned();
+        o_off.commit = "測試".to_owned().into();
         shift_enter_apply(&mut o_off, false);
         assert!(!o_off.handled);
 
@@ -4348,10 +4359,10 @@ mod tests {
 
         // `shift_enter_needs_pinyin_fallback`: true only for pure normal-Pinyin no-op (empty commit, unchanged non-empty preedit).
         let mut o_noop = blank_out();
-        o_noop.preedit = "你好".to_owned();
+        o_noop.preedit = "你好".to_owned().into();
         assert!(shift_enter_needs_pinyin_fallback(&o_noop, "你好".len()));
         assert!(!shift_enter_needs_pinyin_fallback(&o_noop, "你好［".len()), "popup cancel shrank preedit");
-        o_noop.commit = "你好［".to_owned();
+        o_noop.commit = "你好［".to_owned().into();
         assert!(!shift_enter_needs_pinyin_fallback(&o_noop, "你好".len()), "non-empty commit skips fallback");
         let o_cleared = blank_out();
         assert!(!shift_enter_needs_pinyin_fallback(&o_cleared, 0), "empty preedit skips fallback");
@@ -4455,10 +4466,10 @@ mod tests {
                 }
                 let out = last.need("non-empty key sequence");
                 check(out.candidate_selected == 0 && !out.candidates.is_empty(), "backtick leader opens punctuation window");
-                let pos = out.candidates.iter().position(|c| c == target).need("target present in WINDOWS_PUNCT_TABLE row");
+                let pos = out.candidates.iter().position(|c| **c == target).need("target present in WINDOWS_PUNCT_TABLE row");
                 let digit = char::from_digit((pos + 1) as u32, 10).need("target within page 1");
                 let committed = send_key(e, chr(digit));
-                check(committed.handled && committed.commit == target && committed.preedit.is_empty(), "digit picks target cleanly");
+                check(committed.handled && *committed.commit == target && committed.preedit.is_empty(), "digit picks target cleanly");
             };
 
             // Key scheme 1: backtick leader + WINDOWS_PUNCT_TABLE.
@@ -4549,7 +4560,7 @@ mod tests {
         after_commit = send_key(e, Key { modifiers: 0, ..core_key2 });
         shift_enter_apply(&mut after_commit, commit_only2);
         check(
-            after_commit.handled && after_commit.commit == "nihao" && after_commit.preedit.is_empty(),
+            after_commit.handled && *after_commit.commit == "nihao" && after_commit.preedit.is_empty(),
             "normal Pinyin Shift+Enter still commits raw letters under ShiftEnterCommitOnly",
         );
     }
@@ -4748,8 +4759,8 @@ mod tests {
                     false,
                     Some(CoreOut {
                         handled: true,
-                        commit: sym.to_string(),
-                        preedit: String::new(),
+                        commit: sym.to_string().into(),
+                        preedit: String::new().into(),
                         cursor: 0,
                         candidate_selected: -1,
                         candidate_first: 0,

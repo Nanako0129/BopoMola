@@ -11,6 +11,9 @@
 // platform, so the rerank tests run against the real core wherever the models are (`rerank_tests`). Outside the tests the binary is empty off Windows.
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod conn;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod diag;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -68,8 +71,17 @@ mod compat_matrix;
 #[cfg(test)]
 mod compat_tests;
 #[cfg(test)]
+mod conn_tests;
+#[cfg(test)]
+mod core_watch;
+#[cfg(test)]
+#[path = "../../proto/src/freed.rs"]
+mod freed;
+#[cfg(test)]
 #[path = "../../proto/src/frozen/mod.rs"]
 mod frozen;
+#[cfg(test)]
+mod old_dll_tests;
 
 #[cfg(all(windows, test))]
 mod r2_tests;

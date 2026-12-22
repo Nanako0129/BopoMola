@@ -187,23 +187,65 @@ fn the_rerank_comes_back_through_a_poll_and_only_to_its_owner() {
     check(sent.commit == w("我等一下再過去") && !sent.pending, "Enter sends the reranked text");
 }
 
-/// A client of an older protocol (PROTO 4..=15) is told so with `Refuse { 1 }`, and nothing else (WIN-W12 §1.3, WIN-CAND-SIZE, WIN-RAW-PREEDIT, PACK-ASTRO, #338, WIN-PARITY-1, WIN-PARITY-2).
-#[test]
-fn a_proto_5_hello_is_refused_with_reason_1() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+/// The first answer to a `Hello` of protocol `p`, and the pipe it came on.
+fn hello_of(p: u16) -> (Pipe, Vec<u8>) {
     let name = server_name();
     let access = 0x0000_0001 | 0x0000_0002 | 0x0010_0000 | 0x0002_0000;
     let flags = FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_OVERLAPPED.0 | SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0);
-    for old_proto in 4u16..=15u16 {
-        // SAFETY: NUL-terminated name.
-        let h = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, flags, None) }.need("the test pipe opens");
-        let pipe = Pipe::new(h).need("event");
-        let mut hello = proto::encode_client(5, &ClientMsg::Hello { build_hash: proto::BUILD_HASH, pid: std::process::id(), tid: 0, app_id: vec![] }).need("encode");
-        hello[4..6].copy_from_slice(&old_proto.to_le_bytes());
-        pipe.write_all(&hello, deadline()).need("write");
-        let f = pipe.read_frame(deadline()).need("an answer");
+    // SAFETY: NUL-terminated name.
+    let h = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, flags, None) }.need("the test pipe opens");
+    let pipe = Pipe::new(h).need("event");
+    let f = ask_as(&pipe, p, 5, &ClientMsg::Hello { build_hash: proto::BUILD_HASH, pid: std::process::id(), tid: 0, app_id: vec![] }).need("an answer");
+    (pipe, f)
+}
+
+/// `m` in protocol `p`, and the answer; `None`: the host closed the connection.
+fn ask_as(pipe: &Pipe, p: u16, seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
+    let mut f = proto::encode_client(seq, m).need("encode");
+    f[4..6].copy_from_slice(&p.to_le_bytes());
+    pipe.write_all(&f, deadline()).need("write");
+    pipe.read_frame(deadline()).ok()
+}
+
+/// A client of a protocol that is neither this one nor in `OLD_WIRES` is told so with `Refuse { 1 }`, and nothing else (WIN-W12 §1.3, WIN-CAND-SIZE,
+/// WIN-RAW-PREEDIT, PACK-ASTRO, #338, WIN-PARITY-1, WIN-PARITY-2, WIN-PROTO-COMPAT).
+#[test]
+fn a_proto_5_hello_is_refused_with_reason_1() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    for old_proto in (4u16..=16).filter(|p| *p != 12).chain([proto::PROTO + 1]) {
+        let (_pipe, f) = hello_of(old_proto);
         check(proto::decode_server(&f) == Some((5, ServerMsg::Refuse { reason: proto::REFUSE_PROTO })), "Refuse { 1 } with the seq of the Hello");
     }
+}
+
+/// The apps that kept the DLL of 1.2.x, 1.3.0 or 1.3.1 through an upgrade: welcomed over the real pipe with the real token, typed for, and answered in their own
+/// protocol; what they may not send closes the connection (WIN-PROTO-COMPAT). The rest of it is in `conn_tests`, on every platform.
+#[test]
+fn an_old_dll_types_over_the_pipe() {
+    use crate::frozen::{v12, v17, v18};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    macro_rules! types {
+        ($v:ident, $p:literal) => {{
+            let (pipe, f) = hello_of($p);
+            check(proto::header(&f).is_some_and(|h| h.proto == $p), "answered in its own protocol");
+            check(matches!($v::decode_server(&f), Some((5, $v::ServerMsg::Welcome { build_hash: proto::BUILD_HASH, .. }))), "welcomed");
+            let mut last = None;
+            for (seq, key) in (6..).zip(parse_keys("s u 3 enter")) {
+                let f = ask_as(&pipe, $p, seq, &ClientMsg::Key { ctx: 1, key, allow_learning: false, left_context: vec![] }).need("an answer");
+                let Some((n, $v::ServerMsg::Out(o))) = $v::decode_server(&f) else { fail("an Out the DLL reads") };
+                check(n == seq && $v::out_ok(&o), "one the DLL takes");
+                last = Some(o.commit);
+            }
+            check(last == Some(w("你")), "the text is sent");
+            check(ask_as(&pipe, $p, 20, &ClientMsg::ClearLearning).is_none(), "ClearLearning closes the connection");
+        }};
+    }
+    types!(v12, 12);
+    types!(v17, 17);
+    types!(v18, 18);
+    quiet();
 }
 
 // ---- the candidate window (docs/spec/windows-tip.md §3.15) ----
