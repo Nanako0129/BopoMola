@@ -2,7 +2,7 @@
 
 這份寫的是現在的行為。
 
-範圍：`.github/workflows/ci.yml` 的 job 分工與略過判斷、`scripts/fetch-models.sh`、`scripts/ci-changes.sh`、`scripts/ci-shard.sh`、`scripts/ci-testset.py`、`scripts/check-ci-gate.sh`；`.github/workflows/release.yml` 的關卡、發版說明與 GitHub Release 的建立；`.github/workflows/latency-gate.yml`（在 macOS runner 上量延遲，§8）。簽章、公證與 Sparkle 的細節見 `docs/spec/install-and-update.md`；模型的命名與檔案見 `docs/spec/models.md`；評測與基準測試的量法見 `docs/spec/evaluation.md`。
+範圍：`.github/workflows/ci.yml` 的 job 分工與略過判斷、`scripts/fetch-models.sh`、`scripts/ci-changes.sh`、`scripts/ci-shard.sh`、`scripts/ci-testset.py`、`scripts/check-ci-gate.sh`；`.github/workflows/release.yml` 的關卡、發版說明與 GitHub Release 的建立；`.github/workflows/latency-gate.yml`（在 macOS runner 上量延遲，§8）；`.github/workflows/latency-report.yml`（每個 PR 的逐鍵延遲報告，§9）。簽章、公證與 Sparkle 的細節見 `docs/spec/install-and-update.md`；模型的命名與檔案見 `docs/spec/models.md`；評測與基準測試的量法見 `docs/spec/evaluation.md`。
 
 ## 1. CI 的觸發與略過
 
@@ -74,6 +74,7 @@
 | `shell` | macos-26 | 沙盒組建、容器移轉、selftest、驗收檢查、安裝程式、Homebrew cask（不含 Swift 測試）；PR 僅在 `mac_app=true` 時跑（§1.2） | 30 分 |
 
 - `main` push 全跑佔 5 個 macOS runner（`core` 的三片、`swift`、`shell`）；PR 階段改跑 `core-pr` 五片於 `ubuntu-24.04`（無排隊），所以 PR 最多只佔 **2 個** macOS runner（`swift`、`shell`，並於 `swift` 補跑 macOS 專屬的 Accelerate `tinylm::`、`predidx` macOS 雜湊釘選與 7 個 libm f64 golden：`engine_digits` 4 項、`pack_oov`、`engine_auto_english`、`cli/tests/golden::predict_matches_python_golden`），未觸及 `mac_app` 的 PR（如只改 Windows、Linux、`tools/` 或非 golden 的 `eval/`）一個都不佔（§1.2）。GitHub 免費與 Pro 方案整個帳號同時最多 5 個 macOS job，名額由帳號下所有專案共用；把 PR 階段縮減為最多 2 個 macOS runner，避免單一 PR 就佔滿帳號上限並大幅緩解排隊。
+- 上表是 `ci.yml` 的 job。改到 `core/`、`cli/`、`data/` 等路徑的 PR 另由 `latency-report.yml` 跑一個 `ubuntu-24.04` 的 job，比較 PR 與 merge-base 的逐鍵延遲；只報告、不擋合併（§9）。
 - 分片的 job 用 `strategy.matrix`（鍵 `shard`），`fail-fast: false`：一片失敗，其他片照樣跑完。片名與每一片跑哪些檔見 §3.1 的「分片」。
 - 所有 action 都用 commit SHA 釘住（註解寫版本）。
 - 所有 checkout 都 `persist-credentials: false`。
@@ -143,6 +144,16 @@
   8. 執行 `pwsh -NoProfile -File scripts/windows/test-sign-windows.ps1`（對 `scripts/windows/sign-windows.ps1`、`scripts/windows/test-sign-windows.ps1` 與 `.github/workflows/release.yml` 全部 `pwsh` 步驟做 PowerShell 7 AST 語法檢查，並跑正反行為測試：換行／NUL 拒收、遮罩、TSA URL 白名單、junction-safe 快取清理、JDK `@argfile` 與假 `signtool` 輸出解析）。
 - 比對在另一個 job `rowstats`（ubuntu-24.04，逾時 5 分，不 checkout）：`needs: [changes, debug, windows]`，下載兩邊的 artifact，逐檔 `cmp`，兩邊都必須剛好 6 份。拆成自己的 job，是為了讓 `windows` 不必等 `debug` 跑完才開始（以前最長的一條是 `debug` 加 `windows`）。PR 僅在 `core=true && win=true` 時跑（兩邊才都上傳 rowstats），`main` push 只要 `run=true` 必跑；`debug` 與 `windows` 都成功時它一定會跑；其中一個失敗時它被略過，但整個 run 照樣是 failure。
 - `core/tests/*.rs` 在另一組 job `windows-tests (1)`、`windows-tests (2)`（windows-2025，各逾時 45 分（12-02 第 2 片跑完的 13 次介於 14.6–25.1 分，半數超過 22 分，同一天兩次 main push 跑滿 25 分被取消；第 2 片最久的是 `pack_layer.rs`（約 5 分）與 `engine_mixed.rs`（約 3–4 分），整片測試合計約 22 分、另加編譯約 2 分，是整片接近上限，不是哪一支卡住），`needs: changes`，PR 僅在 `core=true && win=true` 時跑、`main` push 只要 `run=true` 必跑，所有步驟用 Git Bash）用 release 跑，與 `windows` 並行：下載並核對模型，`cargo test -p core --release --locked` 帶 `scripts/ci-shard.sh windows <片名>` 印出的 `--test` 清單（§3.1 的「分片」）；每一片都略過七個逐鍵 p95 斷言的測試（4 vCPU 的 runner 量不準；它們的選字斷言在 Linux 與 macOS 的 job 照跑）。Windows 沒有 Accelerate，小模型的重排走可攜路徑；`core/tests/engine_cap.rs` 每個測試打 70–128 個音節、每一鍵都重排，是 Windows 核心測試裡最久的一個檔，runner 的快慢差也主要出在它。它沒有逐鍵 p95 的測試。
+- **行程記憶體的上限**（第 2 片的 `core/tests/mmap_rss.rs`）：另開一個乾淨的子行程依序載入出貨的各個檔並重排一次，用 `GetProcessMemoryInfo` 讀私人提交（`PrivateUsage`）與工作集，兩行數字一律印在 log 裡（`e2e_private_usage_mib`、`e2e_working_set_mib`），測試通過時也有。斷言只看私人提交在各階段的增加量：整塊提交但還沒碰過的記憶體只有它看得到。
+
+  | 階段 | 上限（MiB） | 實測最大 | 要抓的退步 |
+  |---|---|---|---|
+  | `load_lm` | 15 | 11.7 | `bigram.sjlm`（84.4）整份進 heap |
+  | `load_tinylm` | 2.5 | 0.2 | `tinylm.sjtl`（29.5）整份進 heap |
+  | 延後載入的 `trigram.sjt3` | 3 | 0.8 | 整份（49.4）進 heap |
+  | 第一次重排 | 8 | 5.7 | 工作記憶體一次整塊提交（至少 40.7） |
+
+  上限＝兩台機器（一般桌上型電腦與 CI runner）各 10 次的最大值，加上 2 MiB 或四分之一（取大者），進位到 0.5，而且要小於要抓的退步的一半。`colloquial.sjlm`（4.5）與 `trim_memory()` 沒有上限：前者的上限會超過檔案大小的一半；後者同時放掉約 9 MiB 別的東西，重排的工作記憶體沒還時看不出來。
 - Windows 版本身的規格見 `docs/spec/windows-tip.md`。
 
 ### 3.4 `python`（Linux）
@@ -419,3 +430,33 @@ gh workflow run latency-gate.yml --ref main -f a_tree=<完整 SHA> -f a_release_
 
 - `python3 scripts/ci/latency_gate.py --self-test`（`make test-python` 與 workflow 的 `inputs` job 都跑）：各個解析器、輸入檢查（合格的三種組合；長度不對、大寫、分支名、結尾換行、資產名含 `/`、空白或引號、一組只給一部分、base 等於 head、輪數超出範圍、兩組都沒給，各自被拒）、判定（新舊都不過 128 音節測試時不判並附註；舊的過而新的不過時 FAIL；長前文 p95 到 300 ms 時 FAIL；每鍵差超過 1 ms 時 FAIL；只給一組時表上只有那一組的列）。
 - 改 workflow 後跑 `actionlint -shellcheck="" .github/workflows/ci.yml`（不得有訊息；預設帶 `shellcheck` 時有 3 條既有 `info` 提示）與 `actionlint .github/workflows/latency-gate.yml`（不認得 `xcode-27` 標籤，其餘不得有訊息）。
+
+## 9. 每個 PR 的逐鍵延遲報告：`latency-report.yml`
+
+改到 `core/`、`cli/`、`data/`、`Cargo.toml`、`Cargo.lock`、`scripts/ci/latency_pairs.py` 或這個 workflow 的 PR 自動跑，不占 macOS runner。它**只報告、不擋合併**：變慢時結束碼仍是 0；紅燈的意思是量不成。改到會意模型檔或要決定放不放行時，照舊用 §8 的 `latency-gate.yml`。
+
+### 9.1 量什麼
+
+- 兩棵樹：base 是 PR head 與目標分支的 merge-base，head 是 PR 自己的 commit（不是 GitHub 的合併 commit）。各自下載自己的 `scripts/fetch-models.sh` 記的模型、各自編譯。
+- 讀檔路徑和出貨時相同：每棵樹用自己的 `shanjie-eval` 建 `lexicon-core.sjlx`、`predidx-core.sjpi`、`bigram.sjli`，重播時帶上；每次執行都核對五個來源是 `mmap`，不是就算量不成。
+- 四格：`eval/dev/user-typing.txt`、`eval/dev/user-reported.txt` 各跑預測列關與開（`--pred`）。兩臂用同一份列（head 樹的）。
+- 每格每臂 5 輪，兩臂交錯、順序每輪對調，一次只跑一個行程。每一鍵取該臂 5 輪裡最小的一次，再逐鍵比較兩臂。兩臂鍵數不同的列排除並列出來。
+- 重播帶 `--rerank final`：重排不算在按鍵時間裡，每鍵都重排會占掉大部分的執行時間。
+
+### 9.2 讀結果
+
+- job 的 summary 有一張表：每格的鍵數、兩臂的 p50、p95、p99、最大值、p99 比值，以及「慢鍵」數（head 比 base 多 1 ms 以上、而且到 2 倍的鍵）；下面列出最慢的 10 鍵的列號與鍵序，不印句子。
+- 任一格的 p99 比值或慢鍵數超過門檻時，標題是 `SLOWER`，並發一則警告。門檻是 `scripts/ci/latency_pairs.py` 的 `P99_RATIO` 與 `SLOW_KEYS`，由同一個 commit 對自己跑 8 次定出：p99 比值門檻是 1 加上「比值偏離 1 的最大值」的 2 倍，至少 1.15；慢鍵門檻是最大慢鍵數的 2 倍加 1。8 次裡 p99 比值最多偏離 4.7%、慢鍵都是 0，所以是 1.15 與 1。
+- 結束碼 2：建置或執行失敗、逾時、來源不是 `mmap`、列數不同，或某一格沒有任何鍵能配對。summary 沒有表，原因在 log 的錯誤那一行。
+- artifact `latency-report`：表、`result.json` 與每次執行的輸出和每鍵時間，只有數字與公開列的摘要行。
+
+### 9.3 限制
+
+- runner 是共用硬體的 x86-64 Linux 虛擬機，絕對值不代表任何使用者的機器，只看兩臂的比較。
+- 不含會意重排、載入時間、英文混打與詞包。
+- 每鍵取最小值，所以看不到偶發的慢，也看不到檔案第一次讀進來的慢。
+
+### 9.4 權限與驗證
+
+- `contents: read`；不用 `pull_request_target`，不用 repo secret。唯讀的 token 只給下載模型那一步，編譯與執行 PR 程式的步驟都沒有。
+- `python3 scripts/ci/latency_pairs.py --self-test`（`make test-python` 與 workflow 的第一步都跑）：解析、配對、鍵數不同的列、慢鍵的兩個條件、門檻、來源核對、失敗與逾時都算量不成。

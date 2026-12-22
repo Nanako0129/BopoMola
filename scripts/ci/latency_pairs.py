@@ -15,8 +15,8 @@ Each tree holds its data/lm and target/release/{shanjie-eval,shanjie-replay}. Wr
 """
 import argparse, json, os, subprocess, sys, tempfile
 
-P99_RATIO = 0.0     # SLOWER when a cell's p99 ratio is above this: set by the noise runs (the spec section has the rule)
-SLOW_KEYS = 0       # SLOWER when a cell has more slow keys than this: set by the noise runs
+P99_RATIO = 1.15    # SLOWER when a cell's p99 ratio is above this: from 8 runs of one commit against itself, release-and-ci.md §9.2
+SLOW_KEYS = 1       # SLOWER when a cell has more slow keys than this: same runs
 SLOW_US, SLOW_TIMES = 1000, 2     # a slow key: head at least 1 ms and at least 2 times over base
 SETTINGS = {"plain": [], "pred": ["--pred"]}
 SOURCES = ["lexicon", "predidx", "capped", "digits", "lmidx"]
