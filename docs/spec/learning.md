@@ -73,7 +73,7 @@
 
 ### 3.2 核心語意
 
-- `set_learning(0)` 丟掉尚未送出的待學段落（每個 `Fixed` 的 `pre` 與 `displaced_new`）。組字區非空時它也標記這段組字為「暫停過」（8.1）。
+- `set_learning(0)` 丟掉尚未送出的待學段落（每個 `Fixed` 的 `pre` 與 `displaced_new`；數字列音節的復原記錄裡的也是，`docs/spec/english-mixed.md` §7.4，清除時相同）。組字區非空時它也標記這段組字為「暫停過」（8.1）。
 - 一段只在「`choose()` 當下」與「送出當下」旗標都是 1 時才學。
 - `set_learning` 不改解碼：解碼只要學習資料非空（且 `set_learning_read` 為 1）就讀它；旗標只管要不要記錄選字，所以也不讓重排工作過期。
 - `set_learning_read(0 或 1)`（預設 1）：控制解碼（`refresh_lm`、含固定新詞與句首單字 `sinit_chars`、學習守門 `boosted`）、候選窗建表、預測列（含英文段 `run_row`）與 `freeze_outside` 是否讀取記憶體中的 `Learner`，供跨沙箱／低權限用戶端防止側通道讀出使用者已學詞；保留記憶體與寫入路徑，不改目前顯示。傳入與目前相同的值為純 no-op（保留進行中 `RerankJob` 與 `PredJob`）；切換（`1 → 0` 或 `0 → 1`）時作廢待套用重排工作、遞增 `pred_gen` 並丟棄待套用預測列工作（不觸發補算）。
