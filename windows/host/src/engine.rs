@@ -2589,6 +2589,8 @@ fn key_inner(
     mut full_width: Option<&mut bool>,
     old_dll: bool,
 ) -> Answer {
+    #[cfg(test)]
+    probe::asked("key", me, auth);
     // F2: strip all non-allowlisted modifier bits (notably MOD_COMMAND) before touching the core.
     let k = Key { modifiers: crate::startup::sanitize_modifiers(k.modifiers), ..k };
     let mut g = match SHARED.try_lock() {
@@ -2901,6 +2903,8 @@ pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth)
 ///   so clicking a candidate in a `PRIVATE_ONLY` field (`ctx_allow_learning == false`) NEVER persists to `learning.tsv`.
 /// - Clears `ctx_allow_learning` and `set_learning(0)` on composition end (`take_jobs_after_engine_call`) or core error (`own(None)`).
 pub fn pick_with_auth(me: Owner, index: u32, auth: LearnAuth) -> Answer {
+    #[cfg(test)]
+    probe::asked("pick", me, auth);
     let mut g = match SHARED.try_lock() {
         Ok(g) => g,
         Err(TryLockError::WouldBlock) => return Answer::Busy,
@@ -3004,6 +3008,8 @@ pub fn pick(me: Owner, index: u32) -> Answer {
 /// - `rc == 2`: never resets engine; returns `core_error: true, handled: false`.
 /// - `rc == 4` (or other): calls `own(&mut g, None)` (clears `RR`/`PRED`/`g.snap`/`ctx_allow_learning`/`set_learning(0)`) and promotes `pending_eng` outside `SHARED`.
 pub fn page_with_auth(me: Owner, delta: i8, auth: LearnAuth) -> Answer {
+    #[cfg(test)]
+    probe::asked("page", me, auth);
     let mut g = match SHARED.try_lock() {
         Ok(g) => g,
         Err(TryLockError::WouldBlock) => return Answer::Busy,
@@ -3099,6 +3105,8 @@ pub fn page_with_auth(me: Owner, delta: i8, auth: LearnAuth) -> Answer {
 /// - Composition end (`!g.composing`): resets `ascii = 0`, clears `ctx_allow_learning`, `set_learning(0)`,
 ///   `set_left_context(NULL)`, discards `PRED`, and promotes any parked engine outside `SHARED`.
 pub fn set_ascii_with_auth(me: Owner, on: bool, auth: LearnAuth) -> Answer {
+    #[cfg(test)]
+    probe::asked("set_ascii", me, auth);
     let mut g = match SHARED.try_lock() {
         Ok(g) => g,
         Err(TryLockError::WouldBlock) => return Answer::Busy,
@@ -3602,6 +3610,20 @@ pub mod probe {
     }
     pub fn owner() -> Option<Owner> {
         lock_wait().owner
+    }
+    /// The rights each connection asked the engine with, before the engine narrows them to those of the composition.
+    static ASKED: Mutex<Vec<(&'static str, u64, bool)>> = Mutex::new(Vec::new());
+    pub(super) fn asked(what: &'static str, me: Owner, auth: super::LearnAuth) {
+        let mut asked = ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Tests that do not ask do not pile them up; the newest stay for one that does.
+        if asked.len() == 1 << 12 {
+            asked.drain(..1 << 11);
+        }
+        asked.push((what, me.conn, auth.write));
+    }
+    /// What `conn` asked for and whether it may write a learned choice, the oldest first.
+    pub fn asked_by(conn: u64) -> Vec<(&'static str, bool)> {
+        ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(_, c, _)| *c == conn).map(|(what, _, write)| (*what, *write)).collect()
     }
     /// Whether clients are welcome (`ready`).
     pub fn set_ready(on: bool) {
@@ -4203,6 +4225,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The strings on the way to a Simplified commit are zeroed, one that is thrown away for its length included.
+    #[test]
+    fn a_conversion_leaves_no_text_behind() {
+        let conv = SimplifiedConverter::from_tables("乾隆\t乾隆", "測\t测测测测\n試\t试").ok().need("tables");
+        let conv = Some(&conv);
+        let _w = crate::freed::Watch::new(&["測試", "测测"]);
+        let short = Zeroed::new(utf16_of(&Zeroed::new(["測試", &"a".repeat(200)].concat())));
+        let short_utf8 = utf8_of(&short).need("well-formed");
+        let sent = Zeroed::new(convert_commit_utf16(std::str::from_utf8(&short_utf8).need("UTF-8"), true, conv));
+        check(sent.starts_with(&Zeroed::new(utf16_of("测测测测试"))), "converted");
+        let long = Zeroed::new("測試".repeat(MAX_CONVERTED_COMMIT_UTF16 / 4));
+        let kept = Zeroed::new(convert_commit_utf16(&long, true, conv));
+        check(kept.starts_with(&Zeroed::new(utf16_of("測試"))), "too long: sent as it was");
+        drop((short, short_utf8, sent, long, kept));
+        check(crate::freed::seen() == 0, "no freed block with text");
     }
 
     #[test]

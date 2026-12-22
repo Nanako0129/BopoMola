@@ -696,6 +696,12 @@ fn the_learning_switch_of_a_version_stops_every_message_that_writes() {
             let mut a = App::open(ver, Plan { old, ..Plan::default() });
             let want = ["key", "page", "pick", "ascii"].map(|what| Call { what, write, read: true });
             check(learning_calls(&mut a, true, "") == want, &format!("{ver:?}, learning {write}"));
+            // Each message by itself, whatever the key that began the composition was allowed.
+            let asked = probe::asked_by(a.conn);
+            for what in ["key", "page", "pick", "set_ascii"] {
+                check(asked.iter().any(|a| a.0 == what), what);
+            }
+            check(asked.iter().all(|a| a.1 == write), &format!("{ver:?}, learning {write}: {asked:?}"));
         }
     }
 }
@@ -733,7 +739,7 @@ fn the_learning_switch_keeps_the_file_as_it_was() {
 
 // ---- S6 ----
 
-const SECRET: &[&str] = &["測試", "测试", "前文甲乙", "——", "祕密程式"];
+const SECRET: &[&str] = &["測試", "测试", "前文甲乙", "——", "HiddenApp7", "hiddenapp7"];
 
 fn watched() -> Plan {
     Plan { marks: SECRET, ..Plan::default() }
@@ -741,7 +747,7 @@ fn watched() -> Plan {
 
 /// Everything a connection can carry that holds text, up to an open composition. The old versions skip what they cannot send.
 fn say_everything(a: &mut App) {
-    check(a.hello_from("祕密程式").is_some(), "welcomed");
+    check(a.hello_from("HiddenApp7.exe").is_some(), "welcomed");
     let left = |s: &str, key: Key| ClientMsg::Key { ctx: 1, key, allow_learning: false, left_context: w(s) };
     a.out(&left("前文甲乙  ", chr('h')));
     check(a.keys("k 4 g 4").preedit == w("測試"), "a composition");
@@ -768,7 +774,7 @@ fn say_everything(a: &mut App) {
         a.out(&ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: w("——"), allow_learning: false });
         a.keys("bksp bksp");
     }
-    if a.ver.knows_full_width() {
+    if matches!(a.ver, WireVer::V18 | WireVer::V19) {
         a.out(&ClientMsg::SetFullWidth { ctx: 1, on: true });
         a.out(&ClientMsg::SetFullWidth { ctx: 1, on: false });
     }
@@ -780,8 +786,7 @@ fn say_everything(a: &mut App) {
 /// With the prediction row and the simplified output on.
 fn texts_session() -> (Session, Option<engine::SimplifiedPin>) {
     engine::init_data_dir(repo_root());
-    let s = Settings { prediction: true, simplified_output: true, ..plain() };
-    (session(&s), engine::preload_simplified(true))
+    (session(&Settings { prediction: true, simplified_output: true, ..plain() }), engine::preload_simplified(true))
 }
 
 /// Way out 1: everything succeeds, to the end of the connection.
@@ -801,6 +806,32 @@ fn a_connection_that_succeeds_leaves_no_text_behind() {
     let mut a = App::dial(WireVer::V19, Plan { leaks: true, ..watched() });
     say_everything(&mut a);
     check(a.close() > 0, "the watch works");
+}
+
+/// The same for the snapshot of a rerank (those of `say_everything` are the prediction row's).
+#[test]
+fn a_reranked_composition_leaves_no_text_behind() {
+    let _s = session(&Settings { rerank: true, ..plain() });
+    for ver in ALL {
+        let mut a = App::dial(ver, Plan { marks: &["再過去"], ..Plan::default() });
+        check(a.hello().is_some(), "welcomed");
+        // The sentence of `rerank_tests`.
+        check(a.keys("j i 3 2 / 3 u space v u 8 4 y 9 4 e j i 4 f m 4").preedit == w("我等一下在過去"), "the text before the rerank");
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut snaps = 0;
+        while snaps < 2 {
+            check(Instant::now() < until, "a snapshot");
+            match a.call(&ClientMsg::Poll { ctx: 1, snap: 0 }) {
+                Some(Got::Snapshot(_, t)) => {
+                    check(t.preedit == w("我等一下再過去"), "of the rerank");
+                    snaps += 1;
+                }
+                Some(_) => std::thread::sleep(Duration::from_millis(5)),
+                None => fail("the poll is answered"),
+            }
+        }
+        check(a.close() == 0, &format!("{ver:?}: no freed block with text"));
+    }
 }
 
 /// Way out 2: a message that does not decode, at each of its texts.
@@ -825,7 +856,7 @@ fn a_message_that_does_not_decode_leaves_no_text_behind() {
             check(a.close() == 0, &format!("{ver:?}: no freed block with text"));
         }
         let mut a = App::dial(ver, watched());
-        let mut f = a.frame(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("祕密程式") });
+        let mut f = a.frame(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("HiddenApp7.exe") });
         f.push(1);
         let n = f.len() as u32;
         f[..4].copy_from_slice(&n.to_le_bytes());
@@ -841,7 +872,7 @@ fn a_refused_client_leaves_no_text_behind() {
     for ver in ALL {
         let refused = |plan: Plan, want: Got| {
             let mut a = App::dial(ver, plan);
-            check(a.hello_from("祕密程式") == Some(want), "refused");
+            check(a.hello_from("HiddenApp7.exe") == Some(want), "refused");
             check(a.close() == 0, &format!("{ver:?}: no freed block with text"));
         };
         refused(Plan { token: None, ..watched() }, Got::Refuse(proto::REFUSE_CLIENT));
@@ -854,15 +885,15 @@ fn a_refused_client_leaves_no_text_behind() {
                 continue;
             }
             let mut a = App::dial(ver, Plan { old, ..watched() });
-            let mut f = a.frame(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("祕密程式") });
+            let mut f = a.frame(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("HiddenApp7.exe") });
             f[4..6].copy_from_slice(&p.to_le_bytes());
             a.raw(f);
             check(a.answer().is_some() && a.close() == 0, &format!("{ver:?}: refused for its protocol"));
         }
         // Messages with text it may not send, or not in this protocol.
         let last = [
-            ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("祕密程式") },
-            ClientMsg::SetApp { ctx: 1, app_id: w("祕密程式") },
+            ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("HiddenApp7.exe") },
+            ClientMsg::SetApp { ctx: 1, app_id: w("HiddenApp7.exe") },
             ClientMsg::Key { ctx: 1, key: chr('h'), allow_learning: false, left_context: w("前文甲乙") },
         ];
         for (i, m) in last.iter().enumerate() {
@@ -895,7 +926,7 @@ fn a_broken_connection_leaves_no_text_behind() {
         for n in 0..8 {
             let mut a = App::dial(ver, Plan { gone_at: Some(n), ..watched() });
             // Hello, then the keys of the composition; the n-th answer finds nobody.
-            a.hello_from("祕密程式");
+            a.hello_from("HiddenApp7.exe");
             for (i, k) in parse_keys("h k 4 g 4 down enter").into_iter().enumerate() {
                 let left_context = if i == 0 { w("前文甲乙") } else { vec![] };
                 a.call(&ClientMsg::Key { ctx: 1, key: k, allow_learning: false, left_context });
@@ -912,7 +943,7 @@ fn a_panic_leaves_no_text_behind() {
     for ver in ALL {
         for n in 0..8 {
             let mut a = App::dial(ver, Plan { panics_at: Some(n), ..watched() });
-            a.hello_from("祕密程式");
+            a.hello_from("HiddenApp7.exe");
             for (i, k) in parse_keys("h k 4 g 4 down enter").into_iter().enumerate() {
                 let left_context = if i == 0 { w("前文甲乙") } else { vec![] };
                 a.call(&ClientMsg::Key { ctx: 1, key: k, allow_learning: false, left_context });
@@ -1030,10 +1061,11 @@ fn the_full_width_state_is_kept_only_for_a_dll_that_shows_it() {
     let _s = session(&plain());
     let shift_space = Key { modifiers: 1, ..kind(2) };
     for ver in ALL {
+        let shows = matches!(ver, WireVer::V18 | WireVer::V19);
         let mut a = App::new(ver);
         let on = a.press(shift_space);
         let next = a.press(kind(2));
-        if ver.knows_full_width() {
+        if shows {
             check(on.full_width == Some(true), "V18 and later are told");
             check(next.handled && next.commit == w("\u{3000}") && next.full_width == Some(true), "and the next space is full-width");
             check(a.press(shift_space).full_width == Some(false), "until it is switched back");
@@ -1047,7 +1079,7 @@ fn the_full_width_state_is_kept_only_for_a_dll_that_shows_it() {
         a.out(&ClientMsg::SetAscii { ctx: 1, on: false, allow_learning: false });
         a.keys("esc esc esc");
         let after = a.press(kind(2));
-        check(after.handled == ver.knows_full_width(), &format!("{ver:?}: after a composition"));
+        check(after.handled == shows, &format!("{ver:?}: after a composition"));
     }
 }
 

@@ -171,6 +171,8 @@ mod tests {
         short.truncate(3);
         drop(short);
         drop(Zeroed::new(utf16_of("善解")));
+        // Long enough for a vector that is not counted first to grow.
+        drop(Zeroed::new(utf16_of(&Zeroed::new(["善解", &"a".repeat(200)].concat()))));
         drop(Zeroed::new("善解".chars().collect::<Vec<char>>()));
         drop(Zeroed::new(String::from("善解")));
         assert_eq!(freed::seen(), 0);
