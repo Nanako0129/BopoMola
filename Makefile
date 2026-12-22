@@ -71,6 +71,7 @@ test-python:
 	python3 -m unittest tools/test_bench.py
 	# docs/spec/release-and-ci.md §8: the parsers, the input check and the verdict of the latency workflow's script.
 	python3 scripts/ci/latency_gate.py --self-test
+	python3 scripts/ci/latency_pairs.py --self-test
 	python3 -m unittest tools/test_std_exempt.py
 	python3 -W ignore -m unittest tools/test_kpi.py
 	python3 -m unittest tools/test_build_english_words.py
