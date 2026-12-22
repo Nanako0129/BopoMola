@@ -522,6 +522,23 @@ impl Classes {
     fn pc(&self, cv: usize, cw: usize) -> f64 {
         self.raw.read_f64_le(self.pc_off + 8 * (cv * self.k3 + cw))
     }
+
+    /// Pc[cv][every class], read in runs of 4 KiB.
+    fn pc_row(&self, cv: usize) -> Vec<f64> {
+        let mut row = Vec::with_capacity(self.k3);
+        let mut buf = [0u8; 4096];
+        let base = self.pc_off + 8 * (cv * self.k3);
+        let mut cur = 0usize;
+        while cur < self.k3 {
+            let take = (self.k3 - cur).min(512);
+            self.raw.read_exact_at(base + 8 * cur, &mut buf[..take * 8]);
+            for ch in buf[..take * 8].chunks_exact(8) {
+                row.push(f64::from_le_bytes([ch[0], ch[1], ch[2], ch[3], ch[4], ch[5], ch[6], ch[7]]));
+            }
+            cur += take;
+        }
+        row
+    }
 }
 
 const CLASS_MAGIC: &[u8; 8] = b"SJCL0001";
@@ -887,9 +904,14 @@ impl Iterator for SeenIter<'_> {
 impl PlainCtx<'_> {
     /// The successors with a non-zero count, `(model id, count)`, ascending by id.
     pub fn seen(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let raw = &self.lm.raw;
+        self.seen_in(raw.block_file().and_then(|bf| bf.mapped_slice()).or_else(|| raw.mem_slice()))
+    }
+
+    /// `seen` read out of `mapped`, the whole bytes of the model file; `None` reads through the block cache.
+    fn seen_in<'b>(&'b self, mapped: Option<&'b [u8]>) -> SeenIter<'b> {
         let lm = self.lm;
         let rem = self.hi - self.lo;
-        let mapped = lm.raw.block_file().and_then(|bf| bf.mapped_slice()).or_else(|| lm.raw.mem_slice());
         match &lm.layout {
             LmLayout::V1 { nxt_off, cnt_off, .. } => {
                 let nxt_off = *nxt_off + 4 * self.lo;
@@ -989,10 +1011,29 @@ impl PlainCtx<'_> {
         if let (Some(c), Some(cv), Some(w)) = (&self.lm.classes, self.cv, w) {
             let cw = c.cls(w as usize);
             if cw != NO_CLASS {
-                return (1.0 - c.mu) * pb + c.mu * c.pc(cv, cw as usize) * c.emit(w as usize);
+                return self.mixed(pb, c.pc(cv, cw as usize), c.emit(w as usize));
             }
         }
         pb
+    }
+
+    /// `base` of a word that has a class, in a context that has one: `pc` = Pc[class of the context][class of the word], `emit` = the word's share of its class.
+    #[inline]
+    pub(crate) fn mixed(&self, pb: f64, pc: f64, emit: f64) -> f64 {
+        let (m1, mu) = self.mix();
+        m1 * pb + mu * pc * emit
+    }
+
+    /// What a seen successor with count `k` adds to the context's seen total (`digits::Scorer::split_total`): its probability, less the
+    /// `back * base` that the prefix's own sum already has for it.
+    #[inline]
+    pub(crate) fn seen_term(&self, k: u32, pb: f64, base: f64) -> f64 {
+        self.kept(k) + self.back * (pb - base)
+    }
+
+    /// Pc[class of the context][every class], `None` when the context has no class.
+    pub(crate) fn pc_row(&self) -> Option<Vec<f64>> {
+        Some(self.lm.classes.as_ref()?.pc_row(self.cv?))
     }
 
     /// `(1 - mu, mu)` of the class mixing.
@@ -2920,21 +2961,7 @@ impl Lm {
             (None, None)
         };
         let pc_row = if ctx.cv != NO_CLASS {
-            self.classes.as_ref().map(|c| {
-                let mut row = Vec::with_capacity(c.k3);
-                let mut buf = [0u8; 4096];
-                let base = c.pc_off + 8 * (ctx.cv as usize * c.k3);
-                let mut cur = 0usize;
-                while cur < c.k3 {
-                    let take = (c.k3 - cur).min(512);
-                    c.raw.read_exact_at(base + 8 * cur, &mut buf[..take * 8]);
-                    for ch in buf[..take * 8].chunks_exact(8) {
-                        row.push(f64::from_le_bytes([ch[0], ch[1], ch[2], ch[3], ch[4], ch[5], ch[6], ch[7]]));
-                    }
-                    cur += take;
-                }
-                row
-            })
+            self.classes.as_ref().map(|c| c.pc_row(ctx.cv as usize))
         } else {
             None
         };
@@ -3133,6 +3160,12 @@ impl<'a> LmStartupView<'a> {
 
     pub(crate) fn word_ids_iter<'s, W: std::borrow::Borrow<str>, I: Iterator<Item = W>>(&'s self, words: I) -> StartupWordIds<'s, 'a, I> {
         StartupWordIds { sv: self, words, j: 2, top: Vec::new() }
+    }
+
+    /// `PlainCtx::seen` without the block cache: the same walk over the view's bytes of the model.
+    pub(crate) fn seen<'b>(&'b self, ctx: &'b PlainCtx<'_>) -> impl Iterator<Item = (u32, u32)> + 'b {
+        debug_assert!(std::ptr::eq(self.lm, ctx.lm), "a context of another model");
+        ctx.seen_in(self.raw.as_ref().map(SliceOrTemp::as_slice))
     }
 
     #[inline]
@@ -3523,6 +3556,8 @@ struct CappedLayer {
 pub struct CappedLexicon {
     /// V3 prediction index, built on first use, with the identity of the model that built it. It shares the capped core's part (`IndexCore`).
     index: OnceLock<(crate::predict::Index, (u64, usize, usize))>,
+    /// The sentence start's seen totals over `index`, with the identity of the model that built them (`start_totals`).
+    starts: OnceLock<(crate::predict::StartTotals, (u64, usize, usize))>,
     base: Arc<Lexicon>,
     core: Arc<CappedCore>,
     layer: CappedLayer,
@@ -4321,6 +4356,21 @@ impl CappedLexicon {
         idx
     }
 
+    /// The seen totals of the sentence start (`predict::StartTotals`), built from `predict_index` the first time: the engine asks for them when it
+    /// loads a model or switches packs (`digit_env`), so no key builds them. They live as long as this lexicon (`Engine::trim_memory` keeps them).
+    /// Later calls must pass the same model, as for `predict_index`.
+    pub(crate) fn start_totals(&self, lm: &Lm) -> &crate::predict::StartTotals {
+        let (t, built_for) = self.starts.get_or_init(|| (self.predict_index(lm).start_totals(lm), lm.identity()));
+        debug_assert!(*built_for == lm.identity(), "the sentence-start totals were built for another model");
+        t
+    }
+
+    /// Whether `start_totals` has built its table (tests).
+    #[cfg(test)]
+    pub(crate) fn has_start_totals(&self) -> bool {
+        self.starts.get().is_some()
+    }
+
     /// The core's part of the prediction index, built from the capped core.
     pub(crate) fn index_core(&self, lm: &Lm) -> crate::predict::IndexCore {
         self.core.index_core(Arc::new(self.base.core_view()), lm)
@@ -4362,7 +4412,7 @@ impl CappedLexicon {
         if !core.all_found() {
             return None;
         }
-        Some(CappedLexicon { index: OnceLock::new(), packs: core.packs.clone(), built_for: core.built_for, base, core: Arc::new(core), layer: CappedLayer::default(), reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) })
+        Some(CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), packs: core.packs.clone(), built_for: core.built_for, base, core: Arc::new(core), layer: CappedLayer::default(), reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) })
     }
 
     /// The capped lexicon of `base` over a capped core that is already built (`core`: of the same lexicon core and the same model, capped with
@@ -4402,7 +4452,7 @@ impl CappedLexicon {
     }
 
     fn over(base: Arc<Lexicon>, core: Arc<CappedCore>, layer: CappedLayer, packs: Vec<(u32, u32)>, lm: &Lm) -> CappedLexicon {
-        CappedLexicon { index: OnceLock::new(), built_for: lm.identity(), base, core, layer, packs, reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) }
+        CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), built_for: lm.identity(), base, core, layer, packs, reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) }
     }
 
     /// The layer's readings capped (`class` as `cap_part` takes it; `has_pack`: whether any word can be exempt or forced), its demotions

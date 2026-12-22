@@ -15043,6 +15043,25 @@ mod map_reads_tests {
         assert_ne!(tl.pred_epoch(), planned, "and its row jobs still out do not score");
     }
 
+    /// Contract sent-start-memo §3.1: loading a model builds the sentence start's totals, so no key does: in an engine built from the files, with and
+    /// without packs, and in one built from another engine's parts.
+    #[test]
+    fn loading_builds_the_sentence_start_totals() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let built = |e: &Engine| e.lm.as_ref().unwrap().capped.has_start_totals();
+        let packs = root.join("data/packs");
+        let load = |packs: Option<(&Path, u32)>| {
+            let mut e = Engine::new_with_packs(&root.join("data/lexicon"), Layout::Standard, packs).unwrap();
+            e.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+            e
+        };
+        let e = load(None);
+        assert!(built(&e), "load_lm");
+        assert!(built(&load(Some((&packs, 29)))), "load_lm with the default packs");
+        let shared = e.share().unwrap();
+        assert!(built(&Engine::new_shared(&shared, Layout::Standard, Some((&packs, 29))).unwrap()), "new_shared");
+    }
+
     #[test]
     fn words_cache_fifo_limit_and_trim_memory_releases_arc_safely() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
