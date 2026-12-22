@@ -140,7 +140,7 @@ final class LogTests: XCTestCase {
         c.session.activate()
         c.type("su3")
         runner.drain()
-        c.session.selectLayout(.eten) // mode switch commits and rebuilds
+        c.session.selectLayout(.eten) // commits and switches the engine
         for action: MenuEntry.Action in [.clear, .toggleBackup, .toggleBackup] {
             c.session.perform(action)                   // S4 menu: clear, backup exclusion
         }

@@ -1235,13 +1235,16 @@ public final class Shell {
     private let packBuilder: PackBuilder
     /// A build is with the builder (at most one at a time).
     private var buildInFlight = false
-    /// A finished build waiting for the composition to end (docs/spec/macos-shell.md §2.1); a switch or a layout change frees it.
+    /// A finished build waiting for the composition to end (docs/spec/macos-shell.md §2.1); another switch frees it.
     private var ready: PackBuildResult?
     /// Whether a finished build waits for the composition to end (test hook).
     var hasReady: Bool { ready != nil }
-    /// What the current engine was asked for when it was built (the pack mask and the layout), not what it loaded: a pack whose file is missing or broken
-    /// makes the two differ, and the stale check and the decision to build again compare the asked-for values only. `nil` with no engine.
-    private var engineRequested: (mask: UInt32, layout: UInt32)?
+    /// The pack mask the current engine was asked for when it was built, not what it loaded: a pack whose file is missing or broken makes the two differ,
+    /// and the stale check and the decision to build again compare the asked-for masks only. The layout is not part of it: any engine is switched in
+    /// place (`setLayout`). `nil` with no engine.
+    private var engineRequestedMask: UInt32?
+    /// `CoreEngine.setLayout`; the tests replace it to see a failed switch handled.
+    var layoutSwitch: (CoreEngine, UInt32) -> CoreResult = { $0.setLayout($1) }
     /// Whether the current engine has the model, the small model and the colloquial table loaded: only then does a pack switch share them (`shanjie_engine_share`).
     private var engineAllLoaded = false
     /// Test hooks (like `rerankFree`): each engine's free and each shared-parts handle's free, and the core call that builds from the shared parts. Read when a build starts.
@@ -1514,8 +1517,7 @@ public final class Shell {
         self.englishNotice = englishNotice
         self.learningDirectory = learningDirectory
         self.dialogs = dialogs
-        // Read once: the converted table never changes while the process runs, and the layout
-        // switch that rebuilds the engine already blocks.
+        // Read once: the converted table never changes while the process runs.
         punctuation = PunctuationTable.load(from: punctuationTable)
         if punctuation == nil {
             Log.shell.notice("punctuation candidates: system table unavailable, using the built-in list")
@@ -1589,17 +1591,46 @@ public final class Shell {
 
     /// The current layout (the menu's checkmark).
     public var layout: InputMode { mode }
-    /// Counts `selectLayout` calls from any path (input menu, settings window): a layout choice still waiting on the settings
-    /// window's throttle is older than any selection made after it was queued.
-    public private(set) var layoutSelections = 0
 
-    /// The menu's choice (docs/spec/macos-shell.md §7): the existing switch (commit, rebuild), then the choice is
-    /// stored.
+    /// The choice of the input menu or the settings window (docs/spec/macos-shell.md §2.1, §7): the composition is committed to its owner (or an
+    /// orphan dropped), the choice is stored, and the engine is switched in place.
     public func selectLayout(_ newMode: InputMode) {
-        layoutSelections &+= 1
-        switchMode(to: newMode)
+        defer { changed() }
+        guard newMode != mode else {
+            layoutStore.layout = newMode.rawValue
+            return
+        }
+        if composing || candidateSelected >= 0 {
+            if let o = owner { o.finish(mode: composing ? 0 : 1) } else { discardOrphan() }
+        }
+        mode = newMode
         layoutStore.layout = newMode.rawValue
-        changed()
+        switchEngineLayout()
+        ensureIdleTrimArmed()  // the core reads the lexicon through to build the new layout's table, and no key may follow to arm it
+        Log.shell.debug("input mode switched")
+    }
+
+    /// The current engine takes `mode`; without one, or when the switch fails (the engine's layout is then unknown), an engine is built here and now.
+    private func switchEngineLayout() {
+        if let engine {
+            // The scheme first: the core builds the first-key table once, for the scheme it will be used with.
+            if mode == .flypy {
+                readHasCustomShuangpin()
+                applyStoredShuangpin(to: engine)
+            }
+            switch layoutSwitch(engine, mode.layout) {
+            case .ok(let o): return showEngineSwitch(o)
+            case .failed(let c): Log.shell.error("shanjie_engine_set_layout failed, code \(c); building an engine")
+            }
+        }
+        hideCandidates()  // a passive prediction row of the engine that goes
+        build()
+    }
+
+    /// docs/spec/macos-shell.md §9.3: whether 自訂 is offered comes from the file. Read when the layout becomes Double Pinyin (start, layout change) only;
+    /// with the custom scheme chosen, `applyStoredShuangpin` reads it anyway.
+    private func readHasCustomShuangpin() {
+        if mode == .flypy, shuangpinScheme != .custom { hasCustomShuangpin = shuangpinFileStore?.load() != nil }
     }
 
     /// Set by the app to show the settings window; the menu's 善解設定… calls it.
@@ -2192,7 +2223,8 @@ public final class Shell {
         session.applyPredJob(slot.job, seq: slot.seq, on: engine)
     }
 
-    /// A rebuilt or swapped engine: the one waiting job is the old engine's and goes; one running is not applied (`predFinished` finds another engine).
+    /// The engine was rebuilt, swapped or switched in place: the one waiting job is stale and goes; one running is not applied (`predFinished` finds another
+    /// engine, or the core answers 5).
     private func dropPredJobs() {
         predQueued = nil
         predDeferred = nil
@@ -2351,11 +2383,11 @@ public final class Shell {
         changed()
     }
 
-    /// Creates the engine for the current mode on this thread, from the files, then loads the LM and the current profile (docs/spec/macos-shell.md §2.1: the first build and a layout change
-    /// stay synchronous, as the old engine would read the keys in the old layout). A failure leaves an engine without the LM (still usable) or no engine (every key passes).
+    /// Creates the engine for the current mode on this thread, from the files, then loads the LM and the current profile (docs/spec/macos-shell.md §2.1: the first build, and a layout
+    /// change with no engine to switch or a failed switch). A failure leaves an engine without the LM (still usable) or no engine (every key passes).
     private func build() {
-        discardReady()  // a finished build waiting for the composition to end is for the old layout
-        engine = nil  // free the old engine first: the layout's build is the only one running
+        discardReady()  // this build has the settings of now
+        engine = nil  // free the old engine first
         rerankAvailable = false
         rerankLevels = 0
 #if SHANJIE_TIMING
@@ -2365,7 +2397,7 @@ public final class Shell {
         dropPredJobs()
         predictionModelOn = false
         loadedPackMask = 0
-        engineRequested = nil
+        engineRequestedMask = nil
         engineAllLoaded = false
         // docs/spec/c-abi.md §5.6: the engine takes the process-wide mode when it is created.
         _ = shanjie_set_asset_mode(assetModeCode)
@@ -2373,11 +2405,9 @@ public final class Shell {
         engineBuilds += result.attempts
         packBuildShared.append(false)
         Shell.log(result.notes)
-        // docs/spec/macos-shell.md §9.3: whether 自訂 is offered comes from the file. Read on this synchronous path (start, layout change) only,
-        // and only for layout 2; with the custom scheme chosen, `setUp` reads it anyway.
-        if mode == .flypy, shuangpinScheme != .custom { hasCustomShuangpin = shuangpinFileStore?.load() != nil }
+        readHasCustomShuangpin()
         guard let e = CoreEngine.adopt(result.takeEngine()) else { return }
-        setUp(e, result)
+        _ = setUp(e, result)  // built with the layout of now: nothing to switch
     }
 
     private func makePlan(shared: SharedParts?) -> PackBuildPlan {
@@ -2403,12 +2433,13 @@ public final class Shell {
         }
     }
 
-    /// Makes `e` (built by `result`) the current engine: what the build loaded, then every setting the shell holds, with the values of now (docs/spec/macos-shell.md §2.1).
-    private func setUp(_ e: CoreEngine, _ result: PackBuildResult) {
+    /// Makes `e` (built by `result`) the current engine: what the build loaded, then every setting the shell holds, with the values of now (docs/spec/macos-shell.md §2.1),
+    /// then the layout, when it changed while the engine was being built. False when that switch failed: `e` is not installed and the caller lets it go.
+    private func setUp(_ e: CoreEngine, _ result: PackBuildResult) -> Bool {
         loadedPackMask = result.loadedMask
         rerankAvailable = result.tinyLoaded
         engineAllLoaded = result.allLoaded
-        engineRequested = (result.requestedMask, result.layout)
+        engineRequestedMask = result.requestedMask
         if case .failed(let c) = e.setDemote(demoteOn) {
             Log.shell.error("shanjie_engine_set_demote failed, code \(c)")
         }
@@ -2437,11 +2468,11 @@ public final class Shell {
         }
         predLog.configure(enabled: predictionAsyncStore.predictionTimingLog == true, file: predictionAsyncStore.predictionTimingLogFile)
         predLog.mode(!predictionOn ? "off" : predictionAsyncOn ? "background" : "sync")
-        // A rebuilt engine (layout, word pack) starts with the core's default, so this is sent every time (docs/spec/prediction.md §6).
+        // A rebuilt engine (word pack, load mode) starts with the core's default, so this is sent every time (docs/spec/prediction.md §6).
         if case .failed(let c) = e.setAbbreviation(abbreviationOn) {
             Log.shell.error("shanjie_engine_set_abbreviation failed, code \(c)")
         }
-        // And the English mixing switch, every time: a rebuilt engine (layout, word pack) starts with the core's default, off.
+        // And the English mixing switch, every time: a rebuilt engine (word pack, load mode) starts with the core's default, off.
         if case .failed(let c) = e.setEnglish(englishOn) {
             Log.shell.error("shanjie_engine_set_english failed, code \(c)")
         }
@@ -2535,6 +2566,10 @@ public final class Shell {
         // The Double Pinyin scheme (docs/spec/keys-and-composition.md §2.3): only a layout 2 engine gets it, and only the custom scheme reads the
         // disk, so a pack swap of a built-in scheme or of another layout does no file I/O here.
         if mode == .flypy { applyStoredShuangpin(to: e) }
+        if result.layout != mode.layout, case .failed(let c) = layoutSwitch(e, mode.layout) {
+            Log.shell.error("shanjie_engine_set_layout failed, code \(c); building an engine")
+            return false
+        }
         // MEM-MODE-SWITCH-1: the ASSET-MODE line, as on Windows and Linux, so a measurement can check the mode the engine was built
         // with. R2 (§6) allows static strings only, so each of the eight lines is its own literal; the engine's mode is read here, on the
         // main thread that owns it now.
@@ -2550,18 +2585,20 @@ public final class Shell {
         }
         assetModeReported = true
         engine = e
+        return true
     }
 
-    /// A new layout 2 engine starts with Microsoft; GB is sent, the custom file is loaded and sent. A custom file that is missing or refused
-    /// falls back to Microsoft, sent explicitly, in memory only (the caller posts the change: `installIfReady`, `selectLayout`; nothing in `init`).
+    /// Sends the stored scheme. Microsoft is sent too: an engine switched back to Double Pinyin may still have another one. A custom file that is
+    /// missing or refused falls back to Microsoft, in memory only (the caller posts the change: `installIfReady`, `selectLayout`; nothing in `init`).
     private func applyStoredShuangpin(to e: CoreEngine) {
         switch shuangpinScheme {
         case .microsoft:
-            return
+            break
         case .gb:
             if case .failed(let c) = e.setShuangpinScheme(CoreEngine.shuangpinGB) {
                 Log.shell.error("shanjie_engine_set_shuangpin_scheme failed, code \(c)")
             }
+            return
         case .custom:
             if let data = shuangpinFileStore?.load() {
                 switch e.setShuangpinCustom(data) {
@@ -2576,15 +2613,15 @@ public final class Shell {
             }
             shuangpinScheme = .microsoft
             hasCustomShuangpin = false
-            if case .failed(let c) = e.setShuangpinScheme(CoreEngine.shuangpinMicrosoft) {
-                Log.shell.error("shanjie_engine_set_shuangpin_scheme failed, code \(c)")
-            }
+        }
+        if case .failed(let c) = e.setShuangpinScheme(CoreEngine.shuangpinMicrosoft) {
+            Log.shell.error("shanjie_engine_set_shuangpin_scheme failed, code \(c)")
         }
     }
 
     // MARK: the Double Pinyin scheme (docs/spec/macos-shell.md §9.3)
 
-    /// The settings window's 雙拼方案: stored, and sent to the current engine when it is layout 2 (other layouts get it when layout 2 is built).
+    /// The settings window's 雙拼方案: stored, and sent to the current engine when it is layout 2 (another layout gets it on the change to layout 2).
     /// 自訂 loads the stored file; a missing or refused one falls back to Microsoft (in memory, explicitly sent) and the choice is not stored.
     func applyShuangpinScheme(_ s: ShuangpinScheme) {
         defer { changed() }
@@ -2651,31 +2688,41 @@ public final class Shell {
         if mode == .flypy, let engine { finishShuangpinSwitch(engine.setShuangpinScheme(CoreEngine.shuangpinMicrosoft)) }
     }
 
-    /// A live switch's result. 0: the core cleared the composition and made its jobs stale, so the waiting rerank and prediction jobs go (one running
-    /// gets 5 from the core) and the cleared snapshot is shown by the owner (or the panel hidden). 2: refused, state unchanged, nothing reset.
-    /// Anything else (4: the engine reset itself): handled like a failed key. Returns whether the switch took.
+    /// A live scheme switch's result. 0: `showEngineSwitch`. 2: refused, state unchanged, nothing reset. Anything else (4: the engine reset itself):
+    /// the waiting jobs go and it is handled like a failed key. Returns whether the switch took.
     @discardableResult
     private func finishShuangpinSwitch(_ r: CoreResult) -> Bool {
         if case .failed(let c) = r, c == 2 {
             Log.shell.error("Double Pinyin scheme refused, code \(c)")
             return false
         }
+        switch r {
+        case .ok(let o):
+            showEngineSwitch(o)
+            return true
+        case .failed(let c):
+            dropWaitingJobs()
+            if let o2 = owner { o2.failShuangpin(c) } else { dropOnFailure(r) }
+            return false
+        }
+    }
+
+    /// The current engine took another scheme or layout in place: the core cleared the composition and made its jobs stale, so the waiting ones go (one
+    /// running gets 5 from the core) and the cleared snapshot is shown by the owner (or the panel hidden).
+    private func showEngineSwitch(_ o: CoreOutput) {
+        dropWaitingJobs()
+        if let o2 = owner { o2.applyEngineSwitch(o) } else {
+            hideCandidates()
+            composing = false
+        }
+    }
+
+    private func dropWaitingJobs() {
 #if SHANJIE_TIMING
         if let dropped = rerankPending { Timing.end(dropped.job.timingSeq, 4) }
 #endif
         rerankPending = nil
         dropPredJobs()
-        switch r {
-        case .ok(let o):
-            if let o2 = owner { o2.applyShuangpinOutput(o) } else {
-                hideCandidates()
-                composing = false
-            }
-            return true
-        case .failed(let c):
-            if let o2 = owner { o2.failShuangpin(c) } else { dropOnFailure(r) }
-            return false
-        }
     }
 
     /// Test hooks: whether a rerank job waits for the runner, and whether a prediction job is queued behind the running one.
@@ -2699,13 +2746,13 @@ public final class Shell {
         if let e = r.takeEngine() { packBuilder.dispose(consume e) }
     }
 
-    /// Builds the engine for what is wanted now (mask and layout) when the current one was asked for something else and no build is running.
+    /// Builds the engine for what is wanted now (mask and load mode) when the current one was asked for something else and no build is running.
     private func reconcile() {
         guard !buildInFlight else { return }
         // docs/spec/c-abi.md §5.6, the shell rule: the engine's own load mode is compared with the setting, here and wherever the shell
         // chooses between a rebuild and new_shared; a different mode is a full rebuild (new_shared would keep the old engine's mode).
         let sameMode = engine?.assetMode == assetModeCode
-        if let r = engineRequested, r.mask == packMask, r.layout == mode.layout, sameMode { return }
+        if engineRequestedMask == packMask, sameMode { return }
         // The shared parts are taken here, on the engine's own thread (a few reference copies); the build owns them from now on.
         var shared: SharedParts?
         if let engine, engineAllLoaded, sameMode {
@@ -2719,13 +2766,14 @@ public final class Shell {
     }
 
     /// On the main thread, from the builder. A result asked for something other than what is wanted now is dropped (its engine freed by the builder), and the newest wish is built.
+    /// Another layout is no reason to drop it: `setUp` switches the engine in place.
     /// A build that made no engine changes nothing: the current engine stays, the stored choices stay, and nothing tries again until the next switch.
     private func buildDone(_ result: PackBuildResult) {
         buildInFlight = false
         engineBuilds += result.attempts
         packBuildShared.append(result.usedShared)
         Shell.log(result.notes)
-        guard result.requestedMask == packMask, result.layout == mode.layout, !result.hasEngine || result.assetMode == assetModeCode else {
+        guard result.requestedMask == packMask, !result.hasEngine || result.assetMode == assetModeCode else {
             if let e = result.takeEngine() { packBuilder.dispose(consume e) }
             return reconcile()
         }
@@ -2756,28 +2804,10 @@ public final class Shell {
         rerankPending = nil
         dropPredJobs()
         predictionModelOn = false
-        guard let e = CoreEngine.adopt(result.takeEngine()) else { return }
-        setUp(e, result)
-        installNanos.append(DispatchTime.now().uptimeNanoseconds - start)
+        // Mapped, so that an engine that could not take the layout is freed before `build()` makes another.
+        guard let installed = CoreEngine.adopt(result.takeEngine()).map({ setUp($0, result) }) else { return }
+        if installed { installNanos.append(DispatchTime.now().uptimeNanoseconds - start) } else { build() }
         changed()
-    }
-
-    /// docs/spec/macos-shell.md §2.2: commit the composition to its owner, free the engine, rebuild with the new
-    /// layout, reload the LM and the current profile.
-    func switchMode(to newMode: InputMode) {
-        guard newMode != mode else { return }
-        commitThenRebuild { mode = newMode }
-        Log.shell.debug("input mode switched")
-    }
-
-    /// What a setting that lives in the engine's construction and needs the old engine gone first (the layout) does: commit the
-    /// composition to its owner (or drop an orphan), apply the change, build a new engine here and now. A word pack switch does not come through here (`packsChanged`).
-    private func commitThenRebuild(_ apply: () -> Void) {
-        if composing || candidateSelected >= 0 {
-            if let o = owner { o.finish(mode: composing ? 0 : 1) } else { discardOrphan() }
-        }
-        apply()
-        build()
     }
 
     func setProfile(_ p: UInt32) -> CoreResult? {
@@ -3681,8 +3711,8 @@ public final class Session {
 }
 
 extension Session {
-    /// The cleared snapshot of a Double Pinyin scheme switch (docs/spec/macos-shell.md §9.3): shown like any output, so the marked text goes.
-    func applyShuangpinOutput(_ o: CoreOutput) { apply(o) }
+    /// The cleared snapshot of a layout or Double Pinyin scheme switch (docs/spec/macos-shell.md §2.1, §9.3): shown like any output, so the marked text goes.
+    func applyEngineSwitch(_ o: CoreOutput) { apply(o) }
     /// A failed scheme switch (4: the engine has reset itself): handled like a failed key.
     func failShuangpin(_ code: Int32) { _ = fail(code) }
 }
