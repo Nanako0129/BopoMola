@@ -1765,6 +1765,34 @@ fn promote_pending(g: &mut Shared) -> Option<EngineBox> {
     old
 }
 
+// ---- the finished-job sink ----
+
+/// Which background job finished (`set_job_done_sink`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum JobKind {
+    Rerank,
+    Pred,
+}
+
+static JOB_DONE: OnceLock<fn(JobKind, Owner)> = OnceLock::new();
+
+/// Has `f` called each time a background job finished and its result is kept for its owner, so an entry can ask (`poll`) at once
+/// instead of at its next timer tick. The first call wins; with none set (the Windows host) nothing is called.
+///
+/// `f` runs on the job's thread with none of `SHARED`, `RR` and `PRED` held. It must not block, panic or take those locks. The owner
+/// may have changed by the time it runs: it means "worth asking now", not "there is a result".
+#[allow(dead_code)]
+pub fn set_job_done_sink(f: fn(JobKind, Owner)) {
+    let _ = JOB_DONE.set(f);
+}
+
+/// Tells the sink, if there is one. Call with no lock held.
+pub(crate) fn job_done(kind: JobKind, owner: Owner) {
+    if let Some(f) = JOB_DONE.get() {
+        f(kind, owner);
+    }
+}
+
 // ---- the rerank thread ----
 
 /// The one rerank thread: takes the waiting job, runs it with no lock held, and puts it back as finished, or frees it when unwanted. Runs at `THREAD_PRIORITY_NORMAL`.
@@ -1788,9 +1816,14 @@ fn rerank_thread() -> ! {
         #[cfg(test)]
         drop(_running);
         let mut s = rr();
-        drop(s.finish(token, job));
+        let unwanted = s.finish(token, job);
+        let kept_for = if unwanted.is_none() { s.owner() } else { None };
+        drop(unwanted);
         drop(s);
         RR_CHANGED.notify_all();
+        if let Some(owner) = kept_for {
+            job_done(JobKind::Rerank, owner);
+        }
     }
 }
 
