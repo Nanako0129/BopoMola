@@ -219,7 +219,20 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
                 mib(fp_trim),
             );
         }
-        // WINDOWS_LIMITS
+        // The private commit, not the working set: a buffer committed whole and not yet touched shows only there. Each limit is the largest growth
+        // of 20 runs (ten on a desktop PC, ten on the CI runner) plus 2 MiB or a quarter, whichever is more, rounded up to half a MiB, and less
+        // than half of what it has to catch. Two stages have no limit, as none would tell a fault from the noise: `colloquial.sjlm` (4.5 MiB on
+        // disk) and `trim_memory()`, which also gives back about 9 MiB that is not the rerank's.
+        #[cfg(windows)]
+        for (what, before, after, limit_mib) in [
+            ("load_lm (bigram.sjlm is 84.4 MiB on disk)", fp_lex, fp_lm, 15.0), // measured: at most 11.7
+            ("load_tinylm (tinylm.sjtl is 29.5 MiB on disk)", fp_lm, fp_tl, 2.5), // at most 0.2
+            ("the deferred trigram.sjt3 (49.4 MiB on disk)", fp_colloq, fp_formal, 3.0), // at most 0.8
+            ("the first rerank (its scratch memory committed whole: at least 40.7 MiB)", fp_formal, fp_rerank, 8.0), // at most 5.7
+        ] {
+            let grown = (after as f64 - before as f64) / (1024.0 * 1024.0);
+            assert!(grown < limit_mib, "PrivateUsage grew {grown:.2} MiB in {what}, limit {limit_mib} MiB");
+        }
         return;
     }
 
