@@ -244,6 +244,8 @@ impl TonelessIndex {
 
     /// Builds the scheme-independent toneless index from `lex`. Called once lazily on first lookup.
     pub fn build(lex: &Lexicon) -> Self {
+        #[cfg(test)]
+        lex.table_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut body_names: Vec<String> = Vec::new();
         let mut body_map: HashMap<String, u32> = HashMap::new();
         let mut intern_body = |b: &str| -> u32 {

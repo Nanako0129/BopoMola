@@ -19,6 +19,7 @@ mod auto_english;
 pub use auto_english::AutoEvent;
 use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
+mod layout_switch;
 mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
@@ -2446,8 +2447,12 @@ pub struct Engine {
     shuangpin_scheme: Arc<crate::flypy::ShuangpinScheme>,
     /// Per-engine `FirstKeyBodies` table paired with `shuangpin_scheme.gen()` (built lazily on first lookup / scheme switch).
     shuangpin_fkb: Option<(u64, Arc<crate::flypy::FirstKeyBodies>)>,
-    /// Cached pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity.
-    pattern_index: Option<(Arc<Lexicon>, Arc<crate::pattern::PatternIndex>)>,
+    /// The cell of the pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity. Filled
+    /// by whoever comes first: the thread `set_layout` starts, or a lookup.
+    pattern_index: Option<(Arc<Lexicon>, layout_switch::PatternCell)>,
+    /// The thread building the table of the layout `set_layout` switched to: one per engine at a time, never waited for by name (a key that needs the
+    /// table waits on its cell).
+    table_thread: Option<std::thread::JoinHandle<()>>,
     /// State of the toneless continuous Hanyu Pinyin (`Layout::Pinyin`) frontend.
     pinyin: pinyin_mode::PinyinState,
     /// Composition-scoped lossless prefix DP caches for Zhuyin free stretches (cleared on `clear_all` / setting changes).
@@ -3753,6 +3758,7 @@ impl Engine {
             shuangpin_scheme: crate::flypy::ShuangpinScheme::builtin_microsoft(),
             shuangpin_fkb: None,
             pattern_index: None,
+            table_thread: None,
             pinyin: pinyin_mode::PinyinState::default(),
             zhuyin_caches: Vec::new(),
             flypy_cache: TonelessDecodeCache::default(),
@@ -4748,12 +4754,11 @@ impl Engine {
         self.en_cache();
         crate::lap!("en_cache");
         self.digit_env(); // built now, not at the first digit key (a table loaded and a model: the legal tails and the word readings)
-        match self.layout {
-            Layout::Flypy => {
-                let _ = self.lex.toneless();
-            }
-            Layout::Pinyin => self.warm_pinyin(),
-            Layout::Standard | Layout::Eten => {}
+        if let Some(build) = self.layout_table() {
+            build();
+        }
+        if self.layout == Layout::Pinyin {
+            self.warm_pinyin();
         }
         Ok(())
     }
@@ -6439,15 +6444,8 @@ impl Engine {
     /// Pattern input (`crate::pattern`, docs/spec/pinyin.md §2): the `PatternIndex` of the lexicon this engine decodes with. Built on first use
     /// and kept; rebuilt when the engine's lexicon changed since (compare the `Arc` by pointer). `None` before a language model is loaded.
     pub fn pattern_index(&mut self) -> Option<Arc<crate::pattern::PatternIndex>> {
-        let base = self.lm.as_ref()?.capped.base();
-        if let Some((cached_lex, idx)) = &self.pattern_index {
-            if Arc::ptr_eq(cached_lex, base) {
-                return Some(idx.clone());
-            }
-        }
-        let idx = Arc::new(crate::pattern::PatternIndex::new(base));
-        self.pattern_index = Some((base.clone(), idx.clone()));
-        Some(idx)
+        let (lex, cell) = self.pattern_cell()?;
+        Some(cell.get_or_init(|| Arc::new(crate::pattern::PatternIndex::new(&lex))).clone())
     }
 
     /// Decodes pattern input in one pass (`lm::decode_segment_pattern_flagged`) with this engine's lexicon, model, profile scoring,
@@ -8411,7 +8409,7 @@ impl Engine {
         self.setting_changed();
         self.clear_all();
         let new_fkb = if self.layout == Layout::Flypy || self.shuangpin_fkb.is_some() {
-            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &scheme))))
+            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(&self.lex.toneless(), &scheme))))
         } else {
             None
         };
@@ -8427,7 +8425,7 @@ impl Engine {
                 return Arc::clone(fkb);
             }
         }
-        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &self.shuangpin_scheme));
+        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(&self.lex.toneless(), &self.shuangpin_scheme));
         self.shuangpin_fkb = Some((gen, Arc::clone(&fkb)));
         fkb
     }
