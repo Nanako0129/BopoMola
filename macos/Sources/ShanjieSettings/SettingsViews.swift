@@ -489,11 +489,7 @@ struct SettingsPageForm: View {
                         }
                     }
                     // The real bar's glass, cells and tint decision (the depth over an app while typing was not compared).
-                    HStack {
-                        Spacer()
-                        TintPreview(value: model.glassTint)
-                        Spacer()
-                    }
+                    TintPreview(value: model.glassTint)
                 }
             case .memory:
                 Section("選字記憶") {
@@ -643,13 +639,5 @@ final class AppLabels {
             return order == .orderedSame ? $0.row.bundle < $1.row.bundle : order == .orderedAscending
         }
     }
-}
-
-/// `SampleCandidateBar` in SwiftUI; the slider value goes in on every update, so it follows a drag.
-private struct TintPreview: NSViewRepresentable {
-    let value: Double
-
-    func makeNSView(context: Context) -> SampleCandidateBar { SampleCandidateBar() }
-    func updateNSView(_ bar: SampleCandidateBar, context: Context) { bar.setTint(value) }
 }
 
