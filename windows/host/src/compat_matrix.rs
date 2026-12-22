@@ -85,7 +85,7 @@ pub trait Dll: Send {
 }
 
 macro_rules! dll {
-    ($name:ident, $dll:ident, $v:ident, |$vk:ident, $m:ident, $cfg:ident| $route:expr, |$c:ident, $st:ident, $fw:ident, $k:ident| $eat:expr) => {
+    ($name:ident, $dll:ident, $v:ident, |$vk:ident, $m:ident, $cfg:ident, $idle:ident| $route:expr, |$c:ident, $st:ident, $fw:ident, $k:ident| $eat:expr) => {
         struct $name {
             cfg: $v::ClientConfig,
             degraded: bool,
@@ -128,7 +128,7 @@ macro_rules! dll {
             }
 
             fn key(&self, $st: State, $fw: bool, p: Press) -> Option<Key> {
-                let ($vk, $m, $cfg) = (p.vk, Self::mods(p), &self.cfg);
+                let ($vk, $m, $cfg, $idle) = (p.vk, Self::mods(p), &self.cfg, !$st.composing && !$st.open);
                 let $k = $dll::map_key($vk, $route, $st.page_keys)?;
                 let $c = &self.cfg;
                 $eat.then(|| Key { kind: $k.kind, ch: $k.ch, modifiers: $k.modifiers })
@@ -151,22 +151,22 @@ macro_rules! dll {
 
 // `decide_test_key_down` of each version's `tip.rs`, in Chinese mode with a live connection. Up to 1.3.0 a key while composing is judged by the default
 // config. 1.3.1 settles a composition itself on Ctrl+A, before any of this; it does so with any host, so the matrix leaves it out.
-dll!(Dll121, dll_1_2_1, v12, |_vk, m, _cfg| m, |c, st, _fw, k| if st.composing || st.open {
+dll!(Dll121, dll_1_2_1, v12, |_vk, m, _cfg, _idle| m, |c, st, _fw, k| if st.composing || st.open {
     dll_1_2_1::may_eat(&v12_default(), true, st.open, k)
 } else {
     dll_1_2_1::may_eat(c, false, false, k)
 });
-dll!(Dll122, dll_1_2_2, v12, |_vk, m, _cfg| m, |c, st, _fw, k| if st.composing || st.open {
+dll!(Dll122, dll_1_2_2, v12, |_vk, m, _cfg, _idle| m, |c, st, _fw, k| if st.composing || st.open {
     dll_1_2_2::may_eat(&v12_default(), true, st.open, k)
 } else {
     dll_1_2_2::may_eat(c, false, false, k)
 });
-dll!(Dll130, dll_1_3_0, v17, |vk, m, cfg| dll_1_3_0::route_caps(vk, m, Some(cfg.key_scheme), false, false), |c, st, _fw, k| if st.composing || st.open {
+dll!(Dll130, dll_1_3_0, v17, |vk, m, cfg, idle| dll_1_3_0::route_caps(vk, m, Some(cfg.key_scheme), false, idle), |c, st, _fw, k| if st.composing || st.open {
     dll_1_3_0::may_eat(&v17_default(), true, st.open, k)
 } else {
     dll_1_3_0::may_eat(c, false, false, k)
 });
-dll!(Dll131, dll_1_3_1, v18, |vk, m, cfg| dll_1_3_1::route_caps(vk, m, Some(cfg.key_scheme), false, false), |c, st, fw, k| dll_1_3_1::may_eat_in_mode(
+dll!(Dll131, dll_1_3_1, v18, |vk, m, cfg, idle| dll_1_3_1::route_caps(vk, m, Some(cfg.key_scheme), false, idle), |c, st, fw, k| dll_1_3_1::may_eat_in_mode(
     c,
     st.composing || st.open,
     st.open,
@@ -289,6 +289,28 @@ pub fn cases(proto: u16) -> Vec<Case> {
     v
 }
 
+/// The part of the matrix Windows runs, where the host's tests take several times as long: a case, with the full-width state on or off. All states and
+/// all keys of it run. Every key scheme and layout with a setting that all versions have, the Ctrl marks on two layouts (one where a mark joins the
+/// composition, one where it is sent at once), and the full-width state (1.3.1 only) under both key schemes.
+pub fn sampled(c: Case, full_width: bool) -> bool {
+    let base = Case { scheme: c.scheme, layout: c.layout, punct_layout: 0, half_punct: 0, english: true, abbreviation: false, ctrl_punct: false };
+    let common = match (c.scheme, c.layout) {
+        (0, 1) => Case { punct_layout: 1, half_punct: 0x0060_99FF, ..base },
+        (0, 3) => Case { punct_layout: 1, half_punct: 0x07FF_FFFF, ..base },
+        (1, 0) => Case { english: false, abbreviation: true, ..base },
+        (1, 1) => Case { half_punct: 0x07FF_FFFF, ..base },
+        (1, 2) => Case { abbreviation: true, ..base },
+        (1, 3) => Case { english: false, ..base },
+        _ => base,
+    };
+    let marks = c.scheme == 0 && matches!(c.layout, 0 | 2) && c == Case { ctrl_punct: true, ..base };
+    if full_width {
+        (marks && c.layout == 2) || (c.scheme == 1 && c.layout == 0 && c == common)
+    } else {
+        marks || c == common
+    }
+}
+
 pub const STATES: [&str; 4] = ["empty", "syllable", "composition", "window"];
 
 /// The keys that lead to a state: ㄋ, 你 (你好 on the Pinyin-like layouts), and its candidate window.
@@ -341,12 +363,19 @@ pub struct Host<'a> {
 
 pub type Rows = BTreeMap<String, Vec<Cell>>;
 
-/// The matrices of `releases` (indexes into `RELEASES`) with `host`, one per release. The core runs a key once for all of them.
+/// The matrices of `releases` (indexes into `RELEASES`) with `host`, one per release.
+#[allow(dead_code)] // called by make_baseline.rs only
 pub fn matrices(host: &Host, releases: &[usize], threads: usize) -> Vec<Rows> {
+    matrices_where(host, releases, threads, |_, _| true)
+}
+
+/// The part of the matrices with a case and full-width state that `pick` takes. The core runs a key once for all releases.
+pub fn matrices_where(host: &Host, releases: &[usize], threads: usize, pick: fn(Case, bool) -> bool) -> Vec<Rows> {
     let all: Vec<Case> = {
         let mut v: Vec<Case> = releases.iter().flat_map(|r| cases(RELEASES[*r].proto)).collect();
         v.sort();
         v.dedup();
+        v.retain(|c| pick(*c, false) || pick(*c, true));
         v
     };
     let presses = presses();
@@ -356,7 +385,7 @@ pub fn matrices(host: &Host, releases: &[usize], threads: usize) -> Vec<Rows> {
         for _ in 0..threads {
             scope.spawn(|| loop {
                 let Some(case) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).copied() else { return };
-                let rows = case_rows(host, releases, case, &presses);
+                let rows = case_rows(host, releases, case, &presses, pick);
                 let mut out = out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 for (r, name, cells) in rows {
                     out[r].insert(name, cells);
@@ -369,10 +398,10 @@ pub fn matrices(host: &Host, releases: &[usize], threads: usize) -> Vec<Rows> {
 
 /// The rows of one case for one release.
 pub fn matrix_of(host: &Host, release: usize, case: Case) -> Rows {
-    case_rows(host, &[release], case, &presses()).into_iter().map(|(_, name, cells)| (name, cells)).collect()
+    case_rows(host, &[release], case, &presses(), |_, _| true).into_iter().map(|(_, name, cells)| (name, cells)).collect()
 }
 
-fn case_rows(host: &Host, releases: &[usize], case: Case, presses: &[Press]) -> Vec<(usize, String, Vec<Cell>)> {
+fn case_rows(host: &Host, releases: &[usize], case: Case, presses: &[Press], pick: fn(Case, bool) -> bool) -> Vec<(usize, String, Vec<Cell>)> {
     let core = (host.core)(case);
     let dlls: Vec<(usize, u16, Box<dyn Dll>)> = releases
         .iter()
@@ -384,7 +413,7 @@ fn case_rows(host: &Host, releases: &[usize], case: Case, presses: &[Press]) -> 
         })
         .collect();
     let mut rows = Vec::new();
-    for full_width in [false, true] {
+    for full_width in [false, true].into_iter().filter(|f| pick(case, *f)) {
         for state in 0..STATES.len() {
             let keys = state_keys(case.layout, state);
             let prepare = || {

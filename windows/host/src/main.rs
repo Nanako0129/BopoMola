@@ -62,6 +62,8 @@ mod keys;
 
 // Released DLLs in front of today's core (WIN-PROTO-COMPAT §6.1).
 #[cfg(test)]
+mod compat_keys_tests;
+#[cfg(test)]
 mod compat_matrix;
 #[cfg(test)]
 mod compat_tests;

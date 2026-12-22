@@ -129,9 +129,72 @@ impl Screens {
 
 /// Whatever keys lead there, the N-th candidate an old DLL shows is what N sends, and the highlighted one is what Enter sends (Space on the Pinyin-like
 /// layouts, where Enter always sends the letters). With no candidate shown, Enter sends the composition as shown.
+/// Too long for the Windows job, which runs the sample below in its place; every other platform runs both.
 #[test]
+#[cfg_attr(windows, ignore = "the_sampled_screens_of_an_old_dll_are_what_is_picked runs a fixed part of it on Windows")]
 fn what_an_old_dll_shows_is_what_is_picked() {
-    const NAV: [u32; 7] = [VK_DOWN, VK_TAB, VK_RIGHT, VK_PAGE_DOWN, VK_PAGE_UP, VK_UP, VK_LEFT];
+    let reached = shown_is_picked(&all_runs(), &all_walks());
+    let sum = |f: fn(&Reached) -> u64| reached.iter().map(f).sum::<u64>();
+    let (windows, rows, ninth) = (sum(|r| r.windows), sum(|r| r.rows), sum(|r| r.ninth));
+    let what = format!("{windows} screens, {rows} rows, {ninth} with the ninth row highlighted");
+    eprintln!("{what}");
+    check(windows > 300 && rows > 2_000 && ninth > 10, &format!("the walks reach open windows: {what}"));
+}
+
+/// A fixed part of the same: each layout once, both orientations and key schemes with a Zhuyin and with a Pinyin-like layout, and the shorter walks.
+/// Every platform runs it, so what it has to reach is checked everywhere.
+#[test]
+fn the_sampled_screens_of_an_old_dll_are_what_is_picked() {
+    let runs = sampled_runs();
+    let has = |f: &dyn Fn(&Settings) -> bool| runs.iter().any(f);
+    for zhuyin in [true, false] {
+        check((0..2u8).all(|v| has(&|s| s.key_scheme == v && (s.layout <= 1) == zhuyin)), "both key schemes");
+        check([true, false].iter().all(|v| has(&|s| s.candidate_vertical == *v && (s.layout <= 1) == zhuyin)), "both orientations");
+    }
+    check((0..4u8).all(|v| has(&|s| s.layout == v)), "all layouts");
+    for (s, r) in runs.iter().zip(shown_is_picked(&runs, &sampled_walks())) {
+        let what = format!("scheme {} layout {} vertical {}: {r:?}", s.key_scheme, s.layout, s.candidate_vertical);
+        check(r.windows > 0 && r.rows > 0 && r.ninth > 0 && r.over_nine > 0, &what);
+        check((r.prediction_rows > 0) == (s.layout <= 1), &what);
+    }
+}
+
+fn all_runs() -> Vec<Settings> {
+    let mut runs = Vec::new();
+    for scheme in [0u8, 1] {
+        for candidate_vertical in [true, false] {
+            for layout in 0u8..4 {
+                runs.push(run(scheme, layout, candidate_vertical));
+            }
+        }
+    }
+    runs
+}
+
+fn sampled_runs() -> Vec<Settings> {
+    vec![run(0, 0, false), run(1, 1, true), run(1, 2, false), run(0, 3, true)]
+}
+
+fn run(key_scheme: u8, layout: u8, candidate_vertical: bool) -> Settings {
+    Settings { key_scheme, candidate_vertical, layout, symbol_menu: true, ..Settings::default() }
+}
+
+const NAV: [u32; 7] = [VK_DOWN, VK_TAB, VK_RIGHT, VK_PAGE_DOWN, VK_PAGE_UP, VK_UP, VK_LEFT];
+
+fn sampled_walks() -> Vec<Vec<u32>> {
+    let mut walks: Vec<Vec<u32>> = vec![vec![]];
+    walks.extend(NAV.map(|a| vec![a]));
+    walks.extend(NAV.map(|a| vec![VK_DOWN, a]));
+    walks.extend(NAV.map(|a| vec![VK_TAB, a]));
+    // Past the ninth row: how the window was opened decides which of the counts ends on it.
+    for first in [VK_DOWN, VK_TAB] {
+        walks.extend([8, 9, 10].map(|n| [vec![first], vec![VK_DOWN; n]].concat()));
+    }
+    walks.push([vec![VK_DOWN], vec![VK_PAGE_DOWN; 3]].concat());
+    walks
+}
+
+fn all_walks() -> Vec<Vec<u32>> {
     let mut walks: Vec<Vec<u32>> = vec![vec![]];
     walks.extend(NAV.map(|a| vec![a]));
     walks.extend(NAV.iter().flat_map(|a| NAV.map(|b| vec![*a, b])));
@@ -144,20 +207,34 @@ fn what_an_old_dll_shows_is_what_is_picked() {
         walks.push([vec![first, VK_TAB], vec![VK_DOWN; 10]].concat());
         walks.push([vec![first, VK_RIGHT], vec![VK_DOWN; 10]].concat());
     }
-    let mut runs = Vec::new();
-    for scheme in [0u8, 1] {
-        for candidate_vertical in [true, false] {
-            for layout in 0u8..4 {
-                runs.push(Settings { key_scheme: scheme, candidate_vertical, layout, symbol_menu: true, ..Settings::default() });
-            }
-        }
-    }
+    walks
+}
+
+/// What the walks of one run came by.
+#[derive(Clone, Copy, Default, Debug)]
+struct Reached {
+    /// Screens with a highlighted row.
+    windows: u64,
+    /// Rows picked by their digit.
+    rows: u64,
+    /// Screens with the ninth row highlighted.
+    ninth: u64,
+    /// Screens of a list with more than 9 candidates.
+    over_nine: u64,
+    /// Words whose prediction row was entered and paged.
+    prediction_rows: u64,
+}
+
+/// Picks every row of every screen the walks reach from every word, with the settings of each run.
+fn shown_is_picked(runs: &[Settings], walks: &[Vec<u32>]) -> Vec<Reached> {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let (windows, rows, pages) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let reached = std::sync::Mutex::new(vec![Reached::default(); runs.len()]);
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| loop {
-                let Some(s) = runs.get(next.fetch_add(1, Ordering::SeqCst)) else { return };
+                let at = next.fetch_add(1, Ordering::SeqCst);
+                let Some(s) = runs.get(at) else { return };
+                let mut r = Reached::default();
                 let screens = Screens::new(s);
                 let words: Vec<Vec<u32>> = match s.layout {
                     0 => vec![vec![0x55, 0x34], vec![0x53, 0x55, 0x33, 0x43, 0x4C, 0x33], vec![VK_BACKTICK]],
@@ -168,12 +245,13 @@ fn what_an_old_dll_shows_is_what_is_picked() {
                     let (typed, _) = screens.typed(word);
                     // Many walks end on the same screen; its rows are picked once.
                     let mut seen = std::collections::HashSet::new();
-                    for walk in &walks {
+                    for walk in walks {
                         let keys = [word.clone(), walk.clone()].concat();
                         let (shown, sent, inside) = screens.typed_inside(&keys);
                         // The word goes in at the caret: at the end of the text, or somewhere before it once the caret was moved.
                         let at_end = inside.1 as usize == inside.0.len();
                         let holds = |text: &[u16], c: &[u16]| if at_end { text.ends_with(c) } else { text.windows(c.len()).any(|w| w == c) };
+                        let total = inside.4;
                         if !seen.insert(inside) {
                             continue;
                         }
@@ -190,11 +268,12 @@ fn what_an_old_dll_shows_is_what_is_picked() {
                             }
                             continue;
                         }
-                        windows.fetch_add(1, Ordering::SeqCst);
-                        pages.fetch_add(u64::from(shown.selected == 8), Ordering::SeqCst);
+                        r.windows += 1;
+                        r.ninth += u64::from(shown.selected == 8);
+                        r.over_nine += u64::from(total > 9);
                         for (i, c) in shown.candidates.iter().enumerate() {
                             check(holds(&after(0x31 + i as u32), c), &what(&format!("{}: that row", i + 1)));
-                            rows.fetch_add(1, Ordering::SeqCst);
+                            r.rows += 1;
                         }
                         let send = if s.layout <= 1 { VK_ENTER } else { VK_SPACE };
                         check(holds(&after(send), &shown.candidates[shown.selected as usize]), &what("the key that sends: the highlighted row"));
@@ -207,14 +286,15 @@ fn what_an_old_dll_shows_is_what_is_picked() {
                             let (after, sent) = screens.typed(&[word.clone(), vec![VK_TAB, page]].concat());
                             check(after == row && sent.is_empty(), "a page key on the entered prediction row changes nothing");
                         }
+                        r.prediction_rows += 1;
                     }
                 }
+                eprintln!("scheme {} layout {} vertical {}: {r:?}", s.key_scheme, s.layout, s.candidate_vertical);
+                reached.lock().unwrap_or_else(PoisonError::into_inner)[at] = r;
             });
         }
     });
-    let (windows, rows, pages) = (windows.into_inner(), rows.into_inner(), pages.into_inner());
-    eprintln!("{windows} screens, {rows} rows, {pages} with the ninth row highlighted");
-    check(windows > 300 && rows > 2_000 && pages > 10, &format!("the walks reach open windows: {windows} screens, {rows} rows, {pages} with the ninth row highlighted"));
+    reached.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
 // ---- the three settings follow the owner (§4.3.1) ----
