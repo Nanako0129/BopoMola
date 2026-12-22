@@ -6,6 +6,9 @@ use crate::testkit::{check, chr, kind, Direct, Need, Snap};
 use shanjie_win_proto::Key;
 use std::collections::{BTreeMap, HashMap};
 
+/// `Key::kind` of the keypad; 1.2.1 has no name for it.
+const KIND_KEYPAD: u32 = 16;
+
 /// What the DLL knows between two keys.
 #[derive(Clone, Copy, Default)]
 pub struct State {
@@ -92,7 +95,7 @@ pub trait Dll: Send {
 }
 
 macro_rules! dll {
-    ($name:ident, $dll:ident, $v:ident, |$vk:ident, $m:ident, $cfg:ident, $idle:ident| $route:expr, |$c:ident, $st:ident, $fw:ident, $k:ident| $eat:expr) => {
+    ($name:ident, $dll:ident, $v:ident, $keypad:literal, |$vk:ident, $m:ident, $cfg:ident, $idle:ident| $route:expr, |$c:ident, $st:ident, $fw:ident, $k:ident| $eat:expr) => {
         struct $name {
             cfg: $v::ClientConfig,
             degraded: bool,
@@ -143,7 +146,9 @@ macro_rules! dll {
 
             fn unasked_key(&self, $st: State, p: Press) -> Option<Key> {
                 let ($vk, $m, $cfg, $idle) = (p.vk, Self::mods(p), &self.cfg, !$st.composing && !$st.open);
-                $dll::map_key($vk, $route, $st.page_keys).map(|k| Key { kind: k.kind, ch: k.ch, modifiers: k.modifiers })
+                // `$keypad`: with nothing typed `OnKeyDown` leaves the keypad to the app by itself.
+                let k = $dll::map_key($vk, $route, $st.page_keys).filter(|k| !($keypad && $idle && k.kind == KIND_KEYPAD))?;
+                Some(Key { kind: k.kind, ch: k.ch, modifiers: k.modifiers })
             }
 
             fn outcome(&self, before: State, frame: &[u8], p: Press) -> Cell {
@@ -163,22 +168,22 @@ macro_rules! dll {
 
 // `decide_test_key_down` of each version's `tip.rs`, in Chinese mode with a live connection. Up to 1.3.0 a key while composing is judged by the default
 // config. 1.3.1 settles a composition itself on Ctrl+A, before any of this; it does so with any host, so the matrix leaves it out.
-dll!(Dll121, dll_1_2_1, v12, |_vk, m, _cfg, _idle| m, |c, st, _fw, k| if st.composing || st.open {
+dll!(Dll121, dll_1_2_1, v12, false, |_vk, m, _cfg, _idle| m, |c, st, _fw, k| if st.composing || st.open {
     dll_1_2_1::may_eat(&v12_default(), true, st.open, k)
 } else {
     dll_1_2_1::may_eat(c, false, false, k)
 });
-dll!(Dll122, dll_1_2_2, v12, |_vk, m, _cfg, _idle| m, |c, st, _fw, k| if st.composing || st.open {
+dll!(Dll122, dll_1_2_2, v12, true, |_vk, m, _cfg, _idle| m, |c, st, _fw, k| if st.composing || st.open {
     dll_1_2_2::may_eat(&v12_default(), true, st.open, k)
 } else {
     dll_1_2_2::may_eat(c, false, false, k)
 });
-dll!(Dll130, dll_1_3_0, v17, |vk, m, cfg, idle| dll_1_3_0::route_caps(vk, m, Some(cfg.key_scheme), false, idle), |c, st, _fw, k| if st.composing || st.open {
+dll!(Dll130, dll_1_3_0, v17, true, |vk, m, cfg, idle| dll_1_3_0::route_caps(vk, m, Some(cfg.key_scheme), false, idle), |c, st, _fw, k| if st.composing || st.open {
     dll_1_3_0::may_eat(&v17_default(), true, st.open, k)
 } else {
     dll_1_3_0::may_eat(c, false, false, k)
 });
-dll!(Dll131, dll_1_3_1, v18, |vk, m, cfg, idle| dll_1_3_1::route_caps(vk, m, Some(cfg.key_scheme), false, idle), |c, st, fw, k| dll_1_3_1::may_eat_in_mode(
+dll!(Dll131, dll_1_3_1, v18, true, |vk, m, cfg, idle| dll_1_3_1::route_caps(vk, m, Some(cfg.key_scheme), false, idle), |c, st, fw, k| dll_1_3_1::may_eat_in_mode(
     c,
     st.composing || st.open,
     st.open,

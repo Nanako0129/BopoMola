@@ -101,9 +101,9 @@ fn ctrl_mark(proto: u16, row: &str, p: Press) -> bool {
 }
 
 /// The third, of a window: Tab, and → under key scheme 1, opened it into three columns, which an old DLL cannot draw with a newer host's core
-/// (`core_settings`). The Pinyin-like layouts have a window from the first key on. The key is still taken, and changes nothing.
+/// (`core_settings`). Double Pinyin has a window from the first key on; the window of Pinyin has no columns. The key is still taken, and changes nothing.
 fn expands(row: &str, p: Press) -> bool {
-    let window = has(row, "window") || (!has(row, "empty") && (has(row, "layout=2") || has(row, "layout=3")));
+    let window = !has(row, "layout=3") && (has(row, "window") || (!has(row, "empty") && has(row, "layout=2")));
     window && !p.ctrl && (p.vk == 0x09 || (p.vk == 0x27 && has(row, "scheme=1") && has(row, "window")))
 }
 
@@ -113,16 +113,17 @@ fn verdict(proto: u16, row: &str, p: Press, was: Cell, now: Cell) -> Verdict {
         // Before the rule on sent text: the Pinyin-like layouts sent the mark at once, the others put it in the composition. The app gets the key alike.
         return Verdict::Named;
     }
-    if was.sent != now.sent && (was.outcome != Handled || now.outcome != Handled) && was.outcome != Nothing {
+    if was.sent != now.sent && (!matches!(was.outcome, Handled | Nothing) || now.outcome != Handled) {
         return Verdict::Failure;
     }
     match (was.outcome, now.outcome) {
-        (Handled, Handled) if was.sent != now.sent => Verdict::SentDiffers,
-        (Handled, Handled) | (App, App) | (Swallowed | Nothing, Swallowed | Nothing) => Verdict::Same,
-        (Swallowed | Nothing, _) | (App, Handled) => Verdict::Better,
+        (Handled | Nothing, Handled) if was.sent != now.sent => Verdict::SentDiffers,
+        (Handled, Handled) | (App, App) | (Nothing, Nothing) | (Swallowed, Swallowed | Nothing) => Verdict::Same,
+        (Swallowed, _) | (Nothing | App, Handled) => Verdict::Better,
         (Handled, App) if starts_english(row, p) => Verdict::Named,
         (Handled, Nothing) if !was.sent && expands(row, p) => Verdict::Named,
-        (Handled, App) | (Handled | App, Swallowed | Nothing) => Verdict::Failure,
+        // A key that was taken and did nothing was the core's all the same (→ at the end of a composition): the app would act on it.
+        (Handled | Nothing, App) | (Handled | App, Swallowed | Nothing) | (Nothing, Swallowed) => Verdict::Failure,
     }
 }
 
@@ -320,11 +321,11 @@ fn the_rules_of_the_comparison() {
     for c in ['h', 'H', 'a', 'A', 'x', 'X', 'n'] {
         check(v(12, composing, plain, c, c) == Verdict::Same, "the same is the same");
     }
-    for (a, b) in [('x', 'h'), ('x', 'a'), ('a', 'h'), ('X', 'H'), ('X', 'A'), ('A', 'H'), ('n', 'h'), ('n', 'H'), ('n', 'a')] {
+    for (a, b) in [('x', 'h'), ('x', 'a'), ('a', 'h'), ('X', 'H'), ('X', 'A'), ('A', 'H'), ('n', 'h')] {
         check(v(12, composing, plain, a, b) == Verdict::Better, "more than before");
     }
-    check(v(12, composing, plain, 'h', 'H') == Verdict::SentDiffers && v(12, composing, plain, 'H', 'h') == Verdict::SentDiffers, "both handled");
-    for (a, b) in [('h', 'a'), ('H', 'A'), ('h', 'x'), ('H', 'X'), ('a', 'x'), ('A', 'X'), ('a', 'A'), ('x', 'H'), ('x', 'A'), ('a', 'H'), ('H', 'a'), ('X', 'x'), ('h', 'n'), ('H', 'n'), ('a', 'n'), ('A', 'n')] {
+    check(v(12, composing, plain, 'h', 'H') == Verdict::SentDiffers && v(12, composing, plain, 'H', 'h') == Verdict::SentDiffers && v(12, composing, plain, 'n', 'H') == Verdict::SentDiffers, "both handled");
+    for (a, b) in [('h', 'a'), ('H', 'A'), ('h', 'x'), ('H', 'X'), ('a', 'x'), ('A', 'X'), ('a', 'A'), ('x', 'H'), ('x', 'A'), ('a', 'H'), ('H', 'a'), ('X', 'x'), ('h', 'n'), ('H', 'n'), ('a', 'n'), ('A', 'n'), ('n', 'a'), ('n', 'A'), ('n', 'x'), ('n', 'X')] {
         check(v(18, composing, shift_a, a, b) == Verdict::Failure && v(18, composing, ctrl_comma, a, b) == Verdict::Failure, "less than before, or other text");
     }
     check(v(12, empty, shift_a, 'h', 'a') == Verdict::Named && v(12, empty, plain, 'h', 'a') == Verdict::Failure, "Shift and a letter");
@@ -358,7 +359,8 @@ fn the_rules_of_the_comparison() {
     let (tab, right) = (Press { vk: 0x09, ..plain }, Press { vk: 0x27, ..plain });
     check(v(12, &window, tab, 'h', 'n') == Verdict::Named && v(12, &window, tab, 'H', 'n') == Verdict::Failure, "Tab in a window");
     check(v(12, &window.replace("scheme=0", "scheme=1"), right, 'h', 'n') == Verdict::Named && v(12, &window, right, 'h', 'n') == Verdict::Failure, "→ under key scheme 1");
-    check(v(12, composing, tab, 'h', 'n') == Verdict::Failure && v(12, &composing.replace("layout=0", "layout=3"), tab, 'h', 'n') == Verdict::Named, "no window, no columns");
+    check(v(12, composing, tab, 'h', 'n') == Verdict::Failure && v(12, &composing.replace("layout=0", "layout=2"), tab, 'h', 'n') == Verdict::Named, "no window, no columns");
+    check(v(12, &window.replace("layout=0", "layout=3"), tab, 'h', 'n') == Verdict::Failure, "nor in the window of Pinyin");
     for p in presses().into_iter().filter(|p| p.ctrl || !matches!(p.vk, 0x09 | 0x27)) {
         check(v(12, &window.replace("scheme=0", "scheme=1"), p, 'h', 'n') == Verdict::Failure, "no other key");
     }

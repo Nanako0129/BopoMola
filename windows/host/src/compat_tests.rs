@@ -2,7 +2,7 @@
 use crate::compat_matrix::{Dll, Press, Shown, State, RELEASES};
 use crate::engine::{self, probe, Answer, LearnAuth, Owner};
 use crate::profile::ClientPolicy;
-use crate::testkit::{check, chr, fail, installed, kind, parse_keys, quiet, repo_root, restore_test_baseline, Direct, Need, Snap, ESC, ONE_AT_A_TIME};
+use crate::testkit::{check, chr, fail, installed, kind, parse_keys, quiet, repo_root, restore_test_baseline, Direct, Need, Snap, ESC, ONE_AT_A_TIME, SPACE};
 use shanjie_win_proto::compat::{to_wire, WireVer, OLD_WIRES};
 use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::{Key, Out, ServerMsg, LEARNING_STATUS_UNAVAILABLE};
@@ -361,27 +361,32 @@ impl Conn {
         check(self.keys("esc").preedit.is_empty(), "Esc empties the composition");
     }
 
-    /// What the core does for this owner now: (the symbol menu opens, the orientation of a window, its columns after the key that expands it).
-    fn features(self) -> (bool, u8, u8) {
+    /// What the core does for this owner now: (the symbol menu opens, the orientation of a window, its columns after the key that expands it, `Shift+Space`
+    /// is the full-width key).
+    fn features(self) -> Features {
         self.clear();
+        let full_width = self.raw(Key { modifiers: 1, ..kind(SPACE) }).handled;
         let o = self.raw(chr('`'));
         let menu = o.candidate_selected >= 0 && o.preedit.is_empty();
         self.clear();
         let w = self.keys("u 4 down");
         check(w.candidate_selected >= 0 && w.candidate_total > 27, "the window opens");
         let e = self.keys(if w.candidate_vertical == 1 { "tab" } else { "down" });
-        let f = (menu, w.candidate_vertical, e.candidate_columns);
+        let f = (menu, w.candidate_vertical, e.candidate_columns, full_width);
         self.clear();
         f
     }
 }
 
 const OLD_VERS: [WireVer; 3] = [WireVer::V12, WireVer::V17, WireVer::V18];
-/// The three settings as an old DLL needs them, whatever the user's are.
-const FOR_OLD: (bool, u8, u8) = (false, 1, 0);
+type Features = (bool, u8, u8, bool);
+/// The four settings as an old DLL needs them, whatever the user's are.
+fn for_old(ver: WireVer) -> Features {
+    (false, 1, 0, ver == WireVer::V18)
+}
 /// As the user set them: `user(menu, vertical)`.
-const MENU_HORIZONTAL: (bool, u8, u8) = (true, 0, 9);
-const VERTICAL: (bool, u8, u8) = (false, 1, 3);
+const MENU_HORIZONTAL: Features = (true, 0, 9, true);
+const VERTICAL: Features = (false, 1, 3, true);
 
 fn user(symbol_menu: bool, candidate_vertical: bool) -> Settings {
     Settings { symbol_menu, candidate_vertical, rerank: false, prediction: false, ..Settings::default() }
@@ -395,15 +400,15 @@ fn the_three_settings_follow_the_owner() {
     check(new.features() == MENU_HORIZONTAL, "a current connection has the user's settings");
     for ver in OLD_VERS {
         let old = Conn::new(ver);
-        check(old.features() == FOR_OLD, "an old connection has what it can draw");
+        check(old.features() == for_old(old.ver), "an old connection has what it can draw");
         // Again and again, with a composition left open by the one before, or after it let go.
         old.keys("s u 3");
         check(new.features() == MENU_HORIZONTAL, "and leaves nothing behind for a current one");
         new.keys("s u 3 down");
-        check(old.features() == FOR_OLD, "a takeover from an open window");
+        check(old.features() == for_old(old.ver), "a takeover from an open window");
         engine::release(old.me);
         check(new.features() == MENU_HORIZONTAL, "after a release");
-        check(old.features() == FOR_OLD, "back to the old one");
+        check(old.features() == for_old(old.ver), "back to the old one");
         engine::drop_connection(old.me.conn);
         check(new.features() == MENU_HORIZONTAL, "after a dropped connection");
     }
@@ -440,11 +445,11 @@ fn a_settings_change_reaches_an_old_owner_only_as_far_as_it_can_draw() {
             check(!engine::client_config().candidate_vertical, "the config sent to clients is the user's");
             let w = old.keys("down");
             check(w.candidate_vertical == 1 && old.keys("tab").candidate_columns == 0, "the open composition stays vertical and does not expand");
-            check(old.features() == FOR_OLD, "turning them on does not reach an old owner");
+            check(old.features() == for_old(old.ver), "turning them on does not reach an old owner");
             check(new.features() == MENU_HORIZONTAL, "but does reach the next current one");
             old.keys("s u 3");
             set(false, true);
-            check(old.features() == FOR_OLD, "turning them off changes nothing for an old owner");
+            check(old.features() == for_old(old.ver), "turning them off changes nothing for an old owner");
             check(new.features() == VERTICAL, "and does for the next current one");
             // Another setting still reaches the old owner at once.
             old.keys("s u 3");
@@ -487,11 +492,11 @@ fn a_rebuilt_engine_is_the_users_until_an_old_connection_takes_it() {
         old.keys("s u 3");
         engine::install_rebuilt(rebuilt(), &cfg);
         engine::release(old.me);
-        check(old.features() == FOR_OLD, "an old connection finds its own in it");
+        check(old.features() == for_old(old.ver), "an old connection finds its own in it");
         // Installed at once while the old connection owns the engine with nothing composed: it has to take over again.
         engine::install_rebuilt(rebuilt(), &cfg);
         check(!probe::has_pending_eng() && probe::owner().is_none(), "the rebuilt engine is in and has no owner");
-        check(old.features() == FOR_OLD, "the old connection takes over again");
+        check(old.features() == for_old(old.ver), "the old connection takes over again");
         // Parked while the old one composes, with other settings that change in place meanwhile.
         old.keys("s u 3");
         engine::install_rebuilt(rebuilt(), &cfg);
@@ -499,7 +504,7 @@ fn a_rebuilt_engine_is_the_users_until_an_old_connection_takes_it() {
         check(old.keys("down").candidate_vertical == 1, "still vertical");
         engine::release(old.me);
         check(new.features() == VERTICAL, "the promoted engine has the settings of now");
-        check(old.features() == FOR_OLD, "and those of an old owner after it");
+        check(old.features() == for_old(old.ver), "and those of an old owner after it");
         engine::release(old.me);
         engine::apply_settings_in_place(&cfg);
     }
@@ -513,7 +518,7 @@ fn a_failure_before_a_key_is_an_error_and_the_next_key_applies_again() {
     engine::apply_settings_in_place(&cfg);
     for ver in OLD_VERS {
         let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
-        for (to, from, want) in [(old, new, FOR_OLD), (new, old, MENU_HORIZONTAL)] {
+        for (to, from, want) in [(old, new, for_old(old.ver)), (new, old, MENU_HORIZONTAL)] {
             // The three settings themselves.
             from.keys("s u 3");
             probe::FAIL_OWNER_SETTINGS.store(true, Ordering::SeqCst);
@@ -532,7 +537,7 @@ fn a_failure_before_a_key_is_an_error_and_the_next_key_applies_again() {
             probe::FAIL_PROFILE.store(true, Ordering::SeqCst);
             let o = to.raw(chr('s'));
             check(!probe::FAIL_PROFILE.load(Ordering::SeqCst) && o.core_error && probe::owner().is_none(), "the profile switch fails");
-            check(from.features() == if from.ver.is_old() { FOR_OLD } else { MENU_HORIZONTAL }, "the other connection has its own settings");
+            check(from.features() == if from.ver.is_old() { for_old(from.ver) } else { MENU_HORIZONTAL }, "the other connection has its own settings");
             check(to.features() == want, "and so has this one");
             engine::update_in_place_field(|s| s.profile_mode = 0);
         }

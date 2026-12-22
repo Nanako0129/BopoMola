@@ -4934,7 +4934,7 @@ impl Engine {
 
     /// Whether, under `key_scheme == 1`, `Shift+Space` toggles the full-width state and `CapsLock+Shift+letter` types a lower-case letter into an open
     /// composition (default true). Off, for a shell that cannot show that state: `Shift+Space` is a `Space` that never commits, and every
-    /// `CapsLock` key passes through (docs/spec/keys-and-composition.md §4.1.1). It does not change the state itself.
+    /// `CapsLock` key passes through (docs/spec/keys-and-composition.md §4.1.1). It does not change the state itself, nor what the state does once set.
     pub fn set_full_width_keys(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
         self.full_width_keys = on;
