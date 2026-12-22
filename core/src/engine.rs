@@ -2452,6 +2452,12 @@ pub struct Engine {
     pinyin: pinyin_mode::PinyinState,
     /// Composition-scoped lossless prefix DP caches for Zhuyin free stretches (cleared on `clear_all` / setting changes).
     zhuyin_caches: Vec<ZhuyinDecodeCache>,
+    /// The same for the lifted decode (`Sinit::Lift`) of a stretch with a learned sentence-start character. A second set, because the cache's tag holds
+    /// `Sinit`: one cache for both decodes would be dropped twice per key. Cleared and trimmed with `zhuyin_caches`.
+    lift_caches: Vec<ZhuyinDecodeCache>,
+    /// Test arm: the lifted decode without a cache.
+    #[cfg(test)]
+    lift_uncached: bool,
     /// Composition-scoped lossless prefix DP cache for Double Pinyin (`Layout::Flypy`).
     flypy_cache: TonelessDecodeCache,
     /// Monotonic counter incremented whenever `self.recur` is rebuilt or cleared.
@@ -3755,6 +3761,9 @@ impl Engine {
             pattern_index: None,
             pinyin: pinyin_mode::PinyinState::default(),
             zhuyin_caches: Vec::new(),
+            lift_caches: Vec::new(),
+            #[cfg(test)]
+            lift_uncached: false,
             flypy_cache: TonelessDecodeCache::default(),
             recur_gen: 0,
         }
@@ -4169,6 +4178,7 @@ impl Engine {
     fn clear_decode_caches(&mut self) {
         self.pinyin.clear_cache();
         self.zhuyin_caches.clear();
+        self.lift_caches.clear();
         self.flypy_cache.clear();
     }
 
@@ -4183,6 +4193,7 @@ impl Engine {
         // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
         // actually returned to the allocator (`SEC-3A-03`).
         self.zhuyin_caches = Vec::new();
+        self.lift_caches = Vec::new();
         self.flypy_cache = TonelessDecodeCache::default();
         self.pinyin.trim_caches(self.layout != Layout::Pinyin);
         // Drop rebuildable lazy caches.
@@ -8065,16 +8076,32 @@ impl Engine {
                 if let (Some(pool), Some(ln), false) = (pool.as_mut(), learn.as_ref(), sinit_chars.is_empty()) {
                     self.sinit.stretches += 1;
                     let lift = Learn { sinit: Sinit::Lift, ..*ln };
-                    let lifted = decode_segment_fuzzy(
-                        &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
-                        crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), tone3, mixed,
-                    )
+                    let cached = sidx < 16;
+                    #[cfg(test)]
+                    let cached = cached && !self.lift_uncached;
+                    let lifted = if cached {
+                        if self.lift_caches.len() <= sidx {
+                            self.lift_caches.resize_with(sidx + 1, Default::default);
+                        }
+                        decode_segment_fuzzy_cached(
+                            &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
+                            crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), self.recur_gen, tone3, mixed,
+                            &mut self.lift_caches[sidx],
+                        )
+                    } else {
+                        decode_segment_fuzzy(
+                            &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
+                            crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), tone3, mixed,
+                        )
+                    }
                     .map_err(|_| EngineError::Internal)?;
                     match sinit_swap(&mut best, &lifted, pool, &sinit_chars) {
                         Swap::Missing => self.sinit.missing += 1,
                         Swap::In => self.sinit.swaps += 1,
                         Swap::Kept => {}
                     }
+                } else if let Some(c) = self.lift_caches.get_mut(sidx) {
+                    *c = Default::default(); // not lifted this time: its columns are not kept for a later key
                 }
                 let in_job = pool.is_some();
                 // docs/spec/english-mixed.md §4.4: the token before a path that takes the mixed word shows the table's writing of the English part (the same
@@ -8138,6 +8165,7 @@ impl Engine {
             }
         }
         self.zhuyin_caches.truncate(stretch_idx.min(16));
+        self.lift_caches.truncate(stretch_idx.min(16));
         self.display = out;
         self.path = path;
         self.mixed_sync();
@@ -13478,6 +13506,160 @@ mod sinit_tests {
         assert_eq!(sinit_swap(&mut best, &fuzzy_only, &mut pool, &LEARNED), Swap::Missing, "a learned path with a fuzzy word is not a candidate");
         assert_eq!(pool, (0..8).collect::<Vec<_>>());
         assert_eq!(best.len(), 10);
+    }
+
+    /// The keys of a reading, syllables separated by spaces.
+    fn keys_of(reading: &str) -> Vec<Vec<Key>> {
+        let l = Layout::Standard;
+        let syllable = |s: &str| {
+            let mut v: Vec<Key> = s.chars().map(|c| Key::ch(l.key_of_tone(c).or_else(|| l.key_of_symbol(c)).unwrap(), 0)).collect();
+            if !s.chars().any(|c| l.key_of_tone(c).is_some()) {
+                v.push(Key::new(KeyKind::Space));
+            }
+            v
+        };
+        reading.split(' ').map(syllable).collect()
+    }
+
+    /// Everything the lifted decode can change, scores by their bits.
+    fn seen(e: &Engine) -> String {
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let path: Vec<_> = e.path.iter().map(|w| (&w.word, w.lp.to_bits(), w.delta.to_bits(), w.syllables, w.sinit, w.mixed)).collect();
+        let job: Vec<_> = e.rerank_job.iter().flat_map(|j| &j.stretches).map(|s| {
+            let paths: Vec<Vec<_>> = s.paths.iter().map(|p| p.iter().map(|w| (&w.0, w.1.to_bits(), w.2.to_bits(), w.3, w.4, w.5)).collect()).collect();
+            (s.at, paths, bits(&s.ng), bits(&s.bonus), &s.order, &s.masked, bits(&s.b), s.layer, &s.gap)
+        }).collect();
+        format!("{:?} {path:?} {job:?} {:?}", e.display, e.sinit)
+    }
+
+    /// The lifted decode with its own prefix caches gives what it gives with the caches emptied before every key and what the uncached decode gives,
+    /// through typing, deleting, edits in the middle, re-picks, learning, another learning file, the same model set again and other settings, one stretch and two.
+    #[test]
+    fn the_lifted_decode_with_its_caches_is_the_uncached_one() {
+        const DAY: i64 = 20_000;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let tmp = std::env::temp_dir().join(format!("shanjie-lift-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // Two learning files with another character for the same first syllable; the first has a record in each layer.
+        let file = |name: &str, records: &[(&str, &str)]| {
+            let mut learner = Learner::default();
+            let rows: Vec<_> = records.iter().flat_map(|(key, word)| learner.teach(key, &["ㄓㄠˋ".into()], word, "", DAY)).collect();
+            assert_eq!(rows.len(), records.len(), "premise: every record is taken");
+            let dir = tmp.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            LearnStore::open(&dir).unwrap().0.save(&rows).unwrap();
+            dir
+        };
+        let a = [("^>ㄐㄧㄢˋ", "罩"), ("^>ㄐㄧㄢˋ\u{1f}ㄧˋ", "兆"), ("^>ㄐㄧㄢˋ\u{1f}ㄧˋ\u{1f}ㄨㄛˇ", "照")];
+        let b = [("^>ㄐㄧㄢˋ", "召")];
+
+        let mut first = Engine::new(&root.join("data/lexicon"), Layout::Standard).unwrap();
+        first.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+        first.load_tinylm(&root.join("data/lm/tinylm.sjtl")).unwrap();
+        let shared = first.share().unwrap();
+        let mut arms: Vec<Engine> = (0..3).map(|_| Engine::new_shared(&shared, Layout::Standard, None).unwrap()).collect();
+        for (i, e) in arms.iter_mut().enumerate() {
+            e.set_rerank(true).unwrap();
+            e.set_prediction(false).unwrap();
+            e.set_today(Some(DAY));
+            e.set_learning(true);
+            e.learning_open(&file(&format!("a{i}"), &a)).unwrap();
+        }
+        arms[2].lift_uncached = true;
+        let (mut stretches, mut reused) = (0, 0);
+        let mut step = |label: &str, act: &mut dyn FnMut(usize, &mut Engine)| {
+            crate::lm::take_lift_cols_reused_for_test();
+            act(0, &mut arms[0]);
+            reused += crate::lm::take_lift_cols_reused_for_test();
+            stretches += arms[0].sinit.stretches;
+            arms[1].lift_caches.clear();
+            act(1, &mut arms[1]);
+            act(2, &mut arms[2]);
+            let want = seen(&arms[2]);
+            assert_eq!(seen(&arms[1]), want, "emptied before each key: {label}");
+            assert_eq!(seen(&arms[0]), want, "cached: {label}");
+            (arms[0].lift_caches.len(), arms[0].free.len())
+        };
+        let kind = |k: KeyKind| move |_: usize, e: &mut Engine| drop(e.key(Key::new(k)).unwrap());
+        const LONG: &str = "ㄓㄠˋ ㄐㄧㄢˋ ㄧˋ ㄨㄛˇ ㄇㄣ˙ ㄐㄧㄣ ㄊㄧㄢ ㄑㄩˋ";
+        macro_rules! type_in {
+            ($reading:expr) => {
+                for key in keys_of($reading).concat() {
+                    step($reading, &mut |_, e| drop(e.key(key).unwrap()));
+                }
+            };
+        }
+
+        // Another learning file while composing: the learner is replaced in place, so only the clearing keeps the old file's columns out.
+        type_in!(LONG);
+        step("another file", &mut |i, e| drop(e.learning_open(&file(&format!("b{i}"), &b)).unwrap()));
+        type_in!("ㄍㄨㄥ");
+        for _ in 0..5 {
+            step("Backspace", &mut kind(KeyKind::Backspace));
+        }
+        step("back to the first file", &mut |i, e| drop(e.learning_open(&tmp.join(format!("a{i}"))).unwrap()));
+        type_in!("ㄐㄧㄣ ㄊㄧㄢ");
+
+        // The same models set again, then other settings.
+        step("set_lm", &mut |_, e| {
+            let (lm, capped, tiny) = (e.lm.as_ref().unwrap().lm.clone(), e.lm.as_ref().unwrap().capped.clone(), e.tinylm.clone());
+            e.set_lm(lm, capped);
+            e.set_tinylm(tiny);
+            e.set_rerank(true).unwrap();
+        });
+        type_in!("ㄑㄩˋ");
+        step("formal", &mut |_, e| drop(e.set_profile(Profile::Formal).unwrap()));
+        type_in!("ㄍㄨㄥ");
+        step("chat", &mut |_, e| drop(e.set_profile(Profile::Chat).unwrap()));
+
+        // An edit in the middle, then a re-pick taken back, one kept, and learned at the commit.
+        for _ in 0..3 {
+            step("Left", &mut kind(KeyKind::Left));
+        }
+        step("Backspace in the middle", &mut kind(KeyKind::Backspace));
+        type_in!("ㄧㄝˇ");
+        step("End", &mut kind(KeyKind::End));
+        for pick in [false, true] {
+            for _ in 0..2 {
+                step("Left", &mut kind(KeyKind::Left));
+            }
+            step("open", &mut kind(KeyKind::Space));
+            step("Down", &mut kind(KeyKind::Down));
+            step("choose", &mut kind(if pick { KeyKind::Enter } else { KeyKind::Esc }));
+            step("End", &mut kind(KeyKind::End));
+        }
+        type_in!("ㄌㄜ˙");
+        step("commit", &mut kind(KeyKind::Enter));
+
+        // Two stretches, each with a learned first character, then one again.
+        type_in!("ㄓㄠˋ ㄐㄧㄢˋ ㄧˋ ㄨㄛˇ ㄇㄣ˙");
+        let comma = Key::ch(',', MOD_SHIFT);
+        step("comma", &mut |_, e| drop(e.key(comma).unwrap()));
+        type_in!(LONG);
+        let (caches, free) = step("End", &mut kind(KeyKind::End));
+        assert_eq!((caches, free), (2, 2), "premise: two stretches with a lifted decode each");
+        for _ in 0..9 {
+            let (caches, free) = step("Backspace", &mut kind(KeyKind::Backspace));
+            assert!(caches <= free, "a stretch that went away takes its cache with it: {caches} caches, {free} stretches");
+        }
+        type_in!("ㄐㄧㄣ ㄊㄧㄢ");
+        assert!(stretches > 40 && reused > 40, "premise: the lifted decode ran ({stretches}) and reused columns ({reused})");
+
+        assert!(!arms[0].lift_caches[0].is_empty(), "premise: a cache to give back");
+        arms[0].trim_memory();
+        assert!(arms[0].lift_caches.is_empty(), "trim_memory gives the caches back");
+        // A stretch that is no longer lifted keeps no columns: here the records are gone.
+        let first = &mut arms[0];
+        first.key(Key::new(KeyKind::Esc)).unwrap();
+        for key in keys_of(LONG).concat() {
+            first.key(key).unwrap();
+        }
+        assert!(!first.lift_caches[0].is_empty(), "premise: the stretch was lifted");
+        first.learner.clear();
+        first.key(Key::new(KeyKind::Backspace)).unwrap();
+        assert!(first.lift_caches.iter().all(|c| c.is_empty()), "not lifted any more: no columns kept");
+        drop(arms); // each engine holds its learning folder open; Windows does not delete an open one
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }
 
