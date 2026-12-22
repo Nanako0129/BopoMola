@@ -2665,6 +2665,125 @@ pub fn key(me: Owner, k: Key) -> Answer {
     key_with_context_and_auth(me, k, ClientPolicy::chat_desktop(), &[], LearnAuth { write: false, read: true })
 }
 
+/// Zeroes a temporary UTF-8 byte buffer on every exit path (R2 / `[F8]`).
+struct ZeroUtf8Buf(Vec<u8>);
+
+impl Drop for ZeroUtf8Buf {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&self.0);
+    }
+}
+
+/// Inserts a validated punctuation/symbol UTF-16 slice for `me` with verified learning authority (`WIN-PUNCT-KEYPAD-1` §2.3, `[F2]`, `[F8]`):
+/// - If `g.owner != Some(me)`: zero side effects (does NOT call `touch_activity()`), returns
+///   `Out { ran: true, core_error: true, took_over: true, handled: false, .. }`.
+/// - Monotonically narrows `LearnAuth`: `set_learning_read(auth.read)` and
+///   `set_learning(auth.write && g.ctx_allow_learning)` so overflow commits in sensitive/private fields never learn.
+/// - Converts `symbol_utf16` to a temporary UTF-8 buffer wrapped in `ZeroUtf8Buf` (zeroed on every exit path),
+///   calls `shanjie_engine_insert_symbol`, drains `RR`/`PRED` and promotes `pending_eng` outside `SHARED` via
+///   `take_jobs_after_engine_call`.
+pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth) -> Answer {
+    let mut g = match SHARED.try_lock() {
+        Ok(g) => g,
+        Err(TryLockError::WouldBlock) => return Answer::Busy,
+        Err(TryLockError::Poisoned(_)) => exit(EXIT_POISONED),
+    };
+    if g.eng.is_none() {
+        return Answer::NotReady;
+    }
+    if g.owner != Some(me) {
+        let mut o = empty_out(false);
+        o.config_gen = g.config_gen;
+        o.core_error = true;
+        o.took_over = true;
+        return Answer::Out(o);
+    }
+    g.snap = None;
+    let Some(e) = g.eng.as_ref().map(EngineBox::as_ptr) else {
+        return Answer::NotReady;
+    };
+    touch_activity();
+    if !shanjie_win_proto::symbol_utf16_ok(symbol_utf16) {
+        let pred_owed = unsafe { pred_pending_raw(e) };
+        let pending = rr().pending(me);
+        let pred_pending = pred_owed || pred::pending(me);
+        let cfg_gen = g.config_gen;
+        drop(g);
+        return Answer::Out(wire(cfg_gen, false, None, pending, pred_pending));
+    }
+    let Ok(sym_str) = String::from_utf16(symbol_utf16) else {
+        let pred_owed = unsafe { pred_pending_raw(e) };
+        let pending = rr().pending(me);
+        let pred_pending = pred_owed || pred::pending(me);
+        let cfg_gen = g.config_gen;
+        drop(g);
+        return Answer::Out(wire(cfg_gen, false, None, pending, pred_pending));
+    };
+    let utf8 = ZeroUtf8Buf(sym_str.into_bytes());
+    let allow_write = auth.write && g.ctx_allow_learning;
+    // SAFETY: `e` is the live `g.eng` under `SHARED`.
+    unsafe {
+        let _ = core_ffi::shanjie_engine_set_learning_read(e, u32::from(auth.read));
+        let _ = core_ffi::shanjie_engine_set_learning(e, u32::from(allow_write));
+    }
+    let mut o_ptr: *mut ShanjieOutput = ptr::null_mut();
+    // SAFETY: `e` is the live `g.eng` under `SHARED`; `utf8.0` is valid UTF-8 of 1..=32 bytes; `o_ptr` is a valid out pointer.
+    let rc = unsafe { core_ffi::shanjie_engine_insert_symbol(e, utf8.0.as_ptr(), utf8.0.len(), &mut o_ptr) };
+    drop(utf8);
+    // SAFETY: output of the call above, copied and freed once.
+    let out = unsafe { copy_out(e, o_ptr) };
+    sync_learning_flags_if_changed(&mut g);
+    match rc {
+        0 => {
+            if let Some(o) = &out {
+                g.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
+                g.window = o.candidate_selected >= 0;
+                g.preedit_len = o.preedit.len();
+                g.selected_top = o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0;
+                g.space_commits_ready = space_commits_ready_from(o);
+            } else {
+                g.composing = false;
+                g.window = false;
+                g.preedit_len = 0;
+                g.selected_top = false;
+                g.space_commits_ready = false;
+            }
+            // SAFETY: `e` is still the live `g.eng` under `SHARED`.
+            let (jobs_ok, old_eng) = unsafe { take_jobs_after_engine_call(&mut g, e, me, out.as_ref()) };
+            let pending = rr().pending(me);
+            let pred_pending = if jobs_ok && old_eng.is_none() { (unsafe { pred_pending_raw(e) }) || pred::pending(me) } else { false };
+            let cfg_gen = g.config_gen;
+            drop(g);
+            drop_displaced_engines(old_eng, None);
+            Answer::Out(wire(cfg_gen, false, out, pending, pred_pending))
+        }
+        2 => {
+            let pred_owed = unsafe { pred_pending_raw(e) };
+            if !pred_owed {
+                pred::discard();
+            }
+            let pending = rr().pending(me);
+            let pred_pending = pred_owed || pred::pending(me);
+            let cfg_gen = g.config_gen;
+            drop(g);
+            Answer::Out(wire(cfg_gen, false, None, pending, pred_pending))
+        }
+        _ => {
+            // SAFETY: `e` is live under `SHARED`.
+            unsafe {
+                let _ = core_ffi::shanjie_engine_set_left_context(e, ptr::null());
+            }
+            own(&mut g, None);
+            let old_eng = promote_pending(&mut g);
+            let cfg_gen = g.config_gen;
+            drop(g);
+            drop_displaced_engines(old_eng, None);
+            Answer::Out(wire(cfg_gen, false, None, false, false))
+        }
+    }
+}
+
 /// Mouse pick of index `index` for `me` with verified learning authority (WIN-W2 §1.1, WIN-W4 §1.2):
 /// - If `g.owner != Some(me)`: touches nothing and returns `Out { ran: true, core_error: true, took_over: true, handled: false, .. }`.
 /// - If `g.owner == Some(me)`: NEVER calls `catch_up()`; enforces `set_learning_read(auth.read)` and
@@ -4484,6 +4603,215 @@ mod tests {
                     }
                 }
             }
+        }
+
+        // 4. WIN-PUNCT-KEYPAD-1 (§4(1)): cross-crate chewing-symbols.dat parser parity, insert_symbol_with_auth
+        //    owner/activity_seq guard, overflow allow_learning=false zero learning write, pred_owed/drun drain,
+        //    and simplified_output=true preservation of punctuation & surrogate-pair emoji.
+        {
+            let sym_path = dir.join("chewing-symbols.dat");
+            let sym_bytes = std::fs::read(&sym_path).expect("read data/lexicon/chewing-symbols.dat");
+            let core_menu = shanjie_core::symbols::SymbolMenu::parse(&sym_bytes).expect("core parses chewing-symbols.dat");
+            let proto_menu = shanjie_win_proto::symbols::SymbolMenu::parse(&sym_bytes).expect("proto parses chewing-symbols.dat");
+            check(core_menu.entries.len() == proto_menu.entries.len(), "core and proto SymbolMenu entry count parity");
+            for (c, p) in core_menu.entries.iter().zip(proto_menu.entries.iter()) {
+                check(c.name == p.name && c.items == p.items, "core and proto SymbolMenu entry/item 100% parity");
+            }
+        }
+        {
+            let install_root = repo_root();
+            let conv = SimplifiedConverter::load_from_install_dir(&install_root).ok().expect("load real OpenCC tables");
+            for sym in ["，", "。", "「", "」", "⋯", "※", "😀", "👍", "台灣，😀"] {
+                let out = wire_with(
+                    1,
+                    false,
+                    Some(CoreOut {
+                        handled: true,
+                        commit: sym.to_string(),
+                        preedit: String::new(),
+                        cursor: 0,
+                        candidate_selected: -1,
+                        candidate_first: 0,
+                        candidate_total: 0,
+                        candidate_vertical: 0,
+                        candidate_columns: 0,
+                        english_run_utf16_start: 0,
+                        english_run_utf16_len: 0,
+                        active_span_utf16_start: 0,
+                        active_span_utf16_len: 0,
+                        unfinished_span_utf16_start: 0,
+                        unfinished_span_utf16_len: 0,
+                        candidates: vec![],
+                    }),
+                    false,
+                    false,
+                    true,
+                    Some(&conv),
+                );
+                let got = String::from_utf16_lossy(&out.commit);
+                if sym == "台灣，😀" {
+                    check(got == "台湾，😀", "simplified_output converts Han while keeping punctuation & emoji intact");
+                } else {
+                    check(got == sym, "simplified_output leaves punctuation and surrogate-pair emoji unchanged");
+                }
+            }
+        }
+        {
+            let lm_path = repo_root().join("data").join("lm").join("bigram.sjlm");
+            let c_lm = std::ffi::CString::new(lm_path.to_str().unwrap()).unwrap();
+            let mut raw: *mut ShanjieEngine = ptr::null_mut();
+            let rc = unsafe { core_ffi::shanjie_engine_new(c_dir.as_ptr(), 0, &mut raw) };
+            check(rc == 0 && !raw.is_null(), "insert_symbol host test engine new");
+            check(unsafe { core_ffi::shanjie_engine_load_lm(raw, c_lm.as_ptr()) } == 0, "insert_symbol host test load_lm");
+            let mut s = Settings::default();
+            s.key_scheme = 1;
+            s.layout = 0;
+            s.english = true;
+            s.prediction = true;
+            check(unsafe { apply_active_setters_raw(raw, &s) }, "apply settings");
+            check(unsafe { core_ffi::shanjie_engine_set_pred_async(raw, 1) } == 0, "enable pred_async");
+
+            let learn_dir = std::env::temp_dir().join(format!("shanjie-host-ins-sym-learn-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&learn_dir);
+            std::fs::create_dir_all(&learn_dir).unwrap();
+            let c_learn = std::ffi::CString::new(learn_dir.to_str().unwrap()).unwrap();
+            check(unsafe { core_ffi::shanjie_engine_learning_open(raw, c_learn.as_ptr()) } == 0, "learning_open");
+
+            let prev_state = {
+                let mut g = lock_wait();
+                let prev = (g.eng.take(), g.settings.clone(), g.owner, g.composing, g.window, g.preedit_len, g.live_layout, g.ctx_allow_learning);
+                g.eng = Some(unsafe { EngineBox::from_raw(raw) });
+                g.settings = Some(s.clone());
+                g.owner = None;
+                g.composing = false;
+                g.window = false;
+                g.preedit_len = 0;
+                g.live_layout = 0;
+                g.ctx_allow_learning = false;
+                prev
+            };
+            let me = Owner { conn: 77, ctx: 1 };
+            let other = Owner { conn: 88, ctx: 2 };
+            let auth_no_write = LearnAuth { write: false, read: true };
+            let auth_write = LearnAuth { write: true, read: true };
+            let comma: Vec<u16> = "，".encode_utf16().collect();
+            let emoji: Vec<u16> = "😀".encode_utf16().collect();
+
+            let mut last_ni = None;
+            for c in ['s', 'u', '3'] {
+                last_ni = Some(key_with_context_and_auth(me, chr(c), ClientPolicy::chat_desktop(), &[], auth_write));
+            }
+            match last_ni.unwrap() {
+                Answer::Out(o) => check(o.pred_pending, "pre-condition: completed syllable has pred_pending == true before insert_symbol"),
+                _ => panic!("expected Out for su3"),
+            }
+            let act_before = activity_seq();
+            let non_owner_ans = insert_symbol_with_auth(other, &comma, auth_write);
+            let act_after = activity_seq();
+            check(act_before == act_after, "non-owner insert_symbol_with_auth must NOT refresh touch_activity()");
+            match non_owner_ans {
+                Answer::Out(o) => check(o.took_over && o.core_error && !o.handled, "non-owner gets took_over + core_error"),
+                _ => panic!("non-owner insert_symbol_with_auth must return Answer::Out"),
+            }
+
+            let ans = insert_symbol_with_auth(me, &emoji, auth_write);
+            match ans {
+                Answer::Out(o) => {
+                    check(o.handled && !o.core_error && !o.took_over, "owner insert_symbol succeeds");
+                    check(!o.pred_pending, "insert_symbol drains PRED and returns pred_pending == false");
+                    check(String::from_utf16_lossy(&o.preedit) == "你😀", "emoji inserted into preedit");
+                }
+                _ => panic!("owner insert_symbol must return Answer::Out"),
+            }
+            let p_after = poll(me, 0);
+            check(!p_after.pred_pending && matches!(p_after.what, PollResult::Idle), "PRED job is fully drained after insert_symbol");
+
+            let mut last_drun = None;
+            for c in ['2', '0', '2', '6'] {
+                last_drun = Some(key_with_context_and_auth(me, chr(c), ClientPolicy::chat_desktop(), &[], auth_write));
+            }
+            match last_drun.unwrap() {
+                Answer::Out(o) => check(!o.preedit.is_empty(), "drun 2026 active in preedit before insert_symbol"),
+                _ => panic!("expected Out for drun 2026"),
+            }
+            let ans_drun = insert_symbol_with_auth(me, &comma, auth_write);
+            match ans_drun {
+                Answer::Out(o) => {
+                    check(o.handled && !o.pred_pending, "drun insert_symbol returns pred_pending == false");
+                    let pre = String::from_utf16_lossy(&o.preedit);
+                    check(pre.contains("2026，"), "drun visible digits kept immediately before comma");
+                }
+                _ => panic!("drun insert_symbol must return Answer::Out"),
+            }
+
+            // Falsifying 3-way monotonic LearnAuth narrowing check on MS_MAX_SYLLABLES (32-unit) overflow commit:
+            // teaches a non-top-1 candidate at unit 0 (via `DOWN` + `pick(1)`) so `learn_commit` WILL write
+            // `learning.tsv` whenever `self.learning == true`, proving both narrowed `false` paths truly suppress writes.
+            let down_key = Key { kind: 10, ch: 0, modifiers: 0 };
+            let fill_31_with_taught_pick = |key_auth: LearnAuth| {
+                release(me);
+                for c in ['s', 'u', '3'] {
+                    let _ = key_with_context_and_auth(me, chr(c), ClientPolicy::chat_desktop(), &[], key_auth);
+                }
+                match key_with_context_and_auth(me, down_key, ClientPolicy::chat_desktop(), &[], key_auth) {
+                    Answer::Out(o) => check(o.candidate_selected >= 0 && o.candidates.len() >= 2, "opens candidate window for taught pick"),
+                    _ => panic!("expected Out for DOWN"),
+                }
+                match pick_with_auth(me, 1, auth_write) {
+                    Answer::Out(o) => check(!o.core_error, "taught pick_with_auth(1) succeeds"),
+                    _ => panic!("expected Out for pick_with_auth"),
+                }
+                for _ in 0..30 {
+                    for c in ['s', 'u', '3'] {
+                        let _ = key_with_context_and_auth(me, chr(c), ClientPolicy::chat_desktop(), &[], key_auth);
+                    }
+                }
+            };
+            let learn_file = learn_dir.join("learning.tsv");
+
+            // (a) `ctx_allow_learning == true && auth.write == false` -> MUST NOT write learning.tsv.
+            fill_31_with_taught_pick(auth_write);
+            check(probe::ctx_allow_learning(), "case (a): ctx_allow_learning is true before insert_symbol");
+            match insert_symbol_with_auth(me, &comma, auth_no_write) {
+                Answer::Out(o) => check(o.handled && !o.commit.is_empty() && !o.pred_pending, "case (a): 32nd unit overflow commits"),
+                _ => panic!("case (a): overflow insert_symbol must return Answer::Out"),
+            }
+            check(std::fs::read(&learn_file).unwrap_or_default().is_empty(), "case (a): auth.write=false overflow writes zero learning data");
+
+            // (b) `ctx_allow_learning == false && auth.write == true` -> MUST NOT write learning.tsv.
+            fill_31_with_taught_pick(auth_no_write);
+            check(!probe::ctx_allow_learning(), "case (b): ctx_allow_learning stays false on private composition");
+            match insert_symbol_with_auth(me, &comma, auth_write) {
+                Answer::Out(o) => check(o.handled && !o.commit.is_empty() && !o.pred_pending, "case (b): 32nd unit overflow commits"),
+                _ => panic!("case (b): overflow insert_symbol must return Answer::Out"),
+            }
+            check(std::fs::read(&learn_file).unwrap_or_default().is_empty(), "case (b): ctx_allow_learning=false overflow writes zero learning data");
+
+            // (c) Positive control (`ctx_allow_learning == true && auth.write == true`) -> MUST persist to learning.tsv.
+            fill_31_with_taught_pick(auth_write);
+            check(probe::ctx_allow_learning(), "case (c): ctx_allow_learning is true for authorized composition");
+            match insert_symbol_with_auth(me, &comma, auth_write) {
+                Answer::Out(o) => check(o.handled && !o.commit.is_empty() && !o.pred_pending, "case (c): 32nd unit overflow commits"),
+                _ => panic!("case (c): overflow insert_symbol must return Answer::Out"),
+            }
+            let learned_text = std::fs::read_to_string(&learn_file).unwrap_or_default();
+            check(!learned_text.is_empty() && learned_text.contains('\t'), "case (c) positive control: authorized overflow persists learning.tsv");
+
+            {
+                let mut g = lock_wait();
+                let test_eng = g.eng.take();
+                g.eng = prev_state.0;
+                g.settings = prev_state.1;
+                g.owner = prev_state.2;
+                g.composing = prev_state.3;
+                g.window = prev_state.4;
+                g.preedit_len = prev_state.5;
+                g.live_layout = prev_state.6;
+                g.ctx_allow_learning = prev_state.7;
+                drop(g);
+                drop(test_eng);
+            }
+            let _ = std::fs::remove_dir_all(&learn_dir);
         }
     }
 }

@@ -59,8 +59,8 @@
 
 - 檔頭記的 n-gram SHA-256 必須等於載入的 `bigram.sjlm`（`OtherNgram`）。
 - Kneser–Ney 側檔：檔頭記的雜湊必須等於 `lm` 載入的側檔的完整 32 bytes；檔頭全 0（或版本 1 到 3）時 `lm` 不可有側檔。三種不合各有自己的錯誤（`KnPairing::TunedWithout`、`OtherSideFile`、`TunedWith`），因為各需要不同的處理。「載入」指模型旁的側檔，與書面設定實際用不用它無關。
-- 這只是配對檢查，不是對 `.sjtl` 本身的完整性檢查。`file_sha256()` 是 `load_paired` 剛解析的那一份位元組的 SHA-256：在內部 `load_file_with_backend(path, true, …)` 裡對載入期暫時映射 `&TempMapped` 於解除映射之前原地算完（開檔一次，雜湊的就是解析的那個檔；不另複製整個檔，解除映射後同一個 handle 轉成 `BlockFile`，不留持久映射），字串留在 `TinyLm`；用 `parse` 或 `load` 得到的模型此欄為空。量過：release 版、真的 14.6 MB 檔、7 次，核心的軟體 SHA-256 為 35 至 52 ms（中位數約 37 ms），`parse` 為 5 至 9 ms。
-- 載入雜湊的取捨：載入時算一次雜湊，是因為常談的配對（4.3）要認出「量這些格時用的那一份檔」；代價是每次建引擎多這一段時間。
+- 這只是配對檢查，不是對 `.sjtl` 本身的完整性檢查。`file_sha256()` 是 `load_paired` 剛解析的那一份位元組的 SHA-256：在內部 `load_file_with_backend(path, true, …)` 裡對載入期暫時映射 `&TempMapped` 於解除映射之前原地算完（開檔一次，雜湊的就是解析的那個檔；不另複製整個檔，解除映射後同一個 handle 轉成 `BlockFile`，不留持久映射），字串留在 `TinyLm`；用 `parse` 或 `load` 得到的模型此欄為空。
+- 載入雜湊的取捨：載入時算一次雜湊，是因為常談的配對（4.3）要認出「量這些格時用的那一份檔」；代價是每次建引擎多讀一遍整個檔；雜湊的運算在有 SHA-256 指令的 CPU 上用那組指令（`core/src/sha256_hw.rs`，`docs/spec/privacy.md` §4）。
 
 換 n-gram 模型（`load_lm`、`set_lm` 成功）時引擎丟掉小模型（它記的是前一個 n-gram 的雜湊）；常談表不丟。
 

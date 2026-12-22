@@ -157,7 +157,7 @@
   "list_article": 25,
   "not_han_or_length": 149,
   "nsi_no_usable_name": 66,
-  "reserved_for_creator_store": 20,
+  "reserved_for_creator_store": 21,
   "simplified": 5,
   "title_not_han": 148,
   "type_c_dropped": 18,
@@ -165,17 +165,17 @@
  },
  "files": {
   "names-add.tsv": {
-   "bytes": 688369,
-   "lines": 8555,
-   "sha256": "ce1830d0971f7bfba581e5e0b5c8cd64e890d3da7779076142d83906c0be074f"
+   "bytes": 704904,
+   "lines": 8826,
+   "sha256": "a5aa66c999c50230fd3cfed3c68c145816ff2fceda858a014887aaa0d097c4bc"
   },
   "names-sources.tsv": {
-   "bytes": 486861,
-   "lines": 9086,
-   "sha256": "49dfe6e04a7f58da814e1be24446fb215cc74db2b04c47df43721424fe42aee7"
+   "bytes": 497883,
+   "lines": 9334,
+   "sha256": "e2dcadcd07e8b95c2d6e82f2fa39ed008b00443476255597afff42658389a526"
   }
  },
- "kept_c": 10,
+ "kept_c": 22,
  "moe": {
   "high.csv": {
    "rows": 506,
@@ -602,7 +602,7 @@
    "sha256": "ee539b46ad7de069645d977628a92f8bd444a4f9e3ba1b4ba3a59a488f00a16d"
   }
  },
- "rows": 8555,
+ "rows": 8826,
  "skipped_subcategories": [
   "Category:台灣各公司人物"
  ],
@@ -613,18 +613,18 @@
   "manual": 1,
   "nsi": 181,
   "nsi-wikipedia": 128,
-  "opendata": 6259,
+  "opendata": 6258,
   "school": 596,
   "school-abbr": 258,
   "school-list": 1,
-  "store": 243
+  "store": 492
  },
  "unresolved_collision_readings": 0,
- "version": "nsiac22bfd4-moe115.115-ce1830d0",
+ "version": "nsiac22bfd4-moe115.115-a5aa66c9",
  "wiki_revisions": {
   "max": 95852924,
   "min": 700780,
   "pages": 2058
  },
- "words": 8516
+ "words": 8764
 }

@@ -481,6 +481,60 @@ class Build(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.build(readings_tsv="不在名單\tㄅ ㄅ ㄅ\n")        # checked even for a name that is not in the list
 
+    def test_names_readings_multi_row_duplicate_sandhi_reserved_and_collision(self):
+        """names-readings.tsv supports multiple ordered rows per word, rejects exact/sandhi duplicates,
+        checks all emitted readings against reserved_readings, and passes extra into ordered/pack_rows/detect_collisions."""
+        p_dup = self.write("dup.tsv", "朝陽科技大學\tㄔㄠˊ ㄧㄤˊ ㄎㄜ ㄐㄧˋ ㄉㄚˋ ㄒㄩㄝˊ\n朝陽科技大學\tㄔㄠˊ ㄧㄤˊ ㄎㄜ ㄐㄧˋ ㄉㄚˋ ㄒㄩㄝˊ\n")
+        with self.assertRaisesRegex(SystemExit, "duplicate reading"):
+            B.read_name_readings(p_dup)
+        # 一 sandhi duplicate: ㄧ ㄍㄜˋ expands to ㄧˋ ㄍㄜˋ
+        p_sandhi = self.write("sandhi.tsv", "一個\tㄧ ㄍㄜˋ\n一個\tㄧˋ ㄍㄜˋ\n")
+        with self.assertRaisesRegex(SystemExit, "sandhi expansion"):
+            B.read_name_readings(p_sandhi)
+        # Valid multi-reading emits both rows in names-add.tsv, primary first
+        dual = "貢茶\tㄍㄨㄥˋ ㄔㄚˊ\n貢茶\tㄍㄨㄥ ㄔㄚˊ\n"
+        with tiny_simplified():
+            self.build(readings_tsv=dual)
+            rows = [l for l in self.files["names-add.tsv"].splitlines() if "\t貢茶\t" in l]
+            self.assertEqual([r.split("\t")[0] for r in rows], ["ㄍㄨㄥˋ-ㄔㄚˊ", "ㄍㄨㄥ-ㄔㄚˊ"])
+            # Collision on EXTRA reading is detected
+            dec_extra = identity_decode({"ㄍㄨㄥ ㄔㄚˊ": "貢茶"})
+            def dec(pairs, profile, packs_dir=None):
+                if packs_dir:
+                    return dec_extra(pairs, profile, packs_dir)
+                return ["供茶" if " ".join(s) == "ㄍㄨㄥ ㄔㄚˊ" else w for w, s in pairs]
+            self.build(have={"供茶"}, readings_tsv=dual, decode=dec)
+            self.assertNotIn("貢茶", self.words)
+            self.assertEqual([x[:2] for x in self.ldrop], [("ㄍㄨㄥ ㄔㄚˊ", "貢茶")])
+            # Extra reading hitting reserved_readings (including via sandhi expansion) excludes the word
+            stores = self.write("stores.tsv", "共查\tㄍㄨㄥ ㄔㄚˊ\tnote\n")
+            files, manifest, *_ = B.build(
+                FakeApi(), COMMIT,
+                manual_tsv=self.write("m.tsv", "貢茶\t備註\tㄍㄨㄥˋ ㄔㄚˊ\n保留\t備註\tㄅㄠˇ ㄌㄧㄡˊ\n"),
+                readings_tsv=self.write("dual.tsv", dual),
+                collisions_tsv=self.write("c.tsv", ""),
+                have=set(), decode=identity_decode(), decode_acg=identity_decode(),
+                acg_add=self.write("a.tsv", ""), readings=fake_readings(),
+                nsi_categories=[], wiki_categories=[], moe_files={},
+                creators_tsv=None, stores_tsv=stores, schools_tsv=None, kept_c_tsv=None,
+            )
+            self.assertEqual({l.split("\t")[1] for l in files["names-add.tsv"].splitlines()}, {"保留"})
+            self.assertEqual(manifest["dropped"]["reserved_for_creator_store"], 1)
+            # Sandhi expansion of an extra reading hitting reserved_readings
+            stores2 = self.write("stores2.tsv", "某店\tㄧˋ ㄍㄨㄥ\tnote\n")
+            files2, manifest2, *_ = B.build(
+                FakeApi(), COMMIT,
+                manual_tsv=self.write("m2.tsv", "一工\t備註\tㄧ ㄍㄨㄥˋ\n保留\t備註\tㄅㄠˇ ㄌㄧㄡˊ\n"),
+                readings_tsv=self.write("r2.tsv", "一工\tㄧ ㄍㄨㄥˋ\n一工\tㄧ ㄍㄨㄥ\n"),
+                collisions_tsv=self.write("c2.tsv", ""),
+                have=set(), decode=identity_decode(), decode_acg=identity_decode(),
+                acg_add=self.write("a2.tsv", ""), readings=fake_readings(),
+                nsi_categories=[], wiki_categories=[], moe_files={},
+                creators_tsv=None, stores_tsv=stores2, schools_tsv=None, kept_c_tsv=None,
+            )
+            self.assertEqual({l.split("\t")[1] for l in files2["names-add.tsv"].splitlines()}, {"保留"})
+            self.assertEqual(manifest2["dropped"]["reserved_for_creator_store"], 1)
+
     def test_manual_reading_is_used_and_checked(self):
         with tiny_simplified():
             self.build()
@@ -589,7 +643,7 @@ class Build(unittest.TestCase):
         self.assertEqual(m["unresolved_collision_readings"], 0)
 
 
-PRE_APPEND_NAMES_ADD_SHA256 = "cf154d284e8fc705ef8be8ba6e9dd5efc97c0b97edc8b00c5926c1cb49d5fb04"   # names-add.tsv before any creator row (docs/spec/lexicon-and-packs.md §3.2–§3.4, §3.7)
+PRE_APPEND_NAMES_ADD_SHA256 = "ca5db7b587a99aea0e8b0e2a040609b3ac2d81abf75b1facfebc121a4b12f3c1"   # names-add.tsv before any creator row (docs/spec/lexicon-and-packs.md §3.2–§3.4, §3.7)
 
 
 class AppendCreators(unittest.TestCase):
@@ -901,6 +955,25 @@ class AppendCreators(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_append("國動\tㄍㄨㄛˊ ㄉㄨㄥˋ\ta\n", "國動\tㄍㄨㄛˊ ㄉㄨㄥ˙\tb\n")   # a valid reading alone (the neutral tone)
         self.run_append("", "國動\tㄍㄨㄛˊ ㄉㄨㄥ˙\tb\n")                               # the same store row passes without the creator
+
+    def test_append_creators_valid_char_readings_sources_and_missing_overlay(self):
+        """append_creators accepts (char, syllable) from base single-char, base multi-char, and non-colloq overlay 1-char rows;
+        rejects colloq 1-char rows; and tolerates missing overlay-add.tsv."""
+        # Base has 咖=ㄎㄚ single-char and 咖哩=ㄍㄚ-ㄌㄧˇ multi-char (no single-char 咖=ㄍㄚ)
+        put(os.path.join(self.d, "mcbpmf-data.txt"), self.BASE + "ㄎㄚ 咖 -4.5\nㄌㄧˇ 哩 -5.0\nㄍㄚ-ㄌㄧˇ 咖哩 -5.6\n")
+        # Multi-char base reading allows 咖哩店 with ㄍㄚ even without single-char 咖 ㄍㄚ
+        n = self.run_append(None, "咖哩店\tㄍㄚ ㄌㄧˇ ㄉㄧㄢˋ\tnote\n".replace("ㄉㄧㄢˋ", "ㄍㄨㄛˊ").replace("店", "國"))
+        self.assertEqual(n, 1)
+        # Non-colloq 1-char overlay row allows 丼=ㄉㄨㄥˋ; colloq 1-char overlay row must NOT
+        put(os.path.join(self.d, "overlay-add.tsv"), "ㄅㄚ-ㄅㄚ\t八八\t-5.0\twikt\nㄉㄨㄥˋ\t丼\t-6.7\tmanual\nㄍㄨㄟ\t詭\t-6.7\tcolloq\n")
+        self.assertEqual(self.run_append(None, "丼國\tㄉㄨㄥˋ ㄍㄨㄛˊ\tnote\n"), 1)
+        with self.assertRaisesRegex(SystemExit, "bad store row"):
+            self.run_append(None, "詭國\tㄍㄨㄟ ㄍㄨㄛˊ\tnote\n")
+        # Missing overlay-add.tsv is tolerated cleanly
+        os.remove(os.path.join(self.d, "overlay-add.tsv"))
+        self.assertEqual(self.run_append(None, "咖哩國\tㄍㄚ ㄌㄧˇ ㄍㄨㄛˊ\tnote\n"), 1)
+        with self.assertRaisesRegex(SystemExit, "bad store row"):
+            self.run_append(None, "丼國\tㄉㄨㄥˋ ㄍㄨㄛˊ\tnote\n")
 
     def test_a_creators_file_without_rows_or_absent_touches_nothing_even_old_creator_rows(self):
         self.run_append("國動\tㄍㄨㄛˊ ㄉㄨㄥˋ\ta\n")

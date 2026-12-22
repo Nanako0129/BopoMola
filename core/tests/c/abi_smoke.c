@@ -1138,6 +1138,48 @@ static int run_trim_memory(const char *dir, const char *lm) {
   return 0;
 }
 
+static int run_insert_symbol(const char *dir) {
+  static ShanjieOutput dummy;
+  ShanjieEngine *e = 0;
+  ShanjieOutput *o = 0;
+  const uint8_t comma[3] = {0xef, 0xbc, 0x8c}; /* ， */
+  const uint8_t emoji[4] = {0xf0, 0x9f, 0x98, 0x80}; /* 😀 */
+  const uint8_t bidi[3] = {0xe2, 0x80, 0xae}; /* U+202E */
+  CHECK(1701, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
+  /* NULL checks -> 1, *out set to NULL */
+  o = &dummy;
+  CHECK(1702, shanjie_engine_insert_symbol(0, comma, 3, &o) == 1 && o == 0);
+  o = &dummy;
+  CHECK(1703, shanjie_engine_insert_symbol(e, 0, 3, &o) == 1 && o == 0);
+  CHECK(1704, shanjie_engine_insert_symbol(e, comma, 3, 0) == 1);
+  /* Invalid lengths / control / BiDi -> 2, *out set to NULL */
+  o = &dummy;
+  CHECK(1705, shanjie_engine_insert_symbol(e, comma, 0, &o) == 2 && o == 0);
+  o = &dummy;
+  CHECK(1706, shanjie_engine_insert_symbol(e, comma, 33, &o) == 2 && o == 0);
+  o = &dummy;
+  CHECK(1707, shanjie_engine_insert_symbol(e, comma, (size_t)-1, &o) == 2 && o == 0);
+  o = &dummy;
+  CHECK(1708, shanjie_engine_insert_symbol(e, bidi, 3, &o) == 2 && o == 0);
+  /* S0 direct commit (comma + emoji) */
+  CHECK(1709, shanjie_engine_insert_symbol(e, comma, 3, &o) == 0 && o != 0);
+  CHECK(1710, o->handled == 1 && str_eq(o->commit, "\xef\xbc\x8c") && str_eq(o->preedit, ""));
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1711, shanjie_engine_insert_symbol(e, emoji, 4, &o) == 0 && o != 0);
+  CHECK(1712, o->handled == 1 && str_eq(o->commit, "\xf0\x9f\x98\x80") && str_eq(o->preedit, ""));
+  shanjie_output_free(o);
+  o = 0;
+  /* S2 composing insert at cursor */
+  CHECK(1713, type(e, "su3"));
+  CHECK(1714, shanjie_engine_insert_symbol(e, comma, 3, &o) == 0 && o != 0);
+  CHECK(1715, o->handled == 1 && str_eq(o->commit, "") && str_eq(o->preedit, "\xe4\xbd\xa0\xef\xbc\x8c"));
+  shanjie_output_free(o);
+  CHECK(1716, enter_commits(e, "\xe4\xbd\xa0\xef\xbc\x8c"));
+  shanjie_engine_free(e);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int rc;
   if (argc != 3 && argc != 4) return 2;
@@ -1160,6 +1202,7 @@ int main(int argc, char **argv) {
   if (rc == 0) rc = run_shuangpin_scheme(argv[1]);
   if (rc == 0) rc = run_keypad(argv[1]);
   if (rc == 0) rc = run_trim_memory(argv[1], argv[2]);
+  if (rc == 0) rc = run_insert_symbol(argv[1]);
   shanjie_engine_free(0);
   shanjie_output_free(0);
   if (rc != 0) {

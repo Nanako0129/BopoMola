@@ -163,6 +163,13 @@ fn container_cases() {
     let words = seg(&b, SEG_WORDS).0;
     b[words] ^= 1;
     assert_eq!(check_image(&b), Err(E::Hash), "a changed byte, the hash not recomputed");
+    // Also the hash field itself, and the last content byte (the zero bytes after it are padding, which the layout check refuses first).
+    let good = image_of(&small());
+    for at in [HASH_AT, good.iter().rposition(|&x| x != 0).unwrap()] {
+        let mut b = good.clone();
+        b[at] ^= 1;
+        assert_eq!(check_image(&b), Err(E::Hash), "byte {at} changed, the hash not recomputed");
+    }
 }
 
 // ---- B: syllables (5-7) ----

@@ -15,6 +15,7 @@
 
 pub mod ids;
 pub mod settings;
+pub mod symbols;
 pub mod winres;
 
 /// Embedded build version from `SHANJIE_VERSION` (WIN-W9 §1.3).
@@ -80,11 +81,20 @@ include!(concat!(env!("OUT_DIR"), "/version.rs"));
 /// (fixed header 56 -> 57 bytes) and adds `T_SET_FULL_WIDTH (0x0E / 14)` (`ClientMsg::SetFullWidth { ctx: u64, on: bool }`,
 /// exact 9-byte body, answered by `ServerMsg::Out(Out)`). A PROTO 17 host answers a PROTO 18 `Hello` with `Refuse { 1 }`,
 /// and vice versa.
-pub const PROTO: u16 = 18;
+/// 19 (WIN-PUNCT-KEYPAD-1): adds `T_INSERT_SYMBOL (0x0F / 15)` (`ClientMsg::InsertSymbol { ctx: u64, symbol_utf16: Vec<u16>, allow_learning: bool }`,
+/// answered by `ServerMsg::Out(Out)` on Windows; Linux `linux/engine/src/serve.rs` explicitly rejects `T_INSERT_SYMBOL` and drops the connection).
+/// A PROTO 18 host answers a PROTO 19 `Hello` with `Refuse { 1 }`, and vice versa.
+pub const PROTO: u16 = 19;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
 pub const CAND_MAX_UTF16: usize = 64;
+/// Maximum Unicode scalars in `InsertSymbol.symbol_utf16` (`WIN-PUNCT-KEYPAD-1` §2.3).
+pub const SYMBOL_MAX_SCALARS: usize = 8;
+/// Maximum UTF-16 code units in `InsertSymbol.symbol_utf16` (checked before allocation).
+pub const SYMBOL_MAX_UTF16: usize = 16;
+/// Maximum UTF-8 bytes in `InsertSymbol.symbol_utf16`.
+pub const SYMBOL_MAX_UTF8: usize = 32;
 /// Maximum UTF-16 code units in `Key.left_context` (checked before allocation).
 pub const LEFT_MAX_UTF16: usize = 256;
 /// Maximum UTF-16 code units in `Hello.app_id` and `SetApp.app_id` (checked before allocation).
@@ -119,6 +129,9 @@ pub const T_MENU_ACTION: u16 = 12;
 pub const T_SET_APP: u16 = 13;
 /// Switches per-context full-width state (`ctx: u64`, `on: bool`, exact 9-byte body; answered by `ServerMsg::Out`).
 pub const T_SET_FULL_WIDTH: u16 = 14;
+/// Inserts a floating-keypad punctuation/symbol string into the active composition (`ctx: u64`, `symbol_utf16: [u16]`,
+/// `allow_learning: bool`; Windows-only, explicitly rejected by `linux/engine/src/serve.rs`; answered by `ServerMsg::Out`).
+pub const T_INSERT_SYMBOL: u16 = 15;
 
 // Host to client.
 pub const T_WELCOME: u16 = 0x81;
@@ -325,6 +338,9 @@ pub enum ClientMsg {
     SetApp { ctx: u64, app_id: Vec<u16> },
     /// Switches per-context full-width state (`WIN-S1-FW-CAPSHIFT-1`, PROTO 18). Zero learning I/O; answered by `ServerMsg::Out`.
     SetFullWidth { ctx: u64, on: bool },
+    /// Inserts a validated punctuation/symbol string into `ctx`'s active composition (`WIN-PUNCT-KEYPAD-1`, PROTO 19).
+    /// `allow_learning` narrows learning write authority for any composition-cap overflow commit; Windows-only (Linux rejects it).
+    InsertSymbol { ctx: u64, symbol_utf16: Vec<u16>, allow_learning: bool },
 }
 
 /// The answer to a `Key` (or `Pick` / `SetAscii` / `Page` / `SetFullWidth`).
@@ -480,6 +496,7 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::MenuAction { .. } => T_MENU_ACTION,
         ClientMsg::SetApp { .. } => T_SET_APP,
         ClientMsg::SetFullWidth { .. } => T_SET_FULL_WIDTH,
+        ClientMsg::InsertSymbol { .. } => T_INSERT_SYMBOL,
     };
     let mut e = Enc::new(PROTO, ty, seq);
     match m {
@@ -527,6 +544,11 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::SetFullWidth { ctx, on } => {
             e.u64(*ctx);
             e.flag(*on);
+        }
+        ClientMsg::InsertSymbol { ctx, symbol_utf16, allow_learning } => {
+            e.u64(*ctx);
+            e.text(symbol_utf16);
+            e.flag(*allow_learning);
         }
     }
     e.finish()
@@ -832,6 +854,15 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
             ClientMsg::SetApp { ctx, app_id }
         }
         T_SET_FULL_WIDTH => ClientMsg::SetFullWidth { ctx: d.u64()?, on: d.flag()? },
+        T_INSERT_SYMBOL => {
+            let ctx = d.u64()?;
+            let symbol_utf16 = d.text_bounded(SYMBOL_MAX_UTF16)?;
+            if !symbol_utf16_ok(&symbol_utf16) {
+                return None;
+            }
+            let allow_learning = d.flag()?;
+            ClientMsg::InsertSymbol { ctx, symbol_utf16, allow_learning }
+        }
         _ => return None,
     };
     d.end((h.seq, m))
@@ -995,6 +1026,37 @@ pub fn text_ok(s: &[u16]) -> bool {
     char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| !c.is_control()))
 }
 
+/// Unified symbol validation matching `core::engine::Engine::is_valid_insert_symbol` (`WIN-PUNCT-KEYPAD-1` §2.3, `[F5]`):
+/// `1..=8` Unicode scalars, `1..=16` UTF-16 code units, `1..=32` UTF-8 bytes, valid UTF-16 (no lone surrogates),
+/// rejecting all `c.is_control()` (C0, DEL, C1 `U+0080..=U+009F`), `U+2028`/`U+2029`, and BiDi controls
+/// (`U+202A..=U+202E`, `U+2066..=U+2069`).
+pub fn symbol_utf16_ok(s: &[u16]) -> bool {
+    if s.is_empty() || s.len() > SYMBOL_MAX_UTF16 {
+        return false;
+    }
+    let mut scalars = 0usize;
+    let mut utf8_bytes = 0usize;
+    for res in char::decode_utf16(s.iter().copied()) {
+        let Ok(c) = res else {
+            return false;
+        };
+        scalars += 1;
+        utf8_bytes += c.len_utf8();
+        if scalars > SYMBOL_MAX_SCALARS || utf8_bytes > SYMBOL_MAX_UTF8 {
+            return false;
+        }
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        {
+            return false;
+        }
+    }
+    scalars >= 1
+}
+
 /// Single-line UTF-16 text: valid UTF-16, no NUL / C0 / C1 controls, and no U+2028 / U+2029 line/paragraph separators.
 pub fn line_text_ok(s: &[u16]) -> bool {
     char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')))
@@ -1108,6 +1170,8 @@ mod tests {
             ClientMsg::SetApp { ctx: u64::MAX, app_id: vec![] },
             ClientMsg::SetFullWidth { ctx: 9, on: true },
             ClientMsg::SetFullWidth { ctx: 9, on: false },
+            ClientMsg::InsertSymbol { ctx: 9, symbol_utf16: w("，"), allow_learning: true },
+            ClientMsg::InsertSymbol { ctx: 9, symbol_utf16: w("😀"), allow_learning: false },
         ]
     }
 
@@ -1220,16 +1284,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_18_version_and_refuse_and_pushed() {
-        assert!(PROTO == 18);
+    fn proto_19_version_and_refuse_and_pushed() {
+        assert!(PROTO == 19);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 18, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 19, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier (4..=17) and later (19) PROTO Hello gets VersionMismatch (Refuse { 1 }), and a PROTO 18 client reads their Refuse { 1 }.
-        for old_proto in (4u16..=17u16).chain([19u16]) {
+        // Earlier (4..=18) and later (20) PROTO Hello gets VersionMismatch (Refuse { 1 }), and a PROTO 19 client reads their Refuse { 1 }.
+        for old_proto in (4u16..=18u16).chain([20u16]) {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1246,6 +1310,58 @@ mod tests {
             f[..4].copy_from_slice(&n.to_le_bytes());
             assert!(header(&f).is_some() && decode_server(&f).is_none());
             assert!(decode_client(&f).is_none());
+        }
+    }
+
+    /// WIN-PUNCT-KEYPAD-1 (§2.3, `[F2]`, `[F5]`): `T_INSERT_SYMBOL` strict validation for `allow_learning`,
+    /// surrogate pairs, length bounds, lone surrogates, C0/DEL/C1 controls, U+2028/U+2029, and BiDi controls.
+    #[test]
+    fn proto_19_insert_symbol_strict_validation() {
+        assert_eq!(T_INSERT_SYMBOL, 0x0F);
+        for allow_learning in [false, true] {
+            for sym in ["，", "😀", "⋯", "😀😀😀😀😀😀😀😀"] {
+                let m = ClientMsg::InsertSymbol {
+                    ctx: 0x0102_0304_0506_0708,
+                    symbol_utf16: w(sym),
+                    allow_learning,
+                };
+                let f = encode_client(19, &m).unwrap();
+                assert_eq!(header(&f).unwrap().ty, T_INSERT_SYMBOL);
+                assert!(decode_client(&f) == Some((19, m)));
+                // Flag values 2..=255 rejected.
+                let mut bad_flag = f.clone();
+                *bad_flag.last_mut().unwrap() = 2;
+                assert!(decode_client(&bad_flag).is_none(), "InsertSymbol flag=2 refused");
+            }
+        }
+        // Reject empty, > 8 scalars, > 16 UTF-16 units, lone surrogates, C0, DEL, C1 (U+0085), U+2028/U+2029, BiDi (U+202E, U+2066).
+        let bad_syms: Vec<Vec<u16>> = vec![
+            vec![],
+            w("123456789"),
+            vec![0xD83D, 0xDE00].repeat(9),
+            vec![0xD800],
+            vec![0xDC00],
+            vec![0xD83D, 0x0041],
+            vec![0x0000],
+            w("\n"),
+            vec![0x007F],
+            vec![0x0085],
+            vec![0x009F],
+            vec![0x2028],
+            vec![0x2029],
+            vec![0x202A],
+            vec![0x202E],
+            vec![0x2066],
+            vec![0x2069],
+        ];
+        for bad in bad_syms {
+            assert!(!symbol_utf16_ok(&bad), "symbol_utf16_ok must reject invalid input");
+            let f = encode_client(
+                20,
+                &ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: bad, allow_learning: false },
+            )
+            .unwrap();
+            assert!(decode_client(&f).is_none(), "decode_client must reject invalid InsertSymbol");
         }
     }
 
@@ -1632,8 +1748,8 @@ mod tests {
     }
 
     #[test]
-    fn proto_18_accepts_all_9_pack_bits_and_refuses_proto_17_hello() {
-        assert_eq!(PROTO, 18);
+    fn proto_19_accepts_all_9_pack_bits_and_refuses_proto_18_hello() {
+        assert_eq!(PROTO, 19);
         assert_eq!(LOADED_PACKS_MAX_MASK, 0x1FF);
         for mask in [0x100u32, 0x1FF] {
             let mut cfg = cfg();
@@ -1641,7 +1757,7 @@ mod tests {
             let wire = encode_server(9, &ServerMsg::Config(cfg)).unwrap();
             assert!(decode_server(&wire) == Some((9, ServerMsg::Config(cfg))));
         }
-        for p in [17u16, 19] {
+        for p in [17u16, 18, 20] {
             let mut hello = encode_client(1, &ClientMsg::Hello { build_hash: BUILD_HASH, pid: 1, tid: 2, app_id: w("a.exe") }).unwrap();
             hello[4..6].copy_from_slice(&p.to_le_bytes());
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(1)), "PROTO {p} Hello is refused");

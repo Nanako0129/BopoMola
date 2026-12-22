@@ -72,7 +72,7 @@
 |---|---|---|
 | 0 | `SHANJIE_OK` | 成功 |
 | 1 | `SHANJIE_ERR_NULL` | 必要的指標是 NULL（引擎、輸出指標、路徑、工作等） |
-| 2 | `SHANJIE_ERR_INVALID` | 輸入不合法：字串不是 UTF-8、`ch` 不是合法 scalar 或不在 `KEYPAD` 允許集合（`'0'`–`'9'`、`.`、`+`、`-`、`*`、`/`、`=`）、`kind`（`1..=16`）／layout（`0..=3`）／mode／profile／語意校正強度超出範圍、遮罩或旗標有未定義的位元、設定值不是 0 或 1（`set_fuzzy` 例外：任一位元）、標點表格式不合法或超過上限、`pick` 的 `index` 超出這次輸出或沒有候選窗也沒有預測列 |
+| 2 | `SHANJIE_ERR_INVALID` | 輸入不合法：字串不是 UTF-8、`ch` 不是合法 scalar 或不在 `KEYPAD` 允許集合（`'0'`–`'9'`、`.`、`+`、`'-'`、`'*'`、`'/'`、`'='`）、`kind`（`1..=16`）／layout（`0..=3`）／mode／profile／語意校正強度超出範圍、遮罩或旗標有未定義的位元、設定值不是 0 或 1（`set_fuzzy` 例外：任一位元）、標點表格式不合法或超過上限、`insert_symbol` 符號超出長度（`1..=8` 純量值、`1..=16` UTF-16、`1..=32` UTF-8）或含控制字元／行段落分隔／雙向控制字元、`pick` 的 `index` 超出這次輸出或沒有候選窗也沒有預測列 |
 | 3 | `SHANJIE_ERR_LOAD` | 資料載入失敗：資料檔或模型讀不到、格式錯、與模型不配對；`set_profile` 惰性載入目標設定的連文表失敗（保留原設定與組字、不重設引擎）；`learning_open` 的 I/O 失敗或資料夾不歸目前帳號所有 |
 | 4 | `SHANJIE_ERR_INTERNAL` | 內部錯誤：攔下的 panic、解碼錯誤，或輸出字串含 NUL |
 | 5 | `SHANJIE_NO_CHANGE` | 只有 `shanjie_engine_rerank_apply` 與 `shanjie_engine_pred_apply` 會回：沒有改變 |
@@ -83,7 +83,7 @@
 
 ### 4.2 各族函式怎麼用碼
 
-- **按鍵與選取**（`shanjie_engine_key`、`shanjie_engine_pick`）：非 0 時殼當作「不處理」直通，而且不記錄這個按鍵。`pick` 回 2 時狀態不變。
+- **按鍵、選取與直接插入符號**（`shanjie_engine_key`、`shanjie_engine_pick`、`shanjie_engine_insert_symbol`）：非 0 時殼當作「不處理」直通，而且不記錄這個按鍵。`pick` 回 2 時狀態不變。`shanjie_engine_insert_symbol(engine, utf8, len, out)` 供浮動符號小鍵盤直接插入符號：嚴格依序執行 `clear_out(out)` → `engine` 或 `utf8` 為 NULL 回 1 → `len == 0 || len > 32` 早於切片建立回 2 → UTF-8 與安全字元驗證（`1..=8` 純量值、`1..=16` UTF-16、拒收 `is_control()` 含 C0／DEL／C1、`U+2028`/`U+2029` 及 BiDi 控制字元）不通過回 2 且狀態不變 → `guard` 內執行 `Engine::insert_symbol`（回 4 時呼叫 `discard(engine)`）；在 `Layout::Standard | Layout::Eten` 下會先清除預測列／標點與符號彈窗／半截注音並結算進行中的英文段或可見數字段（重設 `pred_dirty = false`），空組字區直接送出並 `clear_left()`，組字中以 `_punct_<sym>` 寫入游標處並前置溢位文字；在 `Layout::Flypy | Layout::Pinyin` 下以 `[現有組字] + sym` 原子送出並清空。
 - **重排的三個函式**（`rerank_take`、`rerank_run`、`rerank_apply`）：它們沒有對應的按鍵，非 0 **不代表**按鍵直通。`rerank_run` 沒有引擎，碼 4 不重設任何東西。
 - **預測列的三個函式**（`pred_take`、`pred_run`、`pred_apply`，§5.5）：同上，沒有對應的按鍵，非 0 不代表直通；`pred_run` 沒有引擎，碼 4 不重設任何東西。`set_pred_async` 只回碼（0、1、2），沒有快照；`pred_pending`、`pred_catch_ups` 是只讀的查詢，碼 1 或 4，4 也不重設。
 - **共用部分的三個函式**（`engine_share`、`engine_new_shared`、`shared_free`，§5.4）：`share` 回 1（NULL）或 3（引擎沒有載入 n-gram 模型，沒有東西可共用）；`new_shared` 的碼同 `new_packs`（1：`shared` 或 `out` 為 NULL、遮罩非 0 而 `packs_dir` 為 NULL；2：排列或遮罩超出範圍、`packs_dir` 不是 UTF-8；3：讀不了或解析不了某個檔；4：內部錯誤）。非 0 時 `*out` 一律是 NULL。

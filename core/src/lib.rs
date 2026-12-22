@@ -44,6 +44,7 @@ pub mod pinyin;
 pub mod predict;
 pub mod predidx;
 pub mod reading;
+mod sha256_hw;
 pub mod symbols;
 pub mod tinylm;
 pub mod tone3;

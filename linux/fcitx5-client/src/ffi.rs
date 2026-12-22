@@ -57,9 +57,13 @@ impl BopomolaOut {
 }
 
 fn quiet() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    // A panic message may hold typed text (R2): this library's panics print nothing. The hook is this library's own copy of std.
-    ONCE.call_once(|| std::panic::set_hook(Box::new(|_| {})));
+    // Not in the unit tests: the hook is process-wide, so it would also hide the message of every other test's failed assertion.
+    #[cfg(not(test))]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // A panic message may hold typed text (R2): this library's panics print nothing. The hook is this library's own copy of std.
+        ONCE.call_once(|| std::panic::set_hook(Box::new(|_| {})));
+    }
 }
 
 /// `f` on the client (and context) from the client's own thread, under `catch_unwind`; `fail` otherwise.

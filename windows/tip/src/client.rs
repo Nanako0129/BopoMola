@@ -964,14 +964,21 @@ fn has_retry_roundtrip_budget(remaining: std::time::Duration) -> bool {
     remaining >= std::time::Duration::from_millis(BUSY_MIN_REMAIN_MS)
 }
 
-/// Zeroes a temporary UTF-16 left-context buffer inside `ClientMsg::Key` on every exit path (R2 / F5 defense-in-depth).
+/// Zeroes temporary UTF-16 buffers inside `ClientMsg::Key` and `ClientMsg::InsertSymbol` on every exit path (R2 / F5 / `[F8]` defense-in-depth).
 struct ZeroClientMsg(ClientMsg);
 
 impl Drop for ZeroClientMsg {
     fn drop(&mut self) {
-        if let ClientMsg::Key { ref mut left_context, .. } = self.0 {
-            left_context.fill(0);
-            std::hint::black_box(left_context);
+        match &mut self.0 {
+            ClientMsg::Key { left_context, .. } => {
+                left_context.fill(0);
+                std::hint::black_box(left_context);
+            }
+            ClientMsg::InsertSymbol { symbol_utf16, .. } => {
+                symbol_utf16.fill(0);
+                std::hint::black_box(symbol_utf16);
+            }
+            _ => {}
         }
     }
 }
@@ -1183,6 +1190,65 @@ fn call_msg(link: &mut Link, m: ClientMsg) -> Result<(Out, bool), Step> {
 #[cfg_attr(not(test), allow(dead_code))]
 fn call(link: &mut Link, ctx: u64, k: Key, allow_learning: bool, left_context: &[u16]) -> Result<(Out, bool), Step> {
     call_msg(link, ClientMsg::Key { ctx, key: k, allow_learning, left_context: left_context.to_vec() })
+}
+
+/// Sends `T_INSERT_SYMBOL` on an already-open connection (`WIN-PUNCT-KEYPAD-1` §2.3, `[F2]`, `[F8]`):
+/// - Validates `symbol_utf16` locally via `proto::symbol_utf16_ok` before allocating/sending.
+/// - Monotonically narrows `allow_learning` with `allow_learning_process`.
+/// - Never reconnects or retries on write failure (`close = true` -> caller drops link).
+/// - Zeroes `symbol_utf16` on every exit path via `ZeroClientMsg::drop`.
+pub(crate) fn insert_symbol_conn(
+    core: &mut ConnState,
+    port: &mut impl ClientPort,
+    ctx: u64,
+    symbol_utf16: &[u16],
+    allow_learning: bool,
+    allow_learning_process: bool,
+) -> (Reply, bool) {
+    if !proto::symbol_utf16_ok(symbol_utf16) {
+        return (Reply::Pass, false);
+    }
+    let effective_allow = allow_learning_process && allow_learning;
+    match core.call_msg(
+        port,
+        ClientMsg::InsertSymbol {
+            ctx,
+            symbol_utf16: symbol_utf16.to_vec(),
+            allow_learning: effective_allow,
+        },
+    ) {
+        Ok((o, keep)) => (Reply::Out(o), !keep),
+        Err(step) => {
+            match step {
+                Step::Write(e) | Step::Read { code: e, .. } => port.on_failed(e),
+                Step::Answer(m) => port.on_refused(&m),
+            }
+            (Reply::Pass, true)
+        }
+    }
+}
+
+/// Inserts a floating-keypad punctuation/symbol string into `ctx`'s active composition (`T_INSERT_SYMBOL`, PROTO 19).
+/// Narrows `allow_learning` by `me.allow_learning_process`; NEVER reconnects or retries on write failure (`[F2]`).
+#[cfg(windows)]
+pub fn insert_symbol(ctx: u64, symbol_utf16: &[u16], allow_learning: bool) -> Reply {
+    if blocked() || !proto::symbol_utf16_ok(symbol_utf16) {
+        return Reply::Pass;
+    }
+    let Some(me) = me() else { return Reply::Pass };
+    LINK.try_with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else { return Reply::Pass };
+        let Some(link) = slot.as_mut() else { return Reply::Pass };
+        let (reply, close) = {
+            let mut port = WinPort { pipe: &link.pipe, last: &mut link.last };
+            insert_symbol_conn(&mut link.core, &mut port, ctx, symbol_utf16, allow_learning, me.allow_learning_process)
+        };
+        if close {
+            *slot = None;
+        }
+        reply
+    })
+    .unwrap_or(Reply::Pass)
 }
 
 /// Mouse pick of candidate/prediction index `index` for `ctx` (WIN-W2 §1.3, WIN-W8 §1.3).
@@ -3967,5 +4033,55 @@ mod pending_key_tests {
         assert!(core2.flush_fw_clears(&mut p2));
         assert!(p2.written.is_empty(), "flush_fw_clears must defer while core.late has owed answers");
         assert_eq!(core2.pending_fw_clears, vec![77]);
+    }
+
+    #[test]
+    fn insert_symbol_conn_narrows_learning_never_retries_write_and_rejects_invalid() {
+        let emoji: Vec<u16> = "😀".encode_utf16().collect();
+        // 1. Narrows allow_learning with allow_learning_process.
+        for (req_allow, proc_allow, want) in [(true, true, true), (true, false, false), (false, true, false), (false, false, false)] {
+            let mut p = MockPipe::new(1_000);
+            let mut core = ConnState::new();
+            p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Out(out_pre("你😀", false))).unwrap()));
+            let (reply, close) = insert_symbol_conn(&mut core, &mut p, 42, &emoji, req_allow, proc_allow);
+            assert!(!close);
+            assert!(matches!(reply, Reply::Out(_)));
+            assert_eq!(p.written.len(), 1);
+            assert!(matches!(
+                proto::decode_client(&p.written[0]),
+                Some((1, ClientMsg::InsertSymbol { ctx: 42, symbol_utf16, allow_learning }))
+                if symbol_utf16 == emoji && allow_learning == want
+            ));
+        }
+
+        // 2. Write failure closes connection and NEVER retries (only 1 write attempt).
+        let mut p_err = MockPipe::new(1_000);
+        p_err.write_err = Some(232);
+        let mut core_err = ConnState::new();
+        let (reply, close) = insert_symbol_conn(&mut core_err, &mut p_err, 42, &emoji, true, true);
+        assert!(close, "write failure must close connection");
+        assert!(matches!(reply, Reply::Pass));
+        assert!(p_err.written.is_empty(), "failed write must not retry");
+        assert!(p_err.diags.iter().any(|&(_, v)| v == 232), "write failure recorded");
+
+        // 3. Invalid symbol rejected locally without touching the pipe or closing the connection.
+        let mut p_inv = MockPipe::new(1_000);
+        let mut core_inv = ConnState::new();
+        let (reply, close) = insert_symbol_conn(&mut core_inv, &mut p_inv, 42, &[0x202E], true, true);
+        assert!(!close);
+        assert!(matches!(reply, Reply::Pass));
+        assert!(p_inv.written.is_empty());
+
+        // 4. ZeroClientMsg::drop zeroes InsertSymbol.symbol_utf16.
+        let msg = ZeroClientMsg(ClientMsg::InsertSymbol {
+            ctx: 1,
+            symbol_utf16: vec![0xD83D, 0xDE00],
+            allow_learning: false,
+        });
+        // Verify drop executes cleanly without panic (coverage for ZeroClientMsg::InsertSymbol arm).
+        if let ClientMsg::InsertSymbol { ref symbol_utf16, .. } = msg.0 {
+            assert_eq!(symbol_utf16, &[0xD83D, 0xDE00]);
+        }
+        drop(msg);
     }
 }

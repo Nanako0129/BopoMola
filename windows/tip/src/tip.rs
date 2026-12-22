@@ -10,7 +10,6 @@ use crate::appinfo;
 #[cfg(windows)]
 use crate::cand;
 use crate::cjk_spacing;
-#[cfg(windows)]
 use crate::cjk_spacing::LastCharKind;
 use crate::client::{self, PeekPending, ReapResult, Reply};
 #[cfg(windows)]
@@ -21,7 +20,9 @@ use crate::doc::{self, Comp, CompSlot};
 use crate::guard;
 #[cfg(windows)]
 use crate::guids::{CLSID_SHANJIE, DISPLAY_ATTR_ACTIVE, DISPLAY_ATTR_COMPOSING, LANGID_ZH_TW, PROFILE_SHANJIE};
-use crate::keys::{self, map_key, may_eat, may_eat_either, may_eat_in_mode, Key, Mods};
+#[cfg(windows)]
+use crate::keypad;
+use crate::keys::{self, map_key, may_eat, may_eat_either, may_eat_in_mode, Key, KeypadNavKey, Mods};
 #[cfg(windows)]
 use crate::langbar::{self, LangBarButton, LearningPause};
 #[cfg(windows)]
@@ -38,6 +39,8 @@ use crate::shift_tap::{self, IdleModeHintTracker, ShiftTap};
 use crate::timing;
 #[cfg(windows)]
 use crate::token;
+#[cfg(windows)]
+use crate::uielem;
 use shanjie_win_proto::ClientConfig;
 use shanjie_win_proto::Out;
 #[cfg(any(windows, test))]
@@ -973,6 +976,378 @@ pub(crate) const fn preserves_last_char_kind(vk: u32, mods: Mods) -> bool {
 /// `OnKeyUp` / `TF_MOD_ON_KEYUP` on an exotic modifier release order.
 pub(crate) const SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS: u64 = 1200;
 
+/// True iff `advise()` may register `ITfKeystrokeMgr::PreserveKey` for `Ctrl+Alt+,` in this process
+/// (`WIN-PUNCT-KEYPAD-1` §2.2, `[F3]`): intentionally does NOT call `may_menu_action()` so AppContainer
+/// processes (Win11 MSIX Notepad, Edge) register `Ctrl+Alt+,`, while Service/SYSTEM (`may_connect == false`)
+/// do not. `advise()` already excludes `TF_TMAE_SECUREMODE`, and per-field password/privacy gates run on every press.
+pub(crate) const fn should_preserve_keypad_hotkey(may_connect: bool) -> bool {
+    may_connect
+}
+
+/// True iff an earlier `Ctrl+Alt+,` press is still latched within `SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS`.
+pub(crate) const fn is_keypad_hotkey_held(held_since_ms: Option<u64>, now_ms: u64) -> bool {
+    match held_since_ms {
+        Some(last_ms) => now_ms.saturating_sub(last_ms) <= SIMPLIFIED_HOTKEY_REPEAT_WINDOW_MS,
+        None => false,
+    }
+}
+
+/// True iff a key-down `(vk, mods, is_repeat)` proves `Ctrl+Alt+,` is no longer held.
+pub(crate) const fn clears_keypad_hotkey_held_on_down(vk: u32, mods: Mods, is_repeat: bool) -> bool {
+    if keys::is_keypad_hotkey(vk, mods) {
+        false
+    } else if keys::is_ctrl_or_alt_vk(vk) {
+        !is_repeat
+    } else {
+        true
+    }
+}
+
+/// True iff a key-up `vk` releases part of the `Ctrl+Alt+,` chord.
+pub(crate) const fn clears_keypad_hotkey_held_on_up(vk: u32) -> bool {
+    vk == keys::VK_OEM_COMMA || keys::is_ctrl_or_alt_vk(vk)
+}
+
+/// IMM32 / `OnTestKeyDown` eligibility gate for opening the floating punctuation keypad (`WIN-PUNCT-KEYPAD-1` §2.4).
+#[allow(clippy::too_many_arguments)]
+pub(crate) const fn keypad_hotkey_eligible(
+    open: bool,
+    has_pending: bool,
+    ascii_mode: bool,
+    may_connect: bool,
+    blocked: bool,
+    version_mismatch: bool,
+    symbols_loaded: bool,
+    edit_kind: crate::privacy_gate::HwndEditKind,
+) -> bool {
+    open && !has_pending
+        && !ascii_mode
+        && may_connect
+        && !blocked
+        && !version_mismatch
+        && symbols_loaded
+        && !matches!(edit_kind, crate::privacy_gate::HwndEditKind::Password)
+}
+
+/// Fail-closed evaluation of `Ctrl+Alt+,`'s `SYNC_READ` privacy sampling (`[F1]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KeypadPrivacyOutcome {
+    pub allow_open: bool,
+    pub field_sensitive: Option<bool>,
+    pub field_blocks_cand: bool,
+    pub reset_last_char_kind: bool,
+}
+
+pub(crate) fn eval_keypad_open_privacy(
+    granted_ok: bool,
+    verdict: Option<crate::privacy_gate::ScopeVerdict>,
+) -> KeypadPrivacyOutcome {
+    let field_sensitive = if granted_ok { verdict.map(|v| !v.allow_learning) } else { None };
+    let field_blocks_cand = !granted_ok || verdict.is_none_or(|v| v.blocks_hint());
+    let allow_open = !field_blocks_cand;
+    let reset_last_char_kind = !granted_ok || verdict.is_none_or(|v| v.blocks_cjk_spacing());
+    KeypadPrivacyOutcome {
+        allow_open,
+        field_sensitive,
+        field_blocks_cand,
+        reset_last_char_kind,
+    }
+}
+
+/// Computes `LastCharKind` after an S0 direct symbol insertion (`[F1]`):
+/// `Other` in normal fields, `Unknown` whenever `verdict.blocks_cjk_spacing()` (`PRIVATE_ONLY`, etc.).
+pub(crate) fn s0_keypad_insert_next_kind(verdict: crate::privacy_gate::ScopeVerdict) -> LastCharKind {
+    if verdict.blocks_cjk_spacing() {
+        LastCharKind::Unknown
+    } else {
+        LastCharKind::Other
+    }
+}
+
+/// PR #531 deferred cross-context `pending_ctx` identity guard executed in `key_down` before `process_next_key_during_pending`.
+pub(crate) trait PendingCtxGuardPort {
+    fn has_pending_key(&self) -> bool;
+    /// `None` if `pending_ctx` is empty; `Some(true)` if identical COM identity; `Some(false)` if mismatched.
+    fn pending_ctx_matches_current(&self) -> Option<bool>;
+    fn escape_pending_key(&mut self);
+    fn clear_pending_key_meta(&mut self);
+    fn end_own_composition(&mut self);
+    fn sync_openclose_if_idle_ascii(&mut self);
+}
+
+/// If `pending_ctx` holds a context not matching the arriving `&ctx`, aborts the stale pending key
+/// and ends the old composition cleanly before continuing on `&ctx`. Returns `true` iff aborted.
+pub(crate) fn guard_mismatched_pending_ctx(port: &mut impl PendingCtxGuardPort) -> bool {
+    if port.has_pending_key() && port.pending_ctx_matches_current() == Some(false) {
+        port.escape_pending_key();
+        port.clear_pending_key_meta();
+        port.end_own_composition();
+        port.sync_openclose_if_idle_ascii();
+        true
+    } else {
+        false
+    }
+}
+
+/// Single-owner state machine managing Flypy/Pinyin candidate snapshots across keypad open/close
+/// (`WIN-PUNCT-KEYPAD-1` §2.2; zero `Debug`, zero plaintext clone).
+pub(crate) enum CandSuspendState<S> {
+    None,
+    Active(S),
+    Suspended(S),
+}
+
+impl<S> Default for CandSuspendState<S> {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+impl<S> CandSuspendState<S> {
+    pub(crate) const fn is_suspended(&self) -> bool {
+        matches!(self, Self::Suspended(_))
+    }
+
+    pub(crate) fn take_suspended(&mut self) -> Option<S> {
+        if matches!(self, Self::Suspended(_)) {
+            match std::mem::replace(self, Self::None) {
+                Self::Suspended(s) => Some(s),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn take_active(&mut self) -> Option<S> {
+        if matches!(self, Self::Active(_)) {
+            match std::mem::replace(self, Self::None) {
+                Self::Active(s) => Some(s),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+}
+
+/// Single choke point port enforcing Invariant 3 (`WIN-PUNCT-KEYPAD-1` §2.2):
+/// never leaves `comp.is_some() && sel_open` with a hidden suspended candidate window.
+pub(crate) trait CloseKeypadPort<S> {
+    fn hide_keypad(&mut self);
+    fn take_suspended(&mut self) -> Option<S>;
+    fn drop_show(&mut self, show: S);
+    fn can_resume_cand(&self, allow_resume: bool) -> bool;
+    /// Returns `(visible, needs_retry, retained)`.
+    fn present_cand_retained(&mut self, show: S) -> (bool, bool, Option<S>);
+    fn store_resumed_cand(&mut self, needs_retry: bool, retained: Option<S>);
+    fn has_comp_and_sel_open(&self) -> bool;
+    fn end_own_composition(&mut self);
+}
+
+/// Single choke point `close_keypad_and_maybe_resume_cand` (`WIN-PUNCT-KEYPAD-1` §2.2).
+/// Returns `true` iff a suspended candidate snapshot was successfully resumed (visible or armed for retry).
+pub(crate) fn run_close_keypad_and_maybe_resume_cand<S>(
+    port: &mut impl CloseKeypadPort<S>,
+    allow_resume: bool,
+) -> bool {
+    port.hide_keypad();
+    let Some(show) = port.take_suspended() else {
+        return false;
+    };
+    let mut resumed = false;
+    if port.can_resume_cand(allow_resume) {
+        let (visible, needs_retry, retained) = port.present_cand_retained(show);
+        if visible || needs_retry {
+            port.store_resumed_cand(needs_retry, retained);
+            resumed = true;
+        } else if let Some(s) = retained {
+            port.drop_show(s);
+        }
+    } else {
+        port.drop_show(show);
+    }
+    if !resumed && port.has_comp_and_sel_open() {
+        port.end_own_composition();
+    }
+    resumed
+}
+
+/// Priority 0/1/2/3 decision in `test_key_down` when keypad may be open or hotkey pressed (`WIN-PUNCT-KEYPAD-1` §2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeypadTestKeyDecision {
+    /// Keypad open & degraded, key is `Ctrl+Alt+,` or unmodified `Esc`: close without resume, latch `keypad_eat_close_vk`, eat (`Ok(true)`).
+    DegradedCloseAndEat,
+    /// Keypad open & degraded, any other key: close without resume and continue degraded fallthrough.
+    DegradedCloseAndFallthrough,
+    /// Keypad open & healthy, key is `Ctrl+Alt+,` or allowed nav/Enter/Esc: eat (`Ok(true)`) without touching `cand::present_ui`.
+    OpenEat,
+    /// Keypad closed & `Ctrl+Alt+,` eligible: eat (`Ok(true)`).
+    ClosedHotkeyEligibleEat,
+    /// Keypad closed & `Ctrl+Alt+,` ineligible: clear held, reset `LastCharKind::Unknown`, pass (`Ok(false)`).
+    ClosedHotkeyIneligiblePass,
+    /// Not handled by keypad pre-routing; proceed to normal `test_key_down` (NEVER closing keypad or calling `present_ui`).
+    ContinueNormal,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decide_keypad_test_key_down(
+    keypad_open: bool,
+    degraded: bool,
+    vk: u32,
+    mods: Mods,
+    closed_hotkey_eligible: bool,
+) -> KeypadTestKeyDecision {
+    let is_hotkey = keys::is_keypad_hotkey(vk, mods);
+    let nav = keys::keypad_nav_key(vk, mods);
+    if keypad_open {
+        if degraded {
+            if is_hotkey || matches!(nav, Some(KeypadNavKey::Escape)) {
+                return KeypadTestKeyDecision::DegradedCloseAndEat;
+            }
+            return KeypadTestKeyDecision::DegradedCloseAndFallthrough;
+        }
+        if is_hotkey || nav.is_some() {
+            return KeypadTestKeyDecision::OpenEat;
+        }
+        return KeypadTestKeyDecision::ContinueNormal;
+    }
+    if is_hotkey {
+        if closed_hotkey_eligible {
+            KeypadTestKeyDecision::ClosedHotkeyEligibleEat
+        } else {
+            KeypadTestKeyDecision::ClosedHotkeyIneligiblePass
+        }
+    } else {
+        KeypadTestKeyDecision::ContinueNormal
+    }
+}
+
+/// Pure reply classifier for Scenario 2 (`comp.is_some() && sel_open && layout <= 1`) `Esc` dismissal before opening keypad (`WIN-PUNCT-KEYPAD-1` §2.2).
+pub(crate) trait Scenario2EscPort {
+    fn record_pending(&mut self, t_out: u64);
+    fn end_stale_comp(&mut self);
+    fn apply_doc(&mut self, out: &Out) -> std::result::Result<(), u32>;
+    fn end_comp_and_release_on_apply_err(&mut self);
+    fn on_applied(&mut self, out: &Out, t_out: u64) -> bool; // returns `sel_open` after applying
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scenario2EscOutcome {
+    /// Core dismissed candidate window (`sel_open == false` after applying): safe to open keypad.
+    ReadyToOpenKeypad,
+    /// Entered `PendingKey` state: abort opening keypad, arm poller `enter_pending_key`.
+    EnteredPending,
+    /// `Reply::Pass` or `out.took_over`: abort opening keypad, stale comp ended.
+    StaleCleaned,
+    /// `out.core_error && !out.took_over`: abort opening keypad, preserve comp & candidate window.
+    CoreErrorKeep,
+    /// `apply_doc Err`: abort opening keypad, ended comp + released host.
+    ApplyFailed,
+    /// `apply_doc Ok` but `sel_open` remained `true`: fail closed (do not open keypad).
+    StillSelOpen,
+}
+
+pub(crate) fn process_scenario2_esc_reply(
+    port: &mut impl Scenario2EscPort,
+    reply: Reply,
+    t_out: u64,
+) -> Scenario2EscOutcome {
+    let out = match reply {
+        Reply::Out(o) => o,
+        Reply::Pending => {
+            port.record_pending(t_out);
+            return Scenario2EscOutcome::EnteredPending;
+        }
+        Reply::Pass => {
+            port.end_stale_comp();
+            return Scenario2EscOutcome::StaleCleaned;
+        }
+    };
+    if out.took_over {
+        port.end_stale_comp();
+        return Scenario2EscOutcome::StaleCleaned;
+    }
+    if out.core_error {
+        return Scenario2EscOutcome::CoreErrorKeep;
+    }
+    match port.apply_doc(&out) {
+        Ok(()) => {
+            let sel_open = port.on_applied(&out, t_out);
+            if sel_open {
+                Scenario2EscOutcome::StillSelOpen
+            } else {
+                Scenario2EscOutcome::ReadyToOpenKeypad
+            }
+        }
+        Err(_) => {
+            port.end_comp_and_release_on_apply_err();
+            Scenario2EscOutcome::ApplyFailed
+        }
+    }
+}
+
+/// Pure reply classifier for composing `client::insert_symbol` (`WIN-PUNCT-KEYPAD-1` §2.3).
+pub(crate) trait InsertSymbolSessionPort {
+    fn end_stale_comp(&mut self);
+    fn apply_doc(&mut self, out: &Out) -> std::result::Result<(), u32>;
+    fn end_comp_and_release_on_apply_err(&mut self);
+    fn on_applied(&mut self, out: &Out, t_out: u64);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InsertSymbolReplyOutcome {
+    /// Applied cleanly; `comp_ended` is `true` when `out.preedit.is_empty()` (must clear `cand_suspend`).
+    Applied { comp_ended: bool, pending: bool, pred_pending: bool },
+    /// `Reply::Pass`: stale composition cleaned up, must clear `cand_suspend`, `cand_closed`, `poll_ended`.
+    PassCleaned,
+    /// `out.took_over`: stale composition cleaned up, must clear `cand_suspend`.
+    TookOverCleaned,
+    /// `out.core_error && !out.took_over`: preserve composition & UI unchanged.
+    CoreErrorKeep { pending: bool, pred_pending: bool },
+    /// `apply_doc Err`: ended composition + released host, must clear `cand_suspend`.
+    ApplyFailed,
+}
+
+pub(crate) fn process_insert_symbol_reply(
+    port: &mut impl InsertSymbolSessionPort,
+    reply: Reply,
+    t_out: u64,
+) -> InsertSymbolReplyOutcome {
+    let out = match reply {
+        Reply::Out(o) => o,
+        Reply::Pass | Reply::Pending => {
+            port.end_stale_comp();
+            return InsertSymbolReplyOutcome::PassCleaned;
+        }
+    };
+    if out.took_over {
+        port.end_stale_comp();
+        return InsertSymbolReplyOutcome::TookOverCleaned;
+    }
+    if out.core_error {
+        return InsertSymbolReplyOutcome::CoreErrorKeep {
+            pending: out.pending,
+            pred_pending: out.pred_pending,
+        };
+    }
+    match port.apply_doc(&out) {
+        Ok(()) => {
+            let comp_ended = out.preedit.is_empty();
+            port.on_applied(&out, t_out);
+            InsertSymbolReplyOutcome::Applied {
+                comp_ended,
+                pending: out.pending,
+                pred_pending: out.pred_pending,
+            }
+        }
+        Err(_) => {
+            port.end_comp_and_release_on_apply_err();
+            InsertSymbolReplyOutcome::ApplyFailed
+        }
+    }
+}
+
 /// True iff `advise()` may register `ITfKeystrokeMgr::PreserveKey` for `Ctrl+Alt+G` in this process
 /// (process-level gates only; per-context `ES_PASSWORD` / `InputScope` and dynamic `version_mismatch`
 /// remain enforced on every keystroke inside `handle_simplified_hotkey_down`).
@@ -1285,6 +1660,27 @@ const SIMPLIFIED_PRESERVED_KEY_UP: TF_PRESERVEDKEY = TF_PRESERVEDKEY {
     uModifiers: TF_MOD_CONTROL | TF_MOD_ALT | TF_MOD_ON_KEYUP,
 };
 
+/// Compile-time `ITfKeystrokeMgr::PreserveKey` GUIDs for `Ctrl+Alt+,` (distinct per `release-ids` build so
+/// release and dev TIPs never collide in TSF's preserved-key table, `WIN-PUNCT-KEYPAD-1` §2.2, `[F3]`).
+#[cfg(all(windows, feature = "release-ids"))]
+const GUID_PRESERVEDKEY_KEYPAD: GUID = GUID::from_u128(0x9b6e_3e2a_8f4c_4d1a_9a3c_1f7e_2b8d_4c11);
+#[cfg(all(windows, not(feature = "release-ids")))]
+const GUID_PRESERVEDKEY_KEYPAD: GUID = GUID::from_u128(0x9b6e_3e2a_8f4c_4d1a_9a3c_1f7e_2b8d_4c12);
+#[cfg(all(windows, feature = "release-ids"))]
+const GUID_PRESERVEDKEY_KEYPAD_UP: GUID = GUID::from_u128(0x9b6e_3e2a_8f4c_4d1a_9a3c_1f7e_2b8d_4c13);
+#[cfg(all(windows, not(feature = "release-ids")))]
+const GUID_PRESERVEDKEY_KEYPAD_UP: GUID = GUID::from_u128(0x9b6e_3e2a_8f4c_4d1a_9a3c_1f7e_2b8d_4c14);
+#[cfg(windows)]
+const KEYPAD_PRESERVED_KEY: TF_PRESERVEDKEY = TF_PRESERVEDKEY {
+    uVKey: keys::VK_OEM_COMMA,
+    uModifiers: TF_MOD_CONTROL | TF_MOD_ALT,
+};
+#[cfg(windows)]
+const KEYPAD_PRESERVED_KEY_UP: TF_PRESERVEDKEY = TF_PRESERVEDKEY {
+    uVKey: keys::VK_OEM_COMMA,
+    uModifiers: TF_MOD_CONTROL | TF_MOD_ALT | TF_MOD_ON_KEYUP,
+};
+
 #[cfg(windows)]
 /// Pending `ITfTextLayoutSink::OnLayoutChange` anchor retry state (R2: omits `Debug`; owns `cand::Show` which zeroes on `Drop`).
 struct LayoutRetry {
@@ -1317,6 +1713,13 @@ pub struct TextService {
     /// Monotonic ms timestamp of the last handled `Ctrl+Alt+G` key-down while the chord remains held
     /// (suppresses `OnPreservedKey` autorepeat and any duplicate `OnKeyDown` delivery).
     simplified_hotkey_held: Cell<Option<u64>>,
+    /// True when `ITfKeystrokeMgr::PreserveKey` registered `Ctrl+Alt+,` down/up on this thread (`[F3]`).
+    keypad_key_preserved: Cell<bool>,
+    keypad_key_up_preserved: Cell<bool>,
+    /// Monotonic ms timestamp of the last handled `Ctrl+Alt+,` key-down while the chord remains held.
+    keypad_hotkey_held: Cell<Option<u64>>,
+    /// Single-shot VK latched by Priority 0 degraded close in `test_key_down` so paired `key_down` eats without leaking.
+    keypad_eat_close_vk: Cell<Option<u32>>,
     mgr_cookie: Cell<Option<u32>>,
     focus_cookie: Cell<Option<u32>>,
     /// `ITfSource` of `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and its advise cookie (broken in `unadvise()`).
@@ -1357,6 +1760,10 @@ pub struct TextService {
     last_focus_dim: RefCell<Option<ITfDocumentMgr>>,
     /// Cached per-field privacy verdict from the latest key in the current focus; cleared on focus change / Deactivate.
     last_field_sensitive: Cell<bool>,
+    /// Independent per-field flag (`privacy.blocks_hint()`) blocking candidate restoration without conflating `PRIVATE_ONLY` (`WIN-PUNCT-KEYPAD-1` §2.2).
+    last_field_blocks_cand: Cell<bool>,
+    /// Single-owner Flypy/Pinyin candidate snapshot across floating keypad open/close (`WIN-PUNCT-KEYPAD-1` §2.2).
+    cand_suspend: RefCell<CandSuspendState<cand::Show>>,
     /// Native TSF taskbar input-indicator button (`GUID_LBI_INPUTMODE`, WIN-W12).
     langbar: RefCell<Option<ComObject<LangBarButton>>>,
     /// Deferred taskbar sync flag set inside `DoEditSession` (`poll_session`/`pending_key_session`)
@@ -1659,6 +2066,7 @@ impl poll::Port for PollSession<'_> {
         *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
         self.svc.clear_anchor_cache();
         self.svc.clear_layout_retry();
+        self.svc.clear_cand_suspend_in_session();
         if let Some(c) = open {
             let _ = doc::end_composition(self.ec, &c);
         }
@@ -1691,6 +2099,10 @@ impl TextService {
             simplified_key_preserved: Cell::new(false),
             simplified_key_up_preserved: Cell::new(false),
             simplified_hotkey_held: Cell::new(None),
+            keypad_key_preserved: Cell::new(false),
+            keypad_key_up_preserved: Cell::new(false),
+            keypad_hotkey_held: Cell::new(None),
+            keypad_eat_close_vk: Cell::new(None),
             mgr_cookie: Cell::new(None),
             focus_cookie: Cell::new(None),
             openclose_source: RefCell::new(None),
@@ -1709,6 +2121,8 @@ impl TextService {
             full_width_ctxs: RefCell::new(FullWidthTracker::new()),
             last_focus_dim: RefCell::new(None),
             last_field_sensitive: Cell::new(false),
+            last_field_blocks_cand: Cell::new(false),
+            cand_suspend: RefCell::new(CandSuspendState::None),
             langbar: RefCell::new(None),
             langbar_sync_pending: Cell::new(false),
             pending_fw_hint: RefCell::new(None),
@@ -1819,6 +2233,68 @@ impl TextService {
     fn clear_layout_retry(&self) {
         if let Ok(mut slot) = self.layout_retry.try_borrow_mut() {
             let _old = slot.take();
+        }
+    }
+
+    /// Unconditionally zeroes and drops `cand_suspend` strictly outside the `RefCell` borrow (zero `present_ui`).
+    fn clear_cand_suspend(&self) {
+        let old = self
+            .cand_suspend
+            .try_borrow_mut()
+            .ok()
+            .map(|mut slot| std::mem::replace(&mut *slot, CandSuspendState::None));
+        drop(old);
+    }
+
+    /// Edit-session-safe variant: immediately zeroes UTF-16 candidate buffers before dropping outside the borrow.
+    fn clear_cand_suspend_in_session(&self) {
+        let mut old = self
+            .cand_suspend
+            .try_borrow_mut()
+            .ok()
+            .map(|mut slot| std::mem::replace(&mut *slot, CandSuspendState::None));
+        if let Some(CandSuspendState::Active(ref mut show) | CandSuspendState::Suspended(ref mut show)) = old {
+            show.clear_and_zero_items();
+        }
+        drop(old);
+    }
+
+    fn set_cand_suspend(&self, next: CandSuspendState<cand::Show>) {
+        let old = self
+            .cand_suspend
+            .try_borrow_mut()
+            .ok()
+            .map(|mut slot| std::mem::replace(&mut *slot, next));
+        drop(old);
+    }
+
+    fn take_suspended_cand(&self) -> Option<cand::Show> {
+        self.cand_suspend.try_borrow_mut().ok().and_then(|mut slot| slot.take_suspended())
+    }
+
+    fn take_active_cand(&self) -> Option<cand::Show> {
+        self.cand_suspend.try_borrow_mut().ok().and_then(|mut slot| slot.take_active())
+    }
+
+    fn is_suspended_cand(&self) -> bool {
+        self.cand_suspend.try_borrow().ok().is_some_and(|slot| slot.is_suspended())
+    }
+
+    /// True iff `cand::Show` should be retained in `CandSuspendState::Active` for Flypy/Pinyin keypad suspension.
+    fn retain_for_keypad(&self) -> bool {
+        self.comp.try_borrow().ok().is_some_and(|c| c.is_some())
+            && self.sel_open.get()
+            && client::config().is_some_and(|c| matches!(c.layout, 2 | 3))
+    }
+
+    /// Moves a finished/exhausted `LayoutRetry`'s `cand::Show` into `CandSuspendState::Active` when
+    /// `retain_for_keypad && cand::is_shown() && !keypad::is_open()`, instead of discarding it (§2.2).
+    fn handoff_retry_show_to_active(&self, mut show: cand::Show) {
+        if self.retain_for_keypad() && cand::is_shown() && !keypad::is_open() {
+            show.needs_layout_retry = false;
+            self.set_cand_suspend(CandSuspendState::Active(show));
+        } else {
+            drop(show);
         }
     }
 
@@ -2106,6 +2582,10 @@ struct Outcome {
     still_pending: bool,
     /// Emit `EV_KEY` for this key's own host exchange after UI update.
     emit_ev_key: bool,
+    /// True when `privacy.blocks_hint()` aborted a keypad insertion inside `SYNC_WRITE` (post-session close & teardown).
+    privacy_blocked: bool,
+    /// True when `cand_suspend` must be cleared outside `SYNC_WRITE` (`took_over`, `apply_doc Err`, or `preedit.is_empty()`).
+    clear_suspend: bool,
     t_out: u64,
 }
 
@@ -2128,6 +2608,8 @@ impl Default for Outcome {
             entered_pending: false,
             still_pending: false,
             emit_ev_key: false,
+            privacy_blocked: false,
+            clear_suspend: false,
             t_out: 0,
         }
     }
@@ -2177,6 +2659,7 @@ impl<'a> RealPendingKeyPort<'a> {
         // SAFETY: `self.ec` is the active edit session cookie for `self.ctx`.
         let privacy = unsafe { crate::privacy_gate::sample_context(self.ec, self.ctx, comp_range.as_ref()) };
         self.svc.last_field_sensitive.set(!privacy.allow_learning);
+        self.svc.last_field_blocks_cand.set(privacy.blocks_hint());
         self.suppress_cand.set(privacy.suppress_cand);
         self.privacy_sampled.set(true);
         privacy
@@ -2219,6 +2702,7 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
         *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
         self.svc.clear_anchor_cache();
         self.svc.clear_layout_retry();
+        self.svc.clear_cand_suspend_in_session();
         if let Some(c) = open {
             let _ = doc::end_composition(self.ec, &c);
         }
@@ -2618,6 +3102,7 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
         *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
         self.svc.clear_anchor_cache();
         self.svc.clear_layout_retry();
+        self.svc.clear_cand_suspend_in_session();
         if let Some(c) = open {
             let _ = doc::end_composition(self.ec, &c);
         }
@@ -2696,7 +3181,12 @@ impl TextService_Impl {
             let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
             let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
             self.last_char_kind.set(LastCharKind::Unknown);
+            self.last_field_blocks_cand.set(false);
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
+            self.keypad_eat_close_vk.set(None);
+            self.clear_cand_suspend();
+            keypad::hide();
             self.cand_closed();
             modehint::hide();
             self.poll_ended();
@@ -2722,7 +3212,12 @@ impl TextService_Impl {
             let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
             let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
             self.last_char_kind.set(LastCharKind::Unknown);
+            self.last_field_blocks_cand.set(false);
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
+            self.keypad_eat_close_vk.set(None);
+            self.clear_cand_suspend();
+            keypad::hide();
             self.cand_closed();
             modehint::hide();
             self.poll_ended();
@@ -3027,11 +3522,20 @@ impl TextService_Impl {
             Ok(())
         });
         if asked.is_err() {
-            let mut retry_slot = self.layout_retry.borrow_mut();
-            if let Some(retry) = retry_slot.as_mut() {
-                if retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id) && retry.gate.finish_failed_attempt(req_id) {
-                    let _old = retry_slot.take();
+            let exhausted = {
+                let mut retry_slot = self.layout_retry.borrow_mut();
+                if let Some(retry) = retry_slot.as_mut() {
+                    if retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id) && retry.gate.finish_failed_attempt(req_id) {
+                        retry_slot.take()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 }
+            };
+            if let Some(retry) = exhausted {
+                self.handoff_retry_show_to_active(retry.show);
             }
         }
         Ok(())
@@ -3167,14 +3671,31 @@ impl TextService_Impl {
                 });
                 retry.show.owner = owner;
                 retry.show.needs_layout_retry = false;
-                let _ = self.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(retry.show))));
+                if !self.schedule_poll_action(ui_gen, RowAction::Replace(Some(PopupShow::Cand(retry.show)))) {
+                    if let Some(RowAction::Replace(Some(PopupShow::Cand(show)))) =
+                        self.presentation.try_borrow_mut().ok().and_then(|mut pr| pr.take_due())
+                    {
+                        self.handoff_retry_show_to_active(show);
+                    }
+                }
+            } else {
+                self.handoff_retry_show_to_active(retry.show);
             }
         } else {
-            let mut retry_slot = self.layout_retry.borrow_mut();
-            if let Some(retry) = retry_slot.as_mut() {
-                if retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id) && retry.gate.finish_failed_attempt(req_id) {
-                    let _old = retry_slot.take();
+            let exhausted = {
+                let mut retry_slot = self.layout_retry.borrow_mut();
+                if let Some(retry) = retry_slot.as_mut() {
+                    if retry.gate.matches_in_flight(ui_gen, comp_key, ctx_key, req_id) && retry.gate.finish_failed_attempt(req_id) {
+                        retry_slot.take()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 }
+            };
+            if let Some(retry) = exhausted {
+                self.handoff_retry_show_to_active(retry.show);
             }
         }
     }
@@ -3249,13 +3770,40 @@ impl TextService_Impl {
 
     fn apply_row_action(&self, action: RowAction<PopupShow>) {
         self.clear_layout_retry();
+        let keypad_open = keypad::is_open();
+        let is_suspended = self.is_suspended_cand();
         let effect = match self.presentation.try_borrow_mut() {
             Ok(mut pr) => pr.resolve(action, cand::is_passive_shown(), client::now_ms()),
             Err(_) => return,
         };
+        // WIN-PUNCT-KEYPAD-1 (§2.2): while keypad is open with a Suspended Flypy/Pinyin snapshot
+        // (e.g. async `Layout::Pinyin` RerankJob or `PollSession::on_snapshot`), keep keypad open
+        // and update the suspended snapshot in place without calling `present_ui`.
+        if keypad_open && is_suspended {
+            match effect {
+                ApplyEffect::Show(PopupShow::Cand(new_show)) => {
+                    self.kill_inertia_timer();
+                    self.set_cand_suspend(CandSuspendState::Suspended(new_show));
+                }
+                ApplyEffect::Hide => {
+                    self.kill_inertia_timer();
+                    self.clear_cand_suspend();
+                    if self.comp.borrow().is_some() && self.sel_open.get() {
+                        self.end_own_composition();
+                    }
+                }
+                ApplyEffect::Show(PopupShow::Hint(_)) | ApplyEffect::RetainInert => {}
+            }
+            return;
+        }
+        self.clear_cand_suspend();
         match effect {
             ApplyEffect::Show(PopupShow::Cand(show)) => {
                 self.kill_inertia_timer();
+                // Across ALL layouts, presenting a normal candidate window while keypad is open closes keypad first (§2.2).
+                if keypad_open && show.selected.is_some() {
+                    keypad::hide();
+                }
                 let comp_keys = self
                     .comp
                     .borrow()
@@ -3268,26 +3816,31 @@ impl TextService_Impl {
                     right: r.right,
                     bottom: r.bottom,
                 });
+                let retain = self.retain_for_keypad();
                 let svc = self.to_object();
                 let cb: cand::ActionCb = Rc::new(move |act| {
                     svc.handle_cand_action(act);
                 });
                 let mgr = self.ui_elem_mgr();
-                let (retry_show, visible) = cand::present_ui(mgr.as_ref(), show, Some(cb));
-                if let Some(retry_show) = retry_show {
-                    if let Some((comp_key, ctx_key)) = comp_keys {
-                        let still_valid = self.active.get()
-                            && self.presentation.borrow().generation() == ui_gen
-                            && self.comp.borrow().as_ref().is_some_and(|c| {
-                                com_identity_key(&c.composition) == comp_key && com_identity_key(&c.ctx) == ctx_key
-                            });
-                        if still_valid {
-                            *self.layout_retry.borrow_mut() = Some(LayoutRetry {
-                                gate: LayoutRetryGate::new(ui_gen, comp_key, ctx_key, shown_rect),
-                                show: retry_show,
-                            });
+                let (visible, needs_retry, retained) = cand::present_ui_with_retain(mgr.as_ref(), show, Some(cb), retain);
+                if needs_retry {
+                    if let Some(retry_show) = retained {
+                        if let Some((comp_key, ctx_key)) = comp_keys {
+                            let still_valid = self.active.get()
+                                && self.presentation.borrow().generation() == ui_gen
+                                && self.comp.borrow().as_ref().is_some_and(|c| {
+                                    com_identity_key(&c.composition) == comp_key && com_identity_key(&c.ctx) == ctx_key
+                                });
+                            if still_valid {
+                                *self.layout_retry.borrow_mut() = Some(LayoutRetry {
+                                    gate: LayoutRetryGate::new(ui_gen, comp_key, ctx_key, shown_rect),
+                                    show: retry_show,
+                                });
+                            }
                         }
                     }
+                } else if let Some(retained_show) = retained {
+                    self.set_cand_suspend(CandSuspendState::Active(retained_show));
                 }
                 // SEC-SM-01: if presenting an S0 symbol menu failed (non-UILess host with rect == None or D2D draw error),
                 // close local modal state immediately so no invisible key-eater can remain; only call `client::release`
@@ -3551,6 +4104,7 @@ impl TextService_Impl {
         self.set_sel_state(false, None);
         self.invalidate_presentation();
         self.clear_layout_retry();
+        self.clear_cand_suspend();
         self.kill_inertia_timer();
         if let Ok(mut pr) = self.presentation.try_borrow_mut() {
             pr.clear_inertia();
@@ -4126,6 +4680,7 @@ impl TextService_Impl {
         if let Some(sens) = privacy.field_sensitive {
             self.last_field_sensitive.set(sens);
         }
+        self.last_field_blocks_cand.set(!privacy.allow_toggle);
         if privacy.reset_last_char_kind {
             self.last_char_kind.set(LastCharKind::Unknown);
         }
@@ -4164,6 +4719,852 @@ impl TextService_Impl {
         Ok(true)
     }
 
+    /// Single choke point enforcing Invariant 3 (`WIN-PUNCT-KEYPAD-1` §2.2), called strictly outside edit sessions:
+    /// hides the floating keypad and either resumes a `CandSuspendState::Suspended(show)` snapshot (only when
+    /// `allow_resume == true` and all focus/open/non-blocking/non-password preconditions pass) or drops/zeroes it
+    /// and tears down any orphaned `comp.is_some() && sel_open` composition via `end_own_composition()`.
+    fn close_keypad_and_maybe_resume_cand(&self, allow_resume: bool, ctx: Option<&ITfContext>) -> bool {
+        struct RealCloseKeypadPort<'a> {
+            svc: &'a TextService_Impl,
+            ctx: Option<&'a ITfContext>,
+        }
+        impl CloseKeypadPort<cand::Show> for RealCloseKeypadPort<'_> {
+            fn hide_keypad(&mut self) {
+                keypad::hide();
+            }
+            fn take_suspended(&mut self) -> Option<cand::Show> {
+                self.svc.take_suspended_cand()
+            }
+            fn drop_show(&mut self, show: cand::Show) {
+                drop(show);
+            }
+            fn can_resume_cand(&self, allow_resume: bool) -> bool {
+                allow_resume
+                    && self.svc.active.get()
+                    && !self.svc.thread_unfocused.get()
+                    && !keyboard_elsewhere_now()
+                    && !client::blocked()
+                    && self.svc.keyboard_open()
+                    && !self.svc.last_field_blocks_cand.get()
+                    && self.svc.sel_open.get()
+                    && self.ctx.is_some_and(|c| {
+                        self.svc
+                            .comp
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|comp| same_com_identity(&comp.ctx, c))
+                            && TextService_Impl::context_usable(c)
+                            && !self.svc.is_ascii_mode(c)
+                            // SAFETY: live `ITfContext`; read-only style/class query (zero `SendMessage`).
+                            && unsafe { crate::privacy_gate::classify_context_edit(c) }
+                                != crate::privacy_gate::HwndEditKind::Password
+                    })
+            }
+            fn present_cand_retained(&mut self, show: cand::Show) -> (bool, bool, Option<cand::Show>) {
+                let svc_obj = self.svc.to_object();
+                let cb: cand::ActionCb = Rc::new(move |act| {
+                    svc_obj.handle_cand_action(act);
+                });
+                let mgr = self.svc.ui_elem_mgr();
+                cand::present_ui_with_retain(mgr.as_ref(), show, Some(cb), true)
+            }
+            fn store_resumed_cand(&mut self, needs_retry: bool, retained: Option<cand::Show>) {
+                if needs_retry {
+                    if let Some(retry_show) = retained {
+                        let comp_keys = self
+                            .svc
+                            .comp
+                            .borrow()
+                            .as_ref()
+                            .map(|c| (com_identity_key(&c.composition), com_identity_key(&c.ctx)));
+                        let ui_gen = self.svc.presentation.borrow().generation();
+                        let shown_rect = retry_show.rect.map(|r| crate::candlayout::Rect {
+                            left: r.left,
+                            top: r.top,
+                            right: r.right,
+                            bottom: r.bottom,
+                        });
+                        if let Some((comp_key, ctx_key)) = comp_keys {
+                            let still_valid = self.svc.active.get()
+                                && self.svc.presentation.borrow().generation() == ui_gen
+                                && self.svc.comp.borrow().as_ref().is_some_and(|c| {
+                                    com_identity_key(&c.composition) == comp_key && com_identity_key(&c.ctx) == ctx_key
+                                });
+                            if still_valid {
+                                *self.svc.layout_retry.borrow_mut() = Some(LayoutRetry {
+                                    gate: LayoutRetryGate::new(ui_gen, comp_key, ctx_key, shown_rect),
+                                    show: retry_show,
+                                });
+                            }
+                        }
+                    }
+                } else if let Some(retained_show) = retained {
+                    self.svc.set_cand_suspend(CandSuspendState::Active(retained_show));
+                }
+            }
+            fn has_comp_and_sel_open(&self) -> bool {
+                self.svc.comp.borrow().is_some() && self.svc.sel_open.get()
+            }
+            fn end_own_composition(&mut self) {
+                self.svc.end_own_composition();
+            }
+        }
+        let mut port = RealCloseKeypadPort { svc: self, ctx };
+        run_close_keypad_and_maybe_resume_cand(&mut port, allow_resume)
+    }
+
+    /// PR #531 deferred cross-context `pending_ctx` identity guard: if `self.pending_ctx` holds a context
+    /// not matching `ctx` via `same_com_identity`, escapes the stale pending key and ends the old composition
+    /// cleanly before continuing on `ctx`.
+    fn guard_pending_ctx_for_key(&self, ctx: &ITfContext) {
+        struct RealPendingCtxGuard<'a> {
+            svc: &'a TextService_Impl,
+            ctx: &'a ITfContext,
+        }
+        impl PendingCtxGuardPort for RealPendingCtxGuard<'_> {
+            fn has_pending_key(&self) -> bool {
+                client::has_pending_key()
+            }
+            fn pending_ctx_matches_current(&self) -> Option<bool> {
+                let pc = self.svc.pending_ctx.borrow().clone()?;
+                Some(same_com_identity(&pc, self.ctx))
+            }
+            fn escape_pending_key(&mut self) {
+                client::escape_pending_key();
+            }
+            fn clear_pending_key_meta(&mut self) {
+                self.svc.clear_pending_key_meta();
+            }
+            fn end_own_composition(&mut self) {
+                self.svc.end_own_composition();
+            }
+            fn sync_openclose_if_idle_ascii(&mut self) {
+                self.svc.sync_openclose_if_idle_ascii();
+            }
+        }
+        let mut port = RealPendingCtxGuard { svc: self, ctx };
+        let _ = guard_mismatched_pending_ctx(&mut port);
+    }
+
+    /// IMM32 / `OnTestKeyDown` eligibility gate for opening `Ctrl+Alt+,` floating keypad (§2.4).
+    fn is_keypad_hotkey_eligible(&self, ctx: &ITfContext, open: bool, has_pending: bool) -> bool {
+        if !open
+            || has_pending
+            || self.is_ascii_mode(ctx)
+            || !client::may_connect()
+            || client::blocked()
+            || client::version_mismatch()
+            || !keypad::symbols_loaded()
+        {
+            return false;
+        }
+        // SAFETY: live `ITfContext`; read-only style/class query (zero `SendMessage`).
+        let edit_kind = unsafe { crate::privacy_gate::classify_context_edit(ctx) };
+        keypad_hotkey_eligible(true, false, false, true, false, false, true, edit_kind)
+    }
+
+    /// Handles `Ctrl+Alt+,` from either `OnPreservedKey` (native TSF hosts) or `key_down` (IMM32/CUAS fallback).
+    fn handle_keypad_hotkey_down(&self, ctx: &ITfContext, lparam_repeat: bool) -> Result<bool> {
+        let now = client::now_ms();
+        let held_repeat = is_keypad_hotkey_held(self.keypad_hotkey_held.get(), now);
+        // When keypad is already open: always allow closing (unless held autorepeat right after opening).
+        if keypad::is_open() {
+            if held_repeat || lparam_repeat {
+                self.keypad_hotkey_held.set(Some(now));
+                return Ok(true);
+            }
+            self.keypad_hotkey_held.set(Some(now));
+            let degraded = !self.active.get()
+                || client::blocked()
+                || !self.keyboard_open()
+                || self.is_ascii_mode(ctx)
+                || !Self::context_usable(ctx)
+                // SAFETY: live `ITfContext`; read-only style/class query.
+                || unsafe { crate::privacy_gate::classify_context_edit(ctx) } == crate::privacy_gate::HwndEditKind::Password;
+            if degraded {
+                self.close_keypad_and_maybe_resume_cand(false, None);
+            } else {
+                self.close_keypad_and_maybe_resume_cand(true, Some(ctx));
+            }
+            return Ok(true);
+        }
+        // Closed keypad: eligibility strictly before repeat latch (`[F3]`).
+        let open = self.keyboard_open();
+        let has_pending = client::has_pending_key();
+        if !self.active.get() || !self.is_keypad_hotkey_eligible(ctx, open, has_pending) {
+            self.keypad_hotkey_held.set(None);
+            self.last_char_kind.set(LastCharKind::Unknown);
+            return Ok(false);
+        }
+        if held_repeat {
+            self.keypad_hotkey_held.set(Some(now));
+            return Ok(true);
+        }
+        // Fail-closed `SYNC_READ` privacy gate + best-effort caret rect/owner capture (`[F1]`).
+        let sampled = Rc::new(Cell::new(None));
+        let target = Rc::new(Cell::new(None));
+        let (s2, t2, ctx2) = (sampled.clone(), target.clone(), ctx.clone());
+        let svc = self.to_object();
+        let granted = doc::request(ctx, self.tid.get(), doc::SYNC_READ, move |ec| {
+            let svc = svc.get();
+            let comp_owned = svc.comp.try_borrow().ok().and_then(|slot| slot.clone());
+            let matching_comp = comp_owned
+                .filter(|c| same_com_identity(&c.ctx, &ctx2))
+                .map(|c| c.composition);
+            let comp_range = matching_comp.as_ref().and_then(|comp| {
+                // SAFETY: live composition verified to belong to `ctx2` in `ec`.
+                unsafe { comp.GetRange().ok() }
+            });
+            // SAFETY: `ec` is the active read edit session for `ctx2`.
+            let verdict = unsafe { crate::privacy_gate::sample_context(ec, &ctx2, comp_range.as_ref()) };
+            s2.set(Some(verdict));
+            if !verdict.blocks_hint() {
+                t2.set(modehint::capture_from_context(ec, &ctx2, matching_comp.as_ref()));
+            }
+            Ok(())
+        });
+        let privacy = eval_keypad_open_privacy(granted.is_ok(), sampled.get());
+        if let Some(sens) = privacy.field_sensitive {
+            self.last_field_sensitive.set(sens);
+        }
+        self.last_field_blocks_cand.set(privacy.field_blocks_cand);
+        if privacy.reset_last_char_kind {
+            self.last_char_kind.set(LastCharKind::Unknown);
+        }
+        if !privacy.allow_open {
+            self.keypad_hotkey_held.set(None);
+            return Ok(false);
+        }
+        if lparam_repeat {
+            self.keypad_hotkey_held.set(Some(now));
+            return Ok(true);
+        }
+        self.keypad_hotkey_held.set(Some(now));
+
+        // Mutual exclusion Scenarios 1, 2, 3 (`WIN-PUNCT-KEYPAD-1` §2.2).
+        let has_comp = self.comp.borrow().is_some();
+        let sel_open = self.sel_open.get();
+        let mut entered_suspended = false;
+        if !has_comp && sel_open {
+            // Scenario 1: B1 S0 symbol menu open -> zero-SYNC_WRITE release.
+            self.release_s0_sel_if_open(Some(ctx));
+            if self.sel_open.get() {
+                return Ok(true);
+            }
+        } else if has_comp && sel_open {
+            let is_flypy_or_pinyin = client::config().is_some_and(|c| matches!(c.layout, 2 | 3));
+            if is_flypy_or_pinyin {
+                // Scenario 3: Flypy/Pinyin composing -> NEVER send Esc; suspend real `cand::Show`.
+                let taken = self
+                    .take_active_cand()
+                    .or_else(|| self.layout_retry.try_borrow_mut().ok().and_then(|mut s| s.take()).map(|lr| lr.show));
+                self.invalidate_presentation();
+                if let Some(show) = taken {
+                    self.set_cand_suspend(CandSuspendState::Suspended(show));
+                    cand::hide();
+                    entered_suspended = true;
+                } else if cand::is_shown() || uielem::has_active() {
+                    // Fail closed: visible candidate UI could not be suspended cleanly.
+                    return Ok(true);
+                }
+            } else {
+                // Scenario 2: Zhuyin candidate window open -> send core Esc inside `SYNC_WRITE` with full recovery.
+                if !self.dismiss_zhuyin_cand_for_keypad(ctx) {
+                    return Ok(true);
+                }
+            }
+        }
+
+        let (anchor, owner) = match target.take() {
+            Some(ht) => (Some(ht.rect), ht.owner),
+            None => (None, HWND::default()),
+        };
+        let svc = self.to_object();
+        let cb: keypad::ActionCb = Rc::new(move |act| {
+            svc.handle_keypad_action(act);
+        });
+        if !keypad::show(anchor, owner, Some(cb)) && entered_suspended {
+            // If showing the keypad failed after suspending Flypy/Pinyin cand, restore or tear down immediately!
+            let _ = self.close_keypad_and_maybe_resume_cand(true, Some(ctx));
+        }
+        Ok(true)
+    }
+
+    /// Scenario 2 (`comp.is_some() && sel_open && layout <= 1`): sends core `Esc` inside `SYNC_WRITE`
+    /// with full `handle_cand_action`-parity error/pending/pass/took_over/core_error/apply_doc-Err recovery.
+    /// Returns `true` iff `sel_open == false` after applying so the caller may safely open the keypad.
+    fn dismiss_zhuyin_cand_for_keypad(&self, ctx: &ITfContext) -> bool {
+        self.poller.borrow_mut().key();
+        self.invalidate_presentation();
+        let me = ctx_id(ctx);
+        let tid = self.tid.get();
+        let atoms = self.atoms();
+        let sink: ITfCompositionSink = self.to_interface();
+        let svc = self.to_object();
+        let spacing_on = self.cjk_spacing_active();
+        let outcome = Rc::new(Cell::new(Outcome::default()));
+        let esc_res = Rc::new(Cell::new(Scenario2EscOutcome::CoreErrorKeep));
+        let (o2, r2, ctx2) = (outcome.clone(), esc_res.clone(), ctx.clone());
+        let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let svc = svc.get();
+            let comp_range = svc.comp.borrow().as_ref().and_then(|c| {
+                if !same_com_identity(&c.ctx, &ctx2) {
+                    return None;
+                }
+                // SAFETY: live composition verified above to belong to `ctx2` in `ec`.
+                unsafe { c.composition.GetRange().ok() }
+            });
+            // SAFETY: `ec` is the active edit session cookie for `ctx2`.
+            let privacy = unsafe { crate::privacy_gate::sample_context(ec, &ctx2, comp_range.as_ref()) };
+            svc.last_field_sensitive.set(!privacy.allow_learning);
+            svc.last_field_blocks_cand.set(privacy.blocks_hint());
+            if privacy.blocks_hint() {
+                o2.set(Outcome { privacy_blocked: true, ..Default::default() });
+                return Ok(());
+            }
+            let allow_learning = svc.active.get() && privacy.allow_learning;
+            let reply = client::key(me, Key { kind: 6 /* ESC */, ch: 0, modifiers: 0 }, true, allow_learning, Vec::new());
+            let t_out = timing::now_us();
+
+            struct RealScenario2Port<'a> {
+                svc: &'a TextService,
+                ec: u32,
+                ctx: &'a ITfContext,
+                tid: u32,
+                me: u64,
+                atoms: doc::Atoms,
+                sink: &'a ITfCompositionSink,
+                spacing_on: bool,
+                suppress_cand: bool,
+                o2: &'a Rc<Cell<Outcome>>,
+                last_hl_applied: bool,
+            }
+            impl Scenario2EscPort for RealScenario2Port<'_> {
+                fn record_pending(&mut self, t_out: u64) {
+                    let _old_meta = self.svc.pending_key_meta.borrow_mut().replace(PendingKeyMeta {
+                        vk: 0x1B,
+                        mods: 0,
+                        composing_before: true,
+                        t_start_us: t_out,
+                    });
+                    let _old_ctx = self.svc.pending_ctx.borrow_mut().replace(self.ctx.clone());
+                    self.o2.set(Outcome {
+                        eaten: true,
+                        keep_ui: true,
+                        entered_pending: true,
+                        ..Default::default()
+                    });
+                }
+                fn end_stale_comp(&mut self) {
+                    self.svc.last_char_kind.set(LastCharKind::Unknown);
+                    self.svc.clear_anchor_cache();
+                    self.svc.clear_layout_retry();
+                    self.svc.clear_cand_suspend_in_session();
+                    let open = self.svc.comp.borrow_mut().take();
+                    *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                    if let Some(c) = open {
+                        end_stale(self.ec, self.ctx, self.tid, c);
+                    }
+                    self.o2.set(Outcome { pass: true, eaten: true, ..Default::default() });
+                }
+                fn apply_doc(&mut self, out: &Out) -> std::result::Result<(), u32> {
+                    if self.svc.set_full_width_ctx(self.ctx, out.full_width, Some(out.config_gen)) {
+                        self.svc.langbar_sync_pending.set(true);
+                    }
+                    let mut kind = self.svc.last_char_kind.get();
+                    match self.svc.apply_doc(self.ec, self.ctx, self.sink, self.atoms, out, self.spacing_on, &mut kind) {
+                        Ok(hl_applied) => {
+                            self.svc.last_char_kind.set(kind);
+                            self.last_hl_applied = hl_applied;
+                            Ok(())
+                        }
+                        Err(e) => Err(e.code().0 as u32),
+                    }
+                }
+                fn end_comp_and_release_on_apply_err(&mut self) {
+                    self.svc.last_char_kind.set(LastCharKind::Unknown);
+                    self.svc.clear_anchor_cache();
+                    self.svc.clear_layout_retry();
+                    self.svc.clear_cand_suspend_in_session();
+                    let open = self.svc.comp.borrow_mut().take();
+                    *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                    if let Some(c) = open {
+                        let _ = doc::end_composition(self.ec, &c);
+                    }
+                    client::release(self.me);
+                    self.o2.set(Outcome { pass: true, ..Default::default() });
+                }
+                fn on_applied(&mut self, out: &Out, t_out: u64) -> bool {
+                    self.svc.record_last_preedit(out, self.last_hl_applied);
+                    let page_keys_open = keys::page_keys_open(out);
+                    let sel_open = out.candidate_selected >= 0;
+                    let ascii_mode = !self.svc.keyboard_open() || self.svc.is_ascii_mode(self.ctx);
+                    let action = capture_action(self.ec, self.ctx, &self.svc.comp, &self.svc.last_anchor, out, t_out, self.suppress_cand, ascii_mode);
+                    self.o2.set(Outcome {
+                        ran: true,
+                        eaten: out.handled,
+                        page_keys_open,
+                        sel_open,
+                        action,
+                        pending: out.pending,
+                        pred_pending: out.pred_pending,
+                        t_out,
+                        ..Default::default()
+                    });
+                    sel_open
+                }
+            }
+            let mut port = RealScenario2Port {
+                svc,
+                ec,
+                ctx: &ctx2,
+                tid,
+                me,
+                atoms,
+                sink: &sink,
+                spacing_on,
+                suppress_cand: privacy.suppress_cand,
+                o2: &o2,
+                last_hl_applied: true,
+            };
+            r2.set(process_scenario2_esc_reply(&mut port, reply, t_out));
+            Ok(())
+        });
+
+        let o = outcome.take();
+        if granted.is_err() {
+            if o.entered_pending {
+                self.clear_pending_key_meta();
+                self.clear_anchor_cache();
+                client::transfer_pending_to_late();
+                self.cand_closed();
+                self.poll_ended();
+                self.sync_layout_sink_for_comp();
+                self.sync_langbar_if_simplified_mismatched();
+            }
+            return false;
+        }
+        if o.privacy_blocked {
+            return false;
+        }
+        if o.entered_pending {
+            self.poller.borrow_mut().enter_pending_key(client::now_ms());
+            self.poll_sync();
+            self.sync_layout_sink_for_comp();
+            self.sync_langbar_if_simplified_mismatched();
+            return false;
+        }
+        if o.pass {
+            self.set_sel_state(false, None);
+            self.cand_closed();
+            self.poll_ended();
+            self.unadvise_layout_sink();
+            self.sync_openclose_if_idle_ascii();
+            self.sync_langbar_if_simplified_mismatched();
+            return false;
+        }
+        if !o.ran {
+            return false;
+        }
+        self.page_keys_open.set(o.page_keys_open);
+        self.set_sel_state(o.sel_open, Some(ctx));
+        self.apply_row_action(o.action);
+        let comp_open = self.comp.borrow().is_some();
+        self.poller
+            .borrow_mut()
+            .key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
+        self.poll_sync();
+        self.sync_layout_sink_for_comp();
+        if !comp_open {
+            self.sync_openclose_if_idle_ascii();
+        }
+        self.sync_langbar_if_simplified_mismatched();
+        esc_res.get() == Scenario2EscOutcome::ReadyToOpenKeypad && !self.sel_open.get()
+    }
+
+    /// Mouse click callback from `keypad.rs` (`WIN-PUNCT-KEYPAD-1` §2.4, `[F7]`):
+    /// guards against 100 ms focus-loss race, `client::blocked()`, password fields, and English mode.
+    fn handle_keypad_action(&self, action: keypad::KeypadAction) {
+        guard::run(
+            (),
+            || {
+                if matches!(action, keypad::KeypadAction::Aborted) {
+                    // Fail-closed redraw abort inside `keypad.rs`: always route through the Invariant 3 choke point
+                    // so `CandSuspendState::Suspended` is never orphaned.
+                    self.close_keypad_and_maybe_resume_cand(false, None);
+                    return;
+                }
+                if !self.active.get()
+                    || self.thread_unfocused.get()
+                    || client::blocked()
+                    || keyboard_elsewhere_now()
+                    || !self.keyboard_open()
+                {
+                    self.close_keypad_and_maybe_resume_cand(false, None);
+                    return;
+                }
+                let ctx_opt = self
+                    .focused_dim()
+                    // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrow held.
+                    .and_then(|d| unsafe { d.GetTop() }.ok());
+                let Some(ctx) = ctx_opt else {
+                    self.close_keypad_and_maybe_resume_cand(false, None);
+                    return;
+                };
+                if !Self::context_usable(&ctx) || self.is_ascii_mode(&ctx) {
+                    self.close_keypad_and_maybe_resume_cand(false, None);
+                    return;
+                }
+                match action {
+                    keypad::KeypadAction::Close => {
+                        let allow_resume = !self.last_field_blocks_cand.get()
+                            // SAFETY: live `ITfContext`; read-only style/class query.
+                            && unsafe { crate::privacy_gate::classify_context_edit(&ctx) }
+                                != crate::privacy_gate::HwndEditKind::Password;
+                        if allow_resume {
+                            self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
+                        } else {
+                            self.close_keypad_and_maybe_resume_cand(false, None);
+                        }
+                    }
+                    keypad::KeypadAction::Insert(units) => {
+                        self.insert_keypad_symbol(&ctx, units.as_slice());
+                    }
+                    keypad::KeypadAction::Aborted => {
+                        self.close_keypad_and_maybe_resume_cand(false, None);
+                    }
+                }
+            },
+            || {
+                self.clear_cand_suspend();
+                keypad::hide();
+            },
+        );
+    }
+
+    /// Reaps any ready `PendingKey` and discards the keypad insert so keypad actions never race `PendingKey` (§2.3, §2.4).
+    fn handle_keypad_during_pending(&self) {
+        match classify_cand_action_pending(client::peek_pending_key()) {
+            CandPendingAction::WaitingDiscard => {
+                timing::record(timing::EV_PENDING_KEY, timing::pending_key_ev::PICK_DISCARD, 0);
+            }
+            CandPendingAction::NeedReapSession => {
+                self.poller.borrow_mut().key();
+                self.invalidate_presentation();
+                let ctx = self.comp.borrow().as_ref().map(|c| c.ctx.clone()).or_else(|| self.pending_ctx.borrow().clone());
+                let Some(ctx) = ctx else {
+                    self.clear_pending_key_meta();
+                    client::transfer_pending_to_late();
+                    self.cand_closed();
+                    self.poll_ended();
+                    self.sync_layout_sink_for_comp();
+                    timing::record(timing::EV_PENDING_KEY, timing::pending_key_ev::PICK_DISCARD, 1);
+                    return;
+                };
+                let me = ctx_id(&ctx);
+                let tid = self.tid.get();
+                let atoms = self.atoms();
+                let sink: ITfCompositionSink = self.to_interface();
+                let svc = self.to_object();
+                let spacing_on = self.cjk_spacing_active();
+                let outcome = Rc::new(Cell::new(Outcome::default()));
+                let (o2, ctx2) = (outcome.clone(), ctx.clone());
+                let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                    let svc = svc.get();
+                    let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
+                    match process_pending_timer_reap(&mut port) {
+                        TimerReapOutcome::Applied(applied) => o2.set(Outcome {
+                            ran: applied.ran,
+                            eaten: applied.eaten,
+                            page_keys_open: applied.page_keys_open,
+                            sel_open: applied.sel_open,
+                            action: applied.action,
+                            pending: applied.pending,
+                            pred_pending: applied.pred_pending,
+                            t_out: applied.t_out,
+                            ..Default::default()
+                        }),
+                        TimerReapOutcome::StillPending => o2.set(Outcome { still_pending: true, keep_ui: true, ..Default::default() }),
+                        TimerReapOutcome::Failed | TimerReapOutcome::ApplyFailed => o2.set(Outcome { pass: true, ..Default::default() }),
+                        TimerReapOutcome::NoPending => {}
+                    }
+                    Ok(())
+                });
+                timing::record(timing::EV_PENDING_KEY, timing::pending_key_ev::PICK_DISCARD, 1);
+                if granted.is_ok() {
+                    let o = outcome.take();
+                    if o.still_pending {
+                        self.poll_sync();
+                    } else if o.ran {
+                        self.page_keys_open.set(o.page_keys_open);
+                        self.set_sel_state(o.sel_open, Some(&ctx));
+                        let comp_open = self.comp.borrow().is_some();
+                        if !comp_open && self.sel_open.get() && (!self.keyboard_open() || self.is_ascii_mode(&ctx)) {
+                            self.release_s0_sel_if_open(Some(&ctx));
+                        } else {
+                            self.apply_row_action(o.action);
+                        }
+                        self.poller
+                            .borrow_mut()
+                            .key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
+                        self.poll_sync();
+                        self.sync_layout_sink_for_comp();
+                        if !comp_open {
+                            self.sync_openclose_if_idle_ascii();
+                        }
+                    } else if o.pass {
+                        self.cand_closed();
+                        self.poll_ended();
+                        self.sync_layout_sink_for_comp();
+                        self.sync_openclose_if_idle_ascii();
+                    } else {
+                        if let Ok(mut p) = self.poller.try_borrow_mut() {
+                            p.clear_pending_key();
+                        }
+                        self.poll_sync();
+                        self.sync_layout_sink_for_comp();
+                    }
+                }
+                self.sync_langbar_if_simplified_mismatched();
+            }
+            CandPendingAction::Proceed => {}
+        }
+    }
+
+    /// Inserts a symbol selected via mouse click or `Enter` in the floating keypad (`WIN-PUNCT-KEYPAD-1` §2.3).
+    /// Keeps the keypad open on success; closes keypad & zeroes `cand_suspend` strictly outside `SYNC_WRITE`
+    /// if privacy blocks the field (`[F1]`).
+    fn insert_keypad_symbol(&self, ctx: &ITfContext, units: &[u16]) {
+        if !shanjie_win_proto::symbol_utf16_ok(units) {
+            return;
+        }
+        if client::has_pending_key() {
+            self.handle_keypad_during_pending();
+            return;
+        }
+        // Defensive guard: if an S0 symbol menu were unexpectedly open, abort and tear down.
+        if self.comp.borrow().is_none() && self.sel_open.get() {
+            self.release_s0_sel_if_open(Some(ctx));
+            return;
+        }
+        if self.comp.borrow().is_none() {
+            // S0 idle direct insertion (`doc::insert_committed_text` supporting surrogate-pair Emoji).
+            let tid = self.tid.get();
+            let svc = self.to_object();
+            let ctx2 = ctx.clone();
+            let units_owned = keypad::SymbolUnits::new(units.to_vec());
+            let privacy_blocked = Rc::new(Cell::new(false));
+            let pb2 = privacy_blocked.clone();
+            let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+                let svc = svc.get();
+                // SAFETY: `ec` is the active write edit session for `ctx2`.
+                let privacy = unsafe { crate::privacy_gate::sample_context(ec, &ctx2, None) };
+                svc.last_field_sensitive.set(!privacy.allow_learning);
+                svc.last_field_blocks_cand.set(privacy.blocks_hint());
+                if privacy.blocks_hint() {
+                    svc.last_char_kind.set(LastCharKind::Unknown);
+                    pb2.set(true);
+                    return Ok(());
+                }
+                doc::insert_committed_text(ec, &ctx2, units_owned.as_slice())?;
+                svc.last_char_kind.set(s0_keypad_insert_next_kind(privacy));
+                Ok(())
+            });
+            if granted.is_err() || privacy_blocked.get() {
+                self.last_char_kind.set(LastCharKind::Unknown);
+                self.close_keypad_and_maybe_resume_cand(false, None);
+            }
+            return;
+        }
+
+        // Composing (`comp.is_some()`): send `T_INSERT_SYMBOL` inside `SYNC_WRITE` (`[F2]`).
+        self.poller.borrow_mut().key();
+        self.invalidate_presentation();
+        let me = ctx_id(ctx);
+        let tid = self.tid.get();
+        let atoms = self.atoms();
+        let sink: ITfCompositionSink = self.to_interface();
+        let svc = self.to_object();
+        let spacing_on = self.cjk_spacing_active();
+        let units_owned = keypad::SymbolUnits::new(units.to_vec());
+        let outcome = Rc::new(Cell::new(Outcome::default()));
+        let (o2, ctx2) = (outcome.clone(), ctx.clone());
+        let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
+            let svc = svc.get();
+            let same_ctx = svc.comp.borrow().as_ref().is_some_and(|c| same_com_identity(&c.ctx, &ctx2));
+            if !same_ctx {
+                return Ok(());
+            }
+            let comp_range = svc.comp.borrow().as_ref().and_then(|c| {
+                // SAFETY: live composition verified above to belong to `ctx2` in `ec`.
+                unsafe { c.composition.GetRange().ok() }
+            });
+            // SAFETY: `ec` is the active write edit session for `ctx2`.
+            let privacy = unsafe { crate::privacy_gate::sample_context(ec, &ctx2, comp_range.as_ref()) };
+            svc.last_field_sensitive.set(!privacy.allow_learning);
+            svc.last_field_blocks_cand.set(privacy.blocks_hint());
+            if privacy.blocks_hint() {
+                svc.last_char_kind.set(LastCharKind::Unknown);
+                o2.set(Outcome { privacy_blocked: true, ..Default::default() });
+                return Ok(());
+            }
+            let allow_learning = svc.active.get() && privacy.allow_learning && client::allow_learning_process();
+            let reply = client::insert_symbol(me, units_owned.as_slice(), allow_learning);
+            let t_out = timing::now_us();
+
+            struct RealInsertSymPort<'a> {
+                svc: &'a TextService,
+                ec: u32,
+                ctx: &'a ITfContext,
+                tid: u32,
+                me: u64,
+                atoms: doc::Atoms,
+                sink: &'a ITfCompositionSink,
+                spacing_on: bool,
+                suppress_cand: bool,
+                o2: &'a Rc<Cell<Outcome>>,
+                last_hl_applied: bool,
+            }
+            impl InsertSymbolSessionPort for RealInsertSymPort<'_> {
+                fn end_stale_comp(&mut self) {
+                    self.svc.last_char_kind.set(LastCharKind::Unknown);
+                    self.svc.clear_anchor_cache();
+                    self.svc.clear_layout_retry();
+                    self.svc.clear_cand_suspend_in_session();
+                    let open = self.svc.comp.borrow_mut().take();
+                    *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                    if let Some(c) = open {
+                        end_stale(self.ec, self.ctx, self.tid, c);
+                    }
+                }
+                fn apply_doc(&mut self, out: &Out) -> std::result::Result<(), u32> {
+                    if self.svc.set_full_width_ctx(self.ctx, out.full_width, Some(out.config_gen)) {
+                        self.svc.langbar_sync_pending.set(true);
+                    }
+                    let mut kind = self.svc.last_char_kind.get();
+                    match self.svc.apply_doc(self.ec, self.ctx, self.sink, self.atoms, out, self.spacing_on, &mut kind) {
+                        Ok(hl_applied) => {
+                            self.svc.last_char_kind.set(kind);
+                            self.last_hl_applied = hl_applied;
+                            Ok(())
+                        }
+                        Err(e) => Err(e.code().0 as u32),
+                    }
+                }
+                fn end_comp_and_release_on_apply_err(&mut self) {
+                    self.svc.last_char_kind.set(LastCharKind::Unknown);
+                    self.svc.clear_anchor_cache();
+                    self.svc.clear_layout_retry();
+                    self.svc.clear_cand_suspend_in_session();
+                    let open = self.svc.comp.borrow_mut().take();
+                    *self.svc.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                    if let Some(c) = open {
+                        let _ = doc::end_composition(self.ec, &c);
+                    }
+                    client::release(self.me);
+                }
+                fn on_applied(&mut self, out: &Out, t_out: u64) {
+                    self.svc.record_last_preedit(out, self.last_hl_applied);
+                    let page_keys_open = keys::page_keys_open(out);
+                    let sel_open = out.candidate_selected >= 0;
+                    let ascii_mode = !self.svc.keyboard_open() || self.svc.is_ascii_mode(self.ctx);
+                    let action = capture_action(self.ec, self.ctx, &self.svc.comp, &self.svc.last_anchor, out, t_out, self.suppress_cand, ascii_mode);
+                    self.o2.set(Outcome {
+                        ran: true,
+                        eaten: out.handled,
+                        page_keys_open,
+                        sel_open,
+                        action,
+                        pending: out.pending,
+                        pred_pending: out.pred_pending,
+                        clear_suspend: out.preedit.is_empty(),
+                        t_out,
+                        ..Default::default()
+                    });
+                }
+            }
+            let mut port = RealInsertSymPort {
+                svc,
+                ec,
+                ctx: &ctx2,
+                tid,
+                me,
+                atoms,
+                sink: &sink,
+                spacing_on,
+                suppress_cand: privacy.suppress_cand,
+                o2: &o2,
+                last_hl_applied: true,
+            };
+            match process_insert_symbol_reply(&mut port, reply, t_out) {
+                InsertSymbolReplyOutcome::Applied { .. } => {}
+                InsertSymbolReplyOutcome::PassCleaned => {
+                    o2.set(Outcome { pass: true, clear_suspend: true, ..Default::default() });
+                }
+                InsertSymbolReplyOutcome::TookOverCleaned => {
+                    o2.set(Outcome { ran: true, clear_suspend: true, ..Default::default() });
+                }
+                InsertSymbolReplyOutcome::CoreErrorKeep { pending, pred_pending } => {
+                    o2.set(Outcome { ran: true, keep_ui: true, pending, pred_pending, t_out, ..Default::default() });
+                }
+                InsertSymbolReplyOutcome::ApplyFailed => {
+                    o2.set(Outcome { ran: true, clear_suspend: true, ..Default::default() });
+                }
+            }
+            Ok(())
+        });
+
+        let o = outcome.take();
+        if o.privacy_blocked {
+            self.close_keypad_and_maybe_resume_cand(false, None);
+            return;
+        }
+        if granted.is_err() {
+            if o.ran {
+                self.comp.borrow_mut().take();
+                *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
+                self.clear_anchor_cache();
+                self.clear_layout_retry();
+                self.clear_cand_suspend();
+                self.last_char_kind.set(LastCharKind::Unknown);
+                client::release(me);
+                self.cand_closed();
+                self.poll_ended();
+                self.sync_layout_sink_for_comp();
+            }
+            return;
+        }
+        if o.pass {
+            self.clear_cand_suspend();
+            self.cand_closed();
+            self.poll_ended();
+            self.sync_layout_sink_for_comp();
+            self.sync_openclose_if_idle_ascii();
+            self.sync_langbar_if_simplified_mismatched();
+            return;
+        }
+        if o.clear_suspend {
+            self.clear_cand_suspend();
+        }
+        if o.ran && !o.keep_ui {
+            self.page_keys_open.set(o.page_keys_open);
+            self.set_sel_state(o.sel_open, Some(ctx));
+            self.apply_row_action(o.action);
+        }
+        if o.ran {
+            let comp_open = self.comp.borrow().is_some();
+            self.poller
+                .borrow_mut()
+                .key_answered(o.pending && comp_open, o.pred_pending && comp_open, client::now_ms(), o.t_out, timing::record);
+            self.poll_sync();
+            self.sync_layout_sink_for_comp();
+            if !comp_open {
+                self.sync_openclose_if_idle_ascii();
+            }
+        }
+        self.sync_langbar_if_simplified_mismatched();
+    }
+
     /// Handles `ITfKeyEventSink::OnPreservedKey` for `Ctrl+Alt+G` (required on native TSF hosts such as
     /// Windows 11 Notepad and Chromium, where TSF bypasses `OnTestKeyDown`/`OnKeyDown` for `Alt`-modified chords).
     fn preserved_key(&self, pic: Ref<'_, ITfContext>, rguid: *const GUID) -> Result<bool> {
@@ -4172,6 +5573,53 @@ impl TextService_Impl {
         }
         // SAFETY: checked non-null; TSF passes a valid GUID pointer.
         let guid = unsafe { *rguid };
+        if guid == GUID_PRESERVEDKEY_KEYPAD_UP {
+            self.keypad_hotkey_held.set(None);
+            return Ok(false);
+        }
+        if guid == GUID_PRESERVEDKEY_KEYPAD {
+            self.shift_tap.borrow_mut().interrupt();
+            // Verify exact Ctrl+Alt (!Shift, !Win) via GetKeyState (`[F3]`).
+            if !keys::is_keypad_hotkey(keys::VK_OEM_COMMA, read_mods()) {
+                self.keypad_hotkey_held.set(None);
+                return Ok(false);
+            }
+            if keypad::is_open() {
+                if !self.active.get() || client::blocked() {
+                    self.close_keypad_and_maybe_resume_cand(false, None);
+                    return Ok(true);
+                }
+                let Ok(ctx) = pic.ok() else {
+                    self.close_keypad_and_maybe_resume_cand(false, None);
+                    return Ok(true);
+                };
+                let ctx = ctx.clone();
+                self.on_key_focus_reconcile(&ctx);
+                let _ = self.sync_observed_openclose();
+                if !keypad::is_open() {
+                    return Ok(true);
+                }
+                return self.handle_keypad_hotkey_down(&ctx, false);
+            }
+            if !self.active.get() || client::blocked() || client::has_pending_key() {
+                self.keypad_hotkey_held.set(None);
+                self.last_char_kind.set(LastCharKind::Unknown);
+                return Ok(false);
+            }
+            let Ok(ctx) = pic.ok() else {
+                self.keypad_hotkey_held.set(None);
+                return Ok(false);
+            };
+            let ctx = ctx.clone();
+            self.on_key_focus_reconcile(&ctx);
+            let _ = self.sync_observed_openclose();
+            if !Self::context_usable(&ctx) {
+                self.keypad_hotkey_held.set(None);
+                self.last_char_kind.set(LastCharKind::Unknown);
+                return Ok(false);
+            }
+            return self.handle_keypad_hotkey_down(&ctx, false);
+        }
         if guid == GUID_PRESERVEDKEY_SIMPLIFIED_UP {
             self.simplified_hotkey_held.set(None);
             return Ok(false);
@@ -4217,6 +5665,10 @@ impl TextService_Impl {
             return;
         }
         let _ = self.sync_observed_openclose();
+        // WIN-PUNCT-KEYPAD-1 (§2.2): close keypad unconditionally on mode toggle; if a Flypy/Pinyin
+        // candidate window was Suspended, `end_own_composition()` runs before `has_comp()` so `toggle_doc_english_mode`
+        // cannot roll back to Chinese on `SYNC_WRITE` refusal leaving a hidden candidate window.
+        self.close_keypad_and_maybe_resume_cand(false, None);
         struct RealToggleDocPort<'a> {
             svc: &'a TextService_Impl,
             dim: &'a ITfDocumentMgr,
@@ -4310,6 +5762,7 @@ impl TextService_Impl {
             let hint_ctx = top_ctx.as_ref().filter(|ctx| Self::context_usable(ctx));
             self.toggle_doc_english_mode(&dim, hint_ctx);
         } else if self.comp.borrow().is_none() {
+            self.close_keypad_and_maybe_resume_cand(false, None);
             self.release_s0_sel_if_open(None);
             if let Some(mgr) = self.thread_mgr.borrow().clone() {
                 let want_open = !self.keyboard_open();
@@ -4331,6 +5784,7 @@ impl TextService_Impl {
                     == crate::privacy_gate::HwndEditKind::Password
                 {
                     self.last_field_sensitive.set(true);
+                    self.last_field_blocks_cand.set(true);
                     return LearningPause::SecureInput;
                 }
                 let sampled = Rc::new(Cell::new(None));
@@ -4427,6 +5881,18 @@ impl TextService_Impl {
                     }
                 }
             }
+            // Independent PreserveKey for `Ctrl+Alt+,` (`WIN-PUNCT-KEYPAD-1` §2.2, `[F3]`):
+            // gated ONLY on `client::may_connect()` so AppContainer apps (Win11 MSIX Notepad, Edge) work.
+            if should_preserve_keypad_hotkey(client::may_connect()) {
+                let desc_down: Vec<u16> = "Shanjie Punctuation Keypad".encode_utf16().collect();
+                if ks.PreserveKey(tid, &GUID_PRESERVEDKEY_KEYPAD, &KEYPAD_PRESERVED_KEY, &desc_down).is_ok() {
+                    self.keypad_key_preserved.set(true);
+                    let desc_up: Vec<u16> = "Shanjie Punctuation Keypad (Up)".encode_utf16().collect();
+                    if ks.PreserveKey(tid, &GUID_PRESERVEDKEY_KEYPAD_UP, &KEYPAD_PRESERVED_KEY_UP, &desc_up).is_ok() {
+                        self.keypad_key_up_preserved.set(true);
+                    }
+                }
+            }
             let src: ITfSource = mgr.cast()?;
             let a: IUnknown = self.to_interface::<ITfThreadMgrEventSink>().cast()?;
             self.mgr_cookie.set(Some(src.AdviseSink(&ITfThreadMgrEventSink::IID, &a)?));
@@ -4499,6 +5965,10 @@ impl TextService_Impl {
     fn sync_observed_openclose(&self) -> bool {
         let open = self.keyboard_open();
         let prev = self.last_openclose.replace(open);
+        // WIN-PUNCT-KEYPAD-1 (§2.2): close keypad unconditionally whenever `!open`, even if `comp.is_some()` or `open == prev`.
+        if !open {
+            self.close_keypad_and_maybe_resume_cand(false, None);
+        }
         if !open && self.comp.borrow().is_none() && !client::has_pending_key() {
             self.release_s0_sel_if_open(None);
         }
@@ -4602,13 +6072,21 @@ impl TextService_Impl {
             }
             let unpreserve_down = self.simplified_key_preserved.replace(false);
             let unpreserve_up = self.simplified_key_up_preserved.replace(false);
-            if unpreserve_down || unpreserve_up {
+            let unpreserve_kp_down = self.keypad_key_preserved.replace(false);
+            let unpreserve_kp_up = self.keypad_key_up_preserved.replace(false);
+            if unpreserve_down || unpreserve_up || unpreserve_kp_down || unpreserve_kp_up {
                 if let Ok(ks) = mgr.cast::<ITfKeystrokeMgr>() {
                     if unpreserve_up {
                         let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_SIMPLIFIED_UP, &SIMPLIFIED_PRESERVED_KEY_UP);
                     }
                     if unpreserve_down {
                         let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_SIMPLIFIED, &SIMPLIFIED_PRESERVED_KEY);
+                    }
+                    if unpreserve_kp_up {
+                        let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_KEYPAD_UP, &KEYPAD_PRESERVED_KEY_UP);
+                    }
+                    if unpreserve_kp_down {
+                        let _ = ks.UnpreserveKey(&GUID_PRESERVEDKEY_KEYPAD, &KEYPAD_PRESERVED_KEY);
                     }
                 }
             }
@@ -4650,6 +6128,7 @@ impl TextService_Impl {
             self.clear_null_focus_defer();
             self.thread_unfocused.set(false);
             self.unattributed_close.set(false);
+            self.close_keypad_and_maybe_resume_cand(false, None);
             self.end_own_composition();
             self.clear_anchor_cache();
             self.clear_layout_retry();
@@ -4657,10 +6136,14 @@ impl TextService_Impl {
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
             self.last_field_sensitive.set(false);
+            self.last_field_blocks_cand.set(false);
             self.langbar_sync_pending.set(false);
             let _ = self.pending_fw_hint.try_borrow_mut().map(|mut s| s.take());
             self.idle_fw_claimed.set(None);
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
+            self.keypad_eat_close_vk.set(None);
+            keypad::destroy();
             cand::destroy();
             self.kill_present_timer();
             self.kill_inertia_timer();
@@ -4712,19 +6195,40 @@ impl TextService_Impl {
 
     fn test_key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
+        self.keypad_eat_close_vk.set(None);
         if self.observe_shift_or_interrupt_down(vk, lparam) {
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
             return Ok(false);
         }
 
-        if !self.active.get() {
+        // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 0): inspect open keypad BEFORE `!active`, `blocked()`, `pic.ok()`, or `!context_usable`.
+        let raw_mods_early = read_mods();
+        if clears_keypad_hotkey_held_on_down(vk, raw_mods_early, shift_tap::is_repeat_lparam(lparam.0)) {
+            self.keypad_hotkey_held.set(None);
+        }
+        let keypad_open_entry = keypad::is_open();
+        let active_now = self.active.get();
+        let blocked_now = client::blocked();
+        if keypad_open_entry && (!active_now || blocked_now || pic.ok().is_err()) {
+            self.close_keypad_and_maybe_resume_cand(false, None);
+            if matches!(
+                decide_keypad_test_key_down(true, true, vk, raw_mods_early, false),
+                KeypadTestKeyDecision::DegradedCloseAndEat
+            ) {
+                self.keypad_eat_close_vk.set(Some(vk));
+                return Ok(true);
+            }
+        }
+
+        if !active_now {
             self.last_char_kind.set(LastCharKind::Unknown);
             timing::diag(timing::EV_TEST_INACTIVE);
             return Ok(false);
         }
         // §5.4: the three blocks pass every key. With an empty composition the connection is checked further down (and the host
         // started from here when it is missing: explorer asks this first).
-        if client::blocked() {
+        if blocked_now {
             self.last_char_kind.set(LastCharKind::Unknown);
             timing::diag(timing::EV_TEST_UNUSABLE);
             return Ok(false);
@@ -4733,16 +6237,53 @@ impl TextService_Impl {
         self.on_key_focus_reconcile(ctx);
         let open = self.sync_observed_openclose();
         self.idle_fw_claimed.set(None);
-        if !Self::context_usable(ctx) {
+        let mods = raw_mods_early;
+        let ctx_usable = Self::context_usable(ctx);
+        let ctx_ascii = self.is_ascii_mode(ctx);
+        // SAFETY: live `ITfContext`; read-only style/class query (zero `SendMessage`).
+        let ctx_password = unsafe { crate::privacy_gate::classify_context_edit(ctx) }
+            == crate::privacy_gate::HwndEditKind::Password;
+        if keypad_open_entry {
+            let degraded = !open || !ctx_usable || ctx_ascii || ctx_password || !keypad::is_open();
+            match decide_keypad_test_key_down(true, degraded, vk, mods, false) {
+                KeypadTestKeyDecision::DegradedCloseAndEat => {
+                    self.close_keypad_and_maybe_resume_cand(false, None);
+                    self.keypad_eat_close_vk.set(Some(vk));
+                    return Ok(true);
+                }
+                KeypadTestKeyDecision::DegradedCloseAndFallthrough => {
+                    self.close_keypad_and_maybe_resume_cand(false, None);
+                }
+                KeypadTestKeyDecision::OpenEat => {
+                    // SAFETY: no preconditions.
+                    timing::diag_value(timing::EV_TEST_TRUE_THREAD, unsafe { GetCurrentThreadId() } as u64);
+                    return Ok(true);
+                }
+                KeypadTestKeyDecision::ContinueNormal
+                | KeypadTestKeyDecision::ClosedHotkeyEligibleEat
+                | KeypadTestKeyDecision::ClosedHotkeyIneligiblePass => {}
+            }
+        }
+        if !ctx_usable {
             self.last_char_kind.set(LastCharKind::Unknown);
             timing::diag(if open { timing::EV_TEST_CONTEXT } else { timing::EV_TEST_CLOSED });
             return Ok(false);
         }
-        let mods = read_mods();
         if clears_simplified_hotkey_held_on_down(vk, mods, shift_tap::is_repeat_lparam(lparam.0)) {
             self.simplified_hotkey_held.set(None);
         }
         let has_pending = client::has_pending_key();
+        // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 1): closed keypad IMM32 `Ctrl+Alt+,` eligibility gate.
+        if !keypad::is_open() && keys::is_keypad_hotkey(vk, mods) {
+            if self.is_keypad_hotkey_eligible(ctx, open, has_pending) {
+                // SAFETY: no preconditions.
+                timing::diag_value(timing::EV_TEST_TRUE_THREAD, unsafe { GetCurrentThreadId() } as u64);
+                return Ok(true);
+            }
+            self.keypad_hotkey_held.set(None);
+            self.last_char_kind.set(LastCharKind::Unknown);
+            return Ok(false);
+        }
         if !has_pending && keys::is_simplified_hotkey(vk, mods) {
             if self.is_simplified_hotkey_eligible(ctx) {
                 // SAFETY: no preconditions.
@@ -4942,57 +6483,172 @@ impl TextService_Impl {
     }
 
     fn test_key_up(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
-        if clears_simplified_hotkey_held_on_up(wparam.0 as u32) {
+        let vk = wparam.0 as u32;
+        self.keypad_eat_close_vk.set(None);
+        if clears_simplified_hotkey_held_on_up(vk) {
             self.simplified_hotkey_held.set(None);
+        }
+        if clears_keypad_hotkey_held_on_up(vk) {
+            self.keypad_hotkey_held.set(None);
         }
         self.handle_shift_up(pic, wparam, lparam)
     }
 
     fn key_up(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
-        if clears_simplified_hotkey_held_on_up(wparam.0 as u32) {
+        let vk = wparam.0 as u32;
+        self.keypad_eat_close_vk.set(None);
+        if clears_simplified_hotkey_held_on_up(vk) {
             self.simplified_hotkey_held.set(None);
+        }
+        if clears_keypad_hotkey_held_on_up(vk) {
+            self.keypad_hotkey_held.set(None);
         }
         self.handle_shift_up(pic, wparam, lparam)
     }
 
     fn key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
+        // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 0): consume paired key_down for a degraded close latched in test_key_down.
+        if self.keypad_eat_close_vk.take() == Some(vk) {
+            self.close_keypad_and_maybe_resume_cand(false, None);
+            return Ok(true);
+        }
         if self.observe_shift_or_interrupt_down(vk, lparam) {
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
             return Ok(false);
         }
         let t0 = timing::now_us();
         // SAFETY: no preconditions.
         timing::diag_value(timing::EV_KEYDOWN_THREAD, unsafe { GetCurrentThreadId() } as u64);
-        if !self.active.get() {
+        let raw_mods_early = read_mods();
+        if clears_keypad_hotkey_held_on_down(vk, raw_mods_early, shift_tap::is_repeat_lparam(lparam.0)) {
+            self.keypad_hotkey_held.set(None);
+        }
+        let keypad_open_entry = keypad::is_open();
+        let active_now = self.active.get();
+        let blocked_now = client::blocked();
+        if keypad_open_entry && (!active_now || blocked_now || pic.ok().is_err()) {
+            self.close_keypad_and_maybe_resume_cand(false, None);
+            if matches!(
+                decide_keypad_test_key_down(true, true, vk, raw_mods_early, false),
+                KeypadTestKeyDecision::DegradedCloseAndEat
+            ) {
+                return Ok(true);
+            }
+        }
+        if !active_now {
             self.last_char_kind.set(LastCharKind::Unknown);
             timing::diag(timing::EV_KD_INACTIVE);
             return Ok(false);
         }
-        if client::blocked() {
+        if blocked_now {
             self.last_char_kind.set(LastCharKind::Unknown);
             timing::diag(timing::EV_KD_UNUSABLE);
             return Ok(false);
         }
         let Ok(ctx) = pic.ok() else {
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
             return Ok(false);
         };
         let ctx = ctx.clone();
         self.on_key_focus_reconcile(&ctx);
         let open = self.sync_observed_openclose();
-        let mods = read_mods();
+        let mods = raw_mods_early;
         if clears_simplified_hotkey_held_on_down(vk, mods, shift_tap::is_repeat_lparam(lparam.0)) {
             self.simplified_hotkey_held.set(None);
         }
-        if !Self::context_usable(&ctx) {
+        let ctx_usable = Self::context_usable(&ctx);
+        let ctx_ascii = self.is_ascii_mode(&ctx);
+        // SAFETY: live `ITfContext`; read-only style/class query (zero `SendMessage`).
+        let ctx_password = unsafe { crate::privacy_gate::classify_context_edit(&ctx) }
+            == crate::privacy_gate::HwndEditKind::Password;
+        if keypad_open_entry {
+            let degraded = !open || !ctx_usable || ctx_ascii || ctx_password || !keypad::is_open();
+            if degraded {
+                self.close_keypad_and_maybe_resume_cand(false, None);
+                if matches!(
+                    decide_keypad_test_key_down(true, true, vk, mods, false),
+                    KeypadTestKeyDecision::DegradedCloseAndEat
+                ) {
+                    return Ok(true);
+                }
+            } else if keys::is_keypad_hotkey(vk, mods) {
+                return self.handle_keypad_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
+            } else if let Some(nav) = keys::keypad_nav_key(vk, mods) {
+                match nav {
+                    KeypadNavKey::Escape => {
+                        self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
+                        if client::has_pending_key() {
+                            self.guard_pending_ctx_for_key(&ctx);
+                            if client::has_pending_key() {
+                                let me = ctx_id(&ctx);
+                                let tid = self.tid.get();
+                                let atoms = self.atoms();
+                                let sink: ITfCompositionSink = self.to_interface();
+                                let svc = self.to_object();
+                                let spacing_on = self.cjk_spacing_active();
+                                let ctx2 = ctx.clone();
+                                let granted = doc::request(&ctx, tid, doc::SYNC_WRITE, move |ec| {
+                                    let svc = svc.get();
+                                    let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, spacing_on);
+                                    let _ = process_pending_escape(&mut port);
+                                    Ok(())
+                                });
+                                if granted.is_err() {
+                                    client::escape_pending_key();
+                                    self.clear_pending_key_meta();
+                                    self.end_own_composition();
+                                    self.sync_openclose_if_idle_ascii();
+                                } else {
+                                    self.cand_closed();
+                                    self.poll_ended();
+                                    self.sync_layout_sink_for_comp();
+                                    self.sync_openclose_if_idle_ascii();
+                                }
+                            }
+                        }
+                        return Ok(true);
+                    }
+                    KeypadNavKey::Enter => {
+                        if client::has_pending_key() {
+                            self.handle_keypad_during_pending();
+                        } else if let Some(units) = keypad::selected_symbol() {
+                            self.insert_keypad_symbol(&ctx, units.as_slice());
+                        }
+                        return Ok(true);
+                    }
+                    other => {
+                        if !keypad::handle_nav(other) {
+                            self.close_keypad_and_maybe_resume_cand(false, None);
+                        }
+                        return Ok(true);
+                    }
+                }
+            } else if self.is_suspended_cand() {
+                // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 3): non-nav key delivered to `key_down` while Flypy/Pinyin
+                // candidate window is Suspended -> close keypad & restore candidate window BEFORE forwarding to core.
+                let _ = self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
+            }
+        } else if self.is_suspended_cand() {
+            // Defense-in-depth (Invariant 3): if anything closed the keypad HWND outside the choke point,
+            // never leave `CandSuspendState::Suspended` orphaned across subsequent keystrokes.
+            let _ = self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
+        }
+        if !ctx_usable {
             self.last_char_kind.set(LastCharKind::Unknown);
             timing::diag(if open { timing::EV_KD_CONTEXT } else { timing::EV_KD_CLOSED });
             return Ok(false);
         }
+        if !keypad::is_open() && keys::is_keypad_hotkey(vk, mods) {
+            return self.handle_keypad_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
+        }
         if !client::has_pending_key() && keys::is_simplified_hotkey(vk, mods) {
             return self.handle_simplified_hotkey_down(&ctx, shift_tap::is_repeat_lparam(lparam.0));
         }
+        // PR #531 deferred cross-context `pending_ctx` identity guard before pending-key / Escape / next-key handling.
+        self.guard_pending_ctx_for_key(&ctx);
         // Every normal key: an edit session the poll timer asked for before it must not ask or write after it,
         // and any deferred poll presentation is invalidated.
         self.poller.borrow_mut().key();
@@ -5307,6 +6963,7 @@ impl TextService_Impl {
             // SAFETY: `ec` is the active edit session cookie for `ctx2`.
             let privacy = unsafe { crate::privacy_gate::sample_context(ec, &ctx2, comp_range.as_ref()) };
             svc.last_field_sensitive.set(!privacy.allow_learning);
+            svc.last_field_blocks_cand.set(privacy.blocks_hint());
             // Parity with `handle_cand_action`: if an S0 symbol menu is open and the context now reports
             // PASSWORD_OR_PIN / ES_PASSWORD (`suppress_cand`), release host and close the menu before sending any key.
             if !composing && svc.sel_open.get() && privacy.suppress_cand {
@@ -5723,6 +7380,7 @@ impl TextService_Impl {
                     // SAFETY: `ec` is the active edit session cookie for `ctx2`.
                     let privacy = unsafe { crate::privacy_gate::sample_context(ec, &ctx2, comp_range.as_ref()) };
                     svc.last_field_sensitive.set(!privacy.allow_learning);
+                    svc.last_field_blocks_cand.set(privacy.blocks_hint());
                     // SEC-SM-03(3): in S0 symbol menu, if the field turned into a password/PIN field, abort immediately without sending pick/page/Expand.
                     if !has_comp && privacy.suppress_cand {
                         client::release(me);
@@ -5927,6 +7585,8 @@ impl TextService_Impl {
                 let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
                 let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
                 self.last_char_kind.set(LastCharKind::Unknown);
+                self.clear_cand_suspend();
+                keypad::hide();
                 self.cand_closed();
                 modehint::hide();
                 self.poll_ended();
@@ -5960,6 +7620,7 @@ impl TextService_Impl {
                 *self.last_preedit.borrow_mut() = (Vec::new(), 0, None);
                 self.clear_anchor_cache();
                 self.clear_layout_retry();
+                self.clear_cand_suspend_in_session();
                 // The window goes with the composition; this runs inside an edit session, so the window hides a moment later from its own timer (cand.rs).
                 self.page_keys_open.set(false);
                 self.set_sel_state(false, None);
@@ -6010,6 +7671,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             let _ = self.shift_tap.try_borrow_mut().map(|mut s| s.interrupt());
             let _ = self.idle_hint.try_borrow_mut().map(|mut h| h.on_focus_or_deactivate());
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
+            self.keypad_eat_close_vk.set(None);
             Ok(())
         })
     }
@@ -6049,8 +7712,10 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             let mut removed_fw = false;
             let mut matches_layout_doc_mgr = false;
             let mut matches_last_focus = false;
+            let mut matches_focused_dim = false;
             if let Ok(d) = pdim.ok() {
                 matches_layout_doc_mgr = self.layout_doc_mgr_key.get() == Some(com_identity_key(d));
+                matches_focused_dim = self.focused_dim().is_some_and(|cur| same_com_identity(&cur, d));
                 self.seen_dims.borrow_mut().retain(|x| !same_com_identity(x, d));
                 {
                     let mut dims = self.ascii_dims.borrow_mut();
@@ -6066,6 +7731,9 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                         matches_last_focus = true;
                     }
                 }
+            }
+            if matches_last_focus || matches_focused_dim || matches_layout_doc_mgr {
+                self.close_keypad_and_maybe_resume_cand(false, None);
             }
             if matches_last_focus {
                 self.clear_null_focus_defer();
@@ -6106,8 +7774,12 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
             self.last_field_sensitive.set(false);
+            self.last_field_blocks_cand.set(false);
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
+            self.keypad_eat_close_vk.set(None);
             if let Ok(d) = pdimfocus.ok() {
+                self.close_keypad_and_maybe_resume_cand(false, None);
                 let _ = self.cancel_null_focus_timer();
                 let since = self.null_focus_since_ms.take();
                 let was_deferred = was_null_focus_deferred(since, client::now_ms());
@@ -6139,6 +7811,9 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                 }
                 self.sync_langbar_icon(true);
             } else {
+                // WIN-PUNCT-KEYPAD-1 (§2.2, `[F7]`): OnSetFocus(NULL) closes keypad immediately without waiting
+                // for NULL_FOCUS_TIMER (and tears down any Suspended Flypy/Pinyin comp so PreserveComp cannot leak it).
+                self.close_keypad_and_maybe_resume_cand(false, None);
                 let has_comp = self.comp.borrow().is_some();
                 let has_pending_ctx = self.pending_ctx.borrow().is_some();
                 if should_defer_null_focus(has_comp, has_pending_ctx) && self.arm_null_focus_timer(NULL_FOCUS_GRACE_MS) {
@@ -6187,6 +7862,14 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
                 .borrow()
                 .as_ref()
                 .is_some_and(|c| com_identity_key(c) == popped_key);
+            let matches_focused_top = self
+                .focused_dim()
+                // SAFETY: live `ITfDocumentMgr`; zero `RefCell` borrow held.
+                .and_then(|d| unsafe { d.GetTop() }.ok())
+                .is_some_and(|top| com_identity_key(&top) == popped_key);
+            if matches_layout || matches_comp || matches_pending || matches_sel || matches_focused_top {
+                self.close_keypad_and_maybe_resume_cand(false, None);
+            }
             if matches_layout || matches_comp || matches_pending || matches_sel {
                 self.clear_anchor_cache();
                 self.clear_layout_retry();
@@ -6217,7 +7900,10 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
             self.last_field_sensitive.set(false);
+            self.last_field_blocks_cand.set(false);
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
+            self.keypad_eat_close_vk.set(None);
             let cur_dim = self
                 .thread_mgr
                 .borrow()
@@ -6248,7 +7934,11 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.idle_hint.borrow_mut().on_focus_or_deactivate();
             self.last_char_kind.set(LastCharKind::Unknown);
             self.last_field_sensitive.set(false);
+            self.last_field_blocks_cand.set(false);
             self.simplified_hotkey_held.set(None);
+            self.keypad_hotkey_held.set(None);
+            self.keypad_eat_close_vk.set(None);
+            self.close_keypad_and_maybe_resume_cand(false, None);
             modehint::hide();
             self.end_own_composition();
             self.sync_openclose_if_idle_ascii();
@@ -6274,6 +7964,11 @@ impl ITfCompartmentEventSink_Impl for TextService_Impl {
             }
             let open = self.keyboard_open();
             self.last_openclose.set(open);
+            // WIN-PUNCT-KEYPAD-1 (§2.2): close keypad unconditionally on OPENCLOSE=0 BEFORE checking `composing`
+            // so a Suspended Flypy/Pinyin composition tears down cleanly instead of falling into SyncIconOnly.
+            if !open {
+                self.close_keypad_and_maybe_resume_cand(false, None);
+            }
             if open {
                 self.unattributed_close.set(false);
             }
@@ -8307,6 +10002,7 @@ mod tests {
         use crate::privacy_gate::HwndEditKind;
         assert!(simplified_hotkey_eligible(true, true, true, false, HwndEditKind::Other));
         assert!(simplified_hotkey_eligible(true, true, true, false, HwndEditKind::RichEditNonPassword));
+        assert!(simplified_hotkey_eligible(true, true, true, false, HwndEditKind::WordDocCanvas));
         // Each gate fails closed independently.
         assert!(!simplified_hotkey_eligible(false, true, true, false, HwndEditKind::Other), "!may_connect refused");
         assert!(!simplified_hotkey_eligible(true, false, true, false, HwndEditKind::Other), "!may_menu_action refused");
@@ -8572,7 +10268,10 @@ mod tests {
 
         // 3. SEC-01 privacy pre-gate & SYNC_READ Shift+Space gate.
         assert!(idle_english_fw_pre_gate_ok(true, HwndEditKind::Other));
+        assert!(idle_english_fw_pre_gate_ok(true, HwndEditKind::RichEditNonPassword));
+        assert!(idle_english_fw_pre_gate_ok(true, HwndEditKind::WordDocCanvas));
         assert!(!idle_english_fw_pre_gate_ok(false, HwndEditKind::Other), "privacy_blocked process denied");
+        assert!(!idle_english_fw_pre_gate_ok(false, HwndEditKind::WordDocCanvas), "privacy_blocked process denied on WordDocCanvas");
         assert!(!idle_english_fw_pre_gate_ok(true, HwndEditKind::Password), "Win32 ES_PASSWORD denied");
         assert!(idle_english_shift_space_privacy_ok(true, Some(ScopeVerdict::NORMAL)));
         assert!(!idle_english_shift_space_privacy_ok(false, Some(ScopeVerdict::NORMAL)), "SYNC_READ refusal fail-closed");
@@ -8638,6 +10337,294 @@ mod tests {
         let _ = tracker.set(true, |&id| id == 1000, || 1000);
         assert_eq!(tracker.drain_matching(|&id| id == 999), vec![999]);
         assert!(!tracker.contains(|&id| id == 999) && tracker.contains(|&id| id == 1000));
+    }
+
+    #[test]
+    fn keypad_preserve_eligibility_privacy_and_priority_routing() {
+        use crate::privacy_gate::{HwndEditKind, ScopeVerdict};
+
+        // 1. should_preserve_keypad_hotkey: AppContainer (may_connect=true, may_menu_action=false) -> true; Service/SYSTEM (may_connect=false) -> false.
+        assert!(should_preserve_keypad_hotkey(true));
+        assert!(!should_preserve_keypad_hotkey(false));
+
+        // 2. Closed-keypad IMM32 eligibility gate checks every condition.
+        assert!(keypad_hotkey_eligible(true, false, false, true, false, false, true, HwndEditKind::Other));
+        assert!(keypad_hotkey_eligible(true, false, false, true, false, false, true, HwndEditKind::RichEditNonPassword));
+        assert!(keypad_hotkey_eligible(true, false, false, true, false, false, true, HwndEditKind::WordDocCanvas));
+        assert!(!keypad_hotkey_eligible(false, false, false, true, false, false, true, HwndEditKind::Other), "!open");
+        assert!(!keypad_hotkey_eligible(true, true, false, true, false, false, true, HwndEditKind::Other), "has_pending");
+        assert!(!keypad_hotkey_eligible(true, false, true, true, false, false, true, HwndEditKind::Other), "ascii_mode");
+        assert!(!keypad_hotkey_eligible(true, false, false, false, false, false, true, HwndEditKind::Other), "!may_connect");
+        assert!(!keypad_hotkey_eligible(true, false, false, true, true, false, true, HwndEditKind::Other), "blocked");
+        assert!(!keypad_hotkey_eligible(true, false, false, true, false, true, true, HwndEditKind::Other), "version_mismatch");
+        assert!(!keypad_hotkey_eligible(true, false, false, true, false, false, false, HwndEditKind::Other), "!symbols_loaded");
+        assert!(!keypad_hotkey_eligible(true, false, false, true, false, false, true, HwndEditKind::Password), "Password");
+
+        // 3. Privacy gate (`[F1]`): FAIL_CLOSED, PASSWORD_OR_PIN, and granted_ok=false MUST deny; PRIVATE_ONLY allows open & cand resume while resetting LastCharKind::Unknown.
+        let p_normal = eval_keypad_open_privacy(true, Some(ScopeVerdict::NORMAL));
+        assert!(p_normal.allow_open && !p_normal.field_blocks_cand && p_normal.field_sensitive == Some(false) && !p_normal.reset_last_char_kind);
+        assert_eq!(s0_keypad_insert_next_kind(ScopeVerdict::NORMAL), LastCharKind::Other);
+
+        let p_priv = eval_keypad_open_privacy(true, Some(ScopeVerdict::PRIVATE_ONLY));
+        assert!(p_priv.allow_open && !p_priv.field_blocks_cand && p_priv.field_sensitive == Some(true) && p_priv.reset_last_char_kind);
+        assert_eq!(s0_keypad_insert_next_kind(ScopeVerdict::PRIVATE_ONLY), LastCharKind::Unknown);
+
+        for denied in [Some(ScopeVerdict::PASSWORD_OR_PIN), Some(ScopeVerdict::FAIL_CLOSED), None] {
+            let p = eval_keypad_open_privacy(true, denied);
+            assert!(!p.allow_open && p.field_blocks_cand && p.reset_last_char_kind);
+        }
+        let p_refused = eval_keypad_open_privacy(false, Some(ScopeVerdict::NORMAL));
+        assert!(!p_refused.allow_open && p_refused.field_blocks_cand && p_refused.reset_last_char_kind);
+
+        // 4. Priority 0/1/2/3 in test_key_down (`[F3]`, §2.4).
+        let ctrl_alt = Mods { ctrl: true, alt: true, ..Mods::default() };
+        let plain = Mods::default();
+        // Priority 0: open & degraded -> Esc and Ctrl+Alt+, close & eat; other keys close & fall through.
+        assert_eq!(decide_keypad_test_key_down(true, true, 0x1B, plain, false), KeypadTestKeyDecision::DegradedCloseAndEat);
+        assert_eq!(decide_keypad_test_key_down(true, true, keys::VK_OEM_COMMA, ctrl_alt, false), KeypadTestKeyDecision::DegradedCloseAndEat);
+        assert_eq!(decide_keypad_test_key_down(true, true, 0x41, plain, false), KeypadTestKeyDecision::DegradedCloseAndFallthrough);
+        // Priority 2: open & healthy -> Ctrl+Alt+,, Esc, Enter, arrows, Tab/Shift+Tab, PageUp/PageDown eaten; Alt+Tab/Ctrl+Enter/Win+Left continue normal.
+        assert_eq!(decide_keypad_test_key_down(true, false, keys::VK_OEM_COMMA, ctrl_alt, false), KeypadTestKeyDecision::OpenEat);
+        assert_eq!(decide_keypad_test_key_down(true, false, 0x1B, plain, false), KeypadTestKeyDecision::OpenEat);
+        assert_eq!(decide_keypad_test_key_down(true, false, 0x0D, plain, false), KeypadTestKeyDecision::OpenEat);
+        assert_eq!(decide_keypad_test_key_down(true, false, 0x25, plain, false), KeypadTestKeyDecision::OpenEat);
+        assert_eq!(decide_keypad_test_key_down(true, false, 0x09, Mods { shift: true, ..plain }, false), KeypadTestKeyDecision::OpenEat);
+        assert_eq!(decide_keypad_test_key_down(true, false, 0x09, Mods { alt: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
+        assert_eq!(decide_keypad_test_key_down(true, false, 0x0D, Mods { ctrl: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
+        assert_eq!(decide_keypad_test_key_down(true, false, 0x25, Mods { win: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
+        // Priority 1: closed keypad hotkey eligibility.
+        assert_eq!(decide_keypad_test_key_down(false, false, keys::VK_OEM_COMMA, ctrl_alt, true), KeypadTestKeyDecision::ClosedHotkeyEligibleEat);
+        assert_eq!(decide_keypad_test_key_down(false, false, keys::VK_OEM_COMMA, ctrl_alt, false), KeypadTestKeyDecision::ClosedHotkeyIneligiblePass);
+    }
+
+    #[test]
+    fn pr531_pending_ctx_cross_context_identity_guard_aborts_only_on_mismatch() {
+        struct MockGuardPort {
+            has_pending: bool,
+            matches: Option<bool>,
+            log: Vec<&'static str>,
+        }
+        impl PendingCtxGuardPort for MockGuardPort {
+            fn has_pending_key(&self) -> bool { self.has_pending }
+            fn pending_ctx_matches_current(&self) -> Option<bool> { self.matches }
+            fn escape_pending_key(&mut self) { self.log.push("escape"); self.has_pending = false; }
+            fn clear_pending_key_meta(&mut self) { self.log.push("clear_meta"); }
+            fn end_own_composition(&mut self) { self.log.push("end_comp"); }
+            fn sync_openclose_if_idle_ascii(&mut self) { self.log.push("sync_oc"); }
+        }
+
+        // Same context -> no-op.
+        let mut p_same = MockGuardPort { has_pending: true, matches: Some(true), log: vec![] };
+        assert!(!guard_mismatched_pending_ctx(&mut p_same));
+        assert!(p_same.log.is_empty());
+
+        // No pending_ctx -> no-op.
+        let mut p_none = MockGuardPort { has_pending: true, matches: None, log: vec![] };
+        assert!(!guard_mismatched_pending_ctx(&mut p_none));
+        assert!(p_none.log.is_empty());
+
+        // No pending key -> no-op.
+        let mut p_idle = MockGuardPort { has_pending: false, matches: Some(false), log: vec![] };
+        assert!(!guard_mismatched_pending_ctx(&mut p_idle));
+        assert!(p_idle.log.is_empty());
+
+        // Mismatched context with active pending key -> exact 4-step abort sequence.
+        let mut p_mis = MockGuardPort { has_pending: true, matches: Some(false), log: vec![] };
+        assert!(guard_mismatched_pending_ctx(&mut p_mis));
+        assert_eq!(p_mis.log, vec!["escape", "clear_meta", "end_comp", "sync_oc"]);
+        assert!(!p_mis.has_pending);
+    }
+
+    #[test]
+    fn close_keypad_choke_point_enforces_invariant_3_on_all_teardown_and_resume_paths() {
+        struct MockClosePort {
+            suspend: CandSuspendState<u32>,
+            can_resume_env: bool,
+            present_result: (bool, bool, Option<u32>),
+            comp_and_sel: bool,
+            keypad_hidden: bool,
+            present_calls: usize,
+            dropped: Vec<u32>,
+            ended_comp: bool,
+        }
+        impl CloseKeypadPort<u32> for MockClosePort {
+            fn hide_keypad(&mut self) { self.keypad_hidden = true; }
+            fn take_suspended(&mut self) -> Option<u32> { self.suspend.take_suspended() }
+            fn drop_show(&mut self, show: u32) { self.dropped.push(show); }
+            fn can_resume_cand(&self, allow_resume: bool) -> bool { allow_resume && self.can_resume_env }
+            fn present_cand_retained(&mut self, _show: u32) -> (bool, bool, Option<u32>) {
+                self.present_calls += 1;
+                self.present_result
+            }
+            fn store_resumed_cand(&mut self, _needs_retry: bool, retained: Option<u32>) {
+                if let Some(s) = retained {
+                    self.suspend = CandSuspendState::Active(s);
+                }
+            }
+            fn has_comp_and_sel_open(&self) -> bool { self.comp_and_sel }
+            fn end_own_composition(&mut self) { self.ended_comp = true; self.comp_and_sel = false; }
+        }
+
+        // 1. User close with healthy env (including PRIVATE_ONLY where last_field_blocks_cand == false): resumes into Active.
+        let mut p_ok = MockClosePort {
+            suspend: CandSuspendState::Suspended(42),
+            can_resume_env: true,
+            present_result: (true, false, Some(42)),
+            comp_and_sel: true,
+            keypad_hidden: false,
+            present_calls: 0,
+            dropped: vec![],
+            ended_comp: false,
+        };
+        assert!(run_close_keypad_and_maybe_resume_cand(&mut p_ok, true));
+        assert!(p_ok.keypad_hidden && p_ok.present_calls == 1 && !p_ok.ended_comp && matches!(p_ok.suspend, CandSuspendState::Active(42)));
+
+        // 2. Non-user / degraded close (`allow_resume = false`: toggle_doc_english_mode, privacy_blocked, Priority 0, keyboard_elsewhere, OnSetFocus(NULL), OPENCLOSE=0):
+        //    ZERO present_ui calls, drops show, ends orphaned comp!
+        let mut p_deny = MockClosePort {
+            suspend: CandSuspendState::Suspended(99),
+            can_resume_env: true,
+            present_result: (true, false, Some(99)),
+            comp_and_sel: true,
+            keypad_hidden: false,
+            present_calls: 0,
+            dropped: vec![],
+            ended_comp: false,
+        };
+        assert!(!run_close_keypad_and_maybe_resume_cand(&mut p_deny, false));
+        assert!(p_deny.keypad_hidden && p_deny.present_calls == 0 && p_deny.dropped == vec![99] && p_deny.ended_comp);
+
+        // 3. `allow_resume = true` but precondition failed (`last_field_blocks_cand == true`, `ctx == None`, `Password`): ZERO present_ui, ends comp!
+        let mut p_pre = MockClosePort {
+            suspend: CandSuspendState::Suspended(77),
+            can_resume_env: false,
+            present_result: (true, false, Some(77)),
+            comp_and_sel: true,
+            keypad_hidden: false,
+            present_calls: 0,
+            dropped: vec![],
+            ended_comp: false,
+        };
+        assert!(!run_close_keypad_and_maybe_resume_cand(&mut p_pre, true));
+        assert!(p_pre.present_calls == 0 && p_pre.dropped == vec![77] && p_pre.ended_comp);
+
+        // 4. `allow_resume = true` but `present_ui_with_retain` returned `(false, false, None)`: ends comp so no hidden window survives!
+        let mut p_fail = MockClosePort {
+            suspend: CandSuspendState::Suspended(55),
+            can_resume_env: true,
+            present_result: (false, false, None),
+            comp_and_sel: true,
+            keypad_hidden: false,
+            present_calls: 0,
+            dropped: vec![],
+            ended_comp: false,
+        };
+        assert!(!run_close_keypad_and_maybe_resume_cand(&mut p_fail, true));
+        assert!(p_fail.present_calls == 1 && p_fail.ended_comp);
+    }
+
+    #[test]
+    fn scenario2_esc_and_insert_symbol_reply_machines_cover_every_error_branch() {
+        struct MockS2 {
+            pending_recorded: bool,
+            stale_ended: bool,
+            apply_err: bool,
+            apply_err_cleaned: bool,
+            sel_after: bool,
+        }
+        impl Scenario2EscPort for MockS2 {
+            fn record_pending(&mut self, _t: u64) { self.pending_recorded = true; }
+            fn end_stale_comp(&mut self) { self.stale_ended = true; }
+            fn apply_doc(&mut self, _o: &Out) -> std::result::Result<(), u32> {
+                if self.apply_err { Err(1) } else { Ok(()) }
+            }
+            fn end_comp_and_release_on_apply_err(&mut self) { self.apply_err_cleaned = true; }
+            fn on_applied(&mut self, _o: &Out, _t: u64) -> bool { self.sel_after }
+        }
+
+        // Reply::Pending -> EnteredPending (records pending_ctx / pending_key_meta, aborts keypad open).
+        let mut m = MockS2 { pending_recorded: false, stale_ended: false, apply_err: false, apply_err_cleaned: false, sel_after: false };
+        assert_eq!(process_scenario2_esc_reply(&mut m, Reply::Pending, 100), Scenario2EscOutcome::EnteredPending);
+        assert!(m.pending_recorded);
+
+        // Reply::Pass -> StaleCleaned.
+        let mut m = MockS2 { pending_recorded: false, stale_ended: false, apply_err: false, apply_err_cleaned: false, sel_after: false };
+        assert_eq!(process_scenario2_esc_reply(&mut m, Reply::Pass, 100), Scenario2EscOutcome::StaleCleaned);
+        assert!(m.stale_ended);
+
+        // took_over -> StaleCleaned.
+        let mut o_to = out_with("你", "", -1, 0, vec![]);
+        o_to.took_over = true;
+        let mut m = MockS2 { pending_recorded: false, stale_ended: false, apply_err: false, apply_err_cleaned: false, sel_after: false };
+        assert_eq!(process_scenario2_esc_reply(&mut m, Reply::Out(o_to), 100), Scenario2EscOutcome::StaleCleaned);
+        assert!(m.stale_ended);
+
+        // core_error && !took_over -> CoreErrorKeep.
+        let mut o_err = out_with("你", "", 0, 1, vec!["你"]);
+        o_err.core_error = true;
+        let mut m = MockS2 { pending_recorded: false, stale_ended: false, apply_err: false, apply_err_cleaned: false, sel_after: false };
+        assert_eq!(process_scenario2_esc_reply(&mut m, Reply::Out(o_err), 100), Scenario2EscOutcome::CoreErrorKeep);
+        assert!(!m.stale_ended && !m.apply_err_cleaned);
+
+        // apply_doc Err -> ApplyFailed (end_composition + release).
+        let o_ok = out_with("你", "", -1, 0, vec![]);
+        let mut m = MockS2 { pending_recorded: false, stale_ended: false, apply_err: true, apply_err_cleaned: false, sel_after: false };
+        assert_eq!(process_scenario2_esc_reply(&mut m, Reply::Out(o_ok.clone()), 100), Scenario2EscOutcome::ApplyFailed);
+        assert!(m.apply_err_cleaned);
+
+        // apply_doc Ok but sel_open still true -> StillSelOpen (fail-closed!).
+        let mut m = MockS2 { pending_recorded: false, stale_ended: false, apply_err: false, apply_err_cleaned: false, sel_after: true };
+        assert_eq!(process_scenario2_esc_reply(&mut m, Reply::Out(o_ok.clone()), 100), Scenario2EscOutcome::StillSelOpen);
+
+        // apply_doc Ok and sel_open == false -> ReadyToOpenKeypad.
+        let mut m = MockS2 { pending_recorded: false, stale_ended: false, apply_err: false, apply_err_cleaned: false, sel_after: false };
+        assert_eq!(process_scenario2_esc_reply(&mut m, Reply::Out(o_ok), 100), Scenario2EscOutcome::ReadyToOpenKeypad);
+
+        // Composing insert_symbol reply handling: Pass, took_over, core_error, apply Err, comp_ended, composing.
+        struct MockIns {
+            stale_ended: bool,
+            apply_err: bool,
+            apply_err_cleaned: bool,
+            applied_count: usize,
+        }
+        impl InsertSymbolSessionPort for MockIns {
+            fn end_stale_comp(&mut self) { self.stale_ended = true; }
+            fn apply_doc(&mut self, _o: &Out) -> std::result::Result<(), u32> {
+                if self.apply_err { Err(1) } else { Ok(()) }
+            }
+            fn end_comp_and_release_on_apply_err(&mut self) { self.apply_err_cleaned = true; }
+            fn on_applied(&mut self, _o: &Out, _t: u64) { self.applied_count += 1; }
+        }
+        let mut mi = MockIns { stale_ended: false, apply_err: false, apply_err_cleaned: false, applied_count: 0 };
+        assert_eq!(process_insert_symbol_reply(&mut mi, Reply::Pass, 10), InsertSymbolReplyOutcome::PassCleaned);
+        assert!(mi.stale_ended);
+
+        let mut o_to = out_with("", "", -1, 0, vec![]);
+        o_to.took_over = true;
+        let mut mi = MockIns { stale_ended: false, apply_err: false, apply_err_cleaned: false, applied_count: 0 };
+        assert_eq!(process_insert_symbol_reply(&mut mi, Reply::Out(o_to), 10), InsertSymbolReplyOutcome::TookOverCleaned);
+        assert!(mi.stale_ended);
+
+        let mut o_ce = out_with("你", "", -1, 0, vec![]);
+        o_ce.core_error = true;
+        o_ce.pending = true;
+        let mut mi = MockIns { stale_ended: false, apply_err: false, apply_err_cleaned: false, applied_count: 0 };
+        assert_eq!(
+            process_insert_symbol_reply(&mut mi, Reply::Out(o_ce), 10),
+            InsertSymbolReplyOutcome::CoreErrorKeep { pending: true, pred_pending: false }
+        );
+
+        let o_end = out_with("", "你！", -1, 0, vec![]);
+        let mut mi = MockIns { stale_ended: false, apply_err: true, apply_err_cleaned: false, applied_count: 0 };
+        assert_eq!(process_insert_symbol_reply(&mut mi, Reply::Out(o_end.clone()), 10), InsertSymbolReplyOutcome::ApplyFailed);
+        assert!(mi.apply_err_cleaned);
+
+        let mut mi = MockIns { stale_ended: false, apply_err: false, apply_err_cleaned: false, applied_count: 0 };
+        assert_eq!(
+            process_insert_symbol_reply(&mut mi, Reply::Out(o_end), 10),
+            InsertSymbolReplyOutcome::Applied { comp_ended: true, pending: false, pred_pending: false }
+        );
+        assert_eq!(mi.applied_count, 1);
     }
 
     #[cfg(windows)]
@@ -10618,6 +12605,221 @@ mod tests {
 
             rig.svc.deactivate().unwrap();
             svc.deactivate().unwrap();
+            cand::destroy();
+        }
+
+        /// WIN-PUNCT-KEYPAD-1 (§4(1)): Windows-side integration tests for `doc::insert_committed_text`
+        /// (surrogate-pair Emoji `[0xD83D, 0xDE00]`), `OnPreservedKey(GUID_PRESERVEDKEY_KEYPAD(_UP))`,
+        /// `CandSuspendState` + `apply_row_action` async `Suspended` update vs non-`Suspended` keypad close,
+        /// `present_ui_with_retain` `HostDraws`, `OnSetFocus(NULL)` / `OnChange(OPENCLOSE=0)` / `OnKillThreadFocus`
+        /// / `OnPopContext` / `OnUninitDocumentMgr` / `OnCompositionTerminated` / `PollSession::give_up` teardown,
+        /// and PR #531 `guard_pending_ctx_for_key` cross-context identity guard.
+        #[test]
+        fn win_punct_keypad_doc_insert_suspend_lifecycle_and_pending_ctx_guard() {
+            use windows::Win32::UI::TextServices::{
+                IEnumTfUIElements, ITfInsertAtSelection, ITfInsertAtSelection_Impl, ITfUIElement,
+                ITfUIElementMgr, ITfUIElementMgr_Impl, INSERT_TEXT_AT_SELECTION_FLAGS,
+            };
+
+            // 1. `doc::insert_committed_text` passes surrogate-pair Emoji `[0xD83D, 0xDE00]` verbatim.
+            #[implement(ITfContext, ITfInsertAtSelection)]
+            struct InsertMockCtx {
+                inserted: RefCell<Vec<u16>>,
+            }
+            impl ITfInsertAtSelection_Impl for InsertMockCtx_Impl {
+                fn InsertTextAtSelection(
+                    &self,
+                    _ec: u32,
+                    _dwflags: INSERT_TEXT_AT_SELECTION_FLAGS,
+                    pchtext: &PCWSTR,
+                    cch: i32,
+                ) -> Result<ITfRange> {
+                    if !pchtext.is_null() && cch > 0 {
+                        // SAFETY: caller passed `cch` UTF-16 units in `pchtext`.
+                        let slice = unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) };
+                        self.inserted.borrow_mut().extend_from_slice(slice);
+                    }
+                    Err(Error::from(E_NOTIMPL))
+                }
+                fn InsertEmbeddedAtSelection(
+                    &self,
+                    _ec: u32,
+                    _dwflags: u32,
+                    _pdataobject: Ref<'_, windows::Win32::System::Com::IDataObject>,
+                ) -> Result<ITfRange> {
+                    Err(Error::from(E_NOTIMPL))
+                }
+            }
+            impl ITfContext_Impl for InsertMockCtx_Impl {
+                fn RequestEditSession(&self, _tid: u32, _pes: Ref<'_, ITfEditSession>, _dwflags: TF_CONTEXT_EDIT_CONTEXT_FLAGS) -> Result<HRESULT> { Err(Error::from(E_NOTIMPL)) }
+                fn InWriteSession(&self, _tid: u32) -> Result<BOOL> { Err(Error::from(E_NOTIMPL)) }
+                fn GetSelection(&self, _ec: u32, _ulindex: u32, _ulcount: u32, _pselection: *mut TF_SELECTION, _pcfetched: *mut u32) -> Result<()> { Err(Error::from(E_NOTIMPL)) }
+                fn SetSelection(&self, _ec: u32, _ulcount: u32, _pselection: *const TF_SELECTION) -> Result<()> { Err(Error::from(E_NOTIMPL)) }
+                fn GetStart(&self, _ec: u32) -> Result<ITfRange> { Err(Error::from(E_NOTIMPL)) }
+                fn GetEnd(&self, _ec: u32) -> Result<ITfRange> { Err(Error::from(E_NOTIMPL)) }
+                fn GetActiveView(&self) -> Result<ITfContextView> { Err(Error::from(E_NOTIMPL)) }
+                fn EnumViews(&self) -> Result<IEnumTfContextViews> { Err(Error::from(E_NOTIMPL)) }
+                fn GetStatus(&self) -> Result<TS_STATUS> { Err(Error::from(E_NOTIMPL)) }
+                fn GetProperty(&self, _guidprop: *const GUID) -> Result<ITfProperty> { Err(Error::from(E_NOTIMPL)) }
+                fn GetAppProperty(&self, _guidprop: *const GUID) -> Result<ITfReadOnlyProperty> { Err(Error::from(E_NOTIMPL)) }
+                fn TrackProperties(&self, _prgprop: *const *const GUID, _cprop: u32, _prgappprop: *const *const GUID, _cappprop: u32) -> Result<ITfReadOnlyProperty> { Err(Error::from(E_NOTIMPL)) }
+                fn EnumProperties(&self) -> Result<IEnumTfProperties> { Err(Error::from(E_NOTIMPL)) }
+                fn GetDocumentMgr(&self) -> Result<ITfDocumentMgr> { Err(Error::from(E_NOTIMPL)) }
+                fn CreateRangeBackup(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<ITfRangeBackup> { Err(Error::from(E_NOTIMPL)) }
+            }
+            let ins_obj = ComObject::new(InsertMockCtx { inserted: RefCell::new(Vec::new()) });
+            let ins_ctx: ITfContext = ins_obj.to_interface();
+            let emoji = [0xD83Du16, 0xDE00u16];
+            let _ = doc::insert_committed_text(1, &ins_ctx, &emoji);
+            assert_eq!(ins_obj.inserted.borrow().as_slice(), &emoji, "surrogate-pair Emoji passed intact to InsertTextAtSelection");
+
+            // 2. `present_ui_with_retain` under UILess `HostDraws`: `retain = true` returns `(true, false, Some(show))`,
+            //    while `present_ui` (`retain = false`) returns `(None, true)`.
+            #[implement(ITfUIElementMgr)]
+            struct HostDrawsMgr {
+                next_id: Cell<u32>,
+            }
+            impl ITfUIElementMgr_Impl for HostDrawsMgr_Impl {
+                fn BeginUIElement(&self, _p: Ref<'_, ITfUIElement>, pbshow: *mut BOOL, pid: *mut u32) -> Result<()> {
+                    let id = self.next_id.get();
+                    self.next_id.set(id + 1);
+                    // SAFETY: valid test out pointers.
+                    unsafe {
+                        *pbshow = FALSE;
+                        *pid = id;
+                    }
+                    Ok(())
+                }
+                fn UpdateUIElement(&self, _id: u32) -> Result<()> { Ok(()) }
+                fn EndUIElement(&self, _id: u32) -> Result<()> { Ok(()) }
+                fn GetUIElement(&self, _id: u32) -> Result<ITfUIElement> { Err(Error::from(E_NOTIMPL)) }
+                fn EnumUIElements(&self) -> Result<IEnumTfUIElements> { Err(Error::from(E_NOTIMPL)) }
+            }
+            let _lock = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mgr_obj = ComObject::new(HostDrawsMgr { next_id: Cell::new(1) });
+            let mgr: ITfUIElementMgr = mgr_obj.to_interface();
+            let make_show = |tag: u16| cand::Show {
+                rect: Some(RECT { left: 100, top: 100, right: 140, bottom: 120 }),
+                owner: HWND::default(),
+                doc_mgr: None,
+                items: vec![vec![tag]],
+                selected: Some(0),
+                mode: crate::candlayout::Mode::VerticalCand,
+                columns: 0,
+                candidate_first: 0,
+                candidate_total: 1,
+                key_scheme: 1,
+                candidate_size: 0,
+                show_settings: false,
+                t_out: 0,
+                needs_layout_retry: true,
+                anchor_span: None,
+            };
+            let (vis, retry, retained) = cand::present_ui_with_retain(Some(&mgr), make_show(0x4F60), None, true);
+            assert!(vis && !retry && retained.is_some(), "HostDraws with retain=true returns (true, false, Some(show)) without arming layout_retry");
+            drop(retained);
+            let (retry_legacy, vis_legacy) = cand::present_ui(Some(&mgr), make_show(0x4F60), None);
+            assert!(vis_legacy && retry_legacy.is_none(), "present_ui keeps (None, true) on HostDraws");
+            cand::hide();
+
+            // 3. `apply_row_action` while keypad is open:
+            //    - With `Suspended(show_1)`: `Replace(Some(Cand(show_2)))` replaces suspended snapshot in place, keeps keypad open, does NOT show D2D cand!
+            //    - Without `Suspended`: `Replace(Some(Cand(show_3)))` (`selected.is_some()`) closes keypad BEFORE presenting cand!
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/chewing-symbols.dat");
+            let bytes = std::fs::read(&path).expect("read chewing-symbols.dat");
+            let cats = shanjie_win_proto::symbols::SymbolMenu::parse(&bytes).unwrap().to_keypad_categories();
+            keypad::set_test_categories(Some(cats));
+
+            let svc = ComObject::new(TextService::new());
+            svc.active.set(true);
+            assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None));
+            assert!(keypad::is_open());
+
+            svc.set_cand_suspend(CandSuspendState::Suspended(make_show(0x4E00)));
+            svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(make_show(0x4E01)))));
+            assert!(keypad::is_open(), "async Suspended candidate update must keep keypad open");
+            assert!(!cand::is_shown(), "async Suspended candidate update must NOT call present_ui");
+            let updated = svc.take_suspended_cand().expect("updated Suspended show_2");
+            assert_eq!(updated.items, vec![vec![0x4E01]]);
+            drop(updated);
+
+            // Non-Suspended `selected.is_some()` closes keypad first!
+            svc.apply_row_action(RowAction::Replace(Some(PopupShow::Cand(make_show(0x4E02)))));
+            assert!(!keypad::is_open(), "non-Suspended candidate presentation must close keypad");
+            cand::hide();
+
+            // 4. `OnSetFocus(NULL)` and `OnChange(OPENCLOSE=0)` close keypad immediately (and tear down Suspended).
+            let rig = ModeRig::new();
+            assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None));
+            rig.svc.set_cand_suspend(CandSuspendState::Suspended(make_show(0x4E03)));
+            rig.set_focus(None, None);
+            assert!(!keypad::is_open(), "OnSetFocus(NULL) must close keypad immediately");
+            assert!(!rig.svc.is_suspended_cand(), "OnSetFocus(NULL) must clear cand_suspend");
+
+            assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None));
+            rig.svc.set_cand_suspend(CandSuspendState::Suspended(make_show(0x4E04)));
+            rig.external_write(false);
+            assert!(!keypad::is_open(), "OnChange(OPENCLOSE=0) must close keypad immediately");
+            assert!(!rig.svc.is_suspended_cand(), "OnChange(OPENCLOSE=0) must clear cand_suspend");
+
+            // 5. `OnPreservedKey` with `GUID_PRESERVEDKEY_KEYPAD_UP` clears `keypad_hotkey_held`.
+            svc.keypad_hotkey_held.set(Some(1234));
+            assert_eq!(svc.OnPreservedKey(Ref::default(), &GUID_PRESERVEDKEY_KEYPAD_UP).unwrap(), FALSE);
+            assert!(svc.keypad_hotkey_held.get().is_none());
+
+            // 6. `PollSession::give_up` clears `cand_suspend`.
+            svc.set_cand_suspend(CandSuspendState::Suspended(make_show(0x4E05)));
+            {
+                let mut ps = PollSession { ec: 1, svc: &svc, expected_ui_gen: 0, t_out: Cell::new(0) };
+                <PollSession<'_> as poll::Port>::give_up(&mut ps);
+            }
+            assert!(!svc.is_suspended_cand(), "PollSession::give_up must clear cand_suspend");
+
+            // 7. PR #531 `pending_ctx` cross-context identity guard and `close_keypad_and_maybe_resume_cand`
+            // cross-context resume rejection on real COM `ITfContext`s sharing one `ITfDocumentMgr`.
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx_a: ITfContext = ComObject::new(MockContext::new(dim.clone())).to_interface();
+            let ctx_b: ITfContext = ComObject::new(MockContext::new(dim)).to_interface();
+            *svc.pending_ctx.borrow_mut() = Some(ctx_a.clone());
+            // Without an active client pending key, guard leaves pending_ctx untouched; with same ctx, matches == true.
+            assert!(same_com_identity(&ctx_a, &ctx_a));
+            assert!(!same_com_identity(&ctx_a, &ctx_b));
+            svc.guard_pending_ctx_for_key(&ctx_b);
+
+            // Cross-context candidate resume must refuse when `ctx` != `comp.ctx` (even on same `ITfDocumentMgr`).
+            svc.active.set(true);
+            svc.set_sel_state(true, Some(&ctx_a));
+            let range_a: ITfRange = ComObject::new(MockRange { ctx: ctx_a.clone() }).to_interface();
+            let comp_a: ITfComposition = ComObject::new(MockComposition { range: range_a }).to_interface();
+            *svc.comp.borrow_mut() = Some(Comp {
+                composition: comp_a,
+                ctx: ctx_a.clone(),
+            });
+            svc.set_cand_suspend(CandSuspendState::Suspended(make_show(0x4E06)));
+            assert!(
+                !svc.close_keypad_and_maybe_resume_cand(true, Some(&ctx_b)),
+                "cross-context close must never resume suspended candidates onto another ITfContext"
+            );
+            assert!(!svc.is_suspended_cand(), "refused cross-context resume must clear cand_suspend");
+
+            // 8. `KeypadAction::Aborted` (fail-closed redraw failure inside `keypad.rs`) routes through
+            // `close_keypad_and_maybe_resume_cand(false, None)` and clears `CandSuspendState::Suspended`.
+            svc.set_sel_state(true, Some(&ctx_a));
+            let range_a2: ITfRange = ComObject::new(MockRange { ctx: ctx_a.clone() }).to_interface();
+            let comp_a2: ITfComposition = ComObject::new(MockComposition { range: range_a2 }).to_interface();
+            *svc.comp.borrow_mut() = Some(Comp {
+                composition: comp_a2,
+                ctx: ctx_a.clone(),
+            });
+            svc.set_cand_suspend(CandSuspendState::Suspended(make_show(0x4E07)));
+            svc.handle_keypad_action(keypad::KeypadAction::Aborted);
+            assert!(!svc.is_suspended_cand(), "KeypadAction::Aborted must clear cand_suspend (Invariant 3)");
+            assert!(svc.comp.borrow().is_none(), "KeypadAction::Aborted must tear down orphaned composition");
+
+            rig.svc.deactivate().unwrap();
+            svc.deactivate().unwrap();
+            keypad::destroy();
+            keypad::clear_test_categories();
             cand::destroy();
         }
     }

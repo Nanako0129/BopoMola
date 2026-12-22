@@ -3975,3 +3975,61 @@ fn a_mode_change_rebuilds_into_the_new_mode_and_keeps_it() {
     // SAFETY: as above.
     unsafe { shanjie_core::ffi::shanjie_engine_free(e) };
 }
+
+#[test]
+fn insert_symbol_drains_in_flight_rr_and_pred_jobs() {
+    let _s = session();
+    let _restore = RestoreBaseline;
+
+    let mut cfg = Settings::default();
+    cfg.key_scheme = 0;
+    cfg.rerank = true;
+    cfg.prediction = true;
+    engine::apply_settings_in_place(&cfg);
+    let a = owner(249);
+    let comma = w("，");
+    let auth_no_write = engine::LearnAuth { write: false, read: true };
+
+    // Hold both RR and PRED workers so both jobs are guaranteed in flight before `insert_symbol_with_auth`.
+    let out_ins = {
+        let _rr_gate = probe::GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let _pred_gate = probe::PRED_GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let o = type_sentence(a);
+        check(o.pending, "pre-condition: SENTENCE schedules in-flight RR job before insert_symbol");
+        check(o.pred_pending, "pre-condition: SENTENCE schedules in-flight PRED job before insert_symbol");
+        wait_for("RR job active at GATE", || probe::in_flight(a));
+        wait_for("PRED job active at PRED_GATE", || probe::pred_queued() || probe::PRED_RUNNING.load(Ordering::SeqCst) > 0);
+
+        match engine::insert_symbol_with_auth(a, &comma, auth_no_write) {
+            Answer::Out(o) => o,
+            _ => fail("insert_symbol_with_auth did not return Answer::Out"),
+        }
+    };
+    check(out_ins.handled && !out_ins.core_error && !out_ins.took_over, "insert_symbol_with_auth succeeds while RR+PRED were in flight");
+    check(!out_ins.pred_pending, "insert_symbol_with_auth drains PRED and returns pred_pending == false");
+    check(out_ins.preedit.ends_with(&comma), "inserted comma appended to composing preedit");
+
+    idle();
+    pred_idle();
+    // Stale pre-insert RR/PRED jobs MUST NOT deliver stale snapshots after insert_symbol; if `insert_symbol`
+    // re-scheduled a fresh RR job for the updated preedit, drain it cleanly and verify zero leaked jobs.
+    let p_after = engine::poll(a, 0);
+    check(!p_after.pred_pending, "no stale PRED job remains pending after insert_symbol");
+    match p_after.what {
+        PollResult::Snapshot { snap, out } => {
+            check(proto::snapshot_ok(&out) && out.preedit.ends_with(&comma), "post-insert RR snapshot preserves the inserted comma (no stale pre-insert snapshot)");
+            check(engine::poll(a, snap) == not_yours(), "acking post-insert RR snapshot leaves poll idle");
+        }
+        PollResult::Idle => {
+            check(!p_after.pending, "idle poll has pending == false");
+        }
+        _ => fail("unexpected poll result after insert_symbol idle"),
+    }
+    engine::release(a);
+    idle();
+    pred_idle();
+    check(
+        !probe::in_flight(a) && !probe::has_done(a) && !probe::pred_queued() && !probe::pred_has_done(a),
+        "all RR and PRED jobs drained cleanly with zero leaks",
+    );
+}

@@ -1818,6 +1818,11 @@ mod tests {
         let mut b = good.clone();
         b[T_AT] ^= 1;
         assert_err(&b, SjeaError::Hash, "tampered header without rehash");
+        for at in [good.len() / 2, good.len() - 1] {
+            let mut b = good.clone();
+            b[at] ^= 1;
+            assert_err(&b, SjeaError::Hash, "tampered body without rehash");
+        }
 
         // Layout: gap, overlap, misaligned, nonzero pad, trailing bytes
         let mut b = good.clone();

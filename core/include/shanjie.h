@@ -205,6 +205,17 @@ int32_t shanjie_engine_key(ShanjieEngine *engine, ShanjieKey key, ShanjieOutput 
 //   1 when engine or out is NULL; 2 when there is neither a candidate window nor a prediction row, or
 //   index is outside that output (state unchanged); 4 internal (engine reset). *out is NULL on any error.
 int32_t shanjie_engine_pick(ShanjieEngine *engine, uint32_t index, ShanjieOutput **out);
+// insert_symbol (docs/spec/c-abi.md, WIN-PUNCT-KEYPAD-1): directly inserts a UTF-8 punctuation/symbol string
+//   (1..=8 Unicode scalars, 1..=16 UTF-16 code units, 1..=32 UTF-8 bytes; rejects C0/DEL/C1 controls,
+//   U+2028/U+2029, and BiDi controls U+202A..=U+202E / U+2066..=U+2069) without learning the symbol itself.
+//   Clears any pending/owed prediction state before dispatching. Under Standard / ETen: settles an open digit
+//   run by screen (keeping visible digits before the symbol) or an open English run, drops any unfinished Zhuyin
+//   tail, commits directly when idle (clearing left context) or inserts a PUNCT_PREFIX token at the cursor
+//   (prepending any overflow commit). Under Flypy / Pinyin: commits [composition] + symbol atomically and clears.
+//   Strict error order: *out set to NULL whenever out != NULL; 1 if engine, utf8, or out is NULL; 2 if len == 0
+//   or len > 32 (checked before reading utf8) or invalid UTF-8 / disallowed code point (state unchanged);
+//   4 internal error (engine reset in discard mode).
+int32_t shanjie_engine_insert_symbol(ShanjieEngine *engine, const uint8_t *utf8, size_t len, ShanjieOutput **out);
 int32_t shanjie_engine_reset(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // mode 0 commit what is shown (unfinished zhuyin included, like ENTER; an open English run goes out in its writing, docs/spec/english-mixed.md §4.4, like ENTER too) then clear, 1 discard, 2 drop the unfinished syllable (every unfinished unit of the abbreviation composer, what ESC clears under rule 12) and then as mode 0 ("" when there was nothing else); any other value returns 2
 void    shanjie_output_free(ShanjieOutput *output);
 // S2c / TRIGRAM-SLIM-2A (docs/spec/c-abi.md, docs/spec/models.md §2.2, §3.4):

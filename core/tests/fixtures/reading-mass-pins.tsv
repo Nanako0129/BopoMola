@@ -1,11 +1,13 @@
 # The pairs the reading-mass rule (core/src/reading.rs `ReadingDecode::with_mass`, variant T3b of the reading-counts B research, minimum deduction 1) sets
-# on the shipping lexicon: `character TAB reading TAB t`, t before the `LAMBDA * max(t, -CAP)` step. 145 rows; every other pair of the dump equals the
+# on the shipping lexicon: `character TAB reading TAB t`, t before the `LAMBDA * max(t, -CAP)` step. 147 rows; every other pair of the dump equals the
 # table without the rule (core/tests/reading_mass.rs).
 #
 # Made from the evaluation CLI's reading-table dump of the table before the rule (`shanjie-eval --lm data/lm/bigram.sjlm --profile chat --packs acg
 # --dump-reading-table T0.tsv`, built from origin/main 5a9b3545 plus the dump option; T0 SHA-256 3fb926be86e7b615c8b2fd0a053e34bd35ac1778f4866d707d996e0d9988fd18,
 # 8338 pairs) by the research tool `build_t3.py --t0 T0.tsv --min-deduction 1 --out-b T3b.tsv` (T3b SHA-256
 # debd0a548f9f66769395cb66f97f5ee4db900977f86f99878577647312aae821): the rows of T3b that differ from T0, in T0's order, text as T3b has it.
+丼	ㄉㄢˇ	-2.35546525782598
+丼	ㄐㄧㄥˇ	-2.35546525782598
 偺	ㄗㄢˊ	-2.132741597014144
 傀	ㄍㄨㄟ	-3.6815282027564686
 傣	ㄊㄞˋ	-1.5401747266936847

@@ -317,6 +317,8 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
                 }
                 continue;
             }
+            // T_INSERT_SYMBOL is Windows-only (`WIN-PUNCT-KEYPAD-1` `[F9]`): explicitly rejected on Linux.
+            Accept::Msg(_, ClientMsg::InsertSymbol { .. }) => return,
             // MenuAction, a second Hello, anything malformed: dropped without an answer (§2.1 item 6).
             _ => return,
         };

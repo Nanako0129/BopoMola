@@ -316,10 +316,10 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 | `names-sources.tsv` | 每個詞的來源：`word`、`source_kind`（`nsi`、`nsi-wikipedia`、`category`、`school`、`school-abbr`、`opendata`、`hospital-abbr`、`manual`、`creator`、`store`、`school-list`；`school-list` 不與既有的 `school` 混用）、`sources`、`qid`、`note`（`POLY` 表示含多音字） |
 | `names.json` | 版號 `nsi<NSI commit 前 8 碼>-moe<學年度>-<names-add.tsv 雜湊前 8 碼>`、各來源詞數、各過濾丟掉的數量（含 `reserved_for_creator_store`，三種追加標籤共用這個鍵）、`opendata` 清單（47 檔雜湊、列數、`emitted` 產出詞數與 `nhi_as_of`）、`skipped_subcategories`（被排除的維基子分類）、`kept_c`（受 `names-kept-c.tsv` 豁免之不重複 `(讀音, 詞)` 對數）、未處置的同音衝突讀音數、每個檔的 SHA-256 |
 | `names-manual.tsv` | 人工補的名字：詞、備註、選填讀音 |
-| `names-readings.tsv` | 人工核對過的整名讀音：名字、讀音（音節數要等於字數） |
+| `names-readings.tsv` | 人工核對過的整名讀音：名字、讀音（音節數要等於字數；同一名字可寫多列保留多讀音，依檔案順序為第一主讀音與額外讀音；完全重複的 `(名字, 讀音)` 或含「一」「不」變調展開後重複的 `(讀音, 名字)` 一律中止） |
 | `names-collisions.tsv` | 同音衝突的處置（人工維護的輸入，建置只讀不改） |
-| `names-kept-c.tsv` | 讓名單詞排第一的已出貨名字清單（10 個既出貨 `names` 詞，免於類型 `(c)` 自動剔除；建置輸入，不隨 App 內附，CC BY-SA 4.0，見 §3.4） |
-| `names-creators.tsv`、`names-stores.tsv` | 創作者（226 詞）與店家、企業、軟體名字（243 詞）的來源檔（§3.5） |
+| `names-kept-c.tsv` | 讓名單詞排第一的已出貨名字清單（22 個既出貨 `names` 詞，免於類型 `(c)` 自動剔除；建置輸入，不隨 App 內附，CC BY-SA 4.0，見 §3.4） |
+| `names-creators.tsv`、`names-stores.tsv` | 創作者（226 詞）與店家、企業、軟體名字（492 詞）的來源檔（§3.5） |
 | `names-schools.tsv` | 學校名稱與學校縮寫的來源檔（1 詞；§3.5；標籤 `school-list`） |
 | `names-english.txt` | 名單層的英文寫法：一行一個寫法（`[A-Za-z]{3,32}`、至少一個大寫字母，`#` 開頭的行與空行略過），和 `data/english-extra.txt` 合成一張正式寫法表，小寫不得重複。編進核心，不由 `tools/build_names.py` 產生、不隨資料夾載入、不受 `--no-names` 影響 |
 
@@ -345,7 +345,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 
 ### 3.3 讀音與分數
 
-- 讀音：`tools/readings.py`（手動列自己的讀音優先），再套 `names-readings.tsv` 取代該名字的讀音（音節數必須等於字數）；標 `CHECK` 的與多音字（樂 行 長 重 藏 都 會 種 朝）列在 `check-readings.txt` 給人核對；拼不出讀音的不收，列在 `unreadable.txt`。不改 `tools/reading_overrides.tsv`（那張表會改到評測集合與動漫詞包的讀音）。
+- 讀音：`tools/readings.py`（手動列自己的讀音優先），再套 `names-readings.tsv` 取代該名字的讀音（音節數必須等於字數；同詞可寫多列，依檔案順序第一列為主讀音、其餘為額外讀音，所有讀音連同「一」「不」變調展開皆不得重複、皆須與 `creator`/`store`/`school-list` 的保留讀音核對，並一併傳入 `ordered`、`pack_rows` 與 `detect_collisions` 的 `extra`）；標 `CHECK` 的與多音字（樂 行 長 重 藏 都 會 種 朝）列在 `check-readings.txt` 給人核對；拼不出讀音的不收，列在 `unreadable.txt`。不改 `tools/reading_overrides.tsv`（那張表會改到評測集合與動漫詞包的讀音）。
 - 分數 = 同字數的 `length_scores`（2–10 字）+ `NAMES_BONUS`（2，log10），建置時寫進檔案。同讀音的先後依序：處置列名次、來源數多的在前、字串；同讀音第 k 位的分數減 k × `TIE`（1e-6）。
 - 取捨：名單詞多半不在語料詞表裡，只拿到「第 25 百分位 − 1.0」的分數，會輸給常用字組合；加 2 讓店名與品牌在出貨設定下打得出來而不擠掉一般集合。
 
@@ -354,7 +354,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 `build_names.py` 自己提供 `decode`：評測 CLI 加 `--no-names`（沒有名單的基準）與 `--extra-overlay`（候選名單），語言模型用 `data/lm` 的出貨模型，聊天與書面都解碼；不修改 `build_acg_pack.py`。
 
 - 類型 (c)：名字把既有詞庫的詞擠下第一名，不收（既有詞勝）；丟掉之後別的詞可能改變，重跑到沒有 (c) 為止（上限 `LEXICON_RULE_ROUNDS` = 5 輪，超過報錯）。
-  - `data/lexicon/names-kept-c.tsv`（仿 `data/packs/acg-kept-c.tsv`，CC BY-SA 4.0，建置輸入不隨 App 內附）：三欄以 Tab 分隔（`讀音\t名字詞\t被擠下的詞庫詞`），讀音採空白分隔音節以對齊 `acg-kept-c.tsv` 與 `detect_collisions` 鍵格式。載入時嚴格檢查三欄格式、音節數等於名字詞字數且 `(讀音, 名字詞)` 不重複，不符即中止。僅收已出貨之 10 筆名單詞（`卜蜂`、`臺中一中`、`臺南大學`、`臺灣電視`、`投高`、`南僑`、`歌林`、`國巨`、`爭鮮`、`映泰`），在 `(c)` 迴圈內對符合 `(讀音, 詞)` 之項目豁免自動剔除；後段彙整未處置清單 `col` 時僅略過 `e[1] == "c"` 且 `(r, w)` 屬於 `kept_c` 之項目，同一讀音上任何類型 `(a)` 或 `with_pack` 衝突仍完整保留檢查不遮蔽；`names.json["kept_c"]` 記錄實際觸發並豁免之不重複 `(讀音, 詞)` 對數。未列於 `names-kept-c.tsv` 的新詞一旦觸發類型 `(c)` 仍一律自動剔除。
+  - `data/lexicon/names-kept-c.tsv`（仿 `data/packs/acg-kept-c.tsv`，CC BY-SA 4.0，建置輸入不隨 App 內附）：三欄以 Tab 分隔（`讀音\t名字詞\t被擠下的詞庫詞`），讀音採空白分隔音節以對齊 `acg-kept-c.tsv` 與 `detect_collisions` 鍵格式。載入時嚴格檢查三欄格式、音節數等於名字詞字數且 `(讀音, 名字詞)` 不重複，不符即中止。僅收已出貨之 22 筆名單詞（原 `9118acbf` 10 筆：`卜蜂`、`臺中一中`、`臺南大學`、`臺灣電視`、`投高`、`南僑`、`歌林`、`國巨`、`爭鮮`、`映泰`；加基準 `b02483ed` 12 筆：`臺北大學站`、`臺北流行音樂中心`、`臺北捷運`、`臺北小巨蛋`、`臺北市立大學`、`臺南文化中心`、`臺企銀`、`臺中高鐵站`、`臺中捷運`、`高鐵臺中站`、`酷澎`、`味王`），在 `(c)` 迴圈內對符合 `(讀音, 詞)` 之項目豁免自動剔除；後段彙整未處置清單 `col` 時僅略過 `e[1] == "c"` 且 `(r, w)` 屬於 `kept_c` 之項目，同一讀音上任何類型 `(a)` 或 `with_pack` 衝突仍完整保留檢查不遮蔽；`names.json["kept_c"]` 記錄實際觸發並豁免之不重複 `(讀音, 詞)` 對數。未列於 `names-kept-c.tsv` 的新詞一旦觸發類型 `(c)` 仍一律自動剔除。
 - 類型 (a)：名單內同音，要在 `names-collisions.tsv` 有處置（欄位：讀音、保留的詞、排除的詞、理由；排除欄寫 `+詞` 表示兩個都留，`+` 後面是另一個留下的詞；同讀音的先後照列出現的順序，保留的詞在前）。涉及基底同音且會拆斷既有較長已出貨詞之衝突（如舊學校重定向 `大里高中` 撞基底 `大理高中`），於 `names-collisions.tsv` 明列排除。
 - 名字與動漫詞包的詞同音（詞包預設開）：名字把詞包詞擠下第一名時一律當未處置的 (a)；處置列可以把詞包詞排在最前面、名字用 `+` 留著，這時名字在那個讀音的分數最多是「詞包詞的分數 − `TIE`」（`below_pack`）。
 - 未處置的列寫到 `build/names/collisions.txt`；`names.json` 的 `unresolved_collision_readings` 要是 0 才合併。
@@ -362,10 +362,10 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 
 ### 3.5 創作者、店家、軟體與學校名字（`--append-creators`，檔尾追加）
 
-- 來源檔 `names-creators.tsv`（實況主、YouTuber、VTuber、節目與頻道名、戲劇與電影作品名與角色、歌曲、新聞與運動人物，含台灣以外中文圈的名人，226 詞；標籤 `creator`）與 `names-stores.tsv`（店家、餐廳、飯店、企業、軟體，243 詞，含前批跨 6 個月熱詞檢出併入之 `凱渥`、`威京集團`，以及使用者投稿（issue #194）的 `圖奇`、`健保快易通`、`莫德納`、`隱適美`、`星巴`；標籤 `store`）與 `names-schools.tsv`（學校名稱與學校縮寫，1 詞；標籤 `school-list`）：欄位為詞、讀音（音節以空白分隔）、備註，可選的第四欄加分；`#` 開頭與空行略過；CRLF 照 LF 讀。
+- 來源檔 `names-creators.tsv`（實況主、YouTuber、VTuber、節目與頻道名、戲劇與電影作品名與角色、歌曲、新聞與運動人物，含台灣以外中文圈的名人，226 詞；標籤 `creator`）與 `names-stores.tsv`（店家、餐廳、飯店、企業、軟體，492 詞，含前批跨 6 個月熱詞檢出併入之 `凱渥`、`威京集團`，以及使用者投稿（issue #194）的 `圖奇`、`健保快易通`、`莫德納`、`隱適美`、`星巴`；標籤 `store`）與 `names-schools.tsv`（學校名稱與學校縮寫，1 詞；標籤 `school-list`）：欄位為詞、讀音（音節以空白分隔）、備註，可選的第四欄加分；`#` 開頭與空行略過；CRLF 照 LF 讀。
 - 追加模式不重建既有名單：`names-add.tsv`／`names-sources.tsv` 去掉 `creator`、`store`、`school-list` 列後逐位元組保留，檔尾依序接 creator、store、school-list 的列（`names` → `creator` → `store` → `school-list`）；重跑換掉的是這三種標籤的列；三個來源檔都不存在或沒有資料列時什麼都不碰；`names.json` 的 `sources` 分別計三種標籤，拿掉 `school-list` 鍵後和沒有 `school-list` 列時相同。完整重建（不帶 `--append-creators`、`--out` 是詞庫資料夾）也會接著追加。追加不連網、不讀快取。
-- 每列要：詞是 2–10 個漢字、字數在分數表裡、不在 `taken`（基底、`overlay-add.tsv`、`sandhi-add.tsv`、名單其他列、全部 5 個詞包詞檔、前面的列）；讀音音節數等於字數，每個音節都是基底裡那個字的讀音（輕聲音節允許該字同音節的任何聲調）；同一個（詞, 讀音）重複中止。同一個詞可以有不同讀音的好幾列（只限同標籤）；店家不能用 creator 已有的詞、`school-list` 不能用 creator 或 store 已有的詞（換讀音也不行）。不符就中止並指出路徑與行號。
-- 被擋掉（印到 stderr、不中止）：詞已在迷因詞包；讀音等於 `names` 既有列的讀音；店家的讀音等於 creator 列的讀音；`school-list` 的讀音等於 creator 或 store 列的讀音。經 §3.2 主流程對 `creator`/`store` 字串與讀音鍵預先讓位保護後，目前的 `creator` 226 詞（230 列）與 `store` 243 詞（243 列）追加時零筆被擋（完整重建時的零筆被擋是在 166／231 筆那一批量的）。
+- 每列要：詞是 2–10 個漢字、字數在分數表裡、不在 `taken`（基底、`overlay-add.tsv`、`sandhi-add.tsv`、名單其他列、全部 5 個詞包詞檔、前面的列）；讀音音節數等於字數，每個音節都屬於該字的合法讀音集合（`base_char_readings(base)` 基底單字讀音 ∪ 基底多字詞中實際出現的 `(字, 音節)` ∪ `overlay-add.tsv` 非 `colloq` 單字列；缺 `overlay-add.tsv` 時視為空集合；輕聲音節允許該字同音節的任何聲調）；同一個（詞, 讀音）重複中止。同一個詞可以有不同讀音的好幾列（只限同標籤）；店家不能用 creator 已有的詞、`school-list` 不能用 creator 或 store 已有的詞（換讀音也不行）。不符就中止並指出路徑與行號。
+- 被擋掉（印到 stderr、不中止）：詞已在迷因詞包；讀音等於 `names` 既有列的讀音；店家的讀音等於 creator 列的讀音；`school-list` 的讀音等於 creator 或 store 列的讀音。經 §3.2 主流程對 `creator`/`store` 字串與讀音鍵預先讓位保護後，目前的 `creator` 226 詞（230 列）與 `store` 492 詞（503 列）追加時零筆被擋（完整重建時的零筆被擋是在 166／231 筆那一批量的）。
 - 分數 = 同字數的 `length_scores` + `NAMES_BONUS` + 加分 − 同標籤同讀音的名次 × `SLANG_BEHIND`（1.0）。檔案順序就是名次，工具不依備註的數字重排。加分必須是有限值、≥ 0，且只能放在同讀音的第一列。模型看過的詞被封頂，加分無效。含「一」「不」的詞照 `overlay_rows` 附變調列。
 - 收錄準則（來源檔的內容準則，工具不檢查）：名字取網友常打的中文寫法，純英文帳號與混字母的不收；台灣公開論壇的文章與推文用量（分區 ≥ 3、文章 ≥ 10，只取詞與計數）；同讀音的詞庫詞用量 ≥ 名字的不收；店家另外要出貨解碼器現在打錯、用量多於原本的第一名（例外：軟體名稱「善解」「善解輸入法」「唯音」「唯音輸入法」是本專案與合作輸入法的名稱，人工補、不看論壇用量，善解兩列原本就打得對，收進來是為了固定下來）；用量是子字串計數，被更長字串（全名、地名）灌水的短稱不收（`school-list` 用固定算法：更長字串清單先寫成檔、記雜湊再數，命中落在更長字串之內的不算）；名字字串來自外部語言模型的建議與人工補，只取名稱。逐詞指定收錄的名字不看論壇用量，也不加分。
 - 驗證：`tools/test_build_names.py` 的 `AppendCreators`（既有列逐位元組不變且雜湊固定、同讀音的名次扣分、各種無效列、被擋列不中止、店家與 creator 的互斥、`school-list` 的順序與讀音互斥、CRLF、第四欄加分、來源檔缺或空時完全不動）、`MainRebuild`。
@@ -377,7 +377,7 @@ SHANJIE_TW_CLEAN=off python3 tools/build_overlay.py --tails-only --supplement --
 ### 3.7 抓取、重現與驗證
 
 - 抓取只連 `zh.wikipedia.org`、`www.wikidata.org` 的 `/w/api.php`，`raw.githubusercontent.com`（只限 NSI 那個 commit 的 `data/brands/` 路徑），`stats.moe.gov.tw` 的 CSV，以及 `OPEN_DATA_HOSTS` 註冊的 23 個台灣政府開放資料主機（`apiservice.mol.gov.tw`、`cloud.culture.tw`、`data.cip.gov.tw`、`data.kcg.gov.tw`、`data.moa.gov.tw`、`data.ntpc.gov.tw`、`data.tainan.gov.tw`、`data.taipei`、`file.moc.gov.tw`、`info.nhi.gov.tw`、`ins-info.ib.gov.tw`、`media.taiwan.net.tw`、`mopsfin.twse.com.tw`、`newdatacenter.taichung.gov.tw`、`ods.railway.gov.tw`、`opdadm.moi.gov.tw`、`opendata.tycg.gov.tw`、`stat.fsc.gov.tw`、`www.banking.gov.tw`、`www.ida.gov.tw`、`www.mnd.gov.tw`、`www.tgos.tw`、`www.twse.com.tw`；皆嚴格要求 `https`、無 port、無 userinfo）；其他網址與轉址到清單外都拒絕。限速、User-Agent、`maxlag` 沿用動漫詞包的 `Api`（每秒 ≤ 1 個請求），遇 `HTTP 429`/`503` 依 `Retry-After` 標頭禮貌休眠重試；維基標題查詢以每批 50 筆 `action=query`（`inprop=displaytitle|varianttitles`）為主，僅含 `Template:NoteTA` 或缺 `zh-tw` 標題之條目回退單頁 `action=parse`，批次鍵依排序標題決定以確保離線 100% 命中快取；一次建置請求 ≤ `MAX_REQUESTS`（3,500）、快取 ≤ `MAX_CACHE`（500,000,000 位元組，僅計入活抓快取目錄，不計入唯讀 `--open-data-dir`），超過中止。`--offline` 只讀快取；本地開放資料一律經 `--open-data-dir` 讀取預解檔並逐檔校驗 `SHA256SUMS`，缺檔或雜湊不符即中止。
-- 同一份快取離線建兩次，三個輸出檔逐位元組相同；建置前後 `names-collisions.tsv` 不變；`names.json` 中 `opendata` 全部 47 份資料集皆須滿足 `emitted > 0` 且 `kept_c == 10`。
+- 同一份快取離線建兩次，三個輸出檔逐位元組相同；建置前後 `names-collisions.tsv` 不變；`names.json` 中 `opendata` 全部 47 份資料集皆須滿足 `emitted > 0` 且 `kept_c == 22`。
 - 測試（`make test-python`；`tools/test_build_names.py`，夾具由真實的 NSI、名錄與 5 類開放資料裁剪，且 `build()` 支援注入參數於無快取的 CI 環境隔離執行）：`Rules`（`locationSet`、取名順序、簡體判斷、名錄只取最大學年度、後綴、簡稱、各字數的分數、5 類開放資料解析器與 `NHI_AS_OF` 固定截止日）、`Fetching`／`RateLimitRetry`／`TwTitlesBatch`（允許清單含 23 個 `OPEN_DATA_HOSTS`、轉址、請求與快取上限、`HTTP 429/503 Retry-After`、50 筆批次與 `NoteTA` 回退及離線重現、離線與 `SHA256SUMS` 校驗）、`KeptC`（`names-kept-c.tsv` 三欄與音節／重複列驗證、`(c)` 豁免與 `manifest["kept_c"]` 計數、同讀音類型 `(a)` 與 `with_pack` 衝突不被遮蔽）、`Build`（每個來源與過濾、傳記子分類排除、`hospital-abbr` 重定向、9 份詞庫／詞包詞檔任何讀音下的詞都不收、尾端交集檢查會中止、`creator`/`store`/`school-list` 讀音讓位保護、已提交的 `names-add.tsv` 與其他層沒有交集且分數有限、讀音表、(a)(c) 衝突與處置、兩次建置逐位元組相同、manifest）。
 - CI 的「Names lexicon builder」步驟跑整個 `tools/test_build_names.py`。
 

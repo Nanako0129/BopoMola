@@ -211,6 +211,7 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
                 && LOCKS.load(Ordering::Acquire) == 0
                 && !crate::client::attempted()
                 && !crate::cand::attempted()
+                && !crate::keypad::attempted()
                 && !crate::modehint::attempted()
                 && !crate::langbar::attempted()
                 && !crate::tip::attempted()
