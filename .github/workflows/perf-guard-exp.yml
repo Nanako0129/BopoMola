@@ -30,26 +30,46 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/fetch-models.sh
-      - name: Ten runs, then five with the scratch memory committed up front
+      - name: Passes as it is; each mutant fails its own limit
         run: |
           set -euo pipefail
           t=(cargo test --release --locked -p core --test mmap_rss -- --exact engine_startup_and_profile_switch_rss_hygiene)
-          for i in {1..10}; do echo "now $i"; "${t[@]}"; done
-          python3 - <<'PY'
+          for i in {1..3}; do echo "now $i"; "${t[@]}"; done
+          fails() {   # name, the text the assertion must say
+            if "${t[@]}" > out.txt 2>&1; then cat out.txt; echo "::error::$1 passed"; exit 1; fi
+            grep -E '^e2e_private|PrivateUsage grew' out.txt || { cat out.txt; exit 1; }
+            grep -q "PrivateUsage grew .* in $2" out.txt || { cat out.txt; echo "::error::$1 failed for another reason"; exit 1; }
+            echo "mutant caught: $1"
+          }
+          mutate() {
+            git checkout -q -- core/src/tinylm.rs
+            python3 - "$1" "$2" <<'PY'
+          import sys
           p = "core/src/tinylm.rs"
           s = open(p, encoding="utf-8").read()
-          a = "            let _ = cap;\n            Self::with_heap_capacity(None)\n"
-          assert s.count(a) == 1
-          open(p, "w", encoding="utf-8", newline="\n").write(s.replace(a, "            Self::with_heap_capacity(cap)\n"))
+          a, b = (x.replace("\\n", "\n") for x in sys.argv[1:])
+          assert s.count(a) == 1, s.count(a)
+          open(p, "w", encoding="utf-8", newline="\n").write(s.replace(a, b))
           PY
-          for i in {1..5}; do echo "mutant $i"; "${t[@]}" || true; done
+          }
+          mutate '            let _ = cap;\n            Self::with_heap_capacity(None)\n' '            Self::with_heap_capacity(cap)\n'
+          fails "scratch committed whole" "the first rerank"
+          mutate 'crate::engine::AssetMode::MemoryFirst => TinyLm::load_staged(path, true)?,' 'crate::engine::AssetMode::MemoryFirst => { std::mem::forget(std::fs::read(path)); TinyLm::load_staged(path, true)? }'
+          fails "tinylm.sjtl kept on the heap" "load_tinylm"
 
   latency:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: trial, base: 01376d66ceb6089a6325d099f5f35fbc5f45095a, head: 01376d66ceb6089a6325d099f5f35fbc5f45095a }
+          - { name: same-1, base: 01376d66ceb6089a6325d099f5f35fbc5f45095a, head: 01376d66ceb6089a6325d099f5f35fbc5f45095a }
+          - { name: same-2, base: 01376d66ceb6089a6325d099f5f35fbc5f45095a, head: 01376d66ceb6089a6325d099f5f35fbc5f45095a }
+          - { name: same-3, base: 01376d66ceb6089a6325d099f5f35fbc5f45095a, head: 01376d66ceb6089a6325d099f5f35fbc5f45095a }
+          - { name: same-4, base: 01376d66ceb6089a6325d099f5f35fbc5f45095a, head: 01376d66ceb6089a6325d099f5f35fbc5f45095a }
+          - { name: same-5, base: 01376d66ceb6089a6325d099f5f35fbc5f45095a, head: 01376d66ceb6089a6325d099f5f35fbc5f45095a }
+          - { name: same-6, base: 01376d66ceb6089a6325d099f5f35fbc5f45095a, head: 01376d66ceb6089a6325d099f5f35fbc5f45095a }
+          - { name: same-7, base: 01376d66ceb6089a6325d099f5f35fbc5f45095a, head: 01376d66ceb6089a6325d099f5f35fbc5f45095a }
+          - { name: same-8, base: 01376d66ceb6089a6325d099f5f35fbc5f45095a, head: 01376d66ceb6089a6325d099f5f35fbc5f45095a }
     name: latency ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90

@@ -4,6 +4,7 @@
 Both arms replay the same public rows with their own `shanjie-replay` over the precompiled files their own `shanjie-eval` builds, as a release
 ships them. The arms alternate and swap order every round, one process at a time. A key's time in an arm is its least over the rounds, so the noise
 of a shared runner mostly drops out while a key that is slow every time stays slow. Then the two arms are compared key by key.
+The rerank is not timed by `--key-times`, so it runs once per row (`--rerank final`): after every key it would take most of the run.
 
 A report, not a gate: exit 0 also when it says SLOWER. Exit 2 when anything could not be measured (a failed build or run, a time limit, a source that
 is not `mmap`, a different number of rows, a cell without a paired key), so that a broken run never reads as "not slower".
@@ -151,7 +152,7 @@ def measure(trees, sets, rounds, out):
                     for arm in (("base", "head"), ("head", "base"))[r % 2]:
                         name = "%s-%s-r%d-%s" % (s, setting, r + 1, arm)
                         times = os.path.join(out, name + ".times")
-                        err = run(name, [os.path.join(trees[arm], "target/release/shanjie-replay"), "--rows", rows, "--profile", "chat", "--rerank", "each",
+                        err = run(name, [os.path.join(trees[arm], "target/release/shanjie-replay"), "--rows", rows, "--profile", "chat", "--rerank", "final",
                                          *extra, *flags[arm], "--key-times", times], trees[arm], out, T_RUN)
                         check_sources(err)
                         with open(times) as f:
