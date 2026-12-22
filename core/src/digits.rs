@@ -31,7 +31,7 @@ pub const RHO: f64 = 7.0;
 pub const RHO_SYM: f64 = 4.0;
 /// `RHO` for a whole run of two digit keys and a tone key read in column order (docs/spec/english-mixed.md §7.3: `8 1 7` for ㄅㄚ˙): no digit stays in front, and the
 /// engine turns the syllable back into its digits when the keys right behind it are digits for good (§7.4 "復原"), so it can be lower than `RHO`.
-pub const RHO_RUN: f64 = 5.0;
+pub const RHO_RUN: f64 = 5.5;
 /// Penalty (log10) for absorbing a single stray duplicate digit key between two identical syllables (docs/spec/english-mixed.md §7.4, issue #382).
 /// Calibrated on the shipping bigram model + digits.tsv: catches rapid same-syllable rollovers (`哈+[8]c8_` 12.17, `哈哈+[8]c8_` 10.91, `來+[9]x96` 11.01, `看+[0]d04` 10.60, `買+[9]a93` 11.50, `嗨+[9]c9_` 15.70) while keeping rare same-syllable measure-word digits (`發+8發` 10.01, `家+8家` 9.83, `台+9台` 5.81, `年+0年` 5.59).
 pub const RHO_DUP: f64 = 10.5;

@@ -1705,8 +1705,8 @@ fn issue_349_exact_replay_default_and_zhuyin_first() {
 }
 
 /// A5 compound-word continuation is off by default: behind a word (typed or in the left context) the digit keys are scored without the compound.
-/// Two digit keys and a tone key are a syllable where RHO_RUN says so (`老闆`, `車站`, `回答`: DIGIT-RUN-REORDER-1), the others stay digits
-/// (closed by the space bar, or behind a word that numbers follow). With B1 ON (A5 and B1 together)
+/// Two digit keys and a tone key are a syllable where RHO_RUN says so (`老闆`, `車站` behind 火: DIGIT-RUN-REORDER-1), the others stay digits
+/// (`車054` with nothing in front, `回826`, closed by the space bar, or behind a word that numbers follow). With B1 ON (A5 and B1 together)
 /// the same keys decode as the compound (`老闆`, `上班`, `帳單`, `車站`, `土地版`, `回答`).
 #[test]
 fn a5_compound_continuation_and_negative_guards() {
@@ -1715,15 +1715,15 @@ fn a5_compound_continuation_and_negative_guards() {
         ("", "x l 3 0 1 3", "老闆", vec!["ㄌㄠˇ", "ㄅㄢˇ"]),
         ("", "g ; 4 0 1 _", "上01 ", vec!["ㄕㄤˋ", "_punct_0", "_punct_1", "_punct_ "]),
         ("", "5 ; 4 0 2 _", "帳02 ", vec!["ㄓㄤˋ", "_punct_0", "_punct_2", "_punct_ "]),
-        ("", "t k _ 0 5 4", "車站", vec!["ㄔㄜ", "ㄓㄢˋ"]),
+        ("", "t k _ 0 5 4", "車054", vec!["ㄔㄜ"]),
         ("", "w j 3 2 u 4 0 1 3", "土地013", vec!["ㄊㄨˇ", "ㄉㄧˋ"]),
-        ("", "c j o 6 8 2 6", "回答", vec!["ㄏㄨㄟˊ", "ㄉㄚˊ"]),
+        ("", "c j o 6 8 2 6", "回826", vec!["ㄏㄨㄟˊ"]),
         ("火", "t k _ 0 5 4", "車站", vec!["ㄔㄜ", "ㄓㄢˋ"]),
         ("12點", "0 1 4", "014", vec![]),
-        ("地", "0 1 3", "版", vec!["ㄅㄢˇ"]),
+        ("地", "0 1 3", "013", vec![]),
         ("約", "0 2 4", "024", vec![]),
         ("帝", "0 1 3", "版", vec!["ㄅㄢˇ"]),
-        ("弟", "0 1 3", "版", vec!["ㄅㄢˇ"]),
+        ("弟", "0 1 3", "013", vec![]),
     ] {
         let (pre, _) = screens(&mut e, left, script);
         assert_eq!(pre.last().unwrap(), want_default, "default (A5 off) {left:?} {script}");
@@ -1983,6 +1983,7 @@ fn a_hurried_digit_row_syllable_and_the_numbers_beside_it() {
             ("我們走", "8 1 7", "吧"),
             ("電話", "8 1 4 3 4 5 6 7", "81434567"),
             ("高鐵", "0 1 3 4", "0134"),
+            ("高鐵", "8 1 3 4", "8134"),
             ("分機", "0 1 3 4", "0134"),
             ("路", "8 1 4 c l 4", "814號"),
             // Not this rule's: closed by the space bar, a digit in front, no context.
@@ -2172,9 +2173,11 @@ fn a_turn_back_never_reaches_the_unit_cap() {
 }
 
 /// The syllable made a word with the character before or behind it: turned back, that character is what it was, and typing on frees nothing more than it does
-/// without the rule.
+/// without the rule. The penalty is set here, below `RHO_RUN`, so that every row is read as a syllable first.
 #[test]
 fn a_turn_back_leaves_the_words_around_it() {
+    let mut on = app();
+    on.set_digit_run_reorder(Some(5.0));
     for (left, script) in [
         ("", "j i 3 2 k 7 2 u 0 4 c j 8 4 g 4 9 2 4 2 3 6 4 5 g 4"),
         ("", "c l 4 a 8 3 g 4 9 2 4 2 3 6 4 g 4"),
@@ -2189,7 +2192,7 @@ fn a_turn_back_leaves_the_words_around_it() {
         ("", "s 0 6 u . 3 BS 0 5 4 4 5 7 BS Right"),
         ("他說", "v u . _ u 4 Left Down Right Enter 0 5 4 6 1 4 BS Right"),
     ] {
-        let (a, sent_a) = screens(&mut app(), left, script);
+        let (a, sent_a) = screens(&mut on, left, script);
         let (b, sent_b) = screens(&mut app_without_run_reorder(), left, script);
         assert_eq!(sent_a, sent_b, "{left} {script}");
         assert_ne!(a, b, "{left} {script}: nothing was read as a syllable");
