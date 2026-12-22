@@ -2116,6 +2116,34 @@ fn a_turn_back_in_the_middle_of_a_composition() {
     assert_eq!(got, learned(app_without_run_reorder()));
 }
 
+/// Pending learns dropped between the syllable and the digits behind it (learning paused, everything cleared) do not come back with the digits.
+#[test]
+fn a_turn_back_brings_no_dropped_learn_back() {
+    // 小朋友 picked over the word shown.
+    let learned = |mut e: Engine, between: &dyn Fn(&mut Engine)| {
+        e.set_learning(true);
+        run(&mut e, "s 0 6 e j i 6 v u l 3 Down Right Enter 8 1 7");
+        between(&mut e);
+        let sent = run(&mut e, "3 4 Right Enter").commit;
+        (sent, e.learner().records().iter().map(|r| r.word.clone()).collect::<Vec<_>>())
+    };
+    let (sent, words) = learned(app(), &|_| {});
+    assert!(sent.ends_with("小朋友81734") && words == ["小朋友"], "{sent} {words:?}");
+    let pause = |e: &mut Engine| {
+        e.set_learning(false);
+        e.set_learning(true);
+    };
+    // An error without a store; the pending learns go either way.
+    let clear = |e: &mut Engine| {
+        let _ = e.learning_clear();
+    };
+    for between in [&pause as &dyn Fn(&mut Engine), &clear] {
+        assert_eq!(learned(app(), between).1, Vec::<String>::new());
+        assert_eq!(learned(app_without_run_reorder(), between).1, Vec::<String>::new());
+    }
+    assert_eq!(learned(app(), &pause), learned(app_without_run_reorder(), &pause));
+}
+
 /// Near the unit cap (key scheme 1 has the low one) a run without room to turn back is not read as a syllable, so the number is what it is without the rule,
 /// and no key of it sends more than it does there.
 #[test]
@@ -2157,6 +2185,9 @@ fn a_turn_back_leaves_the_words_around_it() {
         ("", "r u l _ g 4 Left 9 2 4 3 4 5 g 4"),
         // A Backspace left a fixed piece in front of it.
         ("", "r u l _ g 4 BS 9 2 4 3 4 5 g 4"),
+        // The words around it only show whether they are still fixed when nothing but digits is typed on: a piece of a Backspace, and a word a pick fixed.
+        ("", "s 0 6 u . 3 BS 0 5 4 4 5 7 BS Right"),
+        ("他說", "v u . _ u 4 Left Down Right Enter 0 5 4 6 1 4 BS Right"),
     ] {
         let (a, sent_a) = screens(&mut app(), left, script);
         let (b, sent_b) = screens(&mut app_without_run_reorder(), left, script);

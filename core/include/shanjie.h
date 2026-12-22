@@ -549,7 +549,7 @@ int32_t shanjie_engine_set_english_reversal_guard(ShanjieEngine *engine, uint32_
 //   closing digit-row syllables score with zero reorder penalty instead of RHO (RHO_RUN for two digit keys and a tone key; a run that
 //   starts with `.` `/` `-` has RHO_SYM; all go to zero); numbers with leading digits (d >= 1) and late rejoin keep RHO. With 0 or 1, a
 //   syllable of two digit keys and a tone key turns back into its digits when the keys right behind it prove to be digits
-//   (docs/spec/english-mixed.md §7.4). The compound-word continuation (A5: a Han
+//   and the composition has room for them (docs/spec/english-mixed.md §7.4). The compound-word continuation (A5: a Han
 //   prefix that forms a lexicon compound with the reversed syllable raises its model score) takes effect only with this switch on, so
 //   with 0 (the default) A5 changes no digit decision (the Down-list item after digit tokens reads the last Han characters
 //   before them either way, docs/spec/english-mixed.md §7.7). Call it after every engine creation when enabled.

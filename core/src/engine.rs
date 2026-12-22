@@ -4234,6 +4234,16 @@ impl Engine {
         self.left_full.chars().count()
     }
 
+    /// The fixed words' pending learns go (docs/spec/learning.md §3, §9.2), also those of the state a digit-row syllable may turn back to (`Reread::fixed`).
+    fn drop_pending_learns(&mut self) {
+        let kept = self.reread.iter_mut().flat_map(|r| r.fixed.iter_mut());
+        self.fixed.iter_mut().chain(kept).for_each(|f| {
+            f.pre = None;
+            f.displaced_new.clear();
+            f.mixed.picked = 0;
+        });
+    }
+
     /// docs/spec/learning.md §3: off by default. Turning it off drops pending learns; a span is learned only if the flag was
     /// on both when it was chosen and at commit. It never makes a rerank job stale (docs/spec/semantic-rerank.md §6.2):
     /// the flag does not change decoding, which reads the learner whenever it is non-empty; it only decides
@@ -4244,11 +4254,7 @@ impl Engine {
     pub fn set_learning(&mut self, on: bool) {
         self.learning = on;
         if !on {
-            self.fixed.iter_mut().for_each(|f| {
-                f.pre = None;
-                f.displaced_new.clear();
-                f.mixed.picked = 0;
-            });
+            self.drop_pending_learns();
             self.flypy.confirmed.iter_mut().for_each(|c| {
                 c.displaced = None;
                 c.displaced_new.clear();
@@ -4318,11 +4324,7 @@ impl Engine {
             self.must_rewrite = true;
         }
         self.learner.clear();
-        self.fixed.iter_mut().for_each(|f| {
-            f.pre = None;
-            f.displaced_new.clear();
-            f.mixed.picked = 0;
-        });
+        self.drop_pending_learns();
         self.flypy.confirmed.iter_mut().for_each(|c| {
             c.displaced = None;
             c.displaced_new.clear();
@@ -5232,6 +5234,7 @@ impl Engine {
         if self.tone3 && !on {
             // A fixed word only the colloquial rows have under its reading (docs/spec/decoder.md §8.7) is no word of the lexicon read with the switch off: unfixed,
             // so its syllables are free like the rest.
+            self.reread = None; // its fixed words are from before this
             let (syls, lex) = (&self.syls, &self.lex);
             self.fixed.retain(|f| {
                 let r = &syls[f.start..f.end];
