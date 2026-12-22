@@ -2116,15 +2116,55 @@ fn a_turn_back_in_the_middle_of_a_composition() {
     assert_eq!(got, learned(app_without_run_reorder()));
 }
 
-/// Near the cap of units nothing is turned back, so turning back never sends the composition.
+/// Near the unit cap (key scheme 1 has the low one) a run without room to turn back is not read as a syllable, so the number is what it is without the rule,
+/// and no key of it sends more than it does there.
 #[test]
 fn a_turn_back_never_reaches_the_unit_cap() {
-    let mut e = app();
-    for (n, want) in [(118usize, "8173"), (119, "吧3")] {
-        let script = format!("{} y . 3 8 1 7 3", "a 8 _ ".repeat(n));
-        let (pre, commit) = screens(&mut e, "", &script);
-        assert!(commit.is_empty(), "{n}");
-        assert!(pre.last().unwrap().ends_with(want), "{n}: {}", pre.last().unwrap());
+    let (mut e, mut off) = (app(), app_without_run_reorder());
+    for (scheme, last_read, sizes) in [(0, 113usize, [113usize, 114, 122, 126]), (1, 17, [17, 18, 26, 30]), (2, 113, [113, 114, 122, 126])] {
+        e.set_key_scheme(scheme).unwrap();
+        off.set_key_scheme(scheme).unwrap();
+        for n in sizes {
+            e.reset(ResetMode::Discard);
+            off.reset(ResetMode::Discard);
+            let before = format!("{} y . 3", "a 8 _ ".repeat(n));
+            for e in [&mut e, &mut off] {
+                run(e, &before);
+            }
+            let read = run(&mut e, "8 1 7");
+            let off_read = run(&mut off, "8 1 7");
+            assert_eq!(read.preedit.ends_with('吧'), n <= last_read, "scheme {scheme}, {n}: {}", read.preedit);
+            assert_eq!(read.commit, off_read.commit, "scheme {scheme}, {n}");
+            for k in ["3", "4", "5", "6"] {
+                let (a, b) = (run(&mut e, k), run(&mut off, k));
+                assert_eq!((a.commit, a.preedit), (b.commit, b.preedit), "scheme {scheme}, {n}, {k}");
+            }
+        }
+    }
+}
+
+/// The syllable made a word with the character before or behind it: turned back, that character is what it was, and typing on frees nothing more than it does
+/// without the rule.
+#[test]
+fn a_turn_back_leaves_the_words_around_it() {
+    for (left, script) in [
+        ("", "j i 3 2 k 7 2 u 0 4 c j 8 4 g 4 9 2 4 2 3 6 4 5 g 4"),
+        ("", "c l 4 a 8 3 g 4 9 2 4 2 3 6 4 g 4"),
+        ("電話", "g 4 9 2 4 2 3 6 4 5 8 g 4"),
+        ("", "r u l _ 9 2 4 3 g 4"),
+        // The cursor in front of 表 and of 世: the syllable goes in between two words.
+        ("", "g 4 1 u l 3 Left 9 2 4 2 3 6 4 5 g 4"),
+        ("", "r u l _ g 4 Left 9 2 4 3 4 5 g 4"),
+        // A Backspace left a fixed piece in front of it.
+        ("", "r u l _ g 4 BS 9 2 4 3 4 5 g 4"),
+    ] {
+        let (a, sent_a) = screens(&mut app(), left, script);
+        let (b, sent_b) = screens(&mut app_without_run_reorder(), left, script);
+        assert_eq!(sent_a, sent_b, "{left} {script}");
+        assert_ne!(a, b, "{left} {script}: nothing was read as a syllable");
+        assert_eq!(a.last(), b.last(), "{left} {script}");
+        let same_from = a.iter().zip(&b).rposition(|(x, y)| x != y).unwrap() + 1;
+        assert!(a.len() - same_from >= 3, "{left} {script}: {a:?} {b:?}");
     }
 }
 

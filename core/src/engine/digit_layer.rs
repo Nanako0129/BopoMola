@@ -47,11 +47,17 @@ pub(super) struct Reread {
     /// The syllable they made, and the unit it is.
     pub syl: String,
     pub at: usize,
+    /// The fixed words just before the syllable went in: putting it in, or taking it out as a deletion does, can free or fix words around it.
+    pub(super) fixed: Vec<Fixed>,
 }
 
 /// The most units one key can add behind a `Reread` syllable, the two the digits add to it included (a buffer, the flushed key, the syllable): with fewer
 /// free units than this nothing is turned back, so turning back never sends the composition.
 const REREAD_ROOM: usize = 8;
+
+/// The free units `RHO_RUN` asks for: the syllable, a whole buffer behind it, and `REREAD_ROOM`. With fewer the run costs `RHO`, so near the unit cap (31 units
+/// in key scheme 1) a number whose first three keys read as a syllable stays a number.
+const RUN_ROOM: usize = 1 + MAX_BUF + REREAD_ROOM;
 
 /// One rejoin test the engine made at a closing key, for the golden test of the inputs (test and tool hook): what it handed to `Scorer::late_decision` and got back.
 #[derive(Clone, PartialEq)] // no Debug: holds input text (R2)
@@ -282,7 +288,8 @@ impl Engine {
     pub(super) fn digit_env(&mut self) -> Option<DigitEnv> {
         let (st, table) = (self.lm.clone()?, self.digit_table.clone()?);
         let key = (Arc::as_ptr(&st.capped) as usize, st.lm.identity());
-        let reorder = self.english_reversal_guard.then_some((self.reorder.0, self.reorder.1, self.run_reorder.unwrap_or(self.reorder.0)));
+        let rho_run = self.run_reorder.filter(|_| self.has_room(RUN_ROOM)).unwrap_or(self.reorder.0);
+        let reorder = self.english_reversal_guard.then_some((self.reorder.0, self.reorder.1, rho_run));
         if let Some(c) = self.digit_cache.clone().filter(|c| c.key == key) {
             return Some(DigitEnv { st, table, cache: c, profile: self.profile, reorder, reuse_on: self.digit_reuse });
         }
@@ -530,10 +537,10 @@ impl Engine {
             let tail = run.buf[m..run.buf.len() - 1].to_vec();
             // docs/spec/english-mixed.md §7.4 "復原": the whole run became a syllable its keys do not spell in order.
             let reread = (self.run_reorder.is_some() && run.emitted.is_empty() && m == 0 && is_digit_run_syllable(&run.buf) && env.cache.legal.tail_units(&run.buf).is_none())
-                .then(|| (run.buf.clone(), run.ctx.clone()));
+                .then(|| (run.buf.clone(), run.ctx.clone(), self.fixed.clone()));
             let o = self.drun_finish(run, m, &tail, tone_no, commit)?;
-            if let (Some((keys, ctx)), true, Some(at)) = (reread, o.commit.is_empty(), self.cursor.checked_sub(1)) {
-                self.reread = Some(Reread { keys, ctx, syl: self.syls[at].clone(), at });
+            if let (Some((keys, ctx, fixed)), true, Some(at)) = (reread, o.commit.is_empty(), self.cursor.checked_sub(1)) {
+                self.reread = Some(Reread { keys, ctx, syl: self.syls[at].clone(), at, fixed });
             }
             return Ok(o);
         }
@@ -654,31 +661,37 @@ impl Engine {
     }
 
     /// docs/spec/english-mixed.md §7.4 "復原": the keys `certain`, right behind the `Reread` syllable, are digits for good. When one of them is 0-9 (a mark alone also follows a
-    /// syllable: `吧...`), the syllable was a number too: its three keys come back as digit tokens in its place, and the cursor stays behind what it was
-    /// behind. The unfinished syllable is not touched. Returns the record when that happened.
+    /// syllable: `吧...`), the syllable was a number too: the composition goes back to what it was before the syllable, and its three keys and the tokens
+    /// behind it go in as digit tokens, as if the syllable had never been read. The unfinished syllable is not touched. Returns the record when that happened.
     fn reread_restore(&mut self, certain: &[char]) -> Result<Option<Reread>, EngineError> {
         if !certain.iter().any(char::is_ascii_digit) {
             return Ok(None);
         }
-        let Some(r) = self.reread_in.take() else { return Ok(None) };
+        let Some(mut r) = self.reread_in.take() else { return Ok(None) };
         let end = self.cursor;
         let ok = self.english_reversal_guard
             && self.digits_active()
             && r.at < end
             && self.syls[r.at] == r.syl
             && self.syls[r.at + 1..end].iter().all(|u| digit_of(u).is_some())
-            && self.syls.len() + REREAD_ROOM <= self.unit_cap() - usize::from(self.key_scheme == 1);
+            && self.has_room(REREAD_ROOM);
         if !ok {
             return Ok(None);
         }
-        self.remove_syllable(r.at)?;
+        let behind: Vec<char> = self.syls[r.at + 1..end].iter().filter_map(|u| digit_of(u)).collect();
+        self.syls.drain(r.at..end);
+        self.fixed = std::mem::take(&mut r.fixed);
         self.cursor = r.at;
-        for &k in &r.keys {
+        for &k in r.keys.iter().chain(&behind) {
             self.insert_token(token_reading(k), Some(k.to_string()), None)?;
         }
-        self.cursor = end - 1 + r.keys.len();
         self.pred_dirty = true;
         Ok(Some(r))
+    }
+
+    /// Whether `n` more units stay below the count that sends the composition.
+    fn has_room(&self, n: usize) -> bool {
+        self.syls.len() + n < self.unit_cap()
     }
 
     /// `reread_restore` while `run` stays open: the keys that came back are the front of the run. Returns how many they are.

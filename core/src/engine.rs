@@ -1610,6 +1610,7 @@ struct CapSnap {
     frozen: Vec<(usize, usize)>,
 }
 
+#[derive(Clone)]
 struct Fixed {
     start: usize,
     end: usize,
