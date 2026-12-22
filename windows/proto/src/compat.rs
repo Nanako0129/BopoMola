@@ -10,10 +10,11 @@
 //!
 //! R2: messages carry typed text, so nothing here derives `Debug` but the version itself.
 
+use crate::wipe::Zeroed;
 use crate::{
-    decode_client, decode_hello, encode_server, header, ClientConfig, ClientMsg, Dec, Enc, Key, MenuAction, Out, PollResult, ServerMsg, T_BUSY,
+    decode_client, decode_hello, encode_server, header, out_room, polled_room, ClientConfig, ClientMsg, Dec, Enc, Key, MenuAction, Out, PollResult, ServerMsg, T_BUSY,
     T_CONFIG, T_GET_CONFIG, T_HELLO, T_KEY, T_MENU_ACTION, T_NOT_READY, T_OUT, T_PAGE, T_PICK, T_POLL, T_POLLED, T_REFUSE, T_RELEASE, T_RESET,
-    T_SET_ASCII, T_SET_FULL_WIDTH, T_WELCOME,
+    T_SET_ASCII, T_SET_FULL_WIDTH, T_WELCOME, NO_TEXT,
 };
 
 /// The protocol of one connection. Every version has a name of its own, the newest included: when `PROTO` moves on, `V19` stays what it is
@@ -45,6 +46,11 @@ impl WireVer {
     /// the core can offer (§4.3.1).
     pub const fn is_old(self) -> bool {
         !matches!(self, Self::V19)
+    }
+
+    /// Whether its `Out` says if the document is in full-width mode. The older DLLs never see that state, so the host does not keep it for them (§4.3b).
+    pub const fn knows_full_width(self) -> bool {
+        matches!(self, Self::V18 | Self::V19)
     }
 
     /// The message types an old DLL may send. What is not listed is refused: `GetDiag` and `ClearLearning` belong to the settings app, `SetApp` to
@@ -304,7 +310,8 @@ pub fn to_wire(ver: WireVer, seq: u64, msg: &ServerMsg) -> Option<Vec<u8>> {
     if !ver.is_old() {
         return encode_server(seq, msg);
     }
-    let start = |ty: u16| Enc::new(ver.proto(), ty, seq);
+    let start = |ty: u16| Enc::new(ver.proto(), ty, seq, NO_TEXT);
+    let start_text = |ty: u16, room: usize| Enc::new(ver.proto(), ty, seq, room);
     let config = |c: &ClientConfig| Some(clamp_config(ver, *c)).filter(|c| old_config_ok(ver, c));
     let e = match msg {
         ServerMsg::Welcome { build_hash, config: c } => {
@@ -331,12 +338,12 @@ pub fn to_wire(ver: WireVer, seq: u64, msg: &ServerMsg) -> Option<Vec<u8>> {
             if !old_out_ok(o) {
                 return None;
             }
-            let mut e = start(T_OUT);
+            let mut e = start_text(T_OUT, out_room(o));
             enc_old_out(&mut e, ver, o);
             e
         }
         ServerMsg::Polled(p) => {
-            let mut e = start(T_POLLED);
+            let mut e = start_text(T_POLLED, polled_room(p));
             e.u8(match p.what {
                 PollResult::Idle => 0,
                 PollResult::Running => 1,
@@ -357,7 +364,8 @@ pub fn to_wire(ver: WireVer, seq: u64, msg: &ServerMsg) -> Option<Vec<u8>> {
         // Answers to messages an old DLL may not send.
         ServerMsg::Diag { .. } | ServerMsg::Cleared { .. } => return None,
     };
-    e.finish().filter(|f| f.len() <= old::MAX_LEN)
+    let f = Zeroed::new(e.finish()?);
+    (f.len() <= old::MAX_LEN).then(|| f.into_inner())
 }
 
 /// A message to the host on a connection of `ver`: only the types that version may send, only its protocol number. For this build's own version
@@ -376,6 +384,7 @@ pub fn decode_client_as(ver: WireVer, frame: &[u8]) -> Option<(u64, ClientMsg)> 
             let hello = decode_hello(&mut d)?;
             let ClientMsg::Hello { app_id, .. } = &hello else { return None };
             if app_id.len() > old::APP_ID_MAX_UTF16 || !old_line_text_ok(app_id) {
+                drop(Zeroed::new(hello));
                 return None;
             }
             hello
@@ -384,11 +393,8 @@ pub fn decode_client_as(ver: WireVer, frame: &[u8]) -> Option<(u64, ClientMsg)> 
             let ctx = d.u64()?;
             let key = Key { kind: d.u32()?, ch: d.u32()?, modifiers: d.u32()? };
             let allow_learning = d.flag()?;
-            let left_context = d.text_bounded(stricter(old::LEFT_MAX_UTF16, crate::LEFT_MAX_UTF16))?;
-            if !old_line_text_ok(&left_context) || !crate::line_text_ok(&left_context) {
-                return None;
-            }
-            ClientMsg::Key { ctx, key, allow_learning, left_context }
+            let left_context = d.checked_text(stricter(old::LEFT_MAX_UTF16, crate::LEFT_MAX_UTF16), |s| old_line_text_ok(s) && crate::line_text_ok(s))?;
+            ClientMsg::Key { ctx, key, allow_learning, left_context: left_context.into_inner() }
         }
         T_RELEASE => ClientMsg::Release { ctx: d.u64()? },
         T_RESET => ClientMsg::Reset { ctx: d.u64()? },
@@ -415,5 +421,5 @@ pub fn decode_client_as(ver: WireVer, frame: &[u8]) -> Option<(u64, ClientMsg)> 
         T_SET_FULL_WIDTH => ClientMsg::SetFullWidth { ctx: d.u64()?, on: d.flag()? },
         _ => return None,
     };
-    d.end((h.seq, m))
+    d.end_client(h.seq, m)
 }

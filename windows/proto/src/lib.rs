@@ -17,11 +17,14 @@ pub mod compat;
 #[cfg(test)]
 mod compat_tests;
 #[cfg(test)]
+mod freed;
+#[cfg(test)]
 mod frozen;
 pub mod ids;
 pub mod settings;
 pub mod symbols;
 pub mod winres;
+pub mod wipe;
 
 /// Embedded build version from `SHANJIE_VERSION` (WIN-W9 §1.3).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +44,7 @@ impl AppVersion {
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
 
 use compat::{decode_client_as, OldWire, WireVer};
+use wipe::Zeroed;
 
 /// 2: `Out` carries `candidate_first` and `candidate_total` and `candidates` is filled.
 /// 3: `Welcome` carries `key_scheme`.
@@ -413,11 +417,34 @@ pub enum PollResult {
 
 // ---- encoding ----
 
-struct Enc(Vec<u8>);
+/// The message being written. `room` is the length of its body, counted beforehand: the text goes into one allocation, zeroed when the message does not
+/// come to be.
+struct Enc(Zeroed<Vec<u8>>);
+
+/// The bytes of a string on the wire.
+const fn text_room(s: &[u16]) -> usize {
+    4 + 2 * s.len()
+}
+
+/// The bytes of an `Out` on the wire, in the newest layout.
+fn out_room(o: &Out) -> usize {
+    57 + text_room(&o.commit) + text_room(&o.preedit) + 4 + o.candidates.iter().map(|c| text_room(c)).sum::<usize>()
+}
+
+/// The bytes of a `Polled` on the wire.
+fn polled_room(p: &Polled) -> usize {
+    11 + match &p.what {
+        PollResult::Snapshot { out, .. } => 8 + out_room(out),
+        PollResult::Idle | PollResult::Running => 0,
+    }
+}
+
+/// Enough for every body without text.
+const NO_TEXT: usize = 64;
 
 impl Enc {
-    fn new(proto: u16, ty: u16, seq: u64) -> Self {
-        let mut v = Vec::with_capacity(64);
+    fn new(proto: u16, ty: u16, seq: u64, room: usize) -> Self {
+        let mut v = Zeroed::new(Vec::with_capacity(HEADER_LEN + room));
         v.extend_from_slice(&[0; 4]);
         v.extend_from_slice(&proto.to_le_bytes());
         v.extend_from_slice(&ty.to_le_bytes());
@@ -483,7 +510,7 @@ impl Enc {
             return None;
         }
         self.0[..4].copy_from_slice(&(n as u32).to_le_bytes());
-        Some(self.0)
+        Some(self.0.into_inner())
     }
 }
 
@@ -505,7 +532,14 @@ pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
         ClientMsg::SetFullWidth { .. } => T_SET_FULL_WIDTH,
         ClientMsg::InsertSymbol { .. } => T_INSERT_SYMBOL,
     };
-    let mut e = Enc::new(PROTO, ty, seq);
+    let room = match m {
+        ClientMsg::Hello { app_id: text, .. }
+        | ClientMsg::Key { left_context: text, .. }
+        | ClientMsg::SetApp { app_id: text, .. }
+        | ClientMsg::InsertSymbol { symbol_utf16: text, .. } => NO_TEXT + text_room(text),
+        _ => NO_TEXT,
+    };
+    let mut e = Enc::new(PROTO, ty, seq, room);
     match m {
         ClientMsg::Hello { build_hash, pid, tid, app_id } => {
             e.u64(*build_hash);
@@ -602,7 +636,13 @@ pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
         ServerMsg::Diag { .. } => T_DIAG,
         ServerMsg::Cleared { .. } => T_CLEARED,
     };
-    let mut e = Enc::new(PROTO, ty, seq);
+    let room = match m {
+        ServerMsg::Out(o) => out_room(o),
+        ServerMsg::Polled(p) => polled_room(p),
+        ServerMsg::Diag { text, .. } => NO_TEXT + text_room(text),
+        _ => NO_TEXT,
+    };
+    let mut e = Enc::new(PROTO, ty, seq, room);
     match m {
         ServerMsg::Welcome { build_hash, config } => {
             e.u64(*build_hash);
@@ -778,6 +818,19 @@ impl<'a> Dec<'a> {
     fn end<T>(&self, v: T) -> Option<T> {
         self.0.is_empty().then_some(v)
     }
+    /// `end` for a message to the host: one that is not taken is zeroed.
+    fn end_client(&self, seq: u64, m: ClientMsg) -> Option<(u64, ClientMsg)> {
+        if self.0.is_empty() {
+            return Some((seq, m));
+        }
+        drop(Zeroed::new(m));
+        None
+    }
+    /// A text the host takes only when `ok` says so; one it does not take is zeroed.
+    fn checked_text(&mut self, max_utf16: usize, ok: impl FnOnce(&[u16]) -> bool) -> Option<Zeroed<Vec<u16>>> {
+        let text = Zeroed::new(self.text_bounded(max_utf16)?);
+        ok(&text).then_some(text)
+    }
 }
 
 pub struct Header {
@@ -791,6 +844,19 @@ pub struct Header {
 pub fn frame_len(prefix: [u8; 4]) -> Option<usize> {
     let n = u32::from_le_bytes(prefix) as usize;
     (HEADER_LEN..=MAX_LEN).contains(&n).then_some(n)
+}
+
+/// Reads one whole message with `read`, which fills the buffer it is given or says why not and how many bytes it got. The announced length is checked
+/// before the rest is allocated; one out of bounds is the error `bad`. A failure says how many bytes of the message were taken (0: the stream still stands
+/// at a message boundary), and zeroes them.
+pub fn read_frame(bad: u32, mut read: impl FnMut(&mut [u8]) -> Result<(), (u32, usize)>) -> Result<Vec<u8>, (u32, usize)> {
+    let mut prefix = [0u8; 4];
+    read(&mut prefix)?;
+    let n = frame_len(prefix).ok_or((bad, 4))?;
+    let mut f = Zeroed::new(vec![0u8; n]);
+    f[..4].copy_from_slice(&prefix);
+    read(&mut f[4..]).map_err(|(code, got)| (code, 4 + got))?;
+    Ok(f.into_inner())
 }
 
 /// The header of one complete message; `len` must equal the number of bytes given.
@@ -808,11 +874,8 @@ fn decode_hello(d: &mut Dec) -> Option<ClientMsg> {
     let build_hash = d.u64()?;
     let pid = d.u32()?;
     let tid = d.u32()?;
-    let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
-    if !line_text_ok(&app_id) {
-        return None;
-    }
-    Some(ClientMsg::Hello { build_hash, pid, tid, app_id })
+    let app_id = d.checked_text(APP_ID_MAX_UTF16, line_text_ok)?;
+    Some(ClientMsg::Hello { build_hash, pid, tid, app_id: app_id.into_inner() })
 }
 
 /// A message to the host: only the client types, only the current protocol version.
@@ -828,11 +891,8 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
             let ctx = d.u64()?;
             let key = Key { kind: d.u32()?, ch: d.u32()?, modifiers: d.u32()? };
             let allow_learning = d.flag()?;
-            let left_context = d.text_bounded(LEFT_MAX_UTF16)?;
-            if !line_text_ok(&left_context) {
-                return None;
-            }
-            ClientMsg::Key { ctx, key, allow_learning, left_context }
+            let left_context = d.checked_text(LEFT_MAX_UTF16, line_text_ok)?;
+            ClientMsg::Key { ctx, key, allow_learning, left_context: left_context.into_inner() }
         }
         T_RELEASE => ClientMsg::Release { ctx: d.u64()? },
         T_RESET => ClientMsg::Reset { ctx: d.u64()? },
@@ -857,25 +917,19 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
         }
         T_SET_APP => {
             let ctx = d.u64()?;
-            let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
-            if !line_text_ok(&app_id) {
-                return None;
-            }
-            ClientMsg::SetApp { ctx, app_id }
+            let app_id = d.checked_text(APP_ID_MAX_UTF16, line_text_ok)?;
+            ClientMsg::SetApp { ctx, app_id: app_id.into_inner() }
         }
         T_SET_FULL_WIDTH => ClientMsg::SetFullWidth { ctx: d.u64()?, on: d.flag()? },
         T_INSERT_SYMBOL => {
             let ctx = d.u64()?;
-            let symbol_utf16 = d.text_bounded(SYMBOL_MAX_UTF16)?;
-            if !symbol_utf16_ok(&symbol_utf16) {
-                return None;
-            }
+            let symbol_utf16 = d.checked_text(SYMBOL_MAX_UTF16, symbol_utf16_ok)?;
             let allow_learning = d.flag()?;
-            ClientMsg::InsertSymbol { ctx, symbol_utf16, allow_learning }
+            ClientMsg::InsertSymbol { ctx, symbol_utf16: symbol_utf16.into_inner(), allow_learning }
         }
         _ => return None,
     };
-    d.end((h.seq, m))
+    d.end_client(h.seq, m)
 }
 
 /// A message to the client: only the host types. `Refuse` is read at any protocol version (its layout is frozen); every other type
@@ -931,7 +985,7 @@ pub enum Accept {
 }
 
 /// The host's side of one connection: the first message is a `Hello`, there is exactly one, and its protocol version is the connection's to the end.
-/// `default()` takes only the current version; `accepting` also takes old ones.
+/// `default()` takes only the current version; `accepting` also takes old ones. Whoever takes a message out of it zeroes its text (`wipe::Zeroed`).
 #[derive(Default)]
 pub struct HostSession {
     old: &'static [OldWire],
@@ -950,6 +1004,13 @@ impl HostSession {
         self.ver.unwrap_or(WireVer::V19)
     }
 
+    /// Whether the version of the connection lets it write learned choices (`OldWire::learn_write`). It is one condition more, never a grant: this
+    /// build's own version always has it, an old one what its row says, and one without a row does not.
+    pub fn learn_write(&self) -> bool {
+        let ver = self.version();
+        !ver.is_old() || self.old.iter().any(|w| w.ver == ver && w.learn_write)
+    }
+
     pub fn accept(&mut self, frame: &[u8]) -> Accept {
         let Some(h) = header(frame) else { return Accept::Drop };
         let ver = match self.ver {
@@ -962,7 +1023,10 @@ impl HostSession {
             },
         };
         match decode_client_as(ver, frame) {
-            Some((_, ClientMsg::Hello { .. })) if self.ver.is_some() => Accept::Drop,
+            Some((_, m @ ClientMsg::Hello { .. })) if self.ver.is_some() => {
+                drop(Zeroed::new(m));
+                Accept::Drop
+            }
             Some((seq, m)) => {
                 self.ver = Some(ver);
                 Accept::Msg(seq, m)

@@ -1,5 +1,5 @@
 //! WIN-PROTO-COMPAT §6.1: the codecs of old DLLs against the bytes and the decoders of the released versions (`frozen`, `testdata/golden-*.txt`).
-use crate::compat::{decode_client_as, to_wire, WireVer, OLD_WIRES};
+use crate::compat::{decode_client_as, to_wire, OldWire, WireVer, OLD_WIRES};
 use crate::frozen::{v12, v17, v18};
 use crate::*;
 
@@ -831,6 +831,22 @@ fn the_table_of_old_versions_follows_proto() {
 /// Every place where a rule could be relaxed without a new `PROTO`, one value past the released limit. The columns are what today's rules, and the released
 /// 1.3.1, 1.3.0 and 1.2.x, say of it. When a rule changes, the first column changes and this fails: the values it lets in now are ones an old DLL refuses,
 /// so the core must not make them while an old connection owns it (§4.3.1), or `to_wire` must clamp them. Then write the new column down.
+/// The switch of a row only narrows: this build's version never needs one, an old one has what its row says, and nothing without a row.
+#[test]
+fn the_learning_switch_of_a_row_reaches_only_its_version() {
+    const fn row(ver: WireVer, learn_write: bool) -> OldWire {
+        OldWire { ver, proto: ver.proto(), releases: "", learn_write, retire_when: "" }
+    }
+    static ONE_OFF: [OldWire; 3] = [row(WireVer::V12, true), row(WireVer::V17, false), row(WireVer::V18, true)];
+    for (list, want) in [(&OLD_WIRES, [true, true, true, true]), (&ONE_OFF, [true, false, true, true])] {
+        for (ver, want) in ALL.iter().zip(want) {
+            let mut s = HostSession::accepting(list);
+            assert!(matches!(s.accept(&hello(ver.proto())), Accept::Msg(..)));
+            assert_eq!((s.version(), s.learn_write()), (*ver, want));
+        }
+    }
+}
+
 #[test]
 fn todays_rules_are_no_wider_than_the_table_says() {
     let base = Out { candidate_columns: 0, ..golden_out() };
