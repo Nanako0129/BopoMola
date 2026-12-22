@@ -10,7 +10,7 @@ use crate::profile::{self, AppIdentity, ClientPolicy};
 use crate::testkit::{check, fail, installed, kind, parse_keys, quiet, repo_root, restore_test_baseline, w, Direct, Need, ENTER, ONE_AT_A_TIME};
 use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::{self as proto, Key, Out, PollResult, Polled, ServerMsg};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -3874,6 +3874,21 @@ fn trim_memory_guards_quiet_activity_and_release_os_trim() {
     let _ = engine::poll(a, 0);
     let after_owner_poll = engine::last_activity_secs();
     check(after_owner_poll != sentinel && after_owner_poll >= t0 && after_owner_poll <= engine::now_secs(), "owner poll() updates monotonic LAST_ACTIVITY_SECS");
+
+    // 4b. A parked trim loop is woken by the next authorized activity, once, and never by a non-owner.
+    static WAKES: AtomicU32 = AtomicU32::new(0);
+    engine::set_trim_waker(|| {
+        WAKES.fetch_add(1, Ordering::SeqCst);
+    });
+    let seq = engine::activity_seq();
+    check(engine::park_trim_loop(seq), "the trim loop may sleep: no activity since `seq`");
+    let _ = engine::poll(other, 0);
+    check(WAKES.load(Ordering::SeqCst) == 0, "non-owner poll() does not wake the parked trim loop");
+    let _ = engine::poll(a, 0);
+    check(WAKES.load(Ordering::SeqCst) == 1, "owner poll() wakes the parked trim loop");
+    let _ = engine::poll(a, 0);
+    check(WAKES.load(Ordering::SeqCst) == 1, "activity while the loop is not parked signals nothing");
+    check(!engine::park_trim_loop(seq), "an activity after `seq` keeps the loop from sleeping");
 
     // 5. `release()` with `pending_eng == None` MUST NOT call `trim_os_after_engine_drop(true)` (`SEC-3B-06`, `SEC-3B-07`).
     let os_trims_before_plain_release = probe::OS_TRIM_AFTER_DROP_CALLS.load(Ordering::SeqCst);

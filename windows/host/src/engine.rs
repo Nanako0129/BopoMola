@@ -404,17 +404,65 @@ pub fn now_secs() -> u64 {
 
 /// Count of authorized activities: tells "this activity was already trimmed" apart across activities in the same
 /// `now_secs()` second, which the seconds stamp alone cannot (`SEC-3B-06`).
-static ACTIVITY_SEQ: AtomicU64 = AtomicU64::new(0);
+static ACTIVITY: ActivityGate = ActivityGate::new();
+/// Wakes the parked trim loop (Windows sets an event); never set where the loop polls.
+static TRIM_WAKER: OnceLock<fn()> = OnceLock::new();
+
+/// The activity count and whether the trim loop sleeps until it changes. `touch` and `park` each write their own field and then
+/// read the other one, all `SeqCst`, so at least one side sees the other: an activity never leaves the loop asleep.
+struct ActivityGate {
+    seq: AtomicU64,
+    parked: AtomicBool,
+}
+
+impl ActivityGate {
+    const fn new() -> Self {
+        Self { seq: AtomicU64::new(0), parked: AtomicBool::new(false) }
+    }
+
+    /// Counts one activity. `true`: the loop was parked and the caller must wake it (once per park, so typing costs one load).
+    fn touch(&self) -> bool {
+        self.seq.fetch_add(1, Ordering::SeqCst);
+        self.parked.load(Ordering::SeqCst) && self.parked.swap(false, Ordering::SeqCst)
+    }
+
+    /// Announces that the loop sleeps until an activity after `seq`. `false`: there already was one, do not sleep.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    fn park(&self, seq: u64) -> bool {
+        self.parked.store(true, Ordering::SeqCst);
+        if self.seq.load(Ordering::SeqCst) == seq {
+            return true;
+        }
+        self.parked.store(false, Ordering::SeqCst);
+        false
+    }
+}
 
 fn touch_activity() {
     LAST_ACTIVITY_SECS.store(now_secs(), Ordering::Release);
-    ACTIVITY_SEQ.fetch_add(1, Ordering::AcqRel);
+    if ACTIVITY.touch() {
+        if let Some(wake) = TRIM_WAKER.get() {
+            wake();
+        }
+    }
+}
+
+/// Registers what wakes the parked trim loop. `f` runs under `SHARED` on the key path: it must not block or take a lock.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn set_trim_waker(f: fn()) {
+    let _ = TRIM_WAKER.set(f);
+}
+
+/// The trim loop has nothing to do until an activity after `seq`: `true` when it may sleep without a timeout.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn park_trim_loop(seq: u64) -> bool {
+    TRIM_WAKER.get().is_some() && ACTIVITY.park(seq)
 }
 
 /// Sequence number of the last authorized activity; the trim loops record it as "trimmed" (`SEC-3B-06`).
 #[cfg_attr(not(any(windows, unix, test)), allow(dead_code))]
 pub fn activity_seq() -> u64 {
-    ACTIVITY_SEQ.load(Ordering::Acquire)
+    ACTIVITY.seq.load(Ordering::Acquire)
 }
 
 /// Monotonic timestamp (in `now_secs()` units) of the last authorized activity (`SEC-3B-06`).
