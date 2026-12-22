@@ -1,16 +1,17 @@
 //! End-to-end RSS hygiene integration tests (`RSS-PAGE-HYGIENE-1`).
 //!
-//! Runs in its own isolated integration test binary so process-wide macOS `proc_pid_rusage(RUSAGE_INFO_V4)` `ri_resident_size`
-//! measurements are free of parallel unit-test noise. On non-macOS targets (including iOS `cargo check --lib --tests`), all
-//! macOS-only FFI is strictly gated with `#[cfg(target_os = "macos")]`.
+//! Runs in its own isolated integration test binary so process-wide measurements are free of parallel unit-test noise: on macOS
+//! `proc_pid_rusage(RUSAGE_INFO_V4)`, on Windows `GetProcessMemoryInfo`. Other targets (iOS `cargo check --lib --tests` included) run the
+//! same stages without figures.
 
 use core::engine::{Engine, Key, KeyKind, Layout, LEXICON_BIN_FILE, PREDIDX_BIN_FILE};
 use core::lm::Profile;
 use core::tinylm::{RerankLevel, TinyLm};
 use std::path::{Path, PathBuf};
 
+/// (resident size, physical footprint) of this process.
 #[cfg(target_os = "macos")]
-fn macos_rusage_bytes() -> (u64, u64) {
+fn mem_bytes() -> (u64, u64) {
     const RUSAGE_INFO_V4: i32 = 4;
     extern "C" {
         fn getpid() -> i32;
@@ -21,6 +22,21 @@ fn macos_rusage_bytes() -> (u64, u64) {
     let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buf.as_mut_ptr()) };
     assert_eq!(rc, 0, "proc_pid_rusage(RUSAGE_INFO_V4) failed");
     (buf[8], buf[9]) // (ri_resident_size, ri_phys_footprint)
+}
+
+/// (working set, private commit) of this process. The private commit counts memory from the moment it is committed, touched or not, which the
+/// working set does not show.
+#[cfg(windows)]
+fn mem_bytes() -> (u64, u64) {
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: a struct of integers, for which all zeros is a value.
+    let mut c: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a writable PROCESS_MEMORY_COUNTERS_EX and `cb` its size, which is how the function tells it from the shorter struct.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), std::ptr::addr_of_mut!(c).cast(), cb) };
+    assert_ne!(ok, 0, "GetProcessMemoryInfo failed");
+    (c.WorkingSetSize as u64, c.PrivateUsage as u64)
 }
 
 fn repo_root() -> PathBuf {
@@ -85,34 +101,34 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         let lm_path = lm_dir.join("bigram.sjlm");
         let tl_path = lm_dir.join("tinylm.sjtl");
         let colloq_path = lm_dir.join("colloquial.sjlm");
-        #[cfg(target_os = "macos")]
-        let (rss0, fp0) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss0, fp0) = mem_bytes();
 
         let mut eng = Engine::new(&lex_dir, Layout::Standard).expect("Engine::new");
         assert_eq!(eng.lexicon_source(), "mmap");
         assert_eq!(eng.digits_source(), "mmap");
-        #[cfg(target_os = "macos")]
-        let (rss_lex, fp_lex) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_lex, fp_lex) = mem_bytes();
 
         eng.load_lm(&lm_path).expect("Engine::load_lm");
         assert_eq!(eng.predidx_source(), "mmap");
         assert_eq!(eng.capped_source(), "mmap");
         assert_eq!(eng.lmidx_source(), "mmap");
-        #[cfg(target_os = "macos")]
-        let (rss_lm, fp_lm) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_lm, fp_lm) = mem_bytes();
 
         eng.load_tinylm(&tl_path).expect("Engine::load_tinylm");
-        #[cfg(target_os = "macos")]
-        let (rss_tl, fp_tl) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_tl, fp_tl) = mem_bytes();
 
         eng.load_colloquial(&colloq_path).expect("Engine::load_colloquial");
-        #[cfg(target_os = "macos")]
-        let (rss_colloq, fp_colloq) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_colloq, fp_colloq) = mem_bytes();
 
         // Trigger deferred `Lm::ensure_tri(Profile::Formal)` (127.1 MiB `trigram.sjt3` on disk).
         eng.set_profile(Profile::Formal).expect("Engine::set_profile(Formal)");
-        #[cfg(target_os = "macos")]
-        let (rss_formal, fp_formal) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_formal, fp_formal) = mem_bytes();
 
         // Actually run TinyLm rerank on an ambiguous sentence (Chat profile, Aggressive level so
         // TinyLm forward pass executes and populates Scratch + WeightScratchSlot).
@@ -127,20 +143,21 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         let job = eng.take_rerank_job().expect("expected RerankJob after typing sentence");
         let rr = job.run();
         let _ = eng.apply_rerank(rr).expect("Engine::apply_rerank");
-        #[cfg(target_os = "macos")]
-        let (rss_rerank, fp_rerank) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_rerank, fp_rerank) = mem_bytes();
 
         // Clear composition and trim_memory() to measure post-trim idle RSS & phys_footprint.
         let _ = eng.key(Key::new(KeyKind::Esc)).expect("Engine::key(Esc)");
         eng.trim_memory();
-        #[cfg(target_os = "macos")]
-        let (rss_trim, fp_trim) = macos_rusage_bytes();
+        #[cfg(any(target_os = "macos", windows))]
+        let (rss_trim, fp_trim) = mem_bytes();
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+            let (resident, private) = if cfg!(windows) { ("e2e_working_set_mib", "e2e_private_usage_mib") } else { ("e2e_rss_mib", "e2e_phys_footprint_mib") };
             eprintln!(
-                "e2e_rss_mib: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_rerank={:.2} after_trim={:.2}",
+                "{resident}: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_rerank={:.2} after_trim={:.2}",
                 mib(rss0),
                 mib(rss_lex),
                 mib(rss_lm),
@@ -151,7 +168,7 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
                 mib(rss_trim),
             );
             eprintln!(
-                "e2e_phys_footprint_mib: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_rerank={:.2} after_trim={:.2}",
+                "{private}: init={:.2} after_new={:.2} after_load_lm={:.2} after_tinylm={:.2} after_colloq={:.2} after_formal_tri={:.2} after_rerank={:.2} after_trim={:.2}",
                 mib(fp0),
                 mib(fp_lex),
                 mib(fp_lm),
@@ -161,6 +178,10 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
                 mib(fp_rerank),
                 mib(fp_trim),
             );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
             // `tinylm.sjtl` (29.5 MiB on disk): only ~0.8 MiB 1D/scale heap should stay resident, never 29.5 MiB.
             assert!(
                 rss_tl.saturating_sub(rss_lm) < (10 << 20),
@@ -198,6 +219,7 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
                 mib(fp_trim),
             );
         }
+        // WINDOWS_LIMITS
         return;
     }
 
@@ -210,7 +232,8 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         .output()
         .expect("spawn isolated e2e RSS child");
     let _ = std::fs::remove_dir_all(&base);
-    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    // Past the test harness, which keeps the `eprint!` output of a test that passes: the figures belong in every CI log.
+    std::io::Write::write_all(&mut std::io::stderr(), &out.stderr).unwrap();
     assert!(
         out.status.success(),
         "isolated e2e RSS child failed:\nstdout:\n{}\nstderr:\n{}",
