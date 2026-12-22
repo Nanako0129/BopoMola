@@ -22,6 +22,8 @@ use crate::ManualSet;
 use std::fmt;
 use std::path::Path;
 
+mod rerank_tree;
+
 const MAGIC: &[u8; 8] = b"SJTL0001";
 const HEADER: usize = 100;
 const VERSION: u32 = 1;
@@ -2332,6 +2334,8 @@ struct Scratch {
     /// docs/spec/prediction.md §3.3 step 8: the prediction row's prefix cache, made by `ll_pred_at` in the row's scratch only; `None` in the rerank
     /// jobs' scratch and in a temporary one.
     pred: Option<PredCache>,
+    /// The rows the last rerank calls computed; in the rerank jobs' scratch only.
+    tree: Option<rerank_tree::RerankTree>,
 }
 
 /// docs/spec/prediction.md §3.3 step 8: the prefix the row's last call computed, kept for the next call. Its tokens (`f32::from_bits`), `len` of them;
@@ -2391,6 +2395,9 @@ fn pc(p: &mut Option<PredCache>) -> &mut PredCache {
 
 /// docs/spec/privacy.md §5.2: the row's cache keeps only the text of the current epoch `now`; after a panic nothing in it is trusted.
 fn sync_pred(g: &mut Option<Scratch>, now: u64) {
+    if let Some(t) = g.as_mut().and_then(|s| s.tree.as_mut()) {
+        t.sync(now);
+    }
     if let Some(c) = g.as_mut().and_then(|s| s.pred.as_mut()) {
         if c.epoch != now || std::thread::panicking() {
             c.forget();
@@ -2420,6 +2427,9 @@ fn forget_pred_in_with_hook(slot: &ScratchSlot, epoch: &std::sync::atomic::Atomi
     if let Some(c) = g.as_mut().and_then(|s| s.pred.as_mut()) {
         c.forget();
         c.epoch = epoch.load(std::sync::atomic::Ordering::SeqCst);
+    }
+    if let Some(t) = g.as_mut().and_then(|s| s.tree.as_mut()) {
+        t.sync(epoch.load(std::sync::atomic::Ordering::SeqCst));
     }
     held();
     drop(g);
@@ -2457,6 +2467,7 @@ impl Scratch {
             big: ScratchBuf::with_capacity(big_cap),
             kv: ScratchBuf::with_capacity(kv_cap),
             pred: None,
+            tree: None,
         }
     }
 }
@@ -2466,18 +2477,23 @@ impl Scratch {
 pub struct RerankPending {
     model: std::sync::Arc<TinyLm>,
     held: std::sync::atomic::AtomicBool,
+    /// The model's `pred_epoch` when the job was made: what a job outliving the left text computed is not kept.
+    epoch: u64,
 }
 
 impl RerankPending {
     pub fn new(model: &std::sync::Arc<TinyLm>) -> Self {
         model.rerank_pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Self { model: model.clone(), held: std::sync::atomic::AtomicBool::new(true) }
+        Self { model: model.clone(), held: std::sync::atomic::AtomicBool::new(true), epoch: model.pred_epoch() }
     }
 
     /// The job has run: no longer counted. Once; later calls and the drop do nothing.
     pub fn release(&self) {
         if self.held.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.model.rerank_pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            if self.epoch != self.model.pred_epoch() {
+                self.model.forget_rerank_tree();
+            }
         }
     }
 }
@@ -2905,6 +2921,8 @@ pub struct TinyLm {
     /// docs/spec/privacy.md §5.2: moves on every `forget_pred_prefix`; the row's cache keeps only this epoch's text, and a row job planned in an
     /// earlier one does not run the model.
     pred_epoch: std::sync::atomic::AtomicU64,
+    /// The same for the rerank jobs' kept rows; moves as well when a job made before the text was cleared has run after it.
+    tree_epoch: std::sync::atomic::AtomicU64,
     /// Speed first on Apple: the per-matrix purgeable slabs (`MappedSlabs`); `None` in memory first and for in-memory models.
     #[cfg(target_vendor = "apple")]
     slabs: Option<MappedSlabs>,
@@ -3298,6 +3316,7 @@ impl TinyLm {
             weight_scratch: WeightScratchSlot::new(),
             rerank_pending: std::sync::atomic::AtomicUsize::new(0),
             pred_epoch: std::sync::atomic::AtomicU64::new(0),
+            tree_epoch: std::sync::atomic::AtomicU64::new(0),
             #[cfg(target_vendor = "apple")]
             slabs: None,
             raw,
@@ -3528,6 +3547,9 @@ impl TinyLm {
             return Ok(None);
         }
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
+        if Backend::DEFAULT == Backend::Plain {
+            return self.rerank_ll_kept(cands, k).map(Some);
+        }
         self.rerank_ll_with(Backend::DEFAULT, cands, k).map(Some)
     }
 
@@ -3638,6 +3660,7 @@ impl TinyLm {
     pub fn forget_pred_prefix(&self) {
         self.pred_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         forget_pred_in(&self.pred_scratch, &self.pred_epoch);
+        self.forget_rerank_tree();
     }
 
     fn rerank_ll_with(&self, be: Backend, cands: &[&str], k: &str) -> Result<Vec<f64>, TinyLmError> {
@@ -3703,13 +3726,13 @@ impl TinyLm {
         match self.scratch.try_lock() {
             Ok(mut g) => {
                 g.get_or_insert_with(make);
-                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: None }
+                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: Some(&self.tree_epoch) }
             }
             Err(std::sync::TryLockError::Poisoned(e)) => {
                 let mut g = e.into_inner();
                 self.scratch.clear_poison();
                 g.get_or_insert_with(make);
-                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: None }
+                ScratchLoan::Locked { slot: &self.scratch, guard: Some(g), pred_epoch: Some(&self.tree_epoch) }
             }
             Err(std::sync::TryLockError::WouldBlock) => ScratchLoan::Temp(make()),
         }
@@ -9202,6 +9225,7 @@ mod tests {
             big: ScratchBuf::with_heap_capacity(None),
             kv: ScratchBuf::with_heap_capacity(None),
             pred: None,
+            tree: None,
         };
         let mut lazy_pred_scratch = make_lazy_scratch();
         lazy_pred_scratch.pred = Some(PredCache {
