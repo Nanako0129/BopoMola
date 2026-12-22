@@ -678,3 +678,45 @@
 魁宿	-	wrong_reading（魁宿指北斗魁星／星宿，宿讀ㄒㄧㄡˋ，《重編國語辭典修訂本》「宿」，改由 overlay-manual.tsv 補）
 計都	-	wrong_reading（梵文 Ketu 音譯，都讀ㄉㄨ非ㄉㄡ，改由 overlay-manual.tsv 補）
 月孛	-	wrong_reading（七政四餘四餘之一，補星名讀音 ㄩㄝˋ ㄅㄟˋ 並保留重編本 ㄩㄝˋ ㄅㄛˊ，改由 overlay-manual.tsv 並存兩讀）
+# 台灣餐飲品牌與系統性多音字修正（A1／A2，改由 overlay-manual.tsv 並存雙讀音）
+藏壽司	-	wrong_reading（日本くら寿司台灣品牌名讀 ㄗㄤˋ ㄕㄡˋ ㄙ，保留原 ㄘㄤˊ ㄕㄡˋ ㄙ，改由 overlay-manual.tsv 並存兩讀）
+刈包吉	-	wrong_reading（台灣刈包讀 ㄍㄨㄚˋ ㄅㄠ，保留原 ㄧˋ ㄅㄠ ㄐㄧˊ，改由 overlay-manual.tsv 並存兩讀）
+麥炸雞	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+肯德基炸雞	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+脆皮炸雞	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+韓國炸雞	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+韓式炸雞	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸冰淇淋	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸土魠魚	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸大蝦	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸油餅	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸牛排	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸肉餅	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸蝦飯	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸蝦餅	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸香蕉	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸魚塊	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸魚柳	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸魚皮	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+炸魚薯條	-	wrong_reading（油炸義台灣讀 ㄓㄚˊ，保留原 ㄓㄚˋ，改由 overlay-manual.tsv 並存兩讀）
+天丼	-	wrong_reading（台灣日式丼飯讀 ㄉㄨㄥˋ，保留原 ㄐㄧㄥˇ，改由 overlay-manual.tsv 並存兩讀）
+豚丼	-	wrong_reading（台灣日式丼飯讀 ㄉㄨㄥˋ，保留原 ㄐㄧㄥˇ，改由 overlay-manual.tsv 並存兩讀）
+豬排丼	-	wrong_reading（台灣日式丼飯讀 ㄉㄨㄥˋ，保留原 ㄐㄧㄥˇ，改由 overlay-manual.tsv 並存兩讀）
+鰻丼	-	wrong_reading（台灣日式丼飯讀 ㄉㄨㄥˋ，保留原 ㄐㄧㄥˇ，改由 overlay-manual.tsv 並存兩讀）
+中華丼	-	wrong_reading（台灣日式丼飯讀 ㄉㄨㄥˋ，保留原 ㄐㄧㄥˇ，改由 overlay-manual.tsv 並存兩讀）
+丼物	-	wrong_reading（台灣日式丼飯讀 ㄉㄨㄥˋ，保留原 ㄐㄧㄥˇ，改由 overlay-manual.tsv 並存兩讀）
+他人丼	-	wrong_reading（台灣日式丼飯讀 ㄉㄨㄥˋ，保留原 ㄐㄧㄥˇ，改由 overlay-manual.tsv 並存兩讀）
+蚵仔酥	-	wrong_reading（台灣蚵仔讀 ㄜˊ，保留原 ㄎㄜ，改由 overlay-manual.tsv 並存多讀）
+蚵仔嗲	-	wrong_reading（台灣蚵仔讀 ㄜˊ，保留原 ㄎㄜ，改由 overlay-manual.tsv 並存多讀）
+炸蚵仔	-	wrong_reading（台灣炸蚵仔讀 ㄓㄚˊ ㄜˊ，保留原 ㄓㄚˋ ㄎㄜ，改由 overlay-manual.tsv 並存多讀）
+蚵仔炸	-	wrong_reading（台灣蚵仔炸讀 ㄜˊ ㄓㄚˊ，保留原 ㄎㄜ ㄓㄚˋ，改由 overlay-manual.tsv 並存多讀）
+蚵仔乾	-	wrong_reading（台灣蚵仔讀 ㄜˊ，保留原 ㄎㄜ，改由 overlay-manual.tsv 並存多讀）
+咖哩麵	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
+湯咖哩	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
+白咖哩	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
+綠咖哩	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
+黃咖哩	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
+酸咖哩	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
+日式咖哩	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
+咖哩麵包	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）
+咖哩餃	-	wrong_reading（台灣咖哩讀 ㄍㄚ ㄌㄧˇ，保留原 ㄎㄚ ㄌㄧˇ，改由 overlay-manual.tsv 並存兩讀）

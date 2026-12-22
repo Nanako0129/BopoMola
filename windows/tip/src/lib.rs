@@ -34,6 +34,8 @@ mod guard;
 #[cfg(windows)]
 mod guids;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod keypad;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod modehint;
 #[cfg(windows)]
 mod pipeio;

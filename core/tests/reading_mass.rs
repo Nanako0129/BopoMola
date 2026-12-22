@@ -31,13 +31,13 @@ fn the_shipping_table_differs_from_the_table_without_the_rule_in_the_pinned_pair
     let base = std::fs::read_to_string(dir.join("mcbpmf-data.txt")).unwrap();
     let exempt = std::fs::read_to_string(dir.join(READING_EXEMPT_FILE)).unwrap();
     let without = ReadingDecode::new(&lex, &base).with_exempt(&exempt).unwrap();
-    // the table before the syllable normalisation: 11 of the 145 pinned pairs are moved by it (the second test pins those)
+    // the table before the syllable normalisation: 11 of the 147 pinned pairs are moved by it (the second test pins those)
     let with = ReadingDecode::new(&lex, &base).with_exempt(&exempt).unwrap().with_mass(&lex, &base);
     assert_eq!(with.tag(), format!("{}+rm", without.tag()));
 
     let pins: HashMap<(String, String), f64> =
         rows(&std::fs::read_to_string(root().join("core/tests/fixtures/reading-mass-pins.tsv")).unwrap()).into_iter().map(|(c, r, t)| ((c, r), t.parse().unwrap())).collect();
-    assert_eq!(pins.len(), 145);
+    assert_eq!(pins.len(), 147);
     assert!(pins.values().all(|&t| t <= -MASS_MIN_DEDUCTION), "a pinned t is a deduction of at least {MASS_MIN_DEDUCTION}");
 
     let (new, old) = (rows(&with.dump_table(&lex)), rows(&without.dump_table(&lex)));

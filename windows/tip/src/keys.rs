@@ -79,6 +79,8 @@ const VK_PRIOR: u32 = 0x21;
 const VK_NEXT: u32 = 0x22;
 /// `VK_G` (`0x47`), used by the unified `Ctrl+Alt+G` Simplified Chinese output toggle hotkey.
 pub const VK_G: u32 = 0x47;
+/// `VK_OEM_COMMA` (`0xBC`), used by the Windows `Ctrl+Alt+,` floating punctuation keypad hotkey.
+pub const VK_OEM_COMMA: u32 = 0xBC;
 /// `PAGE_UP` and `PAGE_DOWN` of shanjie.h.
 const KIND_PAGE_UP: u32 = 14;
 const KIND_PAGE_DOWN: u32 = 15;
@@ -87,6 +89,46 @@ const KIND_PAGE_DOWN: u32 = 15;
 /// Simplified Chinese output (`Shift` and `Win` must be clear; `Caps Lock` is ignored).
 pub const fn is_simplified_hotkey(vk: u32, mods: Mods) -> bool {
     vk == VK_G && mods.ctrl && mods.alt && !mods.shift && !mods.win
+}
+
+/// True iff `(vk, mods)` is the Windows `Ctrl+Alt+,` floating punctuation keypad shortcut
+/// (`Shift` and `Win` must be clear; `Caps Lock` is ignored, `WIN-PUNCT-KEYPAD-1` §2.2).
+pub const fn is_keypad_hotkey(vk: u32, mods: Mods) -> bool {
+    vk == VK_OEM_COMMA && mods.ctrl && mods.alt && !mods.shift && !mods.win
+}
+
+/// Local keyboard navigation action while the floating punctuation keypad is open (`WIN-PUNCT-KEYPAD-1` §2.4, `[F3]`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeypadNavKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    PrevCategory,
+    NextCategory,
+    Enter,
+    Escape,
+}
+
+/// Matches keyboard navigation keys while the floating punctuation keypad is open (`WIN-PUNCT-KEYPAD-1` §2.4, `[F3]`):
+/// strictly requires `!mods.ctrl && !mods.alt && !mods.win`, and allows `mods.shift` ONLY on `Tab`
+/// (`Shift+Tab` = previous category). Never matches `Alt+Tab`, `Ctrl+Tab`, `Ctrl+Enter`, `Win+Left`, `Shift+Enter`, etc.
+pub const fn keypad_nav_key(vk: u32, mods: Mods) -> Option<KeypadNavKey> {
+    if mods.ctrl || mods.alt || mods.win {
+        return None;
+    }
+    match vk {
+        0x09 => Some(if mods.shift { KeypadNavKey::PrevCategory } else { KeypadNavKey::NextCategory }),
+        0x1B if !mods.shift => Some(KeypadNavKey::Escape),
+        0x0D if !mods.shift => Some(KeypadNavKey::Enter),
+        0x25 if !mods.shift => Some(KeypadNavKey::Left),
+        0x27 if !mods.shift => Some(KeypadNavKey::Right),
+        0x26 if !mods.shift => Some(KeypadNavKey::Up),
+        0x28 if !mods.shift => Some(KeypadNavKey::Down),
+        0x21 if !mods.shift => Some(KeypadNavKey::PrevCategory),
+        0x22 if !mods.shift => Some(KeypadNavKey::NextCategory),
+        _ => None,
+    }
 }
 
 /// True iff `(vk, mods)` is `Ctrl+A` (select all: `Shift`, `Alt`, and `Win` must be clear;
@@ -1331,5 +1373,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn keypad_hotkey_and_nav_keys_strict_modifier_gating() {
+        let p = plain();
+        // Ctrl+Alt+, matches with or without CapsLock, never with Shift or Win, never other VKs.
+        assert!(is_keypad_hotkey(VK_OEM_COMMA, Mods { ctrl: true, alt: true, ..p }));
+        assert!(is_keypad_hotkey(VK_OEM_COMMA, Mods { ctrl: true, alt: true, caps: true, ..p }));
+        assert!(!is_keypad_hotkey(VK_OEM_COMMA, Mods { ctrl: true, alt: true, shift: true, ..p }));
+        assert!(!is_keypad_hotkey(VK_OEM_COMMA, Mods { ctrl: true, alt: true, win: true, ..p }));
+        assert!(!is_keypad_hotkey(VK_OEM_COMMA, Mods { ctrl: true, ..p }));
+        assert!(!is_keypad_hotkey(VK_OEM_COMMA, Mods { alt: true, ..p }));
+        assert!(!is_keypad_hotkey(VK_G, Mods { ctrl: true, alt: true, ..p }));
+
+        // Nav keys match unmodified (and Shift+Tab only), and NEVER eat Alt+Tab / Ctrl+Tab / Ctrl+Enter / Win+Left / Shift+Enter.
+        assert!(matches!(keypad_nav_key(0x25, p), Some(KeypadNavKey::Left)));
+        assert!(matches!(keypad_nav_key(0x27, p), Some(KeypadNavKey::Right)));
+        assert!(matches!(keypad_nav_key(0x26, p), Some(KeypadNavKey::Up)));
+        assert!(matches!(keypad_nav_key(0x28, p), Some(KeypadNavKey::Down)));
+        assert!(matches!(keypad_nav_key(0x09, p), Some(KeypadNavKey::NextCategory)));
+        assert!(matches!(keypad_nav_key(0x09, Mods { shift: true, ..p }), Some(KeypadNavKey::PrevCategory)));
+        assert!(matches!(keypad_nav_key(0x21, p), Some(KeypadNavKey::PrevCategory)));
+        assert!(matches!(keypad_nav_key(0x22, p), Some(KeypadNavKey::NextCategory)));
+        assert!(matches!(keypad_nav_key(0x0D, p), Some(KeypadNavKey::Enter)));
+        assert!(matches!(keypad_nav_key(0x1B, p), Some(KeypadNavKey::Escape)));
+        // CapsLock does not block keypad navigation.
+        assert!(matches!(keypad_nav_key(0x0D, Mods { caps: true, ..p }), Some(KeypadNavKey::Enter)));
+
+        // Forbidden system/app chords MUST return None (`[F3]`).
+        assert!(keypad_nav_key(0x09, Mods { alt: true, ..p }).is_none(), "Alt+Tab must pass");
+        assert!(keypad_nav_key(0x09, Mods { ctrl: true, ..p }).is_none(), "Ctrl+Tab must pass");
+        assert!(keypad_nav_key(0x09, Mods { ctrl: true, shift: true, ..p }).is_none(), "Ctrl+Shift+Tab must pass");
+        assert!(keypad_nav_key(0x0D, Mods { ctrl: true, ..p }).is_none(), "Ctrl+Enter must pass");
+        assert!(keypad_nav_key(0x0D, Mods { shift: true, ..p }).is_none(), "Shift+Enter must pass");
+        assert!(keypad_nav_key(0x25, Mods { win: true, ..p }).is_none(), "Win+Left must pass");
+        assert!(keypad_nav_key(0x27, Mods { alt: true, ..p }).is_none(), "Alt+Right must pass");
+        assert!(keypad_nav_key(0x1B, Mods { shift: true, ..p }).is_none(), "Shift+Esc must pass");
+        assert!(keypad_nav_key(0x1B, Mods { ctrl: true, ..p }).is_none(), "Ctrl+Esc must pass");
     }
 }

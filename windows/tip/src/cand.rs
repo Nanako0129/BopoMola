@@ -290,13 +290,22 @@ pub struct Show {
 }
 
 #[cfg(windows)]
-impl Drop for Show {
-    fn drop(&mut self) {
+impl Show {
+    /// Immediately zeroes and empties all UTF-16 candidate buffers (safe inside edit sessions).
+    pub(crate) fn clear_and_zero_items(&mut self) {
         for item in &mut self.items {
             uielem::zero_u16_slice(item.as_mut_slice());
         }
+        self.items.clear();
         self.needs_layout_retry = false;
         self.anchor_span = None;
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Show {
+    fn drop(&mut self) {
+        self.clear_and_zero_items();
     }
 }
 
@@ -521,7 +530,8 @@ pub struct HintShow {
 
 /// Captures the composition's screen rectangle for `"空白：英文斷開"`, suppressing `GetTextExt` in password/PIN
 /// fields, Win32 Edit/RichEdit `ES_PASSWORD` controls, and fail-closed `InputScope` errors via `privacy_gate`
-/// (preserving Win11 `RichEditNonPassword` initial `E_FAIL` allowance so Notepad still shows the hint).
+/// (preserving initial `E_FAIL` allowance via `HwndEditKind::allows_initial_e_fail()` for `RichEditNonPassword`
+/// and `WordDocCanvas` so Notepad and Word still show the hint).
 #[cfg(windows)]
 pub fn capture_hint(ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_out: u64, suppress_cand: bool, candidate_size: u8) -> Option<HintShow> {
     if suppress_cand {
@@ -533,7 +543,7 @@ pub fn capture_hint(ec: u32, ctx: &ITfContext, composition: &ITfComposition, t_o
         if edit_kind == crate::privacy_gate::HwndEditKind::Password {
             return None;
         }
-        let allow_e_fail = matches!(edit_kind, crate::privacy_gate::HwndEditKind::RichEditNonPassword);
+        let allow_e_fail = edit_kind.allows_initial_e_fail();
         let range = composition.GetRange().ok()?;
         if crate::privacy_gate::sample_range(ec, ctx, &range, allow_e_fail).blocks_hint() {
             return None;
@@ -704,6 +714,11 @@ fn mine(h: HWND) -> bool {
 #[cfg(windows)]
 fn state() -> Option<(HWND, HWND, bool)> {
     STATE.with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| (st.hwnd, st.owner, st.shown))))
+}
+
+#[cfg(windows)]
+pub fn is_shown() -> bool {
+    is_d2d_shown()
 }
 
 #[cfg(windows)]
@@ -1870,22 +1885,31 @@ fn ensure_window(owner: HWND, x: i32, y: i32) -> Option<HWND> {
 }
 
 /// Presents `v` through `ITfUIElementMgr` (when `selected.is_some()`) and/or the DLL's D2D popup,
-/// strictly outside any edit session (W8-04, W8-07).
-/// - Passive prediction rows (`selected.is_none()`) NEVER call `BeginUIElement`; any prior UIElement is ended first.
-/// - When UILess returns `Decision::HostDraws` (`bshow == FALSE`), hides D2D without ending the UIElement.
-/// - When UILess returns `Decision::DrawD2D` (`bshow == TRUE`, fallback, or no manager), draws the D2D popup.
-/// Returns `(layout_retry_show, visible)` where `visible` is `true` iff `Decision::HostDraws`
-/// or `show_with_action(...) == true` (SEC-SM-01: allows S0 callers to release immediately when
-/// a non-UILess host fails to present D2D so no invisible modal key-eater can remain).
+/// strictly outside any edit session (W8-04, W8-07, `WIN-PUNCT-KEYPAD-1` §2.2).
+/// Returns `(visible, needs_retry, retained)`:
+/// - `Decision::HostDraws`: hides D2D without ending UIElement and returns `(true, false, retain.then_some(v))`
+///   (NEVER sets `needs_retry` so `layout_retry` is never armed on UILess hosts, preserving `r2_tests.rs`).
+/// - `Decision::DrawD2D`: draws the D2D popup; `needs_retry = v.needs_layout_retry && (drawn || v.rect.is_none())`;
+///   returns `(drawn, needs_retry, (needs_retry || (retain && drawn)).then_some(v))`.
 #[cfg(windows)]
-pub fn present_ui(mgr: Option<&ITfUIElementMgr>, v: Show, on_action: Option<ActionCb>) -> (Option<Show>, bool) {
+pub fn present_ui_with_retain(
+    mgr: Option<&ITfUIElementMgr>,
+    v: Show,
+    on_action: Option<ActionCb>,
+    retain: bool,
+) -> (bool, bool, Option<Show>) {
     uielem::bump_hide_gen_and_cancel();
     if let Some(sel) = v.selected {
         match uielem::update_or_begin(mgr, &v.items, sel, v.columns, v.doc_mgr.clone()) {
             uielem::Decision::HostDraws => {
                 hide_d2d_only();
-                drop(v);
-                return (None, true);
+                let retained = if retain {
+                    Some(v)
+                } else {
+                    drop(v);
+                    None
+                };
+                return (true, false, retained);
             }
             uielem::Decision::DrawD2D => {}
         }
@@ -1893,13 +1917,23 @@ pub fn present_ui(mgr: Option<&ITfUIElementMgr>, v: Show, on_action: Option<Acti
         uielem::end_active();
     }
     let drawn = show_with_action(&v, on_action);
-    let retry = if v.needs_layout_retry && (drawn || v.rect.is_none()) {
+    let needs_retry = v.needs_layout_retry && (drawn || v.rect.is_none());
+    let retained = if needs_retry || (retain && drawn) {
         Some(v)
     } else {
         drop(v);
         None
     };
-    (retry, drawn)
+    (drawn, needs_retry, retained)
+}
+
+/// Presents `v` through `ITfUIElementMgr` / D2D with `retain = false`, returning `(layout_retry_show, visible)`.
+#[cfg(windows)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn present_ui(mgr: Option<&ITfUIElementMgr>, v: Show, on_action: Option<ActionCb>) -> (Option<Show>, bool) {
+    let (visible, needs_retry, retained) = present_ui_with_retain(mgr, v, on_action, false);
+    let retry = if needs_retry { retained } else { None };
+    (retry, visible)
 }
 
 /// Draws `v` directly in the D2D popup window without an action callback (used by tests).

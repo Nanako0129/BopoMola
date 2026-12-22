@@ -34,8 +34,10 @@ pub const HRESULT_S_OK: i32 = 0x0000_0000;
 /// `E_NOTIMPL` (`0x8000_4001`), treated as absent/unsupported property.
 pub const HRESULT_E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
 /// `E_FAIL` (`0x8000_4005`), returned by Win32 RichEdit (`RichEditD2DPT`, e.g., Win11 MSIX
-/// Notepad) from `ITfReadOnlyProperty::GetValue(&GUID_PROP_INPUTSCOPE)` when no `InputScope`
-/// is registered; only allowed on verified non-password RichEdit windows (`allow_e_fail == true`).
+/// Notepad) and Microsoft Word (`WINWORD.EXE` + `_WwG`) from
+/// `ITfReadOnlyProperty::GetValue(&GUID_PROP_INPUTSCOPE)` when no `InputScope` is registered;
+/// only allowed when `HwndEditKind::allows_initial_e_fail()` is `true` (`RichEditNonPassword`
+/// or `WordDocCanvas`).
 pub const HRESULT_E_FAIL: i32 = 0x8000_4005u32 as i32;
 
 /// Win32 `ES_PASSWORD` window style bit (`0x0020`), valid on Edit / RichEdit controls.
@@ -116,7 +118,14 @@ const _: () = {
     assert!((ES_PASSWORD as u32) == ES_PASSWORD_STYLE);
 };
 
-/// Classification of the active TSF view window (`GetClassNameW` + `GWL_STYLE`) for privacy gating.
+/// Microsoft Word executable basename (lowercase ASCII) for the dual-predicate `_WwG` gate.
+const WINWORD_EXE: &str = "winword.exe";
+
+/// Microsoft Word main document canvas Win32 window class name (lowercase ASCII).
+const WINWORD_DOC_CLASS: &str = "_wwg";
+
+/// Classification of the active TSF view window (`GetClassNameW` + `GWL_STYLE`, plus host
+/// process/PID verification for Word document canvases) for privacy gating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HwndEditKind {
     /// Confirmed Win32 `Edit` or `RichEdit` control with `ES_PASSWORD` set -> block immediately.
@@ -125,10 +134,27 @@ pub enum HwndEditKind {
     /// `GWL_STYLE` (`style != 0`) and `ES_PASSWORD` clear -> initial `GetValue` `E_FAIL` may be
     /// treated as absent `InputScope`.
     RichEditNonPassword,
+    /// Confirmed Microsoft Word (`WINWORD.EXE`) main document canvas (`_WwG`) owned by the
+    /// current process (`wpid == cur_pid`) with a valid non-zero `GWL_STYLE` (`style != 0`) ->
+    /// initial `GetValue` `E_FAIL` may be treated as absent `InputScope`. `ES_PASSWORD` (`0x0020`)
+    /// is never checked on `_WwG` because that style bit is class-specific to Edit/RichEdit.
+    WordDocCanvas,
     /// Any other window class, plain Win32 `Edit` without `ES_PASSWORD`, failed/truncated
-    /// `GetClassNameW`, failed `GetWindowLongW` (`style == 0`), or unavailable `HWND` ->
-    /// fail-closed on `GetValue` `E_FAIL`.
+    /// `GetClassNameW`, failed `GetWindowLongW` (`style == 0`), foreign-process window, or
+    /// unavailable `HWND` -> fail-closed on `GetValue` `E_FAIL`.
     Other,
+}
+
+impl HwndEditKind {
+    /// Single source of truth for whether an active view classification permits treating an
+    /// initial `ITfReadOnlyProperty::GetValue(&GUID_PROP_INPUTSCOPE)` `E_FAIL` as absent
+    /// `InputScope`.
+    pub const fn allows_initial_e_fail(self) -> bool {
+        match self {
+            Self::RichEditNonPassword | Self::WordDocCanvas => true,
+            Self::Password | Self::Other => false,
+        }
+    }
 }
 
 /// Outcome of sampling privacy signals on the current TSF context/range.
@@ -234,8 +260,10 @@ pub fn get_app_property_err_is_sensitive(hr: i32) -> bool {
 /// Classifies an `Err` HRESULT returned by the initial `ITfReadOnlyProperty::GetValue(ec, range)`.
 ///
 /// - `E_NOTIMPL` (`0x80004001`): property value unsupported -> `ScopeVerdict::NORMAL`.
-/// - `E_FAIL` (`0x80004005`) ONLY when `allow_e_fail` is `true` (active view HWND classified as
-///   `HwndEditKind::RichEditNonPassword`, e.g., Win11 MSIX Notepad `RichEditD2DPT`) -> `ScopeVerdict::NORMAL`.
+/// - `E_FAIL` (`0x80004005`) ONLY when `allow_e_fail` is `true` (active view HWND classified with
+///   `HwndEditKind::allows_initial_e_fail()`, i.e. `RichEditNonPassword` such as Win11 MSIX
+///   Notepad `RichEditD2DPT`, or `WordDocCanvas` for `WINWORD.EXE` + same-process `_WwG`) ->
+///   `ScopeVerdict::NORMAL`.
 /// - Any other HRESULT (including `E_FAIL` when `allow_e_fail == false`, `S_OK`, `S_FALSE`, `TF_E_*`,
 ///   `E_OUTOFMEMORY`, `E_INVALIDARG`, `E_ACCESSDENIED`) -> `ScopeVerdict::FAIL_CLOSED`.
 pub fn classify_get_value_err(hresult: i32, allow_e_fail: bool) -> ScopeVerdict {
@@ -289,31 +317,79 @@ pub fn process_allows_learning(image_path: Option<&[u16]>) -> bool {
     !is_app_blocked(Some(&lower))
 }
 
-/// Queries the current host process's Win32 image path once (cached in `Me`) and returns whether learning is allowed.
-/// Unavailable image path fails closed (`false`). The path is never logged or transmitted.
+/// Returns `true` iff `image_path` is a valid UTF-16 image path whose basename (after the last
+/// `\` or `/`, naturally handling extended `\\?\...` paths) is an exact ASCII case-insensitive
+/// match for `"winword.exe"`. Rejects `None`, empty path, trailing slash / empty basename, any
+/// embedded NUL (`0`), and any non-ASCII basename code unit (`> 0x7F`).
+pub fn image_path_is_winword(image_path: Option<&[u16]>) -> bool {
+    let Some(path) = image_path.filter(|p| !p.is_empty()) else {
+        return false;
+    };
+    if path.contains(&0) {
+        return false;
+    }
+    let start = path
+        .iter()
+        .rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/'))
+        .map_or(0, |i| i + 1);
+    let base = &path[start..];
+    if base.is_empty() {
+        return false;
+    }
+    matches_ascii_ci(base, WINWORD_EXE)
+}
+
+/// Cached per-process privacy booleans derived once from `QueryFullProcessImageNameW`.
+/// Holds booleans only (never stores, logs, or transmits any image path; R2) and never derives `Debug`.
 #[cfg(windows)]
-pub fn query_current_process_allows_learning() -> bool {
+#[derive(Clone, Copy)]
+struct ProcessPrivacyFlags {
+    allow_learning: bool,
+    is_winword: bool,
+}
+
+#[cfg(windows)]
+fn current_process_privacy_flags() -> ProcessPrivacyFlags {
+    use std::sync::OnceLock;
     use windows::core::PWSTR;
     use windows::Win32::System::Threading::{
         GetCurrentProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     };
 
-    let mut buf = vec![0u16; 32_768];
-    let mut len = buf.len() as u32;
-    // SAFETY: pseudo handle of current process; `buf` holds `len` UTF-16 code units.
-    let ok = unsafe {
-        QueryFullProcessImageNameW(
-            GetCurrentProcess(),
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-    }
-    .is_ok();
-    if !ok || len == 0 || len as usize > buf.len() {
-        return false;
-    }
-    process_allows_learning(Some(&buf[..len as usize]))
+    static FLAGS: OnceLock<ProcessPrivacyFlags> = OnceLock::new();
+    *FLAGS.get_or_init(|| {
+        let mut buf = vec![0u16; 32_768];
+        let mut len = buf.len() as u32;
+        // SAFETY: pseudo handle of current process; `buf` holds `len` UTF-16 code units.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                GetCurrentProcess(),
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        }
+        .is_ok();
+        if !ok || len == 0 || (len as usize) >= buf.len() {
+            return ProcessPrivacyFlags {
+                allow_learning: false,
+                is_winword: false,
+            };
+        }
+        let slice = &buf[..len as usize];
+        ProcessPrivacyFlags {
+            allow_learning: process_allows_learning(Some(slice)),
+            is_winword: image_path_is_winword(Some(slice)),
+        }
+    })
+}
+
+/// Queries the current host process's Win32 image path once (cached in `ProcessPrivacyFlags`)
+/// and returns whether learning is allowed. Unavailable or truncated image path fails closed
+/// (`false`). The path is never stored, logged, or transmitted.
+#[cfg(windows)]
+pub fn query_current_process_allows_learning() -> bool {
+    current_process_privacy_flags().allow_learning
 }
 
 fn matches_ascii_ci(class_name: &[u16], expected: &str) -> bool {
@@ -368,7 +444,17 @@ pub fn class_buf_is_edit(buf: &[u16], n: i32) -> bool {
     class_name_from_buf(buf, n).is_some_and(is_edit_class_utf16)
 }
 
-/// Pure classifier for a Win32 window class name and `GWL_STYLE`:
+/// Returns `true` if a UTF-16 Win32 window class name matches Microsoft Word's main document
+/// editing canvas (`"_WwG"`, ASCII case-insensitive, exact match, rejecting empty or truncated
+/// `len >= CLASS_NAME_BUF_LEN - 1`).
+pub fn is_winword_doc_class_utf16(class_name: &[u16]) -> bool {
+    if class_name.is_empty() || class_name.len() >= CLASS_NAME_BUF_LEN - 1 {
+        return false;
+    }
+    matches_ascii_ci(class_name, WINWORD_DOC_CLASS)
+}
+
+/// Pure classifier for a Win32 window class name, `GWL_STYLE`, and process/PID identity:
 /// - Any of the 8 `RICHEDIT_CLASSES`:
 ///   - `ES_PASSWORD` set -> `HwndEditKind::Password`
 ///   - `style != 0` and `ES_PASSWORD` clear -> `HwndEditKind::RichEditNonPassword`
@@ -376,8 +462,17 @@ pub fn class_buf_is_edit(buf: &[u16], n: i32) -> bool {
 /// - Plain Win32 `"edit"`:
 ///   - `ES_PASSWORD` set -> `HwndEditKind::Password`
 ///   - otherwise -> `HwndEditKind::Other` (never relaxes `GetValue` `E_FAIL`)
+/// - Microsoft Word main document canvas (`"_WwG"`):
+///   - ONLY when `is_winword_process && same_process && style != 0` -> `HwndEditKind::WordDocCanvas`
+///     (never inspects `ES_PASSWORD_STYLE`, which is class-specific to Edit/RichEdit)
+///   - otherwise -> `HwndEditKind::Other`
 /// - Any other class, empty, non-ASCII, or truncated (`len >= CLASS_NAME_BUF_LEN - 1`) -> `HwndEditKind::Other`.
-pub fn classify_edit_kind(class_name: &[u16], style: u32) -> HwndEditKind {
+pub fn classify_edit_kind_for_process(
+    class_name: &[u16],
+    style: u32,
+    is_winword_process: bool,
+    same_process: bool,
+) -> HwndEditKind {
     if is_richedit_class_utf16(class_name) {
         if (style & ES_PASSWORD_STYLE) != 0 {
             HwndEditKind::Password
@@ -392,16 +487,30 @@ pub fn classify_edit_kind(class_name: &[u16], style: u32) -> HwndEditKind {
         } else {
             HwndEditKind::Other
         }
+    } else if is_winword_process
+        && same_process
+        && is_winword_doc_class_utf16(class_name)
+        && style != 0
+    {
+        HwndEditKind::WordDocCanvas
     } else {
         HwndEditKind::Other
     }
 }
 
-/// Classifies a Win32 `HWND` via read-only `GetClassNameW` and `GetWindowLongW(GWL_STYLE)`.
-/// NEVER calls `SendMessage`.
+/// Process-neutral shorthand for `classify_edit_kind_for_process(class_name, style, false, false)`.
+pub fn classify_edit_kind(class_name: &[u16], style: u32) -> HwndEditKind {
+    classify_edit_kind_for_process(class_name, style, false, false)
+}
+
+/// Classifies a Win32 `HWND` via read-only `GetClassNameW`, `GetWindowLongW(GWL_STYLE)`, and
+/// (for `_WwG` inside `WINWORD.EXE` only) `GetWindowThreadProcessId`. NEVER calls `SendMessage`.
 #[cfg(windows)]
 pub fn classify_hwnd_edit(hwnd: windows::Win32::Foundation::HWND) -> HwndEditKind {
-    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowLongW, GWL_STYLE};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindowLongW, GetWindowThreadProcessId, GWL_STYLE,
+    };
 
     if hwnd.0.is_null() {
         return HwndEditKind::Other;
@@ -412,12 +521,26 @@ pub fn classify_hwnd_edit(hwnd: windows::Win32::Foundation::HWND) -> HwndEditKin
     let Some(name) = class_name_from_buf(&cls, n) else {
         return HwndEditKind::Other;
     };
-    if !is_edit_class_utf16(name) {
-        return HwndEditKind::Other;
+    if is_edit_class_utf16(name) {
+        // SAFETY: plain read-only style query; never sends messages.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        return classify_edit_kind_for_process(name, style, false, false);
     }
-    // SAFETY: plain read-only style query; never sends messages.
-    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
-    classify_edit_kind(name, style)
+    if current_process_privacy_flags().is_winword && is_winword_doc_class_utf16(name) {
+        let mut pid = 0u32;
+        // SAFETY: plain read-only window PID query on a valid local out pointer; never sends messages.
+        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        // SAFETY: plain read-only current process ID query.
+        let cur_pid = unsafe { GetCurrentProcessId() };
+        let same_process = tid != 0 && pid != 0 && pid == cur_pid;
+        if !same_process {
+            return HwndEditKind::Other;
+        }
+        // SAFETY: plain read-only style query; never sends messages.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        return classify_edit_kind_for_process(name, style, true, true);
+    }
+    HwndEditKind::Other
 }
 
 /// Classifies the active TSF view's `HWND` (`ctx.GetActiveView()?.GetWnd()`) once for privacy
@@ -451,7 +574,8 @@ pub fn hwnd_is_edit_password(hwnd: windows::Win32::Foundation::HWND) -> bool {
 /// - `GetAppProperty` returning `S_OK` (`Error::empty()`, i.e. COM `S_FALSE` + `NULL` out-pointer) or `E_NOTIMPL`
 ///   -> `ScopeVerdict::NORMAL` (InputScope absent; other privacy gates still apply). Any other error (including `E_FAIL`) -> `ScopeVerdict::FAIL_CLOSED`.
 /// - Initial `GetValue` returning `E_NOTIMPL`, or `E_FAIL` strictly when `allow_e_fail == true` (caller verified
-///   active view HWND as `HwndEditKind::RichEditNonPassword`) -> `ScopeVerdict::NORMAL`; any other error -> `ScopeVerdict::FAIL_CLOSED`.
+///   active view HWND satisfies `HwndEditKind::allows_initial_e_fail()`, i.e. `RichEditNonPassword` or
+///   `WordDocCanvas`) -> `ScopeVerdict::NORMAL`; any other error -> `ScopeVerdict::FAIL_CLOSED`.
 /// - `VT_EMPTY` on a non-empty `range` (`IsEmpty == FALSE`): clones and collapses to `TF_ANCHOR_START` and re-queries
 ///   (collapsed re-query stays UNCONDITIONALLY `ScopeVerdict::FAIL_CLOSED` on any error); only if still empty -> `ScopeVerdict::NORMAL`.
 /// - Non-empty `VARIANT` with cast failure, `GetInputScopes` failure, null pointer with `n > 0`, or `n > 256` -> `ScopeVerdict::FAIL_CLOSED`.
@@ -569,10 +693,10 @@ pub unsafe fn range_is_sensitive(
 }
 
 /// Samples privacy signals before sending a key: classifies the active view HWND once (`classify_context_edit`),
-/// immediately returning `PASSWORD_OR_PIN` on Edit/RichEdit `ES_PASSWORD` and setting `allow_e_fail` strictly for
-/// `HwndEditKind::RichEditNonPassword`, then samples `GUID_PROP_INPUTSCOPE` via `GetAppProperty` on `comp_range`
-/// (when composing in `ctx`) or the default selection range inside the active synchronous edit session.
-/// Fails closed on any unexpected error.
+/// immediately returning `PASSWORD_OR_PIN` on Edit/RichEdit `ES_PASSWORD` and setting `allow_e_fail` via
+/// `HwndEditKind::allows_initial_e_fail()` (`RichEditNonPassword` or `WordDocCanvas`), then samples
+/// `GUID_PROP_INPUTSCOPE` via `GetAppProperty` on `comp_range` (when composing in `ctx`) or the default
+/// selection range inside the active synchronous edit session. Fails closed on any unexpected error.
 ///
 /// # Safety
 /// `ec` is the cookie of the running edit session on `ctx`, and `comp_range` (if `Some`) belongs to `ctx`.
@@ -596,11 +720,11 @@ pub unsafe fn sample_context(
     }
 
     // SAFETY: caller contract.
-    let allow_e_fail = match unsafe { classify_context_edit(ctx) } {
-        HwndEditKind::Password => return ScopeVerdict::PASSWORD_OR_PIN,
-        HwndEditKind::RichEditNonPassword => true,
-        HwndEditKind::Other => false,
-    };
+    let edit_kind = unsafe { classify_context_edit(ctx) };
+    if edit_kind == HwndEditKind::Password {
+        return ScopeVerdict::PASSWORD_OR_PIN;
+    }
+    let allow_e_fail = edit_kind.allows_initial_e_fail();
     if let Some(range) = comp_range {
         // SAFETY: caller contract.
         return unsafe { sample_range(ec, ctx, range, allow_e_fail) };
@@ -1113,5 +1237,174 @@ mod tests {
         assert_eq!(app_prop_err, ScopeVerdict::FAIL_CLOSED);
         assert!(app_prop_err.blocks_hint());
         assert!(app_prop_err.blocks_cjk_spacing());
+    }
+
+    #[test]
+    fn image_path_is_winword_strict_matrix() {
+        for ok_path in [
+            "WINWORD.EXE",
+            "winword.exe",
+            "WinWord.Exe",
+            r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE",
+            r"\\?\C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE",
+            "C:/Program Files/Microsoft Office/root/Office16/WinWord.Exe",
+        ] {
+            let utf16 = w(ok_path);
+            assert!(image_path_is_winword(Some(&utf16)), "{ok_path:?} must match WINWORD.EXE");
+        }
+
+        assert!(!image_path_is_winword(None), "None must be rejected");
+        assert!(!image_path_is_winword(Some(&[])), "empty slice must be rejected");
+
+        for bad_path in [
+            r"C:\Program Files\Microsoft Office\root\Office16\",
+            "C:/Program Files/Microsoft Office/root/Office16/",
+            r"\",
+            "/",
+            r"C:\Program Files\Microsoft Office\root\Office16\not-winword.exe",
+            r"C:\Program Files\Microsoft Office\root\Office16\winword.exe.bak",
+            r"C:\Program Files\Microsoft Office\root\Office16\winword.exe:ads",
+            r"C:\Program Files\Microsoft Office\root\Office16\winword.exe.",
+            r"C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EXE",
+            r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE",
+            "winword",
+            "winword.ex",
+            "winword.exe ",
+            " winword.exe",
+            // Fullwidth 'ｗ' (U+FF57) must fail ASCII check.
+            "\u{FF57}inword.exe",
+            "C:\\Program Files\\Office\\\u{FF57}inword.exe",
+        ] {
+            let utf16 = w(bad_path);
+            assert!(!image_path_is_winword(Some(&utf16)), "{bad_path:?} must NOT match WINWORD.EXE");
+        }
+
+        // Embedded NUL in basename or parent directory must be rejected.
+        let mut trailing_nul = w(r"C:\Program Files\Office\WINWORD.EXE");
+        trailing_nul.push(0);
+        assert!(!image_path_is_winword(Some(&trailing_nul)), "trailing NUL must be rejected");
+
+        let mut mid_base_nul = w("win");
+        mid_base_nul.push(0);
+        mid_base_nul.extend(w("word.exe"));
+        assert!(!image_path_is_winword(Some(&mid_base_nul)), "embedded NUL in basename must be rejected");
+
+        let mut dir_nul = w(r"C:\bad");
+        dir_nul.push(0);
+        dir_nul.extend(w(r"\WINWORD.EXE"));
+        assert!(!image_path_is_winword(Some(&dir_nul)), "embedded NUL in parent path must be rejected");
+    }
+
+    #[test]
+    fn hwnd_edit_kind_allows_initial_e_fail_exhaustive() {
+        for (kind, expected) in [
+            (HwndEditKind::RichEditNonPassword, true),
+            (HwndEditKind::WordDocCanvas, true),
+            (HwndEditKind::Password, false),
+            (HwndEditKind::Other, false),
+        ] {
+            assert_eq!(kind.allows_initial_e_fail(), expected, "{kind:?} allows_initial_e_fail");
+        }
+    }
+
+    #[test]
+    fn classify_edit_kind_for_process_winword_dual_predicate_and_style_separation() {
+        const WORD_BODY_STYLE: u32 = 0x5600_0000;
+        const WORD_STYLE_WITH_BIT_20: u32 = 0x5600_0020;
+
+        // `_WwG` is NEVER part of the Edit or RichEdit password class lists.
+        for cls in ["_WwG", "_wwg", "_WWG"] {
+            let utf16 = w(cls);
+            assert!(!is_edit_class_utf16(&utf16), "{cls} must NOT be in EDIT_PASSWORD_CLASSES");
+            assert!(!is_richedit_class_utf16(&utf16), "{cls} must NOT be in RICHEDIT_CLASSES");
+            assert!(is_winword_doc_class_utf16(&utf16), "{cls} must match WINWORD_DOC_CLASS");
+        }
+        for bad_wwg in ["", "_WwG2", "_Ww", "WwG", "\u{FF3F}WwG", "_Ww\u{FF27}"] {
+            assert!(!is_winword_doc_class_utf16(&w(bad_wwg)), "{bad_wwg:?} must NOT match _WwG");
+        }
+
+        // WINWORD.EXE + same PID + `_WwG` + style != 0 -> WordDocCanvas (incl. style bit 0x0020).
+        for cls in ["_WwG", "_wwg", "_WWG"] {
+            let utf16 = w(cls);
+            for style in [1u32, WORD_BODY_STYLE, ES_PASSWORD_STYLE, WORD_STYLE_WITH_BIT_20] {
+                assert_eq!(
+                    classify_edit_kind_for_process(&utf16, style, true, true),
+                    HwndEditKind::WordDocCanvas,
+                    "{cls} style=0x{style:08x} in WINWORD same_proc must be WordDocCanvas (never Password)"
+                );
+            }
+            // style == 0 (GetWindowLongW error / zero style) -> fail-closed Other.
+            assert_eq!(
+                classify_edit_kind_for_process(&utf16, 0, true, true),
+                HwndEditKind::Other,
+                "{cls} with style == 0 must fail closed to Other"
+            );
+            // Non-WINWORD process (e.g. Outlook or arbitrary app hosting `_WwG`) -> Other.
+            assert_eq!(
+                classify_edit_kind_for_process(&utf16, WORD_BODY_STYLE, false, true),
+                HwndEditKind::Other,
+                "{cls} outside WINWORD.EXE must fail closed to Other"
+            );
+            // Foreign-process HWND (wpid != cur_pid) -> Other.
+            assert_eq!(
+                classify_edit_kind_for_process(&utf16, WORD_BODY_STYLE, true, false),
+                HwndEditKind::Other,
+                "{cls} owned by another process must fail closed to Other"
+            );
+            // Default process-neutral `classify_edit_kind` stays fail-closed Other.
+            assert_eq!(
+                classify_edit_kind(&utf16, WORD_BODY_STYLE),
+                HwndEditKind::Other,
+                "process-neutral classify_edit_kind must keep _WwG as Other"
+            );
+        }
+
+        // Other Word / Office dialog & chrome classes (incl. Encrypt with Password `NUIDialog`)
+        // and plain `Edit` without `ES_PASSWORD` MUST stay `Other` even inside WINWORD.EXE.
+        for cls in [
+            "bosa_sdm_msword",
+            "OpusApp",
+            "NetUIHWND",
+            "NUIDialog",
+            "Chrome_WidgetWin_1",
+            "Edit",
+        ] {
+            let utf16 = w(cls);
+            assert_eq!(
+                classify_edit_kind_for_process(&utf16, WORD_BODY_STYLE, true, true),
+                HwndEditKind::Other,
+                "{cls} inside WINWORD.EXE must stay Other"
+            );
+        }
+
+        // Edit / RichEdit password detection still wins inside WINWORD.EXE.
+        for cls in ["Edit", "RichEdit20W", "RichEditD2DPT"] {
+            let utf16 = w(cls);
+            assert_eq!(
+                classify_edit_kind_for_process(&utf16, WORD_STYLE_WITH_BIT_20, true, true),
+                HwndEditKind::Password,
+                "{cls} with ES_PASSWORD inside WINWORD.EXE must be Password"
+            );
+        }
+        assert_eq!(
+            classify_edit_kind_for_process(&w("RichEdit20W"), WORD_BODY_STYLE, true, true),
+            HwndEditKind::RichEditNonPassword
+        );
+
+        // Truncated class name buffers: 63-unit buffer (len == CLASS_NAME_BUF_LEN - 1) and
+        // simulated `_WwG2` truncated to 4 units in a 5-unit buffer MUST fail closed.
+        let mut trunc63 = vec![u16::from(b'a'); CLASS_NAME_BUF_LEN - 1];
+        trunc63[..4].copy_from_slice(&w("_WwG"));
+        assert!(!is_winword_doc_class_utf16(&trunc63));
+        assert_eq!(
+            classify_edit_kind_for_process(&trunc63, WORD_BODY_STYLE, true, true),
+            HwndEditKind::Other
+        );
+        let mut small_wwg_buf = [0u16; 5];
+        small_wwg_buf[..4].copy_from_slice(&w("_WwG"));
+        assert!(
+            class_name_from_buf(&small_wwg_buf, 4).is_none(),
+            "truncated _WwG2 hitting n == buf.len() - 1 must be rejected"
+        );
     }
 }

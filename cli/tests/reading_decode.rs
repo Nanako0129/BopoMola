@@ -90,10 +90,13 @@ const DUMP_BEFORE: [(&str, &str, &str); 4] = [
     // 28th / 24th candidate on; every first candidate (string and score) and every summary line is unchanged.
     // All four dumps remade again when the 嘛 ㄇㄚ refill left overlay-manual.tsv (docs/spec/lexicon-and-packs.md §2.9; was fd08f38f… / c08a1e49… /
     // 321b73d7… / ce4b7ab4…): 6 / 1 / 6 / 1 rows differ (the rows that read ㄇㄚ); every summary line is unchanged.
+    // Both formal dumps remade again for TW-FNB-LEXICON-1 (single-char 丼 ㄉㄨㄥˋ refill in overlay-manual.tsv; was 6e65e6c5… formal dev302, eb1c9e73… formal typing76):
+    // lower-rank candidates with 丼 enter at ranks 41 and 50 of formal dev302 rows 204/205 (雞丼) and rank 45 of formal typing76 row 42 (手丼);
+    // chat dumps and every summary line / top1_sha256 are unchanged.
     ("chat", "dev302", "0b5f5d262606852c7b05e446a5486ba19f86a47cce343e90b278745ee245a22e"),
     ("chat", "typing76", "1edaaaf1593f04b22130fb44a06b374f603f2a04b1fd07baf245f684f984a4ba"),
-    ("formal", "dev302", "6e65e6c58871c845d4cdee077af962b0d3b80e858312fd231ac118b075a15526"),
-    ("formal", "typing76", "eb1c9e7301055713fe668708953b194d85966421094f3779c6010c3d7dfdaa9d"),
+    ("formal", "dev302", "24085abfab8558d8f0902059c43bd80d9465a05f8ce7cf7c9f19f8cc762f3b65"),
+    ("formal", "typing76", "3411d703701edc40fb58fa1ea63b3402ffff7010ac8e467ffc1d8597e9417f7d"),
 ];
 
 fn args<'a>(profile: &'a str, tinylm: bool, rows: &'a str) -> Vec<&'a str> {

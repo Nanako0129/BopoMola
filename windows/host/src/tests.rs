@@ -3499,8 +3499,26 @@ fn proto_18_full_width_pipe_lifecycle_and_sec03_isolation() {
     check(!ascii_out.core_error && ascii_out.full_width, "SetAscii stamps authoritative full_width=true");
     let _ = a.call(&ClientMsg::SetAscii { ctx: 10, on: false, allow_learning: false });
 
-    // 3. SEC-03: non-owner (connection B) SetFullWidth MUST NOT increment `activity_seq()` and MUST NOT touch owner A's full_width!
+    // `T_INSERT_SYMBOL` (`WIN-PUNCT-KEYPAD-1` §2.3 & §4): owner dispatch over the real named pipe
+    // exercises `server.rs` (`ZeroU16Buf`, `insert_symbol_with_auth`, `stamp_out_full_width`) and
+    // preserves authoritative `full_width = true` while inserting a surrogate-pair Emoji into preedit.
+    let ins_owner = match a.call(&ClientMsg::InsertSymbol { ctx: 10, symbol_utf16: w("😀"), allow_learning: false }) {
+        ServerMsg::Out(o) => o,
+        _ => fail("owner InsertSymbol did not return Out"),
+    };
+    check(
+        ins_owner.handled && !ins_owner.core_error && !ins_owner.took_over && ins_owner.full_width && ins_owner.preedit.ends_with(&w("😀")),
+        "owner InsertSymbol over pipe inserts surrogate-pair Emoji and stamps full_width=true",
+    );
+
+    // 3. SEC-03: non-owner (connection B) SetFullWidth & InsertSymbol MUST NOT increment `activity_seq()` and MUST NOT touch owner A!
     let seq_before = engine::activity_seq();
+    let b_ins = match b.call(&ClientMsg::InsertSymbol { ctx: 99, symbol_utf16: w("，"), allow_learning: true }) {
+        ServerMsg::Out(o) => o,
+        _ => fail("non-owner InsertSymbol did not return Out"),
+    };
+    check(b_ins.took_over && b_ins.core_error && !b_ins.handled, "non-owner InsertSymbol over pipe returns took_over + core_error");
+    check(engine::activity_seq() == seq_before, "non-owner InsertSymbol over pipe MUST NOT increment activity_seq()");
     let b_fw = match b.call(&ClientMsg::SetFullWidth { ctx: 99, on: false }) {
         ServerMsg::Out(o) => o,
         _ => fail("non-owner SetFullWidth did not return Out"),

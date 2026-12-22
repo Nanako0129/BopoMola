@@ -893,6 +893,16 @@ fn handle_menu_action(client: &Client, sctx: &ServerCtx, action: MenuAction) {
 /// Per-connection cap on tracked `ctx` full-width entries (`WIN-S1-FW-CAPSHIFT-1`, SEC-03).
 const FULL_WIDTH_MAX: usize = 4096;
 
+/// Zeroes a temporary UTF-16 buffer on every exit path (R2 / `[F8]`).
+struct ZeroU16Buf(Vec<u16>);
+
+impl Drop for ZeroU16Buf {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&self.0);
+    }
+}
+
 /// Clears per-connection `full_width` when `out_gen` advances past `fw_cfg_gen`, and returns
 /// whether the live configuration allows full-width (`key_scheme ∈ {1, 2} && layout <= 1`).
 fn sync_full_width_gen(full_width: &mut HashSet<u64>, fw_cfg_gen: &mut u64, out_gen: u64) -> bool {
@@ -1109,6 +1119,25 @@ fn serve(p: &Pipe, conn: u64, sctx: &ServerCtx) {
                     Answer::Busy => ServerMsg::Busy,
                     Answer::NotReady => ServerMsg::NotReady,
                 };
+                if !send(p, seq, &m) {
+                    return;
+                }
+            }
+            Accept::Msg(seq, ClientMsg::InsertSymbol { ctx, symbol_utf16, allow_learning }) => {
+                // WIN-PUNCT-KEYPAD-1 (`[F2]`, `[F8]`): narrow learning write by token gate, stamp Out.full_width,
+                // and zero `symbol_utf16` on every exit path via `ZeroU16Buf`.
+                let symbol_utf16 = ZeroU16Buf(symbol_utf16);
+                let auth = LearnAuth { write: may_learn_write && allow_learning, read: may_learn_read };
+                let m = match engine::insert_symbol_with_auth(Owner { conn, ctx }, &symbol_utf16.0, auth) {
+                    Answer::Out(mut o) => {
+                        stamp_out_full_width(&mut full_width, &mut fw_cfg_gen, ctx, &mut o);
+                        ServerMsg::Out(o)
+                    }
+                    Answer::Busy => ServerMsg::Busy,
+                    Answer::NotReady => ServerMsg::NotReady,
+                };
+                drop(symbol_utf16);
+                timing::record(timing::EV_KEY, t0, timing::now_us());
                 if !send(p, seq, &m) {
                     return;
                 }

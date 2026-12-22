@@ -11945,6 +11945,96 @@ impl Engine {
         self.insert_token_inner(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None, true)
     }
 
+    /// Unified symbol validation shared with `windows/proto` (`WIN-PUNCT-KEYPAD-1` §2.3, `[F5]`):
+    /// 1..=8 Unicode scalars, 1..=16 UTF-16 code units, 1..=32 UTF-8 bytes, rejecting all Unicode
+    /// control characters (C0, DEL, C1 `U+0080..=U+009F`), `U+2028`/`U+2029`, and BiDi controls
+    /// (`U+202A..=U+202E`, `U+2066..=U+2069`).
+    pub fn is_valid_insert_symbol(sym: &str) -> bool {
+        if sym.is_empty() || sym.len() > 32 {
+            return false;
+        }
+        let mut scalars = 0usize;
+        let mut utf16 = 0usize;
+        for c in sym.chars() {
+            scalars += 1;
+            utf16 += c.len_utf16();
+            if scalars > 8 || utf16 > 16 {
+                return false;
+            }
+            if c.is_control()
+                || matches!(
+                    c,
+                    '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+                )
+            {
+                return false;
+            }
+        }
+        scalars >= 1
+    }
+
+    /// Inserts a pre-validated punctuation/symbol string directly into the composition (or commits it
+    /// directly when idle) without learning the symbol itself (`WIN-PUNCT-KEYPAD-1` §2.3, `[F5]`):
+    /// - Returns `Ok(None)` when `sym` fails `is_valid_insert_symbol` (state unchanged).
+    /// - Clears any pending/owed prediction state before dispatching.
+    /// - `Layout::Standard | Layout::Eten`: settles any open `drun` by screen (preserving visible
+    ///   digits `r.buf[..r.m]`) or open English `run`, drops unfinished Zhuyin tails, and either
+    ///   commits `{sent}{sym}` when `syls` is empty (clearing left context) or inserts a
+    ///   `PUNCT_PREFIX`-tagged punctuation token at the cursor (prepending overflow `sent` if any)
+    ///   and runs `cap_after` + `mixed_sweep`.
+    /// - `Layout::Flypy | Layout::Pinyin`: commits `[composition] + sym` atomically via
+    ///   `commit_punct_popup_choice`, never writing into empty `self.syls`.
+    pub fn insert_symbol(&mut self, sym: &str) -> Result<Option<Output>, EngineError> {
+        if !Self::is_valid_insert_symbol(sym) {
+            return Ok(None);
+        }
+        self.clear_pred();
+        self.pred_dirty = false;
+        if matches!(self.layout, Layout::Flypy | Layout::Pinyin) {
+            return Ok(Some(self.commit_punct_popup_choice(sym)));
+        }
+        self.cap_snapshot();
+        self.punct_popup = None;
+        self.cands = None;
+        self.up_run = None;
+        self.last_digits = None;
+        self.last_short = None;
+        self.last_auto = None;
+        self.late = None;
+        let sent = if self.drun.is_some() {
+            let (sent, _) = self.digit_end(true)?;
+            self.pred_dirty = false;
+            sent
+        } else if !self.run.is_empty() {
+            let sent = self.end_run()?;
+            self.pred_dirty = false;
+            sent
+        } else {
+            String::new()
+        };
+        self.clear_pend();
+        if self.syls.is_empty() {
+            self.clear_left();
+            return Ok(Some(self.view(true, format!("{sent}{sym}"))));
+        }
+        let mut o = match self.insert_token(format!("{PUNCT_PREFIX}{sym}"), Some(sym.to_string()), None) {
+            Ok(o) => o,
+            Err(e) => {
+                self.clear_all();
+                return Err(e);
+            }
+        };
+        if !sent.is_empty() {
+            o.commit.insert_str(0, &sent);
+        }
+        if let Err(e) = self.cap_after(&mut o) {
+            self.clear_all();
+            return Err(e);
+        }
+        self.mixed_sweep();
+        Ok(Some(o))
+    }
+
     /// docs/spec/keys-and-composition.md §4.3 mouse pick: `index` is a position in the last output's `candidates`: the candidate window's, or, with
     /// the window closed, the V3 prediction row's (entered or not). `Ok(None)` when there is neither or `index` is
     /// outside that output (state unchanged).

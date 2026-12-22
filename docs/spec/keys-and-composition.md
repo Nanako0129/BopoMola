@@ -670,6 +670,14 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
 - 只有完全等於某個鍵的候選才有名稱，所以詞的候選永遠沒有名稱。名稱以小字顯示在標點旁；核心與送出的內容始終是標點本身，點選時殼用顯示的位置對回核心的 `index`，絕不把名稱送出。畫法見 `docs/spec/macos-shell.md`。
 - 驗證：`PunctuationTableTests` 的 `testNamesSkipWhatCannotBeShown`、`testSystemNamesReachThePanel`（讀本機系統名稱表，點第二格選到「、」，組字不含名稱；檔案不存在時失敗）、`testWordCandidatesAndMissingNamesShowNoNames`。
 
+### 8.5 直接插入符號（`Engine::insert_symbol`）
+
+- 供非搶焦浮動標點符號小鍵盤（如 Windows `Ctrl+Alt+,`，`docs/spec/windows-tip.md` §3.16）直接插入任意合法符號字串（含代理對 Emoji）：
+  - **輸入驗證**（`Engine::is_valid_insert_symbol`）：`1..=8` 個 Unicode scalar、`1..=16` 個 UTF-16 code unit、`1..=32` 位元組 UTF-8；拒收任何 `char::is_control()`（含 C0、DEL、C1 如 `U+0085`）、`U+2028`/`U+2029` 與 BiDi 控制字元（`U+202A..=U+202E`、`U+2066..=U+2069`）。
+  - **標準／倚天注音排列**（`Layout::Standard | Layout::Eten`）：呼叫時先清空預測列與 `pred_dirty`、取 `cap_snapshot()`、清除標點與符號彈窗／半截注音（`clear_pend()`），並結算進行中的可見數字段（`digit_end(true)` 保留可見數字並丟棄未完注音尾）或英文段（`end_run()`）同時將 `pred_dirty` 重設為 `false`。若組字區為空，呼叫 `clear_left()` 並直接送出 `{sent}{sym}`（`preedit` 空）；若組字區非空，在游標處插入標點固定詞 `_punct_<sym>`（不寫入學習檔）、前置拼接任何 `sent` 並套用 `cap_after`（滿 `MAX_SYLLABLES`/`MS_MAX_SYLLABLES` 溢位送出）與 `mixed_sweep`。
+  - **雙拼／漢語拼音排列**（`Layout::Flypy | Layout::Pinyin`）：比照標點彈窗送出，以 `[現有組字] + sym` 原子送出並清空組字與候選狀態。
+- 驗證：`core/tests/engine_insert_symbol.rs`、`core/src/ffi.rs`（`insert_symbol_ffi_bounds_null_invalid_and_emoji`）與 `core/tests/c/abi_smoke.c`（`run_insert_symbol`）。
+
 ## 9. 單按 Shift 切換中英
 
 設定「單按 Shift 切換中英」（殼的偏好鍵 `shiftToggle`）預設關（沒有值當關）。開啟後，單按一下 Shift 在中文和英文（英數狀態）之間切換，游標旁短暫顯示「英」或「中」。設定「用哪一側的 Shift」（殼的偏好鍵 `shiftSide`：`both`／`right`／`left`，沒有值或不認得的值當 `both`）決定哪一側的單按會切換：左右都可（預設）、只有右邊、只有左邊。
