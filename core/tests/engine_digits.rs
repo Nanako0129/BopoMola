@@ -2088,6 +2088,17 @@ fn the_scores_after_a_turn_back_are_those_of_the_number() {
     assert_eq!((ev.ctx, ev.before.as_str(), ev.keys.as_str()), (ctx, "8171", "1."), "late keys behind the number");
 }
 
+/// `digits_emitted` counts the three keys that come back, and no key behind them twice.
+#[test]
+fn a_turn_back_counts_its_digits_once() {
+    for (script, want) in [("8 1 7 3", vec![0, 0, 0, 4]), ("8 1 7 1 2 5 8 9", vec![0, 0, 0, 0, 0, 0, 0, 4]), ("8 1 7 5 2 _", vec![0, 0, 0, 0, 0, 5])] {
+        let mut e = app();
+        e.set_left_context("我們走");
+        let got: Vec<usize> = script.split_whitespace().map(|t| (send(&mut e, t), e.digits_emitted()).1).collect();
+        assert_eq!(got, want, "{script}");
+    }
+}
+
 /// Around the turn-back: Backspace, a cursor in the middle with a picked word on its right, and what is learned.
 #[test]
 fn a_turn_back_in_the_middle_of_a_composition() {

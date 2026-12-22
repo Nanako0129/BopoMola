@@ -682,6 +682,7 @@ impl Engine {
         self.syls.drain(r.at..end);
         self.fixed = std::mem::take(&mut r.fixed);
         self.cursor = r.at;
+        self.d_emitted += r.keys.len(); // `behind` was counted when it became tokens
         for &k in r.keys.iter().chain(&behind) {
             self.insert_token(token_reading(k), Some(k.to_string()), None)?;
         }
