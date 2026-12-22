@@ -1074,11 +1074,14 @@ fn the_full_width_state_is_kept_only_for_a_dll_that_shows_it() {
             check(next.handled && next.commit == w("\u{3000}") && next.full_width == Some(true), "and the next space is full-width");
             check(a.press(shift_space).full_width == Some(false), "until it is switched back");
         } else {
-            check(!next.handled && next.commit.is_empty(), &format!("{ver:?}: the next key starts half-width"));
+            check(!on.handled && on.commit.is_empty(), &format!("{ver:?}: Shift+Space is the app's, as a space"));
+            check(!next.handled && next.commit.is_empty(), &format!("{ver:?}: the next key is half-width"));
         }
         // In a composition as well, whatever comes between.
-        a.keys("s u 3");
-        a.press(shift_space);
+        let before = a.keys("s u 3").preedit;
+        let spaced = a.press(shift_space);
+        let want = if shows { before } else { [before, w(" ")].concat() };
+        check(spaced.handled && spaced.commit.is_empty() && spaced.preedit == want, &format!("{ver:?}: the space goes into the composition of a DLL that has no such state"));
         a.out(&ClientMsg::SetAscii { ctx: 1, on: true, allow_learning: false });
         a.out(&ClientMsg::SetAscii { ctx: 1, on: false, allow_learning: false });
         a.keys("esc esc esc");

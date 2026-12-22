@@ -28,6 +28,8 @@ pub struct Shown {
 pub enum Outcome {
     /// The DLL takes it and the core handles it.
     Handled,
+    /// As `Handled`, but nothing is sent and the screen stays as it was: to the user the key is dead.
+    Nothing,
     /// The app gets it: the DLL lets it through, or types it itself.
     App,
     /// The DLL takes it, the core does not handle it, and nobody types it.
@@ -44,6 +46,7 @@ impl Cell {
     pub fn code(self) -> char {
         let c = match self.outcome {
             Outcome::Handled => 'h',
+            Outcome::Nothing => 'n',
             Outcome::App => 'a',
             Outcome::Swallowed => 'x',
         };
@@ -57,6 +60,7 @@ impl Cell {
     pub fn of(c: char) -> Option<Cell> {
         let outcome = match c.to_ascii_lowercase() {
             'h' => Outcome::Handled,
+            'n' => Outcome::Nothing,
             'a' => Outcome::App,
             'x' => Outcome::Swallowed,
             _ => return None,
@@ -80,6 +84,9 @@ pub trait Dll: Send {
     fn shown(&self, frame: &[u8]) -> Shown;
     /// `OnTestKeyDown` in Chinese mode: the key for the host, or `None` when it goes to the app.
     fn key(&self, st: State, full_width: bool, p: Press) -> Option<Key>;
+    /// `OnKeyDown` in an app that did not call `OnTestKeyDown` first, or does not mind its answer (Notepad of Windows 11): every key the DLL has a name for
+    /// goes to the host.
+    fn unasked_key(&self, st: State, p: Press) -> Option<Key>;
     /// What becomes of `p` once the host answered `frame`.
     fn outcome(&self, before: State, frame: &[u8], p: Press) -> Cell;
 }
@@ -132,6 +139,11 @@ macro_rules! dll {
                 let $k = $dll::map_key($vk, $route, $st.page_keys)?;
                 let $c = &self.cfg;
                 $eat.then(|| Key { kind: $k.kind, ch: $k.ch, modifiers: $k.modifiers })
+            }
+
+            fn unasked_key(&self, $st: State, p: Press) -> Option<Key> {
+                let ($vk, $m, $cfg, $idle) = (p.vk, Self::mods(p), &self.cfg, !$st.composing && !$st.open);
+                $dll::map_key($vk, $route, $st.page_keys).map(|k| Key { kind: k.kind, ch: k.ch, modifiers: k.modifiers })
             }
 
             fn outcome(&self, before: State, frame: &[u8], p: Press) -> Cell {
@@ -334,9 +346,10 @@ pub fn presses() -> Vec<Press> {
     vks.into_iter().flat_map(|vk| (0..8u32).map(move |b| Press { vk, shift: b & 1 != 0, ctrl: b & 2 != 0, caps: b & 4 != 0 })).collect()
 }
 
-pub fn row_name(c: Case, full_width: bool, state: usize) -> String {
+/// `asked`: the app calls `OnTestKeyDown` first and minds its answer (`Dll::key`); without it, `Dll::unasked_key`.
+pub fn row_name(c: Case, full_width: bool, asked: bool, state: usize) -> String {
     format!(
-        "scheme={} layout={} punct={} half={:07x} english={} abbr={} ctrl={} full={} {}",
+        "scheme={} layout={} punct={} half={:07x} english={} abbr={} ctrl={} full={} asked={} {}",
         c.scheme,
         c.layout,
         c.punct_layout,
@@ -345,14 +358,15 @@ pub fn row_name(c: Case, full_width: bool, state: usize) -> String {
         u8::from(c.abbreviation),
         u8::from(c.ctrl_punct),
         u8::from(full_width),
+        u8::from(asked),
         STATES[state]
     )
 }
 
 /// The host side of a matrix: which core, and what it puts on the wire.
 pub struct Host<'a> {
-    /// The core with the settings of a case.
-    pub core: &'a (dyn Fn(Case) -> Direct + Sync),
+    /// The core with the settings of a case, as a DLL of this protocol has it.
+    pub core: &'a (dyn Fn(Case, u16) -> Direct + Sync),
     /// The `Config` frame for a DLL of this protocol.
     pub config: &'a (dyn Fn(Case, u16) -> Vec<u8> + Sync),
     /// The `Out` frame of an answer of the core.
@@ -369,7 +383,7 @@ pub fn matrices(host: &Host, releases: &[usize], threads: usize) -> Vec<Rows> {
     matrices_where(host, releases, threads, |_, _| true)
 }
 
-/// The part of the matrices with a case and full-width state that `pick` takes. The core runs a key once for all releases.
+/// The part of the matrices with a case and full-width state that `pick` takes. The core runs a key once for all releases it treats alike.
 pub fn matrices_where(host: &Host, releases: &[usize], threads: usize, pick: fn(Case, bool) -> bool) -> Vec<Rows> {
     let all: Vec<Case> = {
         let mut v: Vec<Case> = releases.iter().flat_map(|r| cases(RELEASES[*r].proto)).collect();
@@ -385,10 +399,14 @@ pub fn matrices_where(host: &Host, releases: &[usize], threads: usize, pick: fn(
         for _ in 0..threads {
             scope.spawn(|| loop {
                 let Some(case) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).copied() else { return };
-                let rows = case_rows(host, releases, case, &presses, pick);
-                let mut out = out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                for (r, name, cells) in rows {
-                    out[r].insert(name, cells);
+                // The full-width state is all the core treats two old protocols differently for.
+                for shows_full_width in [false, true] {
+                    let alike: Vec<(usize, usize)> = releases.iter().copied().enumerate().filter(|(_, r)| (RELEASES[*r].proto >= 18) == shows_full_width).collect();
+                    let rows = case_rows(host, &alike, case, &presses, pick);
+                    let mut out = out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (r, name, cells) in rows {
+                        out[r].insert(name, cells);
+                    }
                 }
             });
         }
@@ -398,18 +416,30 @@ pub fn matrices_where(host: &Host, releases: &[usize], threads: usize, pick: fn(
 
 /// The rows of one case for one release.
 pub fn matrix_of(host: &Host, release: usize, case: Case) -> Rows {
-    case_rows(host, &[release], case, &presses(), |_, _| true).into_iter().map(|(_, name, cells)| (name, cells)).collect()
+    case_rows(host, &[(0, release)], case, &presses(), |_, _| true).into_iter().map(|(_, name, cells)| (name, cells)).collect()
 }
 
-fn case_rows(host: &Host, releases: &[usize], case: Case, presses: &[Press], pick: fn(Case, bool) -> bool) -> Vec<(usize, String, Vec<Cell>)> {
-    let core = (host.core)(case);
-    let dlls: Vec<(usize, u16, Box<dyn Dll>)> = releases
+/// Whether the answer to a key leaves the user with what there was before it: nothing sent, the same composition, cursor and window. `before` is `None` for
+/// nothing at all. A prediction row that is only shown (`selected < 0`) does not count.
+fn nothing_happened(before: Option<&Snap>, after: &Snap) -> bool {
+    let window = |s: &Snap| (s.selected >= 0).then(|| (s.selected, s.first, s.columns, s.candidates.clone()));
+    after.commit.is_empty()
+        && match before {
+            None => after.preedit.is_empty() && window(after).is_none(),
+            Some(b) => (&b.preedit, b.cursor, window(b)) == (&after.preedit, after.cursor, window(after)),
+        }
+}
+
+/// `releases`: where the caller wants the rows, and the index into `RELEASES`.
+fn case_rows(host: &Host, releases: &[(usize, usize)], case: Case, presses: &[Press], pick: fn(Case, bool) -> bool) -> Vec<(usize, String, Vec<Cell>)> {
+    let has: Vec<(usize, usize)> = releases.iter().copied().filter(|(_, r)| cases(RELEASES[*r].proto).contains(&case)).collect();
+    let Some((_, first)) = has.first() else { return Vec::new() };
+    let core = (host.core)(case, RELEASES[*first].proto);
+    let dlls: Vec<(usize, u16, Box<dyn Dll>)> = has
         .iter()
-        .enumerate()
-        .filter(|(_, r)| cases(RELEASES[**r].proto).contains(&case))
         .map(|(i, r)| {
             let r = &RELEASES[*r];
-            (i, r.proto, (r.open)(&(host.config)(case, r.proto), host.degraded))
+            (*i, r.proto, (r.open)(&(host.config)(case, r.proto), host.degraded))
         })
         .collect();
     let mut rows = Vec::new();
@@ -435,20 +465,29 @@ fn case_rows(host: &Host, releases: &[usize], case: Case, presses: &[Press], pic
                     continue;
                 }
                 let before = ready.as_ref().map_or_else(State::default, |s| dll.state(&(host.out)(s, *proto)));
-                let cells = presses
-                    .iter()
-                    .map(|p| match dll.key(before, full_width, *p) {
-                        None => Cell { outcome: Outcome::App, sent: false },
-                        Some(k) => {
-                            let snap = answers.entry((k.kind, k.ch, k.modifiers)).or_insert_with(|| {
-                                prepare();
-                                core.key(k)
-                            });
-                            dll.outcome(before, &(host.out)(snap, *proto), *p)
-                        }
-                    })
-                    .collect();
-                rows.push((*i, row_name(case, full_width, state), cells));
+                for asked in [true, false] {
+                    let cells = presses
+                        .iter()
+                        .map(|p| match if asked { dll.key(before, full_width, *p) } else { dll.unasked_key(before, *p) } {
+                            None => Cell { outcome: Outcome::App, sent: false },
+                            Some(k) => {
+                                let snap = answers.entry((k.kind, k.ch, k.modifiers)).or_insert_with(|| {
+                                    prepare();
+                                    core.key(k)
+                                });
+                                let mut cell = dll.outcome(before, &(host.out)(snap, *proto), *p);
+                                match cell.outcome {
+                                    Outcome::Handled if nothing_happened(ready.as_ref(), snap) => cell.outcome = Outcome::Nothing,
+                                    // The app never heard that the DLL wanted the key, so what `OnKeyDown` does not take it types.
+                                    Outcome::Swallowed if !asked => cell.outcome = Outcome::App,
+                                    _ => {}
+                                }
+                                cell
+                            }
+                        })
+                        .collect();
+                    rows.push((*i, row_name(case, full_width, asked, state), cells));
+                }
             }
         }
     }

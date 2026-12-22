@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-fn ver_of(proto: u16) -> WireVer {
+pub fn ver_of(proto: u16) -> WireVer {
     OLD_WIRES.iter().find(|w| w.proto == proto).need("an old protocol").ver
 }
 
@@ -54,10 +54,10 @@ pub fn config_frame(s: &Settings, proto: u16) -> Vec<u8> {
 }
 
 /// Today's core with the settings `s`, owned by an old DLL's connection.
-pub fn old_owned(s: &Settings) -> Direct {
+pub fn old_owned(s: &Settings, ver: WireVer) -> Direct {
     let core = Direct::with_settings(s);
     // SAFETY: a live engine of this thread.
-    check(unsafe { probe::owned_by(core.0, s, true) }, "the settings of an old owner apply");
+    check(unsafe { probe::owned_by(core.0, s, ver) }, "the settings of an old owner apply");
     core
 }
 
@@ -90,7 +90,7 @@ struct Screens {
 impl Screens {
     fn new(s: &Settings) -> Screens {
         let dlls = RELEASES.iter().map(|r| (r.proto, (r.open)(&config_frame(s, r.proto), true))).collect();
-        Screens { core: old_owned(s), dlls }
+        Screens { core: old_owned(s, WireVer::V12), dlls }
     }
 
     /// Types `vks` from an empty composition the way the DLLs would: what is shown after the last, and all text sent.

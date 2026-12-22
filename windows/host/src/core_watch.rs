@@ -29,6 +29,7 @@ watched! {
     shanjie_engine_set_symbol_menu(e: *mut ShanjieEngine, on: u32, o: *mut *mut ShanjieOutput) -> i32;
     shanjie_engine_set_candidate_vertical(e: *mut ShanjieEngine, on: u32, o: *mut *mut ShanjieOutput) -> i32;
     shanjie_engine_set_vertical_expand(e: *mut ShanjieEngine, on: i32, o: *mut *mut ShanjieOutput) -> i32;
+    shanjie_engine_set_full_width_keys(e: *mut ShanjieEngine, on: u32, o: *mut *mut ShanjieOutput) -> i32;
     shanjie_engine_rerank_take(e: *mut ShanjieEngine, j: *mut *mut ShanjieRerankJob) -> i32;
     shanjie_engine_rerank_apply(e: *mut ShanjieEngine, j: *mut ShanjieRerankJob, o: *mut *mut ShanjieOutput) -> i32;
     shanjie_rerank_free(j: *mut ShanjieRerankJob);

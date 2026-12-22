@@ -708,7 +708,7 @@ Windows 版標點候選註記（`docs/spec/keys-and-composition.md` §8.3）：W
   - 准收的訊息：`Hello`、`Key`、`Release`、`Reset`、`Poll`、`GetConfig`、`Pick`、`SetAscii`、`Page`、`MenuAction`，18 另收 `SetFullWidth`。其他（`GetDiag`、`ClearLearning`、`SetApp`、`InsertSymbol`）與那一版沒有的值（12 的 `MenuAction` 只到 `12`）都斷線、不做事。所以升級時還開著的舊設定程式不能經這條連線要診斷或清除學習資料。
   - 送出前（`to_wire`）：12 沒有的詞包位元（`0x7F` 以外）清掉，`punct_layout` 的 `3` 送成 `0`；再用那一版的 `out_ok`、`snapshot_ok` 與設定值域檢查。不過就斷線，不送任何替代的回應，診斷緩衝記一筆 `t=<ms> event=answer_not_sent proto=<協定> count=<累計>`（不含文字）。舊 DLL 照自己的規則處理斷線（有組字時結束組字、字留著、那一鍵被吃掉；沒有組字時那一鍵交給 App），下一鍵重連，不會永久直通。
   - 舊版連線是擁有者時，核心關掉符號表（`symbol_menu`）與候選窗展開（`vertical_expand`），候選固定直排（`engine::core_settings`），因為舊 DLL 只畫得出直排、每頁 9 個。換成現行版的擁有者時恢復使用者的設定；其他設定不變。
-  - 協定 12、17 的 DLL 不知道全形狀態，每一鍵都從半形開始、不保存；18 和現行版相同。
+  - 協定 12、17 的 DLL 不知道全形狀態，每一鍵都從半形開始、不保存；它們是擁有者時核心也關掉全形的兩個按鍵（`set_full_width_keys(0)`，`docs/spec/keys-and-composition.md` §4.1.1），所以 `Shift+Space` 照舊打出空白、組字中的 `Caps+Shift+字母` 照舊交給 App。18 和現行版相同。
   - 工作列選單的「預測」「中英混打」「可省略韻母」：舊 DLL 一律把它們顯示成關，所以從舊版連線點下去一律是**開**，已經開著就不變；權限、節流與前置條件照舊。這個設定對所有 App 生效；標準排列開了「可省略韻母」，組字中就不能打英文。
   - 這個 App 重開之前少的功能（舊 DLL 遇到建置不同的常駐程序時自己關掉的，同下面的降級）：單按 Shift 切中英、自動顯示的預測列（按 Tab 仍會打開）、`Ctrl+Alt+G`、組字區空白時用 Shift＋字母開始打英文、中英文之間自動加空格（`CjkSpacing`）、橫排與展開的候選窗、候選窗大小；工作列選單裡看不到已開的詞包、這個 App 的聊天設定與更新提示。1.3.0、1.3.1 選單的「簡體中文輸出」點了沒有作用（輸出仍照使用者的設定），另外少了用 Ctrl 打全形標點：開了 `CtrlPunct`、按鍵習慣 0、組字區空白、沒有開窗時，Ctrl＋`,` `.` `;` `'` `[` `]` 與 Ctrl＋Shift＋`1` `/` `;` `[` `]` 交給 App，App 有同樣的快捷鍵就會執行。升級後才有的功能（例如浮動標點符號小鍵盤）也要重開 App 才有。
   - 改 `PROTO` 的時候，要把前一版凍結成具名的 `WireVer`，並決定這張表留誰；`shanjie-win-proto` 的測試在 `PROTO` 變了而表沒改、或現行的檢查放寬到舊版不收的範圍時失敗。

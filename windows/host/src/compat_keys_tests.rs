@@ -3,7 +3,7 @@
 //! The baselines (`testdata/compat/baseline-<tag>.txt`) are what every key did in the released version, with the DLL and the host of one build; how to
 //! make them is in `testdata/compat/make_baseline.rs`. Here the same DLL runs in its degraded mode in front of today's core, set up as for an old owner.
 use crate::compat_matrix::{cases, fnv1a, matrices_where, presses, read_rows, row_name, sampled, Case, Cell, Host, Outcome, Press, Rows, RELEASES, STATES};
-use crate::compat_tests::{config_frame, old_owned, out_frame};
+use crate::compat_tests::{config_frame, old_owned, out_frame, ver_of};
 use crate::testkit::{check, Direct, Need};
 use shanjie_core::ffi as core_ffi;
 use shanjie_win_proto::settings::Settings;
@@ -43,7 +43,7 @@ fn set_full_width(core: &Direct, on: bool) {
 
 /// The part `pick` takes of the matrices of all releases, with today's core.
 fn today(pick: fn(Case, bool) -> bool) -> Vec<Rows> {
-    let core = |c: Case| old_owned(&settings(c));
+    let core = |c: Case, proto: u16| old_owned(&settings(c), ver_of(proto));
     let host = Host {
         core: &core,
         config: &|c, proto| config_frame(&settings(c), proto),
@@ -59,7 +59,7 @@ fn today(pick: fn(Case, bool) -> bool) -> Vec<Rows> {
 fn names(proto: u16, pick: fn(Case, bool) -> bool) -> BTreeSet<String> {
     let states = if proto == 18 { &[false, true][..] } else { &[false] };
     let rows = cases(proto).into_iter().flat_map(|c| states.iter().map(move |f| (c, *f))).filter(|(c, f)| pick(*c, *f));
-    rows.flat_map(|(c, f)| (0..STATES.len()).map(move |state| row_name(c, f, state))).collect()
+    rows.flat_map(|(c, f)| [true, false].into_iter().flat_map(move |asked| (0..STATES.len()).map(move |state| row_name(c, f, asked, state)))).collect()
 }
 
 /// The file's rows, after its header: the tag it is for, and the hash of the rest.
@@ -79,7 +79,7 @@ enum Verdict {
     Better,
     /// The core handles it both times, but it sends text only one of the times (deliberate changes of the core).
     SentDiffers,
-    /// It was the core's and now goes to the app, for one of the features an old DLL turns off with a newer host.
+    /// It was the core's and now goes to the app or does nothing, for one of the features an app with an old DLL is without until it restarts.
     Named,
     Failure,
 }
@@ -88,7 +88,7 @@ fn has(row: &str, part: &str) -> bool {
     row.split(' ').any(|f| f == part)
 }
 
-/// The features a degraded DLL gives up are these two, with an empty composition and no window only. Nothing is added here without a decision.
+/// The features an old DLL gives up are these three, the first two with an empty composition and no window only. Nothing is added here without a decision.
 /// The first: Shift and a letter starts English.
 fn starts_english(row: &str, p: Press) -> bool {
     has(row, "empty") && has(row, "english=1") && p.shift && !p.ctrl && !p.caps && (0x41..=0x5A).contains(&p.vk)
@@ -100,21 +100,29 @@ fn ctrl_mark(proto: u16, row: &str, p: Press) -> bool {
     matches!(proto, 17 | 18) && ["empty", "scheme=0", "ctrl=1"].iter().all(|f| has(row, f)) && p.ctrl && !p.caps && marks.contains(&p.vk)
 }
 
+/// The third, of a window: Tab, and → under key scheme 1, opened it into three columns, which an old DLL cannot draw with a newer host's core
+/// (`core_settings`). The Pinyin-like layouts have a window from the first key on. The key is still taken, and changes nothing.
+fn expands(row: &str, p: Press) -> bool {
+    let window = has(row, "window") || (!has(row, "empty") && (has(row, "layout=2") || has(row, "layout=3")));
+    window && !p.ctrl && (p.vk == 0x09 || (p.vk == 0x27 && has(row, "scheme=1") && has(row, "window")))
+}
+
 fn verdict(proto: u16, row: &str, p: Press, was: Cell, now: Cell) -> Verdict {
-    use Outcome::{App, Handled, Swallowed};
+    use Outcome::{App, Handled, Nothing, Swallowed};
     if ctrl_mark(proto, row, p) && was.outcome == Handled && now.outcome == App && !now.sent {
         // Before the rule on sent text: the Pinyin-like layouts sent the mark at once, the others put it in the composition. The app gets the key alike.
         return Verdict::Named;
     }
-    if was.sent != now.sent && (was.outcome != Handled || now.outcome != Handled) {
+    if was.sent != now.sent && (was.outcome != Handled || now.outcome != Handled) && was.outcome != Nothing {
         return Verdict::Failure;
     }
     match (was.outcome, now.outcome) {
         (Handled, Handled) if was.sent != now.sent => Verdict::SentDiffers,
-        (Handled, Handled) | (App, App) | (Swallowed, Swallowed) => Verdict::Same,
-        (Swallowed, _) | (App, Handled) => Verdict::Better,
+        (Handled, Handled) | (App, App) | (Swallowed | Nothing, Swallowed | Nothing) => Verdict::Same,
+        (Swallowed | Nothing, _) | (App, Handled) => Verdict::Better,
         (Handled, App) if starts_english(row, p) => Verdict::Named,
-        (Handled, App) | (Handled | App, Swallowed) => Verdict::Failure,
+        (Handled, Nothing) if !was.sent && expands(row, p) => Verdict::Named,
+        (Handled, App) | (Handled | App, Swallowed | Nothing) => Verdict::Failure,
     }
 }
 
@@ -197,16 +205,28 @@ fn no_key_does_less(pick: fn(Case, bool) -> bool) {
     for (i, now) in now.iter().enumerate() {
         let r = &RELEASES[i];
         let was = baseline(i);
-        check(was.len() == cases(r.proto).len() * 4 * if r.proto == 18 { 2 } else { 1 }, "the baseline has every setting and state");
+        check(was.len() == cases(r.proto).len() * 8 * if r.proto == 18 { 2 } else { 1 }, "the baseline has every setting and state");
         let picked = names(r.proto, pick);
         check(!picked.is_empty() && picked.iter().all(|n| was.contains_key(n)), "the part to compare is in the baseline");
         let was: Rows = was.into_iter().filter(|(n, _)| picked.contains(n)).collect();
         let report = compare(r.proto, &was, now).need("the same rows on both sides");
         report.print(r.tag);
         failures += report.of(Verdict::Failure);
+        // `Shift+Space` in an app that does not ask first: without `full_width_keys` the space was lost.
+        let space = Press { vk: 0x20, shift: true, ctrl: false, caps: false };
+        let at = presses().iter().position(|p| (p.vk, p.shift, p.ctrl, p.caps) == (space.vk, space.shift, space.ctrl, space.caps)).need("Shift+Space");
+        for (name, cells) in now.iter().filter(|(n, _)| has(n, "scheme=1") && has(n, "full=0") && has(n, "asked=0") && has(n, "layout=0")) {
+            let want = match (r.proto, name.rsplit_once(' ').need("a row name").1) {
+                (18, "empty" | "composition") => 'n',
+                (_, "empty") => 'a',
+                (_, "composition") => 'h',
+                _ => continue,
+            };
+            check(cells[at].code() == want, &format!("{}: Shift+Space, {name}", r.tag));
+        }
         if r.proto == 12 {
             // The first control: a mark key the core has since given another meaning is listed, not failed.
-            let row = "scheme=0 layout=2 punct=0 half=0000000 english=1 abbr=0 ctrl=0 full=0".to_string();
+            let row = "scheme=0 layout=2 punct=0 half=0000000 english=1 abbr=0 ctrl=0 full=0 asked=1".to_string();
             check(
                 report.lines.iter().any(|((v, state, was, now, key), rows)| {
                     *v == Verdict::SentDiffers && state == "composition" && *was == 'H' && *now == 'h' && key == "vk 0xc0" && rows.contains(&row)
@@ -252,7 +272,7 @@ fn the_matrix_would_catch_a_missing_prediction_row() {
     let one = |c: &Case| c.scheme == 0 && c.layout == 0 && c.punct_layout == 0 && c.half_punct == 0 && c.english && !c.abbreviation && !c.ctrl_punct;
     let case = cases(12).into_iter().find(one).need("the plain settings");
     for off in [false, true] {
-        let core = |c: Case| old_owned(&Settings { prediction: !off, ..settings(c) });
+        let core = |c: Case, proto: u16| old_owned(&Settings { prediction: !off, ..settings(c) }, ver_of(proto));
         let host = Host {
             core: &core,
             config: &|c, proto| config_frame(&settings(c), proto),
@@ -291,20 +311,20 @@ fn a_missing_baseline_row_is_not_the_same() {
 #[test]
 fn the_rules_of_the_comparison() {
     let cell = |c: char| Cell::of(c).need("a cell");
-    let empty = "scheme=0 layout=0 punct=0 half=0000000 english=1 abbr=0 ctrl=1 full=0 empty";
-    let composing = "scheme=0 layout=0 punct=0 half=0000000 english=1 abbr=0 ctrl=1 full=0 composition";
+    let empty = "scheme=0 layout=0 punct=0 half=0000000 english=1 abbr=0 ctrl=1 full=0 asked=1 empty";
+    let composing = "scheme=0 layout=0 punct=0 half=0000000 english=1 abbr=0 ctrl=1 full=0 asked=1 composition";
     let plain = Press { vk: 0x41, shift: false, ctrl: false, caps: false };
     let shift_a = Press { shift: true, ..plain };
     let ctrl_comma = Press { vk: 0xBC, ctrl: true, ..plain };
     let v = |proto: u16, row: &str, p: Press, a: char, b: char| verdict(proto, row, p, cell(a), cell(b));
-    for c in ['h', 'H', 'a', 'A', 'x', 'X'] {
+    for c in ['h', 'H', 'a', 'A', 'x', 'X', 'n'] {
         check(v(12, composing, plain, c, c) == Verdict::Same, "the same is the same");
     }
-    for (a, b) in [('x', 'h'), ('x', 'a'), ('a', 'h'), ('X', 'H'), ('X', 'A'), ('A', 'H')] {
+    for (a, b) in [('x', 'h'), ('x', 'a'), ('a', 'h'), ('X', 'H'), ('X', 'A'), ('A', 'H'), ('n', 'h'), ('n', 'H'), ('n', 'a')] {
         check(v(12, composing, plain, a, b) == Verdict::Better, "more than before");
     }
     check(v(12, composing, plain, 'h', 'H') == Verdict::SentDiffers && v(12, composing, plain, 'H', 'h') == Verdict::SentDiffers, "both handled");
-    for (a, b) in [('h', 'a'), ('H', 'A'), ('h', 'x'), ('H', 'X'), ('a', 'x'), ('A', 'X'), ('a', 'A'), ('x', 'H'), ('x', 'A'), ('a', 'H'), ('H', 'a'), ('X', 'x')] {
+    for (a, b) in [('h', 'a'), ('H', 'A'), ('h', 'x'), ('H', 'X'), ('a', 'x'), ('A', 'X'), ('a', 'A'), ('x', 'H'), ('x', 'A'), ('a', 'H'), ('H', 'a'), ('X', 'x'), ('h', 'n'), ('H', 'n'), ('a', 'n'), ('A', 'n')] {
         check(v(18, composing, shift_a, a, b) == Verdict::Failure && v(18, composing, ctrl_comma, a, b) == Verdict::Failure, "less than before, or other text");
     }
     check(v(12, empty, shift_a, 'h', 'a') == Verdict::Named && v(12, empty, plain, 'h', 'a') == Verdict::Failure, "Shift and a letter");
@@ -333,4 +353,13 @@ fn the_rules_of_the_comparison() {
     }
     check(v(18, &empty.replace("ctrl=1", "ctrl=0"), ctrl_comma, 'h', 'a') == Verdict::Failure, "only with the setting on");
     check(v(18, &empty.replace("english=1", "english=0"), shift_a, 'h', 'a') == Verdict::Failure, "only with English on");
+    // The three columns: Tab and →, where there is a window; not when something was sent.
+    let window = composing.replace("composition", "window");
+    let (tab, right) = (Press { vk: 0x09, ..plain }, Press { vk: 0x27, ..plain });
+    check(v(12, &window, tab, 'h', 'n') == Verdict::Named && v(12, &window, tab, 'H', 'n') == Verdict::Failure, "Tab in a window");
+    check(v(12, &window.replace("scheme=0", "scheme=1"), right, 'h', 'n') == Verdict::Named && v(12, &window, right, 'h', 'n') == Verdict::Failure, "→ under key scheme 1");
+    check(v(12, composing, tab, 'h', 'n') == Verdict::Failure && v(12, &composing.replace("layout=0", "layout=3"), tab, 'h', 'n') == Verdict::Named, "no window, no columns");
+    for p in presses().into_iter().filter(|p| p.ctrl || !matches!(p.vk, 0x09 | 0x27)) {
+        check(v(12, &window.replace("scheme=0", "scheme=1"), p, 'h', 'n') == Verdict::Failure, "no other key");
+    }
 }

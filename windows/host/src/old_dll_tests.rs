@@ -2,7 +2,7 @@
 //! none (WIN-PROTO-COMPAT §4.3, §6.1). The functions named below are the same in those four (1.2.0 has the source of 1.2.1); the key rules, the
 //! decoders and the degraded mode are the frozen ones of each version. Runs on every platform.
 use crate::compat_matrix::{Dll, Press, Release, State, RELEASES};
-use crate::compat_tests::old_owned;
+use crate::compat_tests::{old_owned, ver_of};
 use crate::conn_tests::{plain, session, App, Got, Plan, Text, OLD};
 use crate::core_watch as core_ffi;
 use crate::engine::{self, probe};
@@ -266,7 +266,7 @@ fn any_keys_leave_the_text_the_core_sent() {
         let s = Settings { key_scheme, candidate_vertical, symbol_menu: true, profile_mode: 1, ctrl_punct: true, english: simple, ..plain() };
         let _s = session(&s);
         for r in &RELEASES {
-            let core = old_owned(&s);
+            let core = old_owned(&s, ver_of(r.proto));
             let mut app = OldApp::new(r, Plan::default());
             let mut text: Vec<u16> = Vec::new();
             let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ u64::from(r.proto);

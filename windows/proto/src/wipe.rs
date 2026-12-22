@@ -173,13 +173,14 @@ mod tests {
         drop(Zeroed::new(utf16_of("善解")));
         // Long enough for a vector that is not counted first to grow.
         drop(Zeroed::new(utf16_of(&Zeroed::new(["善解", &"a".repeat(200)].concat()))));
-        drop(Zeroed::new("善解".chars().collect::<Vec<char>>()));
-        drop(Zeroed::new(String::from("善解")));
+        drop(Zeroed::new(std::hint::black_box("善解".chars().collect::<Vec<char>>())));
+        drop(Zeroed::new(std::hint::black_box(String::from("善解"))));
         assert_eq!(freed::seen(), 0);
-        // What is not wrapped is seen: the watch works.
-        drop(utf16_of("善解"));
-        drop("善解".chars().collect::<Vec<char>>());
-        drop(String::from("善解"));
+        // What is not wrapped is seen: the watch works. Text that nobody reads before its block is freed may never be written (on Windows the string's
+        // was not); `black_box` reads it.
+        drop(std::hint::black_box(utf16_of("善解")));
+        drop(std::hint::black_box("善解".chars().collect::<Vec<char>>()));
+        drop(std::hint::black_box(String::from("善解")));
         assert_eq!(freed::seen(), 3);
     }
 

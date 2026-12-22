@@ -1,4 +1,4 @@
-// Makes `baseline-<tag>.txt`: what every key did in a released version, DLL and host of the same build (WIN-PROTO-COMPAT §6.1). Not part of any build here.
+// Makes `baseline-<tag>.txt`: what every key did, asked for first or not (`row_name`), in a released version, DLL and host of the same build (WIN-PROTO-COMPAT §6.1). Not part of any build here.
 //
 // In a detached worktree of the tag, with its models in data/lm (scripts/fetch-models.sh):
 //   1. copy `windows/host/src/compat_matrix.rs`, `windows/proto/src/frozen/` and this file into its `windows/host/src/`;
@@ -80,7 +80,7 @@ fn make_baseline() {
     let (tag, commit, file) = (var("BASELINE_TAG"), var("BASELINE_COMMIT"), var("BASELINE_OUT"));
     let r = RELEASES.iter().position(|r| r.tag == tag).need("a released version");
     let host = Host {
-        core: &|c| Direct::with_settings(&settings(c)),
+        core: &|c, _| Direct::with_settings(&settings(c)),
         config: &|c, _| encode_server(1, &ServerMsg::Config(settings(c).to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE))).need("a config"),
         out: &|s, _| encode_server(1, &ServerMsg::Out(out(s))).need("an answer"),
         set_full_width: &set_full_width,
