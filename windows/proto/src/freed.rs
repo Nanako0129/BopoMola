@@ -3,6 +3,9 @@
 //!
 //! A thread that holds a `Watch` has every block it frees searched for the marks: a given text in UTF-8, UTF-16 and UTF-32. A block that grows
 //! counts as freed at its old size, wherever the system allocator would have kept it. `pause` leaves out code that is not the shell's (the core).
+//!
+//! New memory is zeroed. An allocator may hand out a block with what its last user left in it (Windows does; macOS clears freed blocks): the text of
+//! the test's own client, or of the core, would be found in a block that never held any. So a mark that is found was written in the life of the block.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -42,7 +45,7 @@ unsafe fn search(p: *const u8, len: usize) {
 unsafe impl GlobalAlloc for Watching {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         // SAFETY: caller contract.
-        unsafe { System.alloc(l) }
+        unsafe { System.alloc_zeroed(l) }
     }
 
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
@@ -62,7 +65,11 @@ unsafe impl GlobalAlloc for Watching {
         // SAFETY: caller contract.
         unsafe {
             search(p, l.size());
-            System.realloc(p, l, n)
+            let q = System.realloc(p, l, n);
+            if !q.is_null() && n > l.size() {
+                q.add(l.size()).write_bytes(0, n - l.size());
+            }
+            q
         }
     }
 }

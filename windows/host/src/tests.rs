@@ -199,7 +199,7 @@ fn hello_of(p: u16) -> (Pipe, Vec<u8>) {
     (pipe, f)
 }
 
-/// `m` in protocol `p`, and the answer or the error of the read: `ERROR_BROKEN_PIPE` when the host closed the connection.
+/// `m` in protocol `p`, and the answer or the error of the read.
 fn ask_as(pipe: &Pipe, p: u16, seq: u64, m: &ClientMsg) -> Result<Vec<u8>, u32> {
     let mut f = proto::encode_client(seq, m).need("encode");
     f[4..6].copy_from_slice(&p.to_le_bytes());
@@ -240,7 +240,9 @@ fn an_old_dll_types_over_the_pipe() {
             }
             check(last == Some(w("你")), "the text is sent");
             let closed = ask_as(&pipe, $p, 20, &ClientMsg::ClearLearning);
-            check(closed == Err(windows::Win32::Foundation::ERROR_BROKEN_PIPE.0), "ClearLearning closes the connection");
+            // What the read of a pipe the host has disconnected may come back with. A timeout is neither.
+            let over = [windows::Win32::Foundation::ERROR_BROKEN_PIPE.0, windows::Win32::Foundation::ERROR_PIPE_NOT_CONNECTED.0];
+            check(closed.as_ref().is_err_and(|e| over.contains(e)), &format!("ClearLearning closes the connection: {:?}", closed.map(|f| f.len())));
         }};
     }
     types!(v12, 12);
