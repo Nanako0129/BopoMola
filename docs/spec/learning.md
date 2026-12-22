@@ -59,7 +59,7 @@
   - 判斷不了，例如取不到或讀到空的 bundle ID。
 - 終端機不在 denylist：終端機照樣學，內容仍限於用注音打、有改選的中文詞。
 - bundle ID 只拿來比對，不傳給核心、不記 log、不儲存。denylist 的 ID 沒有逐一在實機上核對（見 14）。
-- **取樣時機（macOS）**：每次呼叫可能學習的核心函式之前都重新取樣，而且每次都呼叫 `set_learning`，不只在值改變時：`Session.send()`（每個按鍵）、`finish()`（reset）、滑鼠點選候選字（`candidateSelected`）。換排列重建引擎後引擎預設是關的，不每次送就會一直停著。
+- **取樣時機（macOS）**：每次呼叫可能學習的核心函式之前都重新取樣，而且每次都呼叫 `set_learning`，不只在值改變時：`Session.send()`（每個按鍵）、`finish()`（reset）、滑鼠點選候選字（`candidateSelected`）。新建的引擎（換詞包；殼用重建引擎的方式換排列時也是）預設是關的，不每次送就會一直停著。`shanjie_engine_set_layout` 換排列時這個開關留著。
 - **Windows 版**（`docs/spec/windows-tip.md` §3.5、§5.5）：
   - TSF 執行緒為 `TF_TMAE_SECUREMODE`、`GUID_COMPARTMENT_KEYBOARD_DISABLED` 或 `GUID_COMPARTMENT_EMPTYCONTEXT` 時直接停用或直通；
   - 程序映像名單閘門：每個宿主程序以 `QueryFullProcessImageNameW` 查詢一次映像路徑並快取為純布林 `ProcessPrivacyFlags`（`allow_learning`、`is_winword`，絕不保留、記錄或傳送映像路徑；查不到或緩衝截斷時一律 fail-closed），基底檔名（ASCII 不分大小寫）命中 10 個密碼管理器名單時一律 fail-closed 停學；
@@ -369,7 +369,7 @@
 
 - `must_rewrite`（只在引擎記憶體）：忘記與清除在改記憶體之前就設 1；每一次完整重寫開始前設 1；只有重寫的 rename 成功才清成 0（清除則在刪檔成功後清）。中途 panic 或失敗時旗標自然留在 1，所以下一次寫入不會改用追加。
 - `learning_status` 的 bit0：上次**完整重寫**失敗（含追加失敗後改走的重寫）；只有成功的完整重寫或成功的清除才清成 0。bit0 是 1 時 `must_rewrite` 一定是 1。
-- 忘記的重寫失敗時，`must_rewrite` 只活在這個引擎裡：換排列重建引擎或輸入法重啟後，會從還沒重寫的檔案把該詞載回來；選單會顯示寫入失敗，誠實反映「忘記沒寫進去」。
+- 忘記的重寫失敗時，`must_rewrite` 只活在這個引擎裡：重建引擎（換詞包；殼用重建引擎的方式換排列時也是）或輸入法重啟後，會從還沒重寫的檔案把該詞載回來（`shanjie_engine_set_layout` 換排列不重讀檔案，記憶體裡的紀錄與旗標都留著，不會載回來）；選單會顯示寫入失敗，誠實反映「忘記沒寫進去」。
 - `.corrupt` 隔離副本只有清除才會刪，忘記不碰它。
 - 寫入失敗就放棄，不影響打字。
 
@@ -455,7 +455,7 @@
 指令：`make test-swift`；`macos/Tests/ShanjieKitTests/LearningTests.swift`：
 
 - 前文：只留尾端漢字、範圍至多 256 單位、最後換行截斷、64 個 grapheme、截過的讀取丟第一個 grapheme、過長回覆先夾住、每個按鍵只讀一次 bundle ID、終端機只給漢字尾巴、沒有插入點或有殘留 marked text 時沒有前文、空的 marked range 在任何位置都照讀、組字期間不再讀、閘門擋時不讀。
-- 閘門：安全輸入、denylist、未知 App 都暫停；選單第一項固定字串；組字中途閘門打開或擋住時存的紀錄為 0；reset 路徑在安全輸入下為 0；換排列重建引擎後學習重新打開；滑鼠點選暫停時不學、未暫停時學。
+- 閘門：安全輸入、denylist、未知 App 都暫停；選單第一項固定字串；組字中途閘門打開或擋住時存的紀錄為 0；reset 路徑在安全輸入下為 0；換排列後學習仍照閘門打開；滑鼠點選暫停時不學、未暫停時學。
 - 清除：先跳視窗、內文提到新詞、失敗要顯示、清除後檔案與記憶消失目錄還在、備份排除旗標維持原值、核心清除失敗與寫入失敗都要顯示。
 - `testAppLearningDirectoryIsApplicationSupportShanjie`。
 
@@ -481,7 +481,7 @@
 - 前文：終端機類 App 只給漢字尾巴；內建終端機的編輯器因為 panel 拿到的是編輯器的 bundle ID，不在終端機清單內。
 - 學習 denylist 的 bundle ID 未逐一在實機核對；只列了密碼管理器，沒有列其他密碼類 App。
 - 斷電可能丟掉最近的追加；忘記或清除之後不久斷電，舊檔可能回來。
-- 忘記的重寫失敗後，`must_rewrite` 只在該引擎裡，重啟或換排列後該詞會從檔案載回來（選單顯示寫入失敗）。
+- 忘記的重寫失敗後，`must_rewrite` 只在該引擎裡，重啟或重建引擎後該詞會從檔案載回來（選單顯示寫入失敗）。
 - Windows 版殘餘限制：僅於執行期呼叫 `EM_SETPASSWORDCHAR` 遮罩且未設 `ES_PASSWORD` 或敏感 `InputScope` 的 Win32 Edit／RichEdit 欄位不會被額外以 `SendMessage` 探測（避免在 TSF edit session 內重入／死結，見 `docs/spec/windows-tip.md` §3.5）；多工作階段同時登入同一帳號時，僅率先取得 `host.lock` 的工作階段讀寫本機學習檔，其餘工作階段降為記憶體模式。
 - 追加路徑一次送出最多寫入的筆數可超過 3 筆：句首單字最多同時寫粗、中、細三筆加三層的減半，新詞每個學到、用到、減半各一筆；`JOURNAL_MAX` 計的是實際追加的行數，不是送出次數。
 
