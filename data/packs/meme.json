@@ -1,10 +1,10 @@
 {
  "allow": {
   "file": "meme-allow.tsv",
-  "rows": 125,
-  "sha256": "016a528609340f4d7bbf7770a69478e10be8f5e993b7337c42765b79f6e87c99",
+  "rows": 124,
+  "sha256": "41e4aaa51cafc7488fb0a19927222d562b4a8de0789a408fa0567a276ca7afbe",
   "shipped": {
-   "meme": 110,
+   "meme": 109,
    "offensive": 15
   }
  },
@@ -32,21 +32,21 @@
  "extra_readings": 6,
  "files": {
   "meme-add.tsv": {
-   "bytes": 10492,
-   "lines": 140,
-   "sha256": "aab3071cbbc1630360f7f3fb503cf99b1a216829bf67963053f560ff078caad4"
+   "bytes": 10406,
+   "lines": 139,
+   "sha256": "362dfe897db399470dd3b5656c5ab02ccd309ad46d47b6be534a12e4187c465a"
   },
   "meme-sources.tsv": {
-   "bytes": 4527,
-   "lines": 126,
-   "sha256": "ad2c2c71408ebb5944ec47c2de9aec8e5e0bf5178582841f00d778f03f87a130"
+   "bytes": 4490,
+   "lines": 125,
+   "sha256": "3c476a05948147ea1c24d8e2fd788b907c307bf1b03c95efdad5417e4f87b2ab"
   }
  },
  "meme_x": {
   "meme-x-strings.txt": "5b49509294349ef18e26987f7360dcf0c0d6c7a00753da653052386d75840e46",
   "meme-x.tsv": "cf62fe3a7f621df2268385d17679f70af056ff70259d3cba4af4115f14a04520"
  },
- "rows": 140,
+ "rows": 139,
  "sources": {
   "discord": 1,
   "fandom": 11,
@@ -57,7 +57,7 @@
   "muse": 6,
   "pttpedia": 48,
   "pttpedia,siteA": 1,
-  "siteA": 38
+  "siteA": 37
  },
  "stages": {
   "admitted": 554,
@@ -72,7 +72,7 @@
   "dropped_x_other_pack": 0,
   "excluded_by_meme_collisions_tsv": 0,
   "no_count": 0,
-  "not_allowed": 429,
+  "not_allowed": 430,
   "unreadable": 1
  },
  "thresholds": {
@@ -80,6 +80,6 @@
   "min_boards": 3
  },
  "unresolved_collision_readings": 0,
- "version": "aab3071c",
- "words": 125
+ "version": "362dfe89",
+ "words": 124
 }
