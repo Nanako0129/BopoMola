@@ -8,7 +8,7 @@
 //!               [--swap P] [--tone-early P] [AUTO]
 //!   english-sim --words FILE --recall [--overwrite on|off] [--key-order on|off] [--reversal-guard on|off] [--digits [--lm FILE] [AUTO]]
 //!   english-sim --keys FILE --out FILE [--lm FILE] [--profile chat|formal] [--overwrite on|off] [--key-order on|off] [--reversal-guard on|off]
-//!               [--rho RHO,RHO_SYM] [--digit-reorder-zhuyin-first] [--rho-comp RHO_COMP] [AUTO]
+//!               [--rho RHO,RHO_SYM] [--digit-reorder-zhuyin-first] [--rho-comp RHO_COMP] [--rho-run RHO_RUN|off] [AUTO]
 //!   english-sim --list-syllables
 //!   AUTO = [--auto-english on|off] [--auto-theta F] [--auto-kappa F] [--auto-kappa-dup F] [--auto-table FILE]
 //!
@@ -35,7 +35,8 @@
 //! `--rows` mode). Input lines `id<TAB>left<TAB>prefix<TAB>keys` (`left` is the text before the cursor, may be empty; `prefix` and `keys`
 //! are keycaps: `_` Space, an upper-case letter Shift+letter, `<` Backspace; `prefix` is typed first and only `keys` is judged), the
 //! engine reset before each line. `--rho RHO,RHO_SYM` (two finite numbers, 0 or more) sets the two penalties of the column-order reading for the run instead of the constants
-//! `digits::RHO`, `digits::RHO_SYM` (`Engine::set_reorder_penalty`); `--rho 7,4` gives the bytes no `--rho` gives. `--out` (refused when it exists) gets ten TAB columns a line:
+//! `digits::RHO`, `digits::RHO_SYM` (`Engine::set_reorder_penalty`); `--rho 7,4` gives the bytes no `--rho` gives.
+//! `--rho-run` (a finite number, 0 or more) replaces `digits::RHO_RUN` (`Engine::set_digit_run_reorder`); `off` gives such a run the first penalty and never turns it back into digits. `--out` (refused when it exists) gets ten TAB columns a line:
 //!   id  units_before  new_units(blank-separated, `_punct_SP` for a blank)  pending_symbols  run_utf16_len  reverts(`key:a|b|c|e`)
 //!   splits  digit_tokens  commit+preedit  points
 //! and stdout one line, `input_sha256<TAB>lines`. `--list-syllables` prints the lexicon's distinct reading syllables, one a line.
@@ -560,7 +561,7 @@ fn probe_key(c: char) -> Key {
 
 /// `--keys`: see the module comment. The engine is the App's (`build_engine_packs`, `PACKS`, no small model), then the probe's switches.
 #[allow(clippy::too_many_arguments)]
-fn run_keys(root: &Path, keys: &Path, out: &Path, lm: &Path, profile: Profile, switches: Switches, rho: Option<(f64, f64)>, zhuyin_first: bool, rho_comp: Option<f64>, auto: &Auto) -> Result<(), String> {
+fn run_keys(root: &Path, keys: &Path, out: &Path, lm: &Path, profile: Profile, switches: Switches, rho: Option<(f64, f64)>, zhuyin_first: bool, rho_comp: Option<f64>, rho_run: Option<Option<f64>>, auto: &Auto) -> Result<(), String> {
     let bytes = read(keys)?;
     let sha = sha256_hex(&bytes);
     let text = String::from_utf8(bytes).map_err(|_| "keys are not UTF-8")?;
@@ -577,6 +578,9 @@ fn run_keys(root: &Path, keys: &Path, out: &Path, lm: &Path, profile: Profile, s
     }
     if let Some(rc) = rho_comp {
         e.set_rho_comp(rc);
+    }
+    if let Some(rr) = rho_run {
+        e.set_digit_run_reorder(rr);
     }
     let mut o = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| format!("cannot create the output ({:?})", e.kind()))?;
     let mut buf = String::new();
@@ -626,7 +630,7 @@ pub fn run(args: &[String], root: &Path) -> Result<(), String> {
     let mut switches = Switches { overwrite: true, key_order: true, reversal_guard: false };
     let (mut keys, mut out, mut profile, mut list_syllables) = (None::<PathBuf>, None::<PathBuf>, Profile::Chat, false);
     let mut rho = None::<(f64, f64)>;
-    let (mut zhuyin_first, mut rho_comp) = (false, None::<f64>);
+    let (mut zhuyin_first, mut rho_comp, mut rho_run) = (false, None::<f64>, None::<Option<f64>>);
     let (mut ov, mut ko, mut rg) = (None::<bool>, None::<bool>, None::<bool>);
     let (mut swap, mut early) = (0.0f64, 0.0f64);
     let mut auto = Auto::default();
@@ -651,6 +655,11 @@ pub fn run(args: &[String], root: &Path) -> Result<(), String> {
             "--rho-comp" => {
                 let v = val()?.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0);
                 rho_comp = Some(v.ok_or("--rho-comp takes a finite number, 0 or more")?);
+            }
+            "--rho-run" => {
+                let v = val()?;
+                let n = v.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0);
+                rho_run = Some(if v == "off" { None } else { Some(n.ok_or("--rho-run takes off or a finite number, 0 or more")?) });
             }
             "--out" => out = Some(val()?.into()),
             "--list-syllables" => list_syllables = true,
@@ -689,7 +698,7 @@ pub fn run(args: &[String], root: &Path) -> Result<(), String> {
     }
     // The probe modes (`--keys`, `--list-syllables`) take the App's defaults for the switches; the other modes keep the tool's.
     if list_syllables {
-        if keys.is_some() || out.is_some() || rows.is_some() || words.is_some() || recall || zhuyin_first || rho_comp.is_some() || engauto_bin.is_some() {
+        if keys.is_some() || out.is_some() || rows.is_some() || words.is_some() || recall || zhuyin_first || rho_comp.is_some() || rho_run.is_some() || engauto_bin.is_some() {
             return Err("--list-syllables goes alone".into());
         }
         let lex = load_lexicon(&root.join("data/lexicon")).map_err(|_| "cannot load the lexicon")?;
@@ -712,10 +721,10 @@ pub fn run(args: &[String], root: &Path) -> Result<(), String> {
             return Err("--keys is a mode of its own".into());
         }
         let sw = Switches { overwrite: ov.unwrap_or(false), key_order: ko.unwrap_or(true), reversal_guard: rg.unwrap_or(true) };
-        return run_keys(root, keys, out, &lm.unwrap_or_else(|| root.join("data/lm/bigram.sjlm")), profile, sw, rho, zhuyin_first, rho_comp, &auto);
+        return run_keys(root, keys, out, &lm.unwrap_or_else(|| root.join("data/lm/bigram.sjlm")), profile, sw, rho, zhuyin_first, rho_comp, rho_run, &auto);
     }
-    if rho.is_some() || zhuyin_first || rho_comp.is_some() {
-        return Err("--rho, --digit-reorder-zhuyin-first and --rho-comp go with --keys".into());
+    if rho.is_some() || zhuyin_first || rho_comp.is_some() || rho_run.is_some() {
+        return Err("--rho, --digit-reorder-zhuyin-first, --rho-comp and --rho-run go with --keys".into());
     }
     if let Some(v) = ov {
         switches.overwrite = v;

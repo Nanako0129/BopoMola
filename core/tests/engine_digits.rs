@@ -1495,7 +1495,7 @@ fn reorder_scores_match_the_python_golden_bit_for_bit() {
         return;
     }
     let rows = golden_rows("digits-reorder.txt");
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 13);
     compare_scores(&rows, 20);
     let late = golden_late();
     assert!(late.len() >= 26, "{} late rows", late.len());
@@ -1704,25 +1704,26 @@ fn issue_349_exact_replay_default_and_zhuyin_first() {
     assert_eq!(pre.last().unwrap(), "014", "guard OFF leaves 014 as digits");
 }
 
-/// A5 compound-word continuation is off by default: a compound word (typed or in the left context) followed by digit keys leaves the digits
-/// alone (each of these was `老闆`, `上班`, `車站`, ... or `電話爸34567`-style Han under the A5-on default). With B1 ON (A5 and B1 together)
+/// A5 compound-word continuation is off by default: behind a word (typed or in the left context) the digit keys are scored without the compound.
+/// Two digit keys and a tone key are a syllable where RHO_RUN says so (`老闆`, `車站`, `回答`: DIGIT-RUN-REORDER-1), the others stay digits
+/// (closed by the space bar, or behind a word that numbers follow). With B1 ON (A5 and B1 together)
 /// the same keys decode as the compound (`老闆`, `上班`, `帳單`, `車站`, `土地版`, `回答`).
 #[test]
 fn a5_compound_continuation_and_negative_guards() {
     let mut e = app();
     for (left, script, want_default, want_syls_default) in [
-        ("", "x l 3 0 1 3", "老013", vec!["ㄌㄠˇ"]),
+        ("", "x l 3 0 1 3", "老闆", vec!["ㄌㄠˇ", "ㄅㄢˇ"]),
         ("", "g ; 4 0 1 _", "上01 ", vec!["ㄕㄤˋ", "_punct_0", "_punct_1", "_punct_ "]),
         ("", "5 ; 4 0 2 _", "帳02 ", vec!["ㄓㄤˋ", "_punct_0", "_punct_2", "_punct_ "]),
-        ("", "t k _ 0 5 4", "車054", vec!["ㄔㄜ"]),
+        ("", "t k _ 0 5 4", "車站", vec!["ㄔㄜ", "ㄓㄢˋ"]),
         ("", "w j 3 2 u 4 0 1 3", "土地013", vec!["ㄊㄨˇ", "ㄉㄧˋ"]),
-        ("", "c j o 6 8 2 6", "回826", vec!["ㄏㄨㄟˊ"]),
-        ("火", "t k _ 0 5 4", "車054", vec!["ㄔㄜ"]),
+        ("", "c j o 6 8 2 6", "回答", vec!["ㄏㄨㄟˊ", "ㄉㄚˊ"]),
+        ("火", "t k _ 0 5 4", "車站", vec!["ㄔㄜ", "ㄓㄢˋ"]),
         ("12點", "0 1 4", "014", vec![]),
-        ("地", "0 1 3", "013", vec![]),
+        ("地", "0 1 3", "版", vec!["ㄅㄢˇ"]),
         ("約", "0 2 4", "024", vec![]),
-        ("帝", "0 1 3", "013", vec![]),
-        ("弟", "0 1 3", "013", vec![]),
+        ("帝", "0 1 3", "版", vec!["ㄅㄢˇ"]),
+        ("弟", "0 1 3", "版", vec!["ㄅㄢˇ"]),
     ] {
         let (pre, _) = screens(&mut e, left, script);
         assert_eq!(pre.last().unwrap(), want_default, "default (A5 off) {left:?} {script}");
@@ -1779,8 +1780,13 @@ fn a5_alt_down_round_trips() {
     assert_eq!(list_ctx.last().map(String::as_str), Some("半"), "after 12點: {list_ctx:?}");
     assert_eq!(pick_item(&mut e, list_ctx.len() - 1).preedit, "半");
     assert_eq!(e.syllables(), ["ㄅㄢˋ"]);
+    // Behind 老 the run is a syllable (RHO_RUN), its digits the last item; with that rule off it stays digits and the item is 闆.
+    assert_eq!(screens(&mut e, "老", "0 1 3").0.last().unwrap(), "版");
+    let down_lao = send(&mut e, "Down");
+    assert_eq!(items(&mut e, &down_lao).last().map(String::as_str), Some("013"));
+    e.set_digit_run_reorder(None);
     let (pre, _) = screens(&mut e, "老", "0 1 3");
-    assert_eq!(pre.last().unwrap(), "013", "default keeps digits after 老");
+    assert_eq!(pre.last().unwrap(), "013", "the rule off keeps digits after 老");
     let down_lao = send(&mut e, "Down");
     let list_lao = items(&mut e, &down_lao);
     assert_eq!(list_lao.last().map(String::as_str), Some("闆"), "after 老: {list_lao:?}");
@@ -1953,4 +1959,194 @@ fn same_syllable_duplicate_late_digit_guards() {
     e.set_english_reversal_guard(false).unwrap();
     let (pre, _) = screens(&mut e, "", "c 8 _ 8 c 8 _");
     assert_eq!(pre.last().unwrap(), "哈8哈");
+}
+
+// ---------- DIGIT-RUN-REORDER-1: a whole run typed out of order, and the way back to digits (docs/spec/english-mixed.md §7.3, §7.4 "復原") ----------
+
+/// The engine without the rule: such a run costs `RHO` and nothing is turned back.
+fn app_without_run_reorder() -> Engine {
+    let mut e = app();
+    e.set_digit_run_reorder(None);
+    e
+}
+
+/// Issue #448: two digit-row keys swapped behind a word are the syllable; the numbers beside it stay numbers. Both profiles.
+#[test]
+fn a_hurried_digit_row_syllable_and_the_numbers_beside_it() {
+    use core::lm::Profile;
+    for profile in [Profile::Chat, Profile::Formal] {
+        let mut e = app();
+        e.set_profile(profile).unwrap();
+        for (left, script, want) in [
+            ("", "1 j 4 c l 3 j 0 6 8 1 7", "不好玩吧"),
+            ("", "c l 3 8 1 7", "好吧"),
+            ("我們走", "8 1 7", "吧"),
+            ("電話", "8 1 4 3 4 5 6 7", "81434567"),
+            ("高鐵", "0 1 3 4", "0134"),
+            ("分機", "0 1 3 4", "0134"),
+            ("路", "8 1 4 c l 4", "814號"),
+            // Not this rule's: closed by the space bar, a digit in front, no context.
+            ("我們走", "2 8 1 7", "2817"),
+            ("", "8 1 7", "817"),
+            ("12點", "0 1 4", "014"),
+            ("約", "0 2 4", "024"),
+        ] {
+            let (pre, commit) = screens(&mut e, left, script);
+            assert_eq!((pre.last().unwrap().as_str(), commit.as_str()), (want, ""), "{profile:?} {left:?} {script}");
+        }
+    }
+}
+
+/// Every place that turns the syllable back, the screen before and at that key; from there on the composition is the one of the engine without the rule.
+#[test]
+fn the_digits_behind_a_reread_syllable_turn_it_back() {
+    for (what, script, before, after) in [
+        ("P1 a tone key right behind", "8 1 7 3", "吧", "8173"),
+        ("P2 the fifth key flushes the oldest", "8 1 7 1 2 5 8 9", "", "81712589"),
+        ("P2 with a tone key as the fifth", "8 1 7 1 2 5 8 3", "", "81712583"),
+        ("P3 a tone key that closes nothing", "8 1 7 1 2 3", "", "817123"),
+        ("P3 Space", "8 1 7 5 2 _", "", "81752 "),
+        ("P3 an arrow", "8 1 7 5 2 Left", "", "81752"),
+        ("P3 a mark", "8 1 7 5 2 S-,", "", "81752，"),
+        ("P3 Shift and a letter", "8 1 7 5 2 S-a", "", "81752A"),
+        ("P3 a decimal", "8 1 7 . 5 Left", "", "817.5"),
+        ("P4 a key outside the alphabet", "8 1 7 5 s", "", "8175ㄋ"),
+        ("P5 the duplicate key", "8 1 7 8 5 j 8 _", "吧8ㄓㄨㄚ", "8178抓"),
+        ("P5 late keys that do not rejoin", "8 1 7 8 r u 8 _", "吧8ㄐㄧㄚ", "8178家"),
+    ] {
+        let (mut e, mut off) = (app(), app_without_run_reorder());
+        let got = shots(&mut e, "我們走", script);
+        let pre = |s: &String| s.split('｜').next().unwrap().to_string();
+        assert_eq!(pre(&got[2]), "吧", "{what}");
+        if !before.is_empty() {
+            assert_eq!(pre(&got[got.len() - 2]), before, "{what}");
+        }
+        assert_eq!(pre(got.last().unwrap()), after, "{what}");
+        assert_eq!(after, pre(shots(&mut off, "我們走", script).last().unwrap()), "{what}: not the engine without the rule");
+        // What follows is the same too (the units are not compared: there the last four digits may still be in the buffer).
+        for more in ["5", "8", "3", "Enter"] {
+            let (a, b) = (send(&mut e, more), send(&mut off, more));
+            assert_eq!((a.preedit, a.commit), (b.preedit, b.commit), "{what} then {more}");
+        }
+    }
+}
+
+/// The keys that settle nothing or end the question leave the syllable: Han behind it, a mark alone, what Enter and the App's commit send, editing.
+#[test]
+fn what_does_not_turn_a_reread_syllable_back() {
+    for (what, script, want) in [
+        ("the late key rejoins", "8 1 7 8 w _", "吧他"),
+        ("another digit-row syllable", "8 1 7 1 0 4", "吧辦"),
+        ("marks alone", "8 1 7 . . . x", "吧...ㄌ"),
+        ("a syllable without digits, then a number", "8 1 7 w 8 _ 2 0 2 6 Left", "吧他2026"),
+        ("Backspace in the run", "8 1 7 5 2 BS BS 3", "吧3"),
+        ("Esc in the run", "8 1 7 5 2 Esc 3", "吧3"),
+        ("an arrow, then digits", "8 1 7 Left Right 3 4 5 Left", "吧345"),
+        ("Down shows the list", "8 1 7 Down Esc 3", "吧3"),
+    ] {
+        let mut e = app();
+        let (pre, commit) = screens(&mut e, "我們走", script);
+        assert_eq!((pre.last().unwrap().as_str(), commit.as_str()), (want, ""), "{what}");
+    }
+    // Enter and a focus change send the syllable the screen showed.
+    let mut e = app();
+    let shown = screens(&mut e, "我們走", "8 1 7 5 2").0.pop().unwrap();
+    assert!(shown.starts_with('吧'), "{shown}");
+    assert_eq!(send(&mut e, "Enter").commit, shown);
+    screens(&mut e, "我們走", "8 1 7 5 2");
+    assert_eq!(e.reset(ResetMode::Commit).commit, "吧52");
+    // Turning the digits off ends the question.
+    screens(&mut e, "我們走", "8 1 7 5 2");
+    e.set_english(false).unwrap();
+    e.set_english(true).unwrap();
+    assert_eq!(run(&mut e, "3").preedit, "吧523");
+    // A key the engine passes on changes nothing, so the question stays open.
+    screens(&mut e, "我們走", "8 1 7");
+    assert!(!e.key(Key::ch('c', MOD_COMMAND)).unwrap().handled);
+    assert_eq!(run(&mut e, "3 4").preedit, "81734");
+}
+
+/// The key that turns the syllable back is scored as a key of the whole number, and late keys still open get the number's front and context.
+#[test]
+fn the_scores_after_a_turn_back_are_those_of_the_number() {
+    let mut e = app();
+    e.set_digits_trace(true);
+    e.set_late_trace(true);
+    let front = |e: &mut Engine, script: &str| {
+        shots(e, "我們走", "8 1 7");
+        let ctx = e.take_digits_trace().pop().unwrap().ctx;
+        e.take_late_trace();
+        script.split_whitespace().for_each(|t| drop(send(e, t)));
+        ctx
+    };
+    let ctx = front(&mut e, "1 2 5 8 3");
+    let ev = e.take_digits_trace().pop().unwrap();
+    assert_eq!((ev.ctx, ev.buf.as_str(), ev.flush), (ctx, "2583", 1), "the fifth key");
+    let ctx = front(&mut e, "1 1 . u 3");
+    let ev = e.take_late_trace().pop().expect("a rejoin test");
+    assert_eq!((ev.ctx, ev.before.as_str(), ev.keys.as_str()), (ctx, "8171", "1."), "late keys behind the number");
+}
+
+/// Around the turn-back: Backspace, a cursor in the middle with a picked word on its right, and what is learned.
+#[test]
+fn a_turn_back_in_the_middle_of_a_composition() {
+    // 走 and a character of ㄏㄠˇ picked by hand (not the first), as two units.
+    let start = |mut e: Engine| {
+        e.set_learning(true);
+        let down = run(&mut e, "y . 3 c l 3 Down");
+        let list = items(&mut e, &down);
+        let i = list.iter().position(|w| w.chars().count() == 1 && w != "好").expect("another character");
+        pick_item(&mut e, i);
+        assert_eq!(e.syllables(), ["ㄗㄡˇ", "ㄏㄠˇ"]);
+        (e, list[i].clone())
+    };
+    let (mut e, last) = start(app());
+    assert_eq!(run(&mut e, "Left 8 1 7").preedit, format!("走吧{last}"));
+    let o = run(&mut e, "3 4");
+    assert_eq!((o.preedit, o.cursor_utf16), (format!("走81734{last}"), 6));
+    assert_eq!(run(&mut e, "BS BS").preedit, format!("走817{last}"));
+    // The learner ends as it does without the rule.
+    let learned = |e: Engine| {
+        let (mut e, _) = start(e);
+        let sent = run(&mut e, "Left 8 1 7 3 4 5 _ Right w 8 _ Enter").commit;
+        (sent, e.learner().records().iter().map(|r| (r.context.clone(), r.reading.clone(), r.word.clone())).collect::<Vec<_>>())
+    };
+    let got = learned(app());
+    assert!(got.0.contains("817345") && !got.1.is_empty(), "{got:?}");
+    assert_eq!(got, learned(app_without_run_reorder()));
+}
+
+/// Near the cap of units nothing is turned back, so turning back never sends the composition.
+#[test]
+fn a_turn_back_never_reaches_the_unit_cap() {
+    let mut e = app();
+    for (n, want) in [(118usize, "8173"), (119, "吧3")] {
+        let script = format!("{} y . 3 8 1 7 3", "a 8 _ ".repeat(n));
+        let (pre, commit) = screens(&mut e, "", &script);
+        assert!(commit.is_empty(), "{n}");
+        assert!(pre.last().unwrap().ends_with(want), "{n}: {}", pre.last().unwrap());
+    }
+}
+
+/// With B1 on the same way back holds, and the syllable alone is B1's.
+#[test]
+fn zhuyin_first_turns_back_too() {
+    let mut e = app();
+    e.set_digit_reorder_zhuyin_first(true).unwrap();
+    for (left, script, want) in [("電話", "8 1 4 3 4 5 6 7", "81434567"), ("高鐵", "0 1 3 4 h _", "0134"), ("", "8 1 7", "吧")] {
+        let (pre, _) = screens(&mut e, left, script);
+        assert!(pre.last().unwrap().starts_with(want), "{left} {script}: {}", pre.last().unwrap());
+    }
+}
+
+/// The tool hook: off, the runs of this rule are digits as before; the constant is what an engine nothing has set uses.
+#[test]
+fn the_run_reorder_hook() {
+    let (mut a, mut off) = (app(), app_without_run_reorder());
+    let mut same = app();
+    same.set_digit_run_reorder(Some(core::digits::RHO_RUN));
+    for script in ["8 1 7", "8 1 7 3 4", "0 1 4", "8 2 6 2 u 0 3", ". u 3"] {
+        assert_eq!(shots(&mut a, "我們走", script), shots(&mut same, "我們走", script), "{script}");
+    }
+    assert_eq!(screens(&mut off, "我們走", "8 1 7").0.pop().unwrap(), "817");
 }

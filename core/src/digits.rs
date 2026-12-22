@@ -29,6 +29,9 @@ pub const THETA: f64 = 3.0;
 pub const RHO: f64 = 7.0;
 /// `RHO` for a run that starts with `.` `/` `-` (a decimal point, a slash or a hyphen is a weaker start of a number: with `RHO` alone the hurried `. u 3` at a sentence start stayed `.以`).
 pub const RHO_SYM: f64 = 4.0;
+/// `RHO` for a whole run of two digit keys and a tone key read in column order (docs/spec/english-mixed.md §7.3: `8 1 7` for ㄅㄚ˙): no digit stays in front, and the
+/// engine turns the syllable back into its digits when the keys right behind it are digits for good (§7.4 "復原"), so it can be lower than `RHO`.
+pub const RHO_RUN: f64 = 5.0;
 /// Penalty (log10) for absorbing a single stray duplicate digit key between two identical syllables (docs/spec/english-mixed.md §7.4, issue #382).
 /// Calibrated on the shipping bigram model + digits.tsv: catches rapid same-syllable rollovers (`哈+[8]c8_` 12.17, `哈哈+[8]c8_` 10.91, `來+[9]x96` 11.01, `看+[0]d04` 10.60, `買+[9]a93` 11.50, `嗨+[9]c9_` 15.70) while keeping rare same-syllable measure-word digits (`發+8發` 10.01, `家+8家` 9.83, `台+9台` 5.81, `年+0年` 5.59).
 pub const RHO_DUP: f64 = 10.5;
@@ -45,6 +48,11 @@ const GAMMA: f64 = 1.0;
 /// The `10+` row of `L`.
 const LONG: usize = 10;
 const TONE_CHARS: [char; 4] = ['ˊ', 'ˇ', 'ˋ', '˙'];
+
+/// Whether `tail` is two keys 0-9 and a tone key: the closed syllable `RHO_RUN` is for. The caller knows it reads only in column order.
+pub fn is_digit_run_syllable(tail: &[char]) -> bool {
+    matches!(tail, [a, b, t] if a.is_ascii_digit() && b.is_ascii_digit() && tone_mark_of_key(*t).is_some())
+}
 
 pub fn is_alphabet(c: char) -> bool {
     ALPHABET.contains(c)
@@ -1697,7 +1705,7 @@ impl Scorer<'_> {
     ///
     /// `reuse`: the run's kept successor list (`PlainReuse`, contract digits-plain-reuse §1 step 1); it changes how fast the plain-context split is found, not what it gives.
     #[allow(clippy::too_many_arguments)]
-    pub fn decide(&self, c: &str, emitted: &[char], buf: &[char], extra: Option<char>, prev_d: Option<usize>, closing: bool, complete: bool, reorder: Option<(f64, f64)>, comp: Option<&CompCtx<'_>>, zhuyin_first_d0: bool, reuse: &mut PlainReuse) -> Decision {
+    pub fn decide(&self, c: &str, emitted: &[char], buf: &[char], extra: Option<char>, prev_d: Option<usize>, closing: bool, complete: bool, reorder: Option<(f64, f64, f64)>, comp: Option<&CompCtx<'_>>, zhuyin_first_d0: bool, reuse: &mut PlainReuse) -> Decision {
         #[cfg(feature = "pred-probe")]
         let t_all = Instant::now();
         #[cfg(feature = "pred-probe")]
@@ -1734,7 +1742,7 @@ impl Scorer<'_> {
                 let tu = self.legal.tail_units(&tail);
                 if let Some(units) = tu {
                     cands.push(Cand { m, t: tail.len(), units: Some(units), penalty: 0.0, p_comp_sum: 0.0 });
-                } else if let (Some((rho, rho_sym)), true) = (reorder, ends_closed) {
+                } else if let (Some((rho, rho_sym, rho_run)), true) = (reorder, ends_closed) {
                     #[cfg(feature = "pred-probe")]
                     let tc = {
                         let t0 = Instant::now();
@@ -1746,7 +1754,13 @@ impl Scorer<'_> {
                     let tc = self.legal.tail_units_in_columns(&tail);
                     if let Some(units) = tc {
                         let sym = matches!(emitted.first().or(buf.first()), Some('.' | '/' | '-'));
-                        let base_rho = if sym { rho_sym } else { rho };
+                        let base_rho = if sym {
+                            rho_sym
+                        } else if emitted.is_empty() && m == 0 && is_digit_run_syllable(&tail) {
+                            rho_run
+                        } else {
+                            rho
+                        };
                         if emitted.is_empty() && m == 0 {
                             let p_comp_sum = if self.table.p_d_given(c) < COMP_MAX_PD {
                                 comp.map_or(0.0, |cc| cc.p_comp_sum(&units))

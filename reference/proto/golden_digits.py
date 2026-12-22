@@ -41,13 +41,16 @@ ROWS = [
 assert len(ROWS) == 31
 
 
-# docs/spec/english-mixed.md §7.3 (reversal-digits): the two penalties (core/src/digits.rs RHO, RHO_SYM; test_digits.py checks them against that source).
-RHO, RHO_SYM = 7.0, 4.0
+# docs/spec/english-mixed.md §7.3 (reversal-digits): the three penalties (core/src/digits.rs RHO, RHO_SYM, RHO_RUN; test_digits.py checks them against that source).
+RHO, RHO_SYM, RHO_RUN = 7.0, 4.0, 5.0
 # `decide` rows of digits-reorder.txt (the column-order reading at a closing key, all keys in the digit alphabet, the closing key inside the run): `0 1 4` (ㄢㄅˋ read
 # ㄅㄢˋ), the same with the space bar, `8 2 4`, `/ 5 4` (the run starts with a mark: rho_sym), `. 2 ␣`, `9 1 3`; the pairs that must not gain a split `1 8 4`
 # (ㄅㄚˋ is in order) and `2 0 2 6` (no closing key); and `1 2 8 4` (two keys in the initial column: reading by columns drops one, which is no reading).
+# The last four are RHO_RUN's (a whole run of two digit keys and a tone key): `8 1 7` behind 好玩 is a syllable, `8 1 4` behind 路 and 電話 is close to the line,
+# and `8 1 ␣` (closed by the space bar) still costs RHO.
 REORDER_ROWS = [("", "014", ""), ("", "01" + SP, ""), ("", "824", ""), ("", "/54", ""), ("", "." + "2" + SP, ""), ("", "913", ""),
-                ("", "184", ""), ("", "2026", ""), ("", "1284", "")]
+                ("", "184", ""), ("", "2026", ""), ("", "1284", ""),
+                ("好玩", "817", "吧"), ("路", "814", "霸"), ("電話", "814", "霸"), ("", "81" + SP, "八")]
 # `late_decision` rows (docs/spec/english-mixed.md §7.4): (left text, before, keys, pend in column order, closing, script or None). Inputs are written by hand; the
 # context is the history word of `left` (`<s>` for none). A row with a script is also typed into the App's engine by the Rust test, which compares what the engine
 # hands the function to these fields. The first rows are the named ones of the contract; then numbers glued to a syllable (most stay numbers; `5 0 j 3` merges since RHO is 7), a
@@ -176,11 +179,11 @@ def main(argv=None):
     ]
     if a.reorder:
         header[0] = "digits-reorder golden (reference/proto/golden_digits.py --reorder). Python is the baseline; Rust must match the scores as f64 bits."
-        header[4] += f" rho={RHO!r} rho_sym={RHO_SYM!r}"
+        header[4] += f" rho={RHO!r} rho_sym={RHO_SYM!r} rho_run={RHO_RUN!r}"
         header[-1] = ("format: the `## n` rows and key lines are those of digits-score.txt (decide with reorder on); an `L` line is one `late_decision` call: "
                       "`L\\tctx=\\tbefore=\\tkeys=\\tpend=\\tclosing=\\trho=\\trho_sym=\\ttake=\\tmerge=\\ts_z=\\ts_d=[\\tleft=\\tscript=]`, ∅ is none")
         with open(a.out, "w", encoding="utf-8", newline="\n") as f:
-            f.write(generate(scorer, env.history, REORDER_ROWS, header, strict=True, reorder=(RHO, RHO_SYM)))
+            f.write(generate(scorer, env.history, REORDER_ROWS, header, strict=True, reorder=(RHO, RHO_SYM, RHO_RUN)))
             f.write("\n".join(generate_late(scorer, env.history, LATE_ROWS)) + "\n")
         return
     with open(a.out, "w", encoding="utf-8", newline="\n") as f:

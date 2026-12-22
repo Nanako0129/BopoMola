@@ -424,6 +424,7 @@ class Reorder(unittest.TestCase):
         src = open(os.path.join(ROOT, "core", "src", "digits.rs"), encoding="utf-8").read()
         self.assertIn(f"pub const RHO: f64 = {GD.RHO!r};", src)
         self.assertIn(f"pub const RHO_SYM: f64 = {GD.RHO_SYM!r};", src)
+        self.assertIn(f"pub const RHO_RUN: f64 = {GD.RHO_RUN!r};", src)
         self.assertIn("pub const THETA: f64 = 3.0;", src)    # late_decision's theta in the golden is 3.0
 
     def test_tail_in_columns(self):
@@ -439,23 +440,35 @@ class Reorder(unittest.TestCase):
         sc = self.world()
         base = sc.decide("<s>", [], ["8", "2"], " ", None)
         self.assertEqual(sc.decide("<s>", [], ["8", "2"], " ", None, None), base)
-        cands, _ = sc.decide("<s>", [], ["8", "2"], " ", None, (8.0, 4.0))
+        cands, _ = sc.decide("<s>", [], ["8", "2"], " ", None, (8.0, 4.0, 5.0))
         self.assertEqual(len(cands), len(base[0]) + 1)
         extra = [c for c in cands if c not in base[0]]
         self.assertEqual([(m, t) for m, t, _ in extra], [(0, 3)])                      # all three keys, read ㄉㄚ with the space
         self.assertEqual(extra[0][2], sc.lp_z("<s>", False, sc.legal.tail_units_in_columns(list("82 "))) - 8.0)
         # not at a key that is no closing key: nothing is added
-        self.assertEqual(sc.decide("<s>", [], ["8", "2"], "u", None, (8.0, 4.0)), sc.decide("<s>", [], ["8", "2"], "u", None))
+        self.assertEqual(sc.decide("<s>", [], ["8", "2"], "u", None, (8.0, 4.0, 5.0)), sc.decide("<s>", [], ["8", "2"], "u", None))
 
     def test_rho_sym_is_for_a_run_that_starts_with_a_mark(self):
         sc = self.world([("ㄧㄡˇ", "有", -2.0), ("ㄉㄚ", "搭", -3.0)])
-        a = sc.decide("<s>", [], list("u."), "3", None, (8.0, 4.0))[0]         # `u . 3` is in order already
-        b = sc.decide("<s>", [], list(".u"), "3", None, (8.0, 4.0))[0]
-        c = sc.decide("<s>", [], list("8w"), "3", None, (8.0, 4.0))[0]
+        a = sc.decide("<s>", [], list("u."), "3", None, (8.0, 4.0, 5.0))[0]         # `u . 3` is in order already
+        b = sc.decide("<s>", [], list(".u"), "3", None, (8.0, 4.0, 5.0))[0]
+        c = sc.decide("<s>", [], list("8w"), "3", None, (8.0, 4.0, 5.0))[0]
         self.assertEqual(len(a), len(sc.decide("<s>", [], list("u."), "3", None)[0]))   # already in order: nothing added
         s_z = sc.lp_z("<s>", False, sc.legal.tail_units(list("u.3")))
         self.assertEqual([x for x in b if x[:2] == (0, 3)][0][2], s_z - 4.0)
         self.assertTrue(all(x[:2] != (0, 3) for x in c))                            # ㄚㄊˇ has no reading
+
+    def test_rho_run_is_for_a_whole_run_of_two_digit_keys_and_a_tone_key(self):
+        sc = self.world(self.ROWS + [("ㄅㄚ˙", "吧", -2.0)])
+        pen = (8.0, 4.0, 5.0)
+        s_z = sc.lp_z("<s>", False, sc.legal.tail_units(list("187")))
+        score = lambda emitted, buf, extra=None: {(m, t): s for m, t, s in sc.decide("<s>", emitted, list(buf), extra, None, pen)[0]}
+        self.assertEqual(score([], "817")[(0, 3)], s_z - 5.0)
+        self.assertEqual(score([], "82", " ")[(0, 3)], sc.lp_z("<s>", False, sc.legal.tail_units(list("28 "))) - 8.0)      # closed by the space bar: rho
+        after = sc.lp_z("<s>", True, sc.legal.tail_units(list("187")))
+        self.assertEqual(score(["2"], "817")[(0, 3)], sc.lp_d("<s>", ["2"], True) + after - 8.0)                            # digits already out: rho
+        self.assertEqual(score([], "2817")[(1, 3)], sc.lp_d("<s>", ["2"], True) + after - 8.0)                              # a digit in front: rho
+        self.assertEqual(score([], "187")[(0, 3)], s_z)                                                                     # in order: no penalty
 
     def test_late_decision_by_hand(self):
         sc = self.world()

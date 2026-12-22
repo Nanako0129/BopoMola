@@ -409,7 +409,15 @@ fn keys_probe_digit_reorder_349() {
     assert_eq!(def_lines[1][8], "014", "default: left=12點 + 014 stays digits: {:?}", def_lines[1]);
     assert_eq!(def_lines[2][8], "014", "sentence-initial 014 stays digits under B1 OFF");
     assert_eq!(def_lines[3][8], "024", "COMP_MAX_PD excludes high-P(D|C) 約+024");
-    assert_eq!(def_lines[4][8], "013", "exact-surface guard excludes homophone 帝+013");
+    assert_eq!(def_lines[4][8], "版", "帝+013: a whole run of two digit keys and a tone key costs RHO_RUN");
+
+    // `--rho-run off`: the run costs RHO like the others and stays digits.
+    let off_out = dir.join("off.tsv");
+    run(&["--keys", inp, "--out", off_out.to_str().unwrap(), "--rho-run", "off"]);
+    assert_eq!(std::fs::read_to_string(&off_out).unwrap().lines().nth(4).unwrap().split('\t').nth(8), Some("013"));
+    let same_out = dir.join("same.tsv");
+    run(&["--keys", inp, "--out", same_out.to_str().unwrap(), "--rho-run", &core::digits::RHO_RUN.to_string()]);
+    assert_eq!(std::fs::read_to_string(&same_out).unwrap(), std::fs::read_to_string(&def_out).unwrap());
 
     // `--rho-comp` only parses here (A5 runs with B1 and B1 zeroes the penalty), so a value changes nothing by default.
     run(&["--keys", inp, "--out", hi_out.to_str().unwrap(), "--rho-comp", "10"]);
@@ -427,15 +435,19 @@ fn keys_probe_digit_reorder_349() {
     assert_eq!(b1_lines[8][8], "12.5 ", "d >= 1 guard keeps 12.5 ");
 
     for bad in ["-1", "inf", "nan", "x"] {
-        assert!(fails(&["--keys", inp, "--out", dir.join("bad.tsv").to_str().unwrap(), "--rho-comp", bad]), "--rho-comp {bad}");
+        for flag in ["--rho-comp", "--rho-run"] {
+            assert!(fails(&["--keys", inp, "--out", dir.join("bad.tsv").to_str().unwrap(), flag, bad]), "{flag} {bad}");
+        }
     }
     assert!(fails(&["--rows", inp, "--digit-reorder-zhuyin-first"]));
     assert!(fails(&["--rows", inp, "--rho-comp", "4.5"]));
+    assert!(fails(&["--rows", inp, "--rho-run", "off"]));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `DIGIT-REORDER-349-1`: with the default settings a compound word before real digits must not eat them (A5 is off unless B1 is on).
-/// Each line was `電話爸34567`, `高鐵版4次`, `路霸號` ... under the A5-on build; the base (`origin/main`) output is the digits.
+/// Each line was `電話爸34567`, `高鐵版4次`, `路霸號` ... under the A5-on build. The numbers longer than three digits come back when their next key is a
+/// digit for good; `高鐵` and `813` with nothing behind it is a syllable (RHO_RUN, the known cost in docs/spec/english-mixed.md §14).
 #[test]
 fn keys_probe_compound_word_then_digits_stay_digits_349() {
     let dir = std::env::temp_dir().join(format!("shanjie-english-sim-349b-{}", std::process::id()));
@@ -458,6 +470,6 @@ fn keys_probe_compound_word_then_digits_stay_digits_349() {
     let out = dir.join("out.tsv");
     run(&["--keys", input.to_str().unwrap(), "--out", out.to_str().unwrap()]);
     let got: Vec<String> = std::fs::read_to_string(&out).unwrap().lines().map(|l| l.split('\t').nth(8).unwrap().to_string()).collect();
-    assert_eq!(got, ["81434567", "電話81434567", "分機0134", "高鐵0134次", "高鐵813", "路814號", "013是"]);
+    assert_eq!(got, ["81434567", "電話81434567", "分機0134", "高鐵0134次", "高鐵把", "路814號", "013是"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

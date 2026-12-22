@@ -25,7 +25,7 @@ use space_behavior::is_pref_space_unit;
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
 pub mod pred_probe;
-use digit_layer::{DRun, DigitAlt, DigitCache, DigitEvent, Late, LateEvent};
+use digit_layer::{DRun, DigitAlt, DigitCache, DigitEvent, Late, LateEvent, Reread};
 use crate::tinylm::{manual_mask, Learning, RerankLevel, TinyLm, TOPK};
 use crate::{decode_beam, decode_beam_toneless, Builder, Lexicon, ManualSet, NoLearning, OverlayLayer, VariantOrder, BEAM_S1};
 use std::borrow::Cow;
@@ -2415,6 +2415,12 @@ pub struct Engine {
     late_in: Option<Late>,
     /// The two penalties of the column-order reading (`digits::RHO`, `digits::RHO_SYM`); the tool hook `set_reorder_penalty` changes them.
     reorder: (f64, f64),
+    /// `digits::RHO_RUN`, or the tool hook's value (`set_digit_run_reorder`). `None`: such a run costs `RHO` like the others and nothing is ever turned back.
+    run_reorder: Option<f64>,
+    /// docs/spec/english-mixed.md §7.4 "復原": the digit-row syllable that just closed with its keys out of order, while the keys behind it may still show that it was a number.
+    /// `reread_in` is what the current key saw of it (taken at the start of every `key()`, like `late_in`); a key that leaves the question open puts it back.
+    reread: Option<Reread>,
+    reread_in: Option<Reread>,
     /// Opt-in B1 toggle (docs/spec/english-mixed.md §1.1, §7.3; default false): whole-run (`d == 0`) column-reordered closing syllables
     /// score with `penalty = 0.0` (`set_digit_reorder_zhuyin_first`).
     digit_reorder_zhuyin_first: bool,
@@ -3732,6 +3738,9 @@ impl Engine {
             late: None,
             late_in: None,
             reorder: (crate::digits::RHO, crate::digits::RHO_SYM),
+            run_reorder: Some(crate::digits::RHO_RUN),
+            reread: None,
+            reread_in: None,
             digit_reorder_zhuyin_first: false,
             rho_comp: crate::digits::RHO_COMP,
             ltrace: None,
@@ -6799,6 +6808,7 @@ impl Engine {
         self.pred_dirty = false;
         self.ld_now = self.last_digits.take();
         self.late_in = self.late.take();
+        self.reread_in = self.reread.take();
         self.d_emitted = 0;
         self.d_shown = self.drun.as_ref().map_or(0, |r| r.emitted.len() + r.m);
         self.reverted = None; // the one place the tool hooks are cleared; the key sets them again below
@@ -6840,6 +6850,11 @@ impl Engine {
         // Rule 1o, eaten: the other reading of the syllable that just closed (docs/spec/english-mixed.md §7.7) stays for the next key too.
         if self.eaten && r.is_ok() {
             self.last_digits = self.last_digits.take().or(self.ld_now.take());
+        }
+        // docs/spec/english-mixed.md §7.4 "復原": a key that changed nothing leaves the record; every other key that did not put it back lets it go.
+        let reread = self.reread_in.take();
+        if matches!(&r, Ok(o) if o.commit.is_empty() && (self.noop || self.eaten || !o.handled)) {
+            self.reread = self.reread.take().or(reread);
         }
         // docs/spec/english-mixed.md §6: a key that changes nothing (a key passed on, or an arm that calls `nothing`) leaves the short word's
         // mark where it was. The one place; a new arm that does nothing calls `nothing` and needs no other line.
@@ -7584,6 +7599,8 @@ impl Engine {
         self.last_digits = None;
         self.late = None;
         self.late_in = None;
+        self.reread = None;
+        self.reread_in = None;
         self.flypy.clear();
         self.pinyin.clear();
         self.punct_popup = None;
@@ -8316,6 +8333,8 @@ impl Engine {
                 self.late = None;
                 self.late_in = None;
             }
+            self.reread = None;
+            self.reread_in = None;
             self.up_run = None;
             self.forgot.retain_mut(|(s, e)| {
                 if *e <= k {
@@ -11365,6 +11384,7 @@ impl Engine {
                     }
                 }
                 self.late_keep(col, k.ch);
+                self.reread_keep();
                 self.pend_tone = None;
                 if self.shadow_on() {
                     // docs/spec/english-mixed.md §16.1: what the closing key's comparison counts.
@@ -11975,6 +11995,7 @@ impl Engine {
                 return if owed { self.handled().map(Some) } else { Ok(None) };
             }
             self.last_digits = None; // docs/spec/english-mixed.md §7.7: the next state-changing key clears the other reading of the syllable that closed
+            self.reread = None;
             self.last_short = None;
             self.last_auto = None;
             self.pred_dirty = false;
@@ -12069,6 +12090,7 @@ impl Engine {
         });
         self.clear_pend();
         self.pred_dirty = true;
+        self.reread_at_syllable()?;
         let o = self.insert_token(syl, None, None)?;
         if let Some((_, word)) = short.filter(|(over, w)| *over || ENGLISH_SHORT.contains(&w.as_str())).filter(|_| self.cursor > 0) {
             self.last_short = Some((self.cursor - 1, word));
