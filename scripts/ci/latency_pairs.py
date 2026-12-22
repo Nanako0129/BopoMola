@@ -82,7 +82,8 @@ def slower(cell, p99_ratio, slow_keys):
 def report(cells, p99_ratio, slow_keys, rounds):
     """The table in Markdown, and the names of the cells that are slower."""
     bad = [n for n, c in cells.items() if slower(c, p99_ratio, slow_keys)]
-    out = ["## Per-key latency, head against base: " + ("SLOWER" if bad else "not slower"), "",
+    left = sum(len(c["left_out"]) for c in cells.values())
+    out = ["## Per-key latency, head against base: " + ("SLOWER" if bad else "not slower") + (", %d rows not compared" % left if left else ""), "",
            "Least of %d rounds per key, in µs, on this shared runner; the times are not those of a user's machine. Report only." % rounds, "",
            "| Rows, setting | Keys | p50 | p95 | p99 | Max | p99 ratio (limit %.2f) | Slow keys (limit %d) | |" % (p99_ratio, slow_keys),
            "|---|---|---|---|---|---|---|---|---|"]
@@ -190,7 +191,7 @@ def self_test():
     assert same["p99_ratio"] == 1 and tail["p99_ratio"] == 1.3 and tail["slow"] == 0
     assert not slower(same, 1.2, 0) and slower(tail, 1.2, 0) and not slower(tail, 1.3, 0) and slower(c, 1000, 0) and not slower(c, 1000, 1)
     text, bad = report({"a, plain": same, "a, pred": tail, "b, plain": c}, 1.2, 1, 5)
-    assert bad == ["a, pred", "b, plain"] and text.startswith("## Per-key latency, head against base: SLOWER\n") and "1 rows left out" in text
+    assert bad == ["a, pred", "b, plain"] and text.startswith("## Per-key latency, head against base: SLOWER, 1 rows not compared\n") and "1 rows left out" in text
     assert "row 1 key 2 (100 → 1100)" in text and report({"a": same}, 1.2, 0, 5)[0].splitlines()[0].endswith(": not slower")
     ok = "".join("%s: source=mmap\n" % s for s in SOURCES)
     check_sources("asset_mode: memory\n" + ok)
@@ -204,6 +205,9 @@ def self_test():
         rc = subprocess.run([sys.executable, os.path.abspath(__file__), "--base", d, "--head", d, "--rows", "a=" + os.path.abspath(__file__),
                              "--out", os.path.join(d, "out")], capture_output=True).returncode
         assert rc == 2 and not os.path.exists(os.path.join(d, "out", "result.md"))
+        twice = subprocess.run([sys.executable, os.path.abspath(__file__), "--base", d, "--head", d, "--rows", "a=x", "--rows", "a=y",
+                                "--out", os.path.join(d, "out2")], capture_output=True, text=True)
+        assert twice.returncode == 2 and "given twice" in twice.stderr
     print("latency_pairs self-test ok")
 
 
@@ -220,6 +224,8 @@ def main():
     if a.rounds < 1:
         ap.error("--rounds must be at least 1")
     sets = {n: os.path.abspath(f) for n, _, f in (r.partition("=") for r in a.rows)}
+    if len(sets) != len(a.rows):
+        ap.error("--rows: a name is given twice")
     out = os.path.abspath(a.out)
     os.makedirs(out)
     try:

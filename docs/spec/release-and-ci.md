@@ -150,7 +150,7 @@
   |---|---|---|---|
   | `load_lm` | 15 | 11.7 | `bigram.sjlm`（84.4）整份進 heap |
   | `load_tinylm` | 2.5 | 0.2 | `tinylm.sjtl`（29.5）整份進 heap |
-  | 延後載入的 `trigram.sjt3` | 3 | 0.8 | 整份（49.4）進 heap |
+  | 延後載入的 `trigram.sjt3` | 3 | 0.5 | 整份（49.4）進 heap |
   | 第一次重排 | 8 | 5.7 | 工作記憶體一次整塊提交（至少 40.7） |
 
   上限＝兩台機器（一般桌上型電腦與 CI runner）各 10 次的最大值，加上 2 MiB 或四分之一（取大者），進位到 0.5，而且要小於要抓的退步的一半。`colloquial.sjlm`（4.5）與 `trim_memory()` 沒有上限：前者的上限會超過檔案大小的一半；後者同時放掉約 9 MiB 別的東西，重排的工作記憶體沒還時看不出來。
@@ -440,7 +440,7 @@ gh workflow run latency-gate.yml --ref main -f a_tree=<完整 SHA> -f a_release_
 - 兩棵樹：base 是 PR head 與目標分支的 merge-base，head 是 PR 自己的 commit（不是 GitHub 的合併 commit）。各自下載自己的 `scripts/fetch-models.sh` 記的模型、各自編譯。
 - 讀檔路徑和出貨時相同：每棵樹用自己的 `shanjie-eval` 建 `lexicon-core.sjlx`、`predidx-core.sjpi`、`bigram.sjli`，重播時帶上；每次執行都核對五個來源是 `mmap`，不是就算量不成。
 - 四格：`eval/dev/user-typing.txt`、`eval/dev/user-reported.txt` 各跑預測列關與開（`--pred`）。兩臂用同一份列（head 樹的）。
-- 每格每臂 5 輪，兩臂交錯、順序每輪對調，一次只跑一個行程。每一鍵取該臂 5 輪裡最小的一次，再逐鍵比較兩臂。兩臂鍵數不同的列排除並列出來。
+- 每格每臂 5 輪，兩臂交錯、順序每輪對調，一次只跑一個行程。每一鍵取該臂 5 輪裡最小的一次，再逐鍵比較兩臂。兩臂鍵數不同的列排除並列出來，標題也寫出排除幾列。
 - 重播帶 `--rerank final`：重排不算在按鍵時間裡，每鍵都重排會占掉大部分的執行時間。
 
 ### 9.2 讀結果
@@ -458,5 +458,5 @@ gh workflow run latency-gate.yml --ref main -f a_tree=<完整 SHA> -f a_release_
 
 ### 9.4 權限與驗證
 
-- `contents: read`；不用 `pull_request_target`，不用 repo secret。唯讀的 token 只給下載模型那一步，編譯與執行 PR 程式的步驟都沒有。
+- `contents: read`；不用 `pull_request_target`，不用 repo secret。唯讀的 token 只給下載模型那一步；那一步會執行 PR 自己的 `scripts/fetch-models.sh`，編譯與量測的步驟都沒有 token。
 - `python3 scripts/ci/latency_pairs.py --self-test`（`make test-python` 與 workflow 的第一步都跑）：解析、配對、鍵數不同的列、慢鍵的兩個條件、門檻、來源核對、失敗與逾時都算量不成。

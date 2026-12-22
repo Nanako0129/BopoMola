@@ -125,7 +125,7 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         #[cfg(any(target_os = "macos", windows))]
         let (rss_colloq, fp_colloq) = mem_bytes();
 
-        // Trigger deferred `Lm::ensure_tri(Profile::Formal)` (127.1 MiB `trigram.sjt3` on disk).
+        // Trigger deferred `Lm::ensure_tri(Profile::Formal)` (49.4 MiB `trigram.sjt3` on disk).
         eng.set_profile(Profile::Formal).expect("Engine::set_profile(Formal)");
         #[cfg(any(target_os = "macos", windows))]
         let (rss_formal, fp_formal) = mem_bytes();
@@ -196,7 +196,7 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
                 mib(rss_tl),
                 mib(rss_colloq),
             );
-            // Deferred `trigram.sjt3` (127.1 MiB on disk): `ensure_tri` must seal immediately (<< 10 MiB delta).
+            // Deferred `trigram.sjt3` (49.4 MiB on disk): `ensure_tri` must seal immediately (<< 10 MiB delta).
             assert!(
                 rss_formal.saturating_sub(rss_colloq) < (10 << 20),
                 "deferred trigram.sjt3 leaked pages into RSS: before={:.2} MiB after={:.2} MiB",
@@ -227,7 +227,7 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
         for (what, before, after, limit_mib) in [
             ("load_lm (bigram.sjlm is 84.4 MiB on disk)", fp_lex, fp_lm, 15.0), // measured: at most 11.7
             ("load_tinylm (tinylm.sjtl is 29.5 MiB on disk)", fp_lm, fp_tl, 2.5), // at most 0.2
-            ("the deferred trigram.sjt3 (49.4 MiB on disk)", fp_colloq, fp_formal, 3.0), // at most 0.8
+            ("the deferred trigram.sjt3 (49.4 MiB on disk)", fp_colloq, fp_formal, 3.0), // at most 0.5
             ("the first rerank (its scratch memory committed whole: at least 40.7 MiB)", fp_formal, fp_rerank, 8.0), // at most 5.7
         ] {
             let grown = (after as f64 - before as f64) / (1024.0 * 1024.0);
