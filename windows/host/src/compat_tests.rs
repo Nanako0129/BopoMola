@@ -1,0 +1,462 @@
+//! WIN-PROTO-COMPAT §6.1: today's core behind the DLLs of 1.2.x to 1.3.1. Runs on every platform.
+use crate::compat_matrix::{Dll, Press, Shown, State, RELEASES};
+use crate::engine::{self, probe, Answer, LearnAuth, Owner};
+use crate::profile::ClientPolicy;
+use crate::testkit::{check, chr, fail, installed, kind, parse_keys, quiet, repo_root, restore_test_baseline, Direct, Need, Snap, ESC, ONE_AT_A_TIME};
+use shanjie_win_proto::compat::{to_wire, WireVer, OLD_WIRES};
+use shanjie_win_proto::settings::Settings;
+use shanjie_win_proto::{Key, Out, ServerMsg, LEARNING_STATUS_UNAVAILABLE};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+fn ver_of(proto: u16) -> WireVer {
+    OLD_WIRES.iter().find(|w| w.proto == proto).need("an old protocol").ver
+}
+
+/// The answer of the core as the host sends it.
+fn out_of(s: &Snap) -> Out {
+    let open = !s.candidates.is_empty();
+    Out {
+        config_gen: 1,
+        ran: true,
+        core_error: false,
+        took_over: false,
+        handled: s.handled,
+        pending: false,
+        pred_pending: false,
+        full_width: false,
+        commit: s.commit.clone(),
+        preedit: s.preedit.clone(),
+        cursor_utf16: s.cursor,
+        candidate_selected: if open { s.selected } else { -1 },
+        candidate_first: if open { s.first } else { 0 },
+        candidate_total: if open { s.total } else { 0 },
+        candidate_vertical: if open { s.vertical } else { 0 },
+        candidate_columns: if open { s.columns } else { 0 },
+        english_run_utf16_start: s.english_run_utf16_start,
+        english_run_utf16_len: s.english_run_utf16_len,
+        active_span_utf16_start: s.active_span_start,
+        active_span_utf16_len: s.active_span_len,
+        unfinished_span_utf16_start: 0,
+        unfinished_span_utf16_len: 0,
+        candidates: s.candidates.clone(),
+    }
+}
+
+/// The frame an old DLL gets for an answer of the core. There must be one: an answer it could not take would end its connection.
+pub fn out_frame(s: &Snap, proto: u16) -> Vec<u8> {
+    to_wire(ver_of(proto), 1, &ServerMsg::Out(out_of(s))).need("the answer can be sent to an old DLL")
+}
+
+pub fn config_frame(s: &Settings, proto: u16) -> Vec<u8> {
+    to_wire(ver_of(proto), 1, &ServerMsg::Config(s.to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE))).need("the config can be sent to an old DLL")
+}
+
+/// Today's core with the settings `s`, owned by an old DLL's connection.
+pub fn old_owned(s: &Settings) -> Direct {
+    let core = Direct::with_settings(s);
+    // SAFETY: a live engine of this thread.
+    check(unsafe { probe::owned_by(core.0, s, true) }, "the settings of an old owner apply");
+    core
+}
+
+// ---- what is shown is what is picked ----
+
+const VK_TAB: u32 = 0x09;
+const VK_ENTER: u32 = 0x0D;
+const VK_SPACE: u32 = 0x20;
+const VK_PAGE_UP: u32 = 0x21;
+const VK_PAGE_DOWN: u32 = 0x22;
+const VK_LEFT: u32 = 0x25;
+const VK_UP: u32 = 0x26;
+const VK_RIGHT: u32 = 0x27;
+const VK_DOWN: u32 = 0x28;
+const VK_BACKTICK: u32 = 0xC0;
+
+fn press(vk: u32) -> Press {
+    Press { vk, shift: false, ctrl: false, caps: false }
+}
+
+/// What the core itself says of the screen, beyond what the DLL shows of it: the whole of its answer but for the text it sends.
+type Inside = (Vec<u16>, u32, i32, u32, u32, u8, u8, Vec<Vec<u16>>);
+
+/// The same core behind every released DLL at once: they must agree on every key and every screen here.
+struct Screens {
+    core: Direct,
+    dlls: Vec<(u16, Box<dyn Dll>)>,
+}
+
+impl Screens {
+    fn new(s: &Settings) -> Screens {
+        let dlls = RELEASES.iter().map(|r| (r.proto, (r.open)(&config_frame(s, r.proto), true))).collect();
+        Screens { core: old_owned(s), dlls }
+    }
+
+    /// Types `vks` from an empty composition the way the DLLs would: what is shown after the last, and all text sent.
+    fn typed(&self, vks: &[u32]) -> (Shown, Vec<u16>) {
+        let (shown, sent, _) = self.typed_inside(vks);
+        (shown, sent)
+    }
+
+    fn typed_inside(&self, vks: &[u32]) -> (Shown, Vec<u16>, Inside) {
+        self.core.reset();
+        let mut shown = Shown { preedit: vec![], candidates: vec![], selected: -1 };
+        let mut states = vec![State::default(); self.dlls.len()];
+        let mut sent = Vec::new();
+        let mut inside = Inside::default();
+        for vk in vks {
+            let key = self.dlls[0].1.key(states[0], false, press(*vk));
+            for ((_, d), st) in self.dlls.iter().zip(&states) {
+                check(d.key(*st, false, press(*vk)) == key, "every released DLL takes the same keys here");
+            }
+            // A key the DLL does not take changes nothing on the host's side.
+            let Some(key) = key else { continue };
+            let snap = self.core.key(key);
+            sent.extend_from_slice(&snap.commit);
+            inside = (snap.preedit.clone(), snap.cursor, snap.selected, snap.first, snap.total, snap.vertical, snap.columns, snap.candidates.clone());
+            for (i, (proto, d)) in self.dlls.iter().enumerate() {
+                let frame = out_frame(&snap, *proto);
+                states[i] = d.state(&frame);
+                let s = d.shown(&frame);
+                check(i == 0 || s == shown, "every released DLL shows the same");
+                shown = s;
+            }
+        }
+        (shown, sent, inside)
+    }
+}
+
+/// Whatever keys lead there, the N-th candidate an old DLL shows is what N sends, and the highlighted one is what Enter sends (Space on the Pinyin-like
+/// layouts, where Enter always sends the letters). With no candidate shown, Enter sends the composition as shown.
+#[test]
+fn what_an_old_dll_shows_is_what_is_picked() {
+    const NAV: [u32; 7] = [VK_DOWN, VK_TAB, VK_RIGHT, VK_PAGE_DOWN, VK_PAGE_UP, VK_UP, VK_LEFT];
+    let mut walks: Vec<Vec<u32>> = vec![vec![]];
+    walks.extend(NAV.map(|a| vec![a]));
+    walks.extend(NAV.iter().flat_map(|a| NAV.map(|b| vec![*a, b])));
+    for first in [VK_DOWN, VK_TAB] {
+        walks.extend(NAV.iter().flat_map(|a| NAV.map(|b| vec![first, *a, b])));
+        // Past the ninth row, by one and by pages.
+        for (key, n) in [(VK_DOWN, 8), (VK_DOWN, 9), (VK_DOWN, 10), (VK_RIGHT, 10), (VK_PAGE_DOWN, 3), (VK_PAGE_DOWN, 40)] {
+            walks.push([vec![first], vec![key; n]].concat());
+        }
+        walks.push([vec![first, VK_TAB], vec![VK_DOWN; 10]].concat());
+        walks.push([vec![first, VK_RIGHT], vec![VK_DOWN; 10]].concat());
+    }
+    let mut runs = Vec::new();
+    for scheme in [0u8, 1] {
+        for candidate_vertical in [true, false] {
+            for layout in 0u8..4 {
+                runs.push(Settings { key_scheme: scheme, candidate_vertical, layout, symbol_menu: true, ..Settings::default() });
+            }
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (windows, rows, pages) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let Some(s) = runs.get(next.fetch_add(1, Ordering::SeqCst)) else { return };
+                let screens = Screens::new(s);
+                let words: Vec<Vec<u32>> = match s.layout {
+                    0 => vec![vec![0x55, 0x34], vec![0x53, 0x55, 0x33, 0x43, 0x4C, 0x33], vec![VK_BACKTICK]],
+                    1 => vec![vec![0x45, 0x34], vec![0x4E, 0x45, 0x33], vec![VK_BACKTICK]],
+                    _ => vec![vec![0x59, 0x49], vec![0x4E, 0x49]],
+                };
+                for word in &words {
+                    let (typed, _) = screens.typed(word);
+                    // Many walks end on the same screen; its rows are picked once.
+                    let mut seen = std::collections::HashSet::new();
+                    for walk in &walks {
+                        let keys = [word.clone(), walk.clone()].concat();
+                        let (shown, sent, inside) = screens.typed_inside(&keys);
+                        // The word goes in at the caret: at the end of the text, or somewhere before it once the caret was moved.
+                        let at_end = inside.1 as usize == inside.0.len();
+                        let holds = |text: &[u16], c: &[u16]| if at_end { text.ends_with(c) } else { text.windows(c.len()).any(|w| w == c) };
+                        if !seen.insert(inside) {
+                            continue;
+                        }
+                        let what = |k: &str| format!("scheme {} layout {} vertical {}, keys {keys:x?}, then {k}", s.key_scheme, s.layout, s.candidate_vertical);
+                        check(shown.candidates.len() <= 9, &what("nothing: at most 9 rows"));
+                        // The text after one more key: what was sent before it does not count.
+                        let after = |vk: u32| {
+                            let (now, all) = screens.typed(&[keys.clone(), vec![vk]].concat());
+                            [all[sent.len()..].to_vec(), now.preedit].concat()
+                        };
+                        if shown.selected < 0 {
+                            if !shown.preedit.is_empty() && s.layout <= 1 {
+                                check(after(VK_ENTER) == shown.preedit, &what("Enter: the composition as shown"));
+                            }
+                            continue;
+                        }
+                        windows.fetch_add(1, Ordering::SeqCst);
+                        pages.fetch_add(u64::from(shown.selected == 8), Ordering::SeqCst);
+                        for (i, c) in shown.candidates.iter().enumerate() {
+                            check(holds(&after(0x31 + i as u32), c), &what(&format!("{}: that row", i + 1)));
+                            rows.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let send = if s.layout <= 1 { VK_ENTER } else { VK_SPACE };
+                        check(holds(&after(send), &shown.candidates[shown.selected as usize]), &what("the key that sends: the highlighted row"));
+                    }
+                    if s.layout <= 1 && word[0] != VK_BACKTICK {
+                        // The prediction row, once entered, does not page: the DLL now sends it the page keys, and they change nothing.
+                        let (row, _) = screens.typed(&[word.clone(), vec![VK_TAB]].concat());
+                        check(row.selected == 0 && row.preedit == typed.preedit, "Tab enters the prediction row and shows it");
+                        for page in [VK_PAGE_DOWN, VK_PAGE_UP] {
+                            let (after, sent) = screens.typed(&[word.clone(), vec![VK_TAB, page]].concat());
+                            check(after == row && sent.is_empty(), "a page key on the entered prediction row changes nothing");
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let (windows, rows, pages) = (windows.into_inner(), rows.into_inner(), pages.into_inner());
+    eprintln!("{windows} screens, {rows} rows, {pages} with the ninth row highlighted");
+    check(windows > 300 && rows > 2_000 && pages > 10, &format!("the walks reach open windows: {windows} screens, {rows} rows, {pages} with the ninth row highlighted"));
+}
+
+// ---- the three settings follow the owner (§4.3.1) ----
+
+struct Session(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+fn session() -> Session {
+    let one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    settle();
+    Session(one)
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(o) = probe::owner() {
+            engine::release(o);
+        }
+        restore_test_baseline();
+    }
+}
+
+fn settle() {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !probe::idle() || !probe::pred_idle() {
+        check(Instant::now() < until, "the job threads come to rest");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A connection of a protocol version, with one document.
+#[derive(Clone, Copy)]
+struct Conn {
+    ver: WireVer,
+    me: Owner,
+}
+
+impl Conn {
+    fn new(ver: WireVer) -> Conn {
+        static NEXT: AtomicU64 = AtomicU64::new(1 << 41);
+        Conn { ver, me: Owner { conn: NEXT.fetch_add(1, Ordering::SeqCst), ctx: 1 } }
+    }
+
+    fn raw(self, k: Key) -> Out {
+        let auth = LearnAuth { write: false, read: true };
+        match engine::key_from_version(self.ver, self.me, k, ClientPolicy::chat_desktop(), &[], auth, false).0 {
+            Answer::Out(o) => o,
+            _ => fail("the engine answers"),
+        }
+    }
+
+    fn keys(self, keys: &str) -> Out {
+        let o = parse_keys(keys).into_iter().map(|k| self.raw(k)).last().need("a key");
+        check(o.ran && !o.core_error, "the core answers");
+        check(to_wire(self.ver, 1, &ServerMsg::Out(o.clone())).is_some(), "the answer can be sent on this connection");
+        o
+    }
+
+    fn clear(self) {
+        for _ in 0..4 {
+            self.raw(kind(ESC));
+        }
+        check(self.keys("esc").preedit.is_empty(), "Esc empties the composition");
+    }
+
+    /// What the core does for this owner now: (the symbol menu opens, the orientation of a window, its columns after the key that expands it).
+    fn features(self) -> (bool, u8, u8) {
+        self.clear();
+        let o = self.raw(chr('`'));
+        let menu = o.candidate_selected >= 0 && o.preedit.is_empty();
+        self.clear();
+        let w = self.keys("u 4 down");
+        check(w.candidate_selected >= 0 && w.candidate_total > 27, "the window opens");
+        let e = self.keys(if w.candidate_vertical == 1 { "tab" } else { "down" });
+        let f = (menu, w.candidate_vertical, e.candidate_columns);
+        self.clear();
+        f
+    }
+}
+
+const OLD_VERS: [WireVer; 3] = [WireVer::V12, WireVer::V17, WireVer::V18];
+/// The three settings as an old DLL needs them, whatever the user's are.
+const FOR_OLD: (bool, u8, u8) = (false, 1, 0);
+/// As the user set them: `user(menu, vertical)`.
+const MENU_HORIZONTAL: (bool, u8, u8) = (true, 0, 9);
+const VERTICAL: (bool, u8, u8) = (false, 1, 3);
+
+fn user(symbol_menu: bool, candidate_vertical: bool) -> Settings {
+    Settings { symbol_menu, candidate_vertical, rerank: false, prediction: false, ..Settings::default() }
+}
+
+#[test]
+fn the_three_settings_follow_the_owner() {
+    let _s = session();
+    engine::apply_settings_in_place(&user(true, false));
+    let new = Conn::new(WireVer::V19);
+    check(new.features() == MENU_HORIZONTAL, "a current connection has the user's settings");
+    for ver in OLD_VERS {
+        let old = Conn::new(ver);
+        check(old.features() == FOR_OLD, "an old connection has what it can draw");
+        // Again and again, with a composition left open by the one before, or after it let go.
+        old.keys("s u 3");
+        check(new.features() == MENU_HORIZONTAL, "and leaves nothing behind for a current one");
+        new.keys("s u 3 down");
+        check(old.features() == FOR_OLD, "a takeover from an open window");
+        engine::release(old.me);
+        check(new.features() == MENU_HORIZONTAL, "after a release");
+        check(old.features() == FOR_OLD, "back to the old one");
+        engine::drop_connection(old.me.conn);
+        check(new.features() == MENU_HORIZONTAL, "after a dropped connection");
+    }
+    // The entry without a version (Linux, and Windows until the host passes one) is a current owner.
+    let old = Conn::new(WireVer::V12);
+    old.keys("s u 3");
+    let me = Conn::new(WireVer::V19).me;
+    let auth = LearnAuth { write: false, read: true };
+    let (Answer::Out(o), _) = engine::key_with_full_width(me, chr('`'), ClientPolicy::chat_desktop(), &[], auth, false) else { fail("the engine answers") };
+    check(o.candidate_selected == 0 && o.preedit.is_empty(), "the symbol menu opens on the entry without a version");
+    engine::release(me);
+}
+
+#[test]
+fn a_settings_change_reaches_an_old_owner_only_as_far_as_it_can_draw() {
+    let _s = session();
+    for ver in OLD_VERS {
+        engine::apply_settings_in_place(&user(false, true));
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
+        // Both ways a setting is applied in place, in the middle of a composition of the old connection.
+        for by_field in [false, true] {
+            let set = |menu: bool, vertical: bool| {
+                if by_field {
+                    engine::update_in_place_field(|s| {
+                        s.symbol_menu = menu;
+                        s.candidate_vertical = vertical;
+                    });
+                } else {
+                    engine::apply_settings_in_place(&user(menu, vertical));
+                }
+            };
+            old.keys("s u 3");
+            set(true, false);
+            check(!engine::client_config().candidate_vertical, "the config sent to clients is the user's");
+            let w = old.keys("down");
+            check(w.candidate_vertical == 1 && old.keys("tab").candidate_columns == 0, "the open composition stays vertical and does not expand");
+            check(old.features() == FOR_OLD, "turning them on does not reach an old owner");
+            check(new.features() == MENU_HORIZONTAL, "but does reach the next current one");
+            old.keys("s u 3");
+            set(false, true);
+            check(old.features() == FOR_OLD, "turning them off changes nothing for an old owner");
+            check(new.features() == VERTICAL, "and does for the next current one");
+            // Another setting still reaches the old owner at once.
+            old.keys("s u 3");
+            engine::update_in_place_field(|s| s.key_scheme = 0);
+            old.clear();
+            check(old.keys("u space").preedit == new_scheme_0_text(), "the key scheme changes under an old owner");
+            engine::update_in_place_field(|s| s.key_scheme = 1);
+        }
+        engine::release(old.me);
+        engine::release(new.me);
+    }
+}
+
+/// `u space` under key scheme 0 (Space is the first tone), from the core itself.
+fn new_scheme_0_text() -> Vec<u16> {
+    let core = Direct::with_settings(&Settings { key_scheme: 0, ..user(false, true) });
+    parse_keys("u space").into_iter().map(|k| core.key(k)).last().need("a key").preedit
+}
+
+#[test]
+fn a_rebuilt_engine_is_the_users_until_an_old_connection_takes_it() {
+    let _s = session();
+    let cfg = user(true, false);
+    engine::apply_settings_in_place(&cfg);
+    let src = Direct::with_settings(&cfg);
+    // SAFETY: a live engine of this thread.
+    let shared = unsafe { engine::share(src.0) }.need("the tables are shared");
+    let rebuilt = || engine::rebuild_from_shared(&shared, repo_root(), &cfg).need("a rebuilt engine");
+    for ver in OLD_VERS {
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
+        // Parked behind a composition of the old connection, then promoted when it lets go.
+        old.keys("s u 3");
+        engine::install_rebuilt(rebuilt(), &cfg);
+        check(probe::has_pending_eng(), "the rebuilt engine waits for the composition");
+        check(old.keys("down").candidate_vertical == 1 && old.keys("tab").candidate_columns == 0, "the composition goes on as before");
+        engine::release(old.me);
+        check(!probe::has_pending_eng(), "the rebuilt engine is in");
+        check(new.features() == MENU_HORIZONTAL, "a current connection finds the user's settings in it");
+        // The same, but the old connection is the next one to type.
+        old.keys("s u 3");
+        engine::install_rebuilt(rebuilt(), &cfg);
+        engine::release(old.me);
+        check(old.features() == FOR_OLD, "an old connection finds its own in it");
+        // Installed at once while the old connection owns the engine with nothing composed: it has to take over again.
+        engine::install_rebuilt(rebuilt(), &cfg);
+        check(!probe::has_pending_eng() && probe::owner().is_none(), "the rebuilt engine is in and has no owner");
+        check(old.features() == FOR_OLD, "the old connection takes over again");
+        // Parked while the old one composes, with other settings that change in place meanwhile.
+        old.keys("s u 3");
+        engine::install_rebuilt(rebuilt(), &cfg);
+        engine::apply_settings_in_place(&user(false, true));
+        check(old.keys("down").candidate_vertical == 1, "still vertical");
+        engine::release(old.me);
+        check(new.features() == VERTICAL, "the promoted engine has the settings of now");
+        check(old.features() == FOR_OLD, "and those of an old owner after it");
+        engine::release(old.me);
+        engine::apply_settings_in_place(&cfg);
+    }
+}
+
+/// A setting that cannot be applied before a key ends that key with a core error and leaves no owner; the next key takes over again and applies everything.
+#[test]
+fn a_failure_before_a_key_is_an_error_and_the_next_key_applies_again() {
+    let _s = session();
+    let cfg = user(true, false);
+    engine::apply_settings_in_place(&cfg);
+    for ver in OLD_VERS {
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
+        for (to, from, want) in [(old, new, FOR_OLD), (new, old, MENU_HORIZONTAL)] {
+            // The three settings themselves.
+            from.keys("s u 3");
+            probe::FAIL_OWNER_SETTINGS.store(true, Ordering::SeqCst);
+            let o = to.raw(chr('s'));
+            check(!probe::FAIL_OWNER_SETTINGS.load(Ordering::SeqCst), "the takeover applies them");
+            check(o.core_error && o.took_over && !o.handled && o.commit.is_empty() && o.preedit.is_empty() && o.candidates.is_empty(), "a core error and nothing else");
+            check(to_wire(to.ver, 1, &ServerMsg::Out(o)).is_some(), "which can be sent");
+            check(probe::owner().is_none(), "nobody owns the engine after it");
+            let o = to.raw(chr('s'));
+            check(o.took_over && !o.core_error && o.handled, "the next key takes over again");
+            check(to.features() == want, "with everything applied");
+
+            // The profile, right after the takeover of a connection of the other kind: it must not leave the engine with the settings of either.
+            from.keys("s u 3");
+            engine::update_in_place_field(|s| s.profile_mode = 2);
+            probe::FAIL_PROFILE.store(true, Ordering::SeqCst);
+            let o = to.raw(chr('s'));
+            check(!probe::FAIL_PROFILE.load(Ordering::SeqCst) && o.core_error && probe::owner().is_none(), "the profile switch fails");
+            check(from.features() == if from.ver.is_old() { FOR_OLD } else { MENU_HORIZONTAL }, "the other connection has its own settings");
+            check(to.features() == want, "and so has this one");
+            engine::update_in_place_field(|s| s.profile_mode = 0);
+        }
+        engine::release(old.me);
+        engine::release(new.me);
+    }
+}

@@ -60,6 +60,15 @@ mod update_sched;
 #[path = "../../tip/src/keys.rs"]
 mod keys;
 
+// Released DLLs in front of today's core (WIN-PROTO-COMPAT §6.1).
+#[cfg(test)]
+mod compat_matrix;
+#[cfg(test)]
+mod compat_tests;
+#[cfg(test)]
+#[path = "../../proto/src/frozen/mod.rs"]
+mod frozen;
+
 #[cfg(all(windows, test))]
 mod r2_tests;
 #[cfg(test)]
