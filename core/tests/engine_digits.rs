@@ -2099,6 +2099,30 @@ fn a_turn_back_counts_its_digits_once() {
     }
 }
 
+/// `insert_symbol` clears a pending reread so a later digit or syllable cannot turn the syllable before it back into digits.
+#[test]
+fn insert_symbol_clears_a_pending_reread() {
+    // Control: without `insert_symbol`, a trailing digit still turns the reread syllable back.
+    let mut ctrl = app();
+    ctrl.set_left_context("我們走");
+    assert_eq!(run(&mut ctrl, "8 1 7").preedit, "吧");
+    assert_eq!(run(&mut ctrl, "3").preedit, "8173");
+
+    // Refuted path 1: `insert_symbol("-")` then digit key `'3'` must keep `吧-3`.
+    let mut e1 = app();
+    e1.set_left_context("我們走");
+    assert_eq!(run(&mut e1, "8 1 7").preedit, "吧");
+    assert_eq!(e1.insert_symbol("-").unwrap().unwrap().preedit, "吧-");
+    assert_eq!(run(&mut e1, "3").preedit, "吧-3");
+
+    // Refuted path 2: `insert_symbol("3")` then syllable `ㄨ` (`j _`) must keep `吧3屋` (not `8173屋`).
+    let mut e2 = app();
+    e2.set_left_context("我們走");
+    assert_eq!(run(&mut e2, "8 1 7").preedit, "吧");
+    assert_eq!(e2.insert_symbol("3").unwrap().unwrap().preedit, "吧3");
+    assert_eq!(run(&mut e2, "j _").preedit, "吧3屋");
+}
+
 /// Around the turn-back: Backspace, a cursor in the middle with a picked word on its right, and what is learned.
 #[test]
 fn a_turn_back_in_the_middle_of_a_composition() {

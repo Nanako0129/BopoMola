@@ -12025,6 +12025,7 @@ impl Engine {
         self.last_short = None;
         self.last_auto = None;
         self.late = None;
+        self.reread = None;
         let sent = if self.drun.is_some() {
             let (sent, _) = self.digit_end(true)?;
             self.pred_dirty = false;
