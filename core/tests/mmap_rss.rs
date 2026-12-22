@@ -91,7 +91,8 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
     let lm_path = root.join("data/lm/bigram.sjlm");
     let tl_path = root.join("data/lm/tinylm.sjtl");
     let colloq_path = root.join("data/lm/colloquial.sjlm");
-    if !lm_path.exists() || !tl_path.exists() || !colloq_path.exists() {
+    // Without its trigram table a profile loads fine and its stage below would measure nothing.
+    if !lm_path.exists() || !tl_path.exists() || !colloq_path.exists() || !root.join("data/lm/trigram.sjt3").exists() {
         return;
     }
 
@@ -127,6 +128,7 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
 
         // Trigger deferred `Lm::ensure_tri(Profile::Formal)` (49.4 MiB `trigram.sjt3` on disk).
         eng.set_profile(Profile::Formal).expect("Engine::set_profile(Formal)");
+        assert!(eng.tri_loaded(Profile::Formal), "set_profile(Formal) did not load trigram.sjt3");
         #[cfg(any(target_os = "macos", windows))]
         let (rss_formal, fp_formal) = mem_bytes();
 
