@@ -1662,7 +1662,7 @@ pub unsafe extern "C" fn shanjie_engine_set_english_reversal_guard(
 
 /// docs/spec/english-mixed.md §1.1, §7.3, §12. `enabled` 0 or 1 (default 0): while 1 (and `set_english_reversal_guard` 1,
 /// `set_english` 1, and `digits.tsv` + model loaded), whole-run (`d == 0`) column-reordered closing digit-row syllables score
-/// with zero reorder penalty instead of `RHO`/`RHO_COMP`; `d >= 1` and late rejoin keep `RHO`. Returns the snapshot like
+/// with zero reorder penalty instead of `RHO`/`RHO_RUN`/`RHO_COMP`; `d >= 1` and late rejoin keep `RHO`. Returns the snapshot like
 /// `set_english_reversal_guard`; any other value changes nothing and returns 2.
 ///
 /// # Safety
