@@ -1222,10 +1222,6 @@ fn core_settings(user: &Settings, owner_old: bool) -> CoreSettings<'_> {
 /// # Safety
 /// `e` is `g.eng`'s live handle under `SHARED`.
 unsafe fn apply_owner_settings_raw(e: *mut ShanjieEngine, s: &CoreSettings) -> bool {
-    #[cfg(test)]
-    if probe::FAIL_OWNER_SETTINGS.swap(false, Ordering::SeqCst) {
-        return false;
-    }
     // SAFETY: caller contract; snapshots returned by setters are freed immediately by `snap`.
     unsafe {
         snap(|o| core_ffi::shanjie_engine_set_vertical_expand(e, i32::from(s.vertical_expand), o))
@@ -2643,8 +2639,13 @@ fn key_inner(
                 &defaults
             }
         };
+        // Asked here and not in the function: tests that drive an engine of their own call that beside the one that asked for the failure.
+        #[cfg(test)]
+        let fails = probe::FAIL_OWNER_SETTINGS.swap(false, Ordering::SeqCst);
+        #[cfg(not(test))]
+        let fails = false;
         // SAFETY: `e` is the live `g.eng` under `SHARED`.
-        if !unsafe { apply_owner_settings_raw(e, &core_settings(user, old_dll)) } {
+        if fails || !unsafe { apply_owner_settings_raw(e, &core_settings(user, old_dll)) } {
             // SAFETY: as above.
             return unsafe { fail_before_key(g, e, old_a, took_over) };
         }

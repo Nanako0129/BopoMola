@@ -26,10 +26,13 @@ unsafe fn search(p: *const u8, len: usize) {
     if marks.is_empty() || PAUSED.try_with(Cell::get).unwrap_or(1) != 0 {
         return;
     }
-    // Volatile: part of the block may never have been written.
-    // SAFETY: caller contract.
-    let at = |i: usize| unsafe { p.add(i).read_volatile() };
-    let found = marks.iter().any(|m| (0..(len + 1).saturating_sub(m.len())).any(|i| at(i) == m[0] && (1..m.len()).all(|j| at(i + j) == m[j])));
+    // Part of the block may never have been written, and reading that is undefined. To the compiler this assembly, which is empty, may write any of
+    // the block: what is in memory after it is a value like any other, and what was written before it is there.
+    // SAFETY: no instructions.
+    unsafe { std::arch::asm!("/* {0} */", in(reg) p, options(nostack, preserves_flags)) };
+    // SAFETY: caller contract; every byte has a value (above).
+    let block = unsafe { std::slice::from_raw_parts(p, len) };
+    let found = marks.iter().any(|m| block.windows(m.len()).any(|w| w == &m[..]));
     if found {
         let _ = SEEN.try_with(|s| s.set(s.get() + 1));
     }

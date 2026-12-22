@@ -199,12 +199,12 @@ fn hello_of(p: u16) -> (Pipe, Vec<u8>) {
     (pipe, f)
 }
 
-/// `m` in protocol `p`, and the answer; `None`: the host closed the connection.
-fn ask_as(pipe: &Pipe, p: u16, seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
+/// `m` in protocol `p`, and the answer or the error of the read: `ERROR_BROKEN_PIPE` when the host closed the connection.
+fn ask_as(pipe: &Pipe, p: u16, seq: u64, m: &ClientMsg) -> Result<Vec<u8>, u32> {
     let mut f = proto::encode_client(seq, m).need("encode");
     f[4..6].copy_from_slice(&p.to_le_bytes());
     pipe.write_all(&f, deadline()).need("write");
-    pipe.read_frame(deadline()).ok()
+    pipe.read_frame(deadline())
 }
 
 /// A client of a protocol that is neither this one nor in `OLD_WIRES` is told so with `Refuse { 1 }`, and nothing else (WIN-W12 §1.3, WIN-CAND-SIZE,
@@ -239,7 +239,8 @@ fn an_old_dll_types_over_the_pipe() {
                 last = Some(o.commit);
             }
             check(last == Some(w("你")), "the text is sent");
-            check(ask_as(&pipe, $p, 20, &ClientMsg::ClearLearning).is_none(), "ClearLearning closes the connection");
+            let closed = ask_as(&pipe, $p, 20, &ClientMsg::ClearLearning);
+            check(closed == Err(windows::Win32::Foundation::ERROR_BROKEN_PIPE.0), "ClearLearning closes the connection");
         }};
     }
     types!(v12, 12);
