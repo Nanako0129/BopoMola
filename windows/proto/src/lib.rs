@@ -8,11 +8,16 @@
 //! white-listed per direction, a string may not run past the body or exceed its per-field UTF-16 cap (`text_bounded`), a body may
 //! not have bytes left over, and a host connection starts with exactly one `Hello` (`HostSession`). Every failure is `None` or
 //! `Accept::Drop`: the caller drops the connection without an answer. `out_ok` holds the client's extra checks of an `Out`,
-//! `snapshot_ok` those of the `Out` a `Polled` carries.
+//! `snapshot_ok` those of the `Out` a `Polled` carries. `compat` holds the formats of released DLLs the host still speaks.
 //!
 //! R2: the messages carry typed text, app identifiers and diagnostic snapshots, so nothing here derives `Debug`
 //! (no sensitive text reaches a log through `{:?}`).
 
+pub mod compat;
+#[cfg(test)]
+mod compat_tests;
+#[cfg(test)]
+mod frozen;
 pub mod ids;
 pub mod settings;
 pub mod symbols;
@@ -34,6 +39,8 @@ impl AppVersion {
 }
 
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
+
+use compat::{decode_client_as, OldWire, WireVer};
 
 /// 2: `Out` carries `candidate_first` and `candidate_total` and `candidates` is filled.
 /// 3: `Welcome` carries `key_scheme`.
@@ -796,6 +803,18 @@ pub fn header(frame: &[u8]) -> Option<Header> {
     Some(Header { proto: d.u16()?, ty: d.u16()?, seq: d.u64()? })
 }
 
+/// The body of a `Hello`, the same in every protocol version. It is read before the caller's token is checked, so there is one reader for all versions.
+fn decode_hello(d: &mut Dec) -> Option<ClientMsg> {
+    let build_hash = d.u64()?;
+    let pid = d.u32()?;
+    let tid = d.u32()?;
+    let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
+    if !line_text_ok(&app_id) {
+        return None;
+    }
+    Some(ClientMsg::Hello { build_hash, pid, tid, app_id })
+}
+
 /// A message to the host: only the client types, only the current protocol version.
 pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
     let h = header(frame)?;
@@ -804,16 +823,7 @@ pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
     }
     let mut d = Dec(&frame[HEADER_LEN..]);
     let m = match h.ty {
-        T_HELLO => {
-            let build_hash = d.u64()?;
-            let pid = d.u32()?;
-            let tid = d.u32()?;
-            let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
-            if !line_text_ok(&app_id) {
-                return None;
-            }
-            ClientMsg::Hello { build_hash, pid, tid, app_id }
-        }
+        T_HELLO => decode_hello(&mut d)?,
         T_KEY => {
             let ctx = d.u64()?;
             let key = Key { kind: d.u32()?, ch: d.u32()?, modifiers: d.u32()? };
@@ -914,33 +924,47 @@ pub fn decode_server(frame: &[u8]) -> Option<(u64, ServerMsg)> {
 /// What the host does with one message of a connection.
 pub enum Accept {
     Msg(u64, ClientMsg),
-    /// The first message is a `Hello` of another protocol version: answer `Refuse { 1 }` (with this seq), then drop the connection.
+    /// The first message is a `Hello` of a protocol version this host does not speak: answer `Refuse { 1 }` (with this seq), then drop the connection.
     VersionMismatch(u64),
     /// Drop the connection without an answer.
     Drop,
 }
 
-/// The host's side of one connection: the first message is a `Hello`, and there is exactly one.
+/// The host's side of one connection: the first message is a `Hello`, there is exactly one, and its protocol version is the connection's to the end.
+/// `default()` takes only the current version; `accepting` also takes old ones.
 #[derive(Default)]
 pub struct HostSession {
-    greeted: bool,
+    old: &'static [OldWire],
+    ver: Option<WireVer>,
 }
 
 impl HostSession {
+    /// A connection that may also speak the protocols in `old` (WIN-PROTO-COMPAT §4.1).
+    pub const fn accepting(old: &'static [OldWire]) -> Self {
+        Self { old, ver: None }
+    }
+
+    /// The protocol of the connection, which every answer to it must be written in (`compat::to_wire`). Before an accepted `Hello` it is this
+    /// build's own, the one `Refuse { 1 }` carries.
+    pub fn version(&self) -> WireVer {
+        self.ver.unwrap_or(WireVer::V19)
+    }
+
     pub fn accept(&mut self, frame: &[u8]) -> Accept {
         let Some(h) = header(frame) else { return Accept::Drop };
-        if !self.greeted {
-            if h.ty != T_HELLO {
-                return Accept::Drop;
-            }
-            if h.proto != PROTO {
-                return Accept::VersionMismatch(h.seq);
-            }
-        }
-        match decode_client(frame) {
-            Some((_, ClientMsg::Hello { .. })) if self.greeted => Accept::Drop,
+        let ver = match self.ver {
+            Some(ver) => ver,
+            None if h.ty != T_HELLO => return Accept::Drop,
+            None if h.proto == PROTO => WireVer::V19,
+            None => match self.old.iter().find(|w| w.proto == h.proto) {
+                Some(w) => w.ver,
+                None => return Accept::VersionMismatch(h.seq),
+            },
+        };
+        match decode_client_as(ver, frame) {
+            Some((_, ClientMsg::Hello { .. })) if self.ver.is_some() => Accept::Drop,
             Some((seq, m)) => {
-                self.greeted = true;
+                self.ver = Some(ver);
                 Accept::Msg(seq, m)
             }
             None => Accept::Drop,

@@ -1,0 +1,868 @@
+//! `windows/proto/src/lib.rs` of the released DLL v1.2.2 (312689af2a56), cut verbatim for the tests (WIN-PROTO-COMPAT §6.1).
+//! Left out: the module list, the version history above `PROTO`, the build identity (`build_hash_for` to `pipe_name`), `Default` and the tests.
+//! Never edited: a released DLL does not change.
+#![allow(dead_code)]
+
+/// The limits of `settings.rs` of v1.2.2 that the checks below read.
+pub mod settings {
+    pub const CANDIDATE_SIZE_MAX: u8 = 2;
+    pub const HALF_PUNCT_ALL_MASK: u32 = 0x07FF_FFFF;
+}
+
+pub const PROTO: u16 = 12;
+/// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
+pub const CAND_MAX: usize = 45;
+/// The longest candidate text of an `Out`, in UTF-16 units.
+pub const CAND_MAX_UTF16: usize = 64;
+/// Maximum UTF-16 code units in `Key.left_context` (checked before allocation).
+pub const LEFT_MAX_UTF16: usize = 256;
+/// Maximum UTF-16 code units in `Hello.app_id` and `SetApp.app_id` (checked before allocation).
+pub const APP_ID_MAX_UTF16: usize = 256;
+/// Maximum UTF-16 code units in `Diag.text` (checked before allocation).
+pub const DIAG_MAX_UTF16: usize = 16384;
+pub const HEADER_LEN: usize = 16;
+pub const MAX_LEN: usize = 64 * 1024;
+
+// Client to host.
+pub const T_HELLO: u16 = 1;
+pub const T_KEY: u16 = 2;
+pub const T_RELEASE: u16 = 3;
+pub const T_RESET: u16 = 4;
+/// "Is the rerank of my composition done?" Only after `Hello`, like every type but `Hello`.
+pub const T_POLL: u16 = 5;
+/// Pulls the current `ClientConfig` snapshot from the host (W1-05).
+pub const T_GET_CONFIG: u16 = 6;
+/// Mouse pick of candidate/prediction index `index` (W1 stub, W2/W8 active).
+pub const T_PICK: u16 = 7;
+/// Switches engine ASCII mode (W1 stub, W3 active).
+pub const T_SET_ASCII: u16 = 8;
+/// Fetches in-memory diagnostic snapshot (strictly authorized to unpackaged Medium `shanjie-settings.exe`).
+pub const T_GET_DIAG: u16 = 9;
+/// Clears learned choice memory (authorized to `!app_container && !restricted && integrity >= MEDIUM_RID`; W1 stub returns `ok: false`).
+pub const T_CLEAR_LEARNING: u16 = 10;
+/// Candidate paging (`delta` must be `-1` or `+1`; W1 stub, W8 active).
+pub const T_PAGE: u16 = 11;
+/// Taskbar right-click menu action (closed enum `0..=10`; zero strings/paths/URLs on the wire; WIN-W12).
+pub const T_MENU_ACTION: u16 = 12;
+/// The app of one `ctx` of this connection (`app_id` single-line, at most `APP_ID_MAX_UTF16`; empty: forget it). No answer.
+pub const T_SET_APP: u16 = 13;
+
+// Host to client.
+pub const T_WELCOME: u16 = 0x81;
+pub const T_REFUSE: u16 = 0x82;
+pub const T_NOT_READY: u16 = 0x83;
+pub const T_BUSY: u16 = 0x84;
+pub const T_OUT: u16 = 0x85;
+/// Reserved, never sent and never accepted: malformed at both ends.
+pub const T_PUSHED: u16 = 0x86;
+pub const T_POLLED: u16 = 0x87;
+pub const T_CONFIG: u16 = 0x88;
+pub const T_DIAG: u16 = 0x89;
+pub const T_CLEARED: u16 = 0x8A;
+
+/// `Refuse` reasons; a later code is only another number.
+pub const REFUSE_PROTO: u32 = 1;
+pub const REFUSE_LIMIT: u32 = 2;
+pub const REFUSE_CLIENT: u32 = 3;
+
+/// `ClientConfig.learning_status_flags` bits.
+pub const LEARNING_STATUS_UNAVAILABLE: u8 = 1 << 0;
+pub const LEARNING_STATUS_CANNOT_SAVE: u8 = 1 << 1;
+
+/// `ClientConfig.loaded_packs_mask` valid bitmask (`0..=0x7F`, up to 7 word packs).
+pub const LOADED_PACKS_MAX_MASK: u8 = 0x7F;
+
+/// Per-connection `ClientConfig.app_chat_state` values (WIN-W12 S3).
+pub const APP_CHAT_HIDDEN: u8 = 0;
+pub const APP_CHAT_FORMAL: u8 = 1;
+pub const APP_CHAT_CHAT: u8 = 2;
+
+/// Closed enumeration of taskbar right-click menu actions carried by `T_MENU_ACTION` (WIN-W12 §1.3).
+/// Zero strings, paths, URLs, or app names ever cross the wire.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MenuAction {
+    SetLayoutStandard = 0,
+    SetLayoutEten = 1,
+    ToggleDemoteSensitive = 2,
+    TogglePrediction = 3,
+    ToggleAbbreviation = 4,
+    ToggleEnglish = 5,
+    ToggleRerank = 6,
+    ToggleThisAppChat = 7,
+    OpenSettings = 8,
+    OpenClearLearning = 9,
+    OpenUpdatePage = 10,
+    SetLayoutFlypy = 11,
+    SetLayoutPinyin = 12,
+}
+
+impl MenuAction {
+    pub const MAX: u8 = 12;
+
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::SetLayoutStandard),
+            1 => Some(Self::SetLayoutEten),
+            2 => Some(Self::ToggleDemoteSensitive),
+            3 => Some(Self::TogglePrediction),
+            4 => Some(Self::ToggleAbbreviation),
+            5 => Some(Self::ToggleEnglish),
+            6 => Some(Self::ToggleRerank),
+            7 => Some(Self::ToggleThisAppChat),
+            8 => Some(Self::OpenSettings),
+            9 => Some(Self::OpenClearLearning),
+            10 => Some(Self::OpenUpdatePage),
+            11 => Some(Self::SetLayoutFlypy),
+            12 => Some(Self::SetLayoutPinyin),
+            _ => None,
+        }
+    }
+}
+
+/// Fixed-width, zero-string, zero-allocation configuration snapshot sent by the host in `Welcome` and `Config` (W1-05).
+/// Every field range and reserved bit is strictly validated on decode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ClientConfig {
+    pub config_gen: u64,
+    /// 0 Mac / 1 Microsoft Zhuyin.
+    pub key_scheme: u8,
+    /// 0 Standard / 1 ETen / 2 Flypy / 3 Pinyin.
+    pub layout: u8,
+    /// 0 Apple / 1 McBopomofo.
+    pub punct_layout: u8,
+    /// Effective 27-bit half-width punctuation mask (`0` when `HalfPunct == 0`; high 5 bits must be 0).
+    pub half_punct_mask: u32,
+    pub english: bool,
+    pub shift_toggle: bool,
+    /// 0 both / 1 right / 2 left.
+    pub shift_side: u8,
+    pub cjk_spacing: bool,
+    pub prediction: bool,
+    pub browser_first_syllable: bool,
+    pub abbreviation: bool,
+    pub candidate_vertical: bool,
+    /// 0 auto / 1 chat / 2 formal.
+    pub profile_mode: u8,
+    pub diag_log: bool,
+    /// 3-bit mask of rerank strengths offered by the loaded small model (`0..=7`).
+    pub rerank_levels_mask: u8,
+    /// bit0 `unavailable`, bit1 `cannot_save`; high 6 bits must be 0 (`0..=3`).
+    pub learning_status_flags: u8,
+    /// Whether sensitive-word demotion is enabled (`DemoteSensitive`).
+    pub demote_sensitive: bool,
+    /// Whether semantic reranking is enabled (`Rerank`).
+    pub rerank: bool,
+    /// 7-bit mask of word packs actually loaded in the live engine (`0..=0x7F`).
+    pub loaded_packs_mask: u8,
+    /// Per-connection chat/formal toggle state overlaid by the host (`0` hidden, `1` formal, `2` chat).
+    pub app_chat_state: u8,
+    /// Validated newer version `(major, minor, patch)` from `Update` subkey, or `(0, 0, 0)` when none.
+    pub update_avail: (u16, u16, u16),
+    /// Candidate window / prediction bar / hint bar size preset (`0` standard 100%, `1` large 115%, `2` extra-large 130%).
+    pub candidate_size: u8,
+}
+
+impl ClientConfig {
+    /// Whether in-composition ASCII mode (`set_ascii(1)`) and Shift-letter English runs are supported for this config.
+    pub const fn ascii_on(&self) -> bool {
+        (self.layout == 0 && !self.abbreviation) || self.layout == 2
+    }
+}
+
+/// `ShanjieKey` of core/include/shanjie.h.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub kind: u32,
+    pub ch: u32,
+    pub modifiers: u32,
+}
+
+#[derive(PartialEq)]
+pub enum ClientMsg {
+    /// The first message of a connection (its protocol version is the header's). `pid`, `tid` and `app_id` are information, never authority.
+    Hello { build_hash: u64, pid: u32, tid: u32, app_id: Vec<u16> },
+    /// `ctx` means something only inside the connection that sends it: the host's owner is `(connection, ctx)`.
+    Key { ctx: u64, key: Key, allow_learning: bool, left_context: Vec<u16> },
+    Release { ctx: u64 },
+    /// Sent after the DLL caught a panic.
+    Reset { ctx: u64 },
+    /// Asks for the result of the rerank of the composition this connection owns in `ctx`.
+    Poll { ctx: u64, snap: u64 },
+    /// Requests the host's latest `ClientConfig`.
+    GetConfig,
+    /// Mouse pick of index `index` in the current candidate/prediction list (W2/W8). `allow_learning`: the client's privacy
+    /// gate sampled with the click (PROTO 10); it only narrows the host's own learning write.
+    Pick { ctx: u64, index: u32, allow_learning: bool },
+    /// Switches ASCII mode for `ctx` (W3). `allow_learning` as in `Pick`.
+    SetAscii { ctx: u64, on: bool, allow_learning: bool },
+    /// Requests the in-memory diagnostic snapshot (strictly authorized).
+    GetDiag,
+    /// Requests clearing learned choice memory (strictly authorized; W4 backend).
+    ClearLearning,
+    /// Turns candidate page (`delta` must be `-1` or `+1`; W8).
+    Page { ctx: u64, delta: i8 },
+    /// Taskbar right-click menu action (`action` must be a valid `MenuAction` `0..=10`; W12).
+    MenuAction { action: u8 },
+    /// The app `ctx` belongs to (LINUX-C4+C5): information for choosing chat or formal, never authority. No answer.
+    SetApp { ctx: u64, app_id: Vec<u16> },
+}
+
+/// The answer to a `Key` (or `Pick` / `SetAscii` / `Page`).
+#[derive(Clone, PartialEq)]
+pub struct Out {
+    pub config_gen: u64,
+    pub ran: bool,
+    pub core_error: bool,
+    pub took_over: bool,
+    pub handled: bool,
+    pub pending: bool,
+    pub pred_pending: bool,
+    pub commit: Vec<u16>,
+    pub preedit: Vec<u16>,
+    pub cursor_utf16: u32,
+    pub candidate_selected: i32,
+    pub candidate_first: u32,
+    pub candidate_total: u32,
+    pub candidate_vertical: u8,
+    pub candidate_columns: u8,
+    pub english_run_utf16_start: u32,
+    pub english_run_utf16_len: u32,
+    pub active_span_utf16_start: u32,
+    pub active_span_utf16_len: u32,
+    pub unfinished_span_utf16_start: u32,
+    pub unfinished_span_utf16_len: u32,
+    pub candidates: Vec<Vec<u16>>,
+}
+
+#[derive(PartialEq)]
+pub enum ServerMsg {
+    Welcome { build_hash: u64, config: ClientConfig },
+    /// The layout of this message never changes across protocol versions: it is read whatever the header's version says.
+    Refuse { reason: u32 },
+    NotReady,
+    Busy,
+    Out(Out),
+    Polled(Polled),
+    Config(ClientConfig),
+    Diag { clear_gen: u64, empty: bool, text: Vec<u16> },
+    Cleared { ok: bool },
+}
+
+/// The answer to a `Poll`. `Idle` with `pending` false and `pred_pending` false is also the fixed answer to anyone who does not own the engine.
+#[derive(PartialEq)]
+pub struct Polled {
+    pub config_gen: u64,
+    pub pending: bool,
+    pub pred_pending: bool,
+    pub what: PollResult,
+}
+
+#[derive(PartialEq)]
+pub enum PollResult {
+    /// Nothing changed and nothing is being computed.
+    Idle,
+    /// A job of the asker is queued or running, or the engine was busy: ask again.
+    Running,
+    /// The rerank changed the composition: the whole composition as it is now (`commit` empty), and the number the next `Poll` hands back.
+    Snapshot { snap: u64, out: Out },
+}
+
+// ---- encoding ----
+
+struct Enc(Vec<u8>);
+
+impl Enc {
+    fn new(proto: u16, ty: u16, seq: u64) -> Self {
+        let mut v = Vec::with_capacity(64);
+        v.extend_from_slice(&[0; 4]);
+        v.extend_from_slice(&proto.to_le_bytes());
+        v.extend_from_slice(&ty.to_le_bytes());
+        v.extend_from_slice(&seq.to_le_bytes());
+        Self(v)
+    }
+    fn u8(&mut self, n: u8) {
+        self.0.push(n);
+    }
+    fn flag(&mut self, b: bool) {
+        self.0.push(b as u8);
+    }
+    fn u16(&mut self, n: u16) {
+        self.0.extend_from_slice(&n.to_le_bytes());
+    }
+    fn u32(&mut self, n: u32) {
+        self.0.extend_from_slice(&n.to_le_bytes());
+    }
+    fn u64(&mut self, n: u64) {
+        self.0.extend_from_slice(&n.to_le_bytes());
+    }
+    fn text(&mut self, s: &[u16]) {
+        // A count that does not fit makes the message longer than MAX_LEN, which `finish` refuses.
+        self.u32(s.len() as u32);
+        for u in s {
+            self.0.extend_from_slice(&u.to_le_bytes());
+        }
+    }
+    fn config(&mut self, c: &ClientConfig) {
+        self.u64(c.config_gen);
+        self.u8(c.key_scheme);
+        self.u8(c.layout);
+        self.u8(c.punct_layout);
+        self.u32(c.half_punct_mask);
+        self.flag(c.english);
+        self.flag(c.shift_toggle);
+        self.u8(c.shift_side);
+        self.flag(c.cjk_spacing);
+        self.flag(c.prediction);
+        self.flag(c.browser_first_syllable);
+        self.flag(c.abbreviation);
+        self.flag(c.candidate_vertical);
+        self.u8(c.profile_mode);
+        self.flag(c.diag_log);
+        self.u8(c.rerank_levels_mask);
+        self.u8(c.learning_status_flags);
+        self.flag(c.demote_sensitive);
+        self.flag(c.rerank);
+        self.u8(c.loaded_packs_mask);
+        self.u8(c.app_chat_state);
+        self.u16(c.update_avail.0);
+        self.u16(c.update_avail.1);
+        self.u16(c.update_avail.2);
+        self.u8(c.candidate_size);
+    }
+    /// `None` when the message would be longer than `MAX_LEN`.
+    fn finish(mut self) -> Option<Vec<u8>> {
+        let n = self.0.len();
+        if n > MAX_LEN {
+            return None;
+        }
+        self.0[..4].copy_from_slice(&(n as u32).to_le_bytes());
+        Some(self.0)
+    }
+}
+
+pub fn encode_client(seq: u64, m: &ClientMsg) -> Option<Vec<u8>> {
+    let ty = match m {
+        ClientMsg::Hello { .. } => T_HELLO,
+        ClientMsg::Key { .. } => T_KEY,
+        ClientMsg::Release { .. } => T_RELEASE,
+        ClientMsg::Reset { .. } => T_RESET,
+        ClientMsg::Poll { .. } => T_POLL,
+        ClientMsg::GetConfig => T_GET_CONFIG,
+        ClientMsg::Pick { .. } => T_PICK,
+        ClientMsg::SetAscii { .. } => T_SET_ASCII,
+        ClientMsg::GetDiag => T_GET_DIAG,
+        ClientMsg::ClearLearning => T_CLEAR_LEARNING,
+        ClientMsg::Page { .. } => T_PAGE,
+        ClientMsg::MenuAction { .. } => T_MENU_ACTION,
+        ClientMsg::SetApp { .. } => T_SET_APP,
+    };
+    let mut e = Enc::new(PROTO, ty, seq);
+    match m {
+        ClientMsg::Hello { build_hash, pid, tid, app_id } => {
+            e.u64(*build_hash);
+            e.u32(*pid);
+            e.u32(*tid);
+            e.text(app_id);
+        }
+        ClientMsg::Key { ctx, key, allow_learning, left_context } => {
+            e.u64(*ctx);
+            e.u32(key.kind);
+            e.u32(key.ch);
+            e.u32(key.modifiers);
+            e.flag(*allow_learning);
+            e.text(left_context);
+        }
+        ClientMsg::Release { ctx } | ClientMsg::Reset { ctx } => e.u64(*ctx),
+        ClientMsg::Poll { ctx, snap } => {
+            e.u64(*ctx);
+            e.u64(*snap);
+        }
+        ClientMsg::GetConfig | ClientMsg::GetDiag | ClientMsg::ClearLearning => {}
+        ClientMsg::Pick { ctx, index, allow_learning } => {
+            e.u64(*ctx);
+            e.u32(*index);
+            e.flag(*allow_learning);
+        }
+        ClientMsg::SetAscii { ctx, on, allow_learning } => {
+            e.u64(*ctx);
+            e.flag(*on);
+            e.flag(*allow_learning);
+        }
+        ClientMsg::Page { ctx, delta } => {
+            e.u64(*ctx);
+            e.u8(*delta as u8);
+        }
+        ClientMsg::MenuAction { action } => {
+            e.u8(*action);
+        }
+        ClientMsg::SetApp { ctx, app_id } => {
+            e.u64(*ctx);
+            e.text(app_id);
+        }
+    }
+    e.finish()
+}
+
+fn enc_out(e: &mut Enc, o: &Out) {
+    e.u64(o.config_gen);
+    e.flag(o.ran);
+    e.flag(o.core_error);
+    e.flag(o.took_over);
+    e.flag(o.handled);
+    e.flag(o.pending);
+    e.flag(o.pred_pending);
+    e.u32(o.cursor_utf16);
+    e.u32(o.candidate_selected as u32);
+    e.u32(o.candidate_first);
+    e.u32(o.candidate_total);
+    e.u8(o.candidate_vertical);
+    e.u8(o.candidate_columns);
+    e.u32(o.english_run_utf16_start);
+    e.u32(o.english_run_utf16_len);
+    e.u32(o.active_span_utf16_start);
+    e.u32(o.active_span_utf16_len);
+    e.u32(o.unfinished_span_utf16_start);
+    e.u32(o.unfinished_span_utf16_len);
+    e.text(&o.commit);
+    e.text(&o.preedit);
+    e.u32(o.candidates.len() as u32);
+    for c in &o.candidates {
+        e.text(c);
+    }
+}
+
+pub fn encode_server(seq: u64, m: &ServerMsg) -> Option<Vec<u8>> {
+    let ty = match m {
+        ServerMsg::Welcome { .. } => T_WELCOME,
+        ServerMsg::Refuse { .. } => T_REFUSE,
+        ServerMsg::NotReady => T_NOT_READY,
+        ServerMsg::Busy => T_BUSY,
+        ServerMsg::Out(_) => T_OUT,
+        ServerMsg::Polled(_) => T_POLLED,
+        ServerMsg::Config(_) => T_CONFIG,
+        ServerMsg::Diag { .. } => T_DIAG,
+        ServerMsg::Cleared { .. } => T_CLEARED,
+    };
+    let mut e = Enc::new(PROTO, ty, seq);
+    match m {
+        ServerMsg::Welcome { build_hash, config } => {
+            e.u64(*build_hash);
+            e.config(config);
+        }
+        ServerMsg::Refuse { reason } => e.u32(*reason),
+        ServerMsg::NotReady | ServerMsg::Busy => {}
+        ServerMsg::Out(o) => enc_out(&mut e, o),
+        ServerMsg::Polled(p) => {
+            e.u8(match p.what {
+                PollResult::Idle => 0,
+                PollResult::Running => 1,
+                PollResult::Snapshot { .. } => 2,
+            });
+            e.u64(p.config_gen);
+            e.flag(p.pending);
+            e.flag(p.pred_pending);
+            if let PollResult::Snapshot { snap, out } = &p.what {
+                e.u64(*snap);
+                enc_out(&mut e, out);
+            }
+        }
+        ServerMsg::Config(c) => e.config(c),
+        ServerMsg::Diag { clear_gen, empty, text } => {
+            e.u64(*clear_gen);
+            e.flag(*empty);
+            e.text(text);
+        }
+        ServerMsg::Cleared { ok } => e.flag(*ok),
+    }
+    e.finish()
+}
+
+// ---- decoding ----
+
+struct Dec<'a>(&'a [u8]);
+
+impl<'a> Dec<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if n > self.0.len() {
+            return None;
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Some(a)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+    fn flag(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+    fn u16(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    /// A string may not run past what is left.
+    fn text(&mut self) -> Option<Vec<u16>> {
+        let n = self.u32()? as usize;
+        let b = self.take(n.checked_mul(2)?)?;
+        Some(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+    }
+    /// Bounded UTF-16 string: refuses counts above `max_utf16` BEFORE allocating.
+    fn text_bounded(&mut self, max_utf16: usize) -> Option<Vec<u16>> {
+        let n = self.u32()? as usize;
+        if n > max_utf16 {
+            return None;
+        }
+        let b = self.take(n.checked_mul(2)?)?;
+        Some(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+    }
+    /// A list of at most `max` strings; each takes at least its four count bytes, so a count beyond `max` or beyond that is refused before allocating.
+    fn texts(&mut self, max: usize) -> Option<Vec<Vec<u16>>> {
+        let n = self.u32()? as usize;
+        if n > max || n > self.0.len() / 4 {
+            return None;
+        }
+        (0..n).map(|_| self.text()).collect()
+    }
+    fn config(&mut self) -> Option<ClientConfig> {
+        let config_gen = self.u64()?;
+        let key_scheme = self.u8().filter(|&v| v <= 1)?;
+        let layout = self.u8().filter(|&v| v <= 3)?;
+        let punct_layout = self.u8().filter(|&v| v <= 1)?;
+        let half_punct_mask = self.u32().filter(|&v| v <= settings::HALF_PUNCT_ALL_MASK)?;
+        let english = self.flag()?;
+        let shift_toggle = self.flag()?;
+        let shift_side = self.u8().filter(|&v| v <= 2)?;
+        let cjk_spacing = self.flag()?;
+        let prediction = self.flag()?;
+        let browser_first_syllable = self.flag()?;
+        let abbreviation = self.flag()?;
+        let candidate_vertical = self.flag()?;
+        let profile_mode = self.u8().filter(|&v| v <= 2)?;
+        let diag_log = self.flag()?;
+        let rerank_levels_mask = self.u8().filter(|&v| v <= 7)?;
+        let learning_status_flags = self.u8().filter(|&v| v <= 3)?;
+        let demote_sensitive = self.flag()?;
+        let rerank = self.flag()?;
+        let loaded_packs_mask = self.u8().filter(|&v| v <= LOADED_PACKS_MAX_MASK)?;
+        let app_chat_state = self.u8().filter(|&v| v <= APP_CHAT_CHAT)?;
+        let update_avail = (self.u16()?, self.u16()?, self.u16()?);
+        let candidate_size = self.u8().filter(|&v| v <= settings::CANDIDATE_SIZE_MAX)?;
+        Some(ClientConfig {
+            config_gen,
+            key_scheme,
+            layout,
+            punct_layout,
+            half_punct_mask,
+            english,
+            shift_toggle,
+            shift_side,
+            cjk_spacing,
+            prediction,
+            browser_first_syllable,
+            abbreviation,
+            candidate_vertical,
+            profile_mode,
+            diag_log,
+            rerank_levels_mask,
+            learning_status_flags,
+            demote_sensitive,
+            rerank,
+            loaded_packs_mask,
+            app_chat_state,
+            update_avail,
+            candidate_size,
+        })
+    }
+    fn out(&mut self) -> Option<Out> {
+        Some(Out {
+            config_gen: self.u64()?,
+            ran: self.flag()?,
+            core_error: self.flag()?,
+            took_over: self.flag()?,
+            handled: self.flag()?,
+            pending: self.flag()?,
+            pred_pending: self.flag()?,
+            cursor_utf16: self.u32()?,
+            candidate_selected: self.u32()? as i32,
+            candidate_first: self.u32()?,
+            candidate_total: self.u32()?,
+            candidate_vertical: self.u8()?,
+            candidate_columns: self.u8()?,
+            english_run_utf16_start: self.u32()?,
+            english_run_utf16_len: self.u32()?,
+            active_span_utf16_start: self.u32()?,
+            active_span_utf16_len: self.u32()?,
+            unfinished_span_utf16_start: self.u32()?,
+            unfinished_span_utf16_len: self.u32()?,
+            commit: self.text()?,
+            preedit: self.text()?,
+            candidates: self.texts(CAND_MAX)?,
+        })
+    }
+    /// No bytes may be left over.
+    fn end<T>(&self, v: T) -> Option<T> {
+        self.0.is_empty().then_some(v)
+    }
+}
+
+pub struct Header {
+    pub proto: u16,
+    pub ty: u16,
+    pub seq: u64,
+}
+
+/// The length a message announces in its first four bytes, if it is within bounds (16 bytes to 64 KiB). Read these four bytes,
+/// check, and only then allocate and read the rest.
+pub fn frame_len(prefix: [u8; 4]) -> Option<usize> {
+    let n = u32::from_le_bytes(prefix) as usize;
+    (HEADER_LEN..=MAX_LEN).contains(&n).then_some(n)
+}
+
+/// The header of one complete message; `len` must equal the number of bytes given.
+pub fn header(frame: &[u8]) -> Option<Header> {
+    let mut d = Dec(frame);
+    let len = d.u32()? as usize;
+    if len != frame.len() || !(HEADER_LEN..=MAX_LEN).contains(&len) {
+        return None;
+    }
+    Some(Header { proto: d.u16()?, ty: d.u16()?, seq: d.u64()? })
+}
+
+/// A message to the host: only the client types, only the current protocol version.
+pub fn decode_client(frame: &[u8]) -> Option<(u64, ClientMsg)> {
+    let h = header(frame)?;
+    if h.proto != PROTO {
+        return None;
+    }
+    let mut d = Dec(&frame[HEADER_LEN..]);
+    let m = match h.ty {
+        T_HELLO => {
+            let build_hash = d.u64()?;
+            let pid = d.u32()?;
+            let tid = d.u32()?;
+            let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
+            if !line_text_ok(&app_id) {
+                return None;
+            }
+            ClientMsg::Hello { build_hash, pid, tid, app_id }
+        }
+        T_KEY => {
+            let ctx = d.u64()?;
+            let key = Key { kind: d.u32()?, ch: d.u32()?, modifiers: d.u32()? };
+            let allow_learning = d.flag()?;
+            let left_context = d.text_bounded(LEFT_MAX_UTF16)?;
+            if !line_text_ok(&left_context) {
+                return None;
+            }
+            ClientMsg::Key { ctx, key, allow_learning, left_context }
+        }
+        T_RELEASE => ClientMsg::Release { ctx: d.u64()? },
+        T_RESET => ClientMsg::Reset { ctx: d.u64()? },
+        T_POLL => ClientMsg::Poll { ctx: d.u64()?, snap: d.u64()? },
+        T_GET_CONFIG => ClientMsg::GetConfig,
+        T_PICK => ClientMsg::Pick { ctx: d.u64()?, index: d.u32()?, allow_learning: d.flag()? },
+        T_SET_ASCII => ClientMsg::SetAscii { ctx: d.u64()?, on: d.flag()?, allow_learning: d.flag()? },
+        T_GET_DIAG => ClientMsg::GetDiag,
+        T_CLEAR_LEARNING => ClientMsg::ClearLearning,
+        T_PAGE => {
+            let ctx = d.u64()?;
+            let delta = d.u8()? as i8;
+            if delta != -1 && delta != 1 {
+                return None;
+            }
+            ClientMsg::Page { ctx, delta }
+        }
+        T_MENU_ACTION => {
+            let action = d.u8()?;
+            MenuAction::from_u8(action)?;
+            ClientMsg::MenuAction { action }
+        }
+        T_SET_APP => {
+            let ctx = d.u64()?;
+            let app_id = d.text_bounded(APP_ID_MAX_UTF16)?;
+            if !line_text_ok(&app_id) {
+                return None;
+            }
+            ClientMsg::SetApp { ctx, app_id }
+        }
+        _ => return None,
+    };
+    d.end((h.seq, m))
+}
+
+/// A message to the client: only the host types. `Refuse` is read at any protocol version (its layout is frozen); every other type
+/// only at the current one. `T_PUSHED` is malformed at both ends.
+pub fn decode_server(frame: &[u8]) -> Option<(u64, ServerMsg)> {
+    let h = header(frame)?;
+    if h.proto != PROTO && h.ty != T_REFUSE {
+        return None;
+    }
+    let mut d = Dec(&frame[HEADER_LEN..]);
+    let m = match h.ty {
+        T_WELCOME => ServerMsg::Welcome { build_hash: d.u64()?, config: d.config()? },
+        T_REFUSE => ServerMsg::Refuse { reason: d.u32()? },
+        T_NOT_READY => ServerMsg::NotReady,
+        T_BUSY => ServerMsg::Busy,
+        T_OUT => ServerMsg::Out(d.out()?),
+        T_POLLED => {
+            let kind = d.u8()?;
+            let config_gen = d.u64()?;
+            let pending = d.flag()?;
+            let pred_pending = d.flag()?;
+            let what = match kind {
+                0 => PollResult::Idle,
+                1 => PollResult::Running,
+                2 => PollResult::Snapshot { snap: d.u64()?, out: d.out()? },
+                _ => return None,
+            };
+            ServerMsg::Polled(Polled { config_gen, pending, pred_pending, what })
+        }
+        T_CONFIG => ServerMsg::Config(d.config()?),
+        T_DIAG => {
+            let clear_gen = d.u64()?;
+            let empty = d.flag()?;
+            let text = d.text_bounded(DIAG_MAX_UTF16)?;
+            if (empty && !text.is_empty()) || !diag_text_ok(&text) {
+                return None;
+            }
+            ServerMsg::Diag { clear_gen, empty, text }
+        }
+        T_CLEARED => ServerMsg::Cleared { ok: d.flag()? },
+        _ => return None,
+    };
+    d.end((h.seq, m))
+}
+
+/// What the host does with one message of a connection.
+pub enum Accept {
+    Msg(u64, ClientMsg),
+    /// The first message is a `Hello` of another protocol version: answer `Refuse { 1 }` (with this seq), then drop the connection.
+    VersionMismatch(u64),
+    /// Drop the connection without an answer.
+    Drop,
+}
+
+/// The host's side of one connection: the first message is a `Hello`, and there is exactly one.
+#[derive(Default)]
+pub struct HostSession {
+    greeted: bool,
+}
+
+impl HostSession {
+    pub fn accept(&mut self, frame: &[u8]) -> Accept {
+        let Some(h) = header(frame) else { return Accept::Drop };
+        if !self.greeted {
+            if h.ty != T_HELLO {
+                return Accept::Drop;
+            }
+            if h.proto != PROTO {
+                return Accept::VersionMismatch(h.seq);
+            }
+        }
+        match decode_client(frame) {
+            Some((_, ClientMsg::Hello { .. })) if self.greeted => Accept::Drop,
+            Some((seq, m)) => {
+                self.greeted = true;
+                Accept::Msg(seq, m)
+            }
+            None => Accept::Drop,
+        }
+    }
+}
+
+/// The client's own checks of an `Out`, beyond parsing (WIN-W1 §1.2):
+/// - caret within `preedit`, no control characters in `commit` or `preedit`;
+/// - `candidate_vertical <= 2`, `candidate_columns` in `{0, 3, 9}`, `candidates.len() <= CAND_MAX`;
+/// - `english_run_utf16_*`, `active_span_utf16_*`, and `unfinished_span_utf16_*` fit within `preedit.len()` using `u64`
+///   widened addition (and `unfinished_span_utf16_len == 0` requires `unfinished_span_utf16_start == 0`);
+/// - empty candidates: `candidate_selected == -1 && candidate_first == 0 && candidate_total == 0 && candidate_columns == 0`;
+/// - passive prediction row (`candidate_selected == -1 && !candidates.is_empty()`):
+///   `candidates.len() <= 9 && candidate_first == 0 && candidate_total == candidates.len() as u32 && candidate_columns == 0 && (candidate_vertical == 0 || candidate_vertical == 2) && !preedit.is_empty() && candidates.iter().all(|c| cand_ok(c))`;
+/// - open window / entered prediction row (`candidate_selected >= 0`):
+///   `0 <= candidate_selected < candidates.len()`, `!preedit.is_empty()`, `u64(candidate_first) + candidates.len() <= u64(candidate_total)`, and `cand_ok` on every candidate;
+/// - any other negative `candidate_selected < -1` is rejected.
+pub fn out_ok(o: &Out) -> bool {
+    if o.cursor_utf16 as usize > o.preedit.len() || !text_ok(&o.commit) || !text_ok(&o.preedit) {
+        return false;
+    }
+    if o.candidate_vertical > 2 || !matches!(o.candidate_columns, 0 | 3 | 9) {
+        return false;
+    }
+    let pre_len = o.preedit.len() as u64;
+    if u64::from(o.english_run_utf16_start) + u64::from(o.english_run_utf16_len) > pre_len {
+        return false;
+    }
+    if u64::from(o.active_span_utf16_start) + u64::from(o.active_span_utf16_len) > pre_len {
+        return false;
+    }
+    if (o.unfinished_span_utf16_len == 0 && o.unfinished_span_utf16_start != 0)
+        || u64::from(o.unfinished_span_utf16_start) + u64::from(o.unfinished_span_utf16_len) > pre_len
+    {
+        return false;
+    }
+    let n = o.candidates.len();
+    if n > CAND_MAX {
+        return false;
+    }
+    if o.candidates.is_empty() {
+        return o.candidate_selected == -1 && o.candidate_first == 0 && o.candidate_total == 0 && o.candidate_columns == 0;
+    }
+    if o.candidate_selected == -1 {
+        return n <= 9
+            && o.candidate_first == 0
+            && o.candidate_total == n as u32
+            && o.candidate_columns == 0
+            && (o.candidate_vertical == 0 || o.candidate_vertical == 2)
+            && !o.preedit.is_empty()
+            && o.candidates.iter().all(|c| cand_ok(c));
+    }
+    // Any negative number other than -1 fails conversion.
+    let Ok(sel) = usize::try_from(o.candidate_selected) else { return false };
+    sel < n && !o.preedit.is_empty() && u64::from(o.candidate_first) + n as u64 <= u64::from(o.candidate_total) && o.candidates.iter().all(|c| cand_ok(c))
+}
+
+/// The client's checks of the `Out` inside a `Polled` snapshot, beyond `out_ok` (WIN-W1 §1.2):
+/// ran, no core error, no takeover, empty commit, non-empty preedit, and either `candidate_selected == -1`
+/// (Standard/ETen passive prediction or closed window) or top-of-page unexpanded candidate bar (Flypy/Pinyin).
+pub fn snapshot_ok(o: &Out) -> bool {
+    out_ok(o)
+        && o.ran
+        && !o.core_error
+        && !o.took_over
+        && o.commit.is_empty()
+        && !o.preedit.is_empty()
+        && (o.candidate_selected == -1 || (o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0))
+}
+
+/// One candidate text of `out_ok`.
+fn cand_ok(c: &[u16]) -> bool {
+    !c.is_empty()
+        && c.len() <= CAND_MAX_UTF16
+        && text_ok(c)
+        && char::decode_utf16(c.iter().copied()).all(|c| c.is_ok_and(|c| !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')))
+}
+
+/// Valid UTF-16 with no C0 or C1 control character (U+0000 to U+001F, U+007F to U+009F).
+pub fn text_ok(s: &[u16]) -> bool {
+    char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| !c.is_control()))
+}
+
+/// Single-line UTF-16 text: valid UTF-16, no NUL / C0 / C1 controls, and no U+2028 / U+2029 line/paragraph separators.
+pub fn line_text_ok(s: &[u16]) -> bool {
+    char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')))
+}
+
+/// Diagnostic text: valid UTF-16 allowing `'\n'`, rejecting NUL, lone surrogates, and all other C0/C1 control characters.
+pub fn diag_text_ok(s: &[u16]) -> bool {
+    char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| c == '\n' || !c.is_control()))
+}
