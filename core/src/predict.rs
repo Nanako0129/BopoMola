@@ -84,7 +84,7 @@ impl PagedU32 {
 /// Fixed-page `f64` array (`131_072` elements = `1.00 MiB` per page, exact-sized tail page) backed
 /// by `AnonBuf<f64>` (`mmap(MAP_PRIVATE | MAP_ANON)` / `munmap` on Unix) so transient startup class
 /// accumulators bypass system malloc deferred-reclaim rings and return 100% of their pages on drop (`SEC-3A-06`).
-struct PagedF64 {
+pub(crate) struct PagedF64 {
     pages: Vec<crate::mmap::AnonBuf<f64>>,
 }
 
@@ -93,7 +93,7 @@ impl PagedF64 {
     const PAGE_LEN: usize = 1 << Self::PAGE_SHIFT;
     const PAGE_MASK: usize = Self::PAGE_LEN - 1;
 
-    fn new(len: usize) -> PagedF64 {
+    pub(crate) fn new(len: usize) -> PagedF64 {
         let mut pages = Vec::with_capacity(len.div_ceil(Self::PAGE_LEN));
         let mut rem = len;
         while rem > 0 {
@@ -105,12 +105,12 @@ impl PagedF64 {
     }
 
     #[inline]
-    fn get(&self, i: usize) -> f64 {
+    pub(crate) fn get(&self, i: usize) -> f64 {
         self.pages[i >> Self::PAGE_SHIFT][i & Self::PAGE_MASK]
     }
 
     #[inline]
-    fn add_assign(&mut self, i: usize, d: f64) {
+    pub(crate) fn add_assign(&mut self, i: usize, d: f64) {
         self.pages[i >> Self::PAGE_SHIFT][i & Self::PAGE_MASK] += d;
     }
 }
@@ -179,7 +179,7 @@ pub fn parse_units(s: &str) -> Option<Vec<Unit>> {
 #[derive(PartialEq, Debug)]
 pub(crate) struct Syl {
     pub(crate) chars: Vec<char>,
-    tone: Option<char>,
+    pub(crate) tone: Option<char>,
 }
 
 /// predict.py `parse_syl`; a syllable without zhuyin characters is None.
@@ -863,11 +863,14 @@ pub struct IndexCore {
     words: std::sync::Mutex<Vec<((usize, u64, u64), Arc<CompactDigitWords>)>>,
     /// What the sums of `lp_z` over a prefix's words are read from (contract slowkey-1 §1.2).
     lpz: LpzCore,
+    /// The tables in reading order (contract pred-index-2): made and checked, not read by any query yet.
+    order: crate::predidx::order::Tables,
 }
 
 impl IndexCore {
     /// The part of the core of `base` (a lexicon without a layer); `list(base, lm, r)` gives reading `r`'s entries as main caps them (`CappedLexicon::main_list`).
-    pub(crate) fn new(base: Arc<Lexicon>, list: impl Fn(&crate::LexStartupView<'_>, &crate::lm::LmStartupView<'_>, usize) -> Vec<crate::Ent>, lm: &Lm) -> IndexCore {
+    /// An error: the lexicon or the model has more of something than the tables in reading order hold (`predidx::order::build`).
+    pub(crate) fn new(base: Arc<Lexicon>, list: impl Fn(&crate::LexStartupView<'_>, &crate::lm::LmStartupView<'_>, usize) -> Vec<crate::Ent>, lm: &Lm) -> Result<IndexCore, crate::predidx::PredidxError> {
         let t = SylTables::new(&base);
         let lv = base.startup_view();
         let sv = lm.startup_view();
@@ -896,16 +899,17 @@ impl IndexCore {
         let ents_tbl = Ents::Built(ents);
         let rd_tbl = U32s::Built(rd_to_lex);
         let lpz = LpzCore::build_from_with_view(&lv, ents_tbl.view(), &t.syls, rd_tbl.all(), by_prefix.view(), lm, &sv);
+        let order = crate::predidx::order::Tables::built(&crate::predidx::order::Src { ents: ents_tbl.view(), rd_to_lex: rd_tbl.all(), syls: &t.syls, base: &lv, lm, sv: &sv })?;
         drop(lv);
         drop(sv);
-        IndexCore::assemble_with_lpz(base, ents_tbl, t.syls, rd_tbl, by_prefix, lpz)
+        Ok(IndexCore::assemble_with_lpz(base, ents_tbl, t.syls, rd_tbl, by_prefix, lpz, order))
     }
 
     /// Assembles an `IndexCore` from already-computed `lpz` tables without reading any bytes from `ents`, `rd_to_lex`, or `by_prefix`
     /// (used by `predidx::open` after `TempMapped` is unmapped into `BlockFile` so `BlockCache` is not populated during load).
-    pub(crate) fn assemble_with_lpz(base: Arc<Lexicon>, ents: Ents, syls: Vec<Option<Syl>>, rd_to_lex: U32s, by_prefix: Prefixes, lpz: LpzCore) -> IndexCore {
+    pub(crate) fn assemble_with_lpz(base: Arc<Lexicon>, ents: Ents, syls: Vec<Option<Syl>>, rd_to_lex: U32s, by_prefix: Prefixes, lpz: LpzCore, order: crate::predidx::order::Tables) -> IndexCore {
         let toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
-        IndexCore { base, ents, syls, rd_to_lex, by_prefix, toneless, words: Default::default(), lpz }
+        IndexCore { base, ents, syls, rd_to_lex, by_prefix, toneless, words: Default::default(), lpz, order }
     }
 
     /// Whether this index is backed by a `BlockFile` + `BlockCache` `predidx-core.sjpi`.
@@ -949,6 +953,33 @@ impl IndexCore {
             cache.remove(0);
         }
         cache.push((key, val));
+    }
+
+    /// The bounds and sums of the tables in reading order, computed again (`predidx::order::check_derived`).
+    pub(crate) fn check_derived(&self, lm: &Lm) -> Result<(), crate::predidx::PredidxError> {
+        let (lv, sv, ents) = (self.base.startup_view(), lm.startup_view(), self.ents.startup_view());
+        let src = crate::predidx::order::Src { ents: ents.view(), rd_to_lex: self.rd_to_lex.all(), syls: &self.syls, base: &lv, lm, sv: &sv };
+        crate::predidx::order::check_derived(&self.order.sections(), &self.order.res, &src)
+    }
+
+    /// `check_derived` of other sections than the index's own.
+    #[cfg(test)]
+    pub(crate) fn check_derived_of(&self, s: &crate::predidx::order::Sections, lm: &Lm) -> Result<(), crate::predidx::PredidxError> {
+        let (lv, sv) = (self.base.startup_view(), lm.startup_view());
+        let src = crate::predidx::order::Src { ents: self.ents.view(), rd_to_lex: self.rd_to_lex.all(), syls: &self.syls, base: &lv, lm, sv: &sv };
+        crate::predidx::order::check_derived(s, &self.order.res, &src)
+    }
+
+    /// The prefixes in order, each with its sums and its class sums as `LpzCore` has them.
+    #[cfg(test)]
+    pub(crate) fn lpz_sums(&self) -> Vec<(Vec<char>, PrefixTabHead, Vec<(u16, f64)>)> {
+        let c = &self.lpz;
+        self.by_prefix.keys().into_iter().enumerate().map(|(i, k)| (k, c.tabs[i], c.class_slice(i).0.iter().copied().zip(c.class_slice(i).1.iter().copied()).collect())).collect()
+    }
+
+    /// The tables in reading order, for `predidx::encode`.
+    pub(crate) fn order(&self) -> &crate::predidx::order::Tables {
+        &self.order
     }
 
     /// The three large tables, for `predidx::encode`.
@@ -1034,7 +1065,11 @@ impl IndexCore {
         eq("lpz.first_by_wix", &a.first_by_wix, &b.first_by_wix)?;
         eq("lpz.chain", &a.chain, &b.chain)?;
         eq("lpz.chain_leaf", &a.chain_leaf, &b.chain_leaf)?;
-        eq("lpz.fast", a.fast, b.fast)
+        eq("lpz.fast", a.fast, b.fast)?;
+        let (a, b) = (self.order.sections(), o.order.sections());
+        eq("order.at", a.at, b.at)?;
+        eq("order.bytes", a.bytes, b.bytes)?;
+        eq("order.res", &self.order.res, &o.order.res)
     }
 
     /// Step 0: (entries, readings listed, prefixes, total bucket length).
@@ -1860,7 +1895,7 @@ const LEAF_MULTI: u16 = 0x8000;
 /// (the Kneser-Ney beta `Lm::unigram_back` blends with differs). Per-class emit sums are stored in flat
 /// `tab_off`/`ecw`/`ev` arrays on `LpzCore` and `LayerLpz` (H1/H4, zero per-prefix heap allocations).
 #[derive(Default, Clone, Copy)]
-struct PrefixTabHead {
+pub(crate) struct PrefixTabHead {
     /// Compatible words (signed delta in `LayerLpz`).
     n: i64,
     /// Σ pb of all the words, added in bucket order.
@@ -1871,9 +1906,27 @@ struct PrefixTabHead {
 }
 
 impl PrefixTabHead {
+    /// `n`, `all`, `nocls`, `cls`: the element of the section `sum_head`.
+    pub(crate) fn to_le(self) -> [u8; 56] {
+        let mut b = [0; 56];
+        b[..8].copy_from_slice(&self.n.to_le_bytes());
+        for (at, x) in b[8..].as_chunks_mut::<8>().0.iter_mut().zip(self.all.iter().chain(&self.nocls).chain(&self.cls)) {
+            *at = x.to_bits().to_le_bytes();
+        }
+        b
+    }
+    pub(crate) fn from_le(b: &[u8; 56]) -> PrefixTabHead {
+        let x = |i: usize| f64::from_bits(crate::le64(b, 8 + 8 * i));
+        PrefixTabHead { n: crate::le64(b, 0) as i64, all: [x(0), x(1)], nocls: [x(2), x(3)], cls: [x(4), x(5)] }
+    }
+    /// Finite sums of at most `words` words.
+    pub(crate) fn is_sound(&self, words: usize) -> bool {
+        (0..=words as i64).contains(&self.n) && self.all.iter().chain(&self.nocls).chain(&self.cls).all(|x| x.is_finite())
+    }
+
     /// One word joins (`plus`) or leaves the prefix: its `pb` for both profiles and its class term. `e` is the per-class `emit` sum the caller keeps.
     #[inline]
-    fn put(&mut self, plus: bool, pb: [f64; 2], class: Option<(usize, f64)>, e: &mut impl FnMut(usize, f64)) {
+    pub(crate) fn put(&mut self, plus: bool, pb: [f64; 2], class: Option<(usize, f64)>, e: &mut impl FnMut(usize, f64)) {
         let s = if plus { 1.0 } else { -1.0 };
         self.n += s as i64;
         for i in 0..2 {

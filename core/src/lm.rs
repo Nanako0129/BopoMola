@@ -546,6 +546,19 @@ const CLASS_MAGIC: &[u8; 8] = b"SJCL0001";
 const KN_MAGIC: &[u8; 8] = b"SJKN0002";
 const NO_CLASS: u16 = 0xFFFF;
 
+/// kn.sjkn bytes for `model` with `N[id] = n[id]` and the chat beta `beta` (tests only; the real file is written by tools/kn_cont.py).
+#[cfg(test)]
+pub(crate) fn test_kn(model: &[u8], beta: f64, n: &[u32]) -> Vec<u8> {
+    let mut b = KN_MAGIC.to_vec();
+    b.extend((n.len() as u32).to_le_bytes());
+    b.extend(crate::eval::sha256(model));
+    b.extend(1u32.to_le_bytes());
+    b.extend(beta.to_le_bytes());
+    b.extend(n.iter().skip(2).map(|&x| x as u64 + 1).sum::<u64>().to_le_bytes());
+    b.extend(n.iter().flat_map(|x| x.to_le_bytes()));
+    b
+}
+
 /// classes.sjc bytes for `model` (tests only; the real file is written by tools/build_classes.py).
 #[cfg(test)]
 pub(crate) fn test_classes(model: &[u8], k: u32, mu: f64, cls: &[u16], emit: &[f64], pc: &[f64]) -> Vec<u8> {
@@ -2677,6 +2690,34 @@ impl Lm {
         self.classes.as_ref().map_or(0, |c| c.k3)
     }
 
+    /// The model's number of words (ids are below it).
+    pub(crate) fn vocab_len(&self) -> usize {
+        self.v
+    }
+
+    pub(crate) fn has_kn(&self) -> bool {
+        self.kn.is_some()
+    }
+
+    /// Lambda and the Kneser-Ney beta (0 without a side file) of the two profiles, `[chat, formal]` each, as bits: what `predidx-core.sjpi` is
+    /// bound to besides the files.
+    pub(crate) fn scoring_bits(&self) -> [u64; 4] {
+        let p = [Profile::Chat, Profile::Formal].map(|p| self.scoring(p));
+        [p[0].lam, p[1].lam, self.kn_beta_of(p[0]).unwrap_or(0.0), self.kn_beta_of(p[1]).unwrap_or(0.0)].map(f64::to_bits)
+    }
+
+    /// The most `PredCtx::word_by_id_found` gives, for the two profiles, a word without a counted edge, `lambda * log10` of the context's back-off
+    /// weight aside, whatever class the context has or none: `pb` and `class` are the word's `unigram_back_both` and `class_emit`, `most` is
+    /// `LmStartupView::class_most`. The bounds of `predidx-core.sjpi` are this rounded up.
+    pub(crate) fn unseen_most_of(&self, pb: [f64; 2], class: Option<(usize, f64)>, lp: f64, most: &[f64]) -> [f64; 2] {
+        let class = self.classes.as_ref().zip(class);
+        let of = |p: Profile, pb: f64| {
+            let x = class.map_or(pb, |(c, (cw, emit))| pb.max((1.0 - c.mu) * pb + c.mu * most[cw] * emit));
+            word_term(p.lambda(), x, lp)
+        };
+        [of(Profile::Chat, pb[0]), of(Profile::Formal, pb[1])]
+    }
+
     /// What `prob_back` reads of a context, for a caller that adds its value over a word set in pieces (contract slowkey-1 §1.1).
     pub(crate) fn plain_ctx(&self, ctx: Ctx) -> PlainCtx<'_> {
         let cv = (ctx.cv != NO_CLASS).then_some(ctx.cv as usize);
@@ -3005,6 +3046,19 @@ impl Lm {
         LmStartupView { lm: self, raw, voff_img, classes, kn }
     }
 
+    /// Tests: vocabulary word `id` (from 2 up), and the back-off weight of a context.
+    #[cfg(test)]
+    pub(crate) fn test_word(&self, id: usize) -> String {
+        let (start, end) = self.word_byte_range(id);
+        let mut buf = vec![0u8; end - start];
+        self.raw.read_exact_at(start, &mut buf);
+        String::from_utf8(buf).unwrap()
+    }
+    #[cfg(test)]
+    pub(crate) fn test_back(&self, v: &str) -> f64 {
+        f64::from_bits(self.ctx_of(self.word_id(v)).back_bits)
+    }
+
     /// Tests: up to `per` vocabulary words of each kind of context `prob_back` meets (ids from 2 up, so the same words every time): a word with
     /// no row and no class, a word with no row and a class, a row and no class, a row and a class.
     #[cfg(test)]
@@ -3205,6 +3259,82 @@ impl<'a> LmStartupView<'a> {
     }
 }
 
+/// What the scores read of one word in the two side files: `N'` (0 without `kn.sjkn`), the class (`0xFFFF`: none, or no `classes.sjc`) and `emit`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct SideFields {
+    pub(crate) np1: u32,
+    pub(crate) class: u16,
+    pub(crate) emit: f64,
+}
+
+impl SideFields {
+    pub(crate) fn same_bits(&self, o: &SideFields) -> bool {
+        (self.np1, self.class, self.emit.to_bits()) == (o.np1, o.class, o.emit.to_bits())
+    }
+}
+
+/// What the precompiled index is made from and checked against, read through the load-time view (`predidx::order`).
+impl LmStartupView<'_> {
+    /// `u32::MAX` stands for an `N'` that does not fit, which no index is built with.
+    pub(crate) fn side_fields(&self, id: u32) -> SideFields {
+        let i = id as usize;
+        let np1 = match (&self.lm.kn, self.kn.as_ref().map(SliceOrTemp::as_slice)) {
+            (None, _) => 0,
+            (Some(_), Some(b)) => crate::le32(b, KN_N + 4 * i).saturating_add(1),
+            (Some(kn), None) => u32::try_from(kn.np1(i)).unwrap_or(u32::MAX),
+        };
+        let (class, emit) = match (&self.lm.classes, self.classes.as_ref().map(SliceOrTemp::as_slice)) {
+            (None, _) => (NO_CLASS, 0.0),
+            (Some(c), Some(b)) => (le_u16(b, c.cls_off + 2 * i), le_f64(b, c.emit_off + 8 * i)),
+            (Some(c), None) => (c.cls(i), c.emit(i)),
+        };
+        SideFields { np1, class, emit }
+    }
+
+    /// The largest Pc[any class][`cw`], for every `cw`; empty without a class table.
+    pub(crate) fn class_most(&self) -> Vec<f64> {
+        let Some(c) = &self.lm.classes else { return Vec::new() };
+        let bytes = self.classes.as_ref().map(SliceOrTemp::as_slice);
+        let mut most = vec![0.0f64; c.k3];
+        for cv in 0..c.k3 {
+            let row = |cw: usize| bytes.map(|b| le_f64(b, c.pc_off + 8 * (cv * c.k3 + cw)));
+            most.iter_mut().enumerate().for_each(|(cw, m)| *m = m.max(row(cw).unwrap_or_else(|| c.pc(cv, cw))));
+        }
+        most
+    }
+
+    /// `Lm::unseen_most_of` from the view's own copy of the back-off formula.
+    pub(crate) fn unseen_most(&self, w: Option<u32>, lp: f64, most: &[f64]) -> [f64; 2] {
+        self.lm.unseen_most_of(self.unigram_back_both(w, lp), self.class_emit(w), lp, most)
+    }
+
+    /// The first character of vocabulary word `id` (`None`: an empty word, or bytes that start with none).
+    pub(crate) fn first_char(&self, id: usize) -> Option<char> {
+        let raw = self.raw.as_ref().map(SliceOrTemp::as_slice);
+        let (s, e) = self.word_range_in_raw(id, raw);
+        let mut b = [0u8; 4];
+        let b = &mut b[..(e - s).min(4)];
+        match raw {
+            Some(r) => b.copy_from_slice(&r[s..s + b.len()]),
+            None => self.lm.raw.read_exact_at(s, b),
+        }
+        b.utf8_chunks().next()?.valid().chars().next()
+    }
+
+    /// SHA-256 of `classes.sjc`; zeros without one. It is not taken when the file is loaded: only an index file asks for it.
+    pub(crate) fn classes_sha256(&self) -> [u8; 32] {
+        let Some(c) = &self.lm.classes else { return [0; 32] };
+        match &self.classes {
+            Some(b) => crate::eval::sha256(b.as_slice()),
+            None => {
+                let mut b = vec![0; c.pc_off + 8 * c.k3 * c.k3];
+                c.raw.read_exact_at(0, &mut b);
+                crate::eval::sha256(&b)
+            }
+        }
+    }
+}
+
 pub(crate) struct StartupWordIds<'s, 'a, I> {
     sv: &'s LmStartupView<'a>,
     words: I,
@@ -3331,7 +3461,7 @@ impl PredCtx {
 
 /// Python `10 ** lp` is libm `pow`. With a constant base LLVM rewrites `powf` to `exp10`, which rounds
 /// differently in the last bit (seen as 1-ulp score differences), so the base is hidden from the optimizer.
-fn pow10(lp: f64) -> f64 {
+pub(crate) fn pow10(lp: f64) -> f64 {
     std::hint::black_box(10.0f64).powf(lp)
 }
 
@@ -4031,9 +4161,16 @@ impl CappedCore {
         self.index.get().map_or(0, |ic| ic.tables().2.fence_heap_bytes())
     }
 
-    pub(crate) fn index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> crate::predict::IndexCore {
+    /// The core's part of the prediction index, built from this capped core; an error as `IndexCore::new`.
+    pub(crate) fn try_index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> Result<crate::predict::IndexCore, crate::predidx::PredidxError> {
         let ce_tmp = self.ents.temp_map();
         crate::predict::IndexCore::new(base, |lv, sv, r| main_list_with_view(lv, self, ce_tmp.as_ref(), None, r, sv), lm)
+    }
+
+    /// `try_index_core` where the index is first asked for. No file is there (development, evaluation, tests): data past the format's limits
+    /// stops the load, as the build of the file refuses it.
+    pub(crate) fn index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> crate::predict::IndexCore {
+        self.try_index_core(base, lm).unwrap_or_else(|_| panic!("the lexicon or the model does not fit the prediction index"))
     }
 
     /// Puts a core part of the prediction index that was read from a mapped file where `predict_index` would build one (`predidx::load`, on
