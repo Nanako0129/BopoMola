@@ -14,7 +14,8 @@ fn open(path: &Path, data_dir: &Path, names: bool, neutral_delta: f64, verify_ha
     super::open(path, data_dir, names, neutral_delta, verify_hashes, crate::engine::AssetMode::MemoryFirst)
 }
 
-/// `super::check_image` with the search of every entry (`by_word_search`) as the reference: the whole answer, so the order of the checks too.
+/// `super::check_image` with the search of every entry (`by_word_search`) as the reference: the whole answer of both. The search runs
+/// where the check does, so where the step stands among the checks is for `by_word_cases`.
 fn check_image(b: &[u8]) -> R<()> {
     let new = super::check_image(b);
     assert_eq!(by_word_search::on_search(|| super::check_image(b)), new, "the search of every entry (left) and the check (right)");
@@ -316,15 +317,17 @@ fn by_word_cases() {
     assert_eq!(parts_case(|p| p.by_word[3] = u32::MAX), Err(E::ByWordRange), "far past the entries");
     assert_eq!(parts_case(|p| p.by_word.swap(0, 1)), Err(E::ByWordOrder));
     assert_eq!(parts_case(|p| { let w = p.by_word[0]; p.by_word[1] = w; }), Err(E::ByWordOrder), "a repeated word");
-    assert_eq!(
-        parts_case(|p| {
-            p.by_word.remove(3);
-            let w = p.by_word.len();
-            p.overlay_bits.truncate(w / 64 + 1);
-            p.overlay_bits[w / 64] &= (1u64 << (w % 64)) - 1;
-        }),
-        Err(E::ByWordMissing)
-    );
+    let missing = |p: &mut CoreParts| {
+        p.by_word.remove(3);
+        let w = p.by_word.len();
+        p.overlay_bits.truncate(w / 64 + 1);
+        p.overlay_bits[w / 64] &= (1u64 << (w % 64)) - 1;
+    };
+    assert_eq!(parts_case(missing), Err(E::ByWordMissing));
+    // Where the step stands among the checks: the same file with an error of the step before it (21) or behind it (24) too. The reference search
+    // runs at the same place as the check, so only the kind reported here tells.
+    assert_eq!(parts_case(|p| { missing(p); p.by_word.swap(0, 1); }), Err(E::ByWordOrder), "behind the order");
+    assert_eq!(parts_case(|p| { missing(p); p.overlay_bits[0] |= 1 << 40; }), Err(E::ByWordMissing), "before the bits past the words");
     let p = small().core.to_parts();
     let word = |q: u32| &p.words[p.ents[q as usize].off as usize..(p.ents[q as usize].off + p.ents[q as usize].len) as usize];
     let i = p.by_word.iter().position(|&q| word(q) == "八").unwrap();
