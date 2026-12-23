@@ -1279,6 +1279,122 @@ fn store_hundred_days_without_reopening_prunes_the_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `n` words learned once on DAY, beside whatever the engine learns.
+fn learned_words(dir: &Path, n: u32) {
+    let (store, _, _) = core::learn_store::LearnStore::open(dir).unwrap();
+    let word = |i: u32| format!("{}{}", char::from_u32(0x4E00 + i).unwrap(), char::from_u32(0x5E00 + i).unwrap());
+    let records: Vec<Record> = (0..n).map(|i| Record { context: String::new(), reading: vec!["ㄕㄢˋ".into(), "ㄐㄧㄝˇ".into()], word: word(i), weight: 1.0, day: DAY }).collect();
+    store.save(&records).unwrap();
+}
+fn prev_lines(dir: &Path) -> Option<usize> {
+    std::fs::read_to_string(dir.join(core::learn_store::PREV)).ok().map(|t| t.lines().skip(1).count())
+}
+
+/// docs/spec/learning.md §10.3: a clock that jumps ahead makes everything learned once fade at the next write. The file as it was stays beside it,
+/// whether the engine was running or starts under the wrong date; renamed back, it loads whole.
+#[test]
+fn store_a_jump_of_the_clock_keeps_the_previous_generation() {
+    for restart in [false, true] {
+        let dir = tmp_dir(if restart { "jump-open" } else { "jump" });
+        learned_words(&dir, 30);
+        let mut e = tiny(TINY, TINY);
+        e.set_today(Some(DAY + if restart { 90 } else { 0 }));
+        e.learning_open(&dir).unwrap();
+        e.set_today(Some(DAY + 90));
+        assert_eq!(prev_lines(&dir), None, "nothing is written before the first write");
+        repick(&mut e, "ㄒㄧㄣ");
+        assert!(data_lines(&dir) < 5, "the faded words are gone from the file");
+        assert_eq!(prev_lines(&dir), Some(30));
+        // Later writes leave it alone.
+        repick(&mut e, "ㄅㄣ");
+        e.set_today(Some(DAY + 91));
+        repick(&mut e, "ㄒㄧㄣ");
+        assert_eq!(prev_lines(&dir), Some(30));
+        std::fs::rename(dir.join(core::learn_store::PREV), file_of(&dir)).unwrap();
+        let (back, opened) = reopen(&dir);
+        assert_eq!((n_records(&back), opened), (30, core::learn_store::Opened::Loaded { skipped: 0 }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The daily pruning keeps no copy: few records, or a small part of them.
+#[test]
+fn store_a_few_faded_records_keep_no_copy() {
+    // Fewer than PREV_MIN.
+    let dir = tmp_dir("few");
+    learned_words(&dir, core::learn::PREV_MIN as u32 - 1);
+    let mut e = tiny(TINY, TINY);
+    e.learning_open(&dir).unwrap();
+    e.set_today(Some(DAY + 90));
+    repick(&mut e, "ㄒㄧㄣ");
+    assert_eq!(prev_lines(&dir), None);
+    let _ = std::fs::remove_dir_all(&dir);
+    // Enough, but less than half of all.
+    let dir = tmp_dir("part");
+    learned_words(&dir, 40);
+    let text = raw(&dir).lines().enumerate().map(|(i, l)| if i > 15 { l.replace(&format!("\t1\t{DAY}"), &format!("\t1\t{}", DAY + 90)) } else { l.to_string() } + "\n").collect::<String>();
+    std::fs::write(file_of(&dir), text).unwrap();
+    let mut e = tiny(TINY, TINY);
+    e.learning_open(&dir).unwrap();
+    e.set_today(Some(DAY + 90));
+    repick(&mut e, "ㄒㄧㄣ");
+    assert!(data_lines(&dir) >= 25 && data_lines(&dir) < 40, "15 faded, 25 stay");
+    assert_eq!(prev_lines(&dir), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A forgotten word is in no copy: neither in one made by the forget itself nor in one from before.
+#[test]
+fn store_a_forgotten_word_leaves_the_previous_generation_too() {
+    let prev = |dir: &Path| std::fs::read_to_string(dir.join(core::learn_store::PREV)).unwrap();
+    // The forget is the write that drops much.
+    let dir = tmp_dir("jump-forget");
+    learned_words(&dir, 30);
+    let mut e = tiny(TINY, TINY);
+    e.learning_open(&dir).unwrap();
+    repick(&mut e, "ㄒㄧㄣ");
+    let word = if raw(&dir).contains('欣') { "欣" } else { "鑫" };
+    e.set_today(Some(DAY + 90));
+    forget(&mut e, "ㄒㄧㄣ", word);
+    assert!(!raw(&dir).contains(word) && !prev(&dir).contains(word), "the forgotten word is nowhere");
+    assert!(prev(&dir).lines().count() > 30, "the rest is kept");
+    let _ = std::fs::remove_dir_all(&dir);
+    // The copy is there already.
+    let dir = tmp_dir("forget-after");
+    learned_words(&dir, 30);
+    let mut e = tiny(TINY, TINY);
+    e.learning_open(&dir).unwrap();
+    repick(&mut e, "ㄒㄧㄣ");
+    e.set_today(Some(DAY + 90));
+    repick(&mut e, "ㄅㄣ");
+    assert!(prev(&dir).contains(word));
+    forget(&mut e, "ㄒㄧㄣ", word);
+    assert!(!prev(&dir).contains(word) && prev(&dir).lines().count() > 30);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// When the copy cannot be made the file is not touched: the write fails, is reported, and the next one tries again.
+#[test]
+fn store_without_the_copy_nothing_is_dropped_from_the_file() {
+    let dir = tmp_dir("jump-blocked");
+    learned_words(&dir, 30);
+    let before = raw(&dir);
+    let obstacle = dir.join(core::learn_store::PREV);
+    std::fs::create_dir(&obstacle).unwrap();
+    std::fs::write(obstacle.join("x"), "x").unwrap();
+    let mut e = tiny(TINY, TINY);
+    e.learning_open(&dir).unwrap();
+    e.set_today(Some(DAY + 90));
+    repick(&mut e, "ㄒㄧㄣ");
+    assert!(raw(&dir) == before, "the file is as it was");
+    assert_eq!(e.learning_status() & 1, 1, "and the failure shows");
+    std::fs::remove_dir_all(&obstacle).unwrap();
+    repick(&mut e, "ㄅㄣ");
+    assert_eq!((prev_lines(&dir), e.learning_status() & 1), (Some(30), 0));
+    assert!(data_lines(&dir) < 8);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// docs/spec/learning.md §13.1: 100 days pass and a new engine opens; its first write rewrites and prunes.
 #[test]
 fn store_hundred_days_then_reopen_prunes_the_file() {

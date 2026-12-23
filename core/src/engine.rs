@@ -2,7 +2,7 @@
 //! R2: no input text in errors or panics; types holding input text do not derive Debug.
 
 use crate::colloquial::{self, Colloquial, ColloquialTable};
-use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PUNCT_PREFIX};
+use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PREV_MIN, PUNCT_PREFIX};
 use crate::learn_store::{LearnStore, Opened, StoreError, JOURNAL_MAX};
 use crate::predict::{
     abbr_cuts, predict_capped_with_scratch, predict_digits_capped_with_scratch, predict_english_capped_with_scratch, predict_next_word, reading_matches_in, ScanScratch,
@@ -2250,6 +2250,10 @@ pub struct Engine {
     /// before every full rewrite; cleared only when a full rewrite's rename (or a clear) succeeds, so
     /// a failure or a panic part way leaves it set.
     must_rewrite: bool,
+    /// Faded records gone from memory that the file still has (docs/spec/learning.md §10.3).
+    faded: usize,
+    /// (reading, word) forgotten since the last full rewrite: never to be copied out of the file.
+    forgotten: Vec<(Vec<String>, String)>,
     /// docs/spec/learning.md §10.3: day of the last successful full rewrite; `None` after open and after a clear, so the first
     /// write then, and the first write of each day, is a full rewrite.
     last_full: Option<i64>,
@@ -3671,6 +3675,8 @@ impl Engine {
             store: None,
             write_failed: false,
             must_rewrite: false,
+            faded: 0,
+            forgotten: Vec::new(),
             last_full: None,
             appended: 0,
             today: None,
@@ -4309,7 +4315,8 @@ impl Engine {
         self.invalidate();
         let (store, records, opened) = LearnStore::open(dir)?;
         self.learner = Learner::from_records(records);
-        self.learner.prune(self.today());
+        self.faded = self.learner.prune(self.today());
+        self.forgotten.clear();
         self.clear_decode_caches();
         self.store = Some(store);
         self.last_full = None;
@@ -4338,6 +4345,8 @@ impl Engine {
         self.clear_decode_caches();
         let store = self.store.as_ref().ok_or(StoreError::Io)?;
         store.clear()?;
+        self.faded = 0;
+        self.forgotten.clear();
         // The next write starts a new file from the header by the day rule, not by finding none.
         self.last_full = None;
         self.appended = 0;
@@ -4417,14 +4426,26 @@ impl Engine {
     }
 
     /// docs/spec/learning.md §10.3 full rewrite: prune, then replace the file. Success clears `must_rewrite` and bit0; a
-    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store.
+    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store. When much has faded at once the file is kept as
+    /// `learning.tsv.prev` first, without the words forgotten since; if that fails the file stays as it is, except for a forget.
     fn rewrite(&mut self, forgetting: bool) {
         let today = self.today();
         let Some(store) = &self.store else { return };
         self.must_rewrite = true;
-        self.learner.prune(today);
-        let r = if forgetting { store.save_forgetting(self.learner.records()) } else { store.save(self.learner.records()) };
+        self.faded += self.learner.prune(today);
+        let gone = |r: &Record| self.forgotten.iter().any(|(reading, word)| r.word == *word && r.reading == *reading);
+        let much = self.faded >= PREV_MIN && self.faded >= self.learner.records().len();
+        let kept = if much { store.keep_previous(gone) } else { Ok(()) };
+        let r = if forgetting {
+            // The older copy may hold the word as well, whether or not a new one was just made.
+            let r = store.save_forgetting(self.learner.records());
+            store.forget_in_previous(gone).and(r)
+        } else {
+            kept.and_then(|()| store.save(self.learner.records()))
+        };
         if r.is_ok() {
+            self.faded = 0;
+            self.forgotten.clear();
             self.must_rewrite = false;
             self.write_failed = false;
             self.last_full = Some(today);
@@ -13134,6 +13155,9 @@ impl Engine {
             }
         }
         self.learner.forget(reading, word);
+        if self.store.is_some() {
+            self.forgotten.push((reading.to_vec(), word.to_string()));
+        }
         if std::mem::take(&mut self.forget_panic) {
             panic!("injected forget panic");
         }

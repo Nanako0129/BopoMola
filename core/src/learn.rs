@@ -35,6 +35,9 @@ pub const ACTIVE: f64 = 0.5;
 /// Records decayed below this are dropped on load and on a full rewrite (docs/spec/learning.md §5.6): about 60 days unused, so a
 /// repeated teach still has room to accumulate, while long-dead entries do not linger on disk.
 pub const PRUNE_FLOOR: f64 = 0.05;
+/// A rewrite that drops at least this many faded records, and at least half of all, keeps the file as it was (docs/spec/learning.md §10.3).
+/// Day by day only a few fade; so many at once is a long absence or a clock that jumped ahead, and the second is not the user's doing.
+pub const PREV_MIN: usize = 10;
 /// At most this many records; the lowest weights go first (docs/spec/learning.md §5.6). New words (`NEWWORD`) are counted apart.
 pub const CAPACITY: usize = 50_000;
 
@@ -771,14 +774,16 @@ impl Learner {
     }
     /// docs/spec/learning.md §5.6: drop below PRUNE_FLOOR once decayed to `today`, then trim to CAPACITY (lowest first;
     /// among equal weights the later record goes first). New words are trimmed to NEWWORD_CAP the same way, apart
-    /// from the S4 records (docs/spec/learning.md §8.3).
-    pub fn prune(&mut self, today: i64) {
+    /// from the S4 records (docs/spec/learning.md §8.3). Returns how many went by their weight alone.
+    pub fn prune(&mut self, today: i64) -> usize {
         let w: Vec<f64> = self.records.iter().map(|r| decayed(r, today)).collect();
         let (live, mut drop): (Vec<usize>, Vec<usize>) = (0..w.len()).partition(|&i| w[i] >= PRUNE_FLOOR);
+        let faded = drop.len();
         let (mut new, mut old): (Vec<usize>, Vec<usize>) = live.into_iter().partition(|&i| self.records[i].context == NEWWORD);
         drop.extend_from_slice(over_cap(&mut old, CAPACITY, &w));
         drop.extend_from_slice(over_cap(&mut new, NEWWORD_CAP, &w));
         self.remove_at(drop);
+        faded
     }
     pub fn clear(&mut self) {
         self.gen = self.gen.wrapping_add(1);
