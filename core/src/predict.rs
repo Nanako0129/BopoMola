@@ -4,7 +4,7 @@
 
 use crate::digits::DigitTable;
 use crate::english_next::Followers;
-use crate::lm::{CappedLexicon, Ctx, Lm, Scoring};
+use crate::lm::{CappedLexicon, Ctx, Lm, PlainCtx, Scoring};
 use crate::predidx::Image;
 use crate::{KeyIds, Lexicon, WordBuf};
 use std::borrow::Borrow;
@@ -1196,6 +1196,14 @@ impl std::ops::Deref for Index {
 #[derive(Clone, Copy)]
 pub(crate) struct Hit(Ent, bool);
 
+/// The better of a word's best core entry and its best layer entry; the core's when they score the same.
+fn better(core: Option<Hit>, layer: Option<Hit>) -> Option<Hit> {
+    match (core, layer) {
+        (Some(c), Some(l)) => Some(if l.0.lp > c.0.lp { l } else { c }),
+        (c, l) => c.or(l),
+    }
+}
+
 /// Bitmask over `LpzCore` full-syllable leaf indices matching a Flypy first-syllable body filter.
 pub(crate) struct FirstBodyLeafMask {
     words: Vec<u64>,
@@ -1686,9 +1694,32 @@ impl Index {
         ids.iter().map(|s| self.lex.syl_names()[s as usize].clone()).collect()
     }
 
+    /// The positions of the live core entries on the chain that starts at `first` (a word's entries, best first); `more`: the word has several.
+    fn live_chain(&self, first: Option<u32>, more: bool) -> impl Iterator<Item = u32> + '_ {
+        let dead = |pos: u32| self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
+        std::iter::successors(first, move |&pos| if more { self.core.lpz.next(pos) } else { None }).filter(move |&pos| !dead(pos))
+    }
+
+    /// The live core entries of the word with model id `wid`, by position, best first.
+    fn core_of_wid(&self, wid: u32) -> impl Iterator<Item = u32> + '_ {
+        let c = &self.core.lpz;
+        let leaf = c.leaf_by_wid.get(wid as usize).copied().filter(|&v| v != LEAF_NONE);
+        self.live_chain(leaf.map(|_| c.pos_by_wid[wid as usize]), leaf.is_some_and(|v| v & LEAF_MULTI != 0))
+    }
+
+    /// The live core entries of the word `wix`, by position, best first.
+    fn core_of_wix(&self, wix: u32) -> impl Iterator<Item = u32> + '_ {
+        self.live_chain(self.core.lpz.first_by_wix.get(wix as usize).copied().filter(|&f| f != NO_ENT), true)
+    }
+
+    /// The layer's entries of the word with model id `wid`, best first.
+    fn layer_of_wid(&self, wid: u32) -> impl Iterator<Item = Hit> + '_ {
+        self.layer.iter().filter(move |l| l.lpz.has_wid(wid)).flat_map(move |l| l.lpz.of_wid(wid).map(|i| Hit(l.ents[i as usize], true)))
+    }
+
     /// Precomputes a bitmask of `LpzCore` leaf indices whose syllable body matches sorted `allowed_bodies`.
     /// Returns `None` when `LpzCore::fast` is off (e.g., small indices without fast prefix tables).
-    pub(crate) fn first_body_leaf_mask(&self, allowed_bodies: &[u32], syl_body: impl Fn(usize) -> Option<u32>) -> Option<FirstBodyLeafMask> {
+    fn first_body_leaf_mask(&self, allowed_bodies: &[u32], syl_body: impl Fn(usize) -> Option<u32>) -> Option<FirstBodyLeafMask> {
         let c = &self.core.lpz;
         if !c.fast {
             return None;
@@ -1709,7 +1740,7 @@ impl Index {
 
     /// Best live entry for `wid` whose character length is in `min_len..=max_len` and whose first syllable
     /// body belongs to sorted `allowed_first_bodies` (when `Some`). Used by Flypy bigram completions.
-    pub(crate) fn best_wid_entry_matching(
+    fn best_wid_entry_matching(
         &self,
         wid: u32,
         min_len: usize,
@@ -1736,84 +1767,45 @@ impl Index {
             }
         };
 
-        let mut best: Option<Hit> = None;
-        if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
-            let skip_core = (v & LEAF_MULTI) == 0 && leaf_mask.is_some_and(|m| !m.contains(v));
-            if !skip_core {
-                let mut pos = c.pos_by_wid[wid as usize];
-                loop {
-                    let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
-                    if !dead {
-                        let h = Hit(self.core.ents.get(pos as usize), false);
-                        let wlen = h.0.wlen as usize;
-                        if !(min_len..=max_len).contains(&wlen) {
-                            break;
-                        }
-                        if matches(h) {
-                            best = Some(h);
-                            break;
-                        }
-                    }
-                    if v & LEAF_MULTI == 0 {
-                        break;
-                    }
-                    match c.next(pos) {
-                        Some(n) => pos = n,
-                        None => break,
-                    }
-                }
+        // One word, one length: the first live entry decides for all.
+        let fits = |h: &Hit| (min_len..=max_len).contains(&(h.0.wlen as usize));
+        // A word with one entry is left out by the leaf of its first syllable, without reading the entry.
+        let left_out = |v: u16| v & LEAF_MULTI == 0 && leaf_mask.is_some_and(|m| !m.contains(v));
+        let core = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE && !left_out(v)).and_then(|_| {
+            self.core_of_wid(wid).map(|pos| Hit(self.core.ents.get(pos as usize), false)).take_while(fits).find(|&h| matches(h))
+        });
+        let layer = self.layer_of_wid(wid).take_while(fits).find(|&h| matches(h));
+        better(core, layer)
+    }
+
+    /// The Double Pinyin walk under a first syllable: `f(model id, count, entry)`, by ascending id, for every successor of the context with a count that has
+    /// live entries of `len` characters whose first syllable's body (`syl_body`) is one of `bodies` (sorted): `entry` is the best of them.
+    pub(crate) fn seen_under(&self, ctx: &PlainCtx<'_>, bodies: &[u32], len: std::ops::RangeInclusive<usize>, syl_body: impl Fn(usize) -> Option<u32>, f: impl FnMut(u32, u32, Hit)) {
+        self.seen_under_scan(ctx, bodies, len, syl_body, f)
+    }
+
+    /// `seen_under` over the context's whole row.
+    fn seen_under_scan(&self, ctx: &PlainCtx<'_>, bodies: &[u32], len: std::ops::RangeInclusive<usize>, syl_body: impl Fn(usize) -> Option<u32>, mut f: impl FnMut(u32, u32, Hit)) {
+        let mask = self.first_body_leaf_mask(bodies, &syl_body);
+        for (wid, k) in ctx.seen().filter(|e| e.0 >= 2) {
+            if let Some(h) = self.best_wid_entry_matching(wid, *len.start(), *len.end(), &syl_body, Some(bodies), mask.as_ref()) {
+                f(wid, k, h);
             }
         }
-        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
-            for i in l.lpz.of_wid(wid) {
-                let h = Hit(l.ents[i as usize], true);
-                let wlen = h.0.wlen as usize;
-                if !(min_len..=max_len).contains(&wlen) {
-                    break;
-                }
-                if matches(h) {
-                    if best.is_none_or(|b| h.0.lp > b.0.lp) {
-                        best = Some(h);
-                    }
-                    break;
-                }
-            }
-        }
-        best
+    }
+
+    /// The best live entry of `len` characters of the word with model id `wid`.
+    pub(crate) fn best_of_wid(&self, wid: u32, len: std::ops::RangeInclusive<usize>) -> Option<Hit> {
+        self.best_wid_entry_matching(wid, *len.start(), *len.end(), |_| None, None, None)
     }
 
     /// Best live entry for `wid` in O(1) via `LpzCore::pos_by_wid` and `LayerLpz::of_wid` (0 B extra memory).
     pub(crate) fn primary_wid_entry(&self, wid: u32) -> Option<(String, f64, Vec<String>)> {
-        let c = &self.core.lpz;
-        if !c.fast {
+        if !self.core.lpz.fast {
             return None;
         }
-        let mut best: Option<Hit> = None;
-        if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
-            let mut pos = c.pos_by_wid[wid as usize];
-            loop {
-                let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
-                if !dead {
-                    best = Some(Hit(self.core.ents.get(pos as usize), false));
-                    break;
-                }
-                if v & LEAF_MULTI == 0 {
-                    break;
-                }
-                match c.next(pos) {
-                    Some(n) => pos = n,
-                    None => break,
-                }
-            }
-        }
-        if let Some(l) = self.layer.as_ref().filter(|l| l.lpz.has_wid(wid)) {
-            if let Some(i) = l.lpz.of_wid(wid).next() {
-                let h = Hit(l.ents[i as usize], true);
-                if best.is_none_or(|b| h.0.lp > b.0.lp) {
-                    best = Some(h);
-                }
-            }
-        }
+        let core = self.core_of_wid(wid).next().map(|pos| Hit(self.core.ents.get(pos as usize), false));
+        let best = better(core, self.layer_of_wid(wid).next());
         best.map(|h| (self.hword(h).to_string(), h.0.lp, self.reading_names(h)))
     }
 
@@ -1822,41 +1814,11 @@ impl Index {
         let Some(wix) = self.lex.find_wix(word) else {
             return false;
         };
-        let mut first_rd: Option<u32> = None;
-        let mut seen_diff = |lex_rd: u32| -> bool {
-            match first_rd {
-                None => {
-                    first_rd = Some(lex_rd);
-                    false
-                }
-                Some(r) => r != lex_rd,
-            }
-        };
-        if let Some(&f) = self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT) {
-            let mut pos = f;
-            loop {
-                let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
-                if !dead {
-                    let e = self.core.ents.get(pos as usize);
-                    if seen_diff(self.core.rd_to_lex.get(e.rd as usize)) {
-                        return true;
-                    }
-                }
-                match self.core.lpz.next(pos) {
-                    Some(n) => pos = n,
-                    None => break,
-                }
-            }
-        }
-        if let Some(l) = &self.layer {
-            for i in l.lpz.of_wix(wix) {
-                let e = l.ents[i as usize];
-                if seen_diff(l.rd_to_lex[e.rd as usize]) {
-                    return true;
-                }
-            }
-        }
-        false
+        let core = self.core_of_wix(wix).map(|pos| self.core.rd_to_lex.get(self.core.ents.get(pos as usize).rd as usize));
+        let layer = self.layer.iter().flat_map(|l| l.lpz.of_wix(wix).map(|i| l.rd_to_lex[l.ents[i as usize].rd as usize]));
+        let mut rds = core.chain(layer);
+        let first = rds.next();
+        rds.any(|r| Some(r) != first)
     }
 
     /// The entries of the bucket of `prefix`, in index order.
@@ -2528,16 +2490,7 @@ impl Index {
 
     /// The best score of the live core entries of the word whose best entry is at `first`, among those whose first syllable starts with `p`.
     fn core_lp(&self, first: u32, p: &[char]) -> Option<f64> {
-        let mut pos = first;
-        loop {
-            let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
-            if !dead {
-                if let Some(lp) = self.first_syllable_lp(Hit(self.core.ents.get(pos as usize), false), p) {
-                    return Some(lp);
-                }
-            }
-            pos = self.core.lpz.next(pos)?;
-        }
+        self.live_chain(Some(first), true).find_map(|pos| self.first_syllable_lp(Hit(self.core.ents.get(pos as usize), false), p))
     }
 
     fn layer_lp(&self, l: &IndexLayer, poss: impl Iterator<Item = u32>, p: &[char]) -> Option<f64> {
@@ -2624,18 +2577,8 @@ impl Index {
                 }
             }
         };
-        if let Some(&f) = self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT) {
-            let mut pos = f;
-            loop {
-                let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
-                if !dead {
-                    push(self, Hit(ents.get(pos as usize), false));
-                }
-                match self.core.lpz.next(pos) {
-                    Some(n) => pos = n,
-                    None => break,
-                }
-            }
+        for pos in self.core_of_wix(wix) {
+            push(self, Hit(ents.get(pos as usize), false));
         }
         if let Some(l) = &self.layer {
             for i in l.lpz.of_wix(wix) {
@@ -2821,7 +2764,35 @@ pub(crate) fn predict_capped_with_scratch(
     if limit == 0 || units.is_empty() {
         return Vec::new();
     }
-    let cfg = cfg.into();
+    row_general(idx, lm, cfg.into(), v, &Query { units, mode, limit, max_chars }, scratch)
+        .into_iter()
+        .map(|(h, s, t)| (idx.hword(h).to_string(), s, t == 0, idx.reading_names(h)))
+        .collect()
+}
+
+// ---------- one entry per kind of query ----------
+//
+// A `row_*` function answers one kind of query of the prediction row in entries: (entry, score, tier), best first, at most `limit`. Its `_scan` twin goes
+// through the bucket of the first unit, or through every word of the set. By-word look-ups are `Index::best_of_wid`, `primary_wid_entry` and `seen_under`;
+// the digit row's sums are `digits::Scorer::lp_z` and `digits::lp_z_words` (contract pred-index-2 §7).
+
+/// What a row is asked for.
+struct Query<'q> {
+    units: &'q [Unit],
+    mode: Mode,
+    limit: usize,
+    /// Longer words are left out before `limit` applies.
+    max_chars: Option<usize>,
+}
+
+type Row = Vec<(Hit, f64, usize)>;
+
+/// The row after the word `v`: its successors (tier 0), then the other words.
+fn row_general(idx: &Index, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
+    row_general_scan(idx, lm, cfg, v, q, scratch)
+}
+
+fn row_general_scan(idx: &Index, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
     let pctx = std::cell::OnceCell::new();
     let get_pctx = || pctx.get_or_init(|| lm.pred_ctx(v));
     let pre_filter = |Hit(e, _): Hit, max_tier: usize| -> bool {
@@ -2840,10 +2811,72 @@ pub(crate) fn predict_capped_with_scratch(
         }
         Some((tier, pctx.word_by_id_found(lm, cfg, wid, found, e.lp)))
     };
-    tiered_with_scratch(idx, units, mode, limit, max_chars, scratch, pre_filter, classify)
-        .into_iter()
-        .map(|(h, s, t)| (idx.hword(h).to_string(), s, t == 0, idx.reading_names(h)))
-        .collect()
+    tiered_with_scratch(idx, q.units, q.mode, q.limit, q.max_chars, scratch, pre_filter, classify)
+}
+
+/// The row after digits, with units: the words of the digit table's successor layer (tier 0), then the others.
+fn row_digits(idx: &Index, lm: &Lm, table: &DigitTable, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
+    row_digits_scan(idx, lm, table, cfg, v, q, scratch)
+}
+
+fn row_digits_scan(idx: &Index, lm: &Lm, table: &DigitTable, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
+    let classify = |h: Hit, max_tier: usize| {
+        let (e, word) = (h.0, idx.hword(h));
+        let tier = !table.is_successor(v, &word) as usize;
+        if tier > max_tier {
+            return None;
+        }
+        let p = table.p_w_given_vd(&word, v, lm.unigram_back(cfg, (e.wid != u32::MAX).then_some(e.wid), e.lp));
+        Some((tier, if p > 0.0 { cfg.lam * p.log10() + (1.0 - cfg.lam) * e.lp } else { f64::NEG_INFINITY }))
+    };
+    tiered_with_scratch(idx, q.units, q.mode, q.limit, q.max_chars, scratch, |_, _| true, classify)
+}
+
+/// The row right after digits, before any symbol: the successor layer's words the lexicon has. No length limit applies.
+fn row_digits_bare(lm: &Lm, table: &DigitTable, words: &DigitWords, cfg: Scoring, v: &str, limit: usize) -> Vec<(String, f64, Vec<String>)> {
+    row_digits_bare_scan(lm, table, words, cfg, v, limit)
+}
+
+fn row_digits_bare_scan(lm: &Lm, table: &DigitTable, words: &DigitWords, cfg: Scoring, v: &str, limit: usize) -> Vec<(String, f64, Vec<String>)> {
+    let rows = table.successors(v).filter_map(|w| {
+        let info = words.get(&w)?;
+        Some((table.p_w_given_vd(&w, v, lm.unigram_back(cfg, info.wid(), info.lp())).log10(), w, info))
+    });
+    known_row(rows, limit)
+}
+
+/// The row behind an English word, with units: the words of its row `f` (tier 0), then the successors of `v` (1), then the others (2).
+fn row_english(idx: &Index, lm: &Lm, f: &Followers, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
+    row_english_scan(idx, lm, f, cfg, v, q, scratch)
+}
+
+fn row_english_scan(idx: &Index, lm: &Lm, f: &Followers, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
+    let pctx = std::cell::OnceCell::new();
+    let classify = |h: Hit, max_tier: usize| {
+        let (e, word) = (h.0, idx.hword(h));
+        let wid = (e.wid != u32::MAX).then_some(e.wid);
+        if f.contains(&word) {
+            Some((0, cfg.lam * f.p_w_given_e(&word, lm.unigram_back(cfg, wid, e.lp)).log10() + (1.0 - cfg.lam) * e.lp))
+        } else {
+            let pctx = pctx.get_or_init(|| lm.pred_ctx(v));
+            let found = wid.and_then(|w| pctx.find_succ(lm, w));
+            let tier = 1 + usize::from(found.is_none());
+            if tier > max_tier {
+                return None;
+            }
+            Some((tier, pctx.word_by_id_found(lm, cfg, wid, found, e.lp)))
+        }
+    };
+    tiered_with_scratch(idx, q.units, q.mode, q.limit, q.max_chars, scratch, |_, _| true, classify)
+}
+
+/// The row right behind an English word, before any symbol: the words of its row `f` that the lexicon has.
+fn row_english_bare(lm: &Lm, f: &Followers, words: &DigitWords, cfg: Scoring, limit: usize) -> Vec<(String, f64, Vec<String>)> {
+    let rows = f.words().filter_map(|w| {
+        let info = words.get(w)?;
+        Some((f.p_w_given_e(w, lm.unigram_back(cfg, info.wid(), info.lp())).log10(), w, info))
+    });
+    known_row(rows, limit)
 }
 
 const PREDICT_CHAIN_MIN_TOT: f64 = 10.0;
@@ -3713,22 +3746,9 @@ pub(crate) fn predict_digits_capped_with_scratch(
 ) -> Vec<(String, f64, Vec<String>)> {
     let cfg = cfg.into();
     if units.is_empty() {
-        let rows = table.successors(v).filter_map(|w| {
-            let info = words.get(&w)?;
-            Some((table.p_w_given_vd(&w, v, lm.unigram_back(cfg, info.wid(), info.lp())).log10(), w, info))
-        });
-        return known_row(rows, limit);
+        return row_digits_bare(lm, table, words, cfg, v, limit);
     }
-    let classify = |h: Hit, max_tier: usize| {
-        let (e, word) = (h.0, idx.hword(h));
-        let tier = !table.is_successor(v, &word) as usize;
-        if tier > max_tier {
-            return None;
-        }
-        let p = table.p_w_given_vd(&word, v, lm.unigram_back(cfg, (e.wid != u32::MAX).then_some(e.wid), e.lp));
-        Some((tier, if p > 0.0 { cfg.lam * p.log10() + (1.0 - cfg.lam) * e.lp } else { f64::NEG_INFINITY }))
-    };
-    tiered_with_scratch(idx, units, Mode::P, limit, max_chars, scratch, |_, _| true, classify).into_iter().map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h))).collect()
+    row_digits(idx, lm, table, cfg, v, &Query { units, mode: Mode::P, limit, max_chars }, scratch).into_iter().map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h))).collect()
 }
 
 /// The words of a set that the lexicon has, ordered by (-score, word length, reading, word), at most `limit`: (word, score, reading).
@@ -3786,32 +3806,12 @@ pub(crate) fn predict_english_capped_with_scratch(
 ) -> Vec<(String, f64, Vec<String>)> {
     let cfg = cfg.into();
     if units.is_empty() {
-        let rows = f.words().filter_map(|w| {
-            let info = words.get(w)?;
-            Some((f.p_w_given_e(w, lm.unigram_back(cfg, info.wid(), info.lp())).log10(), w, info))
-        });
-        return known_row(rows, limit);
+        return row_english_bare(lm, f, words, cfg, limit);
     }
     if limit == 0 {
         return Vec::new();
     }
-    let pctx = std::cell::OnceCell::new();
-    let classify = |h: Hit, max_tier: usize| {
-        let (e, word) = (h.0, idx.hword(h));
-        let wid = (e.wid != u32::MAX).then_some(e.wid);
-        if f.contains(&word) {
-            Some((0, cfg.lam * f.p_w_given_e(&word, lm.unigram_back(cfg, wid, e.lp)).log10() + (1.0 - cfg.lam) * e.lp))
-        } else {
-            let pctx = pctx.get_or_init(|| lm.pred_ctx(v));
-            let found = wid.and_then(|w| pctx.find_succ(lm, w));
-            let tier = 1 + usize::from(found.is_none());
-            if tier > max_tier {
-                return None;
-            }
-            Some((tier, pctx.word_by_id_found(lm, cfg, wid, found, e.lp)))
-        }
-    };
-    tiered_with_scratch(idx, units, mode, limit, max_chars, scratch, |_, _| true, classify).into_iter().map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h))).collect()
+    row_english(idx, lm, f, cfg, v, &Query { units, mode, limit, max_chars }, scratch).into_iter().map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h))).collect()
 }
 
 #[cfg(test)]

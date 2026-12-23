@@ -1354,6 +1354,11 @@ fn log10_sum(terms: impl Iterator<Item = f64>) -> Option<f64> {
 /// model's P(w | c); and the word with the highest P(w | c) (the first of equals), which the English-or-Zhuyin comparison reads the reading term
 /// of (docs/spec/english-mixed.md §16.3). Needs no digit table.
 pub fn lp_z_words<'i>(lm: &Lm, idx: &'i Index, cfg: Scoring, c: &str, units: &[Unit]) -> (f64, Option<WordBuf<'i>>) {
+    lp_z_words_scan(lm, idx, cfg, c, units)
+}
+
+/// `lp_z_words` over the bucket of the first unit.
+fn lp_z_words_scan<'i>(lm: &Lm, idx: &'i Index, cfg: Scoring, c: &str, units: &[Unit]) -> (f64, Option<WordBuf<'i>>) {
     let ctx = lm.context_of(c);
     let (mut tot, mut best) = (0.0, None::<(WordBuf<'i>, f64)>);
     for (w, lp, wid) in compat_words(idx, units) {

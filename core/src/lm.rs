@@ -8436,16 +8436,9 @@ impl<'a> FlypyCompEnv<'a> {
             return;
         }
         let pctx = self.lm.plain_ctx(self.cur_ctx);
-        let leaf_mask = allowed_bodies.and_then(|bodies| self.idx.first_body_leaf_mask(bodies, |s| self.tl.syl_body(s)));
         let mut single_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
         let mut multi_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        let mut push_hit = |wid: u32, k: u32| {
-            let Some(hit) = self
-                .idx
-                .best_wid_entry_matching(wid, min_len, max_len, |s| self.tl.syl_body(s), allowed_bodies, leaf_mask.as_ref())
-            else {
-                return;
-            };
+        let mut push_hit = |wid: u32, k: u32, hit: crate::predict::Hit| {
             let sc = pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit));
             if self.idx.hwlen(hit) == 1 {
                 if single_cap > 0 {
@@ -8455,7 +8448,9 @@ impl<'a> FlypyCompEnv<'a> {
                 multi_hits.push((sc, wid, hit));
             }
         };
-        if allowed_bodies.is_none() {
+        if let Some(bodies) = allowed_bodies {
+            self.idx.seen_under(&pctx, bodies, min_len..=max_len, |s| self.tl.syl_body(s), &mut push_hit);
+        } else {
             const PREFILTER_CAP: usize = 512;
             let mut seen_top: Vec<(u32, u32)> = pctx.seen().filter(|&(wid, _)| wid >= 2).collect();
             if seen_top.len() > PREFILTER_CAP {
@@ -8463,12 +8458,8 @@ impl<'a> FlypyCompEnv<'a> {
                 seen_top.truncate(PREFILTER_CAP);
             }
             for (wid, k) in seen_top {
-                push_hit(wid, k);
-            }
-        } else {
-            for (wid, k) in pctx.seen() {
-                if wid >= 2 {
-                    push_hit(wid, k);
+                if let Some(hit) = self.idx.best_of_wid(wid, min_len..=max_len) {
+                    push_hit(wid, k, hit);
                 }
             }
         }
@@ -8487,21 +8478,11 @@ impl<'a> FlypyCompEnv<'a> {
         if self.scfg0.hist_key == crate::learn::SENTINEL || self.env0.ctx.idx.is_none() {
             return;
         }
-        let leaf_mask = self.idx.first_body_leaf_mask(first_bodies, |s| self.tl.syl_body(s));
         let pctx = self.lm.plain_ctx(self.env0.ctx);
         let mut ctx_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        for (wid, k) in pctx.seen() {
-            if wid < 2 {
-                continue;
-            }
-            let Some(hit) = self
-                .idx
-                .best_wid_entry_matching(wid, 2, self.base.max_len, |s| self.tl.syl_body(s), Some(first_bodies), leaf_mask.as_ref())
-            else {
-                continue;
-            };
+        self.idx.seen_under(&pctx, first_bodies, 2..=self.base.max_len, |s| self.tl.syl_body(s), |wid, k, hit| {
             ctx_hits.push((pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit)), wid, hit));
-        }
+        });
         top_k_sorted(&mut ctx_hits, 16, cmp_bg_hit);
         for (_, _, hit) in ctx_hits {
             let w_next = self.idx.hword(hit);
