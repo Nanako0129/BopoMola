@@ -24,7 +24,7 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 1
 
 - 連結核心：`Package.swift` 以 `#filePath` 算出 repo 根目錄，把 `target/release/libcore.a` 的完整路徑交給連結器，不用 `-lcore` 加搜尋路徑，所以搜尋路徑上別的 `libcore` 不可能被誤連。另連結 Accelerate（核心的小模型宣告了它的符號，Rust 的 `#[link(kind = "framework")]` 不會跟著靜態庫走）。
 - `ShanjieKit` 與測試用 Swift 6 嚴格模式，型別標 `@MainActor`；引擎 handle 的呼叫都在主執行緒。例外只有詞包切換的背景建置（§2.1）：建置佇列上呼叫 `shanjie_engine_new_shared`、`shanjie_shared_free`，從檔案建的那一串（`shanjie_engine_new`（遮罩 0）、`new_packs`、`load_lm`、`load_tinylm`、`load_colloquial`），退讓探測引擎的 `shanjie_engine_free`，以及建置器佇列釋放用不到的引擎（`PackBuilder.dispose`，§2.1）的 `shanjie_engine_free`；建好要用的引擎整個交回主執行緒，之後只有主執行緒碰它（`docs/spec/c-abi.md` §5.2、§5.4）。
-- 唯一的外部相依是 Sparkle，釘死 2.10.0，`Package.resolved` 進版控，建置一律 `--force-resolved-versions`。Sparkle 只連進 `Shanjie` 與 `ShanjieUpdater`，`ShanjieKit` 與測試不碰它（更新的判斷放在 `ShanjieKit/Updates.swift`）。
+- 唯一的外部相依是 Sparkle，釘死 2.11.1，`Package.resolved` 進版控，建置一律 `--force-resolved-versions`。Sparkle 只連進 `Shanjie` 與 `ShanjieUpdater`，`ShanjieKit` 與測試不碰它（更新的判斷放在 `ShanjieKit/Updates.swift`）。
 - 本機 `make` 的過期防護：`target/release/libcore.a` 比 Swift 執行檔新就刪執行檔強迫重連；`core/include/shanjie.h` 比較新就刪 module cache 與匯入它的目標的產物（SwiftPM 不追蹤這兩樣）。
 
 ### 1.2 輸入法 bundle 的內容與 Info.plist

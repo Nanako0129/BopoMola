@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Tests the Sparkle release-notes filter in .github/workflows/release.yml
-# (the Python between `# sparkle_notes:begin` and `# sparkle_notes:end`,
-# docs/spec/release-and-ci.md §5.4 and §6):
-# - runs it on every docs/releases/v[0-9]*.md in the repo (so a release PR cannot
-#   introduce a Markdown table or GitHub alert that Sparkle 2.10.0 breaks);
+# Tests the Sparkle release-notes filter and post-generate_appcast validator in
+# .github/workflows/release.yml (`# sparkle_notes:begin..end` and
+# `# appcast_check:begin..end`, docs/spec/release-and-ci.md §5.4 and §6):
+# - runs the notes filter on every docs/releases/v[0-9]*.md in the repo (so a
+#   release PR cannot introduce a Markdown table or GitHub alert that Sparkle 2.11.1 breaks);
 # - checks that v1.0.0..v1.2.2 strip the GitHub-only download block cleanly while
 #   preserving the opening summary, changelog bullets, contributor thanks and URL;
 # - checks that older notes without a download section pass through unchanged;
@@ -470,4 +470,132 @@ run_refuse "whitespace-only notes" "$T/empty.md"
 python3 -I -c 'import sys; open(sys.argv[1], "wb").write("\ufeff".encode("utf-8"))' "$T/bom-only.md"
 run_refuse "BOM-only notes" "$T/bom-only.md"
 
-echo "sparkle-notes: $count release notes + synthetic cases ok"
+# 6. Post-generate_appcast validator (`# appcast_check:begin..end` in release.yml):
+#    single <channel> with direct-child <sparkle:bundleIdentifier> == ["com.nyanako.inputmethod.shanjie"].
+[ "$(grep -c '# appcast_check:begin$' "$Y" || true)" -eq 1 ] \
+  || fail "$Y needs exactly one '# appcast_check:begin'"
+[ "$(grep -c '# appcast_check:end$' "$Y" || true)" -eq 1 ] \
+  || fail "$Y needs exactly one '# appcast_check:end'"
+
+python3 -I - "$Y" "$T/appcast_check.py" <<'PY'
+import sys, textwrap
+yml, out = sys.argv[1:3]
+lines = open(yml, encoding="utf-8").read().splitlines()
+b = [i for i, l in enumerate(lines) if l.endswith("# appcast_check:begin")]
+e = [i for i, l in enumerate(lines) if l.endswith("# appcast_check:end")]
+assert len(b) == 1 and len(e) == 1 and b[0] < e[0]
+body = textwrap.dedent("\n".join(lines[b[0] + 1 : e[0]])) + "\n"
+with open(out, "w", encoding="utf-8", newline="\n") as fh:
+    fh.write(body)
+PY
+
+APPCAST_CHECK="$T/appcast_check.py"
+TEST_URL="https://github.com/Nanako0129/BopoMola/releases/download/v9.9.9/bopomola-9.9.9-macos.zip"
+TEST_LEN="12345"
+TEST_VER="9.9.9"
+PRIOR_URL="https://github.com/Nanako0129/BopoMola/releases/download/v1.3.1/bopomola-1.3.1-macos.zip"
+
+cat > "$T/prior-appcast.xml" <<EOF
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>善解輸入法</title>
+    <item>
+      <title>1.3.1</title>
+      <sparkle:version>1.3.1</sparkle:version>
+      <enclosure url="$PRIOR_URL" length="11111" type="application/octet-stream" sparkle:edSignature="AAAA"/>
+    </item>
+  </channel>
+</rss>
+EOF
+
+write_appcast() {  # write_appcast <out> <channel_extra> <item_extra>
+  cat > "$1" <<EOF
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>善解輸入法</title>
+$2
+    <item>
+      <title>$TEST_VER</title>
+      <sparkle:version>$TEST_VER</sparkle:version>
+      <description sparkle:format="markdown">- Test release notes</description>
+$3
+      <enclosure url="$TEST_URL" length="$TEST_LEN" type="application/octet-stream" sparkle:edSignature="BBBB"/>
+    </item>
+    <item>
+      <title>1.3.1</title>
+      <sparkle:version>1.3.1</sparkle:version>
+      <enclosure url="$PRIOR_URL" length="11111" type="application/octet-stream" sparkle:edSignature="AAAA"/>
+    </item>
+  </channel>
+</rss>
+EOF
+}
+
+appcast_accept() {  # appcast_accept <label> <xml>
+  local label="$1" xml="$2"
+  if ! python3 -I "$APPCAST_CHECK" "$xml" "$TEST_URL" "$TEST_LEN" "$TEST_VER" "$T/prior-appcast.xml" >"$T/ac.out" 2>"$T/ac.err"; then
+    fail "appcast_check ($label): refused unexpectedly: $(cat "$T/ac.err")"
+  fi
+  grep -qx 'the new appcast item is complete' "$T/ac.out" \
+    || fail "appcast_check ($label): unexpected stdout: $(cat "$T/ac.out")"
+}
+
+appcast_refuse() {  # appcast_refuse <label> <xml> <expected_err>
+  local label="$1" xml="$2" expected="$3"
+  if python3 -I "$APPCAST_CHECK" "$xml" "$TEST_URL" "$TEST_LEN" "$TEST_VER" "$T/prior-appcast.xml" >"$T/ac.out" 2>"$T/ac.err"; then
+    fail "appcast_check ($label): accepted unexpectedly"
+  fi
+  grep -qF "$expected" "$T/ac.err" \
+    || fail "appcast_check ($label): refused for another reason: $(cat "$T/ac.err")"
+}
+
+# Positive case: single <channel> with exact direct-child <sparkle:bundleIdentifier>.
+write_appcast "$T/ac-ok.xml" '    <sparkle:bundleIdentifier>com.nyanako.inputmethod.shanjie</sparkle:bundleIdentifier>' ''
+appcast_accept "valid bundleIdentifier" "$T/ac-ok.xml"
+
+# Negative 1: missing <sparkle:bundleIdentifier>.
+write_appcast "$T/ac-missing.xml" '' ''
+appcast_refuse "missing bundleIdentifier" "$T/ac-missing.xml" "bundleIdentifier"
+
+# Negative 2: wrong <sparkle:bundleIdentifier>.
+write_appcast "$T/ac-wrong.xml" '    <sparkle:bundleIdentifier>com.example.other</sparkle:bundleIdentifier>' ''
+appcast_refuse "wrong bundleIdentifier" "$T/ac-wrong.xml" "bundleIdentifier"
+
+# Negative 3: extra <sparkle:bundleIdentifier> alongside shipping ID.
+write_appcast "$T/ac-extra.xml" $'    <sparkle:bundleIdentifier>com.nyanako.inputmethod.shanjie</sparkle:bundleIdentifier>\n    <sparkle:bundleIdentifier>com.example.extra</sparkle:bundleIdentifier>' ''
+appcast_refuse "extra bundleIdentifier" "$T/ac-extra.xml" "bundleIdentifier"
+
+# Negative 4: duplicate shipping <sparkle:bundleIdentifier>.
+write_appcast "$T/ac-dup.xml" $'    <sparkle:bundleIdentifier>com.nyanako.inputmethod.shanjie</sparkle:bundleIdentifier>\n    <sparkle:bundleIdentifier>com.nyanako.inputmethod.shanjie</sparkle:bundleIdentifier>' ''
+appcast_refuse "duplicate bundleIdentifier" "$T/ac-dup.xml" "bundleIdentifier"
+
+# Negative 5: <sparkle:bundleIdentifier> nested inside <item> instead of direct child of <channel>.
+write_appcast "$T/ac-item-nested.xml" '' '      <sparkle:bundleIdentifier>com.nyanako.inputmethod.shanjie</sparkle:bundleIdentifier>'
+appcast_refuse "item-nested bundleIdentifier" "$T/ac-item-nested.xml" "bundleIdentifier"
+
+# Negative 6: multiple <channel> elements.
+cat > "$T/ac-two-channels.xml" <<EOF
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <sparkle:bundleIdentifier>com.nyanako.inputmethod.shanjie</sparkle:bundleIdentifier>
+    <item>
+      <sparkle:version>$TEST_VER</sparkle:version>
+      <description sparkle:format="markdown">- Test release notes</description>
+      <enclosure url="$TEST_URL" length="$TEST_LEN" type="application/octet-stream" sparkle:edSignature="BBBB"/>
+    </item>
+    <item>
+      <sparkle:version>1.3.1</sparkle:version>
+      <enclosure url="$PRIOR_URL" length="11111" type="application/octet-stream" sparkle:edSignature="AAAA"/>
+    </item>
+  </channel>
+  <channel>
+    <sparkle:bundleIdentifier>com.example.evil</sparkle:bundleIdentifier>
+  </channel>
+</rss>
+EOF
+appcast_refuse "two channels" "$T/ac-two-channels.xml" "<channel>"
+
+echo "sparkle-notes: $count release notes + synthetic cases + appcast_check ok"

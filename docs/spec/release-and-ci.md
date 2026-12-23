@@ -269,7 +269,7 @@
 - 每個 GitHub Release 的說明本文是 repo 裡的一個檔：`docs/releases/<tag>.md`，檔名就是 tag（`v0.6.1.md`、資料類 Release 則是 `sj-lm-7-9.7m.md` 這類）。繁體中文、手寫；標題不在檔內（App 版標題由 `release.yml` 給「善解 <版本>」，資料類 Release 建立時另給）。
 - 不用 `--generate-notes`；repo 以此檔為準：在網頁上改了說明，要同步回這個檔。
 - 推 `v*` tag 之前，說明檔先寫好、經 PR 合併到 `main`；跨版本基準測試與保留集也要先跑完、結果進 `main`（量法見 `docs/spec/evaluation.md`）。
-- 說明檔同時是 Sparkle feed 的內嵌發版說明：`sign` 在推 tag 時會透過內嵌於 `release.yml` 的 Python 片段（`# sparkle_notes:begin` 至 `# sparkle_notes:end`，維持 `sign` 不執行 repo 程式的信任邊界）先濾除 GitHub Release 專用的「下載哪一個檔」區塊（從 `**下載哪一個檔**` 或標題至第一個頂層條列或標題之間，含下載表格與 Windows 未簽章 `[!WARNING]` 提示），並拒絕任何殘留的 Markdown 表格或 GitHub 提示框（`> [!NOTE]`／`[!WARNING]` 等）後，才以 markdown 嵌進新的 appcast 項目（Sparkle 2.10.0 的純文字視圖 `SUTextViewReleaseNotesView` 不支援 `NSTextTable`，會吃掉表格字元卻為每個儲存格補換行造成大片空白，亦會原字印出 `[!WARNING]`）。
+- 說明檔同時是 Sparkle feed 的內嵌發版說明：`sign` 在推 tag 時會透過內嵌於 `release.yml` 的 Python 片段（`# sparkle_notes:begin` 至 `# sparkle_notes:end`，維持 `sign` 不執行 repo 程式的信任邊界）先濾除 GitHub Release 專用的「下載哪一個檔」區塊（從 `**下載哪一個檔**` 或標題至第一個頂層條列或標題之間，含下載表格與 Windows 未簽章 `[!WARNING]` 提示），並拒絕任何殘留的 Markdown 表格或 GitHub 提示框（`> [!NOTE]`／`[!WARNING]` 等）後，才以 markdown 嵌進新的 appcast 項目（Sparkle 2.11.1 的純文字視圖 `SUTextViewReleaseNotesView` 不支援 `NSTextTable`，會吃掉表格字元卻為每個儲存格補換行造成大片空白，亦會原字印出 `[!WARNING]`）。
 - 草稿標記：說明檔在 Release 建好之前可以有「〔草稿…〕」一行；建 Release 前要先用 PR 拿掉。資料類 Release 的建立指令前先跑 `! grep -q '〔草稿' docs/releases/<tag>.md`，有標記就停。這一條只寫在 `docs/releases/README.md` 的流程裡，`release.yml` 不檢查。
 
 ### 5.5 `publish`：建立 Release 與 Latest
@@ -294,7 +294,7 @@
 ## 6. 驗證
 
 - 關卡腳本：`scripts/test-check-ci-gate.sh`（CI 的 `shell` job 跑）。
-- Sparkle 內嵌發版說明過濾：`scripts/test-sparkle-notes.sh`（CI 的 `changes` job 跑，每個 PR 與 `main` push 皆執行，含只改 `docs/releases/v*.md` 的發版 PR；抽出 `release.yml` 裡 `# sparkle_notes:begin` 至 `# sparkle_notes:end` 的實作，逐一驗證 repo 內所有 `docs/releases/v[0-9]*.md` 以及表格／提示框／邊界惡意輸入皆 fail-closed）。
+- Sparkle 內嵌發版說明過濾與 appcast 驗證：`scripts/test-sparkle-notes.sh`（CI 的 `changes` job 跑，每個 PR 與 `main` push 皆執行，含只改 `docs/releases/v*.md` 的發版 PR；抽出 `release.yml` 裡 `# sparkle_notes:begin` 至 `# sparkle_notes:end` 逐一驗證 repo 內所有 `docs/releases/v[0-9]*.md` 以及表格／提示框／邊界惡意輸入皆 fail-closed，並抽出 `# appcast_check:begin` 至 `# appcast_check:end` 驗證單一 `<channel>` 直接子節點 `<sparkle:bundleIdentifier>` 的正反案例）。
 - 說明檔關卡：`release.yml` 的 shell 片段沒有單獨的測試；改它時抽出來在本機跑四種情況：檔案不存在（結束碼非 0、訊息含檔名）、只有空白（非 0）、有內容（0）、`workflow_dispatch`（0，不檢查）。
 - `rg -- '--generate-notes' .github` 不得有輸出。
 - 推 tag 後核對：Release 本文等於說明檔、Latest 標在對的版本；`main` 的 `appcast.xml` 有這一版的項目；`main` 的 `windows-update.txt` 用用戶端的程式驗過、版本是這一版（步驟見 `docs/releases/README.md` 與 `docs/spec/install-and-update.md`）。
@@ -323,7 +323,7 @@
 | `scripts/test-install-ime.sh` | 在暫存 HOME 用只會 `exit 1` 的假 app 跑 `install-ime.sh` 的檔案處理（`SHANJIE_INSTALL_FILES_ONLY=1`，不結束行程、不註冊）；`lsregister`、`pkill`、`pgrep` 換成只記錄呼叫的替身，每個情況都斷言沒被呼叫 |
 | `make bundle` ＋ `scripts/check-app.sh` | 不帶參數時組出開發版 `build/善解（開發版）.app`；`make bundle BUNDLE_ID=com.nyanako.inputmethod.shanjie` 組出正式版 `build/善解輸入法.app`（多一份 `container-migration.plist`）。兩者都用 ad-hoc 簽章，輸入法本體帶 App 沙盒的四個 entitlements，`Contents/Helpers` 各帶 `善解更新.app` 與沒有 entitlements 的 `善解輸入法`。要檢查的 ID 由 `EXPECTED_BUNDLE_ID` 給（沒給時是正式 ID）；`SKIP_RUN=1` 只做 check 2、3、不執行 bundle；`CI` 以外遇到正式 ID 時 check 6 拒絕執行 |
 | `scripts/check-entitlements.sh <app>` | entitlements 經 `plutil` 正規化後必須整份等於四個鍵：`app-sandbox`、`network.client`、`files.user-selected.read-only`、mach-register `[<ID>_Connection]`（也要等於 `InputMethodConnectionName`）；`Contents/Helpers/善解設定.app` 的必須整份等於 `app-sandbox`、`inherit` 兩個鍵。`check-app.sh` check 3 呼叫它；`release.yml` 的 `verify()` 有同一套比對的副本。只讀，不執行 bundle |
-| `scripts/test-sandbox-mutations.sh [app]` | 正式 ID 組建的 36 份複本各改一處，各自要讓 `check-entitlements.sh` 或 `check-app.sh`（`SKIP_RUN=1`）照預期失敗或通過；複本放在暫存目錄，從不執行 |
+| `scripts/test-sandbox-mutations.sh [app]` | 正式 ID 組建的 41 份複本各改一處，各自要讓 `check-entitlements.sh` 或 `check-app.sh`（`SKIP_RUN=1`）照預期失敗或通過；複本放在暫存目錄，從不執行 |
 | `scripts/test-sandbox-migration.sh`（只在 CI） | 沒有清單的組建不搬資料、正式 ID 的組建把學習資料與偏好設定搬進 container、只搬一次。`CI` 不是 `true`、`HOME` 不是帳號的家目錄、或資料已經存在時拒絕，什麼都不寫、不啟動。**不要在自己的機器上跑**：成功時學習資料就在正式版的 container 裡了 |
 | `scripts/test-render-cask.sh` | `render-cask.sh`：正常參數只改 cask 範本的 `version`、`sha256` 兩行；參數格式不對、範本缺行或重複、範本不存在時一律 exit 1 且沒有輸出；用 Homebrew 的載入器確認 cask 的 `postflight_steps` 剛好有一個 `match: :full` 的 `terminate_process`，再用 `pgrep -f` 比對替身行程 |
 | Homebrew cask 樣式 | 指令照 `ci.yml` 的「Homebrew cask」步驟：用佔位值產生 cask，放在某個 `Casks/` 資料夾下跑 `brew style`（`brew` 只在路徑含 `Casks/` 時套用 cask 規則） |
