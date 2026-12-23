@@ -34,7 +34,8 @@ fn against_the_definitions(idx: &IndexCore, base: &crate::Lexicon, lm: &Lm) {
         v.dedup();
         v
     };
-    assert_eq!(res.sids.keys, all);
+    assert_eq!((0..res.sids.len()).map(|s| (res.sids.symbols(s).to_vec(), res.sids.keys[s].2)).collect::<Vec<_>>(), all);
+    assert!(all.iter().enumerate().all(|(i, k)| res.sids.find(&k.0, k.1) == Some(i)) && res.sids.find(&['x'], None).is_none());
     for (i, &pos) in order.iter().enumerate() {
         place[pos] = i as u32;
         assert_eq!(le32(sec(RX), 4 * i) as usize, pos, "rx[{i}]");

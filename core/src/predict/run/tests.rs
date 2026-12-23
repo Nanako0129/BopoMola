@@ -1,0 +1,288 @@
+//! The row from the runs against the scan it replaces: the same entries, readings, tiers and score bits in the same order, over toys that hold every
+//! odd case and over the shipped data with several sets of packs.
+
+use super::super::*;
+use super::*;
+use crate::engine::{capping_overlay, load_lexicon_packs, read_packs_detailed, PACK_ALL, PACK_OOV};
+use std::path::PathBuf;
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % n
+    }
+}
+
+/// How many rows were compared, how many of them the runs answered, and how many items they had.
+#[derive(Default, Debug)]
+struct Tally {
+    rows: usize,
+    run: usize,
+    items: usize,
+}
+
+type Item = (u32, bool, String, u64, usize, Vec<String>);
+
+fn items(idx: &Index, row: Row) -> Vec<Item> {
+    row.into_iter().map(|(h, s, t)| (h.0.wix, h.1, idx.hword(h).to_string(), s.to_bits(), t, idx.reading_names(h))).collect()
+}
+
+/// One query both ways. The buffers are the caller's, as the engine keeps them from query to query.
+fn same(t: &mut Tally, idx: &Index, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, sc: &mut ScanScratch) {
+    t.rows += 1;
+    let Some(new) = idx.row_run(lm, cfg, v, q, &mut sc.run) else { return };
+    t.run += 1;
+    let (new, old) = (items(idx, new), items(idx, row_general_scan(idx, lm, cfg, v, q, sc)));
+    t.items += old.len();
+    if new != old {
+        let at = old.iter().zip(&new).position(|(a, b)| a != b).unwrap_or(old.len().min(new.len()));
+        panic!("{v:?} [{}] K {} most {:?}: {} items, {} from the scan; first difference at {at}: {:?}, the scan {:?}", units_str(q.units), q.limit, q.max_chars, new.len(), old.len(), new.get(at), old.get(at));
+    }
+}
+
+fn prefix_units(idx: &Index) -> Vec<Unit> {
+    let mut p: Vec<Vec<char>> = idx.core.order.res.prefixes.iter().chain(&idx.order.prefixes).cloned().collect();
+    p.sort();
+    p.dedup();
+    p.into_iter().map(|chars| Unit { chars, done: false, tone: None }).collect()
+}
+
+fn syllable_units(idx: &Index) -> Vec<Unit> {
+    idx.core.syls.iter().chain(idx.layer.iter().flat_map(|l| &l.syls)).flatten().map(|y| Unit { chars: y.chars.clone(), done: true, tone: y.tone }).collect()
+}
+
+/// Units of two to `most` syllables out of the index's own readings, the last one cut to a prefix or finished, some with another tone.
+fn long_units(idx: &Index, n: usize, most: usize, rng: &mut Rng) -> Vec<Vec<Unit>> {
+    let core = idx.core.ents.len();
+    let total = core + idx.layer.as_ref().map_or(0, |l| l.ents.len());
+    let mut out = Vec::new();
+    while out.len() < n {
+        let i = rng.below(total);
+        let h = if i < core { Hit(idx.core.ents.get(i), false) } else { Hit(idx.layer.as_ref().unwrap().ents[i - core], true) };
+        let mut us: Vec<Unit> = idx.hsyl_ids(h).iter().filter_map(|s| idx.syl(s)).map(|y| Unit { chars: y.chars.clone(), done: true, tone: y.tone }).collect();
+        if us.len() < 2 {
+            continue;
+        }
+        us.truncate(2 + rng.below(us.len().min(most) - 1));
+        if rng.below(8) == 0 {
+            let k = rng.below(us.len());
+            us[k].tone = [None, Some('ˊ'), Some('ˇ'), Some('ˋ')][rng.below(4)];
+        }
+        if rng.below(4) != 0 {
+            let l = us.last_mut().unwrap();
+            let k = 1 + rng.below(l.chars.len());
+            l.chars.truncate(k);
+            (l.done, l.tone) = (false, None);
+        }
+        out.push(us);
+    }
+    out
+}
+
+// ---------- toys ----------
+
+/// Words with ties, several readings, lengths over the limits, first characters shared between syllables, and words the model lacks.
+const WORDS: [&str; 14] = ["一", "一丁", "丁", "丁一", "七", "七七", "上", "上一", "下", "不", "不一", "丐", "丑", "且"];
+
+/// `empty`: some edges with count 0, which only a version 1 model can have; their words are successors without a count. The others are of version 1 or 2, drawn; in
+/// version 2 the sentence end has no row.
+fn toy_model(sides: bool, empty: bool, rng: &mut Rng) -> Lm {
+    let mut known: Vec<&str> = WORDS.iter().copied().filter(|w| !["丐", "丁一"].contains(w)).collect();
+    known.sort_unstable();
+    let all: Vec<&str> = ["<s>", "</s>"].into_iter().chain(known).collect();
+    let uni: Vec<u64> = (0..all.len()).map(|i| if i < 2 { 0 } else { 1 + i as u64 % 3 }).collect();
+    let two = !empty && rng.below(2) == 0;
+    // A third of the edges missing, the word 3 without a row.
+    let count = |c: usize, r: usize| if c == 3 || two && c == 1 { 0 } else { r as u32 };
+    let rows: Vec<Vec<(u32, u32)>> = (0..all.len()).map(|c| (1..all.len() as u32).map(|w| (w, count(c, [0, 0, 1, 2, 3, 3][rng.below(6)]))).filter(|e| e.1 != 0 || empty && e.0 % 3 == 0 && c != 3).collect()).collect();
+    let ctxs: Vec<(u32, u64, &[(u32, u32)])> = rows.iter().enumerate().filter(|(_, r)| !r.is_empty()).map(|(c, r)| (c as u32, r.iter().map(|e| e.1 as u64).sum::<u64>() + 2, &r[..])).collect();
+    let model = if two { crate::lm::tests::lm_v2_bytes(&all, &uni, &ctxs) } else { crate::lm::tests::lm_bytes(&all, &uni, &ctxs) };
+    if !sides {
+        return Lm::parse(&model).unwrap();
+    }
+    let cls: Vec<u16> = (0..all.len()).map(|i| if i < 2 || i % 5 == 0 { 0xFFFF } else { i as u16 % 3 }).collect();
+    let emit: Vec<f64> = (0..all.len()).map(|i| if cls[i] == 0xFFFF { 0.0 } else { 0.1 + i as f64 / 40.0 }).collect();
+    let pc: Vec<f64> = (0..25).map(|i| 0.05 + (i * 7 % 11) as f64 / 20.0).collect();
+    let mut lm = Lm::parse_with_classes(&model, &crate::lm::test_classes(&model, 2, 0.3, &cls, &emit, &pc)).unwrap();
+    lm.add_kn(&crate::lm::test_kn(&model, 0.6, &(0..all.len() as u32).map(|i| i * 3 % 7).collect::<Vec<_>>())).unwrap();
+    lm
+}
+
+/// Up to `n` rows, no word twice under a reading (the lexicon refuses that).
+fn rows_of(n: usize, sep: [&str; 3], rng: &mut Rng) -> Vec<String> {
+    const SYLS: [&str; 9] = ["ㄅ", "ㄅㄚ", "ㄅㄚˋ", "ㄅㄞ", "ㄇㄚ", "ㄇㄚ˙", "ㄉㄧㄚ", "ㄉㄧ", "ㄉㄚˇ"];
+    (0..n)
+        .map(|_| {
+            let w = WORDS[rng.below(WORDS.len())];
+            let r: Vec<&str> = w.chars().map(|_| SYLS[rng.below(SYLS.len())]).collect();
+            ((r.join("-"), w), 2 + rng.below(3))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>()
+        .into_iter()
+        .map(|((r, w), lp)| format!("{r}{}{w}{}-{lp}{}\n", sep[0], sep[1], sep[2]))
+        .collect()
+}
+
+/// A pack may add words to a reading the core has, not a word the reading has.
+fn adds(base: &str, row: &str) -> bool {
+    let mut f = row.split('\t');
+    let head = format!("{} {} ", f.next().unwrap(), f.next().unwrap());
+    !base.lines().any(|l| l.starts_with(&head))
+}
+
+/// Every prefix, syllable and pair of units after every word, for small and large `K`, with and without a length limit, over random lexicons with and
+/// without a layer and side files, with readings the list leaves out.
+#[test]
+fn the_runs_give_the_scans_rows_on_random_small_lexicons() {
+    let mut rng = Rng(0x5eed);
+    let (mut t, mut start_rows, mut left_out, mut replaced) = (Tally::default(), 0, 0, 0);
+    let mut sc = ScanScratch::default();
+    for round in 0..60 {
+        let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
+        let base: String = rows_of(30, [" ", " ", ""], &mut rng).into_iter().collect();
+        let core = Arc::new(Lexicon::parse(&base).unwrap());
+        let pack: String = rows_of(8, ["\t", "\t", "\tacg"], &mut rng).into_iter().filter(|l| adds(&base, l)).collect();
+        let (lex, pack) = if round % 2 == 0 { (core.clone(), String::new()) } else { (Arc::new(core.with_layer(&pack).unwrap()), pack) };
+        // Some of the base's own rows, tagged as readings the prediction list leaves out.
+        let refill: String = base.lines().filter(|_| rng.below(6) == 0).map(|l| l.splitn(3, ' ').collect::<Vec<_>>()).map(|c| format!("{}\t{}\t{}\trefill\n", c[0], c[1], c[2])).collect();
+        let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
+        let idx = capped.predict_index(&lm);
+        left_out += idx.excl.len();
+        replaced += idx.layer.as_ref().map_or(0, |l| l.dead_ents.iter().map(|w| w.count_ones()).sum());
+        let mut units: Vec<Vec<Unit>> = prefix_units(idx).into_iter().chain(syllable_units(idx)).map(|u| vec![u]).collect();
+        units.extend(syllable_units(idx).iter().flat_map(|a| prefix_units(idx).into_iter().chain(syllable_units(idx)).map(move |b| vec![a.clone(), b])));
+        units.push(vec![Unit { chars: vec!['ㄓ'], done: false, tone: None }]);
+        // Half of the rounds without the sentence start's table, so that its row is walked too.
+        if round % 4 < 2 {
+            idx.start_totals(&lm);
+        }
+        let before = START_ROWS.with(|c| c.get());
+        for profile in [Profile::Chat, Profile::Formal] {
+            for v in ["<s>", "無"].into_iter().chain(WORDS) {
+                for us in &units {
+                    for (limit, max_chars) in [(1, None), (3, None), (27, None), (40, None), (2, Some(1)), (9, Some(2)), (9, Some(0))] {
+                        same(&mut t, idx, &lm, lm.scoring(profile), v, &Query { units: us, mode: Mode::P, limit, max_chars }, &mut sc);
+                    }
+                }
+            }
+        }
+        start_rows += START_ROWS.with(|c| c.get()) - before;
+    }
+    println!("runs: {t:?}, {start_rows} from the sentence start's table, {left_out} readings left out, {replaced} entries replaced");
+    assert_eq!(t.rows, t.run, "every one of them is a run");
+    assert!(t.items > 500_000 && start_rows > 1_000 && left_out > 100 && replaced > 100, "premises");
+}
+
+/// The queries that are not runs go to the scan.
+#[test]
+fn abbreviations_and_other_lambdas_are_no_runs() {
+    let mut rng = Rng(7);
+    let lm = toy_model(true, false, &mut rng);
+    let capped = CappedLexicon::new(Arc::new(Lexicon::parse(&rows_of(30, [" ", " ", ""], &mut rng).into_iter().collect::<String>()).unwrap()), "", &lm, None).unwrap();
+    let (idx, mut sc) = (capped.predict_index(&lm), RunScratch::default());
+    let chat = lm.scoring(Profile::Chat);
+    let mut run = |cfg: Scoring, units: &str, mode: Mode, limit: usize| idx.row_run(&lm, cfg, "一", &Query { units: &parse_units(units).unwrap(), mode, limit, max_chars: None }, &mut sc).is_some();
+    let (one, closed, both, open) = ("ㄅ/0/", "ㄅㄚ/1/ˋ", "ㄅㄚ/1/ˋ ㄇ/0/", "ㄅ/0/ ㄇ/0/");
+    assert!(run(chat, one, Mode::P, 9) && run(chat, one, Mode::PA, 9), "one open unit reads the same in both modes");
+    assert!(run(chat, closed, Mode::P, 9) && run(chat, closed, Mode::PA, 9), "so does a finished one");
+    assert!(run(chat, both, Mode::P, 9) && !run(chat, both, Mode::PA, 9), "a finished unit before the open one: abbreviated it takes any tone");
+    assert!(!run(chat, open, Mode::P, 9) && !run(chat, open, Mode::PA, 9), "an open unit before another");
+    assert!(!run(chat, closed, Mode::PT, 9) && !run(chat, one, Mode::P, 0));
+    assert!(!run(0.5.into(), one, Mode::P, 9), "a bare lambda");
+    assert!(!run(Scoring { lam: 0.4, ..chat }, one, Mode::P, 9), "another lambda");
+}
+
+// ---------- the shipped data ----------
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+/// The sentence start, two words the model lacks, the words with the longest rows, and `each` of every other kind of row.
+fn contexts(lm: &Lm, longest: usize, each: usize, rng: &mut Rng) -> Vec<String> {
+    let deg: Vec<(usize, bool)> = (0..lm.vocab_len()).map(|i| lm.plain_ctx(lm.context_of(&word_of(lm, i)))).map(|p| (p.degree(), p.cv.is_some())).collect();
+    let mut by: Vec<usize> = (2..deg.len()).collect();
+    by.sort_by_key(|&i| std::cmp::Reverse(deg[i].0));
+    let mut out: Vec<String> = ["<s>", "\u{1}no-such-word", "ZZZZ"].map(String::from).to_vec();
+    out.extend(by[..longest].iter().map(|&i| word_of(lm, i)));
+    let kinds: [&dyn Fn((usize, bool)) -> bool; 6] =
+        [&|d| (1000..5000).contains(&d.0), &|d| (65..1000).contains(&d.0), &|d| (1..65).contains(&d.0) && d.1, &|d| d.0 > 0 && !d.1, &|d| d.0 == 0 && d.1, &|d| d.0 == 0 && !d.1];
+    for of in kinds {
+        let pool: Vec<usize> = (2..deg.len()).filter(|&i| of(deg[i])).collect();
+        out.extend((0..each.min(pool.len())).map(|_| word_of(lm, pool[rng.below(pool.len())])));
+    }
+    out
+}
+
+fn word_of(lm: &Lm, id: usize) -> String {
+    if id < 2 { ["<s>", "</s>"][id].into() } else { lm.test_word(id) }
+}
+
+/// Every prefix after 51 contexts and 500 random ones in part, longer units, and the sentence start with every length limit, for both profiles without
+/// packs, with the default ones, with all, and with six random sets.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and packs: the release core job and make test-rust run it")]
+fn the_runs_give_the_scans_rows_on_the_shipped_data() {
+    let mut rng = Rng(20261223);
+    let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
+    let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();
+    let ctxs = contexts(&lm, 12, 6, &mut rng);
+    assert_eq!(ctxs.len(), 51);
+    let more: Vec<String> = (0..500).map(|_| word_of(&lm, 2 + rng.below(lm.vocab_len() - 2))).collect();
+    let masks: Vec<u32> = [0, 29, PACK_ALL].into_iter().chain((0..6).map(|_| rng.below(PACK_ALL as usize + 1) as u32 & PACK_ALL)).collect();
+    let seeds: Vec<(usize, u32, u64)> = masks.iter().enumerate().map(|(i, &m)| (i, m, rng.below(1 << 30) as u64)).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let one = |(i, mask, seed): (usize, u32, u64)| {
+        let (lex, text) = load_lexicon_packs(&dir, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
+        let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &read_packs_detailed(&packs, mask & PACK_OOV).unwrap(), &lm, None).unwrap();
+        let idx = capped.predict_index(&lm);
+        idx.start_totals(&lm);
+        let (mut rng, mut sc) = (Rng(seed), ScanScratch::default());
+        let (open, done) = (prefix_units(idx), syllable_units(idx));
+        let (mut every, mut start, mut long) = (Tally::default(), Tally::default(), Tally::default());
+        fn q(units: &[Unit], limit: usize, max_chars: Option<usize>) -> Query<'_> {
+            Query { units, mode: Mode::P, limit, max_chars }
+        }
+        for cfg in [Profile::Chat, Profile::Formal].map(|p| lm.scoring(p)) {
+            for u in open.iter().map(std::slice::from_ref) {
+                // The random sets take a part of the contexts.
+                for v in &ctxs[1..] {
+                    if i >= 3 && rng.below(8) != 0 {
+                        continue;
+                    }
+                    same(&mut every, idx, &lm, cfg, v, &q(u, [9, 27][usize::from(rng.below(4) == 0)], None), &mut sc);
+                }
+                let v = &more[rng.below(more.len())];
+                same(&mut every, idx, &lm, cfg, v, &q(u, 27, None), &mut sc);
+                for limit in [9, 27, 40] {
+                    for max_chars in [None, Some(1), Some(2)] {
+                        same(&mut start, idx, &lm, cfg, "<s>", &q(u, limit, max_chars), &mut sc);
+                    }
+                }
+            }
+            for u in done.iter().map(std::slice::from_ref) {
+                let v = &ctxs[rng.below(ctxs.len())];
+                same(&mut long, idx, &lm, cfg, v, &q(u, 9, None), &mut sc);
+            }
+            for us in long_units(idx, if i < 3 { 3000 } else { 500 }, 4, &mut rng) {
+                let v = &ctxs[rng.below(ctxs.len())];
+                same(&mut long, idx, &lm, cfg, v, &q(&us, [9, 27][rng.below(2)], [None, None, Some(2), Some(3)][rng.below(4)]), &mut sc);
+            }
+        }
+        let table = START_ROWS.with(|c| c.replace(0));
+        println!("mask {mask}: prefixes {every:?}, sentence start {start:?} ({table} from the table), longer {long:?}; {:?}", idx.order.field_bytes());
+        assert_eq!((every.rows, start.rows, long.rows), (every.run, start.run, long.run));
+        // K 9 and 27 without a limit come from the table; 40, and any length limit, are walked.
+        assert_eq!(table, open.len() * 2 * 2, "mask {mask}");
+    };
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some(&x) = seeds.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    one(x);
+                }
+            });
+        }
+    });
+}

@@ -16,6 +16,8 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+pub(crate) mod row;
+
 pub const LAMBDA_CHAT: f64 = 0.5;
 pub const LAMBDA_FORMAL: f64 = 0.7;
 /// Words the corpus never saw are pushed down by this much (lm.py UNSEEN_OVERLAY_PENALTY).
@@ -2718,6 +2720,11 @@ impl Lm {
         [of(Profile::Chat, pb[0]), of(Profile::Formal, pb[1])]
     }
 
+    /// The scores of `cfg` in the context `ctx`, for words whose side fields the caller has read (`rec` of the prediction index).
+    pub(crate) fn scores(&self, cfg: Scoring, ctx: Ctx) -> Scores<'_> {
+        Scores { ctx: self.plain_ctx(ctx), lam: cfg.lam, beta: self.kn_beta_of(cfg), total: self.kn.as_ref().map_or(1, |k| k.total), row: std::cell::OnceCell::new() }
+    }
+
     /// What `prob_back` reads of a context, for a caller that adds its value over a word set in pieces (contract slowkey-1 §1.1).
     pub(crate) fn plain_ctx(&self, ctx: Ctx) -> PlainCtx<'_> {
         let cv = (ctx.cv != NO_CLASS).then_some(ctx.cv as usize);
@@ -3259,6 +3266,60 @@ impl<'a> LmStartupView<'a> {
     }
 }
 
+/// `Lm::scores`: what `PredCtx::word_by_id_found` gives, bit for bit, from side fields read elsewhere. `p10` is `pow10` of the word's score.
+pub(crate) struct Scores<'a> {
+    pub(crate) ctx: PlainCtx<'a>,
+    lam: f64,
+    beta: Option<f64>,
+    total: u64,
+    /// `PlainCtx::pc_row`, read when a word without an edge first asks for it.
+    row: std::cell::OnceCell<Option<Vec<f64>>>,
+}
+
+impl Scores<'_> {
+    /// `Lm::kn_blend`. `side`: `None` for a word the model lacks.
+    #[inline]
+    fn blend(&self, side: Option<&SideFields>, p10: f64) -> f64 {
+        match (self.beta, side) {
+            (Some(beta), Some(x)) => beta * x.np1 as f64 / self.total as f64 + (1.0 - beta) * p10,
+            _ => p10,
+        }
+    }
+    /// The probability of a word the context's row has with count `k` (0 is as good as no edge). Its id is 2 or more.
+    #[inline]
+    pub(crate) fn seen(&self, k: u32, side: &SideFields, p10: f64) -> f64 {
+        if k == 0 { self.unseen(Some(side), p10) } else { self.ctx.kept(k) + self.ctx.back * self.blend(Some(side), p10) }
+    }
+    /// The probability of a word the row does not have.
+    pub(crate) fn unseen(&self, side: Option<&SideFields>, p10: f64) -> f64 {
+        let pb = self.blend(side, p10);
+        if let (Some(c), Some(x)) = (&self.ctx.lm.classes, side.filter(|x| x.class != NO_CLASS)) {
+            if let Some(row) = self.row.get_or_init(|| self.ctx.pc_row()) {
+                return self.ctx.back * ((1.0 - c.mu) * pb + c.mu * row[x.class as usize] * x.emit);
+            }
+        }
+        self.ctx.back * pb
+    }
+    #[inline]
+    pub(crate) fn term(&self, p: f64, lp: f64) -> f64 {
+        word_term(self.lam, p, lp)
+    }
+    /// No less than `term`, without the logarithm.
+    #[inline]
+    pub(crate) fn term_most(&self, p: f64, lp: f64) -> f64 {
+        self.lam * log10_most(p) + (1.0 - self.lam) * lp
+    }
+}
+
+/// An upper bound of `log10(x)` for a positive normal `x`: the logarithm of the mantissa lies at most 0.08607133 above the chord.
+#[inline]
+fn log10_most(x: f64) -> f64 {
+    let b = x.to_bits();
+    let e = ((b >> 52) & 0x7ff) as i64 - 1023;
+    let m = f64::from_bits((b & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    (e as f64 + (m - 1.0) + 0.086_071_332_1) * std::f64::consts::LOG10_2 + 1e-9
+}
+
 /// What the scores read of one word in the two side files: `N'` (0 without `kn.sjkn`), the class (`0xFFFF`: none, or no `classes.sjc`) and `emit`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct SideFields {
@@ -3712,8 +3773,6 @@ struct CappedLayer {
 pub struct CappedLexicon {
     /// V3 prediction index, built on first use, with the identity of the model that built it. It shares the capped core's part (`IndexCore`).
     index: OnceLock<(crate::predict::Index, (u64, usize, usize))>,
-    /// The sentence start's seen totals over `index`, with the identity of the model that built them (`start_totals`).
-    starts: OnceLock<(crate::predict::StartTotals, (u64, usize, usize))>,
     base: Arc<Lexicon>,
     core: Arc<CappedCore>,
     layer: CappedLayer,
@@ -4048,6 +4107,11 @@ impl PredExcl {
     #[inline]
     pub(crate) fn has_word(&self, wix: u32) -> bool {
         self.wix_bits.get(wix as usize / 64).is_some_and(|&b| b >> (wix % 64) & 1 == 1)
+    }
+
+    /// The words with a left-out reading, ascending.
+    pub(crate) fn words(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pairs.chunk_by(|a, b| a.0 == b.0).map(|c| c[0].0)
     }
 
     #[inline]
@@ -4522,15 +4586,13 @@ impl CappedLexicon {
     /// loads a model or switches packs (`digit_env`), so no key builds them. They live as long as this lexicon (`Engine::trim_memory` keeps them).
     /// Later calls must pass the same model, as for `predict_index`.
     pub(crate) fn start_totals(&self, lm: &Lm) -> &crate::predict::StartTotals {
-        let (t, built_for) = self.starts.get_or_init(|| (self.predict_index(lm).start_totals(lm), lm.identity()));
-        debug_assert!(*built_for == lm.identity(), "the sentence-start totals were built for another model");
-        t
+        self.predict_index(lm).start_totals(lm)
     }
 
     /// Whether `start_totals` has built its table (tests).
     #[cfg(test)]
     pub(crate) fn has_start_totals(&self) -> bool {
-        self.starts.get().is_some()
+        self.index.get().is_some_and(|(idx, _)| idx.has_start_totals())
     }
 
     /// Whether what a load built over `o` is what it built over this lexicon (the index, the sentence start's totals, the legal tails, the capped
@@ -4594,7 +4656,7 @@ impl CappedLexicon {
         if !core.all_found() {
             return None;
         }
-        Some(CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), packs: core.packs.clone(), built_for: core.built_for, base, core: Arc::new(core), layer: CappedLayer::default(), reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) })
+        Some(CappedLexicon { index: OnceLock::new(), packs: core.packs.clone(), built_for: core.built_for, base, core: Arc::new(core), layer: CappedLayer::default(), reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) })
     }
 
     /// The capped lexicon of `base` over a capped core that is already built (`core`: of the same lexicon core and the same model, capped with
@@ -4634,7 +4696,7 @@ impl CappedLexicon {
     }
 
     fn over(base: Arc<Lexicon>, core: Arc<CappedCore>, layer: CappedLayer, packs: Vec<(u32, u32)>, lm: &Lm) -> CappedLexicon {
-        CappedLexicon { index: OnceLock::new(), starts: OnceLock::new(), built_for: lm.identity(), base, core, layer, packs, reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) }
+        CappedLexicon { index: OnceLock::new(), built_for: lm.identity(), base, core, layer, packs, reading: None, reading_active: std::sync::atomic::AtomicBool::new(true), boost: None, boost_on: std::sync::atomic::AtomicBool::new(true), boost_value: std::sync::atomic::AtomicU64::new(WORD_BOOST.to_bits()) }
     }
 
     /// The layer's readings capped (`class` as `cap_part` takes it; `has_pack`: whether any word can be exempt or forced), its demotions

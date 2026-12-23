@@ -4,7 +4,7 @@
 
 use crate::digits::DigitTable;
 use crate::english_next::Followers;
-use crate::lm::{CappedLexicon, Ctx, Lm, PlainCtx, Scoring};
+use crate::lm::{CappedLexicon, Ctx, Lm, PlainCtx, Profile, Scoring};
 use crate::predidx::Image;
 use crate::{KeyIds, Lexicon, WordBuf};
 use std::borrow::Borrow;
@@ -12,6 +12,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
+
+mod run;
 
 const TONES: [char; 4] = ['ˊ', 'ˇ', 'ˋ', '˙'];
 
@@ -1107,7 +1109,19 @@ struct IndexLayer {
     lpz: LayerLpz,
 }
 
+/// `Index::rk` of a core reading.
+#[inline]
+fn core_rk(rd: u32) -> u64 {
+    (rd as u64) << 32 | u32::MAX as u64
+}
+
 impl IndexLayer {
+    /// `Index::rk` of a reading of the layer.
+    #[inline]
+    fn rk(&self, rd: u32) -> u64 {
+        (self.ins[rd as usize] as u64) << 32 | rd as u64
+    }
+
     #[inline]
     fn bucket_slice(&self, prefix: &[char]) -> Option<&[u32]> {
         let &(off, len) = self.by_prefix_keys.get(prefix)?;
@@ -1217,6 +1231,10 @@ pub struct Index {
     lex: Arc<Lexicon>,
     /// The readings the zhuyin prediction list leaves out (`lm::PredExcl`, the capped core's); `tiered` skips them.
     excl: Arc<crate::lm::PredExcl>,
+    /// The layer's entries in reading order, and what the packs change for the core's words (`run`).
+    order: run::LayerOrder,
+    /// Made when the engine loads a model or switches packs, so no key makes it.
+    starts: std::sync::OnceLock<StartTotals>,
 }
 
 /// The core part's fields are the index's own for a lexicon without a layer (the tests read them so).
@@ -1429,6 +1447,7 @@ pub(crate) struct ScanScratch {
     seen: HashSet<u32>,
     merge: MergeScratch,
     ahead: Ahead,
+    run: run::RunScratch,
 }
 
 /// The entries of the two parts' position lists in index order: a merge of two sorted runs, the core's entries of a replaced reading left out.
@@ -1651,7 +1670,9 @@ impl Index {
     /// The index of `capped` over the core's part `core` (of the same capped core).
     pub(crate) fn over(core: Arc<IndexCore>, capped: &CappedLexicon, lm: &Lm) -> Index {
         let layer = capped.base().has_layer().then(|| IndexLayer::new(&core, capped, lm));
-        Index { core, layer, lex: capped.base().clone(), excl: capped.pred_excl().clone() }
+        let (lex, excl) = (capped.base().clone(), capped.pred_excl().clone());
+        let order = run::LayerOrder::build(&core, layer.as_ref(), &lex, &excl, lm);
+        Index { core, layer, lex, excl, order, starts: Default::default() }
     }
 
     /// Whether `chars` equals a syllable in `syls` once its tone is stripped (docs/spec/prediction.md §6).
@@ -1706,8 +1727,8 @@ impl Index {
     #[inline]
     fn rk(&self, h: Hit) -> u64 {
         match (&self.layer, h.1) {
-            (Some(l), true) => (l.ins[h.0.rd as usize] as u64) << 32 | h.0.rd as u64,
-            _ => (h.0.rd as u64) << 32 | u32::MAX as u64,
+            (Some(l), true) => l.rk(h.0.rd),
+            _ => core_rk(h.0.rd),
         }
     }
 
@@ -2380,12 +2401,24 @@ pub(crate) struct StartTotals {
     /// The context the totals are of: `Lm::context_of("<s>")`.
     cx: Ctx,
     tot: Box<[[f64; 2]]>,
+    /// The best words of the row per prefix; `None` when the prefixes have no numbers, or the row has an edge without a count.
+    rows: Option<run::StartRows>,
 }
 
 impl StartTotals {
     #[cfg(test)]
     pub(crate) fn same_as(&self, o: &StartTotals) -> bool {
-        self.cx == o.cx && self.tot.iter().flatten().map(|x| x.to_bits()).eq(o.tot.iter().flatten().map(|x| x.to_bits()))
+        let rows = match (&self.rows, &o.rows) {
+            (Some(a), Some(b)) => a.same_as(b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.cx == o.cx && self.tot.iter().flatten().map(|x| x.to_bits()).eq(o.tot.iter().flatten().map(|x| x.to_bits())) && rows
+    }
+
+    /// The best words after the context `cx` under the prefix numbered `pid`, when `cx` is the sentence start: how many there are, and the places of
+    /// at most `run::START_K` (`run::StartRows`).
+    fn row(&self, cx: Ctx, pid: u32, prof: usize) -> Option<(usize, &[u32])> {
+        self.rows.as_ref().filter(|_| cx == self.cx)?.row(pid, prof)
     }
 
     /// The total of the prefix numbered `pid` in profile slot `prof`, when `cx` is the sentence start.
@@ -2399,58 +2432,56 @@ impl StartTotals {
 }
 
 impl Index {
+    /// The tables of the sentence start, made the first time.
+    pub(crate) fn start_totals(&self, lm: &Lm) -> &StartTotals {
+        self.starts.get_or_init(|| self.build_start_totals(lm))
+    }
+
+    /// The tables made from the layer, made again after a test has changed the layer by hand.
+    #[cfg(test)]
+    pub(crate) fn remake_order(&mut self, lm: &Lm) {
+        self.order = run::LayerOrder::build(&self.core, self.layer.as_ref(), &self.lex, &self.excl, lm);
+        self.starts = Default::default();
+    }
+
+    /// Whether `start_totals` has been asked for (tests).
+    #[cfg(test)]
+    pub(crate) fn has_start_totals(&self) -> bool {
+        self.starts.get().is_some()
+    }
+
     /// The sentence start's seen totals, bit for bit what the walk gives: one walk over the row in ascending model id adds every word to each of its
-    /// prefixes once, with the score `seen_lp` has for the pair. The sweep reads the model, the entries and the lexicon through load-time views, not
-    /// through the block cache the keys use. Empty when the prefixes have no numbers (`lpz_fast`).
-    pub(crate) fn start_totals(&self, lm: &Lm) -> StartTotals {
+    /// prefixes once, with the score `seen_lp` has for the pair; the same walk keeps the best words of the prediction list per prefix. The sweep reads
+    /// the model, the entries and the lexicon through load-time views, not through the block cache the keys use. Empty when the prefixes have no
+    /// numbers (`lpz_fast`).
+    fn build_start_totals(&self, lm: &Lm) -> StartTotals {
         let cx = lm.context_of("<s>");
         if !self.lpz_fast() {
-            return StartTotals { cx, tot: Box::default() };
+            return StartTotals { cx, tot: Box::default(), rows: None };
         }
         let mut tot = vec![[0.0f64; 2]; self.n_pids()].into_boxed_slice();
         let ctx = lm.plain_ctx(cx);
         let pcs = ctx.pc_row();
         let sv = lm.startup_view();
-        let ents = self.core.ents.startup_view();
-        let ents = ents.view();
-        let layer = self.layer.as_ref().map(|l| (l, self.lex.startup_view()));
-        let c = &self.core.lpz;
-        let dead = |pos: u32| self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
-        // `(prefix, best score)` of the word at hand. The core's entries come best first, so the first one of a prefix is its best; the layer's only raise it.
-        let mut best: Vec<(u32, f64)> = Vec::new();
+        let (b, ents, lv) = (self.core.order.load_view(), self.ents_startup_view(), self.lex.startup_view());
+        let word = |h: Hit| lv.word_by_wix(h.0.wix);
+        let walk = run::StartWalk::new(self, &b, ents.view());
+        let scores = [Profile::Chat, Profile::Formal].map(|p| lm.scores(lm.scoring(p), cx));
+        let mut rows = run::StartFill::new(self.n_pids());
+        // The word at hand: its live entries, best first; per prefix the score of the first of them, and the first one the list shows.
+        let (mut live, mut best, mut shown) = (Vec::new(), Vec::<(u32, f64)>::new(), Vec::<(u32, u32, f64)>::new());
+        let mut edges = 0;
         for (wid, k) in sv.seen(&ctx) {
-            best.clear();
-            if let Some(&v) = c.leaf_by_wid.get(wid as usize).filter(|&&v| v != LEAF_NONE) {
-                let (mut pos, mut leaf) = (c.pos_by_wid[wid as usize], u32::from(v & !LEAF_MULTI));
-                loop {
-                    if !dead(pos) {
-                        let lp = ents.get(pos as usize).lp;
-                        let mut x = leaf;
-                        while x != NO_ENT {
-                            if best.iter().all(|b| b.0 != x) {
-                                best.push((x, lp));
-                            }
-                            x = c.parent[x as usize];
-                        }
+            edges += 1;
+            walk.entries(wid, &mut live);
+            (best.clear(), shown.clear());
+            for &(at, lp, left_out) in &live {
+                for &pid in walk.pids(at) {
+                    if best.iter().all(|b| b.0 != pid) {
+                        best.push((pid, lp));
                     }
-                    if v & LEAF_MULTI == 0 {
-                        break;
-                    }
-                    match c.next_leaf(pos) {
-                        Some(n) => (pos, leaf) = n,
-                        None => break,
-                    }
-                }
-            }
-            if let Some((l, lv)) = layer.as_ref().filter(|(l, _)| l.lpz.has_wid(wid)) {
-                for i in l.lpz.of_wid(wid) {
-                    let e = &l.ents[i as usize];
-                    let Some(y) = lv.reading_syl_ids(l.rd_to_lex[e.rd as usize] as usize).first().and_then(|s| self.syl(s)) else { continue };
-                    for pid in (1..=y.chars.len()).filter_map(|j| self.pid(&y.chars[..j])) {
-                        match best.iter_mut().find(|b| b.0 == pid) {
-                            Some(b) => b.1 = b.1.max(e.lp),
-                            None => best.push((pid, e.lp)),
-                        }
+                    if !left_out && shown.iter().all(|b| b.0 != pid) {
+                        shown.push((pid, at, lp));
                     }
                 }
             }
@@ -2464,8 +2495,12 @@ impl Index {
                     *t += ctx.seen_term(k, pb, class.map_or(pb, |(pc, emit)| ctx.mixed(pb, pc, emit)));
                 }
             }
+            for &(pid, at, lp) in &shown {
+                let p = sv.unigram_back_both(Some(wid), lp).map(|pb| run::seen_p(&ctx, k, pb));
+                rows.add(&walk, &word, &scores, pid, at, lp, p);
+            }
         }
-        StartTotals { cx, tot }
+        StartTotals { cx, tot, rows: (edges == ctx.degree()).then(|| rows.done()) }
     }
 
     /// Whether the `lp_z` tables could be built (see `LpzCore::fast`).
@@ -2842,7 +2877,7 @@ type Row = Vec<(Hit, f64, usize)>;
 
 /// The row after the word `v`: its successors (tier 0), then the other words.
 fn row_general(idx: &Index, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
-    row_general_scan(idx, lm, cfg, v, q, scratch)
+    idx.row_run(lm, cfg, v, q, &mut scratch.run).unwrap_or_else(|| row_general_scan(idx, lm, cfg, v, q, scratch))
 }
 
 fn row_general_scan(idx: &Index, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
@@ -4067,6 +4102,7 @@ mod tests {
         for e in idx.layer.as_mut().unwrap().ents.iter_mut() {
             e.lp += if e.wid == ta { 1.0 } else if e.wid == zhe { -1.0 } else { 0.0 };
         }
+        idx.remake_order(&lm);
         for (w, c, above) in [(ta, 'ㄊ', true), (zhe, 'ㄓ', false)] {
             let pid = idx.pid(&[c]).unwrap();
             let core = idx.core.ents.iter().filter(|e| e.wid == w).map(|e| e.lp).fold(f64::MIN, f64::max);
@@ -4087,6 +4123,7 @@ mod tests {
         for pos in [wo, bu] {
             idx.layer.as_mut().unwrap().dead_ents[pos / 64] |= 1 << (pos % 64);
         }
+        idx.remake_order(&lm);
         assert!(idx.seen_lp(wid, &p, pid).unwrap() < before, "premise: the dead entry scored above the live ones");
         let tot = check_start_totals(&idx, &lm, "dead");
         let b = idx.pid(&['ㄅ']).unwrap() as usize;

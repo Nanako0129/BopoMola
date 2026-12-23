@@ -7,8 +7,9 @@
 //! so there is one reader (`Tables`).
 
 use super::{Image, PredidxError as E, R};
+use crate::block_cache::BLOCK_SIZE;
 use crate::lm::{Lm, LmStartupView, SideFields};
-use crate::predict::{Ent, EntsView, PagedF64, PrefixTabHead, Syl, U32View};
+use crate::predict::{Ent, EntsView, PagedF64, PrefixTabHead, Syl, U32View, Unit};
 use crate::{le32, le64};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -129,13 +130,14 @@ impl Scale {
         Scale { lo, step: ((hi - lo) / 65_000.0).max(1e-9) }
     }
     /// Rounded up, and one more: the roundings of the division and of `value` never make it less than `u`.
-    fn code(&self, u: f64) -> u16 {
+    pub(crate) fn code(&self, u: f64) -> u16 {
         // A bound of minus infinity (a score whose probability is 0) becomes 0; there are at most 65,002 codes.
         (((u - self.lo) / self.step).ceil() + 1.0).clamp(0.0, MAX_U16 as f64) as u16
     }
+    /// The largest code stands for no bound at all: the entries the scale was made from never have it, a pack's may.
     #[inline]
     pub(crate) fn value(&self, q: u16) -> f64 {
-        self.lo + q as f64 * self.step
+        if q == u16::MAX { f64::INFINITY } else { self.lo + q as f64 * self.step }
     }
 }
 
@@ -162,62 +164,106 @@ pub(crate) struct Sections {
 /// of one syllable (`˙ㄅㄚ`, `ㄅㄚ˙`) share it.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Sids {
-    keys: Vec<(Vec<char>, Option<char>)>,
+    /// The symbols of all, one after the other; per syllable where its run starts, how many there are, and the tone.
+    symbols: Box<[char]>,
+    keys: Box<[(u32, u32, Option<char>)]>,
     /// By the lexicon's syllable id; `NO_SID` for a syllable without a zhuyin character, which no entry of the index has.
-    of_syl: Vec<u16>,
+    of_syl: Box<[u16]>,
 }
 
 const NO_SID: u16 = u16::MAX;
 
 impl Sids {
     fn new(syls: &[Option<Syl>]) -> R<Sids> {
-        let mut keys: Vec<(Vec<char>, Option<char>)> = syls.iter().flatten().map(|y| (y.chars.clone(), y.tone)).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        if keys.len() > MAX_SIDS {
+        Sids::of(syls.iter().map(Option::as_ref), MAX_SIDS)
+    }
+    /// The numbers of the syllables `syls`, at most `most` of them.
+    pub(crate) fn of<'s>(syls: impl Iterator<Item = Option<&'s Syl>> + Clone, most: usize) -> R<Sids> {
+        let mut sorted: Vec<(&[char], Option<char>)> = syls.clone().flatten().map(|y| (&y.chars[..], y.tone)).collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() > most {
             return Err(E::Limits);
         }
-        let mut me = Sids { keys, of_syl: Vec::new() };
-        me.of_syl = syls.iter().map(|y| y.as_ref().map_or(NO_SID, |y| me.find(&y.chars, y.tone).expect("a syllable of the list") as u16)).collect();
-        Ok(me)
+        let mut symbols = Vec::with_capacity(sorted.iter().map(|k| k.0.len()).sum());
+        let mut keys = Vec::with_capacity(sorted.len());
+        for (chars, tone) in &sorted {
+            keys.push((symbols.len() as u32, chars.len() as u32, *tone));
+            symbols.extend_from_slice(chars);
+        }
+        let of_syl = syls.map(|y| y.map_or(NO_SID, |y| sorted.binary_search(&(&y.chars, y.tone)).expect("a syllable of the list") as u16)).collect();
+        Ok(Sids { symbols: symbols.into(), keys: keys.into(), of_syl })
+    }
+    #[inline]
+    pub(crate) fn symbols(&self, sid: usize) -> &[char] {
+        let (at, len, _) = self.keys[sid];
+        &self.symbols[at as usize..(at + len) as usize]
+    }
+    /// The number of the lexicon's syllable `s`, which has a zhuyin character.
+    #[inline]
+    pub(crate) fn of_syllable(&self, s: u32) -> u16 {
+        self.of_syl[s as usize]
+    }
+    /// The first number `below` does not hold for; it holds for a run from the first on.
+    fn point(&self, from: usize, below: impl Fn(usize) -> bool) -> usize {
+        let (mut a, mut z) = (from, self.len());
+        while a < z {
+            let m = (a + z) / 2;
+            if below(m) {
+                a = m + 1;
+            } else {
+                z = m;
+            }
+        }
+        a
     }
     pub(crate) fn len(&self) -> usize {
         self.keys.len()
     }
     pub(crate) fn find(&self, chars: &[char], tone: Option<char>) -> Option<usize> {
-        self.keys.binary_search_by(|k| k.0.as_slice().cmp(chars).then(k.1.cmp(&tone))).ok()
+        let i = self.point(0, |s| (self.symbols(s), self.keys[s].2) < (chars, tone));
+        (i < self.len() && (self.symbols(i), self.keys[i].2) == (chars, tone)).then_some(i)
     }
     /// The run of syllables whose symbols start with `chars`.
     pub(crate) fn starting(&self, chars: &[char]) -> std::ops::Range<usize> {
-        let lo = self.keys.partition_point(|k| k.0.as_slice() < chars);
-        lo..lo + self.keys[lo..].partition_point(|k| k.0.starts_with(chars))
+        let lo = self.point(0, |s| self.symbols(s) < chars);
+        lo..self.point(lo, |s| self.symbols(s).starts_with(chars))
+    }
+    /// The syllables a typed unit takes.
+    pub(crate) fn taken_by(&self, u: &Unit) -> std::ops::Range<usize> {
+        if u.done {
+            self.find(&u.chars, u.tone).map_or(0..0, |s| s..s + 1)
+        } else {
+            self.starting(&u.chars)
+        }
     }
     /// The prefixes of the syllables `used` names, sorted: the first groups of the sums and of the first characters, the syllables being the rest.
-    fn prefixes(&self, used: impl Fn(usize) -> bool) -> Vec<Vec<char>> {
-        let mut out: Vec<Vec<char>> = self.keys.iter().enumerate().filter(|(s, _)| used(*s)).flat_map(|(_, k)| (1..=k.0.len()).map(|j| k.0[..j].to_vec())).collect();
+    pub(crate) fn prefixes(&self, used: impl Fn(usize) -> bool) -> Vec<Vec<char>> {
+        let mut out: Vec<Vec<char>> = (0..self.len()).filter(|&s| used(s)).flat_map(|s| (1..=self.symbols(s).len()).map(move |j| self.symbols(s)[..j].to_vec())).collect();
         out.sort_unstable();
         out.dedup();
+        out.shrink_to_fit();
         out
     }
 }
 
 /// A set of first characters per group, as bits.
-struct Bits {
+pub(crate) struct Bits {
     words: usize,
     bits: Vec<u64>,
 }
 
 impl Bits {
-    fn new(groups: usize, chars: usize) -> Bits {
+    pub(crate) fn new(groups: usize, chars: usize) -> Bits {
         let words = chars.div_ceil(64);
         Bits { words, bits: vec![0; groups * words] }
     }
     #[inline]
-    fn set(&mut self, group: usize, c: usize) {
+    pub(crate) fn set(&mut self, group: usize, c: usize) {
         self.bits[group * self.words + c / 64] |= 1 << (c % 64);
     }
     /// The characters any of `groups` has, ascending.
-    fn union(&self, groups: std::ops::Range<usize>) -> impl Iterator<Item = u16> + '_ {
+    pub(crate) fn union(&self, groups: std::ops::Range<usize>) -> impl Iterator<Item = u16> + '_ {
         (0..self.words).flat_map(move |k| {
             let mut b = groups.clone().fold(0, |a, g| a | self.bits[g * self.words + k]);
             std::iter::from_fn(move || {
@@ -305,7 +351,7 @@ impl Several {
 /// The numbers of the prefixes of every syllable, shortest first (empty for a syllable no entry starts with).
 fn ancestors(sids: &Sids, prefixes: &[Vec<char>], used: impl Fn(usize) -> bool) -> Vec<Vec<u16>> {
     let number = |p: &[char]| prefixes.binary_search_by(|x| x.as_slice().cmp(p)).expect("a prefix of a syllable in use") as u16;
-    sids.keys.iter().enumerate().map(|(s, k)| if used(s) { (1..=k.0.len()).map(|j| number(&k.0[..j])).collect() } else { Vec::new() }).collect()
+    (0..sids.len()).map(|s| (1..=if used(s) { sids.symbols(s).len() } else { 0 }).map(|j| number(&sids.symbols(s)[..j])).collect()).collect()
 }
 
 /// The sections of an index. `Limits`: more syllables, first characters, scores or entries than their fields hold.
@@ -713,7 +759,151 @@ pub(crate) struct Tables {
     pub(crate) res: Resident,
 }
 
+/// Bytes of the index file: through the block cache (or the whole mapping, or memory), or through a mapping that goes with a load's view.
+pub(crate) trait Bytes {
+    fn arr<const N: usize>(&self, off: usize) -> [u8; N];
+}
+
+impl Bytes for Image {
+    #[inline]
+    fn arr<const N: usize>(&self, off: usize) -> [u8; N] {
+        self.read_array::<N>(off)
+    }
+}
+
+/// The tables for a sweep at load, which must not go through the block cache.
+pub(crate) struct LoadView<'a> {
+    img: &'a Image,
+    map: Option<crate::mmap::TempMapped>,
+}
+
+impl Bytes for LoadView<'_> {
+    #[inline]
+    fn arr<const N: usize>(&self, off: usize) -> [u8; N] {
+        match &self.map {
+            Some(b) => b[off..off + N].try_into().expect("N bytes"),
+            None => self.img.read_array::<N>(off),
+        }
+    }
+}
+
+/// A window on the file that one query's reads of neighbouring elements share: a block is copied in at the second read in a row from it, a
+/// lone read copies only its own bytes. It holds bytes of one file: `reset` it before a query.
+#[derive(Default)]
+pub(crate) struct Window {
+    at: usize,
+    len: usize,
+    /// The number of the block of the last read outside the window, plus one.
+    last: usize,
+    buf: Vec<u8>,
+}
+
+impl Window {
+    pub(crate) fn reset(&mut self) {
+        (self.len, self.last) = (0, 0);
+    }
+    #[inline]
+    fn arr<const N: usize>(&mut self, img: &Image, off: usize) -> [u8; N] {
+        if let Some(b) = img.mapped_bytes() {
+            return b[off..off + N].try_into().expect("N bytes");
+        }
+        if off < self.at || off + N > self.at + self.len {
+            let block = off / BLOCK_SIZE + 1;
+            if block != self.last {
+                self.last = block;
+                return img.read_array::<N>(off);
+            }
+            self.fill(img, off, N);
+        }
+        self.buf[off - self.at..off - self.at + N].try_into().expect("N bytes")
+    }
+    #[cold]
+    #[inline(never)]
+    fn fill(&mut self, img: &Image, off: usize, n: usize) {
+        let Image::Cached { file, .. } = img else { unreachable!("bytes in memory are read in place") };
+        let start = off / BLOCK_SIZE * BLOCK_SIZE;
+        let end = (off + n).next_multiple_of(BLOCK_SIZE).min(file.len());
+        if self.buf.len() < end - start {
+            self.buf.resize(2 * BLOCK_SIZE, 0);
+        }
+        // Not valid until the bytes are there: a read that fails unwinds from here.
+        self.len = 0;
+        file.read_exact_at(start, &mut self.buf[..end - start]);
+        (self.at, self.len) = (start, end - start);
+    }
+}
+
 impl Tables {
+    pub(crate) fn load_view(&self) -> LoadView<'_> {
+        LoadView { img: &self.img, map: self.img.temp_map() }
+    }
+
+    /// The table's own bytes, for the look-ups that take a `Bytes`.
+    #[inline]
+    pub(crate) fn bytes(&self) -> &Image {
+        &self.img
+    }
+
+    /// The record of the word with model id `id`.
+    #[inline]
+    pub(crate) fn rec(&self, w: &mut Window, id: u32) -> Rec {
+        Rec::from_le(&w.arr(&self.img, self.at[REC].0 + 20 * id as usize))
+    }
+    #[inline]
+    pub(crate) fn rec_in(&self, b: &impl Bytes, id: u32) -> Rec {
+        Rec::from_le(&b.arr(self.at[REC].0 + 20 * id as usize))
+    }
+
+    /// Where the entries of the lexicon's word `wix` are.
+    #[inline]
+    pub(crate) fn word_in(&self, b: &impl Bytes, wix: u32) -> At {
+        At(u32::from_le_bytes(b.arr(self.at[WORD_AT].0 + 4 * wix as usize)))
+    }
+
+    /// The list `k` of a word with several entries: (place, score number), best first.
+    pub(crate) fn several<'b>(&'b self, b: &'b impl Bytes, k: u32) -> impl Iterator<Item = (u32, u16)> + 'b {
+        let ends: [u8; 8] = b.arr(self.at[MULTI_OFF].0 + 4 * k as usize);
+        (le32(&ends, 0)..le32(&ends, 4)).map(move |j| {
+            let x: [u8; 8] = b.arr(self.at[MULTI].0 + 8 * j as usize);
+            (le32(&x, 0), le16(&x, 4))
+        })
+    }
+
+    /// The places of a word's entries, best first.
+    pub(crate) fn places<'b>(&'b self, b: &'b impl Bytes, at: At) -> impl Iterator<Item = u32> + 'b {
+        let (one, k) = match at.find() {
+            Found::None => (None, None),
+            Found::One(place) => (Some(place), None),
+            Found::Several(k) => (None, Some(k)),
+        };
+        one.into_iter().chain(k.into_iter().flat_map(move |k| self.several(b, k).map(|x| x.0)))
+    }
+
+    /// The position in index order of the entry at `place` of the reading order.
+    #[inline]
+    pub(crate) fn pos_in(&self, b: &impl Bytes, place: u32) -> u32 {
+        u32::from_le_bytes(b.arr(self.at[RX].0 + 4 * place as usize))
+    }
+
+    /// The number of the second syllable of the entry at `place`, plus one (0: a reading of one syllable).
+    #[inline]
+    pub(crate) fn second(&self, place: u32) -> u16 {
+        u16::from_le_bytes(self.img.read_array(self.at[S2].0 + 2 * place as usize)) & 0x7FF
+    }
+
+    /// The bound code of the entry at `place` for the profile slot `prof`.
+    #[inline]
+    pub(crate) fn bound(&self, w: &mut Window, place: u32, prof: usize) -> u16 {
+        u16::from_le_bytes(w.arr(&self.img, self.at[UB].0 + 4 * place as usize + 2 * prof))
+    }
+
+    /// The first characters under a typed unit, as numbers into `Resident::char_start`.
+    pub(crate) fn first_chars(&self, u: &Unit) -> &[u16] {
+        let r = &self.res;
+        let g = if u.done { r.sids.find(&u.chars, u.tone).map(|s| r.prefixes.len() + s) } else { r.prefixes.binary_search_by(|p| p.as_slice().cmp(&u.chars)).ok() };
+        g.map_or(&[], |g| &r.fc_list[r.fc_off[g] as usize..r.fc_off[g + 1] as usize])
+    }
+
     pub(crate) fn new(img: Arc<Image>, at: [(usize, usize); N_SEC], res: Resident) -> Tables {
         Tables { img, at, res }
     }

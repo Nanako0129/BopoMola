@@ -1146,6 +1146,13 @@ impl FenceU32 {
         }
     }
 
+    /// Where a walk from `sub_lo` to the first element `>= target` of `[sub_lo, sub_hi)` can start reading: every element before that index is
+    /// below `target`, and the element looked for is in the page of the index or begins the next one.
+    #[inline]
+    pub(crate) fn walk_from(&self, sub_lo: usize, sub_hi: usize, target: u32) -> usize {
+        walk_from(self.base_off, self.first_page, &self.page_start_idx, &self.page_start_key, sub_lo, sub_hi, target)
+    }
+
     /// Narrows a search over `[0, count)` for wider records (e.g. 12 B `SEC_C`) keyed by leading `u32`.
     /// Returns `Ok(idx)` on an exact fence hit (0 locks), or `Err((lo, hi))` covering at most one record-start page.
     #[inline]
@@ -1464,7 +1471,28 @@ impl FenceU32Low24Builder {
     }
 }
 
+/// `walk_from` of the two 4-byte fences.
+#[inline]
+fn walk_from(base_off: usize, first_page: u64, idx: &[u32], key: &[u32], sub_lo: usize, sub_hi: usize, target: u32) -> usize {
+    if sub_lo >= sub_hi {
+        return sub_lo;
+    }
+    let Some((g_lo, g_end)) = fixed_fence_window(base_off, 4, first_page, idx.len(), sub_lo, sub_hi) else {
+        return sub_lo;
+    };
+    match key[g_lo..g_end].partition_point(|&k| k < target) {
+        0 => sub_lo,
+        below => (idx[g_lo + below - 1] as usize + 1).clamp(sub_lo, sub_hi),
+    }
+}
+
 impl FenceU32Low24 {
+    /// `FenceU32::walk_from` on the packed edges.
+    #[inline]
+    pub(crate) fn walk_from(&self, sub_lo: usize, sub_hi: usize, target: u32) -> usize {
+        walk_from(self.base_off, self.first_page, &self.page_start_idx, &self.page_start_key, sub_lo, sub_hi, target)
+    }
+
     #[cfg(test)]
     #[inline]
     pub(crate) fn heap_bytes(&self) -> usize {
