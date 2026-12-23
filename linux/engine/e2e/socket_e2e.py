@@ -756,7 +756,7 @@ def parity_w2_checks():
     # 2. PackMedical=1, PackLegal=1, PackAstro=1, PackAcgmeme=1, and EnglishRawPreedit=1 on standard layout engine.
     d_pk = os.path.join(TMP, "data-w2-packs")
     os.makedirs(d_pk)
-    pk = Engine("w2-packs", d_pk, settings="PackMedical=1\nPackLegal=1\nPackAstro=1\nPackAcgmeme=1\nEnglishRawPreedit=1\n")
+    pk = Engine("w2-packs", d_pk, settings="PackMedical=1\nPackLegal=1\nPackAstro=1\nPackAcgmeme=1\nEnglishRawPreedit=1\nDigitReorderZhuyinFirst=1\n")
     try:
         s = pk.wait_ready()
         if not s:
@@ -784,13 +784,33 @@ def parity_w2_checks():
         check("EnglishRawPreedit=1 shows raw keycap 'h' in preedit for unfinished syllable",
               o_raw is not None and o_raw[2] == "h", repr(o_raw))
 
+        # DigitReorderZhuyinFirst=1 (docs/spec/english-mixed.md §7.3): 0 1 4 is the syllable, and Down offers the digits last.
+        def digits014():
+            o = t.type([(KIND_CHAR, ord(c)) for c in "014"], learn=False)
+            return o[2] if o else None
+        on_014 = digits014()
+        row, o = [], t.key(KIND_DOWN, 0, learn=False)
+        for _ in range(20):
+            if o is None or o[4] == row:
+                break
+            row, o = o[4], t.page(1)
+        t.key(KIND_ESC, 0, learn=False)
+        t.key(KIND_ESC, 0, learn=False)
+        t.key(KIND_ESC, 0, learn=False)
+        check("DigitReorderZhuyinFirst=1 reads 0 1 4 as the syllable 辦", on_014 == "辦", repr(on_014))
+        check("DigitReorderZhuyinFirst=1 keeps the digits 014 as the last Down item", bool(row) and row[-1] == "014", repr(row[-3:]))
+
         # Hot-reload off: PackMedical=0, PackLegal=0, PackAstro=0, PackAcgmeme=0, EnglishRawPreedit=0.
-        write_atomic(conf_path, "PackMedical=0\nPackLegal=0\nPackAstro=0\nPackAcgmeme=0\nEnglishRawPreedit=0\n")
+        write_atomic(conf_path, "PackMedical=0\nPackLegal=0\nPackAstro=0\nPackAcgmeme=0\nEnglishRawPreedit=0\nDigitReorderZhuyinFirst=0\n")
         ok_off, cfg_off = wait_until(lambda: (lambda c: (c is not None and (c[2] & (32 | 64 | 128 | 256)) == 0, c))(t.get_config()))
         o_bopo = t.key(KIND_CHAR, ord("h"), learn=False)
         t.key(KIND_ESC, 0, learn=False)
         check("Hot-reload PackMedical=0 PackLegal=0 PackAstro=0 PackAcgmeme=0 EnglishRawPreedit=0 clears pack bits and restores zhuyin preedit 'ㄘ'",
               ok_off and o_bopo is not None and o_bopo[2] == "ㄘ", repr((cfg_off, o_bopo)))
+        off_014 = digits014()
+        t.key(KIND_ESC, 0, learn=False)
+        t.key(KIND_ESC, 0, learn=False)
+        check("Hot-reload DigitReorderZhuyinFirst=0 keeps 0 1 4 as digits", ok_off and off_014 == "014", repr(off_014))
         acg_off = t.sentence(ACGMEME_QUOTE_READING, learn=False)
         check("Hot-reload PackAcgmeme=0 no longer decodes the acgmeme quote 流著人類的血嗎", acg_off is not None and len(acg_off) == 7 and acg_off != "流著人類的血嗎", repr(acg_off))
         t.s.close()

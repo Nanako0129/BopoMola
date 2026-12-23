@@ -42,6 +42,7 @@ struct SettingsData {
     bool abbreviation = false;
     bool english = true;
     bool english_reversal_guard = true;
+    bool digit_reorder_zhuyin_first = false;
     bool english_key_order = true;
     bool english_overwrite = false;
     bool english_raw_preedit = false;
@@ -210,6 +211,7 @@ inline AppState LoadInitialState() {
         if (auto* p = s->Get("abbreviation")) dst.abbreviation = p->AsBool(false);
         if (auto* p = s->Get("english")) dst.english = p->AsBool(true);
         if (auto* p = s->Get("english_reversal_guard")) dst.english_reversal_guard = p->AsBool(true);
+        if (auto* p = s->Get("digit_reorder_zhuyin_first")) dst.digit_reorder_zhuyin_first = p->AsBool(false);
         if (auto* p = s->Get("english_key_order")) dst.english_key_order = p->AsBool(true);
         if (auto* p = s->Get("english_overwrite")) dst.english_overwrite = p->AsBool(false);
         if (auto* p = s->Get("english_raw_preedit")) dst.english_raw_preedit = p->AsBool(false);

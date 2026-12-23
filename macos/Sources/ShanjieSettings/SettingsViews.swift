@@ -399,6 +399,9 @@ struct SettingsPageForm: View {
                     // docs/spec/english-mixed.md §1.1, §3.2: before the key-order choice; greyed unless key-order is enabled and on, since (b) needs it on.
                     NotedToggle(MenuText.englishReversalGuard, note: MenuText.englishReversalGuardNote, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))
                         .disabled(!model.englishReversalGuardEnabled)
+                    // docs/spec/english-mixed.md §1.2, §11: greyed where the core does not read it (the key-order choice is not part of that).
+                    NotedToggle(MenuText.digitReorderZhuyinFirst, note: MenuText.digitReorderZhuyinFirstNote, isOn: Binding(get: { model.digitReorderZhuyinFirst }, set: { model.setDigitReorderZhuyinFirst($0) }))
+                        .disabled(!model.digitReorderZhuyinFirstEnabled)
                     // docs/spec/english-mixed.md §11 with docs/spec/english-mixed.md §11: under the toggle, with a line of what it costs; greyed on the
                     // toggle's condition and while the toggle is off.
                     NotedToggle(MenuText.englishKeyOrder, note: MenuText.englishKeyOrderNote, isOn: Binding(get: { model.englishKeyOrder }, set: { model.setEnglishKeyOrder($0) }))

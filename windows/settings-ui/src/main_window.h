@@ -163,6 +163,7 @@ private:
         ToggleBinding engRawPreeditToggle{};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock engRawPreeditSubtitle{nullptr};
         ToggleBinding engRevGuardToggle{};
+        ToggleBinding digitZhuyinFirstToggle{};
         ToggleBinding engKeyOrderToggle{};
         ToggleBinding engOverwriteToggle{};
         winrt::Microsoft::UI::Xaml::Controls::ToggleSwitch shiftToggle{nullptr};

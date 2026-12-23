@@ -141,6 +141,7 @@ const RANGES: &[(&str, u32)] = &[
     (ws::VAL_ABBREVIATION, 1),
     (ws::VAL_ENGLISH, 1),
     (ws::VAL_ENGLISH_REVERSAL_GUARD, 1),
+    (ws::VAL_DIGIT_REORDER_ZHUYIN_FIRST, 1),
     (ws::VAL_ENGLISH_KEY_ORDER, 1),
     (ws::VAL_ENGLISH_OVERWRITE, 1),
     (ws::VAL_ENGLISH_RAW_PREEDIT, 1),
@@ -409,6 +410,7 @@ mod tests {
         assert!(valid(ws::VAL_PACK_ASTRO, 0) && valid(ws::VAL_PACK_ASTRO, 1) && !valid(ws::VAL_PACK_ASTRO, 2));
         assert!(valid(ws::VAL_PACK_ACGMEME, 0) && valid(ws::VAL_PACK_ACGMEME, 1) && !valid(ws::VAL_PACK_ACGMEME, 2));
         assert!(valid(ws::VAL_ENGLISH_RAW_PREEDIT, 0) && valid(ws::VAL_ENGLISH_RAW_PREEDIT, 1) && !valid(ws::VAL_ENGLISH_RAW_PREEDIT, 2));
+        assert!(valid(ws::VAL_DIGIT_REORDER_ZHUYIN_FIRST, 0) && valid(ws::VAL_DIGIT_REORDER_ZHUYIN_FIRST, 1) && !valid(ws::VAL_DIGIT_REORDER_ZHUYIN_FIRST, 2));
         assert!(valid(ws::VAL_SIMPLIFIED_OUTPUT, 0) && valid(ws::VAL_SIMPLIFIED_OUTPUT, 1) && !valid(ws::VAL_SIMPLIFIED_OUTPUT, 2));
         assert!(valid(ws::VAL_SHUANGPIN_SCHEME, 0) && valid(ws::VAL_SHUANGPIN_SCHEME, 1) && valid(ws::VAL_SHUANGPIN_SCHEME, 2) && !valid(ws::VAL_SHUANGPIN_SCHEME, 3));
         assert!(valid(ws::VAL_SHUANGPIN_CUSTOM_GEN, 0) && valid(ws::VAL_SHUANGPIN_CUSTOM_GEN, 1) && valid(ws::VAL_SHUANGPIN_CUSTOM_GEN, u32::MAX));

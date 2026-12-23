@@ -84,6 +84,8 @@ public final class SettingsModel: ObservableObject {
     public var englishKeyOrderEnabled: Bool { snapshot.englishKeyOrderEnabled }
     public var englishReversalGuard: Bool { snapshot.bool(.englishReversalGuard) }
     public var englishReversalGuardEnabled: Bool { snapshot.englishReversalGuardEnabled }
+    public var digitReorderZhuyinFirst: Bool { snapshot.bool(.digitReorderZhuyinFirst) }
+    public var digitReorderZhuyinFirstEnabled: Bool { snapshot.digitReorderZhuyinFirstEnabled }
     /// 中英文之間自動加空格 (docs/spec/english-mixed.md §9, §11).
     public var spacing: Bool { snapshot.bool(.spacing) }
     /// The abbreviation toggle is shown only when the input method offers it.
@@ -191,6 +193,7 @@ public final class SettingsModel: ObservableObject {
     public func setEnglishOverwrite(_ on: Bool) { set(.bool(.englishOverwrite, on)) }
     public func setEnglishKeyOrder(_ on: Bool) { set(.bool(.englishKeyOrder, on)) }
     public func setEnglishReversalGuard(_ on: Bool) { set(.bool(.englishReversalGuard, on)) }
+    public func setDigitReorderZhuyinFirst(_ on: Bool) { set(.bool(.digitReorderZhuyinFirst, on)) }
     public func setDemote(_ on: Bool) { set(.bool(.demote, on)) }
     public func setRerank(_ on: Bool) { set(.bool(.rerank, on)) }
     public func setRerankLevel(_ level: RerankLevel) { set(.rerankLevel(level)) }

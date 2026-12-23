@@ -67,7 +67,7 @@ public final class SettingsHost {
             (.browserFirstSyllable, shell.browserFirstSyllableOn), (.abbreviation, shell.abbreviationOn),
             (.english, shell.englishOn), (.englishRawPreedit, shell.englishRawPreeditOn), (.tone3, shell.tone3On),
             (.englishOverwrite, shell.englishOverwriteOn), (.englishKeyOrder, shell.englishKeyOrderOn),
-            (.englishReversalGuard, shell.englishReversalGuardOn), (.demote, shell.demoteOn), (.rerank, shell.rerankOn),
+            (.englishReversalGuard, shell.englishReversalGuardOn), (.digitReorderZhuyinFirst, shell.digitReorderZhuyinFirstOn), (.demote, shell.demoteOn), (.rerank, shell.rerankOn),
             (.acgPack, shell.acgPackOn), (.quotePack, shell.quotePackOn), (.itPack, shell.itPackOn), (.beautyPack, shell.beautyPackOn),
             (.memePack, shell.memePackOn), (.medicalPack, shell.medicalPackOn), (.legalPack, shell.legalPackOn),
             (.astroPack, shell.astroPackOn), (.acgmemePack, shell.acgmemePackOn), (.shiftEnterCommitOnly, shell.shiftEnterCommitOnly),
@@ -87,6 +87,7 @@ public final class SettingsHost {
         s.englishOverwriteEnabled = shell.englishOverwriteEnabled
         s.englishKeyOrderEnabled = shell.englishKeyOrderEnabled
         s.englishReversalGuardEnabled = shell.englishReversalGuardEnabled
+        s.digitReorderZhuyinFirstEnabled = shell.digitReorderZhuyinFirstEnabled
         s.rerankEnabled = shell.rerankEnabled
         s.rerankLevel = shell.rerankLevel
         s.rerankLevelEnabled = shell.rerankLevelEnabled
@@ -225,6 +226,7 @@ public final class SettingsHost {
         case .englishOverwrite: shell.applyEnglishOverwrite(on)
         case .englishKeyOrder: shell.applyEnglishKeyOrder(on)
         case .englishReversalGuard: shell.applyEnglishReversalGuard(on)
+        case .digitReorderZhuyinFirst: shell.applyDigitReorderZhuyinFirst(on)
         case .demote: shell.applyDemote(on)
         case .rerank: shell.applyRerank(on)
         case .acgPack: shell.setAcgPack(on)

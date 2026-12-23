@@ -154,6 +154,11 @@ final class DefaultsEnglishStore: EnglishStore {
         get { UserDefaults.standard.object(forKey: "englishReversalGuard") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "englishReversalGuard") }
     }
+    /// The 數字鍵順序顛倒時優先當注音 choice (docs/spec/english-mixed.md §1.1, §7.3), key `digitReorderZhuyinFirst`; absent means false.
+    var digitReorderZhuyinFirst: Bool? {
+        get { UserDefaults.standard.object(forKey: "digitReorderZhuyinFirst") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "digitReorderZhuyinFirst") }
+    }
     /// The 依按鍵順序判斷英文 choice (docs/spec/english-mixed.md §11), key `englishKeyOrder`; absent means true (zhen-revert).
     var englishKeyOrder: Bool? {
         get { UserDefaults.standard.object(forKey: "englishKeyOrder") as? Bool }

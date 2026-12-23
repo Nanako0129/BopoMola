@@ -1128,10 +1128,12 @@ pub(crate) fn chewing_lists(s: &Settings) -> bool {
             || (s.punct_layout >= 3 && !matches!(s.layout.min(3), 2 | 3)))
 }
 
-/// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`).
+/// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `DigitReorderZhuyinFirst`, `EnglishKeyOrder`, `EnglishOverwrite`,
+/// `EnglishRawPreedit`).
 pub(crate) fn affects_w3_english_setter(old: &Settings, new: &Settings) -> bool {
     old.english != new.english
         || old.english_reversal_guard != new.english_reversal_guard
+        || old.digit_reorder_zhuyin_first != new.digit_reorder_zhuyin_first
         || old.english_key_order != new.english_key_order
         || old.english_overwrite != new.english_overwrite
         || old.english_raw_preedit != new.english_raw_preedit
@@ -1238,7 +1240,7 @@ unsafe fn apply_owner_settings_raw(e: *mut ShanjieEngine, s: &CoreSettings) -> b
 
 /// Applies all active in-place setters (`VerticalExpand`, `KeyScheme`, `CandidateForward`, `DemoteSensitive`, `Rerank`, `RerankLevel`,
 /// `Prediction`, `CandidateVertical`, `FuzzyFlags`, `Tone3Sandhi`, `Abbreviation`, `PunctLayout`, `HalfPunct`/`HalfPunctMask`,
-/// `English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`) to a single engine.
+/// `English`, `EnglishReversalGuard`, `DigitReorderZhuyinFirst`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`) to a single engine.
 ///
 /// # Safety
 /// `e` is a live engine handle, used exclusively on the calling thread or under `SHARED`.
@@ -1264,6 +1266,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
     let half_punct = s.effective_half_punct_mask();
     let english = u32::from(s.english);
     let rev_guard = u32::from(s.english_reversal_guard);
+    let zhuyin_first = u32::from(s.digit_reorder_zhuyin_first);
     let key_order = u32::from(s.english_key_order);
     let overwrite = u32::from(s.english_overwrite);
     let raw_preedit = u32::from(s.english_raw_preedit);
@@ -1288,6 +1291,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
             && snap(|o| core_ffi::shanjie_engine_set_half_punct(e, half_punct, o))
             && snap(|o| core_ffi::shanjie_engine_set_english(e, english, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_reversal_guard(e, rev_guard, o))
+            && snap(|o| core_ffi::shanjie_engine_set_digit_reorder_zhuyin_first(e, zhuyin_first, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_key_order(e, key_order, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_overwrite(e, overwrite, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_raw_preedit(e, raw_preedit, o))
@@ -1458,6 +1462,9 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
         }
         if old.english_reversal_guard != new.english_reversal_guard {
             let _ = snap(|o| core_ffi::shanjie_engine_set_english_reversal_guard(e, u32::from(new.english_reversal_guard), o));
+        }
+        if old.digit_reorder_zhuyin_first != new.digit_reorder_zhuyin_first {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_digit_reorder_zhuyin_first(e, u32::from(new.digit_reorder_zhuyin_first), o));
         }
         if old.english_key_order != new.english_key_order {
             let _ = snap(|o| core_ffi::shanjie_engine_set_english_key_order(e, u32::from(new.english_key_order), o));
@@ -1869,7 +1876,7 @@ unsafe fn snap(f: impl FnOnce(*mut *mut ShanjieOutput) -> i32) -> bool {
 
 /// Loads the engine of `dir/data` using all active settings (`Layout`, `KeyScheme`, `DemoteSensitive`,
 /// `Rerank`, `RerankLevel`, `Prediction`, `CandidateVertical`, `FuzzyFlags`, `Tone3Sandhi`, `Abbreviation`,
-/// `PunctLayout`, `HalfPunct`/`HalfPunctMask`, `Packs & 0x1FF`, `English`, `EnglishReversalGuard`,
+/// `PunctLayout`, `HalfPunct`/`HalfPunctMask`, `Packs & 0x1FF`, `English`, `EnglishReversalGuard`, `DigitReorderZhuyinFirst`,
 /// `EnglishKeyOrder`, `EnglishOverwrite` [default 0]) with async prediction (`set_pred_async(1)`),
 /// vertical 3-column expand (`set_vertical_expand(1)`), `ascii = 0`, and `Learning = 0`.
 // The signature-stable wrapper (tests and Linux call it; the Windows host passes a payload read outside `SHARED`).

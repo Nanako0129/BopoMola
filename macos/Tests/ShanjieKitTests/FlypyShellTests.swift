@@ -95,6 +95,7 @@ final class FlypyShellTests: XCTestCase {
         XCTAssertFalse(model.englishOverwriteEnabled, "重打同一個位置算英文 disabled in Flypy")
         XCTAssertFalse(model.englishKeyOrderEnabled, "依按鍵順序判斷英文 disabled in Flypy")
         XCTAssertFalse(model.englishReversalGuardEnabled, "快打時鍵序顛倒不當英文 disabled in Flypy")
+        XCTAssertFalse(model.digitReorderZhuyinFirstEnabled, "數字鍵順序顛倒時優先當注音 disabled in Flypy")
         XCTAssertFalse(model.candidateForwardEnabled, "從游標右側選字 disabled in Flypy")
         XCTAssertFalse(model.fuzzyAdjacentEnabled, "鄰鍵打錯 disabled in Flypy")
         XCTAssertFalse(model.fuzzyOneSymEnabled, "單一注音打錯 disabled in Flypy")

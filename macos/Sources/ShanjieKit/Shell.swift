@@ -282,6 +282,9 @@ public protocol EnglishStore: AnyObject {
     /// The choice before it (docs/spec/english-mixed.md §1.1, §3.2): a key in a column before a filled one is never English, so a
     /// hurried reversal stays Zhuyin. `nil` means never chosen, which is true.
     var englishReversalGuard: Bool? { get set }
+    /// The choice after it (docs/spec/english-mixed.md §1.1, §7.3): digit keys that are a syllable out of column order are the syllable first,
+    /// not digits. `nil` means never chosen, which is false.
+    var digitReorderZhuyinFirst: Bool? { get set }
 }
 
 /// The in-memory EnglishStore.
@@ -292,12 +295,14 @@ public final class MemoryEnglishStore: EnglishStore {
     public var englishOverwrite: Bool?
     public var englishKeyOrder: Bool?
     public var englishReversalGuard: Bool?
-    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil, rawPreedit: Bool? = nil) {
+    public var digitReorderZhuyinFirst: Bool?
+    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil, rawPreedit: Bool? = nil, digitZhuyinFirst: Bool? = nil) {
         self.english = english
         self.englishRawPreedit = rawPreedit
         self.englishOverwrite = overwrite
         self.englishKeyOrder = keyOrder
         self.englishReversalGuard = reversalGuard
+        self.digitReorderZhuyinFirst = digitZhuyinFirst
     }
 }
 
@@ -854,6 +859,10 @@ public final class Shell {
     /// docs/spec/english-mixed.md §1.1, §3.2: whether a key in a column before a filled one is never English (default true: `UserDefaults` key
     /// `englishReversalGuard`, absent is true); sent to every engine `build()` makes. Only matters while `englishOn`.
     private(set) var englishReversalGuardOn = true
+    /// docs/spec/english-mixed.md §1.1, §7.3: whether digit keys that are a syllable out of column order are the syllable first (default false:
+    /// `UserDefaults` key `digitReorderZhuyinFirst`, absent is false); sent to every engine `build()` makes. Only matters while
+    /// `digitReorderZhuyinFirstEnabled`.
+    private(set) var digitReorderZhuyinFirstOn = false
     private let fuzzyStore: FuzzyStore
     /// docs/spec/decoder.md §6.1: the 模糊輸入 flags (default 0, all off; bits as `shanjie_engine_set_fuzzy`); sent to every engine
     /// `build()` makes. Only the bits the core knows are kept.
@@ -1298,6 +1307,9 @@ public final class Shell {
     /// moved up need the key-order choice on; the digit layer's reading of a hurried syllable (docs/spec/english-mixed.md §7.4) does not, and goes by
     /// the kept setting while the choice is greyed.
     var englishReversalGuardEnabled: Bool { englishKeyOrderEnabled && englishKeyOrderOn }
+    /// The 數字鍵順序顛倒時優先當注音 choice is greyed (the setting is kept) where the core does not read it: another layout, 中英混打 off, 可省略韻母 on,
+    /// or the stored reversal guard off. Not the key-order choice: the digit row goes by the stored guard also while that one greys it.
+    var digitReorderZhuyinFirstEnabled: Bool { englishOverwriteEnabled && !abbreviationOn && englishReversalGuardOn }
 
     /// A job waiting for the runner, with the session and engine it was taken for. Weak: a waiting job keeps neither alive,
     /// and an identity is never compared by address.
@@ -1543,6 +1555,7 @@ public final class Shell {
         englishOverwriteOn = englishStore.englishOverwrite ?? false // docs/spec/english-mixed.md §10.1: was true
         englishKeyOrderOn = englishStore.englishKeyOrder ?? true // zhen-revert: was false; a saved false stays false
         englishReversalGuardOn = englishStore.englishReversalGuard ?? true
+        digitReorderZhuyinFirstOn = englishStore.digitReorderZhuyinFirst ?? false
         self.fuzzyStore = fuzzyStore
         fuzzyFlags = (fuzzyStore.fuzzyFlags ?? 0) & CoreEngine.fuzzyAllMask
         tone3On = fuzzyStore.tone3Sandhi ?? true
@@ -1709,6 +1722,10 @@ public final class Shell {
 
     func applyEnglishReversalGuard(_ on: Bool) {
         if let o = owner { o.applyEnglishReversalGuard(on) } else { dropOnFailure(setEnglishReversalGuard(on)) }
+    }
+
+    func applyDigitReorderZhuyinFirst(_ on: Bool) {
+        if let o = owner { o.applyDigitReorderZhuyinFirst(on) } else { dropOnFailure(setDigitReorderZhuyinFirst(on)) }
     }
 
     func applyRerank(_ on: Bool) {
@@ -1940,6 +1957,15 @@ public final class Shell {
         englishStore.englishReversalGuard = on
         defer { changed() }
         return engine?.setEnglishReversalGuard(on)
+    }
+
+    /// The settings window's 數字鍵順序顛倒時優先當注音 choice (docs/spec/english-mixed.md §1.1, §7.3): stored, and sent to the engine; the snapshot is
+    /// for the caller to show (nothing on screen changes).
+    func setDigitReorderZhuyinFirst(_ on: Bool) -> CoreResult? {
+        digitReorderZhuyinFirstOn = on
+        englishStore.digitReorderZhuyinFirst = on
+        defer { changed() }
+        return engine?.setDigitReorderZhuyinFirst(on)
     }
 
     /// The settings window's choice (docs/spec/macos-shell.md §8.6.1): stored, and sent to the engine, which applies it
@@ -2464,6 +2490,10 @@ public final class Shell {
         // And the reversal guard (docs/spec/english-mixed.md §1.1, §3.2), every time.
         if case .failed(let c) = e.setEnglishReversalGuard(englishReversalGuardOn) {
             Log.shell.error("shanjie_engine_set_english_reversal_guard failed, code \(c)")
+        }
+        // And the digit row's 注音 first (docs/spec/english-mixed.md §1.1, §7.3), every time.
+        if case .failed(let c) = e.setDigitReorderZhuyinFirst(digitReorderZhuyinFirstOn) {
+            Log.shell.error("shanjie_engine_set_digit_reorder_zhuyin_first failed, code \(c)")
         }
         // And the 模糊輸入 flags (docs/spec/decoder.md §6.1), every time: the core's default is 0.
         fuzzySent.append(fuzzyFlags)
@@ -3254,6 +3284,15 @@ public final class Session {
     /// The settings window's 快打時鍵序顛倒不當英文 choice: the snapshot is shown, if this session owns the composition.
     func applyEnglishReversalGuard(_ on: Bool) {
         switch shell.setEnglishReversalGuard(on) {
+        case .ok(let o)? where shell.owner === self: apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
+    /// The settings window's 數字鍵順序顛倒時優先當注音 choice: the snapshot is shown, if this session owns the composition.
+    func applyDigitReorderZhuyinFirst(_ on: Bool) {
+        switch shell.setDigitReorderZhuyinFirst(on) {
         case .ok(let o)? where shell.owner === self: apply(o)
         case .failed(let c)?: _ = fail(c)
         default: break

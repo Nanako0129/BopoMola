@@ -26,7 +26,7 @@ public enum BoolSetting: String, CaseIterable, Sendable {
     case prediction, simplifiedOutput, browserFirstSyllable, abbreviation, english, englishRawPreedit, tone3
     /// 速度優先 (docs/spec/c-abi.md §5.6): the load mode of the engines built from now on.
     case speedFirst
-    case englishOverwrite, englishKeyOrder, englishReversalGuard, demote, rerank
+    case englishOverwrite, englishKeyOrder, englishReversalGuard, digitReorderZhuyinFirst, demote, rerank
     case acgPack, quotePack, itPack, beautyPack, memePack, medicalPack, legalPack, astroPack, acgmemePack
     case shiftEnterCommitOnly, shiftToggle, halfPunct, ctrlPunct, symbolMenu, spacing, candidateVertical, candidateForward
 }
@@ -230,6 +230,7 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public var englishOverwriteEnabled = false
     public var englishKeyOrderEnabled = false
     public var englishReversalGuardEnabled = false
+    public var digitReorderZhuyinFirstEnabled = false
     public var rerankEnabled = true
     public var rerankLevel = RerankLevel.standard
     public var rerankLevelEnabled = false

@@ -328,6 +328,13 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_english_reversal_guard(handle, on ? 1 : 0, &out), out)
     }
 
+    /// docs/spec/english-mixed.md §7.3: whether a whole run of digit keys that is a syllable out of column order is read as the syllable first (the
+    /// core's default is false); returns the snapshot. Sent to every engine `Shell.build()` makes.
+    func setDigitReorderZhuyinFirst(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_digit_reorder_zhuyin_first(handle, on ? 1 : 0, &out), out)
+    }
+
     /// shift-toggle: the ASCII state of the app the shell is serving (the core's default is off). In it a printable character key goes on the
     /// English run as typed; returns the snapshot (the unfinished syllable has become the run). Sent on activate, owner change and toggle.
     func setAscii(_ on: Bool) -> CoreResult {

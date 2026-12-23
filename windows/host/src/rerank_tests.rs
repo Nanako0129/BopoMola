@@ -1700,6 +1700,93 @@ fn w3_english_settings_cold_start_rebuild_and_hot_reload() {
     restore_test_baseline();
 }
 
+/// The switch 數字鍵順序顛倒時優先當注音 (docs/spec/english-mixed.md §1.1, §7.3) reaches the core on every path: a cold load, a change in place, and an
+/// engine built from the shared assets. The examples of its note in the settings windows are the assertions.
+#[test]
+fn digit_reorder_zhuyin_first_cold_start_rebuild_and_hot_reload() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    let a = owner(303);
+    let typed = |line: &str| -> Vec<u16> {
+        let mut last = Vec::new();
+        for k in parse_keys(line) {
+            last = key(a, k).preedit;
+        }
+        engine::release(a);
+        last
+    };
+    let install = |s: &Settings| {
+        let e = engine::load_with_settings(repo_root(), s).need("cold load");
+        // SAFETY: exclusive test handle before `EngineBox` takes it.
+        let shared = unsafe { engine::share(e) }.need("share");
+        engine::install_rebuilt(unsafe { engine::EngineBox::from_raw(e) }, s);
+        shared
+    };
+
+    // 1. The default is off: the digits stay.
+    let off = Settings::default();
+    let shared = install(&off);
+    check(typed("0 1 4") == w("014"), "off: 014 stays digits");
+
+    // 2. On, in place: the note's examples.
+    let mut on = off.clone();
+    on.digit_reorder_zhuyin_first = true;
+    check(engine::affects_anything(&off, &on), "host detects DigitReorderZhuyinFirst change");
+    engine::apply_settings_in_place(&on);
+    check(typed("0 1 4") == w("辦"), "on: 014 is the syllable");
+    check(typed("8 1 3") == w("把"), "on: 813 is the syllable");
+    check(typed("0 1 space") == w("班"), "on: 01 and Space is the syllable");
+    check(typed("2 0 2 6") == w("2026"), "on: 2026 stays digits");
+    check(typed("3 . 1 4") == w("3.14"), "on: 3.14 stays digits");
+    let mut list = type_keys(a, "0 1 4 down");
+    let last_page = |o: &Out| o.candidate_first as usize + o.candidates.len() == o.candidate_total as usize;
+    for _ in 0..list.candidate_total {
+        if last_page(&list) {
+            break;
+        }
+        list = key(a, parse_keys("pgdn")[0]);
+    }
+    check(last_page(&list) && list.candidates.last().is_some_and(|c| *c == w("014")), "on: the digits are the last item of the Down list");
+    engine::release(a);
+
+    // 3. The reversal guard off: the core does not read the switch.
+    let mut unguarded = on.clone();
+    unguarded.english_reversal_guard = false;
+    engine::apply_settings_in_place(&unguarded);
+    check(typed("0 1 4") == w("014"), "on without the reversal guard: 014 stays digits");
+    engine::apply_settings_in_place(&on);
+
+    // 4. An engine built from the shared assets, and a cold load, start with it on.
+    let rebuilt = engine::rebuild_from_shared(&shared, repo_root(), &on).need("rebuild_from_shared");
+    engine::install_rebuilt(rebuilt, &on);
+    check(typed("0 1 4") == w("辦"), "ShanjieShared rebuild keeps the switch on");
+    install(&on);
+    check(typed("0 1 4") == w("辦"), "a cold load starts with the switch on");
+
+    // 5. Changed inside a composition: what is shown stays, the next closing key goes by the new value.
+    engine::apply_settings_in_place(&off);
+    for k in parse_keys("0 1") {
+        key(a, k);
+    }
+    engine::apply_settings_in_place(&on);
+    check(key(a, parse_keys("4")[0]).preedit == w("辦"), "turned on after 0 1: the 4 closes the syllable");
+    engine::release(a);
+    engine::apply_settings_in_place(&off);
+    for k in parse_keys("0 1 4") {
+        key(a, k);
+    }
+    engine::apply_settings_in_place(&on);
+    check(key(a, parse_keys("left")[0]).preedit == w("014"), "turned on after 0 1 4: the digits shown stay");
+    engine::release(a);
+
+    // 6. And off again.
+    engine::apply_settings_in_place(&off);
+    check(typed("0 1 4") == w("014"), "off again: 014 stays digits");
+
+    restore_test_baseline();
+}
+
 #[test]
 fn w3_mixed_english_digits_and_run_utf16_forwarding() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);

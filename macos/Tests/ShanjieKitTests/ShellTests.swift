@@ -1357,6 +1357,45 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(ls(third), "ㄋㄠ", "and the stored true")
     }
 
+    /// docs/spec/english-mixed.md §1.1, §7.3: 數字鍵順序顛倒時優先當注音 defaults to false, is stored, takes effect (`0 1 4` stays digits without it and
+    /// is ㄅㄢˋ with it), and is sent again to every engine a rebuild makes.
+    func testDigitReorderZhuyinFirstDefaultStoredAndSentToEveryEngine() {
+        let store = MemoryEnglishStore(true)
+        let make = {
+            Shell(resources: self.resources, panel: FakePanel(), isSecureInput: { false }, layoutStore: MemoryLayoutStore(),
+                  learningDirectory: nil, dialogs: FakeDialogs(), demoteStore: MemoryDemoteStore(), predictionStore: MemoryPredictionStore(), abbreviationStore: MemoryAbbreviationStore(), englishStore: store, acgPackStore: MemoryAcgPackStore(), quotePackStore: MemoryQuotePackStore(), glassTintStore: MemoryGlassTintStore(), candidateOrientationStore: MemoryCandidateOrientationStore(), rerankStore: MemoryRerankStore(), rerankRunner: HeldRerankRunner(), profileModeStore: MemoryProfileModeStore(), appProfileStore: MemoryAppProfileStore(), spacingStore: MemorySpacingStore())
+        }
+        let ban = { (c: Controller) -> String in c.type("014"); let m = c.client.marked; c.press(Keys.esc); c.press(Keys.esc); return m }
+        let shell = make()
+        XCTAssertFalse(shell.digitReorderZhuyinFirstOn, "no value is false")
+        let c = Controller(shell)
+        c.session.activate()
+        XCTAssertEqual(ban(c), "014", "off: digits")
+        XCTAssertNil(store.digitReorderZhuyinFirst, "never chosen")
+        shell.applyDigitReorderZhuyinFirst(true)
+        XCTAssertEqual(store.digitReorderZhuyinFirst, true)
+        XCTAssertEqual(ban(c), "辦", "on: the syllable")
+        c.session.perform(.toggleAcgPack)  // rebuilds the engine
+        c.session.perform(.toggleAcgPack)
+        XCTAssertEqual(ban(c), "辦", "the rebuilt engine got the choice")
+        c.session.perform(.layout(.eten))
+        c.session.perform(.layout(.standard))
+        XCTAssertEqual(ban(c), "辦", "and the one rebuilt by a layout switch")
+        c.type("01")
+        XCTAssertTrue(shell.owner === c.session, "premise: the session owns the composition")
+        shell.applyDigitReorderZhuyinFirst(false)
+        XCTAssertEqual(c.client.marked, "01", "nothing on screen changes")
+        c.type("4")
+        XCTAssertEqual(c.client.marked, "014", "the closing key goes by the new choice")
+        let again = Controller(make())
+        again.session.activate()
+        XCTAssertEqual(ban(again), "014", "a new shell reads the stored false")
+        store.digitReorderZhuyinFirst = true
+        let third = Controller(make())
+        third.session.activate()
+        XCTAssertEqual(ban(third), "辦", "and the stored true")
+    }
+
     /// docs/spec/english-mixed.md §11: the overwrite choice goes through the session that owns the composition, like the other apply*: a syllable
     /// half typed, the choice turned off, and the next key replaces instead of reverting.
     func testEnglishOverwriteChoiceGoesThroughTheOwningSession() {

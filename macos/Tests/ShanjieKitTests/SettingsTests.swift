@@ -170,6 +170,49 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(r.model.englishReversalGuardEnabled, "the menu's switch off greys it too")
     }
 
+    /// docs/spec/english-mixed.md §1.1, §1.2, §11: the window's 數字鍵順序顛倒時優先當注音 choice has no value false (the store stays nil until chosen), goes to
+    /// the store and comes back in the snapshot, and is greyed (the setting kept) on what the core needs: the standard layout, 中英混打 on,
+    /// 可省略韻母 off and the stored reversal guard on. The key-order choice is not one of them.
+    func testDigitReorderZhuyinFirstChoiceStoresAndFollowsTheSwitches() {
+        let r = rig()
+        XCTAssertFalse(r.model.digitReorderZhuyinFirst, "default false")
+        XCTAssertNil(r.english.digitReorderZhuyinFirst, "never chosen")
+        XCTAssertFalse(r.model.digitReorderZhuyinFirstEnabled, "the switch is off")
+        r.model.setEnglish(true)
+        XCTAssertTrue(r.model.digitReorderZhuyinFirstEnabled)
+        XCTAssertNil(r.english.digitReorderZhuyinFirst, "still never chosen")
+        r.model.setDigitReorderZhuyinFirst(true)
+        XCTAssertEqual(r.english.digitReorderZhuyinFirst, true)
+        XCTAssertTrue(r.model.digitReorderZhuyinFirst, "the snapshot carries it")
+        XCTAssertTrue(r.model.digitReorderZhuyinFirstEnabled, "the choice itself does not grey it")
+        r.model.setEnglishKeyOrder(false)
+        XCTAssertTrue(r.model.digitReorderZhuyinFirstEnabled, "key order off greys the guard, but the digit row goes by its stored value")
+        r.model.setEnglishKeyOrder(true)
+        r.model.setEnglishReversalGuard(false)
+        XCTAssertFalse(r.model.digitReorderZhuyinFirstEnabled, "the guard off greys it")
+        XCTAssertTrue(r.model.digitReorderZhuyinFirst, "the setting is kept")
+        r.model.setEnglishReversalGuard(true)
+        XCTAssertTrue(r.model.digitReorderZhuyinFirstEnabled)
+        r.model.setAbbreviation(true)
+        XCTAssertFalse(r.model.digitReorderZhuyinFirstEnabled, "可省略韻母 has no digit row")
+        r.model.setAbbreviation(false)
+        XCTAssertTrue(r.model.digitReorderZhuyinFirstEnabled)
+        for layout in [InputMode.eten, .flypy, .pinyin] {
+            r.model.selectLayout(layout)
+            XCTAssertFalse(r.model.digitReorderZhuyinFirstEnabled, "\(layout) greys it")
+            XCTAssertTrue(r.model.digitReorderZhuyinFirst, "the setting is kept")
+        }
+        r.controller.session.perform(.layout(.standard))
+        XCTAssertTrue(r.model.digitReorderZhuyinFirstEnabled)
+        r.controller.session.perform(.toggleEnglish)
+        XCTAssertFalse(r.model.digitReorderZhuyinFirstEnabled, "the menu's switch off greys it too")
+        r.model.setDigitReorderZhuyinFirst(false)
+        XCTAssertEqual(r.english.digitReorderZhuyinFirst, false)
+        XCTAssertFalse(r.model.digitReorderZhuyinFirst)
+        XCTAssertEqual(MenuEntry.Text.digitReorderZhuyinFirst, "數字鍵順序顛倒時優先當注音")
+        XCTAssertEqual(MenuEntry.Text.digitReorderZhuyinFirstNote, "快打時，注音都在數字列的字（例如 ㄅㄢˋ 打成 0 1 4）先後顛倒也優先當注音，不留成數字。開了之後，014、813，或 01 再按空白，這類開頭剛好能倒讀成注音的數字，常會先變成中文，馬上按 ↓ 可以選回數字；2026、3.14 這類照舊。「快打時鍵序顛倒不當英文」也要開著才有作用。")
+    }
+
     /// docs/spec/english-mixed.md §11 / 5.3 with zhen-revert's default: the window's 依按鍵順序判斷英文 choice has no value true (the store stays nil
     /// until chosen; a saved false stays false), goes to the store, and is greyed on the overwrite choice's conditions: the 中英混打 switch
     /// off, the Eten layout; the setting is kept.

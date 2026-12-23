@@ -626,6 +626,8 @@ void MainWindow::UpdateDynamicControls() {
     }
     setToggleEnabled(m_ctrls.engKeyOrderToggle, stdLayout && s.english);
     setToggleEnabled(m_ctrls.engRevGuardToggle, stdLayout && s.english && s.english_key_order);
+    // docs/spec/english-mixed.md §1.2, §11: what the core needs. The key-order choice is not in it: the digit row goes by the stored reversal guard.
+    setToggleEnabled(m_ctrls.digitZhuyinFirstToggle, stdLayout && s.english && !s.abbreviation && s.english_reversal_guard);
     setToggleEnabled(m_ctrls.engOverwriteToggle, stdLayout && s.english);
     if (m_ctrls.shiftSide) {
         m_ctrls.shiftSide.IsEnabled(s.shift_toggle);
@@ -1785,6 +1787,13 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
         s.english_reversal_guard,
         "EnglishReversalGuard",
         &m_ctrls.engRevGuardToggle));
+    root.Children().Append(MakeBoolToggleCard(
+        L"數字鍵順序顛倒時優先當注音",
+        L"快打時，注音都在數字列的字（例如 ㄅㄢˋ 打成 0 1 4）先後顛倒也優先當注音，不留成數字。開了之後，014、813，或 01 再按空白，這類開頭剛好能倒讀成注音的數字，常會先變成中文，馬上按 ↓ 可以選回數字；2026、3.14 這類照舊。「快打時鍵序顛倒不當英文」也要開著才有作用。",
+        336,
+        s.digit_reorder_zhuyin_first,
+        "DigitReorderZhuyinFirst",
+        &m_ctrls.digitZhuyinFirstToggle));
     root.Children().Append(MakeBoolToggleCard(
         L"依按鍵順序判斷英文",
         L"依實際鍵盤順序辨識英文拼字",

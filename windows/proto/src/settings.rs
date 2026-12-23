@@ -42,6 +42,8 @@ pub const VAL_BROWSER_FIRST_SYLLABLE: &str = "BrowserFirstSyllable";
 pub const VAL_ABBREVIATION: &str = "Abbreviation";
 pub const VAL_ENGLISH: &str = "English";
 pub const VAL_ENGLISH_REVERSAL_GUARD: &str = "EnglishReversalGuard";
+/// 數字鍵順序顛倒時優先當注音 (docs/spec/english-mixed.md §1.1, §7.3).
+pub const VAL_DIGIT_REORDER_ZHUYIN_FIRST: &str = "DigitReorderZhuyinFirst";
 pub const VAL_ENGLISH_KEY_ORDER: &str = "EnglishKeyOrder";
 pub const VAL_ENGLISH_OVERWRITE: &str = "EnglishOverwrite";
 pub const VAL_ENGLISH_RAW_PREEDIT: &str = "EnglishRawPreedit";
@@ -191,6 +193,7 @@ pub struct Settings {
     pub abbreviation: bool,
     pub english: bool,
     pub english_reversal_guard: bool,
+    pub digit_reorder_zhuyin_first: bool,
     pub english_key_order: bool,
     pub english_overwrite: bool,
     pub english_raw_preedit: bool,
@@ -256,6 +259,7 @@ impl Default for Settings {
             abbreviation: false,
             english: true,
             english_reversal_guard: true,
+            digit_reorder_zhuyin_first: false,
             english_key_order: true,
             english_overwrite: false,
             english_raw_preedit: false,
@@ -428,6 +432,7 @@ impl Settings {
             abbreviation: clamp_bool(get(VAL_ABBREVIATION), def.abbreviation),
             english: clamp_bool(get(VAL_ENGLISH), def.english),
             english_reversal_guard: clamp_bool(get(VAL_ENGLISH_REVERSAL_GUARD), def.english_reversal_guard),
+            digit_reorder_zhuyin_first: clamp_bool(get(VAL_DIGIT_REORDER_ZHUYIN_FIRST), def.digit_reorder_zhuyin_first),
             english_key_order: clamp_bool(get(VAL_ENGLISH_KEY_ORDER), def.english_key_order),
             english_overwrite: clamp_bool(get(VAL_ENGLISH_OVERWRITE), def.english_overwrite),
             english_raw_preedit: clamp_bool(get(VAL_ENGLISH_RAW_PREEDIT), def.english_raw_preedit),
@@ -561,6 +566,16 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn digit_reorder_zhuyin_first_is_off_unless_stored() {
+        let read = |v: Option<u32>| Settings::from_lookup(|n| if n == "DigitReorderZhuyinFirst" { v } else { None }, BTreeMap::new());
+        assert!(!read(None).digit_reorder_zhuyin_first);
+        assert!(!read(Some(0)).digit_reorder_zhuyin_first);
+        assert!(read(Some(1)).digit_reorder_zhuyin_first);
+        assert_eq!(read(Some(7)).digit_reorder_zhuyin_first, clamp_bool(Some(7), false));
+        assert!(Settings { digit_reorder_zhuyin_first: false, ..read(Some(1)) } == Settings::default(), "nothing else moves");
+    }
+
+    #[test]
     fn defaults_match_contract() {
         let s = Settings::default();
         assert_eq!(s.key_scheme, 1);
@@ -580,6 +595,7 @@ mod tests {
         assert!(!s.abbreviation);
         assert!(s.english);
         assert!(s.english_reversal_guard);
+        assert!(!s.digit_reorder_zhuyin_first);
         assert!(s.english_key_order);
         assert!(!s.english_overwrite);
         assert!(!s.english_raw_preedit);

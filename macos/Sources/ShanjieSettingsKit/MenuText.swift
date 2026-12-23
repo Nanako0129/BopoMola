@@ -16,6 +16,9 @@ public enum MenuText {
     /// The reversal-guard toggle and the line under it (docs/spec/english-mixed.md §1.1, §3.2).
     public static let englishReversalGuard = "快打時鍵序顛倒不當英文"
     public static let englishReversalGuardNote = "快打時，同一個字的注音鍵先後顛倒（例如 ㄍㄜˋ 打成 ㄜㄍˋ）照注音處理，不會變成英文。關掉而且「依按鍵順序判斷英文」開著時，ls、mv 這類字不用按 Shift，但快打容易誤觸。"
+    /// The digit-row toggle after it and its line (docs/spec/english-mixed.md §1.1, §7.3, §11); the same words on Windows and Linux.
+    public static let digitReorderZhuyinFirst = "數字鍵順序顛倒時優先當注音"
+    public static let digitReorderZhuyinFirstNote = "快打時，注音都在數字列的字（例如 ㄅㄢˋ 打成 0 1 4）先後顛倒也優先當注音，不留成數字。開了之後，014、813，或 01 再按空白，這類開頭剛好能倒讀成注音的數字，常會先變成中文，馬上按 ↓ 可以選回數字；2026、3.14 這類照舊。「快打時鍵序顛倒不當英文」也要開著才有作用。"
     /// The key-order toggle and the line under it (docs/spec/english-mixed.md §11).
     public static let englishKeyOrder = "依按鍵順序判斷英文"
     public static let englishKeyOrderNote = "打了聲調鍵才發現音節不存在時，整段變成英文（馬上按 Esc 變回注音）；「快打時鍵序顛倒不當英文」關著時，注音鍵沒照順序也會變成英文。"

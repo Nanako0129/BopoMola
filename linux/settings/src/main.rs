@@ -32,6 +32,9 @@ const SHUANGPIN_BUILTIN_LABELS: &[&str] = &["微軟雙拼", "國標雙拼"];
 const SHUANGPIN_ALL_LABELS: &[&str] = &["微軟雙拼", "國標雙拼", "自訂"];
 /// Format-neutral note for custom Double Pinyin import (LINUX-W2-PARITY §3.4).
 const SHUANGPIN_NOTE: &str = "可匯入雙拼 JSON、INI、YAML 或善解 JSON 方案檔（64 KB 以內）。切回內建方案時保留匯入的檔案；按「恢復預設」才刪除並改回微軟雙拼。";
+/// Name and note for `DigitReorderZhuyinFirst`, matching macOS `MenuText.digitReorderZhuyinFirst` and the Windows card.
+const DIGIT_REORDER_ZHUYIN_FIRST_TITLE: &str = "數字鍵順序顛倒時優先當注音";
+const DIGIT_REORDER_ZHUYIN_FIRST_NOTE: &str = "快打時，注音都在數字列的字（例如 ㄅㄢˋ 打成 0 1 4）先後顛倒也優先當注音，不留成數字。開了之後，014、813，或 01 再按空白，這類開頭剛好能倒讀成注音的數字，常會先變成中文，馬上按 ↓ 可以選回數字；2026、3.14 這類照舊。「快打時鍵序顛倒不當英文」也要開著才有作用。";
 /// Note for `EnglishRawPreedit`, matching macOS `SettingsModel.englishRawPreeditNote`.
 const ENGLISH_RAW_PREEDIT_NOTE: &str = "先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字；Backspace 一次刪一個畫面上的按鍵。Enter 或離開輸入欄位時送出畫面上的文字。";
 /// Note for `CandidateForward` (docs/spec/keys-and-composition.md §6.1).
@@ -1039,6 +1042,8 @@ fn build(app: &adw::Application) {
     info(&r, ENGLISH_RAW_PREEDIT_NOTE);
     let r = cx.switch(&g, "快打時鍵序顛倒不當英文", ws::VAL_ENGLISH_REVERSAL_GUARD, |s| s.english_reversal_guard);
     info(&r, "快打時，同一個字的注音鍵先後顛倒（例如 ㄍㄜˋ 打成 ㄜㄍˋ）照注音處理，不會變成英文。關掉而且「依按鍵順序判斷英文」開著時，ls、mv 這類字不用按 Shift，但快打容易誤觸。");
+    let r = cx.switch(&g, DIGIT_REORDER_ZHUYIN_FIRST_TITLE, ws::VAL_DIGIT_REORDER_ZHUYIN_FIRST, |s| s.digit_reorder_zhuyin_first);
+    info(&r, DIGIT_REORDER_ZHUYIN_FIRST_NOTE);
     let r = cx.switch(&g, "依按鍵順序判斷英文", ws::VAL_ENGLISH_KEY_ORDER, |s| s.english_key_order);
     info(&r, "打了聲調鍵才發現音節不存在時，整段變成英文（馬上按 Esc 變回注音）；「快打時鍵序顛倒不當英文」關著時，注音鍵沒照順序也會變成英文。");
     let r = cx.switch(&g, "重複打同一個位置算英文", ws::VAL_ENGLISH_OVERWRITE, |s| s.english_overwrite);
@@ -1395,6 +1400,7 @@ mod tests {
             (ws::VAL_CANDIDATE_FORWARD, 2),
             (ws::VAL_BROWSER_FIRST_SYLLABLE, 2),
             (ws::VAL_ENGLISH_RAW_PREEDIT, 2),
+            (ws::VAL_DIGIT_REORDER_ZHUYIN_FIRST, 2),
             (ws::VAL_CJK_SPACING, 2),
             (ws::VAL_SIMPLIFIED_OUTPUT, 2),
             (ws::VAL_PACK_MEDICAL, 2),
