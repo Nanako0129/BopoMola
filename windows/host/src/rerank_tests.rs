@@ -4036,6 +4036,47 @@ fn insert_symbol_drains_in_flight_rr_and_pred_jobs() {
 
 // ---- what is kept of the text (docs/spec/privacy.md §5.2) ----
 
+/// The installed engine gets a small model that no other engine of this process has, for a test that looks at what the model keeps. The `Direct`
+/// engines all share one, and so does the installed one once a test has rebuilt it from them: their tests run beside this one, and a rerank job
+/// planned there keeps the row's job off the model (`TinyLm::rerank_pending`), as an Enter there takes what is kept.
+///
+/// Dropped, also when the test fails: nobody owns the engine, and its settings and packs are those the next test expects.
+struct OwnModel(engine::SharedHandle);
+
+impl OwnModel {
+    fn install() -> OwnModel {
+        let raw = engine::load(repo_root(), 0, true).need("the engine loads from data/ (scripts/fetch-models.sh)");
+        // SAFETY: a live engine of this thread; freed once, after its tables are shared.
+        let shared = unsafe {
+            let shared = engine::share(raw).need("shanjie_engine_share succeeds");
+            shanjie_core::ffi::shanjie_engine_free(raw);
+            shared
+        };
+        let own = OwnModel(shared);
+        own.baseline();
+        own
+    }
+
+    fn baseline(&self) {
+        // An engine that is owned would only park the new one.
+        if let Some(o) = probe::owner() {
+            engine::release(o);
+        }
+        let base = Settings { key_scheme: 0, rerank: true, prediction: false, ..Settings::default() };
+        engine::install_rebuilt(engine::rebuild_from_shared(&self.0, repo_root(), &base).need("a rebuilt engine"), &base);
+        restore_test_baseline();
+        probe::set_pred_model(false);
+    }
+}
+
+impl Drop for OwnModel {
+    fn drop(&mut self) {
+        probe::FAIL_NEXT_TRIM.store(false, Ordering::SeqCst);
+        probe::FAIL_NEXT_PRED_RUN.store(false, Ordering::SeqCst);
+        self.baseline();
+    }
+}
+
 /// The settings of these tests: the prediction row on, and ordered by the small model, which keeps rows across keys.
 fn keeping(key_scheme: u8) -> Settings {
     let mut cfg = Settings::default();
@@ -4087,6 +4128,7 @@ fn idle_round(marks: &mut engine::IdleMarks, now: u64) -> engine::Round {
 #[test]
 fn every_exit_leaves_nothing_kept() {
     let s = session();
+    let own = OwnModel::install();
     keeping(0);
     let (a, b) = (owner(700), owner(701));
     let exits: [(&str, &dyn Fn()); 6] = [
@@ -4117,8 +4159,7 @@ fn every_exit_leaves_nothing_kept() {
         engine::release(a);
         engine::release(b);
     }
-    restore_test_baseline();
-    probe::set_pred_model(false);
+    drop(own);
     s.end(&[a, b]);
 }
 
@@ -4130,11 +4171,7 @@ const BACKSPACE: u32 = 4;
 #[test]
 fn an_open_composition_is_cleared_after_a_minute() {
     let s = session();
-    let root = repo_root();
-    let src = Direct::with(0, true);
-    // SAFETY: live engine exclusive to this thread.
-    let shared = unsafe { engine::share(src.0) }.need("shanjie_engine_share succeeds");
-    drop(src);
+    let own = OwnModel::install();
     let cfg = keeping(0);
     let a = owner(710);
 
@@ -4164,7 +4201,7 @@ fn an_open_composition_is_cleared_after_a_minute() {
             setup: &|| {
                 let mut parked = cfg.clone();
                 parked.pack_quotes = !parked.pack_quotes;
-                let b = engine::rebuild_from_shared(&shared, root, &parked).need("a rebuilt engine");
+                let b = engine::rebuild_from_shared(&own.0, repo_root(), &parked).need("a rebuilt engine");
                 engine::install_rebuilt(b, &parked);
                 check(probe::has_pending_eng(), "premise: parked");
             },
@@ -4302,8 +4339,7 @@ fn an_open_composition_is_cleared_after_a_minute() {
     check(idle_round(&mut marks, t + 90) == engine::Round::Trimmed, "run in the next round");
     check(idle_round(&mut marks, t + 120) == engine::Round::Nothing, "and once");
 
-    restore_test_baseline();
-    probe::set_pred_model(false);
+    drop(own);
     s.end(&[a]);
 }
 
@@ -4349,6 +4385,7 @@ fn a_client_without_left_text_types_with_an_empty_one() {
     check(always > sends && sends >= u64::from(fronts) + 1, &format!("set empty at the start and after each send only ({sends} of {always})"));
 
     // Within one composition the epoch stays: the next key can reuse the rows.
+    let own = OwnModel::install();
     keeping(0);
     let a = owner(722);
     let ks = parse_keys(SENTENCE);
@@ -4358,8 +4395,7 @@ fn a_client_without_left_text_types_with_an_empty_one() {
         key_ctx(a, k, none, &[]);
         check(probe::kept().epoch == epoch, "a key that sends nothing leaves what is kept");
     }
-    restore_test_baseline();
-    probe::set_pred_model(false);
+    drop(own);
     s.end(&[a]);
 }
 
@@ -4472,6 +4508,7 @@ fn k_of(t: &str) -> Key {
 #[test]
 fn an_owed_low_memory_trim_still_clears_an_open_composition() {
     let s = session();
+    let own = OwnModel::install();
     keeping(0);
     let a = owner(740);
     open_and_kept(a);
@@ -4480,7 +4517,6 @@ fn an_owed_low_memory_trim_still_clears_an_open_composition() {
     check(crate::server::low_mem_round(&mut owed, &mut marks, t + 59) == engine::Round::Nothing && owed.is_some(), "premise: owed");
     check(crate::server::low_mem_round(&mut owed, &mut marks, t + 60) == engine::Round::Cleared && owed.is_some(), "cleared, and still owed");
     nothing_kept("owed on Windows");
-    restore_test_baseline();
-    probe::set_pred_model(false);
+    drop(own);
     s.end(&[a]);
 }
