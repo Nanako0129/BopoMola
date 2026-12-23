@@ -4,7 +4,9 @@
 
 use crate::digits::DigitTable;
 use crate::english_next::Followers;
-use crate::lm::{CappedLexicon, Ctx, Lm, PlainCtx, Profile, Scoring};
+#[cfg(test)]
+use crate::lm::PlainCtx;
+use crate::lm::{CappedLexicon, Ctx, Lm, Profile, Scoring};
 use crate::predidx::Image;
 use crate::{KeyIds, Lexicon, WordBuf};
 use std::borrow::Borrow;
@@ -1258,10 +1260,12 @@ fn better(core: Option<Hit>, layer: Option<Hit>) -> Option<Hit> {
 }
 
 /// Bitmask over `LpzCore` full-syllable leaf indices matching a Flypy first-syllable body filter.
+#[cfg(test)]
 pub(crate) struct FirstBodyLeafMask {
     words: Vec<u64>,
 }
 
+#[cfg(test)]
 impl FirstBodyLeafMask {
     #[inline]
     fn contains(&self, leaf: u16) -> bool {
@@ -1742,11 +1746,6 @@ impl Index {
         (h.0.wid != u32::MAX).then_some(h.0.wid)
     }
 
-    #[inline]
-    pub(crate) fn hwlen(&self, h: Hit) -> usize {
-        h.0.wlen as usize
-    }
-
     pub(crate) fn reading_names(&self, h: Hit) -> Vec<String> {
         self.names_of(self.hsyl_ids(h))
     }
@@ -1780,6 +1779,7 @@ impl Index {
 
     /// Precomputes a bitmask of `LpzCore` leaf indices whose syllable body matches sorted `allowed_bodies`.
     /// Returns `None` when `LpzCore::fast` is off (e.g., small indices without fast prefix tables).
+    #[cfg(test)]
     fn first_body_leaf_mask(&self, allowed_bodies: &[u32], syl_body: impl Fn(usize) -> Option<u32>) -> Option<FirstBodyLeafMask> {
         let c = &self.core.lpz;
         if !c.fast {
@@ -1801,6 +1801,7 @@ impl Index {
 
     /// Best live entry for `wid` whose character length is in `min_len..=max_len` and whose first syllable
     /// body belongs to sorted `allowed_first_bodies` (when `Some`). Used by Flypy bigram completions.
+    #[cfg(test)]
     fn best_wid_entry_matching(
         &self,
         wid: u32,
@@ -1839,13 +1840,9 @@ impl Index {
         better(core, layer)
     }
 
-    /// The Double Pinyin walk under a first syllable: `f(model id, count, entry)`, by ascending id, for every successor of the context with a count that has
-    /// live entries of `len` characters whose first syllable's body (`syl_body`) is one of `bodies` (sorted): `entry` is the best of them.
-    pub(crate) fn seen_under(&self, ctx: &PlainCtx<'_>, bodies: &[u32], len: std::ops::RangeInclusive<usize>, syl_body: impl Fn(usize) -> Option<u32>, f: impl FnMut(u32, u32, Hit)) {
-        self.seen_under_scan(ctx, bodies, len, syl_body, f)
-    }
-
-    /// `seen_under` over the context's whole row.
+    /// The scan `run::Index::seen_under` replaces: `f(model id, count, entry)`, by ascending id, for every successor of the context with a count that has live
+    /// entries of `len` characters whose first syllable's body (`syl_body`) is one of `bodies` (sorted): `entry` is the best of them.
+    #[cfg(test)]
     fn seen_under_scan(&self, ctx: &PlainCtx<'_>, bodies: &[u32], len: std::ops::RangeInclusive<usize>, syl_body: impl Fn(usize) -> Option<u32>, mut f: impl FnMut(u32, u32, Hit)) {
         let mask = self.first_body_leaf_mask(bodies, &syl_body);
         for (wid, k) in ctx.seen().filter(|e| e.0 >= 2) {
@@ -1856,6 +1853,7 @@ impl Index {
     }
 
     /// The best live entry of `len` characters of the word with model id `wid`.
+    #[cfg(test)]
     pub(crate) fn best_of_wid(&self, wid: u32, len: std::ops::RangeInclusive<usize>) -> Option<Hit> {
         self.best_wid_entry_matching(wid, *len.start(), *len.end(), |_| None, None, None)
     }

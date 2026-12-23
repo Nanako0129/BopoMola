@@ -83,8 +83,13 @@ impl At {
         }
     }
     #[inline]
-    pub(crate) fn len(self) -> u32 {
+    fn len(self) -> u32 {
         self.0 >> 26 & LEN_MOST
+    }
+    /// The word's length; `None` for one of 31 characters or more, and for `NONE`.
+    #[inline]
+    pub(crate) fn length(self) -> Option<usize> {
+        Some(self.len()).filter(|&n| n != LEN_MOST).map(|n| n as usize)
     }
 }
 
@@ -921,8 +926,11 @@ impl Tables {
 
     /// The first characters under a typed unit, as numbers into `Resident::char_start`.
     pub(crate) fn first_chars(&self, u: &Unit) -> &[u16] {
+        self.group(u).map_or(&[], |g| self.group_chars(g))
+    }
+    pub(crate) fn group_chars(&self, group: usize) -> &[u16] {
         let r = &self.res;
-        self.group(u).map_or(&[], |g| &r.fc_list[r.fc_off[g] as usize..r.fc_off[g + 1] as usize])
+        &r.fc_list[r.fc_off[group] as usize..r.fc_off[group + 1] as usize]
     }
 
     pub(crate) fn new(img: Arc<Image>, at: [(usize, usize); N_SEC], res: Resident) -> Tables {

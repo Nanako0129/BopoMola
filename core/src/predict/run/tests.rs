@@ -268,6 +268,88 @@ fn the_rows_after_digits_and_english_are_the_scans_on_random_small_lexicons() {
     assert!(found.iter().all(|&n| n > 10_000) && started > 1_000, "premises");
 }
 
+/// The walks by word of Double Pinyin for sets of syllable bodies, and the best entry of every successor, against the scans: the same words in the same
+/// order, the same entries, the same score bits.
+fn same_continuations(idx: &Index, lm: &Lm, cfg: Scoring, v: &str, bodies: &[Vec<char>], pick: usize, len: RangeInclusive<usize>, found: &mut usize) {
+    let body = |s: usize| idx.syl(s as u32).and_then(|y| bodies.binary_search(&y.chars).ok()).map(|b| b as u32);
+    let allowed: Vec<u32> = (0..bodies.len() as u32).filter(|b| pick >> (b % 60) & 1 == 1).collect();
+    let (scores, ctx) = (lm.scores(cfg, lm.context_of(v)), lm.plain_ctx(lm.context_of(v)));
+    let item = |wid: u32, s: f64, h: Hit| (wid, s.to_bits(), h.0.wix, h.1, idx.reading_names(h), h.0.lp.to_bits());
+    let (mut new, mut old, mut sc) = (Vec::new(), Vec::new(), RunScratch::default());
+    idx.seen_under(&scores, &allowed, len.clone(), body, &mut sc, |wid, s, spot| {
+        assert_eq!((spot.len, spot.lp.to_bits()), (idx.hit_of(&spot).0.wlen as usize, idx.hit_of(&spot).0.lp.to_bits()));
+        new.push(item(wid, s, idx.hit_of(&spot)));
+    });
+    idx.seen_under_scan(&ctx, &allowed, len.clone(), body, |wid, k, h| old.push(item(wid, ctx.word_kept(cfg, wid, k, h.0.lp), h)));
+    assert_eq!(new, old, "after {v}, bodies {allowed:?}, lengths {len:?}");
+    *found += old.len();
+    let mut sc = RunScratch::default();
+    for (wid, k) in ctx.seen().filter(|e| e.0 >= 2).take(600) {
+        let new = idx.continuation(&scores, wid, k, &len, &mut sc).map(|(s, spot)| item(wid, s, idx.hit_of(&spot)));
+        assert_eq!(new, idx.best_of_wid(wid, len.clone()).map(|h| item(wid, ctx.word_kept(cfg, wid, k, h.0.lp), h)), "after {v}: {wid}, lengths {len:?}");
+    }
+}
+
+/// The distinct syllables without their tones, sorted.
+fn bodies_of(idx: &Index) -> Vec<Vec<char>> {
+    let mut b: Vec<Vec<char>> = syllable_units(idx).into_iter().map(|u| u.chars).collect();
+    b.sort();
+    b.dedup();
+    b
+}
+
+#[test]
+fn the_continuations_are_the_scans_on_random_small_lexicons() {
+    let mut rng = Rng(0xf1f1);
+    let mut found = 0;
+    for round in 0..60 {
+        let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
+        let base: String = rows_of(30, [" ", " ", ""], &mut rng).into_iter().chain([format!("{} {} -2\n", ["ㄅ"; 31].join("-"), "一".repeat(31))]).collect();
+        let core = Arc::new(Lexicon::parse(&base).unwrap());
+        let pack: String = rows_of(8, ["\t", "\t", "\tacg"], &mut rng).into_iter().filter(|l| adds(&base, l)).collect();
+        let (lex, pack) = if round % 2 == 0 { (core.clone(), String::new()) } else { (Arc::new(core.with_layer(&pack).unwrap()), pack) };
+        let refill: String = base.lines().filter(|_| rng.below(6) == 0).map(|l| l.splitn(3, ' ').collect::<Vec<_>>()).map(|c| format!("{}\t{}\t{}\trefill\n", c[0], c[1], c[2])).collect();
+        let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
+        let idx = capped.predict_index(&lm);
+        let bodies = bodies_of(idx);
+        for cfg in [lm.scoring(Profile::Chat), lm.scoring(Profile::Formal), 0.5.into()] {
+            for v in ["<s>", "無"].into_iter().chain(WORDS) {
+                for len in [1..=1, 1..=2, 2..=40] {
+                    same_continuations(idx, &lm, cfg, v, &bodies, rng.below(1 << 30), len, &mut found);
+                }
+            }
+        }
+    }
+    println!("continuations: {found} words");
+    assert!(found > 10_000, "premise");
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and packs: the release core job and make test-rust run it")]
+fn the_continuations_are_the_scans_on_the_shipped_data() {
+    let mut rng = Rng(0xf1f2);
+    let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
+    let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();
+    let ctxs = contexts(&lm, 12, 20, &mut rng);
+    for mask in [0, 29, PACK_ALL] {
+        let (lex, text) = load_lexicon_packs(&dir, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
+        let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &read_packs_detailed(&packs, mask & PACK_OOV).unwrap(), &lm, None).unwrap();
+        let idx = capped.predict_index(&lm);
+        let (bodies, mut found) = (bodies_of(idx), 0);
+        for cfg in [Profile::Chat, Profile::Formal].map(|p| lm.scoring(p)) {
+            for v in &ctxs {
+                for len in [1..=1, 1..=8, 2..=8] {
+                    // A handful of bodies out of about 400, as a key pair and its fuzzy sounds give.
+                    let pick = 1 << rng.below(60) | 1 << rng.below(60);
+                    same_continuations(idx, &lm, cfg, v, &bodies, pick, len, &mut found);
+                }
+            }
+        }
+        println!("continuations: mask {mask}: {} contexts, {found} words", ctxs.len());
+        assert!(found > 1_000);
+    }
+}
+
 /// The queries that are not runs go to the scan.
 #[test]
 fn abbreviations_and_other_lambdas_are_no_runs() {

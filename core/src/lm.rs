@@ -9,6 +9,7 @@ use crate::learn::{context_key, fine_key, mid_key, is_single, newword_score, rec
 use crate::lmidx::{self, LmIdxError};
 use crate::engine::AssetMode;
 use crate::user_words::{same_sound, Toneless, Typed, User};
+use crate::predict::run::{RunScratch, Spot};
 use crate::trigram::{MapError, MappedBytes, StagedBytes, Tri, TriCtx, TriMemo};
 use crate::{Error, Lexicon, PER_KEY};
 use std::collections::{HashMap, HashSet};
@@ -1017,6 +1018,7 @@ impl PlainCtx<'_> {
     }
 
     /// Kept-bigram (`k != 0`, without trigram or class backoff) coarse pre-ranking score used for top-K prefiltering.
+    #[cfg(test)]
     pub(crate) fn word_kept(&self, cfg: Scoring, wid: u32, k: u32, lp: f64) -> f64 {
         let pb = self.lm.kn_blend(self.lm.kn_beta_of(cfg), Some(wid), pow10(lp));
         word_term(cfg.lam, self.kept(k) + self.back * pb, lp)
@@ -7958,7 +7960,7 @@ impl<'a> TonelessScoreEnv<'a> {
     }
 }
 
-fn cmp_bg_hit(a: &(f64, u32, crate::predict::Hit), b: &(f64, u32, crate::predict::Hit)) -> std::cmp::Ordering {
+fn cmp_bg_hit(a: &(f64, u32, Spot), b: &(f64, u32, Spot)) -> std::cmp::Ordering {
     b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
 }
 
@@ -8661,12 +8663,12 @@ impl<'a> FlypyCompEnv<'a> {
         if self.cur_ctx.idx.is_none() || (single_cap == 0 && multi_cap == 0) {
             return;
         }
-        let pctx = self.lm.plain_ctx(self.cur_ctx);
-        let mut single_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        let mut multi_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        let mut push_hit = |wid: u32, k: u32, hit: crate::predict::Hit| {
-            let sc = pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit));
-            if self.idx.hwlen(hit) == 1 {
+        let scores = self.lm.scores(self.scoring, self.cur_ctx);
+        let mut scratch = RunScratch::default();
+        let mut single_hits: Vec<(f64, u32, Spot)> = Vec::new();
+        let mut multi_hits: Vec<(f64, u32, Spot)> = Vec::new();
+        let mut push_hit = |wid: u32, sc: f64, hit: Spot| {
+            if hit.len == 1 {
                 if single_cap > 0 {
                     single_hits.push((sc, wid, hit));
                 }
@@ -8675,23 +8677,24 @@ impl<'a> FlypyCompEnv<'a> {
             }
         };
         if let Some(bodies) = allowed_bodies {
-            self.idx.seen_under(&pctx, bodies, min_len..=max_len, |s| self.tl.syl_body(s), &mut push_hit);
+            self.idx.seen_under(&scores, bodies, min_len..=max_len, |s| self.tl.syl_body(s), &mut scratch, &mut push_hit);
         } else {
             const PREFILTER_CAP: usize = 512;
-            let mut seen_top: Vec<(u32, u32)> = pctx.seen().filter(|&(wid, _)| wid >= 2).collect();
+            let mut seen_top: Vec<(u32, u32)> = scores.ctx.seen().filter(|&(wid, _)| wid >= 2).collect();
             if seen_top.len() > PREFILTER_CAP {
                 seen_top.select_nth_unstable_by(PREFILTER_CAP - 1, |a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 seen_top.truncate(PREFILTER_CAP);
             }
             for (wid, k) in seen_top {
-                if let Some(hit) = self.idx.best_of_wid(wid, min_len..=max_len) {
-                    push_hit(wid, k, hit);
+                if let Some((sc, hit)) = self.idx.continuation(&scores, wid, k, &(min_len..=max_len), &mut scratch) {
+                    push_hit(wid, sc, hit);
                 }
             }
         }
         top_k_sorted(&mut single_hits, single_cap, cmp_bg_hit);
         top_k_sorted(&mut multi_hits, multi_cap, cmp_bg_hit);
-        for (_, wid, hit) in single_hits.into_iter().chain(multi_hits) {
+        for (_, wid, spot) in single_hits.into_iter().chain(multi_hits) {
+            let hit = self.idx.hit_of(&spot);
             let w_next = self.idx.hword(hit);
             let r_next = self.idx.reading_names(hit);
             let exact_trailing = allowed_bodies.is_some() && r_next.len() == 1;
@@ -8704,13 +8707,12 @@ impl<'a> FlypyCompEnv<'a> {
         if self.scfg0.hist_key == crate::learn::SENTINEL || self.env0.ctx.idx.is_none() {
             return;
         }
-        let pctx = self.lm.plain_ctx(self.env0.ctx);
-        let mut ctx_hits: Vec<(f64, u32, crate::predict::Hit)> = Vec::new();
-        self.idx.seen_under(&pctx, first_bodies, 2..=self.base.max_len, |s| self.tl.syl_body(s), |wid, k, hit| {
-            ctx_hits.push((pctx.word_kept(self.scoring, wid, k, self.idx.hlp(hit)), wid, hit));
-        });
+        let scores = self.lm.scores(self.scoring, self.env0.ctx);
+        let mut ctx_hits: Vec<(f64, u32, Spot)> = Vec::new();
+        self.idx.seen_under(&scores, first_bodies, 2..=self.base.max_len, |s| self.tl.syl_body(s), &mut RunScratch::default(), |wid, sc, hit| ctx_hits.push((sc, wid, hit)));
         top_k_sorted(&mut ctx_hits, 16, cmp_bg_hit);
-        for (_, _, hit) in ctx_hits {
+        for (_, _, spot) in ctx_hits {
+            let hit = self.idx.hit_of(&spot);
             let w_next = self.idx.hword(hit);
             let r_next = self.idx.reading_names(hit);
             if let Some(rid) = self.base.find(&self.base.ids(&r_next)) {

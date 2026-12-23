@@ -8,10 +8,11 @@ use crate::lm::row::RowBuf;
 use crate::lm::{pow10, Ctx, Lm, PlainCtx, PredExcl, Profile, Scores, Scoring, SideFields};
 use crate::digits::{DigitSums, DigitTable};
 use crate::english_next::Followers;
-use crate::predidx::order::{Bits, Bytes, Found, LoadView, Sids, Tables, Window, UB_BLOCK};
+use crate::predidx::order::{Bits, Bytes, Found, LoadView, Rec, Sids, Tables, Window, UB_BLOCK};
 use crate::{LexStartupView, Lexicon, WordBuf};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
+use std::ops::RangeInclusive;
 
 /// The words of the sentence start kept per prefix: the most any query of the engine asks for.
 pub(super) const START_K: usize = crate::engine::PREDICT_SCAN;
@@ -282,7 +283,11 @@ impl LayerOrder {
     /// The first characters under a typed unit.
     fn first_chars(&self, u: &Unit) -> &[u16] {
         let g = if u.done { self.sids.find(&u.chars, u.tone).map(|s| self.prefixes.len() + s) } else { self.prefixes.binary_search_by(|p| p.as_slice().cmp(&u.chars)).ok() };
-        g.map_or(&[], |g| &self.fc_list[self.fc_off[g] as usize..self.fc_off[g + 1] as usize])
+        g.map_or(&[], |g| self.group_chars(g))
+    }
+    /// Those of a group: a prefix, or a syllable after them.
+    fn group_chars(&self, g: usize) -> &[u16] {
+        &self.fc_list[self.fc_off[g] as usize..self.fc_off[g + 1] as usize]
     }
 
     /// The live entries of the word `wid`, best first; `None` when the core's record answers for it.
@@ -653,6 +658,109 @@ impl Index {
             }
         }
         top.v
+    }
+}
+
+// ---------- by word: what follows a word ----------
+
+/// A live entry by where it is, with what ranks it: read the entry itself (`Index::hit_of`) for the few that are shown.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spot {
+    at: u32,
+    pub(crate) lp: f64,
+    /// The word's length in characters.
+    pub(crate) len: usize,
+}
+
+impl Index {
+    pub(crate) fn hit_of(&self, s: &Spot) -> Hit {
+        self.hit_at(s.at)
+    }
+
+    /// The best live entry of the word with the record `r` at a place `takes` accepts, one of the core before one of the layer with the same score; whether
+    /// the list leaves its reading out does not matter here. `None` also for a word of another length than `len`.
+    fn best_spot(&self, wid: u32, r: &Rec, len: &RangeInclusive<usize>, takes: impl Fn(u32) -> bool) -> Option<Spot> {
+        let t = &self.core.order;
+        let (at, lp) = if let Some(live) = self.order.over(wid) {
+            let mut best = None::<(u32, f64)>;
+            for e in live.map(|e| (e.at & !LEFT_OUT, e.lp)).filter(|e| takes(e.0)) {
+                match best {
+                    None => best = Some(e),
+                    Some(b) if b.1.to_bits() != e.1.to_bits() => break,
+                    Some(b) if b.0 & IN_LAYER != 0 && e.0 & IN_LAYER == 0 => best = Some(e),
+                    Some(_) => {}
+                }
+            }
+            best?
+        } else {
+            let (place, code) = match r.at.find() {
+                Found::None => None,
+                Found::One(place) => Some((place, r.code)).filter(|x| takes(x.0)),
+                Found::Several(l) => t.several(t.bytes(), l).find(|x| takes(x.0)),
+            }?;
+            (place, t.res.scores[code as usize])
+        };
+        // The record has the length but for the longest words, and a word only the packs have has no record of one.
+        let n = r.at.length().unwrap_or_else(|| self.hit_at(at).0.wlen as usize);
+        len.contains(&n).then_some(Spot { at, lp, len: n })
+    }
+
+    /// The best live entry, of a length in `len`, of the context's successor `wid` with the count `k` (not 0), and its score (`PlainCtx::word_kept`).
+    pub(crate) fn continuation(&self, scores: &Scores<'_>, wid: u32, k: u32, len: &RangeInclusive<usize>, sc: &mut RunScratch) -> Option<(f64, Spot)> {
+        let r = self.core.order.rec(&mut sc.rec, wid);
+        self.scored_spot(scores, wid, k, &r, len, |_| true)
+    }
+
+    fn scored_spot(&self, scores: &Scores<'_>, wid: u32, k: u32, r: &Rec, len: &RangeInclusive<usize>, takes: impl Fn(u32) -> bool) -> Option<(f64, Spot)> {
+        let s = self.best_spot(wid, r, len, takes)?;
+        Some((scores.term(scores.seen(k, &r.side, pow10(s.lp)), s.lp), s))
+    }
+
+    /// The Double Pinyin walk under a first syllable: `f(model id, score, entry)`, by ascending id, for every successor of the context with a count that has
+    /// live entries, of a length in `len`, whose first syllable's body (`syl_body`, by the lexicon's syllable id) is one of `bodies` (sorted): the best of them.
+    pub(crate) fn seen_under(&self, scores: &Scores<'_>, bodies: &[u32], len: RangeInclusive<usize>, syl_body: impl Fn(usize) -> Option<u32>, sc: &mut RunScratch, mut f: impl FnMut(u32, f64, Spot)) {
+        let (t, o) = (&self.core.order, &self.order);
+        if scores.ctx.degree() == 0 {
+            return;
+        }
+        // The places the syllables take, and the first characters of their words.
+        let (mut places, mut chars) = (Vec::<(u32, u32)>::new(), vec![0u64; t.res.char_start.len().div_ceil(64)]);
+        let mut take = |sids: &Sids, sid_at: &[u32], s: usize, part: u32, first: &[u16]| {
+            let sid = sids.of_syllable(s as u32) as usize;
+            if sid_at[sid] < sid_at[sid + 1] {
+                places.push((sid_at[sid] | part, sid_at[sid + 1] | part));
+                first.iter().for_each(|&c| chars[c as usize / 64] |= 1 << (c % 64));
+            }
+        };
+        let core = self.core.syls.len();
+        for s in 0..self.lex.syl_names().len() {
+            if self.syl(s as u32).is_none() || !syl_body(s).is_some_and(|b| bodies.binary_search(&b).is_ok()) {
+                continue;
+            }
+            if s < core {
+                take(&t.res.sids, &t.res.sid_at, s, 0, t.group_chars(t.res.prefixes.len() + t.res.sids.of_syllable(s as u32) as usize));
+            }
+            take(&o.sids, &o.sid_at, s, IN_LAYER, o.group_chars(o.prefixes.len() + o.sids.of_syllable(s as u32) as usize));
+        }
+        sc.ids.clear();
+        for c in (0..t.res.char_start.len() - 1).filter(|&c| bit(&chars, c as u32)) {
+            let (s, e) = (t.res.char_start[c], t.res.char_start[c + 1]);
+            match sc.ids.last_mut() {
+                Some(l) if l.1 == s => l.1 = e,
+                _ => sc.ids.push((s, e)),
+            }
+        }
+        sc.rec.reset();
+        let window = &mut sc.rec;
+        let takes = |at: u32| places.iter().any(|p| p.0 <= at && at < p.1);
+        scores.ctx.walk(&sc.ids, &mut sc.row, |wid, k| {
+            if k != 0 {
+                let r = t.rec(window, wid);
+                if let Some((s, spot)) = self.scored_spot(scores, wid, k, &r, &len, takes) {
+                    f(wid, s, spot);
+                }
+            }
+        });
     }
 }
 
