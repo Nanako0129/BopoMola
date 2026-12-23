@@ -2971,22 +2971,21 @@ fn ascii_backspace_after_single_space_deletes_only_space_then_reopens_or_removes
 }
 
 #[test]
-fn ascii_single_space_at_the_limit_sends_everything_in_order_under_every_scheme() {
-    // 127 units + open run + Space commits all 128 units (`end_run` -> `take_commit`) and leaves `" "` in preedit, under every key scheme.
-    for scheme in 0..3 {
-        let mut e = eng();
-        e.set_key_scheme(scheme).unwrap();
-        for _ in 0..(MAX_SYLLABLES - 1) {
-            assert!(run(&mut e, "s u 3").commit.is_empty(), "scheme {scheme}");
-        }
-        let prefix = "你".repeat(MAX_SYLLABLES - 1);
-        e.set_ascii(true).unwrap();
-        run(&mut e, "o k");
-        let o = run(&mut e, "_");
-        assert_eq!(o.commit, format!("{prefix}ok"), "scheme {scheme}");
-        assert_eq!(o.preedit, " ", "scheme {scheme}");
-        assert_eq!(e.syllables(), ["_punct_ "], "scheme {scheme}");
+fn ascii_single_space_at_the_limit_sends_everything_in_order() {
+    // 127 units + open run + Space commits all 128 units (`end_run` -> `take_commit`) and leaves `" "` in preedit. Under key scheme 1, whose limit was lower
+    // once; the limit itself is tested under every scheme in engine_scheme.rs.
+    let mut e = eng();
+    e.set_key_scheme(1).unwrap();
+    for _ in 0..(MAX_SYLLABLES - 1) {
+        assert!(run(&mut e, "s u 3").commit.is_empty());
     }
+    let prefix = "你".repeat(MAX_SYLLABLES - 1);
+    e.set_ascii(true).unwrap();
+    run(&mut e, "o k");
+    let o = run(&mut e, "_");
+    assert_eq!(o.commit, format!("{prefix}ok"));
+    assert_eq!(o.preedit, " ");
+    assert_eq!(e.syllables(), ["_punct_ "]);
 }
 
 #[test]

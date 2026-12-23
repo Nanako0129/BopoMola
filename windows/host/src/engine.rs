@@ -3131,7 +3131,7 @@ fn key_inner(
     g.preedit_len = o.preedit.len();
     g.selected_top = o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0;
     g.space_commits_ready = space_commits_ready_from(&o);
-    // Text the core sends while a composition is open (one that reached its limit, with the next begun in the same call) becomes its left text.
+    // A commit ends the composition the empty left text was set for: the next one gets its own, also when it began in the same call.
     g.left_known_empty &= o.commit.is_empty() && g.composing;
     // SAFETY: `e` is still the live `g.eng` under `SHARED`.
     let (jobs_ok, old_b) = unsafe { take_jobs_after_engine_call(&mut g, e, me, Some(&o)) };

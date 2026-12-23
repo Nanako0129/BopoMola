@@ -412,7 +412,7 @@
 
 ### 5.2 上限 128 個單位
 
-- 三種按鍵習慣相同：`MAX_SYLLABLES` = 128。音節、標點、英文 token、數字串 token、空白單位各算一個單位；插入第 128 個單位後立刻送出整段（`handled` 1），組字區清空，學習照一般送出處理。送出的是畫面上的字：插入之前先把顯示中的詞（含語意校正換過的）固定成凍結詞（同 §6.3），新的單位才加進去重新解碼；只有和新音節合成更長的詞的那個鄰詞會放開（§6.4）。
+- 三種按鍵習慣相同：`MAX_SYLLABLES` = 128。音節、標點、英文 token、數字串 token、空白單位各算一個單位；插入第 128 個單位後立刻送出整段（`handled` 1），組字區清空，學習照一般送出處理。送出的是按鍵前畫面上的字加上這個鍵的單位（`restore_shown`，§7.1），一個鍵先後放進好幾個單位時（結束英文段或數字串，再放標點）也一樣。
 - 預測的單位上限 `ABBR_MAX_UNITS` 不變，完整音節數加單位數不超過 128。
 - 設計取捨：上限 128 讓長句不被中途送出（蘋果注音 51 字全在組字區），同時限制每鍵延遲與文字留在記憶體的時間；128 超過會意的視窗（ctx 64），所以長段需要 §5.3 的前段固定。習慣 1 在這一點不照微軟注音：微軟注音從第 32 個音節起先送出前段，送出的字不能再改。
 
@@ -447,6 +447,7 @@
   - `rerank_off_freezes_the_head_and_shows_the_ngram_first`：重排關也固定，顯示是凍結詞加自由段的 n-gram 第一名。
   - `deleting_a_mark_between_two_long_sentences_freezes_the_front_one`：兩段各 40 字、中間一個標點，刪掉標點的那一鍵前段固定。
   - `the_128th_unit_sends_and_the_127th_does_not`。
+  - `a_key_that_makes_several_units_sends_what_is_shown`、`a_setting_that_makes_several_units_sends_what_is_shown`、`what_no_reading_accounts_for_is_sent_as_shown_too`（容錯讀到的詞；標點切開的詞）、`the_128th_unit_still_makes_a_word_with_its_neighbour`：送出的字和畫面相同，新詞除外。
   - `the_128th_unit_sends_what_is_shown`：帶語意校正打到 127 個單位，第 128 個（句尾的音節、句中的標點）送出的前 127 個字和畫面相同。
   - `keys_that_decode_nothing_leave_the_state_alone_and_a_fitting_key_decodes_once`：←、↓ 開窗等不解碼的鍵不動 `path`、`display`、世代號與等著的重排工作；沒有固定任何詞的鍵只解碼一次。
   - `the_freeze_has_a_buffer_and_needs_neither_the_rerank_nor_the_model`：四種設定各連打 128 個音節，每個自由段都 ≤ W，解碼兩次的鍵數 ≤ ⌈(字數 − W) ÷ H⌉ + 1（拿掉緩衝或把條件寫成「語意校正開」時失敗）。
@@ -525,6 +526,7 @@
 ### 7.1 Enter 與 Shift+Enter
 
 - 組字區有字、無修飾鍵的 Enter（規則 19、12a）：送出組字區顯示的整串，未完成的注音符號照它在畫面上的位置一起送出（游標在中間打「你好嗎」← 兩次再打 ㄅ，Enter 送出「你ㄅ好嗎」），然後清空組字區；只有未完成音節時送出那幾個符號（ㄅ、ㄋㄧ）。`handled` 1。與蘋果注音實測相同。
+- **送出的是畫面上的字**（`restore_shown`，在 `take_commit` 與 `reset` 模式 0、2）：有些鍵在同一次呼叫裡先放進單位再送出（Enter、Shift+Enter、規則 21 的鍵、句尾送出的空白與 `reset` 先結束開著的英文段或數字串；到達 128 個單位，§5.2）。放進單位會重新解碼，語意校正換過的字就不在了，也等不到新的重排工作。所以送出前把按鍵前畫面上的字放回去：這個鍵放進的單位、使用者改選的詞照現在的解碼；按鍵前顯示的詞，只有被一個詞連同這個鍵的單位整個蓋住時才換成新詞（§6.4）；其餘每個單位都是原來的字。容錯或三聲變調讀到、不能固定成凍結詞的字也一樣。學習看到的是放回去之後的字。驗證：`core/tests/engine_cap.rs` 的 `a_run_that_ends_in_the_send_keeps_the_correction` 與 §5.4 的上限測試，`core/src/engine/restore_shown_tests.rs`（逐條規則）。
 - Shift+Enter（規則 19a、12b）：先送出同樣的整串，再直通這個鍵（`handled` 0、`commit` 非空），App 收到換行。蘋果注音相同。
 - macOS「鍵盤」設定、Linux `bopomola-settings`「一般 → 鍵盤」與 Windows `shanjie-settings.exe`「一般 → 鍵盤」的「Shift + Enter 只確認組字」（macOS 偏好鍵 `shiftEnterCommitOnly`、Linux `settings.conf` 與 Windows HKCU `ShiftEnterCommitOnly`，皆預設關）開啟時，殼／常駐程序會吃掉已送出組字的 Shift+Enter（含數字鍵盤 Enter），避免 App 收到換行並保留中英自動空白前文狀態。空組字區照常直通，注音候選窗與已進入的預測列照常選取（微軟注音習慣 S3 仍維持關窗留組字）。漢語拼音組字中原本會吃掉 Shift+Enter 並保留組字，開啟後改用該排列的 Enter 規則送出已選字和原始字母（選中文候選仍用空白鍵）。
 - 候選窗開著、預測列已進入時，Enter 與 Shift+Enter 都是選取（規則 6、1d），不送出也不換行。

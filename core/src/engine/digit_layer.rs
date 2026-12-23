@@ -401,6 +401,7 @@ impl Engine {
         self.last_digits = None; // docs/spec/english-mixed.md §7.7: the other reading of a syllable that closed goes with a setting that ends the feature
         self.reread = None;
         let Some(run) = self.drun.take() else { return Ok((String::new(), false)) };
+        self.keep_shown(); // the caller may send next
         let m = if by_screen { run.m.min(run.buf.len()) } else { run.buf.len() };
         let commit = self.emit_tokens(&run.buf[..m])?;
         self.d_shown = run.emitted.len() + m;
