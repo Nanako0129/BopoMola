@@ -454,6 +454,7 @@ shanjie-replay (--rows FILE | --dev N) [--profile chat|formal] [--no-tinylm] [--
   - 公開集合凍結成 `eval/bench/suite-v1/` 與 `eval/bench/suite-v2/` 裡的列檔，SHA-256 寫死在工具裡，不符就失敗退出；
   - 不進 repo 的集合（授權）讀快取資料夾裡的檔，SHA-256 同樣寫死；
   - 私有集合從 `--private-root`（預設環境變數 `SHANJIE_PRIVATE`，空字串等於沒有）讀，雜湊記在結果裡；**所有**私有路徑（集合檔、逐列輸出、上一版的逐列快取）都由 `--private-root` 推出，工具裡沒有其他寫死的私有路徑；私有集合缺檔時，該欄寫「沒有私有資料」並在 stderr 說明，不碰任何私有路徑；公開集合缺檔就失敗退出。
+- **注音中間夾數字的列**：`eval/bench/digits-v1/rows.txt`（906 列，`左文|文字|讀音`，讀音裡的數字照打），由 `tools/build_digit_rows.py` 從 suite-v1 的 `typing76.txt` 與 `dev302.txt` 以固定種子產生：每列開頭加 1–4 位數字（前文是句首）、每列在兩個詞之間插入 1–4 位數字，另有 150 列把一個音節打兩次、中間多一個它第一個符號的數字鍵。長度與數字照數字表的計數抽。只用來量數字列的延遲與逐鍵比對兩版的輸出，不算選字正確率，不在上面的套件裡。測試 `tools/test_build_digit_rows.py`。
 - 工具從不讀取或雜湊 `eval/holdout/` 底下的檔案。
 - **本 repo 之前發佈的版本從舊 repo 的 clone 匯出**：本 repo 的 `v*` tag 全都指向同一個新的第一個 commit，tag 名字不能說這個版本是用哪一棵樹建的。`tools/bench.py` 的 `LEGACY_SHA` 把 17 個版本名（`v0.1.0` 到 `v0.6.1`）對到舊 repo 上那個 tag 指向的 commit（不是結果 JSON 記的「被量的 commit」：v0.6.1 被量的是 `9c88b87f`，tag 指的是 `7fdc88a1`）。`Ver(ref)` 遇到表上的版本名，一律從 `--legacy-repo PATH`（沒給就讀環境變數 `SHANJIE_LEGACY_REPO`）給的 clone 以那個 commit 匯出，匯出前先核對 `git cat-file -e <sha>^{commit}`；沒給 clone 或 clone 裡沒有那個 commit 就拒絕並說明怎麼修（例如「v0.4.1 is a legacy version: pass --legacy-repo <a clone of the legacy repository>」），**不退回用本 repo 的同名 tag**。不在表上的 ref（新版本、分支、commit）照舊從本 repo 匯出。快取以 commit 為鍵，同一版換 clone 路徑不會重建。`--legacy-repo` 是 `tools/bench.py run`（v1、v2）與 `tools/kpi.py run` 的參數。
 
