@@ -30,7 +30,7 @@ use shanjie_core::ffi::{ShanjieEngine, ShanjieKey, ShanjieOutput, ShanjiePredJob
 use shanjie_win_proto::compat::WireVer;
 use shanjie_win_proto::settings::{self, Settings};
 use shanjie_win_proto::wipe::{utf16_of, utf8_of, Zeroed};
-use shanjie_win_proto::{ClientConfig, Key, Out, PollResult, Polled, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
+use shanjie_win_proto::{ClientConfig, Key, Out, PollResult, Polled, CAND_MAX_UTF16, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
 /// Full 9-pack mask (`SHANJIE_PACK_ACG | SHANJIE_PACK_QUOTES | SHANJIE_PACK_IT | SHANJIE_PACK_MEME | SHANJIE_PACK_BEAUTY | SHANJIE_PACK_MEDICAL | SHANJIE_PACK_LEGAL | SHANJIE_PACK_ASTRO | SHANJIE_PACK_ACGMEME`).
 pub const PACK_ALL: u32 = 0x1FF;
 const _: () = assert!(
@@ -2199,7 +2199,7 @@ fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bo
             active_span_utf16_len: o.active_span_utf16_len,
             unfinished_span_utf16_start: o.unfinished_span_utf16_start,
             unfinished_span_utf16_len: o.unfinished_span_utf16_len,
-            candidates: o.candidates.iter().map(|c| utf16_of(c)).collect(),
+            candidates: o.candidates.iter().map(|c| candidate_utf16(c)).collect(),
         },
         None => Out {
             config_gen,
@@ -2227,6 +2227,23 @@ fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bo
             candidates: Vec::new(),
         },
     }
+}
+
+/// One candidate as the clients show it. A client refuses an answer with a candidate over `CAND_MAX_UTF16` and closes the connection, and the first
+/// candidate of Double Pinyin is the whole sentence (up to 128 syllables): a longer one is cut between two characters and ends in "…". Only what is
+/// shown: a candidate is picked by its position.
+fn candidate_utf16(c: &str) -> Vec<u16> {
+    let mut v = utf16_of(c);
+    if v.len() > CAND_MAX_UTF16 {
+        let mut end = CAND_MAX_UTF16 - 1;
+        if (0xDC00..0xE000).contains(&v[end]) {
+            end -= 1;
+        }
+        v[end..].fill(0);
+        v.truncate(end);
+        v.push(0x2026);
+    }
+    v
 }
 
 fn wire(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bool, pred_pending: bool) -> Out {
@@ -4271,6 +4288,19 @@ mod tests {
         check(!loader.ensure_loaded() && loader.get().is_none(), "OnceLock never retries after initial failure");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A client takes no candidate over `CAND_MAX_UTF16`: a longer one is cut between two characters and marked.
+    #[test]
+    fn a_long_candidate_is_cut_to_what_a_client_takes() {
+        let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        for text in ["測試".to_owned(), "字".repeat(64), "𠀀".repeat(32)] {
+            check(candidate_utf16(&text) == units(&text), "within the limit: as it is");
+        }
+        check(candidate_utf16(&"字".repeat(65)) == units(&format!("{}…", "字".repeat(63))), "one over: 63 and the mark");
+        // The 64th unit is the second half of a pair: the whole character goes.
+        check(candidate_utf16(&"𠀀".repeat(33)) == units(&format!("{}…", "𠀀".repeat(31))), "no half of a pair is left");
+        check(candidate_utf16(&format!("a{}", "𠀀".repeat(32))) == units(&format!("a{}…", "𠀀".repeat(31))), "a pair that ends at the limit stays whole");
     }
 
     #[test]
