@@ -4166,6 +4166,42 @@ fn every_exit_leaves_nothing_kept() {
 const ESC_KIND: u32 = 6;
 const BACKSPACE: u32 = 4;
 
+/// docs/spec/c-abi.md §4.2: the clear of an open composition leaves the block cache to the first trim after it. A setting can end the composition in the
+/// core without an output the host reads, so that the full trim goes on being refused: the open composition is then cleared once more, which takes all.
+#[test]
+fn a_setting_after_the_clear_gets_another_one() {
+    let s = session();
+    let own = OwnModel::install();
+    let mut cfg = keeping(0);
+    cfg.abbreviation = true;
+    engine::apply_settings_in_place(&cfg);
+    let a = owner(711);
+    for menu in [true, false] {
+        engine::update_in_place_field(|c| c.abbreviation = true);
+        open_and_kept(a); // a composition with its jobs, so that something is kept
+        key(a, kind(ESC_KIND));
+        type_keys(a, "s c");
+        settle(a);
+        check(probe::core_preedit_len() > 0, "premise: initials are open");
+        let (mut marks, t) = (engine::IdleMarks::default(), probe::last_input_secs());
+        check(idle_round(&mut marks, t + 60) == engine::Round::Cleared, "cleared with the composition open");
+        check(idle_round(&mut marks, t + 90) == engine::Round::Nothing, "premise: once");
+        if menu {
+            engine::update_in_place_field(|c| c.abbreviation = false);
+        } else {
+            let mut off = cfg.clone();
+            off.abbreviation = false;
+            engine::apply_settings_in_place(&off);
+        }
+        check(probe::core_preedit_len() == 0, "premise: the setting ended the composition");
+        check(idle_round(&mut marks, t + 120) != engine::Round::Nothing, "trimmed with nothing open");
+        check(idle_round(&mut marks, t + 150) == engine::Round::Nothing, "and once");
+        engine::release(a);
+    }
+    drop(own);
+    s.end(&[a]);
+}
+
 /// A minute after the last key the prediction row's prefix of an open composition is gone, whatever else keeps the full trim away for good, and the
 /// composition goes on as if nothing happened. The two shells' loops are this one function with their own waits.
 #[test]

@@ -419,8 +419,8 @@ fn touch_activity() {
 /// Monotonic seconds of the last key, pick or inserted symbol. Polls are not in it, unlike `LAST_ACTIVITY_SECS`: a client polls for as long as a job is
 /// owed, for ever after one that failed.
 static LAST_INPUT_SECS: AtomicU64 = AtomicU64::new(0);
-/// Counts keys, picks, inserted symbols and jobs handed to a background thread: whatever may leave something of the text kept in the core
-/// (`clear_open`). Moves only under `SHARED`.
+/// Counts keys, picks, inserted symbols, jobs handed to a background thread and changed settings: whatever may leave something for `clear_open` to take,
+/// text kept in the core or, after a setting that ended the composition, all that an open one had kept back. Moves only under `SHARED`.
 static INPUT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A key, a pick or an inserted symbol of the owner; also an activity. Under `SHARED`.
@@ -773,7 +773,7 @@ pub fn idle_trim(marks: &mut IdleMarks, now: u64, after: impl FnOnce()) -> bool 
 }
 
 /// docs/spec/privacy.md §5.2: the prefix the core keeps of an open composition for its next prediction row goes `IDLE_AFTER_SECS` after the last key or
-/// pick, once for each. The composition, its decode caches, the block cache, its window and its jobs stay (`shanjie_engine_trim_memory`), and nothing else is unloaded: the
+/// pick, once for each, and once more after a changed setting (`apply_changed_setters_raw`). The composition, its decode caches, the block cache, its window and its jobs stay (`shanjie_engine_trim_memory`), and nothing else is unloaded: the
 /// next key only computes again. It looks at nothing but the time: an open composition, a parked engine and a finished job nobody fetches are all still there an hour after the
 /// user walked away. Recorded in its own mark, or the full trim would not be tried again once the composition is closed.
 fn clear_open(marks: &mut IdleMarks, now: u64) -> bool {
@@ -1561,6 +1561,9 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old: &Settings, new: 
             let _ = snap(|o| core_ffi::shanjie_engine_set_english_raw_preedit(e, u32::from(new.english_raw_preedit), o));
         }
     }
+    // A setter can end the composition in the core (abbreviations off with only initials open) while `Shared::composing` stays true, which refuses the full
+    // trim. If the open composition was cleared before, `clear_open` runs once more: with nothing open the core gives everything back.
+    INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Hot-applies non-rebuild settings changes in place (WIN-W1 §1.3, WIN-W2 §1.1, WIN-W3 §1.1–1.2, WIN-W5 §1.3, WIN-W7 §1.1, WIN-W8 §1.1).
@@ -3595,6 +3598,19 @@ pub mod probe {
 
     pub fn last_input_secs() -> u64 {
         LAST_INPUT_SECS.load(Ordering::SeqCst)
+    }
+
+    /// How long the core's own composition is: a setter that changes nothing gives the snapshot.
+    pub fn core_preedit_len() -> usize {
+        let g = lock_wait();
+        let Some(e) = g.eng.as_ref().map(EngineBox::as_ptr) else { return usize::MAX };
+        let raw = u32::from(g.settings.as_ref().is_some_and(|s| s.english_raw_preedit));
+        let mut o: *mut ShanjieOutput = ptr::null_mut();
+        // SAFETY: live engine under `SHARED`; `copy_out` frees the output.
+        unsafe {
+            let _ = core_ffi::shanjie_engine_set_english_raw_preedit(e, raw, &mut o);
+            copy_out(e, o).map_or(usize::MAX, |o| o.preedit.len())
+        }
     }
 
     /// A key as `clear_open` sees it, by a thread that holds `SHARED`.

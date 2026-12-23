@@ -266,7 +266,7 @@ fn key_and_jobs(e: &mut Engine, key: Key) -> Vec<Output> {
 }
 
 /// docs/spec/c-abi.md §4.2: a trim with a composition open leaves that composition's decode caches, whichever of the three layouts it is typed in, and
-/// takes everything else. What is typed on gives the outputs of an engine that was not trimmed, and the end of the composition takes the caches.
+/// the block cache, and takes everything else. What is typed on gives the outputs of an engine that was not trimmed, and the end of the composition takes the caches.
 #[test]
 fn a_trim_of_an_open_composition_keeps_its_decode_caches_and_the_block_cache_and_nothing_else() {
     let _one = alone();
