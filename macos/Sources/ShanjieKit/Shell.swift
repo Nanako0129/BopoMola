@@ -1197,6 +1197,17 @@ public final class Shell {
         }
     }
 
+    /// Calls `clearKept`; made at the end of `init`.
+    private var pause: PauseObserver?
+
+    /// docs/spec/privacy.md §5.2: the user is about to be away (`PauseObserver`), and neither timer above runs while the Mac sleeps. The core's trim alone,
+    /// here and now, with a composition open or not: the marked text, the panel, the jobs and the timers stay as they are, so typing goes on afterwards.
+    func clearKept() {
+        guard let engine else { return }
+        let code = openIdleTrim(engine)
+        if code == 0 { Log.shell.debug("kept text cleared before a pause") } else { Log.shell.error("shanjie_engine_trim_memory failed, code \(code)") }
+    }
+
     /// LOWMEM-DEFER-1: a memory-pressure trim waits while the user is typing: composing, or the last typing key (`lastTypingAt`, on `idleClock`)
     /// less than this many seconds ago. Same 5 s as the Windows host's `LOW_MEM_QUIET_SECS`; not tuned for macOS.
     static let pressureTrimQuietSeconds: TimeInterval = 5
@@ -1520,7 +1531,8 @@ public final class Shell {
                 shuangpinStore: ShuangpinStore = MemoryShuangpinStore(),
                 shuangpinFileStore: ShuangpinFileStore? = nil,
                 simplifiedOutputStore: SimplifiedOutputStore = MemorySimplifiedOutputStore(),
-                assetModeStore: AssetModeStore = MemoryAssetModeStore()) {
+                assetModeStore: AssetModeStore = MemoryAssetModeStore(),
+                pauseCenter: NotificationCenter = NSWorkspace.shared.notificationCenter) {
         self.resources = resources
         self.shuangpinStore = shuangpinStore
         self.shuangpinFileStore = shuangpinFileStore
@@ -1620,6 +1632,7 @@ public final class Shell {
         build()
         panel.onSelect = { [weak self] i in self?.owner?.candidateSelected(at: i) }
         diag.onClear = { [weak self] in self?.flagsIntervals = [] }
+        pause = PauseObserver(center: pauseCenter) { [weak self] in self?.clearKept() }
     }
 
     /// The current layout (the menu's checkmark).
