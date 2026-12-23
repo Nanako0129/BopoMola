@@ -218,11 +218,11 @@ fn a_proto_5_hello_is_refused_with_reason_1() {
     }
 }
 
-/// The apps that kept the DLL of 1.2.x, 1.3.0 or 1.3.1 through an upgrade: welcomed over the real pipe with the real token, typed for, and answered in their own
+/// The apps that kept the DLL of 1.2.x, 1.3.0, 1.3.1 or 1.3.2 through an upgrade: welcomed over the real pipe with the real token, typed for, and answered in their own
 /// protocol; what they may not send closes the connection (WIN-PROTO-COMPAT). The rest of it is in `conn_tests`, on every platform.
 #[test]
 fn an_old_dll_types_over_the_pipe() {
-    use crate::frozen::{v12, v17, v18};
+    use crate::frozen::{v12, v17, v18, v19};
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     installed();
     quiet();
@@ -248,6 +248,7 @@ fn an_old_dll_types_over_the_pipe() {
     types!(v12, 12);
     types!(v17, 17);
     types!(v18, 18);
+    types!(v19, 19);
     quiet();
 }
 

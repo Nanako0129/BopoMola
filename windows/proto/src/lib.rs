@@ -95,7 +95,10 @@ use wipe::Zeroed;
 /// 19 (WIN-PUNCT-KEYPAD-1): adds `T_INSERT_SYMBOL (0x0F / 15)` (`ClientMsg::InsertSymbol { ctx: u64, symbol_utf16: Vec<u16>, allow_learning: bool }`,
 /// answered by `ServerMsg::Out(Out)` on Windows; Linux `linux/engine/src/serve.rs` explicitly rejects `T_INSERT_SYMBOL` and drops the connection).
 /// A PROTO 18 host answers a PROTO 19 `Hello` with `Refuse { 1 }`, and vice versa.
-pub const PROTO: u16 = 19;
+/// 20 (#322): appends `shift_punct: u8` (`0..=1`, offset 44) and `ctrl_punct_mode: u8` (`0..=2`, offset 45) to the tail of `ClientConfig`
+/// (28 fields / 46 body bytes; every earlier offset stays). The Windows host still speaks 19 to the DLLs of 1.3.2 (`compat::OLD_WIRES`); a host
+/// without that row (Linux) and a PROTO 19 host answer the other's `Hello` with `Refuse { 1 }`.
+pub const PROTO: u16 = 20;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
 pub const CAND_MAX: usize = 45;
 /// The longest candidate text of an `Out`, in UTF-16 units.
@@ -296,6 +299,10 @@ pub struct ClientConfig {
     pub space_behavior: u8,
     /// Whether committed output is converted to Simplified Chinese via bundled OpenCC tables (default false).
     pub simplified_output: bool,
+    /// Shift+symbol under key scheme 1: `0` as the key scheme has it / `1` the full-width marks (`shanjie_engine_set_shift_punct`).
+    pub shift_punct: u8,
+    /// The 11 Ctrl+symbol keys: `0` as the key scheme has it / `1` on / `2` off (`shanjie_engine_set_ctrl_punct`).
+    pub ctrl_punct_mode: u8,
 }
 
 impl ClientConfig {
@@ -502,6 +509,8 @@ impl Enc {
         self.flag(c.ctrl_punct);
         self.u8(c.space_behavior);
         self.flag(c.simplified_output);
+        self.u8(c.shift_punct);
+        self.u8(c.ctrl_punct_mode);
     }
     /// `None` when the message would be longer than `MAX_LEN`.
     fn finish(mut self) -> Option<Vec<u8>> {
@@ -758,6 +767,8 @@ impl<'a> Dec<'a> {
         let ctrl_punct = self.flag()?;
         let space_behavior = self.u8().filter(|&v| v <= settings::SPACE_BEHAVIOR_MAX)?;
         let simplified_output = self.flag()?;
+        let shift_punct = self.u8().filter(|&v| v <= settings::SHIFT_PUNCT_MAX)?;
+        let ctrl_punct_mode = self.u8().filter(|&v| v <= settings::CTRL_PUNCT_MODE_MAX)?;
         Some(ClientConfig {
             config_gen,
             key_scheme,
@@ -785,6 +796,8 @@ impl<'a> Dec<'a> {
             ctrl_punct,
             space_behavior,
             simplified_output,
+            shift_punct,
+            ctrl_punct_mode,
         })
     }
     fn out(&mut self) -> Option<Out> {
@@ -1001,7 +1014,7 @@ impl HostSession {
     /// The protocol of the connection, which every answer to it must be written in (`compat::to_wire`). Before an accepted `Hello` it is this
     /// build's own, the one `Refuse { 1 }` carries.
     pub fn version(&self) -> WireVer {
-        self.ver.unwrap_or(WireVer::V19)
+        self.ver.unwrap_or(WireVer::V20)
     }
 
     /// Whether the version of the connection lets it write learned choices (`OldWire::learn_write`). It is one condition more, never a grant: this
@@ -1016,7 +1029,7 @@ impl HostSession {
         let ver = match self.ver {
             Some(ver) => ver,
             None if h.ty != T_HELLO => return Accept::Drop,
-            None if h.proto == PROTO => WireVer::V19,
+            None if h.proto == PROTO => WireVer::V20,
             None => match self.old.iter().find(|w| w.proto == h.proto) {
                 Some(w) => w.ver,
                 None => return Accept::VersionMismatch(h.seq),
@@ -1191,6 +1204,8 @@ mod tests {
             ctrl_punct: true,
             space_behavior: 1,
             simplified_output: true,
+            shift_punct: 1,
+            ctrl_punct_mode: 2,
         }
     }
 
@@ -1372,16 +1387,16 @@ mod tests {
     }
 
     #[test]
-    fn proto_19_version_and_refuse_and_pushed() {
-        assert!(PROTO == 19);
+    fn proto_20_version_and_refuse_and_pushed() {
+        assert!(PROTO == 20);
         // Frozen Refuse layout: header + u32.
         let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_PROTO }).unwrap();
-        let mut want = vec![20, 0, 0, 0, 19, 0, 0x82, 0];
+        let mut want = vec![20, 0, 0, 0, 20, 0, 0x82, 0];
         want.extend_from_slice(&7u64.to_le_bytes());
         want.extend_from_slice(&1u32.to_le_bytes());
         assert!(f == want);
-        // Earlier (4..=18) and later (20) PROTO Hello gets VersionMismatch (Refuse { 1 }), and a PROTO 19 client reads their Refuse { 1 }.
-        for old_proto in (4u16..=18u16).chain([20u16]) {
+        // Earlier (4..=19) and later (21) PROTO Hello gets VersionMismatch (Refuse { 1 }), and a PROTO 20 client reads their Refuse { 1 }.
+        for old_proto in (4u16..=19u16).chain([21u16]) {
             let mut hello = encode_client(9, &ClientMsg::Hello { build_hash: 1, pid: 2, tid: 3, app_id: vec![] }).unwrap();
             set_proto(&mut hello, old_proto);
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(9)));
@@ -1578,7 +1593,7 @@ mod tests {
             let mut sz_cfg = base;
             sz_cfg.candidate_size = sz;
             let frame = encode_server(1, &ServerMsg::Config(sz_cfg)).unwrap();
-            assert_eq!(frame.len(), HEADER_LEN + 44, "ClientConfig body length in PROTO 17 is 44 bytes");
+            assert_eq!(frame.len(), HEADER_LEN + 46, "ClientConfig body length in PROTO 20 is 46 bytes");
             assert_eq!(frame[HEADER_LEN + 40], sz, "candidate_size sits at body offset 40");
             assert!(decode_server(&frame) == Some((1, ServerMsg::Config(sz_cfg))));
         }
@@ -1590,11 +1605,20 @@ mod tests {
                     c.space_behavior = sb;
                     c.simplified_output = so;
                     let frame = encode_server(1, &ServerMsg::Config(c)).unwrap();
-                    assert_eq!(frame.len(), HEADER_LEN + 44, "ClientConfig body length in PROTO 17 is 44 bytes");
+                    assert_eq!(frame.len(), HEADER_LEN + 46, "ClientConfig body length in PROTO 20 is 46 bytes");
                     assert_eq!(frame[HEADER_LEN + 41], u8::from(cp), "ctrl_punct sits at body offset 41");
                     assert_eq!(frame[HEADER_LEN + 42], sb, "space_behavior sits at body offset 42");
                     assert_eq!(frame[HEADER_LEN + 43], u8::from(so), "simplified_output sits at body offset 43");
                     assert!(decode_server(&frame) == Some((1, ServerMsg::Config(c))));
+                }
+            }
+        }
+        for sp in 0u8..=settings::SHIFT_PUNCT_MAX {
+            for cm in 0u8..=settings::CTRL_PUNCT_MODE_MAX {
+                let c = ClientConfig { shift_punct: sp, ctrl_punct_mode: cm, ..base };
+                for (frame, m) in [ServerMsg::Config(c), ServerMsg::Welcome { build_hash: 1, config: c }].map(|m| (encode_server(1, &m).unwrap(), m)) {
+                    assert_eq!(frame[frame.len() - 2..], [sp, cm], "shift_punct and ctrl_punct_mode end the body, in this order");
+                    assert!(decode_server(&frame) == Some((1, m)));
                 }
             }
         }
@@ -1607,7 +1631,7 @@ mod tests {
             let fw = encode_server(1, &ServerMsg::Welcome { build_hash: 1, config: m_cfg }).unwrap();
             assert!(decode_server(&fw) == Some((1, ServerMsg::Welcome { build_hash: 1, config: m_cfg })));
         }
-        let bad: [fn(&mut ClientConfig); 21] = [
+        let bad: [fn(&mut ClientConfig); 25] = [
             |c| c.key_scheme = 2,
             |c| c.layout = 4,
             |c| c.punct_layout = 2,
@@ -1629,6 +1653,10 @@ mod tests {
             |c| c.loaded_packs_mask = 0x3FF,
             |c| c.loaded_packs_mask = 0x8000_0000,
             |c| c.loaded_packs_mask = u32::MAX,
+            |c| c.shift_punct = 2,
+            |c| c.shift_punct = 0xFF,
+            |c| c.ctrl_punct_mode = 3,
+            |c| c.ctrl_punct_mode = 0xFF,
         ];
         for (i, mutate) in bad.iter().enumerate() {
             let mut c = base;
@@ -1836,8 +1864,8 @@ mod tests {
     }
 
     #[test]
-    fn proto_19_accepts_all_9_pack_bits_and_refuses_proto_18_hello() {
-        assert_eq!(PROTO, 19);
+    fn proto_20_accepts_all_9_pack_bits_and_refuses_proto_19_hello() {
+        assert_eq!(PROTO, 20);
         assert_eq!(LOADED_PACKS_MAX_MASK, 0x1FF);
         for mask in [0x100u32, 0x1FF] {
             let mut cfg = cfg();
@@ -1845,17 +1873,17 @@ mod tests {
             let wire = encode_server(9, &ServerMsg::Config(cfg)).unwrap();
             assert!(decode_server(&wire) == Some((9, ServerMsg::Config(cfg))));
         }
-        for p in [17u16, 18, 20] {
+        for p in [17u16, 18, 19, 21] {
             let mut hello = encode_client(1, &ClientMsg::Hello { build_hash: BUILD_HASH, pid: 1, tid: 2, app_id: w("a.exe") }).unwrap();
             hello[4..6].copy_from_slice(&p.to_le_bytes());
             assert!(matches!(HostSession::default().accept(&hello), Accept::VersionMismatch(1)), "PROTO {p} Hello is refused");
         }
     }
 
-    /// MEME9-S3: PROTO 17 `ClientConfig` byte layout. `loaded_packs_mask` is a u32 LE at 29..33, every later field moved
-    /// by 3, the body is exactly 44 bytes, and 41 / 43 / 45-byte bodies are refused for both `Config` and `Welcome`.
+    /// PROTO 20 `ClientConfig` byte layout. `loaded_packs_mask` is a u32 LE at 29..33 (MEME9-S3), `shift_punct` and `ctrl_punct_mode` are the last two
+    /// of exactly 46 bytes, and a 44-byte body (PROTO 17 to 19) or one of 41, 43, 45 or 47 bytes is refused for both `Config` and `Welcome`.
     #[test]
-    fn proto_17_client_config_offsets_and_exact_length() {
+    fn proto_20_client_config_offsets_and_exact_length() {
         let mut c = cfg();
         c.config_gen = 0x0102_0304_0506_0708;
         c.learning_status_flags = 3;
@@ -1866,8 +1894,10 @@ mod tests {
         c.ctrl_punct = true;
         c.space_behavior = 2;
         c.simplified_output = true;
+        c.shift_punct = 1;
+        c.ctrl_punct_mode = 2;
         let f = encode_server(1, &ServerMsg::Config(c)).unwrap();
-        assert_eq!(f.len(), HEADER_LEN + 44);
+        assert_eq!(f.len(), HEADER_LEN + 46);
         let b = &f[HEADER_LEN..];
         assert_eq!(&b[0..8], &0x0102_0304_0506_0708u64.to_le_bytes());
         assert_eq!(b[26], 3, "learning_status_flags stays at 26");
@@ -1878,13 +1908,15 @@ mod tests {
         assert_eq!(b[41], 1, "ctrl_punct at 41");
         assert_eq!(b[42], 2, "space_behavior at 42");
         assert_eq!(b[43], 1, "simplified_output at 43");
+        assert_eq!(b[44], 1, "shift_punct at 44");
+        assert_eq!(b[45], 2, "ctrl_punct_mode at 45");
         assert!(decode_server(&f) == Some((1, ServerMsg::Config(c))));
         let welcome = encode_server(1, &ServerMsg::Welcome { build_hash: 5, config: c }).unwrap();
-        let wb_start = welcome.len() - 44;
-        assert_eq!(&welcome[wb_start..], b, "Welcome carries the same 44-byte ClientConfig after build_hash");
+        let wb_start = welcome.len() - 46;
+        assert_eq!(&welcome[wb_start..], b, "Welcome carries the same 46-byte ClientConfig after build_hash");
         for frame in [f.clone(), welcome.clone()] {
-            for len in [41usize, 43, 45] {
-                let cut = frame.len() - 44 + len;
+            for len in [41usize, 43, 44, 45, 47] {
+                let cut = frame.len() - 46 + len;
                 let mut g = frame[..cut.min(frame.len())].to_vec();
                 g.resize(cut, 0);
                 let n = g.len() as u32;

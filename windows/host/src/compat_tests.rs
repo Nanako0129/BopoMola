@@ -1,4 +1,4 @@
-//! WIN-PROTO-COMPAT §6.1: today's core behind the DLLs of 1.2.x to 1.3.1. Runs on every platform.
+//! WIN-PROTO-COMPAT §6.1: today's core behind the DLLs of 1.2.x to 1.3.2. Runs on every platform.
 use crate::compat_matrix::{Dll, Press, Shown, State, RELEASES};
 use crate::engine::{self, probe, Answer, LearnAuth, Owner};
 use crate::profile::ClientPolicy;
@@ -331,6 +331,22 @@ fn shown_is_picked(runs: &[Settings], walks: &[Vec<u32>]) -> Vec<Reached> {
     reached.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Why the symbol menu is off for an owner of 1.3.2 too. Its `out_ok` takes a window over an empty composition, so the answer is sent; but with a host of another
+/// build the DLL clears the window, and the next key would go to a menu that nobody sees. With its own host it shows it.
+#[test]
+fn the_dll_of_1_3_2_drops_a_menu_it_was_sent() {
+    let s = Settings { symbol_menu: true, ..Settings::default() };
+    let core = Direct::with_settings(&s);
+    let menu = core.key(chr('`'));
+    check(menu.preedit.is_empty() && menu.selected == 0 && !menu.candidates.is_empty(), "the menu of a current owner opens over nothing");
+    let r = RELEASES.iter().find(|r| r.proto == 19).need("1.3.2");
+    let (config, frame) = (config_frame(&s, 19), out_frame(&menu, 19));
+    let (own, other) = ((r.open)(&config, false), (r.open)(&config, true));
+    check(own.state(&frame).open && own.shown(&frame).candidates.len() == menu.candidates.len(), "shown with a host of the same build");
+    let (st, shown) = (other.state(&frame), other.shown(&frame));
+    check(!st.open && !st.composing && shown.candidates.is_empty() && shown.selected == -1, "dropped with a host of another build");
+}
+
 // ---- the four settings follow the owner (§4.3.1) ----
 
 struct Session(#[allow(dead_code)] MutexGuard<'static, ()>);
@@ -412,11 +428,11 @@ impl Conn {
     }
 }
 
-const OLD_VERS: [WireVer; 3] = [WireVer::V12, WireVer::V17, WireVer::V18];
+const OLD_VERS: [WireVer; 4] = [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19];
 type Features = (bool, u8, u8, bool);
 /// The four settings as an old DLL needs them, whatever the user's are.
 fn for_old(ver: WireVer) -> Features {
-    (false, 1, 0, ver == WireVer::V18)
+    (false, 1, 0, matches!(ver, WireVer::V18 | WireVer::V19))
 }
 /// As the user set them: `user(menu, vertical)`.
 const MENU_HORIZONTAL: Features = (true, 0, 9, true);
@@ -430,7 +446,7 @@ fn user(symbol_menu: bool, candidate_vertical: bool) -> Settings {
 fn the_four_settings_follow_the_owner() {
     let _s = session();
     engine::apply_settings_in_place(&user(true, false));
-    let new = Conn::new(WireVer::V19);
+    let new = Conn::new(WireVer::V20);
     check(new.features() == MENU_HORIZONTAL, "a current connection has the user's settings");
     for ver in OLD_VERS {
         let old = Conn::new(ver);
@@ -449,7 +465,7 @@ fn the_four_settings_follow_the_owner() {
     // The entry without a version (Linux, and Windows until the host passes one) is a current owner.
     let old = Conn::new(WireVer::V12);
     old.keys("s u 3");
-    let me = Conn::new(WireVer::V19).me;
+    let me = Conn::new(WireVer::V20).me;
     let auth = LearnAuth { write: false, read: true };
     let (Answer::Out(o), _) = engine::key_with_full_width(me, chr('`'), ClientPolicy::chat_desktop(), &[], auth, false) else { fail("the engine answers") };
     check(o.candidate_selected == 0 && o.preedit.is_empty(), "the symbol menu opens on the entry without a version");
@@ -461,7 +477,7 @@ fn a_settings_change_reaches_an_old_owner_only_as_far_as_it_can_draw() {
     let _s = session();
     for ver in OLD_VERS {
         engine::apply_settings_in_place(&user(false, true));
-        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
         // Both ways a setting is applied in place, in the middle of a composition of the old connection.
         for by_field in [false, true] {
             let set = |menu: bool, vertical: bool| {
@@ -513,7 +529,7 @@ fn a_rebuilt_engine_is_the_users_until_an_old_connection_takes_it() {
     let shared = unsafe { engine::share(src.0) }.need("the tables are shared");
     let rebuilt = || engine::rebuild_from_shared(&shared, repo_root(), &cfg).need("a rebuilt engine");
     for ver in OLD_VERS {
-        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
         // Parked behind a composition of the old connection, then promoted when it lets go.
         old.keys("s u 3");
         engine::install_rebuilt(rebuilt(), &cfg);
@@ -559,7 +575,7 @@ fn a_failure_before_a_key_is_an_error_and_the_next_key_applies_again() {
     let cfg = user(true, false);
     engine::apply_settings_in_place(&cfg);
     for ver in OLD_VERS {
-        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
+        let (old, new) = (Conn::new(ver), Conn::new(WireVer::V20));
         for (to, from, want) in [(old, new, for_old(old.ver)), (new, old, MENU_HORIZONTAL)] {
             // The four settings themselves.
             from.keys("s u 3");

@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn encoding_leaves_no_text_behind() {
         let _w = Watch::new(&[MARK]);
-        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19] {
+        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20] {
             for m in [ServerMsg::Out(out()), ServerMsg::Out(Out { commit: mark(), ..out() }), polled(out())] {
                 let m = Zeroed::new(m);
                 let f = Zeroed::new(to_wire(ver, 1, &m).unwrap());
@@ -290,17 +290,19 @@ mod tests {
         let symbol = |text: Vec<u16>| ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: text, allow_learning: true };
         let app = |text: Vec<u16>| ClientMsg::SetApp { ctx: 1, app_id: text };
         let control = || utf16_of("善解\n善解");
-        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19] {
+        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20] {
             let mut bad = vec![
                 ("a context with a control character", frame(ver, key(control()), |_| {})),
                 ("a context and a byte too many", frame(ver, key(mark()), |b| b.push(0))),
                 ("an app with a control character", frame(ver, hello(control()), |_| {})),
                 ("an app and a byte too many", frame(ver, hello(mark()), |b| b.push(0))),
             ];
-            if !ver.is_old() {
+            if matches!(ver, WireVer::V19 | WireVer::V20) {
                 bad.push(("a symbol with a control character", frame(ver, symbol(control()), |_| {})));
                 bad.push(("a symbol with a flag of 2", frame(ver, symbol(mark()), |b| *b.last_mut().unwrap() = 2)));
                 bad.push(("a symbol and a byte too many", frame(ver, symbol(mark()), |b| b.push(0))));
+            }
+            if !ver.is_old() {
                 bad.push(("the app of a context with a control character", frame(ver, app(control()), |_| {})));
                 bad.push(("the app of a context and a byte too many", frame(ver, app(mark()), |b| b.push(0))));
             }
@@ -321,7 +323,7 @@ mod tests {
 
     #[test]
     fn a_message_cut_off_part_way_is_zeroed() {
-        let whole = frame(WireVer::V19, ClientMsg::Hello { build_hash: 0, pid: 0, tid: 0, app_id: mark() }, |b| b.extend_from_slice(&[0; 4]));
+        let whole = frame(WireVer::V20, ClientMsg::Hello { build_hash: 0, pid: 0, tid: 0, app_id: mark() }, |b| b.extend_from_slice(&[0; 4]));
         let _w = Watch::new(&[MARK]);
         for cut in [0, 3, 4, 20, whole.len() - 4, whole.len()] {
             // A pipe that gives `cut` bytes and then breaks.

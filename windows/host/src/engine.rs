@@ -349,6 +349,8 @@ const DEFAULT_CLIENT_CONFIG: ClientConfig = ClientConfig {
     ctrl_punct: false,
     space_behavior: 0,
     simplified_output: false,
+    shift_punct: 0,
+    ctrl_punct_mode: 0,
 };
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
@@ -359,7 +361,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     pending_eng: None,
     eng_gen: 0,
     owner: None,
-    owner_ver: WireVer::V19,
+    owner_ver: WireVer::V20,
     composing: false,
     window: false,
     preedit_len: 0,
@@ -898,7 +900,7 @@ pub fn update_in_place_field(mutate: impl Fn(&mut Settings)) -> u64 {
             }
             if let Some(pending) = g.pending_eng.as_ref() {
                 // SAFETY: live parked engine under `SHARED`.
-                unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V19), &core_settings(&updated, WireVer::V19)) };
+                unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V20), &core_settings(&updated, WireVer::V20)) };
             }
             // Re-read after setters: `set_english(false)` / `set_abbreviation(true)` can flush an open run and rewrite the learning store.
             next_cfg.learning_status_flags = compute_learning_status_flags(&g);
@@ -1207,7 +1209,8 @@ struct CoreSettings<'a> {
 }
 
 /// The settings the core runs with while a connection owns it: the one place that knows about old DLLs (WIN-PROTO-COMPAT §4.3.1). An old DLL draws every
-/// candidate window as one column of at most 9 and refuses one over an empty composition. With these three as the user set them, a digit or Enter
+/// candidate window as one column of at most 9, and none over an empty composition: up to 1.3.1 it refuses the answer, 1.3.2 takes it and drops the
+/// window (`sanitize_mismatched_out`), which leaves the core in a menu nobody sees. With these three as the user set them, a digit or Enter
 /// would send a candidate it does not show. 1.3.0 and older do not know the full-width state either: `Shift+Space` would change nothing they can show
 /// and the space would be lost, so it stays the space it is in those versions (`full_width_keys`). Everything else, the prediction row included, stays the
 /// user's. Without an owner, and for a current one, all of it is the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
@@ -1390,7 +1393,7 @@ unsafe fn configure_engine_raw(e: *mut ShanjieEngine, settings: &Settings) -> bo
     // SAFETY: caller contract; snapshots returned by setters are freed immediately by `snap`.
     unsafe {
         core_ffi::shanjie_engine_set_pred_async(e, 1) == 0
-            && apply_active_setters_raw(e, &core_settings(settings, WireVer::V19))
+            && apply_active_setters_raw(e, &core_settings(settings, WireVer::V20))
             && snap(|o| core_ffi::shanjie_engine_set_ascii(e, 0, o))
             && core_ffi::shanjie_engine_set_learning(e, 0) == 0
             // LINUX-C8: key scheme 2 with punctuation layout 2 (Linux only) brings libchewing's own `↓` lists, which an installed table would replace.
@@ -1523,7 +1526,7 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
                 }
                 if let Some(pending) = g.pending_eng.as_ref() {
                     // SAFETY: live parked engine under `SHARED`.
-                    unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V19), &core_settings(new, WireVer::V19)) };
+                    unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V20), &core_settings(new, WireVer::V20)) };
                 }
                 if old.affects_shuangpin(new) {
                     apply_shuangpin_locked(&mut g, payload, true);
@@ -1803,7 +1806,7 @@ fn promote_pending(g: &mut Shared) -> Option<EngineBox> {
     let s = g.settings.clone().unwrap_or_default();
     // SAFETY: `pending.eng` is uniquely owned and being installed under `SHARED`.
     unsafe {
-        let _ = apply_active_setters_raw(pending.eng.as_ptr(), &core_settings(&s, WireVer::V19));
+        let _ = apply_active_setters_raw(pending.eng.as_ptr(), &core_settings(&s, WireVer::V20));
     }
     let new_layout = pending.eng.layout();
     let new_packs_mask = pending.eng.loaded_packs_mask();
@@ -2258,7 +2261,7 @@ fn space_commits_ready_from(o: &CoreOut) -> bool {
 /// owner (`None`), resets core `self.ascii` to `0` and `set_learning(0)` fail-closed (W3 / W4 F4).
 /// A new owner comes with the protocol of its DLL; its caller applies `apply_owner_settings_raw` next.
 fn own(g: &mut Shared, owner: Option<(Owner, WireVer)>) {
-    g.owner_ver = owner.map_or(WireVer::V19, |(_, ver)| ver);
+    g.owner_ver = owner.map_or(WireVer::V20, |(_, ver)| ver);
     let owner = owner.map(|(o, _)| o);
     g.owner = owner;
     OWNER_CTX.store(owner.map_or(0, |o| o.ctx), Ordering::SeqCst);
@@ -2486,7 +2489,7 @@ pub fn key_with_context_and_auth(
     left_context: &[u16],
     auth: LearnAuth,
 ) -> Answer {
-    key_inner(me, k, policy, left_context, auth, None, WireVer::V19)
+    key_inner(me, k, policy, left_context, auth, None, WireVer::V20)
 }
 
 /// `key_with_context_and_auth` for the Linux IBus entry (LINUX-C8 §2.1 item 4): the owner's full-width state is set in the core under the same `SHARED` hold, right before the key, and
@@ -2494,7 +2497,7 @@ pub fn key_with_context_and_auth(
 #[allow(dead_code)]
 pub fn key_with_full_width(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth: LearnAuth, full_width: bool) -> (Answer, bool) {
     let mut fw = full_width;
-    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), WireVer::V19);
+    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), WireVer::V20);
     (a, fw)
 }
 
@@ -2812,6 +2815,8 @@ pub fn key(me: Owner, k: Key) -> Answer {
 ///   calls `shanjie_engine_insert_symbol`, drains `RR`/`PRED` and promotes `pending_eng` outside `SHARED` via
 ///   `take_jobs_after_engine_call`.
 pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth) -> Answer {
+    #[cfg(test)]
+    probe::asked("insert_symbol", me, auth);
     let mut g = match SHARED.try_lock() {
         Ok(g) => g,
         Err(TryLockError::WouldBlock) => return Answer::Busy,
@@ -4683,7 +4688,7 @@ mod tests {
         b.symbol_menu = true;
         check(affects_in_place_setter(&a, &b), "symbol_menu affects in-place setter");
         check(!affects_rebuild(&a, &b), "symbol_menu does not trigger engine rebuild");
-        check(!a.affects_client_config(&b), "symbol_menu does not alter ClientConfig (PROTO stays 18)");
+        check(!a.affects_client_config(&b), "symbol_menu does not alter ClientConfig (no field of the wire)");
 
         // 2. Live host in-place hot-reload: does not bump eng_gen, and turning off while S0 symbol menu
         //    is open clears g.composing and g.window (SEC-SM-04).
@@ -4699,7 +4704,7 @@ mod tests {
         let rc = unsafe { core_ffi::shanjie_engine_new(c_dir.as_ptr(), 0, &mut raw_e) };
         check(rc == 0 && !raw_e.is_null(), "engine_new succeeds");
         // SAFETY: live engine handle exclusively owned here before installing into `SHARED`.
-        check(unsafe { apply_active_setters_raw(raw_e, &core_settings(&s, WireVer::V19)) }, "initial setters succeed");
+        check(unsafe { apply_active_setters_raw(raw_e, &core_settings(&s, WireVer::V20)) }, "initial setters succeed");
         let eng_box = EngineBox { ptr: raw_e, layout: 0, loaded_packs_mask: 0 };
         let prev_state = {
             let mut g = lock_wait();
@@ -4797,7 +4802,7 @@ mod tests {
                 cfg_s.symbol_menu = true;
                 cfg_s.candidate_vertical = true;
                 // SAFETY: exclusive ownership of `e`.
-                check(unsafe { apply_active_setters_raw(e, &core_settings(&cfg_s, WireVer::V19)) }, "apply_active_setters_raw succeeds");
+                check(unsafe { apply_active_setters_raw(e, &core_settings(&cfg_s, WireVer::V20)) }, "apply_active_setters_raw succeeds");
                 let cfg = cfg_s.to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE);
                 for full_width in [false, true] {
                     for (state_name, open_menu, window) in [("empty", false, false), ("s0_symbol_menu", true, true)] {
@@ -4908,7 +4913,7 @@ mod tests {
             s.layout = 0;
             s.english = true;
             s.prediction = true;
-            check(unsafe { apply_active_setters_raw(raw, &core_settings(&s, WireVer::V19)) }, "apply settings");
+            check(unsafe { apply_active_setters_raw(raw, &core_settings(&s, WireVer::V20)) }, "apply settings");
             check(unsafe { core_ffi::shanjie_engine_set_pred_async(raw, 1) } == 0, "enable pred_async");
 
             let learn_dir = std::env::temp_dir().join(format!("shanjie-host-ins-sym-learn-{}", std::process::id()));

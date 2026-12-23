@@ -20,6 +20,10 @@ pub const VAL_SYMBOL_MENU: &str = "SymbolMenu";
 pub const VAL_SPACE_BEHAVIOR: &str = "SpaceBehavior";
 /// Highest valid `SpaceBehavior` (`0` open candidates / `1` commit at end + space / `2` insert space unit).
 pub const SPACE_BEHAVIOR_MAX: u8 = 2;
+/// The highest `ClientConfig.shift_punct` (`shanjie_engine_set_shift_punct`: 0 as the key scheme has it / 1 full-width marks).
+pub const SHIFT_PUNCT_MAX: u8 = 1;
+/// The highest `ClientConfig.ctrl_punct_mode` (`shanjie_engine_set_ctrl_punct`: 0 as the key scheme has it / 1 on / 2 off).
+pub const CTRL_PUNCT_MODE_MAX: u8 = 2;
 pub const VAL_SHIFT_ENTER_COMMIT_ONLY: &str = "ShiftEnterCommitOnly";
 pub const VAL_HALF_PUNCT: &str = "HalfPunct";
 pub const VAL_HALF_PUNCT_MASK: &str = "HalfPunctMask";
@@ -533,6 +537,9 @@ impl Settings {
             ctrl_punct: self.ctrl_punct,
             space_behavior: self.space_behavior.min(SPACE_BEHAVIOR_MAX),
             simplified_output: self.simplified_output,
+            // No settings value yet (#322).
+            shift_punct: 0,
+            ctrl_punct_mode: 0,
         }
     }
 
@@ -1068,7 +1075,7 @@ mod tests {
             m.insert(VAL_SYMBOL_MENU, raw);
             let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
             assert_eq!(s.symbol_menu, want, "symbol_menu raw={raw}");
-            assert!(!s.affects_client_config(&def), "symbol_menu is not in ClientConfig (PROTO stays 18)");
+            assert!(!s.affects_client_config(&def), "symbol_menu is not in ClientConfig (no field of the wire)");
         }
 
         for raw in 0u32..=u32::from(SPACE_BEHAVIOR_MAX) {

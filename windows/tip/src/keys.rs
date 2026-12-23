@@ -343,6 +343,8 @@ const fn max_eat_cfg(key_scheme: u8) -> ClientConfig {
         ctrl_punct: true,
         space_behavior: 0,
         simplified_output: false,
+        shift_punct: 0,
+        ctrl_punct_mode: 0,
     }
 }
 

@@ -2,7 +2,7 @@
 
 Starts development builds of the engine (`--features dev`) on runtime folders of its own and speaks the windows/proto wire
 format to them directly. Checks: a normal key path (hk4g4 Enter commits 測試); every malformed frame and forbidden message is
-dropped without an answer and the engine stays up; a Hello of protocol 12, 17 or 18 is refused; a frame begun and not finished within 1 s is dropped; the 17th connection
+dropped without an answer and the engine stays up; a Hello of protocol 12, 17, 18 or 19 is refused; a frame begun and not finished within 1 s is dropped; the 17th connection
 is closed at once; a missing Hello is dropped after 1 s; NotReady while the models load; SetApp chat vs formal changes the
 output; learning is written with allow_learning and not without, and a Pick or SetAscii with allow_learning false is not
 learned after keys that allowed it (standard, 雙拼 Layout=2 微軟雙拼預設, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
@@ -280,10 +280,10 @@ class Typist:
         return self._out(ty, body)
 
     def get_config(self):
-        """Returns (config_gen, layout, loaded_packs_mask) from T_GET_CONFIG (PROTO 17: exactly 44 body bytes, u32 LE mask at 29)."""
+        """Returns (config_gen, layout, loaded_packs_mask) from T_GET_CONFIG (PROTO 20: exactly 46 body bytes, u32 LE mask at 29)."""
         self.seq += 1
         ty, body = self.call(frame(T_GET_CONFIG, self.seq))
-        if ty != T_CONFIG or len(body) != 44:
+        if ty != T_CONFIG or len(body) != 46:
             return None
         (gen,) = struct.unpack_from("<Q", body, 0)
         (packs,) = struct.unpack_from("<I", body, 29)
@@ -377,7 +377,7 @@ def malformed(e):
 
 def old_protocols(e):
     """The protocols the Windows host takes from released DLLs are refused here: Refuse 1 in this version's own, then the end."""
-    for old in (12, 17, 18):
+    for old in (12, 17, 18, 19):
         s = e.connect()
         s.settimeout(5)
         s.sendall(frame(T_HELLO, 3, struct.pack("<QII", 0, os.getpid(), 0) + text(""), proto=old))
@@ -606,7 +606,7 @@ def clear_learning_checks(e, data):
                 sm.sendall(frame(T_GET_CONFIG, 2))
                 ty_c, seq_c, body_c = read_msg(sm)
                 # learning_status_flags is at byte offset 26 in ClientConfig (bit 0 = LEARNING_STATUS_UNAVAILABLE).
-                unavailable = ty_c == T_CONFIG and seq_c == 2 and len(body_c) == 44 and (body_c[26] & 1) != 0
+                unavailable = ty_c == T_CONFIG and seq_c == 2 and len(body_c) == 46 and (body_c[26] & 1) != 0
                 sm.sendall(frame(T_CLEAR_LEARNING, 3))
                 ty_r, seq_r, body_r = read_msg(sm)
                 check("ClearLearning on memory-only engine returns Cleared{ok: false}",
