@@ -197,6 +197,7 @@ fn a_trim_keeps_the_word_tables_and_a_new_lexicon_or_model_builds_them() {
     trimmed.load_lm(&models.join("bigram.sjlm")).unwrap();
     assert_eq!(built(), (1, 1), "a new model");
     assert!(!Arc::ptr_eq(&old.0, trimmed.digit_cache.as_ref().unwrap()) && !Arc::ptr_eq(&old.1, trimmed.en_words.as_ref().unwrap()));
-    drop((plain, trimmed, emptied, other));
+    // `old` too: its tables hold the lexicon file open, and Windows does not remove a folder with an open file.
+    drop((plain, trimmed, emptied, other, old));
     std::fs::remove_dir_all(dir).unwrap();
 }

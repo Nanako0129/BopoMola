@@ -277,7 +277,7 @@ impl TempMapped {
         }
         // SAFETY: `bf` holds the exact validated regular immutable file opened at load time under
         // the caller's no-in-place-mutation contract; `TempMapped` is `!Send + !Sync` and drops
-        // before the enclosing startup/build function returns.
+        // with the load-time view that holds it, which borrows the owner of `bf`.
         unsafe { Self::from_open_file(bf.file_ref(), bf.len()) }.ok()
     }
 }

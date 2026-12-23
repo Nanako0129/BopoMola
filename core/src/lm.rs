@@ -2972,9 +2972,9 @@ impl Lm {
         self.ctx_of(self.word_id(v))
     }
 
-    /// Transient load-time direct views (`TempMapped` over the same open regular `File` handles,
-    /// unmapped immediately on drop) used inside `predidx::open` / `LpzCore::build_from` so one-shot
-    /// startup sweeps never populate or fragment the global `BlockCache`.
+    /// Transient load-time direct views (`TempMapped` over the same open regular `File` handles, mapped
+    /// until the view drops; it borrows the `Lm`) used by the one-shot sweeps of a load, so that they
+    /// never populate or fragment the global `BlockCache` (docs/spec/decoder.md §3.5).
     pub(crate) fn startup_view(&self) -> LmStartupView<'_> {
         fn map_opt<'a>(m: &'a MappedBytes) -> Option<SliceOrTemp<'a>> {
             if let Some(s) = m.mem_slice() {
@@ -2991,7 +2991,7 @@ impl Lm {
             }
             // SAFETY: `bf` holds the exact validated regular immutable file opened at load time under
             // the caller's no-in-place-mutation contract; `TempMapped` is `!Send + !Sync` and drops
-            // before startup returns.
+            // with the view, which borrows the `Lm` that holds `bf`.
             unsafe { crate::mmap::TempMapped::from_open_file(bf.file_ref(), bf.len()) }.ok().map(SliceOrTemp::Temp)
         }
         let raw = map_opt(&self.raw);
@@ -3041,7 +3041,7 @@ impl SliceOrTemp<'_> {
     }
 }
 
-/// Non-`Send`, non-`Sync` load-time view over `Lm`'s underlying files (`TempMapped` dropped before `load_lm` returns).
+/// Non-`Send`, non-`Sync` load-time view over `Lm`'s underlying files (`TempMapped` until the view drops; it borrows the `Lm`).
 pub(crate) struct LmStartupView<'a> {
     lm: &'a Lm,
     raw: Option<SliceOrTemp<'a>>,

@@ -1074,7 +1074,8 @@ pub struct DigitSums {
 impl DigitSums {
     pub fn build(table: &DigitTable, idx: &Index, words: &DigitWords) -> DigitSums {
         let arena = table.read_arena_direct();
-        let v = idx.startup_view();
+        let (v, ents) = (idx.startup_view(), idx.ents_startup_view());
+        let ents = ents.view();
         let wix = |w: &str| words.wix(w).unwrap_or(NO_WORD);
         let mut w_wix = Vec::with_capacity(table.v().n(SEC_W));
         let mut sum_nd = vec![0u64; idx.n_pids()];
@@ -1084,7 +1085,7 @@ impl DigitSums {
             w_wix.push(x);
             if x != NO_WORD {
                 pids.clear();
-                idx.word_pids(&v, x, &mut pids);
+                idx.word_pids(&v, ents, x, &mut pids);
                 for &pid in &pids {
                     sum_nd[pid as usize] += cnt;
                 }
@@ -1098,7 +1099,7 @@ impl DigitSums {
             p_wix.push(x);
             if x != NO_WORD && start_run.contains(&i) {
                 pids.clear();
-                idx.word_pids(&v, x, &mut pids);
+                idx.word_pids(&v, ents, x, &mut pids);
                 for &pid in &pids {
                     let s = &mut start_nv[pid as usize];
                     *s = (s.0 + cnt, s.1 + 1);

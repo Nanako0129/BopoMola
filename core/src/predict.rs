@@ -1209,12 +1209,11 @@ impl FirstBodyLeafMask {
     }
 }
 
-/// What a one-shot sweep at load reads an index through (`Index::startup_view`): the lexicon, the core's entries and the core's `rd_to_lex`. Each is
+/// What a one-shot sweep at load reads an entry's word and reading through (`Index::startup_view`): the lexicon and the core's `rd_to_lex`. Each is
 /// mapped until the view drops when its file is read through the block cache (docs/spec/decoder.md §3.5), so the sweep fills no slot of it; a table
 /// already in memory is borrowed, and a file that cannot be mapped is read through the cache. The function that opens it drops it before it returns.
 pub(crate) struct IndexStartupView<'a> {
     lex: crate::LexStartupView<'a>,
-    ents: EntsStartupView<'a>,
     rd_to_lex: U32StartupView<'a>,
 }
 
@@ -1649,9 +1648,14 @@ impl Index {
         v.lex.reading_syl_ids(self.lex_reading(h, |i| v.rd_to_lex.get(i)))
     }
 
-    /// The load-time views of what this index reads from files (`IndexStartupView`).
+    /// The load-time views of the words and readings this index reads from files (`IndexStartupView`).
     pub(crate) fn startup_view(&self) -> IndexStartupView<'_> {
-        IndexStartupView { lex: self.lex.startup_view(), ents: self.core.ents.startup_view(), rd_to_lex: self.core.rd_to_lex.startup_view() }
+        IndexStartupView { lex: self.lex.startup_view(), rd_to_lex: self.core.rd_to_lex.startup_view() }
+    }
+
+    /// The same of the core's entries, for a sweep that looks them up by position (`word_pids`); a walk over all of them reads past the cache as it is.
+    pub(crate) fn ents_startup_view(&self) -> EntsStartupView<'_> {
+        self.core.ents.startup_view()
     }
 
     /// The entry's reading as a sort key over both parts: the place among the core's readings first, a layer reading before the core reading
@@ -2607,8 +2611,8 @@ impl Index {
     }
 
     /// The numbers of the prefixes the live entries of the word `wix` have (every prefix of the first syllable's characters), each once, pushed to `out`.
-    /// For a sweep over many words at load: `v` is the caller's view of this index.
-    pub(crate) fn word_pids(&self, v: &IndexStartupView<'_>, wix: u32, out: &mut Vec<u32>) {
+    /// For a sweep over many words at load: `v` and `ents` are the caller's views of this index (`startup_view`, `ents_startup_view`).
+    pub(crate) fn word_pids(&self, v: &IndexStartupView<'_>, ents: EntsView<'_>, wix: u32, out: &mut Vec<u32>) {
         let mut push = |this: &Index, h: Hit| {
             if let Some(y) = this.hsyl_ids_view(v, h).first().and_then(|s| this.syl(s)) {
                 for j in 1..=y.chars.len() {
@@ -2621,7 +2625,6 @@ impl Index {
             }
         };
         if let Some(&f) = self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT) {
-            let ents = v.ents.view();
             let mut pos = f;
             loop {
                 let dead = self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
