@@ -608,6 +608,12 @@ impl ReadingDecode {
         }
         self.logp(lex, syl, word).map_or(0.0, |t| LAMBDA * t.max(-CAP))
     }
+
+    /// `term` of the one-character `word` for a caller that has its two scores: `score` under the reading `syl` (`Lexicon::syllable_score`) and `best`
+    /// under any (`Lexicon::best_word_score`).
+    pub(crate) fn term_of(&self, lex: &Lexicon, syl: &str, word: &str, score: f64, best: Option<f64>) -> f64 {
+        self.logp_with(lex, syl, word, |_, _| Some(score), |_| best, f64::INFINITY).map_or(0.0, |t| LAMBDA * t.max(-CAP))
+    }
 }
 
 /// Tests build the table through `engine::load_reading_decode`, the one function the engine and the CLIs call: a data directory of two files.
