@@ -19,7 +19,7 @@ namespace {
 
 constexpr UINT_PTR kMinSizeSubclassId = 1;
 constexpr std::wstring_view kFollow = L"跟隨按鍵習慣";
-constexpr wchar_t const* kMarksRefused = L"至少要保留一種打全形標點的方法：「用 Ctrl 打全形標點」，或「按 ` 時」的「下一個鍵打全形」。";
+constexpr wchar_t const* kMarksRefused = L"微軟注音按鍵習慣下，「用 Ctrl 打全形標點」和「按 ` 時」的「下一個鍵打全形」至少要留一個，不然有些常用標點會沒有對應的按鍵。";
 constexpr int kDefaultWidthDip = 900;
 constexpr int kDefaultHeightDip = 640;
 constexpr int kMinWidthDip = 720;
@@ -508,7 +508,8 @@ void MainWindow::UpdateDynamicControls() {
             m_ctrls.punctSubtitle.Text(L"只影響 Shift＋符號（目前設為全形）；其他標點鍵照微軟注音");
         } else if (msScheme) {
             m_ctrls.punctSubtitle.Text(
-                L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac 可選擇蘋果或小麥（雙拼／拼音可另選拼音／雙拼）");
+                pinyinLayout ? L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac 可選擇蘋果、小麥或拼音／雙拼"
+                             : L"微軟注音模式一律採用原廠標點；按鍵習慣切回 Mac，或把「Shift＋符號」設為全形，就可選擇蘋果或小麥");
         } else if (!pinyinLayout && s.punct_layout == 3) {
             m_ctrls.punctSubtitle.Text(
                 L"已保留拼音／雙拼標點設定，切回雙拼或漢語拼音時自動恢復");
@@ -551,8 +552,8 @@ void MainWindow::UpdateDynamicControls() {
         s.backtick_key,
         !pinyinLayout,
         pinyinLayout ? L"雙拼與漢語拼音維持原有的 ` 標點前導鍵，不使用此設定（已保留設定值）。"
-            : msScheme ? L"跟隨按鍵習慣時：下一個鍵打全形，例如 ` 1 是「１」、` ' 是「、」。特殊符號表用方向鍵、數字鍵或滑鼠選取，按 Esc 或 Backspace 關閉。"
-                       : L"跟隨按鍵習慣時：輸入間隔號「·」。「下一個鍵打全形」例如 ` 1 是「１」、` ' 是「、」。特殊符號表用方向鍵、數字鍵或滑鼠選取，按 Esc 或 Backspace 關閉。");
+            : msScheme ? L"跟隨按鍵習慣時：下一個鍵打全形，例如 ` 1 是「１」、` ' 是「、」。特殊符號表用方向鍵、數字鍵或滑鼠選取，按 Esc 或 Backspace 關閉。間隔號「·」在「部分符號使用半形」勾了 ` 時是半形 `。"
+                       : L"跟隨按鍵習慣時：輸入間隔號「·」（「部分符號使用半形」勾了 ` 時是半形 `）。「下一個鍵打全形」例如 ` 1 是「１」、` ' 是「、」。特殊符號表用方向鍵、數字鍵或滑鼠選取，按 Esc 或 Backspace 關閉。");
     setDetail(
         m_ctrls.shiftLetterCombo,
         m_ctrls.shiftLetterSubtitle,
@@ -561,8 +562,8 @@ void MainWindow::UpdateDynamicControls() {
         pinyinLayout ? L"雙拼與漢語拼音不使用此設定（已保留設定值）。"
             : s.layout == 1 ? (msScheme ? L"跟隨按鍵習慣時：插入大寫字母。倚天排列不能在組字中開始打英文，選了等於跟隨。"
                                         : L"跟隨按鍵習慣時：送出組字區的字，字母交給 App。倚天排列不能在組字中開始打英文，選了等於跟隨。")
-            : msScheme ? L"跟隨按鍵習慣時：插入大寫字母。中英混打關著時，「開始打英文」沒有作用；組字區空白時不受這個設定影響。"
-                       : L"跟隨按鍵習慣時：開始打英文（中英混打關著時沒有作用）。組字區空白時不受這個設定影響。");
+            : msScheme ? L"跟隨按鍵習慣時：插入大寫字母。中英混打關著或可省略韻母開著時不能打英文，選「開始打英文」等於跟隨。組字區空白時不受這個設定影響。"
+                       : L"跟隨按鍵習慣時：開始打英文。中英混打關著或可省略韻母開著時不能打英文，改成送出組字區的字，字母交給 App。組字區空白時不受這個設定影響。");
     const bool spaceBehEnabled = (s.layout == 0 || s.layout == 1);
     if (m_ctrls.spaceBehaviorCombo) {
         m_ctrls.spaceBehaviorCombo.IsEnabled(spaceBehEnabled);
@@ -993,7 +994,7 @@ void MainWindow::KeepMarksReachable() {
     }
     if (sj_settings_write_backtick_key(0, s.key_scheme)) {
         s.backtick_key = 0;
-        ShowShuangpinError(L"已調整「按 ` 時」", L"這個按鍵習慣下會打不出全形標點，已把「按 ` 時」改回跟隨按鍵習慣。");
+        ShowShuangpinError(L"已調整「按 ` 時」", L"這樣搭配會讓有些常用標點沒有對應的按鍵，已把「按 ` 時」改回跟隨按鍵習慣。");
     } else {
         ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
     }

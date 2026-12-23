@@ -83,16 +83,16 @@ const SHIFT_PUNCT_LABELS: &[&str] = &[FOLLOW_LABEL, "全形"];
 const CTRL_PUNCT_LABELS: &[&str] = &[FOLLOW_LABEL, "開啟", "關閉"];
 const BACKTICK_LABELS: &[&str] = &[FOLLOW_LABEL, "輸入間隔號「·」", "下一個鍵打全形", "開啟特殊符號表"];
 const SHIFT_LETTER_LABELS: &[&str] = &[FOLLOW_LABEL, "插入大寫字母", "開始打英文"];
-const SHIFT_PUNCT_NOTE: &str = "微軟注音按鍵習慣下，Shift＋符號鍵打出半形。選「全形」就打出全形，例如 Shift+, 是「，」、Shift+/ 是「？」；標點排列裡沒有的鍵仍是半形。";
+const SHIFT_PUNCT_NOTE: &str = "微軟注音按鍵習慣下，Shift＋符號鍵打出半形。選「全形」就打出全形，例如 Shift+, 是「，」、Shift+/ 是「？」；標點照「標點排列」的 macOS 注音或小麥注音（選別的時照 macOS 注音），那個排列沒有的鍵仍是半形。";
 const SHIFT_PUNCT_DISABLED_SCHEME: &str = "這個按鍵習慣本來就打全形；要半形請用「部分符號使用半形」";
 const CTRL_PUNCT_NOTE: &str = "Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」。開啟時，中文狀態下這些組合鍵不再交給 App；fcitx5 組字區空時單按 Ctrl+; 仍保留給剪貼簿。";
-const BACKTICK_NOTE: &str = "只在中文狀態有作用。「下一個鍵打全形」：先按 `，再按數字或符號鍵，例如 ` 1 是「１」、` ' 是「、」。「開啟特殊符號表」：用方向鍵、數字鍵或滑鼠選分類和符號，按 Esc 或 Backspace 關閉；新酷音習慣另可用 Ctrl+0、Ctrl+1 開啟，選別的作法時這兩個鍵也一起停用。";
-const SHIFT_LETTER_NOTE: &str = "組字區有字時按 Shift＋字母：「插入大寫字母」只插入那一個字母，「開始打英文」從那個字母開始打一段英文。中英混打關著時，「開始打英文」沒有作用。組字區空白時不受這個設定影響。";
+const BACKTICK_NOTE: &str = "只在中文狀態有作用。「輸入間隔號」：「部分符號使用半形」開著並勾了 ` 時，打出的是半形 `。「下一個鍵打全形」：先按 `，再按數字或符號鍵，例如 ` 1 是「１」、` ' 是「、」。「開啟特殊符號表」：用方向鍵、數字鍵或滑鼠選分類和符號，按 Esc 或 Backspace 關閉；新酷音習慣另可用 Ctrl+0、Ctrl+1 開啟，選別的作法時這兩個鍵也一起停用。";
+const SHIFT_LETTER_NOTE: &str = "組字區有字時按 Shift＋字母：「插入大寫字母」只插入那一個字母，「開始打英文」從那個字母開始打一段英文。中英混打關著、可省略韻母開著，或用倚天排列時，不能在組字中打英文：微軟注音按鍵習慣插入大寫字母，其他按鍵習慣送出組字區的字、字母交給 App。組字區空白時不受這個設定影響。";
 /// Subtitle of the details Double Pinyin and Hanyu Pinyin have their own rules for.
 const DETAIL_DISABLED_LAYOUT: &str = "雙拼與漢語拼音不使用此設定";
 /// Shown when a choice would leave the everyday marks without a key, and when a new key habit does.
-const MARKS_REFUSED: &str = "至少要保留一種打全形標點的方法：「用 Ctrl 打全形標點」，或「按 ` 時」的「下一個鍵打全形」。";
-const MARKS_RESET: &str = "這個按鍵習慣下會打不出全形標點，已把「按 ` 時」改回跟隨按鍵習慣。";
+const MARKS_REFUSED: &str = "微軟注音按鍵習慣下，「用 Ctrl 打全形標點」和「按 ` 時」的「下一個鍵打全形」至少要留一個，不然有些常用標點會沒有對應的按鍵。";
+const MARKS_RESET: &str = "這樣搭配會讓有些常用標點沒有對應的按鍵，已把「按 ` 時」改回跟隨按鍵習慣。";
 /// Labels for `SpaceBehavior` 0..=2 (index is the stored `SpaceBehavior` ID).
 const SPACE_BEHAVIOR_LABELS: &[&str] = &["選字（原有規則）", "句尾送出並加空格", "插入空格"];
 /// Note for `SpaceBehavior` (docs/spec/keys-and-composition.md §4.1.4; docs/spec/linux.md §10.2).
@@ -323,7 +323,7 @@ fn shift_letter_state(key_scheme: u8, layout: u8) -> (bool, String) {
         (1, 1) => (true, format!("{}；倚天排列不能在組字中開始打英文", follows(SHIFT_LETTER_LABELS[1]))),
         (1, _) => (true, follows(SHIFT_LETTER_LABELS[1])),
         (_, 1) => (true, format!("{}；倚天排列不能在組字中開始打英文", follows("送出組字區的字，字母交給 App"))),
-        _ => (true, follows(SHIFT_LETTER_LABELS[2])),
+        _ => (true, format!("{}（中英混打關著或可省略韻母開著時除外）", follows(SHIFT_LETTER_LABELS[2]))),
     }
 }
 
@@ -472,15 +472,17 @@ impl Ctx {
         self.save_all(&[(name, value)]);
     }
 
-    /// One write of the file with every change.
-    fn save_all(self: &Rc<Self>, changes: &[(&str, u32)]) {
+    /// One write of the file with every change; whether it was written.
+    fn save_all(self: &Rc<Self>, changes: &[(&str, u32)]) -> bool {
         if self.syncing.get() {
-            return;
+            return false;
         }
         if let Err(e) = sf::write(changes) {
             self.win.add_toast(adw::Toast::new(e.message()));
             self.reload();
+            return false;
         }
+        true
     }
 
     /// Saves a choice of the Ctrl marks or of the backtick, or puts the row back and says why (docs/spec/keys-and-composition.md §4.1.5).
@@ -496,8 +498,9 @@ impl Ctx {
     /// After a new key habit or layout: when it leaves the everyday marks without a key, the backtick goes back to following the habit.
     fn settle_details(self: &Rc<Self>) {
         let s = current();
-        if !ws::marks_reachable(s.key_scheme, s.layout, s.ctrl_punct_choice(), s.backtick_choice()) {
-            self.save_all(&Settings::backtick_writes(0, s.key_scheme));
+        if !ws::marks_reachable(s.key_scheme, s.layout, s.ctrl_punct_choice(), s.backtick_choice())
+            && self.save_all(&Settings::backtick_writes(0, s.key_scheme))
+        {
             self.win.add_toast(adw::Toast::new(MARKS_RESET));
         }
         self.reload();
@@ -1601,7 +1604,8 @@ mod tests {
             assert_eq!(ctrl_punct_state(ks), (true, follow(ctrl)));
             assert_eq!(backtick_state(ks, 0), (true, follow(backtick)));
             assert_eq!(backtick_state(ks, 1), (true, follow(backtick)));
-            assert_eq!(shift_letter_state(ks, 0), (true, follow(letter)));
+            let except = if ks == 1 { "" } else { "（中英混打關著或可省略韻母開著時除外）" };
+            assert_eq!(shift_letter_state(ks, 0), (true, follow(letter) + except));
             assert!(shift_letter_state(ks, 1).0 && shift_letter_state(ks, 1).1.ends_with("；倚天排列不能在組字中開始打英文"));
             for ly in [0, 1] {
                 assert_eq!(shift_punct_state(ks, ly), if ks == 1 { (true, follow("半形")) } else { (false, SHIFT_PUNCT_DISABLED_SCHEME.to_owned()) });

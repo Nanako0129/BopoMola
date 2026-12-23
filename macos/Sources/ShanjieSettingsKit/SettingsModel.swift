@@ -133,7 +133,7 @@ public final class SettingsModel: ObservableObject {
         case .symbols: "開啟特殊符號表"
         }
     }
-    public static let backtickKeyNote = "只在中文狀態有作用。「下一個鍵打全形」：先按 `，再按數字或符號鍵，例如 ` 1 是「１」、` ' 是「、」（同 Windows 版微軟注音按鍵習慣）。「開啟特殊符號表」：用方向鍵、數字鍵或滑鼠選分類和符號，按 Esc 或 Backspace 關閉。雙拼與漢語拼音的 ` 不受這個設定影響。"
+    public static let backtickKeyNote = "只在中文狀態有作用。「輸入間隔號」：「部分符號使用半形」開著並勾了 ` 時，打出的是半形 `。「下一個鍵打全形」：先按 `，再按數字或符號鍵，例如 ` 1 是「１」、` ' 是「、」（同 Windows 版微軟注音按鍵習慣）。「開啟特殊符號表」：用方向鍵、數字鍵或滑鼠選分類和符號，按 Esc 或 Backspace 關閉。雙拼與漢語拼音的 ` 不受這個設定影響。"
     public var spaceBehavior: SpaceBehavior { snapshot.spaceBehavior }
     public var spaceBehaviorEnabled: Bool { snapshot.spaceBehaviorEnabled }
     public static let spaceBehaviorTitle = "空白鍵"

@@ -358,7 +358,7 @@
   | `ShiftLetter` | 0–2 | `set_shift_letter` | 0 |
 
   超出範圍的值當成沒有。`CtrlPunctMode`、`BacktickKey` 存在時只看它們，不看舊的 `CtrlPunct`、`SymbolMenu`；設定頁改這兩項時一起寫舊值，給舊版讀（`CtrlPunct` 是「開」才 1，`SymbolMenu` 是當時特殊符號表有沒有開）。解析在 `windows/proto/src/settings.rs`（`ctrl_punct_choice`、`backtick_choice`、`symbol_menu_on`、`backtick_key_code`），Linux 的差別在 `linux/settings-file/src/lib.rs`。
-- **設定頁**（`docs/spec/windows-tip.md` §7、`docs/spec/linux.md` §10.2）：四個下拉選單，第一項是「跟隨按鍵習慣」，下方說明寫出跟隨時是什麼；另有「全部跟隨按鍵習慣」。習慣 1、標準與倚天排列下，會讓上一條的兩個入口都沒有的選擇不儲存，並說明至少要留一種；換按鍵習慣或排列後才變成這樣時，把 `BacktickKey` 改回 0 並說明。macOS 沒有按鍵習慣的設定（一律習慣 0），只有反引號一項（`docs/spec/macos-shell.md` §9.3）。
+- **設定頁**（`docs/spec/windows-tip.md` §7、`docs/spec/linux.md` §10.2）：四個下拉選單，第一項是「跟隨按鍵習慣」，下方說明寫出跟隨時是什麼，開不了英文段的三種情況也寫在 Shift＋字母那一項；另有「全部跟隨按鍵習慣」。習慣 1、標準與倚天排列下，會讓上一條的兩個入口都沒有的選擇不儲存，並說明至少要留一種；換按鍵習慣或排列後才變成這樣時，把 `BacktickKey` 改回 0 並說明。macOS 沒有按鍵習慣的設定（一律習慣 0），只有反引號一項（`docs/spec/macos-shell.md` §9.3）。
 - 驗證：`core/tests/engine_key_habit.rs`（每一項、每種習慣與排列、六種狀態，期望值是另一種習慣對同一串鍵的輸出）；標點可達性是 `windows/host/src/engine.rs` 的 `everyday_marks_stay_reachable_with_the_ctrl_keys_or_the_leader`。
 
 ### 4.2 規則表之外的狀態

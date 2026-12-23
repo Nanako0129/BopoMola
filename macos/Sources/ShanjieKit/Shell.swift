@@ -963,7 +963,7 @@ public final class Shell {
     public private(set) var halfPunctOn = false
     /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1, default off): sent to every engine `build()` makes and on every change.
     public private(set) var ctrlPunctOn = false
-    /// 按 `` ` `` 開啟特殊符號表 (docs/spec/keys-and-composition.md §4.1.2, default off): sent to every engine `build()` makes and on every change.
+    /// 按 ` 時 (docs/spec/keys-and-composition.md §4.1.2, §4.1.5, default `·`): sent to every engine `build()` makes and on every change.
     public private(set) var backtickKey = BacktickKey.dot
     /// 空白鍵 (docs/spec/keys-and-composition.md §4.1.4, default the rules as they are): sent to every engine `build()` makes and on every change.
     public private(set) var spaceBehavior = SpaceBehavior.original

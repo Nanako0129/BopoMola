@@ -298,6 +298,37 @@ fn the_matrix_would_catch_a_missing_prediction_row() {
     }
 }
 
+/// docs/spec/keys-and-composition.md §4.1.5: the key-habit details a released DLL does not know, set by the newer settings program while its app stays open.
+/// Behind every one of them each key does what it did in the release: none is taken by the DLL and then passed on by the core.
+/// What full-width Shift symbols type for it is in `the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner`: the matrix has no texts.
+#[test]
+fn the_newer_settings_take_no_key_from_an_old_dll() {
+    // A layout where a mark joins the composition and one where it is sent at once, as in `sampled`.
+    let one = |c: &Case| c.scheme == 1 && matches!(c.layout, 0 | 2) && c.punct_layout == 0 && c.half_punct == 0 && c.english && !c.abbreviation && !c.ctrl_punct;
+    let newer = |c: Case| Settings { ctrl_punct_mode: Some(2), shift_punct: 1, ..settings(c) };
+    let core = |c: Case, proto: u16| old_owned(&newer(c), ver_of(proto));
+    let host = Host {
+        core: &core,
+        config: &|c, proto| config_frame(&newer(c), proto),
+        out: &|s, proto| out_frame(s, proto),
+        set_full_width: &set_full_width,
+        degraded: true,
+    };
+    for (i, r) in RELEASES.iter().enumerate() {
+        let picked: Vec<Case> = cases(r.proto).into_iter().filter(one).collect();
+        check(picked.len() == 2, "the plain settings of key scheme 1 in both layouts");
+        for case in picked {
+            let now = crate::compat_matrix::matrix_of(&host, i, case);
+            let was: Rows = baseline(i).into_iter().filter(|(n, _)| now.contains_key(n)).collect();
+            let report = compare(r.proto, &was, &now).need("the same rows on both sides");
+            if report.of(Verdict::Failure) != 0 {
+                report.print(r.tag);
+            }
+            check(report.of(Verdict::Failure) == 0, "no key does less than in the release");
+        }
+    }
+}
+
 /// A baseline that lost a row, or part of one, is not taken for one where nothing changed.
 #[test]
 fn a_missing_baseline_row_is_not_the_same() {
