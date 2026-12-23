@@ -1162,6 +1162,41 @@ public final class Shell {
         idleTrimArmed = false
     }
 
+    /// docs/spec/privacy.md §5.2: what the core keeps of an open composition's text for its next key goes this long after the core's last output (ms).
+    /// The idle trim above never runs while a composition is open. Its injectable timer, and the core's call (the tests replace both).
+    var openIdleMS = 60_000
+    var openIdleSchedule: (Int, @escaping @MainActor @Sendable () -> Void) -> Void = { ms, fire in
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { MainActor.assumeIsolated { fire() } }
+    }
+    var openIdleTrim: (CoreEngine) -> Int32 = { $0.trimMemory() }
+    /// One timer at a time: it finds a composition that got another output meanwhile and waits for the rest of that output's minute.
+    private var openIdleArmed = false
+    private var lastOutputAt: TimeInterval = 0
+
+    /// The core gave a session an output (`Session.apply`, after `composing` is set).
+    func noteOutput() {
+        lastOutputAt = idleClock()
+        if composing && !openIdleArmed { armOpenIdle(openIdleMS) }
+    }
+
+    /// Only the core's trim, which leaves the composition, the panel and every job as they are: not `trimMemory()`. It looks at nothing but the time:
+    /// a finished pack build waits for the composition to end, and an owed pressure trim for the user to be quiet with none open.
+    private func armOpenIdle(_ ms: Int) {
+        openIdleArmed = true
+        openIdleSchedule(ms) { [weak self] in
+            guard let self else { return }
+            self.openIdleArmed = false
+            guard self.composing, let engine = self.engine else { return }
+            let left = Double(self.openIdleMS) - (self.idleClock() - self.lastOutputAt) * 1_000
+            guard left <= 0 else { return self.armOpenIdle(Int(left.rounded(.up))) }
+            let code = self.openIdleTrim(engine)
+            if code != 0 {
+                Log.shell.error("shanjie_engine_trim_memory failed, code \(code)")
+                self.armOpenIdle(self.openIdleMS)
+            }
+        }
+    }
+
     /// LOWMEM-DEFER-1: a memory-pressure trim waits while the user is typing: composing, or the last typing key (`lastTypingAt`, on `idleClock`)
     /// less than this many seconds ago. Same 5 s as the Windows host's `LOW_MEM_QUIET_SECS`; not tuned for macOS.
     static let pressureTrimQuietSeconds: TimeInterval = 5
@@ -3555,6 +3590,7 @@ public final class Session {
             clearMarkedText()
         }
         shell.composing = !o.preedit.isEmpty
+        shell.noteOutput()
         shell.predLog.marked(seq)
         // docs/spec/macos-shell.md §14.2: the job this output left (the row is owed: the output carries none) goes to the prediction runner before the panel is
         // decided, because the decision depends on whether one is coming.
