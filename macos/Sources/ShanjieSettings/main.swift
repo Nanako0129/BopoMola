@@ -163,20 +163,17 @@ final class SettingsApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.async { exit(0) }
     }
 
-    /// The glass runs under the title bar (docs/spec/macos-shell.md §9.2). 32 pt on the machine (review probe).
+    /// The backdrop runs under the title bar (docs/spec/macos-shell.md §9.2). 32 pt on the machine (review probe).
     static let titleBarHeight = NSWindow.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled, .closable]).height - 100
 
     private func makeWindow() -> SettingsPanel {
-        // The system's frosted material behind the content, never around it; the SwiftUI form sits on top with its own background hidden.
-        let glass = NSVisualEffectView()
-        glass.material = SettingsWindowStyle.backgroundMaterial
-        glass.blendingMode = .behindWindow
-        glass.state = .active
+        // Behind the content, never around it: glass under the sidebar, opaque under the form; both SwiftUI columns hide their own background.
+        let backdrop = SettingsBackdrop(sidebarWidth: SettingsForm.sidebarWidth)
         let host = NSHostingView(rootView: SettingsForm(model: model, appLabels: appLabels, navigation: navigation))
         host.safeAreaRegions = []
         host.sizingOptions = []
         let container = NSView()
-        let layers: [(NSView, CGFloat)] = [(glass, 0), (host, Self.titleBarHeight)]
+        let layers: [(NSView, CGFloat)] = [(backdrop, 0), (host, Self.titleBarHeight)]
         for (v, top) in layers {
             v.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(v)
