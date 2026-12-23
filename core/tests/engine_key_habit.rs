@@ -238,6 +238,13 @@ fn an_open_leader_follows_the_settings() {
     let word_back = Key { modifiers: MOD_OPTION, ..Key::new(KeyKind::Backspace) };
     assert_eq!(k(&mut e, word_back).preedit, "你");
     assert_eq!(k(&mut e, word_back).preedit, "");
+    // `Ctrl+\` with the leader open: eaten under key schemes 0 and 2, passed on under 1; the leader stays.
+    for scheme in 0..3 {
+        let mut e = opened(scheme, leader);
+        let o = k(&mut e, Key::ch('\\', MOD_CONTROL));
+        assert_eq!((o.handled, o.commit.as_str()), (scheme != 1, ""), "{scheme}");
+        assert_eq!(k(&mut e, Key::ch(',', 0)).preedit, "你，", "{scheme}");
+    }
     // The symbol menu comes first, and an ASCII state has no leader.
     let mut e = eng(Layout::Standard, 0, leader);
     assert!(e.set_symbol_menu(&std::fs::read(root().join("data/lexicon/chewing-symbols.dat")).unwrap()));

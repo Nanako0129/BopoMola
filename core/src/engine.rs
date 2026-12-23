@@ -2149,7 +2149,7 @@ pub struct Engine {
     pend: [Option<char>; 3],
     /// Key scheme 1 (S1 tone key on an incomplete/lexicon-missing syllable): unconverted tone mark (1..=4) shown on `pend` while highlighting the segment.
     pend_tone: Option<usize>,
-    /// Key scheme 1 rule 2b: plain backtick (`` ` ``) leader active, showing underlined `` ` `` at `cursor` until a follow-up symbol, `Enter`, `Esc`, or `Backspace`.
+    /// Rule 2b (key scheme 1, or any with `set_backtick_key(2)`): plain backtick (`` ` ``) leader active, showing underlined `` ` `` at `cursor` until a follow-up symbol, `Enter`, `Esc`, or `Backspace`.
     backtick_leader: bool,
     /// Punctuation leader / candidate window for `Layout::Flypy` and `Layout::Pinyin` (issue #332).
     punct_popup: Option<PunctPopup>,
@@ -2170,8 +2170,8 @@ pub struct Engine {
     /// takes under key scheme 1 (rightward from the cursor, the last unit at the end), with the shown item first (default off; `set_candidate_forward`).
     candidate_forward: bool,
     /// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys put their full-width
-    /// mark in as they do under key scheme 1 (default off; `set_ctrl_punct`). Key scheme 1 always takes them.
-    /// 0 follows the scheme, 1 on in every scheme, 2 off in every scheme (docs/spec/keys-and-composition.md §4.1.5).
+    /// mark in as they do under key scheme 1 (`set_ctrl_punct`).
+    /// 0 (the default) follows the scheme, 1 on in every scheme, 2 off in every scheme (docs/spec/keys-and-composition.md §4.1.5).
     ctrl_punct: u8,
     /// docs/spec/keys-and-composition.md §4.1.5, the key-habit details; 0 follows the scheme in each. Shift+symbol: 1 full-width.
     shift_punct: u8,
@@ -5030,7 +5030,7 @@ impl Engine {
 
     /// The key scheme (docs/spec/keys-and-composition.md §4.1, the `m` rows; default 0): 0 the rules as they are, 1 the Microsoft Zhuyin habits of the Windows text service, 2 the rules of
     /// scheme 0 with libchewing's symbol menu, `Shift+Space` full-width state and (with `set_punct_layout(2)`) punctuation keys (§4.1.2). Any other value changes nothing
-    /// and gives `Ok(None)` (the C ABI's 2). Changing `key_scheme` clears an active `PunctPopup::Leader` (and scheme-1 `backtick_leader` / `pend_tone` when switching away from 1),
+    /// and gives `Ok(None)` (the C ABI's 2). Changing `key_scheme` clears an active `PunctPopup::Leader` (and `pend_tone` when switching away from 1, and an open `backtick_leader` when the new scheme's backtick opens none),
     /// while any open candidate window (including `PunctPopup::Window`) stays latched to the scheme it opened with.
     pub fn set_key_scheme(&mut self, scheme: u32) -> Result<Option<Output>, EngineError> {
         if scheme > 2 {
