@@ -165,6 +165,18 @@ impl PinyinState {
         self.prefix_cache = None;
     }
 
+    /// Entries of the decode and prefix caches.
+    #[cfg(test)]
+    pub(super) fn held(&self) -> usize {
+        self.decode_cache.held() + usize::from(self.prefix_cache.is_some())
+    }
+
+    #[cfg(test)]
+    pub(super) fn swap_caches(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.decode_cache, &mut other.decode_cache);
+        std::mem::swap(&mut self.prefix_cache, &mut other.prefix_cache);
+    }
+
     /// Release decode/prefix caches (freeing backing allocations) and optionally drop the
     /// lazily-built `Frontend` when another layout is active (`SEC-3A-03`).
     pub(super) fn trim_caches(&mut self, drop_front: bool) {

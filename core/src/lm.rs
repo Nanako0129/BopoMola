@@ -5279,6 +5279,11 @@ pub(crate) struct ZhuyinDecodeCache {
 }
 
 impl ZhuyinDecodeCache {
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.cols.iter().map(Vec::len).sum()
+    }
+
     pub(crate) fn clear(&mut self) {
         self.tag = None;
         self.after = None;
@@ -5421,6 +5426,11 @@ pub(crate) struct PatternDecodeCache {
 }
 
 impl PatternDecodeCache {
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.spans.len() + self.dp.len()
+    }
+
     pub(crate) fn clear(&mut self) {
         self.tag = None;
         self.spans.clear();
@@ -6766,6 +6776,11 @@ pub(crate) struct TonelessDecodeCache {
 }
 
 impl TonelessDecodeCache {
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.cols.iter().map(Vec::len).sum()
+    }
+
     pub(crate) fn clear(&mut self) {
         self.tag = None;
         self.after = None;

@@ -199,18 +199,29 @@ fn exits() -> Vec<Exit> {
         Exit { layout: Layout::Flypy, ..one("another double Pinyin scheme", letters, |e| drop(e.as_mut().unwrap().set_shuangpin_scheme(1).unwrap())) },
         Exit { layout: Layout::Pinyin, ..one("Backspace over the last letter, Pinyin", |e| drop(press(e, &[Key::ch('n', 0)])), |e| key(e, KeyKind::Backspace)) },
         Exit { layout: Layout::Pinyin, ..one("Esc, Pinyin", letters, |e| key(e, KeyKind::Esc)) },
+        Exit { layout: Layout::Flypy, ..one("Enter, double Pinyin", |e| compose(e, 1), |e| key(e, KeyKind::Enter)) },
+        Exit { layout: Layout::Flypy, ..one("reset, double Pinyin", |e| compose(e, 1), |e| drop(e.as_mut().unwrap().reset(ResetMode::Discard))) },
+        Exit { layout: Layout::Pinyin, ..one("Enter, Pinyin", |e| compose(e, 2), |e| key(e, KeyKind::Enter)) },
+        Exit { layout: Layout::Pinyin, ..one("reset, Pinyin", |e| compose(e, 2), |e| drop(e.as_mut().unwrap().reset(ResetMode::Discard))) },
     ]
 }
 
-/// Every exit takes the kept rows, turns away a job planned before it, and, when the composition is closed, takes the left text.
+/// Every exit takes the kept rows, turns away a job planned before it, and, when the composition is closed, takes the left text and the decode caches, also
+/// those a trim has left.
 #[test]
 fn every_exit_takes_the_kept_rows_and_turns_a_waiting_job_away() {
     let _one = alone();
-    for x in exits() {
+    let mut families = [false; 3];
+    for (x, trimmed) in exits().into_iter().chain(exits()).zip((0..).map(|i| i >= exits().len())) {
         let mut e = app_in(x.layout);
         let m = model(&e);
         e.set_left_context("昨天看到的反映");
         (x.setup)(&mut e);
+        if trimmed {
+            e.trim_memory();
+        }
+        let held = e.decode_caches();
+        (0..3).for_each(|f| families[f] |= trimmed && !x.stays_open && held[f] > 0);
         assert!(x.name.contains("set empty") || x.name.contains("empty composition") || !e.composition_empty(), "{}: premise: composing", x.name);
         fill(&m);
         let planned = m.pred_epoch();
@@ -224,8 +235,84 @@ fn every_exit_takes_the_kept_rows_and_turns_a_waiting_job_away() {
             assert_eq!(!e.composition_empty(), x.stays_open, "{}: premise: whether the composition stays open", x.name);
             if !x.stays_open {
                 assert_eq!((e.left.as_str(), e.left_full.as_str(), e.recur.len()), ("", "", 0), "{}: the left text is gone at once", x.name);
+                assert_eq!(e.decode_caches(), [0; 3], "{}: the decode caches went with the composition (trimmed: {trimmed})", x.name);
             }
         }
+    }
+    assert_eq!(families, [true; 3], "premise: an exit after a trim that left caches, in each layout");
+}
+
+/// The three cache families: name and layout, a composition, and what is typed on after a trim.
+const FAMILIES: [(&str, Layout, &str, &str); 3] = [
+    ("Zhuyin", Layout::Standard, "ru0 wu0 wu0 fu4cp3", "cl3ru0 wu0 "),
+    ("Double Pinyin", Layout::Flypy, "jntmtmqihf", "hkwoxd"),
+    ("Hanyu Pinyin", Layout::Pinyin, "jintiantianqihen", "haowoxiang"),
+];
+
+fn compose(e: &mut Engine, family: usize) {
+    FAMILIES[family].2.chars().for_each(|c| drop(e.key(if c == ' ' { k(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap()));
+}
+
+/// A key and its jobs, run at once: every output it gives.
+fn key_and_jobs(e: &mut Engine, key: Key) -> Vec<Output> {
+    let mut out = vec![e.key(key).unwrap()];
+    if let Some(j) = e.take_rerank_job() {
+        out.extend(e.apply_rerank(j.run()).unwrap());
+    }
+    if let Some(j) = e.take_pred_job() {
+        out.extend(e.apply_pred_job(j.run()).unwrap());
+    }
+    out
+}
+
+/// docs/spec/c-abi.md §4.2: a trim with a composition open leaves that composition's decode caches, whichever of the three layouts it is typed in, and
+/// takes everything else. What is typed on gives the outputs of an engine that was not trimmed, and the end of the composition takes the caches.
+#[test]
+fn a_trim_of_an_open_composition_keeps_its_decode_caches_and_nothing_else() {
+    let _one = alone();
+    for (f, (name, layout, _, more)) in FAMILIES.into_iter().enumerate() {
+        let (mut e, mut plain) = (app_in(layout), app_in(layout));
+        for e in [&mut e, &mut plain] {
+            e.set_left_context("昨天看到的反映");
+            compose(e, f);
+            drop((e.take_rerank_job().map(|j| j.run()), e.take_pred_job().map(|j| j.run())));
+        }
+        let m = model(&e);
+        fill(&m);
+        let held = e.decode_caches();
+        assert!(held[f] > 0 && held.iter().filter(|n| **n > 0).count() == 1, "{name}: premise: {held:?} entries, in this layout's caches only");
+        let purges = crate::block_cache::PURGES.with(Cell::get);
+        e.trim_memory();
+        assert_eq!(e.decode_caches(), held, "{name}: exactly the caches of the open composition stay");
+        assert_gone(&m, "a trim with a composition open");
+        assert!(!m.has_scratch() && crate::block_cache::PURGES.with(Cell::get) == purges + 1, "{name}: the model's buffers and the block cache go");
+        let mut keys: Vec<Key> = more.chars().map(|c| if c == ' ' { k(KeyKind::Space) } else { Key::ch(c, 0) }).collect();
+        keys.extend([k(KeyKind::Backspace), k(KeyKind::Left), k(KeyKind::Down), k(KeyKind::Esc)]);
+        for (i, key) in keys.into_iter().chain([k(KeyKind::Enter)]).enumerate() {
+            assert!(key_and_jobs(&mut e, key) == key_and_jobs(&mut plain, key), "{name}: key {i} after the trim gives what it gives without one");
+        }
+        assert!(e.composition_empty() && plain.composition_empty(), "{name}: premise: the composition ended");
+        assert_eq!(e.decode_caches(), [0; 3], "{name}: they go with the composition");
+    }
+}
+
+/// With nothing open, a trim keeps none of them. No exit leaves any behind, so they are put back by hand here.
+#[test]
+fn a_trim_with_nothing_open_keeps_no_decode_cache() {
+    let _one = alone();
+    for (f, (name, layout, _, _)) in FAMILIES.into_iter().enumerate() {
+        let mut e = app_in(layout);
+        compose(&mut e, f);
+        let (zhuyin, flypy) = (std::mem::take(&mut e.zhuyin_caches), std::mem::take(&mut e.flypy_cache));
+        let mut pinyin = pinyin_mode::PinyinState::default();
+        e.pinyin.swap_caches(&mut pinyin);
+        e.key(k(KeyKind::Enter)).unwrap();
+        assert!(e.composition_empty() && e.decode_caches() == [0; 3], "{name}: premise: nothing open, nothing kept");
+        (e.zhuyin_caches, e.flypy_cache) = (zhuyin, flypy);
+        e.pinyin.swap_caches(&mut pinyin);
+        assert!(e.decode_caches()[f] > 0, "{name}: premise: put back");
+        e.trim_memory();
+        assert_eq!(e.decode_caches(), [0; 3], "{name}");
     }
 }
 

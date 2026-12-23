@@ -963,7 +963,8 @@ int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t
 
 // engine_trim_memory (docs/spec/c-abi.md §4.3, §5.4): releases cached working memory and rebuildable caches under memory pressure
 //   or idle timeout (purges the process-wide 4 KiB BlockCache, drops TinyLM's reusable Scratch, pred_scratch, and WeightScratchSlot
-//   buffers, resets decode caches and drops rebuildable lazy caches, and shrinks idle composition buffers when no composition is open).
+//   buffers, drops rebuildable lazy caches, and, when no composition is open, drops the decode caches and shrinks the idle composition
+//   buffers; the decode caches of an open composition stay until it ends).
 //   Must be called on the engine's owning thread; safe while background rerank or prediction jobs are in flight (TinyLM scratch and
 //   weight-scratch trimming uses non-blocking try_lock, while BlockCache shard purging may briefly wait on a shard mutex with all disk
 //   I/O kept outside the lock). Never disturbs an active composition, left context, candidate window, prediction row or learner. Rerank and

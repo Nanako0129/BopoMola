@@ -1162,7 +1162,7 @@ public final class Shell {
         idleTrimArmed = false
     }
 
-    /// docs/spec/privacy.md §5.2: what the core keeps of an open composition's text for its next key goes this long after the core's last output (ms).
+    /// docs/spec/privacy.md §5.2: the prefix the core keeps of an open composition for its next prediction row goes this long after the core's last output (ms).
     /// The idle trim above never runs while a composition is open. Its injectable timer, and the core's call (the tests replace both).
     var openIdleMS = 60_000
     var openIdleSchedule: (Int, @escaping @MainActor @Sendable () -> Void) -> Void = { ms, fire in

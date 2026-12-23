@@ -4242,6 +4242,12 @@ impl Engine {
         KeptProbe { epoch: self.tinylm.as_ref().map_or(0, |m| m.pred_epoch()), tokens, token_slots, values, left_chars: self.left_full.chars().count() }
     }
 
+    /// What the decode caches of Zhuyin, Double Pinyin and Hanyu Pinyin hold, in entries.
+    #[cfg(test)]
+    fn decode_caches(&self) -> [usize; 3] {
+        [self.zhuyin_caches.iter().map(ZhuyinDecodeCache::held).sum(), self.flypy_cache.held(), self.pinyin.held()]
+    }
+
     fn clear_decode_caches(&mut self) {
         self.pinyin.clear_cache();
         self.zhuyin_caches.clear();
@@ -4250,6 +4256,8 @@ impl Engine {
 
     /// Release cached working memory and rebuildable caches without disturbing active
     /// composition, user context, candidate/prediction windows or learner (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
+    /// The decode caches of an open composition stay (§4.2 there): without them its next closing key decodes all of it again,
+    /// a time that grows with its length. They go with the composition (`clear_left`), as without a trim.
     /// Pending rerank and row jobs still run and apply, but a row job planned before the call no longer runs the small
     /// model (`TinyLm::trim_memory` moves the row's epoch on; `docs/spec/c-abi.md` §4.3).
     pub fn trim_memory(&mut self) {
@@ -4257,11 +4265,16 @@ impl Engine {
         if let Some(t) = &self.tinylm {
             t.trim_memory();
         }
-        // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
-        // actually returned to the allocator (`SEC-3A-03`).
-        self.zhuyin_caches = Vec::new();
-        self.flypy_cache = TonelessDecodeCache::default();
-        self.pinyin.trim_caches(self.layout != Layout::Pinyin);
+        let open = !self.composition_empty();
+        if !open {
+            // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
+            // actually returned to the allocator (`SEC-3A-03`).
+            self.zhuyin_caches = Vec::new();
+            self.flypy_cache = TonelessDecodeCache::default();
+        }
+        if !open || self.layout != Layout::Pinyin {
+            self.pinyin.trim_caches(self.layout != Layout::Pinyin);
+        }
         // Drop rebuildable lazy caches.
         self.en_index = None;
         self.digit_cache = None;
@@ -15255,7 +15268,7 @@ mod map_reads_tests {
         e.trim_memory();
 
         // Caches released:
-        assert!(e.zhuyin_caches.is_empty(), "zhuyin_caches must be cleared");
+        assert!(e.decode_caches()[0] > 0, "the open composition's decode caches stay (kept_clear_tests.rs)");
         assert!(e.pattern_index.is_none(), "inactive Pinyin pattern_index must be dropped");
         assert!(e.shuangpin_fkb.is_none(), "inactive Flypy shuangpin_fkb must be dropped");
         assert!(e.en_index.is_none(), "en_index must be dropped");

@@ -772,9 +772,9 @@ pub fn idle_trim(marks: &mut IdleMarks, now: u64, after: impl FnOnce()) -> bool 
     run
 }
 
-/// docs/spec/privacy.md §5.2: what the core keeps of an open composition's text for its next key goes `IDLE_AFTER_SECS` after the last key or pick, once
-/// for each. The composition, its window and its jobs stay (`shanjie_engine_trim_memory`), and nothing else is unloaded: the next key only computes
-/// again. It looks at nothing but the time: an open composition, a parked engine and a finished job nobody fetches are all still there an hour after the
+/// docs/spec/privacy.md §5.2: the prefix the core keeps of an open composition for its next prediction row goes `IDLE_AFTER_SECS` after the last key or
+/// pick, once for each. The composition, its decode caches, its window and its jobs stay (`shanjie_engine_trim_memory`), and nothing else is unloaded: the
+/// next key only computes again. It looks at nothing but the time: an open composition, a parked engine and a finished job nobody fetches are all still there an hour after the
 /// user walked away. Recorded in its own mark, or the full trim would not be tried again once the composition is closed.
 fn clear_open(marks: &mut IdleMarks, now: u64) -> bool {
     let seq = INPUT_SEQ.load(Ordering::Acquire);
