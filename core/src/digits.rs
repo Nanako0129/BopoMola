@@ -633,7 +633,7 @@ impl DigitTable {
         v.find(sec, 0..v.n(sec), key.as_bytes()).map(|i| v.count(sec, i, 0))
     }
 
-    fn w_count(&self, w: &str) -> Option<u64> {
+    pub(crate) fn w_count(&self, w: &str) -> Option<u64> {
         self.count_of(SEC_W, w)
     }
 
@@ -718,18 +718,58 @@ impl DigitTable {
         n as f64 / self.head.sum_c as f64
     }
 
-    /// (N(D->w) + gamma P(w)) / (N(D) + gamma); no W row: N(D->w) = 0.
-    fn p_w_given_d(&self, w: &str, pw: f64) -> f64 {
-        (self.w_count(w).unwrap_or(0) as f64 + GAMMA * pw) / (self.head.nd as f64 + GAMMA)
+    /// The two smoothed steps of `p_w_given_vd` from their counts: `q` the `Q` count of the word before the digits (`None`: no row), `nw` N(D->w), `np`
+    /// N(v,D->w). The first is P(w | D) = (N(D->w) + gamma P(w)) / (N(D) + gamma).
+    #[inline]
+    pub(crate) fn p_after(&self, q: Option<u64>, nw: u64, np: u64, pw: f64) -> f64 {
+        let base = (nw as f64 + GAMMA * pw) / (self.head.nd as f64 + GAMMA);
+        match q {
+            None => base,
+            Some(q) => (np as f64 + GAMMA * base) / (q as f64 + GAMMA),
+        }
+    }
+
+    /// The words with a `Q` row.
+    #[cfg(test)]
+    pub(crate) fn q_words(&self) -> Vec<String> {
+        self.rows(SEC_Q).map(|r| r.0.to_string()).collect()
+    }
+
+    /// The `Q` count of `v` and its run of `P` rows.
+    pub(crate) fn after(&self, v: &str) -> (Option<u64>, std::ops::Range<usize>) {
+        (self.q_count(v), self.p_run(v))
+    }
+
+    /// The word and the count of row `i` of the `W` rows, or of the `P` rows.
+    pub(crate) fn w_row(&self, i: usize) -> (WordBuf<'_>, u64) {
+        (self.v().key_str(SEC_W, i), self.v().count(SEC_W, i, 0))
+    }
+    pub(crate) fn p_row(&self, i: usize) -> (WordBuf<'_>, u64) {
+        (self.v().key_str(SEC_P_INNER, i), self.v().count(SEC_P_INNER, i, 0))
+    }
+    /// The count alone, without the word.
+    #[inline]
+    pub(crate) fn w_row_count(&self, i: usize) -> u64 {
+        self.v().count(SEC_W, i, 0)
+    }
+    #[inline]
+    pub(crate) fn p_row_count(&self, i: usize) -> u64 {
+        self.v().count(SEC_P_INNER, i, 0)
+    }
+
+    /// `f(word, count)` for every `W` row in order, read past the block cache.
+    pub(crate) fn each_w_row(&self, f: impl FnMut(&str, u64)) {
+        self.for_each_row_with_arena(&self.read_arena_direct(), SEC_W, f)
+    }
+    /// The same for the `P` rows.
+    pub(crate) fn each_p_row(&self, f: impl FnMut(&str, u64)) {
+        self.for_each_row_with_arena(&self.read_arena_direct(), SEC_P_INNER, f)
     }
 
     /// (N(v,D->w) + gamma P(w | D)) / (N(v,D->.) + gamma); no Q row for `v`: P(w | D); no P row: N(v,D->w) = 0.
     pub fn p_w_given_vd(&self, w: &str, v: &str, pw: f64) -> f64 {
-        let base = self.p_w_given_d(w, pw);
-        match self.q_count(v) {
-            None => base,
-            Some(q) => (self.p_count(v, w).unwrap_or(0) as f64 + GAMMA * base) / (q as f64 + GAMMA),
-        }
+        let (q, nw) = (self.q_count(v), self.w_count(w).unwrap_or(0));
+        self.p_after(q, nw, q.and_then(|_| self.p_count(v, w)).unwrap_or(0), pw)
     }
 
     /// The successor layer of docs/spec/english-mixed.md §7.6: words with N(v,D->w) > 0 or N(D->w) > 0.
@@ -1107,6 +1147,24 @@ impl DigitSums {
             }
         });
         DigitSums { sum_nd: sum_nd.into(), w_wix: w_wix.into(), p_wix: p_wix.into(), start_run, start_nv: start_nv.into() }
+    }
+
+    /// The lexicon's number of the word of `W` row `i`, or of `P` row `i`; `None` when the lexicon has no entry of it.
+    #[inline]
+    pub(crate) fn w_wix(&self, i: usize) -> Option<u32> {
+        Some(self.w_wix[i]).filter(|&x| x != NO_WORD)
+    }
+    #[inline]
+    pub(crate) fn p_wix(&self, i: usize) -> Option<u32> {
+        Some(self.p_wix[i]).filter(|&x| x != NO_WORD)
+    }
+    /// The `P` rows of the sentence start.
+    pub(crate) fn start_run(&self) -> std::ops::Range<usize> {
+        self.start_run.clone()
+    }
+    /// How many `W` rows there are.
+    pub(crate) fn w_rows(&self) -> usize {
+        self.w_wix.len()
     }
 
     /// The resident bytes, by item (the memory test of contract slowkey-1 §3.5).

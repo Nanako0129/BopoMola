@@ -818,7 +818,7 @@ impl PredJob {
             let started = std::time::Instant::now();
             let h: Vec<PHit> = match &q.call {
                 PCall::Digits(dv) => match (self.dtable.as_deref(), self.dcache.as_deref()) {
-                    (Some(t), Some(c)) => predict_digits_capped_with_scratch(idx, lm, t, &c.words, self.cfg, dv, &q.units, q.limit, q.max_chars, &mut scratch).into_iter().map(hit3).collect(),
+                    (Some(t), Some(c)) => predict_digits_capped_with_scratch(idx, lm, t, Some((&c.sums, &c.after)), &c.words, self.cfg, dv, &q.units, q.limit, q.max_chars, &mut scratch).into_iter().map(hit3).collect(),
                     _ => Vec::new(),
                 },
                 PCall::English(word, v) => match (self.etable.as_deref().and_then(|t| t.get(word)), self.ecache.as_deref()) {

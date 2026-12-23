@@ -174,6 +174,100 @@ fn the_runs_give_the_scans_rows_on_random_small_lexicons() {
     assert!(t.items > 500_000 && start_rows > 1_000 && left_out > 100 && replaced > 100, "premises");
 }
 
+/// A count table over the toys' words: some after digits, some only after certain words, with ties and with counts of words the lexicon lacks.
+fn toy_digits(rng: &mut Rng) -> DigitTable {
+    let mut text = String::from("T\t1000\nN\t60\nC\t1\t4\n");
+    for w in WORDS.into_iter().chain(["外", "外一"]) {
+        if rng.below(3) != 0 {
+            text += &format!("W\t{w}\t{}\n", 1 + rng.below(3));
+        }
+    }
+    for v in ["<s>", "一", "丁", "上", "不"] {
+        let rows: Vec<String> = WORDS.into_iter().chain(["外"]).filter(|_| rng.below(3) == 0).map(|w| format!("P\t{v}\t{w}\t")).collect();
+        rows.into_iter().for_each(|r| text += &format!("{r}{}\n", 1 + rng.below(3)));
+        // One of them has rows of its own but no total.
+        if v != "不" {
+            text += &format!("Q\t{v}\t{}\n", 20 + rng.below(9));
+        }
+    }
+    DigitTable::parse(&text).unwrap()
+}
+
+fn toy_english(rng: &mut Rng) -> crate::english_next::EnglishTable {
+    let mut text = String::new();
+    for e in ["ok", "app", "none"] {
+        text += &format!("E\t{e}\t90\n");
+        for w in WORDS.into_iter().chain(["外"]) {
+            if e != "none" && rng.below(3) == 0 {
+                text += &format!("W\t{e}\t{w}\t{}\n", 1 + rng.below(3));
+            }
+        }
+    }
+    crate::english_next::EnglishTable::parse(&text).unwrap()
+}
+
+/// The rows after digits and after an English word, with units and without, against their scans, over the same kind of lexicons.
+#[test]
+fn the_rows_after_digits_and_english_are_the_scans_on_random_small_lexicons() {
+    let mut rng = Rng(0xd161);
+    let (mut rows, mut found, mut started) = (0usize, [0usize; 4], 0usize);
+    let mut sc = ScanScratch::default();
+    for round in 0..60 {
+        let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
+        let base: String = rows_of(30, [" ", " ", ""], &mut rng).into_iter().collect();
+        let core = Arc::new(Lexicon::parse(&base).unwrap());
+        let pack: String = rows_of(8, ["\t", "\t", "\tacg"], &mut rng).into_iter().filter(|l| adds(&base, l)).collect();
+        let (lex, pack) = if round % 2 == 0 { (core.clone(), String::new()) } else { (Arc::new(core.with_layer(&pack).unwrap()), pack) };
+        let refill: String = base.lines().filter(|_| rng.below(6) == 0).map(|l| l.splitn(3, ' ').collect::<Vec<_>>()).map(|c| format!("{}\t{}\t{}\trefill\n", c[0], c[1], c[2])).collect();
+        let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
+        let idx = capped.predict_index(&lm);
+        if round % 4 < 2 {
+            idx.start_totals(&lm);
+        }
+        let (table, english) = (toy_digits(&mut rng), toy_english(&mut rng));
+        let words = idx.digit_words_shared_sharded(&table.all_words_sharded());
+        let sums = DigitSums::build(&table, idx, &words);
+        let after = AfterDigits::build(idx, &lm, &table, &sums, &words);
+        let e_words = idx.digit_words_shared(&english.all_words());
+        let units: Vec<Vec<Unit>> = prefix_units(idx).into_iter().chain(syllable_units(idx)).map(|u| vec![u]).chain((0..20).flat_map(|_| {
+            let (a, b) = (syllable_units(idx), prefix_units(idx));
+            [vec![a[rng.below(a.len())].clone(), b[rng.below(b.len())].clone()]]
+        })).collect();
+        let before = START_ROWS.with(|c| c.get());
+        for cfg in [Profile::Chat, Profile::Formal].map(|p| lm.scoring(p)) {
+            for v in ["<s>", "無"].into_iter().chain(WORDS) {
+                for limit in [1, 2, 5, 27, 40] {
+                    let (new, old) = (after.bare_row(&lm, &table, &sums, &words, cfg, v, limit).unwrap(), row_digits_bare_scan(&lm, &table, &words, cfg, v, limit));
+                    let bits = |r: &[(String, f64, Vec<String>)]| r.iter().map(|x| (x.0.clone(), x.1.to_bits(), x.2.clone())).collect::<Vec<_>>();
+                    assert_eq!(bits(&new), bits(&old), "round {round}: the bare row after {v} and digits, K {limit}");
+                    found[0] += old.len();
+                }
+                for us in &units {
+                    for (limit, max_chars) in [(1, None), (3, None), (27, None), (40, None), (2, Some(1)), (9, Some(2))] {
+                        let q = Query { units: us, mode: Mode::P, limit, max_chars };
+                        let new = idx.row_digits_run(&lm, &table, &sums, &after, cfg, v, &q, &mut sc.run).expect("a run");
+                        let old = row_digits_scan(idx, &lm, &table, cfg, v, &q, &mut sc);
+                        found[1] += old.len();
+                        assert_eq!(items(idx, new), items(idx, old), "round {round}: after {v} and digits [{}] K {limit} most {max_chars:?}", units_str(us));
+                        for e in ["ok", "none"] {
+                            let f = english.get(e).unwrap();
+                            let new = idx.row_english_run(&lm, f, &e_words, cfg, v, &q, &mut sc.run).expect("a run");
+                            let old = row_english_scan(idx, &lm, f, cfg, v, &q, &mut sc);
+                            found[2] += old.len();
+                            found[3] += old.iter().filter(|x| x.2 == 2).count();
+                            assert_eq!(items(idx, new), items(idx, old), "round {round}: after {v} and {e} [{}] K {limit} most {max_chars:?}", units_str(us));
+                        }
+                        rows += 3;
+                    }
+                }
+            }
+        }
+        started += START_ROWS.with(|c| c.get()) - before;
+    }
+    println!("runs after digits and English: {rows} rows, items {found:?}, {started} from the sentence start's table");
+    assert!(found.iter().all(|&n| n > 10_000) && started > 1_000, "premises");
+}
+
 /// The queries that are not runs go to the scan.
 #[test]
 fn abbreviations_and_other_lambdas_are_no_runs() {
@@ -285,4 +379,64 @@ fn the_runs_give_the_scans_rows_on_the_shipped_data() {
             });
         }
     });
+}
+
+/// After digits: the bare row after every word with a `Q` row and 500 without one, for K 9, 27 and 40, and rows with units after a part of them, for both
+/// profiles, without packs, with the default ones and with all.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and packs: the release core job and make test-rust run it")]
+fn the_rows_after_digits_are_the_scans_on_the_shipped_data() {
+    let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
+    let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();
+    let table = DigitTable::parse(&std::fs::read_to_string(dir.join("digits.tsv")).unwrap()).unwrap();
+    let mut rng = Rng(0x0d16);
+    let mut contexts = table.q_words();
+    let with_row = contexts.len();
+    assert!(contexts.iter().any(|v| v == "<s>") && with_row > 100, "premise: the sentence start is one of them");
+    while contexts.len() < with_row + 500 {
+        let w = word_of(&lm, 2 + rng.below(lm.vocab_len() - 2));
+        if table.after(&w).0.is_none() {
+            contexts.push(w);
+        }
+    }
+    for mask in [0, 29, PACK_ALL] {
+        let (lex, text) = load_lexicon_packs(&dir, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
+        let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &read_packs_detailed(&packs, mask & PACK_OOV).unwrap(), &lm, None).unwrap();
+        let idx = capped.predict_index(&lm);
+        let words = idx.digit_words_shared_sharded(&table.all_words_sharded());
+        let sums = DigitSums::build(&table, idx, &words);
+        let after = AfterDigits::build(idx, &lm, &table, &sums, &words);
+        let open = prefix_units(idx);
+        let (next, tested) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let (next, tested, contexts, open) = (&next, &tested, &contexts, &open);
+                let (idx, lm, table, words, sums, after) = (&idx, &lm, &table, &words, &sums, &after);
+                s.spawn(move || {
+                    let (mut rng, mut sc) = (Rng(t), ScanScratch::default());
+                    while let Some(v) = contexts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        for cfg in [Profile::Chat, Profile::Formal].map(|p| lm.scoring(p)) {
+                            let old = row_digits_bare_scan(lm, table, words, cfg, v, 40);
+                            for limit in [9, 27, 40] {
+                                let new = after.bare_row(lm, table, sums, words, cfg, v, limit).unwrap();
+                                assert!(new.iter().map(|x| (&x.0, x.1.to_bits(), &x.2)).eq(old.iter().take(limit).map(|x| (&x.0, x.1.to_bits(), &x.2))), "mask {mask}: the bare row after {v} and digits, K {limit}");
+                            }
+                            // Every prefix after the sentence start, a few after the others.
+                            let some: Vec<&Unit> = if v == "<s>" { open.iter().collect() } else { (0..3).map(|_| &open[rng.below(open.len())]).collect() };
+                            for u in some {
+                                for (limit, max_chars) in [(9, None), (27, None), (40, None), (9, Some(1)), (9, Some(2))] {
+                                    let q = Query { units: std::slice::from_ref(u), mode: Mode::P, limit, max_chars };
+                                    let new = idx.row_digits_run(lm, table, sums, after, cfg, v, &q, &mut sc.run).expect("a run");
+                                    let old = row_digits_scan(idx, lm, table, cfg, v, &q, &mut sc);
+                                    assert_eq!(items(idx, new), items(idx, old), "mask {mask}: after {v} and digits [{}] K {limit} most {max_chars:?}", units_str(q.units));
+                                    tested.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        println!("mask {mask}: {with_row} contexts with a row and 500 without, {} rows with units; {:?}", tested.into_inner(), after.bytes());
+    }
 }

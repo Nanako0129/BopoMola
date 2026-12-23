@@ -3,13 +3,15 @@
 //! row whose words start with a first character some entry of the run has; the others from the bounds, best first, until no bound can reach
 //! the last place. The answer is `row_general_scan`'s, bit for bit.
 
-use super::{core_rk, Ent, EntsView, Hit, Index, IndexCore, IndexLayer, Mode, Query, Row, Syl, Unit};
+use super::{compat_in, core_rk, known_order, DigitWordRef, DigitWords, Ent, EntsView, Hit, Index, IndexCore, IndexLayer, Mode, Query, Row, Syl, Unit};
 use crate::lm::row::RowBuf;
-use crate::lm::{pow10, Ctx, Lm, PlainCtx, PredExcl, Profile, Scores, Scoring};
+use crate::lm::{pow10, Ctx, Lm, PlainCtx, PredExcl, Profile, Scores, Scoring, SideFields};
+use crate::digits::{DigitSums, DigitTable};
+use crate::english_next::Followers;
 use crate::predidx::order::{Bits, Bytes, Found, Sids, Tables, Window, UB_BLOCK};
 use crate::{Lexicon, WordBuf};
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashSet};
 
 /// The words of the sentence start kept per prefix: the most any query of the engine asks for.
 pub(super) const START_K: usize = crate::engine::PREDICT_SCAN;
@@ -263,7 +265,8 @@ fn run_of(units: &[Unit], sids: &Sids, sid_at: &[u32], syl_at: impl Fn(u32, usiz
 }
 
 impl Index {
-    fn runs(&self, units: &[Unit]) -> Runs {
+    /// The runs `units` take; `None` when they take no entry.
+    fn runs(&self, units: &[Unit]) -> Option<Runs> {
         let (t, o) = (&self.core.order, &self.order);
         let core = run_of(units, &t.res.sids, &t.res.sid_at, |i, k| {
             if k == 1 {
@@ -282,7 +285,7 @@ impl Index {
                 self.lex.reading_syl_ids(l.rd_to_lex[e.rd as usize] as usize).iter().nth(k).map_or(0, |s| o.sids.of_syllable(s) + 1)
             })
         });
-        Runs { core, layer }
+        (core.0 < core.1 || layer.0 < layer.1).then_some(Runs { core, layer })
     }
 
     /// The runs of model ids whose first character some entry under `u` has, neighbours joined.
@@ -370,6 +373,8 @@ pub(super) struct RunScratch {
     ub: Window,
     ids: Vec<(u32, u32)>,
     queue: BinaryHeap<(u16, u32)>,
+    /// The lexicon's numbers of the words of a first tier that is not the context's row.
+    words: HashSet<u32>,
 }
 
 /// In an item of the queue: a block of entries, by its number, not one entry.
@@ -379,6 +384,16 @@ const BLOCK: u32 = 1 << 30;
 fn slot(cfg: Scoring) -> Option<usize> {
     let p = cfg.profile?;
     (cfg.lam.to_bits() == p.lambda().to_bits()).then_some(usize::from(p == Profile::Formal))
+}
+
+impl Query<'_> {
+    /// Whether the entries it takes are one run of each part: finished syllables, and a last one that may be open.
+    fn is_run(&self) -> bool {
+        let Some((last, init)) = self.units.split_last() else { return false };
+        // One open unit reads the same in `Mode::PA` as in `Mode::P`.
+        let abbreviated = self.mode == Mode::PA && !init.is_empty() && !last.done;
+        self.mode != Mode::PT && self.limit != 0 && !abbreviated && init.iter().all(|u| u.done) && !self.units.iter().any(|u| u.chars.is_empty())
+    }
 }
 
 /// The row's words of the first tier: the best `limit`, how many there are, and the ids of the first `limit` met.
@@ -392,58 +407,71 @@ impl Index {
     /// `row_general` from the runs; `None` for a query that is no run or whose scores the bounds do not cover: abbreviations, `Mode::PT`, a lambda
     /// that is no profile's, a back-off weight that is not positive.
     pub(super) fn row_run(&self, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, sc: &mut RunScratch) -> Option<Row> {
-        let (last, init) = q.units.split_last()?;
-        // One open unit reads the same in `Mode::PA` as in `Mode::P`.
-        let abbreviated = q.mode == Mode::PA && !init.is_empty() && !last.done;
-        if q.mode == Mode::PT || q.limit == 0 || abbreviated || !init.iter().all(|u| u.done) || q.units.iter().any(|u| u.chars.is_empty()) {
-            return None;
-        }
-        let prof = slot(cfg)?;
+        let prof = slot(cfg).filter(|_| q.is_run())?;
         let cx = lm.context_of(v);
         let scores = lm.scores(cfg, cx);
         if scores.ctx.back.is_nan() || scores.ctx.back <= 0.0 {
             return None;
         }
-        let runs = self.runs(q.units);
-        if runs.core.0 >= runs.core.1 && runs.layer.0 >= runs.layer.1 {
-            return Some(Vec::new());
-        }
-        let seen = self.start_row(lm, cfg, cx, prof, q).unwrap_or_else(|| self.seen_row(&scores, q, &runs, sc));
+        let Some(runs) = self.runs(q.units) else { return Some(Vec::new()) };
+        let seen = self.start_row(lm, cfg, cx, prof, q, q.limit).unwrap_or_else(|| self.seen_row(&scores, q, &runs, q.limit, &[], sc));
         let mut out: Row = seen.top.iter().map(|b| (b.h, b.s, 0)).collect();
         if seen.n < q.limit {
-            let rest = self.other_words(&scores, prof, q, &runs, q.limit - seen.n, &seen.ids, sc);
-            out.extend(rest.into_iter().map(|b| (b.h, b.s, 1)));
+            out.extend(self.unseen_words(&scores, prof, q, &runs, q.limit - seen.n, |e| e.wid != u32::MAX && seen.ids.contains(&e.wid), sc).into_iter().map(|b| (b.h, b.s, 1)));
         }
         Some(out)
     }
 
-    /// The first tier at the sentence start, from the table made at load: for one open unit, no length limit, at most `START_K` words.
-    fn start_row(&self, lm: &Lm, cfg: Scoring, cx: Ctx, prof: usize, q: &Query<'_>) -> Option<Seen> {
+    /// The best `k` words in the runs that the context's row does not have: `skip` names those it has.
+    #[allow(clippy::too_many_arguments)]
+    fn unseen_words(&self, scores: &Scores<'_>, prof: usize, q: &Query<'_>, runs: &Runs, k: usize, skip: impl Fn(&Ent) -> bool, sc: &mut RunScratch) -> Vec<Best> {
+        // The bounds leave out what the context's weight adds to every score alike.
+        let shift = scores.term(scores.ctx.back, 0.0);
+        self.other_words(prof, q, runs, k, shift, |e, side| scores.term(scores.unseen(side, pow10(e.lp)), e.lp), skip, sc)
+    }
+
+    /// Whether the prediction list leaves this reading of the word out.
+    fn left_out(&self, h: Hit) -> bool {
+        self.excl.has_word(h.0.wix) && self.excl.contains(h.0.wix, self.lex_reading(h, |i| self.core.rd_to_lex.get(i)) as u32)
+    }
+
+    /// The side fields of an entry's word; `None` for a word the model lacks.
+    #[inline]
+    fn side_of(&self, e: &Ent) -> Option<SideFields> {
+        let t = &self.core.order;
+        (e.wid != u32::MAX).then(|| t.rec_in(t.bytes(), e.wid).side)
+    }
+
+    /// The best `k` words of the first tier at the sentence start, from the table made at load: for one open unit, no length limit, at most `START_K`.
+    fn start_row(&self, lm: &Lm, cfg: Scoring, cx: Ctx, prof: usize, q: &Query<'_>, k: usize) -> Option<Seen> {
         let [u] = q.units else { return None };
-        if u.done || q.max_chars.is_some() || q.limit > START_K {
+        if u.done || q.max_chars.is_some() || k > START_K {
             return None;
         }
         let (n, places) = self.starts.get()?.row(cx, self.pid(&u.chars)?, prof)?;
         #[cfg(test)]
         START_ROWS.with(|c| c.set(c.get() + 1));
         let hits = places.iter().map(|&at| (at, self.hit_at(at)));
-        let top: Vec<Best> = hits.map(|(at, h)| Best { s: lm.word_by_id(cfg, cx, Some(h.0.wid), h.0.lp), at, h }).take(q.limit).collect();
+        let top: Vec<Best> = hits.map(|(at, h)| Best { s: lm.word_by_id(cfg, cx, Some(h.0.wid), h.0.lp), at, h }).take(k).collect();
         let ids = top.iter().map(|b| b.h.0.wid).collect();
         Some(Seen { top, n, ids })
     }
 
-    /// The first tier: the words of the context's row with an entry in the runs.
-    fn seen_row(&self, scores: &Scores<'_>, q: &Query<'_>, runs: &Runs, sc: &mut RunScratch) -> Seen {
+    /// The first tier: the best `k` words of the context's row with an entry in the runs; `skip` are model ids that are not to count, ascending.
+    fn seen_row(&self, scores: &Scores<'_>, q: &Query<'_>, runs: &Runs, k: usize, skip: &[u32], sc: &mut RunScratch) -> Seen {
         let t = &self.core.order;
         let word = |h: Hit| self.hword(h);
-        let (mut top, mut n, mut ids) = (Top::new(q.limit), 0, Vec::new());
+        let (mut top, mut n, mut ids) = (Top::new(k), 0, Vec::new());
         if scores.ctx.degree() == 0 {
             return Seen { top: top.v, n, ids };
         }
         self.id_runs(&q.units[0], &mut sc.ids);
         sc.rec.reset();
         let window = &mut sc.rec;
-        scores.ctx.walk(&sc.ids, &mut sc.row, |wid, k| {
+        scores.ctx.walk(&sc.ids, &mut sc.row, |wid, count| {
+            if !skip.is_empty() && skip.binary_search(&wid).is_ok() {
+                return;
+            }
             let r = t.rec(window, wid);
             let (at, lp, p10) = if let Some(mut live) = self.order.over(wid) {
                 match live.find(|e| e.at & LEFT_OUT == 0 && runs.has(e.at)) {
@@ -464,10 +492,10 @@ impl Index {
                 return;
             }
             n += 1;
-            if ids.len() < q.limit {
+            if ids.len() < k {
                 ids.push(wid);
             }
-            let (p, floor) = (scores.seen(k, &r.side, p10), top.floor());
+            let (p, floor) = (scores.seen(count, &r.side, p10), top.floor());
             if scores.term_most(p, lp) < floor {
                 return;
             }
@@ -479,14 +507,13 @@ impl Index {
         Seen { top: top.v, n, ids }
     }
 
-    /// The second tier: the best `k` words in the runs that the row does not have; `ids` are those it has.
+    /// The best `k` words in the runs but those `skip` names, for scores that are at most the bound plus `shift`: `score` is asked with an entry
+    /// and its side fields (`None`: a word the model lacks).
     #[allow(clippy::too_many_arguments)]
-    fn other_words(&self, scores: &Scores<'_>, prof: usize, q: &Query<'_>, runs: &Runs, k: usize, ids: &[u32], sc: &mut RunScratch) -> Vec<Best> {
+    fn other_words(&self, prof: usize, q: &Query<'_>, runs: &Runs, k: usize, shift: f64, score: impl Fn(&Ent, Option<&SideFields>) -> f64, skip: impl Fn(&Ent) -> bool, sc: &mut RunScratch) -> Vec<Best> {
         let (t, o) = (&self.core.order, &self.order);
         let word = |h: Hit| self.hword(h);
         let mut top = Top::new(k);
-        // The bounds leave out what the context's weight adds to every score alike.
-        let shift = scores.term(scores.ctx.back, 0.0);
         let reach = |code: u16| shift + t.res.scale[prof].value(code);
         sc.ub.reset();
         sc.queue.clear();
@@ -523,19 +550,363 @@ impl Index {
                 }
             };
             let e = &h.0;
-            if q.max_chars.is_some_and(|most| e.wlen as usize > most) || e.wid != u32::MAX && ids.contains(&e.wid) {
+            if q.max_chars.is_some_and(|most| e.wlen as usize > most) || skip(e) || self.left_out(h) {
                 continue;
             }
-            if self.excl.has_word(e.wix) && self.excl.contains(e.wix, self.lex_reading(h, |i| self.core.rd_to_lex.get(i)) as u32) {
-                continue;
-            }
-            let side = (e.wid != u32::MAX).then(|| t.rec_in(t.bytes(), e.wid).side);
-            let s = scores.term(scores.unseen(side.as_ref(), pow10(e.lp)), e.lp);
+            let s = score(e, self.side_of(e).as_ref());
             if s >= top.floor() {
                 top.push(self, &word, Best { s, at: part | i, h });
             }
         }
         top.v
+    }
+}
+
+// ---------- after digits, after an English word ----------
+
+/// What the row after digits reads of the count table over an index: which `W` words come first whatever word stands before the digits, and where the
+/// entries of the words the table names are in reading order. Made with `DigitSums`, whose word numbers it goes by.
+pub(crate) struct AfterDigits {
+    /// The `W` rows the lexicon has a word for, by falling probability after digits alone, for each profile slot.
+    ranked: [Box<[u32]>; 2],
+    /// The first `START_K` words of the bare row at the sentence start: a `W` row, or with `P_ROW` set a `P` row.
+    start: [Box<[u32]>; 2],
+    /// (place, row) of every live entry the list shows of the `W` words, and of the `P` words of the sentence start, by place.
+    w_at: Box<[(u32, u32)]>,
+    start_at: Box<[(u32, u32)]>,
+}
+
+const P_ROW: u32 = 1 << 31;
+
+impl AfterDigits {
+    pub(crate) fn build(idx: &Index, lm: &Lm, table: &DigitTable, sums: &DigitSums, words: &DigitWords) -> AfterDigits {
+        let (lv, b, ents) = (idx.lex.startup_view(), idx.core.order.load_view(), idx.core.ents.startup_view());
+        let ents = ents.view();
+        let sv = lm.startup_view();
+        // The layer's places by position, and its entries by word.
+        let o = &idx.order;
+        let layer: (&[Ent], &[u32], &[u64]) = idx.layer.as_ref().map_or((&[], &[], &[]), |l| (&l.ents[..], &l.rd_to_lex[..], &l.dead_ents[..]));
+        let mut by_wix: Vec<(u32, u32)> = o.rx.iter().enumerate().map(|(i, &p)| (layer.0[p as usize].wix, i as u32)).collect();
+        by_wix.sort_unstable();
+        let (t, core_words) = (&idx.core.order, idx.core.base.core_word_count() as u32);
+        let rd = idx.core.rd_to_lex.startup_view();
+        let places = |wix: u32, row: u32, out: &mut Vec<(u32, u32)>| {
+            if wix < core_words {
+                for i in t.places(&b, t.word_in(&b, wix)) {
+                    let pos = t.pos_in(&b, i);
+                    if !bit(layer.2, pos) && !(idx.excl.has_word(wix) && idx.excl.contains(wix, rd.get(ents.get(pos as usize).rd as usize))) {
+                        out.push((i, row));
+                    }
+                }
+            }
+            for &(_, i) in by_wix[by_wix.partition_point(|x| x.0 < wix)..].iter().take_while(|x| x.0 == wix) {
+                if !idx.excl.contains(wix, layer.1[layer.0[o.rx[i as usize] as usize].rd as usize]) {
+                    out.push((i | IN_LAYER, row));
+                }
+            }
+        };
+        let sorted = |rows: &mut dyn Iterator<Item = (Option<u32>, usize)>| -> Box<[(u32, u32)]> {
+            let mut v = Vec::new();
+            rows.for_each(|(wix, i)| wix.into_iter().for_each(|w| places(w, i as u32, &mut v)));
+            v.sort_unstable();
+            v.into()
+        };
+        let w_at = sorted(&mut (0..sums.w_rows()).map(|i| (sums.w_wix(i), i)));
+        let start_at = sorted(&mut sums.start_run().map(|i| (sums.p_wix(i), i)));
+        drop(lv);
+        // The bare row at the sentence start by its definition: every word of its `P` rows, and every other `W` word, ranked by what `bare` gives it. Its
+        // thousands of words are read past the block cache, as the whole of a load is.
+        let q = table.after("<s>").0;
+        let mut own: Vec<u32> = sums.start_run().filter_map(|i| sums.p_wix(i)).collect();
+        own.sort_unstable();
+        let mut start: [Vec<(f64, u32, String, DigitWordRef<'_>)>; 2] = Default::default();
+        let mut offer = |row: u32, w: &str, info: DigitWordRef<'_>, p: [f64; 2]| {
+            for (list, p) in start.iter_mut().zip(p) {
+                let s = p.log10();
+                let at = list.partition_point(|x| known_order((x.0, &x.2, &x.3), (s, w, &info)).is_lt());
+                if at < START_K {
+                    list.insert(at, (s, row, w.to_owned(), words.get(w).expect("just found")));
+                    list.truncate(START_K);
+                }
+            }
+        };
+        let mut by_p: [Vec<(f64, u32)>; 2] = Default::default();
+        let mut own_w = std::collections::HashMap::new();
+        let mut row = 0;
+        table.each_w_row(|w, n| {
+            if let Some(info) = words.get(w) {
+                let pb = sv.unigram_back_both(info.wid(), info.lp());
+                for (v, pb) in by_p.iter_mut().zip(pb) {
+                    v.push((table.p_after(None, n, 0, pb), row));
+                }
+                match sums.w_wix(row as usize).filter(|x| own.binary_search(x).is_ok()) {
+                    Some(wix) => drop(own_w.insert(wix, n)),
+                    None => offer(row, w, info, pb.map(|pb| table.p_after(q, n, 0, pb))),
+                }
+            }
+            row += 1;
+        });
+        let mut row = 0;
+        table.each_p_row(|w, np| {
+            if let Some((wix, info)) = sums.start_run().contains(&row).then(|| sums.p_wix(row).zip(words.get(w))).flatten() {
+                let nw = own_w.get(&wix).copied().unwrap_or(0);
+                offer(row as u32 | P_ROW, w, info, sv.unigram_back_both(info.wid(), info.lp()).map(|pb| table.p_after(q, nw, np, pb)));
+            }
+            row += 1;
+        });
+        let start = start.map(|l| l.iter().map(|x| x.1).collect());
+        let ranked = by_p.map(|mut v| {
+            v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            v.into_iter().map(|x| x.1).collect()
+        });
+        AfterDigits { ranked, start, w_at, start_at }
+    }
+
+    /// The first `limit` of the bare row after `v`: (score, row, word, entry).
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn bare<'a>(&self, lm: &Lm, table: &'a DigitTable, sums: &DigitSums, words: &'a DigitWords, cfg: Scoring, prof: usize, v: &str, limit: usize) -> Vec<(f64, u32, WordBuf<'a>, DigitWordRef<'a>)> {
+        let (q, run) = table.after(v);
+        let score = |nw: u64, np: u64, info: &DigitWordRef<'_>| table.p_after(q, nw, np, lm.unigram_back(cfg, info.wid(), info.lp())).log10();
+        let mut out = Vec::new();
+        // The words of the `P` rows of `v`, one by one; those of them that a `W` row has are not looked for again.
+        let mut own = Vec::with_capacity(run.len());
+        for i in run {
+            let Some(wix) = sums.p_wix(i) else { continue };
+            let (w, np) = table.p_row(i);
+            let Some(info) = words.get(&w) else { continue };
+            own.push(wix);
+            out.push((score(table.w_count(&w).unwrap_or(0), np, &info), i as u32 | P_ROW, w, info));
+        }
+        own.sort_unstable();
+        // The other `W` words all take the same steps from `p_after(None, ..)`, so they come in the order of `ranked`, but for the last digits.
+        let mut best: Vec<f64> = out.iter().map(|x| x.0).collect();
+        best.sort_by(|a, b| b.total_cmp(a));
+        best.truncate(limit);
+        for &row in &self.ranked[prof] {
+            if sums.w_wix(row as usize).is_none_or(|w| own.binary_search(&w).is_ok()) {
+                continue;
+            }
+            let (w, nw) = table.w_row(row as usize);
+            let Some(info) = words.get(&w) else { continue };
+            let s = score(nw, 0, &info);
+            if best.len() >= limit && best.last().is_some_and(|&last| s < last - 1e-9) {
+                break;
+            }
+            let at = best.partition_point(|&x| x >= s);
+            best.insert(at, s);
+            best.truncate(limit);
+            out.push((s, row, w, info));
+        }
+        out.sort_by(|a, b| known_order((a.0, &a.2, &a.3), (b.0, &b.2, &b.3)));
+        out.truncate(limit);
+        out
+    }
+
+    /// `row_digits_bare_scan` from the ranks; `None` when `cfg` is no profile's.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn bare_row(&self, lm: &Lm, table: &DigitTable, sums: &DigitSums, words: &DigitWords, cfg: Scoring, v: &str, limit: usize) -> Option<Vec<(String, f64, Vec<String>)>> {
+        let prof = slot(cfg)?;
+        if limit == 0 {
+            return Some(Vec::new());
+        }
+        if v == "<s>" && limit <= START_K {
+            let (q, run) = table.after(v);
+            return Some(
+                self.start[prof]
+                    .iter()
+                    .take(limit)
+                    .filter_map(|&row| {
+                        let (w, nw, np) = if row & P_ROW != 0 {
+                            let (w, np) = table.p_row((row & !P_ROW) as usize);
+                            let nw = table.w_count(&w).unwrap_or(0);
+                            (w, nw, np)
+                        } else {
+                            let (w, nw) = table.w_row(row as usize);
+                            (w, nw, 0)
+                        };
+                        debug_assert!(row & P_ROW == 0 || run.contains(&((row & !P_ROW) as usize)));
+                        let info = words.get(&w)?;
+                        let p = table.p_after(q, nw, np, lm.unigram_back(cfg, info.wid(), info.lp()));
+                        Some((w.to_string(), p.log10(), info.reading()))
+                    })
+                    .collect(),
+            );
+        }
+        Some(self.bare(lm, table, sums, words, cfg, prof, v, limit).into_iter().map(|(s, _, w, info)| (w.to_string(), s, info.reading())).collect())
+    }
+
+    /// The entries of `list` in the runs.
+    fn within<'a>(list: &'a [(u32, u32)], runs: &Runs) -> impl Iterator<Item = (u32, u32)> + 'a {
+        let part = |(a, z): (u32, u32), of: u32| &list[list.partition_point(|x| x.0 < a | of)..list.partition_point(|x| x.0 < z | of)];
+        part(runs.core, 0).iter().chain(part(runs.layer, IN_LAYER)).copied()
+    }
+
+    /// The resident bytes, by item.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> Vec<(&'static str, usize)> {
+        let rows = |v: &[Box<[u32]>; 2]| v.iter().map(|x| x.len() * 4).sum::<usize>();
+        vec![("digits: W rows by rank", rows(&self.ranked) + rows(&self.start)), ("digits: places of the W words", self.w_at.len() * 8), ("digits: places of the words after <s>", self.start_at.len() * 8)]
+    }
+}
+
+impl Index {
+    /// The live entries of the word `wix` that the units of `q` take and the list shows.
+    fn entries_of(&self, wix: u32, q: &Query<'_>, runs: &Runs, mut f: impl FnMut(u32, Hit)) {
+        let t = &self.core.order;
+        if wix < self.core.base.core_word_count() as u32 {
+            for i in t.places(t.bytes(), t.word_in(t.bytes(), wix)).filter(|&i| runs.has(i)) {
+                let pos = t.pos_in(t.bytes(), i);
+                let h = Hit(self.core.ents.get(pos as usize), false);
+                if !self.layer.as_ref().is_some_and(|l| bit(&l.dead_ents, pos)) && !self.left_out(h) {
+                    f(i, h);
+                }
+            }
+        }
+        if let Some(l) = self.layer.as_ref().filter(|_| runs.layer.0 < runs.layer.1) {
+            for p in l.lpz.of_wix(wix) {
+                let h = Hit(l.ents[p as usize], true);
+                if compat_in(q.units, Mode::P, &self.hsyl_ids(h), |s| self.syl(s)) && !self.left_out(h) {
+                    // The place is not looked for: nothing asks a layer entry of this tier for it.
+                    f(IN_LAYER, h);
+                }
+            }
+        }
+    }
+
+    /// `row_digits_scan` from the runs; `None` for a query that is no run.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn row_digits_run(&self, lm: &Lm, table: &DigitTable, sums: &DigitSums, after: &AfterDigits, cfg: Scoring, v: &str, q: &Query<'_>, sc: &mut RunScratch) -> Option<Row> {
+        let prof = slot(cfg).filter(|_| q.is_run())?;
+        let Some(runs) = self.runs(q.units) else { return Some(Vec::new()) };
+        let (qn, run) = table.after(v);
+        let (blend, word) = (lm.blend(cfg), |h: Hit| self.hword(h));
+        let term = |p: f64, lp: f64| if p > 0.0 { cfg.lam * p.log10() + (1.0 - cfg.lam) * lp } else { f64::NEG_INFINITY };
+        let score = |e: &Ent, side: Option<&SideFields>, nw: u64, np: u64| term(table.p_after(qn, nw, np, blend.pb(side, pow10(e.lp))), e.lp);
+        let fits = |e: &Ent| q.max_chars.is_none_or(|most| e.wlen as usize <= most);
+        let mut top = Top::new(q.limit);
+        sc.words.clear();
+        let mut add = |at: u32, h: Hit, nw: u64, np: u64| {
+            sc.words.insert(h.0.wix);
+            let s = score(&h.0, self.side_of(&h.0).as_ref(), nw, np);
+            if s >= top.floor() {
+                top.push(self, &word, Best { s, at, h });
+            }
+        };
+        // The words after `v` itself: at the sentence start by place, elsewhere one by one.
+        let start = run == sums.start_run() && !run.is_empty();
+        let mut own: Vec<(u32, u64)> = Vec::new();
+        if start {
+            for (at, row) in AfterDigits::within(&after.start_at, &runs) {
+                let h = self.hit_at(at);
+                if fits(&h.0) {
+                    let nw = after.w_row_at(at).map_or(0, |i| table.w_row_count(i as usize));
+                    add(at, h, nw, table.p_row_count(row as usize));
+                }
+            }
+        } else {
+            own.extend(run.filter_map(|i| Some((sums.p_wix(i)?, table.p_row_count(i)))));
+            own.sort_unstable();
+            for &(wix, np) in &own {
+                let mut nw = None;
+                self.entries_of(wix, q, &runs, |at, h| {
+                    if fits(&h.0) {
+                        let nw = *nw.get_or_insert_with(|| table.w_count(&self.hword(h)).unwrap_or(0));
+                        add(at, h, nw, np);
+                    }
+                });
+            }
+        }
+        // The other words after digits.
+        for (at, row) in AfterDigits::within(&after.w_at, &runs) {
+            let seen = if start {
+                after.start_at.binary_search_by_key(&at, |x| x.0).is_ok()
+            } else {
+                sums.w_wix(row as usize).is_some_and(|w| own.binary_search_by_key(&w, |x| x.0).is_ok())
+            };
+            if seen {
+                continue;
+            }
+            let h = self.hit_at(at);
+            if fits(&h.0) {
+                add(at, h, table.w_row_count(row as usize), 0);
+            }
+        }
+        let n = sc.words.len();
+        let mut out: Row = top.v.iter().map(|b| (b.h, b.s, 0)).collect();
+        if n < q.limit {
+            // Every word after digits in the runs is in `words`; the others all lose the same.
+            let words = std::mem::take(&mut sc.words);
+            let shift = cfg.lam * table.p_after(qn, 0, 0, 1.0).log10();
+            let rest = self.other_words(prof, q, &runs, q.limit - n, shift, |e, side| score(e, side, 0, 0), |e| words.contains(&e.wix), sc);
+            sc.words = words;
+            out.extend(rest.into_iter().map(|b| (b.h, b.s, 1)));
+        }
+        Some(out)
+    }
+
+    /// `row_english_scan` from the runs; `None` for a query that is no run or whose scores the bounds do not cover.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn row_english_run(&self, lm: &Lm, f: &Followers, words: &DigitWords, cfg: Scoring, v: &str, q: &Query<'_>, sc: &mut RunScratch) -> Option<Row> {
+        let prof = slot(cfg).filter(|_| q.is_run())?;
+        let cx = lm.context_of(v);
+        let scores = lm.scores(cfg, cx);
+        if scores.ctx.back.is_nan() || scores.ctx.back <= 0.0 {
+            return None;
+        }
+        let Some(runs) = self.runs(q.units) else { return Some(Vec::new()) };
+        let (blend, word) = (lm.blend(cfg), |h: Hit| self.hword(h));
+        // The words of the table's row, one by one.
+        let mut top = Top::new(q.limit);
+        let (mut mine, mut ids) = (HashSet::new(), Vec::new());
+        for w in f.words() {
+            let Some(wix) = words.wix(w) else { continue };
+            self.entries_of(wix, q, &runs, |at, h| {
+                let e = &h.0;
+                if q.max_chars.is_some_and(|most| e.wlen as usize > most) {
+                    return;
+                }
+                if mine.insert(wix) && e.wid != u32::MAX {
+                    ids.push(e.wid);
+                }
+                let s = cfg.lam * f.p_w_given_e(w, blend.pb(self.side_of(e).as_ref(), pow10(e.lp))).log10() + (1.0 - cfg.lam) * e.lp;
+                if s >= top.floor() {
+                    top.push(self, &word, Best { s, at, h });
+                }
+            });
+        }
+        ids.sort_unstable();
+        let mut out: Row = top.v.iter().map(|b| (b.h, b.s, 0)).collect();
+        if mine.len() >= q.limit {
+            return Some(out);
+        }
+        // The words of the context's row without those. The sentence start's table is good for it when enough of its words are left.
+        let k = q.limit - mine.len();
+        let kept = self.start_row(lm, cfg, cx, prof, q, START_K).and_then(|mut s| {
+            let mut both = 0;
+            scores.ctx.walk(&ids.iter().map(|&w| (w, w + 1)).collect::<Vec<_>>(), &mut sc.row, |_, _| both += 1);
+            s.top.retain(|b| !mine.contains(&b.h.0.wix));
+            s.n -= both;
+            if s.top.len() < k.min(s.n) {
+                return None;
+            }
+            s.top.truncate(k);
+            s.ids = s.top.iter().map(|b| b.h.0.wid).collect();
+            Some(s)
+        });
+        let seen = kept.unwrap_or_else(|| self.seen_row(&scores, q, &runs, k, &ids, sc));
+        out.extend(seen.top.iter().map(|b| (b.h, b.s, 1)));
+        if seen.n < k {
+            let skip = |e: &Ent| mine.contains(&e.wix) || e.wid != u32::MAX && seen.ids.contains(&e.wid);
+            out.extend(self.unseen_words(&scores, prof, q, &runs, k - seen.n, skip, sc).into_iter().map(|b| (b.h, b.s, 2)));
+        }
+        Some(out)
+    }
+}
+
+impl AfterDigits {
+    /// The `W` row of the word whose entry is at `at`.
+    fn w_row_at(&self, at: u32) -> Option<u32> {
+        self.w_at.binary_search_by_key(&at, |x| x.0).ok().map(|i| self.w_at[i].1)
     }
 }
 

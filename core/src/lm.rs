@@ -2722,7 +2722,12 @@ impl Lm {
 
     /// The scores of `cfg` in the context `ctx`, for words whose side fields the caller has read (`rec` of the prediction index).
     pub(crate) fn scores(&self, cfg: Scoring, ctx: Ctx) -> Scores<'_> {
-        Scores { ctx: self.plain_ctx(ctx), lam: cfg.lam, beta: self.kn_beta_of(cfg), total: self.kn.as_ref().map_or(1, |k| k.total), row: std::cell::OnceCell::new() }
+        Scores { ctx: self.plain_ctx(ctx), lam: cfg.lam, blend: self.blend(cfg), row: std::cell::OnceCell::new() }
+    }
+
+    /// `unigram_back` of `cfg` for words whose side fields the caller has read.
+    pub(crate) fn blend(&self, cfg: Scoring) -> Blend {
+        Blend { beta: self.kn_beta_of(cfg), total: self.kn.as_ref().map_or(1, |k| k.total) }
     }
 
     /// What `prob_back` reads of a context, for a caller that adds its value over a word set in pieces (contract slowkey-1 §1.1).
@@ -3270,29 +3275,38 @@ impl<'a> LmStartupView<'a> {
 pub(crate) struct Scores<'a> {
     pub(crate) ctx: PlainCtx<'a>,
     lam: f64,
-    beta: Option<f64>,
-    total: u64,
+    blend: Blend,
     /// `PlainCtx::pc_row`, read when a word without an edge first asks for it.
     row: std::cell::OnceCell<Option<Vec<f64>>>,
 }
 
-impl Scores<'_> {
+/// `Lm::blend`.
+#[derive(Clone, Copy)]
+pub(crate) struct Blend {
+    beta: Option<f64>,
+    total: u64,
+}
+
+impl Blend {
     /// `Lm::kn_blend`. `side`: `None` for a word the model lacks.
     #[inline]
-    fn blend(&self, side: Option<&SideFields>, p10: f64) -> f64 {
+    pub(crate) fn pb(&self, side: Option<&SideFields>, p10: f64) -> f64 {
         match (self.beta, side) {
             (Some(beta), Some(x)) => beta * x.np1 as f64 / self.total as f64 + (1.0 - beta) * p10,
             _ => p10,
         }
     }
+}
+
+impl Scores<'_> {
     /// The probability of a word the context's row has with count `k` (0 is as good as no edge). Its id is 2 or more.
     #[inline]
     pub(crate) fn seen(&self, k: u32, side: &SideFields, p10: f64) -> f64 {
-        if k == 0 { self.unseen(Some(side), p10) } else { self.ctx.kept(k) + self.ctx.back * self.blend(Some(side), p10) }
+        if k == 0 { self.unseen(Some(side), p10) } else { self.ctx.kept(k) + self.ctx.back * self.blend.pb(Some(side), p10) }
     }
     /// The probability of a word the row does not have.
     pub(crate) fn unseen(&self, side: Option<&SideFields>, p10: f64) -> f64 {
-        let pb = self.blend(side, p10);
+        let pb = self.blend.pb(side, p10);
         if let (Some(c), Some(x)) = (&self.ctx.lm.classes, side.filter(|x| x.class != NO_CLASS)) {
             if let Some(row) = self.row.get_or_init(|| self.ctx.pc_row()) {
                 return self.ctx.back * ((1.0 - c.mu) * pb + c.mu * row[x.class as usize] * x.emit);

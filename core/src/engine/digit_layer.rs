@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::digits::{is_alphabet, is_digit_run_syllable, CompCtx, Decision, DigitSums, Legal, PlainReuse, Scorer, MAX_BUF, MAX_COMP_PREFIX_CHARS};
+use crate::predict::run::AfterDigits;
 use crate::predict::DigitWords;
 
 /// A run of digit-alphabet keys (docs/spec/english-mixed.md §7.1 "串").
@@ -79,6 +80,8 @@ pub(super) struct DigitCache {
     pub words: DigitWords,
     /// What the digit-context `lp_z` reads of the table over this index (contract slowkey-1 §1.2).
     pub sums: DigitSums,
+    /// What the prediction row after digits reads of it.
+    pub after: AfterDigits,
 }
 
 /// The other reading of the digit keys that a window can end with (docs/spec/english-mixed.md §7.7).
@@ -304,9 +307,11 @@ impl Engine {
         crate::lap!("digit_words");
         let sums = DigitSums::build(&table, idx, &words);
         crate::lap!("digit_sums");
+        let after = AfterDigits::build(idx, &st.lm, &table, &sums, &words);
+        crate::lap!("digit_after");
         st.capped.start_totals(&st.lm);
         crate::lap!("digit_starts");
-        let cache = Arc::new(DigitCache { key, legal, words, sums });
+        let cache = Arc::new(DigitCache { key, legal, words, sums, after });
         self.digit_cache = Some(cache.clone());
         Some(DigitEnv { st, table, cache, profile: self.profile, reorder, reuse_on: self.digit_reuse })
     }

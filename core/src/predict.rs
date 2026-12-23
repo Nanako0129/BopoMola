@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
-mod run;
+pub(crate) mod run;
 
 const TONES: [char; 4] = ['ˊ', 'ˇ', 'ˋ', '˙'];
 
@@ -2875,6 +2875,9 @@ struct Query<'q> {
 
 type Row = Vec<(Hit, f64, usize)>;
 
+/// What the digit cache holds for the rows after digits.
+pub(crate) type AfterTables<'a> = (&'a crate::digits::DigitSums, &'a run::AfterDigits);
+
 /// The row after the word `v`: its successors (tier 0), then the other words.
 fn row_general(idx: &Index, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
     idx.row_run(lm, cfg, v, q, &mut scratch.run).unwrap_or_else(|| row_general_scan(idx, lm, cfg, v, q, scratch))
@@ -2903,8 +2906,8 @@ fn row_general_scan(idx: &Index, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, 
 }
 
 /// The row after digits, with units: the words of the digit table's successor layer (tier 0), then the others.
-fn row_digits(idx: &Index, lm: &Lm, table: &DigitTable, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
-    row_digits_scan(idx, lm, table, cfg, v, q, scratch)
+fn row_digits(idx: &Index, lm: &Lm, table: &DigitTable, after: Option<AfterTables<'_>>, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
+    after.and_then(|(sums, a)| idx.row_digits_run(lm, table, sums, a, cfg, v, q, &mut scratch.run)).unwrap_or_else(|| row_digits_scan(idx, lm, table, cfg, v, q, scratch))
 }
 
 fn row_digits_scan(idx: &Index, lm: &Lm, table: &DigitTable, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
@@ -2921,8 +2924,8 @@ fn row_digits_scan(idx: &Index, lm: &Lm, table: &DigitTable, cfg: Scoring, v: &s
 }
 
 /// The row right after digits, before any symbol: the successor layer's words the lexicon has. No length limit applies.
-fn row_digits_bare(lm: &Lm, table: &DigitTable, words: &DigitWords, cfg: Scoring, v: &str, limit: usize) -> Vec<(String, f64, Vec<String>)> {
-    row_digits_bare_scan(lm, table, words, cfg, v, limit)
+fn row_digits_bare(lm: &Lm, table: &DigitTable, after: Option<AfterTables<'_>>, words: &DigitWords, cfg: Scoring, v: &str, limit: usize) -> Vec<(String, f64, Vec<String>)> {
+    after.and_then(|(sums, a)| a.bare_row(lm, table, sums, words, cfg, v, limit)).unwrap_or_else(|| row_digits_bare_scan(lm, table, words, cfg, v, limit))
 }
 
 fn row_digits_bare_scan(lm: &Lm, table: &DigitTable, words: &DigitWords, cfg: Scoring, v: &str, limit: usize) -> Vec<(String, f64, Vec<String>)> {
@@ -2934,8 +2937,8 @@ fn row_digits_bare_scan(lm: &Lm, table: &DigitTable, words: &DigitWords, cfg: Sc
 }
 
 /// The row behind an English word, with units: the words of its row `f` (tier 0), then the successors of `v` (1), then the others (2).
-fn row_english(idx: &Index, lm: &Lm, f: &Followers, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
-    row_english_scan(idx, lm, f, cfg, v, q, scratch)
+fn row_english(idx: &Index, lm: &Lm, f: &Followers, words: &DigitWords, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
+    idx.row_english_run(lm, f, words, cfg, v, q, &mut scratch.run).unwrap_or_else(|| row_english_scan(idx, lm, f, cfg, v, q, scratch))
 }
 
 fn row_english_scan(idx: &Index, lm: &Lm, f: &Followers, cfg: Scoring, v: &str, q: &Query<'_>, scratch: &mut ScanScratch) -> Row {
@@ -3816,7 +3819,7 @@ pub(crate) fn predict_digits_capped(
     max_chars: Option<usize>,
 ) -> Vec<(String, f64, Vec<String>)> {
     let mut scratch = ScanScratch::default();
-    predict_digits_capped_with_scratch(idx, lm, table, words, cfg, v, units, limit, max_chars, &mut scratch)
+    predict_digits_capped_with_scratch(idx, lm, table, None, words, cfg, v, units, limit, max_chars, &mut scratch)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3824,6 +3827,7 @@ pub(crate) fn predict_digits_capped_with_scratch(
     idx: &Index,
     lm: &Lm,
     table: &DigitTable,
+    after: Option<AfterTables<'_>>,
     words: &DigitWords,
     cfg: impl Into<Scoring>,
     v: &str,
@@ -3834,21 +3838,20 @@ pub(crate) fn predict_digits_capped_with_scratch(
 ) -> Vec<(String, f64, Vec<String>)> {
     let cfg = cfg.into();
     if units.is_empty() {
-        return row_digits_bare(lm, table, words, cfg, v, limit);
+        return row_digits_bare(lm, table, after, words, cfg, v, limit);
     }
-    row_digits(idx, lm, table, cfg, v, &Query { units, mode: Mode::P, limit, max_chars }, scratch).into_iter().map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h))).collect()
+    row_digits(idx, lm, table, after, cfg, v, &Query { units, mode: Mode::P, limit, max_chars }, scratch).into_iter().map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h))).collect()
+}
+
+/// The order of a bare row: (-score, word length, reading, word).
+fn known_order(a: (f64, &str, &DigitWordRef<'_>), b: (f64, &str, &DigitWordRef<'_>)) -> Ordering {
+    b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal).then(a.2.wlen().cmp(&b.2.wlen())).then(a.2.rk().cmp(&b.2.rk())).then(a.1.cmp(b.1))
 }
 
 /// The words of a set that the lexicon has, ordered by (-score, word length, reading, word), at most `limit`: (word, score, reading).
 fn known_row<'a, W: Borrow<str>>(rows: impl Iterator<Item = (f64, W, DigitWordRef<'a>)>, limit: usize) -> Vec<(String, f64, Vec<String>)> {
     let mut rows: Vec<_> = rows.collect();
-    rows.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(Ordering::Equal)
-            .then(a.2.wlen().cmp(&b.2.wlen()))
-            .then(a.2.rk().cmp(&b.2.rk()))
-            .then(a.1.borrow().cmp(b.1.borrow()))
-    });
+    rows.sort_by(|a, b| known_order((a.0, a.1.borrow(), &a.2), (b.0, b.1.borrow(), &b.2)));
     rows.truncate(limit);
     rows.into_iter().map(|(s, w, info)| (w.borrow().to_string(), s, info.reading())).collect()
 }
@@ -3899,7 +3902,7 @@ pub(crate) fn predict_english_capped_with_scratch(
     if limit == 0 {
         return Vec::new();
     }
-    row_english(idx, lm, f, cfg, v, &Query { units, mode, limit, max_chars }, scratch).into_iter().map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h))).collect()
+    row_english(idx, lm, f, words, cfg, v, &Query { units, mode, limit, max_chars }, scratch).into_iter().map(|(h, s, _)| (idx.hword(h).to_string(), s, idx.reading_names(h))).collect()
 }
 
 #[cfg(test)]
@@ -4820,7 +4823,7 @@ mod tests {
         let r_short = predict_capped_with_scratch(idx, &lm, 0.5, "<s>", &u_short, Mode::P, 20, None, &mut scratch);
         assert_eq!(key_gen(&r_short), key_gen(&fresh_short));
 
-        let r_digits = predict_digits_capped_with_scratch(idx, &lm, &dt, &dw_d, 0.5, "<s>", &u_sparse, 20, None, &mut scratch);
+        let r_digits = predict_digits_capped_with_scratch(idx, &lm, &dt, None, &dw_d, 0.5, "<s>", &u_sparse, 20, None, &mut scratch);
         assert_eq!(key_de(&r_digits), key_de(&fresh_digits));
 
         let r_eng = predict_english_capped_with_scratch(idx, &lm, fol, &dw_e, 0.5, "<s>", &u_sparse, Mode::P, 20, None, &mut scratch);
