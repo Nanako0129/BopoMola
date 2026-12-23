@@ -3,12 +3,13 @@
 //! row whose words start with a first character some entry of the run has; the others from the bounds, best first, until no bound can reach
 //! the last place. The answer is `row_general_scan`'s, bit for bit.
 
-use super::{compat_in, core_rk, known_order, DigitWordRef, DigitWords, Ent, EntsView, Hit, Index, IndexCore, IndexLayer, Mode, PrefixTabHead, Query, Row, Syl, Unit};
+use super::cuts::Cut;
+use super::{compat_in, core_rk, known_order, DigitWordRef, DigitWords, Ent, EntsView, Hit, Index, IndexCore, IndexLayer, Mode, PrefixTabHead, Query, Row, Span, Syl, Unit};
 use crate::lm::row::RowBuf;
 use crate::lm::{pow10, Ctx, Lm, PlainCtx, PredExcl, Profile, Scores, Scoring, SideFields};
 use crate::digits::{DigitSums, DigitTable};
 use crate::english_next::Followers;
-use crate::predidx::order::{Bits, Bytes, Found, LoadView, Rec, Sids, Tables, Window, UB_BLOCK};
+use crate::predidx::order::{Bits, Bytes, Found, LoadView, Rec, Sids, Tables, Window, LEN_MOST, UB_BLOCK};
 use crate::{LexStartupView, Lexicon, WordBuf};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
@@ -18,12 +19,12 @@ use std::ops::RangeInclusive;
 pub(super) const START_K: usize = crate::engine::PREDICT_SCAN;
 
 /// In a place: it is one of the layer's reading order, not the core's.
-const IN_LAYER: u32 = 1 << 31;
+pub(super) const IN_LAYER: u32 = 1 << 31;
 /// In a place of `over`: the prediction list leaves this reading of the word out (`PredExcl`).
 const LEFT_OUT: u32 = 1 << 30;
 
 #[inline]
-fn bit(b: &[u64], i: u32) -> bool {
+pub(super) fn bit(b: &[u64], i: u32) -> bool {
     b.get(i as usize / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
 }
 
@@ -33,14 +34,14 @@ fn bit(b: &[u64], i: u32) -> bool {
 /// which the core's records alone do not answer. Without a layer the first part is empty.
 pub(super) struct LayerOrder {
     /// The syllables of the whole lexicon; the numbers are not the core's (`Tables::res`).
-    sids: Sids,
+    pub(super) sids: Sids,
     /// Reading order -> the layer entry's position; per place the second syllable's number plus one (0: none) and the bounds' codes, on the core's scale.
-    rx: Box<[u32]>,
-    second: Box<[u16]>,
+    pub(super) rx: Box<[u32]>,
+    pub(super) second: Box<[u16]>,
     ub: Box<[[u16; 2]]>,
     ub_most: Box<[[u16; 2]]>,
     /// Where the entries of each first syllable start, and their number.
-    sid_at: Box<[u32]>,
+    pub(super) sid_at: Box<[u32]>,
     /// First characters as in the core's tables: the prefixes the layer's entries have, then the syllables.
     prefixes: Vec<Vec<char>>,
     /// Those the core has no entry of, sorted: numbered after the core's (`Index::pid`).
@@ -487,13 +488,20 @@ struct Best {
     h: Hit,
 }
 
-/// The order of a tier: (-score, word length, reading, word). `word` reads an entry's word.
+impl Index {
+    /// The order of a tier: (-score, word length, reading, word). `word` reads an entry's word.
+    pub(super) fn tier_order<'w>(&self, word: &impl Fn(Hit) -> WordBuf<'w>, a: (f64, Hit), b: (f64, Hit)) -> Ordering {
+        b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal).then_with(|| {
+            let (x, y) = (a.1, b.1);
+            // The numbers of the words are in byte order inside the core's part only.
+            let by_word = || if !x.1 && !y.1 { x.0.wix.cmp(&y.0.wix) } else { word(x).cmp(&word(y)) };
+            x.0.wlen.cmp(&y.0.wlen).then_with(|| self.rk(x).cmp(&self.rk(y))).then_with(by_word)
+        })
+    }
+}
+
 fn order<'w>(idx: &Index, word: &impl Fn(Hit) -> WordBuf<'w>, a: &Best, b: &Best) -> Ordering {
-    b.s.partial_cmp(&a.s).unwrap_or(Ordering::Equal).then_with(|| {
-        let (x, y) = (a.h, b.h);
-        let by_word = || if !x.1 && !y.1 { x.0.wix.cmp(&y.0.wix) } else { word(x).cmp(&word(y)) };
-        x.0.wlen.cmp(&y.0.wlen).then_with(|| idx.rk(x).cmp(&idx.rk(y))).then_with(by_word)
-    })
+    idx.tier_order(word, (a.s, a.h), (b.s, b.h))
 }
 
 /// The best `k` entries of a tier, each word once.
@@ -535,6 +543,7 @@ pub(crate) struct RunScratch {
     row: RowBuf,
     rec: Window,
     ub: Window,
+    s2: Window,
     ids: Vec<(u32, u32)>,
     queue: BinaryHeap<(u16, u32)>,
     /// The lexicon's numbers of the words of a first tier that is not the context's row.
@@ -550,13 +559,13 @@ fn slot(cfg: Scoring) -> Option<usize> {
     (cfg.lam.to_bits() == p.lambda().to_bits()).then_some(usize::from(p == Profile::Formal))
 }
 
+/// Past this many words asked for, a row is made from every entry (`by_entry`): keeping the best few in order pays for few.
+const RUN_K: usize = 1024;
+
 impl Query<'_> {
-    /// Whether the entries it takes are one run of each part: finished syllables, and a last one that may be open.
+    /// Whether it asks for the best few of a run.
     fn is_run(&self) -> bool {
-        let Some((last, init)) = self.units.split_last() else { return false };
-        // One open unit reads the same in `Mode::PA` as in `Mode::P`.
-        let abbreviated = self.mode == Mode::PA && !init.is_empty() && !last.done;
-        self.mode != Mode::PT && self.limit != 0 && !abbreviated && init.iter().all(|u| u.done) && !self.units.iter().any(|u| u.chars.is_empty())
+        (1..=RUN_K).contains(&self.limit) && Span::of(self.units, self.mode) == Span::Run
     }
 }
 
@@ -595,7 +604,7 @@ impl Index {
     }
 
     /// Whether the prediction list leaves this reading of the word out.
-    fn left_out(&self, h: Hit) -> bool {
+    pub(super) fn left_out(&self, h: Hit) -> bool {
         self.excl.has_word(h.0.wix) && self.excl.contains(h.0.wix, self.lex_reading(h, |i| self.core.rd_to_lex.get(i)) as u32)
     }
 
@@ -651,8 +660,8 @@ impl Index {
                 let Some((place, code)) = found else { return };
                 (place, t.res.scores[code as usize], t.res.p10[code as usize])
             };
-            // A word over the length limit is in no tier.
-            if q.max_chars.is_some_and(|most| self.hit_at(at).0.wlen as usize > most) {
+            // A word over the length limit is in no tier. The record has the length but for the longest words and those only the packs have.
+            if q.max_chars.is_some_and(|most| r.at.length().unwrap_or_else(|| self.hit_at(at).0.wlen as usize) > most) {
                 return;
             }
             n += 1;
@@ -680,6 +689,7 @@ impl Index {
         let mut top = Top::new(k);
         let reach = |code: u16| shift + t.res.scale[prof].value(code);
         sc.ub.reset();
+        sc.s2.reset();
         sc.queue.clear();
         for (r, most, part) in [(runs.core, &t.res.ub_most, 0), (runs.layer, &o.ub_most, IN_LAYER)] {
             if r.0 < r.1 {
@@ -696,6 +706,10 @@ impl Index {
             if item & BLOCK != 0 {
                 let r = if part != 0 { runs.layer } else { runs.core };
                 for j in (i * UB_BLOCK as u32).max(r.0)..((i + 1) * UB_BLOCK as u32).min(r.1) {
+                    // Too long by what is beside the place: the entry need not be read. (The longest words are only known to be long.)
+                    if q.max_chars.is_some_and(|most| part == 0 && t.length_and_second(&mut sc.s2, j).0 > most.min(LEN_MOST as usize)) {
+                        continue;
+                    }
                     let code = if part != 0 { o.ub[j as usize][prof] } else { t.bound(&mut sc.ub, j, prof) };
                     if reach(code) >= top.floor() {
                         sc.queue.push((code, part | j));
@@ -934,32 +948,35 @@ impl Index {
         });
     }
 
-    /// `compat_words` of a query that is a run, as entries: the live entries it takes, in index order, each word once with its first; `None` for any other.
-    pub(crate) fn words_in_order(&self, units: &[Unit]) -> Option<Vec<Hit>> {
-        if !(Query { units, mode: Mode::P, limit: 1, max_chars: None }).is_run() {
-            return None;
-        }
-        let Some(runs) = self.runs(units) else { return Some(Vec::new()) };
-        let t = &self.core.order;
-        let mut core: Vec<u32> = (runs.core.0..runs.core.1).map(|i| t.pos_in(t.bytes(), i)).collect();
-        core.sort_unstable();
-        let mut layer: Vec<u32> = (runs.layer.0..runs.layer.1).map(|i| self.order.rx[i as usize]).collect();
-        layer.sort_unstable();
-        let l = self.layer.as_ref();
-        let mut core = core.into_iter().filter(|&p| !l.is_some_and(|l| bit(&l.dead_ents, p))).map(|p| Hit(self.core.ents.get(p as usize), false)).peekable();
-        let mut layer = layer.into_iter().filter_map(|p| Some(Hit(l?.ents[p as usize], true))).peekable();
-        let (mut out, mut seen) = (Vec::new(), HashSet::new());
-        let word = |h: Hit| self.hword(h);
-        let first = |a: &Hit, b: &Hit| order(self, &word, &Best { s: a.0.lp, at: 0, h: *a }, &Best { s: b.0.lp, at: 0, h: *b }) != Ordering::Greater;
-        loop {
-            let h = match (core.peek(), layer.peek()) {
-                (None, None) => return Some(out),
-                (Some(a), Some(b)) => if first(a, b) { core.next() } else { layer.next() },
-                (Some(_), None) => core.next(),
-                (None, Some(_)) => layer.next(),
-            };
-            out.extend(h.filter(|h| seen.insert(h.0.wix)));
-        }
+    /// The live entries `units` take, in index order; `cuts`: those already looked for (`ScanScratch::plan`).
+    pub(super) fn entries(&self, units: &[Unit], mode: Mode, cuts: &[Cut]) -> Vec<Hit> {
+        let mut at = match Span::of(units, mode) {
+            Span::Nothing => return Vec::new(),
+            Span::Run => self.positions(units),
+            Span::Each => match cuts.iter().find(|c| c.is(units, mode)) {
+                Some(c) => c.positions.clone(),
+                None => self.cuts(vec![(units, mode)]).remove(0).positions,
+            },
+        };
+        at.sort_unstable();
+        let (core, layer) = at.split_at(at.partition_point(|p| p & IN_LAYER == 0));
+        let of_layer = |p: &u32| self.layer.as_ref().expect("its entry").ents[(p & !IN_LAYER) as usize];
+        self.in_order(core.iter().map(|&p| self.core.ents.get(p as usize)), layer.iter().map(of_layer)).collect()
+    }
+
+    /// The positions of the live entries of a run, the layer's marked `IN_LAYER`.
+    fn positions(&self, units: &[Unit]) -> Vec<u32> {
+        let Some(runs) = self.runs(units) else { return Vec::new() };
+        let (t, l) = (&self.core.order, self.layer.as_ref());
+        let core = (runs.core.0..runs.core.1).map(|i| t.pos_in(t.bytes(), i)).filter(|&p| !l.is_some_and(|l| bit(&l.dead_ents, p)));
+        core.chain((runs.layer.0..runs.layer.1).map(|i| self.order.rx[i as usize] | IN_LAYER)).collect()
+    }
+
+    /// Probe (contract slowkey-0 §1.1): how many live entries the first unit, taken as a prefix, has.
+    #[cfg(feature = "pred-probe")]
+    pub(crate) fn probe_first_bucket_len(&self, units: &[Unit]) -> usize {
+        let Some(u) = units.first().filter(|u| !u.chars.is_empty()) else { return 0 };
+        self.positions(&[Unit { chars: u.chars.clone(), done: false, tone: None }]).len()
     }
 
     /// How many prefixes have a number, and that of one: the core's in order, then those only the packs have.

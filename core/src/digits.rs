@@ -1335,7 +1335,7 @@ pub struct SplitProbe {
     pub lpz_ns: u64,
     /// `lp_z` took the digits-in-front branch (`unigram_back` + `p_w_given_vd`); false: the plain branch (`prob_back`).
     pub digit_branch: bool,
-    /// Entries in the first unit's `by_prefix` bucket (what `compat_words` scans).
+    /// Entries under the first unit, taken as a prefix.
     pub bucket: usize,
     /// Words added one by one: for a tail that is one unit the words of the context under it (digit context: 0, its counts are integers); for any other
     /// tail the words its units take.
@@ -1385,7 +1385,7 @@ fn log10_sum(terms: impl Iterator<Item = f64>) -> Option<f64> {
 /// model's P(w | c); and the word with the highest P(w | c) (the first of equals), which the English-or-Zhuyin comparison reads the reading term
 /// of (docs/spec/english-mixed.md §16.3). Needs no digit table.
 pub fn lp_z_words<'i>(lm: &Lm, idx: &'i Index, cfg: Scoring, c: &str, units: &[Unit]) -> (f64, Option<WordBuf<'i>>) {
-    lp_z_over(lm, cfg, c, words_of(idx, units))
+    lp_z_over(lm, cfg, c, compat_words(idx, units))
 }
 
 /// `lp_z_words` over the bucket of the first unit.
@@ -1412,14 +1412,6 @@ thread_local! {
 
 fn log10_or_none(tot: f64) -> f64 {
     if tot > 0.0 { tot.log10() } else { f64::NEG_INFINITY }
-}
-
-/// `compat_words`: the words the units take, in candidate order, from their run when they are one.
-fn words_of<'i>(idx: &'i Index, units: &[Unit]) -> Vec<(WordBuf<'i>, f64, Option<u32>)> {
-    match idx.words_in_order(units) {
-        Some(hits) => hits.into_iter().map(|h| (idx.hword(h), idx.hlp(h), idx.hwid(h))).collect(),
-        None => compat_words(idx, units),
-    }
 }
 
 /// Preceding Han context handed to `Scorer::decide` for A5 compound-word continuation at `d == 0` closing column-reordered splits.
@@ -1504,7 +1496,7 @@ impl Scorer<'_> {
                 self.idx.seen_under_unit(&self.lm.scores(self.cfg, self.lm.context_of(c)), u, &mut self.scratch.borrow_mut(), |_, _, _| n += 1);
                 n
             }
-            _ => words_of(self.idx, units).len(),
+            _ => compat_words(self.idx, units).len(),
         };
     }
 
@@ -1536,7 +1528,7 @@ impl Scorer<'_> {
             return lp_z_words(self.lm, self.idx, self.cfg, c, units).0;
         }
         let mut tot = 0.0;
-        for (w, lp, wid) in words_of(self.idx, units) {
+        for (w, lp, wid) in compat_words(self.idx, units) {
             tot += self.table.p_w_given_vd(&w, c, self.lm.unigram_back(self.cfg, wid, lp));
         }
         log10_or_none(tot)
@@ -2453,7 +2445,7 @@ mod lpz_tests {
         let u = [Unit { chars: "ㄘㄡ".chars().collect(), done: true, tone: Some('ˊ') }];
         for profile in [Profile::Chat, Profile::Formal] {
             with_index(&cap, &left, profile, |sc, idx| {
-                assert_eq!(words_of(idx, &u).iter().map(|w| w.0.to_string()).collect::<Vec<_>>(), ["䶵䶵"], "premise: the core's words are gone");
+                assert_eq!(compat_words(idx, &u).iter().map(|w| w.0.to_string()).collect::<Vec<_>>(), ["䶵䶵"], "premise: the core's words are gone");
                 for c in ["<s>", "的", "下午", "\u{1}no-such-word"] {
                     for digit in [false, true] {
                         FINISHED.with(|f| f.take());
@@ -2469,22 +2461,22 @@ mod lpz_tests {
         }
     }
 
-    /// The scan the runs replace, for `words_of`: the same words in the same order, for every syllable and prefix and for longer units.
+    /// `compat_words` by its definition: the same words in the same order, for every syllable and prefix and for longer units.
     #[test]
     #[cfg_attr(debug_assertions, ignore = "scans the shipped lexicon many times: the release core job and make test-rust run it")]
-    fn the_words_of_a_run_are_the_scans_in_its_order() {
+    fn the_words_of_a_run_are_those_of_the_definition_in_its_order() {
         let e = env();
         for mask in [0, 29, crate::engine::PACK_ALL] {
             let cap = capped(mask);
             let idx = cap.predict_index(&e.lm);
-            let mut n = 0;
+            let (mut n, scan) = (0, crate::predict::scan::Scan::new(idx));
             let mut units: Vec<Vec<Unit>> = idx.syllable_units().into_iter().map(|u| vec![u]).chain(idx.prefixes().iter().map(|p| unit(p).to_vec())).collect();
             units.extend(["ㄋㄧㄢˊㄉ", "ㄅㄨˋㄕˋ", "ㄧㄡˇㄧㄉ", "ㄓㄨㄥㄍㄨㄛˊ"].map(units_of));
             for u in &units {
                 let bits = |v: Vec<(WordBuf<'_>, f64, Option<u32>)>| v.into_iter().map(|(w, lp, wid)| (w.to_string(), lp.to_bits(), wid)).collect::<Vec<_>>();
-                let (run, scan) = (bits(words_of(idx, u)), bits(compat_words(idx, u)));
-                n += scan.len();
-                assert_eq!(run, scan, "mask {mask} {}", crate::predict::units_str(u));
+                let want = bits(scan.words(u).into_iter().map(|h| (idx.hword(h), idx.hlp(h), idx.hwid(h))).collect());
+                n += want.len();
+                assert_eq!(bits(compat_words(idx, u)), want, "mask {mask} {}", crate::predict::units_str(u));
             }
             println!("words of runs: mask {mask}: {} queries, {n} words", units.len());
             assert!(n > 100_000);

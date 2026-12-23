@@ -811,6 +811,7 @@ impl PredJob {
         let hit3 = |(word, _, reading): (String, f64, Vec<String>)| PHit { word, score: 0.0, is_succ: false, reading };
         let mut hits = Vec::with_capacity(self.plan.qs.len());
         let mut scratch = ScanScratch::default();
+        scratch.plan(idx, self.plan.qs.iter().map(|q| (&q.units[..], q.mode)));
         #[cfg(feature = "pred-probe")]
         let mut nanos = Vec::with_capacity(self.plan.qs.len());
         for q in &self.plan.qs {

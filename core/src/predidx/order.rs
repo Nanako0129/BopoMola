@@ -41,7 +41,7 @@ const MAX_SIDS: usize = 2047;
 /// The most first characters and the most distinct scores: their numbers have 16 bits.
 const MAX_U16: usize = 65_535;
 /// Lengths are held in 5 bits; this one means "31 or longer".
-const LEN_MOST: u32 = 31;
+pub(crate) const LEN_MOST: u32 = 31;
 /// The entries one maximum of the bounds covers (`Resident::ub_most`).
 pub(crate) const UB_BLOCK: usize = 64;
 
@@ -918,6 +918,13 @@ impl Tables {
     #[inline]
     pub(crate) fn second(&self, place: u32) -> u16 {
         u16::from_le_bytes(self.img.read_array(self.at[S2].0 + 2 * place as usize)) & 0x7FF
+    }
+
+    /// The length of the word at `place` (`LEN_MOST`: that or longer) and `second`.
+    #[inline]
+    pub(crate) fn length_and_second(&self, w: &mut Window, place: u32) -> (usize, u16) {
+        let x = u16::from_le_bytes(w.arr(&self.img, self.at[S2].0 + 2 * place as usize));
+        ((x >> 11) as usize, x & 0x7FF)
     }
 
     /// The bound code of the entry at `place` for the profile slot `prof`.

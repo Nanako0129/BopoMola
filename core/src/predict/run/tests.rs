@@ -1,6 +1,7 @@
 //! The row from the runs against the scan it replaces: the same entries, readings, tiers and score bits in the same order, over toys that hold every
 //! odd case and over the shipped data with several sets of packs.
 
+use super::super::scan::Scan;
 use super::super::*;
 use super::*;
 use crate::engine::{capping_overlay, load_lexicon_packs, read_packs_detailed, PACK_ALL, PACK_OOV};
@@ -29,11 +30,11 @@ fn items(idx: &Index, row: Row) -> Vec<Item> {
 }
 
 /// One query both ways. The buffers are the caller's, as the engine keeps them from query to query.
-fn same(t: &mut Tally, idx: &Index, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, sc: &mut ScanScratch) {
+fn same(t: &mut Tally, idx: &Index, scan: &Scan<'_>, lm: &Lm, cfg: Scoring, v: &str, q: &Query<'_>, sc: &mut RunScratch) {
     t.rows += 1;
-    let Some(new) = idx.row_run(lm, cfg, v, q, &mut sc.run) else { return };
+    let Some(new) = idx.row_run(lm, cfg, v, q, sc) else { return };
     t.run += 1;
-    let (new, old) = (items(idx, new), items(idx, row_general_scan(idx, lm, cfg, v, q, sc)));
+    let (new, old) = (items(idx, new), items(idx, scan.general(lm, cfg, v, q)));
     t.items += old.len();
     if new != old {
         let at = old.iter().zip(&new).position(|(a, b)| a != b).unwrap_or(old.len().min(new.len()));
@@ -144,12 +145,13 @@ fn toy_lexicon(packed: bool, longest: bool, rng: &mut Rng) -> (Arc<Lexicon>, Str
 fn the_runs_give_the_scans_rows_on_random_small_lexicons() {
     let mut rng = Rng(0x5eed);
     let (mut t, mut start_rows, mut left_out, mut replaced) = (Tally::default(), 0, 0, 0);
-    let mut sc = ScanScratch::default();
+    let mut sc = RunScratch::default();
     for round in 0..60 {
         let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
         let (lex, pack, refill) = toy_lexicon(round % 2 == 1, false, &mut rng);
         let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
         let idx = capped.predict_index(&lm);
+        let scan = Scan::new(idx);
         left_out += idx.excl.len();
         replaced += idx.layer.as_ref().map_or(0, |l| l.dead_ents.iter().map(|w| w.count_ones()).sum());
         let mut units: Vec<Vec<Unit>> = prefix_units(idx).into_iter().chain(syllable_units(idx)).map(|u| vec![u]).collect();
@@ -164,7 +166,7 @@ fn the_runs_give_the_scans_rows_on_random_small_lexicons() {
             for v in ["<s>", "無"].into_iter().chain(WORDS) {
                 for us in &units {
                     for (limit, max_chars) in [(1, None), (3, None), (27, None), (40, None), (2, Some(1)), (9, Some(2)), (9, Some(0))] {
-                        same(&mut t, idx, &lm, lm.scoring(profile), v, &Query { units: us, mode: Mode::P, limit, max_chars }, &mut sc);
+                        same(&mut t, idx, &scan, &lm, lm.scoring(profile), v, &Query { units: us, mode: Mode::P, limit, max_chars }, &mut sc);
                     }
                 }
             }
@@ -213,7 +215,7 @@ fn toy_english(rng: &mut Rng) -> crate::english_next::EnglishTable {
 fn the_rows_after_digits_and_english_are_the_scans_on_random_small_lexicons() {
     let mut rng = Rng(0xd161);
     let (mut rows, mut found, mut started) = (0usize, [0usize; 4], 0usize);
-    let mut sc = ScanScratch::default();
+    let mut sc = RunScratch::default();
     for round in 0..60 {
         let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
         let (lex, pack, refill) = toy_lexicon(round % 2 == 1, false, &mut rng);
@@ -222,6 +224,7 @@ fn the_rows_after_digits_and_english_are_the_scans_on_random_small_lexicons() {
         if round % 4 < 2 {
             idx.start_totals(&lm);
         }
+        let scan = Scan::new(idx);
         let (table, english) = (toy_digits(&mut rng), toy_english(&mut rng));
         let words = idx.digit_words_shared_sharded(&table.all_words_sharded());
         let sums = DigitSums::build(&table, idx, &words);
@@ -243,14 +246,14 @@ fn the_rows_after_digits_and_english_are_the_scans_on_random_small_lexicons() {
                 for us in &units {
                     for (limit, max_chars) in [(1, None), (3, None), (27, None), (40, None), (2, Some(1)), (9, Some(2))] {
                         let q = Query { units: us, mode: Mode::P, limit, max_chars };
-                        let new = idx.row_digits_run(&lm, &table, &sums, &after, cfg, v, &q, &mut sc.run).expect("a run");
-                        let old = row_digits_scan(idx, &lm, &table, cfg, v, &q, &mut sc);
+                        let new = idx.row_digits_run(&lm, &table, &sums, &after, cfg, v, &q, &mut sc).expect("a run");
+                        let old = scan.digits(&lm, &table, cfg, v, &q);
                         found[1] += old.len();
                         assert_eq!(items(idx, new), items(idx, old), "round {round}: after {v} and digits [{}] K {limit} most {max_chars:?}", units_str(us));
                         for e in ["ok", "none"] {
                             let f = english.get(e).unwrap();
-                            let new = idx.row_english_run(&lm, f, &e_words, cfg, v, &q, &mut sc.run).expect("a run");
-                            let old = row_english_scan(idx, &lm, f, cfg, v, &q, &mut sc);
+                            let new = idx.row_english_run(&lm, f, &e_words, cfg, v, &q, &mut sc).expect("a run");
+                            let old = scan.english(&lm, f, cfg, v, &q);
                             found[2] += old.len();
                             found[3] += old.iter().filter(|x| x.2 == 2).count();
                             assert_eq!(items(idx, new), items(idx, old), "round {round}: after {v} and {e} [{}] K {limit} most {max_chars:?}", units_str(us));
@@ -371,7 +374,129 @@ fn the_continuations_are_the_scans_on_the_shipped_data() {
     }
 }
 
-/// The queries that are not runs go to the scan.
+/// Rows of abbreviations and of the other queries that are no run, those of one key planned together and each alone, against the definition.
+fn same_cuts(idx: &Index, scan: &Scan<'_>, lm: &Lm, cfg: Scoring, v: &str, queries: &[Query<'_>], found: &mut usize) {
+    let mut planned = ScanScratch::default();
+    planned.plan(idx, queries.iter().map(|q| (q.units, q.mode)));
+    for q in queries {
+        let old = items(idx, scan.general(lm, cfg, v, q));
+        for (how, scratch) in [("planned", &mut planned), ("alone", &mut ScanScratch::default())] {
+            let new = items(idx, row_general(idx, lm, cfg, v, q, scratch));
+            assert_eq!(new, old, "{how}: after {v} [{}] mode {} K {} most {:?}", units_str(q.units), q.mode as u8, q.limit, q.max_chars);
+        }
+        *found += old.len();
+    }
+}
+
+/// Every way to type two units and many of three, open and finished in every mix, in every mode, under both profiles and another lambda; and the rows
+/// behind an English word and digits, which take the same entries.
+#[test]
+fn the_abbreviations_are_the_definitions_on_random_small_lexicons() {
+    let mut rng = Rng(0xabb2);
+    let (mut found, mut of) = (0, [0usize; 3]);
+    for round in 0..24 {
+        let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
+        let (lex, pack, refill) = toy_lexicon(round % 2 == 1, round % 3 == 0, &mut rng);
+        let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
+        let idx = capped.predict_index(&lm);
+        let scan = Scan::new(idx);
+        // An open unit without a symbol too, which stands for any syllable but in the first place.
+        let any = Unit { chars: Vec::new(), done: false, tone: None };
+        let half = syllable_units(idx).into_iter().flat_map(|u| [Unit { chars: u.chars[..1].to_vec(), ..u.clone() }, u]);
+        let one: Vec<Unit> = prefix_units(idx).into_iter().chain(half).chain([any]).collect();
+        let mut units: Vec<Vec<Unit>> = one.iter().map(|u| vec![u.clone()]).chain(one.iter().flat_map(|a| one.iter().map(|b| vec![a.clone(), b.clone()]))).collect();
+        units.extend((0..200).map(|_| (0..3).map(|_| one[rng.below(one.len())].clone()).collect()));
+        units.push(vec![Unit { chars: vec!['ㄅ'], done: false, tone: None }; 31]);
+        let mut queries = Vec::new();
+        for us in &units {
+            for mode in [Mode::P, Mode::PA, Mode::PT] {
+                of[Span::of(us, mode) as usize] += 1;
+                queries.push(Query { units: us, mode, limit: [1, 3, 27, usize::MAX][rng.below(4)], max_chars: [None, None, Some(1), Some(us.len())][rng.below(4)] });
+            }
+        }
+        for (cfg, v) in [lm.scoring(Profile::Chat), lm.scoring(Profile::Formal), 0.5.into()].into_iter().zip(["<s>", "一", WORDS[rng.below(WORDS.len())]]) {
+            same_cuts(idx, &scan, &lm, cfg, v, &queries, &mut found);
+            let (table, english) = (toy_digits(&mut rng), toy_english(&mut rng));
+            let (words, f) = (idx.digit_words_shared(&english.all_words()), english.get("ok").unwrap());
+            for q in queries.iter().filter(|_| rng.below(8) == 0) {
+                let sc = &mut ScanScratch::default();
+                assert_eq!(items(idx, row_digits(idx, &lm, &table, None, cfg, v, q, sc)), items(idx, scan.digits(&lm, &table, cfg, v, q)), "after {v} and digits [{}]", units_str(q.units));
+                assert_eq!(items(idx, row_english(idx, &lm, f, &words, cfg, v, q, sc)), items(idx, scan.english(&lm, f, cfg, v, q)), "after {v} and ok [{}]", units_str(q.units));
+            }
+        }
+    }
+    println!("abbreviations: {found} items; queries that are a run, one syllable per unit, nothing: {of:?}");
+    assert!(found > 20_000 && of.iter().all(|&n| n > 1_000), "premises");
+}
+
+/// The cuts of a key (`abbr_cuts`) for the symbols of the lexicon's own words and for random ones, after words of every kind, on the shipped data; and how
+/// many places the cuts of a key look at, at most 100,000 (contract pred-index-2 §5.4): for every two and three symbols by the sizes of the runs, for the
+/// keys typed here counted.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and packs: the release core job and make test-rust run it")]
+fn the_abbreviations_are_the_definitions_on_the_shipped_data() {
+    const MOST: usize = 100_000;
+    let mut rng = Rng(0xabb3);
+    let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
+    let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();
+    let ctxs = contexts(&lm, 3, 4, &mut rng);
+    let zhuyin: Vec<char> = ('ㄅ'..='ㄩ').collect();
+    for mask in [0, 29, PACK_ALL] {
+        let (lex, text) = load_lexicon_packs(&dir, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
+        let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &read_packs_detailed(&packs, mask & PACK_OOV).unwrap(), &lm, None).unwrap();
+        let idx = capped.predict_index(&lm);
+        let scan = Scan::new(idx);
+        let cuts = |symbols: &[char]| -> Vec<Vec<Unit>> {
+            let cuts = abbr_cuts(symbols, 0, crate::engine::ABBR_MAX_UNITS, crate::engine::MAX_SYLLABLES, |s| idx.has_toneless_syllable(s)).0;
+            cuts.iter().map(|c| c.iter().map(|u| Unit { chars: u.chars().collect(), done: false, tone: None }).collect()).collect()
+        };
+        // What the cuts of a key look at: the core's entries under each first unit, once.
+        let res = &idx.core.order.res;
+        let run = |p: &[char]| res.sids.starting(p).map(|s| (res.sid_at[s + 1] - res.sid_at[s]) as usize).sum::<usize>();
+        let looked = |cuts: &[Vec<Unit>]| {
+            let first: std::collections::BTreeSet<&[char]> = cuts.iter().filter(|c| c.len() > 1).map(|c| &c[0].chars[..]).collect();
+            first.into_iter().map(run).sum::<usize>()
+        };
+        let mut worst = 0;
+        for a in &zhuyin {
+            for b in &zhuyin {
+                worst = worst.max(looked(&cuts(&[*a, *b])));
+                zhuyin.iter().for_each(|c| worst = worst.max(looked(&cuts(&[*a, *b, *c]))));
+            }
+        }
+        // Every symbol of a word's syllables, and only the first of each; and any symbols.
+        let mut keys: Vec<Vec<char>> = Vec::new();
+        for us in long_units(idx, 60, 4, &mut rng) {
+            keys.push(us.iter().flat_map(|u| u.chars.clone()).collect());
+            keys.push(us.iter().map(|u| u.chars[0]).collect());
+        }
+        keys.extend((0..60).map(|_| (0..2 + rng.below(5)).map(|_| zhuyin[rng.below(zhuyin.len())]).collect()));
+        let (mut found, mut most, mut ways) = (0, 0, 0);
+        for symbols in &keys {
+            let cuts = cuts(symbols);
+            ways = ways.max(cuts.len());
+            let limit = [9, 27][rng.below(2)];
+            let queries: Vec<Query<'_>> = cuts.iter().map(|us| Query { units: us, mode: if us.len() > 1 { Mode::PA } else { Mode::P }, limit, max_chars: [None, Some(us.len())][rng.below(2)] }).collect();
+            let count = || super::super::cuts::LOOKED.with(|c| c.get());
+            let before = count();
+            ScanScratch::default().plan(idx, queries.iter().map(|q| (q.units, q.mode)));
+            let n = count() - before;
+            assert!(n <= looked(&cuts), "{symbols:?}: {n} places");
+            most = most.max(n);
+            let cfg = lm.scoring([Profile::Chat, Profile::Formal][rng.below(2)]);
+            same_cuts(idx, &scan, &lm, cfg, &ctxs[rng.below(ctxs.len())], &queries, &mut found);
+            // The evaluation's reading with tones: some of the units finished, with one or without.
+            let toned: Vec<Vec<Unit>> = cuts.iter().take(8).map(|us| us.iter().map(|u| Unit { chars: u.chars.clone(), done: rng.below(2) == 0, tone: [None, Some('ˋ')][rng.below(2)] }).collect()).collect();
+            let queries: Vec<Query<'_>> = toned.iter().map(|us| Query { units: us, mode: Mode::PT, limit, max_chars: None }).collect();
+            same_cuts(idx, &scan, &lm, [cfg, 0.5.into()][rng.below(2)], "<s>", &queries, &mut found);
+        }
+        println!("abbreviations: mask {mask}: {} keys of up to {ways} cuts, {found} items, {most} places looked at for one of them; {worst} at most for two or three symbols", keys.len());
+        assert!(found > 1_000 && ways >= 16, "premises");
+        assert!(most <= MOST && worst <= MOST, "{most} and {worst} places");
+    }
+}
+
+/// The queries that are not the best few of a run are answered entry by entry.
 #[test]
 fn abbreviations_and_other_lambdas_are_no_runs() {
     let mut rng = Rng(7);
@@ -383,9 +508,9 @@ fn abbreviations_and_other_lambdas_are_no_runs() {
     let (one, closed, both, open) = ("ㄅ/0/", "ㄅㄚ/1/ˋ", "ㄅㄚ/1/ˋ ㄇ/0/", "ㄅ/0/ ㄇ/0/");
     assert!(run(chat, one, Mode::P, 9) && run(chat, one, Mode::PA, 9), "one open unit reads the same in both modes");
     assert!(run(chat, closed, Mode::P, 9) && run(chat, closed, Mode::PA, 9), "so does a finished one");
-    assert!(run(chat, both, Mode::P, 9) && !run(chat, both, Mode::PA, 9), "a finished unit before the open one: abbreviated it takes any tone");
+    assert!(run(chat, both, Mode::P, 9) && run(chat, both, Mode::PA, 9), "a finished unit before the open one is in no abbreviation");
     assert!(!run(chat, open, Mode::P, 9) && !run(chat, open, Mode::PA, 9), "an open unit before another");
-    assert!(!run(chat, closed, Mode::PT, 9) && !run(chat, one, Mode::P, 0));
+    assert!(!run(chat, closed, Mode::PT, 9) && !run(chat, one, Mode::P, 0) && !run(chat, one, Mode::P, usize::MAX));
     assert!(!run(0.5.into(), one, Mode::P, 9), "a bare lambda");
     assert!(!run(Scoring { lam: 0.4, ..chat }, one, Mode::P, 9), "another lambda");
 }
@@ -435,7 +560,8 @@ fn the_runs_give_the_scans_rows_on_the_shipped_data() {
         let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &read_packs_detailed(&packs, mask & PACK_OOV).unwrap(), &lm, None).unwrap();
         let idx = capped.predict_index(&lm);
         idx.start_totals(&lm);
-        let (mut rng, mut sc) = (Rng(seed), ScanScratch::default());
+        let scan = Scan::new(idx);
+        let (mut rng, mut sc) = (Rng(seed), RunScratch::default());
         let (open, done) = (prefix_units(idx), syllable_units(idx));
         let (mut every, mut start, mut long) = (Tally::default(), Tally::default(), Tally::default());
         fn q(units: &[Unit], limit: usize, max_chars: Option<usize>) -> Query<'_> {
@@ -448,23 +574,23 @@ fn the_runs_give_the_scans_rows_on_the_shipped_data() {
                     if i >= 3 && rng.below(8) != 0 {
                         continue;
                     }
-                    same(&mut every, idx, &lm, cfg, v, &q(u, [9, 27][usize::from(rng.below(4) == 0)], None), &mut sc);
+                    same(&mut every, idx, &scan, &lm, cfg, v, &q(u, [9, 27][usize::from(rng.below(4) == 0)], None), &mut sc);
                 }
                 let v = &more[rng.below(more.len())];
-                same(&mut every, idx, &lm, cfg, v, &q(u, 27, None), &mut sc);
+                same(&mut every, idx, &scan, &lm, cfg, v, &q(u, 27, None), &mut sc);
                 for limit in [9, 27, 40] {
                     for max_chars in [None, Some(1), Some(2)] {
-                        same(&mut start, idx, &lm, cfg, "<s>", &q(u, limit, max_chars), &mut sc);
+                        same(&mut start, idx, &scan, &lm, cfg, "<s>", &q(u, limit, max_chars), &mut sc);
                     }
                 }
             }
             for u in done.iter().map(std::slice::from_ref) {
                 let v = &ctxs[rng.below(ctxs.len())];
-                same(&mut long, idx, &lm, cfg, v, &q(u, 9, None), &mut sc);
+                same(&mut long, idx, &scan, &lm, cfg, v, &q(u, 9, None), &mut sc);
             }
             for us in long_units(idx, if i < 3 { 3000 } else { 500 }, 4, &mut rng) {
                 let v = &ctxs[rng.below(ctxs.len())];
-                same(&mut long, idx, &lm, cfg, v, &q(&us, [9, 27][rng.below(2)], [None, None, Some(2), Some(3)][rng.below(4)]), &mut sc);
+                same(&mut long, idx, &scan, &lm, cfg, v, &q(&us, [9, 27][rng.below(2)], [None, None, Some(2), Some(3)][rng.below(4)]), &mut sc);
             }
         }
         let table = START_ROWS.with(|c| c.replace(0));
@@ -509,14 +635,15 @@ fn the_rows_after_digits_are_the_scans_on_the_shipped_data() {
         let words = idx.digit_words_shared_sharded(&table.all_words_sharded());
         let sums = DigitSums::build(&table, idx, &words);
         let after = AfterDigits::build(idx, &lm, &table, &sums, &words);
-        let open = prefix_units(idx);
+        let (open, scan) = (prefix_units(idx), Scan::new(idx));
         let (next, tested) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
         std::thread::scope(|s| {
             for t in 0..4 {
                 let (next, tested, contexts, open) = (&next, &tested, &contexts, &open);
                 let (idx, lm, table, words, sums, after) = (&idx, &lm, &table, &words, &sums, &after);
+                let scan = &scan;
                 s.spawn(move || {
-                    let (mut rng, mut sc) = (Rng(t), ScanScratch::default());
+                    let (mut rng, mut sc) = (Rng(t), RunScratch::default());
                     while let Some(v) = contexts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                         for cfg in [Profile::Chat, Profile::Formal].map(|p| lm.scoring(p)) {
                             let old = row_digits_bare_scan(lm, table, words, cfg, v, 40);
@@ -529,8 +656,8 @@ fn the_rows_after_digits_are_the_scans_on_the_shipped_data() {
                             for u in some {
                                 for (limit, max_chars) in [(9, None), (27, None), (40, None), (9, Some(1)), (9, Some(2))] {
                                     let q = Query { units: std::slice::from_ref(u), mode: Mode::P, limit, max_chars };
-                                    let new = idx.row_digits_run(lm, table, sums, after, cfg, v, &q, &mut sc.run).expect("a run");
-                                    let old = row_digits_scan(idx, lm, table, cfg, v, &q, &mut sc);
+                                    let new = idx.row_digits_run(lm, table, sums, after, cfg, v, &q, &mut sc).expect("a run");
+                                    let old = scan.digits(lm, table, cfg, v, &q);
                                     assert_eq!(items(idx, new), items(idx, old), "mask {mask}: after {v} and digits [{}] K {limit} most {max_chars:?}", units_str(q.units));
                                     tested.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 }
