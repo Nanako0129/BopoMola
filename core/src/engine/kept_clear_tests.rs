@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 #[path = "../../tests/common/bytes.rs"]
 mod bytes;
 
-fn root() -> &'static Path {
+pub(super) fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
 }
 
@@ -30,7 +30,7 @@ fn shared() -> &'static Shared {
 
 thread_local!(static ALONE: Cell<bool> = const { Cell::new(false) });
 
-struct Alone(#[allow(dead_code)] MutexGuard<'static, ()>);
+pub(super) struct Alone(#[allow(dead_code)] MutexGuard<'static, ()>);
 
 impl Drop for Alone {
     fn drop(&mut self) {
@@ -39,7 +39,7 @@ impl Drop for Alone {
 }
 
 /// The model and its epoch are shared: one test at a time, with no hook left over from a failed one.
-fn alone() -> Alone {
+pub(super) fn alone() -> Alone {
     static L: Mutex<()> = Mutex::new(());
     let g = L.lock().unwrap_or_else(|e| e.into_inner());
     row_hook::clear();
@@ -93,15 +93,15 @@ fn model(e: &Engine) -> Arc<TinyLm> {
     e.tinylm.clone().expect("premise: the small model")
 }
 
-fn k(kind: KeyKind) -> Key {
+pub(super) fn k(kind: KeyKind) -> Key {
     Key::new(kind)
 }
 
-fn symbol(c: char) -> Key {
+pub(super) fn symbol(c: char) -> Key {
     Key::ch(Layout::Standard.key_of_symbol(c).expect("symbol has a key"), 0)
 }
 
-fn keys_of(syl: &str) -> Vec<Key> {
+pub(super) fn keys_of(syl: &str) -> Vec<Key> {
     let mut v: Vec<Key> = Vec::new();
     let mut toned = false;
     for c in syl.chars() {
@@ -119,7 +119,7 @@ fn keys_of(syl: &str) -> Vec<Key> {
     v
 }
 
-fn press(e: &mut Engine, keys: &[Key]) -> Output {
+pub(super) fn press(e: &mut Engine, keys: &[Key]) -> Output {
     let mut o = None;
     for &key in keys {
         o = Some(e.key(key).unwrap());
@@ -161,13 +161,13 @@ fn row_job(e: &mut Engine) -> PredJob {
 
 // ---------- every exit of the core ----------
 
-struct Exit {
-    name: &'static str,
-    layout: Layout,
-    setup: fn(&mut Engine),
-    exit: fn(&mut Option<Engine>),
+pub(super) struct Exit {
+    pub(super) name: &'static str,
+    pub(super) layout: Layout,
+    pub(super) setup: fn(&mut Engine),
+    pub(super) exit: fn(&mut Option<Engine>),
     /// The composition is still open afterwards.
-    stays_open: bool,
+    pub(super) stays_open: bool,
 }
 
 fn typed(e: &mut Engine, syls: &[&str]) {
@@ -176,7 +176,7 @@ fn typed(e: &mut Engine, syls: &[&str]) {
     }
 }
 
-fn exits() -> Vec<Exit> {
+pub(super) fn exits() -> Vec<Exit> {
     fn one(name: &'static str, setup: fn(&mut Engine), exit: fn(&mut Option<Engine>)) -> Exit {
         Exit { name, layout: Layout::Standard, setup, exit, stays_open: false }
     }
@@ -305,7 +305,7 @@ fn held(e: &Engine) -> Vec<&'static str> {
 /// The other fields a layout switch resets: the tables of the layout, positions, counts and versions, and marks without content.
 const NO_TEXT: &[&str] = &[
     "layout", "shuangpin_fkb", "pattern_index", "cursor", "generation", "pred_gen", "pred_live", "pred_owed", "recur_gen", "guard_skips", "fuzzy_skips", "sinit",
-    "noop", "eaten", "depth", "d_shown", "d_emitted", "reverted", "split", "auto_point", "paused", "space_english", "space_hold", "pred_dirty", "left_fresh",
+    "noop", "eaten", "depth", "d_shown", "d_emitted", "reverted", "split", "auto_point", "paused", "space_english", "space_hold", "pred_dirty", "left_fresh", "scores_stale",
 ];
 
 #[test]

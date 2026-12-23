@@ -31,6 +31,7 @@ mod marking;
 mod restore_shown_tests;
 mod pinyin_mode;
 mod space_behavior;
+mod stretch_scores;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
 use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Displaced, Forgotten, Known, Lessons, Reach};
@@ -39,6 +40,7 @@ pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
 pub mod pred_probe;
+use stretch_scores::ScoreTray;
 use digit_layer::{DRun, DigitAlt, DigitCache, DigitEvent, Late, LateEvent, Reread};
 use crate::tinylm::{manual_mask, Learning, RerankLevel, TinyLm, TOPK};
 use crate::{decode_beam, decode_beam_toneless, Builder, Lexicon, ManualSet, NoLearning, OverlayLayer, VariantOrder, BEAM_S1};
@@ -247,6 +249,9 @@ pub struct RerankJob {
     /// docs/spec/prediction.md §3.3 step 8: counts this job in `model`'s pending rerank jobs from the moment it is made until it has run (or is
     /// dropped unrun), so the prediction row leaves the model alone meanwhile. Holds no text.
     pending: crate::tinylm::RerankPending,
+    /// docs/spec/semantic-rerank.md §6.3: what earlier jobs scored of the same stretches, and where this one puts what it scores. `None` until the call
+    /// that made the job ends (`Engine::settle_scores`), and for good where nothing is kept: every stretch is then scored. Holds input text.
+    tray: Option<Arc<ScoreTray>>,
 }
 
 /// One stretch's choice: index into the job's paths, and that path when it is not the first.
@@ -299,31 +304,38 @@ impl RerankJob {
         crate::tinylm::rowpool::scope(self.pool, || self.run_scoped())
     }
 
+    /// docs/spec/semantic-rerank.md §6.3: a stretch an earlier job scored with the same key and candidates takes those scores; whatever is made of them is
+    /// worked out again.
     fn run_scoped(&self) -> RerankResult {
+        let kept = self.tray.as_ref().map_or_else(Vec::new, |t| t.items());
         let mut before = self.left.clone();
         let choices = self
             .stretches
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(n, s)| {
                 before.push_str(&s.gap);
                 let surfaces: Vec<String> = s.paths.iter().map(|p| p.iter().map(|w| w.0.as_str()).collect()).collect();
                 // The rerank's view: `paths` indices in the order the rerank sees them, and the lists in that order.
-                let view: Vec<usize> = if s.order.is_empty() { (0..s.paths.len()).collect() } else { s.order.clone() };
+                let view = s.view();
                 let ng: Vec<f64> = if s.order.is_empty() { s.ng.clone() } else { view.iter().map(|&i| s.ng[i] + s.bonus[i]).collect() };
                 let b: Vec<f64> = view.iter().map(|&i| s.b.get(i).copied().unwrap_or(0.0)).collect();
                 let masked: Vec<bool> = view.iter().map(|&i| s.masked.get(i).copied().unwrap_or(false)).collect();
                 let broken: Vec<u16> = view.iter().map(|&i| s.broken_curated.get(i).copied().unwrap_or(0)).collect();
                 let cands: Vec<&str> = view.iter().map(|&i| surfaces[i].as_str()).collect();
                 // The key of a boundary-format model depends on the longest candidate the rerank scores (docs/spec/semantic-rerank.md §5.2).
-                let key = self.model.key_for_len(&before, cands.iter().take(TOPK).map(|c| c.chars().count()).max().unwrap_or(0));
+                let asked = &cands[..cands.len().min(TOPK)];
+                let key = self.model.key_for_len(&before, asked.iter().map(|c| c.chars().count()).max().unwrap_or(0));
+                let known = kept.get(n).and_then(|x| x.scores(&key, asked));
+                crate::tinylm::take_fell_back();
                 let learn = Learning { layer: s.layer, b: b.clone(), scale: self.eps_sinit };
                 let alpha = if self.colloquial.is_some() { colloquial::cell(self.level).0 } else { self.params.0 };
                 let picked = match &self.colloquial {
                     Some(co) => {
                         let words: Vec<Vec<&str>> = view.iter().map(|&i| s.paths[i].iter().map(|w| w.0.as_str()).collect()).collect();
-                        self.model.rerank_colloquial_with_broken(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken)
+                        self.model.rerank_colloquial_known(&ng, &cands, &words, &key, co, self.level, &masked, &learn, &broken, known)
                     }
-                    None => self.model.rerank_with_broken(&ng, &cands, &key, self.params, &masked, &learn, &broken),
+                    None => self.model.rerank_known(&ng, &cands, &key, self.params, &masked, &learn, &broken, known),
                 };
                 // (`paths` index, position in the view, the LLs); an error keeps the decoder's first and is no choice of the model.
                 let (pick, at, ll) = match picked {
@@ -338,6 +350,10 @@ impl RerankJob {
                     Some((ng[0] - ng[i], alpha * (ll[0] - ll[i])))
                 });
                 let pick = if pick < s.paths.len() { pick } else { 0 };
+                if let Some(t) = &self.tray {
+                    let ll = if crate::tinylm::take_fell_back() { None } else { ll.as_deref() };
+                    t.keep(n, &key, asked, ll, view.iter().position(|&i| i == pick).unwrap_or(0));
+                }
                 before.push_str(&surfaces[pick]);
                 let words = if pick == 0 { Vec::new() } else { s.paths[pick].clone() };
                 let expect = s.paths[0].iter().map(|w| w.0.clone()).collect();
@@ -2600,12 +2616,23 @@ pub struct Engine {
     flypy_cache: TonelessDecodeCache,
     /// Monotonic counter incremented whenever `self.recur` is rebuilt or cleared.
     recur_gen: u64,
+    /// The tray of the newest rerank job that has one (docs/spec/semantic-rerank.md §6.3; `stretch_scores`): the scores the next job can use again.
+    tray: Option<Arc<ScoreTray>>,
+    /// The composition was decoded since `settle_scores` last ran (`invalidate`).
+    scores_stale: bool,
+    /// Test arm: no job gets a tray, so every stretch is scored every time.
+    #[cfg(test)]
+    no_scores: bool,
+    /// Test counters of every tray this engine makes.
+    #[cfg(test)]
+    score_counts: Arc<stretch_scores::tests::Counts>,
 }
 
 /// docs/spec/privacy.md §5.2: a model shared with other engines (`ShanjieShared`) outlives this one: the prediction row's kept prefix goes now, and a
 /// row job still out does not score.
 impl Drop for Engine {
     fn drop(&mut self) {
+        self.forget_scores();
         if let Some(m) = &self.tinylm {
             m.forget_pred_prefix();
         }
@@ -2661,6 +2688,10 @@ pub struct KeptProbe {
     pub values: usize,
     /// Characters of `left_full`.
     pub left_chars: usize,
+    /// Stretches in the engine's tray (`stretch_scores`); `ffi::kept_job_probe` reads a job's.
+    pub scores: usize,
+    /// Characters of their keys and candidates.
+    pub score_chars: usize,
 }
 
 /// One word of a pattern-decoded path, keeping the exact toned Bopomofo lexicon reading that won during decoding.
@@ -3993,6 +4024,12 @@ impl Engine {
             lift_uncached: false,
             flypy_cache: TonelessDecodeCache::default(),
             recur_gen: 0,
+            tray: None,
+            scores_stale: false,
+            #[cfg(test)]
+            no_scores: false,
+            #[cfg(test)]
+            score_counts: Arc::default(),
         }
     }
 
@@ -4017,6 +4054,7 @@ impl Engine {
     }
 
     fn invalidate(&mut self) {
+        self.scores_stale = true;
         self.generation = next_generation();
         self.rerank_job = None;
         self.guard_skips = 0;
@@ -4043,8 +4081,10 @@ impl Engine {
 
     /// Every change of the small model: `left_full` was cut for the model loaded at `set_left_context` (its L, or the English word without
     /// one), so it goes with it; the next composition start sets it again (docs/spec/semantic-rerank.md §5.2). `left` and the recurrence set do not
-    /// depend on the model and stay. The old model may live on in other engines: the row's kept prefix goes first (docs/spec/privacy.md §5.2).
+    /// depend on the model and stay. The kept scores are the old model's: they go first. The old model may live on in other engines: the row's kept prefix
+    /// goes too (docs/spec/privacy.md §5.2).
     fn set_tinylm(&mut self, model: Option<Arc<TinyLm>>) {
+        self.forget_scores();
         if let Some(old) = &self.tinylm {
             old.forget_pred_prefix();
         }
@@ -4416,11 +4456,18 @@ impl Engine {
     ///
     /// An empty composition takes the left text with it, as the next key would (`key_timed`), but not one the shell has just set for the next key
     /// (`left_fresh`: a setting may be sent in between), nor one a candidate window opened on an empty composition still reads.
+    ///
+    /// The scores of the stretches (docs/spec/semantic-rerank.md §6.3) go the same way, and what is left of them after a call that decoded belongs to the
+    /// composition as it is now.
     pub(crate) fn close_call(&mut self, sent: bool) {
         let empty = self.composition_empty();
         if empty {
             self.drop_leftovers();
         }
+        if sent || empty {
+            self.forget_scores();
+        }
+        self.settle_scores();
         if empty && !self.left_fresh && self.cands.is_none() {
             self.clear_left();
         } else if sent || empty {
@@ -4435,7 +4482,16 @@ impl Engine {
     #[doc(hidden)]
     pub fn kept_probe(&self) -> KeptProbe {
         let (tokens, token_slots, values) = self.tinylm.as_ref().map_or((0, 0, 0), |m| m.kept_counts());
-        KeptProbe { epoch: self.tinylm.as_ref().map_or(0, |m| m.pred_epoch()), tokens, token_slots, values, left_chars: self.left_full.chars().count() }
+        let (scores, score_chars) = self.tray.as_ref().map_or((0, 0), |t| t.held());
+        KeptProbe {
+            epoch: self.tinylm.as_ref().map_or(0, |m| m.pred_epoch()),
+            tokens,
+            token_slots,
+            values,
+            left_chars: self.left_full.chars().count(),
+            scores,
+            score_chars,
+        }
     }
 
     /// What the decode caches of Zhuyin (the lifted decode's with them), Double Pinyin and Hanyu Pinyin hold, in entries.
@@ -4445,7 +4501,10 @@ impl Engine {
         [zhuyin.map(ZhuyinDecodeCache::held).sum(), self.flypy_cache.held(), self.pinyin.held()]
     }
 
+    /// What was worked out for the open composition from its left text, the learning file and the models. The scores of its stretches go first, so that a
+    /// failure further on leaves none behind.
     fn clear_decode_caches(&mut self) {
+        self.forget_scores();
         self.pinyin.clear_cache();
         self.zhuyin_caches.clear();
         self.lift_caches.clear();
@@ -4457,10 +4516,11 @@ impl Engine {
     /// With a composition open two things stay (§4.2 there), so that its next closing key costs about what it costs without a
     /// trim: its decode caches, without which that key decodes all of it again, and the block cache, without which it reads its
     /// part of the tables from the files again. The decode caches go with the composition (`clear_left`), the block cache with
-    /// the first trim after it.
+    /// the first trim after it. The scores of its stretches go, first of all: the next rerank works them out again.
     /// Pending rerank and row jobs still run and apply, but a row job planned before the call runs the small model for no further
     /// start (`TinyLm::trim_memory` moves the row's epoch on; `docs/spec/c-abi.md` §4.3).
     pub fn trim_memory(&mut self) {
+        self.forget_scores();
         let open = !self.composition_empty();
         if !open {
             crate::block_cache::purge_all();
@@ -8938,6 +8998,7 @@ impl Engine {
                 stretches,
                 pool: self.rerank_pool,
                 pending: crate::tinylm::RerankPending::new(model),
+                tray: None,
             });
         }
         Ok(())
@@ -11127,6 +11188,7 @@ impl Engine {
                                     stretches,
                                     pool: self.rerank_pool,
                                     pending: crate::tinylm::RerankPending::new(model),
+                                    tray: None,
                                 });
                             }
                         }
@@ -14815,6 +14877,7 @@ mod pool_recur_tests {
         RerankJob {
             generation: 1,
             pending: crate::tinylm::RerankPending::new(&model),
+            tray: None,
             model,
             params,
             colloquial: None,
@@ -14990,7 +15053,7 @@ mod pool_recur_tests {
     fn a_job_holds_no_recurrence_set() {
         fn job_fields(j: RerankJob) {
             // `pool` is a reference to the process's thread pool (docs/spec/semantic-rerank.md §2.4): it holds no text of any kind.
-            let RerankJob { generation, model, params, colloquial, level, eps_sinit, left, stretches, pool, pending } = j;
+            let RerankJob { generation, model, params, colloquial, level, eps_sinit, left, stretches, pool, pending, tray } = j;
             let _: (
                 u64,
                 Arc<TinyLm>,
@@ -15004,6 +15067,8 @@ mod pool_recur_tests {
             ) = (generation, model, params, colloquial, level, eps_sinit, left, stretches, pool);
             // `pending` counts the job in its model; it holds the model and a flag, no text.
             let _: crate::tinylm::RerankPending = pending;
+            // `tray` holds the keys and candidates of earlier jobs of the same composition, no pair of the recurrence set.
+            let _: Option<Arc<ScoreTray>> = tray;
         }
         fn stretch_fields(s: Stretch) {
             let Stretch { at, paths, ng, bonus, order, masked, broken_curated, b, layer, gap } = s;

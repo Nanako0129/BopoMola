@@ -31,6 +31,10 @@ macro_rules! engine_fields {
                 pred_probe: _, // kept: a measurement
                 #[cfg(test)]
                 lift_uncached: _, // kept: a test arm
+                #[cfg(test)]
+                no_scores: _, // kept: a test arm
+                #[cfg(test)]
+                score_counts: _, // kept: a test's counters
             } = e;
         }
 
@@ -60,10 +64,10 @@ engine_fields! {
         path unigram_spans syls cursor pend pend_tone backtick_leader punct_popup pend_prev fixed as_typed mark display cands pred pred_sel pred_chain pred_gen
         pred_live pred_owed pred_job left left_full left_cut recur recur_gen paused sinit guard_skips fuzzy_skips generation rerank_job shadow_key
         typed revert_point last_short pend_dup pend_rev pend_plain last_auto run run_lower run_ascii run_rev drun last_digits late late_in reread reread_in
-        flypy pinyin zhuyin_caches lift_caches flypy_cache barred;
+        flypy pinyin zhuyin_caches lift_caches flypy_cache barred tray;
     // `clear_all` leaves it, or drops it only with the rest of a composition's leftovers (`drop_leftovers`): `set_layout` resets it itself.
     switched:
-        layout shuangpin_fkb pattern_index up_run left_fresh commit_out ls_now la_now ld_now forgot cap free d_reuse pred_dirty space_hold
+        layout shuangpin_fkb pattern_index up_run left_fresh commit_out ls_now la_now ld_now forgot cap free d_reuse scores_stale pred_dirty space_hold
         space_english reverted split auto_point auto_event noop eaten depth d_shown d_emitted;
 }
 
@@ -88,6 +92,7 @@ impl Engine {
         self.forgot = Vec::new();
         self.free = Vec::new();
         self.d_reuse = Default::default();
+        self.scores_stale = false;
         self.pred_dirty = false;
         self.space_hold = false;
         self.space_english = false;

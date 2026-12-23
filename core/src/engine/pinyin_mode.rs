@@ -1005,6 +1005,7 @@ impl Engine {
                 self.rerank_job = Some(RerankJob {
                     generation: self.generation,
                     pending: crate::tinylm::RerankPending::new(&model),
+                    tray: None,
                     model,
                     params,
                     colloquial,

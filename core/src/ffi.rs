@@ -2769,6 +2769,17 @@ pub unsafe fn kept_probe(engine: *const ShanjieEngine) -> crate::engine::KeptPro
     unsafe { &(*engine).0 }.kept_probe()
 }
 
+/// `kept_probe` for a job that is out: the items of its tray (`KeptProbe::scores`) and their characters. A closed tray holds none, whatever the engine
+/// points at by now.
+///
+/// # Safety
+/// `job` is a live job; it may be running on another thread.
+#[cfg(any(test, feature = "kept-probe"))]
+pub unsafe fn kept_job_probe(job: *const ShanjieRerankJob) -> (usize, usize) {
+    // SAFETY: forwarded caller contract; only shared references are ever made to a job.
+    unsafe { &(*job).job }.kept_scores()
+}
+
 /// Release cached working memory and rebuildable caches without disturbing active composition,
 /// user context, candidates, prediction row or learner (docs/spec/c-abi.md §4.3, §5.4, SEC-3A-03). Pending rerank and row
 /// jobs still run and apply, but a row job for which the small model still has words to begin on no longer runs it
