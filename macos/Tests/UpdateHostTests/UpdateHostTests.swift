@@ -167,11 +167,92 @@ final class UpdateHostTests: XCTestCase {
         for t in ["package", "interactive-package", "Application", ""] { XCTAssertFalse(UpdateHost.allowsInstall(type: t), t) }
     }
 
-    func testTheBuildDecidesTheTrustCheck() {
-        XCTAssertEqual(UpdateHost.trust(build: "release"), .verifyDeveloperID)
-        XCTAssertEqual(UpdateHost.trust(build: "test"), .skip)
-        XCTAssertEqual(UpdateHost.trust(build: "local"), .exit)
-        XCTAssertEqual(UpdateHost.trust(build: nil), .exit)
-        XCTAssertEqual(UpdateHost.trust(build: "Release"), .exit)
+    private func plist(_ build: String?, feed: String? = "https://example.com/appcast.xml", key: String? = "K", id: String? = "org.example.ime") -> [String: Any] {
+        var p: [String: Any] = [:]
+        p["ShanjieUpdateBuild"] = build
+        p["SUFeedURL"] = feed
+        p["SUPublicEDKey"] = key
+        p["CFBundleIdentifier"] = id
+        return p
+    }
+
+    private func admit(release: Bool, signed: Bool, _ info: [String: Any]?) -> Result<UpdateHost.Admitted, UpdateHost.Refusal> {
+        UpdateHost.admit(releaseBinary: release, signedInfo: { signed ? info : nil }, infoOnDisk: { info })
+    }
+
+    /// The helper that ships: the signature is checked whatever the host's Info.plist says, and the file itself is never read.
+    func testAReleaseHelperNeverSkipsTheSignature() {
+        for build in ["release", "test", "local", "Release", "", nil] {
+            XCTAssertEqual(admit(release: true, signed: false, plist(build)), .failure(.notDeveloperID), build ?? "nil")
+        }
+        for signed in [plist("release"), nil] {
+            _ = UpdateHost.admit(releaseBinary: true, signedInfo: { signed },
+                                 infoOnDisk: { XCTFail("read a file no signature vouches for"); return nil })
+        }
+    }
+
+    /// The file on disk was swapped while the signature was checked: what counts is what the signature covers.
+    func testTheSignedCopyCountsNotTheFile() throws {
+        for release in [true, false] {
+            let a = try UpdateHost.admit(releaseBinary: release, signedInfo: { self.plist("release") },
+                                         infoOnDisk: { self.plist("release", feed: "https://example.org/x", key: "OTHER", id: "org.example.other") }).get()
+            XCTAssertEqual(a, .init(feed: "https://example.com/appcast.xml", bundleID: "org.example.ime", publicKey: "K"))
+            XCTAssertEqual(UpdateHost.admit(releaseBinary: release, signedInfo: { self.plist("test") }, infoOnDisk: { self.plist("release") }),
+                           .failure(.build), "the marker too")
+        }
+    }
+
+    /// Signed or not, a release helper updates only a release build.
+    func testAReleaseHelperTakesOnlyAReleaseBuild() {
+        XCTAssertEqual(admit(release: true, signed: true, plist("release")),
+                       .success(.init(feed: "https://example.com/appcast.xml", bundleID: "org.example.ime", publicKey: "K")))
+        for build in ["test", "local", "Release", "", nil] {
+            XCTAssertEqual(admit(release: true, signed: true, plist(build)), .failure(.build), build ?? "nil")
+        }
+    }
+
+    /// Any other helper takes an ad-hoc update test build as well; a host that says `release` still has to be signed.
+    func testATestHelperTakesTestBuildsUnsigned() {
+        XCTAssertNoThrow(try admit(release: false, signed: false, plist("test")).get())
+        XCTAssertNoThrow(try admit(release: false, signed: true, plist("release")).get())
+        XCTAssertEqual(admit(release: false, signed: false, plist("release")), .failure(.notDeveloperID))
+        for build in ["local", "Release", "", nil] {
+            XCTAssertEqual(admit(release: false, signed: true, plist(build)), .failure(.build), build ?? "nil")
+        }
+    }
+
+    func testAHostWithoutFeedOrIdentifierIsRefused() {
+        XCTAssertEqual(admit(release: true, signed: true, plist("release", feed: nil)), .failure(.noFeed))
+        XCTAssertEqual(admit(release: true, signed: true, plist("release", id: nil)), .failure(.noBundleID))
+        XCTAssertEqual(admit(release: true, signed: true, plist("release", id: "")), .failure(.noBundleID))
+        XCTAssertEqual(admit(release: true, signed: true, [:]), .failure(.build))
+        XCTAssertEqual(admit(release: false, signed: false, nil), .failure(.notDeveloperID), "no Info.plist at all")
+    }
+
+    /// What the helper compares later: a feed, key or ID swapped on disk after the first look makes another answer, although a
+    /// `Bundle` made before still gives the old values.
+    func testASwappedInfoPlistIsSeenOnTheNextLook() throws {
+        let app = tmp.appendingPathComponent("x.app")
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        func write(_ p: [String: Any]) throws {
+            try PropertyListSerialization.data(fromPropertyList: p, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
+        }
+        func look() -> Result<UpdateHost.Admitted, UpdateHost.Refusal> {
+            UpdateHost.admit(releaseBinary: false, signedInfo: { nil }, infoOnDisk: { UpdateHost.infoOnDisk(app) })
+        }
+        try write(plist("test"))
+        let bundle = try XCTUnwrap(Bundle(url: app))
+        XCTAssertEqual(bundle.infoDictionary?["SUPublicEDKey"] as? String, "K")
+        let first = look()
+        XCTAssertNoThrow(try first.get())
+        XCTAssertEqual(look(), first, "nothing changed")
+        for changed in [plist("test", key: "OTHER"), plist("test", key: nil), plist("test", feed: "https://example.org/x"), plist("test", id: "org.example.other")] {
+            try write(changed)
+            XCTAssertNotEqual(look(), first)
+            XCTAssertEqual(bundle.infoDictionary?["SUPublicEDKey"] as? String, "K", "the cached copy would not show it")
+        }
+        try write(plist("test"))
+        XCTAssertEqual(look(), first)
+        XCTAssertNil(UpdateHost.infoOnDisk(tmp.appendingPathComponent("none.app"))?["SUFeedURL"])
     }
 }

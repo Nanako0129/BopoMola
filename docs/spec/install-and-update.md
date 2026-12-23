@@ -55,7 +55,7 @@
   - `BUNDLE_ID`：預設開發版 ID；只能是 reverse-DNS 格式。
   - `OUT_DIR`：預設 `build`，必須是 repo 內的相對路徑；組裝前刪掉裡面兩個資料夾名稱（`善解輸入法.app`、`善解（開發版）.app`），換 ID 重建不留另一個 ID 的舊 bundle。
   - `SHANJIE_VERSION`：`MAJOR.MINOR.PATCH`；沒給就取最新的 `v*` tag，再沒有就 `0.0.0`。
-  - `SHANJIE_RELEASE_BUILD=1`：只有 release workflow 的 build 工作設；要求正式 ID，且不能與更新測試版並用。Swift 另帶 `-Xswiftc -DSHANJIE_RELEASE_BUILD`，啟用小指令在編譯期關掉本機簽章分支（§6.3）：ad-hoc 的這種組建執行小指令一律以 1 結束，要等 Developer ID 重簽後才能用。
+  - `SHANJIE_RELEASE_BUILD=1`：只有 release workflow 的 build 工作設；要求正式 ID，且不能與更新測試版並用。Swift 另帶 `-Xswiftc -DSHANJIE_RELEASE_BUILD`，善解更新在編譯期決定一定要核對 host 的簽章（§4.3），啟用小指令在編譯期關掉本機簽章分支（§6.3）：ad-hoc 的這種組建執行小指令一律以 1 結束，要等 Developer ID 重簽後才能用。
   - `SHANJIE_UPDATE_TEST_FEED` 與 `SHANJIE_UPDATE_TEST_KEY`：成對才有效，本機專用（`CI` 有設就拒絕）。feed 只收 `https://` 或 `http://127.0.0.1[:埠]/`（Sparkle 拒絕 `file://`；App Transport Security 不擋連 127.0.0.1 的 http，不需要任何例外）；測試公鑰不得等於正式公鑰。
 - 資料夾名稱、`CFBundleDisplayName`、`zh-Hant`／`en` 的 `InfoPlist.strings` 與模式名稱依 §1.2 的表；`CFBundleDisplayName` 必須等於資料夾名稱（不含 `.app`）。
 - 只有正式 ID 的組建放 `Contents/Resources/container-migration.plist`，內容恰好是 `Move = [${ApplicationSupport}/shanjie]`。其他 ID 不放：沒有清單時系統不搬資料（CI 逐次斷言這個推論，§10.2），所以開發版與拋棄式組建不會帶走真正的學習資料。偏好設定不寫進清單，系統自己搬（同一個 CI 測試斷言）。新詞學習存在同一個 `learning.tsv`，跟著資料夾搬。
@@ -234,17 +234,28 @@ host 是善解更新往上三層的 bundle（`<host>/Contents/Helpers/善解更�
 - 往上三層取 `realpath`，必須**完全等於** `<根>/<名稱>`：根是 `/Library/Input Methods` 或 `<家目錄>/Library/Input Methods`；名稱是 `善解輸入法.app` 或 `善解（開發版）.app`。家目錄用 `getpwuid` 的 `pw_dir`（不用 `$HOME`）再取 `realpath`，所以經符號連結、大小寫不同或結尾斜線的家目錄仍然符合；家目錄不存在就照原值去掉結尾斜線。
 - 其他位置（container 或桌面的副本、符號連結指到別處、不是三層深）都沒有 host，結束碼 1、不開視窗。比對是整串路徑相等，所以家目錄 `<根>/a` 與 `<根>/ab` 不會混。
 
-### 4.3 組建類型
+### 4.3 信任 host
 
-讀 host 的 `ShanjieUpdateBuild`（`UpdateHost.trust(build:)`）：
+判斷在 `UpdateHost.admit`。要不要核對簽章，由善解更新**自己編譯時**的旗標決定（`SHANJIE_RELEASE_BUILD`，§2.1），不由 host 的 Info.plist 決定：`ShanjieUpdateBuild` 就寫在簽章要保護的那個檔裡，未驗證之前不能拿來關掉驗證。
 
-- `release`：host 必須通過指定需求（`SecStaticCodeCheckValidity`，`kSecCSCheckAllArchitectures`）：`anchor apple generic and identifier "com.nyanako.inputmethod.shanjie" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "<團隊 ID>"`。兩個憑證欄位是 Developer ID 的中繼憑證與 Developer ID Application 的葉憑證；只看 Apple 錨點與 Team 的話，同團隊的 Apple Development 憑證也會過。不過就結束。
-- `test`（ad-hoc 的更新測試版）：不驗簽章。
-- 其他（含 `local`、缺值）：結束。
+| 善解更新的組建 | host 的 `ShanjieUpdateBuild` | 結果 |
+|---|---|---|
+| release（出貨的） | 任何值 | 核對簽章，不過就結束；只看**簽章核對過的那份** Info.plist，只接受 `release` |
+| 其他（本機、更新測試版） | `test`（ad-hoc 的更新測試版） | 不驗簽章 |
+| 其他 | `release` | 和 release 組建一樣：核對簽章，只看簽章核對過的那份 |
+| 任何 | `local`、缺值、其他 | 結束 |
+
+- 簽章的需求（`SecStaticCodeCheckValidity`，`kSecCSCheckAllArchitectures`、`kSecCSCheckNestedCode`）：`anchor apple generic and identifier "com.nyanako.inputmethod.shanjie" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "<團隊 ID>"`。兩個憑證欄位是 Developer ID 的中繼憑證與 Developer ID Application 的葉憑證；只看 Apple 錨點與 Team 的話，同團隊的 Apple Development 憑證也會過。核對包含資源與裡面的其他程式。
+- 簽章核對過的 Info.plist 直接取自同一個 `SecStaticCode`（`kSecCodeInfoPList`），不再開一次檔案：先核對、再開檔是兩次讀取，中間換掉檔案就能混過去。更新測試版沒有簽章可核對，從磁碟讀（`UpdateHost.infoOnDisk`）。兩者每次都重新看磁碟，不用 `Bundle` 的快取。
+- 接受之後記下 host 的 feed 網址、bundle ID 與 EdDSA 公鑰。
+- **同一套核對要再做兩次，結果必須和第一次完全相同**，因為 Sparkle 每用到一個鍵都會重讀磁碟上的 Info.plist：
+  - `shouldProceedWithUpdate`：靜默檢查與互動檢查各一次，在 Sparkle 的對話框出現之前。不同就丟錯誤；互動檢查時由 Sparkle 顯示。
+  - `willExtractUpdate`：下載之後、Sparkle 啟動安裝程式之前。這個 callback 不能拒絕，所以不同就直接結束（結束碼 1）。
+- 沒有涵蓋的：Sparkle 在兩次核對之間自己讀 Info.plist，安裝程式啟動之後也自己再讀一次公鑰；在這些空檔換掉檔案、又在下次核對前換回來，抓不到。接續先前中斷的安裝時，Sparkle 不呼叫這兩個 delegate。能利用的是改得了那份 App 的程式：`~/Library` 是同一個使用者的程式，`/Library` 要 root。
 
 ### 4.4 流程
 
-1. host 與組建類型通過，host 的 Info.plist 有 `SUFeedURL` 與 bundle ID，才往下；任一缺少就結束。
+1. host 的位置（§4.2）與信任（§4.3）都通過，Info.plist 有 `SUFeedURL` 與 bundle ID，才往下；任一缺少就結束。
 2. 清掉 host 網域的跳過鍵與排程鍵（§3.7）。
 3. `SPUUpdater(hostBundle: host, applicationBundle: host, userDriver: SPUStandardUserDriver(hostBundle: host))`，`start()` 失敗就結束。
 4. 先靜默 `checkForUpdateInformation()`。有新版本（沒有錯誤且報過版本）時，**下一個 main-queue turn** 再 `checkForUpdates()`（Sparkle 的標準對話框：說明、下載、驗證、安裝並重新啟動；資訊 session 結束後才開互動 session）；沒有新版本時不出現任何視窗，所以被攻破的輸入法啟動它也叫不出任何畫面。
@@ -670,7 +681,7 @@ EOF
 | 測試 | 檔案 | 涵蓋 |
 |---|---|---|
 | `UpdatesTests` | `macos/Tests/ShanjieKitTests/UpdatesTests.swift` | 位置說明（`testLocationNote`）、版本字串（`testVersionText`）、每日規則（`testShouldCheckDecision`）、tick 跟開關與天數（`testTickFollowsToggleAndDay`）、立即檢查不受開關與進行中的檢查影響（`testCheckNowIgnoresToggleAndARunningCheck`）、更新服務起不來（`testCheckNowWhenTheUpdaterCannotCheck`）、更新先檢查（`testInstallChecksFirst`）、有 Sparkle session 時（`testInstallWhileBusyFocuses`）、背景發現不開視窗也不丟已知版本（`testBackgroundFindDoesNotOpenAWindowOrDropAVersion`）、結果與還原（`testResultsAndRestore`）、只有 release／test 組建啟動（`testUpdaterRunsOnlyFromAReleaseOrTestBundle`）、選單項（`testMenuItemOnlyWhenAnUpdateIsKnown`）、通知（背景查到才發、每天一次、使用者按的不發、兩個開關、其他結果不發、開關預設開、狀態行、文字：`testBackgroundFindNotifiesOncePerDay`、`testUserChecksDoNotNotify`、`testSwitchesOffDoNotNotify`、`testOtherResultsDoNotNotify`、`testNotifySwitchDefaultsOnAndIsStored`、`testPermissionLine`、`testNotificationText`）、檢查中點通知會記下（`testInstallDuringARunningCheckIsKept`）、已是最新清掉通知（`testUpToDateClearsTheNotification`）、設定視窗重讀權限（`testSettingsRefreshReadsThePermission`） |
-| `UpdateHostTests` | `macos/Tests/UpdateHostTests/UpdateHostTests.swift` | host 路徑（兩個根 × 兩個名稱、往上三層、符號連結、container 與桌面副本、家目錄字串邊界、家目錄經 realpath、translocation）、feed 只讀 Info.plist、跳過鍵與排程鍵被清掉、哪些檢查可以跑、只放行 `application`、組建類型三種值與缺值 |
+| `UpdateHostTests` | `macos/Tests/UpdateHostTests/UpdateHostTests.swift` | host 路徑（兩個根 × 兩個名稱、往上三層、符號連結、container 與桌面副本、家目錄字串邊界、家目錄經 realpath、translocation）、feed 只讀 Info.plist、跳過鍵與排程鍵被清掉、哪些檢查可以跑、只放行 `application`、信任 host（出貨的組建不論標記都要簽章、只看簽章核對過的 Info.plist、不讀磁碟上的檔、只接受 `release`；其他組建接受 `test`；缺 feed 或 ID；磁碟上的 Info.plist 換掉後再核對會不同） |
 | `InstallerPlanTests` | `macos/Tests/ShanjieInstallTests/InstallerPlanTests.swift` | `InstallerPlan.decide` 與 §5.3 的決策表每一列一個案例（含反方向換位置、帳號層較新、`/Library` 讀不到版本、「複製前沒有列出」才算換位置） |
 | `RootStageTests` | `macos/Tests/ShanjieInstallTests/RootStageTests.swift` | root 指令以一般使用者對暫存根目錄執行：成功安裝與模式、重新安裝保留上一版、改名失敗保留上一版、staging 不被打開、更新、來源帶 ACL 時結果沒有 ACL、指向外面的連結不被跟隨、副本裡的連結保留、正式需求拒絕 ad-hoc 與未簽章的副本與開發版 ID、上層可寫／別人擁有／是符號連結都停、版本低於或高於常數被拒、降版被拒、目的地是符號連結被拒、路徑含不預期字元被拒、版本缺或格式錯被拒、正式參數值、AppleScript 來源還原後與指令逐字相同（含路徑裡的空格與全形字）、指定需求可解析且提早檢查用同一份 |
 | `RegistrationTests` | `macos/Tests/ShanjieInstallTests/RegistrationTests.swift` | 已啟用清單的判定、`decide` 全部組合、`accepted` 需要本體與 `.zhuyin`、未列出會重讀 2 秒、`moved` 永遠走完整流程、跳過時不改任何東西（以注入的計數斷言）、`waitUntilAccepted`（5 秒內接受／一直沒接受）、完整流程後不等 |
@@ -744,6 +755,7 @@ EOF
 - **更新能不能走完**：用開發版 ID、ad-hoc、本機 feed（`http://127.0.0.1`）、測試金鑰建三個更新測試版，A0（沒有沙盒的舊版）→ B（新配置）→ C：A0 經自己的 Sparkle 更新到 B（B 接手、資料搬進 container）；B 的關於頁按「更新到 C」→ 沙盒輸入法啟動善解更新、關掉設定視窗之後它的視窗在最前面；帳號層 B → C 使用者 domain 不問密碼、C 接手、container 沿用、輸入法被結束並重新啟動；`/Library`（`root:wheel`、全部可讀）B → C 系統 domain 跳管理員密碼框、輸入密碼後成功、`root:wheel`、全部可讀、container 沿用，取消時沒有錯誤視窗、輸入法照常打字；把輸入法 bundle 複製到桌面再開裡面的善解更新，立刻結束且沒有視窗；`open -a 善解更新.app <檔>` 沒有視窗、沒有警告。
 - **沙盒拒絕的允許清單**：從按下更新到新版啟動的 `log`，由腳本逐筆比對，**只允許**程序名稱是輸入法、操作是 `mach-lookup`、服務名稱整串等於 `<ID>-spks` 的那一種（輸入法裡只做探測的 Sparkle 會查它，沙盒擋下、Sparkle 當成沒有，探測與更新都不受影響）；其他任何一筆（含 `-spki`）都算失敗。`log` 會合併重複的報告、也有不記錄的規則，所以「沒有其他拒絕」只是煙霧測試，不是證明；證明靠下面的正面量測。
 - **偏好設定左右不了更新**：在輸入法 container 的偏好設定與 `~/Library/Preferences/<ID>.plist` 各寫 `SUFeedURL=http://127.0.0.1:<另一個埠>/x`，啟動善解更新與按「立即檢查」：那個埠收不到任何請求、照常讀測試 feed；兩個網域都寫 `SUSkippedVersion=999`：「立即檢查」照樣顯示新版、按「更新到 X」照樣出現 Sparkle 對話框；在善解更新的對話框按「跳過這個版本」再按「更新到 X」：對話框照常出現。
+- **更新途中 host 被改**：用更新測試版，在善解更新的對話框開著時改 host 的 `SUPublicEDKey`，再按安裝：善解更新在下載後結束，沒有裝任何東西。用 Developer ID 簽章的乾跑產物，把 host 的 `ShanjieUpdateBuild` 改成 `test` 再開善解更新：立刻結束，沒有視窗、沒有請求。
 - **沙盒擋不擋 `SMJobSubmit`**：對輸入法的程式套一個不進 repo 的小 patch，讓關於頁的一個按鈕直接呼叫一次 `SMJobSubmit(kSMDomainUserLaunchd, …)` 送良性工作（在 container 外建一個標記檔）。先在拿掉沙盒的組建上跑對照組，必須回傳 true 且標記檔出現；沙盒組建回傳 false、沒有標記檔、`launchctl print` 查不到才算關住。結果只作為資訊，本規格不把沙盒當成擋住已在程序內執行程式的保證（§1.3）。
 - **安裝程式**：全新安裝「這台 Mac」（出廠的 `/Library/Input Methods` 擁有者與權限、有沒有「Allow … to enable "BopoMola"?」詢問、完成頁走哪個畫面、`log show` 的 `registration outcome:` 與畫面對照、登出再登入後新開的 App 能打字、背景持有安全輸入時不反灰且選單顯示學習暫停）；取消密碼框（回歡迎頁、`/Library/Input Methods` 沒有新檔含 staging）；帳號層 → 「這台 Mac」的移轉（帳號層只剩 `.shanjie-previous`、log 有強制登記、container 裡的學習檔雜湊不變、0 沙盒拒絕）；「只有我的帳號」被擋下（印移除指令、什麼都沒改）；全新「只有我的帳號」（`registration: as before`、不停在「請登出」）；「這台 Mac」同版重新安裝（成功、上一版在 `.shanjie-previous`、不要求登出）；退回（`sudo rm -rf` 兩個路徑後選「只有我的帳號」，log 有強制登記、停在「請登出」、登出後新開的 App 能打字）。「搬了沒登記」的壞狀態由三條抓到：log 讀不到 `registration: forced (location changed)`、登入後新開的 App 打不了字、系統設定看不到善解（程序路徑抓不到它，只記錄、不當判準）。
 - **實機換位置兩次**（Caps Lock 在虛擬機測不了）：退回帳號層、再裝回這台 Mac，每次登出後 Caps Lock 切換仍正常；壞掉先用慢速按鍵修（系統設定 → 輔助使用 → 鍵盤打開慢速按鍵、按一次 Caps Lock、再關掉），修得回來就記下，修不回來是停止條件。

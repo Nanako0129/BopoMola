@@ -1,7 +1,7 @@
 import Foundation
 
 /// The decisions of 善解更新.app (docs/spec/install-and-update.md §4.1–§4.5): which input method bundle it may
-/// update, and what its `ShanjieUpdateBuild` allows. Foundation only, so the helper links nothing it does not need and the
+/// update, and when that bundle's Info.plist is believed (`admit`). Foundation only, so the helper links nothing it does not need and the
 /// tests reach the decisions without Sparkle.
 public enum UpdateHost {
     /// The folder names scripts/build-app.sh gives the shipping and the development ID.
@@ -41,24 +41,55 @@ public enum UpdateHost {
         return URL(fileURLWithPath: path)
     }
 
-    public enum Trust: Equatable {
-        /// `release`: the host's signature must satisfy the Developer ID requirement.
-        case verifyDeveloperID
-        /// `test`: an ad-hoc update test build has no Team to check.
-        case skip
-        /// `local` or anything else: never reads a feed, so the helper exits.
-        case exit
+    /// What the helper goes by in the host's Info.plist, taken once the host is trusted. Sparkle reads the same file again for every
+    /// key it needs, so the helper compares a later `admit` with the first one.
+    public struct Admitted: Equatable, Sendable {
+        public let feed: String
+        public let bundleID: String
+        public let publicKey: String?
     }
 
-    public static func trust(build: String?) -> Trust {
-        switch build {
-        case "release": .verifyDeveloperID
-        case "test": .skip
-        default: .exit
+    public enum Refusal: Error, Equatable, Sendable {
+        /// No signature that satisfies the Developer ID requirement.
+        case notDeveloperID
+        /// `ShanjieUpdateBuild` is not one this helper updates.
+        case build
+        case noFeed
+        case noBundleID
+    }
+
+    /// Whether this helper may update the host, and with what (docs/spec/install-and-update.md §4.3).
+    ///
+    /// `releaseBinary` is decided when the helper is compiled (`SHANJIE_RELEASE_BUILD`), never by the host: the marker
+    /// `ShanjieUpdateBuild` is in the very file the signature vouches for, so a host that says `test` must not be able to turn the
+    /// signature check off. A release binary goes by `signedInfo` alone and accepts nothing but `release`. Any other binary also
+    /// takes `test` (an ad-hoc update test build has no Team to check); `local`, a missing value and anything else never read a feed.
+    ///
+    /// `signedInfo` is the Info.plist that a valid Developer ID signature was just checked against, `nil` without one. Checking the
+    /// signature and then opening the file would be two reads, with room to swap the file in between. `infoOnDisk` is the file as it
+    /// is, vouched for by nobody. Both have to look at the disk each time, not at a bundle's cached copy.
+    public static func admit(releaseBinary: Bool, signedInfo: () -> [String: Any]?, infoOnDisk: () -> [String: Any]?) -> Result<Admitted, Refusal> {
+        let plist: [String: Any]
+        if !releaseBinary, let unsigned = infoOnDisk(), unsigned["ShanjieUpdateBuild"] as? String != "release" {
+            guard unsigned["ShanjieUpdateBuild"] as? String == "test" else { return .failure(.build) }
+            plist = unsigned
+        } else {
+            guard let signed = signedInfo() else { return .failure(.notDeveloperID) }
+            guard signed["ShanjieUpdateBuild"] as? String == "release" else { return .failure(.build) }
+            plist = signed
         }
+        guard let feed = feedURL(info: plist) else { return .failure(.noFeed) }
+        guard let id = plist["CFBundleIdentifier"] as? String, !id.isEmpty else { return .failure(.noBundleID) }
+        return .success(Admitted(feed: feed, bundleID: id, publicKey: plist["SUPublicEDKey"] as? String))
     }
 
-    /// The feed URL from a bundle's own Info.plist (`infoDictionary`, which is neither localized nor read through user
+    /// The Info.plist of the bundle at `url` as it is on disk now. `Bundle.infoDictionary` keeps what it read first; Sparkle reads a
+    /// host that is not the main bundle this way too.
+    public static func infoOnDisk(_ url: URL) -> [String: Any]? {
+        CFBundleCopyInfoDictionaryInDirectory(url as CFURL) as? [String: Any]
+    }
+
+    /// The feed URL from a bundle's own Info.plist (`infoDictionary` or `infoOnDisk`, neither localized nor read through user
     /// defaults), `nil` when it is missing or empty. Sparkle reads `SUFeedURL` from the host's user defaults before its
     /// Info.plist when the host is not the main bundle (docs/spec/install-and-update.md §3.7), so both the helper and the input method
     /// return this from the delegate's `feedURLString(for:)`, and neither starts without it.
