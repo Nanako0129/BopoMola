@@ -449,8 +449,8 @@ const LOW_MEM_OWED_POLL: Duration = Duration::from_secs(1);
 
 /// Resident memory-trim loop (`SEC-3B-06`): handles Win32 `LowMemoryResourceNotification` (deferred while the user is typing and
 /// retried once a second, LOWMEM-DEFER-1) and 60 s idle trim (`30 s` poll), wrapping each iteration in `guard::run`. Every check goes
-/// through `engine::memory_round`, so one that does not trim still clears what a composition left open for a minute keeps (docs/spec/privacy.md
-/// §5.2), also while a low-memory trim is owed: an open composition keeps it owed. Never unwraps or busy-spins.
+/// through `engine::memory_round`, so one that does not trim still clears the prediction row's prefix of a composition left open for a minute
+/// (docs/spec/privacy.md §5.2), also while a low-memory trim is owed: an open composition keeps it owed. Never unwraps or busy-spins.
 fn run_memory_trim_loop() -> ! {
     // SAFETY: Win32 `CreateMemoryResourceNotification` returns an owned kernel handle on success
     // (wrapped in RAII `OwnedHandle`) or an error (clean fallback to periodic sleep loop).

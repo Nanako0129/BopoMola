@@ -719,7 +719,7 @@ const CLEAR_OPEN_RETRY: Duration = Duration::from_millis(100);
 pub struct IdleMarks {
     /// `ACTIVITY_SEQ` of the last full trim.
     trimmed: Option<u64>,
-    /// `INPUT_SEQ` of the last time the open composition's kept text was cleared (a full trim clears it too).
+    /// `INPUT_SEQ` of the last time the prediction row's prefix of an open composition was cleared (a full trim clears it too).
     cleared: Option<u64>,
 }
 
@@ -736,7 +736,7 @@ impl IdleMarks {
 pub enum Round {
     /// The full trim ran.
     Trimmed,
-    /// It did not, and what an open composition kept in the core was cleared.
+    /// It did not, and the prediction row's prefix of an open composition was cleared.
     Cleared,
     Nothing,
 }

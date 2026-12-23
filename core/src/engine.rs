@@ -15115,8 +15115,8 @@ mod map_reads_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// SEC-3A-03: `Engine::trim_memory` releases `BlockCache`, `TinyLm::Scratch`, decode caches,
-    /// and rebuildable lazy caches, and shrinks empty idle buffers — while strictly preserving
+    /// SEC-3A-03: `Engine::trim_memory` releases `BlockCache`, `TinyLm::Scratch` and rebuildable lazy
+    /// caches, and, when nothing is open, the decode caches, and shrinks empty idle buffers — while strictly preserving
     /// active composition, `left*`, `recur`, `cands`, `pred`, `learner`, `generation`, `pred_gen`,
     /// pending `rerank_job`/`pred_job`, and active `drun`.
     /// docs/spec/privacy.md §5.2: an emptied left text (`set_left_context("")`) and a cleared one (`clear_left`, as on send, Esc or reset) forget the

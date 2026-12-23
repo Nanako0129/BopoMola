@@ -4125,8 +4125,8 @@ fn every_exit_leaves_nothing_kept() {
 const ESC_KIND: u32 = 6;
 const BACKSPACE: u32 = 4;
 
-/// A minute after the last key an open composition keeps nothing, whatever else keeps the full trim away for good, and it goes on as if nothing
-/// happened. The two shells' loops are this one function with their own waits.
+/// A minute after the last key the prediction row's prefix of an open composition is gone, whatever else keeps the full trim away for good, and the
+/// composition goes on as if nothing happened. The two shells' loops are this one function with their own waits.
 #[test]
 fn an_open_composition_is_cleared_after_a_minute() {
     let s = session();
