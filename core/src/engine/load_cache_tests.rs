@@ -5,6 +5,7 @@ use super::*;
 use crate::block_cache;
 use crate::fullmap_tests::{bundled_files, in_child};
 use crate::mmap::test_util::refuse_views;
+use std::cell::RefCell;
 
 /// The packs a fresh install has on.
 const DEFAULT_PACKS: u32 = 29;
@@ -37,8 +38,12 @@ fn files() -> Option<(PathBuf, PathBuf, PathBuf)> {
 }
 
 fn load(lex: &Path, models: &Path, mask: u32) -> Engine {
+    load_in(lex, models, mask, Layout::Standard)
+}
+
+fn load_in(lex: &Path, models: &Path, mask: u32, layout: Layout) -> Engine {
     let packs = packs_dir();
-    let mut e = Engine::new_with_packs(lex, Layout::Standard, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
+    let mut e = Engine::new_with_packs(lex, layout, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
     e.load_lm(&models.join("bigram.sjlm")).unwrap();
     e
 }
@@ -98,6 +103,129 @@ fn a_load_and_a_pack_switch_leave_the_block_cache_alone() {
     assert!(misses <= MAX_BLOCKS as u64 && slots <= MAX_BLOCKS, "a pack switch: {misses} misses, {slots} slots");
     assert_eq!(gone, 0, "the live engine's blocks stay");
     drop((e, e2));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Switches the layout and waits for the thread that builds its table.
+fn switch(e: &mut Engine, to: Layout) {
+    e.set_layout(to);
+    if let Some(t) = e.table_thread.take() {
+        t.join().unwrap();
+    }
+}
+
+/// Double Pinyin and Hanyu Pinyin look keys up in a table made from every reading of the lexicon. Neither a load in such a layout nor a switch to it
+/// reads them through the cache, so a switch leaves the blocks that typing has put there.
+#[test]
+fn the_layout_tables_leave_the_block_cache_alone() {
+    if !in_child("engine::load_cache_tests::the_layout_tables_leave_the_block_cache_alone") {
+        return;
+    }
+    let Some((dir, lex, models)) = files() else { return };
+    let pinyins = [("Double Pinyin", Layout::Flypy), ("Hanyu Pinyin", Layout::Pinyin)];
+    for (what, layout) in pinyins {
+        block_cache::purge_all();
+        let start = Mark::now();
+        let e = load_in(&lex, &models, DEFAULT_PACKS, layout);
+        assert_eq!(e.lexicon_source(), "mmap", "premise: the built lexicon is read");
+        assert_eq!(e.lex.table_builds.load(std::sync::atomic::Ordering::Relaxed), 1, "premise: {what}: the load builds the table");
+        let (misses, slots, _) = start.since();
+        eprintln!("load, {what}: {misses} misses, {slots} slots");
+        assert!(misses <= MAX_BLOCKS as u64 && slots <= MAX_BLOCKS, "a load, {what}: {misses} misses, {slots} slots");
+    }
+
+    let mut e = load(&lex, &models, DEFAULT_PACKS);
+    e.set_prediction(true).unwrap();
+    for c in "ㄘㄜˋㄕˋ".chars() {
+        e.key(key_of(c)).unwrap();
+    }
+    let typed = Mark::now();
+    assert!(typed.slots.len() > MAX_BLOCKS, "premise: typing fills part of the cache: {}", typed.slots.len());
+    let builds = |e: &Engine| e.lex.table_builds.load(std::sync::atomic::Ordering::Relaxed);
+    for from in [Layout::Standard, Layout::Eten, Layout::Flypy, Layout::Pinyin] {
+        for to in [Layout::Standard, Layout::Eten, Layout::Flypy, Layout::Pinyin].into_iter().filter(|&to| to != from) {
+            switch(&mut e, from);
+            let (before, start) = (builds(&e), Mark::now());
+            switch(&mut e, to);
+            assert_eq!(builds(&e) - before, usize::from(matches!(to, Layout::Flypy | Layout::Pinyin)), "premise: whether the switch builds a table");
+            let (misses, slots, gone) = start.since();
+            let what = format!("a switch from layout {} to {}", from as u32, to as u32);
+            eprintln!("{what}: {misses} misses, {slots} slots, {gone} blocks gone");
+            assert!(misses <= MAX_BLOCKS as u64 && slots <= MAX_BLOCKS, "{what}: {misses} misses, {slots} slots");
+            assert_eq!(gone, 0, "{what}: the blocks of the keys typed before stay");
+        }
+    }
+    assert_eq!(typed.since().2, 0, "after all twelve switches too");
+    drop(e);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The two layout tables are the same whether their build reads through the view or, the mapping refused, through the block cache.
+#[test]
+fn the_layout_tables_are_the_same_through_views_and_through_the_cache() {
+    if !in_child("engine::load_cache_tests::the_layout_tables_are_the_same_through_views_and_through_the_cache") {
+        return;
+    }
+    let Some((dir, lex, models)) = files() else { return };
+    for mask in [0, DEFAULT_PACKS, PACK_ALL] {
+        let e = load(&lex, &models, mask);
+        let marked = |build: &dyn Fn()| {
+            block_cache::purge_all();
+            let start = Mark::now();
+            build();
+            start.since().0
+        };
+        let (toneless, pattern) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let both: [(&str, &dyn Fn()); 2] = [
+            ("Double Pinyin", &|| toneless.borrow_mut().push(crate::flypy::TonelessIndex::build(&e.lex))),
+            ("Hanyu Pinyin", &|| pattern.borrow_mut().push(crate::pattern::PatternIndex::new(&e.lex))),
+        ];
+        for (what, build) in both {
+            let (few, many) = (marked(build), refuse_views(|| marked(build)));
+            eprintln!("packs {mask}, {what}: {few} misses through the view, {many} through the cache");
+            assert!(few <= MAX_BLOCKS as u64 && many > 10 * MAX_BLOCKS as u64, "premise: packs {mask}, {what}: {few} and {many} misses");
+        }
+        assert!(toneless.borrow()[0] == toneless.borrow()[1], "packs {mask}: the Double Pinyin table");
+        assert!(pattern.borrow()[0] == pattern.borrow()[1], "packs {mask}: the Hanyu Pinyin table");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A trim and a layout switch, in either order, leave the digit row's tables and the English follower table's words: they do not depend on the layout, so
+/// the first digits afterwards build nothing and give what an engine loaded in the new layout gives.
+#[test]
+fn a_trim_and_a_layout_switch_in_either_order_keep_the_word_tables() {
+    let Some((dir, lex, models)) = files() else { return };
+    let ready = |mut e: Engine| {
+        e.set_prediction(true).unwrap();
+        e.set_english(true).unwrap();
+        e
+    };
+    let digits: Vec<Key> = "12ㄩㄝˋ".chars().map(key_of).collect();
+    for from in [Layout::Flypy, Layout::Pinyin] {
+        let mut plain = ready(load(&lex, &models, DEFAULT_PACKS));
+        let orders: [(&str, fn(&mut Engine)); 2] = [
+            ("trim, then switch", |e| {
+                e.trim_memory();
+                switch(e, Layout::Standard);
+            }),
+            ("switch, then trim", |e| {
+                switch(e, Layout::Standard);
+                e.trim_memory();
+            }),
+        ];
+        for (what, act) in orders {
+            let mut e = ready(load_in(&lex, &models, DEFAULT_PACKS, from));
+            plain.reset(ResetMode::Discard);
+            built();
+            act(&mut e);
+            for (i, &k) in digits.iter().enumerate() {
+                let want = plain.key(k).unwrap();
+                assert!(e.key(k).unwrap() == want, "{what}, from layout {}, key {i}: another output than in a new engine", from as u32);
+            }
+            assert_eq!(built(), (0, 0), "{what}, from layout {}: a table was built again", from as u32);
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
