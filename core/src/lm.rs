@@ -6773,6 +6773,10 @@ impl TonelessDecodeCache {
         self.cols.clear();
         self.lookahead.clear();
     }
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cols.is_empty()
+    }
 }
 
 /// Sentence / segment LM beam decoder for toneless Double Pinyin (`segs` must be complete `Full` segments).

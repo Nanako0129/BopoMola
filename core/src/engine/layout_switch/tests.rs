@@ -5,6 +5,7 @@ use super::*;
 use crate::flypy::ShuangpinScheme;
 use crate::learn::Record;
 use std::sync::atomic::AtomicUsize;
+use std::sync::Mutex;
 use std::time::Instant;
 
 const LAYOUTS: [Layout; 4] = [Layout::Standard, Layout::Eten, Layout::Flypy, Layout::Pinyin];
@@ -148,7 +149,7 @@ const SETTINGS: &[(&str, u32, &[u32], fn(&mut Engine, u32))] = &[
     ("english", 1, &[0], |e, v| drop(e.set_english(v == 1).unwrap())),
     ("english_auto", 1, &[0], |e, v| drop(e.set_english_auto(v == 1).unwrap())),
     ("english_raw_preedit", 0, &[1], |e, v| drop(e.set_english_raw_preedit(v == 1).unwrap())),
-    ("english_overwrite", 1, &[0], |e, v| drop(e.set_english_overwrite(v == 1).unwrap())),
+    ("english_overwrite", 0, &[1], |e, v| drop(e.set_english_overwrite(v == 1).unwrap())),
     ("english_key_order", 1, &[0], |e, v| drop(e.set_english_key_order(v == 1).unwrap())),
     ("english_reversal_guard", 1, &[0], |e, v| drop(e.set_english_reversal_guard(v == 1).unwrap())),
     ("digit_reorder_zhuyin_first", 0, &[1], |e, v| drop(e.set_digit_reorder_zhuyin_first(v == 1).unwrap())),
@@ -408,6 +409,8 @@ struct Seen {
     picks: Vec<usize>,
     skips: (usize, usize, SinitStats),
     english: (Option<Revert>, bool, Option<(u32, u32, u32)>, Option<AutoEvent>),
+    /// The unfinished syllable as its keys: the shadow and the record.
+    raw: (String, String),
     digits: (usize, usize, Vec<String>, String),
     syllables: (Vec<String>, Vec<String>),
     full_width: bool,
@@ -427,6 +430,7 @@ impl Seen {
             picks,
             skips: (e.guard_skips(), e.fuzzy_skips(), e.sinit_stats()),
             english: (e.english_reverted(), e.english_split(), e.english_auto_point(), e.english_auto_event().cloned()),
+            raw: (e.english_shadow(), e.english_record().to_string()),
             digits: (e.digits_shown(), e.digits_emitted(), e.digits_syls(), e.late_keys()),
             syllables: (e.syllables().to_vec(), e.pending_units()),
             full_width: e.full_width(),
@@ -449,6 +453,7 @@ impl Seen {
             ("the rerank's choices", self.picks == o.picks),
             ("the skip counts", self.skips == o.skips),
             ("the English hooks", self.english == o.english),
+            ("the raw keys", self.raw == o.raw),
             ("the digit hooks", self.digits == o.digits),
             ("the syllables", self.syllables == o.syllables),
             ("the learned records", self.learned == o.learned),
@@ -527,8 +532,8 @@ impl Used {
     /// The new engine it must equal once it is switched: `e` with the same settings and a copy of what was learned.
     fn twin(&mut self, e: Engine) -> Used {
         self.settings.read_back(&self.e);
-        // Opening the file prunes the faded records; an engine that only appended today still holds them. The same prune on this side makes the premise
-        // (equal records) one that can be checked.
+        // An accepted difference, taken out here so that the records can be compared: opening a file drops the records that have faded below the floor,
+        // and a switched engine keeps them until its next full rewrite (docs/spec/learning.md §5.6). They are too weak to be read.
         self.e.learner.prune(TODAY);
         let t = Used::new(e, self.settings.clone(), self.dir.copy());
         assert!(t.e.learner().records() == self.e.learner().records(), "premise: the file holds what the engine learned");
@@ -784,6 +789,34 @@ fn the_table_is_built_once_whoever_comes_first() {
     }
 }
 
+/// The table of the layout left behind is freed by the call, whatever read it before: the front end, the caches, a composition.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "real models and many decodes: release build only")]
+fn leaving_a_layout_frees_its_table() {
+    let parts = Parts::default();
+    for from in [Layout::Flypy, Layout::Pinyin] {
+        for to in LAYOUTS.into_iter().filter(|&to| to != from) {
+            let mut e = parts.usual(from);
+            sentence(&mut e);
+            e.key(Key::ch('n', 0)).unwrap();
+            let held: Box<dyn Fn() -> bool> = match from {
+                Layout::Flypy => {
+                    let w = Arc::downgrade(&e.lex.toneless_cell());
+                    Box::new(move || w.upgrade().is_some())
+                }
+                _ => {
+                    let w = Arc::downgrade(&e.pattern_index().unwrap());
+                    Box::new(move || w.upgrade().is_some())
+                }
+            };
+            assert!(held(), "premise: the table is there");
+            e.set_layout(to);
+            assert!(!held(), "{} to {}: the table is freed", name(from), name(to));
+            assert_eq!(e.zhuyin_caches.capacity(), 0);
+        }
+    }
+}
+
 /// Two switches in a row while the first thread is still at work: no second thread, and the first key builds the second table itself.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "real models and many decodes: release build only")]
@@ -808,6 +841,424 @@ fn one_thread_at_a_time() {
         e.table_thread.take().unwrap().join().unwrap();
         assert!(has_table(&e, first) && !has_table(&e, second) && builds(&e) == 3);
     }
+}
+
+// ---- every field a switch has to reset, kept from being reset ----
+
+/// What the comparison says when a field keeps its value through a switch.
+#[derive(Clone, Copy)]
+enum Expect {
+    /// The life with this seed is different.
+    Noticed(u64),
+    /// Nothing is, in the lives with these seeds, where the field did hold something: the reason why not.
+    Same(&'static [u64], &'static str),
+    /// The field holds nothing at a switch: the reason.
+    Empty(&'static str),
+}
+
+/// A life made for a field that random typing seldom fills: the layouts it is lived in, the settings that are not the usual ones, the left text and the
+/// keys before the switch, and the first keys after it.
+struct Made {
+    route: &'static [Layout],
+    set: &'static [(&'static str, u32)],
+    left: &'static str,
+    keys: &'static str,
+    then: &'static str,
+}
+
+const AWAY: &[Layout] = &[Layout::Standard, Layout::Eten];
+/// Away and back: what only the standard layout reads is read again.
+const BACK: &[Layout] = &[Layout::Standard, Layout::Eten, Layout::Standard];
+
+const fn made(route: &'static [Layout], set: &'static [(&'static str, u32)], left: &'static str, keys: &'static str, then: &'static str) -> Made {
+    Made { route, set, left, keys, then }
+}
+
+/// Their seeds start at `MADE_FROM`.
+const MADE: &[Made] = &[
+    /* 0 a tone on a syllable that is not complete */ made(AWAY, &[("key_scheme", 1), ("english", 0)], "", "a3", ""),
+    /* 1 the backtick that waits for its symbol */ made(AWAY, &[("key_scheme", 1)], "", "`", ""),
+    /* 2 two unfinished units */ made(AWAY, &[("abbreviation", 1)], "", "sc", ""),
+    /* 3 the punctuation popup */ made(&[Layout::Flypy, Layout::Pinyin], &[], "", "`", ""),
+    /* 4 the prediction row, entered */ made(AWAY, &[("pred_async", 0)], "我們", "s\t", ""),
+    /* 5 an item of the row taken */ made(BACK, &[("pred_async", 0)], "我們", "s\t\n", "su3"),
+    /* 6 word spans without a model */ made(AWAY, &[(NO_MODEL, 1)], "", "su3cl3", ""),
+    /* 7 a short word */ made(BACK, &[], "", "ai ", "↓"),
+    /* 8 the key after it */ made(BACK, &[], "", "ai s", "↓"),
+    /* 9 a key twice in one column */ made(BACK, &[], "", "spee", "ch "),
+    /* 10 a key out of column order */ made(BACK, &[], "", "ls", "ji "),
+    /* 11 a syllable closed at a decision point */ made(BACK, &[("english_auto", 0)], "", "speech ", "⎋"),
+    /* 12 English at the closing key */ made(BACK, &[], "", "speech ", "⎋"),
+    /* 13 the key after it */ made(BACK, &[], "", "speech s", "⎋"),
+    /* 14 an English run a tone key opened */ made(BACK, &[], "", "cup3", "3"),
+    /* 15 taken back as Zhuyin */ made(BACK, &[], "", "cup3⎋", "dek "),
+    /* 16 a digit token the next syllable may take back */ made(BACK, &[], "", ".u", "3"),
+    /* 17 one it did not take */ made(BACK, &[], "", ".u⌫", "3"),
+    /* 18 a syllable out of digits in a row */ made(BACK, &[], "我們走", "817", "3"),
+    /* 19 a syllable the digit keys closed */ made(BACK, &[], "", "84", "↓"),
+    /* 20 the key after it */ made(BACK, &[], "", "84s", "↓"),
+    /* 21 a mixed word split at the closing key */ made(BACK, &[], "", "Kek ", "⌫"),
+    /* 22 Up pressed once */ made(BACK, &[("key_scheme", 1)], "", "su3↑", "↑"),
+    /* 23 a word forgotten */ made(BACK, &[("prediction", 0)], "", "su3↓⊠", "su3"),
+    /* 24 a left text not typed after */ made(BACK, &[], "我們", "", "su3"),
+    /* 25 a left text longer than is kept */ made(BACK, &[], LONG, "su3", "su3"),
+    /* 26 a taught word the rerank leaves alone */ made(BACK, &[], "", "gp jo6", ""),
+    /* 27 a fuzzy word it leaves alone */ made(BACK, &[("fuzzy", 15)], "", "y 2l4", ""),
+    /* 28 a taught first character */ made(BACK, &[], "", "5l4ru04u4", ""),
+    /* 29 English typed in the ASCII state */ made(BACK, &[("ascii", 1)], "", "ab", "ⓐGithub "),
+    /* 30 a run a revert opened, then a word that can be split */ made(BACK, &[], "", "cup3", "Kek "),
+];
+/// What the learner knows in a made life: a word, and a character that starts a sentence before ㄐㄧㄢˋ.
+const TAUGHT: &[(&str, &str, &str)] = &[("^>$", "ㄕㄣ-ㄨㄟˊ", "身為"), ("^>ㄐㄧㄢˋ", "ㄓㄠˋ", "照")];
+/// 243 characters.
+const LONG: &str = concat!(
+    "我們今天一起去公園玩，天氣真的非常好呢，想吃什麼就說。",
+    "我們今天一起去公園玩，天氣真的非常好呢，想吃什麼就說。",
+    "我們今天一起去公園玩，天氣真的非常好呢，想吃什麼就說。",
+    "我們今天一起去公園玩，天氣真的非常好呢，想吃什麼就說。",
+    "我們今天一起去公園玩，天氣真的非常好呢，想吃什麼就說。",
+    "我們今天一起去公園玩，天氣真的非常好呢，想吃什麼就說。",
+    "我們今天一起去公園玩，天氣真的非常好呢，想吃什麼就說。",
+    "我們今天一起去公園玩，天氣真的非常好呢，想吃什麼就說。",
+    "我們今天一起去公園玩，天氣真的非常好呢，想吃什麼就說。",
+);
+const MADE_FROM: u64 = 10_000;
+/// In place of a setting: an engine without a language model.
+const NO_MODEL: &str = "no model";
+
+/// A key script: keycaps, capitals for Shift, a few signs for the function keys, and `ⓐ` for leaving the ASCII state.
+fn script(keys: &str) -> Vec<Act> {
+    let key = |c: char| match c {
+        ' ' => Key::new(KeyKind::Space),
+        '\n' => Key::new(KeyKind::Enter),
+        '\t' => Key::new(KeyKind::Tab),
+        '⌫' => Key::new(KeyKind::Backspace),
+        '⎋' => Key::new(KeyKind::Esc),
+        '↑' => Key::new(KeyKind::Up),
+        '↓' => Key::new(KeyKind::Down),
+        '⊠' => Key { modifiers: MOD_COMMAND, ..Key::new(KeyKind::Backspace) },
+        c if c.is_ascii_uppercase() => Key::ch(c.to_ascii_lowercase(), MOD_SHIFT),
+        c => Key::ch(c, 0),
+    };
+    keys.chars().map(|c| if c == 'ⓐ' { Act::Set(setting("ascii"), 0) } else { Act::Key(key(c)) }).collect()
+}
+
+/// One short life: typed in one layout, switched once or twice (then back where it was), typed on. `keep` keeps a field from being reset: its value is
+/// moved into `spare` before the switches and back after them. `at_switch` sees the engine before them. What was seen afterwards, or what is wrong with
+/// it against `expected`.
+fn life(parts: &Parts, seed: u64, keep: Option<(usize, &mut Engine)>, at_switch: &mut dyn FnMut(&Engine), expected: Option<&[Seen]>) -> Result<Vec<Seen>, String> {
+    use Layout::*;
+    let mut rng = Rng(0x11fe_0000 + seed);
+    let made = seed.checked_sub(MADE_FROM).map(|i| &MADE[i as usize]);
+    let mut settings = if made.is_some() { Settings(SETTINGS.iter().map(|s| s.1).collect()) } else { Settings::draw(&mut rng) };
+    let mut before = Vec::new();
+    let route: Vec<Layout> = match made {
+        Some(m) => {
+            m.set.iter().filter(|s| s.0 != NO_MODEL).for_each(|&(k, v)| settings.0[setting(k)] = v);
+            before.push(Act::Left(m.left.into()));
+            before.extend(script(m.keys));
+            m.route.to_vec()
+        }
+        None => {
+            // Mostly from the standard layout, which has the most state of its own, and as often back to it as to another one.
+            let from = [Standard, Eten, Standard, Flypy, Standard, Pinyin][seed as usize % 6];
+            let other = *rng.pick(&LAYOUTS.into_iter().filter(|&l| l != from).collect::<Vec<_>>());
+            if rng.chance(50) { vec![from, other, from] } else { vec![from, other] }
+        }
+    };
+    let bare = made.is_some_and(|m| m.set.iter().any(|s| s.0 == NO_MODEL));
+    let mut e = if bare { Engine::new(&root().join("data/lexicon"), route[0]).unwrap() } else { parts.usual(route[0]) };
+    e.set_today(Some(TODAY));
+    settings.send(&mut e);
+    if made.is_some() {
+        let record = |&(context, reading, word): &(&str, &str, &str)| Record { context: context.into(), reading: reading.split('-').map(String::from).collect(), word: word.into(), weight: 1.0, day: TODAY };
+        e.learner = Learner::from_records(TAUGHT.iter().map(record).collect());
+    } else {
+        let n = 5 + rng.below(30);
+        before = typing(&mut rng, route[0], &mut settings, n);
+        if rng.chance(70) {
+            before.extend(unfinished(&mut rng, route[0], &settings));
+        }
+    }
+    for a in before {
+        act(&mut e, &a);
+    }
+    at_switch(&e);
+    let ids = (e.generation, e.pred_gen);
+    let switch = |e: &mut Engine| route[1..].iter().for_each(|&to| drop(e.set_layout(to)));
+    match keep {
+        None => switch(&mut e),
+        Some((f, spare)) => {
+            spare.layout = route[0];
+            RESET_FIELDS[f].1(&mut e, spare);
+            switch(&mut e);
+            RESET_FIELDS[f].1(&mut e, spare);
+        }
+    }
+    assert_switched(&e, ids, "the switch");
+    let mut acts = script(made.map_or_else(|| *rng.pick(&["", "", "⎋", "⌫", " ", "\n", "3", "↑", "↓", "\t"]), |m| m.then));
+    acts.extend(typing(&mut rng, *route.last().unwrap(), &mut settings, 25));
+    let mut seen = Vec::with_capacity(acts.len() + 1);
+    for i in 0..=acts.len() {
+        let s = if i == 0 { Seen::of(&e, None, Vec::new()) } else { act(&mut e, &acts[i - 1]) };
+        if let Some(d) = expected.and_then(|x| s.differs(&x[i])) {
+            return Err(format!("act {i}: {d}"));
+        }
+        seen.push(s);
+    }
+    Ok(seen)
+}
+
+/// Whether the life with this seed notices that field `f` was kept: a difference, a failed check or a panic.
+fn notices(parts: &Parts, seed: u64, f: usize, spare: &mut Engine, expected: &[Seen]) -> Option<String> {
+    match catch_unwind(AssertUnwindSafe(|| life(parts, seed, Some((f, spare)), &mut |_| {}, Some(expected)))) {
+        Ok(r) => r.err(),
+        Err(p) => Some(p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()),
+    }
+}
+
+/// Runs `job` for 0..n on a few threads, each with loaded parts and a spare engine of its own.
+fn on_threads(n: usize, job: impl Fn(&Parts, usize, &mut Engine) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                let parts = Parts::default();
+                let mut spare = parts.usual(Layout::Standard);
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    job(&parts, i, &mut spare);
+                }
+            });
+        }
+    });
+}
+
+/// For the fields that are empty at most switches: whether the field holds something. The others hold something in every other life.
+const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
+    ("unigram_spans", |e| !e.unigram_spans.is_empty()),
+    ("pend_tone", |e| e.pend_tone.is_some()),
+    ("backtick_leader", |e| e.backtick_leader),
+    ("punct_popup", |e| e.punct_popup.is_some()),
+    ("pend_prev", |e| !e.pend_prev.is_empty()),
+    ("cands", |e| e.cands.is_some()),
+    ("pred_sel", |e| e.pred_sel.is_some()),
+    ("pred_chain", |e| e.pred_chain),
+    ("left", |e| !e.left.is_empty()),
+    ("left_cut", |e| e.left_cut),
+    ("recur_gen", |e| e.recur_gen > 0),
+    ("paused", |e| e.paused),
+    ("sinit", |e| e.sinit != SinitStats::default()),
+    ("guard_skips", |e| e.guard_skips > 0),
+    ("fuzzy_skips", |e| e.fuzzy_skips > 0),
+    ("rerank_job", |e| e.rerank_job.is_some()),
+    ("shadow_key", |e| e.shadow_key.iter().any(Option::is_some)),
+    ("typed", |e| !e.typed.is_empty()),
+    ("revert_point", |e| e.revert_point.is_some()),
+    ("last_short", |e| e.last_short.is_some()),
+    ("pend_dup", |e| e.pend_dup > 0),
+    ("pend_rev", |e| e.pend_rev),
+    ("pend_plain", |e| e.pend_plain),
+    ("last_auto", |e| e.last_auto.is_some()),
+    ("run", |e| !e.run.is_empty()),
+    ("run_ascii", |e| e.run_ascii),
+    ("run_rev", |e| e.run_rev),
+    ("drun", |e| e.drun.is_some()),
+    ("last_digits", |e| e.last_digits.is_some()),
+    ("late", |e| e.late.is_some()),
+    ("late_in", |e| e.late_in.is_some()),
+    ("reread", |e| e.reread.is_some()),
+    ("reread_in", |e| e.reread_in.is_some()),
+    ("flypy", |e| !e.flypy.is_empty()),
+    ("pinyin", |e| !e.pinyin.is_empty()),
+    ("zhuyin_caches", |e| !e.zhuyin_caches.is_empty()),
+    ("shuangpin_fkb", |e| e.shuangpin_fkb.is_some()),
+    ("pattern_index", |e| e.pattern_index.is_some()),
+    ("up_run", |e| e.up_run.is_some()),
+    ("left_fresh", |e| e.left_fresh),
+    ("commit_out", |e| e.commit_out.is_some()),
+    ("ls_now", |e| e.ls_now.is_some()),
+    ("la_now", |e| e.la_now.is_some()),
+    ("ld_now", |e| e.ld_now.is_some()),
+    ("forgot", |e| !e.forgot.is_empty()),
+    ("cap", |e| e.cap.is_some()),
+    ("free", |e| !e.free.is_empty()),
+    ("d_reuse", |e| e.d_reuse.max_kept > 0),
+    ("flypy_cache", |e| !e.flypy_cache.is_empty()),
+    ("pred_dirty", |e| e.pred_dirty),
+    ("space_hold", |e| e.space_hold),
+    ("space_english", |e| e.space_english),
+    ("reverted", |e| e.reverted.is_some()),
+    ("split", |e| e.split),
+    ("auto_point", |e| e.auto_point.is_some()),
+    ("auto_event", |e| e.auto_event.is_some()),
+    ("noop", |e| e.noop),
+    ("eaten", |e| e.eaten),
+    ("depth", |e| e.depth != 0),
+    ("d_shown", |e| e.d_shown != 0),
+    ("d_emitted", |e| e.d_emitted != 0),
+];
+
+fn holds(field: &str) -> fn(&Engine) -> bool {
+    HOLDS.iter().find(|h| h.0 == field).map_or(|_| true, |h| h.1)
+}
+
+/// Every field in the order of `RESET_FIELDS`, with what the comparison says when the switch does not reset it. A field nobody would notice is reset
+/// all the same: one rule for all of them, and its reason may stop being true. `search_lives` finds the seeds.
+const EXPECT: &[(&str, Expect)] = &[
+    ("path", Expect::Noticed(10021)),
+    ("unigram_spans", Expect::Same(&[10006], "read only with a composition, and the first decode of one writes it again")),
+    ("syls", Expect::Noticed(10005)),
+    ("cursor", Expect::Noticed(10005)),
+    ("pend", Expect::Noticed(10000)),
+    ("pend_tone", Expect::Noticed(10000)),
+    ("backtick_leader", Expect::Noticed(10001)),
+    ("punct_popup", Expect::Noticed(10003)),
+    ("pend_prev", Expect::Noticed(10002)),
+    ("fixed", Expect::Noticed(10005)),
+    ("display", Expect::Noticed(10005)),
+    ("cands", Expect::Noticed(10023)),
+    ("pred", Expect::Noticed(10004)),
+    ("pred_sel", Expect::Noticed(10004)),
+    ("pred_chain", Expect::Same(&[10005], "the next key takes it, and only an item of the row sets it again")),
+    ("pred_gen", Expect::Noticed(10000)),
+    ("pred_live", Expect::Noticed(10000)),
+    ("pred_owed", Expect::Noticed(10002)),
+    ("pred_job", Expect::Noticed(10002)),
+    ("left", Expect::Same(&[10004, 10024], "the next key on an empty composition clears the left text again, `left_fresh` being reset by the same switch")),
+    ("left_full", Expect::Noticed(10004)),
+    ("left_cut", Expect::Same(&[10025], "goes with the left text, which the next key clears again")),
+    ("recur", Expect::Noticed(10004)),
+    ("recur_gen", Expect::Same(&[10004, 10024], "a version number in the tags of the decode caches, which the switch empties")),
+    ("paused", Expect::Same(&[1, 11], "the next key on an empty composition clears it")),
+    ("sinit", Expect::Noticed(10028)),
+    ("guard_skips", Expect::Noticed(10026)),
+    ("fuzzy_skips", Expect::Noticed(10027)),
+    ("generation", Expect::Noticed(10000)),
+    ("rerank_job", Expect::Noticed(10018)),
+    ("shadow_key", Expect::Noticed(10004)),
+    ("typed", Expect::Noticed(10004)),
+    ("revert_point", Expect::Same(&[10014, 10030], "read only with an English run, and the first key of a run drops it")),
+    ("last_short", Expect::Same(&[10007, 10011], "names a unit of a composition that is gone, and the next key takes it")),
+    ("pend_dup", Expect::Noticed(10009)),
+    ("pend_rev", Expect::Noticed(10010)),
+    ("pend_plain", Expect::Noticed(10015)),
+    ("last_auto", Expect::Same(&[10012], "names a unit of a composition that is gone, and the next key takes it")),
+    ("run", Expect::Noticed(10014)),
+    ("run_ascii", Expect::Noticed(10029)),
+    ("run_rev", Expect::Noticed(10030)),
+    ("drun", Expect::Noticed(28)),
+    ("last_digits", Expect::Same(&[10018, 10019], "the next key takes or resets it before anything reads it")),
+    ("late", Expect::Noticed(10016)),
+    ("late_in", Expect::Same(&[10017], "the next key takes or resets it before anything reads it")),
+    ("reread", Expect::Same(&[10018], "names a unit of a composition that is gone, and the next key takes it")),
+    ("reread_in", Expect::Empty("the key that takes it gives it back or drops it before it returns")),
+    ("flypy", Expect::Noticed(3)),
+    ("pinyin", Expect::Noticed(11)),
+    ("zhuyin_caches", Expect::Same(&[10007, 10018], "tagged with all it was worked out from, so a hit is right and a miss is thrown away; reset for the memory")),
+    ("flypy_cache", Expect::Same(&[3, 9], "tagged like `zhuyin_caches`")),
+    ("layout", Expect::Noticed(10000)),
+    ("shuangpin_fkb", Expect::Noticed(10003)),
+    ("pattern_index", Expect::Noticed(5)),
+    ("up_run", Expect::Same(&[10022], "every other key drops it, and it names the units and the cursor it is about")),
+    ("left_fresh", Expect::Same(&[10024], "the left text it speaks for is gone, so keeping it and clearing it come to the same")),
+    ("commit_out", Expect::Empty("the key or pick that sets it takes it into its output")),
+    ("ls_now", Expect::Same(&[10008], "the next key takes or resets it before anything reads it")),
+    ("la_now", Expect::Same(&[10013], "the next key takes or resets it before anything reads it")),
+    ("ld_now", Expect::Same(&[10020], "the next key takes or resets it before anything reads it")),
+    ("forgot", Expect::Same(&[10023], "the next key takes or resets it before anything reads it")),
+    ("cap", Expect::Empty("the key or pick that takes the snapshot uses it up")),
+    ("free", Expect::Same(&[10007, 10018], "read only with a composition, and the first decode of one writes it again")),
+    ("d_reuse", Expect::Same(&[28, 62], "the first key of a digit run empties it")),
+    ("pred_dirty", Expect::Empty("the key or pick that sets it uses it up")),
+    ("space_hold", Expect::Empty("set only around the inner handling of one Space")),
+    ("space_english", Expect::Same(&[10012, 10021], "reset before the one place that reads it")),
+    ("reverted", Expect::Noticed(10012)),
+    ("split", Expect::Noticed(10021)),
+    ("auto_point", Expect::Noticed(10011)),
+    ("auto_event", Expect::Noticed(10012)),
+    ("noop", Expect::Same(&[2, 13], "the next key takes or resets it before anything reads it")),
+    ("eaten", Expect::Same(&[100], "the next key takes or resets it before anything reads it")),
+    ("depth", Expect::Empty("back at 0 when a key returns")),
+    ("d_shown", Expect::Noticed(10016)),
+    ("d_emitted", Expect::Noticed(10016)),
+];
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "real models and many decodes: release build only")]
+fn each_field_kept_through_a_switch_is_noticed_or_has_a_reason() {
+    assert!(EXPECT.iter().map(|e| e.0).eq(RESET_FIELDS.iter().map(|f| f.0)), "`EXPECT` names the fields of `RESET_FIELDS`, in the same order");
+    let mut seeds: Vec<u64> = EXPECT.iter().flat_map(|(_, x)| match x {
+        Expect::Noticed(seed) => vec![*seed],
+        Expect::Same(seeds, _) => seeds.to_vec(),
+        Expect::Empty(_) => Vec::new(),
+    }).collect();
+    seeds.sort_unstable();
+    seeds.dedup();
+    let lives: Vec<OnceLock<(Vec<bool>, Vec<Seen>)>> = seeds.iter().map(|_| OnceLock::new()).collect();
+    on_threads(seeds.len(), |parts, i, _| {
+        let mut held = Vec::new();
+        let seen = life(parts, seeds[i], None, &mut |e| held = RESET_FIELDS.iter().map(|f| holds(f.0)(e)).collect(), None).unwrap();
+        assert!(lives[i].set((held, seen)).is_ok());
+    });
+    let of = |seed: u64| lives[seeds.binary_search(&seed).unwrap()].get().unwrap();
+    let wrong = Mutex::new(Vec::new());
+    on_threads(EXPECT.len(), |parts, f, spare| {
+        let (field, expect) = &EXPECT[f];
+        let say = |what: String| wrong.lock().unwrap().push(format!("{field}: {what}"));
+        match expect {
+            Expect::Noticed(seed) => {
+                if notices(parts, *seed, f, spare, &of(*seed).1).is_none() {
+                    say(format!("life {seed} does not notice"));
+                }
+            }
+            Expect::Same(seeds, why) => {
+                for seed in *seeds {
+                    if !of(*seed).0[f] {
+                        say(format!("empty in life {seed}"));
+                    } else if let Some(d) = notices(parts, *seed, f, spare, &of(*seed).1) {
+                        say(format!("life {seed} notices, against \"{why}\": {d}"));
+                    }
+                }
+            }
+            Expect::Empty(why) => {
+                if let Some(i) = lives.iter().position(|l| l.get().unwrap().0[f]) {
+                    say(format!("not empty in life {}, against \"{why}\"", seeds[i]));
+                }
+            }
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Tool: for every field the lives where it holds something at the switch and the first one that notices it is kept, to fill `EXPECT` in with.
+/// `SHANJIE_LIVES`: how many random lives (300), `SHANJIE_TRIES`: in how many of those that hold the field it is kept (12).
+#[test]
+#[ignore = "a tool: prints, asserts nothing"]
+fn search_lives() {
+    let number = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (random, tries) = (number("SHANJIE_LIVES", 300), number("SHANJIE_TRIES", 12));
+    let seed = |i: usize| if i < MADE.len() { MADE_FROM + i as u64 } else { (i - MADE.len()) as u64 };
+    let n = random + MADE.len();
+    let lives: Vec<OnceLock<(Vec<bool>, Vec<Seen>)>> = (0..n).map(|_| OnceLock::new()).collect();
+    let t = Instant::now();
+    on_threads(n, |parts, i, _| {
+        let mut held = Vec::new();
+        let seen = life(parts, seed(i), None, &mut |e| held = RESET_FIELDS.iter().map(|f| holds(f.0)(e)).collect(), None).unwrap();
+        assert!(lives[i].set((held, seen)).is_ok());
+    });
+    println!("{n} lives as they are: {:.1} s", t.elapsed().as_secs_f64());
+    on_threads(RESET_FIELDS.len(), |parts, f, spare| {
+        let with: Vec<usize> = (0..n).filter(|&i| lives[i].get().unwrap().0[f]).collect();
+        let hit = with.iter().take(tries).find_map(|&i| notices(parts, seed(i), f, spare, &lives[i].get().unwrap().1).map(|d| (seed(i), d)));
+        let seeds: Vec<u64> = with.iter().take(6).map(|&i| seed(i)).collect();
+        println!("field {}: held in {} {seeds:?}; {}", RESET_FIELDS[f].0, with.len(), hit.map_or("no difference".into(), |(s, d)| format!("noticed by {s}: {d}")));
+    });
+    println!("all: {:.1} s", t.elapsed().as_secs_f64());
 }
 
 /// Times of what a switch leaves to the thread, and of the call itself. In an idle machine:
