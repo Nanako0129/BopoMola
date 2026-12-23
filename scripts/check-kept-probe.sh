@@ -2,7 +2,8 @@
 # No shipping build has the core's `kept-probe` feature (core/Cargo.toml): it lets the hosts' tests read, in numbers, what the engine keeps of the text
 # (docs/spec/privacy.md §5.2). Two checks, nothing is built:
 # 1. every package that links the core, with the features cargo would build it with, read from the manifests and the lock files;
-# 2. no script, workflow or build file names the feature, so none can turn it on from the command line.
+# 2. no script, workflow or build file names the feature, or uses a flag that turns it on without naming it: `--all-features`, and `--all-targets`, which
+#    also builds the tests with their dev-dependencies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "error: $*" >&2; exit 1; }
@@ -50,7 +51,8 @@ done
 echo "no kept-probe in:$linked"
 
 # Comments and this script's own name are not a use. Manifests are read above, Rust source only asks for the feature.
-named="$(git grep -nI 'kept[-_]probe' -- . ':!*.md' ':!*.rs' ':!*Cargo.toml' ':!scripts/check-kept-probe.sh'; git grep -nI 'kept[-_]probe' -- '*build.rs' || true)"
-named="$(grep -E '^[^:]+:[0-9]+:.*kept[-_]probe' <<< "${named//check-kept-probe.sh/}" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(#|//)' || true)"
-[ -z "$named" ] || fail "a build command names kept-probe:"$'\n'"$named"
-echo "no script, workflow or build file names it"
+turns_on='kept[-_]probe|--all-(features|targets)'
+used="$(git grep -nIE -e "$turns_on" -- . ':!*.md' ':!*.rs' ':!*Cargo.toml' ':!scripts/check-kept-probe.sh'; git grep -nIE -e "$turns_on" -- '*build.rs' || true)"
+used="$(grep -E "^[^:]+:[0-9]+:.*($turns_on)" <<< "${used//check-kept-probe.sh/}" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(#|//)' || true)"
+[ -z "$used" ] || fail "a build command could turn kept-probe on:"$'\n'"$used"
+echo "no script, workflow or build file names it, or uses --all-features or --all-targets"
