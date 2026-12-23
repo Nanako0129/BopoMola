@@ -724,6 +724,7 @@ fn calls() -> Vec<(&'static str, Call)> {
         shanjie_engine_page(1),
         shanjie_engine_set_punct_layout(1),
         shanjie_engine_set_full_width(1),
+        shanjie_engine_set_full_width_keys(0),
         shanjie_engine_set_half_punct(1),
         shanjie_engine_set_abbreviation(1),
         shanjie_engine_set_candidate_length_cap(1),
