@@ -2772,6 +2772,48 @@ fn english_raw_preedit_hot_reload_unfinished_span_and_key_schemes() {
     idle();
 }
 
+/// `EnglishLowerFirst` (docs/spec/english-mixed.md §4.8) hot-reloads in place without a rebuild, holds from the next English run on, and reaches a rebuilt engine.
+#[test]
+fn english_lower_first_hot_reload_and_rebuild() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+    let shift = |c: char| Key { kind: 1, ch: c as u32, modifiers: 1 };
+
+    let mut base = Settings::default(); // key scheme 1: Shift+letter opens a run on an empty composition
+    base.rerank = false;
+    base.prediction = false;
+    let gen0 = engine::apply_settings_in_place(&base);
+    let eng_gen0 = probe::eng_gen();
+    let a = owner(340);
+    check(key(a, shift('b')).preedit == w("B"), "off by default");
+
+    let mut lower = base.clone();
+    lower.english_lower_first = true;
+    check(!engine::affects_rebuild(&base, &lower), "EnglishLowerFirst never triggers rebuild");
+    check(engine::affects_w3_english_setter(&base, &lower) && engine::affects_anything(&base, &lower), "EnglishLowerFirst is an English setter");
+    let gen1 = engine::apply_settings_in_place(&lower);
+    check(gen1 > gen0 && probe::eng_gen() == eng_gen0, "EnglishLowerFirst hot-reloads without rebuild");
+    check(type_keys(a, "u g").preedit == w("Bug"), "the open run keeps the setting it opened with");
+    check(key(a, kind(ENTER)).commit == w("Bug"), "and is sent as shown");
+    check(key(a, shift('b')).preedit == w("b") && type_keys(a, "u g").preedit == w("bug"), "the next run is lower case");
+    check(key(a, kind(ENTER)).commit == w("bug"), "and is sent as shown");
+    engine::release(a);
+
+    let src = Direct::with(0, true);
+    // SAFETY: live engine exclusive to this thread.
+    let shared = unsafe { engine::share(src.0) }.need("shared parts");
+    let rebuilt = engine::rebuild_from_shared(&shared, repo_root(), &lower).need("rebuild");
+    engine::install_rebuilt(rebuilt, &lower);
+    let b = owner(341);
+    check(key(b, shift('b')).preedit == w("b"), "a rebuilt engine has the setting");
+    engine::release(b);
+
+    restore_test_baseline();
+    idle();
+}
+
 /// SHUANGPIN-SCHEME-2 (SEC-02): the Double Pinyin scheme follows the payload read outside `SHARED` on every path. A custom scheme set in
 /// place while a rebuilt engine is parked behind a composition reaches both engines, so promotion keeps it (and leaves the window
 /// closed); a custom scheme the core refuses (bad JSON, empty) falls back to Microsoft and never keeps the earlier custom scheme.

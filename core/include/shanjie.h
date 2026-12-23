@@ -502,6 +502,12 @@ int32_t shanjie_engine_set_english_overwrite(ShanjieEngine *engine, uint32_t ena
 // (rule 11) (docs/spec/english-mixed.md §17).
 // Returns a snapshot without committing or resetting composition. Codes as set_english_overwrite; invalid values leave state unchanged.
 int32_t shanjie_engine_set_english_raw_preedit(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
+// set_english_lower_first 0 or 1 (2 otherwise, state unchanged), default 0 at engine creation, codes as set_english_overwrite. With 1 (and set_english(1))
+//   the letter of the SHIFT+letter that opens an English run is lower case, in preedit and in what is sent: SHIFT+B u g is `bug`. A run with another
+//   upper-case letter keeps it (`API`), and the official writings (`GitHub`), the mixed words (`K` + reading), the ASCII state, CapsLock and every key that
+//   opens no run are as with 0 (docs/spec/english-mixed.md §4.8). Returns a snapshot, the output before the call: a run already open keeps the
+//   setting it opened with. Call it after every engine creation, like set_english.
+int32_t shanjie_engine_set_english_lower_first(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out);
 // Read-only UTF-16 range, in the current preedit, of the unfinished Zhuyin syllable(s) as displayed: their symbols, or their
 // raw keys with set_english_raw_preedit. A shell can count the range as one syllable however it is shown (the macOS browser
 // first-syllable rule, docs/spec/prediction.md §9.2). Both outputs are 0 without unfinished Zhuyin (an open English run is excluded).

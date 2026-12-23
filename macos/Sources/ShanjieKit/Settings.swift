@@ -65,7 +65,7 @@ public final class SettingsHost {
         let bools: [(BoolSetting, Bool)] = [
             (.prediction, shell.predictionOn), (.simplifiedOutput, shell.simplifiedOutputOn), (.speedFirst, shell.speedFirstOn),
             (.browserFirstSyllable, shell.browserFirstSyllableOn), (.abbreviation, shell.abbreviationOn),
-            (.english, shell.englishOn), (.englishRawPreedit, shell.englishRawPreeditOn), (.tone3, shell.tone3On),
+            (.english, shell.englishOn), (.englishRawPreedit, shell.englishRawPreeditOn), (.englishLowerFirst, shell.englishLowerFirstOn), (.tone3, shell.tone3On),
             (.englishOverwrite, shell.englishOverwriteOn), (.englishKeyOrder, shell.englishKeyOrderOn),
             (.englishReversalGuard, shell.englishReversalGuardOn), (.demote, shell.demoteOn), (.rerank, shell.rerankOn),
             (.acgPack, shell.acgPackOn), (.quotePack, shell.quotePackOn), (.itPack, shell.itPackOn), (.beautyPack, shell.beautyPackOn),
@@ -78,6 +78,7 @@ public final class SettingsHost {
         s.browserFirstSyllableEnabled = shell.browserFirstSyllableEnabled
         s.englishEnabled = shell.englishEnabled
         s.englishRawPreeditEnabled = shell.englishRawPreeditEnabled
+        s.englishLowerFirstEnabled = shell.englishLowerFirstEnabled
         s.fuzzyFlags = shell.fuzzyFlags
         s.fuzzySoundEnabled = shell.fuzzySoundEnabled
         s.candidateForwardEnabled = shell.candidateForwardEnabled
@@ -221,6 +222,7 @@ public final class SettingsHost {
         case .abbreviation: shell.applyAbbreviation(on)
         case .english: shell.applyEnglish(on)
         case .englishRawPreedit: shell.applyEnglishRawPreedit(on)
+        case .englishLowerFirst: shell.applyEnglishLowerFirst(on)
         case .tone3: shell.applyTone3(on)
         case .englishOverwrite: shell.applyEnglishOverwrite(on)
         case .englishKeyOrder: shell.applyEnglishKeyOrder(on)

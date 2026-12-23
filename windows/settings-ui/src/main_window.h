@@ -162,6 +162,8 @@ private:
         ToggleBinding englishToggle{};
         ToggleBinding engRawPreeditToggle{};
         winrt::Microsoft::UI::Xaml::Controls::TextBlock engRawPreeditSubtitle{nullptr};
+        ToggleBinding engLowerFirstToggle{};
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock engLowerFirstSubtitle{nullptr};
         ToggleBinding engRevGuardToggle{};
         ToggleBinding engKeyOrderToggle{};
         ToggleBinding engOverwriteToggle{};

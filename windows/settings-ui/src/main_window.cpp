@@ -624,6 +624,17 @@ void MainWindow::UpdateDynamicControls() {
                 L"先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字；Backspace 一次刪一個畫面上的按鍵。Enter 或離開輸入欄位時送出畫面上的文字。");
         }
     }
+    // docs/spec/english-mixed.md §4.8: wherever Shift+letter opens an English run.
+    setToggleEnabled(m_ctrls.engLowerFirstToggle, s.english && ((stdLayout && !s.abbreviation) || s.layout == 2));
+    if (m_ctrls.engLowerFirstSubtitle) {
+        if (msScheme && stdLayout) {
+            m_ctrls.engLowerFirstSubtitle.Text(
+                L"按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。微軟注音按鍵習慣下，組字區有字時按 Shift＋字母是插入一個大寫字母，不受這個設定影響。");
+        } else {
+            m_ctrls.engLowerFirstSubtitle.Text(
+                L"按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。");
+        }
+    }
     setToggleEnabled(m_ctrls.engKeyOrderToggle, stdLayout && s.english);
     setToggleEnabled(m_ctrls.engRevGuardToggle, stdLayout && s.english && s.english_key_order);
     setToggleEnabled(m_ctrls.engOverwriteToggle, stdLayout && s.english);
@@ -1777,6 +1788,29 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             L"",
             rightPanel,
             &m_ctrls.engRawPreeditSubtitle));
+    }
+    {
+        auto lowerFirstBinding = MakeToggle(
+            336,
+            L"Shift＋字母開始的英文，首字母用小寫",
+            s.english_lower_first,
+            [&s](bool on) {
+                s.english_lower_first = on;
+                sj_settings_write_dword("EnglishLowerFirst", on ? 1u : 0u);
+            });
+        m_ctrls.engLowerFirstToggle = lowerFirstBinding;
+
+        muxc::StackPanel rightPanel;
+        rightPanel.Orientation(muxc::Orientation::Horizontal);
+        rightPanel.Spacing(12.0);
+        rightPanel.Children().Append(lowerFirstBinding.stateLabel);
+        rightPanel.Children().Append(lowerFirstBinding.toggle);
+
+        root.Children().Append(MakeSettingCard(
+            L"Shift＋字母開始的英文，首字母用小寫",
+            L"",
+            rightPanel,
+            &m_ctrls.engLowerFirstSubtitle));
     }
     root.Children().Append(MakeBoolToggleCard(
         L"快打時鍵序顛倒不當英文",

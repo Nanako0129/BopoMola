@@ -307,6 +307,12 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_english_raw_preedit(handle, on ? 1 : 0, &out), out)
     }
 
+    /// The letter of the Shift+letter that opens an English run is lower case (docs/spec/english-mixed.md §4.8).
+    func setEnglishLowerFirst(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_english_lower_first(handle, on ? 1 : 0, &out), out)
+    }
+
     /// zhen-revert: whether a key typed over the symbol already in its column reverts the unfinished syllable to the raw keys as
     /// English (the core's default is true); returns the snapshot. Sent to every engine `Shell.build()` makes.
     func setEnglishOverwrite(_ on: Bool) -> CoreResult {

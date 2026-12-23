@@ -273,6 +273,8 @@ public final class MemorySpacingStore: SpacingStore {
 public protocol EnglishStore: AnyObject {
     var english: Bool? { get set }
     var englishRawPreedit: Bool? { get set }
+    /// Whether the letter of the Shift+letter that opens an English run is lower case (docs/spec/english-mixed.md §4.8); `nil` means never chosen, which is false.
+    var englishLowerFirst: Bool? { get set }
     /// The choice under it (docs/spec/english-mixed.md §11): a key typed over the symbol already in its column is English
     /// (`ok`, `rust`, `gta6`). `nil` means never chosen, which is false (docs/spec/english-mixed.md §10.1; true earlier).
     var englishOverwrite: Bool? { get set }
@@ -289,12 +291,14 @@ public protocol EnglishStore: AnyObject {
 public final class MemoryEnglishStore: EnglishStore {
     public var english: Bool?
     public var englishRawPreedit: Bool?
+    public var englishLowerFirst: Bool?
     public var englishOverwrite: Bool?
     public var englishKeyOrder: Bool?
     public var englishReversalGuard: Bool?
-    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil, rawPreedit: Bool? = nil) {
+    public init(_ english: Bool? = nil, overwrite: Bool? = nil, keyOrder: Bool? = nil, reversalGuard: Bool? = nil, rawPreedit: Bool? = nil, lowerFirst: Bool? = nil) {
         self.english = english
         self.englishRawPreedit = rawPreedit
+        self.englishLowerFirst = lowerFirst
         self.englishOverwrite = overwrite
         self.englishKeyOrder = keyOrder
         self.englishReversalGuard = reversalGuard
@@ -843,6 +847,7 @@ public final class Shell {
     /// switch it ships (the app shows it).
     private(set) var englishOn = false
     private(set) var englishRawPreeditOn = false
+    private(set) var englishLowerFirstOn = false
     /// docs/spec/english-mixed.md §11: whether a key typed over the symbol already in its column is English (default false since
     /// docs/spec/english-mixed.md §10.1: `UserDefaults` key `englishOverwrite`, absent is false); sent to every
     /// engine `build()` makes. Only matters while `englishOn`.
@@ -1274,6 +1279,8 @@ public final class Shell {
     var englishEnabled: Bool { mode == .standard || mode == .flypy }
     /// docs/spec/english-mixed.md §17: raw-key display is a Zhuyin shadow feature (standard layout, English mixing on, abbreviation off).
     var englishRawPreeditEnabled: Bool { mode == .standard && englishOn && !abbreviationOn }
+    /// docs/spec/english-mixed.md §4.8: wherever Shift+letter opens an English run (Flypy ignores the abbreviation switch).
+    var englishLowerFirstEnabled: Bool { englishOn && (mode == .flypy || (mode == .standard && !abbreviationOn)) }
     /// The four fuzzy sound-pair checkboxes: disabled in Pinyin, which has built-in tolerant fuzzy matching (`effective_fuzzy_for` == 0).
     var fuzzySoundEnabled: Bool { mode != .pinyin }
     /// 從游標右側選字 changes Zhuyin composition only (`standard` / `eten`); Flypy and Pinyin keep their own candidate rows,
@@ -1539,6 +1546,7 @@ public final class Shell {
         spacingOn = spacingStore.spacing == true
         self.englishStore = englishStore
         englishRawPreeditOn = englishStore.englishRawPreedit ?? false
+        englishLowerFirstOn = englishStore.englishLowerFirst ?? false
         englishOn = englishStore.english ?? true // docs/spec/english-mixed.md §1.1, §11: on unless the person turned it off (a saved value wins)
         englishOverwriteOn = englishStore.englishOverwrite ?? false // docs/spec/english-mixed.md §10.1: was true
         englishKeyOrderOn = englishStore.englishKeyOrder ?? true // zhen-revert: was false; a saved false stays false
@@ -1648,6 +1656,10 @@ public final class Shell {
 
     func applyEnglishRawPreedit(_ on: Bool) {
         if let o = owner { o.applyEnglishRawPreedit(on) } else { dropOnFailure(setEnglishRawPreedit(on)) }
+    }
+
+    func applyEnglishLowerFirst(_ on: Bool) {
+        if let o = owner { o.applyEnglishLowerFirst(on) } else { dropOnFailure(setEnglishLowerFirst(on)) }
     }
 
     func applyEnglish(_ on: Bool) {
@@ -1886,6 +1898,14 @@ public final class Shell {
         englishStore.englishRawPreedit = on
         defer { changed() }
         return engine?.setEnglishRawPreedit(on)
+    }
+
+    /// Stored, and sent to the engine: it holds from the next English run on, so the snapshot is what is shown already.
+    func setEnglishLowerFirst(_ on: Bool) -> CoreResult? {
+        englishLowerFirstOn = on
+        englishStore.englishLowerFirst = on
+        defer { changed() }
+        return engine?.setEnglishLowerFirst(on)
     }
 
     /// The menu's choice (docs/spec/english-mixed.md §1.1, §11): stored, and sent to the engine; the snapshot is for the caller to show (turning
@@ -2447,6 +2467,9 @@ public final class Shell {
         }
         if case .failed(let c) = e.setEnglishRawPreedit(englishRawPreeditOn) {
             Log.shell.error("shanjie_engine_set_english_raw_preedit failed, code \(c)")
+        }
+        if case .failed(let c) = e.setEnglishLowerFirst(englishLowerFirstOn) {
+            Log.shell.error("shanjie_engine_set_english_lower_first failed, code \(c)")
         }
         // And the overwrite choice (docs/spec/english-mixed.md §11), every time for the same reason.
         if case .failed(let c) = e.setEnglishOverwrite(englishOverwriteOn) {
@@ -3218,6 +3241,14 @@ public final class Session {
 
     func applyEnglishRawPreedit(_ on: Bool) {
         switch shell.setEnglishRawPreedit(on) {
+        case .ok(let o)? where shell.owner === self: apply(o)
+        case .failed(let c)?: _ = fail(c)
+        default: break
+        }
+    }
+
+    func applyEnglishLowerFirst(_ on: Bool) {
+        switch shell.setEnglishLowerFirst(on) {
         case .ok(let o)? where shell.owner === self: apply(o)
         case .failed(let c)?: _ = fail(c)
         default: break

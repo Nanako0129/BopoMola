@@ -557,6 +557,17 @@ static int run_english(const char *dir) {
   o = 0;
   CHECK(1044, shanjie_engine_set_english_raw_preedit(e, 0, &o) == 0 && o != 0);
   shanjie_output_free(o);
+  /* set_english_lower_first (docs/spec/english-mixed.md §4.8) has the codes of set_english_overwrite. */
+  o = 0;
+  CHECK(1045, shanjie_engine_set_english_lower_first(0, 1, &o) == 1 && o == 0);
+  CHECK(1046, shanjie_engine_set_english_lower_first(e, 1, 0) == 1);
+  o = &dummy;
+  CHECK(1047, shanjie_engine_set_english_lower_first(e, 2, &o) == 2 && o == 0);
+  CHECK(1048, shanjie_engine_set_english_lower_first(e, 1, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1049, shanjie_engine_set_english_lower_first(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
   {
     uint32_t start = 42, len = 42;
     CHECK(1060, shanjie_engine_unfinished_span(e, &start, &len) == 0 && start == 0 && len == 0);

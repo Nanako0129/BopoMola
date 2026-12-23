@@ -45,6 +45,7 @@ struct SettingsData {
     bool english_key_order = true;
     bool english_overwrite = false;
     bool english_raw_preedit = false;
+    bool english_lower_first = false;
     bool shift_toggle = true;
     uint8_t shift_side = 0;
     bool cjk_spacing = false;
@@ -213,6 +214,7 @@ inline AppState LoadInitialState() {
         if (auto* p = s->Get("english_key_order")) dst.english_key_order = p->AsBool(true);
         if (auto* p = s->Get("english_overwrite")) dst.english_overwrite = p->AsBool(false);
         if (auto* p = s->Get("english_raw_preedit")) dst.english_raw_preedit = p->AsBool(false);
+        if (auto* p = s->Get("english_lower_first")) dst.english_lower_first = p->AsBool(false);
         if (auto* p = s->Get("shift_toggle")) dst.shift_toggle = p->AsBool(true);
         if (auto* p = s->Get("shift_side")) dst.shift_side = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("cjk_spacing")) dst.cjk_spacing = p->AsBool(false);

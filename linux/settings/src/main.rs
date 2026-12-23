@@ -32,6 +32,8 @@ const SHUANGPIN_BUILTIN_LABELS: &[&str] = &["微軟雙拼", "國標雙拼"];
 const SHUANGPIN_ALL_LABELS: &[&str] = &["微軟雙拼", "國標雙拼", "自訂"];
 /// Format-neutral note for custom Double Pinyin import (LINUX-W2-PARITY §3.4).
 const SHUANGPIN_NOTE: &str = "可匯入雙拼 JSON、INI、YAML 或善解 JSON 方案檔（64 KB 以內）。切回內建方案時保留匯入的檔案；按「恢復預設」才刪除並改回微軟雙拼。";
+/// Note for `EnglishLowerFirst` (docs/spec/english-mixed.md §4.8): macOS `SettingsModel.englishLowerFirstNote`, and what key scheme 1 does instead.
+const ENGLISH_LOWER_FIRST_NOTE: &str = "按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。微軟注音按鍵習慣下，組字區有字時按 Shift＋字母是插入一個大寫字母，不受這個設定影響。";
 /// Note for `EnglishRawPreedit`, matching macOS `SettingsModel.englishRawPreeditNote`.
 const ENGLISH_RAW_PREEDIT_NOTE: &str = "先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字；Backspace 一次刪一個畫面上的按鍵。Enter 或離開輸入欄位時送出畫面上的文字。";
 /// Note for `CandidateForward` (docs/spec/keys-and-composition.md §6.1).
@@ -1037,6 +1039,8 @@ fn build(app: &adw::Application) {
     info(&r, "打英文不用切換輸入法：打的字不可能是注音時直接變成英文，留在組字區；按空白才發現音節不存在（例如 so）也一樣，那一種要用 Backspace 修，不能按 Esc 變回注音；數字列的鍵也會打出數字（例如 2026年、3.14）。");
     let r = cx.switch(&g, "未完成音節顯示原始按鍵", ws::VAL_ENGLISH_RAW_PREEDIT, |s| s.english_raw_preedit);
     info(&r, ENGLISH_RAW_PREEDIT_NOTE);
+    let r = cx.switch(&g, "Shift＋字母開始的英文，首字母用小寫", ws::VAL_ENGLISH_LOWER_FIRST, |s| s.english_lower_first);
+    info(&r, ENGLISH_LOWER_FIRST_NOTE);
     let r = cx.switch(&g, "快打時鍵序顛倒不當英文", ws::VAL_ENGLISH_REVERSAL_GUARD, |s| s.english_reversal_guard);
     info(&r, "快打時，同一個字的注音鍵先後顛倒（例如 ㄍㄜˋ 打成 ㄜㄍˋ）照注音處理，不會變成英文。關掉而且「依按鍵順序判斷英文」開著時，ls、mv 這類字不用按 Shift，但快打容易誤觸。");
     let r = cx.switch(&g, "依按鍵順序判斷英文", ws::VAL_ENGLISH_KEY_ORDER, |s| s.english_key_order);
@@ -1395,6 +1399,7 @@ mod tests {
             (ws::VAL_CANDIDATE_FORWARD, 2),
             (ws::VAL_BROWSER_FIRST_SYLLABLE, 2),
             (ws::VAL_ENGLISH_RAW_PREEDIT, 2),
+            (ws::VAL_ENGLISH_LOWER_FIRST, 2),
             (ws::VAL_CJK_SPACING, 2),
             (ws::VAL_SIMPLIFIED_OUTPUT, 2),
             (ws::VAL_PACK_MEDICAL, 2),

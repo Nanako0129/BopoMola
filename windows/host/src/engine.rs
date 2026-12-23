@@ -1128,13 +1128,14 @@ pub(crate) fn chewing_lists(s: &Settings) -> bool {
             || (s.punct_layout >= 3 && !matches!(s.layout.min(3), 2 | 3)))
 }
 
-/// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`).
+/// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`, `EnglishLowerFirst`).
 pub(crate) fn affects_w3_english_setter(old: &Settings, new: &Settings) -> bool {
     old.english != new.english
         || old.english_reversal_guard != new.english_reversal_guard
         || old.english_key_order != new.english_key_order
         || old.english_overwrite != new.english_overwrite
         || old.english_raw_preedit != new.english_raw_preedit
+        || old.english_lower_first != new.english_lower_first
 }
 
 /// Whether `a` and `b` differ in any in-place engine setter active in WIN-W1/W2/W3/W7/W8.
@@ -1238,7 +1239,7 @@ unsafe fn apply_owner_settings_raw(e: *mut ShanjieEngine, s: &CoreSettings) -> b
 
 /// Applies all active in-place setters (`VerticalExpand`, `KeyScheme`, `CandidateForward`, `DemoteSensitive`, `Rerank`, `RerankLevel`,
 /// `Prediction`, `CandidateVertical`, `FuzzyFlags`, `Tone3Sandhi`, `Abbreviation`, `PunctLayout`, `HalfPunct`/`HalfPunctMask`,
-/// `English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`) to a single engine.
+/// `English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`, `EnglishLowerFirst`) to a single engine.
 ///
 /// # Safety
 /// `e` is a live engine handle, used exclusively on the calling thread or under `SHARED`.
@@ -1267,6 +1268,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
     let key_order = u32::from(s.english_key_order);
     let overwrite = u32::from(s.english_overwrite);
     let raw_preedit = u32::from(s.english_raw_preedit);
+    let lower_first = u32::from(s.english_lower_first);
     // SAFETY: caller contract; snapshots returned by setters are freed immediately by `snap`.
     unsafe {
         snap(|o| core_ffi::shanjie_engine_set_vertical_expand(e, expand, o))
@@ -1291,6 +1293,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
             && snap(|o| core_ffi::shanjie_engine_set_english_key_order(e, key_order, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_overwrite(e, overwrite, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_raw_preedit(e, raw_preedit, o))
+            && snap(|o| core_ffi::shanjie_engine_set_english_lower_first(e, lower_first, o))
     }
 }
 
@@ -1467,6 +1470,9 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
         }
         if old.english_raw_preedit != new.english_raw_preedit {
             let _ = snap(|o| core_ffi::shanjie_engine_set_english_raw_preedit(e, u32::from(new.english_raw_preedit), o));
+        }
+        if old.english_lower_first != new.english_lower_first {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_english_lower_first(e, u32::from(new.english_lower_first), o));
         }
     }
 }

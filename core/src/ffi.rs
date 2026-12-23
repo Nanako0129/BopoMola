@@ -1534,6 +1534,40 @@ pub unsafe extern "C" fn shanjie_engine_set_english_raw_preedit(
     rc
 }
 
+/// docs/spec/english-mixed.md §4.8: the letter of the Shift+letter that opens an English run is lower case. Default 0.
+/// Returns the snapshot; a run already open keeps the setting it opened with. Invalid values leave state unchanged.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_english_lower_first(
+    engine: *mut ShanjieEngine,
+    enabled: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if enabled > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_english_lower_first(enabled == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// Read-only displayed unfinished-syllable range; no change to the output structure or engine state.
 ///
 /// # Safety
@@ -3907,6 +3941,25 @@ mod tests {
             o = sentinel();
             assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, v, &mut o) } == 2 && o.is_null());
         }
+        // set_english_lower_first: the same codes; an invalid value changes nothing (what the letters do is core/tests/engine_english_lower_first.rs's).
+        assert!(unsafe { shanjie_engine_set_english_lower_first(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null());
+        assert!(unsafe { shanjie_engine_set_english_lower_first(e, 1, ptr::null_mut()) } == 1);
+        assert!(unsafe { shanjie_engine_set_english_lower_first(e, 1, &mut o) } == 0 && !o.is_null());
+        assert!(unsafe { CStr::from_ptr((*o).preedit).to_bytes() } == b"v", "the snapshot is the output before the call");
+        unsafe { shanjie_output_free(o) };
+        for v in [2, u32::MAX] {
+            o = sentinel();
+            assert!(unsafe { shanjie_engine_set_english_lower_first(e, v, &mut o) } == 2 && o.is_null());
+        }
+        let shifted = ShanjieKey { kind: 1, ch: 'b' as u32, modifiers: 1 };
+        assert!(unsafe { shanjie_engine_key(e, shifted, &mut o) } == 0);
+        assert!(unsafe { CStr::from_ptr((*o).preedit).to_bytes() } == b"vb", "still on after the invalid values");
+        unsafe { shanjie_output_free(o) };
+        assert!(unsafe { shanjie_engine_set_english_lower_first(e, 0, &mut o) } == 0);
+        unsafe { shanjie_output_free(o) };
+        assert!(unsafe { shanjie_engine_reset(e, 1, &mut o) } == 0);
+        unsafe { shanjie_output_free(o) };
+        assert!(type_out(e, "v").2 == "v");
         assert!(unsafe { shanjie_engine_set_english_raw_preedit(e, 0, &mut o) } == 0);
         assert!(unsafe { CStr::from_ptr((*o).preedit).to_bytes() } == "ㄒ".as_bytes(), "invalid settings did not change the syllable");
         unsafe { shanjie_output_free(o) };

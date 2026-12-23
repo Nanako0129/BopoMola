@@ -23,7 +23,7 @@ public enum SettingsPage: String, Codable, CaseIterable, Hashable, Sendable {
 
 /// The on/off settings (one `Shell` setter each).
 public enum BoolSetting: String, CaseIterable, Sendable {
-    case prediction, simplifiedOutput, browserFirstSyllable, abbreviation, english, englishRawPreedit, tone3
+    case prediction, simplifiedOutput, browserFirstSyllable, abbreviation, english, englishRawPreedit, englishLowerFirst, tone3
     /// 速度優先 (docs/spec/c-abi.md §5.6): the load mode of the engines built from now on.
     case speedFirst
     case englishOverwrite, englishKeyOrder, englishReversalGuard, demote, rerank
@@ -221,6 +221,7 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public var browserFirstSyllableEnabled = true
     public var englishEnabled = true
     public var englishRawPreeditEnabled = false
+    public var englishLowerFirstEnabled = false
     public var fuzzyFlags: UInt32 = 0
     public var fuzzySoundEnabled = true
     public var candidateForwardEnabled = true

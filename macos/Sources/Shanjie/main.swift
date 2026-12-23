@@ -140,6 +140,10 @@ final class DefaultsEnglishStore: EnglishStore {
         get { UserDefaults.standard.object(forKey: "englishRawPreedit") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "englishRawPreedit") }
     }
+    var englishLowerFirst: Bool? {
+        get { UserDefaults.standard.object(forKey: "englishLowerFirst") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "englishLowerFirst") }
+    }
     var english: Bool? {
         get { UserDefaults.standard.object(forKey: "english") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "english") }

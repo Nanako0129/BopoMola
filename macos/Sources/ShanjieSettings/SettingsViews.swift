@@ -396,6 +396,8 @@ struct SettingsPageForm: View {
                         .disabled(!model.englishEnabled)
                     NotedToggle(SettingsModel.englishRawPreeditTitle, note: SettingsModel.englishRawPreeditNote, isOn: Binding(get: { model.englishRawPreedit }, set: { model.setEnglishRawPreedit($0) }))
                         .disabled(!model.englishRawPreeditEnabled)
+                    NotedToggle(SettingsModel.englishLowerFirstTitle, note: SettingsModel.englishLowerFirstNote, isOn: Binding(get: { model.englishLowerFirst }, set: { model.setEnglishLowerFirst($0) }))
+                        .disabled(!model.englishLowerFirstEnabled)
                     // docs/spec/english-mixed.md §1.1, §3.2: before the key-order choice; greyed unless key-order is enabled and on, since (b) needs it on.
                     NotedToggle(MenuText.englishReversalGuard, note: MenuText.englishReversalGuardNote, isOn: Binding(get: { model.englishReversalGuard }, set: { model.setEnglishReversalGuard($0) }))
                         .disabled(!model.englishReversalGuardEnabled)
