@@ -812,7 +812,18 @@ fn leaving_a_layout_frees_its_table() {
             assert!(held(), "premise: the table is there");
             e.set_layout(to);
             assert!(!held(), "{} to {}: the table is freed", name(from), name(to));
-            assert_eq!(e.zhuyin_caches.capacity(), 0);
+        }
+    }
+    // The Zhuyin layouts have no table, but decode caches; their memory goes too, not only what is in them.
+    for from in [Layout::Standard, Layout::Eten] {
+        for to in LAYOUTS.into_iter().filter(|&to| to != from) {
+            let mut e = parts.usual(from);
+            for k in spell(from, 0, "ㄇㄧㄥˊ") {
+                e.key(k).unwrap();
+            }
+            assert!(e.zhuyin_caches.capacity() > 0, "premise: there is a cache");
+            e.set_layout(to);
+            assert_eq!(e.zhuyin_caches.capacity(), 0, "{} to {}: the caches are freed", name(from), name(to));
         }
     }
 }
