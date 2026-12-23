@@ -4290,6 +4290,17 @@ fn an_open_composition_is_cleared_after_a_minute() {
     check(idle_round(&mut marks, t + 60) == engine::Round::Nothing && probe::kept().tokens > 0, "premise: the trim failed");
     check(idle_round(&mut marks, t + 90) == engine::Round::Cleared, "done in the next round");
     nothing_kept("after a failed trim");
+    engine::release(a);
+
+    // The full trim fails in the core: not marked as done either, so the next round runs it.
+    let mut marks = engine::IdleMarks::default();
+    let t = probe::last_input_secs().max(engine::last_activity_secs());
+    probe::FAIL_NEXT_TRIM.store(true, Ordering::SeqCst);
+    check(!engine::trim_memory(false) && !probe::FAIL_NEXT_TRIM.load(Ordering::SeqCst), "a trim that failed in the core says so");
+    probe::FAIL_NEXT_TRIM.store(true, Ordering::SeqCst);
+    check(idle_round(&mut marks, t + 60) != engine::Round::Trimmed && !probe::FAIL_NEXT_TRIM.load(Ordering::SeqCst), "premise: the full trim failed");
+    check(idle_round(&mut marks, t + 90) == engine::Round::Trimmed, "run in the next round");
+    check(idle_round(&mut marks, t + 120) == engine::Round::Nothing, "and once");
 
     restore_test_baseline();
     probe::set_pred_model(false);

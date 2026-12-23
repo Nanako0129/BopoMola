@@ -479,6 +479,7 @@ fn run_memory_trim_loop() -> ! {
                     _ => {
                         // `WAIT_FAILED` or unexpected status: sleep rather than busy-spinning (`SEC-3B-06`).
                         std::thread::sleep(Duration::from_millis(u64::from(IDLE_TRIM_POLL_MS)));
+                        idle_round(&mut marks);
                     }
                 }
             } else {
@@ -492,7 +493,7 @@ fn run_memory_trim_loop() -> ! {
 /// LOWMEM-DEFER-1: what one low-memory check did.
 #[derive(Debug, PartialEq, Eq)]
 enum LowMemStep {
-    /// Not trimmed (the user is typing, or `trim_memory(false)` refused): owed since this time, µs.
+    /// Not trimmed (the user is typing, or `trim_memory(false)` refused or failed): owed since this time, µs.
     Owed(u64),
     /// Trimmed. `Some(since)` when it had been owed since `since` (event 85), `None` when it ran at the first notification.
     Trimmed(Option<u64>),

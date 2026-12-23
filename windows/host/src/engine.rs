@@ -669,9 +669,11 @@ fn drop_displaced_engines(a: Option<EngineBox>, b: Option<EngineBox>) {
 ///   `shanjie_engine_trim_memory` leaves composition, context and ownership untouched.
 /// - `force`: acquires `SHARED.lock()` and trims non-destructively. Only tests call it now: the OS low-memory notification waits
 ///   for a quiet moment and goes through `!force` (LOWMEM-DEFER-1, `server.rs::low_mem_check`).
-/// Returns `true` when trim ran, `false` when skipped (busy or not idle).
+/// Returns `true` when trim ran, `false` when skipped (busy or not idle) or when the core's trim failed: what it keeps of the text is then still there, so
+/// the memory loops must not record it as done.
 #[cfg_attr(not(any(windows, unix, test)), allow(dead_code))]
 pub fn trim_memory(force: bool) -> bool {
+    let mut trimmed = true;
     let displaced_simplified = {
         let g = if force {
             lock_wait()
@@ -693,7 +695,7 @@ pub fn trim_memory(force: bool) -> bool {
         if let Some(ref e) = g.eng {
             // SAFETY: live engine under `SHARED`; `shanjie_engine_trim_memory` is non-destructive and
             // safe even while background rerank or prediction jobs are in flight.
-            let _ = unsafe { core_ffi::shanjie_engine_trim_memory(e.as_ptr()) };
+            trimmed = unsafe { core_trim_raw(e.as_ptr()) } == 0;
         }
         if !g.client_config.simplified_output {
             SIMPLIFIED.unload_if_loaded()
@@ -703,7 +705,7 @@ pub fn trim_memory(force: bool) -> bool {
     };
     // Drop any displaced `Arc<SimplifiedConverter>` strictly OUTSIDE both `SIMPLIFIED` and `SHARED` (`SEC-3B-04`).
     drop(displaced_simplified);
-    true
+    trimmed
 }
 
 /// How long a memory loop leaves the last activity (full trim) or the last key or pick (`clear_open`) alone.
@@ -3516,7 +3518,7 @@ pub mod probe {
     pub static LEFT_AT_KEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     /// The next prediction job ends without a result, as one that panicked does: its row stays owed, and its owner polls on.
     pub static FAIL_NEXT_PRED_RUN: AtomicBool = AtomicBool::new(false);
-    /// The next `clear_open` finds the core's trim failing.
+    /// The next `trim_memory` or `clear_open` that reaches the core's trim finds it failing.
     pub static FAIL_NEXT_TRIM: AtomicBool = AtomicBool::new(false);
     static BEFORE_UPDATE_IN_PLACE_LOCK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_COMMIT_UNLOCKED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
