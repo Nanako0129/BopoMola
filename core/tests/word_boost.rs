@@ -570,3 +570,51 @@ fn the_astro_pack_boost_table_acts_only_with_pack_astro() {
     assert!(e.word_boost_tag().contains(&format!("+pb:astro:{}", sha8_of(&a_table))));
     assert_eq!(typed(&mut e, READING), WORD);
 }
+
+/// Regression guard (`TW-GAME-SLANG-1`): adding `減傷` (`ㄐㄧㄢˇ ㄕㄤ`) to always-on `slang-add.tsv`
+/// (without col-4 boost) makes `減傷` curated and top-1 when `PACK_MEDICAL` is off, while enabling
+/// `PACK_MEDICAL` (`medical-boost.tsv` carries `檢傷`) still decodes `ㄐㄧㄢˇ ㄕㄤ` as `檢傷` and
+/// `ㄐㄧˊ ㄓㄣˇ ㄐㄧㄢˇ ㄕㄤ` as `急診檢傷` in both chat and formal profiles.
+#[test]
+fn slang_jianshang_yields_to_medical_triage_when_medical_pack_is_on() {
+    let dir = lexicon_dir();
+    let pdir = root().join("data/packs");
+    let lm = Lm::load(&lm_file("bigram.sjlm")).unwrap();
+    let demote = core::lm::Demote::parse(&std::fs::read_to_string(dir.join("demote.tsv")).unwrap()).unwrap();
+    let base_packs = PACK_ACG | PACK_IT | PACK_MEME | PACK_BEAUTY;
+    let med_packs = base_packs | PACK_MEDICAL;
+
+    // 1. Lexicon & curated membership: `減傷` is always-on slang (`is_curated`), `檢傷` is overlay.
+    let (lex_off, layer_off) = load_lexicon_extra_detailed(&dir, Some((&pdir, base_packs)), None, true).unwrap();
+    let ovl_off = capping_overlay_detailed(&dir, &layer_off).unwrap();
+    let pack_oov_off = read_packs_detailed(&pdir, base_packs & PACK_OOV).unwrap();
+    let curated_off = load_curated_mask(&lex_off, &dir, true).unwrap();
+    let capped_off = CappedLexicon::with_packs_ceil_curated(
+        lex_off,
+        &ovl_off,
+        &pack_oov_off,
+        &lm,
+        Some(&demote),
+        None,
+        Some(&curated_off),
+    )
+    .unwrap();
+    assert!(capped_off.is_curated("減傷"), "`減傷` must be in the curated slang set");
+
+    // 2. End-to-end Engine decoding on real shipped lexicon, packs, and LM:
+    //    `medical` OFF -> `減傷`; `medical` ON -> `檢傷` and `急診檢傷`.
+    for profile in [Profile::Chat, Profile::Formal] {
+        let mut e_off = Engine::new_with_packs(&dir, Layout::Standard, Some((&pdir, base_packs))).unwrap();
+        e_off.load_lm(&lm_file("bigram.sjlm")).unwrap();
+        e_off.set_profile(profile).unwrap();
+        e_off.set_prediction(false).unwrap();
+        assert_eq!(typed(&mut e_off, "ㄐㄧㄢˇ ㄕㄤ"), "減傷", "{profile:?} med=OFF n-gram");
+
+        let mut e_on = Engine::new_with_packs(&dir, Layout::Standard, Some((&pdir, med_packs))).unwrap();
+        e_on.load_lm(&lm_file("bigram.sjlm")).unwrap();
+        e_on.set_profile(profile).unwrap();
+        e_on.set_prediction(false).unwrap();
+        assert_eq!(typed(&mut e_on, "ㄐㄧㄢˇ ㄕㄤ"), "檢傷", "{profile:?} med=ON n-gram");
+        assert_eq!(typed(&mut e_on, "ㄐㄧˊ ㄓㄣˇ ㄐㄧㄢˇ ㄕㄤ"), "急診檢傷", "{profile:?} med=ON n-gram context");
+    }
+}
