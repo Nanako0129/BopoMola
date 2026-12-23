@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>善解輸入法 BopoMola｜Mac、Windows、Linux 開源注音輸入法（支援雙拼、漢語拼音）</title>
-<meta name="description" content="善解輸入法（BopoMola，原名 shanjie）是免費開源（Apache-2.0）的繁體注音、雙拼與漢語拼音輸入法，支援 macOS 14 以上（Apple 晶片）、Windows 10 22H2／11（x64、ARM64，皆支援 32 位元程式）與 Linux（Ubuntu／Debian、Fedora，IBus 與 fcitx5）。看游標前文整句解碼，停頓時本機小模型重排前 8 名；除了檢查更新不連網。">
+<meta name="description" content="善解輸入法（BopoMola，原名 shanjie）是免費開源（Apache-2.0）的繁體注音、雙拼與漢語拼音輸入法，支援 macOS 14 以上（Apple 晶片）、Windows 10 22H2／11（x64、ARM64，皆支援 32 位元程式）與 Linux（Ubuntu／Debian、Fedora、Arch Linux，IBus 與 fcitx5）。看游標前文整句解碼，停頓時本機小模型重排前 8 名；除了檢查更新不連網。">
 <meta property="og:title" content="善解輸入法 BopoMola｜Mac、Windows、Linux 開源注音輸入法（支援雙拼、漢語拼音）">
-<meta property="og:description" content="善解輸入法（BopoMola，原名 shanjie）：免費開源繁體輸入法，支援注音、雙拼與漢語拼音，看游標前文整句解碼與本機小模型重排。支援 macOS 14 以上（Apple 晶片）、Windows 10 22H2／11（x64、ARM64）與 Linux（Ubuntu／Debian、Fedora）。">
+<meta property="og:description" content="善解輸入法（BopoMola，原名 shanjie）：免費開源繁體輸入法，支援注音、雙拼與漢語拼音，看游標前文整句解碼與本機小模型重排。支援 macOS 14 以上（Apple 晶片）、Windows 10 22H2／11（x64、ARM64）與 Linux（Ubuntu／Debian、Fedora、Arch Linux）。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://bopomola.dev/">
 <meta property="og:site_name" content="善解輸入法（BopoMola）">
@@ -17,7 +17,7 @@
 <meta property="og:image:alt" content="善解輸入法（BopoMola）：朱紅「解」字印章與海藍曼波魚副識別，標語「善解，所以選對。」支援 macOS 與 Windows（注音、雙拼、漢語拼音）">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="善解輸入法 BopoMola｜Mac、Windows、Linux 開源注音輸入法（支援雙拼、漢語拼音）">
-<meta name="twitter:description" content="善解輸入法（BopoMola，原名 shanjie）：免費開源繁體輸入法，支援注音、雙拼與漢語拼音，看游標前文整句解碼與本機小模型重排。支援 macOS 14 以上（Apple 晶片）、Windows 10 22H2／11（x64、ARM64）與 Linux（Ubuntu／Debian、Fedora）。">
+<meta name="twitter:description" content="善解輸入法（BopoMola，原名 shanjie）：免費開源繁體輸入法，支援注音、雙拼與漢語拼音，看游標前文整句解碼與本機小模型重排。支援 macOS 14 以上（Apple 晶片）、Windows 10 22H2／11（x64、ARM64）與 Linux（Ubuntu／Debian、Fedora、Arch Linux）。">
 <meta name="twitter:image" content="https://bopomola.dev/og.png?v=4">
 <link rel="canonical" href="https://bopomola.dev/">
 <meta name="theme-color" content="#FCFBF8" media="(prefers-color-scheme: light)">
@@ -79,9 +79,9 @@
         "url": "https://bopomola.dev/"
       },
       "applicationCategory": "UtilitiesApplication",
-      "operatingSystem": "macOS 14 以上（Apple 晶片）、Windows 10 22H2、Windows 11（x64、ARM64）、Linux（Ubuntu／Debian、Fedora）",
-      "softwareVersion": "1.3.1",
-      "datePublished": "2026-12-21",
+      "operatingSystem": "macOS 14 以上（Apple 晶片）、Windows 10 22H2、Windows 11（x64、ARM64）、Linux（Ubuntu／Debian、Fedora、Arch Linux）",
+      "softwareVersion": "1.3.2",
+      "datePublished": "2026-12-23",
       "downloadUrl": "https://github.com/Nanako0129/BopoMola/releases/latest",
       "license": "https://www.apache.org/licenses/LICENSE-2.0",
       "offers": {
@@ -151,7 +151,7 @@
                 <path d="M7 10l5 5 5-5"></path>
                 <path d="M4 19h16"></path>
               </svg>
-              <span>下載 v1.3.1</span>
+              <span>下載 v1.3.2</span>
             </a>
             <a class="hero-try-link" href="/try">線上試打 <span aria-hidden="true">→</span></a>
           </div>
@@ -298,7 +298,7 @@
 
         <li class="platform-row">
           <span class="platform-name">Linux</span>
-          <span class="platform-req">Ubuntu／Debian、Fedora · IBus 與 fcitx5</span>
+          <span class="platform-req">Ubuntu／Debian、Fedora、Arch Linux · IBus 與 fcitx5</span>
           <span class="platform-trust">
             <svg class="trust-check" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.5"></path></svg>
             <span>官方套件庫與校驗檔 GPG 簽章</span>
@@ -449,7 +449,7 @@
           <div class="engine-stage">
             <div class="engine-stage-head">
               <span class="engine-stage-title" data-stage-chrome-title>步驟 1・每一鍵整句解碼</span>
-              <span class="engine-stage-ver">BopoMola 1.3.1</span>
+              <span class="engine-stage-ver">BopoMola 1.3.2</span>
             </div>
 
             <div class="stage-view is-active" role="tabpanel" id="stage-view-1" aria-labelledby="stage-tab-1" data-stage-view="1">
@@ -593,9 +593,9 @@
       <div class="section-head">
         <div>
           <h2 id="benchmarks-heading">公開實測</h2>
-          <p class="section-sub">錯一個字整句就算錯；正確率與 macOS 記憶體皆為 v1.3.1 出貨設定實測（「她／他」「臺／台」寫法視為相同）。</p>
+          <p class="section-sub">錯一個字整句就算錯；正確率為 v1.3.2 出貨設定實測，macOS 記憶體為 v1.3.1 真 App 實測（「她／他」「臺／台」寫法視為相同）。</p>
         </div>
-        <a class="section-more" href="/how#measure">v1.3.1 · 查看量測方法 →</a>
+        <a class="section-more" href="/how#measure">v1.3.2 · 查看量測方法 →</a>
       </div>
 
       <div class="bench-metrics" aria-label="公開實測關鍵指標">
@@ -606,9 +606,9 @@
         </div>
 
         <div class="bench-metric">
-          <div class="bench-val">87.3%／87.3%</div>
+          <div class="bench-val">87.3%／92.0%</div>
           <div class="bench-label">保留集口語／新聞</div>
-          <p class="bench-cond">口語採聊天設定，新聞採書面設定，各答對 131／150 句（v1.3.0 → v1.3.1 皆 +0／−0）。開發時不看內容，僅於發版前量一次。</p>
+          <p class="bench-cond">口語採聊天設定答對 131／150 句，新聞自 v1.3.2 起換用新份、書面設定答對 138／150 句（v1.3.1 → v1.3.2 皆 +0／−0）。開發時不看內容，僅於發版前量一次。</p>
         </div>
 
         <div class="bench-metric">
@@ -634,7 +634,7 @@
       <details class="bench-details">
         <summary>查看完整測量條件與 7 個本機模型</summary>
         <div class="bench-details-body">
-          <p class="bench-details-notes">保留集口語半邊自 v1.2.0 起換用新的一份，v1.3.0 → v1.3.1 兩個半邊皆為改對 0 句、改壞 0 句（v1.2.2 → v1.3.0 亦同）。記憶體於 MacBook Pro 上的 macOS 虛擬機實打 5 句、每版兩趟量得：v1.3.1 預設打字中尖峰 RSS 115.0／114.9 MiB（<code>phys_footprint</code> 58.1／57.2 MiB）、停手 100 秒後 RSS 90.6／91.6 MiB（<code>phys_footprint</code> 46.0／43.8 MiB）；同場 v1.3.0 預設打字中 115.5／123.1 MiB（<code>phys_footprint</code> 65.3／65.7 MiB）、停手後 91.1／80.3 MiB（<code>phys_footprint</code> 49.8／50.6 MiB）；v1.2.2 基準打字中 325.8／325.0 MiB（<code>phys_footprint</code> 59.8／59.6 MiB）、停手後 302.1／314.9 MiB（<code>phys_footprint</code> 57.0／57.1 MiB）。</p>
+          <p class="bench-details-notes">保留集口語半邊自 v1.2.0 起換用新的一份，新聞半邊於 v1.3.1 用滿 8 次後自 v1.3.2 起換用新的一份（v1.3.1 在新份亦為 138／150，換份前後不跨份比），v1.3.1 → v1.3.2 兩個半邊皆為改對 0 句、改壞 0 句（v1.3.0 → v1.3.1 與 v1.2.2 → v1.3.0 亦同）。記憶體於 MacBook Pro 上的 macOS 虛擬機實打 5 句、每版兩趟量得：v1.3.1 預設打字中尖峰 RSS 115.0／114.9 MiB（<code>phys_footprint</code> 58.1／57.2 MiB）、停手 100 秒後 RSS 90.6／91.6 MiB（<code>phys_footprint</code> 46.0／43.8 MiB）；同場 v1.3.0 預設打字中 115.5／123.1 MiB（<code>phys_footprint</code> 65.3／65.7 MiB）、停手後 91.1／80.3 MiB（<code>phys_footprint</code> 49.8／50.6 MiB）；v1.2.2 基準打字中 325.8／325.0 MiB（<code>phys_footprint</code> 59.8／59.6 MiB）、停手後 302.1／314.9 MiB（<code>phys_footprint</code> 57.0／57.1 MiB）。</p>
           <div class="table-wrap" tabindex="0" role="region" aria-label="內附模型清單（可水平捲動）">
             <table>
               <thead>
@@ -701,6 +701,13 @@
           <ul class="recent-list">
             <li class="recent-item">
               <div class="recent-item-head">
+                <a class="recent-ver" href="/updates#v1.3.2">v1.3.2</a>
+                <time class="recent-date" datetime="2026-12-23">2026-12-23</time>
+              </div>
+              <p class="recent-summary">新增 Arch Linux 官方套件庫與 AUR、三平台兩層特殊符號表（按 <code>`</code>）、Windows 浮動標點小鍵盤（<code>Ctrl+Alt+,</code>）與升級免重開 App、快打數字列注音鍵序修正、macOS 設定視窗不透明與長打記憶體洩漏修正、Sparkle 2.11.1 安全更新，並清理不當詞條與補齊台灣餐飲品牌與破音字讀音。</p>
+            </li>
+            <li class="recent-item">
+              <div class="recent-item-head">
                 <a class="recent-ver" href="/updates#v1.3.1">v1.3.1</a>
                 <time class="recent-date" datetime="2026-12-21">2026-12-21</time>
               </div>
@@ -713,18 +720,18 @@
               </div>
               <p class="recent-summary">首個正式 Linux 版（APT／DNF、IBus 與 fcitx5）、Windows 數位簽章、三平台簡體輸出、預測接續與 macOS 真 App 打字中記憶體約 325 → 120 MiB。</p>
             </li>
-            <li class="recent-item">
-              <div class="recent-item-head">
-                <a class="recent-ver" href="/updates#v1.2.2">v1.2.2</a>
-                <time class="recent-date" datetime="2026-12-13">2026-12-13</time>
-              </div>
-              <p class="recent-summary">右方數字鍵盤完整支援、雙拼組字內中英混打（@madmaxieee）、修正 Windows 升級提示與會意工作區重用降延遲。</p>
-            </li>
           </ul>
 
           <details class="recent-more">
-            <summary>展開更早的 8 筆更新紀錄</summary>
+            <summary>展開更早的 9 筆更新紀錄</summary>
             <ul class="recent-list">
+              <li class="recent-item">
+                <div class="recent-item-head">
+                  <a class="recent-ver" href="/updates#v1.2.2">v1.2.2</a>
+                  <time class="recent-date" datetime="2026-12-13">2026-12-13</time>
+                </div>
+                <p class="recent-summary">右方數字鍵盤完整支援、雙拼組字內中英混打（@madmaxieee）、修正 Windows 升級提示與會意工作區重用降延遲。</p>
+              </li>
               <li class="recent-item">
                 <div class="recent-item-head">
                   <a class="recent-ver" href="/updates#v1.2.1">v1.2.1</a>
@@ -851,7 +858,7 @@
         <div class="closing-links">
           <a class="closing-link" href="/privacy">隱私與資料 →</a>
           <a class="closing-link" id="sponsor-heading" href="https://www.patreon.com/cw/Nanako0129/membership" target="_blank" rel="noopener noreferrer">支持善解持續開發 →</a>
-          <a class="btn btn-primary" href="/install">下載 v1.3.1</a>
+          <a class="btn btn-primary" href="/install">下載 v1.3.2</a>
         </div>
       </div>
     </div>
@@ -914,7 +921,7 @@
         </svg>
         <span>台灣東岸曼波魚 <em>Mola mola</em></span>
       </span>
-      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-21">2026-12-21</time></span>
+      <span>Apache-2.0 · 最後更新：<time datetime="2026-12-23">2026-12-23</time></span>
     </div>
   </div>
 </footer>
