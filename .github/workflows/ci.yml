@@ -105,7 +105,7 @@ jobs:
 
   core:
     needs: changes
-    # Runs on pushes to main (macos-26, 3 shards so main stays within GitHub's 5-macOS-runner cap alongside swift and shell).
+    # Runs on pushes to main (macos-15, 3 shards: Apple Silicon M1 with Accelerate, off the congested macos-26 pool, while staying within GitHub's 5-macOS-runner cap alongside swift and shell on macos-26).
     # Pull requests run `core-pr` below on ubuntu-24.04 in 4 shards.
     if: needs.changes.outputs.run == 'true' && github.event_name != 'pull_request'
     # docs/spec/release-and-ci.md §3.1: the release tests of the core and cli packages (the shipping profile, with the per-key p95 assertions and
@@ -119,7 +119,7 @@ jobs:
       matrix:
         # The names scripts/ci-shard.sh knows for `macos`; the first step fails when the two differ.
         shard: [cli, share, rest]
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
     # The per-key p95 assertions of the replay tests use 25 ms on this shared runner instead of 16 ms (core/tests/common/key_budget.rs:
     # after #218 the replay measured 16.05 and 16.22 ms here, 3.83 ms on the MacBook Air M1). Only this job and `core-pr` set it; the latency gate keeps 16 ms.
