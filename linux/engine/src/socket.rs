@@ -359,9 +359,22 @@ pub enum Sandbox {
     Unknown,
 }
 
-/// A `/proc/<pid>/cgroup` text of a sandboxed app: a Snap scope (`snap.`) or a Flatpak app scope (`app-flatpak-`).
+/// A `/proc/<pid>/cgroup` text of a sandboxed app: one component of a path starts as a Snap scope or service (`snap.`) or a Flatpak app
+/// scope (`app-flatpak-`) does. The same letters inside a name (`mysnap.service`) say nothing.
 pub fn cgroup_sandboxed(cgroup: &str) -> bool {
-    cgroup.contains("snap.") || cgroup.contains("app-flatpak-")
+    cgroup.split(['/', '\n']).any(|c| c.starts_with("snap.") || c.starts_with("app-flatpak-"))
+}
+
+/// Whether a connection just accepted may be served: a peer of this uid that is not sandboxed. A refusal for the sandbox is told once per
+/// process, in a fixed line on stderr: the user sees nothing but keys that pass through.
+pub fn admitted(fd: RawFd) -> bool {
+    let Some(p) = peer(fd).filter(|p| p.uid == euid()) else { return false };
+    if sandbox(fd, p.pid) == Sandbox::No {
+        return true;
+    }
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| eprintln!("bopomola-engine: refused a program that runs in a Snap or Flatpak scope, or that could not be checked"));
+    false
 }
 
 /// `SO_PEERPIDFD` (Linux 6.5; asm-generic value, the same on x86_64 and aarch64).
@@ -486,6 +499,13 @@ mod tests {
         assert!(cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.firefox.firefox-1.scope\n"));
         assert!(!cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.kate-1.scope\n"));
         assert!(!cgroup_sandboxed(""));
+        // A scope below the marked one, and the older layout with one line per controller.
+        assert!(cgroup_sandboxed("0::/user.slice/user@1000.service/app.slice/snap.code.code-1.scope/inner\n"));
+        assert!(cgroup_sandboxed("12:pids:/user.slice\n1:name=systemd:/user.slice/snap.firefox.firefox.service\n"));
+        // The letters inside a component.
+        assert!(!cgroup_sandboxed("0::/user.slice/user@1000.service/app.slice/mysnap.service\n"));
+        assert!(!cgroup_sandboxed("0::/user.slice/user@1000.service/app.slice/app-org.snap.viewer-1.scope\n"));
+        assert!(!cgroup_sandboxed("0::/user.slice/user@1000.service/app.slice/run-app-flatpak-tool.scope\n"));
     }
 
     fn tmp() -> PathBuf {
@@ -607,5 +627,6 @@ mod tests {
         assert_eq!(sandbox(-1, pid), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), 0), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), std::process::id() as i32), Sandbox::No);
+        assert!(admitted(a.as_raw_fd()) && !admitted(-1));
     }
 }

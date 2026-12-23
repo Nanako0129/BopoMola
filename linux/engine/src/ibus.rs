@@ -598,11 +598,8 @@ fn ctrl_accept_loop(listener: UnixListener) {
         };
         let accepted = Instant::now();
         let fd = s.as_raw_fd();
-        // SAFETY: geteuid cannot fail.
-        let me = unsafe { libc::geteuid() };
-        match socket::peer(fd) {
-            Some(p) if p.uid == me && socket::sandbox(fd, p.pid) == socket::Sandbox::No => {}
-            _ => continue,
+        if !socket::admitted(fd) {
+            continue;
         }
         if CTRL_LIVE.fetch_add(1, Ordering::AcqRel) >= socket::MAX_CONNS {
             CTRL_LIVE.fetch_sub(1, Ordering::AcqRel);

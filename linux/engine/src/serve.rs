@@ -342,12 +342,9 @@ fn accept_loop(listener: UnixListener) {
         };
         let accepted = Instant::now();
         let fd = s.as_raw_fd();
-        // SAFETY: geteuid cannot fail.
-        let me = unsafe { libc::geteuid() };
-        match socket::peer(fd) {
-            Some(p) if p.uid == me && socket::sandbox(fd, p.pid) == socket::Sandbox::No => {}
-            // Another uid, a sandboxed or unknown peer: closed without a word.
-            _ => continue,
+        // Another uid, a sandboxed or unknown peer: closed without an answer.
+        if !socket::admitted(fd) {
+            continue;
         }
         if LIVE.fetch_add(1, Ordering::AcqRel) >= socket::MAX_CONNS {
             LIVE.fetch_sub(1, Ordering::AcqRel);
