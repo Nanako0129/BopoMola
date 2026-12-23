@@ -1919,7 +1919,7 @@ jobs:
     needs: changes
     # On PRs, runs only when mac_app=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
     if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_app == 'true')
-    runs-on: macos-26
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'macos-26' }}
     timeout-minutes: 90  # the Swift tests took 394-479 s on runners up to twice as slow as each other; the timing-build run doubles it (first run 2026-11-23: 16 min untimed, still running at 12 min when the 30-minute limit hit). 45 min was then hit twice (2026-12-03: one main push and one PR run whose steps had all passed 2 s before the limit), with a 35-min green run in between. Raised 60 -> 90 on 2026-12-10: the last 17 green runs before that took 37m24s-57m21s (most 50-57 min), and three runs hit the 60-minute limit inside the timing-build Swift tests step (two PR runs and one main push)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -2021,7 +2021,7 @@ jobs:
     needs: changes
     # On PRs, runs only when mac_app=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
     if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_app == 'true')
-    runs-on: macos-26
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

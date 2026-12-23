@@ -106,7 +106,7 @@ jobs:
   # Ad-hoc build, exactly as CI builds it. No Environment, read-only token.
   build:
     needs: gate
-    runs-on: macos-26
+    runs-on: ${{ ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'macos-26' }}
     timeout-minutes: 30
     permissions:
       contents: read
