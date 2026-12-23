@@ -879,8 +879,9 @@ fn leaving_a_layout_frees_its_table() {
                 e.key(k).unwrap();
             }
             assert!(e.zhuyin_caches.capacity() > 0, "premise: there is a cache");
+            e.lift_caches.push(Default::default()); // only a learned sentence-start character fills it
             e.set_layout(to);
-            assert_eq!(e.zhuyin_caches.capacity(), 0, "{} to {}: the caches are freed", name(from), name(to));
+            assert_eq!((e.zhuyin_caches.capacity(), e.lift_caches.capacity()), (0, 0), "{} to {}: the caches are freed", name(from), name(to));
         }
     }
 }
@@ -1143,6 +1144,7 @@ const HOLDS: &[(&str, fn(&Engine) -> bool)] = &[
     ("flypy", |e| !e.flypy.is_empty()),
     ("pinyin", |e| !e.pinyin.is_empty()),
     ("zhuyin_caches", |e| !e.zhuyin_caches.is_empty()),
+    ("lift_caches", |e| e.lift_caches.iter().any(|c| !c.is_empty())),
     ("shuangpin_fkb", |e| e.shuangpin_fkb.is_some()),
     ("pattern_index", |e| e.pattern_index.is_some()),
     ("up_run", |e| e.up_run.is_some()),
@@ -1227,6 +1229,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("flypy", Expect::Noticed(15)),
     ("pinyin", Expect::Noticed(5)),
     ("zhuyin_caches", Expect::Same(&[10007, 10018], "tagged with all it was worked out from, so a hit is right and a miss is thrown away; reset for the memory")),
+    ("lift_caches", Expect::Same(&[10028], "tagged like `zhuyin_caches`")),
     ("flypy_cache", Expect::Same(&[15, 27], "tagged like `zhuyin_caches`")),
     ("layout", Expect::Noticed(10000)),
     ("shuangpin_fkb", Expect::Noticed(10003)),
