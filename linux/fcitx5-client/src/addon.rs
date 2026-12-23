@@ -1832,6 +1832,11 @@ impl Client {
         if tapped != Some(ShiftSide::Right) || !cfg.shift_toggle || !shift_tap::side_allowed(cfg.shift_side, ShiftSide::Right) {
             return (PASS, None);
         }
+        // As `pick` and the full-width toggle (and the Shift of the Windows DLL): nothing is asked while a key's answer is still owed. That
+        // answer would come first, read as malformed, and close the connection with the key and the composition.
+        if self.conn.as_ref().is_some_and(|c| c.core.pending_key.is_some()) {
+            return (PASS, None);
+        }
         ctx.ascii = !ctx.ascii;
         if self.blocked() {
             ctx.last_char_kind = LastCharKind::Unknown;
@@ -1865,7 +1870,11 @@ impl Client {
                 let f = ctx.take_out(&o, self.now(), self.base.elapsed().as_micros() as u64);
                 (MODE | f, Some(o))
             }
-            Err(_) => {
+            Err(step) => {
+                match step {
+                    Step::Write(e) | Step::Read { code: e, .. } => port.on_failed(e),
+                    Step::Answer(m) => port.on_refused(&m),
+                }
                 self.disconnect();
                 ctx.end();
                 (MODE | END, None)

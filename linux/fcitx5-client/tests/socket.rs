@@ -712,6 +712,68 @@ fn a_pick_and_a_toggle_carry_the_gate_sampled_with_them() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// A right Shift tap while a key is still owed: nothing is sent after the owed key (its answer would come first and read as malformed), the state
+/// does not flip, and the answer still arrives. The tap after it toggles as usual.
+#[test]
+fn a_shift_tap_while_a_key_is_owed_does_nothing() {
+    const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
+    let d = tmp("owedshift");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        let config = ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() };
+        send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
+        let mut seen = Vec::new();
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::Key { .. } => {
+                    seen.push("key".to_string());
+                    if seen.len() == 2 {
+                        rx.recv().unwrap();
+                    }
+                    send(&mut s, seq, &ServerMsg::Out(out_with(if seen.len() == 1 { "ㄘ" } else { "ㄘㄜ" })));
+                }
+                ClientMsg::SetAscii { on, .. } => {
+                    seen.push(format!("ascii {on}"));
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘㄜ")));
+                }
+                _ => {}
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let tap = |c: &mut Client, x: &mut addon::Ctx| {
+        let _ = c.key(x, SHIFT_R.0, SHIFT_R.1, 0, false, 0, b"kate");
+        c.key(x, SHIFT_R.0, SHIFT_R.1, 0, true, 0, b"kate")
+    };
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(flags & addon::POLL != 0 && o.is_none(), "the second key is owed");
+    let t0 = Instant::now();
+    let (flags, o) = tap(&mut c, &mut x);
+    assert_eq!(flags & (addon::MODE | addon::END), 0, "no toggle, and the composition goes on");
+    assert!(o.is_none() && c.connected() && x.composing() && t0.elapsed() < Duration::from_millis(100));
+    tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut got = None;
+    while Instant::now() < deadline && got.is_none() {
+        std::thread::sleep(Duration::from_millis(30));
+        got = c.tick(&mut x).1;
+    }
+    assert_eq!(String::from_utf16(&got.expect("the owed answer").preedit).unwrap(), "ㄘㄜ");
+    let (flags, o) = tap(&mut c, &mut x);
+    assert!(flags & addon::MODE != 0 && o.is_some(), "the next tap toggles");
+    drop(c);
+    assert_eq!(server.join().unwrap(), ["key", "key", "ascii true"]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn cjk_spacing_disabled_leaves_commits_and_english_keys_verbatim() {
     const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
