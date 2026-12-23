@@ -571,7 +571,7 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
 
         steps = job["steps"]
         job_dump = json.dumps(job)
-        for forbidden in ("actions/checkout", "Sparkle-2.10.0.tar.xz", "sign_update", "curl ", "swift "):
+        for forbidden in ("actions/checkout", "Sparkle-", "sign_update", "curl ", "swift "):
             self.assertNotIn(forbidden, job_dump, f"sign-windows-feed must not contain {forbidden!r}")
 
         self.assertNotIn("secrets.", json.dumps(self.release.get("env") or {}))

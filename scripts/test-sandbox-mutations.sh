@@ -37,6 +37,11 @@
 #  34 善解設定.app gone                                check-app.sh check 3 fails (check-entitlements.sh: it is missing)
 #  35 a different ShanjieBuildID in 善解設定.app       check-app.sh check 3 fails (the handshake would refuse it)
 #  36 善解設定.app signed as another identifier         check-app.sh check 3 fails
+#  37 SUAllowsPackageUpdates removed from host        check-app.sh check 2 fails
+#  38 SUAllowsPackageUpdates true on host             check-app.sh check 2 fails
+#  39 SUAllowsKeyRotationBeforeExtraction removed     check-app.sh check 2 fails
+#  40 SUAllowsKeyRotationBeforeExtraction true        check-app.sh check 2 fails
+#  41 non-SUEnable* SU* key in helper's Info.plist    check-app.sh check 3 fails
 # release.yml's verify() has its own copy of the comparison and is not mutated here (`sign` runs only on main).
 set -euo pipefail
 
@@ -219,4 +224,20 @@ A="$(copy 36)"; ents "$A/$SA" "$T/36.plist"
 sign_settings "$A/$SA" "$T/36.plist" --identifier com.nyanako.inputmethod.shanjie.other; resign_app "$A"
 app_fails 36 "$A" 3 "the settings program's signing identifier is not com.nyanako.inputmethod.shanjie.settings"
 
-echo "sandbox mutations: all 36 as expected"
+# Sparkle 2.11.1 hardening keys on host Info.plist and widened SU* ban on 善解更新.app.
+A="$(copy 37)"; plutil -remove SUAllowsPackageUpdates "$A/Contents/Info.plist"; resign_app "$A"
+app_fails 37 "$A" 2 "SUAllowsPackageUpdates is not the bool false"
+
+A="$(copy 38)"; plutil -replace SUAllowsPackageUpdates -bool true "$A/Contents/Info.plist"; resign_app "$A"
+app_fails 38 "$A" 2 "SUAllowsPackageUpdates is not the bool false"
+
+A="$(copy 39)"; plutil -remove SUAllowsKeyRotationBeforeExtraction "$A/Contents/Info.plist"; resign_app "$A"
+app_fails 39 "$A" 2 "SUAllowsKeyRotationBeforeExtraction is not the bool false"
+
+A="$(copy 40)"; plutil -replace SUAllowsKeyRotationBeforeExtraction -bool true "$A/Contents/Info.plist"; resign_app "$A"
+app_fails 40 "$A" 2 "SUAllowsKeyRotationBeforeExtraction is not the bool false"
+
+A="$(copy 41)"; plutil -insert SUAllowsPackageUpdates -bool false "$A/$H/Contents/Info.plist"; resign_all "$A"
+app_fails 41 "$A" 3 "the helper's Info.plist sets SUAllowsPackageUpdates"
+
+echo "sandbox mutations: all 41 as expected"

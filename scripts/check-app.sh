@@ -299,6 +299,8 @@ sparkle_key SUPublicEDKey string "$WANT_KEY"
 sparkle_key SURequireSignedFeed bool true
 sparkle_key SUVerifyUpdateBeforeExtraction bool true
 sparkle_key SUAllowsAutomaticUpdates bool false
+sparkle_key SUAllowsPackageUpdates bool false
+sparkle_key SUAllowsKeyRotationBeforeExtraction bool false
 sparkle_key SUEnableAutomaticChecks bool false
 # docs/spec/install-and-update.md §2.2, §2.3, §3.6: the installer service off (the install is 善解更新.app's), the downloader service never set.
 sparkle_key SUEnableInstallerLauncherService bool false
@@ -331,7 +333,7 @@ echo "check 2: ok"
 [ -z "$(find "$APP" -name '*.xpc')" ] || fail "the bundle contains an .xpc"
 codesign --verify --strict --deep "$APP" || fail "codesign --verify --strict --deep"
 "$ROOT/scripts/check-entitlements.sh" "$APP" || fail "entitlements"
-# Contents/Helpers holds exactly 善解更新.app, whose Info.plist has no feed, key or SUEnable* key (Sparkle reads them from the
+# Contents/Helpers holds exactly 善解更新.app, whose Info.plist has no SU* keys (Sparkle reads them from the
 # host) and which is not LSUIElement. The input method's framework (Contents/Frameworks/Updater) has no Autoupdate or
 # Updater.app, the helper's (its own Contents/Frameworks) has both. Both frameworks and the helper carry no entitlements; a
 # path that is gone fails rather than reading as "no entitlements".
@@ -349,7 +351,7 @@ plutil -lint "$HPLIST" >/dev/null || fail "the helper's Info.plist does not lint
 [ "$(pb CFBundleIdentifier "$HPLIST")" = "$ID.updater" ] || fail "the helper's bundle ID is not $ID.updater"
 HKEY="$(python3 -I -c 'import plistlib, sys
 d = plistlib.load(open(sys.argv[1], "rb"))
-print(" ".join(sorted(k for k in d if k in ("SUFeedURL", "SUPublicEDKey", "LSUIElement") or k.startswith("SUEnable"))))' "$HPLIST")" \
+print(" ".join(sorted(k for k in d if k == "LSUIElement" or k.startswith("SU"))))' "$HPLIST")" \
   || fail "the helper's Info.plist cannot be read"
 [ -z "$HKEY" ] || fail "the helper's Info.plist sets $HKEY"
 [ -x "$HELPER/Contents/MacOS/$(pb CFBundleExecutable "$HPLIST")" ] || fail "the helper's executable is missing"
