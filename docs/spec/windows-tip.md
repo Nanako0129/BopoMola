@@ -745,6 +745,7 @@ Windows 版標點候選註記（`docs/spec/keys-and-composition.md` §8.3）：W
     7. **`SetAscii`（`toggle_ascii_from_langbar`）**：於 `toggle_ascii_dim` 與 `poller.key()` 之前檢查 `client::has_pending_key()`，命中直接返回，絕不翻轉 `ascii_dims` 或送出 `T_SET_ASCII`。
     8. **`MenuAction`**：`pending_key.is_some()` 期間直接略過回 `None`。
     9. **焦點切換／組成結束／停用（`OnSetFocus`、`OnSetThreadFocus`、`OnKillThreadFocus`、`OnCompositionTerminated`、`Deactivate`）**：取出 `pending_ctx` 後清零 `PendingKeyMeta`／`pending_ctx`，將 `pending_key.seq` 轉移進 `link.late.timed_out(seq, 0)`（使後續 `get_config()` 自動跳過遲到 `Out(N)`），並以 `open.map(ctx_id).or(pending_ctx.map(ctx_id))` 送出 `ClientMsg::Release { ctx }` 並停止 `Poller`、結束自有組字。
+    10. **設定刷新（`T_GET_CONFIG`：開工作列選單、焦點切換）**：`PendingKey` 期間不送、直接用連線上快取的 `ClientConfig`。送了的話，先到的 `Out(N)` 會被當成格式不對而斷線。
 - **Enter 與句尾空白送出的等待**：有重排工作還沒跑完時，常駐程序處理 Enter、注音排列 `SpaceBehavior == 1` 且 `space_commits_ready` 的句尾空白鍵、或雙拼／漢語拼音頁首第 0 項空白鍵時，最多多等 100 ms（§5.2），在 500 ms 的期限之內。
 - **問背景重排與預測結果**（`poll.rs` 是規則，`tip.rs` 接計時器與 edit session，`client::poll` 是一次交換）：
   - **計時器**：任何 `Key`、`Pick`、`Page` 或 `Expand` 的回應帶 `pending || pred_pending` 而且組字開著，DLL 就開這個 UI 執行緒的計時器（`SetTimer` 的執行緒計時器，30 ms 一次，從宿主的訊息迴圈觸發；已開就續用），並從這個回應起算 600 ms；每個帶旗標的這類回應重新起算，`Poll` 的回應不重新起算。停的時機：組字結束、焦點離開、任何回應兩個旗標都是 0、600 ms 到了、一次 `Poll` 逾時（停到下一個帶旗標的回應）。**下一個按鍵不取消**：不重新解碼的鍵讓重排工作維持有效（`shanjie.h`）。`Poller::tick` 以 `sel_open = (candidate_selected >= 0)` 判斷：候選窗開著或已進入預測列時不問，被動預測列期間（`sel_open == false`）仍正常輪詢。
