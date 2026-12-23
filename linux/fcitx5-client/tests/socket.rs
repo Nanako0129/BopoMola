@@ -853,7 +853,7 @@ fn ctrl_punct_and_space_behavior_forwarding() {
         let (mut s, _) = l.accept().unwrap();
         let (seq, m) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
         assert!(matches!(m, ClientMsg::Hello { .. }));
-        let cfg = ClientConfig { ctrl_punct: true, space_behavior: 1, ..ClientConfig::default() };
+        let cfg = ClientConfig { ctrl_punct: true, ctrl_punct_mode: 1, space_behavior: 1, ..ClientConfig::default() };
         send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: cfg });
         let mut seen: Vec<(u32, u32, u32)> = Vec::new();
         while let Some(f) = read_frame(&mut s) {

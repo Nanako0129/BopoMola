@@ -32,7 +32,8 @@ const char* sj_settings_app_version(void);
 // {
 //   "settings": {
 //     "key_scheme": 0|1, "layout": 0|1|2|3, "punct_layout": 0|1|3,
-//     "ctrl_punct": bool, "symbol_menu": bool, "space_behavior": 0|1|2, "shift_enter_commit_only": bool,
+//     "shift_punct": 0|1, "ctrl_punct_mode": 0|1|2, "backtick_key": 0|1|2|3, "shift_letter": 0|1|2,  // 0 follows key_scheme; what applies now, whichever values are stored
+//     "space_behavior": 0|1|2, "shift_enter_commit_only": bool,
 //     "half_punct": bool, "half_punct_mask": u32, "half_punct_default_mask": u32,
 //     "profile_mode": 0|1|2,
 //     "app_profiles": [ {"name": "...", "mode": 0|1}, ... ],
@@ -84,6 +85,14 @@ char* sj_settings_enum_running_apps_json(void);
 // Immediate HKCU writes (allowlisted VAL_* keys only, anti-symlink reg.rs).
 // Returns 1 on success, 0 on failure/rejected key.
 int32_t sj_settings_write_dword(const char* val_name_utf8, uint32_t value);
+
+// The two choices that also keep the value an earlier version reads: CtrlPunctMode (0 follow, 1 on, 2 off) with CtrlPunct, and BacktickKey (0 follow, 1 the
+// middle dot, 2 the leader, 3 the symbol menu) with SymbolMenu. Return 1 when both values were written, 0 on failure or a value out of range.
+int32_t sj_settings_write_ctrl_punct_mode(uint32_t choice);
+int32_t sj_settings_write_backtick_key(uint32_t choice, uint32_t key_scheme);
+
+// 1 when the everyday full-width marks can all be typed with these settings (docs/spec/keys-and-composition.md 4.1.5), else 0: the page then refuses the choice.
+int32_t sj_settings_marks_reachable(uint32_t key_scheme, uint32_t layout, uint32_t ctrl_punct_mode, uint32_t backtick_key);
 
 // Writes UpdateAutoCheck (is_notify == 0) or UpdateNotify (is_notify != 0) under HKCU\...\Update.
 // Returns 1 on success, 0 on failure.

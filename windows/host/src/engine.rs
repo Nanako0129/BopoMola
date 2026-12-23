@@ -1150,8 +1150,11 @@ pub(crate) fn affects_in_place_setter(a: &Settings, b: &Settings) -> bool {
         || a.tone3_sandhi != b.tone3_sandhi
         || a.abbreviation != b.abbreviation
         || a.punct_layout.min(3) != b.punct_layout.min(3)
-        || a.ctrl_punct != b.ctrl_punct
-        || a.symbol_menu != b.symbol_menu
+        || a.ctrl_punct_choice() != b.ctrl_punct_choice()
+        || a.symbol_menu_on() != b.symbol_menu_on()
+        || a.backtick_key_code() != b.backtick_key_code()
+        || a.shift_punct != b.shift_punct
+        || a.shift_letter != b.shift_letter
         || a.space_behavior.min(2) != b.space_behavior.min(2)
         || a.effective_half_punct_mask() != b.effective_half_punct_mask()
         || affects_w3_english_setter(a, b)
@@ -1199,33 +1202,42 @@ fn full_width_allowed_locked(g: &Shared) -> bool {
     matches!(scheme, 1 | 2) && g.live_layout <= 1
 }
 
-/// What the core runs with: the user's settings, but for the four below (`core_settings` decides them).
+/// What the core runs with: the user's settings, but for the six below (`core_settings` decides them).
 struct CoreSettings<'a> {
     user: &'a Settings,
     symbol_menu: bool,
     vertical_expand: bool,
     candidate_vertical: bool,
     full_width_keys: bool,
+    ctrl_punct: u8,
+    shift_punct: u8,
 }
 
 /// The settings the core runs with while a connection owns it: the one place that knows about old DLLs (WIN-PROTO-COMPAT §4.3.1). An old DLL draws every
 /// candidate window as one column of at most 9, and none over an empty composition: up to 1.3.1 it refuses the answer, 1.3.2 takes it and drops the
 /// window (`sanitize_mismatched_out`), which leaves the core in a menu nobody sees. With these three as the user set them, a digit or Enter
 /// would send a candidate it does not show. 1.3.0 and older do not know the full-width state either: `Shift+Space` would change nothing they can show
-/// and the space would be lost, so it stays the space it is in those versions (`full_width_keys`). Everything else, the prediction row included, stays the
-/// user's. Without an owner, and for a current one, all of it is the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
+/// and the space would be lost, so it stays the space it is in those versions (`full_width_keys`). An old DLL also decides by the key scheme alone which Ctrl
+/// and Shift symbol keys are the core's with nothing composed: with the Ctrl keys off (`CtrlPunctMode` 2) it would take one the core passes on, and the app
+/// would lose it, and full-width Shift symbols (`ShiftPunct` 1) would work in a composition only. Both follow the key scheme for it, as in its own
+/// version. Everything else, the prediction row included, stays the user's. Without an owner, and for a current one, all of it is the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
 fn core_settings(user: &Settings, owner: WireVer) -> CoreSettings<'_> {
     let owner_old = owner.is_old();
     CoreSettings {
         user,
-        symbol_menu: user.symbol_menu && !owner_old,
+        symbol_menu: user.symbol_menu_on() && !owner_old,
         vertical_expand: !owner_old,
         candidate_vertical: user.candidate_vertical || owner_old,
         full_width_keys: owner.knows_full_width(),
+        ctrl_punct: match user.ctrl_punct_choice() {
+            2 if owner_old => 0,
+            c => c,
+        },
+        shift_punct: if owner_old { 0 } else { user.shift_punct },
     }
 }
 
-/// Applies the four settings that depend on the owner, right after `own(Some)` in the same `SHARED` hold. On every takeover, not only when the
+/// Applies the six settings that depend on the owner, right after `own(Some)` in the same `SHARED` hold. On every takeover, not only when the
 /// kind of owner changed: nothing puts them back when an owner leaves.
 ///
 /// # Safety
@@ -1237,6 +1249,8 @@ unsafe fn apply_owner_settings_raw(e: *mut ShanjieEngine, s: &CoreSettings) -> b
             && snap(|o| core_ffi::shanjie_engine_set_candidate_vertical(e, u32::from(s.candidate_vertical), o))
             && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu), o))
             && snap(|o| core_ffi::shanjie_engine_set_full_width_keys(e, u32::from(s.full_width_keys), o))
+            && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct), o))
+            && snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, u32::from(s.shift_punct), o))
     }
 }
 
@@ -1261,7 +1275,10 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
     let tone3 = u32::from(s.tone3_sandhi);
     let abbr = u32::from(s.abbreviation);
     let punct_layout = u32::from(s.punct_layout.min(3));
-    let ctrl_punct = u32::from(s.ctrl_punct);
+    let ctrl_punct = u32::from(cs.ctrl_punct);
+    let shift_punct = u32::from(cs.shift_punct);
+    let backtick_key = u32::from(s.backtick_key_code());
+    let shift_letter = u32::from(s.shift_letter);
     let symbol_menu = u32::from(cs.symbol_menu);
     let full_width_keys = u32::from(cs.full_width_keys);
     let space_behavior = u32::from(s.space_behavior.min(2));
@@ -1288,6 +1305,9 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
             && snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, punct_layout, o))
             && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, ctrl_punct, o))
             && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, symbol_menu, o))
+            && snap(|o| core_ffi::shanjie_engine_set_backtick_key(e, backtick_key, o))
+            && snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, shift_punct, o))
+            && snap(|o| core_ffi::shanjie_engine_set_shift_letter(e, shift_letter, o))
             && snap(|o| core_ffi::shanjie_engine_set_full_width_keys(e, full_width_keys, o))
             && snap(|o| core_ffi::shanjie_engine_set_space_behavior(e, space_behavior, o))
             && snap(|o| core_ffi::shanjie_engine_set_half_punct(e, half_punct, o))
@@ -1445,11 +1465,20 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
         if old.punct_layout.min(3) != new.punct_layout.min(3) {
             let _ = snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(new.punct_layout.min(3)), o));
         }
-        if old.ctrl_punct != new.ctrl_punct {
-            let _ = snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(new.ctrl_punct), o));
+        if old_cs.ctrl_punct != new_cs.ctrl_punct {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(new_cs.ctrl_punct), o));
         }
         if old_cs.symbol_menu != new_cs.symbol_menu {
             let _ = snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(new_cs.symbol_menu), o));
+        }
+        if old.backtick_key_code() != new.backtick_key_code() {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_backtick_key(e, u32::from(new.backtick_key_code()), o));
+        }
+        if old_cs.shift_punct != new_cs.shift_punct {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, u32::from(new_cs.shift_punct), o));
+        }
+        if old.shift_letter != new.shift_letter {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_shift_letter(e, u32::from(new.shift_letter), o));
         }
         if old.space_behavior.min(2) != new.space_behavior.min(2) {
             let _ = snap(|o| core_ffi::shanjie_engine_set_space_behavior(e, u32::from(new.space_behavior.min(2)), o));
@@ -1533,7 +1562,7 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
                 }
                 // SEC-SM-04: turning off `symbol_menu` closes an S0 symbol menu (`c.sym != 0`) inside the core,
                 // so clear host composition/window/snapshot bookkeeping when preedit is empty.
-                if !new.symbol_menu && g.preedit_len == 0 && g.window {
+                if !new.symbol_menu_on() && g.preedit_len == 0 && g.window {
                     g.composing = false;
                     g.window = false;
                     g.snap = None;
@@ -3952,6 +3981,13 @@ mod tests {
                 s.ctrl_punct = true;
                 configs.push(s);
             }
+            for ctrl_punct_mode in 0..=2 {
+                configs.push(Settings { layout: 2, key_scheme: scheme, ctrl_punct_mode: Some(ctrl_punct_mode), ..Settings::default() });
+            }
+            // The other three key-habit details do nothing here (docs/spec/keys-and-composition.md §4.1.5): the DLL and the core agree with any value.
+            for (backtick_key, shift_letter) in [(1, 1), (2, 2), (3, 2)] {
+                configs.push(Settings { layout: 2, key_scheme: scheme, shift_punct: 1, backtick_key: Some(backtick_key), shift_letter, ..Settings::default() });
+            }
         }
 
         let prep_empty = |e| {
@@ -3998,8 +4034,11 @@ mod tests {
             // SAFETY: exclusive access to `e`.
             let applied = unsafe {
                 snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, u32::from(s.key_scheme), o))
-                    && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct), o))
-                    && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct_choice()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu_on()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_backtick_key(e, u32::from(s.backtick_key_code()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, u32::from(s.shift_punct), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_shift_letter(e, u32::from(s.shift_letter), o))
                     && snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(s.punct_layout), o))
                     && snap(|o| core_ffi::shanjie_engine_set_half_punct(e, s.effective_half_punct_mask(), o))
                     && snap(|o| core_ffi::shanjie_engine_set_english(e, u32::from(s.english), o))
@@ -4075,6 +4114,64 @@ mod tests {
         }
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.5, docs/spec/windows-tip.md §3.6: with nothing composed, `OnTestKeyDown` says yes exactly for the keys the core
+    /// takes, under every choice of the key-habit details in the Zhuyin layouts: Shift marks and Ctrl marks over the mark layouts and half-width sets they
+    /// read, then the backtick and Shift+letter. Double Pinyin and Hanyu Pinyin are in the two tests around this one.
+    #[test]
+    fn the_key_habit_details_decide_what_a_dll_takes() {
+        use crate::compat_matrix::presses;
+        use crate::keys::{map_key, may_eat, may_eat_either, Mods};
+        use crate::testkit::Direct;
+        use shanjie_win_proto::settings::HALF_PUNCT_ALL_MASK;
+
+        let mut configs = Vec::new();
+        for (key_scheme, layout) in [(0u8, 0u8), (0, 1), (1, 0), (1, 1)] {
+            let base = Settings { key_scheme, layout, rerank: false, prediction: false, ..Settings::default() };
+            for shift_punct in 0..=1 {
+                for ctrl_punct_mode in 0..=2 {
+                    for punct_layout in [0u8, 1, 3] {
+                        for mask in [0, HALF_PUNCT_ALL_MASK] {
+                            configs.push(Settings { shift_punct, ctrl_punct_mode: Some(ctrl_punct_mode), punct_layout, half_punct: mask != 0, half_punct_mask: mask, ..base.clone() });
+                        }
+                    }
+                }
+            }
+            for backtick_key in 0..=3 {
+                for shift_letter in 0..=2 {
+                    configs.push(Settings { backtick_key: Some(backtick_key), shift_letter, ..base.clone() });
+                }
+            }
+        }
+        // With Caps Lock every key passes on with nothing composed, whatever is set (`may_eat_flypy_matches_core_without_lm` and the matrix in `tests.rs`).
+        let presses: Vec<_> = presses().into_iter().filter(|p| !p.caps).collect();
+        let mut taken = 0;
+        for s in &configs {
+            let core = Direct::with_settings(s);
+            let cfg = s.to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE);
+            for full_width in [false, true] {
+                for p in &presses {
+                    let mods = Mods { shift: p.shift, ctrl: p.ctrl, ..Mods::default() };
+                    let Some(k) = map_key(p.vk, mods, false) else { continue };
+                    core.reset();
+                    // SAFETY: a live engine of this test.
+                    check(unsafe { snap(|o| core_ffi::shanjie_engine_set_full_width(core.0, u32::from(full_width), o)) }, "the full-width state is set");
+                    let o = core.key(k);
+                    let takes = o.handled || !o.commit.is_empty();
+                    taken += usize::from(takes);
+                    let what = || {
+                        format!(
+                            "scheme {} layout {} sp {} cp {} bt {} sl {} punct {} hp {:#x} fw {full_width} vk {:#x} shift {} ctrl {}",
+                            s.key_scheme, s.layout, s.shift_punct, s.ctrl_punct_choice(), s.backtick_choice(), s.shift_letter, s.punct_layout, cfg.half_punct_mask, p.vk, p.shift, p.ctrl
+                        )
+                    };
+                    check(may_eat(&cfg, false, false, full_width, k) == takes, &format!("{}: the core takes it: {takes}", what()));
+                    check(full_width || !takes || may_eat_either(k), &format!("{}: a key some config takes connects", what()));
+                }
+            }
+        }
+        check(taken > 0, "some keys are the core's");
+    }
+
     #[test]
     fn may_eat_pinyin_matches_core() {
         use crate::keys::{map_key, may_eat, may_eat_either, passthrough_ascii, Mods};
@@ -4137,6 +4234,13 @@ mod tests {
                 s.ctrl_punct = true;
                 configs.push(s);
             }
+            for ctrl_punct_mode in 0..=2 {
+                configs.push(Settings { layout: 3, key_scheme: scheme, ctrl_punct_mode: Some(ctrl_punct_mode), ..Settings::default() });
+            }
+            // The other three key-habit details do nothing here (docs/spec/keys-and-composition.md §4.1.5): the DLL and the core agree with any value.
+            for (backtick_key, shift_letter) in [(1, 1), (2, 2), (3, 2)] {
+                configs.push(Settings { layout: 3, key_scheme: scheme, shift_punct: 1, backtick_key: Some(backtick_key), shift_letter, ..Settings::default() });
+            }
         }
 
         let prep_empty = |e| {
@@ -4174,8 +4278,11 @@ mod tests {
             // SAFETY: exclusive access to `e`.
             let applied = unsafe {
                 snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, u32::from(s.key_scheme), o))
-                    && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct), o))
-                    && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct_choice()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu_on()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_backtick_key(e, u32::from(s.backtick_key_code()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, u32::from(s.shift_punct), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_shift_letter(e, u32::from(s.shift_letter), o))
                     && snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(s.punct_layout), o))
                     && snap(|o| core_ffi::shanjie_engine_set_half_punct(e, s.effective_half_punct_mask(), o))
                     && snap(|o| core_ffi::shanjie_engine_set_english(e, u32::from(s.english), o))
@@ -4755,8 +4862,18 @@ mod tests {
         };
         check(shanjie_win_proto::out_ok(&lvl2_out), "S0 level-2 symbol menu Out must pass wire proto::out_ok");
         check(lvl2_out.handled && lvl2_out.preedit.is_empty() && lvl2_out.candidate_selected == 0, "S0 category 3 opens level 2");
-        // Turn symbol_menu off in place while S0 symbol menu is open -> eng_gen unchanged AND g.composing/g.window cleared (SEC-SM-04)!
+        // The same menu by `BacktickKey` 3 (docs/spec/keys-and-composition.md §4.1.5): another setting's change leaves it open, whatever `SymbolMenu` says.
         s.symbol_menu = false;
+        s.backtick_key = Some(3);
+        s.tone3_sandhi = !s.tone3_sandhi;
+        let _ = apply_settings_in_place(&s);
+        {
+            let g = lock_wait();
+            check(g.composing && g.window && g.preedit_len == 0, "the open symbol menu stays tracked");
+        }
+        // Turn symbol_menu off in place while S0 symbol menu is open -> eng_gen unchanged AND g.composing/g.window cleared (SEC-SM-04)!
+        s.symbol_menu = true;
+        s.backtick_key = Some(2);
         let _ = apply_settings_in_place(&s);
         {
             let mut g = lock_wait();

@@ -2814,6 +2814,71 @@ fn english_lower_first_hot_reload_and_rebuild() {
     idle();
 }
 
+/// The key-habit details (docs/spec/keys-and-composition.md §4.1.5) hot-reload in place without a rebuild, reach the parked and the rebuilt engine, and are
+/// the core's own once set back to follow.
+#[test]
+fn key_habit_details_hot_reload_and_rebuild() {
+    use crate::testkit::ESC;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+    let base = Settings { rerank: false, prediction: false, ..Settings::default() }; // key scheme 1
+    // What one key sequence leaves on an empty composition: (handled, preedit, whether the symbol menu is open).
+    let probe_keys = |id: u64, keys: &str| {
+        let me = owner(id);
+        let o = type_keys(me, keys);
+        let seen = (o.handled, String::from_utf16_lossy(&o.preedit), o.preedit.is_empty() && o.candidate_selected == 0);
+        for _ in 0..4 {
+            let _ = key(me, kind(ESC));
+        }
+        engine::release(me);
+        seen
+    };
+    let all = |id: u64| [probe_keys(id, "S+,"), probe_keys(id, "C+,"), probe_keys(id, "` ["), probe_keys(id, "`"), probe_keys(id, "s u 3 S+a u")];
+    let seen = |h: bool, p: &str, m: bool| (h, p.to_owned(), m);
+    let follow = [seen(false, "", false), seen(true, "，", false), seen(true, "［", false), seen(true, "`", false), seen(true, "你Aㄧ", false)];
+
+    let gen0 = engine::apply_settings_in_place(&base);
+    let eng_gen0 = probe::eng_gen();
+    check(all(350) == follow, "key scheme 1 by default");
+    let set = Settings { shift_punct: 1, ctrl_punct_mode: Some(2), backtick_key: Some(1), shift_letter: 2, ..base.clone() };
+    let changed = [seen(true, "，", false), seen(false, "", false), seen(true, "·[", false), seen(true, "·", false), seen(true, "你Au", false)];
+    for (one, what) in [
+        (Settings { shift_punct: 1, ..base.clone() }, "ShiftPunct"),
+        (Settings { ctrl_punct_mode: Some(2), ..base.clone() }, "CtrlPunctMode"),
+        (Settings { backtick_key: Some(1), ..base.clone() }, "BacktickKey"),
+        (Settings { shift_letter: 2, ..base.clone() }, "ShiftLetter"),
+    ] {
+        check(!engine::affects_rebuild(&base, &one) && engine::affects_in_place_setter(&base, &one) && engine::affects_anything(&base, &one), &format!("{what} is an in-place setter"));
+    }
+    check(engine::apply_settings_in_place(&set) > gen0 && probe::eng_gen() == eng_gen0, "no rebuild");
+    check(all(351) == changed, "each detail holds"); // `[` behind `·` is key scheme 1's half-width bracket
+    engine::apply_settings_in_place(&Settings { backtick_key: Some(3), ..set.clone() });
+    check(probe_keys(352, "`") == seen(true, "", true), "the symbol menu by BacktickKey 3");
+    engine::apply_settings_in_place(&Settings { symbol_menu: true, backtick_key: Some(2), ..set.clone() });
+    check(probe_keys(353, "`") == seen(true, "`", false), "a stored BacktickKey comes before SymbolMenu");
+    engine::apply_settings_in_place(&Settings { key_scheme: 0, backtick_key: Some(2), ..base.clone() });
+    check(probe_keys(354, "` [") == seen(true, "［", false), "the leader under key scheme 0");
+
+    let src = Direct::with(0, true);
+    // SAFETY: live engine exclusive to this thread.
+    let shared = unsafe { engine::share(src.0) }.need("shared parts");
+    engine::install_rebuilt(engine::rebuild_from_shared(&shared, repo_root(), &set).need("rebuild"), &set);
+    check(all(355) == changed, "a rebuilt engine has them");
+    // Parked behind a composition, then changed: the promoted engine has the change.
+    let me = owner(356);
+    let _ = type_keys(me, "s u 3");
+    engine::install_rebuilt(engine::rebuild_from_shared(&shared, repo_root(), &set).need("rebuild"), &set);
+    check(probe::has_pending_eng(), "parked");
+    engine::apply_settings_in_place(&base);
+    engine::release(me);
+    check(!probe::has_pending_eng() && all(357) == follow, "back to following, in the promoted engine too");
+
+    restore_test_baseline();
+    idle();
+}
+
 /// SHUANGPIN-SCHEME-2 (SEC-02): the Double Pinyin scheme follows the payload read outside `SHARED` on every path. A custom scheme set in
 /// place while a rebuilt engine is parked behind a composition reaches both engines, so promotion keeps it (and leaves the window
 /// closed); a custom scheme the core refuses (bad JSON, empty) falls back to Microsoft and never keeps the earlier custom scheme.

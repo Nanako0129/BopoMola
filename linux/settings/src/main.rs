@@ -33,7 +33,7 @@ const SHUANGPIN_ALL_LABELS: &[&str] = &["微軟雙拼", "國標雙拼", "自訂"
 /// Format-neutral note for custom Double Pinyin import (LINUX-W2-PARITY §3.4).
 const SHUANGPIN_NOTE: &str = "可匯入雙拼 JSON、INI、YAML 或善解 JSON 方案檔（64 KB 以內）。切回內建方案時保留匯入的檔案；按「恢復預設」才刪除並改回微軟雙拼。";
 /// Note for `EnglishLowerFirst` (docs/spec/english-mixed.md §4.8): macOS `SettingsModel.englishLowerFirstNote`, and what key scheme 1 does instead.
-const ENGLISH_LOWER_FIRST_NOTE: &str = "按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。微軟注音按鍵習慣下，組字區有字時按 Shift＋字母是插入一個大寫字母，不受這個設定影響。";
+const ENGLISH_LOWER_FIRST_NOTE: &str = "按 Shift＋字母開始打英文時，第一個字母顯示並送出小寫（例如 bug）。同一段英文裡還有別的大寫就不變（例如 API）；GitHub、macOS 這類寫法和 K書、T恤 也不受影響。組字區有字時按 Shift＋字母，如果是插入一個大寫字母（微軟注音按鍵習慣，或「組字中按 Shift＋字母」這樣選），就不受這個設定影響。";
 /// Note for `EnglishRawPreedit`, matching macOS `SettingsModel.englishRawPreeditNote`.
 const ENGLISH_RAW_PREEDIT_NOTE: &str = "先顯示英文字母，聲調鍵與空白鍵仍照原規則判斷中英文；不改變選字；Backspace 一次刪一個畫面上的按鍵。Enter 或離開輸入欄位時送出畫面上的文字。";
 /// Note for `CandidateForward` (docs/spec/keys-and-composition.md §6.1).
@@ -76,16 +76,23 @@ const LEARNING_STATUS_NOTE: &str = "密碼與隱私欄位會自動暫停學習�
 const DIAG_LOG_NOTE: &str = "只存在本機記憶體中，不會寫入磁碟或自動送出。僅記錄設定重載與中英切換等狀態事件，不記你打的字、候選字、路徑或 App 名稱。切換開關時會立刻清空紀錄。";
 /// Labels for `PunctLayout` 0..=3 (index is the stored `PunctLayout` ID).
 const PUNCT_LAYOUT_LABELS: &[&str] = &["macOS 注音", "小麥注音", "新酷音", "拼音／雙拼"];
-/// Note for `CtrlPunct` (docs/spec/keys-and-composition.md §4.1.1; docs/spec/linux.md §10.2).
-const CTRL_PUNCT_NOTE: &str = "Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」（同微軟注音習慣）。開啟後中文狀態下這些組合鍵不再交給 App；fcitx5 組字區空時單按 Ctrl+; 仍保留給剪貼簿。";
-/// Subtitle when `CtrlPunct` is disabled because `KeyScheme == 1` (Microsoft Zhuyin).
-const CTRL_PUNCT_DISABLED_MS: &str = "微軟注音按鍵習慣已內建這 11 組 Ctrl 全形標點";
-/// Note for `SymbolMenu` (docs/spec/keys-and-composition.md §4.1.2; docs/spec/linux.md §10.2).
-const SYMBOL_MENU_NOTE: &str = "中文狀態下按 ` 開啟兩層分類特殊符號選單（新酷音習慣同時支援 Ctrl+0／Ctrl+1；方向鍵、數字鍵或滑鼠選取，Esc／Backspace 關閉）。新酷音習慣預設開啟，Mac 與微軟注音習慣預設關閉。";
-/// Subtitle when `SymbolMenu` is disabled because `Layout >= 2` (Shuangpin / Hanyu Pinyin).
-const SYMBOL_MENU_DISABLED_LAYOUT: &str = "雙拼與漢語拼音維持原有 ` 標點前導鍵，不使用此設定";
-/// Subtitle when `SymbolMenu` is active under `KeyScheme == 1` (Microsoft Zhuyin).
-const SYMBOL_MENU_MS_SUBTITLE: &str = "開啟後取代原本的 ` 全形符號前導鍵";
+/// The key-habit details (docs/spec/keys-and-composition.md §4.1.5; docs/spec/linux.md §10.2). Each list's item index is the stored value; 0 follows the habit,
+/// and the row's subtitle says what that is now.
+const FOLLOW_LABEL: &str = "跟隨按鍵習慣";
+const SHIFT_PUNCT_LABELS: &[&str] = &[FOLLOW_LABEL, "全形"];
+const CTRL_PUNCT_LABELS: &[&str] = &[FOLLOW_LABEL, "開啟", "關閉"];
+const BACKTICK_LABELS: &[&str] = &[FOLLOW_LABEL, "輸入間隔號「·」", "下一個鍵打全形", "開啟特殊符號表"];
+const SHIFT_LETTER_LABELS: &[&str] = &[FOLLOW_LABEL, "插入大寫字母", "開始打英文"];
+const SHIFT_PUNCT_NOTE: &str = "微軟注音按鍵習慣下，Shift＋符號鍵打出半形。選「全形」就打出全形，例如 Shift+, 是「，」、Shift+/ 是「？」；標點排列裡沒有的鍵仍是半形。";
+const SHIFT_PUNCT_DISABLED_SCHEME: &str = "這個按鍵習慣本來就打全形；要半形請用「部分符號使用半形」";
+const CTRL_PUNCT_NOTE: &str = "Ctrl 加 , . ; ' [ ] 打出「，。；、【】」，Ctrl+Shift 加 1 / ; [ ] 打出「！？：｛｝」。開啟時，中文狀態下這些組合鍵不再交給 App；fcitx5 組字區空時單按 Ctrl+; 仍保留給剪貼簿。";
+const BACKTICK_NOTE: &str = "只在中文狀態有作用。「下一個鍵打全形」：先按 `，再按數字或符號鍵，例如 ` 1 是「１」、` ' 是「、」。「開啟特殊符號表」：用方向鍵、數字鍵或滑鼠選分類和符號，按 Esc 或 Backspace 關閉；新酷音習慣另可用 Ctrl+0、Ctrl+1 開啟，選別的作法時這兩個鍵也一起停用。";
+const SHIFT_LETTER_NOTE: &str = "組字區有字時按 Shift＋字母：「插入大寫字母」只插入那一個字母，「開始打英文」從那個字母開始打一段英文。中英混打關著時，「開始打英文」沒有作用。組字區空白時不受這個設定影響。";
+/// Subtitle of the details Double Pinyin and Hanyu Pinyin have their own rules for.
+const DETAIL_DISABLED_LAYOUT: &str = "雙拼與漢語拼音不使用此設定";
+/// Shown when a choice would leave the everyday marks without a key, and when a new key habit does.
+const MARKS_REFUSED: &str = "至少要保留一種打全形標點的方法：「用 Ctrl 打全形標點」，或「按 ` 時」的「下一個鍵打全形」。";
+const MARKS_RESET: &str = "這個按鍵習慣下會打不出全形標點，已把「按 ` 時」改回跟隨按鍵習慣。";
 /// Labels for `SpaceBehavior` 0..=2 (index is the stored `SpaceBehavior` ID).
 const SPACE_BEHAVIOR_LABELS: &[&str] = &["選字（原有規則）", "句尾送出並加空格", "插入空格"];
 /// Note for `SpaceBehavior` (docs/spec/keys-and-composition.md §4.1.4; docs/spec/linux.md §10.2).
@@ -191,6 +198,14 @@ fn current() -> LoadedSettings {
     LoadedSettings { base, extras }
 }
 
+/// What 全部跟隨按鍵習慣 stores.
+fn all_follow_writes(key_scheme: u8) -> Vec<(&'static str, u32)> {
+    let mut v = vec![(ws::VAL_SHIFT_PUNCT, 0), (ws::VAL_SHIFT_LETTER, 0)];
+    v.extend(Settings::ctrl_punct_writes(0));
+    v.extend(Settings::backtick_writes(0, key_scheme));
+    v
+}
+
 fn with_bit(mask: u32, bit: u32, on: bool) -> u32 {
     if on {
         mask | 1 << bit
@@ -273,14 +288,47 @@ fn apply_candidate_forward_state(row: &adw::ActionRow, key_scheme: u8, layout: u
     row.set_subtitle(&esc(subtitle.unwrap_or("")));
 }
 
-/// Sensitivity and disabled-reason subtitle for `CtrlPunct` (docs/spec/linux.md §10.2).
-/// Enabled iff `key_scheme != 1` (enabled on both Mac `0` and Linux default Chewing `2`; disabled on Microsoft `1`).
-fn ctrl_punct_state(key_scheme: u8) -> (bool, Option<&'static str>) {
-    if key_scheme == 1 {
-        (false, Some(CTRL_PUNCT_DISABLED_MS))
+/// Sensitivity and subtitle of the four key-habit details (docs/spec/keys-and-composition.md §4.1.5): where one has no effect, why; elsewhere, what following
+/// the key habit is now.
+fn shift_punct_state(key_scheme: u8, layout: u8) -> (bool, String) {
+    if layout >= 2 {
+        (false, DETAIL_DISABLED_LAYOUT.into())
+    } else if key_scheme != 1 {
+        (false, SHIFT_PUNCT_DISABLED_SCHEME.into())
     } else {
-        (true, None)
+        (true, follows("半形"))
     }
+}
+
+fn ctrl_punct_state(key_scheme: u8) -> (bool, String) {
+    (true, follows(CTRL_PUNCT_LABELS[if key_scheme == 1 { 1 } else { 2 }]))
+}
+
+fn backtick_state(key_scheme: u8, layout: u8) -> (bool, String) {
+    if layout >= 2 {
+        return (false, DETAIL_DISABLED_LAYOUT.into());
+    }
+    let item = match key_scheme {
+        1 => 2,
+        2 => 3,
+        _ => 1,
+    };
+    (true, follows(BACKTICK_LABELS[item]))
+}
+
+/// ETen has no English run inside a composition, so there `開始打英文` is what following is.
+fn shift_letter_state(key_scheme: u8, layout: u8) -> (bool, String) {
+    match (key_scheme, layout) {
+        (_, 2..) => (false, DETAIL_DISABLED_LAYOUT.into()),
+        (1, 1) => (true, format!("{}；倚天排列不能在組字中開始打英文", follows(SHIFT_LETTER_LABELS[1]))),
+        (1, _) => (true, follows(SHIFT_LETTER_LABELS[1])),
+        (_, 1) => (true, format!("{}；倚天排列不能在組字中開始打英文", follows("送出組字區的字，字母交給 App"))),
+        _ => (true, follows(SHIFT_LETTER_LABELS[2])),
+    }
+}
+
+fn follows(what: &str) -> String {
+    format!("{FOLLOW_LABEL}時：{what}")
 }
 
 /// Sensitivity and disabled-reason subtitle for `SpaceBehavior` (docs/spec/linux.md §10.2).
@@ -291,31 +339,6 @@ fn space_behavior_state(layout: u8) -> (bool, Option<&'static str>) {
     } else {
         (true, None)
     }
-}
-
-/// Sensitivity and subtitle for `SymbolMenu` (docs/spec/linux.md §10.2).
-/// Enabled iff `layout <= 1` (Standard / ETen Zhuyin; disabled on Shuangpin `2` and Hanyu Pinyin `3`);
-/// under Microsoft Zhuyin (`key_scheme == 1`), clarifies that enabling replaces the ` full-width symbol leader.
-fn symbol_menu_state(key_scheme: u8, layout: u8) -> (bool, Option<&'static str>) {
-    if layout >= 2 {
-        (false, Some(SYMBOL_MENU_DISABLED_LAYOUT))
-    } else if key_scheme == 1 {
-        (true, Some(SYMBOL_MENU_MS_SUBTITLE))
-    } else {
-        (true, None)
-    }
-}
-
-fn apply_ctrl_punct_state(row: &adw::ActionRow, key_scheme: u8) {
-    let (sensitive, subtitle) = ctrl_punct_state(key_scheme);
-    row.set_sensitive(sensitive);
-    row.set_subtitle(&esc(subtitle.unwrap_or("")));
-}
-
-fn apply_symbol_menu_state(row: &adw::ActionRow, key_scheme: u8, layout: u8) {
-    let (sensitive, subtitle) = symbol_menu_state(key_scheme, layout);
-    row.set_sensitive(sensitive);
-    row.set_subtitle(&esc(subtitle.unwrap_or("")));
 }
 
 fn apply_space_behavior_state(row: &adw::ComboRow, layout: u8) {
@@ -446,13 +469,38 @@ impl ShuangpinUi {
 impl Ctx {
     /// Writes one changed name over what the file holds now (LINUX-C7 §2.3 item 5); on failure says why and shows the file.
     fn save(self: &Rc<Self>, name: &str, value: u32) {
+        self.save_all(&[(name, value)]);
+    }
+
+    /// One write of the file with every change.
+    fn save_all(self: &Rc<Self>, changes: &[(&str, u32)]) {
         if self.syncing.get() {
             return;
         }
-        if let Err(e) = sf::write(&[(name, value)]) {
+        if let Err(e) = sf::write(changes) {
             self.win.add_toast(adw::Toast::new(e.message()));
             self.reload();
         }
+    }
+
+    /// Saves a choice of the Ctrl marks or of the backtick, or puts the row back and says why (docs/spec/keys-and-composition.md §4.1.5).
+    fn save_if_marks_stay(self: &Rc<Self>, changes: &[(&str, u32)], marks_reachable: bool) {
+        if marks_reachable {
+            self.save_all(changes);
+        } else {
+            self.win.add_toast(adw::Toast::new(MARKS_REFUSED));
+            self.reload();
+        }
+    }
+
+    /// After a new key habit or layout: when it leaves the everyday marks without a key, the backtick goes back to following the habit.
+    fn settle_details(self: &Rc<Self>) {
+        let s = current();
+        if !ws::marks_reachable(s.key_scheme, s.layout, s.ctrl_punct_choice(), s.backtick_choice()) {
+            self.save_all(&Settings::backtick_writes(0, s.key_scheme));
+            self.win.add_toast(adw::Toast::new(MARKS_RESET));
+        }
+        self.reload();
     }
 
     fn reload(self: &Rc<Self>) {
@@ -547,6 +595,42 @@ impl Ctx {
         self.on_refresh(move |s| r.set_selected(u32::from(get(s))));
         group.add(&row);
         row
+    }
+
+    /// A key-habit detail: a choice with its note and a subtitle that follows the key habit and the layout. `on_choice` gives it its action.
+    fn detail(
+        self: &Rc<Self>,
+        group: &adw::PreferencesGroup,
+        title: &str,
+        items: &[&str],
+        note: &str,
+        get: fn(&LoadedSettings) -> u8,
+        state: fn(&LoadedSettings) -> (bool, String),
+    ) -> adw::ComboRow {
+        let row = adw::ComboRow::new();
+        row.set_title(&esc(title));
+        row.set_model(Some(&gtk::StringList::new(items)));
+        info(&row, note);
+        let r = row.clone();
+        self.on_refresh(move |s| {
+            r.set_selected(u32::from(get(s)));
+            let (sensitive, subtitle) = state(s);
+            r.set_sensitive(sensitive);
+            r.set_subtitle(&esc(&subtitle));
+        });
+        group.add(&row);
+        row
+    }
+
+    /// `f` with the item the user chose in `row`; not while the page itself sets it.
+    fn on_choice(self: &Rc<Self>, row: &adw::ComboRow, f: impl Fn(&Rc<Self>, u32) + 'static) {
+        let me = self.clone();
+        row.connect_selected_notify(move |r| {
+            let sel = r.selected();
+            if !me.syncing.get() && sel != gtk::INVALID_LIST_POSITION {
+                f(&me, sel);
+            }
+        });
     }
 
     /// One bit of a mask setting; the mask is re-read from the file at the click, so only this bit changes.
@@ -828,60 +912,38 @@ fn build(app: &adw::Application) {
 
     let r = cx.combo(&g, "標點排列", PUNCT_LAYOUT_LABELS, ws::VAL_PUNCT_LAYOUT, |s| s.punct_layout);
     info(&r, "拼音／雙拼僅於雙拼與漢語拼音生效（微軟注音習慣除外）；注音排列下依按鍵習慣自動套用 macOS 注音或新酷音標點。");
-    let ctrl_punct_row = cx.switch(&g, "用 Ctrl 打全形標點", ws::VAL_CTRL_PUNCT, |s| s.ctrl_punct);
-    info(&ctrl_punct_row, CTRL_PUNCT_NOTE);
+    let shift_punct_row = cx.detail(&g, "Shift＋符號", SHIFT_PUNCT_LABELS, SHIFT_PUNCT_NOTE, |s| s.shift_punct, |s| shift_punct_state(s.key_scheme, s.layout));
+    cx.on_choice(&shift_punct_row, |me, choice| me.save(ws::VAL_SHIFT_PUNCT, choice));
+    let ctrl_punct_row = cx.detail(&g, "用 Ctrl 打全形標點", CTRL_PUNCT_LABELS, CTRL_PUNCT_NOTE, |s| s.ctrl_punct_choice(), |s| ctrl_punct_state(s.key_scheme));
+    cx.on_choice(&ctrl_punct_row, |me, choice| {
+        let s = current();
+        me.save_if_marks_stay(&Settings::ctrl_punct_writes(choice as u8), ws::marks_reachable(s.key_scheme, s.layout, choice as u8, s.backtick_choice()));
+    });
+    let backtick_row = cx.detail(&g, "按 ` 時", BACKTICK_LABELS, BACKTICK_NOTE, |s| s.backtick_choice(), |s| backtick_state(s.key_scheme, s.layout));
+    cx.on_choice(&backtick_row, |me, choice| {
+        let s = current();
+        me.save_if_marks_stay(&Settings::backtick_writes(choice as u8, s.key_scheme), ws::marks_reachable(s.key_scheme, s.layout, s.ctrl_punct_choice(), choice as u8));
+    });
+    let shift_letter_row = cx.detail(&g, "組字中按 Shift＋字母", SHIFT_LETTER_LABELS, SHIFT_LETTER_NOTE, |s| s.shift_letter, |s| shift_letter_state(s.key_scheme, s.layout));
+    cx.on_choice(&shift_letter_row, |me, choice| me.save(ws::VAL_SHIFT_LETTER, choice));
     {
-        let r = ctrl_punct_row.clone();
-        cx.on_refresh(move |s| apply_ctrl_punct_state(&r, s.key_scheme));
-    }
-    {
+        let row = Ctx::row("以上四項");
+        let b = gtk::Button::with_label("全部跟隨按鍵習慣");
+        b.set_valign(gtk::Align::Center);
+        row.add_suffix(&b);
+        g.add(&row);
         let me = cx.clone();
-        let cp_row = ctrl_punct_row.clone();
-        key_scheme_row.connect_selected_notify(move |r| {
-            if me.syncing.get() {
-                return;
-            }
-            if let Some(ks) = selected_u8(r) {
-                apply_ctrl_punct_state(&cp_row, ks);
-            }
+        b.connect_clicked(move |_| {
+            me.save_all(&all_follow_writes(current().key_scheme));
+            me.reload();
         });
     }
-    let (symbol_menu_row, symbol_menu_sw) = cx.switch_with_widget(&g, "按 ` 開啟特殊符號表", ws::VAL_SYMBOL_MENU, |s| s.symbol_menu);
-    info(&symbol_menu_row, SYMBOL_MENU_NOTE);
-    {
-        let r = symbol_menu_row.clone();
-        cx.on_refresh(move |s| apply_symbol_menu_state(&r, s.key_scheme, s.layout));
-    }
-    {
+    // Both rows save first (`Ctx::combo`): what the details show, and whether the marks can still be typed, is read from the file after that.
+    for r in [&key_scheme_row, &layout_row] {
         let me = cx.clone();
-        let sm_row = symbol_menu_row.clone();
-        let sm_sw = symbol_menu_sw.clone();
-        let ly_row = layout_row.clone();
-        key_scheme_row.connect_selected_notify(move |r| {
-            if me.syncing.get() {
-                return;
-            }
-            if let (Some(ks), Some(ly)) = (selected_u8(r), selected_u8(&ly_row)) {
-                apply_symbol_menu_state(&sm_row, ks, ly);
-                // Re-sync the switch inside `syncing` guard so switching KeyScheme updates the displayed
-                // scheme-dependent default without writing `SymbolMenu=` into settings.conf (SYMBOL-MENU-1 §2.5).
-                let fresh = current();
-                me.syncing.set(true);
-                sm_sw.set_active(fresh.symbol_menu);
-                me.syncing.set(false);
-            }
-        });
-    }
-    {
-        let me = cx.clone();
-        let sm_row = symbol_menu_row.clone();
-        let ks_row = key_scheme_row.clone();
-        layout_row.connect_selected_notify(move |r| {
-            if me.syncing.get() {
-                return;
-            }
-            if let (Some(ks), Some(ly)) = (selected_u8(&ks_row), selected_u8(r)) {
-                apply_symbol_menu_state(&sm_row, ks, ly);
+        r.connect_selected_notify(move |_| {
+            if !me.syncing.get() {
+                me.settle_details();
             }
         });
     }
@@ -1390,6 +1452,10 @@ mod tests {
             (ws::VAL_PUNCT_LAYOUT, PUNCT_LAYOUT_LABELS.len() as u32),
             (ws::VAL_CTRL_PUNCT, 2),
             (ws::VAL_SYMBOL_MENU, 2),
+            (ws::VAL_SHIFT_PUNCT, SHIFT_PUNCT_LABELS.len() as u32),
+            (ws::VAL_CTRL_PUNCT_MODE, CTRL_PUNCT_LABELS.len() as u32),
+            (ws::VAL_BACKTICK_KEY, BACKTICK_LABELS.len() as u32),
+            (ws::VAL_SHIFT_LETTER, SHIFT_LETTER_LABELS.len() as u32),
             (ws::VAL_SPACE_BEHAVIOR, u32::from(ws::SPACE_BEHAVIOR_MAX) + 1),
             (sf::VAL_SHIFT_ENTER_COMMIT_ONLY, 2),
             (ws::VAL_PROFILE_MODE, 3),
@@ -1435,12 +1501,6 @@ mod tests {
                 && sf::valid(ws::VAL_BROWSER_FIRST_SYLLABLE, 1)
                 && !sf::valid(ws::VAL_BROWSER_FIRST_SYLLABLE, 2)
         );
-        assert!(!CTRL_PUNCT_NOTE.is_empty());
-        assert!(!CTRL_PUNCT_DISABLED_MS.is_empty());
-        assert!(!SYMBOL_MENU_NOTE.is_empty());
-        assert!(!SYMBOL_MENU_DISABLED_LAYOUT.is_empty());
-        assert!(!SYMBOL_MENU_MS_SUBTITLE.is_empty());
-        assert_ne!(SYMBOL_MENU_DISABLED_LAYOUT, SYMBOL_MENU_MS_SUBTITLE);
         assert!(!SPACE_BEHAVIOR_NOTE.is_empty());
         assert!(!SPACE_BEHAVIOR_DISABLED_LAYOUT.is_empty());
         assert!(sf::valid(sf::VAL_SHIFT_ENTER_COMMIT_ONLY, 0) && sf::valid(sf::VAL_SHIFT_ENTER_COMMIT_ONLY, 1) && !sf::valid(sf::VAL_SHIFT_ENTER_COMMIT_ONLY, 2));
@@ -1514,11 +1574,8 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_punct_and_space_behavior_sensitivity_matrices() {
+    fn space_behavior_sensitivity_matrix() {
         assert_eq!(combo_selected_u8(gtk::INVALID_LIST_POSITION), None);
-        assert!(!CTRL_PUNCT_NOTE.is_empty());
-        assert!(!CTRL_PUNCT_DISABLED_MS.is_empty());
-        assert_ne!(CTRL_PUNCT_NOTE, CTRL_PUNCT_DISABLED_MS);
         assert!(!SPACE_BEHAVIOR_NOTE.is_empty());
         assert!(!SPACE_BEHAVIOR_DISABLED_LAYOUT.is_empty());
         assert_ne!(SPACE_BEHAVIOR_NOTE, SPACE_BEHAVIOR_DISABLED_LAYOUT);
@@ -1526,26 +1583,6 @@ mod tests {
         assert!(!SHIFT_ENTER_COMMIT_ONLY_NOTE_PINYIN.is_empty());
         assert_ne!(SHIFT_ENTER_COMMIT_ONLY_NOTE_DEFAULT, SHIFT_ENTER_COMMIT_ONLY_NOTE_PINYIN);
 
-        for ks in 0u8..=u8::MAX {
-            let expected = if ks == 1 { (false, Some(CTRL_PUNCT_DISABLED_MS)) } else { (true, None) };
-            assert_eq!(ctrl_punct_state(ks), expected, "ks={ks}");
-        }
-        for ks in [0u8, 1, 2, 3, u8::MAX] {
-            for ly in [0u8, 1, 2, 3, 4, u8::MAX] {
-                let expected = if ly >= 2 {
-                    (false, Some(SYMBOL_MENU_DISABLED_LAYOUT))
-                } else if ks == 1 {
-                    (true, Some(SYMBOL_MENU_MS_SUBTITLE))
-                } else {
-                    (true, None)
-                };
-                assert_eq!(symbol_menu_state(ks, ly), expected, "ks={ks} ly={ly}");
-            }
-        }
-        // Switching KeyScheme in settings.conf without writing SymbolMenu preserves unset default semantics.
-        let after_ks_switch = sf::apply("KeyScheme=2\n", &[(ws::VAL_KEY_SCHEME, 1)]);
-        assert!(!after_ks_switch.contains(ws::VAL_SYMBOL_MENU), "KeyScheme switch must not write SymbolMenu=");
-        assert!(!sf::parse(&after_ks_switch).symbol_menu);
         for ly in 0u8..=u8::MAX {
             let expected = if ly >= 2 { (false, Some(SPACE_BEHAVIOR_DISABLED_LAYOUT)) } else { (true, None) };
             assert_eq!(space_behavior_state(ly), expected, "ly={ly}");
@@ -1554,6 +1591,39 @@ mod tests {
             let expected = if ly == 3 { SHIFT_ENTER_COMMIT_ONLY_NOTE_PINYIN } else { SHIFT_ENTER_COMMIT_ONLY_NOTE_DEFAULT };
             assert_eq!(shift_enter_commit_only_note(ly), expected, "ly={ly}");
         }
+    }
+
+    /// The subtitle says what following the habit is: it names the item that does the same (docs/spec/keys-and-composition.md §4.1.5), and nothing else.
+    #[test]
+    fn the_key_habit_details_say_what_following_is() {
+        let follow = |what: &str| format!("跟隨按鍵習慣時：{what}");
+        for (ks, ctrl, backtick, letter) in [(0u8, "關閉", "輸入間隔號「·」", "開始打英文"), (1, "開啟", "下一個鍵打全形", "插入大寫字母"), (2, "關閉", "開啟特殊符號表", "開始打英文")] {
+            assert_eq!(ctrl_punct_state(ks), (true, follow(ctrl)));
+            assert_eq!(backtick_state(ks, 0), (true, follow(backtick)));
+            assert_eq!(backtick_state(ks, 1), (true, follow(backtick)));
+            assert_eq!(shift_letter_state(ks, 0), (true, follow(letter)));
+            assert!(shift_letter_state(ks, 1).0 && shift_letter_state(ks, 1).1.ends_with("；倚天排列不能在組字中開始打英文"));
+            for ly in [0, 1] {
+                assert_eq!(shift_punct_state(ks, ly), if ks == 1 { (true, follow("半形")) } else { (false, SHIFT_PUNCT_DISABLED_SCHEME.to_owned()) });
+            }
+            for ly in [2, 3] {
+                for s in [shift_punct_state(ks, ly), backtick_state(ks, ly), shift_letter_state(ks, ly)] {
+                    assert_eq!(s, (false, DETAIL_DISABLED_LAYOUT.to_owned()), "ks={ks} ly={ly}");
+                }
+            }
+        }
+        // 全部跟隨按鍵習慣: whatever was stored, every detail follows, also after another key habit is chosen.
+        for ks in 0..3u8 {
+            let text = format!("KeyScheme={ks}\nShiftPunct=1\nCtrlPunctMode=2\nCtrlPunct=1\nBacktickKey=1\nSymbolMenu=0\nShiftLetter=2\n");
+            for later in 0..3u32 {
+                let s = sf::parse(&sf::apply(&sf::apply(&text, &all_follow_writes(ks)), &[(ws::VAL_KEY_SCHEME, later)]));
+                assert_eq!((s.shift_punct, s.ctrl_punct_choice(), s.backtick_choice(), s.shift_letter), (0, 0, 0, 0));
+            }
+        }
+        // A switch of the key habit writes nothing else, so the older `SymbolMenu` keeps its meaning for the next one.
+        let after = sf::apply("KeyScheme=2\n", &[(ws::VAL_KEY_SCHEME, 1)]);
+        assert_eq!(after, "KeyScheme=1\n");
+        assert_eq!(sf::parse(&after).backtick_choice(), 0);
     }
 
     #[test]

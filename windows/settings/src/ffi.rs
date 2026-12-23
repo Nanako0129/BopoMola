@@ -8,7 +8,7 @@ use crate::helpers;
 use crate::json::{JsonWriter, ObjWriter};
 use crate::models::ModelRow;
 use crate::updater::{UpdateState, UpdateStatus};
-use shanjie_win_proto::settings::{Settings, HALF_PUNCT_DEFAULT_MASK, HALF_PUNCT_ITEMS};
+use shanjie_win_proto::settings::{Settings, BACKTICK_KEY_MAX, CTRL_PUNCT_MODE_MAX, HALF_PUNCT_DEFAULT_MASK, HALF_PUNCT_ITEMS};
 use shanjie_win_proto::ClientConfig;
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
@@ -97,8 +97,10 @@ fn write_settings_fields(o: &mut ObjWriter<'_>, s: &Settings, shuangpin_custom: 
     o.kv_u8("key_scheme", s.key_scheme);
     o.kv_u8("layout", s.layout);
     o.kv_u8("punct_layout", s.punct_layout);
-    o.kv_bool("ctrl_punct", s.ctrl_punct);
-    o.kv_bool("symbol_menu", s.symbol_menu);
+    o.kv_u8("shift_punct", s.shift_punct);
+    o.kv_u8("ctrl_punct_mode", s.ctrl_punct_choice());
+    o.kv_u8("backtick_key", s.backtick_choice());
+    o.kv_u8("shift_letter", s.shift_letter);
     o.kv_u8("space_behavior", s.space_behavior);
     o.kv_bool("shift_enter_commit_only", s.shift_enter_commit_only);
     o.kv_bool("half_punct", s.half_punct);
@@ -521,6 +523,43 @@ pub extern "C" fn sj_settings_write_dword(val_name_utf8: *const c_char, value: u
     })
 }
 
+/// Writes `writes` (names and values of this program) to HKCU, in order; 1 when all of them were written.
+fn write_all(writes: &[(&str, u32)]) -> i32 {
+    #[cfg(windows)]
+    {
+        i32::from(writes.iter().all(|&(name, value)| crate::reg::write_dword(name, value).is_ok()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = writes;
+        0
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn sj_settings_write_ctrl_punct_mode(choice: u32) -> i32 {
+    guard::run(0, || match shanjie_win_proto::settings::stored_enum(Some(choice), CTRL_PUNCT_MODE_MAX) {
+        Some(c) => write_all(&Settings::ctrl_punct_writes(c)),
+        None => 0,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sj_settings_write_backtick_key(choice: u32, key_scheme: u32) -> i32 {
+    guard::run(0, || match shanjie_win_proto::settings::stored_enum(Some(choice), BACKTICK_KEY_MAX) {
+        Some(c) => write_all(&Settings::backtick_writes(c, key_scheme.min(1) as u8)),
+        None => 0,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sj_settings_marks_reachable(key_scheme: u32, layout: u32, ctrl_punct_mode: u32, backtick_key: u32) -> i32 {
+    guard::run(1, || {
+        let v = |x: u32| u8::try_from(x).unwrap_or(u8::MAX);
+        i32::from(shanjie_win_proto::settings::marks_reachable(v(key_scheme), v(layout), v(ctrl_punct_mode), v(backtick_key)))
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn sj_settings_write_update_flag(is_notify: i32, enabled: i32) -> i32 {
     guard::run(0, || {
@@ -854,7 +893,7 @@ pub extern "C" fn sj_settings_reset_shuangpin_scheme() -> i32 {
 mod tests {
     use super::*;
     use shanjie_win_proto::settings::{
-        VAL_ABBREVIATION, VAL_BROWSER_FIRST_SYLLABLE, VAL_CANDIDATE_FORWARD, VAL_CANDIDATE_SIZE, VAL_CANDIDATE_VERTICAL, VAL_CJK_SPACING, VAL_CTRL_PUNCT, VAL_DEMOTE_SENSITIVE, VAL_DIAG_LOG,
+        VAL_ABBREVIATION, VAL_BROWSER_FIRST_SYLLABLE, VAL_CANDIDATE_FORWARD, VAL_CANDIDATE_SIZE, VAL_CANDIDATE_VERTICAL, VAL_CJK_SPACING, VAL_BACKTICK_KEY, VAL_CTRL_PUNCT, VAL_CTRL_PUNCT_MODE, VAL_SHIFT_LETTER, VAL_SHIFT_PUNCT, VAL_DEMOTE_SENSITIVE, VAL_DIAG_LOG,
         VAL_ENGLISH, VAL_ENGLISH_KEY_ORDER, VAL_ENGLISH_LOWER_FIRST, VAL_ENGLISH_OVERWRITE, VAL_ENGLISH_RAW_PREEDIT, VAL_ENGLISH_REVERSAL_GUARD, VAL_FUZZY_FLAGS, VAL_HALF_PUNCT, VAL_HALF_PUNCT_MASK, VAL_KEY_SCHEME,
         VAL_LAYOUT, VAL_PACK_ACG, VAL_PACK_ACGMEME, VAL_PACK_ASTRO, VAL_PACK_BEAUTY, VAL_PACK_IT, VAL_PACK_LEGAL, VAL_PACK_MEDICAL, VAL_PACK_MEME, VAL_PACK_QUOTES, VAL_PREDICTION, VAL_PROFILE_MODE,
         VAL_PUNCT_LAYOUT, VAL_RERANK, VAL_RERANK_LEVEL, VAL_SHIFT_ENTER_COMMIT_ONLY, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE, VAL_SHUANGPIN_CUSTOM_GEN, VAL_SHUANGPIN_CUSTOM_NAME, VAL_SHUANGPIN_SCHEME, VAL_SIMPLIFIED_OUTPUT,
@@ -892,7 +931,7 @@ mod tests {
         let running = vec!["notepad.exe".to_owned(), "wt.exe".to_owned()];
 
         let json = build_state_json(&s, None, &upd, host_cfg, false, Some("2026-10-22"), &models, &running, "alt_shift");
-        assert!(json.contains(r#""key_scheme":1,"layout":0,"punct_layout":0,"ctrl_punct":false,"symbol_menu":false,"space_behavior":0,"shift_enter_commit_only":false"#));
+        assert!(json.contains(r#""key_scheme":1,"layout":0,"punct_layout":0,"shift_punct":0,"ctrl_punct_mode":0,"backtick_key":0,"shift_letter":0,"space_behavior":0,"shift_enter_commit_only":false"#));
         assert!(json.contains(r#""half_punct_default_mask":6330879"#));
         assert!(json.contains(r#""app_profiles":[{"name":"code.exe","mode":1},{"name":"notepad.exe","mode":0}]"#));
         assert!(json.contains(r#""candidate_forward":false,"prediction":true"#));
@@ -934,12 +973,14 @@ mod tests {
         assert!(s_fwd.shift_toggle);
         s_fwd.ctrl_punct = true;
         s_fwd.symbol_menu = true;
+        s_fwd.shift_punct = 1;
+        s_fwd.shift_letter = 2;
         s_fwd.space_behavior = 1;
         s_fwd.shift_enter_commit_only = true;
         s_fwd.candidate_forward = true;
         s_fwd.candidate_size = 2;
         let json_fwd = build_state_json(&s_fwd, None, &upd, host_cfg, false, None, &models, &running, "none");
-        assert!(json_fwd.contains(r#""ctrl_punct":true,"symbol_menu":true,"space_behavior":1,"shift_enter_commit_only":true"#));
+        assert!(json_fwd.contains(r#""shift_punct":1,"ctrl_punct_mode":1,"backtick_key":3,"shift_letter":2,"space_behavior":1,"shift_enter_commit_only":true"#));
         assert!(json_fwd.contains(r#""candidate_forward":true,"prediction":true"#));
         assert!(json_fwd.contains(r#""candidate_vertical":true,"candidate_size":2,"diag_log":true"#));
         assert!(json_fwd.contains(r#""shift_toggle":true,"shift_side":0"#));
@@ -962,13 +1003,17 @@ mod tests {
     }
 
     #[test]
-    fn dword_allowlist_accepts_all_43_settings_keys_and_rejects_unknown_or_update_keys() {
-        let all_43 = [
+    fn dword_allowlist_accepts_all_47_settings_keys_and_rejects_unknown_or_update_keys() {
+        let all_47 = [
             VAL_KEY_SCHEME,
             VAL_LAYOUT,
             VAL_PUNCT_LAYOUT,
             VAL_CTRL_PUNCT,
             VAL_SYMBOL_MENU,
+            VAL_SHIFT_PUNCT,
+            VAL_CTRL_PUNCT_MODE,
+            VAL_BACKTICK_KEY,
+            VAL_SHIFT_LETTER,
             VAL_SPACE_BEHAVIOR,
             VAL_SHIFT_ENTER_COMMIT_ONLY,
             VAL_HALF_PUNCT,
@@ -1008,9 +1053,15 @@ mod tests {
             VAL_SHUANGPIN_SCHEME,
             VAL_ASSET_MODE,
         ];
-        assert_eq!(all_43.len(), 43);
-        for key in all_43 {
+        assert_eq!(all_47.len(), 47);
+        for key in all_47 {
             assert!(helpers::validate_settings_dword(key, 1).is_some(), "{key} must be allowlisted");
+        }
+        for (key, max) in [(VAL_SHIFT_PUNCT, 1), (VAL_CTRL_PUNCT_MODE, 2), (VAL_BACKTICK_KEY, 3), (VAL_SHIFT_LETTER, 2)] {
+            for v in 0..=max {
+                assert_eq!(helpers::validate_settings_dword(key, v), Some(v), "{key}");
+            }
+            assert_eq!(helpers::validate_settings_dword(key, 42), Some(max), "{key}");
         }
         assert_eq!(helpers::validate_settings_dword(VAL_SYMBOL_MENU, 0), Some(0));
         assert_eq!(helpers::validate_settings_dword(VAL_SYMBOL_MENU, 1), Some(1));

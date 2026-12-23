@@ -26,8 +26,11 @@ struct SettingsData {
     uint8_t key_scheme = 1;
     uint8_t layout = 0;
     uint8_t punct_layout = 0;
-    bool ctrl_punct = false;
-    bool symbol_menu = false;
+    // The key-habit details: 0 follows key_scheme (shanjie_settings_ffi.h).
+    uint8_t shift_punct = 0;
+    uint8_t ctrl_punct_mode = 0;
+    uint8_t backtick_key = 0;
+    uint8_t shift_letter = 0;
     uint8_t space_behavior = 0;
     bool shift_enter_commit_only = false;
     bool half_punct = false;
@@ -187,8 +190,10 @@ inline AppState LoadInitialState() {
             const uint32_t v = p->AsUInt32(0);
             dst.punct_layout = static_cast<uint8_t>((v == 0u || v == 1u || v == 3u) ? v : 0u);
         }
-        if (auto* p = s->Get("ctrl_punct")) dst.ctrl_punct = p->AsBool(false);
-        if (auto* p = s->Get("symbol_menu")) dst.symbol_menu = p->AsBool(false);
+        if (auto* p = s->Get("shift_punct")) dst.shift_punct = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 1));
+        if (auto* p = s->Get("ctrl_punct_mode")) dst.ctrl_punct_mode = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
+        if (auto* p = s->Get("backtick_key")) dst.backtick_key = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 3));
+        if (auto* p = s->Get("shift_letter")) dst.shift_letter = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("space_behavior")) dst.space_behavior = static_cast<uint8_t>(std::min<uint32_t>(p->AsUInt32(0), 2));
         if (auto* p = s->Get("shift_enter_commit_only")) dst.shift_enter_commit_only = p->AsBool(false);
         if (auto* p = s->Get("half_punct")) dst.half_punct = p->AsBool(false);

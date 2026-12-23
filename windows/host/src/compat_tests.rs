@@ -472,6 +472,46 @@ fn the_four_settings_follow_the_owner() {
     engine::release(me);
 }
 
+/// docs/spec/keys-and-composition.md §4.1.5: an old DLL takes the Ctrl marks of key scheme 1 and passes its Shift symbols on, whatever the user chose since.
+/// The core does the same for it, so no key is taken and then lost; a current connection has the user's choice.
+#[test]
+fn the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner() {
+    let _s = session();
+    let details = Settings { ctrl_punct_mode: Some(2), shift_punct: 1, ..user(false, true) };
+    let one = |c: &Conn, keys: &str| {
+        c.clear();
+        let o = c.keys(keys);
+        c.clear();
+        (o.handled, String::from_utf16_lossy(&o.preedit))
+    };
+    let marks = |c: &Conn| [one(c, "C+,"), one(c, "C+S+1"), one(c, "S+,")];
+    let (yes, no) = (|s: &str| (true, s.to_string()), (false, String::new()));
+    engine::apply_settings_in_place(&details);
+    let new = Conn::new(WireVer::V20);
+    let users = [no.clone(), no.clone(), yes("，")];
+    let schemes = [yes("，"), yes("！"), no.clone()];
+    check(marks(&new) == users, "a current connection has the user's");
+    for ver in OLD_VERS {
+        let old = Conn::new(ver);
+        check(marks(&old) == schemes, "an old one has the key scheme's");
+        check(marks(&new) == users, "and leaves nothing behind");
+        // Chosen while the old connection owns the engine.
+        old.keys("s u 3");
+        engine::apply_settings_in_place(&user(false, true));
+        check(marks(&old) == schemes, "without the details");
+        old.keys("s u 3");
+        engine::apply_settings_in_place(&details);
+        check(marks(&old) == schemes, "and with them again");
+        check(marks(&new) == users, "which the next current one gets");
+        // Turned on under key scheme 0, the Ctrl marks reach an old owner as before.
+        engine::apply_settings_in_place(&Settings { key_scheme: 0, ctrl_punct_mode: Some(1), ..user(false, true) });
+        check(one(&old, "C+,") == yes("，"), "on is on");
+        engine::apply_settings_in_place(&details);
+        engine::release(old.me);
+    }
+    engine::release(new.me);
+}
+
 #[test]
 fn a_settings_change_reaches_an_old_owner_only_as_far_as_it_can_draw() {
     let _s = session();
