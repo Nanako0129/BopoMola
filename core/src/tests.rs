@@ -448,26 +448,6 @@ fn real_capped(mask: u32) -> (lm::Lm, lm::CappedLexicon) {
     (lm, capped)
 }
 
-#[test]
-fn legal_once_per_syllable_equals_the_each_reading_step() {
-    // Small: one syllable in several readings, a reading with no Han word (a letter word only), a toned and a toneless syllable.
-    let rows: Vec<(Vec<&str>, Vec<(&str, f64)>)> = vec![
-        (vec!["ㄅ"], vec![("ㄅ", -1.0)]),
-        (vec!["ㄆ", "ㄚˊ"], vec![("爬", -1.0)]),
-        (vec!["ㄚˊ"], vec![("牙", -1.0), ("a", -2.0)]),
-        (vec!["ㄚˊ", "ㄅ"], vec![("ab", -1.0)]),
-    ];
-    let (a, b) = (digits::Legal::new(rows.clone().into_iter()), digits::Legal::new_each(rows.into_iter()));
-    assert!(a.sets() == b.sets(), "small: the two sets differ");
-    assert!(a.has_han_syllable("ㄚˊ") && !a.has_han_syllable("ㄅ"), "premise: a letter-word reading does not count");
-    for mask in [0, 29] {
-        let (lm, capped) = real_capped(mask);
-        let (a, b) = (digits::Legal::new(capped.readings(&lm)), digits::Legal::new_each(capped.readings(&lm)));
-        assert!(a.sets().0.len() > 100 && a.sets().1.len() > 100, "mask {mask}: the sets are not empty");
-        assert!(a.sets() == b.sets(), "mask {mask}: the two sets differ");
-    }
-}
-
 /// LOAD-HEAP-1: the legal tails the engine builds from syllable ids are those of the capped lists: the same prefixes and complete syllables, and the same answer
 /// for every syllable, on the shipped data without a pack, with the default packs, all of them and three other sets, and on a small lexicon whose
 /// layer gives a letter-only syllable a Han word and brings syllables of its own.
@@ -496,29 +476,6 @@ fn legal_from_syllable_ids_equals_the_capped_lists() {
     let packed = lm::CappedLexicon::new(layered, "", &lm, None).unwrap();
     let a = same(&lm, &packed, "small, with a layer");
     assert!(a.has_han_syllable("ㄅ") && a.has_han_syllable("ㄏㄚˋ") && a.has_han_syllable("ㄊ") && !a.has_han_syllable("ㄖˋ") && a.has_han_syllable("ㄆ"));
-}
-
-/// Release only (`#[ignore]`): `Legal::new` on the capped lexicon of mask 29, as it was and as it is, alternating, 10 each.
-/// `cargo test --release --locked -p core --lib tests::timing_legal_once_per_syllable -- --ignored --nocapture --exact`
-#[test]
-#[ignore]
-fn timing_legal_once_per_syllable() {
-    let t0 = std::time::Instant::now();
-    let (lm, capped) = real_capped(29);
-    let load = t0.elapsed().as_secs_f64() * 1e3;
-    let (mut old, mut new) = (Vec::new(), Vec::new());
-    for _ in 0..10 {
-        let t = std::time::Instant::now();
-        let a = digits::Legal::new_each(capped.readings(&lm));
-        old.push(t.elapsed().as_secs_f64() * 1e3);
-        let t = std::time::Instant::now();
-        let b = digits::Legal::new(capped.readings(&lm));
-        new.push(t.elapsed().as_secs_f64() * 1e3);
-        assert!(a.sets() == b.sets());
-    }
-    let (o, n) = (spread(old), spread(new));
-    println!("pack-switch timing: legal_new mask 29 old min/median/max {:.0}/{:.0}/{:.0} ms  new min/median/max {:.0}/{:.0}/{:.0} ms  (load {load:.0} ms)", o.0, o.1, o.2, n.0, n.1, n.2);
-    assert!(n.1 <= o.1 * 0.5, "the median must be at least 50% less (old {:.0}, new {:.0})", o.1, n.1);
 }
 
 /// docs/spec/evaluation.md §3.6: forms-v2 puts the extra table's word pairs and forms.tsv's in one set, so one longest-match pass sees both.

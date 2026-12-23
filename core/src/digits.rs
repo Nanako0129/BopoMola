@@ -1143,6 +1143,7 @@ pub struct Legal {
 impl Legal {
     /// `readings`: every reading with its (word, score) list, as `CappedLexicon::readings` gives them. The engine builds the same with `of`; this is the
     /// reference the tests compare it with.
+    #[doc(hidden)]
     pub fn new<'a, W: Borrow<str>>(readings: impl Iterator<Item = (Vec<&'a str>, Vec<(W, f64)>)>) -> Legal {
         let (mut prefixes, mut han) = (HashSet::new(), HashSet::new());
         let mut seen: HashSet<&'a str> = HashSet::new();
@@ -1203,24 +1204,6 @@ impl Legal {
         [("legal.prefixes (estimate)", bytes(&self.prefixes)), ("legal.han (estimate)", bytes(&self.han))]
     }
 
-    /// `new` as it was written before the syllable cache (each syllable's prefixes and string redone at every reading), kept for the test that builds both ways.
-    #[cfg(test)]
-    pub(crate) fn new_each<'a, W: Borrow<str>>(readings: impl Iterator<Item = (Vec<&'a str>, Vec<(W, f64)>)>) -> Legal {
-        let (mut prefixes, mut han) = (HashSet::new(), HashSet::new());
-        for (syls, entries) in readings {
-            for s in &syls {
-                let bare: Vec<char> = s.chars().filter(|c| !TONE_CHARS.contains(c)).collect();
-                for i in 1..=bare.len() {
-                    prefixes.insert(bare[..i].iter().collect::<String>());
-                }
-            }
-            if entries.iter().any(|(w, _)| w.borrow().chars().any(is_han)) {
-                han.extend(syls.iter().map(|s| s.to_string()));
-            }
-        }
-        Legal { prefixes, han, under: None }
-    }
-
     /// The two sets with those of the part under this one (tests).
     #[cfg(test)]
     pub(crate) fn all_sets(&self) -> (HashSet<String>, HashSet<String>) {
@@ -1228,12 +1211,6 @@ impl Legal {
         u.0.extend(self.prefixes.iter().cloned());
         u.1.extend(self.han.iter().cloned());
         u
-    }
-
-    /// The two sets (tests).
-    #[cfg(test)]
-    pub(crate) fn sets(&self) -> (&HashSet<String>, &HashSet<String>) {
-        (&self.prefixes, &self.han)
     }
 
     /// Whether `syl` (with its tone mark, none for tone 1) is a complete syllable of an entry with a Han character.
