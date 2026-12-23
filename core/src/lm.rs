@@ -4260,7 +4260,7 @@ impl CappedLexicon {
     /// lexicon was capped with; nothing without a reading table. The files are read through load-time mappings (docs/spec/decoder.md §3.5).
     pub(crate) fn with_one_syllable(mut self, lm: &Lm) -> CappedLexicon {
         debug_assert!(self.built_for == lm.identity(), "the lexicon was capped with another model");
-        self.one_syllable = self.reading.as_ref().map(|rd| {
+        self.one_syllable = self.reading.as_ref().and_then(|rd| {
             let (lv, mv, capped) = (self.base.startup_view(), lm.startup_view(), self.core.ents.temp_map());
             let word_at = |p: usize| {
                 let e = self.cent_with_map(p, capped.as_ref());

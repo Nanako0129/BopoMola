@@ -145,14 +145,14 @@ fn a_position_is_that_of_the_capped_order() {
     assert_eq!(capped.one_syllable().unwrap().id(range.start), Some(Some(2)));
 }
 
-/// A character written twice under a reading has the first row's score in both places, a word of two characters has no term but has an id, and a
-/// position past the last entry or of a longer reading is not in the table.
+/// A character written twice under a reading has the first row's score in both places, a word of two characters has no term but has an id, or none when
+/// the model lacks it, and a position past the last entry or of a longer reading is not in the table.
 #[test]
 fn repeated_rows_longer_words_and_longer_readings() {
     let words = ["<s>", "</s>", "乙", "乙乙", "甲"];
-    let (capped, lm) = small("ㄅ 甲 -2.0\nㄅ 甲 -4.0\nㄆ 甲 -1.0\nㄅ-ㄆ 乙乙 -1.5\n", "ㄅ\t乙乙\t-3.0\twikt\n", &words, &[0, 4, 3, 2, 5]);
+    let (capped, lm) = small("ㄅ 甲 -2.0\nㄅ 甲 -4.0\nㄆ 甲 -1.0\nㄅ-ㄆ 乙乙 -1.5\n", "ㄅ\t乙乙\t-3.0\twikt\nㄅ\t丙丙\t-3.5\twikt\n", &words, &[0, 4, 3, 2, 5]);
     let seen = against_use(&capped, &lm);
-    assert_eq!((seen.entries, seen.no_id), (4, 0), "{seen:?}");
+    assert_eq!((seen.entries, seen.no_id), (5, 1), "{seen:?}");
     let table = capped.one_syllable().unwrap();
     let (lex, rd) = (capped.base(), capped.reading_table().unwrap());
     let singles = lex.single_readings();
@@ -161,11 +161,13 @@ fn repeated_rows_longer_words_and_longer_readings() {
     assert_eq!(of("甲"), [rd.term(lex, "ㄅ", "甲"); 2]);
     assert!(of("甲")[0] < 0.0, "premise: 甲 is rarer under ㄅ");
     assert_eq!(of("乙乙"), [0.0]);
+    let id = |w: &str| range.clone().find(|&p| *capped.cent_entry(p).0 == *w).map(|p| table.id(p).unwrap());
+    assert_eq!((id("乙乙"), id("丙丙")), (Some(Some(3)), Some(None)));
     let ends: BTreeSet<usize> = singles.iter().flat_map(|(_, r)| r.clone()).collect();
-    for p in 0..5 {
+    for p in 0..6 {
         assert_eq!((table.term(p).is_some(), table.id(p).is_some()), (ends.contains(&p), ends.contains(&p)), "entry {p}");
     }
-    assert_eq!((ends.len(), table.term(5), table.id(usize::MAX)), (4, None, None));
+    assert_eq!((ends.len(), table.term(6), table.id(usize::MAX)), (5, None, None));
 }
 
 /// A term of -0.0 stays -0.0: only +0.0 is left out of the list. The shipped data has none, so it comes from a table read from a text.

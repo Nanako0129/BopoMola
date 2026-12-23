@@ -3681,7 +3681,7 @@ impl Engine {
         self.lm.as_ref().map_or("text", |st| st.capped.core().source())
     }
 
-    /// How many entries of one-syllable readings have their reading term and model id ready (docs/spec/decoder.md §5); 0 before any `load_lm`. The replay
+    /// How many entries of one-syllable readings have their reading term and model id ready (docs/spec/decoder.md §5); 0 before any `load_lm`, and when the system had no memory for them. The replay
     /// prints it as `one-syllable: entries=…`; the C ABI does not carry it.
     pub fn one_syllable_entries(&self) -> usize {
         self.lm.as_ref().and_then(|st| st.capped.one_syllable()).map_or(0, |t| t.len())

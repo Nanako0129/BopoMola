@@ -2,6 +2,7 @@
 //! reading term (`ReadingDecode::term`) and its word's model id (`CappedLexicon::model_id`). Both depend on the lexicon, the packs and the model
 //! alone, and both take a search of a whole word list by string, which one key can need for thousands of characters.
 use crate::lm::LmStartupView;
+use crate::mmap::AnonBuf;
 use crate::reading::ReadingDecode;
 use crate::{LexStartupView, WordBuf};
 
@@ -10,32 +11,40 @@ const NO_ID: u32 = u32::MAX;
 
 /// Built by `CappedLexicon::with_one_syllable` for the one `CappedLexicon` that owns it, and read by entry position. Positions are the capped lexicon's:
 /// inside a reading its entries stand in the order of their capped scores, which need not be the order of the plain lexicon.
-#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct OneSyllable {
     /// Every one-syllable reading: its first entry position, how many entries it has, and the place of the first of them in the numbering that `terms`
     /// and `ids` use. By position.
     at: Vec<(u32, u32, u32)>,
     /// (place, term) of the terms that are not +0.0, by place. Nearly every term is.
     terms: Vec<(u32, f64)>,
-    /// The model id by place, or `NO_ID`.
-    ids: Vec<u32>,
+    /// The model id by place, or `NO_ID`. Outside the heap: a block of this size that stays there takes a hole the load left, and what a key later asks for
+    /// then grows the heap by several times the size of the table.
+    ids: AnonBuf<u32>,
+}
+
+#[cfg(test)]
+impl PartialEq for OneSyllable {
+    fn eq(&self, other: &OneSyllable) -> bool {
+        self.at == other.at && self.terms == other.terms && self.ids[..] == other.ids[..]
+    }
 }
 
 impl OneSyllable {
     /// `word_at` gives the word at a position of the capped lexicon; the readings, the scores a term is made of and the words' best scores are those of the
     /// plain one, `lv`. `forced`: the words the decoders give no model id (`CappedLexicon::is_pack`).
+    /// `None` when the system has no memory for the ids; the decoders then work the values out.
     pub(crate) fn build<'l>(
         lv: &LexStartupView<'l>,
         mv: &LmStartupView<'_>,
         rd: &ReadingDecode,
         word_at: impl Fn(usize) -> WordBuf<'l>,
         forced: impl Fn(&str) -> bool,
-    ) -> OneSyllable {
+    ) -> Option<OneSyllable> {
         let model_id = |w: &str| if forced(w) { NO_ID } else { mv.word_id(w).unwrap_or(NO_ID) };
         let readings = lv.single_readings();
         let n: usize = readings.iter().map(|(_, range)| range.len()).sum();
         let mut at = Vec::with_capacity(readings.len());
-        let mut ids = vec![NO_ID; n];
+        let mut ids = AnonBuf::<u32>::try_new_zeroed(n)?;
         // The single characters: (character, place, its score under this reading). A character's score is its first row's, as `Lexicon::syllable_score` has it.
         let mut chars: Vec<(char, u32, f64)> = Vec::with_capacity(n);
         let mut scores: Vec<(char, f64)> = Vec::new();
@@ -83,7 +92,7 @@ impl OneSyllable {
         terms.sort_unstable_by_key(|&(place, _)| place);
         terms.shrink_to_fit();
         at.sort_unstable();
-        OneSyllable { at, terms, ids }
+        Some(OneSyllable { at, terms, ids })
     }
 
     /// How many entries it holds.

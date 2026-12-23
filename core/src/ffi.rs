@@ -104,7 +104,7 @@ pub struct ShanjieShared(Shared);
 // primitives: `mmap::Mapped` (cross-platform: Unix `mmap` and Windows `MapViewOfFile`, persistent read-only map of
 // `tinylm.sjtl`, docs/spec/c-abi.md §5.4) and `mmap::AnonBuf<T>` (Unix-only `#[cfg(unix)]` exclusively owned
 // `MAP_PRIVATE | MAP_ANON` slice unmapped on `Drop`; non-Unix/Windows uses safe owned `Box<[T]>`, backing Unix
-// `TinyLm::Scratch`, `BlockCache` shard buffers, and `PagedF64`/`PagedU32` tables). The 8 block-cached
+// `TinyLm::Scratch`, `BlockCache` shard buffers, `PagedF64`/`PagedU32` tables, `reading::MultiRows` and `OneSyllable::ids`). The 8 block-cached
 // lexicon/model/index assets (`BlockFile`) share O(1) open fds safely via `Arc<File>`, and the small model's
 // purgeable slabs (Apple) are `Send + Sync` from their `Mutex` of plain integers.
 const _: () = {
