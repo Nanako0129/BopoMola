@@ -968,7 +968,8 @@ int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t
 //   the Double Pinyin scheme, models, packs and what was learned stay: nothing has to be sent again except the left context.
 //   Double Pinyin and Hanyu Pinyin need a table that is not kept for other layouts: the call starts a thread that builds it and returns at once, and
 //   a key that comes before the table is ready waits for it. The old layout's table is freed. The thread uses nothing of the engine: the engine
-//   may be used, switched again or freed meanwhile.
+//   may be used, switched again or freed meanwhile. It does hold the lexicon: with lexicon-core.sjlx in use, that file stays open until the
+//   build ends, which can be after shanjie_engine_free has returned.
 //   1 engine or out NULL (*out set to NULL first whenever out != NULL); 2 layout > 3 (state unchanged, *out NULL); 4 internal error (engine reset
 //   in discard mode, *out NULL, the layout unspecified: build another engine).
 int32_t shanjie_engine_set_layout(ShanjieEngine *engine, uint32_t layout, ShanjieOutput **out);

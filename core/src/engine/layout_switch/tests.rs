@@ -533,7 +533,7 @@ impl Used {
     fn twin(&mut self, e: Engine) -> Used {
         self.settings.read_back(&self.e);
         // An accepted difference, taken out here so that the records can be compared: opening a file drops the records that have faded below the floor,
-        // and a switched engine keeps them until its next full rewrite (docs/spec/learning.md §5.6). They are too weak to be read.
+        // and a switched engine keeps them until its next full rewrite, so its candidate window can still list a faded new word (docs/spec/learning.md §5.6).
         self.e.learner.prune(TODAY);
         let t = Used::new(e, self.settings.clone(), self.dir.copy());
         assert!(t.e.learner().records() == self.e.learner().records(), "premise: the file holds what the engine learned");

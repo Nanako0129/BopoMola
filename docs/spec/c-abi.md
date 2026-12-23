@@ -93,7 +93,7 @@
   - `shanjie_engine_set_shuangpin_custom(engine, data, len, out)`：先 `clear_out(out)` 再檢 NULL（回 1）與 `len == 0 || len > 65536`（早於 `slice::from_raw_parts` 回 2）；驗證通過後同上原子切換、清空狀態與依同條件立即或延後重建 `FirstKeyBodies`；驗證失敗回 2 且原方案與組字不變、`*out = NULL`；回 4 時必呼叫 `discard(engine)`。核心絕不接受檔案路徑，也不保留任何外部中繼／標題字串（R2）。
 - **原地換排列**（`shanjie_engine_set_layout(engine, layout, out)`）：排列的值同 `new`。先 `clear_out(out)` 再檢 NULL（回 1）；`layout > 3` 回 2，狀態不變、`*out = NULL`。
   - 和現在的排列相同：回 0，什麼都不變（組字也留著），`*out` 是現在的快照。
-  - 不同：回 0，組字**丟棄**而不送出（要送出就先 `reset`），候選窗與預測列關掉，前文清空，已經取走的重排與預測工作作廢（之後 `apply` 回 5），`*out` 是空的快照（`handled` 1、`commit` 空）。設定（含雙拼方案、英數與全形狀態）、模型、詞包、選字記憶與學習開關都留著，殼只要重送前文。之後的輸出和「用新排列建立、載入相同模型、送相同設定、開同一份選字記憶檔」的引擎逐鍵相同（§9）。
+  - 不同：回 0，組字**丟棄**而不送出（要送出就先 `reset`），候選窗與預測列關掉，前文清空，已經取走的重排與預測工作作廢（之後 `apply` 回 5），`*out` 是空的快照（`handled` 1、`commit` 空）。設定（含雙拼方案、英數與全形狀態）、模型、詞包、選字記憶與學習開關都留著，殼只要重送前文。之後的輸出和「用新排列建立、載入相同模型、送相同設定、開同一份選字記憶檔」的引擎逐鍵相同（§9）；例外是跌破修剪下限的選字記憶：重建的引擎載入時就刪掉，換排列的引擎留到下一次完整重寫，所以淡掉的新詞還會列在候選窗裡（`docs/spec/learning.md` §5.6）。
   - 不讀檔，也不等新排列的查詢表（§5.2）。
   - 回 4 時照其他設定函式 `discard(engine)`，但這時是哪一種排列不保證：殼要重建引擎。
 - **回傳快照的設定函式**：碼 1、2、4（`set_profile` 另可回 3，表惰性載入目標設定連文表失敗，此時 `*out` 為 NULL、原設定與組字保留且不重設引擎），成功回 0 與快照（`handled` 1、`commit` 空，除非這次設定結束了一個英文段而讓組字區到達第 128 個單位，那時 `commit` 是送出的整串）。
@@ -123,7 +123,7 @@
   - `set_layout` 換到那種排列時開一條執行緒（`shanjie-layout-table`）去建，呼叫立刻返回；離開那種排列時表與解碼快取一起釋放。
   - 表放在只會填一次的格子裡，執行緒和按鍵用同一個格子：建好了直接用，正在建的話那一鍵等它做完，沒有人建就由那一鍵當場建。所以按鍵不會讀到別種排列的表，也不會讀到一半的表；差別只在換完立刻打的第一鍵要等多久。
   - 一個引擎同時最多一條這種執行緒：前一條還沒做完又換排列時不再開，表由第一鍵建。執行緒開不出來也是這樣，不算錯誤。
-  - 執行緒只持有詞庫與格子的參照，不碰引擎 handle：它在跑的時候，引擎可以照常使用、再換排列或釋放。它不 join；沒有人要的表做完就釋放。
+  - 執行緒只持有詞庫與格子的參照，不碰引擎 handle：它在跑的時候，引擎可以照常使用、再換排列或釋放。它不 join；沒有人要的表做完就釋放。詞庫是二進位檔（`lexicon-core.sjlx`）時，這份參照也讓檔案開著，直到表做完為止，可能在 `shanjie_engine_free` 返回之後。
 - 不帶引擎的呼叫可以在任何執行緒：`shanjie_rerank_run`、`shanjie_rerank_free`（§5.3）、`shanjie_pred_run`、`shanjie_pred_free`（§5.5）、`shanjie_engine_new_shared`、`shanjie_shared_free`（§5.4），以及 `shanjie_set_asset_mode`、`shanjie_asset_mode`（§5.6）。
 - 依據：`Engine` 是 `Send`（`ffi.rs` 與 `core/tests/engine_share.rs` 的編譯期斷言）；`core/tests/engine_share.rs` 與 `ffi.rs` 的 `share_and_new_shared_through_the_c_abi` 都在另一條執行緒建引擎、交回原本的執行緒打字。
 
