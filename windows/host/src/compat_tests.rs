@@ -505,6 +505,14 @@ fn a_rebuilt_engine_is_the_users_until_an_old_connection_takes_it() {
         engine::release(old.me);
         check(new.features() == VERTICAL, "the promoted engine has the settings of now");
         check(old.features() == for_old(old.ver), "and those of an old owner after it");
+        // A rebuild that itself brings other settings, while the old one composes: they do not reach it.
+        old.keys("s u 3");
+        engine::install_rebuilt(rebuilt(), &cfg);
+        check(probe::has_pending_eng(), "parked");
+        let w = old.keys("down");
+        check(w.candidate_vertical == 1 && old.keys("tab").candidate_columns == 0, "still vertical, no columns");
+        old.clear();
+        check(old.raw(chr('`')).candidate_selected < 0, "and no symbol menu");
         engine::release(old.me);
         engine::apply_settings_in_place(&cfg);
     }

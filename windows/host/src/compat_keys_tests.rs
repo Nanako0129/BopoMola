@@ -101,10 +101,13 @@ fn ctrl_mark(proto: u16, row: &str, p: Press) -> bool {
 }
 
 /// The third, of a window: Tab, and → under key scheme 1, opened it into three columns, which an old DLL cannot draw with a newer host's core
-/// (`core_settings`). Double Pinyin has a window from the first key on; the window of Pinyin has no columns. The key is still taken, and changes nothing.
+/// (`core_settings`). Double Pinyin has a window from the first key on, under both key schemes; the window of Pinyin has no columns, nor has the
+/// one of the Zhuyin layouts under key scheme 0. The key is still taken, and changes nothing.
 fn expands(row: &str, p: Press) -> bool {
-    let window = !has(row, "layout=3") && (has(row, "window") || (!has(row, "empty") && has(row, "layout=2")));
-    window && !p.ctrl && (p.vk == 0x09 || (p.vk == 0x27 && has(row, "scheme=1") && has(row, "window")))
+    let double_pinyin = has(row, "layout=2");
+    let columns = double_pinyin || (has(row, "scheme=1") && !has(row, "layout=3"));
+    let window = has(row, "window") || (double_pinyin && !has(row, "empty"));
+    columns && window && !p.ctrl && (p.vk == 0x09 || (p.vk == 0x27 && has(row, "scheme=1") && has(row, "window")))
 }
 
 fn verdict(proto: u16, row: &str, p: Press, was: Cell, now: Cell) -> Verdict {
@@ -213,6 +216,8 @@ fn no_key_does_less(pick: fn(Case, bool) -> bool) {
         let report = compare(r.proto, &was, now).need("the same rows on both sides");
         report.print(r.tag);
         failures += report.of(Verdict::Failure);
+        // The one key that sends text at another time than it did: the backtick of the Pinyin-like layouts.
+        check(report.lines.keys().all(|(v, _, _, _, key)| *v != Verdict::SentDiffers || key == "vk 0xc0"), "no other key sends at another time");
         // `Shift+Space` in an app that does not ask first: without `full_width_keys` the space was lost.
         let space = Press { vk: 0x20, shift: true, ctrl: false, caps: false };
         let at = presses().iter().position(|p| (p.vk, p.shift, p.ctrl, p.caps) == (space.vk, space.shift, space.ctrl, space.caps)).need("Shift+Space");
@@ -356,12 +361,14 @@ fn the_rules_of_the_comparison() {
     check(v(18, &empty.replace("english=1", "english=0"), shift_a, 'h', 'a') == Verdict::Failure, "only with English on");
     // The three columns: Tab and →, where there is a window; not when something was sent.
     let window = composing.replace("composition", "window");
+    let window_1 = window.replace("scheme=0", "scheme=1");
     let (tab, right) = (Press { vk: 0x09, ..plain }, Press { vk: 0x27, ..plain });
-    check(v(12, &window, tab, 'h', 'n') == Verdict::Named && v(12, &window, tab, 'H', 'n') == Verdict::Failure, "Tab in a window");
-    check(v(12, &window.replace("scheme=0", "scheme=1"), right, 'h', 'n') == Verdict::Named && v(12, &window, right, 'h', 'n') == Verdict::Failure, "→ under key scheme 1");
+    check(v(12, &window_1, tab, 'h', 'n') == Verdict::Named && v(12, &window_1, tab, 'H', 'n') == Verdict::Failure, "Tab in a window");
+    check(v(12, &window, tab, 'h', 'n') == Verdict::Failure, "no columns under key scheme 0");
+    check(v(12, &window_1, right, 'h', 'n') == Verdict::Named && v(12, &window, right, 'h', 'n') == Verdict::Failure, "→ under key scheme 1");
     check(v(12, composing, tab, 'h', 'n') == Verdict::Failure && v(12, &composing.replace("layout=0", "layout=2"), tab, 'h', 'n') == Verdict::Named, "no window, no columns");
-    check(v(12, &window.replace("layout=0", "layout=3"), tab, 'h', 'n') == Verdict::Failure, "nor in the window of Pinyin");
+    check(v(12, &window_1.replace("layout=0", "layout=3"), tab, 'h', 'n') == Verdict::Failure, "nor in the window of Pinyin");
     for p in presses().into_iter().filter(|p| p.ctrl || !matches!(p.vk, 0x09 | 0x27)) {
-        check(v(12, &window.replace("scheme=0", "scheme=1"), p, 'h', 'n') == Verdict::Failure, "no other key");
+        check(v(12, &window_1, p, 'h', 'n') == Verdict::Failure, "no other key");
     }
 }

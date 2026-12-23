@@ -3545,7 +3545,7 @@ fn proto_18_full_width_pipe_lifecycle_and_sec03_isolation() {
     let _ = a.call(&ClientMsg::SetAscii { ctx: 10, on: false, allow_learning: false });
 
     // `T_INSERT_SYMBOL` (`WIN-PUNCT-KEYPAD-1` §2.3 & §4): owner dispatch over the real named pipe
-    // exercises `server.rs` (`ZeroU16Buf`, `insert_symbol_with_auth`, `stamp_out_full_width`) and
+    // exercises `conn.rs` (`Zeroed`, `insert_symbol_with_auth`, `stamp_out_full_width`) and
     // preserves authoritative `full_width = true` while inserting a surrogate-pair Emoji into preedit.
     let ins_owner = match a.call(&ClientMsg::InsertSymbol { ctx: 10, symbol_utf16: w("😀"), allow_learning: false }) {
         ServerMsg::Out(o) => o,
