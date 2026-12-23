@@ -15132,13 +15132,14 @@ mod core_size {
         let mapped: usize = fields.iter().filter(|f| ["ents", "rd_to_lex", "by_prefix"].contains(&f.0)).map(|f| f.1).sum();
         let (ents, rds, prefixes, bucket_len) = idx.field_counts();
         println!("index-core-size: ents+rd_to_lex+by_prefix {mapped} B {:.2} MiB; counts ents {ents} rd_to_lex {rds} prefixes {prefixes} bucket positions {bucket_len}", mib(mapped));
-        let lpz_fields = idx.lpz_core_field_bytes();
-        let mut lpz_total = 0usize;
-        for (name, b) in &lpz_fields {
-            println!("lpz-core-size: {name} {b} B {:.2} MiB", mib(*b));
-            lpz_total += b;
+        for (part, rows) in ["core", "layer"].into_iter().zip(idx.order_bytes()) {
+            for (name, b) in &rows {
+                println!("reading-order-size: {part}, {name} {b} B {:.2} MiB", mib(*b));
+            }
+            let sum: usize = rows.iter().map(|x| x.1).sum();
+            println!("reading-order-size: {part} {sum} B {:.2} MiB on the heap", mib(sum));
+            assert!(part == "layer" || sum <= 400 << 10, "contract pred-index-2: the core's part keeps at most 0.4 MiB");
         }
-        println!("lpz-core-size: total {lpz_total} B {:.2} MiB", mib(lpz_total));
         let c = &*e.lex.core;
         let mut dup = 0usize;
         for r in 0..c.n_readings() {

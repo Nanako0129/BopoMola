@@ -2800,6 +2800,12 @@ impl Lm {
         word_term(cfg.lam, self.prob_tri(cfg, tri, self.ctx_of(vid), wid, pow10(lp)), lp)
     }
 
+    /// The probability of a word after the two words `u` and `v` from its probability after `v` alone: `prob_tri` for a caller that has the latter.
+    pub(crate) fn word_after(&self, cfg: Scoring, u: Option<u32>, v: Option<u32>) -> impl Fn(u32, f64) -> f64 + '_ {
+        let tri = self.tri_table(cfg).zip(self.tri_of(cfg, u, v, &mut TriMemo::default()));
+        move |w, p2| tri.map_or(p2, |(t, c)| t.prob(c, Some(w), p2))
+    }
+
     /// `eos3` sharing `memo`, with ids like `word3_in`.
     pub(crate) fn eos3_in(&self, memo: &mut TriMemo, cfg: Scoring, u: Option<u32>, vid: Option<u32>) -> f64 {
         let tri = self.tri_of(cfg, u, vid, memo);

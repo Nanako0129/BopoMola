@@ -124,11 +124,18 @@ fn rows_of(n: usize, sep: [&str; 3], rng: &mut Rng) -> Vec<String> {
         .collect()
 }
 
-/// A pack may add words to a reading the core has, not a word the reading has.
-fn adds(base: &str, row: &str) -> bool {
-    let mut f = row.split('\t');
-    let head = format!("{} {} ", f.next().unwrap(), f.next().unwrap());
-    !base.lines().any(|l| l.starts_with(&head))
+/// A random lexicon, the rows of a pack over it (`packed`; else none), and the rows of its own that the prediction list leaves out, tagged so. `longest`:
+/// also a word of 31 characters, the first length a record does not hold.
+fn toy_lexicon(packed: bool, longest: bool, rng: &mut Rng) -> (Arc<Lexicon>, String, String) {
+    let long = longest.then(|| format!("{} {} -2\n", ["ㄅ"; 31].join("-"), "一".repeat(31)));
+    let base: String = rows_of(30, [" ", " ", ""], rng).into_iter().chain(long).collect();
+    let core = Arc::new(Lexicon::parse(&base).unwrap());
+    // A pack may add words to a reading the core has, not a word the reading has.
+    let known: HashSet<(&str, &str)> = base.lines().filter_map(|l| l.split_once(' ')).filter_map(|(r, l)| Some((r, l.split_once(' ')?.0))).collect();
+    let new = |l: &String| matches!(l.split('\t').collect::<Vec<_>>()[..], [r, w, ..] if !known.contains(&(r, w)));
+    let pack: String = if packed { rows_of(8, ["\t", "\t", "\tacg"], rng).into_iter().filter(new).collect() } else { String::new() };
+    let refill = base.lines().filter(|_| rng.below(6) == 0).map(|l| l.splitn(3, ' ').collect::<Vec<_>>()).map(|c| format!("{}\t{}\t{}\trefill\n", c[0], c[1], c[2])).collect();
+    (if pack.is_empty() { core } else { Arc::new(core.with_layer(&pack).unwrap()) }, pack, refill)
 }
 
 /// Every prefix, syllable and pair of units after every word, for small and large `K`, with and without a length limit, over random lexicons with and
@@ -140,12 +147,7 @@ fn the_runs_give_the_scans_rows_on_random_small_lexicons() {
     let mut sc = ScanScratch::default();
     for round in 0..60 {
         let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
-        let base: String = rows_of(30, [" ", " ", ""], &mut rng).into_iter().collect();
-        let core = Arc::new(Lexicon::parse(&base).unwrap());
-        let pack: String = rows_of(8, ["\t", "\t", "\tacg"], &mut rng).into_iter().filter(|l| adds(&base, l)).collect();
-        let (lex, pack) = if round % 2 == 0 { (core.clone(), String::new()) } else { (Arc::new(core.with_layer(&pack).unwrap()), pack) };
-        // Some of the base's own rows, tagged as readings the prediction list leaves out.
-        let refill: String = base.lines().filter(|_| rng.below(6) == 0).map(|l| l.splitn(3, ' ').collect::<Vec<_>>()).map(|c| format!("{}\t{}\t{}\trefill\n", c[0], c[1], c[2])).collect();
+        let (lex, pack, refill) = toy_lexicon(round % 2 == 1, false, &mut rng);
         let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
         let idx = capped.predict_index(&lm);
         left_out += idx.excl.len();
@@ -214,11 +216,7 @@ fn the_rows_after_digits_and_english_are_the_scans_on_random_small_lexicons() {
     let mut sc = ScanScratch::default();
     for round in 0..60 {
         let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
-        let base: String = rows_of(30, [" ", " ", ""], &mut rng).into_iter().collect();
-        let core = Arc::new(Lexicon::parse(&base).unwrap());
-        let pack: String = rows_of(8, ["\t", "\t", "\tacg"], &mut rng).into_iter().filter(|l| adds(&base, l)).collect();
-        let (lex, pack) = if round % 2 == 0 { (core.clone(), String::new()) } else { (Arc::new(core.with_layer(&pack).unwrap()), pack) };
-        let refill: String = base.lines().filter(|_| rng.below(6) == 0).map(|l| l.splitn(3, ' ').collect::<Vec<_>>()).map(|c| format!("{}\t{}\t{}\trefill\n", c[0], c[1], c[2])).collect();
+        let (lex, pack, refill) = toy_lexicon(round % 2 == 1, false, &mut rng);
         let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
         let idx = capped.predict_index(&lm);
         if round % 4 < 2 {
@@ -290,6 +288,30 @@ fn same_continuations(idx: &Index, lm: &Lm, cfg: Scoring, v: &str, bodies: &[Vec
     }
 }
 
+/// The row after a chosen word against its definition: of the 64 words of the row counted most (the higher id on a tie) those the lexicon has an entry
+/// of, each with its best one (the core's before the layer's on a tie), scored by the model's full formula.
+fn same_next_words(idx: &Index, lm: &Lm, capped: &CappedLexicon, cfg: Scoring, u: Option<&str>, v: &str, found: &mut usize) {
+    let mut most: Vec<(u32, u32)> = lm.plain_ctx(lm.context_of(v)).seen().map(|(wid, k)| (k, wid)).collect();
+    most.sort_unstable_by(|a, b| b.cmp(a));
+    most.truncate(64);
+    for demote in [false, true] {
+        let mut old: Vec<(f64, String)> = Vec::new();
+        for &(_, wid) in most.iter().filter(|_| lm.plain_ctx(lm.context_of(v)).tot >= PREDICT_CHAIN_MIN_TOT) {
+            let [core, layer] = idx.live_of_wid(wid).map(|x| x.first().copied());
+            let Some(h) = better(core, layer) else { continue };
+            let word = idx.hword(h).to_string();
+            let Some((lp, delta)) = capped.best_lp_delta(&idx.reading_names(h), &word).filter(|_| word.chars().all(crate::learn::is_han)) else { continue };
+            let s = lm.word3_in(&mut Default::default(), cfg, u.and_then(|u| lm.word_id(u)), lm.word_id(v), Some(wid), lp);
+            old.push((s - if demote { delta } else { 0.0 }, word));
+        }
+        old.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        old.truncate(27);
+        let new = predict_next_word(idx, lm, capped, cfg, demote, u, v, 27);
+        let bits = |v: &mut dyn Iterator<Item = (f64, String)>| v.map(|(s, w)| (s.to_bits(), w)).collect::<Vec<_>>();
+        assert_eq!(bits(&mut new.into_iter().map(|(w, s, _)| (s, w))), bits(&mut old.into_iter().inspect(|_| *found += 1)), "after {u:?} {v}");
+    }
+}
+
 /// The distinct syllables without their tones, sorted.
 fn bodies_of(idx: &Index) -> Vec<Vec<char>> {
     let mut b: Vec<Vec<char>> = syllable_units(idx).into_iter().map(|u| u.chars).collect();
@@ -301,27 +323,25 @@ fn bodies_of(idx: &Index) -> Vec<Vec<char>> {
 #[test]
 fn the_continuations_are_the_scans_on_random_small_lexicons() {
     let mut rng = Rng(0xf1f1);
-    let mut found = 0;
+    let (mut found, mut next, mut ties) = (0, 0, 0);
     for round in 0..60 {
         let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
-        let base: String = rows_of(30, [" ", " ", ""], &mut rng).into_iter().chain([format!("{} {} -2\n", ["ㄅ"; 31].join("-"), "一".repeat(31))]).collect();
-        let core = Arc::new(Lexicon::parse(&base).unwrap());
-        let pack: String = rows_of(8, ["\t", "\t", "\tacg"], &mut rng).into_iter().filter(|l| adds(&base, l)).collect();
-        let (lex, pack) = if round % 2 == 0 { (core.clone(), String::new()) } else { (Arc::new(core.with_layer(&pack).unwrap()), pack) };
-        let refill: String = base.lines().filter(|_| rng.below(6) == 0).map(|l| l.splitn(3, ' ').collect::<Vec<_>>()).map(|c| format!("{}\t{}\t{}\trefill\n", c[0], c[1], c[2])).collect();
+        let (lex, pack, refill) = toy_lexicon(round % 2 == 1, true, &mut rng);
         let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
         let idx = capped.predict_index(&lm);
         let bodies = bodies_of(idx);
+        ties += (2..lm.vocab_len() as u32).filter(|&w| matches!(idx.live_of_wid(w), [c, l] if c.first().zip(l.first()).is_some_and(|(c, l)| c.0.lp == l.0.lp))).count();
         for cfg in [lm.scoring(Profile::Chat), lm.scoring(Profile::Formal), 0.5.into()] {
             for v in ["<s>", "無"].into_iter().chain(WORDS) {
                 for len in [1..=1, 1..=2, 2..=40] {
                     same_continuations(idx, &lm, cfg, v, &bodies, rng.below(1 << 30), len, &mut found);
                 }
+                same_next_words(idx, &lm, &capped, cfg, Some(WORDS[rng.below(WORDS.len())]), v, &mut next);
             }
         }
     }
-    println!("continuations: {found} words");
-    assert!(found > 10_000, "premise");
+    println!("continuations: {found} words, after a chosen word {next}, {ties} words with a core and a layer entry of one score");
+    assert!(found > 10_000 && next > 1_000 && ties > 20, "premise");
 }
 
 #[test]
@@ -335,9 +355,10 @@ fn the_continuations_are_the_scans_on_the_shipped_data() {
         let (lex, text) = load_lexicon_packs(&dir, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
         let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &read_packs_detailed(&packs, mask & PACK_OOV).unwrap(), &lm, None).unwrap();
         let idx = capped.predict_index(&lm);
-        let (bodies, mut found) = (bodies_of(idx), 0);
+        let (bodies, mut found, mut next) = (bodies_of(idx), 0, 0);
         for cfg in [Profile::Chat, Profile::Formal].map(|p| lm.scoring(p)) {
             for v in &ctxs {
+                same_next_words(idx, &lm, &capped, cfg, Some(&ctxs[rng.below(ctxs.len())]), v, &mut next);
                 for len in [1..=1, 1..=8, 2..=8] {
                     // A handful of bodies out of about 400, as a key pair and its fuzzy sounds give.
                     let pick = 1 << rng.below(60) | 1 << rng.below(60);
@@ -345,8 +366,8 @@ fn the_continuations_are_the_scans_on_the_shipped_data() {
                 }
             }
         }
-        println!("continuations: mask {mask}: {} contexts, {found} words", ctxs.len());
-        assert!(found > 1_000);
+        println!("continuations: mask {mask}: {} contexts, {found} words, after a chosen word {next}", ctxs.len());
+        assert!(found > 1_000 && next > 1_000);
     }
 }
 

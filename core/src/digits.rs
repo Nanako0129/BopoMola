@@ -1091,17 +1091,16 @@ impl ShardedWords {
 const NO_WORD: u32 = u32::MAX;
 
 /// What the digit-context `lp_z` reads of the count table over the index, built once per index and table (`DigitCache`): for the `W` rows, per
-/// prefix, Σ N(D->w) over the words compatible with the prefix (an integer, so its order does not matter); and the `wix` of each `W` and `P`
+/// unit, Σ N(D->w) over the words under it (an integer, so its order does not matter); and the `wix` of each `W` and `P`
 /// row's word (contract slowkey-1 §1.2).
 #[cfg_attr(test, derive(PartialEq))]
 pub struct DigitSums {
-    /// By prefix number (`Index::pid`), and after the `prefixes` of them by syllable number (`Index::syllable_number`).
+    /// By unit number (`Index::unit_number`).
     sum_nd: Box<[u64]>,
-    prefixes: usize,
     w_wix: Box<[u32]>,
     p_wix: Box<[u32]>,
-    /// The `P` run of the sentence start (`<s>`), and numbered as `sum_nd`, Σ N(<s>,D->w) over its words under the prefix or the
-    /// syllable: what `Scorer::counts` adds up from the run.
+    /// The `P` run of the sentence start (`<s>`), and numbered as `sum_nd`, Σ N(<s>,D->w) over its words under the unit:
+    /// what `Scorer::counts` adds up from the run.
     start_run: std::ops::Range<usize>,
     start_nv: Box<[u64]>,
 }
@@ -1109,25 +1108,16 @@ pub struct DigitSums {
 impl DigitSums {
     pub fn build(table: &DigitTable, idx: &Index, words: &DigitWords) -> DigitSums {
         let arena = table.read_arena_direct();
-        let (v, ents, syllables) = (idx.startup_view(), idx.ents_startup_view(), idx.word_syllables());
-        let ents = ents.view();
-        let prefixes = idx.n_pids();
-        // Where the word counts: its prefixes, then its first syllables.
-        let units = |x: u32, out: &mut Vec<u32>, sids: &mut Vec<u16>| {
-            out.clear();
-            idx.word_pids(&v, ents, x, out);
-            idx.word_sids(&syllables, x, sids);
-            out.extend(sids.iter().map(|&s| prefixes as u32 + s as u32));
-        };
+        let units = idx.word_units();
         let wix = |w: &str| words.wix(w).unwrap_or(NO_WORD);
         let mut w_wix = Vec::with_capacity(table.v().n(SEC_W));
-        let mut sum_nd = vec![0u64; prefixes + idx.syllable_count()];
-        let (mut at, mut sids) = (Vec::new(), Vec::new());
+        let mut sum_nd = vec![0u64; idx.n_units()];
+        let mut at = Vec::new();
         table.for_each_row_with_arena(&arena, SEC_W, |w, cnt| {
             let x = wix(w);
             w_wix.push(x);
             if x != NO_WORD {
-                units(x, &mut at, &mut sids);
+                units.of(x, &mut at);
                 at.iter().for_each(|&i| sum_nd[i as usize] += cnt);
             }
         });
@@ -1138,11 +1128,11 @@ impl DigitSums {
             let (i, x) = (p_wix.len(), wix(w));
             p_wix.push(x);
             if x != NO_WORD && start_run.contains(&i) {
-                units(x, &mut at, &mut sids);
+                units.of(x, &mut at);
                 at.iter().for_each(|&i| start_nv[i as usize] += cnt);
             }
         });
-        DigitSums { sum_nd: sum_nd.into(), prefixes, w_wix: w_wix.into(), p_wix: p_wix.into(), start_run, start_nv: start_nv.into() }
+        DigitSums { sum_nd: sum_nd.into(), w_wix: w_wix.into(), p_wix: p_wix.into(), start_run, start_nv: start_nv.into() }
     }
 
     /// The lexicon's number of the word of `W` row `i`, or of `P` row `i`; `None` when the lexicon has no entry of it.
@@ -1509,7 +1499,7 @@ impl Scorer<'_> {
         rec.bucket = self.idx.probe_first_bucket_len(units);
         rec.compat = match units {
             [_] if digit_ctx => 0,
-            [u] if self.idx.lpz_fast() => {
+            [u] => {
                 let mut n = 0;
                 self.idx.seen_under_unit(&self.lm.scores(self.cfg, self.lm.context_of(c)), u, &mut self.scratch.borrow_mut(), |_, _, _| n += 1);
                 n
@@ -1534,7 +1524,7 @@ impl Scorer<'_> {
     /// adds its words up one by one (`lp_z_whole`).
     pub(crate) fn lp_z(&self, c: &str, digit_ctx: bool, units: &[Unit]) -> f64 {
         match units {
-            [u] if !u.chars.is_empty() && self.idx.lpz_fast() => self.lp_z_run(c, digit_ctx, u).unwrap_or_else(|| self.lp_z_whole(c, digit_ctx, units)),
+            [u] if !u.chars.is_empty() => self.lp_z_run(c, digit_ctx, u).unwrap_or_else(|| self.lp_z_whole(c, digit_ctx, units)),
             _ => self.lp_z_whole(c, digit_ctx, units),
         }
     }
@@ -1614,8 +1604,7 @@ impl Scorer<'_> {
     /// Σ N(D->w) over the words under the unit, and Σ N(v,D->w) over those of the `P` rows `run`.
     fn counts(&self, u: &Unit, run: std::ops::Range<usize>) -> (u64, u64) {
         let s = self.sums;
-        let at = if u.done { self.idx.syllable_number(u).map(|i| i + s.prefixes) } else { self.idx.pid(&u.chars).map(|p| p as usize) };
-        let Some(at) = at else { return (0, 0) };
+        let Some(at) = self.idx.unit_number(u) else { return (0, 0) };
         let mut nv = 0;
         // The sentence start's run is added up once per unit (`DigitSums`); with the totals switched off it is walked, as every other run is.
         if self.starts.is_some() && !run.is_empty() && run == s.start_run {
@@ -1623,8 +1612,9 @@ impl Scorer<'_> {
             TABLE_READS.with(|c| c.set((c.get().0, c.get().1 + 1)));
             nv = s.start_nv[at];
         } else {
+            let takes = self.idx.takes(u);
             for i in run {
-                if s.p_wix(i).is_some_and(|wix| self.idx.word_under(wix, u)) {
+                if s.p_wix(i).is_some_and(&takes) {
                     nv += self.table.p_row_count(i);
                 }
             }
@@ -2525,7 +2515,7 @@ mod lpz_tests {
         for mask in [0u32, 29, 1, 4, 8, 16] {
             let cap = capped(mask);
             let idx = cap.predict_index(&e.lm);
-            let (core, layer) = idx.lpz_bytes();
+            let [core, layer] = idx.order_bytes();
             let words = idx.digit_words_shared(&e.table.all_words());
             let digits = DigitSums::build(&e.table, idx, &words).bytes();
             let (c, l, d): (usize, usize, usize) = (core.iter().map(|x| x.1).sum(), layer.iter().map(|x| x.1).sum(), digits.iter().map(|x| x.1).sum());

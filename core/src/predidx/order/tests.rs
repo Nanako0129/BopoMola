@@ -179,11 +179,11 @@ fn random_small_lexicons_hold_what_the_definitions_say() {
     }
 }
 
-/// The groups of the prefixes are the keys of the old table, their sums the ones `LpzCore` adds up.
+/// The groups of the prefixes are the keys of the buckets, their sums the ones the buckets add up to.
 pub(crate) fn against_the_old_tables(idx: &IndexCore, lm: &Lm) {
     let (t, res) = (idx.order().sections(), &idx.order().res);
     let sec = |i: usize| &t.bytes[t.at[i].0..t.at[i].0 + t.at[i].1];
-    let old = idx.lpz_sums();
+    let old = idx.sums_by_bucket(lm);
     assert_eq!(res.prefixes, old.iter().map(|x| x.0.clone()).collect::<Vec<_>>());
     for (g, (key, head, classes)) in old.iter().enumerate() {
         assert_eq!(sec(SUM_HEAD)[56 * g..56 * g + 56], head.to_le(), "{key:?}");

@@ -43,6 +43,8 @@ pub(super) struct LayerOrder {
     sid_at: Box<[u32]>,
     /// First characters as in the core's tables: the prefixes the layer's entries have, then the syllables.
     prefixes: Vec<Vec<char>>,
+    /// Those the core has no entry of, sorted: numbered after the core's (`Index::pid`).
+    extra: Vec<Vec<char>>,
     fc_off: Box<[u32]>,
     fc_list: Box<[u16]>,
     /// By model id, the words the layer has an entry of, or replaced a reading of, or the list leaves a reading of out: a bit each, how many come before each
@@ -52,43 +54,114 @@ pub(super) struct LayerOrder {
     over_off: Box<[u32]>,
     over_at: Box<[u32]>,
     over_lp: Box<[f64]>,
-    sums: SylChange,
+    sums: Change,
 }
 
-/// How the packs change the sums of the finished syllables they touch, by `LayerOrder::sids` ascending: `delta` is what is added and taken away, `gone` the
-/// part taken away, which bounds what the subtraction can cost (`Ratio`).
+/// How the packs change the sums of the units they touch, by unit number (`Index::unit_number`, ascending: the prefixes, then the finished syllables).
 #[derive(Default)]
-struct SylChange {
-    sids: Box<[u16]>,
+struct Change {
+    units: Box<[u32]>,
     delta: Box<[PrefixTabHead]>,
-    gone: Box<[PrefixTabHead]>,
-    /// Per syllable its classes: number, the change of Σ emit, the part taken away.
+    /// Per unit its classes with the change of Σ emit.
     off: Box<[u32]>,
-    classes: Box<[(u16, f64, f64)]>,
+    class: Box<[u16]>,
+    emit: Box<[f64]>,
+    /// From the finished syllables' first on (`open` units come before), the part of the change that was taken away: it bounds what the subtraction can
+    /// cost (`Ratio`), which only a finished syllable's sum is asked for.
+    open: usize,
+    gone: Box<[PrefixTabHead]>,
+    gone_emit: Box<[f64]>,
 }
 
-impl SylChange {
-    fn of(changes: &[(u16, bool, [f64; 2], Option<(usize, f64)>)], slots: usize) -> SylChange {
-        let n = changes.chunk_by(|a, b| a.0 == b.0).count();
-        let (mut sids, mut delta, mut gone, mut off) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n + 1));
-        let mut classes = Vec::new();
+/// A word joins or leaves the sums of a unit: (unit, whether it joins, its back-off terms, its class term).
+type Join = (u32, bool, [f64; 2], Option<(usize, f64)>);
+
+impl Change {
+    /// `joins` by unit, those of one unit in the order they are to be added; the units from `finished` on are the syllables.
+    fn of(joins: &[Join], finished: u32, slots: usize) -> Change {
+        let by_unit = || joins.chunk_by(|a, b| a.0 == b.0);
+        let n = by_unit().count();
+        let open = by_unit().take_while(|c| c[0].0 < finished).count();
+        let (mut units, mut delta, mut off, mut gone) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n + 1), Vec::with_capacity(n - open));
+        let (mut class, mut emit, mut gone_emit) = (Vec::new(), Vec::new(), Vec::new());
         off.push(0);
         let mut dense = vec![(0.0, 0.0); slots];
-        for of in changes.chunk_by(|a, b| a.0 == b.0) {
+        for of in by_unit() {
             let (mut d, mut g) = (PrefixTabHead::default(), PrefixTabHead::default());
             dense.fill((0.0, 0.0));
-            for &(_, plus, pb, class) in of {
-                d.put(plus, pb, class, &mut |cw, x| dense[cw].0 += x);
+            for &(_, plus, pb, c) in of {
+                d.put(plus, pb, c, &mut |cw, x| dense[cw].0 += x);
                 if !plus {
-                    g.put(true, pb, class, &mut |cw, x| dense[cw].1 += x);
+                    g.put(true, pb, c, &mut |cw, x| dense[cw].1 += x);
                 }
             }
-            (sids.push(of[0].0), delta.push(d), gone.push(g));
-            classes.extend(dense.iter().enumerate().filter(|(_, x)| **x != (0.0, 0.0)).map(|(cw, x)| (cw as u16, x.0, x.1)));
-            off.push(classes.len() as u32);
+            let done = of[0].0 >= finished;
+            (units.push(of[0].0), delta.push(d));
+            for (cw, x) in dense.iter().enumerate().filter(|(_, x)| x.0 != 0.0 || done && x.1 != 0.0) {
+                (class.push(cw as u16), emit.push(x.0));
+                if done {
+                    gone_emit.push(x.1);
+                }
+            }
+            if done {
+                gone.push(g);
+            }
+            off.push(class.len() as u32);
         }
-        SylChange { sids: sids.into(), delta: delta.into(), gone: gone.into(), off: off.into(), classes: classes.into() }
+        Change { units: units.into(), delta: delta.into(), off: off.into(), class: class.into(), emit: emit.into(), open, gone: gone.into(), gone_emit: gone_emit.into() }
     }
+
+    fn get(&self, unit: usize) -> Option<usize> {
+        self.units.binary_search(&(unit as u32)).ok()
+    }
+    /// The classes of the `i`th unit: number, the change, the part of it taken away (0 for an open unit).
+    fn classes(&self, i: usize) -> impl Iterator<Item = (u16, f64, f64)> + '_ {
+        let first = self.off[self.open] as usize;
+        (self.off[i] as usize..self.off[i + 1] as usize).map(move |k| (self.class[k], self.emit[k], if i < self.open { 0.0 } else { self.gone_emit[k - first] }))
+    }
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
+        self.units.len() * 4 + (self.delta.len() + self.gone.len()) * std::mem::size_of::<PrefixTabHead>() + self.off.len() * 4 + self.class.len() * 2 + (self.emit.len() + self.gone_emit.len()) * 8
+    }
+}
+
+/// The numbers of the units each first syllable is under, for a sweep at load: its prefixes, shortest first, then itself.
+pub(super) struct FirstUnits {
+    /// The core's syllable numbers -> the whole lexicon's.
+    core: Vec<u16>,
+    off: Vec<u32>,
+    units: Vec<u32>,
+}
+
+impl FirstUnits {
+    fn of(t: &Tables, sids: &Sids, extra: &[Vec<char>]) -> FirstUnits {
+        let finished = (t.res.prefixes.len() + extra.len()) as u32;
+        let (mut off, mut units) = (vec![0], Vec::new());
+        for s in 0..sids.len() {
+            let p = sids.symbols(s);
+            // A syllable no entry starts with may have prefixes without a number.
+            units.extend((1..=p.len()).filter_map(|j| pid_in(t, extra, &p[..j])));
+            units.push(finished + s as u32);
+            off.push(units.len() as u32);
+        }
+        let core = &t.res.sids;
+        FirstUnits { core: (0..core.len()).map(|s| sids.find(core.symbols(s), core.tone(s)).expect("the core's syllables are among them") as u16).collect(), off, units }
+    }
+
+    /// The units of a syllable of the whole lexicon (`LayerOrder::sids`).
+    fn under(&self, sid: u16) -> &[u32] {
+        &self.units[self.off[sid as usize] as usize..self.off[sid as usize + 1] as usize]
+    }
+    /// Those of the core's entry at a place of its reading order.
+    fn of_core(&self, t: &Tables, place: u32) -> &[u32] {
+        self.under(self.core[t.res.sid_at.partition_point(|&a| a <= place) - 1])
+    }
+}
+
+/// `Index::pid`.
+fn pid_in(t: &Tables, extra: &[Vec<char>], p: &[char]) -> Option<u32> {
+    let find = |v: &[Vec<char>]| v.binary_search_by(|k| k.as_slice().cmp(p)).ok();
+    find(&t.res.prefixes).or_else(|| Some(t.res.prefixes.len() + find(extra)?)).map(|i| i as u32)
 }
 
 /// One live entry of a word in `over`.
@@ -98,15 +171,21 @@ struct Over {
     lp: f64,
 }
 
+/// The layer's entries, and the core's that it took over.
+fn words_changed<'a>(ents: &'a [Ent], dead: &'a [u64], core: &'a EntsView<'_>) -> impl Iterator<Item = Ent> + 'a {
+    let bits = |w: u64| std::iter::successors(Some(w), |b| Some(b & b.wrapping_sub(1))).take_while(|&b| b != 0).map(|b| b.trailing_zeros() as usize);
+    ents.iter().copied().chain(dead.iter().enumerate().flat_map(move |(k, &w)| bits(w).map(move |b| core.get(k * 64 + b))))
+}
+
 impl LayerOrder {
     pub(super) fn build(core: &IndexCore, layer: Option<&IndexLayer>, lex: &Lexicon, excl: &PredExcl, lm: &Lm) -> LayerOrder {
         let t = &core.order;
         let (lv, sv, b) = (lex.startup_view(), lm.startup_view(), t.load_view());
         let ents_view = core.ents.startup_view();
         let cents = ents_view.view();
-        let (ents, syls, rd_to_lex, dead): (&[Ent], &[Option<Syl>], &[u32], &[u64]) = match layer {
-            Some(l) => (&l.ents, &l.syls, &l.rd_to_lex, &l.dead_ents),
-            None => (&[], &[], &[], &[]),
+        let (ents, syls, rd_to_lex, dead, by_wix): (&[Ent], &[Option<Syl>], &[u32], &[u64], &[(u32, u32)]) = match layer {
+            Some(l) => (&l.ents, &l.syls, &l.rd_to_lex, &l.dead_ents, &l.by_wix),
+            None => (&[], &[], &[], &[], &[]),
         };
         let sids = Sids::of(core.syls.iter().chain(syls).map(Option::as_ref), u16::MAX as usize - 1).unwrap_or_else(|_| panic!("the packs have too many syllables"));
 
@@ -156,15 +235,7 @@ impl LayerOrder {
 
         // The words the core's records do not answer for.
         let mut touched = vec![0u64; lm.vocab_len().div_ceil(64)].into_boxed_slice();
-        let mut words: Vec<(u32, u32)> = ents.iter().map(|e| (e.wid, e.wix)).collect();
-        for (k, &w) in dead.iter().enumerate() {
-            let mut b = w;
-            while b != 0 {
-                let e = cents.get(k * 64 + b.trailing_zeros() as usize);
-                words.push((e.wid, e.wix));
-                b &= b - 1;
-            }
-        }
+        let mut words: Vec<(u32, u32)> = words_changed(ents, dead, &cents).map(|e| (e.wid, e.wix)).collect();
         words.extend(excl.words().map(|wix| (sv.word_id(&lv.word_by_wix(wix)).unwrap_or(u32::MAX), wix)));
         words.retain(|w| w.0 != u32::MAX);
         words.sort_unstable();
@@ -176,8 +247,6 @@ impl LayerOrder {
             rank.push(n);
             n += w.count_ones();
         }
-        let mut by_wix: Vec<(u32, u32)> = ents.iter().enumerate().map(|(p, e)| (e.wix, p as u32)).collect();
-        by_wix.sort_unstable();
         let (mut over_off, mut over_at, mut over_lp) = (Vec::with_capacity(words.len() + 1), Vec::new(), Vec::new());
         over_off.push(0);
         // (place, score, `Index::rk`'s sort key).
@@ -206,26 +275,23 @@ impl LayerOrder {
             over_lp.extend(live.iter().map(|x| x.1));
             over_off.push(over_at.len() as u32);
         }
-        // The sums: every word the layer has or took an entry of, with its best entry per syllable before and after.
-        // (syllable, whether it joins, the back-off terms, the class term), in the order of the words; one flat list, sorted by syllable below.
-        let mut changes: Vec<(u16, bool, [f64; 2], Option<(usize, f64)>)> = Vec::new();
-        let mut of_layer: Vec<u32> = ents.iter().map(|e| e.wix).collect();
-        for (k, &w) in dead.iter().enumerate() {
-            let mut b = w;
-            while b != 0 {
-                of_layer.push(cents.get(k * 64 + b.trailing_zeros() as usize).wix);
-                b &= b - 1;
-            }
-        }
+        // The sums: every word the layer has or took an entry of, with its best entry per unit before and after.
+        let extra: Vec<Vec<char>> = prefixes.iter().filter(|p| t.res.prefixes.binary_search(p).is_err()).cloned().collect();
+        let first = FirstUnits::of(t, &sids, &extra);
+        // In the order of the words, one flat list, sorted by unit below.
+        let mut joins: Vec<Join> = Vec::new();
+        let mut of_layer: Vec<u32> = words_changed(ents, dead, &cents).map(|e| e.wix).collect();
         of_layer.sort_unstable();
         of_layer.dedup();
-        // The number here of a syllable the core numbers `s`.
-        let renumbered: Vec<u16> = (0..t.res.sids.len()).map(|s| sids.find(t.res.sids.symbols(s), t.res.sids.tone(s)).expect("the core's syllables are among them") as u16).collect();
-        let (mut before, mut after) = (Vec::<(u16, f64)>::new(), Vec::<(u16, f64)>::new());
+        let (mut before, mut after) = (Vec::<(u32, f64)>::new(), Vec::<(u32, f64)>::new());
         // Entries come best first, but for the layer's after the core's.
-        let better = |v: &mut Vec<(u16, f64)>, s: u16, lp: f64| match v.iter_mut().find(|x| x.0 == s) {
-            Some(x) => x.1 = x.1.max(lp),
-            None => v.push((s, lp)),
+        let better = |v: &mut Vec<(u32, f64)>, units: &[u32], lp: f64| {
+            for &u in units {
+                match v.iter_mut().find(|x| x.0 == u) {
+                    Some(x) => x.1 = x.1.max(lp),
+                    None => v.push((u, lp)),
+                }
+            }
         };
         for wix in of_layer {
             (before.clear(), after.clear());
@@ -234,33 +300,31 @@ impl LayerOrder {
                 for i in t.places(&b, t.word_in(&b, wix)) {
                     let pos = t.pos_in(&b, i);
                     let e = cents.get(pos as usize);
-                    let s = renumbered[t.res.sid_at.partition_point(|&a| a <= i) - 1];
                     wid = e.wid;
-                    better(&mut before, s, e.lp);
+                    better(&mut before, first.of_core(t, i), e.lp);
                     if !bit(dead, pos) {
-                        better(&mut after, s, e.lp);
+                        better(&mut after, first.of_core(t, i), e.lp);
                     }
                 }
             }
             for &(_, p) in by_wix[by_wix.partition_point(|x| x.0 < wix)..].iter().take_while(|x| x.0 == wix) {
                 wid = ents[p as usize].wid;
-                better(&mut after, seq(p)[0], ents[p as usize].lp);
+                better(&mut after, first.under(seq(p)[0]), ents[p as usize].lp);
             }
             let wid = (wid != u32::MAX).then_some(wid);
-            let mut both: Vec<u16> = before.iter().chain(&after).map(|x| x.0).collect();
+            let mut both: Vec<u32> = before.iter().chain(&after).map(|x| x.0).collect();
             both.sort_unstable();
             both.dedup();
-            for s in both {
-                let of = |v: &[(u16, f64)]| v.iter().find(|x| x.0 == s).map(|x| x.1);
+            for u in both {
+                let of = |v: &[(u32, f64)]| v.iter().find(|x| x.0 == u).map(|x| x.1);
                 let (old, new) = (of(&before), of(&after));
-                if old.map(f64::to_bits) == new.map(f64::to_bits) {
-                    continue;
+                if old.map(f64::to_bits) != new.map(f64::to_bits) {
+                    joins.extend([old.map(|lp| (lp, false)), new.map(|lp| (lp, true))].into_iter().flatten().map(|(lp, plus)| (u, plus, sv.unigram_back_both(wid, lp), sv.class_emit(wid))));
                 }
-                changes.extend([old.map(|lp| (lp, false)), new.map(|lp| (lp, true))].into_iter().flatten().map(|(lp, plus)| (s, plus, sv.unigram_back_both(wid, lp), sv.class_emit(wid))));
             }
         }
-        changes.sort_by_key(|c| c.0);
-        let sums = SylChange::of(&changes, lm.class_slots());
+        joins.sort_by_key(|j| j.0);
+        let sums = Change::of(&joins, (t.res.prefixes.len() + extra.len()) as u32, lm.class_slots());
         LayerOrder {
             sids,
             rx,
@@ -269,6 +333,7 @@ impl LayerOrder {
             ub_most,
             sid_at: sid_at.into(),
             prefixes,
+            extra,
             fc_off: fc_off.into(),
             fc_list: fc_list.into(),
             touched,
@@ -310,7 +375,7 @@ impl LayerOrder {
             ("layer order", of(&self.rx) + of(&self.sid_at) + self.second.len() * 2),
             ("layer bounds", (self.ub.len() + self.ub_most.len()) * 4),
             ("layer first characters", of(&self.fc_off) + self.fc_list.len() * 2 + self.prefixes.iter().map(|p| 24 + p.capacity() * 4).sum::<usize>()),
-            ("layer syllable sums", self.sums.sids.len() * (2 + 2 * std::mem::size_of::<PrefixTabHead>()) + of(&self.sums.off) + self.sums.classes.len() * 24),
+            ("layer sums", self.sums.bytes()),
             ("touched words", self.touched.len() * 8 + of(&self.rank) + of(&self.over_off) + of(&self.over_at) + self.over_lp.len() * 8),
         ]
     }
@@ -705,6 +770,12 @@ impl Index {
         len.contains(&n).then_some(Spot { at, lp, len: n })
     }
 
+    /// The best live entry of the word with model id `wid`, with what else the scores read of the word.
+    pub(super) fn best_entry(&self, wid: u32, sc: &mut RunScratch) -> Option<(Hit, SideFields)> {
+        let r = self.core.order.rec(&mut sc.rec, wid);
+        Some((self.hit_of(&self.best_spot(wid, &r, &(0..=usize::MAX), |_| true)?), r.side))
+    }
+
     /// The best live entry, of a length in `len`, of the context's successor `wid` with the count `k` (not 0), and its score (`PlainCtx::word_kept`).
     pub(crate) fn continuation(&self, scores: &Scores<'_>, wid: u32, k: u32, len: &RangeInclusive<usize>, sc: &mut RunScratch) -> Option<(f64, Spot)> {
         let r = self.core.order.rec(&mut sc.rec, wid);
@@ -798,11 +869,8 @@ impl Index {
         let (t, o) = (&self.core.order, &self.order);
         let g = t.group(u);
         let core = g.map(|g| t.head(g));
-        // An open unit's change is kept by prefix, a finished one's by syllable.
-        let change = if u.done { o.sids.find(&u.chars, u.tone).and_then(|s| o.sums.sids.binary_search(&(s as u16)).ok()) } else { None };
-        let pid = if u.done { None } else { Some(self.pid(&u.chars)? as usize) };
-        let lpz = self.layer.as_ref().map(|l| &l.lpz);
-        let delta = change.map(|i| o.sums.delta[i]).or_else(|| lpz?.delta.get(pid?).copied());
+        let change = o.sums.get(self.unit_number(u)?);
+        let delta = change.map(|i| o.sums.delta[i]);
         if core.map_or(0, |h| h.n) + delta.map_or(0, |h| h.n) <= 0 {
             return None;
         }
@@ -811,14 +879,13 @@ impl Index {
             (Some(a), None) | (None, Some(a)) => f(a)[prof],
             (None, None) => 0.0,
         };
-        let mut out = UnitSums { all: sum(|h| &h.all), nocls: sum(|h| &h.nocls), cls: sum(|h| &h.cls), classes: Vec::new(), gone: change.map_or([0.0; 3], |i| [o.sums.gone[i].all[prof], o.sums.gone[i].nocls[prof], o.sums.gone[i].cls[prof]]) };
+        let mut out = UnitSums { all: sum(|h| &h.all), nocls: sum(|h| &h.nocls), cls: sum(|h| &h.cls), classes: Vec::new(), gone: [0.0; 3] };
+        if let Some(x) = change.filter(|_| u.done).map(|i| o.sums.gone[i - o.sums.open]) {
+            out.gone = [x.all[prof], x.nocls[prof], x.cls[prof]];
+        }
         if classes {
             let of_core = g.map_or(Vec::new(), |g| t.classes(g));
-            let of_layer: Vec<(u16, f64, f64)> = match (change, pid) {
-                (Some(i), _) => o.sums.classes[o.sums.off[i] as usize..o.sums.off[i + 1] as usize].to_vec(),
-                (None, Some(p)) => lpz.map_or(Vec::new(), |l| l.class_slice(p).0.iter().zip(l.class_slice(p).1).map(|(&cw, &x)| (cw, x, 0.0)).collect()),
-                (None, None) => Vec::new(),
-            };
+            let of_layer: Vec<(u16, f64, f64)> = change.map_or(Vec::new(), |i| o.sums.classes(i).collect());
             let (mut a, mut b) = (of_core.iter().peekable(), of_layer.iter().peekable());
             while let Some(cw) = [a.peek().map(|x| x.0), b.peek().map(|x| x.0)].into_iter().flatten().min() {
                 let (x, y) = (a.next_if(|x| x.0 == cw), b.next_if(|x| x.0 == cw));
@@ -895,54 +962,83 @@ impl Index {
         }
     }
 
-    /// The numbers (`LayerOrder::sids`) of the first syllables of the word's live entries, each once: for a sweep at load.
-    pub(crate) fn word_sids(&self, w: &WordSyllables<'_>, wix: u32, out: &mut Vec<u16>) {
-        out.clear();
+    /// How many prefixes have a number, and that of one: the core's in order, then those only the packs have.
+    pub(crate) fn n_pids(&self) -> usize {
+        self.core.order.res.prefixes.len() + self.order.extra.len()
+    }
+    pub(crate) fn pid(&self, p: &[char]) -> Option<u32> {
+        pid_in(&self.core.order, &self.order.extra, p)
+    }
+    /// How many units have a number, and that of one: a prefix's (`pid`), and after them a finished syllable's.
+    pub(crate) fn n_units(&self) -> usize {
+        self.n_pids() + self.order.sids.len()
+    }
+    pub(crate) fn unit_number(&self, u: &Unit) -> Option<usize> {
+        if u.done { self.order.sids.find(&u.chars, u.tone).map(|s| self.n_pids() + s) } else { self.pid(&u.chars).map(|p| p as usize) }
+    }
+
+    /// For a sweep at load over many words: `WordUnits::of`.
+    pub(crate) fn word_units(&self) -> WordUnits<'_> {
+        WordUnits { idx: self, b: self.core.order.load_view(), lv: self.lex.startup_view(), first: self.first_units() }
+    }
+    fn first_units(&self) -> FirstUnits {
+        FirstUnits::of(&self.core.order, &self.order.sids, &self.order.extra)
+    }
+
+    /// Whether a word (`wix`) has a live entry the unit takes.
+    pub(crate) fn takes(&self, u: &Unit) -> impl Fn(u32) -> bool + '_ {
+        let (runs, unit) = (self.runs(std::slice::from_ref(u)), u.clone());
         let t = &self.core.order;
-        let mut push = |s: u16| {
-            if !out.contains(&s) {
-                out.push(s);
-            }
-        };
-        if wix < self.core.base.core_word_count() as u32 {
-            for i in t.places(&w.b, t.word_in(&w.b, wix)) {
-                if !self.layer.as_ref().is_some_and(|l| bit(&l.dead_ents, t.pos_in(&w.b, i))) {
-                    push(w.core[t.res.sid_at.partition_point(|&a| a <= i) - 1]);
-                }
-            }
-        }
-        if let Some(l) = &self.layer {
-            for p in l.lpz.of_wix(wix) {
-                let s = w.lv.reading_syl_ids(l.rd_to_lex[l.ents[p as usize].rd as usize] as usize).first().expect("a reading has a syllable");
-                push(self.order.sids.of_syllable(s));
-            }
+        move |wix| {
+            let Some(runs) = runs else { return false };
+            let core = wix < self.core.base.core_word_count() as u32
+                && t.places(t.bytes(), t.word_in(t.bytes(), wix)).any(|i| runs.has(i) && !self.layer.as_ref().is_some_and(|l| bit(&l.dead_ents, t.pos_in(t.bytes(), i))));
+            core || self.layer.as_ref().is_some_and(|l| l.of_wix(wix).any(|p| compat_in(std::slice::from_ref(&unit), Mode::P, &self.hsyl_ids(Hit(l.ents[p as usize], true)), |s| self.syl(s))))
         }
     }
 
-    pub(crate) fn word_syllables(&self) -> WordSyllables<'_> {
-        let core = &self.core.order.res.sids;
-        WordSyllables {
-            b: self.core.order.load_view(),
-            lv: self.lex.startup_view(),
-            core: (0..core.len()).map(|s| self.order.sids.find(core.symbols(s), core.tone(s)).expect("the core's syllables are among them") as u16).collect(),
-        }
-    }
-
-    /// How many finished syllables there are, and the number of one.
-    pub(crate) fn syllable_count(&self) -> usize {
-        self.order.sids.len()
-    }
-    pub(crate) fn syllable_number(&self, u: &Unit) -> Option<usize> {
-        self.order.sids.find(&u.chars, u.tone)
+    /// The live core entries of a word, by position; in reading order.
+    pub(super) fn core_of_wix(&self, wix: u32) -> impl Iterator<Item = u32> + '_ {
+        let t = &self.core.order;
+        let word = (wix < self.core.base.core_word_count() as u32).then(|| t.word_in(t.bytes(), wix));
+        word.into_iter().flat_map(|w| t.places(t.bytes(), w)).map(|i| t.pos_in(t.bytes(), i)).filter(|&p| !self.layer.as_ref().is_some_and(|l| bit(&l.dead_ents, p)))
     }
 }
 
-/// The views `Index::word_sids` reads through.
-pub(crate) struct WordSyllables<'a> {
+/// The units a word counts under, read through the views of a load.
+pub(crate) struct WordUnits<'a> {
+    idx: &'a Index,
     b: LoadView<'a>,
     lv: LexStartupView<'a>,
-    /// The number in `LayerOrder::sids` of each syllable of the core.
-    core: Vec<u16>,
+    first: FirstUnits,
+}
+
+impl WordUnits<'_> {
+    /// The numbers (`Index::unit_number`) of the units that take a live entry of the word `wix`, each once.
+    pub(crate) fn of(&self, wix: u32, out: &mut Vec<u32>) {
+        out.clear();
+        let (idx, t) = (self.idx, &self.idx.core.order);
+        let mut push = |units: &[u32]| {
+            for &u in units {
+                if !out.contains(&u) {
+                    out.push(u);
+                }
+            }
+        };
+        if wix < idx.core.base.core_word_count() as u32 {
+            for i in t.places(&self.b, t.word_in(&self.b, wix)) {
+                if !idx.layer.as_ref().is_some_and(|l| bit(&l.dead_ents, t.pos_in(&self.b, i))) {
+                    push(self.first.of_core(t, i));
+                }
+            }
+        }
+        if let Some(l) = &idx.layer {
+            for p in l.of_wix(wix) {
+                let s = self.lv.reading_syl_ids(l.rd_to_lex[l.ents[p as usize].rd as usize] as usize).first().expect("a reading has a syllable");
+                push(self.first.under(idx.order.sids.of_syllable(s)));
+            }
+        }
+    }
 }
 
 // ---------- after digits, after an English word ----------
@@ -1146,7 +1242,7 @@ impl Index {
             }
         }
         if let Some(l) = self.layer.as_ref().filter(|_| runs.layer.0 < runs.layer.1) {
-            for p in l.lpz.of_wix(wix) {
+            for p in l.of_wix(wix) {
                 let h = Hit(l.ents[p as usize], true);
                 if compat_in(q.units, Mode::P, &self.hsyl_ids(h), |s| self.syl(s)) && !self.left_out(h) {
                     // The place is not looked for: nothing asks a layer entry of this tier for it.
@@ -1326,15 +1422,12 @@ pub(super) struct StartWalk<'a, B: Bytes> {
     pub(super) idx: &'a Index,
     pub(super) b: &'a B,
     pub(super) ents: EntsView<'a>,
-    /// Per syllable number of the core and of the whole lexicon: the numbers of its prefixes (`Index::pid`), shortest first.
-    core_pids: Vec<Vec<u32>>,
-    layer_pids: Vec<Vec<u32>>,
+    first: FirstUnits,
 }
 
 impl<'a, B: Bytes> StartWalk<'a, B> {
     pub(super) fn new(idx: &'a Index, b: &'a B, ents: EntsView<'a>) -> StartWalk<'a, B> {
-        let pids = |sids: &Sids, at: &[u32]| (0..sids.len()).map(|s| (1..=if at[s] < at[s + 1] { sids.symbols(s).len() } else { 0 }).map(|j| idx.pid(&sids.symbols(s)[..j]).expect("a prefix of an entry has a number")).collect()).collect();
-        StartWalk { idx, b, ents, core_pids: pids(&idx.core.order.res.sids, &idx.core.order.res.sid_at), layer_pids: pids(&idx.order.sids, &idx.order.sid_at) }
+        StartWalk { idx, b, ents, first: idx.first_units() }
     }
 
     fn tables(&self) -> &'a Tables {
@@ -1360,8 +1453,12 @@ impl<'a, B: Bytes> StartWalk<'a, B> {
 
     /// The numbers of the prefixes of the first syllable of the entry at `at`.
     pub(super) fn pids(&self, at: u32) -> &[u32] {
-        let (sid_at, pids, i) = if at & IN_LAYER != 0 { (&self.idx.order.sid_at, &self.layer_pids, at & !IN_LAYER) } else { (&self.tables().res.sid_at, &self.core_pids, at) };
-        &pids[sid_at.partition_point(|&a| a <= i) - 1]
+        let units = if at & IN_LAYER == 0 {
+            self.first.of_core(self.tables(), at)
+        } else {
+            self.first.under(self.idx.order.sid_at.partition_point(|&a| a <= at & !IN_LAYER) as u16 - 1)
+        };
+        &units[..units.len() - 1]
     }
 
     fn hit(&self, at: u32) -> Hit {

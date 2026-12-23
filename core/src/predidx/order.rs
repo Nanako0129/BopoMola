@@ -229,6 +229,11 @@ impl Sids {
     pub(crate) fn len(&self) -> usize {
         self.keys.len()
     }
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
+        use std::mem::size_of_val;
+        size_of_val(&*self.symbols) + size_of_val(&*self.keys) + size_of_val(&*self.of_syl)
+    }
     pub(crate) fn find(&self, chars: &[char], tone: Option<char>) -> Option<usize> {
         let i = self.point(0, |s| (self.symbols(s), self.keys[s].2) < (chars, tone));
         (i < self.len() && (self.symbols(i), self.keys[i].2) == (chars, tone)).then_some(i)
@@ -513,6 +518,21 @@ pub(crate) struct Resident {
     /// The largest bound code of every `UB_BLOCK` entries in reading order.
     pub(crate) ub_most: Box<[[u16; 2]]>,
     pub(crate) scale: [Scale; 2],
+}
+
+impl Resident {
+    /// The bytes of each table on the heap (`core_size`).
+    #[cfg(test)]
+    pub(crate) fn field_bytes(&self) -> Vec<(&'static str, usize)> {
+        use std::mem::size_of_val;
+        vec![
+            ("syllables", self.sids.bytes() + size_of_val(&*self.sid_at)),
+            ("prefixes", self.prefixes.iter().map(|p| 24 + p.capacity() * 4).sum()),
+            ("first characters", size_of_val(&*self.fc_off) + size_of_val(&*self.fc_list) + size_of_val(&*self.char_start)),
+            ("scores", size_of_val(&*self.scores) + size_of_val(&*self.p10)),
+            ("block bounds", size_of_val(&*self.ub_most)),
+        ]
+    }
 }
 
 /// Offsets that start at 0, never fall and end at `end`.

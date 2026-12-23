@@ -764,8 +764,7 @@ fn the_shipped_index_mapped_equals_the_index_built() {
 
 /// PERKEY-LOOKUP-1 §3.1: on the shipped data, the index read from the file through the shared cache (whose scans read ahead through block
 /// copies and settle each stretch's readings in reading order) predicts and lists compatible words exactly as the same index held in memory
-/// (read entry by entry), without and with a pack layer, in every mode, for single symbols, syllables, several syllables and tones; and
-/// `seen_lp` (which reads only the score of a word whose best entry's leaf already answers) equals the reading of every entry's key.
+/// (read entry by entry), without and with a pack layer, in every mode, for single symbols, syllables, several syllables and tones.
 #[cfg(unix)]
 #[test]
 #[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and index: the release core job and make test-rust run it")]
@@ -800,13 +799,6 @@ fn the_shipped_scans_read_ahead_like_entry_by_entry() {
             assert_eq!(a.len(), b.len(), "compat_words {k}");
             for (x, y) in a.iter().zip(&b) {
                 assert_eq!((x.0.to_string(), x.1.to_bits(), x.2), (y.0.to_string(), y.1.to_bits(), y.2), "compat_words {k}");
-            }
-        }
-        for p in ["ㄅ", "ㄕ", "ㄕㄜ", "ㄉㄚ", "ㄓㄨㄥ", "ㄧ", "ㄆㄧ"] {
-            let pc: Vec<char> = p.chars().collect();
-            let Some(pid) = ic.pid(&pc) else { continue };
-            for wid in 0..ic.test_wid_count() {
-                assert_eq!(ic.seen_lp(wid, &pc, pid).map(f64::to_bits), ic.seen_lp_reference(wid, &pc, pid).map(f64::to_bits), "seen_lp {p} {wid}");
             }
         }
     }

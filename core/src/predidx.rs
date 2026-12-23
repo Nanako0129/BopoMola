@@ -7,7 +7,7 @@
 //! caller never caps the lexicon or builds the tables instead. R2: errors carry a kind only.
 
 use crate::lm::{capped_ent_from_le, CappedCore, CappedEnts, Demote, Lm, CAPPED_ENT_BYTES};
-use crate::predict::{ent_order, Ent, Ents, EntsView, IndexCore, LpzCore, Prefixes, PrefixesView, Syl, SylTables, U32View, U32s, ENT_BYTES};
+use crate::predict::{ent_order, Ent, Ents, EntsView, IndexCore, Prefixes, PrefixesView, Syl, SylTables, U32View, U32s, ENT_BYTES};
 use crate::{le32, le64, Lexicon};
 use std::cmp::Ordering;
 use std::path::Path;
@@ -35,11 +35,11 @@ pub const TOOL: &str = concat!("shanjie predidx ", env!("CARGO_PKG_VERSION"));
 pub const DERIVE_VERSION: u32 = 4;
 /// The largest file accepted, 96 MiB: at least twice the shipped file (about 48 MB while the old tables are in it too).
 pub const MAX_FILE: u64 = 96 << 20;
-// An entry position is a `u32` and `u32::MAX` is `LpzCore`'s "no entry": a file within the cap holds fewer entries than that.
+// An entry position is a `u32`: a file within the cap holds fewer entries than that.
 const _: () = assert!(MAX_FILE / (ENT_BYTES as u64) < u32::MAX as u64);
 /// The longest prefix key, in characters: a prefix of a syllable name, which the lexicon file holds to this many bytes.
 pub const MAX_KEY_CHARS: usize = crate::lexbin::MAX_SYL_BYTES;
-/// `LpzCore::build` numbers the prefixes in 15 bits.
+/// The prefixes are numbered in 15 bits.
 pub const MAX_KEYS: usize = 0x7FFF;
 
 const TOOL_AT: usize = 16;
@@ -512,7 +512,7 @@ fn check_rd_to_lex(rd: U32View<'_>, base: &crate::LexStartupView<'_>, t: &SylTab
 
 /// The entries against the lexicon and the model (`rd_to_lex` checked before): the fields' ranges, the index order (not strict: two rows of one
 /// word under one reading may tie), each model id the model's own for the word, and per reading the words the lexicon lists under it, each as
-/// often (so a word has exactly the entries the build gives it, which bounds the chains `LpzCore::build` walks). The sum of the first
+/// often (so a word has exactly the entries the build gives it). The sum of the first
 /// syllables' character counts over the entries is returned for the buckets' check. O(N + W + V) but for the readings with several entries,
 /// whose words are sorted; the allocations are sized by the sections' lengths and the lexicon's word count.
 fn check_ents(ents: EntsView<'_>, rd: U32View<'_>, base: &crate::LexStartupView<'_>, sv: &crate::lm::LmStartupView<'_>, t: &SylTables) -> R<u64> {
@@ -596,7 +596,7 @@ fn check_ents(ents: EntsView<'_>, rd: U32View<'_>, base: &crate::LexStartupView<
 /// keys, each 1 to `MAX_KEY_CHARS` Unicode scalar values, strictly ascending; every bucket non-empty, its positions strictly ascending and
 /// entries, each with a first syllable that starts with the key; and the buckets' lengths sum to `first_total`. A bucket that passes holds only
 /// entries of its key, each once, so the sum being that of the whole says every prefix of every entry's first syllable has its key and every
-/// bucket is complete: what loading and every key rely on (`LpzCore::build`'s `parent`, `LayerLpz::build`). O(the buckets' total length);
+/// bucket is complete: what loading and every key rely on. O(the buckets' total length);
 /// one key's characters are the only allocation.
 fn check_prefixes(
     p: PrefixesView<'_>,
@@ -726,7 +726,6 @@ struct ValidatedPredidx {
     overlay_bits: Vec<u64>,
     deltas: Vec<(usize, f64)>,
     found: Vec<bool>,
-    lpz: LpzCore,
     order: order::Resident,
     prefix_fence: Option<Box<crate::block_cache::FenceU32Slice>>,
 }
@@ -742,7 +741,7 @@ fn scales(b: &[u8]) -> [order::Scale; 2] {
     [0, 2].map(|i| order::Scale { lo: x(i), step: x(i + 1) })
 }
 
-/// Runs container, content hash, binding, all structural checks, overlay-bit extraction, `demote` resolution, and `LpzCore::build_from`
+/// Runs container, content hash, binding, all structural checks, overlay-bit extraction, and `demote` resolution
 /// purely over borrowed `&[u8]`, shared by both `load` (in-memory `Image::Owned`) and `open` (`&TempMapped` before unmapping into `BlockFile`).
 fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&Demote>, build_fences: bool) -> R<ValidatedPredidx> {
     let segs = container(b)?;
@@ -773,10 +772,9 @@ fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&De
     crate::lap!("predidx_order");
     let overlay_bits: Vec<u64> = bits_slice.as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w)).collect();
     let (deltas, found) = CappedCore::resolve_demote_le(&lv, capped_slice, demote);
-    let lpz = LpzCore::build_from_with_view(&lv, ents, &t.syls, rd_to_lex, prefixes, lm, &sv);
     drop(sv);
     drop(lv);
-    Ok(ValidatedPredidx { segs, syls: t.syls, overlay_bits, deltas, found, lpz, order, prefix_fence })
+    Ok(ValidatedPredidx { segs, syls: t.syls, overlay_bits, deltas, found, order, prefix_fence })
 }
 
 /// Attaches offset-only mapped table handles over `image` without touching any bytes of `image`.
@@ -789,7 +787,7 @@ fn finish_load(v: ValidatedPredidx, image: Arc<Image>, base: Arc<Lexicon>, lm: &
     let order = order::Tables::new(image.clone(), order_at(&segs), v.order);
     let capped_ents = CappedEnts::Mapped { image, off: segs[SEG_CAPPED_ENTS].0, n: segs[SEG_CAPPED_ENTS].1 / CAPPED_ENT_BYTES };
     let capped = CappedCore::from_mapped_resolved(&base, capped_ents, v.overlay_bits, v.deltas, v.found, lm);
-    let fresh = capped.set_index(IndexCore::assemble_with_lpz(base, ents, v.syls, rd_to_lex, prefixes, v.lpz, order));
+    let fresh = capped.set_index(IndexCore::assemble(base, ents, v.syls, rd_to_lex, prefixes, order));
     debug_assert!(fresh, "a capped core just made has no index yet");
     capped
 }
@@ -797,7 +795,7 @@ fn finish_load(v: ValidatedPredidx, image: Arc<Image>, base: Arc<Lexicon>, lm: &
 /// The capped core over `image` (docs/spec/prediction-index-binary.md §4), with its part of the prediction index in it, for the lexicon
 /// core `base` (a lexicon without a layer) and the model `lm` that this run loaded: the header's bounds, the content hash, the binding, then
 /// every structural check, in this order and every time (a matching hash skips nothing); then the capped core is put together from the two
-/// checked sections (`demote`, this run's table, is resolved on them), and the index's small tables and `lp_z` tables are built from its
+/// checked sections (`demote`, this run's table, is resolved on them), and the index's small tables are read from its
 /// checked tables. The caller gets the two only together, so a file's index is never on another capped core.
 /// Nothing here panics or loops on any bytes.
 pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Demote>) -> R<CappedCore> {
@@ -808,8 +806,8 @@ pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, demote: Optio
     Ok(finish_load(validated, image, base, lm))
 }
 
-/// `load` of the file at `path`, opened once and temporarily mapped read-only (`TempMapped`): all checks, `demote` resolution,
-/// and `LpzCore::build_from` run on `&TempMapped`, then `TempMapped` drops completely and the exact same open `File` handle is
+/// `load` of the file at `path`, opened once and temporarily mapped read-only (`TempMapped`): all checks and `demote` resolution
+/// run on `&TempMapped`, then `TempMapped` drops completely and the exact same open `File` handle is
 /// wrapped in `Image::Cached`.
 #[cfg(test)]
 pub(crate) fn open(path: &Path, base: Arc<Lexicon>, lm: &Lm, demote: Option<&Demote>) -> R<CappedCore> {
