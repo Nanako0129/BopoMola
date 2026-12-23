@@ -1954,8 +1954,9 @@ jobs:
         if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
         run: |
           set -euo pipefail
+          set -x
           cargo test --release --locked -p core --lib -- tinylm:: sha256_hw:: mmap:: predidx::tests::the_fixed_input_builds_the_pinned_image
-          cargo test --release --locked -p core --test mmap_rss --test asset_mode_maps
+          cargo test --release --locked -p core --test mmap_rss --test asset_mode_maps --test learn_store
           cargo test --release --locked -p core --test engine_digits -- row49_scores_match_the_python_golden_bit_for_bit predict_digits_matches_the_python_golden_bit_for_bit reorder_scores_match_the_python_golden_bit_for_bit late_inputs_in_the_engine_are_the_golden_rows
           cargo test --release --locked -p core --test pack_oov -- pack_oov_decode_matches_python_golden
           cargo test --release --locked -p core --test engine_auto_english -- scores_match_the_python_golden_bit_for_bit
@@ -1966,8 +1967,7 @@ jobs:
 
       # docs/spec/release-and-ci.md §3.5: the core still compiles for iOS (device and Apple-silicon simulator), lib, tests and
       # examples. `check` only: nothing is linked or run; the iOS tests run in a local simulator (docs/spec/release-and-ci.md §3.1).
-      # Here and not in a job of its own: a run that runs every job already holds the account's five concurrent macOS runners (§2), a sixth job
-      # would queue.
+      # Here and not in a job of its own: keeps a full run at two macOS runners (swift + shell, §2) instead of adding a third macOS job.
       - name: Core check for iOS
         shell: bash
         run: |
