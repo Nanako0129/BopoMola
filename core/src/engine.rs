@@ -2482,8 +2482,16 @@ fn wipe(s: &mut String) {
     let mut b = std::mem::take(s).into_bytes();
     b.fill(0);
     std::hint::black_box(&mut b);
+    #[cfg(test)]
+    WIPED.with(|w| w.set(w.get() + b.iter().filter(|x| **x == 0).count()));
     b.clear();
     *s = String::from_utf8(b).unwrap_or_default();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes `wipe` has set to 0 on this thread.
+    static WIPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What is kept of the text across keys, in numbers (docs/spec/privacy.md §5.2), for the tests of the core and the hosts. Never in a shipping build
@@ -8373,6 +8381,7 @@ impl Engine {
             self.learn_leading(k, &prefix);
             let combined_left = format!("{}{}", self.left, prefix);
             let ck = context_key(&combined_left);
+            wipe(&mut self.left);
             self.left = if ck == SENTINEL { String::new() } else { ck };
             if let Some(l) = self.tinylm.as_ref().and_then(|m| m.left_len()) {
                 let base = if self.left_full.is_empty() {
@@ -8381,9 +8390,11 @@ impl Engine {
                     format!("{}{prefix}", self.left_full)
                 };
                 self.left_cut |= base.chars().nth(l).is_some();
+                wipe(&mut self.left_full);
                 self.left_full = last_chars(&base, l);
             } else {
                 let base = format!("{}{prefix}", self.left_full);
+                wipe(&mut self.left_full);
                 self.left_full = english_tail(&base).map_or_else(String::new, |(_, kept)| kept);
                 self.left_cut = false;
             }

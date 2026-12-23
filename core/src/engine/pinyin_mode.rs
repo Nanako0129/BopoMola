@@ -212,10 +212,28 @@ impl PinyinState {
         self.sel = 0;
         self.cand_vertical = false;
         self.cand_ms = false;
-        self.base.clear();
-        self.base_full.clear();
+        self.wipe_base();
         self.pending.clear();
         self.clear_cache();
+    }
+
+    /// Bytes of this composition's copies of the left text.
+    #[cfg(test)]
+    pub(super) fn left_bytes(&self) -> usize {
+        self.base.len() + self.base_full.len()
+    }
+
+    /// docs/spec/privacy.md §5.2: this composition's own copies of the left text, overwritten like `Engine::left` and `left_full`.
+    fn wipe_base(&mut self) {
+        super::wipe(&mut self.base);
+        super::wipe(&mut self.base_full);
+    }
+}
+
+/// With the engine, and when a key that had taken the state out of it (`with_pinyin`) panics.
+impl Drop for PinyinState {
+    fn drop(&mut self) {
+        self.wipe_base();
     }
 }
 

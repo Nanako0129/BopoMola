@@ -93,6 +93,13 @@ fn long_text() -> Vec<String> {
     syls.iter().map(|s| s.to_string()).collect()
 }
 
+/// Bytes set to 0 by `wipe` while `f` runs.
+fn wiped(f: impl FnOnce()) -> usize {
+    let before = WIPED.with(Cell::get);
+    f();
+    WIPED.with(Cell::get) - before
+}
+
 /// Fills the row's cache directly and checks that it holds something.
 fn fill(m: &TinyLm) {
     m.ll_pred(&["天氣", "我們"], &m.key_for_pred("今天下午我們一起去", 2)).unwrap().unwrap();
@@ -732,4 +739,62 @@ fn every_c_function_closes_its_call() {
     for name in ["shanjie_engine_key", "shanjie_engine_pred_apply"] {
         assert!(kept_open.contains(name), "premise: {name} left one open");
     }
+}
+
+/// A Pinyin composition has its own copies of the left text (`PinyinState::base`, `base_full`): overwritten when it ends and when the engine goes, open or
+/// taken out of the engine by a key that panics.
+#[test]
+fn a_pinyin_composition_overwrites_its_copies_of_the_left_text() {
+    let _g = alone();
+    let open = || {
+        let mut e = app_in(Layout::Pinyin);
+        e.set_left_context("昨天看到的反映");
+        press(&mut e, &[Key::ch('n', 0), Key::ch('i', 0)]);
+        let (left, base) = (e.left.len() + e.left_full.len(), e.pinyin.left_bytes());
+        assert!(left > 0 && base > 0, "premise: {left} bytes of left text, {base} in the composition");
+        (e, left, base)
+    };
+    type End = fn(&mut Engine);
+    let ends: [(&str, End); 4] = [
+        ("Esc", |e| drop(press(e, &[k(KeyKind::Esc)]))),
+        ("Backspace to empty", |e| drop(press(e, &[k(KeyKind::Backspace), k(KeyKind::Backspace)]))),
+        ("Space", |e| assert!(!press(e, &[k(KeyKind::Space)]).commit.is_empty(), "premise: it sends")),
+        ("reset", |e| drop(e.reset(ResetMode::Discard))),
+    ];
+    for (what, end) in ends {
+        let (mut e, left, base) = open();
+        let n = wiped(|| end(&mut e));
+        assert!(e.composition_empty() && e.pinyin.left_bytes() == 0, "{what}: the composition ended with its copies");
+        assert!(n >= left + base, "{what}: {n} bytes overwritten of {left} + {base}");
+    }
+    let (e, left, base) = open();
+    let n = wiped(|| drop(e));
+    assert!(n >= left + base, "engine freed: {n} bytes overwritten of {left} + {base}");
+    let (mut e, _, base) = open();
+    let st = std::mem::take(&mut e.pinyin);
+    assert_eq!(wiped(|| drop(st)), base, "a state taken out of its engine");
+}
+
+/// The front of a long composition goes after the left text: the text it replaces is overwritten each time.
+#[test]
+fn sending_the_front_overwrites_the_left_text_it_replaces() {
+    let _g = alone();
+    let mut e = app();
+    e.set_key_scheme(1).unwrap();
+    e.set_left_context("昨天看到的反映");
+    let mut fronts = 0;
+    for syl in long_text() {
+        for key in keys_of(&syl) {
+            let old = e.left.len() + e.left_full.len();
+            let mut sent = false;
+            let n = wiped(|| sent = !press(&mut e, &[key]).commit.is_empty());
+            if sent {
+                fronts += 1;
+                assert!(old > 0 && n >= old, "front {fronts}: {n} bytes overwritten of {old}");
+            } else {
+                assert_eq!(n, 0, "a key that sends nothing overwrites nothing");
+            }
+        }
+    }
+    assert!(fronts > 1 && !e.composition_empty(), "premise: {fronts} fronts sent from an open composition");
 }
