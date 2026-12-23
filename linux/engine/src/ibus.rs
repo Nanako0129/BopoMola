@@ -1395,6 +1395,9 @@ impl Engine {
         if self.gate.passthrough() {
             return;
         }
+        if !t::takes_clicks(self.hold_until) {
+            return;
+        }
         let auth = self.auth();
         let a = engine::pick_with_auth(self.owner, index, auth);
         // Not a key: no first=key line; only NotReady and Busy are counted.

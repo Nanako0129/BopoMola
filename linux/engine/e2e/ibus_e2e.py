@@ -586,6 +586,68 @@ def c2_steps(c, version):
         check("attributes: the underline only on IBus %d.%d.%d" % version, c.attr_types == {1}, repr(c.attr_types))
 
 
+def stale_click_steps(address):
+    """A click on a passive prediction row that is only kept until its replacement comes picks nothing (docs/spec/prediction.md §12.6).
+    On an engine object of its own, called directly: a click has no path through IBus.InputContext. A key counts when a passive row was on
+    screen before it and nothing was shown or hidden from then until the click was answered."""
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    conn = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+    name, iface = "org.freedesktop.IBus.Bopomola", "org.freedesktop.IBus.Engine"
+    log = []
+
+    def call(path, i, method, args=None, reply=None):
+        return conn.call_sync(name, path, i, method, args, reply, Gio.DBusCallFlags.NONE, 2000, None)
+
+    path = call("/org/freedesktop/IBus/Factory", "org.freedesktop.IBus.Factory", "CreateEngine",
+                GLib.Variant("(s)", ("bopomola",)), GLib.VariantType("(o)")).unpack()[0]
+    conn.signal_subscribe(None, iface, None, path, None, Gio.DBusSignalFlags.NONE,
+                          lambda _c, _s, _p, _i, member, params, *_: log.append((member, params)))
+    call(path, iface, "FocusIn")
+    call(path, iface, "Enable")
+
+    def passive_on_screen():
+        last = next(((m, p) for m, p in reversed(log) if m in ("UpdateLookupTable", "HideLookupTable")), None)
+        return last is not None and last[0] == "UpdateLookupTable" and TAB_GLYPH in str(last[1])
+
+    def press(key):
+        code, sym = SPECIAL[key] if key in SPECIAL else KEYS[key][:2]
+        for state in (0, RELEASE):
+            call(path, iface, "ProcessKeyEvent", GLib.Variant("(uuu)", (sym, code, state)), GLib.VariantType("(b)"))
+
+    def click():
+        call(path, iface, "CandidateClicked", GLib.Variant("(uuu)", (0, 1, 0)))
+
+    held, wrong, fresh = 0, [], False
+    for _ in range(4):
+        for key in list(HK4G4) * 2:
+            before = passive_on_screen()
+            n0 = len(log)
+            press(key)
+            pump(0.001)
+            n1 = len(log)
+            click()
+            pump(0.001)
+            seen = [m for m, _p in log[n0:]]
+            if before and not any("LookupTable" in m for m in seen):
+                held += 1
+                if any(m in ("CommitText", "UpdatePreeditText") for m, _p in log[n1:]):
+                    wrong.append((key, seen))
+            pump(0.3)
+        # A row that is not being replaced still takes the click.
+        if passive_on_screen():
+            n0 = len(log)
+            click()
+            pump(0.1)
+            fresh = fresh or any(m == "UpdatePreeditText" for m, _p in log[n0:])
+        press("Escape")
+        press("Escape")
+        pump(0.1)
+    check("a click on a row being replaced picks nothing", held > 0 and not wrong, repr((held, wrong)))
+    check("a click on a row that stays is taken", fresh)
+    call(path, "org.freedesktop.IBus.Service", "Destroy")
+    conn.close_sync(None)
+
+
 def cjk_spacing_steps(c):
     """LINUX-PARITY-2: verify CjkSpacing=1 hot-reload, mixed-English & English-mode spacing,
     SEC-3 (Return release, >20 ms tick wait, ShiftToggle=0 bare Shift_L+'A'), Space no double-space,
@@ -2507,6 +2569,7 @@ def main():
           period[:3] == ["。", "．", "〉"] and "…" in period, repr(period))
 
     c2_steps(c, version)
+    stale_click_steps(IBus.get_address())
     cjk_spacing_steps(c)
     space_and_ctrl_punct_steps(c)
     simplified_output_steps(c)
