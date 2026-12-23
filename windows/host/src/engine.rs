@@ -310,6 +310,10 @@ pub struct Shared {
     /// Set to `auth.write` in `key_with_context_and_auth`; cleared unconditionally on `own(...)`, engine install/swap,
     /// composition end, `release`, `drop_connection`, and core errors.
     ctx_allow_learning: bool,
+    /// The core's left text is known to be empty, so the next key of a client that gives none need not set it empty again (docs/spec/privacy.md §5.2:
+    /// each time it is set empty, what the small model keeps for the next key goes). `false`, the default, sends it. True only after a key that set it
+    /// empty (the core answered 0), sent no text and left the composition open; everything else that could put text there makes it false.
+    left_known_empty: bool,
 }
 
 const DEFAULT_CLIENT_CONFIG: ClientConfig = ClientConfig {
@@ -365,6 +369,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     learning_dir: None,
     learning_unavailable: true,
     ctx_allow_learning: false,
+    left_known_empty: false,
 });
 /// The rerank lock: taken after `SHARED` or alone, never before it.
 static RR: Mutex<Slots<Job>> = Mutex::new(Slots::new());
@@ -409,6 +414,20 @@ static ACTIVITY_SEQ: AtomicU64 = AtomicU64::new(0);
 fn touch_activity() {
     LAST_ACTIVITY_SECS.store(now_secs(), Ordering::Release);
     ACTIVITY_SEQ.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Monotonic seconds of the last key, pick or inserted symbol. Polls are not in it, unlike `LAST_ACTIVITY_SECS`: a client polls for as long as a job is
+/// owed, for ever after one that failed.
+static LAST_INPUT_SECS: AtomicU64 = AtomicU64::new(0);
+/// Counts keys, picks, inserted symbols and jobs handed to a background thread: whatever may leave something of the text kept in the core
+/// (`clear_open`). Moves only under `SHARED`.
+static INPUT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A key, a pick or an inserted symbol of the owner; also an activity. Under `SHARED`.
+fn touch_input() {
+    touch_activity();
+    LAST_INPUT_SECS.store(now_secs(), Ordering::Release);
+    INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Sequence number of the last authorized activity; the trim loops record it as "trimmed" (`SEC-3B-06`).
@@ -687,6 +706,133 @@ pub fn trim_memory(force: bool) -> bool {
     true
 }
 
+/// How long a memory loop leaves the last activity (full trim) or the last key or pick (`clear_open`) alone.
+const IDLE_AFTER_SECS: u64 = 60;
+/// `clear_open`: tries for `SHARED`, and the wait between two.
+const CLEAR_OPEN_TRIES: u32 = 10;
+const CLEAR_OPEN_RETRY: Duration = Duration::from_millis(100);
+
+/// What a shell's memory loop has already done, by sequence number.
+#[derive(Default)]
+pub struct IdleMarks {
+    /// `ACTIVITY_SEQ` of the last full trim.
+    trimmed: Option<u64>,
+    /// `INPUT_SEQ` of the last time the open composition's kept text was cleared (a full trim clears it too).
+    cleared: Option<u64>,
+}
+
+impl IdleMarks {
+    /// A full trim covered the activity `seq` (`activity_seq`, read before the trim).
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    pub fn trimmed(&mut self, seq: u64) {
+        self.trimmed = Some(seq);
+    }
+}
+
+/// What one `memory_round` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Round {
+    /// The full trim ran.
+    Trimmed,
+    /// It did not, and what an open composition kept in the core was cleared.
+    Cleared,
+    Nothing,
+}
+
+/// One round of a shell's memory loop, after its wait (Windows `server.rs`, Linux `ibus.rs`): `full` is the shell's own full trim and says whether it ran.
+/// It is refused for as long as a composition is open, however long ago the user walked away, so a refusal goes on to `clear_open`. `now` is
+/// `now_secs()`; the tests give their own.
+#[cfg_attr(not(any(windows, unix, test)), allow(dead_code))]
+pub fn memory_round(marks: &mut IdleMarks, now: u64, full: impl FnOnce(&mut IdleMarks) -> bool) -> Round {
+    let seq = INPUT_SEQ.load(Ordering::Acquire);
+    if full(marks) {
+        marks.cleared = Some(seq);
+        Round::Trimmed
+    } else if clear_open(marks, now) {
+        Round::Cleared
+    } else {
+        Round::Nothing
+    }
+}
+
+/// `memory_round`'s full trim of an idle round: once per activity, `IDLE_AFTER_SECS` after it, and only if `trim_memory(false)` agrees; `after` then gives
+/// the memory back to the system, each platform its own way. The sequence number is read before the stamp, so an activity between the two reads makes
+/// the stamp new and this round skips (`SEC-3B-06`).
+#[cfg_attr(not(any(windows, unix, test)), allow(dead_code))]
+pub fn idle_trim(marks: &mut IdleMarks, now: u64, after: impl FnOnce()) -> bool {
+    let seq = activity_seq();
+    let quiet = now.saturating_sub(last_activity_secs()) >= IDLE_AFTER_SECS;
+    let run = quiet && marks.trimmed != Some(seq) && trim_memory(false);
+    if run {
+        after();
+        marks.trimmed(seq);
+    }
+    run
+}
+
+/// docs/spec/privacy.md §5.2: what the core keeps of an open composition's text for its next key goes `IDLE_AFTER_SECS` after the last key or pick, once
+/// for each. The composition, its window and its jobs stay (`shanjie_engine_trim_memory`), and nothing else is unloaded: the next key only computes
+/// again. It looks at nothing but the time: an open composition, a parked engine and a finished job nobody fetches are all still there an hour after the
+/// user walked away. Recorded in its own mark, or the full trim would not be tried again once the composition is closed.
+fn clear_open(marks: &mut IdleMarks, now: u64) -> bool {
+    let seq = INPUT_SEQ.load(Ordering::Acquire);
+    let quiet = now.saturating_sub(LAST_INPUT_SECS.load(Ordering::Acquire)) >= IDLE_AFTER_SECS;
+    if !quiet || marks.cleared == Some(seq) {
+        return false;
+    }
+    for n in 0..CLEAR_OPEN_TRIES {
+        if n > 0 {
+            std::thread::sleep(CLEAR_OPEN_RETRY);
+        }
+        let g = match SHARED.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::WouldBlock) => continue,
+            Err(TryLockError::Poisoned(_)) => exit(EXIT_POISONED),
+        };
+        // A key came while this waited: its own minute starts now.
+        if INPUT_SEQ.load(Ordering::Acquire) != seq {
+            return false;
+        }
+        let Some(e) = g.eng.as_ref() else { return false };
+        // SAFETY: live engine under `SHARED`; safe while a composition is open and jobs are in flight.
+        let done = unsafe { core_trim_raw(e.as_ptr()) } == 0;
+        if done {
+            marks.cleared = Some(seq);
+        }
+        return done;
+    }
+    false
+}
+
+/// `shanjie_engine_trim_memory`.
+///
+/// # Safety
+/// `e` is a live engine handle, used under `SHARED`.
+unsafe fn core_trim_raw(e: *mut ShanjieEngine) -> i32 {
+    #[cfg(test)]
+    if probe::FAIL_NEXT_TRIM.swap(false, Ordering::SeqCst) {
+        return core_ffi::SHANJIE_ERR_INTERNAL;
+    }
+    // SAFETY: caller contract.
+    unsafe { core_ffi::shanjie_engine_trim_memory(e) }
+}
+
+/// Sets the core's left text empty; whether the core did.
+///
+/// # Safety
+/// `e` is a live engine handle, used under `SHARED`.
+unsafe fn empty_left_raw(e: *mut ShanjieEngine) -> bool {
+    #[cfg(test)]
+    {
+        probe::EMPTY_LEFTS.fetch_add(1, Ordering::SeqCst);
+        if probe::FAIL_NEXT_EMPTY_LEFT.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+    }
+    // SAFETY: caller contract.
+    unsafe { core_ffi::shanjie_engine_set_left_context(e, ptr::null()) == 0 }
+}
+
 /// Current lock-free `SIMPLIFIED_OUTPUT` mirror (for tests).
 #[cfg(test)]
 pub fn simplified_output_enabled() -> bool {
@@ -881,6 +1027,7 @@ pub fn update_in_place_field(mutate: impl Fn(&mut Settings)) -> u64 {
         next_cfg.update_avail = g.update_avail;
         let cfg_changed = next_cfg != g.client_config;
         if setters_changed {
+            g.left_known_empty = false;
             if let Some(eng) = g.eng.as_ref() {
                 // SAFETY: live engine under `SHARED`.
                 unsafe { apply_changed_setters_raw(eng.as_ptr(), &old, &updated) };
@@ -1454,6 +1601,7 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
             g.config_gen
         } else {
             if setters_changed {
+                g.left_known_empty = false;
                 if let Some(eng) = g.eng.as_ref() {
                     // SAFETY: live engine under `SHARED`.
                     unsafe { apply_changed_setters_raw(eng.as_ptr(), &old, new) };
@@ -1671,6 +1819,7 @@ pub(crate) fn install_rebuilt_with_payload(new_eng: EngineBox, settings: &Settin
             // without changing `ClientConfig.layout` or `loaded_packs_mask` (Invariant (b)).
             let setters_changed = affects_in_place_setter(&old_settings, settings);
             if setters_changed {
+                g.left_known_empty = false;
                 if let Some(eng) = g.eng.as_ref() {
                     // SAFETY: live engine under `SHARED`.
                     unsafe { apply_changed_setters_raw(eng.as_ptr(), &old_settings, settings) };
@@ -2200,6 +2349,7 @@ fn own(g: &mut Shared, owner: Option<Owner>) {
     g.space_commits_ready = false;
     g.snap = None;
     g.ctx_allow_learning = false;
+    g.left_known_empty = false;
     if owner.is_none() {
         if let Some(eng) = g.eng.as_ref() {
             // SAFETY: live engine under `SHARED`.
@@ -2287,6 +2437,7 @@ unsafe fn take_pred_only(g: &mut Shared, e: *mut ShanjieEngine, me: Owner, ended
     if !pj.is_null() {
         #[cfg(test)]
         probe::PRED_TAKES.fetch_add(1, Ordering::SeqCst);
+        INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
         pred::put(me, pj);
         (true, None)
     } else if rc != 0 {
@@ -2319,6 +2470,7 @@ unsafe fn take_jobs_after_engine_call(g: &mut Shared, e: *mut ShanjieEngine, me:
     if !j.is_null() {
         #[cfg(test)]
         probe::TAKES.fetch_add(1, Ordering::SeqCst);
+        INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
         drop(rr().put(me, Job(j)));
         RR_CHANGED.notify_all();
     } else if rc != 0 {
@@ -2467,7 +2619,7 @@ fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth
     if g.eng.is_none() {
         return Answer::NotReady;
     }
-    touch_activity();
+    touch_input();
     g.snap = None;
     let mut old_a: Option<EngineBox> = None;
     let wait_rerank = if matches!(g.live_layout, 2 | 3) {
@@ -2536,14 +2688,20 @@ fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth
     // CRITICAL: when token-allowed and `left_context` is empty (Key 2+ of a composition), NEVER call
     // `shanjie_engine_set_left_context(e, NULL)` — that would wipe Key 1's left context!
     if !policy.allow_left_context {
-        // SAFETY: `e` is the live `g.eng` under `SHARED`.
-        unsafe {
-            let _ = core_ffi::shanjie_engine_set_left_context(e, ptr::null());
+        #[cfg(test)]
+        if probe::ALWAYS_EMPTY_LEFT.load(Ordering::SeqCst) {
+            g.left_known_empty = false;
+        }
+        // Pinyin writes the picked text into the left text itself, so it is emptied before every key there.
+        if !g.left_known_empty || g.live_layout == 3 {
+            // SAFETY: `e` is the live `g.eng` under `SHARED`.
+            g.left_known_empty = unsafe { empty_left_raw(e) };
         }
         #[cfg(test)]
         probe::LAST_LEFT_CTX_LEN.store(usize::MAX, Ordering::SeqCst);
         timing::record(timing::EV_LEFT_CTX, 0, 1);
     } else if !left_context.is_empty() {
+        g.left_known_empty = false;
         let mut applied = false;
         #[cfg(test)]
         let mut applied_len = 0usize;
@@ -2604,6 +2762,9 @@ fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth
             let _ = snap(|o| core_ffi::shanjie_engine_set_full_width(e, u32::from(*fw), o));
         }
     }
+    #[cfg(test)]
+    // SAFETY: `e` is the live `g.eng` under `SHARED`.
+    probe::LEFT_AT_KEY.store(unsafe { core_ffi::kept_probe(e) }.left_chars, Ordering::SeqCst);
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     let mut out = unsafe { send(e, core_key) };
     if pinyin_fallback && out.as_ref().is_some_and(|o| shift_enter_needs_pinyin_fallback(o, preedit_len_before)) {
@@ -2636,6 +2797,8 @@ fn key_inner(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth
     g.preedit_len = o.preedit.len();
     g.selected_top = o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0;
     g.space_commits_ready = space_commits_ready_from(&o);
+    // Text the core sends while the composition stays open (the front of a long one) becomes its left text.
+    g.left_known_empty &= o.commit.is_empty() && g.composing;
     // SAFETY: `e` is still the live `g.eng` under `SHARED`.
     let (jobs_ok, old_b) = unsafe { take_jobs_after_engine_call(&mut g, e, me, Some(&o)) };
     let pending = rr().pending(me);
@@ -2703,7 +2866,8 @@ pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth)
     let Some(e) = g.eng.as_ref().map(EngineBox::as_ptr) else {
         return Answer::NotReady;
     };
-    touch_activity();
+    touch_input();
+    g.left_known_empty = false;
     if !shanjie_win_proto::symbol_utf16_ok(symbol_utf16) {
         let pred_owed = unsafe { pred_pending_raw(e) };
         let pending = rr().pending(me);
@@ -2810,7 +2974,8 @@ pub fn pick_with_auth(me: Owner, index: u32, auth: LearnAuth) -> Answer {
     let Some(e) = g.eng.as_ref().map(EngineBox::as_ptr) else {
         return Answer::NotReady;
     };
-    touch_activity();
+    touch_input();
+    g.left_known_empty = false;
     let allow_write = auth.write && g.ctx_allow_learning;
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     unsafe {
@@ -3002,6 +3167,7 @@ pub fn set_ascii_with_auth(me: Owner, on: bool, auth: LearnAuth) -> Answer {
         return Answer::Out(wire(cfg_gen, true, None, false, false));
     }
     touch_activity();
+    g.left_known_empty = false;
     g.snap = None;
     drop(rr().discard());
     RR_CHANGED.notify_all();
@@ -3340,6 +3506,18 @@ pub mod probe {
     pub static PRED_GATE: Mutex<()> = Mutex::new(());
     pub static LAST_LEFT_CTX_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
     pub static OS_TRIM_AFTER_DROP_CALLS: AtomicU64 = AtomicU64::new(0);
+    /// Calls that set the core's left text empty before a key (`empty_left_raw`).
+    pub static EMPTY_LEFTS: AtomicU64 = AtomicU64::new(0);
+    /// The next one fails without reaching the core.
+    pub static FAIL_NEXT_EMPTY_LEFT: AtomicBool = AtomicBool::new(false);
+    /// Every key of a client that gives no left text sets it empty, as before `Shared::left_known_empty`.
+    pub static ALWAYS_EMPTY_LEFT: AtomicBool = AtomicBool::new(false);
+    /// Characters of the core's left text when the last key reached the core.
+    pub static LEFT_AT_KEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    /// The next prediction job ends without a result, as one that panicked does: its row stays owed, and its owner polls on.
+    pub static FAIL_NEXT_PRED_RUN: AtomicBool = AtomicBool::new(false);
+    /// The next `clear_open` finds the core's trim failing.
+    pub static FAIL_NEXT_TRIM: AtomicBool = AtomicBool::new(false);
     static BEFORE_UPDATE_IN_PLACE_LOCK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_COMMIT_UNLOCKED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_PRELOAD_BEFORE_COMMIT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
@@ -3411,6 +3589,44 @@ pub mod probe {
 
     pub fn set_last_activity_secs(secs: u64) {
         LAST_ACTIVITY_SECS.store(secs, Ordering::SeqCst);
+    }
+
+    pub fn last_input_secs() -> u64 {
+        LAST_INPUT_SECS.load(Ordering::SeqCst)
+    }
+
+    /// A key as `clear_open` sees it, by a thread that holds `SHARED`.
+    pub fn input_under(_held: &MutexGuard<'static, Shared>) {
+        touch_input();
+    }
+
+    /// The live composition as the host knows it, for a before-and-after comparison.
+    pub fn view() -> (bool, bool, usize, bool, bool, usize) {
+        let g = lock_wait();
+        // SAFETY: live engine under `SHARED`.
+        let left = g.eng.as_ref().map_or(0, |e| unsafe { core_ffi::kept_probe(e.as_ptr()) }.left_chars);
+        (g.composing, g.window, g.preedit_len, g.selected_top, g.pending_eng.is_some(), left)
+    }
+
+    pub fn left_known_empty() -> bool {
+        lock_wait().left_known_empty
+    }
+
+    /// What the live engine and its small model keep of the text, in numbers.
+    pub fn kept() -> shanjie_core::engine::KeptProbe {
+        let g = lock_wait();
+        let e = g.eng.as_ref().map(EngineBox::as_ptr).unwrap_or(ptr::null_mut());
+        assert!(!e.is_null(), "an installed engine");
+        // SAFETY: live engine under `SHARED`.
+        unsafe { core_ffi::kept_probe(e) }
+    }
+
+    /// The prediction row ordered by the small model on the live engine, which no shell but macOS's turns on: something is kept across keys then.
+    pub fn set_pred_model(on: bool) {
+        let g = lock_wait();
+        let e = g.eng.as_ref().map(EngineBox::as_ptr).unwrap_or(ptr::null_mut());
+        // SAFETY: live engine under `SHARED`.
+        assert!(!e.is_null() && unsafe { core_ffi::shanjie_engine_set_pred_model(e, u32::from(on)) } == 0, "set_pred_model");
     }
 
     pub fn rr_quiet() -> bool {

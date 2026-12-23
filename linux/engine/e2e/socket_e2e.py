@@ -31,7 +31,7 @@ LINUX = sys.platform.startswith("linux")
 with open(os.path.join(ROOT, "windows", "proto", "src", "lib.rs"), encoding="utf-8") as f:
     PROTO = int(re.search(r"pub const PROTO: u16 = (\d+);", f.read()).group(1))
 
-T_HELLO, T_KEY, T_RELEASE, T_POLL, T_GET_CONFIG, T_PICK, T_SET_ASCII = 1, 2, 3, 5, 6, 7, 8
+T_HELLO, T_KEY, T_RELEASE, T_RESET, T_POLL, T_GET_CONFIG, T_PICK, T_SET_ASCII = 1, 2, 3, 4, 5, 6, 7, 8
 T_GET_DIAG, T_CLEAR_LEARNING, T_PAGE, T_MENU_ACTION, T_SET_APP, T_SET_FULL_WIDTH = 9, 10, 11, 12, 13, 14
 T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT, T_CONFIG, T_DIAG, T_CLEARED = 0x81, 0x82, 0x83, 0x84, 0x85, 0x88, 0x89, 0x8A
 
@@ -400,6 +400,16 @@ def main():
         t.s.close()
 
         malformed(e)
+
+        # Release and Reset end the composition in the core (docs/spec/privacy.md §5.2): what is typed next does not follow it.
+        t = Typist(e.session(app="kate"))
+        for name, ty in (("Release", T_RELEASE), ("Reset", T_RESET)):
+            o = t.type(keys_of("ㄘㄜˋ"))
+            had = bool(o and o[2])
+            t.send(frame(ty, 0, struct.pack("<Q", t.ctx)))
+            got = t.sentence("ㄕˋ")
+            check(f"{name} drops the composition", had and bool(got) and len(got) == 1, repr((had, got)))
+        t.s.close()
 
         # Frame begun, not finished.
         s = e.session()

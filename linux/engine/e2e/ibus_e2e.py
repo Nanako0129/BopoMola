@@ -2037,6 +2037,21 @@ def notready_buf_steps():
               and ctrl_handled == [True] * 6 and ctrl_committed and not leaked
               and bool(ready_ms) and elapsed_s >= 1.0 and not _stderr_has_typed_text(err),
               repr((joined, buf_ok, inv_ctrl_c, inv_ctrl_alt_g, inv_alt_l, ctrl_handled, ctrl_committed, leaked, ready_ms, round(elapsed_s, 3))))
+
+        # The models are loaded now: each event ends the composition in the core (docs/spec/privacy.md §5.2), so what is typed next does not follow it.
+        p = paths[6]
+        for event in ("FocusOut", "Disable", "Reset"):
+            typed = [dbus_press(conn, p, k) for k in "hk4"]
+            dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", event)
+            dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", "FocusIn")
+            dbus_call_empty(conn, p, "org.freedesktop.IBus.Engine", "Enable")
+            pump(0.05)
+            commits_by_path[p] = []
+            for k in ["g", "4", "Return"]:
+                dbus_press(conn, p, k)
+            wait_for(lambda: commits_by_path.get(p), 5)
+            got = "".join(commits_by_path.get(p, []))
+            check(f"{event} mid-composition drops the core's composition", typed == [True] * 3 and len(got) == 1, repr((typed, got)))
     finally:
         if conn is not None:
             try:

@@ -1341,6 +1341,20 @@ def main():
     c.press("Escape")
     c.commits.clear()
 
+    # Each event ends the composition in the core (docs/spec/privacy.md §5.2): what is typed next does not follow it.
+    for event in ("FocusOut", "Reset"):
+        c.type("hk4")
+        had = c.preedit != ""
+        call(c.path, IC_IFACE, event)
+        c.focus_in()
+        c.commits.clear()
+        c.type("g4")
+        c.press("Return")
+        got = "".join(c.commits)
+        check(f"{event} mid-composition drops the core's composition", had and len(got) == 1, repr((had, got)))
+    c.press("Escape")
+    c.commits.clear()
+
     full_width_checks(panel, c)
     cjk_spacing_checks(c)
     space_and_ctrl_punct_checks(c)

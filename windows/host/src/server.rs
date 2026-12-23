@@ -440,7 +440,6 @@ pub fn run(launch: Launch) -> ! {
 }
 
 const IDLE_TRIM_POLL_MS: u32 = 30_000;
-const IDLE_TRIM_AFTER_SECS: u64 = 60;
 const LOW_MEM_COOLDOWN: Duration = Duration::from_secs(10);
 /// LOWMEM-DEFER-1: a low-memory trim waits until the last activity is more than this many whole seconds old (so at least 5 s).
 const LOW_MEM_QUIET_SECS: u64 = 5;
@@ -449,8 +448,9 @@ const LOW_MEM_QUIET_SECS: u64 = 5;
 const LOW_MEM_OWED_POLL: Duration = Duration::from_secs(1);
 
 /// Resident memory-trim loop (`SEC-3B-06`): handles Win32 `LowMemoryResourceNotification` (deferred while the user is typing and
-/// retried once a second, LOWMEM-DEFER-1) and 60 s idle trim (`30 s` poll), wrapping each iteration in `guard::run`. Never unwraps
-/// or busy-spins.
+/// retried once a second, LOWMEM-DEFER-1) and 60 s idle trim (`30 s` poll), wrapping each iteration in `guard::run`. Every check goes
+/// through `engine::memory_round`, so one that does not trim still clears what a composition left open for a minute keeps (docs/spec/privacy.md
+/// §5.2), also while a low-memory trim is owed: an open composition keeps it owed. Never unwraps or busy-spins.
 fn run_memory_trim_loop() -> ! {
     // SAFETY: Win32 `CreateMemoryResourceNotification` returns an owned kernel handle on success
     // (wrapped in RAII `OwnedHandle`) or an error (clean fallback to periodic sleep loop).
@@ -458,7 +458,7 @@ fn run_memory_trim_loop() -> ! {
         .ok()
         .filter(|h| !h.is_invalid())
         .map(learn_lock::OwnedHandle);
-    let mut last_trimmed_activity: Option<u64> = None;
+    let mut marks = engine::IdleMarks::default();
     // LOWMEM-DEFER-1: `Some(since)` while a low-memory trim is owed (since: the first notification that found the user typing, µs).
     let mut owed: Option<u64> = None;
 
@@ -467,13 +467,15 @@ fn run_memory_trim_loop() -> ! {
             if owed.is_some() {
                 // Owed even if memory is no longer low: the notification came and the trim has not run yet.
                 std::thread::sleep(LOW_MEM_OWED_POLL);
-                low_mem_check(&mut owed, &mut last_trimmed_activity);
+                low_mem_round(&mut owed, &mut marks, engine::now_secs());
             } else if let Some(ref handle) = low_mem {
                 // SAFETY: `handle.0` is a valid kernel handle owned by `low_mem` for the loop lifetime.
                 let wait = unsafe { WaitForSingleObject(handle.0, IDLE_TRIM_POLL_MS) };
                 match wait {
-                    WAIT_OBJECT_0 => low_mem_check(&mut owed, &mut last_trimmed_activity),
-                    WAIT_TIMEOUT => idle_trim_tick(&mut last_trimmed_activity),
+                    WAIT_OBJECT_0 => {
+                        low_mem_round(&mut owed, &mut marks, engine::now_secs());
+                    }
+                    WAIT_TIMEOUT => idle_round(&mut marks),
                     _ => {
                         // `WAIT_FAILED` or unexpected status: sleep rather than busy-spinning (`SEC-3B-06`).
                         std::thread::sleep(Duration::from_millis(u64::from(IDLE_TRIM_POLL_MS)));
@@ -481,7 +483,7 @@ fn run_memory_trim_loop() -> ! {
                 }
             } else {
                 std::thread::sleep(Duration::from_millis(u64::from(IDLE_TRIM_POLL_MS)));
-                idle_trim_tick(&mut last_trimmed_activity);
+                idle_round(&mut marks);
             }
         });
     }
@@ -507,43 +509,48 @@ fn low_mem_step(owed: Option<u64>, now_us: u64, quiet_secs: u64, try_trim: impl 
     }
 }
 
-/// One low-memory check (a notification, or a retry while owed). A trim that ran empties the working set, records 85 (if it had
+/// One round for a low-memory notification, or a retry while one is owed.
+pub(crate) fn low_mem_round(owed: &mut Option<u64>, marks: &mut engine::IdleMarks, now: u64) -> engine::Round {
+    engine::memory_round(marks, now, |marks| low_mem_check(owed, marks))
+}
+
+/// One low-memory check; whether it trimmed. A trim that ran empties the working set, records 85 (if it had
 /// been owed) and then 84, both keyed on the same `t0`, and cools down. The activity sequence number is read before the trim:
 /// activity after it rebuilds caches and keeps its own idle trim; an activity between this read and the trim only costs a redundant
 /// one. Recorded by sequence number, not seconds: an activity in the same second as the trim stays untrimmed.
-fn low_mem_check(owed: &mut Option<u64>, last_trimmed_activity: &mut Option<u64>) {
+fn low_mem_check(owed: &mut Option<u64>, marks: &mut engine::IdleMarks) -> bool {
     let covered = engine::activity_seq();
     let quiet_secs = engine::now_secs().saturating_sub(engine::last_activity_secs());
     let t0 = timing::now_us();
     match low_mem_step(*owed, t0, quiet_secs, || engine::trim_memory(false)) {
-        LowMemStep::Owed(since) => *owed = Some(since),
+        LowMemStep::Owed(since) => {
+            *owed = Some(since);
+            false
+        }
         LowMemStep::Trimmed(deferred) => {
             engine::trim_process_working_set();
             if let Some(since) = deferred {
                 timing::record(timing::EV_TRIM_LOW_MEM_DEFERRED, since, t0);
             }
             timing::record(timing::EV_TRIM_LOW_MEM, t0, timing::now_us());
-            *last_trimmed_activity = Some(covered);
+            marks.trimmed(covered);
             *owed = None;
             std::thread::sleep(LOW_MEM_COOLDOWN);
+            true
         }
     }
 }
 
-/// One idle-trim check: trims once per activity after `IDLE_TRIM_AFTER_SECS` of quiet. The sequence number is read before
-/// the stamp, so an activity between the two reads makes the stamp new and this check skips (`SEC-3B-06`).
-fn idle_trim_tick(last_trimmed_activity: &mut Option<u64>) {
-    let seq = engine::activity_seq();
-    let last = engine::last_activity_secs();
+/// One round of the 30 s poll: the idle trim (`engine::idle_trim`), which empties the working set when it ran.
+fn idle_round(marks: &mut engine::IdleMarks) {
     let t0 = timing::now_us();
-    if engine::now_secs().saturating_sub(last) >= IDLE_TRIM_AFTER_SECS
-        && *last_trimmed_activity != Some(seq)
-        && engine::trim_memory(false)
-    {
-        engine::trim_process_working_set();
-        timing::record(timing::EV_TRIM_IDLE, t0, timing::now_us());
-        *last_trimmed_activity = Some(seq);
-    }
+    let now = engine::now_secs();
+    engine::memory_round(marks, now, |marks| {
+        engine::idle_trim(marks, now, || {
+            engine::trim_process_working_set();
+            timing::record(timing::EV_TRIM_IDLE, t0, timing::now_us());
+        })
+    });
 }
 
 struct ServerCtx {
