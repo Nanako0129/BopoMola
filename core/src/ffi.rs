@@ -1028,11 +1028,14 @@ pub unsafe extern "C" fn shanjie_engine_set_layout(engine: *mut ShanjieEngine, l
             return SHANJIE_ERR_INVALID;
         };
         // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
-        let o = unsafe { &mut (*engine).0 }.set_layout(layout);
+        let e = unsafe { &mut (*engine).0 };
+        let same = e.layout == layout;
+        let o = e.set_layout(layout);
         #[cfg(test)]
         tests::inject(&o);
+        // The same layout changes nothing, so it closes nothing either: a row job that is out still scores (docs/spec/c-abi.md §4.2).
         // SAFETY: `out` checked non-NULL above.
-        unsafe { emit(o, out) }
+        unsafe { if same { emit_open(o, out) } else { emit(e, o, out) } }
     });
     if rc == SHANJIE_ERR_INTERNAL {
         // SAFETY: forwarded caller contract.

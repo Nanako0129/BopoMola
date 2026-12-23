@@ -2131,7 +2131,7 @@ pub struct Engine {
     punct: HashMap<char, Vec<String>>,
     /// True once `set_punctuation` replaced `DEFAULT_PUNCT` with a caller-supplied table.
     punct_custom: bool,
-    layout: Layout,
+    pub(crate) layout: Layout,
     syls: Vec<String>,
     cursor: usize,
     pend: [Option<char>; 3],

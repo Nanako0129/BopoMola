@@ -203,6 +203,9 @@ fn exits() -> Vec<Exit> {
         Exit { layout: Layout::Flypy, ..one("reset, double Pinyin", |e| compose(e, 1), |e| drop(e.as_mut().unwrap().reset(ResetMode::Discard))) },
         Exit { layout: Layout::Pinyin, ..one("Enter, Pinyin", |e| compose(e, 2), |e| key(e, KeyKind::Enter)) },
         Exit { layout: Layout::Pinyin, ..one("reset, Pinyin", |e| compose(e, 2), |e| drop(e.as_mut().unwrap().reset(ResetMode::Discard))) },
+        one("another layout, Standard", two, |e| drop(e.as_mut().unwrap().set_layout(Layout::Flypy))),
+        Exit { layout: Layout::Flypy, ..one("another layout, double Pinyin", |e| compose(e, 1), |e| drop(e.as_mut().unwrap().set_layout(Layout::Pinyin))) },
+        Exit { layout: Layout::Pinyin, ..one("another layout, Pinyin", |e| compose(e, 2), |e| drop(e.as_mut().unwrap().set_layout(Layout::Standard))) },
     ]
 }
 
@@ -711,6 +714,7 @@ fn calls() -> Vec<(&'static str, Call)> {
         shanjie_engine_set_candidate_forward(1),
         shanjie_engine_set_shuangpin_scheme(1),
         shanjie_engine_set_shuangpin_custom(SCHEME.as_ptr(), SCHEME.len()),
+        shanjie_engine_set_layout(1),
         shanjie_engine_set_ctrl_punct(1),
         shanjie_engine_set_symbol_menu(1),
         shanjie_engine_set_space_behavior(1),
@@ -846,6 +850,46 @@ fn every_c_function_closes_its_call() {
     }
 }
 
+/// docs/spec/c-abi.md §4.2: the layout the engine has already changes nothing, so the kept rows, the epoch and the left text stay and a row job that is out
+/// still scores, with a composition open or not. Another layout takes all of them.
+#[test]
+fn the_same_layout_closes_nothing_and_another_one_everything() {
+    let _one = alone();
+    let left = std::ffi::CString::new("昨天看到的").unwrap();
+    for composing in [false, true] {
+        for (layout, same) in [(0, true), (1, false)] {
+            let what = format!("layout {layout}, composing {composing}");
+            // SAFETY: the handle and the output are made, used and freed once, here, on this thread.
+            unsafe {
+                let e = open(Layout::Standard);
+                assert_eq!(shanjie_engine_set_left_context(e, left.as_ptr()), SHANJIE_OK);
+                if composing {
+                    for key in keys_of("ㄇㄧㄥˊ") {
+                        call_key(e, key);
+                    }
+                }
+                let m = shared().tinylm.clone().unwrap();
+                fill(&m);
+                let before = kept_probe(e);
+                assert!(before.tokens > 0 && before.left_chars > 0, "premise: {what}: something is kept");
+                let mut o = std::ptr::null_mut();
+                assert_eq!(shanjie_engine_set_layout(e, layout, &mut o), SHANJIE_OK, "{what}");
+                let out = see(o);
+                let after = kept_probe(e);
+                assert_eq!(out.open, composing && same, "{what}: the composition");
+                if same {
+                    assert_eq!((after.epoch, after.tokens, after.left_chars), (before.epoch, before.tokens, before.left_chars), "{what}: nothing changes");
+                } else {
+                    assert_eq!((after.tokens, after.token_slots, after.values, after.left_chars), (0, 0, 0, 0), "{what}: all of it goes");
+                }
+                let scored = m.ll_pred_at(&["天氣", "我們"], &m.key_for_pred("今天下午我們一起去", 2), before.epoch).is_some();
+                assert_eq!(scored, same, "{what}: whether a job planned before still scores");
+                shanjie_engine_free(e);
+            }
+        }
+    }
+}
+
 /// A Pinyin composition has its own copies of the left text (`PinyinState::base`, `base_full`): overwritten when it ends and when the engine goes, open or
 /// taken out of the engine by a key that panics.
 #[test]
@@ -860,11 +904,12 @@ fn a_pinyin_composition_overwrites_its_copies_of_the_left_text() {
         (e, left, base)
     };
     type End = fn(&mut Engine);
-    let ends: [(&str, End); 4] = [
+    let ends: [(&str, End); 5] = [
         ("Esc", |e| drop(press(e, &[k(KeyKind::Esc)]))),
         ("Backspace to empty", |e| drop(press(e, &[k(KeyKind::Backspace), k(KeyKind::Backspace)]))),
         ("Space", |e| assert!(!press(e, &[k(KeyKind::Space)]).commit.is_empty(), "premise: it sends")),
         ("reset", |e| drop(e.reset(ResetMode::Discard))),
+        ("another layout", |e| drop(e.set_layout(Layout::Standard))),
     ];
     for (what, end) in ends {
         let (mut e, left, base) = open();
