@@ -259,12 +259,24 @@ int32_t shanjie_engine_set_candidate_vertical(ShanjieEngine *engine, uint32_t en
 //   as Down does under key_scheme 1; the keys inside the window stay key_scheme 0's. key_scheme 1 ignores it. A window already open keeps
 //   the range it opened with, so the snapshot equals the output before the call. Call it after every engine creation, like set_candidate_vertical.
 int32_t shanjie_engine_set_candidate_forward(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
-// ctrl-punct (docs/spec/keys-and-composition.md §4.1.1): set_ctrl_punct 0 or 1 (2 otherwise, state unchanged), default 0, like
+// ctrl-punct (docs/spec/keys-and-composition.md §4.1.1, §4.1.5): set_ctrl_punct 0, 1 or 2 (2 otherwise, state unchanged), default 0, like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 under key_scheme 0,
 //   rule 1m's 11 keys (Ctrl+, . ; ' [ ] and Ctrl+Shift+1 / ; [ ]) put their full-width mark in as under key_scheme 1, in every layout, with
 //   the same conditions (none with an English run, a digit-showing run or the ASCII state); Ctrl+\ stays key_scheme 0's rule 2.
-//   key_scheme 1 ignores it. Nothing shown changes, so apart from handled 1 and commit "" the snapshot equals the output before the call. Call it after every engine creation.
-int32_t shanjie_engine_set_ctrl_punct(ShanjieEngine *engine, uint32_t enabled, ShanjieOutput **out); // 0 or 1; returns a snapshot
+//   key_scheme 1 has them with 0 and 1 alike. With 2 no key_scheme takes the 11 keys: they pass on to the app (rule 1). Nothing shown changes, so apart from handled 1 and commit "" the snapshot equals the output before the call. Call it after every engine creation.
+int32_t shanjie_engine_set_ctrl_punct(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out); // 0, 1 or 2; returns a snapshot
+// The key-habit details (docs/spec/keys-and-composition.md §4.1.5): one key of a key_scheme set apart from it. Default 0, which follows key_scheme; codes
+//   and snapshot like set_ctrl_punct (2 for a value not listed, state unchanged). Zhuyin layouts only: Flypy and Pinyin ignore all three. Not in the
+//   ASCII state. Call them after every engine creation.
+//   - set_shift_punct: Shift+symbol under key_scheme 1. 1: full-width as under key_scheme 0 (set_punct_layout and set_half_punct included; a key without a
+//     mark there, a window open and the full-width state are as with 0). key_scheme 0 and 2 ignore it.
+//   - set_backtick_key: the plain backtick. 1: `·` as under key_scheme 0; 2: the backtick leader of key_scheme 1 (its 42 keys). set_symbol_menu(1) comes
+//     first. When the new value has no leader, an open one closes in the returned snapshot.
+//   - set_shift_letter: SHIFT+letter in a composition. 1: a half-width upper-case letter unit as under key_scheme 1; 2: an English run as under
+//     key_scheme 0 with set_english(1) (where no run can open, as with 0). CapsLock+SHIFT+letter and the full-width state stay as they are.
+int32_t shanjie_engine_set_shift_punct(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out);   // 0 or 1; returns a snapshot
+int32_t shanjie_engine_set_backtick_key(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out);  // 0, 1 or 2; returns a snapshot
+int32_t shanjie_engine_set_shift_letter(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out);  // 0, 1 or 2; returns a snapshot
 // symbol-menu (docs/spec/keys-and-composition.md §4.1.2): set_symbol_menu 0 or 1 (2 otherwise, state unchanged), like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. When never called,
 //   the default is `key_scheme == 2` (off on schemes 0 and 1, on on scheme 2). With 1 on Zhuyin layouts (Standard / ETen) outside
@@ -322,7 +334,7 @@ int32_t shanjie_engine_set_space_behavior(ShanjieEngine *engine, uint32_t behavi
 //   current setting. So a window that is already open keeps its scheme for every key, also for the keys it closes under and lets go on (Ctrl+, Ctrl+.
 //   Shift+letter, Tab, Space ...); a setting changed with a window open reaches the next key after the window closed. Call it after every engine
 //   creation, like set_candidate_vertical.
-//   2 (docs/spec/keys-and-composition.md §4.1.2) is scheme 0 with libchewing's habits added, for the Linux shells; switching to 0 or 2 drops the scheme 1 backtick_leader and pend_tone, any key_scheme change drops an active Flypy/Pinyin PunctPopup::Leader (and closes an open symbol menu when symbol_menu_enabled() becomes false), and any open PunctPopup::Window remains latched to its opening scheme. Everything under
+//   2 (docs/spec/keys-and-composition.md §4.1.2) is scheme 0 with libchewing's habits added, for the Linux shells; switching to 0 or 2 drops the pend_tone of scheme 1 and an open backtick leader (kept with set_backtick_key(2)), any key_scheme change drops an active Flypy/Pinyin PunctPopup::Leader (and closes an open symbol menu when symbol_menu_enabled() becomes false), and any open PunctPopup::Window remains latched to its opening scheme. Everything under
 //   scheme 2 that differs from 0: (a) with no unfinished syllable and no window open and the symbol menu enabled (default on under scheme 2; configurable across schemes via `shanjie_engine_set_symbol_menu`), the plain backtick (`` ` ``), Control+0 and Control+1 (outside the ASCII state) open the symbol menu, a
 //   window of candidates of its own: the first level is the entries of the file `chewing-symbols.dat` in the data folder (libchewing-data's symbols.dat: 22 entries, each a symbol or a category), choosing a
 //   category (digit, Enter, mouse pick) opens its symbols as the second level, choosing a symbol inserts it at the cursor as a punctuation unit (reading starts with the punctuation prefix, so it is

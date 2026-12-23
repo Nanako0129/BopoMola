@@ -4619,6 +4619,60 @@ mod tests {
         );
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.5: which of the 19 everyday Taiwan marks key scheme 1 still reaches, typed or behind Down on a typed mark, for every
+    /// choice of the three details that type marks. One of the Ctrl keys and the leader is enough for all of them.
+    #[test]
+    fn everyday_marks_stay_reachable_with_the_ctrl_keys_or_the_leader() {
+        use shanjie_core::engine::{Engine, Key, KeyKind, Layout, Output, MOD_CONTROL, MOD_SHIFT};
+        const MARKS: &str = "，。、；：？！「」『』（）【】《》—…";
+        const KEYS: &str = "`1234567890-=[]\\;',./";
+        let lex = std::sync::Arc::new(shanjie_core::Lexicon::parse("ㄋㄧˇ 你 -0.5\n").unwrap());
+        let missing = |layout: Layout, shift: u32, ctrl: u32, backtick: u32| -> String {
+            let mut found = String::new();
+            let one = |o: &Output| o.preedit.clone() + &o.commit;
+            for first in [None, Some(Key::ch('`', 0))] {
+                for key in KEYS.chars().flat_map(|c| [0, MOD_SHIFT, MOD_CONTROL, MOD_CONTROL | MOD_SHIFT].map(|m| Key::ch(c, m))) {
+                    let mut e = Engine::with_lexicon(lex.clone(), layout);
+                    e.set_key_scheme(1).unwrap().unwrap();
+                    assert!(e.set_punctuation(WINDOWS_PUNCT_TABLE));
+                    e.set_candidate_vertical(true).unwrap(); // as on Windows, where Down goes to the next item
+                    e.set_shift_punct(shift).unwrap().unwrap();
+                    e.set_ctrl_punct_mode(ctrl).unwrap().unwrap();
+                    e.set_backtick_key(backtick).unwrap().unwrap();
+                    if let Some(f) = first {
+                        e.key(f).unwrap();
+                    }
+                    let typed = one(&e.key(key).unwrap());
+                    if typed.chars().count() != 1 || !typed.chars().all(|c| MARKS.contains(c) || "·｛｝［］～".contains(c)) {
+                        continue; // a Zhuyin symbol, a half-width mark, a key passed on
+                    }
+                    found.push_str(&typed);
+                    let mut o = e.key(Key::new(KeyKind::Down)).unwrap();
+                    for _ in 0..o.total {
+                        found.push_str(&o.candidates[o.selected.expect("a window")]);
+                        o = e.key(Key::new(KeyKind::Down)).unwrap();
+                    }
+                }
+            }
+            MARKS.chars().filter(|&m| !found.contains(m)).collect()
+        };
+        for (layout, name) in [(Layout::Standard, "standard"), (Layout::Eten, "eten")] {
+            for shift in 0..2 {
+                for ctrl in 0..3 {
+                    for backtick in 0..3 {
+                        let want = match (ctrl != 2 || backtick != 1, shift) {
+                            (true, _) => "",
+                            (false, 1) => "、",
+                            _ => MARKS,
+                        };
+                        let got = missing(layout, shift, ctrl, backtick);
+                        assert_eq!(got, want, "{name}: Shift {shift}, Ctrl {ctrl}, backtick {backtick}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn symbol_menu_in_place_hot_reload_and_s0_may_eat() {
         use crate::keys::{map_key, may_eat, may_eat_either, passthrough_ascii, Mods};

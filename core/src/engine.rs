@@ -2171,7 +2171,14 @@ pub struct Engine {
     candidate_forward: bool,
     /// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys put their full-width
     /// mark in as they do under key scheme 1 (default off; `set_ctrl_punct`). Key scheme 1 always takes them.
-    ctrl_punct: bool,
+    /// 0 follows the scheme, 1 on in every scheme, 2 off in every scheme (docs/spec/keys-and-composition.md §4.1.5).
+    ctrl_punct: u8,
+    /// docs/spec/keys-and-composition.md §4.1.5, the key-habit details; 0 follows the scheme in each. Shift+symbol: 1 full-width.
+    shift_punct: u8,
+    /// The plain backtick: 1 `·`, 2 the backtick leader. The symbol menu, when on, comes first.
+    backtick_key: u8,
+    /// Shift+letter in a composition: 1 a letter unit, 2 an English run.
+    shift_letter: u8,
     /// docs/spec/keys-and-composition.md §4.1.4: what a plain Space does on a composition (0 the rules as they are, 1 commit and a space at the end, 2 a space unit);
     /// every key scheme, the Zhuyin layouts (`set_space_behavior`).
     space_behavior: u8,
@@ -3658,7 +3665,10 @@ impl Engine {
             predict_on: true,
             cand_vertical: false,
             candidate_forward: false,
-            ctrl_punct: false,
+            ctrl_punct: 0,
+            shift_punct: 0,
+            backtick_key: 0,
+            shift_letter: 0,
             space_behavior: 0,
             space_hold: false,
             space_english: false,
@@ -4927,8 +4937,79 @@ impl Engine {
     /// as under key scheme 1, the same code; `Ctrl+\` stays key scheme 0's (rule 2). Key scheme 1 always takes them. Nothing shown changes.
     pub fn set_ctrl_punct(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
-        self.ctrl_punct = on;
+        self.ctrl_punct = u8::from(on);
         self.handled()
+    }
+
+    /// `set_ctrl_punct` with its third value (docs/spec/keys-and-composition.md §4.1.5): 0 and 1 are its off and on, 2 passes the 11 keys on under every key
+    /// scheme, 1 included. Another value changes nothing and gives `Ok(None)` (the C ABI's 2), here and in the three setters below.
+    pub fn set_ctrl_punct_mode(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 2 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.ctrl_punct = mode as u8;
+        self.handled().map(Some)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: what Shift+symbol types under key scheme 1 in the Zhuyin layouts. 0: half-width (rule 2m); 1: as under key
+    /// scheme 0 (rule 2). The other schemes and layouts ignore it.
+    pub fn set_shift_punct(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 1 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.shift_punct = mode as u8;
+        self.handled().map(Some)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: the plain backtick in the Zhuyin layouts. 0: the scheme's (the leader under 1, `·` under 0 and 2); 1: `·`;
+    /// 2: the leader. An open symbol menu setting comes first. An open leader closes when the new value has none.
+    pub fn set_backtick_key(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 2 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.backtick_key = mode as u8;
+        self.backtick_leader &= self.leader_key_on(self.key_scheme == 1);
+        self.handled().map(Some)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: Shift+letter in a composition of the Zhuyin layouts. 0: the scheme's (a letter unit under 1, an English run or
+    /// rules 13 and 22 under 0 and 2); 1: a letter unit; 2: an English run, where English mixing can open one.
+    pub fn set_shift_letter(&mut self, mode: u32) -> Result<Option<Output>, EngineError> {
+        if mode > 2 {
+            return Ok(None);
+        }
+        self.setting_changed();
+        self.shift_letter = mode as u8;
+        self.handled().map(Some)
+    }
+
+    /// Whether rule 1m takes its 11 Ctrl keys, for a key under key scheme 1 (`ms`) or another.
+    fn ctrl_punct_on(&self, ms: bool) -> bool {
+        self.ctrl_punct == 1 || (ms && self.ctrl_punct == 0)
+    }
+
+    /// Whether the plain backtick opens the leader where the symbol menu does not take it.
+    fn leader_key_on(&self, ms: bool) -> bool {
+        self.backtick_key == 2 || (ms && self.backtick_key == 0)
+    }
+
+    /// Whether Shift+letter in a composition is a letter unit. `false`: it is what key schemes 0 and 2 do. The ASCII and the full-width state keep the scheme's own.
+    fn shift_letter_is_unit(&self, ms: bool) -> bool {
+        match self.shift_letter {
+            _ if self.ascii || self.fw() => ms,
+            1 => true,
+            2 => ms && !self.shadow_on(),
+            _ => ms,
+        }
+    }
+
+    /// Whether Shift+`ch` under key scheme 1 types its rule 2 mark instead of the half-width one: `set_shift_punct(1)`, outside the ASCII and the full-width
+    /// state, for a key the mark tables have (Apple's have none for Shift+2 to 8 and Shift+-, which stay half-width).
+    fn shift_types_full(&self, ch: char, m: u32) -> bool {
+        self.shift_punct == 1 && m == MOD_SHIFT && !self.ascii && !self.fw() && self.punct_of(&SHIFT_PUNCT_2, &SHIFT_PUNCT_1, &SHIFT_PUNCT, ch).is_some()
     }
 
     /// Whether the two-level symbol menu is enabled (`set_symbol_menu_enabled`), defaulting to `self.key_scheme == 2` when unset.
@@ -4956,11 +5037,11 @@ impl Engine {
             return Ok(None);
         }
         self.setting_changed();
-        // The leader and the tone-key hold exist under scheme 1 only (`dispatch_key` asserts it): both go with any switch away from it.
+        // The tone-key hold exists under scheme 1 only and goes with any switch away from it; the leader goes when the new scheme's backtick opens none.
         if scheme != 1 {
             self.pend_tone = None;
-            self.backtick_leader = false;
         }
+        self.backtick_leader &= self.leader_key_on(scheme == 1);
         if matches!(self.punct_popup, Some(PunctPopup::Leader { .. })) && self.key_scheme != scheme as u8 {
             self.punct_popup = None;
         }
@@ -9163,7 +9244,7 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m (and scheme 0 with `ctrl_punct`): drop popup and commit composition + mark.
-        if (ms || self.ctrl_punct) && is_char && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 let mut buf = [0u8; 4];
                 return Ok(self.commit_punct_popup_choice(p.encode_utf8(&mut buf)));
@@ -9328,7 +9409,7 @@ impl Engine {
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
         // Not in the ASCII state or with an open English run, as in `dispatch_key` and pinyin mode: the keys pass on.
-        if (ms || self.ctrl_punct) && is_char && self.flypy.en_run.is_empty() && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && self.flypy.en_run.is_empty() && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 if self.flypy.is_empty() {
                     self.clear_left();
@@ -11028,7 +11109,7 @@ impl Engine {
         // `Ctrl+\` and all other `Ctrl+<key>` / `Ctrl+Shift+<key>` pass through.
         // Not with an English run or digit-showing `drun` open, nor in the ASCII state: those pass on as rule 1 says.
         // Key scheme 0 with `ctrl_punct` (docs/spec/keys-and-composition.md §4.1.1) takes the same keys here; `Ctrl+\` stays its rule 2.
-        if (ms || self.ctrl_punct) && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && self.run.is_empty() && (self.drun.is_none() || self.drun_is_s1()) && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 self.drun = None;
                 self.clear_pred();
@@ -11317,7 +11398,7 @@ impl Engine {
             return r;
         }
         if self.backtick_leader {
-            debug_assert!(self.key_scheme == 1 && self.cands.is_none() && !self.ascii);
+            debug_assert!(self.leader_key_on(self.key_scheme == 1) && self.cands.is_none() && !self.ascii);
             match k.kind {
                 KeyKind::Esc | KeyKind::Backspace => {
                     self.backtick_leader = false;
@@ -11342,18 +11423,22 @@ impl Engine {
         if self.symbol_menu_key(&k) {
             return self.open_symbol_menu(old);
         }
-        if ms {
-            // Key scheme 1, rule 2b (docs/spec/keys-and-composition.md §4.1.1): plain backtick (`` ` ``) outside ASCII
-            // mode opens the backtick leader (dropping any unfinished syllable in S1; eaten no-op in S3).
-            if !self.ascii && is_char && m == 0 && k.ch == '`' {
-                if self.cands.is_some() {
-                    self.mark_noop();
-                    return self.handled();
-                }
+        // Rule 2b (docs/spec/keys-and-composition.md §4.1.1; under every scheme with `set_backtick_key(2)`, §4.1.5): plain backtick (`` ` ``) outside ASCII
+        // mode opens the backtick leader (dropping any unfinished syllable in S1; eaten no-op in S3, under key scheme 1 whatever the key would do).
+        if !self.ascii && is_char && m == 0 && k.ch == '`' && (ms || self.leader_key_on(ms)) {
+            if self.cands.is_some() {
+                self.mark_noop();
+                return self.handled();
+            }
+            if self.leader_key_on(ms) {
                 self.clear_pend();
                 self.backtick_leader = true;
                 return self.handled();
             }
+        }
+        // `set_shift_punct(1)`, `set_backtick_key(1)` (docs/spec/keys-and-composition.md §4.1.5): key scheme 1 with no window open goes by rule 2 for these keys.
+        let rule_2 = !ms || (self.cands.is_none() && is_char && (self.shift_types_full(k.ch, m) || (m == 0 && k.ch == '`' && !self.ascii)));
+        if !rule_2 {
             // Key scheme 1, rule 2m (docs/spec/keys-and-composition.md §4.1.1, step 7): all 21 Shift+<symbol> keys and
             // 5 plain non-Zhuyin/non-tone symbol keys (`[ ] \ ' =`) produce half-width ASCII (or `full_ascii_s1` in the
             // full-width state; half_punct_of and Mac rule 2 do not run). With a window open they are eaten (K24a).
@@ -11417,7 +11502,13 @@ impl Engine {
         // Key scheme 1, K3, K3a and K7 (before step 8, with no window open; with one, K24 eats the key in `candidate_key_ms`): Shift+letter
         // (or Caps+Shift+letter while composing, emitting lower-case). Only an unfinished syllable: it goes and the letter is committed (K3).
         // Otherwise the letter becomes a half-width unit at the cursor (K3a after the unfinished syllable went, K7). Nothing composed: the rules below (rule 22, or an English run).
-        if ms && is_char && (m == MOD_SHIFT || ms_caps_shift_letter) && k.ch.is_ascii_alphabetic() && self.cands.is_none() {
+        // docs/spec/keys-and-composition.md §4.1.5: `set_shift_letter` gives the letter unit to the other schemes too (an open window closes first, as for an
+        // English run), or leaves the key to the English run below. Caps+Shift+letter stays key scheme 1's.
+        let letter_unit = ms_caps_shift_letter || (m == MOD_SHIFT && self.shift_letter_is_unit(ms));
+        if letter_unit && !ms && is_char && k.ch.is_ascii_alphabetic() {
+            self.cands = None;
+        }
+        if letter_unit && is_char && k.ch.is_ascii_alphabetic() && self.cands.is_none() {
             let letter = if m & MOD_CAPSLOCK != 0 { k.ch.to_ascii_lowercase() } else { k.ch.to_ascii_uppercase() };
             if !self.syls.is_empty() {
                 return self.insert_punct(letter);

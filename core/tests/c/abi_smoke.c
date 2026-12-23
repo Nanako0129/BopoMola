@@ -292,11 +292,33 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
   CHECK(880, shanjie_engine_set_ctrl_punct(0, 1, &o) == 1 && o == 0);
   CHECK(881, shanjie_engine_set_ctrl_punct(e, 1, 0) == 1);
   o = &dummy;
-  CHECK(882, shanjie_engine_set_ctrl_punct(e, 2, &o) == 2 && o == 0);
+  CHECK(882, shanjie_engine_set_ctrl_punct(e, 3, &o) == 2 && o == 0);
   CHECK(883, shanjie_engine_set_ctrl_punct(e, 1, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0);
   shanjie_output_free(o);
   o = 0;
   CHECK(884, shanjie_engine_set_ctrl_punct(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1050, shanjie_engine_set_ctrl_punct(e, 2, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1051, shanjie_engine_set_ctrl_punct(e, 0, &o) == 0 && o != 0);
+  shanjie_output_free(o);
+  /* The key-habit details (docs/spec/keys-and-composition.md §4.1.5): the same codes; what the keys do is core/tests/engine_key_habit.rs's. */
+  o = 0;
+  CHECK(1052, shanjie_engine_set_shift_punct(0, 1, &o) == 1 && o == 0);
+  CHECK(1053, shanjie_engine_set_shift_punct(e, 2, &o) == 2 && o == 0);
+  CHECK(1054, shanjie_engine_set_shift_punct(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1055, shanjie_engine_set_backtick_key(0, 1, &o) == 1 && o == 0);
+  CHECK(1056, shanjie_engine_set_backtick_key(e, 3, &o) == 2 && o == 0);
+  CHECK(1057, shanjie_engine_set_backtick_key(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(1058, shanjie_engine_set_shift_letter(0, 1, &o) == 1 && o == 0);
+  CHECK(1059, shanjie_engine_set_shift_letter(e, 3, &o) == 2 && o == 0);
+  CHECK(1064, shanjie_engine_set_shift_letter(e, 0, &o) == 0 && o != 0 && o->handled == 1);
   shanjie_output_free(o);
   /* set_symbol_menu (docs/spec/keys-and-composition.md §4.1.2): 0 or 1; returns snapshot. */
   o = 0;

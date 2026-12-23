@@ -1001,15 +1001,16 @@ pub unsafe extern "C" fn shanjie_engine_set_shuangpin_custom(
     rc
 }
 
-/// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys put their full-width mark in
-/// (default 0). Nothing shown changes; the snapshot equals the output before the call. Any other value changes nothing and returns 2.
+/// docs/spec/keys-and-composition.md §4.1.1, §4.1.5: rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys. 0 (default): key scheme 1 alone puts
+/// their full-width mark in; 1: every key scheme does; 2: none does, the keys pass on. Nothing shown changes; the snapshot equals the output before the
+/// call. Any other value changes nothing and returns 2.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
 #[no_mangle]
 pub unsafe extern "C" fn shanjie_engine_set_ctrl_punct(
     engine: *mut ShanjieEngine,
-    enabled: u32,
+    mode: u32,
     out: *mut *mut ShanjieOutput,
 ) -> i32 {
     let rc = guard(|| {
@@ -1017,14 +1018,108 @@ pub unsafe extern "C" fn shanjie_engine_set_ctrl_punct(
         if !unsafe { clear_out(out) } || engine.is_null() {
             return SHANJIE_ERR_NULL;
         }
-        if enabled > 1 {
-            return SHANJIE_ERR_INVALID;
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_ctrl_punct_mode(mode) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(None) => SHANJIE_ERR_INVALID,
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §4.1.5: Shift+symbol under key scheme 1 in the Zhuyin layouts. 0 (default): half-width; 1: full-width, as under key
+/// scheme 0. Codes and snapshot as `shanjie_engine_set_ctrl_punct`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_shift_punct(
+    engine: *mut ShanjieEngine,
+    mode: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
         }
         // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
         let e = unsafe { &mut (*engine).0 };
-        match e.set_ctrl_punct(enabled == 1) {
+        match e.set_shift_punct(mode) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(None) => SHANJIE_ERR_INVALID,
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §4.1.5: the plain backtick in the Zhuyin layouts. 0 (default): the key scheme's; 1: `·`; 2: the backtick leader. The
+/// symbol menu, when on, comes first. An open leader closes in the returned snapshot when the new value has none. Codes as `shanjie_engine_set_ctrl_punct`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_backtick_key(
+    engine: *mut ShanjieEngine,
+    mode: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_backtick_key(mode) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(None) => SHANJIE_ERR_INVALID,
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/keys-and-composition.md §4.1.5: Shift+letter in a composition of the Zhuyin layouts. 0 (default): the key scheme's; 1: a half-width letter
+/// unit; 2: an English run, where English mixing can open one. Codes and snapshot as `shanjie_engine_set_ctrl_punct`.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_shift_letter(
+    engine: *mut ShanjieEngine,
+    mode: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_shift_letter(mode) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(None) => SHANJIE_ERR_INVALID,
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -3312,14 +3407,29 @@ mod tests {
         // set_ctrl_punct has the same codes; its effect is core/tests/engine_ctrl_punct.rs's. Back to 0 before the checks below.
         assert!(unsafe { shanjie_engine_set_ctrl_punct(e, 1, ptr::null_mut()) } == 1, "ctrl punct: out NULL");
         assert!(unsafe { shanjie_engine_set_ctrl_punct(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "ctrl punct: engine NULL");
-        for v in [2, u32::MAX] {
+        for v in [3, u32::MAX] {
             o = sentinel();
             assert!(unsafe { shanjie_engine_set_ctrl_punct(e, v, &mut o) } == 2 && o.is_null(), "ctrl punct: out of range");
         }
-        for v in [1, 0] {
+        for v in [1, 2, 0] {
             assert!(unsafe { shanjie_engine_set_ctrl_punct(e, v, &mut o) } == 0 && !o.is_null(), "ctrl punct: set");
             assert!(unsafe { (*o).handled == 1 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
             unsafe { shanjie_output_free(o) };
+        }
+        // The key-habit details have the same codes; their effect is core/tests/engine_key_habit.rs's. Back to 0 before the checks below.
+        type Set = unsafe extern "C" fn(*mut ShanjieEngine, u32, *mut *mut ShanjieOutput) -> i32;
+        for (set, max) in [(shanjie_engine_set_shift_punct as Set, 1), (shanjie_engine_set_backtick_key, 2), (shanjie_engine_set_shift_letter, 2)] {
+            assert!(unsafe { set(e, 1, ptr::null_mut()) } == 1, "habit: out NULL");
+            assert!(unsafe { set(ptr::null_mut(), 1, &mut o) } == 1 && o.is_null(), "habit: engine NULL");
+            for v in [max + 1, 256, u32::MAX] {
+                o = sentinel();
+                assert!(unsafe { set(e, v, &mut o) } == 2 && o.is_null(), "habit: out of range");
+            }
+            for v in (0..=max).rev() {
+                assert!(unsafe { set(e, v, &mut o) } == 0 && !o.is_null(), "habit: set");
+                assert!(unsafe { (*o).handled == 1 && CStr::from_ptr((*o).commit).to_bytes().is_empty() });
+                unsafe { shanjie_output_free(o) };
+            }
         }
         // set_symbol_menu: 0 or 1, the same codes; its effect is core/tests/engine_symbol_menu.rs's. Back to 0 before the checks below.
         assert!(unsafe { shanjie_engine_set_symbol_menu(e, 1, ptr::null_mut()) } == 1, "symbol menu: out NULL");

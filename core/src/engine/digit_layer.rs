@@ -837,18 +837,26 @@ impl Engine {
         self.handled()
     }
 
+    /// Whether a character key ends a run that is an unfinished syllable as the screen shows it: the key acts by one of key scheme 1's rows for an unfinished
+    /// syllable (docs/spec/keys-and-composition.md §4.1.1, S1), under that scheme or by a key-habit detail (§4.1.5).
+    fn s1_key_by_screen(&self, k: Key) -> bool {
+        let (ms, m) = (self.key_scheme == 1, k.modifiers);
+        if k.ch.is_ascii_alphabetic() && m & MOD_SHIFT != 0 {
+            // In the full-width state the letter goes by that state's row, before the detail is asked.
+            return if m == MOD_SHIFT && !self.fw() { self.shift_letter_is_unit(ms) } else { ms && (m == MOD_SHIFT || m == (MOD_SHIFT | MOD_CAPSLOCK)) };
+        }
+        if m == 0 && k.ch == '`' {
+            return if self.symbol_menu_key(&k) { ms } else { self.leader_key_on(ms) };
+        }
+        ms && self.ms_punct_of(k.ch, m, true).is_some() && !self.shift_types_full(k.ch, m)
+    }
+
     /// Any other key ends the run: the buffer becomes tokens (a tail without a tone is not a word, so its keys are digits), the row is
     /// recomputed for them (a window opened by this key lists it), and the key is handled as it would be. Down, Enter and Shift+Enter
     /// (docs/spec/english-mixed.md §7.5) end it as the screen shows it instead: the tail that shows as Zhuyin stays an unfinished syllable.
     fn drun_boundary(&mut self, k: Key) -> Result<Output, EngineError> {
         let by_screen = matches!(k.kind, KeyKind::Down | KeyKind::Enter)
-            || (self.key_scheme == 1
-                && self.drun_is_s1()
-                && ((k.kind == KeyKind::Char
-                    && (k.modifiers == MOD_SHIFT || k.modifiers == (MOD_SHIFT | MOD_CAPSLOCK))
-                    && k.ch.is_ascii_alphabetic())
-                    || (k.kind == KeyKind::Char && k.modifiers == 0 && k.ch == '`')
-                    || self.ms_punct_of(k.ch, k.modifiers, k.kind == KeyKind::Char).is_some()));
+            || (k.kind == KeyKind::Char && self.drun_is_s1() && self.s1_key_by_screen(k));
         let certain = (!by_screen).then(|| self.drun.as_ref().map(|r| r.buf.clone())).flatten().unwrap_or_default();
         let (commit, _) = self.digit_end(by_screen)?;
         self.reread_restore(&certain)?;
