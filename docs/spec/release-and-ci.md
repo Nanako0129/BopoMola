@@ -15,7 +15,7 @@
 
 ### 1.2 `changes` job：要不要跑測試
 
-- 用 `git diff --no-renames --name-only` 列出變動的路徑，交給 `scripts/ci-changes.sh`，按固定順序輸出八個值：`run`（要不要跑測試）、`core`（PR 要不要跑五個 release `core-pr` job、`debug` 的核心／`cli`／rowstats 步驟、`debug-tests`、`windows` 的核心／rowstats 步驟、`windows-tests`、`rowstats`（與 `win` 同開時）及 `swift` 內的 `macOS-only core checks (PR)`）、`mac_app`（PR 要不要跑 macOS 的 `swift` 與 `shell`）、`win`（PR 要不要跑 `windows`、`windows-crates` 與 `debug` 內的八個 Windows crate 測試）、`win_msi`（PR 要不要跑 `windows-release-ids` 與 `windows-msi` 兩個架構打包 job）、`linux`（PR 要不要跑 `linux-engine` 與 `linux-settings-old`）、`linux_fcitx5_old`（PR 要不要跑 `linux-fcitx5-old` 兩個舊發行版容器 C++ 編譯檢查）、`python`（PR 要不要跑 `python`）。其餘 job 都 `needs: changes`；PR 階段依各自對應旗標過濾，且 `core-pr` 五片跑在 `ubuntu-24.04`、只有 `swift` 與 `shell` 用 `macos-26`；推到 `main` 時只要 `run=true`，全部 23 個 job（含 `core` 三片與 `swift`/`shell` 共 5 個 `macos-26` job、`windows-crates`、`windows-release-ids` 及 `windows-msi`）一律全跑，不看七個分面旗標（發版關卡只看 `main` 的 push run，§5.3）。
+- 用 `git diff --no-renames --name-only` 列出變動的路徑，交給 `scripts/ci-changes.sh`，按固定順序輸出八個值：`run`（要不要跑測試）、`core`（PR 要不要跑五個 release `core-pr` job、`debug` 的核心／`cli`／rowstats 步驟、`debug-tests`、`windows` 的核心／rowstats 步驟、`windows-tests`、`rowstats`（與 `win` 同開時）及 `swift` 內的 `macOS-only core checks (PR)`）、`mac_app`（PR 要不要跑 macOS 的 `swift` 與 `shell`）、`win`（PR 要不要跑 `windows`、`windows-crates` 與 `debug` 內的八個 Windows crate 測試）、`win_msi`（PR 要不要跑 `windows-release-ids` 與 `windows-msi` 兩個架構打包 job）、`linux`（PR 要不要跑 `linux-engine` 與 `linux-settings-old`）、`linux_fcitx5_old`（PR 要不要跑 `linux-fcitx5-old` 兩個舊發行版容器 C++ 編譯檢查）、`python`（PR 要不要跑 `python`）。其餘 job 都 `needs: changes`；PR 階段依各自對應旗標過濾，且 `core-pr` 五片跑在 `ubuntu-24.04`、只有 `swift` 與 `shell` 用 `macos-26`；推到 `main` 時只要 `run=true`，全部 23 個 job（含 `core` 三片跑在 `macos-15` 與 `swift`/`shell` 共 2 個 `macos-26` job、`windows-crates`、`windows-release-ids` 及 `windows-msi`）一律全跑，不看七個分面旗標（發版關卡只看 `main` 的 push run，§5.3）。
 - `changes` 先跑 `scripts/test-ci-changes.sh`（`scripts/ci-changes.sh` 每條規則的案例，含路徑字首的陷阱與空輸入）與 `scripts/test-sparkle-notes.sh`（抽出 `release.yml` 內的 Sparkle 發版說明過濾器，逐一驗證所有 `docs/releases/v[0-9]*.md` 與邊界案例，使只改發版說明的 PR 也能在 `ubuntu-latest` 上即時把關而不啟動平台建置），任一案例不對就整個 job 失敗；接著才算八個值。腳本沒印出的值當成 `true`（多跑不少跑）。
 - 比較範圍：PR 用 merge base（三個點）；推到 main 用兩棵樹直接比（兩個點），所以 force push 掉的 commit 也算。`--no-renames` 是為了不去取檔案內容；改名時舊路徑與新路徑都列出，結果偏向保守（多跑）。
 - checkout 用 `fetch-depth: 0` 加 `filter: blob:none`：要完整歷史，不要檔案內容。
@@ -56,7 +56,7 @@
 | job | runner | 內容 | 逾時 |
 |---|---|---|---|
 | `changes` | ubuntu-latest | §1.2 | 5 分 |
-| `core (cli)`、`core (share)`、`core (rest)` | `main` push：`macos-26` | 下載並核對模型；`core` 與 `cli` 套件的 release 測試分三片（§3.1），僅在非 PR（`main` push）跑以維持 5 個 macOS runner 上限 | 各 45 分 |
+| `core (cli)`、`core (share)`、`core (rest)` | `main` push：`macos-15` | 下載並核對模型；`core` 與 `cli` 套件的 release 測試分三片（§3.1），改跑 `macos-15`（Apple Silicon Accelerate，免與全網 `macos-latest`/`macos-26` 搶池），僅在非 PR（`main` push）跑以維持 5 個 macOS runner 上限 | 各 45 分 |
 | `core-pr (cli)`、`core-pr (share)`、`core-pr (pack)`、`core-pr (extra)`、`core-pr (rest)` | PR：`ubuntu-24.04` | 下載並核對模型；PR 階段的 `core` 與 `cli` release 測試分五片（§3.1），拆出 `pack`（`pack_layer`＋`engine_cap`）與 `extra`（單獨跑最久的 `engine_share`）降低單片耗時；僅在 `core=true` 時跑（§1.2） | 各 45 分 |
 | `debug` | ubuntu-24.04 | 下載並核對模型；`core=true` 時跑 `core` examples/unit/doc、`cli` unit；`win=true` 時跑 `shanjie-win-proto` debug 與八個 Windows crate 的 release 測試；`core=true && win=true` 時建評測 CLI 並跑六份 rowstats（Windows 比對的 Linux 側）；PR 僅在 `core=true \|\| win=true` 時跑 | 30 分 |
 | `debug-tests (1)`、`debug-tests (2)` | ubuntu-24.04 | 下載並核對模型；`core/tests/*.rs`（debug）分兩片（§3.2）；PR 僅在 `core=true` 時跑 | 各 45 分 |
@@ -96,7 +96,7 @@
 
 ## 3. 各 job 的內容
 
-### 3.1 `core`（`main` push，三片 `macos-26`）與 `core-pr`（PR，五片 `ubuntu-24.04`）
+### 3.1 `core`（`main` push，三片 `macos-15`）與 `core-pr`（PR，五片 `ubuntu-24.04`）
 
 - 兩組各自合起來跑的都是 `cargo test --release --locked -p core -p cli` 的全部測試，每個測試恰好一次；都用 release、`--locked`。整個 workspace（`make test-rust` 的那一條）另外還有八個 Windows crate，它們的 release 測試在 Linux 的 `debug`（§3.2）與 Windows 的 `windows-crates`、`windows-release-ids`、`windows-msi`（§3.3、§3.7）跑，不在 macOS：
   - `cli`（`core (cli)`／`core-pr (cli)`）：`cargo test -p cli --release --locked`（`cli` 套件的全部目標與 doc-test）。
@@ -116,7 +116,7 @@
   - 分配只為了讓各片時間相近（表裡的註解寫了依據的秒數）；怎麼分都不影響跑到哪些測試。
   - 帶好幾條 cargo 指令的步驟用 `set -x`，讓 log 印出每一條實際執行的指令：`scripts/ci-testset.py` 靠那一行判定測試執行檔屬於哪個套件（§6）。
   - 測試：`scripts/test-ci-shard.sh`（`shell` job 執行）用實際的 `ci.yml` 與表確認四個平台的 matrix 片名通過比對、每個平台各片合起來是 `core/tests/*.rs` 各一次；再用假的檔名樹確認正常輸出、新的 `core/tests` 檔落在最後一片、新的 `cli/tests` 檔什麼都不改，以及上面每一種拒絕。
-- 必須在 release 跑、且 `main` 上必須在 macOS 跑的原因（PR 階段改由 `ubuntu-24.04` 跑五片 `core-pr` release，並將主要的 macOS 專屬檢查放進 `swift` 的 `macOS-only core checks (PR)` 步驟，見 §3.5；其餘三項較慢或屬 `cli` 的 macOS 條件檢查 `engine_mixed::timing_english_completions`、`cli/tests/colloquial::no_option_is_byte_identical_to_before`、`cli/tests/reading_decode::no_reading_decode_is_what_main_printed` 留於 `main` push 的 `macos-26` 全量跑）：
+- 必須在 release 跑、且 `main` 上必須在 macOS 跑的原因（PR 階段改由 `ubuntu-24.04` 跑五片 `core-pr` release，並將主要的 macOS 專屬檢查放進 `swift` 的 `macOS-only core checks (PR)` 步驟，見 §3.5；其餘三項較慢或屬 `cli` 的 macOS 條件檢查 `engine_mixed::timing_english_completions`、`cli/tests/colloquial::no_option_is_byte_identical_to_before`、`cli/tests/reading_decode::no_reading_decode_is_what_main_printed` 留於 `main` push 的 `macos-15` 全量跑）：
   - 重播測試的逐鍵 p95 < 16 ms 斷言只有 release 才有意義。這個門檻寫在 `core/tests/common/key_budget.rs`，只有 `ci.yml` 的 `core` job 設 `SHANJIE_KEY_BUDGET_MS=25`：共用的 GitHub 託管 macOS runner 上，重播在 #218 之後量到 16.047、16.219 ms（CI run 46977491404 的 `keys 8336 … p95` 行），速度改以量測機的發版量測為準（`docs/spec/evaluation.md` §7），所以那裡只擋大幅退步。本機、量測機與延遲關卡（`latency-gate.yml`）照舊是 16 ms；
   - 數個 macOS 專屬 libm f64 golden（`core/tests/engine_digits.rs` 4 項、`core/tests/pack_oov.rs`、`core/tests/engine_auto_english.rs`、`cli/tests/golden.rs` 的 `predict_matches_python_golden`）與 `predidx` macOS 雜湊釘選在 Linux 的 libm 末位不同，只有 macOS 實際比對；
   - 小模型在 Apple 平台（macOS；iOS 在 CI 只檢查編譯（§3.5），測試只在本機模擬器跑）走 Accelerate，在 Linux 走可攜路徑（純 Rust，x86-64 上依執行期偵測用 AVX2 或 AVX-512F，aarch64 用 NEON；`docs/spec/semantic-rerank.md` §2.4）。
@@ -173,7 +173,7 @@
 ### 3.5 `swift`（macOS）
 
 - 下載並核對模型；`cargo build --release --locked -p core`（產生 `macos/Package.swift` 連結的 `target/release/libcore.a`）；不需要 `make bundle`。
-- **macOS 專屬核心檢查（僅 PR 且 `core=true`）**：因為 PR 階段的 `core-pr` 五片跑在 `ubuntu-24.04`，此處在 `macos-26` 上執行 `core` 的 Accelerate `tinylm::` 單元測試、`predidx::tests::the_fixed_input_builds_the_pinned_image`，以及 `engine_digits`（4 個 macOS libm 測試）、`pack_oov`、`engine_auto_english` 與 `cli/tests/golden::predict_matches_python_golden` 的 Apple 專屬 golden 檢查；`main` push 的 `core` 三片已全在 `macos-26` 跑，故略過此步避免重複。
+- **macOS 專屬核心檢查（僅 PR 且 `core=true`）**：因為 PR 階段的 `core-pr` 五片跑在 `ubuntu-24.04`，此處在 `macos-26` 上執行 `core` 的 Accelerate `tinylm::` 單元測試、`predidx::tests::the_fixed_input_builds_the_pinned_image`，以及 `engine_digits`（4 個 macOS libm 測試）、`pack_oov`、`engine_auto_english` 與 `cli/tests/golden::predict_matches_python_golden` 的 Apple 專屬 golden 檢查；`main` push 的 `core` 三片已全在 `macos-15` 跑，故略過此步避免重複。
 - **iOS 檢查**：`cargo check --locked -p core --lib --tests --examples`，對 `aarch64-apple-ios`（實機）與 `aarch64-apple-ios-sim`（Apple 晶片 Mac 上的模擬器）各一次；任一個編不過，這個 job 就失敗。只檢查編譯，不連結、不跑測試：iOS 的測試在本機的模擬器跑（`xcrun simctl spawn`，一支接一支），CI 不開模擬器。放在 `swift` 而不另開 job：全跑的 run 已經用滿帳號的 5 個 macOS runner（§2），多一個 macOS job 就要排隊。
 - **C 標頭冒煙測試**：先用 `cargo rustc … --print native-static-libs` 取得需要連結的系統函式庫並確認非空（macOS 的 `cc` 少了這些也能連結，空的擷取會無聲地通過），再用 `cc -std=c11 -Wall -Wextra -Werror` 編 `core/tests/c/abi_smoke.c`，執行兩次：一次只給詞庫與模型，一次再給一個全新的學習資料夾（跑學習的檢查）。
 - **Swift 測試**：`swift test --package-path macos --force-resolved-versions --parallel --xunit-output <暫存檔>`，之後從 xUnit 檔印出 testcase 數。接著同一個指令加 `-Xswiftc -DSHANJIE_TIMING` 再跑一次（計時建置的區塊也編進去，`docs/spec/semantic-rerank.md` §8.6），testcase 數要比前一次多，否則這一步失敗。
@@ -242,8 +242,8 @@
 - 其他事件與 ref 一律拒絕（`gate`、`sign`、`sign-windows`、`sign-windows-feed`、`publish` 各自再檢查一次）。
 - 頂層 `permissions: {}`，每個 job 自己寫權限。簽章材料、tap 金鑰、R2 與 AUR 金鑰只存在 `release` Environment 的 secret，不放 repo secret；**恰好 5 個 job** 進入這個 Environment（`sign`、`sign-windows`、`sign-windows-feed`、`sign-linux` 與合併後的 `publish`），且各自只於必要步驟引用互不相交的 secret（`sign-windows` 僅於 3 個簽章步驟引用 `WIN_SIGN_*`、`sign-windows-feed` 只引用 `SPARKLE_PRIVATE_KEY`、`sign-linux` 僅於 S1／S2 引用 `LINUX_GPG_*`、`publish` 採步驟級互不相交密鑰依序使用 `GH_TOKEN`、`HOMEBREW_TAP_DEPLOY_KEY`、`R2_*`、`AUR_SSH_KEY` 且零 `sudo apt-get`）；發佈後線上驗證抽離至無 `environment`、零密鑰的 `verify-live-publish` job。正式 tag（`v*`）下 `signed`、`windows-release`、`windows-feed`、`linux-repo-signed`、`linux-release-assets` 與 `aur-bopomola-bin` 皆保留 7 天，乾跑則保留 1 天。
 - `gate`（ubuntu-latest，120 分）：§5.2、§5.3。
-- `build`（xcode-27，30 分，沒有 secret）：用同一個 `rust-toolchain` 1.99.1；自己下載與核對七個模型資產（`release.yml` 內的一份，雜湊檔與 `scripts/fetch-models.sh` 相同）；`scripts/build-app.sh`（`SHANJIE_RELEASE_BUILD=1`、正式 bundle ID）與 `scripts/build-installer.sh build`，產物以 tar 傳給 `sign`（tar 保留模式與符號連結，upload-artifact 不保留）。
-- `sign`（macos-26，150 分，不編譯 Swift，只跑簽章、公證、stapler、spctl 與 Sparkle）、`publish`（`ubuntu-24.04`，`concurrency: publish-release`）：見 `docs/spec/install-and-update.md` 與 `docs/spec/linux.md` §9.1；本份只涵蓋發版說明與 Release 的建立（§5.4–§5.6）。
+- `build`（macos-26，30 分，沒有 secret）：用同一個 `rust-toolchain` 1.99.1（與 `ci.yml` `shell` 相同映像，避開較窄的 `xcode-27` 池）；自己下載與核對七個模型資產（`release.yml` 內的一份，雜湊檔與 `scripts/fetch-models.sh` 相同）；`scripts/build-app.sh`（`SHANJIE_RELEASE_BUILD=1`、正式 bundle ID）與 `scripts/build-installer.sh build`，產物以 tar 傳給 `sign`（tar 保留模式與符號連結，upload-artifact 不保留）。
+- `sign`（macos-15，150 分，不編譯 Swift，只跑簽章、公證、stapler、spctl 與 Sparkle，避開 `macos-26` 擁塞池）、`publish`（`ubuntu-24.04`，`concurrency: publish-release`）：見 `docs/spec/install-and-update.md` 與 `docs/spec/linux.md` §9.1；本份只涵蓋發版說明與 Release 的建立（§5.4–§5.6）。
 - Windows 發版建置與簽章：`build-jsign`（ubuntu-latest，20 分，`permissions: {}`，無 secret）自釘死 commit 建置可重現 `jsign` JAR 並核對硬編碼 64 碼 SHA-256 後上傳 `jsign-jar`；`build-windows`（windows-2025，60 分，無 secret、不進 `release` Environment）設定 `SHANJIE_VERSION` 與 `SHANJIE_BUILD_ID: v<版本>-<sha>` 後建置 x64 與 ARM64 的 `binaries`、跑拋棄式未簽章 MSI `check-msi.ps1` 與全部 12 支自建 PE 的簽前閘門後，僅將 `x64/{bin,winui}`、`arm64/{bin,winui}` 與 `staging-sums.sha256` 上傳為 `windows-unsigned-staging`（不上傳 `windows-release`）；`sign-windows`（windows-2025，90 分，進 `release` Environment，單一序列化 `concurrency`）採分步密鑰隔離依序簽 12 支 PE → 建並簽 x64／ARM64 MSI → 離線建並簽內嵌已簽章 MSI 之 x64／ARM64 `setup.exe` → `if: always()` 清除 7 條快取路徑 → 跑 `check-msi.ps1`、解出 PE 與 WinUI／資料檔完整性比對、`check-setup.ps1` 與 `signtool verify /all /pa /tw /v`，整理恰好 8 檔上傳 `windows-release` 並輸出 `version` 與 `sums-sha256` 交給下游。細節見 `docs/spec/windows-tip.md` §7、§8。
 - Windows 的更新清單 `windows-update.txt`：`sign-windows-feed`（`ubuntu-24.04`，20 分，進 `release` Environment，`needs: [build, sign-windows]`，不 checkout、不跑 repo 的程式、不下載任何外部套件）先核對 `windows-release` 恰好 8 檔與 `needs.sign-windows.outputs.sums-sha256`，再以固定順序的三行正文（`format=shanjie-windows-update-v1`、`version`、`sha256_x64`）透過系統 OpenSSL 3 與匿名記憶體 `memfd` 驗公鑰並加 `ed25519=` 簽章行產生清單，`sha256_x64` 是同一次發版的已簽章 x64 setup.exe 的雜湊、只是資訊；`verify-windows-feed`（`ubuntu-24.04`，30 分，沒有 secret，`needs: [build, sign-windows, sign-windows-feed]`）同樣核對 `version` 與 `sums-sha256`，再以 `windows/settings`（`--lib`）的 `parse_and_verify_manifest` 與 `PROD_PUBKEY_B64` 驗它，並對 workflow 裡組正文的片段餵惡意值（`windows/settings/check-feed-body.sh`）；`publish`（`needs: [build, sign, sign-windows, sign-windows-feed, verify-windows-feed]`）在建 Release 之前做預檢，在 Release 與 `appcast.xml` 之後帶 blob `sha=` 把它寫到 main 根目錄（只寫這一個路徑、版本只能往前）。格式、單向的網域分離、乾跑與重放的已接受風險見 `docs/spec/windows-tip.md` §7「清單的發佈端」；共用金鑰的輪換見 `docs/spec/install-and-update.md` §7.6。
 
@@ -269,7 +269,7 @@
 - 每個 GitHub Release 的說明本文是 repo 裡的一個檔：`docs/releases/<tag>.md`，檔名就是 tag（`v0.6.1.md`、資料類 Release 則是 `sj-lm-7-9.7m.md` 這類）。繁體中文、手寫；標題不在檔內（App 版標題由 `release.yml` 給「善解 <版本>」，資料類 Release 建立時另給）。
 - 不用 `--generate-notes`；repo 以此檔為準：在網頁上改了說明，要同步回這個檔。
 - 推 `v*` tag 之前，說明檔先寫好、經 PR 合併到 `main`；跨版本基準測試與保留集也要先跑完、結果進 `main`（量法見 `docs/spec/evaluation.md`）。
-- 說明檔同時是 Sparkle feed 的內嵌發版說明：`sign` 在推 tag 時會透過內嵌於 `release.yml` 的 Python 片段（`# sparkle_notes:begin` 至 `# sparkle_notes:end`，維持 `sign` 不執行 repo 程式的信任邊界）先濾除 GitHub Release 專用的「下載哪一個檔」區塊（從 `**下載哪一個檔**` 或標題至第一個頂層條列或標題之間，含下載表格與 Windows 未簽章 `[!WARNING]` 提示），並拒絕任何殘留的 Markdown 表格或 GitHub 提示框（`> [!NOTE]`／`[!WARNING]` 等）後，才以 markdown 嵌進新的 appcast 項目（Sparkle 2.10.0 的純文字視圖 `SUTextViewReleaseNotesView` 不支援 `NSTextTable`，會吃掉表格字元卻為每個儲存格補換行造成大片空白，亦會原字印出 `[!WARNING]`）。
+- 說明檔同時是 Sparkle feed 的內嵌發版說明：`sign` 在推 tag 時會透過內嵌於 `release.yml` 的 Python 片段（`# sparkle_notes:begin` 至 `# sparkle_notes:end`，維持 `sign` 不執行 repo 程式的信任邊界）先濾除 GitHub Release 專用的「下載哪一個檔」區塊（從 `**下載哪一個檔**` 或標題至第一個頂層條列或標題之間，含下載表格與 Windows 未簽章 `[!WARNING]` 提示），並拒絕任何殘留的 Markdown 表格或 GitHub 提示框（`> [!NOTE]`／`[!WARNING]` 等）後，才以 markdown 嵌進新的 appcast 項目（Sparkle 2.11.1 的純文字視圖 `SUTextViewReleaseNotesView` 不支援 `NSTextTable`，會吃掉表格字元卻為每個儲存格補換行造成大片空白，亦會原字印出 `[!WARNING]`）。
 - 草稿標記：說明檔在 Release 建好之前可以有「〔草稿…〕」一行；建 Release 前要先用 PR 拿掉。資料類 Release 的建立指令前先跑 `! grep -q '〔草稿' docs/releases/<tag>.md`，有標記就停。這一條只寫在 `docs/releases/README.md` 的流程裡，`release.yml` 不檢查。
 
 ### 5.5 `publish`：建立 Release 與 Latest
@@ -294,7 +294,7 @@
 ## 6. 驗證
 
 - 關卡腳本：`scripts/test-check-ci-gate.sh`（CI 的 `shell` job 跑）。
-- Sparkle 內嵌發版說明過濾：`scripts/test-sparkle-notes.sh`（CI 的 `changes` job 跑，每個 PR 與 `main` push 皆執行，含只改 `docs/releases/v*.md` 的發版 PR；抽出 `release.yml` 裡 `# sparkle_notes:begin` 至 `# sparkle_notes:end` 的實作，逐一驗證 repo 內所有 `docs/releases/v[0-9]*.md` 以及表格／提示框／邊界惡意輸入皆 fail-closed）。
+- Sparkle 內嵌發版說明過濾與 appcast 驗證：`scripts/test-sparkle-notes.sh`（CI 的 `changes` job 跑，每個 PR 與 `main` push 皆執行，含只改 `docs/releases/v*.md` 的發版 PR；抽出 `release.yml` 裡 `# sparkle_notes:begin` 至 `# sparkle_notes:end` 逐一驗證 repo 內所有 `docs/releases/v[0-9]*.md` 以及表格／提示框／邊界惡意輸入皆 fail-closed，並抽出 `# appcast_check:begin` 至 `# appcast_check:end` 驗證單一 `<channel>` 直接子節點 `<sparkle:bundleIdentifier>` 的正反案例）。
 - 說明檔關卡：`release.yml` 的 shell 片段沒有單獨的測試；改它時抽出來在本機跑四種情況：檔案不存在（結束碼非 0、訊息含檔名）、只有空白（非 0）、有內容（0）、`workflow_dispatch`（0，不檢查）。
 - `rg -- '--generate-notes' .github` 不得有輸出。
 - 推 tag 後核對：Release 本文等於說明檔、Latest 標在對的版本；`main` 的 `appcast.xml` 有這一版的項目；`main` 的 `windows-update.txt` 用用戶端的程式驗過、版本是這一版（步驟見 `docs/releases/README.md` 與 `docs/spec/install-and-update.md`）。
@@ -323,7 +323,7 @@
 | `scripts/test-install-ime.sh` | 在暫存 HOME 用只會 `exit 1` 的假 app 跑 `install-ime.sh` 的檔案處理（`SHANJIE_INSTALL_FILES_ONLY=1`，不結束行程、不註冊）；`lsregister`、`pkill`、`pgrep` 換成只記錄呼叫的替身，每個情況都斷言沒被呼叫 |
 | `make bundle` ＋ `scripts/check-app.sh` | 不帶參數時組出開發版 `build/善解（開發版）.app`；`make bundle BUNDLE_ID=com.nyanako.inputmethod.shanjie` 組出正式版 `build/善解輸入法.app`（多一份 `container-migration.plist`）。兩者都用 ad-hoc 簽章，輸入法本體帶 App 沙盒的四個 entitlements，`Contents/Helpers` 各帶 `善解更新.app` 與沒有 entitlements 的 `善解輸入法`。要檢查的 ID 由 `EXPECTED_BUNDLE_ID` 給（沒給時是正式 ID）；`SKIP_RUN=1` 只做 check 2、3、不執行 bundle；`CI` 以外遇到正式 ID 時 check 6 拒絕執行 |
 | `scripts/check-entitlements.sh <app>` | entitlements 經 `plutil` 正規化後必須整份等於四個鍵：`app-sandbox`、`network.client`、`files.user-selected.read-only`、mach-register `[<ID>_Connection]`（也要等於 `InputMethodConnectionName`）；`Contents/Helpers/善解設定.app` 的必須整份等於 `app-sandbox`、`inherit` 兩個鍵。`check-app.sh` check 3 呼叫它；`release.yml` 的 `verify()` 有同一套比對的副本。只讀，不執行 bundle |
-| `scripts/test-sandbox-mutations.sh [app]` | 正式 ID 組建的 36 份複本各改一處，各自要讓 `check-entitlements.sh` 或 `check-app.sh`（`SKIP_RUN=1`）照預期失敗或通過；複本放在暫存目錄，從不執行 |
+| `scripts/test-sandbox-mutations.sh [app]` | 正式 ID 組建的 41 份複本各改一處，各自要讓 `check-entitlements.sh` 或 `check-app.sh`（`SKIP_RUN=1`）照預期失敗或通過；複本放在暫存目錄，從不執行 |
 | `scripts/test-sandbox-migration.sh`（只在 CI） | 沒有清單的組建不搬資料、正式 ID 的組建把學習資料與偏好設定搬進 container、只搬一次。`CI` 不是 `true`、`HOME` 不是帳號的家目錄、或資料已經存在時拒絕，什麼都不寫、不啟動。**不要在自己的機器上跑**：成功時學習資料就在正式版的 container 裡了 |
 | `scripts/test-render-cask.sh` | `render-cask.sh`：正常參數只改 cask 範本的 `version`、`sha256` 兩行；參數格式不對、範本缺行或重複、範本不存在時一律 exit 1 且沒有輸出；用 Homebrew 的載入器確認 cask 的 `postflight_steps` 剛好有一個 `match: :full` 的 `terminate_process`，再用 `pgrep -f` 比對替身行程 |
 | Homebrew cask 樣式 | 指令照 `ci.yml` 的「Homebrew cask」步驟：用佔位值產生 cask，放在某個 `Casks/` 資料夾下跑 `brew style`（`brew` 只在路徑含 `Casks/` 時套用 cask 規則） |

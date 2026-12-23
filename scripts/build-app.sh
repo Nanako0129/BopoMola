@@ -207,8 +207,8 @@ strip_xpc "$SPARKLE"
 # The top-level symlinks to them go too, or they would dangle.
 rm -rf "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE/Autoupdate" "$SPARKLE/Updater.app"
 
-# 善解更新.app (docs/spec/install-and-update.md §4.1–§4.5, §2.4, §2.5, §7.2): not sandboxed, not LSUIElement, and no SUFeedURL, SUPublicEDKey or
-# SUEnable* key: Sparkle reads those from the host, the input method that contains it. Its own Sparkle.framework has no XPC
+# 善解更新.app (docs/spec/install-and-update.md §4.1–§4.5, §2.4, §2.5, §7.2): not sandboxed, not LSUIElement, and no SU* keys:
+# Sparkle reads those from the host, the input method that contains it. Its own Sparkle.framework has no XPC
 # services either.
 HELPER="$APP/Contents/Helpers/善解更新.app"
 ENABLE="$APP/Contents/Helpers/善解輸入法"
@@ -311,7 +311,7 @@ plutil -lint "$SETTINGS_APP/Contents/Info.plist" >/dev/null
 for ((i = 0; i < ${#BUNDLED[@]}; i += 2)); do
   case "${BUNDLED[i]}" in license) cp -L "${BUNDLED[i+1]}" "$RES/LICENSES/" ;; esac
 done
-# Sparkle.framework ships in Contents/Frameworks/Updater: its MIT notice with the bundled third-party notices (Sparkle's LICENSE, 2.10.0).
+# Sparkle.framework ships in Contents/Frameworks/Updater: its MIT notice with the bundled third-party notices (Sparkle's LICENSE, 2.11.1).
 cp LICENSES/Sparkle-MIT.txt "$RES/LICENSES/"
 scripts/attribution.sh > "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt"
 
@@ -387,6 +387,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>SURequireSignedFeed</key><true/>
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
   <key>SUAllowsAutomaticUpdates</key><false/>
+  <key>SUAllowsPackageUpdates</key><false/>
+  <key>SUAllowsKeyRotationBeforeExtraction</key><false/>
   <key>SUEnableAutomaticChecks</key><false/>
   <key>SUEnableInstallerLauncherService</key><false/>
   <key>SUEnableSystemProfiling</key><false/>
