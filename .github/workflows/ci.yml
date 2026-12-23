@@ -276,7 +276,7 @@ jobs:
         run: scripts/fetch-models.sh
 
       # docs/spec/release-and-ci.md §3.2: the feature the hosts' tests read the kept text's numbers with is in no shipping build (scripts/check-kept-probe.sh).
-      - name: No shipping build has kept-probe
+      - name: No shipping build can read the kept text
         run: scripts/check-kept-probe.sh
 
       # core/examples/pack_switch_bench.rs is built and never run, here in the dev profile (why its own build: the `core` job's comment).
@@ -363,7 +363,7 @@ jobs:
           dpkg-query -W fcitx5 libfcitx5core-dev
 
       # docs/spec/release-and-ci.md §3.2: the feature the hosts' tests read the kept text's numbers with is in no shipping build (scripts/check-kept-probe.sh).
-      - name: No shipping build has kept-probe
+      - name: No shipping build can read the kept text
         run: scripts/check-kept-probe.sh
 
       - name: Tests (debug, bopomola-engine)

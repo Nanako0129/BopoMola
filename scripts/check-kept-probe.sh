@@ -1,36 +1,56 @@
 #!/usr/bin/env bash
 # No shipping build has the core's `kept-probe` feature (core/Cargo.toml): it lets the hosts' tests read, in numbers, what the engine keeps of the text
-# (docs/spec/privacy.md §5.2). Reads the feature set cargo would build each shipping package with, from Cargo.lock and the manifests; builds nothing.
+# (docs/spec/privacy.md §5.2). Two checks, nothing is built:
+# 1. every package that links the core, with the features cargo would build it with, read from the manifests and the lock files;
+# 2. no script, workflow or build file names the feature, so none can turn it on from the command line.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+fail() { echo "error: $*" >&2; exit 1; }
 
-# tree PACKAGE TARGET EDGES: the lines of `cargo tree` for the core package, with its features.
-tree() {
-  local out
-  out="$(cargo tree --locked -p "$1" --target "$2" -e "$3" -f '{p} [{f}]')"
-  grep -E '(^|[^[:alnum:]_-])core v0\.0\.0 ' <<< "$out" || { echo "error: cargo tree shows no core package under $1 ($2)" >&2; exit 1; }
+# core_lines EDGES TARGET ARGS...: the lines of `cargo tree` for the core package, with its features; nothing for a package that does not link it.
+core_lines() {
+  local edges="$1" target="$2" out
+  shift 2
+  out="$(cargo tree --locked "$@" --target "$target" -e "$edges" -f '{p} [{f}]')" || fail "cargo tree $* ($target) failed"
+  grep -E '(^|[^[:alnum:]_-])core v0\.0\.0 ' <<< "$out" || true
 }
 
-# The check can fail: with dev-dependencies the host's tests do have it.
-with_tests="$(tree shanjie-host x86_64-pc-windows-msvc all)"
-grep -q 'kept-probe' <<< "$with_tests" || { echo "error: the host's tests no longer turn kept-probe on, so this check proves nothing" >&2; exit 1; }
+# The first check can fail: with dev-dependencies the host's tests do have it.
+grep -q 'kept-probe' <<< "$(core_lines all x86_64-pc-windows-msvc -p shanjie-host)" ||
+  fail "the host's tests no longer turn kept-probe on, so this check proves nothing"
 
-# macOS links the core's static library; the evaluation CLI, the Windows host and the Linux engine link the crate.
-while read -r package target; do
-  shipped="$(tree "$package" "$target" no-dev)"
-  if grep -q 'kept-probe' <<< "$shipped"; then
-    echo "error: $package ($target) would be built with kept-probe" >&2
-    exit 1
-  fi
-  echo "$package ($target): no kept-probe"
-done <<'PACKAGES'
-core aarch64-apple-darwin
-core x86_64-apple-darwin
-cli aarch64-apple-darwin
-cli x86_64-pc-windows-msvc
-cli x86_64-unknown-linux-gnu
-shanjie-host x86_64-pc-windows-msvc
-shanjie-host aarch64-pc-windows-msvc
-bopomola-engine x86_64-unknown-linux-gnu
-bopomola-engine aarch64-unknown-linux-gnu
-PACKAGES
+# Every member of the workspace, so a new program that links the core is checked too, and the Linux settings program, which is not a member. The core by
+# itself (macOS and iOS link its static library) with its default features; the others with every feature they have, `release-ids` among them, except one
+# called `kept-probe`: a program for measurements may offer it, and only a command that names it turns it on, which the second check looks for.
+features_of() { # cargo metadata ARGS...: a line per package, its name and its features joined with commas
+  cargo metadata --locked --no-deps --format-version 1 "$@" | python3 -c 'import json, sys
+for p in json.load(sys.stdin)["packages"]: print(p["name"], ",".join(f for f in p["features"] if f != "kept-probe"))'
+}
+members="$(features_of)"
+linked=""
+check() { # NAME ARGS...
+  local name="$1" target lines
+  shift
+  for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios x86_64-pc-windows-msvc aarch64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+    lines="$(core_lines no-dev "$target" "$@")"
+    [ -n "$lines" ] || continue
+    ! grep -q 'kept-probe' <<< "$lines" || fail "$name ($target) would be built with kept-probe"
+    case " $linked " in *" $name "*) ;; *) linked="$linked $name" ;; esac
+  done
+}
+while read -r member features; do
+  if [ "$member" = core ]; then check core -p core; else check "$member" -p "$member" --features "$features"; fi
+done <<< "$members"
+read -r member features <<< "$(features_of --manifest-path linux/settings/Cargo.toml)"
+check "$member" --manifest-path linux/settings/Cargo.toml --features "$features"
+# The programs known to link it: one that is missing here means the reading above went wrong, not that all is well.
+for name in core cli shanjie-host shanjie-settings bopomola-engine bopomola-settings; do
+  case " $linked " in *" $name "*) ;; *) fail "cargo tree shows no core package under $name" ;; esac
+done
+echo "no kept-probe in:$linked"
+
+# Comments and this script's own name are not a use. Manifests are read above, Rust source only asks for the feature.
+named="$(git grep -nI 'kept[-_]probe' -- . ':!*.md' ':!*.rs' ':!*Cargo.toml' ':!scripts/check-kept-probe.sh'; git grep -nI 'kept[-_]probe' -- '*build.rs' || true)"
+named="$(grep -E '^[^:]+:[0-9]+:.*kept[-_]probe' <<< "${named//check-kept-probe.sh/}" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(#|//)' || true)"
+[ -z "$named" ] || fail "a build command names kept-probe:"$'\n'"$named"
+echo "no script, workflow or build file names it"
