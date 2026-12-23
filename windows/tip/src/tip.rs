@@ -233,7 +233,7 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn end_stale_comp(&mut self);
     fn end_comp_on_apply_err(&mut self);
     fn release_host(&mut self);
-    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), u32>;
+    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), ApplyError>;
     fn doc_apply_empty_escape(&mut self) -> bool;
     fn insert_passthrough_ascii(&mut self, ch: char, vk: u32, mods: Mods) -> bool;
     fn note_unhandled_passthrough(&mut self, vk: u32, mods: Mods);
@@ -255,13 +255,22 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn send_key(&mut self, k: Key, composing: bool, allow_learning: bool, left_context: Vec<u16>) -> Reply;
 }
 
+/// `doc::apply` failed (docs/spec/windows-tip.md §3.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ApplyError {
+    /// The `HRESULT` as its bits.
+    pub(crate) hr: u32,
+    /// The document's text had changed before the failure: the key that caused it was used, whatever happens to the composition.
+    pub(crate) wrote: bool,
+}
+
 pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
     port: &mut P,
     meta: PendingKeyMeta,
     out: &Out,
     t_out: u64,
     apply_site: u64,
-) -> std::result::Result<KeyApplied<S>, ()> {
+) -> std::result::Result<KeyApplied<S>, ApplyError> {
     if out.took_over {
         port.reset_last_char_kind();
         port.end_stale_comp();
@@ -278,12 +287,12 @@ pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
             t_out,
         });
     }
-    if let Err(hr) = port.doc_apply(out) {
-        port.record_timing(timing::EV_DOC_APPLY_FAILED, apply_site, u64::from(hr));
+    if let Err(e) = port.doc_apply(out) {
+        port.record_timing(timing::EV_DOC_APPLY_FAILED, apply_site, u64::from(e.hr));
         port.reset_last_char_kind();
         port.end_comp_on_apply_err();
         port.release_host();
-        return Err(());
+        return Err(e);
     }
     let mods = bits_to_mods(meta.mods);
     let eaten = if let Some(ch) = passthrough_commit_char(meta.composing_before, out, meta.vk, mods) {
@@ -352,7 +361,7 @@ pub(crate) fn process_pending_timer_reap<S, P: PendingKeySessionPort<S>>(port: &
                     port.record_timing(timing::EV_KEY, t_start_us, port.now_us());
                     TimerReapOutcome::Applied(applied)
                 }
-                Err(()) => TimerReapOutcome::ApplyFailed,
+                Err(_) => TimerReapOutcome::ApplyFailed,
             }
         }
     }
@@ -408,7 +417,7 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
                     port.record_timing(timing::EV_KEY, t_start_us, t_out_n);
                     Some(applied_n)
                 }
-                Err(()) => return NextKeyOutcome::Aborted { eaten: true },
+                Err(_) => return NextKeyOutcome::Aborted { eaten: true },
             }
         }
     };
@@ -476,7 +485,7 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
             };
             match apply_key_out_port(port, meta_k1, &out_k1, t_out_k1, timing::doc_apply_site::KEY_DOWN) {
                 Ok(applied_k1) => NextKeyOutcome::Applied { applied: applied_k1, emit_ev_key: true },
-                Err(()) => NextKeyOutcome::Aborted { eaten: false },
+                Err(e) => NextKeyOutcome::Aborted { eaten: e.wrote },
             }
         }
         Reply::Pending => {
@@ -2325,7 +2334,7 @@ impl TextService {
         out: &Out,
         spacing_on: bool,
         last_kind: &mut LastCharKind,
-    ) -> Result<bool> {
+    ) -> std::result::Result<bool, ApplyError> {
         if !out.commit.is_empty() || out.preedit.is_empty() {
             self.clear_anchor_cache();
         }
@@ -2710,7 +2719,7 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn release_host(&mut self) {
         client::release(self.me);
     }
-    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), u32> {
+    fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), ApplyError> {
         if !out.core_error {
             let fw_before = self.svc.is_full_width_ctx(self.ctx);
             let fw_changed = self.svc.set_full_width_ctx(self.ctx, out.full_width, Some(out.config_gen));
@@ -2737,7 +2746,7 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
                 self.last_hl_applied.set(hl_applied);
                 Ok(())
             }
-            Err(e) => Err(e.code().0 as u32),
+            Err(e) => Err(e),
         }
     }
     fn doc_apply_empty_escape(&mut self) -> bool {
@@ -3062,7 +3071,7 @@ impl SetAsciiSessionPort for RealSetAsciiPort<'_> {
                 true
             }
             Err(e) => {
-                timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::SET_ASCII, e.code().0 as u32 as u64);
+                timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::SET_ASCII, u64::from(e.hr));
                 self.svc.last_char_kind.set(LastCharKind::Unknown);
                 false
             }
@@ -5078,7 +5087,7 @@ impl TextService_Impl {
                             self.last_hl_applied = hl_applied;
                             Ok(())
                         }
-                        Err(e) => Err(e.code().0 as u32),
+                        Err(e) => Err(e.hr),
                     }
                 }
                 fn end_comp_and_release_on_apply_err(&mut self) {
@@ -5448,7 +5457,7 @@ impl TextService_Impl {
                             self.last_hl_applied = hl_applied;
                             Ok(())
                         }
-                        Err(e) => Err(e.code().0 as u32),
+                        Err(e) => Err(e.hr),
                     }
                 }
                 fn end_comp_and_release_on_apply_err(&mut self) {
@@ -7127,7 +7136,9 @@ impl TextService_Impl {
                 }
                 Err(e) => {
                     // The document and the engine disagree now: drop both sides.
-                    timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::KEY_DOWN, e.code().0 as u32 as u64);
+                    timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::KEY_DOWN, u64::from(e.hr));
+                    // Its text is in the document already: the app must not get the key too.
+                    o2.set(Outcome { ran: true, eaten: e.wrote, ..Default::default() });
                     svc.last_char_kind.set(LastCharKind::Unknown);
                     svc.clear_anchor_cache();
                     svc.clear_layout_retry();
@@ -7506,7 +7517,7 @@ impl TextService_Impl {
                             });
                         }
                         Err(e) => {
-                            timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::CAND_ACTION, e.code().0 as u32 as u64);
+                            timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::CAND_ACTION, u64::from(e.hr));
                             svc.last_char_kind.set(LastCharKind::Unknown);
                             svc.clear_anchor_cache();
                             svc.clear_layout_retry();
@@ -8436,7 +8447,7 @@ mod tests {
         released_ctxs: Vec<u64>,
         escape_calls: u32,
         transfer_late_calls: u32,
-        doc_apply_err: Option<u32>,
+        doc_apply_err: Option<ApplyError>,
         reap_result: ReapResult,
         send_reply: Reply,
         sent_keys: Vec<(Key, bool, bool, Vec<u16>)>,
@@ -8527,9 +8538,9 @@ mod tests {
         fn release_host(&mut self) {
             self.release_calls += 1;
         }
-        fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), u32> {
-            if let Some(hr) = self.doc_apply_err {
-                return Err(hr);
+        fn doc_apply(&mut self, out: &Out) -> std::result::Result<(), ApplyError> {
+            if let Some(e) = self.doc_apply_err {
+                return Err(e);
             }
             self.has_comp = !out.preedit.is_empty();
             self.preedit = out.preedit.clone();
@@ -8722,13 +8733,29 @@ mod tests {
         // Case B: Out(N) arrives, doc::apply fails -> abort without sending K+1.
         let mut p2 = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 100 });
         p2.reap_result = ReapResult::Out(out_with("他", "", -1, 0, vec![]));
-        p2.doc_apply_err = Some(0x8000_4005);
+        p2.doc_apply_err = Some(ApplyError { hr: 0x8000_4005, wrote: false });
         let res2 = process_next_key_during_pending(&mut p2, 0x42, Mods::default(), false, 200);
         assert!(matches!(res2, NextKeyOutcome::Aborted { eaten: true }));
         assert!(p2.sent_keys.is_empty(), "K+1 must NOT be sent when Out(N) doc::apply fails");
         assert_eq!(p2.end_apply_err_calls, 1);
         assert_eq!(p2.release_calls, 1);
         assert!(p2.timings.contains(&(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::PENDING_REAP, 0x8000_4005)));
+    }
+
+    /// K+1's own answer fails in the document. With its text in already the key is eaten (the app would type it a second time); with nothing
+    /// written it goes to the app. Either way both sides are dropped.
+    #[test]
+    fn a_key_whose_text_went_in_before_the_failure_is_eaten() {
+        for wrote in [true, false] {
+            let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 100 });
+            p.reap_result = ReapResult::NoPending;
+            p.send_reply = Reply::Out(out_with("他", "ㄗ", -1, 0, vec![]));
+            p.doc_apply_err = Some(ApplyError { hr: 0x8000_4005, wrote });
+            let res = process_next_key_during_pending(&mut p, 0x42, Mods::default(), false, 200);
+            assert!(matches!(res, NextKeyOutcome::Aborted { eaten } if eaten == wrote), "wrote {wrote}");
+            assert_eq!((p.sent_keys.len(), p.end_apply_err_calls, p.release_calls), (1, 1, 1));
+            assert!(p.timings.contains(&(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::KEY_DOWN, 0x8000_4005)));
+        }
     }
 
     #[test]
@@ -11840,6 +11867,46 @@ mod tests {
             fn EndComposition(&self, _ecwrite: u32) -> Result<()> {
                 Ok(())
             }
+        }
+
+        /// `MockContext` takes text and refuses every caret (`SetSelection`), attribute (`GetProperty`) and new composition: once the text is in,
+        /// a refused caret or underline keeps the composition, and a later failure says that the text had gone in.
+        #[test]
+        fn doc_apply_tells_a_refused_caret_from_a_failure_and_whether_text_went_in() {
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx: ITfContext = ComObject::new(MockContext::new(dim)).to_interface();
+            let svc = ComObject::new(TextService::new());
+            let sink: ITfCompositionSink = svc.to_interface();
+            let out = |commit: &str, preedit: &str| Out {
+                ran: true,
+                handled: true,
+                commit: commit.encode_utf16().collect(),
+                preedit: preedit.encode_utf16().collect(),
+                cursor_utf16: preedit.encode_utf16().count() as u32,
+                ..empty_out()
+            };
+            let open = || {
+                let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+                let composition: ITfComposition = ComObject::new(MockComposition { range }).to_interface();
+                *svc.comp.borrow_mut() = Some(Comp { composition, ctx: ctx.clone() });
+            };
+            let apply = |o: &Out| {
+                let mut kind = LastCharKind::Unknown;
+                svc.apply_doc(1, &ctx, &sink, doc::Atoms::default(), o, false, &mut kind)
+            };
+
+            open();
+            assert_eq!(apply(&out("", "ㄗ")), Ok(false), "the underline was refused, to be tried again");
+            assert!(svc.comp.borrow().is_some(), "the composition goes on");
+            assert_eq!(apply(&out("字", "")), Ok(true), "a commit with the caret refused");
+            assert!(svc.comp.borrow().is_none());
+
+            open();
+            let e = apply(&out("字", "ㄗ")).expect_err("no new composition can start");
+            assert!(e.wrote, "the commit before it is in the document");
+            *svc.comp.borrow_mut() = None;
+            let e = apply(&out("", "ㄗ")).expect_err("no composition can start");
+            assert!(!e.wrote, "nothing written: the key may go to the app");
         }
 
         #[implement(ITfContextView)]
