@@ -4268,10 +4268,11 @@ impl Engine {
         KeptProbe { epoch: self.tinylm.as_ref().map_or(0, |m| m.pred_epoch()), tokens, token_slots, values, left_chars: self.left_full.chars().count() }
     }
 
-    /// What the decode caches of Zhuyin, Double Pinyin and Hanyu Pinyin hold, in entries.
+    /// What the decode caches of Zhuyin (the lifted decode's with them), Double Pinyin and Hanyu Pinyin hold, in entries.
     #[cfg(test)]
     fn decode_caches(&self) -> [usize; 3] {
-        [self.zhuyin_caches.iter().map(ZhuyinDecodeCache::held).sum(), self.flypy_cache.held(), self.pinyin.held()]
+        let zhuyin = self.zhuyin_caches.iter().chain(&self.lift_caches);
+        [zhuyin.map(ZhuyinDecodeCache::held).sum(), self.flypy_cache.held(), self.pinyin.held()]
     }
 
     fn clear_decode_caches(&mut self) {
@@ -13775,14 +13776,24 @@ mod sinit_tests {
             assert!(caches <= free, "a stretch that went away takes its cache with it: {caches} caches, {free} stretches");
         }
         type_in!("ㄐㄧㄣ ㄊㄧㄢ");
+        // docs/spec/c-abi.md §4.2: a trim leaves an open composition these caches too, and gives them back when nothing is open.
+        step("a trim with the composition open", &mut |i, e| if i == 0 {
+            let held = e.lift_caches[0].held();
+            assert!(held > 0, "premise: columns to keep");
+            e.trim_memory();
+            assert_eq!(e.lift_caches[0].held(), held, "they stay for the next key");
+        });
+        type_in!("ㄑㄩˋ");
         assert!(stretches > 40 && reused > 40, "premise: the lifted decode ran ({stretches}) and reused columns ({reused})");
 
-        assert!(!arms[0].lift_caches[0].is_empty(), "premise: a cache to give back");
-        arms[0].trim_memory();
-        assert!(arms[0].lift_caches.is_empty(), "trim_memory gives the caches back");
-        // A stretch that is no longer lifted keeps no columns: here the records are gone.
         let first = &mut arms[0];
+        let kept = std::mem::take(&mut first.lift_caches);
         first.key(Key::new(KeyKind::Esc)).unwrap();
+        first.lift_caches = kept; // no way out of a composition leaves any behind
+        assert!(first.composition_empty() && first.lift_caches[0].held() > 0, "premise: a cache to give back, nothing open");
+        first.trim_memory();
+        assert_eq!(first.lift_caches.capacity(), 0, "trim_memory gives the caches back");
+        // A stretch that is no longer lifted keeps no columns: here the records are gone.
         for key in keys_of(LONG).concat() {
             first.key(key).unwrap();
         }
