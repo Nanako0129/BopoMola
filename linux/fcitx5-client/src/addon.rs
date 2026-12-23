@@ -314,6 +314,8 @@ struct Breaker {
     cooldown_until: u64,
     /// The socket file as it was just before the last connect.
     sock: Option<sys::SockId>,
+    /// The protocol version of the last frame read: `Refuse` is the one answer that may carry another than this client's.
+    peer_proto: Option<u16>,
     /// `Refuse { 1 }`: an engine of another protocol version.
     refused: Option<ProtoRefusal>,
 }
@@ -400,6 +402,7 @@ impl ClientPort for Port<'_> {
         let mut f = vec![0u8; n];
         f[..4].copy_from_slice(&head);
         self.read_exact(&mut f[4..], by, 4)?;
+        self.br.peer_proto = proto::header(&f).map(|h| h.proto);
         Ok(f)
     }
     fn peek_pipe(&mut self) -> Result<PeekFrameStatus, u32> {
@@ -1076,6 +1079,19 @@ impl Client {
         now < r.until && r.sock.is_some() && self.path.as_deref().and_then(sys::sock_id) == r.sock
     }
 
+    /// Right after `Refuse { 1 }`: an engine of an older protocol is one an upgrade left running, and it ends within its `STALE_CHECK`
+    /// (30 s) once its socket file is gone, instead of after 10 idle minutes; every released engine does. Only the socket goes, never the bind
+    /// lock beside it: the old engine holds that until it ends, so an engine started before then ends at once and two never serve. An engine of
+    /// the same or a newer protocol is left alone (this addon is then the old one), or two versions could go on ending each other's engine.
+    /// Tried once a refusal; when the file stays, [`Client::refused_by_this_engine`] waits for that engine as before.
+    fn end_older_engine(&self, path: &std::path::Path) {
+        if self.br.peer_proto.is_some_and(|p| p < proto::PROTO) {
+            if let Some(id) = self.br.refused.as_ref().and_then(|r| r.sock) {
+                sys::remove_socket(path, id);
+            }
+        }
+    }
+
     pub fn connected(&self) -> bool {
         self.conn.is_some()
     }
@@ -1167,6 +1183,9 @@ impl Client {
             }
             Ok(m) => {
                 port.on_refused(&m);
+                if matches!(m, ServerMsg::Refuse { reason: proto::REFUSE_PROTO }) {
+                    self.end_older_engine(&path);
+                }
                 return false;
             }
             Err((code, _)) => {

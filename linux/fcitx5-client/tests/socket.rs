@@ -281,10 +281,23 @@ fn not_ready_passes_the_key_and_keeps_no_connection() {
 
 /// Answers one Hello with `Refuse { reason }` and closes, as an engine that does not speak this client's protocol does.
 fn refuse_one(l: &UnixListener, reason: u32) {
+    refuse_one_as(l, reason, proto::PROTO, || ());
+}
+
+/// `refuse_one` by an engine of protocol `version`; `first` runs between the connect and the answer.
+fn refuse_one_as(l: &UnixListener, reason: u32, version: u16, first: impl FnOnce()) {
     let (mut s, _) = l.accept().unwrap();
     let (seq, m) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
     assert!(matches!(m, ClientMsg::Hello { .. }));
-    send(&mut s, seq, &ServerMsg::Refuse { reason });
+    first();
+    let mut f = proto::encode_server(seq, &ServerMsg::Refuse { reason }).unwrap();
+    f[4..6].copy_from_slice(&version.to_le_bytes());
+    s.write_all(&f).unwrap();
+}
+
+fn chmod(p: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// An upgrade leaves the engine of the old package running, and fcitx5 is restarted onto it. An engine restarts its idle clock at
@@ -358,6 +371,115 @@ fn a_replaced_socket_is_tried_at_once_and_may_refuse_again() {
         assert!(c.blocked(), "round {round}: refused");
         kept.push(server.join().unwrap());
     }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// An engine of an older protocol is told to end by taking its socket file away (it looks every 30 s); its lock stays, and the next key starts
+/// the installed engine. One of the same or a newer protocol keeps its socket.
+#[test]
+fn only_an_older_engine_loses_its_socket_and_never_its_lock() {
+    for (version, goes) in [(12, true), (proto::PROTO - 1, true), (proto::PROTO, false), (proto::PROTO + 1, false)] {
+        let d = tmp(&format!("older-{version}"));
+        chmod(&d, 0o700);
+        let (sock, lock, fake) = (d.join("engine.sock"), d.join("engine.sock.lock"), d.join("fake-engine"));
+        std::fs::write(&lock, "").unwrap();
+        std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+        chmod(&fake, 0o755);
+        let l = UnixListener::bind(&sock).unwrap();
+        let mut c = Client::new(Some(sock.clone()), fake, true);
+        let mut x = c.new_ctx();
+        let server = std::thread::spawn(move || {
+            refuse_one_as(&l, proto::REFUSE_PROTO, version, || ());
+            l
+        });
+        assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0 & addon::EAT, 0, "the refused key passes through");
+        let _still_listening = server.join().unwrap();
+        assert_eq!(!sock.exists(), goes, "protocol {version}");
+        assert_eq!(!c.blocked(), goes, "protocol {version}");
+        assert!(lock.exists());
+        let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        assert_eq!(flags & addon::REAP != 0, goes, "protocol {version}: the next key starts the installed engine");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while c.reap() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+/// When the older engine's socket cannot be taken away for certain, the client waits for that engine without connecting, as for any other
+/// protocol: here the folder is open to others.
+#[test]
+fn an_older_engine_in_a_folder_open_to_others_is_waited_for() {
+    let d = tmp("older-open-folder");
+    chmod(&d, 0o755);
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let server = std::thread::spawn(move || {
+        refuse_one_as(&l, proto::REFUSE_PROTO, proto::PROTO - 1, || ());
+        l
+    });
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let l = server.join().unwrap();
+    l.set_nonblocking(true).unwrap();
+    assert!(sock.exists() && c.blocked());
+    assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0, addon::PASS);
+    assert!(l.accept().is_err(), "not connected to again");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The old engine ends and another binds while the refusal is on its way: the new engine's socket is not the one that was refused.
+#[test]
+fn a_socket_bound_during_the_refusal_is_not_removed() {
+    let d = tmp("older-replaced");
+    chmod(&d, 0o700);
+    let sock = d.join("engine.sock");
+    let old = UnixListener::bind(&sock).unwrap();
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let path = sock.clone();
+    let server = std::thread::spawn(move || {
+        let mut new = None;
+        refuse_one_as(&old, proto::REFUSE_PROTO, proto::PROTO - 1, || {
+            std::fs::remove_file(&path).unwrap();
+            new = Some(UnixListener::bind(&path).unwrap());
+        });
+        (old, new)
+    });
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let _listeners = server.join().unwrap();
+    assert!(sock.exists() && !c.blocked(), "the new engine is there and tried at the next key");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// `remove_socket` takes one named socket and nothing else.
+#[test]
+fn remove_socket_leaves_everything_it_cannot_be_sure_of() {
+    use bopomola_fcitx5_client::sys;
+    let d = tmp("remove-socket");
+    chmod(&d, 0o700);
+    let (sock, other, file, link) = (d.join("engine.sock"), d.join("other.sock"), d.join("file"), d.join("link"));
+    let _l = UnixListener::bind(&sock).unwrap();
+    let _o = UnixListener::bind(&other).unwrap();
+    std::fs::write(&file, "x").unwrap();
+    std::os::unix::fs::symlink(&sock, &link).unwrap();
+    let id = sys::sock_id(&sock).unwrap();
+    assert!(!sys::remove_socket(&other, id), "another socket");
+    assert!(!sys::remove_socket(&file, sys::sock_id(&file).unwrap()), "not a socket");
+    assert!(!sys::remove_socket(&link, id) && !sys::remove_socket(&link, sys::sock_id(&link).unwrap()), "a symbolic link");
+    assert!(!sys::remove_socket(&d.join("none"), id), "no file");
+    let by_link = d.with_extension("link");
+    let _ = std::fs::remove_file(&by_link);
+    std::os::unix::fs::symlink(&d, &by_link).unwrap();
+    assert!(!sys::remove_socket(&by_link.join("engine.sock"), id), "the folder is a symbolic link");
+    std::fs::remove_file(&by_link).unwrap();
+    chmod(&d, 0o710);
+    assert!(!sys::remove_socket(&sock, id), "a folder open to the group");
+    chmod(&d, 0o700);
+    assert!(sock.exists() && other.exists() && file.exists());
+    assert!(sys::remove_socket(&sock, id) && !sock.exists() && other.exists());
     std::fs::remove_dir_all(&d).unwrap();
 }
 
