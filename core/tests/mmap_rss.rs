@@ -183,14 +183,15 @@ fn engine_startup_and_profile_switch_rss_hygiene() {
                 mib(rss_formal),
             );
             // Mode A streaming TinyLM rerank: bounded WeightScratch + Scratch (never +130 MiB VMA + slabs). The bound is below the
-            // 29.5 MiB file, so a rerank that touched the whole file again fails it (measured on M6: +8.7 MiB).
+            // 29.5 MiB file, so a rerank that touched the whole file again fails it. The growth has the block
+            // cache in it, which a load leaves empty and these keys fill.
             assert!(
                 rss_rerank.saturating_sub(rss_formal) < (20 << 20),
                 "TinyLM rerank leaked excessive RSS: before={:.2} MiB after={:.2} MiB",
                 mib(rss_formal),
                 mib(rss_rerank),
             );
-            // `trim_memory()` gives the rerank's working memory back (measured on M6: -11.4 MiB phys_footprint).
+            // `trim_memory()` gives the rerank's working memory back.
             assert!(
                 fp_rerank.saturating_sub(fp_trim) >= (4 << 20),
                 "trim_memory() freed too little: phys_footprint before={:.2} MiB after={:.2} MiB",

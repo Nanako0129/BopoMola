@@ -2985,6 +2985,10 @@ impl Lm {
             if let Some(s) = bf.mapped_slice() {
                 return Some(SliceOrTemp::Borrowed(s));
             }
+            #[cfg(test)]
+            if crate::mmap::test_util::views_refused() {
+                return None;
+            }
             // SAFETY: `bf` holds the exact validated regular immutable file opened at load time under
             // the caller's no-in-place-mutation contract; `TempMapped` is `!Send + !Sync` and drops
             // before startup returns.
@@ -3411,8 +3415,9 @@ impl Demote {
 
     /// Whether every row names an entry of `lex` (what `Engine::new` requires of demote.tsv).
     pub fn check(&self, lex: &Lexicon) -> bool {
+        let lv = lex.startup_view();
         self.rows.iter().all(|(reading, word, _)| {
-            if reading == "*" { lex.has_word(word) } else { lex.has(&reading.split('-').map(str::to_string).collect::<Vec<_>>(), word) }
+            if reading == "*" { lv.has_word(word) } else { lv.has(&reading.split('-').map(str::to_string).collect::<Vec<_>>(), word) }
         })
     }
 }
@@ -3490,11 +3495,20 @@ impl CappedEnts {
     /// The entry at position `p`; panics past the end, like a slice.
     #[inline]
     pub(crate) fn get(&self, p: usize) -> crate::Ent {
+        self.get_with_map(p, None)
+    }
+    /// `get`, read from a transient `TempMapped` (`temp_map`) when supplied.
+    #[inline]
+    pub(crate) fn get_with_map(&self, p: usize, tmp: Option<&crate::mmap::TempMapped>) -> crate::Ent {
         match self {
             CappedEnts::Built(v) => v[p],
             CappedEnts::Mapped { image, off, n } => {
                 assert!(p < *n, "capped entry index out of bounds");
-                let b = image.read_array::<CAPPED_ENT_BYTES>(off + p * CAPPED_ENT_BYTES);
+                let at = off + p * CAPPED_ENT_BYTES;
+                let b: [u8; CAPPED_ENT_BYTES] = match tmp {
+                    Some(t) => t[at..at + CAPPED_ENT_BYTES].try_into().unwrap(),
+                    None => image.read_array::<CAPPED_ENT_BYTES>(at),
+                };
                 capped_ent_from_le(&b)
             }
         }
@@ -3802,8 +3816,8 @@ fn capped_score_with_count(total: u64, score: f64, c: u64, ceil: Option<f64>) ->
     }
 }
 
-fn capped_score(lm: &Lm, score: f64, w: &str, ceil: Option<f64>) -> f64 {
-    capped_score_with_count(lm.total(), score, lm.count(w), ceil)
+fn capped_score(sv: &LmStartupView<'_>, score: f64, w: &str, ceil: Option<f64>) -> f64 {
+    capped_score_with_count(sv.lm.total(), score, sv.count(w), ceil)
 }
 
 /// Column 4 of the overlay rows built from title lists and dictionary headwords without any usage count (tools/build_overlay.py:
@@ -4007,7 +4021,7 @@ impl CappedCore {
 
     pub(crate) fn index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> crate::predict::IndexCore {
         let ce_tmp = self.ents.temp_map();
-        crate::predict::IndexCore::new(base, |lv, r| main_list_with_view(lv, self, ce_tmp.as_ref(), None, r, lm), lm)
+        crate::predict::IndexCore::new(base, |lv, sv, r| main_list_with_view(lv, self, ce_tmp.as_ref(), None, r, sv), lm)
     }
 
     /// Puts a core part of the prediction index that was read from a mapped file where `predict_index` would build one (`predidx::load`, on
@@ -4026,13 +4040,6 @@ impl CappedCore {
     /// The core part of the prediction index, when it is there already.
     pub(crate) fn index(&self) -> Option<&Arc<crate::predict::IndexCore>> {
         self.index.get()
-    }
-
-    /// Clears `IndexCore`'s cached `CompactDigitWords` without initializing the prediction index (`CORE-HEAP-SLIM-1` §1.2).
-    pub(crate) fn clear_words_cache(&self) {
-        if let Some(idx) = self.index.get() {
-            idx.clear_words_cache();
-        }
     }
 
     /// The two tables `predidx-core.sjpi` holds of a capped core, for `predidx::encode`: the capped entries and the overlay bits. Only the
@@ -4254,15 +4261,21 @@ impl CappedLexicon {
     /// and the evaluation CLI call. Active from here at `WORD_BOOST` (`set_word_boost` switches it and changes the value). A row whose
     /// (reading, word) this lexicon lacks marks nothing.
     pub fn with_word_boost(mut self, wb: &WordBoost) -> CappedLexicon {
-        let base = &*self.base;
+        let lv = self.base.startup_view();
+        let ce_tmp = self.core.ents.temp_map();
+        let word_at = |p: usize| {
+            let e = self.cent_with_map(p, ce_tmp.as_ref());
+            lv.str_at(e.off, e.len)
+        };
         let mut pos: Vec<usize> = Vec::new();
         let mut words: Vec<String> = Vec::with_capacity(wb.rows.len());
         for (syls, word) in &wb.rows {
-            if let Some(r) = base.find(&base.ids(syls)) {
-                pos.extend(base.range(r).filter(|&p| self.word_of(&self.cent(p)) == word));
+            if let Some(r) = lv.find(&self.base.ids(syls)) {
+                pos.extend(lv.range(r).filter(|&p| word_at(p) == word));
             }
             words.push(word.clone());
         }
+        drop(lv);
         pos.sort_unstable();
         pos.dedup();
         words.sort_unstable();
@@ -4369,6 +4382,26 @@ impl CappedLexicon {
     #[cfg(test)]
     pub(crate) fn has_start_totals(&self) -> bool {
         self.starts.get().is_some()
+    }
+
+    /// Whether what a load built over `o` is what it built over this lexicon (the index, the sentence start's totals, the legal tails, the capped
+    /// entries, the boosted positions; scores and sums bit for bit): the first that differs. Both were loaded with `lm`.
+    #[cfg(test)]
+    pub(crate) fn same_as(&self, o: &CappedLexicon, lm: &Lm) -> Result<(), String> {
+        fn eq<T: PartialEq>(name: &str, a: T, b: T) -> Result<(), String> {
+            if a == b { Ok(()) } else { Err(name.to_string()) }
+        }
+        self.core.same_as(&o.core)?;
+        let ents = |c: &CappedLexicon| c.layer.ents.iter().map(|e| (e.off, e.len, e.score.to_bits())).collect::<Vec<_>>();
+        eq("capped layer ents", ents(self), ents(o))?;
+        let deltas = |c: &CappedLexicon| c.layer.deltas.iter().map(|&(p, d)| (p, d.to_bits())).collect::<Vec<_>>();
+        eq("capped layer deltas", deltas(self), deltas(o))?;
+        eq("capped layer overlay_bits", &self.layer.overlay_bits, &o.layer.overlay_bits)?;
+        eq("capped layer pack_bits", &self.layer.pack_bits, &o.layer.pack_bits)?;
+        eq("packs", &self.packs, &o.packs)?;
+        eq("boost", &self.boost, &o.boost)?;
+        self.predict_index(lm).same_parts(o.predict_index(lm))?;
+        eq("start totals", true, self.start_totals(lm).same_as(o.start_totals(lm)))
     }
 
     /// The core's part of the prediction index, built from the capped core.
@@ -4482,16 +4515,17 @@ impl CappedLexicon {
     /// The legal tails of the digits layer (docs/spec/english-mixed.md §7.1) over this lexicon's readings: the core's part is built once per capped
     /// core and shared, the layer's readings are added over it.
     pub fn legal(&self, lm: &Lm) -> crate::digits::Legal {
+        let sv = lm.startup_view();
         let core = self.core.legal.get_or_init(|| {
             let cv = self.base.core_view();
             let lv = cv.startup_view();
             let ce_tmp = self.core.ents.temp_map();
             let strs = |r: usize| -> (Vec<&str>, Vec<(crate::WordBuf<'_>, f64)>) {
-                (lv.key_of(r).iter().map(|i| cv.syl_names()[i as usize].as_str()).collect(), main_list_with_view(&lv, &self.core, ce_tmp.as_ref(), None, r, lm).into_iter().map(|e| (lv.str_at(e.off, e.len), e.score)).collect())
+                (lv.key_of(r).iter().map(|i| cv.syl_names()[i as usize].as_str()).collect(), main_list_with_view(&lv, &self.core, ce_tmp.as_ref(), None, r, &sv).into_iter().map(|e| (lv.str_at(e.off, e.len), e.score)).collect())
             };
             Arc::new(crate::digits::Legal::new((0..lv.n_readings()).map(strs)))
         });
-        crate::digits::Legal::over(core.clone(), self.layer_readings(lm))
+        crate::digits::Legal::over(core.clone(), self.layer_readings(&sv))
     }
 
     /// The capped core, for an engine that shares it (`layered`).
@@ -4502,8 +4536,14 @@ impl CappedLexicon {
     /// The capped entry at a position of the lexicon's numbering (a value: the core's may be read from a mapped file).
     #[inline]
     fn cent(&self, p: usize) -> crate::Ent {
+        self.cent_with_map(p, None)
+    }
+
+    /// `cent`, the core's entries read from a transient `TempMapped` (`CappedEnts::temp_map`) when supplied.
+    #[inline]
+    fn cent_with_map(&self, p: usize, tmp: Option<&crate::mmap::TempMapped>) -> crate::Ent {
         let n = self.core.ents.len();
-        if p < n { self.core.ents.get(p) } else { self.layer.ents[p - n] }
+        if p < n { self.core.ents.get_with_map(p, tmp) } else { self.layer.ents[p - n] }
     }
 
     /// Top capped entry score of reading `r` (0.0 if empty).
@@ -4574,24 +4614,25 @@ impl CappedLexicon {
         debug_assert!(self.built_for == lm.identity(), "readings() needs the model the lexicon was capped with");
         let lv = self.base.startup_view();
         let ce_tmp = self.core.ents.temp_map();
-        (0..self.base.n_readings()).map(move |r| self.reading_strs_view(&lv, ce_tmp.as_ref(), r, lm))
+        let sv = lm.startup_view();
+        (0..self.base.n_readings()).map(move |r| self.reading_strs_view(&lv, ce_tmp.as_ref(), r, &sv))
     }
 
-    /// The readings whose entries are the layer's, as `readings` gives them.
-    pub fn layer_readings<'s, 'm>(&'s self, lm: &'m Lm) -> impl Iterator<Item = (Vec<&'s str>, Vec<(crate::WordBuf<'s>, f64)>)> + use<'s, 'm> {
+    /// The readings whose entries are the layer's, as `readings` gives them; `sv` is the caller's view of the model.
+    fn layer_readings<'s, 'm>(&'s self, sv: &'s LmStartupView<'m>) -> impl Iterator<Item = (Vec<&'s str>, Vec<(crate::WordBuf<'s>, f64)>)> + use<'s, 'm> {
         let lv = self.base.startup_view();
         let ce_tmp = self.core.ents.temp_map();
-        self.base.layer_readings().map(move |r| self.reading_strs_view(&lv, ce_tmp.as_ref(), r, lm))
+        self.base.layer_readings().map(move |r| self.reading_strs_view(&lv, ce_tmp.as_ref(), r, sv))
     }
 
-    fn reading_strs_view(&self, lv: &crate::LexStartupView<'_>, ce_tmp: Option<&crate::mmap::TempMapped>, r: usize, lm: &Lm) -> (Vec<&str>, Vec<(crate::WordBuf<'_>, f64)>) {
+    fn reading_strs_view(&self, lv: &crate::LexStartupView<'_>, ce_tmp: Option<&crate::mmap::TempMapped>, r: usize, sv: &LmStartupView<'_>) -> (Vec<&str>, Vec<(crate::WordBuf<'_>, f64)>) {
         let key = lv.key_of(r).iter().map(|i| self.base.syl_names()[i as usize].as_str()).collect();
-        (key, main_list_with_view(lv, &self.core, ce_tmp, Some(&self.layer), r, lm).into_iter().map(|e| (crate::WordBuf::from_str_owned(&lv.str_at(e.off, e.len)), e.score)).collect())
+        (key, main_list_with_view(lv, &self.core, ce_tmp, Some(&self.layer), r, sv).into_iter().map(|e| (crate::WordBuf::from_str_owned(&lv.str_at(e.off, e.len)), e.score)).collect())
     }
 
-    /// Reading `r`'s entries as main caps them (`readings`), using a pre-acquired `LexStartupView`.
-    pub(crate) fn main_list_with_view(&self, lv: &crate::LexStartupView<'_>, r: usize, lm: &Lm) -> Vec<crate::Ent> {
-        main_list_with_view(lv, &self.core, None, Some(&self.layer), r, lm)
+    /// Reading `r`'s entries as main caps them (`readings`), using the caller's views of the lexicon and the model.
+    pub(crate) fn main_list_with_view(&self, lv: &crate::LexStartupView<'_>, r: usize, sv: &LmStartupView<'_>) -> Vec<crate::Ent> {
+        main_list_with_view(lv, &self.core, None, Some(&self.layer), r, sv)
     }
 
     /// Highest capped score of `word` under the reading `key` (duplicate entries: the maximum).
@@ -4607,7 +4648,7 @@ impl CappedLexicon {
 
 /// Reading `r` of `base` with main's cap (every overlay word capped, a pack word like any other), best first, the variant-order rows applied.
 /// `layer` is the capped layer of `base` (`None`: `base` has none).
-fn main_list_with_view(base: &crate::LexStartupView<'_>, core: &CappedCore, ce_tmp: Option<&crate::mmap::TempMapped>, layer: Option<&CappedLayer>, r: usize, lm: &Lm) -> Vec<crate::Ent> {
+fn main_list_with_view(base: &crate::LexStartupView<'_>, core: &CappedCore, ce_tmp: Option<&crate::mmap::TempMapped>, layer: Option<&CappedLayer>, r: usize, sv: &LmStartupView<'_>) -> Vec<crate::Ent> {
     let (range, n) = (base.range(r), core.ents.len());
     // The part the reading's entries are in: its capped entries, its file-score entries, its bit vectors, and where its positions start.
     let in_layer = matches!(layer, Some(_) if range.start >= n);
@@ -4623,7 +4664,7 @@ fn main_list_with_view(base: &crate::LexStartupView<'_>, core: &CappedCore, ce_t
         let mut l: Vec<crate::Ent> = range
             .map(|p| {
                 let b = file(p);
-                crate::Ent { score: if bit(overlay_bits, p) { capped_score(lm, b.score, &base.str_at(b.off, b.len), core.unseen_ceil.filter(|_| bit(ceil_bits, p))) } else { b.score }, ..b }
+                crate::Ent { score: if bit(overlay_bits, p) { capped_score(sv, b.score, &base.str_at(b.off, b.len), core.unseen_ceil.filter(|_| bit(ceil_bits, p))) } else { b.score }, ..b }
             })
             .collect();
         l.sort_by(|a, b| desc(a.score, b.score));

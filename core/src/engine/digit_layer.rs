@@ -294,6 +294,8 @@ impl Engine {
         if let Some(c) = self.digit_cache.clone().filter(|c| c.key == key) {
             return Some(DigitEnv { st, table, cache: c, profile: self.profile, reorder, reuse_on: self.digit_reuse });
         }
+        #[cfg(test)]
+        WORD_TABLES_BUILT.with(|c| c.set((c.get().0 + 1, c.get().1)));
         let idx = st.capped.predict_index(&st.lm);
         crate::lap!("digit_idx");
         let legal = st.capped.legal(&st.lm);

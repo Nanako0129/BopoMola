@@ -1059,6 +1059,7 @@ const NO_WORD: u32 = u32::MAX;
 /// What the digit-context `lp_z` reads of the count table over the index, built once per index and table (`DigitCache`): for the `W` rows, per
 /// prefix, Σ N(D->w) over the words compatible with the prefix (an integer, so its order does not matter); and the `wix` of each `W` and `P`
 /// row's word (contract slowkey-1 §1.2).
+#[cfg_attr(test, derive(PartialEq))]
 pub struct DigitSums {
     /// By prefix number (`Index::pid`).
     sum_nd: Box<[u64]>,
@@ -1073,6 +1074,7 @@ pub struct DigitSums {
 impl DigitSums {
     pub fn build(table: &DigitTable, idx: &Index, words: &DigitWords) -> DigitSums {
         let arena = table.read_arena_direct();
+        let v = idx.startup_view();
         let wix = |w: &str| words.wix(w).unwrap_or(NO_WORD);
         let mut w_wix = Vec::with_capacity(table.v().n(SEC_W));
         let mut sum_nd = vec![0u64; idx.n_pids()];
@@ -1082,7 +1084,7 @@ impl DigitSums {
             w_wix.push(x);
             if x != NO_WORD {
                 pids.clear();
-                idx.word_pids(x, &mut pids);
+                idx.word_pids(&v, x, &mut pids);
                 for &pid in &pids {
                     sum_nd[pid as usize] += cnt;
                 }
@@ -1096,7 +1098,7 @@ impl DigitSums {
             p_wix.push(x);
             if x != NO_WORD && start_run.contains(&i) {
                 pids.clear();
-                idx.word_pids(x, &mut pids);
+                idx.word_pids(&v, x, &mut pids);
                 for &pid in &pids {
                     let s = &mut start_nv[pid as usize];
                     *s = (s.0 + cnt, s.1 + 1);
@@ -1128,6 +1130,7 @@ fn tone_mark_of_key(k: char) -> Option<char> {
 }
 
 /// The legal-tail test (docs/spec/english-mixed.md §7.1, "切分"), built from the lexicon's readings.
+#[cfg_attr(test, derive(PartialEq))]
 pub struct Legal {
     prefixes: HashSet<String>,
     han: HashSet<String>,
