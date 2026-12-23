@@ -217,7 +217,8 @@ fn no_key_does_less(pick: fn(Case, bool) -> bool) {
         report.print(r.tag);
         failures += report.of(Verdict::Failure);
         // The one key that sends text at another time than it did: the backtick of the Pinyin-like layouts.
-        check(report.lines.keys().all(|(v, _, _, _, key)| *v != Verdict::SentDiffers || key == "vk 0xc0"), "no other key sends at another time");
+        let backtick = |key: &str, rows: &[String]| key == "vk 0xc0" && rows.iter().all(|r| has(r, "layout=2") || has(r, "layout=3"));
+        check(report.lines.iter().all(|((v, _, _, _, key), rows)| *v != Verdict::SentDiffers || backtick(key, rows)), "no other key sends at another time");
         // `Shift+Space` in an app that does not ask first: without `full_width_keys` the space was lost.
         let space = Press { vk: 0x20, shift: true, ctrl: false, caps: false };
         let at = presses().iter().position(|p| (p.vk, p.shift, p.ctrl, p.caps) == (space.vk, space.shift, space.ctrl, space.caps)).need("Shift+Space");
