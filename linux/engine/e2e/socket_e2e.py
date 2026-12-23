@@ -6,14 +6,15 @@ dropped without an answer and the engine stays up; a Hello of protocol 12, 17 or
 is closed at once; a missing Hello is dropped after 1 s; NotReady while the models load; SetApp chat vs formal changes the
 output; learning is written with allow_learning and not without, and a Pick or SetAscii with allow_learning false is not
 learned after keys that allowed it (standard, 雙拼 Layout=2 微軟雙拼預設, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
-sandboxed peers are closed (bwrap with /.flatpak-info, systemd-run scopes app-flatpak-* and snap.*, else SKIP with the
-reason) while a plain bwrap peer is served; the engine's stderr holds no typed text.
+sandboxed peers are closed (bwrap with /.flatpak-info, systemd-run scopes app-flatpak-*, and snap.* with mounts of its own, else SKIP
+with the reason) while a plain bwrap peer and one that only inherited a snap.* scope are served; the engine's stderr holds no typed text.
 
 usage: socket_e2e.py <bopomola-engine built with --features dev> [repo root holding data/]
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go only to the engine PIDs read from SO_PEERCRED of
 this test's own connections.
 """
 import os
+import pwd
 import re
 import shutil
 import signal
@@ -1189,7 +1190,8 @@ def run_probe(prefix, e):
 
 
 def sandbox(e):
-    """§3 (a)-(c): sandboxed peers are closed; a plain bwrap peer is served. (d), a peer gone before the check, is the
+    """§3 (a)-(c): sandboxed peers are closed; a plain bwrap peer is served, and so is one in a Snap scope with the engine's own mounts (what a
+    program started from the terminal of a classic snap looks like; a strict snap has mounts of its own). (d), a peer gone before the check, is the
     Rust unit test socket::tests::a_peer_that_has_ended_is_unknown: from here a closed and an unanswered gone peer look alike."""
     if not LINUX:
         return skip("sandbox peers", "Linux only")
@@ -1211,12 +1213,21 @@ def sandbox(e):
         skip("sandbox (a) bwrap /.flatpak-info", "bwrap is not installed")
     user_systemd = shutil.which("systemd-run") and subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode in (0, 1) \
         and subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0
-    for tag, unit in [("(b) app-flatpak- scope", "app-flatpak-bopomolatest-1"), ("(c) snap. scope", "snap.bopomolatest.probe")]:
+    user = pwd.getpwuid(os.getuid()).pw_name
+    own_mounts = ["sudo", "-n", "unshare", "--mount", "sudo", "-n", "-u", user]
+    for tag, unit, inner, want in [
+        ("(b) app-flatpak- scope", "app-flatpak-bopomolatest-1", [], "closed"),
+        ("(c) snap. scope with mounts of its own", "snap.bopomolatest.strict", own_mounts, "closed"),
+        ("(c) snap. scope with the engine's mounts", "snap.bopomolatest.classic", [], "served"),
+    ]:
         if not user_systemd:
             skip(f"sandbox {tag}", "no user systemd instance (systemctl --user) on this machine")
             continue
-        got, why = run_probe(["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}-{os.getpid()}"], e)
-        check(f"sandbox {tag}: the peer is closed", got == "closed", repr((got, why)))
+        if inner and subprocess.run(inner + ["true"], capture_output=True).returncode != 0:
+            skip(f"sandbox {tag}", "no passwordless sudo to make a mount namespace")
+            continue
+        got, why = run_probe(["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}-{os.getpid()}"] + inner, e)
+        check(f"sandbox {tag}: the peer is {want}", got == want, repr((got, why)))
 
 
 if __name__ == "__main__":

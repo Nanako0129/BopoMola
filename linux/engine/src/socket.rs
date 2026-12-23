@@ -359,10 +359,24 @@ pub enum Sandbox {
     Unknown,
 }
 
-/// A `/proc/<pid>/cgroup` text of a sandboxed app: one component of a path starts as a Snap scope or service (`snap.`) or a Flatpak app
-/// scope (`app-flatpak-`) does. The same letters inside a name (`mysnap.service`) say nothing.
-pub fn cgroup_sandboxed(cgroup: &str) -> bool {
-    cgroup.split(['/', '\n']).any(|c| c.starts_with("snap.") || c.starts_with("app-flatpak-"))
+/// Whether a `/proc/<pid>/cgroup` text is a sandboxed app's: one component of a path starts as a Flatpak app scope (`app-flatpak-`) does, or as
+/// a Snap scope or service (`snap.`) does and the process does not share this one's mount namespace (`same_mounts`, asked only then). The same
+/// letters inside a name (`mysnap.service`) say nothing.
+///
+/// Whatever is started from a snap's terminal inherits its scope, a plain fcitx5 too. snapd gives a strictly confined snap a mount namespace of
+/// its own, and a classic one, which is not confined, none: with the engine's own mounts the scope is only inherited.
+pub fn cgroup_sandboxed(cgroup: &str, same_mounts: impl FnOnce() -> bool) -> bool {
+    let any = |mark: &str| cgroup.split(['/', '\n']).any(|c| c.starts_with(mark));
+    any("app-flatpak-") || (any("snap.") && !same_mounts())
+}
+
+/// `pid` runs in this process's mount namespace; `false` when either cannot be read.
+#[cfg(target_os = "linux")]
+fn same_mounts(pid: i32) -> bool {
+    match (std::fs::read_link("/proc/self/ns/mnt"), std::fs::read_link(format!("/proc/{pid}/ns/mnt"))) {
+        (Ok(own), Ok(peer)) => own == peer,
+        _ => false,
+    }
 }
 
 /// Whether a connection just accepted may be served: a peer of this uid that is not sandboxed. A refusal for the sandbox is told once per
@@ -373,7 +387,7 @@ pub fn admitted(fd: RawFd) -> bool {
         return true;
     }
     static TOLD: std::sync::Once = std::sync::Once::new();
-    TOLD.call_once(|| eprintln!("bopomola-engine: refused a program that runs in a Snap or Flatpak scope, or that could not be checked"));
+    TOLD.call_once(|| eprintln!("bopomola-engine: refused a program that runs in a Snap or Flatpak sandbox, or that could not be checked"));
     false
 }
 
@@ -404,7 +418,7 @@ fn alive(pidfd: &OwnedFd) -> bool {
 }
 
 /// The sandbox check of §2.1 item 5 on the connected socket `fd` whose peer is `pid`: `/proc/<pid>/root/.flatpak-info` exists,
-/// or `/proc/<pid>/cgroup` names a Snap or Flatpak scope. The pid is used for nothing else and never recorded.
+/// or `/proc/<pid>/cgroup` names a Flatpak scope, or a Snap one of a process with mounts of its own. The pid is used for nothing else and never recorded.
 #[cfg(target_os = "linux")]
 pub fn sandbox(fd: RawFd, pid: i32) -> Sandbox {
     if pid <= 0 {
@@ -414,7 +428,7 @@ pub fn sandbox(fd: RawFd, pid: i32) -> Sandbox {
     let verdict = match std::fs::symlink_metadata(format!("/proc/{pid}/root/.flatpak-info")) {
         Ok(_) => Sandbox::Yes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::read_to_string(format!("/proc/{pid}/cgroup")) {
-            Ok(t) if cgroup_sandboxed(&t) => Sandbox::Yes,
+            Ok(t) if cgroup_sandboxed(&t, || same_mounts(pid)) => Sandbox::Yes,
             Ok(_) => Sandbox::No,
             Err(_) => Sandbox::Unknown,
         },
@@ -495,17 +509,25 @@ mod tests {
 
     #[test]
     fn cgroup_marks() {
-        assert!(cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.App-12.scope\n"));
-        assert!(cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.firefox.firefox-1.scope\n"));
-        assert!(!cgroup_sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.kate-1.scope\n"));
-        assert!(!cgroup_sandboxed(""));
+        let sandboxed = |t: &str| cgroup_sandboxed(t, || false);
+        assert!(sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.App-12.scope\n"));
+        assert!(sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.firefox.firefox-1.scope\n"));
+        assert!(!sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.kate-1.scope\n"));
+        assert!(!sandboxed(""));
         // A scope below the marked one, and the older layout with one line per controller.
-        assert!(cgroup_sandboxed("0::/user.slice/user@1000.service/app.slice/snap.code.code-1.scope/inner\n"));
-        assert!(cgroup_sandboxed("12:pids:/user.slice\n1:name=systemd:/user.slice/snap.firefox.firefox.service\n"));
+        assert!(sandboxed("0::/user.slice/user@1000.service/app.slice/snap.code.code-1.scope/inner\n"));
+        assert!(sandboxed("12:pids:/user.slice\n1:name=systemd:/user.slice/snap.firefox.firefox.service\n"));
         // The letters inside a component.
-        assert!(!cgroup_sandboxed("0::/user.slice/user@1000.service/app.slice/mysnap.service\n"));
-        assert!(!cgroup_sandboxed("0::/user.slice/user@1000.service/app.slice/app-org.snap.viewer-1.scope\n"));
-        assert!(!cgroup_sandboxed("0::/user.slice/user@1000.service/app.slice/run-app-flatpak-tool.scope\n"));
+        assert!(!sandboxed("0::/user.slice/user@1000.service/app.slice/mysnap.service\n"));
+        assert!(!sandboxed("0::/user.slice/user@1000.service/app.slice/app-org.snap.viewer-1.scope\n"));
+        assert!(!sandboxed("0::/user.slice/user@1000.service/app.slice/run-app-flatpak-tool.scope\n"));
+        // Inherited from a snap that is not confined: same mounts as the engine. A Flatpak scope is refused whatever the mounts.
+        let shared = |t: &str| cgroup_sandboxed(t, || true);
+        assert!(!shared("0::/user.slice/user@1000.service/app.slice/snap.code.code-1.scope\n"));
+        assert!(shared("0::/user.slice/user@1000.service/app.slice/app-flatpak-org.example.App-12.scope\n"));
+        assert!(shared("0::/user.slice/snap.code.code-1.scope/app-flatpak-org.example.App-12.scope\n"));
+        // The mounts are looked at for a Snap scope only.
+        assert!(!cgroup_sandboxed("0::/user.slice/plain.scope\n", || unreachable!()));
     }
 
     fn tmp() -> PathBuf {
@@ -628,5 +650,6 @@ mod tests {
         assert_eq!(sandbox(a.as_raw_fd(), 0), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), std::process::id() as i32), Sandbox::No);
         assert!(admitted(a.as_raw_fd()) && !admitted(-1));
+        assert!(same_mounts(std::process::id() as i32) && !same_mounts(pid), "an ended process shares nothing");
     }
 }
