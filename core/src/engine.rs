@@ -19,6 +19,8 @@ mod auto_english;
 pub use auto_english::AutoEvent;
 use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
+#[cfg(test)]
+mod kept_clear_tests;
 mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
@@ -883,7 +885,10 @@ impl PredJob {
             let words: Vec<&str> = unlearned_next.iter().map(|h| h.word.as_str()).collect();
             let n = words.iter().map(|w| w.chars().count()).max().unwrap_or(1);
             let key = tl.key_for_len(&next_q.before, n);
-            let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred(&words, &key))?.ok()?;
+            #[cfg(test)]
+            crate::tinylm::row_hook::fire(crate::tinylm::row_hook::At::LiveChecked);
+            // In the epoch the row was planned in, as below: an engine being freed or a trim moves the epoch without planning a newer row.
+            let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred_at(&words, &key, self.plan.epoch))?.ok()?;
             let mut out = HashMap::with_capacity(words.len());
             for (h, v) in unlearned_next.into_iter().zip(ll) {
                 let len = h.word.chars().count().max(1) as f64;
@@ -958,6 +963,8 @@ impl PredJob {
                 return None;
             }
             let key = tl.key_for_pred(before, n);
+            #[cfg(test)]
+            crate::tinylm::row_hook::fire(crate::tinylm::row_hook::At::LiveChecked);
             // On this thread only (no rerank pool) and in the row's own scratch; `None` when another row job holds it, or an engine cleared its left
             // text since the row was planned.
             let ll = crate::tinylm::rowpool::scope(None, || tl.ll_pred_at(&words, &key, self.plan.epoch))?.ok()?;
@@ -2465,7 +2472,36 @@ impl Drop for Engine {
         if let Some(m) = &self.tinylm {
             m.forget_pred_prefix();
         }
+        wipe(&mut self.left);
+        wipe(&mut self.left_full);
     }
+}
+
+/// docs/spec/privacy.md §5.2: empties a left text after overwriting its bytes; the allocation stays with the string.
+fn wipe(s: &mut String) {
+    let mut b = std::mem::take(s).into_bytes();
+    b.fill(0);
+    std::hint::black_box(&mut b);
+    b.clear();
+    *s = String::from_utf8(b).unwrap_or_default();
+}
+
+/// What is kept of the text across keys, in numbers (docs/spec/privacy.md §5.2), for the tests of the core and the hosts. Never in a shipping build
+/// (feature `kept-probe`, scripts/check-kept-probe.sh).
+#[cfg(any(test, feature = "kept-probe"))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptProbe {
+    /// `TinyLm::pred_epoch`; 0 without a small model.
+    pub epoch: u64,
+    /// Tokens of the prediction row's kept prefix.
+    pub tokens: usize,
+    /// Its token slots that are not zero.
+    pub token_slots: usize,
+    /// Numbers of its K, V and residual rows that are not zero.
+    pub values: usize,
+    /// Characters of `left_full`.
+    pub left_chars: usize,
 }
 
 /// One word of a pattern-decoded path, keeping the exact toned Bopomofo lexicon reading that won during decoding.
@@ -3806,10 +3842,13 @@ impl Engine {
 
     /// Every change of the small model: `left_full` was cut for the model loaded at `set_left_context` (its L, or the English word without
     /// one), so it goes with it; the next composition start sets it again (docs/spec/semantic-rerank.md §5.2). `left` and the recurrence set do not
-    /// depend on the model and stay.
+    /// depend on the model and stay. The old model may live on in other engines: the row's kept prefix goes first (docs/spec/privacy.md §5.2).
     fn set_tinylm(&mut self, model: Option<Arc<TinyLm>>) {
+        if let Some(old) = &self.tinylm {
+            old.forget_pred_prefix();
+        }
         self.tinylm = model;
-        self.left_full.clear();
+        wipe(&mut self.left_full);
         self.left_cut = false;
     }
 
@@ -4134,6 +4173,8 @@ impl Engine {
             }
         }
         let k = context_key(text);
+        wipe(&mut self.left);
+        wipe(&mut self.left_full);
         self.left = if k == crate::learn::SENTINEL { String::new() } else { k };
         (self.left_full, self.left_cut) = match self.tinylm.as_ref().and_then(|m| m.left_len()) {
             Some(l) => (last_chars(text, l), text.chars().nth(l).is_some()),
@@ -4152,10 +4193,11 @@ impl Engine {
     }
 
     /// Everything kept from the left text goes at once: `left`, `left_full`, `left_cut` and the recurrence set. The one place they are cleared
-    /// together (`clear_all`, the rule 22 pass-throughs, a key on an empty composition without a fresh left text); `set_tinylm` clears only `left_full`.
+    /// together (`clear_all`, the rule 22 pass-throughs, a call that leaves the composition empty, a key on an empty composition without a fresh left
+    /// text); `set_tinylm` clears only `left_full`.
     fn clear_left(&mut self) {
-        self.left.clear();
-        self.left_full.clear();
+        wipe(&mut self.left);
+        wipe(&mut self.left_full);
         // docs/spec/privacy.md §5.2: the prediction row's kept prefix (`TinyLm::forget_pred_prefix`) goes with the left text.
         if let Some(m) = &self.tinylm {
             m.forget_pred_prefix();
@@ -4164,6 +4206,32 @@ impl Engine {
         self.recur = RecurGrams::default();
         self.recur_gen = self.recur_gen.wrapping_add(1);
         self.clear_decode_caches();
+    }
+
+    /// docs/spec/privacy.md §5.2, the end of a call that sent text (`sent`) or left the composition empty: nothing kept across keys belongs to an open
+    /// composition any more. The prediction row's epoch moves on whatever is kept now, because a job that is waiting or running puts its rows back
+    /// later. Runs before `refresh_pred` plans the next row, which then belongs to the new epoch. A call that sent nothing and leaves the composition
+    /// open changes nothing here, so the next key can reuse the rows.
+    ///
+    /// An empty composition takes the left text with it, as the next key would (`key_timed`), but not one the shell has just set for the next key
+    /// (`left_fresh`: a setting may be sent in between), nor one a candidate window opened on an empty composition still reads.
+    pub(crate) fn close_call(&mut self, sent: bool) {
+        let empty = self.composition_empty();
+        if empty && !self.left_fresh && self.cands.is_none() {
+            self.clear_left();
+        } else if sent || empty {
+            if let Some(m) = &self.tinylm {
+                m.forget_pred_prefix();
+            }
+        }
+    }
+
+    /// `KeptProbe` of this engine and the small model it shares.
+    #[cfg(any(test, feature = "kept-probe"))]
+    #[doc(hidden)]
+    pub fn kept_probe(&self) -> KeptProbe {
+        let (tokens, token_slots, values) = self.tinylm.as_ref().map_or((0, 0, 0), |m| m.kept_counts());
+        KeptProbe { epoch: self.tinylm.as_ref().map_or(0, |m| m.pred_epoch()), tokens, token_slots, values, left_chars: self.left_full.chars().count() }
     }
 
     fn clear_decode_caches(&mut self) {
@@ -6804,8 +6872,8 @@ impl Engine {
 
     fn key_timed(&mut self, k: Key) -> Result<Output, EngineError> {
         // The shell reads the left text only before a key that may start a composition (a character key without modifiers or with Shift alone);
-        // other keys start one too (Ctrl+\ on an empty composition), and Backspace to empty or Esc on unfinished symbols alone leaves the text of an
-        // earlier composition, perhaps another app's. A key on an empty composition without a `set_left_context` since the last key forgets it.
+        // other keys start one too (Ctrl+\ on an empty composition). An earlier composition's text, perhaps another app's, went when that one ended
+        // (`close_call`), except under a window open on an empty composition: a key there without a `set_left_context` since the last key forgets it.
         if !std::mem::take(&mut self.left_fresh) && self.composition_empty() {
             self.clear_left();
         }
@@ -6868,6 +6936,9 @@ impl Engine {
             self.pred_chain = chain_before;
         }
         self.mixed_sweep();
+        if let Ok(o) = &r {
+            self.close_call(!o.commit.is_empty());
+        }
         match &mut r {
             Err(_) => self.clear_all(),
             Ok(o) if std::mem::take(&mut self.pred_dirty) => {
@@ -12072,12 +12143,18 @@ impl Engine {
                     return Ok(None);
                 }
                 let chosen = cands.list[first + index].0.clone();
-                return Ok(Some(self.commit_punct_popup_choice(&chosen)));
+                let o = self.commit_punct_popup_choice(&chosen);
+                self.close_call(!o.commit.is_empty());
+                return Ok(Some(o));
             }
             None => {}
         }
         if self.layout == Layout::Pinyin {
-            return Ok(self.pinyin_click(index));
+            let o = self.pinyin_click(index);
+            if let Some(o) = &o {
+                self.close_call(!o.commit.is_empty());
+            }
+            return Ok(o);
         }
         self.cap_snapshot();
         let Some(c) = &self.cands else {
@@ -12096,6 +12173,9 @@ impl Engine {
             self.pred_dirty = false;
             let mut r = self.choose_pred(index).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
             self.mixed_sweep();
+            if let Ok(o) = &r {
+                self.close_call(!o.commit.is_empty());
+            }
             if r.is_err() {
                 self.clear_all();
             } else if std::mem::take(&mut self.pred_dirty) {
@@ -12116,12 +12196,17 @@ impl Engine {
             return Ok(None);
         }
         if self.layout == Layout::Flypy {
-            return self.flypy_choose(first + index).map(Some);
+            let o = self.flypy_choose(first + index)?;
+            self.close_call(!o.commit.is_empty());
+            return Ok(Some(o));
         }
         self.pred_dirty = false;
         // The frozen head (composition-cap) is part of the pick, before the row is recomputed from the path.
         let mut r = self.choose(first + index).and_then(|()| self.chosen()).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
         self.mixed_sweep();
+        if let Ok(o) = &r {
+            self.close_call(!o.commit.is_empty());
+        }
         if r.is_err() {
             self.clear_all();
         } else if std::mem::take(&mut self.pred_dirty) {

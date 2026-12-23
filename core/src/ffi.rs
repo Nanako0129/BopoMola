@@ -192,9 +192,20 @@ fn to_c(o: Output) -> Option<*mut ShanjieOutput> {
     Some(Box::into_raw(Box::new(OwnedOutput { out, _strings: strings, _ptrs: ptrs })).cast())
 }
 
+/// `emit_open` for every function that may send text or empty the composition outside `Engine::key` and `Engine::pick`, which close their own call
+/// before they plan the prediction row (`Engine::close_call`, docs/spec/privacy.md §5.2).
+///
+/// # Safety
+/// As `emit_open`.
+unsafe fn emit(e: &mut Engine, o: Output, out: *mut *mut ShanjieOutput) -> i32 {
+    e.close_call(!o.commit.is_empty());
+    // SAFETY: forwarded caller contract.
+    unsafe { emit_open(o, out) }
+}
+
 /// # Safety
 /// `out` is NULL or valid for one pointer write; `o` came from the engine.
-unsafe fn emit(o: Output, out: *mut *mut ShanjieOutput) -> i32 {
+unsafe fn emit_open(o: Output, out: *mut *mut ShanjieOutput) -> i32 {
     match to_c(o) {
         Some(p) => {
             // SAFETY: `out` was checked non-NULL by `clear_out` in the caller.
@@ -465,7 +476,7 @@ pub unsafe extern "C" fn shanjie_engine_key(
                 #[cfg(test)]
                 tests::inject(&o);
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit_open(o, out) }
             }
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -518,7 +529,7 @@ pub unsafe extern "C" fn shanjie_engine_insert_symbol(
         match e.insert_symbol(sym) {
             Ok(Some(o)) => {
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit(e, o, out) }
             }
             Ok(None) => SHANJIE_ERR_INVALID,
             Err(_) => SHANJIE_ERR_INTERNAL,
@@ -554,7 +565,7 @@ pub unsafe extern "C" fn shanjie_engine_pick(
         match e.pick(index as usize) {
             Ok(Some(o)) => {
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit_open(o, out) }
             }
             Ok(None) => SHANJIE_ERR_INVALID,
             Err(_) => SHANJIE_ERR_INTERNAL,
@@ -587,9 +598,10 @@ pub unsafe extern "C" fn shanjie_engine_reset(
             _ => return SHANJIE_ERR_INVALID,
         };
         // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
-        let o = unsafe { &mut (*engine).0 }.reset(mode);
+        let e = unsafe { &mut (*engine).0 };
+        let o = e.reset(mode);
         // SAFETY: `out` checked non-NULL above.
-        unsafe { emit(o, out) }
+        unsafe { emit(e, o, out) }
     });
     if rc == SHANJIE_ERR_INTERNAL {
         // SAFETY: forwarded caller contract.
@@ -659,7 +671,7 @@ pub unsafe extern "C" fn shanjie_engine_set_profile(
                 #[cfg(test)]
                 tests::inject(&o);
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit(e, o, out) }
             }
             Err(EngineError::LoadFailed) => SHANJIE_ERR_LOAD,
             Err(EngineError::Internal) => SHANJIE_ERR_INTERNAL,
@@ -784,7 +796,7 @@ pub unsafe extern "C" fn shanjie_engine_set_demote(
                 #[cfg(test)]
                 tests::inject(&o);
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit(e, o, out) }
             }
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -822,7 +834,7 @@ pub unsafe extern "C" fn shanjie_engine_set_prediction(
                 #[cfg(test)]
                 tests::inject(&o);
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit(e, o, out) }
             }
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -859,7 +871,7 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_vertical(
         let e = unsafe { &mut (*engine).0 };
         match e.set_candidate_vertical(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -893,7 +905,7 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_forward(
         let e = unsafe { &mut (*engine).0 };
         match e.set_candidate_forward(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -949,7 +961,7 @@ pub unsafe extern "C" fn shanjie_engine_set_shuangpin_scheme(
         let e = unsafe { &mut (*engine).0 };
         match e.set_shuangpin_scheme(scheme_id) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INVALID,
         }
     });
@@ -990,7 +1002,7 @@ pub unsafe extern "C" fn shanjie_engine_set_shuangpin_custom(
         let e = unsafe { &mut (*engine).0 };
         match e.set_shuangpin_custom(slice) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INVALID,
         }
     });
@@ -1024,7 +1036,7 @@ pub unsafe extern "C" fn shanjie_engine_set_ctrl_punct(
         let e = unsafe { &mut (*engine).0 };
         match e.set_ctrl_punct(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1059,7 +1071,7 @@ pub unsafe extern "C" fn shanjie_engine_set_symbol_menu(
         let e = unsafe { &mut (*engine).0 };
         match e.set_symbol_menu_enabled(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1091,7 +1103,7 @@ pub unsafe extern "C" fn shanjie_engine_set_space_behavior(
         let e = unsafe { &mut (*engine).0 };
         match e.set_space_behavior(behavior) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(Some(o)) => unsafe { emit(e, o, out) },
             Ok(None) => SHANJIE_ERR_INVALID,
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -1124,7 +1136,7 @@ pub unsafe extern "C" fn shanjie_engine_set_key_scheme(
         let e = unsafe { &mut (*engine).0 };
         match e.set_key_scheme(scheme) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(Some(o)) => unsafe { emit(e, o, out) },
             Ok(None) => SHANJIE_ERR_INVALID,
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -1160,7 +1172,7 @@ pub unsafe extern "C" fn shanjie_engine_set_vertical_expand(
         let e = unsafe { &mut (*engine).0 };
         match e.set_vertical_expand(on == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1191,7 +1203,7 @@ pub unsafe extern "C" fn shanjie_engine_page(
         let e = unsafe { &mut (*engine).0 };
         match e.page(delta) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(Some(o)) => unsafe { emit_open(o, out) },
             Ok(None) => SHANJIE_ERR_INVALID,
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -1224,7 +1236,7 @@ pub unsafe extern "C" fn shanjie_engine_set_punct_layout(
         let e = unsafe { &mut (*engine).0 };
         match e.set_punct_layout(layout) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(Some(o)) => unsafe { emit(e, o, out) },
             Ok(None) => SHANJIE_ERR_INVALID,
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -1255,7 +1267,7 @@ pub unsafe extern "C" fn shanjie_engine_set_full_width(engine: *mut ShanjieEngin
         let e = unsafe { &mut (*engine).0 };
         match e.set_full_width(on == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1304,7 +1316,7 @@ pub unsafe extern "C" fn shanjie_engine_set_half_punct(
         let e = unsafe { &mut (*engine).0 };
         match e.set_half_punct(mask) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(Some(o)) => unsafe { emit(o, out) },
+            Ok(Some(o)) => unsafe { emit(e, o, out) },
             Ok(None) => SHANJIE_ERR_INVALID,
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -1342,7 +1354,7 @@ pub unsafe extern "C" fn shanjie_engine_set_abbreviation(
                 #[cfg(test)]
                 tests::inject(&o);
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit(e, o, out) }
             }
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -1382,7 +1394,7 @@ pub unsafe extern "C" fn shanjie_engine_set_candidate_length_cap(
                 #[cfg(test)]
                 tests::inject(&o);
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit(e, o, out) }
             }
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -1419,7 +1431,7 @@ pub unsafe extern "C" fn shanjie_engine_set_english(
         let e = unsafe { &mut (*engine).0 };
         match e.set_english(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1454,7 +1466,7 @@ pub unsafe extern "C" fn shanjie_engine_set_english_overwrite(
         let e = unsafe { &mut (*engine).0 };
         match e.set_english_overwrite(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1488,7 +1500,7 @@ pub unsafe extern "C" fn shanjie_engine_set_english_raw_preedit(
         let e = unsafe { &mut (*engine).0 };
         match e.set_english_raw_preedit(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1543,7 +1555,7 @@ pub unsafe extern "C" fn shanjie_engine_set_fuzzy(
         let e = unsafe { &mut (*engine).0 };
         match e.set_fuzzy(flags) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1578,7 +1590,7 @@ pub unsafe extern "C" fn shanjie_engine_set_tone3(
         let e = unsafe { &mut (*engine).0 };
         match e.set_tone3(on == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1614,7 +1626,7 @@ pub unsafe extern "C" fn shanjie_engine_set_english_key_order(
         let e = unsafe { &mut (*engine).0 };
         match e.set_english_key_order(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1649,7 +1661,7 @@ pub unsafe extern "C" fn shanjie_engine_set_english_reversal_guard(
         let e = unsafe { &mut (*engine).0 };
         match e.set_english_reversal_guard(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1685,7 +1697,7 @@ pub unsafe extern "C" fn shanjie_engine_set_digit_reorder_zhuyin_first(
         let e = unsafe { &mut (*engine).0 };
         match e.set_digit_reorder_zhuyin_first(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1720,7 +1732,7 @@ pub unsafe extern "C" fn shanjie_engine_set_english_auto(
         let e = unsafe { &mut (*engine).0 };
         match e.set_english_auto(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1752,7 +1764,7 @@ pub unsafe extern "C" fn shanjie_engine_set_ascii(engine: *mut ShanjieEngine, on
         let e = unsafe { &mut (*engine).0 };
         match e.set_ascii(on == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1888,7 +1900,7 @@ pub unsafe extern "C" fn shanjie_engine_set_rerank(engine: *mut ShanjieEngine, e
         let e = unsafe { &mut (*engine).0 };
         match e.set_rerank(enabled == 1) {
             // SAFETY: `out` checked non-NULL above.
-            Ok(o) => unsafe { emit(o, out) },
+            Ok(o) => unsafe { emit(e, o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -1920,7 +1932,7 @@ pub unsafe extern "C" fn shanjie_engine_set_rerank_level(engine: *mut ShanjieEng
                 #[cfg(test)]
                 tests::inject(&o);
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit(e, o, out) }
             }
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
@@ -2062,7 +2074,7 @@ pub unsafe extern "C" fn shanjie_engine_rerank_apply(
                 #[cfg(test)]
                 tests::inject(&o);
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit_open(o, out) }
             }
             Ok(None) => SHANJIE_NO_CHANGE,
             Err(_) => SHANJIE_ERR_INTERNAL,
@@ -2212,7 +2224,7 @@ pub unsafe extern "C" fn shanjie_engine_pred_apply(
                 #[cfg(test)]
                 tests::inject(&o);
                 // SAFETY: `out` checked non-NULL above.
-                unsafe { emit(o, out) }
+                unsafe { emit_open(o, out) }
             }
             Ok(None) => SHANJIE_NO_CHANGE,
             Err(_) => SHANJIE_ERR_INTERNAL,
@@ -2272,9 +2284,26 @@ pub unsafe extern "C" fn shanjie_engine_pred_catch_ups(engine: *mut ShanjieEngin
     })
 }
 
+/// A handle on an engine made in Rust, for the core's tests; `shanjie_engine_free` frees it.
+#[cfg(test)]
+pub(crate) fn from_engine(e: Engine) -> *mut ShanjieEngine {
+    Box::into_raw(Box::new(ShanjieEngine(e)))
+}
+
+/// Numbers only, for the hosts' tests (`Engine::kept_probe`). Not in the C ABI and never in a shipping build (feature `kept-probe`).
+///
+/// # Safety
+/// `engine` is a live handle owned by the calling thread (docs/spec/c-abi.md §1).
+#[cfg(any(test, feature = "kept-probe"))]
+pub unsafe fn kept_probe(engine: *const ShanjieEngine) -> crate::engine::KeptProbe {
+    // SAFETY: forwarded caller contract.
+    unsafe { &(*engine).0 }.kept_probe()
+}
+
 /// Release cached working memory and rebuildable caches without disturbing active composition,
 /// user context, candidates, prediction row, learner, pending async jobs, or generation counters
-/// (docs/spec/c-abi.md §4.3, §5.4, SEC-3A-03). Does not call `discard(engine)` on code 4.
+/// (docs/spec/c-abi.md §4.3, §5.4, SEC-3A-03). A prediction row job planned before the call no longer runs the small model
+/// (docs/spec/privacy.md §5.2): its row keeps the order it would have without one. Does not call `discard(engine)` on code 4.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle owned by the calling thread (docs/spec/c-abi.md §1).

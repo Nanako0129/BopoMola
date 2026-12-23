@@ -1,0 +1,735 @@
+//! docs/spec/privacy.md §5.2: the prediction row's kept prefix belongs to one open composition. Every way a composition ends or sends text takes it, also
+//! from a row job that is waiting or running at that moment; a key that does neither keeps it. The shipped lexicon and models, one engine at a time (the
+//! engines share one model, as the App's do).
+use super::*;
+use crate::ffi::*;
+use crate::tinylm::row_hook::{self, At};
+use std::cell::{Cell, RefCell};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+}
+
+fn shared() -> &'static Shared {
+    static S: OnceLock<Shared> = OnceLock::new();
+    S.get_or_init(|| {
+        let mut e = Engine::new(&root().join("data/lexicon"), Layout::Standard).unwrap();
+        e.load_lm(&root().join("data/lm/bigram.sjlm")).unwrap();
+        e.load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
+        e.share().unwrap()
+    })
+}
+
+/// The model and its epoch are shared: one test at a time, with no hook left over from a failed one.
+fn alone() -> MutexGuard<'static, ()> {
+    static L: Mutex<()> = Mutex::new(());
+    let g = L.lock().unwrap_or_else(|e| e.into_inner());
+    row_hook::clear();
+    g
+}
+
+/// The row computed off the key path and ordered by the small model.
+fn app_in(layout: Layout) -> Engine {
+    let mut e = Engine::new_shared(shared(), layout, None).unwrap();
+    e.set_english(true).unwrap();
+    e.set_demote(true).unwrap();
+    e.set_rerank(true).unwrap();
+    e.set_prediction(true).unwrap();
+    e.set_pred_async(true);
+    e.set_pred_model(true);
+    e
+}
+
+fn app() -> Engine {
+    app_in(Layout::Standard)
+}
+
+fn model(e: &Engine) -> Arc<TinyLm> {
+    e.tinylm.clone().expect("premise: the small model")
+}
+
+fn k(kind: KeyKind) -> Key {
+    Key::new(kind)
+}
+
+fn symbol(c: char) -> Key {
+    Key::ch(Layout::Standard.key_of_symbol(c).expect("symbol has a key"), 0)
+}
+
+fn keys_of(syl: &str) -> Vec<Key> {
+    let mut v: Vec<Key> = Vec::new();
+    let mut toned = false;
+    for c in syl.chars() {
+        match Layout::Standard.key_of_tone(c) {
+            Some(t) => {
+                v.push(Key::ch(t, 0));
+                toned = true;
+            }
+            None => v.push(symbol(c)),
+        }
+    }
+    if !toned {
+        v.push(k(KeyKind::Space));
+    }
+    v
+}
+
+fn press(e: &mut Engine, keys: &[Key]) -> Output {
+    let mut o = None;
+    for &key in keys {
+        o = Some(e.key(key).unwrap());
+    }
+    o.expect("at least one key")
+}
+
+/// 40 units of ordinary text.
+fn long_text() -> Vec<String> {
+    let text = "今天天氣很好我們一起去公園散步然後回家吃飯看電視睡覺明天還要上班所以早點休息不要熬夜";
+    let syls = shared().lex_core.to_syllables(text).expect("premise: the lexicon reads the text");
+    assert!(syls.len() >= 40, "premise: {} units", syls.len());
+    syls.iter().map(|s| s.to_string()).collect()
+}
+
+/// Fills the row's cache directly and checks that it holds something.
+fn fill(m: &TinyLm) {
+    m.ll_pred(&["天氣", "我們"], &m.key_for_pred("今天下午我們一起去", 2)).unwrap().unwrap();
+    let (tokens, slots, values) = m.kept_counts();
+    assert!(tokens > 0 && slots > 0 && values > 0, "premise: the row's cache holds a prefix");
+}
+
+fn assert_gone(m: &TinyLm, what: &str) {
+    assert_eq!(m.kept_counts(), (0, 0, 0), "{what}: (kept tokens, token slots not zero, row numbers not zero)");
+}
+
+/// The row job of the last key, with the rerank job (which has the model first) out of the way.
+fn row_job(e: &mut Engine) -> PredJob {
+    drop(e.take_rerank_job());
+    e.take_pred_job().expect("premise: a row job")
+}
+
+// ---------- every exit of the core ----------
+
+struct Exit {
+    name: &'static str,
+    layout: Layout,
+    setup: fn(&mut Engine),
+    exit: fn(&mut Option<Engine>),
+    /// The composition is still open afterwards.
+    stays_open: bool,
+}
+
+fn typed(e: &mut Engine, syls: &[&str]) {
+    for s in syls {
+        press(e, &keys_of(s));
+    }
+}
+
+fn exits() -> Vec<Exit> {
+    fn one(name: &'static str, setup: fn(&mut Engine), exit: fn(&mut Option<Engine>)) -> Exit {
+        Exit { name, layout: Layout::Standard, setup, exit, stays_open: false }
+    }
+    fn key(e: &mut Option<Engine>, kind: KeyKind) {
+        e.as_mut().unwrap().key(k(kind)).unwrap();
+    }
+    fn two(e: &mut Engine) {
+        typed(e, &["ㄇㄧㄥˊ", "ㄊㄧㄢ"]);
+    }
+    fn letters(e: &mut Engine) {
+        press(e, &[Key::ch('n', 0), Key::ch('i', 0)]);
+    }
+    vec![
+        one("Enter", two, |e| key(e, KeyKind::Enter)),
+        one("the composition reaches its limit", |e| {
+            for s in long_text().iter().cycle().take(MAX_SYLLABLES - 1) {
+                press(e, &keys_of(s));
+            }
+        }, |e| {
+            let o = press(e.as_mut().unwrap(), &keys_of("ㄇㄧㄥˊ"));
+            assert!(!o.commit.is_empty(), "premise: sent");
+        }),
+        one("Esc on a composition", two, |e| key(e, KeyKind::Esc)),
+        one("reset, discard", two, |e| drop(e.as_mut().unwrap().reset(ResetMode::Discard))),
+        one("reset, commit", two, |e| drop(e.as_mut().unwrap().reset(ResetMode::Commit))),
+        one("reset, commit what is finished", two, |e| drop(e.as_mut().unwrap().reset(ResetMode::CommitFinished))),
+        one("a key passed on from an empty composition", |_| {}, |e| {
+            assert!(!e.as_mut().unwrap().key(k(KeyKind::Space)).unwrap().handled, "premise: passed on");
+        }),
+        one("a symbol inserted into an empty composition", |_| {}, |e| {
+            assert_eq!(e.as_mut().unwrap().insert_symbol("★").unwrap().unwrap().commit, "★");
+        }),
+        one("the left text set empty", |_| {}, |e| e.as_mut().unwrap().set_left_context("")),
+        one("the engine is freed", two, |e| drop(e.take())),
+        one("Backspace over the last symbol", |e| drop(press(e, &[symbol('ㄇ')])), |e| key(e, KeyKind::Backspace)),
+        one("Backspace over the last unit", |e| typed(e, &["ㄇㄧㄥˊ"]), |e| key(e, KeyKind::Backspace)),
+        one("Backspace over the last letter of an English run", |e| {
+            press(e, &[Key::ch('a', MOD_SHIFT)]);
+            assert!(!e.run.is_empty() && e.syls.is_empty(), "premise: an English run only");
+        }, |e| key(e, KeyKind::Backspace)),
+        one("Backspace over the last key of a digit run", |e| {
+            press(e, &[Key::ch('1', 0), Key::ch('2', 0)]);
+            press(e, &[k(KeyKind::Backspace)]);
+            assert!(!e.composition_empty(), "premise: still open");
+        }, |e| key(e, KeyKind::Backspace)),
+        one("Esc on unfinished symbols alone", |e| drop(press(e, &[symbol('ㄇ'), symbol('ㄧ')])), |e| key(e, KeyKind::Esc)),
+        Exit { name: "another small model", stays_open: true, ..one("", two, |e| {
+            e.as_mut().unwrap().load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
+        }) },
+        Exit { name: "a trim", stays_open: true, ..one("", two, |e| e.as_mut().unwrap().trim_memory()) },
+        Exit { name: "the front of a long composition is sent by a key", stays_open: true, ..one("", |e| {
+            e.set_key_scheme(1).unwrap();
+            for s in long_text().iter().take(MS_MAX_SYLLABLES) {
+                assert!(press(e, &keys_of(s)).commit.is_empty(), "premise: not sent yet");
+            }
+        }, |e| {
+            let o = press(e.as_mut().unwrap(), &keys_of("ㄇㄧㄥˊ"));
+            assert!(!o.commit.is_empty() && !o.preedit.is_empty(), "premise: the front is sent, the rest stays");
+        }) },
+        Exit { layout: Layout::Flypy, ..one("Backspace over the last letter, double Pinyin", |e| drop(press(e, &[Key::ch('n', 0)])), |e| key(e, KeyKind::Backspace)) },
+        Exit { layout: Layout::Flypy, ..one("Esc, double Pinyin", letters, |e| key(e, KeyKind::Esc)) },
+        Exit { layout: Layout::Flypy, ..one("another double Pinyin scheme", letters, |e| drop(e.as_mut().unwrap().set_shuangpin_scheme(1).unwrap())) },
+        Exit { layout: Layout::Pinyin, ..one("Backspace over the last letter, Pinyin", |e| drop(press(e, &[Key::ch('n', 0)])), |e| key(e, KeyKind::Backspace)) },
+        Exit { layout: Layout::Pinyin, ..one("Esc, Pinyin", letters, |e| key(e, KeyKind::Esc)) },
+    ]
+}
+
+/// Every exit takes the kept rows, turns away a job planned before it, and, when the composition is closed, takes the left text.
+#[test]
+fn every_exit_takes_the_kept_rows_and_turns_a_waiting_job_away() {
+    let _one = alone();
+    for x in exits() {
+        let mut e = app_in(x.layout);
+        let m = model(&e);
+        e.set_left_context("昨天看到的反映");
+        (x.setup)(&mut e);
+        assert!(x.name.contains("set empty") || x.name.contains("empty composition") || !e.composition_empty(), "{}: premise: composing", x.name);
+        fill(&m);
+        let planned = m.pred_epoch();
+        let mut e = Some(e);
+        (x.exit)(&mut e);
+        assert_gone(&m, x.name);
+        assert_ne!(m.pred_epoch(), planned, "{}: the epoch moved", x.name);
+        assert!(m.ll_pred_at(&["天氣", "我們"], &m.key_for_pred("今天下午我們一起去", 2), planned).is_none(), "{}: a job planned before does not score", x.name);
+        assert_gone(&m, x.name);
+        if let Some(e) = &e {
+            assert_eq!(!e.composition_empty(), x.stays_open, "{}: premise: whether the composition stays open", x.name);
+            if !x.stays_open {
+                assert_eq!((e.left.as_str(), e.left_full.as_str(), e.recur.len()), ("", "", 0), "{}: the left text is gone at once", x.name);
+            }
+        }
+    }
+}
+
+/// The same exits while a job holds the row's scratch, with the prefix computed and not kept yet: it keeps nothing when it is done.
+#[test]
+fn every_exit_takes_the_rows_of_a_running_job() {
+    let _one = alone();
+    for x in exits() {
+        let mut e = app_in(x.layout);
+        let m = model(&e);
+        e.set_left_context("昨天看到的反映");
+        (x.setup)(&mut e);
+        fill(&m);
+        // Held here as well, so that the engine is not freed inside the job by anything but the exit that frees it.
+        let e = Rc::new(RefCell::new(Some(e)));
+        let inside = e.clone();
+        row_hook::set(At::PrefixComputed, move || (x.exit)(&mut inside.borrow_mut()));
+        let r = m.ll_pred(&["天氣", "我們"], &m.key_for_pred("今天下午我們一起去公園散步", 2));
+        assert!(!row_hook::is_set(At::PrefixComputed) && r.is_some_and(|r| r.is_ok()), "{}: premise: the exit ran inside the job", x.name);
+        assert_gone(&m, x.name);
+    }
+}
+
+/// A prefix that got shorter leaves the longer one's last rows behind it, and a job stopped by a panic has written rows of no kept length: both are
+/// cleared to the last number.
+#[test]
+fn rows_past_the_kept_length_are_cleared_too() {
+    let _one = alone();
+    let e = app();
+    let m = model(&e);
+    let words = ["天氣", "我們"];
+    let (long, short) = (m.key_for_pred("今天下午我們一起去公園散步", 2), m.key_for_pred("昨天", 2));
+    m.forget_pred_prefix();
+    m.ll_pred(&words, &short).unwrap().unwrap();
+    let (short_tokens, _, short_values) = m.kept_counts();
+    m.ll_pred(&words, &long).unwrap().unwrap();
+    m.ll_pred(&words, &short).unwrap().unwrap();
+    let (tokens, _, values) = m.kept_counts();
+    assert!(tokens == short_tokens && values > short_values, "premise: the longer prefix's rows are still there ({values} against {short_values})");
+    m.forget_pred_prefix();
+    assert_gone(&m, "a shorter prefix over a longer one");
+
+    row_hook::set(At::PrefixComputed, || panic!("stopped part way"));
+    let stopped = catch_unwind(AssertUnwindSafe(|| m.ll_pred(&words, &long)));
+    assert!(stopped.is_err(), "premise: the job stopped");
+    assert_gone(&m, "a job stopped part way");
+}
+
+// ---------- real row jobs ----------
+
+/// The states a real row job is planned in, each left by one call.
+fn job_cases() -> Vec<(&'static str, fn(&mut Engine), fn(&mut Engine))> {
+    vec![
+        ("Backspace over the last symbol", |e| drop(press(e, &[symbol('ㄇ')])), |e| drop(press(e, &[k(KeyKind::Backspace)]))),
+        ("Backspace over the last unit", |e| typed(e, &["ㄇㄧㄥˊ"]), |e| drop(press(e, &[k(KeyKind::Backspace)]))),
+        ("Esc on unfinished symbols alone", |e| drop(press(e, &[symbol('ㄇ'), symbol('ㄧ')])), |e| drop(press(e, &[k(KeyKind::Esc)]))),
+        ("Enter", |e| typed(e, &["ㄇㄧㄥˊ"]), |e| drop(press(e, &[k(KeyKind::Enter)]))),
+        ("a trim", |e| typed(e, &["ㄇㄧㄥˊ"]), |e| e.trim_memory()),
+    ]
+}
+
+#[test]
+fn a_row_job_of_a_composition_that_ended_neither_scores_nor_keeps() {
+    let _one = alone();
+    for (name, setup, exit) in job_cases() {
+        let m = model(&app());
+        // Control: left alone, the job scores and keeps its prefix.
+        let mut e = app();
+        e.set_left_context("我想");
+        setup(&mut e);
+        assert!(row_job(&mut e).run().model_scored() && m.pred_kept_len() > 0, "{name}: premise: the job scores");
+        drop(e);
+
+        // Waiting.
+        let mut e = app();
+        e.set_left_context("我想");
+        setup(&mut e);
+        let job = row_job(&mut e);
+        exit(&mut e);
+        drop(e.take_rerank_job());
+        assert!(!job.run().model_scored(), "{name}: a waiting job does not score");
+        assert_gone(&m, name);
+
+        // Running.
+        let mut e = app();
+        e.set_left_context("我想");
+        setup(&mut e);
+        let job = row_job(&mut e);
+        let e = Rc::new(RefCell::new(e)); // held here as well: the engine is not freed inside the job
+        let inside = e.clone();
+        row_hook::set(At::PrefixComputed, move || exit(&mut inside.borrow_mut()));
+        drop(job.run());
+        assert!(!row_hook::is_set(At::PrefixComputed), "{name}: premise: ended while the job ran");
+        assert_gone(&m, name);
+    }
+}
+
+/// Microsoft Bopomofo keys: three times in a row the front of a long composition is sent while a job waits, and once while one runs. The next row, planned
+/// by the same key, still has the model's order, and it is the row of an engine that was given the sent text as its left text.
+#[test]
+fn sending_the_front_of_a_long_composition_drops_the_rows_and_orders_the_next_one() {
+    let _one = alone();
+    for running in [false, true] {
+        let mut e = app();
+        let m = model(&e);
+        e.set_key_scheme(1).unwrap();
+        e.set_left_context("昨天");
+        let (mut sent, mut compared, mut left) = (0, 0, String::from("昨天"));
+        for syl in long_text() {
+            let keys = keys_of(&syl);
+            let (last, first) = keys.split_last().unwrap();
+            // The kept rows come from the key before; the job of the last key before the send is held.
+            drop(row_job_if_any(&mut e).map(|j| j.run()));
+            press(&mut e, first);
+            let job = row_job_if_any(&mut e);
+            let (o, waiting);
+            if running && job.is_some() {
+                let cell = Rc::new((RefCell::new(None), RefCell::new(Some(e))));
+                let (c, last) = (cell.clone(), *last);
+                row_hook::set(At::PrefixComputed, move || {
+                    let mut g = c.1.borrow_mut();
+                    *c.0.borrow_mut() = Some(g.as_mut().unwrap().key(last).unwrap());
+                });
+                drop(job.unwrap().run());
+                row_hook::clear();
+                e = cell.1.borrow_mut().take().unwrap();
+                let ran = cell.0.borrow_mut().take();
+                o = match ran {
+                    Some(o) => o,
+                    None => e.key(last).unwrap(), // the job did not reach the model
+                };
+                waiting = None;
+            } else {
+                o = e.key(*last).unwrap();
+                waiting = job;
+            }
+            if o.commit.is_empty() {
+                continue;
+            }
+            sent += 1;
+            left.push_str(&o.commit);
+            assert!(!e.composition_empty(), "premise: the rest stays");
+            assert_gone(&m, "the front was sent");
+            let next = row_job(&mut e);
+            if let Some(j) = waiting {
+                assert!(!j.run().model_scored(), "a job planned before the send does not score");
+                assert_gone(&m, "a job planned before the send");
+            }
+            let r = next.run();
+            assert!(r.model_scored(), "send {sent}: the row planned by the sending key is ordered by the model");
+            let row = e.apply_pred_job(r).unwrap().expect("the row").candidates;
+
+            let mut other = app();
+            other.set_key_scheme(1).unwrap();
+            other.set_left_context(&left);
+            for s in e.syls.clone() {
+                press(&mut other, &keys_of(&s));
+            }
+            if other.display == e.display {
+                let r = row_job(&mut other).run();
+                assert!(r.model_scored());
+                assert_eq!(other.apply_pred_job(r).unwrap().expect("the row").candidates, row, "send {sent}: the same row as an engine that starts there");
+                compared += 1;
+            }
+        }
+        assert!(sent >= 3 && compared > 0, "premise: three sends and a comparison, got {sent} and {compared}");
+    }
+}
+
+fn row_job_if_any(e: &mut Engine) -> Option<PredJob> {
+    drop(e.take_rerank_job());
+    e.take_pred_job()
+}
+
+/// A pick from the prediction row can send the front too (`apply_pred_at`), and it closes its call before it plans the next row.
+#[test]
+fn a_pick_that_sends_the_front_drops_the_rows_and_orders_the_next_one() {
+    let _one = alone();
+    let mut e = app();
+    let m = model(&e);
+    e.set_key_scheme(1).unwrap();
+    for syl in long_text().iter().take(MS_MAX_SYLLABLES) {
+        press(&mut e, &keys_of(syl));
+    }
+    press(&mut e, &[symbol('ㄇ'), symbol('ㄧ'), symbol('ㄥ')]);
+    let r = row_job(&mut e).run();
+    let o = e.apply_pred_job(r).unwrap().expect("the row");
+    fill(&m);
+    let i = o.candidates.iter().position(|w| w == "明天").unwrap_or_else(|| panic!("premise: 明天 in {:?}", o.candidates));
+    let o = e.pick(i).unwrap().unwrap();
+    assert!(!o.commit.is_empty() && !o.preedit.is_empty(), "premise: the front is sent, the rest stays");
+    assert_gone(&m, "a pick that sent the front");
+    assert!(row_job(&mut e).run().model_scored(), "the row planned by the pick is ordered by the model");
+}
+
+// ---------- the chained next-word row ----------
+
+/// An engine with the row's 明天 just picked, and the next words' job in the caller's hands.
+fn chained() -> (Engine, PredJob) {
+    let mut e = app();
+    e.set_left_context("我想");
+    press(&mut e, &[symbol('ㄇ'), symbol('ㄧ'), symbol('ㄥ')]);
+    let r = row_job(&mut e).run();
+    let o = e.apply_pred_job(r).unwrap().expect("the row");
+    let i = o.candidates.iter().position(|w| w == "明天").unwrap_or_else(|| panic!("premise: 明天 in {:?}", o.candidates));
+    e.pick(i).unwrap().unwrap();
+    let job = row_job(&mut e);
+    assert!(e.pred_chain && job.plan.qs.iter().any(|q| q.group == PGroup::Next), "premise: a next-word job");
+    (e, job)
+}
+
+#[test]
+fn a_chained_row_left_alone_scores_and_keeps_its_prefix() {
+    let _one = alone();
+    let (e, job) = chained();
+    let before = model(&e).pred_kept_len();
+    assert!(job.run().model_scored() && model(&e).pred_kept_len() > before, "the longer text of the pick is kept");
+}
+
+#[test]
+fn a_chained_row_planned_before_the_engine_is_freed_does_not_score() {
+    let _one = alone();
+    let other = app(); // keeps the model
+    let (e, job) = chained();
+    drop(e);
+    assert!(!job.run().model_scored());
+    assert_gone(&model(&other), "a next-word job after its engine");
+}
+
+#[test]
+fn a_chained_row_planned_before_a_trim_does_not_score() {
+    let _one = alone();
+    let (mut e, job) = chained();
+    e.trim_memory();
+    assert!(!job.run().model_scored());
+    assert_gone(&model(&e), "a next-word job after a trim");
+}
+
+#[test]
+fn a_clear_between_the_live_check_and_the_epoch_check_stops_a_chained_row() {
+    let _one = alone();
+    let (e, job) = chained();
+    let m = model(&e);
+    let e = Rc::new(RefCell::new(e)); // held here as well: the engine is not freed inside the job
+    let inside = e.clone();
+    row_hook::set(At::LiveChecked, move || inside.borrow_mut().set_left_context(""));
+    assert!(!job.run().model_scored());
+    assert!(!row_hook::is_set(At::LiveChecked), "premise: cleared after the live check");
+    assert_gone(&m, "a next-word job cleared part way");
+}
+
+// ---------- the left text of a closed composition ----------
+
+/// A left text the shell has just set for the next key survives the settings it sends in between, and that key reads it.
+#[test]
+fn settings_between_the_left_text_and_the_first_key_do_not_take_it() {
+    let _one = alone();
+    // ㄈㄢˇ ㄧㄥˋ is 反映 or 反應 by the left text (docs/spec/decoder.md §4.6).
+    let first = |between: bool| {
+        // SAFETY: a live handle made and freed here; every output is freed once.
+        unsafe {
+            let e = open(Layout::Standard);
+            let left = std::ffi::CString::new("他沒有反映這件事，我會反映").unwrap();
+            assert_eq!(shanjie_engine_set_left_context(e, left.as_ptr()), SHANJIE_OK);
+            if between {
+                let mut o = std::ptr::null_mut();
+                assert_eq!(shanjie_engine_set_profile(e, 0, &mut o), SHANJIE_OK);
+                shanjie_output_free(o);
+                assert_eq!(shanjie_engine_set_full_width(e, 0, &mut o), SHANJIE_OK);
+                shanjie_output_free(o);
+            }
+            let kept = kept_probe(e).left_chars;
+            let mut seen = Vec::new();
+            for key in ["ㄈㄢˇ", "ㄧㄥˋ"].iter().flat_map(|s| keys_of(s)) {
+                seen.push(call_key(e, key).preedit);
+            }
+            shanjie_engine_free(e);
+            (kept, seen)
+        }
+    };
+    let (kept, seen) = first(true);
+    assert!(kept > 0, "the left text is still there for the first key");
+    assert_eq!((kept, seen), first(false));
+}
+
+/// A symbol window opened on an empty composition still reads the left text at the pick, as before.
+#[test]
+fn a_window_on_an_empty_composition_keeps_the_left_text() {
+    let _one = alone();
+    let mut e = app();
+    e.set_key_scheme(2).unwrap();
+    assert!(e.set_symbol_menu(&std::fs::read(root().join("data/lexicon/chewing-symbols.dat")).unwrap()));
+    e.set_left_context("昨天看到的");
+    let o = e.key(Key::ch('`', 0)).unwrap();
+    assert!(o.selected.is_some() && e.composition_empty(), "premise: a window on an empty composition");
+    assert!(e.kept_probe().left_chars > 0);
+}
+
+// ---------- the C functions ----------
+
+/// What the tests read of one output.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    commit: String,
+    preedit: String,
+    open: bool,
+}
+
+/// # Safety
+/// `o` is an output of the engine not yet freed.
+unsafe fn see(o: *mut ShanjieOutput) -> Seen {
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        let text = |p| std::ffi::CStr::from_ptr(p).to_str().unwrap().to_string();
+        let s = Seen { commit: text((*o).commit), preedit: text((*o).preedit), open: *(*o).preedit != 0 || (*o).candidate_selected >= 0 };
+        shanjie_output_free(o);
+        s
+    }
+}
+
+/// # Safety
+/// `e` is a live handle.
+unsafe fn call_key(e: *mut ShanjieEngine, key: Key) -> Seen {
+    let mut o = std::ptr::null_mut();
+    let key = ShanjieKey { kind: key.kind as u32, ch: key.ch as u32, modifiers: key.modifiers };
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        assert_eq!(shanjie_engine_key(e, key, &mut o), SHANJIE_OK);
+        see(o)
+    }
+}
+
+/// # Safety
+/// The handle is freed by the caller.
+unsafe fn open(layout: Layout) -> *mut ShanjieEngine {
+    let mut o = std::ptr::null_mut();
+    // SAFETY: a handle just made; the outputs are freed once.
+    unsafe {
+        let e = from_engine(app_in(layout));
+        assert_eq!(shanjie_engine_set_ascii(e, 0, &mut o), SHANJIE_OK);
+        shanjie_output_free(o);
+        e
+    }
+}
+
+type Call = unsafe fn(*mut ShanjieEngine, *mut *mut ShanjieOutput) -> i32;
+
+/// Every C function that returns an output, with arguments it accepts.
+fn calls() -> Vec<(&'static str, Call)> {
+    macro_rules! calls {
+        ($($name:ident($($a:expr),*)),* $(,)?) => {
+            // SAFETY: the caller gives a live handle and a writable output pointer; the arguments are valid.
+            vec![$((stringify!($name), (|e, o| unsafe { $name(e, $($a,)* o) }) as Call)),*]
+        };
+    }
+    fn key(kind: KeyKind) -> ShanjieKey {
+        ShanjieKey { kind: kind as u32, ch: 0, modifiers: 0 }
+    }
+    static SCHEME: &[u8] = include_bytes!("../../../data/lexicon/demote.tsv"); // not a scheme: refused, nothing changes
+    calls![
+        shanjie_engine_key(key(KeyKind::Backspace)),
+        shanjie_engine_key(key(KeyKind::Esc)),
+        shanjie_engine_key(key(KeyKind::Enter)),
+        shanjie_engine_key(key(KeyKind::Left)),
+        shanjie_engine_key(key(KeyKind::Space)),
+        shanjie_engine_key(ShanjieKey { kind: KeyKind::Char as u32, ch: 'a' as u32, modifiers: 0 }),
+        shanjie_engine_key(ShanjieKey { kind: KeyKind::Char as u32, ch: '6' as u32, modifiers: 0 }),
+        shanjie_engine_key(ShanjieKey { kind: KeyKind::Char as u32, ch: '4' as u32, modifiers: 0 }),
+        shanjie_engine_insert_symbol("★".as_ptr(), "★".len()),
+        shanjie_engine_pick(0),
+        shanjie_engine_reset(0),
+        shanjie_engine_reset(1),
+        shanjie_engine_reset(2),
+        shanjie_engine_set_profile(1),
+        shanjie_engine_set_demote(0),
+        shanjie_engine_set_prediction(0),
+        shanjie_engine_set_candidate_vertical(1),
+        shanjie_engine_set_candidate_forward(1),
+        shanjie_engine_set_shuangpin_scheme(1),
+        shanjie_engine_set_shuangpin_custom(SCHEME.as_ptr(), SCHEME.len()),
+        shanjie_engine_set_ctrl_punct(1),
+        shanjie_engine_set_symbol_menu(1),
+        shanjie_engine_set_space_behavior(1),
+        shanjie_engine_set_key_scheme(0),
+        shanjie_engine_set_key_scheme(1),
+        shanjie_engine_set_vertical_expand(1),
+        shanjie_engine_page(1),
+        shanjie_engine_set_punct_layout(1),
+        shanjie_engine_set_full_width(1),
+        shanjie_engine_set_half_punct(1),
+        shanjie_engine_set_abbreviation(1),
+        shanjie_engine_set_candidate_length_cap(1),
+        shanjie_engine_set_english(0),
+        shanjie_engine_set_english_overwrite(1),
+        shanjie_engine_set_english_raw_preedit(1),
+        shanjie_engine_set_fuzzy(1),
+        shanjie_engine_set_tone3(1),
+        shanjie_engine_set_english_key_order(1),
+        shanjie_engine_set_english_reversal_guard(1),
+        shanjie_engine_set_digit_reorder_zhuyin_first(1),
+        shanjie_engine_set_english_auto(0),
+        shanjie_engine_set_ascii(1),
+        shanjie_engine_set_rerank(0),
+        shanjie_engine_set_rerank_level(0),
+        shanjie_engine_rerank_apply(taken_rerank()),
+        shanjie_engine_pred_apply(taken_row()),
+    ]
+}
+
+thread_local! {
+    static RERANK: Cell<*mut ShanjieRerankJob> = const { Cell::new(std::ptr::null_mut()) };
+    static ROW: Cell<*mut ShanjiePredJob> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+fn taken_rerank() -> *mut ShanjieRerankJob {
+    RERANK.with(Cell::get)
+}
+
+fn taken_row() -> *mut ShanjiePredJob {
+    ROW.with(Cell::get)
+}
+
+/// From every kind of open composition, every C function that returns an output: one that sent text or closed the composition took the kept rows and
+/// moved the epoch; a key, a pick, a page or an applied job that did neither left them for the next key.
+#[test]
+fn every_c_function_closes_its_call() {
+    let _one = alone();
+    // The table is complete: each function of the header with an output pointer is in it.
+    let header = include_str!("../../include/shanjie.h");
+    let names: HashSet<&str> = calls().iter().map(|c| c.0).collect();
+    let declared = header.matches("ShanjieOutput **").count();
+    assert_eq!(names.len(), declared, "functions with an output in shanjie.h");
+
+    type Setup = unsafe fn(*mut ShanjieEngine);
+    unsafe fn all(e: *mut ShanjieEngine, keys: &[Key]) {
+        for &key in keys {
+            // SAFETY: a live handle.
+            let _ = unsafe { call_key(e, key) };
+        }
+    }
+    let states: [(&str, Setup); 5] = [
+        // SAFETY (all): a live handle.
+        ("unfinished symbols", |e| unsafe { all(e, &[symbol('ㄇ'), symbol('ㄧ')]) }),
+        ("one unit", |e| unsafe { all(e, &keys_of("ㄇㄧㄥˊ")) }),
+        ("an English run", |e| unsafe { all(e, &[Key::ch('a', MOD_SHIFT)]) }),
+        ("a digit run", |e| unsafe { all(e, &[Key::ch('1', 0), Key::ch('2', 0)]) }),
+        ("31 units, Microsoft Bopomofo keys", |e| unsafe {
+            let mut o = std::ptr::null_mut();
+            assert_eq!(shanjie_engine_set_key_scheme(e, 1, &mut o), SHANJIE_OK);
+            shanjie_output_free(o);
+            for s in long_text().iter().take(MS_MAX_SYLLABLES) {
+                all(e, &keys_of(s));
+            }
+            all(e, &[symbol('ㄇ'), symbol('ㄧ')]);
+        }),
+    ];
+    let left = std::ffi::CString::new("昨天看到的").unwrap();
+    let (mut closed, mut kept_open) = (HashSet::new(), HashSet::new());
+    for (state, setup) in states {
+        for (name, call) in calls() {
+            if state.starts_with("31 units") && name.contains("_set_") {
+                continue; // typing it takes most of this test's time, and no setting sends the front
+            }
+            // SAFETY: handles, jobs and outputs are made, used and freed once, here, on this thread.
+            unsafe {
+                let e = open(Layout::Standard);
+                assert_eq!(shanjie_engine_set_left_context(e, left.as_ptr()), SHANJIE_OK);
+                setup(e);
+                let (mut rj, mut pj) = (std::ptr::null_mut(), std::ptr::null_mut());
+                assert_eq!(shanjie_engine_rerank_take(e, &mut rj), SHANJIE_OK);
+                assert_eq!(shanjie_engine_pred_take(e, &mut pj), SHANJIE_OK);
+                if name == "shanjie_engine_rerank_apply" && !rj.is_null() {
+                    assert_eq!(shanjie_rerank_run(rj), SHANJIE_OK);
+                } else {
+                    shanjie_rerank_free(rj);
+                    rj = std::ptr::null_mut();
+                }
+                if !pj.is_null() {
+                    assert_eq!(shanjie_pred_run(pj), SHANJIE_OK);
+                }
+                RERANK.with(|c| c.set(rj));
+                ROW.with(|c| c.set(pj));
+                let m = shared().tinylm.clone().unwrap();
+                fill(&m);
+                let before = kept_probe(e);
+                let mut o = std::ptr::null_mut();
+                let rc = call(e, &mut o);
+                shanjie_rerank_free(rj);
+                shanjie_pred_free(pj);
+                let after = kept_probe(e);
+                if rc == SHANJIE_OK && !o.is_null() {
+                    let out = see(o);
+                    let what = format!("{name} from {state}: {out:?}");
+                    if !out.commit.is_empty() || !out.open {
+                        assert_eq!((after.tokens, after.token_slots, after.values), (0, 0, 0), "{what}");
+                        assert_ne!(after.epoch, before.epoch, "{what}");
+                        assert!(out.open || after.left_chars == 0, "{what}: the left text went with the composition");
+                        closed.insert(name);
+                    } else if !name.contains("_set_") {
+                        assert_eq!((after.epoch, after.tokens), (before.epoch, before.tokens), "{what}: kept for the next key");
+                        kept_open.insert(name);
+                    }
+                }
+                shanjie_engine_free(e);
+            }
+        }
+    }
+    for name in ["shanjie_engine_key", "shanjie_engine_insert_symbol", "shanjie_engine_reset"] {
+        assert!(closed.contains(name), "premise: {name} closed a composition");
+    }
+    for name in ["shanjie_engine_key", "shanjie_engine_pred_apply"] {
+        assert!(kept_open.contains(name), "premise: {name} left one open");
+    }
+}

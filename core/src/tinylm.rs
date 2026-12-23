@@ -2342,6 +2342,11 @@ struct PredCache {
     kv: ScratchBuf,
     x: ScratchBuf,
     len: usize,
+    /// The rows written since the last `forget`: the longest prefix kept since then, not the current one (a shorter prefix leaves the longer one's
+    /// last rows in place, and a call that stops part way has written residuals with `len` at 0).
+    written: usize,
+    d: usize,
+    ctx_d: usize,
     epoch: u64,
 }
 
@@ -2352,12 +2357,15 @@ impl PredCache {
             kv: ScratchBuf::with_capacity(n_layers.checked_mul(2).and_then(|n| n.checked_mul(ctx)).and_then(|n| n.checked_mul(d))),
             x: ScratchBuf::with_capacity(ctx.checked_mul(d)),
             len: 0,
+            written: 0,
+            d,
+            ctx_d: mul_checked(ctx, d),
             epoch,
         }
     }
 
-    /// docs/spec/privacy.md §5.2: the kept prefix is no longer reused, and every token slot ever written (up to `ctx`) is overwritten with zeros (the
-    /// K/V and residual rows stay until overwritten or reclaimed, like every other buffer's).
+    /// docs/spec/privacy.md §5.2: the kept prefix is no longer reused, and everything it was computed into is overwritten with zeros: every token slot
+    /// ever written (up to `ctx`), and the K, V and residual rows written since the last time (the text can be worked out from them too).
     fn forget(&mut self) {
         self.len = 0;
         let n = self.toks.len;
@@ -2367,20 +2375,74 @@ impl PredCache {
             // The zeros are written even when the buffer is freed right after (`Drop`).
             std::hint::black_box(toks);
         }
+        let rows = std::mem::take(&mut self.written) * self.d;
+        if rows > 0 {
+            for part in [&mut self.kv, &mut self.x] {
+                for block in part.chunks_mut(self.ctx_d) {
+                    let end = rows.min(block.len());
+                    block[..end].fill(0.0);
+                }
+                std::hint::black_box(&mut **part);
+            }
+        }
+    }
+
+    /// Slots of the tokens, and numbers of the K, V and residual rows, that are not zero.
+    #[cfg(any(test, feature = "kept-probe"))]
+    fn non_zero(&self) -> (usize, usize) {
+        let count = |b: &ScratchBuf| b.iter().filter(|v| v.to_bits() != 0).count();
+        (count(&self.toks), count(&self.kv) + count(&self.x))
     }
 }
 
 /// docs/spec/privacy.md §5.2: every way the cache goes (`trim_memory`, `drop_on_return`, the model's release, an unwinding panic) zeroes its tokens
-/// before the memory is given back.
+/// and its rows before the memory is given back.
 impl Drop for PredCache {
     fn drop(&mut self) {
         self.forget();
         #[cfg(test)]
         prefix_kv_counter::PRED_DROPPED.with(|c| {
-            let n = self.toks.len;
-            let left = if n > 0 { self.toks.ensure_len(n).iter().filter(|t| t.to_bits() != 0).count() } else { 0 };
-            c.set(Some((n, left)));
+            let (toks, values) = self.non_zero();
+            c.set(Some((self.toks.len, toks + values)));
         });
+    }
+}
+
+/// Test hooks: one closure per place in a prediction row job, run once by the next job on this thread.
+#[cfg(test)]
+pub(crate) mod row_hook {
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy)]
+    pub(crate) enum At {
+        /// After the job's check for a newer row, before the model compares the epoch.
+        LiveChecked,
+        /// With the row's scratch on loan: the prefix is computed and not kept yet.
+        PrefixComputed,
+    }
+
+    type Hook = Option<Box<dyn FnOnce()>>;
+    thread_local! {
+        static HOOKS: RefCell<[Hook; 2]> = const { RefCell::new([None, None]) };
+    }
+
+    pub(crate) fn set(at: At, f: impl FnOnce() + 'static) {
+        HOOKS.with(|h| h.borrow_mut()[at as usize] = Some(Box::new(f)));
+    }
+
+    pub(crate) fn is_set(at: At) -> bool {
+        HOOKS.with(|h| h.borrow()[at as usize].is_some())
+    }
+
+    pub(crate) fn clear() {
+        HOOKS.with(|h| *h.borrow_mut() = [None, None]);
+    }
+
+    pub(crate) fn fire(at: At) {
+        let f = HOOKS.with(|h| h.borrow_mut()[at as usize].take());
+        if let Some(f) = f {
+            f();
+        }
     }
 }
 
@@ -3613,7 +3675,11 @@ impl TinyLm {
                 out.resize(out.len() + part.len(), 0.0);
                 continue;
             }
-            match self.shared_prefix_ll(Backend::DEFAULT, part, loan.as_mut(), true, || {}) {
+            let between_passes = || {
+                #[cfg(test)]
+                row_hook::fire(row_hook::At::PrefixComputed);
+            };
+            match self.shared_prefix_ll(Backend::DEFAULT, part, loan.as_mut(), true, between_passes) {
                 Ok(ll) => out.extend(ll),
                 Err(e) => return Some(Err(e)),
             }
@@ -3634,7 +3700,8 @@ impl TinyLm {
 
     /// docs/spec/privacy.md §5.2: an engine clears its left text (send, Esc, reset, an empty `set_left_context`, …): a new epoch, so a row job planned
     /// before does not run the model, and the row's cache is forgotten (no reuse, every token slot zeroed) now, or, when a row job holds the row's
-    /// scratch, by its loan on return. Non-blocking; the scratch itself stays.
+    /// scratch, by its loan on return. Non-blocking; the scratch itself stays. Called whatever is kept now: a job still waiting or running keeps
+    /// nothing only because the epoch has moved.
     pub fn forget_pred_prefix(&self) {
         self.pred_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         forget_pred_in(&self.pred_scratch, &self.pred_epoch);
@@ -3649,7 +3716,10 @@ impl TinyLm {
     /// concurrently with reranks.
     /// Speed first on Apple also marks every unpinned slab `VM_PURGABLE_EMPTY` (its pages go back at once and the next use restores it); the
     /// mapping stays (clean file pages the system reclaims itself; the reranks and predictions in flight hold slices of it).
+    /// The row's epoch moves on too (`forget_pred_prefix`), so a row job planned before the trim does not fill the cache again after it: that row keeps
+    /// docs/spec/prediction.md §3.3 step 7's order.
     pub fn trim_memory(&self) {
+        self.forget_pred_prefix();
         self.scratch.drop_or_arm();
         self.pred_scratch.drop_or_arm();
         self.weight_scratch.drop_or_arm();
@@ -3668,6 +3738,16 @@ impl TinyLm {
     #[cfg(test)]
     pub(crate) fn pred_kept_len(&self) -> usize {
         self.pred_scratch.lock().map_or(0, |g| g.as_ref().and_then(|s| s.pred.as_ref()).map_or(0, |c| c.len))
+    }
+
+    /// What the row's cache holds (`crate::engine::KeptProbe`): kept tokens, token slots not zero, K/V and residual numbers not zero. Waits for a row job.
+    #[cfg(any(test, feature = "kept-probe"))]
+    pub(crate) fn kept_counts(&self) -> (usize, usize, usize) {
+        let g = self.pred_scratch.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.as_ref().and_then(|s| s.pred.as_ref()).map_or((0, 0, 0), |c| {
+            let (slots, values) = c.non_zero();
+            (c.len, slots, values)
+        })
     }
 
     #[cfg(test)]
@@ -4177,6 +4257,7 @@ impl TinyLm {
         // in between (a panic, a poisoned lock) leaves nothing half kept.
         if let Some(gi) = kept_group(groups, hit) {
             c.len = 0;
+            c.written = c.written.max(groups[gi].prefix.len());
             let (n, off) = (hit[gi], kv_off[gi]);
             for ti in n..groups[gi].prefix.len() {
                 let r = off + ti - n;
@@ -9209,6 +9290,9 @@ mod tests {
             kv: ScratchBuf::with_heap_capacity(None),
             x: ScratchBuf::with_heap_capacity(None),
             len: 0,
+            written: 0,
+            d: m_lazy.d,
+            ctx_d: m_lazy.ctx * m_lazy.d,
             epoch: m_lazy.pred_epoch(),
         });
         *m_lazy.scratch.cell.lock().unwrap() = Some(make_lazy_scratch());

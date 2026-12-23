@@ -17,6 +17,9 @@ phase-timing = []
 pred-probe = []
 # Measurement probe for the block cache (RSS-BLOCK-CACHE-2): exposes purge/residency/stats. Off in every shipping build.
 block-cache-probe = []
+# Test probe: how much of the text the engine and its small model keep across keys, in numbers (docs/spec/privacy.md §5.2). Only the hosts'
+# dev-dependencies turn it on; scripts/check-kept-probe.sh fails if a shipping package would be built with it.
+kept-probe = []
 
 [[example]]
 name = "pred_probe"
