@@ -29,6 +29,8 @@ macro_rules! engine_fields {
                 $($switched: _,)*
                 #[cfg(feature = "pred-probe")]
                 pred_probe: _, // kept: a measurement
+                #[cfg(test)]
+                lift_uncached: _, // kept: a test arm
             } = e;
         }
 
@@ -58,7 +60,7 @@ engine_fields! {
         path unigram_spans syls cursor pend pend_tone backtick_leader punct_popup pend_prev fixed display cands pred pred_sel pred_chain pred_gen
         pred_live pred_owed pred_job left left_full left_cut recur recur_gen paused sinit guard_skips fuzzy_skips generation rerank_job shadow_key
         typed revert_point last_short pend_dup pend_rev pend_plain last_auto run run_ascii run_rev drun last_digits late late_in reread reread_in
-        flypy pinyin zhuyin_caches flypy_cache;
+        flypy pinyin zhuyin_caches lift_caches flypy_cache;
     // `clear_all` leaves it: `set_layout` resets it itself.
     switched:
         layout shuangpin_fkb pattern_index up_run left_fresh commit_out ls_now la_now ld_now forgot cap free d_reuse pred_dirty space_hold
@@ -105,6 +107,7 @@ impl Engine {
         self.d_emitted = 0;
         // The memory only the old layout used: its table and the decode caches, which `clear_all` empties but does not give back.
         self.zhuyin_caches = Vec::new();
+        self.lift_caches = Vec::new();
         self.flypy_cache = TonelessDecodeCache::default();
         self.pinyin.trim_caches(true);
         match self.layout {
