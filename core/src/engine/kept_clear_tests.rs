@@ -268,7 +268,7 @@ fn key_and_jobs(e: &mut Engine, key: Key) -> Vec<Output> {
 /// docs/spec/c-abi.md §4.2: a trim with a composition open leaves that composition's decode caches, whichever of the three layouts it is typed in, and
 /// takes everything else. What is typed on gives the outputs of an engine that was not trimmed, and the end of the composition takes the caches.
 #[test]
-fn a_trim_of_an_open_composition_keeps_its_decode_caches_and_nothing_else() {
+fn a_trim_of_an_open_composition_keeps_its_decode_caches_and_the_block_cache_and_nothing_else() {
     let _one = alone();
     for (f, (name, layout, _, more)) in FAMILIES.into_iter().enumerate() {
         let (mut e, mut plain) = (app_in(layout), app_in(layout));
@@ -285,7 +285,7 @@ fn a_trim_of_an_open_composition_keeps_its_decode_caches_and_nothing_else() {
         e.trim_memory();
         assert_eq!(e.decode_caches(), held, "{name}: exactly the caches of the open composition stay");
         assert_gone(&m, "a trim with a composition open");
-        assert!(!m.has_scratch() && crate::block_cache::PURGES.with(Cell::get) == purges + 1, "{name}: the model's buffers and the block cache go");
+        assert!(!m.has_scratch() && crate::block_cache::PURGES.with(Cell::get) == purges, "{name}: the model's buffers go, the block cache stays");
         let mut keys: Vec<Key> = more.chars().map(|c| if c == ' ' { k(KeyKind::Space) } else { Key::ch(c, 0) }).collect();
         keys.extend([k(KeyKind::Backspace), k(KeyKind::Left), k(KeyKind::Down), k(KeyKind::Esc)]);
         for (i, key) in keys.into_iter().chain([k(KeyKind::Enter)]).enumerate() {
@@ -293,6 +293,8 @@ fn a_trim_of_an_open_composition_keeps_its_decode_caches_and_nothing_else() {
         }
         assert!(e.composition_empty() && plain.composition_empty(), "{name}: premise: the composition ended");
         assert_eq!(e.decode_caches(), [0; 3], "{name}: they go with the composition");
+        e.trim_memory();
+        assert_eq!(crate::block_cache::PURGES.with(Cell::get), purges + 1, "{name}: the first trim after it empties the block cache");
     }
 }
 

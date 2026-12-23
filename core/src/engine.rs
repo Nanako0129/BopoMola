@@ -4256,16 +4256,20 @@ impl Engine {
 
     /// Release cached working memory and rebuildable caches without disturbing active
     /// composition, user context, candidate/prediction windows or learner (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
-    /// The decode caches of an open composition stay (§4.2 there): without them its next closing key decodes all of it again,
-    /// a time that grows with its length. They go with the composition (`clear_left`), as without a trim.
+    /// With a composition open two things stay (§4.2 there), so that its next closing key costs about what it costs without a
+    /// trim: its decode caches, without which that key decodes all of it again, and the block cache, without which it reads its
+    /// part of the tables from the files again. The decode caches go with the composition (`clear_left`), the block cache with
+    /// the first trim after it.
     /// Pending rerank and row jobs still run and apply, but a row job planned before the call no longer runs the small
     /// model (`TinyLm::trim_memory` moves the row's epoch on; `docs/spec/c-abi.md` §4.3).
     pub fn trim_memory(&mut self) {
-        crate::block_cache::purge_all();
+        let open = !self.composition_empty();
+        if !open {
+            crate::block_cache::purge_all();
+        }
         if let Some(t) = &self.tinylm {
             t.trim_memory();
         }
-        let open = !self.composition_empty();
         if !open {
             // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
             // actually returned to the allocator (`SEC-3A-03`).
@@ -15115,8 +15119,8 @@ mod map_reads_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// SEC-3A-03: `Engine::trim_memory` releases `BlockCache`, `TinyLm::Scratch` and rebuildable lazy
-    /// caches, and, when nothing is open, the decode caches, and shrinks empty idle buffers — while strictly preserving
+    /// SEC-3A-03: `Engine::trim_memory` releases `TinyLm::Scratch` and rebuildable lazy
+    /// caches, and, when nothing is open, `BlockCache` and the decode caches, and shrinks empty idle buffers — while strictly preserving
     /// active composition, `left*`, `recur`, `cands`, `pred`, `learner`, `generation`, `pred_gen`,
     /// pending `rerank_job`/`pred_job`, and active `drun`.
     /// docs/spec/privacy.md §5.2: an emptied left text (`set_left_context("")`) and a cleared one (`clear_left`, as on send, Esc or reset) forget the
