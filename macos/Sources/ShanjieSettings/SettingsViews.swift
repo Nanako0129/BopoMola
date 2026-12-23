@@ -310,9 +310,15 @@ struct SettingsPageForm: View {
                     .disabled(!model.halfPunct)
                     // docs/spec/keys-and-composition.md §4.1.1: rule 1m's Ctrl keys under key scheme 0; every layout.
                     NotedToggle(SettingsModel.ctrlPunctTitle, note: SettingsModel.ctrlPunctNote, isOn: Binding(get: { model.ctrlPunct }, set: { model.setCtrlPunct($0) }))
-                    // docs/spec/keys-and-composition.md §4.1.2: two-level symbol menu on plain backtick; greyed in Double Pinyin and Hanyu Pinyin.
-                    NotedToggle(SettingsModel.symbolMenuTitle, note: SettingsModel.symbolMenuNote, isOn: Binding(get: { model.symbolMenu }, set: { model.setSymbolMenu($0) }))
-                        .disabled(!model.symbolMenuEnabled)
+                    // docs/spec/keys-and-composition.md §4.1.2, §4.1.5: what the plain backtick does; greyed in Double Pinyin and Hanyu Pinyin.
+                    Group {
+                        Picker(SettingsModel.backtickKeyTitle, selection: Binding(get: { model.backtickKey }, set: { model.setBacktickKey($0) })) {
+                            ForEach(BacktickKey.allCases, id: \.self) { Text(SettingsModel.backtickKeyLabel($0)).tag($0) }
+                        }
+                        Text(SettingsModel.backtickKeyNote)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .disabled(!model.backtickKeyEnabled)
                     // docs/spec/keys-and-composition.md §4.1.4: what Space does on a composition; greyed in Double Pinyin and Hanyu Pinyin.
                     Group {
                         Picker(SettingsModel.spaceBehaviorTitle, selection: Binding(get: { model.spaceBehavior }, set: { model.setSpaceBehavior($0) })) {

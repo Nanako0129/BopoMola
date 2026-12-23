@@ -28,7 +28,7 @@ public enum BoolSetting: String, CaseIterable, Sendable {
     case speedFirst
     case englishOverwrite, englishKeyOrder, englishReversalGuard, demote, rerank
     case acgPack, quotePack, itPack, beautyPack, memePack, medicalPack, legalPack, astroPack, acgmemePack
-    case shiftEnterCommitOnly, shiftToggle, halfPunct, ctrlPunct, symbolMenu, spacing, candidateVertical, candidateForward
+    case shiftEnterCommitOnly, shiftToggle, halfPunct, ctrlPunct, spacing, candidateVertical, candidateForward
 }
 
 /// One setting change, already in range.
@@ -39,6 +39,7 @@ public enum SettingChange: Equatable, Sendable {
     case shiftSide(ShiftSide)
     case punctLayout(PunctLayout)
     case shuangpinScheme(ShuangpinScheme)
+    case backtickKey(BacktickKey)
     case spaceBehavior(SpaceBehavior)
     case profileMode(ProfileMode)
     /// One 模糊輸入 checkbox: bit 0-3 the pairs, 4 the adjacent-key slips, 5 the one-symbol typos.
@@ -98,6 +99,7 @@ extension SettingsCommand {
             case .shiftSide(let s): o["k"] = "shiftSide"; o["v"] = s.rawValue
             case .punctLayout(let p): o["k"] = "punctLayout"; o["v"] = p.rawValue
             case .shuangpinScheme(let s): o["k"] = "shuangpinScheme"; o["v"] = s.rawValue
+            case .backtickKey(let b): o["k"] = "backtickKey"; o["v"] = b.rawValue
             case .spaceBehavior(let b): o["k"] = "spaceBehavior"; o["v"] = b.rawValue
             case .profileMode(let m): o["k"] = "profileMode"; o["v"] = m.rawValue
             case .fuzzy(let bit, let on): o["k"] = "fuzzy"; o["bit"] = bit; o["v"] = on
@@ -165,6 +167,7 @@ extension SettingsCommand {
             case "shiftSide": try keys(["k", "v"]); return .set(.shiftSide(try raw("v", ShiftSide.self)))
             case "punctLayout": try keys(["k", "v"]); return .set(.punctLayout(try raw("v", PunctLayout.self)))
             case "shuangpinScheme": try keys(["k", "v"]); return .set(.shuangpinScheme(try raw("v", ShuangpinScheme.self)))
+            case "backtickKey": try keys(["k", "v"]); return .set(.backtickKey(try raw("v", BacktickKey.self)))
             case "spaceBehavior": try keys(["k", "v"]); return .set(.spaceBehavior(try raw("v", SpaceBehavior.self)))
             case "profileMode": try keys(["k", "v"]); return .set(.profileMode(try raw("v", ProfileMode.self)))
             case "fuzzy", "halfPunctBit":
@@ -242,6 +245,7 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     public var shuangpinCustomName: String?
     public var shuangpinImportBusy = false
     public var shuangpinError: ShuangpinImportFailure?
+    public var backtickKey = BacktickKey.dot
     public var spaceBehavior = SpaceBehavior.original
     public var spaceBehaviorEnabled = true
     public var glassTint = 0.0

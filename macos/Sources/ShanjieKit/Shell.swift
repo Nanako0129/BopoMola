@@ -328,13 +328,15 @@ public final class MemoryFuzzyStore: FuzzyStore {
 /// Where the "部分符號使用半形" switch and its 27-bit symbol mask are kept (docs/spec/keys-and-composition.md §8.1):
 /// `halfPunct` `nil` means never chosen (off); `halfPunctMask` `nil` means never chosen (`CoreEngine.halfPunctDefaultMask`). It also keeps
 /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1): `ctrlPunct` `nil` means never chosen (off). And 空白鍵 (§4.1.4):
-/// `spaceBehavior` is a `SpaceBehavior` raw value, `nil` or unknown means the rules as they are.
+/// `spaceBehavior` is a `SpaceBehavior` raw value, `nil` or unknown means the rules as they are. And the ` key (§4.1.5): `backtickKey` is a
+/// `BacktickKey` raw value; `nil` or unknown, `symbolMenu` decides, the on/off preference of earlier versions, which is still written for them.
 @MainActor
 public protocol HalfPunctStore: AnyObject {
     var halfPunct: Bool? { get set }
     var halfPunctMask: UInt32? { get set }
     var ctrlPunct: Bool? { get set }
     var symbolMenu: Bool? { get set }
+    var backtickKey: String? { get set }
     var spaceBehavior: String? { get set }
 }
 
@@ -345,13 +347,27 @@ public final class MemoryHalfPunctStore: HalfPunctStore {
     public var halfPunctMask: UInt32?
     public var ctrlPunct: Bool?
     public var symbolMenu: Bool?
+    public var backtickKey: String?
     public var spaceBehavior: String?
-    public init(halfPunct: Bool? = nil, halfPunctMask: UInt32? = nil, ctrlPunct: Bool? = nil, symbolMenu: Bool? = nil, spaceBehavior: String? = nil) {
+    public init(halfPunct: Bool? = nil, halfPunctMask: UInt32? = nil, ctrlPunct: Bool? = nil, symbolMenu: Bool? = nil, backtickKey: String? = nil,
+                spaceBehavior: String? = nil) {
         self.halfPunct = halfPunct
         self.halfPunctMask = halfPunctMask
         self.ctrlPunct = ctrlPunct
         self.symbolMenu = symbolMenu
+        self.backtickKey = backtickKey
         self.spaceBehavior = spaceBehavior
+    }
+}
+
+/// ` 鍵 (docs/spec/keys-and-composition.md §4.1.5): `code` is `set_backtick_key`'s value; the symbol menu, a setting of its own, comes before it.
+extension BacktickKey {
+    var code: UInt32 {
+        switch self {
+        case .symbols: 0
+        case .dot: 1
+        case .leader: 2
+        }
     }
 }
 
@@ -948,7 +964,7 @@ public final class Shell {
     /// 用 Ctrl 打全形標點 (docs/spec/keys-and-composition.md §4.1.1, default off): sent to every engine `build()` makes and on every change.
     public private(set) var ctrlPunctOn = false
     /// 按 `` ` `` 開啟特殊符號表 (docs/spec/keys-and-composition.md §4.1.2, default off): sent to every engine `build()` makes and on every change.
-    public private(set) var symbolMenuOn = false
+    public private(set) var backtickKey = BacktickKey.dot
     /// 空白鍵 (docs/spec/keys-and-composition.md §4.1.4, default the rules as they are): sent to every engine `build()` makes and on every change.
     public private(set) var spaceBehavior = SpaceBehavior.original
     /// Shift + Enter 只確認組字 (docs/spec/keys-and-composition.md §7.1, default off).
@@ -1513,7 +1529,7 @@ public final class Shell {
         self.halfPunctStore = halfPunctStore
         halfPunctOn = halfPunctStore.halfPunct ?? false
         ctrlPunctOn = halfPunctStore.ctrlPunct ?? false
-        symbolMenuOn = halfPunctStore.symbolMenu ?? false
+        backtickKey = BacktickKey(stored: halfPunctStore.backtickKey, symbolMenu: halfPunctStore.symbolMenu)
         spaceBehavior = SpaceBehavior(stored: halfPunctStore.spaceBehavior)
         halfPunctMask = (halfPunctStore.halfPunctMask ?? CoreEngine.halfPunctDefaultMask) & CoreEngine.halfPunctAllMask
         self.shiftHint = shiftHint
@@ -1698,12 +1714,12 @@ public final class Shell {
         if let o = owner { o.applyCtrlPunct(on) } else { dropOnFailure(setCtrlPunct(on)) }
     }
 
-    func applySymbolMenu(_ on: Bool) {
+    func applyBacktickKey(_ k: BacktickKey) {
         if let o = owner {
-            o.applySymbolMenu(on)
+            o.applyBacktickKey(k)
         } else {
-            dropOnFailure(setSymbolMenu(on))
-            if !on { hideCandidates() }
+            dropOnFailure(setBacktickKey(k))
+            if k != .symbols { hideCandidates() }
         }
     }
 
@@ -2019,13 +2035,20 @@ public final class Shell {
         return engine?.setCtrlPunct(on)
     }
 
-    /// The settings window's 按 `` ` `` 開啟特殊符號表 (docs/spec/keys-and-composition.md §4.1.2): stored and sent to the engine;
-    /// turning it off while a symbol menu window is open closes the window in the returned snapshot.
-    func setSymbolMenu(_ on: Bool) -> CoreResult? {
-        symbolMenuOn = on
-        halfPunctStore.symbolMenu = on
+    /// The settings window's ` 鍵 (docs/spec/keys-and-composition.md §4.1.2, §4.1.5): stored and sent to the engine; an open symbol menu
+    /// or leader that the choice no longer has closes in the returned snapshot.
+    func setBacktickKey(_ k: BacktickKey) -> CoreResult? {
+        backtickKey = k
+        halfPunctStore.backtickKey = k.rawValue
+        halfPunctStore.symbolMenu = k == .symbols
         defer { changed() }
-        return engine?.setSymbolMenu(on)
+        return engine.map { Self.send(k, to: $0) }
+    }
+
+    /// The core keeps the key in two settings, the symbol menu first (docs/spec/keys-and-composition.md §4.1.5). The second one's snapshot shows both.
+    private static func send(_ k: BacktickKey, to e: CoreEngine) -> CoreResult {
+        if case .failed(let c) = e.setSymbolMenu(k == .symbols) { return .failed(c) }
+        return e.setBacktickKey(k.code)
     }
 
     /// The settings window's 空白鍵 (docs/spec/keys-and-composition.md §4.1.4): stored, and sent to the engine, whose next Space reads it.
@@ -2520,9 +2543,9 @@ public final class Shell {
         if case .failed(let c) = e.setCtrlPunct(ctrlPunctOn) {
             Log.shell.error("shanjie_engine_set_ctrl_punct failed, code \(c)")
         }
-        // And the two-level symbol menu (docs/spec/keys-and-composition.md §4.1.2), every time: off by default on macOS.
-        if case .failed(let c) = e.setSymbolMenu(symbolMenuOn) {
-            Log.shell.error("shanjie_engine_set_symbol_menu failed, code \(c)")
+        // And the ` key (docs/spec/keys-and-composition.md §4.1.2, §4.1.5), every time: `·` by default on macOS.
+        if case .failed(let c) = Self.send(backtickKey, to: e) {
+            Log.shell.error("shanjie_engine_set_symbol_menu or set_backtick_key failed, code \(c)")
         }
         // And the Space preference (§4.1.4), every time: the core's default is the rules as they are.
         if case .failed(let c) = e.setSpaceBehavior(spaceBehavior) {
@@ -3352,9 +3375,9 @@ public final class Session {
         if case .failed(let c)? = shell.setCtrlPunct(on) { _ = fail(c) }
     }
 
-    /// 按 `` ` `` 開啟特殊符號表: turning it off while the symbol menu is open closes the window at once.
-    func applySymbolMenu(_ on: Bool) {
-        switch shell.setSymbolMenu(on) {
+    /// ` 鍵: an open symbol menu or leader that the choice no longer has closes at once.
+    func applyBacktickKey(_ k: BacktickKey) {
+        switch shell.setBacktickKey(k) {
         case .ok(let o)? where shell.owner === self: apply(o)
         case .failed(let c)?: _ = fail(c)
         default: break
@@ -3505,7 +3528,7 @@ public final class Session {
         // 1o's Option keys and, with set_ctrl_punct, rule 1m's Control keys) start it without a left context.
         // docs/spec/english-mixed.md §9: p starts as unknown for every key that may start a composition, modifiers or not, and is
         // taken from the same read.
-        let opensSymbolMenu = shell.symbolMenuOn
+        let opensSymbolMenu = shell.backtickKey == .symbols
             && !shell.engineAscii
             && shell.mode.layout <= 1
             && key.kind == KeyMap.char

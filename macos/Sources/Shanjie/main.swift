@@ -188,7 +188,13 @@ final class DefaultsHalfPunctStore: HalfPunctStore {
         get { UserDefaults.standard.object(forKey: "ctrlPunct") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "ctrlPunct") }
     }
-    /// 按 `` ` `` 開啟特殊符號表 (docs/spec/keys-and-composition.md §4.1.2), key `symbolMenu` (Bool); absent means off.
+    /// ` 鍵 (docs/spec/keys-and-composition.md §4.1.5), key `backtickKey` (String: dot, leader or symbols); absent or unknown, `symbolMenu` decides.
+    var backtickKey: String? {
+        get { UserDefaults.standard.string(forKey: "backtickKey") }
+        set { UserDefaults.standard.set(newValue, forKey: "backtickKey") }
+    }
+
+    /// The on/off preference before `backtickKey`, key `symbolMenu` (Bool): true is its symbol menu. Still written, for an earlier version.
     var symbolMenu: Bool? {
         get { UserDefaults.standard.object(forKey: "symbolMenu") as? Bool }
         set { UserDefaults.standard.set(newValue, forKey: "symbolMenu") }

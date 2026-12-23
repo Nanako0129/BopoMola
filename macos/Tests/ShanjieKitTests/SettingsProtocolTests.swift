@@ -19,6 +19,7 @@ final class SettingsProtocolTests: XCTestCase {
         c += ShiftSide.allCases.map { .set(.shiftSide($0)) }
         c += PunctLayout.allCases.map { .set(.punctLayout($0)) }
         c += ShuangpinScheme.allCases.map { .set(.shuangpinScheme($0)) }
+        c += BacktickKey.allCases.map { .set(.backtickKey($0)) }
         c += SpaceBehavior.allCases.map { .set(.spaceBehavior($0)) }
         c += ProfileMode.allCases.map { .set(.profileMode($0)) }
         c += SettingChange.fuzzyBits.flatMap { b in [SettingsCommand.set(.fuzzy(bit: b, on: true)), .set(.fuzzy(bit: b, on: false))] }
@@ -122,7 +123,7 @@ final class SettingsProtocolTests: XCTestCase {
         m.setRerankLevel(.aggressive); m.setAcgPack(true); m.setQuotePack(true); m.setItPack(true); m.setBeautyPack(true)
         m.setMemePack(true); m.setMedicalPack(true); m.setLegalPack(true); m.setAstroPack(true); m.setAcgmemePack(true)
         m.setShiftEnterCommitOnly(true); m.setShiftToggle(true); m.setShiftSide(.left); m.setPunctLayout(.mcbopomofo)
-        m.setHalfPunct(true); m.setHalfPunct(bit: 3, true); m.resetHalfPunctMask(); m.setCtrlPunct(true); m.setSymbolMenu(true); m.setSpaceBehavior(.commit)
+        m.setHalfPunct(true); m.setHalfPunct(bit: 3, true); m.resetHalfPunctMask(); m.setCtrlPunct(true); m.setBacktickKey(.leader); m.setSpaceBehavior(.commit)
         m.selectShuangpinScheme(.gb); m.importShuangpin(); m.cancelShuangpinImport(); m.resetShuangpinScheme(); m.setBackupExcluded(true)
         m.setGlassTint(0.3); m.setCandidateVertical(true); m.setCandidateForward(true); m.setProfileMode(.chat)
         m.removeAppProfile("com.apple.TextEdit"); m.clear(); m.refreshExternal(); m.setDiagLog(false); m.openDiagPreview()
@@ -138,6 +139,7 @@ final class SettingsProtocolTests: XCTestCase {
                 case .shiftSide: return "set.shiftSide"
                 case .punctLayout: return "set.punctLayout"
                 case .shuangpinScheme: return "set.shuangpinScheme"
+                case .backtickKey: return "set.backtickKey"
                 case .spaceBehavior: return "set.spaceBehavior"
                 case .profileMode: return "set.profileMode"
                 case .fuzzy: return "set.fuzzy"

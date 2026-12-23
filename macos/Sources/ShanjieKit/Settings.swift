@@ -71,7 +71,7 @@ public final class SettingsHost {
             (.acgPack, shell.acgPackOn), (.quotePack, shell.quotePackOn), (.itPack, shell.itPackOn), (.beautyPack, shell.beautyPackOn),
             (.memePack, shell.memePackOn), (.medicalPack, shell.medicalPackOn), (.legalPack, shell.legalPackOn),
             (.astroPack, shell.astroPackOn), (.acgmemePack, shell.acgmemePackOn), (.shiftEnterCommitOnly, shell.shiftEnterCommitOnly),
-            (.shiftToggle, shell.shiftToggleOn), (.halfPunct, shell.halfPunctOn), (.ctrlPunct, shell.ctrlPunctOn), (.symbolMenu, shell.symbolMenuOn),
+            (.shiftToggle, shell.shiftToggleOn), (.halfPunct, shell.halfPunctOn), (.ctrlPunct, shell.ctrlPunctOn),
             (.spacing, shell.spacingOn), (.candidateVertical, shell.candidateVertical), (.candidateForward, shell.candidateForward),
         ]
         for (k, v) in bools { s.setBool(k, v) }
@@ -99,6 +99,7 @@ public final class SettingsHost {
         s.shuangpinCustomName = shell.shuangpinCustomName
         s.shuangpinImportBusy = importBusy || importPanelOpen
         s.shuangpinError = importError
+        s.backtickKey = shell.backtickKey
         s.spaceBehavior = shell.spaceBehavior
         s.spaceBehaviorEnabled = shell.spaceBehaviorEnabled
         s.glassTint = shell.glassTint
@@ -201,6 +202,7 @@ public final class SettingsHost {
             importError = nil
             shell.applyShuangpinScheme(s)
             sendSnapshot()
+        case .backtickKey(let k): shell.applyBacktickKey(k)
         case .spaceBehavior(let b): shell.applySpaceBehavior(b)
         case .profileMode(let m): shell.setProfileMode(m)
         case .fuzzy(let bit, let on):
@@ -242,7 +244,6 @@ public final class SettingsHost {
         case .shiftToggle: shell.applyShiftToggle(on)
         case .halfPunct: shell.applyHalfPunct(on)
         case .ctrlPunct: shell.applyCtrlPunct(on)
-        case .symbolMenu: shell.applySymbolMenu(on)
         case .spacing: shell.setSpacing(on)
         case .candidateVertical: shell.applyCandidateVertical(on)
         case .candidateForward: shell.applyCandidateForward(on)
