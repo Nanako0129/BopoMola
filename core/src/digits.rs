@@ -1135,13 +1135,14 @@ fn tone_mark_of_key(k: char) -> Option<char> {
 pub struct Legal {
     prefixes: HashSet<String>,
     han: HashSet<String>,
-    /// The sets of the lexicon's core, when this one holds only what the layer's readings add (`over`): both sets are unions over the readings,
+    /// The sets of the lexicon's core, when this one holds only what the layer's readings add: both sets are unions over the readings,
     /// and a layer only adds entries, so a lookup asks here, then there.
     under: Option<std::sync::Arc<Legal>>,
 }
 
 impl Legal {
-    /// `readings`: every reading with its (word, score) list, as `CappedLexicon::readings` gives them.
+    /// `readings`: every reading with its (word, score) list, as `CappedLexicon::readings` gives them. The engine builds the same with `of`; this is the
+    /// reference the tests compare it with.
     pub fn new<'a, W: Borrow<str>>(readings: impl Iterator<Item = (Vec<&'a str>, Vec<(W, f64)>)>) -> Legal {
         let (mut prefixes, mut han) = (HashSet::new(), HashSet::new());
         let mut seen: HashSet<&'a str> = HashSet::new();
@@ -1167,9 +1168,24 @@ impl Legal {
         Legal { prefixes, han, under: None }
     }
 
-    /// The test over `under` (the core's readings) and the layer's `readings`.
-    pub fn over<'a, W: Borrow<str>>(under: std::sync::Arc<Legal>, readings: impl Iterator<Item = (Vec<&'a str>, Vec<(W, f64)>)>) -> Legal {
-        Legal { under: Some(under), ..Legal::new(readings) }
+    /// The test over a lexicon's readings from their syllable ids, on top of `under` (the core's part, for the readings only a layer has): what `new` gives
+    /// for the same readings, without a list per reading (contract load-heap-1). `readings`: (the reading, its syllables' ids in `names`). `has_han`: whether
+    /// an entry of the reading has a Han character; asked only while the reading has a syllable not known to be complete.
+    pub(crate) fn of<'a>(names: &[String], readings: impl Iterator<Item = (usize, crate::KeyIds<'a>)>, has_han: impl Fn(usize) -> bool, under: Option<std::sync::Arc<Legal>>) -> Legal {
+        let (mut seen, mut full) = (vec![false; names.len()], vec![false; names.len()]);
+        for (r, key) in readings {
+            key.iter().for_each(|s| seen[s as usize] = true);
+            if key.iter().any(|s| !full[s as usize]) && has_han(r) {
+                key.iter().for_each(|s| full[s as usize] = true);
+            }
+        }
+        let named = |flags: &[bool]| names.iter().zip(flags).filter(|x| *x.1).map(|x| x.0.clone()).collect::<Vec<String>>();
+        let mut prefixes = HashSet::new();
+        for s in named(&seen) {
+            let bare: Vec<char> = s.chars().filter(|c| !TONE_CHARS.contains(c)).collect();
+            prefixes.extend((1..=bare.len()).map(|i| bare[..i].iter().collect::<String>()));
+        }
+        Legal { prefixes, han: named(&full).into_iter().collect(), under }
     }
 
     fn has_prefix(&self, s: &str) -> bool {
@@ -1203,6 +1219,15 @@ impl Legal {
             }
         }
         Legal { prefixes, han, under: None }
+    }
+
+    /// The two sets with those of the part under this one (tests).
+    #[cfg(test)]
+    pub(crate) fn all_sets(&self) -> (HashSet<String>, HashSet<String>) {
+        let mut u = self.under.as_ref().map_or_else(Default::default, |u| u.all_sets());
+        u.0.extend(self.prefixes.iter().cloned());
+        u.1.extend(self.han.iter().cloned());
+        u
     }
 
     /// The two sets (tests).
@@ -2363,7 +2388,7 @@ mod lpz_tests {
     pub(super) fn with_scorer<R>(capped: &CappedLexicon, profile: Profile, f: impl FnOnce(&Scorer, &Index) -> R) -> R {
         let e = env();
         let idx = capped.predict_index(&e.lm);
-        let (legal, words) = (capped.legal(&e.lm), idx.digit_words_shared(&e.table.all_words()));
+        let (legal, words) = (capped.legal(), idx.digit_words_shared(&e.table.all_words()));
         let sums = DigitSums::build(&e.table, idx, &words);
         f(&Scorer { table: &e.table, lm: &e.lm, idx, legal: &legal, sums: &sums, starts: None, cfg: e.lm.scoring(profile) }, idx)
     }

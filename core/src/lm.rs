@@ -4514,18 +4514,18 @@ impl CappedLexicon {
 
     /// The legal tails of the digits layer (docs/spec/english-mixed.md §7.1) over this lexicon's readings: the core's part is built once per capped
     /// core and shared, the layer's readings are added over it.
-    pub fn legal(&self, lm: &Lm) -> crate::digits::Legal {
-        let sv = lm.startup_view();
+    /// Which words a reading has decides, not their scores or their order, so nothing is capped here and the model is not asked.
+    pub fn legal(&self) -> crate::digits::Legal {
+        let build = |lv: &crate::LexStartupView<'_>, readings: &mut dyn Iterator<Item = usize>, under| {
+            let has_han = |r: usize| lv.range(r).any(|p| lv.entry(p).0.chars().any(crate::learn::is_han));
+            crate::digits::Legal::of(lv.lex().syl_names(), readings.map(|r| (r, lv.key_of(r))), has_han, under)
+        };
         let core = self.core.legal.get_or_init(|| {
             let cv = self.base.core_view();
             let lv = cv.startup_view();
-            let ce_tmp = self.core.ents.temp_map();
-            let strs = |r: usize| -> (Vec<&str>, Vec<(crate::WordBuf<'_>, f64)>) {
-                (lv.key_of(r).iter().map(|i| cv.syl_names()[i as usize].as_str()).collect(), main_list_with_view(&lv, &self.core, ce_tmp.as_ref(), None, r, &sv).into_iter().map(|e| (lv.str_at(e.off, e.len), e.score)).collect())
-            };
-            Arc::new(crate::digits::Legal::new((0..lv.n_readings()).map(strs)))
+            Arc::new(build(&lv, &mut (0..lv.n_readings()), None))
         });
-        crate::digits::Legal::over(core.clone(), self.layer_readings(&sv))
+        build(&self.base.startup_view(), &mut self.base.layer_readings(), Some(core.clone()))
     }
 
     /// The capped core, for an engine that shares it (`layered`).
@@ -4606,7 +4606,7 @@ impl CappedLexicon {
     }
 
     /// Every reading with its capped (word, score) list, best first (build-time use, allocates). Pack words are capped here like any
-    /// overlay word: the digits layer reads this, and the prediction index reads the same lists through `main_list`; both are unchanged by the pack. A reading that holds a
+    /// overlay word; the prediction index reads the same lists through `main_list`. Tests compare the digits layer's `legal` with it. A reading that holds a
     /// pack word is rebuilt here the way `new` without the exemption orders it (base order, pack words capped with `lm`, the model the
     /// lexicon was built with, then a stable sort), so the engine keeps no second copy of those lists. The core's readings come first (in
     /// their order), then the readings only the layer has.
@@ -4616,13 +4616,6 @@ impl CappedLexicon {
         let ce_tmp = self.core.ents.temp_map();
         let sv = lm.startup_view();
         (0..self.base.n_readings()).map(move |r| self.reading_strs_view(&lv, ce_tmp.as_ref(), r, &sv))
-    }
-
-    /// The readings whose entries are the layer's, as `readings` gives them; `sv` is the caller's view of the model.
-    fn layer_readings<'s, 'm>(&'s self, sv: &'s LmStartupView<'m>) -> impl Iterator<Item = (Vec<&'s str>, Vec<(crate::WordBuf<'s>, f64)>)> + use<'s, 'm> {
-        let lv = self.base.startup_view();
-        let ce_tmp = self.core.ents.temp_map();
-        self.base.layer_readings().map(move |r| self.reading_strs_view(&lv, ce_tmp.as_ref(), r, sv))
     }
 
     fn reading_strs_view(&self, lv: &crate::LexStartupView<'_>, ce_tmp: Option<&crate::mmap::TempMapped>, r: usize, sv: &LmStartupView<'_>) -> (Vec<&str>, Vec<(crate::WordBuf<'_>, f64)>) {

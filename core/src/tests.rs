@@ -468,6 +468,36 @@ fn legal_once_per_syllable_equals_the_each_reading_step() {
     }
 }
 
+/// LOAD-HEAP-1: the legal tails the engine builds from syllable ids are those of the capped lists: the same prefixes and complete syllables, and the same answer
+/// for every syllable, on the shipped data without a pack, with the default packs, all of them and three other sets, and on a small lexicon whose
+/// layer gives a letter-only syllable a Han word and brings syllables of its own.
+#[test]
+fn legal_from_syllable_ids_equals_the_capped_lists() {
+    let same = |lm: &lm::Lm, capped: &lm::CappedLexicon, what: &str| {
+        let (a, b) = (capped.legal(), digits::Legal::new(capped.readings(lm)));
+        assert!(a.all_sets() == b.all_sets(), "{what}: the sets differ");
+        for s in capped.base().syl_names() {
+            assert_eq!(a.has_han_syllable(s), b.has_han_syllable(s), "{what}: {s}");
+        }
+        a
+    };
+    for mask in [0, 29, engine::PACK_ALL, 0b10_0110, 0b1_0101_0010, 0b1000_1001] {
+        let (lm, capped) = real_capped(mask);
+        let a = same(&lm, &capped, &format!("mask {mask}"));
+        let (prefixes, han) = a.all_sets();
+        assert!(prefixes.len() > 400 && han.len() > 1000 && han.len() < capped.base().syl_names().len(), "mask {mask}: {} {}", prefixes.len(), han.len());
+    }
+    let lm = lm::Lm::load(&data_root().join("data/lm/bigram.sjlm")).unwrap();
+    let base = Arc::new(lex("ㄅ ㄅ -1.0\nㄆ-ㄚˊ 爬牙 -1.0\nㄊ-ㄅ ab -1.0\nㄧˊ a -1.0\nㄧˊ 一 -2.0\n"));
+    let plain = lm::CappedLexicon::new(base.clone(), "", &lm, None).unwrap();
+    let a = same(&lm, &plain, "small");
+    assert!(a.has_han_syllable("ㄆ") && a.has_han_syllable("ㄚˊ") && a.has_han_syllable("ㄧˊ") && !a.has_han_syllable("ㄅ") && !a.has_han_syllable("ㄊ"));
+    let layered = Arc::new(base.with_layer("ㄅ\t八\t-3.0\tx\nㄏㄚˋ-ㄊ\t哈他\t-3.0\tx\nㄖˋ\tr\t-3.0\tx\n").unwrap());
+    let packed = lm::CappedLexicon::new(layered, "", &lm, None).unwrap();
+    let a = same(&lm, &packed, "small, with a layer");
+    assert!(a.has_han_syllable("ㄅ") && a.has_han_syllable("ㄏㄚˋ") && a.has_han_syllable("ㄊ") && !a.has_han_syllable("ㄖˋ") && a.has_han_syllable("ㄆ"));
+}
+
 /// Release only (`#[ignore]`): `Legal::new` on the capped lexicon of mask 29, as it was and as it is, alternating, 10 each.
 /// `cargo test --release --locked -p core --lib tests::timing_legal_once_per_syllable -- --ignored --nocapture --exact`
 #[test]
