@@ -1,7 +1,7 @@
 //! The row of the prediction list from runs of the reading order (contract pred-index-2 §5): a typed prefix, or finished syllables with a last
 //! one that may be open, is one run of the core's entries and one of the layer's. The words the context's row has come from the parts of the
 //! row whose words start with a first character some entry of the run has; the others from the bounds, best first, until no bound can reach
-//! the last place. The answer is `row_general_scan`'s, bit for bit.
+//! the last place. The answer is that of the definition, every entry scored and the row sorted, bit for bit.
 
 use super::cuts::Cut;
 use super::{compat_in, core_rk, known_order, DigitWordRef, DigitWords, Ent, EntsView, Hit, Index, IndexCore, IndexLayer, Mode, PrefixTabHead, Query, Row, Span, Syl, Unit};
@@ -1198,7 +1198,7 @@ impl AfterDigits {
         out
     }
 
-    /// `row_digits_bare_scan` from the ranks; `None` when `cfg` is no profile's.
+    /// The row right after digits (`row_digits_bare_scan`) from the ranks; `None` when `cfg` is no profile's.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bare_row(&self, lm: &Lm, table: &DigitTable, sums: &DigitSums, words: &DigitWords, cfg: Scoring, v: &str, limit: usize) -> Option<Vec<(String, f64, Vec<String>)>> {
         let prof = slot(cfg)?;
@@ -1269,7 +1269,7 @@ impl Index {
         }
     }
 
-    /// `row_digits_scan` from the runs; `None` for a query that is no run.
+    /// `row_digits` from the runs; `None` for a query that is no run.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn row_digits_run(&self, lm: &Lm, table: &DigitTable, sums: &DigitSums, after: &AfterDigits, cfg: Scoring, v: &str, q: &Query<'_>, sc: &mut RunScratch) -> Option<Row> {
         let prof = slot(cfg).filter(|_| q.is_run())?;
@@ -1340,7 +1340,7 @@ impl Index {
         Some(out)
     }
 
-    /// `row_english_scan` from the runs; `None` for a query that is no run or whose scores the bounds do not cover.
+    /// `row_english` from the runs; `None` for a query that is no run or whose scores the bounds do not cover.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn row_english_run(&self, lm: &Lm, f: &Followers, words: &DigitWords, cfg: Scoring, v: &str, q: &Query<'_>, sc: &mut RunScratch) -> Option<Row> {
         let prof = slot(cfg).filter(|_| q.is_run())?;

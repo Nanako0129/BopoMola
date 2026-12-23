@@ -259,7 +259,7 @@ fn compat_toned<'a>(units: &[Unit], syls: &KeyIds<'_>, syl: impl Fn(u32) -> Opti
     !units.is_empty() && syls.len() == units.len() && units.iter().zip(syls.iter()).all(|(u, s)| syl(s).is_some_and(|y| toned_ok(u, y)))
 }
 
-/// Whether a reading with syllables `syls` is one `tiered` lists for `units` in `mode`.
+/// Whether a reading with syllables `syls` is one the queries take for `units` in `mode`.
 fn compat_in<'a>(units: &[Unit], mode: Mode, syls: &KeyIds<'_>, syl: impl Fn(u32) -> Option<&'a Syl> + Copy) -> bool {
     if mode == Mode::PT {
         compat_toned(units, syls, syl)
@@ -668,154 +668,12 @@ impl<'a> U32View<'a> {
             }
         }
     }
-    #[inline]
-    pub(crate) fn slice(self, at: usize, len: usize) -> U32View<'a> {
-        match self {
-            U32View::Native(v) => U32View::Native(&v[at..at + len]),
-            U32View::Le(v) => U32View::Le(&v[at..at + len]),
-            U32View::Cached { file, off, n } => {
-                assert!(at.checked_add(len).is_some_and(|e| e <= n), "u32 slice out of bounds");
-                let byte_off = at.checked_mul(4).and_then(|d| off.checked_add(d)).expect("u32 slice offset overflow");
-                U32View::Cached { file, off: byte_off, n: len }
-            }
-        }
-    }
     pub(crate) fn iter(self) -> impl Iterator<Item = u32> + 'a {
         match self {
             U32View::Native(v) => U32ViewIter::Native(v.iter()),
             U32View::Le(v) => U32ViewIter::Le(v.iter()),
             U32View::Cached { file, off, n } => U32ViewIter::Cached(U32CachedIter::new(file, off, n)),
         }
-    }
-}
-
-/// Borrowed view over a `Prefixes` table (or raw little-endian sections over `TempMapped` before unmapping into `BlockFile`).
-#[derive(Clone, Copy)]
-pub(crate) struct PrefixesView<'a> {
-    pub(crate) chars: U32View<'a>,
-    pub(crate) tab: U32View<'a>,
-    pub(crate) pos: U32View<'a>,
-}
-
-impl<'a> PrefixesView<'a> {
-    pub(crate) fn len(self) -> usize {
-        self.tab.len() / 4
-    }
-    pub(crate) fn key(self, i: usize) -> U32View<'a> {
-        let t = self.tab.slice(i * 4, 4);
-        self.chars.slice(t.at(0) as usize, t.at(1) as usize)
-    }
-    pub(crate) fn bucket(self, i: usize) -> U32View<'a> {
-        let t = self.tab.slice(i * 4, 4);
-        self.pos.slice(t.at(2) as usize, t.at(3) as usize)
-    }
-    fn keys(self) -> Vec<Vec<char>> {
-        (0..self.len()).map(|i| self.key(i).iter().map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER)).collect()).collect()
-    }
-}
-
-/// The buckets of the core's part: for every prefix of an entry's first syllable (its zhuyin characters), the positions of the entries that have
-/// it, ascending. A flat table sorted by the prefix (its characters as code points), searched by bisection: `chars` holds every key's characters
-/// one key after another, `pos` every bucket's positions likewise, and `tab` four numbers per key (where its characters start and how many, where its
-/// bucket starts and how long it is). The same three tables are the sections of `predidx-core.sjpi`, so a file's content is unique.
-pub(crate) struct Prefixes {
-    pub(crate) chars: U32s,
-    pub(crate) tab: U32s,
-    pub(crate) pos: U32s,
-}
-
-impl Prefixes {
-    fn from_buckets(map: HashMap<Vec<char>, Vec<u32>>) -> Prefixes {
-        let mut keys: Vec<(Vec<char>, Vec<u32>)> = map.into_iter().collect();
-        keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let (mut chars, mut tab, mut pos) = (Vec::new(), Vec::with_capacity(keys.len() * 4), Vec::with_capacity(keys.iter().map(|k| k.1.len()).sum()));
-        for (k, v) in keys {
-            tab.extend([chars.len() as u32, k.len() as u32, pos.len() as u32, v.len() as u32]);
-            chars.extend(k.iter().map(|&c| c as u32));
-            pos.extend(v);
-        }
-        chars.shrink_to_fit();
-        Prefixes { chars: U32s::Built(chars), tab: U32s::Built(tab), pos: U32s::Built(pos) }
-    }
-    pub(crate) fn view(&self) -> PrefixesView<'_> {
-        PrefixesView { chars: self.chars.all(), tab: self.tab.all(), pos: self.pos.all() }
-    }
-    pub(crate) fn len(&self) -> usize {
-        self.tab.len() / 4
-    }
-    #[inline]
-    fn tab_span(&self, i: usize, word_offset: usize) -> (u32, u32) {
-        match &self.tab {
-            U32s::Built(v) => {
-                let p = i * 4 + word_offset;
-                (v[p], v[p + 1])
-            }
-            U32s::Mapped { image, off, n } => {
-                let p = i * 4 + word_offset;
-                assert!(p + 2 <= *n, "prefix tab index out of bounds");
-                let b = image.read_array::<8>(off + p * 4);
-                (
-                    u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                    u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
-                )
-            }
-        }
-    }
-    #[cfg(test)]
-    pub(crate) fn fence_heap_bytes(&self) -> usize {
-        match &self.tab {
-            U32s::Mapped { image, .. } => image.prefix_fence_heap_bytes(),
-            U32s::Built(_) => 0,
-        }
-    }
-    /// The characters of key `i` (code points).
-    pub(crate) fn key(&self, i: usize) -> U32View<'_> {
-        let (start, len) = self.tab_span(i, 0);
-        self.chars.view(start as usize, len as usize)
-    }
-    /// The bucket of key `i`.
-    pub(crate) fn bucket(&self, i: usize) -> U32View<'_> {
-        let (start, len) = self.tab_span(i, 2);
-        self.pos.view(start as usize, len as usize)
-    }
-    /// The number of the key `p`: a bisection over the sorted keys, comparing code points (the order `Vec<char>` sorts in).
-    /// When a 4 KiB fence index is attached (`MemoryFirst`), narrows in RAM first with 0 `BlockCache` locks.
-    fn find(&self, p: &[char]) -> Option<usize> {
-        let n = self.len();
-        if let U32s::Mapped { image, .. } = &self.tab {
-            if let Some(fence) = image.prefix_fence() {
-                if p.len() <= crate::predidx::MAX_KEY_CHARS {
-                    let mut buf = [0u32; crate::predidx::MAX_KEY_CHARS];
-                    for (dst, &c) in buf.iter_mut().zip(p.iter()) {
-                        *dst = c as u32;
-                    }
-                    let target = &buf[..p.len()];
-                    let (mut lo, mut hi) = match fence.narrow(target) {
-                        Ok(idx) => return Some(idx),
-                        Err(range) => range,
-                    };
-                    while lo < hi {
-                        let mid = lo + (hi - lo) / 2;
-                        match self.key(mid).iter().cmp(target.iter().copied()) {
-                            Ordering::Less => lo = mid + 1,
-                            Ordering::Greater => hi = mid,
-                            Ordering::Equal => return Some(mid),
-                        }
-                    }
-                    return None;
-                }
-            }
-        }
-        crate::search(n, |i| self.key(i).iter().cmp(p.iter().map(|&c| c as u32))).ok()
-    }
-    /// The bucket of the prefix `p`, `None` when no entry has it.
-    pub(crate) fn get(&self, p: &[char]) -> Option<U32View<'_>> {
-        self.find(p).map(|i| self.bucket(i))
-    }
-    /// Every key, in order.
-    #[allow(dead_code)]
-    fn keys(&self) -> Vec<Vec<char>> {
-        self.view().keys()
     }
 }
 
@@ -851,37 +709,14 @@ impl SylTables {
             .map(|s| self.rank.get(s as usize).copied().unwrap_or(u32::MAX))
             .cmp(kb.iter().map(|s| self.rank.get(s as usize).copied().unwrap_or(u32::MAX)))
     }
-    /// The characters of the first syllable of reading `r` (`None`: the reading has no syllable, or one the index does not list).
-    pub(crate) fn first_chars_view(&self, base: &crate::LexStartupView<'_>, r: u32) -> Option<&[char]> {
-        let s = base.reading_syl_ids(r as usize).first()?;
-        self.syls.get(s as usize)?.as_ref().map(|y| &y.chars[..])
-    }
-}
-
-/// Entries sorted by (-lp, word length, reading, word) and bucketed by every prefix of the first syllable's characters (predict.py `Index`).
-fn buckets<'s>(ents: &[Ent], first: impl Fn(&Ent) -> &'s [char]) -> HashMap<Vec<char>, Vec<u32>> {
-    let mut by_prefix: HashMap<Vec<char>, Vec<u32>> = HashMap::new();
-    for (i, e) in ents.iter().enumerate() {
-        let c0 = first(e);
-        for j in 1..=c0.len() {
-            match by_prefix.get_mut(&c0[..j]) {
-                Some(v) => v.push(i as u32),
-                None => {
-                    by_prefix.insert(c0[..j].to_vec(), vec![i as u32]);
-                }
-            }
-        }
-    }
-    by_prefix.values_mut().for_each(Vec::shrink_to_fit);
-    by_prefix
 }
 
 /// The core's part of the index (`CappedCore` holds it): the entries of the lexicon's core, independent of the enabled packs and shared by every
-/// index over the same capped core. Lexicon entries sorted by (-lp, word length, reading, word) and bucketed by every prefix of the first syllable's
-/// characters (predict.py `Index`). Entries with a syllable that has no zhuyin character are left out. Words and readings are read from the shared
+/// index over the same capped core. Lexicon entries sorted by (-lp, word length, reading, word)
+/// (predict.py `Index`), and found by what is typed through the same entries in reading order (`order`). Entries with a syllable that has no zhuyin character are left out. Words and readings are read from the shared
 /// lexicon (`base`, the core's view), not copied.
 ///
-/// The three large tables (`ents`, `rd_to_lex`, `by_prefix`) are built here (`new`) or read in place from a mapped `predidx-core.sjpi`
+/// The large tables (`ents`, `rd_to_lex`, `order`) are built here (`new`) or read in place from a mapped `predidx-core.sjpi`
 /// (`predidx::load`, docs/spec/prediction-index-binary.md); the rest is built at load time either way.
 pub struct IndexCore {
     base: Arc<Lexicon>,
@@ -890,7 +725,6 @@ pub struct IndexCore {
     syls: Vec<Option<Syl>>,
     /// Reading number `rd` (text order, readings with a `None` syllable left out) -> the lexicon's reading index.
     rd_to_lex: U32s,
-    by_prefix: Prefixes,
     toneless: HashSet<Vec<char>>,
     /// `digit_words` of this part alone, per word set (`Index::digit_words_shared`'s key).
     words: std::sync::Mutex<Vec<((usize, u64, u64), Arc<CompactDigitWords>)>>,
@@ -929,20 +763,19 @@ impl IndexCore {
         ents.shrink_to_fit();
         // `wix` order is the word's byte order.
         ents.sort_by(ent_order);
-        let by_prefix = Prefixes::from_buckets(buckets(&ents, |e| t.first_chars_view(&lv, rd_to_lex[e.rd as usize]).expect("a listed reading has only zhuyin syllables")));
         let ents_tbl = Ents::Built(ents);
         let rd_tbl = U32s::Built(rd_to_lex);
         let order = crate::predidx::order::Tables::built(&crate::predidx::order::Src { ents: ents_tbl.view(), rd_to_lex: rd_tbl.all(), syls: &t.syls, base: &lv, lm, sv: &sv })?;
         drop(lv);
         drop(sv);
-        Ok(IndexCore::assemble(base, ents_tbl, t.syls, rd_tbl, by_prefix, order))
+        Ok(IndexCore::assemble(base, ents_tbl, t.syls, rd_tbl, order))
     }
 
-    /// An `IndexCore` of tables already made, without reading any bytes of `ents`, `rd_to_lex` or `by_prefix`
+    /// An `IndexCore` of tables already made, without reading any bytes of `ents` or `rd_to_lex`
     /// (used by `predidx::open` after `TempMapped` is unmapped into `BlockFile` so `BlockCache` is not populated during load).
-    pub(crate) fn assemble(base: Arc<Lexicon>, ents: Ents, syls: Vec<Option<Syl>>, rd_to_lex: U32s, by_prefix: Prefixes, order: crate::predidx::order::Tables) -> IndexCore {
+    pub(crate) fn assemble(base: Arc<Lexicon>, ents: Ents, syls: Vec<Option<Syl>>, rd_to_lex: U32s, order: crate::predidx::order::Tables) -> IndexCore {
         let toneless: HashSet<Vec<char>> = syls.iter().flatten().map(|s| s.chars.clone()).collect();
-        IndexCore { base, ents, syls, rd_to_lex, by_prefix, toneless, words: Default::default(), order,
+        IndexCore { base, ents, syls, rd_to_lex, toneless, words: Default::default(), order,
             #[cfg(test)]
             by_wid: Default::default(),
         }
@@ -1006,19 +839,24 @@ impl IndexCore {
         crate::predidx::order::check_derived(s, &self.order.res, &src)
     }
 
-    /// The prefixes in order, each with its sums and its class sums as their definition has them: over the first entry of every word in the prefix's bucket,
-    /// in the bucket's order.
+    /// The prefixes in order, each with its sums and its class sums as their definition has them: over the first entry of every word under the prefix,
+    /// in index order.
     #[cfg(test)]
     pub(crate) fn sums_by_bucket(&self, lm: &Lm) -> Vec<(Vec<char>, PrefixTabHead, Vec<(u16, f64)>)> {
-        let of = |key: Vec<char>| {
+        let mut buckets: std::collections::BTreeMap<Vec<char>, Vec<Ent>> = Default::default();
+        for e in self.ents.iter() {
+            let chars = &self.syl_ids(&e).first().and_then(|s| self.syls[s as usize].as_ref()).expect("a listed reading has only zhuyin syllables").chars;
+            (1..=chars.len()).for_each(|j| buckets.entry(chars[..j].to_vec()).or_default().push(e));
+        }
+        let of = |(key, bucket): (Vec<char>, Vec<Ent>)| {
             let (mut head, mut classes, mut seen) = (PrefixTabHead::default(), vec![0.0; lm.class_slots()], HashSet::new());
-            for e in self.by_prefix.get(&key).expect("its bucket").iter().map(|i| self.ents.get(i as usize)).filter(|e| seen.insert(e.wix)) {
+            for e in bucket.iter().filter(|e| seen.insert(e.wix)) {
                 let wid = (e.wid != u32::MAX).then_some(e.wid);
                 head.put(true, lm.unigram_back_both(wid, e.lp), lm.class_emit(wid), &mut |cw, v| classes[cw] += v);
             }
             (key, head, classes.into_iter().enumerate().filter(|x| x.1 != 0.0).map(|(cw, x)| (cw as u16, x)).collect())
         };
-        self.by_prefix.keys().into_iter().map(of).collect()
+        buckets.into_iter().map(of).collect()
     }
 
     /// `by_wid` of one word.
@@ -1041,9 +879,9 @@ impl IndexCore {
         &self.order
     }
 
-    /// The three large tables, for `predidx::encode`.
-    pub(crate) fn tables(&self) -> (&Ents, &U32s, &Prefixes) {
-        (&self.ents, &self.rd_to_lex, &self.by_prefix)
+    /// The entries and the readings' numbers, for `predidx::encode`.
+    pub(crate) fn tables(&self) -> (&Ents, &U32s) {
+        (&self.ents, &self.rd_to_lex)
     }
 
     #[cfg(test)]
@@ -1053,8 +891,7 @@ impl IndexCore {
 
     /// The heap bytes of each field (the step-0 sum of the predidx contract; `core_size` prints it), each with `map` when it is read from a
     /// mapped file instead. A `HashMap`'s share is hashbrown's layout: buckets = the next power of two of capacity·8/7, one control byte each
-    /// plus the group's 16. `by_prefix` was a `HashMap<Vec<char>, Vec<u32>>` when step 0 was measured (4.83 MiB with the map's own share);
-    /// it is the flat table now, which is what is counted here.
+    /// plus the group's 16.
     #[cfg(test)]
     pub(crate) fn field_bytes(&self) -> Vec<(&'static str, usize, &'static str)> {
         fn buckets(cap: usize) -> usize {
@@ -1068,13 +905,12 @@ impl IndexCore {
             Ents::Built(v) => (v.capacity() * ENT_BYTES, "heap"),
             Ents::Mapped { n, .. } => (n * ENT_BYTES, "map"),
         };
-        let (rd, p) = (u32s(&self.rd_to_lex), &self.by_prefix);
-        let by_prefix = (u32s(&p.chars).0 + u32s(&p.tab).0 + u32s(&p.pos).0, u32s(&p.pos).1);
+        let rd = u32s(&self.rd_to_lex);
         let syls = self.syls.capacity() * std::mem::size_of::<Option<Syl>>() + self.syls.iter().flatten().map(|s| s.chars.capacity() * 4).sum::<usize>();
         let toneless = buckets(self.toneless.capacity()) * (std::mem::size_of::<Vec<char>>() + 1) + 16 + self.toneless.iter().map(|k| k.capacity() * 4).sum::<usize>();
         let cache = self.words.lock().unwrap();
         let words = cache.iter().map(|(_, m)| m.heap_bytes()).sum::<usize>();
-        vec![("ents", ents.0, ents.1), ("rd_to_lex", rd.0, rd.1), ("by_prefix", by_prefix.0, by_prefix.1), ("syls", syls, "heap"), ("toneless", toneless, "heap"), ("order", self.order.res.field_bytes().iter().map(|x| x.1).sum(), "heap"), ("words", words, "heap")]
+        vec![("ents", ents.0, ents.1), ("rd_to_lex", rd.0, rd.1), ("syls", syls, "heap"), ("toneless", toneless, "heap"), ("order", self.order.res.field_bytes().iter().map(|x| x.1).sum(), "heap"), ("words", words, "heap")]
     }
 
     /// Whether `o` is this part field by field (scores and sums bit for bit; the `words` cache, made at run time, aside): the first field
@@ -1091,9 +927,6 @@ impl IndexCore {
         }
         let all = |t: &U32s| t.all().iter().collect::<Vec<u32>>();
         eq("rd_to_lex", all(&self.rd_to_lex), all(&o.rd_to_lex))?;
-        eq("by_prefix.chars", all(&self.by_prefix.chars), all(&o.by_prefix.chars))?;
-        eq("by_prefix.tab", all(&self.by_prefix.tab), all(&o.by_prefix.tab))?;
-        eq("by_prefix.pos", all(&self.by_prefix.pos), all(&o.by_prefix.pos))?;
         eq("syls", &self.syls, &o.syls)?;
         eq("toneless", &self.toneless, &o.toneless)?;
         let (a, b) = (self.order.sections(), o.order.sections());
@@ -1102,10 +935,10 @@ impl IndexCore {
         eq("order.res", &self.order.res, &o.order.res)
     }
 
-    /// Step 0: (entries, readings listed, prefixes, total bucket length).
+    /// Step 0: (entries, readings listed, prefixes).
     #[cfg(test)]
-    pub(crate) fn field_counts(&self) -> (usize, usize, usize, usize) {
-        (self.ents.len(), self.rd_to_lex.len(), self.by_prefix.len(), self.by_prefix.pos.len())
+    pub(crate) fn field_counts(&self) -> (usize, usize, usize) {
+        (self.ents.len(), self.rd_to_lex.len(), self.order.res.prefixes.len())
     }
 
     /// The syllable ids of the entry's reading.
@@ -1127,7 +960,7 @@ struct IndexLayer {
     ins: Vec<u32>,
     /// One bit per core reading number: the layer replaces that reading, so the core's entries of it are skipped.
     dead: Vec<u64>,
-    /// The same per core entry (its position in the core part's `ents`): what a scan of a bucket tests, in the order it walks.
+    /// The same per core entry (its position in the core part's `ents`): what a query tests of the core's entries.
     dead_ents: Vec<u64>,
     toneless: HashSet<Vec<char>>,
     /// `(wix, position)` of every entry, sorted.
@@ -1226,7 +1059,7 @@ pub struct Index {
     core: Arc<IndexCore>,
     layer: Option<IndexLayer>,
     lex: Arc<Lexicon>,
-    /// The readings the zhuyin prediction list leaves out (`lm::PredExcl`, the capped core's); `tiered` skips them.
+    /// The readings the zhuyin prediction list leaves out (`lm::PredExcl`, the capped core's); every query skips them.
     excl: Arc<crate::lm::PredExcl>,
     /// The layer's entries in reading order, and what the packs change for the core's words (`run`).
     order: run::LayerOrder,
@@ -1466,9 +1299,9 @@ impl Index {
 pub(crate) struct PrefixTabHead {
     /// Compatible words (a difference in `run::Change`).
     n: i64,
-    /// Σ pb of all the words, added in bucket order.
+    /// Σ pb of all the words, added in index order.
     all: [f64; 2],
-    /// The same over the words with no class / with a class, each in bucket order.
+    /// The same over the words with no class / with a class, each in index order.
     nocls: [f64; 2],
     cls: [f64; 2],
 }
@@ -1757,13 +1590,13 @@ pub fn abbr_cuts(
 /// syllable texts of the compatible reading that reached the word's `lp_max` (the one the order uses). `v` is the history word
 /// (`lm::history`, maybe `<s>`). Tier one holds the words listed after `v`, tier two the rest; each tier is ordered by
 /// (-score, word length, reading, word), where the reading is the smallest compatible one reaching the word's best
-/// compatible score. That score (`lp_max`) is the first compatible entry of the word in bucket order.
+/// compatible score. That score (`lp_max`) is the first compatible entry of the word in index order.
 pub fn predict(idx: &Index, lm: &Lm, cfg: impl Into<Scoring>, v: &str, units: &[Unit], mode: Mode, limit: usize) -> Vec<(String, f64, bool, Vec<String>)> {
     predict_capped(idx, lm, cfg, v, units, mode, limit, None)
 }
 
 /// `predict` with an optional upper bound `max_chars` on candidate word length (in Unicode scalar values), skipped during
-/// the bucket scan before `limit` applies (docs/spec/prediction.md §3.3, §6).
+/// the query before `limit` applies (docs/spec/prediction.md §3.3, §6).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn predict_capped(
     idx: &Index,
@@ -2467,7 +2300,7 @@ impl Index {
 }
 
 /// The prediction row after digits (docs/spec/english-mixed.md §7.6): (word, score, reading), best first, at most `limit`. `v` is the run's history word,
-/// `cfg` the profile's scoring (`Lm::scoring`: its lambda and Kneser-Ney beta; a plain lambda keeps the side file's beta). With units (an unfinished syllable): the candidates of `predict` (compatibility, buckets, dedupe, order),
+/// `cfg` the profile's scoring (`Lm::scoring`: its lambda and Kneser-Ney beta; a plain lambda keeps the side file's beta). With units (an unfinished syllable): the candidates of `predict` (compatibility, dedupe, order),
 /// scored `lam * log10 P(w | v, D) + (1 - lam) * lp`, the successor layer (N(v,D->w) > 0 or N(D->w) > 0) first. Without units: the words of
 /// the successor layer that the lexicon has, scored `log10 P(w | v, D)` alone, ordered the same way.
 pub fn predict_digits(idx: &Index, lm: &Lm, table: &DigitTable, words: &DigitWords, cfg: impl Into<Scoring>, v: &str, units: &[Unit], limit: usize) -> Vec<(String, f64, Vec<String>)> {
@@ -2594,8 +2427,8 @@ mod tests {
         idx.ents.iter().map(|e| idx.word(&e).to_string()).collect()
     }
 
-    /// `rd_to_lex` lists readings by the byte order of their `-`-joined text, none of them with a bare-tone syllable, and `ents`,
-    /// `by_prefix` and `toneless` hold nothing of the left-out ones.
+    /// `rd_to_lex` lists readings by the byte order of their `-`-joined text, none of them with a bare-tone syllable, and `ents` and
+    /// `toneless` hold nothing of the left-out ones.
     fn check_reading_order(idx: &Index) {
         let joined = |r: u32| idx.base.reading_syllables(r as usize).join("-");
         let rds: Vec<u32> = idx.rd_to_lex.all().iter().collect();
@@ -2633,8 +2466,8 @@ mod tests {
         assert_eq!(order, ["˙ㄅㄚ", "ㄅ", "ㄅ-ㄚ", "ㄅㄚ", "ㄅㄚ-ㄅㄚ", "ㄅㄚˋ"]);
         let left_out = ["嗯", "把嗯", "嗯爸"];
         assert!(words(&idx).iter().all(|w| !left_out.contains(&w.as_str())));
-        let first = idx.by_prefix.get(&['ㄅ']).expect("the bucket of ㄅ");
-        assert!(first.len() > 0 && first.iter().all(|i| !left_out.contains(&idx.word(&idx.ents.get(i as usize)).as_str())));
+        let first = compat_words(&idx, &units_of("ㄅ"));
+        assert!(!first.is_empty() && first.iter().all(|w| !left_out.contains(&w.0.as_str())));
         assert!(!idx.has_toneless_syllable(&['ˇ']) && !idx.has_toneless_syllable(&['ˊ']));
         assert!(idx.has_toneless_syllable(&['ㄅ', 'ㄚ']) && idx.has_toneless_syllable(&['ㄅ']));
     }
@@ -2704,7 +2537,7 @@ mod tests {
         let row: Vec<(u32, u32)> = ctx.seen().collect();
         assert!(!row.is_empty(), "premise: the sentence start has successors");
         let prefixes = idx.prefixes();
-        assert_eq!(prefixes.len(), idx.n_pids(), "premise: every number has a bucket");
+        assert_eq!(prefixes.len(), idx.n_pids(), "premise: every number has a prefix");
         let mut all = vec![[0.0; 2]; idx.n_pids()];
         // Per word its live entries' first syllables and scores: the score of a word for a prefix is that of the best of them the prefix takes (`seen_lp`).
         let mut layer_only: HashMap<u32, Vec<Hit>> = HashMap::new();
@@ -2961,20 +2794,20 @@ mod tests {
         ];
         let u_ma = [Unit { chars: vec!['ㄇ', 'ㄚ'], done: true, tone: None }];
 
-        // 1. Empty bucket: never calls `lm.pred_ctx`.
+        // 1. No entry: never calls `lm.pred_ctx`.
         let _ = crate::lm::take_pred_ctx_calls_for_test();
         assert!(predict_capped(&idx, &lm, 0.5, "<s>", &u_empty, Mode::P, 10, None).is_empty());
         assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 
-        // 2. Non-empty bucket (`ㄅㄚ` has 2-char words) excluded by `max_chars = Some(1)`: 0 `pred_ctx` calls.
+        // 2. Entries (`ㄅㄚ` has 2-char words) excluded by `max_chars = Some(1)`: 0 `pred_ctx` calls.
         assert!(predict_capped(&idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, Some(1)).is_empty());
         assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 
-        // 3. Non-empty bucket (`ㄅㄚ`) where no entry matches the 2nd unit (`ㄆ`): 0 `pred_ctx` calls.
+        // 3. Entries (`ㄅㄚ`) where no entry matches the 2nd unit (`ㄆ`): 0 `pred_ctx` calls.
         assert!(predict_capped(&idx, &lm, 0.5, "<s>", &u_ba_incompat, Mode::P, 10, None).is_empty());
         assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 
-        // 4. `predict_english_capped`: non-empty bucket excluded by `max_chars` -> 0 `pred_ctx` calls.
+        // 4. `predict_english_capped`: entries excluded by `max_chars` -> 0 `pred_ctx` calls.
         assert!(predict_english_capped(&idx, &lm, fol, &dw, 0.5, "<s>", &u_ba, Mode::P, 10, Some(1)).is_empty());
         assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 
@@ -2984,7 +2817,7 @@ mod tests {
         assert_eq!(eng_rows[0].0, "媽");
         assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 0);
 
-        // 6. Non-empty bucket with compatible entries (`ㄅㄚ`): initializes `pred_ctx` exactly once.
+        // 6. Compatible entries (`ㄅㄚ`): initializes `pred_ctx` exactly once.
         let rows = predict_capped(&idx, &lm, 0.5, "<s>", &u_ba, Mode::P, 10, None);
         assert_eq!(rows.len(), 2);
         assert_eq!(crate::lm::take_pred_ctx_calls_for_test(), 1);
@@ -3004,7 +2837,7 @@ mod tests {
         let readings_of = |rows: &[(String, f64, bool, Vec<String>)], w: &str| rows.iter().filter(|r| r.0 == w).map(|r| r.3.join("-")).collect::<Vec<_>>();
         for mode in [Mode::P, Mode::PA] {
             let run = |u: &[Unit]| predict_capped(idx, &lm, 0.5, "<s>", u, mode, 10, None);
-            // A single unfinished unit (the bucket fast path) and a finished toned one.
+            // A single unfinished unit (a run) and a finished toned one.
             let b = run(&[unit(&['ㄅ'], false, None)]);
             assert_eq!(readings_of(&b, "北"), ["ㄅㄟˇ"], "listed once, by the reading that is not left out");
             assert_eq!(readings_of(&b, "播"), ["ㄅㄛˋ"]);
@@ -3123,45 +2956,6 @@ mod tests {
         false
     }
 
-    fn write_synthetic_images(dir: &std::path::Path, text: &str, lm: &Lm) {
-        let lex = Lexicon::parse(text).unwrap();
-        let mut meta = crate::lexbin::Meta {
-            tool: "shanjie lexbin predscan-test".into(),
-            neutral_delta_bits: crate::tone3::neutral_delta().to_bits(),
-            ..Default::default()
-        };
-        for (i, file) in crate::lexbin::SOURCES.iter().enumerate().take(crate::lexbin::REQUIRED_SOURCES) {
-            let p = dir.join(file);
-            let bytes = if i == 0 { text.as_bytes() } else { b"" };
-            std::fs::write(&p, bytes).unwrap();
-            meta.sources[i] = (bytes.len() as u64, crate::eval::sha256(bytes));
-        }
-        crate::lexbin::write_atomic(
-            &dir.join(crate::engine::LEXICON_BIN_FILE),
-            &crate::lexbin::encode(lex.core.to_parts(), &meta),
-        )
-        .unwrap();
-        let base = Arc::new(Lexicon::over(Arc::new(
-            crate::lexbin::open(
-                &dir.join(crate::engine::LEXICON_BIN_FILE),
-                dir,
-                true,
-                crate::tone3::neutral_delta(),
-                false,
-                crate::engine::AssetMode::MemoryFirst,
-            )
-            .unwrap(),
-        )));
-        let core_capped = crate::lm::CappedCore::build(&base, "", "", lm, None, None);
-        let built = core_capped.index_core(base.clone(), lm);
-        let bind = crate::predidx::Bind::of(&base, lm);
-        crate::lexbin::write_atomic(
-            &dir.join(crate::engine::PREDIDX_BIN_FILE),
-            &crate::predidx::encode(&core_capped, &built, &bind, crate::predidx::TOOL),
-        )
-        .unwrap();
-    }
-
     fn open_synthetic_capped(
         dir: &std::path::Path,
         lm: &Lm,
@@ -3188,11 +2982,5 @@ mod tests {
             None => base,
         };
         CappedLexicon::layered(lex, core_capped, lm, None).unwrap()
-    }
-
-    fn cjk_word(idx: usize) -> String {
-        let c = char::from_u32(0x4E00 + (idx as u32 % 0x4000)).unwrap();
-        let d = char::from_u32(0x4E00 + ((idx as u32 / 0x4000) % 0x4000)).unwrap();
-        if idx < 0x4000 { c.to_string() } else { format!("{d}{c}") }
     }
 }

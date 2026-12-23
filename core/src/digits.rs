@@ -1388,7 +1388,7 @@ pub fn lp_z_words<'i>(lm: &Lm, idx: &'i Index, cfg: Scoring, c: &str, units: &[U
     lp_z_over(lm, cfg, c, compat_words(idx, units))
 }
 
-/// `lp_z_words` over the bucket of the first unit.
+/// `lp_z_words` over the words given.
 fn lp_z_over<'i>(lm: &Lm, cfg: Scoring, c: &str, words: Vec<(WordBuf<'i>, f64, Option<u32>)>) -> (f64, Option<WordBuf<'i>>) {
     let ctx = lm.context_of(c);
     let (mut tot, mut best) = (0.0, None::<(WordBuf<'i>, f64)>);
@@ -2201,7 +2201,7 @@ mod flat_tests {
 }
 
 /// Contract slowkey-1 §3: `lp_z` of a tail that is one unfinished unit (the words the context has seen plus the per-prefix totals) against
-/// `lp_z_whole` (the sum over the bucket word by word), on the shipped lexicon, model and count table.
+/// `lp_z_whole` (the sum word by word), on the shipped lexicon, model and count table.
 #[cfg(test)]
 mod points;
 
@@ -2329,7 +2329,7 @@ mod lpz_tests {
             let (panel, all) = (panel(idx), idx.prefixes());
             let mut st = Stats::default();
             for digit in [false, true] {
-                // The slow prefixes against every 4th context of the pool (a whole-bucket sum of one of them takes milliseconds).
+                // The slow prefixes against every 4th context of the pool (a word-by-word sum of one of them takes milliseconds).
                 for c in e.ctxs.iter().step_by(4) {
                     for p in ["ㄧ", "ㄅ", "ㄉ"] {
                         check(sc, c, digit, &p.chars().collect::<Vec<_>>(), &mut st);
@@ -2353,7 +2353,7 @@ mod lpz_tests {
     }
 
     #[test]
-    fn lp_z_split_equals_the_whole_bucket_sum() {
+    fn lp_z_split_equals_the_sum_word_by_word() {
         // 0: no layer; 29: the four default packs (the shipping layer); 31: every pack (the layer that replaces the most core readings).
         for (mask, profile) in [(0, Profile::Chat), (0, Profile::Formal), (29, Profile::Chat), (29, Profile::Formal), (31, Profile::Chat)] {
             let st = run(mask, profile);
@@ -2483,7 +2483,7 @@ mod lpz_tests {
         }
     }
 
-    /// A prefix with no word (the bucket is not there): minus infinity from both, and the tables say there is nothing.
+    /// A prefix with no word: minus infinity from both, and the tables say there is nothing.
     #[test]
     fn a_prefix_without_words_is_minus_infinity() {
         let cap = capped(29);

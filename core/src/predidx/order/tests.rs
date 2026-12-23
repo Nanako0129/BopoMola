@@ -17,7 +17,7 @@ fn odd_text() -> String {
 
 /// The sections taken apart, and every value they ought to hold.
 fn against_the_definitions(idx: &IndexCore, base: &crate::Lexicon, lm: &Lm) {
-    let (ents, rd, _) = idx.tables();
+    let (ents, rd) = idx.tables();
     let ents: Vec<Ent> = ents.iter().collect();
     let (t, res) = (idx.order().sections(), &idx.order().res);
     let sec = |i: usize| &t.bytes[t.at[i].0..t.at[i].0 + t.at[i].1];
@@ -230,7 +230,7 @@ fn a_bad_file_for_every_check() {
     assert_eq!(bad(&t, RX, |b| { let v = le32(b, 0); put32(b, 4, v) }), Some(E::ReadingOrder));
     assert_eq!(bad(&t, RX, |b| swap(b, 0, n - 1, 4)), Some(E::ReadingOrder));
     let (rx, s2) = (sec(RX), sec(S2));
-    let (ents, _, _) = t.built.tables();
+    let ents = t.built.tables().0;
     let rd = |i: usize| ents.get(le32(&rx, 4 * i) as usize).rd;
     let same = (1..n).find(|&i| rd(i - 1) == rd(i)).expect("premise: a reading with two entries");
     assert_eq!(bad(&t, RX, |b| swap(b, same - 1, same, 4)), Some(E::ReadingOrder), "the entries of a reading out of index order");

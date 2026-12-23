@@ -1,13 +1,13 @@
 //! The core's part of the prediction index and the capped scores of the lexicon's core precompiled (docs/spec/prediction-index-binary.md):
-//! `predidx-core.sjpi`, magic `SJPI0001`, format version 3, little-endian. `encode` writes the three large tables of a built `IndexCore`
-//! (`ents`, `rd_to_lex`, the `by_prefix` table), the two tables of the capped core they were built from (its entries and its overlay bits) and
+//! `predidx-core.sjpi`, magic `SJPI0001`, format version 4, little-endian. `encode` writes the two large tables of a built `IndexCore`
+//! (`ents`, `rd_to_lex`), the two tables of the capped core they were built from (its entries and its overlay bits) and
 //! the tables in reading order (`order`) into one image; `load` is the loader's order on an image: the header's bounds, the content hash, the binding to this run's lexicon file
 //! and model, then every structural check, every time, and only then a `CappedCore` that reads its entries in place, with an `IndexCore`
 //! that reads its tables in place already in it. The engine maps the file read-only (`open`). A file that fails anything is an error: the
 //! caller never caps the lexicon or builds the tables instead. R2: errors carry a kind only.
 
 use crate::lm::{capped_ent_from_le, CappedCore, CappedEnts, Demote, Lm, CAPPED_ENT_BYTES};
-use crate::predict::{ent_order, Ent, Ents, EntsView, IndexCore, Prefixes, PrefixesView, Syl, SylTables, U32View, U32s, ENT_BYTES};
+use crate::predict::{ent_order, Ent, Ents, EntsView, IndexCore, Syl, SylTables, U32View, U32s, ENT_BYTES};
 use crate::{le32, le64, Lexicon};
 use std::cmp::Ordering;
 use std::path::Path;
@@ -15,32 +15,28 @@ use std::sync::Arc;
 
 pub const MAGIC: &[u8; 8] = b"SJPI0001";
 /// 2: the capped entries and the overlay bits joined the file (two more sections, a longer header). 3: the tables in reading order joined it
-/// (fourteen more sections), and with them the binding to the model's side files and the profiles' numbers. A file of an earlier version is
-/// refused (`Version`).
-pub const VERSION: u32 = 3;
+/// (fourteen more sections), and with them the binding to the model's side files and the profiles' numbers. 4: the prefixes and their buckets, which
+/// nothing reads any more, left it (three sections). A file of an earlier version is refused (`Version`).
+pub const VERSION: u32 = 4;
 /// The file's name in the lexicon's data folder, beside `lexicon-core.sjlx`.
 pub const FILE: &str = "predidx-core.sjpi";
 /// The builder's version string in the header (no date or host: two builds of one commit are the same bytes).
 pub const TOOL: &str = concat!("shanjie predidx ", env!("CARGO_PKG_VERSION"));
 /// The version of the derivation: of everything that decides the tables' content for given inputs. Add one when any of this changes: the
-/// file format; `IndexCore::new` (which readings are listed, their numbering, the entries' fields, `ent_order`, the buckets); `parse_syl`;
+/// file format; `IndexCore::new` (which readings are listed, their numbering, the entries' fields, `ent_order`); `parse_syl`;
 /// `Lexicon::find_wix`'s numbering; and what decides the capped entries, which `main_list` reads to score a reading's entries: `cap_part`
 /// (the cap, the re-sort of every reading, then the variant-order step on the capped scores with its own re-sort, and `VARIANT_GAP`),
 /// `capped_score`, `UNSEEN_OVERLAY_PENALTY`, `CappedCore::with_word_masks`, and how the overlay words are read (`engine::capped_core_streamed`,
 /// `engine::stream_capping_word_bits`, `CapMask::feed_line`). Since version 3 of the format also what the sums and the bounds are computed with:
-/// the back-off blend, which has two copies (`Lm::kn_blend` and `LmStartupView::unigram_back_both`; `order::check_derived` holds one against the
-/// other), the class term (`PrefixTabHead::put`, `Lm::unseen_most_of`), `pow10`, `word_term`, the bounds' scale and rounding (`order::Scale`), the
+/// the back-off blend (`LmStartupView::unigram_back_both` makes the file and `order::check_derived` holds `Lm::kn_blend` against it; the decoder and the
+/// queries have a copy each, `Lm::prob_c_kn_seen` and `Blend::pb`, which the tests of the queries compare), the class term (`PrefixTabHead::put`, `Lm::unseen_most_of`), `pow10`, `word_term`, the bounds' scale and rounding (`order::Scale`), the
 /// numbering of the syllables, prefixes and first characters. A file of another version is refused. The tests
 /// `the_fixed_input_builds_the_pinned_image` fail when the derivation changes and this does not.
-pub const DERIVE_VERSION: u32 = 4;
-/// The largest file accepted, 96 MiB: at least twice the shipped file (about 48 MB while the old tables are in it too).
+pub const DERIVE_VERSION: u32 = 5;
+/// The largest file accepted, 96 MiB: at least twice the shipped file (about 43 MB).
 pub const MAX_FILE: u64 = 96 << 20;
 // An entry position is a `u32`: a file within the cap holds fewer entries than that.
 const _: () = assert!(MAX_FILE / (ENT_BYTES as u64) < u32::MAX as u64);
-/// The longest prefix key, in characters: a prefix of a syllable name, which the lexicon file holds to this many bytes.
-pub const MAX_KEY_CHARS: usize = crate::lexbin::MAX_SYL_BYTES;
-/// The prefixes are numbered in 15 bits.
-pub const MAX_KEYS: usize = 0x7FFF;
 
 const TOOL_AT: usize = 16;
 const TOOL_MAX: usize = 64;
@@ -56,30 +52,27 @@ const PARAMS_AT: usize = 248;
 /// The scales of the bounds of the two profiles, (`lo`, `step`) each.
 const SCALE_AT: usize = 280;
 const SEGS_AT: usize = 312;
-pub(crate) const HASH_AT: usize = 648;
-pub(crate) const HEADER_LEN: usize = 680;
+pub(crate) const HASH_AT: usize = 600;
+pub(crate) const HEADER_LEN: usize = 632;
 // The section table ends where the hash field starts, and the hash field ends the header.
 const _: () = assert!(SEGS_AT + NSEG * 16 == HASH_AT && HASH_AT + 32 == HEADER_LEN);
 
 /// The sections, in their fixed order, with the size of one element.
 pub(crate) const SEG_ENTS: usize = 0;
 pub(crate) const SEG_RD_TO_LEX: usize = 1;
-pub(crate) const SEG_KEY_CHARS: usize = 2;
-pub(crate) const SEG_KEY_TAB: usize = 3;
-pub(crate) const SEG_BUCKETS: usize = 4;
 /// The capped entries of the lexicon's core (`CappedCore`), one per entry position of the core.
-pub(crate) const SEG_CAPPED_ENTS: usize = 5;
+pub(crate) const SEG_CAPPED_ENTS: usize = 2;
 /// The capped core's overlay bits, one bit per entry position, in 64-bit words.
-pub(crate) const SEG_CAP_BITS: usize = 6;
+pub(crate) const SEG_CAP_BITS: usize = 3;
 /// The first of the tables in reading order; the rest follow in the order of `order`'s numbers.
-pub(crate) const SEG_ORDER: usize = 7;
+pub(crate) const SEG_ORDER: usize = 4;
 pub(crate) const NSEG: usize = SEG_ORDER + order::N_SEC;
 pub(crate) const ELEM: [usize; NSEG] = {
     let mut e = [0; NSEG];
-    let old = [ENT_BYTES, 4, 4, 16, 4, CAPPED_ENT_BYTES, 8];
+    let first = [ENT_BYTES, 4, CAPPED_ENT_BYTES, 8];
     let mut i = 0;
     while i < NSEG {
-        e[i] = if i < SEG_ORDER { old[i] } else { order::ELEM[i - SEG_ORDER] };
+        e[i] = if i < SEG_ORDER { first[i] } else { order::ELEM[i - SEG_ORDER] };
         i += 1;
     }
     e
@@ -141,25 +134,6 @@ pub enum PredidxError {
     EntModelId,
     /// A reading's entries are not the words the lexicon lists under it, each as often.
     EntWords,
-    /// `MAX_KEYS` prefixes or more.
-    PrefixCount,
-    /// The keys' characters or the buckets do not tile their pools in order.
-    PrefixLayout,
-    /// A key that is empty or longer than `MAX_KEY_CHARS`.
-    PrefixKeyLen,
-    /// A key character that is no Unicode scalar value.
-    PrefixKeyChar,
-    /// The keys are not strictly ascending.
-    PrefixOrder,
-    BucketEmpty,
-    /// A bucket position past the entries.
-    BucketRange,
-    /// A bucket's positions are not strictly ascending.
-    BucketOrder,
-    /// A bucket holds an entry whose first syllable does not start with the key.
-    BucketMember,
-    /// The buckets together do not hold every entry once per prefix of its first syllable.
-    BucketTotal,
     /// The capped entries are not one per entry position of the lexicon's core.
     CappedLen,
     /// The overlay bits are not one 64-bit word per 64 entry positions (the last one partly used).
@@ -228,7 +202,6 @@ pub(crate) enum Image {
     Owned(Vec<u8>),
     Cached {
         file: crate::block_cache::BlockFile,
-        prefix_fence: Option<Box<crate::block_cache::FenceU32Slice>>,
     },
 }
 
@@ -242,22 +215,6 @@ impl Image {
     pub(crate) fn whole_mapped(&self) -> Option<bool> {
         match self {
             Image::Cached { file, .. } => Some(file.is_mapped()),
-            Image::Owned(_) => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn prefix_fence_heap_bytes(&self) -> usize {
-        match self {
-            Image::Cached { prefix_fence: Some(f), .. } => f.heap_bytes(),
-            _ => 0,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn prefix_fence(&self) -> Option<&crate::block_cache::FenceU32Slice> {
-        match self {
-            Image::Cached { prefix_fence, .. } => prefix_fence.as_deref(),
             Image::Owned(_) => None,
         }
     }
@@ -344,17 +301,16 @@ pub(crate) fn content_hash(b: &[u8]) -> [u8; 32] {
 /// The image of the tables of `idx` and the two tables of `capped` (the capped core `idx` was built from) with the binding `bind`
 /// and the tool string `tool`, its content hash filled in. The same tables, binding and tool give the same bytes.
 pub(crate) fn encode(capped: &CappedCore, idx: &IndexCore, bind: &Bind, tool: &str) -> Vec<u8> {
-    let (ents, rd_to_lex, prefixes) = idx.tables();
+    let (ents, rd_to_lex) = idx.tables();
     let (capped_ents, overlay_bits) = capped.tables();
-    encode_tables(ents, rd_to_lex, prefixes, capped_ents, overlay_bits, &idx.order().sections(), bind, tool)
+    encode_tables(ents, rd_to_lex, capped_ents, overlay_bits, &idx.order().sections(), bind, tool)
 }
 
 /// `encode` of the tables given. The header's field of the capping bits' hash (`CappedCore::cap_bits_sha256`: these overlay bits, no pack
 /// bits, no ceiling bits) is written for whoever inspects a file; loading does not compare it (the bits are in the file, under its content hash).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_tables(ents: &Ents, rd_to_lex: &U32s, prefixes: &Prefixes, capped_ents: &CappedEnts, overlay_bits: &[u64], order: &order::Sections, bind: &Bind, tool: &str) -> Vec<u8> {
-    let old = [ents.len() * ENT_BYTES, rd_to_lex.len() * 4, prefixes.chars.len() * 4, prefixes.tab.len() * 4, prefixes.pos.len() * 4, capped_ents.len() * CAPPED_ENT_BYTES, overlay_bits.len() * 8];
-    let lens: [usize; NSEG] = std::array::from_fn(|i| if i < SEG_ORDER { old[i] } else { order.at[i - SEG_ORDER].1 });
+pub(crate) fn encode_tables(ents: &Ents, rd_to_lex: &U32s, capped_ents: &CappedEnts, overlay_bits: &[u64], order: &order::Sections, bind: &Bind, tool: &str) -> Vec<u8> {
+    let first = [ents.len() * ENT_BYTES, rd_to_lex.len() * 4, capped_ents.len() * CAPPED_ENT_BYTES, overlay_bits.len() * 8];
+    let lens: [usize; NSEG] = std::array::from_fn(|i| if i < SEG_ORDER { first[i] } else { order.at[i - SEG_ORDER].1 });
     let total = lens.iter().fold(HEADER_LEN, |at, len| at.next_multiple_of(8) + len);
     let mut out = Vec::with_capacity(total);
     out.resize(HEADER_LEN, 0);
@@ -382,10 +338,8 @@ pub(crate) fn encode_tables(ents: &Ents, rd_to_lex: &U32s, prefixes: &Prefixes, 
     };
     begin(&mut out, SEG_ENTS);
     ents.iter().for_each(|e| out.extend_from_slice(&e.to_le()));
-    for (i, t) in [(SEG_RD_TO_LEX, rd_to_lex), (SEG_KEY_CHARS, &prefixes.chars), (SEG_KEY_TAB, &prefixes.tab), (SEG_BUCKETS, &prefixes.pos)] {
-        begin(&mut out, i);
-        t.all().iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
-    }
+    begin(&mut out, SEG_RD_TO_LEX);
+    rd_to_lex.all().iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
     begin(&mut out, SEG_CAPPED_ENTS);
     for e in (0..capped_ents.len()).map(|p| capped_ents.get(p)) {
         out.extend_from_slice(&e.off.to_le_bytes());
@@ -512,10 +466,9 @@ fn check_rd_to_lex(rd: U32View<'_>, base: &crate::LexStartupView<'_>, t: &SylTab
 
 /// The entries against the lexicon and the model (`rd_to_lex` checked before): the fields' ranges, the index order (not strict: two rows of one
 /// word under one reading may tie), each model id the model's own for the word, and per reading the words the lexicon lists under it, each as
-/// often (so a word has exactly the entries the build gives it). The sum of the first
-/// syllables' character counts over the entries is returned for the buckets' check. O(N + W + V) but for the readings with several entries,
+/// often (so a word has exactly the entries the build gives it). O(N + W + V) but for the readings with several entries,
 /// whose words are sorted; the allocations are sized by the sections' lengths and the lexicon's word count.
-fn check_ents(ents: EntsView<'_>, rd: U32View<'_>, base: &crate::LexStartupView<'_>, sv: &crate::lm::LmStartupView<'_>, t: &SylTables) -> R<u64> {
+fn check_ents(ents: EntsView<'_>, rd: U32View<'_>, base: &crate::LexStartupView<'_>, sv: &crate::lm::LmStartupView<'_>) -> R<()> {
     use crate::predict::PagedU32;
     use PredidxError as E;
     let (n_rd, n_words) = (rd.len(), base.core_word_count());
@@ -523,7 +476,7 @@ fn check_ents(ents: EntsView<'_>, rd: U32View<'_>, base: &crate::LexStartupView<
     // instead of a search of the model's per entry. Stored in 1 MiB pages (`PagedU32`) so transient startup allocations stay below macOS `Malloc Large`.
     let wids = PagedU32::from_iter_len(n_words, sv.word_ids_iter((0..n_words as u32).map(|w| base.word_by_wix(w))));
     let mut ends = PagedU32::new(n_rd, 0);
-    let (mut first_total, mut prev) = (0u64, None::<Ent>);
+    let mut prev = None::<Ent>;
     for e in ents.iter() {
         if e.rd as usize >= n_rd {
             return Err(E::EntReading);
@@ -545,7 +498,6 @@ fn check_ents(ents: EntsView<'_>, rd: U32View<'_>, base: &crate::LexStartupView<
             return Err(E::EntModelId);
         }
         ends.add_assign(e.rd as usize, 1);
-        first_total += t.first_chars_view(base, r).ok_or(E::RdSyllable)?.len() as u64;
         prev = Some(e);
     }
     drop(wids);
@@ -589,85 +541,7 @@ fn check_ents(ents: EntsView<'_>, rd: U32View<'_>, base: &crate::LexStartupView<
             return Err(E::EntWords);
         }
     }
-    Ok(first_total)
-}
-
-/// The prefix table (the entries and `rd_to_lex` checked before): the keys and the buckets tile their pools in order; fewer than `MAX_KEYS`
-/// keys, each 1 to `MAX_KEY_CHARS` Unicode scalar values, strictly ascending; every bucket non-empty, its positions strictly ascending and
-/// entries, each with a first syllable that starts with the key; and the buckets' lengths sum to `first_total`. A bucket that passes holds only
-/// entries of its key, each once, so the sum being that of the whole says every prefix of every entry's first syllable has its key and every
-/// bucket is complete: what loading and every key rely on. O(the buckets' total length);
-/// one key's characters are the only allocation.
-fn check_prefixes(
-    p: PrefixesView<'_>,
-    tab_off: usize,
-    ents: EntsView<'_>,
-    rd: U32View<'_>,
-    base: &crate::LexStartupView<'_>,
-    t: &SylTables,
-    first_total: u64,
-    build_fences: bool,
-) -> R<Option<crate::block_cache::FenceU32Slice>> {
-    use PredidxError as E;
-    let k = p.len();
-    if k >= MAX_KEYS {
-        return Err(E::PrefixCount);
-    }
-    let (mut c_at, mut b_at) = (0u64, 0u64);
-    for i in 0..k {
-        let row = p.tab.slice(i * 4, 4);
-        if row.at(0) as u64 != c_at || row.at(2) as u64 != b_at {
-            return Err(E::PrefixLayout);
-        }
-        (c_at, b_at) = (c_at + row.at(1) as u64, b_at + row.at(3) as u64);
-        if c_at > p.chars.len() as u64 || b_at > p.pos.len() as u64 {
-            return Err(E::PrefixLayout);
-        }
-    }
-    if c_at != p.chars.len() as u64 || b_at != p.pos.len() as u64 {
-        return Err(E::PrefixLayout);
-    }
-    let mut fence_b = build_fences.then(|| crate::block_cache::FenceU32SliceBuilder::new(tab_off, 16));
-    let mut key: Vec<char> = Vec::with_capacity(MAX_KEY_CHARS);
-    for i in 0..k {
-        let kv = p.key(i);
-        if kv.len() == 0 || kv.len() > MAX_KEY_CHARS {
-            return Err(E::PrefixKeyLen);
-        }
-        key.clear();
-        for c in kv.iter() {
-            key.push(char::from_u32(c).ok_or(E::PrefixKeyChar)?);
-        }
-        // Numbers against numbers, as the lookup compares them.
-        if i > 0 && p.key(i - 1).iter().cmp(kv.iter()) != Ordering::Less {
-            return Err(E::PrefixOrder);
-        }
-        if let Some(fb) = &mut fence_b {
-            fb.push(i, kv.iter());
-        }
-        let bucket = p.bucket(i);
-        if bucket.len() == 0 {
-            return Err(E::BucketEmpty);
-        }
-        let mut last = None;
-        for pos in bucket.iter() {
-            if pos as usize >= ents.len() {
-                return Err(E::BucketRange);
-            }
-            if last.is_some_and(|l| l >= pos) {
-                return Err(E::BucketOrder);
-            }
-            let e = ents.get(pos as usize);
-            if !t.first_chars_view(base, rd.at(e.rd as usize)).is_some_and(|c| c.starts_with(&key)) {
-                return Err(E::BucketMember);
-            }
-            last = Some(pos);
-        }
-    }
-    if b_at != first_total {
-        return Err(E::BucketTotal);
-    }
-    Ok(fence_b.and_then(|fb| fb.finish(k)))
+    Ok(())
 }
 
 /// The capped entries (`ents`, the section's elements) and the overlay bits (`bits`, the section's bytes) against the lexicon core `base`
@@ -727,7 +601,6 @@ struct ValidatedPredidx {
     deltas: Vec<(usize, f64)>,
     found: Vec<bool>,
     order: order::Resident,
-    prefix_fence: Option<Box<crate::block_cache::FenceU32Slice>>,
 }
 
 /// The sections in reading order among all of them, as `order` numbers them.
@@ -743,7 +616,7 @@ fn scales(b: &[u8]) -> [order::Scale; 2] {
 
 /// Runs container, content hash, binding, all structural checks, overlay-bit extraction, and `demote` resolution
 /// purely over borrowed `&[u8]`, shared by both `load` (in-memory `Image::Owned`) and `open` (`&TempMapped` before unmapping into `BlockFile`).
-fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&Demote>, build_fences: bool) -> R<ValidatedPredidx> {
+fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&Demote>) -> R<ValidatedPredidx> {
     let segs = container(b)?;
     if b[HASH_AT..HASH_AT + 32] != content_hash(b) {
         return Err(PredidxError::Hash);
@@ -751,19 +624,15 @@ fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&De
     crate::lap!("predidx_hash");
     check_bind(b, &Bind::of(base, lm))?;
     let section = |i: usize| &b[segs[i].0..segs[i].0 + segs[i].1];
-    let u32_view = |i: usize| U32View::Le(section(i).as_chunks::<4>().0);
     let ents = EntsView::Le(section(SEG_ENTS).as_chunks::<ENT_BYTES>().0);
-    let rd_to_lex = u32_view(SEG_RD_TO_LEX);
-    let prefixes = PrefixesView { chars: u32_view(SEG_KEY_CHARS), tab: u32_view(SEG_KEY_TAB), pos: u32_view(SEG_BUCKETS) };
+    let rd_to_lex = U32View::Le(section(SEG_RD_TO_LEX).as_chunks::<4>().0);
     let lv = base.startup_view();
     let sv = lm.startup_view();
     let t = SylTables::new(base);
     check_rd_to_lex(rd_to_lex, &lv, &t)?;
     crate::lap!("predidx_rd");
-    let first_total = check_ents(ents, rd_to_lex, &lv, &sv, &t)?;
+    check_ents(ents, rd_to_lex, &lv, &sv)?;
     crate::lap!("predidx_ents");
-    let prefix_fence = check_prefixes(prefixes, segs[SEG_KEY_TAB].0, ents, rd_to_lex, &lv, &t, first_total, build_fences)?.map(Box::new);
-    crate::lap!("predidx_validate");
     let capped_slice = section(SEG_CAPPED_ENTS).as_chunks::<CAPPED_ENT_BYTES>().0;
     let bits_slice = section(SEG_CAP_BITS);
     check_capped(capped_slice, bits_slice, &lv)?;
@@ -774,20 +643,18 @@ fn validate_and_precompute(b: &[u8], base: &Lexicon, lm: &Lm, demote: Option<&De
     let (deltas, found) = CappedCore::resolve_demote_le(&lv, capped_slice, demote);
     drop(sv);
     drop(lv);
-    Ok(ValidatedPredidx { segs, syls: t.syls, overlay_bits, deltas, found, order, prefix_fence })
+    Ok(ValidatedPredidx { segs, syls: t.syls, overlay_bits, deltas, found, order })
 }
 
 /// Attaches offset-only mapped table handles over `image` without touching any bytes of `image`.
 fn finish_load(v: ValidatedPredidx, image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm) -> CappedCore {
     let segs = v.segs;
-    let table = |i: usize| U32s::Mapped { image: image.clone(), off: segs[i].0, n: segs[i].1 / 4 };
     let ents = Ents::Mapped { image: image.clone(), off: segs[SEG_ENTS].0, n: segs[SEG_ENTS].1 / ENT_BYTES };
-    let rd_to_lex = table(SEG_RD_TO_LEX);
-    let prefixes = Prefixes { chars: table(SEG_KEY_CHARS), tab: table(SEG_KEY_TAB), pos: table(SEG_BUCKETS) };
+    let rd_to_lex = U32s::Mapped { image: image.clone(), off: segs[SEG_RD_TO_LEX].0, n: segs[SEG_RD_TO_LEX].1 / 4 };
     let order = order::Tables::new(image.clone(), order_at(&segs), v.order);
     let capped_ents = CappedEnts::Mapped { image, off: segs[SEG_CAPPED_ENTS].0, n: segs[SEG_CAPPED_ENTS].1 / CAPPED_ENT_BYTES };
     let capped = CappedCore::from_mapped_resolved(&base, capped_ents, v.overlay_bits, v.deltas, v.found, lm);
-    let fresh = capped.set_index(IndexCore::assemble(base, ents, v.syls, rd_to_lex, prefixes, order));
+    let fresh = capped.set_index(IndexCore::assemble(base, ents, v.syls, rd_to_lex, order));
     debug_assert!(fresh, "a capped core just made has no index yet");
     capped
 }
@@ -802,7 +669,7 @@ pub(crate) fn load(image: Arc<Image>, base: Arc<Lexicon>, lm: &Lm, demote: Optio
     let Image::Owned(bytes) = &*image else {
         return Err(PredidxError::Io);
     };
-    let validated = validate_and_precompute(bytes, &base, lm, demote, false)?;
+    let validated = validate_and_precompute(bytes, &base, lm, demote)?;
     Ok(finish_load(validated, image, base, lm))
 }
 
@@ -821,15 +688,13 @@ pub(crate) fn open_mode(path: &Path, base: Arc<Lexicon>, lm: &Lm, demote: Option
         crate::mmap::MapError::Io => PredidxError::Io,
         crate::mmap::MapError::Empty | crate::mmap::MapError::TooLarge => PredidxError::Size,
     };
-    let build_fences = mode == crate::engine::AssetMode::MemoryFirst;
     if mode == crate::engine::AssetMode::SpeedFirst {
         // SAFETY: as below, for as long as the core lives: a page past a new end is a SIGBUS, this mode's stated posture (docs/spec/models.md §2.2).
         let staged = unsafe { crate::mmap::StagedMapped::open_bounded(path, Some(MAX_FILE)) }.map_err(map_err)?;
         crate::lap!("predidx_map");
-        let validated = validate_and_precompute(&staged, &base, lm, demote, build_fences)?;
+        let validated = validate_and_precompute(&staged, &base, lm, demote)?;
         let image = Arc::new(Image::Cached {
             file: crate::block_cache::BlockFile::from_mapped(staged.seal()),
-            prefix_fence: None,
         });
         return Ok(finish_load(validated, image, base, lm));
     }
@@ -845,12 +710,10 @@ pub(crate) fn open_mode(path: &Path, base: Arc<Lexicon>, lm: &Lm, demote: Option
         crate::mmap::MapError::Empty | crate::mmap::MapError::TooLarge => PredidxError::Size,
     })?;
     crate::lap!("predidx_map");
-    let mut validated = validate_and_precompute(&temp, &base, lm, demote, build_fences)?;
+    let validated = validate_and_precompute(&temp, &base, lm, demote)?;
     drop(temp);
-    let prefix_fence = validated.prefix_fence.take();
     let image = Arc::new(Image::Cached {
         file: crate::block_cache::BlockFile::from_open_file(Arc::new(file), len),
-        prefix_fence,
     });
     Ok(finish_load(validated, image, base, lm))
 }
@@ -890,4 +753,4 @@ pub(crate) fn build_image_with(data_dir: &Path, lm: &Lm, tool: &str) -> Result<V
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -509,16 +509,20 @@ if ($files.ContainsKey('data\lexicon\english-auto.sjea')) {
 }
 
 # predidx-core.sjpi (docs/spec/prediction-index-binary.md §5) is optional for the core the same way: rebuilt by the same evaluation CLI from the lexicon rebuilt above
-# (copied beside the repository's data\lexicon texts, which `predidx build` reads) and the repository's data\lm\bigram.sjlm, checked against its recorded hash first.
+# (copied beside the repository's data\lexicon texts, which `predidx build` reads) and the repository's data\lm\bigram.sjlm with its two side files (kn.sjkn, classes.sjc), checked against their recorded hashes first.
 Section 'predidx-core.sjpi'
 if ($files.ContainsKey('data\lexicon\predidx-core.sjpi')) {
     $rebuiltLex = Join-Path $Work 'lexicon-core.sjlx'
     $bigram = Join-Path $Repo 'data\lm\bigram.sjlm'
-    $bigramWant = ([IO.File]::ReadAllText((Join-Path $Repo 'data\bigram.sjlm.sha256')).Trim() -split '\s+')[0].ToLowerInvariant()
+    $badModels = @('bigram.sjlm', 'kn.sjkn', 'classes.sjc' | Where-Object {
+        $modelPath = Join-Path $Repo "data\lm\$_"
+        $modelWant = ([IO.File]::ReadAllText((Join-Path $Repo "data\$_.sha256")).Trim() -split '\s+')[0].ToLowerInvariant()
+        -not (Test-Path -LiteralPath $modelPath -PathType Leaf) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $modelPath).Hash.ToLowerInvariant() -ne $modelWant
+    })
     if (-not (Test-Path -LiteralPath $rebuiltLex -PathType Leaf)) {
         Fail 'Files' 'cannot rebuild predidx-core.sjpi: the rebuilt lexicon-core.sjlx is missing'
-    } elseif (-not (Test-Path -LiteralPath $bigram -PathType Leaf) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $bigram).Hash.ToLowerInvariant() -ne $bigramWant) {
-        Fail 'Files' 'cannot rebuild predidx-core.sjpi: data\lm\bigram.sjlm is missing or does not match data\bigram.sjlm.sha256'
+    } elseif ($badModels.Count -gt 0) {
+        Fail 'Files' "cannot rebuild predidx-core.sjpi: missing in data\lm or not matching data\<name>.sha256: $($badModels -join ', ')"
     } else {
         $predSrc = Join-Path $Work 'predidx-src'
         if (Test-Path -LiteralPath $predSrc) { Remove-Item -LiteralPath $predSrc -Recurse -Force }

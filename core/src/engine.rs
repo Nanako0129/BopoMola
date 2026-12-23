@@ -15130,9 +15130,9 @@ mod core_size {
         for (name, b, _) in &fields {
             println!("index-core-size: {name} {b} B {:.2} MiB", mib(*b));
         }
-        let mapped: usize = fields.iter().filter(|f| ["ents", "rd_to_lex", "by_prefix"].contains(&f.0)).map(|f| f.1).sum();
-        let (ents, rds, prefixes, bucket_len) = idx.field_counts();
-        println!("index-core-size: ents+rd_to_lex+by_prefix {mapped} B {:.2} MiB; counts ents {ents} rd_to_lex {rds} prefixes {prefixes} bucket positions {bucket_len}", mib(mapped));
+        let mapped: usize = fields.iter().filter(|f| ["ents", "rd_to_lex"].contains(&f.0)).map(|f| f.1).sum();
+        let (ents, rds, prefixes) = idx.field_counts();
+        println!("index-core-size: ents+rd_to_lex {mapped} B {:.2} MiB; counts ents {ents} rd_to_lex {rds} prefixes {prefixes}", mib(mapped));
         for (part, rows) in ["core", "layer"].into_iter().zip(idx.order_bytes()) {
             for (name, b) in &rows {
                 println!("reading-order-size: {part}, {name} {b} B {:.2} MiB", mib(*b));

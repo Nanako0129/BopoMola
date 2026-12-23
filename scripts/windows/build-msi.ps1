@@ -397,14 +397,17 @@ if ($Stage -eq 'binaries') {
     # The sorted binary image of data\lexicon\english.tsv (docs/spec/english-mixed.md §1.2); english.tsv stays installed for src_size checks.
     Invoke-Checked (Get-EvalCli $Repo) @('engauto', 'build', '--lexicon', (Join-Path $Repo 'data\lexicon'), '--out', (Join-Path $binDir 'english-auto.sjea'))
     '{0}  {1}' -f (Get-Sha256 (Join-Path $binDir 'english-auto.sjea')), 'english-auto.sjea'
-    # The prediction index of that lexicon (docs/spec/prediction-index-binary.md §5), bound to the .sjlx just built and to data\lm\bigram.sjlm, so the model is checked
-    # against its recorded hash first (a missing or wrong one stops the build: an index bound to another model is refused at load time on the user's machine, and a
-    # package without the file silently builds the index at run time). `predidx build` reads a folder holding the lexicon texts and the .sjlx: data\lexicon copied
+    # The prediction index of that lexicon (docs/spec/prediction-index-binary.md §5), bound to the .sjlx just built, to data\lm\bigram.sjlm and to the two side files
+    # beside it (kn.sjkn, classes.sjc), so the three are checked against their recorded hashes first (a missing or wrong one stops the build: an index bound to another
+    # model is refused at load time on the user's machine, and a package without the file silently builds the index at run time). `predidx build` reads a folder holding the lexicon texts and the .sjlx: data\lexicon copied
     # beside the .sjlx (the repository's data\lexicon must not hold one, the engine would map it). check-msi.ps1 rebuilds the file to compare.
     $bigram = Join-Path $Repo 'data\lm\bigram.sjlm'
-    if (-not (Test-Path -LiteralPath $bigram -PathType Leaf)) { throw 'data\lm\bigram.sjlm is missing (scripts/fetch-models.sh)' }
-    $bigramWant = ([IO.File]::ReadAllText((Join-Path $Repo 'data\bigram.sjlm.sha256')).Trim() -split '\s+')[0].ToLowerInvariant()
-    if ((Get-Sha256 $bigram) -ne $bigramWant) { throw 'data\lm\bigram.sjlm does not match data\bigram.sjlm.sha256' }
+    foreach ($model in 'bigram.sjlm', 'kn.sjkn', 'classes.sjc') {
+        $modelPath = Join-Path $Repo "data\lm\$model"
+        if (-not (Test-Path -LiteralPath $modelPath -PathType Leaf)) { throw "data\lm\$model is missing (scripts/fetch-models.sh)" }
+        $modelWant = ([IO.File]::ReadAllText((Join-Path $Repo "data\$model.sha256")).Trim() -split '\s+')[0].ToLowerInvariant()
+        if ((Get-Sha256 $modelPath) -ne $modelWant) { throw "data\lm\$model does not match data\$model.sha256" }
+    }
     $predSrc = Join-Path $outDir 'predidx-src'
     if (Test-Path -LiteralPath $predSrc) { Remove-Item -LiteralPath $predSrc -Recurse -Force }
     Copy-Item -LiteralPath (Join-Path $Repo 'data\lexicon') -Destination $predSrc -Recurse

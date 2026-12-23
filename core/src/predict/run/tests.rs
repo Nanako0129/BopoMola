@@ -128,15 +128,27 @@ fn rows_of(n: usize, sep: [&str; 3], rng: &mut Rng) -> Vec<String> {
 /// A random lexicon, the rows of a pack over it (`packed`; else none), and the rows of its own that the prediction list leaves out, tagged so. `longest`:
 /// also a word of 31 characters, the first length a record does not hold.
 fn toy_lexicon(packed: bool, longest: bool, rng: &mut Rng) -> (Arc<Lexicon>, String, String) {
+    let (core, pack, refill) = toy_texts(packed, longest, rng);
+    let core = Arc::new(Lexicon::parse(&core).unwrap());
+    (if pack.is_empty() { core } else { Arc::new(core.with_layer(&pack).unwrap()) }, pack, refill)
+}
+
+/// `toy_lexicon` as texts: the core's rows and the two others.
+fn toy_texts(packed: bool, longest: bool, rng: &mut Rng) -> (String, String, String) {
     let long = longest.then(|| format!("{} {} -2\n", ["ㄅ"; 31].join("-"), "一".repeat(31)));
     let base: String = rows_of(30, [" ", " ", ""], rng).into_iter().chain(long).collect();
-    let core = Arc::new(Lexicon::parse(&base).unwrap());
     // A pack may add words to a reading the core has, not a word the reading has.
     let known: HashSet<(&str, &str)> = base.lines().filter_map(|l| l.split_once(' ')).filter_map(|(r, l)| Some((r, l.split_once(' ')?.0))).collect();
     let new = |l: &String| matches!(l.split('\t').collect::<Vec<_>>()[..], [r, w, ..] if !known.contains(&(r, w)));
     let pack: String = if packed { rows_of(8, ["\t", "\t", "\tacg"], rng).into_iter().filter(new).collect() } else { String::new() };
     let refill = base.lines().filter(|_| rng.below(6) == 0).map(|l| l.splitn(3, ' ').collect::<Vec<_>>()).map(|c| format!("{}\t{}\t{}\trefill\n", c[0], c[1], c[2])).collect();
-    (if pack.is_empty() { core } else { Arc::new(core.with_layer(&pack).unwrap()) }, pack, refill)
+    (base, pack, refill)
+}
+
+/// The index of `capped`; in some of the rounds with a layer, as if its packs took whole readings away, which no pack does (`Index::without_readings`): else
+/// an entry of the core that is no longer live has a copy in the layer, and a row that took it by mistake would look the same.
+fn index_of<'a>(round: usize, capped: &'a CappedLexicon, lm: &Lm, made: &'a mut Option<Index>) -> &'a Index {
+    if round % 6 == 5 { made.insert(Index::without_readings(capped, lm, &["ㄅ", "ㄅㄚ", "ㄇㄚ"])) } else { capped.predict_index(lm) }
 }
 
 /// Every prefix, syllable and pair of units after every word, for small and large `K`, with and without a length limit, over random lexicons with and
@@ -150,7 +162,8 @@ fn the_runs_give_the_scans_rows_on_random_small_lexicons() {
         let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
         let (lex, pack, refill) = toy_lexicon(round % 2 == 1, false, &mut rng);
         let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
-        let idx = capped.predict_index(&lm);
+        let mut made = None;
+        let idx = index_of(round, &capped, &lm, &mut made);
         let scan = Scan::new(idx);
         left_out += idx.excl.len();
         replaced += idx.layer.as_ref().map_or(0, |l| l.dead_ents.iter().map(|w| w.count_ones()).sum());
@@ -220,7 +233,8 @@ fn the_rows_after_digits_and_english_are_the_scans_on_random_small_lexicons() {
         let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
         let (lex, pack, refill) = toy_lexicon(round % 2 == 1, false, &mut rng);
         let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
-        let idx = capped.predict_index(&lm);
+        let mut made = None;
+        let idx = index_of(round, &capped, &lm, &mut made);
         if round % 4 < 2 {
             idx.start_totals(&lm);
         }
@@ -395,10 +409,20 @@ fn the_abbreviations_are_the_definitions_on_random_small_lexicons() {
     let mut rng = Rng(0xabb2);
     let (mut found, mut of) = (0, [0usize; 3]);
     for round in 0..24 {
-        let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
-        let (lex, pack, refill) = toy_lexicon(round % 2 == 1, round % 3 == 0, &mut rng);
-        let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
-        let idx = capped.predict_index(&lm);
+        // Half of them with the index of a file, where the length and the second syllable alone settle one unit and two.
+        let (built, file);
+        let (lm, capped) = if round % 4 < 2 {
+            built = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
+            let (lex, pack, refill) = toy_lexicon(round % 2 == 1, round % 3 == 0, &mut rng);
+            (&built, CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &built, None).unwrap())
+        } else {
+            let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
+            let (core, pack, _) = toy_texts(round % 2 == 1, round % 3 == 0, &mut rng);
+            file = crate::predidx::tests::toy_of(&format!("abbreviations-{round}"), &format!("{core}ㄉㄚ 大 -2.9\nㄉㄚ 打 -3.1\n"), lm);
+            (&file.lm, file.loaded(&pack))
+        };
+        let mut made = None;
+        let idx = index_of(round, &capped, lm, &mut made);
         let scan = Scan::new(idx);
         // An open unit without a symbol too, which stands for any syllable but in the first place.
         let any = Unit { chars: Vec::new(), done: false, tone: None };
@@ -415,13 +439,13 @@ fn the_abbreviations_are_the_definitions_on_random_small_lexicons() {
             }
         }
         for (cfg, v) in [lm.scoring(Profile::Chat), lm.scoring(Profile::Formal), 0.5.into()].into_iter().zip(["<s>", "一", WORDS[rng.below(WORDS.len())]]) {
-            same_cuts(idx, &scan, &lm, cfg, v, &queries, &mut found);
+            same_cuts(idx, &scan, lm, cfg, v, &queries, &mut found);
             let (table, english) = (toy_digits(&mut rng), toy_english(&mut rng));
             let (words, f) = (idx.digit_words_shared(&english.all_words()), english.get("ok").unwrap());
             for q in queries.iter().filter(|_| rng.below(8) == 0) {
                 let sc = &mut ScanScratch::default();
-                assert_eq!(items(idx, row_digits(idx, &lm, &table, None, cfg, v, q, sc)), items(idx, scan.digits(&lm, &table, cfg, v, q)), "after {v} and digits [{}]", units_str(q.units));
-                assert_eq!(items(idx, row_english(idx, &lm, f, &words, cfg, v, q, sc)), items(idx, scan.english(&lm, f, cfg, v, q)), "after {v} and ok [{}]", units_str(q.units));
+                assert_eq!(items(idx, row_digits(idx, lm, &table, None, cfg, v, q, sc)), items(idx, scan.digits(lm, &table, cfg, v, q)), "after {v} and digits [{}]", units_str(q.units));
+                assert_eq!(items(idx, row_english(idx, lm, f, &words, cfg, v, q, sc)), items(idx, scan.english(lm, f, cfg, v, q)), "after {v} and ok [{}]", units_str(q.units));
             }
         }
     }
@@ -541,11 +565,22 @@ fn word_of(lm: &Lm, id: usize) -> String {
     if id < 2 { ["<s>", "</s>"][id].into() } else { lm.test_word(id) }
 }
 
-/// Every prefix after 51 contexts and 500 random ones in part, longer units, and the sentence start with every length limit, for both profiles without
+/// Every prefix after one in eight of 51 contexts and one of 500 random ones, longer units, and the sentence start with every length limit, for both profiles without
 /// packs, with the default ones, with all, and with six random sets.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and packs: the release core job and make test-rust run it")]
 fn the_runs_give_the_scans_rows_on_the_shipped_data() {
+    runs_on_the_shipped_data(false);
+}
+
+#[test]
+#[ignore = "every prefix after every context, minutes on every core: cargo test --release -p core --lib -- --ignored after_every_context_on_the_shipped"]
+fn the_runs_give_the_scans_rows_after_every_context_on_the_shipped_data() {
+    runs_on_the_shipped_data(true);
+}
+
+/// `all`: each prefix after all the contexts with no pack, the default packs and all packs; else after one in eight of them, as with the random sets.
+fn runs_on_the_shipped_data(all: bool) {
     let mut rng = Rng(20261223);
     let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
     let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();
@@ -571,7 +606,7 @@ fn the_runs_give_the_scans_rows_on_the_shipped_data() {
             for u in open.iter().map(std::slice::from_ref) {
                 // The random sets take a part of the contexts.
                 for v in &ctxs[1..] {
-                    if i >= 3 && rng.below(8) != 0 {
+                    if (i >= 3 || !all) && rng.below(8) != 0 {
                         continue;
                     }
                     same(&mut every, idx, &scan, &lm, cfg, v, &q(u, [9, 27][usize::from(rng.below(4) == 0)], None), &mut sc);
@@ -610,11 +645,22 @@ fn the_runs_give_the_scans_rows_on_the_shipped_data() {
     });
 }
 
-/// After digits: the bare row after every word with a `Q` row and 500 without one, for K 9, 27 and 40, and rows with units after a part of them, for both
-/// profiles, without packs, with the default ones and with all.
+/// After digits: the bare row after one in eight of the words with a `Q` row and of 500 without one, for K 9, 27 and 40, and rows with a few units after
+/// them, for both profiles, without packs, with the default ones and with all.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and packs: the release core job and make test-rust run it")]
 fn the_rows_after_digits_are_the_scans_on_the_shipped_data() {
+    rows_after_digits_on_the_shipped_data(8);
+}
+
+#[test]
+#[ignore = "every context, minutes on every core: cargo test --release -p core --lib -- --ignored every_context_with_digits"]
+fn the_rows_after_every_context_with_digits_are_the_scans_on_the_shipped_data() {
+    rows_after_digits_on_the_shipped_data(1);
+}
+
+/// One in `part` of the contexts, others for each set of packs, and always the sentence start.
+fn rows_after_digits_on_the_shipped_data(part: usize) {
     let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
     let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();
     let table = DigitTable::parse(&std::fs::read_to_string(dir.join("digits.tsv")).unwrap()).unwrap();
@@ -628,7 +674,8 @@ fn the_rows_after_digits_are_the_scans_on_the_shipped_data() {
             contexts.push(w);
         }
     }
-    for mask in [0, 29, PACK_ALL] {
+    for (m, mask) in [0, 29, PACK_ALL].into_iter().enumerate() {
+        let contexts: Vec<&String> = contexts.iter().enumerate().filter(|(i, v)| i % part == m % part || *v == "<s>").map(|x| x.1).collect();
         let (lex, text) = load_lexicon_packs(&dir, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
         let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &read_packs_detailed(&packs, mask & PACK_OOV).unwrap(), &lm, None).unwrap();
         let idx = capped.predict_index(&lm);
@@ -652,7 +699,7 @@ fn the_rows_after_digits_are_the_scans_on_the_shipped_data() {
                                 assert!(new.iter().map(|x| (&x.0, x.1.to_bits(), &x.2)).eq(old.iter().take(limit).map(|x| (&x.0, x.1.to_bits(), &x.2))), "mask {mask}: the bare row after {v} and digits, K {limit}");
                             }
                             // Every prefix after the sentence start, a few after the others.
-                            let some: Vec<&Unit> = if v == "<s>" { open.iter().collect() } else { (0..3).map(|_| &open[rng.below(open.len())]).collect() };
+                            let some: Vec<&Unit> = if *v == "<s>" { open.iter().collect() } else { (0..3).map(|_| &open[rng.below(open.len())]).collect() };
                             for u in some {
                                 for (limit, max_chars) in [(9, None), (27, None), (40, None), (9, Some(1)), (9, Some(2))] {
                                     let q = Query { units: std::slice::from_ref(u), mode: Mode::P, limit, max_chars };
@@ -667,6 +714,6 @@ fn the_rows_after_digits_are_the_scans_on_the_shipped_data() {
                 });
             }
         });
-        println!("mask {mask}: {with_row} contexts with a row and 500 without, {} rows with units; {:?}", tested.into_inner(), after.bytes());
+        println!("mask {mask}: {} of {with_row} contexts with a row and 500 without, {} rows with units; {:?}", contexts.len(), tested.into_inner(), after.bytes());
     }
 }

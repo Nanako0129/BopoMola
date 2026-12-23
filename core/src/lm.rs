@@ -4254,12 +4254,6 @@ fn sort_packs(base: &crate::LexStartupView<'_>, packs: &mut Vec<(u32, u32)>) {
 }
 
 impl CappedCore {
-    /// The core's part of the prediction index built from this capped core; `base` is the core view it was capped on.
-    #[cfg(test)]
-    pub(crate) fn prefix_fence_heap_bytes(&self) -> usize {
-        self.index.get().map_or(0, |ic| ic.tables().2.fence_heap_bytes())
-    }
-
     /// The core's part of the prediction index, built from this capped core; an error as `IndexCore::new`.
     pub(crate) fn try_index_core(&self, base: Arc<Lexicon>, lm: &Lm) -> Result<crate::predict::IndexCore, crate::predidx::PredidxError> {
         let ce_tmp = self.ents.temp_map();
@@ -12707,39 +12701,21 @@ pub(crate) mod tests {
         let digits_txt = crate::digits::DigitTable::parse(&std::fs::read_to_string(lex_dir.join("digits.tsv")).unwrap()).expect("digits txt");
         assert!(digits_mem.same_as(&digits_txt).is_ok());
 
-        let base_mem = std::sync::Arc::new(Lexicon::over(core_mem.clone()));
-        let demote_text = std::fs::read_to_string(lex_dir.join("demote.tsv")).unwrap();
-        let demote = Demote::parse(&demote_text);
-        let capped_built = crate::engine::capped_core_streamed(&base_mem, &lex_dir, &lm_mem, demote.as_ref()).expect("capped_core_streamed");
-        let sjpi_bytes = crate::predidx::encode(
-            &capped_built,
-            &capped_built.index_core(base_mem.clone(), &lm_mem),
-            &crate::predidx::Bind::of(&base_mem, &lm_mem),
-            "test-fence",
-        );
-        let sjpi_path = tmp.join("predidx-core.sjpi");
-        std::fs::write(&sjpi_path, &sjpi_bytes).unwrap();
-        let capped_mem = crate::predidx::open_mode(&sjpi_path, base_mem.clone(), &lm_mem, demote.as_ref(), AssetMode::MemoryFirst).unwrap();
-        let capped_spd = crate::predidx::open_mode(&sjpi_path, std::sync::Arc::new(Lexicon::over(core_spd.clone())), &lm_spd, demote.as_ref(), AssetMode::SpeedFirst).unwrap();
-
         let b_lm = lm_mem.own_fence_heap_bytes();
         let b_tri = lm_mem.fence_heap_bytes() - b_lm;
         let b_colloq = colloq_mem.fence_heap_bytes();
         let b_digits = digits_mem.fence_heap_bytes();
-        let b_predidx = capped_mem.prefix_fence_heap_bytes();
-        let total = b_lm + b_tri + b_colloq + b_digits + b_predidx;
+        let total = b_lm + b_tri + b_colloq + b_digits;
         println!(
-            "shipped fence heap bytes: bigram={b_lm} tri={b_tri} colloq={b_colloq} digits={b_digits} predidx={b_predidx} TOTAL={total} ({:.3} MiB)",
+            "shipped fence heap bytes: bigram={b_lm} tri={b_tri} colloq={b_colloq} digits={b_digits} TOTAL={total} ({:.3} MiB)",
             total as f64 / 1_048_576.0
         );
-        assert!(b_predidx > 0, "expected non-zero predidx prefix fence bytes in MemoryFirst");
         assert!(total > 0 && total <= 681_574, "total fence heap {total} exceeds 0.65 MiB (681574 B) budget");
 
         // SpeedFirst and memory-built tables MUST allocate 0 fence bytes.
         let spd_total = lm_spd.fence_heap_bytes()
             + colloq_spd.fence_heap_bytes()
-            + digits_spd.fence_heap_bytes()
-            + capped_spd.prefix_fence_heap_bytes();
+            + digits_spd.fence_heap_bytes();
         assert_eq!(spd_total, 0, "SpeedFirst must allocate 0 fence bytes, got {spd_total}");
         assert_eq!(digits_txt.fence_heap_bytes(), 0, "DigitTable::parse must allocate 0 fence bytes");
 
