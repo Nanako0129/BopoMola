@@ -107,7 +107,7 @@ jobs:
   # Ad-hoc build, exactly as CI builds it. No Environment, read-only token.
   build:
     needs: gate
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 30
     permissions:
       contents: read
@@ -188,7 +188,7 @@ jobs:
   # of two data files (appcast.xml and this tag's release notes) that are only read.
   sign:
     needs: build
-    runs-on: macos-26
+    runs-on: macos-15
     # Two notarizations (the input method, then the installer) can each wait a long time.
     timeout-minutes: 150
     environment: release
