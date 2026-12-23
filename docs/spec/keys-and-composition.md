@@ -227,15 +227,15 @@
 | 15d | S2 | ↓ | 設組字長度為 `N`、游標為 `a ∈ [0, N]`：錨點起點 `start = a`（`a < N`，句首與句中）或 `start = N − 1`（`a == N`，句尾）。從 `start` 往右取連續非標點音節段 `[start, start + avail)`，依 §6.1（讀音等於 `音節[start..start + L]`，長度 `L` 由長至短）列出候選詞與單字（句尾 `avail <= 1` 僅列最後一字；若 `start` 處為標點或英文／數字／空白單位則依 §8.3／`english-mixed.md` 僅列該單位或對應清單，句尾 `a == N` 保留 `mixed`／`whole` 中英混合詞與 `digit_syllable_alt` 行為，句首／句中不跨游標往左覆蓋），且 S2 `↓` 開窗**不夾帶**往左算出的被動預測列項目；再把清單裡第一個「字面與 `[start, start + L)` 相同」的詞庫項目移到詞庫項目最前面（`shown_first`；不覆蓋句尾 `mixed`／`whole`，英文短詞與數字替代項等綁在清單末的項目不移），其他照原順序，選取在它（`candidate_selected` 0、`candidate_first` 0），沒有相同項目時照原順序。開窗時 `active_span_utf16_*` 對應選取項之 `[start, start + L)`（使視窗左緣對齊 `start`）；點選或以數字鍵／Enter 選取長度 `L` 的一般候選後，替換 `[start, start + L)` 並將游標移至 `start + L` |
 
 - 候選窗的規則 3m–8m 只套用在「`scheme` 1 之下開的直排窗」；橫排窗（含網格）在 `scheme` 1 之下照規則 3–8（沒測，Windows 版的候選窗一律直排）。
-- 沒有微軟式新規則的列：S1 的空白鍵（ㄋ 之類詞庫沒有的音節照規則 10 本來就不動作）。組字區上限在 `scheme` 1 下改為 `MS_MAX_SYLLABLES = 31`（最多留 31 個單位，第 32 個起自最前段依序送出前段直到組字區不超過 31 個單位，見 §5.2）；S1 的聲調鍵見規則 10m。
+- 沒有微軟式新規則的列：S1 的空白鍵（ㄋ 之類詞庫沒有的音節照規則 10 本來就不動作）。組字區上限和其他習慣相同，128 個單位（§5.2）；S1 的聲調鍵見規則 10m。
 - 規則 16u、15d 的量測見 `docs/windows/ms-zhuyin-ref.md`「補量」的「組字中按 ↑」與「`↓` 候選範圍與選後游標（2026-12-05 補量）」：其中規則 15d（句首／句中依 `start = a` 往右列多字詞與單字、句尾依 `start = N − 1` 僅列末字、目前顯示項置首、選字後游標移至 `start + L`）已依 Win11 25H2 微軟注音實測完全對齊，且為避免往左方向算出的被動預測列混入 `↓` 或第 3 次 `↑` 候選窗，S2 `↓` 與規則 16u 第 3 次 `↑` 開窗在 `scheme` 1 下皆不夾帶被動預測列項目（打字未開窗時之被動預測列與 S1 未完成音節 `↓` 規則不變，見 `docs/spec/prediction.md` §5）。規則 16u 清單不到 3 項、游標前不是字、游標在中間、中間夾別的鍵、換的字要不要學，則屬當時未量過而保留之設計選擇。
-- 1m、2b、2m、2n、15m、16m 新插入的單位都算進組字區上限（`scheme` 0 為 §5.2 的 128 個單位、第 128 個單位整段送出；`scheme` 1 為 31 個單位、超過時送出前段）。
+- 1m、2b、2m、2n、15m、16m 新插入的單位都算進組字區上限（§5.2：128 個單位，第 128 個單位整段送出）。
 - **用 Ctrl 打全形標點**（`set_ctrl_punct`，C ABI `shanjie_engine_set_ctrl_punct`，預設 0）：核心設定，語意不分平台。開著時，`key_scheme == 0` 也套用規則 1m 的 11 個鍵（6 個 `Ctrl+<symbol>` 與 5 個 `Ctrl+Shift+<symbol>`），條件、動作與結果全部和 `key_scheme == 1` 相同，用同一段程式；注音（標準、倚天）、雙拼與漢語拼音排列都適用，後兩者照各自在 `key_scheme == 1` 的 1m 行為（組字中先送出目前的句子再接標點，組字區空時直接送出標點）。只加這 11 個鍵，不換按鍵習慣：`Ctrl+\` 仍照規則 2 插入「、」（`key_scheme == 1` 下它直通），其餘 `Ctrl` 組合照規則 1 直通；`half_punct_of` 與 `punct_layout` 不影響這 11 個鍵，一律是全形，和 `key_scheme == 1` 相同；新插入的單位照 `scheme` 0 的 128 個單位上限。設定在按鍵到達時讀取，不隨候選窗鎖定（這 11 個鍵沒有窗內狀態，作用只在這個鍵）；切換設定回傳的快照 `handled` 1、`commit` 空字串，其餘欄位（組字區、游標、候選窗）與呼叫前相同。`key_scheme == 1` 下本來就套用規則 1m，0 與 1 沒有分別（2 是任何習慣都關，§4.1.5）；`key_scheme == 2`（§4.1.2）以習慣 0 為底，這個設定同樣適用（不重疊：習慣 2 的符號選單鍵是不帶 Shift 的 `Ctrl+0`、`Ctrl+1`；符號選單開著時照 §4.1.2 先吃掉所有鍵）。組字區空時也會吃掉這些鍵，所以開著時 App 收不到它們（例如終端機的 `Ctrl+[` 不再是 Esc），和 Win11 微軟注音一致。macOS 的設定見 `docs/spec/macos-shell.md` §9.3；Windows 的設定見 `docs/spec/windows-tip.md` §3.6 與 §7（以 HKCU `CtrlPunctMode` 熱重載，§4.1.5；實機 Windows VM 驗收待補）；Linux 的設定與按鍵轉送見 `docs/spec/linux.md` §4.1、§7.2 與 §10.2（以 `settings.conf` `CtrlPunctMode` 熱重載，§4.1.5；fcitx5 組字區空時單按 `Ctrl+;` 含 `CapsLock + Ctrl+;` 仍保留給剪貼簿，`Ctrl+Shift+;` 正常送進核心）。驗證：`core/tests/engine_ctrl_punct.rs`（11 個鍵在 S0–S3 與游標在中間時都和 `key_scheme == 1` 的結果相同；關閉時與預設逐輸出相同；`Ctrl+\` 與其他 `Ctrl` 組合不變；半形設定不影響；英文段、數字串與 ASCII 狀態照舊直通；`key_scheme == 1` 不受影響；`key_scheme == 2` 與習慣 1 相同、開著的符號選單照舊吃掉這些鍵；切換的快照不變），`core/tests/engine_flypy.rs` 的 `ctrl_punct_does_in_flypy_what_key_scheme_1_does`，`core/tests/pinyin_compose.rs` 的 `ctrl_punct_does_in_pinyin_mode_what_key_scheme_1_does`。
 - 與 `half_punct_of`、`punct_layout`（§8.1）的互動：兩者皆套用在 `key_scheme == 0`（Mac）。`key_scheme == 1`（微軟注音）下不執行 `half_punct_of`、`punct_layout` 與 Mac 規則 2，所有標點鍵一律依規則 1m／2b／2m 與 Win11 微軟注音一致（細項另設的鍵見 §4.1.5）；標點候選（§8.3）對全形標點查詢作用中的標點候選表（已呼叫 `set_punctuation` 時用該表；否則查 `DEFAULT_PUNCT` 與 `scheme` 1 專屬 `MS_DEFAULT_PUNCT`），規則 2m 產出的半形 ASCII 單位仍不作半轉全展開而只列自身。開著的 `scheme` 1 候選窗若途中改設為 `scheme` 0，仍以開窗時鎖存的 `ms == true` 走規則 1m／2b／2m。
 - Windows 版預設預測列開、中英混打開，倚天排列與可省略韻母預設關（`docs/spec/windows-tip.md` §3.4）；`scheme` 1 與可省略韻母、倚天排列同開的組合沒測（規則 2n 涵蓋 S1 `Shift＋字母` 在中英混打開著時的標準與數字層未完成音節）。
 - **`Shift+Space` 全形／半形切換（`key_scheme == 1`，標準與倚天排列）**：核心 `fw()` 在 `matches!(key_scheme, 1 | 2) && matches!(layout, Standard | Eten)` 時生效（雙拼與漢語拼音排列不啟用）。在沒有未完成音節、沒有反引號前導（`!backtick_leader`）、沒有英文段／數字串／已進入預測列、且沒有候選窗開著時，`Shift+Space`（修飾鍵恰為 `MOD_SHIFT`）切換全形狀態並吃掉此鍵（中文與 ASCII 狀態皆適用；候選窗開著時吃掉不動，反引號前導開著時照規則 2b 吃掉不動、不切換全形）。`key_scheme == 1` 全形使用純全形 ASCII 對應 `full_ascii_s1`（`' ' → U+3000`、`'!'..='~' → c + 0xFEE0`；不套用按鍵習慣 2 的 9 個特殊標點覆寫），規則 2m 符號鍵、規則 2n `Shift+字母`（含 `Caps+Shift+字母` 小寫）、S0 空白（直接送出 `U+3000`）、S2 空白（規則 15m／16a 插入 `U+3000`）、組字中右方數字鍵盤與 ASCII 狀態皆使用 `full_ascii_s1`。在核心處於 `key_scheme == 1 && ascii && fw()` 且完全閒置（組字區空、無候選窗、無預測選取、無 `drun`）時，修飾鍵屬於 `{0, MOD_SHIFT, MOD_CAPSLOCK, MOD_SHIFT | MOD_CAPSLOCK}` 的可印字元／空白直接以 `commit` 送出對應純全形字元且保持空 `preedit`（不依賴 `ascii_on()`，標準與倚天均適用）；Windows 殼於 `OPENCLOSE == 0` 或閒置英數模式中不經常駐程序而在密碼／隱私閘門保護下直接插入同表字元（詳見 `docs/spec/windows-tip.md` §3.6、§3.7）。
 - **殼顯示不了全形狀態時（`set_full_width_keys(0)`，預設 1）**：`key_scheme == 1` 的 `Shift+Space` 不切換全形，改當空白：閒置時不處理（`handled` 0，殼把空白交給 App），標準與倚天排列組字中插入一個空白、不送出（`set_space_behavior` 是 1 時也一樣；雙拼與漢語拼音本來就沒有全形狀態，開或關都一樣），候選窗開著時和空白相同（符號表開著時照 §4.1.2 吃掉，和其他帶修飾鍵的鍵一樣）；帶 Caps Lock 的鍵在任何狀態都照規則 1 直通，組字中的 `Caps+Shift+字母` 也是。全形狀態本身不變；殼若仍用 `set_full_width` 把它打開，閒置英數模式照上一條直接送全形字元，帶 Caps Lock 也一樣（顯示不了的殼一律傳半形，不會遇到）。目前只有 Windows 的常駐程序替舊版 DLL 關掉它（`docs/spec/windows-tip.md` §5.3）。
-- 驗證：`core/tests/engine_scheme.rs`（每一列在兩種 `scheme` 下各一個測試，`scheme` 0 的對照是逐欄位相同；整頁模型斷言 `candidate_first % 9 == 0`；`scheme` 0 連打到第 128 個單位整段送出、`scheme` 1 滿 31 個單位留組字並自第 32 個起送出前段；S1 聲調鍵與 `Shift＋字母` 混打測試；16u、15d 是 `k18_*` 那幾個測試；全形切換、純全形表、閒置英數直接送出、組字中 `Caps Lock + Shift + 字母` 小寫規則與 `set_full_width_keys(0)` 由 `s1_shift_space_full_width_toggle_and_layout_gates`、`s1_full_width_chinese_mode_matrix_and_punct_reachability`、`s1_full_width_idle_ascii_direct_commit_empty_preedit`、`s1_composing_caps_shift_letter_emits_lowercase_and_respects_gates`、`s1_without_the_full_width_keys_shift_space_types_a_space` 驗證），`core/tests/engine_learn.rs` 的 `up_swaps_teach_the_last_character_only`。
+- 驗證：`core/tests/engine_scheme.rs`（每一列在兩種 `scheme` 下各一個測試，`scheme` 0 的對照是逐欄位相同；整頁模型斷言 `candidate_first % 9 == 0`；三種 `scheme` 都連打到第 128 個單位才整段送出，改選過的字留到那時、那時才學習；S1 聲調鍵與 `Shift＋字母` 混打測試；16u、15d 是 `k18_*` 那幾個測試；全形切換、純全形表、閒置英數直接送出、組字中 `Caps Lock + Shift + 字母` 小寫規則與 `set_full_width_keys(0)` 由 `s1_shift_space_full_width_toggle_and_layout_gates`、`s1_full_width_chinese_mode_matrix_and_punct_reachability`、`s1_full_width_idle_ascii_direct_commit_empty_preedit`、`s1_composing_caps_shift_letter_emits_lowercase_and_respects_gates`、`s1_without_the_full_width_keys_shift_space_types_a_space` 驗證），`core/tests/engine_learn.rs` 的 `up_swaps_teach_the_last_character_only`。
 
 表外的幾條規則：
 
@@ -299,13 +299,13 @@
 5. **`MOD_SHIFT` 守衛**（緊接在取出被動預測列 `old` 與檢查 `Tab` 之後、`drun`/`run` 之前）：
    - 若 `KEYPAD` 仍帶修飾鍵（到此只剩 `MOD_SHIFT`）：候選窗開著或組字區非空時呼叫 `nothing(old)` 保留被動預測列並回 `handled = 1`（不結算 `drun`、不結束 `run`）；否則（空組字、無窗）回直通（`handled = 0`）並丟棄取出的過期 `old`。
 6. **開著的數字串 `drun` 或英文段 `run`（無修飾鍵）**：
-   - **`drun` 開著**：先呼叫 `digit_end(true)` 把已顯示數字結算成單位（僅顯示未完成注音尾段的 `drun_is_s1()` 不轉成 `'2'`），再算 `p = full_ascii(ch)`（`fw()`）或 `ch`。若 `!syls.is_empty() || !sent.is_empty()`，呼叫 `insert_punct(p)` 清掉未完成尾段並於底線游標處插入 `_punct_<p>`（把 `sent` 接在 `commit` 前頭，保留 128／31 單位溢位送出）；否則（`syls` 空且 `sent` 空，即純 `drun_is_s1()` 狀態）清掉未完成音節與前文，回 `handled = 1` 並直接送出 `p`（組字區清空）。
+   - **`drun` 開著**：先呼叫 `digit_end(true)` 把已顯示數字結算成單位（僅顯示未完成注音尾段的 `drun_is_s1()` 不轉成 `'2'`），再算 `p = full_ascii(ch)`（`fw()`）或 `ch`。若 `!syls.is_empty() || !sent.is_empty()`，呼叫 `insert_punct(p)` 清掉未完成尾段並於底線游標處插入 `_punct_<p>`（把 `sent` 接在 `commit` 前頭，保留滿 128 單位時送出的字）；否則（`syls` 空且 `sent` 空，即純 `drun_is_s1()` 狀態）清掉未完成音節與前文，回 `handled = 1` 並直接送出 `p`（組字區清空）。
    - **英文段 `run` 開著**：若鍵為 `0`–`9`、`.`、`/`、`-` 且 `!fw()`，推入英文段 `run_push`（標 `pred_dirty = true`，滿段且游標在組字中間時重算）；若為 `+`、`*`、`=` 或 `fw()`，先 `end_run()` 結算為 token，再以 `insert_punct(p)` 插入 `_punct_<p>` 並把 `sent` 接在 `commit` 前頭。
 7. **反引號前導模式（`backtick_leader`；習慣 1，或 `set_backtick_key` 是 2）**：吃掉不動（`nothing(old)`、`handled = 1`），維持前導開啟（零 IMM32 吞鍵）。
 8. **候選窗開著與其餘狀態（無修飾鍵）**：
    - **候選窗開著**：`'1'`–`'9'` 選取該頁／可見列第 1–9 項（與主鍵列 `1`–`9` 完全相同，超出範圍吃掉）；`'0'` 與符號鍵（`.`、`+`、`-`、`*`、`/`、`=`）在習慣 1 開啟的窗（`cands.ms == true`，不論直排或橫排）吃掉不動（`mark_noop`、`handled = 1`），在習慣 0／2 開啟的窗（`!cands.ms`）關窗並落到下方字面插入。
    - **沒有開窗（含習慣 0／2 關窗落下來）**：令 `p = full_ascii(ch)`（習慣 2 開著全形時）或半形 `ch`：
-     - 組字區有已完成單位（`!syls.is_empty()`）：`insert_punct(p)` 清掉未完成音節，將字面標點單位 `_punct_<p>` 插入組字底線內的游標處（適用習慣 0／2 的 128 單位上限與習慣 1 的 31 單位前段送出）。
+     - 組字區有已完成單位（`!syls.is_empty()`）：`insert_punct(p)` 清掉未完成音節，將字面標點單位 `_punct_<p>` 插入組字底線內的游標處（適用 128 單位上限）。
      - 僅有未完成音節（`pend` 或 `pend_prev` 非空、`syls` 空）：丟掉所有未完成音節與前文，直接送出 `p`（`commit = p`、`handled = 1`、組字區清空）。
      - 組字區全空：清前文並直通（`handled = 0`、`commit` 空）。
 - **驗證**：`core/tests/engine_keypad.rs`（涵蓋標準／倚天／雙拼／漢語拼音、按鍵習慣 0／1／2 與全形狀態、空區與規則 1 直通、候選窗與預測列（含空組字預測列與 `Shift+Keypad` 保留被動列）、底線內與句中插入、未完成注音丟棄送出、`drun`／`drun_is_s1()`／`run`／`backtick_leader`、`set_ascii(1)`，以及雙拼／漢語拼音原子依序送出）。
@@ -325,7 +325,7 @@
 - **英文段**：中文模式下英文段開著時，原有規則的第一下空白只結束英文段（`docs/spec/english-mixed.md` §5.4，第二下才是空白單位）；1、2 在同一下結束英文段並接空白單位（1 在尾端則是送出畫面上的字，英文段照打的原文，再接空格）。ASCII 狀態（§9.3）本來第一下就接空白單位，2 不變，1 在尾端改成送出。未完成音節被這一下空白轉成英文（回退 (c)、`docs/spec/english-mixed.md` §3.4，或自動英文、同檔 §16；「未完成音節顯示原始按鍵」開著時打的英文字多半走這條）也一樣：原有規則是這一下成為英文 token、第二下才是空白，1、2 在同一下接空白單位（1 在尾端則是連英文 token 一起送出再接空格）；成為中文音節時照舊是一聲，不接空白。這個 token 剛好讓組字區到上限而先送出時，空格照樣接在後面（2 是送出後新的組字區裡的空白單位，1 是連剩下的一起送出再接空格），和英文段結束時相同。自動英文的 token 後面接了空白單位時，緊接的 Esc 把兩者一起換回音節（`docs/spec/english-mixed.md` §16.6）。
 - **不變的情況**（與原有規則逐輸出相同）：組字區是空的（照規則 22 交給 App；習慣 1 與習慣 2 全形狀態照舊送 U+3000）；有未完成音節而這一下成為中文音節（空白是一聲，規則 10）；候選窗開著（翻頁、選取）；預測列已進入（那一下空白離開預測列後照原規則，`docs/spec/prediction.md` §4.2）；習慣 2 的符號選單開著；數字串開著（照數字層，`docs/spec/english-mixed.md` §7.4；數字層把空白交回組字區時也照原規則）；帶任何修飾鍵的空白（`Shift+Space` 在習慣 1 與習慣 2 照舊切全形狀態，其餘照原規則）。
 - **↓ 與預測列**：1、2 下空白不開窗，↓ 照原規則開窗，習慣 0、2 的窗照 `docs/spec/prediction.md` §5 帶預測列的項目。
-- **上限**：空白單位算進組字區上限（習慣 0、2 為 128 個單位，習慣 1 為 31 個，§5.2），到上限時照原規則送出，不重複送字。
+- **上限**：空白單位算進組字區上限（128 個單位，§5.2），到上限時照原規則送出，不重複送字。
 - **殼**：macOS 的設定見 `docs/spec/macos-shell.md` §9.3；1 的送出比照 Enter 等目前的語意校正（§7.3）；1 下讀前文時去掉結尾空白，其他兩個設定照原文讀（`docs/spec/learning.md` §2.2）。Windows 的設定見 `docs/spec/windows-tip.md` §5.2、§5.5 與 §7（以 HKCU `SpaceBehavior` 熱重載，於標準／倚天注音排列生效，含句尾送出等候語意校正與前文結尾水平空白修剪；實機 Windows VM 驗收待補）；Linux 的設定見 `docs/spec/linux.md` §4.1 與 §10.2（以 `settings.conf` `SpaceBehavior` 熱重載，於標準／倚天注音排列生效，含句尾送出等候語意校正；Linux 不讀前文）。
 - 行為參考唯音的 `kSpaceKeyBehaviorAgainstICB`（0 送出並加空格、-1 組字內空格）；唯音在中英混打時把 -1 當 0，這裡的 2 在混打時仍是插入空格。只參考行為，沒有用到唯音的程式碼。
 - 驗證：`core/tests/engine_space_behavior.rs`（預設與無效值、三種按鍵習慣的尾端送出、插入與句中句首、未完成音節與開著的窗、空組字區、修飾鍵、習慣 1 的 2 與 15m 逐輸出相同、英文段一下完成、未完成音節轉成英文時一下完成（含到上限）、16a、倚天排列、ASCII 狀態、習慣 2 全形空白、符號選單、雙拼與漢語拼音不受影響、切換不送字、128 單位上限），`core/tests/engine_rerank.rs` 的 `space_in_commit_mode_sends_the_applied_rerank_as_enter_does`，`core/tests/engine_space_behavior_real.rs`（真實詞庫與模型：預測列已進入（含英文段開著時）、數字串開著與習慣 2 全形狀態都和原有規則逐輸出相同、自動英文一下接空白與 Esc 一起還原（含 1 在句中）），`core/src/ffi.rs` 與 C smoke test 885–889（設定回傳碼），`macos/Tests/ShanjieKitTests/SpaceBehaviorShellTests.swift`（含前文只在 1 下去掉結尾空白，雙拼與漢語拼音存著 1 也不去掉），`macos/Tests/ShanjieKitTests/RerankTests.swift` 的 `testSpaceInCommitModeWaitsAsEnterDoes`。
@@ -410,12 +410,11 @@
 - 游標在單位之間移動；在游標處插入的單位把右邊的固定詞整段右移（右移的固定詞清掉學習用的前文鍵 `key`）。
 - 畫面字串由自由段的第一名和固定詞依序串接。沒有語言模型時（unigram）每段用 `decode_beam` 取第一名。
 
-### 5.2 上限 128 個單位（習慣 1 為 31 個單位並送出前段）
+### 5.2 上限 128 個單位
 
-- `key_scheme == 0`（預設／Mac 版）與 `key_scheme == 2`（新酷音，§4.1.2）：`MAX_SYLLABLES` = 128。音節、標點、英文 token、數字串 token、空白單位各算一個單位；插入第 128 個單位後立刻送出整段（`handled` 1），組字區清空，學習照一般送出處理。
-- `key_scheme == 1`（微軟注音習慣）：`MS_MAX_SYLLABLES` = 31。最多保留 31 個單位在組字區；當插入單位（或選取預測詞展開）使組字區超過 31 個單位時，自最前端取解碼後的第一段詞（`path` 或 `unigram_spans`，夾於 `1..syls.len()`），只對該前段執行學習、把已送出文字併入 `left` 並平移剩餘 `syls`／`cursor`／`fixed`／游標索引欄位後重新解碼，迴圈直到組字區不超過 31 個單位，剩餘組字留著不清空。
-- 預測的單位上限 `ABBR_MAX_UNITS` 不變，完整音節數加單位數在習慣 0 不超過 128（習慣 1 下容許達 `MS_MAX_SYLLABLES + 1 = 32`）。
-- 設計取捨：上限 128 讓長句不被中途送出（蘋果注音 51 字全在組字區），同時限制每鍵延遲與文字留在記憶體的時間；128 超過會意的視窗（ctx 64），所以長段需要 §5.3 的前段固定。習慣 1 則對齊微軟注音 31 單位的行為。
+- 三種按鍵習慣相同：`MAX_SYLLABLES` = 128。音節、標點、英文 token、數字串 token、空白單位各算一個單位；插入第 128 個單位後立刻送出整段（`handled` 1），組字區清空，學習照一般送出處理。送出的是畫面上的字：插入之前先把顯示中的詞（含語意校正換過的）固定成凍結詞（同 §6.3），新的單位才加進去重新解碼；只有和新音節合成更長的詞的那個鄰詞會放開（§6.4）。
+- 預測的單位上限 `ABBR_MAX_UNITS` 不變，完整音節數加單位數不超過 128。
+- 設計取捨：上限 128 讓長句不被中途送出（蘋果注音 51 字全在組字區），同時限制每鍵延遲與文字留在記憶體的時間；128 超過會意的視窗（ctx 64），所以長段需要 §5.3 的前段固定。習慣 1 在這一點不照微軟注音：微軟注音從第 32 個音節起先送出前段，送出的字不能再改。
 
 ### 5.3 長段前段固定（`cap_snapshot`、`cap_freeze`、`cap_refreeze`）
 
@@ -448,6 +447,7 @@
   - `rerank_off_freezes_the_head_and_shows_the_ngram_first`：重排關也固定，顯示是凍結詞加自由段的 n-gram 第一名。
   - `deleting_a_mark_between_two_long_sentences_freezes_the_front_one`：兩段各 40 字、中間一個標點，刪掉標點的那一鍵前段固定。
   - `the_128th_unit_sends_and_the_127th_does_not`。
+  - `the_128th_unit_sends_what_is_shown`：帶語意校正打到 127 個單位，第 128 個（句尾的音節、句中的標點）送出的前 127 個字和畫面相同。
   - `keys_that_decode_nothing_leave_the_state_alone_and_a_fitting_key_decodes_once`：←、↓ 開窗等不解碼的鍵不動 `path`、`display`、世代號與等著的重排工作；沒有固定任何詞的鍵只解碼一次。
   - `the_freeze_has_a_buffer_and_needs_neither_the_rerank_nor_the_model`：四種設定各連打 128 個音節，每個自由段都 ≤ W，解碼兩次的鍵數 ≤ ⌈(字數 − W) ÷ H⌉ + 1（拿掉緩衝或把條件寫成「語意校正開」時失敗）。
   - `a_word_the_user_picked_is_never_frozen_over`：手動改選的詞不被固定動到。
@@ -719,7 +719,7 @@ Option 表（規則 1o；修飾鍵恰為 Option，或 Option 加 Shift）：
 
 - 供非搶焦浮動標點符號小鍵盤（如 Windows `Ctrl+Alt+,`，`docs/spec/windows-tip.md` §3.16）直接插入任意合法符號字串（含代理對 Emoji）：
   - **輸入驗證**（`Engine::is_valid_insert_symbol`）：`1..=8` 個 Unicode scalar、`1..=16` 個 UTF-16 code unit、`1..=32` 位元組 UTF-8；拒收任何 `char::is_control()`（含 C0、DEL、C1 如 `U+0085`）、`U+2028`/`U+2029` 與 BiDi 控制字元（`U+202A..=U+202E`、`U+2066..=U+2069`）。
-  - **標準／倚天注音排列**（`Layout::Standard | Layout::Eten`）：呼叫時先清空預測列與 `pred_dirty`、取 `cap_snapshot()`、清除標點與符號彈窗／半截注音（`clear_pend()`），並結算進行中的可見數字段（`digit_end(true)` 保留可見數字並丟棄未完注音尾）或英文段（`end_run()`）同時將 `pred_dirty` 重設為 `false`。若組字區為空，呼叫 `clear_left()` 並直接送出 `{sent}{sym}`（`preedit` 空）；若組字區非空，在游標處插入標點固定詞 `_punct_<sym>`（不寫入學習檔）、前置拼接任何 `sent` 並套用 `cap_after`（滿 `MAX_SYLLABLES`/`MS_MAX_SYLLABLES` 溢位送出）與 `mixed_sweep`。
+  - **標準／倚天注音排列**（`Layout::Standard | Layout::Eten`）：呼叫時先清空預測列與 `pred_dirty`、取 `cap_snapshot()`、清除標點與符號彈窗／半截注音（`clear_pend()`），並結算進行中的可見數字段（`digit_end(true)` 保留可見數字並丟棄未完注音尾）或英文段（`end_run()`）同時將 `pred_dirty` 重設為 `false`。若組字區為空，呼叫 `clear_left()` 並直接送出 `{sent}{sym}`（`preedit` 空）；若組字區非空，在游標處插入標點固定詞 `_punct_<sym>`（不寫入學習檔）、前置拼接任何 `sent` 並套用 `cap_after`（滿 `MAX_SYLLABLES` 時送出）與 `mixed_sweep`。
   - **雙拼／漢語拼音排列**（`Layout::Flypy | Layout::Pinyin`）：比照標點彈窗送出，以 `[現有組字] + sym` 原子送出並清空組字與候選狀態。
 - 驗證：`core/tests/engine_insert_symbol.rs`、`core/src/ffi.rs`（`insert_symbol_ffi_bounds_null_invalid_and_emoji`）與 `core/tests/c/abi_smoke.c`（`run_insert_symbol`）。
 

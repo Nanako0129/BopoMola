@@ -2971,36 +2971,22 @@ fn ascii_backspace_after_single_space_deletes_only_space_then_reopens_or_removes
 }
 
 #[test]
-fn ascii_single_space_boundary_auto_commits_preserve_order_by_scheme() {
-    // key_scheme == 0 (MAX_SYLLABLES = 128): 127 units + open run + Space commits all 128 units (`end_run` -> `take_commit`) and leaves `" "` in preedit.
-    let mut e = eng();
-    e.set_key_scheme(0).unwrap();
-    for _ in 0..(MAX_SYLLABLES - 1) {
-        run(&mut e, "S-,");
+fn ascii_single_space_at_the_limit_sends_everything_in_order_under_every_scheme() {
+    // 127 units + open run + Space commits all 128 units (`end_run` -> `take_commit`) and leaves `" "` in preedit, under every key scheme.
+    for scheme in 0..3 {
+        let mut e = eng();
+        e.set_key_scheme(scheme).unwrap();
+        for _ in 0..(MAX_SYLLABLES - 1) {
+            assert!(run(&mut e, "s u 3").commit.is_empty(), "scheme {scheme}");
+        }
+        let prefix = "你".repeat(MAX_SYLLABLES - 1);
+        e.set_ascii(true).unwrap();
+        run(&mut e, "o k");
+        let o = run(&mut e, "_");
+        assert_eq!(o.commit, format!("{prefix}ok"), "scheme {scheme}");
+        assert_eq!(o.preedit, " ", "scheme {scheme}");
+        assert_eq!(e.syllables(), ["_punct_ "], "scheme {scheme}");
     }
-    let prefix = "，".repeat(MAX_SYLLABLES - 1);
-    e.set_ascii(true).unwrap();
-    run(&mut e, "o k");
-    let o = run(&mut e, "_");
-    assert_eq!(o.commit, format!("{prefix}ok"));
-    assert_eq!(o.preedit, " ");
-    assert_eq!(e.syllables(), ["_punct_ "]);
-
-    // key_scheme == 1 (MS_MAX_SYLLABLES = 31): 31 units + open run + Space triggers `commit_leading()` in exact front-to-back order.
-    let mut e = eng();
-    e.set_key_scheme(1).unwrap();
-    for _ in 0..MS_MAX_SYLLABLES {
-        run(&mut e, "s u 3");
-    }
-    let prefix: String = e.syllables().iter().map(|_| "你").collect();
-    assert_eq!(e.syllables().len(), MS_MAX_SYLLABLES);
-    e.set_ascii(true).unwrap();
-    run(&mut e, "o k");
-    let o = run(&mut e, "_");
-    assert!(!o.commit.is_empty(), "exceeding MS_MAX_SYLLABLES must auto-commit leading units");
-    assert!(o.preedit.ends_with("ok "), "preedit must end with settled run + space: {}", o.preedit);
-    assert_eq!(format!("{}{}", o.commit, o.preedit), format!("{prefix}ok "));
-    assert!(e.syllables().len() <= MS_MAX_SYLLABLES);
 }
 
 #[test]

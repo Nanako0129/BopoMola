@@ -4196,8 +4196,8 @@ fn pred_chain_50k_last_char_from_next_and_cmd_backspace() {
 
 #[test]
 fn pred_chain_limits_settings_and_non_goals() {
-    // 1. MAX_SYLLABLES (128, scheme 0 & 2) auto-commits and leaves NO chain row.
-    for scheme in [0u32, 2u32] {
+    // 1. MAX_SYLLABLES (128, every scheme) auto-commits and leaves NO chain row.
+    for scheme in 0u32..3 {
         let mut e = engine();
         e.set_key_scheme(scheme).unwrap();
         let pad = vec!["ㄅㄚ"; 127];
@@ -4212,7 +4212,7 @@ fn pred_chain_limits_settings_and_non_goals() {
         assert!(!e.key(kind(KeyKind::Tab)).unwrap().handled);
     }
 
-    // 2. MS_MAX_SYLLABLES (31, scheme 1) rolls off leading segment and STILL produces tail chain row.
+    // 2. A pick that goes past 31 units under scheme 1 sends nothing and has its chain row.
     let mut e = engine();
     e.set_key_scheme(1).unwrap();
     let pad = vec!["ㄅㄚ"; 31];
@@ -4220,8 +4220,8 @@ fn pred_chain_limits_settings_and_non_goals() {
     let o = typ(&mut e, &[], "ㄇㄧㄥ");
     let idx = row(&o).iter().position(|w| w.chars().count() == 1).expect("1-char word in row");
     let o_pick = e.pick(idx).unwrap().unwrap();
-    assert!(!o_pick.commit.is_empty(), "scheme 1: rolling commit at >31 syllables");
-    assert!(!o_pick.preedit.is_empty());
+    assert!(o_pick.commit.is_empty(), "scheme 1: nothing is sent at 32 units");
+    assert_eq!(o_pick.preedit.chars().count(), 32);
     assert_passive(&o_pick);
 
     // 3. set_candidate_length_cap(true) must NOT wipe out PGroup::Next (units.len() == 0), while capping Long extensions.

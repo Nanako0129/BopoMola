@@ -999,9 +999,6 @@ pub const MOD_CAPSLOCK: u32 = 16;
 /// everything (docs/spec/keys-and-composition.md §8.2). 128 since docs/spec/keys-and-composition.md §5: past the small model's window (`TinyLm::ctx`), the head of a
 /// long free stretch is frozen (`cap_refreeze`) so the rerank still sees a stretch that fits.
 pub const MAX_SYLLABLES: usize = 128;
-/// Most units kept in the composition under `key_scheme == 1` (Microsoft Bopomofo, docs/spec/keys-and-composition.md §4.1.1, §5.2);
-/// inserting a 32nd unit commits the leading decoded segment from the front until `<= MS_MAX_SYLLABLES` units remain.
-pub const MS_MAX_SYLLABLES: usize = 31;
 pub const PAGE_SIZE: usize = 9;
 /// Rows visible in the expanded grid (a-4: five, with a scroll bar).
 pub const GRID_ROWS: usize = 5;
@@ -6801,10 +6798,6 @@ impl Engine {
         self.abbr && self.predict_on && self.lm.is_some() && self.cursor == self.syls.len()
     }
 
-    fn unit_cap(&self) -> usize {
-        if self.key_scheme == 1 { MS_MAX_SYLLABLES + 1 } else { MAX_SYLLABLES }
-    }
-
     fn clear_pend(&mut self) {
         self.pend = [None; 3];
         self.pend_tone = None;
@@ -7841,7 +7834,7 @@ impl Engine {
                 qs.extend(query(n, PGroup::Cursor));
             } else {
                 let symbols: Vec<char> = pending.iter().flatten().copied().collect();
-                let (cuts, _) = abbr_cuts(&symbols, n, ABBR_MAX_UNITS, self.unit_cap(), |s| idx.has_toneless_syllable(s));
+                let (cuts, _) = abbr_cuts(&symbols, n, ABBR_MAX_UNITS, MAX_SYLLABLES, |s| idx.has_toneless_syllable(s));
                 if cuts.len() <= 1 {
                     qs.extend(query(n, PGroup::Cursor));
                 } else {
@@ -8015,18 +8008,10 @@ impl Engine {
         self.fixed.sort_by_key(|f| f.start);
         self.cursor = start + m;
         self.refresh()?;
-        let commit = if self.key_scheme == 1 {
-            if self.syls.len() > MS_MAX_SYLLABLES {
-                self.commit_leading()?
-            } else {
-                String::new()
-            }
-        } else if self.syls.len() >= MAX_SYLLABLES {
+        if self.syls.len() >= MAX_SYLLABLES {
             let commit = self.take_commit();
             return Ok(self.view(true, commit));
-        } else {
-            String::new()
-        };
+        }
         if chain
             && matches!(self.layout, Layout::Standard | Layout::Eten)
             && !self.syls.is_empty()
@@ -8037,7 +8022,7 @@ impl Engine {
             self.pred_chain = true;
             self.pred_dirty = true;
         }
-        Ok(self.view(true, commit))
+        self.handled()
     }
 
     /// Also renews the generation (docs/spec/semantic-rerank.md §6.2): a commit or a reset inside one call (the `MAX_SYLLABLES` auto-commit, a commit from
@@ -8788,107 +8773,6 @@ impl Engine {
         self.learn_commit(&s);
         self.clear_all();
         shown
-    }
-
-    fn leading_segment_len(&self) -> usize {
-        let seg = if self.lm.is_some() {
-            self.path.first().map(|pw| pw.syllables)
-        } else {
-            self.unigram_spans.first().map(|&(s, e)| e - s)
-        };
-        seg.unwrap_or(1).clamp(1, self.syls.len().saturating_sub(1).max(1))
-    }
-
-    fn learn_leading(&mut self, k: usize, prefix_display: &str) {
-        if !self.learning {
-            return;
-        }
-        self.mixed_sweep();
-        let saved_fixed = std::mem::take(&mut self.fixed);
-        let (prefix_fixed, rest_fixed): (Vec<Fixed>, Vec<Fixed>) =
-            saved_fixed.into_iter().partition(|f| f.end <= k);
-        self.fixed = prefix_fixed;
-        let saved_path = std::mem::take(&mut self.path);
-        let mut taken = 0usize;
-        self.path = saved_path
-            .iter()
-            .take_while(|pw| {
-                let keep = taken + pw.syllables <= k;
-                taken += pw.syllables;
-                keep
-            })
-            .cloned()
-            .collect();
-        self.learn_commit(prefix_display);
-        self.fixed = rest_fixed;
-        self.path = saved_path;
-    }
-
-    /// Key scheme 1 (Microsoft Bopomofo, docs/spec/keys-and-composition.md §4.1.1, §5.2): commit leading decoded segments
-    /// from the front until `self.syls.len() <= MS_MAX_SYLLABLES`, leaving the remaining composition intact.
-    fn commit_leading(&mut self) -> Result<String, EngineError> {
-        let mut committed = String::new();
-        while self.syls.len() > MS_MAX_SYLLABLES {
-            let k = self.leading_segment_len();
-            let prefix = self.span_text(0, k);
-            committed.push_str(&prefix);
-            self.learn_leading(k, &prefix);
-            let combined_left = format!("{}{}", self.left, prefix);
-            let ck = context_key(&combined_left);
-            wipe(&mut self.left);
-            self.left = if ck == SENTINEL { String::new() } else { ck };
-            if let Some(l) = self.tinylm.as_ref().and_then(|m| m.left_len()) {
-                let base = if self.left_full.is_empty() {
-                    combined_left
-                } else {
-                    format!("{}{prefix}", self.left_full)
-                };
-                self.left_cut |= base.chars().nth(l).is_some();
-                wipe(&mut self.left_full);
-                self.left_full = last_chars(&base, l);
-            } else {
-                let base = format!("{}{prefix}", self.left_full);
-                wipe(&mut self.left_full);
-                self.left_full = english_tail(&base).map_or_else(String::new, |(_, kept)| kept);
-                self.left_cut = false;
-            }
-            self.syls.drain(..k);
-            self.cursor = self.cursor.saturating_sub(k);
-            self.fixed.retain_mut(|f| {
-                if f.end <= k || f.start < k {
-                    false
-                } else {
-                    f.start -= k;
-                    f.end -= k;
-                    true
-                }
-            });
-            self.last_short = self.last_short.take().and_then(|(p, w)| (p >= k).then(|| (p - k, w)));
-            self.ls_now = self.ls_now.take().and_then(|(p, w)| (p >= k).then(|| (p - k, w)));
-            self.last_auto = self.last_auto.take().and_then(|(p, e, s)| (p >= k).then(|| (p - k, e, s)));
-            self.la_now = self.la_now.take().and_then(|(p, e, s)| (p >= k).then(|| (p - k, e, s)));
-            if self.cursor == 0 {
-                self.last_digits = None;
-                self.ld_now = None;
-                self.late = None;
-                self.late_in = None;
-            }
-            self.reread = None;
-            self.reread_in = None;
-            self.up_run = None;
-            self.forgot.retain_mut(|(s, e)| {
-                if *e <= k {
-                    false
-                } else {
-                    *s = s.saturating_sub(k);
-                    *e -= k;
-                    true
-                }
-            });
-            self.cap = None;
-            self.refresh()?;
-        }
-        Ok(committed)
     }
 
     /// Rules 12a, 12b, 19, 19a: Enter commits what is shown; Shift+Enter then passes the key on (Apple Zhuyin, measured 2026-10-09:
@@ -9960,7 +9844,7 @@ impl Engine {
 
         // 1. ASCII lowercase letter (or scheme-valid `';'` on odd key position) appends to buffer (capped at MAX_SYLLABLES * 2 keys).
         if is_char && m == 0 && k.ch.is_ascii_lowercase() {
-            let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
+            let max_keys = MAX_SYLLABLES * 2;
             if self.flypy.raw_buf.len() < max_keys {
                 self.flypy.raw_buf.push(k.ch);
                 self.refresh_flypy()?;
@@ -9968,7 +9852,7 @@ impl Engine {
             return self.handled();
         }
         if is_char && m == 0 && k.ch == ';' && self.flypy.raw_buf.len() % 2 == 1 {
-            let max_keys = if self.key_scheme == 1 { MS_MAX_SYLLABLES } else { MAX_SYLLABLES } * 2;
+            let max_keys = MAX_SYLLABLES * 2;
             if self.flypy.raw_buf.len() < max_keys {
                 let prev = self.flypy.raw_buf.as_bytes()[self.flypy.raw_buf.len() - 1] as char;
                 if self.shuangpin_scheme.accepts_semicolon_after(prev) {
@@ -11947,7 +11831,7 @@ impl Engine {
                 // two or more units, such a key is eaten without changing the composition or row.
                 if self.abbr_composer() && self.pend[col..].iter().any(Option::is_some) {
                     let units = self.pend_prev.len() + 1;
-                    if units < ABBR_MAX_UNITS && self.syls.len() + units < self.unit_cap() {
+                    if units < ABBR_MAX_UNITS && self.syls.len() + units < MAX_SYLLABLES {
                         self.pend_tone = None;
                         self.pend_prev.push(std::mem::take(&mut self.pend));
                     } else if !self.pend_prev.is_empty() {
@@ -12831,6 +12715,14 @@ impl Engine {
             self.fixed.retain(|f| !f.split_off);
         }
         let c = self.cursor;
+        // docs/spec/keys-and-composition.md §5.2: the unit that reaches the limit sends the composition within this call, before any rerank job of the decode
+        // below could run. The words shown now, the ones the semantic correction chose too, go out as shown; `release_frozen` lets go of the one the new
+        // syllable makes a longer word with.
+        if self.syls.len() + 1 >= MAX_SYLLABLES {
+            let shown = self.freeze_outside(c, c);
+            self.fixed.extend(shown);
+            self.fixed.sort_by_key(|f| f.start);
+        }
         // docs/spec/keys-and-composition.md §6.4: a frozen word the insertion cuts is kept per syllable (shifted below like the rest).
         let pieces = self.split_frozen(|f| f.start < c && c < f.end);
         self.fixed.retain_mut(|f| {
@@ -12853,12 +12745,7 @@ impl Engine {
         }
         self.cursor += 1;
         self.release_frozen(c, &excluded)?;
-        if self.key_scheme == 1 {
-            if self.syls.len() > MS_MAX_SYLLABLES {
-                let commit = self.commit_leading()?;
-                return Ok(self.view(true, commit));
-            }
-        } else if self.syls.len() >= MAX_SYLLABLES {
+        if self.syls.len() >= MAX_SYLLABLES {
             let commit = self.take_commit();
             return Ok(self.view(true, commit));
         }

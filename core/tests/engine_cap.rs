@@ -312,6 +312,44 @@ fn the_128th_unit_sends_and_the_127th_does_not() {
     assert!(e.take_rerank_job().is_none() && frozen(&e).is_empty());
 }
 
+/// docs/spec/keys-and-composition.md §5.4, test 14. The 128th unit sends the 127 as they are shown, with the characters the semantic correction chose: a
+/// syllable, which decodes before it sends, and a punctuation mark, at the end and in the middle.
+#[test]
+fn the_128th_unit_sends_what_is_shown() {
+    for (first, scheme, middle) in [(59, 1, false), (204, 0, true)] {
+        let syls = material(first, MAX_SYLLABLES, first + 1);
+        let typed = |rerank: bool| {
+            let mut e = engine(rerank);
+            e.set_key_scheme(scheme).unwrap();
+            let mut shown = String::new();
+            for (i, s) in syls[..MAX_SYLLABLES - 1].iter().enumerate() {
+                let o = syllable(&mut e, s);
+                assert!(o.commit.is_empty(), "row {first}: unit {} is not sent", i + 1);
+                // Only the last free stretch is still decoded at the end: the jobs before it change nothing of this test but its time.
+                let applied = if i >= MAX_SYLLABLES - 1 - W { settle(&mut e).1 } else { None };
+                shown = applied.map_or(o.preedit, |o| o.preedit);
+            }
+            (e, shown)
+        };
+        let (mut e, shown) = typed(true);
+        let plain = typed(false).1;
+        assert_ne!(shown, plain, "premise, row {first}: the semantic correction changed something");
+        if middle {
+            for _ in 0..40 {
+                e.key(k(KeyKind::Left)).unwrap();
+            }
+            let at = MAX_SYLLABLES - 1 - 40;
+            let o = e.key(Key::ch(',', MOD_SHIFT)).unwrap();
+            let want: String = shown.chars().take(at).chain(['，']).chain(shown.chars().skip(at)).collect();
+            assert!(o.preedit.is_empty() && o.commit == want, "row {first}, a mark in the middle: {:?} for {want:?}", o.commit);
+        } else {
+            let o = syllable(&mut e, &syls[MAX_SYLLABLES - 1]);
+            assert!(o.preedit.is_empty() && o.commit.chars().count() == MAX_SYLLABLES, "row {first}: everything is sent");
+            assert!(o.commit.starts_with(&shown), "row {first}: {:?} for {shown:?}", o.commit);
+        }
+    }
+}
+
 /// docs/spec/keys-and-composition.md §5.4, test 8. After a job changed the display, ← and ↓ leave the display, the job and the decode count alone; and a key whose
 /// stretch fits decodes once, with rerank on and off alike (the freeze does not depend on the switch).
 #[test]

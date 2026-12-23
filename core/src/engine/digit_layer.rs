@@ -55,8 +55,8 @@ pub(super) struct Reread {
 /// free units than this nothing is turned back, so turning back never sends the composition.
 const REREAD_ROOM: usize = 8;
 
-/// The free units `RHO_RUN` asks for: the syllable, a whole buffer behind it, and `REREAD_ROOM`. With fewer the run costs `RHO`, so near the unit cap (31 units
-/// in key scheme 1) a number whose first three keys read as a syllable stays a number.
+/// The free units `RHO_RUN` asks for: the syllable, a whole buffer behind it, and `REREAD_ROOM`. With fewer the run costs `RHO`, so near the unit cap
+/// (`MAX_SYLLABLES`) a number whose first three keys read as a syllable stays a number.
 const RUN_ROOM: usize = 1 + MAX_BUF + REREAD_ROOM;
 
 /// One rejoin test the engine made at a closing key, for the golden test of the inputs (test and tool hook): what it handed to `Scorer::late_decision` and got back.
@@ -697,7 +697,7 @@ impl Engine {
 
     /// Whether `n` more units stay below the count that sends the composition.
     fn has_room(&self, n: usize) -> bool {
-        self.syls.len() + n < self.unit_cap()
+        self.syls.len() + n < MAX_SYLLABLES
     }
 
     /// `reread_restore` while `run` stays open: the keys that came back are the front of the run. Returns how many they are.

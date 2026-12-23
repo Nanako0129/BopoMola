@@ -4718,8 +4718,12 @@ const DOWN_KIND: u32 = 10;
 fn a_client_without_left_text_types_with_an_empty_one() {
     let s = session();
     let none = ClientPolicy { allow_left_context: false, ..ClientPolicy::chat_desktop() };
-    // 42 units with Microsoft Bopomofo keys: the front goes out more than once while the composition stays open.
-    let keys = parse_keys(&[ROW108_KEYS; 6].join(" "));
+    // Six sentences, all but the last sent with Enter here: what is sent becomes the core's left text, and the next key is typed with an empty one.
+    let mut keys = parse_keys(ROW108_KEYS);
+    for _ in 1..6 {
+        keys.push(kind(ENTER));
+        keys.extend(parse_keys(ROW108_KEYS));
+    }
     // Without the small model's order of the row: whether a row's job finds the rerank's still pending, and so keeps the plain order, is a race here.
     let run = |ctx: u64, always: bool| {
         keeping(1);
@@ -4727,11 +4731,11 @@ fn a_client_without_left_text_types_with_an_empty_one() {
         let me = owner(ctx);
         probe::ALWAYS_EMPTY_LEFT.store(always, Ordering::SeqCst);
         let sent0 = probe::EMPTY_LEFTS.load(Ordering::SeqCst);
-        let (mut seen, mut fronts) = (Vec::new(), 0);
+        let (mut seen, mut sent) = (Vec::new(), 0);
         for &k in &keys {
             let o = key_ctx(me, k, none, &w("這段不該進來"));
             check(probe::LEFT_AT_KEY.load(Ordering::SeqCst) == 0, "no left text at any key");
-            fronts += u32::from(!o.commit.is_empty() && !o.preedit.is_empty());
+            sent += u32::from(!o.commit.is_empty());
             seen.push((o.commit.clone(), o.preedit.clone()));
             if let Some(o) = settle(me) {
                 seen.push((o.candidates.concat(), o.preedit));
@@ -4741,15 +4745,15 @@ fn a_client_without_left_text_types_with_an_empty_one() {
         seen.push((o.commit, o.preedit));
         engine::release(me);
         probe::ALWAYS_EMPTY_LEFT.store(false, Ordering::SeqCst);
-        (seen, fronts, probe::EMPTY_LEFTS.load(Ordering::SeqCst) - sent0)
+        (seen, sent, probe::EMPTY_LEFTS.load(Ordering::SeqCst) - sent0)
     };
     let (want, _, always) = run(720, true);
-    let (got, fronts, sends) = run(721, false);
+    let (got, sent, sends) = run(721, false);
     if let Some(i) = (0..got.len().max(want.len())).find(|&i| got.get(i) != want.get(i)) {
         fail(&format!("answer {i} of {} is not that of setting it empty before every key: {:?} / {:?}", want.len(), got.get(i).map(show), want.get(i).map(show)));
     }
-    check(fronts >= 2, "premise: the front went out twice");
-    check(always > sends && sends >= u64::from(fronts) + 1, &format!("set empty at the start and after each send only ({sends} of {always})"));
+    check(sent == 5, "premise: five sentences went out before the last");
+    check(always > sends && sends >= u64::from(sent) + 1, &format!("set empty at the start and after each send only ({sends} of {always})"));
 
     // Within one composition the epoch stays: the next key can reuse the rows.
     let own = OwnModel::install();

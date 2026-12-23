@@ -24,7 +24,7 @@
 ### 1.2 什麼時候有預測列
 
 - 必須同時成立：已載入語言模型、`set_prediction` 開著（預設開）、游標在組字區尾端、候選窗關閉、沒有開著的英文段（`run`）。例外：非英數狀態、全是字母的英文段（Shift 開的或直接中英混打回退開的）有自己的預測列（§3.5：中英混合詞與英文補完），不需要語言模型。
-- 重算的時機：注音鍵放進未完成音節、完成一個音節、Backspace 刪未完成音節的符號、開始新的未完成音節，以及標準／倚天注音排列下直接從預測列（`choose_pred`：`Tab → Enter/1–9` 或滑鼠 `pick`）選取中文詞後仍留在非空組字區且游標在尾端時（進入被動接續預測狀態 `pred_chain`，含 `MS_MAX_SYLLABLES` 滾動送出前段後的尾端；在候選窗內選取延長預測項不觸發接續）；這些處理完仍符合上一條時才重算或規劃（引擎內以 `pred_dirty` 標記，鍵與滑鼠 `pick` 處理完在 `cap_after` 後統一更新）。詞庫沒有的音節不完成時（`finish_syllable` 提早返回），預測列不變。
+- 重算的時機：注音鍵放進未完成音節、完成一個音節、Backspace 刪未完成音節的符號、開始新的未完成音節，以及標準／倚天注音排列下直接從預測列（`choose_pred`：`Tab → Enter/1–9` 或滑鼠 `pick`）選取中文詞後仍留在非空組字區且游標在尾端時（進入被動接續預測狀態 `pred_chain`；在候選窗內選取延長預測項不觸發接續）；這些處理完仍符合上一條時才重算或規劃（引擎內以 `pred_dirty` 標記，鍵與滑鼠 `pick` 處理完在 `cap_after` 後統一更新）。詞庫沒有的音節不完成時（`finish_syllable` 提早返回），預測列不變。
 - 其他所有狀態變化都清掉預測列（並重設 `pred_chain`）：標點、聲調符號放進空組字區、開候選窗、候選窗裡的按鍵、游標移動、刪音節、送出、Esc、`reset`、`set_profile`、`set_demote`、`set_rerank`、`set_prediction(false)`、英文補完／中英混合詞預測列選取（`apply_word_pred`／`apply_mixed_pred`）、回傳碼 4、組字區達到 `MAX_SYLLABLES`（128）而自動送出。
 - Option+Backspace（`docs/spec/keys-and-composition.md` §4.1 規則 1w）清空舊預測列並撤銷舊工作。刪除後仍有開啟的英文段、數字串或未完成的縮寫單位時重算，讓剩餘單位仍可用 Tab 選字。刪除已完成的詞、最後一個未完成單位或在組字起點時不建立新的預測工作。
 - 什麼都不做的鍵（例如游標已在尾端時按 → 或 End）不清預測列。
@@ -154,7 +154,7 @@
 - 預測選取的詞，在候選窗對同一段再選一次同一個詞時，保留原本的預測待學記錄。
 - 前文鍵是 `^` 的兩個字以上的詞，送出時換成 `^>` 加後面那個音節的讀音（後面沒有音節就是 `^>$`）。前文鍵不是剛好兩個漢字的單字不記。
 - 組字區達到 128（`MAX_SYLLABLES`）個單位時照一般規則自動送出，送出的文字放在這個輸出的 `commit`（組字區清空，無接續預測列）。
-- **選字後連續接詞預測（`PRED-CHAIN-2`）**：在 `Layout::Standard | Layout::Eten`、`predict_on`、`lm.is_some()` 下，直接從預測列（`choose_pred`：鍵盤 `Tab → Enter/1–9` 或滑鼠 `Engine::pick`）選取一個中文詞後，若組字區仍非空且游標在尾端（含 `MS_MAX_SYLLABLES` 滾動送出前段後之尾段），核心立即進入被動接續預測狀態（`pred_chain = true`，`candidate_selected = -1`），於 `key_timed` 與 `Engine::pick` 的 `cap_after`＋`mixed_sweep` 後執行 `refresh_pred()`；在候選窗內選取帶入的延長預測項（`choose`）一律關窗、不進入接續狀態：
+- **選字後連續接詞預測（`PRED-CHAIN-2`）**：在 `Layout::Standard | Layout::Eten`、`predict_on`、`lm.is_some()` 下，直接從預測列（`choose_pred`：鍵盤 `Tab → Enter/1–9` 或滑鼠 `Engine::pick`）選取一個中文詞後，若組字區仍非空且游標在尾端，核心立即進入被動接續預測狀態（`pred_chain = true`，`candidate_selected = -1`），於 `key_timed` 與 `Engine::pick` 的 `cap_after`＋`mixed_sweep` 後執行 `refresh_pred()`；在候選窗內選取帶入的延長預測項（`choose`）一律關窗、不進入接續狀態：
   - **候選來源與排序（`hybrid_next_first`）**：若路徑尾詞 `v` 為全漢字且非標點，發起 `PGroup::Next`（`PCall::NextWord { u, v }`）與原起點 `prev_start` 之 `PGroup::Long`（跳過 `pred_gate` 全表掃描，兩者皆全程使用 `Learner::context_records` O(bucket) 查詢，保留 2 字 `Level::LastChar` 比對）。學過的詞若在詞庫（含開著的詞包）、自訂詞清單與新詞紀錄裡都已經沒有（關了詞包、詞庫改版），但每個字在詞庫裡都有它那個音節的讀音，照樣列出，選了就逐字固定（這次不記學習）；連逐字都打不出來的（檔案損壞）不列出，因為選了會變成別的字。`predict_next_word` 於 `PlainCtx::tot >= 10.0` 時以 Top-64 原始計數 min-heap 預篩 `PlainCtx::seen()`，經 O(1) `Index::primary_wid_entry`、`CappedLexicon::best_lp_delta`、完整 `demote` 扣分與 `Lm::word3_in`（Bigram＋Trigram）計分，對最終候選以 `word_info` 取標準主讀音。組裝順序（`assemble_chain_row`）：先放去重後的已學項（權重降冪、同權重 `Next` 優先），剩餘名額先保留至少 `PREDICT_CHAIN_NEXT_MIN`（6）槽給未學 `Next`（無延伸詞時補滿至 9 槽），尾端保留至多 `PREDICT_CHAIN_EXT_CAP`（3）槽給未學 `Long` 延伸詞。
   - **防誤學與清除邊界**：透過 `Pred::from_next == true` 標記，僅對零按鍵後繼詞中的多讀音詞（`Index::word_has_multiple_readings`）抑制待學記錄，不影響單音詞接續與既有注音前綴／縮寫學習；無動作／直通鍵（如尾端 `→`/`End`、`↑`、`⌘C`）於 `key_timed` 還原 `pred_chain`；`clear_pred()` 與 `set_prediction(false)` 一律清除 `pred_chain`（`plan_pred` 獨佔私有 `clear_pred_keep_chain()` 供重算／補算與 `⌘⌫` 保留接續狀態）。
 
@@ -218,7 +218,7 @@
 - 已進入的預測列按 ↓ 或空白（橫排）：先退回未進入，再照上面開窗（英文段開著時，空白鍵依 `docs/spec/english-mixed.md` §4.2 結束英文段、不開窗）。
 - **英文段開著（標準排列）**：被動預測列非空時按無修飾鍵 ↓，結束英文段成為英文 token，同時開啟候選窗；清單依序為「原本的英文段預測列項目（先混合詞、後英文補完，完全同順序） → 該英文 token 的大小寫寫法清單（去重，與 `english_writings` 同順序） → 若由回退開的英文段帶有中文項 `zh`，則排在最後一項」，預設反白第 0 項，`active_span_utf16_*` 在反白任一項目時皆對應這個英文 token。**全按鍵習慣（`key_scheme` 0／1／2）與 `candidate_forward` 一律適用**（不呼叫 `shown_first`）。
   - **與已結束的英文 token 對照**：此規則僅在英文段仍開著時按 ↓ 生效；一旦英文段已經結束成英文 token，之後游標緊接在該 token 後面再按 ↓（或於此窗按 Esc 關閉後再按 ↓），只列寫法清單（與 `zh`），**絕不**夾帶 `english-next.tsv` 的英文後中文預測。英文段預測列為空時按 ↓ 亦維持原路徑，只開寫法清單（與 `zh`）。
-  - **到達單位上限**：`key_scheme` 0／2 達 `MAX_SYLLABLES`（128）整串送出時不開空窗；`key_scheme` 1 達 `MS_MAX_SYLLABLES`（31）滾動送出前段後，仍於尾端英文 token 開窗。
+  - **到達單位上限**：達 `MAX_SYLLABLES`（128）整串送出時不開空窗。
 - 預測項目另存在窗裡（`Cands.rows`）；以「索引 < 預測項目數」判斷一項是不是預測項目，不用 `list` 的長度欄位。
 - **選取**（1 至 9、Enter、滑鼠都經過同一條路）：
   - 預測項目的讀音比已打的音節長或不同（補完未完成音節、縮寫、往後補字，或英文段候選窗裡的英文補完／中英混合詞）：詞組替換、固定與學習規則與在預測列選同一項相同，窗關閉，**但不觸發 §3.4 的選字後連續接詞預測**（英文補完就地替換成該字 token、清掉回退 `zh`、不送出也不學習；中英混合詞重設 token 為原大寫並依序插入讀音音節、送出時照 `^en:` 學習）。

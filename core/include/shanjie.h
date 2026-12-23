@@ -337,8 +337,7 @@ int32_t shanjie_engine_set_space_behavior(ShanjieEngine *engine, uint32_t behavi
 //   row; after the last page, the first), Page Up the previous (before the first page, the last), End goes to the last row, Shift+Enter closes the window
 //   and keeps the composition, and Backspace, Tab, Left, Right, Home, Delete, Zhuyin keys, Shift+letter and all rule 2m symbol keys are
 //   eaten with the window left open. Under scheme 1:
-//   (a) the composition cap is 31 units (MS_MAX_SYLLABLES): up to 31 units stay in composition, and inserting the 32nd+ commits leading decoded
-//   segments from the front (learning only the committed prefix and updating left context) until <= 31 units remain; (b) a tone key (3 4 6 7) on
+//   (a) the composition cap is the same 128 units as under the other schemes; (b) a tone key (3 4 6 7) on
 //   a single pending syllable that is missing from the lexicon (and not accepted by fuzzy/sandhi/revert) keeps the unconverted tone mark on the
 //   pending syllable and highlights the entire preedit segment (active_span_utf16_start = 0, active_span_utf16_len = preedit UTF-16 length), where
 //   Backspace removes the tone first, a Zhuyin key clears it and continues, Esc clears pending, and Enter/Shift+Enter do nothing; and (c) S1
@@ -736,8 +735,8 @@ int32_t shanjie_engine_learning_clear(ShanjieEngine *engine);
 //   re-pick halves the displaced word under the keys it was shown under when it was picked (for a sentence-start
 //   single character: the coarse, mid and fine keys of that moment) as well as under the keys at the commit.
 //   The shell computes none of this; it only passes the left-context text (docs/spec/semantic-rerank.md §5).
-// Learning happens only at a commit (Enter, a key the engine passes through after committing, the 128-syllable auto-commit under scheme 0,
-//   or the leading segment committed past 31 units under scheme 1), never on shanjie_engine_reset or Esc, and never for punctuation picks.
+// Learning happens only at a commit (Enter, a key the engine passes through after committing, the auto-commit at the 128th unit),
+//   never on shanjie_engine_reset or Esc, and never for punctuation picks.
 // New-word B (docs/spec/learning.md §8), no new function: at a learning commit, a run of 2-4 single Han
 //   characters on the decoded path that holds a character re-picked in the candidate window (runs split at
 //   punctuation, non-Han characters and a fixed table of function characters; not all numerals; not a word the
