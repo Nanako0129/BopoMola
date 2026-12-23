@@ -2741,6 +2741,64 @@ fn s1_full_width_idle_ascii_direct_commit_empty_preedit() {
     }
 }
 
+/// `set_full_width_keys(false)`: the shell cannot show the full-width state, so `Shift+Space` is a space again and `CapsLock` keys pass through.
+#[test]
+fn s1_without_the_full_width_keys_shift_space_types_a_space() {
+    let shift_space = || with_mod(KeyKind::Space, MOD_SHIFT);
+    for layout in [Layout::Standard, Layout::Eten, Layout::Flypy, Layout::Pinyin] {
+        let word = ["su3", "ne3", "nihk", "nihao"][layout as usize];
+        let mut e = Engine::with_lexicon(lex(30), layout);
+        e.set_candidate_vertical(true).unwrap();
+        e.set_key_scheme(1).unwrap();
+        assert!(e.set_full_width_keys(false).unwrap().commit.is_empty());
+        let zhuyin = matches!(layout, Layout::Standard | Layout::Eten);
+
+        // Nothing typed: the app gets it, in the ASCII state too, and the state stays half-width.
+        for ascii in [false, true] {
+            e.set_ascii(ascii).unwrap();
+            let o = k(&mut e, shift_space());
+            assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty() && !e.full_width(), "layout {} idle", layout as u8);
+        }
+        e.set_ascii(false).unwrap();
+        if !zhuyin {
+            continue;
+        }
+
+        // In a composition a space goes in and nothing is sent, also when a plain Space would commit.
+        for behavior in 0..=2 {
+            e.set_space_behavior(behavior).unwrap();
+            let before = typ(&mut e, word).preedit;
+            let o = k(&mut e, shift_space());
+            assert!(o.handled && o.commit.is_empty() && o.preedit == format!("{before} ") && !e.full_width(), "layout {} behavior {behavior}", layout as u8);
+            e.reset(ResetMode::Discard);
+        }
+        e.set_space_behavior(0).unwrap();
+
+        // In a window it does what Space does.
+        let mut next = Vec::new();
+        for m in [0, MOD_SHIFT] {
+            typ(&mut e, word);
+            let w = kk(&mut e, KeyKind::Down);
+            assert!(w.selected == Some(0));
+            next.push(k(&mut e, with_mod(KeyKind::Space, m)));
+            e.reset(ResetMode::Discard);
+        }
+        assert!(next[0] == next[1], "Shift+Space in a window is Space");
+
+        // CapsLock+Shift+letter goes to the app whatever is open; the composition stays.
+        for keys in 1..=word.len() {
+            let before = typ(&mut e, &word[..keys]).preedit;
+            let o = k(&mut e, Key::ch('a', MOD_SHIFT | MOD_CAPSLOCK));
+            assert!(!o.handled && o.commit.is_empty() && o.preedit == before);
+            e.reset(ResetMode::Discard);
+        }
+
+        // Back on, the two keys are back.
+        e.set_full_width_keys(true).unwrap();
+        assert!(k(&mut e, shift_space()).handled && e.full_width());
+    }
+}
+
 #[test]
 fn s1_composing_caps_shift_letter_emits_lowercase_and_respects_gates() {
     let caps_sh = |c: char| Key::ch(c, MOD_SHIFT | MOD_CAPSLOCK);

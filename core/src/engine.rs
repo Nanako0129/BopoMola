@@ -2155,6 +2155,8 @@ pub struct Engine {
     key_scheme: u8,
     /// Vertical 3-column expand (`set_vertical_expand`, default false): latched at window open (`Cands::win_expand`).
     vertical_expand: bool,
+    /// Whether key scheme 1 has the two keys of the full-width state (`set_full_width_keys`, default true).
+    full_width_keys: bool,
     /// Punctuation layout (`set_punct_layout`): 0 Apple Zhuyin's (default), 1 McBopomofo's, 2 libchewing's (used only under key scheme 2),
     /// 3 Pinyin/Shuangpin's (used only under `Layout::Flypy` / `Layout::Pinyin` with `key_scheme != 1`; falls back on Zhuyin layouts to 0 under scheme 0 and 2 under scheme 2).
     punct_layout: u8,
@@ -3629,6 +3631,7 @@ impl Engine {
             space_english: false,
             key_scheme: 0,
             vertical_expand: false,
+            full_width_keys: true,
             punct_layout: 0,
             sym_menu: None,
             symbol_menu_override: None,
@@ -4938,6 +4941,15 @@ impl Engine {
     pub fn set_vertical_expand(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
         self.vertical_expand = on;
+        self.handled()
+    }
+
+    /// Whether, under `key_scheme == 1`, `Shift+Space` toggles the full-width state and `CapsLock+Shift+letter` types a lower-case letter into an open
+    /// composition (default true). Off, for a shell that cannot show that state: `Shift+Space` is a `Space` that never commits, and every
+    /// `CapsLock` key passes through (docs/spec/keys-and-composition.md §4.1.1). It does not change the state itself, nor what the state does once set.
+    pub fn set_full_width_keys(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.full_width_keys = on;
         self.handled()
     }
 
@@ -10874,6 +10886,7 @@ impl Engine {
                 ) || ((is_char || is_keypad) && ('1'..='9').contains(&k.ch))))
         {
             let scheme1_caps_shift_letter = self.key_scheme == 1
+                && self.full_width_keys
                 && matches!(self.layout, Layout::Standard | Layout::Eten)
                 && !self.ascii
                 && is_char
@@ -10956,6 +10969,7 @@ impl Engine {
         // `CapsLock+Shift+letter` bypasses rule 1 so rule 2n / full-width Shift+letter emits lower-case, `run_key` pushes lower-case,
         // `drun_boundary` settles by screen, and `candidate_key_ms` eats it.
         let ms_caps_shift_letter = ms
+            && self.full_width_keys
             && !self.ascii
             && is_char
             && m == (MOD_SHIFT | MOD_CAPSLOCK)
@@ -10990,7 +11004,7 @@ impl Engine {
         // and no backtick leader, run, row or digit run open it toggles the full-width state, in the ASCII state too; with a window open
         // it is eaten. When a candidate window is open, scheme 1 respects the window's latched `c.ms` (docs/spec/keys-and-composition.md §4.1.1)
         // so a scheme-0 horizontal window still pages on Space even after `set_key_scheme(1)`.
-        if (ms || self.key_scheme == 2)
+        if ((ms && self.full_width_keys) || self.key_scheme == 2)
             && k.kind == KeyKind::Space
             && m == MOD_SHIFT
             && !self.backtick_leader

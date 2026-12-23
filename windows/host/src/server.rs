@@ -10,27 +10,26 @@
 //! - `T_CLEAR_LEARNING` allows ONLY `!app_container && !restricted && integrity >= MEDIUM_RID`; all
 //!   others disconnect silently (W4 calls `engine::clear_learning()` and returns `Cleared { ok }`).
 
+use crate::conn::{self, Client, Port, Who};
 use crate::diag;
-use crate::engine::{self, Answer, LearnAuth, Owner};
+use crate::engine;
 use crate::guard;
 use crate::learn_lock::{self, LockOutcome};
 use crate::pipeio::{self, Pipe};
-use crate::profile::{self, AppIdentity, ClientPolicy};
+use crate::profile::AppIdentity;
 use crate::settings_reg;
 use crate::startup::{self, Launch};
 pub use crate::startup::exit;
 use crate::timing;
 use crate::token::{self, Facts};
 use shanjie_win_proto::ids::IDS;
-use shanjie_win_proto::settings;
-use shanjie_win_proto::{self as proto, Accept, ClientMsg, HostSession, MenuAction, ServerMsg};
-use std::collections::{BTreeMap, HashSet};
+use shanjie_win_proto as proto;
+use std::collections::BTreeMap;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use windows::core::{GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -62,14 +61,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::TextServices::{CLSID_TF_InputProcessorProfiles, ITfInputProcessorProfiles};
 
-const MENU_LAUNCH_MIN_GAP: Duration = Duration::from_secs(2);
-const MENU_WRITE_MIN_GAP: Duration = Duration::from_millis(150);
-static MENU_LAUNCH_LAST: Mutex<Option<Instant>> = Mutex::new(None);
-static MENU_WRITE_LAST: Mutex<Option<Instant>> = Mutex::new(None);
-
 pub const INSTANCES: u32 = 64;
-const PER_CLIENT: u32 = 4;
-const HELLO: Duration = Duration::from_secs(1);
 const WRITE: Duration = Duration::from_secs(1);
 const LINGER: Duration = Duration::from_secs(1);
 const BUFFER: u32 = 4096;
@@ -618,8 +610,7 @@ fn instance(p: Pipe, ctx: &'static ServerCtx) {
             if live > PEAK.fetch_max(live, Ordering::AcqRel) {
                 timing::record(timing::EV_HOST_PEAK, u64::from(live), u64::from(live));
             }
-            guard::run((), || serve(&p, conn, ctx));
-            engine::drop_connection(conn);
+            conn::run(&mut PipePort { p: &p, ctx }, conn);
             LIVE.fetch_sub(1, Ordering::AcqRel);
         } else {
             std::thread::sleep(Duration::from_millis(10));
@@ -651,63 +642,54 @@ fn accept(p: &Pipe) -> bool {
     }
 }
 
-fn send(p: &Pipe, seq: u64, m: &ServerMsg) -> bool {
-    proto::encode_server(seq, m).is_some_and(|f| p.write_all(&f, soon(WRITE)).is_ok())
+/// A connection on an instance of the pipe.
+struct PipePort<'a> {
+    p: &'a Pipe,
+    ctx: &'static ServerCtx,
 }
 
-fn last_word(p: &Pipe, seq: u64, m: &ServerMsg) {
-    if send(p, seq, m) {
-        let mut b = [0u8; 1];
-        let _ = p.read_exact(&mut b, soon(LINGER));
+impl Port for PipePort<'_> {
+    fn read_frame(&mut self, within: Option<Duration>) -> Option<Vec<u8>> {
+        self.p.read_frame(within.and_then(soon)).ok()
     }
-}
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Who {
-    AppContainer(Vec<u8>),
-    Pid(u32),
-}
+    fn write(&mut self, frame: &[u8]) -> bool {
+        self.p.write_all(frame, soon(WRITE)).is_ok()
+    }
 
-static PER: Mutex<BTreeMap<Who, u32>> = Mutex::new(BTreeMap::new());
+    fn linger(&mut self) {
+        let mut b = [0u8; 1];
+        let _ = self.p.read_exact(&mut b, soon(LINGER));
+    }
 
-struct Slot(Who);
+    fn check_client(&mut self) -> Option<Client> {
+        check_client(self.p, &self.ctx.me)
+    }
 
-impl Slot {
-    fn take(who: Who) -> Option<Slot> {
-        let mut m = PER.lock().unwrap_or_else(PoisonError::into_inner);
-        let n = m.entry(who.clone()).or_insert(0);
-        if *n >= PER_CLIENT {
+    fn is_settings_app(&self, client: &Client) -> bool {
+        pid_image_matches(client.pid, &self.ctx.settings_exe)
+    }
+
+    fn process_name(&self, client: &Client) -> String {
+        diag::process_basename(client.pid)
+    }
+
+    fn open_settings(&mut self, arg: Option<&'static str>) {
+        let _ = spawn_settings_child(&self.ctx.host_dir, arg);
+    }
+
+    fn write_setting(&mut self, name: &str, value: u32) -> bool {
+        settings_reg::write_dword(name, value).is_ok()
+    }
+
+    /// S3: OS-verified client PID image basename ONLY; NEVER falls back to `Hello.app_id`.
+    fn toggle_app_profile(&mut self, client: &Client) -> Option<BTreeMap<String, u8>> {
+        let exe = query_pid_exe_basename(client.pid)?;
+        if startup::is_app_chat_blocked(&exe) {
             return None;
         }
-        *n += 1;
-        Some(Slot(who))
+        settings_reg::toggle_app_profile(&exe).ok().flatten()
     }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let mut m = PER.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(n) = m.get_mut(&self.0) {
-            *n -= 1;
-            if *n == 0 {
-                m.remove(&self.0);
-            }
-        }
-    }
-}
-
-/// Verified client token facts and OS-verified PID, kept on the connection (WIN-W1 §1.3, W1-02; WIN-W12 S3).
-struct Client {
-    who: Who,
-    app_container: bool,
-    restricted: bool,
-    integrity: u32,
-    elevated: bool,
-    /// Non-zero PID from `GetNamedPipeClientProcessId`; `None` on failure or 0 (never falls back to 0).
-    pid: Option<u32>,
-    /// Per-boot hashed OS-verified exe identity ONLY when `may_toggle_app_chat` passed and exe is non-blocked (WIN-W12 S3 / W5 F8).
-    /// `None` for AppContainer, Low, Restricted, Elevated, password managers, `shanjie-settings.exe`, `shanjie-host.exe`, or unresolved PID.
-    verified_app_chat: Option<AppIdentity>,
 }
 
 fn check_client(p: &Pipe, me: &Facts) -> Option<Client> {
@@ -754,437 +736,6 @@ fn check_client(p: &Pipe, me: &Facts) -> Option<Client> {
         pid,
         verified_app_chat,
     })
-}
-
-/// Returns global `ClientConfig` with this connection's OS-verified `app_chat_state` overlaid from `CONFIG_CACHE` (never locks `SHARED`; WIN-W12 §1.3, S3).
-fn client_config_for(client: &Client) -> proto::ClientConfig {
-    engine::client_config_for(client.verified_app_chat)
-}
-
-/// Handles an authorized `ClientMsg::MenuAction` (WIN-W12 S1, S3, S4, S5, S7, S8).
-/// Connection threads NEVER touch `SharedHandle`; all HKCU writes are serialized and rate-limited (`>= 150 ms`),
-/// and UI launches are globally rate-limited (`>= 2 s`).
-fn handle_menu_action(client: &Client, sctx: &ServerCtx, action: MenuAction) {
-    let live_cfg = engine::client_config();
-    let may_toggle_chat = startup::may_toggle_app_chat(client.app_container, client.restricted, client.elevated, client.integrity);
-    if !startup::menu_action_precondition_ok(
-        action,
-        &live_cfg,
-        may_toggle_chat,
-        cfg!(feature = "release-ids"),
-        cfg!(feature = "timing"),
-        proto::APP_VERSION.tuple(),
-    ) {
-        return;
-    }
-
-    match action {
-        MenuAction::OpenSettings | MenuAction::OpenClearLearning | MenuAction::OpenUpdatePage => {
-            {
-                let mut last = MENU_LAUNCH_LAST.lock().unwrap_or_else(PoisonError::into_inner);
-                if !startup::rate_limit_allow(&mut last, Instant::now(), MENU_LAUNCH_MIN_GAP) {
-                    return;
-                }
-            }
-            let arg = match action {
-                MenuAction::OpenSettings => None,
-                MenuAction::OpenClearLearning => Some("--clear-learning"),
-                MenuAction::OpenUpdatePage => Some("--open-update"),
-                _ => return,
-            };
-            let _ = spawn_settings_child(&sctx.host_dir, arg);
-        }
-        MenuAction::SetLayoutStandard
-        | MenuAction::SetLayoutEten
-        | MenuAction::SetLayoutFlypy
-        | MenuAction::SetLayoutPinyin
-        | MenuAction::ToggleSimplifiedOutput
-        | MenuAction::ToggleDemoteSensitive
-        | MenuAction::TogglePrediction
-        | MenuAction::ToggleAbbreviation
-        | MenuAction::ToggleEnglish
-        | MenuAction::ToggleRerank
-        | MenuAction::ToggleThisAppChat => {
-            // Single mutex serializes ALL HKCU toggle writes and enforces >= 150 ms global monotonic rate limit (S7).
-            let mut last = MENU_WRITE_LAST.lock().unwrap_or_else(PoisonError::into_inner);
-            if !startup::rate_limit_allow(&mut last, Instant::now(), MENU_WRITE_MIN_GAP) {
-                return;
-            }
-            // Re-read authoritative `live_cfg` inside the write mutex so back-to-back toggles never race.
-            let cfg = engine::client_config();
-            if !startup::menu_action_precondition_ok(
-                action,
-                &cfg,
-                may_toggle_chat,
-                cfg!(feature = "release-ids"),
-                cfg!(feature = "timing"),
-                proto::APP_VERSION.tuple(),
-            ) {
-                return;
-            }
-            match action {
-                MenuAction::SetLayoutStandard => {
-                    // Layout rebuild is performed exclusively by the single `settings_reg` watcher thread (S7).
-                    let _ = settings_reg::write_dword(settings::VAL_LAYOUT, 0);
-                }
-                MenuAction::SetLayoutEten => {
-                    let _ = settings_reg::write_dword(settings::VAL_LAYOUT, 1);
-                }
-                MenuAction::SetLayoutFlypy => {
-                    let _ = settings_reg::write_dword(settings::VAL_LAYOUT, 2);
-                }
-                MenuAction::SetLayoutPinyin => {
-                    let _ = settings_reg::write_dword(settings::VAL_LAYOUT, 3);
-                }
-                MenuAction::ToggleSimplifiedOutput => {
-                    let next = !cfg.simplified_output;
-                    if settings_reg::write_dword(settings::VAL_SIMPLIFIED_OUTPUT, u32::from(next)).is_ok() {
-                        engine::update_in_place_field(|s| s.simplified_output = next);
-                    }
-                }
-                MenuAction::ToggleDemoteSensitive => {
-                    let next = !cfg.demote_sensitive;
-                    if settings_reg::write_dword(settings::VAL_DEMOTE_SENSITIVE, u32::from(next)).is_ok() {
-                        engine::update_in_place_field(|s| s.demote_sensitive = next);
-                    }
-                }
-                MenuAction::TogglePrediction => {
-                    let next = !cfg.prediction;
-                    if settings_reg::write_dword(settings::VAL_PREDICTION, u32::from(next)).is_ok() {
-                        engine::update_in_place_field(|s| s.prediction = next);
-                    }
-                }
-                MenuAction::ToggleAbbreviation => {
-                    let next = !cfg.abbreviation;
-                    if settings_reg::write_dword(settings::VAL_ABBREVIATION, u32::from(next)).is_ok() {
-                        engine::update_in_place_field(|s| s.abbreviation = next);
-                    }
-                }
-                MenuAction::ToggleEnglish => {
-                    let next = !cfg.english;
-                    if settings_reg::write_dword(settings::VAL_ENGLISH, u32::from(next)).is_ok() {
-                        engine::update_in_place_field(|s| s.english = next);
-                    }
-                }
-                MenuAction::ToggleRerank => {
-                    let next = !cfg.rerank;
-                    if settings_reg::write_dword(settings::VAL_RERANK, u32::from(next)).is_ok() {
-                        engine::update_in_place_field(|s| s.rerank = next);
-                    }
-                }
-                MenuAction::ToggleThisAppChat => {
-                    // S3: OS-verified client PID image basename ONLY; NEVER fall back to `Hello.app_id`.
-                    let Some(exe) = query_pid_exe_basename(client.pid) else {
-                        return;
-                    };
-                    if startup::is_app_chat_blocked(&exe) {
-                        return;
-                    }
-                    if let Ok(Some(updated_map)) = settings_reg::toggle_app_profile(&exe) {
-                        engine::update_app_profiles(updated_map);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Per-connection cap on tracked `ctx` full-width entries (`WIN-S1-FW-CAPSHIFT-1`, SEC-03).
-const FULL_WIDTH_MAX: usize = 4096;
-
-/// Zeroes a temporary UTF-16 buffer on every exit path (R2 / `[F8]`).
-struct ZeroU16Buf(Vec<u16>);
-
-impl Drop for ZeroU16Buf {
-    fn drop(&mut self) {
-        self.0.fill(0);
-        std::hint::black_box(&self.0);
-    }
-}
-
-/// Clears per-connection `full_width` when `out_gen` advances past `fw_cfg_gen`, and returns
-/// whether the live configuration allows full-width (`key_scheme ∈ {1, 2} && layout <= 1`).
-fn sync_full_width_gen(full_width: &mut HashSet<u64>, fw_cfg_gen: &mut u64, out_gen: u64) -> bool {
-    if out_gen != 0 && out_gen != *fw_cfg_gen {
-        full_width.clear();
-        *fw_cfg_gen = out_gen;
-    }
-    engine::full_width_allowed()
-}
-
-/// Stamps authoritative `Out.full_width` for `ctx` on any `Out`-bearing reply (`SEC-06`).
-fn stamp_out_full_width(full_width: &mut HashSet<u64>, fw_cfg_gen: &mut u64, ctx: u64, out: &mut proto::Out) {
-    let allowed = sync_full_width_gen(full_width, fw_cfg_gen, out.config_gen);
-    if !allowed {
-        full_width.remove(&ctx);
-    }
-    out.full_width = allowed && full_width.contains(&ctx);
-}
-
-/// Updates per-connection `full_width` after `engine::key_with_full_width` returns `(ans, fw)`
-/// and returns the authoritative post-key full-width flag for `ctx`.
-#[allow(clippy::too_many_arguments)]
-fn apply_post_key_full_width(
-    full_width: &mut HashSet<u64>,
-    fw_cfg_gen: &mut u64,
-    ctx: u64,
-    fw_in: bool,
-    fw: bool,
-    layout_ok: bool,
-    out_config_gen: Option<u64>,
-    post_layout_ok: impl FnOnce() -> bool,
-) -> bool {
-    let mut post_fw_ok = layout_ok;
-    let mut post_fw = fw;
-    if let Some(out_gen) = out_config_gen {
-        if out_gen != 0 && out_gen != *fw_cfg_gen {
-            full_width.clear();
-            *fw_cfg_gen = out_gen;
-            post_fw_ok = post_layout_ok();
-            post_fw = fw != fw_in;
-        }
-    }
-    if post_fw_ok && post_fw {
-        if full_width.len() >= FULL_WIDTH_MAX && !full_width.contains(&ctx) {
-            full_width.clear();
-        }
-        full_width.insert(ctx);
-        true
-    } else {
-        full_width.remove(&ctx);
-        false
-    }
-}
-
-fn serve(p: &Pipe, conn: u64, sctx: &ServerCtx) {
-    let Ok(first) = p.read_frame(soon(HELLO)) else { return };
-    let mut session = HostSession::default();
-    let (seq, app_id) = match session.accept(&first) {
-        Accept::Msg(seq, ClientMsg::Hello { app_id, .. }) => (seq, app_id),
-        Accept::VersionMismatch(seq) => return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_PROTO }),
-        _ => return,
-    };
-    // F8: hash `Hello.app_id` immediately using per-boot random key and discard plaintext before storing connection state.
-    let identity = AppIdentity::from_hello_app_id(&app_id);
-    drop(app_id);
-    let Some(client) = check_client(p, &sctx.me) else { return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_CLIENT }) };
-    if !engine::ready() {
-        return last_word(p, seq, &ServerMsg::NotReady);
-    }
-    let Some(_slot) = Slot::take(client.who.clone()) else { return last_word(p, seq, &ServerMsg::Refuse { reason: proto::REFUSE_LIMIT }) };
-    if client.app_container {
-        timing::record(timing::EV_HOST_APPCONTAINER, 1, 1);
-    }
-    let policy = ClientPolicy {
-        allow_left_context: profile::token_allows_left_context(client.elevated, client.integrity, client.app_container, client.restricted),
-        is_app_container: client.app_container,
-        identity,
-    };
-    // W1-02: host derives sanitized process basename strictly from verified `client.pid`, never `Hello.app_id`.
-    // Skip recording `shanjie-settings.exe` itself so opening/focusing/polling settings never fabricates diag entries.
-    if !pid_image_matches(client.pid, &sctx.settings_exe) {
-        diag::record_app_switch(&diag::process_basename(client.pid));
-    }
-    if !send(p, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config: client_config_for(&client) }) {
-        return;
-    }
-    // F2/F3/F6/F7: derive per-connection base learning read/write authority strictly from verified client token;
-    // `ClientMsg::Key.allow_learning`, `Pick.allow_learning`, `SetAscii.allow_learning` (and `g.ctx_allow_learning` for `Pick`/`Page`)
-    // may only narrow write authority, never widen it.
-    let may_learn_write = startup::may_learn_write(client.app_container, client.restricted, client.elevated, client.integrity);
-    let may_learn_read = startup::may_learn_read(client.app_container, client.restricted, client.integrity);
-    let mut full_width: HashSet<u64> = HashSet::new();
-    let mut fw_cfg_gen: u64 = engine::config_gen();
-    loop {
-        let Ok(f) = p.read_frame(None) else { return };
-        let t0 = timing::now_us();
-        match session.accept(&f) {
-            Accept::Msg(seq, ClientMsg::Key { ctx, key, allow_learning, mut left_context }) => {
-                let auth = LearnAuth { write: may_learn_write && allow_learning, read: may_learn_read };
-                let sanitized = proto::Key { modifiers: startup::sanitize_modifiers(key.modifiers), ..key };
-                let cur_gen = engine::config_gen();
-                if cur_gen != fw_cfg_gen {
-                    full_width.clear();
-                    fw_cfg_gen = cur_gen;
-                }
-                let fw_ok = engine::full_width_allowed();
-                let fw_in = fw_ok && full_width.contains(&ctx);
-                let (ans, fw_out) = engine::key_with_full_width(Owner { conn, ctx }, sanitized, policy, &left_context, auth, fw_in);
-                let m = match ans {
-                    Answer::Out(mut o) => {
-                        let eff = apply_post_key_full_width(
-                            &mut full_width,
-                            &mut fw_cfg_gen,
-                            ctx,
-                            fw_in,
-                            fw_out,
-                            fw_ok,
-                            Some(o.config_gen),
-                            engine::full_width_allowed,
-                        );
-                        o.full_width = eff;
-                        ServerMsg::Out(o)
-                    }
-                    Answer::Busy => ServerMsg::Busy,
-                    Answer::NotReady => ServerMsg::NotReady,
-                };
-                left_context.fill(0);
-                std::hint::black_box(&left_context);
-                drop(left_context);
-                timing::record(timing::EV_KEY, t0, timing::now_us());
-                if !send(p, seq, &m) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::Poll { ctx, snap }) => {
-                let mut polled = engine::poll(Owner { conn, ctx }, snap);
-                if let proto::PollResult::Snapshot { ref mut out, .. } = polled.what {
-                    stamp_out_full_width(&mut full_width, &mut fw_cfg_gen, ctx, out);
-                }
-                if !send(p, seq, &ServerMsg::Polled(polled)) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::GetConfig) => {
-                if !send(p, seq, &ServerMsg::Config(client_config_for(&client))) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::Pick { ctx, index, allow_learning }) => {
-                // PROTO 10: the client's flag only narrows the token's gate (the text service sends `true`).
-                let auth = LearnAuth { write: may_learn_write && allow_learning, read: may_learn_read };
-                let m = match engine::pick_with_auth(Owner { conn, ctx }, index, auth) {
-                    Answer::Out(mut o) => {
-                        stamp_out_full_width(&mut full_width, &mut fw_cfg_gen, ctx, &mut o);
-                        ServerMsg::Out(o)
-                    }
-                    Answer::Busy => ServerMsg::Busy,
-                    Answer::NotReady => ServerMsg::NotReady,
-                };
-                timing::record(timing::EV_KEY, t0, timing::now_us());
-                if !send(p, seq, &m) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::Page { ctx, delta }) => {
-                let auth = LearnAuth { write: may_learn_write, read: may_learn_read };
-                let m = match engine::page_with_auth(Owner { conn, ctx }, delta, auth) {
-                    Answer::Out(mut o) => {
-                        stamp_out_full_width(&mut full_width, &mut fw_cfg_gen, ctx, &mut o);
-                        ServerMsg::Out(o)
-                    }
-                    Answer::Busy => ServerMsg::Busy,
-                    Answer::NotReady => ServerMsg::NotReady,
-                };
-                timing::record(timing::EV_KEY, t0, timing::now_us());
-                if !send(p, seq, &m) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::SetAscii { ctx, on, allow_learning }) => {
-                let auth = LearnAuth { write: may_learn_write && allow_learning, read: may_learn_read };
-                let m = match engine::set_ascii_with_auth(Owner { conn, ctx }, on, auth) {
-                    Answer::Out(mut o) => {
-                        if !o.core_error && !o.took_over {
-                            diag::record_ascii(if on { "ascii_on" } else { "ascii_off" });
-                        }
-                        stamp_out_full_width(&mut full_width, &mut fw_cfg_gen, ctx, &mut o);
-                        ServerMsg::Out(o)
-                    }
-                    Answer::Busy => ServerMsg::Busy,
-                    Answer::NotReady => ServerMsg::NotReady,
-                };
-                if !send(p, seq, &m) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::SetFullWidth { ctx, on }) => {
-                // SEC-03: per-context volatile input state; zero learning/disk/diag writes; allowed for all authenticated clients.
-                let m = match engine::set_full_width(Owner { conn, ctx }, on) {
-                    Answer::Out(mut o) => {
-                        let allowed = sync_full_width_gen(&mut full_width, &mut fw_cfg_gen, o.config_gen);
-                        let eff = allowed && !o.core_error && o.full_width;
-                        if eff {
-                            if full_width.len() >= FULL_WIDTH_MAX && !full_width.contains(&ctx) {
-                                full_width.clear();
-                            }
-                            full_width.insert(ctx);
-                        } else {
-                            full_width.remove(&ctx);
-                        }
-                        o.full_width = eff;
-                        ServerMsg::Out(o)
-                    }
-                    Answer::Busy => ServerMsg::Busy,
-                    Answer::NotReady => ServerMsg::NotReady,
-                };
-                if !send(p, seq, &m) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::InsertSymbol { ctx, symbol_utf16, allow_learning }) => {
-                // WIN-PUNCT-KEYPAD-1 (`[F2]`, `[F8]`): narrow learning write by token gate, stamp Out.full_width,
-                // and zero `symbol_utf16` on every exit path via `ZeroU16Buf`.
-                let symbol_utf16 = ZeroU16Buf(symbol_utf16);
-                let auth = LearnAuth { write: may_learn_write && allow_learning, read: may_learn_read };
-                let m = match engine::insert_symbol_with_auth(Owner { conn, ctx }, &symbol_utf16.0, auth) {
-                    Answer::Out(mut o) => {
-                        stamp_out_full_width(&mut full_width, &mut fw_cfg_gen, ctx, &mut o);
-                        ServerMsg::Out(o)
-                    }
-                    Answer::Busy => ServerMsg::Busy,
-                    Answer::NotReady => ServerMsg::NotReady,
-                };
-                drop(symbol_utf16);
-                timing::record(timing::EV_KEY, t0, timing::now_us());
-                if !send(p, seq, &m) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::GetDiag) => {
-                // W1-02: strictly medium, non-AC, non-restricted, non-elevated, verified PID == `<install_dir>\shanjie-settings.exe`.
-                let image_ok = pid_image_matches(client.pid, &sctx.settings_exe);
-                if !startup::may_get_diag(client.app_container, client.restricted, client.elevated, client.integrity, image_ok) {
-                    return;
-                }
-                let (clear_gen, empty, text) = diag::export();
-                if !send(p, seq, &ServerMsg::Diag { clear_gen, empty, text }) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::ClearLearning) => {
-                // Self-contained authorization gate (WIN-W1 §1.2, WIN-W4 §1.2, F3):
-                // only !app_container && !restricted && integrity >= MEDIUM_RID.
-                if !startup::may_clear_learning(client.app_container, client.restricted, client.integrity) {
-                    return;
-                }
-                let ok = engine::clear_learning();
-                if !send(p, seq, &ServerMsg::Cleared { ok }) {
-                    return;
-                }
-            }
-            Accept::Msg(seq, ClientMsg::MenuAction { action }) => {
-                // WIN-W12 S2: unauthorized clients silently disconnect with zero reply and zero side effect.
-                if !startup::may_menu_action(client.app_container, client.restricted, client.integrity) {
-                    return;
-                }
-                let Some(act) = MenuAction::from_u8(action) else {
-                    return;
-                };
-                handle_menu_action(&client, sctx, act);
-                if !send(p, seq, &ServerMsg::Config(client_config_for(&client))) {
-                    return;
-                }
-            }
-            Accept::Msg(_, ClientMsg::Release { ctx }) => engine::release(Owner { conn, ctx }),
-            Accept::Msg(_, ClientMsg::Reset { .. }) => {
-                full_width.clear();
-                engine::drop_connection(conn);
-            }
-            _ => return,
-        }
-    }
 }
 
 /// MEM-MODE-SWITCH-1 (docs/spec/windows-tip.md §5.8): appends one `ASSET-MODE` line to
