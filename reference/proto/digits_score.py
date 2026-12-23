@@ -272,9 +272,9 @@ class Scorer:
         extra: None, SPACE, or a non-alphabet symbol key (it always belongs to the tail). emitted: keys already flushed (they are digits).
         prev_d: digits displayed before this key (None at a run's first key). -> ([(m, t, score)], index of the pick or None).
         m counts digits within buf; a candidate with t = 0 is "all digits" (with extra SPACE: digits, then the space as a boundary).
-        reorder: None, or (rho, rho_sym) (docs/spec/english-mixed.md §7.3, reversal-digits): at a closing key (the tail ends in a tone key or the space bar) a tail that is no
+        reorder: None, or (rho, rho_sym, rho_run) (docs/spec/english-mixed.md §7.3, reversal-digits): at a closing key (the tail ends in a tone key or the space bar) a tail that is no
         legal tail in the order typed is read once more with its symbol keys in column order (`Legal.tail_units_in_columns`); a legal result is one more
-        split whose score is `rho` lower (`rho_sym` when the run starts with . / -). None: the output is what it was before this argument."""
+        split whose score is `rho` lower (`rho_sym` when the run starts with . / -; `rho_run` when the whole run is two keys 0-9 and a tone key). None: the output is what it was before this argument."""
         n, cands = len(buf), []
         boundary = extra == SPACE
         for m in range(n, -1, -1):
@@ -285,7 +285,8 @@ class Scorer:
                 units, rho = self.legal.tail_units(tail), 0.0
                 if units is None and reorder is not None and (tail[-1] == SPACE or tail[-1] in TONE_KEYS):
                     units = self.legal.tail_units_in_columns(tail)
-                    rho = reorder[1] if (emitted + buf)[:1] and (emitted + buf)[0] in "./-" else reorder[0]
+                    run = not emitted and m == 0 and len(tail) == 3 and tail[0] in "0123456789" and tail[1] in "0123456789" and tail[2] in TONE_KEYS
+                    rho = reorder[1] if (emitted + buf)[:1] and (emitted + buf)[0] in "./-" else reorder[2] if run else reorder[0]
                 if units is not None:
                     cands.append([m, len(tail), units, None, rho])
         if boundary:

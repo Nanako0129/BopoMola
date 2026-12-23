@@ -8,7 +8,7 @@
 //! `DRun::buf` and in the preedit until they are flushed to tokens.
 
 use super::*;
-use crate::digits::{is_alphabet, CompCtx, Decision, DigitSums, Legal, PlainReuse, Scorer, MAX_BUF, MAX_COMP_PREFIX_CHARS};
+use crate::digits::{is_alphabet, is_digit_run_syllable, CompCtx, Decision, DigitSums, Legal, PlainReuse, Scorer, MAX_BUF, MAX_COMP_PREFIX_CHARS};
 use crate::predict::DigitWords;
 
 /// A run of digit-alphabet keys (docs/spec/english-mixed.md §7.1 "串").
@@ -36,6 +36,28 @@ pub(super) struct Late {
     /// (docs/spec/english-mixed.md §7.4, issue #382): eligible for same-syllable duplicate absorption at the closing key.
     pub dup: bool,
 }
+
+/// A syllable read from a whole run of two digit keys and a tone key typed out of column order (`8 1 7` as ㄅㄚ˙), while the keys right behind it may still
+/// show that the run was a number (docs/spec/english-mixed.md §7.4 "復原").
+pub(super) struct Reread {
+    /// The three keys, in typed order.
+    pub keys: Vec<char>,
+    /// The run's context.
+    pub ctx: String,
+    /// The syllable they made, and the unit it is.
+    pub syl: String,
+    pub at: usize,
+    /// The fixed words just before the syllable went in: putting it in, or taking it out as a deletion does, can free or fix words around it.
+    pub(super) fixed: Vec<Fixed>,
+}
+
+/// The most units one key can add behind a `Reread` syllable, the two the digits add to it included (a buffer, the flushed key, the syllable): with fewer
+/// free units than this nothing is turned back, so turning back never sends the composition.
+const REREAD_ROOM: usize = 8;
+
+/// The free units `RHO_RUN` asks for: the syllable, a whole buffer behind it, and `REREAD_ROOM`. With fewer the run costs `RHO`, so near the unit cap (31 units
+/// in key scheme 1) a number whose first three keys read as a syllable stays a number.
+const RUN_ROOM: usize = 1 + MAX_BUF + REREAD_ROOM;
 
 /// One rejoin test the engine made at a closing key, for the golden test of the inputs (test and tool hook): what it handed to `Scorer::late_decision` and got back.
 #[derive(Clone, PartialEq)] // no Debug: holds input text (R2)
@@ -95,8 +117,8 @@ pub(super) struct DigitEnv {
     pub table: Arc<DigitTable>,
     pub cache: Arc<DigitCache>,
     pub profile: Profile,
-    /// `Some((rho, rho_sym))` while the reversal guard is on: the tails read in column order and the rejoin of late keys (docs/spec/english-mixed.md §7.3, §7.4).
-    pub reorder: Option<(f64, f64)>,
+    /// `Some((rho, rho_sym, rho_run))` while the reversal guard is on: the tails read in column order and the rejoin of late keys (docs/spec/english-mixed.md §7.3, §7.4).
+    pub reorder: Option<(f64, f64, f64)>,
     /// False: the plain-context `lp_z` walks the whole successor row (test hook `Engine::set_digits_reuse`).
     pub reuse_on: bool,
 }
@@ -227,6 +249,14 @@ impl Engine {
         self.reorder = (rho, rho_sym);
     }
 
+    /// Tool hook (`--rho-run`): the penalty of a whole run of two digit keys and a tone key typed out of column order, `digits::RHO_RUN` in an engine nothing has
+    /// set. `None`: such a run costs the first penalty of `set_reorder_penalty` and is never turned back into digits (the engine before DIGIT-RUN-REORDER-1).
+    #[doc(hidden)]
+    pub fn set_digit_run_reorder(&mut self, rho_run: Option<f64>) {
+        self.run_reorder = rho_run;
+        self.reread = None;
+    }
+
     /// Tool hook (`--rho-comp`): overrides `digits::RHO_COMP` for A5 compound-word continuation on this engine.
     #[doc(hidden)]
     pub fn set_rho_comp(&mut self, rho_comp: f64) {
@@ -258,7 +288,8 @@ impl Engine {
     pub(super) fn digit_env(&mut self) -> Option<DigitEnv> {
         let (st, table) = (self.lm.clone()?, self.digit_table.clone()?);
         let key = (Arc::as_ptr(&st.capped) as usize, st.lm.identity());
-        let reorder = self.english_reversal_guard.then_some(self.reorder);
+        let rho_run = self.run_reorder.filter(|_| self.has_room(RUN_ROOM)).unwrap_or(self.reorder.0);
+        let reorder = self.english_reversal_guard.then_some((self.reorder.0, self.reorder.1, rho_run));
         if let Some(c) = self.digit_cache.clone().filter(|c| c.key == key) {
             return Some(DigitEnv { st, table, cache: c, profile: self.profile, reorder, reuse_on: self.digit_reuse });
         }
@@ -363,6 +394,7 @@ impl Engine {
     /// stays the unfinished syllable (`pend`); with no tail that is the same as flushing everything.
     pub(super) fn digit_end(&mut self, by_screen: bool) -> Result<(String, bool), EngineError> {
         self.last_digits = None; // docs/spec/english-mixed.md §7.7: the other reading of a syllable that closed goes with a setting that ends the feature
+        self.reread = None;
         let Some(run) = self.drun.take() else { return Ok((String::new(), false)) };
         let m = if by_screen { run.m.min(run.buf.len()) } else { run.buf.len() };
         let commit = self.emit_tokens(&run.buf[..m])?;
@@ -414,10 +446,13 @@ impl Engine {
         self.pred_dirty = true;
         if Layout::Standard.key_tone_mark(c).is_some() {
             // A tone key cannot be a tail alone: a digit token that opens the run (replaces rule 22a and rule 16's eating).
+            let mut run = DRun { ctx, emitted: Vec::new(), buf: Vec::new(), m: 0 };
+            self.reread_into(&mut run, &[c])?;
             let commit = self.emit_tokens(&[c])?;
-            self.d_shown = 1;
+            run.emitted.push(c);
+            self.d_shown = run.emitted.len();
             self.d_reuse.new_run();
-            self.drun = Some(DRun { ctx, emitted: vec![c], buf: Vec::new(), m: 0 });
+            self.drun = Some(run);
             return Ok(Some(self.view(true, commit)));
         }
         self.d_reuse.new_run();
@@ -428,6 +463,7 @@ impl Engine {
         self.set_pend_from(&run.buf[run.m..]);
         self.d_shown = run.m;
         self.drun = Some(run);
+        self.reread_keep();
         Ok(Some(self.view(true, String::new())))
     }
 
@@ -473,7 +509,7 @@ impl Engine {
     /// A key of the alphabet: it joins the buffer (the oldest key leaves it as a token when there are five) and the splits are scored again.
     fn drun_alphabet(&mut self, c: char) -> Result<Output, EngineError> {
         let (Some(env), Some(mut run)) = (self.digit_env(), self.drun.take()) else { return self.handled() };
-        let prev_d = run.emitted.len() + run.m;
+        let mut prev_d = run.emitted.len() + run.m;
         run.buf.push(c);
         let mut flushed = Vec::new();
         while run.buf.len() > MAX_BUF {
@@ -481,6 +517,7 @@ impl Engine {
         }
         run.emitted.extend(&flushed);
         let commit = self.emit_tokens(&flushed)?;
+        prev_d += self.reread_into(&mut run, &flushed)?;
         let tone = Layout::Standard.key_tone_mark(c).is_some();
         let zhuyin_first_d0 = self.digit_reorder_zhuyin_first && self.english_reversal_guard;
         let comp_match = (zhuyin_first_d0 && run.emitted.is_empty() && tone).then(|| self.comp_prefix_match()).flatten();
@@ -498,12 +535,24 @@ impl Engine {
             // The tail is a complete syllable: the run ends, the syllable is made as rule 10 makes it.
             let tone_no = Layout::Standard.tone_of(c).unwrap_or(0);
             let tail = run.buf[m..run.buf.len() - 1].to_vec();
-            return self.drun_finish(run, m, &tail, tone_no, commit);
+            // docs/spec/english-mixed.md §7.4 "復原": the whole run became a syllable its keys do not spell in order.
+            let reread = (self.run_reorder.is_some() && run.emitted.is_empty() && m == 0 && is_digit_run_syllable(&run.buf) && env.cache.legal.tail_units(&run.buf).is_none())
+                .then(|| (run.buf.clone(), run.ctx.clone(), self.fixed.clone()));
+            let o = self.drun_finish(run, m, &tail, tone_no, commit)?;
+            if let (Some((keys, ctx, fixed)), true, Some(at)) = (reread, o.commit.is_empty(), self.cursor.checked_sub(1)) {
+                self.reread = Some(Reread { keys, ctx, syl: self.syls[at].clone(), at, fixed });
+            }
+            return Ok(o);
+        }
+        if tone {
+            let certain = run.buf.clone(); // no split has a tone key inside its tail, so these keys are digits for good
+            self.reread_into(&mut run, &certain)?;
         }
         run.m = m;
         self.set_pend_from(&run.buf[m..]);
         self.d_shown = run.emitted.len() + m;
         self.drun = Some(run);
+        self.reread_keep();
         self.pred_dirty = true;
         Ok(self.view(true, commit))
     }
@@ -544,6 +593,7 @@ impl Engine {
         }
         // The digits win: the buffer becomes tokens and the Space is sent again (it types a space after digits).
         let commit = self.emit_tokens(&run.buf)?;
+        self.reread_restore(&run.buf)?;
         self.d_shown = run.emitted.len() + run.buf.len();
         self.clear_pend();
         // docs/spec/keys-and-composition.md §4.1.4: the run's own Space, so the Space preference does not take it.
@@ -571,6 +621,7 @@ impl Engine {
                 self.start_syllable(c, col, sym);
             }
             self.note_late(&run, &run.buf, &[c]);
+            self.reread_behind_late(&run, &run.buf)?;
             return Ok(self.view(true, commit));
         };
         let m = dec.splits[pick].m;
@@ -579,6 +630,7 @@ impl Engine {
         let tail: Vec<char> = run.buf[m..].iter().copied().chain([c]).collect();
         self.set_pend_from(&tail);
         self.note_late(&run, &run.buf[..m], &tail);
+        self.reread_behind_late(&run, &run.buf[..m])?;
         Ok(self.view(true, commit))
     }
 
@@ -606,6 +658,81 @@ impl Engine {
             let cut = emit.len() - n;
             self.late = Some(Late { keys: emit[cut..].to_vec(), before: run.emitted.iter().chain(&emit[..cut]).copied().collect(), ctx: run.ctx.clone(), dup: false });
         }
+    }
+
+    /// docs/spec/english-mixed.md §7.4 "復原": the keys `certain`, right behind the `Reread` syllable, are digits for good. When one of them is 0-9 (a mark alone also follows a
+    /// syllable: `吧...`), the syllable was a number too: the composition goes back to what it was before the syllable, and its three keys and the tokens
+    /// behind it go in as digit tokens, as if the syllable had never been read. The unfinished syllable is not touched. Returns the record when that happened.
+    fn reread_restore(&mut self, certain: &[char]) -> Result<Option<Reread>, EngineError> {
+        if !certain.iter().any(char::is_ascii_digit) {
+            return Ok(None);
+        }
+        let Some(mut r) = self.reread_in.take() else { return Ok(None) };
+        let end = self.cursor;
+        let ok = self.english_reversal_guard
+            && self.digits_active()
+            && r.at < end
+            && self.syls[r.at] == r.syl
+            && self.syls[r.at + 1..end].iter().all(|u| digit_of(u).is_some())
+            && self.has_room(REREAD_ROOM);
+        if !ok {
+            return Ok(None);
+        }
+        let behind: Vec<char> = self.syls[r.at + 1..end].iter().filter_map(|u| digit_of(u)).collect();
+        self.syls.drain(r.at..end);
+        self.fixed = std::mem::take(&mut r.fixed);
+        self.cursor = r.at;
+        self.d_emitted += r.keys.len(); // `behind` was counted when it became tokens
+        for &k in r.keys.iter().chain(&behind) {
+            self.insert_token(token_reading(k), Some(k.to_string()), None)?;
+        }
+        self.pred_dirty = true;
+        Ok(Some(r))
+    }
+
+    /// Whether `n` more units stay below the count that sends the composition.
+    fn has_room(&self, n: usize) -> bool {
+        self.syls.len() + n < self.unit_cap()
+    }
+
+    /// `reread_restore` while `run` stays open: the keys that came back are the front of the run. Returns how many they are.
+    fn reread_into(&mut self, run: &mut DRun, certain: &[char]) -> Result<usize, EngineError> {
+        let Some(r) = self.reread_restore(certain)? else { return Ok(0) };
+        let n = r.keys.len();
+        run.emitted.splice(0..0, r.keys);
+        run.ctx = r.ctx;
+        self.d_reuse.clear(); // the list of the context the run had
+        Ok(n)
+    }
+
+    /// `reread_restore` after `run` ended at a key outside the alphabet that made tokens of `emit`: the late ones among them are not certain yet (`note_late` has
+    /// run), and what stays late gets the front and the context the whole number has.
+    fn reread_behind_late(&mut self, run: &DRun, emit: &[char]) -> Result<(), EngineError> {
+        let certain: Vec<char> = match &self.late {
+            Some(l) => l.before.clone(),
+            None => run.emitted.iter().chain(emit).copied().collect(),
+        };
+        if let Some(r) = self.reread_restore(&certain)? {
+            if let Some(l) = &mut self.late {
+                l.before.splice(0..0, r.keys);
+                l.ctx = r.ctx;
+            }
+        }
+        self.reread_keep();
+        Ok(())
+    }
+
+    /// The syllable behind the digits closed (`finish_syllable`, before it is put in): no token between it and the `Reread` syllable can rejoin anything.
+    pub(super) fn reread_at_syllable(&mut self) -> Result<(), EngineError> {
+        let Some(at) = self.reread_in.as_ref().map(|r| r.at) else { return Ok(()) };
+        let certain: Vec<char> = self.syls.get(at + 1..self.cursor).unwrap_or_default().iter().filter_map(|u| digit_of(u)).collect();
+        self.reread_restore(&certain).map(|_| ())
+    }
+
+    /// The current key leaves the question open: the record stays for the next one, as long as something (a run or tokens) follows the syllable.
+    pub(super) fn reread_keep(&mut self) {
+        let open = self.drun.is_some();
+        self.reread = self.reread_in.take().filter(|r| open || self.cursor > r.at + 1);
     }
 
     /// A symbol key `ch` goes into column `col` of the syllable behind the late tokens (rule 9, before it is put in):
@@ -722,7 +849,10 @@ impl Engine {
                     && k.ch.is_ascii_alphabetic())
                     || (k.kind == KeyKind::Char && k.modifiers == 0 && k.ch == '`')
                     || self.ms_punct_of(k.ch, k.modifiers, k.kind == KeyKind::Char).is_some()));
+        let certain = (!by_screen).then(|| self.drun.as_ref().map(|r| r.buf.clone())).flatten().unwrap_or_default();
         let (commit, _) = self.digit_end(by_screen)?;
+        self.reread_restore(&certain)?;
+        self.reread_in = None;
         let tail = self.pend.iter().any(Option::is_some);
         if k.kind == KeyKind::Enter && !commit.is_empty() && self.syls.is_empty() && !tail {
             return Ok(self.view(true, commit)); // Enter that sent everything stops there (a unit that reaches `MAX_SYLLABLES` can leave tokens in a new composition)

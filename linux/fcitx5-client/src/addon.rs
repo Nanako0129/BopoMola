@@ -3615,6 +3615,18 @@ mod tests {
 
     // ---- SimplifiedOutput regression tests (LINUX-PARITY-4, SEC-02 & SEC-05) ----
 
+    /// Holds every background settings write until one `()` is sent for it. A write that is refused at once can fail before the
+    /// toggle that queued it returns; the toggle then rolls back within the same call, and its optimistic value is never seen.
+    /// Declare it after the client: dropped first, it lets the writer finish, so a failed assertion does not hang the join.
+    fn hold_writes(c: &Client) -> std::sync::mpsc::Sender<()> {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let rx = Mutex::new(rx);
+        *c.writer.hooks.on_before_write.lock().unwrap() = Some(Box::new(move || {
+            let _ = rx.lock().unwrap().recv();
+        }));
+        tx
+    }
+
     #[test]
     fn simplified_slot4_failure_rolls_back_immediately_and_does_not_spin_quick_settings() {
         use std::os::unix::fs::PermissionsExt;
@@ -3645,6 +3657,7 @@ mod tests {
         });
 
         let mut c = client_with_sock_and_xdg(&sock, PathBuf::from("/nonexistent"), false, &xdg);
+        let allow_write = hold_writes(&c);
         let (tx_cleared, rx_cleared) = mpsc::channel();
         let cleared_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let cc = Arc::clone(&cleared_count);
@@ -3661,6 +3674,7 @@ mod tests {
         // (1) Toggle -> optimistic true; background write fails on symlink settings.conf -> failed_slots[4] = true.
         let ft = c.toggle_simplified_output(&mut ctx, 0, b"kate");
         assert!(ft & SIMPLIFIED != 0 && c.simplified_output());
+        allow_write.send(()).unwrap();
         rx_cleared.recv_timeout(Duration::from_secs(5)).expect("slot 4 write finished");
         assert_eq!(cleared_count.load(std::sync::atomic::Ordering::Acquire), 1);
 
@@ -3679,6 +3693,7 @@ mod tests {
         // Same test for key() path: toggle again -> fails -> key() rolls back with SIMPLIFIED.
         let ft2 = c.toggle_simplified_output(&mut ctx, 0, b"kate");
         assert!(ft2 & SIMPLIFIED != 0 && c.simplified_output());
+        allow_write.send(()).unwrap();
         rx_cleared.recv_timeout(Duration::from_secs(5)).unwrap();
         let (fkey, _) = c.key(&mut ctx, H_SYM, H_CODE, 0, false, 0, b"kate");
         assert!(fkey & SIMPLIFIED != 0 && !c.simplified_output());
@@ -3686,6 +3701,7 @@ mod tests {
         // (2) Click 1 fails -> replace symlink with regular writable file -> Click 2 retries `1` (not `0`)!
         let ft3 = c.toggle_simplified_output(&mut ctx, 0, b"kate");
         assert!(ft3 & SIMPLIFIED != 0 && c.simplified_output());
+        allow_write.send(()).unwrap();
         rx_cleared.recv_timeout(Duration::from_secs(5)).unwrap();
         // Fix settings.conf before Click 2 (without calling tick/key in between).
         std::fs::remove_file(&conf).unwrap();
@@ -3694,6 +3710,7 @@ mod tests {
 
         let ft4 = c.toggle_simplified_output(&mut ctx, 0, b"kate");
         assert!(ft4 & SIMPLIFIED != 0 && c.simplified_output());
+        allow_write.send(()).unwrap();
         rx_cleared.recv_timeout(Duration::from_secs(5)).unwrap();
         drop(c);
         server.join().unwrap();
@@ -3950,9 +3967,11 @@ mod tests {
         let mut ctx2 = c2.new_ctx();
         c2.focus_in(&mut ctx2, b"kate");
         assert!(c2.simplified_output());
+        let allow_write = hold_writes(&c2);
         let (ft, _) = c2.key(&mut ctx2, G_KEY.0, G_KEY.1, CA, false, 0, b"kate");
         assert_eq!(ft & (EAT | SIMPLIFIED), EAT | SIMPLIFIED);
         assert!(!c2.simplified_output());
+        allow_write.send(()).unwrap();
         // Wait until worker records failure on slot 4.
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {

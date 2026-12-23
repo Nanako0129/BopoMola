@@ -963,11 +963,17 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
             )
             genv = {"PATH": os.environ["PATH"], "HOME": str(gh), "GNUPGHOME": str(gh)}
             try:
+                # Primary [C] and signing subkey [S] in one step, not --quick-add-key: when gpg 2.4.4 adds a subkey it
+                # rewrites the key's existing signatures and pads a number that is shorter than 32 bytes (about 1 key in
+                # 128) with a zero byte. gpgv takes the padded self-signature; sqv 1.1.0 does not ("is not bound").
                 subprocess.run(
-                    [
-                        "gpg", "--batch", "--no-tty", "--passphrase", "", "--pinentry-mode", "loopback",
-                        "--quick-generate-key", "Verify Unit <verify@invalid>", "ed25519", "cert", "never",
-                    ],
+                    ["gpg", "--batch", "--no-tty", "--generate-key"],
+                    input=(
+                        b"%no-protection\n"
+                        b"Key-Type: EDDSA\nKey-Curve: ed25519\nKey-Usage: cert\n"
+                        b"Subkey-Type: EDDSA\nSubkey-Curve: ed25519\nSubkey-Usage: sign\n"
+                        b"Name-Real: Verify Unit\nName-Email: verify@invalid\nExpire-Date: 1y\n%commit\n"
+                    ),
                     env=genv,
                     check=True,
                     capture_output=True,
@@ -980,15 +986,6 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
                     text=True,
                 )
                 primary_fpr = next(l.split(":")[9] for l in ls.stdout.splitlines() if l.startswith("fpr:"))
-                subprocess.run(
-                    [
-                        "gpg", "--batch", "--no-tty", "--passphrase", "", "--pinentry-mode", "loopback",
-                        "--quick-add-key", primary_fpr, "ed25519", "sign", "1y",
-                    ],
-                    env=genv,
-                    check=True,
-                    capture_output=True,
-                )
                 pub_asc = tp / "pub.asc"
                 pub_asc.write_bytes(
                     subprocess.run(

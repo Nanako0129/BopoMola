@@ -494,12 +494,26 @@ def check_committed(lex_dir=LEX, acg_add=ACG_ADD, meme_add=MEME_ADD, it_add=None
 
 
 def read_name_readings(path):
-    """names-readings.tsv：名字、讀音（音節以空白分隔）；音節數要等於字數，不管這個名字有沒有進名單。"""
+    """names-readings.tsv：名字、讀音（音節以空白分隔）；音節數要等於字數，不管這個名字有沒有進名單。
+    同一個名字可以有多列（依檔案順序回傳音節清單的清單；第一列是主讀音，其餘為額外讀音）。
+    完全重複的 (名字, 讀音) 或含 bo.sandhi_variant 展開後重複的 (讀音, 名字) 一律中止。"""
     out = {}
+    emitted = set()
     for r in bap.read_tsv(path) if os.path.exists(path) else []:
         if len(r) != 2 or len(r[1].split()) != len(r[0]):
             raise SystemExit(f"{path}: reading of {r[0]!r} must have one syllable per character: {r}")
-        out[r[0]] = r[1].split()
+        w, syls = r[0], r[1].split()
+        if syls in out.get(w, ()):
+            raise SystemExit(f"{path}: duplicate reading of {w!r}: {' '.join(syls)}")
+        keys = ["-".join(syls)]
+        var = bo.sandhi_variant(w, syls)
+        if var:
+            keys.append("-".join(var))
+        for k in keys:
+            if (k, w) in emitted:
+                raise SystemExit(f"{path}: duplicate emitted reading (including sandhi expansion) of {w!r}: {k}")
+            emitted.add((k, w))
+        out.setdefault(w, []).append(syls)
     return out
 
 
@@ -614,6 +628,23 @@ def creator_lines(path):
 def base_char_readings(base):
     """{(單字, 音節)}：基底裡單字詞的讀音。"""
     return {(w, syls[0]) for syls, ws in base.by_reading.items() if len(syls) == 1 for w, _ in ws}
+
+
+def _valid_creator_char_readings(base, overlay_path):
+    """{(單字, 音節)}：creator/store/school-list 合法字音集合＝基底單字讀音 ∪ 基底多字詞出現的 (字, 音節) ∪ overlay-add.tsv 非 colloq 單字列。"""
+    chars = base_char_readings(base)
+    for syls, ws in base.by_reading.items():
+        if len(syls) > 1:
+            for w, _ in ws:
+                if len(w) == len(syls):
+                    chars.update(zip(w, syls))
+    if overlay_path and os.path.exists(overlay_path):
+        with open(overlay_path, encoding="utf-8") as f:
+            for line in f:
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) == 4 and parts[3] != "colloq" and len(parts[1]) == 1 and "-" not in parts[0]:
+                    chars.add((parts[1], parts[0]))
+    return chars
 
 
 def _toneless(syl):
@@ -748,7 +779,7 @@ def append_creators(lex_dir=LEX, creators=CREATORS, acg_add=ACG_ADD, it_add=bo.I
     names_readings = {}
     for l in add:
         names_readings.setdefault(l.split("\t")[0], l.split("\t")[1])
-    new_add, new_srcs, blocked = creator_rows([(creators, CREATOR), (stores, STORE), (schools, SCHOOL)], taken, scores, base_char_readings(base), names_readings, meme)
+    new_add, new_srcs, blocked = creator_rows([(creators, CREATOR), (stores, STORE), (schools, SCHOOL)], taken, scores, _valid_creator_char_readings(base, path("overlay-add.tsv")), names_readings, meme)
     for b in blocked:
         print("blocked (string, reading, rival, reason): " + "\t".join(b), file=sys.stderr)
     out = {"names-add.tsv": "".join(add + new_add + refill_add), "names-sources.tsv": "".join(srcs + new_srcs)}
@@ -1473,20 +1504,31 @@ def build(api, nsi_commit, manual_tsv=MANUAL, readings_tsv=READINGS_TSV, collisi
             continue
         cand.append(w)
 
-    # 讀音：readings.py（手動列的讀音優先），再套 names-readings.tsv 的整名讀音
+    # 讀音：readings.py（手動列的讀音優先），再套 names-readings.tsv 的整名讀音（支援同詞多列雙讀音）
     rd = dict(readings([w for w in cand if w not in manual_reading]))
     rd.update({w: (s, False) for w, s in manual_reading.items() if w in cand})
     fixed = read_name_readings(readings_tsv)
-    rd.update({w: (s, False) for w, s in fixed.items() if w in cand})
+    rd.update({w: (syls_list[0], False) for w, syls_list in fixed.items() if w in cand})
     unread = sorted(set(cand) - set(rd))
     words = []
+    extra = {}
     for w in cand:
         if w not in rd:
             continue
-        if "-".join(rd[w][0]) in reserved_readings:
+        primary = rd[w][0]
+        extras = fixed[w][1:] if w in fixed and len(fixed[w]) > 1 else []
+        emitted_keys = []
+        for s in [primary] + extras:
+            emitted_keys.append("-".join(s))
+            var = bo.sandhi_variant(w, s)
+            if var:
+                emitted_keys.append("-".join(var))
+        if any(k in reserved_readings for k in emitted_keys):
             dropped["reserved_for_creator_store"] += 1
             continue
         words.append(w)
+        if extras:
+            extra[w] = extras
     reading = {w: rd[w][0] for w in words}
     sc = {n: round(v + NAMES_BONUS, 8) for n, v in bap.scores(base).items()}    # 手動列也走這裡（NAMES_BONUS）
     pack = pack_scores(acg_add)
@@ -1497,9 +1539,9 @@ def build(api, nsi_commit, manual_tsv=MANUAL, readings_tsv=READINGS_TSV, collisi
     # 同音衝突：(c) 名字把既有詞擠下第一名就丟（既有詞勝；names-kept-c.tsv 顯式允許的除外）；(a) 名單內同音要有處置
     lexicon_dropped = []
     for _ in range(bap.LEXICON_RULE_ROUNDS):
-        order = bap.ordered(words, nsrc, rank, reading)
-        rows = below_pack([r.rsplit("\t", 1)[0] + f"\t{TAG}\n" for r in bap.pack_rows(order, reading, sc)], rank, set(words), pack)
-        found = bap.detect_collisions(words, reading, rows, frozenset(), decode, existing=have)
+        order = bap.ordered(words, nsrc, rank, reading, extra=extra)
+        rows = below_pack([r.rsplit("\t", 1)[0] + f"\t{TAG}\n" for r in bap.pack_rows(order, reading, sc, extra=extra)], rank, set(words), pack)
+        found = bap.detect_collisions(words, reading, rows, frozenset(), decode, existing=have, extra=extra)
         hit = {e[0]: (r, e) for r, v in sorted(found.items()) for e in v if e[1] == "c" and (r, e[0]) not in kept_c}
         if not hit:
             break
@@ -1512,7 +1554,7 @@ def build(api, nsi_commit, manual_tsv=MANUAL, readings_tsv=READINGS_TSV, collisi
     # 名字與 ACG 詞包詞同音（詞包預設開著）：詞包開著時名字把詞包詞擠下第一名，一律當未處置的 (a)，由人工處置（排除名字，
     # 或在處置列把詞包詞排前面、名字用 `+`，由 below_pack 排到它後面）。名字只和既有詞庫的詞同音另由上面的 (c) 處理。
     pack_words = set().union(*pack.values()) if pack else set()
-    with_pack = bap.detect_collisions(words, reading, rows, frozenset(), decode_acg, existing=pack_words)
+    with_pack = bap.detect_collisions(words, reading, rows, frozenset(), decode_acg, existing=pack_words, extra=extra)
     keep_any = {}
     for (r, w), _ in sorted(rank.items(), key=lambda kv: kv[1]):
         keep_any.setdefault(r, w)

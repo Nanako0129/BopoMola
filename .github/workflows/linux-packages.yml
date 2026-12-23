@@ -620,11 +620,22 @@ jobs:
           no-grab
           EOF
           PASS="$(python3 -c 'import os; print(os.urandom(24).hex())')"
-          GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --passphrase "$PASS" --pinentry-mode loopback \
-            --quick-generate-key "BopoMola PR Smoke <smoke@invalid>" ed25519 cert never
+          # Primary [C] and signing subkey [S] in one step: gpg 2.4.4's --quick-add-key can damage the primary key's
+          # self-signature so that sqv refuses the key (docs/spec/linux.md, on adding or changing a signing subkey).
+          GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --pinentry-mode loopback --generate-key <<EOF
+          Key-Type: EDDSA
+          Key-Curve: ed25519
+          Key-Usage: cert
+          Subkey-Type: EDDSA
+          Subkey-Curve: ed25519
+          Subkey-Usage: sign
+          Name-Real: BopoMola PR Smoke
+          Name-Email: smoke@invalid
+          Expire-Date: 2y
+          Passphrase: $PASS
+          %commit
+          EOF
           PRIMARY_FPR="$(GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --with-colons --list-secret-keys --with-fingerprint | awk -F: '$1=="fpr"{print $10; exit}')"
-          GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --passphrase "$PASS" --pinentry-mode loopback \
-            --quick-add-key "$PRIMARY_FPR" ed25519 sign 2y
           GNUPGHOME="$GPG_GEN" gpg --batch --no-tty --armor --export "$PRIMARY_FPR" > "$T/test-keyring.asc"
           chmod 0644 "$T/test-keyring.asc"
 
