@@ -2301,9 +2301,9 @@ pub unsafe fn kept_probe(engine: *const ShanjieEngine) -> crate::engine::KeptPro
 }
 
 /// Release cached working memory and rebuildable caches without disturbing active composition,
-/// user context, candidates, prediction row, learner, pending async jobs, or generation counters
-/// (docs/spec/c-abi.md §4.3, §5.4, SEC-3A-03). A prediction row job planned before the call no longer runs the small model
-/// (docs/spec/privacy.md §5.2): its row keeps the order it would have without one. Does not call `discard(engine)` on code 4.
+/// user context, candidates, prediction row or learner (docs/spec/c-abi.md §4.3, §5.4, SEC-3A-03). Pending rerank and row
+/// jobs still run and apply, but a row job planned before the call no longer runs the small model (docs/spec/privacy.md
+/// §5.2): its row keeps the order it would have without one. Does not call `discard(engine)` on code 4.
 ///
 /// # Safety
 /// `engine` is NULL or a live handle owned by the calling thread (docs/spec/c-abi.md §1).

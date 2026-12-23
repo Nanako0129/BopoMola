@@ -4249,8 +4249,9 @@ impl Engine {
     }
 
     /// Release cached working memory and rebuildable caches without disturbing active
-    /// composition, user context, candidate/prediction windows, learner, pending async jobs,
-    /// or generation counters (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
+    /// composition, user context, candidate/prediction windows or learner (`SEC-3A-03`, `docs/spec/c-abi.md` §5.4).
+    /// Pending rerank and row jobs still run and apply, but a row job planned before the call no longer runs the small
+    /// model (`TinyLm::trim_memory` moves the row's epoch on; `docs/spec/c-abi.md` §4.3).
     pub fn trim_memory(&mut self) {
         crate::block_cache::purge_all();
         if let Some(t) = &self.tinylm {
