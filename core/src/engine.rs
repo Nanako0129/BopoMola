@@ -2514,11 +2514,6 @@ pub struct Engine {
     /// Test hook (`set_english_complete`, default on): whether the row of an open run carries English completions.
     en_complete: bool,
     digit_cache: Option<Arc<DigitCache>>,
-    /// Test hook (`set_digits_reuse`, default on): whether a run keeps the successor list of its first symbol (contract digits-plain-reuse §1 step 1).
-    digit_reuse: bool,
-    /// The successors of the open run's context that the first symbol of its buffer is compatible with, for the keys that add to the same unit
-    /// (contract digits-plain-reuse §1 step 1). Emptied when a run opens; the buffer is kept from run to run.
-    d_reuse: crate::digits::PlainReuse,
     /// English before Chinese (docs/spec/english-mixed.md §8): the count table (`english-next.tsv`, optional) and the best entry of every
     /// word it names, built once per (lexicon, model). Only the prediction row reads them.
     en_table: Option<Arc<EnglishTable>>,
@@ -3921,8 +3916,6 @@ impl Engine {
             en_index: None,
             en_complete: true,
             digit_cache: None,
-            digit_reuse: true,
-            d_reuse: Default::default(),
             en_table: None,
             en_words: None,
             drun: None,
@@ -4444,9 +4437,6 @@ impl Engine {
         // Drop rebuildable lazy caches. The digit row's tables and the English follower table's words (`digit_cache`, `en_words`) stay: rebuilding
         // them walks every index entry, which the first digit or, with such a table and the prediction row on, the first key at all would wait for.
         self.en_index = None;
-        if self.drun.is_none() {
-            self.d_reuse = Default::default();
-        }
         if self.layout != Layout::Pinyin {
             self.pattern_index = None;
         }
@@ -8085,7 +8075,7 @@ impl Engine {
     /// - jobs handed out and their results, until they are run and dropped; a trim leaves them alone too;
     /// - memory given back to the allocator is not zeroed, nor are the working buffers of the small model (docs/spec/semantic-rerank.md §2.4);
     /// - when a value moves into a field, the bytes it does not use (an empty `Option`, padding) can come along from the stack, with what was there
-    ///   before. Seen in `cands`, `reread`, `reread_in`, `flypy_cache` and `d_reuse`: a key or two or a word of the lexicon, never a sentence or a
+    ///   before. Seen in `cands`, `reread`, `reread_in` and `flypy_cache`: a key or two or a word of the lexicon, never a sentence or a
     ///   whole syllable.
     fn drop_leftovers(&mut self) {
         self.up_run = None;
@@ -8098,7 +8088,6 @@ impl Engine {
         self.forgot.clear();
         self.free.clear();
         self.barred.clear();
-        self.d_reuse.forget();
         // The composition's texts and lists are empty by now, but keep their allocations and what was written there: the texts are overwritten, the lists
         // and the caches, which hold what was typed as numbers, give theirs back (`core/tests/ended_composition.rs` searches all of the heap).
         for s in [&mut self.display, &mut self.typed, &mut self.run] {
@@ -12950,7 +12939,6 @@ impl Engine {
             self.run_closed()?;
             self.pred_dirty = !self.run.is_empty();
         } else if let Some(mut run) = self.drun.take() {
-            self.d_reuse.clear();
             self.clear_pend();
             self.d_shown = 0;
             if run.m < run.buf.len() {

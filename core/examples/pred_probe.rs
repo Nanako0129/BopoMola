@@ -528,8 +528,8 @@ fn write_rows(evs: &[Ev]) -> String {
                 for z in &x.splits {
                     let _ = writeln!(
                         s,
-                        "Z\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                        z.m, z.tail_syms, z.closed as u8, z.lpd_ns, z.lpz_run as u8, z.lpz_ns, z.digit_branch as u8, z.bucket, z.compat, z.scan_ns, z.score_ns, z.walked, z.chain, z.walk_ns, z.reused as u8, z.count_ns, z.tail
+                        "Z\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        z.m, z.tail_syms, z.closed as u8, z.lpd_ns, z.lpz_run as u8, z.lpz_ns, z.digit_branch as u8, z.bucket, z.compat, z.tail
                     );
                 }
             }
@@ -782,14 +782,7 @@ fn parse_rows(text: &str) -> Parsed {
                 digit_branch: f[7] == "1",
                 bucket: f[8].parse().unwrap(),
                 compat: f[9].parse().unwrap(),
-                scan_ns: f[10].parse().unwrap(),
-                score_ns: f[11].parse().unwrap(),
-                walked: f[12].parse().unwrap(),
-                chain: f[13].parse().unwrap(),
-                walk_ns: f[14].parse().unwrap(),
-                reused: f[15] == "1",
-                count_ns: f[16].parse().unwrap(),
-                tail: f.get(17).unwrap_or(&"").to_string(),
+                tail: f.get(10).unwrap_or(&"").to_string(),
             }),
             _ => {}
         }
@@ -820,15 +813,9 @@ struct Br {
     dec: f64,
     lpd: f64,
     tail: f64,
-    /// `lp_z` with digits in front: the whole, then `scan_ns` and `score_ns` of the probe. Tail of one unfinished unit (contract slowkey-1): `scan_ns` finds the
-    /// words the context has seen and reads the per-prefix tables, `score_ns` scores the seen words and adds; any other tail: the `compat_words` scan and the per-word scoring.
+    /// `lp_z` with digits in front, and with none.
     zd: f64,
-    zd_scan: f64,
-    zd_score: f64,
-    /// `lp_z` with no digit in front, the same two times.
     zp: f64,
-    zp_scan: f64,
-    zp_score: f64,
 }
 
 impl Br {
@@ -842,8 +829,7 @@ impl Br {
                 for z in &x.splits {
                     b.lpd += z.lpd_ns as f64;
                     if z.lpz_run {
-                        let (t, sc, so) = if z.digit_branch { (&mut b.zd, &mut b.zd_scan, &mut b.zd_score) } else { (&mut b.zp, &mut b.zp_scan, &mut b.zp_score) };
-                        (*t, *sc, *so) = (*t + z.lpz_ns as f64, *sc + z.scan_ns as f64, *so + z.score_ns as f64);
+                        *(if z.digit_branch { &mut b.zd } else { &mut b.zp }) += z.lpz_ns as f64;
                     }
                 }
             }
@@ -860,11 +846,7 @@ impl Br {
             (&mut self.lpd, o.lpd),
             (&mut self.tail, o.tail),
             (&mut self.zd, o.zd),
-            (&mut self.zd_scan, o.zd_scan),
-            (&mut self.zd_score, o.zd_score),
             (&mut self.zp, o.zp),
-            (&mut self.zp_scan, o.zp_scan),
-            (&mut self.zp_score, o.zp_score),
         ] {
             *a += b;
         }
@@ -878,7 +860,7 @@ impl Br {
         let pc = |x: f64| 100.0 * x / self.whole.max(1.0);
         let dec_misc = (self.dec - self.lpd - self.tail - self.zd - self.zp).max(0.0);
         format!(
-            "keys {} whole {:.1} ms | pred row {:.1} ({:.0}%) | digit layer {:.1} ({:.0}%): outside decide {:.1}, decide {:.1} = lp_d {:.1} + tail_units {:.1} + lp_z digits-in-front {:.1} (find {:.1}, score {:.1}) + lp_z plain {:.1} (find {:.1}, score {:.1}) + misc {:.1} | other {:.1} ({:.0}%)",
+            "keys {} whole {:.1} ms | pred row {:.1} ({:.0}%) | digit layer {:.1} ({:.0}%): outside decide {:.1}, decide {:.1} = lp_d {:.1} + tail_units {:.1} + lp_z digits-in-front {:.1} + lp_z plain {:.1} + misc {:.1} | other {:.1} ({:.0}%)",
             self.n,
             ms(self.whole),
             ms(self.pred),
@@ -890,11 +872,7 @@ impl Br {
             ms(self.lpd),
             ms(self.tail),
             ms(self.zd),
-            ms(self.zd_scan),
-            ms(self.zd_score),
             ms(self.zp),
-            ms(self.zp_scan),
-            ms(self.zp_score),
             ms(dec_misc),
             ms(self.other()),
             pc(self.other())
@@ -964,15 +942,13 @@ fn slowest(p: &Parsed) {
         );
         for z in v.digits.iter().flat_map(|d| &d.decides).flat_map(|x| &x.splits).filter(|z| z.lpz_run) {
             println!(
-                "    split m {} tail {} ({} symbols{}) {} lp_z {:.3} ms (find {:.3}, score {:.3}) bucket {} scored {}",
+                "    split m {} tail {} ({} symbols{}) {} lp_z {:.3} ms bucket {} scored {}",
                 z.m,
                 z.tail,
                 z.tail_syms,
                 if z.closed { ", closed" } else { "" },
                 if z.digit_branch { "digits-in-front" } else { "plain" },
                 z.lpz_ns as f64 / 1e6,
-                z.scan_ns as f64 / 1e6,
-                z.score_ns as f64 / 1e6,
                 z.bucket,
                 z.compat
             );

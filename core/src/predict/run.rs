@@ -3,13 +3,13 @@
 //! row whose words start with a first character some entry of the run has; the others from the bounds, best first, until no bound can reach
 //! the last place. The answer is `row_general_scan`'s, bit for bit.
 
-use super::{compat_in, core_rk, known_order, DigitWordRef, DigitWords, Ent, EntsView, Hit, Index, IndexCore, IndexLayer, Mode, Query, Row, Syl, Unit};
+use super::{compat_in, core_rk, known_order, DigitWordRef, DigitWords, Ent, EntsView, Hit, Index, IndexCore, IndexLayer, Mode, PrefixTabHead, Query, Row, Syl, Unit};
 use crate::lm::row::RowBuf;
 use crate::lm::{pow10, Ctx, Lm, PlainCtx, PredExcl, Profile, Scores, Scoring, SideFields};
 use crate::digits::{DigitSums, DigitTable};
 use crate::english_next::Followers;
-use crate::predidx::order::{Bits, Bytes, Found, Sids, Tables, Window, UB_BLOCK};
-use crate::{Lexicon, WordBuf};
+use crate::predidx::order::{Bits, Bytes, Found, LoadView, Sids, Tables, Window, UB_BLOCK};
+use crate::{LexStartupView, Lexicon, WordBuf};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
 
@@ -51,6 +51,43 @@ pub(super) struct LayerOrder {
     over_off: Box<[u32]>,
     over_at: Box<[u32]>,
     over_lp: Box<[f64]>,
+    sums: SylChange,
+}
+
+/// How the packs change the sums of the finished syllables they touch, by `LayerOrder::sids` ascending: `delta` is what is added and taken away, `gone` the
+/// part taken away, which bounds what the subtraction can cost (`Ratio`).
+#[derive(Default)]
+struct SylChange {
+    sids: Box<[u16]>,
+    delta: Box<[PrefixTabHead]>,
+    gone: Box<[PrefixTabHead]>,
+    /// Per syllable its classes: number, the change of Σ emit, the part taken away.
+    off: Box<[u32]>,
+    classes: Box<[(u16, f64, f64)]>,
+}
+
+impl SylChange {
+    fn of(changes: &[(u16, bool, [f64; 2], Option<(usize, f64)>)], slots: usize) -> SylChange {
+        let n = changes.chunk_by(|a, b| a.0 == b.0).count();
+        let (mut sids, mut delta, mut gone, mut off) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n + 1));
+        let mut classes = Vec::new();
+        off.push(0);
+        let mut dense = vec![(0.0, 0.0); slots];
+        for of in changes.chunk_by(|a, b| a.0 == b.0) {
+            let (mut d, mut g) = (PrefixTabHead::default(), PrefixTabHead::default());
+            dense.fill((0.0, 0.0));
+            for &(_, plus, pb, class) in of {
+                d.put(plus, pb, class, &mut |cw, x| dense[cw].0 += x);
+                if !plus {
+                    g.put(true, pb, class, &mut |cw, x| dense[cw].1 += x);
+                }
+            }
+            (sids.push(of[0].0), delta.push(d), gone.push(g));
+            classes.extend(dense.iter().enumerate().filter(|(_, x)| **x != (0.0, 0.0)).map(|(cw, x)| (cw as u16, x.0, x.1)));
+            off.push(classes.len() as u32);
+        }
+        SylChange { sids: sids.into(), delta: delta.into(), gone: gone.into(), off: off.into(), classes: classes.into() }
+    }
 }
 
 /// One live entry of a word in `over`.
@@ -168,6 +205,61 @@ impl LayerOrder {
             over_lp.extend(live.iter().map(|x| x.1));
             over_off.push(over_at.len() as u32);
         }
+        // The sums: every word the layer has or took an entry of, with its best entry per syllable before and after.
+        // (syllable, whether it joins, the back-off terms, the class term), in the order of the words; one flat list, sorted by syllable below.
+        let mut changes: Vec<(u16, bool, [f64; 2], Option<(usize, f64)>)> = Vec::new();
+        let mut of_layer: Vec<u32> = ents.iter().map(|e| e.wix).collect();
+        for (k, &w) in dead.iter().enumerate() {
+            let mut b = w;
+            while b != 0 {
+                of_layer.push(cents.get(k * 64 + b.trailing_zeros() as usize).wix);
+                b &= b - 1;
+            }
+        }
+        of_layer.sort_unstable();
+        of_layer.dedup();
+        // The number here of a syllable the core numbers `s`.
+        let renumbered: Vec<u16> = (0..t.res.sids.len()).map(|s| sids.find(t.res.sids.symbols(s), t.res.sids.tone(s)).expect("the core's syllables are among them") as u16).collect();
+        let (mut before, mut after) = (Vec::<(u16, f64)>::new(), Vec::<(u16, f64)>::new());
+        // Entries come best first, but for the layer's after the core's.
+        let better = |v: &mut Vec<(u16, f64)>, s: u16, lp: f64| match v.iter_mut().find(|x| x.0 == s) {
+            Some(x) => x.1 = x.1.max(lp),
+            None => v.push((s, lp)),
+        };
+        for wix in of_layer {
+            (before.clear(), after.clear());
+            let mut wid = u32::MAX;
+            if wix < core_words {
+                for i in t.places(&b, t.word_in(&b, wix)) {
+                    let pos = t.pos_in(&b, i);
+                    let e = cents.get(pos as usize);
+                    let s = renumbered[t.res.sid_at.partition_point(|&a| a <= i) - 1];
+                    wid = e.wid;
+                    better(&mut before, s, e.lp);
+                    if !bit(dead, pos) {
+                        better(&mut after, s, e.lp);
+                    }
+                }
+            }
+            for &(_, p) in by_wix[by_wix.partition_point(|x| x.0 < wix)..].iter().take_while(|x| x.0 == wix) {
+                wid = ents[p as usize].wid;
+                better(&mut after, seq(p)[0], ents[p as usize].lp);
+            }
+            let wid = (wid != u32::MAX).then_some(wid);
+            let mut both: Vec<u16> = before.iter().chain(&after).map(|x| x.0).collect();
+            both.sort_unstable();
+            both.dedup();
+            for s in both {
+                let of = |v: &[(u16, f64)]| v.iter().find(|x| x.0 == s).map(|x| x.1);
+                let (old, new) = (of(&before), of(&after));
+                if old.map(f64::to_bits) == new.map(f64::to_bits) {
+                    continue;
+                }
+                changes.extend([old.map(|lp| (lp, false)), new.map(|lp| (lp, true))].into_iter().flatten().map(|(lp, plus)| (s, plus, sv.unigram_back_both(wid, lp), sv.class_emit(wid))));
+            }
+        }
+        changes.sort_by_key(|c| c.0);
+        let sums = SylChange::of(&changes, lm.class_slots());
         LayerOrder {
             sids,
             rx,
@@ -183,6 +275,7 @@ impl LayerOrder {
             over_off: over_off.into(),
             over_at: over_at.into(),
             over_lp: over_lp.into(),
+            sums,
         }
     }
 
@@ -212,6 +305,7 @@ impl LayerOrder {
             ("layer order", of(&self.rx) + of(&self.sid_at) + self.second.len() * 2),
             ("layer bounds", (self.ub.len() + self.ub_most.len()) * 4),
             ("layer first characters", of(&self.fc_off) + self.fc_list.len() * 2 + self.prefixes.iter().map(|p| 24 + p.capacity() * 4).sum::<usize>()),
+            ("layer syllable sums", self.sums.sids.len() * (2 + 2 * std::mem::size_of::<PrefixTabHead>()) + of(&self.sums.off) + self.sums.classes.len() * 24),
             ("touched words", self.touched.len() * 8 + of(&self.rank) + of(&self.over_off) + of(&self.over_at) + self.over_lp.len() * 8),
         ]
     }
@@ -367,7 +461,7 @@ impl Top {
 
 /// The buffers of a query, kept by the caller from one to the next. Nothing in them outlives a query: each starts by clearing them.
 #[derive(Default)]
-pub(super) struct RunScratch {
+pub(crate) struct RunScratch {
     row: RowBuf,
     rec: Window,
     ub: Window,
@@ -560,6 +654,187 @@ impl Index {
         }
         top.v
     }
+}
+
+// ---------- the digit row's sums ----------
+
+/// The sums over the words of one typed unit, the packs' change added: what `lp_z` needs of the words the context has not seen.
+pub(crate) struct UnitSums {
+    pub(crate) all: f64,
+    pub(crate) nocls: f64,
+    pub(crate) cls: f64,
+    /// (class, Σ emit, the part of it that was taken away), ascending.
+    pub(crate) classes: Vec<(u16, f64, f64)>,
+    /// `all`, `nocls` and `cls` of the words taken away; zeros for an open unit, whose sums are what they always were.
+    pub(crate) gone: [f64; 3],
+}
+
+/// How much larger the numbers were that a sum was made from than the sum: everything added or taken away, by size, over the result. Rounding costs at most
+/// the size of what went in, so a small ratio bounds the error of the logarithm (contract pred-index-2 §6.2).
+pub(crate) struct Ratio;
+
+impl Ratio {
+    /// Past this a finished syllable's words are added one by one.
+    pub(crate) const MOST: f64 = 100.0;
+
+    /// Whether `total`, made by taking `away` off and nothing else, is good.
+    pub(crate) fn holds(total: f64, away: f64) -> bool {
+        // Not `>`: a total that is no number, or not above 0, does not hold either.
+        total > 0.0 && (total + 2.0 * away) / total <= Ratio::MOST
+    }
+}
+
+impl Index {
+    /// The sums of the unit for the profile slot `prof`; `None`: no word is under it. `classes`: whether the context has a class.
+    pub(crate) fn unit_sums(&self, u: &Unit, prof: usize, classes: bool) -> Option<UnitSums> {
+        let (t, o) = (&self.core.order, &self.order);
+        let g = t.group(u);
+        let core = g.map(|g| t.head(g));
+        // An open unit's change is kept by prefix, a finished one's by syllable.
+        let change = if u.done { o.sids.find(&u.chars, u.tone).and_then(|s| o.sums.sids.binary_search(&(s as u16)).ok()) } else { None };
+        let pid = if u.done { None } else { Some(self.pid(&u.chars)? as usize) };
+        let lpz = self.layer.as_ref().map(|l| &l.lpz);
+        let delta = change.map(|i| o.sums.delta[i]).or_else(|| lpz?.delta.get(pid?).copied());
+        if core.map_or(0, |h| h.n) + delta.map_or(0, |h| h.n) <= 0 {
+            return None;
+        }
+        let sum = |f: fn(&PrefixTabHead) -> &[f64; 2]| match (&core, &delta) {
+            (Some(a), Some(b)) => f(a)[prof] + f(b)[prof],
+            (Some(a), None) | (None, Some(a)) => f(a)[prof],
+            (None, None) => 0.0,
+        };
+        let mut out = UnitSums { all: sum(|h| &h.all), nocls: sum(|h| &h.nocls), cls: sum(|h| &h.cls), classes: Vec::new(), gone: change.map_or([0.0; 3], |i| [o.sums.gone[i].all[prof], o.sums.gone[i].nocls[prof], o.sums.gone[i].cls[prof]]) };
+        if classes {
+            let of_core = g.map_or(Vec::new(), |g| t.classes(g));
+            let of_layer: Vec<(u16, f64, f64)> = match (change, pid) {
+                (Some(i), _) => o.sums.classes[o.sums.off[i] as usize..o.sums.off[i + 1] as usize].to_vec(),
+                (None, Some(p)) => lpz.map_or(Vec::new(), |l| l.class_slice(p).0.iter().zip(l.class_slice(p).1).map(|(&cw, &x)| (cw, x, 0.0)).collect()),
+                (None, None) => Vec::new(),
+            };
+            let (mut a, mut b) = (of_core.iter().peekable(), of_layer.iter().peekable());
+            while let Some(cw) = [a.peek().map(|x| x.0), b.peek().map(|x| x.0)].into_iter().flatten().min() {
+                let (x, y) = (a.next_if(|x| x.0 == cw), b.next_if(|x| x.0 == cw));
+                let gone = y.map_or(0.0, |y| y.2);
+                match (x, y) {
+                    (Some(x), Some(y)) => out.classes.push((cw, x.1 + y.1, gone)),
+                    (Some(x), None) => out.classes.push((cw, x.1, gone)),
+                    (None, Some(y)) => out.classes.push((cw, y.1, gone)),
+                    (None, None) => unreachable!("one of them has the class"),
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// `f(count, back-off term, the term with the class mixed in)`, by ascending model id, for every word of the context's row with a count and a live
+    /// entry under the unit, taken with its best one: the words `lp_z` adds up one by one. A reading the prediction list leaves out counts here.
+    pub(crate) fn seen_under_unit(&self, scores: &Scores<'_>, u: &Unit, sc: &mut RunScratch, mut f: impl FnMut(u32, f64, f64)) {
+        let t = &self.core.order;
+        if scores.ctx.degree() == 0 {
+            return;
+        }
+        let Some(runs) = self.runs(std::slice::from_ref(u)) else { return };
+        self.id_runs(u, &mut sc.ids);
+        sc.rec.reset();
+        let window = &mut sc.rec;
+        scores.ctx.walk(&sc.ids, &mut sc.row, |wid, k| {
+            if k == 0 {
+                return;
+            }
+            let r = t.rec(window, wid);
+            let p10 = if let Some(mut live) = self.order.over(wid) {
+                live.find(|e| runs.has(e.at & !LEFT_OUT)).map(|e| pow10(e.lp))
+            } else {
+                let code = match r.at.find() {
+                    Found::None => None,
+                    Found::One(place) => runs.has(place).then_some(r.code),
+                    Found::Several(l) => t.several(t.bytes(), l).find(|x| runs.has(x.0)).map(|x| x.1),
+                };
+                code.map(|c| t.res.p10[c as usize])
+            };
+            if let Some(p10) = p10 {
+                let (pb, mixed) = scores.back_off(&r.side, p10);
+                f(k, pb, mixed);
+            }
+        });
+    }
+
+    /// `compat_words` of a query that is a run, as entries: the live entries it takes, in index order, each word once with its first; `None` for any other.
+    pub(crate) fn words_in_order(&self, units: &[Unit]) -> Option<Vec<Hit>> {
+        if !(Query { units, mode: Mode::P, limit: 1, max_chars: None }).is_run() {
+            return None;
+        }
+        let Some(runs) = self.runs(units) else { return Some(Vec::new()) };
+        let t = &self.core.order;
+        let mut core: Vec<u32> = (runs.core.0..runs.core.1).map(|i| t.pos_in(t.bytes(), i)).collect();
+        core.sort_unstable();
+        let mut layer: Vec<u32> = (runs.layer.0..runs.layer.1).map(|i| self.order.rx[i as usize]).collect();
+        layer.sort_unstable();
+        let l = self.layer.as_ref();
+        let mut core = core.into_iter().filter(|&p| !l.is_some_and(|l| bit(&l.dead_ents, p))).map(|p| Hit(self.core.ents.get(p as usize), false)).peekable();
+        let mut layer = layer.into_iter().filter_map(|p| Some(Hit(l?.ents[p as usize], true))).peekable();
+        let (mut out, mut seen) = (Vec::new(), HashSet::new());
+        let word = |h: Hit| self.hword(h);
+        let first = |a: &Hit, b: &Hit| order(self, &word, &Best { s: a.0.lp, at: 0, h: *a }, &Best { s: b.0.lp, at: 0, h: *b }) != Ordering::Greater;
+        loop {
+            let h = match (core.peek(), layer.peek()) {
+                (None, None) => return Some(out),
+                (Some(a), Some(b)) => if first(a, b) { core.next() } else { layer.next() },
+                (Some(_), None) => core.next(),
+                (None, Some(_)) => layer.next(),
+            };
+            out.extend(h.filter(|h| seen.insert(h.0.wix)));
+        }
+    }
+
+    /// The numbers (`LayerOrder::sids`) of the first syllables of the word's live entries, each once: for a sweep at load.
+    pub(crate) fn word_sids(&self, w: &WordSyllables<'_>, wix: u32, out: &mut Vec<u16>) {
+        out.clear();
+        let t = &self.core.order;
+        let mut push = |s: u16| {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        };
+        if wix < self.core.base.core_word_count() as u32 {
+            for i in t.places(&w.b, t.word_in(&w.b, wix)) {
+                if !self.layer.as_ref().is_some_and(|l| bit(&l.dead_ents, t.pos_in(&w.b, i))) {
+                    push(w.core[t.res.sid_at.partition_point(|&a| a <= i) - 1]);
+                }
+            }
+        }
+        if let Some(l) = &self.layer {
+            for p in l.lpz.of_wix(wix) {
+                let s = w.lv.reading_syl_ids(l.rd_to_lex[l.ents[p as usize].rd as usize] as usize).first().expect("a reading has a syllable");
+                push(self.order.sids.of_syllable(s));
+            }
+        }
+    }
+
+    pub(crate) fn word_syllables(&self) -> WordSyllables<'_> {
+        let core = &self.core.order.res.sids;
+        WordSyllables {
+            b: self.core.order.load_view(),
+            lv: self.lex.startup_view(),
+            core: (0..core.len()).map(|s| self.order.sids.find(core.symbols(s), core.tone(s)).expect("the core's syllables are among them") as u16).collect(),
+        }
+    }
+
+    /// How many finished syllables there are, and the number of one.
+    pub(crate) fn syllable_count(&self) -> usize {
+        self.order.sids.len()
+    }
+    pub(crate) fn syllable_number(&self, u: &Unit) -> Option<usize> {
+        self.order.sids.find(&u.chars, u.tone)
+    }
+}
+
+/// The views `Index::word_sids` reads through.
+pub(crate) struct WordSyllables<'a> {
+    b: LoadView<'a>,
+    lv: LexStartupView<'a>,
+    /// The number in `LayerOrder::sids` of each syllable of the core.
+    core: Vec<u16>,
 }
 
 // ---------- after digits, after an English word ----------

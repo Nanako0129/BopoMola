@@ -199,6 +199,10 @@ impl Sids {
         let (at, len, _) = self.keys[sid];
         &self.symbols[at as usize..(at + len) as usize]
     }
+    #[inline]
+    pub(crate) fn tone(&self, sid: usize) -> Option<char> {
+        self.keys[sid].2
+    }
     /// The number of the lexicon's syllable `s`, which has a zhuyin character.
     #[inline]
     pub(crate) fn of_syllable(&self, s: u32) -> u16 {
@@ -897,11 +901,28 @@ impl Tables {
         u16::from_le_bytes(w.arr(&self.img, self.at[UB].0 + 4 * place as usize + 2 * prof))
     }
 
+    /// The group of a typed unit: a prefix, or a syllable after them.
+    pub(crate) fn group(&self, u: &Unit) -> Option<usize> {
+        let r = &self.res;
+        if u.done { r.sids.find(&u.chars, u.tone).map(|s| r.prefixes.len() + s) } else { r.prefixes.binary_search_by(|p| p.as_slice().cmp(&u.chars)).ok() }
+    }
+
+    /// The sums of a group, and those of its classes.
+    pub(crate) fn head(&self, group: usize) -> PrefixTabHead {
+        PrefixTabHead::from_le(&self.img.read_array(self.at[SUM_HEAD].0 + 56 * group))
+    }
+    pub(crate) fn classes(&self, group: usize) -> Vec<(u16, f64)> {
+        let ends: [u8; 8] = self.img.read_array(self.at[SUM_OFF].0 + 4 * group);
+        let (a, z) = (le32(&ends, 0) as usize, le32(&ends, 4) as usize);
+        let mut b = vec![0; 10 * (z - a)];
+        self.img.read_exact_at(self.at[SUM_CLS].0 + 10 * a, &mut b);
+        b.as_chunks::<10>().0.iter().map(|x| (le16(x, 0), f64::from_bits(le64(x, 2)))).collect()
+    }
+
     /// The first characters under a typed unit, as numbers into `Resident::char_start`.
     pub(crate) fn first_chars(&self, u: &Unit) -> &[u16] {
         let r = &self.res;
-        let g = if u.done { r.sids.find(&u.chars, u.tone).map(|s| r.prefixes.len() + s) } else { r.prefixes.binary_search_by(|p| p.as_slice().cmp(&u.chars)).ok() };
-        g.map_or(&[], |g| &r.fc_list[r.fc_off[g] as usize..r.fc_off[g + 1] as usize])
+        self.group(u).map_or(&[], |g| &r.fc_list[r.fc_off[g] as usize..r.fc_off[g + 1] as usize])
     }
 
     pub(crate) fn new(img: Arc<Image>, at: [(usize, usize); N_SEC], res: Resident) -> Tables {

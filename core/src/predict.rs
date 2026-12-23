@@ -1738,6 +1738,11 @@ impl Index {
     }
 
     #[inline]
+    pub(crate) fn hwid(&self, h: Hit) -> Option<u32> {
+        (h.0.wid != u32::MAX).then_some(h.0.wid)
+    }
+
+    #[inline]
     pub(crate) fn hwlen(&self, h: Hit) -> usize {
         h.0.wlen as usize
     }
@@ -1995,6 +2000,7 @@ pub(crate) struct LpzCore {
 }
 
 impl LpzCore {
+    #[cfg(test)]
     #[inline]
     fn class_slice(&self, pid: usize) -> (&[u16], &[f64]) {
         let (Some(&s), Some(&e)) = (self.tab_off.get(pid), self.tab_off.get(pid + 1)) else {
@@ -2025,6 +2031,7 @@ impl LpzCore {
     }
 
     /// `next`, with the first-syllable leaf of the entry it leads to.
+    #[cfg(test)]
     fn next_leaf(&self, pos: u32) -> Option<(u32, u32)> {
         self.chain.binary_search_by_key(&pos, |c| c.0).ok().map(|i| (self.chain[i].1, self.chain_leaf[i] as u32))
     }
@@ -2353,47 +2360,6 @@ impl LayerLpz {
     }
 }
 
-/// What `Index::prefix_sums` hands out: one prefix's sums for one profile, the layer's part already added.
-pub(crate) struct PSums<'a> {
-    pub all: f64,
-    pub nocls: f64,
-    pub cls: f64,
-    core_e: (&'a [u16], &'a [f64]),
-    layer_e: (&'a [u16], &'a [f64]),
-}
-
-impl PSums<'_> {
-    /// `f(class, Σ emit)` for every class with a non-zero sum, ascending by class.
-    pub fn classes(&self, mut f: impl FnMut(usize, f64)) {
-        let (mut i, mut j) = (0, 0);
-        loop {
-            let (a, b) = (self.core_e.0.get(i), self.layer_e.0.get(j));
-            let (cw, v) = match (a, b) {
-                (None, None) => return,
-                (Some(&c), Some(&d)) if c == d => {
-                    (i, j) = (i + 1, j + 1);
-                    (c, self.core_e.1[i - 1] + self.layer_e.1[j - 1])
-                }
-                (Some(&c), Some(&d)) if d < c => {
-                    j += 1;
-                    (d, self.layer_e.1[j - 1])
-                }
-                (Some(&c), _) => {
-                    i += 1;
-                    (c, self.core_e.1[i - 1])
-                }
-                (None, Some(&d)) => {
-                    j += 1;
-                    (d, self.layer_e.1[j - 1])
-                }
-            };
-            if v != 0.0 {
-                f(cw as usize, v);
-            }
-        }
-    }
-}
-
 /// Per prefix number, the sum over the sentence start's seen successors compatible with the prefix that `digits::Scorer::split_total` otherwise adds
 /// up key by key, for the profile slots of `Index::prefix_sums` (docs/spec/english-mixed.md §7.3). The sentence start is the one context whose row
 /// is walked again and again (192,638 successors), so its walk is done once, by `Index::start_totals`.
@@ -2442,6 +2408,19 @@ impl Index {
     pub(crate) fn remake_order(&mut self, lm: &Lm) {
         self.order = run::LayerOrder::build(&self.core, self.layer.as_ref(), &self.lex, &self.excl, lm);
         self.starts = Default::default();
+    }
+
+    /// The index of `capped` as if its packs took over the readings `gone` and brought no word of them back. No pack does that: the layer copies the
+    /// words of a reading it changes.
+    #[cfg(test)]
+    pub(crate) fn without_readings(capped: &CappedLexicon, lm: &Lm, gone: &[&str]) -> Index {
+        let mut idx = Index::over(Arc::new(capped.index_core(lm)), capped, lm);
+        let taken = |idx: &Index, h: Hit| gone.contains(&idx.reading_names(h).join("-").as_str());
+        let dead: Vec<usize> = (0..idx.core.ents.len()).filter(|&i| taken(&idx, Hit(idx.core.ents.get(i), false))).collect();
+        let l = idx.layer.as_mut().expect("packs");
+        dead.iter().for_each(|i| l.dead_ents[i / 64] |= 1 << (i % 64));
+        idx.remake_order(lm);
+        idx
     }
 
     /// Whether `start_totals` has been asked for (tests).
@@ -2526,30 +2505,8 @@ impl Index {
         self.core.lpz.ids.get(p).copied().or_else(|| self.layer.as_ref().and_then(|l| l.lpz.extra.get(p).copied()))
     }
 
-    /// The sums over the words compatible with the unit `p` for profile slot `prof` (0 chat or none, 1 formal); `None` when there is no such word.
-    pub(crate) fn prefix_sums(&self, p: &[char], prof: usize) -> Option<PSums<'_>> {
-        let pid = self.pid(p)? as usize;
-        let t0 = self.core.lpz.tabs.get(pid);
-        let d = self.layer.as_ref().and_then(|l| l.lpz.delta.get(pid));
-        if t0.map_or(0, |t| t.n) + d.map_or(0, |t| t.n) <= 0 {
-            return None;
-        }
-        let sum = |f: fn(&PrefixTabHead) -> f64| match (t0, d) {
-            (Some(a), Some(b)) => f(a) + f(b),
-            (Some(a), None) => f(a),
-            (None, Some(b)) => f(b),
-            (None, None) => 0.0,
-        };
-        Some(PSums {
-            all: if prof == 0 { sum(|t| t.all[0]) } else { sum(|t| t.all[1]) },
-            nocls: if prof == 0 { sum(|t| t.nocls[0]) } else { sum(|t| t.nocls[1]) },
-            cls: if prof == 0 { sum(|t| t.cls[0]) } else { sum(|t| t.cls[1]) },
-            core_e: self.core.lpz.class_slice(pid),
-            layer_e: self.layer.as_ref().map_or((&[][..], &[][..]), |l| l.lpz.class_slice(pid)),
-        })
-    }
-
     /// Whether the entry's first syllable starts with `p`, and then its score.
+    #[cfg(test)]
     fn first_syllable_lp(&self, h: Hit, p: &[char]) -> Option<f64> {
         self.hsyl_ids(h).first().and_then(|s| self.syl(s)).is_some_and(|y| y.chars.starts_with(p)).then_some(h.0.lp)
     }
@@ -2557,6 +2514,7 @@ impl Index {
     /// `core_lp` for the prefix numbered `pid` (below `tabs.len()`), when it is already known whether the entry at `first` has a first
     /// syllable starting with it (`first_ok`) and whether more entries follow it on the chain (`multi`): the entries after it are tested by the
     /// leaf the chain keeps for them (`LpzCore::chain_leaf`), so no entry's reading is read.
+    #[cfg(test)]
     fn core_lp_from(&self, first: u32, first_ok: bool, multi: bool, pid: u32) -> Option<f64> {
         let c = &self.core.lpz;
         let dead = |pos: u32| self.layer.as_ref().is_some_and(|l| l.dead_ents[pos as usize / 64] >> (pos % 64) & 1 == 1);
@@ -2577,10 +2535,12 @@ impl Index {
     }
 
     /// The best score of the live core entries of the word whose best entry is at `first`, among those whose first syllable starts with `p`.
+    #[cfg(test)]
     fn core_lp(&self, first: u32, p: &[char]) -> Option<f64> {
         self.live_chain(Some(first), true).find_map(|pos| self.first_syllable_lp(Hit(self.core.ents.get(pos as usize), false), p))
     }
 
+    #[cfg(test)]
     fn layer_lp(&self, l: &IndexLayer, poss: impl Iterator<Item = u32>, p: &[char]) -> Option<f64> {
         // The layer's entries are in index order: the first match is the best.
         poss.filter_map(|i| self.first_syllable_lp(Hit(l.ents[i as usize], true), p)).next()
@@ -2588,6 +2548,7 @@ impl Index {
 
     /// The score `compat_words` gives the word with model id `wid` for the unit `p` (number `pid`): the best of its live entries whose first
     /// syllable starts with `p`; `None` when it has none.
+    #[cfg(test)]
     pub(crate) fn seen_lp(&self, wid: u32, p: &[char], pid: u32) -> Option<f64> {
         let c = &self.core.lpz;
         let mut best = None;
@@ -2637,18 +2598,16 @@ impl Index {
         matches!(self.core.rd_to_lex.all(), U32View::Cached { .. })
     }
 
-    /// Whether `seen_lp` walks a chain for the word `wid` (it has more than one entry in the core, or entries in the layer), not only the best leaf
-    /// (contract digits-plain-reuse §1 step 0; feature `pred-probe`).
-    #[cfg(feature = "pred-probe")]
-    pub(crate) fn probe_seen_walks_chain(&self, wid: u32) -> bool {
-        let multi = self.core.lpz.leaf_by_wid.get(wid as usize).is_some_and(|&v| v != LEAF_NONE && v & LEAF_MULTI != 0);
-        multi || self.layer.as_ref().is_some_and(|l| l.lpz.has_wid(wid))
+    /// Whether the word `wix` has a live entry whose first syllable the unit takes.
+    pub(crate) fn word_under(&self, wix: u32, u: &Unit) -> bool {
+        let takes = |h: Hit| self.hsyl_ids(h).first().and_then(|s| self.syl(s)).is_some_and(|y| unit_ok(u, y));
+        self.core_of_wix(wix).any(|pos| takes(Hit(self.core.ents.get(pos as usize), false))) || self.layer.as_ref().is_some_and(|l| l.lpz.of_wix(wix).any(|p| takes(Hit(l.ents[p as usize], true))))
     }
 
-    /// Whether the word `wix` has a live entry whose first syllable starts with `p`.
-    pub(crate) fn word_compat(&self, wix: u32, p: &[char]) -> bool {
-        let core = self.core.lpz.first_by_wix.get(wix as usize).filter(|&&f| f != NO_ENT).and_then(|&f| self.core_lp(f, p));
-        core.is_some() || self.layer.as_ref().is_some_and(|l| self.layer_lp(l, l.lpz.of_wix(wix), p).is_some())
+    /// Every syllable as a finished unit.
+    #[cfg(test)]
+    pub(crate) fn syllable_units(&self) -> Vec<Unit> {
+        self.core.syls.iter().chain(self.layer.iter().flat_map(|l| &l.syls)).flatten().map(|y| Unit { chars: y.chars.clone(), done: true, tone: y.tone }).collect()
     }
 
     /// The numbers of the prefixes the live entries of the word `wix` have (every prefix of the first syllable's characters), each once, pushed to `out`.

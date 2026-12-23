@@ -1023,6 +1023,7 @@ impl PlainCtx<'_> {
     }
 
     /// B(w): the back-off distribution for the word `w` with single-word term `pb` and no class mixing when either word has no class.
+    #[cfg(test)]
     pub fn base(&self, w: Option<u32>, pb: f64) -> f64 {
         if let (Some(c), Some(cv), Some(w)) = (&self.lm.classes, self.cv, w) {
             let cw = c.cls(w as usize);
@@ -1058,6 +1059,7 @@ impl PlainCtx<'_> {
     }
 
     /// Pc[cv][cw] of the context's class against the class `cw`, `None` when the context has no class.
+    #[cfg(test)]
     pub fn pc(&self, cw: usize) -> Option<f64> {
         Some(self.lm.classes.as_ref()?.pc(self.cv?, cw))
     }
@@ -3304,11 +3306,22 @@ impl Scores<'_> {
     pub(crate) fn seen(&self, k: u32, side: &SideFields, p10: f64) -> f64 {
         if k == 0 { self.unseen(Some(side), p10) } else { self.ctx.kept(k) + self.ctx.back * self.blend.pb(Some(side), p10) }
     }
+    /// The back-off term of a word, and the same with its class mixed in when the context and the word have one (`PlainCtx::base`).
+    #[inline]
+    pub(crate) fn back_off(&self, side: &SideFields, p10: f64) -> (f64, f64) {
+        let pb = self.blend.pb(Some(side), p10);
+        let row = if side.class == NO_CLASS { None } else { self.classes() };
+        (pb, row.map_or(pb, |row| self.ctx.mixed(pb, row[side.class as usize], side.emit)))
+    }
+    /// `PlainCtx::pc_row`, read once.
+    pub(crate) fn classes(&self) -> Option<&[f64]> {
+        self.row.get_or_init(|| self.ctx.pc_row()).as_deref()
+    }
     /// The probability of a word the row does not have.
     pub(crate) fn unseen(&self, side: Option<&SideFields>, p10: f64) -> f64 {
         let pb = self.blend.pb(side, p10);
         if let (Some(c), Some(x)) = (&self.ctx.lm.classes, side.filter(|x| x.class != NO_CLASS)) {
-            if let Some(row) = self.row.get_or_init(|| self.ctx.pc_row()) {
+            if let Some(row) = self.classes() {
                 return self.ctx.back * ((1.0 - c.mu) * pb + c.mu * row[x.class as usize] * x.emit);
             }
         }

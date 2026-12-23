@@ -296,7 +296,7 @@ jobs:
   # in release only (the `core` jobs) and here only the cli package's unit tests run. The core package's test files run beside this job in
   # `debug-tests`. Not checked in debug any more: the macOS-only
   # branches (the small model's Accelerate calls, learn_store.rs's macOS constants) and the two f64 goldens in engine_digits.rs that
-  # return early on Linux (row49_scores_match_the_python_golden_bit_for_bit, predict_digits_matches_the_python_golden_bit_for_bit);
+  # return early on Linux (row49_scores_match_the_python_golden, predict_digits_matches_the_python_golden_bit_for_bit);
   # all of them run in the `core` jobs (or `swift` on PRs). On PRs, runs when core=true or win=true (each step gated by its own flag).
   debug:
     needs: changes
@@ -2038,7 +2038,7 @@ jobs:
           set -x
           cargo test --release --locked -p core --lib -- tinylm:: sha256_hw:: mmap:: predidx::tests::the_fixed_input_builds_the_pinned_image
           cargo test --release --locked -p core --test mmap_rss --test asset_mode_maps --test learn_store
-          cargo test --release --locked -p core --test engine_digits -- row49_scores_match_the_python_golden_bit_for_bit predict_digits_matches_the_python_golden_bit_for_bit reorder_scores_match_the_python_golden_bit_for_bit late_inputs_in_the_engine_are_the_golden_rows
+          cargo test --release --locked -p core --test engine_digits -- row49_scores_match_the_python_golden predict_digits_matches_the_python_golden_bit_for_bit reorder_scores_match_the_python_golden late_inputs_in_the_engine_are_the_golden_rows
           cargo test --release --locked -p core --test pack_oov -- pack_oov_decode_matches_python_golden
           cargo test --release --locked -p core --test engine_auto_english -- scores_match_the_python_golden_bit_for_bit
           cargo test --release --locked -p core --test engine_mixed -- timing_english_completions

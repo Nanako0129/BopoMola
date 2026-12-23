@@ -801,7 +801,7 @@ fn digit_table_cases() {
 /// The fixed queries on an accepted table, with the digits layer's own reads of it: `p_len`, `DigitSums::build`, and a `decide` with a digit
 /// already sent (the digit context: `split_find`'s `P` run, then `choose`).
 fn digit_queries(t: &crate::digits::DigitTable, lm: &Lm, capped: &CappedLexicon) {
-    use crate::digits::{DigitSums, PlainReuse, Scorer};
+    use crate::digits::{DigitSums, Scorer};
     let ctxs = ["我", "有", "的", "", "kg", "\u{1}"];
     for m in 0..=12 {
         let _ = (t.p_len(m, false), t.p_len(m, true));
@@ -818,11 +818,11 @@ fn digit_queries(t: &crate::digits::DigitTable, lm: &Lm, capped: &CappedLexicon)
     let idx = capped.predict_index(lm);
     let (legal, words) = (capped.legal(), idx.digit_words_shared(&t.all_words()));
     let sums = DigitSums::build(t, idx, &words);
-    let sc = Scorer { table: t, lm, idx, legal: &legal, sums: &sums, starts: None, cfg: lm.scoring(crate::lm::Profile::Chat) };
+    let sc = Scorer { table: t, lm, idx, legal: &legal, sums: &sums, starts: None, cfg: lm.scoring(crate::lm::Profile::Chat), scratch: Default::default() };
     // `1` is the key of ㄅ and `8` of ㄚ: after a digit sent, the buffer reads as more digits or as the start of ㄅㄚ.
     for c in ctxs {
         for (buf, extra, closing) in [(&['1'][..], None, false), (&['1', '8'][..], None, false), (&['1', '8'][..], Some(' '), true), (&['1'][..], Some(' '), true)] {
-            let d = sc.decide(c, &['2'], buf, extra, Some(1), closing, true, Some((crate::digits::RHO, crate::digits::RHO_SYM, crate::digits::RHO_RUN)), None, false, &mut PlainReuse::default());
+            let d = sc.decide(c, &['2'], buf, extra, Some(1), closing, true, Some((crate::digits::RHO, crate::digits::RHO_SYM, crate::digits::RHO_RUN)), None, false);
             assert!(d.pick.is_some() || d.splits.is_empty());
         }
     }
