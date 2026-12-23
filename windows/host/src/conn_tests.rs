@@ -1150,7 +1150,7 @@ fn a_config_an_old_dll_cannot_take_ends_its_connection() {
     }
 }
 
-// ---- §4.3.1: the three settings do not apply ----
+// ---- §4.3.1: the four settings do not apply ----
 
 #[test]
 fn settings_that_do_not_apply_are_a_core_error_and_the_next_key_works() {

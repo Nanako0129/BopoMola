@@ -210,27 +210,39 @@ fn all_walks() -> Vec<Vec<u32>> {
     walks
 }
 
-/// Whether `text` is `shown` with the row `c` picked: `c` in place of a part of the composition, which ends at its end when the caret is there, and the rest as
-/// it was. Nothing else may be left or added, a syllable in Zhuyin or letters in front of the word least of all. Only behind finished text may `c` replace
-/// nothing (a word that goes on from it).
-fn picked(shown: &[u16], c: &[u16], at_end: bool, text: &[u16]) -> bool {
-    let finished = shown.iter().all(|u| *u >= 0x80 && !(0x3100..0x3130).contains(u));
-    let n = shown.len();
-    (0..=n).any(|i| {
-        (i..=n).filter(|j| (*j > i || (finished && i == n)) && (!at_end || *j == n)).any(|j| [&shown[..i], c, &shown[j..]].concat() == text)
-    })
+/// The composition `shown` with the row `c` picked. Unfinished input (Zhuyin, letters) gives way to `c` as a whole. In finished text `c` takes the place of as
+/// many characters as it has, or of what there is: those in front of the caret under key scheme 0, those behind it under 1, and the other side at the end
+/// where that side has none. In front of the caret, a word that goes on from what is there takes the place of only what it goes on from.
+fn picked(key_scheme: u8, shown: &[u16], caret: usize, c: &[u16]) -> Vec<u16> {
+    let (shown, c) = (String::from_utf16_lossy(shown), String::from_utf16_lossy(c));
+    let text: Vec<char> = shown.chars().collect();
+    if text.iter().any(|ch| *ch < '\u{80}' || ('\u{3100}'..'\u{3130}').contains(ch)) {
+        return c.encode_utf16().collect();
+    }
+    // The texts here have no character of two units; the candidates do.
+    check(shown.encode_utf16().count() == text.len() && caret <= text.len(), "a caret between two characters");
+    let long = c.chars().count();
+    let behind = caret == 0 || (key_scheme == 1 && caret < text.len());
+    let most = long.min(caret);
+    let goes_on = (1..=most).rev().find(|n| c.chars().zip(&text[caret - n..caret]).all(|(a, b)| a == *b));
+    let (from, to) = if behind { (caret, text.len().min(caret + long)) } else { (caret - goes_on.unwrap_or(most), caret) };
+    [text[..from].iter().collect(), c, text[to..].iter().collect::<String>()].concat().encode_utf16().collect()
 }
 
 #[test]
-fn a_picked_row_replaces_a_part_and_leaves_the_rest() {
-    let p = |shown: &str, c: &str, at_end: bool, text: &str| {
+fn a_picked_row_replaces_the_word_at_the_caret() {
+    let p = |scheme: u8, shown: &str, caret: usize, c: &str| {
         let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-        picked(&w(shown), &w(c), at_end, &w(text))
+        String::from_utf16_lossy(&picked(scheme, &w(shown), caret, &w(c)))
     };
-    check(p("你好", "號", true, "你號") && p("你好", "擬好", true, "擬好") && p("ㄅㄚ", "爸", true, "爸") && p("yi", "已", true, "已"), "the word at the end");
-    check(p("你好", "擬", false, "擬好") && p("測試", "是", true, "測試是"), "the word before the caret, and one that goes on");
-    check(!p("ㄅㄚ", "爸", true, "ㄅㄚ爸") && !p("yi", "已", true, "yi已") && !p("`", "，", true, "`，"), "what it was typed with stays");
-    check(!p("你好", "擬", true, "擬好") && !p("你好", "號", true, "我號") && !p("你好", "號", true, "你號號"), "another place, another rest, twice");
+    for scheme in [0, 1] {
+        check(p(scheme, "ㄅㄚ", 2, "爸") == "爸" && p(scheme, "yi", 2, "已") == "已" && p(scheme, "`", 1, "，") == "，", "what it was typed with goes");
+        check(p(scheme, "你好", 2, "號") == "你號" && p(scheme, "你好", 2, "擬好") == "擬好", "the word at the end");
+        check(p(scheme, "你", 1, "你是") == "你是" && p(scheme, "你好", 2, "你好嗎") == "你好嗎", "a word that goes on");
+        check(p(scheme, "你好", 2, "好像") == "你好像" && p(scheme, "你好", 2, "好好") == "你好好", "one that goes on from the last character");
+        check(p(scheme, "你好", 0, "擬") == "擬好" && p(scheme, "你好", 2, "𠊎") == "你𠊎", "the caret in front, a character of two units");
+    }
+    check(p(0, "你好", 1, "擬") == "擬好" && p(1, "你好", 1, "號") == "你號", "the caret in the middle");
 }
 
 /// What the walks of one run came by.
@@ -271,10 +283,8 @@ fn shown_is_picked(runs: &[Settings], walks: &[Vec<u32>]) -> Vec<Reached> {
                     for walk in walks {
                         let keys = [word.clone(), walk.clone()].concat();
                         let (shown, sent, inside) = screens.typed_inside(&keys);
-                        // The word goes in at the caret: at the end of the text, or somewhere before it once the caret was moved.
-                        let at_end = inside.1 as usize == inside.0.len();
-                        let before = inside.0.clone();
-                        let holds = |text: &[u16], c: &[u16]| picked(&before, c, at_end, text);
+                        let (before, caret) = (inside.0.clone(), inside.1 as usize);
+                        let holds = |text: &[u16], c: &[u16]| picked(s.key_scheme, &before, caret, c) == text;
                         let total = inside.4;
                         if !seen.insert(inside) {
                             continue;
@@ -321,7 +331,7 @@ fn shown_is_picked(runs: &[Settings], walks: &[Vec<u32>]) -> Vec<Reached> {
     reached.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
-// ---- the three settings follow the owner (§4.3.1) ----
+// ---- the four settings follow the owner (§4.3.1) ----
 
 struct Session(#[allow(dead_code)] MutexGuard<'static, ()>);
 
@@ -417,7 +427,7 @@ fn user(symbol_menu: bool, candidate_vertical: bool) -> Settings {
 }
 
 #[test]
-fn the_three_settings_follow_the_owner() {
+fn the_four_settings_follow_the_owner() {
     let _s = session();
     engine::apply_settings_in_place(&user(true, false));
     let new = Conn::new(WireVer::V19);
@@ -551,7 +561,7 @@ fn a_failure_before_a_key_is_an_error_and_the_next_key_applies_again() {
     for ver in OLD_VERS {
         let (old, new) = (Conn::new(ver), Conn::new(WireVer::V19));
         for (to, from, want) in [(old, new, for_old(old.ver)), (new, old, MENU_HORIZONTAL)] {
-            // The three settings themselves.
+            // The four settings themselves.
             from.keys("s u 3");
             probe::FAIL_OWNER_SETTINGS.store(true, Ordering::SeqCst);
             let o = to.raw(chr('s'));
