@@ -2965,7 +2965,7 @@ impl Lexicon {
     /// Gives the toneless index up: it is freed once nobody reads it, and the next lookup builds it again (the same index, so an engine sharing
     /// this lexicon only pays the time).
     pub(crate) fn drop_toneless(&self) {
-        *self.toneless.lock().unwrap_or_else(PoisonError::into_inner) = TonelessCell::default();
+        let _freed_after_the_lock = std::mem::take(&mut *self.toneless.lock().unwrap_or_else(PoisonError::into_inner));
     }
     pub(crate) fn reading_key_names(&self, r: usize) -> Vec<String> {
         let names = self.syl_names();
