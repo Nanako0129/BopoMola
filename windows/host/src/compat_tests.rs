@@ -210,6 +210,29 @@ fn all_walks() -> Vec<Vec<u32>> {
     walks
 }
 
+/// Whether `text` is `shown` with the row `c` picked: `c` in place of a part of the composition, which ends at its end when the caret is there, and the rest as
+/// it was. Nothing else may be left or added, a syllable in Zhuyin or letters in front of the word least of all. Only behind finished text may `c` replace
+/// nothing (a word that goes on from it).
+fn picked(shown: &[u16], c: &[u16], at_end: bool, text: &[u16]) -> bool {
+    let finished = shown.iter().all(|u| *u >= 0x80 && !(0x3100..0x3130).contains(u));
+    let n = shown.len();
+    (0..=n).any(|i| {
+        (i..=n).filter(|j| (*j > i || (finished && i == n)) && (!at_end || *j == n)).any(|j| [&shown[..i], c, &shown[j..]].concat() == text)
+    })
+}
+
+#[test]
+fn a_picked_row_replaces_a_part_and_leaves_the_rest() {
+    let p = |shown: &str, c: &str, at_end: bool, text: &str| {
+        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        picked(&w(shown), &w(c), at_end, &w(text))
+    };
+    check(p("你好", "號", true, "你號") && p("你好", "擬好", true, "擬好") && p("ㄅㄚ", "爸", true, "爸") && p("yi", "已", true, "已"), "the word at the end");
+    check(p("你好", "擬", false, "擬好") && p("測試", "是", true, "測試是"), "the word before the caret, and one that goes on");
+    check(!p("ㄅㄚ", "爸", true, "ㄅㄚ爸") && !p("yi", "已", true, "yi已") && !p("`", "，", true, "`，"), "what it was typed with stays");
+    check(!p("你好", "擬", true, "擬好") && !p("你好", "號", true, "我號") && !p("你好", "號", true, "你號號"), "another place, another rest, twice");
+}
+
 /// What the walks of one run came by.
 #[derive(Clone, Copy, Default, Debug)]
 struct Reached {
@@ -250,7 +273,8 @@ fn shown_is_picked(runs: &[Settings], walks: &[Vec<u32>]) -> Vec<Reached> {
                         let (shown, sent, inside) = screens.typed_inside(&keys);
                         // The word goes in at the caret: at the end of the text, or somewhere before it once the caret was moved.
                         let at_end = inside.1 as usize == inside.0.len();
-                        let holds = |text: &[u16], c: &[u16]| if at_end { text.ends_with(c) } else { text.windows(c.len()).any(|w| w == c) };
+                        let before = inside.0.clone();
+                        let holds = |text: &[u16], c: &[u16]| picked(&before, c, at_end, text);
                         let total = inside.4;
                         if !seen.insert(inside) {
                             continue;
