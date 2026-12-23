@@ -400,25 +400,41 @@ fn row_job_if_any(e: &mut Engine) -> Option<PredJob> {
     e.take_pred_job()
 }
 
-/// A pick from the prediction row can send the front too (`apply_pred_at`), and it closes its call before it plans the next row.
+/// A pick from the prediction row or from the candidate window can send the front too (`apply_pred_at`), and it closes its call before it plans the next
+/// row.
 #[test]
 fn a_pick_that_sends_the_front_drops_the_rows_and_orders_the_next_one() {
     let _one = alone();
-    let mut e = app();
-    let m = model(&e);
-    e.set_key_scheme(1).unwrap();
-    for syl in long_text().iter().take(MS_MAX_SYLLABLES) {
-        press(&mut e, &keys_of(syl));
+    for window in [false, true] {
+        let from = if window { "the candidate window" } else { "the row" };
+        let mut e = app();
+        let m = model(&e);
+        e.set_key_scheme(1).unwrap();
+        for syl in long_text().iter().take(MS_MAX_SYLLABLES) {
+            press(&mut e, &keys_of(syl));
+        }
+        press(&mut e, &[symbol('ㄇ'), symbol('ㄧ'), symbol('ㄥ')]);
+        let o = if window {
+            let o = press(&mut e, &[k(KeyKind::Down)]);
+            assert!(e.cands.is_some(), "premise: the window is open");
+            o
+        } else {
+            let r = row_job(&mut e).run();
+            e.apply_pred_job(r).unwrap().expect("the row")
+        };
+        fill(&m);
+        let epoch = m.pred_epoch();
+        let word = if window { "明顯" } else { "明天" };
+        let i = o.candidates.iter().position(|w| w == word).unwrap_or_else(|| panic!("premise: {word} in {:?}", o.candidates));
+        let o = e.pick(i).unwrap().unwrap();
+        assert!(!o.commit.is_empty() && !o.preedit.is_empty(), "premise: the front is sent, the rest stays");
+        assert!(m.pred_epoch() > epoch, "a pick from {from} that sent the front: the epoch moved");
+        assert_gone(&m, &format!("a pick from {from} that sent the front"));
+        match row_job_if_any(&mut e) {
+            Some(job) => assert!(!window && job.run().model_scored(), "the row planned by the pick from the row is ordered by the model"),
+            None => assert!(window, "premise: only the pick from the window, whose word ends the typing, plans no row"),
+        }
     }
-    press(&mut e, &[symbol('ㄇ'), symbol('ㄧ'), symbol('ㄥ')]);
-    let r = row_job(&mut e).run();
-    let o = e.apply_pred_job(r).unwrap().expect("the row");
-    fill(&m);
-    let i = o.candidates.iter().position(|w| w == "明天").unwrap_or_else(|| panic!("premise: 明天 in {:?}", o.candidates));
-    let o = e.pick(i).unwrap().unwrap();
-    assert!(!o.commit.is_empty() && !o.preedit.is_empty(), "premise: the front is sent, the rest stays");
-    assert_gone(&m, "a pick that sent the front");
-    assert!(row_job(&mut e).run().model_scored(), "the row planned by the pick is ordered by the model");
 }
 
 // ---------- the chained next-word row ----------
