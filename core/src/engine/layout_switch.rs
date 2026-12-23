@@ -52,7 +52,7 @@ engine_fields! {
         word_boost_on word_boost_value rerank_on rerank_level learn_guard rerank_pool english english_raw_preedit english_overwrite
         english_key_order english_reversal_guard ascii auto_on auto_table auto_params fuzzy tone3 digit_table mixed mixed_bonus en_index en_complete
         digit_cache digit_reuse en_table en_words dtrace reorder run_reorder digit_reorder_zhuyin_first rho_comp ltrace decodes shuangpin_scheme
-        table_thread;
+        table_thread full_width_keys;
     // `clear_all` resets it (`pinyin` but for its `front`).
     cleared:
         path unigram_spans syls cursor pend pend_tone backtick_leader punct_popup pend_prev fixed display cands pred pred_sel pred_chain pred_gen

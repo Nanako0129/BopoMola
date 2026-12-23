@@ -40,6 +40,10 @@ impl Rng {
     fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
         &of[self.below(of.len())]
     }
+    /// A generator of its own for the row `name` of a table: what it gives depends on nothing but the two, so another row moves no draw of this one.
+    fn named(seed: u64, name: &str) -> Rng {
+        Rng(name.bytes().fold(seed, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)))
+    }
 }
 
 // ---- engines ----
@@ -141,6 +145,7 @@ const SETTINGS: &[(&str, u32, &[u32], fn(&mut Engine, u32))] = &[
     ("symbol_menu", 0, &[1], |e, v| drop(e.set_symbol_menu_enabled(v == 1).unwrap())),
     ("key_scheme", 0, &[1, 2], |e, v| drop(e.set_key_scheme(v).unwrap().unwrap())),
     ("vertical_expand", 0, &[1], |e, v| drop(e.set_vertical_expand(v == 1).unwrap())),
+    ("full_width_keys", 1, &[0], |e, v| drop(e.set_full_width_keys(v == 1).unwrap())),
     ("punct_layout", 0, &[1, 2, 3], |e, v| drop(e.set_punct_layout(v).unwrap().unwrap())),
     ("full_width", 0, &[1], |e, v| drop(e.set_full_width(v == 1).unwrap())),
     ("half_punct", 0, &[HALF_PUNCT_ALL_MASK, 0x155_5555], |e, v| drop(e.set_half_punct(v).unwrap().unwrap())),
@@ -177,9 +182,22 @@ fn setting(which: &str) -> usize {
 }
 
 impl Settings {
-    /// Each setting off its usual value one time in four.
+    /// Each setting off its usual value one time in four. One number of `rng` for all of them, and a generator per row: a new setting in the table
+    /// leaves the values of the others and all that is drawn afterwards as they were, or the seeds in `EXPECT` would stand for other lives.
     fn draw(rng: &mut Rng) -> Settings {
-        Settings(SETTINGS.iter().map(|s| if rng.chance(25) { *rng.pick(s.2) } else { s.1 }).collect())
+        let seed = rng.next();
+        let of = |s: &(&str, u32, &[u32], fn(&mut Engine, u32))| {
+            let mut row = Rng::named(seed, s.0);
+            if row.chance(25) { *row.pick(s.2) } else { s.1 }
+        };
+        Settings(SETTINGS.iter().map(of).collect())
+    }
+    /// Which setting changes in the middle of the typing, and a value for it off the usual one: the row with the highest number, again one draw of
+    /// `rng`. A new row takes some of these changes over and moves nothing else.
+    fn draw_one(rng: &mut Rng) -> (usize, u32) {
+        let seed = rng.next();
+        let (i, s) = SETTINGS.iter().enumerate().max_by_key(|(_, s)| Rng::named(seed, s.0).next()).unwrap();
+        (i, *Rng::named(!seed, s.0).pick(s.2))
     }
     fn get(&self, which: &str) -> u32 {
         self.0[setting(which)]
@@ -365,8 +383,8 @@ fn typing(rng: &mut Rng, layout: Layout, now: &mut Settings, n: usize) -> Vec<Ac
             16 => acts.push(Act::Symbol(*rng.pick(&["「", "→", "℃", "@"]))),
             17 => acts.push(Act::Reset(*rng.pick(&[ResetMode::Commit, ResetMode::Discard, ResetMode::CommitFinished]))),
             18 => {
-                let i = rng.below(SETTINGS.len());
-                now.0[i] = if now.0[i] != SETTINGS[i].1 { SETTINGS[i].1 } else { *rng.pick(SETTINGS[i].2) };
+                let (i, off) = Settings::draw_one(rng);
+                now.0[i] = if now.0[i] != SETTINGS[i].1 { SETTINGS[i].1 } else { off };
                 acts.push(Act::Set(i, now.0[i]));
             }
             _ if rng.chance(20) => acts.push(Act::Trim),
@@ -1144,7 +1162,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("left_cut", Expect::Same(&[10025], "goes with the left text, which the next key clears again")),
     ("recur", Expect::Noticed(10004)),
     ("recur_gen", Expect::Same(&[10004, 10024], "a version number in the tags of the decode caches, which the switch empties")),
-    ("paused", Expect::Same(&[1, 11], "the next key on an empty composition clears it")),
+    ("paused", Expect::Same(&[0, 3], "the next key on an empty composition clears it")),
     ("sinit", Expect::Noticed(10028)),
     ("guard_skips", Expect::Noticed(10026)),
     ("fuzzy_skips", Expect::Noticed(10027)),
@@ -1161,19 +1179,19 @@ const EXPECT: &[(&str, Expect)] = &[
     ("run", Expect::Noticed(10014)),
     ("run_ascii", Expect::Noticed(10029)),
     ("run_rev", Expect::Noticed(10030)),
-    ("drun", Expect::Noticed(28)),
+    ("drun", Expect::Noticed(24)),
     ("last_digits", Expect::Same(&[10018, 10019], "the next key takes or resets it before anything reads it")),
     ("late", Expect::Noticed(10016)),
     ("late_in", Expect::Same(&[10017], "the next key takes or resets it before anything reads it")),
     ("reread", Expect::Same(&[10018], "names a unit of a composition that is gone, and the next key takes it")),
     ("reread_in", Expect::Empty("the key that takes it gives it back or drops it before it returns")),
-    ("flypy", Expect::Noticed(3)),
-    ("pinyin", Expect::Noticed(11)),
+    ("flypy", Expect::Noticed(15)),
+    ("pinyin", Expect::Noticed(5)),
     ("zhuyin_caches", Expect::Same(&[10007, 10018], "tagged with all it was worked out from, so a hit is right and a miss is thrown away; reset for the memory")),
-    ("flypy_cache", Expect::Same(&[3, 9], "tagged like `zhuyin_caches`")),
+    ("flypy_cache", Expect::Same(&[15, 27], "tagged like `zhuyin_caches`")),
     ("layout", Expect::Noticed(10000)),
     ("shuangpin_fkb", Expect::Noticed(10003)),
-    ("pattern_index", Expect::Noticed(5)),
+    ("pattern_index", Expect::Noticed(41)),
     ("up_run", Expect::Same(&[10022], "every other key drops it, and it names the units and the cursor it is about")),
     ("left_fresh", Expect::Same(&[10024], "the left text it speaks for is gone, so keeping it and clearing it come to the same")),
     ("commit_out", Expect::Empty("the key or pick that sets it takes it into its output")),
@@ -1183,7 +1201,7 @@ const EXPECT: &[(&str, Expect)] = &[
     ("forgot", Expect::Same(&[10023], "the next key takes or resets it before anything reads it")),
     ("cap", Expect::Empty("the key or pick that takes the snapshot uses it up")),
     ("free", Expect::Same(&[10007, 10018], "read only with a composition, and the first decode of one writes it again")),
-    ("d_reuse", Expect::Same(&[28, 62], "the first key of a digit run empties it")),
+    ("d_reuse", Expect::Same(&[10018, 10027], "the first key of a digit run empties it")),
     ("pred_dirty", Expect::Empty("the key or pick that sets it uses it up")),
     ("space_hold", Expect::Empty("set only around the inner handling of one Space")),
     ("space_english", Expect::Same(&[10012, 10021], "reset before the one place that reads it")),
@@ -1191,8 +1209,8 @@ const EXPECT: &[(&str, Expect)] = &[
     ("split", Expect::Noticed(10021)),
     ("auto_point", Expect::Noticed(10011)),
     ("auto_event", Expect::Noticed(10012)),
-    ("noop", Expect::Same(&[2, 13], "the next key takes or resets it before anything reads it")),
-    ("eaten", Expect::Same(&[100], "the next key takes or resets it before anything reads it")),
+    ("noop", Expect::Same(&[6, 37], "the next key takes or resets it before anything reads it")),
+    ("eaten", Expect::Same(&[292], "the next key takes or resets it before anything reads it")),
     ("depth", Expect::Empty("back at 0 when a key returns")),
     ("d_shown", Expect::Noticed(10016)),
     ("d_emitted", Expect::Noticed(10016)),
