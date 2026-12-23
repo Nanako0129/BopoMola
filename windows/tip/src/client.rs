@@ -4106,3 +4106,7 @@ mod pending_key_tests {
         drop(msg);
     }
 }
+
+#[cfg(test)]
+#[path = "client_state_tests.rs"]
+mod client_state_tests;
