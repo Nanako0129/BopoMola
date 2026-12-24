@@ -1219,6 +1219,11 @@ def sandbox(e):
     user_systemd = shutil.which("systemd-run") and subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode in (0, 1) \
         and subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0
     user = pwd.getpwuid(os.getuid()).pw_name
+    try:
+        with open("/sys/module/apparmor/parameters/enabled") as f:
+            apparmor = f.read().strip() == "Y"
+    except OSError:
+        apparmor = False
     own_mounts = ["sudo", "-n", "unshare", "--mount", "sudo", "-n", "-u", user]
     own_root = ["sudo", "-n", "unshare", "--mount", "sh", "-c", OTHER_ROOT, "sh", f"{os.getuid()}:{os.getgid()}"]
     for tag, unit, inner, want in [
@@ -1232,6 +1237,9 @@ def sandbox(e):
             continue
         if inner and subprocess.run(inner + ["true"], capture_output=True).returncode != 0:
             skip(f"sandbox {tag}", "no passwordless sudo to make a mount namespace")
+            continue
+        if unit.endswith(".parallel") and not apparmor:
+            skip(f"sandbox {tag}", "no AppArmor on this machine: a peer without a label is refused")
             continue
         got, why = run_probe(["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}-{os.getpid()}"] + inner, e)
         check(f"sandbox {tag}: the peer is {want}", got == want, repr((got, why)))

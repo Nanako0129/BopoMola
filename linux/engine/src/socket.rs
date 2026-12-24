@@ -374,8 +374,13 @@ pub fn cgroup_sandboxed(cgroup: &str, confined: impl FnOnce() -> bool) -> bool {
 /// cannot be read counts as confined.
 #[cfg(target_os = "linux")]
 fn snap_confines(pid: i32) -> bool {
-    let free = |label: String| apparmor_free(&label);
-    !same_mounts(pid) && !(same_root(pid) && std::fs::read_to_string(format!("/proc/{pid}/attr/current")).is_ok_and(free))
+    let label = std::fs::read_to_string(format!("/proc/{pid}/attr/current")).ok();
+    confined_by(same_mounts(pid), same_root(pid), label.as_deref())
+}
+
+/// The rule of `snap_confines`; `label` is `None` when it cannot be read.
+pub fn confined_by(same_mounts: bool, same_root: bool, label: Option<&str>) -> bool {
+    !(same_mounts || same_root && label.is_some_and(apparmor_free))
 }
 
 /// An AppArmor label (`/proc/<pid>/attr/current`) under which nothing is refused. Any other text, another security module's too, is not one.
@@ -555,11 +560,23 @@ mod tests {
     }
 
     #[test]
+    fn who_a_snap_confines() {
+        let (free, enforced) = (Some("snap.nvim.nvim (complain)\n"), Some("snap.firefox.firefox (enforce)\n"));
+        for label in [free, enforced, None] {
+            assert!(!confined_by(true, true, label) && !confined_by(true, false, label), "the engine's own mounts: {label:?}");
+            assert!(confined_by(false, false, label), "another root: {label:?}");
+        }
+        assert!(!confined_by(false, true, free), "a classic snap with mounts of its own");
+        assert!(confined_by(false, true, enforced), "a strict snap that reached the system's root");
+        assert!(confined_by(false, true, None), "no label to be read");
+    }
+
+    #[test]
     fn apparmor_labels() {
         for free in ["unconfined", "unconfined\n", "snap.nvim.nvim (complain)", "snap.nvim.nvim (complain)\n", "vscode (unconfined)\0"] {
             assert!(apparmor_free(free), "{free:?}");
         }
-        for not in ["", "\n", "snap.firefox.firefox (enforce)\n", "snap.a.a (kill)", "a//&b (mixed)", "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\0", "(complain) (enforce)"] {
+        for not in ["", "\n", "snap.firefox.firefox (enforce)\n", "snap.a.a (kill)", "a//&b (mixed)", "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\0", "x (complain) (enforce)", "x (unconfined) (enforce)\n", "a (user)", "a (prompt)", "not unconfined"] {
             assert!(!apparmor_free(not), "{not:?}");
         }
     }
