@@ -446,6 +446,24 @@ fn alive(pidfd: &OwnedFd) -> bool {
     (unsafe { libc::poll(&mut p, 1, 0) }) == 0
 }
 
+/// Whether the root folder of `pid` holds `/.flatpak-info`. The root is opened first and the file looked up in it: a process whose first thread has
+/// ended while others run shows no root any more, and a path through it fails with the same "not found" as a missing file.
+#[cfg(target_os = "linux")]
+fn flatpak_marked(pid: i32) -> io::Result<bool> {
+    let c = CString::new(format!("/proc/{pid}/root"))?;
+    // SAFETY: a valid C string; the descriptor is owned below.
+    let root = owned(unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) })?;
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: a live directory descriptor, a valid C string and room for one `stat`, which is not read.
+    if unsafe { libc::fstatat(root.as_raw_fd(), c".flatpak-info".as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+        return Ok(true);
+    }
+    match io::Error::last_os_error() {
+        e if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        e => Err(e),
+    }
+}
+
 /// The sandbox check of §2.1 item 5 on the connected socket `fd` whose peer is `pid`: `/proc/<pid>/root/.flatpak-info` exists,
 /// or `/proc/<pid>/cgroup` names a Flatpak scope, or a Snap one of a process that the snap confines (`snap_confines`). The pid is used for nothing else and never recorded.
 #[cfg(target_os = "linux")]
@@ -454,9 +472,9 @@ pub fn sandbox(fd: RawFd, pid: i32) -> Sandbox {
         return Sandbox::Unknown;
     }
     let Some(pidfd) = peer_pidfd(fd, pid) else { return Sandbox::Unknown };
-    let verdict = match std::fs::symlink_metadata(format!("/proc/{pid}/root/.flatpak-info")) {
-        Ok(_) => Sandbox::Yes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::read_to_string(format!("/proc/{pid}/cgroup")) {
+    let verdict = match flatpak_marked(pid) {
+        Ok(true) => Sandbox::Yes,
+        Ok(false) => match std::fs::read_to_string(format!("/proc/{pid}/cgroup")) {
             Ok(t) if cgroup_sandboxed(&t, || snap_confines(pid)) => Sandbox::Yes,
             Ok(_) => Sandbox::No,
             Err(_) => Sandbox::Unknown,

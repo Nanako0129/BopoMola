@@ -1181,9 +1181,16 @@ PROBE = ("import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv
          "print('served' if len(b)==16 and b[6]==0x81 else 'closed')\n")
 
 
-def run_probe(prefix, e):
+# PROBE from a second thread, after the first one has ended: /proc/<pid>/root of such a process shows nothing.
+LEADERLESS = ("import ctypes,os,platform,sys,threading,time\ncode=sys.argv.pop(1)\n"
+              "def rest():\n for _ in range(500):\n  if 'State:\\tZ' in open('/proc/%d/status'%os.getpid()).read(): break\n  time.sleep(0.01)\n"
+              " else: os._exit(3)\n exec(code,{})\n sys.stdout.flush()\n os._exit(0)\n"
+              "threading.Thread(target=rest).start()\nctypes.CDLL(None).syscall(60 if platform.machine()=='x86_64' else 93, 0)\n")
+
+
+def run_probe(prefix, e, code=(PROBE,)):
     try:
-        r = subprocess.run(prefix + [sys.executable, "-c", PROBE, e.sock, hello().hex()], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(prefix + [sys.executable, "-c", *code, e.sock, hello().hex()], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as x:
         return None, repr(x)
     return r.stdout.strip(), (r.returncode, r.stderr.strip()[-300:])
@@ -1200,6 +1207,8 @@ def sandbox(e):
     Rust unit test socket::tests::a_peer_that_has_ended_is_unknown: from here a closed and an unanswered gone peer look alike."""
     if not LINUX:
         return skip("sandbox peers", "Linux only")
+    got, why = run_probe([], e, (LEADERLESS, PROBE))
+    check("a peer whose first thread has ended cannot be checked and is closed", got == "closed", repr((got, why)))
     run = os.path.dirname(os.path.dirname(e.sock))
     if shutil.which("bwrap"):
         info = os.path.join(TMP, "flatpak-info")
@@ -1216,6 +1225,15 @@ def sandbox(e):
             check("sandbox (a): a peer with /.flatpak-info is closed", got == "closed", repr((got, why)))
     else:
         skip("sandbox (a) bwrap /.flatpak-info", "bwrap is not installed")
+    # The same without bwrap, which many machines do not let make a user namespace.
+    for tag, script, want in [("a root of its own without /.flatpak-info", OTHER_ROOT, "served"),
+                              ("(a) a root of its own with /.flatpak-info", OTHER_ROOT.replace("exec chroot", ": > /mnt/.flatpak-info; exec chroot"), "closed")]:
+        prefix = ["sudo", "-n", "unshare", "--mount", "sh", "-c", script, "sh", f"{os.getuid()}:{os.getgid()}"]
+        if not shutil.which("sudo") or subprocess.run(prefix + ["true"], capture_output=True).returncode != 0:
+            skip(f"sandbox {tag}", "no passwordless sudo to make a root folder")
+            continue
+        got, why = run_probe(prefix, e)
+        check(f"sandbox {tag}: the peer is {want}", got == want, repr((got, why)))
     user_systemd = shutil.which("systemd-run") and subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode in (0, 1) \
         and subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0
     user = pwd.getpwuid(os.getuid()).pw_name
