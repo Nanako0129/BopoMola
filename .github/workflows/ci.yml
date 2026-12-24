@@ -1907,6 +1907,11 @@ jobs:
       - name: Linux release repository security checks (Python)
         run: python3 -m unittest tools/test_linux_release_workflow.py
 
+      # docs/spec/release-and-ci.md §6: no step of any workflow puts the content of a file on a command line (Linux takes 128 KiB
+      # per argument), and the release steps that publish a file run with one over that size against a fake gh.
+      - name: Workflow argument size checks (Python)
+        run: python3 -m unittest tools/test_check_workflow_argv.py
+
       # docs/spec/lexicon-and-packs.md §13: the offline anime meme quotes pack builder (8-pack dedup, control/bidi hygiene,
       # type (c) lexicon rule, byte determinism, and shipped acgmeme-add.tsv/acgmeme.json integrity).
       - name: Anime meme quotes pack builder (Python)
