@@ -8756,7 +8756,7 @@ mod tests {
         for (wrote, handled) in [(true, true), (true, false), (false, true), (false, false)] {
             let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 100 });
             p.reap_result = ReapResult::NoPending;
-            p.send_reply = Reply::Out(Out { handled, ..out_with("他", if handled { "ㄗ" } else { "" }, -1, 0, vec![]) });
+            p.send_reply = Reply::Out(Out { handled, ..out_with(if handled { "ㄗ" } else { "" }, "他", -1, 0, vec![]) });
             p.doc_apply_err = Some(ApplyError { hr: 0x8000_4005, wrote });
             let res = process_next_key_during_pending(&mut p, 0x42, Mods::default(), false, 200);
             assert!(matches!(res, NextKeyOutcome::Aborted { eaten } if eaten == (wrote && handled)), "wrote {wrote}, handled {handled}");
