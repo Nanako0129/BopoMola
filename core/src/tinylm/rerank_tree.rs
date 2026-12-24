@@ -1,7 +1,7 @@
 //! docs/spec/semantic-rerank.md §2.4: the rows the last rerank calls computed, kept so that one more key computes only the new characters.
 //!
 //! The candidates of a call are the paths of one prefix tree over (context key + candidate). A row of the model depends only on the tokens before it
-//! and its position, and every product is row-independent on `Backend::Plain`, so a kept row is the number a fresh call would compute: the scores are
+//! and its position, and every product is row-independent on `Backend::Plain`, so there a kept row is the number a fresh call would compute: the scores are
 //! bit for bit those of `rerank_ll_with`. Apple's Accelerate path keeps its own way (`rerank_ll`): its products can round differently with the row count.
 //!
 //! docs/spec/privacy.md §5.2: the tree goes with the left text exactly as the prediction row's kept prefix does (`TinyLm::forget_pred_prefix`), and
@@ -10,8 +10,8 @@ use super::*;
 
 /// A sentence split by punctuation is scored in several calls per key, each with its own context: the rows of this many calls stay.
 const KEEP_CALLS: u64 = 4;
-/// Above this many rows (16 KiB each for the shipped model) only the last call's stay.
-const MAX_NODES: usize = 256;
+/// The most rows kept between calls (34 KiB each for the shipped model). When the kept rows and a call's new ones are more, only that call's stay.
+const MAX_NODES: usize = 128;
 const ROOT: usize = usize::MAX;
 
 /// One token at one position after one exact prefix. Parents always come before their children in `RerankTree::nodes`.
@@ -27,18 +27,45 @@ struct Node {
     next: Vec<(u32, f64)>,
 }
 
-/// Holds input text (token ids), so no `Debug`; the ids are overwritten before the memory is given back.
+/// Holds input text (token ids, and rows the text can be looked up from), so no `Debug`; all of it is overwritten before the memory is given back.
 pub(super) struct RerankTree {
-    nodes: Vec<Node>,
+    /// Boxed: a growing or compacting list moves the pointers and leaves no copy of a token behind.
+    nodes: Vec<Box<Node>>,
     call: u64,
     epoch: u64,
 }
 
+impl Node {
+    /// Adds to `next`; a full list is moved by hand, so that the old one is overwritten before it is given back.
+    fn remember(&mut self, token: u32, log_p: f64) {
+        if self.next.len() == self.next.capacity() {
+            let mut grown = Vec::with_capacity((2 * self.next.len()).max(4));
+            grown.extend_from_slice(&self.next);
+            wipe_next(&mut self.next);
+            self.next = grown;
+        }
+        self.next.push((token, log_p));
+    }
+
+    /// The K and V of layer 0 follow from the token, its position and the public weights alone, so the rows go as well as the ids.
+    fn wipe(&mut self) {
+        self.token = 0;
+        self.kv.fill(0.0);
+        self.hidden.fill(0.0);
+        wipe_next(&mut self.next);
+        // The zeros are written even though the memory is freed right after.
+        std::hint::black_box((&self.token, &self.kv, &self.hidden));
+    }
+}
+
+fn wipe_next(next: &mut [(u32, f64)]) {
+    next.fill((0, 0.0));
+    std::hint::black_box(next);
+}
+
 impl Drop for Node {
     fn drop(&mut self) {
-        self.token = 0;
-        self.next.fill((0, 0.0));
-        std::hint::black_box((&self.token, &self.next));
+        self.wipe();
     }
 }
 
@@ -70,14 +97,14 @@ impl RerankTree {
         let mut at = ROOT;
         let path = tokens.iter().map(|&token| {
             at = self.child(at, token).unwrap_or_else(|| {
-                self.nodes.push(Node {
+                self.nodes.push(Box::new(Node {
                     parent: at,
                     token,
                     last_call: 0,
                     kv: Box::default(),
                     hidden: Box::default(),
                     next: Vec::new(),
-                });
+                }));
                 self.nodes.len() - 1
             });
             self.nodes[at].last_call = self.call;
@@ -95,7 +122,8 @@ impl RerankTree {
         path
     }
 
-    fn drop_old(&mut self) {
+    /// Before the rows of this call (whose nodes are `paths`) are computed, so the old and the new ones are never in memory together above the limit.
+    fn drop_old(&mut self, paths: &mut [Vec<usize>]) {
         let keep = if self.nodes.len() > MAX_NODES {
             1
         } else {
@@ -121,12 +149,23 @@ impl RerankTree {
                 n.parent = moved[n.parent];
             }
         }
+        paths.iter_mut().flatten().for_each(|n| *n = moved[*n]);
+    }
+
+    /// One call alone can need more rows than are kept: the first ones stay, which hold every parent of theirs.
+    fn drop_excess(&mut self) {
+        self.nodes.truncate(MAX_NODES);
     }
 }
 
 impl TinyLm {
-    /// `rerank_ll_with` on the default backend, computing only what the last calls did not.
-    pub(super) fn rerank_ll_kept(&self, cands: &[&str], k: &str) -> Result<Vec<f64>, TinyLmError> {
+    /// `rerank_ll_with`, computing only what the last calls did not. The same bits only where a row of `be` does not depend on the row count.
+    pub(super) fn rerank_ll_kept(
+        &self,
+        be: Backend,
+        cands: &[&str],
+        k: &str,
+    ) -> Result<Vec<f64>, TinyLmError> {
         let seqs = cands
             .iter()
             .map(|c| self.sequence(k, c))
@@ -144,8 +183,8 @@ impl TinyLm {
             .unwrap_or_else(|| RerankTree::new(epoch));
         tree.sync(epoch);
         tree.call += 1;
-        let ll = self.score_tree(&mut tree, &seqs, scratch);
-        tree.drop_old();
+        let ll = self.score_tree(be, &mut tree, &seqs, scratch);
+        tree.drop_excess();
         scratch.tree = Some(tree);
         Ok(ll)
     }
@@ -158,13 +197,13 @@ impl TinyLm {
 
     fn score_tree(
         &self,
+        be: Backend,
         tree: &mut RerankTree,
         seqs: &[(Vec<u32>, usize)],
         scratch: &mut Scratch,
     ) -> Vec<f64> {
-        let first_new = tree.nodes.len();
         // The last token of a sequence predicts nothing, so it needs no row.
-        let paths: Vec<Vec<usize>> = seqs
+        let mut paths: Vec<Vec<usize>> = seqs
             .iter()
             .map(|(q, st)| {
                 if q.len() > *st {
@@ -174,8 +213,10 @@ impl TinyLm {
                 }
             })
             .collect();
-        if first_new < tree.nodes.len() {
-            self.compute_nodes(tree, first_new, scratch);
+        tree.drop_old(&mut paths);
+        // The new nodes are the last ones.
+        if let Some(first_new) = tree.nodes.iter().position(|n| n.kv.is_empty()) {
+            self.compute_nodes(be, tree, first_new, scratch);
         }
         // Per sequence its (row, next character) pairs, in order.
         let scored: Vec<Vec<(usize, u32)>> = seqs
@@ -189,7 +230,7 @@ impl TinyLm {
                     .collect()
             })
             .collect();
-        self.predict_next(tree, &scored, scratch);
+        self.predict_next(be, tree, &scored, scratch);
         let term = |&(node, token): &(usize, u32)| {
             tree.nodes[node]
                 .next
@@ -205,8 +246,13 @@ impl TinyLm {
     }
 
     /// The rows of the nodes from `first_new` on: the forward pass of `shared_prefix_ll`, every sum in its order.
-    fn compute_nodes(&self, tree: &mut RerankTree, first_new: usize, scratch: &mut Scratch) {
-        let be = Backend::Plain;
+    fn compute_nodes(
+        &self,
+        be: Backend,
+        tree: &mut RerankTree,
+        first_new: usize,
+        scratch: &mut Scratch,
+    ) {
         let d = self.d;
         let paths: Vec<Vec<usize>> = (first_new..tree.nodes.len())
             .map(|n| tree.path_to(n))
@@ -301,6 +347,7 @@ impl TinyLm {
     /// Fills `Node::next` for every pair not asked before; one row of logits per node that misses any.
     fn predict_next(
         &self,
+        be: Backend,
         tree: &mut RerankTree,
         scored: &[Vec<(usize, u32)>],
         scratch: &mut Scratch,
@@ -317,7 +364,6 @@ impl TinyLm {
         if asked.is_empty() {
             return;
         }
-        let be = Backend::Plain;
         let (d, v) = (self.d, self.v);
         let hidden = ensure_len(&mut scratch.rows, mul_checked(asked.len(), d));
         for (row, pairs) in hidden.chunks_exact_mut(d).zip(&asked) {
@@ -333,9 +379,7 @@ impl TinyLm {
             exp_into(be, z, &mut e);
             let log_sum = e.iter().map(|&x| x as f64).sum::<f64>().ln();
             for &(node, token) in *pairs {
-                tree.nodes[node]
-                    .next
-                    .push((token, (z[token as usize] as f64 - log_sum) / LN10));
+                tree.nodes[node].remember(token, (z[token as usize] as f64 - log_sum) / LN10);
             }
         }
     }
@@ -367,7 +411,10 @@ mod tests {
     fn check(kept: &TinyLm, fresh: &TinyLm, cands: &[&str], key: &str) {
         let bits = |ll: Vec<f64>| ll.into_iter().map(f64::to_bits).collect::<Vec<_>>();
         let want = fresh.rerank_ll_with(Backend::Plain, cands, key).unwrap();
-        assert_eq!(bits(kept.rerank_ll_kept(cands, key).unwrap()), bits(want));
+        assert_eq!(
+            bits(kept.rerank_ll_kept(Backend::Plain, cands, key).unwrap()),
+            bits(want)
+        );
     }
 
     #[test]
@@ -402,9 +449,67 @@ mod tests {
     }
 
     #[test]
+    fn a_call_makes_room_before_it_computes() {
+        let node = |tree: &mut RerankTree, call: u64, tokens: &[u32]| {
+            tree.call = call;
+            let mut paths = vec![tree.walk(tokens)];
+            tree.drop_old(&mut paths);
+            paths.remove(0)
+        };
+        let mut tree = RerankTree::new(0);
+        let old: Vec<u32> = (0..100).collect();
+        assert_eq!(node(&mut tree, 1, &old).len(), 100);
+        // 3 shared + 37 new are more than fit beside the old ones: gone before any row is computed, and the paths follow the moved nodes.
+        let new: Vec<u32> = (0..3).chain(200..237).collect();
+        let path = node(&mut tree, 2, &new);
+        assert_eq!(tree.nodes.len(), 40);
+        let read: Vec<u32> = path.iter().map(|&n| tree.nodes[n].token).collect();
+        assert_eq!(read, new);
+        assert_eq!(tree.path_to(path[39]), path);
+    }
+
+    #[test]
+    fn a_call_above_the_limit_scores_the_same_and_keeps_only_the_limit() {
+        let (m, fresh) = (model(), model());
+        let text = "今天下午我們一起去公園散步然後再去吃晚餐";
+        // No shared first character, so every candidate is a path of its own.
+        let cands: Vec<String> = "一二三四五六七八"
+            .chars()
+            .map(|c| format!("{c}{text}"))
+            .collect();
+        let cands: Vec<&str> = cands.iter().map(String::as_str).collect();
+        for _ in 0..2 {
+            check(&m, &fresh, &cands, "");
+            assert_eq!(kept(&m), MAX_NODES);
+        }
+    }
+
+    #[test]
+    fn a_wiped_node_holds_nothing_of_the_text() {
+        let mut n = Node {
+            parent: ROOT,
+            token: 7,
+            last_call: 1,
+            kv: vec![1.0; 8].into(),
+            hidden: vec![1.0; 4].into(),
+            next: Vec::new(),
+        };
+        let asked: Vec<(u32, f64)> = (1..=9).map(|t| (t, -f64::from(t))).collect();
+        asked.iter().for_each(|&(t, p)| n.remember(t, p));
+        assert_eq!(n.next, asked, "growing by hand loses nothing");
+        n.wipe();
+        assert_eq!(n.token, 0);
+        assert!(n.kv.iter().chain(n.hidden.iter()).all(|&x| x == 0.0));
+        assert!(n.next.iter().all(|&e| e == (0, 0.0)));
+    }
+
+    #[test]
     fn the_tree_goes_with_the_left_text_and_with_trimmed_memory() {
         let m = std::sync::Arc::new(model());
-        let score = || m.rerank_ll_kept(&["今天", "金田"], "昨天").unwrap();
+        let score = || {
+            m.rerank_ll_kept(Backend::Plain, &["今天", "金田"], "昨天")
+                .unwrap()
+        };
         let first = score();
         assert!(kept(&m) > 0);
         m.forget_pred_prefix();
@@ -413,8 +518,19 @@ mod tests {
         let stale = RerankPending::new(&m);
         m.forget_pred_prefix();
         assert_eq!(score(), first);
-        stale.release();
+        stale.ran();
         assert_eq!(kept(&m), 0);
+        // The same when it runs again (the C ABI allows it).
+        score();
+        stale.ran();
+        assert_eq!(kept(&m), 0);
+        // Freeing it later, or a job that never ran, leaves the next composition's rows alone.
+        let unrun = RerankPending::new(&m);
+        m.forget_pred_prefix();
+        score();
+        let rows = kept(&m);
+        drop((stale, unrun));
+        assert_eq!(kept(&m), rows);
         // Cleared while a job holds the scratch: forgotten when the job returns it.
         score();
         let loan = m.borrow_scratch();

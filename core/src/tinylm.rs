@@ -2334,7 +2334,7 @@ struct Scratch {
     /// docs/spec/prediction.md §3.3 step 8: the prediction row's prefix cache, made by `ll_pred_at` in the row's scratch only; `None` in the rerank
     /// jobs' scratch and in a temporary one.
     pred: Option<PredCache>,
-    /// The rows the last rerank calls computed; in the rerank jobs' scratch only.
+    /// docs/spec/semantic-rerank.md §2.4: the rows the last rerank calls computed, with their tokens; in the rerank jobs' scratch only.
     tree: Option<rerank_tree::RerankTree>,
 }
 
@@ -2487,13 +2487,19 @@ impl RerankPending {
         Self { model: model.clone(), held: std::sync::atomic::AtomicBool::new(true), epoch: model.pred_epoch() }
     }
 
-    /// The job has run: no longer counted. Once; later calls and the drop do nothing.
+    /// No longer counted. Once; later calls and the drop do nothing.
     pub fn release(&self) {
         if self.held.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.model.rerank_pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            if self.epoch != self.model.pred_epoch() {
-                self.model.forget_rerank_tree();
-            }
+        }
+    }
+
+    /// The end of every run of the job (it may run again): `release`, and when the left text was cleared since the job was made, the rows the run just
+    /// kept are forgotten. Not in `release`: dropping a job that ran long ago must not take the rows of the next composition.
+    pub fn ran(&self) {
+        self.release();
+        if self.epoch != self.model.pred_epoch() {
+            self.model.forget_rerank_tree();
         }
     }
 }
@@ -3548,7 +3554,7 @@ impl TinyLm {
         }
         let k = if key == SENTINEL && self.left_len.is_none() { "" } else { key };
         if Backend::DEFAULT == Backend::Plain {
-            return self.rerank_ll_kept(cands, k).map(Some);
+            return self.rerank_ll_kept(Backend::DEFAULT, cands, k).map(Some);
         }
         self.rerank_ll_with(Backend::DEFAULT, cands, k).map(Some)
     }
