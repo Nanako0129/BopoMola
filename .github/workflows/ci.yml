@@ -1956,6 +1956,10 @@ jobs:
       - name: Anime meme quotes pack builder (Python)
         run: python3 -W ignore -m unittest tools/test_build_acgmeme_pack.py
 
+      # docs/spec/release-and-ci.md: verify ci.yml trusted macOS runner routing keeps fork PRs on macos-26.
+      - name: CI workflow trusted runner routing checks (Python)
+        run: python3 -m unittest tools/test_ci_workflow.py
+
   # docs/spec/release-and-ci.md: the Swift tests through the real core and model, on their own runner beside `shell`. They launch
   # no sandboxed build (the installer tests make their own throwaway bundles), so docs/spec/install-and-update.md §10.2's order does not bind
   # them, and they need only target/release/libcore.a (macos/Package.swift), the lexicon and the models: no `make bundle`.
@@ -1963,7 +1967,7 @@ jobs:
     needs: changes
     # Runs when mac_app=true (scripts/ci-changes.sh; main pushes force all surface flags true except docs-only or green python-only commits).
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.mac_app == 'true'
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'macos-26' }}
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'macos-26' }}
     timeout-minutes: 90  # the Swift tests took 394-479 s on runners up to twice as slow as each other; the timing-build run doubles it (first run 2026-11-23: 16 min untimed, still running at 12 min when the 30-minute limit hit). 45 min was then hit twice (2026-12-03: one main push and one PR run whose steps had all passed 2 s before the limit), with a 35-min green run in between. Raised 60 -> 90 on 2026-12-10: the last 17 green runs before that took 37m24s-57m21s (most 50-57 min), and three runs hit the 60-minute limit inside the timing-build Swift tests step (two PR runs and one main push)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
