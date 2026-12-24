@@ -179,7 +179,7 @@
 - **Swift 測試**：`swift test --package-path macos --force-resolved-versions --parallel --xunit-output <暫存檔>`，之後從 xUnit 檔印出 testcase 數。接著同一個指令加 `-Xswiftc -DSHANJIE_TIMING` 再跑一次（計時建置的區塊也編進去，`docs/spec/semantic-rerank.md` §8.6），testcase 數要比前一次多，否則這一步失敗。
   - `--parallel` 每個測試方法一個 xctest 程序。
   - 並行時 XCTest 不印 `Executed N tests` 總計，所以數量從 xUnit 數；SwiftPM 並行時 xUnit 不標 `XCTSkip`，所以沒有略過數，要確認某個被略過的測試仍在，就看 testcase 名稱清單。
-  - 包含行為測試 `LogTests.testShellLogsNothingButStaticTextAndCodes`，它需要 `/usr/bin/log stream`，runner 的使用者可以執行（`docs/spec/privacy.md`）。
+  - 包含行為測試 `LogTests.testShellLogsNothingButStaticTextAndCodes`（`docs/spec/privacy.md`）：在具管理員群組的 runner（GitHub `macos-26` 與本機 `make test-swift`）一律完整執行 `/usr/bin/log stream` 與 stdout／stderr 洩漏檢查；在去權限的非管理員自管 VM 上，只有當 `/usr/bin/log stream` 明確以非 0 結束並回報 `Must be admin`（`com.apple.logd.admin`）時，仍會完整執行全部 stdout／stderr 洩漏檢查並只對 unified log 斷言 `XCTSkip`（逾時或其他錯誤一律失敗）。
 - 不啟動任何沙盒組建：安裝程式測試自己建拋棄式的假 bundle，所以不受 §3.6 的順序限制。
 
 ### 3.6 `shell`（macOS）

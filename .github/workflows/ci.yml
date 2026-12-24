@@ -1992,8 +1992,10 @@ jobs:
           # S4: a third argument (a fresh learning directory) runs the learning checks 518-521.
           "$T/abi_smoke" data/lexicon data/lm/bigram.sjlm "$T/learn"
 
-      # Includes the log-stream test: it needs /usr/bin/log
-      # stream, which the runner's user can run.
+      # Includes the log-stream test: on admin runners (GitHub macos-26 and local make test-swift)
+      # `/usr/bin/log stream` runs unconditionally; on hardened non-admin runners where `log stream`
+      # explicitly exits with "Must be admin" (com.apple.logd.admin), the stdout/stderr leak checks
+      # still run in full and only the unified log assertions XCTSkip.
       # --parallel starts one xctest process per test method (the log prints `[n/N] Testing Class/method`;
       # docs/spec/release-and-ci.md). Trade-off: state that leaks from one test into the next inside one process is no longer
       # caught here, only by the serial `make test-swift`. --parallel drops XCTest's `Executed N tests` summary, so the number
