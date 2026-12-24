@@ -994,6 +994,11 @@ impl IndexLayer {
         let by_text = |a: &KeyIds<'_>, b: &KeyIds<'_>| a.iter().map(|s| rank[s as usize]).cmp(b.iter().map(|s| rank[s as usize]));
         let mut kept: Vec<usize> = lex.layer_readings().filter(|&r| lv.key_of(r).iter().all(|s| syl(s).is_some())).collect();
         kept.sort_by(|&a, &b| by_text(&lv.key_of(a), &lv.key_of(b)));
+        #[cfg(test)]
+        {
+            let text = |r: usize| lv.key_of(r).iter().map(|s| names[s as usize].as_str()).collect::<Vec<_>>();
+            assert!(kept.windows(2).all(|w| text(w[0]) <= text(w[1])), "the layer's readings by the names of their syllables");
+        }
         let n_core = core.rd_to_lex.len();
         // Temporarily map `core.rd_to_lex` if file-backed so `gallop` never touches `BlockCache`.
         let rd_view = core.rd_to_lex.startup_view();

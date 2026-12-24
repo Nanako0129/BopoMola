@@ -239,6 +239,8 @@ impl LayerOrder {
         let head: Vec<u64> = (0..ents.len() as u32).map(|p| (0..4).fold(0, |k, i| k << 16 | seq(p).get(i).map_or(0, |&s| s as u64 + 1))).collect();
         rx.sort_unstable_by(|&a, &b| head[a as usize].cmp(&head[b as usize]).then_with(|| seq(a).cmp(seq(b))).then(a.cmp(&b)));
         drop(head);
+        #[cfg(test)]
+        assert!(rx.windows(2).all(|w| (seq(w[0]), w[0]) < (seq(w[1]), w[1])), "the layer's entries by all their syllables");
         let mut place = vec![0u32; rx.len()];
         let mut sid_at = vec![rx.len() as u32; sids.len() + 1];
         for (i, &p) in rx.iter().enumerate().rev() {
