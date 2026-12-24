@@ -191,6 +191,41 @@ fn the_runs_give_the_scans_rows_on_random_small_lexicons() {
     assert!(t.items > 500_000 && start_rows > 1_000 && left_out > 100 && replaced > 100, "premises");
 }
 
+/// The change of the units' sums, added up word by word, is that of the sorted list it replaced (`change_by_list::check` compares them to the bit in every
+/// build of these tests): on random small lexicons, most with model sides, half with readings taken away whole, and on the shipped packs.
+#[test]
+fn the_change_of_the_sums_is_that_of_the_sorted_list() {
+    let mut rng = Rng(0xadd);
+    let before = change_by_list::seen();
+    for round in 0..600 {
+        let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
+        let (lex, pack, refill) = toy_lexicon(true, false, &mut rng);
+        let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
+        index_of(if round % 2 == 0 { 5 } else { 0 }, &capped, &lm, &mut None); // every other one with readings taken away whole
+    }
+    let seen = change_by_list::seen();
+    let [units, classes, gone] = [0, 1, 2].map(|i| seen[i] - before[i]);
+    println!("sums on toys: {units} units, {classes} classes, {gone} with a part taken away");
+    assert!(units > 2_000 && classes > 1_000 && gone > 200, "premises");
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and packs: the release core job and make test-rust run it")]
+fn the_change_of_the_sums_is_that_of_the_sorted_list_on_the_shipped_packs() {
+    let (dir, packs) = (root().join("data/lexicon"), root().join("data/packs"));
+    let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();
+    for mask in [0, 29, PACK_ALL] {
+        let (lex, text) = load_lexicon_packs(&dir, (mask != 0).then_some((packs.as_path(), mask))).unwrap();
+        let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), &read_packs_detailed(&packs, mask & PACK_OOV).unwrap(), &lm, None).unwrap();
+        let before = change_by_list::seen();
+        capped.predict_index(&lm);
+        let seen = change_by_list::seen();
+        let [units, classes, gone] = [0, 1, 2].map(|i| seen[i] - before[i]);
+        println!("sums, mask {mask}: {units} units, {classes} classes, {gone} with a part taken away");
+        assert!(if mask == 0 { units == 0 } else { units > 1_000 && classes > 10_000 }, "premises");
+    }
+}
+
 /// A count table over the toys' words: some after digits, some only after certain words, with ties and with counts of words the lexicon lacks.
 fn toy_digits(rng: &mut Rng) -> DigitTable {
     let mut text = String::from("T\t1000\nN\t60\nC\t1\t4\n");

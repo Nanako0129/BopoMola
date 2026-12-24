@@ -74,44 +74,78 @@ struct Change {
     gone_emit: Box<[f64]>,
 }
 
-/// A word joins or leaves the sums of a unit: (unit, whether it joins, its back-off terms, its class term).
-type Join = (u32, bool, [f64; 2], Option<(usize, f64)>);
+/// `Change` while it is worked out: every word's part goes straight into the sums of its unit. The words come in one order for all units, so each sum is added
+/// up in that order. A list of the parts, sorted by unit, would be several times the size of everything this makes.
+struct ChangeSums {
+    /// By unit number: its place in `sums` plus one, 0 for a unit no word touched.
+    at: Vec<u32>,
+    sums: Vec<ChangeOf>,
+}
 
-impl Change {
-    /// `joins` by unit, those of one unit in the order they are to be added; the units from `finished` on are the syllables.
-    fn of(joins: &[Join], finished: u32, slots: usize) -> Change {
-        let by_unit = || joins.chunk_by(|a, b| a.0 == b.0);
-        let n = by_unit().count();
-        let open = by_unit().take_while(|c| c[0].0 < finished).count();
-        let (mut units, mut delta, mut off, mut gone) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n + 1), Vec::with_capacity(n - open));
-        let (mut class, mut emit, mut gone_emit) = (Vec::new(), Vec::new(), Vec::new());
+#[derive(Default)]
+struct ChangeOf {
+    delta: PrefixTabHead,
+    gone: PrefixTabHead,
+    /// The classes a word brought, ascending: number, the change of Σ emit, the part taken away.
+    classes: Vec<(u16, f64, f64)>,
+}
+
+impl ChangeSums {
+    fn new(units: usize) -> ChangeSums {
+        ChangeSums { at: vec![0; units], sums: Vec::new() }
+    }
+
+    /// A word joins (`plus`) or leaves the sums of `unit`, with its back-off terms and its class term.
+    fn put(&mut self, unit: u32, plus: bool, pb: [f64; 2], class: Option<(usize, f64)>) {
+        let at = &mut self.at[unit as usize];
+        if *at == 0 {
+            self.sums.push(ChangeOf::default());
+            *at = self.sums.len() as u32;
+        }
+        let ChangeOf { delta, gone, classes } = &mut self.sums[*at as usize - 1];
+        let mut add = |cw: usize, change: f64, taken: f64| {
+            let i = classes.binary_search_by_key(&cw, |c| c.0 as usize).unwrap_or_else(|i| {
+                classes.insert(i, (cw as u16, 0.0, 0.0));
+                i
+            });
+            classes[i].1 += change;
+            classes[i].2 += taken;
+        };
+        delta.put(plus, pb, class, &mut |cw, x| add(cw, x, 0.0));
+        if !plus {
+            gone.put(true, pb, class, &mut |cw, x| add(cw, 0.0, x));
+        }
+    }
+
+    /// The units from `finished` on are the syllables.
+    fn done(mut self, finished: u32) -> Change {
+        let units: Vec<u32> = (0..self.at.len() as u32).filter(|&u| self.at[u as usize] != 0).collect();
+        let open = units.partition_point(|&u| u < finished);
+        // A class whose change came to 0 is left out, but for a syllable some of it was taken from.
+        for &u in &units {
+            self.sums[self.at[u as usize] as usize - 1].classes.retain(|c| c.1 != 0.0 || u >= finished && c.2 != 0.0);
+        }
+        let classes = |units: &[u32]| units.iter().map(|&u| self.sums[self.at[u as usize] as usize - 1].classes.len()).sum::<usize>();
+        let (n, n_open) = (classes(&units), classes(&units[..open]));
+        let (mut delta, mut gone, mut off) = (Vec::with_capacity(units.len()), Vec::with_capacity(units.len() - open), Vec::with_capacity(units.len() + 1));
+        let (mut class, mut emit, mut gone_emit) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n - n_open));
         off.push(0);
-        let mut dense = vec![(0.0, 0.0); slots];
-        for of in by_unit() {
-            let (mut d, mut g) = (PrefixTabHead::default(), PrefixTabHead::default());
-            dense.fill((0.0, 0.0));
-            for &(_, plus, pb, c) in of {
-                d.put(plus, pb, c, &mut |cw, x| dense[cw].0 += x);
-                if !plus {
-                    g.put(true, pb, c, &mut |cw, x| dense[cw].1 += x);
-                }
-            }
-            let done = of[0].0 >= finished;
-            (units.push(of[0].0), delta.push(d));
-            for (cw, x) in dense.iter().enumerate().filter(|(_, x)| x.0 != 0.0 || done && x.1 != 0.0) {
-                (class.push(cw as u16), emit.push(x.0));
-                if done {
-                    gone_emit.push(x.1);
-                }
-            }
-            if done {
-                gone.push(g);
+        for &u in &units {
+            let s = std::mem::take(&mut self.sums[self.at[u as usize] as usize - 1]);
+            delta.push(s.delta);
+            class.extend(s.classes.iter().map(|c| c.0));
+            emit.extend(s.classes.iter().map(|c| c.1));
+            if u >= finished {
+                gone.push(s.gone);
+                gone_emit.extend(s.classes.iter().map(|c| c.2));
             }
             off.push(class.len() as u32);
         }
         Change { units: units.into(), delta: delta.into(), off: off.into(), class: class.into(), emit: emit.into(), open, gone: gone.into(), gone_emit: gone_emit.into() }
     }
+}
 
+impl Change {
     fn get(&self, unit: usize) -> Option<usize> {
         self.units.binary_search(&(unit as u32)).ok()
     }
@@ -279,8 +313,10 @@ impl LayerOrder {
         // The sums: every word the layer has or took an entry of, with its best entry per unit before and after.
         let extra: Vec<Vec<char>> = prefixes.iter().filter(|p| t.res.prefixes.binary_search(p).is_err()).cloned().collect();
         let first = FirstUnits::of(t, &sids, &extra);
-        // In the order of the words, one flat list, sorted by unit below.
-        let mut joins: Vec<Join> = Vec::new();
+        let finished = (t.res.prefixes.len() + extra.len()) as u32;
+        let mut sums = ChangeSums::new(finished as usize + sids.len());
+        #[cfg(test)]
+        let mut joins: Vec<change_by_list::Join> = Vec::new();
         let mut of_layer: Vec<u32> = words_changed(ents, dead, &cents).map(|e| e.wix).collect();
         of_layer.sort_unstable();
         of_layer.dedup();
@@ -320,12 +356,18 @@ impl LayerOrder {
                 let of = |v: &[(u32, f64)]| v.iter().find(|x| x.0 == u).map(|x| x.1);
                 let (old, new) = (of(&before), of(&after));
                 if old.map(f64::to_bits) != new.map(f64::to_bits) {
-                    joins.extend([old.map(|lp| (lp, false)), new.map(|lp| (lp, true))].into_iter().flatten().map(|(lp, plus)| (u, plus, sv.unigram_back_both(wid, lp), sv.class_emit(wid))));
+                    for (lp, plus) in [old.map(|lp| (lp, false)), new.map(|lp| (lp, true))].into_iter().flatten() {
+                        let (pb, class) = (sv.unigram_back_both(wid, lp), sv.class_emit(wid));
+                        sums.put(u, plus, pb, class);
+                        #[cfg(test)]
+                        joins.push((u, plus, pb, class));
+                    }
                 }
             }
         }
-        joins.sort_by_key(|j| j.0);
-        let sums = Change::of(&joins, (t.res.prefixes.len() + extra.len()) as u32, lm.class_slots());
+        let sums = sums.done(finished);
+        #[cfg(test)]
+        change_by_list::check(joins, finished, lm.class_slots(), &sums);
         LayerOrder {
             sids,
             rx,
@@ -381,6 +423,9 @@ impl LayerOrder {
         ]
     }
 }
+
+#[cfg(test)]
+mod change_by_list;
 
 // ---------- the runs ----------
 
