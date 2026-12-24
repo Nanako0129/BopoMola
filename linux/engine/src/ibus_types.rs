@@ -4,6 +4,7 @@
 //! `(sa{sv}suvsvbbuvv)` (key, type, label, icon, tooltip, sensitive, visible, state, sub-properties, symbol) and `IBusPropList` is `(sa{sv}av)`.
 //! Nothing here derives `Debug`: the values carry typed text (R2).
 
+use shanjie_win_proto::Out;
 use std::collections::HashMap;
 use zbus::zvariant::{Structure, StructureBuilder, Value};
 
@@ -156,15 +157,16 @@ pub fn preedit_text(units: &[u16], active: (u32, u32), type_hint: bool) -> Value
 }
 
 /// An `IBusLookupTable` variant holding exactly one page of `candidates`. With a `cursor` it is a candidate window (or the entered
-/// prediction row): the cursor is shown on that item, and the row it is in has the labels 1-9, nine cells to a row (a column of an
-/// expanded vertical window), because the digits pick there (docs/spec/keys-and-composition.md §4.1, §4.3). Without one it is the passive
-/// prediction row (docs/spec/prediction.md §8): the first label is the Tab glyph, the others are empty (the digit keys are still zhuyin
-/// keys then), and the cursor is not visible.
-pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool) -> Value<'static> {
+/// prediction row): the cursor is shown on that item, and the row it is in has the keys that pick there as its labels, nine cells to a row
+/// (a column of an expanded vertical window; docs/spec/keys-and-composition.md §4.1, §4.3): 1-9 or the letters, as `Out.candidate_keys`
+/// says (§4.1.6). Without one it is the passive prediction row (docs/spec/prediction.md §8): the first label is the Tab glyph, the others
+/// are empty (the digits and the letters are still zhuyin keys then), and the cursor is not visible.
+pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool, keys: u8) -> Value<'static> {
     let cands: Vec<Value<'static>> = candidates.iter().map(|c| text(c, false)).collect();
+    let row = if keys == 1 { "ASDFGHJKL" } else { "123456789" };
     let labels: Vec<Value<'static>> = (0..candidates.len())
         .map(|i| match (cursor, i) {
-            (Some(c), _) => text(i.checked_sub(c as usize / 9 * 9).and_then(|k| "123456789".get(k..=k)).unwrap_or(""), false),
+            (Some(c), _) => text(i.checked_sub(c as usize / 9 * 9).and_then(|k| row.get(k..=k)).unwrap_or(""), false),
             (None, 0) => text(PASSIVE_FIRST_LABEL, false),
             (None, _) => text("", false),
         })
@@ -182,6 +184,13 @@ pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool) 
         .build()
         .expect("IBusLookupTable has fields");
     variant(t)
+}
+
+/// The table of an answer that has candidates.
+pub fn table_of(o: &Out) -> Value<'static> {
+    let cands: Vec<String> = o.candidates.iter().map(|c| utf16(c)).collect();
+    // A candidate window or the entered prediction row has a cursor; the passive prediction row (`candidate_selected < 0`) has none.
+    lookup_table(&cands, u32::try_from(o.candidate_selected).ok(), o.candidate_vertical != 0, o.candidate_keys)
 }
 
 /// The `InputMode` property: symbol and label are the current mode (docs/spec/linux.md §2.4). Without a symbol GNOME's top bar has
@@ -538,7 +547,7 @@ mod tests {
 
     #[test]
     fn lookup_table_has_the_ibus_layout() {
-        let t = lookup_table(&["測試".to_string(), "側室".to_string()], Some(1), false);
+        let t = lookup_table(&["測試".to_string(), "側室".to_string()], Some(1), false, 0);
         assert_eq!(inner_sig(&t), "(sa{sv}uubbiavav)");
     }
 
@@ -559,16 +568,16 @@ mod tests {
     #[test]
     fn a_window_has_labels_one_to_nine_and_a_visible_cursor() {
         let c: Vec<String> = (0..9).map(|i| format!("字{i}")).collect();
-        let f = fields(&lookup_table(&c, Some(2), true)).to_vec();
+        let f = fields(&lookup_table(&c, Some(2), true, 0)).to_vec();
         assert_eq!(texts(&f[8]), ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
         assert_eq!((f[3].downcast_ref::<u32>().ok(), f[4].downcast_ref::<bool>().ok()), (Some(2), Some(true)));
         assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_VERTICAL));
     }
 
-    /// docs/spec/keys-and-composition.md §4.1, §4.3: in an expanded list (rows of nine, or columns of nine in a vertical window) the digits pick in the row
+    /// docs/spec/keys-and-composition.md §4.1, §4.3: in an expanded list (rows of nine, or columns of nine in a vertical window) the keys pick in the row
     /// the selection is in, so that row has the labels and the other cells have none.
     #[test]
-    fn an_expanded_list_labels_the_row_the_digits_pick_in() {
+    fn an_expanded_list_labels_the_row_the_keys_pick_in() {
         // The cells, the selected one, the first one of its row.
         for (n, selected, first) in [
             (27, 0, 0), (27, 8, 0), (27, 9, 9), (27, 17, 9), (27, 26, 18),
@@ -576,13 +585,65 @@ mod tests {
             (40, 38, 36), (20, 19, 18),
         ] {
             let c: Vec<String> = (0..n).map(|i| format!("字{i}")).collect();
-            for vertical in [false, true] {
-                let f = fields(&lookup_table(&c, Some(selected), vertical)).to_vec();
+            for (vertical, keys, row) in [(false, 0, "123456789"), (true, 0, "123456789"), (false, 1, "ASDFGHJKL"), (true, 1, "ASDFGHJKL")] {
+                let f = fields(&lookup_table(&c, Some(selected), vertical, keys)).to_vec();
                 let mut want = vec![String::new(); n];
-                for (cell, digit) in want[first..].iter_mut().zip(1..=9) {
-                    *cell = digit.to_string();
+                for (cell, key) in want[first..].iter_mut().zip(row.chars()) {
+                    *cell = key.to_string();
                 }
                 assert_eq!(texts(&f[8]), want, "{n} cells, {selected} selected");
+            }
+        }
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: with `candidate_keys` 1 the labels are the letters; nothing else in the table differs.
+    #[test]
+    fn a_window_picked_by_letters_has_the_letters_as_labels() {
+        let c: Vec<String> = (0..11).map(|i| format!("字{i}")).collect();
+        let [digits, letters] = [0, 1].map(|keys| fields(&lookup_table(&c, Some(2), true, keys)).to_vec());
+        assert_eq!(texts(&digits[8]), ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", ""]);
+        assert_eq!(texts(&letters[8]), ["A", "S", "D", "F", "G", "H", "J", "K", "L", "", ""]);
+        assert_eq!(digits[..8], letters[..8]);
+    }
+
+    /// An answer's candidates, cursor, direction and labels are the ones in its table.
+    #[test]
+    fn the_table_of_an_answer_has_the_labels_it_names() {
+        let table = |candidate_selected, candidate_vertical, candidate_keys| {
+            let o = Out {
+                config_gen: 1,
+                ran: true,
+                core_error: false,
+                took_over: false,
+                handled: true,
+                pending: false,
+                pred_pending: false,
+                full_width: false,
+                commit: vec![],
+                preedit: vec![],
+                cursor_utf16: 0,
+                candidate_selected,
+                candidate_first: 0,
+                candidate_total: 3,
+                candidate_vertical,
+                candidate_columns: 0,
+                english_run_utf16_start: 0,
+                english_run_utf16_len: 0,
+                active_span_utf16_start: 0,
+                active_span_utf16_len: 0,
+                unfinished_span_utf16_start: 0,
+                unfinished_span_utf16_len: 0,
+                candidate_keys,
+                candidates: ["後", "候", "厚"].iter().map(|s| s.encode_utf16().collect()).collect(),
+            };
+            let f = fields(&table_of(&o)).to_vec();
+            let cursor = f[4].downcast_ref::<bool>().unwrap().then(|| f[3].downcast_ref::<u32>().unwrap());
+            (texts(&f[7]).concat(), cursor, f[6].downcast_ref::<i32>().unwrap(), texts(&f[8]).concat())
+        };
+        for (keys, labels) in [(0, "123"), (1, "ASD")] {
+            for (vertical, orientation) in [(0, ORIENTATION_HORIZONTAL), (1, ORIENTATION_VERTICAL), (2, ORIENTATION_VERTICAL)] {
+                assert_eq!(table(2, vertical, keys), ("後候厚".into(), Some(2), orientation, labels.into()), "keys {keys} vertical {vertical}");
+                assert_eq!(table(-1, vertical, keys), ("後候厚".into(), None, orientation, PASSIVE_FIRST_LABEL.into()), "keys {keys} vertical {vertical}");
             }
         }
     }
@@ -590,11 +651,13 @@ mod tests {
     #[test]
     fn the_passive_row_has_the_tab_glyph_then_empty_labels_and_no_cursor() {
         let c: Vec<String> = ["後", "候", "厚"].iter().map(|s| s.to_string()).collect();
-        let f = fields(&lookup_table(&c, None, false)).to_vec();
-        assert_eq!(texts(&f[8]), ["\u{21e5}", "", ""]);
-        assert_eq!(texts(&f[7]), ["後", "候", "厚"]);
-        assert_eq!(f[4].downcast_ref::<bool>().ok(), Some(false), "cursor not visible");
-        assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_HORIZONTAL));
+        for keys in [0, 1] {
+            let f = fields(&lookup_table(&c, None, false, keys)).to_vec();
+            assert_eq!(texts(&f[8]), ["\u{21e5}", "", ""]);
+            assert_eq!(texts(&f[7]), ["後", "候", "厚"]);
+            assert_eq!(f[4].downcast_ref::<bool>().ok(), Some(false), "cursor not visible");
+            assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_HORIZONTAL));
+        }
     }
 
     #[test]

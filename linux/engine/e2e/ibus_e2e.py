@@ -861,6 +861,45 @@ def expanded_labels_steps(c, digits="123456789", key="2", settings=""):
     c.commits.clear()
 
 
+def selection_keys_steps(c):
+    """SelectionKeys hot-reload (docs/spec/keys-and-composition.md §4.1.6) under the Linux defaults: with 1 an open window is labelled
+    A S D F G H J K L and `s` picks its second candidate, as `2` does; with 0 the labels are digits and `s` types ㄋ."""
+
+    def probe(key):
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.type("su3")
+        c.press("Down")
+        row = c.visible_row()
+        before = c.preedit
+        c.press(key)
+        got = c.preedit
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        return (row[3] if row else None), before, got
+
+    def reload_until(value, first):
+        write_settings(f"SelectionKeys={value}\n")
+        t0 = time.time()
+        seen = probe("s")
+        while time.time() - t0 < 6 and not (seen[0] and seen[0][0] == first):
+            pump(0.25)
+            seen = probe("s")
+        return seen
+
+    labels, before, got = reload_until(1, "A")
+    _, _, by_digit = probe("2")
+    check("SelectionKeys=1 hot-reload: the window is labelled A S D F G H J K L",
+          labels == list("ASDFGHJKL")[:len(labels or [])] + [""] * (len(labels or []) - 9), repr(labels))
+    check("SelectionKeys=1: s picks the second candidate, as 2 does", got not in ("", before) and got == by_digit, repr((before, got, by_digit)))
+    expanded_labels_steps(c, "ASDFGHJKL", "s", "SelectionKeys=1\n")
+    labels, before, got = reload_until(0, "1")
+    check("SelectionKeys=0 restored via hot-reload: labels 1-9 and s types ㄋ",
+          labels is not None and labels[:9] == list("123456789")[:len(labels)] and got == before + "ㄋ", repr((labels, before, got)))
+
+
 def simplified_output_steps(c):
     """LINUX-PARITY-4: verify SimplifiedOutput property registration, hot-reload commit-only OpenCC conversion
     (character + TSPhrases phrase + Traditional preedit/candidates/learning), CjkSpacing + SimplifiedOutput,
@@ -2545,6 +2584,7 @@ def main():
     cjk_spacing_steps(c)
     space_and_ctrl_punct_steps(c)
     expanded_labels_steps(c)
+    selection_keys_steps(c)
     simplified_output_steps(c)
     shift_enter_commit_only_steps(c)
     symbol_menu_steps(c)

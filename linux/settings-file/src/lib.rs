@@ -147,6 +147,7 @@ const RANGES: &[(&str, u32)] = &[
     (ws::VAL_SHUANGPIN_SCHEME, 2),
     (ws::VAL_SHUANGPIN_CUSTOM_GEN, u32::MAX),
     (ws::VAL_CANDIDATE_FORWARD, 1),
+    (ws::VAL_SELECTION_KEYS, ws::SELECTION_KEYS_MAX as u32),
     (ws::VAL_PREDICTION, 1),
     (ws::VAL_BROWSER_FIRST_SYLLABLE, 1),
     (ws::VAL_ABBREVIATION, 1),
@@ -349,6 +350,7 @@ mod tests {
         assert!(!parse("CandidateForward=0\n").candidate_forward);
         assert!(parse("CandidateForward=1\n").candidate_forward);
         assert!(!parse("CandidateForward=2\n").candidate_forward);
+        assert_eq!(["", "SelectionKeys=0\n", "SelectionKeys=1\n", "SelectionKeys=2\n"].map(|t| parse(t).selection_keys), [0, 0, 1, 0]);
         // CtrlPunct: 0 -> false, 1 -> true, >= 2 -> false.
         assert!(!parse("CtrlPunct=0\n").ctrl_punct);
         assert!(parse("CtrlPunct=1\n").ctrl_punct);
@@ -415,6 +417,7 @@ mod tests {
         );
         assert!(valid("ShiftToggle", 0) && valid("ShiftToggle", 1) && !valid("ShiftToggle", 2));
         assert!(valid(ws::VAL_CANDIDATE_FORWARD, 0) && valid(ws::VAL_CANDIDATE_FORWARD, 1) && !valid(ws::VAL_CANDIDATE_FORWARD, 2));
+        assert!(valid(ws::VAL_SELECTION_KEYS, 0) && valid(ws::VAL_SELECTION_KEYS, 1) && !valid(ws::VAL_SELECTION_KEYS, 2));
         assert!(valid("Layout", 3) && !valid("Layout", 4));
         assert!(valid(ws::VAL_PACK_MEDICAL, 0) && valid(ws::VAL_PACK_MEDICAL, 1) && !valid(ws::VAL_PACK_MEDICAL, 2));
         assert!(valid(ws::VAL_PACK_LEGAL, 0) && valid(ws::VAL_PACK_LEGAL, 1) && !valid(ws::VAL_PACK_LEGAL, 2));
