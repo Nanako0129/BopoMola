@@ -310,8 +310,8 @@ fn an_engine_of_another_protocol_is_left_alone_until_its_socket_goes() {
     assert!(c.blocked() && !c.connected());
     assert!(old.accept().is_err(), "no key connected to the refusing engine again");
 
-    // The old engine ends when idle: it removes its socket. The listener stays open to the end of the test: on ext4 its inode would else go to the next
-    // socket within the same clock tick, and the two would be one file to the client. A runtime folder is a tmpfs, which does not reuse the numbers.
+    // The old engine ends when idle: it removes its socket. The listener stays open to the end of the test: on ext4 the next socket would else get
+    // its inode, and within one clock tick its change time too, and the two would be one file to the client. Engines do not follow each other that fast.
     std::fs::remove_file(&sock).unwrap();
     assert!(!c.blocked(), "the refusing engine is gone");
     assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0 & addon::EAT, 0, "no engine yet: the key passes through");

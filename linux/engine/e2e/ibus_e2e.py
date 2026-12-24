@@ -544,7 +544,7 @@ def c2_steps(c, version):
     check("the preedit ends with H!", ok, repr((before, c.preedit)))
     c.commits.clear()
     c.press("Return")
-    check("Enter commits it as one composition", len(c.commits) == 1 and c.commits[0].endswith("H!"), repr(c.commits))
+    check("Enter commits it as one composition", c.commits == [before[:1] + "H!"], repr((before, c.commits)))
     c.shift_tap("R")
     check("back to Chinese", mode_is("中"), repr(c.last_mode()))
     settle()
