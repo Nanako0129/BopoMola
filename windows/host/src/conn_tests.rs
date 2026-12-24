@@ -297,8 +297,10 @@ impl App {
         self.hello_from("notepad.exe")
     }
 
+    /// A released DLL is of another build; the one of this protocol is of the host's own.
     pub fn hello_from(&mut self, app: &str) -> Option<Got> {
-        self.call(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w(app) })
+        let build_hash = if self.ver.is_old() { 7 } else { proto::BUILD_HASH };
+        self.call(&ClientMsg::Hello { build_hash, pid: 1, tid: 2, app_id: w(app) })
     }
 
     /// The next answer as it came; `None`: the host ended the connection.
@@ -1137,6 +1139,27 @@ fn an_answer_an_old_dll_cannot_take_ends_its_connection() {
         check(unsent(ver.proto()) == before + 1, "it is counted");
         // The next connection of the same DLL works.
         check(App::new(ver).keys(YOU_GOOD).preedit == w("你好"), "the next connection types");
+    }
+}
+
+/// `Hello.build_hash` decides, for the whole connection, whether the core opens a menu over an empty composition: a DLL of another build would not show it.
+#[test]
+fn the_build_in_the_hello_decides_whether_the_symbol_menu_opens() {
+    let _s = session(&Settings { symbol_menu: true, ..plain() });
+    for (build_hash, menu) in [(proto::BUILD_HASH, true), (proto::BUILD_HASH ^ 1, false), (proto::BUILD_HASH, true)] {
+        let mut a = App::dial(WireVer::V20, Plan::default());
+        let welcome = a.call(&ClientMsg::Hello { build_hash, pid: 1, tid: 2, app_id: w("notepad.exe") });
+        check(matches!(welcome, Some(Got::Welcome(h)) if h == proto::BUILD_HASH), "another build is welcome");
+        for _ in 0..2 {
+            let t = a.press(chr('`'));
+            check((t.selected >= 0 && t.preedit.is_empty() && !t.candidates.is_empty()) == menu, "the menu opens for the DLL that shows it");
+            check(menu || (t.selected < 0 && t.candidates.is_empty()), "and there is no window without it");
+            a.press(kind(ESC));
+            check(a.keys(YOU_GOOD).preedit == w("你好"), "the letters after it are typed");
+            for _ in 0..3 {
+                a.press(kind(ESC));
+            }
+        }
     }
 }
 

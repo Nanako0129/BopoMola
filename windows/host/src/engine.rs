@@ -282,9 +282,9 @@ pub struct Shared {
     /// Monotonic counter incremented every time `eng` is replaced, so `catch_up()` detects swaps across `drop(g)`.
     eng_gen: u64,
     owner: Option<Owner>,
-    /// The protocol of the owner's DLL (WIN-PROTO-COMPAT §4.3.1): the core runs with `core_settings(_, owner_ver)`. Set by `own`, which puts it back to
+    /// The owner's DLL (WIN-PROTO-COMPAT §4.3.1): the core runs with `core_settings(_, owner_dll)`. Set by `own`, which puts it back to
     /// the current one when nobody owns the core.
-    owner_ver: WireVer,
+    owner_dll: OwnerDll,
     /// The owner currently has an open composition (`!preedit.is_empty() || candidate_selected >= 0`).
     composing: bool,
     /// The owner's last output had the candidate window open: an Enter then picks a row and does not wait for the rerank.
@@ -361,7 +361,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     pending_eng: None,
     eng_gen: 0,
     owner: None,
-    owner_ver: WireVer::V20,
+    owner_dll: OwnerDll::CURRENT,
     composing: false,
     window: false,
     preedit_len: 0,
@@ -896,11 +896,11 @@ pub fn update_in_place_field(mutate: impl Fn(&mut Settings)) -> u64 {
         if setters_changed {
             if let Some(eng) = g.eng.as_ref() {
                 // SAFETY: live engine under `SHARED`.
-                unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_ver), &core_settings(&updated, g.owner_ver)) };
+                unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_dll), &core_settings(&updated, g.owner_dll)) };
             }
             if let Some(pending) = g.pending_eng.as_ref() {
                 // SAFETY: live parked engine under `SHARED`.
-                unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V20), &core_settings(&updated, WireVer::V20)) };
+                unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, OwnerDll::CURRENT), &core_settings(&updated, OwnerDll::CURRENT)) };
             }
             // Re-read after setters: `set_english(false)` / `set_abbreviation(true)` can flush an open run and rewrite the learning store.
             next_cfg.learning_status_flags = compute_learning_status_flags(&g);
@@ -1202,6 +1202,25 @@ fn full_width_allowed_locked(g: &Shared) -> bool {
     matches!(scheme, 1 | 2) && g.live_layout <= 1
 }
 
+/// The DLL at the other end of a connection (on Linux the fcitx5 addon, which has the same `client.rs`), as its `Hello` names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OwnerDll {
+    pub ver: WireVer,
+    /// `Hello.build_hash` is this host's own. The DLL compares the same two numbers when it reads `Welcome`.
+    pub same_build: bool,
+}
+
+impl OwnerDll {
+    /// A DLL that came with this host.
+    pub const CURRENT: OwnerDll = OwnerDll { ver: WireVer::V20, same_build: true };
+
+    /// Whether it draws in its degraded mode (`sanitize_mismatched_out`): every DLL does in front of a host of another build, one that speaks this
+    /// protocol included. An old protocol is another build whatever its hash says.
+    pub const fn degraded(self) -> bool {
+        self.ver.is_old() || !self.same_build
+    }
+}
+
 /// What the core runs with: the user's settings, but for the six below (`core_settings` decides them).
 struct CoreSettings<'a> {
     user: &'a Settings,
@@ -1213,22 +1232,23 @@ struct CoreSettings<'a> {
     shift_punct: u8,
 }
 
-/// The settings the core runs with while a connection owns it: the one place that knows about old DLLs (WIN-PROTO-COMPAT §4.3.1). An old DLL draws every
-/// candidate window as one column of at most 9, and none over an empty composition: up to 1.3.1 it refuses the answer, 1.3.2 takes it and drops the
-/// window (`sanitize_mismatched_out`), which leaves the core in a menu nobody sees. With these three as the user set them, a digit or Enter
-/// would send a candidate it does not show. 1.3.0 and older do not know the full-width state either: `Shift+Space` would change nothing they can show
+/// The settings the core runs with while a connection owns it: the one place that knows about old DLLs (WIN-PROTO-COMPAT §4.3.1). A DLL of another build
+/// (`OwnerDll::degraded`) draws every candidate window as one column of at most 9, and none over an empty composition: up to 1.3.1 it refuses the
+/// answer, from 1.3.2 on it takes it and drops the window (`sanitize_mismatched_out`), which leaves the core in a menu nobody sees. With these three as
+/// the user set them, a digit or Enter would send a candidate it does not show. The other three go by the protocol: a DLL that speaks this one knows
+/// them, whatever its build. 1.3.0 and older do not know the full-width state either: `Shift+Space` would change nothing they can show
 /// and the space would be lost, so it stays the space it is in those versions (`full_width_keys`). An old DLL also decides by the key scheme alone which Ctrl
 /// and Shift symbol keys are the core's with nothing composed: with the Ctrl keys off (`CtrlPunctMode` 2) it would take one the core passes on, and the app
 /// would lose it, and full-width Shift symbols (`ShiftPunct` 1) would work in a composition only. Both follow the key scheme for it, as in its own
 /// version. Everything else, the prediction row included, stays the user's. Without an owner, and for a current one, all of it is the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
-fn core_settings(user: &Settings, owner: WireVer) -> CoreSettings<'_> {
-    let owner_old = owner.is_old();
+fn core_settings(user: &Settings, owner: OwnerDll) -> CoreSettings<'_> {
+    let (owner_old, degraded) = (owner.ver.is_old(), owner.degraded());
     CoreSettings {
         user,
-        symbol_menu: user.symbol_menu_on() && !owner_old,
-        vertical_expand: !owner_old,
-        candidate_vertical: user.candidate_vertical || owner_old,
-        full_width_keys: owner.knows_full_width(),
+        symbol_menu: user.symbol_menu_on() && !degraded,
+        vertical_expand: !degraded,
+        candidate_vertical: user.candidate_vertical || degraded,
+        full_width_keys: owner.ver.knows_full_width(),
         ctrl_punct: match user.ctrl_punct_choice() {
             2 if owner_old => 0,
             c => c,
@@ -1413,7 +1433,7 @@ unsafe fn configure_engine_raw(e: *mut ShanjieEngine, settings: &Settings) -> bo
     // SAFETY: caller contract; snapshots returned by setters are freed immediately by `snap`.
     unsafe {
         core_ffi::shanjie_engine_set_pred_async(e, 1) == 0
-            && apply_active_setters_raw(e, &core_settings(settings, WireVer::V20))
+            && apply_active_setters_raw(e, &core_settings(settings, OwnerDll::CURRENT))
             && snap(|o| core_ffi::shanjie_engine_set_ascii(e, 0, o))
             && core_ffi::shanjie_engine_set_learning(e, 0) == 0
             // LINUX-C8: key scheme 2 with punctuation layout 2 (Linux only) brings libchewing's own `↓` lists, which an installed table would replace.
@@ -1551,11 +1571,11 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
             if setters_changed {
                 if let Some(eng) = g.eng.as_ref() {
                     // SAFETY: live engine under `SHARED`.
-                    unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_ver), &core_settings(new, g.owner_ver)) };
+                    unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_dll), &core_settings(new, g.owner_dll)) };
                 }
                 if let Some(pending) = g.pending_eng.as_ref() {
                     // SAFETY: live parked engine under `SHARED`.
-                    unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V20), &core_settings(new, WireVer::V20)) };
+                    unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, OwnerDll::CURRENT), &core_settings(new, OwnerDll::CURRENT)) };
                 }
                 if old.affects_shuangpin(new) {
                     apply_shuangpin_locked(&mut g, payload, true);
@@ -1768,7 +1788,7 @@ pub(crate) fn install_rebuilt_with_payload(new_eng: EngineBox, settings: &Settin
             if setters_changed {
                 if let Some(eng) = g.eng.as_ref() {
                     // SAFETY: live engine under `SHARED`.
-                    unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old_settings, g.owner_ver), &core_settings(settings, g.owner_ver)) };
+                    unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old_settings, g.owner_dll), &core_settings(settings, g.owner_dll)) };
                 }
                 if old_settings.affects_shuangpin(settings) {
                     // The engine being parked already carries `payload`; any earlier parked engine is replaced below.
@@ -1835,7 +1855,7 @@ fn promote_pending(g: &mut Shared) -> Option<EngineBox> {
     let s = g.settings.clone().unwrap_or_default();
     // SAFETY: `pending.eng` is uniquely owned and being installed under `SHARED`.
     unsafe {
-        let _ = apply_active_setters_raw(pending.eng.as_ptr(), &core_settings(&s, WireVer::V20));
+        let _ = apply_active_setters_raw(pending.eng.as_ptr(), &core_settings(&s, OwnerDll::CURRENT));
     }
     let new_layout = pending.eng.layout();
     let new_packs_mask = pending.eng.loaded_packs_mask();
@@ -2288,9 +2308,9 @@ fn space_commits_ready_from(o: &CoreOut) -> bool {
 
 /// Changes the owner under `SHARED`. Unconditionally clears `ctx_allow_learning` and, whenever clearing the
 /// owner (`None`), resets core `self.ascii` to `0` and `set_learning(0)` fail-closed (W3 / W4 F4).
-/// A new owner comes with the protocol of its DLL; its caller applies `apply_owner_settings_raw` next.
-fn own(g: &mut Shared, owner: Option<(Owner, WireVer)>) {
-    g.owner_ver = owner.map_or(WireVer::V20, |(_, ver)| ver);
+/// A new owner comes with its DLL; its caller applies `apply_owner_settings_raw` next.
+fn own(g: &mut Shared, owner: Option<(Owner, OwnerDll)>) {
+    g.owner_dll = owner.map_or(OwnerDll::CURRENT, |(_, dll)| dll);
     let owner = owner.map(|(o, _)| o);
     g.owner = owner;
     OWNER_CTX.store(owner.map_or(0, |o| o.ctx), Ordering::SeqCst);
@@ -2518,7 +2538,7 @@ pub fn key_with_context_and_auth(
     left_context: &[u16],
     auth: LearnAuth,
 ) -> Answer {
-    key_inner(me, k, policy, left_context, auth, None, WireVer::V20)
+    key_inner(me, k, policy, left_context, auth, None, OwnerDll::CURRENT)
 }
 
 /// `key_with_context_and_auth` for the Linux IBus entry (LINUX-C8 §2.1 item 4): the owner's full-width state is set in the core under the same `SHARED` hold, right before the key, and
@@ -2526,15 +2546,14 @@ pub fn key_with_context_and_auth(
 #[allow(dead_code)]
 pub fn key_with_full_width(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth: LearnAuth, full_width: bool) -> (Answer, bool) {
     let mut fw = full_width;
-    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), WireVer::V20);
+    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), OwnerDll::CURRENT);
     (a, fw)
 }
 
-/// `key_with_full_width` for a Windows connection of protocol `ver` (WIN-PROTO-COMPAT §4.3.1): when it takes over the engine and `ver` is an old one,
-/// the core runs with the settings that version can draw until the next takeover.
-#[allow(dead_code)] // Linux shares this file
-pub fn key_from_version(
-    ver: WireVer,
+/// `key_with_full_width` for a connection whose `Hello` named its DLL (WIN-PROTO-COMPAT §4.3.1): when it takes over the engine and `dll` is of another
+/// build, the core runs with the settings that one can draw until the next takeover.
+pub fn key_from_dll(
+    dll: OwnerDll,
     me: Owner,
     k: Key,
     policy: ClientPolicy,
@@ -2543,7 +2562,7 @@ pub fn key_from_version(
     full_width: bool,
 ) -> (Answer, bool) {
     let mut fw = full_width;
-    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), ver);
+    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), dll);
     (a, fw)
 }
 
@@ -2629,7 +2648,7 @@ fn key_inner(
     left_context: &[u16],
     auth: LearnAuth,
     mut full_width: Option<&mut bool>,
-    ver: WireVer,
+    dll: OwnerDll,
 ) -> Answer {
     #[cfg(test)]
     probe::asked("key", me, auth);
@@ -2676,7 +2695,7 @@ fn key_inner(
             reset_ascii_raw(e);
             reset_full_width_raw(e);
         }
-        own(&mut g, Some((me, ver)));
+        own(&mut g, Some((me, dll)));
         let defaults;
         let user = match g.settings.as_ref() {
             Some(s) => s,
@@ -2691,7 +2710,7 @@ fn key_inner(
         #[cfg(not(test))]
         let fails = false;
         // SAFETY: `e` is the live `g.eng` under `SHARED`.
-        if fails || !unsafe { apply_owner_settings_raw(e, &core_settings(user, ver)) } {
+        if fails || !unsafe { apply_owner_settings_raw(e, &core_settings(user, dll)) } {
             // SAFETY: as above.
             return unsafe { fail_before_key(g, e, old_a, took_over) };
         }
@@ -3593,13 +3612,13 @@ pub mod probe {
         pred::is_quiet()
     }
 
-    /// Puts a core driven directly into the state of a takeover: the settings `s` for an owner that is an old DLL's connection or not.
+    /// Puts a core driven directly into the state of a takeover: the settings `s` for an owner with the DLL `dll`.
     ///
     /// # Safety
     /// `e` is a live engine of the calling thread.
-    pub unsafe fn owned_by(e: *mut ShanjieEngine, s: &Settings, ver: WireVer) -> bool {
+    pub unsafe fn owned_by(e: *mut ShanjieEngine, s: &Settings, dll: OwnerDll) -> bool {
         // SAFETY: caller contract.
-        unsafe { apply_owner_settings_raw(e, &core_settings(s, ver)) }
+        unsafe { apply_owner_settings_raw(e, &core_settings(s, dll)) }
     }
 
     pub struct Running;
@@ -4811,7 +4830,7 @@ mod tests {
         let rc = unsafe { core_ffi::shanjie_engine_new(c_dir.as_ptr(), 0, &mut raw_e) };
         check(rc == 0 && !raw_e.is_null(), "engine_new succeeds");
         // SAFETY: live engine handle exclusively owned here before installing into `SHARED`.
-        check(unsafe { apply_active_setters_raw(raw_e, &core_settings(&s, WireVer::V20)) }, "initial setters succeed");
+        check(unsafe { apply_active_setters_raw(raw_e, &core_settings(&s, OwnerDll::CURRENT)) }, "initial setters succeed");
         let eng_box = EngineBox { ptr: raw_e, layout: 0, loaded_packs_mask: 0 };
         let prev_state = {
             let mut g = lock_wait();
@@ -4919,7 +4938,7 @@ mod tests {
                 cfg_s.symbol_menu = true;
                 cfg_s.candidate_vertical = true;
                 // SAFETY: exclusive ownership of `e`.
-                check(unsafe { apply_active_setters_raw(e, &core_settings(&cfg_s, WireVer::V20)) }, "apply_active_setters_raw succeeds");
+                check(unsafe { apply_active_setters_raw(e, &core_settings(&cfg_s, OwnerDll::CURRENT)) }, "apply_active_setters_raw succeeds");
                 let cfg = cfg_s.to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE);
                 for full_width in [false, true] {
                     for (state_name, open_menu, window) in [("empty", false, false), ("s0_symbol_menu", true, true)] {
@@ -5030,7 +5049,7 @@ mod tests {
             s.layout = 0;
             s.english = true;
             s.prediction = true;
-            check(unsafe { apply_active_setters_raw(raw, &core_settings(&s, WireVer::V20)) }, "apply settings");
+            check(unsafe { apply_active_setters_raw(raw, &core_settings(&s, OwnerDll::CURRENT)) }, "apply settings");
             check(unsafe { core_ffi::shanjie_engine_set_pred_async(raw, 1) } == 0, "enable pred_async");
 
             let learn_dir = std::env::temp_dir().join(format!("shanjie-host-ins-sym-learn-{}", std::process::id()));

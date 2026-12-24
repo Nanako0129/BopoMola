@@ -64,8 +64,12 @@ def frame(ty, seq, body=b"", proto=PROTO):
     return struct.pack("<IHHQ", 16 + len(body), proto, ty, seq) + body
 
 
-def hello(seq=1, app=""):
-    return frame(T_HELLO, seq, struct.pack("<QII", 0, os.getpid(), 0) + text(app))
+# The engine's build hash, learned from its first Welcome: a client of another build gets fewer windows (docs/spec/linux.md §7.4).
+BUILD = 0
+
+
+def hello(seq=1, app="", build=None):
+    return frame(T_HELLO, seq, struct.pack("<QII", BUILD if build is None else build, os.getpid(), 0) + text(app))
 
 
 def key(seq, ctx, kind, ch=0, mods=0, learn=True, left=""):
@@ -181,15 +185,21 @@ class Engine:
             started.append(self.pid)
         return s
 
-    def session(self, app=None):
-        """Connected, greeted, and (when given) with ctx 1 named `app`; None while not ready."""
+    def session(self, app=None, build=None):
+        """Connected, greeted, and (when given) with ctx 1 named `app`; None while not ready. A client of the engine's own build unless `build` is given."""
+        global BUILD
         s = self.connect()
         s.settimeout(5)
-        s.sendall(hello())
-        ty, _, _ = read_msg(s)
+        s.sendall(hello(build=build))
+        ty, _, body = read_msg(s)
         if ty != T_WELCOME:
             s.close()
             return None
+        (theirs,) = struct.unpack_from("<Q", body, 0)
+        if build is None and theirs != BUILD:
+            BUILD = theirs
+            s.close()
+            return self.session(app)
         if app is not None:
             s.sendall(frame(T_SET_APP, 2, struct.pack("<Q", 1) + text(app)))
         return s
@@ -390,6 +400,19 @@ def old_protocols(e):
         check(f"protocol {old} is refused", got == ((20, PROTO, T_REFUSE, 3), 1, True), repr(got))
 
 
+def another_build(e):
+    """An addon of another build hash shows no window over an empty composition, so the engine opens no symbol menu for it
+    (on by default under key scheme 2); the engine's own build has it."""
+    for name, build, menu in (("own", None, True), ("another", BUILD ^ 1, False)):
+        t = Typist(e.session(app="kate", build=build))
+        o = t.key(KIND_CHAR, ord("`"))
+        check(f"{name} build: the symbol menu {'opens' if menu else 'stays closed'}", bool(o) and (o[3] >= 0 and o[2] == "") == menu, repr(o))
+        t.key(KIND_ESC)
+        got = t.sentence("ㄘㄜˋ ㄕˋ")
+        check(f"{name} build: the letters after it are typed", bool(got) and got.endswith("測試"), repr(got))
+        t.s.close()
+
+
 def main():
     global TMP
     TMP = tempfile.mkdtemp(prefix="bpm-sock-e2e-")
@@ -416,6 +439,7 @@ def main():
 
         malformed(e)
         old_protocols(e)
+        another_build(e)
 
         # Frame begun, not finished.
         s = e.session()

@@ -1,6 +1,6 @@
 //! WIN-PROTO-COMPAT §6.1: today's core behind the DLLs of 1.2.x to 1.3.2. Runs on every platform.
 use crate::compat_matrix::{Dll, Press, Shown, State, RELEASES};
-use crate::engine::{self, probe, Answer, LearnAuth, Owner};
+use crate::engine::{self, probe, Answer, LearnAuth, Owner, OwnerDll};
 use crate::profile::ClientPolicy;
 use crate::testkit::{check, chr, fail, installed, kind, parse_keys, quiet, repo_root, restore_test_baseline, Direct, Need, Snap, ESC, ONE_AT_A_TIME, SPACE};
 use shanjie_win_proto::compat::{to_wire, WireVer, OLD_WIRES};
@@ -57,7 +57,7 @@ pub fn config_frame(s: &Settings, proto: u16) -> Vec<u8> {
 pub fn old_owned(s: &Settings, ver: WireVer) -> Direct {
     let core = Direct::with_settings(s);
     // SAFETY: a live engine of this thread.
-    check(unsafe { probe::owned_by(core.0, s, ver) }, "the settings of an old owner apply");
+    check(unsafe { probe::owned_by(core.0, s, OwnerDll { ver, same_build: false }) }, "the settings of an old owner apply");
     core
 }
 
@@ -380,18 +380,25 @@ fn settle() {
 #[derive(Clone, Copy)]
 struct Conn {
     ver: WireVer,
+    same_build: bool,
     me: Owner,
 }
 
 impl Conn {
+    /// A DLL of a released version, or for the current protocol the one that came with this host.
     fn new(ver: WireVer) -> Conn {
         static NEXT: AtomicU64 = AtomicU64::new(1 << 41);
-        Conn { ver, me: Owner { conn: NEXT.fetch_add(1, Ordering::SeqCst), ctx: 1 } }
+        Conn { ver, same_build: !ver.is_old(), me: Owner { conn: NEXT.fetch_add(1, Ordering::SeqCst), ctx: 1 } }
+    }
+
+    /// A DLL that speaks the current protocol and is of another build.
+    fn of_another_build() -> Conn {
+        Conn { same_build: false, ..Conn::new(WireVer::V20) }
     }
 
     fn raw(self, k: Key) -> Out {
         let auth = LearnAuth { write: false, read: true };
-        match engine::key_from_version(self.ver, self.me, k, ClientPolicy::chat_desktop(), &[], auth, false).0 {
+        match engine::key_from_dll(OwnerDll { ver: self.ver, same_build: self.same_build }, self.me, k, ClientPolicy::chat_desktop(), &[], auth, false).0 {
             Answer::Out(o) => o,
             _ => fail("the engine answers"),
         }
@@ -509,6 +516,52 @@ fn the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner() {
         engine::apply_settings_in_place(&details);
         engine::release(old.me);
     }
+    engine::release(new.me);
+}
+
+/// The protocol stays and the build changes: the DLL still drops the window of a menu and draws nine rows in one column (`sanitize_mismatched_out`), so
+/// the core opens no more than that for it. What the DLL knows from the protocol stays the user's: the full-width state, the Ctrl and Shift marks.
+#[test]
+fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
+    const DRAWS: Features = (false, 1, 0, true);
+    let _s = session();
+    let details = Settings { ctrl_punct_mode: Some(2), shift_punct: 1, ..user(true, false) };
+    engine::apply_settings_in_place(&details);
+    let (other, new) = (Conn::of_another_build(), Conn::new(WireVer::V20));
+    let marks = |c: &Conn| {
+        ["C+,", "S+,"].map(|k| {
+            c.clear();
+            let o = c.keys(k);
+            c.clear();
+            (o.handled, String::from_utf16_lossy(&o.preedit))
+        })
+    };
+    let users = [(false, String::new()), (true, "，".to_string())];
+    check(new.features() == MENU_HORIZONTAL && marks(&new) == users, "the DLL of this build has the user's settings");
+    check(other.features() == DRAWS && marks(&other) == users, "the other one has the windows it draws");
+    // The backtick does what it does with the menu off, and the letters after it are typed.
+    let o = other.raw(chr('`'));
+    check(o.candidate_selected < 0 && o.preedit == [u16::from(b'`')], "the leader, which is shown");
+    other.clear();
+    check(!other.keys("s u 3").preedit.is_empty(), "the next letters are a syllable");
+    check(new.features() == MENU_HORIZONTAL, "nothing is left behind for the DLL of this build");
+    // Settings changed in the middle of its composition, both ways.
+    for by_field in [false, true] {
+        for (menu, vertical, want) in [(false, true, VERTICAL), (true, false, MENU_HORIZONTAL)] {
+            other.keys("s u 3");
+            if by_field {
+                engine::update_in_place_field(|s| {
+                    s.symbol_menu = menu;
+                    s.candidate_vertical = vertical;
+                });
+            } else {
+                engine::apply_settings_in_place(&Settings { symbol_menu: menu, candidate_vertical: vertical, ..details.clone() });
+            }
+            check(other.features() == DRAWS, "a change does not reach it");
+            check(new.features() == want, "and reaches the DLL of this build");
+        }
+    }
+    engine::release(other.me);
     engine::release(new.me);
 }
 
