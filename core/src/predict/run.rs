@@ -1122,6 +1122,16 @@ pub(crate) struct AfterDigits {
     /// (place, row) of every live entry the list shows of the `W` words, and of the `P` words of the sentence start, by place.
     w_at: Box<[(u32, u32)]>,
     start_at: Box<[(u32, u32)]>,
+    /// What the score of each entry of `w_at` is made of. A key looks at all of them under a prefix, and shows a few.
+    w_parts: Box<[WParts]>,
+}
+
+/// An entry's word and score, and the back-off probability `Blend::pb` gives it in either profile slot.
+struct WParts {
+    lp: f64,
+    pb: [f64; 2],
+    wix: u32,
+    wlen: u32,
 }
 
 const P_ROW: u32 = 1 << 31;
@@ -1161,6 +1171,13 @@ impl AfterDigits {
         };
         let w_at = sorted(&mut (0..sums.w_rows()).map(|i| (sums.w_wix(i), i)));
         let start_at = sorted(&mut sums.start_run().map(|i| (sums.p_wix(i), i)));
+        let w_parts = w_at
+            .iter()
+            .map(|&(at, _)| {
+                let e = if at & IN_LAYER != 0 { layer.0[o.rx[(at & !IN_LAYER) as usize] as usize] } else { ents.get(t.pos_in(&b, at) as usize) };
+                WParts { lp: e.lp, pb: sv.unigram_back_both((e.wid != u32::MAX).then_some(e.wid), e.lp), wix: e.wix, wlen: e.wlen as u32 }
+            })
+            .collect();
         drop(lv);
         // The bare row at the sentence start by its definition: every word of its `P` rows, and every other `W` word, ranked by what `bare` gives it. Its
         // thousands of words are read past the block cache, as the whole of a load is.
@@ -1207,7 +1224,7 @@ impl AfterDigits {
             v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
             v.into_iter().map(|x| x.1).collect()
         });
-        AfterDigits { ranked, start, w_at, start_at }
+        AfterDigits { ranked, start, w_at, start_at, w_parts }
     }
 
     /// The first `limit` of the bare row after `v`: (score, row, word, entry).
@@ -1283,17 +1300,17 @@ impl AfterDigits {
         Some(self.bare(lm, table, sums, words, cfg, prof, v, limit).into_iter().map(|(s, _, w, info)| (w.to_string(), s, info.reading())).collect())
     }
 
-    /// The entries of `list` in the runs.
-    fn within<'a>(list: &'a [(u32, u32)], runs: &Runs) -> impl Iterator<Item = (u32, u32)> + 'a {
-        let part = |(a, z): (u32, u32), of: u32| &list[list.partition_point(|x| x.0 < a | of)..list.partition_point(|x| x.0 < z | of)];
-        part(runs.core, 0).iter().chain(part(runs.layer, IN_LAYER)).copied()
+    /// Where the entries of `list` in the runs stand in it.
+    fn within(list: &[(u32, u32)], runs: &Runs) -> impl Iterator<Item = usize> + use<> {
+        let part = |(a, z): (u32, u32), of: u32| list.partition_point(|x| x.0 < a | of)..list.partition_point(|x| x.0 < z | of);
+        part(runs.core, 0).chain(part(runs.layer, IN_LAYER))
     }
 
     /// The resident bytes, by item.
     #[cfg(test)]
     pub(crate) fn bytes(&self) -> Vec<(&'static str, usize)> {
         let rows = |v: &[Box<[u32]>; 2]| v.iter().map(|x| x.len() * 4).sum::<usize>();
-        vec![("digits: W rows by rank", rows(&self.ranked) + rows(&self.start)), ("digits: places of the W words", self.w_at.len() * 8), ("digits: places of the words after <s>", self.start_at.len() * 8)]
+        vec![("digits: W rows by rank", rows(&self.ranked) + rows(&self.start)), ("digits: places of the W words", self.w_at.len() * 8), ("digits: places of the words after <s>", self.start_at.len() * 8), ("digits: scores of the W words", self.w_parts.len() * std::mem::size_of::<WParts>())]
     }
 }
 
@@ -1344,7 +1361,7 @@ impl Index {
         let start = run == sums.start_run() && !run.is_empty();
         let mut own: Vec<(u32, u64)> = Vec::new();
         if start {
-            for (at, row) in AfterDigits::within(&after.start_at, &runs) {
+            for (at, row) in AfterDigits::within(&after.start_at, &runs).map(|i| after.start_at[i]) {
                 let h = self.hit_at(at);
                 if fits(&h.0) {
                     let nw = after.w_row_at(at).map_or(0, |i| table.w_row_count(i as usize));
@@ -1365,7 +1382,7 @@ impl Index {
             }
         }
         // The other words after digits.
-        for (at, row) in AfterDigits::within(&after.w_at, &runs) {
+        for (i, (at, row)) in AfterDigits::within(&after.w_at, &runs).map(|i| (i, after.w_at[i])) {
             let seen = if start {
                 after.start_at.binary_search_by_key(&at, |x| x.0).is_ok()
             } else {
@@ -1374,9 +1391,13 @@ impl Index {
             if seen {
                 continue;
             }
-            let h = self.hit_at(at);
-            if fits(&h.0) {
-                add(at, h, table.w_row_count(row as usize), 0);
+            let w = &after.w_parts[i];
+            if q.max_chars.is_none_or(|most| w.wlen as usize <= most) {
+                sc.words.insert(w.wix);
+                let s = term(table.p_after(qn, table.w_row_count(row as usize), 0, w.pb[prof]), w.lp);
+                if s >= top.floor() {
+                    top.push(self, &word, Best { s, at, h: self.hit_at(at) });
+                }
             }
         }
         let n = sc.words.len();
