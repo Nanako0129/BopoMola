@@ -47,6 +47,8 @@ fn what_was_shown_goes_back() {
         Case { what: "an unfinished word turned into digits", before: ("a b", "好 吧"), now: ("a _punct_8 _punct_1", "號 8 1"), cursor: 3, user: None, want: "好 8 1" },
         Case { what: "a mixed word the correction had taken apart", before: ("_punct_a b c d", "a 面試 是"), now: ("_punct_a b c d _punct_2", "A 面試 事 2"), cursor: 5, user: None, want: "a 面試 是 2" },
         Case { what: "a mixed word only the correction had", before: ("_punct_p b c", "P 圖 全"), now: ("_punct_p b c _punct_2", "p 圖 權 2"), cursor: 4, user: None, want: "P 圖 全 2" },
+        Case { what: "a run in front of a word of two characters, the second put back", before: ("a b", "不道"), now: ("_punct_x a b", "X 不到"), cursor: 1, user: None, want: "x 不道" },
+        Case { what: "a run in front of the table's word", before: ("a b", "不到"), now: ("_punct_x a b", "X 不到"), cursor: 1, user: None, want: "X 不到" },
         Case { what: "a token that becomes a part of a mixed word", before: ("_punct_t", "t"), now: ("_punct_t b", "T 恤"), cursor: 2, user: None, want: "T 恤" },
     ];
     for c in cases {
@@ -57,18 +59,20 @@ fn what_was_shown_goes_back() {
         e.generation = next_generation();
         e.cursor = c.cursor;
         let text: Vec<&str> = c.now.1.split(' ').collect();
-        let mut fixed = |start: usize, end: usize, word: &str| {
+        // A token whose word is not what was typed has the writing of the mixed-word table.
+        let mut fixed = |start: usize, end: usize, word: &str, typed: Option<&str>| {
             let mut f = Fixed::frozen(start, end, word.to_string());
             f.frozen = false;
+            f.own = typed.filter(|t| *t != word).map(String::from);
             e.fixed.push(f);
         };
         if let Some((a, b)) = c.user {
-            fixed(a, b, text[text.len() - 1]);
+            fixed(a, b, text[text.len() - 1], None);
         }
         let mut at = 0;
         for (word, n) in &path {
             if syls[at].starts_with(PUNCT_PREFIX) {
-                fixed(at, at + 1, word);
+                fixed(at, at + 1, word, syls[at].strip_prefix(PUNCT_PREFIX));
             }
             at += n;
         }
