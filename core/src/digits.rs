@@ -229,7 +229,7 @@ impl<'a> View<'a> {
 
     /// The values that are not rows, and the conditions on the counts: `t`, `nd` and the sum of the `C` counts above 0 (`DigitCounts`; with no
     /// `C` count `p_ch` is 0/0 and every score NaN), no `L` count for a length of 0 (`DigitCounts`: the text has no such row), and the sums
-    /// of the `W`, `L`, `C` and `P` counts each within 64 bits (`DigitOverflow`: `p_len`, `DigitSums::build` and `Scorer::split_find` add
+    /// of the `W`, `L`, `C` and `P` counts each within 64 bits (`DigitOverflow`: `p_len`, `DigitSums::build` and `Scorer::counts` add
     /// parts of them without a check).
     fn head(self) -> Result<Head, LexbinError> {
         fn sum(mut it: impl Iterator<Item = u64>) -> Result<u64, LexbinError> {

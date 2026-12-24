@@ -1178,7 +1178,7 @@ impl Index {
         IndexStartupView { lex: self.lex.startup_view(), rd_to_lex: self.core.rd_to_lex.startup_view() }
     }
 
-    /// The same of the core's entries, for a sweep that looks them up by position (`word_pids`); a walk over all of them reads past the cache as it is.
+    /// The same of the core's entries, for a sweep that looks them up by position; a walk over all of them reads past the cache as it is.
     pub(crate) fn ents_startup_view(&self) -> EntsStartupView<'_> {
         self.core.ents.startup_view()
     }
@@ -1346,7 +1346,7 @@ impl PrefixTabHead {
 /// Upper bound on cached `CompactDigitWords` entries per `IndexCore` (`CORE-HEAP-SLIM-1` §1.2).
 pub(crate) const MAX_DIGIT_WORDS_CACHE: usize = 4;
 
-/// Per prefix number, the sum over the sentence start's seen successors compatible with the prefix that `digits::Scorer::split_total` otherwise adds
+/// Per prefix number, the sum over the sentence start's seen successors compatible with the prefix that `digits::Scorer::lp_z_run` otherwise adds
 /// up key by key, for the profile slots of `Index::prefix_sums` (docs/spec/english-mixed.md §7.3). The sentence start is the one context whose row
 /// is walked again and again (192,638 successors), so its walk is done once, by `Index::start_totals`.
 pub(crate) struct StartTotals {

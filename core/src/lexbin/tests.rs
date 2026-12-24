@@ -799,7 +799,7 @@ fn digit_table_cases() {
 }
 
 /// The fixed queries on an accepted table, with the digits layer's own reads of it: `p_len`, `DigitSums::build`, and a `decide` with a digit
-/// already sent (the digit context: `split_find`'s `P` run, then `choose`).
+/// already sent (the digit context: `Scorer::counts` over a `P` run, then `choose`).
 fn digit_queries(t: &crate::digits::DigitTable, lm: &Lm, capped: &CappedLexicon) {
     use crate::digits::{DigitSums, Scorer};
     let ctxs = ["我", "有", "的", "", "kg", "\u{1}"];

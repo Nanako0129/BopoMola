@@ -191,6 +191,36 @@ fn the_runs_give_the_scans_rows_on_random_small_lexicons() {
     assert!(t.items > 500_000 && start_rows > 1_000 && left_out > 100 && replaced > 100, "premises");
 }
 
+/// Words of a pack that score above everything the bounds' scale was made from, which have no bound (the best is the last one looked at), and a length limit no word of the longest kind is over.
+#[test]
+fn words_past_the_scale_and_of_the_longest_kind_are_found() {
+    let mut rng = Rng(0x31);
+    let (mut t, mut sc) = (Tally::default(), RunScratch::default());
+    let (mut high, mut long) = (0, 0);
+    for round in 0..24 {
+        let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
+        let (core, pack, refill) = toy_texts(true, true, &mut rng);
+        let pack = format!("{pack}ㄅ\t丙\t-0.01\tacg\nㄅㄚ-ㄅ\t丙午\t-0.2\tacg\nㄅㄞ-ㄅ\t丙申\t-0.4\tacg\n");
+        let lex = Arc::new(Arc::new(Lexicon::parse(&core).unwrap()).with_layer(&pack).unwrap());
+        let capped = CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &lm, None).unwrap();
+        let idx = capped.predict_index(&lm);
+        let scan = Scan::new(idx);
+        for us in prefix_units(idx).into_iter().chain(syllable_units(idx)).map(|u| [u]) {
+            for v in ["<s>", "無", "一"] {
+                for (limit, max_chars) in [(1, None), (3, None), (27, None), (60, Some(30)), (60, Some(31)), (60, Some(40))] {
+                    let q = Query { units: &us, mode: Mode::P, limit, max_chars };
+                    same(&mut t, idx, &scan, &lm, lm.scoring(Profile::Chat), v, &q, &mut sc);
+                    let row = items(idx, scan.general(&lm, lm.scoring(Profile::Chat), v, &q));
+                    high += usize::from(limit == 1 && row.iter().any(|x| x.2.starts_with('丙')));
+                    long += usize::from(max_chars == Some(31) && row.iter().any(|x| x.2.chars().count() == 31));
+                }
+            }
+        }
+    }
+    assert_eq!(t.rows, t.run, "every one of them is a run");
+    assert!(high > 50 && long > 20, "premises: {high} rows led by a pack's word, {long} with the longest word");
+}
+
 /// The change of the units' sums, added up word by word, is that of the sorted list it replaced (`change_by_list::check` compares them to the bit in every
 /// build of these tests): on random small lexicons, most with model sides, half with readings taken away whole, and on the shipped packs.
 #[test]

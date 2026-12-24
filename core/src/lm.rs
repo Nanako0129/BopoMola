@@ -1043,7 +1043,7 @@ impl PlainCtx<'_> {
         m1 * pb + mu * pc * emit
     }
 
-    /// What a seen successor with count `k` adds to the context's seen total (`digits::Scorer::split_total`): its probability, less the
+    /// What a seen successor with count `k` adds to the context's seen total (`digits::Scorer::lp_z_run`): its probability, less the
     /// `back * base` that the prefix's own sum already has for it.
     #[inline]
     pub(crate) fn seen_term(&self, k: u32, pb: f64, base: f64) -> f64 {
