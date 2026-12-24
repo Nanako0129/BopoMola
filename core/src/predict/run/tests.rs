@@ -437,22 +437,28 @@ fn same_cuts(idx: &Index, scan: &Scan<'_>, lm: &Lm, cfg: Scoring, v: &str, queri
     }
 }
 
+/// Words of three syllables for the test below, some alike in the first two: `WORDS` has none.
+const THREES: &str = "ㄅㄚ-ㄇㄚ-ㄅ 丁七上 -2\nㄅㄚ-ㄇㄚ-ㄉㄧ 丁七下 -2\nㄅㄚ-ㄇㄚ-ㄇㄚ˙ 丁七不 -3\nㄅㄞ-ㄉㄧㄚ-ㄅㄚˋ 七上一 -3\nㄅㄞ-ㄉㄧㄚ-ㄉㄚˇ 七上丑 -4\nㄉㄧ-ㄅ-ㄇㄚ 上下不 -3\n";
+
 /// Every way to type two units and many of three, open and finished in every mix, in every mode, under both profiles and another lambda; and the rows
 /// behind an English word and digits, which take the same entries.
 #[test]
 fn the_abbreviations_are_the_definitions_on_random_small_lexicons() {
     let mut rng = Rng(0xabb2);
-    let (mut found, mut of) = (0, [0usize; 3]);
+    let (mut found, mut of, mut threes) = (0, [0usize; 3], 0);
     for round in 0..24 {
         // Half of them with the index of a file, where the length and the second syllable alone settle one unit and two.
         let (built, file);
         let (lm, capped) = if round % 4 < 2 {
             built = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
-            let (lex, pack, refill) = toy_lexicon(round % 2 == 1, round % 3 == 0, &mut rng);
+            let (core, pack, refill) = toy_texts(round % 2 == 1, round % 3 == 0, &mut rng);
+            let core = Arc::new(Lexicon::parse(&format!("{core}{THREES}")).unwrap());
+            let lex = if pack.is_empty() { core } else { Arc::new(core.with_layer(&pack).unwrap()) };
             (&built, CappedLexicon::with_packs(lex, &format!("{refill}{pack}"), &pack, &built, None).unwrap())
         } else {
             let lm = toy_model(round % 3 != 0, round % 5 == 0, &mut rng);
             let (core, pack, _) = toy_texts(round % 2 == 1, round % 3 == 0, &mut rng);
+            let core = format!("{core}{THREES}");
             file = crate::predidx::tests::toy_of(&format!("abbreviations-{round}"), &format!("{core}ㄉㄚ 大 -2.9\nㄉㄚ 打 -3.1\n"), lm);
             (&file.lm, file.loaded(&pack))
         };
@@ -465,6 +471,17 @@ fn the_abbreviations_are_the_definitions_on_random_small_lexicons() {
         let one: Vec<Unit> = prefix_units(idx).into_iter().chain(half).chain([any]).collect();
         let mut units: Vec<Vec<Unit>> = one.iter().map(|u| vec![u.clone()]).chain(one.iter().flat_map(|a| one.iter().map(|b| vec![a.clone(), b.clone()]))).collect();
         units.extend((0..200).map(|_| (0..3).map(|_| one[rng.below(one.len())].clone()).collect()));
+        // The lexicon's own readings of three syllables, the last one kept or put off by another unit: only the reading tells these apart.
+        let three: Vec<Vec<Unit>> = (0..idx.core.ents.len())
+            .map(|i| idx.hsyl_ids(Hit(idx.core.ents.get(i), false)))
+            .filter(|ids| ids.len() == 3)
+            .map(|ids| ids.iter().filter_map(|s| idx.syl(s)).map(|y| Unit { chars: y.chars.clone(), done: false, tone: None }).collect())
+            .collect();
+        for us in three.iter().filter(|us: &&Vec<Unit>| us.len() == 3) {
+            units.push(us.clone());
+            units.extend((0..8).map(|_| vec![us[0].clone(), us[1].clone(), one[rng.below(one.len())].clone()]));
+        }
+        threes += three.len();
         units.push(vec![Unit { chars: vec!['ㄅ'], done: false, tone: None }; 31]);
         let mut queries = Vec::new();
         for us in &units {
@@ -484,8 +501,37 @@ fn the_abbreviations_are_the_definitions_on_random_small_lexicons() {
             }
         }
     }
-    println!("abbreviations: {found} items; queries that are a run, one syllable per unit, nothing: {of:?}");
-    assert!(found > 20_000 && of.iter().all(|&n| n > 1_000), "premises");
+    println!("abbreviations: {found} items; queries that are a run, one syllable per unit, nothing: {of:?}; {threes} readings of three syllables");
+    assert!(found > 20_000 && of.iter().all(|&n| n > 1_000) && threes >= 24 * 6, "premises");
+}
+
+/// After an English word at the sentence start, the row for more words than the start's table keeps under a prefix is walked, not cut short. No key asks
+/// for that many; a toy lexicon has too few words to show it.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "loads the shipped lexicon and packs: the release core job and make test-rust run it")]
+fn a_row_longer_than_the_starts_table_after_english_is_the_scans() {
+    let mut rng = Rng(0x57a7);
+    let dir = root().join("data/lexicon");
+    let lm = Lm::load(&root().join("data/lm/bigram.sjlm")).unwrap();
+    let (lex, text) = load_lexicon_packs(&dir, None).unwrap();
+    let capped = CappedLexicon::with_packs(lex, &capping_overlay(&dir, &text).unwrap(), "", &lm, None).unwrap();
+    let idx = capped.predict_index(&lm);
+    let scan = Scan::new(idx);
+    let english = toy_english(&mut rng);
+    let (words, f) = (idx.digit_words_shared(&english.all_words()), english.get("ok").unwrap());
+    idx.start_totals(&lm);
+    let mut longer = 0;
+    for c in "ㄅㄉㄕㄐㄧ".chars() {
+        let us = [Unit { chars: vec![c], done: false, tone: None }];
+        for limit in [START_K / 2, START_K, START_K + 40] {
+            let q = Query { units: &us, mode: Mode::P, limit, max_chars: None };
+            let cfg = lm.scoring(Profile::Chat);
+            let want = items(idx, scan.english(&lm, f, cfg, "<s>", &q));
+            assert_eq!(items(idx, row_english(idx, &lm, f, &words, cfg, "<s>", &q, &mut ScanScratch::default())), want, "{c}, at most {limit}");
+            longer += usize::from(want.iter().filter(|x| x.4 == 1).count() > START_K);
+        }
+    }
+    assert!(longer >= 3, "premise: {longer} rows have more seen words than the table keeps");
 }
 
 /// The cuts of a key (`abbr_cuts`) for the symbols of the lexicon's own words and for random ones, after words of every kind, on the shipped data; and how
