@@ -88,13 +88,33 @@ def normalize_needs(job: dict) -> list[str]:
     return list(needs)
 
 
+def is_soft_fail_enabled(block: dict) -> bool:
+    coe = block.get("continue-on-error")
+    if coe is True:
+        return True
+    if isinstance(coe, str) and re.sub(r"\s+", "", coe).lower() not in ("", "false", "${{false}}"):
+        return True
+    return False
+
+
+def job_is_active_gate(job: dict) -> bool:
+    """Return True when a job is neither disabled (`if: false` / `${{ false }}`)
+    nor soft-failed via `continue-on-error` (preserving path-routing `if:` expressions)."""
+    if is_soft_fail_enabled(job):
+        return False
+    if "if" not in job or job["if"] is None:
+        return True
+    cond = job["if"]
+    if isinstance(cond, bool):
+        return cond
+    norm = re.sub(r"\s+", "", str(cond)).lower()
+    return norm not in ("false", "${{false}}")
+
+
 def step_is_active_gate(step: dict) -> bool:
     """Return True only when a workflow step runs unconditionally and cannot
     soft-fail via `continue-on-error`."""
-    coe = step.get("continue-on-error")
-    if coe is True:
-        return False
-    if isinstance(coe, str) and re.sub(r"\s+", "", coe).lower() not in ("", "false", "${{false}}"):
+    if is_soft_fail_enabled(step):
         return False
     if "if" not in step or step["if"] is None:
         return True
@@ -106,10 +126,17 @@ def step_is_active_gate(step: dict) -> bool:
 
 
 def has_enabled_run_step(steps: list[dict], needle: str) -> bool:
-    return any(
-        step_is_active_gate(s) and needle in str(s.get("run", ""))
-        for s in steps
-    )
+    for s in steps:
+        if not step_is_active_gate(s):
+            continue
+        active_lines = [
+            line
+            for line in str(s.get("run", "")).splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        if needle in "\n".join(active_lines):
+            return True
+    return False
 
 
 class TestSignWindowsWorkflowSecurity(unittest.TestCase):
@@ -424,12 +451,22 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
 
     # ---- SEC-11: CI wiring, Makefile registration, and ci-changes.sh routing ----
     def test_sec11_ci_wiring_and_change_routing(self) -> None:
-        win_steps = self.ci["jobs"]["windows"]["steps"]
+        win_job = self.ci["jobs"]["windows"]
+        py_job = self.ci["jobs"]["python"]
+        self.assertTrue(
+            job_is_active_gate(win_job),
+            "ci.yml windows job must not be disabled or continue-on-error",
+        )
+        self.assertTrue(
+            job_is_active_gate(py_job),
+            "ci.yml python job must not be disabled or continue-on-error",
+        )
+        win_steps = win_job["steps"]
         self.assertTrue(
             has_enabled_run_step(win_steps, "scripts/windows/test-sign-windows.ps1"),
             "ci.yml windows job must have an enabled step running scripts/windows/test-sign-windows.ps1",
         )
-        py_steps = self.ci["jobs"]["python"]["steps"]
+        py_steps = py_job["steps"]
         self.assertTrue(
             has_enabled_run_step(py_steps, "tools/test_sign_windows_workflow.py"),
             "ci.yml python job must have an enabled step running tools/test_sign_windows_workflow.py",
@@ -457,7 +494,7 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         cmd_cargo = "cargo test --locked -p shanjie-settings --lib updater::"
         cmd_ast = "pwsh -NoProfile -File scripts/windows/test-sign-windows.ps1 -AstOnly"
 
-        # Disabled or conditional or continue-on-error steps must not satisfy the gate.
+        # Disabled, conditional, soft-fail, or commented-out steps must not satisfy the gate.
         for bad_step in (
             {"name": "disabled bool", "if": False, "run": cmd_feed},
             {"name": "disabled expr", "if": "${{ false }}", "run": cmd_feed},
@@ -465,13 +502,31 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             {"name": "conditional", "if": "${{ github.event_name == 'schedule' }}", "run": cmd_cargo},
             {"name": "soft-fail", "continue-on-error": True, "run": cmd_ast},
             {"name": "soft-fail expr", "continue-on-error": "${{ true }}", "run": cmd_feed},
+            {"name": "commented ast", "run": f"# {cmd_ast}\necho ok"},
+            {"name": "indented comment feed", "run": f"  # {cmd_feed}\n"},
         ):
             for needle in (cmd_feed, cmd_cargo, cmd_ast):
                 if needle in bad_step["run"]:
                     self.assertFalse(
                         has_enabled_run_step([bad_step], needle),
-                        f"disabled/conditional step {bad_step!r} must fail has_enabled_run_step",
+                        f"disabled/conditional/commented step {bad_step!r} must fail has_enabled_run_step",
                     )
+
+        # Disabled or continue-on-error jobs must fail job_is_active_gate, while path-routing `if:` stays allowed.
+        for bad_job in (
+            {"if": False},
+            {"if": "false"},
+            {"if": "${{ false }}"},
+            {"continue-on-error": True},
+            {"continue-on-error": "${{ true }}"},
+            {"if": "needs.changes.outputs.python == 'true'", "continue-on-error": True},
+        ):
+            self.assertFalse(
+                job_is_active_gate(bad_job),
+                f"disabled/soft-fail job {bad_job!r} must fail job_is_active_gate",
+            )
+        self.assertTrue(job_is_active_gate({"if": "needs.changes.outputs.run == 'true' && needs.changes.outputs.python == 'true'"}))
+        self.assertTrue(job_is_active_gate({"steps": []}))
 
         # Splitting the two parity commands across two enabled steps must still pass.
         split_steps = [
@@ -515,14 +570,14 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 shutil.copy2(CI_CHANGES_PATH, scripts_dir / "ci-changes.sh")
                 (repo / "README.md").write_text("base\n", encoding="utf-8")
                 subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
-                subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, env=git_env, check=True)
+                subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"], cwd=repo, env=git_env, check=True)
                 base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
                 target = repo / changed_path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("changed\n", encoding="utf-8")
                 subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
-                subprocess.run(["git", "commit", "-q", "-m", "change"], cwd=repo, env=git_env, check=True)
+                subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "change"], cwd=repo, env=git_env, check=True)
                 head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
                 bin_dir = tmp_path / "bin"
