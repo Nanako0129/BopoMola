@@ -222,18 +222,18 @@ impl UserStore {
     }
 
     /// Deletes everything, a file that is `unavailable` included: that is what was asked for. Of a link only the link goes; what is no file
-    /// or belongs to another account stays and makes this fail. Memory is empty either way.
+    /// or belongs to another account stays and makes this fail. When the file itself stays, so does the list: the user must see that the words
+    /// are still there.
     pub fn clear(&mut self) -> Result<(), Refused> {
         let dir = self.dir.as_ref().ok_or(Refused::Unavailable)?;
         // Every name is tried even after a failure.
         let gone = [FILE, TMP, CORRUPT].map(|n| dir.delete(n).is_ok());
         dir.sync();
-        (self.words, self.seen) = (UserWords::default(), None);
-        if gone.contains(&false) {
-            return Err(Refused::Failed);
+        // The file that is still there, or none. What cannot be read is not listed either; `why` says so.
+        if self.refresh().is_err() {
+            (self.words, self.seen) = (UserWords::default(), None);
         }
-        self.why = None;
-        Ok(())
+        if gone.contains(&false) { Err(Refused::Failed) } else { Ok(()) }
     }
 
     /// Puts `bytes` in place of the file. `removing`: see `Dir::replace`.

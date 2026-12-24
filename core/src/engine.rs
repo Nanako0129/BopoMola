@@ -24,7 +24,7 @@ mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
-use user_word_ops::Forgotten;
+use user_word_ops::{Forgotten, Lessons};
 pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
@@ -2249,6 +2249,8 @@ pub struct Engine {
     store: Option<LearnStore>,
     /// The words the user added by hand; `None` until `user_words_open`.
     user: Option<UserStore>,
+    /// Words of the user that went away while the composition was open: it must not teach them again (`Lessons`). They go with the composition.
+    barred: Vec<Forgotten>,
     /// docs/spec/learning.md §10.4 bit0: the last full rewrite failed. Set by a failed full rewrite; cleared only by a
     /// successful full rewrite or clear. While it is set, `must_rewrite` is set too.
     write_failed: bool,
@@ -3680,6 +3682,7 @@ impl Engine {
             learner: Learner::default(),
             store: None,
             user: None,
+            barred: Vec::new(),
             write_failed: false,
             must_rewrite: false,
             faded: 0,
@@ -4478,7 +4481,7 @@ impl Engine {
             if std::mem::take(&mut self.learn_panic) {
                 panic!("injected learning panic");
             }
-            let today = self.today();
+            let (today, colloq) = (self.today(), self.colloq_on());
             let uses = if new_on { self.new_word_uses(today) } else { Vec::new() };
             // docs/spec/learning.md §4.5: a syllable only bit 5 accepted is never in a record, a key or a reading.
             let unk = self.bit5_unknown();
@@ -4522,13 +4525,6 @@ impl Engine {
                     [(ctx, reading.clone(), f.word.clone(), pre.clone(), at_pick)].into_iter().chain(deeper).collect::<Vec<_>>()
                 })
                 .collect();
-            let mut touched = Vec::new();
-            for (ctx, reading, word, displaced, at_pick) in &plans {
-                touched.extend(self.learner.teach(ctx, reading, word, displaced, today));
-                for k in at_pick {
-                    touched.extend(self.learner.halve(k, reading, displaced, today));
-                }
-            }
             // docs/spec/learning.md §4.3: a pick from the row of an open English run, when the text sent over the token and the row's syllables is the row's
             // writing: weight + 1 under `^en:` + the English part.
             let en: Vec<(String, Vec<String>, String)> = self
@@ -4545,22 +4541,21 @@ impl Engine {
                     (sent == word).then(|| (format!("{EN_PREFIX}{}", english.to_ascii_lowercase()), reading.to_vec(), word.to_string()))
                 })
                 .collect();
-            for (key, reading, word) in &en {
-                touched.push(self.learner.teach_en(key, reading, word, today));
-            }
             // New-word B: learn (docs/spec/learning.md §8.2), halve what re-picks displaced and count the uses (docs/spec/learning.md §8.5, once a day).
             let halves: Vec<(Vec<String>, String)> =
                 if self.newword { self.fixed.iter().flat_map(|f| f.displaced_new.clone()).collect() } else { Vec::new() };
             let learns = if new_on { self.new_word_spans() } else { Vec::new() };
-            for (reading, word) in &learns {
-                touched.push(self.learner.learn_new(reading, word, today));
+            let mut lessons = Lessons::new(&mut self.learner, &self.barred, (&self.lex, colloq), today);
+            for (ctx, reading, word, displaced, at_pick) in &plans {
+                if lessons.teach(ctx, reading, word, displaced) {
+                    at_pick.iter().for_each(|k| lessons.halve(k, reading, displaced));
+                }
             }
-            for (reading, word) in &halves {
-                touched.extend(self.learner.halve_new(reading, word, today));
-            }
-            for (reading, word) in &uses {
-                touched.extend(self.learner.use_new(reading, word, today));
-            }
+            en.iter().for_each(|(key, reading, word)| lessons.teach_en(key, reading, word));
+            learns.iter().for_each(|(reading, word)| lessons.learn_new(reading, word));
+            halves.iter().for_each(|(reading, word)| lessons.halve_new(reading, word));
+            uses.iter().for_each(|(reading, word)| lessons.use_new(reading, word));
+            let touched = lessons.touched;
             // Nothing touched (e.g. a single character under a one-character key or at `^>$`, docs/spec/learning.md §5.3, §7.1): no write, unless a full
             // rewrite is pending (a failed forget or rewrite). It is retried only by commits that reach
             // this point: learning on and at least one re-pick or displaced new word, or new-word B learning on
@@ -6870,6 +6865,7 @@ impl Engine {
         // composition starts a new one (however the last one emptied: commit, Esc, Backspace), so the mark goes first.
         if self.composition_empty() {
             self.paused = false;
+            self.barred.clear();
         }
         if !self.learning {
             self.paused = true;
@@ -7651,6 +7647,7 @@ impl Engine {
         self.clear_decode_caches();
         self.clear_pred();
         self.paused = false;
+        self.barred.clear();
     }
 
     fn pending(&self) -> String {
@@ -10828,7 +10825,7 @@ impl Engine {
             return;
         }
         let new_on = self.newword && !self.paused;
-        let today = self.today();
+        let (today, colloq) = (self.today(), self.colloq_on());
         let learns = if new_on { self.flypy_new_word_spans() } else { Vec::new() };
         let halves: Vec<(Vec<String>, String)> = if self.newword {
             self.flypy.confirmed.iter().flat_map(|c| c.displaced_new.iter().cloned()).collect()
@@ -10849,7 +10846,7 @@ impl Engine {
             if std::mem::take(&mut self.learn_panic) {
                 panic!("injected learning panic");
             }
-            let mut touched = Vec::new();
+            let mut lessons = Lessons::new(&mut self.learner, &self.barred, (&self.lex, colloq), today);
             let mut before_text = self.left.clone();
             for (i, c) in self.flypy.confirmed.iter().enumerate() {
                 if let Some(displaced) = c.displaced.as_ref().filter(|d| *d != &c.word) {
@@ -10866,25 +10863,20 @@ impl Engine {
                             None
                         };
                         let ctx = record_key(base_ctx, next_syl);
-                        touched.extend(self.learner.teach(&ctx, &c.reading, &c.word, displaced, today));
+                        lessons.teach(&ctx, &c.reading, &c.word, displaced);
                     }
                 }
                 before_text.push_str(&c.word);
             }
             for c in &self.flypy.confirmed {
                 if let Some((key, reading, word)) = &c.en_mixed_learn {
-                    touched.push(self.learner.teach_en(key, reading, word, today));
+                    lessons.teach_en(key, reading, word);
                 }
             }
-            for (reading, word) in &learns {
-                touched.push(self.learner.learn_new(reading, word, today));
-            }
-            for (reading, word) in &halves {
-                touched.extend(self.learner.halve_new(reading, word, today));
-            }
-            for (reading, word) in &uses {
-                touched.extend(self.learner.use_new(reading, word, today));
-            }
+            learns.iter().for_each(|(reading, word)| lessons.learn_new(reading, word));
+            halves.iter().for_each(|(reading, word)| lessons.halve_new(reading, word));
+            uses.iter().for_each(|(reading, word)| lessons.use_new(reading, word));
+            let touched = lessons.touched;
             if !touched.is_empty() || self.must_rewrite {
                 self.persist(&touched);
             }
@@ -13151,8 +13143,8 @@ impl Engine {
         self.store.is_none() || !self.write_failed
     }
 
-    /// The pending learns of (reading, word) in `fixed` go, except those of a fixed word that `spare` picks out.
-    fn drop_learns_of(&mut self, reading: &[String], word: &str, spare: impl Fn(&[String], &str) -> bool) {
+    /// The pending learns of (reading, word) in `fixed` go.
+    fn drop_learns_of(&mut self, reading: &[String], word: &str) {
         // A pending learn of the same word would teach it again at the next commit and append it
         // back (docs/spec/learning.md §9.1), as learning_clear's pending-learn drop prevents for clear.
         // docs/spec/learning.md §8.6: forgetting a new word also drops the pending re-pick of every fixed span overlapping any
@@ -13163,8 +13155,7 @@ impl Engine {
         let spots: Vec<usize> = if new { (0..(syls.len() + 1).saturating_sub(n)).filter(|&p| syls[p..p + n] == *reading).collect() } else { Vec::new() };
         let mixed = self.mixed.as_deref();
         for f in self.fixed.iter_mut() {
-            let typed = &syls[f.start..f.end];
-            if (f.word == word && *typed == *reading) || (spots.iter().any(|&p| f.start < p + n && p < f.end) && !spare(typed, &f.word)) {
+            if (f.word == word && syls[f.start..f.end] == *reading) || spots.iter().any(|&p| f.start < p + n && p < f.end) {
                 f.pre = None;
             }
             // docs/spec/learning.md §9.1: forgetting a mixed word also clears matching pending `^en:` learns in the same composition.

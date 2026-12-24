@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::user_store::{Added, Refused, Why};
-use crate::user_words::stored_form;
+use crate::user_words::{check, stored_form};
 
 /// One word of the list. R2: text of the user, no `Debug`.
 pub struct UserWordItem {
@@ -31,7 +31,9 @@ pub struct UserWordsPage {
     pub items: Vec<UserWordItem>,
 }
 
-/// What was forgotten since the learning file was last written whole, and must not be copied out of it.
+/// A word that was forgotten: must not be copied out of the learning file as long as that is not written whole, and not be learned again from
+/// the composition it was removed in.
+#[derive(Clone)]
 pub(super) struct Forgotten {
     pub reading: Vec<String>,
     pub word: String,
@@ -40,15 +42,10 @@ pub(super) struct Forgotten {
 }
 
 impl Forgotten {
-    /// Whether (reading, word) goes with it. `known`: whether the lexicon has a word. That is asked of the lexicon as it is now, which can be
-    /// another one than at the removal when the file is written late.
+    /// Whether (reading, word) goes with it. `known`: whether the lexicon has a word: `台積電` stays when `台積` goes. That is asked of the lexicon
+    /// as it is now, which can be another one than at the removal when the file is written late.
     pub fn covers(&self, reading: &[String], word: &str, known: impl Fn(&[String], &str) -> bool) -> bool {
         self.is(reading, word) || (self.inside && self.is_in(reading, word) && !known(reading, word))
-    }
-
-    /// Whether (reading, word) is a word of the lexicon that only happens to hold it: `台積電` stays when `台積` goes.
-    fn spares(&self, reading: &[String], word: &str, known: impl Fn(&[String], &str) -> bool) -> bool {
-        !self.is(reading, word) && self.is_in(reading, word) && known(reading, word)
     }
 
     fn is(&self, reading: &[String], word: &str) -> bool {
@@ -62,6 +59,65 @@ impl Forgotten {
         let chars: Vec<char> = word.chars().skip(skip).map(|c| stored_form(c).unwrap_or(c)).collect();
         let mut parts = reading.windows(self.reading.len()).zip(chars.windows(self.reading.len()));
         parts.any(|(r, w)| r == self.reading && w.iter().copied().eq(self.word.chars()))
+    }
+}
+
+/// What one composition teaches. The learner is changed here and nowhere else when a composition ends (`learn_commit`, `learn_flypy_commit`,
+/// `pinyin_learn_commit`), so that what waits to be learned, in whatever form, cannot bring back a word that was removed meanwhile.
+pub(super) struct Lessons<'a> {
+    learner: &'a mut Learner,
+    barred: &'a [Forgotten],
+    lex: (&'a Lexicon, bool),
+    today: i64,
+    /// The records that changed.
+    pub touched: Vec<Record>,
+}
+
+impl<'a> Lessons<'a> {
+    /// `lex`: the lexicon, and whether its colloquial rows count.
+    pub fn new(learner: &'a mut Learner, barred: &'a [Forgotten], lex: (&'a Lexicon, bool), today: i64) -> Lessons<'a> {
+        Lessons { learner, barred, lex, today, touched: Vec::new() }
+    }
+
+    pub fn bars(&self, reading: &[String], word: &str) -> bool {
+        let (lex, colloq) = self.lex;
+        self.barred.iter().any(|f| f.covers(reading, word, |r, w| lex.has_with(r, w, colloq)))
+    }
+
+    /// Whether it was learned.
+    pub fn teach(&mut self, context: &str, reading: &[String], word: &str, displaced: &str) -> bool {
+        let ok = !self.bars(reading, word);
+        if ok {
+            self.touched.extend(self.learner.teach(context, reading, word, displaced, self.today));
+        }
+        ok
+    }
+
+    pub fn teach_en(&mut self, key: &str, reading: &[String], word: &str) {
+        if !self.bars(reading, word) {
+            self.touched.push(self.learner.teach_en(key, reading, word, self.today));
+        }
+    }
+
+    pub fn learn_new(&mut self, reading: &[String], word: &str) {
+        if !self.bars(reading, word) {
+            self.touched.push(self.learner.learn_new(reading, word, self.today));
+        }
+    }
+
+    pub fn use_new(&mut self, reading: &[String], word: &str) {
+        if !self.bars(reading, word) {
+            self.touched.extend(self.learner.use_new(reading, word, self.today));
+        }
+    }
+
+    // These only weaken a record that is there.
+    pub fn halve(&mut self, context: &str, reading: &[String], word: &str) {
+        self.touched.extend(self.learner.halve(context, reading, word, self.today));
+    }
+
+    pub fn halve_new(&mut self, reading: &[String], word: &str) {
+        self.touched.extend(self.learner.halve_new(reading, word, self.today));
     }
 }
 
@@ -82,7 +138,10 @@ impl Engine {
         }
         self.user_words_change();
         let lex = &self.lex;
-        self.user.as_mut().ok_or(Refused::Unavailable)?.add(reading, word, |s| lex.has_syllable(s))
+        let added = self.user.as_mut().ok_or(Refused::Unavailable)?.add(reading, word, |s| lex.has_syllable(s))?;
+        let (reading, word) = check(reading, word, |_| true).ok_or(Refused::Invalid)?;
+        self.barred.retain(|f| !(f.reading == reading && f.word == word));
+        Ok(added)
     }
 
     /// Removes the word, and everything that was learned about it. Also when learning is off, and when the word is not there any more:
@@ -97,7 +156,9 @@ impl Engine {
     fn remove_user_word(&mut self, reading: &str, word: &str) -> Result<(), Refused> {
         let (reading, word) = self.user.as_mut().ok_or(Refused::Unavailable)?.suspend(reading, word)?;
         let what = self.trace_of(reading.clone(), word.clone());
-        self.drop_waiting_learns(&what);
+        if !self.composition_empty() {
+            self.barred.push(what.clone());
+        }
         if what.inside {
             // A completion that was chosen is learned as one word with the characters before it.
             let goes = |r: &&Record| what.covers(&r.reading, &r.word, |r, w| self.in_lexicon(r, w));
@@ -121,7 +182,7 @@ impl Engine {
         let user_word = self.user.as_ref().is_some_and(|u| u.words().has(reading, word));
         // With a file that cannot be written the word stays, but what was learned is forgotten as ever.
         if !user_word || self.remove_user_word(&reading.join(" "), word) == Err(Refused::Unavailable) {
-            self.drop_learns_of(reading, word, |_, _| false);
+            self.drop_learns_of(reading, word);
             self.forget_learned(reading, word);
         }
     }
@@ -130,47 +191,6 @@ impl Engine {
     fn trace_of(&self, reading: Vec<String>, word: String) -> Forgotten {
         let inside = !self.in_lexicon(&reading, &word);
         Forgotten { reading, word, inside }
-    }
-
-    /// The open composition may hold picks that are learned when it is sent, and would put the word back into the learning file. ⌘⌫ only
-    /// meets those of the words it lists; the settings can remove any word at any time.
-    fn drop_waiting_learns(&mut self, what: &Forgotten) {
-        let (lex, colloq) = (self.lex.clone(), self.colloq_on());
-        let known = |r: &[String], w: &str| lex.has_with(r, w, colloq);
-        self.drop_learns_of(&what.reading, &what.word, |r, w| what.spares(r, w, known));
-        // The state before a syllable that may turn back into digits has positions of its own. It is rare enough to drop them all.
-        for f in self.reread.iter_mut().flat_map(|r| r.fixed.iter_mut()) {
-            f.pre = None;
-        }
-        self.pinyin.drop_pending(|r, w| what.covers(r, w, known));
-        // Every syllable in Double Pinyin with the pick it came from, `None` for the part that is still open. A pick without a reading
-        // separates what stands around it.
-        let mut syls: Vec<(&str, Option<usize>)> = Vec::new();
-        for (i, c) in self.flypy.confirmed.iter().enumerate() {
-            let before = syls.len();
-            if c.decoded_parts.is_empty() {
-                syls.extend(c.reading.iter().map(|s| (s.as_str(), Some(i))));
-            } else {
-                syls.extend(c.decoded_parts.iter().flat_map(|d| &d.reading).map(|s| (s.as_str(), Some(i))));
-            }
-            if syls.len() == before {
-                syls.push(("", None));
-            }
-        }
-        syls.extend(self.flypy.decoded.iter().flat_map(|d| &d.reading).map(|s| (s.as_str(), None)));
-        let mut picks: HashSet<usize> = HashSet::new();
-        for w in syls.windows(what.reading.len()) {
-            if w.iter().map(|(s, _)| *s).eq(what.reading.iter().map(String::as_str)) {
-                picks.extend(w.iter().filter_map(|(_, i)| *i));
-            }
-        }
-        for i in picks {
-            let c = &mut self.flypy.confirmed[i];
-            if c.word == what.word || (what.inside && !what.spares(&c.reading, &c.word, known)) {
-                c.displaced = None;
-                c.is_new = false;
-            }
-        }
     }
 
     /// Removes for good what cannot be read (`UserStore::discard`); `version` is that of the page the user saw.
@@ -183,14 +203,17 @@ impl Engine {
     pub fn user_words_clear(&mut self) -> Result<(), Refused> {
         self.user_words_change();
         let user = self.user.as_ref().ok_or(Refused::Unavailable)?;
-        // Nothing is forgotten, but nothing new is written after a clear either. A word that the lexicon has as well is still there to learn.
+        let mut gone = Vec::new();
         if !self.composition_empty() {
-            let traces: Vec<Forgotten> = user.words().iter().map(|(r, w)| self.trace_of(r.to_vec(), w.to_string())).collect();
-            for what in traces.iter().filter(|t| t.inside) {
-                self.drop_waiting_learns(what);
-            }
+            gone.extend(user.words().iter().map(|(r, w)| self.trace_of(r.to_vec(), w.to_string())));
         }
-        self.user.as_mut().ok_or(Refused::Unavailable)?.clear()
+        let user = self.user.as_mut().ok_or(Refused::Unavailable)?;
+        let done = user.clear();
+        // Nothing is forgotten, but nothing new is written after a clear either. A word that the lexicon has as well is still there to learn, and
+        // so are all of them when the file could not be deleted.
+        gone.retain(|f| f.inside && !user.words().has(&f.reading, &f.word));
+        self.barred.append(&mut gone);
+        done
     }
 
     /// `limit` words from position `offset` on.
@@ -217,5 +240,89 @@ impl Engine {
         self.catch_up_pred();
         self.invalidate();
         self.clear_decode_caches();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every way to learn, for the word, a longer one with it, and a word of the lexicon that holds it.
+    #[test]
+    fn nothing_that_was_removed_is_learned() {
+        let lex = Lexicon::parse("ㄊㄞˊ 台 -1.0\nㄐㄧ 積 -1.0\nㄉㄧㄢˋ 電 -1.0\nㄊㄞˊ-ㄐㄧ-ㄉㄧㄢˋ 台積電 -3.0\n").unwrap();
+        let syls = |r: &str| r.split(' ').map(String::from).collect::<Vec<_>>();
+        let barred = [Forgotten { reading: syls("ㄊㄞˊ ㄐㄧ"), word: "台積".into(), inside: true }];
+        type Way = fn(&mut Lessons, &[String], &str);
+        let ways: [(&str, Way); 4] = [
+            ("a pick", |l, r, w| drop(l.teach("我們", r, w, "別的"))),
+            ("a pick in an English run", |l, r, w| l.teach_en("^en:k", r, w)),
+            ("a new word", |l, r, w| l.learn_new(r, w)),
+            ("a use of one", |l, r, w| l.use_new(r, w)),
+        ];
+        for (what, way) in ways {
+            for (reading, word, stays) in [("ㄊㄞˊ ㄐㄧ", "台積", false), ("ㄉㄧㄢˋ ㄊㄞˊ ㄐㄧ", "電台積", false), ("ㄊㄞˊ ㄐㄧ ㄉㄧㄢˋ", "台積電", true), ("ㄐㄧ ㄊㄞˊ", "積台", true)] {
+                for bars in [&barred[..], &[]] {
+                    // Known from before: a use needs a record.
+                    let mut learner = Learner::default();
+                    learner.learn_new(&syls(reading), word, 1);
+                    let before = learner.records().len();
+                    let mut l = Lessons::new(&mut learner, bars, (&lex, false), 2);
+                    way(&mut l, &syls(reading), word);
+                    let touched = l.touched.len();
+                    let learned = stays || bars.is_empty();
+                    assert_eq!(touched > 0, learned, "{what}: {word}");
+                    assert!(learned || learner.records().len() == before && learner.new_word_day(&syls(reading), word) == Some(1), "{what}: {word}");
+                }
+            }
+        }
+        // What only weakens a record goes on.
+        let mut learner = Learner::default();
+        learner.learn_new(&barred[0].reading, "台積", 1);
+        let mut l = Lessons::new(&mut learner, &barred, (&lex, false), 1);
+        l.halve_new(&barred[0].reading, "台積");
+        assert_eq!(l.touched.len(), 1);
+    }
+
+    /// What was removed is text of the user: it is kept as long as the composition is open, not until the next key.
+    #[test]
+    fn a_removed_word_is_not_kept_after_the_composition() {
+        let mut b = b"SJLM0001".to_vec();
+        b.extend(4u32.to_le_bytes());
+        b.extend(10u64.to_le_bytes());
+        b.extend(4u64.to_le_bytes());
+        b.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            b.extend((w.len() as u16).to_le_bytes());
+            b.extend(w.as_bytes());
+        }
+        [0u64, 0, 6, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(2u32.to_le_bytes());
+        [0u32, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [5u64, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [0u32, 2, 3].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(3u32.to_le_bytes());
+        [2u32, 3, 1, 3, 2, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        let lm = Arc::new(crate::lm::Lm::parse(&b).unwrap());
+        let lex = Arc::new(Lexicon::parse("ㄅㄢˇ 板 -1.0\nㄎㄨㄥ 空 -1.0\n").unwrap());
+        let d = std::env::temp_dir().join(format!("shanjie-user-barred-{}", std::process::id()));
+        for (layout, keys, end) in [(Layout::Standard, "103", KeyKind::Enter), (Layout::Standard, "103", KeyKind::Esc), (Layout::Flypy, "bj", KeyKind::Space), (Layout::Pinyin, "ban", KeyKind::Space)] {
+            let _ = std::fs::remove_dir_all(&d);
+            let mut e = Engine::with_lexicon(lex.clone(), layout);
+            e.set_lm(lm.clone(), Arc::new(crate::lm::CappedLexicon::new(lex.clone(), "", &lm, None).unwrap()));
+            e.set_learning(true);
+            assert!(e.user_words_open(&d).is_none());
+            let remove = |e: &mut Engine| {
+                e.user_word_add("ㄅㄢˇ ㄎㄨㄥ", "板空").unwrap();
+                e.user_word_remove("ㄅㄢˇ ㄎㄨㄥ", "板空").unwrap();
+                e.barred.len()
+            };
+            assert_eq!(remove(&mut e), 0, "nothing is open");
+            keys.chars().for_each(|c| drop(e.key(Key::ch(c, 0)).unwrap()));
+            assert_eq!(remove(&mut e), 1);
+            while !e.key(Key::new(end)).unwrap().preedit.is_empty() {}
+            assert_eq!(e.barred.len(), 0, "{} {}", layout as u8, end as u8);
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

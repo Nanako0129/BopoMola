@@ -263,6 +263,18 @@ fn the_newest_word_comes_first_and_versions_move() {
 
 // ---- opening ----
 
+/// The same word under another reading is another entry.
+#[test]
+fn removing_takes_one_reading() {
+    let (_p, dir) = temp();
+    let mut s = UserStore::open(&dir);
+    add(&mut s, "ㄧㄣˊ ㄏㄤˊ", "銀行").unwrap();
+    add(&mut s, "ㄧㄣˊ ㄒㄧㄥˊ", "銀行").unwrap();
+    assert_eq!(s.remove(&syls("ㄧㄣˊ ㄏㄤˊ"), "銀行"), Ok(true));
+    assert_eq!(all(&s), ["ㄧㄣˊ ㄒㄧㄥˊ 銀行"]);
+    assert_eq!(all(&s), all(&UserStore::open(&dir)));
+}
+
 #[test]
 fn nothing_is_created_before_the_first_word() {
     let (_p, dir) = temp();
@@ -583,6 +595,24 @@ fn a_file_that_breaks_while_in_use_costs_nothing() {
     }
 }
 
+/// Written over in place with as many bytes, and with the old time put back as some tools do: only the time of the change itself tells.
+#[cfg(unix)]
+#[test]
+fn an_edit_with_the_old_time_is_seen() {
+    let (_p, dir) = holding(format!("{HEADER}\nㄩㄝˋ ㄒㄧㄣ\t閱心\n").as_bytes());
+    let mut s = UserStore::open(&dir);
+    let file = dir.join(FILE);
+    let was = fs::metadata(&file).unwrap();
+    // The clock of a file system can stand still for some milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(&file, format!("{HEADER}\nㄩㄝˋ ㄒㄧㄣ\t悅心\n")).unwrap();
+    fs::File::options().write(true).open(&file).unwrap().set_modified(was.modified().unwrap()).unwrap();
+    let now = fs::metadata(&file).unwrap();
+    assert_eq!((now.len(), now.modified().unwrap(), now.ino()), (was.len(), was.modified().unwrap(), was.ino()), "premise");
+    add(&mut s, "ㄩㄝˋ ㄒㄧㄣ", "月心").unwrap();
+    assert_eq!(all(&s), ["ㄩㄝˋ ㄒㄧㄣ 月心", "ㄩㄝˋ ㄒㄧㄣ 悅心"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_put_in_place_while_in_use_is_not_replaced() {
@@ -660,6 +690,19 @@ fn clearing_an_unavailable_file_makes_room() {
         assert_eq!(look(&dir), [None, None, None]);
         assert_eq!(fs::read(p.join("target")).unwrap(), b"keep", "only the link goes");
     }
+}
+
+/// What is no file is not deleted, and what cannot be read is not listed.
+#[cfg(unix)]
+#[test]
+fn clearing_leaves_what_is_no_file() {
+    let (_p, dir) = holding(format!("{HEADER}\nㄩㄝˋ ㄒㄧㄣ\t閱心\n").as_bytes());
+    let mut s = UserStore::open(&dir);
+    fs::remove_file(dir.join(FILE)).unwrap();
+    assert!(std::process::Command::new("/usr/bin/mkfifo").arg(dir.join(FILE)).status().unwrap().success());
+    assert_eq!(s.clear(), Err(Refused::Failed));
+    assert!(!fs::symlink_metadata(dir.join(FILE)).unwrap().is_file(), "still there");
+    assert_eq!((s.unavailable(), s.words().len()), (Some(Why::Link), 0));
 }
 
 #[test]

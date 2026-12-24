@@ -500,7 +500,7 @@ fn a_refused_removal_changes_nothing() {
 // ---- in a composition ----
 
 /// The settings can remove a word while it stands in an open composition. Its spelling is a new word waiting to be learned, so without more
-/// care the next Enter would write it back.
+/// care the next Enter would write it back. The characters it was spelled with are learned as ever: they are not the word.
 #[test]
 fn removing_in_a_composition_teaches_nothing() {
     for (r, w, flypy_layout) in [(R, W, false), (FLYPY_R, FLYPY_W, true)] {
@@ -531,9 +531,136 @@ fn clearing_in_a_composition_teaches_nothing() {
         assert_eq!(e.user_words_clear(), Ok(()));
         let o = e.key(k(if flypy_layout { KeyKind::Space } else { KeyKind::Enter })).unwrap();
         assert_eq!(o.commit, w);
-        assert!(e.learner().is_empty() && files_with(&d, w).is_empty(), "{w}");
-        assert!(!d.join(LEARNING).exists(), "{w}: nothing was written");
+        assert!(files_with(&d, w).is_empty() && e.learner().records().iter().all(|r| r.word.chars().count() == 1), "{w}");
     }
+}
+
+/// A pick beside the word makes a new word of all the single characters around it, with the word inside. That one must not be learned either;
+/// the character that was picked is, and so is a word of the lexicon that was picked where the word stood.
+#[test]
+fn removing_in_a_composition_teaches_no_longer_word() {
+    let words = |d: &Path| -> Vec<String> {
+        let file = fs::read_to_string(d.join(LEARNING)).unwrap_or_default();
+        file.lines().skip(1).map(|l| l.split('\t').nth(2).unwrap().to_string()).collect()
+    };
+    let text = format!("{TINY}ㄓㄨㄥ 鐘 -4.0\n");
+    for layout in [Layout::Standard, Layout::Flypy] {
+        for how in ["kept", "removed", "cleared", "removed and added again"] {
+            let d = dir();
+            let (r, w) = if layout == Layout::Standard { (R, "月心") } else { (FLYPY_R, FLYPY_W) };
+            let mut e = opened(&d, if layout == Layout::Standard { &text } else { "ㄅㄢˇ 板 -2.0\nㄎㄨㄥ 空 -1.4\nㄋㄧˇ 你 -1.5\nㄋㄧˇ 妳 -4.0\n" }, layout);
+            e.user_word_add(r, w).unwrap();
+            let (one, longer) = if layout == Layout::Standard {
+                assert_eq!(type_syls(&mut e, "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ").preedit, "中月心");
+                assert_eq!(pick(&mut e, 3, 1, "鐘").preedit, "鐘月心");
+                ("鐘", "鐘月心")
+            } else {
+                let o = typ(&mut e, "nibjks");
+                let o = e.pick(o.candidates.iter().position(|c| c == "妳").unwrap()).unwrap().unwrap();
+                assert_eq!(o.preedit, "妳板空");
+                ("妳", "妳板空")
+            };
+            match how {
+                "removed" => e.user_word_remove(r, w).unwrap(),
+                "cleared" => e.user_words_clear().unwrap(),
+                "removed and added again" => {
+                    e.user_word_remove(r, w).unwrap();
+                    e.user_word_add(r, w).unwrap();
+                }
+                _ => {}
+            }
+            assert_eq!(e.key(k(if layout == Layout::Standard { KeyKind::Enter } else { KeyKind::Space })).unwrap().commit, longer);
+            let learned = words(&d);
+            assert_eq!(learned.iter().any(|x| x == longer), matches!(how, "kept" | "removed and added again"), "{how}: {learned:?}");
+            assert!(learned.iter().any(|x| x == one), "{how}: {learned:?}");
+            assert!(!matches!(how, "removed" | "cleared") || !learned.iter().any(|x| x.contains(w)), "{how}: {learned:?}");
+        }
+    }
+}
+
+/// The word is out of that composition alone: spelled out in the next one, it is learned as any other, however the first one ended.
+#[test]
+fn a_removed_word_can_be_learned_from_the_next_composition() {
+    for end in [KeyKind::Enter, KeyKind::Esc, KeyKind::Backspace] {
+        let mut e = standard(&dir());
+        e.user_word_add(R, W).unwrap();
+        spell(&mut e);
+        e.user_word_remove(R, W).unwrap();
+        while !e.key(k(end)).unwrap().preedit.is_empty() {}
+        assert!(!has_new_word(&e, W));
+        spell(&mut e);
+        e.key(k(KeyKind::Enter)).unwrap();
+        assert!(has_new_word(&e, W), "{}", end as u8);
+    }
+}
+
+/// Other words picked where the removed one could have stood: on all of its syllables, and on one of them.
+#[test]
+fn removing_keeps_the_pick_of_another_word_there() {
+    let text = format!("{TINY}ㄩㄝˋ-ㄒㄧㄣ 月薪 -6.0\nㄓㄨㄥ-ㄩㄝˋ 中閱 -6.0\n");
+    for (typed, n, word) in [(R, 2, "月薪"), ("ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ", 2, "中閱")] {
+        for clear in [false, true] {
+            let mut e = opened(&dir(), &text, Layout::Standard);
+            e.user_word_add(R, W).unwrap();
+            e.set_left_context("我們");
+            type_syls(&mut e, typed);
+            pick(&mut e, typed.split(' ').count(), n, word);
+            if clear { e.user_words_clear().unwrap() } else { e.user_word_remove(R, W).unwrap() }
+            e.key(k(KeyKind::Enter)).unwrap();
+            assert!(e.learner().records().iter().any(|r| r.word == word && r.context == "我們"), "{word}, {clear}");
+            assert!(e.learner().records().iter().all(|r| r.word != W));
+        }
+    }
+}
+
+/// In Double Pinyin a whole sentence can be picked behind a character, with half a syllable still open: its words are part of a longer one.
+#[test]
+fn removing_reaches_a_picked_sentence() {
+    for remove in [false, true] {
+        let d = dir();
+        let mut e = opened(&d, "ㄅㄢˇ 板 -2.0\nㄎㄨㄥ 空 -1.4\nㄋㄧˇ 你 -1.5\nㄋㄧˇ 妳 -4.0\n", Layout::Flypy);
+        e.user_word_add(FLYPY_R, FLYPY_W).unwrap();
+        let o = typ(&mut e, "nibjksb");
+        let o = e.pick(o.candidates.iter().position(|c| c == "妳").unwrap()).unwrap().unwrap();
+        let i = o.candidates.iter().position(|c| c == FLYPY_W).expect("the rest as one item");
+        let o = e.pick(i).unwrap().unwrap();
+        assert!(o.preedit.starts_with("妳板空"), "{}", o.preedit);
+        if remove {
+            e.user_word_remove(FLYPY_R, FLYPY_W).unwrap();
+        }
+        let o = typ(&mut e, "j");
+        assert_eq!(o.preedit, "妳板空板");
+        e.key(k(KeyKind::Space)).unwrap();
+        let back = files_with(&d, FLYPY_W).iter().any(|f| f == LEARNING);
+        assert_eq!(back, !remove, "{:?}", fs::read_to_string(d.join(LEARNING)));
+    }
+}
+
+/// A clear that could not delete the file leaves the words, and what is on the screen is learned with them as if nobody had tried.
+#[cfg(unix)]
+#[test]
+fn a_clear_that_fails_shows_what_is_left() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: no preconditions, cannot fail.
+    extern "C" { fn geteuid() -> u32; }
+    if unsafe { geteuid() } == 0 {
+        return; // root may delete anything
+    }
+    let d = dir();
+    let mut e = opened(&d, &format!("{TINY}ㄓㄨㄥ 鐘 -4.0\n"), Layout::Standard);
+    e.user_word_add(R, "月心").unwrap();
+    type_syls(&mut e, "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ");
+    assert_eq!(pick(&mut e, 3, 1, "鐘").preedit, "鐘月心");
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o500)).unwrap();
+    let r = e.user_words_clear();
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(r, Err(Refused::Failed));
+    assert_eq!(list(&e), [format!("{R} 月心")]);
+    assert_eq!(list(&standard_at(&d)), list(&e), "as on disk");
+    e.key(k(KeyKind::Enter)).unwrap();
+    assert!(has_new_word(&e, "鐘月心"));
+    assert_eq!(e.user_words_clear(), Ok(()));
+    assert!(list(&e).is_empty() && !d.join(FILE).exists());
 }
 
 /// Every character of the word picked and nothing left open, a word before it, and the removal of another word.
