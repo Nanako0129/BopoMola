@@ -260,8 +260,16 @@ pub(crate) trait PendingKeySessionPort<S> {
 pub(crate) struct ApplyError {
     /// The `HRESULT` as its bits.
     pub(crate) hr: u32,
-    /// The document's text had changed before the failure: the key that caused it was used, whatever happens to the composition.
+    /// The document's text had changed before the failure.
     pub(crate) wrote: bool,
+}
+
+impl ApplyError {
+    /// Whether the key that `out` answers is still kept from the app: its text is in the document, so the app would type it a second time. Not when
+    /// the core left the key to the app (`handled` 0, e.g. Shift+Enter that first sends the composition): what went in is the text before the key.
+    pub(crate) fn eats_key(self, out: &Out) -> bool {
+        self.wrote && out.handled
+    }
 }
 
 pub(crate) fn apply_key_out_port<S, P: PendingKeySessionPort<S>>(
@@ -485,7 +493,7 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
             };
             match apply_key_out_port(port, meta_k1, &out_k1, t_out_k1, timing::doc_apply_site::KEY_DOWN) {
                 Ok(applied_k1) => NextKeyOutcome::Applied { applied: applied_k1, emit_ev_key: true },
-                Err(e) => NextKeyOutcome::Aborted { eaten: e.wrote },
+                Err(e) => NextKeyOutcome::Aborted { eaten: e.eats_key(&out_k1) },
             }
         }
         Reply::Pending => {
@@ -7137,8 +7145,7 @@ impl TextService_Impl {
                 Err(e) => {
                     // The document and the engine disagree now: drop both sides.
                     timing::record(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::KEY_DOWN, u64::from(e.hr));
-                    // Its text is in the document already: the app must not get the key too.
-                    o2.set(Outcome { ran: true, eaten: e.wrote, ..Default::default() });
+                    o2.set(Outcome { ran: true, eaten: e.eats_key(&out), ..Default::default() });
                     svc.last_char_kind.set(LastCharKind::Unknown);
                     svc.clear_anchor_cache();
                     svc.clear_layout_retry();
@@ -8743,16 +8750,16 @@ mod tests {
     }
 
     /// K+1's own answer fails in the document. With its text in already the key is eaten (the app would type it a second time); with nothing
-    /// written it goes to the app. Either way both sides are dropped.
+    /// written, or a key the core left to the app, it goes to the app. Either way both sides are dropped.
     #[test]
     fn a_key_whose_text_went_in_before_the_failure_is_eaten() {
-        for wrote in [true, false] {
+        for (wrote, handled) in [(true, true), (true, false), (false, true), (false, false)] {
             let mut p = MockTipPort::new(PendingKeyMeta { vk: 0x41, mods: 0, composing_before: true, t_start_us: 100 });
             p.reap_result = ReapResult::NoPending;
-            p.send_reply = Reply::Out(out_with("他", "ㄗ", -1, 0, vec![]));
+            p.send_reply = Reply::Out(Out { handled, ..out_with("他", if handled { "ㄗ" } else { "" }, -1, 0, vec![]) });
             p.doc_apply_err = Some(ApplyError { hr: 0x8000_4005, wrote });
             let res = process_next_key_during_pending(&mut p, 0x42, Mods::default(), false, 200);
-            assert!(matches!(res, NextKeyOutcome::Aborted { eaten } if eaten == wrote), "wrote {wrote}");
+            assert!(matches!(res, NextKeyOutcome::Aborted { eaten } if eaten == (wrote && handled)), "wrote {wrote}, handled {handled}");
             assert_eq!((p.sent_keys.len(), p.end_apply_err_calls, p.release_calls), (1, 1, 1));
             assert!(p.timings.contains(&(timing::EV_DOC_APPLY_FAILED, timing::doc_apply_site::KEY_DOWN, 0x8000_4005)));
         }
