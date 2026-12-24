@@ -142,6 +142,7 @@ typedef struct {
   uint32_t english_run_utf16_len;   // UTF-16 length of the open English run in preedit; 0 when no run is open. Appended last.
   uint32_t active_span_utf16_start; // UTF-16 offset in preedit of the active word/span (docs/spec/windows-tip.md §3.10, §4.4); 0 when preedit is empty. Appended last.
   uint32_t active_span_utf16_len;   // UTF-16 length of the active word/span in preedit; 0 when preedit is empty. Appended last.
+  uint32_t candidate_keys;          // labels of the numbered cells (docs/spec/keys-and-composition.md §4.1.6): 0 the digits 1-9, also when no cell is numbered; 1 a s d f g h j k l. Appended last.
 } ShanjieOutput;
 typedef struct ShanjieEngine ShanjieEngine;
 
@@ -277,6 +278,13 @@ int32_t shanjie_engine_set_ctrl_punct(ShanjieEngine *engine, uint32_t mode, Shan
 int32_t shanjie_engine_set_shift_punct(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out);   // 0 or 1; returns a snapshot
 int32_t shanjie_engine_set_backtick_key(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out);  // 0, 1 or 2; returns a snapshot
 int32_t shanjie_engine_set_shift_letter(ShanjieEngine *engine, uint32_t mode, ShanjieOutput **out);  // 0, 1 or 2; returns a snapshot
+// selection-keys (docs/spec/keys-and-composition.md §4.1.6): set_selection_keys 0 or 1 (2 otherwise, state unchanged), default 0, like
+//   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. With 1 on the Zhuyin layouts
+//   (Standard / ETen) outside the ASCII state, while a candidate window or symbol menu is open or the prediction row is entered, an unmodified
+//   CHAR of a s d f g h j k l is taken as 1-9. The digits and the KEYPAD keep picking. Shuangpin and Pinyin ignore it: there the letters go on typing
+//   while the list is shown. The shell labels the cells by the output's candidate_keys, never by the setting. The snapshot equals the output
+//   before the call apart from handled 1, commit "" and candidate_keys. Survives reset; call it after every engine creation.
+int32_t shanjie_engine_set_selection_keys(ShanjieEngine *engine, uint32_t keys, ShanjieOutput **out); // 0 digits, 1 also asdfghjkl; returns a snapshot
 // symbol-menu (docs/spec/keys-and-composition.md §4.1.2): set_symbol_menu 0 or 1 (2 otherwise, state unchanged), like
 //   set_candidate_vertical in its codes and its snapshot (handled 1, commit ""); 1 when engine or out is NULL. When never called,
 //   the default is `key_scheme == 2` (off on schemes 0 and 1, on on scheme 2). With 1 on Zhuyin layouts (Standard / ETen) outside

@@ -64,6 +64,7 @@ fn type_str(e: &mut Engine, s: &str) -> Output {
         english_run_utf16_len: 0,
         active_span_utf16_start: 0,
         active_span_utf16_len: 0,
+        candidate_keys: 0,
     };
     for c in s.chars() {
         let k = if c == ' ' { Key::new(KeyKind::Space) } else { Key::ch(c, 0) };

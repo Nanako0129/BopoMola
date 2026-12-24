@@ -1567,7 +1567,13 @@ pub struct Output {
     /// docs/spec/windows-tip.md §3.10, §4.4: the active word/span in `preedit`, start and length in UTF-16 code units; both 0 when composition is empty.
     pub active_span_utf16_start: u32,
     pub active_span_utf16_len: u32,
+    /// docs/spec/keys-and-composition.md §4.1.6: what the numbered cells are picked with, for their labels: 0 the digits 1-9 (or nothing to pick), 1 the
+    /// letters of `SELECT_LETTERS`.
+    pub candidate_keys: u32,
 }
+
+/// docs/spec/keys-and-composition.md §4.1.6: the keys of cells 1-9 with `set_selection_keys(1)`.
+pub const SELECT_LETTERS: &str = "asdfghjkl";
 
 /// What `Engine::en_cache` builds: the best entry of every word of the English table, for one (lexicon, model, table).
 struct EnWords {
@@ -2179,6 +2185,8 @@ pub struct Engine {
     backtick_key: u8,
     /// Shift+letter in a composition: 1 a letter unit, 2 an English run.
     shift_letter: u8,
+    /// docs/spec/keys-and-composition.md §4.1.6: `SELECT_LETTERS` pick like the digits (default off; `set_selection_keys`).
+    letter_select: bool,
     /// docs/spec/keys-and-composition.md §4.1.4: what a plain Space does on a composition (0 the rules as they are, 1 commit and a space at the end, 2 a space unit);
     /// every key scheme, the Zhuyin layouts (`set_space_behavior`).
     space_behavior: u8,
@@ -3669,6 +3677,7 @@ impl Engine {
             shift_punct: 0,
             backtick_key: 0,
             shift_letter: 0,
+            letter_select: false,
             space_behavior: 0,
             space_hold: false,
             space_english: false,
@@ -5010,6 +5019,20 @@ impl Engine {
     /// state, for a key the mark tables have (Apple's have none for Shift+2 to 8 and Shift+-, which stay half-width).
     fn shift_types_full(&self, ch: char, m: u32) -> bool {
         self.shift_punct == 1 && m == MOD_SHIFT && !self.ascii && !self.fw() && self.punct_of(&SHIFT_PUNCT_2, &SHIFT_PUNCT_1, &SHIFT_PUNCT, ch).is_some()
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: whether `asdfghjkl` pick cells 1-9 beside the digits (default off). An open window stays as it is; its labels
+    /// follow the setting (`Output::candidate_keys`).
+    pub fn set_letter_select(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.letter_select = on;
+        self.handled()
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: the letters pick right now: the setting is on, the Zhuyin layouts (in the others a letter goes on typing
+    /// while the list is shown), not in the ASCII state, and a window is open or the prediction row entered.
+    fn letters_pick(&self) -> bool {
+        self.letter_select && matches!(self.layout, Layout::Standard | Layout::Eten) && !self.ascii && (self.cands.is_some() || self.pred_sel.is_some())
     }
 
     /// Whether the two-level symbol menu is enabled (`set_symbol_menu_enabled`), defaulting to `self.key_scheme == 2` when unset.
@@ -6974,7 +6997,13 @@ impl Engine {
         r
     }
 
-    fn key_timed(&mut self, k: Key) -> Result<Output, EngineError> {
+    fn key_timed(&mut self, mut k: Key) -> Result<Output, EngineError> {
+        // docs/spec/keys-and-composition.md §4.1.6: a selection letter is its digit from here on, so every window and row takes it by the digit's own rule.
+        if k.kind == KeyKind::Char && k.modifiers == 0 && self.letters_pick() {
+            if let Some(n) = SELECT_LETTERS.find(k.ch) {
+                k.ch = (b'1' + n as u8) as char;
+            }
+        }
         // The shell reads the left text only before a key that may start a composition (a character key without modifiers or with Shift alone);
         // other keys start one too (Ctrl+\ on an empty composition), and Backspace to empty or Esc on unfinished symbols alone leaves the text of an
         // earlier composition, perhaps another app's. A key on an empty composition without a `set_left_context` since the last key forgets it.
@@ -8042,7 +8071,7 @@ impl Engine {
                 }
             },
         };
-        Output { handled, commit, preedit, cursor_utf16, candidates, selected, columns, first, total, vertical, english_run_utf16_start, english_run_utf16_len, active_span_utf16_start, active_span_utf16_len }
+        Output { handled, commit, preedit, cursor_utf16, candidates, selected, columns, first, total, vertical, english_run_utf16_start, english_run_utf16_len, active_span_utf16_start, active_span_utf16_len, candidate_keys: self.letters_pick() as u32 }
     }
 
     /// docs/spec/english-mixed.md §4.7: where the open English run sits among the units (the cursor), if one is open. The decode treats

@@ -320,6 +320,17 @@ static int run_lm(const char *dir, const char *lm, const char *missing) {
   CHECK(1059, shanjie_engine_set_shift_letter(e, 3, &o) == 2 && o == 0);
   CHECK(1064, shanjie_engine_set_shift_letter(e, 0, &o) == 0 && o != 0 && o->handled == 1);
   shanjie_output_free(o);
+  /* set_selection_keys (docs/spec/keys-and-composition.md §4.1.6): codes like set_ctrl_punct; what the keys do is core/tests/engine_selection_keys.rs's. */
+  o = 0;
+  CHECK(895, shanjie_engine_set_selection_keys(0, 1, &o) == 1 && o == 0);
+  CHECK(896, shanjie_engine_set_selection_keys(e, 1, 0) == 1);
+  o = &dummy;
+  CHECK(897, shanjie_engine_set_selection_keys(e, 2, &o) == 2 && o == 0);
+  CHECK(898, shanjie_engine_set_selection_keys(e, 1, &o) == 0 && o != 0 && o->handled == 1 && o->commit[0] == 0 && o->candidate_keys == 0u);
+  shanjie_output_free(o);
+  o = 0;
+  CHECK(899, shanjie_engine_set_selection_keys(e, 0, &o) == 0 && o != 0 && o->handled == 1);
+  shanjie_output_free(o);
   /* set_symbol_menu (docs/spec/keys-and-composition.md §4.1.2): 0 or 1; returns snapshot. */
   o = 0;
   CHECK(890, shanjie_engine_set_symbol_menu(0, 1, &o) == 1 && o == 0);
