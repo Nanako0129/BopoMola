@@ -225,11 +225,13 @@ final class SettingsPipeTests: XCTestCase {
     func testOneReadKeepsTheNewestValuePerSettingAndTheOrderOfTheRest() {
         let tints: [SettingsCommand] = (0..<20).map { .set(.glassTint(Double($0) / 20)) }
         let input: [SettingsCommand] = [.set(.bool(.english, true))] + tints + [.checkNow, .set(.bool(.english, false)),
-                                                                                 .set(.fuzzy(bit: 1, on: true)), .set(.fuzzy(bit: 2, on: true)), .checkNow]
+                                                                                 .set(.fuzzy(bit: 1, on: true)), .set(.fuzzy(bit: 2, on: true)), .checkNow,
+                                                                                 .set(.selectionKeys(.asdf)), .set(.spaceBehavior(.commit)), .set(.selectionKeys(.digits))]
         let out = SettingsPipe.coalesced(input)
         XCTAssertEqual(out.map { $0.encoded() }, ([
             .set(.glassTint(19.0 / 20)), .checkNow, .set(.bool(.english, false)),
             .set(.fuzzy(bit: 1, on: true)), .set(.fuzzy(bit: 2, on: true)), .checkNow,
+            .set(.spaceBehavior(.commit)), .set(.selectionKeys(.digits)),
         ] as [SettingsCommand]).map { $0.encoded() })
     }
 }

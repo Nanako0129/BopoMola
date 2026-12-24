@@ -102,6 +102,8 @@ public final class SettingsHost {
         s.backtickKey = shell.backtickKey
         s.spaceBehavior = shell.spaceBehavior
         s.spaceBehaviorEnabled = shell.spaceBehaviorEnabled
+        s.selectionKeys = shell.selectionKeys
+        s.selectionKeysEnabled = shell.selectionKeysEnabled
         s.glassTint = shell.glassTint
         s.profileMode = shell.profileMode
         s.appProfiles = shell.appProfiles.keys.sorted().map { AppProfileRow(bundle: $0, chat: shell.appProfiles[$0] == Shell.chat) }
@@ -204,6 +206,7 @@ public final class SettingsHost {
             sendSnapshot()
         case .backtickKey(let k): shell.applyBacktickKey(k)
         case .spaceBehavior(let b): shell.applySpaceBehavior(b)
+        case .selectionKeys(let k): shell.applySelectionKeys(k)
         case .profileMode(let m): shell.setProfileMode(m)
         case .fuzzy(let bit, let on):
             let b = UInt32(1) << UInt32(bit)

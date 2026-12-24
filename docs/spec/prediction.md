@@ -310,7 +310,7 @@ App 提供開關，預設關：`Shell(showsAbbreviation: Shell.shipsAbbreviation
 ## 8. 殼：預測列的外觀
 
 - 未進入的預測列第一格前面顯示 Tab 鍵圖示 `CellMetrics.tabGlyph`（"⇥"，U+21E5，macOS 選單對 Tab 鍵用的符號，以數字欄的 9 pt 字型與次要顏色畫），其他格不帶編號；進入後每一格的編號是選它的鍵，第一格的圖示換成 `1`，選字鍵設定開著時是 `A`（照輸出的 `candidate_keys`，`docs/spec/keys-and-composition.md` §4.1.6）。未進入時字母還是注音鍵，所以不標。`CandidateCells.update` 的條件是 `selected < 0 && numbered`（候選窗一律 `selected ≥ 0`；英文段提示傳 `numbered: false`，沒有數字欄）。
-- 橫排：第 0 格的數字欄寬度取「1」與圖示較寬者（`firstCellNumberRoom`），換字時格子寬度與候選位置不變；進出預測列時第 0 格重用並 `setNumber`（`render` 的 `inPlace` 路徑只改選取、不加不減格子，若不重用會留下舊的圖示格）。候選窗的第一格因此比只有數字時略寬。
+- 橫排：第 0 格的數字欄寬度取「1」與圖示較寬者（`firstCellNumberRoom`），編號是數字時換字後格子寬度與候選位置不變，進出預測列時第 0 格重用並 `setNumber`（`render` 的 `inPlace` 路徑只改選取、不加不減格子，若不重用會留下舊的圖示格）。編號是字母時不走這條路：每一格的寬度照自己的字母，換一組編號就不重用格子（`CandidateCells.update` 的 `keys`），整列重新排一次，候選字會移動幾 pt（`docs/spec/macos-shell.md` §8.2）。候選窗的第一格因此比只有數字時略寬。
 - 直排：數字欄固定寬度 `numberSlot` 取數字 1 至 9 與圖示量到的最寬者，進入時候選的字不會左右移動。
 - 點圖示那一格等於點第 0 項。
 - 預測列與候選窗用同一個玻璃面板與同樣的格子；面板位置照一般的 `lineRect` 規則；殼不另外加動畫。

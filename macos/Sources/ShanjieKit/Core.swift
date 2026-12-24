@@ -23,6 +23,8 @@ struct CoreOutput {
     /// docs/spec/english-mixed.md §4.6: the open English run in `preedit`, UTF-16 start and length; both 0 when no run is open.
     var englishRunStart: Int = 0
     var englishRunLength: Int = 0
+    /// docs/spec/keys-and-composition.md §4.1.6: the labels of the numbered cells: 0 the digits 1-9, 1 the letters a s d f g h j k l.
+    var candidateKeys: Int = 0
 }
 
 /// The result of a core call: an output, or the non-zero C ABI return code (carries no input).
@@ -405,6 +407,13 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_space_behavior(handle, b.code, &out), out)
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.6: the keys that pick a numbered cell (the core's default is the digits alone).
+    /// Sent to every engine `Shell.build()` makes and on every change; an open window stays, its `candidateKeys` in the returned snapshot follow.
+    func setSelectionKeys(_ k: SelectionKeys) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_selection_keys(handle, k.code, &out), out)
+    }
+
     /// Reclaim cached working memory and rebuildable caches under memory pressure
     /// (`docs/spec/c-abi.md` §4.3, §5.4, `SEC-3A-07`). Non-destructive: never disturbs
     /// an active composition, left context, candidates, prediction row, learner, or pending jobs.
@@ -481,7 +490,8 @@ final class CoreEngine {
             total: Int(o.candidate_total),
             vertical: Int(o.candidate_vertical),
             englishRunStart: Int(o.english_run_utf16_start),
-            englishRunLength: Int(o.english_run_utf16_len)
+            englishRunLength: Int(o.english_run_utf16_len),
+            candidateKeys: Int(o.candidate_keys)
         ))
     }
 }
