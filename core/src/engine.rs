@@ -7152,7 +7152,7 @@ impl Engine {
     /// Whether `word` stays when it is fixed over `reading`: the lexicon has it (packs and colloquial readings included), or it is a new word
     /// with its record. `refresh_lm` unfixes any other.
     fn fixes_whole(&self, reading: &[String], word: &str) -> bool {
-        self.learner.new_word_day(reading, word).is_some() || self.lex.has_with(reading, word, self.tone3)
+        self.read_learner().is_some_and(|l| l.new_word_day(reading, word).is_some()) || self.lex.has_with(reading, word, self.tone3)
     }
 
     /// Whether the lexicon has every character of `word` under its own syllable. A learned word whose pack is off can still be typed so.

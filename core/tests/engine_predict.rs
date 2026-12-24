@@ -4509,7 +4509,9 @@ fn after_ba(tag: &str, records: &[Record]) -> (Engine, Output) {
 #[test]
 fn a_learned_word_that_cannot_be_typed_is_no_continuation() {
     let syl = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    for (reading, word) in [(syl(&["ㄅㄚˇ", "ㄅㄚˇ"]), "犇犇"), (syl(&["ㄅㄚˇ"]), "犇犇犇"), (syl(&["ㄅㄚˇ"]), "犇"), (syl(&["ㄅㄚˇ", "ㄅㄚˇ"]), "把犇")] {
+    let (one, two, three) = (syl(&["ㄏㄠˇ"]), syl(&["ㄏㄠˇ", "ㄧㄝˊ"]), syl(&["ㄏㄠˇ", "ㄧㄝˊ", "ㄅㄚˇ"]));
+    // In the last three each character has its syllable as far as both go, and one of them is longer.
+    for (reading, word) in [(syl(&["ㄅㄚˇ", "ㄅㄚˇ"]), "犇犇"), (syl(&["ㄅㄚˇ"]), "犇"), (syl(&["ㄅㄚˇ", "ㄅㄚˇ"]), "把犇"), (one, "好耶"), (two, "好耶把"), (three, "好耶")] {
         assert!(!shared().lex.has_with(&reading, word, true), "premise: {word} is not in the lexicon under {reading:?}");
         let (_, o) = after_ba("chain-gone", &[rec("肯把", &reading, word)]);
         assert!(!row(&o).iter().any(|w| w == word), "{word} is offered: {:?}", row(&o));
@@ -4533,6 +4535,16 @@ fn a_learned_word_of_a_pack_that_is_off_is_typed_by_its_characters() {
         let taught: Vec<_> = e.learner().records().iter().filter(|r| r.reading.len() == 1 && word.contains(r.word.as_str())).map(|r| r.word.clone()).collect();
         assert!(taught.is_empty() && e.learner().records().len() <= before + 1, "{word}: taught {taught:?}");
     }
+}
+
+/// A new word counts only while the learned records are read, in the row and in the pick alike.
+#[test]
+fn a_new_word_is_typed_by_its_characters_once_learning_is_not_read() {
+    let reading = vec!["ㄏㄠˇ".to_string(), "ㄧㄝˊ".to_string()];
+    let (mut e, o) = after_ba("chain-unread", &[rec("肯把", &reading, "郝爺"), rec(core::learn::NEWWORD, &reading, "郝爺")]);
+    let i = row(&o).iter().position(|w| w == "郝爺").expect("郝爺 is offered");
+    e.set_learning_read(false);
+    assert_eq!(e.pick(i).unwrap().unwrap().preedit, "把郝爺");
 }
 
 /// Of two readings of one word with the same weight the first in order counts, and one that cannot be typed gives way to one that can.
