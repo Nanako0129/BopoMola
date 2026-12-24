@@ -235,7 +235,10 @@ impl LayerOrder {
             &seqs[seq_at[rd] as usize..seq_at[rd + 1] as usize]
         };
         let mut rx: Box<[u32]> = (0..ents.len() as u32).collect();
-        rx.sort_unstable_by(|&a, &b| seq(a).cmp(seq(b)).then(a.cmp(&b)));
+        // The first four syllables in one number, 0 for none, settle nearly every comparison.
+        let head: Vec<u64> = (0..ents.len() as u32).map(|p| (0..4).fold(0, |k, i| k << 16 | seq(p).get(i).map_or(0, |&s| s as u64 + 1))).collect();
+        rx.sort_unstable_by(|&a, &b| head[a as usize].cmp(&head[b as usize]).then_with(|| seq(a).cmp(seq(b))).then(a.cmp(&b)));
+        drop(head);
         let mut place = vec![0u32; rx.len()];
         let mut sid_at = vec![rx.len() as u32; sids.len() + 1];
         for (i, &p) in rx.iter().enumerate().rev() {
@@ -315,52 +318,56 @@ impl LayerOrder {
         let first = FirstUnits::of(t, &sids, &extra);
         let finished = (t.res.prefixes.len() + extra.len()) as u32;
         let mut sums = ChangeSums::new(finished as usize + sids.len());
-        #[cfg(test)]
-        let mut joins: Vec<change_by_list::Join> = Vec::new();
         let mut of_layer: Vec<u32> = words_changed(ents, dead, &cents).map(|e| e.wix).collect();
         of_layer.sort_unstable();
         of_layer.dedup();
-        let (mut before, mut after) = (Vec::<(u32, f64)>::new(), Vec::<(u32, f64)>::new());
+        // Per unit of a word its best score before and after. In which order the units come is all the same: each has its own sums.
+        let mut best = Vec::<(u32, [Option<f64>; 2])>::new();
         // Entries come best first, but for the layer's after the core's.
-        let better = |v: &mut Vec<(u32, f64)>, units: &[u32], lp: f64| {
+        let better = |v: &mut Vec<(u32, [Option<f64>; 2])>, units: &[u32], when: usize, lp: f64| {
             for &u in units {
-                match v.iter_mut().find(|x| x.0 == u) {
-                    Some(x) => x.1 = x.1.max(lp),
-                    None => v.push((u, lp)),
-                }
+                let i = v.iter().position(|x| x.0 == u).unwrap_or_else(|| {
+                    v.push((u, [None; 2]));
+                    v.len() - 1
+                });
+                let of = &mut v[i].1[when];
+                *of = Some(of.map_or(lp, |x| x.max(lp)));
             }
         };
+        #[cfg(test)]
+        let joins = change_by_list::joins(&of_layer, &(t, &b, &cents, dead), &(ents, by_wix, core_words), &first, seq, &sv);
         for wix in of_layer {
-            (before.clear(), after.clear());
+            best.clear();
             let mut wid = u32::MAX;
             if wix < core_words {
                 for i in t.places(&b, t.word_in(&b, wix)) {
                     let pos = t.pos_in(&b, i);
                     let e = cents.get(pos as usize);
                     wid = e.wid;
-                    better(&mut before, first.of_core(t, i), e.lp);
+                    let units = first.of_core(t, i);
+                    better(&mut best, units, 0, e.lp);
                     if !bit(dead, pos) {
-                        better(&mut after, first.of_core(t, i), e.lp);
+                        better(&mut best, units, 1, e.lp);
                     }
                 }
             }
             for &(_, p) in by_wix[by_wix.partition_point(|x| x.0 < wix)..].iter().take_while(|x| x.0 == wix) {
                 wid = ents[p as usize].wid;
-                better(&mut after, first.under(seq(p)[0]), ents[p as usize].lp);
+                better(&mut best, first.under(seq(p)[0]), 1, ents[p as usize].lp);
             }
             let wid = (wid != u32::MAX).then_some(wid);
-            let mut both: Vec<u32> = before.iter().chain(&after).map(|x| x.0).collect();
-            both.sort_unstable();
-            both.dedup();
-            for u in both {
-                let of = |v: &[(u32, f64)]| v.iter().find(|x| x.0 == u).map(|x| x.1);
-                let (old, new) = (of(&before), of(&after));
+            // The same for every unit of the word: its class, and the back-off terms of a score, of which it has few.
+            let class = sv.class_emit(wid);
+            let mut last = None;
+            let mut back = |lp: f64| match last {
+                Some((of, pb)) if of == lp.to_bits() => pb,
+                _ => last.insert((lp.to_bits(), sv.unigram_back_both(wid, lp))).1,
+            };
+            for &(u, [old, new]) in &best {
                 if old.map(f64::to_bits) != new.map(f64::to_bits) {
                     for (lp, plus) in [old.map(|lp| (lp, false)), new.map(|lp| (lp, true))].into_iter().flatten() {
-                        let (pb, class) = (sv.unigram_back_both(wid, lp), sv.class_emit(wid));
+                        let pb = back(lp);
                         sums.put(u, plus, pb, class);
-                        #[cfg(test)]
-                        joins.push((u, plus, pb, class));
                     }
                 }
             }

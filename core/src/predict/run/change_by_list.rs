@@ -1,10 +1,65 @@
-//! `ChangeSums` the way it was first written, kept for the unit tests: a list of every word's part, sorted by unit, and each unit added up over all classes.
+//! The change of the sums the way it was first written, kept for the unit tests: a list of every word's part, sorted by unit, and each unit added up over
+//! all classes.
 //! Every `LayerOrder::build` of a unit test works its sums out this way too, and the two must agree to the bit.
 use super::*;
 use std::cell::Cell;
 
 /// A word joins or leaves the sums of a unit: (unit, whether it joins, its back-off terms, its class term).
 pub(super) type Join = (u32, bool, [f64; 2], Option<(usize, f64)>);
+
+/// The parts, in the order of the words: per word its best score in each unit before and after, in two lists, and the units of both in order.
+#[allow(clippy::type_complexity)]
+pub(super) fn joins<'s>(
+    of_layer: &[u32],
+    &(t, b, cents, dead): &(&Tables, &crate::predidx::order::LoadView<'_>, &EntsView<'_>, &[u64]),
+    &(ents, by_wix, core_words): &(&[Ent], &[(u32, u32)], u32),
+    first: &FirstUnits,
+    seq: impl Fn(u32) -> &'s [u16],
+    sv: &crate::lm::LmStartupView<'_>,
+) -> Vec<Join> {
+    let mut joins = Vec::new();
+    let (mut before, mut after) = (Vec::<(u32, f64)>::new(), Vec::<(u32, f64)>::new());
+    // Entries come best first, but for the layer's after the core's.
+    let better = |v: &mut Vec<(u32, f64)>, units: &[u32], lp: f64| {
+        for &u in units {
+            match v.iter_mut().find(|x| x.0 == u) {
+                Some(x) => x.1 = x.1.max(lp),
+                None => v.push((u, lp)),
+            }
+        }
+    };
+    for &wix in of_layer {
+        (before.clear(), after.clear());
+        let mut wid = u32::MAX;
+        if wix < core_words {
+            for i in t.places(b, t.word_in(b, wix)) {
+                let pos = t.pos_in(b, i);
+                let e = cents.get(pos as usize);
+                wid = e.wid;
+                better(&mut before, first.of_core(t, i), e.lp);
+                if !bit(dead, pos) {
+                    better(&mut after, first.of_core(t, i), e.lp);
+                }
+            }
+        }
+        for &(_, p) in by_wix[by_wix.partition_point(|x| x.0 < wix)..].iter().take_while(|x| x.0 == wix) {
+            wid = ents[p as usize].wid;
+            better(&mut after, first.under(seq(p)[0]), ents[p as usize].lp);
+        }
+        let wid = (wid != u32::MAX).then_some(wid);
+        let mut both: Vec<u32> = before.iter().chain(&after).map(|x| x.0).collect();
+        both.sort_unstable();
+        both.dedup();
+        for u in both {
+            let of = |v: &[(u32, f64)]| v.iter().find(|x| x.0 == u).map(|x| x.1);
+            let (old, new) = (of(&before), of(&after));
+            if old.map(f64::to_bits) != new.map(f64::to_bits) {
+                joins.extend([old.map(|lp| (lp, false)), new.map(|lp| (lp, true))].into_iter().flatten().map(|(lp, plus)| (u, plus, sv.unigram_back_both(wid, lp), sv.class_emit(wid))));
+            }
+        }
+    }
+    joins
+}
 
 /// `joins` by unit, those of one unit in the order they are to be added; the units from `finished` on are the syllables.
 fn of(joins: &[Join], finished: u32, slots: usize) -> Change {

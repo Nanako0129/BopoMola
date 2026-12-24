@@ -986,7 +986,12 @@ impl IndexLayer {
         let (ncs, names) = (core.syls.len(), lex.syl_names());
         let syls: Vec<Option<Syl>> = names[ncs..].iter().map(|s| parse_syl(s)).collect();
         let syl = |s: u32| syl_in(&core.syls, &syls, s);
-        let by_text = |a: &KeyIds<'_>, b: &KeyIds<'_>| a.iter().map(|s| names[s as usize].as_str()).cmp(b.iter().map(|s| names[s as usize].as_str()));
+        // Readings by the text of their syllables: no two have one name, so their places among the names say as much as the names.
+        let mut by_name: Vec<u32> = (0..names.len() as u32).collect();
+        by_name.sort_unstable_by_key(|&i| names[i as usize].as_str());
+        let mut rank = vec![0u32; names.len()];
+        by_name.iter().enumerate().for_each(|(k, &i)| rank[i as usize] = k as u32);
+        let by_text = |a: &KeyIds<'_>, b: &KeyIds<'_>| a.iter().map(|s| rank[s as usize]).cmp(b.iter().map(|s| rank[s as usize]));
         let mut kept: Vec<usize> = lex.layer_readings().filter(|&r| lv.key_of(r).iter().all(|s| syl(s).is_some())).collect();
         kept.sort_by(|&a, &b| by_text(&lv.key_of(a), &lv.key_of(b)));
         let n_core = core.rd_to_lex.len();
@@ -996,7 +1001,7 @@ impl IndexLayer {
         let (mut rd_to_lex, mut ents, mut ins, mut dead) = (Vec::new(), Vec::new(), Vec::new(), vec![0u64; n_core.div_ceil(64)]);
         let sv = lm.startup_view();
         let mut lo = 0;
-        for (rank, &r) in kept.iter().enumerate() {
+        for (rd, &r) in kept.iter().enumerate() {
             // Its place among the core's readings; a core reading with the same text is the one the layer replaces.
             // The layer's readings are in text order, so each place is at or after the last one.
             let k = lv.key_of(r);
@@ -1008,7 +1013,7 @@ impl IndexLayer {
             rd_to_lex.push(r as u32);
             for e in capped.main_list_with_view(&lv, r, &sv) {
                 let word = lv.str_at(e.off, e.len);
-                ents.push(Ent { lp: e.score, wid: sv.word_id(&word).unwrap_or(u32::MAX), wix: lv.find_wix(&word).expect("an entry's word"), rd: rank as u32, wlen: word.chars().count() as u32 });
+                ents.push(Ent { lp: e.score, wid: sv.word_id(&word).unwrap_or(u32::MAX), wix: lv.find_wix(&word).expect("an entry's word"), rd: rd as u32, wlen: word.chars().count() as u32 });
             }
         }
         drop(rd_view);
