@@ -2023,7 +2023,10 @@ jobs:
     needs: changes
     # On PRs, runs only when mac_app=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
     if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_app == 'true')
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'macos-26' }}
+    # Steps 3, 6, and 7 launch App-Sandboxed `shanjie --selftest`, which requires an Aqua GUI user session
+    # for `libsystem_secinit`/`secinitd` (headless LaunchDaemon self-hosted runners trap with SIGTRAP / 133).
+    # `swift` and `release.yml` `build` never launch sandboxed apps and keep using `vars.MACOS_TRUSTED_RUNNER`.
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -2096,14 +2099,10 @@ jobs:
       # (docs/spec/install-and-update.md §10.2), hence the timeout.
       - name: "Step 3: container migration (shipping ID), and no list, no move"
         timeout-minutes: 10
-        env:
-          SHANJIE_EPHEMERAL_RUNNER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER != '' && '1' || '' }}
         run: scripts/test-sandbox-migration.sh "build/善解輸入法.app" "build/nomanifest/善解（開發版）.app"
 
       - name: "Step 4: the migration test refuses outside CI and with a temporary HOME"
         shell: bash
-        env:
-          SHANJIE_EPHEMERAL_RUNNER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER != '' && '1' || '' }}
         run: |
           set -euo pipefail
           for ci in "" true; do
