@@ -418,10 +418,11 @@ fn no_text_is_lost_whatever_changes_in_between() {
     }
 }
 
-/// Text a settings call sent waits for the owner's next answer, whichever it is, and no longer than the owner stays: a client that lets go keeps the
-/// composition it shows, which still has that text.
+/// Text a settings call sent waits for the owner's next answer whose text the client writes, and no longer than the owner stays: a client that lets
+/// go keeps the composition it shows, which still has that text. The Windows client writes no text from the answer to a change of width, nor from a
+/// page turn that did nothing (tip.rs): text in one of those is lost, so it stays for the key after it.
 #[test]
-fn text_a_setting_sent_goes_out_with_the_next_answer_or_not_at_all() {
+fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at_all() {
     let host = session();
     let on = Settings { key_scheme: 1, english: true, abbreviation: false, rerank: false, prediction: false, ..Settings::default() };
     let off = Settings { abbreviation: true, ..on.clone() };
@@ -438,22 +439,24 @@ fn text_a_setting_sent_goes_out_with_the_next_answer_or_not_at_all() {
     };
     let first = |shown: &[u16]| shown[..1].to_vec();
     type Ask = fn(Owner) -> Answer;
-    let asks: [(&str, Ask); 5] = [
-        ("a key", |me| engine::key_from_version(WireVer::V19, me, kind(7), ClientPolicy::chat_desktop(), &[], NO_LEARNING, false).0),
-        ("a symbol", |me| engine::insert_symbol_with_auth(me, &w("，"), NO_LEARNING)),
-        ("the mode", |me| engine::set_ascii_with_auth(me, true, NO_LEARNING)),
-        ("the width", |me| engine::set_full_width(me, true)),
-        ("a page", |me| engine::page_with_auth(me, 1, NO_LEARNING)),
+    let asks: [(&str, bool, Ask); 5] = [
+        ("a key", true, |me| engine::key_from_version(WireVer::V19, me, kind(7), ClientPolicy::chat_desktop(), &[], NO_LEARNING, false).0),
+        ("a symbol", true, |me| engine::insert_symbol_with_auth(me, &w("，"), NO_LEARNING)),
+        ("the mode", true, |me| engine::set_ascii_with_auth(me, true, NO_LEARNING)),
+        ("the width", false, |me| engine::set_full_width(me, true)),
+        ("a page with no window open", false, |me| engine::page_with_auth(me, 1, NO_LEARNING)),
     ];
-    for (what, ask) in asks {
+    for (what, written, ask) in asks {
         let shown = full();
         check(matches!(engine::poll(me, 0).what, PollResult::Idle), "a poll has nothing to show meanwhile");
         let mut o = answer(|| ask(me));
-        // Paging with no window open does nothing in the core and carries nothing: the text waits for the key after it.
-        if what == "a page" && o.commit.is_empty() {
-            o = key(WireVer::V19, me, kind(7), &mut false);
-        }
         t.takes(WireVer::V19, &o);
+        if !written {
+            check(o.commit.is_empty(), "no text in an answer the client writes nothing from");
+            check(matches!(engine::poll(me, 0).what, PollResult::Idle), "the text is still held");
+            o = key(WireVer::V19, me, kind(7), &mut false);
+            t.takes(WireVer::V19, &o);
+        }
         check(o.commit.starts_with(&first(&shown)), what);
         let again = key(WireVer::V19, me, kind(7), &mut false);
         check(again.commit.is_empty(), "sent once");

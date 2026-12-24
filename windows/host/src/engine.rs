@@ -300,8 +300,8 @@ pub struct Shared {
     /// The number of the last snapshot: counts up for the life of the process.
     snaps: u64,
     /// Text a settings call sent for the owner's composition (`apply_changed_setters_raw`): no answer was waiting to carry it, so it goes out in
-    /// front of the `commit` of the owner's next answer (`hand_over`). Gone with the owner: its client then keeps the composition it shows, which
-    /// still has this text.
+    /// front of the `commit` of the owner's next answer whose text the client writes (`hand_over`). Gone with the owner: its client then keeps the
+    /// composition it shows, which still has this text.
     held_commit: Option<Zeroed<String>>,
     /// Current validated HKCU settings (with plaintext `app_profiles` stripped after hashing; F8;
     /// reflects desired non-rebuild settings even while `pending_eng` is parked).
@@ -1515,7 +1515,8 @@ fn hold_commit(g: &mut Shared, sent: Option<CoreOut>) {
     g.snap = None;
 }
 
-/// The held text of the owner goes out in front of what this answer sends.
+/// The held text of the owner goes out in front of what this answer sends. Only for an answer whose text the client writes: the Windows client
+/// reads nothing but `full_width` from the answer to `SetFullWidth`, and leaves the document alone for a page turn that was not `handled`.
 fn hand_over(g: &mut Shared, out: &mut CoreOut) {
     if let Some(held) = g.held_commit.take() {
         out.commit = joined(&held, &out.commit);
@@ -3137,10 +3138,9 @@ pub fn page_with_auth(me: Owner, delta: i8, auth: LearnAuth) -> Answer {
     match rc {
         0 => {
             if let Some(o) = &mut out {
-                hand_over(&mut g, o);
-            }
-            if let Some(o) = &out {
+                // Not handled: the client leaves its document alone, so held text waits for the next answer.
                 if o.handled {
+                    hand_over(&mut g, o);
                     g.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
                     g.window = o.candidate_selected >= 0;
                     g.preedit_len = o.preedit.len();
@@ -3345,11 +3345,8 @@ pub fn set_full_width(me: Owner, on: bool) -> Answer {
     let mut o: *mut ShanjieOutput = ptr::null_mut();
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     let rc = unsafe { core_ffi::shanjie_engine_set_full_width(e, u32::from(eff), &mut o) };
-    // SAFETY: output of the call above.
-    let mut out = unsafe { copy_out(e, o) }.filter(|_| rc == 0);
-    if let Some(o) = &mut out {
-        hand_over(&mut g, o);
-    }
+    // SAFETY: output of the call above. The client reads only `full_width` from this answer, so held text stays held (`hand_over`).
+    let out = unsafe { copy_out(e, o) }.filter(|_| rc == 0);
     if rc != 0 || out.is_none() {
         // SAFETY: `e` is live under `SHARED`; fail-closed cleanup mirrors `set_ascii_with_auth`.
         unsafe {
