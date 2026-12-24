@@ -1442,7 +1442,7 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
             "pkgver=1.3.2",
             f"_dataver={dv}",
             "_data_abi=3",
-            "_data_floor=1.3.4",
+            "_data_floor=1.4.0",
             f"validpgpkeys=('{EXPECTED_PRODUCTION_PRIMARY_FPR}')",
             "noextract=(",
             "sha256sum -c --strict",
