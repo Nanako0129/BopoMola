@@ -360,14 +360,38 @@ pub enum Sandbox {
 }
 
 /// Whether a `/proc/<pid>/cgroup` text is a sandboxed app's: one component of a path starts as a Flatpak app scope (`app-flatpak-`) does, or as
-/// a Snap scope or service (`snap.`) does and the process does not share this one's mount namespace (`same_mounts`, asked only then). The same
-/// letters inside a name (`mysnap.service`) say nothing.
-///
-/// Whatever is started from a snap's terminal inherits its scope, a plain fcitx5 too. snapd gives a strictly confined snap a mount namespace of
-/// its own, and a classic one, which is not confined, none: with the engine's own mounts the scope is only inherited.
-pub fn cgroup_sandboxed(cgroup: &str, same_mounts: impl FnOnce() -> bool) -> bool {
+/// a Snap scope or service (`snap.`) does and the snap confines the process (`snap_confines`, asked only then). The same letters inside a name
+/// (`mysnap.service`) say nothing.
+pub fn cgroup_sandboxed(cgroup: &str, confined: impl FnOnce() -> bool) -> bool {
     let any = |mark: &str| cgroup.split(['/', '\n']).any(|c| c.starts_with(mark));
-    any("app-flatpak-") || (any("snap.") && !same_mounts())
+    any("app-flatpak-") || (any("snap.") && confined())
+}
+
+/// Whether `pid`, in a Snap scope, is confined by the snap. Whatever is started from the terminal of a classic snap, which is not confined,
+/// inherits its scope, a plain fcitx5 too. Such a process has this one's mounts or, where snapd gives every classic snap a mount namespace of its
+/// own (`parallel-instances`), still the same root and no AppArmor profile that is enforced. A strictly confined snap runs in the root of its base
+/// under an enforced profile; the profile is asked for because the system's root can be reached from in there (`/var/lib/snapd/hostfs`). What
+/// cannot be read counts as confined.
+#[cfg(target_os = "linux")]
+fn snap_confines(pid: i32) -> bool {
+    let free = |label: String| apparmor_free(&label);
+    !same_mounts(pid) && !(same_root(pid) && std::fs::read_to_string(format!("/proc/{pid}/attr/current")).is_ok_and(free))
+}
+
+/// An AppArmor label (`/proc/<pid>/attr/current`) under which nothing is refused. Any other text, another security module's too, is not one.
+pub fn apparmor_free(label: &str) -> bool {
+    let l = label.trim_end_matches(['\0', '\n']);
+    l == "unconfined" || l.ends_with(" (complain)") || l.ends_with(" (unconfined)")
+}
+
+/// The root folder of `pid` is this process's; `false` when either cannot be read.
+#[cfg(target_os = "linux")]
+fn same_root(pid: i32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata("/"), std::fs::metadata(format!("/proc/{pid}/root/"))) {
+        (Ok(own), Ok(peer)) => (own.dev(), own.ino()) == (peer.dev(), peer.ino()),
+        _ => false,
+    }
 }
 
 /// `pid` runs in this process's mount namespace; `false` when either cannot be read.
@@ -418,7 +442,7 @@ fn alive(pidfd: &OwnedFd) -> bool {
 }
 
 /// The sandbox check of §2.1 item 5 on the connected socket `fd` whose peer is `pid`: `/proc/<pid>/root/.flatpak-info` exists,
-/// or `/proc/<pid>/cgroup` names a Flatpak scope, or a Snap one of a process with mounts of its own. The pid is used for nothing else and never recorded.
+/// or `/proc/<pid>/cgroup` names a Flatpak scope, or a Snap one of a process that the snap confines (`snap_confines`). The pid is used for nothing else and never recorded.
 #[cfg(target_os = "linux")]
 pub fn sandbox(fd: RawFd, pid: i32) -> Sandbox {
     if pid <= 0 {
@@ -428,7 +452,7 @@ pub fn sandbox(fd: RawFd, pid: i32) -> Sandbox {
     let verdict = match std::fs::symlink_metadata(format!("/proc/{pid}/root/.flatpak-info")) {
         Ok(_) => Sandbox::Yes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::read_to_string(format!("/proc/{pid}/cgroup")) {
-            Ok(t) if cgroup_sandboxed(&t, || same_mounts(pid)) => Sandbox::Yes,
+            Ok(t) if cgroup_sandboxed(&t, || snap_confines(pid)) => Sandbox::Yes,
             Ok(_) => Sandbox::No,
             Err(_) => Sandbox::Unknown,
         },
@@ -509,7 +533,7 @@ mod tests {
 
     #[test]
     fn cgroup_marks() {
-        let sandboxed = |t: &str| cgroup_sandboxed(t, || false);
+        let sandboxed = |t: &str| cgroup_sandboxed(t, || true);
         assert!(sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.App-12.scope\n"));
         assert!(sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.firefox.firefox-1.scope\n"));
         assert!(!sandboxed("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.kate-1.scope\n"));
@@ -521,13 +545,23 @@ mod tests {
         assert!(!sandboxed("0::/user.slice/user@1000.service/app.slice/mysnap.service\n"));
         assert!(!sandboxed("0::/user.slice/user@1000.service/app.slice/app-org.snap.viewer-1.scope\n"));
         assert!(!sandboxed("0::/user.slice/user@1000.service/app.slice/run-app-flatpak-tool.scope\n"));
-        // Inherited from a snap that is not confined: same mounts as the engine. A Flatpak scope is refused whatever the mounts.
-        let shared = |t: &str| cgroup_sandboxed(t, || true);
+        // Inherited from a snap that is not confined. A Flatpak scope is refused all the same.
+        let shared = |t: &str| cgroup_sandboxed(t, || false);
         assert!(!shared("0::/user.slice/user@1000.service/app.slice/snap.code.code-1.scope\n"));
         assert!(shared("0::/user.slice/user@1000.service/app.slice/app-flatpak-org.example.App-12.scope\n"));
         assert!(shared("0::/user.slice/snap.code.code-1.scope/app-flatpak-org.example.App-12.scope\n"));
-        // The mounts are looked at for a Snap scope only.
+        // Asked for a Snap scope only.
         assert!(!cgroup_sandboxed("0::/user.slice/plain.scope\n", || unreachable!()));
+    }
+
+    #[test]
+    fn apparmor_labels() {
+        for free in ["unconfined", "unconfined\n", "snap.nvim.nvim (complain)", "snap.nvim.nvim (complain)\n", "vscode (unconfined)\0"] {
+            assert!(apparmor_free(free), "{free:?}");
+        }
+        for not in ["", "\n", "snap.firefox.firefox (enforce)\n", "snap.a.a (kill)", "a//&b (mixed)", "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\0", "(complain) (enforce)"] {
+            assert!(!apparmor_free(not), "{not:?}");
+        }
     }
 
     fn tmp() -> PathBuf {
@@ -650,6 +684,8 @@ mod tests {
         assert_eq!(sandbox(a.as_raw_fd(), 0), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), std::process::id() as i32), Sandbox::No);
         assert!(admitted(a.as_raw_fd()) && !admitted(-1));
-        assert!(same_mounts(std::process::id() as i32) && !same_mounts(pid), "an ended process shares nothing");
+        let own = std::process::id() as i32;
+        assert!(same_mounts(own) && !same_mounts(pid) && same_root(own) && !same_root(pid), "an ended process shares nothing");
+        assert!(!snap_confines(own) && snap_confines(pid), "what cannot be read counts as confined");
     }
 }

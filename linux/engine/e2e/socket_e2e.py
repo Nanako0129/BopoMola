@@ -6,7 +6,7 @@ dropped without an answer and the engine stays up; a Hello of protocol 12, 17 or
 is closed at once; a missing Hello is dropped after 1 s; NotReady while the models load; SetApp chat vs formal changes the
 output; learning is written with allow_learning and not without, and a Pick or SetAscii with allow_learning false is not
 learned after keys that allowed it (standard, 雙拼 Layout=2 微軟雙拼預設, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
-sandboxed peers are closed (bwrap with /.flatpak-info, systemd-run scopes app-flatpak-*, and snap.* with mounts of its own, else SKIP
+sandboxed peers are closed (bwrap with /.flatpak-info, systemd-run scopes app-flatpak-*, and snap.* with a root of its own, else SKIP
 with the reason) while a plain bwrap peer and one that only inherited a snap.* scope are served; the engine's stderr holds no typed text.
 
 usage: socket_e2e.py <bopomola-engine built with --features dev> [repo root holding data/]
@@ -1189,9 +1189,14 @@ def run_probe(prefix, e):
     return r.stdout.strip(), (r.returncode, r.stderr.strip()[-300:])
 
 
+# Runs a command as uid:gid ($1) in a tmpfs root that holds the folders of the real one: a strict snap runs in the root of its base.
+OTHER_ROOT = ('set -e; u=$1; shift; mount -t tmpfs none /mnt; for p in /*; do n=/mnt$p; [ "$p" = /mnt ] || if [ -L "$p" ]; then cp -P "$p" "$n"; '
+              'elif [ -d "$p" ]; then mkdir "$n"; mount --rbind "$p" "$n"; fi; done; exec chroot --userspec="$u" /mnt "$@"')
+
+
 def sandbox(e):
-    """§3 (a)-(c): sandboxed peers are closed; a plain bwrap peer is served, and so is one in a Snap scope with the engine's own mounts (what a
-    program started from the terminal of a classic snap looks like; a strict snap has mounts of its own). (d), a peer gone before the check, is the
+    """§3 (a)-(c): sandboxed peers are closed; a plain bwrap peer is served, and so is one in a Snap scope with the engine's own root (what a
+    program started from the terminal of a classic snap looks like, with mounts of its own on newer snapd; a strict snap has another root). (d), a peer gone before the check, is the
     Rust unit test socket::tests::a_peer_that_has_ended_is_unknown: from here a closed and an unanswered gone peer look alike."""
     if not LINUX:
         return skip("sandbox peers", "Linux only")
@@ -1215,9 +1220,11 @@ def sandbox(e):
         and subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0
     user = pwd.getpwuid(os.getuid()).pw_name
     own_mounts = ["sudo", "-n", "unshare", "--mount", "sudo", "-n", "-u", user]
+    own_root = ["sudo", "-n", "unshare", "--mount", "sh", "-c", OTHER_ROOT, "sh", f"{os.getuid()}:{os.getgid()}"]
     for tag, unit, inner, want in [
         ("(b) app-flatpak- scope", "app-flatpak-bopomolatest-1", [], "closed"),
-        ("(c) snap. scope with mounts of its own", "snap.bopomolatest.strict", own_mounts, "closed"),
+        ("(c) snap. scope with a root of its own", "snap.bopomolatest.strict", own_root, "closed"),
+        ("(c) snap. scope with mounts of its own and the engine's root", "snap.bopomolatest.parallel", own_mounts, "served"),
         ("(c) snap. scope with the engine's mounts", "snap.bopomolatest.classic", [], "served"),
     ]:
         if not user_systemd:
