@@ -539,7 +539,9 @@ def c2_steps(c, version):
     check("the composition is kept", bool(before) and c.preedit == before, repr((before, c.preedit)))
     handled = [c.press("h", shift=True), c.press("1", shift=True)]
     check("Shift+h and Shift+1 are the engine's in English", handled == [True, True], repr(handled))
-    check("the preedit ends with H!", c.preedit.startswith(before[:1]) and c.preedit.endswith("H!"), repr(c.preedit))
+    # The first answer to a key may show another character until the rerank of it is in.
+    ok = wait_for(lambda: c.preedit.startswith(before[:1]) and c.preedit.endswith("H!"), 3)
+    check("the preedit ends with H!", ok, repr((before, c.preedit)))
     c.commits.clear()
     c.press("Return")
     check("Enter commits it as one composition", len(c.commits) == 1 and c.commits[0].endswith("H!"), repr(c.commits))
