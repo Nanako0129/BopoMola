@@ -130,6 +130,45 @@ pub fn is_password_manager(program: &str) -> bool {
     PASSWORD_MANAGERS.iter().any(|p| program.eq_ignore_ascii_case(p))
 }
 
+/// The name an app reports for itself, reduced to what the name lists hold. No `Debug`: it holds the name (R2).
+pub enum Program<'a> {
+    /// The app gave no name.
+    Empty,
+    /// Not UTF-8, a control character or a line separator in it, or no file name left: it may be anyone.
+    Unknown,
+    /// The last path component, and that without a `.desktop` ending when it has one. Both count: `com.bitwarden.desktop` is a
+    /// whole ID, `org.kde.konsole.desktop` the name of a desktop file.
+    Named { leaf: &'a str, stem: Option<&'a str> },
+}
+
+impl<'a> Program<'a> {
+    pub fn of(raw: &'a [u8]) -> Program<'a> {
+        if raw.is_empty() {
+            return Program::Empty;
+        }
+        let Ok(s) = std::str::from_utf8(raw) else { return Program::Unknown };
+        if s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+            return Program::Unknown;
+        }
+        let leaf = s.rsplit(['/', '\\']).next().unwrap_or("");
+        // The bytes are compared first, so that the cut is known to be on a character boundary.
+        let cut = leaf.len().checked_sub(".desktop".len()).filter(|&n| leaf.as_bytes()[n..].eq_ignore_ascii_case(b".desktop"));
+        let stem = cut.map(|n| &leaf[..n]);
+        if leaf.is_empty() || stem == Some("") {
+            return Program::Unknown;
+        }
+        Program::Named { leaf, stem }
+    }
+
+    /// Whether `listed` holds for the name with or without its `.desktop` ending; `None` when there is no name to ask about.
+    pub fn named(&self, listed: impl Fn(&str) -> bool) -> Option<bool> {
+        match self {
+            Program::Named { leaf, stem } => Some(listed(leaf) || stem.is_some_and(listed)),
+            Program::Empty | Program::Unknown => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +177,27 @@ mod tests {
     fn password_managers_match_any_case_only_whole() {
         assert!(is_password_manager("KeePassXC") && is_password_manager("org.keepassxc.KeePassXC") && is_password_manager("1password"));
         assert!(!is_password_manager("keepass") && !is_password_manager("kate") && !is_password_manager(""));
+    }
+
+    #[test]
+    fn program_names_lose_their_path_and_desktop_ending() {
+        let parts = |raw: &'static [u8]| match Program::of(raw) {
+            Program::Named { leaf, stem } => Some((leaf, stem)),
+            _ => None,
+        };
+        assert_eq!(parts(b"kate"), Some(("kate", None)));
+        assert_eq!(parts(b"/usr/bin/kate"), Some(("kate", None)));
+        assert_eq!(parts(b"C:\\Apps\\Kate.DESKTOP"), Some(("Kate.DESKTOP", Some("Kate"))));
+        assert_eq!(parts(b"com.bitwarden.desktop"), Some(("com.bitwarden.desktop", Some("com.bitwarden"))));
+        assert_eq!(parts("文字.desktop".as_bytes()), Some(("文字.desktop", Some("文字"))));
+        assert_eq!(parts("文字編輯器".as_bytes()), Some(("文字編輯器", None)));
+        assert!(matches!(Program::of(b""), Program::Empty));
+        for raw in [b"\xFF".as_slice(), b"kate\n", b"kate\0", "kate\u{85}".as_bytes(), "kate\u{2028}".as_bytes(), b"/usr/bin/", b".desktop", b"/x/.DESKTOP"] {
+            assert!(matches!(Program::of(raw), Program::Unknown), "{raw:?}");
+        }
+        assert_eq!(Program::of(b"/usr/bin/KeePassXC.desktop").named(is_password_manager), Some(true));
+        assert_eq!(Program::of(b"kate").named(is_password_manager), Some(false));
+        assert_eq!(Program::of(b"\xFF").named(is_password_manager), None);
     }
 
     #[test]
@@ -259,5 +319,68 @@ mod tests {
         assert!(gs.blocks_cjk_spacing(), "sticky private must keep blocking CjkSpacing until composition_ended()");
         gs.composition_ended();
         assert!(!gs.blocks_cjk_spacing());
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    /// SplitMix64: the same numbers on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn random_field_changes_never_let_a_private_composition_learn() {
+        const SEED: u64 = 0x6A7E;
+        let mut rng = Rng(SEED);
+        let mut g = Gate::default();
+        // The caller's side: the field now, whether a composition is open, and whether it was ever private.
+        let (mut level, mut composing, mut was_private) = (Level::Normal, false, false);
+        let (mut learned, mut held_back, mut dropped) = (0, 0, 0);
+        for round in 0..50_000 {
+            match rng.below(5) {
+                0 | 1 => {
+                    let purpose = [0, 0, 0, PURPOSE_PASSWORD, PURPOSE_PIN, 10, rng.next() as u32][rng.below(7)];
+                    let hints = [0, 0, HINT_PRIVATE, HINT_HIDDEN_TEXT, rng.next() as u32][rng.below(5)];
+                    let entered = g.set_content_type(purpose, hints, composing);
+                    let before = std::mem::replace(&mut level, classify(purpose, hints));
+                    assert_eq!(entered, before != Level::PasswordOrPin && level == Level::PasswordOrPin, "seed {SEED:#x} round {round}");
+                    if entered {
+                        dropped += usize::from(composing);
+                        (composing, was_private) = (false, false);
+                    } else if composing && level != Level::Normal {
+                        was_private = true;
+                    }
+                }
+                2 | 3 if !g.passthrough() => {
+                    let (write, read) = g.sample();
+                    composing = true;
+                    was_private |= level != Level::Normal;
+                    assert_eq!((write, read), (!was_private, true), "seed {SEED:#x} round {round}");
+                    learned += usize::from(write);
+                    held_back += usize::from(!write && level == Level::Normal);
+                }
+                // The callers send no key to the core here, so nothing is sampled; if one did, it would learn nothing.
+                2 | 3 => assert_eq!({ g }.sample(), (false, false), "seed {SEED:#x} round {round}"),
+                _ => {
+                    g.composition_ended();
+                    (composing, was_private) = (false, false);
+                }
+            }
+        }
+        assert!(learned > 2_000 && held_back > 200 && dropped > 500, "{learned} {held_back} {dropped}");
     }
 }

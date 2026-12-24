@@ -11,7 +11,7 @@
 use crate::cjk_spacing::{self, LastCharKind};
 use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, ReapResult, Reply, Step};
 use crate::poll::{self, Asked, Poller, TickKind, WriteOutcome};
-use crate::privacy::{self, Gate};
+use crate::privacy::{self, Gate, Program};
 use crate::shift_tap::{self, ShiftEnv, ShiftSide, ShiftTap};
 use crate::{keys, sys};
 use bopomola_settings_file as sf;
@@ -112,12 +112,13 @@ pub fn ibus_state(states: u32, release: bool) -> u32 {
 }
 
 /// The `(purpose, hints)` the IBus gate would see for these fcitx5 capability flags and program name: `Password` or a password
-/// manager is a password field (every key passes through); `Sensitive` is private (composes, never learns).
+/// manager is a password field (every key passes through); `Sensitive`, or a name that cannot be read and so may be a password
+/// manager's, is private (composes, never learns). An app that gives no name is taken as it is.
 pub fn gate_bits(caps: u64, program: &[u8]) -> (u32, u32) {
-    let manager = std::str::from_utf8(program).is_ok_and(privacy::is_password_manager);
-    if caps & CAP_PASSWORD != 0 || manager {
+    let program = Program::of(program);
+    if caps & CAP_PASSWORD != 0 || program.named(privacy::is_password_manager) == Some(true) {
         (privacy::PURPOSE_PASSWORD, 0)
-    } else if caps & CAP_SENSITIVE != 0 {
+    } else if caps & CAP_SENSITIVE != 0 || matches!(program, Program::Unknown) {
         (0, privacy::HINT_PRIVATE)
     } else {
         (0, 0)
@@ -849,12 +850,10 @@ impl Client {
             if self.connected() && self.last_config_gen > 0 {
                 self.config.simplified_output
             } else {
-                self.writer
-                    .settings_path()
-                    .and_then(|p| sf::read_hardened(&p).ok())
-                    .map(|(text, _)| sf::parse(&text))
-                    .unwrap_or_else(|| sf::parse(""))
-                    .simplified_output
+                // A refused file says nothing: back to the last value known from the file or an engine.
+                sf::file_state(self.writer.settings_path().as_deref())
+                    .settings()
+                    .map_or(self.config.simplified_output, |(s, _)| s.simplified_output)
             }
         };
         self.simplified_settle_until_ms = None;
@@ -1196,6 +1195,50 @@ impl Client {
         }
     }
 
+    /// Takes over external `settings.conf` edits. No file: the defaults. A refused file (docs/spec/linux.md §4.1) changes nothing,
+    /// as in the engine, which keeps its settings too: the connection and the status area stay as they are.
+    fn sync_settings_file(&mut self, now: u64) {
+        let was_enabled = self.full_width_enabled();
+        let simplified_settling = self.simplified_settle_until_ms.is_some_and(|until| now < until);
+        let (disk, key_scheme_clean, simplified_sync) = {
+            let (lock, _cv) = &*self.writer.shared;
+            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let Some((parsed, _)) = sf::file_state(self.writer.settings_path().as_deref()).settings() else { return };
+            let key_scheme_clean = g.pending[0].is_none() && g.in_flight[0].is_none() && !g.failed_slots[0];
+            let slot4_idle = g.pending[SLOT_SIMPLIFIED].is_none() && g.in_flight[SLOT_SIMPLIFIED].is_none();
+            let sync_simp = slot4_idle && !simplified_settling;
+            if sync_simp {
+                g.failed_slots[SLOT_SIMPLIFIED] = false;
+            }
+            (parsed, key_scheme_clean, sync_simp)
+        };
+        if key_scheme_clean {
+            let was_fw_scheme = matches!(self.key_scheme, 1 | 2);
+            let next_fw_scheme = matches!(disk.key_scheme, 1 | 2);
+            if next_fw_scheme != was_fw_scheme {
+                self.key_scheme = disk.key_scheme;
+                // Drop the socket immediately so `serve.rs` clears per-connection `full_width` when
+                // external settings cross `0 <-> 1/2`.
+                self.disconnect();
+            } else if !self.connected() {
+                self.key_scheme = disk.key_scheme;
+            }
+        }
+        // SEC-05: sync external `SimplifiedOutput` edits regardless of `self.connected()` when slot 4 is idle and not settling.
+        if simplified_sync {
+            self.simplified_output = disk.simplified_output;
+            self.simplified_settle_until_ms = None;
+        }
+        if !self.connected() {
+            self.layout = disk.layout;
+            self.config.cjk_spacing = disk.cjk_spacing;
+            self.config.simplified_output = disk.simplified_output;
+        }
+        if was_enabled && !self.full_width_enabled() {
+            self.bump_fw_gen();
+        }
+    }
+
     /// The context took the focus: its app is named to the engine when connected (never connects by itself), and external
     /// `settings.conf` edits (from `bopomola-settings`) are re-read at most once per second.
     pub fn focus_in(&mut self, ctx: &mut Ctx, program: &[u8]) {
@@ -1207,50 +1250,7 @@ impl Client {
         let now = self.now();
         if now.saturating_sub(self.last_scheme_check_ms) >= SCHEME_CHECK_GAP_MS {
             self.last_scheme_check_ms = now;
-            let was_enabled = self.full_width_enabled();
-            let simplified_settling = self.simplified_settle_until_ms.is_some_and(|until| now < until);
-            let (disk, key_scheme_clean, simplified_sync) = {
-                let (lock, _cv) = &*self.writer.shared;
-                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let parsed = self
-                    .writer
-                    .settings_path()
-                    .and_then(|p| sf::read_hardened(&p).ok())
-                    .map(|(text, _)| sf::parse(&text))
-                    .unwrap_or_else(|| sf::parse(""));
-                let key_scheme_clean = g.pending[0].is_none() && g.in_flight[0].is_none() && !g.failed_slots[0];
-                let slot4_idle = g.pending[SLOT_SIMPLIFIED].is_none() && g.in_flight[SLOT_SIMPLIFIED].is_none();
-                let sync_simp = slot4_idle && !simplified_settling;
-                if sync_simp {
-                    g.failed_slots[SLOT_SIMPLIFIED] = false;
-                }
-                (parsed, key_scheme_clean, sync_simp)
-            };
-            if key_scheme_clean {
-                let was_fw_scheme = matches!(self.key_scheme, 1 | 2);
-                let next_fw_scheme = matches!(disk.key_scheme, 1 | 2);
-                if next_fw_scheme != was_fw_scheme {
-                    self.key_scheme = disk.key_scheme;
-                    // Drop the socket immediately so `serve.rs` clears per-connection `full_width` when
-                    // external settings cross `0 <-> 1/2`.
-                    self.disconnect();
-                } else if !self.connected() {
-                    self.key_scheme = disk.key_scheme;
-                }
-            }
-            // SEC-05: sync external `SimplifiedOutput` edits regardless of `self.connected()` when slot 4 is idle and not settling.
-            if simplified_sync {
-                self.simplified_output = disk.simplified_output;
-                self.simplified_settle_until_ms = None;
-            }
-            if !self.connected() {
-                self.layout = disk.layout;
-                self.config.cjk_spacing = disk.cjk_spacing;
-                self.config.simplified_output = disk.simplified_output;
-            }
-            if was_enabled && !self.full_width_enabled() {
-                self.bump_fw_gen();
-            }
+            self.sync_settings_file(now);
         }
         self.reconcile_simplified_writer();
         let hard = self.now() + SHORT_MS;
@@ -1921,6 +1921,72 @@ mod tests {
         assert_eq!(gate_bits(CAP_SENSITIVE | CAP_PASSWORD, b"kate"), (privacy::PURPOSE_PASSWORD, 0));
         assert_eq!(gate_bits(0, b"org.keepassxc.KeePassXC"), (privacy::PURPOSE_PASSWORD, 0));
         assert_eq!(gate_bits(1 << 37, b""), (0, 0));
+    }
+
+    #[test]
+    fn a_password_manager_is_recognised_however_it_names_itself() {
+        for pm in privacy::PASSWORD_MANAGERS {
+            for name in [pm.to_string(), pm.to_ascii_uppercase(), format!("{pm}.desktop"), format!("/usr/bin/{pm}"), format!("C:\\Apps\\{pm}.DESKTOP")] {
+                assert_eq!(gate_bits(0, name.as_bytes()), (privacy::PURPOSE_PASSWORD, 0), "{name}");
+                assert_eq!(gate_bits(CAP_SENSITIVE, name.as_bytes()), (privacy::PURPOSE_PASSWORD, 0), "{name}");
+            }
+        }
+        assert_eq!(gate_bits(0, b"com.bitwarden.desktop"), (privacy::PURPOSE_PASSWORD, 0));
+        assert_eq!(gate_bits(0, b"com.bitwarden.desktop.desktop"), (privacy::PURPOSE_PASSWORD, 0));
+        for other in ["kate", "/usr/bin/kate", "org.kde.kate.desktop", "org.telegram.desktop", "文字編輯器.desktop", "keepass", ""] {
+            assert_eq!(gate_bits(0, other.as_bytes()), (0, 0), "{other}");
+        }
+        // Whoever cannot be told may be one: composes, never learns. A password field stays one.
+        for unknown in [b"keepassxc\xFF".as_slice(), b"keepassxc\n", b"kate\0", "kate\u{2028}".as_bytes(), b"/usr/bin/", b".desktop"] {
+            assert_eq!(gate_bits(0, unknown), (0, privacy::HINT_PRIVATE), "{unknown:?}");
+            assert_eq!(gate_bits(CAP_PASSWORD, unknown), (privacy::PURPOSE_PASSWORD, 0), "{unknown:?}");
+        }
+    }
+
+    /// SplitMix64: the same numbers on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn random_program_names_never_panic_and_clean_names_stay_clean() {
+        const SEED: u64 = 0xA991D;
+        const PARTS: [&[u8]; 10] =
+            [b"firefox", b".desktop", b".DESKTOP", b"/", "字".as_bytes(), "😀".as_bytes(), b"\xFF", b"\n", "\u{2029}".as_bytes(), b"keepassxc"];
+        let mut rng = Rng(SEED);
+        let (mut browsers, mut managers, mut unknown, mut cut) = (0, 0, 0, 0);
+        for round in 0..50_000 {
+            let mut raw: Vec<u8> = (0..rng.below(4)).flat_map(|_| PARTS[rng.below(PARTS.len())].to_vec()).collect();
+            if rng.below(4) == 0 {
+                raw.extend((0..rng.below(12)).map(|_| rng.next() as u8));
+            }
+            if rng.below(50) == 0 {
+                raw = raw.repeat(100);
+            }
+            let at = || format!("seed {SEED:#x} round {round} name {raw:02x?}");
+            let app = sanitize_app_id(&raw);
+            assert!(proto::line_text_ok(&app) && app.len() <= proto::APP_ID_MAX_UTF16, "{}", at());
+            assert!(sanitize_app_id(String::from_utf16(&app).unwrap().as_bytes()) == app, "{}", at());
+            cut += usize::from(app.len() + 1 >= proto::APP_ID_MAX_UTF16);
+            let bits = gate_bits(0, &raw);
+            // The two gates read a name the same way: whatever this one holds back gets no space added either.
+            assert!(bits == (0, 0) || cjk_spacing::is_excluded_commit_program(&raw), "{}", at());
+            browsers += usize::from(is_browser_program(&raw));
+            managers += usize::from(bits == (privacy::PURPOSE_PASSWORD, 0));
+            unknown += usize::from(bits == (0, privacy::HINT_PRIVATE));
+        }
+        assert!(browsers > 1_000 && managers > 1_000 && unknown > 5_000 && cut > 100, "{browsers} {managers} {unknown} {cut}");
     }
 
     #[test]
@@ -3868,6 +3934,106 @@ mod tests {
         drop(c2);
         drop(c);
         server.join().unwrap();
+        std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
+    /// A client connected to an engine that has `KeyScheme=0` and `SimplifiedOutput=1`, as the settings file does.
+    fn connected_to_scheme_0(tag: &str) -> (PathBuf, PathBuf, Client, Ctx, std::thread::JoinHandle<()>) {
+        let xdg = temp_xdg(tag);
+        write_conf_xdg(&xdg, &[(ws::VAL_KEY_SCHEME, 0), (ws::VAL_SIMPLIFIED_OUTPUT, 1)]);
+        let sock = xdg.join("engine.sock");
+        let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            send_welcome_cfg(&mut s, proto::BUILD_HASH, ClientConfig { simplified_output: true, ..cfg_for(1, 0, 0) });
+            while let Some(f) = read_sock_frame(&mut s) {
+                let (seq, m) = proto::decode_client(&f).unwrap();
+                if let ClientMsg::Key { .. } = m {
+                    send_sock_msg(&mut s, seq, &ServerMsg::Out(out_for(1, "測")));
+                }
+            }
+        });
+        let mut c = client_with_sock_and_xdg(&sock, PathBuf::from("/nonexistent"), false, &xdg);
+        let mut ctx = c.new_ctx();
+        c.key(&mut ctx, H_SYM, H_CODE, 0, false, 0, b"kate");
+        assert!(c.connected() && c.key_scheme == 0 && c.simplified_output());
+        let conf = xdg.join("bopomola/settings.conf");
+        (xdg, conf, c, ctx, server)
+    }
+
+    /// Lets the next `focus_in` look at the file again.
+    fn file_check_due(c: &mut Client) {
+        c.base = Instant::now() - Duration::from_secs(2);
+        c.last_scheme_check_ms = 0;
+    }
+
+    #[test]
+    fn a_refused_settings_file_changes_nothing_on_focus_in() {
+        for how in ["hard link", "NUL", "deleted"] {
+            let (xdg, conf, mut c, mut ctx, server) = connected_to_scheme_0("refused");
+            match how {
+                "hard link" => std::fs::hard_link(&conf, xdg.join("hard")).unwrap(),
+                "NUL" => std::fs::write(&conf, b"KeyScheme=1\n\0").unwrap(),
+                _ => std::fs::remove_file(&conf).unwrap(),
+            }
+            file_check_due(&mut c);
+            c.focus_in(&mut ctx, b"kate");
+            let got = (c.connected(), c.key_scheme, c.simplified_output());
+            if how == "deleted" {
+                assert_eq!(got, (false, 2, false), "no file: the defaults, as the engine");
+            } else {
+                assert_eq!(got, (true, 0, true), "{how}: what was in use stays");
+            }
+            // Without a connection as well.
+            c.disconnect();
+            file_check_due(&mut c);
+            c.focus_in(&mut ctx, b"kate");
+            assert_eq!((c.key_scheme, c.simplified_output(), c.config.simplified_output), (got.1, got.2, got.2), "{how}");
+            drop(c);
+            server.join().unwrap();
+            std::fs::remove_dir_all(&xdg).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_failed_toggle_over_a_refused_file_goes_back_to_what_was_in_use() {
+        let xdg = temp_xdg("refused-toggle");
+        write_conf_xdg(&xdg, &[(ws::VAL_SIMPLIFIED_OUTPUT, 1)]);
+        let mut c = client_with_xdg(&xdg);
+        let mut ctx = c.new_ctx();
+        std::fs::hard_link(xdg.join("bopomola/settings.conf"), xdg.join("hard")).unwrap();
+        c.toggle_simplified_output(&mut ctx, 0, b"kate");
+        let by = Instant::now() + Duration::from_secs(5);
+        while !c.simplified_output() && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(5));
+            c.update(&mut ctx, 0, b"kate");
+        }
+        assert!(c.simplified_output(), "the write was refused, and the file's refusal is no reason for the default");
+        drop(c);
+        std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
+    #[test]
+    fn settings_apply_writes_nothing_out_of_range_or_through_a_symlink() {
+        let xdg = temp_xdg("apply-hostile");
+        let mut c = client_with_xdg(&xdg);
+        let prev = c.settings_read();
+        let max = QuickSettings { key_scheme: u32::MAX, prediction: u32::MAX, rerank: u32::MAX, candidate_vertical: u32::MAX };
+        assert!(!c.settings_apply_async(prev, max));
+        assert!(!xdg.join("bopomola").exists());
+
+        std::fs::create_dir(xdg.join("bopomola")).unwrap();
+        let target = xdg.join("target");
+        std::fs::write(&target, b"KeyScheme=2\n").unwrap();
+        std::os::unix::fs::symlink(&target, xdg.join("bopomola/settings.conf")).unwrap();
+        assert!(c.settings_apply_async(prev, QuickSettings { key_scheme: 0, ..prev }));
+        let by = Instant::now() + Duration::from_secs(5);
+        while !c.writer.shared.0.lock().unwrap().failed_slots[0] {
+            assert!(Instant::now() < by, "the refused write was not recorded");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"KeyScheme=2\n");
+        drop(c);
         std::fs::remove_dir_all(&xdg).unwrap();
     }
 

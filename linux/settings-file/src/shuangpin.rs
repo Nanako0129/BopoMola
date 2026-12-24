@@ -75,6 +75,16 @@ pub enum StoreError {
     Io,
 }
 
+impl StoreError {
+    /// The fixed line of the `settings.conf` failure behind this error; `None` when the scheme files are what failed.
+    pub fn settings_message(self) -> Option<&'static str> {
+        match self {
+            StoreError::Settings(e) => Some(e.message()),
+            _ => None,
+        }
+    }
+}
+
 /// Why resetting the custom Double Pinyin scheme failed. Fieldless (R2).
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum ResetError {
@@ -651,5 +661,250 @@ mod tests {
         assert!(dat.exists(), ".dat untouched when settings.conf fails");
 
         std::fs::remove_dir_all(&x).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+    use crate::test_support::{euid, hex, mkfifo, scratch, Rng};
+    use crate::{parse, LINE_MAX};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    const OLD: &[u8] = b"old scheme";
+
+    fn put(p: &Path, bytes: &[u8]) {
+        std::fs::write(p, bytes).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// A fresh `XDG_CONFIG_HOME` with a stored scheme, its name and a settings file; returns it and its `bopomola` folder.
+    fn stored(tag: &str) -> (PathBuf, PathBuf) {
+        let x = scratch(tag);
+        let b = x.join("bopomola");
+        std::fs::create_dir(&b).unwrap();
+        put(&b.join(CUSTOM_FILE_NAME), OLD);
+        put(&b.join(CUSTOM_NAME_FILE), b"old.json");
+        put(&b.join("settings.conf"), b"ShuangpinScheme=2\nShuangpinCustomGen=4\n");
+        (x, b)
+    }
+
+    fn remove(p: &Path) {
+        if std::fs::symlink_metadata(p).unwrap().is_dir() { std::fs::remove_dir(p) } else { std::fs::remove_file(p) }.unwrap();
+    }
+
+    /// Replaces `p` with something the checks refuse.
+    fn spoil(p: &Path, how: &str) {
+        match how {
+            "0666" => std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o666)).unwrap(),
+            "hard link" => std::fs::hard_link(p, p.with_extension("hard")).unwrap(),
+            "fifo" => {
+                remove(p);
+                mkfifo(p);
+            }
+            "folder" => {
+                remove(p);
+                std::fs::create_dir(p).unwrap();
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn no_temporary_file(dir: &Path) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            assert!(!e.unwrap().file_name().to_string_lossy().ends_with(".tmp"), "a temporary file was left");
+        }
+    }
+
+    #[test]
+    fn special_files_in_place_of_the_scheme_are_refused_at_once() {
+        let (x, b) = stored("sp-types");
+        let (dat, name) = (b.join(CUSTOM_FILE_NAME), b.join(CUSTOM_NAME_FILE));
+        let read = || (read_custom_scheme_with(Some(x.as_os_str()), None, euid()), read_custom_name_with(Some(x.as_os_str()), None, euid()));
+        assert_eq!(read(), (Ok(Some(OLD.to_vec())), Some("old.json".into())));
+        let t0 = Instant::now();
+        for how in ["fifo", "folder"] {
+            spoil(&dat, how);
+            spoil(&name, how);
+            assert_eq!(read(), (Err(ShuangpinReadError::UnsafeFile), None), "{how}");
+        }
+        remove(&dat);
+        remove(&name);
+        let _l = [&dat, &name].map(|p| std::os::unix::net::UnixListener::bind(p).unwrap());
+        let (scheme, shown) = read();
+        assert!(shown.is_none());
+        if cfg!(target_os = "linux") {
+            assert_eq!(scheme, Err(ShuangpinReadError::UnsafeFile));
+        } else {
+            // Opening a socket fails with another error number here.
+            assert!(scheme.is_err());
+        }
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn the_size_limits_and_names_nothing_can_be_made_of() {
+        let (x, b) = stored("sp-size");
+        for n in [1, MAX_SCHEME_BYTES] {
+            put(&b.join(CUSTOM_FILE_NAME), &vec![b'a'; n]);
+            assert_eq!(read_custom_scheme_with(Some(x.as_os_str()), None, euid()).unwrap().unwrap().len(), n);
+        }
+        let name = |bytes: &[u8]| {
+            put(&b.join(CUSTOM_NAME_FILE), bytes);
+            read_custom_name_with(Some(x.as_os_str()), None, euid())
+        };
+        assert!(name(&[b'a'; MAX_NAME_BYTES]).is_some());
+        for bad in [&[b'a'; MAX_NAME_BYTES + 1][..], b"\xFF", "\u{200B}\u{2060}".as_bytes(), b"..", b"a/b", b"a:b"] {
+            assert_eq!(name(bad), None, "{}", hex(bad));
+        }
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn odd_import_sources() {
+        let x = scratch("sp-import");
+        let full = x.join("full.json");
+        std::fs::write(&full, vec![b'a'; MAX_SCHEME_BYTES]).unwrap();
+        assert_eq!(read_import_source(&full).unwrap().0.len(), MAX_SCHEME_BYTES);
+        let link = |to: &Path, name: &str| {
+            std::os::unix::fs::symlink(to, x.join(name)).unwrap();
+            x.join(name)
+        };
+        mkfifo(&x.join("fifo"));
+        let nul = PathBuf::from(OsStr::from_bytes(b"/tmp/a\0b"));
+        for p in [nul, link(&x.join("loop"), "loop"), link(&x.join("fifo"), "to-fifo"), link(&x, "to-folder")] {
+            assert_eq!(read_import_source(&p), Err(ImportReadError::Unreadable));
+        }
+        std::fs::write(x.join("locked"), b"a").unwrap();
+        std::fs::set_permissions(x.join("locked"), std::fs::Permissions::from_mode(0)).unwrap();
+        if euid() != 0 {
+            assert_eq!(read_import_source(&x.join("locked")), Err(ImportReadError::Unreadable));
+        }
+        std::fs::write(x.join("a:b.json"), b"content").unwrap();
+        assert_eq!(read_import_source(&x.join("a:b.json")), Ok((b"content".to_vec(), None)));
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn an_unsafe_existing_file_stops_the_import_before_anything_is_written() {
+        for victim in [CUSTOM_FILE_NAME, CUSTOM_NAME_FILE] {
+            for how in ["fifo", "0666", "hard link", "folder"] {
+                let (x, b) = stored("sp-unsafe");
+                spoil(&b.join(victim), how);
+                let others: Vec<_> = [CUSTOM_FILE_NAME, CUSTOM_NAME_FILE, "settings.conf"].into_iter().filter(|n| *n != victim).map(|n| b.join(n)).collect();
+                let before: Vec<_> = others.iter().map(|p| std::fs::read(p).unwrap()).collect();
+                let got = store_custom_scheme_with(Some(x.as_os_str()), None, euid(), b"new scheme", Some("new.json"));
+                assert_eq!(got, Err(StoreError::UnsafeFile), "{victim} {how}");
+                assert_eq!(others.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>(), before, "{victim} {how}");
+                no_temporary_file(&b);
+                std::fs::remove_dir_all(&x).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn an_import_over_a_refused_settings_file_moves_it_aside() {
+        let (x, b) = stored("sp-nul");
+        let bad = b"ShuangpinCustomGen=9\n\0";
+        put(&b.join("settings.conf"), bad);
+        store_custom_scheme_with(Some(x.as_os_str()), None, euid(), b"new", None).unwrap();
+        assert_eq!(std::fs::read(b.join("settings.conf.invalid")).unwrap(), bad);
+        assert_eq!(std::fs::read(b.join("settings.conf")).unwrap(), b"ShuangpinScheme=2\nShuangpinCustomGen=1\n");
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn the_generation_after_odd_values() {
+        for (conf, want, kept) in [
+            ("ShuangpinCustomGen=4294967295\n", 1, ""),
+            ("ShuangpinCustomGen=4294967296\n", 1, "ShuangpinCustomGen=4294967296\n"),
+            ("ShuangpinCustomGen=5 # x\n", 1, "ShuangpinCustomGen=5 # x\n"),
+            ("ShuangpinCustomGen=3\nShuangpinCustomGen=9\n", 10, "ShuangpinCustomGen=10\nShuangpinCustomGen=10\n"),
+        ] {
+            let (x, b) = stored("sp-gen");
+            put(&b.join("settings.conf"), conf.as_bytes());
+            store_custom_scheme_with(Some(x.as_os_str()), None, euid(), b"new", None).unwrap();
+            let now = std::fs::read_to_string(b.join("settings.conf")).unwrap();
+            assert_eq!(parse(&now).shuangpin_custom_gen, want, "{conf:?}");
+            assert!(now.starts_with(kept), "{conf:?} {now:?}");
+            std::fs::remove_dir_all(&x).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reset_keeps_what_it_may_not_remove() {
+        for (victim, how) in [(CUSTOM_FILE_NAME, "fifo"), (CUSTOM_FILE_NAME, "hard link"), (CUSTOM_FILE_NAME, "0666"), (CUSTOM_NAME_FILE, "folder")] {
+            let (x, b) = stored("sp-reset");
+            spoil(&b.join(victim), how);
+            assert_eq!(reset_custom_scheme_with(Some(x.as_os_str()), None, euid()), Ok(ResetOutcome::SettingsResetFilesKept), "{victim} {how}");
+            assert!(std::fs::symlink_metadata(b.join(victim)).is_ok());
+            assert_eq!(parse(&std::fs::read_to_string(b.join("settings.conf")).unwrap()).shuangpin_scheme, 0);
+            std::fs::remove_dir_all(&x).unwrap();
+        }
+        let (x, b) = stored("sp-reset-long");
+        put(&b.join("settings.conf"), format!("{}\n", "#".repeat(LINE_MAX + 1)).as_bytes());
+        assert_eq!(reset_custom_scheme_with(Some(x.as_os_str()), None, euid()), Err(ResetError::Settings(WriteError::TooLarge)));
+        assert_eq!(std::fs::read(b.join(CUSTOM_FILE_NAME)).unwrap(), OLD);
+        assert!(b.join(CUSTOM_NAME_FILE).exists());
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn a_failed_import_says_what_is_wrong_with_the_settings_file() {
+        let (x, b) = stored("sp-why");
+        put(&b.join("settings.conf"), format!("{}\n", "#".repeat(LINE_MAX + 1)).as_bytes());
+        let e = store_custom_scheme_with(Some(x.as_os_str()), None, euid(), b"new", None).unwrap_err();
+        assert_eq!(e.settings_message(), Some(WriteError::TooLarge.message()));
+        assert_eq!(StoreError::UnsafeFile.settings_message(), None);
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn random_schemes_come_back_as_they_were() {
+        const SEED: u64 = 0x5C4E3E;
+        // Each round syncs three files and their folder.
+        const ROUNDS: usize = 60;
+        let mut rng = Rng(SEED);
+        let x = scratch("sp-random");
+        let mut named = 0;
+        for round in 0..ROUNDS {
+            let n = if round % 10 == 0 { MAX_SCHEME_BYTES - rng.below(2) } else { 1 + rng.below(2_000) };
+            let bytes = rng.bytes(n);
+            let name = ws::sanitize_shuangpin_custom_name(&random_name(&mut rng));
+            named += usize::from(name.is_some());
+            store_custom_scheme_with(Some(x.as_os_str()), None, euid(), &bytes, name.as_deref()).unwrap();
+            assert!(read_custom_scheme_with(Some(x.as_os_str()), None, euid()).unwrap().unwrap() == bytes, "seed {SEED:#x} round {round}");
+            assert_eq!(read_custom_name_with(Some(x.as_os_str()), None, euid()), name, "seed {SEED:#x} round {round}");
+        }
+        assert!(named > ROUNDS / 5 && named < ROUNDS, "{named}");
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    fn random_name(rng: &mut Rng) -> String {
+        const CHARS: [char; 16] = ['a', 'Z', '.', '.', ' ', '\t', '\0', '字', '😀', '\u{200B}', '\u{202E}', '\u{FEFF}', '\u{2028}', '\u{3000}', 'é', '-'];
+        let mut s: String = (0..rng.below(90)).map(|_| *rng.pick(&CHARS)).collect();
+        if rng.below(5) == 0 {
+            s.push(*rng.pick(&['/', '\\', ':']));
+        }
+        s
+    }
+
+    #[test]
+    fn cleaning_a_clean_name_changes_nothing() {
+        const SEED: u64 = 0xC1EA;
+        let mut rng = Rng(SEED);
+        let mut kept = 0;
+        for round in 0..50_000 {
+            let raw = random_name(&mut rng);
+            let Some(clean) = ws::sanitize_shuangpin_custom_name(&raw) else { continue };
+            kept += 1;
+            let at = || format!("seed {SEED:#x} round {round} name {}", hex(raw.as_bytes()));
+            assert!(clean.chars().count() <= ws::SHUANGPIN_NAME_MAX_CHARS && clean.len() <= MAX_NAME_BYTES, "{}", at());
+            assert_eq!(ws::sanitize_shuangpin_custom_name(&clean).as_deref(), Some(clean.as_str()), "{}", at());
+        }
+        assert!(kept > 20_000, "{kept}");
     }
 }
