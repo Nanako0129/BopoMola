@@ -807,6 +807,41 @@ def space_and_ctrl_punct_checks(c):
     c.commits.clear()
 
 
+def expanded_labels_checks(c, digits="123456789", key="2", settings=""):
+    """The expanded grid (docs/spec/linux.md §7.7) with the selection on its second row: that row has the labels and no other cell has one,
+    and `key` sends the candidate its label stands on."""
+    base_conf = "KeyScheme=2\nPrediction=1\nRerank=1\nCjkSpacing=0\nShiftToggle=0\n" + settings
+
+    def expand():
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.cands.clear()
+        c.type("u4")
+        c.press("Down")
+        c.press("Down")
+        return len(c.cands) > 9
+
+    c.focus_in()
+    write_settings_conf(base_conf + "CandidateVertical=0\n")
+    deadline = time.time() + 10.0
+    while not (expand() and c.cand_labels[0] == digits[0]) and time.time() < deadline:
+        pump(0.25)
+    c.press("Down")
+    cands, labels = list(c.cands), list(c.cand_labels)
+    check(f"expanded grid: the second row is labelled {digits}", len(cands) >= 18 and labels == [""] * 9 + list(digits) + [""] * (len(cands) - 18), repr(labels))
+    c.press(key)
+    c.press("Return")
+    check(f"expanded grid: {key} sends the candidate it labels", len(cands) >= 18 and c.commits == [cands[9 + 1]], repr((c.commits, cands[:18])))
+    write_settings_conf(base_conf + "CandidateVertical=1\n")
+    deadline = time.time() + 10.0
+    while expand() and time.time() < deadline:
+        pump(0.25)
+    for _ in range(4):
+        c.press("Escape")
+    c.commits.clear()
+
+
 def simplified_output_checks(c, panel):
     """LINUX-PARITY-4: verify kimpanel /Fcitx/bopomola-simplified registration, TriggerProperty persistence & hot-reload
     commit conversion (with Traditional preedit/candidates and OpenCC TSPhrases), CAP_PASSWORD rejection, and restore."""
@@ -1344,6 +1379,7 @@ def main():
     full_width_checks(panel, c)
     cjk_spacing_checks(c)
     space_and_ctrl_punct_checks(c)
+    expanded_labels_checks(c)
     simplified_output_checks(c, panel)
     browser_first_syllable_checks(c)
     shift_enter_commit_only_checks(c)

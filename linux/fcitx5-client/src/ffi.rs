@@ -375,6 +375,21 @@ pub extern "C" fn bopomola_out_vertical(o: *const BopomolaOut) -> bool {
     out(o).is_some_and(|o| o.vertical)
 }
 
+/// The label of candidate `i`. With a selection: 1-9 on the row it is in, nine cells to a row (a column of an expanded vertical window), because the digits pick
+/// there (docs/spec/keys-and-composition.md §4.1, §4.3). The passive prediction row: the Tab glyph on its first cell. Empty for every other cell.
+#[no_mangle]
+pub extern "C" fn bopomola_out_candidate_label(o: *const BopomolaOut, i: usize, ptr: *mut *const u8, len: *mut usize) {
+    let label = match out(o) {
+        Some(o) if i < o.candidates.len() => match usize::try_from(o.selected) {
+            Ok(selected) => i.checked_sub(selected / 9 * 9).and_then(|k| "123456789".get(k..=k)).unwrap_or(""),
+            Err(_) if i == 0 => "\u{21e5}",
+            Err(_) => "",
+        },
+        _ => "",
+    };
+    lend(label, ptr, len);
+}
+
 /// The flag values the header names, checked against `addon` so the two never drift.
 const _: () = {
     assert!(addon::PASS == 0 && addon::EAT == 1 && addon::APPLY == 2 && addon::CLEAR == 4 && addon::END == 8);
@@ -412,6 +427,39 @@ mod tests {
         assert!(!bopomola_simplified_output(std::ptr::null()));
         assert_eq!(bopomola_toggle_simplified_output(std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null(), 0), PASS);
         assert_eq!(bopomola_release(std::ptr::null_mut(), std::ptr::null_mut()), PASS);
+    }
+
+    /// The labels of `n` candidates with `selected` selected, as the C++ side reads them.
+    fn labels(n: usize, selected: i32) -> Vec<String> {
+        let o = BopomolaOut { commit: String::new(), preedit: "字".into(), cursor: 0, candidates: vec!["字".into(); n], selected, vertical: false };
+        let label = |i: usize| {
+            let (mut p, mut len) = (std::ptr::null(), 7usize);
+            bopomola_out_candidate_label(&o, i, &mut p, &mut len);
+            // SAFETY: the function lends `len` bytes of a static string.
+            String::from_utf8(unsafe { std::slice::from_raw_parts(p, len) }.to_vec()).unwrap()
+        };
+        assert_eq!(label(n), "", "no cell, no label");
+        (0..n).map(label).collect()
+    }
+
+    #[test]
+    fn the_labels_stand_on_the_row_the_digits_pick_in() {
+        // The cells, the selected one, the first one of its row.
+        for (n, selected, first) in [
+            (2, 1, 0), (9, 8, 0), (27, 0, 0), (27, 8, 0), (27, 9, 9), (27, 17, 9), (27, 26, 18),
+            (45, 0, 0), (45, 8, 0), (45, 9, 9), (45, 17, 9), (45, 26, 18), (45, 44, 36),
+            (40, 38, 36), (20, 19, 18),
+        ] {
+            let mut want = vec![String::new(); n];
+            for (cell, digit) in want[first..].iter_mut().zip(1..=9) {
+                *cell = digit.to_string();
+            }
+            assert_eq!(labels(n, selected), want, "{n} cells, {selected} selected");
+        }
+        assert_eq!(labels(3, -1), ["\u{21e5}", "", ""], "the passive prediction row");
+        let (mut p, mut len) = (std::ptr::null(), 7usize);
+        bopomola_out_candidate_label(std::ptr::null(), 0, &mut p, &mut len);
+        assert_eq!(len, 0);
     }
 
     #[test]

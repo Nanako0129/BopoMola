@@ -156,14 +156,15 @@ pub fn preedit_text(units: &[u16], active: (u32, u32), type_hint: bool) -> Value
 }
 
 /// An `IBusLookupTable` variant holding exactly one page of `candidates`. With a `cursor` it is a candidate window (or the entered
-/// prediction row): labels 1..n, the cursor shown on that item. Without one it is the passive prediction row
-/// (docs/spec/prediction.md §8): the first label is the Tab glyph, the others are empty (the digit keys are still zhuyin keys then),
-/// and the cursor is not visible.
+/// prediction row): the cursor is shown on that item, and the row it is in has the labels 1-9, nine cells to a row (a column of an
+/// expanded vertical window), because the digits pick there (docs/spec/keys-and-composition.md §4.1, §4.3). Without one it is the passive
+/// prediction row (docs/spec/prediction.md §8): the first label is the Tab glyph, the others are empty (the digit keys are still zhuyin
+/// keys then), and the cursor is not visible.
 pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool) -> Value<'static> {
     let cands: Vec<Value<'static>> = candidates.iter().map(|c| text(c, false)).collect();
     let labels: Vec<Value<'static>> = (0..candidates.len())
         .map(|i| match (cursor, i) {
-            (Some(_), _) => text(&((i + 1) % 10).to_string(), false),
+            (Some(c), _) => text(i.checked_sub(c as usize / 9 * 9).and_then(|k| "123456789".get(k..=k)).unwrap_or(""), false),
             (None, 0) => text(PASSIVE_FIRST_LABEL, false),
             (None, _) => text("", false),
         })
@@ -562,6 +563,28 @@ mod tests {
         assert_eq!(texts(&f[8]), ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
         assert_eq!((f[3].downcast_ref::<u32>().ok(), f[4].downcast_ref::<bool>().ok()), (Some(2), Some(true)));
         assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_VERTICAL));
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1, §4.3: in an expanded list (rows of nine, or columns of nine in a vertical window) the digits pick in the row
+    /// the selection is in, so that row has the labels and the other cells have none.
+    #[test]
+    fn an_expanded_list_labels_the_row_the_digits_pick_in() {
+        // The cells, the selected one, the first one of its row.
+        for (n, selected, first) in [
+            (27, 0, 0), (27, 8, 0), (27, 9, 9), (27, 17, 9), (27, 26, 18),
+            (45, 0, 0), (45, 8, 0), (45, 9, 9), (45, 17, 9), (45, 26, 18), (45, 44, 36),
+            (40, 38, 36), (20, 19, 18),
+        ] {
+            let c: Vec<String> = (0..n).map(|i| format!("字{i}")).collect();
+            for vertical in [false, true] {
+                let f = fields(&lookup_table(&c, Some(selected), vertical)).to_vec();
+                let mut want = vec![String::new(); n];
+                for (cell, digit) in want[first..].iter_mut().zip(1..=9) {
+                    *cell = digit.to_string();
+                }
+                assert_eq!(texts(&f[8]), want, "{n} cells, {selected} selected");
+            }
+        }
     }
 
     #[test]

@@ -826,6 +826,41 @@ def space_and_ctrl_punct_steps(c):
     c.commits.clear()
 
 
+def expanded_labels_steps(c, digits="123456789", key="2", settings=""):
+    """The expanded grid (docs/spec/linux.md §4) with the selection on its second row: that row has the labels and no other cell has one,
+    and `key` sends the candidate its label stands on."""
+    def expand():
+        for _ in range(4):
+            c.press("Escape")
+        c.commits.clear()
+        c.type("u4")
+        c.press("Down")
+        c.press("Down")
+        return c.visible_row()
+
+    write_settings("CandidateVertical=0\n" + settings)
+    t0 = time.time()
+    row = expand()
+    while time.time() - t0 < 6 and not (row and len(row[2]) > 9 and row[3][0] == digits[0]):
+        pump(0.25)
+        row = expand()
+    c.press("Down")
+    row = c.visible_row()
+    cands, labels = (row[2], row[3]) if row else ([], [])
+    check(f"expanded grid: the second row is labelled {digits}", len(cands) >= 18 and labels == [""] * 9 + list(digits) + [""] * (len(cands) - 18), repr(labels))
+    c.press(key)
+    c.press("Return")
+    check(f"expanded grid: {key} sends the candidate it labels", len(cands) >= 18 and c.commits == [cands[9 + 1]], repr((c.commits, cands[:18])))
+    write_settings(settings)
+    t0 = time.time()
+    while time.time() - t0 < 6 and c.orientation != 1:
+        pump(0.25)
+        expand()
+    for _ in range(4):
+        c.press("Escape")
+    c.commits.clear()
+
+
 def simplified_output_steps(c):
     """LINUX-PARITY-4: verify SimplifiedOutput property registration, hot-reload commit-only OpenCC conversion
     (character + TSPhrases phrase + Traditional preedit/candidates/learning), CjkSpacing + SimplifiedOutput,
@@ -2509,6 +2544,7 @@ def main():
     c2_steps(c, version)
     cjk_spacing_steps(c)
     space_and_ctrl_punct_steps(c)
+    expanded_labels_steps(c)
     simplified_output_steps(c)
     shift_enter_commit_only_steps(c)
     symbol_menu_steps(c)

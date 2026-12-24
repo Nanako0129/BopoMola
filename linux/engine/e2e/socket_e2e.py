@@ -38,7 +38,7 @@ T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT, T_CONFIG, T_DIAG, T_CLEARED = 0
 # Standard layout keycaps of the zhuyin symbols; first tone is the space key (kind 2).
 ZHUYIN = dict(zip("ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦˊˇˋ˙",
                   "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/-6347"))
-KIND_CHAR, KIND_SPACE, KIND_ENTER, KIND_ESC, KIND_LEFT, KIND_DOWN = 1, 2, 3, 6, 7, 10
+KIND_CHAR, KIND_SPACE, KIND_ENTER, KIND_ESC, KIND_LEFT, KIND_RIGHT, KIND_DOWN, KIND_TAB = 1, 2, 3, 6, 7, 8, 10, 13
 MOD_SHIFT, MOD_CONTROL, MOD_CAPS = 1, 2, 16
 
 failures = 0
@@ -496,6 +496,7 @@ def main():
         full_width_isolation(e)
         parity_w2_checks()
         candidate_forward_checks()
+        expanded_labels_checks()
         shift_enter_commit_only_checks()
         diag_checks()
 
@@ -820,6 +821,43 @@ def parity_w2_checks():
         t.s.close()
     finally:
         pk.stop()
+
+
+def label_cell(o, slot):
+    """The cell of the answer `o` where the front ends draw label number `slot` (0 is the first; docs/spec/linux.md §4, §7.7)."""
+    return o[3] // 9 * 9 + slot
+
+
+def expanded_labels_checks():
+    """An expanded list in a real engine, the grid and the three columns: on the second row, `2` sends the candidate its label stands on."""
+    for scheme, vertical, expand, onward in ((2, 0, KIND_DOWN, KIND_DOWN), (1, 1, KIND_TAB, KIND_RIGHT)):
+        name = f"KeyScheme={scheme} CandidateVertical={vertical}, expanded"
+        data = os.path.join(TMP, f"data-el{vertical}")
+        os.makedirs(data)
+        el = Engine(f"el{vertical}", data, settings=f"KeyScheme={scheme}\nCandidateVertical={vertical}\n")
+        try:
+            s = el.wait_ready()
+            if not s:
+                check(f"{name}: the engine becomes ready within 90 s", False)
+                continue
+            t = Typist(s)
+            t.type(keys_of("ㄧˋ"), learn=False)
+            t.key(KIND_DOWN, 0, learn=False)
+            o = t.key(expand, 0, learn=False)
+            for _ in range(12):
+                if o is None or o[3] >= 9:
+                    break
+                o = t.key(onward, 0, learn=False)
+            ok = o is not None and 9 <= o[3] < 18 < len(o[4])
+            check(f"{name}: the selection is on the second row", ok, repr(o))
+            if ok:
+                want = o[4][label_cell(o, 1)]
+                t.key(KIND_CHAR, ord("2"), learn=False)
+                sent = t.key(KIND_ENTER, 0, learn=False)
+                check(f"{name}: 2 sends the candidate labelled 2", sent is not None and sent[1] == want != "", repr((want, sent, o)))
+            t.s.close()
+        finally:
+            el.stop()
 
 
 def candidate_forward_checks():
