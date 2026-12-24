@@ -4491,3 +4491,43 @@ fn refill_readings_stay_in_the_lexicon_and_out_of_the_prediction_list() {
     }
     assert!(rows > 0, "the shipped data has refill rows");
 }
+
+/// docs/spec/prediction.md §12.1: a learned word the lexicon does not have (its pack is off, a newer lexicon dropped it, a damaged file) is not
+/// offered as a continuation: picking it could not put it in the composition.
+#[test]
+fn a_learned_word_the_lexicon_lacks_is_no_continuation() {
+    let syl = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let unlearned = || {
+        let mut e = learner_engine(Profile::Chat, None);
+        e.set_left_context("肯");
+        typ(&mut e, &[], "ㄅㄚ");
+        e
+    };
+    for (reading, word) in [(syl(&["ㄅㄚˇ", "ㄅㄚˇ"]), "犇犇"), (syl(&["ㄅㄚˇ"]), "犇犇犇"), (syl(&["ㄅㄚˇ"]), "犇")] {
+        assert!(!shared().lex.has_with(&reading, word, true), "premise: {word} is not in the lexicon under {reading:?}");
+        let dir = tmp_dir("chain-gone");
+        seed(&dir, &[rec("肯把", &reading, word)]);
+        let mut e = learner_engine(Profile::Chat, Some(&dir));
+        e.set_left_context("肯");
+        typ(&mut e, &[], "ㄅㄚ");
+        let o = pick_word(&mut e, "把");
+        assert!(!row(&o).iter().any(|w| w == word), "{word} is offered: {:?}", row(&o));
+        assert_eq!(row(&o), row(&pick_word(&mut unlearned(), "把")), "{word}: the row is the one without the record");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A new word the user taught is in no lexicon either, but its own record keeps it: it is still offered, and picked as it is shown.
+#[test]
+fn a_new_word_with_its_record_is_a_continuation() {
+    let reading = vec!["ㄅㄚˇ".to_string(), "ㄅㄚˇ".to_string()];
+    let dir = tmp_dir("chain-new");
+    seed(&dir, &[rec("肯把", &reading, "犇犇"), rec(core::learn::NEWWORD, &reading, "犇犇")]);
+    let mut e = learner_engine(Profile::Chat, Some(&dir));
+    e.set_left_context("肯");
+    typ(&mut e, &[], "ㄅㄚ");
+    let o = pick_word(&mut e, "把");
+    let i = row(&o).iter().position(|w| w == "犇犇").expect("the new word is offered");
+    assert_eq!(e.pick(i).unwrap().unwrap().preedit, "把犇犇");
+    let _ = std::fs::remove_dir_all(&dir);
+}

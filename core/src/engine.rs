@@ -7117,11 +7117,12 @@ impl Engine {
     }
 
     /// O(bucket) learned next-word weights under `key` via `Learner::context_records` (`PRED-CHAIN-2`).
-    /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`.
+    /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`. A word that can no
+    /// longer be fixed under its reading (its pack is off, the lexicon dropped it) is left out: a pick of it would show another word.
     fn chain_learned_weights(&self, key: &str, today: i64) -> Vec<(Vec<String>, String, f64)> {
         let rk = record_key(key.to_string(), None);
         let mut seen_pairs: HashSet<(&[String], &str)> = HashSet::new();
-        let mut best_by_word: HashMap<&str, (&[String], f64)> = HashMap::new();
+        let mut found: Vec<(&[String], &str, f64)> = Vec::new();
         for r in self.learner.context_records(&rk) {
             if r.word.is_empty() || !r.word.chars().all(is_han) || r.reading.is_empty() {
                 continue;
@@ -7131,25 +7132,21 @@ impl Engine {
             }
             let w = self.learned_weight(key, None, &r.reading, &r.word, today);
             if w > 0.0 {
-                match best_by_word.entry(r.word.as_str()) {
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert((r.reading.as_slice(), w));
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut e) => {
-                        let cur = e.get_mut();
-                        if w > cur.1 || (w == cur.1 && r.reading.as_slice() < cur.0) {
-                            *cur = (r.reading.as_slice(), w);
-                        }
-                    }
-                }
+                found.push((r.reading.as_slice(), r.word.as_str(), w));
             }
         }
-        let mut out: Vec<(Vec<String>, String, f64)> = best_by_word
-            .into_iter()
-            .map(|(word, (rd, w))| (rd.to_vec(), word.to_string(), w))
-            .collect();
-        out.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
-        out.truncate(PREDICT_MAX);
+        found.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(b.1)).then_with(|| a.0.cmp(b.0)));
+        // Best first, so the lexicon is asked only until the row is full.
+        let mut out: Vec<(Vec<String>, String, f64)> = Vec::new();
+        for (rd, word, w) in found {
+            if out.len() == PREDICT_MAX {
+                break;
+            }
+            let known = |word: &str| self.learner.new_word_day(rd, word).is_some() || self.lex.has_with(rd, word, self.tone3);
+            if out.iter().all(|o| o.1 != word) && known(word) {
+                out.push((rd.to_vec(), word.to_string(), w));
+            }
+        }
         out
     }
 
