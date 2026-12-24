@@ -84,8 +84,8 @@ pub fn poll_once(path: &Path, poller: &mut Poller) -> Option<(Settings, config::
                 poller.done(Some(s));
                 Some(config::parse_all(&text))
             }
-            // Nothing wrong with the file itself (no free descriptor, an I/O error): not dealt with, read again next poll.
-            Err(config::Refused::Temporary) => None,
+            // Nothing wrong with the file itself (being saved, no free descriptor, an I/O error): not dealt with, read again next poll.
+            Err(config::Refused::Changed | config::Refused::Temporary) => None,
             // Refused (symlink, too large, not text, not ours): keep the current settings until the file changes.
             Err(config::Refused::Unreadable) if Stamp::at(path).ok().flatten() != Some(s) => None,
             Err(_) => {

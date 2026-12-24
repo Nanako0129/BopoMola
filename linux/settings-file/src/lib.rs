@@ -252,8 +252,10 @@ impl Stamp {
 /// Why a file was not used. Carries no path or content (R2).
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Refused {
-    /// Absent, a symlink (`O_NOFOLLOW`), unreadable, or changed while it was read.
+    /// Absent, a symlink (`O_NOFOLLOW`) or unreadable.
     Unreadable,
+    /// Changed, replaced or deleted while it was read: another program is saving it.
+    Changed,
     /// A system call failed for a reason that says nothing about the file and may pass (no free descriptor or memory, an I/O
     /// error): the same file is worth another try.
     Temporary,
@@ -286,12 +288,24 @@ pub enum FileState {
     Refused,
 }
 
+/// `read` again while the file is being saved by another program, for about 10 ms: ext4 shows the old file without a name for some milliseconds of
+/// a rename over it, so reading again at once mostly meets the same.
+#[cfg(unix)]
+pub(crate) fn settled<T>(read: impl Fn() -> Result<T, Refused>) -> Result<T, Refused> {
+    for _ in 0..10 {
+        match read() {
+            Err(Refused::Changed) => std::thread::sleep(std::time::Duration::from_millis(1)),
+            r => return r,
+        }
+    }
+    read()
+}
+
 /// Reads `p` (`None`: neither `XDG_CONFIG_HOME` nor `HOME` is usable) into a [`FileState`].
 #[cfg(unix)]
 pub fn file_state(p: Option<&Path>) -> FileState {
     let Some(p) = p else { return FileState::Absent };
-    // Once more when it changed during the read: another program had just saved it.
-    match read_hardened(p).or_else(|e| if e == Refused::Unreadable { read_hardened(p) } else { Err(e) }) {
+    match settled(|| read_hardened(p)) {
         Ok((text, _)) => {
             let (s, extras) = parse_all(&text);
             FileState::Valid(s, extras)
@@ -341,7 +355,7 @@ pub fn read_hardened(p: &Path) -> Result<(String, Stamp), Refused> {
 }
 
 /// The checks on an opened settings file, by descriptor: a regular file owned by `uid` with one link and at most [`FILE_MAX`]
-/// bytes; UTF-8 without NUL; leading BOMs are dropped, all of them, so that a rewritten file reads the same as before. A file that changed during the read is `Unreadable`. The reader and
+/// bytes; UTF-8 without NUL; leading BOMs are dropped, all of them, so that a rewritten file reads the same as before. A file that changed during the read is `Changed`. The reader and
 /// the writer both check with this.
 #[cfg(unix)]
 pub(crate) fn read_open(f: &std::fs::File, uid: u32) -> Result<(String, Stamp), Refused> {
@@ -349,7 +363,7 @@ pub(crate) fn read_open(f: &std::fs::File, uid: u32) -> Result<(String, Stamp), 
     use std::os::unix::fs::MetadataExt;
     let md = f.metadata().map_err(Refused::of_io)?;
     if md.is_file() && md.nlink() == 0 {
-        return Err(Refused::Unreadable); // Replaced or deleted since it was opened: it changed, there is nothing wrong with the new one.
+        return Err(Refused::Changed);
     }
     if !md.is_file() || md.uid() != uid || md.nlink() != 1 {
         return Err(Refused::NotOurs);
@@ -365,7 +379,7 @@ pub(crate) fn read_open(f: &std::fs::File, uid: u32) -> Result<(String, Stamp), 
     }
     let after = f.metadata().map(|m| Stamp::of(&m)).map_err(Refused::of_io)?;
     if after != before {
-        return Err(Refused::Unreadable);
+        return Err(Refused::Changed);
     }
     let boms = bytes.chunks_exact(3).take_while(|c| *c == b"\xEF\xBB\xBF").count();
     bytes.drain(..3 * boms);
@@ -787,9 +801,24 @@ mod hostile_tests {
         let open = std::fs::File::open(&f).unwrap();
         std::fs::write(x.join("next"), b"KeyScheme=0\n").unwrap();
         std::fs::rename(x.join("next"), &f).unwrap();
-        assert_eq!(read_open(&open, euid()).err(), Some(Refused::Unreadable));
+        assert_eq!(read_open(&open, euid()).err(), Some(Refused::Changed));
         assert_eq!(read_hardened(&f).unwrap().0, "KeyScheme=0\n");
         std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn a_read_waits_for_a_save_to_end_but_not_for_ever() {
+        let tries = std::cell::Cell::new(0);
+        let read = |ends_at: u32, then: Result<u8, Refused>| {
+            tries.set(0);
+            settled(|| {
+                tries.set(tries.get() + 1);
+                if tries.get() < ends_at { Err(Refused::Changed) } else { then }
+            })
+        };
+        assert!(read(4, Ok(7)) == Ok(7) && tries.get() == 4);
+        assert!(read(1, Err(Refused::Unreadable)) == Err(Refused::Unreadable) && tries.get() == 1, "only a change is waited for");
+        assert!(read(u32::MAX, Ok(7)) == Err(Refused::Changed) && tries.get() == 11);
     }
 
     #[test]

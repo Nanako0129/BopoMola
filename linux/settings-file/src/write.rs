@@ -248,24 +248,28 @@ pub(crate) enum CurrentSettings {
 pub(crate) fn read_current_inspect(dir: &OwnedFd, uid: u32) -> Result<CurrentSettings, WriteError> {
     let name = cstr(FILE_NAME);
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-    // SAFETY: open directory descriptor, NUL-terminated name.
-    let fd = match owned(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) }) {
-        Ok(fd) => fd,
-        Err(e) => {
-            return match e.raw_os_error() {
-                Some(libc::ENOENT) => Ok(CurrentSettings::Missing),
-                // ELOOP: a symlink (O_NOFOLLOW); ENXIO: a socket.
-                Some(libc::ELOOP) | Some(libc::ENXIO) => Err(WriteError::NotOurs),
-                _ => Err(WriteError::Io),
-            };
+    let read = || {
+        // SAFETY: open directory descriptor, NUL-terminated name.
+        let fd = match owned(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) }) {
+            Ok(fd) => fd,
+            Err(e) => {
+                return match e.raw_os_error() {
+                    Some(libc::ENOENT) => Ok(Ok(CurrentSettings::Missing)),
+                    // ELOOP: a symlink (O_NOFOLLOW); ENXIO: a socket.
+                    Some(libc::ELOOP) | Some(libc::ENXIO) => Ok(Err(WriteError::NotOurs)),
+                    _ => Ok(Err(WriteError::Io)),
+                };
+            }
+        };
+        match read_open(&std::fs::File::from(fd), uid) {
+            Ok((text, _)) => Ok(Ok(CurrentSettings::Valid(text))),
+            Err(Refused::Changed) => Err(Refused::Changed),
+            Err(Refused::NotOurs) => Ok(Err(WriteError::NotOurs)),
+            Err(Refused::TooLarge) | Err(Refused::NotText) => Ok(Ok(CurrentSettings::InvalidContent)),
+            Err(Refused::Unreadable) | Err(Refused::Temporary) => Ok(Err(WriteError::Io)),
         }
     };
-    match read_open(&std::fs::File::from(fd), uid) {
-        Ok((text, _)) => Ok(CurrentSettings::Valid(text)),
-        Err(Refused::NotOurs) => Err(WriteError::NotOurs),
-        Err(Refused::TooLarge) | Err(Refused::NotText) => Ok(CurrentSettings::InvalidContent),
-        Err(Refused::Unreadable) | Err(Refused::Temporary) => Err(WriteError::Io),
-    }
+    crate::settled(read).unwrap_or(Err(WriteError::Io))
 }
 
 /// Validated `settings.conf` update ready to commit atomically inside the same `dir_fd`.
@@ -921,12 +925,8 @@ mod hostile_tests {
         let written = std::thread::scope(|s| {
             let writer = |name: &'static str| {
                 let x = &x;
-                // Another writer's rename between the open and the checks makes an attempt fail; it changes nothing. ext4 shows the old file
-                // without a name for some milliseconds of such a rename, so attempts with no pause between them can all fall into one.
-                move || {
-                    let ok = |i: &u32| put(x, &[(name, i % 3)]).inspect_err(|_| std::thread::sleep(std::time::Duration::from_millis(5))).is_ok();
-                    (0..WRITES).filter(ok).count()
-                }
+                // Another writer's rename between the open and the checks is waited for; an attempt that still fails changes nothing.
+                move || (0..WRITES).filter(|i| put(x, &[(name, i % 3)]).is_ok()).count()
             };
             let hs = [s.spawn(writer("KeyScheme")), s.spawn(writer("RerankLevel"))];
             while hs.iter().any(|h| !h.is_finished()) {
@@ -937,7 +937,7 @@ mod hostile_tests {
             }
             hs.map(|h| h.join().unwrap())
         });
-        assert!(written.iter().all(|&n| n > 0), "{written:?}");
+        assert!(written.iter().all(|&n| n > WRITES as usize / 2), "{written:?}");
         no_temporary_file(&x.join(DIR_NAME));
         std::fs::remove_dir_all(&x).unwrap();
     }
