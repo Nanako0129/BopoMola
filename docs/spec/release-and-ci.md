@@ -40,7 +40,9 @@
   - 只認整段資料夾名：`macosx/…`、`windowsfoo/…`、`linuxfoo/…`、`packaging/linuxfoo/…`、`corefoo/…`、`scripts/windowsx.sh` 都算「其他路徑」；`linux/fcitx5x/…` 落在 `linux/*` 而非 `linux/fcitx5/*`。
   - 沒有輸入（空的或讀不到的 diff）時八個全開：不讓壞掉的 diff 略過測試。
 - 兩種情況直接八個全開：比較基準是全零（新分支），或基準 commit 不在歷史裡（force push）。
-- **推到 main 時的額外條件**：算出 `run=false` 或純 `python`（`run=true`、`python=true` 且其餘六個分面旗標皆為 `false`）之後，還要前一個 main commit 的 `ci.yml` push run 結論是 `success`（`gh api …/actions/workflows/ci.yml/runs?head_sha=<前一個 commit>&event=push&branch=main`，取最後建立的那個；查不到記為 `none`），否則退回八個旗標全開（`run=true` 與全部分面 `true`）。理由：只改文件或只改 `release.yml`／Python 測試的 commit 如果接在紅的、被取消的或沒跑完的 run 後面就略過或縮減，整個 run 會是 `success`，發版關卡就會放行最後一次紅燈的程式。這個檢查看的是決策當下的前一個 run；之後重跑那個 commit 才變紅，不會回頭影響已略過或縮減的 commit。
+- **推到 main 時的額外條件**：算出 `run=false` 或純 `python`（`run=true`、`python=true` 且其餘六個分面旗標皆為 `false`）之後，還要同時滿足兩件事，否則退回八個旗標全開（`run=true` 與全部分面 `true`）：
+  1. 前一個 main commit 的 `ci.yml` push run 結論是 `success`（`gh api …/actions/workflows/ci.yml/runs?head_sha=<前一個 commit>&event=push&branch=main`，取最後建立的那個；查不到記為 `none`）。理由：只改文件或只改 `release.yml`／Python 測試的 commit 如果接在紅的、被取消的或沒跑完的 run 後面就略過或縮減，整個 run 會是 `success`，發版關卡就會放行最後一次紅燈的程式。這個檢查看的是決策當下的前一個 run；之後重跑那個 commit 才變紅，不會回頭影響已略過或縮減的 commit。
+  2. 若本次是同一個 run 的重跑（`GITHUB_RUN_ATTEMPT > 1`），查詢所有先前嘗試（`actions/runs/$GITHUB_RUN_ID/attempts/<k>/jobs`），在將被略過的範圍內（純文件為 `changes` 以外全部 job；純 `python` 為 `changes` 與 `python` 以外全部 job）不得有任何結論非 `success` 且非 `skipped` 的 job（API 查詢失敗時保守退回全開）。理由：避免先前因前次 push 未綠而全跑並出現平台失敗的 commit，在前次 push 後來轉綠後按下「Re-run all jobs」被縮限放行而未重驗失敗的平台工作。
 - 逾時 5 分鐘。
 
 ### 1.3 驗證略過判斷

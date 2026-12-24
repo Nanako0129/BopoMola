@@ -84,10 +84,11 @@ jobs:
             python=$(sed -n 's/^python=//p' <<< "$out")
           fi
           # On main, a docs-only skip (run=false) or python/release-workflow-only narrowing is only safe when the
-          # previous commit's run passed: otherwise a docs-only or workflow-only commit after a red, cancelled or
-          # unfinished run would conclude `success` and clear the release gate (scripts/check-ci-gate.sh) for code
-          # that last failed. The check sees the previous run as it is at decision time: a later re-run of that
-          # commit that turns red does not reach commits already skipped or narrowed.
+          # previous commit's run passed and no earlier attempt of this run left an unverified job outside the
+          # narrowed set: otherwise a commit that initially ran the full matrix and failed a platform job could
+          # pass on "Re-run all jobs" once the previous commit turns green, without re-verifying the failed job.
+          # The check sees the previous run as it is at decision time: a later re-run of that commit that turns
+          # red does not reach commits already skipped or narrowed.
           python_only=false
           if [[ "$run" == true && "$python" == true && "$core" == false && "$mac_app" == false && "$win" == false && "$win_msi" == false && "$linux" == false && "$linux_fcitx5_old" == false ]]; then
             python_only=true
@@ -99,6 +100,26 @@ jobs:
             if [[ "$prev" != success ]]; then
               run=true
               python_only=false
+            elif [[ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]]; then
+              jq_filter='.jobs[] | select(.name != "changes" and .conclusion != "success" and .conclusion != "skipped") | .name'
+              if [[ "$python_only" == true ]]; then
+                jq_filter='.jobs[] | select(.name != "changes" and .name != "python" and .conclusion != "success" and .conclusion != "skipped") | .name'
+              fi
+              for ((attempt=1; attempt<GITHUB_RUN_ATTEMPT; attempt++)); do
+                if ! bad=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=100" \
+                             --jq "$jq_filter" 2>/dev/null); then
+                  echo "prior attempt $attempt lookup failed; preserving full matrix"
+                  run=true
+                  python_only=false
+                  break
+                fi
+                if [[ -n "$bad" ]]; then
+                  echo "prior attempt $attempt had unverified jobs outside narrowed set: $bad"
+                  run=true
+                  python_only=false
+                  break
+                fi
+              done
             fi
           fi
           # A value the script did not print counts as true (run more, never less). On a push to main, every surface

@@ -88,6 +88,30 @@ def normalize_needs(job: dict) -> list[str]:
     return list(needs)
 
 
+def step_is_active_gate(step: dict) -> bool:
+    """Return True only when a workflow step runs unconditionally and cannot
+    soft-fail via `continue-on-error`."""
+    coe = step.get("continue-on-error")
+    if coe is True:
+        return False
+    if isinstance(coe, str) and re.sub(r"\s+", "", coe).lower() not in ("", "false", "${{false}}"):
+        return False
+    if "if" not in step or step["if"] is None:
+        return True
+    cond = step["if"]
+    if isinstance(cond, bool):
+        return cond
+    norm = re.sub(r"\s+", "", str(cond)).lower()
+    return norm in ("true", "${{true}}", "always()", "${{always()}}")
+
+
+def has_enabled_run_step(steps: list[dict], needle: str) -> bool:
+    return any(
+        step_is_active_gate(s) and needle in str(s.get("run", ""))
+        for s in steps
+    )
+
+
 class TestSignWindowsWorkflowSecurity(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -402,39 +426,245 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
     def test_sec11_ci_wiring_and_change_routing(self) -> None:
         win_steps = self.ci["jobs"]["windows"]["steps"]
         self.assertTrue(
-            any(
-                "scripts/windows/test-sign-windows.ps1" in str(s.get("run", ""))
-                for s in win_steps
-            ),
-            "ci.yml windows job must run scripts/windows/test-sign-windows.ps1",
+            has_enabled_run_step(win_steps, "scripts/windows/test-sign-windows.ps1"),
+            "ci.yml windows job must have an enabled step running scripts/windows/test-sign-windows.ps1",
         )
         py_steps = self.ci["jobs"]["python"]["steps"]
         self.assertTrue(
-            any(
-                "tools/test_sign_windows_workflow.py" in str(s.get("run", ""))
-                for s in py_steps
-            ),
-            "ci.yml python job must run tools/test_sign_windows_workflow.py",
+            has_enabled_run_step(py_steps, "tools/test_sign_windows_workflow.py"),
+            "ci.yml python job must have an enabled step running tools/test_sign_windows_workflow.py",
         )
         self.assertTrue(
-            any(
-                "windows/settings/check-feed-body.sh .github/workflows/release.yml" in str(s.get("run", ""))
-                and "cargo test --locked -p shanjie-settings --lib updater::" in str(s.get("run", ""))
-                for s in py_steps
-            ),
-            "ci.yml python job must run check-feed-body.sh and shanjie-settings updater:: parity against release.yml",
+            has_enabled_run_step(py_steps, "windows/settings/check-feed-body.sh .github/workflows/release.yml"),
+            "ci.yml python job must have an enabled step running check-feed-body.sh against release.yml",
         )
         self.assertTrue(
-            any(
-                "scripts/windows/test-sign-windows.ps1 -AstOnly" in str(s.get("run", ""))
-                for s in py_steps
-            ),
-            "ci.yml python job must run scripts/windows/test-sign-windows.ps1 -AstOnly against release.yml",
+            has_enabled_run_step(py_steps, "cargo test --locked -p shanjie-settings --lib updater::"),
+            "ci.yml python job must have an enabled step running shanjie-settings updater:: parity tests",
+        )
+        self.assertTrue(
+            has_enabled_run_step(py_steps, "scripts/windows/test-sign-windows.ps1 -AstOnly"),
+            "ci.yml python job must have an enabled step running scripts/windows/test-sign-windows.ps1 -AstOnly",
         )
         self.assertIn("tools/test_sign_windows_workflow.py", self.makefile)
         self.assertIn(
             "scripts/windows/sign-windows.ps1 | scripts/windows/test-sign-windows.ps1 | scripts/windows/JsignNameLauncher.java) run=true; win=true; win_msi=true; python=true ;;",
             self.ci_changes,
+        )
+
+    def test_sec11_disabled_check_step_rejected(self) -> None:
+        cmd_feed = "bash windows/settings/check-feed-body.sh .github/workflows/release.yml"
+        cmd_cargo = "cargo test --locked -p shanjie-settings --lib updater::"
+        cmd_ast = "pwsh -NoProfile -File scripts/windows/test-sign-windows.ps1 -AstOnly"
+
+        # Disabled or conditional or continue-on-error steps must not satisfy the gate.
+        for bad_step in (
+            {"name": "disabled bool", "if": False, "run": cmd_feed},
+            {"name": "disabled expr", "if": "${{ false }}", "run": cmd_feed},
+            {"name": "disabled ast", "if": "${{ false }}", "run": cmd_ast},
+            {"name": "conditional", "if": "${{ github.event_name == 'schedule' }}", "run": cmd_cargo},
+            {"name": "soft-fail", "continue-on-error": True, "run": cmd_ast},
+            {"name": "soft-fail expr", "continue-on-error": "${{ true }}", "run": cmd_feed},
+        ):
+            for needle in (cmd_feed, cmd_cargo, cmd_ast):
+                if needle in bad_step["run"]:
+                    self.assertFalse(
+                        has_enabled_run_step([bad_step], needle),
+                        f"disabled/conditional step {bad_step!r} must fail has_enabled_run_step",
+                    )
+
+        # Splitting the two parity commands across two enabled steps must still pass.
+        split_steps = [
+            {"name": "Feed body check", "run": cmd_feed},
+            {"name": "Settings updater parity", "if": "${{ true }}", "run": cmd_cargo},
+            {"name": "AST check", "if": True, "run": cmd_ast},
+        ]
+        self.assertTrue(has_enabled_run_step(split_steps, cmd_feed))
+        self.assertTrue(has_enabled_run_step(split_steps, cmd_cargo))
+        self.assertTrue(has_enabled_run_step(split_steps, cmd_ast))
+
+    def test_ci_changes_rerun_preserves_platform_obligation(self) -> None:
+        """Execute ci.yml's changes/diff script against a synthetic repo and fake gh CLI
+        to verify main-push narrowing and rerun platform-obligation preservation."""
+        diff_steps = [s for s in self.ci["jobs"]["changes"]["steps"] if s.get("id") == "diff"]
+        self.assertEqual(len(diff_steps), 1, "expected exactly one id: diff step in ci.yml changes job")
+        diff_run = str(diff_steps[0]["run"])
+
+        def run_case(
+            *,
+            changed_path: str,
+            prev_conclusion: str,
+            run_attempt: int,
+            attempt_jobs: list[dict] | None = None,
+            attempt_api_fail: bool = False,
+        ) -> dict[str, str]:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = pathlib.Path(tmp)
+                repo = tmp_path / "repo"
+                repo.mkdir()
+                git_env = {
+                    **os.environ,
+                    "GIT_AUTHOR_NAME": "Test",
+                    "GIT_AUTHOR_EMAIL": "test@example.com",
+                    "GIT_COMMITTER_NAME": "Test",
+                    "GIT_COMMITTER_EMAIL": "test@example.com",
+                }
+                subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=git_env, check=True)
+                scripts_dir = repo / "scripts"
+                scripts_dir.mkdir(parents=True)
+                shutil.copy2(CI_CHANGES_PATH, scripts_dir / "ci-changes.sh")
+                (repo / "README.md").write_text("base\n", encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+                subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, env=git_env, check=True)
+                base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+                target = repo / changed_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("changed\n", encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+                subprocess.run(["git", "commit", "-q", "-m", "change"], cwd=repo, env=git_env, check=True)
+                head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+                bin_dir = tmp_path / "bin"
+                bin_dir.mkdir()
+                fake_gh = bin_dir / "gh"
+                jobs_json = json.dumps({"jobs": attempt_jobs or []})
+                fake_gh.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "endpoint = next((a for a in args if a.startswith('repos/')), '')\n"
+                    "if '/actions/workflows/ci.yml/runs?' in endpoint:\n"
+                    f"    print({prev_conclusion!r})\n"
+                    "    sys.exit(0)\n"
+                    "if '/attempts/' in endpoint and '/jobs' in endpoint:\n"
+                    f"    if {attempt_api_fail!r}:\n"
+                    "        sys.exit(1)\n"
+                    f"    data = json.loads({jobs_json!r})\n"
+                    "    jq_idx = args.index('--jq') + 1 if '--jq' in args else -1\n"
+                    "    jq_expr = args[jq_idx] if jq_idx > 0 else ''\n"
+                    "    exclude_py = '.name != \"python\"' in jq_expr\n"
+                    "    for j in data['jobs']:\n"
+                    "        if j['name'] == 'changes':\n"
+                    "            continue\n"
+                    "        if exclude_py and j['name'] == 'python':\n"
+                    "            continue\n"
+                    "        if j.get('conclusion') not in ('success', 'skipped'):\n"
+                    "            print(j['name'])\n"
+                    "    sys.exit(0)\n"
+                    "sys.stderr.write(f'unexpected gh call: {args}\\n')\n"
+                    "sys.exit(2)\n",
+                    encoding="utf-8",
+                )
+                fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+
+                gh_out = tmp_path / "github_output.txt"
+                gh_out.write_text("", encoding="utf-8")
+                env = {
+                    **git_env,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "BASE": base_sha,
+                    "GITHUB_SHA": head_sha,
+                    "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
+                    "GITHUB_RUN_ID": "999999",
+                    "GITHUB_RUN_ATTEMPT": str(run_attempt),
+                    "GITHUB_OUTPUT": str(gh_out),
+                    "GH_TOKEN": "dummy",
+                }
+                proc = subprocess.run(
+                    ["bash", "-c", diff_run],
+                    cwd=repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, f"diff step failed:\nstdout={proc.stdout}\nstderr={proc.stderr}")
+                return dict(
+                    line.split("=", 1)
+                    for line in gh_out.read_text(encoding="utf-8").splitlines()
+                    if "=" in line
+                )
+
+        all_true = {k: "true" for k in ("run", "core", "mac_app", "win", "win_msi", "linux", "linux_fcitx5_old", "python")}
+        py_only = {**{k: "false" for k in all_true}, "run": "true", "python": "true"}
+        docs_only = {k: "false" for k in all_true}
+
+        # 1. Attempt 1: release.yml-only on green prev -> narrowed to python-only.
+        self.assertEqual(
+            run_case(changed_path=".github/workflows/release.yml", prev_conclusion="success", run_attempt=1),
+            py_only,
+        )
+        # 2. Attempt 1: release.yml-only on failed prev -> full matrix.
+        self.assertEqual(
+            run_case(changed_path=".github/workflows/release.yml", prev_conclusion="failure", run_attempt=1),
+            all_true,
+        )
+        # 3. Attempt 2: prev later turned green, but attempt 1 had a failed platform job -> must preserve full matrix.
+        self.assertEqual(
+            run_case(
+                changed_path=".github/workflows/release.yml",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_jobs=[
+                    {"name": "changes", "conclusion": "success"},
+                    {"name": "python", "conclusion": "success"},
+                    {"name": "swift", "conclusion": "failure"},
+                ],
+            ),
+            all_true,
+        )
+        # 4. Attempt 2: attempt 1 was narrowed (platform jobs skipped) and only python failed -> stays narrowed.
+        self.assertEqual(
+            run_case(
+                changed_path=".github/workflows/release.yml",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_jobs=[
+                    {"name": "changes", "conclusion": "success"},
+                    {"name": "python", "conclusion": "failure"},
+                    {"name": "swift", "conclusion": "skipped"},
+                    {"name": "windows", "conclusion": "skipped"},
+                ],
+            ),
+            py_only,
+        )
+        # 5. Attempt 2: docs-only commit where attempt 1 ran full matrix and python failed -> must preserve full matrix.
+        self.assertEqual(
+            run_case(
+                changed_path="docs/spec/x.md",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_jobs=[
+                    {"name": "changes", "conclusion": "success"},
+                    {"name": "python", "conclusion": "failure"},
+                    {"name": "swift", "conclusion": "success"},
+                ],
+            ),
+            all_true,
+        )
+        # 6. Attempt 2: docs-only commit where attempt 1 had all non-changes jobs skipped -> stays docs-only.
+        self.assertEqual(
+            run_case(
+                changed_path="docs/spec/x.md",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_jobs=[
+                    {"name": "changes", "conclusion": "success"},
+                    {"name": "python", "conclusion": "skipped"},
+                ],
+            ),
+            docs_only,
+        )
+        # 7. Attempt 2: prior attempt API lookup fails -> fail closed to full matrix.
+        self.assertEqual(
+            run_case(
+                changed_path=".github/workflows/release.yml",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_api_fail=True,
+            ),
+            all_true,
         )
 
     # ---- WIN-SIGN-NAME-1: ProgramName workflow wiring, CI JDK 21 pin, and static security invariants ----
