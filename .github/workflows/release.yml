@@ -1563,10 +1563,22 @@ jobs:
           if [ "$MAIN" = "$NEW" ]; then echo "main already has this appcast"; exit 0; fi
           [ -n "$TAGGED" ] && [ "$MAIN" = "$TAGGED" ] \
             || { echo "error: main's appcast.xml changed after $GITHUB_REF_NAME was tagged; regenerate the feed on top of it" >&2; exit 1; }
-          ARGS=(-X PUT "repos/$GITHUB_REPOSITORY/contents/appcast.xml" -f branch=main
-                -f message="chore(release): appcast for $GITHUB_REF_NAME" -f content="$(base64 < "$F" | tr -d '\n')")
-          [ "$MAIN" = absent ] || ARGS+=(-f sha="$MAIN")
-          gh api "${ARGS[@]}" > /dev/null
+          # Pass the JSON body on stdin (`--input -`) rather than `-f content="$(base64 ...)"`:
+          # appcast.xml crossed Linux's 128 KiB MAX_ARG_STRLEN single-argv limit at v1.3.2 (~138 KiB base64).
+          python3 - "$F" "chore(release): appcast for $GITHUB_REF_NAME" "$MAIN" <<'PY' \
+            | gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/appcast.xml" --input - > /dev/null
+          import base64, json, sys
+          path, message, main_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(path, "rb") as fh:
+              payload = {
+                  "branch": "main",
+                  "message": message,
+                  "content": base64.b64encode(fh.read()).decode("ascii"),
+              }
+          if main_sha != "absent":
+              payload["sha"] = main_sha
+          json.dump(payload, sys.stdout)
+          PY
           echo "appcast.xml for $GITHUB_REF_NAME is on main"
 
       # After the release and the appcast (WIN-UPDFEED §1.4): windows-update.txt, the only path written, through the
@@ -1614,10 +1626,21 @@ jobs:
               exit 0
             fi
           fi
-          ARGS=(-X PUT "repos/$GITHUB_REPOSITORY/contents/windows-update.txt" -f branch=main
-                -f message="chore(release): windows-update.txt for $GITHUB_REF_NAME" -f content="$(base64 < "$F" | tr -d '\n')")
-          [ "$MAIN" = absent ] || ARGS+=(-f sha="$MAIN")
-          gh api "${ARGS[@]}" > /dev/null
+          # Pass the JSON body on stdin (`--input -`) matching `Publish the appcast to main`.
+          python3 - "$F" "chore(release): windows-update.txt for $GITHUB_REF_NAME" "$MAIN" <<'PY' \
+            | gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/windows-update.txt" --input - > /dev/null
+          import base64, json, sys
+          path, message, main_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(path, "rb") as fh:
+              payload = {
+                  "branch": "main",
+                  "message": message,
+                  "content": base64.b64encode(fh.read()).decode("ascii"),
+              }
+          if main_sha != "absent":
+              payload["sha"] = main_sha
+          json.dump(payload, sys.stdout)
+          PY
           echo "windows-update.txt for $GITHUB_REF_NAME is on main"
 
       # No secret in scope while repository scripts run. The hash is the first field of the
