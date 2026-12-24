@@ -7,7 +7,7 @@
 //! - `no_text_is_lost_whatever_changes_in_between`: the text a connection gets is, key by key, what a core of its own gives for the same calls.
 use crate::engine::{self, probe, Answer, LearnAuth, Owner, SharedHandle};
 use crate::profile::ClientPolicy;
-use crate::testkit::{check, chr, fail, installed, kind, quiet, repo_root, restore_test_baseline, w, Direct, Need, ENTER, ONE_AT_A_TIME};
+use crate::testkit::{check, chr, fail, installed, kind, quiet, repo_root, restore_test_baseline, w, Direct, Need, DOWN, ENTER, ONE_AT_A_TIME};
 use shanjie_win_proto::compat::{to_wire, WireVer};
 use shanjie_win_proto::settings::Settings;
 use shanjie_win_proto::{self as proto, Key, Out, PollResult, ServerMsg};
@@ -466,6 +466,25 @@ fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at
     engine::release(me);
     let o = key(WireVer::V19, me, chr('s'), &mut false);
     check(o.commit.is_empty(), "nothing left over for the next composition");
+    engine::release(me);
+}
+
+/// A page turn that did something is written by the client, so it carries held text. No setting is known to leave text while a window is open, so the
+/// text is put there by hand.
+#[test]
+fn a_page_turn_that_did_something_carries_held_text_once() {
+    let host = session();
+    host.use_settings(&Settings { key_scheme: 1, rerank: false, prediction: false, ..Settings::default() });
+    let me = owner((1 << 21) + 1);
+    key(WireVer::V19, me, chr('g'), &mut false);
+    key(WireVer::V19, me, chr('4'), &mut false);
+    let o = key(WireVer::V19, me, kind(DOWN), &mut false);
+    check(o.candidate_selected >= 0 && o.candidate_total > 9, "a window of more than a page");
+    engine::probe::hold_text("前");
+    let o = answer(|| engine::page_with_auth(me, 1, NO_LEARNING));
+    check(o.handled && o.commit == w("前"), "the page turn carries it");
+    let o = answer(|| engine::page_with_auth(me, -1, NO_LEARNING));
+    check(o.handled && o.commit.is_empty(), "sent once");
     engine::release(me);
 }
 

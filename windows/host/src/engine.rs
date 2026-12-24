@@ -1516,7 +1516,7 @@ fn hold_commit(g: &mut Shared, sent: Option<CoreOut>) {
 }
 
 /// The held text of the owner goes out in front of what this answer sends. Only for an answer whose text the client writes: the Windows client
-/// reads nothing but `full_width` from the answer to `SetFullWidth`, and leaves the document alone for a page turn that was not `handled`.
+/// writes no text from the answer to `SetFullWidth`, and leaves the document alone for a page turn that was not `handled`.
 fn hand_over(g: &mut Shared, out: &mut CoreOut) {
     if let Some(held) = g.held_commit.take() {
         out.commit = joined(&held, &out.commit);
@@ -3345,7 +3345,7 @@ pub fn set_full_width(me: Owner, on: bool) -> Answer {
     let mut o: *mut ShanjieOutput = ptr::null_mut();
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     let rc = unsafe { core_ffi::shanjie_engine_set_full_width(e, u32::from(eff), &mut o) };
-    // SAFETY: output of the call above. The client reads only `full_width` from this answer, so held text stays held (`hand_over`).
+    // SAFETY: output of the call above. The client writes no text from this answer, so held text stays held (`hand_over`).
     let out = unsafe { copy_out(e, o) }.filter(|_| rc == 0);
     if rc != 0 || out.is_none() {
         // SAFETY: `e` is live under `SHARED`; fail-closed cleanup mirrors `set_ascii_with_auth`.
@@ -3560,6 +3560,11 @@ pub mod probe {
     /// The next `Out` or snapshot is one no DLL takes (`wire`): the defect the last check of an answer is there for.
     pub static SPOIL_ANSWER: AtomicBool = AtomicBool::new(false);
     pub static FAIL_PROFILE: AtomicBool = AtomicBool::new(false);
+    /// Puts `text` where a settings call leaves what it sent (`Shared::held_commit`).
+    pub fn hold_text(text: &str) {
+        lock_wait().held_commit = Some(String::from(text).into());
+    }
+
     static BEFORE_UPDATE_IN_PLACE_LOCK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_COMMIT_UNLOCKED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_PRELOAD_BEFORE_COMMIT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
