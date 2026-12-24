@@ -20,7 +20,7 @@ import UpdateHost
 ///   sandbox and opens only after the user pressed 更新到 X or the menu item and a silent check just confirmed a newer version
 ///   (`Updates.install`).
 /// - Started with `startingUpdater: false` and `start()` here, unlike Syrtis: when the standard controller starts the updater
-///   itself and that fails, it shows a modal NSAlert (`runModal`, SPUStandardUpdaterController.m in Sparkle 2.9.3 and 2.10.0), which
+///   itself and that fails, it shows a modal NSAlert (`runModal`, SPUStandardUpdaterController.m in Sparkle 2.9.3 and 2.11.1), which
 ///   would block the input method. A failure here is logged and every check then reads 檢查失敗.
 ///
 /// Logging follows R2: static strings only, never a version, URL or error. Sparkle's own log (SULog) is the documented

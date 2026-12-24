@@ -279,6 +279,111 @@ fn not_ready_passes_the_key_and_keeps_no_connection() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// Answers one Hello with `Refuse { reason }` and closes, as an engine that does not speak this client's protocol does.
+fn refuse_one(l: &UnixListener, reason: u32) {
+    let (mut s, _) = l.accept().unwrap();
+    let (seq, m) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+    assert!(matches!(m, ClientMsg::Hello { .. }));
+    send(&mut s, seq, &ServerMsg::Refuse { reason });
+}
+
+/// An upgrade leaves the engine of the old package running, and fcitx5 is restarted onto it. An engine restarts its idle clock at
+/// every connection, so the keys typed meanwhile must not connect again, or it would never end; once it has gone, the client
+/// types with the engine of the new package without another restart of fcitx5.
+#[test]
+fn an_engine_of_another_protocol_is_left_alone_until_its_socket_goes() {
+    let d = tmp("refuse-proto");
+    let sock = d.join("engine.sock");
+    let old = UnixListener::bind(&sock).unwrap();
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let old = std::thread::spawn(move || {
+        refuse_one(&old, proto::REFUSE_PROTO);
+        old
+    });
+    assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0 & addon::EAT, 0, "the refused key passes through");
+    let old = old.join().unwrap();
+    old.set_nonblocking(true).unwrap();
+    for _ in 0..20 {
+        assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0, addon::PASS);
+    }
+    assert!(c.blocked() && !c.connected());
+    assert!(old.accept().is_err(), "no key connected to the refusing engine again");
+
+    // The old engine ends when idle: it removes its socket.
+    std::fs::remove_file(&sock).unwrap();
+    drop(old);
+    assert!(!c.blocked(), "the refusing engine is gone");
+    assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0 & addon::EAT, 0, "no engine yet: the key passes through");
+
+    // The engine of the new package.
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            if matches!(m, ClientMsg::Key { .. }) {
+                send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+            }
+        }
+    });
+    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert_eq!(flags & (addon::EAT | addon::APPLY), addon::EAT | addon::APPLY, "typing works again");
+    assert_eq!(String::from_utf16(&o.unwrap().preedit).unwrap(), "ㄘ");
+    assert!(c.connected() && !c.blocked() && x.composing());
+    drop(c);
+    server.join().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The socket may be replaced between two keys: the new one is tried at the next key, and a second refusal is held against it alone.
+#[test]
+fn a_replaced_socket_is_tried_at_once_and_may_refuse_again() {
+    let d = tmp("refuse-twice");
+    let sock = d.join("engine.sock");
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let mut kept = Vec::new();
+    for round in 0..3 {
+        // The replaced listener stays open, so its inode is not given to the next one.
+        let _ = std::fs::remove_file(&sock);
+        let l = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            refuse_one(&l, proto::REFUSE_PROTO);
+            l
+        });
+        assert!(!c.blocked(), "round {round}: a new socket");
+        assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0 & addon::EAT, 0);
+        assert!(c.blocked(), "round {round}: refused");
+        kept.push(server.join().unwrap());
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The other refusals keep their rules: `REFUSE_CLIENT` is a cool-down of time whatever socket is there, a connection limit or an unknown code
+/// passes one key and the next connects again.
+#[test]
+fn the_other_refusals_do_not_depend_on_the_socket() {
+    for (reason, blocks) in [(proto::REFUSE_CLIENT, true), (proto::REFUSE_LIMIT, false), (99, false)] {
+        let d = tmp(&format!("refuse-{reason}"));
+        let sock = d.join("engine.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let mut c = client(&sock);
+        let mut x = c.new_ctx();
+        let server = std::thread::spawn(move || {
+            refuse_one(&l, reason);
+            l
+        });
+        assert_eq!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0 & addon::EAT, 0);
+        let _l = server.join().unwrap();
+        assert_eq!(c.blocked(), blocks, "Refuse {reason}");
+        std::fs::remove_file(&sock).unwrap();
+        assert_eq!(c.blocked(), blocks, "Refuse {reason}, the socket gone");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
 #[test]
 fn a_password_field_never_reaches_the_engine() {
     let d = tmp("password");

@@ -53,8 +53,7 @@ permissions: {}
 # The login keychain of any machine is never involved.
 #
 # Trust model (docs/spec/install-and-update.md §1.3): with
-# SUVerifyUpdateBeforeExtraction, Sparkle (read in 2.9.3's source; SUUpdateValidator.m differs in
-# 2.10.0 only by a dropped macOS 11.3 availability check) checks the downloaded zip's EdDSA signature
+# SUVerifyUpdateBeforeExtraction, Sparkle (pinned at 2.11.1; SUUpdateValidator.m) checks the downloaded zip's EdDSA signature
 # before extracting it; its fallback, the archive's own Developer ID signature, cannot apply to a zip
 # (a zip carries no code signature), so in practice only the EdDSA key admits an update, and the
 # update then installs without Gatekeeper or notarization looking at it again. The EdDSA key plus
@@ -107,7 +106,7 @@ jobs:
   # Ad-hoc build, exactly as CI builds it. No Environment, read-only token.
   build:
     needs: gate
-    runs-on: macos-26
+    runs-on: ${{ ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'macos-26' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -188,7 +187,7 @@ jobs:
   # of two data files (appcast.xml and this tag's release notes) that are only read.
   sign:
     needs: build
-    runs-on: macos-15
+    runs-on: ${{ ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'macos-15' }}
     # Two notarizations (the input method, then the installer) can each wait a long time.
     timeout-minutes: 150
     environment: release
@@ -434,7 +433,7 @@ jobs:
           # docs/spec/install-and-update.md §2.4, §2.5, §7.2): the layout above; the helper, its framework with Autoupdate and Updater.app,
           # the input method's framework and the enable helper, each present (a missing path fails, never reads as
           # "no entitlements") with the expected team, the hardened runtime and no entitlements; the app's team and runtime (its entitlements are
-          # verify()'s); the helper's ID and an Info.plist without SUFeedURL, SUPublicEDKey or any SUEnable* key; the input
+          # verify()'s); the helper's ID and an Info.plist without LSUIElement or any SU* key; the input
           # method's Sparkle keys verbatim, with their types, against the values in this job's env (the installer launcher
           # off), SUEnableDownloaderService absent; and the permissions: every path o+r, directories and executables o+x,
           # nothing but symlinks writable by group or others, nothing setuid or setgid.
@@ -487,7 +486,7 @@ jobs:
               || fail "the helper's bundle ID is not com.nyanako.inputmethod.shanjie.updater: $V"
             HKEY=$(python3 -I -c 'import plistlib, sys
           d = plistlib.load(open(sys.argv[1], "rb"))
-          print(" ".join(sorted(k for k in d if k in ("SUFeedURL", "SUPublicEDKey", "LSUIElement") or k.startswith("SUEnable"))))' "$HP") \
+          print(" ".join(sorted(k for k in d if k == "LSUIElement" or k.startswith("SU"))))' "$HP") \
               || fail "the helper's Info.plist cannot be read: $V"
             [ -z "$HKEY" ] || fail "the helper's Info.plist sets $HKEY"
             P="$V/Contents/Info.plist"
@@ -498,6 +497,8 @@ jobs:
             key SURequireSignedFeed bool true
             key SUVerifyUpdateBeforeExtraction bool true
             key SUAllowsAutomaticUpdates bool false
+            key SUAllowsPackageUpdates bool false
+            key SUAllowsKeyRotationBeforeExtraction bool false
             key SUEnableAutomaticChecks bool false
             key SUEnableInstallerLauncherService bool false
             ! plutil -extract SUEnableDownloaderService raw -o - "$P" > /dev/null 2>&1 || fail "Info.plist sets SUEnableDownloaderService"
@@ -529,6 +530,8 @@ jobs:
           codesign --force --options runtime --timestamp --sign "$IDENTITY" --keychain "$KC" "$INST"
           codesign --verify --strict --deep "$INST"
           notarize "$INST"
+          # Same as $APP above: under umask 077, codesign and stapler write _CodeSignature/CodeResources as 0600.
+          chmod -R a+rX,go-w "$INST"
           ditto -c -k --keepParent "$INST" "$T/out/$IZIP"
           (cd "$T/out" && shasum -a 256 "$IZIP" > "$IZIP.sha256")
           mkdir -p "$T/check-installer"
@@ -610,17 +613,17 @@ jobs:
           T="$RUNNER_TEMP"
           URL_PREFIX="https://github.com/Nanako0129/BopoMola/releases/download/v$VERSION/"
           mkdir -p "$T/sparkle-dl" "$T/sparkle" "$T/feed"
-          curl -fsSL --retry 3 -o "$T/sparkle-dl/Sparkle-2.10.0.tar.xz" \
-            https://github.com/sparkle-project/Sparkle/releases/download/2.10.0/Sparkle-2.10.0.tar.xz
-          echo "c2bf58aa8387266ac179357b1415d6f2635f044da8be41042af32425dae6da0c  $T/sparkle-dl/Sparkle-2.10.0.tar.xz" | shasum -a 256 -c -
-          tar -xJf "$T/sparkle-dl/Sparkle-2.10.0.tar.xz" -C "$T/sparkle"
+          curl -fsSL --retry 3 -o "$T/sparkle-dl/Sparkle-2.11.1.tar.xz" \
+            https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-2.11.1.tar.xz
+          echo "d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98  $T/sparkle-dl/Sparkle-2.11.1.tar.xz" | shasum -a 256 -c -
+          tar -xJf "$T/sparkle-dl/Sparkle-2.11.1.tar.xz" -C "$T/sparkle"
           GEN="$T/sparkle/bin/generate_appcast"
-          [ -x "$GEN" ] || fail "generate_appcast is not in Sparkle-2.10.0.tar.xz"
+          [ -x "$GEN" ] || fail "generate_appcast is not in Sparkle-2.11.1.tar.xz"
           NOTES="$GITHUB_WORKSPACE/feed/docs/releases/$GITHUB_REF_NAME.md"
           [ -s "$NOTES" ] || fail "docs/releases/$GITHUB_REF_NAME.md is missing or empty"
           cp "$T/out/$ZIP" "$T/feed/$ZIP"
           # Filter GitHub-only download instructions out of the Sparkle embedded notes and refuse
-          # Markdown tables or GitHub alerts: Sparkle 2.10.0's SUTextViewReleaseNotesView drops
+          # Markdown tables or GitHub alerts: Sparkle 2.11.1's SUTextViewReleaseNotesView drops
           # NSPresentationIntentKindTableCell text while still emitting a newline per cell, leaving
           # a blank gap, and renders `[!WARNING]` literally. scripts/test-sparkle-notes.sh extracts
           # the Python between `# sparkle_notes:begin` and `# sparkle_notes:end` and tests it.
@@ -698,16 +701,25 @@ jobs:
           unset SPARKLE_PRIVATE_KEY
           F="$T/feed/appcast.xml"
           cmp -s "$T/feed/$ZIP" "$T/out/$ZIP" || fail "the zip in the feed folder changed"
-          # The new item (older items keep their own signatures and enclosure URLs): exactly one item
-          # with this enclosure URL, the zip's length, an EdDSA signature, this version and the
+          # Single <channel> with direct-child <sparkle:bundleIdentifier> equal to the shipping ID,
+          # plus the new item (older items keep their own signatures and enclosure URLs): exactly one
+          # item with this enclosure URL, the zip's length, an EdDSA signature, this version and the
           # embedded notes, plus every enclosure URL from the prior feed still present.
+          # scripts/test-sparkle-notes.sh extracts `# appcast_check:begin`..`# appcast_check:end` and tests it.
           python3 -I - "$F" "$URL_PREFIX$ZIP" "$(stat -f %z "$T/out/$ZIP")" "$VERSION" "$GITHUB_WORKSPACE/feed/appcast.xml" <<'PY'
+          # appcast_check:begin
           import os
           import sys
           import xml.etree.ElementTree as ET
           feed, url, length, version, prior_feed = sys.argv[1:6]
           SP = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
           new_root = ET.parse(feed).getroot()
+          channels = new_root.findall("channel")
+          if len(channels) != 1:
+              sys.exit(f"error: appcast.xml has {len(channels)} <channel> elements; expected 1")
+          bids = [(el.text or "").strip() for el in channels[0].findall(SP + "bundleIdentifier")]
+          if bids != ["com.nyanako.inputmethod.shanjie"]:
+              sys.exit(f"error: appcast.xml channel <sparkle:bundleIdentifier> is {bids!r}; expected ['com.nyanako.inputmethod.shanjie']")
           items = [i for i in new_root.iter("item")
                    if i.find("enclosure") is not None and i.find("enclosure").get("url") == url]
           if len(items) != 1:
@@ -730,6 +742,7 @@ jobs:
               if missing:
                   sys.exit(f"error: appcast.xml dropped prior enclosure URLs: {sorted(missing)}")
           print("the new appcast item is complete")
+          # appcast_check:end
           PY
           grep -qF '<!-- sparkle-signatures:' "$F" || fail "appcast.xml is not signed (SURequireSignedFeed would refuse it)"
           cp "$F" "$T/out/appcast.xml"
@@ -1176,10 +1189,13 @@ jobs:
             [ -n "${!v}" ] || { echo "error: $v is empty in the release Environment" >&2; exit 1; }
           done
 
-      - name: Require the AUR deploy key
+      - name: Check AUR deploy key
         env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-        run: '[ -n "$AUR_SSH_KEY" ] || { echo "error: AUR_SSH_KEY is empty in the release Environment" >&2; exit 1; }'
+        run: |
+          if [ -z "${AUR_SSH_KEY:-}" ]; then
+            echo "::notice::AUR_SSH_KEY is unset in the release Environment; AUR bopomola-bin push will be skipped (Arch Linux official pacman repo on pkg.bopomola.dev still publishes)."
+          fi
 
       # For scripts/render-cask.sh and its template, packaging/linux/*, and the release notes.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -1663,7 +1679,8 @@ jobs:
             --expected-keyring packaging/linux/bopomola-archive-keyring.asc \
             --github-output "$GITHUB_OUTPUT"
 
-      # Disjoint step-scoped AUR push (F-AUR-03): fail-closed on empty AUR_SSH_KEY or 0.0.0, hard-pinned
+      # Disjoint step-scoped AUR push (F-AUR-03): skips with a notice when AUR_SSH_KEY is unset in the release
+      # Environment (e.g., while AUR new-account registration is paused); when set, fail-closed on 0.0.0, hard-pinned
       # aur.archlinux.org Ed25519 host key + StrictHostKeyChecking=yes, numeric SemVer monotonic guard without
       # sourcing remote PKGBUILD, git checkout -B master + git push origin HEAD:refs/heads/master (NEVER --force).
       - name: Push AUR bopomola-bin
@@ -1672,7 +1689,10 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          [ -n "${AUR_SSH_KEY:-}" ] || { echo "error: AUR_SSH_KEY is empty" >&2; exit 1; }
+          if [ -z "${AUR_SSH_KEY:-}" ]; then
+            echo "::notice::AUR_SSH_KEY is empty in the release Environment; skipping AUR bopomola-bin push."
+            exit 0
+          fi
           [ "$VERSION" != "0.0.0" ] || { echo "error: refusing to push dry-run version 0.0.0 to AUR" >&2; exit 1; }
           KEY="$RUNNER_TEMP/aur_ssh_key"
           KNOWN_HOSTS="$RUNNER_TEMP/known_hosts_aur"
