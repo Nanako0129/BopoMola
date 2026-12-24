@@ -619,9 +619,11 @@ int32_t shanjie_engine_set_punctuation(ShanjieEngine *engine, const char *table)
 //   the set; the text itself is not kept); and, for the small model and
 //   the English table, only the declared left-context length of the small model (SJTL0005 and SJTL0006), or else the
 //   trailing English word. None of it is returned or written. NULL or "" means none. Not UTF-8: returns 2
-//   and clears. Cleared by the core after every commit, reset, code 4 and rule 22 pass-through, and when a
-//   key arrives on an empty composition without a set_left_context since the previous key (a composition
-//   that starts without a fresh text has none).
+//   and clears. Cleared by the core after every commit, reset, code 4 and rule 22 pass-through; at the end of
+//   any call with an output that leaves the composition empty (Backspace of everything, Esc on a pending
+//   symbol), except a text set since the previous key and one a candidate window open on an empty composition
+//   still reads; and when a key arrives on an empty composition without a set_left_context since the previous
+//   key (a composition that starts without a fresh text has none).
 //   S2h: also the condition of the first word in the bigram model (its last 2 characters, else the last
 //   one, whichever has bigram history; none: the sentence start).
 int32_t shanjie_engine_set_left_context(ShanjieEngine *engine, const char *utf8);
