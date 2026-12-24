@@ -269,7 +269,7 @@ pub enum Refused {
 impl Refused {
     fn of_io(e: std::io::Error) -> Refused {
         match e.raw_os_error() {
-            Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM | libc::ENOBUFS | libc::EIO | libc::EINTR | libc::EAGAIN) => Refused::Temporary,
+            Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM | libc::ENOBUFS | libc::EIO | libc::EINTR | libc::EAGAIN | libc::ESTALE | libc::ETIMEDOUT) => Refused::Temporary,
             _ => Refused::Unreadable,
         }
     }
@@ -302,6 +302,8 @@ pub fn file_state(p: Option<&Path>) -> FileState {
 
 /// Shown when the settings window meets a refused file: what is on the screen stays (no path, R2).
 pub const REFUSED_MESSAGE: &str = "設定檔讀不到，或不合讀取規則，所以沒有套用。";
+/// Shown after a change that had to replace a file whose content the reader refuses: only that change is in the new one.
+pub const REPLACED_MESSAGE: &str = "原本的設定檔內容有問題，已改名為 settings.conf.invalid；其他設定回到預設值。";
 /// Shown when a change needs the file's present value and the file is refused.
 pub const REFUSED_NOT_SAVED_MESSAGE: &str = "設定檔讀不到，或不合讀取規則，沒有存檔。";
 
@@ -339,6 +341,9 @@ pub(crate) fn read_open(f: &std::fs::File, uid: u32) -> Result<(String, Stamp), 
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
     let md = f.metadata().map_err(Refused::of_io)?;
+    if md.is_file() && md.nlink() == 0 {
+        return Err(Refused::Unreadable); // Replaced or deleted since it was opened: it changed, there is nothing wrong with the new one.
+    }
     if !md.is_file() || md.uid() != uid || md.nlink() != 1 {
         return Err(Refused::NotOurs);
     }
@@ -766,6 +771,17 @@ mod hostile_tests {
             std::fs::write(&f, bad).unwrap();
             assert_eq!(read_hardened(&f).err(), Some(Refused::NotText), "{}", hex(bad));
         }
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn a_file_replaced_after_it_was_opened_has_changed() {
+        let (x, f) = with_conf("replaced", b"KeyScheme=1\n");
+        let open = std::fs::File::open(&f).unwrap();
+        std::fs::write(x.join("next"), b"KeyScheme=0\n").unwrap();
+        std::fs::rename(x.join("next"), &f).unwrap();
+        assert_eq!(read_open(&open, euid()).err(), Some(Refused::Unreadable));
+        assert_eq!(read_hardened(&f).unwrap().0, "KeyScheme=0\n");
         std::fs::remove_dir_all(&x).unwrap();
     }
 

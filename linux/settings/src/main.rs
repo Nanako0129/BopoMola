@@ -449,9 +449,19 @@ impl Ctx {
         if self.syncing.get() {
             return;
         }
-        if let Err(e) = sf::write(&[(name, value)]) {
-            self.win.add_toast(adw::Toast::new(e.message()));
-            self.reload();
+        // With content the reader refuses, the writer starts a new file that holds this change alone. The widgets still show the old
+        // settings then, so they are set again and the user is told.
+        let replaces = matches!(sf::path().map(|p| sf::read_hardened(&p)), Some(Err(sf::Refused::TooLarge | sf::Refused::NotText)));
+        match sf::write(&[(name, value)]) {
+            Ok(()) if replaces => {
+                self.win.add_toast(adw::Toast::new(sf::REPLACED_MESSAGE));
+                self.reload();
+            }
+            Ok(()) => {}
+            Err(e) => {
+                self.win.add_toast(adw::Toast::new(e.message()));
+                self.reload();
+            }
         }
     }
 

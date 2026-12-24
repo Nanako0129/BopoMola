@@ -69,6 +69,7 @@ bool bopomola_simplified_output(const BopomolaClient *client);
 uint32_t bopomola_toggle_simplified_output(BopomolaClient *client, BopomolaCtx *ctx, uint64_t caps,
                                            const uint8_t *program, size_t program_len);
 bool bopomola_reap(BopomolaClient *client);
+/* false: nothing in *out, because settings.conf is refused; keep what is shown and write nothing. */
 bool bopomola_settings_read(BopomolaClient *client, BopomolaQuickSettings *out);
 bool bopomola_settings_apply_async(BopomolaClient *client, const BopomolaQuickSettings *prev,
                                    const BopomolaQuickSettings *next);
