@@ -416,6 +416,21 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             ),
             "ci.yml python job must run tools/test_sign_windows_workflow.py",
         )
+        self.assertTrue(
+            any(
+                "windows/settings/check-feed-body.sh .github/workflows/release.yml" in str(s.get("run", ""))
+                and "cargo test --locked -p shanjie-settings --lib updater::" in str(s.get("run", ""))
+                for s in py_steps
+            ),
+            "ci.yml python job must run check-feed-body.sh and shanjie-settings updater:: parity against release.yml",
+        )
+        self.assertTrue(
+            any(
+                "scripts/windows/test-sign-windows.ps1 -AstOnly" in str(s.get("run", ""))
+                for s in py_steps
+            ),
+            "ci.yml python job must run scripts/windows/test-sign-windows.ps1 -AstOnly against release.yml",
+        )
         self.assertIn("tools/test_sign_windows_workflow.py", self.makefile)
         self.assertIn(
             "scripts/windows/sign-windows.ps1 | scripts/windows/test-sign-windows.ps1 | scripts/windows/JsignNameLauncher.java) run=true; win=true; win_msi=true; python=true ;;",
