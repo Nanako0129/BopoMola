@@ -208,6 +208,7 @@ pub(crate) fn empty_out() -> Out {
         active_span_utf16_len: 0,
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
+        candidate_keys: 0,
         candidates: Vec::new(),
     }
 }
@@ -8336,6 +8337,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: Vec::new(),
         }
     }
@@ -8621,6 +8623,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates,
         }
     }
@@ -10755,6 +10758,7 @@ mod tests {
                 active_span_utf16_len: 0,
                 unfinished_span_utf16_start: 0,
                 unfinished_span_utf16_len: 0,
+                candidate_keys: 0,
                 candidates: Vec::new(),
             }
         }
@@ -12517,6 +12521,7 @@ mod tests {
                 selected: Some(0),
                 mode: crate::candlayout::Mode::VerticalCand,
                 columns: 0,
+                keys: 0,
                 candidate_first: 0,
                 candidate_total: 1,
                 key_scheme: 1,
@@ -12706,6 +12711,7 @@ mod tests {
                 selected: Some(0),
                 mode: crate::candlayout::Mode::VerticalCand,
                 columns: 0,
+                keys: 0,
                 candidate_first: 0,
                 candidate_total: 1,
                 key_scheme: 1,

@@ -380,7 +380,7 @@ impl Metrics {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HorizCell {
     pub block: Rect,
-    /// Client X of the label (`⇥` on cell 0 when passive, `1`–`9` on every cell when entered), or `None` for unlabelled passive cells.
+    /// Client X of the label (`⇥` on cell 0 when passive, the key of the cell on every one when entered), or `None` for unlabelled passive cells.
     pub label_x: Option<i32>,
     /// Client X where the candidate text begins.
     pub text_x: i32,
@@ -394,6 +394,7 @@ pub struct GridCell {
     pub block: Rect,
     pub label_x: Option<i32>,
     pub label_w: i32,
+    /// 1 to 9: which of the nine keys picks the cell. Not the character drawn, which `HoverSnap::label` decides.
     pub label_digit: u8,
     pub text_x: i32,
     pub text_w: i32,
@@ -1072,6 +1073,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: vec![vec![0x597D], vec![0x5011]],
         };
         assert_eq!(mode_of(&base), Some((Mode::VerticalPred, None)));
@@ -1267,6 +1269,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: vec![vec![0x597D]],
         }
     }

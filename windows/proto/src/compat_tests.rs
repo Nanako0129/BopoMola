@@ -13,7 +13,8 @@ fn w(s: &str) -> Vec<u16> {
 // ---- the golden messages ----
 //
 // `testdata/golden-v<PROTO>.txt` holds what the encoders of each released version wrote for the messages between the two marks below. `golden-v19.txt` is
-// from 295a0e43, before 1.3.2 was released; the encoders of 1.3.2 (168b645e) write the same. `golden-v20.txt` is from the commit that raised `PROTO` to 20.
+// from 295a0e43, before 1.3.2 was released; the encoders of 1.3.2 (168b645e) write the same. `golden-v20.txt` is from the commit that added
+// `Out.candidate_keys`, the last change to the bytes of PROTO 20 before its first release.
 // To make one again: check the commit of its first line out in a worktree, paste the block between the marks into `mod tests` of
 // `windows/proto/src/lib.rs` without the lines marked for a later protocol (`//17`, `//18`, `//19`, `//20`), add
 //     #[test]
@@ -84,6 +85,7 @@ fn golden_out() -> Out {
         active_span_utf16_len: 3,
         unfinished_span_utf16_start: 4,
         unfinished_span_utf16_len: 2,
+        candidate_keys: 1, //20
         candidates: ["你", "尼泊爾", "妳"].iter().map(|c| c.encode_utf16().collect()).collect(),
     }
 }
@@ -301,6 +303,7 @@ macro_rules! read_as {
                     active_span_utf16_len: o.active_span_utf16_len,
                     unfinished_span_utf16_start: o.unfinished_span_utf16_start,
                     unfinished_span_utf16_len: o.unfinished_span_utf16_len,
+                    candidate_keys: 0,
                     candidates: o.candidates,
                 }
             }
@@ -367,7 +370,7 @@ fn seen_by(ver: WireVer, msg: &ServerMsg) -> ServerMsg {
         },
         _ => ClientConfig { shift_punct: 0, ctrl_punct_mode: 0, ..*c },
     };
-    let out = |o: &Out| Out { full_width: o.full_width && matches!(ver, WireVer::V18 | WireVer::V19), ..o.clone() };
+    let out = |o: &Out| Out { full_width: o.full_width && matches!(ver, WireVer::V18 | WireVer::V19), candidate_keys: 0, ..o.clone() };
     match msg {
         ServerMsg::Welcome { build_hash, config } => ServerMsg::Welcome { build_hash: *build_hash, config: cfg(config) },
         ServerMsg::Config(c) => ServerMsg::Config(cfg(c)),
@@ -499,6 +502,7 @@ impl Rng {
             active_span_utf16_len,
             unfinished_span_utf16_start,
             unfinished_span_utf16_len,
+            candidate_keys: self.below(u64::from(settings::SELECTION_KEYS_MAX) + 1) as u8,
             candidates: vec![],
             preedit,
         };

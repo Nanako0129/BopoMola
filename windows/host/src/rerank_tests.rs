@@ -2879,6 +2879,79 @@ fn key_habit_details_hot_reload_and_rebuild() {
     idle();
 }
 
+/// `SelectionKeys` (docs/spec/keys-and-composition.md §4.1.6) hot-reloads in place without a rebuild, an open window included, and reaches the parked and the
+/// rebuilt engine; the labels and the keys that pick change together.
+#[test]
+fn selection_keys_hot_reload_and_rebuild() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    installed();
+    quiet();
+    restore_test_baseline();
+    let digits = Settings { rerank: false, prediction: false, ..Settings::default() }; // key scheme 1, vertical: a letter in the window does nothing by itself
+    let letters = Settings { selection_keys: 1, ..digits.clone() };
+    // In a new window: (its labels, whether `s` picks its second cell, whether `2` does).
+    let seen = |id: u64| {
+        let me = owner(id);
+        let picks = |k: &str| {
+            let open = type_keys(me, "u 4 down");
+            check(open.candidate_selected == 0 && open.candidates.len() == 9, "a full window opens");
+            let o = type_keys(me, k);
+            let picked = o.candidate_selected < 0 && o.preedit == open.candidates[1];
+            check(o.candidate_keys == if picked { 0 } else { open.candidate_keys }, "no labels without a window");
+            engine::release(me);
+            (open.candidate_keys, picked)
+        };
+        let ((keys, s), (_, two)) = (picks("s"), picks("2"));
+        (keys, s, two)
+    };
+    const DIGITS: (u8, bool, bool) = (0, false, true);
+    const LETTERS: (u8, bool, bool) = (1, true, true);
+
+    let gen0 = engine::apply_settings_in_place(&digits);
+    let eng_gen0 = probe::eng_gen();
+    check(seen(360) == DIGITS, "the digits by default");
+    check(!engine::affects_rebuild(&digits, &letters) && engine::affects_in_place_setter(&digits, &letters) && engine::affects_anything(&digits, &letters), "an in-place setter");
+    let gen1 = engine::apply_settings_in_place(&letters);
+    check(gen1 > gen0 && probe::eng_gen() == eng_gen0, "no rebuild");
+    check(seen(361) == LETTERS, "the letters pick too");
+
+    // With a window open: the next answer has the other labels, and the window stays.
+    let me = owner(362);
+    let open = type_keys(me, "u 4 down");
+    engine::apply_settings_in_place(&digits);
+    let still = type_keys(me, "s");
+    check(still.candidate_selected == 0 && still.candidates == open.candidates && (open.candidate_keys, still.candidate_keys) == (1, 0), "turned off under a window");
+    engine::apply_settings_in_place(&letters);
+    let down = type_keys(me, "down");
+    check(down.candidate_selected == 1 && down.candidates == open.candidates && down.candidate_keys == 1, "turned on under it");
+    check(type_keys(me, "s").preedit == open.candidates[1], "and `s` picks");
+    engine::release(me);
+
+    let src = Direct::with(0, true);
+    // SAFETY: live engine exclusive to this thread.
+    let shared = unsafe { engine::share(src.0) }.need("shared parts");
+    let rebuild = |s: &Settings| engine::rebuild_from_shared(&shared, repo_root(), s).need("rebuild");
+    engine::apply_settings_in_place(&digits);
+    engine::install_rebuilt(rebuild(&letters), &letters);
+    check(probe::eng_gen() > eng_gen0 && seen(363) == LETTERS, "a rebuilt engine has it");
+    // Parked behind a composition: with the setting it was built with, then with a change made meanwhile.
+    for (built, then) in [(&letters, None), (&digits, Some(&letters)), (&letters, Some(&digits))] {
+        let me = owner(364);
+        let _ = type_keys(me, "s u 3");
+        engine::install_rebuilt(rebuild(built), built);
+        check(probe::has_pending_eng(), "parked");
+        if let Some(then) = then {
+            engine::apply_settings_in_place(then);
+        }
+        engine::release(me);
+        let want = if then.unwrap_or(built).selection_keys == 1 { LETTERS } else { DIGITS };
+        check(!probe::has_pending_eng() && seen(365) == want, "the promoted engine has the settings of now");
+    }
+
+    restore_test_baseline();
+    idle();
+}
+
 /// SHUANGPIN-SCHEME-2 (SEC-02): the Double Pinyin scheme follows the payload read outside `SHARED` on every path. A custom scheme set in
 /// place while a rebuilt engine is parked behind a composition reaches both engines, so promotion keeps it (and leaves the window
 /// closed); a custom scheme the core refuses (bad JSON, empty) falls back to Microsoft and never keeps the earlier custom scheme.

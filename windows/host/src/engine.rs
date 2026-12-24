@@ -1144,6 +1144,7 @@ pub(crate) fn affects_w3_english_setter(old: &Settings, new: &Settings) -> bool 
 pub(crate) fn affects_in_place_setter(a: &Settings, b: &Settings) -> bool {
     a.affects_w1_engine_setter(b)
         || a.candidate_forward != b.candidate_forward
+        || a.selection_keys != b.selection_keys
         || a.prediction != b.prediction
         || a.candidate_vertical != b.candidate_vertical
         || (a.fuzzy_flags & settings::FUZZY_ALL_MASK) != (b.fuzzy_flags & settings::FUZZY_ALL_MASK)
@@ -1221,7 +1222,7 @@ impl OwnerDll {
     }
 }
 
-/// What the core runs with: the user's settings, but for the six below (`core_settings` decides them).
+/// What the core runs with: the user's settings, but for the seven below (`core_settings` decides them).
 struct CoreSettings<'a> {
     user: &'a Settings,
     symbol_menu: bool,
@@ -1230,17 +1231,20 @@ struct CoreSettings<'a> {
     full_width_keys: bool,
     ctrl_punct: u8,
     shift_punct: u8,
+    selection_keys: u8,
 }
 
 /// The settings the core runs with while a connection owns it: the one place that knows about old DLLs (WIN-PROTO-COMPAT §4.3.1). A DLL of another build
 /// (`OwnerDll::degraded`) draws every candidate window as one column of at most 9, and none over an empty composition: up to 1.3.1 it refuses the
 /// answer, from 1.3.2 on it takes it and drops the window (`sanitize_mismatched_out`), which leaves the core in a menu nobody sees. With these three as
-/// the user set them, a digit or Enter would send a candidate it does not show. The other three go by the protocol: a DLL that speaks this one knows
+/// the user set them, a digit or Enter would send a candidate it does not show. The other four go by the protocol: a DLL that speaks this one knows
 /// them, whatever its build. 1.3.0 and older do not know the full-width state either: `Shift+Space` would change nothing they can show
 /// and the space would be lost, so it stays the space it is in those versions (`full_width_keys`). An old DLL also decides by the key scheme alone which Ctrl
 /// and Shift symbol keys are the core's with nothing composed: with the Ctrl keys off (`CtrlPunctMode` 2) it would take one the core passes on, and the app
 /// would lose it, and full-width Shift symbols (`ShiftPunct` 1) would work in a composition only. Both follow the key scheme for it, as in its own
-/// version. Everything else, the prediction row included, stays the user's. Without an owner, and for a current one, all of it is the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
+/// version. It numbers the cells 1-9 whatever the answer says, so the letters of `SelectionKeys` 1 pick nothing for it and go on typing (`selection_keys`);
+/// a DLL of another build that speaks this protocol draws the letters (`Out.candidate_keys`). Everything else, the prediction row included, stays the
+/// user's. Without an owner, and for a current one, all of it is the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
 fn core_settings(user: &Settings, owner: OwnerDll) -> CoreSettings<'_> {
     let (owner_old, degraded) = (owner.ver.is_old(), owner.degraded());
     CoreSettings {
@@ -1254,10 +1258,11 @@ fn core_settings(user: &Settings, owner: OwnerDll) -> CoreSettings<'_> {
             c => c,
         },
         shift_punct: if owner_old { 0 } else { user.shift_punct },
+        selection_keys: if owner_old { 0 } else { user.selection_keys },
     }
 }
 
-/// Applies the six settings that depend on the owner, right after `own(Some)` in the same `SHARED` hold. On every takeover, not only when the
+/// Applies the seven settings that depend on the owner, right after `own(Some)` in the same `SHARED` hold. On every takeover, not only when the
 /// kind of owner changed: nothing puts them back when an owner leaves.
 ///
 /// # Safety
@@ -1271,10 +1276,11 @@ unsafe fn apply_owner_settings_raw(e: *mut ShanjieEngine, s: &CoreSettings) -> b
             && snap(|o| core_ffi::shanjie_engine_set_full_width_keys(e, u32::from(s.full_width_keys), o))
             && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct), o))
             && snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, u32::from(s.shift_punct), o))
+            && snap(|o| core_ffi::shanjie_engine_set_selection_keys(e, u32::from(s.selection_keys), o))
     }
 }
 
-/// Applies all active in-place setters (`VerticalExpand`, `KeyScheme`, `CandidateForward`, `DemoteSensitive`, `Rerank`, `RerankLevel`,
+/// Applies all active in-place setters (`VerticalExpand`, `KeyScheme`, `CandidateForward`, `SelectionKeys`, `DemoteSensitive`, `Rerank`, `RerankLevel`,
 /// `Prediction`, `CandidateVertical`, `FuzzyFlags`, `Tone3Sandhi`, `Abbreviation`, `PunctLayout`, `HalfPunct`/`HalfPunctMask`,
 /// `English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`, `EnglishLowerFirst`) to a single engine.
 ///
@@ -1285,6 +1291,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
     // LINUX-C8: the core accepts key scheme 2 and punctuation layouts 2 and 3 (docs/spec/linux.md).
     let scheme = u32::from(s.key_scheme.min(2));
     let forward = u32::from(s.candidate_forward);
+    let selection_keys = u32::from(cs.selection_keys);
     let demote = u32::from(s.demote_sensitive);
     let rerank = u32::from(s.rerank);
     let level = u32::from(s.rerank_level.min(2));
@@ -1315,6 +1322,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
             && snap(|o| core_ffi::shanjie_engine_set_demote(e, demote, o))
             && snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, scheme, o))
             && snap(|o| core_ffi::shanjie_engine_set_candidate_forward(e, forward, o))
+            && snap(|o| core_ffi::shanjie_engine_set_selection_keys(e, selection_keys, o))
             && snap(|o| core_ffi::shanjie_engine_set_rerank(e, rerank, o))
             && snap(|o| core_ffi::shanjie_engine_set_rerank_level(e, level, o))
             && snap(|o| core_ffi::shanjie_engine_set_prediction(e, pred, o))
@@ -1458,6 +1466,9 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
         }
         if old.candidate_forward != new.candidate_forward {
             let _ = snap(|o| core_ffi::shanjie_engine_set_candidate_forward(e, u32::from(new.candidate_forward), o));
+        }
+        if old_cs.selection_keys != new_cs.selection_keys {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_selection_keys(e, u32::from(new_cs.selection_keys), o));
         }
         if old.rerank != new.rerank {
             let _ = snap(|o| core_ffi::shanjie_engine_set_rerank(e, u32::from(new.rerank), o));
@@ -2104,6 +2115,7 @@ struct CoreOut {
     active_span_utf16_len: u32,
     unfinished_span_utf16_start: u32,
     unfinished_span_utf16_len: u32,
+    candidate_keys: u8,
     candidates: Vec<Zeroed<String>>,
 }
 
@@ -2128,6 +2140,7 @@ unsafe fn copy_out(e: *mut ShanjieEngine, o: *mut ShanjieOutput) -> Option<CoreO
         let candidates = if has_cands { (0..r.candidate_count as usize).map(|i| s(*r.candidates.add(i))).collect() } else { Vec::new() };
         let vertical = if has_cands { (r.candidate_vertical.min(2)) as u8 } else { 0 };
         let cols = if r.candidate_selected >= 0 && matches!(r.candidate_columns, 0 | 3 | 9) { r.candidate_columns as u8 } else { 0 };
+        let candidate_keys = if has_cands && r.candidate_selected >= 0 { r.candidate_keys.min(u32::from(settings::SELECTION_KEYS_MAX)) as u8 } else { 0 };
         let preedit = s(r.preedit);
         let pre_u16_len = preedit.encode_utf16().count() as u64;
         let mut u_start = 0u32;
@@ -2158,6 +2171,7 @@ unsafe fn copy_out(e: *mut ShanjieEngine, o: *mut ShanjieOutput) -> Option<CoreO
             active_span_utf16_len: r.active_span_utf16_len,
             unfinished_span_utf16_start,
             unfinished_span_utf16_len,
+            candidate_keys,
             candidates,
         }
     };
@@ -2215,6 +2229,7 @@ pub fn empty_out(handled: bool) -> Out {
         active_span_utf16_len: 0,
         unfinished_span_utf16_start: 0,
         unfinished_span_utf16_len: 0,
+        candidate_keys: 0,
         candidates: Vec::new(),
     }
 }
@@ -2257,6 +2272,7 @@ fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bo
             active_span_utf16_len: o.active_span_utf16_len,
             unfinished_span_utf16_start: o.unfinished_span_utf16_start,
             unfinished_span_utf16_len: o.unfinished_span_utf16_len,
+            candidate_keys: o.candidate_keys,
             candidates: o.candidates.iter().map(|c| utf16_of(c)).collect(),
         },
         None => Out {
@@ -2282,6 +2298,7 @@ fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bo
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: Vec::new(),
         },
     }
@@ -4432,6 +4449,7 @@ mod tests {
             active_span_utf16_len: 4,
             unfinished_span_utf16_start: 2,
             unfinished_span_utf16_len: 2,
+            candidate_keys: 1,
             candidates: vec!["回覆".to_owned().into(), "回復".to_owned().into()],
         };
 
@@ -4449,6 +4467,8 @@ mod tests {
                 == (4, 1, 2, 0, 4, 2, 2),
             "UTF-16 span offsets stay untouched",
         );
+        check(off.candidate_keys == 1 && on.candidate_keys == 1, "candidate_keys is the core's");
+        check(wire_with(1, false, None, false, false, false, None).candidate_keys == 0 && empty_out(true).candidate_keys == 0, "0 without an answer of the core");
 
         // Missing converter (`None`) -> falls back cleanly to unconverted commit.
         let no_conv = wire_with(1, false, Some(sample()), false, false, true, None);
@@ -4471,6 +4491,45 @@ mod tests {
         check(affects_anything(&a, &b), "simplified_output change affects host");
         a.simplified_output = true;
         check(!affects_anything(&a, &b), "unchanged simplified_output is a no-op");
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.6: `candidate_keys` goes with numbered cells only. An open window and an entered prediction row have what the core
+    /// says, held to the range the wire takes; a row that is only shown, and no candidates at all, have 0 whatever it says.
+    #[test]
+    fn copy_out_takes_candidate_keys_only_where_a_cell_is_numbered() {
+        let core = crate::testkit::Direct::with_settings(&Settings { key_scheme: 0, rerank: false, selection_keys: 1, ..Settings::default() });
+        core.set_pred_async(false);
+        // The answer to the last key, with `said` in the place of the core's own value.
+        let last = |keys: &str, said: Option<u32>| {
+            core.reset();
+            let mut o: *mut ShanjieOutput = ptr::null_mut();
+            for k in parse_keys(keys) {
+                // SAFETY: a live engine of this thread; every output is freed once, the last by `copy_out`.
+                unsafe {
+                    core_ffi::shanjie_output_free(o);
+                    o = ptr::null_mut();
+                    check(core_ffi::shanjie_engine_key(core.0, ShanjieKey { kind: k.kind, ch: k.ch, modifiers: k.modifiers }, &mut o) == 0 && !o.is_null(), "the core answers");
+                }
+            }
+            // SAFETY: `o` is the live output of the last key on `core.0`.
+            unsafe {
+                if let Some(said) = said {
+                    (*o).candidate_keys = said;
+                }
+                copy_out(core.0, o)
+            }
+            .need("a copy")
+        };
+        for (keys, selected, cells) in [("s u 3 c l 3 down", 0, true), ("s u 3 c l 3 tab", 0, true), ("s u 3 c l 3", -1, true), ("esc", -1, false)] {
+            for said in [None, Some(0), Some(1), Some(2), Some(u32::MAX)] {
+                let c = last(keys, said);
+                check(c.candidate_selected == selected && c.candidates.is_empty() != cells, keys);
+                let want = if selected >= 0 { said.unwrap_or(1).min(1) as u8 } else { 0 };
+                check(c.candidate_keys == want, &format!("{keys}: {said:?} is sent as {want}"));
+                let o = wire_with(1, false, Some(c), false, false, false, None);
+                check(o.candidate_keys == want && shanjie_win_proto::out_ok(&o), "and passes the client's check");
+            }
+        }
     }
 
     #[test]
@@ -4516,6 +4575,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: Vec::new(),
         };
 
@@ -5022,6 +5082,7 @@ mod tests {
                         active_span_utf16_len: 0,
                         unfinished_span_utf16_start: 0,
                         unfinished_span_utf16_len: 0,
+                        candidate_keys: 0,
                         candidates: vec![],
                     }),
                     false,

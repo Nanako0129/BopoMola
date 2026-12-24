@@ -150,7 +150,8 @@ pub(crate) fn bump_conn_gen() -> u64 {
 /// `candidate_selected` into `0..(candidates.len() as i32)`, keeps `candidate_first` /
 /// `candidate_total` consistent with `proto::out_ok`, and clears newer UI metadata
 /// (`pred_pending`, `english_run_utf16_*`, `active_span_utf16_*`, `unfinished_span_utf16_*`),
-/// while intentionally preserving `out.full_width` (`SEC-05`).
+/// while intentionally preserving `out.full_width` (`SEC-05`) and, with an open window, `candidate_keys`:
+/// the core has the user's `SelectionKeys` for this connection, so the labels must say which keys pick.
 pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
     out.pred_pending = false;
     out.english_run_utf16_start = 0;
@@ -166,6 +167,7 @@ pub(crate) fn sanitize_mismatched_out(out: &mut Out) {
         out.candidate_total = 0;
         out.candidate_vertical = 0;
         out.candidate_columns = 0;
+        out.candidate_keys = 0;
     } else {
         out.candidate_vertical = 1;
         out.candidate_columns = 0;
@@ -2297,6 +2299,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: vec![],
         }
     }
@@ -2907,6 +2910,7 @@ mod guard_tests {
             active_span_utf16_len: 1,
             unfinished_span_utf16_start: 1,
             unfinished_span_utf16_len: 1,
+            candidate_keys: 1,
             candidates: (0..27).map(|i| vec![0x4E00 + i as u16]).collect(),
         }
     }
@@ -2926,6 +2930,7 @@ mod guard_tests {
                 assert_eq!(out.candidate_columns, 0);
                 assert_eq!(out.candidates.len(), 9);
                 assert_eq!(out.candidate_selected, sel.min(8));
+                assert_eq!(out.candidate_keys, 1, "the letters pick in this window, so its labels say so");
                 assert!(!out.pred_pending);
                 assert_eq!(out.english_run_utf16_start, 0);
                 assert_eq!(out.english_run_utf16_len, 0);
@@ -2953,6 +2958,7 @@ mod guard_tests {
             assert_eq!(empty.candidate_total, 0);
             assert_eq!(empty.candidate_vertical, 0);
             assert_eq!(empty.candidate_columns, 0);
+            assert_eq!(empty.candidate_keys, 0);
             assert!(!empty.pred_pending);
             assert_eq!(empty.english_run_utf16_start, 0);
             assert_eq!(empty.english_run_utf16_len, 0);
@@ -2982,6 +2988,7 @@ mod guard_tests {
         assert_eq!(pred.candidate_total, 0);
         assert_eq!(pred.candidate_vertical, 0);
         assert_eq!(pred.candidate_columns, 0);
+        assert_eq!(pred.candidate_keys, 0);
         assert!(!pred.pred_pending);
         assert_eq!(pred.english_run_utf16_start, 0);
         assert_eq!(pred.english_run_utf16_len, 0);
@@ -3008,7 +3015,7 @@ mod guard_tests {
         neg.candidate_selected = -2;
         sanitize_mismatched_out(&mut neg);
         assert!(proto::out_ok(&neg));
-        assert!(neg.candidates.is_empty() && neg.candidate_selected == -1);
+        assert!(neg.candidates.is_empty() && neg.candidate_selected == -1 && neg.candidate_keys == 0);
 
         let mut short_total = sample_out();
         short_total.candidates = (0..5).map(|i| vec![0x4E00 + i as u16]).collect();
@@ -3034,7 +3041,7 @@ mod guard_tests {
         empty_preedit.cursor_utf16 = 0;
         sanitize_mismatched_out(&mut empty_preedit);
         assert!(proto::out_ok(&empty_preedit));
-        assert!(empty_preedit.candidates.is_empty() && empty_preedit.candidate_selected == -1);
+        assert!(empty_preedit.candidates.is_empty() && empty_preedit.candidate_selected == -1 && empty_preedit.candidate_keys == 0);
     }
 
     #[test]
@@ -3178,6 +3185,7 @@ mod pending_key_tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: vec![],
         }
     }

@@ -96,7 +96,8 @@ use wipe::Zeroed;
 /// answered by `ServerMsg::Out(Out)` on Windows; Linux `linux/engine/src/serve.rs` explicitly rejects `T_INSERT_SYMBOL` and drops the connection).
 /// A PROTO 18 host answers a PROTO 19 `Hello` with `Refuse { 1 }`, and vice versa.
 /// 20 (#322): appends `shift_punct: u8` (`0..=1`, offset 44) and `ctrl_punct_mode: u8` (`0..=2`, offset 45) to the tail of `ClientConfig`
-/// (28 fields / 46 body bytes; every earlier offset stays). The Windows host still speaks 19 to the DLLs of 1.3.2 (`compat::OLD_WIRES`); a host
+/// (28 fields / 46 body bytes; every earlier offset stays), and `candidate_keys: u8` (`0..=1`, #477) to the end of the fixed header of `Out`,
+/// after `unfinished_span_utf16_len` (offset 57; 57 -> 58 bytes). The Windows host still speaks 19 to the DLLs of 1.3.2 (`compat::OLD_WIRES`); a host
 /// without that row (Linux) and a PROTO 19 host answer the other's `Hello` with `Refuse { 1 }`.
 pub const PROTO: u16 = 20;
 /// The most candidates one `Out` may carry (expanded grid up to 5 x 9 = 45; fits well inside `MAX_LEN`).
@@ -386,6 +387,8 @@ pub struct Out {
     pub active_span_utf16_len: u32,
     pub unfinished_span_utf16_start: u32,
     pub unfinished_span_utf16_len: u32,
+    /// Which keys pick the numbered cells, so which labels they get (docs/spec/keys-and-composition.md §4.1.6): 0 the digits, 1 `asdfghjkl`.
+    pub candidate_keys: u8,
     pub candidates: Vec<Vec<u16>>,
 }
 
@@ -435,7 +438,7 @@ const fn text_room(s: &[u16]) -> usize {
 
 /// The bytes of an `Out` on the wire, in the newest layout.
 fn out_room(o: &Out) -> usize {
-    57 + text_room(&o.commit) + text_room(&o.preedit) + 4 + o.candidates.iter().map(|c| text_room(c)).sum::<usize>()
+    58 + text_room(&o.commit) + text_room(&o.preedit) + 4 + o.candidates.iter().map(|c| text_room(c)).sum::<usize>()
 }
 
 /// The bytes of a `Polled` on the wire.
@@ -625,6 +628,7 @@ fn enc_out(e: &mut Enc, o: &Out) {
     e.u32(o.active_span_utf16_len);
     e.u32(o.unfinished_span_utf16_start);
     e.u32(o.unfinished_span_utf16_len);
+    e.u8(o.candidate_keys);
     e.text(&o.commit);
     e.text(&o.preedit);
     e.u32(o.candidates.len() as u32);
@@ -822,6 +826,7 @@ impl<'a> Dec<'a> {
             active_span_utf16_len: self.u32()?,
             unfinished_span_utf16_start: self.u32()?,
             unfinished_span_utf16_len: self.u32()?,
+            candidate_keys: self.u8().filter(|k| *k <= settings::SELECTION_KEYS_MAX)?,
             commit: self.text()?,
             preedit: self.text()?,
             candidates: self.texts(CAND_MAX)?,
@@ -1051,7 +1056,8 @@ impl HostSession {
 
 /// The client's own checks of an `Out`, beyond parsing (WIN-W1 §1.2):
 /// - caret within `preedit`, no control characters in `commit` or `preedit`;
-/// - `candidate_vertical <= 2`, `candidate_columns` in `{0, 3, 9}`, `candidates.len() <= CAND_MAX`;
+/// - `candidate_vertical <= 2`, `candidate_columns` in `{0, 3, 9}`, `candidate_keys <= 1` (its range only: the shells do not read it where no
+///   cell is numbered), `candidates.len() <= CAND_MAX`;
 /// - `english_run_utf16_*`, `active_span_utf16_*`, and `unfinished_span_utf16_*` fit within `preedit.len()` using `u64`
 ///   widened addition (and `unfinished_span_utf16_len == 0` requires `unfinished_span_utf16_start == 0`);
 /// - empty candidates: `candidate_selected == -1 && candidate_first == 0 && candidate_total == 0 && candidate_columns == 0`;
@@ -1064,7 +1070,7 @@ pub fn out_ok(o: &Out) -> bool {
     if o.cursor_utf16 as usize > o.preedit.len() || !text_ok(&o.commit) || !text_ok(&o.preedit) {
         return false;
     }
-    if o.candidate_vertical > 2 || !matches!(o.candidate_columns, 0 | 3 | 9) {
+    if o.candidate_vertical > 2 || !matches!(o.candidate_columns, 0 | 3 | 9) || o.candidate_keys > settings::SELECTION_KEYS_MAX {
         return false;
     }
     let pre_len = o.preedit.len() as u64;
@@ -1233,6 +1239,7 @@ mod tests {
             active_span_utf16_len: 0,
             unfinished_span_utf16_start: 0,
             unfinished_span_utf16_len: 0,
+            candidate_keys: 0,
             candidates: vec![],
         }
     }
@@ -1516,6 +1523,33 @@ mod tests {
                     assert!(decode_server(&bad).is_none(), "Out.full_width flag={bad_flag} refused");
                 }
             }
+        }
+    }
+
+    /// #477: `Out.candidate_keys` is one byte at body offset 57, the last of the fixed header, in an `Out` and in a snapshot; 0 and 1 round-trip and
+    /// anything else is refused when it is read and by `out_ok`.
+    #[test]
+    fn out_carries_candidate_keys_at_the_end_of_its_fixed_header() {
+        for keys in 0u8..=settings::SELECTION_KEYS_MAX {
+            let mut o = open_out(9, 0, 9);
+            o.candidate_keys = keys;
+            assert!(out_ok(&o), "candidate_keys={keys}");
+            let snap = Out { took_over: false, commit: vec![], candidate_selected: 0, ..o.clone() };
+            let polled = Polled { config_gen: 1, pending: false, pred_pending: false, what: PollResult::Snapshot { snap: 1, out: snap } };
+            // The snapshot's `Out` starts after its own 19 bytes.
+            for (m, at) in [(ServerMsg::Out(o), 57), (ServerMsg::Polled(polled), 19 + 57)] {
+                let f = encode_server(12, &m).unwrap();
+                assert_eq!(f[HEADER_LEN + at], keys, "candidate_keys sits at body offset {at}");
+                assert!(decode_server(&f) == Some((12, m)));
+                for v in 0..=u8::MAX {
+                    let mut g = f.clone();
+                    g[HEADER_LEN + at] = v;
+                    assert_eq!(decode_server(&g).is_some(), v <= 1, "candidate_keys={v}");
+                }
+            }
+        }
+        for bad in 2..=u8::MAX {
+            assert!(!out_ok(&Out { candidate_keys: bad, ..open_out(9, 0, 9) }), "candidate_keys={bad}");
         }
     }
 

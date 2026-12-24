@@ -638,6 +638,18 @@ void MainWindow::UpdateDynamicControls() {
                 L"按空白鍵或 ↓ 選字時，從游標右邊的字開始列候選；游標在句尾時選最後一個字。例如「你｜好」會選「好」。");
         }
     }
+    if (m_ctrls.selectionKeysCombo) {
+        m_ctrls.selectionKeysCombo.IsEnabled(zhuyinLayout);
+    }
+    if (m_ctrls.selectionKeysSubtitle) {
+        if (zhuyinLayout) {
+            m_ctrls.selectionKeysSubtitle.Text(
+                L"候選窗開著，或按 Tab 進入預測列後，也可以用 A S D F G H J K L 選第 1 到 9 個。數字鍵照樣能選。候選窗開著時，這九個鍵不能直接接著打注音，要先選完或按 Esc。");
+        } else {
+            m_ctrls.selectionKeysSubtitle.Text(
+                L"雙拼與漢語拼音不使用此設定（已保留設定值）。");
+        }
+    }
     setToggleEnabled(m_ctrls.browserFirstToggle, s.prediction && s.layout != 2 && s.layout != 3);
     setToggleEnabled(m_ctrls.abbrevToggle, s.prediction && s.layout != 2 && s.layout != 3);
 
@@ -1737,6 +1749,23 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             L"",
             rightPanel,
             &m_ctrls.candidateForwardSubtitle));
+    }
+    {
+        auto selKeysCombo = MakeCombo(338, L"選字鍵", {L"1 2 3 4 5 6 7 8 9", L"A S D F G H J K L"}, s.selection_keys, [this](int idx) {
+            if (m_syncing || m_state.settings.layout == 2 || m_state.settings.layout == 3) {
+                return;
+            }
+            const int clamped = std::clamp(idx, 0, 1);
+            m_state.settings.selection_keys = static_cast<uint8_t>(clamped);
+            sj_settings_write_dword("SelectionKeys", static_cast<uint32_t>(clamped));
+        });
+        m_ctrls.selectionKeysCombo = selKeysCombo;
+
+        root.Children().Append(MakeSettingCard(
+            L"選字鍵",
+            L"",
+            selKeysCombo,
+            &m_ctrls.selectionKeysSubtitle));
     }
     root.Children().Append(MakeBoolToggleCard(
         L"即時預測",

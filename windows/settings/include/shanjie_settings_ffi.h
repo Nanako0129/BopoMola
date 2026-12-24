@@ -37,7 +37,7 @@ const char* sj_settings_app_version(void);
 //     "half_punct": bool, "half_punct_mask": u32, "half_punct_default_mask": u32,
 //     "profile_mode": 0|1|2,
 //     "app_profiles": [ {"name": "...", "mode": 0|1}, ... ],
-//     "candidate_forward": bool,
+//     "candidate_forward": bool, "selection_keys": 0|1,  // 0 the digits pick, 1 asdfghjkl too
 //     "prediction": bool, "browser_first_syllable": bool, "abbreviation": bool,
 //     "english": bool, "english_reversal_guard": bool, "english_key_order": bool, "english_overwrite": bool, "english_raw_preedit": bool, "english_lower_first": bool,
 //     "shift_toggle": bool, "shift_side": 0|1|2,

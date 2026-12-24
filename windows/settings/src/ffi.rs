@@ -116,6 +116,7 @@ fn write_settings_fields(o: &mut ObjWriter<'_>, s: &Settings, shuangpin_custom: 
         }
     });
     o.kv_bool("candidate_forward", s.candidate_forward);
+    o.kv_u8("selection_keys", s.selection_keys);
     o.kv_bool("prediction", s.prediction);
     o.kv_bool("browser_first_syllable", s.browser_first_syllable);
     o.kv_bool("abbreviation", s.abbreviation);
@@ -896,7 +897,7 @@ mod tests {
         VAL_ABBREVIATION, VAL_BROWSER_FIRST_SYLLABLE, VAL_CANDIDATE_FORWARD, VAL_CANDIDATE_SIZE, VAL_CANDIDATE_VERTICAL, VAL_CJK_SPACING, VAL_BACKTICK_KEY, VAL_CTRL_PUNCT, VAL_CTRL_PUNCT_MODE, VAL_SHIFT_LETTER, VAL_SHIFT_PUNCT, VAL_DEMOTE_SENSITIVE, VAL_DIAG_LOG,
         VAL_ENGLISH, VAL_ENGLISH_KEY_ORDER, VAL_ENGLISH_LOWER_FIRST, VAL_ENGLISH_OVERWRITE, VAL_ENGLISH_RAW_PREEDIT, VAL_ENGLISH_REVERSAL_GUARD, VAL_FUZZY_FLAGS, VAL_HALF_PUNCT, VAL_HALF_PUNCT_MASK, VAL_KEY_SCHEME,
         VAL_LAYOUT, VAL_PACK_ACG, VAL_PACK_ACGMEME, VAL_PACK_ASTRO, VAL_PACK_BEAUTY, VAL_PACK_IT, VAL_PACK_LEGAL, VAL_PACK_MEDICAL, VAL_PACK_MEME, VAL_PACK_QUOTES, VAL_PREDICTION, VAL_PROFILE_MODE,
-        VAL_PUNCT_LAYOUT, VAL_RERANK, VAL_RERANK_LEVEL, VAL_SHIFT_ENTER_COMMIT_ONLY, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE, VAL_SHUANGPIN_CUSTOM_GEN, VAL_SHUANGPIN_CUSTOM_NAME, VAL_SHUANGPIN_SCHEME, VAL_SIMPLIFIED_OUTPUT,
+        VAL_PUNCT_LAYOUT, VAL_RERANK, VAL_RERANK_LEVEL, VAL_SELECTION_KEYS, VAL_SHIFT_ENTER_COMMIT_ONLY, VAL_SHIFT_SIDE, VAL_SHIFT_TOGGLE, VAL_SHUANGPIN_CUSTOM_GEN, VAL_SHUANGPIN_CUSTOM_NAME, VAL_SHUANGPIN_SCHEME, VAL_SIMPLIFIED_OUTPUT,
         VAL_SPACE_BEHAVIOR, VAL_SYMBOL_MENU, VAL_TONE3_SANDHI, VAL_ASSET_MODE,
     };
 
@@ -934,7 +935,7 @@ mod tests {
         assert!(json.contains(r#""key_scheme":1,"layout":0,"punct_layout":0,"shift_punct":0,"ctrl_punct_mode":0,"backtick_key":0,"shift_letter":0,"space_behavior":0,"shift_enter_commit_only":false"#));
         assert!(json.contains(r#""half_punct_default_mask":6330879"#));
         assert!(json.contains(r#""app_profiles":[{"name":"code.exe","mode":1},{"name":"notepad.exe","mode":0}]"#));
-        assert!(json.contains(r#""candidate_forward":false,"prediction":true"#));
+        assert!(json.contains(r#""candidate_forward":false,"selection_keys":0,"prediction":true"#));
         assert!(json.contains(r#""english_overwrite":false,"english_raw_preedit":false,"english_lower_first":false,"shift_toggle":true,"shift_side":1,"cjk_spacing":false,"simplified_output":false"#));
         assert!(json.contains(r#""pack_beauty":true,"pack_medical":false,"pack_legal":false,"pack_astro":false,"pack_acgmeme":false"#));
         assert!(json.contains(r#""win_shift_hotkey_mode":"alt_shift""#));
@@ -978,10 +979,11 @@ mod tests {
         s_fwd.space_behavior = 1;
         s_fwd.shift_enter_commit_only = true;
         s_fwd.candidate_forward = true;
+        s_fwd.selection_keys = 1;
         s_fwd.candidate_size = 2;
         let json_fwd = build_state_json(&s_fwd, None, &upd, host_cfg, false, None, &models, &running, "none");
         assert!(json_fwd.contains(r#""shift_punct":1,"ctrl_punct_mode":1,"backtick_key":3,"shift_letter":2,"space_behavior":1,"shift_enter_commit_only":true"#));
-        assert!(json_fwd.contains(r#""candidate_forward":true,"prediction":true"#));
+        assert!(json_fwd.contains(r#""candidate_forward":true,"selection_keys":1,"prediction":true"#));
         assert!(json_fwd.contains(r#""candidate_vertical":true,"candidate_size":2,"diag_log":true"#));
         assert!(json_fwd.contains(r#""shift_toggle":true,"shift_side":0"#));
 
@@ -1003,8 +1005,8 @@ mod tests {
     }
 
     #[test]
-    fn dword_allowlist_accepts_all_47_settings_keys_and_rejects_unknown_or_update_keys() {
-        let all_47 = [
+    fn dword_allowlist_accepts_all_48_settings_keys_and_rejects_unknown_or_update_keys() {
+        let all_48 = [
             VAL_KEY_SCHEME,
             VAL_LAYOUT,
             VAL_PUNCT_LAYOUT,
@@ -1020,6 +1022,7 @@ mod tests {
             VAL_HALF_PUNCT_MASK,
             VAL_PROFILE_MODE,
             VAL_CANDIDATE_FORWARD,
+            VAL_SELECTION_KEYS,
             VAL_PREDICTION,
             VAL_BROWSER_FIRST_SYLLABLE,
             VAL_ABBREVIATION,
@@ -1053,11 +1056,11 @@ mod tests {
             VAL_SHUANGPIN_SCHEME,
             VAL_ASSET_MODE,
         ];
-        assert_eq!(all_47.len(), 47);
-        for key in all_47 {
+        assert_eq!(all_48.len(), 48);
+        for key in all_48 {
             assert!(helpers::validate_settings_dword(key, 1).is_some(), "{key} must be allowlisted");
         }
-        for (key, max) in [(VAL_SHIFT_PUNCT, 1), (VAL_CTRL_PUNCT_MODE, 2), (VAL_BACKTICK_KEY, 3), (VAL_SHIFT_LETTER, 2)] {
+        for (key, max) in [(VAL_SHIFT_PUNCT, 1), (VAL_CTRL_PUNCT_MODE, 2), (VAL_BACKTICK_KEY, 3), (VAL_SHIFT_LETTER, 2), (VAL_SELECTION_KEYS, 1)] {
             for v in 0..=max {
                 assert_eq!(helpers::validate_settings_dword(key, v), Some(v), "{key}");
             }
