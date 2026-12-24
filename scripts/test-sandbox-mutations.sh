@@ -42,6 +42,8 @@
 #  39 SUAllowsKeyRotationBeforeExtraction removed     check-app.sh check 2 fails
 #  40 SUAllowsKeyRotationBeforeExtraction true        check-app.sh check 2 fails
 #  41 non-SUEnable* SU* key in helper's Info.plist    check-app.sh check 3 fails
+#  42 SURequireFeedBundleIdentifier removed from host check-app.sh check 2 fails
+#  43 SURequireFeedBundleIdentifier false on host     check-app.sh check 2 fails
 # release.yml's verify() has its own copy of the comparison and is not mutated here (`sign` runs only on main).
 set -euo pipefail
 
@@ -242,4 +244,10 @@ app_fails 40 "$A" 2 "SUAllowsKeyRotationBeforeExtraction is not the bool false"
 A="$(copy 41)"; plutil -insert SUAllowsPackageUpdates -bool false "$A/$H/Contents/Info.plist"; resign_all "$A"
 app_fails 41 "$A" 3 "the helper's Info.plist sets SUAllowsPackageUpdates"
 
-echo "sandbox mutations: all 41 as expected"
+A="$(copy 42)"; plutil -remove SURequireFeedBundleIdentifier "$A/Contents/Info.plist"; resign_app "$A"
+app_fails 42 "$A" 2 "SURequireFeedBundleIdentifier is not the bool true"
+
+A="$(copy 43)"; plutil -replace SURequireFeedBundleIdentifier -bool false "$A/Contents/Info.plist"; resign_app "$A"
+app_fails 43 "$A" 2 "SURequireFeedBundleIdentifier is not the bool true"
+
+echo "sandbox mutations: all 43 as expected"

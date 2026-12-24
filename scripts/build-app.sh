@@ -385,6 +385,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>SUFeedURL</key><string>$FEED_URL</string>
   <key>SUPublicEDKey</key><string>$ED_KEY</string>
   <key>SURequireSignedFeed</key><true/>
+  <key>SURequireFeedBundleIdentifier</key><true/>
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
   <key>SUAllowsAutomaticUpdates</key><false/>
   <key>SUAllowsPackageUpdates</key><false/>
