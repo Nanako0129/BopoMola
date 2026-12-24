@@ -1045,7 +1045,8 @@ impl HostSession {
 /// - passive prediction row (`candidate_selected == -1 && !candidates.is_empty()`):
 ///   `candidates.len() <= 9 && candidate_first == 0 && candidate_total == candidates.len() as u32 && candidate_columns == 0 && (candidate_vertical == 0 || candidate_vertical == 2) && !preedit.is_empty() && candidates.iter().all(|c| cand_ok(c))`;
 /// - open window / entered prediction row (`candidate_selected >= 0`):
-///   `0 <= candidate_selected < candidates.len()`, `!preedit.is_empty()`, `u64(candidate_first) + candidates.len() <= u64(candidate_total)`, and `cand_ok` on every candidate;
+///   `0 <= candidate_selected < candidates.len()`, `u64(candidate_first) + candidates.len() <= u64(candidate_total)`, and `cand_ok` on every candidate;
+///   `preedit` may be empty (the symbol menu opens without a composition);
 /// - any other negative `candidate_selected < -1` is rejected.
 pub fn out_ok(o: &Out) -> bool {
     if o.cursor_utf16 as usize > o.preedit.len() || !text_ok(&o.commit) || !text_ok(&o.preedit) {
@@ -1150,9 +1151,9 @@ pub fn line_text_ok(s: &[u16]) -> bool {
     char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')))
 }
 
-/// Diagnostic text: valid UTF-16 allowing `'\n'`, rejecting NUL, lone surrogates, and all other C0/C1 control characters.
+/// Diagnostic text: printable ASCII (U+0020 to U+007E) and `'\n'`, nothing else.
 pub fn diag_text_ok(s: &[u16]) -> bool {
-    char::decode_utf16(s.iter().copied()).all(|c| c.is_ok_and(|c| c == '\n' || !c.is_control()))
+    s.iter().all(|&u| matches!(u, 0x0A | 0x20..=0x7E))
 }
 
 #[cfg(test)]
@@ -1901,15 +1902,15 @@ mod tests {
         }
     }
 
-    struct Rng(u64);
+    pub(crate) struct Rng(pub u64);
     impl Rng {
-        fn next(&mut self) -> u64 {
+        pub(crate) fn next(&mut self) -> u64 {
             self.0 ^= self.0 >> 12;
             self.0 ^= self.0 << 25;
             self.0 ^= self.0 >> 27;
             self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
         }
-        fn below(&mut self, n: usize) -> usize {
+        pub(crate) fn below(&mut self, n: usize) -> usize {
             (self.next() % n as u64) as usize
         }
     }
@@ -1987,5 +1988,195 @@ mod tests {
             }
             decode_all(&f);
         }
+    }
+
+    /// Names the seed and the round of a random test that fails, also when the code under test panics.
+    pub(crate) struct Round(pub u64, pub u32);
+    impl Drop for Round {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("seed {:#x}, round {}", self.0, self.1);
+            }
+        }
+    }
+
+    /// A count larger than what is left of the message, or than the list may hold, is refused; the largest ones do not wrap around.
+    #[test]
+    fn an_out_that_announces_more_text_than_it_carries_is_refused() {
+        let empty = Out {
+            commit: vec![],
+            preedit: vec![],
+            cursor_utf16: 0,
+            english_run_utf16_start: 0,
+            english_run_utf16_len: 0,
+            active_span_utf16_start: 0,
+            active_span_utf16_len: 0,
+            unfinished_span_utf16_start: 0,
+            unfinished_span_utf16_len: 0,
+            candidates: vec![],
+            ..out()
+        };
+        let f = encode_server(1, &ServerMsg::Out(empty)).unwrap();
+        assert_eq!(f.len(), HEADER_LEN + 69);
+        assert!(decode_server(&f).is_some());
+        for at in [57usize, 61, 65] {
+            for n in [1u32, 0x8000_0000, 0x8000_0001, u32::MAX] {
+                let mut g = f.clone();
+                g[HEADER_LEN + at..HEADER_LEN + at + 4].copy_from_slice(&n.to_le_bytes());
+                assert!(decode_server(&g).is_none(), "count {n:#x} at body offset {at}");
+            }
+        }
+        // One candidate more than the list may hold, all of them there (empty strings, four bytes each).
+        for (n, ok) in [(CAND_MAX, true), (CAND_MAX + 1, false)] {
+            let mut g = f.clone();
+            g[HEADER_LEN + 65..HEADER_LEN + 69].copy_from_slice(&(n as u32).to_le_bytes());
+            g.resize(g.len() + 4 * n, 0);
+            let len = g.len() as u32;
+            g[..4].copy_from_slice(&len.to_le_bytes());
+            assert_eq!(decode_server(&g).is_some(), ok, "{n} candidates");
+        }
+    }
+
+    #[test]
+    fn a_refuse_is_read_whatever_its_version_but_only_whole() {
+        let f = encode_server(7, &ServerMsg::Refuse { reason: REFUSE_LIMIT }).unwrap();
+        for p in [0u16, 18, 20, u16::MAX] {
+            let mut g = f.clone();
+            set_proto(&mut g, p);
+            assert!(matches!(decode_server(&g), Some((7, ServerMsg::Refuse { reason: REFUSE_LIMIT }))), "PROTO {p}");
+            for len in [f.len() - 1, f.len() + 1] {
+                let mut h = g.clone();
+                h.resize(len, 0);
+                h[..4].copy_from_slice(&(len as u32).to_le_bytes());
+                assert!(decode_server(&h).is_none(), "PROTO {p}, {len} bytes");
+            }
+        }
+    }
+
+    /// `Diag.text` is printable ASCII and `\n`, nothing else (docs/spec/windows-tip.md §5.3).
+    #[test]
+    fn diag_text_is_printable_ascii_and_line_feeds_only() {
+        let frame = |text: Vec<u16>| encode_server(1, &ServerMsg::Diag { clear_gen: 1, empty: false, text }).unwrap();
+        for bad in ["é", "中", "\u{202E}", "\u{2028}", "a\u{1F600}b", "\r", "\t", "\u{7F}", "\0"] {
+            assert!(decode_server(&frame(w(bad))).is_none(), "{:?}", bad.escape_unicode().to_string());
+        }
+        for u in 0..=u16::MAX {
+            assert_eq!(diag_text_ok(&[u]), u == 0x0A || (0x20..=0x7E).contains(&u), "U+{u:04X}");
+        }
+        assert!(decode_server(&frame(w(" ~\nt=1 event=ascii tag=ascii_on\n"))).is_some());
+    }
+
+    #[test]
+    fn header_wants_the_whole_message_and_no_more() {
+        let frame = |len: usize, announced: u32| {
+            let mut f = vec![0u8; len];
+            f[..4].copy_from_slice(&announced.to_le_bytes());
+            f
+        };
+        let whole = frame(HEADER_LEN, HEADER_LEN as u32);
+        for n in 0..HEADER_LEN {
+            assert!(header(&whole[..n]).is_none(), "{n} bytes");
+        }
+        assert!(header(&whole).is_some());
+        for announced in [0u32, 15, 17, u32::MAX] {
+            assert!(header(&frame(HEADER_LEN, announced)).is_none(), "announces {announced}");
+        }
+        assert!(header(&frame(MAX_LEN, MAX_LEN as u32)).is_some());
+        assert!(header(&frame(MAX_LEN + 1, MAX_LEN as u32 + 1)).is_none());
+    }
+
+    #[test]
+    fn read_frame_reads_nothing_after_a_length_out_of_bounds() {
+        for n in [0u32, 15, MAX_LEN as u32 + 1, u32::MAX] {
+            let mut calls = 0;
+            let got = read_frame(13, |b| {
+                calls += 1;
+                b.copy_from_slice(&n.to_le_bytes());
+                Ok(())
+            });
+            assert_eq!((got, calls), (Err((13, 4)), 1), "announces {n}");
+        }
+        let f = encode_client(1, &ClientMsg::GetConfig).unwrap();
+        assert_eq!(f.len(), HEADER_LEN);
+        let mut at = 0;
+        let got = read_frame(13, |b| {
+            b.copy_from_slice(&f[at..at + b.len()]);
+            at += b.len();
+            Ok(())
+        });
+        assert_eq!(got, Ok(f.clone()));
+    }
+
+    /// The protocol is looked at before the body: a `Hello` of an unknown version is answered whatever it holds, one of this version must be whole.
+    #[test]
+    fn a_first_hello_without_a_body_is_a_version_mismatch_or_dropped() {
+        let hello = |p: u16| {
+            let mut f = encode_client(5, &ClientMsg::GetConfig).unwrap();
+            set_proto(&mut f, p);
+            f[6..8].copy_from_slice(&T_HELLO.to_le_bytes());
+            f
+        };
+        let mut s = HostSession::accepting(&compat::OLD_WIRES);
+        assert!(matches!(s.accept(&hello(16)), Accept::VersionMismatch(5)));
+        assert!(s.version() == WireVer::V19);
+        let mut s = HostSession::accepting(&compat::OLD_WIRES);
+        assert!(matches!(s.accept(&hello(PROTO)), Accept::Drop));
+        assert!(s.version() == WireVer::V19);
+    }
+
+    /// However the bytes of a message arrive, the same message comes out; one that breaks off says how many bytes came.
+    #[test]
+    fn read_frame_does_not_depend_on_how_the_bytes_arrive() {
+        const SEED: u64 = 0xA409_3822_299F_31D0;
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let (mut whole, mut cut_off) = (0, 0);
+        for i in 0..20_000 {
+            at.1 = i;
+            let mut f: Vec<u8> = (0..HEADER_LEN + r.below(200)).map(|_| r.next() as u8).collect();
+            let n = f.len();
+            f[..4].copy_from_slice(&(n as u32).to_le_bytes());
+            let cut = if r.below(2) == 0 { n } else { r.below(n) };
+            let mut pos = 0;
+            let got = read_frame(13, |b| {
+                let mut filled = 0;
+                while filled < b.len() {
+                    if pos == cut {
+                        return Err((109, filled));
+                    }
+                    let k = (1 + r.below(9)).min(b.len() - filled).min(cut - pos);
+                    b[filled..filled + k].copy_from_slice(&f[pos..pos + k]);
+                    filled += k;
+                    pos += k;
+                }
+                Ok(())
+            });
+            if cut == n {
+                assert_eq!(got, Ok(f));
+                whole += 1;
+            } else {
+                assert_eq!(got, Err((109, cut)));
+                cut_off += 1;
+            }
+        }
+        assert!(whole > 5_000 && cut_off > 5_000, "{whole} whole, {cut_off} cut off");
+    }
+
+    /// Whatever 16-bit units a symbol has: valid UTF-16 or refused, and never more than its limits.
+    #[test]
+    fn symbol_utf16_ok_takes_only_whole_short_text() {
+        const SEED: u64 = 0x082E_FA98_EC4E_6C89;
+        const EDGES: [u16; 14] = [0x41, 0x4E00, 0xFF0C, 0xD83D, 0xDE00, 0xD800, 0xDFFF, 0x00, 0x7F, 0x85, 0x2028, 0x202E, 0x2066, 0x3000];
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let mut taken = 0;
+        for i in 0..100_000 {
+            at.1 = i;
+            let s: Vec<u16> = (0..r.below(20)).map(|_| if r.below(8) == 0 { r.next() as u16 } else { EDGES[r.below(if i % 2 == 0 { 3 } else { EDGES.len() })] }).collect();
+            if symbol_utf16_ok(&s) {
+                let text = String::from_utf16(&s).expect("valid UTF-16");
+                assert!((1..=SYMBOL_MAX_SCALARS).contains(&text.chars().count()) && text.len() <= SYMBOL_MAX_UTF8 && s.len() <= SYMBOL_MAX_UTF16 && line_text_ok(&s));
+                taken += 1;
+            }
+        }
+        assert!(taken > 10_000, "{taken} taken");
     }
 }

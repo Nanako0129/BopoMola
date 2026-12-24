@@ -141,7 +141,8 @@ pub fn query_dword(key: HKEY, name: &str) -> (u32, u32) {
     (ERROR_SUCCESS.0, data)
 }
 
-/// Reads a bounded `REG_SZ` string from an already-verified non-link key handle (WIN-W12 S5).
+/// Reads a bounded `REG_SZ` string from an already-verified non-link key handle (WIN-W12 S5): at most `max_bytes`, and what the second read gave
+/// must pass `settings::decode_reg_sz`.
 fn query_sz_bounded(key: HKEY, name: &str, max_bytes: u32) -> Option<String> {
     let wname = wide_nul(name);
     let mut ty = REG_VALUE_TYPE::default();
@@ -157,10 +158,7 @@ fn query_sz_bounded(key: HKEY, name: &str, max_bytes: u32) -> Option<String> {
     if rc2 != ERROR_SUCCESS || ty != REG_SZ {
         return None;
     }
-    while buf.last() == Some(&0) {
-        buf.pop();
-    }
-    String::from_utf16(&buf).ok()
+    settings::decode_reg_sz(&buf, cb as usize)
 }
 
 /// Opens or creates `subkey_path` layer by layer without following any `REG_LINK` (WIN-W12 S1).
@@ -648,7 +646,10 @@ fn watch_subkey_debounced(
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use windows::Win32::System::Registry::{RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, KEY_WRITE, REG_OPTION_VOLATILE};
+    use crate::token;
+    use windows::Win32::System::Registry::{
+        RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegSetValueExW, KEY_WRITE, REG_BINARY, REG_EXPAND_SZ, REG_MULTI_SZ, REG_OPTION_CREATE_LINK, REG_OPTION_VOLATILE,
+    };
 
     /// WIN-W1 §3.1: burst writes to HKCU within < 50 ms coalesce into a single reload callback after the 200 ms debounce window.
     #[test]
@@ -959,9 +960,6 @@ mod tests {
     /// WIN-W12 S1 / §3.1: host anti-symlink writer rejects `REG_LINK` keys without mutating the target.
     #[test]
     fn host_reg_link_write_is_rejected_and_target_untouched() {
-        use crate::token;
-        use windows::Win32::System::Registry::{RegDeleteKeyW, REG_OPTION_CREATE_LINK};
-
         let pid = std::process::id();
         let hkcu = open_hkcu(KEY_READ | KEY_WRITE).expect("RegOpenCurrentUser");
         let target_rel = format!(r"Software\shanjie-w12-host-target-{pid}");
@@ -1188,5 +1186,120 @@ mod tests {
         assert!(!missing.shift_enter_commit_only, "missing HKCU key resets ShiftEnterCommitOnly to false");
         assert!(driver.apply(missing), "missing/deleted key triggers ReloadDriver::apply reset");
         assert_eq!(engine::probe::eng_gen(), eng_gen0, "reset must not rebuild engine");
+    }
+
+    /// A volatile key of its own under HKCU, deleted with everything below it.
+    struct TestKey {
+        hkcu: RegKey,
+        rel: String,
+        key: RegKey,
+    }
+
+    impl TestKey {
+        fn new(tag: &str) -> Self {
+            let hkcu = open_hkcu(KEY_READ | KEY_WRITE).expect("RegOpenCurrentUser");
+            let rel = format!(r"Software\shanjie-host-hostile-{tag}-{}", std::process::id());
+            let key = Self::create(&hkcu, &rel, REG_OPTION_VOLATILE);
+            Self { hkcu, rel, key }
+        }
+
+        fn create(hkcu: &RegKey, rel: &str, options: windows::Win32::System::Registry::REG_OPEN_CREATE_OPTIONS) -> RegKey {
+            let w = wide_nul(rel);
+            let mut h = HKEY::default();
+            // SAFETY: a volatile test key under the current user's HKCU; closed by `RegKey`, deleted by the drop of `TestKey`.
+            let rc = unsafe { RegCreateKeyExW(hkcu.0, PCWSTR(w.as_ptr()), None, PCWSTR::null(), options, KEY_READ | KEY_WRITE, None, &mut h, None) };
+            assert_eq!(rc, ERROR_SUCCESS);
+            RegKey(h)
+        }
+
+        fn sub(&self, name: &str) -> RegKey {
+            Self::create(&self.hkcu, &format!(r"{}\{name}", self.rel), REG_OPTION_VOLATILE)
+        }
+
+        /// `name` below this key as a registry link to `target`, another path under HKCU. Neutralised and deleted with [`Self::unlink`].
+        fn link(&self, name: &str, target: &str) -> RegKey {
+            let sid = token::sid_string(&token::process_facts().expect("own token").user).expect("user sid");
+            let link = Self::create(&self.hkcu, &format!(r"{}\{name}", self.rel), REG_OPTION_VOLATILE | REG_OPTION_CREATE_LINK);
+            set(&link, "SymbolicLinkValue", REG_LINK, &wide_bytes(&format!(r"\Registry\User\{sid}\{target}")));
+            link
+        }
+
+        fn unlink(&self, name: &str, link: RegKey) {
+            let w = wide_nul(&format!(r"{}\{name}", self.rel));
+            // SAFETY: the link's own value first, so that deleting the key never follows it.
+            unsafe {
+                let _ = RegDeleteValueW(link.0, w!("SymbolicLinkValue"));
+                drop(link);
+                let _ = RegDeleteKeyW(self.hkcu.0, PCWSTR(w.as_ptr()));
+            }
+        }
+    }
+
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let w = wide_nul(&self.rel);
+            // SAFETY: deletes only this test's key.
+            unsafe {
+                let _ = RegDeleteTreeW(self.hkcu.0, PCWSTR(w.as_ptr()));
+            }
+        }
+    }
+
+    fn wide_bytes(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    fn set(key: &RegKey, name: &str, ty: REG_VALUE_TYPE, data: &[u8]) {
+        let w = wide_nul(name);
+        // SAFETY: a live key handle, a NUL-terminated name and the bytes as given.
+        assert_eq!(unsafe { RegSetValueExW(key.0, PCWSTR(w.as_ptr()), None, ty, Some(data)) }, ERROR_SUCCESS);
+    }
+
+    /// The same cases as in the other program's reader of these values.
+    #[test]
+    fn query_sz_bounded_takes_whole_bounded_text_only() {
+        let t = TestKey::new("sz");
+        let read = |ty: REG_VALUE_TYPE, data: &[u8]| {
+            set(&t.key, "V", ty, data);
+            query_sz_bounded(t.key.0, "V", 64)
+        };
+        assert_eq!(read(REG_SZ, &wide_bytes("1.2.3")).as_deref(), Some("1.2.3"), "without a NUL at the end");
+        assert_eq!(read(REG_SZ, &wide_bytes("1.2.3\0")).as_deref(), Some("1.2.3"));
+        assert_eq!(read(REG_SZ, &wide_bytes(&"a".repeat(32))).map(|s| s.len()), Some(32), "64 bytes");
+        assert_eq!(read(REG_SZ, &wide_bytes("1.2.3\0")[..11]), None, "an odd byte count");
+        assert_eq!(read(REG_SZ, &wide_bytes("a\0b\0")), None, "a NUL inside");
+        assert_eq!(read(REG_SZ, &[0x61, 0x00, 0x00, 0xD8]), None, "a lone surrogate");
+        assert_eq!(read(REG_SZ, &wide_bytes(&"a".repeat(33))), None, "66 bytes");
+        assert_eq!(read(REG_SZ, &[]), None, "no bytes");
+        for ty in [REG_EXPAND_SZ, REG_MULTI_SZ, REG_BINARY] {
+            assert_eq!(read(ty, &wide_bytes("1.2.3")), None, "type {}", ty.0);
+        }
+        assert_eq!(query_sz_bounded(t.key.0, "Missing", 64), None);
+    }
+
+    #[test]
+    fn update_avail_is_nothing_behind_a_link_or_with_values_of_another_shape() {
+        let t = TestKey::new("upd");
+        let read = || read_update_avail_from_key(t.hkcu.0, &t.rel, true, false, (1, 0, 0), "1.0.0");
+        let fill = |key: &RegKey| {
+            set(key, settings::VAL_UPDATE_STATUS, REG_DWORD, &2u32.to_le_bytes());
+            set(key, settings::VAL_UPDATE_CHECKED_BY_VERSION, REG_SZ, &wide_bytes("1.0.0\0"));
+            set(key, settings::VAL_UPDATE_AVAILABLE_VERSION, REG_SZ, &wide_bytes("1.2.3\0"));
+        };
+        // The same values, reached through a link.
+        fill(&t.sub("Elsewhere"));
+        let link = t.link(settings::SUBKEY_UPDATE, &format!(r"{}\Elsewhere", t.rel));
+        let linked = read();
+        t.unlink(settings::SUBKEY_UPDATE, link);
+        assert_eq!(linked, (0, 0, 0));
+
+        let key = t.sub(settings::SUBKEY_UPDATE);
+        fill(&key);
+        assert_eq!(read(), (1, 2, 3));
+        set(&key, settings::VAL_UPDATE_AVAILABLE_VERSION, REG_SZ, &wide_bytes("1.2.3\0x"));
+        assert_eq!(read(), (0, 0, 0), "a NUL inside the version");
+        fill(&key);
+        set(&key, settings::VAL_UPDATE_STATUS, REG_SZ, &wide_bytes("2\0"));
+        assert_eq!(read(), (0, 0, 0), "a status that is text");
     }
 }

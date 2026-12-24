@@ -342,13 +342,15 @@ pub const SHUANGPIN_NAME_MAX_CHARS: usize = 64;
 pub const SHUANGPIN_NAME_MAX_BYTES: usize = 128;
 
 /// Characters a custom Double Pinyin display name never keeps: NUL and C0/C1 controls, DEL, BiDi controls, line and paragraph
-/// separators, zero-width characters, word joiners, BOM and Tag characters (SEC-06).
+/// separators, zero-width characters, word joiners, the soft hyphen, the Mongolian vowel separator, deprecated format characters, interlinear annotation
+/// marks, BOM and Tag characters (SEC-06).
 fn is_hidden_name_char(c: char) -> bool {
     matches!(c as u32,
         0x00..=0x1F | 0x7F | 0x80..=0x9F
         | 0x061C | 0x200E..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069
         | 0x2028..=0x2029
-        | 0x200B..=0x200D | 0x2060..=0x2064 | 0xFEFF | 0xE0000..=0xE007F)
+        | 0x200B..=0x200D | 0x2060..=0x2064 | 0x00AD | 0x180E | 0x206A..=0x206F | 0xFFF9..=0xFFFB
+        | 0xFEFF | 0xE0000..=0xE007F)
 }
 
 /// Display name of an imported custom Double Pinyin scheme from a file's basename (SHUANGPIN-SCHEME-2, SEC-06), in this order:
@@ -375,6 +377,36 @@ pub fn sanitize_shuangpin_custom_name(raw_basename: &str) -> Option<String> {
     }
     let out = out.trim_end();
     (!out.is_empty() && out != "." && out != "..").then(|| out.to_owned())
+}
+
+/// The text of a registry value whose type was checked to be `REG_SZ`: `buf` is what it was read into, `cb` the byte count that read gave. The count
+/// must be even, not 0 and fit `buf`; trailing NULs go (there may be none), and an embedded NUL or an unpaired surrogate refuses the value.
+pub fn decode_reg_sz(buf: &[u16], cb: usize) -> Option<String> {
+    if cb == 0 || cb % 2 != 0 {
+        return None;
+    }
+    let mut text = buf.get(..cb / 2)?;
+    while let [rest @ .., 0] = text {
+        text = rest;
+    }
+    if text.contains(&0) {
+        return None;
+    }
+    String::from_utf16(text).ok()
+}
+
+/// Whether updates are checked for automatically, from the Win32 code and the data of reading `UpdateAutoCheck` as a `REG_DWORD`. Nothing stored (no
+/// such value or key) means on, the default. Every other failure means off, a wrong type or a registry link included: the user may have switched it
+/// off, and a check connects to the network. The host's scheduler and the settings program both decide by this.
+pub const fn update_auto_check(rc: u32, data: u32) -> bool {
+    const ERROR_SUCCESS: u32 = 0;
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_PATH_NOT_FOUND: u32 = 3;
+    match rc {
+        ERROR_SUCCESS => data != 0,
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => true,
+        _ => false,
+    }
 }
 
 impl Settings {
@@ -1112,5 +1144,160 @@ mod tests {
             assert!(!s.affects_w1_engine_setter(&def));
             assert!(!s.affects_w1_packs(&def));
         }
+    }
+
+    #[test]
+    fn app_profiles_merge_names_that_differ_in_case_and_update_at_the_cap() {
+        let row = |n: &str, v: u32| (n.to_owned(), v);
+        let s = Settings::from_lookup(|_| None, [row("A.exe", 0), row("a.EXE", 1)]);
+        assert_eq!(s.app_profiles, BTreeMap::from([("a.exe".to_owned(), 1)]));
+
+        let mut rows: Vec<(String, u32)> = (0..APP_PROFILES_MAX).map(|i| (format!("app{i:03}.exe"), 0)).collect();
+        rows.extend([row("APP000.exe", 1), row("new.exe", 1)]);
+        let s = Settings::from_lookup(|_| None, rows);
+        assert_eq!(s.app_profiles.len(), APP_PROFILES_MAX);
+        assert_eq!(s.app_profiles.get("app000.exe"), Some(&1), "a name already there is updated");
+        assert!(!s.app_profiles.contains_key("new.exe"), "a new one past the cap is not taken");
+    }
+
+    #[test]
+    fn app_profile_names_with_a_nul_or_a_look_alike_are_refused() {
+        for bad in ["a\0.exe", "a\u{FFFD}.exe", "\u{212A}.exe", "a.exe "] {
+            assert_eq!(sanitize_app_profile_name(bad), None, "{bad:?}");
+        }
+        // Only `.` and `..` are special; three dots are a legal file name.
+        assert_eq!(sanitize_app_profile_name("...").as_deref(), Some("..."));
+    }
+
+    /// Characters nobody sees in a file name do not stay in the display name.
+    #[test]
+    fn custom_name_drops_soft_hyphens_and_other_invisible_format_characters() {
+        let hidden = ['\u{00AD}', '\u{180E}', '\u{206A}', '\u{206F}', '\u{FFF9}', '\u{FFFA}', '\u{FFFB}'];
+        for c in hidden {
+            assert_eq!(sanitize_shuangpin_custom_name(&format!("a{c}b.json")).as_deref(), Some("ab.json"), "U+{:04X}", c as u32);
+            assert_eq!(sanitize_shuangpin_custom_name(&c.to_string()), None, "U+{:04X} alone", c as u32);
+        }
+        // Their neighbours are visible or none of ours.
+        assert_eq!(sanitize_shuangpin_custom_name("®\u{180F}\u{FFFC}a").as_deref(), Some("®\u{180F}\u{FFFC}a"));
+    }
+
+    #[test]
+    fn custom_name_is_cut_at_64_scalars_or_128_bytes_between_characters() {
+        let kept = |s: &str| sanitize_shuangpin_custom_name(s).unwrap();
+        let same = |s: String| assert_eq!(kept(&s), s);
+        same("é".repeat(64)); // 128 bytes
+        same("\u{1F600}".repeat(32)); // 128 bytes
+        same(format!("{}\u{1F600}", "a".repeat(63))); // 64 scalars
+        assert_eq!(kept(&"中".repeat(43)), "中".repeat(42)); // 129 bytes
+        assert_eq!(kept(&"\u{1F600}".repeat(33)), "\u{1F600}".repeat(32));
+        assert_eq!(kept(&"a".repeat(65)), "a".repeat(64));
+    }
+
+    fn units(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    /// What the settings program and the host take out of the bytes of a `REG_SZ`.
+    #[test]
+    fn reg_sz_takes_whole_text_and_refuses_nuls_inside_and_odd_or_wrong_lengths() {
+        let whole = |s: &[u16]| decode_reg_sz(s, s.len() * 2);
+        assert_eq!(whole(&units("1.2.3")).as_deref(), Some("1.2.3"), "a missing NUL is no error");
+        assert_eq!(whole(&units("1.2.3\0")).as_deref(), Some("1.2.3"));
+        assert_eq!(whole(&units("1.2.3\0\0\0")).as_deref(), Some("1.2.3"));
+        assert_eq!(whole(&units("\0")).as_deref(), Some(""));
+        assert_eq!(whole(&units("a\0b\0")), None, "a NUL inside");
+        assert_eq!(whole(&[0x61, 0xD800]), None, "a lone surrogate");
+        // The value changed between the two reads: only the bytes the second one gave count, and they must fit.
+        let old = units("1.2.3\0");
+        assert_eq!(decode_reg_sz(&old, 6).as_deref(), Some("1.2"));
+        for cb in [0usize, 5, 11, 13, 14, usize::MAX] {
+            assert_eq!(decode_reg_sz(&old, cb), None, "{cb} bytes");
+        }
+    }
+
+    /// `UpdateAutoCheck` is on when nothing was ever stored. Anything else that is not a readable DWORD is off: no connection the user may have switched off.
+    #[test]
+    fn auto_check_is_on_only_for_a_missing_value_or_a_nonzero_dword() {
+        const NOT_FOUND: [u32; 2] = [2, 3];
+        const OTHER: [u32; 6] = [5, 6, 234, 1018, 1630, u32::MAX];
+        for rc in NOT_FOUND {
+            assert!(update_auto_check(rc, 0), "error {rc}");
+        }
+        for rc in OTHER {
+            assert!(!update_auto_check(rc, 0) && !update_auto_check(rc, 1), "error {rc}");
+        }
+        assert!(!update_auto_check(0, 0));
+        assert!(update_auto_check(0, 1) && update_auto_check(0, u32::MAX));
+    }
+
+    use crate::tests::{Rng, Round};
+
+    const NAMES: [&str; 22] = [
+        "a", "B", "é", "中", "\u{1F600}", ".", "..", " ", "\u{3000}", "\\", "/", ":", "-", "_", "\0", "\u{85}", "\u{202E}", "\u{200B}", "\u{180E}", "\u{00AD}", "\u{FEFF}", "\u{E0041}",
+    ];
+
+    fn random_name(r: &mut Rng, max: usize) -> String {
+        // Half of them of harmless characters only, so that long names get through.
+        let n = if r.below(2) == 0 { 7 } else { NAMES.len() };
+        (0..r.below(max)).map(|_| NAMES[r.below(n)]).collect()
+    }
+
+    /// Whatever the registry holds, the settings are in range and the DLL takes the `ClientConfig` made of them.
+    #[test]
+    fn any_registry_content_makes_a_config_the_client_takes() {
+        const SEED: u64 = 0xC0AC_29B7_C97C_50DD;
+        const VALUES: [u32; 9] = [0, 1, 2, 3, 4, 63, 64, 0x07FF_FFFF, 0x0800_0000];
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let mut full = 0;
+        for i in 0..3_000 {
+            at.1 = i;
+            let values: Vec<Option<u32>> = (0..64).map(|_| match r.below(4) {
+                0 => None,
+                1 => Some(r.next() as u32),
+                _ => Some(VALUES[r.below(VALUES.len())]),
+            }).collect();
+            // Every name gets a value of its own, the same each time it is asked for.
+            let get = |k: &str| values[k.bytes().fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize)) % values.len()];
+            let rows = r.below(400);
+            let profiles: Vec<(String, u32)> = (0..rows).map(|n| (if r.below(8) == 0 { random_name(&mut r, 150) } else { format!("App{n}.exe") }, r.below(3) as u32)).collect();
+            let s = Settings::from_lookup(get, profiles);
+
+            assert!(s.key_scheme <= 1 && s.layout <= 3 && matches!(s.punct_layout, 0 | 1 | 3) && s.space_behavior <= SPACE_BEHAVIOR_MAX && s.half_punct_mask <= HALF_PUNCT_ALL_MASK);
+            assert!(s.profile_mode <= 2 && s.shuangpin_scheme <= SHUANGPIN_SCHEME_MAX && s.shift_side <= 2 && s.rerank_level <= 2 && s.fuzzy_flags <= FUZZY_ALL_MASK);
+            assert!(s.candidate_size <= CANDIDATE_SIZE_MAX && s.asset_mode <= ASSET_MODE_MAX && s.app_profiles.len() <= APP_PROFILES_MAX);
+            assert!(s.app_profiles.iter().all(|(n, v)| *v <= 1 && sanitize_app_profile_name(n).as_ref() == Some(n)));
+            full += u32::from(s.app_profiles.len() > 200);
+
+            let c = s.to_client_config(r.next(), r.next() as u8, r.next() as u8);
+            let f = crate::encode_server(1, &crate::ServerMsg::Config(c)).expect("a config fits");
+            assert!(matches!(crate::decode_server(&f), Some((1, crate::ServerMsg::Config(got))) if got == c), "the client takes the config");
+        }
+        assert!(full > 100, "{full} long lists");
+    }
+
+    /// Cleaning a clean name changes nothing, and a clean name is short and holds no path or control character.
+    #[test]
+    fn cleaned_names_stay_as_they_are() {
+        const SEED: u64 = 0x3F84_D5B5_B547_0917;
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let (mut apps, mut names, mut cut) = (0, 0, 0);
+        for i in 0..40_000 {
+            at.1 = i;
+            let raw = random_name(&mut r, 160);
+            if let Some(n) = sanitize_shuangpin_custom_name(&raw) {
+                assert_eq!(sanitize_shuangpin_custom_name(&n).as_ref(), Some(&n));
+                assert!(n.chars().count() <= SHUANGPIN_NAME_MAX_CHARS && n.len() <= SHUANGPIN_NAME_MAX_BYTES);
+                assert!(!n.contains(['\\', '/', ':']) && !n.chars().any(is_hidden_name_char));
+                names += 1;
+                cut += u32::from(raw.chars().count() > SHUANGPIN_NAME_MAX_CHARS);
+            }
+            let raw: String = (0..r.below(140)).map(|_| if r.below(300) == 0 { NAMES[r.below(NAMES.len())] } else { ["a", "Z", "0", ".", "_", "-"][r.below(6)] }).collect();
+            if let Some(n) = sanitize_app_profile_name(&raw) {
+                assert_eq!(sanitize_app_profile_name(&n).as_ref(), Some(&n));
+                assert!(n.len() <= APP_PROFILE_NAME_MAX && !n.contains(['\\', '/', ':']) && !n.chars().any(char::is_control));
+                apps += 1;
+            }
+        }
+        assert!(apps > 10_000 && names > 10_000 && cut > 2_000, "{apps} apps, {names} names, {cut} of them cut");
     }
 }

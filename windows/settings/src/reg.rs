@@ -314,8 +314,7 @@ fn query_qword(key: HKEY, name: &str) -> (u32, u64) {
     (ERROR_SUCCESS.0, data)
 }
 
-/// Reads a bounded `REG_SZ` (SHUANGPIN-SCHEME-2, SEC-06): the byte count of the second read must be even and fit the buffer; the
-/// string is cut to it, trailing NULs go, and an embedded NUL or an unpaired surrogate refuses the value.
+/// Reads a bounded `REG_SZ` (SHUANGPIN-SCHEME-2, SEC-06): at most `max_bytes`, and what the second read gave must pass `settings::decode_reg_sz`.
 fn query_sz_bounded(key: HKEY, name: &str, max_bytes: u32) -> Option<String> {
     let wname = wide_nul(name);
     let mut ty = REG_VALUE_TYPE::default();
@@ -328,17 +327,10 @@ fn query_sz_bounded(key: HKEY, name: &str, max_bytes: u32) -> Option<String> {
     let mut buf = vec![0u16; (cb / 2) as usize];
     // SAFETY: `buf` holds `cb` bytes.
     let rc2 = unsafe { RegQueryValueExW(key, PCWSTR(wname.as_ptr()), None, Some(&mut ty), Some(buf.as_mut_ptr().cast::<u8>()), Some(&mut cb)) };
-    if rc2 != ERROR_SUCCESS || ty != REG_SZ || cb % 2 != 0 || (cb as usize) > buf.len() * 2 {
+    if rc2 != ERROR_SUCCESS || ty != REG_SZ {
         return None;
     }
-    buf.truncate((cb / 2) as usize);
-    while buf.last() == Some(&0) {
-        buf.pop();
-    }
-    if buf.contains(&0) {
-        return None;
-    }
-    String::from_utf16(&buf).ok()
+    settings::decode_reg_sz(&buf, cb as usize)
 }
 
 /// Bytes read at most for `ShuangpinCustomName` (64 scalars of up to 2 UTF-16 units plus the NUL fit well inside).
@@ -440,16 +432,18 @@ fn update_subkey_path() -> String {
 
 /// Reads update state from `HKCU\<IDS.settings_key>\Update` without following symlinks.
 /// If `UpdateCheckedByVersion` does not match the running `APP_VERSION_STR`, stale status and
-/// available version are discarded (WIN-W9 §1.5).
+/// available version are discarded (WIN-W9 §1.5). The automatic check follows `settings::update_auto_check`, like the host's scheduler.
 pub fn read_update_state_under(root: HKEY, subkey_path: &str, current_version_str: &str) -> UpdateState {
     let mut st = UpdateState::default();
-    let Ok(key) = open_path_nolink(root, subkey_path, KEY_READ) else {
-        return st;
+    let key = match open_path_nolink(root, subkey_path, KEY_READ) {
+        Ok(k) => k,
+        Err(rc) => {
+            st.auto_check = settings::update_auto_check(rc, 0);
+            return st;
+        }
     };
     let (rc_auto, auto) = query_dword(key.0, VAL_UPDATE_AUTO_CHECK);
-    if rc_auto == ERROR_SUCCESS.0 {
-        st.auto_check = auto != 0;
-    }
+    st.auto_check = settings::update_auto_check(rc_auto, auto);
     let (rc_notify, notify) = query_dword(key.0, VAL_UPDATE_NOTIFY);
     if rc_notify == ERROR_SUCCESS.0 {
         st.notify = notify != 0;
@@ -481,7 +475,7 @@ pub fn read_update_state_under(root: HKEY, subkey_path: &str, current_version_st
 pub fn read_update_state() -> UpdateState {
     match open_hkcu(KEY_READ) {
         Ok(hkcu) => read_update_state_under(hkcu.0, &update_subkey_path(), shanjie_win_proto::APP_VERSION_STR),
-        Err(_) => UpdateState::default(),
+        Err(_) => UpdateState { auto_check: false, ..UpdateState::default() },
     }
 }
 
@@ -514,7 +508,7 @@ pub fn write_update_result(last_check_unix: u64, status: UpdateStatus, available
 mod tests {
     use super::*;
     use crate::token;
-    use windows::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW, REG_OPTION_CREATE_LINK, REG_OPTION_VOLATILE};
+    use windows::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW, REG_BINARY, REG_EXPAND_SZ, REG_MULTI_SZ, REG_OPTION_CREATE_LINK, REG_OPTION_VOLATILE};
 
     /// WIN-W1 §3.1 (W1-03): writing through a `REG_LINK` key in HKCU is refused and never mutates the target.
     #[test]
@@ -665,5 +659,156 @@ mod tests {
             let _ = RegDeleteKeyW(hkcu.0, PCWSTR(link_w.as_ptr()));
             let _ = RegDeleteTreeW(hkcu.0, PCWSTR(target_w.as_ptr()));
         }
+    }
+
+    /// A volatile key of its own under HKCU, deleted with everything below it.
+    struct TestKey {
+        hkcu: RegKey,
+        rel: String,
+        key: RegKey,
+    }
+
+    impl TestKey {
+        fn new(tag: &str) -> Self {
+            let hkcu = open_hkcu(KEY_READ | KEY_WRITE).expect("RegOpenCurrentUser");
+            let rel = format!(r"Software\shanjie-settings-hostile-{tag}-{}", std::process::id());
+            let key = Self::create(&hkcu, &rel, REG_OPTION_VOLATILE);
+            Self { hkcu, rel, key }
+        }
+
+        fn create(hkcu: &RegKey, rel: &str, options: windows::Win32::System::Registry::REG_OPEN_CREATE_OPTIONS) -> RegKey {
+            let w = wide_nul(rel);
+            let mut h = HKEY::default();
+            // SAFETY: a volatile test key under the current user's HKCU; closed by `RegKey`, deleted by the drop of `TestKey`.
+            let rc = unsafe { RegCreateKeyExW(hkcu.0, PCWSTR(w.as_ptr()), None, PCWSTR::null(), options, KEY_READ | KEY_WRITE, None, &mut h, None) };
+            assert_eq!(rc, ERROR_SUCCESS);
+            RegKey(h)
+        }
+
+        fn sub(&self, name: &str) -> RegKey {
+            Self::create(&self.hkcu, &format!(r"{}\{name}", self.rel), REG_OPTION_VOLATILE)
+        }
+
+        /// `name` below this key as a registry link to `target`, another path under HKCU. Neutralised and deleted with [`Self::unlink`].
+        fn link(&self, name: &str, target: &str) -> RegKey {
+            let sid = token::sid_string(&token::process_facts().expect("own token").user).expect("user sid");
+            let link = Self::create(&self.hkcu, &format!(r"{}\{name}", self.rel), REG_OPTION_VOLATILE | REG_OPTION_CREATE_LINK);
+            set(&link, "SymbolicLinkValue", REG_LINK, &wide_bytes(&format!(r"\Registry\User\{sid}\{target}")));
+            link
+        }
+
+        fn unlink(&self, name: &str, link: RegKey) {
+            let w = wide_nul(&format!(r"{}\{name}", self.rel));
+            // SAFETY: the link's own value first, so that deleting the key never follows it.
+            unsafe {
+                let _ = RegDeleteValueW(link.0, w!("SymbolicLinkValue"));
+                drop(link);
+                let _ = RegDeleteKeyW(self.hkcu.0, PCWSTR(w.as_ptr()));
+            }
+        }
+    }
+
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let w = wide_nul(&self.rel);
+            // SAFETY: deletes only this test's key.
+            unsafe {
+                let _ = RegDeleteTreeW(self.hkcu.0, PCWSTR(w.as_ptr()));
+            }
+        }
+    }
+
+    fn wide_bytes(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    fn set(key: &RegKey, name: &str, ty: REG_VALUE_TYPE, data: &[u8]) {
+        let w = wide_nul(name);
+        // SAFETY: a live key handle, a NUL-terminated name and the bytes as given.
+        assert_eq!(unsafe { RegSetValueExW(key.0, PCWSTR(w.as_ptr()), None, ty, Some(data)) }, ERROR_SUCCESS);
+    }
+
+    /// The same cases as in the other program's reader of these values.
+    #[test]
+    fn query_sz_bounded_takes_whole_bounded_text_only() {
+        let t = TestKey::new("sz");
+        let read = |ty: REG_VALUE_TYPE, data: &[u8]| {
+            set(&t.key, "V", ty, data);
+            query_sz_bounded(t.key.0, "V", 64)
+        };
+        assert_eq!(read(REG_SZ, &wide_bytes("1.2.3")).as_deref(), Some("1.2.3"), "without a NUL at the end");
+        assert_eq!(read(REG_SZ, &wide_bytes("1.2.3\0")).as_deref(), Some("1.2.3"));
+        assert_eq!(read(REG_SZ, &wide_bytes(&"a".repeat(32))).map(|s| s.len()), Some(32), "64 bytes");
+        assert_eq!(read(REG_SZ, &wide_bytes("1.2.3\0")[..11]), None, "an odd byte count");
+        assert_eq!(read(REG_SZ, &wide_bytes("a\0b\0")), None, "a NUL inside");
+        assert_eq!(read(REG_SZ, &[0x61, 0x00, 0x00, 0xD8]), None, "a lone surrogate");
+        assert_eq!(read(REG_SZ, &wide_bytes(&"a".repeat(33))), None, "66 bytes");
+        assert_eq!(read(REG_SZ, &[]), None, "no bytes");
+        for ty in [REG_EXPAND_SZ, REG_MULTI_SZ, REG_BINARY] {
+            assert_eq!(read(ty, &wide_bytes("1.2.3")), None, "type {}", ty.0);
+        }
+        assert_eq!(query_sz_bounded(t.key.0, "Missing", 64), None);
+    }
+
+    #[test]
+    fn numbers_of_another_type_or_length_are_not_read() {
+        let t = TestKey::new("num");
+        for (ty, len) in [(REG_DWORD, 3), (REG_DWORD, 5), (REG_BINARY, 4), (REG_QWORD, 8), (REG_SZ, 4)] {
+            set(&t.key, "D", ty, &vec![1u8; len]);
+            let (rc, v) = query_dword(t.key.0, "D");
+            assert!(rc != ERROR_SUCCESS.0 && v == 0, "type {}, {len} bytes as a DWORD", ty.0);
+        }
+        for (ty, len) in [(REG_QWORD, 4), (REG_QWORD, 9), (REG_BINARY, 8), (REG_DWORD, 4)] {
+            set(&t.key, "Q", ty, &vec![1u8; len]);
+            let (rc, v) = query_qword(t.key.0, "Q");
+            assert!(rc != ERROR_SUCCESS.0 && v == 0, "type {}, {len} bytes as a QWORD", ty.0);
+        }
+    }
+
+    /// Values nobody can use in `AppProfiles` are skipped one by one; the good ones behind them are still read.
+    #[test]
+    fn app_profiles_skip_garbage_and_keep_the_rest() {
+        let t = TestKey::new("prof");
+        let sub = t.sub(settings::SUBKEY_APP_PROFILES);
+        set(&sub, &"x".repeat(300), REG_DWORD, &0u32.to_le_bytes());
+        set(&sub, "binary.exe", REG_BINARY, &[0; 8]);
+        set(&sub, "", REG_DWORD, &0u32.to_le_bytes());
+        set(&sub, "a.exe", REG_DWORD, &0u32.to_le_bytes());
+        set(&sub, "Z.exe", REG_DWORD, &1u32.to_le_bytes());
+        let got: Vec<(String, u8)> = read_settings_under(t.hkcu.0, &t.rel).app_profiles.into_iter().collect();
+        assert_eq!(got, [("a.exe".to_owned(), 0), ("z.exe".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn a_linked_app_profiles_key_reads_as_empty_and_the_rest_is_read() {
+        let t = TestKey::new("proflink");
+        let target = t.sub("Elsewhere");
+        set(&target, "a.exe", REG_DWORD, &0u32.to_le_bytes());
+        set(&t.key, settings::VAL_KEY_SCHEME, REG_DWORD, &0u32.to_le_bytes());
+        let link = t.link(settings::SUBKEY_APP_PROFILES, &format!(r"{}\Elsewhere", t.rel));
+        let s = read_settings_under(t.hkcu.0, &t.rel);
+        t.unlink(settings::SUBKEY_APP_PROFILES, link);
+        assert!(s.app_profiles.is_empty());
+        assert_eq!(s.key_scheme, 0, "the other settings are read");
+    }
+
+    /// The switch in the window shows what the host's scheduler goes by: on only for a missing key or value, or a nonzero DWORD.
+    #[test]
+    fn auto_check_reads_off_when_the_value_or_the_key_cannot_be_read() {
+        let t = TestKey::new("auto");
+        let read = |sub: &str| read_update_state_under(t.hkcu.0, &format!(r"{}\{sub}", t.rel), "1.0.0").auto_check;
+        assert!(read("Missing"), "no key");
+        let key = t.sub("Update");
+        assert!(read("Update"), "no value");
+        set(&key, VAL_UPDATE_AUTO_CHECK, REG_SZ, &wide_bytes("0\0"));
+        assert!(!read("Update"), "a value of another type");
+        set(&key, VAL_UPDATE_AUTO_CHECK, REG_DWORD, &0u32.to_le_bytes());
+        assert!(!read("Update"));
+        set(&key, VAL_UPDATE_AUTO_CHECK, REG_DWORD, &1u32.to_le_bytes());
+        assert!(read("Update"));
+        let link = t.link("Linked", &format!(r"{}\Update", t.rel));
+        let linked = read("Linked");
+        t.unlink("Linked", link);
+        assert!(!linked, "a link");
     }
 }

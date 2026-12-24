@@ -36,27 +36,19 @@ mod win_impl {
     use crate::guard;
     use crate::settings_reg;
     use shanjie_win_proto::ids::IDS;
+    use shanjie_win_proto::settings::{update_auto_check, SUBKEY_UPDATE, VAL_UPDATE_AUTO_CHECK};
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use windows::core::{w, PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
     use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
-    use windows::Win32::System::Registry::{RegQueryValueExW, HKEY, KEY_READ, REG_DWORD, REG_QWORD, REG_VALUE_TYPE};
+    use windows::Win32::System::Registry::{RegQueryValueExW, HKEY, KEY_READ, REG_QWORD, REG_VALUE_TYPE};
     use windows::Win32::System::Threading::{
         CreateProcessW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
     };
-
-    fn query_dword(key: HKEY, name: PCWSTR) -> Option<u32> {
-        let mut ty = REG_VALUE_TYPE::default();
-        let mut data = 0u32;
-        let mut cb = std::mem::size_of::<u32>() as u32;
-        // SAFETY: 4-byte out buffer and static NUL-terminated value name.
-        let rc = unsafe { RegQueryValueExW(key, name, None, Some(&mut ty), Some((&mut data as *mut u32).cast::<u8>()), Some(&mut cb)) };
-        (rc == ERROR_SUCCESS && ty == REG_DWORD && cb == 4).then_some(data)
-    }
 
     fn query_qword(key: HKEY, name: PCWSTR) -> Option<u64> {
         let mut ty = REG_VALUE_TYPE::default();
@@ -67,20 +59,22 @@ mod win_impl {
         (rc == ERROR_SUCCESS && ty == REG_QWORD && cb == 8).then_some(data)
     }
 
-    /// Reads `(auto_check, last_check_unix)` from `HKCU\<IDS.settings_key>\Update` without following symlinks.
+    /// Reads `(auto_check, last_check_unix)` from `HKCU\<IDS.settings_key>\Update` without following symlinks; what cannot be read is off
+    /// (`update_auto_check`).
     fn read_schedule_state() -> (bool, u64) {
-        let Ok(hkcu) = settings_reg::open_hkcu(KEY_READ) else {
-            return (true, 0);
-        };
-        let subkey = format!(r"{}\Update", IDS.settings_key);
-        let key = match settings_reg::open_path_nolink(hkcu.0, &subkey, KEY_READ) {
+        match settings_reg::open_hkcu(KEY_READ) {
+            Ok(hkcu) => read_schedule_state_under(hkcu.0, &format!(r"{}\{SUBKEY_UPDATE}", IDS.settings_key)),
+            Err(_) => (false, 0),
+        }
+    }
+
+    fn read_schedule_state_under(root: HKEY, subkey_path: &str) -> (bool, u64) {
+        let key = match settings_reg::open_path_nolink(root, subkey_path, KEY_READ) {
             Ok(k) => k,
-            Err(rc) if rc == ERROR_FILE_NOT_FOUND.0 || rc == ERROR_PATH_NOT_FOUND.0 => return (true, 0),
-            Err(_) => return (false, 0),
+            Err(rc) => return (update_auto_check(rc, 0), 0),
         };
-        let auto_check = query_dword(key.0, w!("UpdateAutoCheck")).map_or(true, |v| v != 0);
-        let last_check = query_qword(key.0, w!("UpdateLastCheck")).unwrap_or(0);
-        (auto_check, last_check)
+        let (rc, auto) = settings_reg::query_dword(key.0, VAL_UPDATE_AUTO_CHECK);
+        (update_auto_check(rc, auto), query_qword(key.0, w!("UpdateLastCheck")).unwrap_or(0))
     }
 
     fn now_unix() -> u64 {
@@ -183,6 +177,69 @@ mod win_impl {
                 }
             });
         });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows::Win32::System::Registry::{
+            RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW, RegSetValueExW, KEY_WRITE, REG_DWORD, REG_LINK, REG_OPEN_CREATE_OPTIONS, REG_OPTION_CREATE_LINK, REG_OPTION_VOLATILE, REG_SZ,
+        };
+
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain([0]).collect()
+        }
+
+        /// A value of the wrong type, and a key behind a link, never read as "switched on"; a missing key or value does.
+        #[test]
+        fn schedule_state_is_off_when_the_switch_cannot_be_read() {
+            let hkcu = settings_reg::open_hkcu(KEY_READ | KEY_WRITE).expect("RegOpenCurrentUser");
+            let rel = format!(r"Software\shanjie-host-sched-{}", std::process::id());
+            let link_rel = format!("{rel}-link");
+            assert_eq!(read_schedule_state_under(hkcu.0, &rel), (true, 0), "no key");
+
+            let create = |rel: &str, options: REG_OPEN_CREATE_OPTIONS| {
+                let w = wide(rel);
+                let mut h = HKEY::default();
+                // SAFETY: a volatile test key under the current user's HKCU, deleted below.
+                assert_eq!(unsafe { RegCreateKeyExW(hkcu.0, PCWSTR(w.as_ptr()), None, PCWSTR::null(), options, KEY_WRITE, None, &mut h, None) }, ERROR_SUCCESS);
+                settings_reg::RegKey(h)
+            };
+            let set = |key: &settings_reg::RegKey, name: PCWSTR, ty: REG_VALUE_TYPE, data: &[u8]| {
+                // SAFETY: a live key handle, a static name and the bytes as given.
+                assert_eq!(unsafe { RegSetValueExW(key.0, name, None, ty, Some(data)) }, ERROR_SUCCESS);
+            };
+            let key = create(&rel, REG_OPTION_VOLATILE);
+            let read = || read_schedule_state_under(hkcu.0, &rel);
+            assert_eq!(read(), (true, 0), "no value");
+            set(&key, w!("UpdateLastCheck"), REG_QWORD, &1_700_000_000u64.to_le_bytes());
+            set(&key, w!("UpdateAutoCheck"), REG_DWORD, &1u32.to_le_bytes());
+            assert_eq!(read(), (true, 1_700_000_000));
+
+            let sid = crate::token::sid_string(&crate::token::process_facts().expect("own token").user).expect("user sid");
+            let target: Vec<u8> = format!(r"\Registry\User\{sid}\{rel}").encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let link = create(&link_rel, REG_OPTION_VOLATILE | REG_OPTION_CREATE_LINK);
+            set(&link, w!("SymbolicLinkValue"), REG_LINK, &target);
+            let linked = read_schedule_state_under(hkcu.0, &link_rel);
+
+            let zero: Vec<u8> = wide("0").into_iter().flat_map(u16::to_le_bytes).collect();
+            set(&key, w!("UpdateAutoCheck"), REG_SZ, &zero);
+            let text = read();
+            set(&key, w!("UpdateLastCheck"), REG_DWORD, &1u32.to_le_bytes());
+            let short = read();
+            drop(key);
+            let (rel_w, link_w) = (wide(&rel), wide(&link_rel));
+            // SAFETY: the link's own value first, so that deleting it never follows it; then both test keys.
+            unsafe {
+                let _ = RegDeleteValueW(link.0, w!("SymbolicLinkValue"));
+                drop(link);
+                let _ = RegDeleteKeyW(hkcu.0, PCWSTR(link_w.as_ptr()));
+                let _ = RegDeleteTreeW(hkcu.0, PCWSTR(rel_w.as_ptr()));
+            }
+            assert_eq!(linked, (false, 0), "a link");
+            assert_eq!(text, (false, 1_700_000_000), "a switch that is text");
+            assert_eq!(short, (false, 0), "a time of another type");
+        }
     }
 }
 

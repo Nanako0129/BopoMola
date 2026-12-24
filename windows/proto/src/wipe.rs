@@ -346,4 +346,52 @@ mod tests {
         // A length no message has: the caller's code, after the four bytes of it.
         assert_eq!(read_frame(13, |buf| { buf.fill(0xFF); Ok(()) }), Err((13, 4)));
     }
+
+    #[test]
+    fn utf8_of_refuses_lone_surrogates_and_leaves_nothing_behind() {
+        let _w = Watch::new(&[MARK]);
+        assert!(utf8_of(&[0xD800]).is_none());
+        let mut broken = Zeroed::new(Vec::with_capacity(3));
+        broken.extend(MARK.encode_utf16());
+        broken.push(0xD800);
+        assert!(utf8_of(&broken).is_none());
+        drop(broken);
+        assert_eq!(freed::seen(), 0, "what was converted before the lone surrogate is zeroed");
+        assert!(utf8_of(&[]).is_some_and(|v| v.is_empty()));
+        let faces = utf16_of(&"\u{1F600}".repeat(128));
+        let v = utf8_of(&faces).unwrap();
+        assert!(v.len() == 512 && v.capacity() > v.len(), "room for a NUL");
+    }
+
+    /// The conversion says what the standard library says, in the one allocation it starts with.
+    #[test]
+    fn utf8_of_agrees_with_the_standard_conversion() {
+        use crate::tests::{Rng, Round};
+        const SEED: u64 = 0x2FFD_72DB_D01A_DFB7;
+        const UNITS: [u16; 9] = [0x41, 0x7F, 0x80, 0x7FF, 0x800, 0x4E00, 0xFFFF, 0xD83D, 0xDE00];
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let (mut whole, mut refused) = (0, 0);
+        for i in 0..100_000 {
+            at.1 = i;
+            let mut s: Vec<u16> = Vec::new();
+            for _ in 0..r.below(12) {
+                match r.below(16) {
+                    0 => s.push(r.next() as u16),
+                    1 => s.push(UNITS[r.below(UNITS.len())]),
+                    2..=5 => s.extend([0xD83D, 0xDE00]),
+                    _ => s.push(UNITS[r.below(7)]),
+                }
+            }
+            let got = utf8_of(&s);
+            assert!(got.as_ref().map(|v| v.to_vec()) == String::from_utf16(&s).ok().map(String::into_bytes));
+            match got {
+                Some(v) => {
+                    assert!(v.len() < v.capacity() && v.capacity() == s.len() * 3 + 1, "one allocation, with room for a NUL");
+                    whole += 1;
+                }
+                None => refused += 1,
+            }
+        }
+        assert!(whole > 20_000 && refused > 5_000, "{whole} whole, {refused} refused");
+    }
 }

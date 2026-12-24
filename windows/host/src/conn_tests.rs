@@ -1165,3 +1165,19 @@ fn settings_that_do_not_apply_are_a_core_error_and_the_next_key_works() {
         check(!a.press(kind(ESC)).core_error, "and it stays so");
     }
 }
+
+/// A client that connects and says nothing, or stops in the middle of its `Hello`, is let go after a second, without an answer.
+#[test]
+fn a_client_that_does_not_say_hello_is_let_go() {
+    for sent in [0usize, 3] {
+        let mut a = App::dial(WireVer::V19, Plan::default());
+        let start = Instant::now();
+        let hello = a.frame(&ClientMsg::Hello { build_hash: 7, pid: 1, tid: 2, app_id: w("notepad.exe") });
+        if sent > 0 {
+            a.raw(hello[..sent].to_vec());
+        }
+        check(a.is_over(), "no answer");
+        let took = start.elapsed();
+        check(took >= Duration::from_millis(900) && took < Duration::from_secs(5), "about a second");
+    }
+}
