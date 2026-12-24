@@ -421,6 +421,50 @@ fn a_run_that_ends_in_the_send_keeps_the_correction() {
     assert!(corrections >= 24, "premise: the semantic correction changed {corrections} of 32");
 }
 
+/// The mark the backtick opens (key scheme 1) goes in and out with one Enter too.
+#[test]
+fn an_open_backtick_that_ends_in_the_send_keeps_the_correction() {
+    let mut e = engine(true);
+    e.set_key_scheme(1).unwrap();
+    let mut corrections = 0;
+    for first in [10, 22, 25, 34] {
+        for shift in [0, MOD_SHIFT] {
+            e.reset(ResetMode::Discard);
+            let (shown, plain) = corrected(&mut e, &material(first, 24, first + 1));
+            corrections += usize::from(shown != plain);
+            assert_eq!(e.key(Key::ch('`', 0)).unwrap().preedit, format!("{shown}`"), "premise, row {first}");
+            assert_eq!(e.key(Key { modifiers: shift, ..k(KeyKind::Enter) }).unwrap().commit, format!("{shown}`"), "row {first}");
+        }
+    }
+    assert!(corrections >= 6, "premise: the semantic correction changed {corrections} of 8");
+}
+
+/// Digits typed in front of other text go out in one piece, before that text, however many of them there are past the limit.
+#[test]
+fn digits_in_the_middle_stay_whole_at_the_limit() {
+    let mut e = engine(false);
+    e.set_english(true).unwrap();
+    for units in [MAX_SYLLABLES - 4, MAX_SYLLABLES - 3, MAX_SYLLABLES - 2, MAX_SYLLABLES - 1] {
+        for scheme in 0..3 {
+            e.reset(ResetMode::Discard);
+            e.set_key_scheme(scheme).unwrap();
+            for _ in 0..units {
+                assert!(syllable(&mut e, "ㄋㄧˇ").commit.is_empty(), "premise: {units} units are not sent");
+            }
+            for _ in 0..3 {
+                e.key(k(KeyKind::Left)).unwrap();
+            }
+            for c in "2026".chars() {
+                assert!(e.key(Key::ch(c, 0)).unwrap().commit.is_empty(), "premise: the digits are not settled yet");
+            }
+            let o = e.key(k(KeyKind::Enter)).unwrap();
+            let ni = |n: usize| "你".repeat(n);
+            assert_eq!(o.commit, format!("{}2026{}", ni(units - 3), ni(3)), "{units} units, scheme {scheme}");
+            assert!(o.preedit.is_empty());
+        }
+    }
+}
+
 /// The same for the digits a setting flushes: no key, so no key's snapshot.
 #[test]
 fn a_setting_that_makes_several_units_sends_what_is_shown() {

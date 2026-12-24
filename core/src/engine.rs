@@ -6569,7 +6569,6 @@ impl Engine {
     /// that reaches `MAX_SYLLABLES` sent, if it did. The token of a run a revert opened carries the Chinese item of its characters
     /// (docs/spec/english-mixed.md §3.3).
     fn end_run(&mut self) -> Result<String, EngineError> {
-        self.keep_shown(); // the caller may send next
         self.clear_pred(); // docs/spec/prediction.md §3.5: the run's row goes with the run, whoever ends it (a key, a setting)
         let word = self.take_run_shown();
         // docs/spec/english-mixed.md §4.4: the token shows the word's writing; a run typed in the ASCII state stays as typed.
@@ -7443,7 +7442,7 @@ impl Engine {
 
     /// docs/spec/keys-and-composition.md §7.1: put the text shown before the key (`self.cap`) back into `path` and `display`. A key can make units and send
     /// within one call (Enter ends an English run or the digits first; the unit that reaches `MAX_SYLLABLES`), and the decodes it makes on the way know
-    /// nothing of what the semantic correction had chosen. The key's own units, and a word the user fixed, are as decoded now; so is a word shown
+    /// nothing of what the semantic correction had chosen. The key's own units, and a word the user picked, are as decoded now; so is a word shown
     /// before that one word of this decode covers whole together with a unit of the key (§6.4). Every other unit shows what it showed: a unit
     /// has its own characters (`token_width`), so this holds for a word no reading accounts for (fuzzy input) and for one a mark cuts, neither of
     /// which can be fixed. The words and their text only: `path` is left for the learning of the commit.
@@ -7479,13 +7478,19 @@ impl Engine {
         for w in &self.path {
             let (a, b) = (at, at + w.syllables);
             at = b;
-            let user = self.fixed.iter().any(|f| !f.frozen && f.start == a && f.end == b);
+            let user = !self.is_punct(a) && self.fixed.iter().any(|f| !f.frozen && f.start == a && f.end == b);
             if user || (a < now - tail && head < b) {
                 for i in a..b {
                     if shown[i].as_ref().is_some_and(|&(x, y, _)| user || (a <= x && y <= b)) {
                         shown[i] = None;
                     }
                 }
+            }
+        }
+        // The writing of an English token goes with the word behind it (docs/spec/english-mixed.md §4.4, §5.7: `t` and 恤 are T恤).
+        for i in (0..now.saturating_sub(1)).filter(|&i| self.is_punct(i)) {
+            if shown[i + 1].is_none() {
+                shown[i] = None;
             }
         }
         let mut path: Vec<PathWord> = Vec::with_capacity(self.path.len());
@@ -12508,7 +12513,7 @@ impl Engine {
     fn insert_half_punct(&mut self, p: char) -> Result<Output, EngineError> {
         self.clear_pend();
         self.cands = None;
-        self.insert_token_inner(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None, true)
+        self.insert_token_inner(format!("{PUNCT_PREFIX}{p}"), Some(p.to_string()), None, true, false)
     }
 
     /// Unified symbol validation shared with `windows/proto` (`WIN-PUNCT-KEYPAD-1` §2.3, `[F5]`):
@@ -12627,7 +12632,6 @@ impl Engine {
             }
             return Ok(o);
         }
-        self.cap_snapshot();
         let Some(c) = &self.cands else {
             // docs/spec/prediction.md §12.4 (catch-up point 2): with the window closed the click reads the row, so an owed row is computed first.
             let owed = self.pred_owed;
@@ -12642,6 +12646,7 @@ impl Engine {
             self.last_short = None;
             self.last_auto = None;
             self.pred_dirty = false;
+            self.cap_snapshot(); // only now that the click picks something: nothing else takes it
             let mut r = self.choose_pred(index).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
             self.mixed_sweep();
             if let Ok(o) = &r {
@@ -12672,6 +12677,7 @@ impl Engine {
             return Ok(Some(o));
         }
         self.pred_dirty = false;
+        self.cap_snapshot();
         // The frozen head (composition-cap) is part of the pick, before the row is recomputed from the path.
         let mut r = self.choose(first + index).and_then(|()| self.chosen()).and_then(|mut o| self.cap_after(&mut o).map(|()| o));
         self.mixed_sweep();
@@ -12795,10 +12801,12 @@ impl Engine {
     /// Insert one token (a syllable, or punctuation with its fixed word) at the cursor, shift the
     /// fixed words on its right, recompute; at MAX_SYLLABLES tokens commit everything (docs/spec/keys-and-composition.md §8.2).
     fn insert_token(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>) -> Result<Output, EngineError> {
-        self.insert_token_inner(reading, fixed_word, zh, false)
+        self.insert_token_inner(reading, fixed_word, zh, false, false)
     }
 
-    fn insert_token_inner(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>, from_half_punct: bool) -> Result<Output, EngineError> {
+    /// `more`: the caller puts another one behind it at once (the digits of one run), so this one does not send.
+    fn insert_token_inner(&mut self, reading: String, fixed_word: Option<String>, zh: Option<String>, from_half_punct: bool, more: bool) -> Result<Output, EngineError> {
+        self.keep_shown(); // the call may send further on, whoever made it: a key, a setting, `reset`
         // docs/spec/keys-and-composition.md §6.5: a newly typed syllable frees the pieces a deletion split off, before anything decodes.
         // Punctuation, English tokens and spaces are not syllables and leave them.
         if fixed_word.is_none() {
@@ -12827,7 +12835,7 @@ impl Engine {
         }
         self.cursor += 1;
         self.release_frozen(c, &excluded)?;
-        if self.syls.len() >= MAX_SYLLABLES {
+        if self.syls.len() >= MAX_SYLLABLES && !more {
             let commit = self.take_commit();
             return Ok(self.view(true, commit));
         }

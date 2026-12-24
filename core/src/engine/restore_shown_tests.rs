@@ -45,6 +45,9 @@ fn what_was_shown_goes_back() {
         Case { what: "a pick that changes no syllable", before: ("a b", "很名"), now: ("a b", "狠 明"), cursor: 2, user: Some((1, 2)), want: "很 明" },
         Case { what: "two units", before: ("a b", "程式"), now: ("a b _punct_Ab _punct_，", "城市 Ab ，"), cursor: 4, user: None, want: "程式 Ab ，" },
         Case { what: "an unfinished word turned into digits", before: ("a b", "好 吧"), now: ("a _punct_8 _punct_1", "號 8 1"), cursor: 3, user: None, want: "好 8 1" },
+        Case { what: "a mixed word the correction had taken apart", before: ("_punct_a b c d", "a 面試 是"), now: ("_punct_a b c d _punct_2", "A 面試 事 2"), cursor: 5, user: None, want: "a 面試 是 2" },
+        Case { what: "a mixed word only the correction had", before: ("_punct_p b c", "P 圖 全"), now: ("_punct_p b c _punct_2", "p 圖 權 2"), cursor: 4, user: None, want: "P 圖 全 2" },
+        Case { what: "a token that becomes a part of a mixed word", before: ("_punct_t", "t"), now: ("_punct_t b", "T 恤"), cursor: 2, user: None, want: "T 恤" },
     ];
     for c in cases {
         let (syls, path) = words(c.before.0, c.before.1);
@@ -78,5 +81,71 @@ fn what_was_shown_goes_back() {
         assert_eq!(e.path.iter().map(|w| w.syllables).sum::<usize>(), e.syls.len(), "{}: every unit once", c.what);
         assert_eq!(e.display, c.want.replace(' ', ""), "{}", c.what);
         e.clear_all();
+    }
+}
+
+/// No call leaves what it kept (`CapSnap` holds the text shown): not one that picks nothing, not a setting, not a send. A later `reset` would take it
+/// for what is shown.
+#[test]
+fn no_call_leaves_what_it_kept() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut e = Engine::new(&dir.join("data/lexicon"), Layout::Standard).unwrap();
+    e.load_lm(&dir.join("data/lm/bigram.sjlm")).unwrap();
+    let ch = |c| Key::ch(c, 0);
+    type Call = (&'static str, fn(&mut Engine));
+    let calls: [Call; 14] = [
+        ("a key", |e| drop(e.key(Key::ch('s', 0)).unwrap())),
+        ("a click on nothing", |e| assert!(e.pick(usize::MAX).unwrap().is_none())),
+        ("a click on nothing, in the window", |e| {
+            e.key(Key::new(KeyKind::Down)).unwrap();
+            assert!(e.cands.is_some() && e.pick(usize::MAX).unwrap().is_none(), "premise: an open window");
+        }),
+        ("a click in the window", |e| {
+            e.key(Key::new(KeyKind::Down)).unwrap();
+            assert!(e.pick(0).unwrap().is_some());
+        }),
+        ("a symbol", |e| drop(e.insert_symbol("！").unwrap().unwrap())),
+        ("the ASCII state", |e| drop(e.set_ascii(true).unwrap())),
+        ("the ASCII state, digits open", |e| {
+            e.key(Key::ch('2', 0)).unwrap();
+            e.set_ascii(true).unwrap();
+        }),
+        ("English off, a run open", |e| {
+            e.key(Key::ch('A', MOD_SHIFT)).unwrap();
+            assert!(!e.run.is_empty(), "premise: a run");
+            e.set_english(false).unwrap();
+        }),
+        ("English off, digits open", |e| {
+            e.key(Key::ch('2', 0)).unwrap();
+            e.set_english(false).unwrap();
+        }),
+        ("abbreviations on, a run open", |e| {
+            e.key(Key::ch('A', MOD_SHIFT)).unwrap();
+            e.set_abbreviation(true).unwrap();
+        }),
+        ("Enter", |e| drop(e.key(Key::new(KeyKind::Enter)).unwrap())),
+        ("Enter, a run open", |e| {
+            e.key(Key::ch('A', MOD_SHIFT)).unwrap();
+            e.key(Key::new(KeyKind::Enter)).unwrap();
+        }),
+        ("reset, digits open", |e| {
+            e.key(Key::ch('2', 0)).unwrap();
+            e.reset(ResetMode::Commit);
+        }),
+        ("Esc", |e| drop(e.key(Key::new(KeyKind::Esc)).unwrap())),
+    ];
+    for units in [3, 60] {
+        for (what, call) in calls {
+            e.reset(ResetMode::Discard);
+            e.set_ascii(false).unwrap();
+            e.set_abbreviation(false).unwrap();
+            e.set_english(true).unwrap();
+            for key in std::iter::repeat_n([ch('s'), ch('u'), ch('3')], units).flatten() {
+                e.key(key).unwrap();
+            }
+            assert_eq!(e.syls.len(), units, "premise");
+            call(&mut e);
+            assert!(e.cap.is_none(), "{what}, {units} units");
+        }
     }
 }

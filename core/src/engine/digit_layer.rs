@@ -343,7 +343,8 @@ impl Engine {
         (group > 0).then(|| self.history_of(st, &self.text_before(self.cursor - group)))
     }
 
-    /// The keys as digit tokens at the cursor, one unit each. Returns what a unit that reaches `MAX_SYLLABLES` sent, if it did. The previous key's tail is not part
+    /// The keys as digit tokens at the cursor, one unit each; they go out together, so a number typed in front of other text stays whole when it
+    /// reaches `MAX_SYLLABLES`. Returns what was sent then. The previous key's tail is not part
     /// of that commit (`take_commit` sends what `shown` shows, unfinished symbols included): it is dropped first, and every caller sets
     /// the tail it wants after this call (`set_pend_from`, `clear_pend`, or `apply_pred_at` which clears it).
     fn emit_tokens(&mut self, keys: &[char]) -> Result<String, EngineError> {
@@ -351,9 +352,9 @@ impl Engine {
             self.clear_pend();
         }
         let mut commit = String::new();
-        for &k in keys {
+        for (i, &k) in keys.iter().enumerate() {
             self.d_emitted += 1;
-            commit.push_str(&self.insert_token(token_reading(k), Some(k.to_string()), None)?.commit);
+            commit.push_str(&self.insert_token_inner(token_reading(k), Some(k.to_string()), None, false, i + 1 < keys.len())?.commit);
         }
         Ok(commit)
     }
@@ -401,7 +402,6 @@ impl Engine {
         self.last_digits = None; // docs/spec/english-mixed.md §7.7: the other reading of a syllable that closed goes with a setting that ends the feature
         self.reread = None;
         let Some(run) = self.drun.take() else { return Ok((String::new(), false)) };
-        self.keep_shown(); // the caller may send next
         let m = if by_screen { run.m.min(run.buf.len()) } else { run.buf.len() };
         let commit = self.emit_tokens(&run.buf[..m])?;
         self.d_shown = run.emitted.len() + m;
