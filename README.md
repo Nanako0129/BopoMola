@@ -38,7 +38,7 @@
 
 **善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 14（Sonoma）以上（Apple 晶片）、Windows 10 22H2／Windows 11（x64 與 ARM64，皆支援 32 位元程式）與 Linux（Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45、Arch Linux，x86_64 與 ARM64，支援 IBus 與 fcitx5），內建標準注音、倚天鍵盤、雙拼與無聲調連續漢語拼音四種鍵盤排列，所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。v1.3.1 在 macOS 打字中，輸入法程序的整個 RSS 尖峰約 `115 MiB`（活動監視器 `phys_footprint` 約 `58 MiB`），停手 100 秒後 RSS 約 `91 MiB`（`phys_footprint` 約 `44`–`46 MiB`；預設記憶體優先，在 Apple 晶片的 macOS 虛擬機量真 App）；其餘平台為 v1.3.0 實測：Windows 的背景程式打完字當下工作集約 `26 MiB`（私有提交約 `80 MiB`），停手後私有提交約 `29 MiB`，Linux 的引擎程序打字中 RSS 中位數約 `48 MiB`、停手後約 `36 MiB`（都在 x64 虛擬機量），只算引擎、不含介面的話，在 Apple M1 實機打字後 RSS 約 `61 MiB`（v1.2.2 約 `286 MiB`）；開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；延遲改用更貼近實際打字的量法，各版本重新量測中；詳細方法與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
 
-> **三平台皆具官方簽章與公證**：**macOS** 應用程式與安裝程式皆經 Apple Developer ID 數位簽章、通過 Apple 公證並附帶公證票據（Notarized & stapled），內建更新驗證 EdDSA 簽章；**Windows**（v1.3.0 起）所有安裝程式、MSI 與程式檔皆具 Authenticode 數位簽章（發行者 `Open Source Developer Tsung-Han Tsai`），更新檢查清單亦附 EdDSA 簽章；**Linux** 官方 APT／DNF／pacman 套件庫、AUR `bopomola-bin` 與手動下載校驗檔以離線 Ed25519 GPG 主金鑰認證的簽章子金鑰簽章。詳細驗證方式見下方[安裝](#安裝)。
+> **三平台皆具官方簽章與公證**：**macOS** 應用程式與安裝程式皆經 Apple Developer ID 數位簽章、通過 Apple 公證並附帶公證票據（Notarized & stapled），內建更新驗證 EdDSA 簽章；**Windows**（v1.3.0 起）所有安裝程式、MSI 與程式檔皆具 Authenticode 數位簽章（發行者 `Open Source Developer Tsung-Han Tsai`），更新檢查清單亦附 EdDSA 簽章；**Linux** 官方 APT／DNF／pacman 套件庫與手動下載校驗檔以離線 Ed25519 GPG 主金鑰認證的簽章子金鑰簽章。詳細驗證方式見下方[安裝](#安裝)。
 
 ---
 
@@ -256,11 +256,11 @@ sudo pacman -Syu bopomola-engine bopomola-settings
 # sudo pacman -S bopomola-fcitx5
 ```
 
-亦提供官方 AUR 套件 `bopomola-bin`（`bopomola-engine-bin`、`bopomola-settings-bin`、`bopomola-fcitx5-bin`、`bopomola-data-bin`，以同一把主指紋 `4B8BB98026FF13EF7843713890B6CBC9051F9E24` 驗證官方 GitHub Releases 產物；與 `[bopomola]` 套件庫版本互為替代，擇一使用）。
+官方 AUR 四拆套件 `bopomola-bin` 的建置與驗簽管線亦已備妥，因 AUR 目前暫停新帳號註冊而暫緩上架，現階段請直接使用上方官方簽章 `[bopomola]` pacman 套件庫。
 
 **手動下載（GitHub Releases）**：亦可從 [Releases 的 Latest](https://github.com/Nanako0129/BopoMola/releases/latest) 下載對應發行版與架構的 `bopomola-<版本>-linux-<發行版>-<架構>.tar.gz`、共用 `bopomola-data` 套件與 `bopomola-linux-<版本>-SHA256SUMS{,.asc}`，並以上述同一把公鑰驗證後安裝。裝好後重新登入桌面（或執行 `ibus restart`），在 GNOME「設定 → 鍵盤 → 輸入來源」或 fcitx5 設定工具加入善解輸入法，從應用程式啟動器開啟「善解設定」（Ubuntu／Debian／Fedora 為 `/usr/libexec/bopomola/bopomola-settings`，Arch Linux 為 `/usr/lib/bopomola/bopomola-settings`）。
 
-**官方版本只從這裡發佈**：這個 repo 的 Releases、官方 Linux 套件庫 https://pkg.bopomola.dev 、官方 AUR `bopomola-bin`、Homebrew 的 `nanako0129/tap/bopomola` 與 https://bopomola.dev 。
+**官方版本只從這裡發佈**：這個 repo 的 Releases、官方 Linux 套件庫 https://pkg.bopomola.dev 、Homebrew 的 `nanako0129/tap/bopomola` 與 https://bopomola.dev 。
 
 ---
 

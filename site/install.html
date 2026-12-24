@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>善解注音輸入法下載｜Mac、Windows 11、Linux 安裝教學</title>
-<meta name="description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（pacman／AUR）官方簽章套件庫。">
+<meta name="description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（pacman）官方簽章套件庫。">
 <meta property="og:title" content="善解注音輸入法下載｜Mac、Windows 11、Linux 安裝教學">
-<meta property="og:description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（pacman／AUR）官方簽章套件庫。">
+<meta property="og:description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（pacman）官方簽章套件庫。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://bopomola.dev/install">
 <meta property="og:site_name" content="善解輸入法">
@@ -17,7 +17,7 @@
 <meta property="og:image:alt" content="善解輸入法（BopoMola）：朱紅「解」字印章與海藍曼波魚副識別，標語「善解，所以選對。」支援 macOS 與 Windows（注音、雙拼、漢語拼音）">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="善解注音輸入法下載｜Mac、Windows 11、Linux 安裝教學">
-<meta name="twitter:description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（pacman／AUR）官方簽章套件庫。">
+<meta name="twitter:description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（pacman）官方簽章套件庫。">
 <meta name="twitter:image" content="https://bopomola.dev/og.png?v=4">
 <link rel="canonical" href="https://bopomola.dev/install">
 <meta name="theme-color" content="#FCFBF8" media="(prefers-color-scheme: light)">
@@ -88,7 +88,7 @@
       <li><a href="#uninstall">解除安裝（macOS）</a></li>
       <li><a href="#windows">Windows 版</a></li>
       <li><a href="#linux">Linux 版（APT／DNF／Arch）</a></li>
-      <li><a href="#linux-arch">Arch Linux（pacman／AUR）</a></li>
+      <li><a href="#linux-arch">Arch Linux（pacman）</a></li>
       <li><a href="#linux-first-use">Linux 首次使用與手動下載</a></li>
     </ul>
   </nav>
@@ -121,7 +121,7 @@
           <li><a href="#linux" data-platform-group="linux">Linux 套件庫與驗證</a></li>
           <li><a href="#linux-apt" data-platform-group="linux">Ubuntu／Debian（APT）</a></li>
           <li><a href="#linux-dnf" data-platform-group="linux">Fedora 44／45（DNF）</a></li>
-          <li><a href="#linux-arch" data-platform-group="linux">Arch Linux（pacman／AUR）</a></li>
+          <li><a href="#linux-arch" data-platform-group="linux">Arch Linux（pacman）</a></li>
           <li><a href="#linux-first-use" data-platform-group="linux">首次使用與手動下載</a></li>
         </ul>
       </div>
@@ -235,7 +235,7 @@
       <h2 id="linux">Linux 版（Ubuntu／Debian／Fedora／Arch Linux）</h2>
       <div class="platform-meta">
         <span>Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45、Arch Linux（<code>x86_64</code> 與 <code>arm64</code>／<code>aarch64</code>）· IBus（GNOME）與 fcitx5（KDE Plasma 等）</span>
-        <span><span class="platform-trust-ok" aria-hidden="true">✓</span> 官方套件庫 <code>https://pkg.bopomola.dev</code>（離線 Ed25519 GPG 主金鑰認證子金鑰簽章）＋ 官方 AUR <code>bopomola-bin</code></span>
+        <span><span class="platform-trust-ok" aria-hidden="true">✓</span> 官方套件庫 <code>https://pkg.bopomola.dev</code>（離線 Ed25519 GPG 主金鑰認證子金鑰簽章）</span>
       </div>
       <div class="fingerprint-box">
         官方簽章公鑰主指紋（設定套件庫前請核對）：<br>
@@ -303,8 +303,8 @@ case "${XDG_DATA_HOME:-}" in /*) d="$XDG_DATA_HOME" ;; *) d="$HOME/.local/share"
 case "${XDG_CACHE_HOME:-}" in /*) k="$XDG_CACHE_HOME" ;; *) k="$HOME/.cache" ;; esac
 for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done</code></pre>
 
-      <h3 id="linux-arch">Arch Linux（官方 pacman 套件庫／AUR <code>bopomola-bin</code>）</h3>
-      <p><strong>方式一：官方簽章 pacman 套件庫（推薦，支援 <code>x86_64</code> 與 Arch Linux ARM <code>aarch64</code>）</strong></p>
+      <h3 id="linux-arch">Arch Linux（官方 pacman 套件庫）</h3>
+      <p><strong>官方簽章 pacman 套件庫（推薦，支援 <code>x86_64</code> 與 Arch Linux ARM <code>aarch64</code>）</strong></p>
       <p>1. 下載官方簽章公鑰至暫存檔，核對主指紋（須為 <code>4B8BB98026FF13EF7843713890B6CBC9051F9E24</code>）通過後再匯入並於本機簽署信任（不透過遠端金鑰伺服器）：</p>
       <pre><code>tmp="$(mktemp)"
 curl -fsSL https://pkg.bopomola.dev/gpg.asc -o "$tmp" &amp;&amp;
@@ -333,17 +333,7 @@ case "${XDG_CONFIG_HOME:-}" in /*) c="$XDG_CONFIG_HOME" ;; *) c="$HOME/.config" 
 case "${XDG_DATA_HOME:-}" in /*) d="$XDG_DATA_HOME" ;; *) d="$HOME/.local/share" ;; esac
 case "${XDG_CACHE_HOME:-}" in /*) k="$XDG_CACHE_HOME" ;; *) k="$HOME/.cache" ;; esac
 for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done</code></pre>
-      <p><strong>方式二：官方 AUR 套件 <code>bopomola-bin</code></strong>（四拆：<code>bopomola-engine-bin</code>、<code>bopomola-settings-bin</code>、<code>bopomola-fcitx5-bin</code>、<code>bopomola-data-bin</code>，直接封裝官方 GitHub Releases 產物並以 <code>validpgpkeys=('4B8BB98026FF13EF7843713890B6CBC9051F9E24')</code> 驗簽）：先將官方公鑰核對指紋後匯入個人 GPG 金鑰環，再以慣用 AUR 工具或 <code>makepkg -si</code> 安裝（與官方 <code>[bopomola]</code> 套件庫版本互為替代，請擇一使用）：</p>
-      <pre><code>tmp="$(mktemp)"
-curl -fsSL https://pkg.bopomola.dev/gpg.asc -o "$tmp" &amp;&amp;
-  gpg --show-keys --with-fingerprint "$tmp" &amp;&amp;
-  keys="$(gpg --batch --show-keys --with-colons --with-fingerprint "$tmp")" &amp;&amp;
-  printf '%s\n' "$keys" | awk -F: '$1=="sec"||$1=="ssb"{bad=1} $1=="pub"{p++; want=1} $1=="fpr"&amp;&amp;want{f=$10; want=0} END{exit !(p==1 &amp;&amp; !bad &amp;&amp; f=="4B8BB98026FF13EF7843713890B6CBC9051F9E24")}' &amp;&amp;
-  gpg --import "$tmp"
-rm -f "$tmp"
-# 之後以 AUR 工具（例如 yay／paru）或手動 git clone https://aur.archlinux.org/bopomola-bin.git 安裝：
-# yay -S bopomola-engine-bin bopomola-settings-bin
-# 若使用 fcitx5：yay -S bopomola-fcitx5-bin</code></pre>
+      <p><strong>AUR（<code>bopomola-bin</code>）狀態</strong>：官方 AUR 四拆套件建置與驗簽管線已備妥，因 AUR 目前暫停新帳號註冊，暫緩上架；待 AUR 恢復註冊後會另行公告，現階段請使用上方官方簽章 <code>[bopomola]</code> pacman 套件庫或下方 GitHub Releases 手動下載。</p>
 
       <h3 id="linux-first-use">第一次使用與手動下載（Linux）</h3>
       <ul>

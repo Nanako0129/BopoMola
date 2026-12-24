@@ -42,7 +42,7 @@ On every keystroke, BopoMola decodes the entire sentence locally using text alre
 
 Try it in your browser at [bopomola.dev/try](https://bopomola.dev/try), or visit [bopomola.dev](https://bopomola.dev) for guides and documentation.
 
-> **Signed & notarized on all three platforms:** The **macOS** app and installer are signed with Apple Developer ID, Apple-notarized, and stapled, with EdDSA-verified Sparkle updates; **Windows** (from v1.3.0) installers, MSI packages, and binaries carry Authenticode signatures (verified publisher `Open Source Developer Tsung-Han Tsai`) with an EdDSA-signed update manifest; **Linux** official APT/DNF/pacman repositories, AUR `bopomola-bin`, and release checksums are signed by a subkey certified by an offline Ed25519 GPG primary key. See [Installation](#installation) below for verification details.
+> **Signed & notarized on all three platforms:** The **macOS** app and installer are signed with Apple Developer ID, Apple-notarized, and stapled, with EdDSA-verified Sparkle updates; **Windows** (from v1.3.0) installers, MSI packages, and binaries carry Authenticode signatures (verified publisher `Open Source Developer Tsung-Han Tsai`) with an EdDSA-signed update manifest; **Linux** official APT/DNF/pacman repositories and release checksums are signed by a subkey certified by an offline Ed25519 GPG primary key. See [Installation](#installation) below for verification details.
 
 ---
 
@@ -256,7 +256,7 @@ case "${XDG_CACHE_HOME:-}" in /*) k="$XDG_CACHE_HOME" ;; *) k="$HOME/.cache" ;; 
 for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done
 ```
 
-**Arch Linux (official pacman repository & AUR `bopomola-bin`)**:
+**Arch Linux (official pacman repository)**:
 
 ```sh
 # 1. Download the signing key to a temp file, verify primary fingerprint 4B8BB98026FF13EF7843713890B6CBC9051F9E24, then locally sign it in pacman's keyring
@@ -282,7 +282,7 @@ sudo pacman -Syu bopomola-engine bopomola-settings
 # sudo pacman -S bopomola-fcitx5
 ```
 
-Official AUR split packages are also published under `bopomola-bin` (`bopomola-engine-bin`, `bopomola-settings-bin`, `bopomola-fcitx5-bin`, `bopomola-data-bin`), verifying GitHub Release assets against `validpgpkeys=('4B8BB98026FF13EF7843713890B6CBC9051F9E24')`. Choose either the `[bopomola]` repository or AUR `bopomola-bin`.
+Official AUR split packaging (`bopomola-bin`) is verified in CI but temporarily paused while `aur.archlinux.org` has new account registration closed; use the official signed `[bopomola]` pacman repository above in the meantime.
 
 **Manual download & first use**: Release tarballs (`bopomola-<version>-linux-<distro>-<arch>.tar.gz`), shared `bopomola-data` packages (`.deb`, `.noarch.rpm`, or `-any.pkg.tar.zst`), and `bopomola-linux-<version>-SHA256SUMS{,.asc}` are also published on [GitHub Releases](https://github.com/Nanako0129/BopoMola/releases/latest) and can be verified with the same public key. After installing, log out and back in (or run `ibus restart`), add BopoMola in GNOME **Settings → Keyboard → Input Sources** or fcitx5 configuration, and open BopoMola Settings (`善解設定`) from the app launcher or `/usr/libexec/bopomola/bopomola-settings` (`/usr/lib/bopomola/bopomola-settings` on Arch Linux).
 
@@ -294,7 +294,6 @@ Official builds are distributed only through:
 
 - This GitHub repository's [Releases](https://github.com/Nanako0129/BopoMola/releases/latest)
 - Official Linux APT/DNF/pacman repository at [pkg.bopomola.dev](https://pkg.bopomola.dev)
-- Official AUR package base `bopomola-bin` on `aur.archlinux.org`
 - Homebrew cask `nanako0129/tap/bopomola`
 - [bopomola.dev](https://bopomola.dev)
 

@@ -1189,10 +1189,13 @@ jobs:
             [ -n "${!v}" ] || { echo "error: $v is empty in the release Environment" >&2; exit 1; }
           done
 
-      - name: Require the AUR deploy key
+      - name: Check AUR deploy key
         env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-        run: '[ -n "$AUR_SSH_KEY" ] || { echo "error: AUR_SSH_KEY is empty in the release Environment" >&2; exit 1; }'
+        run: |
+          if [ -z "${AUR_SSH_KEY:-}" ]; then
+            echo "::notice::AUR_SSH_KEY is unset in the release Environment; AUR bopomola-bin push will be skipped (Arch Linux official pacman repo on pkg.bopomola.dev still publishes)."
+          fi
 
       # For scripts/render-cask.sh and its template, packaging/linux/*, and the release notes.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -1676,7 +1679,8 @@ jobs:
             --expected-keyring packaging/linux/bopomola-archive-keyring.asc \
             --github-output "$GITHUB_OUTPUT"
 
-      # Disjoint step-scoped AUR push (F-AUR-03): fail-closed on empty AUR_SSH_KEY or 0.0.0, hard-pinned
+      # Disjoint step-scoped AUR push (F-AUR-03): skips with a notice when AUR_SSH_KEY is unset in the release
+      # Environment (e.g., while AUR new-account registration is paused); when set, fail-closed on 0.0.0, hard-pinned
       # aur.archlinux.org Ed25519 host key + StrictHostKeyChecking=yes, numeric SemVer monotonic guard without
       # sourcing remote PKGBUILD, git checkout -B master + git push origin HEAD:refs/heads/master (NEVER --force).
       - name: Push AUR bopomola-bin
@@ -1685,7 +1689,10 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          [ -n "${AUR_SSH_KEY:-}" ] || { echo "error: AUR_SSH_KEY is empty" >&2; exit 1; }
+          if [ -z "${AUR_SSH_KEY:-}" ]; then
+            echo "::notice::AUR_SSH_KEY is empty in the release Environment; skipping AUR bopomola-bin push."
+            exit 0
+          fi
           [ "$VERSION" != "0.0.0" ] || { echo "error: refusing to push dry-run version 0.0.0 to AUR" >&2; exit 1; }
           KEY="$RUNNER_TEMP/aur_ssh_key"
           KNOWN_HOSTS="$RUNNER_TEMP/known_hosts_aur"
