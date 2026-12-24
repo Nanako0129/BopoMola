@@ -2096,10 +2096,14 @@ jobs:
       # (docs/spec/install-and-update.md §10.2), hence the timeout.
       - name: "Step 3: container migration (shipping ID), and no list, no move"
         timeout-minutes: 10
+        env:
+          SHANJIE_EPHEMERAL_RUNNER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER != '' && '1' || '' }}
         run: scripts/test-sandbox-migration.sh "build/善解輸入法.app" "build/nomanifest/善解（開發版）.app"
 
       - name: "Step 4: the migration test refuses outside CI and with a temporary HOME"
         shell: bash
+        env:
+          SHANJIE_EPHEMERAL_RUNNER: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER != '' && '1' || '' }}
         run: |
           set -euo pipefail
           for ci in "" true; do
@@ -2112,6 +2116,15 @@ jobs:
             [ -n "$ci" ] || grep -q 'refused: CI is not true' "$T.out"
           done
           grep -q "is not this account's home directory" "$T.out"
+          # Also verify a non-ephemeral self-hosted runner is refused without SHANJIE_EPHEMERAL_RUNNER=1.
+          T=$(mktemp -d "$RUNNER_TEMP/refuse-self.XXXXXX")
+          rc=0
+          CI=true RUNNER_ENVIRONMENT=self-hosted SHANJIE_EPHEMERAL_RUNNER='' HOME="$T" \
+            scripts/test-sandbox-migration.sh "build/善解輸入法.app" "build/nomanifest/善解（開發版）.app" > "$T.out" 2>&1 || rc=$?
+          cat "$T.out"
+          [ "$rc" -ne 0 ] || { echo "error: self-hosted without SHANJIE_EPHEMERAL_RUNNER=1 was not refused" >&2; exit 1; }
+          [ -z "$(ls -A "$T")" ] || { echo "error: the refused self-hosted run wrote into $T" >&2; exit 1; }
+          grep -q 'refused: RUNNER_ENVIRONMENT is not github-hosted' "$T.out"
 
       # release.yml's CI gate against a stub gh: a tag on an appcast.xml-only commit uses its parent's run.
       - name: CI gate script
