@@ -7117,8 +7117,8 @@ impl Engine {
     }
 
     /// O(bucket) learned next-word weights under `key` via `Learner::context_records` (`PRED-CHAIN-2`).
-    /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`. A word that can no
-    /// longer be fixed under its reading (its pack is off, the lexicon dropped it) is left out: a pick of it would show another word.
+    /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`. A word that a pick
+    /// cannot type (`fixes_whole`, `fixes_by_character`) is left out: another one would show in its place.
     fn chain_learned_weights(&self, key: &str, today: i64) -> Vec<(Vec<String>, String, f64)> {
         let rk = record_key(key.to_string(), None);
         let mut seen_pairs: HashSet<(&[String], &str)> = HashSet::new();
@@ -7142,12 +7142,23 @@ impl Engine {
             if out.len() == PREDICT_MAX {
                 break;
             }
-            let known = |word: &str| self.learner.new_word_day(rd, word).is_some() || self.lex.has_with(rd, word, self.tone3);
-            if out.iter().all(|o| o.1 != word) && known(word) {
+            if out.iter().all(|o| o.1 != word) && (self.fixes_whole(rd, word) || self.fixes_by_character(rd, word)) {
                 out.push((rd.to_vec(), word.to_string(), w));
             }
         }
         out
+    }
+
+    /// Whether `word` stays when it is fixed over `reading`: the lexicon has it (packs and colloquial readings included), or it is a new word
+    /// with its record. `refresh_lm` unfixes any other.
+    fn fixes_whole(&self, reading: &[String], word: &str) -> bool {
+        self.learner.new_word_day(reading, word).is_some() || self.lex.has_with(reading, word, self.tone3)
+    }
+
+    /// Whether the lexicon has every character of `word` under its own syllable. A learned word whose pack is off can still be typed so.
+    fn fixes_by_character(&self, reading: &[String], word: &str) -> bool {
+        word.chars().count() == reading.len()
+            && word.chars().zip(reading).all(|(c, r)| self.lex.has_with(std::slice::from_ref(r), c.encode_utf8(&mut [0; 4]), self.tone3))
     }
 
     /// docs/spec/prediction.md §12.1, the plan: everything `recompute_pred` does on the main thread, up to the `predict_*_capped` calls. Clears the row
@@ -7559,8 +7570,14 @@ impl Engine {
         self.fixed.retain(|f| !(f.start < end && start < f.end));
         self.fixed.extend(frozen);
         self.syls.splice(start..end, reading);
-        let key = pre.is_some().then_some(key);
-        self.fixed.push(Fixed { start, end: start + m, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false });
+        let fix = |start: usize, end: usize, word: String, pre: Option<String>, key: Option<String>| Fixed { start, end, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false };
+        if m > 1 && !self.fixes_whole(&self.syls[start..start + m], &word) && self.fixes_by_character(&self.syls[start..start + m], &word) {
+            // Fixed whole, it would be unfixed and read again as another word. Nothing is taught: the record is the whole word's.
+            self.fixed.extend(word.chars().enumerate().map(|(i, c)| fix(start + i, start + i + 1, c.to_string(), None, None)));
+        } else {
+            let key = pre.is_some().then_some(key);
+            self.fixed.push(fix(start, start + m, word, pre, key));
+        }
         self.fixed.sort_by_key(|f| f.start);
         self.cursor = start + m;
         self.refresh()?;

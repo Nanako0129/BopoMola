@@ -4492,29 +4492,59 @@ fn refill_readings_stay_in_the_lexicon_and_out_of_the_prediction_list() {
     assert!(rows > 0, "the shipped data has refill rows");
 }
 
-/// docs/spec/prediction.md §12.1: a learned word the lexicon does not have (its pack is off, a newer lexicon dropped it, a damaged file) is not
-/// offered as a continuation: picking it could not put it in the composition.
+/// What `肯` + ㄅㄚ, `把` picked from the row, leaves: an engine that learned `records`, and its continuation row.
+fn after_ba(tag: &str, records: &[Record]) -> (Engine, Output) {
+    let dir = tmp_dir(tag);
+    seed(&dir, records);
+    let mut e = learner_engine(Profile::Chat, Some(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+    e.set_left_context("肯");
+    typ(&mut e, &[], "ㄅㄚ");
+    let o = pick_word(&mut e, "把");
+    (e, o)
+}
+
+/// docs/spec/prediction.md §3.4: a learned word that neither the lexicon nor its characters can give (a damaged file) is not offered as a
+/// continuation: picking it would show another word.
 #[test]
-fn a_learned_word_the_lexicon_lacks_is_no_continuation() {
+fn a_learned_word_that_cannot_be_typed_is_no_continuation() {
     let syl = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let unlearned = || {
-        let mut e = learner_engine(Profile::Chat, None);
-        e.set_left_context("肯");
-        typ(&mut e, &[], "ㄅㄚ");
-        e
-    };
-    for (reading, word) in [(syl(&["ㄅㄚˇ", "ㄅㄚˇ"]), "犇犇"), (syl(&["ㄅㄚˇ"]), "犇犇犇"), (syl(&["ㄅㄚˇ"]), "犇")] {
+    for (reading, word) in [(syl(&["ㄅㄚˇ", "ㄅㄚˇ"]), "犇犇"), (syl(&["ㄅㄚˇ"]), "犇犇犇"), (syl(&["ㄅㄚˇ"]), "犇"), (syl(&["ㄅㄚˇ", "ㄅㄚˇ"]), "把犇")] {
         assert!(!shared().lex.has_with(&reading, word, true), "premise: {word} is not in the lexicon under {reading:?}");
-        let dir = tmp_dir("chain-gone");
-        seed(&dir, &[rec("肯把", &reading, word)]);
-        let mut e = learner_engine(Profile::Chat, Some(&dir));
-        e.set_left_context("肯");
-        typ(&mut e, &[], "ㄅㄚ");
-        let o = pick_word(&mut e, "把");
+        let (_, o) = after_ba("chain-gone", &[rec("肯把", &reading, word)]);
         assert!(!row(&o).iter().any(|w| w == word), "{word} is offered: {:?}", row(&o));
-        assert_eq!(row(&o), row(&pick_word(&mut unlearned(), "把")), "{word}: the row is the one without the record");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(row(&o), row(&after_ba("chain-none", &[]).1), "{word}: the row is the one without the record");
     }
+}
+
+/// docs/spec/prediction.md §3.4: a learned word whose pack is off is still offered when each character has its syllable, and a pick types
+/// exactly that word, whatever the decoder would make of the syllables. Fixed character by character, it teaches nothing.
+#[test]
+fn a_learned_word_of_a_pack_that_is_off_is_typed_by_its_characters() {
+    let syl = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // 好耶 is what the decoder gives for its syllables anyway; it gives something else for the other two.
+    for (reading, word) in [(syl(&["ㄏㄠˇ", "ㄧㄝˊ"]), "好耶"), (syl(&["ㄏㄠˇ", "ㄧㄝˊ"]), "郝爺"), (syl(&["ㄕˋ", "ㄕˊ", "ㄕˋ"]), "柿石試")] {
+        assert!(!shared().lex.has_with(&reading, word, true), "premise: {word} is not in the lexicon");
+        let (mut e, o) = after_ba("chain-chars", &[rec("肯把", &reading, word)]);
+        let i = row(&o).iter().position(|w| w == word).unwrap_or_else(|| panic!("{word} is not offered: {:?}", row(&o)));
+        let before = e.learner().records().len();
+        assert_eq!(e.pick(i).unwrap().unwrap().preedit, format!("把{word}"));
+        assert_eq!(e.key(kind(KeyKind::Enter)).unwrap().commit, format!("把{word}"));
+        let taught: Vec<_> = e.learner().records().iter().filter(|r| r.reading.len() == 1 && word.contains(r.word.as_str())).map(|r| r.word.clone()).collect();
+        assert!(taught.is_empty() && e.learner().records().len() <= before + 1, "{word}: taught {taught:?}");
+    }
+}
+
+/// Of two readings of one word with the same weight the first in order counts, and one that cannot be typed gives way to one that can.
+#[test]
+fn the_reading_of_a_continuation_is_one_that_can_be_typed() {
+    let (good, bad) = (vec!["ㄅㄚˇ".to_string(), "ㄨㄛˋ".to_string()], vec!["ㄅㄚˇ".to_string(), "ㄅㄚˇ".to_string()]);
+    assert!(shared().lex.has_with(&good, "把握", true) && !shared().lex.has_with(&bad, "把握", true), "premise");
+    let stronger = Record { weight: 5.0, ..rec("肯把", &bad, "把握") };
+    let (mut e, o) = after_ba("chain-reading", &[stronger, rec("肯把", &good, "把握")]);
+    let i = row(&o).iter().position(|w| w == "把握").expect("把握 is offered");
+    assert_eq!(e.pick(i).unwrap().unwrap().preedit, "把把握");
+    assert_eq!(e.syllables(), ["ㄅㄚˇ", "ㄅㄚˇ", "ㄨㄛˋ"]);
 }
 
 /// A new word the user taught is in no lexicon either, but its own record keeps it: it is still offered, and picked as it is shown.

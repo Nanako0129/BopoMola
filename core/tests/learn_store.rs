@@ -641,3 +641,15 @@ fn a_file_cut_at_any_byte_keeps_every_whole_line() {
     }
     assert!(torn_but_readable > 0, "a cut inside a day was tried");
 }
+
+/// The last line of a file edited by hand may lack its line end: a record that has no other line is read all the same.
+#[test]
+fn a_last_line_without_its_end_counts_when_it_is_the_only_one_of_its_record() {
+    let (_p, dir) = temp();
+    let (store, ..) = LearnStore::open(&dir).unwrap();
+    store.save(&sample()).unwrap();
+    let whole = fs::read(dir.join(FILE)).unwrap();
+    fs::write(dir.join(FILE), &whole[..whole.len() - 1]).unwrap();
+    let (_, records, opened) = LearnStore::open(&dir).unwrap();
+    assert!(records == sample() && opened == Opened::Loaded { skipped: 0 });
+}
