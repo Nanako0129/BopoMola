@@ -439,6 +439,29 @@ fn an_open_backtick_that_ends_in_the_send_keeps_the_correction() {
     assert!(corrections >= 6, "premise: the semantic correction changed {corrections} of 8");
 }
 
+/// An English run typed in front of a character that ends in the send has the table's writing only when the table's word is what goes out: CP值 with 值 on the
+/// screen, but `c` stays `c` in front of 行, which the table's C型 would replace.
+#[test]
+fn a_run_in_front_of_a_character_goes_with_what_is_sent() {
+    let mut e = engine(false);
+    e.set_english(true).unwrap();
+    for (syl, shown, run, sent) in [("ㄒㄧㄥˊ", "行", "c", "c行"), ("ㄓˊ", "值", "cp", "CP值")] {
+        for scheme in 0..3 {
+            for shift in [0, MOD_SHIFT] {
+                e.reset(ResetMode::Discard);
+                e.set_ascii(false).unwrap();
+                e.set_key_scheme(scheme).unwrap();
+                assert_eq!(syllable(&mut e, syl).preedit, shown, "premise");
+                e.key(k(KeyKind::Left)).unwrap();
+                e.set_ascii(true).unwrap();
+                let o = run.chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).last().unwrap();
+                assert_eq!(o.preedit, format!("{run}{shown}"), "premise: on the screen");
+                assert_eq!(e.key(Key { modifiers: shift, ..k(KeyKind::Enter) }).unwrap().commit, sent, "scheme {scheme}, {shift}");
+            }
+        }
+    }
+}
+
 /// Digits typed in front of other text go out in one piece, before that text, however many of them there are past the limit.
 #[test]
 fn digits_in_the_middle_stay_whole_at_the_limit() {

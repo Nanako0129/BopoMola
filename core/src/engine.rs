@@ -2551,8 +2551,8 @@ pub struct Engine {
     /// docs/spec/keys-and-composition.md §5.3 step 3: the syllable ranges ⌘⌫ forgot an entry over in the latest `key()`; the head freeze leaves them alone, so
     /// a forget shows on screen at once. Cleared by `cap_snapshot`.
     forgot: Vec<(usize, usize)>,
-    /// docs/spec/keys-and-composition.md §5.3 step 1: the state before the running key or pick, kept only while a stretch could pass the window (`cap_snapshot`);
-    /// taken by `cap_freeze`.
+    /// docs/spec/keys-and-composition.md §5.3 step 1: the state before the running key or pick, kept while a stretch could pass the window (`cap_snapshot`) and
+    /// whenever the call puts a unit in (`keep_shown`, for `restore_shown`); taken by `cap_freeze`, and gone when the call ends.
     cap: Option<CapSnap>,
     /// The free stretches of the latest decode, as `refresh_lm` cut them: `[from, to)` in syllables (fixed words and an open English run
     /// bound them). One definition of a stretch for the rerank job and for `cap_refreeze`.
@@ -7487,10 +7487,23 @@ impl Engine {
                 }
             }
         }
-        // The writing of an English token goes with the word behind it (docs/spec/english-mixed.md §4.4, §5.7: `t` and 恤 are T恤).
-        for i in (0..now.saturating_sub(1)).filter(|&i| self.is_punct(i)) {
-            if shown[i + 1].is_none() {
-                shown[i] = None;
+        // The writing of an English token goes with the word behind it (docs/spec/english-mixed.md §4.4, §5.7: `t` and 恤 are T恤). Behind a token shown
+        // before the key: a unit as decoded now takes its writing along. Behind one the key made: when the characters put back are not the table's word,
+        // the token has the text it had without the table.
+        let mut at = 0;
+        for w in &self.path {
+            let (a, b) = (at, at + w.syllables);
+            at = b;
+            let Some(i) = a.checked_sub(1).filter(|&i| self.is_punct(i)) else { continue };
+            if shown[i].is_some() {
+                if shown[a].is_none() {
+                    shown[i] = None;
+                }
+            } else if let Some(own) = self.fixed.iter().find(|f| f.start == i).and_then(|f| f.own.as_ref()) {
+                let back = |k: usize| shown[k].as_ref().and_then(|(x, _, word)| word.chars().nth(k - x));
+                if (a..b).zip(w.word.chars()).any(|(k, now)| back(k).is_some_and(|c| c != now)) {
+                    shown[i] = Some((i, i + 1, own.clone()));
+                }
             }
         }
         let mut path: Vec<PathWord> = Vec::with_capacity(self.path.len());
