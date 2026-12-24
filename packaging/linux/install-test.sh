@@ -121,7 +121,16 @@ EOF
         | LC_ALL=C sort -u || true
     )
     pacman -Syu --noconfirm --needed "${deps[@]}" \
-      ibus fcitx5 python python-gobject dbus util-linux shadow findutils diffutils ;;
+      ibus fcitx5 python python-gobject dbus util-linux shadow findutils diffutils
+    # `--needed` skips packages already installed as `--asdeps` without changing their install
+    # reason; if an upstream base upgrade (e.g. `core/base 3-4` dropping `gcc-libs`) orphans a
+    # pre-existing dependency, `pacman -Rns` later would remove files that already existed in
+    # `snap-before`. Mark every package installed before `snap-before` explicit so `-Rns` only
+    # removes the four `bopomola-*` packages (matching `apt-get purge` / `dnf remove`).
+    mapfile -t pre_deps < <(pacman -Qqd || true)
+    if [ "${#pre_deps[@]}" -gt 0 ]; then
+      pacman -D --asexplicit --noconfirm "${pre_deps[@]}" >/dev/null
+    fi ;;
   *) fail "unsupported fmt '$fmt'" ;;
 esac
 id tester >/dev/null 2>&1 || useradd -m tester
