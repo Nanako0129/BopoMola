@@ -4,6 +4,7 @@
 use crate::colloquial::{self, Colloquial, ColloquialTable};
 use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PREV_MIN, PUNCT_PREFIX};
 use crate::learn_store::{LearnStore, Opened, StoreError, JOURNAL_MAX};
+use crate::user_store::UserStore;
 use crate::predict::{
     abbr_cuts, predict_capped_with_scratch, predict_digits_capped_with_scratch, predict_english_capped_with_scratch, predict_next_word, reading_matches_in, ScanScratch,
     unit_of_syllable, DigitWords, Mode, Unit,
@@ -22,6 +23,9 @@ mod digit_layer;
 mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
+mod user_word_ops;
+use user_word_ops::Forgotten;
+pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
 pub mod pred_probe;
@@ -2243,6 +2247,8 @@ pub struct Engine {
     sinit: SinitStats,
     learner: Learner,
     store: Option<LearnStore>,
+    /// The words the user added by hand; `None` until `user_words_open`.
+    user: Option<UserStore>,
     /// docs/spec/learning.md §10.4 bit0: the last full rewrite failed. Set by a failed full rewrite; cleared only by a
     /// successful full rewrite or clear. While it is set, `must_rewrite` is set too.
     write_failed: bool,
@@ -2252,8 +2258,8 @@ pub struct Engine {
     must_rewrite: bool,
     /// Faded records gone from memory that the file still has (docs/spec/learning.md §10.3).
     faded: usize,
-    /// (reading, word) forgotten since the last full rewrite: never to be copied out of the file.
-    forgotten: Vec<(Vec<String>, String)>,
+    /// Forgotten since the last full rewrite: never to be copied out of the file.
+    forgotten: Vec<Forgotten>,
     /// docs/spec/learning.md §10.3: day of the last successful full rewrite; `None` after open and after a clear, so the first
     /// write then, and the first write of each day, is a full rewrite.
     last_full: Option<i64>,
@@ -3673,6 +3679,7 @@ impl Engine {
             sinit: SinitStats::default(),
             learner: Learner::default(),
             store: None,
+            user: None,
             write_failed: false,
             must_rewrite: false,
             faded: 0,
@@ -4433,7 +4440,7 @@ impl Engine {
         let Some(store) = &self.store else { return };
         self.must_rewrite = true;
         self.faded += self.learner.prune(today);
-        let gone = |r: &Record| self.forgotten.iter().any(|(reading, word)| r.word == *word && r.reading == *reading);
+        let gone = |r: &Record| self.forgotten.iter().any(|f| f.covers(&r.reading, &r.word, |r, w| self.in_lexicon(r, w)));
         let much = self.faded >= PREV_MIN && self.faded >= self.learner.records().len();
         let kept = if much { store.keep_previous(gone) } else { Ok(()) };
         let r = if forgetting {
@@ -13127,12 +13134,25 @@ impl Engine {
         self.forgot.extend(spots);
     }
 
-    /// Forget (reading, word) everywhere: pending learns of it are dropped and its records go, then the file is
-    /// rewritten. Shared by the candidate window's and the prediction row's ⌘⌫.
-    fn forget_entry(&mut self, reading: &[String], word: &str) {
+    /// The records of (reading, word) go, then the file is rewritten. False when it is still in the file. `forget_entry` is what ⌘⌫ calls;
+    /// it drops the pending learns first (`drop_learns_of`).
+    fn forget_learned(&mut self, reading: &[String], word: &str) -> bool {
         if self.store.is_some() {
             self.must_rewrite = true;
         }
+        self.learner.forget(reading, word);
+        if self.store.is_some() {
+            self.forgotten.push(Forgotten { reading: reading.to_vec(), word: word.to_string(), inside: false });
+        }
+        if std::mem::take(&mut self.forget_panic) {
+            panic!("injected forget panic");
+        }
+        self.rewrite(true);
+        self.store.is_none() || !self.write_failed
+    }
+
+    /// The pending learns of (reading, word) in `fixed` go, except those of a fixed word that `spare` picks out.
+    fn drop_learns_of(&mut self, reading: &[String], word: &str, spare: impl Fn(&[String], &str) -> bool) {
         // A pending learn of the same word would teach it again at the next commit and append it
         // back (docs/spec/learning.md §9.1), as learning_clear's pending-learn drop prevents for clear.
         // docs/spec/learning.md §8.6: forgetting a new word also drops the pending re-pick of every fixed span overlapping any
@@ -13143,7 +13163,8 @@ impl Engine {
         let spots: Vec<usize> = if new { (0..(syls.len() + 1).saturating_sub(n)).filter(|&p| syls[p..p + n] == *reading).collect() } else { Vec::new() };
         let mixed = self.mixed.as_deref();
         for f in self.fixed.iter_mut() {
-            if (f.word == word && syls[f.start..f.end] == *reading) || spots.iter().any(|&p| f.start < p + n && p < f.end) {
+            let typed = &syls[f.start..f.end];
+            if (f.word == word && *typed == *reading) || (spots.iter().any(|&p| f.start < p + n && p < f.end) && !spare(typed, &f.word)) {
                 f.pre = None;
             }
             // docs/spec/learning.md §9.1: forgetting a mixed word also clears matching pending `^en:` learns in the same composition.
@@ -13154,14 +13175,6 @@ impl Engine {
                 f.mixed.picked = 0;
             }
         }
-        self.learner.forget(reading, word);
-        if self.store.is_some() {
-            self.forgotten.push((reading.to_vec(), word.to_string()));
-        }
-        if std::mem::take(&mut self.forget_panic) {
-            panic!("injected forget panic");
-        }
-        self.rewrite(true);
     }
 
     /// docs/spec/keys-and-composition.md §6.3: from the path displayed before a pick over `[start, end)`, the words outside it (whole ones that the typed

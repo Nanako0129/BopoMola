@@ -160,6 +160,11 @@ impl PinyinState {
         self.pending.clear();
     }
 
+    /// Drops the picks that would teach a word `gone` says is forgotten.
+    pub(super) fn drop_pending(&mut self, gone: impl Fn(&[String], &str) -> bool) {
+        self.pending.retain(|s| !s.teaches.iter().any(|(_, reading, word)| gone(reading, word)));
+    }
+
     pub(super) fn clear_cache(&mut self) {
         self.decode_cache.clear();
         self.prefix_cache = None;

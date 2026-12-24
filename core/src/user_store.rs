@@ -49,6 +49,8 @@ pub enum Added {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
     Unavailable,
+    /// Nothing may be learned from this text (`Engine::user_word_add`).
+    Gate,
     /// Not a word or not its reading (`user_words::check`).
     Invalid,
     /// `MAX_WORDS` words, or `MAX_BYTES` with this one.
@@ -124,7 +126,8 @@ impl UserStore {
                 return Ok(());
             }
             Ok(Some(found)) => match UserWords::parse(&found.bytes) {
-                Ok(words) => {
+                Ok(mut words) => {
+                    words.keep_suspended(&self.words);
                     (self.words, self.seen, self.why) = (words, Some(found.id), None);
                     return Ok(());
                 }
@@ -156,6 +159,11 @@ impl UserStore {
     pub fn add(&mut self, reading: &str, word: &str, known: impl Fn(&str) -> bool) -> Result<Added, Refused> {
         self.refresh()?;
         let (reading, word) = check(reading, word, known).ok_or(Refused::Invalid)?;
+        if self.words.is_suspended(&reading, &word) {
+            // The user wants it after all. Its line is still there.
+            self.words.suspend(&reading, &word, false);
+            return Ok(Added::New);
+        }
         if self.words.has(&reading, &word) {
             return Ok(Added::Already);
         }
@@ -164,6 +172,15 @@ impl UserStore {
         }
         self.write(self.words.with(&reading, &word), false)?;
         Ok(Added::New)
+    }
+
+    /// The first half of a removal: the word is out of use from here on, and stays in the list and in the file until `remove`. Returns its
+    /// entry; no error when there is no such word.
+    pub fn suspend(&mut self, reading: &str, word: &str) -> Result<(Vec<String>, String), Refused> {
+        self.refresh()?;
+        let (reading, word) = check(reading, word, |_| true).ok_or(Refused::Invalid)?;
+        self.words.suspend(&reading, &word, true);
+        Ok((reading, word))
     }
 
     /// Whether the word was there.
@@ -223,7 +240,8 @@ impl UserStore {
     fn write(&mut self, bytes: Vec<u8>, removing: bool) -> Result<(), Refused> {
         let dir = self.dir.as_ref().ok_or(Refused::Unavailable)?;
         // Memory is what the next `open` would read. The header is ours, so the only thing that can be wrong is the size.
-        let words = UserWords::parse(&bytes).map_err(|_| Refused::Full)?;
+        let mut words = UserWords::parse(&bytes).map_err(|_| Refused::Full)?;
+        words.keep_suspended(&self.words);
         self.seen = dir.replace(&bytes, removing).map_err(|_| Refused::Failed)?;
         self.words = words;
         Ok(())

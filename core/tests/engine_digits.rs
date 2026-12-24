@@ -2178,6 +2178,25 @@ fn a_turn_back_brings_no_dropped_learn_back() {
         assert_eq!(learned(app_without_run_reorder(), between).1, Vec::<String>::new());
     }
     assert_eq!(learned(app(), &pause), learned(app_without_run_reorder(), &pause));
+    // The settings remove it as a word of the user.
+    let dir = std::env::temp_dir().join(format!("shanjie-digits-user-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let reading = {
+        let mut e = app();
+        run(&mut e, "s 0 6 e j i 6 v u l 3 Down Right Enter");
+        e.syllables()[2..].join(" ")
+    };
+    for remove in [false, true] {
+        let user_word = |e: &mut Engine| {
+            assert_eq!(e.user_words_open(&dir), None);
+            e.user_word_add(&reading, &words[0]).unwrap();
+            if remove {
+                assert_eq!(e.user_word_remove(&reading, &words[0]), Ok(()));
+            }
+        };
+        assert_eq!(learned(app(), &user_word), (sent.clone(), if remove { Vec::new() } else { words.clone() }));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Near the unit cap (key scheme 1 has the low one) a run without room to turn back is not read as a syllable, so the number is what it is without the rule,

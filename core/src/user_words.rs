@@ -62,7 +62,7 @@ fn is_syllable(s: &str) -> bool {
 /// comparison by canonical equivalence (Swift's `==`) would take one for the other. The lexicon has two of them, which a word on the screen
 /// can hold: they are stored as the ordinary character. The rest are refused, except the twelve in that block that are ordinary characters
 /// themselves (they have no decomposition).
-fn stored_form(c: char) -> Option<char> {
+pub fn stored_form(c: char) -> Option<char> {
     match c as u32 {
         0xFA0C => Some('\u{5140}'),
         0xFA0D => Some('\u{55C0}'),
@@ -112,12 +112,14 @@ pub struct UserWords {
     kept: Vec<u8>,
     kept_lines: usize,
     max_len: usize,
+    /// Words whose removal has not reached the file. The file does not say so: after a restart they are ordinary words again.
+    suspended: HashSet<(Vec<String>, String)>,
     gen: u64,
 }
 
 impl Default for UserWords {
     fn default() -> Self {
-        UserWords { list: Vec::new(), at: HashMap::new(), kept: Vec::new(), kept_lines: 0, max_len: 0, gen: next_gen() }
+        UserWords { list: Vec::new(), at: HashMap::new(), kept: Vec::new(), kept_lines: 0, max_len: 0, suspended: HashSet::new(), gen: next_gen() }
     }
 }
 
@@ -204,13 +206,35 @@ impl UserWords {
         self.entries().rev()
     }
 
-    /// The words of one reading, the one added last first.
+    /// The words of one reading that are in use, the one added last first.
     pub fn words(&self, reading: &[String]) -> impl Iterator<Item = &str> {
-        self.at.get(reading).into_iter().flatten().rev().map(|&i| self.list[i].1.as_str())
+        self.at.get(reading).into_iter().flatten().rev().map(|&i| &self.list[i]).filter(|e| !self.suspended.contains(*e)).map(|e| e.1.as_str())
+    }
+
+    fn entry(&self, reading: &[String], word: &str) -> Option<&(Vec<String>, String)> {
+        self.at.get(reading)?.iter().map(|&i| &self.list[i]).find(|e| e.1 == word)
     }
 
     pub fn has(&self, reading: &[String], word: &str) -> bool {
-        self.words(reading).any(|w| w == word)
+        self.entry(reading, word).is_some()
+    }
+
+    pub fn is_suspended(&self, reading: &[String], word: &str) -> bool {
+        self.entry(reading, word).is_some_and(|e| self.suspended.contains(e))
+    }
+
+    /// Takes a word of the list out of use, or with `false` back into it.
+    pub fn suspend(&mut self, reading: &[String], word: &str, on: bool) {
+        let Some(e) = self.entry(reading, word).cloned() else { return };
+        let changed = if on { self.suspended.insert(e) } else { self.suspended.remove(&e) };
+        if changed {
+            self.gen = next_gen();
+        }
+    }
+
+    /// The words out of use in `old` that this list has as well are out of use here.
+    pub fn keep_suspended(&mut self, old: &UserWords) {
+        self.suspended = old.suspended.iter().filter(|(r, w)| self.has(r, w)).cloned().collect();
     }
 
     pub fn len(&self) -> usize {

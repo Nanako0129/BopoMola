@@ -672,3 +672,39 @@ fn clearing_reports_what_it_could_not_delete() {
     assert!(!dir.join(CORRUPT).exists(), "the rest goes all the same");
     assert_eq!(s.unavailable(), Some(Why::Link), "still nothing to write to");
 }
+
+/// A removal in two steps (the engine forgets what was learned in between): after the first the word is in the list and in the file, and is
+/// not used.
+#[test]
+fn a_suspended_word_is_only_listed() {
+    let (_p, dir) = temp();
+    let mut s = UserStore::open(&dir);
+    add(&mut s, "ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    add(&mut s, "ㄩㄝˋ ㄒㄧㄣ", "閱新").unwrap();
+    let file = fs::read(dir.join(FILE)).unwrap();
+    let r = syls("ㄩㄝˋ ㄒㄧㄣ");
+    let used = |s: &UserStore| s.words().words(&r).map(String::from).collect::<Vec<_>>();
+    let gen = s.words().gen();
+    assert!(s.suspend("ㄩㄝˋ ㄒㄧㄣ", "閱欣") == Ok((r.clone(), "閱欣".into())), "no such word: nothing to do");
+    assert_eq!(s.suspend("ㄩㄝˋ", "閱心").err(), Some(Refused::Invalid));
+    assert_eq!(s.words().gen(), gen);
+    assert!(s.suspend("ㄩㄝˋ ㄒㄧㄣ", "閱心").is_ok());
+    assert_ne!(s.words().gen(), gen, "what was decoded with it is out of date");
+    let still = |s: &UserStore| s.words().has(&r, "閱心") && s.words().is_suspended(&r, "閱心") && all(s).len() == s.words().len();
+    assert!(used(&s) == ["閱新"] && still(&s) && s.words().len() == 2);
+    assert!(fs::read(dir.join(FILE)).unwrap() == file);
+    // Also after a write and after an edit from outside.
+    add(&mut s, "ㄩㄝˋ ㄒㄧㄣ", "約心").unwrap();
+    fs::write(dir.join(FILE), fs::read_to_string(dir.join(FILE)).unwrap() + "ㄩㄝˋ ㄒㄧㄣ\t月心\n").unwrap();
+    assert_eq!(add(&mut s, "ㄩㄝˋ ㄒㄧㄣ", "閱新"), Ok(Added::Already));
+    assert!(used(&s) == ["月心", "約心", "閱新"] && still(&s));
+    // Added again.
+    assert_eq!(add(&mut s, "ㄩㄝˋ ㄒㄧㄣ", "閱心"), Ok(Added::New));
+    assert!(used(&s) == ["月心", "約心", "閱新", "閱心"] && !s.words().is_suspended(&r, "閱心"));
+    // Gone, and nothing is left of the mark when the word comes back.
+    s.suspend("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    assert_eq!(s.remove(&r, "閱心"), Ok(true));
+    assert!(!s.words().has(&r, "閱心") && !s.words().is_suspended(&r, "閱心"));
+    add(&mut s, "ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    assert!(!s.words().is_suspended(&r, "閱心"));
+}

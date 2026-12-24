@@ -1,0 +1,738 @@
+//! The engine's side of the words the user added by hand (core/src/engine/user_word_ops.rs): who may add, what a removal takes along, and
+//! that nothing is taught back. Invented words, tiny lexicons, temporary directories.
+
+use core::engine::*;
+use core::learn::NEWWORD;
+use core::lm::{CappedLexicon, Lm};
+use core::user_store::{Added, Refused, Why, CORRUPT, FILE, TMP};
+use core::user_words::{HEADER, MAX_WORDS};
+use core::Lexicon;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+const DAY: i64 = 20_000;
+const R: &str = "ㄩㄝˋ ㄒㄧㄣ";
+const W: &str = "閱心";
+const LEARNING: &str = core::learn_store::FILE;
+const PREV: &str = core::learn_store::PREV;
+/// No word of two characters for `R`, so spelling one out of single characters makes a new word.
+const TINY: &str = "ㄩㄝˋ 月 -1.0\nㄩㄝˋ 閱 -4.0\nㄒㄧㄣ 心 -1.0\nㄒㄧㄣ 新 -4.0\nㄓㄨㄥ 中 -1.0\nㄒㄧㄣ-ㄓㄨㄥ 心中 -2.0\nㄒㄧㄣ-ㄓㄨㄥ 新中 -5.0\nㄨˋ 兀 -1.0\n";
+const FLYPY: &str = "ㄅㄢˇ 板 -2.0\nㄅㄢˋ 半 -1.0\nㄎㄨㄥ 空 -1.4\nㄎㄨㄥˇ 孔 -2.0\nㄋㄧˇ 你 -1.5\nㄏㄠˇ 好 -1.4\nㄋㄧˇ-ㄏㄠˇ 你好 -1.8\n";
+const FLYPY_R: &str = "ㄅㄢˇ ㄎㄨㄥ";
+const FLYPY_W: &str = "板空";
+
+/// A model that knows no word: the lexicon's scores decide.
+fn lm() -> Arc<Lm> {
+    static M: OnceLock<Arc<Lm>> = OnceLock::new();
+    M.get_or_init(|| {
+        let mut b = b"SJLM0001".to_vec();
+        b.extend(4u32.to_le_bytes());
+        b.extend(10u64.to_le_bytes());
+        b.extend(4u64.to_le_bytes());
+        b.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            b.extend((w.len() as u16).to_le_bytes());
+            b.extend(w.as_bytes());
+        }
+        [0u64, 0, 6, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(2u32.to_le_bytes());
+        [0u32, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [5u64, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [0u32, 2, 3].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(3u32.to_le_bytes());
+        [2u32, 3, 1, 3, 2, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        Arc::new(Lm::parse(&b).unwrap())
+    })
+    .clone()
+}
+
+fn engine_of(text: &str, layout: Layout) -> Engine {
+    let lex = Arc::new(Lexicon::parse(text).unwrap());
+    let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm(), None).unwrap());
+    let mut e = Engine::with_lexicon(lex, layout);
+    e.set_lm(lm(), capped);
+    e.set_demote(false).unwrap();
+    e.set_today(Some(DAY));
+    e.set_learning(true);
+    e
+}
+
+fn dir() -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("shanjie-engine-user-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&d);
+    d
+}
+
+/// Both files of `d` open.
+fn opened(d: &Path, text: &str, layout: Layout) -> Engine {
+    let mut e = engine_of(text, layout);
+    e.learning_open(d).unwrap();
+    assert_eq!(e.user_words_open(d), None);
+    e
+}
+fn standard(d: &Path) -> Engine {
+    opened(d, TINY, Layout::Standard)
+}
+fn flypy(d: &Path) -> Engine {
+    opened(d, FLYPY, Layout::Flypy)
+}
+
+fn k(kind: KeyKind) -> Key {
+    Key::new(kind)
+}
+const FORGET: Key = Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_COMMAND };
+
+fn type_syls(e: &mut Engine, reading: &str) -> Output {
+    let l = Layout::Standard;
+    let mut o = None;
+    for syl in reading.split(' ') {
+        let mut toned = false;
+        for c in syl.chars() {
+            let key = l.key_of_tone(c).inspect(|_| toned = true).or_else(|| l.key_of_symbol(c)).unwrap();
+            o = Some(e.key(Key::ch(key, 0)).unwrap());
+        }
+        if !toned {
+            o = Some(e.key(k(KeyKind::Space)).unwrap());
+        }
+    }
+    o.unwrap()
+}
+/// The candidates for the span ending after syllable `end` of `n`, with `word` highlighted.
+fn highlight(e: &mut Engine, n: usize, end: usize, word: &str) {
+    for _ in 0..n - end {
+        e.key(k(KeyKind::Left)).unwrap();
+    }
+    let mut o = e.key(k(KeyKind::Space)).unwrap();
+    for _ in 0..50 {
+        if o.candidates[o.selected.unwrap()] == word {
+            return;
+        }
+        o = e.key(k(KeyKind::Right)).unwrap();
+    }
+    panic!("no such candidate");
+}
+fn pick(e: &mut Engine, n: usize, end: usize, word: &str) -> Output {
+    highlight(e, n, end, word);
+    e.key(k(KeyKind::Enter)).unwrap();
+    e.key(k(KeyKind::End)).unwrap()
+}
+/// 閱心 on the screen, spelled by picking its first character: sent like this, it is learned as a new word.
+fn spell(e: &mut Engine) {
+    assert_eq!(type_syls(e, R).preedit, "月心");
+    assert_eq!(pick(e, 2, 1, "閱").preedit, W);
+}
+fn typ(e: &mut Engine, s: &str) -> Output {
+    s.chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).last().unwrap()
+}
+/// 板空 on the screen: 板 picked, 空 still open.
+fn spell_flypy(e: &mut Engine) {
+    let o = typ(e, "bjks");
+    assert_eq!(o.preedit, "半空");
+    let i = o.candidates.iter().position(|w| w == "板").unwrap();
+    assert_eq!(e.pick(i).unwrap().unwrap().preedit, FLYPY_W);
+}
+
+fn has_new_word(e: &Engine, word: &str) -> bool {
+    e.learner().records().iter().any(|r| r.context == NEWWORD && r.word == word)
+}
+/// The files of `d` that hold `word` anywhere.
+fn files_with(d: &Path, word: &str) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(d)
+        .unwrap()
+        .map(|f| f.unwrap())
+        .filter(|f| f.file_type().unwrap().is_file() && String::from_utf8_lossy(&fs::read(f.path()).unwrap()).contains(word))
+        .map(|f| f.file_name().into_string().unwrap())
+        .collect();
+    v.sort();
+    v
+}
+/// "reading word", with a * when its removal did not finish.
+fn list(e: &Engine) -> Vec<String> {
+    e.user_words_page(0, 256).items.iter().map(|i| format!("{} {}{}", i.reading, i.word, if i.unfinished { "*" } else { "" })).collect()
+}
+fn version(e: &Engine) -> u64 {
+    e.user_words_page(0, 1).version
+}
+/// Makes every write of the file whose temporary name is `tmp` fail until it is dropped.
+struct Block(PathBuf);
+fn block(d: &Path, tmp: &str) -> Block {
+    fs::create_dir(d.join(tmp)).unwrap();
+    Block(d.join(tmp))
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        fs::remove_dir(&self.0).unwrap();
+    }
+}
+
+// ---- the gate ----
+
+/// Whether a word is there, is allowed or fits is the user's business: a program where nothing may be learned must not find out.
+#[test]
+fn the_gate_answers_the_same_for_every_input() {
+    let d = dir();
+    let mut e = standard(&d);
+    e.user_word_add(R, W).unwrap();
+    let full = dir();
+    fs::create_dir(&full).unwrap();
+    let han = |i: usize| char::from_u32(0x4E00 + i as u32).unwrap();
+    let words: String = (0..MAX_WORDS).map(|i| format!("ㄅㄚ ㄅㄚ\t{}{}\n", han(i / 1000), han(i % 1000))).collect();
+    fs::write(full.join(FILE), format!("{HEADER}\n{words}")).unwrap();
+    let newer = dir();
+    fs::create_dir(&newer).unwrap();
+    fs::write(newer.join(FILE), "#shanjie-userwords v2\n").unwrap();
+
+    let mut f = standard(&full);
+    let mut n = engine_of(TINY, Layout::Standard);
+    assert_eq!(n.user_words_open(&newer), Some(Why::Newer));
+    let mut closed = engine_of(TINY, Layout::Standard);
+
+    let mut answers = |on: bool| {
+        for x in [&mut e, &mut f, &mut n, &mut closed] {
+            x.set_learning(on);
+        }
+        [
+            e.user_word_add(R, W),
+            e.user_word_add(R, "not a word"),
+            e.user_word_add("", ""),
+            f.user_word_add(R, "閱新"),
+            n.user_word_add(R, W),
+            closed.user_word_add(R, W),
+        ]
+    };
+    assert_eq!(answers(false), [Err(Refused::Gate); 6]);
+    use Refused::*;
+    assert_eq!(answers(true), [Ok(Added::Already), Err(Invalid), Err(Invalid), Err(Full), Err(Unavailable), Err(Unavailable)]);
+    assert_eq!(list(&e), [format!("{R} {W}")]);
+}
+
+/// Text typed where learning was off must not be added from the same composition once it is on again.
+#[test]
+fn a_pause_in_the_composition_blocks_adding() {
+    let d = dir();
+    let mut e = standard(&d);
+    // Turned off and on again between two keys.
+    type_syls(&mut e, R);
+    e.set_learning(false);
+    e.set_learning(true);
+    assert_eq!(e.user_word_add(R, W), Err(Refused::Gate));
+    e.key(k(KeyKind::Enter)).unwrap();
+    // Typed while it was off.
+    e.set_learning(false);
+    type_syls(&mut e, R);
+    e.set_learning(true);
+    assert_eq!(e.user_word_add(R, W), Err(Refused::Gate));
+    e.key(k(KeyKind::Left)).unwrap();
+    assert_eq!(e.user_word_add(R, W), Err(Refused::Gate), "as long as that composition is open");
+    assert!(!d.join(FILE).exists());
+    // The next one.
+    e.key(k(KeyKind::Enter)).unwrap();
+    type_syls(&mut e, R);
+    assert_eq!(e.user_word_add(R, W), Ok(Added::New));
+}
+
+/// The mark of a pause goes with the next key, so on an empty composition it can be an old one.
+#[test]
+fn an_old_pause_does_not_block_an_empty_composition() {
+    for keys in [vec![k(KeyKind::Left)], vec![Key::ch('m', 0), k(KeyKind::Backspace)]] {
+        let mut e = standard(&dir());
+        e.set_learning(false);
+        for key in keys {
+            e.key(key).unwrap();
+        }
+        assert_eq!(e.user_word_add(R, W), Err(Refused::Gate), "still off");
+        e.set_learning(true);
+        assert_eq!(e.user_word_add(R, W), Ok(Added::New));
+    }
+}
+
+#[test]
+fn only_syllables_of_the_lexicon_can_be_added() {
+    let mut e = standard(&dir());
+    assert_eq!(e.user_word_add("ㄅㄚ ㄒㄧㄣ", "巴心"), Err(Refused::Invalid));
+    assert_eq!(e.user_word_add("ㄩㄝˋ-ㄒㄧㄣ", W), Err(Refused::Invalid));
+}
+
+// ---- removing ----
+
+#[test]
+fn removing_forgets_learning_and_prev() {
+    let d = dir();
+    let mut e = standard(&d);
+    spell(&mut e);
+    e.key(k(KeyKind::Enter)).unwrap();
+    assert!(has_new_word(&e, W));
+    fs::write(d.join(PREV), format!("{}\n#\tㄩㄝˋ-ㄒㄧㄣ\t{W}\t1\t{DAY}\n#\tㄩㄝˋ-ㄒㄧㄣ\t閱新\t1\t{DAY}\n", core::learn_store::HEADER)).unwrap();
+    e.user_word_add(R, W).unwrap();
+    e.user_word_add(R, "閱新").unwrap();
+    assert_eq!(files_with(&d, W), [LEARNING, PREV, FILE]);
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    assert!(files_with(&d, W).is_empty());
+    assert_eq!(files_with(&d, "閱新"), [PREV, FILE], "only that word");
+    assert!(!has_new_word(&e, W));
+    // Not there any more: the learning file is looked after all the same, and it is no error.
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    let again = standard(&d);
+    assert!(!has_new_word(&again, W));
+    assert_eq!(list(&again), [format!("{R} 閱新")]);
+}
+
+/// A completion can be the characters before it and the word, learned as one word: it would bring the word back.
+#[test]
+fn removing_forgets_the_longer_words_with_it() {
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    let rows = |list: &[(&str, &str, &str)]| {
+        let rows: String = list.iter().map(|(c, r, w)| format!("{c}\t{}\t{w}\t1\t{DAY}\n", r.replace(' ', "-"))).collect();
+        format!("{}\n{rows}", core::learn_store::HEADER)
+    };
+    let others = [("我們", "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ", "中月心"), ("我們", "ㄒㄧㄣ ㄩㄝˋ ㄓㄨㄥ", "心閱中"), ("我們", "ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "月新中")];
+    let with = [("我們", "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ", "中閱心"), ("我們", "ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "閱心中"), ("^en:k", R, "K閱心")];
+    fs::write(d.join(LEARNING), rows(&[&others[..], &with].concat())).unwrap();
+    // One of them only in the older copy: memory does not know it.
+    fs::write(d.join(PREV), rows(&[&others[..], &with, &[("我們", "ㄒㄧㄣ ㄩㄝˋ ㄒㄧㄣ", "心閱心")]].concat())).unwrap();
+    let mut e = standard(&d);
+    assert_eq!(e.learner().records().len(), others.len() + with.len(), "all of them load");
+    e.user_word_add(R, W).unwrap();
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    assert!(files_with(&d, W).is_empty(), "{:?}", files_with(&d, W));
+    assert_eq!(e.learner().records().len(), others.len());
+    for (_, _, w) in others {
+        assert_eq!(files_with(&d, w), [LEARNING, PREV], "{w}");
+    }
+    // A word the lexicon has too is a part of others that have nothing to do with the user's.
+    e.user_word_add("ㄒㄧㄣ ㄓㄨㄥ", "新中").unwrap();
+    assert_eq!(e.user_word_remove("ㄒㄧㄣ ㄓㄨㄥ", "新中"), Ok(()));
+    assert_eq!(files_with(&d, "月新中"), [LEARNING, PREV]);
+    assert_eq!(e.learner().records().len(), others.len());
+}
+
+/// `台積電` is a word of the lexicon and only happens to hold the user's `台積`: what was learned about it has nothing to do with that word.
+const TSMC: &str = "ㄊㄞˊ 台 -1.0\nㄐㄧ 雞 -1.0\nㄐㄧ 積 -3.0\nㄉㄧㄢˋ 電 -1.0\nㄉㄧㄢˋ 店 -1.5\nㄓㄨㄥ 中 -1.0\nㄊㄞˊ-ㄐㄧ-ㄉㄧㄢˋ 台積電 -7.0\n";
+
+#[test]
+fn removing_keeps_a_lexicon_word_that_holds_it() {
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    let r = "ㄊㄞˊ-ㄐㄧ-ㄉㄧㄢˋ";
+    let rows = format!("{}\n我們\t{r}\t台積電\t1\t{DAY}\n我們\t{r}\t台積店\t1\t{DAY}\n#\tㄊㄞˊ-ㄐㄧ\t台積\t1\t{DAY}\n", core::learn_store::HEADER);
+    fs::write(d.join(LEARNING), &rows).unwrap();
+    fs::write(d.join(PREV), &rows).unwrap();
+    let mut e = opened(&d, TSMC, Layout::Standard);
+    assert_eq!(e.learner().records().len(), 3);
+    e.user_word_add("ㄊㄞˊ ㄐㄧ", "台積").unwrap();
+    assert_eq!(e.user_word_remove("ㄊㄞˊ ㄐㄧ", "台積"), Ok(()));
+    let left: Vec<&str> = e.learner().records().iter().map(|r| r.word.as_str()).collect();
+    assert_eq!(left, ["台積電"]);
+    for f in [LEARNING, PREV] {
+        let words: Vec<String> = fs::read_to_string(d.join(f)).unwrap().lines().skip(1).map(|l| l.split('\t').nth(2).unwrap().into()).collect();
+        assert_eq!(words, ["台積電"], "{f}");
+    }
+}
+
+/// The same for a pick that is still waiting to be learned, in each place where picks wait.
+#[test]
+fn removing_keeps_the_pick_of_a_lexicon_word_that_holds_it() {
+    for (layout, keys) in [(Layout::Standard, ""), (Layout::Flypy, "tljidmvs"), (Layout::Pinyin, "taijidianzhong")] {
+        for clear in [false, true] {
+            let d = dir();
+            let mut e = opened(&d, TSMC, layout);
+            e.user_word_add("ㄊㄞˊ ㄐㄧ", "台積").unwrap();
+            e.set_left_context("我們");
+            if keys.is_empty() {
+                type_syls(&mut e, "ㄊㄞˊ ㄐㄧ ㄉㄧㄢˋ");
+                pick(&mut e, 3, 3, "台積電");
+            } else {
+                let o = typ(&mut e, keys);
+                let i = o.candidates.iter().position(|w| w == "台積電").expect("a candidate");
+                assert!(i > 0, "a pick of what is shown teaches nothing");
+                e.pick(i).unwrap().unwrap();
+            }
+            assert_eq!(if clear { e.user_words_clear() } else { e.user_word_remove("ㄊㄞˊ ㄐㄧ", "台積") }, Ok(()));
+            assert!(e.learner().is_empty(), "still waiting");
+            e.key(k(if keys.is_empty() { KeyKind::Enter } else { KeyKind::Space })).unwrap();
+            assert!(e.learner().records().iter().any(|r| r.word == "台積電"), "{keys:?} {clear}");
+        }
+    }
+}
+
+/// The list stores an ordinary character for the one that looks the same; what was learned from the screen can have the other.
+#[test]
+fn removing_forgets_the_word_in_its_other_spelling() {
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    let shown = "\u{FA0C}心";
+    fs::write(d.join(LEARNING), format!("{}\n#\tㄨˋ-ㄒㄧㄣ\t{shown}\t1\t{DAY}\n", core::learn_store::HEADER)).unwrap();
+    let mut e = standard(&d);
+    assert!(has_new_word(&e, shown));
+    e.user_word_add("ㄨˋ ㄒㄧㄣ", shown).unwrap();
+    assert_eq!(list(&e), ["ㄨˋ ㄒㄧㄣ \u{5140}心"]);
+    assert_eq!(e.user_word_remove("ㄨˋ ㄒㄧㄣ", "\u{5140}心"), Ok(()));
+    assert!(files_with(&d, shown).is_empty() && files_with(&d, "\u{5140}心").is_empty() && e.learner().is_empty());
+}
+
+#[test]
+fn a_failed_forget_keeps_the_row_and_can_be_retried() {
+    let d = dir();
+    let mut e = standard(&d);
+    spell(&mut e);
+    e.key(k(KeyKind::Enter)).unwrap();
+    e.user_word_add(R, W).unwrap();
+    let before = fs::read(d.join(FILE)).unwrap();
+    let blocked = block(&d, core::learn_store::TMP);
+    for _ in 0..2 {
+        assert_eq!(e.user_word_remove(R, W), Err(Refused::Failed));
+        assert!(fs::read(d.join(FILE)).unwrap() == before, "the line is what lets the user try again");
+        assert_eq!(list(&e), [format!("{R} {W}*")]);
+    }
+    assert_eq!(list(&standard_at(&d)), [format!("{R} {W}")], "after a restart it is an ordinary word again");
+    drop(blocked);
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    assert!(files_with(&d, W).is_empty() && list(&e).is_empty());
+}
+/// An engine on the user words of `d` alone.
+fn standard_at(d: &Path) -> Engine {
+    let mut e = engine_of(TINY, Layout::Standard);
+    assert_eq!(e.user_words_open(d), None);
+    e
+}
+
+#[test]
+fn a_failed_rewrite_keeps_the_row_and_can_be_retried() {
+    let d = dir();
+    let mut e = standard(&d);
+    e.user_word_add(R, W).unwrap();
+    e.user_word_add(R, "閱新").unwrap();
+    let blocked = block(&d, TMP);
+    let shown = version(&e);
+    assert_eq!(e.user_word_remove(R, W), Err(Refused::Failed));
+    assert_eq!(list(&e), [format!("{R} 閱新"), format!("{R} {W}*")]);
+    assert_ne!(version(&e), shown, "a page fetched before does not have the mark");
+    drop(blocked);
+    // The mark outlives another change and an edit from outside.
+    e.user_word_add(R, "月新").unwrap();
+    let text = fs::read_to_string(d.join(FILE)).unwrap();
+    fs::write(d.join(FILE), text + "ㄩㄝˋ ㄒㄧㄣ\t月心\n").unwrap();
+    e.user_word_add(R, "約心").unwrap();
+    assert_eq!(list(&e).iter().filter(|l| l.ends_with('*')).count(), 1);
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    assert_eq!(list(&e), ["約心", "月心", "月新", "閱新"].map(|w| format!("{R} {w}")));
+}
+
+#[test]
+fn adding_a_half_removed_word_brings_it_back() {
+    let d = dir();
+    let mut e = standard(&d);
+    e.user_word_add(R, W).unwrap();
+    let blocked = block(&d, TMP);
+    assert_eq!(e.user_word_remove(R, W), Err(Refused::Failed));
+    drop(blocked);
+    let before = fs::read(d.join(FILE)).unwrap();
+    assert_eq!(e.user_word_add(R, W), Ok(Added::New));
+    assert_eq!(list(&e), [format!("{R} {W}")]);
+    assert!(fs::read(d.join(FILE)).unwrap() == before, "one line, as before");
+    assert_eq!(e.user_word_add(R, W), Ok(Added::Already));
+}
+
+#[test]
+fn a_panic_in_the_middle_can_be_retried() {
+    let d = dir();
+    let mut e = standard(&d);
+    spell(&mut e);
+    e.key(k(KeyKind::Enter)).unwrap();
+    e.user_word_add(R, W).unwrap();
+    e.inject_forget_panic();
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| e.user_word_remove(R, W))).is_err());
+    e.reset(ResetMode::Discard); // what the C ABI does then
+    assert_eq!(files_with(&d, W), [LEARNING, FILE]);
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    assert!(files_with(&d, W).is_empty());
+}
+
+/// Without a learning file there is nothing to forget on disk, and the word must not become impossible to remove.
+#[test]
+fn removing_works_without_a_learning_file() {
+    let d = dir();
+    let mut e = standard_at(&d);
+    e.user_word_add(R, W).unwrap();
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    assert!(files_with(&d, W).is_empty() && !d.join(LEARNING).exists());
+}
+
+/// The gate is for adding. Taking words away works wherever the settings are open.
+#[test]
+fn removing_listing_and_clearing_work_while_learning_is_off() {
+    let d = dir();
+    let mut e = standard(&d);
+    spell(&mut e);
+    e.key(k(KeyKind::Enter)).unwrap();
+    e.user_word_add(R, W).unwrap();
+    e.user_word_add(R, "閱新").unwrap();
+    e.set_learning(false);
+    type_syls(&mut e, R);
+    assert_eq!(e.user_word_remove(R, W), Ok(()));
+    assert!(files_with(&d, W).is_empty());
+    assert_eq!(list(&e), [format!("{R} 閱新")]);
+    assert_eq!(e.user_words_clear(), Ok(()));
+    assert!(list(&e).is_empty() && !d.join(FILE).exists());
+}
+
+#[test]
+fn a_refused_removal_changes_nothing() {
+    let d = dir();
+    let mut e = standard(&d);
+    spell(&mut e);
+    e.key(k(KeyKind::Enter)).unwrap();
+    e.user_word_add(R, W).unwrap();
+    let learning = fs::read(d.join(LEARNING)).unwrap();
+    assert_eq!(e.user_word_remove("ㄩㄝˋ", W), Err(Refused::Invalid));
+    fs::write(d.join(FILE), "").unwrap(); // broken while in use
+    assert_eq!(e.user_word_remove(R, W), Err(Refused::Unavailable));
+    assert!(fs::read(d.join(LEARNING)).unwrap() == learning && has_new_word(&e, W));
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.why, p.total, p.items.len()), (Some(Why::Broken), 1, 1), "the words in use are still listed");
+    assert!(!p.items[0].unfinished);
+}
+
+// ---- in a composition ----
+
+/// The settings can remove a word while it stands in an open composition. Its spelling is a new word waiting to be learned, so without more
+/// care the next Enter would write it back.
+#[test]
+fn removing_in_a_composition_teaches_nothing() {
+    for (r, w, flypy_layout) in [(R, W, false), (FLYPY_R, FLYPY_W, true)] {
+        for remove in [false, true] {
+            let d = dir();
+            let mut e = if flypy_layout { flypy(&d) } else { standard(&d) };
+            if flypy_layout { spell_flypy(&mut e) } else { spell(&mut e) }
+            e.user_word_add(r, w).unwrap();
+            if remove {
+                assert_eq!(e.user_word_remove(r, w), Ok(()));
+            }
+            // What was on the screen is what is sent.
+            let o = e.key(k(if flypy_layout { KeyKind::Space } else { KeyKind::Enter })).unwrap();
+            assert_eq!(o.commit, w);
+            assert_eq!(has_new_word(&e, w), !remove, "{w}: learned only when it was not removed");
+            assert_eq!(files_with(&d, w).is_empty(), remove, "{w}");
+        }
+    }
+}
+
+#[test]
+fn clearing_in_a_composition_teaches_nothing() {
+    for (r, w, flypy_layout) in [(R, W, false), (FLYPY_R, FLYPY_W, true)] {
+        let d = dir();
+        let mut e = if flypy_layout { flypy(&d) } else { standard(&d) };
+        if flypy_layout { spell_flypy(&mut e) } else { spell(&mut e) }
+        e.user_word_add(r, w).unwrap();
+        assert_eq!(e.user_words_clear(), Ok(()));
+        let o = e.key(k(if flypy_layout { KeyKind::Space } else { KeyKind::Enter })).unwrap();
+        assert_eq!(o.commit, w);
+        assert!(e.learner().is_empty() && files_with(&d, w).is_empty(), "{w}");
+        assert!(!d.join(LEARNING).exists(), "{w}: nothing was written");
+    }
+}
+
+/// Every character of the word picked and nothing left open, a word before it, and the removal of another word.
+#[test]
+fn only_picks_inside_the_removed_word_are_dropped() {
+    let d = dir();
+    let mut e = flypy(&d);
+    let o = typ(&mut e, "nihkbjks");
+    assert_eq!(o.preedit, "你好半空");
+    let i = o.candidates.iter().position(|w| w == "你好").unwrap();
+    let o = e.pick(i).unwrap().unwrap();
+    let i = o.candidates.iter().position(|w| w == "板").unwrap();
+    e.pick(i).unwrap().unwrap();
+    e.user_word_add(FLYPY_R, FLYPY_W).unwrap();
+    e.user_word_add("ㄎㄨㄥ ㄅㄢˇ", "空板").unwrap();
+    assert_eq!(e.user_word_remove("ㄎㄨㄥ ㄅㄢˇ", "空板"), Ok(()));
+    e.key(k(KeyKind::Space)).unwrap();
+    assert!(e.learner().records().iter().any(|r| r.word.contains("板")), "another word's removal drops nothing of this one");
+}
+
+/// A lexicon word goes on being learned after the user words are cleared: it is still there.
+#[test]
+fn clearing_keeps_the_pick_of_a_lexicon_word() {
+    let d = dir();
+    let mut e = standard(&d);
+    e.user_word_add("ㄒㄧㄣ ㄓㄨㄥ", "新中").unwrap();
+    e.set_left_context("我們");
+    type_syls(&mut e, "ㄒㄧㄣ ㄓㄨㄥ");
+    assert_eq!(pick(&mut e, 2, 2, "新中").preedit, "新中");
+    assert_eq!(e.user_words_clear(), Ok(()));
+    e.key(k(KeyKind::Enter)).unwrap();
+    assert!(e.learner().records().iter().any(|r| r.word == "新中" && r.context == "我們"));
+}
+
+/// In Hanyu Pinyin the picks wait in a place of their own.
+#[test]
+fn removing_drops_a_pinyin_pick() {
+    for remove in [false, true] {
+        let d = dir();
+        let mut e = opened(&d, TINY, Layout::Pinyin);
+        e.user_word_add("ㄒㄧㄣ ㄓㄨㄥ", "新中").unwrap();
+        e.set_left_context("我們");
+        let o = typ(&mut e, "xinzhongyue");
+        let i = o.candidates.iter().position(|w| w == "新中").expect("a candidate");
+        e.pick(i).unwrap().unwrap();
+        if remove {
+            assert_eq!(e.user_word_remove("ㄒㄧㄣ ㄓㄨㄥ", "新中"), Ok(()));
+        }
+        e.key(k(KeyKind::Space)).unwrap();
+        assert_eq!(e.learner().records().iter().any(|r| r.word == "新中"), !remove);
+        assert_eq!(files_with(&d, "新中").is_empty(), remove);
+    }
+}
+
+// ---- ⌘⌫ ----
+
+#[test]
+fn command_backspace_takes_a_user_word_out_of_the_file() {
+    let d = dir();
+    let mut e = standard(&d);
+    e.user_word_add("ㄒㄧㄣ ㄓㄨㄥ", "新中").unwrap();
+    e.user_word_add(R, W).unwrap();
+    type_syls(&mut e, "ㄒㄧㄣ ㄓㄨㄥ");
+    highlight(&mut e, 2, 2, "新中");
+    assert!(e.key(FORGET).unwrap().handled);
+    assert_eq!(list(&e), [format!("{R} {W}")]);
+    assert!(files_with(&d, "新中").is_empty());
+
+    let d = dir();
+    let mut e = flypy(&d);
+    e.user_word_add("ㄋㄧˇ ㄏㄠˇ", "你好").unwrap();
+    let o = typ(&mut e, "nihk");
+    assert_eq!(o.candidates[o.selected.unwrap()], "你好");
+    e.key(FORGET).unwrap();
+    assert!(list(&e).is_empty() && files_with(&d, "你好").is_empty());
+}
+
+/// It has always forgotten what was learned, whatever is wrong with the other file.
+#[test]
+fn command_backspace_still_forgets_when_the_user_file_is_broken() {
+    let d = dir();
+    let mut e = standard(&d);
+    e.user_word_add("ㄒㄧㄣ ㄓㄨㄥ", "新中").unwrap();
+    e.set_left_context("我們");
+    type_syls(&mut e, "ㄒㄧㄣ ㄓㄨㄥ");
+    pick(&mut e, 2, 2, "新中");
+    e.key(k(KeyKind::Enter)).unwrap();
+    assert_eq!(files_with(&d, "新中"), [LEARNING, FILE]);
+    fs::write(d.join(FILE), "broken").unwrap();
+    type_syls(&mut e, "ㄒㄧㄣ ㄓㄨㄥ");
+    highlight(&mut e, 2, 2, "新中");
+    e.key(FORGET).unwrap();
+    assert!(e.learner().is_empty() && files_with(&d, "新中").is_empty());
+    assert_eq!(fs::read(d.join(FILE)).unwrap(), b"broken");
+}
+
+// ---- the two files ----
+
+#[test]
+fn clearing_words_leaves_learning_alone() {
+    let d = dir();
+    let mut e = standard(&d);
+    spell(&mut e);
+    e.key(k(KeyKind::Enter)).unwrap();
+    e.user_word_add(R, W).unwrap();
+    let learning = fs::read(d.join(LEARNING)).unwrap();
+    assert_eq!(e.user_words_clear(), Ok(()));
+    assert!(list(&e).is_empty() && !d.join(FILE).exists());
+    assert!(fs::read(d.join(LEARNING)).unwrap() == learning && has_new_word(&e, W));
+}
+
+#[test]
+fn clearing_learning_leaves_words_alone() {
+    let d = dir();
+    let mut e = standard(&d);
+    spell(&mut e);
+    e.key(k(KeyKind::Enter)).unwrap();
+    e.user_word_add(R, W).unwrap();
+    let words = fs::read(d.join(FILE)).unwrap();
+    e.learning_clear().unwrap();
+    assert!(fs::read(d.join(FILE)).unwrap() == words);
+    assert_eq!(list(&e), [format!("{R} {W}")]);
+}
+
+#[test]
+fn one_file_that_cannot_be_opened_leaves_the_other() {
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    fs::write(d.join(FILE), "#shanjie-userwords v2\n").unwrap();
+    let mut e = engine_of(TINY, Layout::Standard);
+    e.learning_open(&d).unwrap();
+    assert_eq!(e.user_words_open(&d), Some(Why::Newer));
+    spell(&mut e);
+    e.key(k(KeyKind::Enter)).unwrap();
+    assert!(has_new_word(&e, W) && e.learning_status() == 0);
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.open, p.why, p.total), (true, Some(Why::Newer), 0));
+}
+
+// ---- the list ----
+
+#[test]
+fn discard_needs_the_current_version() {
+    let d = dir();
+    fs::create_dir(&d).unwrap();
+    let text = format!("{HEADER}\n{R}\t{W}\nunused\n");
+    fs::write(d.join(FILE), &text).unwrap();
+    fs::write(d.join(CORRUPT), "c").unwrap();
+    let mut e = standard(&d);
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.total, p.unreadable, p.has_corrupt), (1, 1, true));
+    fs::write(d.join(FILE), text.clone() + "another\n").unwrap();
+    assert_eq!(e.user_words_discard(p.version, true, true), Err(Refused::Stale));
+    assert_eq!(fs::read_to_string(d.join(FILE)).unwrap(), text + "another\n");
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.unreadable, p.has_corrupt), (2, true));
+    assert_eq!(e.user_words_discard(p.version, true, true), Ok(()));
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.total, p.unreadable, p.has_corrupt), (1, 0, false));
+}
+
+#[test]
+fn versions_differ_across_engines() {
+    let d = dir();
+    let mut a = standard(&d);
+    a.user_word_add(R, W).unwrap();
+    // As when the layout changes between two pages.
+    let mut b = flypy(&d);
+    assert_eq!(list(&a), list(&b));
+    assert_ne!(version(&a), version(&b));
+    assert_eq!(b.user_words_discard(version(&a), true, false), Err(Refused::Stale));
+}
+
+#[test]
+fn pages_run_from_the_newest_word() {
+    let d = dir();
+    let mut e = standard(&d);
+    let words = ["閱心", "閱新", "月新", "月心", "約心"];
+    for w in words {
+        e.user_word_add(R, w).unwrap();
+    }
+    let page = |offset, limit| {
+        let p = e.user_words_page(offset, limit);
+        assert_eq!((p.open, p.why, p.total, p.version), (true, None, 5, version(&e)));
+        p.items.iter().map(|i| i.word.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(page(0, 2), ["約心", "月心"]);
+    assert_eq!(page(2, 2), ["月新", "閱新"]);
+    assert_eq!(page(4, 2), ["閱心"]);
+    assert!(page(5, 2).is_empty() && page(usize::MAX, usize::MAX).is_empty() && page(0, 0).is_empty());
+}
+
+#[test]
+fn without_a_file_there_is_nothing() {
+    let mut e = engine_of(TINY, Layout::Standard);
+    let p = e.user_words_page(0, 10);
+    assert_eq!((p.open, p.why, p.total, p.unreadable, p.has_corrupt, p.items.len()), (false, None, 0, 0, false, 0));
+    assert_eq!(e.user_word_add(R, W), Err(Refused::Unavailable));
+    assert_eq!(e.user_word_remove(R, W), Err(Refused::Unavailable));
+    assert_eq!(e.user_words_clear(), Err(Refused::Unavailable));
+    assert_eq!(e.user_words_discard(p.version, true, true), Err(Refused::Unavailable));
+}
