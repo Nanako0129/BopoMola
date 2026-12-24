@@ -921,8 +921,12 @@ mod hostile_tests {
         let written = std::thread::scope(|s| {
             let writer = |name: &'static str| {
                 let x = &x;
-                // Another writer's rename between the open and the checks makes one attempt fail; it changes nothing.
-                move || (0..WRITES).filter(|i| put(x, &[(name, i % 3)]).is_ok()).count()
+                // Another writer's rename between the open and the checks makes an attempt fail; it changes nothing. ext4 shows the old file
+                // without a name for some milliseconds of such a rename, so attempts with no pause between them can all fall into one.
+                move || {
+                    let ok = |i: &u32| put(x, &[(name, i % 3)]).inspect_err(|_| std::thread::sleep(std::time::Duration::from_millis(5))).is_ok();
+                    (0..WRITES).filter(ok).count()
+                }
             };
             let hs = [s.spawn(writer("KeyScheme")), s.spawn(writer("RerankLevel"))];
             while hs.iter().any(|h| !h.is_finished()) {

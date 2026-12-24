@@ -290,7 +290,8 @@ pub enum FileState {
 #[cfg(unix)]
 pub fn file_state(p: Option<&Path>) -> FileState {
     let Some(p) = p else { return FileState::Absent };
-    match read_hardened(p) {
+    // Once more when it changed during the read: another program had just saved it.
+    match read_hardened(p).or_else(|e| if e == Refused::Unreadable { read_hardened(p) } else { Err(e) }) {
         Ok((text, _)) => {
             let (s, extras) = parse_all(&text);
             FileState::Valid(s, extras)
@@ -298,6 +299,12 @@ pub fn file_state(p: Option<&Path>) -> FileState {
         Err(Refused::Unreadable) if matches!(Stamp::at(p), Ok(None)) => FileState::Absent,
         Err(_) => FileState::Refused,
     }
+}
+
+/// Whether the next write starts a new file, with only what it changes in it, because the reader refuses the content of the present one.
+#[cfg(unix)]
+pub fn next_write_replaces(p: Option<&Path>) -> bool {
+    p.is_some_and(|p| matches!(read_hardened(p), Err(Refused::TooLarge | Refused::NotText)))
 }
 
 /// Shown when the settings window meets a refused file: what is on the screen stays (no path, R2).
@@ -782,6 +789,23 @@ mod hostile_tests {
         std::fs::rename(x.join("next"), &f).unwrap();
         assert_eq!(read_open(&open, euid()).err(), Some(Refused::Unreadable));
         assert_eq!(read_hardened(&f).unwrap().0, "KeyScheme=0\n");
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn a_write_replaces_a_file_only_for_its_content() {
+        let (x, f) = with_conf("replaces", b"KeyScheme=1\n");
+        let replaces = || next_write_replaces(Some(&f));
+        assert!(!replaces());
+        std::fs::write(&f, b"KeyScheme=0\nRerank=0\n\0").unwrap();
+        assert!(replaces());
+        write_with(Some(x.as_os_str()), None, euid(), &[("Prediction", 0)]).unwrap();
+        assert!(!replaces());
+        assert_eq!(read_hardened(&f).unwrap().0, "Prediction=0\n", "only the change is in it");
+        std::fs::hard_link(&f, x.join("hard")).unwrap();
+        assert!(!replaces(), "refused, but not replaced");
+        std::fs::remove_file(&f).unwrap();
+        assert!(!replaces() && !next_write_replaces(None));
         std::fs::remove_dir_all(&x).unwrap();
     }
 

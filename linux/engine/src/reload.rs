@@ -773,6 +773,9 @@ mod hostile_tests {
         for _ in 0..3 {
             assert!(poll_once(&f, &mut p).is_none(), "hard link");
         }
+        // Linux stamps a change with the time of the last timer tick (up to 10 ms old): two changes in one tick look like one. The engine polls
+        // once a second.
+        std::thread::sleep(Duration::from_millis(30));
         std::fs::remove_file(d.join("hard")).unwrap();
         assert!(poll_once(&f, &mut p).is_none());
         assert_eq!(poll_once(&f, &mut p).map(|(s, _)| s.key_scheme), Some(1));

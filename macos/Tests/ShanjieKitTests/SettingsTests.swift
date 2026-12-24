@@ -842,6 +842,23 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    /// At the very edge: a snapshot of exactly the cap goes out whole, one byte more costs one row, whatever the number of rows.
+    func testTheAppListIsCutByNoMoreThanItMustBe() throws {
+        for rows in 1...9 {
+            var s = SettingsSnapshot()
+            s.appProfiles = (0..<rows).map { AppProfileRow(bundle: "com.example.app\($0)", chat: true) }
+            s.versionText = ""
+            let spare = SettingsWire.maxLineToSettings - (try XCTUnwrap(size(.snapshot(s))))
+            s.versionText = String(repeating: "9", count: spare)
+            XCTAssertEqual(size(.snapshot(s)), SettingsWire.maxLineToSettings)
+            XCTAssertEqual(SettingsHost.fitted(s), s)
+            s.versionText += "9"
+            var expected = s
+            expected.appProfiles.removeLast()
+            XCTAssertEqual(SettingsHost.fitted(s), expected, "\(rows) rows")
+        }
+    }
+
     func testDamagedUpdateRecordsFitTheLine() throws {
         let s = shell()
         for available in [String(repeating: "9", count: 200_000), "1.4.0\n", "1.4.0\u{202E}"] {

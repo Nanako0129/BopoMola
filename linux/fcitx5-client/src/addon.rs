@@ -1137,6 +1137,9 @@ impl Client {
         let fd = match sys::connect(&path, || base.elapsed().as_millis() as u64, hard_ms) {
             sys::Connect::Ok(fd) => fd,
             sys::Connect::Absent => {
+                // The engine that refused is gone, so the next one is asked whatever its socket file looks like: on Linux a file made right
+                // after another was removed can have the same inode number and change time.
+                self.br.refused = None;
                 if self.spawn_engine() {
                     *flags |= REAP;
                 }
@@ -3455,6 +3458,13 @@ mod tests {
         assert!(sys::sock_id(&path) != sock && !c.blocked(), "another file");
         c.br.refused = Some(ProtoRefusal { sock: None, until: PROTO_RETRY_MS });
         assert!(!c.blocked(), "no file was seen before the connect");
+
+        // A key that finds no engine ends the refusal, so that a new file that looks the same (one inode number, one clock tick) is tried.
+        std::fs::remove_file(&path).unwrap();
+        c.br.refused = Some(ProtoRefusal { sock, until: PROTO_RETRY_MS });
+        let mut ctx = c.new_ctx();
+        c.key(&mut ctx, H_SYM, H_CODE, 0, false, 0, b"kate");
+        assert!(c.br.refused.is_none(), "the engine that refused is gone");
         drop((old, c));
         std::fs::remove_dir_all(&xdg).unwrap();
     }

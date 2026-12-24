@@ -355,7 +355,8 @@ fn sync_copy_btn(btn: &gtk::Button, diag_on: bool, busy: bool) {
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum ImportOutcome {
-    Ok,
+    /// Stored; `replaced`: `settings.conf` was started anew for it, without the other settings.
+    Ok { replaced: bool },
     Read,
     Size,
     Invalid,
@@ -373,8 +374,9 @@ fn run_import(path: &Path) -> ImportOutcome {
     if !validate_shuangpin_bytes(&bytes) {
         return ImportOutcome::Invalid;
     }
+    let replaced = sf::next_write_replaces(sf::path().as_deref());
     match sf::shuangpin::store_custom_scheme(&bytes, clean_name.as_deref()) {
-        Ok(()) => ImportOutcome::Ok,
+        Ok(()) => ImportOutcome::Ok { replaced },
         Err(e) => ImportOutcome::Store(e.settings_message()),
     }
 }
@@ -451,7 +453,7 @@ impl Ctx {
         }
         // With content the reader refuses, the writer starts a new file that holds this change alone. The widgets still show the old
         // settings then, so they are set again and the user is told.
-        let replaces = matches!(sf::path().map(|p| sf::read_hardened(&p)), Some(Err(sf::Refused::TooLarge | sf::Refused::NotText)));
+        let replaces = sf::next_write_replaces(sf::path().as_deref());
         match sf::write(&[(name, value)]) {
             Ok(()) if replaces => {
                 self.win.add_toast(adw::Toast::new(sf::REPLACED_MESSAGE));
@@ -807,7 +809,8 @@ fn build(app: &adw::Application) {
                     ui_bg.set_busy(&me_bg, false);
                     me_bg.reload();
                     match outcome {
-                        ImportOutcome::Ok => {}
+                        ImportOutcome::Ok { replaced: false } => {}
+                        ImportOutcome::Ok { replaced: true } => me_bg.win.add_toast(adw::Toast::new(sf::REPLACED_MESSAGE)),
                         ImportOutcome::Read => me_bg.win.add_toast(adw::Toast::new(ERR_IMPORT_READ)),
                         ImportOutcome::Size => me_bg.win.add_toast(adw::Toast::new(ERR_IMPORT_SIZE)),
                         ImportOutcome::Invalid => me_bg.win.add_toast(adw::Toast::new(ERR_IMPORT_INVALID)),
@@ -829,7 +832,11 @@ fn build(app: &adw::Application) {
             let me_bg = me.clone();
             let ui_bg = ui.clone();
             glib::MainContext::default().spawn_local(async move {
-                let res = gio::spawn_blocking(sf::shuangpin::reset_custom_scheme).await;
+                let res = gio::spawn_blocking(|| (sf::next_write_replaces(sf::path().as_deref()), sf::shuangpin::reset_custom_scheme())).await;
+                let (replaced, res) = res.map_or_else(|e| (false, Err(e)), |(replaced, r)| (replaced, Ok(r)));
+                if replaced && matches!(res, Ok(Ok(_))) {
+                    me_bg.win.add_toast(adw::Toast::new(sf::REPLACED_MESSAGE));
+                }
                 ui_bg.set_busy(&me_bg, false);
                 match res {
                     Ok(Ok(sf::shuangpin::ResetOutcome::Clean)) => me_bg.reload(),
