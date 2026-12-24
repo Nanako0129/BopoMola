@@ -6,7 +6,8 @@ dropped without an answer and the engine stays up; a Hello of protocol 12, 17 or
 is closed at once; a missing Hello is dropped after 1 s; NotReady while the models load; SetApp chat vs formal changes the
 output; learning is written with allow_learning and not without, and a Pick or SetAscii with allow_learning false is not
 learned after keys that allowed it (standard, 雙拼 Layout=2 微軟雙拼預設, 漢語拼音 Layout=3); a peer of another uid is closed (sudo -u nobody, else SKIP);
-sandboxed peers are closed (bwrap with /.flatpak-info, systemd-run scopes app-flatpak-*, and snap.* with a root of its own, else SKIP
+a peer whose first thread has ended is closed;
+sandboxed peers are closed (/.flatpak-info through bwrap and through sudo with a root of its own, systemd-run scopes app-flatpak-*, and snap.* with a root of its own, else SKIP
 with the reason) while a plain bwrap peer and one that only inherited a snap.* scope are served; the engine's stderr holds no typed text.
 
 usage: socket_e2e.py <bopomola-engine built with --features dev> [repo root holding data/]
@@ -1202,7 +1203,7 @@ OTHER_ROOT = ('set -e; u=$1; shift; mount -t tmpfs none /mnt; for p in /*; do n=
 
 
 def sandbox(e):
-    """§3 (a)-(c): sandboxed peers are closed; a plain bwrap peer is served, and so is one in a Snap scope with the engine's own root (what a
+    """§3 (a)-(c): sandboxed peers are closed, and one whose first thread has ended, which cannot be checked; a plain bwrap peer is served, and so is one in a Snap scope with the engine's own root (what a
     program started from the terminal of a classic snap looks like, with mounts of its own on newer snapd; a strict snap has another root). (d), a peer gone before the check, is the
     Rust unit test socket::tests::a_peer_that_has_ended_is_unknown: from here a closed and an unanswered gone peer look alike."""
     if not LINUX:
