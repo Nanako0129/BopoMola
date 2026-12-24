@@ -1866,7 +1866,7 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
     }
     {
         auto lowerFirstBinding = MakeToggle(
-            336,
+            337,
             L"Shift＋字母開始的英文，首字母用小寫",
             s.english_lower_first,
             [&s](bool on) {
