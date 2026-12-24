@@ -49,6 +49,8 @@ pub mod symbols;
 pub mod tinylm;
 pub mod tone3;
 mod trigram;
+pub mod user_store;
+pub mod user_words;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;

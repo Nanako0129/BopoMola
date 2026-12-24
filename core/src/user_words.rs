@@ -1,0 +1,265 @@
+//! Words the user added by hand: which ones are allowed, and what `userwords.tsv` looks like. No I/O here (`user_store`).
+//!
+//! Format: the header `#shanjie-userwords v1`, then one word per line in the order they were added: the reading (its syllables separated
+//! by one space), a tab, the word. No date, count, context or app.
+//!
+//! Unlike a learned record, a word lost here cannot be learned again. So a line that is not usable is not dropped: its bytes are kept and
+//! written back, and a file of a newer version is told apart from a broken one.
+//!
+//! R2: everything here is text of the user, so nothing derives `Debug`.
+
+use crate::learn::is_han;
+use crate::pattern::toneless;
+use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+
+pub const HEADER: &str = "#shanjie-userwords v1";
+/// What the header of any version starts with; the version number follows.
+const HEADER_PREFIX: &str = "#shanjie-userwords v";
+/// Every change writes the whole file while the caller may hold a lock that typing waits for, so the file stays small.
+pub const MAX_BYTES: u64 = 1 << 20;
+pub const MAX_WORDS: usize = 5_000;
+/// Length of a word, in characters.
+pub const WORD_MIN: usize = 2;
+pub const WORD_MAX: usize = 8;
+
+/// Why the bytes of a file are not a version 1 file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    /// Written by a later version: nothing is wrong with it.
+    Newer,
+    /// A broken header, or over `MAX_BYTES`.
+    Bad,
+}
+
+/// One syllable as the lexicon spells it: an initial, a medial and a final, each at most once and in this order, then at most one tone mark.
+///
+/// A loaded line is held to this shape and not to the syllables of the lexicon: those depend on the packs that are on and on the version of
+/// the data, and a word must not become unreadable because one of them changed.
+fn is_syllable(s: &str) -> bool {
+    let body = toneless(s);
+    let mut last = 0;
+    !body.is_empty()
+        && body.chars().all(|c| {
+            let part = match c {
+                'ㄅ'..='ㄙ' => 1,
+                'ㄧ'..='ㄩ' => 2,
+                'ㄚ'..='ㄦ' => 3,
+                _ => return false,
+            };
+            let in_order = part > last;
+            last = part;
+            in_order
+        })
+}
+
+/// The character `c` is stored as, `None` when it is not allowed in a word.
+///
+/// A compatibility ideograph looks exactly like the ordinary character it stands for, so the list would show two equal words, and a
+/// comparison by canonical equivalence (Swift's `==`) would take one for the other. The lexicon has two of them, which a word on the screen
+/// can hold: they are stored as the ordinary character. The rest are refused, except the twelve in that block that are ordinary characters
+/// themselves (they have no decomposition).
+fn stored_form(c: char) -> Option<char> {
+    match c as u32 {
+        0xFA0C => Some('\u{5140}'),
+        0xFA0D => Some('\u{55C0}'),
+        0xFA0E | 0xFA0F | 0xFA11 | 0xFA13 | 0xFA14 | 0xFA1F | 0xFA21 | 0xFA23 | 0xFA24 | 0xFA27..=0xFA29 => Some(c),
+        0xF900..=0xFAFF | 0x2F800..=0x2FA1F => None,
+        _ => is_han(c).then_some(c),
+    }
+}
+
+/// The entry for `word` read as `reading` (as in the file), if it is allowed: `WORD_MIN` to `WORD_MAX` Han characters and one syllable for
+/// each. `known` says whether a syllable is one of the lexicon's; only adding asks (see `is_syllable`).
+pub fn check(reading: &str, word: &str, known: impl Fn(&str) -> bool) -> Option<(Vec<String>, String)> {
+    // Counted no further than the limits, so an argument of any length costs nothing.
+    let n = word.chars().take(WORD_MAX + 1).count();
+    if !(WORD_MIN..=WORD_MAX).contains(&n) || reading.split(' ').take(n + 1).count() != n {
+        return None;
+    }
+    if !reading.split(' ').all(|s| is_syllable(s) && known(s)) {
+        return None;
+    }
+    let word = word.chars().map(stored_form).collect::<Option<String>>()?;
+    Some((reading.split(' ').map(String::from).collect(), word))
+}
+
+fn without_cr(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+/// A number no other content of this process has had. It starts at a random value, so that a page of a list and the next one never look like
+/// the same list when the process that serves them was restarted in between.
+fn next_gen() -> u64 {
+    static START: OnceLock<u64> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let start = *START.get_or_init(|| RandomState::new().build_hasher().finish());
+    // 0 stands for "no user words" where a version is compared.
+    start.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)).max(1)
+}
+
+/// The content of the file, in memory.
+pub struct UserWords {
+    /// (reading, word), oldest first, as in the file.
+    list: Vec<(Vec<String>, String)>,
+    /// Positions in `list` of each reading, oldest first.
+    at: HashMap<Vec<String>, Vec<usize>>,
+    /// The lines that are not used (not allowed, or past `MAX_WORDS`), each with its newline. One block: a file of short lines has half a
+    /// million of them.
+    kept: Vec<u8>,
+    kept_lines: usize,
+    max_len: usize,
+    gen: u64,
+}
+
+impl Default for UserWords {
+    fn default() -> Self {
+        UserWords { list: Vec::new(), at: HashMap::new(), kept: Vec::new(), kept_lines: 0, max_len: 0, gen: next_gen() }
+    }
+}
+
+impl UserWords {
+    /// Reads a file. A byte order mark and CR line ends are accepted (an editor adds them), and gone after the next write.
+    pub fn parse(bytes: &[u8]) -> Result<UserWords, Unreadable> {
+        let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let mut lines = text.split(|&b| b == b'\n');
+        let header = without_cr(lines.next().unwrap_or_default());
+        if header != HEADER.as_bytes() {
+            // Compared as text: a version of any number of digits is a later one.
+            let version = header.strip_prefix(HEADER_PREFIX.as_bytes()).unwrap_or_default();
+            let newer = !version.is_empty() && version.iter().all(u8::is_ascii_digit);
+            return Err(if newer { Unreadable::Newer } else { Unreadable::Bad });
+        }
+        // After the header: a later version may allow a larger file.
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(Unreadable::Bad);
+        }
+        let mut out = UserWords::default();
+        let mut seen = HashSet::new();
+        for line in lines {
+            let entry = without_cr(line);
+            if entry.is_empty() {
+                continue;
+            }
+            let entry = std::str::from_utf8(entry).ok().and_then(|l| l.split_once('\t')).and_then(|(r, w)| check(r, w, |_| true));
+            match entry {
+                Some(e) if seen.contains(&e) => {}
+                Some(e) if out.list.len() < MAX_WORDS => {
+                    seen.insert(e.clone());
+                    out.push(e);
+                }
+                _ => {
+                    out.kept.extend_from_slice(line);
+                    out.kept.push(b'\n');
+                    out.kept_lines += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn push(&mut self, (reading, word): (Vec<String>, String)) {
+        self.max_len = self.max_len.max(reading.len());
+        self.at.entry(reading.clone()).or_default().push(self.list.len());
+        self.list.push((reading, word));
+    }
+
+    fn file<'a>(words: impl Iterator<Item = (&'a [String], &'a str)>, kept: &[u8]) -> Vec<u8> {
+        let mut out = Vec::from(HEADER);
+        out.push(b'\n');
+        for (reading, word) in words {
+            out.extend_from_slice(reading.join(" ").as_bytes());
+            out.push(b'\t');
+            out.extend_from_slice(word.as_bytes());
+            out.push(b'\n');
+        }
+        out.extend_from_slice(kept);
+        out
+    }
+
+    fn entries(&self) -> impl DoubleEndedIterator<Item = (&[String], &str)> {
+        self.list.iter().map(|(r, w)| (r.as_slice(), w.as_str()))
+    }
+
+    /// The file with this word added.
+    pub fn with(&self, reading: &[String], word: &str) -> Vec<u8> {
+        Self::file(self.entries().chain(std::iter::once((reading, word))), &self.kept)
+    }
+
+    /// The file with this word removed.
+    pub fn without(&self, reading: &[String], word: &str) -> Vec<u8> {
+        Self::file(self.entries().filter(|&(r, w)| r != reading || w != word), &self.kept)
+    }
+
+    /// The file with the unused lines removed.
+    pub fn without_kept(&self) -> Vec<u8> {
+        Self::file(self.entries(), &[])
+    }
+
+    /// Every word, the one added last first.
+    pub fn iter(&self) -> impl Iterator<Item = (&[String], &str)> {
+        self.entries().rev()
+    }
+
+    /// The words of one reading, the one added last first.
+    pub fn words(&self, reading: &[String]) -> impl Iterator<Item = &str> {
+        self.at.get(reading).into_iter().flatten().rev().map(|&i| self.list[i].1.as_str())
+    }
+
+    pub fn has(&self, reading: &[String], word: &str) -> bool {
+        self.words(reading).any(|w| w == word)
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Lines of the file that are kept and not used.
+    pub fn kept_lines(&self) -> usize {
+        self.kept_lines
+    }
+
+    /// Length of the longest word, 0 without one.
+    pub fn max_len(&self) -> usize {
+        self.max_len
+    }
+
+    /// Different for every content this process has loaded or written.
+    pub fn gen(&self) -> u64 {
+        self.gen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The shape is written down here a second time, so it is held against every syllable the lexicon really has.
+    #[test]
+    fn every_lexicon_syllable_has_the_shape() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("data/lexicon");
+        let lex = crate::engine::load_lexicon(&data).unwrap();
+        // The others are the keys of punctuation and the four tone marks, which are entries of themselves.
+        let (names, others): (Vec<&String>, Vec<&String>) = lex.syl_names().iter().partition(|s| s.contains(crate::pattern::is_bopomofo));
+        assert!(names.len() > 1_000 && !others.is_empty(), "{} syllables", names.len());
+        let odd: Vec<&&String> = names.iter().filter(|s| !is_syllable(s)).collect();
+        assert!(odd.is_empty(), "{odd:?}");
+        assert!(others.iter().all(|s| !is_syllable(s)));
+    }
+
+    #[test]
+    fn versions_are_never_reused() {
+        let (a, b) = (UserWords::default(), UserWords::default());
+        let c = UserWords::parse(HEADER.as_bytes()).ok().unwrap();
+        assert!(a.gen() != b.gen() && b.gen() != c.gen() && a.gen() != c.gen());
+        assert!(a.gen() > 1 << 20, "starts at a random value, not at a small count");
+    }
+}
