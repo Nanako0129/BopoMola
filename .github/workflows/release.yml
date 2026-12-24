@@ -530,6 +530,8 @@ jobs:
           codesign --force --options runtime --timestamp --sign "$IDENTITY" --keychain "$KC" "$INST"
           codesign --verify --strict --deep "$INST"
           notarize "$INST"
+          # Same as $APP above: under umask 077, codesign and stapler write _CodeSignature/CodeResources as 0600.
+          chmod -R a+rX,go-w "$INST"
           ditto -c -k --keepParent "$INST" "$T/out/$IZIP"
           (cd "$T/out" && shasum -a 256 "$IZIP" > "$IZIP.sha256")
           mkdir -p "$T/check-installer"
