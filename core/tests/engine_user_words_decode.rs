@@ -391,6 +391,50 @@ fn total_score_matches_the_decoder() {
     }
 }
 
+/// The same with the word picked in the window and text in front of it and behind it. A picked word has the score its row has in the lexicon, one
+/// that has no row that of the user's words; the text in front is closed with it, and the text behind it starts from it.
+#[test]
+fn total_score_matches_the_decoder_around_a_picked_word() {
+    let r = real();
+    let (front, behind) = ("ㄨㄛˇ ㄇㄣ˙", "ㄏㄣˇ ㄏㄠˇ");
+    // It was learned by itself a half-life ago: at half its weight that is still more than `SCORE`.
+    let learned = Record { context: NEWWORD.into(), reading: syls(R), word: W.into(), weight: 4.0, day: DAY - core::learn::HALF_LIFE_DAYS as i64 };
+    for (case, word, record) in [("the lexicon lacks it", W, None), ("the lexicon has it, below the score", "月薪", None), ("learned by itself as well", W, Some(learned))] {
+        let d = dir();
+        if let Some(r) = &record {
+            fs::write(d.join(core::learn_store::FILE), format!("{}\n{}\t{}\t{}\t{}\t{}\n", core::learn_store::HEADER, r.context, r.reading.join("-"), r.word, r.weight, r.day)).unwrap();
+        }
+        let mut e = real_engine(&d);
+        e.set_recur(false);
+        e.set_reading_decode(false);
+        e.user_word_add(R, word).unwrap();
+        let store = UserStore::open(&d);
+        let user = User { words: store.words(), score: SCORE };
+        let lp = r.capped.best_lp_with(&syls(R), word, true).unwrap_or_else(|| user.score_of(e.learner(), &syls(R), word, DAY));
+        assert_eq!(lp > SCORE, record.is_some(), "premise: {case}: {lp}");
+        for before in ["", "今天"] {
+            shown(&mut e, before, R);
+            assert_eq!(pick(&mut e, word).preedit, word);
+            e.key(k(KeyKind::Home)).unwrap();
+            type_syls(&mut e, front);
+            let decoded = |text: &str, before: &str, prev: &str, end: End, after: Option<&str>| {
+                let learn = Learn { learner: e.learner(), before, after, today: DAY, eps_global: LEARN_EPS_GLOBAL, sinit: Sinit::Off, user: Some(user) };
+                let nb = decode_segment_fuzzy(
+                    &r.capped, &syls(text), &r.lm, r.lm.scoring(Profile::Chat), prev, end, BEAM_S1, Some(&learn), true, 0, core::fuzzy::DELTA_SOUND, None, None, None,
+                )
+                .unwrap();
+                (nb[0].1.iter().map(|w| w.0.as_str()).collect::<String>(), nb[0].0)
+            };
+            let (first, of_first) = decoded(front, before, history(before, &r.lm), End::Next { word, lp, delta: 0.0 }, Some("ㄩㄝˋ"));
+            let (then, of_then) = decoded(behind, &format!("{before}{first}{word}"), word, End::Eos, None);
+            e.key(k(KeyKind::End)).unwrap();
+            assert_eq!(type_syls(&mut e, behind).preedit, format!("{first}{word}{then}"), "{case}");
+            let total = e.total_score().unwrap();
+            assert!((total - of_first - of_then).abs() < 1e-9, "{case}, after {before:?}: {total} is not {of_first} and {of_then}");
+        }
+    }
+}
+
 /// What learning adds starts from the score of the user's word when that is the best of the reading, or the only one.
 #[test]
 fn one_pick_is_three_above_the_word() {
@@ -538,6 +582,19 @@ fn the_row_lists_only_words_that_can_be_had() {
         assert_eq!(row(&mut e)[..3], ["閱心中", "我中", "中"], "{background}");
         assert_eq!(picked_from_row(&mut e), row(&mut e), "{background}");
     }
+}
+
+/// The same characters further ahead in the text are not what the pick gives.
+#[test]
+fn the_row_does_not_take_earlier_text_for_the_word() {
+    let d = dir();
+    write_learned(&d, &[(R, "月心"), ("ㄓㄨㄥ", "中")]);
+    let mut e = tiny(&format!("{LEX}{ROW}"), &d);
+    shown(&mut e, "", R);
+    assert_eq!(pick(&mut e, "心").preedit, "月心");
+    let o = after_we(&mut e);
+    assert_eq!((o.preedit.as_str(), o.candidates[0].as_str()), ("月心我們", "中"));
+    assert!(!o.candidates.contains(&"月心".to_string()), "{:?}", o.candidates);
 }
 
 /// The same as typed in Double Pinyin with the real words and model, for one that comes back and one that does not.
