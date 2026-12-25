@@ -33,6 +33,13 @@
 #  23 a setgid file                                   check-app.sh check 3 fails
 #  24 CFBundleLocalizations gone from the helper       check-app.sh check 3 fails (Sparkle's dialogs in English)
 #  25 user-selected.read-write added (write access)  check-entitlements.sh fails (exactly four keys)
+#  26 an entitlement on the enable helper             check-app.sh check 3 fails
+#  27 the enable helper gone                          check-app.sh check 3 fails (exactly the three helpers)
+#  28 the enable helper is a symbolic link            check-app.sh check 3 fails (a regular executable, mode 755)
+#  29 the enable helper is a script                   check-app.sh check 3 fails (Mach-O)
+#  30 the enable helper with mode 750                 check-app.sh check 3 fails (a regular executable, mode 755)
+#  31 the enable helper signed without --identifier   check-app.sh check 3 fails
+#  32 the enable helper signed as the input method    check-app.sh check 3 fails
 #  33 network.client on 善解設定.app                   check-entitlements.sh fails (exactly app-sandbox and inherit)
 #  34 善解設定.app gone                                check-app.sh check 3 fails (check-entitlements.sh: it is missing)
 #  35 a different ShanjieBuildID in 善解設定.app       check-app.sh check 3 fails (the handshake would refuse it)
@@ -44,6 +51,7 @@
 #  41 non-SUEnable* SU* key in helper's Info.plist    check-app.sh check 3 fails
 #  42 SURequireFeedBundleIdentifier removed from host check-app.sh check 2 fails
 #  43 SURequireFeedBundleIdentifier false on host     check-app.sh check 2 fails
+#  44 善解更新.app signed as another identifier         check-app.sh check 3 fails (the input method would not open it)
 # release.yml's verify() has its own copy of the comparison and is not mutated here (`sign` runs only on main).
 set -euo pipefail
 
@@ -250,4 +258,7 @@ app_fails 42 "$A" 2 "SURequireFeedBundleIdentifier is not the bool true"
 A="$(copy 43)"; plutil -replace SURequireFeedBundleIdentifier -bool false "$A/Contents/Info.plist"; resign_app "$A"
 app_fails 43 "$A" 2 "SURequireFeedBundleIdentifier is not the bool true"
 
-echo "sandbox mutations: all 43 as expected"
+A="$(copy 44)"; codesign --force --sign - --identifier com.nyanako.inputmethod.shanjie.other "$A/$H" 2>/dev/null; chmod -R a+rX,go-w "$A/$H"; resign_app "$A"
+app_fails 44 "$A" 3 "the updater's signing identifier is not com.nyanako.inputmethod.shanjie.updater"
+
+echo "sandbox mutations: all 44 as expected"

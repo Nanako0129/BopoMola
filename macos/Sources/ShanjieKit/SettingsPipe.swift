@@ -44,8 +44,9 @@ public final class SettingsPipe {
     private var pendingSnapshot: Data?
     private var queued: [Data] = []
     private var partial: Data?
-    /// Monotonic (`systemUptime`): a wall-clock change must not stretch or shorten the stall limit.
     private var stalledSince: TimeInterval?
+    /// Monotonic (`systemUptime`): a wall-clock change must not stretch or shorten the stall limit. The tests pass their own.
+    private let now: () -> TimeInterval
     /// Reads `drainAndClose` makes at most: more than the 64 KiB a pipe holds.
     static let drainReads = 8
     /// Inside `drainAndClose`: the child has ended; commands still apply, nothing goes back.
@@ -68,13 +69,15 @@ public final class SettingsPipe {
     /// The connection closed (given up, the child's EOF, a protocol error). Called once.
     public var onClosed: (() -> Void)?
 
-    public init(pid: pid_t, toChild: Int32, fromChild: Int32, stallLimit: TimeInterval = 2, handshakeLimit: TimeInterval = SettingsPipe.handshakeLimit) {
+    public init(pid: pid_t, toChild: Int32, fromChild: Int32, stallLimit: TimeInterval = 2, handshakeLimit: TimeInterval = SettingsPipe.handshakeLimit,
+                now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         writeCloser = WriteEndCloser(fd: toChild)
         self.pid = pid
         self.toChild = toChild
         self.fromChild = fromChild
         self.stallLimit = stallLimit
         self.handshakeLimit = handshakeLimit
+        self.now = now
         func nonBlocking(_ fd: Int32) -> Bool {
             let fl = fcntl(fd, F_GETFL)
             return fl != -1 && fcntl(fd, F_SETFL, fl | O_NONBLOCK) != -1
@@ -181,7 +184,7 @@ public final class SettingsPipe {
             }
             if n < 0, errno == EINTR { continue }
             if n < 0, errno == EAGAIN {
-                if stalledSince == nil { stalledSince = ProcessInfo.processInfo.systemUptime }
+                if stalledSince == nil { stalledSince = now() }
                 armWriteSource()
                 startStallTimer()
                 return
@@ -216,7 +219,7 @@ public final class SettingsPipe {
         t.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let since = self.stalledSince else { return }
-                if ProcessInfo.processInfo.systemUptime - since >= self.stallLimit { self.close() }
+                if self.now() - since >= self.stallLimit { self.close() }
             }
         }
         stallTimer = t
