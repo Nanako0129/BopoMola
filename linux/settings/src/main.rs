@@ -167,6 +167,7 @@ fn esc(s: &str) -> String {
     glib::markup_escape_text(s).to_string()
 }
 
+#[derive(Clone)]
 struct LoadedSettings {
     base: Settings,
     extras: sf::LinuxExtras,
@@ -180,13 +181,9 @@ impl Deref for LoadedSettings {
     }
 }
 
-/// What the file says now (the engine's reader); the Linux defaults when there is no file or it is refused.
-fn current() -> LoadedSettings {
-    let (base, extras) = sf::path()
-        .and_then(|p| sf::read_hardened(&p).ok())
-        .map(|(t, _)| sf::parse_all(&t))
-        .unwrap_or_else(|| sf::parse_all(""));
-    LoadedSettings { base, extras }
+/// What the file says now (the engine's reader); the Linux defaults when there is no file, `None` when it is refused.
+fn current() -> Option<LoadedSettings> {
+    sf::file_state(sf::path().as_deref()).settings().map(|(base, extras)| LoadedSettings { base, extras })
 }
 
 fn with_bit(mask: u32, bit: u32, on: bool) -> u32 {
@@ -358,11 +355,13 @@ fn sync_copy_btn(btn: &gtk::Button, diag_on: bool, busy: bool) {
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum ImportOutcome {
-    Ok,
+    /// Stored; `replaced`: `settings.conf` was started anew for it, without the other settings.
+    Ok { replaced: bool },
     Read,
     Size,
     Invalid,
-    Store,
+    /// Not stored; the line to show when `settings.conf` is why.
+    Store(Option<&'static str>),
 }
 
 /// Blocking import pipeline executed off the GTK main thread (read -> validate -> atomic store).
@@ -376,8 +375,8 @@ fn run_import(path: &Path) -> ImportOutcome {
         return ImportOutcome::Invalid;
     }
     match sf::shuangpin::store_custom_scheme(&bytes, clean_name.as_deref()) {
-        Ok(()) => ImportOutcome::Ok,
-        Err(_) => ImportOutcome::Store,
+        Ok(replaced) => ImportOutcome::Ok { replaced },
+        Err(e) => ImportOutcome::Store(e.settings_message()),
     }
 }
 
@@ -385,6 +384,10 @@ type Refresh = Box<dyn Fn(&LoadedSettings)>;
 
 struct Ctx {
     win: adw::PreferencesWindow,
+    /// What the widgets were last set from; they stay on it while the file is refused.
+    shown: RefCell<LoadedSettings>,
+    /// The refused file has been reported; cleared when it reads again, so one refusal gives one toast.
+    refusal_told: Cell<bool>,
     /// True while widgets are set from the file, so their handlers do not write it back.
     syncing: Cell<bool>,
     /// True while a Double Pinyin import dialog, background import, or reset is in progress.
@@ -447,14 +450,37 @@ impl Ctx {
         if self.syncing.get() {
             return;
         }
-        if let Err(e) = sf::write(&[(name, value)]) {
-            self.win.add_toast(adw::Toast::new(e.message()));
-            self.reload();
+        // With content the reader refuses, the writer starts a new file that holds this change alone. The widgets still show the old
+        // settings then, so they are set again and the user is told.
+        match sf::write_reporting(&[(name, value)]) {
+            Ok(true) => {
+                self.win.add_toast(adw::Toast::new(sf::REPLACED_MESSAGE));
+                self.reload();
+            }
+            Ok(false) => {}
+            Err(e) => {
+                self.win.add_toast(adw::Toast::new(e.message()));
+                self.reload();
+            }
         }
     }
 
+    /// Sets the widgets from the file. A refused file is reported and they go back to the last settings read (the engine keeps
+    /// its own too).
     fn reload(self: &Rc<Self>) {
-        let s = current();
+        match current() {
+            Some(s) => {
+                self.shown.replace(s);
+                self.refusal_told.set(false);
+            }
+            None => {
+                if !self.refusal_told.replace(true) {
+                    self.win.add_toast(adw::Toast::new(sf::REFUSED_MESSAGE));
+                }
+            }
+        }
+        // A copy: a handler that runs while the widgets are set must not find `shown` borrowed.
+        let s = self.shown.borrow().clone();
         self.syncing.set(true);
         for r in self.refresh.borrow().iter() {
             r(&s);
@@ -547,7 +573,8 @@ impl Ctx {
         row
     }
 
-    /// One bit of a mask setting; the mask is re-read from the file at the click, so only this bit changes.
+    /// One bit of a mask setting; the mask is re-read from the file at the click, so only this bit changes. With a refused file
+    /// there is no mask to change: nothing is written and the box goes back.
     fn bit(self: &Rc<Self>, title: &str, name: &'static str, bit: u32, get: fn(&LoadedSettings) -> u32) -> adw::ActionRow {
         let row = Self::row(title);
         let cb = gtk::CheckButton::new();
@@ -556,8 +583,16 @@ impl Ctx {
         row.set_activatable_widget(Some(&cb));
         let me = self.clone();
         cb.connect_toggled(move |cb| {
-            if !me.syncing.get() {
-                me.save(name, with_bit(get(&current()), bit, cb.is_active()));
+            if me.syncing.get() {
+                return;
+            }
+            match current() {
+                Some(s) => me.save(name, with_bit(get(&s), bit, cb.is_active())),
+                None => {
+                    me.win.add_toast(adw::Toast::new(sf::REFUSED_NOT_SAVED_MESSAGE));
+                    me.refusal_told.set(true);
+                    me.reload();
+                }
             }
         });
         self.on_refresh(move |s| cb.set_active(get(s) >> bit & 1 == 1));
@@ -612,8 +647,11 @@ fn build(app: &adw::Application) {
     win.set_application(Some(app));
     win.set_title(Some("善解設定"));
     win.set_search_enabled(false);
+    let (base, extras) = sf::parse_all("");
     let cx = Rc::new(Ctx {
         win: win.clone(),
+        shown: RefCell::new(LoadedSettings { base, extras }),
+        refusal_told: Cell::new(false),
         syncing: Cell::new(false),
         import_busy: Cell::new(false),
         clear_busy: Cell::new(false),
@@ -765,15 +803,16 @@ fn build(app: &adw::Application) {
                 glib::MainContext::default().spawn_local(async move {
                     let outcome = gio::spawn_blocking(move || run_import(&path))
                         .await
-                        .unwrap_or(ImportOutcome::Store);
+                        .unwrap_or(ImportOutcome::Store(None));
                     ui_bg.set_busy(&me_bg, false);
                     me_bg.reload();
                     match outcome {
-                        ImportOutcome::Ok => {}
+                        ImportOutcome::Ok { replaced: false } => {}
+                        ImportOutcome::Ok { replaced: true } => me_bg.win.add_toast(adw::Toast::new(sf::REPLACED_MESSAGE)),
                         ImportOutcome::Read => me_bg.win.add_toast(adw::Toast::new(ERR_IMPORT_READ)),
                         ImportOutcome::Size => me_bg.win.add_toast(adw::Toast::new(ERR_IMPORT_SIZE)),
                         ImportOutcome::Invalid => me_bg.win.add_toast(adw::Toast::new(ERR_IMPORT_INVALID)),
-                        ImportOutcome::Store => me_bg.win.add_toast(adw::Toast::new(ERR_IMPORT_STORE)),
+                        ImportOutcome::Store(why) => me_bg.win.add_toast(adw::Toast::new(why.unwrap_or(ERR_IMPORT_STORE))),
                     }
                 });
             });
@@ -792,10 +831,13 @@ fn build(app: &adw::Application) {
             let ui_bg = ui.clone();
             glib::MainContext::default().spawn_local(async move {
                 let res = gio::spawn_blocking(sf::shuangpin::reset_custom_scheme).await;
+                if matches!(res, Ok(Ok((_, true)))) {
+                    me_bg.win.add_toast(adw::Toast::new(sf::REPLACED_MESSAGE));
+                }
                 ui_bg.set_busy(&me_bg, false);
                 match res {
-                    Ok(Ok(sf::shuangpin::ResetOutcome::Clean)) => me_bg.reload(),
-                    Ok(Ok(sf::shuangpin::ResetOutcome::SettingsResetFilesKept)) => {
+                    Ok(Ok((sf::shuangpin::ResetOutcome::Clean, _))) => me_bg.reload(),
+                    Ok(Ok((sf::shuangpin::ResetOutcome::SettingsResetFilesKept, _))) => {
                         me_bg.reload();
                         me_bg.win.add_toast(adw::Toast::new(ERR_RESET_PARTIAL));
                     }
@@ -863,7 +905,8 @@ fn build(app: &adw::Application) {
                 apply_symbol_menu_state(&sm_row, ks, ly);
                 // Re-sync the switch inside `syncing` guard so switching KeyScheme updates the displayed
                 // scheme-dependent default without writing `SymbolMenu=` into settings.conf (SYMBOL-MENU-1 §2.5).
-                let fresh = current();
+                // A refused file says nothing new.
+                let Some(fresh) = current() else { return };
                 me.syncing.set(true);
                 sm_sw.set_active(fresh.symbol_menu);
                 me.syncing.set(false);

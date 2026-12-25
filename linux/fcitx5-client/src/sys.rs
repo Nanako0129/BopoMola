@@ -208,6 +208,63 @@ pub fn recv_some(fd: RawFd, buf: &mut [u8], peek: bool) -> io::Result<Option<usi
     }
 }
 
+/// `recv_some` that also takes the descriptors sent along with those bytes, each close-on-exec, into `fds`.
+pub fn recv_with_fds(fd: RawFd, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> io::Result<Option<usize>> {
+    // u64: aligned for `cmsghdr`. Room for 253 descriptors, the most one Linux message carries: with less, the kernel could install
+    // one this function does not look for.
+    let mut control = [0u64; 132];
+    let mut iov = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
+    // SAFETY: an all-zero msghdr is valid.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = std::mem::size_of_val(&control) as _;
+    #[cfg(target_os = "linux")]
+    let flags = libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = libc::MSG_DONTWAIT;
+    // SAFETY: a valid descriptor; every buffer of `msg` outlives the call.
+    let n = unsafe { libc::recvmsg(fd, &mut msg, flags) };
+    if n < 0 {
+        return match last_errno() {
+            libc::EAGAIN | libc::EINTR => Ok(None),
+            _ => Err(io::Error::last_os_error()),
+        };
+    }
+    // SAFETY: the kernel filled `control` up to msg_controllen; the CMSG macros stay inside it, and `cmsg_len` bounds the data. Each
+    // descriptor is new to this process and owned from here on.
+    unsafe {
+        let mut c = libc::CMSG_FIRSTHDR(&msg);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                let bytes = ((*c).cmsg_len as usize).saturating_sub(libc::CMSG_LEN(0) as usize);
+                let data = libc::CMSG_DATA(c).cast::<RawFd>();
+                for i in 0..bytes / std::mem::size_of::<RawFd>() {
+                    let got = data.add(i).read_unaligned();
+                    #[cfg(not(target_os = "linux"))]
+                    libc::fcntl(got, libc::F_SETFD, libc::FD_CLOEXEC);
+                    fds.push(OwnedFd::from_raw_fd(got));
+                }
+            }
+            c = libc::CMSG_NXTHDR(&msg, c);
+        }
+    }
+    if n == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(Some(n as usize))
+}
+
+/// Whether `fd` is a socket.
+pub fn is_socket(fd: &OwnedFd) -> bool {
+    // SAFETY: an all-zero stat is a valid out buffer; a valid descriptor.
+    unsafe {
+        let mut st: libc::stat = std::mem::zeroed();
+        libc::fstat(fd.as_raw_fd(), &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFSOCK
+    }
+}
+
 /// Bytes waiting to be read (`FIONREAD`).
 pub fn available(fd: RawFd) -> io::Result<usize> {
     let mut n: libc::c_int = 0;
@@ -314,4 +371,64 @@ pub fn engine_env(dev: bool) -> Vec<(OsString, OsString)> {
 pub fn socket_path(xdg_runtime_dir: Option<&OsStr>) -> Option<std::path::PathBuf> {
     let d = xdg_runtime_dir.filter(|v| v.as_bytes().first() == Some(&b'/'))?;
     Some(Path::new(d).join("bopomola").join("engine.sock"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    /// Under `/tmp`: a socket path has 104 bytes on macOS.
+    fn scratch(tag: &str) -> PathBuf {
+        let d = PathBuf::from("/tmp").join(format!("bpm-sys-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn connecting_to_what_is_no_engine_socket_fails_at_once() {
+        let d = scratch("connect");
+        let t0 = Instant::now();
+        let to = |p: &Path| connect(p, || t0.elapsed().as_millis() as u64, 1_000);
+        let long = d.join("a".repeat(200));
+        for p in [Path::new(""), Path::new("engine.sock"), Path::new(OsStr::from_bytes(b"/tmp/a\0b")), &long] {
+            assert!(matches!(to(p), Connect::Failed));
+        }
+        assert!(matches!(to(&d.join("none")), Connect::Absent));
+        std::fs::write(d.join("plain"), b"").unwrap();
+        let plain = to(&d.join("plain"));
+        if cfg!(target_os = "linux") {
+            assert!(matches!(plain, Connect::Absent));
+        } else {
+            assert!(!matches!(plain, Connect::Ok(_)));
+        }
+        // The deadline has passed: whatever the answer, nothing waits.
+        let _l = std::os::unix::net::UnixListener::bind(d.join("live")).unwrap();
+        let _ = connect(&d.join("live"), || 10, 5);
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_engine_file_must_be_safe_to_start() {
+        if euid() == 0 {
+            // Every file made here would be root's.
+            return;
+        }
+        let d = scratch("engine");
+        let f = d.join("engine");
+        std::fs::write(&f, b"").unwrap();
+        for (mode, ok) in [(0o775, false), (0o757, false), (0o755, true)] {
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(engine_file_ok(&f, true), ok, "{mode:o}");
+            assert!(!engine_file_ok(&f, false), "{mode:o}: not root's");
+        }
+        std::os::unix::fs::symlink(&f, d.join("link")).unwrap();
+        assert!(engine_file_ok(&d.join("link"), true));
+        assert!(!engine_file_ok(&d.join("none"), true) && !engine_file_ok(&d, true));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

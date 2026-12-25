@@ -12,14 +12,16 @@
 //!
 //! LINUX-C2 (docs/spec/linux.md §2.2-§2.5): the entry also owns the Chinese/English flag of each engine object (the core
 //! only keeps the ASCII state of a composition), shows the passive prediction row, pushes background rerank and prediction results to
-//! the screen with a 15 ms timer polling `engine::poll`, and tells the daemon the `InputMode` property. The core computes the
+//! the screen by polling `engine::poll` when a job finished (`done`) and every 15 ms, and tells the daemon the `InputMode` property. The core computes the
 //! composition, the candidates and the prediction; the entry only formats and keeps the flag. None of these paths runs at the
 //! `PasswordOrPin` level, and every core call they make takes its `LearnAuth` from the gate like a key does.
 
 use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
+use bopomola_engine::bell;
 use bopomola_engine::cjk_spacing::{self, LastCharKind};
+use bopomola_engine::done::{self, Done};
 use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutcome, ReplayRegistry};
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
@@ -155,8 +157,11 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-/// How often the timer asks the shared engine for a finished rerank or prediction while one is pending (same as the fcitx5 entry).
+/// While a rerank or prediction is pending the timer asks the shared engine whenever a job finished (`JOBS_DONE`), and at least this
+/// often: a finish can go unseen (`engine::poll` found the engine lock taken), and a passive row's hold has to end.
 const TICK: Duration = Duration::from_millis(15);
+/// Advanced by the job threads of the shared engine (`engine::set_job_done_sink`).
+static JOBS_DONE: Done = Done::new();
 /// How long a shown passive prediction row stays while its replacement is being computed (docs/spec/windows-tip.md §3.15).
 const INERTIA: Duration = Duration::from_millis(100);
 
@@ -293,18 +298,24 @@ pub(crate) fn load_and_install(
     );
     let (e, threads) = match prepared {
         Prepared::LoadFailed => {
-            eprintln!("bopomola-engine: model load failed");
+            bopomola_engine::say!("bopomola-engine: model load failed");
             std::process::exit(5);
         }
         Prepared::WarmFailed => {
-            eprintln!("bopomola-engine: warm-up failed");
+            bopomola_engine::say!("bopomola-engine: warm-up failed");
             std::process::exit(5);
         }
         Prepared::Ready { engine, threads } => (engine, threads),
     };
-    eprintln!("bopomola-engine: rerank threads {threads} (parallelism {cpus})");
+    bopomola_engine::say!("bopomola-engine: rerank threads {threads} (parallelism {cpus})");
     // MEM-MODE-SWITCH-1: the load mode the engine took, as one line to stderr and the journal (docs/spec/linux.md §2).
     engine::set_asset_mode_sink(asset_mode_sink);
+    // LINUX-WAKE-1: ask as soon as a background job finished: the timers of the engine objects here, the owner's client there.
+    engine::set_job_done_sink(if restarted.is_some() {
+        |_, _| JOBS_DONE.bump()
+    } else {
+        |_, owner| bell::BELLS.ring(owner.conn)
+    });
     // SAFETY: `e` is live and used by this thread only, not installed yet.
     unsafe { engine::report_asset_mode(e, &s, "startup") };
     // The process's sole `ShanjieShared`, for rebuilds on hot reload (held by the watcher thread), taken before install.
@@ -420,7 +431,7 @@ fn open_learning(e: *mut shanjie_core::ffi::ShanjieEngine) -> Option<std::ffi::C
         // SAFETY: `e` is warmed and not yet exposed to any client thread.
         Ok(dir) => unsafe { engine::open_learning_raw(e, &dir) },
         Err(f) => {
-            eprintln!("{}", learnlock::message(&f));
+            bopomola_engine::say!("{}", learnlock::message(&f));
             None
         }
     }
@@ -474,7 +485,7 @@ fn set_global_engine(conn: &zbus::blocking::Connection) -> t::CallOutcome {
 /// Every journal line (the reselect rounds and the restart diagnostics) to stderr (on /dev/null under ibus-daemon) and, as one non-blocking datagram, to the journal; a missing
 /// socket or a failed send is skipped.
 fn record(line: String) {
-    eprintln!("{line}");
+    bopomola_engine::say!("{line}");
     #[cfg(target_os = "linux")]
     if let Ok(s) = std::os::unix::net::UnixDatagram::unbound() {
         if s.set_nonblocking(true).is_ok() {
@@ -621,7 +632,7 @@ pub fn run(restarted: bool) -> i32 {
     // SAFETY: umask has no preconditions and cannot fail.
     unsafe { libc::umask(0o077) };
     let Some(addr) = ibus_address() else {
-        eprintln!("bopomola-engine: no IBUS_ADDRESS");
+        bopomola_engine::say!("bopomola-engine: no IBUS_ADDRESS");
         return 3;
     };
     watchdog::spawn();
@@ -650,18 +661,18 @@ pub fn run(restarted: bool) -> i32 {
                 Ok(_) => Some(UnlinkGuard(bound)),
                 Err(_) => {
                     bound.unlink_if_ours();
-                    eprintln!("bopomola-engine: cannot use the socket");
+                    bopomola_engine::say!("bopomola-engine: cannot use the socket");
                     None
                 }
             },
             Err(_) => {
                 bound.unlink_if_ours();
-                eprintln!("bopomola-engine: cannot use the socket");
+                bopomola_engine::say!("bopomola-engine: cannot use the socket");
                 None
             }
         },
         Err(f) => {
-            eprintln!("{}", f.message());
+            bopomola_engine::say!("{}", f.message());
             None
         }
     };
@@ -681,7 +692,7 @@ pub fn run(restarted: bool) -> i32 {
     let conn = match conn {
         Ok(c) => c,
         Err(_) => {
-            eprintln!("bopomola-engine: cannot join the IBus bus");
+            bopomola_engine::say!("bopomola-engine: cannot join the IBus bus");
             return 4;
         }
     };
@@ -919,7 +930,7 @@ impl Engine {
             let _ = Engine::commit_text(em, t::text(&commit, false)).await;
         }
         // Else (`o.commit.is_empty() && spacing_on && !blocked_before_end && !o.core_error`):
-        // preserve `self.last_char_kind` so 15 ms `tick()` snapshots and empty `toggle()` do not wipe `Han`.
+        // preserve `self.last_char_kind` so `tick()` snapshots and empty `toggle()` do not wipe `Han`.
         let shown = (o.preedit.clone(), o.cursor_utf16, o.active_span_utf16_start, o.active_span_utf16_len);
         if !o.commit.is_empty() || self.last_preedit.as_ref() != Some(&shown) {
             if o.preedit.is_empty() {
@@ -1097,7 +1108,7 @@ impl Engine {
             return;
         }
         self.english = !self.english;
-        // The 15 ms timer stops by itself: the core's answer says nothing is pending any more.
+        // The timer stops by itself: the core's answer says nothing is pending any more.
         self.hold_until = None;
         let auth = self.auth();
         match engine::set_ascii_with_auth(self.owner, self.english, auth) {
@@ -1124,7 +1135,7 @@ impl Engine {
         let _ = Engine::update_property(em, t::input_mode(self.english)).await;
     }
 
-    /// One timer tick (15 ms, under the object's lock, so a key never interleaves): ask the shared engine for a finished job, show it, end
+    /// One timer tick (after a finished job or 15 ms, under the object's lock, so a key never interleaves): ask the shared engine for a finished job, show it, end
     /// a passive row's hold when it ran out. Returns whether to go on.
     async fn tick(&mut self, em: &SignalEmitter<'_>) -> bool {
         if self.destroyed {
@@ -1167,18 +1178,14 @@ impl Engine {
         let (server, path) = (self.server.clone(), self.path.clone());
         if std::thread::Builder::new()
             .spawn(move || {
-                loop {
-                    std::thread::sleep(TICK);
-                    let keep = zbus::block_on(async {
+                done::drive(&JOBS_DONE, TICK, || {
+                    zbus::block_on(async {
                         let Ok(r) = server.interface::<_, Engine>(ObjectPath::from(&path)).await else { return false };
                         let mut g = r.get_mut().await;
                         let _busy = Busy::enter();
                         g.tick(r.signal_emitter()).await
-                    });
-                    if !keep {
-                        break;
-                    }
-                }
+                    })
+                })
             })
             .is_err()
         {

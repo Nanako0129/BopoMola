@@ -42,7 +42,7 @@ On every keystroke, BopoMola decodes the entire sentence locally using text alre
 
 Try it in your browser at [bopomola.dev/try](https://bopomola.dev/try), or visit [bopomola.dev](https://bopomola.dev) for guides and documentation.
 
-> **Signed & notarized on all three platforms:** The **macOS** app and installer are signed with Apple Developer ID, Apple-notarized, and stapled, with EdDSA-verified Sparkle updates; **Windows** (from v1.3.0) installers, MSI packages, and binaries carry Authenticode signatures (verified publisher `Open Source Developer Tsung-Han Tsai`) with an EdDSA-signed update manifest; **Linux** official APT/DNF/pacman repositories, AUR `bopomola-bin`, and release checksums are signed by a subkey certified by an offline Ed25519 GPG primary key. See [Installation](#installation) below for verification details.
+> **Signed & notarized on all three platforms:** The **macOS** app and installer are signed with Apple Developer ID, Apple-notarized, and stapled, with EdDSA-verified Sparkle updates; **Windows** (from v1.3.0) installers, MSI packages, and binaries carry Authenticode signatures (verified publisher `Open Source Developer Tsung-Han Tsai`) with an EdDSA-signed update manifest; **Linux** official APT/DNF/pacman repositories and release checksums are signed by a subkey certified by an offline Ed25519 GPG primary key. See [Installation](#installation) below for verification details.
 
 ---
 
@@ -124,13 +124,13 @@ v1.3.1 defaults to memory-first mode: the model and lexicon files are no longer 
 
 | Area | What BopoMola provides |
 |---|---|
-| **Keyboard & Punctuation** | Standard and Eten Bopomofo layouts, Double Pinyin (built-in Microsoft and GB/T schemes; custom schemes can be imported, such as Rime's public [Xiaohe scheme file](https://raw.githubusercontent.com/rime/rime-double-pinyin/master/double_pinyin_flypy.schema.yaml)), and toneless continuous Hanyu Pinyin (abbreviations, typo tolerance, apostrophe separator); Microsoft Bopomofo key habits option on Windows; optional Wheat Bopomofo (`小麥注音`) punctuation layout; customizable half-width symbol keys; `Option` + symbol full-width characters and Chinese punctuation on macOS; and an optional macOS "full-width punctuation with Ctrl" (`用 Ctrl 打全形標點`, off by default: `Ctrl` + `,` `.` `;` `'` `[` `]` and `Ctrl+Shift` + `1` `/` `;` `[` `]` type full-width marks, as in the Windows Microsoft Bopomofo key scheme; see the [key spec](docs/spec/keys-and-composition.md#411-按鍵習慣-1-的-m-規則)); the macOS Space key (`空白鍵`) can commit with a trailing space at the end of the text or insert a space in the composition, with ↓ choosing words (default: Space chooses words as before; [key spec](docs/spec/keys-and-composition.md#414-空白鍵set_space_behavior三種按鍵習慣共用)) |
+| **Keyboard & Punctuation** | Standard and Eten Bopomofo layouts, Double Pinyin (built-in Microsoft and GB/T schemes; custom schemes can be imported, such as Rime's public [Xiaohe scheme file](https://raw.githubusercontent.com/rime/rime-double-pinyin/master/double_pinyin_flypy.schema.yaml)), and toneless continuous Hanyu Pinyin (abbreviations, typo tolerance, apostrophe separator); Microsoft Bopomofo key habits option on Windows; optional Wheat Bopomofo (`小麥注音`) punctuation layout; customizable half-width symbol keys; a two-level categorized special symbol menu on all three platforms (press `` ` `` in Bopomofo layouts; off by default on macOS and Windows, on by default under the Chewing key scheme on Linux and off under other Linux schemes; configurable in Settings, see the [key spec](docs/spec/keys-and-composition.md#412-按鍵習慣-2新酷音key_scheme--2)); a non-activating 2D floating punctuation pad on Windows (`Ctrl+Alt+,` in Chinese mode); `Option` + symbol full-width characters and Chinese punctuation on macOS; and an optional macOS "full-width punctuation with Ctrl" (`用 Ctrl 打全形標點`, off by default: `Ctrl` + `,` `.` `;` `'` `[` `]` and `Ctrl+Shift` + `1` `/` `;` `[` `]` type full-width marks, as in the Windows Microsoft Bopomofo key scheme; see the [key spec](docs/spec/keys-and-composition.md#411-按鍵習慣-1-的-m-規則)); the macOS Space key (`空白鍵`) can commit with a trailing space at the end of the text or insert a space in the composition, with ↓ choosing words (default: Space chooses words as before; [key spec](docs/spec/keys-and-composition.md#414-空白鍵set_space_behavior三種按鍵習慣共用)) |
 | **macOS Composition Editing** | In Standard and Eten Bopomofo, Double Pinyin, and Hanyu Pinyin, `Option+Delete` removes the unfinished input or previous word from the composition. When the composition is empty, the app handles the key. |
 | **Decoding & Profiles** | Per-keystroke whole-sentence decoding with pronunciation priors, tone-sandhi and colloquial reading support, and Chat / Formal profiles (automatic per-app switching or manual override) |
 | **Semantic Reranking** | Background ~30.57M-parameter character LM (`SJ-SR-10-31M`) reranking the top 8 candidates with selectable strength: Conservative, Standard, Aggressive, or Off |
 | **Prediction & Fuzzy Input** | Live next-word and multi-syllable prediction (`Tab` to enter, `↓` to expand); optional omit-finals prediction (initials-only or toneless); optional fuzzy pairs (`ㄣ`/`ㄥ`, `ㄓ`/`ㄗ`, `ㄔ`/`ㄘ`, `ㄕ`/`ㄙ`), adjacent-key tolerance on Standard layout, and single-symbol typo recovery |
 | **Mixed English** | Inline English without switching input modes (`Shift`-started words with completions and automatic detection when keys cannot form Bopomofo), canonical casing for 200+ brands and acronyms, 82 EN–ZH hybrid terms (84 readings, `K書`, `CP值`), optional single-`Shift` toggle (left, right, or both on macOS, Windows, and Linux), optional auto-spacing, and an optional "show raw keys for unfinished syllables" on both platforms (`未完成音節顯示原始按鍵`, off by default, Standard layout with omit-finals off; see the [mixing spec](docs/spec/english-mixed.md#17-未完成音節顯示原始按鍵)) |
-| **Lexicon & Domain Packs** | Built-in domain packs (Anime & Games, Tech & AI, Beauty & Skincare, Memes & Streaming, Classic Quotes, Medical & Drug Names, Legal & Regulations, Astrology & Divination, Anime Meme Quotes—the last five off by default) and an 8,516-entry proper-noun layer |
+| **Lexicon & Domain Packs** | Built-in domain packs (Anime & Games, Tech & AI, Beauty & Skincare, Memes & Streaming, Classic Quotes, Medical & Drug Names, Legal & Regulations, Astrology & Divination, Anime Meme Quotes—the last five off by default) and an 8,764-entry proper-noun layer |
 | **Candidate Window & Memory** | Horizontal or vertical candidate window, light/dark appearance (plus Liquid Glass depth on macOS), per-context correction memory, 2–4 character word learning, `⌘⌫` (macOS) to forget an entry, and an optional "pick from the right of the cursor" on macOS and Windows under the Mac key scheme (`從游標右側選字`, off by default: Space and `↓` list candidates starting at the character after the cursor, as `↓` does in the Windows Microsoft Bopomofo key scheme; see the [key spec](docs/spec/keys-and-composition.md#61-候選範圍與排序)) |
 | **Simplified Chinese Output** | Optional toggle (`簡體中文輸出`, off by default): macOS via the input menu, Settings, or `⌃⌘G`; Windows and Linux via `Ctrl+Alt+G` or Settings (the Windows taskbar icon shows `簡` while it is on). Composition and candidates remain Traditional; committed text is converted to Simplified using OpenCC `t2s` phrase and character tables |
 | **Prediction Row** | Live suggestions for what you are likely to type next; after picking a word from the row it predicts the next one, so `Tab` can keep picking (Standard and ETen layouts) |
@@ -256,7 +256,7 @@ case "${XDG_CACHE_HOME:-}" in /*) k="$XDG_CACHE_HOME" ;; *) k="$HOME/.cache" ;; 
 for p in "$c" "$d" "$k"; do case "$p" in /*) rm -rf "$p/bopomola" ;; esac; done
 ```
 
-**Arch Linux (official pacman repository & AUR `bopomola-bin`)**:
+**Arch Linux (official pacman repository)**:
 
 ```sh
 # 1. Download the signing key to a temp file, verify primary fingerprint 4B8BB98026FF13EF7843713890B6CBC9051F9E24, then locally sign it in pacman's keyring
@@ -282,7 +282,7 @@ sudo pacman -Syu bopomola-engine bopomola-settings
 # sudo pacman -S bopomola-fcitx5
 ```
 
-Official AUR split packages are also published under `bopomola-bin` (`bopomola-engine-bin`, `bopomola-settings-bin`, `bopomola-fcitx5-bin`, `bopomola-data-bin`), verifying GitHub Release assets against `validpgpkeys=('4B8BB98026FF13EF7843713890B6CBC9051F9E24')`. Choose either the `[bopomola]` repository or AUR `bopomola-bin`.
+Official AUR split packaging (`bopomola-bin`) is verified in CI but temporarily paused while `aur.archlinux.org` has new account registration closed; use the official signed `[bopomola]` pacman repository above in the meantime.
 
 **Manual download & first use**: Release tarballs (`bopomola-<version>-linux-<distro>-<arch>.tar.gz`), shared `bopomola-data` packages (`.deb`, `.noarch.rpm`, or `-any.pkg.tar.zst`), and `bopomola-linux-<version>-SHA256SUMS{,.asc}` are also published on [GitHub Releases](https://github.com/Nanako0129/BopoMola/releases/latest) and can be verified with the same public key. After installing, log out and back in (or run `ibus restart`), add BopoMola in GNOME **Settings → Keyboard → Input Sources** or fcitx5 configuration, and open BopoMola Settings (`善解設定`) from the app launcher or `/usr/libexec/bopomola/bopomola-settings` (`/usr/lib/bopomola/bopomola-settings` on Arch Linux).
 
@@ -294,7 +294,6 @@ Official builds are distributed only through:
 
 - This GitHub repository's [Releases](https://github.com/Nanako0129/BopoMola/releases/latest)
 - Official Linux APT/DNF/pacman repository at [pkg.bopomola.dev](https://pkg.bopomola.dev)
-- Official AUR package base `bopomola-bin` on `aur.archlinux.org`
 - Homebrew cask `nanako0129/tap/bopomola`
 - [bopomola.dev](https://bopomola.dev)
 

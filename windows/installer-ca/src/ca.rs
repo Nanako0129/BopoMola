@@ -1020,7 +1020,7 @@ fn delete_memory(h: MSIHANDLE) -> u32 {
                 log(h, "DeleteMemory: rejected-learning");
                 return ERROR_SUCCESS.0;
             }
-            for name in ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt"] {
+            for name in ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"] {
                 count(delete_file_rel(learning_h.0, name, &user_sid));
             }
             // Try removing `learning` via its pinned handle (succeeds only if empty).
@@ -1033,7 +1033,7 @@ fn delete_memory(h: MSIHANDLE) -> u32 {
         }
     }
 
-    // Whitelisted file 4: `Shanjie\host.lock` (handle-relative to pinned `shanjie_h`).
+    // Whitelisted file 5: `Shanjie\host.lock` (handle-relative to pinned `shanjie_h`).
     count(delete_file_rel(shanjie_h.0, "host.lock", &user_sid));
 
     // Try removing empty `Shanjie` via its pinned handle (only if `learning` did not fail unexpectedly).

@@ -214,6 +214,18 @@ unsafe fn apply_attrs(ec: u32, ctx: &ITfContext, range: &ITfRange, atoms: Atoms,
     }
 }
 
+/// Tells the app that the attributes of `composition` changed although its text and the caret did not (issue #552).
+/// Firefox and Chromium draw new attributes only after `ITfContextOwnerCompositionSink::OnUpdateComposition` or when the selection
+/// moves; setting `GUID_PROP_ATTRIBUTE` alone sends neither. Shifting the end of the composition to where it already is sends the first
+/// (`tsf_tests` checks this against the system's own TSF) and leaves the document as it is. Writing the text again would send it too, but
+/// an app that lays text out later has no layout until then, and the candidate window is placed by it (WIN-CAND-NOLAYOUT). Call it after
+/// the attributes are written: Firefox reads them during the call.
+/// A failure only means that the app repaints later, so it is not reported.
+fn announce_attrs(ec: u32, composition: &ITfComposition, range: &ITfRange) {
+    // SAFETY: live interfaces inside the running write edit session `ec`.
+    let _ = unsafe { composition.ShiftEnd(ec, range) };
+}
+
 /// Ensures the `ManuallyDrop<Option<ITfRange>>` inside a `TF_SELECTION` filled by `GetSelection` is always released.
 struct SelGuard([TF_SELECTION; 1]);
 
@@ -494,6 +506,7 @@ fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfComposition
         // attributes, and caret regardless of any partial caller `DocEditPlan`.
         let plan = effective_preedit_plan(plan, fresh_comp);
         if plan.set_text || plan.set_attrs || plan.set_caret {
+            let (mut attrs_written, mut caret_refused) = (false, false);
             // SAFETY: live interfaces; the attribute values are TfGuidAtoms as VT_I4.
             unsafe {
                 if plan.set_text {
@@ -501,14 +514,20 @@ fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfComposition
                     wrote.set(true);
                 }
                 if plan.set_attrs {
-                    hl_applied = apply_attrs(ec, ctx, &range, atoms, out).unwrap_or(false);
+                    // An error is a refusal before anything was written; `Ok(false)` left the underline without the highlight.
+                    let written = apply_attrs(ec, ctx, &range, atoms, out);
+                    attrs_written = written.is_ok();
+                    hl_applied = written.unwrap_or(false);
                 }
                 if plan.set_caret {
-                    let _ = caret_at(ec, ctx, &range, out.cursor_utf16);
+                    caret_refused = caret_at(ec, ctx, &range, out.cursor_utf16).is_err();
                 }
             }
+            // New attributes, and neither the text nor the selection changed to make the app draw them.
+            if attrs_written && (plan.attrs_only() || (!plan.set_text && caret_refused)) {
+                announce_attrs(ec, &c.composition, &range);
+            }
         }
-        let _ = c;
     } else {
         let open = slot.borrow_mut().take();
         if let Some(c) = open {
@@ -530,6 +549,9 @@ fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfComposition
     }
     Ok(hl_applied)
 }
+
+#[cfg(test)]
+mod tsf_tests;
 
 #[cfg(test)]
 mod tests {

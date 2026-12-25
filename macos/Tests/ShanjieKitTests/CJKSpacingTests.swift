@@ -354,13 +354,14 @@ final class CJKSpacingAsciiTests: XCTestCase {
         }
     }
 
-    /// A bundle ID that reads nil: learning is paused for such a client (docs/spec/learning.md §3), so p is never read and the key passes on,
-    /// whatever app the session last saw.
+    /// A bundle ID that reads nil: learning is paused for such a client (docs/spec/learning.md §3), so p is never read and the key passes on.
+    /// So does the first key after a `deactivate`, whatever app the session last saw (docs/spec/macos-shell.md §2.2).
     func testANilBundlePassesOn() {
         let none = english(before: "測試", bundle: nil)
         XCTAssertFalse(key(none, "A", flags: .shift))
         XCTAssertEqual(inserts(none), [])
         let textEdit = english(before: "測試")
+        textEdit.session.deactivate()
         textEdit.client.bundle = nil
         let reads = textEdit.client.reads
         XCTAssertFalse(key(textEdit, "A", flags: .shift))

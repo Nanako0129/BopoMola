@@ -28,7 +28,8 @@
 #                    a release or an update test build (Info.plist ShanjieUpdateBuild: release, test, or local for
 #                    every other build), so a copy built here and installed never reads the production feed. Requires
 #                    the shipping BUNDLE_ID.
-#   SHANJIE_TIMING   1: the timing build (docs/spec/semantic-rerank.md §8.6), compiled with -DSHANJIE_TIMING. A measuring build only:
+#   SHANJIE_TIMING   1: the timing build (docs/spec/semantic-rerank.md §8.6), compiled with -DSHANJIE_TIMING; the only app build with the
+#                    prediction row's timing log (docs/spec/macos-shell.md §14.4). A measuring build only:
 #                    refused together with SHANJIE_RELEASE_BUILD. Unset, the swift build command is the same as without it.
 #
 # The folder name is the user-facing name; the executable (Contents/MacOS/shanjie), the bundle ID and
@@ -178,6 +179,16 @@ mkdir -p "$ROOT/$OUT_DIR"
 # Keeps Spotlight and LaunchServices from indexing local bundles, so the system never finds (or
 # launches) a build/ copy of the input method by its bundle ID.
 touch "$ROOT/$OUT_DIR/.metadata_never_index"
+
+# The prediction row's timing log writes when keys were typed (docs/spec/macos-shell.md §14.4): only the measuring build carries it. Look at the
+# executable, not at the flags given above. A measuring build without the text means the text changed and this check sees nothing.
+PRED_LOG_MARK='the prediction timing log file was refused'
+if grep -qaF "$PRED_LOG_MARK" "$BIN"; then
+  [ "${SHANJIE_TIMING:-}" = 1 ] || fail "the executable carries the prediction timing log without SHANJIE_TIMING=1"
+else
+  [ "${SHANJIE_TIMING:-}" != 1 ] || fail "the measuring build lacks the prediction timing log, or its error text changed"
+fi
+
 APP="$ROOT/$OUT_DIR/$NAME_ZH.app"
 # Both folder names, not only this ID's: a bundle left from a build with the other ID would otherwise sit next to this one
 # and be checked, wrapped by `make installer` or run by mistake.
@@ -207,8 +218,8 @@ strip_xpc "$SPARKLE"
 # The top-level symlinks to them go too, or they would dangle.
 rm -rf "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE/Autoupdate" "$SPARKLE/Updater.app"
 
-# 善解更新.app (docs/spec/install-and-update.md §4.1–§4.5, §2.4, §2.5, §7.2): not sandboxed, not LSUIElement, and no SUFeedURL, SUPublicEDKey or
-# SUEnable* key: Sparkle reads those from the host, the input method that contains it. Its own Sparkle.framework has no XPC
+# 善解更新.app (docs/spec/install-and-update.md §4.1–§4.5, §2.4, §2.5, §7.2): not sandboxed, not LSUIElement, and no SU* keys:
+# Sparkle reads those from the host, the input method that contains it. Its own Sparkle.framework has no XPC
 # services either.
 HELPER="$APP/Contents/Helpers/善解更新.app"
 ENABLE="$APP/Contents/Helpers/善解輸入法"
@@ -311,7 +322,7 @@ plutil -lint "$SETTINGS_APP/Contents/Info.plist" >/dev/null
 for ((i = 0; i < ${#BUNDLED[@]}; i += 2)); do
   case "${BUNDLED[i]}" in license) cp -L "${BUNDLED[i+1]}" "$RES/LICENSES/" ;; esac
 done
-# Sparkle.framework ships in Contents/Frameworks/Updater: its MIT notice with the bundled third-party notices (Sparkle's LICENSE, 2.10.0).
+# Sparkle.framework ships in Contents/Frameworks/Updater: its MIT notice with the bundled third-party notices (Sparkle's LICENSE, 2.11.1).
 cp LICENSES/Sparkle-MIT.txt "$RES/LICENSES/"
 scripts/attribution.sh > "$RES/LICENSES/CC-BY-SA-4.0-attribution.txt"
 
@@ -387,6 +398,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>SURequireSignedFeed</key><true/>
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
   <key>SUAllowsAutomaticUpdates</key><false/>
+  <key>SUAllowsPackageUpdates</key><false/>
+  <key>SUAllowsKeyRotationBeforeExtraction</key><false/>
   <key>SUEnableAutomaticChecks</key><false/>
   <key>SUEnableInstallerLauncherService</key><false/>
   <key>SUEnableSystemProfiling</key><false/>
@@ -481,6 +494,10 @@ done
 codesign --force --sign - --identifier "$BUNDLE_ID.enable" "$ENABLE"
 codesign --force --sign - --entitlements "$SETTINGS_ENTITLEMENTS" "$SETTINGS_APP"
 codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP"
+# Under a strict umask (e.g. 077 on hardened runners), codesign writes Contents/_CodeSignature/CodeResources
+# as 0600 (lacking o+r). Modes are not part of the code signature, so normalize again before verifying (same
+# as release.yml after stapling).
+chmod -R a+rX,go-w "$APP"
 codesign --verify --strict --deep "$APP"
 case "$UPDATE_BUILD" in
   release) echo "built $APP ($BUNDLE_ID $VERSION, ad-hoc, release build: the updater starts)" ;;

@@ -836,6 +836,32 @@ mod imp {
             crate::ffi::sj_settings_free_str(err);
             assert_eq!(crate::ffi::sj_settings_import_shuangpin_file(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut()), 0);
         }
+
+        /// Something else by the name of the temporary or of the stored file: nothing is stored, and what was there stays.
+        #[test]
+        fn store_refuses_a_tmp_or_dat_that_is_not_a_plain_file() {
+            let f = Fixture::new("odd");
+            f.import(&f.src("a.json", SHANJIE_JSON.as_bytes())).expect("import");
+            let tmp = f.dat().with_file_name(TMP_FILE_NAME);
+            let store = || store_in(&f.base, "ShanjieSp", b"new");
+
+            std::fs::create_dir(&tmp).expect("a directory by the name of the temporary");
+            assert_eq!(store(), Err(ImportError::Store), ".tmp is a directory");
+            assert!(tmp.is_dir() && std::fs::read(f.dat()).unwrap() == SHANJIE_JSON.as_bytes());
+            std::fs::remove_dir(&tmp).expect("remove dir");
+
+            let other = f.base.join("other-file");
+            std::fs::write(&other, b"precious").expect("write the other file");
+            std::fs::hard_link(&other, &tmp).expect("hard link");
+            assert_eq!(store(), Err(ImportError::Store), ".tmp is a hard link");
+            assert!(tmp.exists() && std::fs::read(&other).unwrap() == b"precious" && std::fs::read(f.dat()).unwrap() == SHANJIE_JSON.as_bytes());
+            std::fs::remove_file(&tmp).expect("remove link");
+
+            std::fs::remove_file(f.dat()).expect("remove .dat");
+            std::fs::create_dir(f.dat()).expect("a directory by the name of the stored file");
+            assert_eq!(store(), Err(ImportError::Store), ".dat is a directory");
+            assert!(f.dat().is_dir() && !tmp.exists(), "no .tmp left");
+        }
     }
 }
 
@@ -931,5 +957,59 @@ mod tests {
         for e in [ImportError::NotAllowed, ImportError::BadPath, ImportError::Unreadable, ImportError::Size, ImportError::Invalid, ImportError::Store, ImportError::Registry] {
             assert!(!e.message().contains('\\') && !e.message().is_empty());
         }
+    }
+
+    #[test]
+    fn source_paths_at_the_length_limit_and_with_odd_device_names() {
+        let long = |n: usize| -> Vec<u16> { w(r"C:\").into_iter().chain(std::iter::repeat_n(u16::from(b'a'), n - 3)).collect() };
+        assert!(validate_source_path(&long(PATH_MAX_UNITS - 1)));
+        assert!(!validate_source_path(&long(PATH_MAX_UNITS)));
+        for bad in [r"C:\x\CONIN$.json", r"C:\x\com².yaml", r"C:\x\aux.tar.gz", "\u{212A}:\\a.json"] {
+            assert!(!validate_source_path(&w(bad)), "{bad:?}");
+        }
+        let mut lone = w(r"C:\a");
+        lone.push(0xDC00);
+        lone.extend(w(r"\b.json"));
+        assert!(!validate_source_path(&lone), "a lone surrogate in a folder name");
+    }
+
+    /// A path that passes names a plain file below a drive, and its display name is short and clean.
+    #[test]
+    fn any_units_that_pass_are_a_plain_drive_path() {
+        let mut r = crate::test_rng::Rng::new(0xCA41_7918_B8DB_38EF);
+        const PIECES: [&str; 16] = ["\\", "\\", "a", "雙", "\u{1F600}", " ", ".", "..", "nul", "com1", ":", "/", "\u{202E}", "\u{200B}", ".json", "\0"];
+        let (mut passed, mut refused, mut named) = (0, 0, 0);
+        for i in 0..60_000 {
+            r.round = i;
+            let mut p: Vec<u16> = w(r.pick(&["C:\\", "C:\\", "C:\\", "z:\\", "C:", "\\\\", "1:\\"]));
+            if r.below(2) == 0 {
+                (0..r.below(12)).for_each(|_| p.extend(w(r.pick(&PIECES))));
+            } else {
+                // Folder and file names of harmless pieces, now and then with a unit of any kind.
+                for n in 0..1 + r.below(4) {
+                    if n > 0 {
+                        p.push(BACKSLASH);
+                    }
+                    (0..1 + r.below(40)).for_each(|_| p.extend(w(r.pick(&["a", "雙", "\u{1F600}", ".j", " b", "\u{202E}x"]))));
+                    if r.below(8) == 0 {
+                        p.push(r.next() as u16);
+                    }
+                }
+            }
+            if !validate_source_path(&p) {
+                refused += 1;
+                continue;
+            }
+            passed += 1;
+            let unit = |c: char| c as u16;
+            assert!(p.iter().filter(|&&u| u == unit(':')).count() == 1 && !p.contains(&unit('/')) && !p.contains(&0));
+            assert!(p.split(|&u| u == BACKSLASH).all(|c| !c.is_empty()));
+            if let Some(n) = source_basename(&p) {
+                assert!(sanitize_shuangpin_custom_name(&n).as_ref() == Some(&n));
+                assert!(n.chars().count() <= 64 && n.len() <= 128 && !n.contains(['\\', '/', ':']));
+                named += 1;
+            }
+        }
+        assert!(passed > 3_000 && refused > 3_000 && named > 3_000, "{passed} pass, {refused} do not, {named} have a name");
     }
 }

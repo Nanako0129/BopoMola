@@ -72,14 +72,17 @@
 | `SURequireSignedFeed` | true |
 | `SUVerifyUpdateBeforeExtraction` | true |
 | `SUAllowsAutomaticUpdates` | false |
+| `SUAllowsPackageUpdates` | false（Sparkle 2.11.1 起在框架層禁用 `.pkg` 套件安裝，即使接續中斷的安裝也不放行，§4.5） |
+| `SUAllowsKeyRotationBeforeExtraction` | false（Sparkle 2.11.1 起禁止解壓前以套件內的新公鑰輪換） |
 | `SUEnableAutomaticChecks` | false（Sparkle 自己的排程關掉，改由 §3.2 的計時器） |
 | `SUEnableInstallerLauncherService` | false（整個 bundle 沒有 XPC 服務） |
 | `SUEnableSystemProfiling` | false |
 | `SUEnableDownloaderService`、`SUEnableJavaScript` | 不設；`check-app.sh` 與 `verify_sparkle` 斷言不存在 |
+| `SURequireFeedBundleIdentifier` | `v1.3.2` 暫不設（Option A，延後至 `v1.3.3`）：先由 `v1.3.2` 以 Sparkle 2.11.1 的 `generate_appcast` 將 `<sparkle:bundleIdentifier>com.nyanako.inputmethod.shanjie</sparkle:bundleIdentifier>` 寫入 `appcast.xml`，待 feed 已帶該欄位後再於 `v1.3.3` 啟用為 `true` |
 | `ShanjieUpdateBuild` | `release`（只有 `SHANJIE_RELEASE_BUILD=1`）、`test`（更新測試版：公鑰不是正式的）、其他一律 `local` |
 
 - 版本比對用 `CFBundleVersion`，與 `CFBundleShortVersionString` 同值。
-- Sparkle 以 `exact: "2.10.0"` 釘在 `macos/Package.swift`（2.9.0 起才有簽章的 feed；2.9.2、2.9.5、2.9.6 修過安全問題），用官方預編的 framework（二進位由 Sparkle 自己的 `Package.swift` 內的 checksum 釘住）；`macos/Package.resolved` 進版控，`build-app.sh`、`build-installer.sh` 與 CI 都用 `--force-resolved-versions`。這是 `Package.swift` 唯一的外部相依，只有 `Shanjie` 與 `ShanjieUpdater` 兩個 target 連結它，`ShanjieKit` 與測試不連結。
+- Sparkle 以 `exact: "2.11.1"` 釘在 `macos/Package.swift`（2.9.0 起才有簽章的 feed；2.9.2、2.9.5、2.9.6 修過安全問題；2.11.1 新增 `SUAllowsPackageUpdates`、`SUAllowsKeyRotationBeforeExtraction` 與 `SURequireFeedBundleIdentifier` 等強化鍵），用官方預編的 framework（二進位由 Sparkle 自己的 `Package.swift` 內的 checksum 釘住）；`macos/Package.resolved` 進版控，`build-app.sh`、`build-installer.sh` 與 CI 都用 `--force-resolved-versions`。這是 `Package.swift` 唯一的外部相依，只有 `Shanjie` 與 `ShanjieUpdater` 兩個 target 連結它，`ShanjieKit` 與測試不連結。
 - `ShanjieUpdateBuild` 為 `release` 或 `test` 才啟動更新服務（§3.1）；本機用 `build-app.sh`、`install-ime.sh` 裝的 `local` 版永遠不讀正式 feed。
 - 信任根常數（`SUFeedURL`、`SUPublicEDKey`、團隊 ID）只在上面三處與 `RootStage.requirement`、`Helper.requirementText`、`SettingsLauncher.requirementText`（正式版在 spawn 設定程式前核對它的 Developer ID 簽章，`docs/spec/macos-shell.md` §9.1）、`ShanjieEnable` 的 `developerIDRequirement`（§7.3 的啟用程式）以字面值出現；改一處要同步改其餘。
 - **永久營運不變條件**：永久不得在 `Nanako0129` 帳號下重新建立名為 `shanjie` 的儲存庫，並避免更名 `Nanako0129` 帳號，否則已出貨 v0.4.7–v0.9.1 內建的舊 `SUFeedURL`（`raw.githubusercontent.com/Nanako0129/shanjie/main/appcast.xml`）轉址會失效。
@@ -108,8 +111,8 @@ Sparkle 的程式碼位置、善解更新、安裝程式一律沒有 entitlement
 - 輸入法的 `Contents/Frameworks/Updater/Sparkle.framework`：刪掉 `XPCServices`、`Autoupdate`、`Updater.app`（輸入法只做探測，用不到；少兩個能在沙盒外被送出的程式）。
 - 善解更新自己的 `Contents/Frameworks/Sparkle.framework`：只刪 `XPCServices`，`Versions/B/Autoupdate` 與 `Versions/B/Updater.app` 都在。
 - 兩份 framework、善解更新、善解更新的 `Autoupdate` 與 `Updater.app`、啟用小指令 `善解輸入法` 都沒有 entitlements；輸入法本體帶 §2.3 的四個，設定程式帶 §2.3 的兩個。對函式庫給 entitlements，`codesign` 不會寫進簽章，所以 framework 的「無 entitlements」斷言以 `Autoupdate` 代表做突變。
-- 善解更新的 Info.plist：沒有 `SUFeedURL`、`SUPublicEDKey`、任何 `SUEnable*` 鍵、`LSUIElement`；`CFBundleLocalizations` 含 `zh-Hant`，`CFBundleAllowMixedLocalizations` 為 true（沒有這兩個，Sparkle 的對話框照開發語言顯示英文）。
-- 權限（root 擁有的 `/Library` 副本必須所有人讀得到、載得起來，又沒有任何人能改）：每個非符號連結的檔案 `o+r`；目錄與有 `u+x` 的檔案 `o+x`；沒有群組或其他人可寫（符號連結除外，macOS 不看連結自己的模式）；沒有 setuid／setgid。`build-app.sh` 在簽章前 `chmod -R a+rX,go-w`；release 的 sign 步驟解開建置產物用 `tar -xpf`（`umask 077` 下 `tar -xf` 會把 bundle 變成 0700／0600），公證蓋章之後、打包 zip 之前再 `chmod -R a+rX,go-w`（`stapler` 與 `codesign` 在 `umask 077` 下會把檔案寫成 0600）。
+- 善解更新的 Info.plist：沒有任何 `SU*` 鍵與 `LSUIElement`（所有 Sparkle 鍵一律取自 host）；`CFBundleLocalizations` 含 `zh-Hant`，`CFBundleAllowMixedLocalizations` 為 true（沒有這兩個，Sparkle 的對話框照開發語言顯示英文）。
+- 權限（root 擁有的 `/Library` 副本必須所有人讀得到、載得起來，又沒有任何人能改）：每個非符號連結的檔案 `o+r`；目錄與有 `u+x` 的檔案 `o+x`；沒有群組或其他人可寫（符號連結除外，macOS 不看連結自己的模式）；沒有 setuid／setgid。`build-app.sh` 與 `build-installer.sh` 在簽章前後 `chmod -R a+rX,go-w`（避免嚴格 `umask 077` 下 `codesign` 寫出的 `_CodeSignature/CodeResources` 缺 `o+r`）；release 的 sign 步驟解開建置產物用 `tar -xpf`（`umask 077` 下 `tar -xf` 會把 bundle 變成 0700／0600），公證蓋章之後、打包 zip 之前對輸入法與安裝程式都再 `chmod -R a+rX,go-w`（`stapler` 與 `codesign` 在 `umask 077` 下會把檔案寫成 0600）。
 - Sparkle 的 MIT 授權與它附帶的第三方授權放在 `Resources/LICENSES/Sparkle-MIT.txt`，`check-app.sh` 斷言與 repo 的 `LICENSES/Sparkle-MIT.txt` 相同且含 `EXTERNAL LICENSES`。
 - 教育部兩部辭典的公眾授權使用說明（《重編國語辭典修訂本》《國語辭典簡編本》，CC BY-ND 3.0 臺灣；使用說明第二點要求完整保留）放在 `Resources/LICENSES/MOE-dict-revised-terms.txt`、`MOE-dict-concised-terms.txt`，檔頭寫版本編號與標示；`check-app.sh` 斷言兩個檔都在、和 repo 的 `LICENSES/` 逐位元組相同。辭典只用來決定詞庫裡哪些詞有口語讀音與某些讀音（`docs/spec/decoder.md` §8.7、`LICENSES/data.md`）。
 
@@ -252,14 +255,14 @@ host 是善解更新往上三層的 bundle（`<host>/Contents/Helpers/善解更�
 
 ### 4.5 安裝類型、跳過、feed
 
-- delegate 的 `shouldProceedWithUpdate` 只放行 `installationType == "application"`（`UpdateHost.allowsInstall`），其他（`package`、`interactive-package`）丟錯誤，因為套件安裝類型會以 root 跑 Apple 的 installer。接續先前中斷的安裝時 Sparkle 不呼叫這個 delegate，但 `SUInstaller` 會比對壓縮檔裡實際是 `.app` 還是 `.pkg` 與項目的類型，不符就失敗，而能先起一個安裝的只有不在沙盒的同使用者程式。
+- delegate 的 `shouldProceedWithUpdate` 只放行 `installationType == "application"`（`UpdateHost.allowsInstall`），其他（`package`、`interactive-package`）丟錯誤，因為套件安裝類型會以 root 跑 Apple 的 installer。接續先前中斷的安裝時 Sparkle 不呼叫這個 delegate；自 Sparkle 2.11.1 起 host 的 Info.plist 另設 `SUAllowsPackageUpdates = false`（`SUHost` 僅以 `boolForInfoDictionaryKey:` 讀取 Info.plist、不讀 user defaults），在框架層即拒絕套件安裝，且 `SUInstaller` 亦會比對壓縮檔裡實際是 `.app` 還是 `.pkg` 與項目的類型，不符就失敗，而能先起一個安裝的只有不在沙盒的同使用者程式。
 - feed 與跳過鍵的處理同 §3.7。
 
 ### 4.6 root 換檔與密碼框
 
 - 裝在 `/Library` 時（root 擁有、使用者寫不進），Sparkle 的 `Autoupdate` 走系統 domain：系統跳出管理員密碼框，說明文字是「善解更新 wants permission to update 善解輸入法.」（`<主 bundle 名> wants permission to update <host 名>.`，Sparkle 寫死、不在地化）。換完的 bundle 仍是 `root:wheel`、全部可讀，container 沿用。
 - 裝在 `~/Library` 時走使用者 domain，不問密碼；輸入法被結束並重新啟動。
-- `Autoupdate` 以 root 執行時：下載檔搬進只有 root 能讀的唯一目錄、隨機檔名、確認是一般檔；檢查已安裝 host 的 bundle ID；新版 `CFBundleVersion` 低於 host 時中止（擋降版）；EdDSA 公鑰取自 host 的 Info.plist。Sparkle 2.10.0 的原始碼裡沒有找到「新 bundle 的 ID 要等於 host」這一條，不當成保證。
+- `Autoupdate` 以 root 執行時：下載檔搬進只有 root 能讀的唯一目錄、隨機檔名、確認是一般檔；檢查已安裝 host 的 bundle ID；新版 `CFBundleVersion` 低於 host 時中止（擋降版）；EdDSA 公鑰取自 host 的 Info.plist。Sparkle 2.11.1 雖新增 feed 層的 `SURequireFeedBundleIdentifier`（規劃於 `v1.3.3` 啟用，§2.2），仍不將「新 bundle 的 ID 要等於 host」當成獨立保證。
 - 更新路徑上以 root 執行的程式碼只有 Sparkle 的 `Autoupdate`；善解更新本身以使用者身分執行。
 
 ### 4.7 共存與移轉
@@ -543,7 +546,7 @@ sign 工作不 checkout、不跑任何 repo 的程式：只用 Apple 的工具�
 4. 由內而外簽，不用 `--deep`：善解更新的 `Autoupdate`、`Updater.app`、framework、善解更新、輸入法的 framework、啟用小指令 `Contents/Helpers/善解輸入法`，各自 `--options runtime --timestamp`、沒有 entitlements；設定程式 `Contents/Helpers/善解設定.app`（runtime、timestamp、`--entitlements` 用 workflow 裡以字面值寫的兩個鍵）；再簽輸入法本體（runtime、timestamp、`--entitlements` 用 workflow 裡以**字面值**寫的四個鍵，不沿用 build 產出的 entitlements，所以出貨的 entitlements 不依賴 build 工作）。
 5. 公證：`notarytool submit --wait`，判讀 JSON 的 `status` 必須是 `Accepted`（`notarytool` 對被拒絕的提交也可能回 0）；失敗時印 log 再失敗；成功後 `stapler staple`。公證蓋章之後、打包之前 `chmod -R a+rX,go-w`。`ditto -c -k --keepParent` 打成 zip 並算 `.sha256`。
 6. `verify()`（對從 zip 解出的副本）：`codesign --verify --strict --deep`；`Authority=Developer ID Application:`；`TeamIdentifier` 等於預期；hardened runtime 旗標。輸入法另外：bundle ID 是正式 ID；`InputMethodConnectionName` 等於 `<ID>_Connection`；移轉清單恰好 `Move = [${ApplicationSupport}/shanjie]`；entitlements 整份等於四個鍵（正規化後 `cmp`）。安裝程式另外：bundle ID 是 `com.nyanako.shanjie.installer`、沒有 entitlements。兩者都要 `stapler validate`，且 `spctl -a -t exec -vv` 回 `source=Notarized Developer ID`。
-7. `verify_sparkle()`：版面（§2.4）；輸入法、輸入法的 framework、善解更新、善解更新的 framework、`Autoupdate`、`Updater.app`、啟用小指令 `善解輸入法` 各自存在（路徑不在就失敗，絕不讀成「沒有 entitlements」）且 Team 與 runtime 正確、沒有 entitlements（輸入法本體除外）；啟用小指令的 `Identifier=com.nyanako.inputmethod.shanjie.enable`；設定程式的 Team、runtime、`Identifier=com.nyanako.inputmethod.shanjie.settings` 與 entitlements 整份等於兩個鍵；善解更新的 bundle ID 與 Info.plist 規則；輸入法的 Sparkle 鍵與 `ShanjieUpdateBuild = release` 逐字比對（含型別）workflow env 裡的字面值，`SUEnableDownloaderService`、`SUEnableJavaScript` 不存在；權限斷言。
+7. `verify_sparkle()`：版面（§2.4）；輸入法、輸入法的 framework、善解更新、善解更新的 framework、`Autoupdate`、`Updater.app`、啟用小指令 `善解輸入法` 各自存在（路徑不在就失敗，絕不讀成「沒有 entitlements」）且 Team 與 runtime 正確、沒有 entitlements（輸入法本體除外）；啟用小指令的 `Identifier=com.nyanako.inputmethod.shanjie.enable`；設定程式的 Team、runtime、`Identifier=com.nyanako.inputmethod.shanjie.settings` 與 entitlements 整份等於兩個鍵；善解更新的 bundle ID 與 Info.plist 規則（無 `LSUIElement` 與任何 `SU*` 鍵）；輸入法的 Sparkle 鍵（含 `SUAllowsPackageUpdates = false`、`SUAllowsKeyRotationBeforeExtraction = false`）與 `ShanjieUpdateBuild = release` 逐字比對（含型別）workflow env 裡的字面值，`SUEnableDownloaderService`、`SUEnableJavaScript` 不存在；權限斷言。
 8. 輸入法 zip 通過後才組安裝程式：把剛打好的 zip 複製進骨架的 `Resources/`、重新解鎖 keychain（第一次公證可能等很久，keychain 自動上鎖是 3600 秒）、簽（runtime、timestamp、不加 `--deep`，zip 只是資源）、公證蓋章、打包；從 zip 解出驗證，並 `cmp` 安裝程式內的 zip 與要發佈的附件相同。
 9. 兩次公證都在同一個 step 裡，p8 金鑰由該 step 的 `trap` 刪除；`timeout-minutes` 150。「移除簽章用的 keychain」是 `always()` 步驟。
 
@@ -555,7 +558,7 @@ sign 工作不 checkout、不跑任何 repo 的程式：只用 Apple 的工具�
   - `--embed-release-notes`（markdown 嵌進新項目；Sparkle 用文字檢視顯示，沒有網頁檢視、遠端資源或 JavaScript）；
   - `--maximum-versions 0`（保留所有版本）與 `--versions <版本>`（替舊版本線補發的版本不會被刪掉或略過）；
   - App 有 `SURequireSignedFeed`，所以 feed 自動簽章。
-- 產生後只檢查**新項目**：恰好一個 enclosure 網址等於那個 zip、`length` 等於 zip 大小、有 EdDSA 簽章、`sparkle:version` 正確、有嵌入的 markdown 說明；整份 feed 有 `<!-- sparkle-signatures:` 簽章區塊；輸入資料夾裡的 zip 沒被改過。
+- 產生後由內嵌於 `release.yml` 的驗證片段（`# appcast_check:begin` 至 `# appcast_check:end`，由 `scripts/test-sparkle-notes.sh` 抽出單元測試）檢查：整份 feed 恰好一個 `<channel>`，且其直接子節點 `<sparkle:bundleIdentifier>` 清單完全等於 `["com.nyanako.inputmethod.shanjie"]`（拒絕缺漏、錯誤、多餘、重複或巢狀於 `<item>` 內的值）；並檢查**新項目**：恰好一個 enclosure 網址等於那個 zip、`length` 等於 zip 大小、有 EdDSA 簽章、`sparkle:version` 正確、有嵌入的 markdown 說明，且既有 feed 的 enclosure 網址全數保留；另確認整份 feed 有 `<!-- sparkle-signatures:` 簽章區塊、輸入資料夾裡的 zip 沒被改過。
 
 ### 7.4 發佈（publish 工作，只有 tag）
 
@@ -595,7 +598,7 @@ sign 工作不 checkout、不跑任何 repo 的程式：只用 Apple 的工具�
 
 ### 9.1 移轉到 container
 
-沙盒版第一次啟動時，系統依 `container-migration.plist` 把學習資料夾 `~/Library/Application Support/shanjie`（含 `learning.tsv`、`.tmp`、`.corrupt` 與新詞學習記錄；權限 0700／0600 與不備份旗標保留，系統另在資料夾上加 `com.apple.quarantine`）**搬**進 `~/Library/Containers/<ID>`，偏好設定 `~/Library/Preferences/<ID>.plist` 也一併搬走。只搬一次：container 已存在就不再搬。輸入法程序寫入的檔案只有學習資料夾；偏好設定全在 `UserDefaults.standard`；模型、詞庫、詞包從 bundle 的 `Resources` 讀；系統標點表從 `/System/Library/PrivateFrameworks` 讀（沙盒裡讀不到是停止條件）。
+沙盒版第一次啟動時，系統依 `container-migration.plist` 把學習資料夾 `~/Library/Application Support/shanjie`（含 `learning.tsv`、`.tmp`、`.corrupt`、`.prev` 與新詞學習記錄；權限 0700／0600 與不備份旗標保留，系統另在資料夾上加 `com.apple.quarantine`）**搬**進 `~/Library/Containers/<ID>`，偏好設定 `~/Library/Preferences/<ID>.plist` 也一併搬走。只搬一次：container 已存在就不再搬。輸入法程序寫入的檔案只有學習資料夾；偏好設定全在 `UserDefaults.standard`；模型、詞庫、詞包從 bundle 的 `Resources` 讀；系統標點表從 `/System/Library/PrivateFrameworks` 讀（沙盒裡讀不到是停止條件）。
 
 ### 9.2 退回
 
@@ -687,7 +690,7 @@ EOF
 2. 拋棄式 ID（`…ci-nomanifest`、`OUT_DIR=build/nomanifest`）：只建置。
 2a. 本機防呆：`CI= EXPECTED_BUNDLE_ID=<正式 ID> scripts/check-app.sh` 必須非 0 並印 `check 6 refused`，正式 container 仍不存在；`SKIP_RUN=1` 的同一個指令必須 0。
 3. `scripts/test-sandbox-migration.sh <正式組建> <無清單組建>`（`timeout-minutes: 10`；讀 container 若在 CI 上跳 App Data 的詢問會卡住）：這個 job 第一次啟動沙盒組建。
-4. 同一個腳本的拒絕測試：`CI=` 空與 `CI=true HOME=<暫存目錄>` 都必須非 0、暫存目錄沒有新檔案，log 分別有 `refused: CI is not true` 與「is not this account's home directory」。
+4. 同一個腳本的拒絕測試：`CI=` 空與 `CI=true HOME=<暫存目錄>` 都必須非 0、暫存目錄沒有新檔案，log 分別有 `refused: CI is not true` 與「is not this account's home directory」。self-hosted 的拒絕也在這裡測：沒有 `SHANJIE_EPHEMERAL_RUNNER=1`；有這個變數但假的 `sysctl` 對 `kern.hv_vmm_present` 回答 `0` 或不回答。這三種都必須剛好印一個拒絕理由就停；回答 `1` 時要走到家目錄那一項才被拒絕。
 5. `scripts/test-install-ime.sh`、`scripts/test-check-ci-gate.sh`、`scripts/test-ci-shard.sh`、`scripts/test-check-models.sh`。
 6. `make selftest-bundled SELFTEST_BUNDLE_ID=…selftest-$GITHUB_RUN_ID`：前後各檢查一次 `~/Library/Containers/<該 ID>`，之前不存在、之後存在（證明沙盒有套上）。
 7. `EXPECTED_BUNDLE_ID=<正式 ID> scripts/check-app.sh`（check 2、3、6）。
@@ -695,13 +698,13 @@ EOF
 9. `make installer` 與 `scripts/check-installer.sh`。
 10. cask：`scripts/test-render-cask.sh`，再對渲染出的 `0.0.0` cask 跑 `brew style`。
 
-- `scripts/test-sandbox-migration.sh` 只在拋棄式的 GitHub-hosted runner 上跑，依序拒絕：`CI` 不是 `true`；`GITHUB_ACTIONS` 不是 `true` 或 `RUNNER_ENVIRONMENT` 不是 `github-hosted`；`HOME` 不是這個帳號真正的家目錄（`dscl` 的 `NFSHomeDirectory`，因為移轉看的是帳號的家目錄）；該家目錄下學習資料夾、正式偏好設定檔、正式 container、無清單組建的 container、已安裝的 `善解輸入法.app` 任一已存在。拒絕時結束碼非 0、什麼都不寫、不啟動任何東西。通過後印 `sw_vers`（「沒有清單不搬」量到的是哪一版 macOS 要看得到），放好來源（合成的 `learning.tsv`（含前文鍵 `#` 的新詞記錄）與 `.corrupt`、資料夾不備份旗標、`defaults write <ID> layout eten`），然後斷言：(a) 無清單組建執行 `--selftest` 後，它的 container 之前沒有、之後有，來源逐位元相同、偏好設定在原位、container 裡沒有學習資料；(b) 正式組建執行後來源消失、container 裡逐位元組相同且 0700／0600、不備份旗標保留、container 的偏好設定 `layout=eten`、原偏好設定檔消失；(c) 再放一份新來源後第二次執行不再搬；(d) 結束時偏好設定檔不存在（不受 cfprefsd 延遲寫入影響）。
+- `scripts/test-sandbox-migration.sh` 只在拋棄式的 GitHub-hosted runner（或明確設定 `SHANJIE_EPHEMERAL_RUNNER=1` 的一次性 self-hosted VM runner）上跑，依序拒絕：`CI` 不是 `true`；`GITHUB_ACTIONS` 不是 `true` 或 `RUNNER_ENVIRONMENT` 既不是 `github-hosted`、也不是帶 `SHANJIE_EPHEMERAL_RUNNER=1` 的 `self-hosted`；是 `self-hosted` 而 `sysctl -n kern.hv_vmm_present` 的回答不是 `1`（環境變數可能在實機上被誤設，這個值由核心回答；沒有回答也算不是虛擬機）；`HOME` 不是這個帳號真正的家目錄（`dscl` 的 `NFSHomeDirectory`，因為移轉看的是帳號的家目錄）；該家目錄下學習資料夾、正式偏好設定檔、正式 container、無清單組建的 container、已安裝的 `善解輸入法.app` 任一已存在。拒絕時結束碼非 0、什麼都不寫、不啟動任何東西。通過後印 `sw_vers`（「沒有清單不搬」量到的是哪一版 macOS 要看得到），放好來源（合成的 `learning.tsv`（含前文鍵 `#` 的新詞記錄）與 `.corrupt`、資料夾不備份旗標、`defaults write <ID> layout eten`），然後斷言：(a) 無清單組建執行 `--selftest` 後，它的 container 之前沒有、之後有，來源逐位元相同、偏好設定在原位、container 裡沒有學習資料；(b) 正式組建執行後來源消失、container 裡逐位元組相同且 0700／0600、不備份旗標保留、container 的偏好設定 `layout=eten`、原偏好設定檔消失；(c) 再放一份新來源後第二次執行不再搬；(d) 結束時偏好設定檔不存在（不受 cfprefsd 延遲寫入影響）。
 - `scripts/check-app.sh`：check 2（Info.plist、Resources、名稱、移轉清單、模型清單、詞包、授權、Sparkle 鍵）、check 3（簽章、entitlements、版面、權限，§2.4）、check 6（`--selftest` 與八個必須被拒絕的參數，前後的 `Input Methods` 資料夾、偏好設定檔雜湊與輸入來源清單快照必須相同）。
 - `scripts/test-install-ime.sh`：在暫存 `HOME` 用假 app 與 files-only 測 `install-ime.sh`：複製失敗不留東西、全新安裝不留上一版、覆蓋保留上一版、從已安裝的那份重裝、複製失敗停在 `ditto`、只裝了舊名 `shanjie.app` 的升級、兩個名稱都裝過、搬走舊名失敗、files-only 與 skip-register 並用（stdout 必須是 `files only:` 那行）、開發版與正式版並存互不影響、其他 ID 被拒、非 files-only 時正式 ID 的 ad-hoc／未簽章 bundle 被簽章檢查拒絕且什麼都沒建立、`/Library` 有一份時正式 ID 不裝進帳號層並印移除指令、使用者階段的不複製模式。
 
 ### 10.3 突變（`scripts/test-sandbox-mutations.sh`）
 
-對正式 ID 組建的複本各做一種改動、重簽 ad-hoc，對 `check-entitlements.sh` 或 `check-app.sh`（`SKIP_RUN=1`）：原本的先要兩者都過，否則突變什麼都證明不了；每個突變要失敗在**預期的檢查與預期的訊息**，而不是別的原因（`check 2` 要先過才測 check 3）。複本用 APFS clone（`cp -Rc`，不支援時退回 `ditto`），暫存目錄先 `touch .metadata_never_index`，不啟動任何東西，結束時刪除。共 32 種，結尾印 `sandbox mutations: all 32 as expected`：
+對正式 ID 組建的複本各做一種改動、重簽 ad-hoc，對 `check-entitlements.sh` 或 `check-app.sh`（`SKIP_RUN=1`）：原本的先要兩者都過，否則突變什麼都證明不了；每個突變要失敗在**預期的檢查與預期的訊息**，而不是別的原因（`check 2` 要先過才測 check 3）。複本用 APFS clone（`cp -Rc`，不支援時退回 `ditto`），暫存目錄先 `touch .metadata_never_index`，不啟動任何東西，結束時刪除。共 41 種，結尾印 `sandbox mutations: all 41 as expected`：
 
 | # | 改動 | 失敗的檢查 |
 |---|---|---|
@@ -728,6 +731,9 @@ EOF
 | 34 | 設定程式不見 | check 3（`check-entitlements.sh`：設定程式不在） |
 | 35 | 設定程式的 `ShanjieBuildID` 和輸入法不同 | check 3 |
 | 36 | 設定程式以別的 identifier 簽 | check 3（`Identifier=` 不是 `<ID>.settings`） |
+| 37、38 | 輸入法的 `SUAllowsPackageUpdates` 移除／改 true | check 2 |
+| 39、40 | 輸入法的 `SUAllowsKeyRotationBeforeExtraction` 移除／改 true | check 2 |
+| 41 | 善解更新的 Info.plist 塞非 `SUEnable*` 的 `SU*` 鍵（`SUAllowsPackageUpdates`） | check 3 |
 
 `release.yml` 的 `verify()` 有同一套比對的字面副本，不在分支上做反向測試（`sign` 只在 main 觸發）；兩處的註解互相指向，改一處要同步改另一處。
 

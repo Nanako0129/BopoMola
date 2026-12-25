@@ -416,7 +416,7 @@ pub fn admitted(fd: RawFd) -> bool {
         return true;
     }
     static TOLD: std::sync::Once = std::sync::Once::new();
-    TOLD.call_once(|| eprintln!("bopomola-engine: refused a program that runs in a Snap or Flatpak sandbox, or that could not be checked"));
+    TOLD.call_once(|| crate::say!("bopomola-engine: refused a program that runs in a Snap or Flatpak sandbox, or that could not be checked"));
     false
 }
 
@@ -616,7 +616,7 @@ mod tests {
         unsafe { libc::umask(0o077) };
         let d = tmp();
         if d.as_os_str().len() + 21 > SUN_PATH_MAX {
-            eprintln!("SKIP bind test: the temp folder path is too long for a socket");
+            crate::say!("SKIP bind test: the temp folder path is too long for a socket");
             return;
         }
         // 0755 runtime dir: refused.

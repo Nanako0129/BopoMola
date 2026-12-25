@@ -10922,8 +10922,10 @@ mod tests {
             async_read_requests: Cell<u32>,
             queued_reads: RefCell<Vec<ITfEditSession>>,
             selection_range: RefCell<Option<ITfRange>>,
+            takes_selection: Cell<bool>,
             sync_write_requests: Cell<u32>,
             sync_write_invoke: Cell<Option<u32>>,
+            attr_prop: RefCell<Option<ITfProperty>>,
         }
 
         impl MockContext {
@@ -10941,8 +10943,10 @@ mod tests {
                     async_read_requests: Cell::new(0),
                     queued_reads: RefCell::new(Vec::new()),
                     selection_range: RefCell::new(None),
+                    takes_selection: Cell::new(false),
                     sync_write_requests: Cell::new(0),
                     sync_write_invoke: Cell::new(None),
+                    attr_prop: RefCell::new(None),
                 }
             }
 
@@ -11060,7 +11064,7 @@ mod tests {
                 Ok(())
             }
             fn SetSelection(&self, _ec: u32, _ulcount: u32, _pselection: *const TF_SELECTION) -> Result<()> {
-                Err(Error::from(E_NOTIMPL))
+                if self.takes_selection.get() { Ok(()) } else { Err(Error::from(E_NOTIMPL)) }
             }
             fn GetStart(&self, _ec: u32) -> Result<ITfRange> {
                 Err(Error::from(E_NOTIMPL))
@@ -11078,7 +11082,7 @@ mod tests {
                 Err(Error::from(E_NOTIMPL))
             }
             fn GetProperty(&self, _guidprop: *const GUID) -> Result<ITfProperty> {
-                Err(Error::from(E_NOTIMPL))
+                self.attr_prop.borrow().clone().ok_or_else(|| Error::from(E_NOTIMPL))
             }
             fn GetAppProperty(&self, guidprop: *const GUID) -> Result<ITfReadOnlyProperty> {
                 // SAFETY: caller passes valid GUID pointer in test.
@@ -11914,6 +11918,111 @@ mod tests {
             *svc.comp.borrow_mut() = None;
             let e = apply(&out("", "ㄗ")).expect_err("no composition can start");
             assert!(!e.wrote, "nothing written: the key may go to the app");
+        }
+
+        /// Records the document writes of `doc::apply` in order: "attr" (`SetValue`) and "end" (`ITfComposition::ShiftEnd`). It takes as many
+        /// attributes as the counter says and refuses the ones after them.
+        #[implement(ITfProperty)]
+        struct LogProperty(Rc<RefCell<Vec<&'static str>>>, Rc<Cell<usize>>);
+
+        impl windows::Win32::UI::TextServices::ITfReadOnlyProperty_Impl for LogProperty_Impl {
+            fn GetType(&self) -> Result<GUID> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EnumRanges(&self, _ec: u32, _ppenum: OutRef<'_, windows::Win32::UI::TextServices::IEnumTfRanges>, _target: Ref<'_, ITfRange>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetValue(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<VARIANT> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn GetContext(&self) -> Result<ITfContext> {
+                Err(Error::from(E_NOTIMPL))
+            }
+        }
+
+        impl windows::Win32::UI::TextServices::ITfProperty_Impl for LogProperty_Impl {
+            fn FindRange(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _pprange: OutRef<'_, ITfRange>, _aanchor: windows::Win32::UI::TextServices::TfAnchor) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn SetValueStore(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _store: Ref<'_, windows::Win32::UI::TextServices::ITfPropertyStore>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn SetValue(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _value: *const VARIANT) -> Result<()> {
+                let left = self.1.get().checked_sub(1).ok_or_else(|| Error::from(E_NOTIMPL))?;
+                self.1.set(left);
+                self.0.borrow_mut().push("attr");
+                Ok(())
+            }
+            fn Clear(&self, _ec: u32, _prange: Ref<'_, ITfRange>) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        #[implement(ITfComposition)]
+        struct LogComposition {
+            range: ITfRange,
+            log: Rc<RefCell<Vec<&'static str>>>,
+        }
+
+        impl windows::Win32::UI::TextServices::ITfComposition_Impl for LogComposition_Impl {
+            fn GetRange(&self) -> Result<ITfRange> {
+                Ok(self.range.clone())
+            }
+            fn ShiftStart(&self, _ecwrite: u32, _pnewstart: Ref<'_, ITfRange>) -> Result<()> {
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn ShiftEnd(&self, _ecwrite: u32, _pnewend: Ref<'_, ITfRange>) -> Result<()> {
+                self.log.borrow_mut().push("end");
+                // `apply` ignores the failure: the attributes are in the document.
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn EndComposition(&self, _ecwrite: u32) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        /// Issue #552: a highlight that moves alone is announced to the app, after its attributes are written. What the call does in the
+        /// system's TSF is `doc::tsf_tests`'s; this one also runs where there is no desktop.
+        #[test]
+        fn a_highlight_change_alone_is_announced_after_its_attributes() {
+            let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+            let ctx_obj = ComObject::new(MockContext::new(dim));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let takes = Rc::new(Cell::new(usize::MAX));
+            *ctx_obj.attr_prop.borrow_mut() = Some(LogProperty(log.clone(), takes.clone()).into());
+            let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
+            let composition: ITfComposition = LogComposition { range, log: log.clone() }.into();
+            let svc = ComObject::new(TextService::new());
+            *svc.comp.borrow_mut() = Some(doc::Comp { composition, ctx: ctx.clone() });
+            let sink: ITfCompositionSink = svc.to_interface();
+            let atoms = doc::Atoms { composing: 1, active: 2 };
+            let span = |start| Out { cursor_utf16: 1, active_span_utf16_start: start, active_span_utf16_len: 1, preedit: "我這".encode_utf16().collect(), ..empty_out() };
+            ctx_obj.takes_selection.set(true);
+            let key = |out: &Out| {
+                log.borrow_mut().clear();
+                let applied = svc.apply_doc(1, &ctx, &sink, atoms, out, false, &mut LastCharKind::Unknown).expect("apply");
+                svc.record_last_preedit(out, applied);
+                log.borrow().clone()
+            };
+            svc.record_last_preedit(&span(0), true);
+            assert_eq!(key(&span(1)), ["attr", "attr", "end"], "`↓` in mid-composition");
+            assert_eq!(key(&span(1)), [""; 0], "nothing changed");
+            assert_eq!(key(&span(0)), ["attr", "attr", "end"], "Esc");
+            // The app is told of these by the writes themselves.
+            assert_eq!(key(&Out { cursor_utf16: 2, ..span(1) }), ["attr", "attr"], "the caret moves as well");
+            assert_eq!(key(&Out { preedit: "我者".encode_utf16().collect(), ..span(0) }), ["attr", "attr"], "the text changes as well");
+            assert_eq!(key(&span(0)), ["attr", "attr"], "and back");
+            // The app takes the underline and refuses the highlight: the old highlight is gone from the document, which the app has to draw.
+            takes.set(1);
+            assert_eq!(key(&span(1)), ["attr", "end"], "the highlight refused");
+            takes.set(0);
+            assert_eq!(key(&span(1)), [""; 0], "all refused: nothing new to draw");
+            takes.set(usize::MAX);
+            assert_eq!(key(&span(1)), ["attr", "attr", "end"], "tried again at the next output");
+            // The caret is to move too and the app refuses it: no selection change tells the app.
+            ctx_obj.takes_selection.set(false);
+            assert_eq!(key(&Out { cursor_utf16: 2, ..span(0) }), ["attr", "attr", "end"], "the caret refused");
         }
 
         #[implement(ITfContextView)]

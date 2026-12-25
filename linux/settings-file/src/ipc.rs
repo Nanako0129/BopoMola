@@ -350,3 +350,119 @@ where
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{hex, Rng};
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    fn random_reply(rng: &mut Rng, seq: u64) -> Vec<u8> {
+        let m = match rng.below(5) {
+            0 => ServerMsg::Welcome { build_hash: rng.next(), config: ClientConfig::default() },
+            1 => ServerMsg::NotReady,
+            2 => ServerMsg::Cleared { ok: rng.below(2) == 0 },
+            3 => ServerMsg::Refuse { reason: rng.next() as u32 },
+            _ => ServerMsg::Diag { clear_gen: rng.next(), empty: false, text: vec![u16::from(b'a'); 1 + rng.below(600)] },
+        };
+        proto::encode_server(seq, &m).unwrap()
+    }
+
+    #[test]
+    fn frames_cut_anywhere_come_back_whole() {
+        const SEED: u64 = 0xF4A3;
+        let mut rng = Rng(SEED);
+        let frames: Vec<Vec<u8>> = (0..2_500).map(|i| random_reply(&mut rng, i)).collect();
+        let (mut a, b) = UnixStream::pair().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let all = frames.concat();
+                let mut rest = &all[..];
+                while !rest.is_empty() {
+                    let n = (1 + rng.below(90)).min(rest.len());
+                    a.write_all(&rest[..n]).unwrap();
+                    rest = &rest[n..];
+                }
+            });
+            let by = Instant::now() + Duration::from_secs(20);
+            for (i, f) in frames.iter().enumerate() {
+                assert!(read_frame_by(b.as_raw_fd(), by).as_ref() == Some(f), "seed {SEED:#x} frame {i}");
+            }
+        });
+    }
+
+    #[test]
+    fn damaged_frames_are_refused_without_waiting() {
+        const SEED: u64 = 0xBADF;
+        const WAIT: Duration = Duration::from_secs(20);
+        let mut rng = Rng(SEED);
+        let (mut bad_length, mut short, mut read) = (0, 0, 0);
+        for round in 0..2_500 {
+            let mut f = random_reply(&mut rng, 7);
+            if rng.below(2) == 0 {
+                f.truncate(rng.below(f.len()));
+            } else {
+                // Half of the flips hit the length.
+                let i = if rng.below(2) == 0 { rng.below(4) } else { rng.below(f.len()) };
+                f[i] ^= 1 << rng.below(8);
+            }
+            let at = || format!("seed {SEED:#x} round {round} frame {}", hex(&f));
+            let (mut a, b) = UnixStream::pair().unwrap();
+            a.write_all(&f).unwrap();
+            a.shutdown(std::net::Shutdown::Write).unwrap();
+            let by = Instant::now() + WAIT;
+            let got = read_frame_by(b.as_raw_fd(), by);
+            assert!(Instant::now() < by, "waited: {}", at());
+            let announced = f.first_chunk::<4>().and_then(|h| proto::frame_len(*h));
+            let want = announced.and_then(|n| f.get(..n));
+            assert!(got.as_deref() == want, "{}", at());
+            match (f.len() >= 4, announced, want) {
+                (true, None, _) => bad_length += 1,
+                (_, _, None) => short += 1,
+                _ => read += 1,
+            }
+        }
+        assert!(bad_length > 100 && short > 500 && read > 300, "{bad_length} {short} {read}");
+    }
+
+    #[test]
+    fn a_damaged_answer_is_an_error_or_a_message_of_the_same_number() {
+        const SEED: u64 = 0xA25;
+        let mut rng = Rng(SEED);
+        let (mut ok, mut refused) = (0, 0);
+        for round in 0..500 {
+            let mut f = random_reply(&mut rng, 7);
+            // From the version field on; a damaged length is the test above.
+            let i = if rng.below(2) == 0 { 4 + rng.below(12) } else { 4 + rng.below(f.len() - 4) };
+            f[i] ^= 1 << rng.below(8);
+            let (mut a, b) = UnixStream::pair().unwrap();
+            a.write_all(&f).unwrap();
+            let got = send_and_recv(b.as_raw_fd(), 7, &ClientMsg::GetDiag, Instant::now() + Duration::from_secs(1));
+            match got {
+                Ok(_) => {
+                    ok += 1;
+                    assert_eq!(proto::header(&f).map(|h| h.seq), Some(7), "seed {SEED:#x} round {round} frame {}", hex(&f));
+                }
+                Err(e) => {
+                    refused += 1;
+                    assert_eq!(e, IpcError::Protocol);
+                }
+            }
+            let mut sent = [0u8; 16];
+            a.read_exact(&mut sent).unwrap();
+            assert_eq!(proto::header(&sent).map(|h| (h.ty, h.seq)), Some((proto::T_GET_DIAG, 7)));
+        }
+        assert!(ok > 50 && refused > 150, "{ok} {refused}");
+    }
+
+    #[test]
+    fn silence_ends_at_the_deadline() {
+        let (_a, b) = UnixStream::pair().unwrap();
+        let t0 = Instant::now();
+        assert!(read_frame_by(b.as_raw_fd(), t0 + Duration::from_millis(100)).is_none());
+        let took = t0.elapsed();
+        // poll counts whole milliseconds, so it may end just before the deadline.
+        assert!(took >= Duration::from_millis(99) && took < Duration::from_secs(5), "{took:?}");
+    }
+}
