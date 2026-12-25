@@ -25,7 +25,7 @@ mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
-use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Forgotten, Known, Lessons};
+use user_word_ops::{keeps, placed_of, placed_of_toneless, user_words_of, Displaced, Forgotten, Known, Lessons};
 pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
@@ -1924,7 +1924,7 @@ struct FlypyConfirmed {
     word: String,
     reading: Vec<String>,
     raw: String,
-    displaced: Option<String>,
+    displaced: Option<Displaced>,
     is_new: bool,
     is_single_key: bool,
     decoded_parts: Vec<FlypyDecodedWord>,
@@ -10720,10 +10720,10 @@ impl Engine {
                 None
             } else if is_completion {
                 let first_zh_idx = self.flypy.cand_meta.iter().position(|m| !m.is_english).unwrap_or(0);
-                (index != first_zh_idx).then(String::new)
+                (index != first_zh_idx).then(|| self.flypy_displaced_completion(index, &reading, &word))
             } else if self.in_lexicon(&reading, &word) || self.is_user_word(&reading, &word) {
                 let shown_prefix: String = self.flypy.decoded_text().chars().take(span_len).collect();
-                (shown_prefix.chars().count() == span_len && shown_prefix != word).then_some(shown_prefix)
+                (shown_prefix.chars().count() == span_len && shown_prefix != word).then(|| self.flypy_displaced(shown_prefix, &reading, &word))
             } else {
                 None
             };
@@ -10809,7 +10809,7 @@ impl Engine {
                     && !c.is_new
                     && c.reading.len() == 1
                     && c.word.chars().count() == 1
-                    && c.displaced.as_ref().is_some_and(|d| !d.is_empty() && d != &c.word);
+                    && c.displaced.as_ref().is_some_and(|d| !d.word.is_empty() && d.word != c.word);
                 flat.push((c.word.as_str(), c.reading.as_slice(), repicked));
             }
         }
@@ -10927,7 +10927,7 @@ impl Engine {
             let mut lessons = Lessons::new(&mut self.learner, &self.barred, known, today);
             let mut before_text = self.left.clone();
             for (i, c) in self.flypy.confirmed.iter().enumerate() {
-                if let Some(displaced) = c.displaced.as_ref().filter(|d| *d != &c.word) {
+                if let Some(displaced) = c.displaced.as_ref().filter(|d| d.word != c.word) {
                     if !c.reading.is_empty() && !c.is_single_key {
                         let base_ctx = context_key(&before_text);
                         let next_syl = if base_ctx == SENTINEL {
@@ -10941,7 +10941,7 @@ impl Engine {
                             None
                         };
                         let ctx = record_key(base_ctx, next_syl);
-                        lessons.teach(&ctx, &c.reading, &c.word, displaced);
+                        lessons.teach_over(&ctx, &c.reading, &c.word, displaced);
                     }
                 }
                 before_text.push_str(&c.word);

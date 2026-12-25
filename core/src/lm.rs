@@ -6745,8 +6745,7 @@ where
         });
     }
 
-    // Two words with other tones are learned apart: a pick of one takes nothing from the other. When both are as strong, the one that stands first
-    // without them is to be first again: the user's, the one added last before the others.
+    // Of words that are as strong, the user's go first, the one added last before the others.
     if !mine.is_empty() {
         out.sort_by_key(|i| std::cmp::Reverse(i.user));
     }
@@ -7178,6 +7177,8 @@ fn decode_segment_toneless_impl<'a>(
                 continue;
             }
             let span_segs = &segs[i - l..i];
+            let mine = user.map_or_else(Vec::new, |u| u.tried(span_segs));
+            let user_here = user.filter(|_| !mine.is_empty());
             let items = toneless_span_items(
                 lex,
                 tl.span_body_combos(span_segs),
@@ -7185,7 +7186,7 @@ fn decode_segment_toneless_impl<'a>(
                 l,
                 learn.map(|ln| ln.learner),
                 &fresh_entries,
-                &user.map_or_else(Vec::new, |u| u.tried(span_segs)),
+                &mine,
                 fuzzy,
                 delta_sound,
                 colloq,
@@ -7285,7 +7286,8 @@ fn decode_segment_toneless_impl<'a>(
                         } else {
                             let (lv, ws) = ln.learner.lookup(&ctx_key, &item.r_span, ln.today);
                             let eps = if lv == Level::Global { ln.eps_global } else { LEARN_EPS };
-                            match ws.iter().find(|(w, _)| *w == item.word) {
+                            let hit = ws.iter().find(|(w, _)| *w == item.word);
+                            match hit.filter(|_| !lex.gives_way(user_here, lv, &ctx_key, &item.r_span, &item.word, colloq)) {
                                 Some(&(_, w)) if eps > 0.0 => {
                                     let boosted = item.best + eps * (w / (w + 1.0));
                                     if boosted > lp {
@@ -7459,16 +7461,8 @@ struct TonelessScoreCfg<'a> {
     learn_ctx: &'a str,
     demote: bool,
     allow_sstart_multi: bool,
-}
-
-fn lookup_learned(scfg: &TonelessScoreCfg<'_>, reading: &[String], word: &str) -> Option<(Level, f64)> {
-    let (ln, today, _) = scfg.learner?;
-    let sstart_ok = scfg.allow_sstart_multi && !is_single(word);
-    if (scfg.hist_key == crate::learn::SENTINEL && !sstart_ok) || !ln.has_reading(reading) {
-        return None;
-    }
-    let (lv, ws) = ln.lookup(scfg.learn_ctx, reading, today);
-    ws.iter().find(|(w, _)| *w == word).map(|&(_, wt)| (lv, wt))
+    user: Option<Toneless<'a>>,
+    colloq: bool,
 }
 
 struct TonelessScoreEnv<'a> {
@@ -7501,8 +7495,19 @@ impl<'a> TonelessScoreEnv<'a> {
         Self { capped, lm, scoring, tri, ctx, scfg }
     }
 
+    fn lookup_learned(&self, reading: &[String], word: &str) -> Option<(Level, f64)> {
+        let (scfg, (ln, today, _)) = (&self.scfg, self.scfg.learner?);
+        let sstart_ok = scfg.allow_sstart_multi && !is_single(word);
+        if (scfg.hist_key == crate::learn::SENTINEL && !sstart_ok) || !ln.has_reading(reading) {
+            return None;
+        }
+        let (lv, ws) = ln.lookup(scfg.learn_ctx, reading, today);
+        let weight = ws.iter().find(|(w, _)| *w == word)?.1;
+        (!self.capped.gives_way(scfg.user, lv, scfg.learn_ctx, reading, word, scfg.colloq)).then_some((lv, weight))
+    }
+
     fn learned_weight(&self, reading: &[String], word: &str) -> f64 {
-        match lookup_learned(&self.scfg, reading, word) {
+        match self.lookup_learned(reading, word) {
             Some((Level::Global, _)) | None => 0.0,
             Some((_, wt)) => wt,
         }
@@ -7519,7 +7524,7 @@ impl<'a> TonelessScoreEnv<'a> {
         let mut lp = item.lp0;
         let mut was_boosted = item.raised;
         let mut learned_weight = 0.0;
-        if let (Some((_, _, eps_g)), Some((lv, w))) = (self.scfg.learner, lookup_learned(&self.scfg, &item.r_span, &item.word)) {
+        if let (Some((_, _, eps_g)), Some((lv, w))) = (self.scfg.learner, self.lookup_learned(&item.r_span, &item.word)) {
             if lv != Level::Global {
                 learned_weight = w;
             }
@@ -7582,6 +7587,28 @@ fn newword_toneless_item<'a>(r_span: &[String], word: &'a str, wt: f64) -> Tonel
 }
 
 impl CappedLexicon {
+    /// docs/spec/learning.md §6.1: whether what was learned about a word at level `lv` does not count in `ctx`, because a word that sounds the
+    /// same but for the tones was picked in just this context, and one of the two is the user's. Words with the same tones give way like this by
+    /// themselves, for one `lookup` answers for all of them.
+    fn gives_way(&self, user: Option<Toneless<'_>>, lv: Level, ctx: &str, reading: &[String], word: &str, colloq: bool) -> bool {
+        let Some(user) = user.filter(|_| lv == Level::LastChar) else { return false };
+        let (learner, words) = (user.learner, user.user.words);
+        let picked = |r: &[String], there: &dyn Fn(&str) -> bool| {
+            learner.has_reading(r) && matches!(learner.lookup(ctx, r, user.today), (Level::Exact, hits) if hits.iter().any(|(w, _)| there(w)))
+        };
+        if user.sounding_like(reading).any(|r| picked(r, &|w| words.is_used(r, w))) {
+            return true;
+        }
+        let tl = self.base.toneless();
+        words.is_used(reading, word)
+            && tl.reading_bodies(reading).is_some_and(|bodies| {
+                tl.find_exact(&bodies).iter().any(|s| {
+                    let r = if s.is_colloq() { self.base.colloq_entry(s.id()).0 } else { self.base.reading_key_names(s.id()) };
+                    picked(&r, &|w| self.best_lp_with(&r, w, colloq).is_some())
+                })
+            })
+    }
+
     /// LM-ranked candidate items for Double Pinyin prefix spans (`l = n..=1`), or single-key incomplete candidates.
     #[allow(clippy::too_many_arguments)]
     pub fn toneless_candidates(
@@ -7615,6 +7642,8 @@ impl CappedLexicon {
             learn_ctx: &hist_key,
             demote,
             allow_sstart_multi: false,
+            user,
+            colloq,
         };
         let env = TonelessScoreEnv::new(self, lm, scoring, before, scfg, &mut memo);
 
@@ -7736,6 +7765,8 @@ impl CappedLexicon {
             learn_ctx: &learn_ctx,
             demote,
             allow_sstart_multi: true,
+            user,
+            colloq,
         };
         let env = FlypyCompEnv::new(self, fkb, lm, profile, before, &hist_key, scfg0, decoded, decoded_text, colloq, new_words, user);
         let mut by_word: HashMap<String, crate::flypy::FlypyCompletion> = HashMap::new();
@@ -8346,7 +8377,7 @@ impl<'a> FlypyCompEnv<'a> {
         }
         let n = segs.len();
         let flat_decoded_reading: Vec<&str> = self.decoded.iter().flat_map(|d| d.reading.iter().map(String::as_str)).collect();
-        let mut lw_cache: HashMap<&[String], Vec<(&str, f64)>> = HashMap::new();
+        let mut lw_cache: HashMap<&[String], (Level, Vec<(&str, f64)>)> = HashMap::new();
         for r in ln.context_records(self.scfg0.learn_ctx) {
             if self.scfg0.hist_key == crate::learn::SENTINEL && is_single(&r.word) {
                 continue;
@@ -8361,20 +8392,18 @@ impl<'a> FlypyCompEnv<'a> {
             if !matches_reading {
                 continue;
             }
-            let lw = lw_cache
-                .entry(r.reading.as_slice())
-                .or_insert_with(|| {
-                    if (self.scfg0.hist_key == crate::learn::SENTINEL && !self.scfg0.allow_sstart_multi) || !ln.has_reading(&r.reading) {
-                        Vec::new()
-                    } else {
-                        let (lv, ws) = ln.lookup(self.scfg0.learn_ctx, &r.reading, today);
-                        if lv == crate::learn::Level::Global { Vec::new() } else { ws }
-                    }
-                })
-                .iter()
-                .find(|(w, _)| *w == r.word)
-                .map_or(0.0, |&(_, wt)| wt);
+            let (lv, ws) = lw_cache.entry(r.reading.as_slice()).or_insert_with(|| {
+                if (self.scfg0.hist_key == crate::learn::SENTINEL && !self.scfg0.allow_sstart_multi) || !ln.has_reading(&r.reading) {
+                    (Level::Global, Vec::new())
+                } else {
+                    ln.lookup(self.scfg0.learn_ctx, &r.reading, today)
+                }
+            });
+            let lw = ws.iter().find(|(w, _)| *lv != Level::Global && *w == r.word).map_or(0.0, |&(_, wt)| wt);
             if lw <= 0.0 || map.get(&r.word).is_some_and(|e| e.learned_weight >= lw) {
+                continue;
+            }
+            if self.capped.gives_way(self.user, *lv, self.scfg0.learn_ctx, &r.reading, &r.word, self.colloq) {
                 continue;
             }
             let exact_tr = trailing_key.is_some() && r.reading.len() == n + 1;
@@ -10493,6 +10522,45 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(shown, ["你好", "妳好", "妮好", "妳好", "你好", "你好"], "premise: they change what is shown");
+    }
+
+    #[test]
+    fn what_was_learned_elsewhere_gives_way_to_a_pick_here() {
+        use crate::user_words::{User, UserWords, HEADER, SCORE};
+        let lm = Lm::parse(&tiny()).unwrap();
+        let lex = Arc::new(Lexicon::parse("ㄩㄝˋ-ㄒㄧㄣ 月薪 -5.0\nㄩㄝ-ㄒㄧㄣˋ 約信 -5.0\nㄩㄝ-ㄓㄨㄥ 約中 -5.0\n").unwrap());
+        let capped = CappedLexicon::new(lex, "", &lm, None).unwrap();
+        let words = UserWords::parse(format!("{HEADER}\nㄩㄝˋ ㄒㄧㄣ\t閱心\nㄩㄝˊ ㄒㄧㄣ\t玥心\nㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ\t閱心中\n").as_bytes()).ok().unwrap();
+        let syls = |r: &str| r.split(' ').map(String::from).collect::<Vec<_>>();
+        let own = ("ㄩㄝˋ ㄒㄧㄣ", "閱心");
+        let (own2, low, pact) = (("ㄩㄝˊ ㄒㄧㄣ", "玥心"), ("ㄩㄝˋ ㄒㄧㄣ", "月薪"), ("ㄩㄝ ㄒㄧㄣˋ", "約信"));
+        for (picked, asked, yes) in [
+            (Some(pact), own, true),
+            (Some(own), pact, true),
+            (Some(own), own2, true),
+            (Some(own2), own, true),
+            (Some(own2), low, true),
+            // Neither is the user's, though the user has a word with the reading of the one that was picked, or of the other.
+            (Some(low), pact, false),
+            (Some(pact), low, false),
+            // Another sound, a word that is gone, and nothing.
+            (Some(("ㄩㄝ ㄓㄨㄥ", "約中")), own, false),
+            (Some(("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "閱心中")), own, false),
+            (Some(("ㄩㄝ ㄒㄧㄣˋ", "約心")), own, false),
+            (Some(("ㄩㄝˊ ㄒㄧㄣ", "越心")), pact, false),
+            (None, own, false),
+        ] {
+            for (context, day, counts) in [("你們", 0, true), ("我們", 0, false), ("你們", 15, false)] {
+                let mut learner = crate::learn::Learner::default();
+                if let Some((r, w)) = picked {
+                    learner.teach(context, &syls(r), w, "", 0);
+                }
+                let user = Some(Toneless { user: User { words: &words, score: SCORE }, learner: &learner, today: day });
+                let ask = |user, lv| capped.gives_way(user, lv, "你們", &syls(asked.0), asked.1, false);
+                assert_eq!(ask(user, Level::LastChar), yes && counts, "{} for {:?} after {context}, day {day}", asked.1, picked.map(|x| x.1));
+                assert!(!ask(user, Level::Exact) && !ask(user, Level::Global) && !ask(None, Level::LastChar), "{}", asked.1);
+            }
+        }
     }
 
     /// The same without tones. What was decoded with a word of the user is kept as well, or every key after one would cost a whole decode.

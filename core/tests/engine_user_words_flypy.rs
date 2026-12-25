@@ -51,6 +51,37 @@ fn no_model() -> Arc<Lm> {
     })
     .clone()
 }
+/// A model that has seen the second of each pair after the first, and nothing else. `</s>`: the end of the sentence.
+fn model_of(pairs: &[(&str, &str)]) -> Arc<Lm> {
+    let mut words: Vec<&str> = pairs.iter().flat_map(|p| [p.0, p.1]).filter(|w| *w != "</s>").collect();
+    words.sort_unstable();
+    words.dedup();
+    words.splice(0..0, ["<s>", "</s>"]);
+    let id = |w: &str| words.iter().position(|x| *x == w).unwrap() as u32;
+    let mut seen: Vec<(u32, u32)> = pairs.iter().map(|p| (id(p.0), id(p.1))).collect();
+    seen.sort_unstable();
+    let mut firsts: Vec<u32> = seen.iter().map(|p| p.0).collect();
+    firsts.dedup();
+    let mut b = b"SJLM0001".to_vec();
+    b.extend((words.len() as u32).to_le_bytes());
+    b.extend((10 * (words.len() as u64 - 2)).to_le_bytes());
+    b.extend(4u64.to_le_bytes());
+    b.extend(0.75f64.to_le_bytes());
+    for w in &words {
+        b.extend((w.len() as u16).to_le_bytes());
+        b.extend(w.as_bytes());
+    }
+    (0..words.len()).for_each(|i| b.extend((if i < 2 { 0u64 } else { 10 }).to_le_bytes()));
+    b.extend((firsts.len() as u32).to_le_bytes());
+    firsts.iter().for_each(|f| b.extend(f.to_le_bytes()));
+    firsts.iter().for_each(|f| b.extend((8 * seen.iter().filter(|p| p.0 == *f).count() as u64).to_le_bytes()));
+    b.extend(0u32.to_le_bytes());
+    firsts.iter().for_each(|f| b.extend((seen.iter().filter(|p| p.0 <= *f).count() as u32).to_le_bytes()));
+    b.extend((seen.len() as u32).to_le_bytes());
+    seen.iter().for_each(|p| b.extend(p.1.to_le_bytes()));
+    seen.iter().for_each(|_| b.extend(8u32.to_le_bytes()));
+    Arc::new(Lm::parse(&b).unwrap())
+}
 fn dir() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
     let d = std::env::temp_dir().join(format!("shanjie-user-flypy-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
@@ -68,10 +99,13 @@ fn open(mut e: Engine, d: &Path) -> Engine {
     e
 }
 fn tiny(text: &str, d: &Path) -> Engine {
+    tiny_with(text, no_model(), d)
+}
+fn tiny_with(text: &str, lm: Arc<Lm>, d: &Path) -> Engine {
     let lex = Arc::new(Lexicon::parse(text).unwrap());
-    let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &no_model(), None).unwrap());
+    let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &lm, None).unwrap());
     let mut e = Engine::with_lexicon(lex, Layout::Flypy);
-    e.set_lm(no_model(), capped);
+    e.set_lm(lm, capped);
     open(e, d)
 }
 fn with_word(d: &Path) -> Engine {
@@ -185,8 +219,7 @@ fn a_word_under_a_strong_homophone_is_first() {
     assert!(o.ends_with(W), "{o}");
 }
 
-/// Both ways, as often as the user changes their mind; elsewhere nothing changes. The homophone with other tones is learned under a reading of its
-/// own, so a pick of one takes nothing from the other: where both are as strong, the one that stands first without them is first again.
+/// Both ways, as often as the user changes their mind; elsewhere nothing changes.
 #[test]
 fn the_last_pick_in_a_context_wins() {
     let mut e = with_word(&dir());
@@ -211,6 +244,173 @@ fn the_last_pick_in_a_context_wins() {
         }
         e.user_word_add(OTHER, "約薪").unwrap();
     }
+}
+
+/// How a word is come by: as all that is typed, with more behind it, as a completion, and as one with a character before it.
+const WAYS: [&str; 4] = ["whole", "partial", "completion", "with a character before"];
+
+/// `word` picked in one of `WAYS`, and the text sent.
+fn pick_in(e: &mut Engine, way: &str, before: &str, word: &str) {
+    let (text, word) = typed_in(way, word);
+    let mut o = on(e, before, &text, &word, k(KeyKind::Space));
+    while o.commit.is_empty() {
+        o = e.key(k(KeyKind::Space)).unwrap();
+    }
+    assert!(o.commit.starts_with(&word), "{way}: {}", o.commit);
+}
+fn typed_in(way: &str, word: &str) -> (String, String) {
+    match way {
+        "whole" => (keys(R), word.to_string()),
+        "partial" => (keys(&format!("{R} ㄓㄨㄥ")), word.to_string()),
+        "completion" => (keys(R)[..3].to_string(), word.to_string()),
+        _ => (keys(&format!("ㄨㄛˇ {R}"))[..5].to_string(), format!("我{word}")),
+    }
+}
+/// Whether the word stands first.
+fn first_in(e: &mut Engine, way: &str, before: &str, word: &str) -> bool {
+    let (text, word) = typed_in(way, word);
+    let o = shown(e, before, &text);
+    if way == "whole" || way == "partial" { o.preedit.starts_with(&word) } else { o.candidates[0] == word }
+}
+
+/// Without tones two words for the same keys can have two readings, and what is learned about one is not found with the reading of the other.
+/// Still the one that was picked last in a context is the one that comes up there, after one pick and whichever the model likes better.
+#[test]
+fn a_pick_goes_above_a_word_with_other_tones() {
+    // After two picks of the same strength the one the model knows as the end of a sentence is ahead.
+    let lm = model_of(&[("約信", "</s>"), ("月薪", "</s>"), ("約心", "</s>")]);
+    for (other, reading) in [("約信", None), ("月薪", None), ("約心", Some(OTHER)), ("悅心", Some(R))] {
+        for way in WAYS {
+            let fresh = || {
+                let mut e = tiny_with(LEX, lm.clone(), &dir());
+                e.user_word_add(R, W).unwrap();
+                if let Some(r) = reading {
+                    e.user_word_add(r, other).unwrap();
+                }
+                e
+            };
+            let mut e = fresh();
+            // The other one first; then each takes the place of the other.
+            pick_in(&mut e, way, "我們", other);
+            for (n, word) in [W, other, W, other, W].into_iter().enumerate() {
+                pick_in(&mut e, way, "我們", word);
+                assert!(first_in(&mut e, way, "我們", word), "{way}: {word} after {other}, pick {n}");
+            }
+            // What was picked after a text counts after another one with the same last character, but not where the user picked something else.
+            // Not for a completion with characters before it: that is a text of its own.
+            if way == WAYS[3] {
+                continue;
+            }
+            for (here, there) in [(W, other), (other, W)] {
+                let mut e = fresh();
+                // Picked twice, so that it is the stronger one.
+                for word in [there, here, there, here] {
+                    pick_in(&mut e, way, "我們", word);
+                }
+                assert!(first_in(&mut e, way, "你們", here), "{way}: {here} counts in the other text");
+                pick_in(&mut e, way, "你們", there);
+                assert!(first_in(&mut e, way, "你們", there), "{way}: {there}, with {here} picked in the other text");
+                assert!(first_in(&mut e, way, "我們", here), "{way}: {here}, with {there} picked in the other text");
+            }
+        }
+    }
+    // The real words and the real model: names.
+    let d = dir();
+    let mut e = real(&d);
+    e.user_words_open(&d);
+    for (reading, name, others) in [("ㄐㄧㄚ ㄏㄠˋ", "嘉皓", ["家豪", "架好"]), ("ㄕ ㄏㄢˊ", "詩菡", ["是喊", "石漢"]), ("ㄧˋ ㄐㄩㄣ", "奕鈞", ["疑菌", "一軍"])] {
+        e.user_word_add(reading, name).unwrap();
+        for before in ["我和", "今天", ""] {
+            for other in others {
+                if !has(&shown(&mut e, before, reading), other) {
+                    continue;
+                }
+                for word in [other, name, other, name] {
+                    if shown(&mut e, before, reading).preedit != word {
+                        teach(&mut e, before, reading, word);
+                    }
+                    assert_eq!(shown(&mut e, before, reading).preedit, word, "after {before:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The weights of what is known about `word` in `before`.
+fn weight(e: &Engine, before: &str, word: &str) -> Option<f64> {
+    e.learner().records().iter().find(|r| r.context == before && r.word == word).map(|r| r.weight)
+}
+
+/// Between two words that are not the user's everything is as it was: their tones keep them apart, in what a pick takes from the other and in where it
+/// counts. Also when the user has a word for the same keys.
+#[test]
+fn words_of_the_lexicon_are_learned_apart() {
+    let lm = model_of(&[("約信", "</s>"), ("月薪", "</s>")]);
+    let ends = |own: bool, way: &str| {
+        let mut e = tiny_with(LEX, lm.clone(), &dir());
+        if own {
+            e.user_word_add(R, W).unwrap();
+        }
+        // Listed, but not what a pick takes the place of.
+        e.set_user_score(-20.0);
+        let mut seen = Vec::new();
+        for (before, word) in [("我們", "約信"), ("我們", "月薪"), ("你們", "月薪"), ("他們", "約信"), ("你們", "約信"), ("我們", "約信")] {
+            pick_in(&mut e, way, before, word);
+            for before in ["我們", "你們", "他們"] {
+                let o = shown(&mut e, before, &typed_in(way, word).0);
+                let mut order = o.candidates.clone();
+                order.retain(|w| w != W);
+                seen.push((order, weight(&e, before, "月薪"), weight(&e, before, "約信")));
+            }
+        }
+        seen
+    };
+    for way in ["whole", "completion"] {
+        let (with, without) = (ends(true, way), ends(false, way));
+        assert_eq!(with, without, "{way}");
+        assert_eq!((with[3].1, with[3].2), (Some(1.0), Some(1.0)), "{way}: neither takes anything from the other");
+    }
+}
+
+/// A pick weakens what stood in its place, also when that was the start of a longer word. One that is not learned in the end takes nothing away
+/// either: when it was taken back, or its word was removed before the text was sent.
+#[test]
+fn a_pick_that_does_not_count_weakens_nothing() {
+    let text = keys(&format!("{R} ㄓㄨㄥ"));
+    for (what, other_after, own_after) in
+        [("sent", 0.5, Some(1.0)), ("a longer word", 0.5, Some(1.0)), ("taken back", 1.0, None), ("removed", 1.0, None), ("not learning", 1.0, None)]
+    {
+        let longer = if what == "a longer word" { "ㄩㄝ-ㄒㄧㄣˋ-ㄓㄨㄥ 約信中 -0.5\n" } else { "" };
+        let mut e = tiny(&format!("{LEX}{longer}"), &dir());
+        e.user_word_add(R, W).unwrap();
+        teach(&mut e, "我們", R, "約信");
+        assert_eq!(weight(&e, "我們", "約信"), Some(1.0));
+        assert_eq!(shown(&mut e, "我們", &text).preedit, "約信中", "premise");
+        assert!(on(&mut e, "我們", &text, W, k(KeyKind::Space)).commit.is_empty(), "premise: more is there");
+        match what {
+            "taken back" => {
+                while !e.key(k(KeyKind::Backspace)).unwrap().preedit.is_empty() {}
+                assert!(shown(&mut e, "我們", &text).preedit.starts_with("約信"));
+            }
+            "removed" => e.user_word_remove(R, W).unwrap(),
+            "not learning" => {
+                e.set_learning(false);
+                e.set_learning(true);
+            }
+            _ => {}
+        }
+        while e.key(k(KeyKind::Space)).unwrap().commit.is_empty() {}
+        assert_eq!((weight(&e, "我們", "約信"), weight(&e, "我們", W)), (Some(other_after), own_after), "{what}");
+    }
+    // Of the completions it is the first one that sounds the same, not one before it that only starts with the same keys.
+    let mut e = tiny(&format!("{LEX}ㄩㄝˋ-ㄒㄧㄤˋ 月象 -0.9\nㄩㄝˋ-ㄒㄧㄤˋ 月像 -1.0\n"), &dir());
+    e.user_word_add(R, W).unwrap();
+    teach(&mut e, "我們", R, "約信");
+    teach(&mut e, "我們", "ㄩㄝˋ ㄒㄧㄤˋ", "月像");
+    let o = shown(&mut e, "我們", &keys(R)[..3]);
+    assert_eq!(o.candidates[..2], ["月像", "約信"], "premise");
+    teach(&mut e, "我們", &keys(R)[..3], W);
+    assert_eq!([weight(&e, "我們", "月像"), weight(&e, "我們", "約信"), weight(&e, "我們", W)], [Some(1.0), Some(0.5), Some(1.0)]);
 }
 
 /// A pick starts from the best score of all that sound the same: the user's word, one of the lexicon with other tones. The same in the decoder and
@@ -389,6 +589,13 @@ fn two_words_under_the_same_keys_newest_first() {
     assert_eq!(listed(&mut e, "", R)[..2], ["約薪", W]);
     e.user_word_add(R, "閱薪").unwrap();
     assert_eq!(listed(&mut e, "", R)[..3], ["閱薪", "約薪", W]);
+    // Of the lexicon as well or not.
+    let mut e = tiny(LEX, &dir());
+    for (reading, word) in [(R, "月薪"), (OTHER, "約薪"), (OTHER, "約信"), (R, W)] {
+        e.user_word_add(reading, word).unwrap();
+        assert_eq!(shown(&mut e, "", R).preedit, word);
+    }
+    assert_eq!(listed(&mut e, "", R)[..4], [W, "約信", "約薪", "月薪"]);
 }
 
 /// The engine may have learned the word by itself, before it was added.
@@ -924,7 +1131,7 @@ fn a_completion_with_a_user_word_goes_with_it() {
     teach(&mut e, "今天", &half, "我月薪");
     e.reset(ResetMode::Discard);
     fs::copy(d.join(LEARNING), d.join(PREV)).unwrap();
-    assert_eq!(words_in(&d, PREV), ["我閱心", "我月薪"], "premise");
+    assert_eq!(words_in(&d, PREV), ["我閱心", "我閱心", "我月薪"], "premise: learned, then weakened by the other one");
     assert!(has(&shown(&mut e, "今天", &half), "我閱心"));
     e.reset(ResetMode::Discard);
     e.user_word_remove(R, W).unwrap();

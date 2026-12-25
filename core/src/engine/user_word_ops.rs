@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::user_store::{Added, Refused, Why};
-use crate::user_words::{check, stored_form, User, UserWords};
+use crate::user_words::{check, same_sound, stored_form, User, UserWords};
 
 /// One word of the list. R2: text of the user, no `Debug`.
 pub struct UserWordItem {
@@ -118,6 +118,14 @@ pub(super) fn keeps<'a>(own: &[Placed<'a>], path: impl FnOnce() -> Vec<Placed<'a
     }
 }
 
+/// What stood where a word was picked in Double Pinyin. R2: text of the user, no `Debug`.
+pub(super) struct Displaced {
+    /// Empty when nothing is weakened.
+    pub word: String,
+    /// Its reading, when that matters: the pick or the word it takes the place of is the user's.
+    pub reading: Option<Vec<String>>,
+}
+
 /// What one composition teaches. The learner is changed here and nowhere else when a composition ends (`learn_commit`, `learn_flypy_commit`,
 /// `pinyin_learn_commit`), so that what waits to be learned, in whatever form, cannot bring back a word that was removed meanwhile.
 pub(super) struct Lessons<'a> {
@@ -145,6 +153,15 @@ impl<'a> Lessons<'a> {
             self.touched.extend(self.learner.teach(context, reading, word, displaced, self.today));
         }
         ok
+    }
+
+    /// docs/spec/learning.md §5.5: without tones the word that is replaced can have another reading, and so a record of its own.
+    pub fn teach_over(&mut self, context: &str, reading: &[String], word: &str, displaced: &Displaced) {
+        if self.teach(context, reading, word, &displaced.word) {
+            if let Some(own) = displaced.reading.as_ref().filter(|r| *r != reading) {
+                self.halve(context, own, &displaced.word);
+            }
+        }
     }
 
     pub fn teach_en(&mut self, key: &str, reading: &[String], word: &str) {
@@ -188,6 +205,37 @@ impl Engine {
     /// Whether the user added the word, and it is read now.
     pub(super) fn is_user_word(&self, reading: &[String], word: &str) -> bool {
         self.read_user().is_some_and(|u| u.words.is_used(reading, word))
+    }
+
+    /// Whether it is a word the user added, or one with others before it: a completion.
+    fn ends_in_user_word(&self, reading: &[String], word: &str) -> bool {
+        let starts = word.char_indices().map(|(at, _)| at);
+        reading.len() == word.chars().count() && starts.enumerate().any(|(i, at)| self.is_user_word(&reading[i..], &word[at..]))
+    }
+
+    /// What a pick of (reading, word) in Double Pinyin takes the place of: `shown`, the start of the decoded text.
+    pub(super) fn flypy_displaced(&self, shown: String, reading: &[String], word: &str) -> Displaced {
+        let mut own = Vec::new();
+        for d in &self.flypy.decoded {
+            if own.len() >= reading.len() || d.reading.len() != d.span_len {
+                break;
+            }
+            own.extend_from_slice(&d.reading);
+        }
+        own.truncate(reading.len());
+        let counts = own.len() == reading.len() && (self.is_user_word(reading, word) || self.is_user_word(&own, &shown));
+        Displaced { word: shown, reading: counts.then_some(own) }
+    }
+
+    /// The same for the completion at `index` of the window. It takes the place of the first one that sounds like it, as when it is typed in full;
+    /// between words that are not the user's of none (docs/spec/learning.md §4.1).
+    pub(super) fn flypy_displaced_completion(&self, index: usize, reading: &[String], word: &str) -> Displaced {
+        let first = self.flypy.cand_meta[..index].iter().position(|m| m.is_completion && same_sound(&m.reading, reading));
+        let first = first.and_then(|i| Some((&self.flypy.cand_meta[i].reading, &self.cands.as_ref()?.list.get(i)?.0)));
+        match first.filter(|(r, w)| self.ends_in_user_word(reading, word) || self.ends_in_user_word(r, w)) {
+            Some((r, w)) => Displaced { word: w.clone(), reading: Some(r.clone()) },
+            None => Displaced { word: String::new(), reading: None },
+        }
     }
 
     /// Whether the word is in the list, read or not. The engine does not learn such a word by itself: that record would outlive a clear of the

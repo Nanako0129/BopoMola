@@ -152,6 +152,11 @@ fn active(learner: &Learner, reading: &[String], word: &str, today: i64) -> bool
     learner.new_word_weight(reading, word, today).is_some_and(|w| w >= ACTIVE)
 }
 
+/// Whether the two readings are the same without their tones.
+pub fn same_sound(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| strip_tone(a) == strip_tone(b))
+}
+
 /// A word of the user that fits what was typed without tones.
 pub struct Typed<'a> {
     /// Its position in the list, the newest at the end.
@@ -192,11 +197,15 @@ impl<'a> Toneless<'a> {
         self.of(segs, DECODE_PER_READING, |r| tl.reading_has_prefix_segs(r, segs, tail_key, fkb))
     }
 
+    /// The readings of the words that sound like `reading` without tones.
+    pub fn sounding_like<'b>(&self, reading: &'b [String]) -> impl Iterator<Item = &'a [String]> + use<'a, 'b> {
+        let first = reading.first().map_or("", |s| strip_tone(s));
+        self.user.words.first(first).filter(move |r| same_sound(r, reading))
+    }
+
     /// The best score of the words that sound like `reading` without tones.
     pub fn best(&self, reading: &[String]) -> Option<f64> {
-        let first = strip_tone(reading.first()?);
-        let same = |r: &[String]| r.len() == reading.len() && r.iter().zip(reading).all(|(a, b)| strip_tone(a) == strip_tone(b));
-        self.pick_out(self.user.words.first(first).filter(|r| same(r)).collect(), DECODE_PER_READING).iter().map(|t| t.score).reduce(f64::max)
+        self.pick_out(self.sounding_like(reading).collect(), DECODE_PER_READING).iter().map(|t| t.score).reduce(f64::max)
     }
 
     pub fn score_of(&self, reading: &[String], word: &str) -> f64 {
