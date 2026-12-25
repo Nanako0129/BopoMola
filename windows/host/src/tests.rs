@@ -169,7 +169,7 @@ fn a_process_below_a_desktop_app_or_unreadable_counts_as_sandboxed() {
 
     check(server::is_sandboxed(Some(std::process::id())) == server::below_desktop(&own), "the token read is that of the process");
     check(server::is_sandboxed(None), "no PID");
-    // PIDs are multiples of four: there is no such process.
+    // `OpenProcess` takes it as 0xFFFFFFFC, which no process has.
     check(server::is_sandboxed(Some(u32::MAX)), "a process that cannot be opened");
 }
 
@@ -193,7 +193,7 @@ fn silent_connections_of_one_process_leave_instances_free() {
     let mut held = Vec::new();
     let (start, mut opened, mut most) = (Instant::now(), 0u32, 0u32);
     // Longer than a second only where the machine is busy.
-    while start.elapsed() < Duration::from_millis(600) || (opened <= 32 && start.elapsed() < Duration::from_secs(20)) {
+    while start.elapsed() < Duration::from_millis(600) || ((opened <= 32 || most < 8) && start.elapsed() < Duration::from_secs(20)) {
         // SAFETY: NUL-terminated name; the handles are closed with the process of the test.
         if let Ok(h) = unsafe { CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_MODE(0), None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None) } {
             held.push(Pipe::new(h).need("event"));

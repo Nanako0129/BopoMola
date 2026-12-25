@@ -27,7 +27,7 @@ pub(crate) mod test_support;
 #[cfg(unix)]
 mod write;
 #[cfg(unix)]
-pub use write::{open_config_dir_ro, refuse_ids, running_as_root, write, write_reporting, write_with, WriteError};
+pub use write::{open_config_dir_ro, refuse_ids, running_as_root, write_keeping, write_keeping_with, write_reporting, write_with, WriteError};
 
 /// The largest file read; a larger one is refused whole, never truncated (every value fits in a few hundred bytes).
 pub const FILE_MAX: u64 = 64 * 1024;
@@ -316,14 +316,30 @@ pub(crate) fn settled<T>(read: impl Fn() -> Result<T, Refused>) -> Result<T, Ref
 /// Reads `p` (`None`: neither `XDG_CONFIG_HOME` nor `HOME` is usable) into a [`FileState`].
 #[cfg(unix)]
 pub fn file_state(p: Option<&Path>) -> FileState {
-    let Some(p) = p else { return FileState::Absent };
-    match settled(|| read_hardened(p)) {
-        Ok((text, _)) => {
+    match state_text(p) {
+        Ok(Some(text)) => {
             let (s, extras) = parse_all(&text);
             FileState::Valid(s, extras)
         }
-        Err(Refused::Unreadable) if matches!(Stamp::at(p), Ok(None)) => FileState::Absent,
+        Ok(None) => FileState::Absent,
         Err(_) => FileState::Refused,
+    }
+}
+
+/// The text behind [`file_state`], for a program that keeps it ([`write_keeping`]): empty when there is no file, `None` when it is refused.
+#[cfg(unix)]
+pub fn file_text(p: Option<&Path>) -> Option<String> {
+    state_text(p).ok().map(Option::unwrap_or_default)
+}
+
+/// `Ok(None)`: no file.
+#[cfg(unix)]
+fn state_text(p: Option<&Path>) -> Result<Option<String>, Refused> {
+    let Some(p) = p else { return Ok(None) };
+    match settled(|| read_hardened(p)) {
+        Ok((text, _)) => Ok(Some(text)),
+        Err(Refused::Unreadable) if matches!(Stamp::at(p), Ok(None)) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
