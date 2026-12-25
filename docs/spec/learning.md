@@ -39,7 +39,7 @@
 ### 2.2 殼讀前文
 
 - **讀一次**：每次組字開始、第一次 `setMarkedText` 之前讀；只有「不帶 Control、Option、Command、Caps Lock 的字元鍵」且殼目前不在組字中時才讀（Ctrl+\ 與規則 1o 的 Option 鍵在空的組字區開的組字不讀，沒有前文）。組字期間與送出前不再讀。
-- **什麼時候算沒有前文**：`selectedRange` 是 `NSNotFound`；或 client 還有 marked text（`markedRange` 長度大於 0，且位置不是 `NSNotFound`）；或讀取回傳 nil；或隱私閘門擋住（擋時不讀，傳 NULL）。`markedRange` 長度是 0 時不論位置都算沒有 marked text，照樣讀：實機上 VS Code、Chrome、Finder 搜尋框回 `{插入點, 0}`，有的 App 回 `{NSNotFound, NSNotFound}`。
+- **什麼時候算沒有前文**：`selectedRange` 是 `NSNotFound`，或位置小於等於 0（App 把內層的 `NSNotFound` 再加上自己的位移時，到這裡是接近 `Int.min` 的負數，不做減法、不讀）；或 client 還有 marked text（`markedRange` 長度大於 0，且位置不是 `NSNotFound`）；或讀取回傳 nil；或隱私閘門擋住（擋時不讀，傳 NULL）。`markedRange` 長度是 0 時不論位置都算沒有 marked text，照樣讀：實機上 VS Code、Chrome、Finder 搜尋框回 `{插入點, 0}`，有的 App 回 `{NSNotFound, NSNotFound}`。
 - **範圍**：最多請求插入點前 256 個 UTF-16 單位（`LeftContext.maxUTF16`）；App 回傳更長時先夾到最後 256 個單位。範圍被截過（起點大於 0 或回傳被夾）時丟掉第一個 grapheme，避免切到代理對或 grapheme 中間。
 - **送給核心的內容**：從最後一個換行（`Character.isNewline`）或 NUL 之後取起（NUL 是斷點，不是刪掉），空白鍵設成「句尾送出並加空格」時去掉結尾的空白（半形空白、U+3000、Tab；不含換行；見下），保留最後 64 個 grapheme 的原文（`LeftContext.maxGraphemes`）。終端機類 App（`LeftContext.terminals`）只傳尾端連續的漢字、最多 2 字（那個設定下同樣先去掉結尾空白），因為終端機的一行裡是指令與輸出。
 - **句尾送出模式下結尾空白不算前文**：空白鍵設成「句尾送出並加空格」（`docs/spec/keys-and-composition.md` §4.1.4）時，App 裡是「你好 」核心拿到「你好」：這個模式每次送出都會留一個結尾空格，不去掉的話下一段的前文鍵（§2.1 只取尾端連續的漢字）是空的；這個模式下手動打的結尾空格也一樣去掉。其他兩個設定照原文讀，和沒有這個設定時逐字相同（「T 」仍是「T 」）；雙拼與漢語拼音不用這個設定（同節），存著的值是「句尾送出並加空格」也照原文讀。「中英文之間自動加空格」用的前一個字元（`docs/spec/english-mixed.md` §9）仍是原文的最後一個字元，所以看得到那個空格。
@@ -332,7 +332,7 @@
 
 ### 9.2 清除
 
-- `learning_clear`：清空記憶體、丟掉待學段落、刪除 `learning.tsv`、`learning.tsv.tmp`、`learning.tsv.corrupt`（檔案本來不存在算成功；每個檔都嘗試，一個失敗不影響其他）。保留目錄與它的備份排除旗標。
+- `learning_clear`：清空記憶體、丟掉待學段落、刪除 `learning.tsv`、`learning.tsv.tmp`、`learning.tsv.corrupt`、`learning.tsv.prev`（檔案本來不存在算成功；每個檔都嘗試，一個失敗不影響其他）。有檔案刪不掉就回錯，並記著這次清除還欠著：下一次寫入先刪掉主檔以外的三個檔，再用清除之後的紀錄換掉主檔，不留上一代。保留目錄與它的備份排除旗標。
 - 沒有 store（`learning_open` 沒成功過）時清除回 3，記憶體與待學段落照樣丟掉。其他刪除失敗也回 3。
 - 清除一開始就設 `must_rewrite`；刪檔成功後把「上次完整重寫日期」設成無、再清旗標，所以下一次學習的 Enter 一定是完整重寫，從標頭開始建新檔，只含清除後學到的紀錄。
 - 殼的清除流程見 11。
@@ -341,12 +341,12 @@
 
 ### 10.1 路徑、格式、權限
 
-- 路徑：殼傳入的學習目錄（App 內是 `~/Library/Application Support/shanjie/`，`Shell.learningURL()`）下的 `learning.tsv`；暫存檔 `learning.tsv.tmp`，隔離副本 `learning.tsv.corrupt`。不用 SQLite，沒有 `-wal`、`-shm`。
+- 路徑：殼傳入的學習目錄（App 內是 `~/Library/Application Support/shanjie/`，`Shell.learningURL()`）下的 `learning.tsv`；暫存檔 `learning.tsv.tmp`，隔離副本 `learning.tsv.corrupt`，上一代 `learning.tsv.prev`（10.3）。不用 SQLite，沒有 `-wal`、`-shm`。
 - 格式：第一行 `#shanjie-learning v1`；之後每行五欄，tab 分隔：`前文鍵  讀音  詞  權重  日期`。讀音的音節用 `-` 連接；欄位不含 tab、換行或其他控制字元（中鍵與細鍵的 `FINE_SEP` 是唯一例外，只在前文鍵欄）；讀音沒有空音節。不會讀回成同一筆的紀錄不寫出。
-- 目錄建立時 0700；已存在時檢查是 symlink 就拒絕、不是目錄就拒絕、擁有者不是自己回 `Ownership`，權限不是 0700 就 `chmod 0700`。檔案與暫存檔、`.corrupt` 都是 0600。
+- 目錄建立時 0700；已存在時檢查是 symlink 就拒絕、不是目錄就拒絕、擁有者不是自己回 `Ownership`，權限不是 0700 就 `chmod 0700`。檔案與暫存檔、`.corrupt`、`.prev` 都是 0600。
 - 檔案內容只有：前文鍵（≤ 2 個漢字、`^>` 加後面 1 到 3 個音節的讀音、空字串、`#`）、讀音、詞、權重、日期。核心沒有 logger，任何路徑與紀錄都不離開這個模組（除了作為資料）。
 - Linux 版：常駐引擎的學習目錄是 `$XDG_DATA_HOME/bopomola/learning`（`XDG_DATA_HOME` 沒設或不是絕對路徑時用 `$HOME/.local/share/bopomola/learning`），以基底底下的 `engine.lock`（`flock` 獨占鎖）保護，交給核心的路徑是釘住基底描述元的 `/proc/self/fd/<fd>/learning`；基底的建立與檢查、鎖的重試見 `docs/spec/linux.md` §5.2。同帳號另一個工作階段已持有鎖或安全檢查失敗時，引擎只在記憶體學（沒有 store）。
-- Windows 版：常駐程序透過 `SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION)` 定位 `%LOCALAPPDATA%\<IDS.timing_dir>\learning` 並以跨工作階段獨占鎖 `host.lock` 保護後開啟 `LearnStore`（`learning.tsv`、`.tmp`、`.corrupt` 檔名與格式同 Unix；目錄與檔案套用受保護 `TokenUser`＋`SYSTEM` DACL、`S:(ML;;NRNW;;;ME)` 與 `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`，兩段式零 TOCTOU 開啟與 `FileRenameInfoEx` 原子寫入，詳見 `docs/spec/windows-tip.md` §2.5、§5.5）。另一登入工作階段已持有 `host.lock` 或安全檢查失敗時，常駐程序降為記憶體模式（`learning_unavailable = true`），不觸碰磁碟檔。
+- Windows 版：常駐程序透過 `SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION)` 定位 `%LOCALAPPDATA%\<IDS.timing_dir>\learning` 並以跨工作階段獨占鎖 `host.lock` 保護後開啟 `LearnStore`（`learning.tsv`、`.tmp`、`.corrupt`、`.prev` 檔名與格式同 Unix；目錄與檔案套用受保護 `TokenUser`＋`SYSTEM` DACL、`S:(ML;;NRNW;;;ME)` 與 `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`，兩段式零 TOCTOU 開啟與 `FileRenameInfoEx` 原子寫入，詳見 `docs/spec/windows-tip.md` §2.5、§5.5）。另一登入工作階段已持有 `host.lock` 或安全檢查失敗時，常駐程序降為記憶體模式（`learning_unavailable = true`），不觸碰磁碟檔。
 
 ### 10.2 讀取
 
@@ -361,23 +361,25 @@
 
 - **追加**（`append`）：每次送出且學習有變動時，只把這次改到的紀錄（教到的、被改選走而減半的、全域、新詞的學到／用到／減半，句首單字的中鍵與細鍵各一筆）用同樣的五欄格式加到檔尾。用 `O_WRONLY|O_APPEND|O_NOFOLLOW|O_NONBLOCK` 開**既有**的檔，不建立；`fstat` 必須是一般檔案、擁有者是自己、權限沒有群組與其他人的位元、`st_nlink ＝ 1`、檔案至少是標頭長度加 1（使用者手動清空的檔不追加，否則追加的內容下次載入因為沒有標頭整個被改名）、加上去不超過 16 MB。一次寫入，不做 fsync，只寫進一部分算追加失敗。任何一項不成立就改走完整重寫。
 - **完整重寫**（`save`）：先修剪，再寫暫存檔（先 `unlink`、`create_new`、`O_NOFOLLOW`、`mode 0600`），寫完 `F_BARRIERFSYNC`（失敗改 `F_FULLFSYNC`），rename 取代。忘記用 `save_forgetting`：兩種 fsync 都失敗時照樣 rename（隱私優先於耐久）；其他情況 fsync 失敗算寫入失敗，不 rename。
+- **大量刪除前留上一代**（`keep_previous`）：這次重寫要丟掉的衰減紀錄（含載入時在記憶體修剪掉、檔案裡還有的）至少 `PREV_MIN`（10）筆、而且達到全部的一半時，先把檔案現在的內容寫成 `learning.tsv.prev`，再取代。平常每天只會衰減掉幾筆，一次這麼多不是很久沒用，就是系統日期往前跳了（約 60 天就會讓只學過一次的詞全部低於門檻），後者不是使用者的意思。只留一份，引擎不拿它來選字，只在忘記時讀它來拿掉那個詞；要還原就先結束輸入法，把它改名成 `learning.tsv`。寫不成 `.prev` 時這次重寫算失敗，原檔不動，下次再試；欠著的這一份一直記到寫成為止，不因為這段時間又學了很多而作罷。
+- **忘記不留在上一代**：上次成功重寫之後忘記的詞不會抄進 `.prev`；`.prev` 已經在的話，忘記時把那個詞拿掉（`forget_in_previous`），拿不掉就整個刪掉（隱私優先於還原）。忘記本身剛好遇到大量刪除時，`.prev` 寫不成也照樣重寫。忘記失敗、或中途 panic 時，欠著的部分由下一次寫入補做，不論那次是為了什麼；先改 `.prev` 再換掉主檔，兩邊都成功才清掉 bit0，所以中途結束的程序會把那個詞留在還會被讀回來的主檔裡。例外：`.prev` 沒處理成，主檔裡又已經沒有那個詞（早已衰減掉，或這次已經換掉），而且引擎在下一次寫入前就結束，副本就仍有它，要再忘記一次或清除；失敗當下 bit0 是 1。
 - **什麼時候完整重寫**（`persist`）：忘記；`must_rewrite` 旗標是 1；上次完整重寫的本地日期不是今天；上次完整重寫後追加的行數會達到 `JOURNAL_MAX`（1,024）；追加失敗。上次完整重寫日期在開啟與清除成功後設為「無」，所以開啟後第一次寫入、清除後第一次寫入、每天第一次寫入都是完整重寫：載入時修剪、去重、略過的行與截斷的檔尾都在這次整理掉。
 - **沒有東西被碰到**時不寫（例如單字配不合規則的鍵），除非有完整重寫在等（失敗過的重寫或忘記）；它由「學習開著而且有待學改選或有新詞紀錄」的送出重試，其他送出讓它繼續等。
 - **沒有 store**（沒開檔，例如 Windows 另一登入工作階段已持有 `host.lock`、Linux 另一工作階段已持有 `engine.lock`，或開啟失敗）：只修剪記憶體；學習只在這個工作階段的記憶體裡有效。
 
 ### 10.4 失敗狀態
 
-- `must_rewrite`（只在引擎記憶體）：忘記與清除在改記憶體之前就設 1；每一次完整重寫開始前設 1；只有重寫的 rename 成功才清成 0（清除則在刪檔成功後清）。中途 panic 或失敗時旗標自然留在 1，所以下一次寫入不會改用追加。
-- `learning_status` 的 bit0：上次**完整重寫**失敗（含追加失敗後改走的重寫）；只有成功的完整重寫或成功的清除才清成 0。bit0 是 1 時 `must_rewrite` 一定是 1。
+- `must_rewrite`（只在引擎記憶體）：忘記與清除在改記憶體之前就設 1；每一次完整重寫開始前設 1；只有重寫的 rename 成功，而且欠 `.prev` 的也處理完（10.3），才清成 0（清除則在刪檔成功後清）。中途 panic 或失敗時旗標自然留在 1，所以下一次寫入不會改用追加。
+- `learning_status` 的 bit0：上次**完整重寫**失敗（含追加失敗後改走的重寫）；只有成功的完整重寫或成功的清除才清成 0；主檔已經換好、但 `.prev` 或清除欠的刪檔還沒做完，也算失敗。bit0 是 1 時 `must_rewrite` 一定是 1。
 - 忘記的重寫失敗時，`must_rewrite` 只活在這個引擎裡：換排列重建引擎或輸入法重啟後，會從還沒重寫的檔案把該詞載回來；選單會顯示寫入失敗，誠實反映「忘記沒寫進去」。
-- `.corrupt` 隔離副本只有清除才會刪，忘記不碰它。
+- `.corrupt` 隔離副本只有清除才會刪，忘記不碰它。`.prev` 也留到清除（或下一次大量刪除換掉它），但忘記會把那個詞從裡面拿掉。
 - 寫入失敗就放棄，不影響打字。
 
 ### 10.5 耐久性
 
 - `write` 回傳後資料已交給作業系統，輸入法閃退不會丟；斷電或 kernel panic 可能丟掉最近一段時間的追加（未實測）。被截斷的最後一行（檔尾沒有換行）在載入時略過；切在日期中間時五欄仍讀得懂，但它不會蓋掉前面同一筆完整的行，所以留下的是較舊的版本，前面沒有同一筆時才照樣載入（日期被切短的會被當成很舊而修剪掉，只丟它自己）；手改檔案漏了最後的換行也照這條；開啟後第一次寫入一律整檔重寫，所以截斷的檔尾不會和之後的追加黏在一起。
 - 完整重寫用 barrier 讓資料先於 rename 落地，不會留下空的或半個取代檔。rename 與刪檔本身不保證耐久：忘記或清除之後不久斷電，舊檔可能回來。
-- 殘留上限：載入時修剪掉的紀錄，最多留在檔案裡到下一次寫入；在當天完整重寫之後才跌破 `PRUNE_FLOOR` 的紀錄，最多留到隔天第一次寫入。
+- 殘留上限：載入時修剪掉的紀錄，最多留在檔案裡到下一次寫入；在當天完整重寫之後才跌破 `PRUNE_FLOOR` 的紀錄，最多留到隔天第一次寫入。例外是 `learning.tsv.prev`（10.3）：大量刪除前的那一代留到清除、或被下一代換掉。
 
 ### 10.6 Time Machine 與揭露
 
@@ -442,7 +444,7 @@
   - 儲存（`store_*`）：寫檔後重開讀得回來、忘記後不會學回來、學習關著不寫、寫入失敗設狀態旗標且保留 commit、重寫失敗後忘記、忘記中途 panic、100 天不重開與重開都修剪、截斷檔尾不黏、追加只多改到的筆數並在 `JOURNAL_MAX` 改完整重寫、追加被拒時退回完整重寫。
   - 句首單字的 `sinit_*` 見 13.4。
   - 效能：`perf_full_store_per_key_and_enter_with_write`（50,000 筆的 store，每鍵與「帶改選的 Enter（含追加寫檔）」p95 都要 < 16 ms（CI 的 `core` job 是 25 ms，`docs/spec/release-and-ci.md` §3.1）；開啟後第一次寫入的完整重寫另外報）。
-- `core/tests/learn_store.rs`（只用暫存目錄）：權限（目錄 0700、檔案與暫存檔與 `.corrupt` 0600）、擁有者不符與 symlink／FIFO 不卡住、原子寫入失敗不留半個檔、壞行逐行略過、標頭不對改名、超過 16 MB、追加兩次重開只剩後寫的一筆、`records_that_would_not_read_back_are_never_written`、`single_character_global_records_are_not_loaded_or_written`、`synthetic_keys_round_trip_and_old_records_are_dropped`、`mid_and_fine_keys_round_trip_and_malformed_ones_are_dropped`、`new_word_records_need_two_to_four_han_characters_one_syllable_each`、`old_versions_skip_new_word_lines`、`new_words_have_their_own_cap_and_decay`。
+- `core/tests/learn_store.rs`（只用暫存目錄）：上一代（內容、0600、只留一份、忘記、讀不了就刪）、權限（目錄 0700、檔案與暫存檔與 `.corrupt` 0600）、擁有者不符與 symlink／FIFO 不卡住、原子寫入失敗不留半個檔、壞行逐行略過、標頭不對改名、超過 16 MB、追加兩次重開只剩後寫的一筆、`records_that_would_not_read_back_are_never_written`、`single_character_global_records_are_not_loaded_or_written`、`synthetic_keys_round_trip_and_old_records_are_dropped`、`mid_and_fine_keys_round_trip_and_malformed_ones_are_dropped`、`new_word_records_need_two_to_four_han_characters_one_syllable_each`、`old_versions_skip_new_word_lines`、`new_words_have_their_own_cap_and_decay`。
 - 預測列：`core/tests/engine_predict.rs` 的 `a_prediction_pick_is_learned_like_a_repick`、`t3_a_single_character_needs_a_han_context`、`t3b_a_sentence_start_pick_is_stored_under_the_next_syllable_and_reorders_the_row`、`t3c_…`（選了再繼續打仍存 `^>$`）、`t16_*`（預測列選取存在選取當下的鍵，前面插入或刪除音節時換成送出時的鍵）、`t17_choosing_the_same_word_again_in_the_window_keeps_the_prediction_learn`；`core/tests/engine_rerank.rs` 的 `set_learning_keeps_the_job_with_either_value`（`set_learning` 不讓重排工作過期，兩種起始值）。
 
 ### 13.2 新詞測試與量測工具

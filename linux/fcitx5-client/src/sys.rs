@@ -63,6 +63,37 @@ pub fn sock_id(path: &Path) -> Option<SockId> {
     std::fs::symlink_metadata(path).ok().map(|m| SockId(m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
 }
 
+/// Removes the socket file at `path` when it is still the file `id` names: a socket of this uid, in a folder of this uid that is no symbolic
+/// link and closed to everyone else. Any doubt leaves it alone. Between the last look and the removal another file could take the name; an
+/// engine whose socket is removed that way ends within its own check and is started again, so nothing is lost for good.
+pub fn remove_socket(path: &Path, id: SockId) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return false };
+    let (Ok(dir), Ok(name)) = (CString::new(dir.as_os_str().as_bytes()), CString::new(name.as_bytes())) else { return false };
+    // SAFETY: a NUL-terminated path; the descriptor is owned right below.
+    let fd = unsafe { libc::open(dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: a fresh descriptor owned from here on.
+    let dir = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: an all-zero stat is a valid out value.
+    let (mut d, mut s): (libc::stat, libc::stat) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+    // SAFETY: open descriptor, NUL-terminated name, valid out pointers.
+    let read = unsafe {
+        libc::fstat(dir.as_raw_fd(), &mut d) == 0 && libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut s, libc::AT_SYMLINK_NOFOLLOW) == 0
+    };
+    #[allow(clippy::unnecessary_cast)] // the field types differ between Linux and macOS
+    let now = SockId(s.st_dev as u64, s.st_ino as u64, s.st_ctime as i64, s.st_ctime_nsec as i64);
+    let ours = read
+        && d.st_uid == euid()
+        && d.st_mode & 0o077 == 0
+        && s.st_mode & libc::S_IFMT == libc::S_IFSOCK
+        && s.st_uid == euid()
+        && now == id;
+    // SAFETY: open descriptor, NUL-terminated name.
+    ours && unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } == 0
+}
+
 /// How a connect ended.
 pub enum Connect {
     Ok(OwnedFd),

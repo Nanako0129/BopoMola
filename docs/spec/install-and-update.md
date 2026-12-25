@@ -610,7 +610,7 @@ sign 工作不 checkout、不跑任何 repo 的程式：只用 Apple 的工具�
 
 ### 9.1 移轉到 container
 
-沙盒版第一次啟動時，系統依 `container-migration.plist` 把學習資料夾 `~/Library/Application Support/shanjie`（含 `learning.tsv`、`.tmp`、`.corrupt` 與新詞學習記錄；權限 0700／0600 與不備份旗標保留，系統另在資料夾上加 `com.apple.quarantine`）**搬**進 `~/Library/Containers/<ID>`，偏好設定 `~/Library/Preferences/<ID>.plist` 也一併搬走。只搬一次：container 已存在就不再搬。輸入法程序寫入的檔案只有學習資料夾；偏好設定全在 `UserDefaults.standard`；模型、詞庫、詞包從 bundle 的 `Resources` 讀；系統標點表從 `/System/Library/PrivateFrameworks` 讀（沙盒裡讀不到是停止條件）。
+沙盒版第一次啟動時，系統依 `container-migration.plist` 把學習資料夾 `~/Library/Application Support/shanjie`（含 `learning.tsv`、`.tmp`、`.corrupt`、`.prev` 與新詞學習記錄；權限 0700／0600 與不備份旗標保留，系統另在資料夾上加 `com.apple.quarantine`）**搬**進 `~/Library/Containers/<ID>`，偏好設定 `~/Library/Preferences/<ID>.plist` 也一併搬走。只搬一次：container 已存在就不再搬。輸入法程序寫入的檔案只有學習資料夾；偏好設定全在 `UserDefaults.standard`；模型、詞庫、詞包從 bundle 的 `Resources` 讀；系統標點表從 `/System/Library/PrivateFrameworks` 讀（沙盒裡讀不到是停止條件）。
 
 ### 9.2 退回
 

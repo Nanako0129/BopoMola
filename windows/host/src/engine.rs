@@ -30,7 +30,7 @@ use shanjie_core::ffi::{ShanjieEngine, ShanjieKey, ShanjieOutput, ShanjiePredJob
 use shanjie_win_proto::compat::WireVer;
 use shanjie_win_proto::settings::{self, Settings};
 use shanjie_win_proto::wipe::{utf16_of, utf8_of, Zeroed};
-use shanjie_win_proto::{ClientConfig, Key, Out, PollResult, Polled, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
+use shanjie_win_proto::{ClientConfig, Key, Out, PollResult, Polled, CAND_MAX_UTF16, LEARNING_STATUS_CANNOT_SAVE, LEARNING_STATUS_UNAVAILABLE};
 /// Full 9-pack mask (`SHANJIE_PACK_ACG | SHANJIE_PACK_QUOTES | SHANJIE_PACK_IT | SHANJIE_PACK_MEME | SHANJIE_PACK_BEAUTY | SHANJIE_PACK_MEDICAL | SHANJIE_PACK_LEGAL | SHANJIE_PACK_ASTRO | SHANJIE_PACK_ACGMEME`).
 pub const PACK_ALL: u32 = 0x1FF;
 const _: () = assert!(
@@ -299,6 +299,11 @@ pub struct Shared {
     snap: Option<Snapshot>,
     /// The number of the last snapshot: counts up for the life of the process.
     snaps: u64,
+    /// Text a settings call sent for the owner's composition (`apply_changed_setters_raw`): no answer was waiting to carry it, so it goes out in
+    /// front of the `commit` of the owner's next answer whose text the client writes (`hand_over`). Gone with the owner, or with an
+    /// engine replaced before that answer: the Windows client then keeps the composition it shows, which still has this text; others may
+    /// draw the next one over it.
+    held_commit: Option<Zeroed<String>>,
     /// Current validated HKCU settings (with plaintext `app_profiles` stripped after hashing; F8;
     /// reflects desired non-rebuild settings even while `pending_eng` is parked).
     settings: Option<Settings>,
@@ -366,6 +371,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     selected_top: false,
     space_commits_ready: false,
     snap: None,
+    held_commit: None,
     snaps: 0,
     settings: None,
     app_profiles_hashed: None,
@@ -894,11 +900,12 @@ pub fn update_in_place_field(mutate: impl Fn(&mut Settings)) -> u64 {
         if setters_changed {
             if let Some(eng) = g.eng.as_ref() {
                 // SAFETY: live engine under `SHARED`.
-                unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_ver), &core_settings(&updated, g.owner_ver)) };
+                let sent = unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_ver), &core_settings(&updated, g.owner_ver)) };
+                hold_commit(&mut g, sent);
             }
             if let Some(pending) = g.pending_eng.as_ref() {
-                // SAFETY: live parked engine under `SHARED`.
-                unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V19), &core_settings(&updated, WireVer::V19)) };
+                // SAFETY: live parked engine under `SHARED`. It has no composition, so nothing to send.
+                let _ = unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V19), &core_settings(&updated, WireVer::V19)) };
             }
             // Re-read after setters: `set_english(false)` / `set_abbreviation(true)` can flush an open run and rewrite the learning store.
             next_cfg.learning_status_flags = compute_learning_status_flags(&g);
@@ -1398,11 +1405,28 @@ unsafe fn configure_engine_raw(e: *mut ShanjieEngine, settings: &Settings) -> bo
 /// Applies only the active in-place setters that differ between `old` and `new` to a single live engine. Both are what the core runs with under the
 /// same owner, so `vertical_expand` never differs.
 ///
+/// Turning the abbreviation composer on or English mixing off ends an open run as a token, and a composition that reaches its cap so sends its leading
+/// part in `commit` of that call's output, never in a later one (shanjie.h, `shanjie_engine_set_english`). That output is returned, with the text of
+/// both calls; the caller of the owner's engine gives it to `hold_commit`.
+///
 /// # Safety
 /// `e` is a live engine handle under `SHARED`.
-unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings, new_cs: &CoreSettings) {
+#[must_use]
+unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings, new_cs: &CoreSettings) -> Option<CoreOut> {
     let (old, new) = (old_cs.user, new_cs.user);
-    // SAFETY: caller contract; snapshots returned by setters are freed immediately by `snap`.
+    let mut sent: Option<CoreOut> = None;
+    let mut may_send = |f: &dyn Fn(*mut *mut ShanjieOutput) -> i32| {
+        let mut o: *mut ShanjieOutput = ptr::null_mut();
+        let _ = f(&mut o);
+        // SAFETY: an output of `e` for its present state, copied and freed once.
+        if let Some(mut out) = unsafe { copy_out(e, o) } {
+            if let Some(before) = sent.take() {
+                out.commit = joined(&before.commit, &out.commit);
+            }
+            sent = (!out.commit.is_empty()).then_some(out);
+        }
+    };
+    // SAFETY: caller contract; snapshots returned by setters are freed immediately by `snap`, or copied and freed by `may_send`.
     unsafe {
         if old.demote_sensitive != new.demote_sensitive {
             let _ = snap(|o| core_ffi::shanjie_engine_set_demote(e, u32::from(new.demote_sensitive), o));
@@ -1434,7 +1458,7 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
             let _ = snap(|o| core_ffi::shanjie_engine_set_tone3(e, u32::from(new.tone3_sandhi), o));
         }
         if old.abbreviation != new.abbreviation {
-            let _ = snap(|o| core_ffi::shanjie_engine_set_abbreviation(e, u32::from(new.abbreviation), o));
+            may_send(&|o| core_ffi::shanjie_engine_set_abbreviation(e, u32::from(new.abbreviation), o));
         }
         if old.punct_layout.min(3) != new.punct_layout.min(3) {
             let _ = snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(new.punct_layout.min(3)), o));
@@ -1454,7 +1478,7 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
             let _ = snap(|o| core_ffi::shanjie_engine_set_half_punct(e, new_hp, o));
         }
         if old.english != new.english {
-            let _ = snap(|o| core_ffi::shanjie_engine_set_english(e, u32::from(new.english), o));
+            may_send(&|o| core_ffi::shanjie_engine_set_english(e, u32::from(new.english), o));
         }
         if old.english_reversal_guard != new.english_reversal_guard {
             let _ = snap(|o| core_ffi::shanjie_engine_set_english_reversal_guard(e, u32::from(new.english_reversal_guard), o));
@@ -1468,6 +1492,35 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
         if old.english_raw_preedit != new.english_raw_preedit {
             let _ = snap(|o| core_ffi::shanjie_engine_set_english_raw_preedit(e, u32::from(new.english_raw_preedit), o));
         }
+    }
+    sent
+}
+
+/// `a` then `b`, in one allocation of its own (the parts are zeroed where they are dropped).
+fn joined(a: &str, b: &str) -> Zeroed<String> {
+    let mut s = String::with_capacity(a.len() + b.len());
+    s.push_str(a);
+    s.push_str(b);
+    s.into()
+}
+
+/// Keeps what a settings call sent for the owner's composition until its next answer, and the rest of the composition as the core has it now.
+fn hold_commit(g: &mut Shared, sent: Option<CoreOut>) {
+    let Some(o) = sent.filter(|_| g.owner.is_some()) else { return };
+    g.held_commit = Some(joined(g.held_commit.as_deref().map_or("", |h| h), &o.commit));
+    g.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
+    g.window = o.candidate_selected >= 0;
+    g.preedit_len = o.preedit.len();
+    g.selected_top = o.candidate_selected == 0 && o.candidate_first == 0 && o.candidate_columns == 0;
+    g.space_commits_ready = space_commits_ready_from(&o);
+    g.snap = None;
+}
+
+/// The held text of the owner goes out in front of what this answer sends. Only for an answer whose text the client writes: the Windows client
+/// writes no text from the answer to `SetFullWidth`, and leaves the document alone for a page turn that was not `handled`.
+fn hand_over(g: &mut Shared, out: &mut CoreOut) {
+    if let Some(held) = g.held_commit.take() {
+        out.commit = joined(&held, &out.commit);
     }
 }
 
@@ -1513,11 +1566,12 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
             if setters_changed {
                 if let Some(eng) = g.eng.as_ref() {
                     // SAFETY: live engine under `SHARED`.
-                    unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_ver), &core_settings(new, g.owner_ver)) };
+                    let sent = unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_ver), &core_settings(new, g.owner_ver)) };
+                    hold_commit(&mut g, sent);
                 }
                 if let Some(pending) = g.pending_eng.as_ref() {
-                    // SAFETY: live parked engine under `SHARED`.
-                    unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V19), &core_settings(new, WireVer::V19)) };
+                    // SAFETY: live parked engine under `SHARED`. It has no composition, so nothing to send.
+                    let _ = unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V19), &core_settings(new, WireVer::V19)) };
                 }
                 if old.affects_shuangpin(new) {
                     apply_shuangpin_locked(&mut g, payload, true);
@@ -1730,7 +1784,8 @@ pub(crate) fn install_rebuilt_with_payload(new_eng: EngineBox, settings: &Settin
             if setters_changed {
                 if let Some(eng) = g.eng.as_ref() {
                     // SAFETY: live engine under `SHARED`.
-                    unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old_settings, g.owner_ver), &core_settings(settings, g.owner_ver)) };
+                    let sent = unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old_settings, g.owner_ver), &core_settings(settings, g.owner_ver)) };
+                    hold_commit(&mut g, sent);
                 }
                 if old_settings.affects_shuangpin(settings) {
                     // The engine being parked already carries `payload`; any earlier parked engine is replaced below.
@@ -2232,7 +2287,7 @@ fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bo
             active_span_utf16_len: o.active_span_utf16_len,
             unfinished_span_utf16_start: o.unfinished_span_utf16_start,
             unfinished_span_utf16_len: o.unfinished_span_utf16_len,
-            candidates: o.candidates.iter().map(|c| utf16_of(c)).collect(),
+            candidates: o.candidates.iter().map(|c| candidate_utf16(c)).collect(),
         },
         None => Out {
             config_gen,
@@ -2260,6 +2315,23 @@ fn wire_with(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bo
             candidates: Vec::new(),
         },
     }
+}
+
+/// One candidate as the clients show it. A client refuses an answer with a candidate over `CAND_MAX_UTF16` and closes the connection, and the first
+/// candidate of Double Pinyin is the whole sentence (up to 128 syllables): a longer one is cut between two characters and ends in "…". Only what is
+/// shown: a candidate is picked by its position.
+fn candidate_utf16(c: &str) -> Vec<u16> {
+    let mut v = utf16_of(c);
+    if v.len() > CAND_MAX_UTF16 {
+        let mut end = CAND_MAX_UTF16 - 1;
+        if (0xDC00..0xE000).contains(&v[end]) {
+            end -= 1;
+        }
+        v[end..].fill(0);
+        v.truncate(end);
+        v.push(0x2026);
+    }
+    v
 }
 
 fn wire(config_gen: u64, took_over: bool, out: Option<CoreOut>, pending: bool, pred_pending: bool) -> Out {
@@ -2296,6 +2368,7 @@ fn own(g: &mut Shared, owner: Option<(Owner, WireVer)>) {
     g.selected_top = false;
     g.space_commits_ready = false;
     g.snap = None;
+    g.held_commit = None;
     g.ctx_allow_learning = false;
     if owner.is_none() {
         if let Some(eng) = g.eng.as_ref() {
@@ -2796,6 +2869,7 @@ fn key_inner(
         return Answer::Out(wire(cfg_gen, took_over, None, false, false));
     };
     shift_enter_apply(&mut o, commit_only);
+    hand_over(&mut g, &mut o);
     g.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
     g.window = o.candidate_selected >= 0;
     g.preedit_len = o.preedit.len();
@@ -2886,10 +2960,13 @@ pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth)
     let rc = unsafe { core_ffi::shanjie_engine_insert_symbol(e, utf8.as_ptr(), utf8.len(), &mut o_ptr) };
     drop(utf8);
     // SAFETY: output of the call above, copied and freed once.
-    let out = unsafe { copy_out(e, o_ptr) };
+    let mut out = unsafe { copy_out(e, o_ptr) };
     sync_learning_flags_if_changed(&mut g);
     match rc {
         0 => {
+            if let Some(o) = &mut out {
+                hand_over(&mut g, o);
+            }
             if let Some(o) = &out {
                 g.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
                 g.window = o.candidate_selected >= 0;
@@ -2977,10 +3054,13 @@ pub fn pick_with_auth(me: Owner, index: u32, auth: LearnAuth) -> Answer {
     // SAFETY: `e` is the live `g.eng` under `SHARED`; `o_ptr` is a valid out pointer.
     let rc = unsafe { core_ffi::shanjie_engine_pick(e, index, &mut o_ptr) };
     // SAFETY: output of the call above, copied and freed once.
-    let out = unsafe { copy_out(e, o_ptr) };
+    let mut out = unsafe { copy_out(e, o_ptr) };
     sync_learning_flags_if_changed(&mut g);
     match rc {
         0 => {
+            if let Some(o) = &mut out {
+                hand_over(&mut g, o);
+            }
             if let Some(o) = &out {
                 g.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
                 g.window = o.candidate_selected >= 0;
@@ -3087,12 +3167,14 @@ pub fn page_with_auth(me: Owner, delta: i8, auth: LearnAuth) -> Answer {
     // SAFETY: `e` is the live `g.eng` under `SHARED`; `o_ptr` is a valid out pointer.
     let rc = unsafe { core_ffi::shanjie_engine_page(e, i32::from(delta), &mut o_ptr) };
     // SAFETY: output of the call above, copied and freed once.
-    let out = unsafe { copy_out(e, o_ptr) };
+    let mut out = unsafe { copy_out(e, o_ptr) };
     sync_learning_flags_if_changed(&mut g);
     match rc {
         0 => {
-            if let Some(o) = &out {
+            if let Some(o) = &mut out {
+                // Not handled: the client leaves its document alone, so held text waits for the next answer.
                 if o.handled {
+                    hand_over(&mut g, o);
                     g.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
                     g.window = o.candidate_selected >= 0;
                     g.preedit_len = o.preedit.len();
@@ -3185,7 +3267,10 @@ pub fn set_ascii_with_auth(me: Owner, on: bool, auth: LearnAuth) -> Answer {
         }
     };
     // SAFETY: output of the call above.
-    let out = unsafe { copy_out(e, o) }.filter(|_| rc == 0);
+    let mut out = unsafe { copy_out(e, o) }.filter(|_| rc == 0);
+    if let Some(o) = &mut out {
+        hand_over(&mut g, o);
+    }
     sync_learning_flags_if_changed(&mut g);
     let mut j: *mut ShanjieRerankJob = ptr::null_mut();
     // SAFETY: `e` is still the live `g.eng` under `SHARED`.
@@ -3294,7 +3379,7 @@ pub fn set_full_width(me: Owner, on: bool) -> Answer {
     let mut o: *mut ShanjieOutput = ptr::null_mut();
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     let rc = unsafe { core_ffi::shanjie_engine_set_full_width(e, u32::from(eff), &mut o) };
-    // SAFETY: output of the call above.
+    // SAFETY: output of the call above. The client writes no text from this answer, so held text stays held (`hand_over`).
     let out = unsafe { copy_out(e, o) }.filter(|_| rc == 0);
     if rc != 0 || out.is_none() {
         // SAFETY: `e` is live under `SHARED`; fail-closed cleanup mirrors `set_ascii_with_auth`.
@@ -3341,6 +3426,10 @@ pub fn poll(me: Owner, acked: u64) -> Polled {
     }
     // SEC-3B-06: update idle activity strictly after verifying `g.owner == Some(me)`.
     touch_activity();
+    // A snapshot carries no `commit` (`snapshot_ok`): shown now, it would take the held text off the screen until the next answer brings it.
+    if g.held_commit.is_some() {
+        return not_yours(cfg_gen);
+    }
     match &g.snap {
         Some(s) if s.owner == me && s.id != acked => {
             let pending = s.from_rerank || rr().pending(me);
@@ -3505,6 +3594,11 @@ pub mod probe {
     /// The next `Out` or snapshot is one no DLL takes (`wire`): the defect the last check of an answer is there for.
     pub static SPOIL_ANSWER: AtomicBool = AtomicBool::new(false);
     pub static FAIL_PROFILE: AtomicBool = AtomicBool::new(false);
+    /// Puts `text` where a settings call leaves what it sent (`Shared::held_commit`).
+    pub fn hold_text(text: &str) {
+        lock_wait().held_commit = Some(String::from(text).into());
+    }
+
     static BEFORE_UPDATE_IN_PLACE_LOCK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_COMMIT_UNLOCKED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_PRELOAD_BEFORE_COMMIT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
@@ -4304,6 +4398,19 @@ mod tests {
         check(!loader.ensure_loaded() && loader.get().is_none(), "OnceLock never retries after initial failure");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A client takes no candidate over `CAND_MAX_UTF16`: a longer one is cut between two characters and marked.
+    #[test]
+    fn a_long_candidate_is_cut_to_what_a_client_takes() {
+        let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        for text in ["測試".to_owned(), "字".repeat(64), "𠀀".repeat(32)] {
+            check(candidate_utf16(&text) == units(&text), "within the limit: as it is");
+        }
+        check(candidate_utf16(&"字".repeat(65)) == units(&format!("{}…", "字".repeat(63))), "one over: 63 and the mark");
+        // The 64th unit is the second half of a pair: the whole character goes.
+        check(candidate_utf16(&"𠀀".repeat(33)) == units(&format!("{}…", "𠀀".repeat(31))), "no half of a pair is left");
+        check(candidate_utf16(&format!("a{}", "𠀀".repeat(32))) == units(&format!("a{}…", "𠀀".repeat(31))), "a pair that ends at the limit stays whole");
     }
 
     #[test]

@@ -514,9 +514,24 @@ pub fn reselect_rounds(
     );
 }
 
+/// Whether a click on the lookup table may go to the core. Not while a passive row is only kept on screen until its replacement comes
+/// (`hold_until`, docs/spec/prediction.md §12.6): the core would pick from the new row, a word the user does not see at that place. Also
+/// not between the end of the hold and the tick that hides the row, so the time itself is not looked at.
+pub fn takes_clicks(hold_until: Option<std::time::Instant>) -> bool {
+    hold_until.is_none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_row_takes_no_clicks_even_after_its_time_ran_out() {
+        use std::time::{Duration, Instant};
+        assert!(takes_clicks(None));
+        assert!(!takes_clicks(Some(Instant::now() + Duration::from_secs(1))));
+        assert!(!takes_clicks(Some(Instant::now())), "still on screen until the next tick hides it");
+    }
 
     fn inner_sig(v: &Value<'_>) -> String {
         match v {

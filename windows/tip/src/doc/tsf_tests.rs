@@ -12,7 +12,7 @@ use windows::Win32::UI::TextServices::{
     CLSID_TF_ThreadMgr, ITfCompositionSink_Impl, ITfCompositionView, ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl, ITfThreadMgr, ITfThreadMgrEx, TF_POPF_ALL,
     TF_TMAE_NOACTIVATETIP,
 };
-use windows_core::{IUnknown, Ref, BOOL};
+use windows_core::{Error, IUnknown, Ref, BOOL, HRESULT};
 
 const COMPOSING: u32 = 101;
 const ACTIVE: u32 = 202;
@@ -134,7 +134,7 @@ impl Rig {
         self.session(move |ec, ctx, slot| {
             let sink: ITfCompositionSink = Service.into();
             let atoms = Atoms { composing: COMPOSING, active: ACTIVE };
-            let applied = apply(ec, ctx, slot, &sink, atoms, &out(highlight), plan, false, &mut LastCharKind::Unknown)?;
+            let applied = apply(ec, ctx, slot, &sink, atoms, &out(highlight), plan, false, &mut LastCharKind::Unknown).map_err(|e| Error::from_hresult(HRESULT(e.hr as i32)))?;
             assert!(applied, "highlight not applied");
             Ok(())
         })
