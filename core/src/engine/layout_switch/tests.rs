@@ -519,7 +519,10 @@ fn assert_switched(e: &Engine, before: (u64, u64), what: &str) {
     assert!(!e.pred_pending(), "{what}: no row is owed");
     assert!(e.layout == Layout::Flypy || (e.lex.toneless_cell().get().is_none() && e.shuangpin_fkb.is_none()), "{what}: the Double Pinyin tables are given up");
     assert!(e.layout == Layout::Pinyin || e.pattern_index.is_none(), "{what}: the Hanyu Pinyin table is given up");
-    // Nothing of what was typed is left, also where no later key would show it. Not a leftover: the new layout's tables, and a count that only grows.
+}
+
+/// Nothing of what was typed is left, also where no later key would show it. Not a leftover: the new layout's tables, and a count that only grows.
+fn assert_nothing_left(e: &Engine, what: &str) {
     let left: Vec<&str> = HOLDS.iter().filter(|(f, held)| !["shuangpin_fkb", "pattern_index", "recur_gen"].contains(f) && held(e)).map(|h| h.0).collect();
     assert!(left.is_empty(), "{what}: still held after the switch: {left:?}");
 }
@@ -585,6 +588,7 @@ fn switch_and_compare(rng: &mut Rng, used: &mut Used, fresh: &mut Used, n: usize
     let before = (used.e.generation, used.e.pred_gen);
     let out = used.e.set_layout(fresh.e.layout);
     assert_switched(&used.e, before, what);
+    assert_nothing_left(&used.e, what);
     assert!(out == fresh.e.view(true, String::new()), "{what}: the snapshot the switch gives is a new engine's");
     assert!(rerank.is_none_or(|r| used.e.apply_rerank(r).unwrap().is_none()), "{what}: a rerank from before the switch changes nothing");
     assert!(row.is_none_or(|r| used.e.apply_pred_job(r).unwrap().is_none()), "{what}: a row from before the switch changes nothing");
@@ -1056,7 +1060,10 @@ fn life(parts: &Parts, seed: u64, keep: Option<(usize, &mut Engine)>, at_switch:
     let ids = (e.generation, e.pred_gen);
     let switch = |e: &mut Engine| route[1..].iter().for_each(|&to| drop(e.set_layout(to)));
     match keep {
-        None => switch(&mut e),
+        None => {
+            switch(&mut e);
+            assert_nothing_left(&e, "the switch");
+        }
         Some((f, spare)) => {
             spare.layout = route[0];
             RESET_FIELDS[f].1(&mut e, spare);
