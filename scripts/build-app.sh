@@ -483,6 +483,10 @@ done
 codesign --force --sign - --identifier "$BUNDLE_ID.enable" "$ENABLE"
 codesign --force --sign - --entitlements "$SETTINGS_ENTITLEMENTS" "$SETTINGS_APP"
 codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP"
+# Under a strict umask (e.g. 077 on hardened runners), codesign writes Contents/_CodeSignature/CodeResources
+# as 0600 (lacking o+r). Modes are not part of the code signature, so normalize again before verifying (same
+# as release.yml after stapling).
+chmod -R a+rX,go-w "$APP"
 codesign --verify --strict --deep "$APP"
 case "$UPDATE_BUILD" in
   release) echo "built $APP ($BUNDLE_ID $VERSION, ad-hoc, release build: the updater starts)" ;;

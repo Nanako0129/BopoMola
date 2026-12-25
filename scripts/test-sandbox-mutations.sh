@@ -57,7 +57,8 @@ trap 'rm -rf "$T"' EXIT
 touch "$T/.metadata_never_index"
 
 # APFS clones (cp -c) where the file system supports them, a full ditto otherwise.
-copy() { mkdir -p "$T/$1"; cp -Rc "$SRC" "$T/$1/$NAME" 2>/dev/null || { rm -rf "${T:?}/$1/$NAME"; ditto "$SRC" "$T/$1/$NAME"; }; echo "$T/$1/$NAME"; }
+# -p preserves directory modes under a strict umask (e.g. 077 on hardened runners).
+copy() { mkdir -p "$T/$1"; cp -Rcp "$SRC" "$T/$1/$NAME" 2>/dev/null || { rm -rf "${T:?}/$1/$NAME"; ditto "$SRC" "$T/$1/$NAME"; }; echo "$T/$1/$NAME"; }
 ents() { codesign -d --entitlements - --xml "$1" 2>/dev/null > "$2"; plutil -lint "$2" >/dev/null; }
 ent_fails() {  # ent_fails <n> <app> <message it must print>
   if "$ROOT/scripts/check-entitlements.sh" "$2" > "$T/$1.out" 2>&1; then cat "$T/$1.out"; fail "mutation $1: check-entitlements.sh passed"; fi
@@ -105,9 +106,10 @@ F=Contents/Frameworks/Updater/Sparkle.framework
 H=Contents/Helpers/善解更新.app
 HF=$H/Contents/Frameworks/Sparkle.framework
 # A nested part that will not sign (5 and 6: an empty file named .xpc) is left as it is: check-app.sh must then fail on the
-# mutation itself, and app_fails rejects a failure for any other reason.
-sign() { codesign --force --sign - "$@" 2>/dev/null || true; }
-resign_app() { codesign --force --sign - --preserve-metadata=entitlements "$1" 2>/dev/null; }
+# mutation itself, and app_fails rejects a failure for any other reason. Under umask 077 codesign writes 0600 CodeResources,
+# so re-normalize modes after re-signing (mutations 18-23 and 30 test permissions directly and never call these helpers).
+sign() { codesign --force --sign - "$@" 2>/dev/null || true; chmod -R a+rX,go-w "${@: -1}" 2>/dev/null || true; }
+resign_app() { codesign --force --sign - --preserve-metadata=entitlements "$1" 2>/dev/null; chmod -R a+rX,go-w "$1"; }
 resign_all() { sign "$1/$HF"; sign "$1/$H"; sign "$1/$F"; resign_app "$1"; }
 # A one-key entitlements file for 11 and 12.
 printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
@@ -206,7 +208,7 @@ app_fails 32 "$A" 3 "the enable helper's signing identifier is not com.nyanako.i
 
 # 善解設定.app (docs/spec/macos-shell.md §9.1, §9.4): its own two entitlements, its place among the helpers, the build ID, its identifier.
 SA=Contents/Helpers/善解設定.app
-sign_settings() { codesign --force --sign - --entitlements "$2" "${@:3}" "$1" 2>/dev/null || true; }
+sign_settings() { codesign --force --sign - --entitlements "$2" "${@:3}" "$1" 2>/dev/null || true; chmod -R a+rX,go-w "$1" 2>/dev/null || true; }
 A="$(copy 33)"; ents "$A/$SA" "$T/33.plist"
 /usr/libexec/PlistBuddy -c 'Add :com.apple.security.network.client bool true' "$T/33.plist"
 sign_settings "$A/$SA" "$T/33.plist"; resign_app "$A"
