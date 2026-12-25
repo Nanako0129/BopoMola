@@ -423,9 +423,30 @@ fn what_comes_from_outside_gives_up_the_mark() {
     e.user_word_remove("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
     e.set_learning(true);
     e.set_left_context("");
+    e.set_learning_read(false);
+    e.set_learning_read(true);
+    assert!(e.set_punctuation("!\t！\n"), "premise");
+    assert!(e.set_english_raw_preedit(true).unwrap().user_word_marking);
+    assert!(e.set_full_width(false).unwrap().user_word_marking, "it was off");
     assert_eq!(e.pick(0).unwrap().map(|o| o.preedit), None, "nothing to click on");
     let o = e.key(k(Enter)).unwrap();
     assert_eq!((o.user_word_result, o.preedit.as_str()), (Some(MarkedWord::Added), SHOWN));
+}
+
+/// Learning turned off under a mark (the user went to a password field, say) leaves the mark: Enter finds out, and neither adds nor sends.
+#[test]
+fn learning_turned_off_under_a_mark_leaves_it() {
+    let d = dir();
+    let mut e = tiny(&d);
+    typed(&mut e, "", TEXT);
+    mark(&mut e, 2);
+    e.set_learning(false);
+    let o = e.key(Key::ch('c', MOD_COMMAND)).unwrap();
+    assert_eq!(marked(&o).as_deref(), Some("喜歡"));
+    let o = e.key(k(Enter)).unwrap();
+    assert_eq!((o.handled, o.commit.as_str(), o.preedit.as_str(), o.user_word_result, o.user_word_marking), (true, "", SHOWN, Some(MarkedWord::NotHere), false));
+    assert!(list(&e).is_empty() && !d.join(FILE).exists());
+    assert_eq!(e.key(k(Enter)).unwrap().commit, SHOWN);
 }
 
 // ---- adding ----
@@ -578,6 +599,11 @@ fn the_text_beside_the_word_stays() {
     for (i, (before, reading)) in rows.iter().enumerate().take(60) {
         e.set_demote(i % 2 == 0).unwrap();
         typed(&mut e, before, &reading.join(" "));
+        // In some, punctuation stands before the word.
+        let units = reading.len() + usize::from(i % 4 == 1);
+        if units > reading.len() {
+            press(&mut e, &[k(Home), k(Right), k(Right), Key::ch(',', MOD_SHIFT), k(End)]);
+        }
         if let Some(job) = e.take_rerank_job() {
             e.apply_rerank(job.run()).unwrap();
         }
@@ -586,7 +612,7 @@ fn the_text_beside_the_word_stays() {
         press(&mut e, &vec![k(Left); back]);
         let o = mark(&mut e, n);
         let words: Vec<usize> = e.path_starts();
-        cut += usize::from(!words.contains(&(reading.len() - back - n)) || !words.contains(&(reading.len() - back)));
+        cut += usize::from(!words.contains(&(units - back - n)) || !words.contains(&(units - back)));
         let o2 = e.key(k(Enter)).unwrap();
         if o2.user_word_result != Some(MarkedWord::Added) && o2.user_word_result != Some(MarkedWord::Already) {
             continue;
@@ -594,7 +620,7 @@ fn the_text_beside_the_word_stays() {
         added += 1;
         assert_eq!((&o2.preedit, o2.cursor_utf16), (&o.preedit, o.cursor_utf16), "{i}");
         assert!(e.take_rerank_job().is_none(), "{i}: nothing is corrected behind the user's back");
-        assert!(e.path_starts().contains(&(reading.len() - back - n)) && !(1..n).any(|j| e.path_starts().contains(&(reading.len() - back - j))), "{i}: one word");
+        assert!(e.path_starts().contains(&(units - back - n)) && !(1..n).any(|j| e.path_starts().contains(&(units - back - j))), "{i}: one word");
         // What was put together without a decode is what one gives.
         let state = |e: &Engine| (e.path_starts(), e.total_score().map(f64::to_bits), e.frozen_words());
         let (put, o3) = (state(&e), e.set_demote(i % 2 == 0).unwrap());
@@ -627,6 +653,23 @@ fn a_long_text_is_not_decoded_by_a_mark() {
     let o = e.key(k(Enter)).unwrap();
     assert!(matches!(o.user_word_result, Some(MarkedWord::Added | MarkedWord::Already)));
     assert_eq!((&o.preedit, o.cursor_utf16), (&was.preedit, 3));
+}
+
+/// The same beside a word that comes up because it was picked before: once it is held it has the score of a held word.
+#[test]
+fn a_word_picked_before_is_held_beside_the_added_one() {
+    let mut e = tiny(&dir());
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    typed(&mut e, "他", "ㄩㄝˋ ㄒㄧㄣ");
+    pick(&mut e, "月薪").unwrap();
+    e.key(k(Enter)).unwrap();
+    assert_eq!(typed(&mut e, "", "ㄊㄚ ㄩㄝˋ ㄒㄧㄣ ㄒㄧˇ ㄏㄨㄢ").preedit, "他月薪喜歡", "premise");
+    mark(&mut e, 2);
+    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+    let state = |e: &Engine| (e.path_starts(), e.total_score(), e.frozen_words());
+    let put = state(&e);
+    assert_eq!(e.set_demote(true).unwrap().preedit, "他月薪喜歡");
+    assert_eq!(put, state(&e));
 }
 
 /// The correction of the text before the mark comes too late: what is added is what is shown.

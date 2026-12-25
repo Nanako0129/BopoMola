@@ -160,7 +160,9 @@ impl Engine {
         for w in std::mem::take(&mut self.path) {
             let q = p + w.syllables;
             if q <= start || p >= end {
-                out.push(w);
+                // One that is held now no longer has what an earlier pick gave it.
+                let stands = !w.is_punct && self.fixed.iter().any(|f| f.start == p && f.end == q);
+                out.push(if stands { held(self, p, q, w.word, w.lp) } else { w });
             } else {
                 // docs/spec/english-mixed.md §4.4: an English token before it keeps the writing it shows, whatever stands behind it now.
                 if let Some(token) = self.fixed.iter_mut().find(|f| f.end == p) {
