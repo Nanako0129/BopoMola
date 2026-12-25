@@ -4067,15 +4067,20 @@ mod tests {
         assert_eq!(c.settings_read(), read);
         let next = QuickSettings { rerank: 0, ..read };
         assert!(c.settings_apply_async(read, next));
-        written(&conf, "KeyScheme=0\nPrediction=0\nRerank=0\n");
+        written(&c, &conf, "KeyScheme=0\nPrediction=0\nRerank=0\n");
         assert_eq!(c.settings_read(), next);
         drop(c);
         std::fs::remove_dir_all(&xdg).unwrap();
     }
 
-    fn written(conf: &std::path::Path, want: &str) {
+    /// Waits for `want` in the file, and until the writer has read it back: it must not meet what the test does to the file next.
+    fn written(c: &Client, conf: &std::path::Path, want: &str) {
+        let busy = || {
+            let g = c.writer.shared.0.lock().unwrap();
+            g.pending.iter().chain(&g.in_flight).any(Option::is_some)
+        };
         let by = Instant::now() + Duration::from_secs(5);
-        while std::fs::read(conf).unwrap_or_default() != want.as_bytes() {
+        while busy() || std::fs::read(conf).unwrap_or_default() != want.as_bytes() {
             assert!(Instant::now() < by, "{want:?} not written: {:?}", std::fs::read(conf));
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -4092,17 +4097,12 @@ mod tests {
         let mut ctx = c.new_ctx();
         std::fs::write(&conf, b"\xFF").unwrap();
         assert!(c.toggle_simplified_output(&mut ctx, 0, b"kate") & SIMPLIFIED != 0);
-        written(&conf, "Layout=2\nSimplifiedOutput=1\n");
-        let by = Instant::now() + Duration::from_secs(5);
-        while c.simplified_slot_busy() {
-            assert!(Instant::now() < by, "the write does not end");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        written(&c, &conf, "Layout=2\nSimplifiedOutput=1\n");
         // What the client wrote itself counts as well.
         std::fs::write(&conf, b"\xFF").unwrap();
         let q = QuickSettings::from_settings(&sf::parse(""));
         assert!(c.settings_apply_async(q, QuickSettings { rerank: 0, ..q }));
-        written(&conf, "Layout=2\nSimplifiedOutput=1\nRerank=0\n");
+        written(&c, &conf, "Layout=2\nSimplifiedOutput=1\nRerank=0\n");
 
         // Changed since, and seen when a context took the focus.
         std::fs::write(&conf, "Layout=2\nSimplifiedOutput=1\nPackIt=1\n").unwrap();
@@ -4110,7 +4110,7 @@ mod tests {
         c.focus_in(&mut ctx, b"kate");
         std::fs::write(&conf, b"\xFF").unwrap();
         assert!(c.settings_apply_async(q, QuickSettings { prediction: 0, ..q }));
-        written(&conf, "Layout=2\nSimplifiedOutput=1\nPackIt=1\nPrediction=0\n");
+        written(&c, &conf, "Layout=2\nSimplifiedOutput=1\nPackIt=1\nPrediction=0\n");
         drop(c);
         std::fs::remove_dir_all(&xdg).unwrap();
     }

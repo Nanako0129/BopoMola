@@ -1004,6 +1004,17 @@ def simplified_output_steps(c):
           act_on_took < 0.5 and upd_on and "SimplifiedOutput=1" in conf_on and hk_on == "测试",
           repr((round(act_on_took, 3), upd_on, conf_on, hk_on)))
 
+    # 7b. The content of settings.conf is broken (a NUL): the toggle keeps every other setting in use, twice in a row.
+    kept = []
+    for state, label, value in ((IBus.PropState.UNCHECKED, "繁", 0), (IBus.PropState.CHECKED, "簡", 1)):
+        write_settings("KeyScheme=0\n\0")
+        n_upd = len(c.mode_updates)
+        c.ic.property_activate("SimplifiedOutput", int(state))
+        updated = wait_for(lambda: any("'SimplifiedOutput'" in u and f"'{label}'" in u for u in c.mode_updates[n_upd:]), 3)
+        kept.append((bool(updated), read_settings_text() == f"CjkSpacing=1\nSimplifiedOutput={value}\n"))
+    check("PropertyActivate(SimplifiedOutput) over a settings.conf with broken content keeps the settings in use",
+          kept == [(True, True)] * 2, repr((kept, read_settings_text())))
+
     # 8. PASSWORD rejects PropertyActivate("SimplifiedOutput") without mutating settings.conf or emitting UpdateProperty.
     c.content(int(IBus.InputPurpose.PASSWORD), 0)
     before_conf = snapshot(SETTINGS)

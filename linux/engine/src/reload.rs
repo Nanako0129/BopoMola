@@ -499,7 +499,8 @@ mod tests {
             assert_eq!(ask(true), want, "loaded {loaded}: what the engine started with");
             if polled {
                 want = "KeyScheme=1\nRerank=0\n";
-                std::fs::write(&f, want).unwrap();
+                std::fs::write(d.join("next"), want).unwrap();
+                std::fs::rename(d.join("next"), &f).unwrap();
                 assert_eq!(applied_rx.recv_timeout(Duration::from_secs(5)), Ok(1));
             }
             std::fs::write(&f, b"KeyScheme=2\n\0").unwrap();
@@ -508,6 +509,41 @@ mod tests {
             ch.close();
             h.join().unwrap();
         }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_a_write_leaves_is_in_use_for_the_next() {
+        use std::sync::mpsc;
+
+        let d = tmp_dir("own-write");
+        let f = d.join("settings.conf");
+        let ch: WriteChannel<bool, ()> = WriteChannel::new();
+        let (ch_w, f_w) = (ch.clone(), f.clone());
+        let (given_tx, given_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let h = std::thread::spawn(move || {
+            watch_with_writes_inner(
+                &f_w,
+                None,
+                Duration::from_secs(60),
+                &ch_w,
+                &mut |_: bool, in_use: &str| {
+                    given_tx.send(in_use.to_owned()).unwrap();
+                    std::fs::write(&f_w, "SimplifiedOutput=1\n")
+                },
+                &mut |_, _| {},
+                &mut |()| done_tx.send(()).unwrap(),
+            );
+        });
+        for want in ["", "SimplifiedOutput=1\n"] {
+            ch.enqueue((true, ()));
+            assert_eq!(given_rx.recv_timeout(Duration::from_secs(5)).unwrap(), want);
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::fs::write(&f, b"\xFF").unwrap();
+        }
+        ch.close();
+        h.join().unwrap();
         std::fs::remove_dir_all(&d).unwrap();
     }
 
