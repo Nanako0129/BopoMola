@@ -11,9 +11,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
+LINUX_PACKAGES_YML = ROOT / ".github" / "workflows" / "linux-packages.yml"
 LINUX_CATALOG = ROOT / "tools" / "linux_ci_catalog.json"
+LINUX_DOCKER_CATALOG = ROOT / "tools" / "linux_docker_ci_catalog.json"
+DISTROS_JSON = ROOT / "packaging" / "linux" / "distros.json"
 RESERVED_GITHUB_LABELS = frozenset({
-    "self-hosted", "linux", "macos", "windows", "x64", "arm64", "ubuntu-24.04", "macos-26",
+    "self-hosted", "linux", "macos", "windows", "x64", "arm64", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-26",
 })
 
 
@@ -64,6 +67,59 @@ def extract_job_matrix_shards(workflow_text: str, job_name: str) -> list[str] | 
             if m_sh:
                 return [x.strip().strip("'\"") for x in m_sh.group(1).split(",") if x.strip()]
     return None
+
+
+def extract_job_timeout_minutes(workflow_text: str, job_name: str) -> int:
+    """Extract the top-level `timeout-minutes:` integer of a named job from a workflow file."""
+    lines = workflow_text.splitlines()
+    in_jobs = False
+    in_job = False
+    for line in lines:
+        if not in_jobs:
+            if line == "jobs:":
+                in_jobs = True
+            continue
+        if re.match(r"^\S", line) and not line.startswith("#"):
+            break
+        m_job = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if m_job:
+            if in_job:
+                break
+            in_job = m_job.group(1) == job_name
+            continue
+        if in_job:
+            m_to = re.match(r"^    timeout-minutes:\s*([0-9]+)\s*$", line)
+            if m_to:
+                return int(m_to.group(1))
+    raise AssertionError(f"timeout-minutes not found for job {job_name!r}")
+
+
+def extract_job_block(workflow_text: str, job_name: str) -> str:
+    """Extract the full indented YAML block for a named job."""
+    lines = workflow_text.splitlines()
+    in_jobs = False
+    in_job = False
+    out: list[str] = []
+    for line in lines:
+        if not in_jobs:
+            if line == "jobs:":
+                in_jobs = True
+            continue
+        if re.match(r"^\S", line) and not line.startswith("#"):
+            break
+        m_job = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if m_job:
+            if in_job:
+                break
+            if m_job.group(1) == job_name:
+                in_job = True
+                out.append(line)
+            continue
+        if in_job:
+            out.append(line)
+    if not out:
+        raise AssertionError(f"job block not found for {job_name!r}")
+    return "\n".join(out)
 
 
 def extract_job_runs_on(workflow_text: str, job_name: str) -> str:
@@ -528,14 +584,220 @@ class LinuxTrustedRunnerRoutingTest(unittest.TestCase):
         self.assertIn("sudo apt-get install -yq --no-install-recommends sqv", self.text)
 
     def test_macos_and_linux_runner_prefixes_are_mutually_non_prefixing(self) -> None:
-        macos_prefix = "bopomola-m6"
-        linux_prefix = "bopomola-nv"
-        self.assertFalse(macos_prefix.startswith(linux_prefix))
-        self.assertFalse(linux_prefix.startswith(macos_prefix))
-        for p in (macos_prefix, linux_prefix):
+        prefixes = (
+            "bopomola-m6",
+            "ephemeral-runner-",
+            "bopomola-nv",
+            "nv-runner-",
+            "bopomola-gcp-dkr",
+            "gcp-dkr-runner-",
+        )
+        for i, a in enumerate(prefixes):
+            for j, b in enumerate(prefixes):
+                if i == j:
+                    continue
+                self.assertFalse(a.startswith(b), f"{a!r} must not prefix {b!r}")
+                self.assertFalse(b.startswith(a), f"{b!r} must not prefix {a!r}")
             for reserved in RESERVED_GITHUB_LABELS:
-                self.assertFalse(p.startswith(reserved))
-                self.assertFalse(reserved.startswith(p))
+                self.assertFalse(a.startswith(reserved), f"{a!r} collides with reserved {reserved!r}")
+                self.assertFalse(reserved.startswith(a), f"reserved {reserved!r} collides with {a!r}")
+
+
+class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.text = LINUX_PACKAGES_YML.read_text(encoding="utf-8")
+        cls.catalog = json.loads(LINUX_DOCKER_CATALOG.read_text(encoding="utf-8"))
+        cls.distros = json.loads(DISTROS_JSON.read_text(encoding="utf-8"))
+        cls.all_runs_on = extract_all_jobs_runs_on(cls.text)
+
+    def _ctx(
+        self,
+        *,
+        event_name: str,
+        ref: str = "refs/pull/571/merge",
+        repository: str = "Nanako0129/BopoMola",
+        head_repo: dict | None = None,
+        include_pr_head_null: bool = False,
+        trusted_runner: str | None = "bopomola-gcp-dkr",
+        distro: str | None = None,
+        arch: str | None = None,
+    ) -> dict:
+        event: dict = {}
+        if head_repo is not None:
+            event["pull_request"] = {"head": {"repo": head_repo}}
+        elif include_pr_head_null:
+            event["pull_request"] = {"head": {"repo": None}}
+        vars_ctx = {} if trusted_runner is None else {"LINUX_DOCKER_TRUSTED_RUNNER": trusted_runner}
+        matrix_ctx: dict = {}
+        if distro is not None:
+            matrix_ctx["cell"] = {"distro": distro}
+        if arch is not None:
+            matrix_ctx["arch"] = arch
+        return {
+            "github": {
+                "event_name": event_name,
+                "ref": ref,
+                "repository": repository,
+                "run_id": "51699999999",
+                "run_attempt": "1",
+                "event": event,
+            },
+            "vars": vars_ctx,
+            "matrix": matrix_ctx,
+        }
+
+    def test_catalog_bijection_builder_distros_and_timeout_invariants(self) -> None:
+        cat = self.catalog
+        self.assertEqual(cat["schema_version"], 1)
+        self.assertEqual(cat["repository"], "Nanako0129/BopoMola")
+        self.assertEqual(cat["workflow"], ".github/workflows/linux-packages.yml")
+        self.assertEqual(cat["runner_var"], "LINUX_DOCKER_TRUSTED_RUNNER")
+        self.assertEqual(cat["fallback_runs_on"], "ubuntu-24.04")
+        self.assertEqual(cat["allowed_events"], ["pull_request"])
+        self.assertEqual(cat["excluded_jobs"], ["repo-smoke"])
+        self.assertEqual(cat["excluded_arches"], ["aarch64"])
+        self.assertEqual(cat["pickup_seconds"], 180)
+
+        jobs = cat["jobs"]
+        self.assertEqual(len(jobs), 21)
+        job_names = [j["job_name"] for j in jobs]
+        slugs = [j["label_slug"] for j in jobs]
+        self.assertEqual(len(set(job_names)), 21, "duplicate job_name in docker catalog")
+        self.assertEqual(len(set(slugs)), 21, "duplicate label_slug in docker catalog")
+        self.assertEqual(set(slugs) & RESERVED_GITHUB_LABELS, set())
+
+        routed_ids = {j["github_job_id"] for j in jobs}
+        excluded_ids = set(cat["excluded_jobs"])
+        self.assertEqual(routed_ids & excluded_ids, set())
+        self.assertEqual(set(self.all_runs_on.keys()), routed_ids | excluded_ids)
+
+        distro_names = [d["distro"] for d in self.distros]
+        self.assertEqual(len(distro_names), 8)
+        valid_distros = set(distro_names)
+
+        # Verify 1-to-1 bijection for engine & install x86_64 legs against packaging/linux/distros.json
+        for kind in ("engine", "install"):
+            kind_entries = [j for j in jobs if j["github_job_id"] == kind]
+            self.assertEqual(len(kind_entries), len(distro_names), kind)
+            self.assertEqual([j["distro_template"] for j in kind_entries], distro_names, kind)
+            for j in kind_entries:
+                d = j["distro_template"]
+                self.assertEqual(j["job_name"], f"{kind} ({d}, x86_64)")
+                self.assertEqual(j["label_slug"], f"{kind}-{d}-x86_64")
+                self.assertEqual(j["matrix_shard"], f"{d}-x86_64")
+                self.assertNotIn("aarch64", j["job_name"])
+                self.assertNotIn("aarch64", j["label_slug"])
+
+        # Parse exact builder distros from linux-packages.yml for data, data-rpm, data-pkg
+        by_name = {j["job_name"]: j for j in jobs}
+        expected_builder_distros = {"data": "debian-12", "data-rpm": "fedora-45", "data-pkg": "archlinux"}
+        for jid, want_distro in expected_builder_distros.items():
+            block = extract_job_block(self.text, jid)
+            m = re.search(r'select\(\.distro == "([^"]+)"\)', block)
+            self.assertIsNotNone(m, f"could not parse distro selector from {jid}")
+            parsed_distro = m.group(1)
+            self.assertEqual(parsed_distro, want_distro, jid)
+            self.assertEqual(by_name[jid]["distro_template"], parsed_distro, jid)
+            self.assertIn(parsed_distro, valid_distros)
+
+        self.assertIsNone(by_name["matrix"]["distro_template"])
+        self.assertIsNone(by_name["unsigned-manifest"]["distro_template"])
+
+        # Verify timeout_s >= timeout-minutes * 60 + pickup_seconds and <= 7200 for all 21 legs
+        pickup = cat["pickup_seconds"]
+        for entry in jobs:
+            t_min = extract_job_timeout_minutes(self.text, entry["github_job_id"])
+            self.assertGreaterEqual(
+                entry["timeout_s"],
+                t_min * 60 + pickup,
+                f"{entry['job_name']} timeout_s {entry['timeout_s']} < {t_min}*60 + {pickup}",
+            )
+            self.assertLessEqual(entry["timeout_s"], 7200, entry["job_name"])
+            if entry["distro_template"] is not None:
+                self.assertIn(entry["distro_template"], valid_distros)
+
+    def test_all_21_routed_legs_and_16_aarch64_legs_on_same_repo_pr(self) -> None:
+        routed_labels: list[str] = []
+        pr_head = {"full_name": "Nanako0129/BopoMola", "fork": False}
+        for entry in self.catalog["jobs"]:
+            ro = extract_job_runs_on(self.text, entry["github_job_id"])
+            want = f"bopomola-gcp-dkr-51699999999-1-{entry['label_slug']}"
+            is_matrix = entry["github_job_id"] in ("engine", "install")
+            ctx = self._ctx(
+                event_name="pull_request",
+                head_repo=pr_head,
+                distro=entry["distro_template"] if is_matrix else None,
+                arch="x86_64" if is_matrix else None,
+            )
+            got = eval_gha_expr(ro, ctx)
+            self.assertEqual(got, want, entry["job_name"])
+            routed_labels.append(str(got))
+        self.assertEqual(len(set(routed_labels)), 21)
+
+        # All 16 aarch64 legs MUST stay on ubuntu-24.04-arm even on a trusted PR with var set
+        for kind in ("engine", "install"):
+            ro = extract_job_runs_on(self.text, kind)
+            for d in self.distros:
+                ctx = self._ctx(
+                    event_name="pull_request",
+                    head_repo=pr_head,
+                    distro=d["distro"],
+                    arch="aarch64",
+                )
+                self.assertEqual(eval_gha_expr(ro, ctx), "ubuntu-24.04-arm", f"{kind} ({d['distro']}, aarch64)")
+
+    def test_all_21_legs_fail_closed_and_repo_smoke_unconditionally_github_hosted(self) -> None:
+        pr_head = {"full_name": "Nanako0129/BopoMola", "fork": False}
+        for entry in self.catalog["jobs"]:
+            ro = extract_job_runs_on(self.text, entry["github_job_id"])
+            is_matrix = entry["github_job_id"] in ("engine", "install")
+            distro = entry["distro_template"] if is_matrix else None
+            arch = "x86_64" if is_matrix else None
+            cases = [
+                ("PR empty LINUX_DOCKER_TRUSTED_RUNNER", self._ctx(event_name="pull_request", head_repo=pr_head, trusted_runner="", distro=distro, arch=arch)),
+                ("PR absent LINUX_DOCKER_TRUSTED_RUNNER", self._ctx(event_name="pull_request", head_repo=pr_head, trusted_runner=None, distro=distro, arch=arch)),
+                ("push refs/heads/main", self._ctx(event_name="push", ref="refs/heads/main", distro=distro, arch=arch)),
+                ("push refs/tags/v1.3.0", self._ctx(event_name="push", ref="refs/tags/v1.3.0", distro=distro, arch=arch)),
+                ("workflow_dispatch", self._ctx(event_name="workflow_dispatch", ref="refs/heads/main", distro=distro, arch=arch)),
+                ("workflow_call", self._ctx(event_name="workflow_call", ref="refs/tags/v1.3.0", distro=distro, arch=arch)),
+                ("PR fork=true", self._ctx(event_name="pull_request", head_repo={"full_name": "Nanako0129/BopoMola", "fork": True}, distro=distro, arch=arch)),
+                ("PR foreign head repo", self._ctx(event_name="pull_request", head_repo={"full_name": "attacker/BopoMola", "fork": False}, distro=distro, arch=arch)),
+                ("PR deleted fork head.repo null", self._ctx(event_name="pull_request", include_pr_head_null=True, distro=distro, arch=arch)),
+                ("PR empty event object", self._ctx(event_name="pull_request", distro=distro, arch=arch)),
+                ("PR fork base repository", self._ctx(event_name="pull_request", repository="someone/BopoMola", head_repo=pr_head, distro=distro, arch=arch)),
+                ("pull_request_target", self._ctx(event_name="pull_request_target", ref="refs/heads/main", head_repo=pr_head, distro=distro, arch=arch)),
+            ]
+            for label, ctx in cases:
+                with self.subTest(job=entry["job_name"], case=label):
+                    self.assertEqual(eval_gha_expr(ro, ctx), "ubuntu-24.04")
+
+        # All 16 aarch64 legs stay ubuntu-24.04-arm across non-PR/untrusted events too
+        for kind in ("engine", "install"):
+            ro = extract_job_runs_on(self.text, kind)
+            for d in self.distros:
+                for ev in ("push", "workflow_dispatch", "workflow_call", "pull_request"):
+                    ctx = self._ctx(event_name=ev, trusted_runner=None, distro=d["distro"], arch="aarch64")
+                    self.assertEqual(eval_gha_expr(ro, ctx), "ubuntu-24.04-arm")
+
+        # repo-smoke stays unconditionally GitHub-hosted ubuntu-24.04
+        smoke_ro = extract_job_runs_on(self.text, "repo-smoke")
+        self.assertEqual(smoke_ro, "ubuntu-24.04")
+        self.assertNotIn("LINUX_DOCKER_TRUSTED_RUNNER", smoke_ro)
+        self.assertNotIn("self-hosted", smoke_ro)
+
+        # Negative deleted-fork mutation probe: omitting head.repo.full_name MUST fail open under GHA coercion
+        null_pr_ctx = self._ctx(event_name="pull_request", include_pr_head_null=True, distro="ubuntu-24.04", arch="x86_64")
+        broken_expr = (
+            "${{ (matrix.arch == 'aarch64' && 'ubuntu-24.04-arm') || "
+            "((github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false "
+            "&& github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER "
+            "&& format('{0}-{1}-{2}-engine-{3}-x86_64', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.cell.distro)) "
+            "|| 'ubuntu-24.04') }}"
+        )
+        self.assertEqual(eval_gha_expr(broken_expr, null_pr_ctx), "bopomola-gcp-dkr-51699999999-1-engine-ubuntu-24.04-x86_64")
+        for jid in ("matrix", "data", "engine", "install"):
+            self.assertEqual(eval_gha_expr(extract_job_runs_on(self.text, jid), null_pr_ctx), "ubuntu-24.04")
 
 
 if __name__ == "__main__":
