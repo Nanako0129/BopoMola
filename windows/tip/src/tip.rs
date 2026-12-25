@@ -1003,6 +1003,14 @@ pub(crate) const fn clears_keypad_hotkey_held_on_down(vk: u32, mods: Mods, is_re
     }
 }
 
+/// What a key-down means for the key that chose a keypad symbol and may still be down: whether to eat it (its auto-repeat), and
+/// the key to go on watching. `test`: from `OnTestKeyDown`, which Windows 11 Notepad also calls out of order and without the repeat
+/// flag for one press (see `shift_tap.rs`), so there the same key without the flag is not taken for a new press.
+pub(crate) fn keypad_pick_repeat(down: Option<u32>, vk: u32, is_repeat: bool, test: bool) -> (bool, Option<u32>) {
+    let same = down == Some(vk);
+    (same && is_repeat, down.filter(|_| same && (is_repeat || test)))
+}
+
 /// True iff a key-up `vk` releases part of the `Ctrl+Alt+,` chord.
 pub(crate) const fn clears_keypad_hotkey_held_on_up(vk: u32) -> bool {
     vk == keys::VK_OEM_COMMA || keys::is_ctrl_or_alt_vk(vk)
@@ -1180,7 +1188,7 @@ pub(crate) enum KeypadTestKeyDecision {
     DegradedCloseAndEat,
     /// Keypad open & degraded, any other key: close without resume and continue degraded fallthrough.
     DegradedCloseAndFallthrough,
-    /// Keypad open & healthy, key is `Ctrl+Alt+,` or allowed nav/Enter/Esc: eat (`Ok(true)`) without touching `cand::present_ui`.
+    /// Keypad open & healthy, key is `Ctrl+Alt+,` or one of the keypad's own (`keys::keypad_nav_key`): eat (`Ok(true)`) without touching `cand::present_ui`.
     OpenEat,
     /// Keypad closed & `Ctrl+Alt+,` eligible: eat (`Ok(true)`).
     ClosedHotkeyEligibleEat,
@@ -1720,6 +1728,10 @@ pub struct TextService {
     keypad_hotkey_held: Cell<Option<u64>>,
     /// Single-shot VK latched by Priority 0 degraded close in `test_key_down` so paired `key_down` eats without leaking.
     keypad_eat_close_vk: Cell<Option<u32>>,
+    /// The key (a character key or Enter) that chose from the keypad and is still down: once the keypad has closed, its auto-repeat
+    /// must not type Zhuyin or a new line. A focus change inside the thread keeps it: Excel moves the focus to the cell editor on the
+    /// very symbol, with the key still down.
+    keypad_pick_down: Cell<Option<u32>>,
     mgr_cookie: Cell<Option<u32>>,
     focus_cookie: Cell<Option<u32>>,
     /// `ITfSource` of `GUID_COMPARTMENT_KEYBOARD_OPENCLOSE` and its advise cookie (broken in `unadvise()`).
@@ -2103,6 +2115,7 @@ impl TextService {
             keypad_key_up_preserved: Cell::new(false),
             keypad_hotkey_held: Cell::new(None),
             keypad_eat_close_vk: Cell::new(None),
+            keypad_pick_down: Cell::new(None),
             mgr_cookie: Cell::new(None),
             focus_cookie: Cell::new(None),
             openclose_source: RefCell::new(None),
@@ -2530,9 +2543,22 @@ fn keyboard_elsewhere_now() -> bool {
     TEST_KEYBOARD_ELSEWHERE.with(Cell::get)
 }
 
+/// Whether `vk` is down as far as this thread's messages say.
+#[cfg(all(windows, not(test)))]
+fn key_still_down(vk: u32) -> bool {
+    down(vk as i32)
+}
+
+/// No key is pressed in the test process: the tests say what is.
+#[cfg(all(windows, test))]
+fn key_still_down(vk: u32) -> bool {
+    TEST_KEY_DOWN.with(Cell::get) == Some(vk)
+}
+
 #[cfg(all(windows, test))]
 thread_local! {
     static TEST_KEYBOARD_ELSEWHERE: Cell<bool> = const { Cell::new(false) };
+    static TEST_KEY_DOWN: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// A compartment holding a non-zero number.
@@ -2555,6 +2581,8 @@ enum PopupShow {
 struct Outcome {
     /// The host answered with an `Out`.
     ran: bool,
+    /// A keypad symbol went into the document or the composition, or may have: an edit that fails can leave its text behind.
+    inserted: bool,
     eaten: bool,
     /// `out.candidate_vertical == 1 && out.candidate_selected >= 0`.
     page_keys_open: bool,
@@ -2594,6 +2622,7 @@ impl Default for Outcome {
     fn default() -> Self {
         Self {
             ran: false,
+            inserted: false,
             eaten: false,
             page_keys_open: false,
             sel_open: false,
@@ -3185,6 +3214,7 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             self.clear_cand_suspend();
             keypad::hide();
             self.cand_closed();
@@ -3216,6 +3246,7 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             self.clear_cand_suspend();
             keypad::hide();
             self.cand_closed();
@@ -5217,17 +5248,10 @@ impl TextService_Impl {
                 }
                 match action {
                     keypad::KeypadAction::Close => {
-                        let allow_resume = !self.last_field_blocks_cand.get()
-                            // SAFETY: live `ITfContext`; read-only style/class query.
-                            && unsafe { crate::privacy_gate::classify_context_edit(&ctx) }
-                                != crate::privacy_gate::HwndEditKind::Password;
-                        if allow_resume {
-                            self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
-                        } else {
-                            self.close_keypad_and_maybe_resume_cand(false, None);
-                        }
+                        self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
                     }
                     keypad::KeypadAction::Insert(units) => {
+                        // As Microsoft Bopomofo does: a click leaves the keypad open for the next one, a key closes it.
                         self.insert_keypad_symbol(&ctx, units.as_slice());
                     }
                     keypad::KeypadAction::Aborted => {
@@ -5331,21 +5355,22 @@ impl TextService_Impl {
         }
     }
 
-    /// Inserts a symbol selected via mouse click or `Enter` in the floating keypad (`WIN-PUNCT-KEYPAD-1` §2.3).
-    /// Keeps the keypad open on success; closes keypad & zeroes `cand_suspend` strictly outside `SYNC_WRITE`
-    /// if privacy blocks the field (`[F1]`).
-    fn insert_keypad_symbol(&self, ctx: &ITfContext, units: &[u16]) {
+    /// Inserts a symbol chosen in the floating keypad with a character key, `Enter` or the mouse (`WIN-PUNCT-KEYPAD-1` §2.3).
+    /// Returns whether it was, or may have been, inserted; the key path then closes the keypad unless it is pinned, so that nobody
+    /// types it again without seeing the document. If privacy blocks the field, this closes the keypad & zeroes `cand_suspend`
+    /// strictly outside `SYNC_WRITE` (`[F1]`).
+    fn insert_keypad_symbol(&self, ctx: &ITfContext, units: &[u16]) -> bool {
         if !shanjie_win_proto::symbol_utf16_ok(units) {
-            return;
+            return false;
         }
         if client::has_pending_key() {
             self.handle_keypad_during_pending();
-            return;
+            return false;
         }
         // Defensive guard: if an S0 symbol menu were unexpectedly open, abort and tear down.
         if self.comp.borrow().is_none() && self.sel_open.get() {
             self.release_s0_sel_if_open(Some(ctx));
-            return;
+            return false;
         }
         if self.comp.borrow().is_none() {
             // S0 idle direct insertion (`doc::insert_committed_text` supporting surrogate-pair Emoji).
@@ -5373,8 +5398,9 @@ impl TextService_Impl {
             if granted.is_err() || privacy_blocked.get() {
                 self.last_char_kind.set(LastCharKind::Unknown);
                 self.close_keypad_and_maybe_resume_cand(false, None);
+                return false;
             }
-            return;
+            return true;
         }
 
         // Composing (`comp.is_some()`): send `T_INSERT_SYMBOL` inside `SYNC_WRITE` (`[F2]`).
@@ -5471,6 +5497,7 @@ impl TextService_Impl {
                     let action = capture_action(self.ec, self.ctx, &self.svc.comp, &self.svc.last_anchor, out, t_out, self.suppress_cand, ascii_mode);
                     self.o2.set(Outcome {
                         ran: true,
+                        inserted: true,
                         eaten: out.handled,
                         page_keys_open,
                         sel_open,
@@ -5508,7 +5535,7 @@ impl TextService_Impl {
                     o2.set(Outcome { ran: true, keep_ui: true, pending, pred_pending, t_out, ..Default::default() });
                 }
                 InsertSymbolReplyOutcome::ApplyFailed => {
-                    o2.set(Outcome { ran: true, clear_suspend: true, ..Default::default() });
+                    o2.set(Outcome { ran: true, inserted: true, clear_suspend: true, ..Default::default() });
                 }
             }
             Ok(())
@@ -5517,7 +5544,7 @@ impl TextService_Impl {
         let o = outcome.take();
         if o.privacy_blocked {
             self.close_keypad_and_maybe_resume_cand(false, None);
-            return;
+            return false;
         }
         if granted.is_err() {
             if o.ran {
@@ -5532,7 +5559,7 @@ impl TextService_Impl {
                 self.poll_ended();
                 self.sync_layout_sink_for_comp();
             }
-            return;
+            return false;
         }
         if o.pass {
             self.clear_cand_suspend();
@@ -5541,7 +5568,7 @@ impl TextService_Impl {
             self.sync_layout_sink_for_comp();
             self.sync_openclose_if_idle_ascii();
             self.sync_langbar_if_simplified_mismatched();
-            return;
+            return false;
         }
         if o.clear_suspend {
             self.clear_cand_suspend();
@@ -5563,6 +5590,7 @@ impl TextService_Impl {
             }
         }
         self.sync_langbar_if_simplified_mismatched();
+        o.inserted
     }
 
     /// Handles `ITfKeyEventSink::OnPreservedKey` for `Ctrl+Alt+G` (required on native TSF hosts such as
@@ -6143,6 +6171,7 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             keypad::destroy();
             cand::destroy();
             self.kill_present_timer();
@@ -6193,6 +6222,13 @@ impl TextService_Impl {
         true
     }
 
+    /// The auto-repeat of the key that typed a keypad symbol; any other key but Shift, which returns before this, ends the watch.
+    fn eats_keypad_pick_repeat(&self, vk: u32, lparam: LPARAM, test: bool) -> bool {
+        let (eat, down) = keypad_pick_repeat(self.keypad_pick_down.get(), vk, shift_tap::is_repeat_lparam(lparam.0), test);
+        self.keypad_pick_down.set(down);
+        eat
+    }
+
     fn test_key_down(&self, pic: Ref<'_, ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<bool> {
         let vk = wparam.0 as u32;
         self.keypad_eat_close_vk.set(None);
@@ -6202,6 +6238,9 @@ impl TextService_Impl {
             return Ok(false);
         }
 
+        if self.eats_keypad_pick_repeat(vk, lparam, true) {
+            return Ok(true);
+        }
         // WIN-PUNCT-KEYPAD-1 (§2.4 Priority 0): inspect open keypad BEFORE `!active`, `blocked()`, `pic.ok()`, or `!context_usable`.
         let raw_mods_early = read_mods();
         if clears_keypad_hotkey_held_on_down(vk, raw_mods_early, shift_tap::is_repeat_lparam(lparam.0)) {
@@ -6491,6 +6530,9 @@ impl TextService_Impl {
         if clears_keypad_hotkey_held_on_up(vk) {
             self.keypad_hotkey_held.set(None);
         }
+        if self.keypad_pick_down.get() == Some(vk) {
+            self.keypad_pick_down.set(None);
+        }
         self.handle_shift_up(pic, wparam, lparam)
     }
 
@@ -6502,6 +6544,9 @@ impl TextService_Impl {
         }
         if clears_keypad_hotkey_held_on_up(vk) {
             self.keypad_hotkey_held.set(None);
+        }
+        if self.keypad_pick_down.get() == Some(vk) {
+            self.keypad_pick_down.set(None);
         }
         self.handle_shift_up(pic, wparam, lparam)
     }
@@ -6517,6 +6562,9 @@ impl TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             return Ok(false);
+        }
+        if self.eats_keypad_pick_repeat(vk, lparam, false) {
+            return Ok(true);
         }
         let t0 = timing::now_us();
         // SAFETY: no preconditions.
@@ -6611,14 +6659,22 @@ impl TextService_Impl {
                         }
                         return Ok(true);
                     }
-                    KeypadNavKey::Enter => {
-                        if client::has_pending_key() {
-                            self.handle_keypad_during_pending();
-                        } else if let Some(units) = keypad::selected_symbol() {
-                            self.insert_keypad_symbol(&ctx, units.as_slice());
+                    KeypadNavKey::Enter | KeypadNavKey::Slot(_) => {
+                        let slot = if let KeypadNavKey::Slot(i) = nav { Some(i) } else { None };
+                        // One press, one symbol, also while pinned.
+                        if shift_tap::is_repeat_lparam(lparam.0) {
+                            return Ok(true);
+                        }
+                        self.keypad_pick_down.set(Some(vk));
+                        if let Some(units) = keypad::symbol(slot) {
+                            if self.insert_keypad_symbol(&ctx, units.as_slice()) && !keypad::is_pinned() {
+                                self.close_keypad_and_maybe_resume_cand(true, Some(&ctx));
+                            }
                         }
                         return Ok(true);
                     }
+                    // Held down, it would flip the pin back and forth.
+                    KeypadNavKey::Pin if shift_tap::is_repeat_lparam(lparam.0) => return Ok(true),
                     other => {
                         if !keypad::handle_nav(other) {
                             self.close_keypad_and_maybe_resume_cand(false, None);
@@ -7778,6 +7834,10 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            // Released where no document had the focus: its key-up did not come here.
+            if self.keypad_pick_down.get().is_some_and(|vk| !key_still_down(vk)) {
+                self.keypad_pick_down.set(None);
+            }
             if let Ok(d) = pdimfocus.ok() {
                 self.close_keypad_and_maybe_resume_cand(false, None);
                 let _ = self.cancel_null_focus_timer();
@@ -7904,6 +7964,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             let cur_dim = self
                 .thread_mgr
                 .borrow()
@@ -7938,6 +7999,7 @@ impl ITfThreadFocusSink_Impl for TextService_Impl {
             self.simplified_hotkey_held.set(None);
             self.keypad_hotkey_held.set(None);
             self.keypad_eat_close_vk.set(None);
+            self.keypad_pick_down.set(None);
             self.close_keypad_and_maybe_resume_cand(false, None);
             modehint::hide();
             self.end_own_composition();
@@ -10389,6 +10451,23 @@ mod tests {
         assert_eq!(decide_keypad_test_key_down(true, false, 0x0D, plain, false), KeypadTestKeyDecision::OpenEat);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x25, plain, false), KeypadTestKeyDecision::OpenEat);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x09, Mods { shift: true, ..plain }, false), KeypadTestKeyDecision::OpenEat);
+        // The character keys, Space and ` are the open keypad's; Backspace and shortcuts are not, and a closed keypad takes nothing.
+        for vk in [0x41, 0x31, 0x20, 0xC0] {
+            assert_eq!(decide_keypad_test_key_down(true, false, vk, plain, false), KeypadTestKeyDecision::OpenEat);
+            assert_eq!(decide_keypad_test_key_down(true, false, vk, Mods { ctrl: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
+            assert_eq!(decide_keypad_test_key_down(false, false, vk, plain, false), KeypadTestKeyDecision::ContinueNormal);
+        }
+        assert_eq!(decide_keypad_test_key_down(true, false, 0x08, plain, false), KeypadTestKeyDecision::ContinueNormal);
+        // The key that typed the symbol: its repeats are eaten until another key or a new press of it.
+        for test in [true, false] {
+            assert_eq!(keypad_pick_repeat(Some(0x41), 0x41, true, test), (true, Some(0x41)));
+            assert_eq!(keypad_pick_repeat(Some(0x41), 0x42, true, test), (false, None));
+            assert_eq!(keypad_pick_repeat(Some(0x41), 0x42, false, test), (false, None));
+            assert_eq!(keypad_pick_repeat(None, 0x41, true, test), (false, None));
+        }
+        // The same key without the repeat flag: a new press for OnKeyDown, maybe a stray call for OnTestKeyDown.
+        assert_eq!(keypad_pick_repeat(Some(0x41), 0x41, false, false), (false, None));
+        assert_eq!(keypad_pick_repeat(Some(0x41), 0x41, false, true), (false, Some(0x41)));
         assert_eq!(decide_keypad_test_key_down(true, false, 0x09, Mods { alt: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x0D, Mods { ctrl: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
         assert_eq!(decide_keypad_test_key_down(true, false, 0x25, Mods { win: true, ..plain }, false), KeypadTestKeyDecision::ContinueNormal);
@@ -10874,8 +10953,11 @@ mod tests {
             Queue,
         }
 
-        #[implement(ITfContext, ITfSource)]
+        use windows::Win32::UI::TextServices::ITfInsertAtSelection;
+        #[implement(ITfContext, ITfSource, ITfInsertAtSelection)]
         struct MockContext {
+            /// `Some`: `InsertTextAtSelection` works, and this is what it was given.
+            inserted: RefCell<Option<Vec<u16>>>,
             dim: ITfDocumentMgr,
             sync_read_requests: Cell<u32>,
             advise_count: Cell<u32>,
@@ -10897,6 +10979,7 @@ mod tests {
         impl MockContext {
             fn new(dim: ITfDocumentMgr) -> Self {
                 Self {
+                    inserted: RefCell::new(None),
                     dim,
                     sync_read_requests: Cell::new(0),
                     advise_count: Cell::new(0),
@@ -10972,6 +11055,21 @@ mod tests {
                 } else {
                     Err(Error::from(E_INVALIDARG))
                 }
+            }
+        }
+
+        impl windows::Win32::UI::TextServices::ITfInsertAtSelection_Impl for MockContext_Impl {
+            fn InsertTextAtSelection(&self, _ec: u32, _dwflags: windows::Win32::UI::TextServices::INSERT_TEXT_AT_SELECTION_FLAGS, pchtext: &PCWSTR, cch: i32) -> Result<ITfRange> {
+                let mut inserted = self.inserted.borrow_mut();
+                let (Some(text), Some(range)) = (inserted.as_mut(), self.selection_range.borrow().clone()) else {
+                    return Err(Error::from(E_NOTIMPL));
+                };
+                // SAFETY: the caller gives `cch` units at `pchtext`.
+                text.extend_from_slice(unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) });
+                Ok(range)
+            }
+            fn InsertEmbeddedAtSelection(&self, _ec: u32, _dwflags: u32, _pdataobject: Ref<'_, windows::Win32::System::Com::IDataObject>) -> Result<ITfRange> {
+                Err(Error::from(E_NOTIMPL))
             }
         }
 
@@ -12700,6 +12798,73 @@ mod tests {
             rig.svc.deactivate().unwrap();
             svc.deactivate().unwrap();
             cand::destroy();
+        }
+
+        /// docs/spec/windows-tip.md §3.16 through `OnKeyDown`: a key types its symbol and closes the keypad, the pin keeps it open, and the
+        /// repeats of the key, held down, type nothing more, also after the focus has moved inside the thread.
+        #[test]
+        fn a_keypad_key_types_once_and_closes_unless_pinned() {
+            let _lock = crate::GDI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon/chewing-symbols.dat");
+            let bytes = std::fs::read(&path).expect("read chewing-symbols.dat");
+            keypad::set_test_categories(Some(shanjie_win_proto::symbols::SymbolMenu::parse(&bytes).unwrap().to_keypad_categories()));
+            let rig = ModeRig::new();
+            let dim = rig.focused_doc();
+            let ctx_obj = ComObject::new(MockContext::new(dim.clone()));
+            let ctx: ITfContext = ctx_obj.to_interface();
+            *ctx_obj.selection_range.borrow_mut() = Some(ComObject::new(MockRange { ctx: ctx.clone() }).to_interface());
+            *ctx_obj.inserted.borrow_mut() = Some(Vec::new());
+            ctx_obj.sync_write_invoke.set(Some(5));
+            let some = Some(ctx);
+            const REPEAT: isize = 1 << 30;
+            let down = |vk: u32, flags: isize| {
+                let (w, l) = (WPARAM(vk as usize), LPARAM(flags));
+                assert_eq!(rig.svc.OnTestKeyDown(Ref::from(&some), w, l).unwrap(), TRUE, "{vk:#x}: asked");
+                assert_eq!(rig.svc.OnKeyDown(Ref::from(&some), w, l).unwrap(), TRUE, "{vk:#x}: eaten");
+            };
+            let up = |vk: u32| {
+                let _ = rig.svc.OnKeyUp(Ref::from(&some), WPARAM(vk as usize), LPARAM(REPEAT)).unwrap();
+            };
+            let text = || String::from_utf16(ctx_obj.inserted.borrow().as_ref().unwrap()).unwrap();
+            let open = || assert!(keypad::show(Some(RECT { left: 100, top: 100, right: 120, bottom: 120 }), HWND::default(), None));
+            let focus_away_and_back = || {
+                let other: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                rig.set_focus(Some(&other), Some(&dim));
+                rig.set_focus(Some(&dim), Some(&other));
+            };
+
+            for (vk, want) in [(keys::VK_OEM_COMMA, "，"), (0x0D, "，！")] {
+                open();
+                down(vk, 0);
+                assert!(text() == want && !keypad::is_open(), "{vk:#x} types and closes");
+                down(vk, REPEAT);
+                TEST_KEY_DOWN.with(|k| k.set(Some(vk)));
+                focus_away_and_back();
+                down(vk, REPEAT);
+                assert_eq!(text(), want, "held down, {vk:#x} types nothing more");
+                up(vk);
+                assert!(rig.svc.keypad_pick_down.get().is_none(), "released");
+                // Released while the focus was elsewhere: no key-up comes, and the next long press must repeat in the document.
+                rig.svc.keypad_pick_down.set(Some(vk));
+                TEST_KEY_DOWN.with(|k| k.set(None));
+                focus_away_and_back();
+                assert!(rig.svc.keypad_pick_down.get().is_none(), "released elsewhere");
+            }
+
+            open();
+            down(0xC0, 0);
+            down(0xC0, REPEAT);
+            assert!(keypad::is_pinned(), "held down, the backquote key pins once");
+            down(0x41, 0);
+            down(0x41, REPEAT);
+            up(0x41);
+            down(0x41, 0);
+            assert!(text() == "，！《《" && keypad::is_open(), "pinned: one symbol a press, and it stays");
+            down(0xC0, 0);
+            down(0x53, 0);
+            assert!(text() == "，！《《》" && !keypad::is_open(), "not pinned any more");
+            keypad::destroy();
+            keypad::clear_test_categories();
         }
 
         /// WIN-PUNCT-KEYPAD-1 (§4(1)): Windows-side integration tests for `doc::insert_committed_text`

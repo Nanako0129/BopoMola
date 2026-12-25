@@ -509,7 +509,7 @@ fn child_keypad_window_r2() {
     let marker_u16: Vec<u16> = MARKER.encode_utf16().collect();
     keypad::set_test_categories(Some(vec![shanjie_win_proto::symbols::KeypadCategory {
         name_utf16: marker_u16.clone(),
-        items_utf16: vec![marker_u16.clone()],
+        pages: vec![shanjie_win_proto::symbols::KeypadPage { slots: vec![Some(marker_u16.clone())] }],
     }]));
     let rect = RECT { left: 100, top: 100, right: 160, bottom: 124 };
     assert!(keypad::show(Some(rect), HWND::default(), None));
@@ -523,9 +523,7 @@ fn child_keypad_window_r2() {
         (style_visible(hwnd), GetWindowTextLengthW(hwnd), GetWindowTextW(hwnd, &mut buf))
     };
     assert!(shown && visible && title_len == 0 && title == 0, "keypad visible with empty title (R2)");
-    if let Some(sym) = keypad::selected_symbol() {
-        drop(sym);
-    }
+    assert!(keypad::symbol(None).is_some(), "the marker is the highlighted symbol");
     let r: Result<()> = guard::com_with(|| -> Result<()> { panic!("{MARKER}") }, || keypad::hide());
     assert!(r.is_err());
     keypad::destroy();

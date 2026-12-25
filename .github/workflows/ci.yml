@@ -946,6 +946,12 @@ jobs:
       - name: Windows client, host, settings and setup tests (release)
         run: cargo test --release --locked -p shanjie-win-proto -p shanjie-tip -p shanjie-host -p shanjie-settings -p shanjie-setup-ui -p shanjie-maintain -p shanjie-setup
 
+      # The Windows Installer service opens an extracted MSI while the installer holds it locked (docs/spec/windows-tip.md §8). The package installs nothing.
+      - name: Windows Installer runs a package that is held locked
+        run: |
+          cargo test --release --locked -p shanjie-setup-ui windows_installer_runs_the_locked_package -- --ignored --nocapture 2>&1 | tee msi-lock.txt
+          grep -q 'test result: ok. 1 passed' msi-lock.txt
+
   # docs/spec/windows-tip.md §6.1, §6.8, §6.9: the release-identity unit/integration tests (x64 + i686 WOW64 TIP) and the
   # installer custom-action DLL tests, split out of `windows-msi (x64)` so they run in parallel with MSI/setup packaging.
   # (arm64 executables cannot run on the x64 runner.) Runs when win_msi=true (main pushes force all surface flags true except docs-only or green python-only commits).

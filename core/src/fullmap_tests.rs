@@ -186,10 +186,9 @@ struct CacheUse {
 }
 
 /// A data folder with the lexicon files, `lexicon-core.sjlx` and `predidx-core.sjpi`, and a model folder with the shipping model files
-/// and `bigram.sjli`, as the App bundles them (scripts/build-app.sh builds the three files); then, with the cache emptied, an engine in
-/// `mode` loads the model, the small model and the colloquial table, types a word with the prediction row on, runs the rerank job,
-/// switches profile (the other trigram table is opened by `ensure_tri`) and types again.
-fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
+/// and `bigram.sjli`, as the App bundles them (scripts/build-app.sh builds the three files), under a folder the caller removes: (that folder, data,
+/// models). `None` when this checkout has no models.
+pub(crate) fn bundled_files() -> Option<(PathBuf, PathBuf, PathBuf)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let Some(files) = shipping_lm_files(&root) else {
         eprintln!("SKIP: data/lm has no shipping model files");
@@ -215,7 +214,14 @@ fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
     crate::lexbin::write_atomic(&lex.join(LEXICON_BIN_FILE), &crate::lexbin::build_image(&lex).unwrap()).unwrap();
     crate::lexbin::write_atomic(&lmd.join("bigram.sjli"), &crate::lmidx::build_image(&model).unwrap()).unwrap();
     crate::lexbin::write_atomic(&lex.join(PREDIDX_BIN_FILE), &crate::predidx::build_image(&lex, &model).unwrap()).unwrap();
+    Some((dir, lex, lmd))
+}
 
+/// With `bundled_files` and the cache emptied, an engine in `mode` loads the model, the small model and the colloquial table, types a word
+/// with the prediction row on, runs the rerank job, switches profile (the other trigram table is opened by `ensure_tri`) and types again.
+fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
+    let (dir, lex, lmd) = bundled_files()?;
+    let model = lmd.join("bigram.sjlm");
     block_cache::purge_all();
     let (h0, m0) = block_cache::stats();
     let mut e = Engine::new_with_mode(&lex, Layout::Standard, None, mode).unwrap();
@@ -249,7 +255,7 @@ fn engine_cache_use(mode: AssetMode) -> Option<CacheUse> {
 
 /// Runs `name` alone in a single-threaded child (the cache and its counters are the process's: other tests running in parallel move
 /// them), as `cache_hard_cap_holds_above_32mib_scan` does; `true` in the child itself.
-fn in_child(name: &str) -> bool {
+pub(crate) fn in_child(name: &str) -> bool {
     if std::env::var_os("SHANJIE_FULLMAP_CHILD").is_some() {
         return true;
     }
