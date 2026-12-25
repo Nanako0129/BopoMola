@@ -12,7 +12,7 @@
 //!
 //! LINUX-C2 (docs/spec/linux.md §2.2-§2.5): the entry also owns the Chinese/English flag of each engine object (the core
 //! only keeps the ASCII state of a composition), shows the passive prediction row, pushes background rerank and prediction results to
-//! the screen with a 15 ms timer polling `engine::poll`, and tells the daemon the `InputMode` property. The core computes the
+//! the screen by polling `engine::poll` when a job finished (`done`) and every 15 ms, and tells the daemon the `InputMode` property. The core computes the
 //! composition, the candidates and the prediction; the entry only formats and keeps the flag. None of these paths runs at the
 //! `PasswordOrPin` level, and every core call they make takes its `LearnAuth` from the gate like a key does.
 
@@ -20,6 +20,7 @@ use crate::engine::{self, Answer, LearnAuth};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
 use bopomola_engine::cjk_spacing::{self, LastCharKind};
+use bopomola_engine::done::{self, Done};
 use bopomola_engine::notready_buf::{self, NotReadyBuf, PushOutcome, RegisterOutcome, ReplayRegistry};
 use bopomola_engine::privacy::Gate;
 use bopomola_engine::restartlog::{self as rl, Answered, Diag, First};
@@ -155,8 +156,11 @@ fn policy() -> ClientPolicy {
     ClientPolicy { allow_left_context: false, is_app_container: false, identity: AppIdentity { is_builtin_chat: false, app_id_hash: None } }
 }
 
-/// How often the timer asks the shared engine for a finished rerank or prediction while one is pending (same as the fcitx5 entry).
+/// While a rerank or prediction is pending the timer asks the shared engine whenever a job finished (`JOBS_DONE`), and at least this
+/// often: a finish can go unseen (`engine::poll` found the engine lock taken), and a passive row's hold has to end.
 const TICK: Duration = Duration::from_millis(15);
+/// Advanced by the job threads of the shared engine (`engine::set_job_done_sink`).
+static JOBS_DONE: Done = Done::new();
 /// How long a shown passive prediction row stays while its replacement is being computed (docs/spec/windows-tip.md §3.15).
 const INERTIA: Duration = Duration::from_millis(100);
 
@@ -305,6 +309,10 @@ pub(crate) fn load_and_install(
     eprintln!("bopomola-engine: rerank threads {threads} (parallelism {cpus})");
     // MEM-MODE-SWITCH-1: the load mode the engine took, as one line to stderr and the journal (docs/spec/linux.md §2).
     engine::set_asset_mode_sink(asset_mode_sink);
+    // LINUX-WAKE-1: the timers of the engine objects ask as soon as a background job finished.
+    if restarted.is_some() {
+        engine::set_job_done_sink(|_, _| JOBS_DONE.bump());
+    }
     // SAFETY: `e` is live and used by this thread only, not installed yet.
     unsafe { engine::report_asset_mode(e, &s, "startup") };
     // The process's sole `ShanjieShared`, for rebuilds on hot reload (held by the watcher thread), taken before install.
@@ -922,7 +930,7 @@ impl Engine {
             let _ = Engine::commit_text(em, t::text(&commit, false)).await;
         }
         // Else (`o.commit.is_empty() && spacing_on && !blocked_before_end && !o.core_error`):
-        // preserve `self.last_char_kind` so 15 ms `tick()` snapshots and empty `toggle()` do not wipe `Han`.
+        // preserve `self.last_char_kind` so `tick()` snapshots and empty `toggle()` do not wipe `Han`.
         let shown = (o.preedit.clone(), o.cursor_utf16, o.active_span_utf16_start, o.active_span_utf16_len);
         if !o.commit.is_empty() || self.last_preedit.as_ref() != Some(&shown) {
             if o.preedit.is_empty() {
@@ -1100,7 +1108,7 @@ impl Engine {
             return;
         }
         self.english = !self.english;
-        // The 15 ms timer stops by itself: the core's answer says nothing is pending any more.
+        // The timer stops by itself: the core's answer says nothing is pending any more.
         self.hold_until = None;
         let auth = self.auth();
         match engine::set_ascii_with_auth(self.owner, self.english, auth) {
@@ -1127,7 +1135,7 @@ impl Engine {
         let _ = Engine::update_property(em, t::input_mode(self.english)).await;
     }
 
-    /// One timer tick (15 ms, under the object's lock, so a key never interleaves): ask the shared engine for a finished job, show it, end
+    /// One timer tick (after a finished job or 15 ms, under the object's lock, so a key never interleaves): ask the shared engine for a finished job, show it, end
     /// a passive row's hold when it ran out. Returns whether to go on.
     async fn tick(&mut self, em: &SignalEmitter<'_>) -> bool {
         if self.destroyed {
@@ -1170,18 +1178,14 @@ impl Engine {
         let (server, path) = (self.server.clone(), self.path.clone());
         if std::thread::Builder::new()
             .spawn(move || {
-                loop {
-                    std::thread::sleep(TICK);
-                    let keep = zbus::block_on(async {
+                done::drive(&JOBS_DONE, TICK, || {
+                    zbus::block_on(async {
                         let Ok(r) = server.interface::<_, Engine>(ObjectPath::from(&path)).await else { return false };
                         let mut g = r.get_mut().await;
                         let _busy = Busy::enter();
                         g.tick(r.signal_emitter()).await
-                    });
-                    if !keep {
-                        break;
-                    }
-                }
+                    })
+                })
             })
             .is_err()
         {
