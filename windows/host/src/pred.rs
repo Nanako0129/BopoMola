@@ -134,7 +134,12 @@ fn pred_thread() -> ! {
         #[cfg(test)]
         drop(_running);
         let mut s = lock();
-        drop(s.finish(token, job));
+        let unwanted = s.finish(token, job);
+        let kept_for = if unwanted.is_none() { s.owner() } else { None };
+        drop(unwanted);
         drop(s);
+        if let Some(owner) = kept_for {
+            crate::engine::job_done(crate::engine::JobKind::Pred, owner);
+        }
     }
 }
