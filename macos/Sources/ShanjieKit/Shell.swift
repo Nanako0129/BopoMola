@@ -683,12 +683,14 @@ public final class MemoryAppProfileStore: AppProfileStore {
 public enum AppProfiles {
     /// Entry by entry: a root that is not a dictionary is empty; only a non-empty string key with the string value `chat` or
     /// `formal` (`ProfileMode`'s raw values, the one string table) is kept, and any other entry is skipped without affecting the
-    /// valid ones (a whole-dictionary cast would drop them all, and the next write would erase them).
+    /// valid ones (a whole-dictionary cast would drop them all, and the next write would erase them). A key longer than the window's remove
+    /// command may carry is skipped too: it could be shown but never removed. The number of entries has no limit: one left
+    /// out here would be gone for good at the next write (`SettingsHost.fitted` limits what the window is sent).
     public static func parse(_ raw: Any?) -> [String: UInt32] {
         guard let dict = raw as? [AnyHashable: Any] else { return [:] }
         var out: [String: UInt32] = [:]
         for (key, value) in dict {
-            guard let bundle = key.base as? String, !bundle.isEmpty,
+            guard let bundle = key.base as? String, (1...SettingsCommand.maxBundleLength).contains(bundle.utf8.count),
                   let mode = (value as? String).flatMap(ProfileMode.init(rawValue:)) else { continue }
             switch mode {
             case .chat: out[bundle] = Shell.chat

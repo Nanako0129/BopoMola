@@ -265,7 +265,11 @@ pub enum PropertyActivate {
 pub fn property_activate(name: &str, state: u32, scheme2: bool) -> Option<PropertyActivate> {
     match name {
         PROP_INPUT_MODE => Some(PropertyActivate::InputMode),
-        PROP_FULL_WIDTH if scheme2 => Some(PropertyActivate::FullWidth(state == PROP_STATE_CHECKED)),
+        PROP_FULL_WIDTH if scheme2 => match state {
+            PROP_STATE_CHECKED => Some(PropertyActivate::FullWidth(true)),
+            PROP_STATE_UNCHECKED => Some(PropertyActivate::FullWidth(false)),
+            _ => None,
+        },
         PROP_SIMPLIFIED_OUTPUT => match state {
             PROP_STATE_CHECKED => Some(PropertyActivate::SimplifiedOutput(true)),
             PROP_STATE_UNCHECKED => Some(PropertyActivate::SimplifiedOutput(false)),
@@ -700,6 +704,9 @@ mod tests {
         assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_CHECKED, true), Some(PropertyActivate::FullWidth(true)));
         assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_UNCHECKED, true), Some(PropertyActivate::FullWidth(false)));
         assert_eq!(property_activate(PROP_FULL_WIDTH, PROP_STATE_CHECKED, false), None);
+        for bad in [2, 3, u32::MAX] {
+            assert_eq!(property_activate(PROP_FULL_WIDTH, bad, true), None, "{bad}");
+        }
         // SimplifiedOutput is active regardless of scheme2 and rejects PROP_STATE_INCONSISTENT (2) / invalid u32 (SEC-07).
         for s2 in [false, true] {
             assert_eq!(property_activate(PROP_SIMPLIFIED_OUTPUT, PROP_STATE_CHECKED, s2), Some(PropertyActivate::SimplifiedOutput(true)));
@@ -1166,5 +1173,123 @@ mod tests {
         assert_eq!(lines.len(), RESELECT_AT_MS.len());
         assert_eq!(lines[7], "bopomola-engine: reselect round 8 global=ours call=none created=true");
         assert!(lines.iter().all(|l| is_valid_reselect_line(l)));
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    /// SplitMix64: the same numbers on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn odd_engine_descriptions_have_no_name() {
+        let desc = |ty: &str, third: Option<Value<'static>>| {
+            let b = StructureBuilder::new().add_field(ty.to_string()).add_field(no_attachments());
+            let b = match third {
+                Some(Value::Str(s)) => b.add_field(s.as_str().to_string()),
+                Some(Value::U32(n)) => b.add_field(n),
+                _ => b,
+            };
+            Value::from(b.build().unwrap())
+        };
+        let good = || desc("IBusEngineDesc", Some(Value::from("bopomola")));
+        let mut deep = good();
+        for _ in 0..60 {
+            deep = Value::new(deep);
+        }
+        assert_eq!(global_engine(Ok(&deep)), GlobalEngine::Named("bopomola".into()));
+        for bad in [
+            desc("IBusEngineDesc", None),
+            desc("IBusEngineDesc", Some(Value::from(7u32))),
+            desc("IBusText", Some(Value::from("bopomola"))),
+            Value::from(vec![1u32, 2]),
+            Value::from(7i32),
+        ] {
+            assert_eq!(engine_desc_name(&bad), None);
+            assert_eq!(global_engine(Ok(&bad)), GlobalEngine::Unknown);
+        }
+    }
+
+    #[test]
+    fn random_version_strings_never_panic() {
+        for bad in ["4294967296.1.1", ".1.2", "１.５.２９"] {
+            assert_eq!(parse_version(bad), None, "{bad:?}");
+        }
+        assert_eq!(parse_version("IBus 1.5.29.1"), Some((1, 5, 29)));
+        assert_eq!(parse_version(&"1".repeat(100_000)), None);
+        const SEED: u64 = 0x7E25;
+        const CHARS: [char; 10] = ['1', '5', '2', '9', '.', '.', ' ', '-', '字', '\n'];
+        let mut rng = Rng(SEED);
+        let mut parsed = 0;
+        for _ in 0..20_000 {
+            let s: String = (0..rng.below(16)).map(|_| CHARS[rng.below(CHARS.len())]).collect();
+            parsed += usize::from(parse_version(&s).is_some());
+        }
+        assert!(parsed > 200, "{parsed}");
+    }
+
+    #[test]
+    fn random_text_gives_adjoining_spans_and_a_cursor_inside() {
+        const SEED: u64 = 0x59A5;
+        let mut rng = Rng(SEED);
+        let (mut split, mut surrogates) = (0, 0);
+        for round in 0..50_000 {
+            let units: Vec<u16> = (0..rng.below(12))
+                .map(|_| match rng.below(4) {
+                    0 => 0xD800 + (rng.next() % 0x800) as u16,
+                    1 => rng.next() as u16,
+                    _ => 0x4E00 + (rng.next() % 0x100) as u16,
+                })
+                .collect();
+            surrogates += usize::from(units.iter().any(|u| (0xD800..0xE000).contains(u)));
+            let mut at = || [rng.below(14) as u32, rng.below(14) as u32, u32::MAX][rng.below(3)];
+            let active = (at(), at());
+            let info = || format!("seed {SEED:#x} round {round} {units:04x?} {active:?}");
+            let n = utf16(&units).chars().count() as u32;
+            let spans = hint_spans(&units, active);
+            let mut end = 0;
+            for &(_, a, b) in &spans {
+                assert!(a == end && b > a, "{} {spans:?}", info());
+                end = b;
+            }
+            assert_eq!(end, n, "{} {spans:?}", info());
+            split += usize::from(spans.len() > 1);
+            let cursors: Vec<u32> = (0..=units.len() as u32 + 1).chain([u32::MAX]).map(|c| cursor_chars(&units, c)).collect();
+            assert!(cursors.is_sorted() && cursors.last() == Some(&n), "{} {cursors:?}", info());
+        }
+        assert!(split > 5_000 && surrogates > 10_000, "{split} {surrogates}");
+    }
+
+    #[test]
+    fn random_error_names_stay_on_one_journal_line() {
+        const SEED: u64 = 0x10C;
+        const PARTS: [&str; 9] = ["org.freedesktop", ".DBus", "Error", "\n", "MESSAGE=", "\r", " ", "字", "\0"];
+        let mut rng = Rng(SEED);
+        let (mut named, mut hidden) = (0, 0);
+        for round in 0..20_000 {
+            let name: String = (0..rng.below(5)).map(|_| PARTS[rng.below(if round % 2 == 0 { 3 } else { PARTS.len() })]).collect();
+            let line = reselect_line(3, Some(Seen::Unset), &CallOutcome::Err(name.clone()), false);
+            let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
+            assert!(line.contains(&format!(" call={} ", if plain { &name } else { "failed" })), "seed {SEED:#x} round {round} {name:?}");
+            let d = journal_datagram(&line);
+            assert!(!line.contains('\n') && d.ends_with('\n') && d.lines().count() == 3, "seed {SEED:#x} round {round} {name:?}");
+            if plain { named += 1 } else { hidden += 1 }
+        }
+        assert!(named > 5_000 && hidden > 5_000, "{named} {hidden}");
     }
 }
