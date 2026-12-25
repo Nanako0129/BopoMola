@@ -65,19 +65,20 @@ public final class SettingsHost {
         let bools: [(BoolSetting, Bool)] = [
             (.prediction, shell.predictionOn), (.simplifiedOutput, shell.simplifiedOutputOn), (.speedFirst, shell.speedFirstOn),
             (.browserFirstSyllable, shell.browserFirstSyllableOn), (.abbreviation, shell.abbreviationOn),
-            (.english, shell.englishOn), (.englishRawPreedit, shell.englishRawPreeditOn), (.tone3, shell.tone3On),
+            (.english, shell.englishOn), (.englishRawPreedit, shell.englishRawPreeditOn), (.englishLowerFirst, shell.englishLowerFirstOn), (.tone3, shell.tone3On),
             (.englishOverwrite, shell.englishOverwriteOn), (.englishKeyOrder, shell.englishKeyOrderOn),
             (.englishReversalGuard, shell.englishReversalGuardOn), (.demote, shell.demoteOn), (.rerank, shell.rerankOn),
             (.acgPack, shell.acgPackOn), (.quotePack, shell.quotePackOn), (.itPack, shell.itPackOn), (.beautyPack, shell.beautyPackOn),
             (.memePack, shell.memePackOn), (.medicalPack, shell.medicalPackOn), (.legalPack, shell.legalPackOn),
             (.astroPack, shell.astroPackOn), (.acgmemePack, shell.acgmemePackOn), (.shiftEnterCommitOnly, shell.shiftEnterCommitOnly),
-            (.shiftToggle, shell.shiftToggleOn), (.halfPunct, shell.halfPunctOn), (.ctrlPunct, shell.ctrlPunctOn), (.symbolMenu, shell.symbolMenuOn),
+            (.shiftToggle, shell.shiftToggleOn), (.halfPunct, shell.halfPunctOn), (.ctrlPunct, shell.ctrlPunctOn),
             (.spacing, shell.spacingOn), (.candidateVertical, shell.candidateVertical), (.candidateForward, shell.candidateForward),
         ]
         for (k, v) in bools { s.setBool(k, v) }
         s.browserFirstSyllableEnabled = shell.browserFirstSyllableEnabled
         s.englishEnabled = shell.englishEnabled
         s.englishRawPreeditEnabled = shell.englishRawPreeditEnabled
+        s.englishLowerFirstEnabled = shell.englishLowerFirstEnabled
         s.fuzzyFlags = shell.fuzzyFlags
         s.fuzzySoundEnabled = shell.fuzzySoundEnabled
         s.candidateForwardEnabled = shell.candidateForwardEnabled
@@ -98,6 +99,7 @@ public final class SettingsHost {
         s.shuangpinCustomName = shell.shuangpinCustomName
         s.shuangpinImportBusy = importBusy || importPanelOpen
         s.shuangpinError = importError
+        s.backtickKey = shell.backtickKey
         s.spaceBehavior = shell.spaceBehavior
         s.spaceBehaviorEnabled = shell.spaceBehaviorEnabled
         s.glassTint = shell.glassTint
@@ -200,6 +202,7 @@ public final class SettingsHost {
             importError = nil
             shell.applyShuangpinScheme(s)
             sendSnapshot()
+        case .backtickKey(let k): shell.applyBacktickKey(k)
         case .spaceBehavior(let b): shell.applySpaceBehavior(b)
         case .profileMode(let m): shell.setProfileMode(m)
         case .fuzzy(let bit, let on):
@@ -221,6 +224,7 @@ public final class SettingsHost {
         case .abbreviation: shell.applyAbbreviation(on)
         case .english: shell.applyEnglish(on)
         case .englishRawPreedit: shell.applyEnglishRawPreedit(on)
+        case .englishLowerFirst: shell.applyEnglishLowerFirst(on)
         case .tone3: shell.applyTone3(on)
         case .englishOverwrite: shell.applyEnglishOverwrite(on)
         case .englishKeyOrder: shell.applyEnglishKeyOrder(on)
@@ -240,7 +244,6 @@ public final class SettingsHost {
         case .shiftToggle: shell.applyShiftToggle(on)
         case .halfPunct: shell.applyHalfPunct(on)
         case .ctrlPunct: shell.applyCtrlPunct(on)
-        case .symbolMenu: shell.applySymbolMenu(on)
         case .spacing: shell.setSpacing(on)
         case .candidateVertical: shell.applyCandidateVertical(on)
         case .candidateForward: shell.applyCandidateForward(on)

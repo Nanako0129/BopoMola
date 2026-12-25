@@ -5,7 +5,7 @@
 //! it; no left context is used.
 //! R2: no frame, composition, candidate, key or app name reaches stderr; errors are fixed English lines.
 
-use crate::engine::{self, Answer, LearnAuth};
+use crate::engine::{self, Answer, LearnAuth, OwnerDll};
 use crate::profile::{AppIdentity, ClientPolicy};
 use crate::rerank::Owner;
 use bopomola_engine::{bell, chat_apps, config, keys, socket};
@@ -70,7 +70,7 @@ fn stamp_out_full_width(full_width: &mut HashSet<u64>, fw_cfg_gen: &mut u64, ctx
     out.full_width = allowed && full_width.contains(&ctx);
 }
 
-/// Updates per-connection `full_width` after `engine::key_with_full_width` returns `(a, fw)`
+/// Updates per-connection `full_width` after `engine::key_from_dll` returns `(a, fw)`
 /// and returns the authoritative post-key full-width flag for `ctx`.
 /// Every `KeyScheme` or `Layout` hot-reload bumps `config_gen` atomically inside `SHARED`, and the core
 /// only flips `fw` when the live engine runs `KeyScheme ∈ {1, 2} && Layout <= 1`.
@@ -113,9 +113,9 @@ fn apply_post_key_full_width(
 
 /// One key into the core. `Busy` (another holder of `SHARED`, such as the idle trim) is answered before the key reaches the core:
 /// retry it as IBus does, instead of letting the client pass the key to the app.
-fn key_retrying_busy(owner: Owner, key: proto::Key, policy: ClientPolicy, auth: LearnAuth, full_width: bool) -> (Answer, bool) {
+fn key_retrying_busy(dll: OwnerDll, owner: Owner, key: proto::Key, policy: ClientPolicy, auth: LearnAuth, full_width: bool) -> (Answer, bool) {
     keys::retry_busy(crate::ibus::KEY_BUSY_BUDGET, crate::ibus::KEY_BUSY_BACKOFF, |a| matches!(a, Answer::Busy), || {
-        engine::key_with_full_width(owner, key, policy, &[], auth, full_width)
+        engine::key_from_dll(dll, owner, key, policy, &[], auth, full_width)
     })
 }
 
@@ -141,8 +141,9 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
     let Ok(first) = socket::read_frame(&mut s, Some(hello_by), Some(hello_by)) else { return };
     let mut session = HostSession::default();
     // Hello.app_id is ignored: one addon connection serves every app, each context names its own with SetApp.
-    let seq = match session.accept(&first) {
-        Accept::Msg(seq, ClientMsg::Hello { .. }) => seq,
+    let (seq, dll) = match session.accept(&first) {
+        // An addon of another build draws less than the core offers: `engine::core_settings`. The packages all have one hash (docs/spec/linux.md §7.4).
+        Accept::Msg(seq, ClientMsg::Hello { build_hash, .. }) => (seq, OwnerDll { same_build: build_hash == proto::BUILD_HASH, ..OwnerDll::CURRENT }),
         Accept::VersionMismatch(seq) => {
             let _ = send(&mut s, seq, &ServerMsg::Refuse { reason: proto::REFUSE_PROTO });
             return;
@@ -192,7 +193,7 @@ fn serve(mut s: UnixStream, conn: u64, accepted: Instant) {
                 }
                 let fw_in = fw_ok && full_width.contains(&ctx);
                 crate::ibus::spawn_idle_trim_thread();
-                let (mut a, fw) = key_retrying_busy(Owner { conn, ctx }, core_key, policy(apps.get(&ctx).copied()), auth, fw_in);
+                let (mut a, fw) = key_retrying_busy(dll, Owner { conn, ctx }, core_key, policy(apps.get(&ctx).copied()), auth, fw_in);
                 let out_cfg_gen = match &mut a {
                     Answer::Out(o) => {
                         keys::shift_enter_apply(o, commit_only);
@@ -433,7 +434,7 @@ mod tests {
         let key = proto::Key { kind: 1, ch: u32::from('s'), modifiers: 0 };
         let auth = LearnAuth { write: false, read: true };
         let started = Instant::now();
-        let (a, _) = key_retrying_busy(Owner { conn: 1, ctx: 1 }, key, policy(None), auth, false);
+        let (a, _) = key_retrying_busy(OwnerDll::CURRENT, Owner { conn: 1, ctx: 1 }, key, policy(None), auth, false);
         holder.join().unwrap();
         assert!(!matches!(a, Answer::Busy), "the key was retried past the hold");
         assert!(started.elapsed() >= Duration::from_millis(20), "it waited for the hold to end");

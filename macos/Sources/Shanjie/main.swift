@@ -153,6 +153,10 @@ final class DefaultsEnglishStore: EnglishStore {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "englishRawPreedit")) }
         set { UserDefaults.standard.set(newValue, forKey: "englishRawPreedit") }
     }
+    var englishLowerFirst: Bool? {
+        get { UserDefaults.standard.object(forKey: "englishLowerFirst") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "englishLowerFirst") }
+    }
     var english: Bool? {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "english")) }
         set { UserDefaults.standard.set(newValue, forKey: "english") }
@@ -197,7 +201,13 @@ final class DefaultsHalfPunctStore: HalfPunctStore {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "ctrlPunct")) }
         set { UserDefaults.standard.set(newValue, forKey: "ctrlPunct") }
     }
-    /// 按 `` ` `` 開啟特殊符號表 (docs/spec/keys-and-composition.md §4.1.2), key `symbolMenu` (Bool); absent means off.
+    /// ` 鍵 (docs/spec/keys-and-composition.md §4.1.5), key `backtickKey` (String: dot, leader or symbols); absent or unknown, `symbolMenu` decides.
+    var backtickKey: String? {
+        get { UserDefaults.standard.string(forKey: "backtickKey") }
+        set { UserDefaults.standard.set(newValue, forKey: "backtickKey") }
+    }
+
+    /// The on/off preference before `backtickKey`, key `symbolMenu` (Bool): true is its symbol menu. Still written, for an earlier version.
     var symbolMenu: Bool? {
         get { StoredValue.bool(UserDefaults.standard.object(forKey: "symbolMenu")) }
         set { UserDefaults.standard.set(newValue, forKey: "symbolMenu") }

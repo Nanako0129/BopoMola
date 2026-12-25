@@ -103,6 +103,13 @@ pub fn parse_all(text: &str) -> (Settings, LinuxExtras) {
         Some(&1) => true,
         _ => s.key_scheme == 2,
     };
+    // `BacktickKey` decides when it is stored (docs/spec/keys-and-composition.md §4.1.5). Without it: `SymbolMenu` 1 is the symbol menu, unset follows the key
+    // scheme, and an explicit 0 is `·` under key scheme 2, where following would open the menu the user turned off.
+    s.backtick_key = s.backtick_key.or(Some(match vals.get(ws::VAL_SYMBOL_MENU) {
+        Some(&1) => 3,
+        Some(&0) if s.key_scheme == 2 => 1,
+        _ => 0,
+    }));
     // Linux default for `ShiftToggle` stays off (docs/spec/linux.md §4.1); missing or out-of-range falls back to false.
     s.shift_toggle = matches!(vals.get(VAL_SHIFT_TOGGLE), Some(&1));
     // MEM-MODE-SWITCH-1: Linux has no load-mode switch and always loads memory first (docs/spec/linux.md §4.1); an `AssetMode`
@@ -130,6 +137,10 @@ const RANGES: &[(&str, u32)] = &[
     (ws::VAL_PUNCT_LAYOUT, 3),
     (ws::VAL_CTRL_PUNCT, 1),
     (ws::VAL_SYMBOL_MENU, 1),
+    (ws::VAL_SHIFT_PUNCT, ws::SHIFT_PUNCT_MAX as u32),
+    (ws::VAL_CTRL_PUNCT_MODE, ws::CTRL_PUNCT_MODE_MAX as u32),
+    (ws::VAL_BACKTICK_KEY, ws::BACKTICK_KEY_MAX as u32),
+    (ws::VAL_SHIFT_LETTER, ws::SHIFT_LETTER_MAX as u32),
     (ws::VAL_SPACE_BEHAVIOR, ws::SPACE_BEHAVIOR_MAX as u32),
     (VAL_SHIFT_ENTER_COMMIT_ONLY, 1),
     (ws::VAL_HALF_PUNCT, 1),
@@ -146,6 +157,7 @@ const RANGES: &[(&str, u32)] = &[
     (ws::VAL_ENGLISH_KEY_ORDER, 1),
     (ws::VAL_ENGLISH_OVERWRITE, 1),
     (ws::VAL_ENGLISH_RAW_PREEDIT, 1),
+    (ws::VAL_ENGLISH_LOWER_FIRST, 1),
     (ws::VAL_SHIFT_TOGGLE, 1),
     (ws::VAL_SHIFT_SIDE, 2),
     (ws::VAL_CJK_SPACING, 1),
@@ -491,6 +503,7 @@ mod tests {
         assert!(valid(ws::VAL_PACK_ASTRO, 0) && valid(ws::VAL_PACK_ASTRO, 1) && !valid(ws::VAL_PACK_ASTRO, 2));
         assert!(valid(ws::VAL_PACK_ACGMEME, 0) && valid(ws::VAL_PACK_ACGMEME, 1) && !valid(ws::VAL_PACK_ACGMEME, 2));
         assert!(valid(ws::VAL_ENGLISH_RAW_PREEDIT, 0) && valid(ws::VAL_ENGLISH_RAW_PREEDIT, 1) && !valid(ws::VAL_ENGLISH_RAW_PREEDIT, 2));
+        assert!(valid(ws::VAL_ENGLISH_LOWER_FIRST, 0) && valid(ws::VAL_ENGLISH_LOWER_FIRST, 1) && !valid(ws::VAL_ENGLISH_LOWER_FIRST, 2));
         assert!(valid(ws::VAL_SIMPLIFIED_OUTPUT, 0) && valid(ws::VAL_SIMPLIFIED_OUTPUT, 1) && !valid(ws::VAL_SIMPLIFIED_OUTPUT, 2));
         assert!(valid(ws::VAL_SHUANGPIN_SCHEME, 0) && valid(ws::VAL_SHUANGPIN_SCHEME, 1) && valid(ws::VAL_SHUANGPIN_SCHEME, 2) && !valid(ws::VAL_SHUANGPIN_SCHEME, 3));
         assert!(valid(ws::VAL_SHUANGPIN_CUSTOM_GEN, 0) && valid(ws::VAL_SHUANGPIN_CUSTOM_GEN, 1) && valid(ws::VAL_SHUANGPIN_CUSTOM_GEN, u32::MAX));
@@ -532,6 +545,31 @@ mod tests {
         assert_eq!(se_out, "# note\nShiftEnterCommitOnly=1\r\nKeyScheme=2\n");
         assert!(parse_all(&se_out).1.shift_enter_commit_only);
         assert_eq!(apply("# note\nKeyScheme=2", &[(VAL_SHIFT_ENTER_COMMIT_ONLY, 1)]), "# note\nKeyScheme=2\nShiftEnterCommitOnly=1\n");
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: for every key scheme and stored `SymbolMenu`, the core gets what it got before `BacktickKey`; a stored
+    /// `BacktickKey` decides alone.
+    #[test]
+    fn the_backtick_reads_the_older_symbol_menu_and_comes_before_it() {
+        for scheme in 0..3u8 {
+            for menu in ["", "SymbolMenu=0\n", "SymbolMenu=1\n", "SymbolMenu=7\n"] {
+                let text = format!("KeyScheme={scheme}\n{menu}");
+                let s = parse(&text);
+                assert_eq!(s.symbol_menu_on(), s.symbol_menu, "{text:?}: the menu is on when it was");
+                // With the menu off, 0 and 1 are the same backtick under key schemes 0 and 2; under 1 the leader must stay.
+                assert!(s.backtick_key_code() == 0 || scheme == 2, "{text:?}");
+                for (key, on, code) in [(0, scheme == 2, 0), (1, false, 1), (2, false, 2), (3, true, 0)] {
+                    let s = parse(&format!("{text}BacktickKey={key}\n"));
+                    assert_eq!((s.backtick_choice(), s.symbol_menu_on(), s.backtick_key_code()), (key, on, code), "{text:?} {key}");
+                }
+                assert_eq!(parse(&format!("{text}BacktickKey=4\n")).backtick_choice(), s.backtick_choice(), "{text:?}: out of range is no value");
+            }
+            // Turned off under key scheme 2, then another scheme: the older versions gave that scheme's own backtick.
+            assert_eq!(parse(&format!("KeyScheme={scheme}\nSymbolMenu=0\n")).backtick_choice(), u8::from(scheme == 2));
+        }
+        let s = parse("CtrlPunct=0\nShiftPunct=1\nCtrlPunctMode=2\nShiftLetter=2\n");
+        assert_eq!((s.ctrl_punct_choice(), s.shift_punct, s.shift_letter), (2, 1, 2));
+        assert_eq!((parse("CtrlPunct=0\n").ctrl_punct_choice(), parse("CtrlPunct=1\n").ctrl_punct_choice()), (0, 1));
     }
 
     #[test]

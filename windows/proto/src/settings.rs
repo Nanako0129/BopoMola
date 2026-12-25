@@ -17,6 +17,20 @@ pub const VAL_LAYOUT: &str = "Layout";
 pub const VAL_PUNCT_LAYOUT: &str = "PunctLayout";
 pub const VAL_CTRL_PUNCT: &str = "CtrlPunct";
 pub const VAL_SYMBOL_MENU: &str = "SymbolMenu";
+/// The key-habit details (docs/spec/keys-and-composition.md §4.1.5): each sets one key apart from `KeyScheme`; 0 follows it.
+/// `CtrlPunctMode` and `BacktickKey` come before the older on/off values `CtrlPunct` and `SymbolMenu` when they are stored.
+pub const VAL_SHIFT_PUNCT: &str = "ShiftPunct";
+pub const VAL_CTRL_PUNCT_MODE: &str = "CtrlPunctMode";
+pub const VAL_BACKTICK_KEY: &str = "BacktickKey";
+pub const VAL_SHIFT_LETTER: &str = "ShiftLetter";
+/// 0 follow / 1 full-width (`shanjie_engine_set_shift_punct`); also the range of `ClientConfig.shift_punct`.
+pub const SHIFT_PUNCT_MAX: u8 = 1;
+/// 0 follow / 1 on / 2 off (`shanjie_engine_set_ctrl_punct`); also the range of `ClientConfig.ctrl_punct_mode`.
+pub const CTRL_PUNCT_MODE_MAX: u8 = 2;
+/// 0 follow / 1 `·` / 2 the leader / 3 the symbol menu.
+pub const BACKTICK_KEY_MAX: u8 = 3;
+/// 0 follow / 1 a letter in the composition / 2 an English run.
+pub const SHIFT_LETTER_MAX: u8 = 2;
 pub const VAL_SPACE_BEHAVIOR: &str = "SpaceBehavior";
 /// Highest valid `SpaceBehavior` (`0` open candidates / `1` commit at end + space / `2` insert space unit).
 pub const SPACE_BEHAVIOR_MAX: u8 = 2;
@@ -45,6 +59,7 @@ pub const VAL_ENGLISH_REVERSAL_GUARD: &str = "EnglishReversalGuard";
 pub const VAL_ENGLISH_KEY_ORDER: &str = "EnglishKeyOrder";
 pub const VAL_ENGLISH_OVERWRITE: &str = "EnglishOverwrite";
 pub const VAL_ENGLISH_RAW_PREEDIT: &str = "EnglishRawPreedit";
+pub const VAL_ENGLISH_LOWER_FIRST: &str = "EnglishLowerFirst";
 pub const VAL_SHIFT_TOGGLE: &str = "ShiftToggle";
 pub const VAL_SHIFT_SIDE: &str = "ShiftSide";
 pub const VAL_CJK_SPACING: &str = "CjkSpacing";
@@ -163,9 +178,17 @@ pub struct Settings {
     pub layout: u8,
     /// 0 Apple / 1 McBopomofo / 3 Pinyin-Shuangpin (default 0; 2 is Linux-only Chewing).
     pub punct_layout: u8,
-    /// Whether Mac `KeyScheme == 0` enables the 11 MS Zhuyin Ctrl full-width punctuation shortcuts (default false).
+    /// The stored `CtrlPunct`, from before `CtrlPunctMode` (default false). Read `ctrl_punct_choice`, not this.
     pub ctrl_punct: bool,
-    /// Whether plain backtick (`` ` ``) on Zhuyin layouts opens the two-level symbol menu (default false on Windows; not in `ClientConfig`).
+    /// `CtrlPunctMode` as stored; `None` when absent or out of range. Read `ctrl_punct_choice`.
+    pub ctrl_punct_mode: Option<u8>,
+    /// `BacktickKey` as stored; `None` when absent or out of range. Read `backtick_choice`, `symbol_menu_on` and `backtick_key_code`. Not in `ClientConfig`.
+    pub backtick_key: Option<u8>,
+    /// What Shift+symbol types under key scheme 1: 0 follow / 1 full-width (default 0).
+    pub shift_punct: u8,
+    /// Shift+letter in a composition: 0 follow / 1 a letter / 2 an English run (default 0). Not in `ClientConfig`.
+    pub shift_letter: u8,
+    /// The stored `SymbolMenu`, from before `BacktickKey` (default false on Windows, by key scheme on Linux). Read `symbol_menu_on`, not this.
     pub symbol_menu: bool,
     /// Zhuyin plain Space behavior (`0` open candidates / `1` commit at end + space / `2` insert space unit, default 0).
     pub space_behavior: u8,
@@ -194,6 +217,8 @@ pub struct Settings {
     pub english_key_order: bool,
     pub english_overwrite: bool,
     pub english_raw_preedit: bool,
+    /// The letter of the Shift+letter that opens an English run is lower case (docs/spec/english-mixed.md §4.8). Not in `ClientConfig`.
+    pub english_lower_first: bool,
     pub shift_toggle: bool,
     /// 0 both / 1 right / 2 left (default 0).
     pub shift_side: u8,
@@ -241,6 +266,10 @@ impl Default for Settings {
             layout: 0,
             punct_layout: 0,
             ctrl_punct: false,
+            ctrl_punct_mode: None,
+            backtick_key: None,
+            shift_punct: 0,
+            shift_letter: 0,
             symbol_menu: false,
             space_behavior: 0,
             shift_enter_commit_only: false,
@@ -259,6 +288,7 @@ impl Default for Settings {
             english_key_order: true,
             english_overwrite: false,
             english_raw_preedit: false,
+            english_lower_first: false,
             shift_toggle: true,
             shift_side: 0,
             cjk_spacing: false,
@@ -291,6 +321,18 @@ pub fn clamp_bool(v: Option<u32>, default: bool) -> bool {
         Some(1) => true,
         _ => default,
     }
+}
+
+/// `v` when it is a value up to `max`.
+pub fn stored_enum(v: Option<u32>, max: u8) -> Option<u8> {
+    v.and_then(|x| u8::try_from(x).ok()).filter(|x| *x <= max)
+}
+
+/// Whether the everyday full-width marks can all be typed (docs/spec/keys-and-composition.md §4.1.5): under key scheme 1 in the Zhuyin layouts that takes
+/// the Ctrl keys or the backtick leader. The settings pages refuse a choice that leaves neither, and `Settings::backtick_in_force` does not act on one
+/// that another way stored (the layout in the language bar's menu, the key scheme in fcitx5's). The symbol menu does not count.
+pub fn marks_reachable(key_scheme: u8, layout: u8, ctrl_punct_choice: u8, backtick_choice: u8) -> bool {
+    key_scheme != 1 || layout > 1 || ctrl_punct_choice != 2 || matches!(backtick_choice, 0 | 2)
 }
 
 pub fn clamp_enum(v: Option<u32>, max: u8, default: u8) -> u8 {
@@ -410,6 +452,50 @@ pub const fn update_auto_check(rc: u32, data: u32) -> bool {
 }
 
 impl Settings {
+    /// Rule 1m's 11 Ctrl keys: 0 follow the key scheme / 1 on / 2 off (`shanjie_engine_set_ctrl_punct`). Without `CtrlPunctMode`, `CtrlPunct` 1 is on and 0
+    /// follows: key scheme 1 had the keys whatever `CtrlPunct` said.
+    pub fn ctrl_punct_choice(&self) -> u8 {
+        self.ctrl_punct_mode.unwrap_or(u8::from(self.ctrl_punct)).min(CTRL_PUNCT_MODE_MAX)
+    }
+
+    /// The backtick as the settings pages show it, `BacktickKey`'s values. Without one, `SymbolMenu` 1 is the symbol menu and anything else follows.
+    pub fn backtick_choice(&self) -> u8 {
+        self.backtick_key.unwrap_or(if self.symbol_menu { 3 } else { 0 }).min(BACKTICK_KEY_MAX)
+    }
+
+    /// The backtick as it acts: `backtick_choice`, or following the key scheme where that choice would leave the everyday marks without a key
+    /// (`marks_reachable`). The stored choice stays, and acts again once the layout, the key scheme or the Ctrl keys allow it.
+    fn backtick_in_force(&self) -> u8 {
+        let choice = self.backtick_choice();
+        if marks_reachable(self.key_scheme, self.layout, self.ctrl_punct_choice(), choice) { choice } else { 0 }
+    }
+
+    /// Whether the core's symbol menu is on (`shanjie_engine_set_symbol_menu`): chosen, or followed under key scheme 2.
+    pub fn symbol_menu_on(&self) -> bool {
+        match self.backtick_in_force() {
+            0 => self.key_scheme == 2,
+            c => c == 3,
+        }
+    }
+
+    /// `shanjie_engine_set_backtick_key`'s value: what the backtick does where the symbol menu is off.
+    pub fn backtick_key_code(&self) -> u8 {
+        match self.backtick_in_force() {
+            c @ (1 | 2) => c,
+            _ => 0,
+        }
+    }
+
+    /// The values to store for a `CtrlPunctMode` choice: `CtrlPunct` too, for a version from before it.
+    pub fn ctrl_punct_writes(choice: u8) -> [(&'static str, u32); 2] {
+        [(VAL_CTRL_PUNCT_MODE, u32::from(choice)), (VAL_CTRL_PUNCT, u32::from(choice == 1))]
+    }
+
+    /// The values to store for a `BacktickKey` choice under `key_scheme`: `SymbolMenu` too, for a version from before it.
+    pub fn backtick_writes(choice: u8, key_scheme: u8) -> [(&'static str, u32); 2] {
+        [(VAL_BACKTICK_KEY, u32::from(choice)), (VAL_SYMBOL_MENU, u32::from(choice == 3 || (choice == 0 && key_scheme == 2)))]
+    }
+
     /// The built-in scheme a non-custom setting selects (`1` GB, anything else Microsoft): the fail-closed fallback when the custom
     /// scheme cannot be read or loaded is always Microsoft (`0`).
     pub fn shuangpin_builtin(&self) -> u32 {
@@ -445,6 +531,10 @@ impl Settings {
             layout: clamp_enum(get(VAL_LAYOUT), 3, def.layout),
             punct_layout: clamp_win_punct_layout(get(VAL_PUNCT_LAYOUT), def.punct_layout),
             ctrl_punct: clamp_bool(get(VAL_CTRL_PUNCT), def.ctrl_punct),
+            ctrl_punct_mode: stored_enum(get(VAL_CTRL_PUNCT_MODE), CTRL_PUNCT_MODE_MAX),
+            backtick_key: stored_enum(get(VAL_BACKTICK_KEY), BACKTICK_KEY_MAX),
+            shift_punct: clamp_enum(get(VAL_SHIFT_PUNCT), SHIFT_PUNCT_MAX, def.shift_punct),
+            shift_letter: clamp_enum(get(VAL_SHIFT_LETTER), SHIFT_LETTER_MAX, def.shift_letter),
             symbol_menu: clamp_bool(get(VAL_SYMBOL_MENU), def.symbol_menu),
             space_behavior: clamp_enum(get(VAL_SPACE_BEHAVIOR), SPACE_BEHAVIOR_MAX, def.space_behavior),
             shift_enter_commit_only: clamp_bool(get(VAL_SHIFT_ENTER_COMMIT_ONLY), def.shift_enter_commit_only),
@@ -463,6 +553,7 @@ impl Settings {
             english_key_order: clamp_bool(get(VAL_ENGLISH_KEY_ORDER), def.english_key_order),
             english_overwrite: clamp_bool(get(VAL_ENGLISH_OVERWRITE), def.english_overwrite),
             english_raw_preedit: clamp_bool(get(VAL_ENGLISH_RAW_PREEDIT), def.english_raw_preedit),
+            english_lower_first: clamp_bool(get(VAL_ENGLISH_LOWER_FIRST), def.english_lower_first),
             shift_toggle: clamp_bool(get(VAL_SHIFT_TOGGLE), def.shift_toggle),
             shift_side: clamp_enum(get(VAL_SHIFT_SIDE), 2, def.shift_side),
             cjk_spacing: clamp_bool(get(VAL_CJK_SPACING), def.cjk_spacing),
@@ -557,9 +648,11 @@ impl Settings {
             app_chat_state: crate::APP_CHAT_HIDDEN,
             update_avail: (0, 0, 0),
             candidate_size: self.candidate_size.min(CANDIDATE_SIZE_MAX),
-            ctrl_punct: self.ctrl_punct,
+            ctrl_punct: self.ctrl_punct_choice() == 1,
             space_behavior: self.space_behavior.min(SPACE_BEHAVIOR_MAX),
             simplified_output: self.simplified_output,
+            shift_punct: self.shift_punct.min(SHIFT_PUNCT_MAX),
+            ctrl_punct_mode: self.ctrl_punct_choice(),
         }
     }
 
@@ -615,6 +708,7 @@ mod tests {
         assert!(s.english_key_order);
         assert!(!s.english_overwrite);
         assert!(!s.english_raw_preedit);
+        assert!(!s.english_lower_first);
         assert!(s.shift_toggle);
         assert_eq!(s.shift_side, 0);
         assert!(!s.cjk_spacing);
@@ -871,6 +965,17 @@ mod tests {
     }
 
     #[test]
+    fn english_lower_first_parses_clamps_and_does_not_affect_client_config() {
+        let def = Settings::default();
+        assert!(!Settings::from_lookup(|_| None, std::iter::empty()).english_lower_first);
+        for (raw, want) in [(0u32, false), (1, true), (2, false), (u32::MAX, false)] {
+            let s = Settings::from_lookup(|k| (k == VAL_ENGLISH_LOWER_FIRST).then_some(raw), std::iter::empty());
+            assert_eq!(s.english_lower_first, want, "raw={raw}");
+            assert!(!s.affects_client_config(&def) && !s.affects_w1_engine_setter(&def) && !s.affects_w1_packs(&def));
+        }
+    }
+
+    #[test]
     fn candidate_size_parses_clamps_projects_and_affects_client_config() {
         let def = Settings::default();
         assert_eq!(def.candidate_size, 0);
@@ -1061,6 +1166,62 @@ mod tests {
         assert!(String::from_utf16(&[0x61, 0xD800, 0x62]).ok().and_then(|s| sanitize_shuangpin_custom_name(&s)).is_none());
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.5: without the new values nothing a user has changes; a stored one decides alone; what is written for an
+    /// earlier version is what it does there.
+    #[test]
+    fn the_key_habit_details_read_the_older_values_and_come_before_them() {
+        let of = |vals: &[(&str, u32)]| Settings::from_lookup(|k| vals.iter().find(|(n, _)| *n == k).map(|v| v.1), std::iter::empty());
+        let got = |s: &Settings| (s.ctrl_punct_choice(), s.symbol_menu_on(), s.backtick_key_code(), s.shift_punct, s.shift_letter);
+        for scheme in [0u32, 1] {
+            let old = |vals: &[(&str, u32)]| got(&of(&[&[(VAL_KEY_SCHEME, scheme)][..], vals].concat()));
+            assert_eq!(old(&[]), (0, false, 0, 0, 0));
+            assert_eq!(old(&[(VAL_CTRL_PUNCT, 0), (VAL_SYMBOL_MENU, 0)]), (0, false, 0, 0, 0), "CtrlPunct 0 is not off: key scheme 1 has the keys");
+            assert_eq!(old(&[(VAL_CTRL_PUNCT, 1), (VAL_SYMBOL_MENU, 1)]), (1, true, 0, 0, 0));
+            for older in [&[][..], &[(VAL_CTRL_PUNCT, 0), (VAL_SYMBOL_MENU, 0)], &[(VAL_CTRL_PUNCT, 1), (VAL_SYMBOL_MENU, 1)]] {
+                for (mode, want) in [(0, 0), (1, 1), (2, 2)] {
+                    assert_eq!(old(&[older, &[(VAL_CTRL_PUNCT_MODE, mode)]].concat()).0, want, "CtrlPunctMode {mode} decides alone");
+                }
+                for (key, menu, code) in [(0, false, 0), (1, false, 1), (2, false, 2), (3, true, 0)] {
+                    let g = old(&[older, &[(VAL_BACKTICK_KEY, key)]].concat());
+                    assert_eq!((g.1, g.2), (menu, code), "BacktickKey {key} decides alone");
+                }
+                let bad = &[(VAL_CTRL_PUNCT_MODE, 3), (VAL_BACKTICK_KEY, 4), (VAL_SHIFT_PUNCT, 2), (VAL_SHIFT_LETTER, u32::MAX)];
+                assert_eq!(old(&[older, bad].concat()), old(older), "a value out of range is no value");
+            }
+            for choice in 0..=CTRL_PUNCT_MODE_MAX {
+                let writes = Settings::ctrl_punct_writes(choice);
+                assert_eq!(of(&writes).ctrl_punct_choice(), choice);
+                assert_eq!(of(&writes[1..]).ctrl_punct_choice() == 1, choice == 1, "an earlier version has it on or as its key scheme says");
+            }
+            for choice in 0..=BACKTICK_KEY_MAX {
+                let writes = Settings::backtick_writes(choice, scheme as u8);
+                assert_eq!(of(&writes).backtick_choice(), choice);
+                assert_eq!(of(&writes[1..]).symbol_menu_on(), choice == 3);
+            }
+        }
+        assert_eq!(got(&of(&[(VAL_SHIFT_PUNCT, 1), (VAL_SHIFT_LETTER, 2)])), (0, false, 0, 1, 2));
+        // What a DLL decides by is on the wire; the other two act where it takes every key anyway.
+        for (vals, wire) in [
+            (&[][..], (0, 0, false)),
+            (&[(VAL_CTRL_PUNCT, 1)], (0, 1, true)),
+            (&[(VAL_CTRL_PUNCT, 1), (VAL_CTRL_PUNCT_MODE, 2)], (0, 2, false)),
+            (&[(VAL_CTRL_PUNCT_MODE, 1), (VAL_SHIFT_PUNCT, 1)], (1, 1, true)),
+            (&[(VAL_BACKTICK_KEY, 2), (VAL_SHIFT_LETTER, 1)], (0, 0, false)),
+        ] {
+            let c = of(vals).to_client_config(1, 0, 0);
+            assert_eq!((c.shift_punct, c.ctrl_punct_mode, c.ctrl_punct), wire, "{vals:?}");
+            assert_eq!(of(vals).affects_client_config(&Settings::default()), wire != (0, 0, false));
+        }
+        for (scheme, layout, ctrl, backtick, want) in [(1, 0, 2, 1, false), (1, 1, 2, 3, false), (1, 0, 2, 0, true), (1, 0, 2, 2, true), (1, 0, 0, 1, true), (1, 0, 1, 3, true), (1, 2, 2, 1, true), (0, 0, 2, 1, true), (2, 0, 2, 1, true)] {
+            assert_eq!(marks_reachable(scheme, layout, ctrl, backtick), want, "{scheme} {layout} {ctrl} {backtick}");
+            // Stored all the same (the layout or the key scheme changed elsewhere), the backtick follows the key scheme, and the choice stays.
+            let s = Settings { key_scheme: scheme, layout, ctrl_punct_mode: Some(ctrl), backtick_key: Some(backtick), ..Settings::default() };
+            let acts = if want { backtick } else { 0 };
+            assert_eq!((s.symbol_menu_on(), s.backtick_key_code()), (acts == 3 || (acts == 0 && scheme == 2), if acts == 3 { 0 } else { acts }));
+            assert_eq!(s.backtick_choice(), backtick);
+        }
+    }
+
     #[test]
     fn ctrl_punct_and_space_behavior_parse_clamp_and_project_to_client_config() {
         let def = Settings::default();
@@ -1083,7 +1244,7 @@ mod tests {
             m.insert(VAL_SYMBOL_MENU, raw);
             let s = Settings::from_lookup(|k| m.get(k).copied(), std::iter::empty());
             assert_eq!(s.symbol_menu, want, "symbol_menu raw={raw}");
-            assert!(!s.affects_client_config(&def), "symbol_menu is not in ClientConfig (PROTO stays 18)");
+            assert!(!s.affects_client_config(&def), "symbol_menu is not in ClientConfig (no field of the wire)");
         }
 
         for raw in 0u32..=u32::from(SPACE_BEHAVIOR_MAX) {
