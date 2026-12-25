@@ -141,7 +141,7 @@
 - 新引擎的狀態和 `new_packs` ＋ 三個 `load_*` 都成功之後相同：設定都是核心預設值，選字記憶沒有開檔；殼照現在把每一個設定重送一遍。輸出（解碼、候選、預測）和同一個遮罩從檔案建的引擎逐鍵相同（`core/tests/engine_share.rs`）。
 - 所有權：`share` 交出的每個 handle 由呼叫端恰好 `shanjie_shared_free` 一次。同一個 handle 可以給好幾次 `new_shared` 用，一次一個呼叫。`shared_free` 只能在用它的每一個 `new_shared` 都返回之後呼叫。
 - 未定義行為（不做執行期檢查，和 §5.3 同一種寫法）：`new_shared` 還在進行時釋放它用的 handle、同一個 handle 釋放兩次、釋放之後再拿去 `new_shared`、釋放不是 `shanjie_engine_share` 交出的指標。
-- 裡面沒有使用者原文、前文、組字、選字記憶或候選文字；只有模型、表與資料目錄的路徑（內含 `Arc<TinyLm>` 持有 `docs/spec/privacy.md` §5.2 所列兩份可重用 `f32` 推論緩衝區 `scratch` 與 `pred_scratch`，以及僅存靜態模型權重的 `weight_scratch`）。路徑不寫進任何紀錄。
+- 除了會意模型的推論緩衝區，裡面沒有使用者原文、前文、組字、選字記憶或候選文字；只有模型、表與資料目錄的路徑。`Arc<TinyLm>` 持有兩份可重用的推論緩衝區 `scratch` 與 `pred_scratch`，除了 `f32` 中間值，還跨鍵留著前文與候選的 token ID（`pred_scratch` 的前綴快取；非 Apple 平台 `scratch` 的字首樹），照原文等級對待，清除時機與殘留見 `docs/spec/privacy.md` §5.2；`weight_scratch` 只存靜態模型權重。路徑不寫進任何紀錄。
 - Rust API 同名：`Engine::share()`、`Engine::new_shared()`。評測 CLI 與重播不用它們。
 
 ### 5.5 預測列工作
