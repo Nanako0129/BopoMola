@@ -843,6 +843,43 @@ fn a_toggle_the_engine_refuses_starts_the_cooldown() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// A toggle without an answer is one of the two timeouts in a row that open the breaker.
+#[test]
+fn a_toggle_with_no_answer_counts_toward_the_breaker() {
+    const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);
+    let d = tmp("toggle-timeout");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let (seq, _) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
+        let config = ClientConfig { shift_toggle: true, shift_side: 0, ..ClientConfig::default() };
+        send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            if matches!(m, ClientMsg::Key { .. }) {
+                send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+            }
+        }
+        // Still listening, and answering nothing: the next connection lands in the backlog.
+        l
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(x.composing() && !c.blocked(), "premise");
+    let _ = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, false, 0, b"kate");
+    let (flags, _) = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, true, 0, b"kate");
+    assert!(flags & addon::MODE != 0 && flags & addon::END != 0 && !c.connected() && !c.blocked(), "one timeout");
+    let _l = server.join().unwrap();
+    // Back to Zhuyin, so that the next key asks the engine again.
+    let _ = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, false, 0, b"kate");
+    let _ = c.key(&mut x, SHIFT_R.0, SHIFT_R.1, 0, true, 0, b"kate");
+    let _ = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    assert!(c.blocked(), "the second one in a row");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn cjk_spacing_disabled_leaves_commits_and_english_keys_verbatim() {
     const SHIFT_R: (u32, u32) = (0xffe2, 54 + 8);

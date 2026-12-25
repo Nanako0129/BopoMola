@@ -418,8 +418,8 @@ fn no_text_is_lost_whatever_changes_in_between() {
     }
 }
 
-/// Text a settings call sent waits for the owner's next answer whose text the client writes, and no longer than the owner stays: a client that lets
-/// go keeps the composition it shows, which still has that text. The Windows client writes no text from the answer to a change of width, nor from a
+/// Text a settings call sent waits for the owner's next answer whose text the client writes, and no longer than the owner stays: the Windows client
+/// then keeps the composition it shows, which still has that text. The Windows client writes no text from the answer to a change of width, nor from a
 /// page turn that did nothing (tip.rs): text in one of those is lost, so it stays for the key after it.
 #[test]
 fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at_all() {
