@@ -1431,6 +1431,21 @@ def ibus_ctrl_socket_steps(c):
     check("ibus.sock exists with mode 0700", os.path.exists(ctrl_sock) and mode(ctrl_sock) == 0o700,
           repr((os.path.exists(ctrl_sock), oct(mode(ctrl_sock)) if os.path.exists(ctrl_sock) else None)))
 
+    # The protocols the Windows host takes from released DLLs are refused here: Refuse 1 in this version's own, then the end.
+    for old in (12, 17, 18):
+        s = connect_ctrl(ctrl_sock)
+        try:
+            f = hello(3)
+            s.sendall(f[:4] + struct.pack("<H", old) + f[6:])
+            try:
+                head = struct.unpack("<IHHQ", recv_exact(s, 16))
+                got = (head, struct.unpack("<I", recv_exact(s, 4))[0], closed_without_answer(s))
+            except (EOFError, OSError) as why:
+                got = repr(why)
+            check(f"ibus.sock refuses protocol {old}", got == ((20, proto, 0x82, 3), 1, True), repr(got))
+        finally:
+            s.close()
+
     # Key and GetConfig on ibus.sock are silently dropped after Hello.
     for label, payload in [
         ("Key", frame(T_KEY, 2, struct.pack("<QIIIBI", 1, 1, ord("h"), 0, 1, 0))),

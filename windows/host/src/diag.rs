@@ -8,6 +8,7 @@
 
 use shanjie_win_proto as proto;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -189,6 +190,15 @@ fn format_opencc_load_failed(ms: u64) -> String {
 pub fn record_opencc_load_failed() {
     let ms = uptime_ms();
     lock().push_other(format_opencc_load_failed(ms));
+}
+
+/// Records an answer a connection of protocol `proto` could not take, which ended the connection (`conn::send`): the version and how many there were since
+/// the host started, nothing of the answer (R2-safe).
+pub fn record_unsendable(proto: u16) {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let ms = uptime_ms();
+    lock().push_other(format!("t={ms} event=answer_not_sent proto={proto} count={n}"));
 }
 
 /// Records a host-observed `T_SET_ASCII` toggle event (never records `interrupted` or typed text).

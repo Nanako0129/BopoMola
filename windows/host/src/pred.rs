@@ -8,7 +8,11 @@ use crate::guard;
 use crate::rerank::{Owner, Slots};
 use crate::startup::{exit, EXIT_POISONED, EXIT_PRED};
 use crate::timing;
-use shanjie_core::ffi::{self as core_ffi, ShanjiePredJob};
+#[cfg(test)]
+use crate::core_watch as core_ffi;
+#[cfg(not(test))]
+use shanjie_core::ffi as core_ffi;
+use shanjie_core::ffi::ShanjiePredJob;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex, MutexGuard};

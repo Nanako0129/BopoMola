@@ -65,6 +65,10 @@ pub const REAP_FOR_MS: u64 = 2_000;
 /// The breaker and the cool-down of the Windows client.
 const BREAKER_MS: u64 = 10_000;
 const COOLDOWN_MS: u64 = 60_000;
+/// How long after `Refuse { 1 }` the same socket is tried again. An engine restarts its idle clock at every connection, a refused one
+/// too, so this must stay longer than the engine's `IDLE_EXIT` (600 s) plus one `STALE_CHECK` (30 s), or the retries would keep the old
+/// engine alive. An engine that ended by itself has removed its socket, which is noticed at the next key; this is for one that was killed.
+const PROTO_RETRY_MS: u64 = 660_000;
 
 /// fcitx5 `CapabilityFlag::Password` and `CapabilityFlag::Sensitive` (fcitx-utils `capabilityflags.h`; `Sensitive` is not in the
 /// 5.0.14 header, the bit is the same).
@@ -308,8 +312,18 @@ struct Breaker {
     timeouts: u32,
     breaker_until: u64,
     cooldown_until: u64,
-    /// `Refuse { 1 }`: an engine of another protocol version, until fcitx5 restarts.
-    permanent: bool,
+    /// The socket file as it was just before the last connect.
+    sock: Option<sys::SockId>,
+    /// `Refuse { 1 }`: an engine of another protocol version.
+    refused: Option<ProtoRefusal>,
+}
+
+/// An engine refused this client's protocol version: the one an upgrade left running, or the newer one when fcitx5 itself was not restarted.
+/// It cannot change its mind, so nothing connects to it while its socket is there ([`PROTO_RETRY_MS`] at most).
+struct ProtoRefusal {
+    /// The socket file that led to it. `None` (no file was seen just before the connect): not held against any.
+    sock: Option<sys::SockId>,
+    until: u64,
 }
 
 struct Conn {
@@ -431,7 +445,9 @@ impl ClientPort for Port<'_> {
     fn on_refused(&mut self, m: &ServerMsg) {
         self.br.timeouts = 0;
         match m {
-            ServerMsg::Refuse { reason: proto::REFUSE_PROTO } => self.br.permanent = true,
+            ServerMsg::Refuse { reason: proto::REFUSE_PROTO } => {
+                self.br.refused = Some(ProtoRefusal { sock: self.br.sock, until: self.now() + PROTO_RETRY_MS });
+            }
             ServerMsg::Refuse { reason: proto::REFUSE_CLIENT } => self.br.cooldown_until = self.now() + COOLDOWN_MS,
             // NotReady, Busy, a limit or an unknown code: this key passes; the next one connects again.
             _ => {}
@@ -1057,10 +1073,17 @@ impl Client {
         self.base.elapsed().as_millis() as u64
     }
 
-    /// Every key passes through: the breaker, `Refuse { 1 }` or the `Refuse { 3 }` cool-down.
+    /// Every key passes through: the breaker, the engine that answered `Refuse { 1 }` or the `Refuse { 3 }` cool-down.
     pub fn blocked(&self) -> bool {
         let now = self.now();
-        self.br.permanent || now < self.br.breaker_until || now < self.br.cooldown_until
+        now < self.br.breaker_until || now < self.br.cooldown_until || self.refused_by_this_engine(now)
+    }
+
+    /// The socket file is still the one whose engine answered `Refuse { 1 }`. Only looks at the file: a connect would restart that
+    /// engine's idle clock. One `lstat` a call, and only after such a refusal.
+    fn refused_by_this_engine(&self, now: u64) -> bool {
+        let Some(r) = &self.br.refused else { return false };
+        now < r.until && r.sock.is_some() && self.path.as_deref().and_then(sys::sock_id) == r.sock
     }
 
     pub fn connected(&self) -> bool {
@@ -1131,6 +1154,8 @@ impl Client {
         }
         let Some(path) = self.path.clone() else { return false };
         let base = self.base;
+        // Before the connect: if the socket is replaced in between, a refusal is held against the file that is gone, and the next key tries again.
+        self.br.sock = sys::sock_id(&path);
         let fd = match sys::connect(&path, || base.elapsed().as_millis() as u64, hard_ms) {
             sys::Connect::Ok(fd) => fd,
             sys::Connect::Absent => {
@@ -1169,6 +1194,7 @@ impl Client {
             }
         };
         self.sync_engine_config(welcome_cfg);
+        self.br.refused = None;
         // The first one, if it is a socket; the others are closed here.
         let bell = fds.into_iter().next().filter(sys::is_socket);
         self.conn = Some(Conn { fd, bell, core, last_app: None, pending_key_ctx: None, fw_ctxs: HashSet::new() });
@@ -3368,6 +3394,30 @@ mod tests {
         std::fs::remove_dir_all(&xdg).unwrap();
     }
 
+    /// A refusal holds for the socket file that led to it: not for another file, not for none, not past `PROTO_RETRY_MS` (a killed engine
+    /// leaves its file behind), and not when no file was seen before the connect.
+    #[test]
+    fn a_protocol_refusal_is_held_against_one_socket_file_and_not_for_ever() {
+        use std::os::unix::net::UnixListener;
+        let xdg = temp_xdg("proto-refusal");
+        let path = xdg.join("engine.sock");
+        let mut c = client_with_sock_and_xdg(&path, PathBuf::from("/nonexistent"), false, &xdg);
+        let old = UnixListener::bind(&path).unwrap();
+        let sock = sys::sock_id(&path);
+        assert!(sock.is_some() && sock == sys::sock_id(&path));
+        c.br.refused = Some(ProtoRefusal { sock, until: PROTO_RETRY_MS });
+        assert!(c.blocked());
+        assert!(c.refused_by_this_engine(PROTO_RETRY_MS - 1) && !c.refused_by_this_engine(PROTO_RETRY_MS), "the same file is tried again in the end");
+        std::fs::remove_file(&path).unwrap();
+        assert!(!c.blocked(), "no file");
+        let _new = UnixListener::bind(&path).unwrap();
+        assert!(sys::sock_id(&path) != sock && !c.blocked(), "another file");
+        c.br.refused = Some(ProtoRefusal { sock: None, until: PROTO_RETRY_MS });
+        assert!(!c.blocked(), "no file was seen before the connect");
+        drop((old, c));
+        std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
     #[test]
     fn sec4_english_blocked_or_pending_and_unsynced_config_gen_fail_closed() {
         use std::os::unix::net::UnixListener;
@@ -3379,16 +3429,16 @@ mod tests {
         c1.focus_in(&mut ctx1, b"kate");
         ctx1.ascii = true;
 
-        // Permanent breaker blocks injection.
+        // A blocked client blocks injection.
         ctx1.last_char_kind = LastCharKind::Han;
-        c1.br.permanent = true;
+        c1.br.cooldown_until = u64::MAX;
         let (f_b, o_b) = c1.key(&mut ctx1, A_SYM, A_CODE, 0, false, 0, b"kate");
         assert_eq!(f_b, PASS);
         assert!(o_b.is_none());
         assert_eq!(ctx1.last_char_kind, LastCharKind::Unknown);
 
         // PendingKey in poller blocks injection.
-        c1.br.permanent = false;
+        c1.br.cooldown_until = 0;
         ctx1.last_char_kind = LastCharKind::Han;
         ctx1.poller.enter_pending_key(c1.now());
         let (f_p, o_p) = c1.key(&mut ctx1, A_SYM, A_CODE, 0, false, 0, b"kate");
