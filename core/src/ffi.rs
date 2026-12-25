@@ -1892,10 +1892,15 @@ struct OwnedUserWords {
 
 impl Drop for OwnedUserWords {
     fn drop(&mut self) {
-        wipe(&mut self.text);
-        #[cfg(test)]
-        tests::freed(&self.text);
+        wipe_text(&mut self.text);
     }
+}
+
+/// Zeroes text of the user before its memory is given back.
+fn wipe_text(text: &mut [u8]) {
+    wipe(text);
+    #[cfg(test)]
+    tests::freed(text);
 }
 
 /// Zeroes the bytes; a plain write to memory that is freed next could be left out by the compiler.
@@ -1922,6 +1927,10 @@ fn user_words_to_c(p: UserWordsPage) -> Option<*mut ShanjieUserWords> {
             start
         };
         at.push((put(&i.reading), put(&i.word), u32::from(i.unfinished)));
+    }
+    // The core made these for this page alone.
+    for s in p.items.into_iter().flat_map(|i| [i.reading, i.word]) {
+        wipe_text(&mut s.into_bytes());
     }
     // SAFETY: each offset is inside `text`, which is not touched any more before it is wiped.
     let string = |at: usize| unsafe { text.as_ptr().add(at) }.cast::<c_char>();
@@ -2633,7 +2642,7 @@ mod tests {
 
     /// What the strings of a list hold when their memory is given back.
     pub(super) fn freed(text: &[u8]) {
-        FREED.set(text.to_vec());
+        FREED.with_borrow_mut(|f| f.extend_from_slice(text));
     }
 
     fn is_child(name: &str) -> bool {
@@ -4126,8 +4135,28 @@ mod tests {
             assert_eq!(open_user_words(e, &store), SHANJIE_UNAVAILABLE);
             assert_eq!(page(e, 0, 1).1, [2, reason, 0, 0, 1]);
         }
+        // The file has a second name.
+        std::fs::hard_link(store.join(crate::user_store::FILE), store.join("second")).unwrap();
+        assert_eq!(open_user_words(e, &store), SHANJIE_UNAVAILABLE);
+        assert_eq!(page(e, 0, 1).1, [2, 1, 0, 0, 1]);
+        // The directory cannot be one.
+        assert_eq!(open_user_words(e, &store.join("second")), SHANJIE_UNAVAILABLE);
+        assert_eq!(page(e, 0, 1).1, [2, 5, 0, 0, 0]);
         unsafe { shanjie_engine_free(e) };
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every reason, also the one no test can bring about without a second account.
+    #[test]
+    fn why_the_words_are_not_available() {
+        let reasons = [None, Some(Why::Link), Some(Why::Owner), Some(Why::Newer), Some(Why::CorruptKept), Some(Why::Io), Some(Why::Broken)];
+        for (n, why) in reasons.into_iter().enumerate() {
+            let p = user_words_to_c(UserWordsPage { open: true, why, version: 1, total: 0, unreadable: 0, has_corrupt: false, items: Vec::new() }).unwrap();
+            // SAFETY: test-only read of a live list, freed once.
+            let seen = unsafe { ((*p).state, (*p).reason) };
+            unsafe { shanjie_user_words_free(p) };
+            assert_eq!(seen, (if n == 0 { 1 } else { 2 }, n as u32));
+        }
     }
 
     #[test]
@@ -4139,8 +4168,9 @@ mod tests {
         assert_eq!(open_user_words(e, &store), SHANJIE_OK);
         assert_eq!((add_word(e, c"閱心"), add_word(e, c"悅心")), (SHANJIE_OK, SHANJIE_OK));
         assert_eq!(page(e, 0, 9).2.len(), 2);
-        let size = 2 * ("ㄩㄝˋ ㄒㄧㄣ".len() + "閱心".len() + 2);
-        assert_eq!(FREED.take(), vec![0; size]);
+        // The page of the caller, each string with its NUL, and what the core made it from.
+        let size = "ㄩㄝˋ ㄒㄧㄣ".len() + "閱心".len();
+        assert_eq!(FREED.take(), vec![0; 2 * (size + 2) + 2 * size]);
         unsafe { shanjie_engine_free(e) };
         std::fs::remove_dir_all(dir).unwrap();
     }
