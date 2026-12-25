@@ -199,7 +199,7 @@
 1. 正式 ID 組建（`BUNDLE_ID=com.nyanako.inputmethod.shanjie`），只建置；`container-migration.plist` 的 `Move` 恰為 `${ApplicationSupport}/shanjie`。
 2. 沒有移轉清單的拋棄式組建（`…ci-nomanifest`），只建置。
 3. `check-app.sh` 在 `CI` 未設定時拒絕執行正式 ID 的組建，且不得建立正式 container；`SKIP_RUN=1` 時通過第 2、3 項檢查。
-4. 第一批沙盒啟動：容器移轉測試（`scripts/test-sandbox-migration.sh`，有沒有清單的兩種情況），逾時 10 分鐘（容器讀取若觸發系統隱私詢問會卡住）；並確認 CI 未設定或家目錄是暫存目錄時，這個測試拒絕執行且不寫入該目錄。
+4. 第一批沙盒啟動：容器移轉測試（`scripts/test-sandbox-migration.sh`，有沒有清單的兩種情況），逾時 10 分鐘（容器讀取若觸發系統隱私詢問會卡住）；並確認 CI 未設定、家目錄是暫存目錄、self-hosted 但沒有 `SHANJIE_EPHEMERAL_RUNNER=1`，或 self-hosted 但 `kern.hv_vmm_present` 不是 `1`（用假的 `sysctl` 回答 `0` 與不回答）時，這個測試拒絕執行且不寫入該目錄。
 5. 發版關卡腳本對假 `gh` 的測試（`scripts/test-check-ci-gate.sh`，§5.3）；接著是分片腳本的測試（`scripts/test-ci-shard.sh`，§3.1）。
 6. 關於頁模型清單的檢查（`scripts/test-check-models.sh`）。
 7. 安裝腳本在暫存家目錄與假 App 下的檔案處理（`scripts/test-install-ime.sh`；不可能註冊任何東西）。
@@ -345,7 +345,7 @@
 | `make bundle` ＋ `scripts/check-app.sh` | 不帶參數時組出開發版 `build/善解（開發版）.app`；`make bundle BUNDLE_ID=com.nyanako.inputmethod.shanjie` 組出正式版 `build/善解輸入法.app`（多一份 `container-migration.plist`）。兩者都用 ad-hoc 簽章，輸入法本體帶 App 沙盒的四個 entitlements，`Contents/Helpers` 各帶 `善解更新.app` 與沒有 entitlements 的 `善解輸入法`。要檢查的 ID 由 `EXPECTED_BUNDLE_ID` 給（沒給時是正式 ID）；`SKIP_RUN=1` 只做 check 2、3、不執行 bundle；`CI` 以外遇到正式 ID 時 check 6 拒絕執行 |
 | `scripts/check-entitlements.sh <app>` | entitlements 經 `plutil` 正規化後必須整份等於四個鍵：`app-sandbox`、`network.client`、`files.user-selected.read-only`、mach-register `[<ID>_Connection]`（也要等於 `InputMethodConnectionName`）；`Contents/Helpers/善解設定.app` 的必須整份等於 `app-sandbox`、`inherit` 兩個鍵。`check-app.sh` check 3 呼叫它；`release.yml` 的 `verify()` 有同一套比對的副本。只讀，不執行 bundle |
 | `scripts/test-sandbox-mutations.sh [app]` | 正式 ID 組建的 41 份複本各改一處，各自要讓 `check-entitlements.sh` 或 `check-app.sh`（`SKIP_RUN=1`）照預期失敗或通過；複本放在暫存目錄，從不執行 |
-| `scripts/test-sandbox-migration.sh`（只在 CI） | 沒有清單的組建不搬資料、正式 ID 的組建把學習資料與偏好設定搬進 container、只搬一次。`CI` 不是 `true`、`HOME` 不是帳號的家目錄、或資料已經存在時拒絕，什麼都不寫、不啟動。**不要在自己的機器上跑**：成功時學習資料就在正式版的 container 裡了 |
+| `scripts/test-sandbox-migration.sh`（只在 CI） | 沒有清單的組建不搬資料、正式 ID 的組建把學習資料與偏好設定搬進 container、只搬一次。`CI` 不是 `true`、self-hosted runner 不是一次性的虛擬機、`HOME` 不是帳號的家目錄、或資料已經存在時拒絕，什麼都不寫、不啟動。**不要在自己的機器上跑**：成功時學習資料就在正式版的 container 裡了 |
 | `scripts/test-render-cask.sh` | `render-cask.sh`：正常參數只改 cask 範本的 `version`、`sha256` 兩行；參數格式不對、範本缺行或重複、範本不存在時一律 exit 1 且沒有輸出；用 Homebrew 的載入器確認 cask 的 `postflight_steps` 剛好有一個 `match: :full` 的 `terminate_process`，再用 `pgrep -f` 比對替身行程 |
 | Homebrew cask 樣式 | 指令照 `ci.yml` 的「Homebrew cask」步驟：用佔位值產生 cask，放在某個 `Casks/` 資料夾下跑 `brew style`（`brew` 只在路徑含 `Casks/` 時套用 cask 規則） |
 | `make installer` ＋ `scripts/check-installer.sh` | 只接受正式 ID 的組建。把 `build/善解輸入法.app` 壓成 `build/bopomola-<版本>-macos.zip`，組出 `build/安裝善解輸入法.app`，檢查結構、bundle ID、內附 zip 與 `install-ime.sh` 逐位元組相同、`Resources/` 沒有展開的 .app、App 圖示、沒有 entitlements、hardened runtime。安裝程式只檢查、不啟動 |
