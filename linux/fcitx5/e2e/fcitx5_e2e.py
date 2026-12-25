@@ -528,8 +528,9 @@ def full_width_checks(panel, c):
     check("FullWidth: SetConfig KeyScheme=0 hides action",
           ok_disk0 and panel.wait_label(None),
           repr((ok_disk0, conf0, panel.props)))
-    # Allow engine's 2-poll x 1s watcher to apply KeyScheme=0.
-    pump(2.5)
+    # The engine applies KeyScheme=0 after up to two 1 s polls and a rebuild. Were it still to come when the next setting is written,
+    # the Shift+Space below would toggle under the old scheme and KeyScheme=0 would clear it again.
+    pump(5.0)
 
     set_fcitx_config(uri, {"KeyScheme": "Microsoft"})
     ok_disk1, conf1 = wait_conf(lambda d: d.get("KeyScheme") == "1")
