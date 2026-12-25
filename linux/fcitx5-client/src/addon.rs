@@ -257,7 +257,9 @@ fn apply_cjk_commit(ctx: &mut Ctx, spacing_on: bool, config_synced: bool, out: &
     if out.core_error || !spacing_on || blocked_before_end {
         ctx.last_char_kind = LastCharKind::Unknown;
     } else if !out.commit.is_empty() {
-        out.commit = cjk_spacing::apply_commit_utf16(&out.commit, true, false, &mut ctx.last_char_kind);
+        let spaced = cjk_spacing::apply_commit_utf16(&out.commit, true, false, &mut ctx.last_char_kind);
+        out.commit.wipe();
+        out.commit = spaced;
     }
     blocked_before_end
 }
@@ -265,6 +267,7 @@ fn apply_cjk_commit(ctx: &mut Ctx, spacing_on: bool, config_synced: bool, out: &
 /// Suppresses the passive 1-syllable prediction row in supported browsers when `BrowserFirstSyllable` is active (`SEC-07`).
 fn apply_browser_first_syllable(cfg: &ClientConfig, is_browser: bool, config_synced: bool, out: &mut Out) {
     if config_synced && poll::hides_first_syllable_row(cfg, out, is_browser) {
+        out.candidates.iter_mut().for_each(Wipe::wipe);
         out.candidates.clear();
         out.candidate_total = 0;
     }
@@ -1399,14 +1402,17 @@ impl Client {
         ctx.excluded_commit = cjk_spacing::is_excluded_commit_program(program);
         ctx.excluded_ascii = cjk_spacing::is_excluded_ascii_program(program);
         ctx.is_browser = is_browser_program(program);
+        // With keys in flight, whichever context they are of, the file waits for the next focus: a change of the key scheme in it drops the connection, and
+        // the keys with it.
+        let quiet = !self.key_in_flight();
         let now = self.now();
-        if now.saturating_sub(self.last_scheme_check_ms) >= SCHEME_CHECK_GAP_MS {
+        if quiet && now.saturating_sub(self.last_scheme_check_ms) >= SCHEME_CHECK_GAP_MS {
             self.last_scheme_check_ms = now;
             self.sync_settings_file(now);
         }
         self.reconcile_simplified_writer();
-        // Nothing but keys goes behind a key in flight, whichever context it is of; the next key that is sent alone names the app.
-        if self.inflight_owner().is_none() {
+        // Nor does anything but a key go behind them; the next key that is sent alone names the app.
+        if quiet {
             let hard = self.now() + SHORT_MS;
             self.sync_app(ctx.id, program, hard);
         }
@@ -1950,9 +1956,11 @@ impl Client {
         (flags, out)
     }
 
-    /// Takes every answer that has arrived for the keys in flight of this context, in order and as one `Out`; never waits.
+    /// Takes every answer that has arrived for the keys in flight of this context, in order and as one `Out`; never waits for one that has not begun to
+    /// arrive. After [`SHORT_MS`] it leaves the rest to the next call, so that an engine that sends them drop by drop cannot hold fcitx5 up.
     fn reap_owed(&mut self, ctx: &mut Ctx) -> (ReapState, u32, Option<Out>) {
         let mut taken: Option<Out> = None;
+        let until = self.now() + SHORT_MS;
         loop {
             if self.inflight_owner() != Some(ctx.id) {
                 // Given up with the connection, or another context's now, whose answers are not to be read or counted here.
@@ -1983,6 +1991,9 @@ impl Client {
                     ctx.note_out(&o);
                     ctx.comp_conn_gen = self.conn_gen;
                     taken = Some(o);
+                    if self.now() >= until {
+                        return (ReapState::StillPending, POLL | APPLY, taken);
+                    }
                 }
                 ReapResult::StillPending => {
                     let flags = if taken.is_some() { POLL | APPLY } else { POLL };
@@ -2927,6 +2938,24 @@ mod tests {
         assert_eq!(freed::seen(), 0);
         assert!(o.commit == text("甲善解") && o.preedit.is_empty() && o.candidates.is_empty() && o.candidate_total == 0);
         std::mem::forget(o);
+    }
+
+    #[test]
+    fn spacing_and_the_hidden_row_leave_no_text_in_freed_memory() {
+        use crate::freed::{self, Watch};
+        let xdg = temp_xdg("spaced");
+        let mut c = client_with_xdg(&xdg);
+        let mut x = c.new_ctx();
+        x.excluded_commit = false;
+        let text = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let mut o = Out { commit: text("善解abc"), ..out_for(1, "") };
+        let w = Watch::new(&["善解"]);
+        assert!(!apply_cjk_commit(&mut x, true, true, &mut o));
+        assert_eq!(freed::seen(), 0);
+        drop(w);
+        assert!(o.commit == text("善解 abc"));
+        drop(c);
+        std::fs::remove_dir_all(&xdg).unwrap();
     }
 
     #[test]

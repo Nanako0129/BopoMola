@@ -209,10 +209,11 @@
   - 還有鍵在途，而且這一鍵可以排隊（`may_pipeline`，和 Windows 同一張表：字母、主鍵區的數字與標點、空白鍵、`Backspace`；帶 `Ctrl`、`Alt`、`Super`、Caps Lock，`Shift+空白`、英數模式不行；候選窗開著時只有字母；雙拼與漢語拼音一律只有字母）：立刻送出、吃掉，不等。
   - 其他的鍵、已有 64 筆在途，或引擎可能還沒讀的位元組快滿 4,096 時：吃掉。和 Windows 不同，這裡不先等 500 ms。
   - 一次呼叫收到的多筆回覆合成一個 `Out` 交給 C++：`commit` 依序相接，其餘取最後一筆；中途引擎重新開始（`took_over`、`core_error`）時，前一筆還沒畫出來的組字併進 `commit`。遲到的回覆說沒處理那一鍵時，可視 ASCII 字元補在該筆的位置。
+  - 一次呼叫最多收 40 ms（已開始讀的那一筆可以再多 50 ms），其餘留給下一次，引擎慢慢送也不會卡住 fcitx5。
   - 任何一筆失敗（壞資料、斷線、`Busy`、逾 5.5 秒）：關線、其餘作廢、組字結束，先前收到的文字照樣送出；手上那一鍵吃掉，不重連、不重送。
   - **R2**：最多 64 筆、每筆從送出起最長 5.5 秒，只為套用已送出的鍵的回覆（序號、期限、情境編號、keysym 與修飾鍵、開始時刻）；最前面一筆的回覆已經到了、還沒有事件來收時，整個佇列留到收取或作廢為止。收到、取消或逾期立即清零；不落地、不記錄、不重播。合併掉或丟棄的回覆與收到一半的訊息也清零。
   - **敏感欄位**：在途期間組字的隱私記號不清，全部收完、沒有組字也沒有候選窗才清；只收到一部分時進密碼欄，其餘照樣作廢（`CLEAR`）。
-  - **多個情境**：在途的鍵只屬於一個情境。別的情境按鍵時斷線重連（那一鍵不吃掉），原來的情境在下一次事件送出 `END`；別的情境的計時器、焦點與釋放不動這些鍵，也不在它們後面送 `Poll`、`SetApp` 或 `Release`。每次連線與斷線都換編號，所以重連之後仍認得出畫面上的組字屬於已經不在的連線。
+  - **多個情境**：在途的鍵只屬於一個情境。別的情境按鍵時斷線重連（那一鍵不吃掉），原來的情境在下一次事件送出 `END`；別的情境的計時器、焦點與釋放不動這些鍵，也不在它們後面送 `Poll`、`SetApp` 或 `Release`；取得焦點時重讀設定檔（按鍵習慣改了會斷線）也延到沒有鍵在途的下一次焦點。每次連線與斷線都換編號，所以重連之後仍認得出畫面上的組字屬於已經不在的連線。
 - 協定相同、`Hello.build_hash` 不同時照常連線，addon 與 Windows 的 DLL 一樣降級；這條連線是擁有者時，引擎關掉特殊符號表與候選窗展開、候選固定直排（`docs/spec/windows-tip.md` §5.3），按 `` ` `` 照 `SymbolMenu` 關著時的規則。發佈的套件不會走到這裡：打包沒有設 `SHANJIE_BUILD_ID` 與 `SHANJIE_VERSION`，每一版的雜湊都相同，升級後 fcitx5 還沒重啟時兩邊都不降級、符號表照常顯示。只有兩邊建置時這兩個變數不同才會不同。
 - 寫 socket 一律 `send(fd, …, MSG_NOSIGNAL)`（macOS 的開發建置用 `SO_NOSIGPIPE`）；不呼叫 `signal`／`sigaction`、不裝 handler、不呼叫 `waitpid(-1)` 或 `wait()`。
 - **啟動引擎**：`posix_spawn` 執行建置時寫死的引擎路徑（`BOPOMOLA_ENGINE_PATH`，沒設是 `/usr/libexec/bopomola-engine`；不讀執行期環境變數、不經 `PATH`、不用 `/proc/self/exe`）加 `--socket`。啟動前核對引擎檔：一般檔、擁有者 root、沒有群組與其他人的寫入位元（開發建置 `dev` 允許擁有者是有效 uid）。`POSIX_SPAWN_SETSIGMASK` 空遮罩、`POSIX_SPAWN_SETSIGDEF` 所有訊號回預設；環境只給 `HOME`、`XDG_RUNTIME_DIR`、`XDG_DATA_HOME`、`XDG_CONFIG_HOME`、`LANG`、`LC_*`（有設才給；開發建置另加 `BOPOMOLA_DATA`）；stdin、stdout 指到 `/dev/null`、stderr 沿用；`posix_spawn_file_actions_addclosefrom_np(3)`（glibc ≥ 2.34，支援的發行版都有）。這一鍵直通；10 秒內不重複啟動；不等它啟動完成。收屍：fcitx5 計時事件每 50 ms、最多 2 秒，對自己記下的那一個 pid 做 `waitpid(pid, WNOHANG)`，收到或 `ECHILD` 就停；孫程序（引擎本身）交給 init 或 subreaper；不對任何程序送訊號。

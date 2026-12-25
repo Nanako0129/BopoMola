@@ -2448,3 +2448,60 @@ fn a_sensitive_field_is_not_learned_from_while_keys_are_in_flight() {
     key(&mut c, &mut x, 0);
     assert!(e.wait_keys(4)[3].3, "all answered and nothing composed: a new start");
 }
+
+#[test]
+fn a_changed_settings_file_waits_until_no_key_is_in_flight() {
+    let xdg = tmp("scheme-xdg");
+    let (e, c) = Engine::start("scheme", ClientConfig { key_scheme: 0, ..ClientConfig::default() });
+    drop(c);
+    let mut c = Client::new_with_xdg(Some(e.dir.join("engine.sock")), PathBuf::from("/nonexistent/bopomola-engine"), false, xdg.clone());
+    let (mut a, mut b) = (c.new_ctx(), c.new_ctx());
+    let seqs = typed_in_a_pause(&e, &mut c, &mut a, false, 2);
+    // Another key scheme, one that keeps the full width: taking it over drops the connection.
+    // SAFETY: geteuid cannot fail.
+    let me = unsafe { libc::geteuid() };
+    bopomola_settings_file::write_with(Some(xdg.as_os_str()), None, me, &[("KeyScheme", 2)]).unwrap();
+    std::thread::sleep(Duration::from_millis(1_050));
+    c.focus_in(&mut b, b"kate");
+    assert!(c.connected(), "not while keys are in flight");
+    for s in seqs {
+        e.answer(0, s, sends("字", ""));
+    }
+    assert_eq!(text(&tick_until(&mut c, &mut a).1.expect("the answers of a")).0, "字字");
+    c.focus_in(&mut b, b"kate");
+    assert!(!c.connected(), "at the next focus, without another second's wait");
+    std::fs::remove_dir_all(&xdg).unwrap();
+}
+
+#[test]
+fn an_engine_that_sends_its_answers_drop_by_drop_does_not_hold_the_timer_up() {
+    let (e, mut c) = Engine::start("drops", ClientConfig::default());
+    let (mut x, mut y) = (c.new_ctx(), c.new_ctx());
+    // Twenty answers are owed to a context that was left, and the engine keeps them back; then twenty keys are in flight.
+    let old = typed_in_a_pause(&e, &mut c, &mut x, false, 20);
+    c.release(&mut x);
+    e.pause(false);
+    assert_eq!(text(&type_key(&mut c, &mut y, H).1.unwrap()).1, "ㄘ");
+    let new = typed_in_a_pause(&e, &mut c, &mut y, false, 20);
+    // An old one, 30 ms, and the one that is waited for: every read finds something and then has to wait.
+    let mut s = e.conns.lock().unwrap()[0].try_clone().unwrap();
+    let engine = std::thread::spawn(move || {
+        for (o, n) in old.into_iter().zip(new) {
+            send(&mut s, o, &ServerMsg::Out(sends("舊", "")));
+            std::thread::sleep(Duration::from_millis(30));
+            send(&mut s, n, &ServerMsg::Out(sends("新", "")));
+        }
+    });
+    let mut got = String::new();
+    let (by, mut longest) = (Instant::now() + Duration::from_secs(5), Duration::ZERO);
+    while got.chars().count() < 20 && Instant::now() < by {
+        let t0 = Instant::now();
+        let (_, o) = c.tick(&mut y);
+        longest = longest.max(t0.elapsed());
+        got += &o.map(|o| text(&o).0).unwrap_or_default();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.join().unwrap();
+    assert_eq!(got, "新".repeat(20));
+    assert!(longest < Duration::from_millis(150), "one tick took {longest:?}");
+}
