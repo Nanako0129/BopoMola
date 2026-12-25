@@ -3159,3 +3159,104 @@ fn sinit_confident_stretches_do_not_skip_and_keep_sinit_diag() {
         }
     }
 }
+
+/// Whether anything in the learning directory holds `word`.
+#[cfg(unix)]
+fn on_disk(dir: &Path, word: &str) -> bool {
+    std::fs::read_dir(dir).unwrap().any(|f| std::fs::read_to_string(f.unwrap().path()).is_ok_and(|s| s.contains(word)))
+}
+#[cfg(unix)]
+fn writable(dir: &Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if yes { 0o700 } else { 0o500 })).unwrap();
+}
+
+/// docs/spec/learning.md §10.3: a forget that failed, or that a panic cut short, is made good by the next write in the previous generation too, and
+/// until then the status says that something is owed.
+#[cfg(unix)]
+#[test]
+fn store_a_forget_that_failed_leaves_the_previous_generation_at_the_next_write() {
+    for panics in [false, true] {
+        let dir = tmp_dir(if panics { "prev-forget-panic" } else { "prev-forget-fail" });
+        learned_words(&dir, 30);
+        let mut e = tiny(TINY, TINY);
+        e.learning_open(&dir).unwrap();
+        assert_eq!(repick(&mut e, "ㄒㄧㄣ"), "欣");
+        e.set_today(Some(DAY + 90));
+        repick(&mut e, "ㄅㄣ");
+        assert!(std::fs::read_to_string(dir.join(core::learn_store::PREV)).unwrap().contains('欣'), "premise: the copy has the word");
+        if panics {
+            e.inject_forget_panic();
+            e.set_left_context(TAUGHT_AFTER);
+            type_syls(&mut e, "ㄒㄧㄣ");
+            let o = e.key(k(KeyKind::Space)).unwrap();
+            highlight(&mut e, o, "欣");
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| e.key(FORGET))).is_err());
+            e.reset(ResetMode::Discard);
+        } else {
+            writable(&dir, false);
+            forget(&mut e, "ㄒㄧㄣ", "欣");
+            assert!(e.learning_status() == 1 && on_disk(&dir, "欣"), "premise: the forget failed");
+            writable(&dir, true);
+        }
+        repick(&mut e, "ㄅㄣ");
+        assert!(e.learning_status() == 0 && !on_disk(&dir, "欣"), "panics {panics}: nowhere after the next write");
+        assert!(prev_lines(&dir).is_some_and(|n| n >= 30), "panics {panics}: the rest of the copy is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Words that were cleared are not copied when the clear could not delete the files, whether or not a copy was there; the next write finishes it.
+#[cfg(unix)]
+#[test]
+fn store_a_clear_that_failed_is_finished_by_the_next_write_without_a_copy() {
+    for copy in [false, true] {
+        let dir = tmp_dir(if copy { "prev-clear-copy" } else { "prev-clear" });
+        learned_words(&dir, 30);
+        let word = raw(&dir).lines().nth(1).unwrap().split('\t').nth(2).unwrap().to_string();
+        if copy {
+            std::fs::copy(file_of(&dir), dir.join(core::learn_store::PREV)).unwrap();
+            std::fs::copy(file_of(&dir), dir.join(core::learn_store::CORRUPT)).unwrap();
+        }
+        let mut e = tiny(TINY, TINY);
+        e.set_today(Some(DAY + 90));
+        e.learning_open(&dir).unwrap();
+        writable(&dir, false);
+        assert!(e.learning_clear().is_err() && on_disk(&dir, &word), "premise: the clear failed");
+        writable(&dir, true);
+        repick(&mut e, "ㄒㄧㄣ");
+        assert!(e.learning_status() == 0 && !on_disk(&dir, &word), "copy {copy}: nowhere after the next write");
+        assert!(prev_lines(&dir).is_none() && raw(&dir).contains('欣'), "copy {copy}: only what was learned since");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// While the previous generation cannot be kept the file stays, however much is learned meanwhile.
+#[test]
+fn store_the_file_waits_for_its_copy_however_much_is_learned() {
+    let dir = tmp_dir("prev-blocked");
+    learned_words(&dir, 12);
+    let before = raw(&dir);
+    let obstacle = dir.join(core::learn_store::PREV);
+    std::fs::create_dir(&obstacle).unwrap();
+    std::fs::write(obstacle.join("x"), "x").unwrap();
+    let mut e = engine();
+    e.set_today(Some(DAY + 90));
+    e.learning_open(&dir).unwrap();
+    let teach = |e: &mut Engine, s: &Syls| {
+        type_syls(e, &s.join(" "));
+        for kind in [KeyKind::Space, KeyKind::Right, KeyKind::Enter, KeyKind::Enter] {
+            e.key(k(kind)).unwrap();
+        }
+    };
+    let rows = dev302();
+    for s in rows.iter().take(30) {
+        teach(&mut e, s);
+        assert!(raw(&dir) == before && e.learning_status() == 1, "{} records in memory", n_records(&e));
+    }
+    assert!(n_records(&e) > 12, "premise: more was learned than the file has");
+    std::fs::remove_dir_all(&obstacle).unwrap();
+    teach(&mut e, &rows[30]);
+    assert_eq!((prev_lines(&dir), e.learning_status()), (Some(12), 0), "kept once it can be");
+    let _ = std::fs::remove_dir_all(&dir);
+}

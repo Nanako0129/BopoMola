@@ -332,7 +332,7 @@
 
 ### 9.2 清除
 
-- `learning_clear`：清空記憶體、丟掉待學段落、刪除 `learning.tsv`、`learning.tsv.tmp`、`learning.tsv.corrupt`、`learning.tsv.prev`（檔案本來不存在算成功；每個檔都嘗試，一個失敗不影響其他）。保留目錄與它的備份排除旗標。
+- `learning_clear`：清空記憶體、丟掉待學段落、刪除 `learning.tsv`、`learning.tsv.tmp`、`learning.tsv.corrupt`、`learning.tsv.prev`（檔案本來不存在算成功；每個檔都嘗試，一個失敗不影響其他）。有檔案刪不掉就回錯，並記著這次清除還欠著：下一次寫入先刪掉主檔以外的三個檔，再用清除之後的紀錄換掉主檔，不留上一代。保留目錄與它的備份排除旗標。
 - 沒有 store（`learning_open` 沒成功過）時清除回 3，記憶體與待學段落照樣丟掉。其他刪除失敗也回 3。
 - 清除一開始就設 `must_rewrite`；刪檔成功後把「上次完整重寫日期」設成無、再清旗標，所以下一次學習的 Enter 一定是完整重寫，從標頭開始建新檔，只含清除後學到的紀錄。
 - 殼的清除流程見 11。
@@ -346,7 +346,7 @@
 - 目錄建立時 0700；已存在時檢查是 symlink 就拒絕、不是目錄就拒絕、擁有者不是自己回 `Ownership`，權限不是 0700 就 `chmod 0700`。檔案與暫存檔、`.corrupt`、`.prev` 都是 0600。
 - 檔案內容只有：前文鍵（≤ 2 個漢字、`^>` 加後面 1 到 3 個音節的讀音、空字串、`#`）、讀音、詞、權重、日期。核心沒有 logger，任何路徑與紀錄都不離開這個模組（除了作為資料）。
 - Linux 版：常駐引擎的學習目錄是 `$XDG_DATA_HOME/bopomola/learning`（`XDG_DATA_HOME` 沒設或不是絕對路徑時用 `$HOME/.local/share/bopomola/learning`），以基底底下的 `engine.lock`（`flock` 獨占鎖）保護，交給核心的路徑是釘住基底描述元的 `/proc/self/fd/<fd>/learning`；基底的建立與檢查、鎖的重試見 `docs/spec/linux.md` §5.2。同帳號另一個工作階段已持有鎖或安全檢查失敗時，引擎只在記憶體學（沒有 store）。
-- Windows 版：常駐程序透過 `SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION)` 定位 `%LOCALAPPDATA%\<IDS.timing_dir>\learning` 並以跨工作階段獨占鎖 `host.lock` 保護後開啟 `LearnStore`（`learning.tsv`、`.tmp`、`.corrupt` 檔名與格式同 Unix；目錄與檔案套用受保護 `TokenUser`＋`SYSTEM` DACL、`S:(ML;;NRNW;;;ME)` 與 `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`，兩段式零 TOCTOU 開啟與 `FileRenameInfoEx` 原子寫入，詳見 `docs/spec/windows-tip.md` §2.5、§5.5）。另一登入工作階段已持有 `host.lock` 或安全檢查失敗時，常駐程序降為記憶體模式（`learning_unavailable = true`），不觸碰磁碟檔。
+- Windows 版：常駐程序透過 `SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION)` 定位 `%LOCALAPPDATA%\<IDS.timing_dir>\learning` 並以跨工作階段獨占鎖 `host.lock` 保護後開啟 `LearnStore`（`learning.tsv`、`.tmp`、`.corrupt`、`.prev` 檔名與格式同 Unix；目錄與檔案套用受保護 `TokenUser`＋`SYSTEM` DACL、`S:(ML;;NRNW;;;ME)` 與 `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`，兩段式零 TOCTOU 開啟與 `FileRenameInfoEx` 原子寫入，詳見 `docs/spec/windows-tip.md` §2.5、§5.5）。另一登入工作階段已持有 `host.lock` 或安全檢查失敗時，常駐程序降為記憶體模式（`learning_unavailable = true`），不觸碰磁碟檔。
 
 ### 10.2 讀取
 
@@ -361,8 +361,8 @@
 
 - **追加**（`append`）：每次送出且學習有變動時，只把這次改到的紀錄（教到的、被改選走而減半的、全域、新詞的學到／用到／減半，句首單字的中鍵與細鍵各一筆）用同樣的五欄格式加到檔尾。用 `O_WRONLY|O_APPEND|O_NOFOLLOW|O_NONBLOCK` 開**既有**的檔，不建立；`fstat` 必須是一般檔案、擁有者是自己、權限沒有群組與其他人的位元、`st_nlink ＝ 1`、檔案至少是標頭長度加 1（使用者手動清空的檔不追加，否則追加的內容下次載入因為沒有標頭整個被改名）、加上去不超過 16 MB。一次寫入，不做 fsync，只寫進一部分算追加失敗。任何一項不成立就改走完整重寫。
 - **完整重寫**（`save`）：先修剪，再寫暫存檔（先 `unlink`、`create_new`、`O_NOFOLLOW`、`mode 0600`），寫完 `F_BARRIERFSYNC`（失敗改 `F_FULLFSYNC`），rename 取代。忘記用 `save_forgetting`：兩種 fsync 都失敗時照樣 rename（隱私優先於耐久）；其他情況 fsync 失敗算寫入失敗，不 rename。
-- **大量刪除前留上一代**（`keep_previous`）：這次重寫要丟掉的衰減紀錄（含載入時在記憶體修剪掉、檔案裡還有的）至少 `PREV_MIN`（10）筆、而且達到全部的一半時，先把檔案現在的內容寫成 `learning.tsv.prev`，再取代。平常每天只會衰減掉幾筆，一次這麼多不是很久沒用，就是系統日期往前跳了（約 60 天就會讓只學過一次的詞全部低於門檻），後者不是使用者的意思。只留一份，引擎從不讀它；要還原就先結束輸入法，把它改名成 `learning.tsv`。寫不成 `.prev` 時這次重寫算失敗，原檔不動，下次再試。
-- **忘記不留在上一代**：上次成功重寫之後忘記的詞不會抄進 `.prev`；`.prev` 已經在的話，忘記時把那個詞拿掉（`forget_in_previous`），拿不掉就整個刪掉（隱私優先於還原）。忘記本身剛好遇到大量刪除時，`.prev` 寫不成也照樣重寫。
+- **大量刪除前留上一代**（`keep_previous`）：這次重寫要丟掉的衰減紀錄（含載入時在記憶體修剪掉、檔案裡還有的）至少 `PREV_MIN`（10）筆、而且達到全部的一半時，先把檔案現在的內容寫成 `learning.tsv.prev`，再取代。平常每天只會衰減掉幾筆，一次這麼多不是很久沒用，就是系統日期往前跳了（約 60 天就會讓只學過一次的詞全部低於門檻），後者不是使用者的意思。只留一份，引擎從不讀它；要還原就先結束輸入法，把它改名成 `learning.tsv`。寫不成 `.prev` 時這次重寫算失敗，原檔不動，下次再試；欠著的這一份一直記到寫成為止，不因為這段時間又學了很多而作罷。
+- **忘記不留在上一代**：上次成功重寫之後忘記的詞不會抄進 `.prev`；`.prev` 已經在的話，忘記時把那個詞拿掉（`forget_in_previous`），拿不掉就整個刪掉（隱私優先於還原）。忘記本身剛好遇到大量刪除時，`.prev` 寫不成也照樣重寫。忘記失敗、或中途 panic 時，欠著的部分由下一次寫入補做，不論那次是為了什麼；先改 `.prev` 再換掉主檔，兩邊都成功才清掉 bit0，所以中途結束的程序最多把那個詞留在還會被讀回來的主檔裡，不會只留在副本。
 - **什麼時候完整重寫**（`persist`）：忘記；`must_rewrite` 旗標是 1；上次完整重寫的本地日期不是今天；上次完整重寫後追加的行數會達到 `JOURNAL_MAX`（1,024）；追加失敗。上次完整重寫日期在開啟與清除成功後設為「無」，所以開啟後第一次寫入、清除後第一次寫入、每天第一次寫入都是完整重寫：載入時修剪、去重、略過的行與截斷的檔尾都在這次整理掉。
 - **沒有東西被碰到**時不寫（例如單字配不合規則的鍵），除非有完整重寫在等（失敗過的重寫或忘記）；它由「學習開著而且有待學改選或有新詞紀錄」的送出重試，其他送出讓它繼續等。
 - **沒有 store**（沒開檔，例如 Windows 另一登入工作階段已持有 `host.lock`、Linux 另一工作階段已持有 `engine.lock`，或開啟失敗）：只修剪記憶體；學習只在這個工作階段的記憶體裡有效。

@@ -419,7 +419,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the 3 learning files cleanly and leaves unrelated files untouched.
+    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the learning files cleanly and leaves unrelated files untouched.
     #[test]
     fn offline_clear_unlocked_deletes_only_the_learning_files() {
         let base = temp_base("unlocked");
@@ -427,6 +427,7 @@ mod tests {
         let learning = timing.join(LEARNING_SUBDIR);
         std::fs::create_dir_all(&learning).expect("create learning dir");
 
+        assert_eq!(LEARNING_FILES, ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"], "every file core/src/learn_store.rs writes");
         for name in LEARNING_FILES {
             std::fs::write(learning.join(name), b"#shanjie-learning v1\n").expect("write learning file");
         }

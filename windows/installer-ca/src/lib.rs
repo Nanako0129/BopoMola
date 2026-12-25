@@ -10,7 +10,7 @@
 //! - `DeleteMemory` (deferred, impersonated): resolves `HKLM\...\ProfileList\<user_sid>\ProfileImagePath` (expanding ONLY leading
 //!   `%SystemDrive%`), walks `\??\<profile_root>\AppData\Local\Shanjie\learning` layer-by-layer with `NtOpenFile`
 //!   (`FILE_OPEN_REPARSE_POINT`), verifies `!REPARSE_POINT` and strict `Owner == user_sid`, and handle-relative deletes only the
-//!   4 whitelisted learning/lock files plus empty `learning` & `Shanjie` directories.
+//!   5 whitelisted learning/lock files plus empty `learning` & `Shanjie` directories.
 //!
 //! Only the Windows code is Windows-only (`ca`); the rules it applies (`DLGTEMPLATE` construction, dialog answer,
 //! `ProfileImagePath` expansion, path comparison, settings/memory layers, TIP layout string formatting) are plain functions here,

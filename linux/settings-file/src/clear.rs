@@ -321,6 +321,7 @@ mod tests {
         std::fs::create_dir_all(&learn).unwrap();
         std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::set_permissions(&learn, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(LEARNING_FILES, ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"], "every file core/src/learn_store.rs writes");
         for f in LEARNING_FILES {
             let p = learn.join(f);
             std::fs::write(&p, b"data").unwrap();
