@@ -209,7 +209,8 @@
 
 ### 7.5 隱私
 
-- 每鍵取樣 `capabilityFlags()`，不快取：`Password`（`1 << 3`）或 `program()` 在 §5.1 的密碼管理器名單上（`privacy::PASSWORD_MANAGERS`，與 IBus 的閘門共用一份，比對不分大小寫；名單只用來多擋）→ 整個情境直通、不送進引擎（同 `PasswordOrPin`）；`Sensitive`（`1ULL << 36`，5.0.14 的標頭沒有，Rust 端用原始位元）→ 照常組字、`allow_learning = false`（同 `PrivateOnly`）。分級與黏著共用 `privacy::Gate`（fcitx5 的旗標換成同義的 IBus 位元）：組字曾在隱私等級下（含引擎還沒回答的鍵、只有 `InputContextCapabilityChanged` 事件而沒有按鍵的時候），到組字結束前都不學。
+- 每鍵取樣 `capabilityFlags()`，不快取：`Password`（`1 << 3`）或 `program()` 在 §5.1 的密碼管理器名單上（`privacy::PASSWORD_MANAGERS`；名單只用來多擋）→ 整個情境直通、按鍵不送進引擎（同 `PasswordOrPin`；已連線時取得焦點仍會送 `SetApp`，見 §7.6）；`Sensitive`（`1ULL << 36`，5.0.14 的標頭沒有，Rust 端用原始位元），或 `program()` 格式不對 → 照常組字、`allow_learning = false`（同 `PrivateOnly`）。分級與黏著共用 `privacy::Gate`（fcitx5 的旗標換成同義的 IBus 位元）：組字曾在隱私等級下（含引擎還沒回答的鍵、只有 `InputContextCapabilityChanged` 事件而沒有按鍵的時候），到組字結束前都不學。
+- **程式名先正規化再比對**（`privacy::Program`，密碼管理器、`CjkSpacing` 排除名單、瀏覽器名單共用一份）：取最後一個 `/` 或 `\` 之後的部分，結尾有 `.desktop` 時連同去掉它的名字一起比，兩個有一個在名單上就算，不分大小寫。所以 `/usr/bin/keepassxc`、`org.keepassxc.KeePassXC.desktop`、`com.bitwarden.desktop`（App ID 本身以 `.desktop` 結尾）都擋得到。格式不對（不是 UTF-8、有控制字元或 U+2028／U+2029、只有路徑或只有 `.desktop`）時認不出是哪個 App，照隱私欄位處理：能打字、不學習。空的 `program()` 照一般 App，很多 App 本來就不報。
 - 點候選（`Pick`）與右 Shift 切換（`SetAscii`）也一樣：在同一次呼叫裡先用當下的 `capabilityFlags()` 更新閘門再取樣，結果放進訊息的 `allow_learning`；伺服器照用（§7.3）。所以組字中欄位轉成 `Sensitive`、沒有按鍵就點選或切換，也不學。
 - **轉入 `Password` 時正在組字**（下一鍵，或 fcitx5 的 `InputContextCapabilityChanged` 事件當下）：送 `Release{ctx}`、清掉組字與候選、不送出、停掉 Poll。
 
