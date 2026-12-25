@@ -1755,9 +1755,16 @@ mux::UIElement MainWindow::BuildPage1Candidates() {
             if (m_syncing || m_state.settings.layout == 2 || m_state.settings.layout == 3) {
                 return;
             }
-            const int clamped = std::clamp(idx, 0, 1);
-            m_state.settings.selection_keys = static_cast<uint8_t>(clamped);
-            sj_settings_write_dword("SelectionKeys", static_cast<uint32_t>(clamped));
+            const auto choice = static_cast<uint8_t>(std::clamp(idx, 0, 1));
+            if (sj_settings_write_dword("SelectionKeys", choice)) {
+                m_state.settings.selection_keys = choice;
+                return;
+            }
+            {
+                SyncGuard guard(m_syncing);
+                m_ctrls.selectionKeysCombo.SelectedIndex(m_state.settings.selection_keys);
+            }
+            ShowShuangpinError(L"無法變更設定", L"無法寫入設定。");
         });
         m_ctrls.selectionKeysCombo = selKeysCombo;
 

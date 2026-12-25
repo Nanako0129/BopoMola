@@ -342,7 +342,7 @@ fn every_other_output_carries_the_labels() {
     e.key(Key::new(KeyKind::Down)).unwrap();
     let o = e.page(1).unwrap().expect("a window to page");
     assert!(o.selected.is_some() && o.candidate_keys == 1, "page");
-    let o = e.pick(o.first as usize).unwrap().expect("in the list");
+    let o = e.pick(0).unwrap().expect("in the window");
     assert!(o.selected.is_none() && o.candidate_keys == 0, "pick");
 }
 
