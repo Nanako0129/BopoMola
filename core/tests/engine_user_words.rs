@@ -359,6 +359,37 @@ fn removing_keeps_the_pick_of_a_lexicon_word_that_holds_it() {
     }
 }
 
+/// So does a longer word that is still in the user's list, in the files and in the composition; nothing else that holds the removed one.
+#[test]
+fn removing_keeps_a_longer_word_that_is_still_in_the_list() {
+    const LONG: &str = "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ";
+    let text = format!("{TINY}ㄓㄨㄥ 鐘 -4.0\nㄓㄨㄥ-ㄩㄝˋ-ㄒㄧㄣ 中閱新 -1.0\n");
+    for clear in [false, true] {
+        let d = dir();
+        fs::create_dir(&d).unwrap();
+        let row = |r: &str, w: &str| format!("我們\t{}\t{w}\t1\t{DAY}\n", r.replace(' ', "-"));
+        let rows = format!("{}\n{}{}{}", core::learn_store::HEADER, row(LONG, "鐘月心"), row(R, "月心"), row("ㄒㄧㄣ ㄩㄝˋ ㄒㄧㄣ", "心月心"));
+        fs::write(d.join(LEARNING), &rows).unwrap();
+        fs::write(d.join(PREV), &rows).unwrap();
+        let mut e = opened(&d, &text, Layout::Standard);
+        e.user_word_add(LONG, "鐘月心").unwrap();
+        e.user_word_add(R, "月心").unwrap();
+        e.set_left_context("今天");
+        assert_eq!(type_syls(&mut e, LONG).preedit, "中閱新");
+        assert_eq!(pick(&mut e, 3, 3, "鐘月心").preedit, "鐘月心");
+        if clear { e.user_words_clear().unwrap() } else { e.user_word_remove(R, "月心").unwrap() }
+        if !clear {
+            for f in [LEARNING, PREV] {
+                let words: Vec<String> = fs::read_to_string(d.join(f)).unwrap().lines().skip(1).map(|l| l.split('\t').nth(2).unwrap().into()).collect();
+                assert_eq!(words, ["鐘月心"], "{f}");
+            }
+        }
+        e.key(k(KeyKind::Enter)).unwrap();
+        // With the list gone it is a word like the other.
+        assert_eq!(e.learner().records().iter().any(|r| r.context == "今天" && r.word == "鐘月心"), !clear);
+    }
+}
+
 /// The list stores an ordinary character for the one that looks the same; what was learned from the screen can have the other.
 #[test]
 fn removing_forgets_the_word_in_its_other_spelling() {
@@ -591,6 +622,90 @@ fn a_removed_word_can_be_learned_from_the_next_composition() {
         spell(&mut e);
         e.key(k(KeyKind::Enter)).unwrap();
         assert!(has_new_word(&e, W), "{}", end as u8);
+    }
+}
+
+/// With Microsoft's keys the front of a long composition is sent by itself. The composition goes on, and so does the removal.
+#[test]
+fn a_removed_word_stays_out_when_a_part_is_sent() {
+    let text = format!("{TINY}ㄓㄨㄥ 鐘 -4.0\nㄋㄧˇ 你 -1.0\nㄏㄠˇ 好 -1.0\nㄋㄧˇ-ㄏㄠˇ 你好 -0.5\n");
+    // 鐘月心 with only 鐘 picked.
+    let spell = |e: &mut Engine| {
+        type_syls(e, "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ");
+        (0..3).for_each(|_| drop(e.key(k(KeyKind::Left)).unwrap()));
+        let o = e.key(k(KeyKind::Down)).unwrap();
+        e.pick(o.candidates.iter().position(|c| c == "鐘").unwrap()).unwrap();
+        assert!(e.key(k(KeyKind::End)).unwrap().preedit.ends_with("鐘月心"));
+    };
+    for remove in [false, true] {
+        let mut e = opened(&dir(), &text, Layout::Standard);
+        e.set_key_scheme(1).unwrap();
+        e.user_word_add(R, "月心").unwrap();
+        spell(&mut e);
+        if remove {
+            e.user_word_remove(R, "月心").unwrap();
+        }
+        let mut sent = String::new();
+        while sent.chars().count() < 3 {
+            sent += &(type_syls(&mut e, "ㄋㄧˇ").commit + &type_syls(&mut e, "ㄏㄠˇ").commit);
+        }
+        assert!(sent.starts_with("鐘月心"));
+        spell(&mut e);
+        e.key(k(KeyKind::Enter)).unwrap();
+        assert_eq!(e.learner().records().iter().any(|r| r.word.contains("月心")), !remove);
+    }
+}
+
+/// Two words removed from one composition: each stays out until it is added again.
+#[test]
+fn every_removed_word_stays_out_for_itself() {
+    const LEFT: &str = "ㄓㄨㄥ ㄩㄝˋ";
+    let text = format!("{TINY}ㄓㄨㄥ 鐘 -4.0\n");
+    for order in [[(R, "月心"), (LEFT, "鐘月")], [(LEFT, "鐘月"), (R, "月心")]] {
+        for back in [&order[..0], &order[..1], &order[1..], &order[..]] {
+            let mut e = opened(&dir(), &text, Layout::Standard);
+            order.iter().for_each(|(r, w)| drop(e.user_word_add(r, w).unwrap()));
+            type_syls(&mut e, "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ");
+            assert_eq!(pick(&mut e, 3, 1, "鐘").preedit, "鐘月心");
+            order.iter().for_each(|(r, w)| e.user_word_remove(r, w).unwrap());
+            back.iter().for_each(|(r, w)| drop(e.user_word_add(r, w).unwrap()));
+            e.key(k(KeyKind::Enter)).unwrap();
+            // It holds both.
+            assert_eq!(has_new_word(&e, "鐘月心"), back.len() == 2, "{order:?} {back:?}");
+        }
+    }
+}
+
+/// A pick makes what stood there before weaker, but only when the pick itself is learned.
+#[test]
+fn a_pick_that_is_not_learned_weakens_nothing() {
+    const PAIR: &str = "ㄒㄧㄣ ㄓㄨㄥ";
+    let text = format!("{TINY}ㄏㄠˇ 好 -1.0\n");
+    // Without a left context the key at the pick is another one than at the end.
+    for (layout, keys, left) in [(Layout::Standard, "", ""), (Layout::Standard, "", "我們"), (Layout::Flypy, "xnvshk", "我們"), (Layout::Pinyin, "xinzhonghao", "我們")] {
+        for how in ["kept", "removed", "removed and added again"] {
+            let mut e = opened(&dir(), &text, layout);
+            e.user_word_add(PAIR, "心中").unwrap();
+            for word in ["新中", "心中"] {
+                e.set_left_context(left);
+                if keys.is_empty() {
+                    type_syls(&mut e, PAIR);
+                    pick(&mut e, 2, 2, word);
+                } else {
+                    let o = typ(&mut e, keys);
+                    e.pick(o.candidates.iter().position(|c| c == word).unwrap()).unwrap();
+                }
+                if word == "心中" {
+                    if how != "kept" { e.user_word_remove(PAIR, word).unwrap(); }
+                    if how == "removed and added again" { e.user_word_add(PAIR, word).unwrap(); }
+                }
+                if keys.is_empty() && word == "心中" { type_syls(&mut e, "ㄏㄠˇ"); }
+                e.key(k(if keys.is_empty() { KeyKind::Enter } else { KeyKind::Space })).unwrap();
+            }
+            let weights: Vec<f64> = e.learner().records().iter().filter(|r| r.word == "新中").map(|r| r.weight).collect();
+            assert!(!weights.is_empty() && weights.iter().all(|&w| w == if how == "removed" { 1.0 } else { 0.5 }), "{keys:?} {left:?} {how}: {weights:?}");
+            assert_eq!(e.learner().records().iter().any(|r| r.word == "心中"), how != "removed");
+        }
     }
 }
 

@@ -24,7 +24,7 @@ mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
-use user_word_ops::{user_words_of, Forgotten, Lessons};
+use user_word_ops::{user_words_of, Forgotten, Known, Lessons};
 pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
@@ -4450,7 +4450,8 @@ impl Engine {
         let Some(store) = &self.store else { return };
         self.must_rewrite = true;
         self.faded += self.learner.prune(today);
-        let gone = |r: &Record| self.forgotten.iter().any(|f| f.covers(&r.reading, &r.word, |r, w| self.in_lexicon(r, w)));
+        let known = self.known();
+        let gone = |r: &Record| self.forgotten.iter().any(|f| f.covers(&r.reading, &r.word, &known));
         let much = self.faded >= PREV_MIN && self.faded >= self.learner.records().len();
         let kept = if much { store.keep_previous(gone) } else { Ok(()) };
         let r = if forgetting {
@@ -4552,7 +4553,8 @@ impl Engine {
             let halves: Vec<(Vec<String>, String)> =
                 if self.newword { self.fixed.iter().flat_map(|f| f.displaced_new.clone()).collect() } else { Vec::new() };
             let learns = if new_on { self.new_word_spans() } else { Vec::new() };
-            let mut lessons = Lessons::new(&mut self.learner, &self.barred, (&self.lex, colloq), today);
+            let known = Known { lex: &self.lex, colloq, user: user_words_of(&self.user, self.learning_read, self.user_score) };
+            let mut lessons = Lessons::new(&mut self.learner, &self.barred, known, today);
             for (ctx, reading, word, displaced, at_pick) in &plans {
                 if lessons.teach(ctx, reading, word, displaced) {
                     at_pick.iter().for_each(|k| lessons.halve(k, reading, displaced));
@@ -10909,7 +10911,8 @@ impl Engine {
             if std::mem::take(&mut self.learn_panic) {
                 panic!("injected learning panic");
             }
-            let mut lessons = Lessons::new(&mut self.learner, &self.barred, (&self.lex, colloq), today);
+            let known = Known { lex: &self.lex, colloq, user: user_words_of(&self.user, self.learning_read, self.user_score) };
+            let mut lessons = Lessons::new(&mut self.learner, &self.barred, known, today);
             let mut before_text = self.left.clone();
             for (i, c) in self.flypy.confirmed.iter().enumerate() {
                 if let Some(displaced) = c.displaced.as_ref().filter(|d| *d != &c.word) {

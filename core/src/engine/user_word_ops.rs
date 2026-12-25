@@ -37,15 +37,29 @@ pub struct UserWordsPage {
 pub(super) struct Forgotten {
     pub reading: Vec<String>,
     pub word: String,
-    /// Also as a part of a longer word that the lexicon does not have.
+    /// Also as a part of a longer word that is not `Known` by itself.
     pub inside: bool,
 }
 
+/// The words that stand by themselves, so that they stay when one inside them goes: those of the lexicon (`台積電` stays when `台積` goes) and
+/// those that are still in the user's list. As they are now, which can be others than at the removal when the file is written late.
+pub(super) struct Known<'a> {
+    pub lex: &'a Lexicon,
+    /// Whether the colloquial rows of the lexicon count.
+    pub colloq: bool,
+    pub user: Option<User<'a>>,
+}
+
+impl Known<'_> {
+    fn has(&self, reading: &[String], word: &str) -> bool {
+        self.lex.has_with(reading, word, self.colloq) || self.user.as_ref().is_some_and(|u| u.words.is_used(reading, word))
+    }
+}
+
 impl Forgotten {
-    /// Whether (reading, word) goes with it. `known`: whether the lexicon has a word: `台積電` stays when `台積` goes. That is asked of the lexicon
-    /// as it is now, which can be another one than at the removal when the file is written late.
-    pub fn covers(&self, reading: &[String], word: &str, known: impl Fn(&[String], &str) -> bool) -> bool {
-        self.is(reading, word) || (self.inside && self.is_in(reading, word) && !known(reading, word))
+    /// Whether (reading, word) goes with it.
+    pub fn covers(&self, reading: &[String], word: &str, known: &Known) -> bool {
+        self.is(reading, word) || (self.inside && self.is_in(reading, word) && !known.has(reading, word))
     }
 
     fn is(&self, reading: &[String], word: &str) -> bool {
@@ -73,21 +87,19 @@ pub(super) fn user_words_of(user: &Option<UserStore>, read: bool, score: f64) ->
 pub(super) struct Lessons<'a> {
     learner: &'a mut Learner,
     barred: &'a [Forgotten],
-    lex: (&'a Lexicon, bool),
+    known: Known<'a>,
     today: i64,
     /// The records that changed.
     pub touched: Vec<Record>,
 }
 
 impl<'a> Lessons<'a> {
-    /// `lex`: the lexicon, and whether its colloquial rows count.
-    pub fn new(learner: &'a mut Learner, barred: &'a [Forgotten], lex: (&'a Lexicon, bool), today: i64) -> Lessons<'a> {
-        Lessons { learner, barred, lex, today, touched: Vec::new() }
+    pub fn new(learner: &'a mut Learner, barred: &'a [Forgotten], known: Known<'a>, today: i64) -> Lessons<'a> {
+        Lessons { learner, barred, known, today, touched: Vec::new() }
     }
 
     pub fn bars(&self, reading: &[String], word: &str) -> bool {
-        let (lex, colloq) = self.lex;
-        self.barred.iter().any(|f| f.covers(reading, word, |r, w| lex.has_with(r, w, colloq)))
+        self.barred.iter().any(|f| f.covers(reading, word, &self.known))
     }
 
     /// Whether it was learned.
@@ -131,6 +143,10 @@ impl Engine {
     /// The one way in for everything that reads the words. The switch that hides what was learned (`set_learning_read`) hides them too.
     pub(super) fn read_user(&self) -> Option<User<'_>> {
         user_words_of(&self.user, self.learning_read, self.user_score)
+    }
+
+    pub(super) fn known(&self) -> Known<'_> {
+        Known { lex: &self.lex, colloq: self.colloq_on(), user: self.read_user() }
     }
 
     /// Whether the user added the word, and it is read now.
@@ -195,7 +211,8 @@ impl Engine {
         }
         if what.inside {
             // A completion that was chosen is learned as one word with the characters before it.
-            let goes = |r: &&Record| what.covers(&r.reading, &r.word, |r, w| self.in_lexicon(r, w));
+            let known = self.known();
+            let goes = |r: &&Record| what.covers(&r.reading, &r.word, &known);
             let longer: Vec<Record> = self.learner.records().iter().filter(goes).cloned().collect();
             if self.store.is_some() {
                 self.must_rewrite = true;
@@ -281,12 +298,16 @@ impl Engine {
 mod tests {
     use super::*;
 
-    /// Every way to learn, for the word, a longer one with it, and a word of the lexicon that holds it.
+    /// Every way to learn, for the word, a longer one with it, and one of the lexicon and of the user's list that hold it.
     #[test]
     fn nothing_that_was_removed_is_learned() {
         let lex = Lexicon::parse("ㄊㄞˊ 台 -1.0\nㄐㄧ 積 -1.0\nㄉㄧㄢˋ 電 -1.0\nㄊㄞˊ-ㄐㄧ-ㄉㄧㄢˋ 台積電 -3.0\n").unwrap();
         let syls = |r: &str| r.split(' ').map(String::from).collect::<Vec<_>>();
         let barred = [Forgotten { reading: syls("ㄊㄞˊ ㄐㄧ"), word: "台積".into(), inside: true }];
+        let mut list = crate::user_words::UserWords::parse("#shanjie-userwords v1\nㄓㄨㄥ ㄊㄞˊ ㄐㄧ\t中台積\nㄒㄧㄣ ㄊㄞˊ ㄐㄧ\t新台積\n".as_bytes()).ok().unwrap();
+        // The removal of this one is not finished.
+        list.suspend(&syls("ㄒㄧㄣ ㄊㄞˊ ㄐㄧ"), "新台積", true);
+        let known = || Known { lex: &lex, colloq: false, user: Some(User { words: &list, score: 0.0 }) };
         type Way = fn(&mut Lessons, &[String], &str);
         let ways: [(&str, Way); 4] = [
             ("a pick", |l, r, w| drop(l.teach("我們", r, w, "別的"))),
@@ -295,13 +316,20 @@ mod tests {
             ("a use of one", |l, r, w| l.use_new(r, w)),
         ];
         for (what, way) in ways {
-            for (reading, word, stays) in [("ㄊㄞˊ ㄐㄧ", "台積", false), ("ㄉㄧㄢˋ ㄊㄞˊ ㄐㄧ", "電台積", false), ("ㄊㄞˊ ㄐㄧ ㄉㄧㄢˋ", "台積電", true), ("ㄐㄧ ㄊㄞˊ", "積台", true)] {
+            for (reading, word, stays) in [
+                ("ㄊㄞˊ ㄐㄧ", "台積", false),
+                ("ㄉㄧㄢˋ ㄊㄞˊ ㄐㄧ", "電台積", false),
+                ("ㄊㄞˊ ㄐㄧ ㄉㄧㄢˋ", "台積電", true),
+                ("ㄐㄧ ㄊㄞˊ", "積台", true),
+                ("ㄓㄨㄥ ㄊㄞˊ ㄐㄧ", "中台積", true),
+                ("ㄒㄧㄣ ㄊㄞˊ ㄐㄧ", "新台積", false),
+            ] {
                 for bars in [&barred[..], &[]] {
                     // Known from before: a use needs a record.
                     let mut learner = Learner::default();
                     learner.learn_new(&syls(reading), word, 1);
                     let before = learner.records().len();
-                    let mut l = Lessons::new(&mut learner, bars, (&lex, false), 2);
+                    let mut l = Lessons::new(&mut learner, bars, known(), 2);
                     way(&mut l, &syls(reading), word);
                     let touched = l.touched.len();
                     let learned = stays || bars.is_empty();
@@ -313,7 +341,7 @@ mod tests {
         // What only weakens a record goes on.
         let mut learner = Learner::default();
         learner.learn_new(&barred[0].reading, "台積", 1);
-        let mut l = Lessons::new(&mut learner, &barred, (&lex, false), 1);
+        let mut l = Lessons::new(&mut learner, &barred, known(), 1);
         l.halve_new(&barred[0].reading, "台積");
         assert_eq!(l.touched.len(), 1);
     }

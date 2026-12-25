@@ -7,7 +7,7 @@ use super::{
     colloquial, last_chars, ms_ctrl_punct_of, option_char, Engine, EngineError, JobWord, Key, KeyKind, Output, PathWord, PatternWord, PunctPopup,
     RerankJob, ResetMode, Stretch, MOD_CAPSLOCK, MOD_COMMAND, MOD_CONTROL, MOD_OPTION, MOD_SHIFT, PAGE_SIZE, SENTINEL, TOPK,
 };
-use super::user_word_ops::Lessons;
+use super::user_word_ops::{user_words_of, Known, Lessons};
 use crate::learn::{context_key, record_key};
 use crate::lm::{PatternDecodeCache, SinitLayer};
 use crate::pattern::{PatternIndex, UnitKey, MAX_PATTERN_LEN};
@@ -717,7 +717,8 @@ impl Engine {
             if std::mem::take(&mut self.learn_panic) {
                 panic!("injected learning panic");
             }
-            let mut lessons = Lessons::new(&mut self.learner, &self.barred, (&self.lex, colloq), today);
+            let known = Known { lex: &self.lex, colloq, user: user_words_of(&self.user, self.learning_read, self.user_score) };
+            let mut lessons = Lessons::new(&mut self.learner, &self.barred, known, today);
             for step in &steps {
                 // What a pick was made instead of only loses when something of the pick is learned.
                 if !step.teaches.is_empty() && step.teaches.iter().all(|(_, reading, word)| lessons.bars(reading, word)) {
