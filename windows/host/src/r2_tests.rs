@@ -263,8 +263,8 @@ fn child_learning_r2_flow() {
     s.prediction = false;
     let e = engine::load_with_settings(repo_root(), &s).unwrap();
     // SAFETY: unexposed engine.
-    let cdir = unsafe { engine::open_learning_raw(e, &learning_dir) }.unwrap();
-    engine::install_with_learning(e, &s, Some(cdir));
+    let user_dir = unsafe { engine::open_user_files_raw(e, &learning_dir) }.unwrap();
+    engine::install_with_learning(e, &s, Some(user_dir));
 
     let owner = Owner { conn: 777, ctx: 1 };
     // 1. Learning write (normal field).

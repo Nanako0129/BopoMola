@@ -430,14 +430,19 @@ mod tests {
         for name in LEARNING_FILES {
             std::fs::write(learning.join(name), b"#shanjie-learning v1\n").expect("write learning file");
         }
-        let unrelated = learning.join("keep-me.txt");
-        std::fs::write(&unrelated, b"untouched").expect("write unrelated file");
+        // The words the user added are cleared by themselves.
+        let others = ["keep-me.txt", "userwords.tsv", "userwords.tsv.corrupt"];
+        for name in others {
+            std::fs::write(learning.join(name), b"untouched").expect("write unrelated file");
+        }
 
         assert_eq!(clear_in_base(&base, "ShanjieTest"), Ok(true));
         for name in LEARNING_FILES {
             assert!(!learning.join(name).exists(), "{name} must be deleted");
         }
-        assert!(unrelated.exists(), "non-whitelisted file must remain untouched");
+        for name in others {
+            assert!(learning.join(name).exists(), "{name} is not on the list and stays");
+        }
         assert!(!timing.join(LOCK_FILE_NAME).exists(), "empty host.lock cleaned up after unlock");
 
         let _ = std::fs::remove_dir_all(&base);

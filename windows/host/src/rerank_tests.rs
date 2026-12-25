@@ -1508,8 +1508,8 @@ fn mouse_pick_private_only_never_learns_while_authorized_pick_does() {
     cfg.prediction = false;
     let e = engine::load_with_settings(repo_root(), &cfg).need("load engine");
     // SAFETY: `e` is unexposed.
-    let cdir = unsafe { engine::open_learning_raw(e, &dir) }.need("open learning dir");
-    engine::install_with_learning(e, &cfg, Some(cdir));
+    let user_dir = unsafe { engine::open_user_files_raw(e, &dir) }.need("open learning dir");
+    engine::install_with_learning(e, &cfg, Some(user_dir));
     check(!probe::learning_unavailable(), "learning store is open");
 
     let policy = ClientPolicy::chat_desktop();
@@ -1907,8 +1907,8 @@ fn w3_set_ascii_with_auth_enforces_learning_gate_and_clears_left_context() {
     cfg.prediction = false;
     let e = engine::load_with_settings(repo_root(), &cfg).need("load engine");
     // SAFETY: `e` is unexposed.
-    let cdir = unsafe { engine::open_learning_raw(e, &dir) }.need("open learning dir");
-    engine::install_with_learning(e, &cfg, Some(cdir));
+    let user_dir = unsafe { engine::open_user_files_raw(e, &dir) }.need("open learning dir");
+    engine::install_with_learning(e, &cfg, Some(user_dir));
     check(!probe::learning_unavailable(), "learning store is open");
 
     let policy = ClientPolicy::chat_desktop();
@@ -2095,8 +2095,8 @@ fn config_cache_refreshes_learning_flags_after_in_place_setter_auto_commit() {
     cfg.english = true;
     let e = engine::load_with_settings(repo_root(), &cfg).need("load engine");
     // SAFETY: `e` is unexposed.
-    let cdir = unsafe { engine::open_learning_raw(e, &dir) }.need("open learning dir");
-    engine::install_with_learning(e, &cfg, Some(cdir));
+    let user_dir = unsafe { engine::open_user_files_raw(e, &dir) }.need("open learning dir");
+    engine::install_with_learning(e, &cfg, Some(user_dir));
     check(engine::client_config().learning_status_flags == 0, "fresh learning store starts with flags == 0");
 
     let policy = ClientPolicy::chat_desktop();

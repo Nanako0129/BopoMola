@@ -10,7 +10,7 @@
 //! - `DeleteMemory` (deferred, impersonated): resolves `HKLM\...\ProfileList\<user_sid>\ProfileImagePath` (expanding ONLY leading
 //!   `%SystemDrive%`), walks `\??\<profile_root>\AppData\Local\Shanjie\learning` layer-by-layer with `NtOpenFile`
 //!   (`FILE_OPEN_REPARSE_POINT`), verifies `!REPARSE_POINT` and strict `Owner == user_sid`, and handle-relative deletes only the
-//!   4 whitelisted learning/lock files plus empty `learning` & `Shanjie` directories.
+//!   whitelisted files (`MEMORY_FILES` and `host.lock`) plus empty `learning` & `Shanjie` directories.
 //!
 //! Only the Windows code is Windows-only (`ca`); the rules it applies (`DLGTEMPLATE` construction, dialog answer,
 //! `ProfileImagePath` expansion, path comparison, settings/memory layers, TIP layout string formatting) are plain functions here,
@@ -303,6 +303,12 @@ pub fn settings_layers() -> Option<Vec<&'static str>> {
 pub fn memory_timing_dir() -> &'static str {
     RELEASE.timing_dir
 }
+
+/// The files `DeleteMemory` deletes in the user's `learning` folder: what was learned, and the words the user added.
+pub const MEMORY_FILES: [&str; 7] = [
+    "learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev",
+    "userwords.tsv", "userwords.tsv.tmp", "userwords.tsv.corrupt",
+];
 
 /// Traditional Chinese (Taiwan) language ID (`zh-TW`) for `InstallLayoutOrTip`.
 pub const LANGID_ZH_TW: u16 = 0x0404;

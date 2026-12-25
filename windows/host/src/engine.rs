@@ -316,9 +316,10 @@ pub struct Shared {
     config_gen: u64,
     /// Latest wire `ClientConfig` served in `Welcome` and `T_CONFIG` (`layout` strictly matches live `eng`).
     client_config: ClientConfig,
-    /// Active learning directory (UTF-8 CString) iff this host holds `host.lock` and opened learning.
+    /// The folder of `learning.tsv` and `userwords.tsv` (UTF-8 CString) iff this host holds `host.lock`, whether or not either file could be opened.
     learning_dir: Option<CString>,
-    /// True when `host.lock` was not acquired or `shanjie_engine_learning_open` failed (bit0 of `learning_status_flags`).
+    /// True when `host.lock` was not acquired or `shanjie_engine_learning_open` failed on the engine in use (bit0 of `learning_status_flags`).
+    /// What is wrong with the words the user added is the engine's to say (`shanjie_engine_user_words_list`).
     learning_unavailable: bool,
     /// Whether the active owner's composition permits learning writes on subsequent mouse `pick` calls.
     /// Set to `auth.write` in `key_with_context_and_auth`; cleared unconditionally on `own(...)`, engine install/swap,
@@ -952,20 +953,36 @@ pub fn update_app_profiles(app_profiles: BTreeMap<String, u8>) -> u64 {
     g.config_gen
 }
 
-/// Opens `learning_dir` on a freshly warmed, unexposed engine before `install_with_learning` (WIN-W4 §1.1).
-/// Returns `Some(CString)` on success, or `None` on failure (host stays memory-only, `learning_unavailable = true`).
+/// The folder of the user's files, and whether learning could be opened there.
+pub struct UserDir {
+    path: CString,
+    learning_open: bool,
+}
+
+/// Opens what was learned and the words the user added in `learning_dir`, on a freshly warmed, unexposed engine before `install_with_learning`
+/// (WIN-W4 §1.1). `None` only for a path the core cannot be given.
 ///
 /// # Safety
 /// `e` is a live, uniquely owned engine handle not yet shared with any other thread.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub unsafe fn open_learning_raw(e: *mut ShanjieEngine, learning_dir: &Path) -> Option<CString> {
-    let cdir = CString::new(learning_dir.to_str()?).ok()?;
-    // SAFETY: caller contract; `cdir` is NUL-terminated UTF-8.
-    let rc = unsafe { core_ffi::shanjie_engine_learning_open(e, cdir.as_ptr()) };
-    if rc == 0 {
-        Some(cdir)
-    } else {
-        None
+pub unsafe fn open_user_files_raw(e: *mut ShanjieEngine, learning_dir: &Path) -> Option<UserDir> {
+    let path = CString::new(learning_dir.to_str()?).ok()?;
+    // SAFETY: caller contract.
+    let learning_open = unsafe { open_user_files(e, &path) };
+    Some(UserDir { path, learning_open })
+}
+
+/// Each file is opened whatever happened to the other one, and the next engine tries both again. Returns whether learning is open.
+///
+/// # Safety
+/// As `open_user_files_raw`.
+unsafe fn open_user_files(e: *mut ShanjieEngine, dir: &CStr) -> bool {
+    // SAFETY: caller contract; `dir` is NUL-terminated UTF-8.
+    unsafe {
+        let learning = core_ffi::shanjie_engine_learning_open(e, dir.as_ptr()) == 0;
+        // The engine keeps the outcome for `shanjie_engine_user_words_list`.
+        let _ = core_ffi::shanjie_engine_user_words_open(e, dir.as_ptr());
+        learning
     }
 }
 
@@ -1045,9 +1062,9 @@ fn strip_plaintext_profiles(settings: &Settings) -> Settings {
     s
 }
 
-/// Puts a loaded engine in place with `settings` and optional opened `learning_dir` (WIN-W4 §1.1);
+/// Puts a loaded engine in place with `settings` and what `open_user_files_raw` opened on it (WIN-W4 §1.1);
 /// from now on clients are welcome.
-pub fn install_with_learning(e: *mut ShanjieEngine, settings: &Settings, learning_dir: Option<CString>) {
+pub fn install_with_learning(e: *mut ShanjieEngine, settings: &Settings, user_dir: Option<UserDir>) {
     if settings.rerank {
         ensure_rerank_thread();
     }
@@ -1072,8 +1089,8 @@ pub fn install_with_learning(e: *mut ShanjieEngine, settings: &Settings, learnin
         g.ctx_allow_learning = false;
         g.rerank_levels_mask = levels_mask;
         g.config_gen = g.config_gen.wrapping_add(1).max(1);
-        g.learning_unavailable = learning_dir.is_none();
-        g.learning_dir = learning_dir;
+        g.learning_unavailable = !user_dir.as_ref().is_some_and(|d| d.learning_open);
+        g.learning_dir = user_dir.map(|d| d.path);
         g.eng_gen = g.eng_gen.wrapping_add(1);
         let old = g.eng.replace(eng_box);
         let flags = compute_learning_status_flags(&g);
@@ -1703,16 +1720,15 @@ pub(crate) unsafe fn report_asset_mode(e: *const ShanjieEngine, settings: &Setti
 
 /// Single unified engine swap helper executed strictly under `SHARED` (WIN-W4 §1.1):
 /// covers BOTH immediate idle replacement (`install_rebuilt`) and deferred replacement (`promote_pending`).
-/// If this host holds `host.lock` (`g.learning_dir` is `Some`), opens learning on the unexposed `new_eng`
+/// If this host holds `host.lock` (`g.learning_dir` is `Some`), opens the user's files on the unexposed `new_eng`
 /// INSIDE `SHARED` BEFORE publishing it via `g.eng.replace(new_eng)`. Displaced `old` engine is returned
 /// so the caller drops it strictly OUTSIDE `SHARED`.
 fn swap_engine_locked(g: &mut Shared, new_eng: EngineBox) -> Option<EngineBox> {
     if let Some(dir) = g.learning_dir.as_ref() {
-        // SAFETY: `new_eng` is uniquely owned and not yet exposed in `g.eng`; `dir` is NUL-terminated UTF-8.
+        // SAFETY: `new_eng` is uniquely owned and not yet exposed in `g.eng`.
         // `WIN-W4-CORE` `LearnStore` pins `learning` with `FILE_SHARE_READ | FILE_SHARE_WRITE` and closes
-        // `learning.tsv` before returning, so idle `old` poses no lock conflict.
-        let rc = unsafe { core_ffi::shanjie_engine_learning_open(new_eng.as_ptr(), dir.as_ptr()) };
-        g.learning_unavailable = rc != 0;
+        // `learning.tsv` before returning, so idle `old` poses no lock conflict. `UserStore` does the same with `userwords.tsv`.
+        g.learning_unavailable = unsafe { !open_user_files(new_eng.as_ptr(), dir) };
     }
     // Fail-closed: freshly swapped engine starts with learning write off until an authorized key runs.
     g.ctx_allow_learning = false;
@@ -4712,6 +4728,117 @@ mod tests {
             after_commit.handled && *after_commit.commit == "nihao" && after_commit.preedit.is_empty(),
             "normal Pinyin Shift+Enter still commits raw letters under ShiftEnterCommitOnly",
         );
+    }
+
+    /// An engine in use with the user's files of a new folder, which `files` writes first. The ordinary one is back when this goes.
+    struct WithUserFiles {
+        dir: PathBuf,
+        settings: Settings,
+        shared: SharedHandle,
+        _one: MutexGuard<'static, ()>,
+    }
+
+    impl WithUserFiles {
+        fn new(name: &str, files: impl FnOnce(&Path)) -> WithUserFiles {
+            let one = crate::testkit::ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::testkit::installed();
+            crate::testkit::quiet();
+            let dir = std::env::temp_dir().join(format!("shanjie-user-files-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            files(&dir);
+            let settings = Settings { key_scheme: 0, rerank: false, prediction: false, ..Settings::default() };
+            let e = load_with_settings(repo_root(), &settings).need("load engine");
+            // SAFETY: `e` is live and not shared with any other thread yet.
+            let (shared, user_dir) = unsafe { (share(e).need("share engine"), open_user_files_raw(e, &dir).need("a path the core takes")) };
+            install_with_learning(e, &settings, Some(user_dir));
+            WithUserFiles { dir, settings, shared, _one: one }
+        }
+
+        /// A changed setting that takes a new engine.
+        fn swap(&mut self) {
+            self.settings.pack_it = !self.settings.pack_it;
+            let gen = lock_wait().eng_gen;
+            install_rebuilt(rebuild_from_shared(&self.shared, repo_root(), &self.settings).need("rebuild"), &self.settings);
+            check(lock_wait().eng_gen == gen + 1, "the new engine is in use");
+        }
+
+        /// Whether learning is open, the state of the words the user added (`ShanjieUserWords::state`), and what the keys of 閱心 give.
+        fn now(&self) -> (bool, u32, String) {
+            let (learning, state) = {
+                let g = lock_wait();
+                let mut list = ptr::null_mut();
+                // SAFETY: the live engine under `SHARED`; the list is read before it is freed.
+                let state = unsafe {
+                    check(core_ffi::shanjie_engine_user_words_list(g.eng.as_ref().need("an engine").as_ptr(), 0, 1, &mut list) == 0, "the list is given");
+                    let state = (*list).state;
+                    core_ffi::shanjie_user_words_free(list);
+                    state
+                };
+                (compute_learning_status_flags(&g) & LEARNING_STATUS_UNAVAILABLE == 0, state)
+            };
+            let me = Owner { conn: 9401, ctx: 1 };
+            let mut preedit = Vec::new();
+            for k in parse_keys("m , 4 v u p space") {
+                match key(me, k) {
+                    Answer::Out(o) => preedit = o.preedit.clone(),
+                    _ => crate::testkit::fail("the engine answers"),
+                }
+            }
+            release(me);
+            (learning, state, String::from_utf16(&preedit).unwrap())
+        }
+    }
+
+    impl Drop for WithUserFiles {
+        fn drop(&mut self) {
+            install(load(repo_root(), 0, true).need("reload the ordinary engine"), 0, true);
+            crate::testkit::restore_test_baseline();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const A_WORD: &str = "#shanjie-userwords v1\nㄩㄝˋ ㄒㄧㄣ\t閱心\n";
+
+    #[test]
+    fn swap_reopens_both_files() {
+        let mut e = WithUserFiles::new("swap", |d| std::fs::write(d.join("userwords.tsv"), A_WORD).unwrap());
+        check(e.now() == (true, 1, "閱心".into()), "both are open at the start");
+        e.swap();
+        check(e.now() == (true, 1, "閱心".into()), "both are open on the next engine");
+        check(clear_learning(), "learning can be cleared there");
+        check(e.now().1 == 1 && e.dir.join("userwords.tsv").is_file(), "which leaves the words the user added");
+    }
+
+    /// What is wrong with one file does not keep the other from being used, on this engine and on the next; and the next one tries both again.
+    #[test]
+    fn a_bad_user_file_does_not_disable_learning() {
+        let mut e = WithUserFiles::new("bad-words", |d| std::fs::write(d.join("userwords.tsv"), "#shanjie-userwords v99\n").unwrap());
+        for _ in 0..2 {
+            let (learning, state, _) = e.now();
+            check(learning && state == 2, "learning is open without the other file");
+            e.swap();
+        }
+        std::fs::write(e.dir.join("userwords.tsv"), A_WORD).unwrap();
+        e.swap();
+        check(e.now() == (true, 1, "閱心".into()), "a file that is good again is used");
+    }
+
+    #[test]
+    fn a_bad_learning_file_does_not_disable_user_words() {
+        let mut e = WithUserFiles::new("bad-learning", |d| {
+            std::fs::write(d.join("userwords.tsv"), A_WORD).unwrap();
+            // A broken file is moved out of the way, which this keeps from working.
+            std::fs::write(d.join("learning.tsv"), "broken\n").unwrap();
+            std::fs::create_dir(d.join("learning.tsv.corrupt")).unwrap();
+        });
+        for _ in 0..2 {
+            check(e.now() == (false, 1, "閱心".into()), "the words are used without learning");
+            e.swap();
+        }
+        std::fs::remove_dir(e.dir.join("learning.tsv.corrupt")).unwrap();
+        e.swap();
+        check(e.now() == (true, 1, "閱心".into()), "learning is open again");
     }
 
     #[test]

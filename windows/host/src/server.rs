@@ -409,18 +409,18 @@ pub fn run(launch: Launch) -> ! {
     // Acquire the process's sole `ShanjieShared` before installing `e` (held exclusively by the watcher thread).
     // SAFETY: `e` is live and not yet shared with any other thread.
     let shared = unsafe { engine::share(e) };
-    // WIN-W4 §1.1 (F9, F12): acquire cross-session `host.lock` and open learning AFTER `WerAddExcludedApplication`
+    // WIN-W4 §1.1 (F9, F12): acquire cross-session `host.lock` and open the user's files AFTER `WerAddExcludedApplication`
     // and `warmed_with_settings`, BEFORE `install_with_learning`. Any lock contention or open failure keeps
     // the host running in memory-only mode with `learning_unavailable = true`.
-    let (_host_lock, learning_dir) = match learn_lock::acquire_default() {
+    let (_host_lock, user_dir) = match learn_lock::acquire_default() {
         LockOutcome::Acquired { lock, learning_dir } => {
             // SAFETY: `e` is warmed and not yet exposed to any client thread.
-            let opened = unsafe { engine::open_learning_raw(e, &learning_dir) };
+            let opened = unsafe { engine::open_user_files_raw(e, &learning_dir) };
             (Some(lock), opened)
         }
         LockOutcome::AlreadyHeld | LockOutcome::Failed => (None, None),
     };
-    engine::install_with_learning(e, &initial.settings, learning_dir);
+    engine::install_with_learning(e, &initial.settings, user_dir);
     drop(simplified_pin);
     let _ = engine::set_update_avail(initial_update_avail);
     timing::record(timing::EV_LOAD, t0, t1);

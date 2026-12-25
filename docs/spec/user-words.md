@@ -107,11 +107,10 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 
 校正不會改掉自訂詞，只改它旁邊的字；規則在 `docs/spec/semantic-rerank.md` §3.1 與 §3.4。
 
-## 5. 殼要做的事
+## 5. 殼
 
-目前還沒有殼會開這個檔。
-
-- 開檔的資料夾與選字記憶相同，順序是先選字記憶、再自訂詞，**各自看結果**：一個開不成，另一個照開。換引擎（換排列、換詞包）時兩個都重新開。
+- 開檔的資料夾與選字記憶相同，順序是先選字記憶、再自訂詞，**各自看結果**：一個開不成，另一個照開。換引擎（換排列、換詞包）時兩個都重新開。Windows 與 Linux 只有拿到單一執行個體鎖的那個行程會開（`docs/spec/windows-tip.md`、`docs/spec/linux.md`）；macOS 見 `docs/spec/macos-shell.md`。
+- Windows 的解除安裝不保留選字記憶時，一併刪掉自訂詞的三個檔（`docs/spec/windows-tip.md`）。macOS 用 Homebrew 的 `zap` 移走整個資料夾（`docs/spec/install-and-update.md`）。
 - 詞、讀音、清單與筆數是使用者的文字，不寫進任何紀錄（`docs/spec/privacy.md`）。
 
 ## 6. 驗證
@@ -120,6 +119,7 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 - `core/tests/engine_user_words.rs`：加入、刪除、清除、閘門，以及刪除後學不回來。
 - `core/tests/engine_user_words_decode.rs`、`core/tests/engine_user_words_flypy.rs`：解碼、候選、改選、補全、校正；快取和重新解碼的結果相同。
 - `core/tests/engine_user_words_same.rs`：沒開檔、沒有檔、空檔的輸出逐位元相同，17 種設定，含校正。`dump_outputs`（預設不跑）把長時間的輸出寫成檔，用來比兩個版本。
+- `windows/host/src/engine.rs` 的 `swap_reopens_both_files`、`a_bad_user_file_does_not_disable_learning`、`a_bad_learning_file_does_not_disable_user_words`（Windows 與 Linux 共用的程式）；`windows/installer-ca/src/ca.rs` 的 `uninstall_deletes_user_words`。
 - `core/src/ffi.rs` 的 `user_words_through_the_c_abi` 與 `core/tests/c/abi_smoke.c`：每個回傳碼、分頁、釋放時清零。
 
 ## 7. 已知限制
@@ -128,3 +128,4 @@ Windows 沒有同步資料夾的步驟；強制關機或斷電後改名是否保
 - 刪除只保證「詞」那一欄：選字記憶的前文欄是改選位置前面最多兩個字，可能還留著那個詞或它的最後兩個字。「清除選字記憶」會全部清掉。
 - 選字記憶沒有開成時，刪除自訂詞不會清它。
 - 換一個模糊音打，找不到自訂詞。
+- 解除安裝用的是當時那一版的安裝程式；比這個功能舊的版本不認得這三個檔，會留下它們。
