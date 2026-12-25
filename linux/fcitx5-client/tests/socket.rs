@@ -1635,6 +1635,108 @@ fn browser_first_syllable_filters_passive_row_across_browsers_and_preserves_othe
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+#[test]
+fn a_program_that_cannot_be_told_is_named_cleanly_and_never_learns() {
+    let d = tmp("unknown-app");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).unwrap();
+        let mut seen = Vec::new();
+        while let Some(f) = read_frame(&mut s) {
+            let (seq, m) = proto::decode_client(&f).unwrap();
+            match m {
+                ClientMsg::SetApp { app_id, .. } => seen.push(String::from_utf16(&app_id).unwrap()),
+                ClientMsg::Key { allow_learning, .. } => {
+                    seen.push(format!("learn {allow_learning}"));
+                    send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                }
+                _ => {}
+            }
+        }
+        seen
+    });
+    let mut c = client(&sock);
+    let mut x = c.new_ctx();
+    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate\n");
+    assert!(flags & addon::EAT != 0, "it still composes");
+    drop(c);
+    assert_eq!(server.join().unwrap(), ["kate", "learn false"]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// One key against an engine that answers every key with `answer` and closes. Returns the flags, whether the client is still
+/// connected, and the time the key took.
+fn key_against(sock: &Path, l: &UnixListener, answer: &[u8]) -> (u32, bool, Duration) {
+    let done = &std::sync::atomic::AtomicBool::new(false);
+    l.set_nonblocking(true).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok((mut s, _)) = l.accept() else {
+                    std::thread::sleep(Duration::from_micros(200));
+                    continue;
+                };
+                s.set_nonblocking(false).unwrap();
+                if welcome(&mut s).is_none() {
+                    continue;
+                }
+                while let Some(f) = read_frame(&mut s) {
+                    if matches!(proto::decode_client(&f), Some((_, ClientMsg::Key { .. }))) {
+                        let _ = s.write_all(answer);
+                        break;
+                    }
+                }
+            }
+        });
+        let mut c = client(sock);
+        let mut x = c.new_ctx();
+        let t0 = Instant::now();
+        let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+        let took = t0.elapsed();
+        let connected = c.connected();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        (flags, connected, took)
+    })
+}
+
+#[test]
+fn a_hostile_engine_costs_at_most_the_key_limit() {
+    // The key's own limit is 500 ms; the rest is for a loaded machine.
+    const LIMIT: Duration = Duration::from_secs(3);
+    let d = tmp("hostile");
+    let sock = d.join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    // Hello is 1, SetApp 2, the key 3.
+    let good = proto::encode_server(3, &ServerMsg::Out(out_with("ㄘ"))).unwrap();
+    let (flags, _, _) = key_against(&sock, &l, &good);
+    assert_eq!(flags & (addon::EAT | addon::APPLY), addon::EAT | addon::APPLY, "the undamaged answer is taken");
+
+    let mut unknown_type = good.clone();
+    unknown_type[6] = 0x7F;
+    for (what, bytes) in [
+        ("length 0", 0u32.to_le_bytes().to_vec()),
+        ("length 15", 15u32.to_le_bytes().to_vec()),
+        ("length 65537", 65_537u32.to_le_bytes().to_vec()),
+        ("length max", u32::MAX.to_le_bytes().to_vec()),
+        ("half a frame", good[..good.len() / 2].to_vec()),
+        ("unknown type", unknown_type),
+    ] {
+        let (flags, connected, took) = key_against(&sock, &l, &bytes);
+        assert_eq!((flags & (addon::EAT | addon::APPLY), connected), (0, false), "{what}");
+        assert!(took < LIMIT, "{what}: {took:?}");
+    }
+
+    for bit in 0..good.len() * 8 {
+        let mut f = good.clone();
+        f[bit / 8] ^= 1 << (bit % 8);
+        let (_, _, took) = key_against(&sock, &l, &f);
+        assert!(took < LIMIT, "bit {bit}: {took:?}");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 // ---- the engine's doorbell (LINUX-WAKE-1) ----
 
 /// `buf` on `s` with `fds` attached (one SCM_RIGHTS message).

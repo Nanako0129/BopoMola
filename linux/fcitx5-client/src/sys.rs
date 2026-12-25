@@ -372,3 +372,63 @@ pub fn socket_path(xdg_runtime_dir: Option<&OsStr>) -> Option<std::path::PathBuf
     let d = xdg_runtime_dir.filter(|v| v.as_bytes().first() == Some(&b'/'))?;
     Some(Path::new(d).join("bopomola").join("engine.sock"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    /// Under `/tmp`: a socket path has 104 bytes on macOS.
+    fn scratch(tag: &str) -> PathBuf {
+        let d = PathBuf::from("/tmp").join(format!("bpm-sys-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn connecting_to_what_is_no_engine_socket_fails_at_once() {
+        let d = scratch("connect");
+        let t0 = Instant::now();
+        let to = |p: &Path| connect(p, || t0.elapsed().as_millis() as u64, 1_000);
+        let long = d.join("a".repeat(200));
+        for p in [Path::new(""), Path::new("engine.sock"), Path::new(OsStr::from_bytes(b"/tmp/a\0b")), &long] {
+            assert!(matches!(to(p), Connect::Failed));
+        }
+        assert!(matches!(to(&d.join("none")), Connect::Absent));
+        std::fs::write(d.join("plain"), b"").unwrap();
+        let plain = to(&d.join("plain"));
+        if cfg!(target_os = "linux") {
+            assert!(matches!(plain, Connect::Absent));
+        } else {
+            assert!(!matches!(plain, Connect::Ok(_)));
+        }
+        // The deadline has passed: whatever the answer, nothing waits.
+        let _l = std::os::unix::net::UnixListener::bind(d.join("live")).unwrap();
+        let _ = connect(&d.join("live"), || 10, 5);
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_engine_file_must_be_safe_to_start() {
+        if euid() == 0 {
+            // Every file made here would be root's.
+            return;
+        }
+        let d = scratch("engine");
+        let f = d.join("engine");
+        std::fs::write(&f, b"").unwrap();
+        for (mode, ok) in [(0o775, false), (0o757, false), (0o755, true)] {
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(engine_file_ok(&f, true), ok, "{mode:o}");
+            assert!(!engine_file_ok(&f, false), "{mode:o}: not root's");
+        }
+        std::os::unix::fs::symlink(&f, d.join("link")).unwrap();
+        assert!(engine_file_ok(&d.join("link"), true));
+        assert!(!engine_file_ok(&d.join("none"), true) && !engine_file_ok(&d, true));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

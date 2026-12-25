@@ -723,6 +723,21 @@ func spin(timeout: TimeInterval = 30, until condition: () -> Bool = { false }) -
     return condition()
 }
 
+/// Deterministic xorshift64 for the randomized tests: a fixed seed gives the same run everywhere.
+struct Xorshift64 {
+    private var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        return state
+    }
+    /// 0..<n
+    mutating func below(_ n: Int) -> Int { Int(next() % UInt64(n)) }
+    mutating func pick<T>(_ a: [T]) -> T { a[below(a.count)] }
+}
+
 final class TestDataMtimeTests: XCTestCase {
     func testMtimeFollowsSymlinkToUpdatedTarget() throws {
         let fm = FileManager.default

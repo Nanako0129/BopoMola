@@ -111,4 +111,47 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].file, "c.sjlm");
     }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn rows_and_bytes_are_limited_and_line_ends_do_not_matter() {
+        let row = format!("a.sjlm\t{SHA}\trole\tcode");
+        assert_eq!(parse_models_tsv(&format!("{row}\n").repeat(MAX_MODELS_ROWS + 1)).len(), MAX_MODELS_ROWS);
+        let padded = |len: usize| format!("{row}\n#{}", "x".repeat(len - row.len() - 2));
+        assert_eq!(parse_models_tsv(&padded(MAX_MODELS_BYTES)).len(), 1);
+        assert!(parse_models_tsv(&padded(MAX_MODELS_BYTES + 1)).is_empty());
+        for text in [row.clone(), format!("{row}\r\n"), format!("\r\n{row}\r\n\r\n")] {
+            let rows = parse_models_tsv(&text);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].code, "code", "no line end in the last column");
+        }
+        for bad in [format!("a\t{}\trole\tcode", SHA.to_uppercase()), format!("a\t{}\trole\tcode", &SHA[1..]), format!("a\t{SHA}\t\tcode"), format!("\t{SHA}\trole\tcode"), format!("a\t{SHA}\trole\t"), format!("a\t{SHA}\trole")] {
+            assert!(parse_models_tsv(&bad).is_empty(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn any_text_gives_at_most_64_whole_rows() {
+        let mut r = crate::test_rng::Rng::new(0xC5D1_B023_2860_85F0);
+        const PIECES: [&str; 9] = ["\t", "\n", "\r\n", "\r", "#", "x", "模型", SHA, "0123"];
+        let (mut found, mut full) = (0, 0);
+        for i in 0..5_000 {
+            r.round = i;
+            let text: String = if r.below(3) == 0 {
+                (0..r.below(200)).map(|_| *r.pick(&PIECES)).collect()
+            } else {
+                (0..r.below(400)).map(|_| format!("{}\t{}\t{}\tc{}", r.pick(&["a", "模", "", "a b"]), r.pick(&[SHA, SHA, SHA, "0123"]), r.pick(&["r", "r", "\r"]), r.pick(&["\n", "\r\n", "\tx\n"]))).collect()
+            };
+            let rows = parse_models_tsv(&text);
+            assert!(rows.len() <= MAX_MODELS_ROWS);
+            for row in &rows {
+                assert!(is_lower_hex64(&row.sha256));
+                assert!([&row.file, &row.role, &row.code].iter().all(|c| !c.is_empty() && !c.contains(['\t', '\n'])));
+            }
+            found += rows.len();
+            full += u32::from(rows.len() == MAX_MODELS_ROWS);
+        }
+        assert!(found > 20_000 && full > 10, "{found} rows, {full} full lists");
+    }
 }

@@ -93,7 +93,7 @@
 - 位置 `~/Library/Application Support/shanjie-schemes/shuangpin-custom.scheme`（路徑由 `FileManager` 算出）。和學習資料夾是兄弟資料夾，所以「不要備份選字記憶」的旗標與「清除選字記憶…」都不碰它。
 - 寫入：資料夾不在時建 0700（只建最末一層，不改 `Application Support`）；每次操作先以 `O_RDONLY|O_DIRECTORY|O_NOFOLLOW` 開資料夾、確認是本人擁有的資料夾，之後全部用 `*at` 系列在這個 descriptor 上做（資料夾被換成連結也不受影響）；權限有 group/other 位元時改正為 0700；先 unlink 固定名稱的暫存檔 `shuangpin-custom.scheme.tmp`，以 `O_CREAT|O_EXCL|O_NOFOLLOW`、0600 建立，寫完 `F_BARRIERFSYNC`（失敗改 `F_FULLFSYNC`）再 rename；任何一步失敗都刪暫存檔。
 - 載入：`O_NOFOLLOW|O_NONBLOCK`，`fstat` 必須是本人擁有的一般檔、1–65,536 位元組；不符、讀不到或核心拒收都 fail closed：改用微軟雙拼（只改記憶體裡的選擇，並明確送給核心），設定視窗不再列「自訂」。
-- 內容：使用者選的檔的原始位元組，不加任何東西。偏好設定只多兩個字串鍵：`shuangpinScheme`（`microsoft`／`gb`／`custom`）與 `shuangpinCustomName`（清理過的檔名，只取最後一段；去掉控制字元、雙向控制字元、行段分隔與零寬字元，前後空白修掉，最多 64 個 Unicode 純量值；從不存路徑）。兩個鍵都只以字串讀，其他型別當作沒有。
+- 內容：使用者選的檔的原始位元組，不加任何東西。偏好設定只多兩個字串鍵：`shuangpinScheme`（`microsoft`／`gb`／`custom`）與 `shuangpinCustomName`（清理過的檔名，只取最後一段；去掉控制字元、雙向控制字元、行段分隔、零寬字元與其他不顯示的格式字元，前後空白修掉，最多 64 個 Unicode 純量值；從不存路徑）。兩個鍵都只以字串讀，其他型別當作沒有。
 - 切回內建方案時檔案與檔名保留；「恢復預設」刪掉檔案與暫存檔、清掉兩個鍵。
 - 日誌與錯誤訊息只有固定字串與 C ABI 回傳碼（§3）；設定視窗的錯誤訊息是固定的中文句子，不含檔名、路徑、大小或系統錯誤。
 
