@@ -108,8 +108,18 @@ fn send_attached(s: &mut UnixStream, frame: &[u8], fd: RawFd) -> io::Result<bool
     }
 }
 
+/// Development builds only: with this file in `XDG_RUNTIME_DIR` no connection gets a bell, so a test can time the addon's poll timer alone.
+#[cfg(feature = "dev")]
+fn bells_off() -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("bopomola-test-no-bell").exists())
+}
+
 /// Sends `frame` whole, with a new bell attached when one can be made: `Some(the engine's end)`, or `None` when it went without.
 pub fn send_with_bell(s: &mut UnixStream, frame: &[u8]) -> io::Result<Option<UnixStream>> {
+    #[cfg(feature = "dev")]
+    if bells_off() {
+        return s.write_all(frame).map(|()| None);
+    }
     let Ok((ours, theirs)) = UnixStream::pair() else {
         return s.write_all(frame).map(|()| None);
     };
