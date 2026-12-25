@@ -343,12 +343,9 @@ fn accept_loop(listener: UnixListener) {
         };
         let accepted = Instant::now();
         let fd = s.as_raw_fd();
-        // SAFETY: geteuid cannot fail.
-        let me = unsafe { libc::geteuid() };
-        match socket::peer(fd) {
-            Some(p) if p.uid == me && socket::sandbox(fd, p.pid) == socket::Sandbox::No => {}
-            // Another uid, a sandboxed or unknown peer: closed without a word.
-            _ => continue,
+        // Another uid, a sandboxed or unknown peer: closed without an answer.
+        if !socket::admitted(fd) {
+            continue;
         }
         if LIVE.fetch_add(1, Ordering::AcqRel) >= socket::MAX_CONNS {
             LIVE.fetch_sub(1, Ordering::AcqRel);
@@ -371,18 +368,18 @@ fn accept_loop(listener: UnixListener) {
 /// The whole `--socket` life; returns the exit code.
 pub fn run() -> i32 {
     if let Err(code) = socket::detach_and_harden() {
-        eprintln!("bopomola-engine: the socket entry does not run as root or setuid, or could not set itself up");
+        bopomola_engine::say!("bopomola-engine: the socket entry does not run as root or setuid, or could not set itself up");
         return code;
     }
     let bound = match socket::bind(std::env::var_os("XDG_RUNTIME_DIR").as_deref()) {
         Ok(b) => b,
         Err(f) => {
-            eprintln!("{}", f.message());
+            bopomola_engine::say!("{}", f.message());
             return f.code();
         }
     };
     let Ok(listener) = bound.listener.try_clone() else {
-        eprintln!("bopomola-engine: cannot use the socket");
+        bopomola_engine::say!("bopomola-engine: cannot use the socket");
         return socket::EXIT_BIND;
     };
     touch();
@@ -408,7 +405,7 @@ pub fn run() -> i32 {
         let lock_ok = true;
         // §2.1 item 8: the socket path or the learning lock no longer ours (for example the runtime folder went at logout).
         if !bound.still_ours() || !lock_ok {
-            eprintln!("bopomola-engine: the socket or the learning lock is gone; ending");
+            bopomola_engine::say!("bopomola-engine: the socket or the learning lock is gone; ending");
             return 0;
         }
         let idle = start().elapsed().saturating_sub(Duration::from_millis(LAST_CHANGE_MS.load(Ordering::Relaxed)));

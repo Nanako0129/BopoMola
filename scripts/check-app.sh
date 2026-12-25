@@ -370,6 +370,9 @@ for code in "$SPARKLE" "$HSPARKLE" "$HSPARKLE/Versions/B/Autoupdate" "$HSPARKLE/
   ENT="$(codesign -d --entitlements - "$code" 2>/dev/null || true)"
   [ -z "$ENT" ] || fail "$code carries entitlements"
 done
+# The input method opens the updater only under this signing identifier (docs/spec/install-and-update.md §3.6).
+grep -qx "Identifier=$ID.updater" <<<"$(codesign -dv --verbose=2 "$HELPER" 2>&1)" \
+  || fail "the updater's signing identifier is not $ID.updater"
 grep -qx "Identifier=$ID.enable" <<<"$(codesign -dv --verbose=2 "$ENABLE" 2>&1)" \
   || fail "the enable helper's signing identifier is not $ID.enable"
 # 善解設定.app (docs/spec/macos-shell.md §9.1, §9.4): LSUIElement, its own ID, the input method's build ID, a valid signature with exactly

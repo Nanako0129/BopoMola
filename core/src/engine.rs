@@ -2,7 +2,7 @@
 //! R2: no input text in errors or panics; types holding input text do not derive Debug.
 
 use crate::colloquial::{self, Colloquial, ColloquialTable};
-use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PUNCT_PREFIX};
+use crate::learn::{context_key, is_single, digit_of, last_chars, english_of, english_or_space, is_han, is_space_unit, fine_key, mid_key, local_day, newword_score, next_key, record_key, Learner, Level, Record, EN_PREFIX, NEXT_PREFIX, SENTINEL, NEWWORD, NEWWORD_BREAK, NEWWORD_DIGITS, NEWWORD_MAX, NEWWORD_MIN, NEWWORD_SHADOW, PREV_MIN, PUNCT_PREFIX};
 use crate::learn_store::{LearnStore, Opened, StoreError, JOURNAL_MAX};
 use crate::predict::{
     abbr_cuts, predict_capped_with_scratch, predict_digits_capped_with_scratch, predict_english_capped_with_scratch, predict_next_word, reading_matches_in, ScanScratch,
@@ -2261,6 +2261,14 @@ pub struct Engine {
     /// before every full rewrite; cleared only when a full rewrite's rename (or a clear) succeeds, so
     /// a failure or a panic part way leaves it set.
     must_rewrite: bool,
+    /// Faded records gone from memory that the file still has (docs/spec/learning.md §10.3).
+    faded: usize,
+    /// So many of them went at once that the file is to be kept as `learning.tsv.prev` before it is replaced; stays until that is done.
+    keep_owed: bool,
+    /// (reading, word) forgotten since the last full rewrite: never to be copied out of the file, and still to be taken out of the copy.
+    forgotten: Vec<(Vec<String>, String)>,
+    /// A clear could not delete every file: the next write deletes the copies, and makes none.
+    clear_owed: bool,
     /// docs/spec/learning.md §10.3: day of the last successful full rewrite; `None` after open and after a clear, so the first
     /// write then, and the first write of each day, is a full rewrite.
     last_full: Option<i64>,
@@ -3688,6 +3696,10 @@ impl Engine {
             store: None,
             write_failed: false,
             must_rewrite: false,
+            faded: 0,
+            keep_owed: false,
+            forgotten: Vec::new(),
+            clear_owed: false,
             last_full: None,
             appended: 0,
             today: None,
@@ -4327,7 +4339,13 @@ impl Engine {
         self.invalidate();
         let (store, records, opened) = LearnStore::open(dir)?;
         self.learner = Learner::from_records(records);
-        self.learner.prune(self.today());
+        self.faded = self.learner.prune(self.today());
+        self.keep_owed = self.much_faded(); // before anything new is learned
+        if self.store.as_ref().is_some_and(|old| old.dir() != store.dir()) {
+            // What a failed forget or clear owes is owed in the other folder.
+            self.forgotten.clear();
+            self.clear_owed = false;
+        }
         self.clear_decode_caches();
         self.store = Some(store);
         self.last_full = None;
@@ -4343,7 +4361,9 @@ impl Engine {
         self.invalidate();
         if self.store.is_some() {
             self.must_rewrite = true;
+            self.clear_owed = true;
         }
+        (self.faded, self.keep_owed) = (0, false);
         self.learner.clear();
         self.drop_pending_learns();
         self.flypy.confirmed.iter_mut().for_each(|c| {
@@ -4356,6 +4376,8 @@ impl Engine {
         self.clear_decode_caches();
         let store = self.store.as_ref().ok_or(StoreError::Io)?;
         store.clear()?;
+        self.clear_owed = false;
+        self.forgotten.clear();
         // The next write starts a new file from the header by the day rule, not by finding none.
         self.last_full = None;
         self.appended = 0;
@@ -4434,15 +4456,43 @@ impl Engine {
         self.rewrite(false);
     }
 
+    /// docs/spec/learning.md §10.3: at least `PREV_MIN` records, and at least as many as are left, faded since the file was written.
+    fn much_faded(&self) -> bool {
+        self.faded >= PREV_MIN && self.faded >= self.learner.records().len()
+    }
+
     /// docs/spec/learning.md §10.3 full rewrite: prune, then replace the file. Success clears `must_rewrite` and bit0; a
-    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store.
+    /// failure leaves `must_rewrite` set and sets bit0. No-op without a store. When much has faded at once the file is kept as
+    /// `learning.tsv.prev` first, without the words forgotten since; if that fails the file stays as it is, except for a forget. What a failed
+    /// forget or clear still owes is done here whatever the write is for: the copy before the file, so that a word that is
+    /// left anywhere is left in the file, which is read again.
     fn rewrite(&mut self, forgetting: bool) {
         let today = self.today();
         let Some(store) = &self.store else { return };
         self.must_rewrite = true;
-        self.learner.prune(today);
-        let r = if forgetting { store.save_forgetting(self.learner.records()) } else { store.save(self.learner.records()) };
+        self.faded += self.learner.prune(today);
+        let gone = |r: &Record| self.forgotten.iter().any(|(reading, word)| r.word == *word && r.reading == *reading);
+        self.keep_owed |= self.much_faded();
+        let r = if self.clear_owed {
+            let copies = store.clear_copies();
+            store.save_forgetting(self.learner.records()).and(copies)
+        } else {
+            let kept = if self.keep_owed { store.keep_previous(gone) } else { Ok(()) };
+            if forgetting || !self.forgotten.is_empty() {
+                // The older copy may hold the word as well, whether or not a new one was just made.
+                let copy = store.forget_in_previous(gone);
+                let saved = store.save_forgetting(self.learner.records());
+                if saved.is_ok() {
+                    (self.faded, self.keep_owed) = (0, false); // the file is new, whatever the copy still owes
+                }
+                saved.and(copy)
+            } else {
+                kept.and_then(|()| store.save(self.learner.records()))
+            }
+        };
         if r.is_ok() {
+            (self.faded, self.keep_owed, self.clear_owed) = (0, false, false);
+            self.forgotten.clear();
             self.must_rewrite = false;
             self.write_failed = false;
             self.last_full = Some(today);
@@ -13169,6 +13219,7 @@ impl Engine {
     fn forget_entry(&mut self, reading: &[String], word: &str) {
         if self.store.is_some() {
             self.must_rewrite = true;
+            self.forgotten.push((reading.to_vec(), word.to_string()));
         }
         // A pending learn of the same word would teach it again at the next commit and append it
         // back (docs/spec/learning.md §9.1), as learning_clear's pending-learn drop prevents for clear.

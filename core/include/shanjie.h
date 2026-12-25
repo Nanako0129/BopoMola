@@ -667,6 +667,8 @@ int32_t shanjie_engine_learning_open(ShanjieEngine *engine, const char *dir);
 //   After a successful learning_open a forget ALWAYS rewrites the whole learning file, even when
 //   memory held no record of the word (a record pruned on load can still be in the file); before any
 //   successful learning_open it changes memory only. A failed rewrite sets status bit0.
+//   A rewrite that drops much of what was learned at once, because it faded (docs/spec/learning.md §10.3), first keeps the file
+//   as learning.tsv.prev, one copy; a forgotten word is taken out of that copy too, and learning_clear deletes it with the rest.
 // learning_clear: drops memory, pending learns and the files (a missing file is success); 3 on failure.
 //   Also 3 when no learning_open has succeeded on this engine (no file it could have deleted); memory
 //   and pending learns are dropped anyway.
