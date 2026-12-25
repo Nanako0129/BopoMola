@@ -36,8 +36,11 @@ enum LeftContext {
         "org.alacritty", "co.zeit.hyper", "com.mitchellh.ghostty", "com.stablyai.orca",
     ]
 
-    /// The range to request: at most `maxUTF16` units ending at `insertion`.
+    /// The range to request: at most `maxUTF16` units ending at `insertion`, empty when there is nothing before it. An app that adds its own
+    /// offset to an inner `NSNotFound` reports a location that arrives here just above `Int.min`, where the subtraction below would overflow
+    /// and end the process for every app.
     static func range(insertion: Int) -> NSRange {
+        guard insertion > 0 else { return NSRange(location: 0, length: 0) }
         let start = max(0, insertion - maxUTF16)
         return NSRange(location: start, length: insertion - start)
     }
@@ -199,7 +202,7 @@ extension Shell {
         changed()
     }
 
-    /// docs/spec/learning.md §10: memory, pending learns and the three files; non-zero opens the failure window.
+    /// docs/spec/learning.md §9.2: memory, pending learns and the four files; non-zero opens the failure window.
     func clearLearning() {
         let code = engine?.learningClear() ?? 4
         guard code != 0 else { return }

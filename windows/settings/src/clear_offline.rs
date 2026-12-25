@@ -419,7 +419,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the 3 learning files cleanly and leaves unrelated files untouched.
+    /// WIN-W4 §3.1 (b): unlocked `learning` directory deletes the learning files cleanly and leaves unrelated files untouched.
     #[test]
     fn offline_clear_unlocked_deletes_only_the_learning_files() {
         let base = temp_base("unlocked");
@@ -427,6 +427,7 @@ mod tests {
         let learning = timing.join(LEARNING_SUBDIR);
         std::fs::create_dir_all(&learning).expect("create learning dir");
 
+        assert_eq!(LEARNING_FILES, ["learning.tsv", "learning.tsv.tmp", "learning.tsv.corrupt", "learning.tsv.prev"], "every file core/src/learn_store.rs writes");
         for name in LEARNING_FILES {
             std::fs::write(learning.join(name), b"#shanjie-learning v1\n").expect("write learning file");
         }
@@ -525,5 +526,58 @@ mod tests {
         let _ = std::fs::remove_dir(&junc_timing);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Files that are not plain files of ours are left alone and the clearing reports failure; the plain ones are gone.
+    #[test]
+    fn offline_clear_leaves_links_and_directories_and_reports_failure() {
+        let base = temp_base("odd-files");
+        let learning = base.join("ShanjieTest").join(LEARNING_SUBDIR);
+        std::fs::create_dir_all(&learning).expect("create learning dir");
+        let (tsv, tmp) = (learning.join("learning.tsv"), learning.join("learning.tsv.tmp"));
+        for name in LEARNING_FILES.iter().filter(|n| **n != "learning.tsv.tmp") {
+            std::fs::write(learning.join(name), b"words").expect("write learning file");
+        }
+        std::fs::create_dir(&tmp).expect("a directory by the name of a learning file");
+        let other = base.join("other-name.tsv");
+        std::fs::hard_link(&tsv, &other).expect("hard link");
+
+        assert_eq!(clear_in_base(&base, "ShanjieTest"), Err(()));
+        assert!(tsv.exists() && std::fs::read(&other).unwrap() == b"words", "both names of the linked file stay");
+        assert!(tmp.is_dir());
+        for name in LEARNING_FILES.iter().filter(|n| !["learning.tsv", "learning.tsv.tmp"].contains(*n)) {
+            assert!(!learning.join(name).exists(), "{name} is deleted");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A `host.lock` that is a hard link, a directory or a symbolic link stops the clearing before anything is deleted.
+    #[test]
+    fn offline_clear_refuses_a_host_lock_that_is_not_a_plain_file() {
+        for kind in ["hard link", "directory", "symbolic link"] {
+            let base = temp_base("odd-lock");
+            let timing = base.join("ShanjieTest");
+            let learning = timing.join(LEARNING_SUBDIR);
+            std::fs::create_dir_all(&learning).expect("create learning dir");
+            for name in LEARNING_FILES {
+                std::fs::write(learning.join(name), b"words").expect("write learning file");
+            }
+            let (lock, other) = (timing.join(LOCK_FILE_NAME), base.join("other-file"));
+            std::fs::write(&other, b"precious").expect("write the other file");
+            let made = match kind {
+                "hard link" => std::fs::hard_link(&other, &lock),
+                "directory" => std::fs::create_dir(&lock),
+                _ => std::os::windows::fs::symlink_file(&other, &lock),
+            };
+            if made.is_err() && kind == "symbolic link" {
+                eprintln!("NOTE: symbolic link case not run (this account cannot create symlinks)");
+            } else {
+                made.expect(kind);
+                assert_eq!(clear_in_base(&base, "ShanjieTest"), Err(()), "{kind}");
+                assert!(LEARNING_FILES.iter().all(|n| learning.join(n).exists()), "{kind}: the learning files stay");
+                assert_eq!(std::fs::read(&other).unwrap(), b"precious", "{kind}");
+            }
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 }

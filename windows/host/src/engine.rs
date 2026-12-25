@@ -282,9 +282,9 @@ pub struct Shared {
     /// Monotonic counter incremented every time `eng` is replaced, so `catch_up()` detects swaps across `drop(g)`.
     eng_gen: u64,
     owner: Option<Owner>,
-    /// The protocol of the owner's DLL (WIN-PROTO-COMPAT §4.3.1): the core runs with `core_settings(_, owner_ver)`. Set by `own`, which puts it back to
+    /// The owner's DLL (WIN-PROTO-COMPAT §4.3.1): the core runs with `core_settings(_, owner_dll)`. Set by `own`, which puts it back to
     /// the current one when nobody owns the core.
-    owner_ver: WireVer,
+    owner_dll: OwnerDll,
     /// The owner currently has an open composition (`!preedit.is_empty() || candidate_selected >= 0`).
     composing: bool,
     /// The owner's last output had the candidate window open: an Enter then picks a row and does not wait for the rerank.
@@ -300,8 +300,9 @@ pub struct Shared {
     /// The number of the last snapshot: counts up for the life of the process.
     snaps: u64,
     /// Text a settings call sent for the owner's composition (`apply_changed_setters_raw`): no answer was waiting to carry it, so it goes out in
-    /// front of the `commit` of the owner's next answer whose text the client writes (`hand_over`). Gone with the owner: its client then keeps the
-    /// composition it shows, which still has this text.
+    /// front of the `commit` of the owner's next answer whose text the client writes (`hand_over`). Gone with the owner, or with an
+    /// engine replaced before that answer: the Windows client then keeps the composition it shows, which still has this text; others may
+    /// draw the next one over it.
     held_commit: Option<Zeroed<String>>,
     /// Current validated HKCU settings (with plaintext `app_profiles` stripped after hashing; F8;
     /// reflects desired non-rebuild settings even while `pending_eng` is parked).
@@ -354,6 +355,8 @@ const DEFAULT_CLIENT_CONFIG: ClientConfig = ClientConfig {
     ctrl_punct: false,
     space_behavior: 0,
     simplified_output: false,
+    shift_punct: 0,
+    ctrl_punct_mode: 0,
 };
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
@@ -364,7 +367,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     pending_eng: None,
     eng_gen: 0,
     owner: None,
-    owner_ver: WireVer::V19,
+    owner_dll: OwnerDll::CURRENT,
     composing: false,
     window: false,
     preedit_len: 0,
@@ -900,12 +903,12 @@ pub fn update_in_place_field(mutate: impl Fn(&mut Settings)) -> u64 {
         if setters_changed {
             if let Some(eng) = g.eng.as_ref() {
                 // SAFETY: live engine under `SHARED`.
-                let sent = unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_ver), &core_settings(&updated, g.owner_ver)) };
+                let sent = unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_dll), &core_settings(&updated, g.owner_dll)) };
                 hold_commit(&mut g, sent);
             }
             if let Some(pending) = g.pending_eng.as_ref() {
                 // SAFETY: live parked engine under `SHARED`. It has no composition, so nothing to send.
-                let _ = unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V19), &core_settings(&updated, WireVer::V19)) };
+                let _ = unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, OwnerDll::CURRENT), &core_settings(&updated, OwnerDll::CURRENT)) };
             }
             // Re-read after setters: `set_english(false)` / `set_abbreviation(true)` can flush an open run and rewrite the learning store.
             next_cfg.learning_status_flags = compute_learning_status_flags(&g);
@@ -1151,13 +1154,14 @@ pub(crate) fn chewing_lists(s: &Settings) -> bool {
             || (s.punct_layout >= 3 && !matches!(s.layout.min(3), 2 | 3)))
 }
 
-/// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`).
+/// Whether any W3-active English engine setter changed (`English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`, `EnglishLowerFirst`).
 pub(crate) fn affects_w3_english_setter(old: &Settings, new: &Settings) -> bool {
     old.english != new.english
         || old.english_reversal_guard != new.english_reversal_guard
         || old.english_key_order != new.english_key_order
         || old.english_overwrite != new.english_overwrite
         || old.english_raw_preedit != new.english_raw_preedit
+        || old.english_lower_first != new.english_lower_first
 }
 
 /// Whether `a` and `b` differ in any in-place engine setter active in WIN-W1/W2/W3/W7/W8.
@@ -1170,8 +1174,11 @@ pub(crate) fn affects_in_place_setter(a: &Settings, b: &Settings) -> bool {
         || a.tone3_sandhi != b.tone3_sandhi
         || a.abbreviation != b.abbreviation
         || a.punct_layout.min(3) != b.punct_layout.min(3)
-        || a.ctrl_punct != b.ctrl_punct
-        || a.symbol_menu != b.symbol_menu
+        || a.ctrl_punct_choice() != b.ctrl_punct_choice()
+        || a.symbol_menu_on() != b.symbol_menu_on()
+        || a.backtick_key_code() != b.backtick_key_code()
+        || a.shift_punct != b.shift_punct
+        || a.shift_letter != b.shift_letter
         || a.space_behavior.min(2) != b.space_behavior.min(2)
         || a.effective_half_punct_mask() != b.effective_half_punct_mask()
         || affects_w3_english_setter(a, b)
@@ -1219,32 +1226,62 @@ fn full_width_allowed_locked(g: &Shared) -> bool {
     matches!(scheme, 1 | 2) && g.live_layout <= 1
 }
 
-/// What the core runs with: the user's settings, but for the four below (`core_settings` decides them).
+/// The DLL at the other end of a connection (on Linux the fcitx5 addon, which has the same `client.rs`), as its `Hello` names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OwnerDll {
+    pub ver: WireVer,
+    /// `Hello.build_hash` is this host's own. The DLL compares the same two numbers when it reads `Welcome`.
+    pub same_build: bool,
+}
+
+impl OwnerDll {
+    /// A DLL that came with this host.
+    pub const CURRENT: OwnerDll = OwnerDll { ver: WireVer::V20, same_build: true };
+
+    /// Whether it draws in its degraded mode (`sanitize_mismatched_out`): every DLL does in front of a host of another build, one that speaks this
+    /// protocol included. An old protocol is another build whatever its hash says.
+    pub const fn degraded(self) -> bool {
+        self.ver.is_old() || !self.same_build
+    }
+}
+
+/// What the core runs with: the user's settings, but for the six below (`core_settings` decides them).
 struct CoreSettings<'a> {
     user: &'a Settings,
     symbol_menu: bool,
     vertical_expand: bool,
     candidate_vertical: bool,
     full_width_keys: bool,
+    ctrl_punct: u8,
+    shift_punct: u8,
 }
 
-/// The settings the core runs with while a connection owns it: the one place that knows about old DLLs (WIN-PROTO-COMPAT §4.3.1). An old DLL draws every
-/// candidate window as one column of at most 9 and refuses one over an empty composition. With these three as the user set them, a digit or Enter
-/// would send a candidate it does not show. 1.3.0 and older do not know the full-width state either: `Shift+Space` would change nothing they can show
-/// and the space would be lost, so it stays the space it is in those versions (`full_width_keys`). Everything else, the prediction row included, stays the
-/// user's. Without an owner, and for a current one, all of it is the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
-fn core_settings(user: &Settings, owner: WireVer) -> CoreSettings<'_> {
-    let owner_old = owner.is_old();
+/// The settings the core runs with while a connection owns it: the one place that knows about old DLLs (WIN-PROTO-COMPAT §4.3.1). A DLL of another build
+/// (`OwnerDll::degraded`) draws every candidate window as one column of at most 9, and none over an empty composition: up to 1.3.1 it refuses the
+/// answer, from 1.3.2 on it takes it and drops the window (`sanitize_mismatched_out`), which leaves the core in a menu nobody sees. With these three as
+/// the user set them, a digit or Enter would send a candidate it does not show. The other three go by the protocol: a DLL that speaks this one knows
+/// them, whatever its build. 1.3.0 and older do not know the full-width state either: `Shift+Space` would change nothing they can show
+/// and the space would be lost, so it stays the space it is in those versions (`full_width_keys`). An old DLL also decides by the key scheme alone which Ctrl
+/// and Shift symbol keys are the core's with nothing composed: with the Ctrl keys off (`CtrlPunctMode` 2) it would take one the core passes on, and the app
+/// would lose it, and full-width Shift symbols (`ShiftPunct` 1) would work in a composition only. Both follow the key scheme for it, as in its own
+/// version. Everything else, the prediction row included, stays the user's. Without an owner, and for a current one, all of it is the user's (`vertical_expand` and `full_width_keys` have no setting: they are on).
+fn core_settings(user: &Settings, owner: OwnerDll) -> CoreSettings<'_> {
+    let (owner_old, degraded) = (owner.ver.is_old(), owner.degraded());
     CoreSettings {
         user,
-        symbol_menu: user.symbol_menu && !owner_old,
-        vertical_expand: !owner_old,
-        candidate_vertical: user.candidate_vertical || owner_old,
-        full_width_keys: owner.knows_full_width(),
+        symbol_menu: user.symbol_menu_on() && !degraded,
+        vertical_expand: !degraded,
+        candidate_vertical: user.candidate_vertical || degraded,
+        full_width_keys: owner.ver.knows_full_width(),
+        ctrl_punct: match user.ctrl_punct_choice() {
+            2 if owner_old => 0,
+            c => c,
+        },
+        shift_punct: if owner_old { 0 } else { user.shift_punct },
     }
 }
 
-/// Applies the four settings that depend on the owner, right after `own(Some)` in the same `SHARED` hold. On every takeover, not only when the
+/// Applies the six settings that depend on the owner, right after `own(Some)` in the same `SHARED` hold. On every takeover, not only when the
 /// kind of owner changed: nothing puts them back when an owner leaves.
 ///
 /// # Safety
@@ -1256,12 +1293,14 @@ unsafe fn apply_owner_settings_raw(e: *mut ShanjieEngine, s: &CoreSettings) -> b
             && snap(|o| core_ffi::shanjie_engine_set_candidate_vertical(e, u32::from(s.candidate_vertical), o))
             && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu), o))
             && snap(|o| core_ffi::shanjie_engine_set_full_width_keys(e, u32::from(s.full_width_keys), o))
+            && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct), o))
+            && snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, u32::from(s.shift_punct), o))
     }
 }
 
 /// Applies all active in-place setters (`VerticalExpand`, `KeyScheme`, `CandidateForward`, `DemoteSensitive`, `Rerank`, `RerankLevel`,
 /// `Prediction`, `CandidateVertical`, `FuzzyFlags`, `Tone3Sandhi`, `Abbreviation`, `PunctLayout`, `HalfPunct`/`HalfPunctMask`,
-/// `English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`) to a single engine.
+/// `English`, `EnglishReversalGuard`, `EnglishKeyOrder`, `EnglishOverwrite`, `EnglishRawPreedit`, `EnglishLowerFirst`) to a single engine.
 ///
 /// # Safety
 /// `e` is a live engine handle, used exclusively on the calling thread or under `SHARED`.
@@ -1280,7 +1319,10 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
     let tone3 = u32::from(s.tone3_sandhi);
     let abbr = u32::from(s.abbreviation);
     let punct_layout = u32::from(s.punct_layout.min(3));
-    let ctrl_punct = u32::from(s.ctrl_punct);
+    let ctrl_punct = u32::from(cs.ctrl_punct);
+    let shift_punct = u32::from(cs.shift_punct);
+    let backtick_key = u32::from(s.backtick_key_code());
+    let shift_letter = u32::from(s.shift_letter);
     let symbol_menu = u32::from(cs.symbol_menu);
     let full_width_keys = u32::from(cs.full_width_keys);
     let space_behavior = u32::from(s.space_behavior.min(2));
@@ -1290,6 +1332,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
     let key_order = u32::from(s.english_key_order);
     let overwrite = u32::from(s.english_overwrite);
     let raw_preedit = u32::from(s.english_raw_preedit);
+    let lower_first = u32::from(s.english_lower_first);
     // SAFETY: caller contract; snapshots returned by setters are freed immediately by `snap`.
     unsafe {
         snap(|o| core_ffi::shanjie_engine_set_vertical_expand(e, expand, o))
@@ -1306,6 +1349,9 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
             && snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, punct_layout, o))
             && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, ctrl_punct, o))
             && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, symbol_menu, o))
+            && snap(|o| core_ffi::shanjie_engine_set_backtick_key(e, backtick_key, o))
+            && snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, shift_punct, o))
+            && snap(|o| core_ffi::shanjie_engine_set_shift_letter(e, shift_letter, o))
             && snap(|o| core_ffi::shanjie_engine_set_full_width_keys(e, full_width_keys, o))
             && snap(|o| core_ffi::shanjie_engine_set_space_behavior(e, space_behavior, o))
             && snap(|o| core_ffi::shanjie_engine_set_half_punct(e, half_punct, o))
@@ -1314,6 +1360,7 @@ unsafe fn apply_active_setters_raw(e: *mut ShanjieEngine, cs: &CoreSettings) -> 
             && snap(|o| core_ffi::shanjie_engine_set_english_key_order(e, key_order, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_overwrite(e, overwrite, o))
             && snap(|o| core_ffi::shanjie_engine_set_english_raw_preedit(e, raw_preedit, o))
+            && snap(|o| core_ffi::shanjie_engine_set_english_lower_first(e, lower_first, o))
     }
 }
 
@@ -1410,7 +1457,7 @@ unsafe fn configure_engine_raw(e: *mut ShanjieEngine, settings: &Settings) -> bo
     // SAFETY: caller contract; snapshots returned by setters are freed immediately by `snap`.
     unsafe {
         core_ffi::shanjie_engine_set_pred_async(e, 1) == 0
-            && apply_active_setters_raw(e, &core_settings(settings, WireVer::V19))
+            && apply_active_setters_raw(e, &core_settings(settings, OwnerDll::CURRENT))
             && snap(|o| core_ffi::shanjie_engine_set_ascii(e, 0, o))
             && core_ffi::shanjie_engine_set_learning(e, 0) == 0
             // LINUX-C8: key scheme 2 with punctuation layout 2 (Linux only) brings libchewing's own `↓` lists, which an installed table would replace.
@@ -1479,11 +1526,20 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
         if old.punct_layout.min(3) != new.punct_layout.min(3) {
             let _ = snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(new.punct_layout.min(3)), o));
         }
-        if old.ctrl_punct != new.ctrl_punct {
-            let _ = snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(new.ctrl_punct), o));
+        if old_cs.ctrl_punct != new_cs.ctrl_punct {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(new_cs.ctrl_punct), o));
         }
         if old_cs.symbol_menu != new_cs.symbol_menu {
             let _ = snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(new_cs.symbol_menu), o));
+        }
+        if old.backtick_key_code() != new.backtick_key_code() {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_backtick_key(e, u32::from(new.backtick_key_code()), o));
+        }
+        if old_cs.shift_punct != new_cs.shift_punct {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, u32::from(new_cs.shift_punct), o));
+        }
+        if old.shift_letter != new.shift_letter {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_shift_letter(e, u32::from(new.shift_letter), o));
         }
         if old.space_behavior.min(2) != new.space_behavior.min(2) {
             let _ = snap(|o| core_ffi::shanjie_engine_set_space_behavior(e, u32::from(new.space_behavior.min(2)), o));
@@ -1507,6 +1563,9 @@ unsafe fn apply_changed_setters_raw(e: *mut ShanjieEngine, old_cs: &CoreSettings
         }
         if old.english_raw_preedit != new.english_raw_preedit {
             let _ = snap(|o| core_ffi::shanjie_engine_set_english_raw_preedit(e, u32::from(new.english_raw_preedit), o));
+        }
+        if old.english_lower_first != new.english_lower_first {
+            let _ = snap(|o| core_ffi::shanjie_engine_set_english_lower_first(e, u32::from(new.english_lower_first), o));
         }
     }
     sent
@@ -1533,7 +1592,7 @@ fn hold_commit(g: &mut Shared, sent: Option<CoreOut>) {
 }
 
 /// The held text of the owner goes out in front of what this answer sends. Only for an answer whose text the client writes: the Windows client
-/// reads nothing but `full_width` from the answer to `SetFullWidth`, and leaves the document alone for a page turn that was not `handled`.
+/// writes no text from the answer to `SetFullWidth`, and leaves the document alone for a page turn that was not `handled`.
 fn hand_over(g: &mut Shared, out: &mut CoreOut) {
     if let Some(held) = g.held_commit.take() {
         out.commit = joined(&held, &out.commit);
@@ -1582,19 +1641,19 @@ pub(crate) fn apply_settings_in_place_with_payload(new: &Settings, payload: &Shu
             if setters_changed {
                 if let Some(eng) = g.eng.as_ref() {
                     // SAFETY: live engine under `SHARED`.
-                    let sent = unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_ver), &core_settings(new, g.owner_ver)) };
+                    let sent = unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old, g.owner_dll), &core_settings(new, g.owner_dll)) };
                     hold_commit(&mut g, sent);
                 }
                 if let Some(pending) = g.pending_eng.as_ref() {
                     // SAFETY: live parked engine under `SHARED`. It has no composition, so nothing to send.
-                    let _ = unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, WireVer::V19), &core_settings(new, WireVer::V19)) };
+                    let _ = unsafe { apply_changed_setters_raw(pending.eng.as_ptr(), &core_settings(&old, OwnerDll::CURRENT), &core_settings(new, OwnerDll::CURRENT)) };
                 }
                 if old.affects_shuangpin(new) {
                     apply_shuangpin_locked(&mut g, payload, true);
                 }
                 // SEC-SM-04: turning off `symbol_menu` closes an S0 symbol menu (`c.sym != 0`) inside the core,
                 // so clear host composition/window/snapshot bookkeeping when preedit is empty.
-                if !new.symbol_menu && g.preedit_len == 0 && g.window {
+                if !new.symbol_menu_on() && g.preedit_len == 0 && g.window {
                     g.composing = false;
                     g.window = false;
                     g.snap = None;
@@ -1799,7 +1858,7 @@ pub(crate) fn install_rebuilt_with_payload(new_eng: EngineBox, settings: &Settin
             if setters_changed {
                 if let Some(eng) = g.eng.as_ref() {
                     // SAFETY: live engine under `SHARED`.
-                    let sent = unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old_settings, g.owner_ver), &core_settings(settings, g.owner_ver)) };
+                    let sent = unsafe { apply_changed_setters_raw(eng.as_ptr(), &core_settings(&old_settings, g.owner_dll), &core_settings(settings, g.owner_dll)) };
                     hold_commit(&mut g, sent);
                 }
                 if old_settings.affects_shuangpin(settings) {
@@ -1867,7 +1926,7 @@ fn promote_pending(g: &mut Shared) -> Option<EngineBox> {
     let s = g.settings.clone().unwrap_or_default();
     // SAFETY: `pending.eng` is uniquely owned and being installed under `SHARED`.
     unsafe {
-        let _ = apply_active_setters_raw(pending.eng.as_ptr(), &core_settings(&s, WireVer::V19));
+        let _ = apply_active_setters_raw(pending.eng.as_ptr(), &core_settings(&s, OwnerDll::CURRENT));
     }
     let new_layout = pending.eng.layout();
     let new_packs_mask = pending.eng.loaded_packs_mask();
@@ -2370,9 +2429,9 @@ fn space_commits_ready_from(o: &CoreOut) -> bool {
 
 /// Changes the owner under `SHARED`. Unconditionally clears `ctx_allow_learning` and, whenever clearing the
 /// owner (`None`), resets core `self.ascii` to `0` and `set_learning(0)` fail-closed (W3 / W4 F4).
-/// A new owner comes with the protocol of its DLL; its caller applies `apply_owner_settings_raw` next.
-fn own(g: &mut Shared, owner: Option<(Owner, WireVer)>) {
-    g.owner_ver = owner.map_or(WireVer::V19, |(_, ver)| ver);
+/// A new owner comes with its DLL; its caller applies `apply_owner_settings_raw` next.
+fn own(g: &mut Shared, owner: Option<(Owner, OwnerDll)>) {
+    g.owner_dll = owner.map_or(OwnerDll::CURRENT, |(_, dll)| dll);
     let owner = owner.map(|(o, _)| o);
     g.owner = owner;
     OWNER_CTX.store(owner.map_or(0, |o| o.ctx), Ordering::SeqCst);
@@ -2601,7 +2660,7 @@ pub fn key_with_context_and_auth(
     left_context: &[u16],
     auth: LearnAuth,
 ) -> Answer {
-    key_inner(me, k, policy, left_context, auth, None, WireVer::V19)
+    key_inner(me, k, policy, left_context, auth, None, OwnerDll::CURRENT)
 }
 
 /// `key_with_context_and_auth` for the Linux IBus entry (LINUX-C8 §2.1 item 4): the owner's full-width state is set in the core under the same `SHARED` hold, right before the key, and
@@ -2609,15 +2668,14 @@ pub fn key_with_context_and_auth(
 #[allow(dead_code)]
 pub fn key_with_full_width(me: Owner, k: Key, policy: ClientPolicy, left_context: &[u16], auth: LearnAuth, full_width: bool) -> (Answer, bool) {
     let mut fw = full_width;
-    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), WireVer::V19);
+    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), OwnerDll::CURRENT);
     (a, fw)
 }
 
-/// `key_with_full_width` for a Windows connection of protocol `ver` (WIN-PROTO-COMPAT §4.3.1): when it takes over the engine and `ver` is an old one,
-/// the core runs with the settings that version can draw until the next takeover.
-#[allow(dead_code)] // Linux shares this file
-pub fn key_from_version(
-    ver: WireVer,
+/// `key_with_full_width` for a connection whose `Hello` named its DLL (WIN-PROTO-COMPAT §4.3.1): when it takes over the engine and `dll` is of another
+/// build, the core runs with the settings that one can draw until the next takeover.
+pub fn key_from_dll(
+    dll: OwnerDll,
     me: Owner,
     k: Key,
     policy: ClientPolicy,
@@ -2626,7 +2684,7 @@ pub fn key_from_version(
     full_width: bool,
 ) -> (Answer, bool) {
     let mut fw = full_width;
-    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), ver);
+    let a = key_inner(me, k, policy, left_context, auth, Some(&mut fw), dll);
     (a, fw)
 }
 
@@ -2712,7 +2770,7 @@ fn key_inner(
     left_context: &[u16],
     auth: LearnAuth,
     mut full_width: Option<&mut bool>,
-    ver: WireVer,
+    dll: OwnerDll,
 ) -> Answer {
     #[cfg(test)]
     probe::asked("key", me, auth);
@@ -2759,7 +2817,7 @@ fn key_inner(
             reset_ascii_raw(e);
             reset_full_width_raw(e);
         }
-        own(&mut g, Some((me, ver)));
+        own(&mut g, Some((me, dll)));
         let defaults;
         let user = match g.settings.as_ref() {
             Some(s) => s,
@@ -2774,7 +2832,7 @@ fn key_inner(
         #[cfg(not(test))]
         let fails = false;
         // SAFETY: `e` is the live `g.eng` under `SHARED`.
-        if fails || !unsafe { apply_owner_settings_raw(e, &core_settings(user, ver)) } {
+        if fails || !unsafe { apply_owner_settings_raw(e, &core_settings(user, dll)) } {
             // SAFETY: as above.
             return unsafe { fail_before_key(g, e, old_a, took_over) };
         }
@@ -2928,6 +2986,8 @@ pub fn key(me: Owner, k: Key) -> Answer {
 ///   calls `shanjie_engine_insert_symbol`, drains `RR`/`PRED` and promotes `pending_eng` outside `SHARED` via
 ///   `take_jobs_after_engine_call`.
 pub fn insert_symbol_with_auth(me: Owner, symbol_utf16: &[u16], auth: LearnAuth) -> Answer {
+    #[cfg(test)]
+    probe::asked("insert_symbol", me, auth);
     let mut g = match SHARED.try_lock() {
         Ok(g) => g,
         Err(TryLockError::WouldBlock) => return Answer::Busy,
@@ -3394,7 +3454,7 @@ pub fn set_full_width(me: Owner, on: bool) -> Answer {
     let mut o: *mut ShanjieOutput = ptr::null_mut();
     // SAFETY: `e` is the live `g.eng` under `SHARED`.
     let rc = unsafe { core_ffi::shanjie_engine_set_full_width(e, u32::from(eff), &mut o) };
-    // SAFETY: output of the call above. The client reads only `full_width` from this answer, so held text stays held (`hand_over`).
+    // SAFETY: output of the call above. The client writes no text from this answer, so held text stays held (`hand_over`).
     let out = unsafe { copy_out(e, o) }.filter(|_| rc == 0);
     if rc != 0 || out.is_none() {
         // SAFETY: `e` is live under `SHARED`; fail-closed cleanup mirrors `set_ascii_with_auth`.
@@ -3609,6 +3669,11 @@ pub mod probe {
     /// The next `Out` or snapshot is one no DLL takes (`wire`): the defect the last check of an answer is there for.
     pub static SPOIL_ANSWER: AtomicBool = AtomicBool::new(false);
     pub static FAIL_PROFILE: AtomicBool = AtomicBool::new(false);
+    /// Puts `text` where a settings call leaves what it sent (`Shared::held_commit`).
+    pub fn hold_text(text: &str) {
+        lock_wait().held_commit = Some(String::from(text).into());
+    }
+
     static BEFORE_UPDATE_IN_PLACE_LOCK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_COMMIT_UNLOCKED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
     static AFTER_PRELOAD_BEFORE_COMMIT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
@@ -3690,13 +3755,13 @@ pub mod probe {
         pred::is_quiet()
     }
 
-    /// Puts a core driven directly into the state of a takeover: the settings `s` for an owner that is an old DLL's connection or not.
+    /// Puts a core driven directly into the state of a takeover: the settings `s` for an owner with the DLL `dll`.
     ///
     /// # Safety
     /// `e` is a live engine of the calling thread.
-    pub unsafe fn owned_by(e: *mut ShanjieEngine, s: &Settings, ver: WireVer) -> bool {
+    pub unsafe fn owned_by(e: *mut ShanjieEngine, s: &Settings, dll: OwnerDll) -> bool {
         // SAFETY: caller contract.
-        unsafe { apply_owner_settings_raw(e, &core_settings(s, ver)) }
+        unsafe { apply_owner_settings_raw(e, &core_settings(s, dll)) }
     }
 
     pub struct Running;
@@ -4078,6 +4143,13 @@ mod tests {
                 s.ctrl_punct = true;
                 configs.push(s);
             }
+            for ctrl_punct_mode in 0..=2 {
+                configs.push(Settings { layout: 2, key_scheme: scheme, ctrl_punct_mode: Some(ctrl_punct_mode), ..Settings::default() });
+            }
+            // The other three key-habit details do nothing here (docs/spec/keys-and-composition.md §4.1.5): the DLL and the core agree with any value.
+            for (backtick_key, shift_letter) in [(1, 1), (2, 2), (3, 2)] {
+                configs.push(Settings { layout: 2, key_scheme: scheme, shift_punct: 1, backtick_key: Some(backtick_key), shift_letter, ..Settings::default() });
+            }
         }
 
         let prep_empty = |e| {
@@ -4124,8 +4196,11 @@ mod tests {
             // SAFETY: exclusive access to `e`.
             let applied = unsafe {
                 snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, u32::from(s.key_scheme), o))
-                    && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct), o))
-                    && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct_choice()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu_on()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_backtick_key(e, u32::from(s.backtick_key_code()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, u32::from(s.shift_punct), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_shift_letter(e, u32::from(s.shift_letter), o))
                     && snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(s.punct_layout), o))
                     && snap(|o| core_ffi::shanjie_engine_set_half_punct(e, s.effective_half_punct_mask(), o))
                     && snap(|o| core_ffi::shanjie_engine_set_english(e, u32::from(s.english), o))
@@ -4201,6 +4276,64 @@ mod tests {
         }
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.5, docs/spec/windows-tip.md §3.6: with nothing composed, `OnTestKeyDown` says yes exactly for the keys the core
+    /// takes, under every choice of the key-habit details in the Zhuyin layouts: Shift marks and Ctrl marks over the mark layouts and half-width sets they
+    /// read, then the backtick and Shift+letter. Double Pinyin and Hanyu Pinyin are in the two tests around this one.
+    #[test]
+    fn the_key_habit_details_decide_what_a_dll_takes() {
+        use crate::compat_matrix::presses;
+        use crate::keys::{map_key, may_eat, may_eat_either, Mods};
+        use crate::testkit::Direct;
+        use shanjie_win_proto::settings::HALF_PUNCT_ALL_MASK;
+
+        let mut configs = Vec::new();
+        for (key_scheme, layout) in [(0u8, 0u8), (0, 1), (1, 0), (1, 1)] {
+            let base = Settings { key_scheme, layout, rerank: false, prediction: false, ..Settings::default() };
+            for shift_punct in 0..=1 {
+                for ctrl_punct_mode in 0..=2 {
+                    for punct_layout in [0u8, 1, 3] {
+                        for mask in [0, HALF_PUNCT_ALL_MASK] {
+                            configs.push(Settings { shift_punct, ctrl_punct_mode: Some(ctrl_punct_mode), punct_layout, half_punct: mask != 0, half_punct_mask: mask, ..base.clone() });
+                        }
+                    }
+                }
+            }
+            for backtick_key in 0..=3 {
+                for shift_letter in 0..=2 {
+                    configs.push(Settings { backtick_key: Some(backtick_key), shift_letter, ..base.clone() });
+                }
+            }
+        }
+        // With Caps Lock every key passes on with nothing composed, whatever is set (`may_eat_flypy_matches_core_without_lm` and the matrix in `tests.rs`).
+        let presses: Vec<_> = presses().into_iter().filter(|p| !p.caps).collect();
+        let mut taken = 0;
+        for s in &configs {
+            let core = Direct::with_settings(s);
+            let cfg = s.to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE);
+            for full_width in [false, true] {
+                for p in &presses {
+                    let mods = Mods { shift: p.shift, ctrl: p.ctrl, ..Mods::default() };
+                    let Some(k) = map_key(p.vk, mods, false) else { continue };
+                    core.reset();
+                    // SAFETY: a live engine of this test.
+                    check(unsafe { snap(|o| core_ffi::shanjie_engine_set_full_width(core.0, u32::from(full_width), o)) }, "the full-width state is set");
+                    let o = core.key(k);
+                    let takes = o.handled || !o.commit.is_empty();
+                    taken += usize::from(takes);
+                    let what = || {
+                        format!(
+                            "scheme {} layout {} sp {} cp {} bt {} sl {} punct {} hp {:#x} fw {full_width} vk {:#x} shift {} ctrl {}",
+                            s.key_scheme, s.layout, s.shift_punct, s.ctrl_punct_choice(), s.backtick_choice(), s.shift_letter, s.punct_layout, cfg.half_punct_mask, p.vk, p.shift, p.ctrl
+                        )
+                    };
+                    check(may_eat(&cfg, false, false, full_width, k) == takes, &format!("{}: the core takes it: {takes}", what()));
+                    check(full_width || !takes || may_eat_either(k), &format!("{}: a key some config takes connects", what()));
+                }
+            }
+        }
+        check(taken > 0, "some keys are the core's");
+    }
+
     #[test]
     fn may_eat_pinyin_matches_core() {
         use crate::keys::{map_key, may_eat, may_eat_either, passthrough_ascii, Mods};
@@ -4263,6 +4396,13 @@ mod tests {
                 s.ctrl_punct = true;
                 configs.push(s);
             }
+            for ctrl_punct_mode in 0..=2 {
+                configs.push(Settings { layout: 3, key_scheme: scheme, ctrl_punct_mode: Some(ctrl_punct_mode), ..Settings::default() });
+            }
+            // The other three key-habit details do nothing here (docs/spec/keys-and-composition.md §4.1.5): the DLL and the core agree with any value.
+            for (backtick_key, shift_letter) in [(1, 1), (2, 2), (3, 2)] {
+                configs.push(Settings { layout: 3, key_scheme: scheme, shift_punct: 1, backtick_key: Some(backtick_key), shift_letter, ..Settings::default() });
+            }
         }
 
         let prep_empty = |e| {
@@ -4300,8 +4440,11 @@ mod tests {
             // SAFETY: exclusive access to `e`.
             let applied = unsafe {
                 snap(|o| core_ffi::shanjie_engine_set_key_scheme(e, u32::from(s.key_scheme), o))
-                    && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct), o))
-                    && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_ctrl_punct(e, u32::from(s.ctrl_punct_choice()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_symbol_menu(e, u32::from(s.symbol_menu_on()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_backtick_key(e, u32::from(s.backtick_key_code()), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_shift_punct(e, u32::from(s.shift_punct), o))
+                    && snap(|o| core_ffi::shanjie_engine_set_shift_letter(e, u32::from(s.shift_letter), o))
                     && snap(|o| core_ffi::shanjie_engine_set_punct_layout(e, u32::from(s.punct_layout), o))
                     && snap(|o| core_ffi::shanjie_engine_set_half_punct(e, s.effective_half_punct_mask(), o))
                     && snap(|o| core_ffi::shanjie_engine_set_english(e, u32::from(s.english), o))
@@ -4874,6 +5017,60 @@ mod tests {
         check(e.now() == (true, 1, "閱心".into()), "learning is open again");
     }
 
+    /// docs/spec/keys-and-composition.md §4.1.5: which of the 19 everyday Taiwan marks key scheme 1 still reaches, typed or behind Down on a typed mark, for every
+    /// choice of the three details that type marks. One of the Ctrl keys and the leader is enough for all of them.
+    #[test]
+    fn everyday_marks_stay_reachable_with_the_ctrl_keys_or_the_leader() {
+        use shanjie_core::engine::{Engine, Key, KeyKind, Layout, Output, MOD_CONTROL, MOD_SHIFT};
+        const MARKS: &str = "，。、；：？！「」『』（）【】《》—…";
+        const KEYS: &str = "`1234567890-=[]\\;',./";
+        let lex = std::sync::Arc::new(shanjie_core::Lexicon::parse("ㄋㄧˇ 你 -0.5\n").unwrap());
+        let missing = |layout: Layout, shift: u32, ctrl: u32, backtick: u32| -> String {
+            let mut found = String::new();
+            let one = |o: &Output| o.preedit.clone() + &o.commit;
+            for first in [None, Some(Key::ch('`', 0))] {
+                for key in KEYS.chars().flat_map(|c| [0, MOD_SHIFT, MOD_CONTROL, MOD_CONTROL | MOD_SHIFT].map(|m| Key::ch(c, m))) {
+                    let mut e = Engine::with_lexicon(lex.clone(), layout);
+                    e.set_key_scheme(1).unwrap().unwrap();
+                    assert!(e.set_punctuation(WINDOWS_PUNCT_TABLE));
+                    e.set_candidate_vertical(true).unwrap(); // as on Windows, where Down goes to the next item
+                    e.set_shift_punct(shift).unwrap().unwrap();
+                    e.set_ctrl_punct_mode(ctrl).unwrap().unwrap();
+                    e.set_backtick_key(backtick).unwrap().unwrap();
+                    if let Some(f) = first {
+                        e.key(f).unwrap();
+                    }
+                    let typed = one(&e.key(key).unwrap());
+                    if typed.chars().count() != 1 || !typed.chars().all(|c| MARKS.contains(c) || "·｛｝［］～".contains(c)) {
+                        continue; // a Zhuyin symbol, a half-width mark, a key passed on
+                    }
+                    found.push_str(&typed);
+                    let mut o = e.key(Key::new(KeyKind::Down)).unwrap();
+                    for _ in 0..o.total {
+                        found.push_str(&o.candidates[o.selected.expect("a window")]);
+                        o = e.key(Key::new(KeyKind::Down)).unwrap();
+                    }
+                }
+            }
+            MARKS.chars().filter(|&m| !found.contains(m)).collect()
+        };
+        for (layout, name) in [(Layout::Standard, "standard"), (Layout::Eten, "eten")] {
+            for shift in 0..2 {
+                for ctrl in 0..3 {
+                    for backtick in 0..3 {
+                        let want = match (ctrl != 2 || backtick != 1, shift) {
+                            (true, _) => "",
+                            (false, 1) => "、",
+                            _ => MARKS,
+                        };
+                        let got = missing(layout, shift, ctrl, backtick);
+                        assert_eq!(got, want, "{name}: Shift {shift}, Ctrl {ctrl}, backtick {backtick}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn symbol_menu_in_place_hot_reload_and_s0_may_eat() {
         use crate::keys::{map_key, may_eat, may_eat_either, passthrough_ascii, Mods};
@@ -4884,7 +5081,7 @@ mod tests {
         b.symbol_menu = true;
         check(affects_in_place_setter(&a, &b), "symbol_menu affects in-place setter");
         check(!affects_rebuild(&a, &b), "symbol_menu does not trigger engine rebuild");
-        check(!a.affects_client_config(&b), "symbol_menu does not alter ClientConfig (PROTO stays 18)");
+        check(!a.affects_client_config(&b), "symbol_menu does not alter ClientConfig (no field of the wire)");
 
         // 2. Live host in-place hot-reload: does not bump eng_gen, and turning off while S0 symbol menu
         //    is open clears g.composing and g.window (SEC-SM-04).
@@ -4900,7 +5097,7 @@ mod tests {
         let rc = unsafe { core_ffi::shanjie_engine_new(c_dir.as_ptr(), 0, &mut raw_e) };
         check(rc == 0 && !raw_e.is_null(), "engine_new succeeds");
         // SAFETY: live engine handle exclusively owned here before installing into `SHARED`.
-        check(unsafe { apply_active_setters_raw(raw_e, &core_settings(&s, WireVer::V19)) }, "initial setters succeed");
+        check(unsafe { apply_active_setters_raw(raw_e, &core_settings(&s, OwnerDll::CURRENT)) }, "initial setters succeed");
         let eng_box = EngineBox { ptr: raw_e, layout: 0, loaded_packs_mask: 0 };
         let prev_state = {
             let mut g = lock_wait();
@@ -4951,8 +5148,18 @@ mod tests {
         };
         check(shanjie_win_proto::out_ok(&lvl2_out), "S0 level-2 symbol menu Out must pass wire proto::out_ok");
         check(lvl2_out.handled && lvl2_out.preedit.is_empty() && lvl2_out.candidate_selected == 0, "S0 category 3 opens level 2");
-        // Turn symbol_menu off in place while S0 symbol menu is open -> eng_gen unchanged AND g.composing/g.window cleared (SEC-SM-04)!
+        // The same menu by `BacktickKey` 3 (docs/spec/keys-and-composition.md §4.1.5): another setting's change leaves it open, whatever `SymbolMenu` says.
         s.symbol_menu = false;
+        s.backtick_key = Some(3);
+        s.tone3_sandhi = !s.tone3_sandhi;
+        let _ = apply_settings_in_place(&s);
+        {
+            let g = lock_wait();
+            check(g.composing && g.window && g.preedit_len == 0, "the open symbol menu stays tracked");
+        }
+        // Turn symbol_menu off in place while S0 symbol menu is open -> eng_gen unchanged AND g.composing/g.window cleared (SEC-SM-04)!
+        s.symbol_menu = true;
+        s.backtick_key = Some(2);
         let _ = apply_settings_in_place(&s);
         {
             let mut g = lock_wait();
@@ -4998,7 +5205,7 @@ mod tests {
                 cfg_s.symbol_menu = true;
                 cfg_s.candidate_vertical = true;
                 // SAFETY: exclusive ownership of `e`.
-                check(unsafe { apply_active_setters_raw(e, &core_settings(&cfg_s, WireVer::V19)) }, "apply_active_setters_raw succeeds");
+                check(unsafe { apply_active_setters_raw(e, &core_settings(&cfg_s, OwnerDll::CURRENT)) }, "apply_active_setters_raw succeeds");
                 let cfg = cfg_s.to_client_config(1, 0, LEARNING_STATUS_UNAVAILABLE);
                 for full_width in [false, true] {
                     for (state_name, open_menu, window) in [("empty", false, false), ("s0_symbol_menu", true, true)] {
@@ -5109,7 +5316,7 @@ mod tests {
             s.layout = 0;
             s.english = true;
             s.prediction = true;
-            check(unsafe { apply_active_setters_raw(raw, &core_settings(&s, WireVer::V19)) }, "apply settings");
+            check(unsafe { apply_active_setters_raw(raw, &core_settings(&s, OwnerDll::CURRENT)) }, "apply settings");
             check(unsafe { core_ffi::shanjie_engine_set_pred_async(raw, 1) } == 0, "enable pred_async");
 
             let learn_dir = std::env::temp_dir().join(format!("shanjie-host-ins-sym-learn-{}", std::process::id()));

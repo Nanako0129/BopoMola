@@ -139,7 +139,7 @@ fn symbol(c: char) -> bool {
         && !c.is_whitespace()
         && !matches!(
             c as u32,
-            0x200B..=0x200F | 0x202A..=0x202E | 0x2060 | 0x2066..=0x2069 | 0xFE00..=0xFE0F | 0xFEFF
+            0x061C | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060 | 0x2066..=0x2069 | 0xFE00..=0xFE0F | 0xFEFF
         )
 }
 
@@ -275,7 +275,7 @@ mod tests {
         let long = format!("長={}", "★".repeat(MAX_ITEMS + 50));
         assert_eq!(SymbolMenu::parse(long.as_bytes()).unwrap().entries[0].items.len(), MAX_ITEMS);
 
-        for bad in ['\u{200B}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{FE00}', '\u{FEFF}'] {
+        for bad in ['\u{061C}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{FE00}', '\u{FEFF}'] {
             let line = format!("類{bad}別=★\n");
             assert!(SymbolMenu::parse(line.as_bytes()).unwrap().entries.is_empty());
             let item_line = format!("類={bad}\n");
@@ -361,5 +361,97 @@ mod tests {
         assert_eq!((at(&cats[0].pages[1], '1').as_deref(), at(&cats[0].pages[1], '2').as_deref()), (Some("☆"), Some("★")));
         assert_eq!(at(&cats[2].pages[0], '2').as_deref(), Some("乙"));
         assert!(SymbolMenu::default().to_keypad_categories().is_empty());
+    }
+
+    fn entry_names(m: &SymbolMenu) -> Vec<&str> {
+        m.entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    /// The Arabic letter mark turns the writing direction like the other BiDi controls.
+    #[test]
+    fn the_arabic_letter_mark_is_neither_a_name_nor_a_symbol() {
+        for line in ["類\u{061C}別=★", "類=\u{061C}", "\u{061C}"] {
+            assert!(SymbolMenu::parse(line.as_bytes()).unwrap().entries.is_empty(), "{:?}", line.escape_unicode().to_string());
+        }
+        assert_eq!(SymbolMenu::parse("類=★\u{061C}☆".as_bytes()).unwrap().entries[0].items, ["★", "☆"]);
+    }
+
+    #[test]
+    fn line_ends_sizes_and_equal_signs_at_the_edges() {
+        for empty in ["", "\n", "\r\n", "\n\n"] {
+            assert!(SymbolMenu::parse(empty.as_bytes()).unwrap().entries.is_empty());
+        }
+        for text in ["常用=，、\n※", "常用=，、\r\n※\r\n"] {
+            let m = SymbolMenu::parse(text.as_bytes()).unwrap();
+            assert_eq!(entry_names(&m), ["常用", "※"]);
+            assert_eq!(m.entries[0].items, ["，", "、"]);
+        }
+        let mut full = "x=★\n".as_bytes().to_vec();
+        full.resize(FILE_MAX, b'\n');
+        assert_eq!(entry_names(&SymbolMenu::parse(&full).unwrap()), ["x"], "a file of exactly FILE_MAX bytes");
+        full.push(b'\n');
+        assert!(SymbolMenu::parse(&full).is_none());
+        // A byte order mark makes the first line's name one that is skipped; the rest is read.
+        assert_eq!(entry_names(&SymbolMenu::parse("\u{FEFF}常用=，\n括號=（）".as_bytes()).unwrap()), ["括號"]);
+        assert_eq!(SymbolMenu::parse(b"a=b=c").unwrap().entries[0].items, ["b", "=", "c"]);
+        for (n, taken) in [(MAX_NAME_CHARS, 1), (MAX_NAME_CHARS + 1, 0)] {
+            let line = format!("{}=★", "名".repeat(n));
+            assert_eq!(SymbolMenu::parse(line.as_bytes()).unwrap().entries.len(), taken, "a name of {n}");
+        }
+    }
+
+    #[test]
+    fn single_symbols_without_a_category_go_to_the_common_tab() {
+        let cats = SymbolMenu::parse("⋯\n※".as_bytes()).unwrap().to_keypad_categories();
+        assert_eq!(names(&cats), ["常用"]);
+        let mut shown = texts(&cats);
+        shown.sort();
+        assert_eq!(shown, ["※", "⋯"]);
+        assert!(SymbolMenu::default().to_keypad_categories().is_empty());
+    }
+
+    /// Whatever the file holds, the menu keeps its limits, every cell can be inserted and every symbol that can be is on some page.
+    #[test]
+    fn any_bytes_make_a_menu_within_its_limits() {
+        use crate::tests::{Rng, Round};
+        use std::collections::BTreeSet;
+        const SEED: u64 = 0x9216_D5D9_8979_FB1B;
+        const PIECES: [&str; 14] = ["=", "\n", "\r\n", "★", "常", "a", "\u{1F600}", " ", "\u{061C}", "\u{200D}", "\u{FEFF}", "\t", "\u{2028}", "\u{FE0F}"];
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let (mut menus, mut cells, mut full) = (0u32, 0usize, 0u32);
+        for i in 0..4_000 {
+            at.1 = i;
+            let mut b: Vec<u8> = Vec::new();
+            match r.below(8) {
+                0 => b.extend((0..r.below(200)).map(|_| r.next() as u8)),
+                // One long category, and many short ones.
+                1 => b.extend(format!("長={}", "★☆".repeat(r.below(600))).bytes()),
+                2 => (0..r.below(100)).for_each(|n| b.extend(format!("n{n}=★\n").bytes())),
+                _ => (0..r.below(300)).for_each(|_| b.extend(PIECES[r.below(PIECES.len())].bytes())),
+            }
+            if !b.is_empty() && r.below(4) == 0 {
+                let i = r.below(b.len());
+                b[i] ^= 1 << r.below(8);
+            }
+            let Some(m) = SymbolMenu::parse(&b) else {
+                assert!(std::str::from_utf8(&b).is_err(), "only a file that is not UTF-8, or too long, is refused");
+                continue;
+            };
+            menus += 1;
+            assert!(m.entries.len() <= MAX_ENTRIES && m.entries.iter().all(|e| e.items.len() <= MAX_ITEMS && (1..=MAX_NAME_CHARS).contains(&e.name.chars().count())));
+            full += u32::from(m.entries.len() == MAX_ENTRIES || m.entries.iter().any(|e| e.items.len() == MAX_ITEMS));
+            let cats = m.to_keypad_categories();
+            for p in cats.iter().flat_map(|c| &c.pages) {
+                assert!(p.slots.len() == KEYPAD_SLOTS && p.slots.iter().any(Option::is_some), "a page has a slot for each key and is not empty");
+                assert!(p.slots.iter().flatten().all(|u| crate::symbol_utf16_ok(u)), "every cell can be inserted");
+            }
+            assert!(cats.iter().all(|c| !c.pages.is_empty()), "no tab is empty");
+            let shown = texts(&cats);
+            cells += shown.len();
+            let file = m.entries.iter().flat_map(|e| if e.items.is_empty() { std::slice::from_ref(&e.name) } else { &e.items });
+            let want: BTreeSet<&String> = file.filter(|s| utf16_symbol(s).is_some()).collect();
+            assert!(shown.iter().collect::<BTreeSet<_>>() == want, "every symbol of the file, and only those");
+        }
+        assert!(menus > 2_000 && cells > 20_000 && full > 100, "{menus} menus, {cells} cells, {full} at a limit");
     }
 }

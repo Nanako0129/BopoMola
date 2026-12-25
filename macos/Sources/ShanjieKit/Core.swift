@@ -307,6 +307,12 @@ final class CoreEngine {
         return Self.take(shanjie_engine_set_english_raw_preedit(handle, on ? 1 : 0, &out), out)
     }
 
+    /// The letter of the Shift+letter that opens an English run is lower case (docs/spec/english-mixed.md §4.8).
+    func setEnglishLowerFirst(_ on: Bool) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_english_lower_first(handle, on ? 1 : 0, &out), out)
+    }
+
     /// zhen-revert: whether a key typed over the symbol already in its column reverts the unfinished syllable to the raw keys as
     /// English (the core's default is true); returns the snapshot. Sent to every engine `Shell.build()` makes.
     func setEnglishOverwrite(_ on: Bool) -> CoreResult {
@@ -386,6 +392,13 @@ final class CoreEngine {
     func setSymbolMenu(_ on: Bool) -> CoreResult {
         var out: UnsafeMutablePointer<ShanjieOutput>?
         return Self.take(shanjie_engine_set_symbol_menu(handle, on ? 1 : 0, &out), out)
+    }
+
+    /// docs/spec/keys-and-composition.md §4.1.5: the plain backtick where the symbol menu is off: 0 the key scheme's, 1 `·`, 2 the leader.
+    /// Sent to every engine `Shell.build()` makes and on every change; a value without the leader closes an open one in the returned snapshot.
+    func setBacktickKey(_ mode: UInt32) -> CoreResult {
+        var out: UnsafeMutablePointer<ShanjieOutput>?
+        return Self.take(shanjie_engine_set_backtick_key(handle, mode, &out), out)
     }
 
     /// docs/spec/keys-and-composition.md §4.1.4: what a plain Space does on a composition (the core's default is the rules as they are).

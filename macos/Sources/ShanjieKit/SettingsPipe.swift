@@ -11,7 +11,8 @@ import ShanjieSettingsKit
 /// process-wide `SIG_IGN`). Reading has a line cap; a line that is too long, does not decode, or comes before the child's `hello`
 /// and is not one, closes the connection (P1-3, P2-5). Reading is bounded too: one `read` of at most `readChunk` bytes per
 /// read-source event, then back to the run loop (the source fires again while bytes remain): a child that keeps the pipe full
-/// cannot hold the main thread. It logs nothing; `rejected` tells the owner the child sent something undecodable.
+/// cannot hold the main thread. It logs one fixed line, for an event left out (`send`); `rejected` tells the owner the child sent
+/// something undecodable.
 @MainActor
 public final class SettingsPipe {
     /// PIPE_STALL_LIMIT (§1.2): provisional 2 s, ten times or more a snapshot's read in the settings program (step 0 measured a pipe
@@ -44,8 +45,9 @@ public final class SettingsPipe {
     private var pendingSnapshot: Data?
     private var queued: [Data] = []
     private var partial: Data?
-    /// Monotonic (`systemUptime`): a wall-clock change must not stretch or shorten the stall limit.
     private var stalledSince: TimeInterval?
+    /// Monotonic (`systemUptime`): a wall-clock change must not stretch or shorten the stall limit. The tests pass their own.
+    private let now: () -> TimeInterval
     /// Reads `drainAndClose` makes at most: more than the 64 KiB a pipe holds.
     static let drainReads = 8
     /// Inside `drainAndClose`: the child has ended; commands still apply, nothing goes back.
@@ -68,13 +70,15 @@ public final class SettingsPipe {
     /// The connection closed (given up, the child's EOF, a protocol error). Called once.
     public var onClosed: (() -> Void)?
 
-    public init(pid: pid_t, toChild: Int32, fromChild: Int32, stallLimit: TimeInterval = 2, handshakeLimit: TimeInterval = SettingsPipe.handshakeLimit) {
+    public init(pid: pid_t, toChild: Int32, fromChild: Int32, stallLimit: TimeInterval = 2, handshakeLimit: TimeInterval = SettingsPipe.handshakeLimit,
+                now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         writeCloser = WriteEndCloser(fd: toChild)
         self.pid = pid
         self.toChild = toChild
         self.fromChild = fromChild
         self.stallLimit = stallLimit
         self.handshakeLimit = handshakeLimit
+        self.now = now
         func nonBlocking(_ fd: Int32) -> Bool {
             let fl = fcntl(fd, F_GETFL)
             return fl != -1 && fcntl(fd, F_SETFL, fl | O_NONBLOCK) != -1
@@ -99,10 +103,14 @@ public final class SettingsPipe {
     }
 
     /// Queues one event; returns at once. Before the handshake only `hello` goes out (§1.2: no snapshot before both sides checked).
+    /// An event that JSON cannot carry or that is over the settings program's line cap is left out and the connection stays: sent, it would
+    /// end that program (the window closing with no word).
     public func send(_ e: SettingsEvent) {
         guard isOpen, !draining else { return }  // the child has ended: it reads nothing more
         if !handshakeDone, case .hello = e {} else if !handshakeDone { return }
-        var line = e.encoded()
+        guard var line = e.encoded(), line.count <= SettingsWire.maxLineToSettings else {
+            return Log.shell.error("a settings event could not be sent")
+        }
         line.append(0x0A)
         if case .snapshot = e {
             pendingSnapshot = line
@@ -181,7 +189,7 @@ public final class SettingsPipe {
             }
             if n < 0, errno == EINTR { continue }
             if n < 0, errno == EAGAIN {
-                if stalledSince == nil { stalledSince = ProcessInfo.processInfo.systemUptime }
+                if stalledSince == nil { stalledSince = now() }
                 armWriteSource()
                 startStallTimer()
                 return
@@ -216,7 +224,7 @@ public final class SettingsPipe {
         t.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let since = self.stalledSince else { return }
-                if ProcessInfo.processInfo.systemUptime - since >= self.stallLimit { self.close() }
+                if self.now() - since >= self.stallLimit { self.close() }
             }
         }
         stallTimer = t
@@ -279,6 +287,7 @@ public final class SettingsPipe {
         case .shiftSide: return "shiftSide"
         case .punctLayout: return "punctLayout"
         case .shuangpinScheme: return "shuangpinScheme"
+        case .backtickKey: return "backtickKey"
         case .spaceBehavior: return "spaceBehavior"
         case .profileMode: return "profileMode"
         case .fuzzy(let bit, _): return "fuzzy.\(bit)"

@@ -1825,6 +1825,8 @@ mod win_impl {
                 ctrl_punct: false,
                 space_behavior: 0,
                 simplified_output: true,
+                shift_punct: 0,
+                ctrl_punct_mode: 0,
             };
             let entries = build_menu_spec(
                 &cfg,
@@ -1944,6 +1946,8 @@ mod tests {
             ctrl_punct: false,
             space_behavior: 0,
             simplified_output: false,
+            shift_punct: 0,
+            ctrl_punct_mode: 0,
         }
     }
 

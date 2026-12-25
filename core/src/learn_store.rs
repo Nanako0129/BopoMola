@@ -430,6 +430,17 @@ impl LearnStore {
         }
     }
 
+    /// Deletes every file but `FILE`: what a `clear` that failed still owes when `FILE` is about to be replaced. All are attempted.
+    #[cfg(any(unix, windows))]
+    pub fn clear_copies(&self) -> Result<(), StoreError> {
+        [TMP, CORRUPT, PREV].iter().fold(Ok(()), |acc, name| acc.and(self.delete(name)))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn clear_copies(&self) -> Result<(), StoreError> {
+        Err(StoreError::Io)
+    }
+
     #[cfg(not(any(unix, windows)))]
     pub fn keep_previous(&self, _forgotten: impl Fn(&Record) -> bool) -> Result<(), StoreError> {
         Err(StoreError::Io)

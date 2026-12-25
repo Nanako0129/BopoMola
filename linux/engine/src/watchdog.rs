@@ -40,7 +40,7 @@ pub fn spawn() {
     let _ = std::thread::Builder::new().spawn(|| loop {
         std::thread::sleep(Duration::from_secs(1));
         if stuck(Instant::now(), LIMIT) {
-            eprintln!("bopomola-engine: a D-Bus call is stuck; aborting so the supervisor restarts the engine");
+            crate::say!("bopomola-engine: a D-Bus call is stuck; aborting so the supervisor restarts the engine");
             std::process::abort();
         }
     });

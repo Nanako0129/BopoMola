@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn encoding_leaves_no_text_behind() {
         let _w = Watch::new(&[MARK]);
-        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19] {
+        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20] {
             for m in [ServerMsg::Out(out()), ServerMsg::Out(Out { commit: mark(), ..out() }), polled(out())] {
                 let m = Zeroed::new(m);
                 let f = Zeroed::new(to_wire(ver, 1, &m).unwrap());
@@ -290,17 +290,19 @@ mod tests {
         let symbol = |text: Vec<u16>| ClientMsg::InsertSymbol { ctx: 1, symbol_utf16: text, allow_learning: true };
         let app = |text: Vec<u16>| ClientMsg::SetApp { ctx: 1, app_id: text };
         let control = || utf16_of("善解\n善解");
-        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19] {
+        for ver in [WireVer::V12, WireVer::V17, WireVer::V18, WireVer::V19, WireVer::V20] {
             let mut bad = vec![
                 ("a context with a control character", frame(ver, key(control()), |_| {})),
                 ("a context and a byte too many", frame(ver, key(mark()), |b| b.push(0))),
                 ("an app with a control character", frame(ver, hello(control()), |_| {})),
                 ("an app and a byte too many", frame(ver, hello(mark()), |b| b.push(0))),
             ];
-            if !ver.is_old() {
+            if matches!(ver, WireVer::V19 | WireVer::V20) {
                 bad.push(("a symbol with a control character", frame(ver, symbol(control()), |_| {})));
                 bad.push(("a symbol with a flag of 2", frame(ver, symbol(mark()), |b| *b.last_mut().unwrap() = 2)));
                 bad.push(("a symbol and a byte too many", frame(ver, symbol(mark()), |b| b.push(0))));
+            }
+            if !ver.is_old() {
                 bad.push(("the app of a context with a control character", frame(ver, app(control()), |_| {})));
                 bad.push(("the app of a context and a byte too many", frame(ver, app(mark()), |b| b.push(0))));
             }
@@ -321,7 +323,7 @@ mod tests {
 
     #[test]
     fn a_message_cut_off_part_way_is_zeroed() {
-        let whole = frame(WireVer::V19, ClientMsg::Hello { build_hash: 0, pid: 0, tid: 0, app_id: mark() }, |b| b.extend_from_slice(&[0; 4]));
+        let whole = frame(WireVer::V20, ClientMsg::Hello { build_hash: 0, pid: 0, tid: 0, app_id: mark() }, |b| b.extend_from_slice(&[0; 4]));
         let _w = Watch::new(&[MARK]);
         for cut in [0, 3, 4, 20, whole.len() - 4, whole.len()] {
             // A pipe that gives `cut` bytes and then breaks.
@@ -345,5 +347,53 @@ mod tests {
         }
         // A length no message has: the caller's code, after the four bytes of it.
         assert_eq!(read_frame(13, |buf| { buf.fill(0xFF); Ok(()) }), Err((13, 4)));
+    }
+
+    #[test]
+    fn utf8_of_refuses_lone_surrogates_and_leaves_nothing_behind() {
+        let _w = Watch::new(&[MARK]);
+        assert!(utf8_of(&[0xD800]).is_none());
+        let mut broken = Zeroed::new(Vec::with_capacity(3));
+        broken.extend(MARK.encode_utf16());
+        broken.push(0xD800);
+        assert!(utf8_of(&broken).is_none());
+        drop(broken);
+        assert_eq!(freed::seen(), 0, "what was converted before the lone surrogate is zeroed");
+        assert!(utf8_of(&[]).is_some_and(|v| v.is_empty()));
+        let faces = utf16_of(&"\u{1F600}".repeat(128));
+        let v = utf8_of(&faces).unwrap();
+        assert!(v.len() == 512 && v.capacity() > v.len(), "room for a NUL");
+    }
+
+    /// The conversion says what the standard library says, in the one allocation it starts with.
+    #[test]
+    fn utf8_of_agrees_with_the_standard_conversion() {
+        use crate::tests::{Rng, Round};
+        const SEED: u64 = 0x2FFD_72DB_D01A_DFB7;
+        const UNITS: [u16; 9] = [0x41, 0x7F, 0x80, 0x7FF, 0x800, 0x4E00, 0xFFFF, 0xD83D, 0xDE00];
+        let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+        let (mut whole, mut refused) = (0, 0);
+        for i in 0..100_000 {
+            at.1 = i;
+            let mut s: Vec<u16> = Vec::new();
+            for _ in 0..r.below(12) {
+                match r.below(16) {
+                    0 => s.push(r.next() as u16),
+                    1 => s.push(UNITS[r.below(UNITS.len())]),
+                    2..=5 => s.extend([0xD83D, 0xDE00]),
+                    _ => s.push(UNITS[r.below(7)]),
+                }
+            }
+            let got = utf8_of(&s);
+            assert!(got.as_ref().map(|v| v.to_vec()) == String::from_utf16(&s).ok().map(String::into_bytes));
+            match got {
+                Some(v) => {
+                    assert!(v.len() < v.capacity() && v.capacity() == s.len() * 3 + 1, "one allocation, with room for a NUL");
+                    whole += 1;
+                }
+                None => refused += 1,
+            }
+        }
+        assert!(whole > 20_000 && refused > 5_000, "{whole} whole, {refused} refused");
     }
 }

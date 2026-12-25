@@ -346,7 +346,7 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> full-width punctuation; under key scheme 0 with `ctrl_punct` too.
-        if (ms || self.ctrl_punct) && is_char {
+        if self.ctrl_punct_on(ms) && is_char {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 self.clear_left();
                 return (true, p.to_string());
@@ -413,7 +413,7 @@ impl Engine {
         }
 
         // Key scheme 1 rule 1m: Ctrl+<symbol> and Ctrl+Shift+<symbol> commit best sentence + full-width mark; under key scheme 0 with `ctrl_punct` too.
-        if (ms || self.ctrl_punct) && is_char && !self.ascii {
+        if self.ctrl_punct_on(ms) && is_char && !self.ascii {
             if let Some(p) = ms_ctrl_punct_of(k.ch, m) {
                 let mut text = Self::pinyin_best_text(st);
                 text.push(p);
