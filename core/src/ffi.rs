@@ -4556,6 +4556,46 @@ mod tests {
         unsafe { shanjie_pred_free(j) };
     }
 
+    /// docs/spec/c-abi.md §4.3: these three compute an owed prediction row first. When that cannot read the model they return 4 and, unlike a key,
+    /// do not reset the engine: the composition is still there, and the same call then does its work.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated() {
+        for name in ["left", "open", "clear"] {
+            let dir = std::env::temp_dir().join(format!("shanjie-ffi-{}-catch-up-{name}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in ["bigram.sjlm", "classes.sjc"] {
+                std::fs::copy(root().join("data/lm").join(f), dir.join(f)).unwrap();
+            }
+            let path = |f: &str| CString::new(dir.join(f).to_str().unwrap()).unwrap();
+            let (lm, learn) = (path("bigram.sjlm"), path("learn"));
+            let e = new_engine(&root().join("data/lexicon"), 0);
+            assert!(unsafe { shanjie_engine_load_lm(e, lm.as_ptr()) } == 0, "load_lm");
+            assert!(unsafe { shanjie_engine_learning_open(e, learn.as_ptr()) } == 0, "learning_open");
+            assert!(set_pred_async(e, 1) == 0, "on");
+            let mut typed = String::new();
+            for k in pred_keys() {
+                typed = send(e, k).1;
+            }
+            assert!(typed.chars().count() == 2 && pred_pending(e) == 1, "premise: two characters and an owed row");
+            // The model file is cut short under the engine, and nothing of it is left in the cache.
+            std::fs::OpenOptions::new().write(true).open(dir.join("bigram.sjlm")).unwrap().set_len(0).unwrap();
+            crate::block_cache::purge_all();
+            let call = || match name {
+                "left" => unsafe { shanjie_engine_set_left_context(e, ptr::null()) },
+                "open" => unsafe { shanjie_engine_learning_open(e, learn.as_ptr()) },
+                _ => unsafe { shanjie_engine_learning_clear(e) },
+            };
+            assert!(call() == SHANJIE_ERR_INTERNAL, "{name}: the owed row cannot be computed");
+            assert!(pred_pending(e) == 0, "{name}: the row is given up");
+            assert!(call() == SHANJIE_OK, "{name}: the second call does its work");
+            let (rc, _, commit) = send(e, key(ENTER, '\0'));
+            assert!(rc == 0 && commit == typed, "{name}: Enter still sends what was typed");
+            unsafe { shanjie_engine_free(e) };
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[test]
     fn pred_codes_through_the_c_abi() {
         let (ok, out, err) = run_child("child_pred", false);

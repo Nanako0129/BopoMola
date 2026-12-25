@@ -97,7 +97,7 @@
 ### 4.3 碼 4 之後
 
 - 解碼、載入、設定、重排工作與按鍵這一類呼叫回 4 時，引擎自動 `reset`（丟棄模式）：組字區、固定詞與前文清空，語言模型、設定與 ASCII 狀態保留，之後的輸出和新建、載入相同模型、使用相同設定的引擎相同。`set_profile` 回 4 時新的設定保留，只丟棄組字（設定是殼的意圖，組字才可能只改一半）。
-- 不重設的例外：`shanjie_rerank_run`、`shanjie_pred_run`（沒有引擎）；沒有改任何狀態的函式（`rerank_levels`、`rerank_threads`、`learning_status`、`pred_pending`、`pred_catch_ups`）；不改解碼與輸出的 `set_rerank_threads`（它的 4 是常駐池的執行緒開不起來，引擎維持 1）；`shanjie_engine_trim_memory`（只釋放可重建快取與推論暫存，絕不清除組字或呼叫 `discard`）；`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_open`、`learning_clear`（沒有組字狀態在半路上）。
+- 不重設的例外：`shanjie_rerank_run`、`shanjie_pred_run`（沒有引擎）；沒有改任何狀態的函式（`share`、`full_width`、`unfinished_span`、`rerank_levels`、`rerank_threads`、`learning_status`、`pred_pending`、`pred_catch_ups`）；不改解碼與輸出的 `set_rerank_threads`（它的 4 是常駐池的執行緒開不起來，引擎維持 1）；`shanjie_engine_trim_memory`（只釋放可重建快取與推論暫存，絕不清除組字或呼叫 `discard`）；`set_punctuation`、`set_left_context`、`set_learning`、`set_learning_read`、`learning_open`、`learning_clear`（沒有組字狀態在半路上）。其中 `set_left_context`、`learning_open`、`learning_clear` 會先補算欠著的預測列（`docs/spec/prediction.md` §12.4），補算讀檔失敗就回 4：這一次沒有做事（前文、學習記憶與檔案都是舊的），組字不變，欠著的那一列已經放棄，所以再呼叫一次就會做（`a_failed_catch_up_keeps_the_composition_and_the_call_can_be_repeated`）。
 - panic 一律變成碼 4，不會穿過 C 邊界。
 
 ## 5. 所有權與執行緒
