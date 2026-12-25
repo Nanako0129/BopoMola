@@ -657,6 +657,23 @@ fn a_cleared_word_that_was_learned_stays_in_the_row() {
     assert_eq!(row(&mut e)[..2], [W, "月薪"]);
 }
 
+/// A word of the user picked from the row is fixed as one word, as one of the lexicon is, and so it is learned: one that had to be fixed character
+/// by character would teach nothing.
+#[test]
+fn a_word_of_the_user_picked_from_the_row_is_learned() {
+    let weight = |e: &Engine| e.learner().records().iter().find(|r| r.context == "我們" && r.word == W).map(|r| r.weight);
+    let d = dir();
+    write_learned(&d, &[(R, W)]);
+    let mut e = tiny(&format!("{LEX}{ROW}"), &d);
+    e.user_word_add(R, W).unwrap();
+    assert_eq!(weight(&e), Some(90.0), "premise");
+    let i = row(&mut e).iter().position(|w| w == W).expect("the row has it");
+    assert_eq!(e.pick(i).unwrap().unwrap().preedit, format!("我們{W}"));
+    assert_eq!(e.path_starts(), [0, 2], "one word");
+    assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, format!("我們{W}"));
+    assert_eq!(weight(&e), Some(91.0));
+}
+
 /// Where the composition is long the pick freezes its front as well, and Microsoft's scheme sends it: the row still lists what a pick gives.
 #[test]
 fn the_row_after_a_long_text_lists_only_words_that_can_be_had() {
