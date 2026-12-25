@@ -53,6 +53,16 @@ const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT;
 #[cfg(not(target_os = "linux"))]
 const SEND_FLAGS: libc::c_int = libc::MSG_DONTWAIT;
 
+/// Which file a path names: device, inode and the inode's change time (an inode number is given out again once its file is gone).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SockId(u64, u64, i64, i64);
+
+/// The file at `path` itself (not followed); `None` when there is none.
+pub fn sock_id(path: &Path) -> Option<SockId> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).ok().map(|m| SockId(m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+}
+
 /// How a connect ended.
 pub enum Connect {
     Ok(OwnedFd),
