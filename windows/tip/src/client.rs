@@ -240,11 +240,17 @@ const HOST_FLAG: &str = "--resident";
 /// The most keys that may wait for their answers on one connection (docs/spec/windows-tip.md §5.4). A `Key` without left context is 41 bytes, so a
 /// full queue (2,624 bytes) fits in the 4,096-byte pipe buffer even while the host reads nothing.
 pub const INFLIGHT_MAX: usize = 64;
-/// The most messages that may lie unread in the pipe before another key goes out: what is owed (`Late`) may not have been read by the host either. With 41
-/// bytes each there is room left for the `Release` (24 bytes) of a few changes of focus. Past it a key is refused; written into a full pipe it would
-/// time out, and that gives every key in flight up.
-const UNREAD_MAX: usize = 96;
-const _: () = assert!(UNREAD_MAX * 41 + 6 * 24 <= 4_096 && UNREAD_MAX > INFLIGHT_MAX);
+/// The bytes of a `Key` without left context, the longest message that is sent while keys are in flight.
+const KEY_BYTES: usize = 41;
+/// What a key sent behind others leaves free in the 4,096-byte pipe buffer: one change of focus, a `Release` (24 bytes) and a first key with the longest
+/// left context.
+const PIPE_RESERVE: usize = 24 + KEY_BYTES + LEFT_BYTES_MAX;
+/// The longest left context: 64 characters, up to 4 bytes each (checked against `leftctx::MAX_LEFT_CHARS` there).
+pub const LEFT_BYTES_MAX: usize = 256;
+/// The most bytes the host may have left unread (`ConnState::unread`) once another key is sent behind others. Past it the key is refused; written into a
+/// full pipe it would time out, and that gives every key in flight up.
+const UNREAD_MAX: usize = 4_096 - PIPE_RESERVE;
+const _: () = assert!(INFLIGHT_MAX * KEY_BYTES + LEFT_BYTES_MAX <= UNREAD_MAX, "one field can fill the queue");
 /// A full queue can always move into `Late` behind as many answers again that are already owed there.
 const _: () = assert!(LATE_MAX as usize == 2 * INFLIGHT_MAX);
 
@@ -682,6 +688,8 @@ const PENDING_FW_CLEARS_MAX: usize = 512;
 /// Portable per-connection protocol state shared between the Win32 `Link` and cross-platform state-machine tests.
 pub(crate) struct ConnState {
     pub(crate) seq: u64,
+    /// At most this many bytes sent on this connection have not been read by the host yet.
+    unread: usize,
     /// The last answer had a composition (non-empty preedit); idle close also waits for `PendingKey` to finish.
     pub(crate) composing: bool,
     /// The host's latest `ClientConfig` snapshot (from `Welcome` or `T_CONFIG`; WIN-W1 §1.2, W1-05).
@@ -703,6 +711,7 @@ impl ConnState {
     pub(crate) fn new() -> Self {
         Self {
             seq: 0,
+            unread: 0,
             composing: false,
             config: ClientConfig::default(),
             late: Late::default(),
@@ -896,6 +905,7 @@ impl ConnState {
     pub(crate) fn send(&mut self, port: &mut impl ClientPort, m: &ClientMsg, deadline_ms: u64) -> Result<u64, u32> {
         self.seq += 1;
         let mut f = proto::encode_client(self.seq, m).ok_or(ERR_BAD_DATA_CODE)?;
+        self.unread += f.len();
         let res = port.write_frame(&f, deadline_ms);
         f.fill(0);
         std::hint::black_box(&f);
@@ -914,7 +924,8 @@ impl ConnState {
             let (s, m) = proto::decode_server(&f).ok_or(bad)?;
             let m = WipeOnDrop(Some(m));
             match self.late.judge(s, seq) {
-                Seq::Mine => {}
+                // The host had read everything up to `s`. Behind it there are only messages sent while keys were in flight, none longer than a key.
+                Seq::Mine => self.unread = self.unread.min(self.seq.saturating_sub(s) as usize * KEY_BYTES),
                 Seq::Late => continue,
                 Seq::Bad => return Err(bad),
             }
@@ -1378,7 +1389,7 @@ pub(crate) fn key_pipeline_conn(
     allow_learning_process: bool,
 ) -> (Pipelined, bool) {
     let now_ms = port.now_ms();
-    let room = !core.inflight.is_full() && core.inflight.len() + (core.late.owed() as usize) < UNREAD_MAX;
+    let room = !core.inflight.is_full() && core.unread + KEY_BYTES <= UNREAD_MAX;
     let sendable = room && core.inflight.front().is_some_and(|f| f.ctx == ctx && now_ms < f.deadline_ms);
     if !sendable {
         return (Pipelined::Refused, false);
@@ -4325,16 +4336,41 @@ mod pending_key_tests {
 
     #[test]
     fn a_pipe_that_would_run_full_refuses_the_key_and_keeps_the_others() {
-        // 64 keys in one field, the focus moves, and the user goes on in another: the host has read none of it.
-        let (mut p, mut slot) = MockPipe::in_flight(64);
-        p.transfer_to_late(&mut slot);
-        let by = p.now_ms + POLL_MS;
-        slot.as_mut().unwrap().send(&mut p, &ClientMsg::Release { ctx: 7 }, by).unwrap();
-        assert!(p.send_key(&mut slot, 7, key_of(1), false) == Reply::Pending);
-        let sent = (2..100).take_while(|i| p.pipeline(&mut slot, *i) == Pipelined::Queued).count();
-        let core = slot.as_ref().unwrap();
-        assert_eq!((sent, core.inflight.len(), core.late.owed()), (31, 32, 64));
-        assert!(p.written.iter().map(Vec::len).sum::<usize>() <= 4_096, "and all of it fits in the pipe");
+        // 64 keys in one field, the focus moves, and the user goes on in another: the host has read none of it. `units`: the left context of a first key.
+        for units in [0usize, 28, 64, 128] {
+            let left = vec![0x4E00u16; units];
+            let (mut p, mut slot) = (MockPipe::new(10_000), Some(ConnState::new()));
+            let first = |p: &mut MockPipe, slot: &mut Option<ConnState>| {
+                let (attempt, close) = key_attempt_conn(slot.as_mut().unwrap(), p, 7, key_of(1), false, false, &left, &meta(1), false);
+                assert!(matches!(attempt, KeyAttempt::Done(Reply::Pending)) && !close, "{units}");
+            };
+            first(&mut p, &mut slot);
+            assert_eq!((2..100).take_while(|i| p.pipeline(&mut slot, *i) == Pipelined::Queued).count(), 63, "one field fills the queue, {units}");
+            p.transfer_to_late(&mut slot);
+            let by = p.now_ms + POLL_MS;
+            slot.as_mut().unwrap().send(&mut p, &ClientMsg::Release { ctx: 7 }, by).unwrap();
+            first(&mut p, &mut slot);
+            let sent = (2..100).take_while(|i| p.pipeline(&mut slot, *i) == Pipelined::Queued).count();
+            assert!((14..63).contains(&sent), "{sent} keys behind the first, {units}");
+            assert_eq!(slot.as_ref().unwrap().inflight.len(), sent + 1, "and they are all kept");
+            // One more change of focus still fits.
+            p.transfer_to_late(&mut slot);
+            slot.as_mut().unwrap().send(&mut p, &ClientMsg::Release { ctx: 7 }, by).unwrap();
+            first(&mut p, &mut slot);
+            let bytes = p.written.iter().map(Vec::len).sum::<usize>();
+            assert!(bytes <= 4_096 && slot.as_ref().unwrap().unread == bytes, "{bytes} bytes, {units}");
+        }
+    }
+
+    #[test]
+    fn an_answer_says_how_much_the_host_has_read() {
+        let (mut p, mut slot) = MockPipe::in_flight(4);
+        assert_eq!(slot.as_ref().unwrap().unread, 4 * KEY_BYTES);
+        for (seq, left) in [(1u64, 3usize), (2, 2), (3, 1), (4, 0)] {
+            p.reads.push_back(MockRead::Frame(answer(seq, 0, "字")));
+            assert!(matches!(p.reap(&mut slot, None), ReapResult::Out(..)));
+            assert_eq!(slot.as_ref().unwrap().unread, left * KEY_BYTES, "after answer {seq}");
+        }
     }
 
     #[test]

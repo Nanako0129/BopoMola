@@ -274,7 +274,7 @@ fn press(a: &mut App, m: &mut Model, ch: u32, unseen: bool, seen: &mut [u32; 8])
                             return (close, false);
                         }
                         Pipelined::Refused => {
-                            assert!(core.inflight.is_full() || core.inflight.len() + core.late.owed() as usize >= UNREAD_MAX);
+                            assert!(core.inflight.is_full() || core.unread + KEY_BYTES > UNREAD_MAX);
                             seen[7] += 1;
                         }
                     }
