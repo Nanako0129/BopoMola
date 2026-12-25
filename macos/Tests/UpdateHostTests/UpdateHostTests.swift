@@ -376,4 +376,43 @@ final class UpdateHostTests: XCTestCase {
         XCTAssertFalse(DeveloperID.mayOpenUpdater(tmp.appendingPathComponent("none.app"), releaseBinary: true, check: check))
         XCTAssertTrue(DeveloperID.mayOpenUpdater(app, releaseBinary: false), "an ad-hoc update test build has no Team to check")
     }
+
+    /// How this build decides, with nothing passed in: compiled with `SHANJIE_RELEASE_BUILD` (CI runs the tests once that way) an ad-hoc signature is
+    /// never enough, whatever the host's Info.plist says; compiled without it an ad-hoc update test build works.
+    func testWhatThisBuildEnforces() throws {
+        let app = try signedApp("compiled")
+        let url = app.appendingPathComponent("Contents/Info.plist")
+        for build in ["test", "release", "local"] {
+            var p = try XCTUnwrap(UpdateHost.infoOnDisk(app))
+            p["ShanjieUpdateBuild"] = build
+            p["CFBundleIdentifier"] = DeveloperID.hostIdentifier
+            try PropertyListSerialization.data(fromPropertyList: p, format: .xml, options: 0).write(to: url)
+            try sign(app.path)
+            #if SHANJIE_RELEASE_BUILD
+            XCTAssertEqual(UpdateHost.admit(app), .failure(.notDeveloperID), build)
+            #else
+            switch build {
+            case "test": XCTAssertEqual(try? UpdateHost.admit(app).get().publicKey, "K")
+            case "release": XCTAssertEqual(UpdateHost.admit(app), .failure(.notDeveloperID))
+            default: XCTAssertEqual(UpdateHost.admit(app), .failure(.build))
+            }
+            #endif
+        }
+        // A host that says `release` is checked in either build, and as the input method, not as the updater.
+        var p = try XCTUnwrap(UpdateHost.infoOnDisk(app)), asked: [String] = []
+        p["ShanjieUpdateBuild"] = "release"
+        try PropertyListSerialization.data(fromPropertyList: p, format: .xml, options: 0).write(to: url)
+        XCTAssertEqual(try? UpdateHost.admit(app, check: { asked.append($1); XCTAssertEqual($0, app); return p }).get().publicKey, "K")
+        XCTAssertEqual(asked, [DeveloperID.requirement(identifier: "com.nyanako.inputmethod.shanjie")])
+        #if SHANJIE_RELEASE_BUILD
+        XCTAssertTrue(DeveloperID.releaseBinary)
+        XCTAssertFalse(DeveloperID.mayOpenUpdater(app), "ad-hoc")
+        XCTAssertEqual("\(DeveloperID.developmentMark)", "")
+        #else
+        XCTAssertFalse(DeveloperID.releaseBinary)
+        XCTAssertTrue(DeveloperID.mayOpenUpdater(app))
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../scripts/build-app.sh").standardized
+        XCTAssertTrue(try String(contentsOf: script, encoding: .utf8).contains("UPDATER_MARK='\(DeveloperID.developmentMark)'\n"), "the packaging looks for this text")
+        #endif
+    }
 }

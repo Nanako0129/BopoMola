@@ -17,13 +17,13 @@ final class SettingsPipeTests: XCTestCase {
         opened = []
     }
 
-    private func make(stall: TimeInterval, hello: Bool = true, handshake: TimeInterval = SettingsPipe.handshakeLimit) throws -> Ends {
+    private func make(stall: TimeInterval, hello: Bool = true, handshake: TimeInterval = SettingsPipe.handshakeLimit, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) throws -> Ends {
         var a: [Int32] = [-1, -1], b: [Int32] = [-1, -1]
         XCTAssertEqual(Darwin.pipe(&a), 0)
         XCTAssertEqual(Darwin.pipe(&b), 0)
         opened += [a[0], b[1]]
         // getpid() is never signalled: reaped = true below.
-        let p = SettingsPipe(pid: getpid(), toChild: a[1], fromChild: b[0], stallLimit: stall, handshakeLimit: handshake)
+        let p = SettingsPipe(pid: getpid(), toChild: a[1], fromChild: b[0], stallLimit: stall, handshakeLimit: handshake, now: now)
         p.reaped = true
         p.onHello = { v, build in v == SettingsWire.protocolVersion && build == "test" }
         let e = Ends(pipe: p, childIn: a[0], childOut: b[1])
@@ -43,7 +43,8 @@ final class SettingsPipeTests: XCTestCase {
         _ = line.withUnsafeBytes { Darwin.write(e.childOut, $0.baseAddress, $0.count) }
     }
 
-    private func await_(_ x: XCTestExpectation, _ timeout: TimeInterval = 3) {
+    /// Long, because only a failure waits this long; a busy machine must not be one.
+    private func await_(_ x: XCTestExpectation, _ timeout: TimeInterval = 30) {
         wait(for: [x], timeout: timeout)
     }
 
@@ -76,29 +77,36 @@ final class SettingsPipeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(t0), 0.3)
     }
 
+    /// The pipe's clock is the test's: 1 KiB is taken every 0.2 s of it, twelve times, and only the clock counts, not how long a busy machine takes.
     func testAReaderThatKeepsTakingSomethingIsNotGivenUp() throws {
-        let e = try make(stall: 0.3)
-        var closedAt: Date?
-        e.pipe.onClosed = { closedAt = Date() }
+        var time: TimeInterval = 100
+        let e = try make(stall: 0.3, now: { time })
+        var closed = false
+        let gone = expectation(description: "closed after the reader stops")
+        e.pipe.onClosed = { closed = true; gone.fulfill() }
         fill(e.pipe)
-        // Read 1 KiB every 0.1 s for 1.2 s: each read lets a write go out, which restarts the clock.
-        let fd = e.childIn
-        let reading = expectation(description: "reading")
-        DispatchQueue.global().async {
-            var buf = [UInt8](repeating: 0, count: 1024)
-            for _ in 0..<12 {
-                usleep(100_000)
-                _ = read(fd, &buf, buf.count)
-            }
-            reading.fulfill()
+        func waiting() -> Int64 { var st = stat(); _ = fstat(e.childIn, &st); return Int64(st.st_size) }  // the bytes in the pipe
+        func turn(_ s: TimeInterval) { RunLoop.main.run(until: Date(timeIntervalSinceNow: s)) }
+        _ = fcntl(e.childIn, F_SETFL, fcntl(e.childIn, F_GETFL) | O_NONBLOCK)  // an empty pipe is a failure here, not a wait
+        var buf = [UInt8](repeating: 0, count: 1024)
+        for step in 1...12 {
+            time += 0.2
+            guard read(e.childIn, &buf, buf.count) == 1024 else { return XCTFail("step \(step): premise: the pipe is full") }
+            let left = waiting()
+            let end = Date(timeIntervalSinceNow: 30)
+            while waiting() <= left, !closed, Date() < end { turn(0.01) }  // the room is written to, which restarts the clock
+            XCTAssertGreaterThan(waiting(), left, "step \(step): nothing was written")
+            turn(0.1)  // two ticks of the stall timer
+            XCTAssertFalse(closed, "step \(step): given up while the reader was still taking bytes")
         }
-        await_(reading)
-        XCTAssertNil(closedAt, "given up while the reader was still taking bytes")
         XCTAssertTrue(e.pipe.isOpen)
-        // Then it stops reading: given up.
-        let closed = expectation(description: "closed after the reader stops")
-        e.pipe.onClosed = { closed.fulfill() }
-        await_(closed)
+        // Then it stops reading: open just below the limit, given up at it.
+        time += 0.29
+        turn(0.1)
+        XCTAssertFalse(closed, "below the limit")
+        time += 0.02
+        await_(gone)
+        XCTAssertFalse(e.pipe.isOpen)
     }
 
     func testNothingButAMatchingHelloComesFirst() throws {
