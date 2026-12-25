@@ -4537,29 +4537,51 @@ fn a_learned_word_of_a_pack_that_is_off_is_typed_by_its_characters() {
     }
 }
 
-/// docs/spec/learning.md §8.2: the characters of such a word are no part of a new word when one beside them is re-picked.
-#[test]
-fn a_word_typed_by_its_characters_joins_no_new_word() {
-    let reading = vec!["ㄏㄠˇ".to_string(), "ㄧㄝˊ".to_string()];
-    let (mut e, o) = after_ba("chain-newword", &[rec("肯把", &reading, "郝爺")]);
-    let i = row(&o).iter().position(|w| w == "郝爺").expect("郝爺 is offered");
-    assert_eq!(e.pick(i).unwrap().unwrap().preedit, "把郝爺");
-    e.key(kind(KeyKind::Left)).unwrap();
-    e.key(kind(KeyKind::Left)).unwrap();
+/// Re-picks, in the candidate window, the character that has `right` syllables after it; `to`: the character wanted. Returns the composition.
+fn repick(e: &mut Engine, right: usize, to: &str) -> String {
+    e.key(kind(KeyKind::End)).unwrap();
+    for _ in 0..right {
+        e.key(kind(KeyKind::Left)).unwrap();
+    }
     let mut o = e.key(kind(KeyKind::Space)).unwrap();
     for _ in 0..500 {
-        let c = &o.candidates[o.selected.unwrap()];
-        if c.chars().count() == 1 && c != "把" {
-            break;
+        if o.candidates[o.selected.unwrap()] == to {
+            return e.key(kind(KeyKind::Enter)).unwrap().preedit;
         }
         o = e.key(kind(KeyKind::Right)).unwrap();
     }
-    let shown = e.key(kind(KeyKind::Enter)).unwrap().preedit;
-    assert!(shown.ends_with("郝爺") && !shown.starts_with('把'), "premise: the character beside it was re-picked: {shown}");
-    e.key(kind(KeyKind::End)).unwrap();
-    assert_eq!(e.key(kind(KeyKind::Enter)).unwrap().commit, shown);
-    let new: Vec<_> = e.learner().records().iter().filter(|r| r.context == core::learn::NEWWORD).map(|r| r.word.clone()).collect();
-    assert!(new.is_empty(), "learned as new words: {new:?}");
+    panic!("{to} is not in the window");
+}
+
+/// docs/spec/learning.md §8.2 item 1: such a word joins no new word when only a character beside it is re-picked. Re-picking one of its own
+/// characters is a correction like any other: the corrected word is learned.
+#[test]
+fn a_word_typed_by_its_characters_is_new_only_when_corrected() {
+    let syl = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let (hao, agu, gloria) = (syl(&["ㄏㄠˇ", "ㄧㄝˊ"]), syl(&["ㄧㄚˇ", "ㄍㄨˇ", "ㄕㄡˋ"]), syl(&["ㄍㄜˇ", "ㄌㄨㄛˋ", "ㄌㄧˋ", "ㄧㄚˇ"]));
+    // (reading, word, re-picks as (syllables to the right, character), the composition, the longest new word)
+    type Case<'a> = (&'a [String], &'a str, &'a [(usize, &'a str)], &'a str, Option<&'a str>);
+    let cases: [Case; 5] = [
+        (&hao, "郝爺", &[(2, "靶")], "靶郝爺", None),
+        (&agu, "亞古獸", &[(2, "雅")], "把雅古獸", Some("雅古獸")),
+        (&agu, "亞古獸", &[(0, "受")], "把亞古受", Some("亞古受")),
+        // One run of five characters, as with the pack on: nothing, and no `靶哿` either.
+        (&gloria, "葛洛麗亞", &[(4, "靶"), (3, "哿")], "靶哿洛麗亞", None),
+        (&gloria, "葛洛麗亞", &[(4, "靶")], "靶葛洛麗亞", None),
+    ];
+    for (reading, word, picks, shown, want) in cases {
+        assert!(!shared().lex.has_with(reading, word, true), "premise: {word} is not in the lexicon");
+        let (mut e, o) = after_ba("chain-newword", &[rec("肯把", reading, word)]);
+        let i = row(&o).iter().position(|w| w == word).unwrap_or_else(|| panic!("{word} is not offered: {:?}", row(&o)));
+        assert_eq!(e.pick(i).unwrap().unwrap().preedit, format!("把{word}"));
+        for &(right, to) in picks {
+            repick(&mut e, right, to);
+        }
+        e.key(kind(KeyKind::End)).unwrap();
+        assert_eq!(e.key(kind(KeyKind::Enter)).unwrap().commit, shown);
+        let new: Vec<_> = e.learner().records().iter().filter(|r| r.context == core::learn::NEWWORD).map(|r| r.word.clone()).collect();
+        assert_eq!(new.iter().max_by_key(|w| w.chars().count()).map(String::as_str), want, "{shown}: learned as new words: {new:?}");
+    }
 }
 
 /// A new word counts only while the learned records are read, in the row and in the pick alike.
