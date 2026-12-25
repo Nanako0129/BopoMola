@@ -762,6 +762,10 @@ impl Learner {
     fn patch_out(&mut self, i: usize) -> u64 {
         let last = self.records.len() - 1;
         let mut cost = PATCH_BASE + self.ctx_bucket_len(i) + if i == last { 0 } else { self.ctx_bucket_len(last) };
+        // Each reading is hashed whole; only a damaged file has one of more than a few syllables.
+        let bytes = |r: &Record| r.reading.iter().map(|s| s.len() as u64 + 1).sum::<u64>();
+        let own = bytes(&self.records[i]);
+        cost += 8 * (own + if i == last { 0 } else { bytes(&self.records[last]) });
         self.new_count -= (self.records[i].context == NEWWORD) as usize;
         let key = self.records[i].reading.clone();
         let bucket = self.index.get_mut(key.as_slice()).expect("indexed");
@@ -771,7 +775,7 @@ impl Learner {
             self.index.remove(key.as_slice());
             if let Some(firsts) = reading_firsts(&key) {
                 if let Some(rkeys) = self.by_first.get_mut(&firsts) {
-                    cost += 16 * rkeys.len() as u64; // readings are compared, not positions
+                    cost += (16 + own) * rkeys.len() as u64; // readings are compared, not positions
                     rkeys.retain(|rk| rk != &key);
                     if rkeys.is_empty() {
                         self.by_first.remove(&firsts);
@@ -1228,6 +1232,13 @@ mod tests {
     /// most of its records at once, and all of these share the sentence start.
     #[test]
     fn pruning_a_large_store_that_shares_one_key_is_quick() {
+        // One live record of a very long reading, as in a damaged file, sits last and is moved at every removal.
+        let mut long: Vec<Record> = mixed_records(40_000, 7).into_iter().map(|r| Record { day: 0, ..r }).collect();
+        long.push(Record { context: GLOBAL.into(), reading: vec!["ㄐ".into(); 40_000], word: "長字".into(), weight: 1.0, day: 200 });
+        let mut l = Learner::from_records(long);
+        let t = std::time::Instant::now();
+        l.prune(200);
+        assert!(l.records().len() == 1 && t.elapsed().as_secs_f64() < 0.5, "a long reading: {:?}", t.elapsed());
         for (n, day, left) in [(100_000, 0, 0), (100_000, 200, CAPACITY)] {
             let records: Vec<Record> = (0..n)
                 .map(|i| Record { context: "^>$".into(), reading: rd("ㄐㄧㄣ ㄊㄧㄢ"), word: format!("詞{i}"), weight: 1.0, day })

@@ -4578,6 +4578,13 @@ mod tests {
                 typed = send(e, k).1;
             }
             assert!(typed.chars().count() == 2 && pred_pending(e) == 1, "premise: two characters and an owed row");
+            // What the two learning calls do shows on the disk: `clear` deletes the file, `open` makes the folder.
+            let (folder, file) = (dir.join("learn"), dir.join("learn/learning.tsv"));
+            match name {
+                "clear" => std::fs::write(&file, "x").unwrap(),
+                "open" => std::fs::remove_dir_all(&folder).unwrap(),
+                _ => {}
+            }
             // The model file is cut short under the engine, and nothing of it is left in the cache.
             std::fs::OpenOptions::new().write(true).open(dir.join("bigram.sjlm")).unwrap().set_len(0).unwrap();
             crate::block_cache::purge_all();
@@ -4588,7 +4595,9 @@ mod tests {
             };
             assert!(call() == SHANJIE_ERR_INTERNAL, "{name}: the owed row cannot be computed");
             assert!(pred_pending(e) == 0, "{name}: the row is given up");
+            assert!(folder.exists() != (name == "open") && file.exists() == (name == "clear"), "{name}: the first call did nothing");
             assert!(call() == SHANJIE_OK, "{name}: the second call does its work");
+            assert!(folder.exists() && !file.exists(), "{name}: the second call did it");
             let (rc, _, commit) = send(e, key(ENTER, '\0'));
             assert!(rc == 0 && commit == typed, "{name}: Enter still sends what was typed");
             unsafe { shanjie_engine_free(e) };
