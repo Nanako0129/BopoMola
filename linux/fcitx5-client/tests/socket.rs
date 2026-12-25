@@ -443,6 +443,17 @@ fn an_installed_engine_that_is_older_is_ended_once() {
     };
     assert!(!older(&mut c, &mut x), "the first is ended");
     assert!(older(&mut c, &mut x) && c.blocked(), "the second is waited for");
+    // An engine of this protocol welcomes the client and goes; then an older one is ended again.
+    std::fs::remove_file(&sock).unwrap();
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        welcome(&mut s).expect("Hello");
+        l
+    });
+    c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
+    let _welcomed = server.join().unwrap();
+    assert!(!older(&mut c, &mut x), "ended again after a welcome");
     std::fs::remove_dir_all(&d).unwrap();
 }
 
