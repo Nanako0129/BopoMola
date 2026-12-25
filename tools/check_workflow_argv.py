@@ -14,9 +14,10 @@ environment string of an external program. What prints one value or a few chosen
 `jq -r .name`) counts as small. A block it cannot parse is reported.
 
 This is the second line behind the publish steps that tools/test_check_workflow_argv.py runs for real. Not followed: scripts a
-step calls and what they or other programs print (perl, node, yq, tar), `${{ }}` and $GITHUB_OUTPUT, the text of eval and
-`su -c`, `mapfile`, `set -a`, long selections (`head -n 5000`, `grep -A`, `cut -c1-`), and in Python lines of `for line in
-file`, `json.load`, `*args` and os.environ. The other way round, `$(cat VERSION)` is reported however short the file is.
+step calls and what they or other programs print (perl, node, yq, tar, a nested `bash -c`), `${{ }}` and $GITHUB_OUTPUT, the
+text of eval and `su -c`, `mapfile`, `set -a`, `exec >> "$GITHUB_ENV"`, long selections (`head -n 5000`, `grep -A`, `cut -c1-`),
+lines joined by way of a second variable or after `if [ -z "$B" ]; then B="$l"` (`B+=` is followed), and in Python lines of `for line in file`, `json.load`, `*args`, os.environ and the output of a command that is not written out
+in the call. The other way round, `$(cat VERSION)` is reported however short the file is.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ ADVICE = (
     "pass it on stdin (--input -) or by file name (-F key=@file, --data @file, --rawfile); a value that is always short: "
     "read one line of it (head -n 1), or list the step in ALLOWED of tools/check_workflow_argv.py"
 )
+LATER = f"the environment of every later step; {ADVICE}"
 
 
 class ScanError(ValueError):
@@ -78,6 +80,7 @@ class Command:
     out: Word | None = None  # where stdout is redirected to
     body: list | None = None  # the pipelines of a compound command or a function
     func: str | None = None  # the function this defines
+    loop: bool = False
 
 
 CLOSER = {"if": "fi", "while": "done", "until": "done", "for": "done", "select": "done", "case": "esac", "{": "}"}
@@ -197,6 +200,7 @@ class Shell:
             self.i += 1
             command.body = self.pipelines(")")
         elif word in CLOSER:
+            command.loop = CLOSER[word] == "done"
             self.i += len(word)
             self.gap(newlines=False)
             if self.at("((") and word == "for":
@@ -305,14 +309,16 @@ class Shell:
             words.append(self.word())
 
     def quoted(self, word: Word, end: str) -> None:
-        """Text in which only expansions count, up to `end` ('"', the `}` of a ${...}, or "" for the end of the text)."""
+        """Text in which only expansions count, up to `end` ('"', the `}` of a ${...}, or "" for the end of a heredoc)."""
+        escapes = {'"': '$`"\\\n', "": "$`\\\n"}.get(end)  # before any other character the backslash stays
         while self.i < len(self.s):
             c = self.s[self.i]
             if end and c == end:
                 self.i += 1
                 return
             if c == "\\":
-                word.text += self.s[self.i + 1 : self.i + 2].strip("\n")
+                escaped = self.s[self.i + 1 : self.i + 2]
+                word.text += escaped.strip("\n") if escapes is None or escaped in escapes else c + escaped
                 self.i += 2
             elif c in "$`":
                 self.expansion(word)
@@ -391,6 +397,18 @@ SMALL = set(
 SHELLS = {"bash", "sh", "dash", "zsh"}
 # Options whose value is the next word, so that word is no file.
 VALUED = dict.fromkeys(("awk", "gawk", "mawk"), "-F -v -f") | {"sed": "-e -f", "paste": "-d -sd", "sort": "-k -t -o -S -T", "iconv": "-f -t"}
+# Run the program named after their options; here the options whose value is the next word.
+WRAPPERS = {
+    "sudo": "-u -g -h -p -C -D -R -T -U -r -t --user --group",
+    "env": "-u -C --unset --chdir",
+    "timeout": "-k -s --kill-after --signal",
+    "nice": "-n --adjustment",
+    "ionice": "-c -n",
+    "stdbuf": "-i -o -e",
+    "nohup": "",
+    "setsid": "",
+}
+INHERITED = "inherited"  # stdin with content that belongs to a surrounding loop, group or function; a program may leave it alone
 LISTS = {"--name-only", "--name-status", "--numstat", "--stat", "--shortstat", "--quiet", "--no-patch", "-s"}  # git: not the content
 
 
@@ -410,16 +428,35 @@ def flag(args: list, letter: str) -> bool:
     return any(re.fullmatch(r"-[A-Za-z]+", a) and letter in a for a in args)
 
 
-def prints_content(name: str, args: list, stdin: bool) -> bool:
+def unwrapped(texts: list) -> int:
+    """The index in a command line of the program that does the work: of cat in `sudo -u root timeout 60 cat f`."""
+    i = 0
+    while (wrapper := pathlib.PurePosixPath(texts[i]).name) in WRAPPERS:
+        valued, j = WRAPPERS[wrapper].split(), i + 1
+        while j < len(texts) and (texts[j].startswith("-") or (wrapper in ("sudo", "env") and re.match(r"\w+=", texts[j]))):
+            letters = texts[j][1:] if re.match(r"-[^-]", texts[j]) else ""  # not of --user or LANG=C
+            rest = next((letters[i + 1 :] for i, c in enumerate(letters) if f"-{c}" in valued), None)  # -nu root, but -uroot
+            j += 2 if rest == "" or texts[j] in valued else 1
+        j += wrapper == "timeout"  # its first operand is the time
+        if j >= len(texts):
+            break
+        i = j
+    return i
+
+
+def prints_content(name: str, args: list, stdin: bool | str) -> bool:
     """Whether a program prints content of unbounded size: of the files in `args`, or of `stdin` when that is content."""
+    texts = [name, *args]
+    start = unwrapped(texts)
+    name, args = pathlib.PurePosixPath(texts[start]).name, texts[start + 1 :]
     valued = VALUED.get(name, "").split()
     operands = [a for i, a in enumerate(args) if not a.startswith("-") and not a.isdigit() and (i == 0 or args[i - 1] not in valued)]
-    if name == "sudo" and operands:
-        return prints_content(operands[0], args[args.index(operands[0]) + 1 :], stdin)
     if name in COPIERS:
         return stdin or bool(operands)
     if name in SMALL:
         return False
+    if name == "tr":
+        return bool(stdin)
     if name == "sed":
         lines = flag(args, "n") and not any(re.search(r"[\d$/]\s*,\s*[\d$/+]", a) for a in args)  # not a range of lines
         return not lines and (stdin or len(operands) > (0 if flag(args, "e") else 1))
@@ -457,7 +494,7 @@ def prints_content(name: str, args: list, stdin: bool) -> bool:
         return not (flag(args, "o") or flag(args, "O") or flag(args, "I") or option(args, "--output") is not None)
     if name == "wget":
         return any(re.fullmatch(r"-\w*O-?", a) for a in args)
-    return stdin
+    return stdin is True
 
 
 class ShellScan:
@@ -467,16 +504,25 @@ class ShellScan:
         self.script = Shell(text, line).parse()
         self.content: set = set()  # variables that hold file content; (function, name) for a local one
         self.locals: set = set()  # (function, name)
-        self.lines: set = set()  # variables that `read` fills with one line of file content after the other
+        self.lines: dict = {}  # id of a loop's body -> variables that `read` fills in it with one line of file content after the other
+        self.fresh: dict = {}  # id of a loop's body -> variables that are set to something new in it, or in a loop inside it
+        self.read_in: dict = {}  # the same, by `read` only
+        self.loops: list = []  # the loops around the command being visited, by that id
+        self.printed: set = set()  # the `lines` of the loops around the command whose output is being asked for
+        self.fed: set = set()  # functions that are called with file content on stdin
         self.params: dict = {}  # function -> the numbers of its positional parameters that hold file content
         self.functions: dict = {}
         self.calling: list = []
         self.findings: list = []
         self.programs: set = set()
         size = None
-        while size != (size := tuple(map(len, (self.content, self.locals, self.lines, self.functions, *self.params.values())))):
+        while size != (size := self.size()):
             self.findings = []
             self.walk(self.script, None)
+
+    def size(self) -> tuple:
+        known = (self.content, self.locals, self.functions, self.fed, self.params, *self.params.values(), self.lines, *self.lines.values())
+        return tuple(map(len, known))
 
     def variable(self, name: str, func: str | None) -> str | tuple:
         return (func, name) if (func, name) in self.locals else name
@@ -485,59 +531,88 @@ class ShellScan:
         if (line, message) not in self.findings:
             self.findings.append((line, message))
 
-    def walk(self, pipelines: list, func: str | None, stdin: bool = False) -> None:
+    def walk(self, pipelines: list, func: str | None, stdin: bool | str = False) -> None:
         for pipe in pipelines:
             piped = stdin
             for command in pipe:
                 self.visit(command, func, piped)
                 piped = self.output(command, func, piped)
 
-    def holds(self, word: Word, func: str | None) -> bool:
-        """Whether a word expands to file content."""
+    def holds(self, word: Word, func: str | None, stdin: bool | str) -> bool:
+        """Whether a word expands to file content; `stdin` is that of the shell, which $(cat) reads."""
         if word.array is not None:
-            return any(self.holds(w, func) for w in word.array)
+            return any(self.holds(w, func, stdin) for w in word.array)
         params = self.params.get(func, set())
         for kind, value in word.parts:
-            if kind == "sub" and self.outputs(value, func, False):
+            if kind == "sub" and self.outputs(value, func, INHERITED if stdin else False):
                 return True
             if kind == "var" and (self.variable(value, func) in self.content or value in params or (value in "@*" and params)):
                 return True
         return False
 
-    def collects(self, word: Word) -> bool:
-        """text+="$line": every line of a file, one after the other, in one string (in an array they stay apart)."""
-        return word.array is None and re.match(r"\w+\+=", word.text) and any(k == "var" and v in self.lines for k, v in word.parts)
+    def collects(self, word: Word, func: str | None) -> bool:
+        """text+="$line" or text="$text$line" in the loop that reads the lines, or in a function that such a loop can call: the
+        file in one string. In an array they stay apart, and a variable that is set or read anew for each line has one line in it."""
+        names = {v for k, v in word.parts if k == "var"}
+        m = re.match(r"(\w+)(\+?)=", word.text)
+        if word.array is not None or not m:
+            return False
+        if not (m[2] or m[1] in names):
+            self.renew(m[1])
+            return False
+        anew = self.read_in if m[2] else self.fresh  # after a reset under some condition, += still collects
+        if any(names & self.lines.get(loop, set()) and m[1] not in anew.get(loop, ()) for loop in self.loops):
+            return True
+        if func:  # called from the loop, perhaps: names of its own aside
+            own = {v for loop in self.loops for v in self.fresh.get(loop, ())} | {v for f, v in self.locals if f == func}
+            return any(names & lines - own for lines in self.lines.values())
+        return False
 
-    def stdin(self, command: Command, func: str | None, piped: bool) -> bool:
+    def renew(self, name: str) -> None:
+        for loop in self.loops:
+            self.fresh.setdefault(loop, set()).add(name)
+
+    def stdin(self, command: Command, func: str | None, piped: bool | str) -> bool | str:
         if command.here:
-            return self.holds(command.here, func)
+            return self.holds(command.here, func, piped)
         return command.stdin_file or piped
 
-    def visit(self, command: Command, func: str | None, piped: bool) -> None:
+    def body_stdin(self, command: Command, func: str | None, piped: bool | str) -> bool | str:
+        """What the commands in a compound command find on stdin. In a loop `read` takes it, and most others leave it alone."""
+        stdin = self.stdin(command, func, piped)
+        return INHERITED if stdin and command.loop else stdin
+
+    def visit(self, command: Command, func: str | None, piped: bool | str) -> None:
         for word in [*command.words, *command.assigns, *filter(None, (command.here, command.out))]:
             for inner in [word, *(word.array or [])]:
                 for kind, value in inner.parts:
                     if kind != "var":
-                        self.walk(value, func)
+                        self.walk(value, func, INHERITED if piped else False)
         if command.func:
             self.functions[command.func] = command.body
-            self.walk(command.body, command.func)
+            self.walk(command.body, command.func, INHERITED if command.func in self.fed else False)
             return
         if command.body is not None:
-            self.walk(command.body, func, self.stdin(command, func, piped))
-        if command.out and "GITHUB_ENV" in [v for k, v in command.out.parts if k == "var"]:
-            if self.output(dataclasses.replace(command, out=None), func, piped):
-                self.report(command.line, f"file content goes to $GITHUB_ENV, the environment of every later step; {ADVICE}")
+            self.loops += [id(command.body)] * command.loop
+            if command.loop and command.words:  # for NAME in ...
+                self.renew(command.words[0].text)
+            self.walk(command.body, func, self.body_stdin(command, func, piped))
+            if command.loop:
+                self.loops.pop()
+        if self.is_env(command.out) and self.output(dataclasses.replace(command, out=None), func, piped):
+            self.report(command.line, f"file content goes to $GITHUB_ENV, {LATER}")
         if command.body is not None:
             return
         name, words = self.program(command)
-        large = [w for w in words if self.holds(w, func)]
-        assigned = [w for w in command.assigns if self.holds(w, func) or self.collects(w)]
+        large = [w for w in words if self.holds(w, func, piped)]
+        assigned = [w for w in command.assigns if self.holds(w, func, piped) or self.collects(w, func)]
         label = self.show(command.words[0]) if "\0" in name else name
         if not name:
             self.content.update(self.variable(ASSIGN_RE.match(w.text)[1], func) for w in assigned)
         elif name in self.functions:
             self.params.setdefault(name, set()).update(str(i) for i, w in enumerate(words, 1) if w in large)
+            if self.stdin(command, func, piped):
+                self.fed.add(name)
         elif name in BUILTINS:
             self.builtin(name, command, words, large, func, piped)
         else:
@@ -549,25 +624,45 @@ class ShellScan:
                 self.report(w.line, f"{label} gets file content as an argument ({self.show(w)}); {ADVICE}")
             if name == "xargs" and self.stdin(command, func, piped):
                 self.report(command.line, f"xargs turns file content into arguments; {ADVICE}")
+            texts = [name, *(w.text for w in words)]
+            if pathlib.PurePosixPath(texts[unwrapped(texts)]).name == "tee" and any(map(self.is_env, words)) and self.stdin(command, func, piped):
+                self.report(command.line, f"tee writes file content to $GITHUB_ENV, {LATER}")
             self.nested(name, command, words)
 
-    def builtin(self, name: str, command: Command, words: list, large: list, func: str | None, piped: bool) -> None:
+    @staticmethod
+    def is_env(word: Word | None) -> bool:
+        return word is not None and ("var", "GITHUB_ENV") in word.parts
+
+    def builtin(self, name: str, command: Command, words: list, large: list, func: str | None, piped: bool | str) -> None:
         texts = [w.text for w in words]
         if name in DECLARE:
             if func and name != "export":
                 self.locals.update((func, re.split(r"\+?=", w.text)[0]) for w in words)
             self.content.update(self.variable(m[1], func) for w in large if (m := ASSIGN_RE.match(w.text)))
+            for w in words:
+                if w not in large and (m := re.match(r"(\w+)=", w.text)) and ("var", m[1]) not in w.parts:
+                    self.renew(m[1])
             if name == "export" or (name in ("declare", "typeset") and flag(texts, "x")):
                 for w in words:
                     if w in large or self.variable(w.text, func) in self.content:
                         self.report(w.line, f"{name} puts file content in the environment of every later program ({self.show(w)}); {ADVICE}")
         elif name == "printf" and large and texts[:1] == ["-v"]:
             self.content.add(self.variable(texts[1], func))
-        elif name == "read" and self.stdin(command, func, piped):
+        elif name == "read":
             names = [t for t in texts if re.fullmatch(r"[A-Za-z_]\w*", t)]
-            self.lines.update(names)
+            for name in names:
+                self.renew(name)
+                for loop in self.loops:
+                    self.read_in.setdefault(loop, set()).add(name)
+            if not self.stdin(command, func, piped):
+                return
+            if self.loops and not command.here and not command.stdin_file:
+                self.lines.setdefault(self.loops[-1], set()).update(names)
             if flag(texts, "d"):  # read -d '': up to the end, not one line
                 self.content.update(self.variable(t, func) for t in names)
+        elif name == "set" and large:  # set -- "$@" -f content=...: the positional parameters
+            start = texts.index("--") + 1 if "--" in texts else 0
+            self.params.setdefault(func, set()).update(str(i) for i, w in enumerate(words[start:], 1) if w in large)
 
     def nested(self, name: str, command: Command, words: list) -> None:
         """Scripts inside the script: `bash -c '...'` (also after docker run), a heredoc for bash, Python."""
@@ -580,14 +675,20 @@ class ShellScan:
                 if re.fullmatch(r"-[a-z]*c", argv[j].text) and j + 1 < len(argv):
                     self.merge(ShellScan(argv[j + 1].text.replace("\0", "_"), argv[j + 1].line))
                     break
-                if not re.match(r"[-+]|pipefail$", argv[j].text):
+                if re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*|/dev/stdin", argv[j].text):
+                    self.here_script(command)
+                    break
+                if not re.match(r"[-+]", argv[j].text) and not re.fullmatch(r"[-+][A-Za-z]*[oO]", argv[j - 1].text):  # -o pipefail
                     break
             else:
-                if command.here and i + 1 == len(argv) or command.here and argv[-1].text == "-s":
-                    self.merge(ShellScan(command.here.text.replace("\0", "_"), command.here.line))
+                self.here_script(command)
         source = self.python(name, command, words)
         if source:
             self.findings += [f for f in PythonScan(*source).findings if f not in self.findings]
+
+    def here_script(self, command: Command) -> None:
+        if command.here:
+            self.merge(ShellScan(command.here.text.replace("\0", "_"), command.here.line))
 
     def merge(self, other: "ShellScan") -> None:
         self.findings += [f for f in other.findings if f not in self.findings]
@@ -595,17 +696,25 @@ class ShellScan:
 
     @staticmethod
     def python(name: str, command: Command, words: list) -> tuple | None:
-        """The program text (and its line) of `python3 -c '...'` or `python3 - <<'PY'`."""
-        if not re.fullmatch(r"python[\d.]*", name):
-            return None
-        for i, w in enumerate(words):
-            if re.fullmatch(r"-[A-Za-z]*c", w.text) and i + 1 < len(words):
-                return words[i + 1].text.replace("\0", "_"), words[i + 1].line
-            if not w.text.startswith("-"):
-                return None
-            if w.text == "-":
-                break
-        return (command.here.text.replace("\0", "_"), command.here.line) if command.here else None
+        """The program text (and its line) of `python3 -c '...'` or `python3 - <<'PY'`, also after sudo or docker run."""
+        argv = [Word(command.line, name), *words]
+        for start, word in enumerate(argv):
+            if not re.fullmatch(r"(.*/)?python[\d.]*", word.text, re.S):
+                continue
+            source = command.here
+            for i in range(start + 1, len(argv)):
+                text = argv[i].text
+                if re.fullmatch(r"-[A-Za-z]*c", text) and i + 1 < len(argv):
+                    source = argv[i + 1]
+                    break
+                if text in ("-", "/dev/stdin"):
+                    break
+                if not text.startswith("-") and not re.fullmatch(r"-[A-Za-z]*[XW]", argv[i - 1].text):  # -X utf8
+                    source = None
+                    break
+            if source:
+                return source.text.replace("\0", "_"), source.line
+        return None
 
     @staticmethod
     def program(command: Command) -> tuple:
@@ -629,22 +738,26 @@ class ShellScan:
         text = re.sub("\0", lambda _: next(names, "..."), word.text)
         return text if len(text) <= 60 else text[:57] + "..."
 
-    def outputs(self, pipelines: list, func: str | None, stdin: bool) -> bool:
+    def outputs(self, pipelines: list, func: str | None, stdin: bool | str) -> bool:
         """Whether any of the pipelines prints file content."""
         for pipe in pipelines:
             piped = stdin
             for command in pipe:
                 piped = self.output(command, func, piped)
-            if piped:
+            if piped is True:
                 return True
         return False
 
-    def output(self, command: Command, func: str | None, piped: bool) -> bool:
+    def output(self, command: Command, func: str | None, piped: bool | str) -> bool:
         if command.func or command.out:
             return False
         stdin = self.stdin(command, func, piped)
         if command.body is not None:
-            return self.outputs(command.body, func, stdin)
+            around, self.printed = self.printed, self.printed | self.lines.get(id(command.body), set())
+            try:
+                return self.outputs(command.body, func, self.body_stdin(command, func, piped))
+            finally:
+                self.printed = around
         name, words = self.program(command)
         if not name:
             return command.stdin_file  # $(< file)
@@ -657,13 +770,13 @@ class ShellScan:
             finally:
                 self.calling.pop()
         if name in ("echo", "printf"):
-            return any(self.holds(w, func) for w in words)
+            return any(self.holds(w, func, piped) or any(k == "var" and v in self.printed for k, v in w.parts) for w in words)
         if name in BUILTINS:
             return False
         source = self.python(name, command, words)
         if source:
             return PythonScan(*source).prints
-        return prints_content(name, [w.text for w in words], stdin)
+        return bool(prints_content(name, [w.text for w in words], stdin))
 
 
 # ---- The same for Python in a heredoc ----
@@ -674,6 +787,7 @@ class PythonScan:
 
     READS = {"read", "read_text", "read_bytes", "readlines"}
     SMALL = {"len", "hexdigest", "digest", "bool", "int", "float", "exists", "isfile", "getsize", "stat", "match", "fullmatch", "search"}
+    PARSES = {"json.load", "json.loads", "yaml.safe_load", "tomllib.load", "tomllib.loads", "plistlib.load", "plistlib.loads"}
     RUNS = re.compile(r"(subprocess\.(run|call|check_call|check_output|Popen|getoutput)|os\.(system|popen|exec\w+|spawn\w+|posix_spawnp?))")
 
     def __init__(self, text: str, line: int = 1):
@@ -683,6 +797,7 @@ class PythonScan:
             raise ScanError(f"line {line + (exc.lineno or 1) - 1}: Python in the step does not parse: {exc.msg}") from exc
         self.nodes = list(ast.walk(tree))
         self.content: set = set()
+        self.output: set = set()  # names with the output of a command: content as a whole, but not one field or one item of it
         self.modules: dict = {}  # local name -> what it was imported as
         for n in self.nodes:
             if isinstance(n, ast.Import):
@@ -692,7 +807,7 @@ class PythonScan:
         self.functions = {n.name: n for n in self.nodes if isinstance(n, ast.FunctionDef)}
         self.calling: list = []
         size = None
-        while size != (size := len(self.content)):
+        while size != (size := (len(self.content), len(self.output))):
             for n in self.nodes:
                 self.bind(n)
         self.findings, self.prints = [], False
@@ -713,49 +828,76 @@ class PythonScan:
     def bind(self, node: ast.AST) -> None:
         """Mark the names this statement gives file content to."""
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For)):
-            if self.holds(node.iter if isinstance(node, ast.For) else node.value):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                for target in targets:
-                    while isinstance(target, ast.Subscript):  # payload["content"] = ...
-                        target = target.value
-                    self.content.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+            value = node.iter if isinstance(node, ast.For) else node.value
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                while isinstance(target, ast.Subscript):  # payload["content"] = ...
+                    target = target.value
+                self.mark([n.id for n in ast.walk(target) if isinstance(n, ast.Name)], value, item=isinstance(node, ast.For))
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "extend", "insert", "update"):
-                if isinstance(node.func.value, ast.Name) and any(map(self.holds, node.args)):
-                    self.content.add(node.func.value.id)
+                if isinstance(node.func.value, ast.Name):
+                    for a in node.args:
+                        self.mark([node.func.value.id], a)
             elif isinstance(node.func, ast.Name) and node.func.id in self.functions:
                 params = self.functions[node.func.id].args.args
-                self.content.update(p.arg for p, a in zip(params, node.args) if self.holds(a))
-                self.content.update(k.arg for k in node.keywords if k.arg and self.holds(k.value))
+                for name, value in [*((p.arg, a) for p, a in zip(params, node.args)), *((k.arg, k.value) for k in node.keywords if k.arg)]:
+                    self.mark([name], value)
 
-    def holds(self, node: ast.AST | None) -> bool:
+    def mark(self, names: list, value: ast.AST | None, item: bool = False) -> None:
+        if self.holds(value, output=False):
+            self.content.update(names)
+        elif not item and self.holds(value):
+            self.output.update(names)
+
+    def holds(self, node: ast.AST | None, output: bool = True) -> bool:
+        """Whether an expression has file content in it; with `output`, also what a command printed."""
         if isinstance(node, ast.Name):
-            return node.id in self.content
-        if isinstance(node, (ast.Constant, ast.Compare, ast.Lambda)):
+            return node.id in self.content or (output and node.id in self.output)
+        if isinstance(node, (ast.Constant, ast.Compare, ast.Lambda)) or (isinstance(node, ast.Attribute) and node.attr == "returncode"):
             return False
         if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice) and isinstance(node.slice.upper, ast.Constant):
             return False
+        if isinstance(node, ast.Subscript) and re.fullmatch(r"-?\d+", ast.unparse(node.slice)):
+            whole = isinstance(node.value, ast.Call) and getattr(node.value.func, "attr", "") == "communicate"  # (stdout, stderr)
+            output = output and whole  # else one line of it
         if isinstance(node, ast.Call):
             name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            if name in self.SMALL or self.RUNS.fullmatch(self.name(node.func)):
+            if name in self.SMALL:
                 return False
+            if self.RUNS.fullmatch(self.name(node.func)):
+                return output and self.captures(self.name(node.func), node)
+            output = output and self.name(node.func) not in self.PARSES
             if isinstance(node.func, ast.Attribute) and name in self.READS:
                 return True
             if name in self.functions and name not in self.calling:
                 self.calling.append(name)
                 try:
-                    if any(isinstance(n, ast.Return) and self.holds(n.value) for n in ast.walk(self.functions[name])):
+                    if any(isinstance(n, ast.Return) and self.holds(n.value, output) for n in ast.walk(self.functions[name])):
                         return True
                 finally:
                     self.calling.pop()
-        return any(map(self.holds, ast.iter_child_nodes(node))) if node is not None else False
+        return node is not None and any(self.holds(n, output) for n in ast.iter_child_nodes(node))
+
+    def captures(self, name: str, node: ast.Call) -> bool:
+        """Whether a call hands back file content that the command written in it prints: check_output(["git", "show", ...])."""
+        keywords = {k.arg: k.value for k in node.keywords}
+        command = node.args[0] if node.args else keywords.get("args")
+        if name.rpartition(".")[2] not in ("run", "check_output", "Popen", "getoutput", "popen"):
+            return False
+        if isinstance(command, ast.Constant) and isinstance(command.value, str):
+            scan = ShellScan(command.value)
+            return scan.outputs(scan.script, None, False)
+        if not isinstance(command, (ast.List, ast.Tuple)) or not command.elts:
+            return False
+        argv = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else "\0" for e in command.elts]
+        return bool(prints_content(argv[0], argv[1:], self.holds(keywords.get("input"))))
 
 
 # ---- PowerShell ----
 
 PS_READ_RE = re.compile(r"\bGet-Content\b|\bReadAll(?:Text|Bytes|Lines)\b|\bToBase64String\b", re.I)
 PS_SMALL_RE = re.compile(r"\bGet-FileHash\b|\.(?:Length|Count)\b|\s-(?:not)?match\s", re.I)
-PS_PROGRAM_RE = re.compile(r"(?:^|[;|{(=&]\s*)(gh|git|curl|jq|python3?|node|cargo|docker|az|aws)(?:\.exe)?\s+(.*)", re.I)
+PS_PROGRAM_RE = re.compile(r"(?:^|[;|{(=&])\s*(gh|git|curl|jq|python3?|node|cargo|docker|az|aws)(?:\.exe)?\s+(.*)", re.I)
 PS_ASSIGN_RE = re.compile(r"\s*(?:\[[\w.\[\]]+\]\s*)?\$(\w+)\s*\+?=\s*(.*)")
 
 

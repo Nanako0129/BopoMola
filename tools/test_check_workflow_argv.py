@@ -64,6 +64,34 @@ CAUGHT = {
     "git log": 'gh release create v1 --notes "$(git log --format=%s v1..v2)"',
     "gh to gh": 'B=$(gh release view v1 --json body -q .body)\ngh release edit v2 --notes "$B"',
     "curl to gh": 'gh api x -f content="$(curl -fsSL https://example.invalid/f)"',
+    "lines of a loop, B=$B$l": 'while IFS= read -r l; do B="$B$l"; done < f\ngh release create v1 --notes "$B"',
+    "lines of a loop, for each file": 'for f in *.md; do B=""; while read -r l; do B="$B$l"; done < "$f"; gh release edit v1 --notes "$B"; done',
+    "lines of a loop, for each line": 'while read -r t; do N="# $t"; while read -r l; do N="$N $l"; done < "$t"; gh x "$N"; done < f',
+    "lines of a loop, onto a line": 'while read -r a; do while read -r b; do a+="$b"; done < "d/$a"; gh x "$a"; done < f',
+    "lines of a loop, started over": 'while read -r l; do [ "$l" != --- ] || B=; B+="$l"; done < f\ngh release create v1 --notes "$B"',
+    "lines of a loop, in a function": 'add() { B+="$l"; }\nwhile IFS= read -r l; do add; done < f\ngh release create v1 --notes "$B"',
+    "lines of a loop, in a loop of a function": 'add() { for i in 1; do B+="$l"; done; }\nwhile read -r l; do add; done < f\ngh x "$B"',
+    "lines a loop prints": 'B=$(while IFS= read -r l; do echo "- $l"; done < f)\ngh release create v1 --notes "$B"',
+    "lines piped to a loop": 'cat f | while read -r l; do [ -z "$l" ] || printf "%s\\n" "$l"; done >> "$GITHUB_ENV"',
+    "stdin of a function": 'put() { gh api x -f content="$(cat)"; }\nput < f',
+    "stdin of a function, through tr": 'up() { C=$(tr -d "\\n"); gh api x -f content="$C"; }\nup < f',
+    "stdin of a function, from a pipe": 'put() { local c; c=$(base64 -w0); gh api x -f content="$c"; }\ncat f | put',
+    "stdin of a group": 'base64 -w0 f | { C=$(cat); gh api x -f content="$C"; }',
+    "stdin of a loop": 'while gh api x -f content="$(cat)"; do break; done < f',
+    "stdin of a group, inside $()": '{ ID=$(gh api x -f content="$(cat)" -q .id); } < f',
+    "tee to $GITHUB_ENV": 'echo "NOTES=$(cat f)" | tee -a "$GITHUB_ENV"',
+    "sudo tee to $GITHUB_ENV": 'cat f | sudo /usr/bin/tee -a "$GITHUB_ENV" > /dev/null',
+    "read as a user": 'gh api x -f content="$(sudo -u root cat f)"',
+    "read as a user, options joined": 'gh api x -f content="$(sudo -nu root -- cat f)"',
+    "read as a user, option with its value": 'gh api x -f content="$(sudo -uroot cat f)"',
+    "git show as a user": 'gh api x -f content="$(sudo -u ci git show HEAD:f)"',
+    "read with a time limit": 'gh api x -f content="$(timeout -k 5 60 curl -fsSL https://example.invalid/f)"',
+    "read with an environment": 'gh api x -f content="$(env -u A LC_ALL=C nice -n 5 cat f)"',
+    "read with an environment, a value like an option": 'gh release edit v1 --notes "$(env TZ=UTC git log a..b)"',
+    "read as root with an environment": 'gh api x -f content="$(sudo -u root LANG=C base64 -w0 f)"',
+    "set --": 'set -- -X PUT x\nset -- "$@" -f content="$(cat f)"\ngh api "$@"',
+    "set --, by number": 'set -- PUT "$(cat f)"\ngh api -X "$1" x -f content="$2"',
+    "set -- in a function": 'put() { set -- x -f "content=$(cat f)"; gh api "$@"; }\nput',
     "python argument": 'python3 tool.py "$(cat f)"',
     "a program by path": '/usr/bin/printf %s "$(cat f)" | gh api x --input -',
     "sed prints the file": 'gh api x -f content="$(sed "s/a/b/" f)"',
@@ -88,6 +116,59 @@ CAUGHT = {
     "xargs": "base64 -w0 f | xargs -I{} gh api x -f content={}",
     "heredoc around the file": 'curl -d "$(cat <<EOF\n{"text": "$(cat f)"}\nEOF\n)" https://example.invalid',
     "bash -c": "docker run --rm image bash -euo pipefail -c 'gh api x -f content=\"$(cat f)\"'",
+    "bash heredoc": "bash <<'EOF'\ngh api x -f content=\"$(cat f)\"\nEOF",
+    "bash heredoc, options": "bash -euo pipefail <<'EOF'\ngh api x -f content=\"$(cat f)\"\nEOF",
+    "bash heredoc, -O": "docker run -i image bash -e -O extglob <<'EOF'\ngh api x -f content=\"$(cat f)\"\nEOF",
+    "bash heredoc, -s": "ssh host bash -es -- arg <<'EOF'\ngh api x -f content=\"$(cat f)\"\nEOF",
+    "python heredoc, option with a value": "python3 -X utf8 -W ignore - <<'PY'\nimport subprocess\nsubprocess.run(['x', open('f').read()])\nPY",
+    "python heredoc, sudo": "sudo -u root python3 - <<'PY'\nimport subprocess\nsubprocess.run(['x', open('f').read()])\nPY",
+    "python heredoc, docker": "docker run -i image python3 <<'PY'\nimport subprocess\nsubprocess.run(['x', open('f').read()])\nPY",
+    "python heredoc, venv": "\"$V/bin/python\" - <<'PY'\nimport subprocess\nsubprocess.run(['x', open('f').read()])\nPY",
+    "python gets the output of git show": textwrap.dedent("""\
+        python3 - <<'PY'
+        import subprocess
+        t = subprocess.check_output(["git", "show", "HEAD:f"], text=True)
+        subprocess.run(["gh", "api", "x", "-f", "content=" + t])
+        PY
+        """),
+    "python gets the output of a shell": textwrap.dedent("""\
+        python3 - <<'PY'
+        import subprocess
+        r = subprocess.run("base64 -w0 f | cat", shell=True, capture_output=True, text=True)
+        subprocess.run(["gh", "api", "x", "-f", "content=" + r.stdout])
+        PY
+        """),
+    "python passes the output on": textwrap.dedent("""\
+        python3 - <<'PY'
+        import subprocess
+        def put(text):
+            body = {"content": text}
+            subprocess.run(["gh", "api", "x", "-f", "content=" + body["content"]])
+        out = subprocess.check_output(["cat", "f"], text=True)
+        put(out.strip())
+        PY
+        """),
+    "python talks to a program": textwrap.dedent("""\
+        python3 - <<'PY'
+        import subprocess
+        out = subprocess.Popen(["cat", "f"], stdout=subprocess.PIPE).communicate()[0]
+        subprocess.run(["gh", "api", "x", "-f", b"content=" + out])
+        PY
+        """),
+    "python parses the file": textwrap.dedent("""\
+        python3 - <<'PY'
+        import json, subprocess
+        d = json.loads(open("f").read())
+        subprocess.run(["gh", "api", "x", "-f", "content=" + json.dumps(d)])
+        PY
+        """),
+    "python gives a program the file on stdin": textwrap.dedent("""\
+        python3 - <<'PY'
+        import subprocess
+        r = subprocess.run(["sudo", "-n", "base64"], input=open("f", "rb").read(), stdout=subprocess.PIPE)
+        subprocess.run(["gh", "api", "x", "-f", b"content=" + r.stdout])
+        PY
+        """),
     "python -c encodes": 'gh api x -f content="$(python3 -c \'import base64; print(base64.b64encode(open("f", "rb").read()).decode())\')"',
     "python heredoc": textwrap.dedent("""\
         python3 - "$F" <<'PY'
@@ -160,6 +241,30 @@ ACCEPTED = {
     "single quotes": "echo 'gh api x -f content=\"$(cat f)\"'\ngrep -F '$(cat f)' g",
     "heredoc text": "cat > script.sh <<'EOF'\ngh api x -f content=\"$(cat f)\"\nEOF",
     "to a file": 'base64 < f > g\ncat a b >> "$GITHUB_STEP_SUMMARY"\ngh api x --input g',
+    "programs in a loop over lines": 'while read -r l; do v=$(scripts/version.sh "$l"); gh api x -f v="$v" -f l="$l"; done < f',
+    "a program with options in a function": 'v() { gh api x -f v="$(date -u +%s)" -f w="$(scripts/version.sh)"; cat; }\nv < f > g',
+    "one line, read and printed": 'read -r v < f\nX=$(for a in 1 2; do echo "$v-$a"; done)\nX="$X$v"\ngh api x -f x="$X"',
+    "a line changed in its loop": 'while read -r p; do p="${p#./}"; p="${p%%#*}"; p="$ROOT/$p"; p+=.sh; shellcheck "$p"; done < f',
+    "a line that gets longer": 'while read -r p n; do p+="/$n"; shellcheck "$p"; done < f',
+    "a local name made anew in the loop": 'v() { while read -r n u; do local o="$(basename "$u")"; o="$n-$o"; curl -fsSLo "$o" "$u"; done < f; }\nv',
+    "a loop variable with the name of a line": 'v() { for l in a b; do L="$L --features $l"; done; cargo build $L; }\nwhile read -r l; do shellcheck "$l"; done < f\nv',
+    "a name made anew in the loop": 'while read -r n url; do o="$(basename "$url")"; o="$n-$o"; curl -fsSLo "$o" "$url"; done < f',
+    "a line of a loop in a loop": 'while read -r d; do ls "$d" | while read -r p; do p="$d/$p"; shellcheck "$p"; done; done < f',
+    "what a program in a loop prints": 'X=$(while read -r l; do scripts/x.sh "$l"; done < f)\ngh api x -f x="$X"',
+    "a program in a loop, to $GITHUB_ENV": 'while read -r l; do scripts/var.sh "$l" | tee -a "$GITHUB_ENV"; done < f',
+    "programs in a function that gets the file": 'v() { scripts/list.sh | xargs -n 1 echo; cat; }\nv < f > g',
+    "one line, copied in its loop": 'while read -r l; do X="$l"; gh api x -f x="$X"; done < f',
+    "the last line, after the loop": 'while read -r l; do :; done < f\nB="$B$l"; X=$(for a in 1 2; do echo "$l"; done)\ngh api x -f b="$B" -f x="$X"',
+    "a local variable with the name of a line": 'add() { local l="$1"; N+="$l"; }\nadd a; while read -r l; do echo "$l"; done < f\ngh api x -f n="$N"',
+    "one line of each file": 'for p in a b; do read -r v < "$p"; N="$N $v"; done\ngh api x -f n="$N"',
+    "a line printed inside its loop": 'while read -r l; do X=$(echo "$l" | tr a b); gh api x -f x="$X"; done < f',
+    "a loop that prints elsewhere": 'N=$(while read -r l; do echo "note: $l" >&2; done < f; echo 1)\ngh api x -f n="$N"',
+    "wrapped, small": 'gh api x -f sha="$(sudo -u root sha256sum f | cut -c1-64)" -f t="$(timeout 5 date)" -f u="$(env LC_ALL=C wc -c f)"',
+    "tee to a file": 'cat f | tee g > /dev/null\necho "A=1" | tee -a "$GITHUB_ENV"',
+    "set, small": 'set -euo pipefail\nset -- -X PUT x\ngh api "$@" --input f',
+    "set --, by number": 'set -- "$(cat f)" PUT\ngh api -X "$2" x',
+    "quotes in a heredoc for bash": 'ssh host bash -euo pipefail <<EOF\necho "a \\" $X"\ngh api x -f a="\\$(date)"\nEOF',
+    "a script by name": "bash -e run.sh <<'EOF'\ngh api x -f content=\"$(cat f)\"\nEOF\npython3 run.py - <<'EOF'\nnot a python script\nEOF",
     "names of files": "while IFS= read -r -d '' p; do cp \"$p\" d/; done < <(find . -type f -print0)",
     "process substitution": 'diff <(cat f) <(cat g)\ngh api x --input <(cat f)',
     "test with operators": '[[ "$a" =~ ^(x|y)$ && ( "$b" < "$c" ) ]] || exit 1; gh api x -f a="$a"',
@@ -170,6 +275,34 @@ ACCEPTED = {
         data = open("f", "rb").read()
         subprocess.run(["gh", "api", "x", "--input", "-"], input=data, check=True)
         subprocess.run(["gh", "api", "x", "-f", "sha=" + hashlib.sha256(data).hexdigest(), "-f", f"n={len(data)}"], check=True)
+        PY
+        """),
+    "python gets a field or a line": textwrap.dedent("""\
+        python3 - <<'PY'
+        import json, subprocess, tomllib
+        from subprocess import check_output
+        def get(url):
+            return check_output(["curl", "-fsSL", url])
+        subprocess.run(["x", json.loads(get("u"))["v"], tomllib.loads(check_output(["git", "show", "HEAD:Cargo.toml"], text=True))["package"]["name"]])
+        pr = json.loads(check_output(["gh", "api", "repos/o/r/pulls/1"]))
+        out = subprocess.run(["curl", "-fsSL", "https://example.invalid"], capture_output=True).stdout
+        subprocess.run(["gh", "api", f"repos/o/r/commits/{pr['head']['sha']}", json.loads(out)["version"]], check=True)
+        log = check_output(["git", "log", "--format=%H", "v1..v2"], text=True)
+        for sha in log.split():
+            subprocess.run(["git", "verify-commit", sha, log.splitlines()[-1]], check=True)
+        PY
+        """),
+    "python prints a field": """T=$(python3 -c '
+import json, subprocess
+print(json.loads(subprocess.check_output(["gh", "api", "x"]))["tag_name"])')
+gh release view "$T"
+""",
+    "python gets one value": textwrap.dedent("""\
+        python3 - <<'PY'
+        import subprocess
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        r = subprocess.run(["git", "show", "HEAD:f"], capture_output=True)
+        subprocess.run(["gh", "api", "x", "-f", "sha=" + sha, "-f", f"rc={r.returncode}"], input=r.stdout)
         PY
         """),
 }
@@ -209,6 +342,8 @@ class ScannerTests(unittest.TestCase):
             'gh api x -f "content=$(Get-Content -Raw f)"',
             '$c = [Convert]::ToBase64String([IO.File]::ReadAllBytes("f"))\n# note\ngh api x `\n  -f "content=$c"',
             '$c = Get-Content -Raw f\n& gh.exe api x -f "content=${c}"',
+            'if ($true) {\n  gh api x -f "content=$(Get-Content -Raw f)"\n}',
+            '$c = Get-Content -Raw f; gh api x -f "content=$c"',
         ):
             with self.subTest(script):
                 self.assertEqual(len(argv_check.scan_script(script, "pwsh")), 1)
@@ -258,6 +393,8 @@ class WorkflowTests(unittest.TestCase):
                 with self.subTest(f"{path.name} {job} {step}"):
                     found = argv_check.scan_script(f"{script}\n{bad}\n", shell)
                     self.assertEqual(len(found), len(argv_check.scan_script(script, shell)) + 1)
+                    if bad == BAD_LINE["pwsh"]:  # read line by line: the same inside a block
+                        self.assertEqual(argv_check.scan_script(f"{script}\nif ($true) {{\n  {bad}\n}}\n", shell)[-1][1], found[-1][1])
 
     def test_the_v132_steps_are_reported_by_name(self) -> None:
         text = workflow("- name: Publish the appcast to main\n  run: |\n" + textwrap.indent(OLD_APPCAST, "    "))
@@ -365,7 +502,7 @@ print("\\n".join(str(p.relative_to(sys.argv[1])) for p in pathlib.Path(sys.argv[
 # Over the limit as it is, and in base64 (264 KB); under macOS's 1 MiB for all arguments, so that a step which does put it
 # in one meets the guard above and not the system's own limit.
 LARGE = ("善解" * 33_000 + "\n").encode()
-VERSION, DATA_VERSION = "1.3.3", "2026.12.27"
+VERSION, DATA_VERSION = "1.4.0", "2026.12.27"
 
 
 class PublishStepTests(unittest.TestCase):
