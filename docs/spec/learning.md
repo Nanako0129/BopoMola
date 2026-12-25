@@ -59,7 +59,7 @@
   - 判斷不了，例如取不到或讀到空的 bundle ID。
 - 終端機不在 denylist：終端機照樣學，內容仍限於用注音打、有改選的中文詞。
 - bundle ID 只拿來比對，不傳給核心、不記 log、不儲存。denylist 的 ID 沒有逐一在實機上核對（見 14）。
-- **取樣時機（macOS）**：每次呼叫可能學習的核心函式之前都重新取樣，而且每次都呼叫 `set_learning`，不只在值改變時：`Session.send()`（每個按鍵）、`finish()`（reset）、滑鼠點選候選字（`candidateSelected`）。換排列重建引擎後引擎預設是關的，不每次送就會一直停著。
+- **取樣時機（macOS）**：每次呼叫可能學習的核心函式之前都重新取樣，而且每次都呼叫 `set_learning`，不只在值改變時：`Session.send()`（每個按鍵）、`finish()`（reset）、滑鼠點選候選字（`candidateSelected`）。換排列重建引擎後引擎預設是關的，不每次送就會一直停著。安全輸入每次都現查；bundle ID 在按鍵時用這次啟用（或換擁有者）讀到的那一個，沒讀到就每個按鍵再讀，`finish()` 與點選候選則現讀，現讀到的不同時下一個按鍵也再讀；讀到過之後 client 才答不出來或改報別的 App、又還沒有這種現讀時，按鍵沿用讀到過的 ID（`docs/spec/macos-shell.md` §2.2）。
 - **Windows 版**（`docs/spec/windows-tip.md` §3.5、§5.5）：
   - TSF 執行緒為 `TF_TMAE_SECUREMODE`、`GUID_COMPARTMENT_KEYBOARD_DISABLED` 或 `GUID_COMPARTMENT_EMPTYCONTEXT` 時直接停用或直通；
   - 程序映像名單閘門：每個宿主程序以 `QueryFullProcessImageNameW` 查詢一次映像路徑並快取為純布林 `ProcessPrivacyFlags`（`allow_learning`、`is_winword`，絕不保留、記錄或傳送映像路徑；查不到或緩衝截斷時一律 fail-closed），基底檔名（ASCII 不分大小寫）命中 10 個密碼管理器名單時一律 fail-closed 停學；
@@ -454,7 +454,7 @@
 
 指令：`make test-swift`；`macos/Tests/ShanjieKitTests/LearningTests.swift`：
 
-- 前文：只留尾端漢字、範圍至多 256 單位、最後換行截斷、64 個 grapheme、截過的讀取丟第一個 grapheme、過長回覆先夾住、每個按鍵只讀一次 bundle ID、終端機只給漢字尾巴、沒有插入點或有殘留 marked text 時沒有前文、空的 marked range 在任何位置都照讀、組字期間不再讀、閘門擋時不讀。
+- 前文：只留尾端漢字、範圍至多 256 單位、最後換行截斷、64 個 grapheme、截過的讀取丟第一個 grapheme、過長回覆先夾住、啟用後的按鍵不再讀 bundle ID、終端機只給漢字尾巴、沒有插入點或有殘留 marked text 時沒有前文、空的 marked range 在任何位置都照讀、組字期間不再讀、閘門擋時不讀。
 - 閘門：安全輸入、denylist、未知 App 都暫停；選單第一項固定字串；組字中途閘門打開或擋住時存的紀錄為 0；reset 路徑在安全輸入下為 0；換排列重建引擎後學習重新打開；滑鼠點選暫停時不學、未暫停時學。
 - 清除：先跳視窗、內文提到新詞、失敗要顯示、清除後檔案與記憶消失目錄還在、備份排除旗標維持原值、核心清除失敗與寫入失敗都要顯示。
 - `testAppLearningDirectoryIsApplicationSupportShanjie`。
