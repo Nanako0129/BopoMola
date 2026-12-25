@@ -5,7 +5,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -874,6 +879,99 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
         for jid in ("matrix", "data", "engine", "install"):
             self.assertEqual(eval_gha_expr(extract_job_runs_on(self.text, jid), null_pr_ctx), "ubuntu-24.04")
 
+
+class ChangedPathsTest(unittest.TestCase):
+    """The step `diff` of ci.yml's `changes` job, run as it stands in a small repository: which commits it compares (docs/spec/release-and-ci.md §1.2)."""
+
+    ALL = {k: "true" for k in ("run", "core", "mac_app", "win", "win_msi", "linux", "linux_fcitx5_old", "python")}
+    LINUX = dict(ALL, core="false", mac_app="false", win="false", win_msi="false", linux_fcitx5_old="false", python="false")
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        root = Path(__file__).resolve().parents[1]
+        text = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        step = text.split("      - id: diff\n", 1)[1].split("\n  core:\n", 1)[0]
+        self.assertIn("\n          PR_HEAD: ${{ github.event.pull_request.head.sha }}\n", step)
+        self.script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        self.git("init", "-q", "-b", "main")
+        os.makedirs(self.dir + "/scripts")
+        shutil.copy(root / "scripts/ci-changes.sh", self.dir + "/scripts/")
+        self.old_main = self.commit("README.md")
+        self.git("checkout", "-q", "-b", "pr")
+        self.head = self.commit("linux/engine/src/socket.rs")
+        self.git("checkout", "-q", "main")
+        self.new_main = self.commit("core/src/lib.rs", "macos/Sources/x.swift")
+
+    def git(self, *args: str) -> str:
+        identity = {f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        place = {"PATH": os.environ["PATH"], "HOME": self.dir, "GIT_CONFIG_NOSYSTEM": "1", **identity}
+        return subprocess.run(["git", *args], cwd=self.dir, env=place, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, *paths: str) -> str:
+        for p in paths:
+            full = Path(self.dir, p)
+            full.parent.mkdir(parents=True, exist_ok=True)
+            full.write_text(full.read_text() + "x\n" if full.exists() else "x\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def merge(self, into: str) -> str:
+        """What GitHub does for refs/pull/N/merge: main first, the pull request second."""
+        self.git("checkout", "-q", "--detach", into)
+        self.git("merge", "-q", "--no-ff", "-m", "x", self.head)
+        return self.git("rev-parse", "HEAD")
+
+    def flags(self, event: str, sha: str, base: str, head: str = "", previous_run: str = "none") -> dict[str, str]:
+        gh = Path(self.dir, ".git/bin/gh")   # asked only for the previous run on main
+        gh.parent.mkdir(exist_ok=True)
+        gh.write_text(f"#!/bin/sh\necho {previous_run}\n")
+        gh.chmod(0o755)
+        out = Path(self.dir, ".git", "output")   # like gh above not in the tree: a file that no rule knows would switch every job on
+        out.write_text("")
+        place = {"PATH": f"{gh.parent}:{os.environ['PATH']}", "HOME": self.dir, "GITHUB_EVENT_NAME": event, "GITHUB_SHA": sha, "BASE": base, "PR_HEAD": head, "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "x/x"}
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.script], cwd=self.dir, env=place, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+    def test_a_stale_base_does_not_count_what_others_merged(self) -> None:
+        self.assertEqual(self.flags("pull_request", self.merge(self.new_main), self.old_main, self.head), self.LINUX)
+
+    def test_the_pull_request_itself_still_counts_in_full(self) -> None:
+        self.assertEqual(self.flags("pull_request", self.merge(self.old_main), self.old_main, self.head), self.LINUX)
+        self.git("checkout", "-q", "pr")
+        self.head = self.commit("core/src/other.rs")
+        self.assertEqual(self.flags("pull_request", self.merge(self.new_main), self.old_main, self.head), dict(self.ALL, win_msi="false", linux_fcitx5_old="false"))
+
+    def test_main_merged_into_the_branch_is_not_the_pull_requests(self) -> None:
+        self.git("checkout", "-q", "pr")
+        self.git("merge", "-q", "--no-ff", "-m", "x", "main")
+        self.head = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.flags("pull_request", self.merge(self.new_main), self.old_main, self.head), self.LINUX)
+
+    def test_without_githubs_merge_the_merge_base_counts(self) -> None:
+        self.assertEqual(self.flags("pull_request", self.head, self.new_main, self.head), self.LINUX)
+        # a head that is a merge commit itself is not GitHub's merge: its first parent says nothing about main
+        self.git("checkout", "-q", "pr")
+        self.commit("windows/x.rs")
+        self.git("merge", "-q", "--no-ff", "-m", "x", "main")
+        self.head = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.flags("pull_request", self.head, self.new_main, self.head), dict(self.LINUX, win="true", win_msi="true"))
+
+    def test_no_base_runs_everything(self) -> None:
+        for base in ("0" * 40, "1" * 40):
+            self.assertEqual(self.flags("pull_request", self.head, base, self.head), self.ALL)
+            self.assertEqual(self.flags("push", self.new_main, base), self.ALL)
+
+    def test_a_push_to_main_compares_both_trees(self) -> None:
+        self.assertEqual(self.flags("push", self.new_main, self.old_main, previous_run="success"), self.ALL)
+        # a force push: the commit with the core is gone, one with a document took its place. Only the two trees show that the core has changed.
+        self.git("checkout", "-q", "--detach", self.old_main)
+        document = self.commit("docs/x.md")
+        self.assertEqual(self.flags("push", document, self.old_main, previous_run="success")["run"], "false")
+        self.assertEqual(self.flags("push", document, self.new_main, previous_run="success"), self.ALL)
 
 if __name__ == "__main__":
     unittest.main()
