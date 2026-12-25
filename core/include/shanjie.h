@@ -756,8 +756,10 @@ typedef struct ShanjieUserWord {
 //   state: 0 user_words_open was not called, 1 words can be added, 2 not available. reason, with state 2 (else 0): 1 a link, a file with a
 //     second name, or not a plain file; 2 it belongs to another account; 3 a later version wrote it; 4 it is broken, and an earlier
 //     broken one is still kept; 5 reading or writing failed; 6 it broke while it was in use.
-//   total: words in the list. Not 0 with reason 6: these are the words that are still in use, in memory.
-//   unreadable: lines of the file that are not words; they are kept as they are. has_corrupt: 1 when userwords.tsv.corrupt is there.
+//   total: words in the list. With state 2 it is not 0 when the file went wrong after it was read, whatever the reason: these are the words that
+//     are still in use, in memory.
+//   unreadable: lines of the file that are not used, because they are not words or come after the 5,000th; they are kept as they are.
+//   has_corrupt: 1 when userwords.tsv.corrupt is there.
 typedef struct ShanjieUserWords {
   uint64_t version;
   uint32_t state;

@@ -19,7 +19,7 @@ pub struct UserWordItem {
 pub struct UserWordsPage {
     /// Whether `user_words_open` was called.
     pub open: bool,
-    /// Why no word can be added; `total` is not 0 then when the file broke while it was in use.
+    /// Why no word can be added; `total` is not 0 then when the file went wrong after it was read.
     pub why: Option<Why>,
     /// Changes with every change of the list, 0 when it is not open.
     pub version: u64,
