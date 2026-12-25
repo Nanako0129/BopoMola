@@ -71,6 +71,7 @@ test-python:
 	python3 -m unittest tools/test_bench.py
 	# docs/spec/release-and-ci.md §8: the parsers, the input check and the verdict of the latency workflow's script.
 	python3 scripts/ci/latency_gate.py --self-test
+	python3 scripts/ci/latency_pairs.py --self-test
 	python3 -m unittest tools/test_std_exempt.py
 	python3 -W ignore -m unittest tools/test_kpi.py
 	python3 -m unittest tools/test_build_english_words.py
@@ -105,6 +106,8 @@ test-python:
 	python3 -m unittest tools/test_sign_windows_workflow.py
 	# LINUX-C9b: offline security regression checks for the Linux GPG-signed APT/DNF repo & GitHub Release pipeline.
 	python3 -m unittest tools/test_linux_release_workflow.py
+	# docs/spec/release-and-ci.md: offline regression checks for ci.yml trusted macOS runner routing.
+	python3 -m unittest tools/test_ci_workflow.py
 	# The tw-conv guard (docs/spec/models.md §9.10, §9.8), last so the other suites report first.
 	python3 -W ignore -m unittest tools/test_tw_conv_guard.py
 

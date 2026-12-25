@@ -202,6 +202,7 @@
 | `set_space_behavior` | 0（空白鍵照原有規則；1 句尾送出並加空格，2 插入空格，三種按鍵習慣都適用，`docs/spec/keys-and-composition.md` §4.1.4） |
 | `set_key_scheme` | 0（現行規則；1 是微軟注音的按鍵習慣，只有 Windows 版的文字服務呼叫） |
 | `set_vertical_expand` | 0（關閉；1 允許 `key_scheme` 1 的直排候選窗在 `candidate_total > 9` 時以 `Tab` / `Shift+Tab` / `→` 展開為三欄 3×9，最多 27 項） |
+| `set_full_width_keys` | 1（按鍵習慣 1 有全形狀態的兩個鍵：`Shift+Space` 切換、組字中 `Caps+Shift+字母` 打小寫；0 給顯示不了這個狀態的殼，`Shift+Space` 當空白、帶 Caps Lock 的鍵直通，`docs/spec/keys-and-composition.md` §4.1.1） |
 | `set_punct_layout` | 0（蘋果注音的標點鍵；1 是小麥注音、2 是新酷音、3 是拼音／雙拼，4 起回 2，`docs/spec/keys-and-composition.md` §8.1；macOS／Windows／Linux 殼依各自支援範圍呼叫） |
 | `set_half_punct` | `0`（`uint32_t` 27 位元遮罩；`SHANJIE_HALF_PUNCT_DEFAULT_MASK = 0x006099FFu`、`SHANJIE_HALF_PUNCT_ALL_MASK = 0x07FFFFFFu`；未定義位元回 2 且狀態不變；回傳快照 `handled = 1`、`commit = ""`；只有 macOS 的殼呼叫，`docs/spec/keys-and-composition.md` §8.1） |
 | `set_abbreviation` | 0 |

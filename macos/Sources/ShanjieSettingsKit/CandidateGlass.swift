@@ -185,6 +185,9 @@ public final class SampleCandidateBar: NSView {
         glass.autoresizingMask = [.width, .height]
         glass.contentView = row
         glass.cornerRadius = size.height / 2
+        // The panels blur what is behind their window; this bar has to blur what the settings window draws behind it. Liquid Glass
+        // does so by itself.
+        (glass as? FallbackGlass)?.blendingMode = .withinWindow
         addSubview(glass)
     }
 

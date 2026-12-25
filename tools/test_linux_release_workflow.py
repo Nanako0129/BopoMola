@@ -523,7 +523,10 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
         )
         self.assertIn("repo-publish-r2.sh", str(r2_step.get("run", "")))
 
-        # Verify AUR push step hardening (F-AUR-03)
+        # Verify AUR deploy-key preflight and push step hardening (F-AUR-03)
+        aur_preflight = next(s for s in pub["steps"] if s.get("name") == "Check AUR deploy key")
+        self.assertEqual(aur_preflight.get("env") or {}, {"AUR_SSH_KEY": "${{ secrets.AUR_SSH_KEY }}"})
+        self.assertIn("::notice::", str(aur_preflight.get("run", "")))
         aur_step = next(s for s in pub["steps"] if s.get("name") == "Push AUR bopomola-bin")
         self.assertEqual(aur_step.get("env") or {}, {"AUR_SSH_KEY": "${{ secrets.AUR_SSH_KEY }}"})
         aur_run = str(aur_step.get("run", ""))
@@ -538,6 +541,7 @@ class TestLinuxReleaseWorkflowSecurity(unittest.TestCase):
             "ssh://aur@aur.archlinux.org/bopomola-bin.git",
             '"$VERSION" != "0.0.0"',
             '"${AUR_SSH_KEY:-}"',
+            "skipping AUR bopomola-bin push",
         ):
             self.assertIn(req, aur_run, f"Push AUR step missing {req!r}")
         self.assertNotIn("--force", aur_run)

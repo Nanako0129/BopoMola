@@ -1164,6 +1164,41 @@ pub unsafe extern "C" fn shanjie_engine_set_key_scheme(
     rc
 }
 
+/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1.1. `on` 0 or 1 (default): whether key scheme 1 has the two keys of the full-width state,
+/// `Shift+Space` and `CapsLock+Shift+letter` in an open composition. 0 is for a shell that cannot show that state; any other value changes nothing
+/// and returns 2.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_full_width_keys(
+    engine: *mut ShanjieEngine,
+    on: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if on > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_full_width_keys(on == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1.1. `on` 0 (default) or 1: whether a vertical candidate window opened under
 /// `key_scheme == 1` expands into 3×9 columns on `Tab` / `Shift+Tab` / `Right` when `total > 9`. Latched at window open (`Cands::win_expand`);
 /// any other value changes nothing and returns 2.
@@ -3118,6 +3153,16 @@ mod tests {
         assert!(unsafe { shanjie_engine_key(e, shift_space, &mut o) } == 0 && unsafe { (*o).handled } == 1);
         unsafe { shanjie_output_free(o) };
         assert!(unsafe { shanjie_engine_full_width(e, &mut on) } == 0 && on == 0, "Shift+Space toggled it off");
+        // The full-width keys of key scheme 1: 0 or 1, the same codes; what they do is core/tests/engine_scheme.rs's.
+        assert!(unsafe { shanjie_engine_set_full_width_keys(e, 1, ptr::null_mut()) } == 1, "full-width keys: out NULL");
+        let mut a: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_full_width_keys(ptr::null_mut(), 1, &mut a) } == 1 && a.is_null(), "full-width keys: engine NULL");
+        let mut a: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_full_width_keys(e, 2, &mut a) } == 2 && a.is_null(), "full-width keys: out of range");
+        for v in [0, 1] {
+            assert!(unsafe { shanjie_engine_set_full_width_keys(e, v, &mut o) } == 0 && !o.is_null(), "full-width keys: set");
+            unsafe { shanjie_output_free(o) };
+        }
         // The symbol menu: the backtick opens two entries, a digit on the category opens its symbols, a digit on a symbol inserts it.
         assert!(unsafe { shanjie_engine_key(e, key(CHAR, '`'), &mut o) } == 0);
         let r = read_out(o);
