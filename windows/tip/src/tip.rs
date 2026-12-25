@@ -11918,9 +11918,10 @@ mod tests {
             assert!(!e.wrote, "nothing written: the key may go to the app");
         }
 
-        /// Records the document writes of `doc::apply` in order: "attr" (`SetValue`) and "end" (`ITfComposition::ShiftEnd`).
+        /// Records the document writes of `doc::apply` in order: "attr" (`SetValue`) and "end" (`ITfComposition::ShiftEnd`). It takes as many
+        /// attributes as the counter says and refuses the ones after them.
         #[implement(ITfProperty)]
-        struct LogProperty(Rc<RefCell<Vec<&'static str>>>);
+        struct LogProperty(Rc<RefCell<Vec<&'static str>>>, Rc<Cell<usize>>);
 
         impl windows::Win32::UI::TextServices::ITfReadOnlyProperty_Impl for LogProperty_Impl {
             fn GetType(&self) -> Result<GUID> {
@@ -11945,6 +11946,8 @@ mod tests {
                 Err(Error::from(E_NOTIMPL))
             }
             fn SetValue(&self, _ec: u32, _prange: Ref<'_, ITfRange>, _value: *const VARIANT) -> Result<()> {
+                let left = self.1.get().checked_sub(1).ok_or_else(|| Error::from(E_NOTIMPL))?;
+                self.1.set(left);
                 self.0.borrow_mut().push("attr");
                 Ok(())
             }
@@ -11984,7 +11987,8 @@ mod tests {
             let ctx_obj = ComObject::new(MockContext::new(dim));
             let ctx: ITfContext = ctx_obj.to_interface();
             let log = Rc::new(RefCell::new(Vec::new()));
-            *ctx_obj.attr_prop.borrow_mut() = Some(LogProperty(log.clone()).into());
+            let takes = Rc::new(Cell::new(usize::MAX));
+            *ctx_obj.attr_prop.borrow_mut() = Some(LogProperty(log.clone(), takes.clone()).into());
             let range: ITfRange = ComObject::new(MockRange { ctx: ctx.clone() }).to_interface();
             let composition: ITfComposition = LogComposition { range, log: log.clone() }.into();
             let svc = ComObject::new(TextService::new());
@@ -12002,6 +12006,15 @@ mod tests {
             assert_eq!(key(&span(1)), ["attr", "attr", "end"], "`↓` in mid-composition");
             assert_eq!(key(&span(1)), [""; 0], "nothing changed");
             assert_eq!(key(&span(0)), ["attr", "attr", "end"], "Esc");
+            // The app takes the underline and refuses the highlight: the old highlight is gone from the document, which the app has to draw.
+            takes.set(1);
+            assert_eq!(key(&span(1)), ["attr", "end"], "the highlight refused");
+            takes.set(0);
+            assert_eq!(key(&span(1)), [""; 0], "all refused: nothing new to draw");
+            takes.set(usize::MAX);
+            assert_eq!(key(&span(1)), ["attr", "attr", "end"], "tried again at the next output");
+            // The caret is to move too and `MockContext` refuses it: no selection change tells the app.
+            assert_eq!(key(&Out { cursor_utf16: 2, ..span(0) }), ["attr", "attr", "end"], "the caret refused");
         }
 
         #[implement(ITfContextView)]

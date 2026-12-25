@@ -505,6 +505,7 @@ fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfComposition
         // attributes, and caret regardless of any partial caller `DocEditPlan`.
         let plan = effective_preedit_plan(plan, fresh_comp);
         if plan.set_text || plan.set_attrs || plan.set_caret {
+            let (mut attrs_written, mut caret_refused) = (false, false);
             // SAFETY: live interfaces; the attribute values are TfGuidAtoms as VT_I4.
             unsafe {
                 if plan.set_text {
@@ -512,13 +513,17 @@ fn apply_steps(ec: u32, ctx: &ITfContext, slot: &CompSlot, sink: &ITfComposition
                     wrote.set(true);
                 }
                 if plan.set_attrs {
-                    hl_applied = apply_attrs(ec, ctx, &range, atoms, out).unwrap_or(false);
+                    // An error is a refusal before anything was written; `Ok(false)` left the underline without the highlight.
+                    let written = apply_attrs(ec, ctx, &range, atoms, out);
+                    attrs_written = written.is_ok();
+                    hl_applied = written.unwrap_or(false);
                 }
                 if plan.set_caret {
-                    let _ = caret_at(ec, ctx, &range, out.cursor_utf16);
+                    caret_refused = caret_at(ec, ctx, &range, out.cursor_utf16).is_err();
                 }
             }
-            if plan.attrs_only() && hl_applied {
+            // New attributes, and neither the text nor the selection changed to make the app draw them.
+            if attrs_written && (plan.attrs_only() || (!plan.set_text && caret_refused)) {
                 announce_attrs(ec, &c.composition, &range);
             }
         }
