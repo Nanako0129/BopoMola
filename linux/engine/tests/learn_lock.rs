@@ -151,6 +151,7 @@ fn lock_file_checks() {
 #[test]
 fn the_store_through_proc_in_a_non_dumpable_process() {
     use shanjie_core::learn_store::{LearnStore, Opened, CORRUPT, FILE, HEADER, TMP};
+    use shanjie_core::user_store::{self, UserStore};
     // As the worker runs: not dumpable, so /proc/<pid> belongs to root; the process still reaches its own /proc/self/fd.
     // SAFETY: plain prctl call (affects this test process only).
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) }, 0);
@@ -173,6 +174,13 @@ fn the_store_through_proc_in_a_non_dumpable_process() {
     assert_eq!(opened, Opened::Corrupt);
     assert_eq!(mode(&real.join(CORRUPT)), 0o600);
     assert!(!real.join(FILE).exists());
+
+    // The words the user added, beside it.
+    let mut words = UserStore::open(&path);
+    assert!(words.unavailable().is_none() && words.add("ㄩㄝˋ ㄒㄧㄣ", "閱心", |_| true).is_ok());
+    assert_eq!(mode(&real.join(user_store::FILE)), 0o600);
+    assert!(!real.join(user_store::TMP).exists());
+    assert_eq!(UserStore::open(&path).words().len(), 1);
 
     drop(held);
     std::fs::remove_dir_all(&xdg).unwrap();

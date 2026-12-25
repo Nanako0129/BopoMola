@@ -157,7 +157,7 @@
 - **建立與檢查**（任一步失敗就不開學習，只在記憶體學）：有設 `XDG_DATA_HOME` 時只建最後一層（0700），上層不存在就不開學習；用預設值時從擁有者是有效 uid 的 `$HOME` 目錄描述元往下以 `mkdirat(0700)`＋`openat(O_NOFOLLOW)` 補建 `.local`、`share`、`bopomola`。基底以 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` 開，對描述元 `fstat`：資料夾、擁有者是有效 uid；群組或其他人有寫入位元就不修、不開學習（別的帳號可能已經放了檔）；只有讀、執行位元就 `fchmod` 回 0700。之後都在這個描述元底下操作。
 - **鎖**：`openat(基底, "engine.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600)`，核對一般檔、擁有者是有效 uid、連結數 1，`flock(LOCK_EX | LOCK_NB)`；`EWOULDBLOCK`（同帳號另一個工作階段已持有，或前一支工作程序還在結束）每 200 ms 重試、最多 10 次，仍拿不到就只在記憶體學；其他錯誤（含網路檔案系統上的 `ENOLCK`）同樣。stderr 印一行固定英文、不含路徑。鎖檔與基底的描述元存進程序層級的 `OnceLock`，整個程序期間不關。
 - **交給核心**：學習資料夾一律是 `/proc/self/fd/<基底描述元>/learning`（核心以路徑建資料夾、每次存檔都重新經過路徑；經 `/proc` 的形式每次都解析到釘住的基底 inode）；這個路徑開不到或不是基底的 inode（`/proc` 沒掛載等）就不開學習，不退回一般路徑。核心照 `docs/spec/learning.md` §10 建 `learning/`（0700）與 `learning.tsv`（0600）。
-- **開學習**：模型載入、暖機後，安裝前先 `engine::share` 取得熱重載重建用的 `ShanjieShared`，持有鎖時 `engine::open_learning_raw`，結果交給 `engine::install_with_learning`（失敗就是沒有 store）。學習預設開，設定沒有學習開關（與 Windows 相同）；清除學習的介面在之後的片。
+- **開學習**：模型載入、暖機後，安裝前先 `engine::share` 取得熱重載重建用的 `ShanjieShared`，持有鎖時 `engine::open_user_files_raw` 依序開選字記憶與自訂詞（`docs/spec/user-words.md`，`learning/userwords.tsv`），結果交給 `engine::install_with_learning`；兩個檔各看各的，一個開不成另一個照用，換引擎時都重新開（和 Windows 同一份程式，`docs/spec/windows-tip.md`）。學習預設開，設定沒有學習開關（與 Windows 相同）；清除學習的介面在之後的片。
 
 ## 6. 驗證
 
