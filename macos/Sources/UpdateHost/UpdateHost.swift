@@ -83,6 +83,14 @@ public enum UpdateHost {
         return .success(Admitted(feed: feed, bundleID: id, publicKey: plist["SUPublicEDKey"] as? String))
     }
 
+    /// `admit` for the input method at `host`, as this program was compiled: what 善解更新.app goes by, at the start and again during the update.
+    /// `check` is `DeveloperID.signedInfo`, but for the tests, which have no Developer ID signature.
+    public static func admit(_ host: URL, check: (URL, String) -> [String: Any]? = { DeveloperID.signedInfo($0, requirement: $1) }) -> Result<Admitted, Refusal> {
+        admit(releaseBinary: DeveloperID.releaseBinary,
+              signedInfo: { check(host, DeveloperID.requirement(identifier: DeveloperID.hostIdentifier)) },
+              infoOnDisk: { infoOnDisk(host) })
+    }
+
     /// The Info.plist of the bundle at `url` as it is on disk now. `Bundle.infoDictionary` keeps what it read first; Sparkle reads a
     /// host that is not the main bundle this way too.
     public static func infoOnDisk(_ url: URL) -> [String: Any]? {
