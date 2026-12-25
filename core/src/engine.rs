@@ -3478,7 +3478,7 @@ impl Engine {
 
     /// `new` with word packs: `packs` is the packs directory and the `PACK_*` bits to enable (acg-pack
     /// docs/spec/lexicon-and-packs.md §4.1). The pack rows are a layer over the always-on lexicon (`Lexicon::with_layer_exempt`), made here, so a pack is fixed for the engine's life;
-    /// the shell switches by building a new engine, like a layout change. Mask 0 / `None`: same as `new`.
+    /// the shell switches by building a new engine. Mask 0 / `None`: same as `new`.
     /// An unknown bit is `LoadFailed`.
     pub fn new_with_packs(data_dir: &Path, layout: Layout, packs: Option<(&Path, u32)>) -> Result<Engine, EngineError> {
         Engine::new_with_mode(data_dir, layout, packs, AssetMode::MemoryFirst)
@@ -4952,6 +4952,9 @@ impl Engine {
         self.setting_changed();
         self.invalidate();
         self.lm = Some(LmState { lm, capped });
+        // Told apart by the address of the capped lexicon, which a freed one can hand to the next (`load_lm` and `install_lm` drop them too).
+        self.digit_cache = None;
+        self.en_words = None;
         self.clear_decode_caches();
         self.set_tinylm(None);
     }
