@@ -1,6 +1,7 @@
 //! WIN-PROTO-COMPAT §6.1: the codecs of old DLLs against the bytes and the decoders of the released versions (`frozen`, `testdata/golden-*.txt`).
 use crate::compat::{decode_client_as, to_wire, OldWire, WireVer, OLD_WIRES};
 use crate::frozen::{v12, v17, v18};
+use crate::tests::Round;
 use crate::*;
 
 const OLD: [WireVer; 3] = [WireVer::V12, WireVer::V17, WireVer::V18];
@@ -1075,5 +1076,246 @@ fn released_config_ok(ver: WireVer, c: &ClientConfig) -> bool {
         WireVer::V17 => ok!(v17, c.loaded_packs_mask, ctrl_punct, space_behavior, simplified_output),
         WireVer::V18 => ok!(v18, c.loaded_packs_mask, ctrl_punct, space_behavior, simplified_output),
         WireVer::V19 => unreachable!("not an old version"),
+    }
+}
+
+// ---- random input (fixed seeds) ----
+
+const WILD: [u32; 14] = [0, 1, 2, 3, 4, 9, 10, 45, 46, 0x0800_0000, 0x7FFF_FFFF, 0x8000_0000, u32::MAX - 1, u32::MAX];
+
+impl Rng {
+    /// A value at or past some limit, or any at all.
+    fn wild(&mut self) -> u32 {
+        match self.below(4) {
+            0 => self.next() as u32,
+            _ => WILD[self.below(WILD.len() as u64) as usize],
+        }
+    }
+    fn wild_text(&mut self, v: &mut Vec<u16>) {
+        const BAD: [u16; 9] = [0, 0x0A, 0x7F, 0x85, 0x2028, 0x202E, 0x2066, 0xD800, 0xDC00];
+        match self.below(3) {
+            0 => v.clear(),
+            1 => v.push(BAD[self.below(BAD.len() as u64) as usize]),
+            _ => v.resize(self.below(70) as usize, 0x4E00),
+        }
+    }
+    /// An `Out` of today's rules with up to four fields changed to anything.
+    fn wild_out(&mut self) -> Out {
+        let mut o = self.out();
+        if self.flag() {
+            // Within reach of `snapshot_ok`.
+            o = Out { ran: true, core_error: false, took_over: false, commit: vec![], candidate_first: 0, candidate_columns: 0, ..o };
+            o.candidate_selected = o.candidate_selected.min(0);
+        }
+        for _ in 0..self.below(5) {
+            let n = self.wild();
+            match self.below(18) {
+                0 => o.cursor_utf16 = n,
+                1 => o.candidate_selected = n as i32,
+                2 => o.candidate_first = n,
+                3 => o.candidate_total = n,
+                4 => o.candidate_vertical = n as u8,
+                5 => o.candidate_columns = n as u8,
+                6 => o.english_run_utf16_start = n,
+                7 => o.english_run_utf16_len = n,
+                8 => o.active_span_utf16_start = n,
+                9 => o.active_span_utf16_len = n,
+                10 => o.unfinished_span_utf16_start = n,
+                11 => o.unfinished_span_utf16_len = n,
+                12 => o.candidates.resize(n as usize % 50, w("候")),
+                13 => {
+                    let mut c = w("候");
+                    self.wild_text(&mut c);
+                    o.candidates.push(c);
+                }
+                14 => self.wild_text(&mut o.commit),
+                15 => self.wild_text(&mut o.preedit),
+                16 => (o.ran, o.core_error, o.took_over) = (self.flag(), self.flag(), self.flag()),
+                _ => (o.pending, o.pred_pending, o.full_width) = (self.flag(), self.flag(), self.flag()),
+            }
+        }
+        o
+    }
+    fn wild_config(&mut self) -> ClientConfig {
+        let mut c = self.config();
+        for _ in 0..self.below(4) {
+            let n = self.wild();
+            match self.below(12) {
+                0 => c.key_scheme = n as u8,
+                1 => c.layout = n as u8,
+                2 => c.punct_layout = n as u8,
+                3 => c.half_punct_mask = n,
+                4 => c.shift_side = n as u8,
+                5 => c.profile_mode = n as u8,
+                6 => c.rerank_levels_mask = n as u8,
+                7 => c.learning_status_flags = n as u8,
+                8 => c.loaded_packs_mask = n,
+                9 => c.app_chat_state = n as u8,
+                10 => c.candidate_size = n as u8,
+                _ => c.space_behavior = n as u8,
+            }
+        }
+        c
+    }
+    /// Random bytes behind a plausible header, or `f` with one to four bits flipped, or `f` shorter or longer with its length put right.
+    fn hostile(&mut self, f: &[u8], types: &[u16]) -> Vec<u8> {
+        let mut g = f.to_vec();
+        match self.below(4) {
+            0 => {
+                g = (0..HEADER_LEN as u64 + self.below(80)).map(|_| self.next() as u8).collect();
+                set_proto(&mut g, PROTO);
+                let ty = types[self.below(types.len() as u64) as usize];
+                g[6..8].copy_from_slice(&ty.to_le_bytes());
+                set_len(&mut g);
+            }
+            1 | 2 => {
+                for _ in 0..1 + self.below(4) {
+                    let bit = self.below(g.len() as u64 * 8) as usize;
+                    g[bit / 8] ^= 1 << (bit % 8);
+                }
+            }
+            _ => {
+                g.resize(HEADER_LEN + self.below(g.len() as u64) as usize, self.next() as u8);
+                set_len(&mut g);
+            }
+        }
+        g
+    }
+}
+
+/// A valid answer comes back the same, and any other bytes are refused or are exactly the one encoding of what is read out of them.
+#[test]
+fn random_answers_have_one_encoding() {
+    const SEED: u64 = 0x243F_6A88_85A3_08D3;
+    const TYPES: [u16; 11] = [T_WELCOME, T_REFUSE, T_NOT_READY, T_BUSY, T_OUT, T_PUSHED, T_POLLED, T_CONFIG, T_DIAG, T_CLEARED, 0x8B];
+    let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+    let (mut taken, mut refused) = (0u32, 0u32);
+    for i in 0..60_000u32 {
+        at.1 = i;
+        let m = match r.below(10) {
+            0 => ServerMsg::Diag { clear_gen: r.next(), empty: false, text: w("t=1 event=ascii tag=ascii_on\n") },
+            1 => ServerMsg::Diag { clear_gen: r.next(), empty: true, text: vec![] },
+            2 => ServerMsg::Cleared { ok: r.flag() },
+            _ => r.server(),
+        };
+        let seq = r.next();
+        let f = encode_server(seq, &m).expect("a valid answer fits");
+        assert!(decode_server(&f).is_some_and(|(s, got)| s == seq && got == m), "a valid answer comes back the same");
+        let g = r.hostile(&f, &TYPES);
+        match decode_server(&g) {
+            Some((s, got)) => {
+                let mut back = encode_server(s, &got).expect("what was read fits");
+                if matches!(got, ServerMsg::Refuse { .. }) {
+                    set_proto(&mut back, header(&g).unwrap().proto);
+                }
+                assert!(back == g, "one encoding per message");
+                taken += 1;
+            }
+            None => refused += 1,
+        }
+    }
+    assert!(taken > 5_000 && refused > 5_000, "{taken} taken, {refused} refused");
+}
+
+/// The same for what a client of this version sends, with the two messages that carry text of their own weighted up; a session says what `decode_client` says.
+#[test]
+fn random_client_messages_have_one_encoding() {
+    const SEED: u64 = 0x1319_8A2E_0370_7344;
+    let types: Vec<u16> = (T_HELLO..=T_INSERT_SYMBOL + 1).collect();
+    let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+    let clients = golden_client();
+    let (mut taken, mut refused, mut symbols, mut apps) = (0u32, 0u32, 0u32, 0u32);
+    for i in 0..60_000u32 {
+        at.1 = i;
+        let golden = &clients[r.below(clients.len() as u64) as usize];
+        let f = match r.below(3) {
+            0 => encode_client(9, &ClientMsg::InsertSymbol { ctx: r.next(), symbol_utf16: r.text(10), allow_learning: r.flag() }),
+            1 => encode_client(9, &ClientMsg::SetApp { ctx: r.next(), app_id: r.text(20) }),
+            _ => encode_client(9, golden),
+        }
+        .unwrap();
+        let g = r.hostile(&f, &types);
+        let mut s = HostSession::accepting(&OLD_WIRES);
+        assert!(matches!(s.accept(&hello(PROTO)), Accept::Msg(..)));
+        let by_session = match s.accept(&g) {
+            Accept::Msg(seq, m) => Some((seq, m)),
+            Accept::Drop => None,
+            Accept::VersionMismatch(_) => panic!("only a first Hello is answered so"),
+        };
+        match decode_client(&g) {
+            Some((seq, m)) => {
+                assert!(encode_client(seq, &m).unwrap() == g, "one encoding per message");
+                symbols += u32::from(matches!(m, ClientMsg::InsertSymbol { .. }));
+                apps += u32::from(matches!(m, ClientMsg::SetApp { .. }));
+                assert!(if matches!(m, ClientMsg::Hello { .. }) { by_session.is_none() } else { by_session == Some((seq, m)) });
+                taken += 1;
+            }
+            None => {
+                assert!(by_session.is_none());
+                refused += 1;
+            }
+        }
+    }
+    assert!(taken > 5_000 && refused > 5_000 && symbols > 1_000 && apps > 1_000, "{taken} taken ({symbols} symbols, {apps} apps), {refused} refused");
+}
+
+/// Answers with several fields out of range at once: what `to_wire` lets through is still taken, and read the same, by the released DLL it is for.
+#[test]
+fn answers_with_any_fields_out_of_range_are_held_back_or_taken() {
+    const SEED: u64 = 0x4528_21E6_38D0_1377;
+    let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+    let (mut sent, mut held) = (0u32, 0u32);
+    for i in 0..60_000u32 {
+        at.1 = i;
+        let m = match r.below(6) {
+            0 => ServerMsg::Welcome { build_hash: r.next(), config: r.wild_config() },
+            1 => ServerMsg::Config(r.wild_config()),
+            2 | 3 => {
+                let out = r.wild_out();
+                ServerMsg::Polled(Polled { config_gen: 1, pending: r.flag(), pred_pending: r.flag(), what: PollResult::Snapshot { snap: r.next(), out } })
+            }
+            _ => ServerMsg::Out(r.wild_out()),
+        };
+        for ver in OLD {
+            match to_wire(ver, 3, &m) {
+                Some(f) => {
+                    read_ok(ver, &f, 3, &m, "with fields out of range");
+                    sent += 1;
+                }
+                None => held += 1,
+            }
+        }
+    }
+    assert!(sent > 20_000 && held > 20_000, "{sent} sent, {held} held back");
+}
+
+/// The client's checks never panic or overflow, and a snapshot is never held to less than any other answer.
+#[test]
+fn the_checks_of_an_out_hold_for_any_fields() {
+    const SEED: u64 = 0xBE54_66CF_34E9_0C6C;
+    let (mut r, mut at) = (Rng(SEED), Round(SEED, 0));
+    let (mut outs, mut snapshots, mut refused) = (0u32, 0u32, 0u32);
+    for i in 0..100_000u32 {
+        at.1 = i;
+        let o = r.wild_out();
+        let (out, snapshot) = (out_ok(&o), snapshot_ok(&o));
+        assert!(out || !snapshot, "a snapshot passes what every answer passes");
+        outs += u32::from(out);
+        snapshots += u32::from(snapshot);
+        refused += u32::from(!out);
+    }
+    assert!(outs > 20_000 && snapshots > 5_000 && refused > 20_000, "{outs} pass, {snapshots} as a snapshot, {refused} do not");
+}
+
+/// The answers to messages an old DLL may not send, and one longer than a message may be, are never written.
+#[test]
+fn to_wire_never_writes_what_an_old_dll_did_not_ask_for() {
+    let long = ServerMsg::Out(Out { commit: vec![0x4E00; 33 * 1024], ..golden_out() });
+    for ver in OLD {
+        assert!(to_wire(ver, 1, &ServerMsg::Diag { clear_gen: 1, empty: true, text: vec![] }).is_none(), "{ver:?}: Diag");
+        for ok in [false, true] {
+            assert!(to_wire(ver, 1, &ServerMsg::Cleared { ok }).is_none(), "{ver:?}: Cleared");
+        }
+        assert!(to_wire(ver, 1, &long).is_none(), "{ver:?}: too long");
     }
 }

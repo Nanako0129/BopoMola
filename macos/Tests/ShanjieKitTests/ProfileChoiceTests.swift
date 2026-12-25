@@ -180,6 +180,58 @@ final class ProfileChoiceTests: XCTestCase {
         XCTAssertEqual(P.parse(NSDictionary(dictionary: mixed)), P.parse(mixed), "as UserDefaults returns it")
     }
 
+    /// A stored key longer than the remove command may carry could be shown but never removed: it is dropped alone.
+    func testParseRefusesKeysTheRemoveCommandCannotCarry() {
+        let longest = String(repeating: "a", count: SettingsCommand.maxBundleLength)
+        let stored = [longest: "chat", longest + "a": "chat", String(repeating: "雙", count: 86): "chat", Self.notes: "formal"]  // 255, 256 and 258 bytes
+        XCTAssertEqual(AppProfiles.parse(stored), [longest: Shell.chat, Self.notes: Shell.formal])
+        XCTAssertEqual(try SettingsCommand.decode(SettingsCommand.removeAppProfile(longest).encoded()), .removeAppProfile(longest))
+    }
+
+    /// An entry left out when reading would be gone at the next write, so a long list is read whole.
+    func testParseKeepsEveryValidEntryOfALongList() {
+        let keys = (0..<5_000).map { String(format: "com.example.app%05d", $0) }
+        var stored: [String: Any] = Dictionary(uniqueKeysWithValues: keys.map { ($0, "chat") })
+        for i in 0..<100 { stored["a.bad.\(i)"] = NSNumber(value: i) }
+        XCTAssertEqual(AppProfiles.parse(stored), Dictionary(uniqueKeysWithValues: keys.map { ($0, Shell.chat) }))
+    }
+
+    /// Random property-list values, nested, of every kind: only entries the app could have written come out, and they survive a write.
+    func testParseOfRandomValuesGivesOnlyValidEntries() {
+        let seed: UInt64 = 0x5EED_CFC0_0007_0002
+        var r = Xorshift64(seed: seed)
+        func value(_ depth: Int) -> Any {
+            switch r.below(depth > 2 ? 9 : 12) {
+            case 0...3: return r.pick(["chat", "formal"])
+            case 4: return r.pick(["auto", "", "Chat", "chat ", "書面"])
+            case 5: return NSNumber(value: r.below(3))
+            case 6: return NSNumber(value: Double.nan)
+            case 7: return Date(timeIntervalSinceReferenceDate: Double(r.below(1_000)))
+            case 8: return Data([UInt8(r.below(256))])
+            case 9: return (0..<r.below(4)).map { _ in value(depth + 1) }
+            default: return dictionary(depth + 1, r.below(5))
+            }
+        }
+        func dictionary(_ depth: Int, _ n: Int) -> [String: Any] {
+            var d: [String: Any] = [:]
+            for _ in 0..<n {
+                let unit = r.pick(["a", ".", "雙", "\u{0}", "\n", "e\u{301}", "/", "👨‍👩‍👧"])
+                d[String(repeating: unit, count: r.pick([0, 1, 3, 85, 86, 255, 256])) + r.pick(["", "x", "y"])] = value(depth)
+            }
+            return d
+        }
+        var kept = 0
+        for round in 0..<5_000 {
+            let raw: Any = r.below(10) == 0 ? value(0) : dictionary(0, r.below(12))
+            let out = AppProfiles.parse(raw)
+            kept += out.count
+            XCTAssertTrue(out.allSatisfy { (1...SettingsCommand.maxBundleLength).contains($0.key.utf8.count) && ($0.value == Shell.chat || $0.value == Shell.formal) },
+                          "seed \(seed) round \(round)")
+            XCTAssertEqual(AppProfiles.parse(AppProfiles.stored(out)), out, "seed \(seed) round \(round): not what a write reads back")
+        }
+        XCTAssertGreaterThan(kept, 1_000, "the rounds kept too few entries to mean anything")
+    }
+
     // MARK: read back at start (plan-verifier round 1)
 
     func testStoredProfileModeAppliesFromTheStart() {

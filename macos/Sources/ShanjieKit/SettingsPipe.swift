@@ -11,7 +11,8 @@ import ShanjieSettingsKit
 /// process-wide `SIG_IGN`). Reading has a line cap; a line that is too long, does not decode, or comes before the child's `hello`
 /// and is not one, closes the connection (P1-3, P2-5). Reading is bounded too: one `read` of at most `readChunk` bytes per
 /// read-source event, then back to the run loop (the source fires again while bytes remain): a child that keeps the pipe full
-/// cannot hold the main thread. It logs nothing; `rejected` tells the owner the child sent something undecodable.
+/// cannot hold the main thread. It logs one fixed line, for an event left out (`send`); `rejected` tells the owner the child sent
+/// something undecodable.
 @MainActor
 public final class SettingsPipe {
     /// PIPE_STALL_LIMIT (§1.2): provisional 2 s, ten times or more a snapshot's read in the settings program (step 0 measured a pipe
@@ -99,10 +100,14 @@ public final class SettingsPipe {
     }
 
     /// Queues one event; returns at once. Before the handshake only `hello` goes out (§1.2: no snapshot before both sides checked).
+    /// An event that JSON cannot carry or that is over the settings program's line cap is left out and the connection stays: sent, it would
+    /// end that program (the window closing with no word).
     public func send(_ e: SettingsEvent) {
         guard isOpen, !draining else { return }  // the child has ended: it reads nothing more
         if !handshakeDone, case .hello = e {} else if !handshakeDone { return }
-        var line = e.encoded()
+        guard var line = e.encoded(), line.count <= SettingsWire.maxLineToSettings else {
+            return Log.shell.error("a settings event could not be sent")
+        }
         line.append(0x0A)
         if case .snapshot = e {
             pendingSnapshot = line
