@@ -68,11 +68,22 @@ impl DiagState {
             out.push_str(prio);
             out.push('\n');
         }
-        for line in &self.other {
-            out.push_str(line);
-            out.push('\n');
-        }
-        for line in &self.ascii {
+        // The newest lines that fit: the ASCII-state ones first, which are few, then the rest. A report is about what happened last.
+        let mut room = proto::DIAG_MAX_UTF16.saturating_sub(out.encode_utf16().count());
+        let mut newest = |lines: &VecDeque<String>| {
+            let mut from = lines.len();
+            for line in lines.iter().rev() {
+                let units = line.encode_utf16().count() + 1;
+                if units > room {
+                    break;
+                }
+                room -= units;
+                from -= 1;
+            }
+            from
+        };
+        let (ascii_from, other_from) = (newest(&self.ascii), newest(&self.other));
+        for line in self.other.iter().skip(other_from).chain(self.ascii.iter().skip(ascii_from)) {
             out.push_str(line);
             out.push('\n');
         }
@@ -292,6 +303,29 @@ mod tests {
         assert_eq!(s.ascii.front().unwrap(), "ascii-50");
         let (_, empty, text) = s.export();
         assert!(!empty && text.len() <= proto::DIAG_MAX_UTF16 && proto::diag_text_ok(&text));
+    }
+
+    /// Full buffers do not fit in one export: it keeps the header and the newest whole lines, in order.
+    #[test]
+    fn a_long_log_keeps_the_newest_lines() {
+        let mut s = DiagState::new();
+        s.startup_prio = Some(format_startup_priority(0x20, 5, true, 1, 0, 0));
+        for i in 0..OTHER_CAP {
+            s.push_other(format!("t={i} event=app_switch app=app{i}.exe"));
+        }
+        for i in 0..ASCII_CAP {
+            s.push_ascii(format!("t={i} event=ascii tag=ascii_on"));
+        }
+        let (_, empty, text) = s.export();
+        assert!(!empty && text.len() <= proto::DIAG_MAX_UTF16 && proto::diag_text_ok(&text));
+        let text = String::from_utf16(&text).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[..2], ["shanjie-host diag", "prio pc=0x20 mem=5 eco=1:0"]);
+        let (ascii, other): (Vec<&str>, Vec<&str>) = lines[2..].iter().partition(|l| l.contains("event=ascii"));
+        assert!(ascii.iter().copied().eq(s.ascii.iter().map(String::as_str)), "all of the ASCII-state lines");
+        assert!(!other.is_empty() && other.len() < OTHER_CAP);
+        assert!(other.iter().copied().eq(s.other.iter().skip(OTHER_CAP - other.len()).map(String::as_str)), "the newest of the others, in order");
+        assert!(proto::DIAG_MAX_UTF16 - text.len() < 60, "as many as fit");
     }
 
     #[test]
