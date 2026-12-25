@@ -1,0 +1,324 @@
+"""tools/check_doc_facts.py: a change in any one place is refused, and a complete one passes (docs/spec/release-and-ci.md §6).
+
+The cases run on test_check_doc_facts.txt, the lines of the documentation that the tool looks at, as they once were. It is not kept
+current. A pull request that only updates documentation does not run this file, so a case on the documentation itself could be broken
+there and found by the next one. Whoever changes a pattern of the tool changes the sentence in the sample with it.
+"""
+
+import contextlib
+import io
+import json
+import pathlib
+import re
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import check_doc_facts  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SAMPLE = pathlib.Path(__file__).with_suffix(".txt")
+INDEX, HOW, UPDATES, README, ENGLISH = "site/index.html", "site/how.html", "site/updates.html", "README.md", "README.en.md"
+DISTROS = "packaging/linux/distros.json"
+APP = "scripts/build-app.sh"
+
+
+class DocFactsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.root = pathlib.Path(folder.name)
+        for part in re.split(r"^=== ", SAMPLE.read_text(encoding="utf-8"), flags=re.M)[1:]:
+            name, _, text = part.partition("\n")
+            (cls.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (cls.root / name).write_text(text, encoding="utf-8")
+        cls.clean = check_doc_facts.Facts(cls.root)
+        cls.errors = cls.clean.check()
+        cls.texts = cls.clean.texts
+
+    def check(self, changed: dict) -> list[str]:
+        """The errors with the texts of some files replaced."""
+        facts = check_doc_facts.Facts(self.root)
+        facts.texts = {**self.texts, **changed}
+        return facts.check()
+
+    def replaced(self, rel: str, old: str, new: str, count: int = 1) -> list[str]:
+        self.assertGreaterEqual(self.texts[rel].count(old), 1, f"{rel} has {old!r}")
+        return self.check({rel: self.texts[rel].replace(old, new, count)})
+
+    def refused(self, errors: list[str], fragment: str) -> None:
+        self.assertTrue(any(fragment in e for e in errors), f"{fragment!r} is not in {errors}")
+
+    def with_values(self, new: dict, files: tuple = ()) -> dict:
+        """The texts with new[value] wherever the tool compares a value and it is one of `new`."""
+        changed = {}
+        for rel, spans in self.clean.values.items():
+            text = self.texts[rel]
+            for start, end in sorted(set(spans), reverse=True):
+                if text[start:end] in new and (not files or rel in files):
+                    text = text[:start] + new[text[start:end]] + text[end:]
+            if text != self.texts[rel]:
+                changed[rel] = text
+        return changed
+
+    def test_the_sample_and_the_repository(self) -> None:
+        self.assertEqual(self.errors, [])
+        self.assertEqual(check_doc_facts.Facts(ROOT).check(), [], "what ci.yml's `changes` job finds too")
+
+    def test_exit_status(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(check_doc_facts.main([str(self.root)]), 0)
+            self.assertEqual(check_doc_facts.main([str(self.root / "docs")]), 1)
+        self.assertIn(self.clean.version, out.getvalue())
+        self.assertIn("site/index.html: missing or empty", err.getvalue())
+
+    # ---- One place forgotten ----
+
+    def test_every_value_that_is_compared(self) -> None:
+        checked = {}
+        for rel, spans in self.clean.values.items():
+            text = self.texts[rel]
+            for start, end in sorted(set(spans)):
+                other = text[: end - 1] + ("7" if text[end - 1] != "7" else "3") + text[end:]
+                with self.subTest(f"{rel}: {text[max(0, start - 30) : end + 10]!r}"):
+                    self.assertNotEqual(self.check({rel: other}), [])
+                checked[rel] = checked.get(rel, 0) + 1
+        self.assertGreaterEqual(len(checked), 14, checked)
+        self.assertGreater(min(checked[README], checked[ENGLISH]), 40, "the sentences and the table")
+
+    def test_what_how_html_repeats_of_its_own_tables(self) -> None:
+        for pattern in (r"私有提交量仍約 (\d+) MiB", r"聊天預設三輪 ([\d.]+)–", r"聊天預設三輪 [\d.]+–([\d.]+)", r"下圖與下表是 (v[\d.]+)", r"M1 實機表則是 (v[\d.]+)", r"量測方法：取 (v[\d.]+)", r'">(\d+)%</div>'):
+            m = re.search(pattern, self.texts[HOW])
+            with self.subTest(pattern):
+                self.assertNotEqual(self.check({HOW: self.texts[HOW][: m.start(1)] + "v99" + self.texts[HOW][m.end(1) :]}), [])
+                self.assertIn(m.span(1), self.clean.values[HOW])
+
+    def test_a_place_that_is_gone_or_reworded(self) -> None:
+        for rel, old, new in (
+            ("site/privacy.html", "這頁寫善解（", "這頁說明善解（"),
+            (README, "停手 100 秒後 RSS 約", "停手後 RSS 約"),
+            (ENGLISH, "### Memory Breakdown (", "### Memory ("),
+            (HOW, '<h3 id="memory">記憶體組成（', '<h3 id="memory">引擎記憶體（'),
+            (HOW, "macOS 真 App）</h3>", "macOS）</h3>"),
+            (HOW, "同條件下", "這次"),
+            ("site/data.css", ".mem-w-bi {", ".mem-w-bigram {"),
+            ("site/try.html", "佔用約", "用掉約"),
+            (check_doc_facts.INSTALL, "打完字當下工作集約", "工作集約"),
+            (README, "badge/Linux-", "badge/linux-"),
+        ):
+            with self.subTest(f"{rel}: {old}"):
+                self.assertNotEqual(self.replaced(rel, old, new), [])
+        self.refused(self.check({"site/try.html": self.texts["site/try.html"] + f"<p>下載 {self.clean.version}</p>"}), "is there 2 times, expected 1")
+
+    def test_a_missing_file(self) -> None:
+        for rel in (HOW, ENGLISH, DISTROS, UPDATES, "site/data.css"):
+            with self.subTest(rel):
+                self.assertNotEqual(self.check({rel: ""}), [])
+
+    def test_new_places_have_to_be_listed(self) -> None:
+        version = self.clean.version
+        for rel, line, wrong in (
+            ("site/faq.html", f"<p>目前是 {version}。</p>", True),
+            ("site/home.js", f'var x = "善解 {version[1:]}";', True),
+            (README, f"最新版是 {version}。", True),
+            (README, "平常約用 `123 MiB`。", True),
+            (INDEX, "<p>約 <strong>93</strong> MB</p>", True),
+            ("site/faq.html", "<p>平常約用 123 MiB。</p>", True),
+            ("site/guide.html", "<p>大約 123 MB 記憶體</p>", True),
+            (HOW, "<p>平常約用 123 MiB。</p>", True),
+            ("site/faq.html", f"<p>{version} 起可以這樣做；v0.1.0 → {version} 沒有變；在 {version} 已修正，從 {version} 開始。</p>", False),
+            (ENGLISH, f"Since {version} this works; fixed in {version}.", False),
+            ("site/faq.html", f"<p>{version}1 和 {version}.1 是別的版本。</p>", False),
+            ("site/install.html", "<p>安裝檔約 140 MB。</p>", False),
+            ("site/faq.html", f"<p>新聞集在 {version} 用滿 8 次。</p>", False),
+            ("site/faq.html", "<p>安裝後約占 380 MB 磁碟空間。</p>", False),
+            ("site/faq.html", f"<p>目前最新版在 {version}</p>", True),
+            ("site/faq.html", f"<p>最新發佈的 {version} 已通過公證</p>", True),
+            ("site/faq.html", f"<p>安裝善解 {version} 之後就能試打</p>", True),
+            (README, "下載後打字中約 `123 MiB` 記憶體", True),
+            ("site/wasm/shanjie-wasm-adapter.js", "// 約 123 MiB", True),
+        ):
+            with self.subTest(f"{rel}: {line}"):
+                errors = self.check({rel: self.texts[rel] + line + "\n"})
+                self.assertEqual([bool(errors), all("tools/check_doc_facts.py" in e for e in errors)], [wrong, True], errors)
+
+    # ---- A complete update ----
+
+    def test_a_new_version(self) -> None:
+        """The version everywhere, a new column in the table of accuracy, the memory not measured again; then without one file at a time."""
+        old, new = self.clean.version, "v99.8.7"
+        changed = self.with_values({old: new, old[1:]: new[1:]})
+        changed[HOW] = re.sub(rf'(<th class="num">){re.escape(old)}(</th></tr></thead>)', rf"\g<1>{old}</th>\g<1>{new}\2", changed[HOW])
+        self.assertEqual(self.check(changed), [])
+        self.assertGreater(len(changed), 8)
+        for rel in changed:
+            self.assertNotEqual(self.check({k: v for k, v in changed.items() if k != rel}), [], rel)
+
+    def test_memory_measured_on_the_current_version(self) -> None:
+        """What every release that measures again looks like: the same tables, headed by the current version."""
+        current = self.clean.version
+        for measured in {self.clean.memory, self.clean.breakdown} - {current}:
+            changed = self.with_values({measured: current}, (README, ENGLISH, INDEX, "site/benchmark.html"))
+            changed[HOW] = self.texts[HOW]
+            for start, end in sorted(self.clean.covered[HOW], key=lambda s: s[0] - s[1])[:1]:  # the tables and their notes
+                part = self.texts[HOW][start:end].replace(measured, current)
+                changed[HOW] = self.texts[HOW][:start] + part + self.texts[HOW][end:]
+            self.assertEqual(self.check(changed), [])
+
+    def test_a_new_figure(self) -> None:
+        """One stage of the breakdown measured a little higher, everywhere, and then forgotten in one file at a time."""
+        body = self.texts[HOW][self.texts[HOW].index('<h3 id="memory">') :]
+        table = re.findall(r'<td class="num">(\d+\.\d)</td><td class="num">(\d+\.\d)%</td>', body)
+        total = float(re.search(r"<strong>(\d+\.\d)</strong></td>", body)[1])
+        self.assertEqual(len(table), 5)
+        in_how = [self.texts[HOW][slice(*s)] for s in set(self.clean.values[HOW])]
+        tried = 0
+        for added, share in table:
+            more = f"{float(added) + 0.1:.1f}"
+            part = f"{float(more) / total * 100:.1f}"
+            if (in_how.count(added), in_how.count(share)) != (3, 3) or check_doc_facts.about([part]) != check_doc_facts.about([share]):
+                continue  # some other figure is the same and would change with it, or the label of the bar would
+            tried += 1
+            changed = self.with_values({added: more, share: part}, (HOW, README, ENGLISH, "site/data.css"))
+            row = '<td class="num">{}</td><td class="num">{}%</td>'
+            changed[HOW] = changed[HOW].replace(row.format(added, share), row.format(more, part))
+            self.assertEqual(self.check(changed), [], f"{added} → {more}")
+            self.assertEqual(len(changed), 4)
+            for rel in changed:
+                self.assertNotEqual(self.check({k: v for k, v in changed.items() if k != rel}), [], f"{added} → {more}, not in {rel}")
+        self.assertGreater(tried, 1)
+
+    def test_the_memory_tables_themselves(self) -> None:
+        how = self.texts[HOW]
+        body = how[how.index('<h3 id="memory">') :]
+        total = re.search(r"<strong>(\d+\.\d)</strong></td>", body)[1]
+        largest = max(re.findall(r'<td class="num">(\d+\.\d)</td><td class="num">(\d+\.\d)%', body), key=lambda r: float(r[0]))
+        everywhere = lambda old, new: {**self.with_values({old: new}), HOW: self.with_values({old: new}).get(HOW, how).replace(old, new)}  # noqa: E731
+        self.refused(self.check(everywhere(total, f"{float(total) + 9:.1f}")), "do not add up")
+        self.refused(self.check(everywhere(largest[1], f"{float(largest[1]) + 9:.1f}")), "which is not")
+        self.refused(self.replaced(README, "\n| **合計** |", "\n| 又一列 | 無 | `0.0` | `0.0%` |\n| **合計** |"), "the memory breakdown has 7 rows")
+        self.refused(self.replaced(HOW, "這次量到 ", "這次量到 1"), "against")
+        self.refused(self.replaced(HOW, "合計 <strong>", "合計 <strong>1"), "the text has")
+        last = re.search(rf"{check_doc_facts.VERSION}(?=</th></tr></thead>)", how)
+        self.refused(self.check({HOW: how[: last.start()] + "v0.0.1" + how[last.end() :]}), "the last column of the held-out table")
+
+    def test_platforms_measured_on_different_versions(self) -> None:
+        heading = re.search(r"<h3>記憶體（(v[\d.]+)，[\d-]+，Windows）</h3>.*?</table>", self.texts[HOW], re.S)
+        errors = self.check({HOW: self.texts[HOW].replace(heading[0], heading[0].replace(heading[1], "v99.8.7"))})
+        self.refused(errors, "Windows is measured on v99.8.7")
+        self.assertLess(len(errors), 4, errors)
+
+    def test_an_older_version_in_the_macos_table(self) -> None:
+        """A row that the homepage does not compare with is no error; a version on the homepage without a row is one."""
+        rows = re.search(r"<h3>記憶體（v[\d.]+，[\d-]+，macOS 真 App）.*?</table>", self.texts[HOW], re.S)[0]
+        first = re.search(r"<tr><td>v.*?</tr>", rows)[0]
+        older = re.sub(r"<td>v[\d.]+[^<]*", "<td>v0.0.1（預設）", first)
+        self.assertEqual(self.check({HOW: self.texts[HOW].replace(rows, rows.replace("</tbody>", older + "</tbody>"))}), [])
+        self.refused(self.check({INDEX: self.texts[INDEX] + "<p>v0.0.1 基準打字中 1／2 MiB</p>"}), "compares with v0.0.1")
+
+    # ---- Platforms ----
+
+    def test_linux(self) -> None:
+        distros = json.loads(self.texts[DISTROS])
+        text = lambda change: json.dumps(change)  # noqa: E731
+        fedora = max((d for d in distros if d["distro"].startswith("fedora-")), key=lambda d: d["distro"])
+        listed = re.search(r"Fedora ([\d／]+)", self.clean.linux)[1]
+        newer = text([*distros, dict(fedora, distro="fedora-99")])
+        update = {DISTROS: newer}
+        for rel in (README, ENGLISH, "site/install.html", "docs/spec/linux.md"):
+            for joint in ("／", " / "):
+                old = listed.replace("／", joint)
+                update[rel] = update.get(rel, self.texts[rel]).replace(f"Fedora {old}", f"Fedora {old}{joint}99")
+        paths = f"/rpm/fedora/<{listed.replace('／', '|')}>/"
+        spec = update["docs/spec/linux.md"].replace(paths, paths.replace(">", "|99>"))
+        update["docs/spec/linux.md"] = spec.replace(f"共 {len(distros)} 個發行版", f"共 {len(distros) + 1} 個發行版")
+        self.assertEqual(self.check(update), [], "added everywhere")
+        for rel in update:
+            with self.subTest(f"all but {rel}"):
+                self.assertNotEqual(self.check({k: v for k, v in update.items() if k != rel}), [])
+        first = next(d for d in distros if d["distro"].startswith("ubuntu-"))
+        for changed in ([d for d in distros if d is not first], [*distros, dict(first, distro="opensuse-16")], [dict(first, suite="other"), *distros[1:]], {}):
+            self.assertNotEqual(self.check({DISTROS: text(changed)}), [])
+        self.assertNotEqual(self.check({DISTROS: "{"}), [])
+        for old, new in ((paths, "/rpm/fedora/<1>/"), (f"DNF（Fedora {listed}", "DNF（Fedora 1"), (f"共 {len(distros)} 個", "共 1 個")):
+            self.refused(self.replaced("docs/spec/linux.md", old, new), "docs/spec/linux.md: does not have")
+        self.refused(self.check({DISTROS: text([d for d in distros if d["distro"] != "archlinux"])}), "site/try.html:")
+
+    def test_one_line_about_linux(self) -> None:
+        full = self.clean.linux
+        for rel, count in check_doc_facts.PLATFORM_FILES.items():
+            for start in [m.start() for m in re.finditer(re.escape(full), self.texts[rel])]:
+                self.assertGreater(count, 0)
+                with self.subTest(f"{rel}: {start}"):
+                    short = re.sub(r"[\d.]+／", "", full, count=1)
+                    self.assertNotEqual(self.check({rel: self.texts[rel][:start] + short + self.texts[rel][start + len(full) :]}), [])
+                    none = re.sub(r" [\d.／]+", "", full)
+                    self.assertNotEqual(self.check({rel: self.texts[rel][:start] + none + self.texts[rel][start + len(full) :]}), [])
+        for line in ("<p>Fedora 98／99</p>", "<p>Ubuntu 99.04</p>"):
+            self.refused(self.check({"site/try.html": self.texts["site/try.html"] + line}), "but packages are built for")
+        for line in ("<p>Ubuntu／Debian、Fedora</p>", "<p>Ubuntu / Debian / Fedora</p>"):
+            self.refused(self.check({"site/try.html": self.texts["site/try.html"] + line}), "without Arch")
+
+    def test_the_oldest_macos_and_windows(self) -> None:
+        macos = re.search(r"<key>LSMinimumSystemVersion</key><string>(\d+)", self.texts[APP])[1]
+        windows = re.search(r"Windows 10 (\d\dH\d)", self.texts["site/try.html"])[1]
+        self.assertNotEqual(self.check({APP: self.texts[APP].replace(f"<string>{macos}.0", "<string>99.0")}), [])
+        self.refused(self.replaced(APP, f"<string>{macos}.0", "<string>99.0"), "is not the same everywhere")
+        for rel in check_doc_facts.PLATFORM_FILES:
+            text = self.texts[rel]
+            with self.subTest(rel):
+                self.refused(self.check({rel: re.sub(rf"(macOS[ -]){macos}\b", r"\g<1>99", text)}), "the app needs macOS")
+                self.refused(self.check({rel: text.replace(windows, "99H9")}), "The oldest Windows 10 differs")
+                self.assertNotEqual(self.check({rel: re.sub(r"Windows([ -])10", r"Windows\g<1>", text)}), [])
+        for line, fragment in (  # one more place, a badge for example
+            ('<img src="badge/Windows-10%2099H9%20%2F%2011%20x64">', "The oldest Windows 10 differs"),
+            ("需要 Windows 10 99H9 或 Windows 11", "The oldest Windows 10 differs"),
+            ('<img src="badge/macOS-99%2B%20Apple%20Silicon">', "the app needs macOS"),
+            ("Requires macOS 99 (Name) or later", "the app needs macOS"),
+        ):
+            with self.subTest(line):
+                self.refused(self.check({README: self.texts[README] + line + "\n"}), fragment)
+
+    def test_remarks_about_platforms(self) -> None:
+        for line in ("<p>GNOME 桌面（Ubuntu、Fedora）用 IBus。</p>", "<p>macOS 99 以上使用新的外觀。</p>", "<p>Windows 10 99H9 沒有測過。</p>"):
+            with self.subTest(line):
+                self.assertEqual(self.check({"site/install.html": self.texts["site/install.html"] + line + "\n"}), [])
+
+    # ---- The update page ----
+
+    def test_both_tables_of_contents(self) -> None:
+        page = self.texts[UPDATES]
+        phone, side = (nav for nav in re.findall(r"<nav\b[^>]*>.*?</nav>", page, re.S) if 'href="#' in nav)
+        items = re.findall(rf' *<li><a href="#{check_doc_facts.VERSION}">.*?</li>\n', phone)
+        name = re.search(check_doc_facts.VERSION, items[1])[0]
+        dated = re.search(rf' *<li><a href="#{name}">.*?</li>\n', side)[0]
+        change = lambda *pairs: self.check({UPDATES: self.edited(page, *pairs)})  # noqa: E731
+        self.refused(change((phone, phone.replace(items[1], ""))), f"for phones has no {name}")
+        self.refused(change((side, side.replace(dated, ""))), f"for wide windows has no {name}")
+        self.refused(change((phone, phone.replace(items[1] + items[2], items[2] + items[1]))), "different order")
+        self.refused(change((phone, phone.replace(f'"#{name}"', '"#older"'))), f"for phones has no {name}")
+        self.refused(change((phone, phone.replace(items[1], "")), (side, side.replace(dated, ""))), "the entries are")
+        self.refused(change((phone, "")), "1 tables of contents")
+        guide = self.texts["site/guide.html"]
+        self.refused(self.check({"site/guide.html": re.sub(r'\s*<li><a href="#[^"]+">.*?</li>', "", guide, count=1)}), "site/guide.html: the table of contents")
+
+    @staticmethod
+    def edited(text: str, *pairs: tuple) -> str:
+        for old, new in pairs:
+            text = text.replace(old, new)
+        return text
+
+    def test_registration(self) -> None:
+        """Every pull request runs the check, also one that only changes documentation: it is a step of ci.yml's `changes` job."""
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        changes = ci.partition("\n  changes:\n")[2]
+        changes = changes[: re.search(r"^  [\w-]+:\n", changes, re.M).start()]
+        self.assertIn("run: python3 tools/check_doc_facts.py\n", changes)
+        for text in (ci, (ROOT / "Makefile").read_text(encoding="utf-8")):
+            self.assertIn("python3 -m unittest tools/test_check_doc_facts.py", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

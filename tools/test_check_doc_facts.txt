@@ -1,0 +1,344 @@
+Sample texts of test_check_doc_facts.py, frozen: see there.
+=== README.en.md
+  <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111111?style=flat-square&logo=apple" alt="macOS 14+ Apple Silicon">
+  <img src="https://img.shields.io/badge/Windows-10%2022H2%20%2F%2011%20x64%20%26%20ARM64-0078D4?style=flat-square" alt="Windows 10/11 x64 & ARM64">
+  <img src="https://img.shields.io/badge/Linux-Ubuntu%20%2F%20Debian%20%2F%20Fedora%20%2F%20Arch-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux Ubuntu / Debian / Fedora / Arch">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License"></a>
+  <a href="#installation"><img src="https://img.shields.io/badge/Signed%20%26%20Notarized-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2E7D32?style=flat-square" alt="Signed and Notarized on macOS, Windows, and Linux"></a>
+  <a href="https://bopomola.dev/try"><img src="https://img.shields.io/badge/Try%20Online-bopomola.dev%2Ftry-2E6F95?style=flat-square" alt="Try Online at bopomola.dev/try"></a>
+On v1.3.1 the whole RSS of the real input-method process on macOS peaks at about **115 MiB** while typing (Activity Monitor `phys_footprint` about **58 MiB**) and **91 MiB** RSS 100 seconds after typing stops (`phys_footprint` **44–46 MiB**; default memory-first mode, measured in a macOS VM on Apple silicon). Other platforms reflect v1.3.0 measurements: on Windows the background process has a working set of about **26 MiB** right after typing (about **80 MiB** private commit) and about **29 MiB** of private commit after typing stops, on Linux the engine process RSS has a median of about **48 MiB** while typing and **36 MiB** after it stops (both measured in x64 VMs), and counting the engine alone without the UI, RSS on a real Apple M1 is about **61 MiB** right after typing (v1.2.2: about **286 MiB**). `dev302` whole-sentence accuracy is **95.7%** (Chat) / **96.4%** (Formal). Latency is being re-measured for every version with a method closer to real typing. Full methodology and benchmark tables live at [bopomola.dev/how#memory](https://bopomola.dev/how#memory) and [bopomola.dev/benchmark](https://bopomola.dev/benchmark).
+### Memory Breakdown (v1.3.1)
+
+v1.3.1 defaults to memory-first mode: the model and lexicon files are no longer mapped into memory, and only the part in use is read, so the engine has `0 MiB` of mapped-file residency and the process RSS is close to macOS Activity Monitor's Memory column (`phys_footprint`): `71.5` against `64.7 MiB` in this run. The table below was measured on a local Mac (Apple M6, macOS 27.2.1) with the data files shipped in the v1.3.1 App and the same version's core: default 4 packs and TinyLM loaded, `dev302` replayed in the Chat profile with the prediction row off and a rerank after each row, `phys_footprint` read after each loading stage (median of three runs; under the same setup v1.3.0 is `71.6 MiB`, and the same probe's single snapshot of v1.2.0 is `262.0 MiB` — `87.0` private plus `175.0` mapped files). The "Speed first" setting keeps the files mapped for the engine's life and uses more memory. The real App's whole RSS also includes the UI and system frameworks; see above. Charts and full conditions are at [bopomola.dev/how#memory](https://bopomola.dev/how#memory).
+
+| Stage | Contents | Added (MiB) | Share |
+|---|---|---:|---:|
+| Process baseline | Before the engine is built | `1.7` | `2.7%` |
+| Engine and packs | Building the engine with the default 4 packs (`2.6` without packs; `9.0` in v1.3.0) | `12.5` | `19.3%` |
+| Language models | Loading the bigram and trigram models, word classes and smoothing tables, and loading the prediction index and building the reading table | `28.3` | `43.8%` |
+| TinyLM | Loading the small model (weights are not kept resident; read during inference); loading the colloquial table and applying settings afterwards added a median of `0` | `0.3` | `0.4%` |
+| After typing | Added after replaying `dev302` (302 rows, 8,336 keys) with a rerank after each row | `21.9` | `33.9%` |
+| **Total** | Three runs `64.3`–`64.9`; Formal `63.9`; without packs `57.2`; mapped files `0` | **`64.7`** | `100%` |
+Requires **macOS 14 (Sonoma) or later** on **Apple Silicon**. Choose one installation method below and do not mix them. Full installation, switching, and uninstall steps are at [bopomola.dev/install](https://bopomola.dev/install).
+Supports **Windows 10 22H2** and **Windows 11** (64-bit, **x64** and **ARM64**; both installers include 32-bit WOW64 support for 32-bit desktop apps on 64-bit Windows, and the ARM64 installer also covers x64 apps emulated on ARM64, while 32-bit Windows OS is unsupported). Installation requires administrator privileges and installs BopoMola for all users on the machine. **Systems with UAC disabled are not supported.**
+Supports **Ubuntu 22.04 / 24.04 / 26.04**, **Debian 12 / 13**, **Fedora 44 / 45**, and **Arch Linux** (`x86_64` and `arm64`/`aarch64`), with both **IBus** (GNOME) and **fcitx5** (KDE Plasma, etc.) frontends. Official APT, DNF, and pacman repositories are hosted at [pkg.bopomola.dev](https://pkg.bopomola.dev) and signed with an offline Ed25519 primary key whose fingerprint is `4B8BB98026FF13EF7843713890B6CBC9051F9E24`. Full Linux guide: [bopomola.dev/install#linux](https://bopomola.dev/install#linux).
+**Ubuntu / Debian (official APT repository)**:
+**Fedora 44 / 45 (official DNF repository)**:
+[![Support BopoMola on Patreon](https://img.shields.io/badge/Support_on_Patreon-FF424D?style=for-the-badge&logo=patreon&logoColor=white)](https://www.patreon.com/cw/Nanako0129/membership)
+=== README.md
+  <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111111?style=flat-square&logo=apple" alt="macOS 14+ Apple Silicon">
+  <img src="https://img.shields.io/badge/Windows-10%2022H2%20%2F%2011%20x64%20%26%20ARM64-0078D4?style=flat-square" alt="Windows 10/11 x64 & ARM64">
+  <img src="https://img.shields.io/badge/Linux-Ubuntu%20%2F%20Debian%20%2F%20Fedora%20%2F%20Arch-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux Ubuntu / Debian / Fedora / Arch">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="License Apache-2.0"></a>
+  <a href="#安裝"><img src="https://img.shields.io/badge/%E5%85%AC%E8%AD%89%E8%88%87%E7%B0%BD%E7%AB%A0-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-2E7D32?style=flat-square" alt="公證與簽章：macOS Apple 公證 · Windows Authenticode · Linux GPG"></a>
+  <a href="https://bopomola.dev/try"><img src="https://img.shields.io/badge/線上試打-bopomola.dev%2Ftry-2E6F95?style=flat-square" alt="線上試打 bopomola.dev/try"></a>
+**善解輸入法（BopoMola）**（原名 `shanjie`）支援 macOS 14（Sonoma）以上（Apple 晶片）、Windows 10 22H2／Windows 11（x64 與 ARM64，皆支援 32 位元程式）與 Linux（Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45、Arch Linux，x86_64 與 ARM64，支援 IBus 與 fcitx5），內建標準注音、倚天鍵盤、雙拼與無聲調連續漢語拼音四種鍵盤排列，所有解碼、預測與選字記憶都在本機完成，除了檢查更新之外不連網。v1.3.1 在 macOS 打字中，輸入法程序的整個 RSS 尖峰約 `115 MiB`（活動監視器 `phys_footprint` 約 `58 MiB`），停手 100 秒後 RSS 約 `91 MiB`（`phys_footprint` 約 `44`–`46 MiB`；預設記憶體優先，在 Apple 晶片的 macOS 虛擬機量真 App）；其餘平台為 v1.3.0 實測：Windows 的背景程式打完字當下工作集約 `26 MiB`（私有提交約 `80 MiB`），停手後私有提交約 `29 MiB`，Linux 的引擎程序打字中 RSS 中位數約 `48 MiB`、停手後約 `36 MiB`（都在 x64 虛擬機量），只算引擎、不含介面的話，在 Apple M1 實機打字後 RSS 約 `61 MiB`（v1.2.2 約 `286 MiB`）；開發集 `dev302` 整句正確率為聊天 `95.7%`／書面 `96.4%`；延遲改用更貼近實際打字的量法，各版本重新量測中；詳細方法與完整數據見 https://bopomola.dev/how#memory 與 https://bopomola.dev/benchmark 。
+### 記憶體組成（v1.3.1）
+
+v1.3.1 預設「記憶體優先」：模型與詞庫檔不再映射進記憶體，用到哪一段才讀那一段，所以引擎的映射檔常駐是 `0 MiB`，行程 RSS 和 macOS 活動監視器看到的「記憶體」（`phys_footprint`）相近（這次量到 `71.5` 對 `64.7 MiB`）。下表是本機（Apple M6，macOS 27.2.1）以 v1.3.1 App 內附的資料檔與同版核心，載入預設 4 詞包與會意、以聊天設定、預測列關閉重播 `dev302` 並在每列打完後執行會意重排，依載入順序量 `phys_footprint` 的增量（三輪中位數；同條件下 v1.3.0 為 `71.6 MiB`，同一支量測程式量 v1.2.0 的單次快照是 `262.0 MiB`，私有 `87.0` 加映射檔 `175.0`）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。真 App 的整個 RSS 另含介面與系統框架，見上方。圖表與完整量測條件見 https://bopomola.dev/how#memory 。
+
+| 階段 | 包含項目 | 增加（MiB） | 佔比 |
+|---|---|---:|---:|
+| 程序基線 | 建引擎之前 | `1.7` | `2.7%` |
+| 建引擎與詞包 | 建立引擎並載入預設 4 詞包（不載詞包時 `2.6`，v1.3.0 為 `9.0`） | `12.5` | `19.3%` |
+| 語言模型 | 載入二元與三元語言模型、詞類與平滑表，並載入預測索引、建立讀音表 | `28.3` | `43.8%` |
+| 會意 | 載入會意小模型（權重不常駐，推論時才讀）；之後載入口語表與套用設定時中位數沒有再增加 | `0.3` | `0.4%` |
+| 打字之後 | 重播 `dev302`（302 句、8,336 鍵）並每列重排之後多出來的記憶體 | `21.9` | `33.9%` |
+| **合計** | 三輪 `64.3`–`64.9`；書面設定 `63.9`；不載詞包 `57.2`；映射檔常駐 `0` | **`64.7`** | `100%` |
+Mac 版需要 macOS 14（Sonoma）以上、Apple 晶片，下面三種方式擇一，不要混用；完整步驟、更新、換安裝方式與解除安裝見 https://bopomola.dev/install 。
+支援 Windows 10 22H2 與 Windows 11（64 位元，x64 與 ARM64；x64 與 ARM64 安裝檔都一併支援 64 位元 Windows 上執行的 32 位元應用程式，不支援 32 位元 Windows 作業系統）。
+支援 Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45、Arch Linux（`x86_64` 與 `arm64`／`aarch64`），支援 IBus（GNOME）與 fcitx5（KDE Plasma 等）。官方套件庫為 https://pkg.bopomola.dev ，設定前請核對離線 Ed25519 主金鑰指紋 `4B8BB98026FF13EF7843713890B6CBC9051F9E24`；完整步驟見 https://bopomola.dev/install#linux 。
+**Ubuntu／Debian（官方 APT 套件庫）**：
+**Fedora 44／45（官方 DNF 套件庫）**：
+**手動下載（GitHub Releases）**：亦可從 [Releases 的 Latest](https://github.com/Nanako0129/BopoMola/releases/latest) 下載對應發行版與架構的 `bopomola-<版本>-linux-<發行版>-<架構>.tar.gz`、共用 `bopomola-data` 套件與 `bopomola-linux-<版本>-SHA256SUMS{,.asc}`，並以上述同一把公鑰驗證後安裝。裝好後重新登入桌面（或執行 `ibus restart`），在 GNOME「設定 → 鍵盤 → 輸入來源」或 fcitx5 設定工具加入善解輸入法，從應用程式啟動器開啟「善解設定」（Ubuntu／Debian／Fedora 為 `/usr/libexec/bopomola/bopomola-settings`，Arch Linux 為 `/usr/lib/bopomola/bopomola-settings`）。
+[![在 Patreon 支持善解](https://img.shields.io/badge/Support_on_Patreon-FF424D?style=for-the-badge&logo=patreon&logoColor=white)](https://www.patreon.com/cw/Nanako0129/membership)
+=== docs/spec/linux.md
+- 支援範圍：Ubuntu 22.04（fcitx5 5.0.14）到 Fedora 45／Arch（5.1.x），同一份原始碼：舊的 `FCITX_ADDON_FACTORY` 巨集（`FCITX_ADDON_FACTORY_V2` 要 5.1.12）、自寫 CMake，每個發行版各編一份。CI 在 `ubuntu:22.04`（5.0.14）與 `debian:12`（5.0.21）容器裡只編目的檔（`bopomola_obj`）。
+  發行版：Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45、Arch Linux（`x86_64` 官方 `archlinux:base@sha256:...`；`aarch64` 由 `packaging/linux/archarm-import.sh` 經 HTTPS 鏡像下載官方 Arch Linux ARM rootfs 並於迴圈內以 `packaging/linux/archlinuxarm-builder.asc` 指紋 `68B3537F39A313B3E574D06777193F152BDBE6A6` 執行 `gpgv --status-fd 1` 驗簽後直接管線 `docker import`），共 8 個發行版 × 2 架構。配方在 `packaging/linux/`：`debian/`、`debian-data/`、`bopomola.spec`、`bopomola-data.spec`、`build.sh`（Arch `PKGBUILD` 與 `repro-check-pkg`）、`aur-render.py`；工作流程是 `.github/workflows/linux-packages.yml`。產物（套件與 `SHA256SUMS`）只上傳成 CI artifact、保留 14 天，不發佈到任何地方。
+- **安裝測試**（每個發行版 × 架構，乾淨的同發行版容器、沒有 repo checkout）：先驗證三組相依拒絕（單裝 `bopomola-engine` 無 data、單裝 `bopomola-fcitx5` 無 engine、單裝 `bopomola-settings` 無 engine 皆被拒且無殘留）；四套件裝齊後核對檔案清單／屬主／權限、`ldd` 核對 `bopomola-settings` 與 `libbopomola.so` 無缺失函式庫、核對 `bopomola.xml` `<setup>` 與兩份 `.desktop` `Exec=` 皆指向 `/usr/libexec/bopomola/bopomola-settings`；之後以一般使用者 `tester` 跑：讀遍 `/usr/share/bopomola`；6 處版本一致（`bopomola-engine --version`、`bopomola-settings --version`、三二進位套件版本、`bopomola.xml` `<version>`、`bopomola-addon.conf` `Version=`、建置版本）；`bopomola-settings` 四組參數／root 測試（`tester --version` 退 0、`--unknown` 與 `--version extra` 退 2、`root` 無參數與 `root --version` 非零拒絕）；刪 `bigram.sjlm` 之前依序跑 `linux/fcitx5/e2e/fcitx5-e2e-installed.sh`（顯式 `unset FCITX_ADDON_DIRS XDG_DATA_DIRS`、`BOPOMOLA_DATA=/nonexistent`，打出「測試」、驗證 `/proc/<pid>/cmdline`、`$XDG_RUNTIME_DIR/bopomola` 0700、`engine.sock` 無 group/other 位元、`PR_SET_DUMPABLE=0`、stderr 不漏字且 `trap` 釋放 `engine.lock`）與 IBus `linux/engine/e2e/e2e-installed.sh`；再拿掉 `bigram.sjlm` 驗證 IBus E2E 失敗；purge 四套件後 `find /usr /etc /var/lib -xdev` 和安裝前逐行相同（僅排除套件資料庫 `/var/lib/{dpkg,apt,rpm,dnf}`、`/usr/lib/sysimage/rpm` 與 `/usr/lib/sysimage/libdnf5`）。lint：`lintian --fail-on error` 與 `rpmlint` 沒有 error。
+  - **APT（Ubuntu 22.04 `jammy`／24.04 `noble`／26.04 `resolute`、Debian 12 `bookworm`／13 `trixie`，各 `amd64`/`arm64`）**：`bopomola-data` 以內容定址子目錄共享一份於 `/apt/pool/main/b/bopomola-data/<sha256-16>/bopomola-data_<data-ver>_all.deb`；各 suite 二進位包隔離於 `/apt/pool/<suite>/main/b/bopomola/`。每個 suite 的 `Release` 明確宣告 `Origin: BopoMola`、`Label: BopoMola`、`Suite: <suite>`、`Codename: <suite>`、`Architectures: amd64 arm64`、`Components: main`、`Date: <RFC2822 UTC>`、`Acquire-By-Hash: yes`，僅含 `SHA256` 與 `SHA512`（零 `MD5Sum`/`SHA1`），並同時產出 `by-hash/SHA256/<sha256>` 與 `by-hash/SHA512/<sha512>` 索引檔，附帶 `Release.gpg` 與 `InRelease`。`packaging/linux/distros.json` 的 `suite`/`releasever` 欄位在建置與驗證期會對照容器內 `/etc/os-release`（`VERSION_CODENAME`/`VERSION_ID`）斷言一致。
+  - **DNF（Fedora 44／45，各 `x86_64`/`aarch64`）**：`bopomola-data-<data-ver>-1.noarch.rpm` 僅以 `rpmsign` 簽一次，再以完全相同位元組複製進四個 `/rpm/fedora/<44|45>/<x86_64|aarch64>/packages/<sha256-16>/` 目錄（單一 `[bopomola]` stanza；每次正式版總增量約 670 MiB，R2 免費額度 10 GiB、達 7 GiB 時由維護者手動清理 30 天以上未被引用的不可變舊檔）。`repodata` 由無密鑰的 `createrepo_c --no-database --unique-md-filenames` 產生（無 `.sqlite` 檔、所有資料檔均為 `<sha256>-*`），搭配 `repomd.xml` 與 `repomd.xml.asc`。
+=== docs/windows/install.md
+- 輸入法清單裡有善解的每個帳號，每次登入都會啟動一支常駐程序（`shanjie-host.exe`，沒有視窗），載入模型；打完字當下工作集約 26 MiB（私有提交約 80 MiB），停手後私有提交約 29 MiB（v1.3.0 實測），量法見 https://bopomola.dev/how#measure 。
+=== packaging/linux/distros.json
+[
+  {"distro": "ubuntu-22.04", "fmt": "deb", "suite": "jammy", "image": "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb", "repro": false},
+  {"distro": "ubuntu-24.04", "fmt": "deb", "suite": "noble", "image": "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391", "repro": false},
+  {"distro": "ubuntu-26.04", "fmt": "deb", "suite": "resolute", "image": "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd", "repro": false},
+  {"distro": "debian-12", "fmt": "deb", "suite": "bookworm", "image": "debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75", "repro": true},
+  {"distro": "debian-13", "fmt": "deb", "suite": "trixie", "image": "debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2", "repro": false},
+  {"distro": "fedora-44", "fmt": "rpm", "releasever": "44", "image": "fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e", "repro": false},
+  {"distro": "fedora-45", "fmt": "rpm", "releasever": "45", "image": "fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c", "repro": true},
+  {"distro": "archlinux", "fmt": "pkg", "image_x86_64": "archlinux:base@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c", "archarm_bootstrap": true, "repro": true}
+]
+=== scripts/build-app.sh
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+=== site/benchmark.html
+<p class="note">這張表是舊量法，只量解碼器本身，不含詞包、預測與語意校正；更貼近實際打字的新量法（按鍵到字出現、按鍵到畫面不再變，記憶體量真 App 的整個 RSS）正在重新量測各版本，量完會換掉這張表。用開發集 dev302 的按鍵逐鍵重播（標準排列，不載詞包、沒有前文、沒有語意校正），每版三輪輪流跑取中位數；每版一列聊天、一列書面。「重排」是語意校正每句的耗時，在獨立子行程與背景執行。表內記憶體為重播子行程峰值 RSS（表內沿用舊欄標記為 MB，實際以 <code>ru_maxrss / 2^20</code> 計算，數值單位為 MiB，不含會意）；載入預設 4 詞包與會意、打完並重排之後的完整引擎記憶體，依載入階段的拆解與比例圖見<a href="/how#memory">怎麼選字 → 記憶體組成</a>（v1.3.1 預設記憶體優先，模型與詞庫檔不映射，合計 64.7 MiB；v1.3.0 同條件為 71.6 MiB；同一支量測程式量 v1.2.0 的單次快照是 262.0 MiB，其中 175.0 MiB 是唯讀 <code>mmap</code> 頁快取）。速度只在同一列的「同場」裡比，負載高時量的數字只適合看兩版的差距。</p>
+=== site/data.css
+  .mem-w-base { flex: 1.7 0 0%; }
+  .mem-w-lex { flex: 12.5 0 0%; }
+  .mem-w-bi { flex: 28.3 0 0%; }
+  .mem-w-tl { flex: 0.3 0 0%; }
+  .mem-w-priv { flex: 21.9 0 0%; }
+=== site/engine.js
+        '這句還沒收錄在網頁 54 句對照表裡；點上方「啟用瀏覽器真引擎（WASM）」即可直接自由試打，或安裝善解 v1.3.2。',
+=== site/faq.html
+<title>Mac、Windows 注音切換與設定｜善解輸入法 FAQ</title>
+=== site/guide.html
+    <nav id="site-links" class="site-nav-links" aria-label="主要導覽">
+    </nav>
+<p class="sub">善解（v1.3.2）在 Mac 與 Windows 上怎麼打字。每一節寫它做什麼、預設值、在哪裡開關、從哪一版起有。Mac 版設定在輸入選單的「善解設定…」，Windows 版在工作列「解／英」圖示按右鍵或開始功能表的「善解輸入法設定」（按鍵預設照微軟注音習慣，可在設定的「按鍵習慣」切回 Mac，差異整理見<a href="/install#windows">安裝頁 Windows 版</a>）。剛裝好想快速上手（含中英混打怎麼設定），可以先看 5 分鐘<a href="/start">新手教學</a>。</p>
+  <nav aria-label="本頁目錄（行動版）">
+      <li><a href="#typing">打字與送出</a></li>
+      <li><a href="#candidates">候選窗</a></li>
+      <li><a href="#punctuation">標點</a></li>
+      <li><a href="#prediction">即時預測</a></li>
+      <li><a href="#context">看前文</a></li>
+      <li><a href="#rerank">語意校正</a></li>
+      <li><a href="#profiles">聊天與書面</a></li>
+      <li><a href="#learning">選字記憶</a></li>
+      <li><a href="#english">中英混打</a></li>
+      <li><a href="#packs">詞包</a></li>
+      <li><a href="#fuzzy">模糊輸入與讀音容錯</a></li>
+      <li><a href="#update">更新</a></li>
+  </nav>
+  <nav aria-label="本頁目錄" data-toc-spy>
+      <li><a href="#typing" aria-current="location">打字與送出</a></li>
+      <li><a href="#candidates">候選窗</a></li>
+      <li><a href="#punctuation">標點</a></li>
+      <li><a href="#prediction">即時預測</a></li>
+      <li><a href="#context">看前文</a></li>
+      <li><a href="#rerank">語意校正</a></li>
+      <li><a href="#profiles">聊天與書面</a></li>
+      <li><a href="#learning">選字記憶</a></li>
+      <li><a href="#english">中英混打</a></li>
+      <li><a href="#packs">詞包</a></li>
+      <li><a href="#fuzzy">模糊輸入與讀音容錯</a></li>
+      <li><a href="#update">更新</a></li>
+  </nav>
+      <nav class="footer-col" aria-labelledby="foot-use">
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-tech">
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-about">
+      </nav>
+=== site/home.js
+  var DEFAULT_NOTICE = "網頁預設對照表介面（54 句與即時預測／游標候選均經實機 VM 或真實核心實測，無編造候選；完整自由打字請安裝善解輸入法 v1.3.2）。";
+  var WASM_UNSUPPORTED_ENV_NOTICE = "此瀏覽器或預覽環境不支援 WebAssembly Web Worker，目前維持 54 句實測對照模式；完整體驗請安裝善解輸入法 v1.3.2。";
+  var WASM_FETCH_FAIL_NOTICE = "此預覽環境未掛載 WASM 模型檔，已維持 54 句實測對照模式；完整體驗請安裝善解輸入法 v1.3.2。";
+      freeHonestNotice.textContent = "偵測到自由輸入，正自動載入瀏覽器真引擎（WASM，約 19 MiB）… 載入完成後立即解碼。";
+      readout: "通語 SJ-LM-7-9.7M 整句解碼（v1.3.2）＋英文片段保留為 bug，游標下方僅顯示單排即時預測。"
+=== site/how.html
+<p class="sub">注音最常見的困擾，是打出了「同音的另一個字」。善解每按一個鍵，就在本機把整句重新解一次；停下來時，再用一個小模型看前文，從前幾名裡挑最通順的一句。這頁寫最新發佈的 v1.3.2 怎麼做、量到多少。</p>
+<p class="sub">v1.3.2 隨 App 內附七個檔（與 v1.2.0～v1.3.1 相同，檔案數和 v0.9.0～v1.1.0 相同；v0.9.0 把會意換成 SJ-SR-10-31M，v1.2.0 把連文換成無損精簡格式的 SJ-CX-3，內容與選字不變），設定的「關於」頁也列出它們。全部在本機執行。</p>
+<h3>開發與回歸用的集合（v1.3.2，2026-12-23）</h3>
+<thead><tr><th>半邊</th><th class="num">句數</th><th>設定</th><th class="num">v0.5.0</th><th class="num">v0.6.0</th><th class="num">v0.6.1</th><th class="num">v0.7.0</th><th class="num">v0.8.0</th><th class="num">v0.9.0</th><th class="num">v0.9.1</th><th class="num">v1.0.0</th><th class="num">v1.1.0</th><th class="num">v1.2.0</th><th class="num">v1.2.2</th><th class="num">v1.3.0</th><th class="num">v1.3.1</th><th class="num">v1.3.2</th></tr></thead>
+<h3>記憶體（v1.3.1，2026-12-21，macOS 真 App）</h3>
+<div class="table">
+<table>
+<thead><tr><th>版本</th><th class="num">打字中尖峰：RSS</th><th class="num">打字中尖峰：phys_footprint</th><th class="num">停手 100 秒後：RSS</th><th class="num">停手 100 秒後：phys_footprint</th></tr></thead>
+<tbody>
+<tr><td>v1.3.1（預設：記憶體優先）</td><td class="num">115.0／114.9 MiB</td><td class="num">58.1／57.2 MiB</td><td class="num">90.6／91.6 MiB</td><td class="num">46.0／43.8 MiB</td></tr>
+<tr><td>v1.3.1（開「速度優先」）</td><td class="num">312.8／320.0 MiB</td><td class="num">48.8／47.3 MiB</td><td class="num">204.6／200.8 MiB</td><td class="num">46.2／40.2 MiB</td></tr>
+<tr><td>v1.3.0（預設：記憶體優先，同場對照）</td><td class="num">115.5／123.1 MiB</td><td class="num">65.3／65.7 MiB</td><td class="num">91.1／80.3 MiB</td><td class="num">49.8／50.6 MiB</td></tr>
+<tr><td>v1.3.0（開「速度優先」，12-19 基準）</td><td class="num">323.8／322.6 MiB</td><td class="num">59.3／56.4 MiB</td><td class="num">201.4／204.1 MiB</td><td class="num">49.8／50.8 MiB</td></tr>
+<tr><td>v1.2.2（12-19 基準）</td><td class="num">325.8／325.0 MiB</td><td class="num">59.8／59.6 MiB</td><td class="num">302.1／314.9 MiB</td><td class="num">57.0／57.1 MiB</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">在 MacBook Pro（Apple M6）上的 macOS 虛擬機（tart，6 GB、macOS 26.6.2）裡，用各版原始碼建的開發版 App，在「文字編輯」打 5 句聊天句，量輸入法程序的整個 RSS（含映射進來的模型與詞庫檔頁）與活動監視器顯示的 <code>phys_footprint</code>：打字時每秒取樣取最大值，停手 100 秒後再量一次；每組兩趟、交錯量，表中兩個數字是兩趟。<code>ps</code> 回報的 RSS 只計留在未壓縮實體記憶體裡的頁，不含被 macOS 壓縮換出（<code>SWAPPED</code>）的頁，而 <code>phys_footprint</code> 同時計入私有髒頁與已壓縮頁；停手 100 秒時 v1.3.0 在 6 GB 虛擬機裡被系統壓縮了 14.5–25.7 MiB（所以同場兩趟停手 RSS 在 80.3–91.1 MiB 之間擺動），v1.3.1 只壓縮了 5.6–8.6 MiB，因此兩欄要一起看。「速度優先」把詞庫和模型檔一直留在記憶體裡，換來較快的回應；兩種模式選字結果相同。</p>
+
+<h3>記憶體（v1.3.0，2026-12-20，Windows）</h3>
+<div class="table">
+<table>
+<thead><tr><th>版本</th><th class="num">打字後：工作集</th><th class="num">打字後：私有</th><th class="num">停手 100 秒後：工作集</th><th class="num">停手 100 秒後：私有</th></tr></thead>
+<tbody>
+<tr><td>v1.3.0（預設：記憶體優先）</td><td class="num">26.5／26.3 MiB</td><td class="num">79.3／80.0 MiB</td><td class="num">1.8／0.3 MiB</td><td class="num">28.8／28.6 MiB</td></tr>
+<tr><td>v1.3.0（開「速度優先」）</td><td class="num">84.7／84.5 MiB</td><td class="num">70.2／69.8 MiB</td><td class="num">1.1／0.2 MiB</td><td class="num">29.4／29.0 MiB</td></tr>
+<tr><td>v1.2.2</td><td class="num">152.3／154.3 MiB</td><td class="num">75.6／75.7 MiB</td><td class="num">151.6／50.8 MiB</td><td class="num">75.5／75.5 MiB</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">在 Windows 11（x64）的 Hyper-V 虛擬機裡裝各版正式發佈的 MSI，在記事本打 5 句聊天句，量輸入法背景程式 <code>shanjie-host.exe</code>：打完第 5 句當下取一次，停手 100 秒後再取一次（單次快照，不是尖峰）。「工作集」是當下留在實體記憶體裡的頁，「私有」是程序私有的提交量。v1.3.0 閒置 60 秒後會把工作集交還系統，所以停手後的工作集只剩 1 MiB 上下，私有提交量仍約 29 MiB；v1.2.2 不會主動交還，停手後的工作集要看 Windows 有沒有修剪它，兩趟差很多。每版兩趟、交錯量，表中兩個數字是兩趟。</p>
+
+<h3>記憶體（v1.3.0，2026-12-20，Linux）</h3>
+<div class="table">
+<table>
+<thead><tr><th>版本</th><th class="num">打字中（中位數）</th><th class="num">停手後（中位數）</th></tr></thead>
+<tbody>
+<tr><td>v1.3.0（一律記憶體優先）</td><td class="num">48.1／47.6 MiB</td><td class="num">35.8／35.4 MiB</td></tr>
+<tr><td>v1.2.2 原始碼（Linux 版當時尚未發佈）</td><td class="num">176.5／176.6 MiB</td><td class="num">185.7／185.8 MiB</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">在 Ubuntu（x86_64）的 Hyper-V 虛擬機裡，用各版原始碼建置引擎，在獨立的 IBus 工作階段打 5 句聊天句，量引擎程序 <code>bopomola-engine</code> 的 RSS（含映射進來的模型與詞庫檔頁）：每秒取樣，打字中取整段的中位數，停手後取 100 秒中最後 30 秒的中位數；每版兩趟，表中兩個數字是兩趟。Linux 沒有「速度優先」開關。</p>
+
+<h3>記憶體（v1.3.0，2026-12-20，macOS 引擎、Apple M1 實機）</h3>
+<div class="table">
+<table>
+<thead><tr><th>版本</th><th class="num">打字後：RSS</th><th class="num">打字後：phys_footprint</th><th class="num">停手 100 秒後：RSS</th><th class="num">停手 100 秒後：phys_footprint</th></tr></thead>
+<tbody>
+<tr><td>v1.3.0（預設：記憶體優先）</td><td class="num">61.5／61.3／61.1 MiB</td><td class="num">54.5／54.4／54.2 MiB</td><td class="num">49.1／49.0／48.8 MiB</td><td class="num">42.1／42.0／41.8 MiB</td></tr>
+<tr><td>v1.2.2</td><td class="num">285.6／287.0／285.1 MiB</td><td class="num">47.8／49.2／47.3 MiB</td><td class="num">285.6／287.0／285.1 MiB</td><td class="num">47.8／49.2／47.3 MiB</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">在 AWS EC2 mac2（Apple M1、macOS 26.7.3）實機上，用 v1.3.0 與 v1.2.2 的核心建一支只載入引擎的量測程式（不含輸入法介面與系統框架，所以比上面真 App 的整個 RSS 小；也比下方在 Apple M6 上重播 302 句 <code>dev302</code> 的記憶體組成拆解少，兩者量測條件與句數不同），引擎照 App 的預設設定建立（預設 4 詞包、聊天設定、會意標準、預測列），載入正式版 App 內附的資料檔，逐鍵打 5 句聊天句、每鍵套用會意；打完第 5 句當下取一次，停手 100 秒後再取一次（v1.3.0 照 App 在停手 60 秒時釋放暫存，v1.2.2 沒有這一步）。每版三趟、交錯量，表中三個數字是三趟。v1.2.2 把模型與詞庫檔映射進記憶體，這些頁算進 RSS、不算進 <code>phys_footprint</code>，所以打字後 v1.3.0 的 <code>phys_footprint</code> 反而比 v1.2.2 高幾 MiB；兩欄要一起看。</p>
+
+<h3>速度</h3>
+<p>每鍵速度改用更貼近實際打字的量法（按鍵到字出現、按鍵到畫面不再變），各版本重新量測中，量完補在這裡。</p>
+
+<h3 id="memory">記憶體組成（v1.3.1）</h3>
+<p>v1.3.1 預設<strong>記憶體優先</strong>：模型與詞庫檔不再用 <code>mmap</code> 映射進記憶體，用到哪一段才讀那一段，所以引擎的映射檔常駐是 <strong>0 MiB</strong>，行程 RSS 和 macOS 活動監視器顯示的「記憶體」（<code>phys_footprint</code>）相近（這次量到 71.5 對 64.7 MiB）。上面那張 macOS 真 App 表是整個 App（另含介面與系統框架），M1 實機表則是 v1.3.0 只打 5 句；下圖與下表是 v1.3.1 引擎在本機 Apple M6 載入預設 4 詞包與會意、以聊天設定重播 302 句 <code>dev302</code> 後，依載入順序量到的 <code>phys_footprint</code> 增量（合計 <strong>64.7 MiB</strong>；同條件下 v1.3.0 為 71.6 MiB；作為對照，同一支量測程式在 v1.2.0 時期以 <code>vmmap</code> 量的常駐頁合計為 262.0 MiB，其中 175.0 MiB 是映射進來的模型與詞庫檔，不是 <code>phys_footprint</code>）。設定裡的「速度優先」會讓檔案在引擎存在期間一直映射著，用的記憶體較多。</p>
+
+<figure class="mem-chart-card" aria-label="善解 v1.3.1 引擎記憶體組成比例圖">
+  <div class="mem-bar-group">
+    <div class="mem-bar-head">
+      <span class="mem-bar-title">依載入順序（<code>phys_footprint</code> 增量）</span>
+      <span class="mem-bar-total">合計 64.7 MiB（聊天設定、預設 4 詞包＋會意重排實測）</span>
+    </div>
+    <div class="mem-bar" role="img" aria-label="程序基線 1.7 MiB（2.7%）、建引擎與詞包 12.5 MiB（19.3%）、語言模型 28.3 MiB（43.8%）、會意 0.3 MiB（0.4%）、打字之後 21.9 MiB（33.9%）">
+      <div class="mem-seg mem-seg-sr mem-w-base" title="程序基線：1.7 MiB（2.7%）"></div>
+      <div class="mem-seg mem-seg-lex mem-w-lex" title="建引擎與詞包：12.5 MiB（19.3%）">19%</div>
+      <div class="mem-seg mem-seg-bi mem-w-bi" title="語言模型：28.3 MiB（43.8%）">44%</div>
+      <div class="mem-seg mem-seg-mmap mem-w-tl" title="會意：0.3 MiB（0.4%）"></div>
+      <div class="mem-seg mem-seg-priv mem-w-priv" title="打字之後：21.9 MiB（33.9%）">34%</div>
+    </div>
+    <ul class="mem-legend">
+      <li><span class="sw mem-seg-sr"></span><span>程序基線：<strong>1.7 MiB</strong>（2.7%）</span></li>
+      <li><span class="sw mem-seg-lex"></span><span>建引擎與預設 4 詞包：<strong>12.5 MiB</strong>（19.3%）</span></li>
+      <li><span class="sw mem-seg-bi"></span><span>語言模型、預測索引與讀音表：<strong>28.3 MiB</strong>（43.8%）</span></li>
+      <li><span class="sw mem-seg-mmap"></span><span>會意小模型（權重不常駐）：<strong>0.3 MiB</strong>（0.4%）</span></li>
+      <li><span class="sw mem-seg-priv"></span><span>打字之後多出來的記憶體：<strong>21.9 MiB</strong>（33.9%）</span></li>
+    </ul>
+  </div>
+</figure>
+
+<div class="table">
+<table>
+<thead><tr><th>階段</th><th>包含項目</th><th class="num">增加（MiB）</th><th class="num">佔比</th></tr></thead>
+<tbody>
+<tr><td>程序基線</td><td>建引擎之前</td><td class="num">1.7</td><td class="num">2.7%</td></tr>
+<tr><td>建引擎與詞包</td><td>建立引擎並載入預設 4 詞包（不載詞包時 2.6，v1.3.0 為 9.0）</td><td class="num">12.5</td><td class="num">19.3%</td></tr>
+<tr><td>語言模型</td><td>載入二元與三元語言模型、詞類與平滑表，並載入預測索引、建立讀音表</td><td class="num">28.3</td><td class="num">43.8%</td></tr>
+<tr><td>會意</td><td>載入會意小模型（權重不常駐，推論時才讀）；之後載入口語表與套用設定時中位數沒有再增加</td><td class="num">0.3</td><td class="num">0.4%</td></tr>
+<tr><td>打字之後</td><td>重播 <code>dev302</code>（302 句、8,336 鍵）並每列重排之後多出來的記憶體</td><td class="num">21.9</td><td class="num">33.9%</td></tr>
+<tr><td><strong>合計</strong></td><td>三輪 64.3–64.9；書面設定 63.9；不載詞包 57.2；映射檔常駐 0</td><td class="num"><strong>64.7</strong></td><td class="num">100%</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">量測方法：取 v1.3.1 App 內附的資料檔，以同版核心在本機 Apple M6（macOS 27.2.1）建立引擎（預設的記憶體優先），載入預設 4 詞包與會意小模型、以聊天設定、預測列關閉重播 <code>dev302</code> 並在每列打完後執行會意重排；每個載入階段之後以 <code>proc_pid_rusage</code> 讀 <code>phys_footprint</code>，重播完再以 <code>vmmap -wide</code> 確認沒有映射的模型或詞庫檔。三輪取累積中位數差（會意精確值 0.25 MiB 四捨五入至 0.3 MiB；各列佔比因四捨五入至小數一位而略異於 100%）；聊天預設三輪 64.3–64.9 MiB，書面設定三輪 62.5–64.7 MiB（中位 63.9 MiB），不載詞包三輪 56.3–58.9 MiB（中位 57.2 MiB）。這和 v1.3.0、v1.2.0 用的是同一支量測程式與同一台機器。</p>
+=== site/index.html
+<meta name="description" content="善解輸入法（BopoMola，原名 shanjie）是免費開源（Apache-2.0）的繁體注音、雙拼與漢語拼音輸入法，支援 macOS 14 以上（Apple 晶片）、Windows 10 22H2／11（x64、ARM64，皆支援 32 位元程式）與 Linux（Ubuntu／Debian、Fedora、Arch Linux，IBus 與 fcitx5）。看游標前文整句解碼，停頓時本機小模型重排前 8 名；除了檢查更新不連網。">
+<meta property="og:description" content="善解輸入法（BopoMola，原名 shanjie）：免費開源繁體輸入法，支援注音、雙拼與漢語拼音，看游標前文整句解碼與本機小模型重排。支援 macOS 14 以上（Apple 晶片）、Windows 10 22H2／11（x64、ARM64）與 Linux（Ubuntu／Debian、Fedora、Arch Linux）。">
+<meta name="twitter:description" content="善解輸入法（BopoMola，原名 shanjie）：免費開源繁體輸入法，支援注音、雙拼與漢語拼音，看游標前文整句解碼與本機小模型重排。支援 macOS 14 以上（Apple 晶片）、Windows 10 22H2／11（x64、ARM64）與 Linux（Ubuntu／Debian、Fedora、Arch Linux）。">
+      "operatingSystem": "macOS 14 以上（Apple 晶片）、Windows 10 22H2、Windows 11（x64、ARM64）、Linux（Ubuntu／Debian、Fedora、Arch Linux）",
+      "softwareVersion": "1.3.2",
+              <span>下載 v1.3.2</span>
+          <span class="platform-req">macOS 14 以上 · Apple 晶片</span>
+          <span class="platform-req">Windows 10 22H2／11 · x64、ARM64（支援 32 位元程式）</span>
+          <span class="platform-req">Ubuntu／Debian、Fedora、Arch Linux · IBus 與 fcitx5</span>
+              <span class="engine-stage-ver">BopoMola 1.3.2</span>
+          <p class="section-sub">錯一個字整句就算錯；正確率為 v1.3.2 出貨設定實測，macOS 記憶體為 v1.3.1 真 App 實測（「她／他」「臺／台」寫法視為相同）。</p>
+        <a class="section-more" href="/how#measure">v1.3.2 · 查看量測方法 →</a>
+          <div class="bench-val">約 115 MiB</div>
+          <p class="bench-cond">v1.3.1 預設輸入法程序整體 RSS（<code>phys_footprint</code> 尖峰 58.1／57.2 MiB；停手 100 秒後 RSS 90.6／91.6、<code>phys_footprint</code> 46.0／43.8 MiB）</p>
+          <p class="bench-details-notes">保留集口語半邊自 v1.2.0 起換用新的一份，新聞半邊於 v1.3.1 用滿 8 次後自 v1.3.2 起換用新的一份（v1.3.1 在新份亦為 138／150，換份前後不跨份比），v1.3.1 → v1.3.2 兩個半邊皆為改對 0 句、改壞 0 句（v1.3.0 → v1.3.1 與 v1.2.2 → v1.3.0 亦同）。記憶體於 MacBook Pro 上的 macOS 虛擬機實打 5 句、每版兩趟量得：v1.3.1 預設打字中尖峰 RSS 115.0／114.9 MiB（<code>phys_footprint</code> 58.1／57.2 MiB）、停手 100 秒後 RSS 90.6／91.6 MiB（<code>phys_footprint</code> 46.0／43.8 MiB）；同場 v1.3.0 預設打字中 115.5／123.1 MiB（<code>phys_footprint</code> 65.3／65.7 MiB）、停手後 91.1／80.3 MiB（<code>phys_footprint</code> 49.8／50.6 MiB）；v1.2.2 基準打字中 325.8／325.0 MiB（<code>phys_footprint</code> 59.8／59.6 MiB）、停手後 302.1／314.9 MiB（<code>phys_footprint</code> 57.0／57.1 MiB）。</p>
+                <p class="recent-summary">新增雙拼與漢語拼音排列、支援 macOS 14 與 Windows 32 位元程式、醫學與法律詞包、連文無損精簡格式省約 83 MiB。</p>
+          <a class="btn btn-primary" href="/install">下載 v1.3.2</a>
+=== site/install.html
+<meta name="description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（pacman）官方簽章套件庫。">
+<meta property="og:description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（pacman）官方簽章套件庫。">
+<meta name="twitter:description" content="下載善解免費開源繁體輸入法（注音、雙拼、漢語拼音）。Mac 版通過 Apple 公證並支援 Apple 晶片與 macOS 14 以上；Windows 10 22H2／11 提供具 Authenticode 數位簽章的 x64 與 ARM64 安裝檔與 MSI；Linux 版提供 Ubuntu／Debian（APT）、Fedora（DNF）與 Arch Linux（pacman）官方簽章套件庫。">
+    <a href="#linux" data-platform="linux">Linux <span class="platform-sub">Ubuntu／Debian／Fedora／Arch</span></a>
+          <li><a href="#linux-apt" data-platform-group="linux">Ubuntu／Debian（APT）</a></li>
+          <li><a href="#linux-dnf" data-platform-group="linux">Fedora 44／45（DNF）</a></li>
+        <span>macOS 14（Sonoma）以上 · Apple 晶片</span>
+      <h2 id="windows">Windows 版（Windows 10 22H2／11）</h2>
+      <p>需要 Windows 10 22H2 或 Windows 11 的 64 位元版本（x64 或 ARM64，不支援 32 位元 Windows 作業系統）。安裝要系統管理員授權，裝好後這台電腦的所有使用者都能用；UAC（使用者帳戶控制）不能關掉。</p>
+      <h2 id="linux">Linux 版（Ubuntu／Debian／Fedora／Arch Linux）</h2>
+        <span>Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora 44／45、Arch Linux（<code>x86_64</code> 與 <code>arm64</code>／<code>aarch64</code>）· IBus（GNOME）與 fcitx5（KDE Plasma 等）</span>
+      <h3 id="linux-apt">Ubuntu／Debian（官方 APT 套件庫）</h3>
+      <h3 id="linux-dnf">Fedora 44／45（官方 DNF 套件庫）</h3>
+=== site/licenses.html
+<p class="sub">善解的程式碼、詞庫、詞包與模型各自的來源與授權。隨 App 內附的部分，署名與授權全文也在 App 裡；原始碼在 <a href="https://github.com/Nanako0129/BopoMola">github.com/Nanako0129/BopoMola</a> 。這頁描述最新發佈的 v1.3.2。</p>
+=== site/privacy.html
+<p class="sub">輸入法看得到你打的每一個字。這頁寫善解（v1.3.2）連不連網、記下什麼、放在哪裡、怎麼刪。</p>
+=== site/start.html
+  <p class="sub">剛裝好善解（v1.3.2）不知道從哪開始調？這頁用 5 分鐘帶你走完第一次啟用、基本打字、中英混打設定與最常改的幾個開關，適用 macOS 與 Windows（Linux 首次啟用見<a href="/install#linux">安裝頁 Linux 版</a>）。完整規則見<a href="/guide">使用說明</a>。</p>
+=== site/try.html
+                <p class="honest-notice" id="free-honest-notice">網頁預設對照表介面（54 句已全數經實機 VM 或真實核心 2ff55dcc 實測驗證；完整自由打字請啟用 WASM 或安裝善解輸入法 v1.3.2）。</p>
+              <p class="wasm-memory-note" id="wasm-memory-note">桌機打例句表外句子將自動啟用 WASM（約 19 MiB 先開打＋13 MiB 語意校正，佔用約 300 MiB 記憶體；按鍵不出本機）</p>
+          <p>支援 macOS 14+（Apple 晶片）、Windows 10 22H2／11（x64、ARM64）與 Linux（Ubuntu／Debian、Fedora、Arch Linux）・Apache-2.0 開源・除了檢查更新不連網。</p>
+          <a class="btn btn-primary" href="/install">下載 v1.3.2</a>
+=== site/updates.html
+    <nav id="site-links" class="site-nav-links" aria-label="主要導覽">
+    </nav>
+  <nav aria-label="本頁目錄（行動版）">
+      <li><a href="#unreleased">已合併、還沒發版</a></li>
+      <li><a href="#known-issues">目前的已知問題</a></li>
+      <li><a href="#releases">發佈的版本</a></li>
+      <li><a href="#v1.3.2">v1.3.2</a></li>
+      <li><a href="#v1.3.1">v1.3.1</a></li>
+      <li><a href="#v1.3.0">v1.3.0</a></li>
+      <li><a href="#v1.2.2">v1.2.2</a></li>
+      <li><a href="#v1.2.1">v1.2.1</a></li>
+      <li><a href="#v1.2.0">v1.2.0</a></li>
+      <li><a href="#v1.1.0">v1.1.0</a></li>
+      <li><a href="#v1.0.0">v1.0.0</a></li>
+      <li><a href="#v0.9.1">v0.9.1／v0.9.0</a></li>
+      <li><a href="#v0.8.0">v0.8.0</a></li>
+      <li><a href="#v0.7.0">v0.7.0</a></li>
+      <li><a href="#v0.6.1">v0.6.1／v0.6.0</a></li>
+      <li><a href="#v0.5.0">v0.5.0</a></li>
+      <li><a href="#older">更早的版本</a></li>
+  </nav>
+<p class="note">目前沒有；剛發佈 <a href="#v1.3.2">v1.3.2</a>。</p>
+<article id="v1.3.2">
+<article id="v1.3.1">
+<article id="v1.3.0">
+<article id="v1.2.2">
+<article id="v1.2.1">
+<article id="v1.2.0">
+<article id="v1.1.0">
+<article id="v1.0.0">
+<article id="v0.9.1">
+<article id="v0.9.0">
+<article id="v0.8.0">
+<article id="v0.7.0">
+<article id="v0.6.1">
+<article id="v0.6.0">
+<article id="v0.5.0">
+  <nav aria-label="本頁目錄" data-toc-spy>
+      <li><a href="#unreleased" aria-current="location">已合併、還沒發版</a></li>
+      <li><a href="#known-issues">目前的已知問題</a></li>
+      <li><a href="#releases">發佈的版本</a></li>
+      <li><a href="#v1.3.2">v1.3.2（2026-12-23）</a></li>
+      <li><a href="#v1.3.1">v1.3.1（2026-12-21）</a></li>
+      <li><a href="#v1.3.0">v1.3.0（2026-12-19）</a></li>
+      <li><a href="#v1.2.2">v1.2.2（2026-12-13）</a></li>
+      <li><a href="#v1.2.1">v1.2.1（2026-12-13）</a></li>
+      <li><a href="#v1.2.0">v1.2.0（2026-12-13）</a></li>
+      <li><a href="#v1.1.0">v1.1.0（2026-12-07）</a></li>
+      <li><a href="#v1.0.0">v1.0.0（2026-12-06）</a></li>
+      <li><a href="#v0.9.1">v0.9.1／v0.9.0</a></li>
+      <li><a href="#v0.8.0">v0.8.0</a></li>
+      <li><a href="#v0.7.0">v0.7.0</a></li>
+      <li><a href="#v0.6.1">v0.6.1／v0.6.0</a></li>
+      <li><a href="#v0.5.0">v0.5.0</a></li>
+      <li><a href="#older">更早的版本</a></li>
+  </nav>
+      <nav class="footer-col" aria-labelledby="foot-use">
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-tech">
+      </nav>
+      <nav class="footer-col" aria-labelledby="foot-about">
+      </nav>
+=== site/wasm/shanjie-wasm-adapter.js
+          label: '載入瀏覽器引擎中（Stage 1：約 19 MiB）…',

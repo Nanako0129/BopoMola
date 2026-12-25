@@ -47,6 +47,8 @@
 
 - **給其他輸入法用的辭典（`vchewing-dict-N`）**：從善解資料轉出的唯音輸入法辭典（`VanguardFactoryDict4Typing.txtMap`），只放這個檔、它的 `.sha256` 與 `NOTICE.txt`（`docs/releases/<tag>.NOTICE.txt`），不放唯音自己的配套檔。說明檔同樣先進 main、不標 Latest；上傳前後都用說明檔裡寫的 SHA-256 核對，做法同上面「換檔時建 Release」那段的暫存資料夾。
 
+- **README 與網站的版本、記憶體與平台**：改完跑 `python3 tools/check_doc_facts.py`，會列出還沒跟著改的地方（CI 每個 PR 也跑；規格：`docs/spec/release-and-ci.md` §6）。
+
 - **網站連結**：輸入法版本（`v*`）的說明最後一行是「安裝與使用說明：https://bopomola.dev/ 」（網址後面留一個空格，免得全形標點黏進連結）。已發的舊版說明不回頭改。
 
 ## Sparkle 自動更新（v0.4.7 起）
