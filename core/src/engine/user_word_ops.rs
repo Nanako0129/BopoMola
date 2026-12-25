@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::user_store::{Added, Refused, Why};
-use crate::user_words::{check, same_sound, stored_form, User, UserWords};
+use crate::user_words::{check, same_sound, stored_form, User, UserWords, WORD_MIN};
 
 /// One word of the list. R2: text of the user, no `Debug`.
 pub struct UserWordItem {
@@ -205,6 +205,24 @@ impl Engine {
     /// Whether the user added the word, and it is read now.
     pub(super) fn is_user_word(&self, reading: &[String], word: &str) -> bool {
         self.read_user().is_some_and(|u| u.words.is_used(reading, word))
+    }
+
+    /// docs/spec/prediction.md §5: the words of the user over the typed syllables go into a prediction row that a window opens with. The row
+    /// itself never lists them, and its items stand before everything else in the window, so they could be pages away. What was learned stays in
+    /// front; behind that a word goes before the first item that starts no earlier than it. The word added last comes first.
+    pub(super) fn user_words_into_row(&self, rows: &mut Vec<Pred>, longest: usize) {
+        let Some(user) = self.read_user().filter(|_| !rows.is_empty()) else { return };
+        for l in (WORD_MIN..=user.words.max_len().min(longest).min(self.cursor)).rev() {
+            let start = self.cursor - l;
+            let key = &self.syls[start..self.cursor];
+            let own: Vec<&str> = user.words.words(key).filter(|w| !rows.iter().any(|p| p.weight > 0.0 && p.word == *w)).collect();
+            // The same text as a word that starts later would put more behind what was typed.
+            rows.retain(|p| p.reading.len() != l || !own.contains(&p.word.as_str()));
+            let at = rows.iter().position(|p| p.weight <= 0.0 && p.start >= start).unwrap_or(rows.len());
+            // Picked, it is a candidate like the lexicon's (`choose`), which does not read the key.
+            let item = |w: &str| Pred { word: w.to_string(), reading: key.to_vec(), start, key: String::new(), weight: 0.0, from_next: false };
+            rows.splice(at..at, own.into_iter().map(item));
+        }
     }
 
     /// `UserWords::concerns`, for the words that are read now.

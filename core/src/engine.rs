@@ -12961,8 +12961,8 @@ impl Engine {
         }
     }
 
-    /// docs/spec/prediction.md §5: the window's list: the row's items in their order, then (without an unfinished
-    /// syllable, which has no lexicon candidates) the lexicon's entries for the syllables before the cursor, longest
+    /// docs/spec/prediction.md §5: the window's list: the row's items in their order (with the user's words put among them), then (without an
+    /// unfinished syllable, which has no lexicon candidates) the lexicon's entries for the syllables before the cursor, longest
     /// first, minus the words already listed.
     fn window_list_for(&self, rows: Vec<Pred>, anchor_start: Option<usize>, max_l_cap: Option<usize>) -> (Vec<(String, usize)>, HashMap<usize, Vec<String>>, Vec<Pred>, Option<(String, usize)>) {
         // docs/spec/english-mixed.md §5.7: the mixed word is the first item of the list; the window then carries no row items (they are
@@ -12971,16 +12971,19 @@ impl Engine {
         // docs/spec/english-mixed.md §4.3: the English word a split took apart follows it (or is first), told apart like the mixed word.
         let whole = self.whole_item();
         let mut rows = if mixed.is_some() || whole.is_some() { Vec::new() } else { rows };
+        let unfinished = self.pend.iter().any(Option::is_some);
+        let max_cap = max_l_cap.unwrap_or(usize::MAX).min(self.avail_for(anchor_start));
+        if !unfinished && anchor_start.is_none() {
+            self.user_words_into_row(&mut rows, max_cap);
+        }
         let mut seen: HashSet<String> = rows.iter().map(|p| p.word.clone()).collect();
         let mut list: Vec<(String, usize)> = rows.iter().map(|p| (p.word.clone(), p.reading.len())).collect();
         list.extend(mixed.clone());
         list.extend(whole);
-        if self.pend.iter().any(Option::is_some) {
+        if unfinished {
             self.variant_move_for(&mut list, &mut rows, anchor_start);
             return (list, HashMap::new(), rows, None);
         }
-        let avail = self.avail_for(anchor_start);
-        let max_cap = max_l_cap.unwrap_or(usize::MAX).min(avail);
         let learner = self.read_learner();
         let today = if learner.is_some_and(Learner::has_new_words) { self.today() } else { 0 };
         let user = self.read_user().map(|u| u.words);

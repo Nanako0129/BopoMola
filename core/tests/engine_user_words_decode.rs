@@ -1231,13 +1231,13 @@ fn a_window_from_before_brings_nothing_back() {
 
 #[test]
 fn window_lists_user_words_first_and_once() {
-    let text = format!("{LEX}ㄒㄧㄣ-ㄓㄨㄥ 心中 -3.0\nㄒㄧㄣ-ㄓㄨㄥ 薪中 -6.0\n");
+    let text = format!("{LEX}ㄒㄧㄣ-ㄓㄨㄥ 心中 -3.0\nㄒㄧㄣ-ㄓㄨㄥ 薪中 -6.0\nㄩㄝˋ-ㄒㄧㄣ-ㄓㄨㄥ 月薪中 -9.0\n");
     let mut e = tiny(&text, &dir());
     e.user_word_add(R, W).unwrap();
     e.user_word_add("ㄒㄧㄣ ㄓㄨㄥ", "薪中").unwrap();
     e.user_word_add("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "閱心中").unwrap();
     shown(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ");
-    assert_eq!(listed(&mut e), ["閱心中", "薪中", "心中", "中"], "longest first, then the user's");
+    assert_eq!(listed(&mut e), ["閱心中", "月薪中", "薪中", "心中", "中"], "longest first, then the user's");
     // ⌘⌫ reaches it there.
     let o = e.key(k(KeyKind::Space)).unwrap();
     assert_eq!(o.candidates[o.selected.unwrap()], "閱心中");
@@ -1256,8 +1256,183 @@ fn the_variant_order_does_not_move_a_user_word() {
     let list = listed(&mut e);
     assert_eq!(list[..2], ["月薪", W], "premise: moved");
     e.user_word_add(R, W).unwrap();
-    assert_eq!(shown(&mut e, "", R), W);
-    assert_eq!(listed(&mut e)[..2], [W, "月薪"]);
+    for row in [false, true] {
+        e.set_prediction(row).unwrap();
+        assert_eq!(shown(&mut e, "", R), W);
+        assert_eq!(listed(&mut e)[..2], [W, "月薪"]);
+    }
+}
+
+/// `LEX` with words that go on from `R`, and one more that is `R`.
+fn with_a_row() -> String {
+    format!("{LEX}ㄓㄨㄥ 鐘 -4.0\nㄩㄝˋ-ㄒㄧㄣ 月心 -5.6\nㄩㄝˋ-ㄒㄧㄣ-ㄓㄨㄥ 月薪中 -5.0\nㄒㄧㄣ-ㄓㄨㄥ 心中 -3.0\nㄒㄧㄣ-ㄒㄧㄣ 心心 -5.0\n")
+}
+/// The row of `reading` as it stands while typing, then the whole window over it, which is open at the end.
+fn row_and_window(e: &mut Engine, reading: &str) -> (Vec<String>, Vec<String>) {
+    e.set_prediction(true).unwrap();
+    e.reset(ResetMode::Discard);
+    e.set_left_context("");
+    let row = type_syls(e, reading).candidates;
+    let window = listed(e);
+    e.reset(ResetMode::Discard);
+    type_syls(e, reading);
+    e.key(k(KeyKind::Down)).unwrap();
+    (row, window)
+}
+
+/// The window opens with the items of the prediction row, which does not list the words of the user: they go among those items, longer ones first and
+/// each before the first item that starts no earlier.
+#[test]
+fn over_a_row_the_window_has_the_words_of_the_user_on_top() {
+    let mut e = tiny(&with_a_row(), &dir());
+    let three = "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ";
+    for (r, w) in [(R, W), (R, "閱薪"), (three, "鐘月心")] {
+        e.user_word_add(r, w).unwrap();
+    }
+    let (row, window) = row_and_window(&mut e, R);
+    assert_eq!(row, ["月薪中", "月薪", "月心", "心中", "心", "心心"], "what is on the screen while typing has none of them");
+    assert_eq!(window, ["閱薪", W, "月薪中", "月薪", "月心", "心中", "心", "心心", "薪"]);
+    let (row, window) = row_and_window(&mut e, three);
+    assert_eq!(row, ["月薪中", "月薪", "心中", "薪", "心心"]);
+    assert_eq!(window, ["鐘月心", "閱薪", W, "月薪中", "月薪", "心中", "薪", "心心", "月心", "心"]);
+    // A syllable that is not finished has no words: the row alone, as ever.
+    let (row, window) = row_and_window(&mut e, R);
+    assert_eq!(window.len(), row.len() + 3);
+    e.reset(ResetMode::Discard);
+    type_syls(&mut e, R);
+    let row = e.key(Key::ch(L.key_of_symbol('ㄓ').unwrap(), 0)).unwrap().candidates;
+    let window = e.key(k(KeyKind::Down)).unwrap();
+    assert_eq!((window.candidates.len(), &window.candidates), (window.total as usize, &row));
+    assert!(row.contains(&"月薪中".to_string()) && row.iter().all(|x| x != W && x != "閱薪"), "{row:?}");
+}
+
+/// With the real words, where the row can fill the first page.
+#[test]
+fn over_a_row_a_word_of_the_user_is_on_the_first_page() {
+    let mut full = 0;
+    for (r, w) in [(R, W), ("ㄓㄨㄥ ㄍㄨㄛˊ", "忠國"), ("ㄕˋ ㄐㄧㄝˋ", "士介"), ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ", "王曉茗"), ("ㄍㄨㄥ ㄙ", "宮司")] {
+        for (scheme, vertical, space) in [(0, false, false), (0, true, false), (0, false, true), (2, false, false), (2, true, false)] {
+            for before in ["", "ㄨㄛˇ ㄉㄜ˙ "] {
+                let what = format!("{w}, {scheme}, {vertical}, {space}, {before}");
+                let mut e = real_engine(&dir());
+                e.set_prediction(true).unwrap();
+                e.set_key_scheme(scheme).unwrap();
+                e.set_candidate_vertical(vertical).unwrap();
+                e.user_word_add(r, w).unwrap();
+                let typed = type_syls(&mut e, &format!("{before}{r}"));
+                let row = typed.candidates;
+                assert!(!row.is_empty() && !row.contains(&w.to_string()), "{what}: {row:?}");
+                full += usize::from(row.len() == PAGE_SIZE);
+                let o = e.key(k(if space { KeyKind::Space } else { KeyKind::Down })).unwrap();
+                assert_eq!((o.candidates[0].as_str(), o.selected), (w, Some(0)), "{what}");
+                assert_eq!(o.candidates[1..], row[..o.candidates.len() - 1], "{what}: and the row behind it");
+                let o = e.key(Key::ch('1', 0)).unwrap();
+                assert!(o.preedit.ends_with(w), "{what}: {}", o.preedit);
+                e.key(k(KeyKind::Enter)).unwrap();
+                let taught = e.learner().records().iter().any(|x| x.word == w);
+                assert!(taught || typed.preedit.ends_with(w), "{what}: a pick like any other");
+            }
+        }
+    }
+    assert!(full > 20, "{full}");
+    // The second habit opens on the syllable at the cursor and without the row.
+    let mut e = real_engine(&dir());
+    e.set_prediction(true).unwrap();
+    e.set_key_scheme(1).unwrap();
+    e.user_word_add("ㄓㄨㄥ ㄍㄨㄛˊ", "忠國").unwrap();
+    type_syls(&mut e, "ㄓㄨㄥ ㄍㄨㄛˊ");
+    e.key(k(KeyKind::Home)).unwrap();
+    let o = e.key(k(KeyKind::Down)).unwrap();
+    assert_eq!(o.candidates[..2], ["中國", "忠國"], "what is shown, then the user's");
+}
+
+/// What was picked here before comes first, then the words of the user.
+#[test]
+fn over_a_row_what_was_learned_stays_first() {
+    let mut e = tiny(&with_a_row(), &dir());
+    e.user_word_add(R, W).unwrap();
+    e.user_word_add(R, "閱薪").unwrap();
+    teach(&mut e, "", R, "月心");
+    teach(&mut e, "", R, W);
+    let (row, window) = row_and_window(&mut e, R);
+    assert_eq!(row[..2], ["月心", "月薪中"]);
+    assert_eq!(window[..4], ["月心", "閱薪", W, "月薪中"]);
+    // Also when it is itself one of them, and not the newest.
+    let d = dir();
+    write_learned(&d, &[(R, "月薪"), (R, "月心")]);
+    let mut e = tiny(&with_a_row(), &d);
+    e.user_word_add(R, "月心").unwrap();
+    e.user_word_add(R, "閱薪").unwrap();
+    e.set_prediction(true).unwrap();
+    e.set_left_context("我們");
+    let o = type_syls(&mut e, R);
+    assert_eq!((o.preedit.as_str(), o.candidates[0].as_str()), ("月薪", "月心"), "premise: learned, and not what is shown");
+    let window = listed(&mut e);
+    assert_eq!(window[..2], ["月心", "閱薪"]);
+    assert_eq!(window.iter().filter(|w| *w == "月心").count(), 1);
+}
+
+/// The same text can also be how a syllable goes on: there is one item, and it is the word for what was typed.
+#[test]
+fn over_a_row_a_word_is_listed_once() {
+    let twice = "ㄒㄧㄣ ㄒㄧㄣ";
+    let mut e = tiny(&with_a_row().replace("心心 -5.0", "心心 -9.0"), &dir());
+    let (row, _) = row_and_window(&mut e, twice);
+    assert!(row.contains(&"心心".to_string()), "premise: {row:?}");
+    e.user_word_add(twice, "心心").unwrap();
+    let (_, window) = row_and_window(&mut e, twice);
+    assert_eq!(window.iter().filter(|w| *w == "心心").count(), 1, "{window:?}");
+    assert_eq!(window[0], "心心");
+    assert_eq!(e.key(Key::ch('1', 0)).unwrap().preedit, "心心");
+}
+
+/// ⌘⌫ makes the window again.
+#[test]
+fn over_a_row_forgetting_keeps_the_other_words_on_top() {
+    let mut e = tiny(&with_a_row(), &dir());
+    e.user_word_add(R, W).unwrap();
+    e.user_word_add(R, "閱薪").unwrap();
+    row_and_window(&mut e, R);
+    e.key(k(KeyKind::Right)).unwrap();
+    let o = e.key(k(KeyKind::Right)).unwrap();
+    assert_eq!(o.candidates[o.selected.unwrap()], "月薪中");
+    let o = e.key(FORGET).unwrap();
+    assert_eq!(o.candidates[..3], ["閱薪", W, "月薪"], "the item of the row went");
+    let o = e.key(FORGET).unwrap();
+    assert_eq!((o.preedit.as_str(), &o.candidates[..2]), (W, &[W.to_string(), "月薪中".to_string()][..]));
+    let o = e.key(FORGET).unwrap();
+    assert_eq!(o.preedit, "月薪");
+    assert!(!o.candidates.iter().any(|w| w == W || w == "閱薪") && e.user_words_page(0, 9).total == 0, "{:?}", o.candidates);
+}
+
+/// The items that belong to the end of the window stay there: the case of a short English word, and the digits a syllable was typed with.
+#[test]
+fn over_a_row_the_last_items_stay_last() {
+    for (r, w, tail) in [("ㄨㄛˇ ㄇㄛ", "我摸", &["ai", "AI"][..]), ("ㄨㄛˇ ㄓㄢˋ", "我站", &["504"][..])] {
+        let mut e = real_engine(&dir());
+        e.set_prediction(true).unwrap();
+        e.set_english(true).unwrap();
+        e.set_digit_table(Some(load_digit_table(&real().lex, &root().join("data/lexicon")).unwrap()));
+        let without = {
+            type_syls(&mut e, r);
+            listed(&mut e)
+        };
+        e.user_word_add(r, w).unwrap();
+        e.reset(ResetMode::Discard);
+        type_syls(&mut e, r);
+        let with = listed(&mut e);
+        assert_eq!((with[0].as_str(), &with[1..]), (w, &without[..]), "{w}");
+        assert!(with[with.len() - tail.len()..] == *tail, "{w}: {:?}", with.last());
+        e.reset(ResetMode::Discard);
+        type_syls(&mut e, r);
+        e.key(k(KeyKind::Down)).unwrap();
+        let mut o = e.key(FORGET).unwrap();
+        assert_eq!(o.total as usize, without.len(), "{w}: made again");
+        for _ in 1..o.total {
+            o = e.key(k(KeyKind::Right)).unwrap();
+        }
+        assert!(o.candidates.ends_with(&tail.iter().map(|t| t.to_string()).collect::<Vec<_>>()), "{w}: {:?}", o.candidates);
+    }
 }
 
 #[test]
