@@ -637,7 +637,7 @@ PKGBUILD_EOF
       case "$fmt" in
         deb) dpkg-deb -f "$f" Package ;;
         rpm) rpm -qp --qf '%{NAME}\n' "$f" ;;
-        pkg) bsdtar -xOf "$f" .PKGINFO | awk -F' = ' '$1 == "pkgname" {print $2; exit}' ;;
+        pkg) bsdtar -xOf "$f" .PKGINFO | awk -F' = ' '$1 == "pkgname" && !n++ {print $2}' ;;
       esac
     done | LC_ALL=C sort
   )"
@@ -985,8 +985,8 @@ check() {
       name="$(rpm -qp --qf '%{NAME}' "$pkg")"
       want_owner="root/root" ;;
     pkg)
-      name="$(bsdtar -xOf "$pkg" .PKGINFO | awk -F' = ' '$1 == "pkgname" {print $2; exit}')"
-      pkgarch="$(bsdtar -xOf "$pkg" .PKGINFO | awk -F' = ' '$1 == "arch" {print $2; exit}')"
+      name="$(bsdtar -xOf "$pkg" .PKGINFO | awk -F' = ' '$1 == "pkgname" && !n++ {print $2}')"
+      pkgarch="$(bsdtar -xOf "$pkg" .PKGINFO | awk -F' = ' '$1 == "arch" && !n++ {print $2}')"
       if [ "$name" = bopomola-data ]; then
         [ "$pkgarch" = any ] || fail "$name: .PKGINFO arch is '$pkgarch', expected 'any'"
       else
@@ -1021,7 +1021,8 @@ check() {
   mkdir "$tmp/x"
   case "$fmt" in
     deb) dpkg-deb -x "$pkg" "$tmp/x" ;;
-    rpm) (cd "$tmp/x" && rpm2cpio "$pkg" | cpio -idm --quiet) ;;
+    # cpio stops at the end of the archive; rpm2cpio may still have padding to write and then dies of SIGPIPE (141 under pipefail).
+    rpm) (cd "$tmp/x" && rpm2cpio "$pkg" | { cpio -idm --quiet && cat > /dev/null; }) ;;
     pkg) bsdtar -xf "$pkg" -C "$tmp/x" ;;
   esac
   local e
