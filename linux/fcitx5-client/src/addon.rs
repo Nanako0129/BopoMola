@@ -2954,6 +2954,13 @@ mod tests {
         assert_eq!(freed::seen(), 0);
         drop(w);
         assert!(o.commit == text("善解 abc"));
+        let cfg = ClientConfig { browser_first_syllable: true, abbreviation: false, ..cfg_for(1, 0, 0) };
+        let mut o = Out { candidates: vec![text("善解")], candidate_total: 1, ..out_for(1, "測") };
+        let w = Watch::new(&["善解"]);
+        apply_browser_first_syllable(&cfg, true, true, &mut o);
+        assert!(o.candidates.is_empty() && o.candidate_total == 0, "the row is hidden");
+        assert_eq!(freed::seen(), 0);
+        drop(w);
         drop(c);
         std::fs::remove_dir_all(&xdg).unwrap();
     }
