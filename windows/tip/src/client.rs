@@ -310,6 +310,12 @@ impl InflightKey {
     }
 
 
+    /// The virtual key (Linux: the keysym).
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    pub(crate) fn key_code(&self) -> u32 {
+        self.key_code
+    }
+
     pub(crate) fn is_shift_space(&self) -> bool {
         self.flags & FLAG_SHIFT_SPACE != 0
     }
@@ -368,12 +374,6 @@ impl Inflight {
 
     pub(crate) fn front(&self) -> Option<&InflightKey> {
         (self.len > 0).then(|| &self.keys[self.head])
-    }
-
-    /// Whether `f` holds for the virtual key (Linux: the keysym) and modifiers of any key.
-    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-    pub(crate) fn any(&self, f: impl Fn(u32, u32) -> bool) -> bool {
-        (0..self.len).map(|i| &self.keys[(self.head + i) % INFLIGHT_MAX]).any(|k| f(k.key_code, k.mods))
     }
 
     fn last_seq(&self) -> Option<u64> {
@@ -1719,10 +1719,10 @@ pub fn has_pending_key() -> bool {
     .unwrap_or(false)
 }
 
-/// Whether `f` holds for the virtual key and modifiers of any key in flight.
+/// The virtual key of the front key in flight.
 #[cfg(windows)]
-pub(crate) fn any_in_flight(f: fn(u32, u32) -> bool) -> bool {
-    LINK.try_with(|cell| cell.try_borrow().is_ok_and(|slot| slot.as_ref().is_some_and(|l| l.core.inflight.any(f)))).unwrap_or(false)
+pub(crate) fn front_key() -> Option<u32> {
+    LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().and_then(|l| l.core.inflight.front().map(InflightKey::key_code)))).ok().flatten()
 }
 
 /// How many keys are in flight on this thread's connection.

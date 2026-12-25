@@ -235,8 +235,8 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult;
     fn escape_pending_key(&mut self);
     fn keys_in_flight(&self) -> usize;
-    /// Whether `f` holds for the virtual key and modifiers (`mods_to_bits`) of any key in flight.
-    fn any_in_flight(&self, f: fn(u32, u32) -> bool) -> bool;
+    /// The virtual key of the front key in flight.
+    fn front_key(&self) -> Option<u32>;
     fn ascii_on_cfg(&self) -> bool;
     /// `key_scheme` of the live or last-seen config (`None` before any `Welcome`), for `keys::route_caps`.
     fn key_scheme(&self) -> Option<u8>;
@@ -490,14 +490,12 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
 ) -> NextKeyOutcome<S> {
     let (mut state, mut last) = reap_inflight(port, None);
     if state == ReapState::StillPending {
-        // Down, Up, Tab (the expand button sends them too) and the plain backtick (the symbol menu, the leader of the punctuation list) are pressed to see
-        // something. Until their answers show whether a window opened, the keys behind them are held to what may be typed into an open one. Not so Enter:
-        // it opens none, and the next word goes on behind it.
-        let looks = port.any_in_flight(|vk, mods| matches!(vk, 0x28 | 0x26 | 0x09) || (vk == 0xC0 && mods == 0));
+        // The window on the screen, not one that a key in flight (Space, the backtick, Down) may have opened meanwhile: a digit behind such a key does what
+        // it does when typed as fast without a pause, and on the Zhuyin layouts the digits are symbols and tones that must not be lost.
         // In double and Hanyu Pinyin the first letter opens the window, and its answer may still be on the way: only letters go behind others there.
-        let window = looks || port.window_while_composing() || last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
+        let window = port.window_while_composing() || last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
         // Enter and Esc leave nothing composed, and then a Backspace right behind them is the app's: it has to see the answer to delete there.
-        let app_backspace = vk == 0x08 && port.keys_in_flight() == 1 && port.any_in_flight(|vk, _| matches!(vk, 0x0D | 0x1B));
+        let app_backspace = vk == 0x08 && port.keys_in_flight() == 1 && matches!(port.front_key(), Some(0x0D | 0x1B));
         // Caps as it is held, not as it is routed: with Caps Lock on, what a key means may hang on the answers in front.
         let chord = raw_mods.ctrl || raw_mods.alt || raw_mods.win || raw_mods.caps;
         let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, private });
@@ -2985,8 +2983,8 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn keys_in_flight(&self) -> usize {
         client::keys_in_flight()
     }
-    fn any_in_flight(&self, f: fn(u32, u32) -> bool) -> bool {
-        client::any_in_flight(f)
+    fn front_key(&self) -> Option<u32> {
+        client::front_key()
     }
     fn ascii_on_cfg(&self) -> bool {
         ascii_on_last_config()
@@ -8931,8 +8929,8 @@ mod tests {
         fn keys_in_flight(&self) -> usize {
             self.in_flight.len()
         }
-        fn any_in_flight(&self, f: fn(u32, u32) -> bool) -> bool {
-            self.in_flight.iter().any(|m| f(m.vk, m.mods))
+        fn front_key(&self) -> Option<u32> {
+            self.in_flight.front().map(|m| m.vk)
         }
         fn ascii_on_cfg(&self) -> bool {
             self.ascii_on_cfg
@@ -9266,20 +9264,14 @@ mod tests {
                 assert!(!sent(vk, m, false, false, false), "a chord, vk {vk:#x}");
             }
         }
-        // Down is still unanswered: whether a window opens is not known, so a digit waits and a letter goes. Once it is answered the digit goes too.
-        for (front, digit) in [(0x28, false), (0x26, false), (0x09, false), (0x0D, true), (0x25, true), (0x41, true), (0x20, true), (0x08, true)] {
-            for (vk, goes) in [(0x35, digit), (0x20, digit), (0x46, true)] {
-                let mut port = letters_in_flight(3);
-                port.in_flight[0].vk = front;
-                assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "{vk:#x} behind {front:#x}");
-            }
-        }
-        // The backtick can stand anywhere in the queue, and digits, punctuation, Space and Backspace wait behind it. `~` (Shift) opens nothing.
-        for (at, mods, digit) in [(0, 0, false), (1, 0, false), (2, 0, false), (1, mods_to_bits(shift), true)] {
-            for (vk, goes) in [(0x33, digit), (0xBC, digit), (0x20, digit), (0x08, digit), (0x46, true)] {
-                let mut port = letters_in_flight(3);
-                port.in_flight[at] = PendingKeyMeta { mods, ..meta_of(0xC0) };
-                assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "{vk:#x} behind a backtick at {at}");
+        // A key in flight may open a window that nobody has seen: what follows goes on, as it does when typed as fast without a pause.
+        for at in 0..3 {
+            for front in [0x28, 0x26, 0x09, 0xC0, 0x20, 0x0D, 0x41] {
+                for vk in [0x33, 0x35, 0xBC, 0x20, 0x46] {
+                    let mut port = letters_in_flight(3);
+                    port.in_flight[at].vk = front;
+                    assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(None)), "{vk:#x} behind {front:#x} at {at}");
+                }
             }
         }
         // Pinyin: the window opens with the first letter, seen or not, so only letters go.
@@ -9293,11 +9285,12 @@ mod tests {
             let mut port = letters_in_flight(n);
             port.in_flight[0].vk = front;
             assert_eq!(matches!(next_key(&mut port, 0x08), NextKeyOutcome::Pipelined(_)), goes, "Backspace, {n} in flight from {front:#x}");
+            for vk in [0x46, 0x33, 0xBC, 0x20] {
+                let mut port = letters_in_flight(n);
+                port.in_flight[0].vk = front;
+                assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), "{vk:#x}, {n} in flight from {front:#x}");
+            }
         }
-        let mut port = letters_in_flight(2);
-        port.in_flight[0].vk = 0x28;
-        port.answer(out_with("他", "", -1, 0, vec![]));
-        assert!(matches!(next_key(&mut port, 0x35), NextKeyOutcome::Pipelined(Some(_))));
         // The window as the answers on the way left it, not as it was.
         let mut port = letters_in_flight(2);
         port.live_sel_open = true;
