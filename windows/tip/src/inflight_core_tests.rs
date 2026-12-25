@@ -307,6 +307,9 @@ impl PendingKeySessionPort<()> for App {
     fn keys_in_flight(&self) -> usize {
         self.link.inflight.len()
     }
+    fn front_key(&self) -> Option<u32> {
+        self.link.inflight.front().map(|k| k.key_code())
+    }
     fn ascii_on_cfg(&self) -> bool {
         true
     }

@@ -240,6 +240,11 @@ const HOST_FLAG: &str = "--resident";
 /// The most keys that may wait for their answers on one connection (docs/spec/windows-tip.md §5.4). A `Key` without left context is 41 bytes, so a
 /// full queue (2,624 bytes) fits in the 4,096-byte pipe buffer even while the host reads nothing.
 pub const INFLIGHT_MAX: usize = 64;
+/// The most messages that may lie unread in the pipe before another key goes out: what is owed (`Late`) may not have been read by the host either. With 41
+/// bytes each there is room left for the `Release` (24 bytes) of a few changes of focus. Past it a key is refused; written into a full pipe it would
+/// time out, and that gives every key in flight up.
+const UNREAD_MAX: usize = 96;
+const _: () = assert!(UNREAD_MAX * 41 + 6 * 24 <= 4_096 && UNREAD_MAX > INFLIGHT_MAX);
 /// A full queue can always move into `Late` behind as many answers again that are already owed there.
 const _: () = assert!(LATE_MAX as usize == 2 * INFLIGHT_MAX);
 
@@ -296,6 +301,11 @@ impl InflightKey {
     pub(crate) fn new(seq: u64, deadline_ms: u64, started_us: u64, ctx: u64, meta: &PendingKeyMeta) -> Self {
         let flags = if meta.composing_before { FLAG_COMPOSING_BEFORE } else { 0 } | if meta.is_shift_space { FLAG_SHIFT_SPACE } else { 0 };
         Self { seq, deadline_ms, started_us, ctx, t_start_us: meta.t_start_us, key_code: meta.vk, mods: meta.mods, flags, _pad: [0; 7] }
+    }
+
+    /// The virtual key (Linux: the keysym).
+    pub(crate) fn key_code(&self) -> u32 {
+        self.key_code
     }
 
     pub(crate) fn is_shift_space(&self) -> bool {
@@ -1349,7 +1359,7 @@ pub(crate) fn transfer_pending_to_late_conn(core: &mut ConnState, port: &mut imp
 pub(crate) enum Pipelined {
     /// Sent; its answer comes after those of the keys in front of it.
     Queued,
-    /// Not sent: no key is in flight, the queue is full, its front has run out of time or belongs to another context.
+    /// Not sent: no key is in flight, the queue or the pipe is full, the front key has run out of time or belongs to another context.
     Refused,
     /// The write failed. Every key in flight is given up and the connection must close; the key is not sent again.
     Failed,
@@ -1368,7 +1378,8 @@ pub(crate) fn key_pipeline_conn(
     allow_learning_process: bool,
 ) -> (Pipelined, bool) {
     let now_ms = port.now_ms();
-    let sendable = core.inflight.front().is_some_and(|f| f.ctx == ctx && now_ms < f.deadline_ms) && !core.inflight.is_full();
+    let room = !core.inflight.is_full() && core.inflight.len() + (core.late.owed() as usize) < UNREAD_MAX;
+    let sendable = room && core.inflight.front().is_some_and(|f| f.ctx == ctx && now_ms < f.deadline_ms);
     if !sendable {
         return (Pipelined::Refused, false);
     }
@@ -1693,6 +1704,12 @@ pub fn has_pending_key() -> bool {
         cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| !l.core.inflight.is_empty()))
     })
     .unwrap_or(false)
+}
+
+/// The virtual key of the front key in flight.
+#[cfg(windows)]
+pub(crate) fn front_key() -> Option<u32> {
+    LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().and_then(|l| l.core.inflight.front().map(InflightKey::key_code)))).ok().flatten()
 }
 
 /// How many keys are in flight on this thread's connection.
@@ -4304,6 +4321,20 @@ mod pending_key_tests {
         p.reads.push_back(MockRead::Frame(answer(10, 0, "新")));
         assert!(p.send_key(&mut slot, 8, key_of(1), false) == Reply::Out(out_pre("新", false)));
         assert!(slot.unwrap().late.is_empty());
+    }
+
+    #[test]
+    fn a_pipe_that_would_run_full_refuses_the_key_and_keeps_the_others() {
+        // 64 keys in one field, the focus moves, and the user goes on in another: the host has read none of it.
+        let (mut p, mut slot) = MockPipe::in_flight(64);
+        p.transfer_to_late(&mut slot);
+        let by = p.now_ms + POLL_MS;
+        slot.as_mut().unwrap().send(&mut p, &ClientMsg::Release { ctx: 7 }, by).unwrap();
+        assert!(p.send_key(&mut slot, 7, key_of(1), false) == Reply::Pending);
+        let sent = (2..100).take_while(|i| p.pipeline(&mut slot, *i) == Pipelined::Queued).count();
+        let core = slot.as_ref().unwrap();
+        assert_eq!((sent, core.inflight.len(), core.late.owed()), (31, 32, 64));
+        assert!(p.written.iter().map(Vec::len).sum::<usize>() <= 4_096, "and all of it fits in the pipe");
     }
 
     #[test]

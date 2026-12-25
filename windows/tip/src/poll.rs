@@ -392,6 +392,12 @@ impl Poller {
         self.asked = None;
     }
 
+    /// A key's own edit session has run with keys still in flight: the next tick may ask again. A session asked for before stays valid; but an app may
+    /// have taken that request and never run it, and then nothing else would fetch the answers after the last key.
+    pub fn ask_again(&mut self) {
+        self.asked = None;
+    }
+
     /// The app refused the edit session a tick asked for: it will not run, so the next tick may ask again.
     pub fn refused(&mut self) {
         self.asked = None;
@@ -531,7 +537,7 @@ pub enum Seq {
 }
 
 impl Late {
-    #[cfg(test)]
+    /// How many answers are still to come.
     pub fn owed(&self) -> u32 {
         self.owed
     }
@@ -1299,6 +1305,10 @@ mod tests {
         p.enter_pending_key(100);
         let asked = p.tick_pending_key(130).unwrap();
         p.extend_pending_key(140);
+        assert!(p.tick_pending_key(160).is_none(), "one session at a time");
+        p.ask_again();
+        let again = p.tick_pending_key(170).expect("the app may have dropped the first request");
+        assert!(p.begin_pending_key_session(&again), "both are of the same wait");
         p.key();
         assert!(p.in_pending_key() && p.armed());
         assert!(p.begin_pending_key_session(&asked));

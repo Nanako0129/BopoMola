@@ -775,11 +775,17 @@ Windows 版標點候選註記（`docs/spec/keys-and-composition.md` §8.3）：W
   - **在途佇列**（`client::Inflight`，每條連線一份）：第一鍵逾時之後，後面可以排隊的鍵立刻照順序送出、吃掉，不等回應；常駐程序本來就一則一則處理，結果和沒有停頓時逐鍵打相同。
     - **R2**：最多 64 筆（`INFLIGHT_MAX`）、每筆從送出起最長 5.5 秒，只為套用已送出的鍵的答案：序號、期限、context 識別值、虛擬鍵碼與修飾鍵、開始時刻。收到、取消或逾期立即在原位置清零（`write_volatile`＋`compiler_fence(SeqCst)`）；不落地、不記錄、不重播。計時器發現逾期或斷管時當場清空佇列並關線，不等 App 給 edit session，再結束組字；答案已經到了、App 卻還沒給 edit session 時，留到套用或作廢為止。丟棄的答案（遲到的、不合檢查的、不能用的）連同收到的位元組一起清零；不涵蓋解碼中途就失敗的訊息裡已解出的欄位，也不涵蓋以值傳遞時經過堆疊與暫存器的複本。
     - **順序**：送出、收答案、改文件三者順序相同，只收最前面那一筆。佇列不是空的時候，除了可以排隊的 `Key` 與 `Release`，不送任何訊息。每個鍵最多送一次。
-    - **可以排隊的鍵**（`client::may_pipeline`，兩個平台同一張表）：字母、主鍵區的數字與標點、空白鍵、`Backspace`。帶 `Ctrl`／`Alt`／`Win`、Caps Lock 開著、`Shift+空白`、有效英數模式、密碼欄（`suppress_cand`）、不學習的 App 都不排隊；畫面上的候選窗開著時只有字母可以（照舊畫面按下的數字、空白會選到使用者還沒看到的項目）。其他鍵（Enter、方向鍵、Tab、數字鍵盤等）要先看到答案。小鍵盤開著時字元鍵歸小鍵盤，不排隊。
-    - **送出**：寫入期限 40 ms，失敗就整個佇列作廢（見第 5 條），不重連、不重送。排隊的鍵不帶 `left_context`（前面的答案還沒套用，不知道游標前是什麼）：在途期間組字剛好結束又起新組字時，選字可能和逐鍵打不同。學習權限取該鍵當下欄位與 App 兩者都允許。記 `EV_PENDING_KEY(PIPELINED = 10, 在途筆數)`。
+    - **可以排隊的鍵**（`client::may_pipeline`，兩個平台同一張表）：字母、主鍵區的數字與標點、空白鍵、`Backspace`。帶 `Ctrl`／`Alt`／`Win`、Caps Lock 開著、`Shift+空白`、有效英數模式、密碼欄（`suppress_cand`）、不學習的 App 都不排隊；畫面上的候選窗開著時只有字母可以（照舊畫面按下的數字、空白會選到使用者還沒看到的項目）；最前面那一鍵是 `↓`、`↑` 或 `Tab`（含展開鈕）、還沒收到答案時，照候選窗開著處理；`Enter` 不會開窗，後面的字照常排隊。其他鍵（Enter、方向鍵、Tab、數字鍵盤等）要先看到答案。小鍵盤開著時字元鍵歸小鍵盤，不排隊。
+    - **送出**：在途與欠著的（`Late`）合計達 96 筆就不再送（`UNREAD_MAX`，常駐程式可能一則都還沒讀，管道緩衝 4,096 位元組），這一鍵照第 3 條等待。寫入期限 40 ms，失敗就整個佇列作廢（見第 5 條），不重連、不重送。排隊的鍵不帶 `left_context`（前面的答案還沒套用，不知道游標前是什麼）：在途期間組字剛好結束又起新組字時，選字可能和逐鍵打不同。學習權限取該鍵當下欄位與 App 兩者都允許。記 `EV_PENDING_KEY(PIPELINED = 10, 在途筆數)`。
     - **每筆答案寫入文件前都重驗欄位**（`field_refuses_text`）：服務停用、context 停用、密碼或 PIN 欄位（`sample_context` 的 `suppress_cand`，含瀏覽器用 `InputScope` 標示的密碼欄）就不寫入，其餘在途鍵作廢、送 `Release`、清掉組字文字（不送出）。讀不到欄位類型時照常套用、只是不學習。`OnTestKeyDown` 與 `OnKeyDown` 在放行任何鍵之前也檢查一次（多數 App 對放行的鍵不再呼叫 `OnKeyDown`）：欄位不可用或變成密碼欄就同樣作廢；斷路器擋住時結束組字、字留著。連線失敗而作廢時也先看欄位：不收字的欄位清掉組字文字，其他的字留著。App 拒絕 edit session 時，畫面上已有的字留著。
     - **離開等待只由 `settle_inflight` 決定**：佇列空了才清 `pending_ctx`、切回正常 `Poller`。
-    - 已知限制：在途時用 `Ctrl+Space` 關掉輸入法，或在按鍵習慣 0／2 開著 Caps Lock 打字，這些字母直接進 App，會跑到遲到答案的前面。符號選單畫不出來、後面又有鍵在途時，只在本機關掉選單。
+    - 已知限制：
+      - 在途時用 `Ctrl+Space` 關掉輸入法，或在按鍵習慣 0／2 開著 Caps Lock 打字，這些字母直接進 App，會跑到遲到答案的前面。
+      - 在途時輕點 Shift 會被忽略，之後的字母仍以中文送出。
+      - 沒有組字時第一鍵就遇到停頓，使用者在答案回來前用滑鼠移動游標，遲到的字會落在新的游標處。
+      - 停頓中換到另一個欄位繼續打字，恢復時兩條連線同時搶引擎，後面那個欄位可能收到 `Busy` 而整個佇列作廢，或因為換擁有者而少字。
+      - 答案合計超過管道緩衝、App 又超過 1 秒沒有收取，常駐程式會斷線，照第 5 條處理。
+      - 符號選單畫不出來、後面又有鍵在途時，只在本機關掉選單。
   - **狀態轉換**：
     1. **30 ms timer 未滿幀**：以 4-byte `PeekNamedPipe`＋`proto::frame_len` 檢驗；`bytes_read < 4` 或 `total_avail < frame_len` 直接返回，零 edit session、零半幀截斷；無效 `frame_len`、管線錯誤或最前面一筆逾期則當場清空佇列並關閉連線，再於 `pending_ctx` 的同步 edit session 結束組字（被拒就走 `end_own_composition`）。
     2. **30 ms timer 滿幀收割**：於 `pending_ctx` 的非同步 `ASYNC_WRITE` edit session 收取（要 session 之後才排進來的鍵不會讓它失效；只核對仍是同一段等待（`pending_epoch`）、同一個 context、佇列非空），依序收完所有已到的答案，沒有滿幀就停。每一筆以自己的中繼資料套用 `doc::apply`（idle 首鍵自動開啟新 `ITfComposition`；含 `commit`、規則 21 `passthrough_commit_char(true, ...)`，未處理的可視 ASCII 在該筆的位置補插，再套下一筆；`Backspace` 沒被處理就吃掉），歸零 `TIMEOUTS`、依 `Out.preedit` 更新 `core.composing`。畫面只提交最後一筆（`schedule_poll_action`，世代號在套用時才取）。先前的 `Seq::Late` 照樣跳過。`doc::apply` 失敗記 `EV_DOC_APPLY_FAILED(PENDING_REAP=5, hr)`、`release` 並停止；收到 `Busy`／`NotReady`／異常型別或讀取錯誤照第 5 條。套用時若已 `release`（候選窗擷取被擋），其餘在途鍵作廢，當下的鍵也不送；寫入文件時 App 換了焦點或結束組字，其餘在途鍵已作廢，同樣不送（佇列空了不等於都收到答案）。

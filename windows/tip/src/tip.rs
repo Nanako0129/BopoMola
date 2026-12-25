@@ -235,6 +235,8 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult;
     fn escape_pending_key(&mut self);
     fn keys_in_flight(&self) -> usize;
+    /// The virtual key of the front key in flight.
+    fn front_key(&self) -> Option<u32>;
     fn ascii_on_cfg(&self) -> bool;
     /// `key_scheme` of the live or last-seen config (`None` before any `Welcome`), for `keys::route_caps`.
     fn key_scheme(&self) -> Option<u8>;
@@ -486,7 +488,11 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
 ) -> NextKeyOutcome<S> {
     let (mut state, mut last) = reap_inflight(port, None);
     if state == ReapState::StillPending {
-        let window = last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
+        // Down, Up and Tab (the expand button sends them too) are pressed to see a window or a row; only the first key in flight can be one of them.
+        // Until its answer shows whether one opened, the keys behind it are held to what may be typed into an open window. Not so Enter: it opens none,
+        // and the next word goes on behind it.
+        let looks = port.front_key().is_some_and(|vk| matches!(vk, 0x28 | 0x26 | 0x09));
+        let window = looks || last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
         // Caps as it is held, not as it is routed: with Caps Lock on, what a key means may hang on the answers in front.
         let chord = raw_mods.ctrl || raw_mods.alt || raw_mods.win || raw_mods.caps;
         let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, private });
@@ -2973,6 +2979,9 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     }
     fn keys_in_flight(&self) -> usize {
         client::keys_in_flight()
+    }
+    fn front_key(&self) -> Option<u32> {
+        client::front_key()
     }
     fn ascii_on_cfg(&self) -> bool {
         ascii_on_last_config()
@@ -7074,6 +7083,7 @@ impl TextService_Impl {
                 cand::prewarm();
                 let pipelined = o.pipelined;
                 self.apply_inflight_ui(o, &ctx);
+                self.poller.borrow_mut().ask_again();
                 if pipelined {
                     self.poller.borrow_mut().extend_pending_key(client::now_ms());
                 }
@@ -8910,6 +8920,9 @@ mod tests {
         fn keys_in_flight(&self) -> usize {
             self.in_flight.len()
         }
+        fn front_key(&self) -> Option<u32> {
+            self.in_flight.front().map(|m| m.vk)
+        }
         fn ascii_on_cfg(&self) -> bool {
             self.ascii_on_cfg
         }
@@ -9239,6 +9252,18 @@ mod tests {
                 assert!(!sent(vk, m, false, false, false), "a chord, vk {vk:#x}");
             }
         }
+        // Down is still unanswered: whether a window opens is not known, so a digit waits and a letter goes. Once it is answered the digit goes too.
+        for (front, digit) in [(0x28, false), (0x26, false), (0x09, false), (0x0D, true), (0x25, true), (0x41, true), (0x20, true), (0x08, true)] {
+            for (vk, goes) in [(0x35, digit), (0x20, digit), (0x46, true)] {
+                let mut port = letters_in_flight(3);
+                port.in_flight[0].vk = front;
+                assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "{vk:#x} behind {front:#x}");
+            }
+        }
+        let mut port = letters_in_flight(2);
+        port.in_flight[0].vk = 0x28;
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        assert!(matches!(next_key(&mut port, 0x35), NextKeyOutcome::Pipelined(Some(_))));
         // The window as the answers on the way left it, not as it was.
         let mut port = letters_in_flight(2);
         port.live_sel_open = true;
@@ -12785,7 +12810,11 @@ mod tests {
                 let out = Out { ran: true, handled: true, pending: true, cursor_utf16: 1, preedit: preedit.clone(), ..empty_out() };
                 let f = shanjie_win_proto::encode_server(1, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
                 host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                let _dropped_by_the_app = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
                 take(&svc, &ctx);
+                if by != "a key" {
+                    svc.poller.borrow_mut().ask_again();
+                }
                 // Printed too: the panic hook of `guard` keeps the messages of failed assertions back.
                 println!("{by}: {:?}, learned from {}", waits(&svc), client::allow_learning_process());
                 assert_eq!(svc.last_preedit.borrow().0, preedit, "{by}: the answer was applied");
