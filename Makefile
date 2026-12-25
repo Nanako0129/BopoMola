@@ -104,6 +104,8 @@ test-python:
 	python3 -B scripts/paper_html.py --self-test > /dev/null
 	# WIN-CODESIGN-1: offline security regression checks for the Windows code-signing release pipeline.
 	python3 -m unittest tools/test_sign_windows_workflow.py
+	# docs/spec/release-and-ci.md §6: no workflow step puts the content of a file on a command line; the publish steps run with a large file.
+	python3 -m unittest tools/test_check_workflow_argv.py
 	# docs/spec/release-and-ci.md §6: the version, the memory figures and the platforms are the same wherever the documentation repeats them.
 	python3 -m unittest tools/test_check_doc_facts.py
 	# LINUX-C9b: offline security regression checks for the Linux GPG-signed APT/DNF repo & GitHub Release pipeline.

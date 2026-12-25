@@ -14,7 +14,9 @@
 # Refuses, exits non-zero, writes nothing and launches nothing, checked in this order: CI is not
 # `true`, GITHUB_ACTIONS is not `true`, or RUNNER_ENVIRONMENT is neither `github-hosted` nor
 # `self-hosted` with `SHANJIE_EPHEMERAL_RUNNER=1` (a throwaway CI VM, never a persistent self-hosted
-# machine or a machine that only sets CI); HOME is not this
+# machine or a machine that only sets CI); the runner is self-hosted and `sysctl -n
+# kern.hv_vmm_present` does not answer `1` (a variable can be set by mistake on a real Mac; this
+# answer comes from the kernel, and no answer counts as a real Mac); HOME is not this
 # account's home directory (from dscl, as install-ime.sh does: the system migrates into the account's
 # home, not $HOME); or, in that home, any of the learning folder, the shipping preferences file, the
 # shipping container, the no-list build's container or an installed ~/Library/Input Methods/善解輸入法.app
@@ -36,6 +38,8 @@ SHIPPING_ID=com.nyanako.inputmethod.shanjie
 if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
   [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && [ "${SHANJIE_EPHEMERAL_RUNNER:-}" = 1 ] \
     || fail "refused: RUNNER_ENVIRONMENT is not github-hosted (and SHANJIE_EPHEMERAL_RUNNER is not 1); this test runs only on a throwaway runner."
+  IN_VM="$(sysctl -n kern.hv_vmm_present 2>/dev/null)" || IN_VM=
+  [ "$IN_VM" = 1 ] || fail "refused: this self-hosted runner is not a virtual machine (kern.hv_vmm_present is '${IN_VM:-no answer}', not 1)."
 fi
 ACCOUNT_HOME="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
 [ -n "$ACCOUNT_HOME" ] && [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(cd "$ACCOUNT_HOME" 2>/dev/null && pwd -P)" ] \
