@@ -525,7 +525,7 @@ fn the_ctrl_and_shift_marks_follow_the_key_scheme_for_an_old_owner() {
 fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
     const DRAWS: Features = (false, 1, 0, true);
     let _s = session();
-    let details = Settings { ctrl_punct_mode: Some(2), shift_punct: 1, ..user(true, false) };
+    let details = Settings { shift_punct: 1, ..user(true, false) };
     engine::apply_settings_in_place(&details);
     let (other, new) = (Conn::of_another_build(), Conn::new(WireVer::V20));
     let marks = |c: &Conn| {
@@ -536,7 +536,7 @@ fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
             (o.handled, String::from_utf16_lossy(&o.preedit))
         })
     };
-    let users = [(false, String::new()), (true, "，".to_string())];
+    let users = [(true, "，".to_string()), (true, "，".to_string())];
     check(new.features() == MENU_HORIZONTAL && marks(&new) == users, "the DLL of this build has the user's settings");
     check(other.features() == DRAWS && marks(&other) == users, "the other one has the windows it draws");
     // The backtick does what it does with the menu off, and the letters after it are typed.
@@ -545,6 +545,13 @@ fn a_dll_of_another_build_has_the_windows_it_draws_and_the_users_keys() {
     other.clear();
     check(!other.keys("s u 3").preedit.is_empty(), "the next letters are a syllable");
     check(new.features() == MENU_HORIZONTAL, "nothing is left behind for the DLL of this build");
+    // The Ctrl keys off, which takes the menu with them (docs/spec/keys-and-composition.md §4.1.5).
+    engine::apply_settings_in_place(&Settings { ctrl_punct_mode: Some(2), ..details.clone() });
+    let users = [(false, String::new()), (true, "，".to_string())];
+    check(marks(&new) == users && marks(&other) == users, "both have the Ctrl keys off");
+    check(new.raw(chr('`')).preedit == [u16::from(b'`')], "the leader in place of the menu");
+    new.clear();
+    engine::apply_settings_in_place(&details);
     // Settings changed in the middle of its composition, both ways.
     for by_field in [false, true] {
         for (menu, vertical, want) in [(false, true, VERTICAL), (true, false, MENU_HORIZONTAL)] {

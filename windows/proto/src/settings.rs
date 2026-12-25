@@ -329,7 +329,8 @@ pub fn stored_enum(v: Option<u32>, max: u8) -> Option<u8> {
 }
 
 /// Whether the everyday full-width marks can all be typed (docs/spec/keys-and-composition.md §4.1.5): under key scheme 1 in the Zhuyin layouts that takes
-/// the Ctrl keys or the backtick leader. The settings pages refuse a choice that leaves neither. The symbol menu does not count.
+/// the Ctrl keys or the backtick leader. The settings pages refuse a choice that leaves neither, and `Settings::backtick_in_force` does not act on one
+/// that another way stored (the layout in the language bar's menu, the key scheme in fcitx5's). The symbol menu does not count.
 pub fn marks_reachable(key_scheme: u8, layout: u8, ctrl_punct_choice: u8, backtick_choice: u8) -> bool {
     key_scheme != 1 || layout > 1 || ctrl_punct_choice != 2 || matches!(backtick_choice, 0 | 2)
 }
@@ -430,9 +431,16 @@ impl Settings {
         self.backtick_key.unwrap_or(if self.symbol_menu { 3 } else { 0 }).min(BACKTICK_KEY_MAX)
     }
 
+    /// The backtick as it acts: `backtick_choice`, or following the key scheme where that choice would leave the everyday marks without a key
+    /// (`marks_reachable`). The stored choice stays, and acts again once the layout, the key scheme or the Ctrl keys allow it.
+    fn backtick_in_force(&self) -> u8 {
+        let choice = self.backtick_choice();
+        if marks_reachable(self.key_scheme, self.layout, self.ctrl_punct_choice(), choice) { choice } else { 0 }
+    }
+
     /// Whether the core's symbol menu is on (`shanjie_engine_set_symbol_menu`): chosen, or followed under key scheme 2.
     pub fn symbol_menu_on(&self) -> bool {
-        match self.backtick_choice() {
+        match self.backtick_in_force() {
             0 => self.key_scheme == 2,
             c => c == 3,
         }
@@ -440,7 +448,7 @@ impl Settings {
 
     /// `shanjie_engine_set_backtick_key`'s value: what the backtick does where the symbol menu is off.
     pub fn backtick_key_code(&self) -> u8 {
-        match self.backtick_choice() {
+        match self.backtick_in_force() {
             c @ (1 | 2) => c,
             _ => 0,
         }
@@ -1174,6 +1182,11 @@ mod tests {
         }
         for (scheme, layout, ctrl, backtick, want) in [(1, 0, 2, 1, false), (1, 1, 2, 3, false), (1, 0, 2, 0, true), (1, 0, 2, 2, true), (1, 0, 0, 1, true), (1, 0, 1, 3, true), (1, 2, 2, 1, true), (0, 0, 2, 1, true), (2, 0, 2, 1, true)] {
             assert_eq!(marks_reachable(scheme, layout, ctrl, backtick), want, "{scheme} {layout} {ctrl} {backtick}");
+            // Stored all the same (the layout or the key scheme changed elsewhere), the backtick follows the key scheme, and the choice stays.
+            let s = Settings { key_scheme: scheme, layout, ctrl_punct_mode: Some(ctrl), backtick_key: Some(backtick), ..Settings::default() };
+            let acts = if want { backtick } else { 0 };
+            assert_eq!((s.symbol_menu_on(), s.backtick_key_code()), (acts == 3 || (acts == 0 && scheme == 2), if acts == 3 { 0 } else { acts }));
+            assert_eq!(s.backtick_choice(), backtick);
         }
     }
 

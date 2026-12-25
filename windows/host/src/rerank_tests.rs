@@ -2842,8 +2842,9 @@ fn key_habit_details_hot_reload_and_rebuild() {
     let gen0 = engine::apply_settings_in_place(&base);
     let eng_gen0 = probe::eng_gen();
     check(all(350) == follow, "key scheme 1 by default");
-    let set = Settings { shift_punct: 1, ctrl_punct_mode: Some(2), backtick_key: Some(1), shift_letter: 2, ..base.clone() };
-    let changed = [seen(true, "，", false), seen(false, "", false), seen(true, "·[", false), seen(true, "·", false), seen(true, "你Au", false)];
+    let set = Settings { shift_punct: 1, backtick_key: Some(1), shift_letter: 2, ..base.clone() };
+    let no_ctrl = Settings { ctrl_punct_mode: Some(2), ..base.clone() };
+    let changed = [seen(true, "，", false), seen(true, "，", false), seen(true, "·[", false), seen(true, "·", false), seen(true, "你Au", false)];
     for (one, what) in [
         (Settings { shift_punct: 1, ..base.clone() }, "ShiftPunct"),
         (Settings { ctrl_punct_mode: Some(2), ..base.clone() }, "CtrlPunctMode"),
@@ -2854,6 +2855,13 @@ fn key_habit_details_hot_reload_and_rebuild() {
     }
     check(engine::apply_settings_in_place(&set) > gen0 && probe::eng_gen() == eng_gen0, "no rebuild");
     check(all(351) == changed, "each detail holds"); // `[` behind `·` is key scheme 1's half-width bracket
+    engine::apply_settings_in_place(&no_ctrl);
+    check(probe_keys(358, "C+,") == seen(false, "", false) && probe::eng_gen() == eng_gen0, "the Ctrl keys off");
+    // Without them the backtick stays the leader whatever is stored, or the marks would have no key.
+    for (id, backtick) in [(359, 1), (360, 3)] {
+        engine::apply_settings_in_place(&Settings { backtick_key: Some(backtick), ..no_ctrl.clone() });
+        check(probe_keys(id, "` [") == seen(true, "［", false), "the leader stays");
+    }
     engine::apply_settings_in_place(&Settings { backtick_key: Some(3), ..set.clone() });
     check(probe_keys(352, "`") == seen(true, "", true), "the symbol menu by BacktickKey 3");
     engine::apply_settings_in_place(&Settings { symbol_menu: true, backtick_key: Some(2), ..set.clone() });
@@ -2866,6 +2874,8 @@ fn key_habit_details_hot_reload_and_rebuild() {
     let shared = unsafe { engine::share(src.0) }.need("shared parts");
     engine::install_rebuilt(engine::rebuild_from_shared(&shared, repo_root(), &set).need("rebuild"), &set);
     check(all(355) == changed, "a rebuilt engine has them");
+    engine::install_rebuilt(engine::rebuild_from_shared(&shared, repo_root(), &no_ctrl).need("rebuild"), &no_ctrl);
+    check(probe_keys(361, "C+,") == seen(false, "", false), "and the Ctrl keys off");
     // Parked behind a composition, then changed: the promoted engine has the change.
     let me = owner(356);
     let _ = type_keys(me, "s u 3");
