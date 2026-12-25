@@ -999,7 +999,11 @@ impl ConnState {
                     }
                     return Err(Step::Answer(ServerMsg::Busy));
                 }
-                Ok(other) => return Err(Step::Answer(other)),
+                Ok(mut other) => {
+                    // Only what kind of answer it was matters from here on.
+                    other.wipe();
+                    return Err(Step::Answer(other));
+                }
                 Err((code, read)) => return Err(Step::Read { code, read, seq, started_us: t0 }),
             }
         }
@@ -1307,6 +1311,16 @@ pub(crate) fn reap_pending_key_conn(core: &mut ConnState, port: &mut impl Client
             (ReapResult::Failed { timed_out_5s: false }, true)
         }
         Err((code, _read)) => inflight_failed(core, port, code),
+    }
+}
+
+/// The timer's peek found the front key out of time or the pipe broken: gives every key in flight up there and then. True: the connection must close.
+pub(crate) fn fail_pending_key_conn(core: &mut ConnState, port: &mut impl ClientPort, peek: PeekPending) -> bool {
+    let Some(started_us) = core.inflight.front().map(|k| k.started_us) else { return false };
+    match peek {
+        PeekPending::Expired => inflight_expired(core, port, started_us).1,
+        PeekPending::Broken => inflight_failed(core, port, ERR_BAD_DATA_CODE).1,
+        PeekPending::None | PeekPending::Waiting | PeekPending::Ready => false,
     }
 }
 
@@ -1640,6 +1654,22 @@ pub(crate) fn reap_pending_key(wait_until_ms: Option<u64>) -> ReapResult {
     .unwrap_or(ReapResult::NoPending)
 }
 
+/// Gives the keys in flight up when the timer's peek says that they failed (`fail_pending_key_conn`).
+#[cfg(windows)]
+pub fn fail_pending_key(peek: PeekPending) {
+    let _ = LINK.try_with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else { return };
+        let Some(link) = slot.as_mut() else { return };
+        let close = {
+            let mut port = WinPort { pipe: &link.pipe, last: &mut link.last };
+            fail_pending_key_conn(&mut link.core, &mut port, peek)
+        };
+        if close {
+            *slot = None;
+        }
+    });
+}
+
 /// Zero-I/O local `Esc` escape while keys are in flight: drops them and the pipe immediately without incrementing `TIMEOUTS`.
 #[cfg(windows)]
 pub fn escape_pending_key() {
@@ -1663,6 +1693,12 @@ pub fn has_pending_key() -> bool {
         cell.try_borrow().ok().is_some_and(|slot| slot.as_ref().is_some_and(|l| !l.core.inflight.is_empty()))
     })
     .unwrap_or(false)
+}
+
+/// How many keys are in flight on this thread's connection.
+#[cfg(windows)]
+pub(crate) fn keys_in_flight() -> usize {
+    LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|l| l.core.inflight.len())).unwrap_or(0)).unwrap_or(0)
 }
 
 /// Moves the keys in flight into `link.late` on a focus change or a release, so that what is asked next skips their answers.
@@ -2071,11 +2107,6 @@ pub(crate) fn test_link_with_keys(ctx: u64, n: u64) -> Pipe {
     }
     LINK.with(|cell| *cell.borrow_mut() = Some(Box::new(link)));
     server
-}
-
-#[cfg(all(windows, test))]
-pub(crate) fn test_keys_in_flight() -> usize {
-    LINK.with(|cell| cell.borrow().as_ref().map_or(0, |l| l.core.inflight.len()))
 }
 
 #[cfg(all(windows, test))]
@@ -4187,6 +4218,19 @@ mod pending_key_tests {
                 assert!(slot.is_none(), "{what} at {at}: the connection closes");
                 assert!(p.timeouts <= 1 && p.written.len() == before, "{what} at {at}: nothing is sent again");
             }
+        }
+        // The queue is empty as soon as a failure is known, not only when the connection is dropped.
+        let (mut p, mut slot) = MockPipe::in_flight(4);
+        p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Busy).unwrap()));
+        let core = slot.as_mut().unwrap();
+        assert!(reap_pending_key_conn(core, &mut p, None) == (ReapResult::Failed { timed_out_5s: false }, true) && core.inflight.is_empty());
+        for (peek, timeouts) in [(PeekPending::Expired, 1), (PeekPending::Broken, 0)] {
+            let (mut p, mut slot) = MockPipe::in_flight(4);
+            let core = slot.as_mut().unwrap();
+            for nothing in [PeekPending::None, PeekPending::Waiting, PeekPending::Ready] {
+                assert!(!fail_pending_key_conn(core, &mut p, nothing) && core.inflight.len() == 4);
+            }
+            assert!(fail_pending_key_conn(core, &mut p, peek) && core.inflight.is_empty() && p.timeouts == timeouts, "{peek:?}");
         }
         // Out of time: counted once, not once for each key.
         let (mut p, mut slot) = MockPipe::in_flight(8);

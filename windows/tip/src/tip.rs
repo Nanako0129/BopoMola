@@ -234,6 +234,7 @@ pub(crate) trait PendingKeySessionPort<S> {
     /// `None`: only what has arrived; `Some`: wait until then at the latest.
     fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult;
     fn escape_pending_key(&mut self);
+    fn keys_in_flight(&self) -> usize;
     fn ascii_on_cfg(&self) -> bool;
     /// `key_scheme` of the live or last-seen config (`None` before any `Welcome`), for `keys::route_caps`.
     fn key_scheme(&self) -> Option<u8>;
@@ -336,13 +337,14 @@ pub(crate) enum ReapState {
     Drained,
     /// The front key's answer has not come.
     StillPending,
-    /// The connection failed: every key in flight is given up, the composition ended with its text left in place.
+    /// The connection failed: every key in flight is given up, the composition ended (`end_after_failure`).
     Failed,
     /// The document refused an answer: as `Failed`, and the host was told to let go.
     ApplyFailed,
     /// The host was told to let go while an answer was applied; the keys behind it are given up.
     Released,
-    /// The field takes no text any more: nothing was written, the composition is cleared.
+    /// The field takes no text any more: nothing was written, the composition is cleared. Or the app took the focus away or ended the composition
+    /// while an answer was written: the rest was given up there and then.
     Voided,
 }
 
@@ -353,6 +355,17 @@ pub(crate) fn void_inflight<S, P: PendingKeySessionPort<S>>(port: &mut P) {
     if port.has_comp() {
         let _ = port.doc_apply_empty_escape();
     }
+    port.reset_last_char_kind();
+    port.clear_pending_ctx();
+}
+
+/// Ends the composition of keys in flight that are lost: with its text left in place, or cleared where the field takes no text any more.
+pub(crate) fn end_after_failure<S, P: PendingKeySessionPort<S>>(port: &mut P) {
+    if port.field_refuses_text() {
+        return void_inflight(port);
+    }
+    port.release_host();
+    port.end_stale_comp();
     port.reset_last_char_kind();
     port.clear_pending_ctx();
 }
@@ -371,9 +384,7 @@ pub(crate) fn reap_inflight<S, P: PendingKeySessionPort<S>>(port: &mut P, wait_u
             }
             ReapResult::StillPending => return (ReapState::StillPending, last),
             ReapResult::Failed { .. } => {
-                port.clear_pending_ctx();
-                port.reset_last_char_kind();
-                port.end_stale_comp();
+                end_after_failure(port);
                 return (ReapState::Failed, last);
             }
             ReapResult::Out(out, meta) => (out, meta),
@@ -383,11 +394,17 @@ pub(crate) fn reap_inflight<S, P: PendingKeySessionPort<S>>(port: &mut P, wait_u
             void_inflight(port);
             return (ReapState::Voided, None);
         }
+        let behind = port.keys_in_flight();
         let t_out = port.now_us();
         let t_start_us = meta.t_start_us;
         match apply_key_out_port(port, meta, &out, t_out, timing::doc_apply_site::PENDING_REAP) {
             Ok(applied) => {
                 port.record_timing(timing::EV_KEY, t_start_us, port.now_us());
+                // An empty queue is not the same as every key answered.
+                if !applied.released_host && port.keys_in_flight() < behind {
+                    port.clear_pending_ctx();
+                    return (ReapState::Voided, None);
+                }
                 let released = applied.released_host;
                 last = Some(applied);
                 if released {
@@ -480,9 +497,7 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
                 match port.pipeline_key(k, allow_learning, &meta) {
                     Pipelined::Queued => return NextKeyOutcome::Pipelined(last),
                     Pipelined::Failed => {
-                        port.clear_pending_ctx();
-                        port.reset_last_char_kind();
-                        port.end_stale_comp();
+                        end_after_failure(port);
                         return NextKeyOutcome::Aborted { eaten: true };
                     }
                     Pipelined::Refused => {}
@@ -2955,6 +2970,9 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn escape_pending_key(&mut self) {
         client::escape_pending_key();
     }
+    fn keys_in_flight(&self) -> usize {
+        client::keys_in_flight()
+    }
     fn ascii_on_cfg(&self) -> bool {
         ascii_on_last_config()
     }
@@ -4069,8 +4087,9 @@ impl TextService_Impl {
         self.poll_sync();
     }
 
-    /// The field of the keys in flight takes no text any more (`context_usable`, a password field): they are given up before the key at hand goes on.
-    fn void_inflight_in(&self, ctx: &ITfContext) {
+    /// Gives the keys in flight up in an edit session of their context, `how` saying what becomes of the composition. An app that refuses the session
+    /// keeps the text that is on the screen.
+    fn give_up_inflight(&self, ctx: &ITfContext, how: fn(&mut RealPendingKeyPort<'_>)) {
         let tid = self.tid.get();
         let me = ctx_id(ctx);
         let atoms = self.atoms();
@@ -4079,8 +4098,7 @@ impl TextService_Impl {
         let ctx2 = ctx.clone();
         let granted = doc::request(ctx, tid, doc::SYNC_WRITE, move |ec| {
             let svc = svc.get();
-            let mut port = RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, false);
-            void_inflight(&mut port);
+            how(&mut RealPendingKeyPort::new(svc, ec, &ctx2, tid, me, atoms, &sink, false));
             Ok(())
         });
         if granted.is_err() {
@@ -4101,14 +4119,19 @@ impl TextService_Impl {
         }
         self.guard_pending_ctx_for_key(ctx);
         if (!usable || password) && client::has_pending_key() {
-            self.void_inflight_in(ctx);
+            self.give_up_inflight(ctx, |p| void_inflight(p));
         }
     }
 
     /// The service is off or every key passes through (`client::blocked`): text of the keys in flight must not come after the key that is let go now.
-    fn drop_inflight_for_passthrough(&self) {
-        if client::has_pending_key() {
-            self.end_own_composition();
+    fn drop_inflight_for_passthrough(&self, ctx: Option<&ITfContext>) {
+        if !client::has_pending_key() {
+            return;
+        }
+        let own = self.pending_ctx.borrow().clone();
+        match ctx.filter(|c| own.as_ref().is_some_and(|o| same_com_identity(o, c))) {
+            Some(ctx) => self.give_up_inflight(ctx, |p| end_after_failure(p)),
+            None => self.end_own_composition(),
         }
     }
 
@@ -4151,7 +4174,8 @@ impl TextService_Impl {
 
     fn poll_tick_inner(&self) {
         if self.poller.borrow().in_pending_key() {
-            match client::peek_pending_key() {
+            let peek = client::peek_pending_key();
+            match peek {
                 PeekPending::None => {
                     self.settle_inflight(None);
                     if self.comp.borrow().is_none() {
@@ -4161,7 +4185,16 @@ impl TextService_Impl {
                     }
                 }
                 PeekPending::Waiting => {}
-                PeekPending::Ready | PeekPending::Expired | PeekPending::Broken => {
+                // Nothing to write: given up now, not when the app grants a session, so that no key stays in memory past its time.
+                PeekPending::Expired | PeekPending::Broken => {
+                    client::fail_pending_key(peek);
+                    let ctx = self.pending_ctx.borrow().clone();
+                    match ctx {
+                        Some(ctx) => self.give_up_inflight(&ctx, |p| end_after_failure(p)),
+                        None => self.end_own_composition(),
+                    }
+                }
+                PeekPending::Ready => {
                     let ctx = self.pending_ctx.borrow().clone();
                     let Some(ctx) = ctx else {
                         self.end_own_composition();
@@ -6415,7 +6448,7 @@ impl TextService_Impl {
         let active_now = self.active.get();
         let blocked_now = client::blocked();
         if !active_now || blocked_now {
-            self.drop_inflight_for_passthrough();
+            self.drop_inflight_for_passthrough(pic.ok().ok());
         }
         if keypad_open_entry && (!active_now || blocked_now || pic.ok().is_err()) {
             self.close_keypad_and_maybe_resume_cand(false, None);
@@ -6746,7 +6779,7 @@ impl TextService_Impl {
         let active_now = self.active.get();
         let blocked_now = client::blocked();
         if !active_now || blocked_now {
-            self.drop_inflight_for_passthrough();
+            self.drop_inflight_for_passthrough(pic.ok().ok());
         }
         if keypad_open_entry && (!active_now || blocked_now || pic.ok().is_err()) {
             self.close_keypad_and_maybe_resume_cand(false, None);
@@ -7029,8 +7062,9 @@ impl TextService_Impl {
             });
             if let Err(e) = &granted {
                 timing::diag_value(timing::EV_KEY_SESSION_REFUSED, e.code().0 as u32 as u64);
-                self.poll_sync();
-                self.sync_layout_sink_for_comp();
+                // The key goes to the app: the answers still to come must not be written after it.
+                self.end_own_composition();
+                self.sync_openclose_if_idle_ascii();
                 self.sync_langbar_if_simplified_mismatched();
                 return Ok(false);
             }
@@ -8663,6 +8697,8 @@ mod tests {
         /// What `pipeline_key` was given: the key and whether it may be learned from.
         pipelined: Vec<(Key, bool)>,
         pipeline_fails: bool,
+        /// The app takes the focus away while the first answer is written.
+        focus_leaves: bool,
         now_ms: u64,
         applied: Vec<Vec<u16>>,
         has_comp: bool,
@@ -8703,6 +8739,7 @@ mod tests {
                 private: false,
                 pipelined: Vec::new(),
                 pipeline_fails: false,
+                focus_leaves: false,
                 now_ms: 1_800,
                 applied: Vec::new(),
                 has_comp: true,
@@ -8792,6 +8829,10 @@ mod tests {
             self.has_comp = !out.preedit.is_empty();
             self.preedit = out.preedit.clone();
             self.applied.push(out.preedit.clone());
+            if self.focus_leaves {
+                PendingKeySessionPort::<TestShow>::release_host(self);
+                self.has_comp = false;
+            }
             Ok(())
         }
         fn doc_apply_empty_escape(&mut self) -> bool {
@@ -8848,6 +8889,9 @@ mod tests {
             self.escape_calls += 1;
             self.in_flight.clear();
             self.answers.clear();
+        }
+        fn keys_in_flight(&self) -> usize {
+            self.in_flight.len()
         }
         fn ascii_on_cfg(&self) -> bool {
             self.ascii_on_cfg
@@ -9224,6 +9268,19 @@ mod tests {
     }
 
     #[test]
+    fn keys_given_up_while_an_answer_is_written_do_not_count_as_answered() {
+        for vk in [0x46, 0x0D] {
+            let mut port = letters_in_flight(4);
+            port.focus_leaves = true;
+            for _ in 0..4 {
+                port.answer(out_with("他", "", -1, 0, vec![]));
+            }
+            assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Aborted { eaten: true }));
+            assert_eq!((port.applied.len(), port.sent_keys.len(), port.pipelined.len()), (1, 0, 0));
+        }
+    }
+
+    #[test]
     fn late_answers_are_not_written_into_a_field_that_refuses_text() {
         let field = |n: u32| {
             let mut port = letters_in_flight(n);
@@ -9250,6 +9307,16 @@ mod tests {
         let mut port = field(5);
         void_inflight(&mut port);
         check(&port, "key entry");
+        // The connection fails after the field changed: what is composed is cleared too, not left behind.
+        let mut port = field(5);
+        port.connection_fails = true;
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Failed));
+        check(&port, "failure");
+        let mut port = letters_in_flight(5);
+        port.refuses_text = true;
+        port.pipeline_fails = true;
+        assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::Aborted { eaten: true }));
+        assert!(port.empty_escape_applied && port.end_stale_calls == 0);
     }
 
     #[test]
@@ -11402,8 +11469,10 @@ mod tests {
         }
 
         use windows::Win32::UI::TextServices::ITfInsertAtSelection;
-        #[implement(ITfContext, ITfSource, ITfInsertAtSelection)]
+        #[implement(ITfContext, ITfSource, ITfInsertAtSelection, ITfCompartmentMgr)]
         struct MockContext {
+            /// `GUID_COMPARTMENT_KEYBOARD_DISABLED` is set.
+            disabled: Cell<bool>,
             /// `Some`: `InsertTextAtSelection` works, and this is what it was given.
             inserted: RefCell<Option<Vec<u16>>>,
             dim: ITfDocumentMgr,
@@ -11427,6 +11496,7 @@ mod tests {
         impl MockContext {
             fn new(dim: ITfDocumentMgr) -> Self {
                 Self {
+                    disabled: Cell::new(false),
                     inserted: RefCell::new(None),
                     dim,
                     sync_read_requests: Cell::new(0),
@@ -11503,6 +11573,22 @@ mod tests {
                 } else {
                     Err(Error::from(E_INVALIDARG))
                 }
+            }
+        }
+
+        impl ITfCompartmentMgr_Impl for MockContext_Impl {
+            fn GetCompartment(&self, rguid: *const GUID) -> Result<windows::Win32::UI::TextServices::ITfCompartment> {
+                // SAFETY: caller passes valid GUID pointer in test.
+                if self.disabled.get() && !rguid.is_null() && unsafe { *rguid } == GUID_COMPARTMENT_KEYBOARD_DISABLED {
+                    return Ok(ComObject::new(MockModeCompartment { open: Rc::new(Cell::new(1)), set_fails: Rc::new(Cell::new(false)) }).to_interface());
+                }
+                Err(Error::from(E_NOTIMPL))
+            }
+            fn ClearCompartment(&self, _tid: u32, _rguid: *const GUID) -> Result<()> {
+                Ok(())
+            }
+            fn EnumCompartments(&self) -> Result<windows::Win32::System::Com::IEnumGUID> {
+                Err(Error::from(E_NOTIMPL))
             }
         }
 
@@ -12282,6 +12368,11 @@ mod tests {
             ctx: ITfContext,
         }
 
+        thread_local! {
+            /// Every text a `MockRange` of this thread was given.
+            static WRITTEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+
         impl windows::Win32::UI::TextServices::ITfRange_Impl for MockRange_Impl {
             fn GetText(&self, _ec: u32, _dwflags: u32, _pchtext: windows_core::PWSTR, _cchmax: u32, pcch: *mut u32) -> Result<()> {
                 if !pcch.is_null() {
@@ -12290,7 +12381,12 @@ mod tests {
                 }
                 Ok(())
             }
-            fn SetText(&self, _ec: u32, _dwflags: u32, _pchtext: &PCWSTR, _cch: i32) -> Result<()> {
+            fn SetText(&self, _ec: u32, _dwflags: u32, pchtext: &PCWSTR, cch: i32) -> Result<()> {
+                if cch > 0 {
+                    // SAFETY: the caller gives `cch` units at `pchtext`.
+                    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(pchtext.0, cch as usize) });
+                    WRITTEN.with_borrow_mut(|w| w.push(text));
+                }
                 Ok(())
             }
             fn GetFormattedText(&self, _ec: u32) -> Result<windows::Win32::System::Com::IDataObject> {
@@ -12449,7 +12545,7 @@ mod tests {
         }
 
         fn waits(svc: &ComObject<TextService>) -> (usize, bool, bool) {
-            (client::test_keys_in_flight(), svc.pending_ctx.borrow().is_some(), svc.poller.borrow().in_pending_key())
+            (client::keys_in_flight(), svc.pending_ctx.borrow().is_some(), svc.poller.borrow().in_pending_key())
         }
 
         #[test]
@@ -12487,11 +12583,107 @@ mod tests {
             svc.deactivate().unwrap();
         }
 
+        /// The answers are in, and the field stopped taking text after the keys were typed: disabled, a password control, a password `InputScope` (the
+        /// browsers' way), or the service is off. Whoever takes the answers, and both key entries, none of their text is written. A field that is
+        /// usable, or that cannot be read, gets it.
+        #[test]
+        fn late_answers_never_reach_a_field_that_stopped_taking_text() {
+            use windows::Win32::UI::TextServices::{ITfInputScope, IS_PASSWORD};
+            #[derive(Clone, Copy, Debug, PartialEq)]
+            enum Field {
+                Usable,
+                Unreadable,
+                ServiceOff,
+                Disabled,
+                PasswordEdit,
+                PasswordScope,
+            }
+            type Taker = fn(&ComObject<TextService>, &ITfContext);
+            fn timer(s: &ComObject<TextService>, c: &ITfContext) {
+                let req = s.poller.borrow_mut().tick_pending_key(client::now_ms());
+                if let Some(req) = req {
+                    s.pending_key_session(1, req, c);
+                }
+            }
+            // F1: a key that is let through or eaten without a word to the host.
+            let takers: [(&str, Taker); 5] = [
+                ("OnTestKeyDown", |s, c| {
+                    let _ = s.OnTestKeyDown(Ref::from(&Some(c.clone())), WPARAM(0x70), LPARAM(0)).unwrap();
+                }),
+                ("OnKeyDown", |s, c| {
+                    let _ = s.OnKeyDown(Ref::from(&Some(c.clone())), WPARAM(0x70), LPARAM(0)).unwrap();
+                }),
+                ("the timer", timer),
+                ("the candidate window", |s, _| s.handle_cand_action(cand::CandAction::Pick(0))),
+                ("the keypad", |s, _| s.handle_keypad_during_pending()),
+            ];
+            let _gdi = crate::GDI_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (plain, password) = (create_test_edit_hwnd(false), create_test_edit_hwnd(true));
+            const LATE: &str = "ㄗㄨㄛ";
+            for field in [Field::Usable, Field::Unreadable, Field::ServiceOff, Field::Disabled, Field::PasswordEdit, Field::PasswordScope] {
+                for (by, take) in takers {
+                    let (svc, ctx_obj, ctx, host) = waiting_service(5);
+                    ctx_obj.sync_write_invoke.set(Some(1));
+                    let preedit: Vec<u16> = LATE.encode_utf16().collect();
+                    for seq in 1..=5 {
+                        let out = Out { ran: true, handled: true, cursor_utf16: preedit.len() as u32, preedit: preedit.clone(), ..empty_out() };
+                        let f = shanjie_win_proto::encode_server(seq, &shanjie_win_proto::ServerMsg::Out(out)).unwrap();
+                        host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
+                    }
+                    let view = |wnd: HWND| Some(ComObject::new(MockContextView::new(wnd, None)).to_interface());
+                    match field {
+                        Field::Usable => *ctx_obj.view.borrow_mut() = view(plain.0),
+                        Field::Unreadable => {}
+                        Field::ServiceOff => svc.active.set(false),
+                        Field::Disabled => ctx_obj.disabled.set(true),
+                        Field::PasswordEdit => *ctx_obj.view.borrow_mut() = view(password.0),
+                        Field::PasswordScope => {
+                            let scope: IUnknown = ComObject::new(MockInputScope { code: IS_PASSWORD }).to_interface::<ITfInputScope>().cast().unwrap();
+                            *ctx_obj.input_scope_prop.borrow_mut() = Some(ComObject::new(MockReadOnlyProp { ctx: ctx.clone(), scope }).to_interface());
+                        }
+                    }
+                    WRITTEN.with_borrow_mut(Vec::clear);
+                    take(&svc, &ctx);
+                    // What the taker left (a key entry that cannot see an `InputScope`, a window that is off with the service) the timer finds.
+                    if client::keys_in_flight() > 0 {
+                        timer(&svc, &ctx);
+                    }
+                    let written = WRITTEN.with_borrow(|w| w.iter().any(|t| t.contains(LATE)));
+                    assert_eq!(written, matches!(field, Field::Usable | Field::Unreadable), "{field:?}, {by}");
+                    assert_eq!(waits(&svc), (0, false, false), "{field:?}, {by}");
+                    assert_eq!(svc.comp.borrow().is_some(), written, "{field:?}, {by}: the composition goes with the text");
+                    svc.deactivate().unwrap();
+                }
+            }
+            cand::destroy();
+        }
+
+        /// A key that comes to another context finds the keys in flight of the one before, already in `OnTestKeyDown`.
+        #[test]
+        fn a_key_in_another_context_gives_the_keys_in_flight_up() {
+            for test_only in [true, false] {
+                let (svc, ctx_obj, _ctx, _host) = waiting_service(5);
+                ctx_obj.sync_write_invoke.set(Some(1));
+                let dim: ITfDocumentMgr = ComObject::new(MockDocMgr).to_interface();
+                let other: Option<ITfContext> = Some(ComObject::new(MockContext::new(dim)).to_interface());
+                WRITTEN.with_borrow_mut(Vec::clear);
+                let eaten = if test_only {
+                    svc.OnTestKeyDown(Ref::from(&other), WPARAM(0x70), LPARAM(0)).unwrap()
+                } else {
+                    svc.OnKeyDown(Ref::from(&other), WPARAM(0x70), LPARAM(0)).unwrap()
+                };
+                assert_eq!(eaten, FALSE, "the key is the app's");
+                assert_eq!(waits(&svc), (0, false, false));
+                assert!(svc.comp.borrow().is_none() && WRITTEN.with_borrow(Vec::is_empty));
+                svc.deactivate().unwrap();
+            }
+        }
+
         /// Every way of giving the keys in flight up leaves nothing of them behind.
         #[test]
         fn keys_given_up_leave_no_wait_behind() {
             type Way = fn(&ComObject<TextService>, &ITfContext);
-            let ways: [(&str, Way); 8] = [
+            let ways: [(&str, Way); 10] = [
                 ("the composition ends itself", |s, _| s.end_own_composition()),
                 ("the app ends it", |s, _| {
                     let c = s.comp.borrow().as_ref().unwrap().composition.clone();
@@ -12505,7 +12697,12 @@ mod tests {
                 }),
                 ("the field is disabled", |s, c| s.check_inflight_field(c, false, false)),
                 ("the field became a password field", |s, c| s.check_inflight_field(c, true, true)),
-                ("every key passes through", |s, _| s.drop_inflight_for_passthrough()),
+                ("every key passes through", |s, c| s.drop_inflight_for_passthrough(Some(c))),
+                ("every key passes through, with no context", |s, _| s.drop_inflight_for_passthrough(None)),
+                ("the app refuses the key's session", |s, c| {
+                    let eaten = s.OnKeyDown(Ref::from(&Some(c.clone())), WPARAM(0x4B), LPARAM(0)).unwrap();
+                    assert_eq!(eaten, FALSE);
+                }),
                 ("the timer finds the connection broken", |s, c| {
                     client::escape_pending_key();
                     let req = s.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
@@ -12518,7 +12715,8 @@ mod tests {
                 // The app grants the synchronous session, or refuses it.
                 for granted in [true, false] {
                     let (svc, ctx_obj, ctx, _host) = waiting_service(5);
-                    ctx_obj.sync_write_invoke.set(granted.then_some(1));
+                    let refused = !granted || what == "the app refuses the key's session";
+                    ctx_obj.sync_write_invoke.set((!refused).then_some(1));
                     svc.check_inflight_field(&ctx, true, false);
                     assert_eq!(waits(&svc), (5, true, true), "a usable field of the same context changes nothing");
                     way(&svc, &ctx);

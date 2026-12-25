@@ -275,6 +275,9 @@ impl PendingKeySessionPort<()> for App {
     fn escape_pending_key(&mut self) {
         unreachable!()
     }
+    fn keys_in_flight(&self) -> usize {
+        self.link.inflight.len()
+    }
     fn ascii_on_cfg(&self) -> bool {
         true
     }
