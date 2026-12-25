@@ -4553,7 +4553,7 @@ impl Engine {
             let halves: Vec<(Vec<String>, String)> =
                 if self.newword { self.fixed.iter().flat_map(|f| f.displaced_new.clone()).collect() } else { Vec::new() };
             let learns = if new_on { self.new_word_spans() } else { Vec::new() };
-            let known = Known { lex: &self.lex, colloq, user: user_words_of(&self.user, self.learning_read, self.user_score) };
+            let known = Known::of(&self.lex, colloq, &self.user);
             let mut lessons = Lessons::new(&mut self.learner, &self.barred, known, today);
             for (ctx, reading, word, displaced, at_pick) in &plans {
                 if lessons.teach(ctx, reading, word, displaced) {
@@ -10911,7 +10911,7 @@ impl Engine {
             if std::mem::take(&mut self.learn_panic) {
                 panic!("injected learning panic");
             }
-            let known = Known { lex: &self.lex, colloq, user: user_words_of(&self.user, self.learning_read, self.user_score) };
+            let known = Known::of(&self.lex, colloq, &self.user);
             let mut lessons = Lessons::new(&mut self.learner, &self.barred, known, today);
             let mut before_text = self.left.clone();
             for (i, c) in self.flypy.confirmed.iter().enumerate() {

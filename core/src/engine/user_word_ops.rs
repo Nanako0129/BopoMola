@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::user_store::{Added, Refused, Why};
-use crate::user_words::{check, stored_form, User};
+use crate::user_words::{check, stored_form, User, UserWords};
 
 /// One word of the list. R2: text of the user, no `Debug`.
 pub struct UserWordItem {
@@ -42,17 +42,22 @@ pub(super) struct Forgotten {
 }
 
 /// The words that stand by themselves, so that they stay when one inside them goes: those of the lexicon (`台積電` stays when `台積` goes) and
-/// those that are still in the user's list. As they are now, which can be others than at the removal when the file is written late.
+/// those that are still in the user's list and not on their way out, also while the switch hides them (`read_user`). As they are now, which
+/// can be others than at the removal when the file is written late.
 pub(super) struct Known<'a> {
     pub lex: &'a Lexicon,
     /// Whether the colloquial rows of the lexicon count.
     pub colloq: bool,
-    pub user: Option<User<'a>>,
+    pub user: Option<&'a UserWords>,
 }
 
-impl Known<'_> {
+impl<'a> Known<'a> {
+    pub fn of(lex: &'a Lexicon, colloq: bool, user: &'a Option<UserStore>) -> Known<'a> {
+        Known { lex, colloq, user: user.as_ref().map(UserStore::words) }
+    }
+
     fn has(&self, reading: &[String], word: &str) -> bool {
-        self.lex.has_with(reading, word, self.colloq) || self.user.as_ref().is_some_and(|u| u.words.is_used(reading, word))
+        self.lex.has_with(reading, word, self.colloq) || self.user.is_some_and(|w| w.is_used(reading, word))
     }
 }
 
@@ -146,7 +151,7 @@ impl Engine {
     }
 
     pub(super) fn known(&self) -> Known<'_> {
-        Known { lex: &self.lex, colloq: self.colloq_on(), user: self.read_user() }
+        Known::of(&self.lex, self.colloq_on(), &self.user)
     }
 
     /// Whether the user added the word, and it is read now.
@@ -307,7 +312,7 @@ mod tests {
         let mut list = crate::user_words::UserWords::parse("#shanjie-userwords v1\nㄓㄨㄥ ㄊㄞˊ ㄐㄧ\t中台積\nㄒㄧㄣ ㄊㄞˊ ㄐㄧ\t新台積\n".as_bytes()).ok().unwrap();
         // The removal of this one is not finished.
         list.suspend(&syls("ㄒㄧㄣ ㄊㄞˊ ㄐㄧ"), "新台積", true);
-        let known = || Known { lex: &lex, colloq: false, user: Some(User { words: &list, score: 0.0 }) };
+        let known = || Known { lex: &lex, colloq: false, user: Some(&list) };
         type Way = fn(&mut Lessons, &[String], &str);
         let ways: [(&str, Way); 4] = [
             ("a pick", |l, r, w| drop(l.teach("我們", r, w, "別的"))),

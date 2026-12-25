@@ -360,11 +360,12 @@ fn removing_keeps_the_pick_of_a_lexicon_word_that_holds_it() {
 }
 
 /// So does a longer word that is still in the user's list, in the files and in the composition; nothing else that holds the removed one.
+/// Hidden words are still in it: they come back.
 #[test]
 fn removing_keeps_a_longer_word_that_is_still_in_the_list() {
     const LONG: &str = "ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ";
     let text = format!("{TINY}ㄓㄨㄥ 鐘 -4.0\nㄓㄨㄥ-ㄩㄝˋ-ㄒㄧㄣ 中閱新 -1.0\n");
-    for clear in [false, true] {
+    for (clear, hidden) in [(false, false), (false, true), (true, false)] {
         let d = dir();
         fs::create_dir(&d).unwrap();
         let row = |r: &str, w: &str| format!("我們\t{}\t{w}\t1\t{DAY}\n", r.replace(' ', "-"));
@@ -377,16 +378,17 @@ fn removing_keeps_a_longer_word_that_is_still_in_the_list() {
         e.set_left_context("今天");
         assert_eq!(type_syls(&mut e, LONG).preedit, "中閱新");
         assert_eq!(pick(&mut e, 3, 3, "鐘月心").preedit, "鐘月心");
+        e.set_learning_read(!hidden);
         if clear { e.user_words_clear().unwrap() } else { e.user_word_remove(R, "月心").unwrap() }
         if !clear {
             for f in [LEARNING, PREV] {
                 let words: Vec<String> = fs::read_to_string(d.join(f)).unwrap().lines().skip(1).map(|l| l.split('\t').nth(2).unwrap().into()).collect();
-                assert_eq!(words, ["鐘月心"], "{f}");
+                assert_eq!(words, ["鐘月心"], "{f}, hidden: {hidden}");
             }
         }
         e.key(k(KeyKind::Enter)).unwrap();
         // With the list gone it is a word like the other.
-        assert_eq!(e.learner().records().iter().any(|r| r.context == "今天" && r.word == "鐘月心"), !clear);
+        assert_eq!(e.learner().records().iter().any(|r| r.context == "今天" && r.word == "鐘月心"), !clear, "hidden: {hidden}");
     }
 }
 
