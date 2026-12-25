@@ -353,6 +353,10 @@ class ScannerTests(unittest.TestCase):
             'Write-Host " # note"; gh api x -f "content=$(Get-Content -Raw f)"',
             '$c = Get-Content -Raw f\ngh api x -f "content=$c" -F "size=$($c.Length)"',
             '$c = Get-Content -Raw f\n$d = "$($c.Length) $c"\ngh api x -f "content=$d"',
+            '$c = Get-Content -Raw f\ngh api x -f "content=$(Get-Content -Raw f)" -F "size=$($c.Length)"',
+            '$d = "$((Get-Content f).Count) $(Get-Content -Raw f)"\ngh api x -f "content=$d"',
+            'gh api x -F "size=$((Get-Item f).Length)" -f "content=$([IO.File]::ReadAllText("f"))"',
+            'gh api x -F "size=$((Get-Item f).Length)" -f "content=$([Convert]::ToBase64String($b))"',
         ):
             with self.subTest(script):
                 self.assertEqual(len(argv_check.scan_script(script, "pwsh")), 1)
@@ -365,6 +369,8 @@ class ScannerTests(unittest.TestCase):
             '$c = Get-Content -Raw f\n$n = (Get-Content f).Count; $ok = $c -match "x"; gh api x -F "size=$($c.Length)" -F n=$n -F ok=$ok',
             '$n = [IO.File]::ReadAllBytes("f").Length\n$c = Get-Content -Raw f\n$j = $c | ConvertFrom-Json\ngh x "$n $($j.items.Count) $($c.Trim().Length)"',
             "$v = Get-Content f | Where-Object { $_ -match '^v' } | Select-Object -First 1\n$c = Get-Content f\n$w = $c | Where-Object { $_ -match 'w' }\ngh x $v $w",
+            '$ok = (Get-Content f) -match "x"; $n = (Get-Content f | Measure-Object -Line).Lines.Count\ngh x $ok $n',
+            '$n = [Convert]::ToBase64String([IO.File]::ReadAllBytes("f")).Length + (Get-Content f)[0].Length\ngh x $n',
             '$c = Get-Content -Raw f\n$n = ($c -split "x").Count + $c[0].Length\n$h = Get-FileHash -InputStream ([IO.MemoryStream]::new($b.GetBytes($c)))\ngh x $n $h.Hash',
         ):
             with self.subTest(script):

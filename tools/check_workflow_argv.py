@@ -906,9 +906,10 @@ class PythonScan:
 PS_READ_RE = re.compile(r"\bGet-Content\b|\bReadAll(?:Text|Bytes|Lines)\b|\bToBase64String\b", re.I)
 PS_COMMENT_RE = re.compile(r"""("(?:[^"`]|`.)*"|'[^']*')|(?:^|(?<=\s))#.*""")  # a string, or a comment after the strings
 PS_SMALL_RE = re.compile(r"\bGet-FileHash\b|\.(?:Length|Count)\b|\s-(?:not)?match\s", re.I)
-# With one of those on the line, only a variable as it is counts: not in the expression itself, piped on, split or compared.
-PS_REDUCED_RE = re.compile(r"\bGet-FileHash\b[^|;]*|\((?:[^()]|\([^()]*\))*\)\.(?:Length|Count)\b|(?:\$\{?\w+\}?\s+)?-(?:not)?match\s+\S+", re.I)
+# With one of those on the line, only a variable or a read as it is counts: not in the expression itself, piped on, split or compared.
+PS_REDUCED_RE = re.compile(r"\bGet-FileHash\b[^|;]*|\((?:[^()]|\([^()]*\))*\)\.(?:Length|Count)\b|(?:\$\{?\w+\}?\s+|\((?:[^()]|\([^()]*\))*\)\s*)?-(?:not)?match\s+\S+", re.I)
 PS_WHOLE_RE = re.compile(r"\$\{?(\w+)\}?(?![\w.\[}]|\s*\||\s*-(?:(?:not)?(?:match|like|contains)|i?split|i?replace|eq|ne)\b)", re.I)
+PS_WHOLE_READ_RE = re.compile(r"\bGet-Content\b[^|;)]*(?:$|\)(?!\s*\||[.\[]))|\b(?:ReadAll(?:Text|Bytes|Lines)|ToBase64String)\(", re.I)
 PS_PROGRAM_RE = re.compile(r"(?:^|[;|{(=&])\s*(gh|git|curl|jq|python3?|node|cargo|docker|az|aws)(?:\.exe)?\s+(.*)", re.I)
 PS_ASSIGN_RE = re.compile(r"\s*(?:\[[\w.\[\]]+\]\s*)?\$(\w+)\s*\+?=\s*(.*)")
 
@@ -921,7 +922,8 @@ def scan_powershell(text: str) -> list:
 
     def holds(part: str) -> bool:
         if PS_SMALL_RE.search(part):
-            return any(v.lower() in content for v in PS_WHOLE_RE.findall(PS_REDUCED_RE.sub(" ", part)))
+            rest = PS_REDUCED_RE.sub(" ", part)
+            return bool(PS_WHOLE_READ_RE.search(rest)) or any(v.lower() in content for v in PS_WHOLE_RE.findall(rest))
         return bool(PS_READ_RE.search(part)) or any(v.lower() in content for v in re.findall(r"\$\{?(\w+)", part))
 
     for _ in range(2):  # a loop can read a variable above the line that fills it
