@@ -16,8 +16,9 @@ environment string of an external program. What prints one value or a few chosen
 This is the second line behind the publish steps that tools/test_check_workflow_argv.py runs for real. Not followed: scripts a
 step calls and what they or other programs print (perl, node, yq, tar, a nested `bash -c`), `${{ }}` and $GITHUB_OUTPUT, the
 text of eval and `su -c`, `mapfile`, `set -a`, `exec >> "$GITHUB_ENV"`, long selections (`head -n 5000`, `grep -A`, `cut -c1-`),
-lines joined by way of a second variable or after `if [ -z "$B" ]; then B="$l"` (`B+=` is followed), and in Python lines of `for line in file`, `json.load`, `*args`, os.environ and the output of a command that is not written out
-in the call. The other way round, `$(cat VERSION)` is reported however short the file is.
+lines joined by way of a second variable or after `if [ -z "$B" ]; then B="$l"` (`B+=` is followed), a variable or "$@" in the
+head of a `for`, and in Python lines of `for line in file`, `json.load`, `*args`, os.environ and the output of a command that is not
+written out in the call. The other way round, `$(cat VERSION)` is reported however short the file is.
 """
 
 from __future__ import annotations
@@ -68,6 +69,7 @@ class Word:
     text: str = ""  # quotes removed, every expansion replaced by one NUL
     parts: list = dataclasses.field(default_factory=list)  # ("sub", pipelines), ("proc", pipelines) or ("var", name)
     array: list | None = None  # the elements of NAME=(...)
+    quoted: list = dataclasses.field(default_factory=list)  # those of `parts` inside "...": what they expand to is not split
 
 
 @dataclasses.dataclass
@@ -289,7 +291,9 @@ class Shell:
                 self.i = end + 1
             elif c == '"':
                 self.i += 1
+                known = len(word.parts)
                 self.quoted(word, '"')
+                word.quoted += word.parts[known:]
             elif c in "$`":
                 self.expansion(word)
             else:
@@ -596,6 +600,10 @@ class ShellScan:
             self.loops += [id(command.body)] * command.loop
             if command.loop and command.words:  # for NAME in ...
                 self.renew(command.words[0].text)
+                # In one piece from "$(cat f)". Unquoted it comes word by word, and so may the elements of an array or of "$@".
+                whole = [part for w in command.words[1:] for part in w.quoted if part[0] == "sub"]
+                if self.holds(Word(command.line, parts=whole), func, piped):
+                    self.content.add(self.variable(command.words[0].text, func))
             self.walk(command.body, func, self.body_stdin(command, func, piped))
             if command.loop:
                 self.loops.pop()
@@ -815,7 +823,7 @@ class PythonScan:
             if not isinstance(n, ast.Call):
                 continue
             name = self.name(n.func)
-            if self.RUNS.fullmatch(name) and any(self.holds(a) for a in [*n.args[:2], *(k.value for k in n.keywords if k.arg in ("args", "env"))]):
+            if self.RUNS.fullmatch(name) and any(self.holds(a) for a in [*(n.args if name.startswith("os.") else n.args[:2]), *(k.value for k in n.keywords if k.arg in ("args", "env"))]):
                 self.findings.append((line + n.lineno - 1, f"{name} gets file content as an argument; {ADVICE}"))
             if name in ("print", "json.dump", "sys.stdout.write", "sys.stdout.buffer.write") and any(map(self.holds, n.args)):
                 self.prints = True
@@ -896,7 +904,11 @@ class PythonScan:
 # ---- PowerShell ----
 
 PS_READ_RE = re.compile(r"\bGet-Content\b|\bReadAll(?:Text|Bytes|Lines)\b|\bToBase64String\b", re.I)
+PS_COMMENT_RE = re.compile(r"""("(?:[^"`]|`.)*"|'[^']*')|(?:^|(?<=\s))#.*""")  # a string, or a comment after the strings
 PS_SMALL_RE = re.compile(r"\bGet-FileHash\b|\.(?:Length|Count)\b|\s-(?:not)?match\s", re.I)
+# With one of those on the line, only a variable as it is counts: not in the expression itself, piped on, split or compared.
+PS_REDUCED_RE = re.compile(r"\bGet-FileHash\b[^|;]*|\((?:[^()]|\([^()]*\))*\)\.(?:Length|Count)\b|(?:\$\{?\w+\}?\s+)?-(?:not)?match\s+\S+", re.I)
+PS_WHOLE_RE = re.compile(r"\$\{?(\w+)\}?(?![\w.\[}]|\s*\||\s*-(?:(?:not)?(?:match|like|contains)|i?split|i?replace|eq|ne)\b)", re.I)
 PS_PROGRAM_RE = re.compile(r"(?:^|[;|{(=&])\s*(gh|git|curl|jq|python3?|node|cargo|docker|az|aws)(?:\.exe)?\s+(.*)", re.I)
 PS_ASSIGN_RE = re.compile(r"\s*(?:\[[\w.\[\]]+\]\s*)?\$(\w+)\s*\+?=\s*(.*)")
 
@@ -908,17 +920,19 @@ def scan_powershell(text: str) -> list:
     text = re.sub(r"`\n", " \x01", text)  # joined, and still counted
 
     def holds(part: str) -> bool:
+        if PS_SMALL_RE.search(part):
+            return any(v.lower() in content for v in PS_WHOLE_RE.findall(PS_REDUCED_RE.sub(" ", part)))
         return bool(PS_READ_RE.search(part)) or any(v.lower() in content for v in re.findall(r"\$\{?(\w+)", part))
 
     for _ in range(2):  # a loop can read a variable above the line that fills it
         findings, line = [], 1
         for raw in text.split("\n"):
-            code = re.sub(r"(^|\s)#.*", "", raw)
+            code = PS_COMMENT_RE.sub(lambda m: m[1] or "", raw)
             for part in code.split(";"):
                 program, assign = PS_PROGRAM_RE.search(part), PS_ASSIGN_RE.match(part)
-                if program and holds(program[2]) and not PS_SMALL_RE.search(program[2]):
+                if program and holds(program[2]):
                     findings.append((line, f"{program[1]} gets file content as an argument; {ADVICE}"))
-                elif assign and holds(assign[2]) and not PS_SMALL_RE.search(assign[2]):
+                elif assign and holds(assign[2]):
                     content.add(assign[1].lower())
             line += 1 + raw.count("\x01")
     return findings

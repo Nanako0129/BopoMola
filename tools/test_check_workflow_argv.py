@@ -100,6 +100,7 @@ CAUGHT = {
     "from line 2 on": 'gh api x -f content="$(tail -n +2 f)"',
     "grouped": 'gh api x -f content="$( { echo head; cat f; } | tr -d "\\r")"',
     "loop": 'gh api x -f content="$(for f in a b; do cat "$f"; done)"',
+    "a loop over the file as one word": 'for c in "$(cat f)"; do gh api x -f content="$c"; done',
     "redirected loop": 'C=; while IFS= read -r l; do C+="$l"; done < f; read -r -d "" D < f || true\ngh api x -f content="$D"',
     "function argument": 'put() { gh api "$1" -f content="$2"; }\nput x "$(cat f)"',
     "function output": 'body() { base64 < "$1"; }\ngh api x -f content="$(body f)"',
@@ -124,6 +125,8 @@ CAUGHT = {
     "python heredoc, sudo": "sudo -u root python3 - <<'PY'\nimport subprocess\nsubprocess.run(['x', open('f').read()])\nPY",
     "python heredoc, docker": "docker run -i image python3 <<'PY'\nimport subprocess\nsubprocess.run(['x', open('f').read()])\nPY",
     "python heredoc, venv": "\"$V/bin/python\" - <<'PY'\nimport subprocess\nsubprocess.run(['x', open('f').read()])\nPY",
+    "python, os.execve": "python3 - <<'PY'\nimport os\nos.execve('x', ['x'], {'C': open('f').read()})\nPY",
+    "python, os.spawnv": "python3 - <<'PY'\nimport os\nos.spawnv(os.P_WAIT, 'x', ['x', open('f').read()])\nPY",
     "python gets the output of git show": textwrap.dedent("""\
         python3 - <<'PY'
         import subprocess
@@ -241,6 +244,9 @@ ACCEPTED = {
     "single quotes": "echo 'gh api x -f content=\"$(cat f)\"'\ngrep -F '$(cat f)' g",
     "heredoc text": "cat > script.sh <<'EOF'\ngh api x -f content=\"$(cat f)\"\nEOF",
     "to a file": 'base64 < f > g\ncat a b >> "$GITHUB_STEP_SUMMARY"\ngh api x --input g',
+    "a loop over words in an array": 'A=($(cat f)); for a in "${A[@]}" "$ROOT"/$(cat g); do shellcheck "$a"; done',
+    "a loop over words in \"$@\"": 'v() { for p in "$@"; do sudo apt-get install -y "$p"; done; }\nv $(cat f)',
+    "a loop over words": 'for v in $(cat f) a "b c"; do gh api x -f v="$v"; done',
     "programs in a loop over lines": 'while read -r l; do v=$(scripts/version.sh "$l"); gh api x -f v="$v" -f l="$l"; done < f',
     "a program with options in a function": 'v() { gh api x -f v="$(date -u +%s)" -f w="$(scripts/version.sh)"; cat; }\nv < f > g',
     "one line, read and printed": 'read -r v < f\nX=$(for a in 1 2; do echo "$v-$a"; done)\nX="$X$v"\ngh api x -f x="$X"',
@@ -344,6 +350,9 @@ class ScannerTests(unittest.TestCase):
             '$c = Get-Content -Raw f\n& gh.exe api x -f "content=${c}"',
             'if ($true) {\n  gh api x -f "content=$(Get-Content -Raw f)"\n}',
             '$c = Get-Content -Raw f; gh api x -f "content=$c"',
+            'Write-Host " # note"; gh api x -f "content=$(Get-Content -Raw f)"',
+            '$c = Get-Content -Raw f\ngh api x -f "content=$c" -F "size=$($c.Length)"',
+            '$c = Get-Content -Raw f\n$d = "$($c.Length) $c"\ngh api x -f "content=$d"',
         ):
             with self.subTest(script):
                 self.assertEqual(len(argv_check.scan_script(script, "pwsh")), 1)
@@ -352,6 +361,11 @@ class ScannerTests(unittest.TestCase):
             "$c = Get-Content -Raw f\n$c | gh api x --input -",
             "$h = (Get-FileHash -Algorithm SHA256 f).Hash\ngh api x -f sha=$h",
             '# gh api x -f "content=$(Get-Content -Raw f)"',
+            'gh api x --input f # not -f "content=$(Get-Content -Raw f)"',
+            '$c = Get-Content -Raw f\n$n = (Get-Content f).Count; $ok = $c -match "x"; gh api x -F "size=$($c.Length)" -F n=$n -F ok=$ok',
+            '$n = [IO.File]::ReadAllBytes("f").Length\n$c = Get-Content -Raw f\n$j = $c | ConvertFrom-Json\ngh x "$n $($j.items.Count) $($c.Trim().Length)"',
+            "$v = Get-Content f | Where-Object { $_ -match '^v' } | Select-Object -First 1\n$c = Get-Content f\n$w = $c | Where-Object { $_ -match 'w' }\ngh x $v $w",
+            '$c = Get-Content -Raw f\n$n = ($c -split "x").Count + $c[0].Length\n$h = Get-FileHash -InputStream ([IO.MemoryStream]::new($b.GetBytes($c)))\ngh x $n $h.Hash',
         ):
             with self.subTest(script):
                 self.assertEqual(argv_check.scan_script(script, "pwsh"), [])
