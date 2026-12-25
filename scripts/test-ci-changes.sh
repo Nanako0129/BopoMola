@@ -74,9 +74,10 @@ check "true false false true true true false false" windows/tip/src/lib.rs
 # Windows-only crates & scripts (not read by Linux): windows + windows-msi only; no core/macOS/Linux/Python.
 check "true false false true true false false false" windows/settings/src/lib.rs
 check "true false false true true false false false" scripts/windows/build-msi.ps1
-# Windows signing scripts: also run python (tools/test_sign_windows_workflow.py checks them against release.yml).
+# Windows signing & feed-body scripts: also run python (workflow security tests & check-feed-body.sh check them against release.yml).
 check "true false false true true false false true" scripts/windows/sign-windows.ps1
 check "true false false true true false false true" scripts/windows/test-sign-windows.ps1
+check "true false false true true false false true" windows/settings/check-feed-body.sh
 
 # Cross-surface union:
 check "true false true true true false false false" macos/Sources/ShanjieKit/Shell.swift windows/settings/src/lib.rs
@@ -93,10 +94,16 @@ check "true true true true false false false true" cli/src/main.rs
 check "true true true true false false false true" eval/golden/digits-score.txt
 # eval/* (e.g. reported typos): core + win (rowstats) + python; skips macOS, linux, win_msi.
 check "true true false true false false false true" eval/dev/user-reported.txt
-# Pure Python benchmark/KPI scripts (never invoked by Rust tests): python only; skips core, macOS, windows, linux.
+# Pure Python benchmark/KPI and release-workflow scripts (checked by changes + python, incl. shanjie-settings updater parity): python only.
 check "true false false false false false false true" tools/bench.py
 check "true false false false false false false true" tools/test_bench.py eval/bench/results/v1.json docs/releases/v1.md
 check "true false false false false false false true" tools/kpi.py tools/test_kpi.py
+check "true false false false false false false true" .github/workflows/release.yml
+check "true false false false false false false true" .github/workflows/release.yml docs/releases/v1.3.2.md site/install.html README.md
+check "true false false false false false false true" scripts/test-sparkle-notes.sh
+check "true false false false false false false true" tools/test_linux_release_workflow.py tools/test_sign_windows_workflow.py
+check "true false false true true false false true" .github/workflows/release.yml scripts/windows/sign-windows.ps1
+check "true false false false false true false true" .github/workflows/release.yml packaging/linux/repo-build.sh
 # Other tools/*: core (cli/tests invokes build_probe.py) + python; skips macOS, windows, linux.
 check "true true false false false false false true" tools/build_probe.py
 check "true true true false false false false true" macos/Sources/ShanjieKit/Shell.swift tools/build_probe.py
@@ -108,7 +115,8 @@ check "true true true true true true false true" windows/tip/src/lib.rs data/lex
 check "$ALL" Cargo.lock
 check "$ALL" Cargo.toml
 check "$ALL" .github/workflows/ci.yml
-check "$ALL" .github/workflows/release.yml
+check "$ALL" .github/workflows/release.yml.bak
+check "$ALL" scripts/test-sparkle-notes.sh.x
 check "$ALL" scripts/build-app.sh
 check "$ALL" scripts/fetch-models.sh
 check "$ALL" LICENSES/x

@@ -24,7 +24,7 @@ Swift 程式放在 `macos/`（`Package.swift`，swift-tools 6.0，平台 macOS 1
 
 - 連結核心：`Package.swift` 以 `#filePath` 算出 repo 根目錄，把 `target/release/libcore.a` 的完整路徑交給連結器，不用 `-lcore` 加搜尋路徑，所以搜尋路徑上別的 `libcore` 不可能被誤連。另連結 Accelerate（核心的小模型宣告了它的符號，Rust 的 `#[link(kind = "framework")]` 不會跟著靜態庫走）。
 - `ShanjieKit` 與測試用 Swift 6 嚴格模式，型別標 `@MainActor`；引擎 handle 的呼叫都在主執行緒。例外只有詞包切換的背景建置（§2.1）：建置佇列上呼叫 `shanjie_engine_new_shared`、`shanjie_shared_free`，從檔案建的那一串（`shanjie_engine_new`（遮罩 0）、`new_packs`、`load_lm`、`load_tinylm`、`load_colloquial`），退讓探測引擎的 `shanjie_engine_free`，以及建置器佇列釋放用不到的引擎（`PackBuilder.dispose`，§2.1）的 `shanjie_engine_free`；建好要用的引擎整個交回主執行緒，之後只有主執行緒碰它（`docs/spec/c-abi.md` §5.2、§5.4）。
-- 唯一的外部相依是 Sparkle，釘死 2.10.0，`Package.resolved` 進版控，建置一律 `--force-resolved-versions`。Sparkle 只連進 `Shanjie` 與 `ShanjieUpdater`，`ShanjieKit` 與測試不碰它（更新的判斷放在 `ShanjieKit/Updates.swift`）。
+- 唯一的外部相依是 Sparkle，釘死 2.11.1，`Package.resolved` 進版控，建置一律 `--force-resolved-versions`。Sparkle 只連進 `Shanjie` 與 `ShanjieUpdater`，`ShanjieKit` 與測試不碰它（更新的判斷放在 `ShanjieKit/Updates.swift`）。
 - 本機 `make` 的過期防護：`target/release/libcore.a` 比 Swift 執行檔新就刪執行檔強迫重連；`core/include/shanjie.h` 比較新就刪 module cache 與匯入它的目標的產物（SwiftPM 不追蹤這兩樣）。
 
 ### 1.2 輸入法 bundle 的內容與 Info.plist
@@ -119,6 +119,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 - `Session.claim()`（`handle`、`activate`、選單切換前呼叫）：已是擁有者就什麼都不做；組字區有字且擁有者不是自己時，擁有者還在就 `finish(mode: 0)` 把組字送回**它自己的** client，否則丟棄（`discardOrphan`）；之後擁有者改成自己。**擁有者一改變就依新擁有者的 client 重新 `set_profile`**（§5）。
 - `activate()` 的順序固定：`claim()`、讀 bundle ID 並套用聊天／書面、同步 ASCII 狀態（`docs/spec/english-mixed.md`）。
+- **每個按鍵不重讀 bundle ID**（同步 IPC，#295）：`activate` 與換擁有者時讀一次，讀到非空的 ID 就由這個 `Session` 記住，之後的按鍵（`send`、英數狀態的自動加空格）直接用，到 `deactivate` 為止；`deactivate` 之後第一個要用到它的地方（按鍵、套用聊天／書面）再讀一次。讀到 nil 或空字串不記住，下一個按鍵再讀，在那之前學習照樣暫停（`docs/spec/learning.md` §3.1）；讀到過之後，同一次啟用裡 client 又答不出來時，按鍵沿用讀到過的那個 ID，直到本段後面說的現讀使它作廢。依據是 `IMKServer.h`：一個 controller 只收得到同一個輸入 session 的訊息；「所以它的 App 不會中途換掉」是由此推論，沒有量過。安全輸入不在此列，仍是每個按鍵都查。`finish()`（失焦等外部要求的送出與重設，以及組字中按到不由核心處理的鍵，例如 F5；Enter 送出不經過它）、點選候選、單按 Shift、開選單、`toggleAppChat` 與設定視窗重套聊天／書面照舊各讀一次；前四種現讀到的和按鍵用的不同時（包括讀到 nil），記住的 ID 就作廢，下一個用得到它的按鍵再讀，所以選單說的「學習已暫停」就是下一個按鍵的狀態。驗證：`BrowserFirstSyllableTests.testNoBundleReadPerKeyAfterActivate`、`ShiftToggleSessionTests` 的 `testEnglishKeysDoNotReadTheBundleID` 與 `testATapThatReadsAnotherAppMakesTheNextKeyAsk`、`LearningTests` 的 `testTheFirstKeyReadsTheBundleIDOnceAndTheNextNotAtAll`、`testAnUnknownAppIsAskedAgainOnEveryKeyUntilItAnswers`、`testTheBundleIDIsReadAgainAfterActivateAndDeactivate`、`testANilReadWithinOneActivationKeepsTheKnownApp`、`testAnOwnerChangeUsesTheNewClientsApp`、`testRegainingOwnershipReadsTheBundleIDAgain`、`testTheMenuAndTheNextKeyAgreeOnThePause`、`testAPickAndACommitReadTheBundleIDThemselves`。
 - `deactivate()`／`commitComposition()`：**只有呼叫者就是擁有者**才動作；不是擁有者時不碰組字，也不碰共用的候選窗。擁有者的 `deactivate` 把組字用 `reset(0)` 送回 client；安全輸入（`IsSecureEventInputEnabled()`，以閉包注入 `Shell`，測試用假閉包）生效時改 `reset(1)` 丟棄，免得把組字送進剛取得焦點的密碼欄；最後隱藏候選窗。安全輸入只在 `deactivate` 檢查；它是全系統旗標，任何 App 開著時其他的送出都檢查，會讓打到一半的字悄悄消失。
 - `isolated deinit`：此時弱參照已讀成 nil，若 `shell.owner == nil` 且 `composing`，就 `discardOrphan()`（`reset(1)`、隱藏候選窗）。
 - 回傳碼非 0：記碼（只記碼）、`reset(1)` 讓核心也丟棄（核心只在碼 4 時自己丟棄）、清掉 client 的組字、隱藏候選窗、`composing = false`、回傳 `false`。
@@ -252,6 +253,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 | 項目 | 動作 | 說明 |
 |---|---|---|
 | 學習已暫停（安全輸入）或（此 App） | 無 | 學習被暫停時才有，見 `docs/spec/learning.md` |
+| 目前：中文 或 目前：英文 | 無 | 單按 Shift 切換中英開著時才有；這個 client 的下一個按鍵會遇到的中英狀態（`Session.englishState`）：它是組字擁有者時就是 `engineAscii`，不是時取它的 App 的狀態（讀不到 bundle ID 時用 `knownBundle`，`docs/spec/keys-and-composition.md` §9.2）。只看單按 Shift 的狀態，不反映 Caps Lock。只顯示、不能點；驗證是 `ShiftToggleSessionTests` 的 `testTheMenuShowsTheStateOfThisApp`、`testTheMenuFollowsTheEngineAfterAnActivationWithoutABundleID` |
 | 標準鍵盤、倚天鍵盤、雙拼、漢語拼音 | `layout` | 互斥打勾；`selectLayout` 先走 `switchMode`（§2.1），再存偏好（`"standard"`／`"eten"`／`"flypy"`／`"pinyin"`）；選目前的排列不重建，仍寫一次偏好 |
 | 簡體中文輸出 | `toggleSimplifiedOutput` | 預設關，鍵 `simplifiedOutput`；選單、善解設定「選字」頁與 ⌃⌘G 共用同一偏好，各排列都可切換 |
 | 避免把敏感字詞排在前面 | `toggleDemote` | 預設開，鍵 `demoteSensitive` |
@@ -590,7 +592,7 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 ### 13.4 驗證
 
 `DiagLogTests`：
-- `testRecordingAddsNoClientRead`：`activate`、`deactivate`、`commitComposition`、Shift 切換、`toggleAppChat` 與按鍵各一步，在 Shift 切換開與關兩種設定下，bundle ID、文字讀取（`selectedRange`、`markedRange`、`attributedSubstring`）、游標位置與行位置的讀取次數等於加紀錄之前量到的常數。
+- `testRecordingAddsNoClientRead`：`activate`、`deactivate`、`commitComposition`、Shift 切換、`toggleAppChat` 與按鍵各一步，在 Shift 切換開與關兩種設定下，bundle ID、文字讀取（`selectedRange`、`markedRange`、`attributedSubstring`）、游標位置與行位置的讀取次數等於加紀錄之前量到的常數（之後的改動都記在測試的註解裡，其中 #295：送按鍵的步驟各少一次 bundle ID 讀取，§2.2）。
 - 緩衝上限、每種事件的格式、幾個原因同時成立時取第一個、預覽之後的事件不在複製的內容裡、開關（含重建 Shell 仍是關、只改 store 關掉時算空的、經設定或 `storeChanged()` 再打開仍是空的、預覽之後被清空就不複製）、兩個 Shift 交疊或 Shift 早已按著時打字不記 `shift`、另一側位元殘留時乾淨的單按之後照記、一次單按記 `shift` 與 `toggle`（提示畫不出來記 `nohint`）、每一個不算的原因各一個序列、安全輸入時不記 `shift` 但 `toggle` 照記、被按鍵打斷的不記、bundle 清理、剪貼簿的呼叫、預覽與複製逐位元組相同與空緩衝反灰。
 - 打字不進紀錄：標記字串在中文組字送出、英文狀態的 `asciiKey` 路徑、`commitComposition` 三條路徑各打一次，匯出不含標記的任何 4 個以上字母的片段、不含注音符號，每一行都符合 §13.2 的文法，打字不新增事件。
 - `flags`（系統計數、`isSecureInput` 與開關都經注入或設定控制）：系統 +6 時收到 6、0、2 各記 `all`、`none`、`some`；系統 +0 不記；收到比系統多記 `all`；計數繞回（起點 `UInt32.max - 1`、終點 4）算成 6；`flags` 緊接在 `deactivate` 之後、同一個時刻；B 的 `activate` 先於 A 的 `deactivate` 時 A、B 各一行、增量是整個程序的；連續兩次 `activate` 用第一次的起點；沒有 `activate` 的 `deactivate` 與重複的 `deactivate` 不記；殼剛建好的第一段照記；區間開頭、結尾、中途的 `handle`、中途另一個 session 的 `activate` 是安全輸入時不記；診斷開關關著、中途關掉再打開（經設定與經 `storeChanged()`）、「單按 Shift 切換中英」關著時不記；引擎沒建好與 Shift 切換關著時收到的 `flagsChanged` 照算進 `flagsSeen`；每一行都符合 §13.2 的文法。

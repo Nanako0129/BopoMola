@@ -12,8 +12,9 @@
 #   CI=true scripts/test-sandbox-migration.sh <善解輸入法.app (shipping ID)> <no-list build>
 #
 # Refuses, exits non-zero, writes nothing and launches nothing, checked in this order: CI is not
-# `true`, GITHUB_ACTIONS is not `true` or RUNNER_ENVIRONMENT is not `github-hosted` (a throwaway
-# GitHub-hosted runner, not a self-hosted one or a machine that only sets CI); HOME is not this
+# `true`, GITHUB_ACTIONS is not `true`, or RUNNER_ENVIRONMENT is neither `github-hosted` nor
+# `self-hosted` with `SHANJIE_EPHEMERAL_RUNNER=1` (a throwaway CI VM, never a persistent self-hosted
+# machine or a machine that only sets CI); HOME is not this
 # account's home directory (from dscl, as install-ime.sh does: the system migrates into the account's
 # home, not $HOME); or, in that home, any of the learning folder, the shipping preferences file, the
 # shipping container, the no-list build's container or an installed ~/Library/Input Methods/善解輸入法.app
@@ -32,7 +33,10 @@ SHIPPING_ID=com.nyanako.inputmethod.shanjie
 # --- refusals, before anything is written or launched
 [ "${CI:-}" = true ] || fail "refused: CI is not true. This test moves the account's real learning data into a sandbox container; it runs only on a throwaway CI runner."
 [ "${GITHUB_ACTIONS:-}" = true ] || fail "refused: GITHUB_ACTIONS is not true; this test runs only on a throwaway GitHub-hosted runner."
-[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || fail "refused: RUNNER_ENVIRONMENT is not github-hosted; this test runs only on a throwaway GitHub-hosted runner."
+if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+  [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && [ "${SHANJIE_EPHEMERAL_RUNNER:-}" = 1 ] \
+    || fail "refused: RUNNER_ENVIRONMENT is not github-hosted (and SHANJIE_EPHEMERAL_RUNNER is not 1); this test runs only on a throwaway runner."
+fi
 ACCOUNT_HOME="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
 [ -n "$ACCOUNT_HOME" ] && [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(cd "$ACCOUNT_HOME" 2>/dev/null && pwd -P)" ] \
   || fail "refused: HOME ($HOME) is not this account's home directory ($ACCOUNT_HOME); the system migrates into the account's home, so a temporary HOME would not isolate anything."
@@ -50,7 +54,7 @@ done
 [ -f "$SHIP/Contents/Resources/container-migration.plist" ] || fail "refused: $SHIP has no container-migration.plist"
 [ "$NOLIST_ID" != "$SHIPPING_ID" ] || fail "refused: $NOLIST has the shipping ID"
 [ ! -e "$NOLIST/Contents/Resources/container-migration.plist" ] || fail "refused: $NOLIST has a container-migration.plist"
-ok "refusal checks passed: CI=true on a GitHub-hosted runner, HOME is the account home, none of the five paths exists (the $NOLIST_ID container did not exist before)"
+ok "refusal checks passed: CI=true on a throwaway runner ($RUNNER_ENVIRONMENT), HOME is the account home, none of the five paths exists (the $NOLIST_ID container did not exist before)"
 # docs/spec/install-and-update.md §10.2: which macOS version "no list, no move" was measured on.
 echo "runner macOS:"; sw_vers
 

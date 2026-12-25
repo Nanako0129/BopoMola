@@ -88,6 +88,57 @@ def normalize_needs(job: dict) -> list[str]:
     return list(needs)
 
 
+def is_soft_fail_enabled(block: dict) -> bool:
+    coe = block.get("continue-on-error")
+    if coe is True:
+        return True
+    if isinstance(coe, str) and re.sub(r"\s+", "", coe).lower() not in ("", "false", "${{false}}"):
+        return True
+    return False
+
+
+def job_is_active_gate(job: dict) -> bool:
+    """Return True when a job is neither disabled (`if: false` / `${{ false }}`)
+    nor soft-failed via `continue-on-error` (preserving path-routing `if:` expressions)."""
+    if is_soft_fail_enabled(job):
+        return False
+    if "if" not in job or job["if"] is None:
+        return True
+    cond = job["if"]
+    if isinstance(cond, bool):
+        return cond
+    norm = re.sub(r"\s+", "", str(cond)).lower()
+    return norm not in ("false", "${{false}}")
+
+
+def step_is_active_gate(step: dict) -> bool:
+    """Return True only when a workflow step runs unconditionally and cannot
+    soft-fail via `continue-on-error`."""
+    if is_soft_fail_enabled(step):
+        return False
+    if "if" not in step or step["if"] is None:
+        return True
+    cond = step["if"]
+    if isinstance(cond, bool):
+        return cond
+    norm = re.sub(r"\s+", "", str(cond)).lower()
+    return norm in ("true", "${{true}}", "always()", "${{always()}}")
+
+
+def has_enabled_run_step(steps: list[dict], needle: str) -> bool:
+    for s in steps:
+        if not step_is_active_gate(s):
+            continue
+        active_lines = [
+            line
+            for line in str(s.get("run", "")).splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        if needle in "\n".join(active_lines):
+            return True
+    return False
+
+
 class TestSignWindowsWorkflowSecurity(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -305,6 +356,75 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             {"group": "sign-windows-release", "cancel-in-progress": False, "queue": "max"},
         )
 
+    def assert_pinned_microsoft_jdk_step(self, step: dict, context: str) -> None:
+        self.assertTrue(
+            step_is_active_gate(step),
+            f"{context}: setup-java step must be an unconditional active gate",
+        )
+        self.assertEqual(
+            step.get("uses"),
+            PINNED_SETUP_JAVA,
+            f"{context}: setup-java must pin {PINNED_SETUP_JAVA}",
+        )
+        with_cfg = step.get("with")
+        self.assertIsInstance(
+            with_cfg,
+            dict,
+            f"{context}: setup-java step must define a 'with' mapping",
+        )
+        self.assertEqual(
+            with_cfg.get("distribution"),
+            "microsoft",
+            f"{context}: distribution must be 'microsoft'",
+        )
+        self.assertEqual(
+            str(with_cfg.get("java-version")),
+            "21.0.7",
+            f"{context}: java-version must be '21.0.7'",
+        )
+        self.assertIs(
+            with_cfg.get("verify-signature"),
+            True,
+            f"{context}: verify-signature must be YAML boolean True",
+        )
+        lower_keys = {str(k).lower() for k in with_cfg}
+        self.assertNotIn(
+            "verify-signature-public-key",
+            with_cfg,
+            f"{context}: verify-signature-public-key override is forbidden",
+        )
+        self.assertNotIn(
+            "verify-signature-public-key",
+            lower_keys,
+            f"{context}: verify-signature-public-key override is forbidden (case-insensitive)",
+        )
+        self.assertNotIn(
+            "jdkFile",
+            with_cfg,
+            f"{context}: jdkFile override is forbidden",
+        )
+        self.assertNotIn(
+            "jdkfile",
+            lower_keys,
+            f"{context}: jdkFile override is forbidden (case-insensitive)",
+        )
+        self.assertNotIn(
+            "cache",
+            lower_keys,
+            f"{context}: cache enables JDK caching when cache-jdk is omitted; forbidden",
+        )
+        cache_jdk = with_cfg.get("cache-jdk")
+        self.assertTrue(
+            cache_jdk is None or cache_jdk is False,
+            f"{context}: cache-jdk must be None or False, got {cache_jdk!r}",
+        )
+        for key, val in with_cfg.items():
+            if str(key).lower() == "cache-jdk":
+                self.assertTrue(
+                    val is None or val is False,
+                    f"{context}: {key} must be None or False, got {val!r}",
+                )
+
     # ---- SEC-08: Isolated build-jsign, pinned actions, concrete SHA-256 parity ----
     def test_sec08_build_jsign_pinning_and_sha256_parity(self) -> None:
         bj = self.release["jobs"]["build-jsign"]
@@ -337,10 +457,13 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertIs(checkout_step["with"]["submodules"], False)
         self.assertIs(checkout_step["with"]["persist-credentials"], False)
 
+        bj_java = [
+            s for s in bj["steps"] if str(s.get("uses", "")).lower().startswith("actions/setup-java")
+        ]
+        self.assertEqual(len(bj_java), 1)
         java_step = bj["steps"][1]
-        self.assertEqual(java_step["uses"], PINNED_SETUP_JAVA)
-        self.assertEqual(java_step["with"]["distribution"], "temurin")
-        self.assertEqual(str(java_step["with"]["java-version"]), "21.0.7")
+        self.assertIs(java_step, bj_java[0])
+        self.assert_pinned_microsoft_jdk_step(java_step, "release.yml build-jsign")
 
         build_step = bj["steps"][2]
         self.assertEqual(build_step["env"]["JSIGN_EXPECTED_COMMIT"], EXPECTED_JSIGN_COMMIT)
@@ -354,12 +477,13 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertEqual(upload_step["uses"], PINNED_UPLOAD)
         self.assertEqual(upload_step["with"]["name"], "jsign-jar")
 
-        # Verify sign-windows pins identical JDK 21.0.7 and identical hardcoded JSIGN_EXPECTED_SHA256.
+        # Verify sign-windows pins identical Microsoft JDK 21.0.7 and identical hardcoded JSIGN_EXPECTED_SHA256.
         sw_steps = self.release["jobs"]["sign-windows"]["steps"]
-        sw_java = [s for s in sw_steps if s.get("uses") == PINNED_SETUP_JAVA]
+        sw_java = [
+            s for s in sw_steps if str(s.get("uses", "")).lower().startswith("actions/setup-java")
+        ]
         self.assertEqual(len(sw_java), 1)
-        self.assertEqual(sw_java[0]["with"]["distribution"], "temurin")
-        self.assertEqual(str(sw_java[0]["with"]["java-version"]), "21.0.7")
+        self.assert_pinned_microsoft_jdk_step(sw_java[0], "release.yml sign-windows")
 
         sw_verify_jar = [
             s for s in sw_steps if "JSIGN_EXPECTED_SHA256" in (s.get("env") or {})
@@ -370,6 +494,178 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             EXPECTED_JSIGN_SHA256,
         )
         self.assertRegex(EXPECTED_JSIGN_SHA256, r"^[0-9a-f]{64}$")
+
+    def test_sec08_setup_java_validator_rejects_unsafe_configs(self) -> None:
+        base_with = {
+            "distribution": "microsoft",
+            "java-version": "21.0.7",
+            "verify-signature": True,
+        }
+        valid_cases = (
+            ("minimal-valid", {"uses": PINNED_SETUP_JAVA, "with": dict(base_with)}),
+            (
+                "cache-jdk-false",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": False}},
+            ),
+            (
+                "cache-jdk-none",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": None}},
+            ),
+        )
+        for label, step in valid_cases:
+            with self.subTest(valid=label):
+                self.assert_pinned_microsoft_jdk_step(step, label)
+
+        invalid_cases = (
+            (
+                "unpinned-action",
+                {"uses": "actions/setup-java@v6", "with": dict(base_with)},
+            ),
+            (
+                "wrong-distribution",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "distribution": "zulu"},
+                },
+            ),
+            (
+                "wrong-java-version",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "java-version": "21"},
+                },
+            ),
+            (
+                "cache-maven-enables-jdk-cache",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "cache": "maven"},
+                },
+            ),
+            (
+                "cache-case-variant",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "Cache": "gradle"},
+                },
+            ),
+            (
+                "missing-java-version",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {"distribution": "microsoft", "verify-signature": True},
+                },
+            ),
+            (
+                "missing-verify-signature",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {"distribution": "microsoft", "java-version": "21.0.7"},
+                },
+            ),
+            (
+                "verify-signature-false",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "verify-signature": False},
+                },
+            ),
+            (
+                "verify-signature-string-true",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "verify-signature": "true"},
+                },
+            ),
+            (
+                "injected-verify-signature-public-key",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {
+                        **base_with,
+                        "verify-signature-public-key": "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+                    },
+                },
+            ),
+            (
+                "injected-verify-signature-public-key-case",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "Verify-Signature-Public-Key": "custom-key"},
+                },
+            ),
+            (
+                "injected-jdkFile",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "jdkFile": "/tmp/jdk.tar.gz"},
+                },
+            ),
+            (
+                "injected-jdkfile-case",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "jdkfile": "/tmp/jdk.tar.gz"},
+                },
+            ),
+            (
+                "cache-jdk-true",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": True}},
+            ),
+            (
+                "cache-jdk-string-true",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": "true"}},
+            ),
+            (
+                "cache-jdk-string-false",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "cache-jdk": "false"}},
+            ),
+            (
+                "cache-jdk-case-true",
+                {"uses": PINNED_SETUP_JAVA, "with": {**base_with, "Cache-Jdk": True}},
+            ),
+            (
+                "step-if-false",
+                {"uses": PINNED_SETUP_JAVA, "if": False, "with": dict(base_with)},
+            ),
+            (
+                "step-if-expr-false",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "if": "${{ false }}",
+                    "with": dict(base_with),
+                },
+            ),
+            (
+                "step-if-conditional",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "if": "runner.os == 'Windows'",
+                    "with": dict(base_with),
+                },
+            ),
+            (
+                "step-continue-on-error-true",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "continue-on-error": True,
+                    "with": dict(base_with),
+                },
+            ),
+            (
+                "step-continue-on-error-expr",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "continue-on-error": "${{ true }}",
+                    "with": dict(base_with),
+                },
+            ),
+            ("missing-with", {"uses": PINNED_SETUP_JAVA}),
+        )
+        for label, step in invalid_cases:
+            with self.subTest(invalid=label):
+                with self.assertRaises(AssertionError, msg=f"{label} must be rejected"):
+                    self.assert_pinned_microsoft_jdk_step(step, label)
 
     # ---- SEC-09: Option A1 parameterization & strict validation ----
     def test_sec09_option_a1_parameterization(self) -> None:
@@ -400,26 +696,275 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
 
     # ---- SEC-11: CI wiring, Makefile registration, and ci-changes.sh routing ----
     def test_sec11_ci_wiring_and_change_routing(self) -> None:
-        win_steps = self.ci["jobs"]["windows"]["steps"]
+        win_job = self.ci["jobs"]["windows"]
+        py_job = self.ci["jobs"]["python"]
         self.assertTrue(
-            any(
-                "scripts/windows/test-sign-windows.ps1" in str(s.get("run", ""))
-                for s in win_steps
-            ),
-            "ci.yml windows job must run scripts/windows/test-sign-windows.ps1",
+            job_is_active_gate(win_job),
+            "ci.yml windows job must not be disabled or continue-on-error",
         )
-        py_steps = self.ci["jobs"]["python"]["steps"]
         self.assertTrue(
-            any(
-                "tools/test_sign_windows_workflow.py" in str(s.get("run", ""))
-                for s in py_steps
-            ),
-            "ci.yml python job must run tools/test_sign_windows_workflow.py",
+            job_is_active_gate(py_job),
+            "ci.yml python job must not be disabled or continue-on-error",
+        )
+        win_steps = win_job["steps"]
+        self.assertTrue(
+            has_enabled_run_step(win_steps, "scripts/windows/test-sign-windows.ps1"),
+            "ci.yml windows job must have an enabled step running scripts/windows/test-sign-windows.ps1",
+        )
+        py_steps = py_job["steps"]
+        self.assertTrue(
+            has_enabled_run_step(py_steps, "tools/test_sign_windows_workflow.py"),
+            "ci.yml python job must have an enabled step running tools/test_sign_windows_workflow.py",
+        )
+        self.assertTrue(
+            has_enabled_run_step(py_steps, "windows/settings/check-feed-body.sh .github/workflows/release.yml"),
+            "ci.yml python job must have an enabled step running check-feed-body.sh against release.yml",
+        )
+        self.assertTrue(
+            has_enabled_run_step(py_steps, "cargo test --locked -p shanjie-settings --lib updater::"),
+            "ci.yml python job must have an enabled step running shanjie-settings updater:: parity tests",
+        )
+        self.assertTrue(
+            has_enabled_run_step(py_steps, "scripts/windows/test-sign-windows.ps1 -AstOnly"),
+            "ci.yml python job must have an enabled step running scripts/windows/test-sign-windows.ps1 -AstOnly",
         )
         self.assertIn("tools/test_sign_windows_workflow.py", self.makefile)
         self.assertIn(
             "scripts/windows/sign-windows.ps1 | scripts/windows/test-sign-windows.ps1 | scripts/windows/JsignNameLauncher.java) run=true; win=true; win_msi=true; python=true ;;",
             self.ci_changes,
+        )
+
+    def test_sec11_disabled_check_step_rejected(self) -> None:
+        cmd_feed = "bash windows/settings/check-feed-body.sh .github/workflows/release.yml"
+        cmd_cargo = "cargo test --locked -p shanjie-settings --lib updater::"
+        cmd_ast = "pwsh -NoProfile -File scripts/windows/test-sign-windows.ps1 -AstOnly"
+
+        # Disabled, conditional, soft-fail, or commented-out steps must not satisfy the gate.
+        for bad_step in (
+            {"name": "disabled bool", "if": False, "run": cmd_feed},
+            {"name": "disabled expr", "if": "${{ false }}", "run": cmd_feed},
+            {"name": "disabled ast", "if": "${{ false }}", "run": cmd_ast},
+            {"name": "conditional", "if": "${{ github.event_name == 'schedule' }}", "run": cmd_cargo},
+            {"name": "soft-fail", "continue-on-error": True, "run": cmd_ast},
+            {"name": "soft-fail expr", "continue-on-error": "${{ true }}", "run": cmd_feed},
+            {"name": "commented ast", "run": f"# {cmd_ast}\necho ok"},
+            {"name": "indented comment feed", "run": f"  # {cmd_feed}\n"},
+        ):
+            for needle in (cmd_feed, cmd_cargo, cmd_ast):
+                if needle in bad_step["run"]:
+                    self.assertFalse(
+                        has_enabled_run_step([bad_step], needle),
+                        f"disabled/conditional/commented step {bad_step!r} must fail has_enabled_run_step",
+                    )
+
+        # Disabled or continue-on-error jobs must fail job_is_active_gate, while path-routing `if:` stays allowed.
+        for bad_job in (
+            {"if": False},
+            {"if": "false"},
+            {"if": "${{ false }}"},
+            {"continue-on-error": True},
+            {"continue-on-error": "${{ true }}"},
+            {"if": "needs.changes.outputs.python == 'true'", "continue-on-error": True},
+        ):
+            self.assertFalse(
+                job_is_active_gate(bad_job),
+                f"disabled/soft-fail job {bad_job!r} must fail job_is_active_gate",
+            )
+        self.assertTrue(job_is_active_gate({"if": "needs.changes.outputs.run == 'true' && needs.changes.outputs.python == 'true'"}))
+        self.assertTrue(job_is_active_gate({"steps": []}))
+
+        # Splitting the two parity commands across two enabled steps must still pass.
+        split_steps = [
+            {"name": "Feed body check", "run": cmd_feed},
+            {"name": "Settings updater parity", "if": "${{ true }}", "run": cmd_cargo},
+            {"name": "AST check", "if": True, "run": cmd_ast},
+        ]
+        self.assertTrue(has_enabled_run_step(split_steps, cmd_feed))
+        self.assertTrue(has_enabled_run_step(split_steps, cmd_cargo))
+        self.assertTrue(has_enabled_run_step(split_steps, cmd_ast))
+
+    def test_ci_changes_rerun_preserves_platform_obligation(self) -> None:
+        """Execute ci.yml's changes/diff script against a synthetic repo and fake gh CLI
+        to verify main-push narrowing and rerun platform-obligation preservation."""
+        diff_steps = [s for s in self.ci["jobs"]["changes"]["steps"] if s.get("id") == "diff"]
+        self.assertEqual(len(diff_steps), 1, "expected exactly one id: diff step in ci.yml changes job")
+        diff_run = str(diff_steps[0]["run"])
+
+        def run_case(
+            *,
+            changed_path: str,
+            prev_conclusion: str,
+            run_attempt: int,
+            attempt_jobs: list[dict] | None = None,
+            attempt_api_fail: bool = False,
+        ) -> dict[str, str]:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = pathlib.Path(tmp)
+                repo = tmp_path / "repo"
+                repo.mkdir()
+                git_env = {
+                    **os.environ,
+                    "GIT_AUTHOR_NAME": "Test",
+                    "GIT_AUTHOR_EMAIL": "test@example.com",
+                    "GIT_COMMITTER_NAME": "Test",
+                    "GIT_COMMITTER_EMAIL": "test@example.com",
+                }
+                subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=git_env, check=True)
+                scripts_dir = repo / "scripts"
+                scripts_dir.mkdir(parents=True)
+                shutil.copy2(CI_CHANGES_PATH, scripts_dir / "ci-changes.sh")
+                (repo / "README.md").write_text("base\n", encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+                subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"], cwd=repo, env=git_env, check=True)
+                base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+                target = repo / changed_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("changed\n", encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+                subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "change"], cwd=repo, env=git_env, check=True)
+                head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+                bin_dir = tmp_path / "bin"
+                bin_dir.mkdir()
+                fake_gh = bin_dir / "gh"
+                jobs_json = json.dumps({"jobs": attempt_jobs or []})
+                fake_gh.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "endpoint = next((a for a in args if a.startswith('repos/')), '')\n"
+                    "if '/actions/workflows/ci.yml/runs?' in endpoint:\n"
+                    f"    print({prev_conclusion!r})\n"
+                    "    sys.exit(0)\n"
+                    "if '/attempts/' in endpoint and '/jobs' in endpoint:\n"
+                    f"    if {attempt_api_fail!r}:\n"
+                    "        sys.exit(1)\n"
+                    f"    data = json.loads({jobs_json!r})\n"
+                    "    jq_idx = args.index('--jq') + 1 if '--jq' in args else -1\n"
+                    "    jq_expr = args[jq_idx] if jq_idx > 0 else ''\n"
+                    "    exclude_py = '.name != \"python\"' in jq_expr\n"
+                    "    for j in data['jobs']:\n"
+                    "        if j['name'] == 'changes':\n"
+                    "            continue\n"
+                    "        if exclude_py and j['name'] == 'python':\n"
+                    "            continue\n"
+                    "        if j.get('conclusion') not in ('success', 'skipped'):\n"
+                    "            print(j['name'])\n"
+                    "    sys.exit(0)\n"
+                    "sys.stderr.write(f'unexpected gh call: {args}\\n')\n"
+                    "sys.exit(2)\n",
+                    encoding="utf-8",
+                )
+                fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+
+                gh_out = tmp_path / "github_output.txt"
+                gh_out.write_text("", encoding="utf-8")
+                env = {
+                    **git_env,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "BASE": base_sha,
+                    "GITHUB_SHA": head_sha,
+                    "GITHUB_EVENT_NAME": "push",
+                    "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
+                    "GITHUB_RUN_ID": "999999",
+                    "GITHUB_RUN_ATTEMPT": str(run_attempt),
+                    "GITHUB_OUTPUT": str(gh_out),
+                    "GH_TOKEN": "dummy",
+                }
+                proc = subprocess.run(
+                    ["bash", "-c", diff_run],
+                    cwd=repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, f"diff step failed:\nstdout={proc.stdout}\nstderr={proc.stderr}")
+                return dict(
+                    line.split("=", 1)
+                    for line in gh_out.read_text(encoding="utf-8").splitlines()
+                    if "=" in line
+                )
+
+        all_true = {k: "true" for k in ("run", "core", "mac_app", "win", "win_msi", "linux", "linux_fcitx5_old", "python")}
+        py_only = {**{k: "false" for k in all_true}, "run": "true", "python": "true"}
+        docs_only = {k: "false" for k in all_true}
+
+        # 1. Attempt 1: release.yml-only on green prev -> narrowed to python-only.
+        self.assertEqual(
+            run_case(changed_path=".github/workflows/release.yml", prev_conclusion="success", run_attempt=1),
+            py_only,
+        )
+        # 2. Attempt 1: release.yml-only on failed prev -> full matrix.
+        self.assertEqual(
+            run_case(changed_path=".github/workflows/release.yml", prev_conclusion="failure", run_attempt=1),
+            all_true,
+        )
+        # 3. Attempt 2: prev later turned green, but attempt 1 had a failed platform job -> must preserve full matrix.
+        self.assertEqual(
+            run_case(
+                changed_path=".github/workflows/release.yml",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_jobs=[
+                    {"name": "changes", "conclusion": "success"},
+                    {"name": "python", "conclusion": "success"},
+                    {"name": "swift", "conclusion": "failure"},
+                ],
+            ),
+            all_true,
+        )
+        # 4. Attempt 2: attempt 1 was narrowed (platform jobs skipped) and only python failed -> stays narrowed.
+        self.assertEqual(
+            run_case(
+                changed_path=".github/workflows/release.yml",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_jobs=[
+                    {"name": "changes", "conclusion": "success"},
+                    {"name": "python", "conclusion": "failure"},
+                    {"name": "swift", "conclusion": "skipped"},
+                    {"name": "windows", "conclusion": "skipped"},
+                ],
+            ),
+            py_only,
+        )
+        # 5. Attempt 2: docs-only commit where attempt 1 ran full matrix and python failed -> must preserve full matrix.
+        self.assertEqual(
+            run_case(
+                changed_path="docs/spec/x.md",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_jobs=[
+                    {"name": "changes", "conclusion": "success"},
+                    {"name": "python", "conclusion": "failure"},
+                    {"name": "swift", "conclusion": "success"},
+                ],
+            ),
+            all_true,
+        )
+        # 6. Attempt 2: docs-only commit where attempt 1 had all non-changes jobs skipped -> stays docs-only.
+        self.assertEqual(
+            run_case(
+                changed_path="docs/spec/x.md",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_jobs=[
+                    {"name": "changes", "conclusion": "success"},
+                    {"name": "python", "conclusion": "skipped"},
+                ],
+            ),
+            docs_only,
+        )
+        # 7. Attempt 2: prior attempt API lookup fails -> fail closed to full matrix.
+        self.assertEqual(
+            run_case(
+                changed_path=".github/workflows/release.yml",
+                prev_conclusion="success",
+                run_attempt=2,
+                attempt_api_fail=True,
+            ),
+            all_true,
         )
 
     # ---- WIN-SIGN-NAME-1: ProgramName workflow wiring, CI JDK 21 pin, and static security invariants ----
@@ -495,26 +1040,29 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertIn("$finalSignVerify.ToArray()", verify_lines[1])
         self.assertIn("-ProgramName $env:SHANJIE_PRODUCT_NAME", verify_lines[1])
 
-        # ci.yml windows job must install pinned Temurin JDK 21.0.7 BEFORE test-sign-windows.ps1 (SEC-NAME-09).
+        # ci.yml windows job must install pinned Microsoft JDK 21.0.7 BEFORE test-sign-windows.ps1 (SEC-NAME-09).
         win_steps = self.ci["jobs"]["windows"]["steps"]
         java_indices = [
             idx
             for idx, s in enumerate(win_steps)
-            if s.get("uses") == PINNED_SETUP_JAVA
-            and (s.get("with") or {}).get("distribution") == "temurin"
-            and str((s.get("with") or {}).get("java-version")) == "21.0.7"
+            if str(s.get("uses", "")).lower().startswith("actions/setup-java")
         ]
         test_indices = [
             idx
             for idx, s in enumerate(win_steps)
             if "scripts/windows/test-sign-windows.ps1" in str(s.get("run", ""))
         ]
-        self.assertEqual(len(java_indices), 1, "ci.yml windows job must pin Temurin JDK 21.0.7 once")
+        self.assertEqual(len(java_indices), 1, "ci.yml windows job must pin Microsoft JDK 21.0.7 once")
+        self.assert_pinned_microsoft_jdk_step(win_steps[java_indices[0]], "ci.yml windows")
         self.assertEqual(len(test_indices), 1, "ci.yml windows job must run test-sign-windows.ps1 once")
+        self.assertTrue(
+            step_is_active_gate(win_steps[test_indices[0]]),
+            "ci.yml windows job test-sign-windows.ps1 step must be an unconditional active gate",
+        )
         self.assertLess(
             java_indices[0],
             test_indices[0],
-            "ci.yml windows job must setup Temurin JDK 21.0.7 before running test-sign-windows.ps1",
+            "ci.yml windows job must setup Microsoft JDK 21.0.7 before running test-sign-windows.ps1",
         )
 
         # Static security invariants in scripts/windows/sign-windows.ps1.
@@ -571,7 +1119,7 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
 
         steps = job["steps"]
         job_dump = json.dumps(job)
-        for forbidden in ("actions/checkout", "Sparkle-2.10.0.tar.xz", "sign_update", "curl ", "swift "):
+        for forbidden in ("actions/checkout", "Sparkle-", "sign_update", "curl ", "swift "):
             self.assertNotIn(forbidden, job_dump, f"sign-windows-feed must not contain {forbidden!r}")
 
         self.assertNotIn("secrets.", json.dumps(self.release.get("env") or {}))
@@ -933,6 +1481,122 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 )
                 self.assertNotEqual(r.returncode, 0, f"{case_name} must fail verify")
                 self.assertEqual(t_out.read_text(encoding="ascii"), "", f"{case_name} must leave GITHUB_OUTPUT empty")
+
+    # ---- Publish feeds via stdin (no Linux 128 KiB MAX_ARG_STRLEN E2BIG on large appcast.xml) ----
+    def test_publish_feeds_use_stdin_and_handle_large_payload(self) -> None:
+        pub_steps = self.release["jobs"]["publish"]["steps"]
+        by_name = {s.get("name"): str(s.get("run", "")) for s in pub_steps}
+        appcast_run = by_name["Publish the appcast to main"]
+        winfeed_run = by_name["Publish windows-update.txt to main"]
+        for name, script in (
+            ("Publish the appcast to main", appcast_run),
+            ("Publish windows-update.txt to main", winfeed_run),
+        ):
+            active = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+            self.assertIn("--input -", active, f"{name} must pipe JSON payload via --input -")
+            self.assertNotIn("-f content=", active, f"{name} must not pass base64 content on argv")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            capture_path = tmp_path / "put_payload.json"
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import base64, json, os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "if args[:1] == ['release'] and 'download' in args:\n"
+                "    out = args[args.index('-O') + 1]\n"
+                "    pathlib.Path(out).write_text(os.environ['FAKE_SETUP_SHA256'] + '  setup.exe\\n', encoding='ascii')\n"
+                "    sys.exit(0)\n"
+                "if args[:1] == ['api']:\n"
+                "    if '-X' in args and args[args.index('-X') + 1] == 'PUT':\n"
+                "        assert '--input' in args and args[args.index('--input') + 1] == '-', args\n"
+                "        raw = sys.stdin.read()\n"
+                "        pathlib.Path(os.environ['CAPTURE_PATH']).write_text(raw, encoding='utf-8')\n"
+                "        sys.exit(0)\n"
+                "    endpoint = next((a for a in args if a.startswith('repos/')), '')\n"
+                "    if '/git/blobs/' in endpoint:\n"
+                "        old_manifest = 'format=shanjie-windows-update-v1\\nversion=1.3.1\\n'\n"
+                "        print(base64.b64encode(old_manifest.encode('ascii')).decode('ascii'))\n"
+                "        sys.exit(0)\n"
+                "    if '/contents/' in endpoint:\n"
+                "        mode = os.environ['FAKE_MAIN_MODE']\n"
+                "        if mode == 'absent':\n"
+                "            sys.stderr.write('gh: Not Found (HTTP 404)\\n')\n"
+                "            sys.exit(1)\n"
+                "        print(mode)\n"
+                "        sys.exit(0)\n"
+                "sys.stderr.write(f'unexpected gh call: {args}\\n')\n"
+                "sys.exit(2)\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+
+            # 1. Large (>128 KiB raw, >260 KiB base64) appcast.xml with existing main SHA and absent main.
+            signed_dir = tmp_path / "signed"
+            signed_dir.mkdir()
+            large_appcast = b"<rss>" + (b"A" * 200_000) + b"</rss>\n"
+            (signed_dir / "appcast.xml").write_bytes(large_appcast)
+            for main_mode in ("1111111111111111111111111111111111111111", "absent"):
+                capture_path.unlink(missing_ok=True)
+                env = {
+                    **os.environ,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "RUNNER_TEMP": str(tmp_path),
+                    "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
+                    "GITHUB_REF_NAME": "v1.3.3",
+                    "TAGGED": main_mode,
+                    "FAKE_MAIN_MODE": main_mode,
+                    "CAPTURE_PATH": str(capture_path),
+                }
+                proc = subprocess.run(["bash", "-c", appcast_run], env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, f"appcast ({main_mode}) failed:\n{proc.stdout}\n{proc.stderr}")
+                payload = json.loads(capture_path.read_text(encoding="utf-8"))
+                self.assertEqual(payload["branch"], "main")
+                self.assertEqual(payload["message"], "chore(release): appcast for v1.3.3")
+                self.assertEqual(base64.b64decode(payload["content"]), large_appcast)
+                if main_mode == "absent":
+                    self.assertNotIn("sha", payload)
+                else:
+                    self.assertEqual(payload["sha"], main_mode)
+
+            # 2. windows-update.txt with existing main SHA and absent main.
+            win_dir = tmp_path / "windows-feed"
+            win_dir.mkdir()
+            setup_sha = "a" * 64
+            manifest = (
+                "format=shanjie-windows-update-v1\n"
+                "version=1.3.3\n"
+                f"sha256_x64={setup_sha}\n"
+                "ed25519=AAAA\n"
+            ).encode("ascii")
+            (win_dir / "windows-update.txt").write_bytes(manifest)
+            for main_mode in ("2222222222222222222222222222222222222222", "absent"):
+                capture_path.unlink(missing_ok=True)
+                env = {
+                    **os.environ,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "RUNNER_TEMP": str(tmp_path),
+                    "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
+                    "GITHUB_REF_NAME": "v1.3.3",
+                    "WIN_X64_SETUP": "bopomola-1.3.3-x64-setup.exe",
+                    "TAGGED": main_mode,
+                    "FAKE_MAIN_MODE": main_mode,
+                    "FAKE_SETUP_SHA256": setup_sha,
+                    "CAPTURE_PATH": str(capture_path),
+                }
+                proc = subprocess.run(["bash", "-c", winfeed_run], env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, f"winfeed ({main_mode}) failed:\n{proc.stdout}\n{proc.stderr}")
+                payload = json.loads(capture_path.read_text(encoding="utf-8"))
+                self.assertEqual(payload["branch"], "main")
+                self.assertEqual(payload["message"], "chore(release): windows-update.txt for v1.3.3")
+                self.assertEqual(base64.b64decode(payload["content"]), manifest)
+                if main_mode == "absent":
+                    self.assertNotIn("sha", payload)
+                else:
+                    self.assertEqual(payload["sha"], main_mode)
 
     # ---- Encoding / BOM / LF / ASCII hygiene ----
     def test_file_encoding_and_line_endings(self) -> None:
