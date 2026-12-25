@@ -4,12 +4,14 @@
 
 #![cfg(unix)]
 
-use bopomola_fcitx5_client::addon::{self, Client};
+use bopomola_fcitx5_client::addon::{self, Client, Ctx};
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Out, ServerMsg};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const H_SYM: u32 = b'h' as u32;
@@ -225,50 +227,6 @@ fn a_stopped_engine_costs_at_most_500_ms_a_key_then_the_breaker_opens() {
     let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
     assert_eq!(flags, addon::PASS);
     assert!(t0.elapsed() < Duration::from_millis(50));
-    std::fs::remove_dir_all(&d).unwrap();
-}
-
-#[test]
-fn a_key_with_no_answer_is_owed_and_the_next_key_does_not_wait() {
-    let d = tmp("owed");
-    let sock = d.join("engine.sock");
-    let l = UnixListener::bind(&sock).unwrap();
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let server = std::thread::spawn(move || {
-        let (mut s, _) = l.accept().unwrap();
-        welcome(&mut s).unwrap();
-        // SetApp first (no answer), then the key.
-        let _ = read_frame(&mut s).unwrap();
-        let (seq, m) = proto::decode_client(&read_frame(&mut s).unwrap()).unwrap();
-        assert!(matches!(m, ClientMsg::Key { .. }));
-        // Stopped mid-key: answer only when told.
-        rx.recv().unwrap();
-        send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
-        let _ = read_frame(&mut s);
-    });
-    let mut c = client(&sock);
-    let mut x = c.new_ctx();
-    let t0 = Instant::now();
-    let (flags, o) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
-    assert!(t0.elapsed() < Duration::from_millis(650));
-    assert_eq!(flags & (addon::EAT | addon::POLL), addon::EAT | addon::POLL, "owed: eaten, the timer reaps it");
-    assert!(o.is_none());
-    // Still owed: the next key is eaten at once.
-    let t0 = Instant::now();
-    let (flags, _) = c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate");
-    assert!(flags & addon::EAT != 0 && t0.elapsed() < Duration::from_millis(100));
-    tx.send(()).unwrap();
-    // The timer picks up the late answer.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut got = None;
-    while Instant::now() < deadline && got.is_none() {
-        std::thread::sleep(Duration::from_millis(30));
-        let (_, o) = c.tick(&mut x);
-        got = o;
-    }
-    assert_eq!(String::from_utf16(&got.expect("the owed answer is reaped").preedit).unwrap(), "ㄘ");
-    c.release(&mut x);
-    server.join().unwrap();
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -2113,4 +2071,380 @@ fn a_descriptor_with_the_body_of_a_frame_is_never_received() {
     drop(c);
     server.join().unwrap();
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// An engine that answers each key at once until it is told to pause; then the test answers for it. It takes any number of connections.
+struct Engine {
+    /// Connection, seq, message, in the order they came; the `Hello`s are left out.
+    log: Arc<Mutex<Vec<(usize, u64, ClientMsg)>>>,
+    conns: Arc<Mutex<Vec<UnixStream>>>,
+    paused: Arc<AtomicBool>,
+    dir: PathBuf,
+}
+
+/// Keysym and X keycode.
+type Sym = (u32, u32);
+const H: Sym = (H_SYM, H_CODE);
+const ONE: Sym = (0x31, 10);
+const ENTER: Sym = (0xff0d, 36);
+const BACKSPACE: Sym = (0xff08, 22);
+
+impl Engine {
+    fn start(tag: &str, config: ClientConfig) -> (Self, Client) {
+        let dir = tmp(tag);
+        let sock = dir.join("engine.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let e = Self { log: Arc::default(), conns: Arc::default(), paused: Arc::default(), dir };
+        let (log, conns, paused) = (e.log.clone(), e.conns.clone(), e.paused.clone());
+        std::thread::spawn(move || {
+            for (n, s) in l.incoming().enumerate() {
+                let Ok(mut s) = s else { return };
+                let (log, conns, paused) = (log.clone(), conns.clone(), paused.clone());
+                std::thread::spawn(move || {
+                    let Some((seq, ClientMsg::Hello { .. })) = read_frame(&mut s).and_then(|f| proto::decode_client(&f)) else { return };
+                    conns.lock().unwrap().push(s.try_clone().unwrap());
+                    send(&mut s, seq, &ServerMsg::Welcome { build_hash: proto::BUILD_HASH, config });
+                    while let Some((seq, m)) = read_frame(&mut s).and_then(|f| proto::decode_client(&f)) {
+                        let answer = matches!(m, ClientMsg::Key { .. }) && !paused.load(Ordering::SeqCst);
+                        log.lock().unwrap().push((n, seq, m));
+                        if answer {
+                            send(&mut s, seq, &ServerMsg::Out(out_with("ㄘ")));
+                        }
+                    }
+                });
+            }
+        });
+        let c = client(&sock);
+        (e, c)
+    }
+
+    fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::SeqCst);
+    }
+
+    /// The keys that came: connection, seq, context, whether it may learn.
+    fn keys(&self) -> Vec<(usize, u64, u64, bool)> {
+        let log = self.log.lock().unwrap();
+        log.iter().filter_map(|(n, seq, m)| if let ClientMsg::Key { ctx, allow_learning, .. } = m { Some((*n, *seq, *ctx, *allow_learning)) } else { None }).collect()
+    }
+
+    /// Waits until `n` keys have come in all, and a little for one too many.
+    fn wait_keys(&self, n: usize) -> Vec<(usize, u64, u64, bool)> {
+        let by = Instant::now() + Duration::from_secs(2);
+        while self.keys().len() < n && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let keys = self.keys();
+        assert_eq!(keys.len(), n, "{keys:?}");
+        keys
+    }
+
+    /// The messages that are no keys, by name.
+    fn others(&self) -> Vec<String> {
+        let log = self.log.lock().unwrap();
+        let name = |m: &ClientMsg| match m {
+            ClientMsg::SetApp { ctx, .. } => format!("app {ctx}"),
+            ClientMsg::Release { ctx } => format!("release {ctx}"),
+            ClientMsg::Poll { ctx, .. } => format!("poll {ctx}"),
+            _ => "other".into(),
+        };
+        log.iter().filter(|(_, _, m)| !matches!(m, ClientMsg::Key { .. })).map(|(_, _, m)| name(m)).collect()
+    }
+
+    fn answer(&self, conn: usize, seq: u64, out: Out) {
+        send(&mut self.conns.lock().unwrap()[conn], seq, &ServerMsg::Out(out));
+    }
+
+    fn conns(&self) -> usize {
+        self.conns.lock().unwrap().len()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn type_key(c: &mut Client, x: &mut Ctx, k: Sym) -> (u32, Option<Out>) {
+    c.key(x, k.0, k.1, 0, false, 0, b"kate")
+}
+
+/// The flags of a call that brought no answer.
+fn alone(r: (u32, Option<Out>)) -> u32 {
+    assert!(r.1.is_none(), "an answer with flags {}", r.0);
+    r.0
+}
+
+fn text(o: &Out) -> (String, String) {
+    (String::from_utf16(&o.commit).unwrap(), String::from_utf16(&o.preedit).unwrap())
+}
+
+fn sends(commit: &str, preedit: &str) -> Out {
+    Out { commit: w(commit), ..out_with(preedit) }
+}
+
+/// Ticks of `x` until one has something to say, 2 s at most.
+fn tick_until(c: &mut Client, x: &mut Ctx) -> (u32, Option<Out>) {
+    let by = Instant::now() + Duration::from_secs(2);
+    loop {
+        std::thread::sleep(Duration::from_millis(30));
+        let (f, o) = c.tick(x);
+        if o.is_some() || f & !addon::POLL != 0 || Instant::now() >= by {
+            return (f, o);
+        }
+    }
+}
+
+/// `n` keys (`H`) typed into a context while the engine pauses, one answered before if `composing`. The seqs of the keys in flight.
+fn typed_in_a_pause(e: &Engine, c: &mut Client, x: &mut Ctx, composing: bool, n: usize) -> Vec<u64> {
+    if composing {
+        assert_eq!(text(&type_key(c, x, H).1.unwrap()).1, "ㄘ");
+    }
+    e.pause(true);
+    let before = e.keys().len();
+    for i in 0..n {
+        let t0 = Instant::now();
+        let (f, o) = type_key(c, x, H);
+        // The first connection may change what the status area shows.
+        assert_eq!(f & !addon::FULL_WIDTH, addon::EAT | addon::POLL);
+        assert!(o.is_none());
+        assert!(t0.elapsed() < Duration::from_millis(if i == 0 { 650 } else { 100 }), "only the first key waits");
+    }
+    let keys = e.wait_keys(before + n);
+    assert!(keys[before..].iter().all(|k| k.2 == x.id && k.0 == keys[before].0));
+    keys[before..].iter().map(|k| k.1).collect()
+}
+
+#[test]
+fn keys_typed_in_a_pause_are_sent_at_once_and_none_is_lost() {
+    let (e, mut c) = Engine::start("pause", ClientConfig::default());
+    let mut x = c.new_ctx();
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 6);
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+    // Some of the answers: they go out as one, and the wait goes on.
+    e.answer(0, seqs[0], out_with("ㄗ"));
+    e.answer(0, seqs[1], sends("他", "ㄘ"));
+    std::thread::sleep(Duration::from_millis(20));
+    let (f, o) = c.tick(&mut x);
+    assert_eq!((f, text(&o.unwrap())), (addon::APPLY | addon::POLL, ("他".into(), "ㄘ".into())));
+    // The rest, a character that the core left to the app among them, in its place.
+    e.answer(0, seqs[2], sends("們", ""));
+    e.answer(0, seqs[3], Out { handled: false, ..out_with("") });
+    e.answer(0, seqs[4], sends("好", "ㄙ"));
+    e.answer(0, seqs[5], out_with("ㄙㄨ"));
+    let (f, o) = tick_until(&mut c, &mut x);
+    assert_eq!((f, text(&o.unwrap())), (addon::APPLY, ("們h好".into(), "ㄙㄨ".into())), "and the timer stops");
+    e.pause(false);
+    assert_eq!(text(&type_key(&mut c, &mut x, H).1.unwrap()).1, "ㄘ", "typing goes on on the same connection");
+    assert_eq!((e.conns(), e.others()), (1, vec![format!("app {}", x.id)]));
+}
+
+#[test]
+fn the_sixty_fifth_key_is_eaten_and_the_others_are_kept() {
+    let (e, mut c) = Engine::start("full", ClientConfig::default());
+    let mut x = c.new_ctx();
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 64);
+    assert_eq!(type_key(&mut c, &mut x, H).0, addon::EAT | addon::POLL);
+    e.wait_keys(64);
+    for s in &seqs {
+        e.answer(0, *s, sends("字", ""));
+    }
+    let mut got = String::new();
+    while got.chars().count() < 64 {
+        got += &text(&tick_until(&mut c, &mut x).1.expect("every answer comes")).0;
+    }
+    assert_eq!((got, e.conns()), ("字".repeat(64), 1));
+}
+
+/// A key that may not go behind others is eaten; one that may goes, and nothing of either opens another connection or asks for an answer of its own.
+#[test]
+fn with_answers_still_to_come_no_key_goes_the_ordinary_way() {
+    for (layout, k, goes) in [(0, H, true), (0, ONE, true), (0, BACKSPACE, true), (0, ENTER, false), (2, H, true), (2, ONE, false), (3, BACKSPACE, false)] {
+        let (e, mut c) = Engine::start(&format!("partly-{layout}-{}", k.0), ClientConfig { layout, ..ClientConfig::default() });
+        let mut x = c.new_ctx();
+        let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 3);
+        e.answer(0, seqs[0], out_with("ㄗ"));
+        std::thread::sleep(Duration::from_millis(20));
+        let t0 = Instant::now();
+        let (f, o) = type_key(&mut c, &mut x, k);
+        assert!(t0.elapsed() < Duration::from_millis(100));
+        assert_eq!((f, text(&o.unwrap()).1), (addon::EAT | addon::APPLY | addon::POLL, "ㄗ".into()), "what came is shown, layout {layout}, {:#x}", k.0);
+        e.wait_keys(3 + usize::from(goes));
+        assert!(c.connected() && e.conns() == 1);
+    }
+}
+
+#[test]
+fn with_the_window_open_only_letters_go_behind_others() {
+    let (e, mut c) = Engine::start("window", ClientConfig::default());
+    let mut x = c.new_ctx();
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 2);
+    e.answer(0, seqs[0], Out { candidate_selected: 0, candidate_total: 1, candidates: vec![w("他")], ..out_with("他") });
+    std::thread::sleep(Duration::from_millis(20));
+    type_key(&mut c, &mut x, ONE);
+    e.wait_keys(2);
+    type_key(&mut c, &mut x, H);
+    e.wait_keys(3);
+}
+
+#[test]
+fn a_release_in_a_pause_drops_the_answers_that_come_later() {
+    let (e, mut c) = Engine::start("released", ClientConfig::default());
+    let (mut x, mut y) = (c.new_ctx(), c.new_ctx());
+    let seqs = typed_in_a_pause(&e, &mut c, &mut x, true, 5);
+    c.release(&mut x);
+    for s in seqs {
+        e.answer(0, s, sends("舊", "舊"));
+    }
+    e.pause(false);
+    let (f, o) = type_key(&mut c, &mut y, H);
+    assert_eq!((f & !addon::POLL, text(&o.unwrap())), (addon::EAT | addon::APPLY, (String::new(), "ㄘ".into())));
+    assert_eq!(alone(c.tick(&mut x)), addon::PASS, "nothing for the one that was released");
+    assert_eq!((e.conns(), e.others()), (1, vec![format!("app {}", x.id), format!("release {}", x.id), format!("app {}", y.id)]));
+}
+
+#[test]
+fn late_answers_never_reach_a_password_field_or_a_closed_connection() {
+    for (partly, disconnect) in [(false, false), (true, false), (false, true)] {
+        let (e, mut c) = Engine::start(&format!("secret-{partly}-{disconnect}"), ClientConfig::default());
+        let mut x = c.new_ctx();
+        let seqs = typed_in_a_pause(&e, &mut c, &mut x, false, 5);
+        if partly {
+            // The text is sent, so nothing is composed any more, but keys are still in flight.
+            e.answer(0, seqs[0], sends("他", ""));
+            assert!(tick_until(&mut c, &mut x).1.is_some() && !x.composing());
+        }
+        if disconnect {
+            c.disconnect();
+        } else {
+            assert_eq!(c.update(&mut x, addon::CAP_PASSWORD, b"kate"), addon::CLEAR, "{partly}");
+        }
+        for s in &seqs[usize::from(partly)..] {
+            if disconnect {
+                break;
+            }
+            e.answer(0, *s, sends("舊", "舊"));
+        }
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(30));
+            let (_, o) = c.tick(&mut x);
+            assert!(o.is_none(), "{partly}, {disconnect}");
+        }
+        assert_eq!(alone(c.key(&mut x, H.0, H.1, 0, false, addon::CAP_PASSWORD, b"kate")), addon::PASS);
+        e.wait_keys(5);
+    }
+}
+
+#[test]
+fn a_key_of_another_context_is_not_eaten_and_the_first_composition_ends_once() {
+    for by_key in [false, true] {
+        let (e, mut c) = Engine::start(&format!("switch-{by_key}"), ClientConfig::default());
+        let (mut a, mut b) = (c.new_ctx(), c.new_ctx());
+        typed_in_a_pause(&e, &mut c, &mut a, true, 2);
+        e.pause(false);
+        let (f, o) = type_key(&mut c, &mut b, H);
+        assert_eq!((f & !addon::POLL, text(&o.unwrap()).1), (addon::EAT | addon::APPLY, "ㄘ".into()), "b types on a new connection");
+        assert!(c.connected() && e.conns() == 2);
+        // a shows text that no engine has any more, although there is a connection.
+        if by_key {
+            let (f, o) = type_key(&mut c, &mut a, H);
+            assert_eq!((f & !addon::POLL, text(&o.unwrap()).1), (addon::EAT | addon::APPLY | addon::END, "ㄘ".into()));
+        } else {
+            assert_eq!(alone(tick_until(&mut c, &mut a)), addon::END);
+            assert_eq!(alone(c.tick(&mut a)), addon::PASS, "once");
+        }
+    }
+}
+
+#[test]
+fn the_timer_of_one_context_leaves_the_keys_of_another_alone() {
+    let (e, mut c) = Engine::start("timers", ClientConfig::default());
+    let (mut a, mut b) = (c.new_ctx(), c.new_ctx());
+    // a waits for its keys, b takes the connection, pauses too, and a's timer fires: a's composition ends, b's keys stay.
+    typed_in_a_pause(&e, &mut c, &mut a, true, 2);
+    e.pause(false);
+    type_key(&mut c, &mut b, H);
+    let seqs = typed_in_a_pause(&e, &mut c, &mut b, false, 2);
+    e.answer(1, seqs[0], out_with("ㄗ"));
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(alone(tick_until(&mut c, &mut a)), addon::END);
+    // Nor do its focus and its release touch them.
+    let before = e.others();
+    c.focus_in(&mut a, b"gedit");
+    c.release(&mut a);
+    e.answer(1, seqs[1], out_with("ㄗㄨ"));
+    assert_eq!(text(&tick_until(&mut c, &mut b).1.expect("b's answers")).1, "ㄗㄨ");
+    assert_eq!((e.others(), e.conns()), (before, 2));
+}
+
+#[test]
+fn an_ordinary_poll_does_not_go_behind_the_keys_of_another_context() {
+    for b_types in [false, true] {
+        let (e, mut c) = Engine::start(&format!("polls-{b_types}"), ClientConfig::default());
+        let (mut a, mut b) = (c.new_ctx(), c.new_ctx());
+        e.pause(true);
+        // a's answer says that something is still being worked out: for 600 ms its timer asks with `Poll`.
+        type_key(&mut c, &mut a, H);
+        e.answer(0, e.wait_keys(1)[0].1, Out { pending: true, ..out_with("ㄗ") });
+        let (f, o) = tick_until(&mut c, &mut a);
+        assert!(o.is_some() && f & addon::POLL != 0);
+        if b_types {
+            assert_eq!(alone(type_key(&mut c, &mut b, H)), addon::EAT | addon::POLL);
+        }
+        // This engine does not answer a `Poll`, and one that times out stops the timer; one that was not sent does not.
+        assert_eq!(alone(c.tick(&mut a)), if b_types { addon::POLL } else { addon::PASS });
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(e.others().contains(&format!("poll {}", a.id)), !b_types, "{:?}", e.others());
+        assert!(c.connected() && a.composing());
+        if b_types {
+            e.answer(0, e.wait_keys(2)[1].1, out_with("ㄘ"));
+            assert_eq!(text(&tick_until(&mut c, &mut b).1.unwrap()).1, "ㄘ", "b's key and the connection are untouched");
+        }
+    }
+}
+
+#[test]
+fn a_bad_answer_in_the_middle_keeps_the_text_before_it_and_sends_nothing_more() {
+    for by_key in [false, true] {
+        let (e, mut c) = Engine::start(&format!("bad-{by_key}"), ClientConfig::default());
+        let mut x = c.new_ctx();
+        let seqs = typed_in_a_pause(&e, &mut c, &mut x, true, 4);
+        e.answer(0, seqs[0], sends("他", "ㄇ"));
+        e.answer(0, seqs[1], sends("們", "ㄏ"));
+        e.answer(0, 9_999, sends("壞", "壞"));
+        std::thread::sleep(Duration::from_millis(20));
+        let (f, o) = if by_key { type_key(&mut c, &mut x, H) } else { c.tick(&mut x) };
+        assert_eq!((f, text(&o.unwrap())), (addon::APPLY | if by_key { addon::EAT } else { 0 }, ("他們ㄏ".into(), String::new())));
+        assert!(!c.connected() && !x.composing());
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!((e.conns(), e.wait_keys(5).len()), (1, 5), "no new connection and no other key");
+        // And the next key types.
+        e.pause(false);
+        assert_eq!(text(&type_key(&mut c, &mut x, H).1.unwrap()).1, "ㄘ");
+    }
+}
+
+#[test]
+fn a_sensitive_field_is_not_learned_from_while_keys_are_in_flight() {
+    let (e, mut c) = Engine::start("sensitive", ClientConfig::default());
+    let mut x = c.new_ctx();
+    e.pause(true);
+    let key = |c: &mut Client, x: &mut Ctx, caps: u64| c.key(x, H.0, H.1, 0, false, caps, b"kate");
+    key(&mut c, &mut x, 0);
+    key(&mut c, &mut x, addon::CAP_SENSITIVE);
+    // The answers so far end the composition, but not all have come.
+    let keys = e.wait_keys(2);
+    e.answer(0, keys[0].1, sends("他", ""));
+    assert!(tick_until(&mut c, &mut x).1.is_some() && !x.composing());
+    // The field says it is an ordinary one again: what is typed now still belongs to what was private.
+    key(&mut c, &mut x, 0);
+    let keys = e.wait_keys(3);
+    assert_eq!(keys.iter().map(|k| k.3).collect::<Vec<_>>(), [true, false, false]);
+    e.answer(0, keys[1].1, out_with(""));
+    e.answer(0, keys[2].1, out_with(""));
+    tick_until(&mut c, &mut x);
+    key(&mut c, &mut x, 0);
+    assert!(e.wait_keys(4)[3].3, "all answered and nothing composed: a new start");
 }

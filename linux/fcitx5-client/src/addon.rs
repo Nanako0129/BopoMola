@@ -9,13 +9,14 @@
 //! the call except what the engine's answer needs on screen, and nothing reaches a log.
 
 use crate::cjk_spacing::{self, LastCharKind};
-use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, ReapResult, Reply, Step};
+use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, PendingKeyMeta, PipeKey, PipeState, Pipelined, ReapResult, Reply, Step};
 use crate::poll::{self, Asked, Poller, TickKind, WriteOutcome};
 use crate::privacy::{self, Gate, Program};
 use crate::shift_tap::{self, ShiftEnv, ShiftSide, ShiftTap};
 use crate::{keys, sys};
 use bopomola_settings_file as sf;
 use shanjie_win_proto::settings as ws;
+use shanjie_win_proto::wipe::Wipe;
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Out, ServerMsg};
 use std::collections::HashSet;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -199,6 +200,8 @@ pub struct Ctx {
     ascii: bool,
     full_width: bool,
     fw_gen: u64,
+    /// `Client::conn_gen` when the composition was last heard of (`Client::stale_comp`).
+    comp_conn_gen: u64,
     poller: Poller,
     /// Memory-only previous-character category for `CjkSpacing` (R2: zero characters stored).
     last_char_kind: LastCharKind,
@@ -221,10 +224,16 @@ impl Ctx {
         self.composing
     }
 
-    fn take_out(&mut self, o: &Out, now_ms: u64, now_us: u64) -> u32 {
+    /// What an answer says about the composition, whether or not others are still to come.
+    fn note_out(&mut self, o: &Out) {
         self.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
         self.window_open = o.candidate_selected >= 0 && !o.candidates.is_empty();
-        if o.preedit.is_empty() {
+    }
+
+    /// After the last answer. Only then may the composition be over for the gate: while keys are in flight its private mark stays, or what is typed
+    /// next in a sensitive field would be learned.
+    fn settle(&mut self, o: &Out, now_ms: u64, now_us: u64) -> u32 {
+        if o.preedit.is_empty() && !self.window_open {
             self.gate.composition_ended();
         }
         self.poller.key_answered(o.pending, o.pred_pending, now_ms, now_us, |_, _, _| {});
@@ -259,6 +268,85 @@ fn apply_browser_first_syllable(cfg: &ClientConfig, is_browser: bool, config_syn
         out.candidates.clear();
         out.candidate_total = 0;
     }
+}
+
+/// `more` behind `to`; the text both held before is zeroed.
+fn append(to: &mut Vec<u16>, more: &mut Vec<u16>) {
+    let mut whole = Vec::with_capacity(to.len() + more.len());
+    whole.extend_from_slice(to);
+    whole.extend_from_slice(more);
+    to.wipe();
+    more.wipe();
+    *to = whole;
+}
+
+/// Two answers as one, for a call hands back one `Out`: what they commit, in order, and the state after the second. When the engine began anew in
+/// between (`took_over`, `core_error`), the preedit of the first was never drawn and nothing else will commit it.
+fn then(first: Option<Out>, mut second: Out) -> Out {
+    let Some(mut first) = first else { return second };
+    if second.took_over || second.core_error {
+        append(&mut first.commit, &mut first.preedit);
+    }
+    append(&mut first.commit, &mut second.commit);
+    second.commit = std::mem::take(&mut first.commit);
+    first.wipe();
+    second
+}
+
+/// The composition ends with this answer: its preedit is committed and nothing it drew stays.
+fn end_with(o: &mut Out) {
+    append(&mut o.commit, &mut o.preedit);
+    o.cursor_utf16 = 0;
+    o.candidates.iter_mut().for_each(Wipe::wipe);
+    o.candidates.clear();
+    o.candidate_selected = -1;
+    o.candidate_total = 0;
+    o.pending = false;
+    o.pred_pending = false;
+}
+
+/// Rule 21 for an answer that comes late: the key was eaten when it was typed, so a character the core leaves to the app is put in here. Printable ASCII
+/// only (the keysym is the character), never a key with a chord.
+fn left_to_the_app(o: &Out, sym: u32, states: u32) -> Option<char> {
+    let chord = ks::CTRL | ks::ALT | ks::SUPER | ks::SUPER2 | ks::HYPER | ks::HYPER2 | ks::META | ks::MOD5;
+    if o.handled || o.core_error || !o.preedit.is_empty() || o.candidate_selected >= 0 || states & chord != 0 {
+        return None;
+    }
+    char::from_u32(sym).filter(|c| matches!(c, ' '..='~'))
+}
+
+/// Whether the key may go behind the ones in flight, by the table both platforms share. The keypad (`XK_KP_*`) may not.
+fn may_pipeline(ctx: &Ctx, layout: u8, sym: u32, states: u32, k: &keys::Key) -> bool {
+    let key = match (sym, k.kind) {
+        (0xff80..=0xffbe, _) => PipeKey::Other,
+        (0x20, KIND_SPACE) => PipeKey::Space,
+        (0xff08, _) => PipeKey::Backspace,
+        (_, keys::KIND_CHAR) if char::from_u32(k.ch).is_some_and(|c| c.is_ascii_alphabetic()) => PipeKey::Letter,
+        (_, keys::KIND_CHAR) => PipeKey::Symbol,
+        _ => PipeKey::Other,
+    };
+    let chord = ks::CTRL | ks::ALT | ks::SUPER | ks::SUPER2 | ks::HYPER | ks::HYPER2 | ks::META | ks::MOD5 | ks::CAPS;
+    let state = PipeState {
+        chord: states & chord != 0,
+        shift: states & ks::SHIFT != 0,
+        ascii_mode: ctx.ascii,
+        // In double and Hanyu Pinyin the window is open all the while something is composed, drawn yet or not.
+        window: ctx.window_open || matches!(layout, 2 | 3),
+        // `key_inner` let every key of such a field through.
+        private: ctx.gate.passthrough(),
+    };
+    client::may_pipeline(key, state)
+}
+
+/// How `reap_owed` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReapState {
+    /// Nothing of this context is in flight any more.
+    Drained,
+    /// Answers are still to come, whether or not some came.
+    StillPending,
+    /// The connection is gone, and every key in flight and the composition with it. The key at hand is not sent.
+    Failed,
 }
 
 /// Constructs a synthetic `Out` carrying only a single commit string (for English-mode `CjkSpacing`).
@@ -392,7 +480,11 @@ impl ClientPort for Port<'_> {
         let n = proto::frame_len(head).ok_or((client::ERR_BAD_DATA_CODE, 4))?;
         let mut f = vec![0u8; n];
         f[..4].copy_from_slice(&head);
-        self.read_exact(&mut f[4..], by, 4)?;
+        if let Err(e) = self.read_exact(&mut f[4..], by, 4) {
+            // Half an answer is typed text too (R2).
+            f.wipe();
+            return Err(e);
+        }
         self.br.peer_proto = proto::header(&f).map(|h| h.proto);
         Ok(f)
     }
@@ -727,6 +819,8 @@ pub struct Client {
     last_scheme_check_ms: u64,
     /// Last `ClientConfig.config_gen` synchronized from the engine (`0` before first `Welcome`).
     last_config_gen: u64,
+    /// Another number for every connection and for every time without one.
+    conn_gen: u64,
     /// Monotonic generation bumped on every disconnect or FullWidth disablement so stale per-`Ctx` flags read false.
     fw_gen: u64,
     /// Effective `SimplifiedOutput` state (initialized from disk, updated optimistically on panel toggle and reconciled from engine/disk).
@@ -774,6 +868,7 @@ impl Client {
             last_scheme_check_ms: 0,
             last_config_gen: 0,
             fw_gen: 1,
+            conn_gen: 0,
             simplified_output: false,
             simplified_settle_until_ms: None,
             writer,
@@ -1053,6 +1148,7 @@ impl Client {
             ascii: false,
             full_width: false,
             fw_gen: 0,
+            comp_conn_gen: 0,
             poller: Poller::default(),
             last_char_kind: LastCharKind::Unknown,
             // SEC-1: fail-closed until `focus_in` or `update_inner` classifies `program`.
@@ -1100,6 +1196,19 @@ impl Client {
         self.conn.is_some()
     }
 
+    /// The context shows a composition that no engine has any more: the connection it lives on is gone, and another one may have taken its place (a key
+    /// of another context connects at once).
+    fn stale_comp(&self, ctx: &Ctx) -> bool {
+        ctx.composing && (!self.connected() || ctx.comp_conn_gen != self.conn_gen)
+    }
+
+    /// An answer with none behind it.
+    fn take_out(&mut self, ctx: &mut Ctx, o: &Out) -> u32 {
+        ctx.note_out(o);
+        ctx.comp_conn_gen = self.conn_gen;
+        ctx.settle(o, self.now(), self.base.elapsed().as_micros() as u64)
+    }
+
     /// The doorbell of the current connection, once: the caller owns it from then on, so dropping the connection cannot close a
     /// descriptor the caller's event loop still watches. Readable (one zero byte per ring): call `tick` now. End of file: the
     /// connection is gone.
@@ -1110,6 +1219,7 @@ impl Client {
     /// Drops the connection and bumps `fw_gen` so every context's full-width flag reads `false` across disconnects.
     pub fn disconnect(&mut self) {
         self.conn = None;
+        self.conn_gen += 1;
         self.bump_fw_gen();
     }
 
@@ -1215,6 +1325,7 @@ impl Client {
         // The first one, if it is a socket; the others are closed here.
         let bell = fds.into_iter().next().filter(sys::is_socket);
         self.conn = Some(Conn { fd, bell, core, last_app: None, fw_ctxs: HashSet::new() });
+        self.conn_gen += 1;
         true
     }
 
@@ -1294,8 +1405,11 @@ impl Client {
             self.sync_settings_file(now);
         }
         self.reconcile_simplified_writer();
-        let hard = self.now() + SHORT_MS;
-        self.sync_app(ctx.id, program, hard);
+        // Nothing but keys goes behind a key in flight, whichever context it is of; the next key that is sent alone names the app.
+        if self.inflight_owner().is_none() {
+            let hard = self.now() + SHORT_MS;
+            self.sync_app(ctx.id, program, hard);
+        }
     }
 
     /// `deactivate`, `reset`, focus out, or into a password field: the engine drops the context's composition (`Release`, 40 ms,
@@ -1311,10 +1425,20 @@ impl Client {
 
     /// A key's answer is still owed on this connection, whichever context it is for.
     fn key_in_flight(&self) -> bool {
-        self.conn.as_ref().is_some_and(|c| !c.core.inflight.is_empty())
+        self.inflight_owner().is_some()
+    }
+
+    /// The context of the keys in flight.
+    fn inflight_owner(&self) -> Option<u64> {
+        self.conn.as_ref().and_then(|c| c.core.inflight_owner_ctx())
     }
 
     fn release_inner(&mut self, ctx: &mut Ctx) {
+        // The keys in flight of another context have taken the engine from this one already; they and their answers are not this one's to give up.
+        if self.inflight_owner().is_some_and(|c| c != ctx.id) {
+            ctx.end();
+            return;
+        }
         if self.conn.as_ref().is_some_and(|c| c.core.inflight.front().is_some_and(|k| k.is_shift_space())) {
             ctx.end();
             self.disconnect();
@@ -1343,7 +1467,7 @@ impl Client {
         ctx.excluded_ascii = cjk_spacing::is_excluded_ascii_program(program);
         ctx.is_browser = is_browser_program(program);
         let (purpose, hints) = gate_bits(caps, program);
-        let was_composing = ctx.composing || ctx.poller.in_pending_key();
+        let was_composing = ctx.composing || ctx.poller.in_pending_key() || self.inflight_owner() == Some(ctx.id);
         // A key whose answer is still owed already reached the core, so it counts as composing (marks the composition private).
         if ctx.gate.set_content_type(purpose, hints, was_composing) && was_composing {
             self.release_inner(ctx);
@@ -1516,7 +1640,7 @@ impl Client {
             ctx.last_char_kind = cjk_spacing::passthrough_next_kind(sym, ibus_st);
             return (flags, None);
         }
-        let Some(k) = keys::map_key(sym, code.saturating_sub(8), ibus_st, ctx.window_open) else {
+        let Some(mut k) = keys::map_key(sym, code.saturating_sub(8), ibus_st, ctx.window_open) else {
             ctx.last_char_kind = LastCharKind::Unknown;
             return (flags, None);
         };
@@ -1538,15 +1662,43 @@ impl Client {
         let now = self.now();
         let hard = now + KEY_MS;
         let mut owed: Option<Out> = None;
-        if self.key_in_flight() {
-            // A key still owed from a timeout: take its answer if it is in, else eat this key (it would land on a composition the
-            // engine has not shown yet).
-            match self.reap_owed(ctx) {
-                (f, Some(o)) => {
-                    flags |= f;
-                    owed = Some(o);
+        match self.inflight_owner() {
+            None => {}
+            Some(owner) if owner != ctx.id => {
+                // Another context's keys: their answers must not be read here, and this key may not wait for them. That context ends its composition
+                // at its next event (`stale_comp`).
+                self.disconnect();
+            }
+            Some(_) => {
+                // docs/spec/linux.md §7.4: take what has arrived; with nothing left in flight the key goes the ordinary way, else it goes behind the others or,
+                // when it may not, is eaten. It never waits.
+                let (state, f, out) = self.reap_owed(ctx);
+                flags |= f;
+                owed = out;
+                match state {
+                    ReapState::Drained => {}
+                    ReapState::StillPending => {
+                        if self.pipeline(ctx, sym, code, states) == Pipelined::Failed {
+                            self.disconnect();
+                            flags &= !(APPLY | POLL);
+                            if ctx.composing {
+                                flags |= END;
+                            } else if owed.is_none() {
+                                flags |= CLEAR;
+                            }
+                            ctx.end();
+                        }
+                        return finish(flags | EAT, owed);
+                    }
+                    ReapState::Failed => return (flags | EAT, owed),
                 }
-                (f, None) => return (flags | f | EAT, None),
+                // What the key means may hang on what the answers left.
+                let mapped = keys::map_key(sym, code.saturating_sub(8), ibus_st, ctx.window_open);
+                let Some(now_means) = mapped.filter(|_| !ctx.ascii || ctx.composing) else {
+                    ctx.last_char_kind = LastCharKind::Unknown;
+                    return finish(flags, owed);
+                };
+                k = now_means;
             }
         }
         // Sync connection config first (e.g. expired settle window + external 2 -> 1 may disconnect here)
@@ -1556,17 +1708,10 @@ impl Client {
         // was composing, end the stale composition before reconnecting. When an unrendered `owed` answer is present,
         // fold its preedit into `owed.commit` instead of emitting `END` alongside `Some(Out)` (preserving `finish()`'s
         // invariant so the panel's stale preedit is never double-committed and `owed.preedit` is never dropped).
-        if ctx.composing && !self.connected() {
+        if self.stale_comp(ctx) {
             ctx.end();
             if let Some(prev) = owed.as_mut() {
-                let preedit = std::mem::take(&mut prev.preedit);
-                prev.commit.extend_from_slice(&preedit);
-                prev.cursor_utf16 = 0;
-                prev.candidates.clear();
-                prev.candidate_selected = -1;
-                prev.candidate_total = 0;
-                prev.pending = false;
-                prev.pred_pending = false;
+                end_with(prev);
                 flags &= !POLL;
             } else {
                 flags |= END;
@@ -1627,7 +1772,7 @@ impl Client {
                 let spacing_on = self.config.cjk_spacing;
                 let blocked_before_end = apply_cjk_commit(ctx, spacing_on, config_synced, &mut o);
                 apply_browser_first_syllable(&self.config, ctx.is_browser, config_synced, &mut o);
-                flags |= ctx.take_out(&o, self.now(), self.base.elapsed().as_micros() as u64);
+                flags |= self.take_out(ctx, &o);
                 if o.handled {
                     flags |= EAT;
                 } else if !spacing_on
@@ -1650,16 +1795,12 @@ impl Client {
                 } else {
                     ctx.last_char_kind = cjk_spacing::passthrough_next_kind(sym, ibus_st);
                 }
-                if let Some(prev) = owed {
-                    // The owed key committed first (already spaced in `reap_owed`).
-                    let mut c = prev.commit;
-                    c.extend_from_slice(&o.commit);
-                    o.commit = c;
-                }
-                (flags, Some(o))
+                // The owed keys committed first (already spaced in `reap_owed`).
+                (flags, Some(then(owed, o)))
             }
             Reply::Pending => {
                 ctx.poller.enter_pending_key(self.now());
+                ctx.comp_conn_gen = self.conn_gen;
                 finish(flags | EAT | POLL, owed)
             }
             Reply::Pass => {
@@ -1674,6 +1815,24 @@ impl Client {
         }
     }
 
+    /// Sends the key behind the ones in flight, without waiting. `Refused`: it may not go there, and is eaten.
+    fn pipeline(&mut self, ctx: &mut Ctx, sym: u32, code: u32, states: u32) -> Pipelined {
+        let now = self.now();
+        let (allow_learning, _) = ctx.gate.sample();
+        let Some((conn, mut port)) = self.port(now + SHORT_MS) else { return Pipelined::Refused };
+        let Some(k) = keys::map_key(sym, code.saturating_sub(8), ibus_state(states, false), ctx.window_open) else { return Pipelined::Refused };
+        if !may_pipeline(ctx, conn.core.config.layout, sym, states, &k) {
+            return Pipelined::Refused;
+        }
+        let meta = PendingKeyMeta { vk: sym, mods: states, composing_before: true, is_shift_space: false, t_start_us: 0 };
+        // The app was named before the first of these keys.
+        let (sent, _) = client::key_pipeline_conn(&mut conn.core, &mut port, ctx.id, k, &meta, allow_learning, true);
+        if sent == Pipelined::Queued {
+            ctx.poller.extend_pending_key(now);
+        }
+        sent
+    }
+
     /// A mouse click on candidate `index`. Never connects: with no connection the click does nothing.
     pub fn pick(&mut self, ctx: &mut Ctx, index: u32, caps: u64, program: &[u8]) -> (u32, Option<Out>) {
         self.with_status_flags_out(ctx, |c, x| c.pick_inner(x, index, caps, program))
@@ -1684,11 +1843,11 @@ impl Client {
         if ctx.gate.passthrough() || self.blocked() {
             return (flags, None);
         }
+        if self.stale_comp(ctx) {
+            ctx.end();
+            return (flags | END, None);
+        }
         if !self.connected() {
-            if ctx.composing {
-                ctx.end();
-                return (flags | END, None);
-            }
             return (flags, None);
         }
         if self.key_in_flight() {
@@ -1716,7 +1875,7 @@ impl Client {
                 };
                 let _ = apply_cjk_commit(ctx, self.config.cjk_spacing, config_synced, &mut o);
                 apply_browser_first_syllable(&self.config, ctx.is_browser, config_synced, &mut o);
-                flags |= ctx.take_out(&o, self.now(), self.base.elapsed().as_micros() as u64);
+                flags |= self.take_out(ctx, &o);
                 (flags, Some(o))
             }
             Err(step) => {
@@ -1749,7 +1908,17 @@ impl Client {
             if !ctx.poller.begin_pending_key_session(&req) {
                 return (if ctx.poller.armed() { POLL } else { PASS }, None);
             }
-            return self.reap_owed(ctx);
+            let (_, flags, out) = self.reap_owed(ctx);
+            return (flags, out);
+        }
+        if self.stale_comp(ctx) {
+            ctx.end();
+            return (END, None);
+        }
+        if self.key_in_flight() {
+            // Another context's keys: nothing is asked behind them. The next tick tries again.
+            ctx.poller.refused();
+            return (POLL, None);
         }
         let hard = now + SHORT_MS;
         let base = self.base;
@@ -1775,61 +1944,93 @@ impl Client {
             }
             let _ = apply_cjk_commit(ctx, self.config.cjk_spacing, config_synced, o);
             apply_browser_first_syllable(&self.config, ctx.is_browser, config_synced, o);
-            ctx.composing = !o.preedit.is_empty() || o.candidate_selected >= 0;
-            ctx.window_open = o.candidate_selected >= 0 && !o.candidates.is_empty();
+            ctx.note_out(o);
             flags |= APPLY;
         }
         (flags, out)
     }
 
-    /// The answer of the key that timed out with nothing read, if it is in; never waits.
-    fn reap_owed(&mut self, ctx: &mut Ctx) -> (u32, Option<Out>) {
-        let hard = self.now() + 50;
-        let Some((conn, mut port)) = self.port(hard) else {
-            ctx.poller.clear_pending_key();
-            return (PASS, None);
-        };
-        // Read before the answer is taken and the connection may go, so that a mismatch is never bypassed by `close == true`.
-        let owner_ctx = conn.core.inflight_owner_ctx();
-        let (res, close) = client::reap_pending_key_conn(&mut conn.core, &mut port, None);
-        if close {
-            self.disconnect();
-        }
-        match res {
-            ReapResult::Out(mut o, _meta) => {
-                if owner_ctx != Some(ctx.id) {
-                    self.disconnect();
+    /// Takes every answer that has arrived for the keys in flight of this context, in order and as one `Out`; never waits.
+    fn reap_owed(&mut self, ctx: &mut Ctx) -> (ReapState, u32, Option<Out>) {
+        let mut taken: Option<Out> = None;
+        loop {
+            if self.inflight_owner() != Some(ctx.id) {
+                // Given up with the connection, or another context's now, whose answers are not to be read or counted here.
+                ctx.poller.clear_pending_key();
+                let stale = self.stale_comp(ctx);
+                if stale {
+                    ctx.end();
+                }
+                let (flags, out) = finish(if stale { END } else { PASS }, taken);
+                return (ReapState::Drained, flags, out);
+            }
+            let hard = self.now() + 50;
+            let Some((conn, mut port)) = self.port(hard) else { continue };
+            let (res, close) = client::reap_pending_key_conn(&mut conn.core, &mut port, None);
+            let last = conn.core.inflight.is_empty();
+            if close {
+                self.disconnect();
+            }
+            match res {
+                ReapResult::Out(mut o, meta) => {
+                    self.take_late(ctx, &mut o, &meta, last);
+                    let o = then(taken.take(), o);
+                    if last {
+                        ctx.poller.clear_pending_key();
+                        let flags = self.take_out(ctx, &o);
+                        return (ReapState::Drained, flags, Some(o));
+                    }
+                    ctx.note_out(&o);
+                    ctx.comp_conn_gen = self.conn_gen;
+                    taken = Some(o);
+                }
+                ReapResult::StillPending => {
+                    let flags = if taken.is_some() { POLL | APPLY } else { POLL };
+                    return (ReapState::StillPending, flags, taken);
+                }
+                ReapResult::NoPending => {}
+                ReapResult::Failed { .. } => {
                     let was = ctx.composing;
                     ctx.end();
-                    return (if was { END } else { PASS }, None);
+                    // The answers that came before are not lost with the rest.
+                    let (flags, out) = finish(if was { END } else { CLEAR }, taken);
+                    return (ReapState::Failed, flags, out);
                 }
-                let config_synced = if self.connected() {
-                    self.sync_conn_config();
-                    let synced = self.ensure_config_gen_synced(o.config_gen);
-                    if synced {
-                        self.apply_authoritative_full_width(ctx, o.full_width);
-                    }
-                    synced
-                } else {
-                    self.config_gen_matches(o.config_gen)
-                };
-                ctx.poller.clear_pending_key();
-                let _ = apply_cjk_commit(ctx, self.config.cjk_spacing, config_synced, &mut o);
-                apply_browser_first_syllable(&self.config, ctx.is_browser, config_synced, &mut o);
-                let f = ctx.take_out(&o, self.now(), self.base.elapsed().as_micros() as u64);
-                (f, Some(o))
-            }
-            ReapResult::StillPending => (POLL, None),
-            ReapResult::NoPending => {
-                ctx.poller.clear_pending_key();
-                (PASS, None)
-            }
-            ReapResult::Failed { .. } => {
-                let was = ctx.composing;
-                ctx.end();
-                (if was { END } else { CLEAR }, None)
             }
         }
+    }
+
+    /// One late answer, before it is shown: the settings it was made under, the spaces between Han and ASCII, the character the core left to the app.
+    /// `last`: none is behind it.
+    fn take_late(&mut self, ctx: &mut Ctx, o: &mut Out, meta: &PendingKeyMeta, last: bool) {
+        let config_synced = if !self.connected() {
+            self.config_gen_matches(o.config_gen)
+        } else {
+            self.sync_conn_config();
+            // With keys behind it the settings are not asked for yet, so an answer made under newer ones is no reason to disconnect.
+            let synced = if last { self.ensure_config_gen_synced(o.config_gen) } else { self.config_gen_matches(o.config_gen) };
+            if synced {
+                self.apply_authoritative_full_width(ctx, o.full_width);
+            }
+            synced
+        };
+        let spacing_on = self.config.cjk_spacing;
+        let blocked = apply_cjk_commit(ctx, spacing_on, config_synced, o);
+        if let Some(c) = left_to_the_app(o, meta.vk, meta.mods) {
+            let ibus = ibus_state(meta.mods, false);
+            let spaced = spacing_on && !blocked && !ctx.excluded_ascii;
+            let mut text = match cjk_spacing::strict_ascii_alnum(meta.vk, ibus).filter(|_| spaced && ctx.last_char_kind == LastCharKind::Han) {
+                Some(ch) => cjk_spacing::spaced_ascii_utf16(ch, false, &mut ctx.last_char_kind),
+                None => {
+                    ctx.last_char_kind = if spaced { cjk_spacing::passthrough_next_kind(meta.vk, ibus) } else { LastCharKind::Unknown };
+                    vec![c as u16]
+                }
+            };
+            append(&mut o.commit, &mut text);
+        } else if !o.handled {
+            ctx.last_char_kind = LastCharKind::Unknown;
+        }
+        apply_browser_first_syllable(&self.config, ctx.is_browser, config_synced, o);
     }
 
     /// A Shift key event: only a clean lone tap of the right Shift toggles 中／英 (`ShiftToggle` on, `ShiftSide` both or right;
@@ -1876,6 +2077,10 @@ impl Client {
             return (PASS, None);
         }
         ctx.ascii = !ctx.ascii;
+        if self.stale_comp(ctx) {
+            ctx.end();
+            return (MODE | END, None);
+        }
         if self.blocked() {
             ctx.last_char_kind = LastCharKind::Unknown;
             return (MODE, None);
@@ -1905,7 +2110,7 @@ impl Client {
                 };
                 let _ = apply_cjk_commit(ctx, self.config.cjk_spacing, config_synced, &mut o);
                 apply_browser_first_syllable(&self.config, ctx.is_browser, config_synced, &mut o);
-                let f = ctx.take_out(&o, self.now(), self.base.elapsed().as_micros() as u64);
+                let f = self.take_out(ctx, &o);
                 (MODE | f, Some(o))
             }
             Err(step) => {
@@ -1929,14 +2134,7 @@ fn finish(flags: u32, owed: Option<Out>) -> (u32, Option<Out>) {
     if flags & END == 0 {
         return (flags | APPLY, Some(o));
     }
-    let preedit = std::mem::take(&mut o.preedit);
-    o.commit.extend_from_slice(&preedit);
-    o.cursor_utf16 = 0;
-    o.candidates.clear();
-    o.candidate_selected = -1;
-    o.candidate_total = 0;
-    o.pending = false;
-    o.pred_pending = false;
+    end_with(&mut o);
     ((flags & !(END | POLL)) | APPLY, Some(o))
 }
 
@@ -2703,7 +2901,136 @@ mod tests {
     }
 
     #[test]
-    fn cross_ctx_reap_out_with_close_true_does_not_apply_to_other_ctx() {
+    fn two_answers_become_one_and_leave_no_text_in_freed_memory() {
+        use crate::freed::{self, Watch};
+        let text = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let out = |commit: &str, preedit: &str| Out { commit: text(commit), candidates: vec![text("善解")], ..out_for(1, preedit) };
+        let took_over = |o: Out| Out { took_over: true, ..o };
+        let core_error = |o: Out| Out { core_error: true, ..o };
+        for (first, second, commit, preedit) in [
+            (None, out("甲", "乙"), "甲", "乙"),
+            (Some(out("善解", "丙丁")), out("甲", "乙"), "善解甲", "乙"),
+            // The engine began anew: what the first left composed was never drawn.
+            (Some(out("善解", "丙丁")), took_over(out("甲", "乙")), "善解丙丁甲", "乙"),
+            (Some(out("善解", "丙丁")), core_error(out("", "")), "善解丙丁", ""),
+        ] {
+            let _w = Watch::new(&["善解", "丙丁"]);
+            let o = then(first, second);
+            assert_eq!(freed::seen(), 0, "{commit}");
+            assert_eq!((o.commit.clone(), o.preedit.clone()), (text(commit), text(preedit)));
+            std::mem::forget(o);
+        }
+        let mut o = out("甲", "善解");
+        o.candidate_total = 1;
+        let _w = Watch::new(&["善解"]);
+        end_with(&mut o);
+        assert_eq!(freed::seen(), 0);
+        assert!(o.commit == text("甲善解") && o.preedit.is_empty() && o.candidates.is_empty() && o.candidate_total == 0);
+        std::mem::forget(o);
+    }
+
+    #[test]
+    fn half_an_answer_leaves_no_text_in_freed_memory() {
+        use crate::freed::{self, Watch};
+        use std::io::Write;
+        let (mut engine, mine) = std::os::unix::net::UnixStream::pair().unwrap();
+        mine.set_nonblocking(true).unwrap();
+        let f = proto::encode_server(1, &ServerMsg::Out(out_for(1, "善解善解善解"))).unwrap();
+        engine.write_all(&f[..f.len() - 1]).unwrap();
+        let mut br = Breaker::default();
+        let mut port = Port { fd: mine.as_raw_fd(), base: Instant::now(), hard_ms: 30, br: &mut br, fds: None };
+        let _w = Watch::new(&["善解"]);
+        assert!(matches!(port.read_frame_counted(30), Err((client::ERR_TIMEOUT_CODE, n)) if n == f.len() - 1));
+        assert_eq!(freed::seen(), 0);
+        drop(std::hint::black_box("善解".encode_utf16().collect::<Vec<u16>>()));
+        assert_eq!(freed::seen(), 1, "the watch sees such text");
+    }
+
+    #[test]
+    fn a_key_in_flight_counts_as_composing_whatever_the_timer_knows() {
+        use std::os::unix::net::UnixListener;
+        let xdg = temp_xdg("pipe-password");
+        let sock = xdg.join("engine.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            send_welcome_cfg(&mut s, proto::BUILD_HASH, cfg_for(1, 0, 0));
+            let mut seen = Vec::new();
+            while let Some((_, m)) = read_sock_frame(&mut s).and_then(|f| proto::decode_client(&f)) {
+                seen.push(matches!(m, ClientMsg::Release { .. }));
+            }
+            seen
+        });
+        let mut c = client_with_sock_and_xdg(&sock, PathBuf::from("/nonexistent"), false, &xdg);
+        let mut x = c.new_ctx();
+        assert!(c.key(&mut x, H_SYM, H_CODE, 0, false, 0, b"kate").0 & POLL != 0);
+        x.poller.clear_pending_key();
+        assert!(!x.composing() && c.key_in_flight());
+        assert_eq!(c.update(&mut x, CAP_PASSWORD, b"kate"), CLEAR);
+        assert!(!c.key_in_flight());
+        drop(c);
+        assert_eq!(server.join().unwrap(), [false, false, true], "SetApp, the key, Release");
+        std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
+    #[test]
+    fn only_a_visible_character_the_core_left_to_the_app_is_put_in() {
+        let left = Out { handled: false, ..out_for(1, "") };
+        for (sym, states, c) in [(0x31, 0, Some('1')), (0x20, 0, Some(' ')), (0x7e, ks::SHIFT, Some('~')), (0x41, ks::CAPS, Some('A'))] {
+            assert_eq!(left_to_the_app(&left, sym, states), c, "{sym:#x}");
+        }
+        for sym in [0x1f, 0x7f, 0xe9, 0xff08, 0xff0d, 0xff1b, 0xff51, 0xffb1, 0x0100_4e00, u32::MAX] {
+            assert_eq!(left_to_the_app(&left, sym, 0), None, "{sym:#x}");
+        }
+        for chord in [ks::CTRL, ks::ALT, ks::SUPER, ks::SUPER2, ks::HYPER, ks::HYPER2, ks::META, ks::MOD5] {
+            assert_eq!(left_to_the_app(&left, 0x31, chord), None);
+        }
+        for o in [out_for(1, ""), Out { core_error: true, ..left.clone() }, Out { handled: false, ..out_for(1, "ㄗ") }, Out { candidate_selected: 0, ..left.clone() }] {
+            assert_eq!(left_to_the_app(&o, 0x31, 0), None);
+        }
+    }
+
+    #[test]
+    fn which_keys_go_behind_others() {
+        let xdg = temp_xdg("pipe-keys");
+        let mut c = client_with_xdg(&xdg);
+        let mut x = c.new_ctx();
+        let key = |sym: u32, code: u32, states: u32, window: bool| keys::map_key(sym, code.saturating_sub(8), ibus_state(states, false), window);
+        // (keysym, X keycode, with no window, with one or in pinyin)
+        for (sym, code, plain, window) in [
+            (0x68, 43, true, true),
+            (0x31, 10, true, false),
+            (0x2c, 59, true, false),
+            (0x20, 65, true, false),
+            (0xff08, 22, true, false),
+            (0xff0d, 36, false, false),
+            (0xff54, 116, false, false),
+            (0xff09, 23, false, false),
+            (0xff1b, 9, false, false),
+            (0xffb1, 87, false, false),
+        ] {
+            let k = key(sym, code, 0, false).expect("the core's");
+            for layout in 0..=3 {
+                x.window_open = false;
+                assert_eq!(may_pipeline(&x, layout, sym, 0, &k), if layout < 2 { plain } else { window }, "{sym:#x}, layout {layout}");
+                x.window_open = true;
+                assert_eq!(may_pipeline(&x, layout, sym, 0, &k), window, "{sym:#x}, layout {layout}, window open");
+            }
+            x.window_open = false;
+            for chord in [ks::CTRL, ks::CAPS, ks::ALT, ks::SUPER] {
+                assert!(!may_pipeline(&x, 0, sym, chord, &k), "{sym:#x} with {chord:#x}");
+            }
+            assert_eq!(may_pipeline(&x, 0, sym, ks::SHIFT, &k), plain && sym != 0x20, "Shift, {sym:#x}");
+            x.ascii = true;
+            assert!(!may_pipeline(&x, 0, sym, 0, &k), "{sym:#x} in English mode");
+            x.ascii = false;
+        }
+        drop(c);
+        std::fs::remove_dir_all(&xdg).unwrap();
+    }
+
+    #[test]
+    fn a_key_of_another_context_never_reads_the_answer_that_is_owed() {
         use std::os::unix::net::UnixListener;
         let xdg = temp_xdg("fw-cross-ctx");
         write_conf_xdg(&xdg, &[(ws::VAL_KEY_SCHEME, 2)]);
@@ -2720,7 +3047,7 @@ mod tests {
             // Send Out with bumped config_gen=2 and preedit "測", then close on GetConfig so close == true!
             send_sock_msg(&mut s, seq, &ServerMsg::Out(out_for_fw(2, "測", true)));
             sent_tx.send(()).unwrap();
-            let _ = read_sock_frame(&mut s); // GetConfig
+            let _ = read_sock_frame(&mut s); // the end
             drop(s);
         });
 
@@ -2734,10 +3061,11 @@ mod tests {
         sent_rx.recv().unwrap();
         std::thread::sleep(Duration::from_millis(30));
 
-        // ctx2 presses a key: reap_owed runs for ctx2 while the key in flight belongs to ctx1 AND GetConfig fails (close == true).
+        // ctx2 presses a key while the key in flight belongs to ctx1: the connection goes, and the key asks a new one (which nobody accepts here, so it is
+        // the app's in the end, not eaten).
         let (f2, o2) = c.key(&mut ctx2, H_SYM, H_CODE, 0, false, 0, b"kate");
-        assert!(f2 & EAT != 0);
-        assert!(o2.is_none(), "ctx2 must NOT receive ctx1's Out even when close == true");
+        assert!(f2 & EAT == 0);
+        assert!(o2.is_none(), "ctx2 must NOT receive ctx1's Out");
         assert!(!ctx2.composing(), "ctx2 must NOT take_out ctx1's preedit");
         assert!(!c.connected(), "cross-ctx mismatch must disconnect");
         assert!(!c.full_width(&ctx1) && !c.full_width(&ctx2));
