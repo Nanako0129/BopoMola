@@ -376,7 +376,7 @@ pub(crate) fn load_and_install(
                             &path,
                             stamp,
                             ch_worker,
-                            |desired: bool| sf::write(&[(ws::VAL_SIMPLIFIED_OUTPUT, u32::from(desired))]),
+                            |desired: bool, in_use: &str| sf::write_keeping(&[(ws::VAL_SIMPLIFIED_OUTPUT, u32::from(desired))], in_use),
                             apply_snapshot,
                             |meta: Option<(ObjectServer, OwnedObjectPath)>| {
                                 let Some((server, obj_path)) = meta else { return };

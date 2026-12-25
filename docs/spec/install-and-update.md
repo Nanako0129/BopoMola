@@ -153,7 +153,7 @@ Sparkle 的程式碼位置、善解更新、安裝程式一律沒有 entitlement
 ### 3.3 結果與儲存
 
 - 鍵（輸入法自己的 UserDefaults 網域，也就是 container 內）：`updateAutoCheck`（Bool，沒有等於開）、`updateLastCheck`（Date）、`updateStatus`（字串字典：`by` 檢查時的版本、`result` 為 `upToDate`／`available`／`failed`、`available` 為較新的版本）、`updateNotify`（Bool，沒有等於開，§3.8）。
-- 啟動時，`updateStatus` 的 `by` 不等於目前版本就丟掉（別的版本記下的結果不代表這個版本）。
+- 啟動時，`updateStatus` 的 `by` 不等於目前版本就丟掉（別的版本記下的結果不代表這個版本）；結果是「有新版」但版號不可用（`docs/spec/macos-shell.md` §9.4 的 `updates`）時也整筆丟掉，不顯示成「已是最新」。
 - 版本顯示：`CFBundleShortVersionString`；`0.0.0` 或沒有值顯示「開發版」。
 - 固定字串：「已是最新」、「有新版本 X」、「檢查失敗」、「檢查中…」、「更新到 X」、選單項「有新版本 X，按此更新…」；通知的標題「善解有新版本 X」與內文「按這裡更新；也可以從輸入選單更新。」。
 

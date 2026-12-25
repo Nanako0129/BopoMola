@@ -336,6 +336,25 @@ def config_checks():
         check(f"partial SetConfig ({uri}) after external edit still writes KeyScheme=2",
               ok_ext, repr(conf_ext))
 
+    # Broken content: the window shows the settings in use, and changing one keeps the others and what the window does not show.
+    with open(SETTINGS_CONF, "r", encoding="utf-8") as f:
+        saved = f.read()
+    with open(SETTINGS_CONF, "w", encoding="utf-8") as f:
+        f.write("KeyScheme=0\nPrediction=0\nLayout=2\n")
+    get_fcitx_config(uris[0])
+    with open(SETTINGS_CONF, "a", encoding="utf-8") as f:
+        f.write("\0")
+    before, _ = get_fcitx_config(uris[0])
+    set_fcitx_config(uris[0], {"Rerank": "False"})
+    ok_b, conf_b = wait_conf(lambda d: d == {"KeyScheme": "0", "Prediction": "0", "Layout": "2", "Rerank": "0"})
+    after, _ = get_fcitx_config(uris[0])
+    check("SetConfig over a settings.conf with broken content keeps the settings in use",
+          ok_b and after == {**before, "Rerank": "False"} and before.get("KeyScheme") == "Mac" and before.get("Prediction") == "False",
+          repr((conf_b, before, after)))
+    os.remove(SETTINGS_CONF + ".invalid")
+    with open(SETTINGS_CONF, "w", encoding="utf-8") as f:
+        f.write(saved)
+
     # Restore Prediction=True so subsequent typing E2E runs with Linux defaults.
     set_fcitx_config(uris[0], {"Prediction": "True"})
     ok_rest, conf_rest = wait_conf(lambda d: d.get("Prediction") == "1" and d.get("Rerank") == "1" and d.get("KeyScheme") == "2")

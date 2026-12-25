@@ -71,15 +71,8 @@ pub fn running_as_root() -> bool {
     refuse_ids(unsafe { libc::geteuid() }, unsafe { libc::getuid() })
 }
 
-/// Applies `changes` to the settings file of this environment (`XDG_CONFIG_HOME`, `HOME`).
-pub fn write(changes: &[(&str, u32)]) -> Result<(), WriteError> {
-    let xdg = std::env::var_os("XDG_CONFIG_HOME");
-    let home = std::env::var_os("HOME");
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    write_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, changes)
-}
-
-/// [`write`], which also tells whether it had to start a new file, with only `changes` in it, because the reader refuses the content of the old one.
+/// Applies `changes` to the settings file of this environment (`XDG_CONFIG_HOME`, `HOME`). Tells whether it had to start a new file, with only
+/// `changes` in it, because the reader refuses the content of the old one.
 pub fn write_reporting(changes: &[(&str, u32)]) -> Result<bool, WriteError> {
     let xdg = std::env::var_os("XDG_CONFIG_HOME");
     let home = std::env::var_os("HOME");
@@ -87,12 +80,30 @@ pub fn write_reporting(changes: &[(&str, u32)]) -> Result<bool, WriteError> {
     write_reporting_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, changes)
 }
 
-/// [`write`] with the environment and the owner every check expects (`uid`, the effective uid outside tests) given.
+/// [`write_reporting`] for a program that keeps the settings of the last file it could read: `in_use` is that file's text. When the reader refuses the
+/// content of the present file, the new one is `in_use` with `changes`, so that nothing else changes with them.
+pub fn write_keeping(changes: &[(&str, u32)], in_use: &str) -> Result<(), WriteError> {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME");
+    let home = std::env::var_os("HOME");
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    write_keeping_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, changes, in_use)
+}
+
+/// [`write_keeping`] with the environment and the owner given, as in [`write_with`].
+pub fn write_keeping_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)], in_use: &str) -> Result<(), WriteError> {
+    write_checked(xdg, home, uid, changes, in_use).map(|_| ())
+}
+
+/// [`write_reporting`] without the answer, with the environment and the owner every check expects (`uid`, the effective uid outside tests) given.
 pub fn write_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)]) -> Result<(), WriteError> {
     write_reporting_with(xdg, home, uid, changes).map(|_| ())
 }
 
 pub(crate) fn write_reporting_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)]) -> Result<bool, WriteError> {
+    write_checked(xdg, home, uid, changes, "")
+}
+
+fn write_checked(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)], in_use: &str) -> Result<bool, WriteError> {
     if running_as_root() {
         return Err(WriteError::Root);
     }
@@ -100,7 +111,7 @@ pub(crate) fn write_reporting_with(xdg: Option<&OsStr>, home: Option<&OsStr>, ui
         return Err(WriteError::Invalid);
     }
     let dir = config_dir(xdg, home, uid)?;
-    write_in_dir(&dir, uid, changes)
+    update(&dir, uid, changes, true, in_use)
 }
 
 /// Opens the verified `bopomola` config directory read-only without calling `mkdirat` (LINUX-W2-PARITY §3.1).
@@ -319,7 +330,7 @@ where
 #[cfg(test)]
 thread_local! {
     /// Run once by the next commit of this thread that replaces an invalid file, between the new content on the disk and the renames.
-    static BEFORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static BEFORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Commits a preflighted `settings.conf` update inside the same `dir_fd`: whether it replaced a file with invalid content. Such a file is moved
@@ -355,17 +366,14 @@ fn swap_invalid(dir: &OwnedFd, place_new: impl FnOnce(&CStr) -> io::Result<()>) 
     })
 }
 
-/// Applies `changes` to `settings.conf` inside an already verified `dir_fd`; the result is that of [`write_reporting`].
-pub(crate) fn write_in_dir(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)]) -> Result<bool, WriteError> {
-    update(dir, uid, changes, true)
-}
-
 /// Applies `changes` to `settings.conf` inside `dir_fd` ONLY if `settings.conf` already exists (missing file stays missing).
 pub(crate) fn write_in_dir_if_exists(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)]) -> Result<bool, WriteError> {
-    update(dir, uid, changes, false)
+    update(dir, uid, changes, false, "")
 }
 
-fn update(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)], create: bool) -> Result<bool, WriteError> {
+/// Applies `changes` to `settings.conf` inside an already verified `dir_fd`; the result is that of [`write_reporting`]. `in_use`: what a file with
+/// invalid content is replaced by, before `changes`. Without `create` a missing file stays missing.
+fn update(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)], create: bool, in_use: &str) -> Result<bool, WriteError> {
     if changes.iter().any(|&(n, v)| !valid(n, v)) {
         return Err(WriteError::Invalid);
     }
@@ -374,7 +382,7 @@ fn update(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)], create: bool) -> Res
             CurrentSettings::Missing if !create => return Ok(Some(false)),
             CurrentSettings::Missing => (String::new(), false),
             CurrentSettings::Valid(text) => (text, false),
-            CurrentSettings::InvalidContent => (String::new(), true),
+            CurrentSettings::InvalidContent => (in_use.to_owned(), true),
         };
         let next = apply(&current, changes);
         if next.len() as u64 > FILE_MAX || lines(&next).any(|l| l.len() > LINE_MAX) {
@@ -819,6 +827,29 @@ mod hostile_tests {
         assert_eq!(told(&[("Prediction", 0)]), Ok(true));
         assert_eq!((std::fs::read(&f).unwrap(), std::fs::read(&inv).unwrap()), (b"Prediction=0\n".to_vec(), b"KeyScheme=0\n\0".to_vec()));
         assert_eq!(told(&[("Prediction", 1)]), Ok(false));
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn the_settings_in_use_replace_invalid_content_only() {
+        let (x, f) = with_conf("in-use", b"KeyScheme=2\n\0");
+        let inv = x.join(DIR_NAME).join(INVALID_NAME);
+        let keep = |c: &[(&str, u32)]| write_keeping_with(Some(x.as_os_str()), None, euid(), c, "# mine\nKeyScheme=0\nLayout=2\n");
+        keep(&[("Rerank", 0)]).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"# mine\nKeyScheme=0\nLayout=2\nRerank=0\n");
+        assert_eq!(std::fs::read(&inv).unwrap(), b"KeyScheme=2\n\0");
+
+        // The user repaired it meanwhile, it is valid, or there is none: only the change.
+        std::fs::write(&f, b"\xFF").unwrap();
+        let repaired = f.clone();
+        BEFORE_SWAP.with(|b| *b.borrow_mut() = Some(Box::new(move || std::fs::write(repaired, b"KeyScheme=1\n").unwrap())));
+        keep(&[("Rerank", 0)]).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=1\nRerank=0\n");
+        keep(&[("Rerank", 1)]).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=1\nRerank=1\n");
+        std::fs::remove_file(&f).unwrap();
+        keep(&[("Rerank", 0)]).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"Rerank=0\n");
         std::fs::remove_dir_all(&x).unwrap();
     }
 
