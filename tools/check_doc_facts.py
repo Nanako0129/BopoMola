@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""Check that the version, the memory figures and the platform lists are the same wherever they are written (docs/spec/release-and-ci.md §6).
+
+    python3 tools/check_doc_facts.py [checkout]      (default: the repository this file is in)
+
+Each fact has one source, and every other place is compared with it:
+
+- the current version: `softwareVersion` in site/index.html;
+- the memory of the real app and of the engine, and the breakdown by loading stage: the tables of site/how.html;
+- the platforms: packaging/linux/distros.json, and LSMinimumSystemVersion in scripts/build-app.sh;
+- the versions of site/updates.html: its entries, for both tables of contents (on the other pages the two are compared with each other).
+
+It fails closed. A place that is listed here but no longer found is an error (reworded: change the pattern with it). So is a current
+version or a figure in MiB or MB in a README, a page or a script of the website or docs/windows/install.md that no pattern covers
+(new: add the pattern that will keep it right). History may stay ("since v1.3.2", "v1.3.1 → v1.3.2"), and so may the size of a
+download or a log file, the version that the benchmark page measured (MEASURED) and the one of a recording (RECORDED). The update page, the roadmap, the paper and project-key are history as a whole; of docs/spec only the platforms of linux.md are
+read. Whether the version is the one being released is not asked here.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import sys
+
+VERSION = r"v\d+\.\d+\.\d+"
+NUMBER = r"(v?\d+(?:\.\d+)*)"
+PLATFORM_FILES = {"README.md": 2, "README.en.md": 1, "site/index.html": 0, "site/install.html": 1, "site/try.html": 0}  # lines with all of Linux
+HISTORY = ("updates.html", "roadmap.html", "paper.html", "project-key.html")  # say what was true of older versions
+MEASURED = ("site/benchmark.html", "site/engine-data.js")  # `善解 v1.1.0` is the version that was measured there, and stays when a new one is out
+FAMILIES = {"ubuntu": "Ubuntu", "debian": "Debian", "fedora": "Fedora", "archlinux": "Arch"}
+MEMORY = "site/how.html"
+INDEX = "site/index.html"
+UPDATES = "site/updates.html"
+INSTALL = "docs/windows/install.md"
+
+# Where the current version is written: (file, the text around it, how many times).
+VERSION_PLACES = (
+    (INDEX, '"softwareVersion": "{}"', 1),
+    (INDEX, "下載 {}<", 2),
+    (INDEX, "BopoMola {}<", 1),
+    ("site/guide.html", '<p class="sub">善解（{}）', 1),
+    ("site/start.html", '<p class="sub">剛裝好善解（{}）', 1),
+    ("site/privacy.html", "這頁寫善解（{}）", 1),
+    ("site/licenses.html", "這頁描述最新發佈的 {}。", 1),
+    (MEMORY, "這頁寫最新發佈的 {} 怎麼做", 1),
+    (MEMORY, '<p class="sub">{} 隨 App 內附', 1),
+    ("site/try.html", "安裝善解輸入法 {}）", 1),
+    ("site/try.html", "下載 {}<", 1),
+    ("site/engine.js", "安裝善解 {}。", 1),
+    ("site/home.js", "安裝善解輸入法 {}）", 1),
+    ("site/home.js", "安裝善解輸入法 {}。", 2),
+    ("site/home.js", "整句解碼（{}）", 1),
+)
+# The version that was recorded, or that the examples come from: any version is right, the current one too.
+RECORDED = (
+    ("README.md", "（錄製版本：善解 {}）"),
+    ("README.en.md", "recorded unedited (BopoMola {}) "),
+    (INDEX, "同時送進蘋果內建注音與善解 {}。"),
+    (INDEX, '<span class="out-shanjie">善解 {}：'),
+    ("site/try.html", '<span class="sim-mode-tag">善解 {} 組字區</span>'),
+    ("site/try.html", " 組讀音，{} 直出）"),
+    ("site/home.js", '"善解 {} 組字區"'),
+    ("site/engine.js", "// 善解輸入法 {} 網頁試打可抽換引擎層"),
+)
+# The version whose accuracy the pages show; it has its own heading, because it is measured before the version is out.
+ACCURACY_PLACES = (
+    (INDEX, "正確率為 {} 出貨設定實測", 1),
+    (INDEX, ">{} · 查看量測方法", 1),
+)
+
+
+def about(runs: list[str]) -> str:
+    """The "about N" of the texts: the mean of the runs, rounded half up."""
+    return str(int(sum(map(float, runs)) / len(runs) + 0.5))
+
+
+def plain(text: str) -> str:
+    return re.sub(r"<[^>]*>", "", text)
+
+
+class Facts:
+    def __init__(self, root: pathlib.Path):
+        self.root = root
+        self.errors: list[str] = []
+        self.texts: dict[str, str] = {}
+        self.covered: dict[str, list[tuple[int, int]]] = {}  # the parts of a file that a pattern has compared
+        self.values: dict[str, list[tuple[int, int]]] = {}  # and in them, the values
+        self.compared = False  # the memory of the app with the places that repeat it
+        self.version = self.accuracy = self.memory = self.breakdown = ""
+
+    def read(self, rel: str) -> str:
+        if rel not in self.texts:
+            path = self.root / rel
+            self.texts[rel] = path.read_text(encoding="utf-8") if path.is_file() else ""
+            if not self.texts[rel].strip():
+                self.errors.append(f"{rel}: missing or empty")
+        return self.texts[rel]
+
+    def error(self, rel: str, start: int, what: str) -> None:
+        self.errors.append(f"{rel}:{self.read(rel).count(chr(10), 0, start) + 1}: {what}")
+
+    def first(self, rel: str, pattern: str, what: str) -> re.Match | None:
+        m = re.search(pattern, self.read(rel), re.S)
+        if not m:
+            self.errors.append(f"{rel}: cannot find {what}; tools/check_doc_facts.py looks for {pattern!r}")
+        return m
+
+    def place(self, rel: str, template: str, *want: str, times: int = 1) -> None:
+        """`template` is in the file `times` times, each with the values `want` where it has {}."""
+        text = self.read(rel)
+        found = list(re.finditer(NUMBER.join(map(re.escape, template.split("{}"))), text))
+        if len(found) != times:
+            self.errors.append(f"{rel}: {template!r} is there {len(found)} times, expected {times} (the sentences are listed in tools/check_doc_facts.py)")
+        for m in found:
+            self.covered.setdefault(rel, []).append(m.span())
+            self.values.setdefault(rel, []).extend(m.span(i + 1) for i in range(len(want)))
+            if m.groups() != want:
+                self.error(rel, m.start(), f"{self.fill(template, m.groups())!r} should be {self.fill(template, want)!r}")
+
+    @staticmethod
+    def fill(template: str, values: tuple) -> str:
+        return "".join(part + value for part, value in zip(template.split("{}"), (*values, "")))
+
+    def uncovered(self, rel: str, pattern: str):
+        """Matches of `pattern` that lie in no part a pattern has compared."""
+        spans = self.covered.get(rel, [])
+        for m in re.finditer(pattern, self.read(rel)):
+            if not any(start <= m.start() and m.end() <= end for start, end in spans):
+                yield m
+
+    # ---- The version ----
+
+    def check_version(self) -> None:
+        m = self.first(INDEX, r'"softwareVersion"\s*:\s*"(\d+\.\d+\.\d+)"', "the current version")
+        heading = self.first(MEMORY, rf"<h3>開發與回歸用的集合（({VERSION})，", "the version of the accuracy tables")
+        if not m or not heading:
+            return
+        self.version, self.accuracy = f"v{m[1]}", heading[1]
+        self.covered.setdefault(MEMORY, []).append(heading.span())
+        self.values.setdefault(MEMORY, []).append(heading.span(1))
+        for places, version in ((VERSION_PLACES, self.version), (ACCURACY_PLACES, self.accuracy)):
+            for rel, template, times in places:
+                self.place(rel, template, version[1:] if template[: template.index("{}")].endswith(('"', "BopoMola ")) else version, times=times)
+        last = re.findall(rf"<thead><tr><th>半邊</th>.*?({VERSION})</th></tr></thead>", self.read(MEMORY))
+        if last != [self.accuracy]:
+            self.errors.append(f"{MEMORY}: the last column of the held-out table is {last or 'missing'}, expected {self.accuracy}")
+
+    def read_all(self) -> list[str]:
+        """The files that say what is true now."""
+        site = self.root / "site"
+        pages = [p for p in site.glob("*.html") if p.name not in HISTORY] + list(site.rglob("*.js"))
+        return ["README.md", "README.en.md", INSTALL, *sorted(p.relative_to(self.root).as_posix() for p in pages)]
+
+    def check_unlisted_versions(self) -> None:
+        for rel, template in RECORDED:
+            spans = [m.span() for m in re.finditer(NUMBER.join(map(re.escape, template.split("{}"))), self.read(rel))]
+            self.covered.setdefault(rel, []).extend(spans)
+        for rel in self.read_all():
+            text = self.read(rel)
+            for m in self.uncovered(rel, rf"(?<![\w.#])v?{re.escape(self.version[1:])}(?!\w|\.\d)"):
+                before, after = text[max(0, m.start() - 80) : m.start()], text[m.end() : m.end() + 12]
+                history = re.match(r"\s*(?:起|→|開始|以[前後]|之前|已|新增|加入|修正)", after) or re.search(
+                    r"(?:→|[在從自於]|\b(?:from|since|in|until|before|as of))\s*$", before, re.I
+                )
+                if rel in MEASURED:
+                    history = history or before.endswith("善解 ") or re.match(r" 評測程式|-cli-", after)
+                if before.endswith("/releases/tag/"):  # a link to what changed, not one to download it
+                    line = text[text.rfind("\n", 0, m.start()) + 1 : text.find("\n", m.end())]
+                    history = not re.search(r"下載|最新|目前|安裝|download|latest|install", line, re.I)
+                if re.search(r"(?:最新|目前|現在|安裝|下載|latest|current)[^。；，]{0,12}$", before, re.I) and not re.match(r"\s*(?:起|→)", after):
+                    history = None
+                if not history and not re.search(r'<th class="num">$|<a class="recent-ver"[^>]*>$', before):
+                    self.error(
+                        rel,
+                        m.start(),
+                        f"{m[0]} is written here, and nothing keeps it current: list the place in tools/check_doc_facts.py, "
+                        f"or write it as history ({f'since {self.version}' if rel == 'README.en.md' else f'{self.version} 起'})",
+                    )
+
+    # ---- Memory ----
+
+    def table(self, heading: re.Match) -> list[list[str]]:
+        """The rows of the first table after a heading, each a list of the cells' texts."""
+        body = self.read(MEMORY)[heading.end() :].partition("</table>")[0].partition("<tbody>")[2]
+        return [[plain(cell) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)] for row in re.findall(r"<tr>(.*?)</tr>", body, re.S)]
+
+    def measured(self, platform: str) -> tuple[str, dict[str, list[list[str]]]]:
+        """The version a platform's table is about, and for every version in it the runs of each column (the default setting)."""
+        heading = self.first(MEMORY, rf"<h3>記憶體（({VERSION})，\d{{4}}-\d\d-\d\d，{re.escape(platform)}）</h3>", f"the memory table of {platform}")
+        rows = {}
+        for name, *cells in self.table(heading) if heading else []:
+            version = re.match(VERSION, name)
+            if version and "速度優先" not in name:
+                rows[version[0]] = [re.findall(r"\d+(?:\.\d+)?", cell) for cell in cells]
+        if heading and (heading[1] not in rows or not all(all(cells) for cells in rows.values())):
+            self.errors.append(f"{MEMORY}: the memory table of {platform} has no complete row for {heading[1]}")
+            return "", {}
+        return (heading[1], rows) if heading else ("", {})
+
+    def check_app_memory(self) -> None:
+        version, mac = self.measured("macOS 真 App")
+        others = {name: self.measured(name) for name in ("Windows", "Linux", "macOS 引擎、Apple M1 實機")}
+        if not version or not all(v for v, _ in others.values()):
+            return
+        self.memory = version
+        if len({v for v, _ in others.values()}) != 1:
+            self.errors.append(
+                f"{MEMORY}: {', '.join(f'{name} is measured on {v}' for name, (v, _) in others.items())}, but the READMEs name one version for "
+                "all three: name each there, and change the patterns of tools/check_doc_facts.py with it"
+            )
+            return
+        peak, peak_fp, idle, idle_fp = mac[version]
+        low, high = (about([run]) for run in (min(idle_fp, key=float), max(idle_fp, key=float)))
+        (other, win), (_, linux), (_, engine) = others.values()
+        old = min(engine, key=lambda v: [int(n) for n in v[1:].split(".")])
+        win_now, win_private, _, win_idle = map(about, win[other])
+        lin_now, lin_idle = map(about, linux[other])
+        m1, m1_old = about(engine[other][0]), about(engine[old][0])
+
+        self.place("README.md", "{} 在 macOS 打字中，輸入法程序的整個 RSS 尖峰約 `{} MiB`（活動監視器 `phys_footprint` 約 `{} MiB`）", version, about(peak), about(peak_fp))
+        self.place("README.md", "停手 100 秒後 RSS 約 `{} MiB`（`phys_footprint` 約 `{}`–`{} MiB`", about(idle), low, high)
+        self.place("README.md", "其餘平台為 {} 實測：Windows 的背景程式打完字當下工作集約 `{} MiB`（私有提交約 `{} MiB`），停手後私有提交約 `{} MiB`", other, win_now, win_private, win_idle)
+        self.place("README.md", "Linux 的引擎程序打字中 RSS 中位數約 `{} MiB`、停手後約 `{} MiB`", lin_now, lin_idle)
+        self.place("README.md", "在 Apple M1 實機打字後 RSS 約 `{} MiB`（{} 約 `{} MiB`）", m1, old, m1_old)
+
+        self.place("README.en.md", "On {} the whole RSS of the real input-method process on macOS peaks at about **{} MiB** while typing (Activity Monitor `phys_footprint` about **{} MiB**)", version, about(peak), about(peak_fp))
+        self.place("README.en.md", "and **{} MiB** RSS 100 seconds after typing stops (`phys_footprint` **{}–{} MiB**", about(idle), low, high)
+        self.place("README.en.md", "Other platforms reflect {} measurements: on Windows the background process has a working set of about **{} MiB** right after typing (about **{} MiB** private commit) and about **{} MiB** of private commit", other, win_now, win_private, win_idle)
+        self.place("README.en.md", "the engine process RSS has a median of about **{} MiB** while typing and **{} MiB** after it stops", lin_now, lin_idle)
+        self.place("README.en.md", "RSS on a real Apple M1 is about **{} MiB** right after typing ({}: about **{} MiB**)", m1, old, m1_old)
+        self.place(MEMORY, "私有提交量仍約 {} MiB", win_idle)
+        self.place(MEMORY, "M1 實機表則是 {} 只打", other)
+        self.compared = True
+        self.place(INSTALL, "打完字當下工作集約 {} MiB（私有提交約 {} MiB），停手後私有提交約 {} MiB（{} 實測）", win_now, win_private, win_idle, other)
+
+        self.place(INDEX, "macOS 記憶體為 {} 真 App 實測", version)
+        self.place(INDEX, '<div class="bench-val">約 {} MiB</div>', about(peak))
+        fp = "<code>phys_footprint</code>"
+        if all(len(cell) == 2 for runs in mac.values() for cell in runs):  # the page lists both runs
+            self.place(INDEX, f"{{}} 預設輸入法程序整體 RSS（{fp} 尖峰 {{}}／{{}} MiB；停手 100 秒後 RSS {{}}／{{}}、{fp} {{}}／{{}} MiB）", version, *peak_fp, *idle, *idle_fp)
+            self.place(INDEX, f"{{}} 預設打字中尖峰 RSS {{}}／{{}} MiB（{fp} {{}}／{{}} MiB）、停手 100 秒後 RSS {{}}／{{}} MiB（{fp} {{}}／{{}} MiB）", version, *peak, *peak_fp, *idle, *idle_fp)
+            named = {(v, how) for v, how in re.findall(rf"({VERSION}) (預設|基準)打字中 ", self.read(INDEX))}
+            for earlier, how in sorted(named):
+                if earlier not in mac:
+                    self.errors.append(f"{INDEX}: compares with {earlier}, which the macOS memory table of {MEMORY} does not have")
+                    continue
+                a, b, c, d = mac[earlier]
+                self.place(INDEX, f"{{}} {how}打字中 {{}}／{{}} MiB（{fp} {{}}／{{}} MiB）、停手後 {{}}／{{}} MiB（{fp} {{}}／{{}} MiB）", earlier, *a, *b, *c, *d)
+        else:
+            self.errors.append(f"{MEMORY}: the macOS table no longer has two runs in every cell; change the {INDEX} patterns of tools/check_doc_facts.py")
+
+    def check_breakdown(self) -> None:
+        heading = self.first(MEMORY, rf'<h3 id="memory">記憶體組成（({VERSION})）</h3>', "the memory breakdown")
+        if not heading:
+            return
+        self.breakdown = version = heading[1]
+        rows = self.table(heading)
+        if len(rows) != 6 or not rows[-1][0] == "合計" or not all(len(r) == 4 for r in rows):
+            self.errors.append(f"{MEMORY}: the memory breakdown should be five stages and 合計, each with 4 cells")
+            return
+        total = rows[-1][2]
+        if abs(sum(float(r[2]) for r in rows[:-1]) - float(total)) > 0.25:
+            self.errors.append(f"{MEMORY}: the stages of the memory breakdown do not add up to {total}")
+        for name, _, added, share in rows[:-1]:
+            if abs(float(added) / float(total) * 100 - float(share.rstrip("%"))) > 0.2:
+                self.errors.append(f"{MEMORY}: {name} is {added} of {total} MiB, which is not {share}")
+
+        decimals = lambda cell: sorted(re.findall(r"\d+\.\d+(?:\.\d+)?", cell))  # noqa: E731  (versions too)
+        for rel, title in (("README.md", f"### 記憶體組成（{version}）"), ("README.en.md", f"### Memory Breakdown ({version})")):
+            text = self.read(rel)
+            start = text.find(title + "\n")
+            if start < 0:
+                self.errors.append(f"{rel}: no heading {title!r}")
+                continue
+            table = re.compile(r"(?:^\|.*\n)+", re.M).search(text, start)
+            copied = [[c.strip(" `*") for c in line.strip("|").split("|")] for line in table[0].splitlines()[2:]] if table else []
+            self.covered.setdefault(rel, []).append((start, table.end() if table else start + len(title)))
+            self.values.setdefault(rel, []).append((start + title.index("v"), start + title.index("v") + len(version)))
+            if table:
+                self.values[rel] += [(table.start() + m.start(1), table.start() + m.end(1)) for m in re.finditer(r"(?<![\d.])(\d+\.\d+)(?![\d.])", table[0])]
+            if len(copied) != len(rows):
+                self.errors.append(f"{rel}: the memory breakdown has {len(copied)} rows, {MEMORY} has {len(rows)}")
+            for ours, theirs in zip(copied, rows):
+                if ours[2:] != theirs[2:] or decimals(ours[1]) != decimals(theirs[1]):
+                    self.errors.append(f"{rel}: the memory breakdown has {' | '.join(ours)}, {MEMORY} has {' | '.join(theirs)}")
+
+        # The chart above the table, and the widths of its bars.
+        values = [v for row in rows[:-1] for v in (row[2], row[3].rstrip("%"))]
+        self.place(MEMORY, 'aria-label="善解 {} 引擎記憶體組成比例圖"', version)
+        self.place(MEMORY, "合計 {} MiB（聊天設定", total)
+        self.place(MEMORY, "程序基線 {} MiB（{}%）、建引擎與詞包 {} MiB（{}%）、語言模型 {} MiB（{}%）、會意 {} MiB（{}%）、打字之後 {} MiB（{}%）", *values)
+        for i, (bar, legend, css) in enumerate(
+            (("程序基線", "程序基線", "base"), ("建引擎與詞包", "建引擎與預設 4 詞包", "lex"), ("語言模型", "語言模型、預測索引與讀音表", "bi"))
+            + (("會意", "會意小模型（權重不常駐）", "tl"), ("打字之後", "打字之後多出來的記憶體", "priv"))
+        ):
+            added, share = values[2 * i : 2 * i + 2]
+            self.place(MEMORY, f'title="{bar}：{{}} MiB（{{}}%）"', added, share)
+            if not re.search(rf'title="{bar}：[^"]*"></div>', self.read(MEMORY)):  # a narrow bar has no label
+                self.place(MEMORY, f'title="{bar}：{added} MiB（{share}%）">{{}}%</div>', about([share]))
+            self.place(MEMORY, f"{legend}：<strong>{{}} MiB</strong>（{{}}%）", added, share)
+            self.place("site/data.css", ".mem-w-" + css + " { flex: {} 0", added)
+
+        # The figures in the text around the tables: the paragraph of how.html is the source.
+        text = self.first(
+            MEMORY,
+            rf"<p>({VERSION}) 預設<strong>記憶體優先.*?這次量到 ([\d.]+) 對 ([\d.]+) MiB.*?合計 <strong>([\d.]+) MiB</strong>；同條件下 ({VERSION}) 為 ([\d.]+) MiB"
+            rf".*?在 ({VERSION}) 時期.*?合計為 ([\d.]+) MiB，其中 ([\d.]+) MiB",
+            "the figures above the memory breakdown",
+        )
+        if not text:
+            return
+        end = self.read(MEMORY).find("</p>", self.read(MEMORY).find('<p class="note">量測方法：', heading.end()))
+        first = self.first(MEMORY, rf"<h3>記憶體（{VERSION}，", "the first memory table")
+        if first and end > first.start():  # the tables and the notes that explain them are the source; what they repeat is compared below
+            self.covered.setdefault(MEMORY, []).append((first.start(), end))
+        named, rss, footprint, stated, before, was, oldest, resident, mapped = text.groups()
+        if (named, footprint, stated) != (version, total, total):
+            self.error(MEMORY, text.start(), f"the text has {named}, {footprint} and {stated} MiB, the table {version} and {total}")
+        runs = decimals(rows[-1][1])
+        if len(runs) == 4:
+            low, high, formal, bare = re.findall(r"\d+\.\d+", rows[-1][1])
+            self.place(MEMORY, "聊天預設三輪 {}–{} MiB，書面", low, high)
+            self.place(MEMORY, "MiB（中位 {} MiB），不載詞包", formal)
+            self.place(MEMORY, "MiB（中位 {} MiB）。", bare)
+        else:
+            self.errors.append(f"{MEMORY}: 合計 should give the range of the runs, the written setting and the one without packs, but has {', '.join(runs)}")
+        self.place(MEMORY, "下圖與下表是 {} 引擎", version)
+        self.place(MEMORY, "量測方法：取 {} App 內附的資料檔", version)
+        private = f"{float(resident) - float(mapped):.1f}"
+        self.place("README.md", "{} 預設「記憶體優先」", version)
+        self.place("README.md", "映射檔常駐是 `{} MiB`", "0")
+        self.place("README.md", "這次量到 `{}` 對 `{} MiB`", rss, total)
+        self.place("README.md", "以 {} App 內附的資料檔", version)
+        self.place("README.md", "同條件下 {} 為 `{} MiB`，同一支量測程式量 {} 的單次快照是 `{} MiB`，私有 `{}` 加映射檔 `{}`", before, was, oldest, resident, private, mapped)
+        self.place("README.en.md", "{} defaults to memory-first mode", version)
+        self.place("README.en.md", "the engine has `{} MiB` of mapped-file residency", "0")
+        self.place("README.en.md", "`{}` against `{} MiB` in this run", rss, total)
+        self.place("README.en.md", "shipped in the {} App", version)
+        self.place("README.en.md", "under the same setup {} is `{} MiB`, and the same probe's single snapshot of {} is `{} MiB` — `{}` private plus `{}` mapped files", before, was, oldest, resident, private, mapped)
+        self.place("site/benchmark.html", "（{} 預設記憶體優先，模型與詞庫檔不映射，合計 {} MiB；{} 同條件為 {} MiB；同一支量測程式量 {} 的單次快照是 {} MiB，其中 {} MiB", version, total, before, was, oldest, resident, mapped)
+
+    def check_wasm(self) -> None:
+        """The try-out page is the source of what the engine in the browser takes; its scripts repeat the first figure."""
+        m = self.first("site/try.html", r"約 ([\d.]+) MiB 先開打＋([\d.]+) MiB 語意校正，佔用約 (\d+) MiB 記憶體", "the memory of the engine in the browser")
+        if m:
+            self.covered.setdefault("site/try.html", []).append(m.span())
+            self.place("site/home.js", "真引擎（WASM，約 {} MiB）", m[1])
+            self.place("site/wasm/shanjie-wasm-adapter.js", "載入瀏覽器引擎中（Stage 1：約 {} MiB）", m[1])
+
+    def check_unlisted_memory(self) -> None:
+        for rel in self.read_all():
+            text = self.read(rel)
+            for m in self.uncovered(rel, r"(?<![\w.])\d+(?:\.\d+)?[`*]*(?:</\w+>)?\s?(?:MiB|MB)\b"):
+                line, after = text[text.rfind("\n", 0, m.start()) + 1 : m.start()], text[m.end() : m.end() + 12]
+                size = re.search(r"(?:(?:安裝檔|下載|檔案|download|installer)[^。；|<]{0,16}|紀錄檔[^。；，|<]{0,8})$", line, re.I) or re.match(r"\W*(?:磁碟|硬碟|空間|of disk)", after)
+                if "recent-summary" in line or (size and not re.search(r"記憶體|打字|RSS|memory", line[-16:] + after)):
+                    continue  # what an older version changed; the size of a file
+                self.error(rel, m.start(), f"{m[0]!r} is written here, and nothing compares it with {MEMORY}: list the place in tools/check_doc_facts.py")
+
+    # ---- Platforms ----
+
+    def check_platforms(self) -> None:
+        distros: dict[str, list[str]] = {}
+        suites: dict[str, list[str]] = {}
+        try:
+            order = lambda e: (list(FAMILIES).index(e["distro"].partition("-")[0]), [int(n) for n in re.findall(r"\d+", e["distro"])])  # noqa: E731
+            for entry in sorted(json.loads(self.read("packaging/linux/distros.json")), key=order):
+                name, _, version = entry["distro"].partition("-")
+                distros.setdefault(FAMILIES[name], []).extend(filter(None, [version]))
+                if "suite" in entry:
+                    suites.setdefault(FAMILIES[name], []).append(f"{version} `{entry['suite']}`")
+        except (ValueError, KeyError, TypeError) as exc:
+            self.errors.append(f"packaging/linux/distros.json: not a list of distros this check knows ({type(exc).__name__}: {exc}); see FAMILIES")
+            return
+        families = [name for name in FAMILIES.values() if name in distros]
+        numbered = [name for name in families if distros[name]]
+        self.linux = "、".join(f"{name} {'／'.join(distros[name])}" for name in numbered)
+        for rel in ("README.md", "README.en.md"):
+            badge = f"badge/Linux-{'%20%2F%20'.join(families)}-"
+            if badge not in self.read(rel):
+                self.errors.append(f"{rel}: no Linux badge with {badge!r}")
+        spec = "docs/spec/linux.md"
+        fedora = distros.get("Fedora", [])
+        for text in (
+            self.linux,
+            "、".join(f"{name} {'／'.join(versions)}" for name, versions in suites.items()),
+            f"共 {sum(max(1, len(versions)) for versions in distros.values())} 個發行版",
+            f"DNF（Fedora {'／'.join(fedora)}，",
+            f"/rpm/fedora/<{'|'.join(fedora)}>/",
+        ):
+            if text not in self.read(spec):
+                self.errors.append(f"{spec}: does not have {text!r}")
+
+        script = self.read("scripts/build-app.sh")
+        macos = self.first("scripts/build-app.sh", r"<key>LSMinimumSystemVersion</key><string>(\d+)", "the oldest macOS")
+        if macos and script.count("<key>LSMinimumSystemVersion</key>") != script.count(macos[0]):
+            self.errors.append("scripts/build-app.sh: LSMinimumSystemVersion is not the same everywhere")
+        windows: dict[str, list[str]] = {}
+        for rel, lines in PLATFORM_FILES.items():
+            whole = named_macos = 0
+            for number, line in enumerate(self.read(rel).splitlines(), 1):
+                if "recent-summary" in line or not re.search(r"Ubuntu|Debian|Fedora|macOS|Windows", line):
+                    continue
+                where = f"{rel}:{number}"
+                left_out = [name for name in families if name not in line]
+                if re.search(r"Ubuntu ?[／/、] ?Debian ?[／/、] ?Fedora", line):
+                    if left_out:
+                        self.errors.append(f"{where}: lists the Linux distributions without {', '.join(left_out)}")
+                    for name in FAMILIES.values():
+                        if name not in families and name in line:
+                            self.errors.append(f"{where}: lists {name}, for which packaging/linux/distros.json has no packages")
+                complete = set()
+                for m in re.finditer(r"\b(Ubuntu|Debian|Fedora) (\d+(?:\.\d+)?(?:\s*[／/、]\s*\d+(?:\.\d+)?)*)", line):
+                    listed = re.findall(r"\d+(?:\.\d+)?", m[2])
+                    want = distros.get(m[1], [])
+                    if listed == want:
+                        complete.add(m[1])
+                    # A single one may be about that version only, but not in the heading of the instructions.
+                    elif len(listed) > 1 or listed[0] not in want or re.match(r"（(?:官方|DNF|APT)", line[m.end() :]):
+                        self.errors.append(f"{where}: {m[0]}, but packages are built for {m[1]} {'／'.join(want) or '(none)'}")
+                whole += complete == set(numbered) and not left_out
+                # What is needed, not a remark about some version: it says so, or goes on with Apple silicon or Windows 11.
+                for m in re.finditer(r"macOS[ -](\d+)(?:（\w+）| \(\w+\))?\s*(?:以上|or later|\+|%2B)(?=(.{0,20}))", line):
+                    if "Apple" in m[2] or re.search(r"(?:支援|需要|requires)[^。；]{0,16}$", line[: m.start()], re.I):
+                        named_macos += 1
+                        if macos and m[1] != macos[1]:
+                            self.errors.append(f"{where}: {m[0]}, but the app needs macOS {macos[1]}")
+                windows.setdefault(rel, []).extend(re.findall(r"Windows[ -]10(?: |%20)(\d\dH\d)(?=\W{0,14}(?:20%2F%20|and |或 |與 )?\W{0,4}(?:Windows )?11\b)", line))
+            if whole < lines:
+                self.errors.append(f"{rel}: {whole} lines have every Linux distribution with all its versions ({self.linux}), expected {lines}")
+            if not named_macos or not windows.get(rel):
+                self.errors.append(f"{rel}: does not say which macOS and Windows 10 it needs")
+        if len({build for builds in windows.values() for build in builds}) > 1:
+            self.errors.append(f"The oldest Windows 10 differs: {', '.join(f'{rel} has {sorted(set(builds))}' for rel, builds in windows.items())}")
+
+    # ---- The update page ----
+
+    def contents(self, rel: str) -> list[list[tuple[str, str]]]:
+        """The tables of contents of a page: (target, text without the date) of every link into the page, for each <nav> with some."""
+        navs = re.findall(r"<nav\b[^>]*>.*?</nav>", self.read(rel), re.S)
+        links = [re.findall(r'<a [^>]*?href="#([^"]+)"[^>]*>(.*?)</a>', nav, re.S) for nav in navs]
+        return [[(target, re.sub(r"（.*?）", "", plain(text)).strip()) for target, text in nav] for nav in links if nav]
+
+    def check_contents(self) -> None:
+        """The table of contents for phones has the entries of the one beside the text, in the same order, and no version is left out."""
+        for path in sorted((self.root / "site").glob("*.html")):  # on the other pages that have two, words and order may differ
+            rel = f"site/{path.name}"
+            contents = self.contents(rel)
+            if rel != UPDATES and len(contents) == 2 and sorted(target for target, _ in contents[0]) != sorted(target for target, _ in contents[1]):
+                self.errors.append(f"{rel}: the table of contents for phones and the one for wide windows do not have the same entries")
+        page, contents = self.read(UPDATES), self.contents(UPDATES)
+        if len(contents) != 2:
+            self.errors.append(f"{UPDATES}: {len(contents)} tables of contents, expected 2 (for phones and beside the text)")
+            return
+        phone, side = contents
+        for here, there, name in ((phone, side, "phones"), (side, phone, "wide windows")):
+            missing = [text for target, text in there if (target, text) not in here]
+            if missing:
+                self.errors.append(f"{UPDATES}: the table of contents for {name} has no {', '.join(missing)}, which the other one has")
+        if phone != side and sorted(phone) == sorted(side):
+            self.errors.append(f"{UPDATES}: the two tables of contents have their entries in a different order")
+        entries = re.findall(rf'<article[^>]*\bid="({VERSION})"', page)
+        listed = [v for _, text in side for v in re.findall(VERSION, text)]
+        if not entries or listed != entries:
+            self.errors.append(f"{UPDATES}: the table of contents lists {', '.join(listed)}; the entries are {', '.join(entries) or 'missing'}")
+
+    def check(self) -> list[str]:
+        self.check_version()
+        for tables, what in ((self.check_app_memory, "a memory table"), (self.check_breakdown, "the memory breakdown")):
+            try:
+                tables()
+            except (ValueError, IndexError) as exc:
+                self.errors.append(f"{MEMORY}: {what} has other columns or cells than tools/check_doc_facts.py reads ({exc})")
+        if self.version:
+            self.check_unlisted_versions()
+        self.check_wasm()
+        if self.compared:  # else what is wrong with the tables comes first
+            self.check_unlisted_memory()
+        self.check_platforms()
+        self.check_contents()
+        return self.errors
+
+
+def main(argv: list[str]) -> int:
+    facts = Facts(pathlib.Path(argv[0]) if argv else pathlib.Path(__file__).resolve().parent.parent)
+    for error in facts.check():
+        print(error, file=sys.stderr)
+    if facts.errors:
+        return 1
+    print(f"version {facts.version}, accuracy {facts.accuracy}, memory {facts.memory} and {facts.breakdown}, platforms and contents agree")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -94,7 +94,8 @@ final class DefaultsSimplifiedOutputStore: SimplifiedOutputStore {
 
 /// The diagnostic preferences of the prediction row's background mode (docs/spec/macos-shell.md §14.1, §14.4), not in the settings window; `defaults write` only.
 /// `predictionAsync`: absent means on, read when an engine is built. `predictionModel`: absent means off, read when an engine is built.
-/// `predictionTimingLog`: absent means off. `predictionTimingLogFile`: where the log is appended.
+/// `predictionTimingLog`: absent means off. `predictionTimingLogFile`: where the log is appended. Both are read only in a build that has the log
+/// (`PredTimingLog.compiledIn`), and only from this program's own domain.
 @MainActor
 final class DefaultsPredictionAsyncStore: PredictionAsyncStore {
     var predictionAsync: Bool? {
@@ -106,11 +107,23 @@ final class DefaultsPredictionAsyncStore: PredictionAsyncStore {
         set { UserDefaults.standard.set(newValue, forKey: "predictionModel") }
     }
     var predictionTimingLog: Bool? {
-        get { StoredValue.bool(UserDefaults.standard.object(forKey: "predictionTimingLog")) }
+        get {
+            #if DEBUG || SHANJIE_TIMING
+            StoredValue.bool(PredTimingLog.ownPreference("predictionTimingLog"))
+            #else
+            nil
+            #endif
+        }
         set { UserDefaults.standard.set(newValue, forKey: "predictionTimingLog") }
     }
     var predictionTimingLogFile: String? {
-        get { UserDefaults.standard.string(forKey: "predictionTimingLogFile") }
+        get {
+            #if DEBUG || SHANJIE_TIMING
+            PredTimingLog.ownPreference("predictionTimingLogFile") as? String
+            #else
+            nil
+            #endif
+        }
         set { UserDefaults.standard.set(newValue, forKey: "predictionTimingLogFile") }
     }
 }

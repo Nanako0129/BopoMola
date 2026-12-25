@@ -1084,8 +1084,8 @@ public final class Shell {
     private let predRunner: PredRunner
     /// Whether the current engine was told `set_pred_async(true)`: the preference as read when it was built (absent means on).
     private(set) var predictionAsyncOn = false
-    /// The timing log (off unless the diagnostic preference is set) and its counters.
-    public let predLog = PredTimingLog()
+    /// The timing log (not in a shipped build, off unless the diagnostic preference is set) and its counters.
+    public let predLog: PredTimingLog
     /// A job taken for `session` from `engine`, with the key it belongs to. Weak, like `PendingRerank`.
     private struct PendingPred {
         let job: PredJob
@@ -1528,6 +1528,7 @@ public final class Shell {
         }
         self.panel = panel
         self.isSecureInput = isSecureInput
+        predLog = PredTimingLog(isSecureInput: isSecureInput)
         self.layoutStore = layoutStore
         self.demoteStore = demoteStore
         demoteOn = demoteStore.demote ?? true
@@ -1755,6 +1756,7 @@ public final class Shell {
         if !simplifiedOutputOn, case .loaded = simplifiedConverterState {
             simplifiedConverterState = .unloaded
         }
+        predLog.trim()
         onTrimMemory?()
     }
 
