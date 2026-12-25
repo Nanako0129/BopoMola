@@ -632,7 +632,7 @@ final class ShiftToggleSessionTests: XCTestCase {
         XCTAssertFalse(a.press(Keys.code(for: "h")), "A's key claims it back: A is English")
     }
 
-    /// A rebuilt engine (layout, word pack) starts with set_ascii off in the core: `build()` sends the state again.
+    /// A rebuilt engine (word pack) starts with set_ascii off in the core: `build()` sends the state again.
     func testRebuildSendsTheStateToTheNewEngine() {
         let shell = makeShell(hint: FakeShiftHint())
         let c = Controller(shell)

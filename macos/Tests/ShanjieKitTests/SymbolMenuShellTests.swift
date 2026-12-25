@@ -93,7 +93,7 @@ final class SymbolMenuShellTests: XCTestCase {
         XCTAssertFalse(panel.visible, "disabling symbolMenu while open closes panel immediately")
         XCTAssertEqual(shell.candidateSelected, -1)
 
-        // Saved true survives layout switch rebuild and fresh Shell creation.
+        // Saved true survives a layout change and fresh Shell creation.
         model.setSymbolMenu(true)
         model.selectLayout(.eten)
         model.selectLayout(.standard)
@@ -193,7 +193,7 @@ final class SymbolMenuShellTests: XCTestCase {
             XCTAssertEqual(c2.client.marked, "你")
         }
 
-        // 4. switchMode (commitThenRebuild)
+        // 4. a layout change
         do {
             let panel = FakePanel()
             let shell = makeShell(store, panel: panel)
@@ -201,7 +201,7 @@ final class SymbolMenuShellTests: XCTestCase {
             c.session.activate()
             openS0(c, panel)
             shell.selectLayout(.eten)
-            XCTAssertFalse(panel.visible, "commitThenRebuild must close S0 symbol menu")
+            XCTAssertFalse(panel.visible, "a layout change must close S0 symbol menu")
             XCTAssertEqual(shell.candidateSelected, -1)
         }
 

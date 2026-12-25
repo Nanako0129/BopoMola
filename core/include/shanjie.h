@@ -160,8 +160,8 @@ int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine 
 //   in that order (ACG, quotes, IT, meme, beauty, medical, legal, astro, acgmeme), the bits combine; a pack's optional <pack>-protect.tsv is read with it, only when that pack's -add.tsv is there, docs/spec/lexicon-and-packs.md §2.12, and a broken one makes new_packs return 3);
 //   the rows are a layer over the always-on lexicon (docs/spec/lexicon-and-packs.md §1.5), made when the engine is created, so the set
 //   is fixed for the engine's life: the shell turns a pack on or off by creating another engine (shanjie_engine_new_shared below builds
-//   one from the first one's loaded parts and its always-on lexicon: only the layer is built), like a layout
-//   change. packs 0 ignores packs_dir (may be NULL)
+//   one from the first one's loaded parts and its always-on lexicon: only the layer is built). A layout change needs no other engine
+//   (shanjie_engine_set_layout below). packs 0 ignores packs_dir (may be NULL)
 //   and is exactly shanjie_engine_new; a missing pack file contributes nothing (same engine as without it).
 //   A pack may also have a word-boost table, packs_dir/<pack>-boost.tsv (docs/spec/decoder.md §4.8, docs/spec/lexicon-and-packs.md §4.4): read
 //   at engine creation only when the pack is loaded (its bit in the mask and its -add.tsv present), merged with data_dir/word-boost.tsv; a missing table contributes nothing, a table
@@ -965,6 +965,19 @@ int32_t shanjie_engine_set_shuangpin_scheme(ShanjieEngine *engine, uint32_t sche
 //   1 engine, data or out NULL (*out set to NULL first whenever out != NULL); 2 invalid length or scheme (state unchanged, *out NULL);
 //   4 internal error (engine reset in discard mode, *out NULL).
 int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t *data, size_t len, ShanjieOutput **out);
+
+// engine_set_layout (docs/spec/c-abi.md §4.2): switches the keyboard layout (0..=3, the codes of engine_new) of an engine in place; no other engine
+//   is built and no file is read. The layout the engine has already: 0, nothing changes, and *out is the current snapshot, composition included.
+//   Another one: 0, the composition is dropped, not committed (call engine_reset first to send it), candidates and prediction row close, pending
+//   RerankJob/PredJob are void (their apply returns 5), and *out is the empty snapshot (handled 1, commit ""). Settings, ASCII and full-width state,
+//   the Double Pinyin scheme, models, packs and what was learned stay: nothing has to be sent again except the left context.
+//   Double Pinyin and Hanyu Pinyin need a table that is not kept for other layouts: the call starts a thread that builds it and returns at once, and
+//   a key that comes before the table is ready waits for it. The old layout's table is freed. The thread uses nothing of the engine: the engine
+//   may be used, switched again or freed meanwhile. It does hold the lexicon: with lexicon-core.sjlx in use, that file stays open until the
+//   build ends, which can be after shanjie_engine_free has returned.
+//   1 engine or out NULL (*out set to NULL first whenever out != NULL); 2 layout > 3 (state unchanged, *out NULL); 4 internal error (engine reset
+//   in discard mode, *out NULL, the layout unspecified: build another engine).
+int32_t shanjie_engine_set_layout(ShanjieEngine *engine, uint32_t layout, ShanjieOutput **out);
 
 // engine_trim_memory (docs/spec/c-abi.md §4.3, §5.4): releases cached working memory and rebuildable caches under memory pressure
 //   or idle timeout (purges the process-wide 4 KiB BlockCache, drops TinyLM's reusable Scratch, pred_scratch, and WeightScratchSlot

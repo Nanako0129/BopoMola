@@ -6877,6 +6877,10 @@ impl TonelessDecodeCache {
         self.cols.clear();
         self.lookahead.clear();
     }
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cols.is_empty()
+    }
 }
 
 /// Sentence / segment LM beam decoder for toneless Double Pinyin (`segs` must be complete `Full` segments).
@@ -7720,7 +7724,7 @@ impl CappedLexicon {
 struct FlypyCompEnv<'a> {
     capped: &'a CappedLexicon,
     base: &'a crate::Lexicon,
-    tl: &'a crate::flypy::TonelessIndex,
+    tl: crate::TonelessRef,
     fkb: &'a crate::flypy::FirstKeyBodies,
     idx: &'a crate::predict::Index,
     lm: &'a Lm,
@@ -9788,7 +9792,7 @@ pub(crate) mod tests {
         let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
 
         let ms = crate::flypy::ShuangpinScheme::builtin_microsoft();
-        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let fkb = crate::flypy::FirstKeyBodies::build(&capped.base.toneless(), &ms);
         let segs = crate::flypy::segment_with(&ms, "nihk");
         let paths = decode_segment_toneless(
             &capped,
@@ -10537,7 +10541,7 @@ pub(crate) mod tests {
         let lm = Lm::parse(&tiny()).unwrap();
         let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
         let ms = crate::flypy::ShuangpinScheme::builtin_microsoft();
-        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let fkb = crate::flypy::FirstKeyBodies::build(&capped.base.toneless(), &ms);
         let segs = crate::flypy::segment_with(&ms, &"ni".repeat(5));
         let cands = |colloq: bool| {
             capped.toneless_candidates(&segs, None, &fkb, &lm, Profile::Chat, "", None, false, 0, crate::fuzzy::DELTA_SOUND, colloq, &[])
@@ -10570,7 +10574,7 @@ pub(crate) mod tests {
         let lex = Arc::new(crate::Lexicon::parse(&lines).unwrap());
         let lm = Lm::parse(&tiny()).unwrap();
         let capped = CappedLexicon::with_packs(lex, "", "", &lm, None).unwrap();
-        let fkb = crate::flypy::FirstKeyBodies::build(capped.base.toneless(), &ms);
+        let fkb = crate::flypy::FirstKeyBodies::build(&capped.base.toneless(), &ms);
         let segs = crate::flypy::segment_with(&ms, &"lr".repeat(9));
         let prefix_reading: Vec<String> = std::iter::once("ㄌㄩㄢ".to_string())
             .chain(std::iter::repeat_n("ㄌㄨㄢ".to_string(), 8))

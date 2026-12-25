@@ -855,6 +855,40 @@ static int run_share(const char *dir, const char *lm) {
   return 0;
 }
 
+/* engine_set_layout (docs/spec/c-abi.md §4.2): the codes, and 你好 typed on one engine in each layout after a switch. */
+static int run_set_layout(const char *dir, const char *lm) {
+  static const struct { uint32_t layout; const char *keys; uint32_t close; } turns[] = {
+      {1u, "ne3hz3", 3u}, {2u, "nihk", 2u}, {3u, "nihao", 2u}, {0u, "su3cl3", 3u}, {3u, "nihao", 2u}, {2u, "nihk", 2u}, {1u, "ne3hz3", 3u}};
+  static ShanjieOutput dummy; /* non-NULL sentinel, never dereferenced */
+  ShanjieEngine *e = 0;
+  ShanjieOutput *o = &dummy;
+  int i;
+  CHECK(1801, shanjie_engine_new(dir, 0, &e) == 0 && e != 0);
+  CHECK(1802, shanjie_engine_load_lm(e, lm) == 0);
+  CHECK(1803, shanjie_engine_set_layout(0, 1u, &o) == 1 && o == 0);
+  CHECK(1804, shanjie_engine_set_layout(e, 1u, 0) == 1);
+  CHECK(1805, type(e, "su3"));
+  o = &dummy;
+  CHECK(1806, shanjie_engine_set_layout(e, 4u, &o) == 2 && o == 0);
+  CHECK(1807, shanjie_engine_set_layout(e, 0u, &o) == 0 && o != 0 && o->handled == 1 && str_eq(o->preedit, "\xe4\xbd\xa0")); /* 你: kept */
+  shanjie_output_free(o);
+  o = 0;
+  for (i = 0; i < 7; i++) {
+    CHECK(1810 + i, shanjie_engine_set_layout(e, turns[i].layout, &o) == 0 && o != 0 && o->handled == 1 && str_eq(o->preedit, "") && str_eq(o->commit, ""));
+    shanjie_output_free(o);
+    o = 0;
+    CHECK(1820 + i, type(e, turns[i].keys));
+    CHECK(1830 + i, shanjie_engine_key(e, kind_key(turns[i].close), &o) == 0 && o != 0 && str_eq(o->commit, "\xe4\xbd\xa0\xe5\xa5\xbd")); /* 你好 */
+    shanjie_output_free(o);
+    o = 0;
+  }
+  CHECK(1840, type(e, "ne3"));
+  CHECK(1841, shanjie_engine_set_layout(e, 2u, &o) == 0 && o != 0 && str_eq(o->preedit, "") && str_eq(o->commit, "")); /* dropped, not sent */
+  shanjie_output_free(o);
+  shanjie_engine_free(e); /* the thread of the last switch may still run */
+  return 0;
+}
+
 /* Partial half-width punctuation (docs/spec/keys-and-composition.md §8.1): constants, codes, Shift+` -> ~, restore 0 -> ～. */
 static int run_half_punct(const char *dir) {
   static ShanjieOutput dummy;
@@ -1197,6 +1231,7 @@ int main(int argc, char **argv) {
   if (rc == 0) rc = run_fuzzy(argv[1]);
   if (rc == 0) rc = run_tone3(argv[1]);
   if (rc == 0) rc = run_share(argv[1], argv[2]);
+  if (rc == 0) rc = run_set_layout(argv[1], argv[2]);
   if (rc == 0) rc = run_half_punct(argv[1]);
   if (rc == 0) rc = run_w8_core(argv[1]);
   if (rc == 0) rc = run_shuangpin_scheme(argv[1]);
