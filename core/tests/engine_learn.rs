@@ -3301,6 +3301,21 @@ fn store_a_layout_switch_keeps_what_a_failed_write_owes() {
     teach(&mut e, &rows[31]);
     assert_eq!((prev_lines(&dir), e.learning_status()), (Some(12), 0), "keep: copied once it can be");
     let _ = std::fs::remove_dir_all(&dir);
+    // Records that faded before the switch count with those that fade after it: six and six make a copy, six alone do not.
+    let dir = tmp_dir("switch-faded");
+    learned_words(&dir, 12);
+    let later = |(i, l): (usize, &str)| if i > 6 { l.replace(&format!("\t1\t{DAY}"), &format!("\t1\t{}", DAY + 90)) } else { l.to_string() } + "\n";
+    let text = raw(&dir).lines().enumerate().map(later).collect::<String>();
+    std::fs::write(file_of(&dir), text).unwrap();
+    let mut e = tiny(TINY, TINY);
+    e.set_today(Some(DAY + 90));
+    e.learning_open(&dir).unwrap();
+    assert_eq!(n_records(&e), 6, "premise: half has faded when the file is opened");
+    there_and_back(&mut e);
+    e.set_today(Some(DAY + 180));
+    repick(&mut e, "ㄒㄧㄣ");
+    assert_eq!(prev_lines(&dir), Some(12), "faded: both halves count");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// While the previous generation cannot be kept the file stays, however much is learned meanwhile.
