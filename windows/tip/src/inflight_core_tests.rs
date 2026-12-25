@@ -172,6 +172,8 @@ struct App {
     window_seen: bool,
     /// Answers with the window open.
     windows: u32,
+    /// Only letters go behind others.
+    pinyin: bool,
 }
 
 impl App {
@@ -183,7 +185,7 @@ impl App {
         engine.set_today(Some(20_000));
         engine.set_english(true).unwrap();
         let host = Host { engine, now: 1_000, free_at: 0, pauses, answers: VecDeque::new(), keys_seen: 0, switches, english: true };
-        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, windows: 0 }
+        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, windows: 0, pinyin: matches!(layout, Layout::Flypy | Layout::Pinyin) }
     }
 
     fn shown(&mut self, a: &crate::tip::KeyApplied<()>) {
@@ -218,7 +220,7 @@ impl App {
                 }
                 // Typed again by the caller, so a key that should have gone behind the others must not hide here.
                 let letter = (0x41..=0x5A).contains(&vk);
-                assert!(self.link.inflight.is_full() || (!letter && (self.window_seen || backtick)), "vk {vk:#x} was eaten");
+                assert!(self.link.inflight.is_full() || (!letter && (self.window_seen || backtick || self.pinyin)), "vk {vk:#x} was eaten");
                 return false;
             }
             NextKeyOutcome::Aborted { .. } | NextKeyOutcome::Passthrough => panic!("vk {vk:#x} was given up"),
@@ -311,6 +313,9 @@ impl PendingKeySessionPort<()> for App {
     }
     fn any_in_flight(&self, f: fn(u32, u32) -> bool) -> bool {
         self.link.inflight.any(f)
+    }
+    fn window_while_composing(&self) -> bool {
+        self.pinyin
     }
     fn ascii_on_cfg(&self) -> bool {
         true

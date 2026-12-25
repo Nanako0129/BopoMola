@@ -240,6 +240,8 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn ascii_on_cfg(&self) -> bool;
     /// `key_scheme` of the live or last-seen config (`None` before any `Welcome`), for `keys::route_caps`.
     fn key_scheme(&self) -> Option<u8>;
+    /// Double or Hanyu Pinyin: the candidate window is open all the while something is composed.
+    fn window_while_composing(&self) -> bool;
     fn allows_left_context_for(&self, k: Key) -> bool;
     fn sample_allow_learning(&mut self) -> bool;
     fn read_left_context(&mut self) -> Vec<u16>;
@@ -492,7 +494,8 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
         // something. Until their answers show whether a window opened, the keys behind them are held to what may be typed into an open one. Not so Enter:
         // it opens none, and the next word goes on behind it.
         let looks = port.any_in_flight(|vk, mods| matches!(vk, 0x28 | 0x26 | 0x09) || (vk == 0xC0 && mods == 0));
-        let window = looks || last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
+        // In double and Hanyu Pinyin the first letter opens the window, and its answer may still be on the way: only letters go behind others there.
+        let window = looks || port.window_while_composing() || last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
         // Enter and Esc leave nothing composed, and then a Backspace right behind them is the app's: it has to see the answer to delete there.
         let app_backspace = vk == 0x08 && port.keys_in_flight() == 1 && port.any_in_flight(|vk, _| matches!(vk, 0x0D | 0x1B));
         // Caps as it is held, not as it is routed: with Caps Lock on, what a key means may hang on the answers in front.
@@ -2990,6 +2993,9 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     }
     fn key_scheme(&self) -> Option<u8> {
         last_key_scheme()
+    }
+    fn window_while_composing(&self) -> bool {
+        client::last_config().is_some_and(|c| matches!(c.layout, 2 | 3))
     }
     fn allows_left_context_for(&self, k: Key) -> bool {
         self.svc.active.get() && leftctx::should_read_for_key(k) && client::allows_left_context()
@@ -8739,6 +8745,7 @@ mod tests {
         read_left_calls: u32,
         left_context_value: Vec<u16>,
         ascii_on_cfg: bool,
+        pinyin: bool,
         key_scheme: Option<u8>,
         key_scheme_after_reap: Option<Option<u8>>,
         now_us: u64,
@@ -8784,6 +8791,7 @@ mod tests {
                 read_left_calls: 0,
                 left_context_value: "前文".encode_utf16().collect(),
                 ascii_on_cfg: true,
+                pinyin: false,
                 key_scheme: None,
                 key_scheme_after_reap: None,
                 now_us: 1_800_000,
@@ -8931,6 +8939,9 @@ mod tests {
         }
         fn key_scheme(&self) -> Option<u8> {
             self.key_scheme
+        }
+        fn window_while_composing(&self) -> bool {
+            self.pinyin
         }
         fn allows_left_context_for(&self, k: Key) -> bool {
             crate::leftctx::should_read_for_key(k)
@@ -9270,6 +9281,12 @@ mod tests {
                 port.in_flight[at] = PendingKeyMeta { mods, ..meta_of(0xC0) };
                 assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "{vk:#x} behind a backtick at {at}");
             }
+        }
+        // Pinyin: the window opens with the first letter, seen or not, so only letters go.
+        for (vk, goes) in [(0x46, true), (0x32, false), (0xBC, false), (0x20, false), (0x08, false)] {
+            let mut port = letters_in_flight(1);
+            port.pinyin = true;
+            assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "pinyin, {vk:#x}");
         }
         // Enter, Backspace: the text is sent, so the Backspace is the app's. With a key typed in between it is the composition's again.
         for (front, n, goes) in [(0x0D, 1, false), (0x1B, 1, false), (0x0D, 2, true), (0x1B, 2, true), (0x41, 1, true)] {
