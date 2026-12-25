@@ -115,23 +115,33 @@ impl Engine {
         if !self.is_user_word(&reading, &word) && !self.in_lexicon(&reading, &word) {
             return; // the words of the user are hidden (`set_learning_read`), and a decode would let go of it
         }
-        let picked = |f: &Fixed| f.start == start && f.end == end && f.word == word && f.pre.is_some();
-        if !self.fixed.iter().any(picked) {
+        let teaches = |f: &Fixed| f.start == start && f.end == end && f.word == word && f.pre.as_ref().is_some_and(|p| *p != word);
+        if !self.fixed.iter().any(teaches) {
             // docs/spec/learning.md §4.2: it counts as a pick, or a word that was picked here before would go on coming up. It takes the place of what
-            // comes up without the user's picks in it, now that it is in the list.
-            let without = self.trial(|e| {
-                e.fixed.retain(|f| !(f.start < end && start < f.end));
-                e.refresh().ok().map(|()| e.span_text(start, end))
+            // comes up without the user's picks in it, now that it is in the list. The words held beside those picks are let go of too: a word
+            // over the edge (`唯一的` over `維依`) comes up again when the text is typed again. So may one that only the user's other picks keep away,
+            // which do not all come back by themselves: nothing is learned only when the word comes up with them and without.
+            let without = [true, false].into_iter().find_map(|picks| {
+                let comes_up = self.trial(|e| {
+                    let token = |f: &Fixed| e.syls[f.start].starts_with(PUNCT_PREFIX);
+                    e.fixed.retain(|f| token(f) || (picks && !f.frozen && !(f.start < end && start < f.end)));
+                    e.refresh().ok().map(|()| (e.span_text(start, end), e.path_new_words()))
+                });
+                comes_up.filter(|(text, _)| *text != word)
             });
+            let (pre, path_new) = without.unzip();
+            // docs/spec/learning.md §8.5: the words learned from the text that it takes the place of, now and in the picks that put it together.
+            let now = path_new.into_iter().flatten().filter(|&(s, e, ..)| s < end && start < e).map(|(_, _, r, w)| (r, w));
+            let before = self.fixed.iter().filter(|f| f.start < end && start < f.end).flat_map(|f| f.displaced_new.iter().cloned());
             let mut displaced_new: Vec<(Vec<String>, String)> = Vec::new();
-            for x in self.fixed.iter().filter(|f| f.start < end && start < f.end).flat_map(|f| &f.displaced_new) {
-                if !(x.0 == reading && x.1 == word) && !displaced_new.contains(x) {
-                    displaced_new.push(x.clone());
+            for x in before.chain(now) {
+                if !(x.0 == reading && x.1 == word) && !displaced_new.contains(&x) {
+                    displaced_new.push(x);
                 }
             }
             let pick_keys = self.pick_keys(start, end, false);
             self.fixed.retain(|f| !(f.start < end && start < f.end));
-            self.fixed.push(Fixed { pre: without, pick_keys, displaced_new, frozen: false, ..Fixed::frozen(start, end, word.clone()) });
+            self.fixed.push(Fixed { pre, pick_keys, displaced_new, frozen: false, ..Fixed::frozen(start, end, word.clone()) });
         }
         self.fixed.extend(frozen);
         self.fixed.sort_by_key(|f| f.start);

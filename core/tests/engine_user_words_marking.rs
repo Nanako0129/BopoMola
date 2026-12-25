@@ -694,6 +694,13 @@ fn an_english_token_before_the_word_keeps_its_writing() {
 
 // ---- what is learned ----
 
+/// (context, reading, word, weight) of all that was learned.
+fn all_known(e: &Engine) -> Vec<(String, String, String, u64)> {
+    let mut v: Vec<_> = e.learner().records().iter().map(|r| (r.context.clone(), r.reading.join(" "), r.word.clone(), r.weight.to_bits())).collect();
+    v.sort();
+    v
+}
+
 /// (context, word, weight) of what is known about `R`.
 fn known(e: &Engine) -> Vec<(String, String, f64)> {
     let mut v: Vec<_> = e.learner().records().iter().filter(|r| r.reading.join(" ") == "ㄩㄝˋ ㄒㄧㄣ").map(|r| (r.context.clone(), r.word.clone(), r.weight)).collect();
@@ -768,6 +775,22 @@ fn adding_a_word_counts_as_a_pick_of_it() {
     assert_eq!(known(&e), [("我們".to_string(), "月薪".to_string(), 1.0)]);
 }
 
+/// A pick of the word when it was already spelled there teaches nothing, since it changed nothing. Adding the word does.
+#[test]
+fn a_pick_that_taught_nothing_is_not_enough() {
+    let mut e = tiny(&dir());
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    typed(&mut e, "我們", "ㄩㄝˋ ㄒㄧㄣ");
+    pick(&mut e, "月薪").unwrap();
+    e.key(k(Enter)).unwrap();
+    assert_eq!(spelled(&mut e, "我們").preedit, "閱心");
+    pick(&mut e, "閱心").unwrap();
+    mark(&mut e, 2);
+    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
+    e.key(k(Enter)).unwrap();
+    assert_eq!(typed(&mut e, "我們", "ㄩㄝˋ ㄒㄧㄣ").preedit, "閱心");
+}
+
 /// What is learned from it is what a pick of the word in the window teaches, also at the start of a sentence, where a pick is learned under more keys.
 #[test]
 fn an_added_word_teaches_what_a_pick_does() {
@@ -807,6 +830,56 @@ fn an_added_word_teaches_what_a_pick_does() {
     }
 }
 
+/// Another pick of the user in the text counts, the characters held beside the picks do not: with 洗歡 picked, 薪他 comes up over the edge of 閱心;
+/// with nothing picked 他喜歡 would keep it away.
+#[test]
+fn what_comes_up_beside_another_pick_is_replaced() {
+    let lex = Arc::new(Lexicon::parse(&format!("{LEX}ㄒㄧㄣ-ㄊㄚ 薪他 -0.1\nㄒㄧˇ-ㄏㄨㄢ 洗歡 -6.0\nㄊㄚ-ㄒㄧˇ-ㄏㄨㄢ 他喜歡 -1.0\n")).unwrap());
+    let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &no_model(), None).unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Standard);
+    e.set_lm(no_model(), capped);
+    open(&mut e, &dir());
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    let text = "ㄩㄝˋ ㄒㄧㄣ ㄊㄚ ㄒㄧˇ ㄏㄨㄢ";
+    assert_eq!(typed(&mut e, "", text).preedit, "閱心他喜歡", "premise: nothing picked");
+    e.user_word_remove("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    e.set_user_word_marking(true);
+    typed(&mut e, "", text);
+    pick(&mut e, "洗歡").unwrap();
+    for (at, c) in [(2, "心"), (1, "閱")] {
+        press(&mut e, &[&[k(Home)][..], &vec![k(Right); at]].concat());
+        pick(&mut e, c).unwrap();
+    }
+    let o = press(&mut e, &[k(Home), shift(Right), shift(Right)]);
+    assert_eq!((o.preedit.as_str(), marked(&o).as_deref()), ("閱心他洗歡", Some("閱心")));
+    e.key(k(Enter)).unwrap();
+    e.key(k(Enter)).unwrap();
+    assert!(known(&e).iter().any(|r| r.1 == "閱心"), "{:?}", all_known(&e));
+}
+
+/// A pick that taught nothing does not come back by itself, so what it keeps away counts as well: 他, picked as it stood, holds 薪他 apart. Punctuation
+/// stays what it is.
+#[test]
+fn what_another_pick_keeps_away_is_replaced() {
+    let lex = Arc::new(Lexicon::parse(&format!("{LEX}ㄒㄧㄣ-ㄊㄚ 薪他 -0.1\n")).unwrap());
+    let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &no_model(), None).unwrap());
+    let mut e = Engine::with_lexicon(lex, Layout::Standard);
+    e.set_lm(no_model(), capped);
+    open(&mut e, &dir());
+    e.set_user_word_marking(true);
+    typed(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ ㄊㄚ");
+    assert_eq!(e.key(Key::ch(',', MOD_SHIFT)).unwrap().preedit, "月薪他，", "premise");
+    for (at, c) in [(3, "他"), (2, "心"), (1, "閱")] {
+        press(&mut e, &[&[k(Home)][..], &vec![k(Right); at]].concat());
+        pick(&mut e, c).unwrap();
+    }
+    let o = press(&mut e, &[k(Home), shift(Right), shift(Right)]);
+    assert_eq!((o.preedit.as_str(), marked(&o).as_deref()), ("閱心他，", Some("閱心")));
+    e.key(k(Enter)).unwrap();
+    e.key(k(Enter)).unwrap();
+    assert!(known(&e).iter().any(|r| r.1 == "閱心"), "{:?}", all_known(&e));
+}
+
 /// The same word twice in one text: a pick of the one is none of the other.
 #[test]
 fn the_same_word_elsewhere_is_another() {
@@ -816,7 +889,7 @@ fn the_same_word_elsewhere_is_another() {
     pick(&mut e, "月薪").unwrap();
     e.key(k(Enter)).unwrap();
     let text = "ㄩㄝˋ ㄒㄧㄣ ㄊㄚ ㄩㄝˋ ㄒㄧㄣ";
-    assert_eq!(typed(&mut e, "", text).preedit, "閱心他月薪", "premise");
+    assert_eq!(typed(&mut e, "他", text).preedit, "月薪他月薪", "premise");
     press(&mut e, &[k(Left), k(Left), k(Left)]);
     pick(&mut e, "閱心").unwrap();
     pick(&mut e, "心").unwrap();
@@ -825,7 +898,7 @@ fn the_same_word_elsewhere_is_another() {
     mark(&mut e, 2);
     assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
     e.key(k(Enter)).unwrap();
-    assert_eq!(known(&e), [("他".to_string(), "月薪".to_string(), 1.0), ("心他".to_string(), "閱心".to_string(), 1.0)]);
+    assert_eq!(known(&e), [("他", "月薪", 0.5), ("", "閱心", 1.0), ("他", "閱心", 1.0), ("心他", "閱心", 1.0)].map(|(c, w, n)| (c.to_string(), w.to_string(), n)));
 }
 
 /// A word that was learned from the text and picked away before the other word was added is halved, as after a pick in the window; one that is
@@ -833,24 +906,57 @@ fn the_same_word_elsewhere_is_another() {
 #[test]
 fn a_learned_word_that_the_added_one_replaces_is_halved() {
     let weight = |e: &Engine| e.learner().records().iter().find(|r| r.context == "#" && r.word == "薪月").map(|r| r.weight);
-    for back in [false, true] {
-        let mut e = tiny(&dir());
-        typed(&mut e, "", "ㄒㄧㄣ ㄩㄝˋ");
-        e.key(k(Left)).unwrap();
-        pick(&mut e, "薪").unwrap();
-        assert_eq!(e.key(k(Enter)).unwrap().commit, "薪月");
-        assert_eq!(weight(&e), Some(1.0), "premise: learned");
-        assert_eq!(typed(&mut e, "", "ㄒㄧㄣ ㄩㄝˋ").preedit, "薪月", "premise: and it comes up");
-        pick(&mut e, "閱").unwrap();
-        if back {
-            pick(&mut e, "月").unwrap();
+    // Fresh, it would still come up over the word in the list; faded it does not, but it did when the word was put together.
+    for (days, by_itself) in [(0, false), (14, true)] {
+        for back in [false, true] {
+            let mut e = tiny(&dir());
+            typed(&mut e, "我們", "ㄒㄧㄣ ㄩㄝˋ");
+            e.key(k(Left)).unwrap();
+            pick(&mut e, "薪").unwrap();
+            assert_eq!(e.key(k(Enter)).unwrap().commit, "薪月");
+            assert_eq!(weight(&e), Some(1.0), "premise: learned");
+            e.set_today(Some(DAY + days));
+            let left = 0.5f64.powf(days as f64 / 14.0);
+            assert_eq!(typed(&mut e, "", "ㄒㄧㄣ ㄩㄝˋ").preedit, "薪月", "premise: and it comes up");
+            pick(&mut e, "閱").unwrap();
+            if back {
+                pick(&mut e, "月").unwrap();
+            }
+            let o = mark(&mut e, 2);
+            assert_eq!(marked(&o).as_deref(), Some(if back { "薪月" } else { "薪閱" }));
+            assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
+            e.key(k(Enter)).unwrap();
+            let now = weight(&e).unwrap();
+            assert!(if back { now >= left } else { (now - left / 2.0).abs() < 1e-9 }, "{days} {back}: {now}");
+            if !back {
+                assert_eq!(e.learner().records().iter().any(|r| r.word == "薪閱"), !by_itself, "{:?}", all_known(&e));
+            }
         }
-        let o = mark(&mut e, 2);
-        assert_eq!(marked(&o).as_deref(), Some(if back { "薪月" } else { "薪閱" }));
-        assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Added));
-        e.key(k(Enter)).unwrap();
-        assert!(if back { weight(&e) >= Some(1.0) } else { weight(&e) == Some(0.5) }, "{back}: {:?}", weight(&e));
     }
+}
+
+/// One that stands elsewhere in the text is not.
+#[test]
+fn a_learned_word_beside_the_added_one_stays_as_it_is() {
+    let mut e = tiny(&dir());
+    typed(&mut e, "我們", "ㄒㄧㄣ ㄩㄝˋ");
+    e.key(k(Left)).unwrap();
+    pick(&mut e, "薪").unwrap();
+    e.key(k(Enter)).unwrap();
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ", "閱心").unwrap();
+    typed(&mut e, "他", "ㄩㄝˋ ㄒㄧㄣ");
+    pick(&mut e, "月薪").unwrap();
+    e.key(k(Enter)).unwrap();
+    assert_eq!(typed(&mut e, "他", "ㄩㄝˋ ㄒㄧㄣ ㄊㄚ ㄒㄧㄣ ㄩㄝˋ").preedit, "月薪他薪月", "premise");
+    for (at, c) in [(2, "心"), (1, "閱")] {
+        press(&mut e, &[&[k(Home)][..], &vec![k(Right); at]].concat());
+        pick(&mut e, c).unwrap();
+    }
+    press(&mut e, &[k(Home), shift(Right), shift(Right)]);
+    assert_eq!(e.key(k(Enter)).unwrap().user_word_result, Some(MarkedWord::Already));
+    assert_eq!(e.key(k(Enter)).unwrap().commit, "閱心他薪月");
+    assert!(known(&e).iter().any(|r| r.1 == "閱心"), "premise: a pick");
+    assert_eq!(e.learner().records().iter().find(|r| r.word == "薪月").map(|r| r.weight), Some(1.0));
 }
 
 /// The real words and the real model. A word the lexicon lacks is put together character by character, added where it stands and sent. Typed again in
@@ -949,6 +1055,126 @@ fn an_added_word_comes_up_where_it_was_added() {
     }
     println!("{n} words, {} did not come up again, and {nor_picked} that do not either when picked in the window", lost.len());
     assert!(lost.is_empty() && nor_picked * 100 <= n && n > rounds * 3, "{n}: {lost:#?}");
+}
+
+/// The same inside sentences where nothing was picked before. What comes up there is often a word over the edge of the marked part (唯一的 over 維依),
+/// which the characters held beside the picks hide. Wherever one pick in the window brings the word up, adding it does; and where nothing else is
+/// picked in the text it teaches the same, no less and no other word or reading, also when a word over the edge had been picked before.
+#[test]
+fn a_word_added_in_a_sentence_comes_up_as_a_picked_one_does() {
+    let names = ["ㄧˋ ㄒㄧㄣ 奕欣", "ㄕˋ ㄑㄧˊ 士奇", "ㄅㄛˊ ㄧˋ 柏奕", "ㄨㄟˊ ㄧ 維依", "ㄧˋ ㄓˊ 奕職", "ㄕㄥ ㄧˋ 昇奕", "ㄧㄡˋ ㄧˊ 又怡", "ㄏㄨㄟˋ ㄧˊ 惠怡", "ㄐㄩㄣ ㄧˋ 君奕", "ㄕˊ ㄐㄧㄢˋ 石健"];
+    let names = names.map(|n| n.rsplit_once(' ').unwrap());
+    let rows = core::eval::parse_rows(&fs::read_to_string(root().join("eval/dev/existing.txt")).unwrap()).unwrap();
+    let rows: Vec<(String, Vec<String>)> = rows.into_iter().filter_map(|r| Some((r.ctx, r.reading?))).filter(|r| (4..=12).contains(&r.1.len()) && r.1.iter().all(|s| !s.starts_with('_'))).collect();
+    // (before, text, where the word is, the word, what the user picks behind it first: nothing, what is shown, something else; how far down the window is
+    // what was picked there in a text before, over the edge where there is such a word)
+    type Case<'a> = (String, String, usize, &'a str, usize, Option<usize>);
+    let mut cases: Vec<Case> = [
+        ("ㄋㄧˇ ㄨㄟˊ ㄧ ㄉㄜ˙", 1, "維依", None),
+        ("ㄓㄜˋ ㄧˋ ㄓˊ ㄕˋ", 1, "奕職", None),
+        ("ㄐㄧˋ ㄧˋ ㄒㄧㄣ ㄉㄜ˙", 1, "議欣", None),
+        ("ㄨㄛˇ ㄉㄥˇ ㄋㄧˇ ㄉㄜ˙ ㄒㄧㄠ ㄕˋ ㄑㄧˊ ㄒㄧˊ", 5, "士奇", Some(0)),
+        ("ㄨㄛˇ ㄉㄥˇ ㄋㄧˇ ㄉㄜ˙ ㄒㄧㄠ ㄕˋ ㄑㄧˊ ㄒㄧˊ", 5, "士奇", Some(1)),
+        ("ㄨㄛˇ ㄉㄥˇ ㄋㄧˇ ㄉㄜ˙ ㄒㄧㄠ ㄕˋ ㄑㄧˊ ㄒㄧˊ", 5, "士奇", Some(2)),
+        ("ㄨㄛˇ ㄉㄥˇ ㄋㄧˇ ㄉㄜ˙ ㄒㄧㄠ ㄕˋ ㄑㄧˊ ㄒㄧˊ", 5, "士奇", Some(3)),
+        ("ㄨㄛˇ ㄉㄥˇ ㄋㄧˇ ㄉㄜ˙ ㄒㄧㄠ ㄕˋ ㄑㄧˊ ㄒㄧˊ", 5, "士奇", Some(4)),
+    ]
+    .map(|(r, at, w, earlier)| (String::new(), r.to_string(), at, w, 0, earlier))
+    .to_vec();
+    let known = cases.len();
+    let n: usize = std::env::var("MARK_SENTENCES").ok().and_then(|n| n.parse().ok()).unwrap_or(240);
+    let mut g = Rng(std::env::var("MARK_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(11));
+    for i in 0..n {
+        let ((before, text), (reading, word)) = (&rows[g.below(rows.len())], names[g.below(names.len())]);
+        let at = 1 + g.below(text.len() - 1);
+        cases.push((before.clone(), format!("{} {reading} {}", text[..at].join(" "), text[at..].join(" ")), at, word, i % 3, (i % 6 == 0).then_some(i % 5)));
+    }
+    let mut e = real(Layout::Standard, &dir());
+    e.set_rerank(false).unwrap();
+    e.set_prediction(false).unwrap();
+    e.set_user_word_marking(true);
+    let to = |e: &mut Engine, at: usize| drop(press(e, &[&[k(Home)][..], &vec![k(Right); at]].concat()));
+    let place = |t: &str, at: usize| t.chars().skip(at).take(2).collect::<String>();
+    let (mut added, mut lost, mut nor_picked, mut over) = ([0; 3], Vec::new(), 0, 0);
+    for (i, (before, text, at, word, behind, earlier)) in cases.iter().enumerate() {
+        let (at, behind) = (*at, *behind);
+        // The text with the word in it, sent by `how`, and typed again; what is learned then.
+        let mut again = |how: &dyn Fn(&mut Engine) -> bool, listed: bool| {
+            let d = dir();
+            e.reset(ResetMode::Discard);
+            e.learning_open(&d).unwrap();
+            assert_eq!(e.user_words_open(&d), None);
+            if let Some(down) = earlier {
+                typed(&mut e, before, text);
+                to(&mut e, at + 3);
+                let mut o = e.key(k(Space)).unwrap();
+                for _ in 0..*down {
+                    o = e.key(k(Right)).unwrap();
+                }
+                over += usize::from(o.candidates[o.selected.unwrap()].chars().count() > 1);
+                e.key(k(Enter)).unwrap();
+                e.key(k(Enter)).unwrap();
+            }
+            let reading: Vec<&str> = text.split(' ').collect();
+            if listed {
+                e.user_word_add(&reading[at..at + 2].join(" "), word).unwrap();
+            }
+            let shown = typed(&mut e, before, text).preedit;
+            if behind > 0 {
+                to(&mut e, at + 3);
+                let mut o = e.key(k(Space)).unwrap();
+                let c = shown.chars().nth(at + 2).unwrap().to_string();
+                let wanted = |o: &Output| o.candidates[o.selected.unwrap()].chars().count() == 1 && (o.candidates[o.selected.unwrap()] == c) == (behind == 1);
+                for _ in 0..o.total {
+                    if wanted(&o) {
+                        break;
+                    }
+                    o = e.key(k(Right)).unwrap();
+                }
+                e.key(k(if wanted(&o) { Enter } else { Esc })).unwrap();
+            }
+            let sent = how(&mut e) && place(&e.key(k(Enter)).unwrap().commit, at) == *word;
+            let again = sent.then(|| (typed(&mut e, before, text).preedit, all_known(&e)));
+            let _ = fs::remove_dir_all(&d);
+            again
+        };
+        let marked = again(&|e| {
+            for (j, c) in word.chars().enumerate().collect::<Vec<_>>().into_iter().rev() {
+                to(e, at + j + 1);
+                if pick(e, &c.to_string()).is_none() {
+                    return false;
+                }
+            }
+            to(e, at);
+            let was = press(e, &[shift(Right), shift(Right)]);
+            let o = e.key(k(Enter)).unwrap();
+            assert_eq!((o.user_word_result, &o.preedit), (Some(MarkedWord::Added), &was.preedit));
+            true
+        }, false);
+        let Some((marked, taught)) = marked else { continue };
+        added[behind] += 1;
+        if place(&marked, at) == *word && behind > 0 {
+            continue;
+        }
+        let picked = again(&|e| {
+            to(e, at + 2);
+            pick(e, word).is_some()
+        }, true);
+        if behind == 0 {
+            // Putting the word together already picked away a word learned from the text (`#`) that a word in the list keeps from coming up at all:
+            // that one is weaker by it.
+            let but_new = |v: &[(String, String, String, u64)]| v.iter().map(|r| (r.0.clone(), r.1.clone(), r.2.clone(), if r.0 == "#" { 0 } else { r.3 })).collect::<Vec<_>>();
+            assert_eq!(Some(but_new(&taught)), picked.as_ref().map(|p| but_new(&p.1)), "{before} {text} {word}");
+        }
+        if place(&marked, at) == *word {
+        } else if picked.is_some_and(|(t, _)| place(&t, at) == *word) || i < known {
+            lost.push(format!("{behind} {earlier:?} {before} {text} {word}: {marked}"));
+        } else {
+            nor_picked += 1;
+        }
+    }
+    println!("{added:?} words in sentences, {} did not come up again, and {nor_picked} that do not either when picked in the window", lost.len());
+    assert!(lost.is_empty() && added.iter().all(|&a| a * 4 > n) && over * 20 > n, "{added:?} {over}: {lost:#?}");
 }
 
 // ---- nothing else changes ----
