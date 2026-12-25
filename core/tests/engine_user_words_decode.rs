@@ -569,42 +569,49 @@ fn write_learned_after(d: &Path, words: &[(&str, &str, &str)]) {
     fs::write(d.join(core::learn_store::FILE), format!("{}\n{lines}", core::learn_store::HEADER)).unwrap();
 }
 
-/// Double Pinyin learns a completion with the characters before it as one word, which the lexicon does not have. In the row those are listed that a
-/// pick gives, and what is listed is what a pick gives. Both ways to compute the row.
+/// Double Pinyin learns a completion with the characters before it as one word, which the lexicon does not have. What the row lists is what a pick
+/// gives, whether the user has the word it ends in or not; one with a character that has not that sound is not listed. Both ways to compute the row.
 #[test]
-fn the_row_lists_only_words_that_can_be_had() {
+fn what_the_row_lists_is_what_a_pick_gives() {
     let text = format!("{LEX}{ROW}");
-    let composed = [("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "閱心中"), ("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "月薪中"), ("ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ", "中月心"), ("ㄨㄛˇ ㄓㄨㄥ", "我中"), ("ㄓㄨㄥ", "中")];
+    let composed = [("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "閱心中"), ("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "月薪中"), ("ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ", "中月心"), ("ㄓㄨㄥ ㄩㄝˋ", "中心"), ("ㄓㄨㄥ", "中")];
     for background in [false, true] {
         let d = dir();
         write_learned(&d, &composed);
         let mut e = tiny(&text, &d);
         e.set_pred_async(background);
-        assert_eq!(row(&mut e)[..3], ["月薪中", "我中", "中"], "{background}");
-        assert_eq!(picked_from_row(&mut e), row(&mut e), "{background}");
-        // A word of the user's changes what the decoder makes of it.
-        e.user_word_add(R, W).unwrap();
-        assert_eq!(row(&mut e)[..3], ["閱心中", "我中", "中"], "{background}");
-        assert_eq!(picked_from_row(&mut e), row(&mut e), "{background}");
+        for own in [false, true] {
+            if own {
+                e.user_word_add(R, W).unwrap();
+            }
+            assert_eq!(row(&mut e)[..4], ["閱心中", "月薪中", "中月心", "中"], "{background} {own}");
+            assert_eq!(picked_from_row(&mut e), row(&mut e), "{background} {own}");
+        }
     }
 }
 
-/// The same characters further ahead in the text are not what the pick gives.
+/// A removed word is not listed, also when the removal did not get through: what was learned about it goes first.
 #[test]
-fn the_row_does_not_take_earlier_text_for_the_word() {
+fn a_removed_word_is_not_in_the_row() {
     let d = dir();
-    write_learned(&d, &[(R, "月心"), ("ㄓㄨㄥ", "中")]);
     let mut e = tiny(&format!("{LEX}{ROW}"), &d);
-    shown(&mut e, "", R);
-    assert_eq!(pick(&mut e, "心").preedit, "月心");
-    let o = after_we(&mut e);
-    assert_eq!((o.preedit.as_str(), o.candidates[0].as_str()), ("月心我們", "中"));
-    assert!(!o.candidates.contains(&"月心".to_string()), "{:?}", o.candidates);
+    e.user_word_add(R, W).unwrap();
+    write_learned(&d, &[(R, W), ("ㄓㄨㄥ", "中")]);
+    e.learning_open(&d).unwrap();
+    assert_eq!(row(&mut e)[..2], [W, "中"]);
+    let blocked = block(&d);
+    assert_eq!(e.user_word_remove(R, W), Err(Refused::Failed));
+    assert_eq!(e.user_words_page(0, 9).items.len(), 1, "premise: still in the list");
+    assert_eq!(row(&mut e)[0], "中");
+    assert!(!row(&mut e).contains(&W.to_string()));
+    fs::remove_dir(blocked).unwrap();
+    e.user_word_remove(R, W).unwrap();
+    assert!(!row(&mut e).contains(&W.to_string()));
 }
 
-/// The same as typed in Double Pinyin with the real words and model, for one that comes back and one that does not.
+/// The same as typed in Double Pinyin with the real words and model, for one that the decoder makes of its sounds and one that it does not.
 #[test]
-fn what_double_pinyin_learned_is_listed_when_it_can_be_had() {
+fn what_double_pinyin_learned_is_listed() {
     let d = dir();
     let r = real();
     let mut e = Engine::with_lexicon(r.lex.clone(), Layout::Flypy);
@@ -623,36 +630,31 @@ fn what_double_pinyin_learned_is_listed_when_it_can_be_had() {
     }
     let mut e = real_engine(&d);
     let listed = row(&mut e);
-    assert_eq!(composed.map(|w| listed.iter().any(|x| x == w)), [true, false], "{listed:?}");
-    let i = listed.iter().position(|w| w == composed[0]).unwrap();
-    assert_eq!(picked_from_row(&mut e)[i], composed[0]);
+    assert!(composed.iter().all(|w| listed.iter().any(|x| x == w)), "{listed:?}");
+    assert_eq!(picked_from_row(&mut e)[..2], listed[..2]);
+    assert_eq!(listed[..2], composed);
 }
 
-/// The words of the user are cleared and what was learned stays. One under a stronger homophone can no longer be had; one that is what the
-/// decoder makes of the reading anyway can. The same when the file cannot be read at all.
+/// The words of the user are cleared and what was learned stays: they are still listed, and picked they are what the row says. The same when the
+/// file cannot be read at all.
 #[test]
-fn a_cleared_word_is_in_the_row_while_it_can_be_had() {
+fn a_cleared_word_that_was_learned_stays_in_the_row() {
     let text = format!("{LEX}{ROW}");
     let d = dir();
     let mut e = tiny(&text, &d);
-    let other = "ㄓㄨㄥ ㄨㄛˇ";
     e.user_word_add(R, W).unwrap();
-    e.user_word_add(other, "中我").unwrap();
-    teach(&mut e, "我們", R, "月薪");
-    teach(&mut e, "我們", R, W);
-    for _ in 0..2 {
-        write_learned(&d, &[(R, W), (other, "中我"), (R, "月薪")]);
-        e.learning_open(&d).unwrap();
+    write_learned(&d, &[(R, W), (R, "月薪")]);
+    e.learning_open(&d).unwrap();
+    for cleared in [false, true] {
+        if cleared {
+            e.user_words_clear().unwrap();
+        }
+        assert_eq!(row(&mut e)[..2], [W, "月薪"], "{cleared}");
+        assert_eq!(picked_from_row(&mut e), row(&mut e), "{cleared}");
     }
-    assert_eq!(row(&mut e)[..3], [W, "中我", "月薪"]);
-    assert_eq!(picked_from_row(&mut e), row(&mut e));
-    e.user_words_clear().unwrap();
-    assert!(e.learner().records().iter().any(|r| r.word == W));
-    assert_eq!(row(&mut e)[..2], ["中我", "月薪"]);
-    assert_eq!(picked_from_row(&mut e), row(&mut e));
     fs::write(d.join(FILE), "#shanjie-userwords v2\n").unwrap();
     let mut e = tiny_without_check(&text, &d);
-    assert_eq!(row(&mut e)[..2], ["中我", "月薪"]);
+    assert_eq!(row(&mut e)[..2], [W, "月薪"]);
 }
 
 /// Where the composition is long the pick freezes its front as well, and Microsoft's scheme sends it: the row still lists what a pick gives.
@@ -685,118 +687,11 @@ fn the_row_after_a_long_text_lists_only_words_that_can_be_had() {
             lists.push((scheme, n, ["閱心中", "月薪中", "我中"].map(|w| shown.candidates.iter().any(|x| x == w))));
         }
     }
-    // Two syllables of 我們 and the item: past 31 in Microsoft's scheme the front is sent and cannot be tried.
     for (scheme, n, has) in lists {
-        assert_eq!(has, [false, scheme == 0 || n + 2 + 3 <= 31, scheme == 0 || n + 2 + 2 <= 31], "scheme {scheme}, {n} before");
+        assert_eq!(has, [true; 3], "scheme {scheme}, {n} before");
     }
 }
 
-/// Without such a record not one more decode, with one one more for each tried, whichever way the row is computed; never more than the limit.
-#[test]
-fn only_a_word_that_must_be_tried_costs_a_decode() {
-    let text = format!("{LEX}{ROW}");
-    let cost = |e: &mut Engine, background: bool| {
-        e.set_pred_async(background);
-        e.reset(ResetMode::Discard);
-        e.set_left_context("");
-        let before = e.decodes();
-        after_we(e);
-        e.decodes() - before
-    };
-    let plain = |e: &mut Engine| {
-        e.set_learning_read(false);
-        let n = cost(e, false);
-        e.set_learning_read(true);
-        n
-    };
-    for background in [false, true] {
-        // Nothing learned; learned words of the lexicon; words of the user that are read.
-        let d = dir();
-        let mut e = tiny(&text, &d);
-        let want = plain(&mut e);
-        assert_eq!(cost(&mut e, background), want);
-        write_learned(&d, &[(R, "月薪"), (R, W), ("ㄓㄨㄥ", "中")]);
-        e.learning_open(&d).unwrap();
-        e.user_word_add(R, W).unwrap();
-        assert_eq!(cost(&mut e, background), want);
-        assert_eq!(row(&mut e)[..3], ["月薪", W, "中"]);
-        // One that is only learned, twice.
-        e.user_words_clear().unwrap();
-        assert_eq!(cost(&mut e, background), want + 1);
-        // Nine that can be had fill the row; the tenth is not tried.
-        let good: Vec<String> = (0..20).map(|i| ["中", "我"].iter().cycle().skip(i % 2).take(i / 2 + 2).copied().collect()).collect();
-        let reading = |w: &String| w.chars().map(|c| if c == '中' { "ㄓㄨㄥ" } else { "ㄨㄛˇ" }).collect::<Vec<_>>().join(" ");
-        let readings: Vec<String> = good.iter().map(reading).collect();
-        let learned: Vec<(&str, &str)> = readings.iter().map(String::as_str).zip(good.iter().map(String::as_str)).filter(|x| x.1.chars().count() <= 8).collect();
-        assert!(learned.len() > 12);
-        write_learned(&d, &learned);
-        e.learning_open(&d).unwrap();
-        assert_eq!(cost(&mut e, background), want + 9);
-        assert_eq!(row(&mut e), learned[..9].iter().map(|x| x.1).collect::<Vec<_>>());
-        // Forty that cannot: twelve are tried, and what is behind them and needs no try is still listed.
-        let bad: Vec<String> = (0..40).map(|i| format!("{}心", char::from_u32(0x5000 + i).unwrap())).collect();
-        let mut learned: Vec<(&str, &str)> = bad.iter().map(|w| (R, w.as_str())).collect();
-        learned.push((R, "月薪"));
-        write_learned(&d, &learned);
-        e.learning_open(&d).unwrap();
-        assert_eq!(cost(&mut e, background), want + 12);
-        assert_eq!(row(&mut e)[0], "月薪");
-    }
-}
-
-/// The trials leave nothing behind: with them and without, everything after is the same, but for the row itself. The word picked before is one that
-/// was decoded, not held, so that its correction, or that there is none, is at stake as well.
-#[test]
-fn a_trial_changes_nothing_else() {
-    const FIRST: (&str, &str, &str) = ("我們", "ㄊㄚ ㄗㄨㄟˋ ㄐㄧㄣˋ ㄎㄞ ㄕˇ", "他最近開始");
-    let r = real();
-    let run = |learned: &[(&str, &str, &str)], guarded: bool| {
-        let d = dir();
-        write_learned_after(&d, learned);
-        let mut e = Engine::with_lexicon(r.lex.clone(), L);
-        e.set_lm(r.lm.clone(), r.capped.clone());
-        e.load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
-        e.set_rerank(true).unwrap();
-        let mut e = open(e, &d);
-        let (mut seen, mut rows) = (Vec::new(), Vec::new());
-        for n in [0, 3, 30] {
-            e.reset(ResetMode::Discard);
-            e.set_left_context("");
-            (0..n).for_each(|_| drop(type_syls(&mut e, "ㄐㄧㄣ ㄊㄧㄢ")));
-            let o = after_we(&mut e);
-            let mut note = |e: &Engine, o: &Output| seen.push((format!("{}|{}", o.commit, o.preedit), o.cursor_utf16, e.total_score().map(f64::to_bits), e.guard_skips(), e.fuzzy_skips(), e.sinit_stats()));
-            let o = e.pick(o.candidates.iter().position(|w| w == FIRST.2).unwrap()).unwrap().unwrap();
-            note(&e, &o);
-            rows.push(o.candidates);
-            let job = e.take_rerank_job();
-            assert_eq!((job.is_some(), e.guard_skips()), (!guarded, usize::from(guarded)), "premise: {n}");
-            let o = job.and_then(|j| e.apply_rerank(j.run()).unwrap());
-            o.iter().for_each(|o| note(&e, o));
-            e.set_prediction(false).unwrap();
-            for syl in "ㄏㄣˇ ㄏㄠˇ ㄩㄝˋ ㄒㄧㄣ".split(' ') {
-                let o = type_syls(&mut e, syl);
-                note(&e, &o);
-            }
-            for key in [KeyKind::Backspace, KeyKind::Left, KeyKind::Enter] {
-                let o = e.key(k(key)).unwrap();
-                note(&e, &o);
-            }
-        }
-        (seen, rows)
-    };
-    for guarded in [false, true] {
-        // A learned character in what was picked keeps it from the correction.
-        let mut learned = vec![FIRST];
-        if guarded {
-            learned.push(("我們", "ㄊㄚ", "他"));
-        }
-        let base = run(&learned, guarded);
-        learned.extend([("開始", "ㄐㄧㄣ ㄊㄧㄢ", "今天"), ("開始", FIRST.1, FIRST.2), ("開始", "ㄊㄚ ㄉㄜ˙ ㄗㄨㄛˋ ㄕㄣˊ ㄇㄜ˙", "他的作什麼")]);
-        let tried = run(&learned, guarded);
-        assert!(base.1.iter().all(|r| !r.contains(&FIRST.2.to_string())) && tried.1.iter().all(|r| r.contains(&FIRST.2.to_string())), "premise: {:?}", tried.1);
-        assert!(base.0 == tried.0, "{guarded}");
-    }
-}
 fn tiny_without_check(text: &str, d: &Path) -> Engine {
     let lex = Arc::new(Lexicon::parse(text).unwrap());
     let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &no_model(), None).unwrap());

@@ -155,7 +155,7 @@
 - 前文鍵是 `^` 的兩個字以上的詞，送出時換成 `^>` 加後面那個音節的讀音（後面沒有音節就是 `^>$`）。前文鍵不是剛好兩個漢字的單字不記。
 - 組字區達到 128（`MAX_SYLLABLES`）個單位時照一般規則自動送出，送出的文字放在這個輸出的 `commit`（組字區清空，無接續預測列）。
 - **選字後連續接詞預測（`PRED-CHAIN-2`）**：在 `Layout::Standard | Layout::Eten`、`predict_on`、`lm.is_some()` 下，直接從預測列（`choose_pred`：鍵盤 `Tab → Enter/1–9` 或滑鼠 `Engine::pick`）選取一個中文詞後，若組字區仍非空且游標在尾端（含 `MS_MAX_SYLLABLES` 滾動送出前段後之尾段），核心立即進入被動接續預測狀態（`pred_chain = true`，`candidate_selected = -1`），於 `key_timed` 與 `Engine::pick` 的 `cap_after`＋`mixed_sweep` 後執行 `refresh_pred()`；在候選窗內選取帶入的延長預測項（`choose`）一律關窗、不進入接續狀態：
-  - **候選來源與排序（`hybrid_next_first`）**：若路徑尾詞 `v` 為全漢字且非標點，發起 `PGroup::Next`（`PCall::NextWord { u, v }`）與原起點 `prev_start` 之 `PGroup::Long`（跳過 `pred_gate` 全表掃描，兩者皆全程使用 `Learner::context_records` O(bucket) 查詢，保留 2 字 `Level::LastChar` 比對）。`predict_next_word` 於 `PlainCtx::tot >= 10.0` 時以 Top-64 原始計數 min-heap 預篩 `PlainCtx::seen()`，經 O(1) `Index::primary_wid_entry`、`CappedLexicon::best_lp_delta`、完整 `demote` 扣分與 `Lm::word3_in`（Bigram＋Trigram）計分，對最終候選以 `word_info` 取標準主讀音。組裝順序（`assemble_chain_row`）：先放去重後的已學項（權重降冪、同權重 `Next` 優先；詞庫與自訂詞清單都沒有的詞先照選取的流程試選一次，真的得到它才列，一次最多試 `PREDICT_CHAIN_TRIALS`（12）個，超過的不列），剩餘名額先保留至少 `PREDICT_CHAIN_NEXT_MIN`（6）槽給未學 `Next`（無延伸詞時補滿至 9 槽），尾端保留至多 `PREDICT_CHAIN_EXT_CAP`（3）槽給未學 `Long` 延伸詞。
+  - **候選來源與排序（`hybrid_next_first`）**：若路徑尾詞 `v` 為全漢字且非標點，發起 `PGroup::Next`（`PCall::NextWord { u, v }`）與原起點 `prev_start` 之 `PGroup::Long`（跳過 `pred_gate` 全表掃描，兩者皆全程使用 `Learner::context_records` O(bucket) 查詢，保留 2 字 `Level::LastChar` 比對）。學過的詞若在詞庫（含開著的詞包）、自訂詞清單與新詞紀錄裡都已經沒有（關了詞包、詞庫改版），但每個字在詞庫裡都有它那個音節的讀音，照樣列出，選了就逐字固定（這次不記學習）；連逐字都打不出來的（檔案損壞）不列出，因為選了會變成別的字。`predict_next_word` 於 `PlainCtx::tot >= 10.0` 時以 Top-64 原始計數 min-heap 預篩 `PlainCtx::seen()`，經 O(1) `Index::primary_wid_entry`、`CappedLexicon::best_lp_delta`、完整 `demote` 扣分與 `Lm::word3_in`（Bigram＋Trigram）計分，對最終候選以 `word_info` 取標準主讀音。組裝順序（`assemble_chain_row`）：先放去重後的已學項（權重降冪、同權重 `Next` 優先），剩餘名額先保留至少 `PREDICT_CHAIN_NEXT_MIN`（6）槽給未學 `Next`（無延伸詞時補滿至 9 槽），尾端保留至多 `PREDICT_CHAIN_EXT_CAP`（3）槽給未學 `Long` 延伸詞。
   - **防誤學與清除邊界**：透過 `Pred::from_next == true` 標記，僅對零按鍵後繼詞中的多讀音詞（`Index::word_has_multiple_readings`）抑制待學記錄，不影響單音詞接續與既有注音前綴／縮寫學習；無動作／直通鍵（如尾端 `→`/`End`、`↑`、`⌘C`）於 `key_timed` 還原 `pred_chain`；`clear_pred()` 與 `set_prediction(false)` 一律清除 `pred_chain`（`plan_pred` 獨佔私有 `clear_pred_keep_chain()` 供重算／補算與 `⌘⌫` 保留接續狀態）。
 
 ### 3.5 英文段開著時的預測列（中英混合詞與英文補完）
@@ -343,7 +343,7 @@ Google 文件使用 EditContext，回給輸入法的組字範圍是 `{1, n}`（�
 
 - 設定視窗「選字」區，「即時預測」下面：開關「在瀏覽器裡，第一個字不顯示預測」，下面一行說明（給 Chrome 156 以前或同代 Chromium 瀏覽器的 Google 文件用、打開會擋掉第一個字的預測列、Chrome 157 起不需要）；「即時預測」關閉或排列為雙拼／漢語拼音時反灰，設定值保留（見 §9.2）；選單不加。
 - 存在 `PredictionStore` 的 `browserFirstSyllable`（UserDefaults 鍵 `browserFirstSyllable`），沒存過算關；存過的（在設定裡改過，不論開或關）照存的值。
-- 判斷放在 `Session.apply(_:)`（`hidesFirstSyllableRow`），所以每一種輸出都照同一條：按鍵、點選、重排工作、各個設定的快照、activate。bundle 不另外讀：Session 記住最近一次既有讀取的值（`send` 每鍵讀的那一次，以及 `applyProfile(bundle:)` 收到的那一次），不新增 `bundleIdentifier` 讀取。
+- 判斷放在 `Session.apply(_:)`（`hidesFirstSyllableRow`），所以每一種輸出都照同一條：按鍵、點選、重排工作、各個設定的快照、activate。bundle 不另外讀：Session 記住最近一次既有讀取的值（`applyProfile(bundle:)` 收到的那一次，以及按鍵需要再讀時的那一次，`docs/spec/macos-shell.md` §2.2），不新增 `bundleIdentifier` 讀取。
 
 - **Linux 支援**：`bopomola-settings` 於「選字 → 選字」提供同一個開關（`BrowserFirstSyllable`，存進 `settings.conf`）；執行期僅在 fcitx5 入口（`linux/fcitx5-client/src/addon.rs`）透過 `is_browser_program`（比對 Linux 瀏覽器執行檔名與 Flatpak／Wayland 反向網域 ID，歸納為 1-bit `is_browser`）搭配共用的 `poll::hides_first_syllable_row` 生效。IBus 入口因不辨識 App（`FOCUS_ID = false`），不套用此隱藏規則（設定頁 `ⓘ` 與 `docs/spec/linux.md` §7.7、§10.2 均明示）。
 
@@ -357,7 +357,7 @@ Google 文件使用 EditContext，回給輸入法的組字範圍是 `{1, n}`（�
 - `testNeverChosenShowsTheRowInABrowser`：沒存過時，清單內的瀏覽器每一鍵都顯示預測列。
 - `testTabAndDownStillShow`：Tab 與 ↓ 照常顯示。
 - `testSingleSyllable`：判斷函式。
-- `testOneBundleReadPerKey`：清單內外每鍵 `bundleReads` 增量都是 1。
+- `testNoBundleReadPerKeyAfterActivate`：清單內外，啟用後每鍵 `bundleReads` 增量都是 0。
 - `testTheSwitchIsStored`：預設關；打開後存成 true、重建 Shell 仍是開；再關掉存成 false。
 - `testANonKeyOutputFollowsTheRule`：非按鍵的輸出（設定快照）也套用同一條。
 - `testAbbreviationOnKeepsTheRow`：縮寫開時預測列不隱藏。

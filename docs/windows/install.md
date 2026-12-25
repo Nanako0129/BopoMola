@@ -1,6 +1,6 @@
 # 善解輸入法 Windows 版：安裝與解除安裝
 
-Windows 版的安裝檔目前沒有數位簽章，所以 Windows 會多出幾道警告，下面逐一說明。目前已在 Windows 11 25H2（x64）與 Windows 10 22H2（x64）完成端對端 VM 實機驗證，ARM64 的 MSI 在 Windows 11 Arm 23H2／25H2 VM 驗過安裝、打字與解除安裝，ARM64 的 `setup.exe` 還沒有在 ARM64 的電腦上驗過；ARM64 提供 `bopomola-<版本>-arm64-setup.exe` 與 `bopomola-<版本>-arm64.msi`，同樣隨 GitHub Releases 發佈；x64 安裝檔支援原生 x64 與 32 位元（WOW64）應用程式，ARM64 安裝檔同時支援原生 ARM64、x64（Prism 模擬，透過單檔合併 ARM64X `shanjie_tip.dll`）與 32 位元（WOW64）應用程式，但不支援 32 位元 Windows 作業系統。
+v1.3.0 起，Windows 版的安裝檔、MSI 與程式檔都有 Authenticode 數位簽章，發行者是 `Open Source Developer Tsung-Han Tsai`。目前已在 Windows 11 25H2（x64）與 Windows 10 22H2（x64）完成端對端 VM 實機驗證，ARM64 的 MSI 在 Windows 11 Arm 23H2／25H2 VM 驗過安裝、打字與解除安裝，ARM64 的 `setup.exe` 還沒有在 ARM64 的電腦上驗過；ARM64 提供 `bopomola-<版本>-arm64-setup.exe` 與 `bopomola-<版本>-arm64.msi`，同樣隨 GitHub Releases 發佈；x64 安裝檔支援原生 x64 與 32 位元（WOW64）應用程式，ARM64 安裝檔同時支援原生 ARM64、x64（Prism 模擬，透過單檔合併 ARM64X `shanjie_tip.dll`）與 32 位元（WOW64）應用程式，但不支援 32 位元 Windows 作業系統。
 
 提供兩種安裝檔：
 - **一般使用者**：x64 的電腦用 `bopomola-<版本>-x64-setup.exe`，ARM64 的電腦用 `bopomola-<版本>-arm64-setup.exe`（圖形化自製安裝程式，內嵌已驗證之 MSI，支援安裝、更新、修復與解除安裝，可自 [GitHub Releases](https://github.com/Nanako0129/BopoMola/releases) 下載）。x64 的安裝程式在 ARM64 的電腦上會提示改用 `arm64` 的並結束，什麼都不裝。
@@ -22,9 +22,9 @@ Get-FileHash .\bopomola-<版本>-x64-setup.exe -Algorithm SHA256
 
 需要系統管理員的授權：善解輸入法裝在 `C:\Program Files\Shanjie\`，這台電腦的所有使用者都能用。UAC（使用者帳戶控制）不能關掉。
 
-1. 在檔案總管按兩下 `bopomola-<版本>-x64-setup.exe`（ARM64 的電腦是 `bopomola-<版本>-arm64-setup.exe`）。從瀏覽器下載的檔，會看到 SmartScreen 的攔阻：按「其他資訊」，再按「仍要執行」。
+1. 在檔案總管按兩下 `bopomola-<版本>-x64-setup.exe`（ARM64 的電腦是 `bopomola-<版本>-arm64-setup.exe`）。如果 SmartScreen 攔下，按「其他資訊」確認發行者是 `Open Source Developer Tsung-Han Tsai`，再按「仍要執行」。
 2. 歡迎頁會顯示「善解輸入法 `<版本>`」（可展開 `> 詳細資訊` 檢視安裝說明與授權摘要）。按「安裝」。
-3. 系統跳出 UAC 權限提示時，上面會寫「發行者: 未知」（因為目前沒有數位簽章）；確認這是你剛才開的安裝檔，按「是」。
+3. 系統跳出 UAC 權限提示時，上面會寫「已驗證的發行者: Open Source Developer Tsung-Han Tsai」，按「是」。
 4. 等待進度條跑完。完成頁會顯示「✓ 已經裝好了」以及切輸入法與加入鍵盤的說明；一般桌面使用者可直接按「打開語言設定」或按「完成」。
 
 安裝完成時，善解輸入法的常駐程序會以互動使用者（Medium 權限）自動啟動，不用登出。裝完 Windows 會跳出一則通知，寫著「現在已設定 … 以在您登入時執行」，這是正常的：善解輸入法每次登入都會啟動常駐程序（見下面）。
@@ -41,13 +41,13 @@ Get-FileHash .\bopomola-<版本>-x64-setup.exe -Algorithm SHA256
 
 ### 登入時啟動的常駐程序
 
-- 輸入法清單裡有善解的每個帳號，每次登入都會啟動一支常駐程序（`shanjie-host.exe`，沒有視窗），載入模型，約占 300 MB 記憶體。
+- 輸入法清單裡有善解的每個帳號，每次登入都會啟動一支常駐程序（`shanjie-host.exe`，沒有視窗），載入模型；打完字當下工作集約 26 MiB（私有提交約 80 MiB），停手後私有提交約 29 MiB（v1.3.0 實測），量法見 https://bopomola.dev/how#measure 。
 - 不用善解的帳號，把善解從那個帳號的輸入法清單拿掉，登入時就不會啟動：常駐程序一啟動，發現清單裡沒有善解，就直接結束。
 - 用 `/qn` 這類沒有完成頁的方式裝的，不會立刻啟動；下次登入才會啟動，所以要登出再登入一次。
 
 ### 目前功能範圍
 
-Windows 版內附預編譯主詞庫與它的預測索引（`lexicon-core.sjlx`、`predidx-core.sjpi`）、語言與口語／語意重排模型，以及五組選用詞包（動漫、經典台詞、資訊、迷因、美妝；預設啟用動漫、資訊、迷因與美妝）；支援預設開啟的中英混打、中英自動空格（可於「善解輸入法設定」調整），以及縮寫展開、預測列與本機選字學習（可於設定查看狀態或清除；完整規格見 `docs/spec/windows-tip.md`）。
+Windows 版內附預編譯主詞庫與它的預測索引（`lexicon-core.sjlx`、`predidx-core.sjpi`）、語言與口語／語意重排模型，以及九組選用詞包（動漫、經典台詞、資訊、迷因、美妝、醫學、法律、命理與占星、動畫迷因台詞；預設啟用動漫、資訊、迷因與美妝）；支援預設開啟的中英混打、中英自動空格（可於「善解輸入法設定」調整），以及縮寫展開、預測列與本機選字學習（可於設定查看狀態或清除；完整規格見 `docs/spec/windows-tip.md`）。
 
 ### 隱私
 
@@ -99,7 +99,7 @@ msiexec /x bopomola-<版本>-x64.msi /qn KEEPSETTINGS=0 KEEPMEMORY=0
 ## 已知限制
 
 - UAC 關掉的機器不能用。
-- 開著 Smart App Control 或公司的應用程式控制（WDAC）的機器，可能擋下未簽章的安裝檔或 DLL；防毒軟體也可能把載進每個 App 的未簽章 DLL 當成可疑。這兩種都還沒測過。
+- 開著 Smart App Control 或公司的應用程式控制（WDAC）的機器，可能擋下安裝檔或 DLL；防毒軟體也可能把載進每個 App 的 DLL 當成可疑。這兩種都還沒測過。
 - 沒有繁體中文語言的帳號還沒測過。一般帳號用另一個管理員帳號的密碼過 UAC 來安裝或解除安裝時：按「完成」啟動的常駐程序是那個一般帳號的；解除安裝時沒勾「保留設定」或「保留選字記憶」，刪掉的是那個一般帳號的設定或選字記憶，不是管理員帳號的。
 - 目前沒有自動下載安裝更新；要新版就下載新的 `setup.exe`（或獨立 `.msi`）執行。
 

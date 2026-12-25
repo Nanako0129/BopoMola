@@ -11,7 +11,7 @@
 use crate::cjk_spacing::{self, LastCharKind};
 use crate::client::{self, ClientPort, ConnState, KeyAttempt, PeekFrameStatus, ReapResult, Reply, Step};
 use crate::poll::{self, Asked, Poller, TickKind, WriteOutcome};
-use crate::privacy::{self, Gate};
+use crate::privacy::{self, Gate, Program};
 use crate::shift_tap::{self, ShiftEnv, ShiftSide, ShiftTap};
 use crate::{keys, sys};
 use bopomola_settings_file as sf;
@@ -112,12 +112,13 @@ pub fn ibus_state(states: u32, release: bool) -> u32 {
 }
 
 /// The `(purpose, hints)` the IBus gate would see for these fcitx5 capability flags and program name: `Password` or a password
-/// manager is a password field (every key passes through); `Sensitive` is private (composes, never learns).
+/// manager is a password field (every key passes through); `Sensitive` is private (composes, never learns), and so is a
+/// malformed program name, which could be a password manager's. No name at all is an ordinary app: many never give one.
 pub fn gate_bits(caps: u64, program: &[u8]) -> (u32, u32) {
-    let manager = std::str::from_utf8(program).is_ok_and(privacy::is_password_manager);
-    if caps & CAP_PASSWORD != 0 || manager {
+    let program = Program::parse(program);
+    if caps & CAP_PASSWORD != 0 || program.any(privacy::is_password_manager) {
         (privacy::PURPOSE_PASSWORD, 0)
-    } else if caps & CAP_SENSITIVE != 0 {
+    } else if caps & CAP_SENSITIVE != 0 || program == Program::Malformed {
         (0, privacy::HINT_PRIVATE)
     } else {
         (0, 0)
@@ -177,28 +178,10 @@ fn matches_browser_name(name: &str) -> bool {
     LINUX_BROWSER_APPS.iter().any(|b| name.eq_ignore_ascii_case(b))
 }
 
-/// Classifies fcitx5 `program` into a 1-bit browser flag (`SEC-07`), matching `cjk_spacing.rs` normalization:
-/// rejects invalid UTF-8, control chars, `U+2028`/`U+2029`, and empty leaf; strips ASCII `.desktop` suffix safely;
-/// matches zero-alloc ASCII case-insensitively against Linux browser binaries and Flatpak/Wayland reverse-DNS IDs.
+/// Classifies fcitx5 `program` into a 1-bit browser flag (`SEC-07`) by the names `Program` reduces it to; no name or a
+/// malformed one is not a browser.
 pub fn is_browser_program(program: &[u8]) -> bool {
-    let Ok(s) = std::str::from_utf8(program) else {
-        return false;
-    };
-    if s.is_empty() || s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
-        return false;
-    }
-    let leaf = s.rsplit(['/', '\\']).next().unwrap_or("");
-    if leaf.is_empty() {
-        return false;
-    }
-    if leaf.len() >= 8 && leaf.as_bytes()[leaf.len() - 8..].eq_ignore_ascii_case(b".desktop") {
-        let stem = &leaf[..leaf.len() - 8];
-        if stem.is_empty() {
-            return false;
-        }
-        return matches_browser_name(leaf) || matches_browser_name(stem);
-    }
-    matches_browser_name(leaf)
+    Program::parse(program).any(matches_browser_name)
 }
 
 /// The server's uid must be this process's (`SO_PEERCRED` after connect); anything else, or no answer, closes the socket.
@@ -328,6 +311,8 @@ struct ProtoRefusal {
 
 struct Conn {
     fd: OwnedFd,
+    /// The engine's doorbell (LINUX-WAKE-1) until the caller takes it (`Client::take_bell`); an old engine sends none.
+    bell: Option<OwnedFd>,
     core: ConnState,
     /// The last `SetApp` sent on this connection.
     last_app: Option<(u64, Vec<u16>)>,
@@ -343,6 +328,9 @@ struct Port<'a> {
     base: Instant,
     hard_ms: u64,
     br: &'a mut Breaker,
+    /// Where descriptors that come with a frame's first bytes go; `None` (every read but the `Welcome`'s): not asked for, and the
+    /// Linux kernel closes any.
+    fds: Option<&'a mut Vec<OwnedFd>>,
 }
 
 impl Port<'_> {
@@ -353,7 +341,12 @@ impl Port<'_> {
     fn read_exact(&mut self, buf: &mut [u8], by: u64, before: usize) -> Result<(), (u32, usize)> {
         let mut got = 0;
         while got < buf.len() {
-            match sys::recv_some(self.fd, &mut buf[got..], false) {
+            // `before == 0`: the frame's header, whose first byte carries the descriptor.
+            let read = match self.fds.as_deref_mut().filter(|_| before == 0) {
+                Some(fds) => sys::recv_with_fds(self.fd, &mut buf[got..], fds),
+                None => sys::recv_some(self.fd, &mut buf[got..], false),
+            };
+            match read {
                 Ok(Some(n)) => got += n,
                 Ok(None) => {
                     let now = self.now();
@@ -1080,6 +1073,13 @@ impl Client {
         self.conn.is_some()
     }
 
+    /// The doorbell of the current connection, once: the caller owns it from then on, so dropping the connection cannot close a
+    /// descriptor the caller's event loop still watches. Readable (one zero byte per ring): call `tick` now. End of file: the
+    /// connection is gone.
+    pub fn take_bell(&mut self) -> Option<OwnedFd> {
+        self.conn.as_mut()?.bell.take()
+    }
+
     /// Drops the connection and bumps `fw_gen` so every context's full-width flag reads `false` across disconnects.
     pub fn disconnect(&mut self) {
         self.conn = None;
@@ -1090,7 +1090,7 @@ impl Client {
         let base = self.base;
         let conn = self.conn.as_mut()?;
         let fd = conn.fd.as_raw_fd();
-        Some((conn, Port { fd, base, hard_ms, br: &mut self.br }))
+        Some((conn, Port { fd, base, hard_ms, br: &mut self.br, fds: None }))
     }
 
     /// Starts the engine, at most once per [`SPAWN_GAP_MS`], when its file passes the packaging check. True when a child was
@@ -1153,7 +1153,9 @@ impl Client {
             return false;
         }
         let mut core = ConnState::new();
-        let mut port = Port { fd: fd.as_raw_fd(), base, hard_ms, br: &mut self.br };
+        // On every path out of here but the last, what arrived is closed.
+        let mut fds = Vec::new();
+        let mut port = Port { fd: fd.as_raw_fd(), base, hard_ms, br: &mut self.br, fds: Some(&mut fds) };
         // SAFETY: getpid cannot fail.
         let pid = unsafe { libc::getpid() } as u32;
         // One connection serves every app: Hello names none (each context's app goes in SetApp).
@@ -1176,7 +1178,9 @@ impl Client {
         };
         self.sync_engine_config(welcome_cfg);
         self.br.refused = None;
-        self.conn = Some(Conn { fd, core, last_app: None, pending_key_ctx: None, fw_ctxs: HashSet::new() });
+        // The first one, if it is a socket; the others are closed here.
+        let bell = fds.into_iter().next().filter(sys::is_socket);
+        self.conn = Some(Conn { fd, bell, core, last_app: None, pending_key_ctx: None, fw_ctxs: HashSet::new() });
         true
     }
 
@@ -1714,7 +1718,7 @@ impl Client {
             return (PASS, None);
         };
         let fd = conn.fd.as_raw_fd();
-        let mut p = PollPort { core: &mut conn.core, sock: Port { fd, base, hard_ms: hard, br: &mut self.br }, ctx: ctx.id, comp, out: None, gave_up: false };
+        let mut p = PollPort { core: &mut conn.core, sock: Port { fd, base, hard_ms: hard, br: &mut self.br, fds: None }, ctx: ctx.id, comp, out: None, gave_up: false };
         ctx.poller.session(req, &mut p);
         let (mut out, gave_up) = (p.out.take(), p.gave_up);
         if gave_up {
@@ -1930,6 +1934,38 @@ mod tests {
         assert_eq!(gate_bits(CAP_SENSITIVE | CAP_PASSWORD, b"kate"), (privacy::PURPOSE_PASSWORD, 0));
         assert_eq!(gate_bits(0, b"org.keepassxc.KeePassXC"), (privacy::PURPOSE_PASSWORD, 0));
         assert_eq!(gate_bits(1 << 37, b""), (0, 0));
+    }
+
+    #[test]
+    fn every_spelling_of_a_password_manager_is_a_password_field() {
+        for pm in privacy::PASSWORD_MANAGERS {
+            for name in [pm.to_string(), pm.to_ascii_uppercase()] {
+                for suffix in ["", ".desktop", ".DESKTOP"] {
+                    for dir in ["", "/usr/bin/", "/usr/share/applications/", "./", "C:\\Apps\\"] {
+                        let program = format!("{dir}{name}{suffix}");
+                        for caps in [0, CAP_SENSITIVE] {
+                            assert_eq!(gate_bits(caps, program.as_bytes()), (privacy::PURPOSE_PASSWORD, 0), "{program}");
+                        }
+                    }
+                }
+            }
+        }
+        // Mixed case, as in the app IDs themselves.
+        for program in ["org.keepassxc.KeePassXC.desktop", "com.onepassword.OnePassword.desktop", "/opt/1Password/1password", "me.proton.Pass.desktop"] {
+            assert_eq!(gate_bits(0, program.as_bytes()), (privacy::PURPOSE_PASSWORD, 0), "{program}");
+        }
+        // A listed name must be the whole name, and a manager's folder does not make another program one.
+        for program in ["keepass.desktop", "keepassxc-proxy", "org.telegram.desktop", "/opt/keepassxc/kate", "文字編輯器.desktop"] {
+            assert_eq!(gate_bits(0, program.as_bytes()), (0, 0), "{program}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_program_name_never_learns() {
+        for program in [b"keepassxc\xff".as_slice(), b"\xff\xfe", b"keepassxc\n", b"keepassxc\0", "keepassxc\u{2028}".as_bytes(), b"/usr/bin/", b".desktop"] {
+            assert_eq!(gate_bits(0, program), (0, privacy::HINT_PRIVATE), "{program:?}");
+            assert_eq!(gate_bits(CAP_PASSWORD, program), (privacy::PURPOSE_PASSWORD, 0), "{program:?}");
+        }
     }
 
     #[test]

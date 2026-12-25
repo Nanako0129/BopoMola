@@ -313,6 +313,16 @@ pub(crate) fn resident_bytes() -> usize {
     total
 }
 
+/// Tests: the blocks in the cache now, as (file, block number), one per slot in use (`resident_bytes` counts whole slabs).
+#[cfg(test)]
+pub(crate) fn slot_keys() -> std::collections::HashSet<(u64, u64)> {
+    let Some(cache) = CACHE.get() else { return Default::default() };
+    cache.shards.iter().flat_map(|s| {
+        let g = lock_shard(&s.0);
+        g.keys[..g.used as usize].to_vec()
+    }).collect()
+}
+
 #[cfg(any(test, feature = "block-cache-probe"))]
 pub(crate) fn cap_bytes() -> usize {
     SHARDS * SLOTS_PER_SHARD * BLOCK_SIZE
