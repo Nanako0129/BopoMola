@@ -152,8 +152,13 @@ public final class Updates: ObservableObject {
         lastCheck = store.lastCheck.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil }
         // A result recorded by another version (the user updated, or installed another way) says nothing about this one.
         if let s = store.status, s["by"] == version, let r = s["result"].flatMap(UpdateResult.init(rawValue:)) {
-            result = r
             available = s["available"].flatMap { Self.isVersion($0) ? $0 : nil }
+            // A newer version without its number (a damaged preference) says nothing: the page would call this one up to date.
+            if r == .available, available == nil {
+                store.status = nil
+            } else {
+                result = r
+            }
         } else {
             store.status = nil
         }

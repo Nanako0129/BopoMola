@@ -709,6 +709,8 @@ pub struct Client {
     simplified_output: bool,
     /// Bounded deadline (`now() + SETTINGS_SETTLE_MS`) while a `SimplifiedOutput` toggle settles across the engine's hot-reload window.
     simplified_settle_until_ms: Option<u64>,
+    /// The quick settings of the last settings file that was not refused.
+    quick: QuickSettings,
     /// Background settings writer; joined in `Drop` before `dlclose`.
     writer: SettingsWriter,
 }
@@ -751,9 +753,11 @@ impl Client {
             fw_gen: 1,
             simplified_output: false,
             simplified_settle_until_ms: None,
+            quick: QuickSettings::from_settings(&sf::parse("")),
             writer,
         };
         let (disk, _) = c.read_disk_settings();
+        c.quick = QuickSettings::from_settings(&disk);
         c.key_scheme = disk.key_scheme;
         c.layout = disk.layout;
         c.config.cjk_spacing = disk.cjk_spacing;
@@ -939,17 +943,20 @@ impl Client {
     /// Reads the four quick settings from `settings.conf` while holding the worker `Mutex` across `read_hardened`, `parse`,
     /// and overlaying `in_flight` then `pending`. The worker never holds this `Mutex` during `write`/`fsync`, so this call
     /// never blocks on `fsync`, while mathematically preventing the stale-read TOCTOU race against `in_flight` clearing.
-    /// `None` when the file is refused: there is no value to show, and a default would be written back with the next change.
-    pub fn settings_read(&mut self) -> Option<QuickSettings> {
+    /// While the file is refused these are the last ones read, which stay in use (the defaults when there were none): the configuration window shows
+    /// them, and a change made there is written like any other.
+    pub fn settings_read(&mut self) -> QuickSettings {
         let (lock, _cv) = &*self.writer.shared;
         let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (parsed, _) = sf::file_state(self.writer.settings_path().as_deref()).settings()?;
-        let mut out = QuickSettings::from_settings(&parsed);
+        if let Some((parsed, _)) = sf::file_state(self.writer.settings_path().as_deref()).settings() {
+            self.quick = QuickSettings::from_settings(&parsed);
+        }
+        let mut out = self.quick;
         #[cfg(test)]
         WriterTestHooks::run(&self.writer.hooks.on_after_read_before_overlay);
         out.overlay(&g.in_flight);
         out.overlay(&g.pending);
-        Some(out)
+        out
     }
 
     /// Validates `next`, extracts only `next != prev` diffs, and enqueues them into the O(1) coalescing background writer.
@@ -1185,6 +1192,7 @@ impl Client {
             let (lock, _cv) = &*self.writer.shared;
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
             let Some((parsed, _)) = sf::file_state(self.writer.settings_path().as_deref()).settings() else { return };
+            self.quick = QuickSettings::from_settings(&parsed);
             let key_scheme_clean = g.pending[0].is_none() && g.in_flight[0].is_none() && !g.failed_slots[0];
             let slot4_idle = g.pending[SLOT_SIMPLIFIED].is_none() && g.in_flight[SLOT_SIMPLIFIED].is_none();
             let sync_simp = slot4_idle && !simplified_settling;
@@ -2054,7 +2062,7 @@ mod tests {
     fn settings_apply_rejects_out_of_range_and_reads_pending_immediately() {
         let xdg = temp_xdg("range");
         let mut c = client_with_xdg(&xdg);
-        let def = c.settings_read().unwrap();
+        let def = c.settings_read();
         assert_eq!(def, QuickSettings { key_scheme: 2, prediction: 1, rerank: 1, candidate_vertical: 1 });
 
         for bad in [
@@ -2070,7 +2078,7 @@ mod tests {
         // Enqueue a change and immediately read back before worker necessarily flushes: must see new value at once.
         let next = QuickSettings { key_scheme: 1, prediction: 0, rerank: 1, candidate_vertical: 0 };
         assert!(c.settings_apply_async(def, next));
-        assert_eq!(c.settings_read().unwrap(), next);
+        assert_eq!(c.settings_read(), next);
         drop(c);
 
         // After Drop::join(), disk holds the exact written values.
@@ -2145,7 +2153,7 @@ mod tests {
         let disk_before = sf::parse(&std::fs::read_to_string(xdg.join("bopomola/settings.conf")).unwrap());
         assert_eq!(disk_before.key_scheme, 0);
 
-        let read_res = c.settings_read().unwrap();
+        let read_res = c.settings_read();
         assert_eq!(read_res, v1, "settings_read must return V1, never stale V0");
 
         // Now that settings_read released Mutex, worker must acquire it and finish clearing `in_flight`.
@@ -2160,7 +2168,7 @@ mod tests {
     fn settings_1000_alternating_writes_then_immediate_drop_finishes_cleanly() {
         let xdg = temp_xdg("burst");
         let mut c = client_with_xdg(&xdg);
-        let mut prev = c.settings_read().unwrap();
+        let mut prev = c.settings_read();
         let mut final_val = prev;
         for i in 0..1000u32 {
             let next = QuickSettings {
@@ -2199,7 +2207,7 @@ mod tests {
             let _ = tx_cleared.send(());
         }));
 
-        let prev = c.settings_read().unwrap();
+        let prev = c.settings_read();
         let next = QuickSettings { key_scheme: 0, prediction: 0, rerank: 1, candidate_vertical: 0 };
         // First write fails because `missing` does not exist (`WriteError::NoFolder`).
         assert!(c.settings_apply_async(prev, next));
@@ -3795,8 +3803,8 @@ mod tests {
         assert_eq!(cleared_count.load(std::sync::atomic::Ordering::Acquire), 1);
 
         // (3) settings_apply_async(prev, prev) must NOT wake the writer on failed_slots[4] (`failed_slots[..4]`).
-        assert!(c.settings_read().is_none(), "the symlink is refused");
-        let qs = QuickSettings::from_settings(&sf::parse(""));
+        let qs = c.settings_read();
+        assert_eq!(qs, QuickSettings::from_settings(&sf::parse("")), "the symlink is refused, and nothing was read before it");
         assert!(c.settings_apply_async(qs, qs));
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(cleared_count.load(std::sync::atomic::Ordering::Acquire), 1, "failed_slots[4] must not spin quick settings");
@@ -4019,12 +4027,23 @@ mod tests {
         let xdg = temp_xdg("refused-quick");
         write_conf_xdg(&xdg, &[(ws::VAL_KEY_SCHEME, 0), (ws::VAL_PREDICTION, 0)]);
         let mut c = client_with_xdg(&xdg);
-        assert!(c.settings_read().is_some_and(|q| (q.key_scheme, q.prediction) == (0, 0)));
+        let conf = xdg.join("bopomola/settings.conf");
+        let read = c.settings_read();
+        assert_eq!((read.key_scheme, read.prediction), (0, 0));
         let hard = xdg.join("hard");
-        std::fs::hard_link(xdg.join("bopomola/settings.conf"), &hard).unwrap();
-        assert!(c.settings_read().is_none());
+        std::fs::hard_link(&conf, &hard).unwrap();
+        assert_eq!(c.settings_read(), read);
         std::fs::remove_file(&hard).unwrap();
-        assert!(c.settings_read().is_some_and(|q| (q.key_scheme, q.prediction) == (0, 0)));
+
+        // A change made in the configuration window meanwhile is written: over a file with broken content a new one with that change.
+        std::fs::write(&conf, b"KeyScheme=1\n\0").unwrap();
+        assert_eq!(c.settings_read(), read);
+        assert!(c.settings_apply_async(read, QuickSettings { rerank: 0, ..read }));
+        let by = Instant::now() + Duration::from_secs(5);
+        while std::fs::read(&conf).unwrap_or_default() != b"Rerank=0\n" {
+            assert!(Instant::now() < by, "not written: {:?}", std::fs::read(&conf));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         drop(c);
         std::fs::remove_dir_all(&xdg).unwrap();
     }
@@ -4033,7 +4052,7 @@ mod tests {
     fn settings_apply_writes_nothing_out_of_range_or_through_a_symlink() {
         let xdg = temp_xdg("apply-hostile");
         let mut c = client_with_xdg(&xdg);
-        let prev = c.settings_read().unwrap();
+        let prev = c.settings_read();
         let max = QuickSettings { key_scheme: u32::MAX, prediction: u32::MAX, rerank: u32::MAX, candidate_vertical: u32::MAX };
         assert!(!c.settings_apply_async(prev, max));
         assert!(!xdg.join("bopomola").exists());

@@ -281,7 +281,7 @@ pub extern "C" fn bopomola_settings_read(c: *mut Client, out: *mut addon::QuickS
         return false;
     }
     with(c, false, |c| {
-        let Some(v) = c.settings_read() else { return false };
+        let v = c.settings_read();
         // SAFETY: `out` is a non-null writable pointer provided by the caller.
         unsafe { *out = v };
         true

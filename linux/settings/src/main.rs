@@ -374,9 +374,8 @@ fn run_import(path: &Path) -> ImportOutcome {
     if !validate_shuangpin_bytes(&bytes) {
         return ImportOutcome::Invalid;
     }
-    let replaced = sf::next_write_replaces(sf::path().as_deref());
     match sf::shuangpin::store_custom_scheme(&bytes, clean_name.as_deref()) {
-        Ok(()) => ImportOutcome::Ok { replaced },
+        Ok(replaced) => ImportOutcome::Ok { replaced },
         Err(e) => ImportOutcome::Store(e.settings_message()),
     }
 }
@@ -453,13 +452,12 @@ impl Ctx {
         }
         // With content the reader refuses, the writer starts a new file that holds this change alone. The widgets still show the old
         // settings then, so they are set again and the user is told.
-        let replaces = sf::next_write_replaces(sf::path().as_deref());
-        match sf::write(&[(name, value)]) {
-            Ok(()) if replaces => {
+        match sf::write_reporting(&[(name, value)]) {
+            Ok(true) => {
                 self.win.add_toast(adw::Toast::new(sf::REPLACED_MESSAGE));
                 self.reload();
             }
-            Ok(()) => {}
+            Ok(false) => {}
             Err(e) => {
                 self.win.add_toast(adw::Toast::new(e.message()));
                 self.reload();
@@ -832,15 +830,14 @@ fn build(app: &adw::Application) {
             let me_bg = me.clone();
             let ui_bg = ui.clone();
             glib::MainContext::default().spawn_local(async move {
-                let res = gio::spawn_blocking(|| (sf::next_write_replaces(sf::path().as_deref()), sf::shuangpin::reset_custom_scheme())).await;
-                let (replaced, res) = res.map_or_else(|e| (false, Err(e)), |(replaced, r)| (replaced, Ok(r)));
-                if replaced && matches!(res, Ok(Ok(_))) {
+                let res = gio::spawn_blocking(sf::shuangpin::reset_custom_scheme).await;
+                if matches!(res, Ok(Ok((_, true)))) {
                     me_bg.win.add_toast(adw::Toast::new(sf::REPLACED_MESSAGE));
                 }
                 ui_bg.set_busy(&me_bg, false);
                 match res {
-                    Ok(Ok(sf::shuangpin::ResetOutcome::Clean)) => me_bg.reload(),
-                    Ok(Ok(sf::shuangpin::ResetOutcome::SettingsResetFilesKept)) => {
+                    Ok(Ok((sf::shuangpin::ResetOutcome::Clean, _))) => me_bg.reload(),
+                    Ok(Ok((sf::shuangpin::ResetOutcome::SettingsResetFilesKept, _))) => {
                         me_bg.reload();
                         me_bg.win.add_toast(adw::Toast::new(ERR_RESET_PARTIAL));
                     }

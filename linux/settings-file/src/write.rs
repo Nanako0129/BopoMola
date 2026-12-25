@@ -79,8 +79,20 @@ pub fn write(changes: &[(&str, u32)]) -> Result<(), WriteError> {
     write_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, changes)
 }
 
+/// [`write`], which also tells whether it had to start a new file, with only `changes` in it, because the reader refuses the content of the old one.
+pub fn write_reporting(changes: &[(&str, u32)]) -> Result<bool, WriteError> {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME");
+    let home = std::env::var_os("HOME");
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    write_reporting_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, changes)
+}
+
 /// [`write`] with the environment and the owner every check expects (`uid`, the effective uid outside tests) given.
 pub fn write_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)]) -> Result<(), WriteError> {
+    write_reporting_with(xdg, home, uid, changes).map(|_| ())
+}
+
+pub(crate) fn write_reporting_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, changes: &[(&str, u32)]) -> Result<bool, WriteError> {
     if running_as_root() {
         return Err(WriteError::Root);
     }
@@ -304,17 +316,32 @@ where
     Ok(PreparedSettings { move_invalid, unchanged, next })
 }
 
-/// Commits a preflighted `settings.conf` update inside the same `dir_fd`. An invalid file is moved aside only when the new content
-/// is on the disk, so a full disk leaves it where it was.
-pub(crate) fn commit_settings(dir: &OwnedFd, prep: &PreparedSettings) -> Result<(), WriteError> {
+#[cfg(test)]
+thread_local! {
+    /// Run once by the next commit of this thread that replaces an invalid file, between the new content on the disk and the renames.
+    static BEFORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Commits a preflighted `settings.conf` update inside the same `dir_fd`: whether it replaced a file with invalid content. Such a file is moved
+/// aside only when the new content is on the disk, so a full disk leaves it where it was. Writing takes a while, and the user may have repaired the
+/// file by then: it is read again right before, and `None` (nothing done) is returned when it is not invalid any more.
+pub(crate) fn commit_settings(dir: &OwnedFd, uid: u32, prep: &PreparedSettings) -> Result<Option<bool>, WriteError> {
     if prep.unchanged {
-        return Ok(());
+        return Ok(Some(false));
     }
     if !prep.move_invalid {
-        return replace_file(dir, FILE_NAME, TMP_PREFIX, prep.next.as_bytes());
+        return replace_file(dir, FILE_NAME, TMP_PREFIX, prep.next.as_bytes()).map(|()| Some(false));
     }
     let tmp = write_temporary(dir, TMP_PREFIX, prep.next.as_bytes())?;
-    place(dir, &tmp, || swap_invalid(dir, |name| rename_in(dir, &tmp, name)))
+    #[cfg(test)]
+    BEFORE_SWAP.with(|f| f.take().map(|f| f()));
+    match read_current_inspect(dir, uid) {
+        Ok(CurrentSettings::InvalidContent) => place(dir, &tmp, || swap_invalid(dir, |name| rename_in(dir, &tmp, name))).map(|()| Some(true)),
+        other => {
+            unlink_temporary(dir, &tmp);
+            other.map(|_| None)
+        }
+    }
 }
 
 /// Moves the invalid `settings.conf` to `settings.conf.invalid` and calls `place_new` with the free name; moves it back when
@@ -328,42 +355,43 @@ fn swap_invalid(dir: &OwnedFd, place_new: impl FnOnce(&CStr) -> io::Result<()>) 
     })
 }
 
-/// Applies `changes` to `settings.conf` inside an already verified `dir_fd`.
-pub(crate) fn write_in_dir(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)]) -> Result<(), WriteError> {
-    if changes.iter().any(|&(n, v)| !valid(n, v)) {
-        return Err(WriteError::Invalid);
-    }
-    let state = read_current_inspect(dir, uid)?;
-    let (current, move_invalid) = match state {
-        CurrentSettings::Missing => (String::new(), false),
-        CurrentSettings::Valid(text) => (text, false),
-        CurrentSettings::InvalidContent => (String::new(), true),
-    };
-    let next = apply(&current, changes);
-    if next.len() as u64 > FILE_MAX || lines(&next).any(|l| l.len() > LINE_MAX) {
-        return Err(WriteError::TooLarge);
-    }
-    let prep = PreparedSettings { move_invalid, unchanged: !move_invalid && next == current, next };
-    commit_settings(dir, &prep)
+/// Applies `changes` to `settings.conf` inside an already verified `dir_fd`; the result is that of [`write_reporting`].
+pub(crate) fn write_in_dir(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)]) -> Result<bool, WriteError> {
+    update(dir, uid, changes, true)
 }
 
 /// Applies `changes` to `settings.conf` inside `dir_fd` ONLY if `settings.conf` already exists (missing file stays missing).
-pub(crate) fn write_in_dir_if_exists(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)]) -> Result<(), WriteError> {
+pub(crate) fn write_in_dir_if_exists(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)]) -> Result<bool, WriteError> {
+    update(dir, uid, changes, false)
+}
+
+fn update(dir: &OwnedFd, uid: u32, changes: &[(&str, u32)], create: bool) -> Result<bool, WriteError> {
     if changes.iter().any(|&(n, v)| !valid(n, v)) {
         return Err(WriteError::Invalid);
     }
-    let state = read_current_inspect(dir, uid)?;
-    let (current, move_invalid) = match state {
-        CurrentSettings::Missing => return Ok(()),
-        CurrentSettings::Valid(text) => (text, false),
-        CurrentSettings::InvalidContent => (String::new(), true),
-    };
-    let next = apply(&current, changes);
-    if next.len() as u64 > FILE_MAX || lines(&next).any(|l| l.len() > LINE_MAX) {
-        return Err(WriteError::TooLarge);
+    start_over(|| {
+        let (current, move_invalid) = match read_current_inspect(dir, uid)? {
+            CurrentSettings::Missing if !create => return Ok(Some(false)),
+            CurrentSettings::Missing => (String::new(), false),
+            CurrentSettings::Valid(text) => (text, false),
+            CurrentSettings::InvalidContent => (String::new(), true),
+        };
+        let next = apply(&current, changes);
+        if next.len() as u64 > FILE_MAX || lines(&next).any(|l| l.len() > LINE_MAX) {
+            return Err(WriteError::TooLarge);
+        }
+        commit_settings(dir, uid, &PreparedSettings { move_invalid, unchanged: !move_invalid && next == current, next })
+    })
+}
+
+/// Runs `attempt` (read, change, [`commit_settings`]) again while it finds the file changed under it.
+pub(crate) fn start_over(mut attempt: impl FnMut() -> Result<Option<bool>, WriteError>) -> Result<bool, WriteError> {
+    for _ in 0..5 {
+        if let Some(replaced) = attempt()? {
+            return Ok(replaced);
+        }
     }
-    let prep = PreparedSettings { move_invalid, unchanged: !move_invalid && next == current, next };
-    commit_settings(dir, &prep)
+    Err(WriteError::Io)
 }
 
 fn random64() -> io::Result<u64> {
@@ -771,6 +799,26 @@ mod hostile_tests {
         put(&x, &[("KeyScheme", 1)]).unwrap();
         assert_eq!(std::fs::read(&inv).unwrap(), bad);
         assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=1\n");
+        std::fs::remove_dir_all(&x).unwrap();
+    }
+
+    #[test]
+    fn a_file_repaired_while_its_replacement_is_written_is_kept() {
+        let (x, f) = with_conf("repaired", b"KeyScheme=0\n\0");
+        let inv = x.join(DIR_NAME).join(INVALID_NAME);
+        let told = |c: &[(&str, u32)]| write_reporting_with(Some(x.as_os_str()), None, euid(), c);
+        let repaired = f.clone();
+        BEFORE_SWAP.with(|b| *b.borrow_mut() = Some(Box::new(move || std::fs::write(repaired, b"KeyScheme=1\nRerank=0\n").unwrap())));
+        assert_eq!(told(&[("Prediction", 0)]), Ok(false));
+        assert_eq!(std::fs::read(&f).unwrap(), b"KeyScheme=1\nRerank=0\nPrediction=0\n");
+        assert!(!inv.exists());
+        no_temporary_file(&x.join(DIR_NAME));
+
+        // Left as it is, it is replaced, and that is told.
+        std::fs::write(&f, b"KeyScheme=0\n\0").unwrap();
+        assert_eq!(told(&[("Prediction", 0)]), Ok(true));
+        assert_eq!((std::fs::read(&f).unwrap(), std::fs::read(&inv).unwrap()), (b"Prediction=0\n".to_vec(), b"KeyScheme=0\n\0".to_vec()));
+        assert_eq!(told(&[("Prediction", 1)]), Ok(false));
         std::fs::remove_dir_all(&x).unwrap();
     }
 

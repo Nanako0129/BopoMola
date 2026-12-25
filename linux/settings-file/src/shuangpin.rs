@@ -7,7 +7,7 @@
 //! R2: nothing here prints, and no error carries a path, file name, byte count, or OS errno.
 
 use crate::write::{
-    commit_settings, config_dir, cstr, fstatat_nofollow, open_config_dir_ro_with, owned, preflight_settings, replace_file,
+    commit_settings, config_dir, cstr, fstatat_nofollow, open_config_dir_ro_with, owned, preflight_settings, replace_file, start_over,
     write_in_dir_if_exists,
 };
 use crate::{running_as_root, Stamp, WriteError};
@@ -271,11 +271,12 @@ fn check_existing_regular_file(dir: &OwnedFd, name: &str, uid: u32) -> Result<()
 /// Preflights `.dat`, `.name`, and `settings.conf` inside a single verified `dir_fd`, then atomically writes
 /// `.dat` -> `.name` (or unlinks `.name` when `None`) -> `settings.conf` (`ShuangpinScheme=2`, bumped `ShuangpinCustomGen`).
 /// The caller must validate `bytes` with `shanjie_shuangpin_validate` before calling this function.
-pub fn store_custom_scheme(bytes: &[u8], clean_name: Option<&str>) -> Result<(), StoreError> {
+/// The result is that of [`crate::write_reporting`].
+pub fn store_custom_scheme(bytes: &[u8], clean_name: Option<&str>) -> Result<bool, StoreError> {
     let xdg = std::env::var_os("XDG_CONFIG_HOME");
     let home = std::env::var_os("HOME");
     // SAFETY: geteuid has no preconditions and cannot fail.
-    store_custom_scheme_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, bytes, clean_name)
+    store_custom_scheme_inner(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, bytes, clean_name, running_as_root())
 }
 
 /// [`store_custom_scheme`] with explicit `XDG_CONFIG_HOME`, `HOME`, and expected owner `uid`.
@@ -286,7 +287,7 @@ pub fn store_custom_scheme_with(
     bytes: &[u8],
     clean_name: Option<&str>,
 ) -> Result<(), StoreError> {
-    store_custom_scheme_inner(xdg, home, uid, bytes, clean_name, running_as_root())
+    store_custom_scheme_inner(xdg, home, uid, bytes, clean_name, running_as_root()).map(|_| ())
 }
 
 fn store_custom_scheme_inner(
@@ -296,7 +297,7 @@ fn store_custom_scheme_inner(
     bytes: &[u8],
     clean_name: Option<&str>,
     is_root: bool,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     if is_root {
         return Err(StoreError::Root);
     }
@@ -312,11 +313,13 @@ fn store_custom_scheme_inner(
     // Full preflight before any disk write: unsafe `.dat`/`.name` or failing `settings.conf` leaves disk untouched.
     check_existing_regular_file(&dir, CUSTOM_FILE_NAME, uid)?;
     check_existing_regular_file(&dir, CUSTOM_NAME_FILE, uid)?;
-    let prep = preflight_settings(&dir, uid, |current| {
-        let next_gen = crate::parse(current).shuangpin_custom_gen.wrapping_add(1).max(1);
-        vec![(ws::VAL_SHUANGPIN_SCHEME, 2), (ws::VAL_SHUANGPIN_CUSTOM_GEN, next_gen)]
-    })
-    .map_err(StoreError::Settings)?;
+    let preflight = || {
+        preflight_settings(&dir, uid, |current| {
+            let next_gen = crate::parse(current).shuangpin_custom_gen.wrapping_add(1).max(1);
+            vec![(ws::VAL_SHUANGPIN_SCHEME, 2), (ws::VAL_SHUANGPIN_CUSTOM_GEN, next_gen)]
+        })
+    };
+    let mut prep = Some(preflight().map_err(StoreError::Settings)?);
 
     replace_file(&dir, CUSTOM_FILE_NAME, ".shuangpin-custom", bytes).map_err(|_| StoreError::Io)?;
     if let Some(name) = clean_name {
@@ -335,33 +338,37 @@ fn store_custom_scheme_inner(
             return Err(StoreError::Io);
         }
     }
-    commit_settings(&dir, &prep).map_err(StoreError::Settings)?;
-    Ok(())
+    start_over(|| {
+        let prep = prep.take().map_or_else(preflight, Ok)?;
+        commit_settings(&dir, uid, &prep)
+    })
+    .map_err(StoreError::Settings)
 }
 
 /// Resets `ShuangpinScheme=0` (keeping `ShuangpinCustomGen` and never creating missing dirs/files) and removes
 /// verified `shuangpin-custom.dat` and `shuangpin-custom.name` inside a single read-only opened `dir_fd`.
-pub fn reset_custom_scheme() -> Result<ResetOutcome, ResetError> {
+/// The second value is that of [`crate::write_reporting`].
+pub fn reset_custom_scheme() -> Result<(ResetOutcome, bool), ResetError> {
     let xdg = std::env::var_os("XDG_CONFIG_HOME");
     let home = std::env::var_os("HOME");
     // SAFETY: geteuid has no preconditions and cannot fail.
-    reset_custom_scheme_with(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() })
+    reset_custom_scheme_inner(xdg.as_deref(), home.as_deref(), unsafe { libc::geteuid() }, running_as_root())
 }
 
 /// [`reset_custom_scheme`] with explicit `XDG_CONFIG_HOME`, `HOME`, and expected owner `uid`.
 pub fn reset_custom_scheme_with(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32) -> Result<ResetOutcome, ResetError> {
-    reset_custom_scheme_inner(xdg, home, uid, running_as_root())
+    reset_custom_scheme_inner(xdg, home, uid, running_as_root()).map(|(outcome, _)| outcome)
 }
 
-fn reset_custom_scheme_inner(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, is_root: bool) -> Result<ResetOutcome, ResetError> {
+fn reset_custom_scheme_inner(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32, is_root: bool) -> Result<(ResetOutcome, bool), ResetError> {
     if is_root {
         return Err(ResetError::Root);
     }
     let Some(dir) = open_config_dir_ro_with(xdg, home, uid).map_err(map_reset_dir_err)? else {
-        return Ok(ResetOutcome::Clean);
+        return Ok((ResetOutcome::Clean, false));
     };
     // Update `settings.conf` first (only if it exists); if that fails, leave custom files untouched.
-    write_in_dir_if_exists(&dir, uid, &[(ws::VAL_SHUANGPIN_SCHEME, 0)]).map_err(ResetError::Settings)?;
+    let replaced = write_in_dir_if_exists(&dir, uid, &[(ws::VAL_SHUANGPIN_SCHEME, 0)]).map_err(ResetError::Settings)?;
 
     let mut all_removed = true;
     let mut unlinked_any = false;
@@ -388,11 +395,7 @@ fn reset_custom_scheme_inner(xdg: Option<&OsStr>, home: Option<&OsStr>, uid: u32
             all_removed = false;
         }
     }
-    Ok(if all_removed {
-        ResetOutcome::Clean
-    } else {
-        ResetOutcome::SettingsResetFilesKept
-    })
+    Ok((if all_removed { ResetOutcome::Clean } else { ResetOutcome::SettingsResetFilesKept }, replaced))
 }
 
 #[cfg(test)]

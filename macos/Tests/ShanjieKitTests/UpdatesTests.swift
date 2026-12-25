@@ -413,7 +413,9 @@ final class UpdatesTests: XCTestCase {
             let store = MemoryUpdateStore()
             store.status = ["by": "0.4.7", "result": "available", "available": v]
             let u = updates(store).0
-            XCTAssertEqual(u.result, .available)
+            // Without its number the result says nothing either: the page would read 已是最新.
+            XCTAssertEqual(u.result, u.available == nil ? nil : .available)
+            XCTAssertEqual(store.status == nil, u.available == nil)
             return u.available
         }
         for v in ["0.4.8", "1.3.2", "10.20.30", "0.0.0", "1.4.0-beta.1", "1.4.0-rc1+build5", "2", String(repeating: "9", count: 32)] {
