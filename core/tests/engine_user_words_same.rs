@@ -14,6 +14,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "common/scratch.rs"]
+mod scratch;
+use scratch::scratch;
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
@@ -369,7 +373,7 @@ fn rows() -> Vec<(String, Vec<String>)> {
 }
 
 fn dir(tag: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("shanjie-user-same-{}-{tag}", std::process::id()))
+    scratch(&format!("user-same-{tag}"))
 }
 
 /// `times` rounds over `rows`, one engine for all of them.

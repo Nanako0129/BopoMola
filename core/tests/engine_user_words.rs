@@ -9,8 +9,11 @@ use core::user_words::{HEADER, MAX_WORDS};
 use core::Lexicon;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+
+#[path = "common/scratch.rs"]
+mod scratch;
+use scratch::scratch;
 
 const DAY: i64 = 20_000;
 const R: &str = "ㄩㄝˋ ㄒㄧㄣ";
@@ -62,10 +65,7 @@ fn engine_of(text: &str, layout: Layout) -> Engine {
 }
 
 fn dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!("shanjie-engine-user-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let _ = fs::remove_dir_all(&d);
-    d
+    scratch("engine-user")
 }
 
 /// Both files of `d` open.

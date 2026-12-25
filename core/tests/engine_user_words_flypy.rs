@@ -11,8 +11,11 @@ use core::user_words::{Toneless, User, UserWords, DECODE_PER_READING, HEADER, SC
 use core::Lexicon;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+
+#[path = "common/scratch.rs"]
+mod scratch;
+use scratch::scratch;
 
 const DAY: i64 = 20_000;
 const LEARNING: &str = core::learn_store::FILE;
@@ -84,10 +87,8 @@ fn model_of(pairs: &[(&str, &str)]) -> Arc<Lm> {
     Arc::new(Lm::parse(&b).unwrap())
 }
 fn dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!("shanjie-user-flypy-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
+    let d = scratch("user-flypy");
+    fs::create_dir(&d).unwrap();
     d
 }
 /// `d` with both files open and nothing on that adds other items.

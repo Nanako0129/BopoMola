@@ -8,8 +8,11 @@ use core::user_words::{HEADER, MAX_BYTES, MAX_WORDS};
 use core::Lexicon;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+
+#[path = "common/scratch.rs"]
+mod scratch;
+use scratch::scratch;
 
 #[cfg(unix)]
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -25,10 +28,8 @@ fn lexicon() -> &'static Lexicon {
 
 /// (a parent for things outside the store, the store's directory, which does not exist yet)
 fn temp() -> (PathBuf, PathBuf) {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let parent = std::env::temp_dir().join(format!("shanjie-user-store-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let _ = fs::remove_dir_all(&parent);
-    fs::create_dir_all(&parent).unwrap();
+    let parent = scratch("user-store");
+    fs::create_dir(&parent).unwrap();
     let dir = parent.join("store");
     (parent, dir)
 }

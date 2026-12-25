@@ -11,8 +11,11 @@ use core::user_words::{User, UserWords, DECODE_PER_READING, HEADER, SCORE};
 use core::{Lexicon, OverlayLayer, VariantOrder, BEAM_S1};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+
+#[path = "common/scratch.rs"]
+mod scratch;
+use scratch::scratch;
 
 const DAY: i64 = 20_000;
 const L: Layout = Layout::Standard;
@@ -69,10 +72,8 @@ fn real() -> &'static Real {
 }
 
 fn dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!("shanjie-user-decode-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
+    let d = scratch("user-decode");
+    fs::create_dir(&d).unwrap();
     d
 }
 

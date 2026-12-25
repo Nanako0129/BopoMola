@@ -12,7 +12,6 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, ConvertStringSidToSidW, GetSecurityInfo, SDDL_REVISION_1,
@@ -26,6 +25,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+#[path = "common/scratch.rs"]
+mod scratch;
+use scratch::scratch;
+
 const READING: &str = "ㄩㄝˋ ㄒㄧㄣ";
 
 fn body() -> String {
@@ -33,9 +36,7 @@ fn body() -> String {
 }
 
 fn temp() -> (PathBuf, PathBuf) {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let parent = std::env::temp_dir().join(format!("shanjie-user-store-win-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let _ = fs::remove_dir_all(&parent);
+    let parent = scratch("user-store-win");
     let dir = parent.join("store");
     fs::create_dir_all(&dir).unwrap();
     (parent, dir)
