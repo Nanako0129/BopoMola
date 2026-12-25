@@ -382,7 +382,8 @@ pub fn session(s: &Settings) -> Session {
     installed();
     quiet();
     settle();
-    diag::set_enabled(true);
+    // Empty: the tests count lines in the export, and older ones drop out of a full log.
+    diag::init(true);
     engine::apply_settings_in_place(s);
     core_watch::learning();
     Session(one)
