@@ -55,6 +55,10 @@ jobs:
       # tests release.yml's Sparkle embedded-notes filter against every docs/releases/v[0-9]*.md and hostile inputs.
       - name: Sparkle release notes filter
         run: scripts/test-sparkle-notes.sh
+      # docs/spec/release-and-ci.md §6: the version, the memory figures and the platforms are the same in the READMEs, on the website and in
+      # docs/. Here and not in a test job, because a PR that only changes documentation runs no other job.
+      - name: Facts repeated in the documentation
+        run: python3 tools/check_doc_facts.py
       - id: diff
         shell: bash
         env:
@@ -292,7 +296,8 @@ jobs:
     runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-debug', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     # A hung child process should not hold the runner for the 6-hour default. With the core test files still in this job, the last 25 runs
     # that finished took 14-16 min and two were cut off at the old 20-min limit (2026-11-21).
-    timeout-minutes: 30
+    # Usually 19-27 minutes on a GitHub-hosted runner; the busy self-hosted one reached 30.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -1741,7 +1746,8 @@ jobs:
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.python == 'true'
     # The measured image, as in `debug`.
     runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-python', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    # 7-10 minutes on a GitHub-hosted runner, up to 18 on the busy self-hosted one.
+    timeout-minutes: 30
     # docs/spec/models.md §9.8: the tw-clean table is not in the repo; the Python tests use their own tables or none.
     env:
       SHANJIE_TW_CLEAN: "off"
@@ -1959,6 +1965,10 @@ jobs:
       # per argument), and the release steps that publish a file run with one over that size against a fake gh.
       - name: Workflow argument size checks (Python)
         run: python3 -m unittest tools/test_check_workflow_argv.py
+
+      # docs/spec/release-and-ci.md §6: a number changed in any one of the places that repeat it is found.
+      - name: Facts repeated in the documentation, the check itself (Python)
+        run: python3 -m unittest tools/test_check_doc_facts.py
 
       # docs/spec/lexicon-and-packs.md §13: the offline anime meme quotes pack builder (8-pack dedup, control/bidi hygiene,
       # type (c) lexicon rule, byte determinism, and shipped acgmeme-add.tsv/acgmeme.json integrity).
