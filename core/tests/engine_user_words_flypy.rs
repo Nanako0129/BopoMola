@@ -625,6 +625,30 @@ fn five_to_eight_characters() {
     }
 }
 
+/// The list goes by score (docs/spec/user-words.md §4.3). With the real words that puts a word of the user first among those as long as it, apart from
+/// a homophone that is very common in the context, and then it is the second.
+#[test]
+fn a_word_is_among_the_first_two_of_its_length() {
+    let mut e = real(&dir());
+    assert_eq!(e.user_words_open(&dir()), None);
+    let words = [
+        (R, W), ("ㄓㄨㄥ ㄍㄨㄛˊ", "忠國"), ("ㄕˋ ㄐㄧㄝˋ", "士介"), ("ㄐㄧㄥ ㄐㄧˋ", "經紀"), ("ㄒㄧ ㄨㄤˋ", "西望"), ("ㄓ ㄉㄠˋ", "之道"), ("ㄅㄨˋ ㄊㄨㄥˊ", "部童"), ("ㄉㄧˋ ㄧ", "地醫"),
+        ("ㄍㄨㄥ ㄙ", "宮司"), ("ㄨㄤˊ ㄒㄧㄠˇ ㄇㄧㄥˊ", "王曉茗"), ("ㄕˊ ㄍㄨㄤ ㄨ", "拾光屋"), ("ㄏㄨㄟˋ ㄑㄧㄢ ㄉㄢ", "會簽單"), ("ㄧˋ ㄐㄧˋ", "遺蹟"), ("ㄧㄢˊ ㄐㄧㄡˋ", "言就"),
+    ];
+    let mut places = [0; 2];
+    for (r, w) in words {
+        e.user_word_add(r, w).unwrap();
+        for before in ["", "我覺得", "明天要去"] {
+            let list = listed(&mut e, before, r);
+            let at = list.iter().filter(|x| x.chars().count() == w.chars().count()).position(|x| x == w).unwrap();
+            assert!(at < 2, "{before}{w}: {at} in {list:?}");
+            places[at] += 1;
+        }
+        e.user_words_clear().unwrap();
+    }
+    assert!(places[0] >= 30 && places[1] > 0, "{places:?}");
+}
+
 #[test]
 fn two_words_under_the_same_keys_newest_first() {
     let mut e = with_word(&dir());
