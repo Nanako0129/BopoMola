@@ -59,7 +59,7 @@
   - 判斷不了，例如取不到或讀到空的 bundle ID。
 - 終端機不在 denylist：終端機照樣學，內容仍限於用注音打、有改選的中文詞。
 - bundle ID 只拿來比對，不傳給核心、不記 log、不儲存。denylist 的 ID 沒有逐一在實機上核對（見 14）。
-- **取樣時機（macOS）**：每次呼叫可能學習的核心函式之前都重新取樣，而且每次都呼叫 `set_learning`，不只在值改變時：`Session.send()`（每個按鍵）、`finish()`（reset）、滑鼠點選候選字（`candidateSelected`）。換排列重建引擎後引擎預設是關的，不每次送就會一直停著。
+- **取樣時機（macOS）**：每次呼叫可能學習的核心函式之前都重新取樣，而且每次都呼叫 `set_learning`，不只在值改變時：`Session.send()`（每個按鍵）、`finish()`（reset）、滑鼠點選候選字（`candidateSelected`）。換排列重建引擎後引擎預設是關的，不每次送就會一直停著。安全輸入每次都現查；bundle ID 在按鍵時用這次啟用（或換擁有者）讀到的那一個，沒讀到就每個按鍵再讀，`finish()` 與點選候選則現讀，現讀到的不同時下一個按鍵也再讀；讀到過之後 client 才答不出來或改報別的 App、又還沒有這種現讀時，按鍵沿用讀到過的 ID（`docs/spec/macos-shell.md` §2.2）。
 - **Windows 版**（`docs/spec/windows-tip.md` §3.5、§5.5）：
   - TSF 執行緒為 `TF_TMAE_SECUREMODE`、`GUID_COMPARTMENT_KEYBOARD_DISABLED` 或 `GUID_COMPARTMENT_EMPTYCONTEXT` 時直接停用或直通；
   - 程序映像名單閘門：每個宿主程序以 `QueryFullProcessImageNameW` 查詢一次映像路徑並快取為純布林 `ProcessPrivacyFlags`（`allow_learning`、`is_winword`，絕不保留、記錄或傳送映像路徑；查不到或緩衝截斷時一律 fail-closed），基底檔名（ASCII 不分大小寫）命中 10 個密碼管理器名單時一律 fail-closed 停學；
@@ -110,7 +110,7 @@
 
 ### 4.3 預測列選取
 
-預測列選的詞固定時，學習開著就記下 `pre ＝ ""`（沒有被取代的詞），其餘照改選處理：鍵是該詞起點的前文鍵、讀音是那一段、權重 +1、不減半。共用同一份記錄、檔案、衰減、全域化、修剪、忘記與清除。預測列選取發生在組字區尾端，後面沒有音節，所以前文鍵是 `^` 時一律存成 `^>$`（5.3），單字因此不記。句首詞先選再連續接續第二詞時，只要左側未改動使 `f.key` 保留，送出時該句首詞仍維持記於 `^>$`，接續第二詞則記在第一詞的漢字前文下。
+預測列選的詞固定時，學習開著就記下 `pre ＝ ""`（沒有被取代的詞），其餘照改選處理：鍵是該詞起點的前文鍵、讀音是那一段、權重 +1、不減半。共用同一份記錄、檔案、衰減、全域化、修剪、忘記與清除。預測列選取發生在組字區尾端，後面沒有音節，所以前文鍵是 `^` 時一律存成 `^>$`（5.3），單字因此不記。例外：詞庫已經沒有、逐字固定的接續詞不記（`docs/spec/prediction.md` §3.4），它也不和旁邊的字併成新詞（8.2 第 1 點）。句首詞先選再連續接續第二詞時，只要左側未改動使 `f.key` 保留，送出時該句首詞仍維持記於 `^>$`，接續第二詞則記在第一詞的漢字前文下。
 
 **零按鍵連續接詞（`from_next`）多音詞防學**：由 `apply_pred_at` 選完中文詞進入連續接詞預測列後（`docs/spec/prediction.md` §3.4），透過零按鍵後繼項（`Pred::from_next == true`）選取的詞若在索引中具有 2 個以上不同的活讀音（`Index::word_has_multiple_readings`，例如未經注音輸入即選出的破音詞），因使用者未輸入該詞讀音而不寫入待學標記（`pre ＝ None`）；單讀音詞的接續選取照常學習，且所有帶注音輸入／縮寫／數字／英文接續項（`from_next == false`）的既有學習規則完全不變。
 
@@ -185,7 +185,7 @@
 
 - 衰減後權重 < `PRUNE_FLOOR`（0.05，約 60 天沒再用到）的紀錄，在載入與每次完整重寫時刪掉。
 - 一般紀錄最多 `CAPACITY` ＝ 50,000 筆，超過先刪權重最低的（同權重刪後面的紀錄）；新詞另算，最多 `NEWWORD_CAP` ＝ 2,000 筆（8.3）。
-- 刪除用 `swap_remove` 並修補索引，不重建；紀錄順序不保留。
+- 刪除用 `swap_remove` 並逐筆修補索引。修補每一筆都要看過它所在的索引桶，久未使用的檔可能一次刪掉幾乎全部紀錄，所以看過的量（桶裡的位置，加上要雜湊的兩筆讀音的長度，損壞的檔可能有幾萬個音節的讀音）超過預算（`PATCH_BUDGET`，照紀錄總數算）就停止修補，剩下的直接移除，最後重建一次索引。兩種做法留下的紀錄與順序相同；紀錄順序不保留。索引桶裡的順序不保證，權重相同的候選可能因此換位，重新開檔時也一樣。
 
 ## 6. 解碼時怎麼用
 
@@ -291,7 +291,7 @@
 
 ### 8.2 學什麼
 
-1. 取送出當下組字區最後路徑上的詞（顯示用的切分），找出連續的單字詞（每個詞一個音節、一個漢字）段落。遇標點替代字、非漢字、功能字表 `NEWWORD_BREAK` 裡的字就切開。
+1. 取送出當下組字區最後路徑上的詞（顯示用的切分），找出連續的單字詞（每個詞一個音節、一個漢字）段落。遇標點替代字、非漢字、功能字表 `NEWWORD_BREAK` 裡的字就切開。從預測列選、因詞庫已經沒有而逐字固定的詞（`docs/spec/prediction.md` §3.4）整個還在時也切開，和整詞固定的詞一樣：使用者選的是那個詞，不是它的字。看的是送出當下：其中有字改選了、被刪掉、中間多了字，或前面的字已經分段送出，剩下的字就照一般的單字詞算（所以改選那個詞裡的一個字，學到的是改好的整個詞）。
 2. 切開後的每一段，同時符合下列條件才學：
    - 至少含一個 8.1 的改選字；
    - 長度 `NEWWORD_MIN`（2）到 `NEWWORD_MAX`（4）個音節；
@@ -385,7 +385,7 @@
 
 ### 10.5 耐久性
 
-- `write` 回傳後資料已交給作業系統，輸入法閃退不會丟；斷電或 kernel panic 可能丟掉最近一段時間的追加（未實測）。被截斷的最後一行在載入時略過，或變成同一筆較舊的版本；開啟後第一次寫入一律整檔重寫，所以截斷的檔尾不會和之後的追加黏在一起。
+- `write` 回傳後資料已交給作業系統，輸入法閃退不會丟；斷電或 kernel panic 可能丟掉最近一段時間的追加（未實測）。被截斷的最後一行（檔尾沒有換行）在載入時略過；切在日期中間時五欄仍讀得懂，但它不會蓋掉前面同一筆完整的行，所以留下的是較舊的版本，前面沒有同一筆時才照樣載入（日期被切短的會被當成很舊而修剪掉，只丟它自己）；手改檔案漏了最後的換行也照這條；開啟後第一次寫入一律整檔重寫，所以截斷的檔尾不會和之後的追加黏在一起。
 - 完整重寫用 barrier 讓資料先於 rename 落地，不會留下空的或半個取代檔。rename 與刪檔本身不保證耐久：忘記或清除之後不久斷電，舊檔可能回來。
 - 殘留上限：載入時修剪掉的紀錄，最多留在檔案裡到下一次寫入；在當天完整重寫之後才跌破 `PRUNE_FLOOR` 的紀錄，最多留到隔天第一次寫入。例外是 `learning.tsv.prev`（10.3）：大量刪除前的那一代留到清除、或被下一代換掉。
 
@@ -440,7 +440,7 @@
 
 指令（需要 `data/lm/bigram.sjlm`，與其他引擎測試相同）：`make test-rust`（等於 `cargo test --release --locked`）；單跑：`cargo test --release --locked -p core --test engine_learn`、`--test learn_store`、`--test engine_newword`、`--lib learn`。
 
-- `core/src/learn.rs` 的單元測試：中鍵、細鍵的建構與格式（`the_mid_key_is_two_syllables_and_nothing_else`、`the_fine_key_is_three_syllables_or_two_and_the_end`）、單字教中鍵與細鍵（`teach_takes_the_mid_and_fine_keys_for_a_single_character`）、`context_key_is_the_han_tail`、新詞不被前文查詢比對（`new_words_never_answer_a_context_lookup`）、新詞不算全域化的前文（`globalization_does_not_count_the_new_word_record`）、新詞權重與上限。
+- `core/src/learn.rs` 的單元測試：中鍵、細鍵的建構與格式（`the_mid_key_is_two_syllables_and_nothing_else`、`the_fine_key_is_three_syllables_or_two_and_the_end`）、單字教中鍵與細鍵（`teach_takes_the_mid_and_fine_keys_for_a_single_character`）、`context_key_is_the_han_tail`、新詞不被前文查詢比對（`new_words_never_answer_a_context_lookup`）、新詞不算全域化的前文（`globalization_does_not_count_the_new_word_record`）、新詞權重與上限、一次刪很多筆和逐筆刪留下相同的紀錄、順序與索引（`removing_many_records_leaves_what_removing_them_one_by_one_leaves`）、10 萬筆共用一個鍵、與有一筆 4 萬音節的讀音時的修剪時間（`pruning_a_large_store_that_shares_one_key_is_quick`）、什麼時候修補、什麼時候重建（`a_day_of_a_large_store_is_patched_and_records_that_move_a_large_bucket_are_not`）。
 - `core/tests/engine_learn.rs`：
   - 學習率：`a2_candidate_pick_learning_on_cases_tsv`（`eval/learn/cases.tsv` 的 14 組，正式路徑按鍵重播）與 `a2_mirror_teach_the_other_word`（在教學句的同一位置改選配對的另一個詞），同前文學會率 ≥ 80%；常用詞句在不碰撞的列 0 退步。
   - 前文一致：`context_key_learned_equals_context_key_queried`（前一個詞是單字、接在固定詞後、標點後、句首，學習寫入的鍵等於解碼查的鍵）。
@@ -464,7 +464,7 @@
 
 指令：`make test-swift`；`macos/Tests/ShanjieKitTests/LearningTests.swift`：
 
-- 前文：只留尾端漢字、範圍至多 256 單位、最後換行截斷、64 個 grapheme、截過的讀取丟第一個 grapheme、過長回覆先夾住、每個按鍵只讀一次 bundle ID、終端機只給漢字尾巴、沒有插入點或有殘留 marked text 時沒有前文、空的 marked range 在任何位置都照讀、組字期間不再讀、閘門擋時不讀。
+- 前文：只留尾端漢字、範圍至多 256 單位、最後換行截斷、64 個 grapheme、截過的讀取丟第一個 grapheme、過長回覆先夾住、啟用後的按鍵不再讀 bundle ID、終端機只給漢字尾巴、沒有插入點或有殘留 marked text 時沒有前文、空的 marked range 在任何位置都照讀、組字期間不再讀、閘門擋時不讀。
 - 閘門：安全輸入、denylist、未知 App 都暫停；選單第一項固定字串；組字中途閘門打開或擋住時存的紀錄為 0；reset 路徑在安全輸入下為 0；換排列重建引擎後學習重新打開；滑鼠點選暫停時不學、未暫停時學。
 - 清除：先跳視窗、內文提到新詞、失敗要顯示、清除後檔案與記憶消失目錄還在、備份排除旗標維持原值、核心清除失敗與寫入失敗都要顯示。
 - `testAppLearningDirectoryIsApplicationSupportShanjie`。

@@ -600,6 +600,24 @@ fn k18_down_opens_with_the_shown_item_first() {
     assert_eq!((o.active_span_utf16_start, o.active_span_utf16_len), (1, 1));
 }
 
+/// Issue #552: with the caret inside the composition, the closed state marks the word left of it and the window lists the one right of it.
+/// The keystroke that opens the window changes nothing but `active_span`, so a shell must not take equal text and caret for "nothing to draw".
+#[test]
+fn opening_the_window_moves_the_active_span_to_what_the_window_lists() {
+    let mut e = eng(3, Some(1));
+    typ(&mut e, "ji3su3");
+    let closed = kk(&mut e, KeyKind::Left);
+    assert_eq!((closed.cursor_utf16, closed.selected), (1, None));
+    assert_eq!((closed.active_span_utf16_start, closed.active_span_utf16_len), (0, 1));
+    let open = kk(&mut e, KeyKind::Down);
+    assert_eq!(open.candidates, list_of(&lex(3)), "the window lists the unit right of the caret");
+    assert_eq!((open.active_span_utf16_start, open.active_span_utf16_len), (1, 1));
+    assert!(open.preedit == closed.preedit && open.cursor_utf16 == closed.cursor_utf16);
+    let back = kk(&mut e, KeyKind::Esc);
+    assert_eq!((back.active_span_utf16_start, back.active_span_utf16_len), (0, 1));
+    assert!(back.preedit == closed.preedit && back.cursor_utf16 == closed.cursor_utf16);
+}
+
 #[test]
 fn k19_shift_enter_in_a_composition() {
     for scheme in SCHEMES {

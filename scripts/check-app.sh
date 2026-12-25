@@ -297,6 +297,7 @@ sparkle_key ShanjieUpdateBuild string "$WANT_BUILD"
 sparkle_key SUFeedURL string "$WANT_FEED"
 sparkle_key SUPublicEDKey string "$WANT_KEY"
 sparkle_key SURequireSignedFeed bool true
+sparkle_key SURequireFeedBundleIdentifier bool true
 sparkle_key SUVerifyUpdateBeforeExtraction bool true
 sparkle_key SUAllowsAutomaticUpdates bool false
 sparkle_key SUAllowsPackageUpdates bool false

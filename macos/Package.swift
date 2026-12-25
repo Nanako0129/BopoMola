@@ -70,7 +70,8 @@ let package = Package(
             name: "ShanjieEnable",
             dependencies: ["ShanjieInstall"]
         ),
-        // The decisions of the standalone updater (docs/spec/install-and-update.md §4.1–§4.5); Foundation only.
+        // The decisions of the standalone updater (docs/spec/install-and-update.md §4.1–§4.5) and its signature checks (§3.6, §4.3);
+        // Foundation and Security only.
         .target(name: "UpdateHost"),
         // 善解更新.app, embedded at Contents/Helpers of the input method (scripts/build-app.sh). Sparkle.framework sits in its own
         // Contents/Frameworks, which SwiftPM's @loader_path (Contents/MacOS) does not reach, hence the rpath.
