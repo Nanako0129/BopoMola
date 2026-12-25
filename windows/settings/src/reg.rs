@@ -508,7 +508,7 @@ pub fn write_update_result(last_check_unix: u64, status: UpdateStatus, available
 mod tests {
     use super::*;
     use crate::token;
-    use windows::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW, REG_BINARY, REG_EXPAND_SZ, REG_MULTI_SZ, REG_OPTION_CREATE_LINK, REG_OPTION_VOLATILE};
+    use windows::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW, KEY_ALL_ACCESS, REG_BINARY, REG_EXPAND_SZ, REG_MULTI_SZ, REG_OPTION_CREATE_LINK, REG_OPTION_VOLATILE};
 
     /// WIN-W1 §3.1 (W1-03): writing through a `REG_LINK` key in HKCU is refused and never mutates the target.
     #[test]
@@ -661,6 +661,16 @@ mod tests {
         }
     }
 
+    /// Deletes the link key itself, by its handle (all access). `RegDeleteKeyW` does not: by name it ends in "not found" and leaves the key.
+    fn delete_link(link: RegKey) {
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn NtDeleteKey(key: HKEY) -> i32;
+        }
+        // SAFETY: a live key handle with DELETE access; closed by `RegKey` afterwards.
+        assert_eq!(unsafe { NtDeleteKey(link.0) }, 0, "NtDeleteKey");
+    }
+
     /// A volatile key of its own under HKCU, deleted with everything below it.
     struct TestKey {
         hkcu: RegKey,
@@ -680,7 +690,7 @@ mod tests {
             let w = wide_nul(rel);
             let mut h = HKEY::default();
             // SAFETY: a volatile test key under the current user's HKCU; closed by `RegKey`, deleted by the drop of `TestKey`.
-            let rc = unsafe { RegCreateKeyExW(hkcu.0, PCWSTR(w.as_ptr()), None, PCWSTR::null(), options, KEY_READ | KEY_WRITE, None, &mut h, None) };
+            let rc = unsafe { RegCreateKeyExW(hkcu.0, PCWSTR(w.as_ptr()), None, PCWSTR::null(), options, KEY_ALL_ACCESS, None, &mut h, None) };
             assert_eq!(rc, ERROR_SUCCESS);
             RegKey(h)
         }
@@ -689,22 +699,12 @@ mod tests {
             Self::create(&self.hkcu, &format!(r"{}\{name}", self.rel), REG_OPTION_VOLATILE)
         }
 
-        /// `name` below this key as a registry link to `target`, another path under HKCU. Neutralised and deleted with [`Self::unlink`].
+        /// `name` below this key as a registry link to `target`, another path under HKCU. Delete it with [`delete_link`].
         fn link(&self, name: &str, target: &str) -> RegKey {
             let sid = token::sid_string(&token::process_facts().expect("own token").user).expect("user sid");
             let link = Self::create(&self.hkcu, &format!(r"{}\{name}", self.rel), REG_OPTION_VOLATILE | REG_OPTION_CREATE_LINK);
             set(&link, "SymbolicLinkValue", REG_LINK, &wide_bytes(&format!(r"\Registry\User\{sid}\{target}")));
             link
-        }
-
-        fn unlink(&self, name: &str, link: RegKey) {
-            let w = wide_nul(&format!(r"{}\{name}", self.rel));
-            // SAFETY: the link's own value first, so that deleting the key never follows it.
-            unsafe {
-                let _ = RegDeleteValueW(link.0, w!("SymbolicLinkValue"));
-                drop(link);
-                let _ = RegDeleteKeyW(self.hkcu.0, PCWSTR(w.as_ptr()));
-            }
         }
     }
 
@@ -712,9 +712,8 @@ mod tests {
         fn drop(&mut self) {
             let w = wide_nul(&self.rel);
             // SAFETY: deletes only this test's key.
-            unsafe {
-                let _ = RegDeleteTreeW(self.hkcu.0, PCWSTR(w.as_ptr()));
-            }
+            let rc = unsafe { RegDeleteTreeW(self.hkcu.0, PCWSTR(w.as_ptr())) };
+            assert!(rc == ERROR_SUCCESS || std::thread::panicking(), "the test key stays: {rc:?}");
         }
     }
 
@@ -724,8 +723,10 @@ mod tests {
 
     fn set(key: &RegKey, name: &str, ty: REG_VALUE_TYPE, data: &[u8]) {
         let w = wide_nul(name);
+        // For text without a NUL at its end the API stores one more character when a NUL happens to follow it in memory.
+        let guarded = [data, &[0xFF; 4]].concat();
         // SAFETY: a live key handle, a NUL-terminated name and the bytes as given.
-        assert_eq!(unsafe { RegSetValueExW(key.0, PCWSTR(w.as_ptr()), None, ty, Some(data)) }, ERROR_SUCCESS);
+        assert_eq!(unsafe { RegSetValueExW(key.0, PCWSTR(w.as_ptr()), None, ty, Some(&guarded[..data.len()])) }, ERROR_SUCCESS);
     }
 
     /// The same cases as in the other program's reader of these values.
@@ -787,7 +788,7 @@ mod tests {
         set(&t.key, settings::VAL_KEY_SCHEME, REG_DWORD, &0u32.to_le_bytes());
         let link = t.link(settings::SUBKEY_APP_PROFILES, &format!(r"{}\Elsewhere", t.rel));
         let s = read_settings_under(t.hkcu.0, &t.rel);
-        t.unlink(settings::SUBKEY_APP_PROFILES, link);
+        delete_link(link);
         assert!(s.app_profiles.is_empty());
         assert_eq!(s.key_scheme, 0, "the other settings are read");
     }
@@ -808,7 +809,7 @@ mod tests {
         assert!(read("Update"));
         let link = t.link("Linked", &format!(r"{}\Update", t.rel));
         let linked = read("Linked");
-        t.unlink("Linked", link);
+        delete_link(link);
         assert!(!linked, "a link");
     }
 }

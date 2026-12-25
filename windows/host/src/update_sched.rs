@@ -183,7 +183,7 @@ mod win_impl {
     mod tests {
         use super::*;
         use windows::Win32::System::Registry::{
-            RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW, RegSetValueExW, KEY_WRITE, REG_DWORD, REG_LINK, REG_OPEN_CREATE_OPTIONS, REG_OPTION_CREATE_LINK, REG_OPTION_VOLATILE, REG_SZ,
+            RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, KEY_ALL_ACCESS, KEY_WRITE, REG_DWORD, REG_LINK, REG_OPEN_CREATE_OPTIONS, REG_OPTION_CREATE_LINK, REG_OPTION_VOLATILE, REG_SZ,
         };
 
         fn wide(s: &str) -> Vec<u16> {
@@ -202,7 +202,7 @@ mod win_impl {
                 let w = wide(rel);
                 let mut h = HKEY::default();
                 // SAFETY: a volatile test key under the current user's HKCU, deleted below.
-                assert_eq!(unsafe { RegCreateKeyExW(hkcu.0, PCWSTR(w.as_ptr()), None, PCWSTR::null(), options, KEY_WRITE, None, &mut h, None) }, ERROR_SUCCESS);
+                assert_eq!(unsafe { RegCreateKeyExW(hkcu.0, PCWSTR(w.as_ptr()), None, PCWSTR::null(), options, KEY_ALL_ACCESS, None, &mut h, None) }, ERROR_SUCCESS);
                 settings_reg::RegKey(h)
             };
             let set = |key: &settings_reg::RegKey, name: PCWSTR, ty: REG_VALUE_TYPE, data: &[u8]| {
@@ -228,14 +228,10 @@ mod win_impl {
             set(&key, w!("UpdateLastCheck"), REG_DWORD, &1u32.to_le_bytes());
             let short = read();
             drop(key);
-            let (rel_w, link_w) = (wide(&rel), wide(&link_rel));
-            // SAFETY: the link's own value first, so that deleting it never follows it; then both test keys.
-            unsafe {
-                let _ = RegDeleteValueW(link.0, w!("SymbolicLinkValue"));
-                drop(link);
-                let _ = RegDeleteKeyW(hkcu.0, PCWSTR(link_w.as_ptr()));
-                let _ = RegDeleteTreeW(hkcu.0, PCWSTR(rel_w.as_ptr()));
-            }
+            settings_reg::delete_link(link);
+            let rel_w = wide(&rel);
+            // SAFETY: deletes only this test's key.
+            assert_eq!(unsafe { RegDeleteTreeW(hkcu.0, PCWSTR(rel_w.as_ptr())) }, ERROR_SUCCESS);
             assert_eq!(linked, (false, 0), "a link");
             assert_eq!(text, (false, 1_700_000_000), "a switch that is text");
             assert_eq!(short, (false, 0), "a time of another type");
