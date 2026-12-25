@@ -273,14 +273,21 @@ impl LearnStore {
             return Ok((Vec::new(), Opened::Corrupt));
         }
         let (mut records, mut skipped) = (Vec::<Record>::new(), 0);
-        // Last line wins for a repeated (context, reading, word): appends carry the newer version.
+        // Last line wins for a repeated (context, reading, word): appends carry the newer version. Not a line without its end: a torn append
+        // can still parse, with a day cut short that would make the record look long faded.
         let mut at = std::collections::HashMap::new();
-        for line in lines.filter(|l| !l.is_empty()) {
+        let mut lines = lines.peekable();
+        while let Some(line) = lines.next() {
+            if line.is_empty() {
+                continue;
+            }
+            let torn = lines.peek().is_none();
             let Some(r) = std::str::from_utf8(line).ok().and_then(parse) else {
                 skipped += 1;
                 continue;
             };
             match at.entry((r.context.clone(), r.reading.clone(), r.word.clone())) {
+                std::collections::hash_map::Entry::Occupied(_) if torn => skipped += 1,
                 std::collections::hash_map::Entry::Occupied(e) => records[*e.get()] = r,
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(records.len());
@@ -1112,13 +1119,20 @@ mod win {
                 return Ok((Vec::new(), Opened::Corrupt));
             }
             let (mut records, mut skipped) = (Vec::<Record>::new(), 0);
+            // As on Unix: the last line wins, but not one without its end.
             let mut at = std::collections::HashMap::new();
-            for line in lines.filter(|l| !l.is_empty()) {
+            let mut lines = lines.peekable();
+            while let Some(line) = lines.next() {
+                if line.is_empty() {
+                    continue;
+                }
+                let torn = lines.peek().is_none();
                 let Some(r) = std::str::from_utf8(line).ok().and_then(parse) else {
                     skipped += 1;
                     continue;
                 };
                 match at.entry((r.context.clone(), r.reading.clone(), r.word.clone())) {
+                    std::collections::hash_map::Entry::Occupied(_) if torn => skipped += 1,
                     std::collections::hash_map::Entry::Occupied(e) => records[*e.get()] = r,
                     std::collections::hash_map::Entry::Vacant(e) => {
                         e.insert(records.len());
