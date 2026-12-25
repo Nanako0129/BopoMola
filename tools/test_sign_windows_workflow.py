@@ -408,6 +408,11 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
             lower_keys,
             f"{context}: jdkFile override is forbidden (case-insensitive)",
         )
+        self.assertNotIn(
+            "cache",
+            lower_keys,
+            f"{context}: cache enables JDK caching when cache-jdk is omitted; forbidden",
+        )
         cache_jdk = with_cfg.get("cache-jdk")
         self.assertTrue(
             cache_jdk is None or cache_jdk is False,
@@ -453,7 +458,7 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         self.assertIs(checkout_step["with"]["persist-credentials"], False)
 
         bj_java = [
-            s for s in bj["steps"] if str(s.get("uses", "")).startswith("actions/setup-java")
+            s for s in bj["steps"] if str(s.get("uses", "")).lower().startswith("actions/setup-java")
         ]
         self.assertEqual(len(bj_java), 1)
         java_step = bj["steps"][1]
@@ -475,7 +480,7 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         # Verify sign-windows pins identical Microsoft JDK 21.0.7 and identical hardcoded JSIGN_EXPECTED_SHA256.
         sw_steps = self.release["jobs"]["sign-windows"]["steps"]
         sw_java = [
-            s for s in sw_steps if str(s.get("uses", "")).startswith("actions/setup-java")
+            s for s in sw_steps if str(s.get("uses", "")).lower().startswith("actions/setup-java")
         ]
         self.assertEqual(len(sw_java), 1)
         self.assert_pinned_microsoft_jdk_step(sw_java[0], "release.yml sign-windows")
@@ -528,6 +533,20 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 {
                     "uses": PINNED_SETUP_JAVA,
                     "with": {**base_with, "java-version": "21"},
+                },
+            ),
+            (
+                "cache-maven-enables-jdk-cache",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "cache": "maven"},
+                },
+            ),
+            (
+                "cache-case-variant",
+                {
+                    "uses": PINNED_SETUP_JAVA,
+                    "with": {**base_with, "Cache": "gradle"},
                 },
             ),
             (
@@ -1026,7 +1045,7 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
         java_indices = [
             idx
             for idx, s in enumerate(win_steps)
-            if str(s.get("uses", "")).startswith("actions/setup-java")
+            if str(s.get("uses", "")).lower().startswith("actions/setup-java")
         ]
         test_indices = [
             idx
