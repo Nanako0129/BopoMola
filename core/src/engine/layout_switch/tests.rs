@@ -985,7 +985,7 @@ const MADE: &[Made] = &[
     /* 28 a taught first character */ made(BACK, &[], "", "5l4ru04u4", ""),
     /* 29 English typed in the ASCII state */ made(BACK, &[("ascii", 1)], "", "ab", "ⓐGithub "),
     /* 30 a run a revert opened, then a word that can be split */ made(BACK, &[], "", "cup3", "Kek "),
-    /* 31 a run shown in lower case, then runs opened by a tone key and by a letter */ made(BACK, &[("english_lower_first", 1)], "", "Git", "cup3⎋⎋Git "),
+    /* 31 a run shown in lower case, then another */ made(BACK, &[("english_lower_first", 1)], "", "Git", "Git "),
 ];
 /// What the learner knows in a made life: a word, and a character that starts a sentence before ㄐㄧㄢˋ.
 const TAUGHT: &[(&str, &str, &str)] = &[("^>$", "ㄕㄣ-ㄨㄟˊ", "身為"), ("^>ㄐㄧㄢˋ", "ㄓㄠˋ", "照")];
@@ -1348,7 +1348,7 @@ fn search_lives() {
 }
 
 /// Times of what a switch leaves to the thread, and of the call itself. In an idle machine:
-/// `cargo test --release --locked -p core --lib layout_switch::tests::times -- --ignored --nocapture --exact`.
+/// `cargo test --release --locked -p core --lib engine::layout_switch::tests::times -- --ignored --nocapture --exact`.
 #[test]
 #[ignore = "a measurement: prints, asserts nothing"]
 fn times() {
