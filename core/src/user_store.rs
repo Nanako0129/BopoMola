@@ -684,6 +684,19 @@ mod tests {
         ]
     }
 
+    /// Nothing holds the directory or a file in it any more, as after the end of a process. Windows moves no directory that is in use; a scanner
+    /// can be in it for a moment, which passes.
+    fn all_closed(dir: &Path) -> bool {
+        let moved = |from: &Path, to: &Path| {
+            (0..100).any(|i| {
+                std::thread::sleep(std::time::Duration::from_millis(if i == 0 { 0 } else { 20 }));
+                fs::rename(from, to).is_ok()
+            })
+        };
+        let aside = dir.with_extension("aside");
+        moved(dir, &aside) && moved(&aside, dir)
+    }
+
     fn same(a: &UserWords, b: &UserWords) -> bool {
         a.iter().eq(b.iter()) && a.kept_lines() == b.kept_lines()
     }
@@ -711,10 +724,13 @@ mod tests {
                         // The same change again, now that nothing is in the way.
                         assert_eq!(op(&mut s), Ok(()), "{what}: again");
                     }
+                    drop(s);
+                    assert!(all_closed(&dir), "{what}: still in use");
                     let mut s = UserStore::open(&dir);
                     assert!(!dir.join(TMP).exists(), "{what}: temporary left after opening");
                     assert_eq!(op(&mut s), Ok(()), "{what}: after opening again");
                     assert!(fs::read_to_string(dir.join(FILE)).unwrap() == new, "{what}: the file in the end");
+                    drop(s);
                     fs::remove_dir_all(&dir).unwrap();
                 }
             }
@@ -732,6 +748,7 @@ mod tests {
         assert_eq!(r, Err(Refused::Failed));
         assert!(fs::read_to_string(dir.join(FILE)).unwrap() == START);
         assert!(!s.words().has(&reading(), "月心"));
+        drop(s);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -746,6 +763,7 @@ mod tests {
         assert_eq!(r, Err(Refused::Failed));
         assert!(fs::read_to_string(dir.join(FILE)).unwrap() == START);
         assert!(s.words().has(&reading(), "閱心"), "still there, so it can be removed again");
+        drop(s);
         fs::remove_dir_all(&dir).unwrap();
     }
 

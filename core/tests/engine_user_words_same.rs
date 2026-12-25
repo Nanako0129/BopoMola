@@ -289,7 +289,7 @@ fn typed(name: &str, way: Way, file: File, rows: &[(String, Vec<String>)], times
         t.row(n, ctx, reading);
     }
     let r = t.finish(name);
-    let _ = fs::remove_dir_all(&d);
+    fs::remove_dir_all(&d).unwrap();
     r
 }
 
@@ -451,7 +451,7 @@ fn learned_in_double_pinyin(file: File, rows: &[(String, Vec<String>)]) -> (Stri
             }
         }
     }
-    let _ = fs::remove_dir_all(&d);
+    fs::remove_dir_all(&d).unwrap();
     (out, chains)
 }
 
@@ -502,7 +502,8 @@ fn measure_trials() {
         }
         println!("{k} composed after each: (records the lexicon lacks, tried, in the row) {seen:?}");
     }
-    let _ = fs::remove_dir_all(&d);
+    drop(e);
+    fs::remove_dir_all(&d).unwrap();
 }
 
 /// Time of a key without a word of the user, on the rows typed straight on: run this on two commits in turns (they build the same file). One line for each
@@ -535,5 +536,6 @@ fn perf_no_word_per_key() {
             println!("PERF {} {:.1} {:.1} {:.1}", t.len(), t[t.len() / 2], t[t.len() * 95 / 100], t.iter().sum::<f64>() / t.len() as f64);
         }
     }
-    let _ = fs::remove_dir_all(&d);
+    drop(e);
+    fs::remove_dir_all(&d).unwrap();
 }

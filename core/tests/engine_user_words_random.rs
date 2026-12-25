@@ -215,7 +215,8 @@ fn compositions(seed: u64) -> usize {
         e.user_word_remove(&reading.join(" "), &word).unwrap();
         e.reset(ResetMode::Discard);
     }
-    let _ = fs::remove_dir_all(&d);
+    drop(e);
+    fs::remove_dir_all(&d).unwrap();
     without
 }
 
@@ -278,7 +279,8 @@ fn a_refused_addition_tells_and_changes_nothing() {
             }
         }
         assert!(learned(&a, &dirs[0]) == learned(&b, &dirs[1]), "seed {seed}");
-        dirs.iter().for_each(|d| drop(fs::remove_dir_all(d)));
+        drop((a, b));
+        dirs.iter().for_each(|d| fs::remove_dir_all(d).unwrap());
     }
     assert!(refused > 200, "premise: {refused}");
 }
