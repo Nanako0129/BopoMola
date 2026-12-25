@@ -3237,9 +3237,10 @@ fn store_a_clear_that_failed_is_finished_by_the_next_write_without_a_copy() {
 fn store_a_layout_switch_keeps_what_a_failed_write_owes() {
     use core::learn_store::{CORRUPT, PREV};
     let there_and_back = |e: &mut Engine| {
+        let status = e.learning_status();
         for l in [core::engine::Layout::Eten, core::engine::Layout::Standard] {
             e.set_layout(l);
-            assert_eq!(e.learning_status(), 1, "the switch forgot that something is owed");
+            assert_eq!(e.learning_status(), status, "a switch writes nothing, so the status stays");
         }
     };
     // A forgotten word is taken out of the previous generation.
@@ -3253,7 +3254,7 @@ fn store_a_layout_switch_keeps_what_a_failed_write_owes() {
     writable(&dir, false);
     forget(&mut e, "ㄒㄧㄣ", "欣");
     writable(&dir, true);
-    assert!(std::fs::read_to_string(dir.join(PREV)).unwrap().contains('欣'), "premise: the copy still has the word");
+    assert!(e.learning_status() == 1 && std::fs::read_to_string(dir.join(PREV)).unwrap().contains('欣'), "premise: the forget failed, the copy still has the word");
     there_and_back(&mut e);
     repick(&mut e, "ㄅㄣ");
     assert!(e.learning_status() == 0 && !on_disk(&dir, "欣"), "forget: nowhere after the next write");
