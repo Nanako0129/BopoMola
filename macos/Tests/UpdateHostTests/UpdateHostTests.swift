@@ -104,6 +104,19 @@ final class UpdateHostTests: XCTestCase {
         XCTAssertNil(UpdateHost.feedURL(info: ["SUFeedURL": 1]))
     }
 
+    /// The committed feed names the shipping bundle ID in the place Sparkle reads it (`/rss/channel/*`, SUAppcast.m in 2.11.1). With
+    /// `SURequireFeedBundleIdentifier` in Info.plist (docs/spec/install-and-update.md §2.2), a feed without it is refused by every
+    /// installed copy that carries the key (v1.4.0 on), so none of them would see another update.
+    func testTheCommittedFeedNamesTheShippingBundleID() throws {
+        var repo = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { repo.deleteLastPathComponent() }
+        let feed = try XMLDocument(contentsOf: repo.appendingPathComponent("appcast.xml"), options: .nodeLoadExternalEntitiesNever)
+        let ids = try feed.nodes(forXPath: "/rss/channel/*")
+            .filter { $0.localName == "bundleIdentifier" && $0.uri == "http://www.andymatuschak.org/xml-namespaces/sparkle" }
+            .map(\.stringValue)
+        XCTAssertEqual(ids, ["com.nyanako.inputmethod.shanjie"])
+    }
+
     /// An in-memory store: the tests write nothing to real preferences (a suite name would create a plist in
     /// ~/Library/Preferences).
     final class FakeDefaults: KeyRemoving {
