@@ -80,9 +80,15 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     /// 更新到 X, after a silent check confirmed a newer version (`Updates` closes the settings window first): opens
     /// 善解更新.app, the sandbox-free updater inside this bundle (docs/spec/install-and-update.md §2.2, §2.3, §3.6). No argument
     /// (a sandboxed caller's are ignored anyway); the helper works out its host itself and shows Sparkle's dialogs. A press
-    /// while it already runs just activates it (LaunchServices).
+    /// while it already runs just activates it (LaunchServices). A release build checks its Developer ID signature first: it runs
+    /// outside the sandbox. One that does not pass is not opened, and the 關於 page reads 檢查失敗.
     private func launchHelper() {
         let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/善解更新.app")
+        guard DeveloperID.mayOpenUpdater(url) else {
+            Self.log.error("the updater is not signed by the developer")
+            updates.finished(.failed)
+            return
+        }
         let c = NSWorkspace.OpenConfiguration()
         c.activates = true
         let log = Self.log
