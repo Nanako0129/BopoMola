@@ -309,10 +309,6 @@ impl InflightKey {
         Self { seq, deadline_ms, started_us, ctx, t_start_us: meta.t_start_us, key_code: meta.vk, mods: meta.mods, flags, _pad: [0; 7] }
     }
 
-    /// The virtual key (Linux: the keysym).
-    pub(crate) fn key_code(&self) -> u32 {
-        self.key_code
-    }
 
     pub(crate) fn is_shift_space(&self) -> bool {
         self.flags & FLAG_SHIFT_SPACE != 0
@@ -372,6 +368,12 @@ impl Inflight {
 
     pub(crate) fn front(&self) -> Option<&InflightKey> {
         (self.len > 0).then(|| &self.keys[self.head])
+    }
+
+    /// Whether `f` holds for the virtual key (Linux: the keysym) and modifiers of any key.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    pub(crate) fn any(&self, f: impl Fn(u32, u32) -> bool) -> bool {
+        (0..self.len).map(|i| &self.keys[(self.head + i) % INFLIGHT_MAX]).any(|k| f(k.key_code, k.mods))
     }
 
     fn last_seq(&self) -> Option<u64> {
@@ -1717,10 +1719,10 @@ pub fn has_pending_key() -> bool {
     .unwrap_or(false)
 }
 
-/// The virtual key of the front key in flight.
+/// Whether `f` holds for the virtual key and modifiers of any key in flight.
 #[cfg(windows)]
-pub(crate) fn front_key() -> Option<u32> {
-    LINK.try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().and_then(|l| l.core.inflight.front().map(InflightKey::key_code)))).ok().flatten()
+pub(crate) fn any_in_flight(f: fn(u32, u32) -> bool) -> bool {
+    LINK.try_with(|cell| cell.try_borrow().is_ok_and(|slot| slot.as_ref().is_some_and(|l| l.core.inflight.any(f)))).unwrap_or(false)
 }
 
 /// How many keys are in flight on this thread's connection.
@@ -4371,6 +4373,27 @@ mod pending_key_tests {
             assert!(matches!(p.reap(&mut slot, None), ReapResult::Out(..)));
             assert_eq!(slot.as_ref().unwrap().unread, left * KEY_BYTES, "after answer {seq}");
         }
+    }
+
+    #[test]
+    fn an_answer_owed_to_the_field_before_says_nothing_about_what_lies_behind_it() {
+        // Behind the 8 keys of the field before come a `Release` and a first key with 256 bytes of left context: more than 41 bytes a message.
+        let (mut p, mut slot) = MockPipe::in_flight(8);
+        p.transfer_to_late(&mut slot);
+        let by = p.now_ms + POLL_MS;
+        let core = slot.as_mut().unwrap();
+        core.send(&mut p, &ClientMsg::Release { ctx: 7 }, by).unwrap();
+        let (attempt, close) = key_attempt_conn(core, &mut p, 7, key_of(1), false, false, &[0x4E00; 128], &meta(1), false);
+        assert!(matches!(attempt, KeyAttempt::Done(Reply::Pending)) && !close);
+        let bytes = p.written.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(core.unread, bytes);
+        p.reads.extend((1..=8).map(|i| MockRead::Frame(answer(i, 0, "舊"))));
+        assert!(matches!(p.reap(&mut slot, None), ReapResult::StillPending));
+        let core = slot.as_ref().unwrap();
+        assert!(core.late.is_empty() && core.unread == bytes, "{} of {bytes}", core.unread);
+        p.reads.push_back(MockRead::Frame(answer(10, 0, "新")));
+        assert!(matches!(p.reap(&mut slot, None), ReapResult::Out(..)));
+        assert_eq!(slot.unwrap().unread, 0);
     }
 
     #[test]

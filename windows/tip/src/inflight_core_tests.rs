@@ -194,6 +194,8 @@ impl App {
     fn press(&mut self, vk: u32, mods: Mods, behind: &mut u32) -> bool {
         let t0 = self.host.now * 1000;
         self.window_seen = self.window;
+        // A backtick may open a window that the typist has not seen yet.
+        let backtick = self.link.inflight.any(|vk, mods| vk == 0xC0 && mods == 0);
         match process_next_key_during_pending(self, vk, mods, false, t0) {
             NextKeyOutcome::Applied { applied, .. } => {
                 self.shown(&applied);
@@ -216,7 +218,7 @@ impl App {
                 }
                 // Typed again by the caller, so a key that should have gone behind the others must not hide here.
                 let letter = (0x41..=0x5A).contains(&vk);
-                assert!(self.link.inflight.is_full() || (!letter && self.window_seen), "vk {vk:#x} was eaten");
+                assert!(self.link.inflight.is_full() || (!letter && (self.window_seen || backtick)), "vk {vk:#x} was eaten");
                 return false;
             }
             NextKeyOutcome::Aborted { .. } | NextKeyOutcome::Passthrough => panic!("vk {vk:#x} was given up"),
@@ -307,8 +309,8 @@ impl PendingKeySessionPort<()> for App {
     fn keys_in_flight(&self) -> usize {
         self.link.inflight.len()
     }
-    fn front_key(&self) -> Option<u32> {
-        self.link.inflight.front().map(|k| k.key_code())
+    fn any_in_flight(&self, f: fn(u32, u32) -> bool) -> bool {
+        self.link.inflight.any(f)
     }
     fn ascii_on_cfg(&self) -> bool {
         true

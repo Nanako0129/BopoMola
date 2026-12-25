@@ -235,8 +235,8 @@ pub(crate) trait PendingKeySessionPort<S> {
     fn reap_pending_key(&mut self, wait_until_ms: Option<u64>) -> ReapResult;
     fn escape_pending_key(&mut self);
     fn keys_in_flight(&self) -> usize;
-    /// The virtual key of the front key in flight.
-    fn front_key(&self) -> Option<u32>;
+    /// Whether `f` holds for the virtual key and modifiers (`mods_to_bits`) of any key in flight.
+    fn any_in_flight(&self, f: fn(u32, u32) -> bool) -> bool;
     fn ascii_on_cfg(&self) -> bool;
     /// `key_scheme` of the live or last-seen config (`None` before any `Welcome`), for `keys::route_caps`.
     fn key_scheme(&self) -> Option<u8>;
@@ -488,15 +488,17 @@ pub(crate) fn process_next_key_during_pending<S, P: PendingKeySessionPort<S>>(
 ) -> NextKeyOutcome<S> {
     let (mut state, mut last) = reap_inflight(port, None);
     if state == ReapState::StillPending {
-        // Down, Up and Tab (the expand button sends them too) are pressed to see a window or a row; only the first key in flight can be one of them.
-        // Until its answer shows whether one opened, the keys behind it are held to what may be typed into an open window. Not so Enter: it opens none,
-        // and the next word goes on behind it.
-        let looks = port.front_key().is_some_and(|vk| matches!(vk, 0x28 | 0x26 | 0x09));
+        // Down, Up, Tab (the expand button sends them too) and the plain backtick (the symbol menu, the leader of the punctuation list) are pressed to see
+        // something. Until their answers show whether a window opened, the keys behind them are held to what may be typed into an open one. Not so Enter:
+        // it opens none, and the next word goes on behind it.
+        let looks = port.any_in_flight(|vk, mods| matches!(vk, 0x28 | 0x26 | 0x09) || (vk == 0xC0 && mods == 0));
         let window = looks || last.as_ref().map_or_else(|| port.live_sel_open(), |a| a.sel_open);
+        // Enter and Esc leave nothing composed, and then a Backspace right behind them is the app's: it has to see the answer to delete there.
+        let app_backspace = vk == 0x08 && port.keys_in_flight() == 1 && port.any_in_flight(|vk, _| matches!(vk, 0x0D | 0x1B));
         // Caps as it is held, not as it is routed: with Caps Lock on, what a key means may hang on the answers in front.
         let chord = raw_mods.ctrl || raw_mods.alt || raw_mods.win || raw_mods.caps;
         let may = |k: Key, private: bool| may_pipeline(pipe_key(k), PipeState { chord, shift: raw_mods.shift, ascii_mode, window, private });
-        if let Some(k) = keys::map_key(vk, raw_mods, false).filter(|k| may(*k, false)) {
+        if let Some(k) = keys::map_key(vk, raw_mods, false).filter(|k| !app_backspace && may(*k, false)) {
             let (private, allow_learning) = port.sample_pipeline();
             if may(k, private) {
                 // Eaten here, so its answer is applied as a claimed key's (Rule 21).
@@ -2980,8 +2982,8 @@ impl PendingKeySessionPort<PopupShow> for RealPendingKeyPort<'_> {
     fn keys_in_flight(&self) -> usize {
         client::keys_in_flight()
     }
-    fn front_key(&self) -> Option<u32> {
-        client::front_key()
+    fn any_in_flight(&self, f: fn(u32, u32) -> bool) -> bool {
+        client::any_in_flight(f)
     }
     fn ascii_on_cfg(&self) -> bool {
         ascii_on_last_config()
@@ -4093,6 +4095,8 @@ impl TextService_Impl {
                     None => {}
                 }
             }
+        } else if let Ok(mut p) = self.poller.try_borrow_mut() {
+            p.ask_again();
         }
         self.poll_sync();
     }
@@ -5539,7 +5543,7 @@ impl TextService_Impl {
                 if granted.is_ok() {
                     let o = outcome.take();
                     if o.still_pending {
-                        self.poll_sync();
+                        self.settle_inflight(None);
                     } else if o.ran {
                         self.invalidate_presentation();
                         self.page_keys_open.set(o.page_keys_open);
@@ -7083,7 +7087,6 @@ impl TextService_Impl {
                 cand::prewarm();
                 let pipelined = o.pipelined;
                 self.apply_inflight_ui(o, &ctx);
-                self.poller.borrow_mut().ask_again();
                 if pipelined {
                     self.poller.borrow_mut().extend_pending_key(client::now_ms());
                 }
@@ -7569,7 +7572,7 @@ impl TextService_Impl {
                             if granted.is_ok() {
                                 let o = outcome.take();
                                 if o.still_pending {
-                                    self.poll_sync();
+                                    self.settle_inflight(None);
                                 } else if o.ran {
                                     self.invalidate_presentation();
                                     self.page_keys_open.set(o.page_keys_open);
@@ -8920,8 +8923,8 @@ mod tests {
         fn keys_in_flight(&self) -> usize {
             self.in_flight.len()
         }
-        fn front_key(&self) -> Option<u32> {
-            self.in_flight.front().map(|m| m.vk)
+        fn any_in_flight(&self, f: fn(u32, u32) -> bool) -> bool {
+            self.in_flight.iter().any(|m| f(m.vk, m.mods))
         }
         fn ascii_on_cfg(&self) -> bool {
             self.ascii_on_cfg
@@ -9259,6 +9262,20 @@ mod tests {
                 port.in_flight[0].vk = front;
                 assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "{vk:#x} behind {front:#x}");
             }
+        }
+        // The backtick can stand anywhere in the queue, and digits, punctuation, Space and Backspace wait behind it. `~` (Shift) opens nothing.
+        for (at, mods, digit) in [(0, 0, false), (1, 0, false), (2, 0, false), (1, mods_to_bits(shift), true)] {
+            for (vk, goes) in [(0x33, digit), (0xBC, digit), (0x20, digit), (0x08, digit), (0x46, true)] {
+                let mut port = letters_in_flight(3);
+                port.in_flight[at] = PendingKeyMeta { mods, ..meta_of(0xC0) };
+                assert_eq!(matches!(next_key(&mut port, vk), NextKeyOutcome::Pipelined(_)), goes, "{vk:#x} behind a backtick at {at}");
+            }
+        }
+        // Enter, Backspace: the text is sent, so the Backspace is the app's. With a key typed in between it is the composition's again.
+        for (front, n, goes) in [(0x0D, 1, false), (0x1B, 1, false), (0x0D, 2, true), (0x1B, 2, true), (0x41, 1, true)] {
+            let mut port = letters_in_flight(n);
+            port.in_flight[0].vk = front;
+            assert_eq!(matches!(next_key(&mut port, 0x08), NextKeyOutcome::Pipelined(_)), goes, "Backspace, {n} in flight from {front:#x}");
         }
         let mut port = letters_in_flight(2);
         port.in_flight[0].vk = 0x28;
@@ -12812,9 +12829,6 @@ mod tests {
                 host.write_all(&f, Some(Instant::now() + Duration::from_secs(1))).unwrap();
                 let _dropped_by_the_app = svc.poller.borrow_mut().tick_pending_key(client::now_ms()).unwrap();
                 take(&svc, &ctx);
-                if by != "a key" {
-                    svc.poller.borrow_mut().ask_again();
-                }
                 // Printed too: the panic hook of `guard` keeps the messages of failed assertions back.
                 println!("{by}: {:?}, learned from {}", waits(&svc), client::allow_learning_process());
                 assert_eq!(svc.last_preedit.borrow().0, preedit, "{by}: the answer was applied");
