@@ -342,3 +342,5 @@ Mac 版需要 macOS 14（Sonoma）以上、Apple 晶片，下面三種方式擇�
       </nav>
 === site/wasm/shanjie-wasm-adapter.js
           label: '載入瀏覽器引擎中（Stage 1：約 19 MiB）…',
+=== site/engine-data.js
+  "version": "0.9.1-cli-2ff55dcc",

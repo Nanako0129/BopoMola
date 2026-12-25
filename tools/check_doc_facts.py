@@ -13,7 +13,7 @@ Each fact has one source, and every other place is compared with it:
 It fails closed. A place that is listed here but no longer found is an error (reworded: change the pattern with it). So is a current
 version or a figure in MiB or MB in a README, a page or a script of the website or docs/windows/install.md that no pattern covers
 (new: add the pattern that will keep it right). History may stay ("since v1.3.2", "v1.3.1 → v1.3.2"), and so may the size of a
-download. The update page, the roadmap, the paper and project-key are history as a whole; of docs/spec only the platforms of linux.md are
+download or a log file, the version that the benchmark page measured (MEASURED) and the one of a recording (RECORDED). The update page, the roadmap, the paper and project-key are history as a whole; of docs/spec only the platforms of linux.md are
 read. Whether the version is the one being released is not asked here.
 """
 
@@ -28,7 +28,7 @@ VERSION = r"v\d+\.\d+\.\d+"
 NUMBER = r"(v?\d+(?:\.\d+)*)"
 PLATFORM_FILES = {"README.md": 2, "README.en.md": 1, "site/index.html": 0, "site/install.html": 1, "site/try.html": 0}  # lines with all of Linux
 HISTORY = ("updates.html", "roadmap.html", "paper.html", "project-key.html")  # say what was true of older versions
-MEASURED = ("site/benchmark.html", "site/engine-data.js")  # name the version that was measured, which stays when a new one is out
+MEASURED = ("site/benchmark.html", "site/engine-data.js")  # `善解 v1.1.0` is the version that was measured there, and stays when a new one is out
 FAMILIES = {"ubuntu": "Ubuntu", "debian": "Debian", "fedora": "Fedora", "archlinux": "Arch"}
 MEMORY = "site/how.html"
 INDEX = "site/index.html"
@@ -52,6 +52,17 @@ VERSION_PLACES = (
     ("site/home.js", "安裝善解輸入法 {}）", 1),
     ("site/home.js", "安裝善解輸入法 {}。", 2),
     ("site/home.js", "整句解碼（{}）", 1),
+)
+# The version that was recorded, or that the examples come from: any version is right, the current one too.
+RECORDED = (
+    ("README.md", "（錄製版本：善解 {}）"),
+    ("README.en.md", "recorded unedited (BopoMola {}) "),
+    (INDEX, "同時送進蘋果內建注音與善解 {}。"),
+    (INDEX, '<span class="out-shanjie">善解 {}：'),
+    ("site/try.html", '<span class="sim-mode-tag">善解 {} 組字區</span>'),
+    ("site/try.html", " 組讀音，{} 直出）"),
+    ("site/home.js", '"善解 {} 組字區"'),
+    ("site/engine.js", "// 善解輸入法 {} 網頁試打可抽換引擎層"),
 )
 # The version whose accuracy the pages show; it has its own heading, because it is measured before the version is out.
 ACCURACY_PLACES = (
@@ -143,14 +154,21 @@ class Facts:
         return ["README.md", "README.en.md", INSTALL, *sorted(p.relative_to(self.root).as_posix() for p in pages)]
 
     def check_unlisted_versions(self) -> None:
+        for rel, template in RECORDED:
+            spans = [m.span() for m in re.finditer(NUMBER.join(map(re.escape, template.split("{}"))), self.read(rel))]
+            self.covered.setdefault(rel, []).extend(spans)
         for rel in self.read_all():
             text = self.read(rel)
             for m in self.uncovered(rel, rf"(?<![\w.#])v?{re.escape(self.version[1:])}(?!\w|\.\d)"):
                 before, after = text[max(0, m.start() - 80) : m.start()], text[m.end() : m.end() + 12]
-                history = re.match(r"\s*(?:起|→|開始|以[前後]|之[前後]|已|新增|加入|修正)", after) or re.search(
-                    r"(?:→|[在從自於]|\b(?:from|since|in|until|before|after|as of)|/releases/tag/)\s*$", before, re.I
+                history = re.match(r"\s*(?:起|→|開始|以[前後]|之前|已|新增|加入|修正)", after) or re.search(
+                    r"(?:→|[在從自於]|\b(?:from|since|in|until|before|as of))\s*$", before, re.I
                 )
-                history = history or rel in MEASURED or re.search(r"(?:錄製|錄影|recorded)[^。；|<\n]{0,40}$", before, re.I)
+                if rel in MEASURED:
+                    history = history or before.endswith("善解 ") or re.match(r" 評測程式|-cli-", after)
+                if before.endswith("/releases/tag/"):  # a link to what changed, not one to download it
+                    line = text[text.rfind("\n", 0, m.start()) + 1 : text.find("\n", m.end())]
+                    history = not re.search(r"下載|最新|目前|安裝|download|latest|install", line, re.I)
                 if re.search(r"(?:最新|目前|現在|安裝|下載|latest|current)[^。；，]{0,12}$", before, re.I) and not re.match(r"\s*(?:起|→)", after):
                     history = None
                 if not history and not re.search(r'<th class="num">$|<a class="recent-ver"[^>]*>$', before):
@@ -336,7 +354,7 @@ class Facts:
             text = self.read(rel)
             for m in self.uncovered(rel, r"(?<![\w.])\d+(?:\.\d+)?[`*]*(?:</\w+>)?\s?(?:MiB|MB)\b"):
                 line, after = text[text.rfind("\n", 0, m.start()) + 1 : m.start()], text[m.end() : m.end() + 12]
-                size = re.search(r"(?:安裝檔|紀錄檔|下載|檔案|download|installer|log file)[^。；|<]{0,16}$", line, re.I) or re.match(r"\W*(?:磁碟|硬碟|空間|of disk)", after)
+                size = re.search(r"(?:(?:安裝檔|下載|檔案|download|installer)[^。；|<]{0,16}|紀錄檔[^。；，|<]{0,8})$", line, re.I) or re.match(r"\W*(?:磁碟|硬碟|空間|of disk)", after)
                 if "recent-summary" in line or (size and not re.search(r"記憶體|打字|RSS|memory", line[-16:] + after)):
                     continue  # what an older version changed; the size of a file
                 self.error(rel, m.start(), f"{m[0]!r} is written here, and nothing compares it with {MEMORY}: list the place in tools/check_doc_facts.py")

@@ -311,6 +311,7 @@
   - `site/updates.html`：行動版與寬螢幕的目錄項目相同、順序相同，而且每個版本條目都在裡面。
   - 找不到登記過的句子就失敗（改寫句子時一起改工具裡的樣式）；README、`docs/windows/install.md` 與網站的頁面、程式裡多出沒登記的目前版本或 MiB／MB 數字也失敗（新增的地方要登記）。「v1.3.2 起」「在 v1.3.2」「v1.3.1 → v1.3.2」這類歷史敘述與安裝檔大小不算。
   - 不看的：更新紀錄、路線圖、論文與 Project Key 頁（整頁都是歷史），以及 `docs/spec/linux.md` 以外的規格。
+  - 可以留著舊版號或目前版號、不必跟著更新的：歷史寫法（「v1.3.2 起」）、評測頁量的版本（`MEASURED`）、錄影與示範標的版本（`RECORDED`，逐句列出）；安裝檔、下載與紀錄檔的大小不算記憶體數字。
   - 測試跑在固定的樣本 `tools/test_check_doc_facts.txt`（工具會看的那些句子，不跟著文件更新）：只改文件的 PR 不跑 `python` job，測試若靠現行文件，會在合併之後才紅。改工具的樣式時，樣本裡的句子一起改。
 - 推 tag 後核對：Release 本文等於說明檔、Latest 標在對的版本；`main` 的 `appcast.xml` 有這一版的項目；`main` 的 `windows-update.txt` 用用戶端的程式驗過、版本是這一版（步驟見 `docs/releases/README.md` 與 `docs/spec/install-and-update.md`）。
 - `feed_body` 片段：`windows/settings/check-feed-body.sh .github/workflows/release.yml` 可在本機跑（`verify-windows-feed` 每次發版與乾跑都跑）。
