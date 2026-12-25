@@ -7145,7 +7145,9 @@ impl<'a> TonelessColumn<'a> {
     /// The `beam` best paths, best first.
     fn best(&self, hyps: &[Vec<TonelessHyp<'a>>], beam: usize, lm: &Lm, cfg: Scoring, memo: &mut TriMemo) -> Vec<TonelessHyp<'a>> {
         let mut order: Vec<usize> = (0..self.steps.len()).collect();
-        order.sort_by(|&a, &b| self.steps[b].score.partial_cmp(&self.steps[a].score).unwrap_or(std::cmp::Ordering::Equal));
+        // `total_cmp`, so that a score that is no number cannot make the order inconsistent, which `sort_by` may answer with a panic. For all others it is the
+        // order of `<`: the two differ only between 0.0 and -0.0, and a path's score is never -0.0 (it is a sum that starts at 0.0).
+        order.sort_by(|&a, &b| self.steps[b].score.total_cmp(&self.steps[a].score));
         order.truncate(beam);
         order
             .into_iter()
@@ -7613,7 +7615,7 @@ fn decode_segment_toneless_impl<'a>(
     if out.is_empty() {
         return Err(Error::NoPath { len: n });
     }
-    out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut seen: HashSet<String> = HashSet::new();
     Ok(out.into_iter().filter_map(|(sc, ws, s)| seen.insert(s).then_some((sc, ws))).collect())
 }

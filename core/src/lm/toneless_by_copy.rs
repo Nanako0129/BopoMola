@@ -763,7 +763,7 @@ fn decode_segment_toneless_impl<'a>(
 mod tests {
     use super::*;
     use crate::flypy::FlySeg;
-    use crate::user_words::{User, UserWords};
+    use crate::user_words::{Toneless, User, UserWords};
     use crate::OverlayLayer;
 
     /// Lexicons of the first test and walks of the second.
@@ -786,6 +786,26 @@ mod tests {
         }
         fn one_in(&mut self, n: usize) -> bool {
             self.next(n) == 0
+        }
+    }
+
+    /// What a test compared: decodes, those of them scored with a trigram table and with a reading table, paths kept in a cache, and items of a span
+    /// listed without a cap; and the words of the user on the paths kept.
+    #[derive(Default)]
+    struct Compared {
+        decodes: usize,
+        with_tri: usize,
+        with_reading: usize,
+        cached: usize,
+        items: usize,
+        own: usize,
+    }
+
+    impl std::fmt::Display for Compared {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let Compared { decodes, with_tri, with_reading, cached, items, own } = self;
+            write!(f, "{decodes} decodes ({with_tri} with a trigram table, {with_reading} with a reading table), {items} items and {cached} cached paths with {own} words of the user compared; ")?;
+            write!(f, "{} columns cut, {} of them between equal scores", CUT.get(), TIED.get())
         }
     }
 
@@ -825,12 +845,21 @@ mod tests {
         a.cols.iter().map(Vec::len).sum()
     }
 
-    #[derive(Default)]
-    struct Compared {
-        decodes: usize,
-        /// Cached paths, and the words of the user on them.
-        paths: usize,
-        own: usize,
+    /// The items of the first `l` segments as the candidate window lists them, without a cap (the decoder's are capped). Returns how many there were.
+    fn assert_same_items(lex: &CappedLexicon, segs: &[FlySeg], l: usize, (learner, own): (&Learner, &UserWords), fuzzy: u32, colloq: bool, what: &str) -> usize {
+        let fresh = learner.new_word_entries(20_000, true);
+        let user = Toneless { user: User { words: own, score: crate::user_words::SCORE }, learner, today: 20_000 };
+        let mine = user.listed(&segs[..l]);
+        let combos = || lex.base.toneless().span_body_combos(&segs[..l]);
+        let old = super::toneless_span_items(lex, combos(), &segs[..l], l, Some(learner), &fresh, &mine, fuzzy, 1.0, colloq, None);
+        let new = super::super::toneless_span_items(lex, combos(), &segs[..l], l, Some(learner), &fresh, &mine, fuzzy, 1.0, colloq, None);
+        assert_eq!(new.len(), old.len(), "{what}: the items of {l} segments");
+        for (n, (a, b)) in new.iter().zip(&old).enumerate() {
+            let same = (a.pos, a.user, a.raised, a.extra, a.sound, &a.range) == (b.pos, b.user, b.raised, b.extra, b.sound, &b.range) && a.word.as_str() == b.word.as_str() && a.r_span[..] == b.r_span[..];
+            let scores = [(a.pen, b.pen), (a.lp0, b.lp0), (a.best, b.best)].iter().all(|(a, b)| a.to_bits() == b.to_bits());
+            assert!(same && scores, "{what}: item {n} of {l} segments");
+        }
+        new.len()
     }
 
     /// One composition: the segments after each of a few edits, decoded by both, with and without a cache of its own.
@@ -888,8 +917,11 @@ mod tests {
             assert_eq!(bits(&old_c), old, "{what}, step {step}, beam {beam}: the old one's cache");
             assert_eq!(bits(&new_c), old, "{what}, step {step}, beam {beam}: with a cache");
             compared.own += new_cache.cols.iter().flatten().flat_map(|h| &h.words).filter(|w| matches!(w.0, WordFrom::User(_))).count();
-            compared.paths += assert_same_cache(&new_cache, &old_cache, &format!("{what}, step {step}, beam {beam}"));
+            compared.cached += assert_same_cache(&new_cache, &old_cache, &format!("{what}, step {step}, beam {beam}"));
             compared.decodes += 1;
+            compared.with_tri += usize::from(lm.uses_tri(scoring));
+            compared.with_reading += usize::from(lex.reading.is_some());
+            compared.items += assert_same_items(lex, &segs, 1 + step % segs.len().min(3), (learner, own), fuzzy, colloq, &format!("{what}, step {step}"));
         }
     }
 
@@ -941,13 +973,29 @@ mod tests {
     /// Small lexicons of few words and few scores, so that equal texts and equal scores are everywhere.
     #[test]
     fn a_small_record_per_path_decodes_as_a_copy_per_path_in_random_small_lexicons() {
-        let lm = Lm::parse(&super::super::tests::tiny()).unwrap();
+        // The vocabulary is <s>, </s>, a, b. Every second lexicon gets the model with a trigram table for each profile and has more words of a and b, which the
+        // table's contexts are made of: only with a table does the word before the last one keep two paths apart.
+        let tiny = super::super::tests::tiny();
+        let plain = Lm::parse(&tiny).unwrap();
+        let mut with_tri = Lm::parse(&tiny).unwrap();
+        let chat: &[((u32, u32), u64, &[(u32, u32)])] = &[
+            ((0, 0), 6, &[(2, 3), (3, 2)]),
+            ((0, 2), 5, &[(2, 1), (3, 3)]),
+            ((0, 3), 4, &[(1, 1), (2, 2)]),
+            ((2, 2), 4, &[(2, 2), (3, 1)]),
+            ((2, 3), 5, &[(1, 1), (2, 3)]),
+            ((3, 2), 6, &[(2, 2), (3, 3)]),
+            ((3, 3), 3, &[(2, 2)]),
+        ];
+        with_tri.add_tri_for(Profile::Chat, test_tri(&tiny, 0.75, chat)).unwrap();
+        with_tri.add_tri_for(Profile::Formal, test_tri(&tiny, 0.75, &chat[2..])).unwrap();
         let codes: Vec<String> = ["ni", "hk", "ma", "vs", "zs", "ui", "si"].map(String::from).to_vec();
         let bodies = ["ㄋㄧ", "ㄏㄠ", "ㄇㄚ", "ㄓㄨㄥ", "ㄗㄨㄥ", "ㄕ", "ㄙ"];
-        let han: Vec<String> = ["甲", "乙", "丙", "a", "b"].map(String::from).to_vec();
+        let hans = [["甲", "乙", "丙", "a", "b"], ["a", "b", "甲", "乙", "丙"]].map(|h| h.map(String::from).to_vec());
         (TIED.set(0), CUT.set(0));
         let mut compared = Compared::default();
         for seed in 1..=LEXICONS {
+            let (lm, han) = if seed % 2 == 0 { (&with_tri, &hans[1]) } else { (&plain, &hans[0]) };
             let mut rng = Rng::new(seed);
             let rng = &mut rng;
             let mut rows: Vec<(Vec<String>, String)> = Vec::new();
@@ -971,25 +1019,53 @@ mod tests {
                 }
                 rows.push((reading, word));
             }
-            let lex = Arc::new(Lexicon::parse_layers(&base, &[(&talk, OverlayLayer::Extra)], None).unwrap());
             let dem = Demote::parse(&demoted).unwrap();
-            let mut capped = CappedLexicon::new(lex, "", &lm, Some(&dem)).unwrap();
+            // Every third lexicon comes with the table of how common a character's readings are.
+            let mut capped = if seed % 3 == 0 {
+                let (lex, reading) = crate::reading::test_support::built(&base, Some(&talk), "");
+                CappedLexicon::new(Arc::new(lex), "", lm, Some(&dem)).unwrap().with_reading(reading)
+            } else {
+                let lex = Lexicon::parse_layers(&base, &[(&talk, OverlayLayer::Extra)], None).unwrap();
+                CappedLexicon::new(Arc::new(lex), "", lm, Some(&dem)).unwrap()
+            };
             if rng.one_in(3) {
                 let boosted = (0..3).map(|_| rng.of(&rows).clone()).map(|(syls, word)| WordBoostRow { line: 1, word, syls, school: false });
                 capped = capped.with_word_boost(&WordBoost::new(boosted.collect::<Vec<_>>(), ""));
                 capped.set_word_boost(true, 0.5);
             }
             for n in 0..4 {
-                let learner = teach(rng, &rows, &han);
-                let own = add(rng, &rows, &han);
-                walk(rng, &capped, &lm, &codes, &han, &rows, (&learner, &own), &mut compared, &format!("lexicon {seed}, walk {n}"));
+                let learner = teach(rng, &rows, han);
+                let own = add(rng, &rows, han);
+                walk(rng, &capped, lm, &codes, han, &rows, (&learner, &own), &mut compared, &format!("lexicon {seed}, walk {n}"));
             }
         }
-        println!("{} decodes and {} cached paths ({} words of the user) compared; {} columns cut, {} of them between equal scores", compared.decodes, compared.paths, compared.own, CUT.get(), TIED.get());
-        // A lexicon gives about 75 cut columns, 30 of them between equal scores, and 350 cached paths, with 200 lexicons as with 3,000: half of that must be there.
+        println!("{compared}");
+        // A lexicon gives about 75 cut columns, 30 of them between equal scores, 37 items and 350 cached paths, with 200 lexicons as with 3,000: half of that must be there.
         let n = LEXICONS as usize;
         assert!(CUT.get() > 37 * n && TIED.get() > 15 * n, "the beam cuts, also between equal scores");
-        assert!(compared.paths > 175 * n && compared.own > n, "the caches held paths, some with a word of the user");
+        assert!(compared.cached > 175 * n && compared.own > 10 * n, "the caches held paths, and words of the user on them");
+        assert!(compared.with_tri > 5 * n, "the trigram table was in use, so the word before the last one is part of a path's key");
+        assert!(compared.with_reading > 5 * n && compared.items > 18 * n, "a reading table was in use, and spans had items");
+    }
+
+    /// Scores that are no numbers are sorted without a panic: a positive NaN, as here, comes first (which sign a sum gives is up to the processor), then the
+    /// numbers from the best down, equal ones in the order of the steps. The shipped lexicon gives no such score; one with a word at 400 and one at -400 does.
+    #[test]
+    fn a_column_with_scores_that_are_no_numbers_is_sorted_without_a_panic() {
+        let lm = Lm::parse(&super::super::tests::tiny()).unwrap();
+        let start = TonelessHyp { score: 0.0, surface: String::new(), words: Vec::new(), prev: None, last: None, ctx: lm.ctx_of(None), tri: None };
+        let hyps = vec![vec![start]];
+        for seed in 1..=200 {
+            let mut rng = Rng::new(seed);
+            let scores: Vec<f64> = (0..200).map(|_| *rng.of(&[f64::NAN, f64::NEG_INFINITY, -1.0, -1.5, -2.0, -2.5, 0.0])).collect();
+            let word = |i: usize| TonelessWord { word: crate::WordBuf::Owned(i.to_string().into()), wid: None, from: WordFrom::Elsewhere, l: 1, sound: false, mixed: false, reading: Vec::new().into() };
+            let step = |(i, &score): (usize, &f64)| TonelessStep { score, lp: 0.0, delta: 0.0, sinit_mark: None, parent: 0, word: i as u32 };
+            let col = TonelessColumn { at: 1, steps: scores.iter().enumerate().map(step).collect(), words: (0..scores.len()).map(word).collect() };
+            let got: Vec<usize> = col.best(&hyps, scores.len(), &lm, Scoring::from(0.5), &mut TriMemo::default()).iter().map(|h| h.surface.parse().unwrap()).collect();
+            let rank = |i: usize| (!scores[i].is_nan(), if scores[i].is_nan() { 0.0 } else { -scores[i] }, i);
+            assert_eq!(got.len(), scores.len());
+            assert!(got.windows(2).all(|w| rank(w[0]).partial_cmp(&rank(w[1])) == Some(std::cmp::Ordering::Less)), "seed {seed}: {got:?}");
+        }
     }
 
     /// The shipped lexicon with the default packs and the shipped model: random syllables and real words.
@@ -1042,7 +1118,7 @@ mod tests {
             let own = add(rng, &rows, &han);
             walk(rng, capped, lm, &codes, &han, &rows, (&learner, &own), &mut compared, &format!("walk {seed}"));
         }
-        println!("{} decodes and {} cached paths ({} words of the user) compared; {} columns cut, {} of them between equal scores", compared.decodes, compared.paths, compared.own, CUT.get(), TIED.get());
-        assert!(CUT.get() > 10_000 && compared.paths > 65_000 && compared.own > 1_000, "the beam cuts and the caches held paths, some with a word of the user");
+        println!("{compared}");
+        assert!(CUT.get() > 10_000 && compared.cached > 65_000 && compared.own > 1_000, "the beam cuts, and the caches held paths and words of the user on them");
     }
 }
