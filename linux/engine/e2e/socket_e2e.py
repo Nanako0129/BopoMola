@@ -389,8 +389,8 @@ def bell_checks():
             s.close()
             end = b"x"
             deadline = time.time() + 3
-            while end and time.time() < deadline:
-                end = rings(bells[0], 1)
+            while end != b"" and time.time() < deadline:  # None: nothing came yet
+                end = rings(bells[0], max(0.0, deadline - time.time()))
             check(f"doorbell ({name}): ends with its connection", end == b"", repr(end))
             check(f"doorbell ({name}): the other connection's lives on", rings(other_bells[0], 0.2) is None)
             for x in (other, *bells, *other_bells):
