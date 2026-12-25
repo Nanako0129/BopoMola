@@ -198,7 +198,8 @@
 | `set_prediction` | 1 |
 | `set_candidate_vertical` | 0（橫排） |
 | `set_candidate_forward` | 0（空白鍵與 ↓ 列游標左邊的詞；1 是規則 `15d` 的範圍，`docs/spec/keys-and-composition.md` §6.1） |
-| `set_ctrl_punct` | 0（按鍵習慣 0 的 `Ctrl` 組合鍵照規則 1 直通，`Ctrl+\` 除外；1 是規則 `1m` 的 11 鍵打全形標點，`docs/spec/keys-and-composition.md` §4.1.1） |
+| `set_ctrl_punct` | 0（按鍵習慣 0 的 `Ctrl` 組合鍵照規則 1 直通，`Ctrl+\` 除外；1 是規則 `1m` 的 11 鍵打全形標點，`docs/spec/keys-and-composition.md` §4.1.1；2 是任何按鍵習慣都直通，§4.1.5） |
+| `set_shift_punct`、`set_backtick_key`、`set_shift_letter` | 0（跟隨按鍵習慣；其他值見 `docs/spec/keys-and-composition.md` §4.1.5） |
 | `set_space_behavior` | 0（空白鍵照原有規則；1 句尾送出並加空格，2 插入空格，三種按鍵習慣都適用，`docs/spec/keys-and-composition.md` §4.1.4） |
 | `set_key_scheme` | 0（現行規則；1 是微軟注音的按鍵習慣，只有 Windows 版的文字服務呼叫） |
 | `set_vertical_expand` | 0（關閉；1 允許 `key_scheme` 1 的直排候選窗在 `candidate_total > 9` 時以 `Tab` / `Shift+Tab` / `→` 展開為三欄 3×9，最多 27 項） |
@@ -209,6 +210,7 @@
 | `set_candidate_length_cap` | 0 |
 | `set_english` | 0 |
 | `set_english_raw_preedit` | 0（未完成音節顯示原始按鍵；不改判定） |
+| `set_english_lower_first` | 0（1 是 Shift＋字母開英文段的那個字母用小寫，`docs/spec/english-mixed.md` §4.8） |
 | `set_english_overwrite` | 1 |
 | `set_english_key_order` | 1 |
 | `set_english_reversal_guard` | 1 |

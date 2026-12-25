@@ -101,11 +101,16 @@ fn answer(mut ask: impl FnMut() -> Answer) -> Out {
     }
 }
 
+/// The DLL of a release that speaks `ver`; the one of today is of this build.
+fn dll(ver: WireVer) -> engine::OwnerDll {
+    engine::OwnerDll { ver, same_build: !ver.is_old() }
+}
+
 /// One key; `full_width` is what the connection remembers for the document (conn.rs), and is kept as the core leaves it.
 fn key(ver: WireVer, me: Owner, k: Key, full_width: &mut bool) -> Out {
     let before = *full_width;
     answer(|| {
-        let (a, now) = engine::key_from_version(ver, me, k, ClientPolicy::chat_desktop(), &[], NO_LEARNING, before);
+        let (a, now) = engine::key_from_dll(dll(ver), me, k, ClientPolicy::chat_desktop(), &[], NO_LEARNING, before);
         *full_width = now;
         a
     })
@@ -156,7 +161,7 @@ fn change(s: &Settings, r: &mut Rng, n: u32) -> Settings {
     let mut s = s.clone();
     for _ in 0..r.below(n + 1) {
         let on = r.coin();
-        match r.below(18) {
+        match r.below(23) {
             0 => s.key_scheme = r.below(3) as u8,
             1 => s.punct_layout = r.below(4) as u8,
             2 => s.ctrl_punct = on,
@@ -174,6 +179,12 @@ fn change(s: &Settings, r: &mut Rng, n: u32) -> Settings {
             14 => s.fuzzy_flags = r.below(64),
             15 => s.tone3_sandhi = on,
             16 => s.candidate_vertical = on,
+            // `None` where only the older `ctrl_punct` and `symbol_menu` were ever stored.
+            17 => s.ctrl_punct_mode = r.of(&[None, Some(0), Some(1), Some(2)]),
+            18 => s.backtick_key = r.of(&[None, Some(0), Some(1), Some(2), Some(3)]),
+            19 => s.shift_punct = r.below(2) as u8,
+            20 => s.shift_letter = r.below(3) as u8,
+            21 => s.english_lower_first = on,
             _ => s.shift_enter_commit_only = on,
         }
     }
@@ -223,7 +234,7 @@ fn every_answer_is_one_the_client_takes() {
     let (mut windows, mut commits, mut english, mut snaps, mut long) = (0, 0, 0, 0, 0);
     for seed in first..first + env("STATE_FUZZ_EPISODES", 16) {
         let mut r = Rng(seed);
-        let ver = r.of(&[WireVer::V19, WireVer::V19, WireVer::V19, WireVer::V18, WireVer::V17, WireVer::V12]);
+        let ver = r.of(&[WireVer::V20, WireVer::V20, WireVer::V20, WireVer::V19, WireVer::V18, WireVer::V17, WireVer::V12]);
         let mut t = Trail { seed, settings: any_settings(&mut r), steps: Vec::new() };
         host.use_settings(&t.settings);
         let (me, other) = (owner(2 * seed), owner(2 * seed + 1));
@@ -286,8 +297,8 @@ fn every_answer_is_one_the_client_takes() {
                 }
                 52 => {
                     t.steps.push("another connection".into());
-                    let o = key(WireVer::V19, other, chr('s'), &mut false);
-                    t.takes(WireVer::V19, &o);
+                    let o = key(WireVer::V20, other, chr('s'), &mut false);
+                    t.takes(WireVer::V20, &o);
                     engine::release(other);
                 }
                 _ => keys.push(any_key(&mut r)),
@@ -398,7 +409,7 @@ fn no_text_is_lost_whatever_changes_in_between() {
                         if let PollResult::Snapshot { out, .. } = engine::poll(me, 0).what {
                             t.need(proto::snapshot_ok(&out) && got == want, "no snapshot while text is held back", Some(&out));
                         }
-                        let o = key(WireVer::V19, me, k, &mut wide);
+                        let o = key(WireVer::V20, me, k, &mut wide);
                         // The host strips Command and the like before the core sees them.
                         let c = core.key(Key { modifiers: crate::startup::sanitize_modifiers(k.modifiers), ..k });
                         got.extend(&o.commit);
@@ -432,7 +443,7 @@ fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at
         host.use_settings(&on);
         let mut o = engine::empty_out(false);
         for c in "su3".repeat(31).chars().chain("100".chars()) {
-            o = key(WireVer::V19, me, chr(c), &mut false);
+            o = key(WireVer::V20, me, chr(c), &mut false);
         }
         engine::apply_settings_in_place(&off);
         o.preedit
@@ -440,7 +451,7 @@ fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at
     let first = |shown: &[u16]| shown[..1].to_vec();
     type Ask = fn(Owner) -> Answer;
     let asks: [(&str, bool, Ask); 5] = [
-        ("a key", true, |me| engine::key_from_version(WireVer::V19, me, kind(7), ClientPolicy::chat_desktop(), &[], NO_LEARNING, false).0),
+        ("a key", true, |me| engine::key_from_dll(engine::OwnerDll::CURRENT, me, kind(7), ClientPolicy::chat_desktop(), &[], NO_LEARNING, false).0),
         ("a symbol", true, |me| engine::insert_symbol_with_auth(me, &w("，"), NO_LEARNING)),
         ("the mode", true, |me| engine::set_ascii_with_auth(me, true, NO_LEARNING)),
         ("the width", false, |me| engine::set_full_width(me, true)),
@@ -450,21 +461,21 @@ fn text_a_setting_sent_goes_out_with_the_next_answer_the_client_writes_or_not_at
         let shown = full();
         check(matches!(engine::poll(me, 0).what, PollResult::Idle), "a poll has nothing to show meanwhile");
         let mut o = answer(|| ask(me));
-        t.takes(WireVer::V19, &o);
+        t.takes(WireVer::V20, &o);
         if !written {
             check(o.commit.is_empty(), "no text in an answer the client writes nothing from");
             check(matches!(engine::poll(me, 0).what, PollResult::Idle), "the text is still held");
-            o = key(WireVer::V19, me, kind(7), &mut false);
-            t.takes(WireVer::V19, &o);
+            o = key(WireVer::V20, me, kind(7), &mut false);
+            t.takes(WireVer::V20, &o);
         }
         check(o.commit.starts_with(&first(&shown)), what);
-        let again = key(WireVer::V19, me, kind(7), &mut false);
+        let again = key(WireVer::V20, me, kind(7), &mut false);
         check(again.commit.is_empty(), "sent once");
         engine::release(me);
     }
     full();
     engine::release(me);
-    let o = key(WireVer::V19, me, chr('s'), &mut false);
+    let o = key(WireVer::V20, me, chr('s'), &mut false);
     check(o.commit.is_empty(), "nothing left over for the next composition");
     engine::release(me);
 }
@@ -476,9 +487,9 @@ fn a_page_turn_that_did_something_carries_held_text_once() {
     let host = session();
     host.use_settings(&Settings { key_scheme: 1, rerank: false, prediction: false, ..Settings::default() });
     let me = owner((1 << 21) + 1);
-    key(WireVer::V19, me, chr('g'), &mut false);
-    key(WireVer::V19, me, chr('4'), &mut false);
-    let o = key(WireVer::V19, me, kind(DOWN), &mut false);
+    key(WireVer::V20, me, chr('g'), &mut false);
+    key(WireVer::V20, me, chr('4'), &mut false);
+    let o = key(WireVer::V20, me, kind(DOWN), &mut false);
     check(o.candidate_selected >= 0 && o.candidate_total > 9, "a window of more than a page");
     engine::probe::hold_text("前");
     let o = answer(|| engine::page_with_auth(me, 1, NO_LEARNING));
@@ -494,14 +505,14 @@ fn a_pick_carries_held_text_once() {
     let host = session();
     host.use_settings(&Settings { key_scheme: 1, rerank: false, prediction: false, ..Settings::default() });
     let me = owner((1 << 21) + 2);
-    key(WireVer::V19, me, chr('g'), &mut false);
-    key(WireVer::V19, me, chr('4'), &mut false);
-    let o = key(WireVer::V19, me, kind(DOWN), &mut false);
+    key(WireVer::V20, me, chr('g'), &mut false);
+    key(WireVer::V20, me, chr('4'), &mut false);
+    let o = key(WireVer::V20, me, kind(DOWN), &mut false);
     check(o.candidate_selected >= 0, "a window");
     engine::probe::hold_text("前");
     let o = answer(|| engine::pick_with_auth(me, 0, NO_LEARNING));
     check(o.commit.starts_with(&w("前")), "the pick carries it");
-    let o = key(WireVer::V19, me, chr('g'), &mut false);
+    let o = key(WireVer::V20, me, chr('g'), &mut false);
     check(!o.commit.starts_with(&w("前")), "sent once");
     engine::release(me);
 }
@@ -511,7 +522,7 @@ fn a_pick_carries_held_text_once() {
 #[test]
 fn a_long_double_pinyin_sentence_is_one_the_client_takes() {
     let host = session();
-    for (key_scheme, ver) in [(0, WireVer::V19), (2, WireVer::V19), (0, WireVer::V18), (0, WireVer::V12)] {
+    for (key_scheme, ver) in [(0, WireVer::V20), (2, WireVer::V20), (0, WireVer::V19), (0, WireVer::V18), (0, WireVer::V12)] {
         let s = Settings { key_scheme, layout: 2, rerank: false, prediction: false, ..Settings::default() };
         host.use_settings(&s);
         let me = owner((1 << 20) + u64::from(key_scheme));
