@@ -125,9 +125,50 @@ pub const PASSWORD_MANAGERS: [&str; 10] = [
     "me.proton.pass",
 ];
 
-/// `program` (as an app reports it, any case) is on [`PASSWORD_MANAGERS`].
-pub fn is_password_manager(program: &str) -> bool {
-    PASSWORD_MANAGERS.iter().any(|p| program.eq_ignore_ascii_case(p))
+/// `name` (one name of a [`Program`], any case) is on [`PASSWORD_MANAGERS`].
+pub fn is_password_manager(name: &str) -> bool {
+    PASSWORD_MANAGERS.iter().any(|p| name.eq_ignore_ascii_case(p))
+}
+
+/// A program name as an app reports it (`argv[0]`, a path, a Wayland app ID, a desktop entry name), reduced to the names the
+/// program lists are compared with: the password managers, the `CjkSpacing` exclusions and the browsers. The chat list
+/// (`chat_apps`), which only picks a profile, compares the name as it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Program<'a> {
+    /// The app gave no name.
+    Empty,
+    /// Not UTF-8, a control character or U+2028 / U+2029, or nothing left after the path or before `.desktop`: it cannot be
+    /// told which app this is. The password manager gate learns nothing then, and `CjkSpacing` leaves the text alone.
+    Malformed,
+    /// `leaf`: what follows the last `/` or `\\`. `stem`: `leaf` without a final `.desktop` (any case), when it has one. Both
+    /// count, because an app ID may itself end in `.desktop` (`com.bitwarden.desktop`).
+    Named { leaf: &'a str, stem: Option<&'a str> },
+}
+
+impl<'a> Program<'a> {
+    pub fn parse(program: &'a [u8]) -> Self {
+        const SUFFIX: &str = ".desktop";
+        let Ok(s) = std::str::from_utf8(program) else { return Program::Malformed };
+        if s.is_empty() {
+            return Program::Empty;
+        }
+        if s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+            return Program::Malformed;
+        }
+        let leaf = s.rsplit(['/', '\\']).next().unwrap_or("");
+        // `get` is `None` off a character boundary, so a multi-byte name never panics here.
+        let cut = leaf.len().checked_sub(SUFFIX.len());
+        let stem = cut.filter(|&i| leaf.get(i..).is_some_and(|t| t.eq_ignore_ascii_case(SUFFIX))).map(|i| &leaf[..i]);
+        if leaf.is_empty() || stem == Some("") {
+            return Program::Malformed;
+        }
+        Program::Named { leaf, stem }
+    }
+
+    /// `listed` holds for one of the names; false for `Empty` and `Malformed`.
+    pub fn any(self, listed: impl Fn(&str) -> bool) -> bool {
+        matches!(self, Program::Named { leaf, stem } if listed(leaf) || stem.is_some_and(&listed))
+    }
 }
 
 #[cfg(test)]
@@ -138,6 +179,35 @@ mod tests {
     fn password_managers_match_any_case_only_whole() {
         assert!(is_password_manager("KeePassXC") && is_password_manager("org.keepassxc.KeePassXC") && is_password_manager("1password"));
         assert!(!is_password_manager("keepass") && !is_password_manager("kate") && !is_password_manager(""));
+    }
+
+    #[test]
+    fn program_names_are_reduced_to_leaf_and_stem() {
+        let named = |leaf, stem| Program::Named { leaf, stem };
+        for (raw, want) in [
+            ("kate", named("kate", None)),
+            ("/usr/bin/keepassxc", named("keepassxc", None)),
+            ("C:\\Apps\\KeePassXC", named("KeePassXC", None)),
+            ("1password.desktop", named("1password.desktop", Some("1password"))),
+            ("/usr/share/applications/A.b.C.DESKTOP", named("A.b.C.DESKTOP", Some("A.b.C"))),
+            ("com.bitwarden.desktop.desktop", named("com.bitwarden.desktop.desktop", Some("com.bitwarden.desktop"))),
+            ("desktop", named("desktop", None)),
+            ("文字編輯器測試", named("文字編輯器測試", None)),
+            ("文字編輯器.desktop", named("文字編輯器.desktop", Some("文字編輯器"))),
+            ("", Program::Empty),
+            ("/usr/bin/", Program::Malformed),
+            ("\\", Program::Malformed),
+            (".desktop", Program::Malformed),
+            ("/x/.DESKTOP", Program::Malformed),
+            ("keepassxc\n", Program::Malformed),
+            ("keepassxc\0", Program::Malformed),
+            ("kate\u{2028}", Program::Malformed),
+            ("kate\u{2029}", Program::Malformed),
+        ] {
+            assert_eq!(Program::parse(raw.as_bytes()), want, "{raw:?}");
+        }
+        assert_eq!(Program::parse(b"keepassxc\xff"), Program::Malformed);
+        assert!(!Program::Empty.any(|_| true) && !Program::Malformed.any(|_| true));
     }
 
     #[test]

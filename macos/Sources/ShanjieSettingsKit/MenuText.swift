@@ -4,6 +4,8 @@ import Foundation
 public enum MenuText {
     public static let pausedSecure = "學習已暫停（安全輸入）"
     public static let pausedApp = "學習已暫停（此 App）"
+    public static let modeChinese = "目前：中文"
+    public static let modeEnglish = "目前：英文"
     public static let demote = "避免把敏感字詞排在前面"
     public static let prediction = "即時預測"
     public static let simplifiedOutput = "簡體中文輸出"
