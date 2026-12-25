@@ -646,7 +646,7 @@ int32_t shanjie_engine_set_punctuation(ShanjieEngine *engine, const char *table)
 //   the set; the text itself is not kept); and, for the small model and
 //   the English table, only the declared left-context length of the small model (SJTL0005 and SJTL0006), or else the
 //   trailing English word. None of it is returned or written. NULL or "" means none. Not UTF-8: returns 2
-//   and clears. Cleared by the core after every commit, reset, code 4 and rule 22 pass-through, and when a
+//   and clears. Cleared by the core after every commit, reset, code 4 that resets the engine and rule 22 pass-through, and when a
 //   key arrives on an empty composition without a set_left_context since the previous key (a composition
 //   that starts without a fresh text has none).
 //   S2h: also the condition of the first word in the bigram model (its last 2 characters, else the last
@@ -685,6 +685,8 @@ int32_t shanjie_engine_learning_open(ShanjieEngine *engine, const char *dir);
 //   After a successful learning_open a forget ALWAYS rewrites the whole learning file, even when
 //   memory held no record of the word (a record pruned on load can still be in the file); before any
 //   successful learning_open it changes memory only. A failed rewrite sets status bit0.
+//   A rewrite that drops much of what was learned at once, because it faded (docs/spec/learning.md §10.3), first keeps the file
+//   as learning.tsv.prev, one copy; a forgotten word is taken out of that copy too, and learning_clear deletes it with the rest.
 // learning_clear: drops memory, pending learns and the files (a missing file is success); 3 on failure.
 //   Also 3 when no learning_open has succeeded on this engine (no file it could have deleted); memory
 //   and pending learns are dropped anyway.

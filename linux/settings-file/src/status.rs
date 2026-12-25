@@ -222,6 +222,39 @@ mod tests {
     }
 
     #[test]
+    fn one_wrong_bit_in_the_welcome_never_hangs_or_passes_a_bad_header() {
+        let config = ClientConfig { learning_status_flags: 0, ..ClientConfig::default() };
+        let good = proto::encode_server(1, &ServerMsg::Welcome { build_hash: 0, config }).unwrap();
+        let rt = scratch("bits");
+        let l = bind_mock(&rt, "engine.sock");
+        let frame = good.clone();
+        let server = std::thread::spawn(move || {
+            for bit in 0..frame.len() * 8 {
+                let (mut s, _) = l.accept().unwrap();
+                recv_frame(&mut s);
+                let mut f = frame.clone();
+                f[bit / 8] ^= 1 << (bit % 8);
+                let _ = s.write_all(&f);
+            }
+        });
+        let mut answered = 0;
+        for bit in 0..good.len() * 8 {
+            let t0 = std::time::Instant::now();
+            let got = probe_learning_status_with(Some(rt.as_os_str()), euid());
+            assert!(t0.elapsed() < SOCKET_DEADLINE, "bit {bit}: waited for the deadline");
+            // Length, version, type and sequence number.
+            if bit < 16 * 8 {
+                assert_eq!(got, LearningStatus::UnsafeRuntime, "bit {bit}");
+            } else {
+                answered += usize::from(got != LearningStatus::UnsafeRuntime);
+            }
+        }
+        assert!(answered > 50, "{answered}");
+        server.join().unwrap();
+        std::fs::remove_dir_all(&rt).unwrap();
+    }
+
+    #[test]
     fn fail_closed_short_circuit_when_second_socket_is_unsafe_or_protocol_error() {
         // Valid ibus.sock + symlink engine.sock -> UnsafeRuntime (not masked by ibus.sock Ok).
         {

@@ -689,6 +689,11 @@ impl ConnState {
     }
 
     fn get_config_on(&mut self, port: &mut impl ClientPort) -> bool {
+        // The pending key's answer would come first and read as malformed. The settings are asked for again at the next chance; the answer to
+        // the key carries `config_gen` too.
+        if self.pending_key.is_some() {
+            return true;
+        }
         let deadline_ms = port.now_ms().saturating_add(POLL_MS);
         let seq = match self.send(port, &ClientMsg::GetConfig, deadline_ms) {
             Ok(seq) => seq,
@@ -3717,6 +3722,22 @@ mod pending_key_tests {
         assert!(slot.is_some());
     }
 
+    /// The taskbar menu refreshes the settings; with a key owed that would put a second question behind it, and the key's answer would
+    /// then read as malformed.
+    #[test]
+    fn get_config_while_a_key_is_pending_asks_nothing_and_keeps_the_key() {
+        let mut p = MockPipe::new(1_000);
+        let mut slot = Some(ConnState::new());
+        slot.as_mut().unwrap().composing = true;
+        p.reads.push_back(MockRead::Err(ERR_TIMEOUT_CODE, 0, 500));
+        assert!(matches!(p.send_key(&mut slot, 7, Key { kind: 1, ch: 'a' as u32, modifiers: 0 }, true), Reply::Pending));
+        let sent = p.written.len();
+        p.reads.push_back(MockRead::Frame(proto::encode_server(1, &ServerMsg::Out(out_pre("他", true))).unwrap()));
+        assert!(p.get_config(&mut slot));
+        assert_eq!(p.written.len(), sent, "nothing sent");
+        assert_eq!((p.reads.len(), slot.as_ref().unwrap().pending_key.unwrap().seq), (1, 1), "the answer is left for the key");
+    }
+
     #[test]
     fn pending_key_row9_transfer_to_late_lets_get_config_skip_late_out() {
         let mut p = MockPipe::new(1_000);
@@ -4094,3 +4115,7 @@ mod pending_key_tests {
         drop(msg);
     }
 }
+
+#[cfg(test)]
+#[path = "client_state_tests.rs"]
+mod client_state_tests;

@@ -160,11 +160,11 @@ fn run_one(mut child: Child, sfd: &OwnedFd) -> Ended {
 /// The supervisor's whole life; returns the process exit code.
 pub fn run(exe: &Path, dev: bool) -> i32 {
     let Some(address) = resolve_ibus_address(std::env::var_os("IBUS_ADDRESS"), ibus_address_output) else {
-        eprintln!("bopomola-engine: no IBus address (IBUS_ADDRESS unset and /usr/bin/ibus address gave none)");
+        crate::say!("bopomola-engine: no IBus address (IBUS_ADDRESS unset and /usr/bin/ibus address gave none)");
         return EXIT_NO_ADDRESS;
     };
     if !engine_file_ok(exe, dev) {
-        eprintln!("bopomola-engine: the engine file failed the installation check");
+        crate::say!("bopomola-engine: the engine file failed the installation check");
         return EXIT_SETUP;
     }
     // TERM and HUP are taken through a signalfd: blocked here, read in the wait loop.
@@ -191,7 +191,7 @@ pub fn run(exe: &Path, dev: bool) -> i32 {
             Ok(child) => match run_one(child, &sfd) {
                 Ended::Stopped => return 0,
                 Ended::NoPidfd => {
-                    eprintln!("bopomola-engine: pidfd_open is not available (Linux 5.3 or later is required)");
+                    crate::say!("bopomola-engine: pidfd_open is not available (Linux 5.3 or later is required)");
                     return EXIT_SETUP;
                 }
                 Ended::Exited(st) => Some(st),
@@ -208,10 +208,10 @@ pub fn run(exe: &Path, dev: bool) -> i32 {
             None => "could not be started",
         };
         let Some(delay) = restarts.abnormal_exit(started, Instant::now()) else {
-            eprintln!("bopomola-engine: the engine worker {how}; 5 failures within 60 s, not restarting");
+            crate::say!("bopomola-engine: the engine worker {how}; 5 failures within 60 s, not restarting");
             return EXIT_GAVE_UP;
         };
-        eprintln!("bopomola-engine: the engine worker {how}; restarting");
+        crate::say!("bopomola-engine: the engine worker {how}; restarting");
         // The backoff ends early only for TERM/HUP, which ends the supervisor.
         if wait_readable([&sfd], Some(delay))[0] {
             return 0;

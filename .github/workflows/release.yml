@@ -454,6 +454,9 @@ jobs:
               C_ENT=$(codesign -d --entitlements - "$code" 2>/dev/null || true)
               [ -z "$C_ENT" ] || fail "$code carries entitlements"
             done
+            # The input method opens the updater only under this signing identifier (docs/spec/install-and-update.md §3.6).
+            grep -qx 'Identifier=com.nyanako.inputmethod.shanjie.updater' <<<"$(codesign -dv --verbose=2 "$H" 2>&1)" \
+              || fail "the updater's signing identifier is not com.nyanako.inputmethod.shanjie.updater: $H"
             grep -qx 'Identifier=com.nyanako.inputmethod.shanjie.enable' <<<"$(codesign -dv --verbose=2 "$E" 2>&1)" \
               || fail "the enable helper's signing identifier is not com.nyanako.inputmethod.shanjie.enable: $E"
             # 善解設定.app: the team, the runtime, its ID and exactly app-sandbox and inherit (scripts/check-entitlements.sh, check-app.sh).
@@ -495,6 +498,7 @@ jobs:
             key SUFeedURL string "$SPARKLE_FEED_URL"
             key SUPublicEDKey string "$SPARKLE_PUBLIC_KEY"
             key SURequireSignedFeed bool true
+            key SURequireFeedBundleIdentifier bool true
             key SUVerifyUpdateBeforeExtraction bool true
             key SUAllowsAutomaticUpdates bool false
             key SUAllowsPackageUpdates bool false

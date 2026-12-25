@@ -84,6 +84,8 @@ pub fn poll_once(path: &Path, poller: &mut Poller) -> Option<(Settings, config::
                 poller.done(Some(s));
                 Some(config::parse_all(&text))
             }
+            // Nothing wrong with the file itself (being saved, no free descriptor, an I/O error): not dealt with, read again next poll.
+            Err(config::Refused::Changed | config::Refused::Temporary) => None,
             // Refused (symlink, too large, not text, not ours): keep the current settings until the file changes.
             Err(config::Refused::Unreadable) if Stamp::at(path).ok().flatten() != Some(s) => None,
             Err(_) => {
@@ -713,5 +715,110 @@ mod tests {
         assert_eq!(*written.lock().unwrap(), vec![true, true]);
         assert!(live.load(Ordering::Acquire));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+
+    /// SplitMix64: the same numbers on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn refused_files_change_nothing_until_a_valid_one_is_back() {
+        let d = std::env::temp_dir().join(format!("bopomola-reload-hostile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        let f = d.join("settings.conf");
+        std::fs::write(&f, "KeyScheme=0\n").unwrap();
+        let mut p = Poller::new(Stamp::at(&f).unwrap());
+        std::fs::write(d.join("target"), "KeyScheme=1\n").unwrap();
+        let bad: [(&str, fn(&Path)); 5] = [
+            ("symlink", |f| std::os::unix::fs::symlink(f.with_file_name("target"), f).unwrap()),
+            ("fifo", |f| {
+                let c = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
+                // SAFETY: valid NUL-terminated path.
+                assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            }),
+            ("folder", |f| std::fs::create_dir(f).unwrap()),
+            ("too large", |f| std::fs::write(f, vec![b'#'; config::FILE_MAX as usize + 1]).unwrap()),
+            ("not UTF-8", |f| std::fs::write(f, b"KeyScheme=1\n\xFF").unwrap()),
+        ];
+        for (what, make) in bad {
+            if f.is_dir() { std::fs::remove_dir(&f) } else { std::fs::remove_file(&f) }.unwrap();
+            make(&f);
+            for _ in 0..3 {
+                assert!(poll_once(&f, &mut p).is_none(), "{what}");
+            }
+        }
+        std::fs::write(&f, "KeyScheme=1\n").unwrap();
+        assert!(poll_once(&f, &mut p).is_none(), "first poll");
+        assert_eq!(poll_once(&f, &mut p).map(|(s, _)| s.key_scheme), Some(1));
+        // A second hard link, then only one again: the same content is read once more.
+        std::fs::hard_link(&f, d.join("hard")).unwrap();
+        for _ in 0..3 {
+            assert!(poll_once(&f, &mut p).is_none(), "hard link");
+        }
+        // Linux stamps a change with the time of the last timer tick (up to 10 ms old): two changes in one tick look like one. The engine polls
+        // once a second.
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::remove_file(d.join("hard")).unwrap();
+        assert!(poll_once(&f, &mut p).is_none());
+        assert_eq!(poll_once(&f, &mut p).map(|(s, _)| s.key_scheme), Some(1));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn random_polls_ask_only_for_what_was_seen_twice_in_a_row() {
+        const SEED: u64 = 0x9011;
+        let mut rng = Rng(SEED);
+        let stamp = |n: u64| Some(Stamp { dev: 1, ino: n, size: 1, mtime_ns: 0, ctime_ns: 0 });
+        let mut p = Poller::new(None);
+        // What is applied, and the observation just before this one (`None` after an unknown one).
+        let (mut applied, mut last) = (None, None);
+        let (mut reads, mut defaults, mut unknown) = (0, 0, 0);
+        for round in 0..10_000 {
+            if rng.below(6) == 0 {
+                p.unknown();
+                last = None;
+                unknown += 1;
+                continue;
+            }
+            let now = [None, stamp(1), stamp(2)][rng.below(3)];
+            let twice = last == Some(now);
+            let step = p.observe(now);
+            let want = match now {
+                _ if now == applied || !twice => Step::Nothing,
+                Some(s) => Step::Read(s),
+                None => Step::Defaults,
+            };
+            assert_eq!(step, want, "seed {SEED:#x} round {round}");
+            last = Some(now);
+            match step {
+                Step::Nothing => continue,
+                Step::Read(_) => reads += 1,
+                Step::Defaults => defaults += 1,
+            }
+            // Now and then the read fails for a passing reason: not done, asked for again.
+            if rng.below(3) > 0 {
+                p.done(now);
+                applied = now;
+            }
+        }
+        assert!(reads > 500 && defaults > 200 && unknown > 1_000, "{reads} {defaults} {unknown}");
     }
 }

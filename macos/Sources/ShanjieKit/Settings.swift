@@ -55,7 +55,7 @@ public final class SettingsHost {
         sendUpdates()
     }
 
-    public func sendSnapshot() { onEvent?(.snapshot(snapshot())) }
+    public func sendSnapshot() { onEvent?(.snapshot(Self.fitted(snapshot()))) }
     public func sendStatus() { onEvent?(.status(status())) }
     public func sendUpdates() { onEvent?(.updates(updatesState())) }
 
@@ -296,13 +296,33 @@ public final class SettingsHost {
         sendSnapshot()
     }
 
+    /// The snapshot as one line can carry it: when it would be over the cap, only as many rows of the app list as fit, from the top. The
+    /// choices themselves stay and work; removing a row brings up the next one. Without a snapshot the window would open with every setting
+    /// at its default. The cap takes about 3,000 apps.
+    static func fitted(_ s: SettingsSnapshot) -> SettingsSnapshot {
+        func with(_ rows: Int) -> SettingsSnapshot {
+            var short = s
+            short.appProfiles = Array(s.appProfiles.prefix(rows))
+            return short
+        }
+        func fits(_ s: SettingsSnapshot) -> Bool { SettingsEvent.snapshot(s).encoded().map { $0.count <= SettingsWire.maxLineToSettings } ?? false }
+        if fits(s) { return s }
+        var (low, high) = (0, s.appProfiles.count)  // `low` rows fit (or nothing does), `high` do not
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if fits(with(mid)) { low = mid } else { high = mid }
+        }
+        return with(low)
+    }
+
     /// The export as the preview line can carry it: the settings program ends on a line over `SettingsWire.maxLineToSettings`, so
     /// the oldest entries go (the first line, the header, stays) until the encoded event fits. Typical logs fit whole.
     static func fitted(_ text: String, id: Int) -> String {
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         while true {
             let t = lines.joined(separator: "\n")
-            let over = SettingsEvent.diagPreview(id: id, text: t).encoded().count + 1 - SettingsWire.maxLineToSettings
+            guard let line = SettingsEvent.diagPreview(id: id, text: t).encoded() else { return t }
+            let over = line.count + 1 - SettingsWire.maxLineToSettings
             guard over > 0, lines.count > 2 else { return t }
             // At least one line; roughly as many as the overflow needs, so a 230 KB log takes a few passes, not hundreds.
             var drop = 0, bytes = 0

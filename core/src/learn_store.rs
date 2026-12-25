@@ -19,7 +19,8 @@
 //!   room under 16 MB; one write, no fsync; a short write is a failure.
 //!
 //! Loads open with O_NOFOLLOW|O_NONBLOCK, require a regular file by fstat and cap it at 16 MB. A
-//! bad header or an oversized file is renamed to `learning.tsv.corrupt` (0600, one copy). Nothing
+//! bad header or an oversized file is renamed to `learning.tsv.corrupt` (0600, one copy). Before a full rewrite that
+//! drops much of what was learned at once, the file as it is goes to `learning.tsv.prev` (`keep_previous`, one copy). Nothing
 //! here logs: no path and no record ever leaves this module except as data.
 //!
 //! Windows (docs/spec/windows-tip.md §2.5): protected DACL (`TokenUser` + `SYSTEM`), Mandatory
@@ -43,6 +44,8 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "learning.tsv";
 pub const TMP: &str = "learning.tsv.tmp";
 pub const CORRUPT: &str = "learning.tsv.corrupt";
+/// The generation before a rewrite that dropped much at once (docs/spec/learning.md §10.3). Never read by the engine.
+pub const PREV: &str = "learning.tsv.prev";
 pub const HEADER: &str = "#shanjie-learning v1";
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// Lines appended since the last full rewrite that force the next write to be a full rewrite (docs/spec/learning.md §10.3):
@@ -244,12 +247,13 @@ impl LearnStore {
             io(fs::set_permissions(dir, Permissions::from_mode(0o700)))?;
         }
         let store = LearnStore { dir: dir.to_path_buf() };
-        let (records, opened) = store.load()?;
+        let (records, opened) = store.load(FILE)?;
         Ok((store, records, opened))
     }
 
-    fn load(&self) -> Result<(Vec<Record>, Opened), StoreError> {
-        let path = self.dir.join(FILE);
+    /// Only a broken `FILE` is set aside (`quarantine`): it is the one the next save replaces.
+    fn load(&self, name: &str) -> Result<(Vec<Record>, Opened), StoreError> {
+        let path = self.dir.join(name);
         // O_NONBLOCK: a FIFO opens at once instead of waiting for a writer; O_NOFOLLOW: a symlink
         // fails with ELOOP instead of being read.
         let f = match OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(&path) {
@@ -269,18 +273,27 @@ impl LearnStore {
         }
         let mut lines = bytes.split(|&b| b == b'\n');
         if md.len() > MAX_BYTES || bytes.len() as u64 > MAX_BYTES || lines.next() != Some(HEADER.as_bytes()) {
-            self.quarantine(&path, &f)?;
+            if name == FILE {
+                self.quarantine(&path, &f)?;
+            }
             return Ok((Vec::new(), Opened::Corrupt));
         }
         let (mut records, mut skipped) = (Vec::<Record>::new(), 0);
-        // Last line wins for a repeated (context, reading, word): appends carry the newer version.
+        // Last line wins for a repeated (context, reading, word): appends carry the newer version. Not a line without its end: a torn append
+        // can still parse, with a day cut short that would make the record look long faded.
         let mut at = std::collections::HashMap::new();
-        for line in lines.filter(|l| !l.is_empty()) {
+        let mut lines = lines.peekable();
+        while let Some(line) = lines.next() {
+            if line.is_empty() {
+                continue;
+            }
+            let torn = lines.peek().is_none();
             let Some(r) = std::str::from_utf8(line).ok().and_then(parse) else {
                 skipped += 1;
                 continue;
             };
             match at.entry((r.context.clone(), r.reading.clone(), r.word.clone())) {
+                std::collections::hash_map::Entry::Occupied(_) if torn => skipped += 1,
                 std::collections::hash_map::Entry::Occupied(e) => records[*e.get()] = r,
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(records.len());
@@ -300,16 +313,16 @@ impl LearnStore {
 
     /// Full rewrite: atomic replace of `FILE` with `records`. A failed barrier is a failure.
     pub fn save(&self, records: &[Record]) -> Result<(), StoreError> {
-        self.rewrite(records, false)
+        self.rewrite(FILE, records, false)
     }
 
     /// Full rewrite for a forget (docs/spec/learning.md §10.3): renames even when both barriers fail, since leaving the
     /// forgotten word on disk is worse than a less durable file (privacy over durability).
     pub fn save_forgetting(&self, records: &[Record]) -> Result<(), StoreError> {
-        self.rewrite(records, true)
+        self.rewrite(FILE, records, true)
     }
 
-    fn rewrite(&self, records: &[Record], rename_unsynced: bool) -> Result<(), StoreError> {
+    fn rewrite(&self, name: &str, records: &[Record], rename_unsynced: bool) -> Result<(), StoreError> {
         let mut buf = String::with_capacity(64 + records.len() * 40);
         buf.push_str(HEADER);
         buf.push('\n');
@@ -329,7 +342,7 @@ impl LearnStore {
                 return Err(std::io::Error::other("sync"));
             }
             drop(f);
-            fs::rename(&tmp, self.dir.join(FILE))
+            fs::rename(&tmp, self.dir.join(name))
         })();
         if written.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -362,10 +375,14 @@ impl LearnStore {
         }
     }
 
-    /// Deletes FILE, TMP and CORRUPT (ENOENT is success); keeps the directory and its backup flag.
+    fn delete(&self, name: &str) -> Result<(), StoreError> {
+        remove(&self.dir.join(name))
+    }
+
+    /// Deletes FILE, TMP, CORRUPT and PREV (ENOENT is success); keeps the directory and its backup flag.
     /// Every file is attempted even after a failure.
     pub fn clear(&self) -> Result<(), StoreError> {
-        [FILE, TMP, CORRUPT].iter().fold(Ok(()), |acc, name| acc.and(remove(&self.dir.join(name))))
+        [FILE, TMP, CORRUPT, PREV].iter().fold(Ok(()), |acc, name| acc.and(remove(&self.dir.join(name))))
     }
 }
 
@@ -373,11 +390,64 @@ impl LearnStore {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+
+    /// Writes the records `FILE` holds now to `PREV`, without those `forgotten` picks, replacing an older copy. Nothing to do without a readable
+    /// `FILE`. For the caller to run before the `save` that drops much of it (docs/spec/learning.md §10.3).
+    #[cfg(any(unix, windows))]
+    pub fn keep_previous(&self, forgotten: impl Fn(&Record) -> bool) -> Result<(), StoreError> {
+        let (mut records, _) = self.load(FILE)?;
+        records.retain(|r| !forgotten(r));
+        if records.is_empty() {
+            return Ok(());
+        }
+        self.rewrite(PREV, &records, false)
+    }
+
+    /// Takes what `forgotten` picks out of `PREV` too. When that cannot be done the whole copy goes: a forgotten word is not to stay on disk.
+    #[cfg(any(unix, windows))]
+    pub fn forget_in_previous(&self, forgotten: impl Fn(&Record) -> bool) -> Result<(), StoreError> {
+        match self.load(PREV) {
+            Ok((_, Opened::Fresh)) => Ok(()),
+            Ok((mut records, Opened::Loaded { .. })) => {
+                let before = records.len();
+                records.retain(|r| !forgotten(r));
+                if records.len() == before {
+                    return Ok(());
+                }
+                if records.is_empty() {
+                    return self.delete(PREV);
+                }
+                self.rewrite(PREV, &records, true).or_else(|_| self.delete(PREV))
+            }
+            Ok((_, Opened::Corrupt)) | Err(_) => self.delete(PREV),
+        }
+    }
+
+    /// Deletes every file but `FILE`: what a `clear` that failed still owes when `FILE` is about to be replaced. All are attempted.
+    #[cfg(any(unix, windows))]
+    pub fn clear_copies(&self) -> Result<(), StoreError> {
+        [TMP, CORRUPT, PREV].iter().fold(Ok(()), |acc, name| acc.and(self.delete(name)))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn clear_copies(&self) -> Result<(), StoreError> {
+        Err(StoreError::Io)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn keep_previous(&self, _forgotten: impl Fn(&Record) -> bool) -> Result<(), StoreError> {
+        Err(StoreError::Io)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn forget_in_previous(&self, _forgotten: impl Fn(&Record) -> bool) -> Result<(), StoreError> {
+        Err(StoreError::Io)
+    }
 }
 
 #[cfg(windows)]
 mod win {
-    use super::{lines, parse, LearnStore, Opened, Record, StoreError, CORRUPT, FILE, HEADER, MAX_BYTES, TMP};
+    use super::{lines, parse, LearnStore, Opened, Record, StoreError, CORRUPT, PREV, FILE, HEADER, MAX_BYTES, TMP};
     use std::ffi::c_void;
     use std::mem::{offset_of, size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
@@ -1068,12 +1138,17 @@ mod win {
             drop(write_handle);
 
             let store = LearnStore { dir: dir.to_path_buf(), abs_dir, _dir_handle: dir_handle };
-            let (records, opened) = store.load(&tok)?;
+            let (records, opened) = store.load_with(FILE, &tok)?;
             Ok((store, records, opened))
         }
 
-        fn load(&self, tok: &TokenIdentity) -> Result<(Vec<Record>, Opened), StoreError> {
-            let path = self.abs_dir.join(FILE);
+        pub(super) fn load(&self, name: &str) -> Result<(Vec<Record>, Opened), StoreError> {
+            self.load_with(name, &TokenIdentity::current()?)
+        }
+
+        /// Only a broken `FILE` is set aside (`quarantine`): it is the one the next save replaces.
+        fn load_with(&self, name: &str, tok: &TokenIdentity) -> Result<(Vec<Record>, Opened), StoreError> {
+            let path = self.abs_dir.join(name);
             // Step 1: read-only open without following reparse points and with full sharing so even
             // an externally opened hardlink or directory/junction can be inspected and rejected safely.
             let h = match open_handle_raw(
@@ -1108,17 +1183,26 @@ mod win {
             let bytes = if file_len <= MAX_BYTES { read_capped(h.raw(), MAX_BYTES + 1)? } else { Vec::new() };
             let mut lines = bytes.split(|&b| b == b'\n');
             if file_len > MAX_BYTES || bytes.len() as u64 > MAX_BYTES || lines.next() != Some(HEADER.as_bytes()) {
-                self.quarantine(h, &info, tok)?;
+                if name == FILE {
+                    self.quarantine(h, &info, tok)?;
+                }
                 return Ok((Vec::new(), Opened::Corrupt));
             }
             let (mut records, mut skipped) = (Vec::<Record>::new(), 0);
+            // As on Unix: the last line wins, but not one without its end.
             let mut at = std::collections::HashMap::new();
-            for line in lines.filter(|l| !l.is_empty()) {
+            let mut lines = lines.peekable();
+            while let Some(line) = lines.next() {
+                if line.is_empty() {
+                    continue;
+                }
+                let torn = lines.peek().is_none();
                 let Some(r) = std::str::from_utf8(line).ok().and_then(parse) else {
                     skipped += 1;
                     continue;
                 };
                 match at.entry((r.context.clone(), r.reading.clone(), r.word.clone())) {
+                    std::collections::hash_map::Entry::Occupied(_) if torn => skipped += 1,
                     std::collections::hash_map::Entry::Occupied(e) => records[*e.get()] = r,
                     std::collections::hash_map::Entry::Vacant(e) => {
                         e.insert(records.len());
@@ -1164,14 +1248,14 @@ mod win {
         }
 
         pub fn save(&self, records: &[Record]) -> Result<(), StoreError> {
-            self.rewrite(records, false)
+            self.rewrite(FILE, records, false)
         }
 
         pub fn save_forgetting(&self, records: &[Record]) -> Result<(), StoreError> {
-            self.rewrite(records, true)
+            self.rewrite(FILE, records, true)
         }
 
-        fn rewrite(&self, records: &[Record], rename_unsynced: bool) -> Result<(), StoreError> {
+        pub(super) fn rewrite(&self, name: &str, records: &[Record], rename_unsynced: bool) -> Result<(), StoreError> {
             let mut buf = String::with_capacity(64 + records.len() * 40);
             buf.push_str(HEADER);
             buf.push('\n');
@@ -1208,7 +1292,7 @@ mod win {
                 if unsafe { FlushFileBuffers(h.raw()) } == 0 && !rename_unsynced {
                     return Err(StoreError::Io);
                 }
-                rename_by_handle(h.raw(), &self.abs_dir.join(FILE))
+                rename_by_handle(h.raw(), &self.abs_dir.join(name))
             })();
 
             if res.is_err() {
@@ -1263,11 +1347,15 @@ mod win {
             }
         }
 
-        /// Deletes `FILE`, `TMP`, and `CORRUPT` via `FILE_FLAG_OPEN_REPARSE_POINT` + `FileDispositionInfoEx`,
-        /// attempting all three while preserving the directory and its ACL.
+        pub(super) fn delete(&self, name: &str) -> Result<(), StoreError> {
+            delete_file_safe(&self.abs_dir.join(name)).map_err(|_| StoreError::Io)
+        }
+
+        /// Deletes `FILE`, `TMP`, `CORRUPT` and `PREV` via `FILE_FLAG_OPEN_REPARSE_POINT` + `FileDispositionInfoEx`,
+        /// attempting all of them while preserving the directory and its ACL.
         pub fn clear(&self) -> Result<(), StoreError> {
             let mut res = Ok(());
-            for name in [FILE, TMP, CORRUPT] {
+            for name in [FILE, TMP, CORRUPT, PREV] {
                 if delete_file_safe(&self.abs_dir.join(name)).is_err() {
                     res = Err(StoreError::Io);
                 }
