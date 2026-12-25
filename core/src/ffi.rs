@@ -4576,12 +4576,15 @@ mod tests {
             assert!(unsafe { shanjie_engine_load_lm(e, lm.as_ptr()) } == 0, "load_lm");
             assert!(unsafe { shanjie_engine_learning_open(e, learn.as_ptr()) } == 0, "learning_open");
             assert!(set_pred_async(e, 1) == 0, "on");
+            // SAFETY: test-only read of a live handle.
+            let left = || unsafe { &(*e).0 }.left_full_chars();
+            assert!(set_left(e, "前文 Joe") == 0 && left() == 3, "premise: a left text to be replaced");
             let mut typed = String::new();
             for k in pred_keys() {
                 typed = send(e, k).1;
             }
             assert!(typed.chars().count() == 2 && pred_pending(e) == 1, "premise: two characters and an owed row");
-            // What the two learning calls do shows on the disk: `clear` deletes the file, `open` makes the folder.
+            // What the two learning calls do shows on the disk: `clear` deletes the file, `open` makes the folder. `left` empties the left text.
             let (folder, file) = (dir.join("learn"), dir.join("learn/learning.tsv"));
             match name {
                 "clear" => std::fs::write(&file, "x").unwrap(),
@@ -4599,8 +4602,10 @@ mod tests {
             assert!(call() == SHANJIE_ERR_INTERNAL, "{name}: the owed row cannot be computed");
             assert!(pred_pending(e) == 0, "{name}: the row is given up");
             assert!(folder.exists() != (name == "open") && file.exists() == (name == "clear"), "{name}: the first call did nothing");
+            assert!(left() == 3, "{name}: nor to the left text");
             assert!(call() == SHANJIE_OK, "{name}: the second call does its work");
             assert!(folder.exists() && !file.exists(), "{name}: the second call did it");
+            assert!(left() == if name == "left" { 0 } else { 3 }, "{name}: the left text");
             let (rc, _, commit) = send(e, key(ENTER, '\0'));
             assert!(rc == 0 && commit == typed, "{name}: Enter still sends what was typed");
             unsafe { shanjie_engine_free(e) };
