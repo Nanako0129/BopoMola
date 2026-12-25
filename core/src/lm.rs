@@ -3254,6 +3254,17 @@ thread_local! {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Columns a cached `Sinit::Lift` decode took from its cache (the `Sinit::Off` decodes are not counted).
+    static LIFT_COLS_REUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_lift_cols_reused_for_test() -> usize {
+    LIFT_COLS_REUSED.with(|c| c.replace(0))
+}
+
+#[cfg(test)]
 pub(crate) fn take_pred_ctx_calls_for_test() -> usize {
     PRED_CTX_CALLS.with(|c| c.replace(0))
 }
@@ -5377,6 +5388,11 @@ impl ZhuyinDecodeCache {
         self.cols.clear();
         self.lookahead.clear();
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cols.is_empty() && self.syls.is_empty()
+    }
 }
 
 /// Lossless composition-cached equivalent of `decode_segment_fuzzy`: reuses DP prefix columns across
@@ -6096,6 +6112,10 @@ fn decode_segment_impl<'a>(
                 cache.after = cur_after.map(str::to_string);
             }
         }
+    }
+    #[cfg(test)]
+    if learn.is_some_and(|l| l.sinit == Sinit::Lift) {
+        LIFT_COLS_REUSED.with(|c| c.set(c.get() + reuse_k));
     }
     enum CandSlot {
         One(usize),
