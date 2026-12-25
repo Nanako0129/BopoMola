@@ -10,6 +10,7 @@ input method client over D-Bus (org.fcitx.Fcitx.InputMethod1.CreateInputContext,
   - the engine killed before a key: the key passes through, fcitx5 lives, typing comes back;
   - LINUX-WAKE-1: the median time from a key to its candidate row is under 20 ms, also after a reconnection (the poll timer alone
     needs at least 30); with the engine gone fcitx5 does not spin on the dead doorbell; reconnections leave no descriptor open;
+  - without a doorbell the median is that of the 30 ms poll timer, under 80 ms (its accuracy is 1 ms, not the event loop's 250);
   - the engine stopped (SIGSTOP): every key returns within 500 ms (+ bus slack) and fcitx5 keeps answering; after SIGCONT
     typing comes back.
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go only to the engine PIDs this test reads from
@@ -27,6 +28,8 @@ FCITX_PID = int(os.environ["FCITX_PID"])
 DATA = os.path.join(os.environ["XDG_DATA_HOME"], "bopomola")
 LEARN_FILE = os.path.join(DATA, "learning", "learning.tsv")
 SETTINGS_CONF = os.path.join(os.environ["XDG_CONFIG_HOME"], "bopomola", "settings.conf")
+# linux/engine/src/bell.rs, development builds: no connection gets a doorbell while this file is there.
+NO_BELL = os.path.join(os.environ["XDG_RUNTIME_DIR"], "bopomola-test-no-bell")
 FCITX_CONF = os.path.join(os.environ["XDG_CONFIG_HOME"], "fcitx5", "conf", "bopomola.conf")
 
 NAME = "org.fcitx.Fcitx5"
@@ -1411,6 +1414,7 @@ def main():
     check("the candidate row comes when its job is done, not at the poll timer", median < 20, repr([round(t, 1) for t in took]))
 
     # The engine killed: the next key passes through and fcitx5 lives; then typing comes back.
+    fds = [fd_count(FCITX_PID)]
     pids = kill_engines()
     # Without an engine found, the kill and stop steps below would pass without touching anything.
     check("engine killed: an engine was found to kill", bool(pids), repr(pids))
@@ -1426,7 +1430,7 @@ def main():
     median, took = row_median(c)
     check("the doorbell of the new connection works too", median < 20, repr([round(t, 1) for t in took]))
     # Four more engines (the addon starts one at most every 10 s): no descriptor is left behind by a reconnection.
-    fds = [fd_count(FCITX_PID)]
+    fds.append(fd_count(FCITX_PID))
     back = []
     for _ in range(4):
         back.append(bool(kill_engines()) and c.wait_ready(30))
@@ -1448,6 +1452,17 @@ def main():
             os.kill(p, signal.SIGCONT)
     c.press("Escape")
     check("engine resumed: typing comes back (after the 10 s breaker)", c.wait_ready(30))
+
+    # An engine that gives no doorbell (an older one, or one that could not attach it): the row comes at the poll timer. Under 20 ms there would
+    # have been a doorbell; at sd-event's default accuracy of 250 ms the median is above 100.
+    with open(NO_BELL, "w"):
+        pass
+    try:
+        check("no doorbell: typing comes back with a new engine", bool(kill_engines()) and c.wait_ready(30))
+        median, took = row_median(c)
+        check("no doorbell: the candidate row comes at the 30 ms poll timer", 20 < median < 80, repr([round(t, 1) for t in took]))
+    finally:
+        os.remove(NO_BELL)
     check("fcitx5 survived everything", os.path.exists(f"/proc/{FCITX_PID}") and alive())
     check("fcitx5/conf/bopomola.conf still does not exist at end of E2E", not os.path.exists(FCITX_CONF), FCITX_CONF)
     for p in engines():
