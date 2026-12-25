@@ -202,7 +202,7 @@ extension Shell {
         changed()
     }
 
-    /// docs/spec/learning.md §10: memory, pending learns and the three files; non-zero opens the failure window.
+    /// docs/spec/learning.md §9.2: memory, pending learns and the four files; non-zero opens the failure window.
     func clearLearning() {
         let code = engine?.learningClear() ?? 4
         guard code != 0 else { return }
