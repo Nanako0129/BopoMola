@@ -1098,7 +1098,9 @@ fn a_correction_from_before_the_list_changed_is_dropped() {
         }),
         ("cleared", &|e, _| e.user_words_clear().unwrap()),
         ("hidden", &|e, _| e.set_learning_read(false)),
-        ("another one added", &|e, _| drop(e.user_word_add(R, "約信"))),
+        ("another one added", &|e, _| {
+            e.user_word_add(R, "約信").unwrap();
+        }),
         ("the file opened again", &|e, d| assert_eq!(e.user_words_open(d), None)),
     ];
     for (what, change) in changes {

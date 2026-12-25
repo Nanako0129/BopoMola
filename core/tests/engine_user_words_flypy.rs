@@ -603,12 +603,21 @@ fn two_words_under_the_same_keys_newest_first() {
 fn a_word_also_learned_takes_the_higher_score() {
     let words = UserWords::parse(format!("{HEADER}\n{R}\t{W}\n").as_bytes()).ok().unwrap();
     let capped = CappedLexicon::new(Arc::new(Lexicon::parse(LEX).unwrap()), "", &no_model(), None).unwrap();
-    for (weight, want) in [(0.4, SCORE), (9.0, -1.2)] {
-        let learner = Learner::from_records(vec![Record { context: NEWWORD.into(), reading: syls(R), word: W.into(), weight, day: DAY }]);
+    // What was learned two weeks ago counts half.
+    for (weight, day, want) in [(0.4, DAY, SCORE), (9.0, DAY, -1.2), (9.0, DAY - 14, -1.0 - 2.0 / 5.5)] {
+        let learner = Learner::from_records(vec![Record { context: NEWWORD.into(), reading: syls(R), word: W.into(), weight, day }]);
         let learn = Learn { learner: &learner, before: "", after: None, today: DAY, eps_global: LEARN_EPS_GLOBAL, sinit: Sinit::Off, user: Some(User { words: &words, score: SCORE }) };
         let nb = decode_segment_toneless(&capped, &segment(&keys(R)), &no_model(), 0.5, "<s>", End::Eos, 64, Some(&learn), true, 0, 0.0, None, true, None).unwrap();
         let own = &nb[0].1[0].0;
         assert!(own.0.as_str() == W && (own.1 - want).abs() < 1e-12, "{}", own.1);
+    }
+    // The window sees the same day: today the word stands below 月心 (-1.9), which it was above when it was learned.
+    let d = dir();
+    fs::write(d.join(LEARNING), format!("{}\n#\tㄩㄝˋ-ㄒㄧㄣ\t{W}\t2\t{}\n", core::learn_store::HEADER, DAY - 14)).unwrap();
+    let mut e = tiny(&format!("{LEX}ㄩㄝˋ-ㄒㄧㄣ 月心 -1.9\nㄩㄝˋ-ㄒㄧㄣ 閱薪 -1.5\n"), &d);
+    e.user_word_add(R, W).unwrap();
+    for text in [&keys(R)[..], &keys(R)[..3]] {
+        assert_eq!(shown(&mut e, "", text).candidates[..3], ["閱薪", "月心", W], "{text}");
     }
     // In the engine it is one entry, listed once, and it is not learned by itself any more: neither used nor given up.
     for (how, word) in [("sent", W), ("another one picked", "月薪")] {
@@ -1060,6 +1069,27 @@ fn completions_offer_user_words() {
     e.set_prediction(true).unwrap();
     let o = shown(&mut e, "", R);
     assert_eq!(o.candidates[..2], [W, "閱心中"], "one that goes on");
+    // While a syllable is not finished, the words that end with it come first, however low they are.
+    let mut e = tiny(&LEX.replace("ㄩㄝ-ㄒㄧㄣˋ 約信 -5.8\n", ""), &dir());
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "閱心中").unwrap();
+    e.set_prediction(true).unwrap();
+    assert_eq!(shown(&mut e, "", &keys(R)[..3]).candidates[..2], ["月薪", "閱心中"]);
+    // The same text can also be put together from what is shown and a word the model knows after it, and score more: what is shown was picked here
+    // before. The user's reading is still the one that counts.
+    let model = model_of(&[(W, "中信")]);
+    for own in [false, true] {
+        let mut e = tiny_with(&format!("{LEX}ㄓㄨㄥ-ㄒㄧㄣˋ 中信 -1.0\n"), model.clone(), &dir());
+        e.user_word_add(R, W).unwrap();
+        if own {
+            e.user_word_add("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ ㄒㄧㄣ", "閱心中信").unwrap();
+        }
+        e.set_prediction(true).unwrap();
+        for word in ["月薪", W, "閱心中信"] {
+            teach(&mut e, "我們", &keys(R), word);
+        }
+        let reading = &e.learner().records().iter().find(|r| r.word == "閱心中信").unwrap().reading;
+        assert_eq!(reading[3], if own { "ㄒㄧㄣ" } else { "ㄒㄧㄣˋ" });
+    }
 }
 
 /// A pick in the context at hand puts the word first among the completions, one that is not the newest too.

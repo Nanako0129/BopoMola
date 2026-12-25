@@ -428,7 +428,9 @@ mod tests {
         let known = || Known { lex: &lex, colloq: false, user: Some(&list) };
         type Way = fn(&mut Lessons, &[String], &str);
         let ways: [(&str, Way); 4] = [
-            ("a pick", |l, r, w| drop(l.teach("我們", r, w, "別的"))),
+            ("a pick", |l, r, w| {
+                l.teach("我們", r, w, "別的");
+            }),
             ("a pick in an English run", |l, r, w| l.teach_en("^en:k", r, w)),
             ("a new word", |l, r, w| l.learn_new(r, w)),
             ("a use of one", |l, r, w| l.use_new(r, w)),
