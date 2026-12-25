@@ -16,12 +16,12 @@
 ### 1.2 `changes` job：要不要跑測試
 
 - 用 `git diff --no-renames --name-only` 列出變動的路徑，交給 `scripts/ci-changes.sh`，按固定順序輸出八個值：`run`（要不要跑測試）、`core`（PR 要不要跑五個 release `core-pr` job、`debug` 的核心／`cli`／rowstats 步驟、`debug-tests`、`windows` 的核心／rowstats 步驟、`windows-tests`、`rowstats`（與 `win` 同開時）及 `swift` 內的 `macOS-only core checks`）、`mac_app`（PR 要不要跑 macOS 的 `swift` 與 `shell`）、`win`（PR 要不要跑 `windows`、`windows-crates` 與 `debug` 內的八個 Windows crate 測試）、`win_msi`（PR 要不要跑 `windows-release-ids` 與 `windows-msi` 兩個架構打包 job）、`linux`（PR 要不要跑 `linux-engine` 與 `linux-settings-old`）、`linux_fcitx5_old`（PR 要不要跑 `linux-fcitx5-old` 兩個舊發行版容器 C++ 編譯檢查）、`python`（PR 要不要跑 `python`）。其餘 job 都 `needs: changes`；不論 PR 還是推到 `main`，`core-pr` 五片皆跑在 `ubuntu-24.04`，全套最多只佔 `swift` 與 `shell` 兩個 `macos-26` runner（並在 `swift` 補跑全部 macOS 專屬核心／CLI 測試）；推到 `main` 時，若只有純文件／網站（`run=false`）或純 `python`／`release.yml` 測試改動（`run=true`、`python=true` 且其餘六個分面旗標皆為 `false`），且前一個 `main` commit 的 `ci.yml` push run 為 `success`，則僅略過或只跑 `changes`＋`python`；其餘推到 `main` 一律將七個分面旗標強制設為 `true` 全跑（發版關卡只看 `main` 的 push run，§5.3）。
-- `changes` 先跑 `scripts/test-ci-changes.sh`（`scripts/ci-changes.sh` 每條規則的案例，含路徑字首的陷阱與空輸入）與 `scripts/test-sparkle-notes.sh`（抽出 `release.yml` 內的 Sparkle 發版說明過濾器，逐一驗證所有 `docs/releases/v[0-9]*.md` 與邊界案例，使只改發版說明的 PR 也能在 `changes` 這一個 job 裡即時把關而不啟動平台建置），任一案例不對就整個 job 失敗；接著才算八個值。腳本沒印出的值當成 `true`（多跑不少跑）。
+- `changes` 先跑 `scripts/test-ci-changes.sh`（`scripts/ci-changes.sh` 每條規則的案例，含路徑字首的陷阱與空輸入）與 `scripts/test-sparkle-notes.sh`（抽出 `release.yml` 內的 Sparkle 發版說明過濾器，逐一驗證所有 `docs/releases/v[0-9]*.md` 與邊界案例，使只改發版說明的 PR 也能在 `changes` 這一個 job 裡即時把關而不啟動平台建置），再跑 `tools/check_doc_facts.py`（README、網站與文件重複寫的版本、記憶體數字與平台，§6；只改文件的 PR 不跑別的 job，所以放在這裡），任一案例不對就整個 job 失敗；接著才算八個值。腳本沒印出的值當成 `true`（多跑不少跑）。
 - 比較範圍：PR 用 merge base（三個點）；推到 main 用兩棵樹直接比（兩個點），所以 force push 掉的 commit 也算。`--no-renames` 是為了不去取檔案內容；改名時舊路徑與新路徑都列出，結果偏向保守（多跑）。
 - checkout 用 `fetch-depth: 0` 加 `filter: blob:none`：要完整歷史，不要檔案內容。
 - `scripts/ci-changes.sh` 的規則（多個檔案變動時各旗標取聯集）：
   - `LICENSES/*` 一律八個全開（`set_all`）：會打包進 macOS App（`scripts/build-app.sh`）與 Windows 安裝程式（`scripts/windows/build-msi.ps1`）；規則排在 `*.md` 前面，所以 `LICENSES/data.md` 也會全跑。
-  - 只有下列路徑時 `run=false`（全部下游建置與平台測試略過，但 `changes` 本身仍會跑 `scripts/test-ci-changes.sh` 與 `scripts/test-sparkle-notes.sh`）：`docs/*`（含 `docs/spec/*` 與 `docs/releases/*`）、`site/*`（含 `site/data/*`）、`scripts/deploy-site.sh`、`*.md`、`eval/bench/results/*`、`eval/bench/kpi/*`。這些沒有任何下游平台建置或測試會讀（`eval/bench/results/` 只有 `tools/bench.py` 讀、`eval/bench/kpi/` 只有 `tools/kpi.py` 讀，CI 不跑它們；`site/data/*` 只有網站頁讀）。
+  - 只有下列路徑時 `run=false`（全部下游建置與平台測試略過，但 `changes` 本身仍會跑 `scripts/test-ci-changes.sh`、`scripts/test-sparkle-notes.sh` 與 `tools/check_doc_facts.py`）：`docs/*`（含 `docs/spec/*` 與 `docs/releases/*`）、`site/*`（含 `site/data/*`）、`scripts/deploy-site.sh`、`*.md`、`eval/bench/results/*`、`eval/bench/kpi/*`。這些沒有任何下游平台建置或測試會讀（`eval/bench/results/` 只有 `tools/bench.py` 讀、`eval/bench/kpi/` 只有 `tools/kpi.py` 讀，CI 不跑它們；`site/data/*` 只有網站頁讀）。
   - `macos/*`：`run=true`、`mac_app=true`。只跑 `swift` 與 `shell`，不跑 Linux、Windows、Python 與 `core` 分片。
   - `linux/fcitx5/*`、`linux/fcitx5-client/include/*`：`run=true`、`linux=true`、`linux_fcitx5_old=true`（`linux/fcitx5/src/bopomola.cpp` 直接 `#include` 該標頭檔）。
   - `linux/*`（不含前兩項）：`run=true`、`linux=true`。只跑 `linux-engine` 與 `linux-settings-old`（`linux-fcitx5-old` 只編 `linux/fcitx5/` C++ 目的檔與 `linux/fcitx5-client/include/` 標頭）。
@@ -304,6 +304,15 @@
 - Sparkle 內嵌發版說明過濾與 appcast 驗證：`scripts/test-sparkle-notes.sh`（CI 的 `changes` job 跑，每個 PR 與 `main` push 皆執行，含只改 `docs/releases/v*.md` 的發版 PR；抽出 `release.yml` 裡 `# sparkle_notes:begin` 至 `# sparkle_notes:end` 逐一驗證 repo 內所有 `docs/releases/v[0-9]*.md` 以及表格／提示框／邊界惡意輸入皆 fail-closed，並抽出 `# appcast_check:begin` 至 `# appcast_check:end` 驗證單一 `<channel>` 直接子節點 `<sparkle:bundleIdentifier>` 的正反案例）。
 - 說明檔關卡：`release.yml` 的 shell 片段沒有單獨的測試；改它時抽出來在本機跑四種情況：檔案不存在（結束碼非 0、訊息含檔名）、只有空白（非 0）、有內容（0）、`workflow_dispatch`（0，不檢查）。
 - `rg -- '--generate-notes' .github` 不得有輸出。
+- 重複寫在很多地方的事實：`tools/check_doc_facts.py`（CI 的 `changes` job 在每個 PR 與 `main` push 都跑；它自己的測試 `tools/test_check_doc_facts.py` 在 `python` job 與 `make test-python`）。每件事只有一個來源，其他地方都和它比：
+  - 目前的版本：`site/index.html` 的 `softwareVersion`，比對首頁、使用說明、五分鐘上手、隱私、授權、怎麼選字、試打頁，以及 `site/engine.js`、`site/home.js` 的提示。正確率那幾處比的是 `site/how.html` 正確率表的版本。
+  - 記憶體：`site/how.html` 的四張實測表與「記憶體組成」表，比對 `README.md`、`README.en.md`、首頁、基準測試頁、`docs/windows/install.md`，以及 `site/how.html` 內文重複的數字、組成圖的文字與 `site/data.css` 的寬度。試打頁的 WASM 用量以 `site/try.html` 為準，比對 `site/home.js`。「約 N MiB」是表中各趟的平均四捨五入。
+  - 平台：`packaging/linux/distros.json` 與 `scripts/build-app.sh` 的 `LSMinimumSystemVersion`，比對 README（含徽章）、首頁、安裝頁、試打頁與 `docs/spec/linux.md`。
+  - `site/updates.html`：行動版與寬螢幕的目錄項目相同、順序相同，而且每個版本條目都在裡面。
+  - 找不到登記過的句子就失敗（改寫句子時一起改工具裡的樣式）；README、`docs/windows/install.md` 與網站的頁面、程式裡多出沒登記的目前版本或 MiB／MB 數字也失敗（新增的地方要登記）。「v1.3.2 起」「在 v1.3.2」「v1.3.1 → v1.3.2」這類歷史敘述與安裝檔大小不算。
+  - 不看的：更新紀錄、路線圖、論文與 Project Key 頁（整頁都是歷史），以及 `docs/spec/linux.md` 以外的規格。
+  - 可以留著舊版號或目前版號、不必跟著更新的：歷史寫法（「v1.3.2 起」）、評測頁量的版本（`MEASURED`）、錄影與示範標的版本（`RECORDED`，逐句列出）；安裝檔、下載與紀錄檔的大小不算記憶體數字。
+  - 測試跑在固定的樣本 `tools/test_check_doc_facts.txt`（工具會看的那些句子，不跟著文件更新）：只改文件的 PR 不跑 `python` job，測試若靠現行文件，會在合併之後才紅。改工具的樣式時，樣本裡的句子一起改。
 - 推 tag 後核對：Release 本文等於說明檔、Latest 標在對的版本；`main` 的 `appcast.xml` 有這一版的項目；`main` 的 `windows-update.txt` 用用戶端的程式驗過、版本是這一版（步驟見 `docs/releases/README.md` 與 `docs/spec/install-and-update.md`）。
 - `feed_body` 片段：`windows/settings/check-feed-body.sh .github/workflows/release.yml` 可在本機跑（`verify-windows-feed` 每次發版與乾跑都跑）。
 - 改動 `ci.yml` 的 job 分工時：每一步都還在某個 job 裡、結束碼 0；每個跑 cargo 的 job 的 log 印出 `rustc 1.99.1`；`grep -rn 'core-debug'` 沒有結果；§2 的 job 表與 `ci.yml` 一致；`scripts/test-ci-shard.sh` 通過。
