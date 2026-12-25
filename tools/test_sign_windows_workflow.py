@@ -1234,6 +1234,122 @@ class TestSignWindowsWorkflowSecurity(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0, f"{case_name} must fail verify")
                 self.assertEqual(t_out.read_text(encoding="ascii"), "", f"{case_name} must leave GITHUB_OUTPUT empty")
 
+    # ---- Publish feeds via stdin (no Linux 128 KiB MAX_ARG_STRLEN E2BIG on large appcast.xml) ----
+    def test_publish_feeds_use_stdin_and_handle_large_payload(self) -> None:
+        pub_steps = self.release["jobs"]["publish"]["steps"]
+        by_name = {s.get("name"): str(s.get("run", "")) for s in pub_steps}
+        appcast_run = by_name["Publish the appcast to main"]
+        winfeed_run = by_name["Publish windows-update.txt to main"]
+        for name, script in (
+            ("Publish the appcast to main", appcast_run),
+            ("Publish windows-update.txt to main", winfeed_run),
+        ):
+            active = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+            self.assertIn("--input -", active, f"{name} must pipe JSON payload via --input -")
+            self.assertNotIn("-f content=", active, f"{name} must not pass base64 content on argv")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            capture_path = tmp_path / "put_payload.json"
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import base64, json, os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "if args[:1] == ['release'] and 'download' in args:\n"
+                "    out = args[args.index('-O') + 1]\n"
+                "    pathlib.Path(out).write_text(os.environ['FAKE_SETUP_SHA256'] + '  setup.exe\\n', encoding='ascii')\n"
+                "    sys.exit(0)\n"
+                "if args[:1] == ['api']:\n"
+                "    if '-X' in args and args[args.index('-X') + 1] == 'PUT':\n"
+                "        assert '--input' in args and args[args.index('--input') + 1] == '-', args\n"
+                "        raw = sys.stdin.read()\n"
+                "        pathlib.Path(os.environ['CAPTURE_PATH']).write_text(raw, encoding='utf-8')\n"
+                "        sys.exit(0)\n"
+                "    endpoint = next((a for a in args if a.startswith('repos/')), '')\n"
+                "    if '/git/blobs/' in endpoint:\n"
+                "        old_manifest = 'format=shanjie-windows-update-v1\\nversion=1.3.1\\n'\n"
+                "        print(base64.b64encode(old_manifest.encode('ascii')).decode('ascii'))\n"
+                "        sys.exit(0)\n"
+                "    if '/contents/' in endpoint:\n"
+                "        mode = os.environ['FAKE_MAIN_MODE']\n"
+                "        if mode == 'absent':\n"
+                "            sys.stderr.write('gh: Not Found (HTTP 404)\\n')\n"
+                "            sys.exit(1)\n"
+                "        print(mode)\n"
+                "        sys.exit(0)\n"
+                "sys.stderr.write(f'unexpected gh call: {args}\\n')\n"
+                "sys.exit(2)\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+
+            # 1. Large (>128 KiB raw, >260 KiB base64) appcast.xml with existing main SHA and absent main.
+            signed_dir = tmp_path / "signed"
+            signed_dir.mkdir()
+            large_appcast = b"<rss>" + (b"A" * 200_000) + b"</rss>\n"
+            (signed_dir / "appcast.xml").write_bytes(large_appcast)
+            for main_mode in ("1111111111111111111111111111111111111111", "absent"):
+                capture_path.unlink(missing_ok=True)
+                env = {
+                    **os.environ,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "RUNNER_TEMP": str(tmp_path),
+                    "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
+                    "GITHUB_REF_NAME": "v1.3.3",
+                    "TAGGED": main_mode,
+                    "FAKE_MAIN_MODE": main_mode,
+                    "CAPTURE_PATH": str(capture_path),
+                }
+                proc = subprocess.run(["bash", "-c", appcast_run], env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, f"appcast ({main_mode}) failed:\n{proc.stdout}\n{proc.stderr}")
+                payload = json.loads(capture_path.read_text(encoding="utf-8"))
+                self.assertEqual(payload["branch"], "main")
+                self.assertEqual(payload["message"], "chore(release): appcast for v1.3.3")
+                self.assertEqual(base64.b64decode(payload["content"]), large_appcast)
+                if main_mode == "absent":
+                    self.assertNotIn("sha", payload)
+                else:
+                    self.assertEqual(payload["sha"], main_mode)
+
+            # 2. windows-update.txt with existing main SHA and absent main.
+            win_dir = tmp_path / "windows-feed"
+            win_dir.mkdir()
+            setup_sha = "a" * 64
+            manifest = (
+                "format=shanjie-windows-update-v1\n"
+                "version=1.3.3\n"
+                f"sha256_x64={setup_sha}\n"
+                "ed25519=AAAA\n"
+            ).encode("ascii")
+            (win_dir / "windows-update.txt").write_bytes(manifest)
+            for main_mode in ("2222222222222222222222222222222222222222", "absent"):
+                capture_path.unlink(missing_ok=True)
+                env = {
+                    **os.environ,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "RUNNER_TEMP": str(tmp_path),
+                    "GITHUB_REPOSITORY": "Nanako0129/BopoMola",
+                    "GITHUB_REF_NAME": "v1.3.3",
+                    "WIN_X64_SETUP": "bopomola-1.3.3-x64-setup.exe",
+                    "TAGGED": main_mode,
+                    "FAKE_MAIN_MODE": main_mode,
+                    "FAKE_SETUP_SHA256": setup_sha,
+                    "CAPTURE_PATH": str(capture_path),
+                }
+                proc = subprocess.run(["bash", "-c", winfeed_run], env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, f"winfeed ({main_mode}) failed:\n{proc.stdout}\n{proc.stderr}")
+                payload = json.loads(capture_path.read_text(encoding="utf-8"))
+                self.assertEqual(payload["branch"], "main")
+                self.assertEqual(payload["message"], "chore(release): windows-update.txt for v1.3.3")
+                self.assertEqual(base64.b64decode(payload["content"]), manifest)
+                if main_mode == "absent":
+                    self.assertNotIn("sha", payload)
+                else:
+                    self.assertEqual(payload["sha"], main_mode)
+
     # ---- Encoding / BOM / LF / ASCII hygiene ----
     def test_file_encoding_and_line_endings(self) -> None:
         for ps1 in (SIGN_PS1_PATH, TEST_SIGN_PS1_PATH):
