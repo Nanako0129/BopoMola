@@ -63,7 +63,7 @@ concurrency:
 # No actions/cache or rust-cache anywhere: a cache a pull request writes could be read back by a tag build (§2.2 item 5).
 jobs:
   matrix:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-matrix', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       cells: ${{ steps.read.outputs.cells }}
@@ -77,7 +77,7 @@ jobs:
   # The data tree is built once (x86_64, Debian 12): different images could build different .sjlx/.sjpi bytes. The same job builds the data
   # .deb; the data .rpm is built from the same tree below.
   data:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-data', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -159,7 +159,7 @@ jobs:
   # The noarch data .rpm from the same tree (x86_64, Fedora 45), with the data-only spec; every Fedora install cell installs this one.
   data-rpm:
     needs: data
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-data-rpm', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -213,7 +213,7 @@ jobs:
   # The arch=('any') data .pkg.tar.zst from the same tree (x86_64, Arch Linux), reused by both Arch x86_64 and aarch64 install cells.
   data-pkg:
     needs: data
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-data-pkg', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -272,7 +272,7 @@ jobs:
         cell: ${{ fromJSON(needs.matrix.outputs.cells) }}
         arch: [x86_64, aarch64]
     name: engine (${{ matrix.cell.distro }}, ${{ matrix.arch }})
-    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ (matrix.arch == 'aarch64' && 'ubuntu-24.04-arm') || ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-engine-{3}-x86_64', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.cell.distro)) || 'ubuntu-24.04') }}
     timeout-minutes: 75
     env:
       DISTRO: ${{ matrix.cell.distro }}
@@ -375,7 +375,7 @@ jobs:
         cell: ${{ fromJSON(needs.matrix.outputs.cells) }}
         arch: [x86_64, aarch64]
     name: install (${{ matrix.cell.distro }}, ${{ matrix.arch }})
-    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ (matrix.arch == 'aarch64' && 'ubuntu-24.04-arm') || ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-install-{3}-x86_64', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.cell.distro)) || 'ubuntu-24.04') }}
     # A cell normally takes 2-4 minutes. On 2026-12-18 aarch64 Fedora cells were cancelled at the old 30-minute limit four times
     # (fedora-44 twice, fedora-45 twice) while dnf was still fetching from metalink-picked mirrors: one fedora-45 run was at package
     # 83 of 311 after a mirror answered HTTP 500, the other printed nothing for 29 minutes after the fedora repo loaded.
@@ -428,7 +428,7 @@ jobs:
   # SHA-256 commitment + version + data-version to release.yml's sign-linux before environment: release approval.
   unsigned-manifest:
     needs: [matrix, data, data-rpm, data-pkg, engine, install]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-unsigned-manifest', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
