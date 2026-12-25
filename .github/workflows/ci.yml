@@ -22,7 +22,8 @@ permissions:
 
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    # The first job of every run: everything else waits for it, so it does not wait for a GitHub-hosted runner either.
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-changes', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # actions: read lets the push case look up the previous main commit's run.
     permissions:
