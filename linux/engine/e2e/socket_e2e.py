@@ -1321,7 +1321,8 @@ def sandbox(e):
         skip("sandbox (a) bwrap /.flatpak-info", "bwrap is not installed")
     # The same without bwrap, which many machines do not let make a user namespace.
     for tag, script, want in [("a root of its own without /.flatpak-info", OTHER_ROOT, "served"),
-                              ("(a) a root of its own with /.flatpak-info", OTHER_ROOT.replace("exec chroot", ": > /mnt/.flatpak-info; exec chroot"), "closed")]:
+                              ("(a) a root of its own with /.flatpak-info", OTHER_ROOT.replace("exec chroot", ": > /mnt/.flatpak-info; exec chroot"), "closed"),
+                              ("(a) a root of its own whose /.flatpak-info is a link to nothing", OTHER_ROOT.replace("exec chroot", "ln -s /none /mnt/.flatpak-info; exec chroot"), "closed")]:
         prefix = ["sudo", "-n", "unshare", "--mount", "sh", "-c", script, "sh", f"{os.getuid()}:{os.getgid()}"]
         if not shutil.which("sudo") or subprocess.run(prefix + ["true"], capture_output=True).returncode != 0:
             skip(f"sandbox {tag}", "no passwordless sudo to make a root folder")
