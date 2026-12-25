@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "repository": "Nanako0129/BopoMola",
+  "workflow": ".github/workflows/linux-packages.yml",
+  "runner_var": "LINUX_DOCKER_TRUSTED_RUNNER",
+  "fallback_runs_on": "ubuntu-24.04",
+  "allowed_events": [
+    "pull_request"
+  ],
+  "excluded_jobs": [
+    "repo-smoke"
+  ],
+  "excluded_arches": [
+    "aarch64"
+  ],
+  "pickup_seconds": 180,
+  "trust_boundary_predicate": {
+    "allowed_pull_request": {
+      "event_name": "pull_request",
+      "repository": "Nanako0129/BopoMola",
+      "head_repo_full_name": "Nanako0129/BopoMola",
+      "head_repo_fork": false
+    },
+    "single_leg_runs_on_pattern": "${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-<slug>', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}",
+    "matrix_runs_on_pattern": "${{ (matrix.arch == 'aarch64' && 'ubuntu-24.04-arm') || ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_DOCKER_TRUSTED_RUNNER && format('{0}-{1}-{2}-<kind>-{3}-x86_64', vars.LINUX_DOCKER_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.cell.distro)) || 'ubuntu-24.04') }}"
+  },
+  "jobs": [
+    {
+      "job_name": "matrix",
+      "github_job_id": "matrix",
+      "label_slug": "matrix",
+      "matrix_shard": null,
+      "distro_template": null,
+      "cpus": 2,
+      "memory_mb": 4096,
+      "work_quota_mb": 8192,
+      "timeout_s": 900
+    },
+    {
+      "job_name": "data",
+      "github_job_id": "data",
+      "label_slug": "data",
+      "matrix_shard": null,
+      "distro_template": "debian-12",
+      "cpus": 4,
+      "memory_mb": 8192,
+      "work_quota_mb": 28672,
+      "timeout_s": 3900
+    },
+    {
+      "job_name": "data-rpm",
+      "github_job_id": "data-rpm",
+      "label_slug": "data-rpm",
+      "matrix_shard": null,
+      "distro_template": "fedora-45",
+      "cpus": 4,
+      "memory_mb": 8192,
+      "work_quota_mb": 28672,
+      "timeout_s": 2100
+    },
+    {
+      "job_name": "data-pkg",
+      "github_job_id": "data-pkg",
+      "label_slug": "data-pkg",
+      "matrix_shard": null,
+      "distro_template": "archlinux",
+      "cpus": 4,
+      "memory_mb": 8192,
+      "work_quota_mb": 28672,
+      "timeout_s": 2100
+    },
+    {
+      "job_name": "unsigned-manifest",
+      "github_job_id": "unsigned-manifest",
+      "label_slug": "unsigned-manifest",
+      "matrix_shard": null,
+      "distro_template": null,
+      "cpus": 2,
+      "memory_mb": 4096,
+      "work_quota_mb": 8192,
+      "timeout_s": 1200
+    },
+    {
+      "job_name": "engine (ubuntu-22.04, x86_64)",
+      "github_job_id": "engine",
+      "label_slug": "engine-ubuntu-22.04-x86_64",
+      "matrix_shard": "ubuntu-22.04-x86_64",
+      "distro_template": "ubuntu-22.04",
+      "cpus": 6,
+      "memory_mb": 10240,
+      "work_quota_mb": 28672,
+      "timeout_s": 4800
+    },
+    {
+      "job_name": "engine (ubuntu-24.04, x86_64)",
+      "github_job_id": "engine",
+      "label_slug": "engine-ubuntu-24.04-x86_64",
+      "matrix_shard": "ubuntu-24.04-x86_64",
+      "distro_template": "ubuntu-24.04",
+      "cpus": 6,
+      "memory_mb": 10240,
+      "work_quota_mb": 28672,
+      "timeout_s": 4800
+    },
+    {
+      "job_name": "engine (ubuntu-26.04, x86_64)",
+      "github_job_id": "engine",
+      "label_slug": "engine-ubuntu-26.04-x86_64",
+      "matrix_shard": "ubuntu-26.04-x86_64",
+      "distro_template": "ubuntu-26.04",
+      "cpus": 6,
+      "memory_mb": 10240,
+      "work_quota_mb": 28672,
+      "timeout_s": 4800
+    },
+    {
+      "job_name": "engine (debian-12, x86_64)",
+      "github_job_id": "engine",
+      "label_slug": "engine-debian-12-x86_64",
+      "matrix_shard": "debian-12-x86_64",
+      "distro_template": "debian-12",
+      "cpus": 6,
+      "memory_mb": 10240,
+      "work_quota_mb": 28672,
+      "timeout_s": 4800
+    },
+    {
+      "job_name": "engine (debian-13, x86_64)",
+      "github_job_id": "engine",
+      "label_slug": "engine-debian-13-x86_64",
+      "matrix_shard": "debian-13-x86_64",
+      "distro_template": "debian-13",
+      "cpus": 6,
+      "memory_mb": 10240,
+      "work_quota_mb": 28672,
+      "timeout_s": 4800
+    },
+    {
+      "job_name": "engine (fedora-44, x86_64)",
+      "github_job_id": "engine",
+      "label_slug": "engine-fedora-44-x86_64",
+      "matrix_shard": "fedora-44-x86_64",
+      "distro_template": "fedora-44",
+      "cpus": 6,
+      "memory_mb": 10240,
+      "work_quota_mb": 28672,
+      "timeout_s": 4800
+    },
+    {
+      "job_name": "engine (fedora-45, x86_64)",
+      "github_job_id": "engine",
+      "label_slug": "engine-fedora-45-x86_64",
+      "matrix_shard": "fedora-45-x86_64",
+      "distro_template": "fedora-45",
+      "cpus": 6,
+      "memory_mb": 10240,
+      "work_quota_mb": 28672,
+      "timeout_s": 4800
+    },
+    {
+      "job_name": "engine (archlinux, x86_64)",
+      "github_job_id": "engine",
+      "label_slug": "engine-archlinux-x86_64",
+      "matrix_shard": "archlinux-x86_64",
+      "distro_template": "archlinux",
+      "cpus": 6,
+      "memory_mb": 10240,
+      "work_quota_mb": 28672,
+      "timeout_s": 4800
+    },
+    {
+      "job_name": "install (ubuntu-22.04, x86_64)",
+      "github_job_id": "install",
+      "label_slug": "install-ubuntu-22.04-x86_64",
+      "matrix_shard": "ubuntu-22.04-x86_64",
+      "distro_template": "ubuntu-22.04",
+      "cpus": 4,
+      "memory_mb": 6144,
+      "work_quota_mb": 16384,
+      "timeout_s": 3000
+    },
+    {
+      "job_name": "install (ubuntu-24.04, x86_64)",
+      "github_job_id": "install",
+      "label_slug": "install-ubuntu-24.04-x86_64",
+      "matrix_shard": "ubuntu-24.04-x86_64",
+      "distro_template": "ubuntu-24.04",
+      "cpus": 4,
+      "memory_mb": 6144,
+      "work_quota_mb": 16384,
+      "timeout_s": 3000
+    },
+    {
+      "job_name": "install (ubuntu-26.04, x86_64)",
+      "github_job_id": "install",
+      "label_slug": "install-ubuntu-26.04-x86_64",
+      "matrix_shard": "ubuntu-26.04-x86_64",
+      "distro_template": "ubuntu-26.04",
+      "cpus": 4,
+      "memory_mb": 6144,
+      "work_quota_mb": 16384,
+      "timeout_s": 3000
+    },
+    {
+      "job_name": "install (debian-12, x86_64)",
+      "github_job_id": "install",
+      "label_slug": "install-debian-12-x86_64",
+      "matrix_shard": "debian-12-x86_64",
+      "distro_template": "debian-12",
+      "cpus": 4,
+      "memory_mb": 6144,
+      "work_quota_mb": 16384,
+      "timeout_s": 3000
+    },
+    {
+      "job_name": "install (debian-13, x86_64)",
+      "github_job_id": "install",
+      "label_slug": "install-debian-13-x86_64",
+      "matrix_shard": "debian-13-x86_64",
+      "distro_template": "debian-13",
+      "cpus": 4,
+      "memory_mb": 6144,
+      "work_quota_mb": 16384,
+      "timeout_s": 3000
+    },
+    {
+      "job_name": "install (fedora-44, x86_64)",
+      "github_job_id": "install",
+      "label_slug": "install-fedora-44-x86_64",
+      "matrix_shard": "fedora-44-x86_64",
+      "distro_template": "fedora-44",
+      "cpus": 4,
+      "memory_mb": 6144,
+      "work_quota_mb": 16384,
+      "timeout_s": 3000
+    },
+    {
+      "job_name": "install (fedora-45, x86_64)",
+      "github_job_id": "install",
+      "label_slug": "install-fedora-45-x86_64",
+      "matrix_shard": "fedora-45-x86_64",
+      "distro_template": "fedora-45",
+      "cpus": 4,
+      "memory_mb": 6144,
+      "work_quota_mb": 16384,
+      "timeout_s": 3000
+    },
+    {
+      "job_name": "install (archlinux, x86_64)",
+      "github_job_id": "install",
+      "label_slug": "install-archlinux-x86_64",
+      "matrix_shard": "archlinux-x86_64",
+      "distro_template": "archlinux",
+      "cpus": 4,
+      "memory_mb": 6144,
+      "work_quota_mb": 16384,
+      "timeout_s": 3000
+    }
+  ]
+}
