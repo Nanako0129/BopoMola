@@ -919,6 +919,9 @@ fn calls() -> Vec<(&'static str, Call)> {
         shanjie_engine_set_shuangpin_custom(SCHEME.as_ptr(), SCHEME.len()),
         shanjie_engine_set_layout(1),
         shanjie_engine_set_ctrl_punct(1),
+        shanjie_engine_set_shift_punct(1),
+        shanjie_engine_set_backtick_key(1),
+        shanjie_engine_set_shift_letter(1),
         shanjie_engine_set_symbol_menu(1),
         shanjie_engine_set_space_behavior(1),
         shanjie_engine_set_key_scheme(0),
@@ -935,6 +938,7 @@ fn calls() -> Vec<(&'static str, Call)> {
         shanjie_engine_set_english(0),
         shanjie_engine_set_english_overwrite(1),
         shanjie_engine_set_english_raw_preedit(1),
+        shanjie_engine_set_english_lower_first(1),
         shanjie_engine_set_fuzzy(1),
         shanjie_engine_set_tone3(1),
         shanjie_engine_set_english_key_order(1),
@@ -993,7 +997,8 @@ fn every_c_function_closes_its_call() {
         ("unfinished symbols", |e| unsafe { all(e, &[symbol('ㄇ'), symbol('ㄧ')]) }),
         ("one unit", |e| unsafe { all(e, &keys_of("ㄇㄧㄥˊ")) }),
         ("an English run", |e| unsafe { all(e, &[Key::ch('a', MOD_SHIFT)]) }),
-        // Two states a setting ends: an abbreviation goes with the setting that reads it, a waiting backtick with the key scheme or the ASCII state.
+        // Two states a setting ends: an abbreviation goes with the setting that reads it, a waiting backtick with the key scheme, the backtick key or
+        // the ASCII state.
         ("two initials, abbreviations on", |e| unsafe {
             set(e, shanjie_engine_set_abbreviation, 1);
             all(e, &[symbol('ㄇ'), symbol('ㄊ')]);
@@ -1064,8 +1069,8 @@ fn every_c_function_closes_its_call() {
             }
         }
     }
-    let settings = ["shanjie_engine_set_abbreviation", "shanjie_engine_set_prediction", "shanjie_engine_set_key_scheme", "shanjie_engine_set_ascii"];
-    for name in ["shanjie_engine_key", "shanjie_engine_insert_symbol", "shanjie_engine_reset"].into_iter().chain(settings) {
+    let settings = ["abbreviation", "prediction", "key_scheme", "ascii", "backtick_key"].map(|s| format!("shanjie_engine_set_{s}"));
+    for name in ["shanjie_engine_key", "shanjie_engine_insert_symbol", "shanjie_engine_reset"].into_iter().chain(settings.iter().map(String::as_str)) {
         assert!(closed.contains(name), "premise: {name} closed a composition");
     }
     for name in ["shanjie_engine_key", "shanjie_engine_pred_apply"] {
