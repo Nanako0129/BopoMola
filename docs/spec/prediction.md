@@ -252,7 +252,7 @@ App 提供開關，預設關：`Shell(showsAbbreviation: Shell.shipsAbbreviation
   - 上限：一種切法的單位數不超過 `ABBR_MAX_UNITS`，前面已有的完整音節數加單位數不超過 `MAX_SYLLABLES`。R3 的過濾與單位數上限都在截到 `ABBR_MAX_CUTS`（64）種之前做，最後取前 64 種（撞到 64 種上限＝過濾後還有第 65 種切法）。
 - 查詢與混排：每種切法各自的單位序列（起點後的完整音節＋那種切法的單位），模式照單位數（一個單位的切法用現有的多個起點與 P 模式；兩個以上單位只查游標、用 PA 模式）；`PREDICT_MAX`／`PREDICT_SCAN` 的上限、候選字數上限（開著時照那一種切法的單位數）、學習的權重與 gate（`reading_matches_in`）都用那一種切法自己的單位與模式。混排只取代游標那一步的候選（`cursor_items`）：各切法的候選合成一張清單，同一個詞只留最好的一筆（先比是否後繼詞，再比分數），照 `tiered` 的順序排，之後的排序與去重步驟不變。數字脈絡與英文的分支照舊用組字器的單位（能接就接的那一種切法）。只有一種切法時，預測列逐項和單一切法相同。縮寫選取與前綴補完的選取同樣被學習，從另一種切法出來時照樣有學習權重。
 - 關掉縮寫，或關掉預測列，而當時有兩個以上單位：清掉全部單位並回傳清掉後的狀態；只有一個單位時不動。打開縮寫不改任何已有狀態；同時結束進行中的英文段（見 `docs/spec/english-mixed.md`）。
-- 殼：存在 UserDefaults 鍵 `abbreviation`，預設關；`Shell.build()` 每建一個引擎就送一次設定（換排列、開關詞包都會重建引擎，新引擎的預設是 0）。選單項目「可省略韻母」緊接在「即時預測」之後，預測列關閉或排列為雙拼時反灰（仍顯示勾選狀態）。
+- 殼：存在 UserDefaults 鍵 `abbreviation`，預設關；`Shell.build()` 每建一個引擎就送一次設定（例如開關詞包會重建引擎，新引擎的預設是 0；`shanjie_engine_set_layout` 換排列時設定留在引擎裡）。選單項目「可省略韻母」緊接在「即時預測」之後，預測列關閉或排列為雙拼時反灰（仍顯示勾選狀態）。
 - 打開縮寫時瀏覽器第一個音節的隱藏規則不生效（見 §9），因為「ㄋㄔ」是兩個未完成單位，只能靠預測列解決。
 
 ### 6.1 縮寫的離線量測 `shanjie-eval --abbr`
@@ -343,7 +343,7 @@ Google 文件使用 EditContext，回給輸入法的組字範圍是 `{1, n}`（�
 
 - 設定視窗「選字」區，「即時預測」下面：開關「在瀏覽器裡，第一個字不顯示預測」，下面一行說明（給 Chrome 156 以前或同代 Chromium 瀏覽器的 Google 文件用、打開會擋掉第一個字的預測列、Chrome 157 起不需要）；「即時預測」關閉或排列為雙拼／漢語拼音時反灰，設定值保留（見 §9.2）；選單不加。
 - 存在 `PredictionStore` 的 `browserFirstSyllable`（UserDefaults 鍵 `browserFirstSyllable`），沒存過算關；存過的（在設定裡改過，不論開或關）照存的值。
-- 判斷放在 `Session.apply(_:)`（`hidesFirstSyllableRow`），所以每一種輸出都照同一條：按鍵、點選、重排工作、各個設定的快照、activate。bundle 不另外讀：Session 記住最近一次既有讀取的值（`send` 每鍵讀的那一次，以及 `applyProfile(bundle:)` 收到的那一次），不新增 `bundleIdentifier` 讀取。
+- 判斷放在 `Session.apply(_:)`（`hidesFirstSyllableRow`），所以每一種輸出都照同一條：按鍵、點選、重排工作、各個設定的快照、activate。bundle 不另外讀：Session 記住最近一次既有讀取的值（`applyProfile(bundle:)` 收到的那一次，以及按鍵需要再讀時的那一次，`docs/spec/macos-shell.md` §2.2），不新增 `bundleIdentifier` 讀取。
 
 - **Linux 支援**：`bopomola-settings` 於「選字 → 選字」提供同一個開關（`BrowserFirstSyllable`，存進 `settings.conf`）；執行期僅在 fcitx5 入口（`linux/fcitx5-client/src/addon.rs`）透過 `is_browser_program`（比對 Linux 瀏覽器執行檔名與 Flatpak／Wayland 反向網域 ID，歸納為 1-bit `is_browser`）搭配共用的 `poll::hides_first_syllable_row` 生效。IBus 入口因不辨識 App（`FOCUS_ID = false`），不套用此隱藏規則（設定頁 `ⓘ` 與 `docs/spec/linux.md` §7.7、§10.2 均明示）。
 
@@ -357,7 +357,7 @@ Google 文件使用 EditContext，回給輸入法的組字範圍是 `{1, n}`（�
 - `testNeverChosenShowsTheRowInABrowser`：沒存過時，清單內的瀏覽器每一鍵都顯示預測列。
 - `testTabAndDownStillShow`：Tab 與 ↓ 照常顯示。
 - `testSingleSyllable`：判斷函式。
-- `testOneBundleReadPerKey`：清單內外每鍵 `bundleReads` 增量都是 1。
+- `testNoBundleReadPerKeyAfterActivate`：清單內外，啟用後每鍵 `bundleReads` 增量都是 0。
 - `testTheSwitchIsStored`：預設關；打開後存成 true、重建 Shell 仍是開；再關掉存成 false。
 - `testANonKeyOutputFollowsTheRule`：非按鍵的輸出（設定快照）也套用同一條。
 - `testAbbreviationOnKeepsTheRow`：縮寫開時預測列不隱藏。

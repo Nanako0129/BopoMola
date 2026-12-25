@@ -600,6 +600,24 @@ fn k18_down_opens_with_the_shown_item_first() {
     assert_eq!((o.active_span_utf16_start, o.active_span_utf16_len), (1, 1));
 }
 
+/// Issue #552: with the caret inside the composition, the closed state marks the word left of it and the window lists the one right of it.
+/// The keystroke that opens the window changes nothing but `active_span`, so a shell must not take equal text and caret for "nothing to draw".
+#[test]
+fn opening_the_window_moves_the_active_span_to_what_the_window_lists() {
+    let mut e = eng(3, Some(1));
+    typ(&mut e, "ji3su3");
+    let closed = kk(&mut e, KeyKind::Left);
+    assert_eq!((closed.cursor_utf16, closed.selected), (1, None));
+    assert_eq!((closed.active_span_utf16_start, closed.active_span_utf16_len), (0, 1));
+    let open = kk(&mut e, KeyKind::Down);
+    assert_eq!(open.candidates, list_of(&lex(3)), "the window lists the unit right of the caret");
+    assert_eq!((open.active_span_utf16_start, open.active_span_utf16_len), (1, 1));
+    assert!(open.preedit == closed.preedit && open.cursor_utf16 == closed.cursor_utf16);
+    let back = kk(&mut e, KeyKind::Esc);
+    assert_eq!((back.active_span_utf16_start, back.active_span_utf16_len), (0, 1));
+    assert!(back.preedit == closed.preedit && back.cursor_utf16 == closed.cursor_utf16);
+}
+
 #[test]
 fn k19_shift_enter_in_a_composition() {
     for scheme in SCHEMES {
@@ -2738,6 +2756,64 @@ fn s1_full_width_idle_ascii_direct_commit_empty_preedit() {
             let ctrl_caps = k(&mut e, Key::ch('a', MOD_CONTROL | MOD_CAPSLOCK));
             assert!(!ctrl_caps.handled && ctrl_caps.commit.is_empty());
         }
+    }
+}
+
+/// `set_full_width_keys(false)`: the shell cannot show the full-width state, so `Shift+Space` is a space again and `CapsLock` keys pass through.
+#[test]
+fn s1_without_the_full_width_keys_shift_space_types_a_space() {
+    let shift_space = || with_mod(KeyKind::Space, MOD_SHIFT);
+    for layout in [Layout::Standard, Layout::Eten, Layout::Flypy, Layout::Pinyin] {
+        let word = ["su3", "ne3", "nihk", "nihao"][layout as usize];
+        let mut e = Engine::with_lexicon(lex(30), layout);
+        e.set_candidate_vertical(true).unwrap();
+        e.set_key_scheme(1).unwrap();
+        assert!(e.set_full_width_keys(false).unwrap().commit.is_empty());
+        let zhuyin = matches!(layout, Layout::Standard | Layout::Eten);
+
+        // Nothing typed: the app gets it, in the ASCII state too, and the state stays half-width.
+        for ascii in [false, true] {
+            e.set_ascii(ascii).unwrap();
+            let o = k(&mut e, shift_space());
+            assert!(!o.handled && o.commit.is_empty() && o.preedit.is_empty() && !e.full_width(), "layout {} idle", layout as u8);
+        }
+        e.set_ascii(false).unwrap();
+        if !zhuyin {
+            continue;
+        }
+
+        // In a composition a space goes in and nothing is sent, also when a plain Space would commit.
+        for behavior in 0..=2 {
+            e.set_space_behavior(behavior).unwrap();
+            let before = typ(&mut e, word).preedit;
+            let o = k(&mut e, shift_space());
+            assert!(o.handled && o.commit.is_empty() && o.preedit == format!("{before} ") && !e.full_width(), "layout {} behavior {behavior}", layout as u8);
+            e.reset(ResetMode::Discard);
+        }
+        e.set_space_behavior(0).unwrap();
+
+        // In a window it does what Space does.
+        let mut next = Vec::new();
+        for m in [0, MOD_SHIFT] {
+            typ(&mut e, word);
+            let w = kk(&mut e, KeyKind::Down);
+            assert!(w.selected == Some(0));
+            next.push(k(&mut e, with_mod(KeyKind::Space, m)));
+            e.reset(ResetMode::Discard);
+        }
+        assert!(next[0] == next[1], "Shift+Space in a window is Space");
+
+        // CapsLock+Shift+letter goes to the app whatever is open; the composition stays.
+        for keys in 1..=word.len() {
+            let before = typ(&mut e, &word[..keys]).preedit;
+            let o = k(&mut e, Key::ch('a', MOD_SHIFT | MOD_CAPSLOCK));
+            assert!(!o.handled && o.commit.is_empty() && o.preedit == before);
+            e.reset(ResetMode::Discard);
+        }
+
+        // Back on, the two keys are back.
+        e.set_full_width_keys(true).unwrap();
+        assert!(k(&mut e, shift_space()).handled && e.full_width());
     }
 }
 

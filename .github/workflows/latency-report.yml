@@ -1,0 +1,85 @@
+name: Latency report
+
+# Every pull request that touches the core, the CLI or the data: the per-key latency of its head against its merge base, with and without the
+# prediction row, on one Linux runner (docs/spec/release-and-ci.md §9; scripts/ci/latency_pairs.py says how it is measured and read).
+# Report only: a slower head gets a warning and a table, never a red check. A red check means it could not be measured.
+on:
+  pull_request:
+    paths:
+      - "core/**"
+      - "cli/**"
+      - "data/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "scripts/ci/latency_pairs.py"
+      - ".github/workflows/latency-report.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: latency-report-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_REF_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      # The pull request's own commit, not GitHub's merge of it into the base branch: the base arm below is the merge base.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+
+      - run: python3 head/scripts/ci/latency_pairs.py --self-test
+
+      - name: The merge base as a second tree
+        run: |
+          set -euo pipefail
+          [ "$(git -C head rev-parse HEAD)" = "$HEAD_SHA" ]
+          base=$(git -C head merge-base "$BASE_REF_SHA" "$HEAD_SHA")
+          git -C head worktree add --detach "$GITHUB_WORKSPACE/base" "$base"
+          echo "base $base, head $HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          nproc
+          grep -m1 "model name" /proc/cpuinfo
+
+      # The toolchain of ci.yml's core jobs, one for both trees.
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: 1.99.1
+
+      # The only step with a token (read-only): each tree's own model list.
+      - name: Models of both trees
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base/scripts/fetch-models.sh
+          head/scripts/fetch-models.sh
+
+      - name: Build both trees
+        run: |
+          set -euo pipefail
+          for t in base head; do (cd "$t" && cargo build --release --locked -p cli --bin shanjie-eval --bin shanjie-replay); done
+
+      - name: Measure
+        run: |
+          set -euo pipefail
+          python3 head/scripts/ci/latency_pairs.py --base base --head head --out latency-report \
+            --rows user-typing=head/eval/dev/user-typing.txt --rows user-reported=head/eval/dev/user-reported.txt
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: latency-report
+          path: latency-report
+          if-no-files-found: warn

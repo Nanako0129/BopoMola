@@ -148,9 +148,9 @@ final class RerankTests: XCTestCase {
         XCTAssertEqual(s.c.client.calls.last, .mark(RerankRow.reranked, cursor: RerankRow.reranked.count - 1, underlined: true), "applied after a cursor move")
     }
 
-    /// Completion after another session took the composition, or after the engine was rebuilt: not applied, and the next job
+    /// Completion after another session took the composition, after the layout changed, or after the engine was rebuilt: not applied, and the next job
     /// still goes to the runner (the running flag is cleared on every way out).
-    func testSessionChangeOrRebuildBeforeCompletionIsNotAppliedAndTheQueueGoesOn() {
+    func testSessionLayoutOrEngineChangeBeforeCompletionIsNotAppliedAndTheQueueGoesOn() {
         let r = rig()
         r.c.type(RerankRow.standardKeys)
         r.runner.complete()  // the last key's job is running now
@@ -170,20 +170,35 @@ final class RerankTests: XCTestCase {
         let s = rig()
         s.c.type(RerankRow.standardKeys)
         s.runner.complete()
-        weak var old = s.shell.engine
-        s.c.session.selectLayout(.eten)  // commits and rebuilds
-        XCTAssertNil(old, "a held job keeps no engine alive: never two engines")
+        s.c.session.selectLayout(.eten)  // commits and switches the engine
         XCTAssertEqual(s.c.client.text, RerankRow.ngram)
-        // The same words in the new engine, without the committed sentence as left context (it changes the small model's choice).
+        // The same words in the new layout, without the committed sentence as left context (it changes the small model's choice).
         s.c.client.selectedOverride = NSRange(location: NSNotFound, length: 0)
         s.c.type(RerankRow.etenKeys)
         XCTAssertEqual(s.c.client.marked, RerankRow.ngram)
         let calls = s.c.client.calls.count
-        s.runner.complete()  // the old engine's job
-        XCTAssertEqual(s.c.client.calls.count, calls, "a job of the old engine is not applied")
-        XCTAssertEqual(s.runner.held.count, 1, "the new engine's latest job runs next")
+        s.runner.complete()  // the job of the old layout
+        XCTAssertEqual(s.c.client.calls.count, calls, "a job of the old layout is not applied")
+        XCTAssertEqual(s.runner.held.count, 1, "the new layout's latest job runs next")
         s.runner.complete()
-        XCTAssertEqual(s.c.client.marked, RerankRow.reranked, "the rebuilt engine reranks too")
+        XCTAssertEqual(s.c.client.marked, RerankRow.reranked, "the switched engine reranks too")
+
+        let t = rig()
+        t.c.type(RerankRow.standardKeys)
+        t.runner.complete()
+        t.c.press(Keys.enter)
+        weak var old = t.shell.engine
+        t.shell.setAcgPack(!t.shell.acgPackOn)  // a new engine
+        XCTAssertNil(old, "a held job keeps no engine alive: never two engines")
+        t.c.client.selectedOverride = NSRange(location: NSNotFound, length: 0)
+        t.c.type(RerankRow.standardKeys)
+        XCTAssertEqual(t.c.client.marked, RerankRow.ngram)
+        let before = t.c.client.calls.count
+        t.runner.complete()  // the old engine's job
+        XCTAssertEqual(t.c.client.calls.count, before, "a job of the old engine is not applied")
+        XCTAssertEqual(t.runner.held.count, 1, "the new engine's latest job runs next")
+        t.runner.complete()
+        XCTAssertEqual(t.c.client.marked, RerankRow.reranked, "the rebuilt engine reranks too")
     }
 
     /// Rerank on together with profile-choice. The first held job is stale anyway (later keys re-decoded), so the test completes
@@ -277,7 +292,7 @@ final class RerankTests: XCTestCase {
 
     // MARK: exactly one free per job
 
-    /// Every job taken is freed exactly once, on each path: replaced while waiting, the engine rebuilt, the switch turned off,
+    /// Every job taken is freed exactly once, on each path: replaced while waiting, the layout changed, the switch turned off,
     /// stale, run's 4, applied normally; and the shell going away frees what it still held.
     func testEveryJobIsFreedExactlyOnce() {
         let frees = FreeCounter()
@@ -312,11 +327,11 @@ final class RerankTests: XCTestCase {
             c.press(Keys.esc)
             runner.drain()
 
-            // engine rebuild while one waits
+            // the layout changes while one waits
             c.type(RerankRow.standardKeys)
             let waitingRebuild = frees.freed
             c.session.selectLayout(.eten)
-            XCTAssertEqual(frees.freed, waitingRebuild + 1, "the waiting job is dropped with the engine")
+            XCTAssertEqual(frees.freed, waitingRebuild + 1, "the waiting job is dropped with the composition")
             runner.complete()
             XCTAssertEqual(frees.freed, shell.rerankTaken)
 
@@ -361,8 +376,9 @@ final class RerankTests: XCTestCase {
         XCTAssertNil(store.rerank, "building the engine chose nothing")
         // The call itself, not only its effect: the core's own default is off, so the shell must send true on every build.
         XCTAssertEqual(r.shell.rerankSent, [true], "the first build sent setRerank(true)")
-        r.c.session.perform(.layout(.eten))  // a rebuild
-        r.c.session.perform(.layout(.standard))
+        r.c.press(Keys.enter)
+        r.shell.setAcgPack(!r.shell.acgPackOn)  // a rebuild
+        r.shell.setAcgPack(!r.shell.acgPackOn)
         XCTAssertEqual(r.shell.rerankSent, [true, true, true], "every rebuild sends setRerank(true) again")
     }
 
@@ -383,7 +399,7 @@ final class RerankTests: XCTestCase {
     }
 
     /// docs/spec/semantic-rerank.md §8.2: 語意校正 follows 即時預測, 可省略韻母 and 中英混打（實驗）; a stored on makes jobs, off shows the n-gram result at once and
-    /// makes no job, also after the two rebuilds (layout, word pack); a new shell with the stored off makes none either.
+    /// makes no job, also after a layout change and a word pack rebuild; a new shell with the stored off makes none either.
     func testSwitchStoresAndSurvivesRebuildsAndRestart() {
         let store = MemoryRerankStore(true)
         let r = rig(store: store)
@@ -406,7 +422,7 @@ final class RerankTests: XCTestCase {
         r.c.press(Keys.esc)
         r.c.session.perform(.layout(.eten))
         r.c.type(RerankRow.etenKeys)
-        XCTAssertEqual(r.runner.received, received, "the engine rebuilt by a layout switch got the setting")
+        XCTAssertEqual(r.runner.received, received, "the engine keeps the setting through a layout change")
         r.c.press(Keys.esc)
         r.c.session.perform(.layout(.standard))
         r.c.session.perform(.toggleAcgPack)
@@ -609,7 +625,7 @@ final class RerankTests: XCTestCase {
         XCTAssertEqual(RerankLevel.allCases.map(\.code), [0, 1, 2])
     }
 
-    /// every rebuilt engine (layout switch, word pack switch) gets the stored level again.
+    /// every rebuilt engine (word pack switch) gets the stored level again; a layout change keeps the engine and sends nothing.
     func testRebuildsResendTheLevel() throws {
         let (_, v3) = try versionedResources()
         let r = rig(store: MemoryRerankStore(true, level: "aggressive"), resources: v3)
@@ -617,7 +633,7 @@ final class RerankTests: XCTestCase {
         r.c.session.perform(.layout(.eten))
         r.c.session.perform(.layout(.standard))
         r.c.session.perform(.toggleAcgPack)
-        XCTAssertEqual(r.shell.rerankLevelSent, [2, 2, 2, 2], "two layout rebuilds and a word pack rebuild")
+        XCTAssertEqual(r.shell.rerankLevelSent, [2, 2], "one word pack rebuild")
         XCTAssertEqual(r.shell.rerankLevels, 7, "the rebuilt engine has the model and its levels")
     }
 

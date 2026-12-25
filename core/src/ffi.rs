@@ -216,6 +216,11 @@ unsafe fn emit_open(o: Output, out: *mut *mut ShanjieOutput) -> i32 {
     }
 }
 
+/// The keyboard layout of a code of `shanjie.h`; `None` out of range.
+fn layout_of(code: u32) -> Option<Layout> {
+    [Layout::Standard, Layout::Eten, Layout::Flypy, Layout::Pinyin].get(code as usize).copied()
+}
+
 /// docs/spec/c-abi.md §1: after code 4 the engine is reset (discard). A panic inside the reset itself is swallowed.
 ///
 /// # Safety
@@ -264,12 +269,8 @@ pub unsafe extern "C" fn shanjie_engine_new_packs(
         if !unsafe { clear_out(out) } || data_dir.is_null() || (packs != 0 && packs_dir.is_null()) {
             return SHANJIE_ERR_NULL;
         }
-        let layout = match layout {
-            0 => Layout::Standard,
-            1 => Layout::Eten,
-            2 => Layout::Flypy,
-            3 => Layout::Pinyin,
-            _ => return SHANJIE_ERR_INVALID,
+        let Some(layout) = layout_of(layout) else {
+            return SHANJIE_ERR_INVALID;
         };
         if packs & !PACK_ALL != 0 {
             return SHANJIE_ERR_INVALID;
@@ -395,12 +396,8 @@ pub unsafe extern "C" fn shanjie_engine_new_shared(
         if !unsafe { clear_out(out) } || shared.is_null() || (packs != 0 && packs_dir.is_null()) {
             return SHANJIE_ERR_NULL;
         }
-        let layout = match layout {
-            0 => Layout::Standard,
-            1 => Layout::Eten,
-            2 => Layout::Flypy,
-            3 => Layout::Pinyin,
-            _ => return SHANJIE_ERR_INVALID,
+        let Some(layout) = layout_of(layout) else {
+            return SHANJIE_ERR_INVALID;
         };
         if packs & !PACK_ALL != 0 {
             return SHANJIE_ERR_INVALID;
@@ -1013,6 +1010,37 @@ pub unsafe extern "C" fn shanjie_engine_set_shuangpin_custom(
     rc
 }
 
+/// docs/spec/c-abi.md §4.2: switches the keyboard layout (the codes of `shanjie_engine_new`) in place. The layout the engine has: nothing changes,
+/// the composition included, and `*out` is the current snapshot. Another one: the composition is dropped (`reset` first to send it), jobs in flight
+/// are void, everything else stays; `*out` is the empty snapshot. Code 2 changes nothing and leaves `*out = NULL`. After code 4 the layout is
+/// unspecified: build another engine.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_layout(engine: *mut ShanjieEngine, layout: u32, out: *mut *mut ShanjieOutput) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        let Some(layout) = layout_of(layout) else {
+            return SHANJIE_ERR_INVALID;
+        };
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let o = unsafe { &mut (*engine).0 }.set_layout(layout);
+        #[cfg(test)]
+        tests::inject(&o);
+        // SAFETY: `out` checked non-NULL above.
+        unsafe { emit(o, out) }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
 /// docs/spec/keys-and-composition.md §4.1.1: under key scheme 0, rule 1m's 11 `Ctrl+<symbol>` / `Ctrl+Shift+<symbol>` keys put their full-width mark in
 /// (default 0). Nothing shown changes; the snapshot equals the output before the call. Any other value changes nothing and returns 2.
 ///
@@ -1138,6 +1166,41 @@ pub unsafe extern "C" fn shanjie_engine_set_key_scheme(
             // SAFETY: `out` checked non-NULL above.
             Ok(Some(o)) => unsafe { emit(e, o, out) },
             Ok(None) => SHANJIE_ERR_INVALID,
+            Err(_) => SHANJIE_ERR_INTERNAL,
+        }
+    });
+    if rc == SHANJIE_ERR_INTERNAL {
+        // SAFETY: forwarded caller contract.
+        unsafe { discard(engine) };
+    }
+    rc
+}
+
+/// docs/spec/c-abi.md, docs/spec/keys-and-composition.md §4.1.1. `on` 0 or 1 (default): whether key scheme 1 has the two keys of the full-width state,
+/// `Shift+Space` and `CapsLock+Shift+letter` in an open composition. 0 is for a shell that cannot show that state; any other value changes nothing
+/// and returns 2.
+///
+/// # Safety
+/// `engine` is NULL or a live handle; `out` is NULL or valid for one pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn shanjie_engine_set_full_width_keys(
+    engine: *mut ShanjieEngine,
+    on: u32,
+    out: *mut *mut ShanjieOutput,
+) -> i32 {
+    let rc = guard(|| {
+        // SAFETY: forwarded caller contract.
+        if !unsafe { clear_out(out) } || engine.is_null() {
+            return SHANJIE_ERR_NULL;
+        }
+        if on > 1 {
+            return SHANJIE_ERR_INVALID;
+        }
+        // SAFETY: live handle, single-threaded use (docs/spec/c-abi.md §1).
+        let e = unsafe { &mut (*engine).0 };
+        match e.set_full_width_keys(on == 1) {
+            // SAFETY: `out` checked non-NULL above.
+            Ok(o) => unsafe { emit(o, out) },
             Err(_) => SHANJIE_ERR_INTERNAL,
         }
     });
@@ -3119,6 +3182,16 @@ mod tests {
         assert!(unsafe { shanjie_engine_key(e, shift_space, &mut o) } == 0 && unsafe { (*o).handled } == 1);
         unsafe { shanjie_output_free(o) };
         assert!(unsafe { shanjie_engine_full_width(e, &mut on) } == 0 && on == 0, "Shift+Space toggled it off");
+        // The full-width keys of key scheme 1: 0 or 1, the same codes; what they do is core/tests/engine_scheme.rs's.
+        assert!(unsafe { shanjie_engine_set_full_width_keys(e, 1, ptr::null_mut()) } == 1, "full-width keys: out NULL");
+        let mut a: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_full_width_keys(ptr::null_mut(), 1, &mut a) } == 1 && a.is_null(), "full-width keys: engine NULL");
+        let mut a: *mut ShanjieOutput = sentinel();
+        assert!(unsafe { shanjie_engine_set_full_width_keys(e, 2, &mut a) } == 2 && a.is_null(), "full-width keys: out of range");
+        for v in [0, 1] {
+            assert!(unsafe { shanjie_engine_set_full_width_keys(e, v, &mut o) } == 0 && !o.is_null(), "full-width keys: set");
+            unsafe { shanjie_output_free(o) };
+        }
         // The symbol menu: the backtick opens two entries, a digit on the category opens its symbols, a digit on a symbol inserts it.
         assert!(unsafe { shanjie_engine_key(e, key(CHAR, '`'), &mut o) } == 0);
         let r = read_out(o);
@@ -5000,6 +5073,74 @@ mod tests {
     fn half_punct_through_the_c_abi() {
         let (ok, out, err) = run_child("child_half_punct", false);
         assert!(ok, "half_punct child failed: {out}{err}");
+        assert!(out.contains("1 passed"), "child test actually ran");
+        assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
+    }
+
+    /// `shanjie_engine_set_layout`: (code, `*out` is NULL, handled, preedit, commit).
+    fn set_layout(e: *mut ShanjieEngine, layout: u32) -> (i32, bool, i32, String, String) {
+        let mut o = std::ptr::dangling_mut::<ShanjieOutput>();
+        let rc = unsafe { shanjie_engine_set_layout(e, layout, &mut o) };
+        if o.is_null() {
+            return (rc, true, 0, String::new(), String::new());
+        }
+        // SAFETY: test-only read of a live output.
+        let r = unsafe {
+            let s = |p| CStr::from_ptr(p).to_str().unwrap().to_string();
+            (rc, false, (*o).handled, s((*o).preedit), s((*o).commit))
+        };
+        unsafe { shanjie_output_free(o) };
+        r
+    }
+
+    #[test]
+    fn child_set_layout() {
+        if !is_child("child_set_layout") {
+            return;
+        }
+        let dir = tiny_dir("set-layout", "\
+ㄋㄧˇ 你 -1.5
+ㄏㄠˇ 好 -1.4
+ㄋㄧˇ-ㄏㄠˇ 你好 -1.0
+".as_bytes());
+        let e = new_engine(&dir, 0);
+        let type_in = |keys: &str| keys.chars().map(|c| send(e, key(CHAR, c))).last().unwrap();
+        let empty = (0, false, 1, String::new(), String::new());
+
+        // Code 1: a NULL engine clears `*out`; a NULL out.
+        assert!(set_layout(ptr::null_mut(), 1) == (1, true, 0, String::new(), String::new()));
+        assert!(unsafe { shanjie_engine_set_layout(e, 1, ptr::null_mut()) } == 1);
+        // Code 2: nothing changes, the composition included. The layout it has: code 0 and nothing changes either.
+        assert!(type_in("su3").1 == "你");
+        for bad in [4, u32::MAX] {
+            assert!(set_layout(e, bad) == (2, true, 0, String::new(), String::new()));
+        }
+        assert!(set_layout(e, 0) == (0, false, 1, "你".into(), String::new()), "the current snapshot");
+        assert!(type_in("cl3").1 == "你好", "still the composition of before");
+        // Another layout: the composition is dropped, not committed, and the keys mean the new layout's symbols.
+        for (layout, keys, close) in [(1, "ne3hz3", ENTER), (2, "nihk", SPACE), (0, "su3cl3", ENTER), (2, "nihk", SPACE), (1, "ne3hz3", ENTER)] {
+            assert!(set_layout(e, layout) == empty, "layout {layout}: the empty snapshot");
+            type_in(keys);
+            let (rc, preedit, commit) = send(e, key(close, '\0'));
+            assert!(rc == 0 && preedit.is_empty() && commit == "你好", "layout {layout}");
+            type_in(&keys[..2]);
+        }
+        assert!(set_layout(e, 3) == empty);
+        assert!(type_in("ni").1 == "ni", "the letters of Hanyu Pinyin");
+        // Code 4 (injected panic after the change): NULL out, nothing left of the composition.
+        ARMED.with(|a| a.set(true));
+        assert!(set_layout(e, 0) == (4, true, 0, String::new(), String::new()));
+        assert!(send(e, key(LEFT, '\0')).1.is_empty());
+        // Freed while the thread of the last switch may still work.
+        assert!(set_layout(e, 1).0 == 0 && set_layout(e, 2) == empty);
+        unsafe { shanjie_engine_free(e) };
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn set_layout_through_the_c_abi() {
+        let (ok, out, err) = run_child("child_set_layout", false);
+        assert!(ok, "set_layout child failed: {out}{err}");
         assert!(out.contains("1 passed"), "child test actually ran");
         assert!(!out.contains("shanjie-ffi-") && !err.contains("shanjie-ffi-"), "a path leaked");
     }

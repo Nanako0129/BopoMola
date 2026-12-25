@@ -354,6 +354,62 @@ final class ShiftToggleSessionTests: XCTestCase {
         XCTAssertTrue(a.press(Keys.code(for: "h")), "A types: Chinese")
     }
 
+    /// Issue #295, docs/spec/macos-shell.md §7: the menu says which state this client's app is in, also when another app was used in between and
+    /// when the client does not answer; it is a status line, and absent while the toggle is off.
+    func testTheMenuShowsTheStateOfThisApp() {
+        let shell = makeShell(hint: FakeShiftHint())
+        let a = Controller(shell, bundle: "com.example.A"), b = Controller(shell, bundle: "com.example.B")
+        let line = { (c: Controller) in c.session.menu.filter { $0.title.hasPrefix("目前：") } }
+        a.session.activate()
+        XCTAssertEqual(line(a), [MenuEntry(title: "目前：中文")])
+        XCTAssertEqual(a.session.menu.first, MenuEntry(title: "目前：中文"), "the first item: no action, so the app greys it")
+        tap(a)
+        XCTAssertEqual(line(a), [MenuEntry(title: "目前：英文")])
+        b.session.activate()
+        XCTAssertEqual(line(b), [MenuEntry(title: "目前：中文")], "B has its own state")
+        for unread in [nil, ""] as [String?] {
+            a.client.bundle = unread
+            XCTAssertEqual(line(a), [MenuEntry(title: "目前：英文")], "not the owner and no answer: the app this session knew")
+        }
+        a.client.bundle = "com.example.A"
+        a.session.activate()
+        XCTAssertEqual(line(a), [MenuEntry(title: "目前：英文")], "back in A")
+        a.client.bundle = nil
+        XCTAssertEqual(line(a), [MenuEntry(title: "目前：英文")], "a nil read uses the app this session knew")
+        a.client.bundle = "com.example.A"
+        tap(a)
+        XCTAssertEqual(line(a), [MenuEntry(title: "目前：中文")])
+        shell.applyShiftToggle(false)
+        XCTAssertEqual(line(a), [], "no toggle, no state to show")
+    }
+
+    /// docs/spec/macos-shell.md §7: a session activated while its client read nil starts in Chinese although its app is in English. Once the
+    /// client answers, the menu must still say what the next key does, not what the app's entry says; and the same the other way round.
+    func testTheMenuFollowsTheEngineAfterAnActivationWithoutABundleID() {
+        let line = { (c: Controller) in c.session.menu.first { $0.title.hasPrefix("目前：") }?.title }
+        let shell = makeShell(hint: FakeShiftHint())
+        let a = Controller(shell, bundle: "com.example.A"), b = Controller(shell, bundle: nil)
+        a.session.activate()
+        tap(a)
+        b.session.activate()
+        b.client.bundle = "com.example.A"
+        XCTAssertEqual(line(b), "目前：中文")
+        XCTAssertTrue(b.press(Keys.code(for: "h")), "the next key composes")
+        let other = makeShell(hint: FakeShiftHint())
+        let c = Controller(other, bundle: nil)
+        c.session.activate()
+        tap(c)
+        c.client.bundle = "com.example.C"
+        XCTAssertEqual(line(c), "目前：英文")
+        XCTAssertFalse(c.press(Keys.code(for: "h")), "the next key passes on")
+    }
+
+    /// The line stays below the paused line (docs/spec/macos-shell.md §7).
+    func testTheMenuPutsTheStateBelowThePausedLine() {
+        let c = Controller(makeShell(hint: FakeShiftHint()), bundle: "org.keepassxc.keepassxc")
+        XCTAssertEqual(c.session.menu.prefix(3).map(\.title), ["學習已暫停（此 App）", "目前：中文", "標準鍵盤"])
+    }
+
     /// docs/spec/keys-and-composition.md §9.2: a client that never gave a bundle ID shares the `""` entry, as before.
     func testAClientThatNeverReadABundleIDSharesTheEmptyEntry() {
         let shell = makeShell(hint: FakeShiftHint())
@@ -530,6 +586,34 @@ final class ShiftToggleSessionTests: XCTestCase {
         XCTAssertEqual(c.client.lineCursor, 1)
     }
 
+    /// Issue #295: typing in the English state asks the client for nothing it already told, with 中英文之間自動加空格 on or off.
+    func testEnglishKeysDoNotReadTheBundleID() {
+        for spacing in [true, false] {
+            let shell = makeShell(hint: FakeShiftHint())
+            shell.setSpacing(spacing)
+            let c = Controller(shell)
+            c.session.activate()
+            tap(c)
+            let reads = c.client.bundleReads
+            for k in "hello" { c.session.handle(Keys.event(Keys.code(for: k), characters: String(k))) }
+            XCTAssertEqual(c.client.bundleReads, reads, "spacing \(spacing)")
+        }
+    }
+
+    /// docs/spec/macos-shell.md §2.2: a tap reads the bundle ID itself; when that is not the ID the keys use, the next key asks again.
+    func testATapThatReadsAnotherAppMakesTheNextKeyAsk() {
+        for (other, asks) in [("com.example.other", 1), ("com.apple.TextEdit", 0)] {
+            let c = Controller(makeShell(hint: FakeShiftHint()), bundle: "com.apple.TextEdit")
+            c.session.activate()
+            c.client.bundle = other
+            tap(c)
+            tap(c)  // back to Chinese
+            let reads = c.client.bundleReads
+            XCTAssertTrue(c.press(Keys.code(for: "s")), "composes")
+            XCTAssertEqual(c.client.bundleReads - reads, asks, other)
+        }
+    }
+
     /// The bundle ID is a synchronous IPC: activate reads it once for the profile and the Shift state.
     func testActivateReadsTheBundleIDOnce() {
         let c = Controller(makeShell(hint: FakeShiftHint()))
@@ -548,7 +632,7 @@ final class ShiftToggleSessionTests: XCTestCase {
         XCTAssertFalse(a.press(Keys.code(for: "h")), "A's key claims it back: A is English")
     }
 
-    /// A rebuilt engine (layout, word pack) starts with set_ascii off in the core: `build()` sends the state again.
+    /// A rebuilt engine (word pack) starts with set_ascii off in the core: `build()` sends the state again.
     func testRebuildSendsTheStateToTheNewEngine() {
         let shell = makeShell(hint: FakeShiftHint())
         let c = Controller(shell)

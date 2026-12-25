@@ -21,6 +21,9 @@ use crate::english_auto::{AutoTable, Params as AutoParams};
 mod digit_layer;
 #[cfg(test)]
 mod kept_clear_tests;
+mod layout_switch;
+#[cfg(test)]
+mod load_cache_tests;
 mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
@@ -1573,6 +1576,12 @@ struct EnWords {
     words: DigitWords,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how often this thread has built the digit row's tables (`digit_env`) and the English table's words (`en_cache`).
+    static WORD_TABLES_BUILT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// One word of the displayed best path.
 #[derive(Clone)]
 struct PathWord {
@@ -2162,6 +2171,8 @@ pub struct Engine {
     key_scheme: u8,
     /// Vertical 3-column expand (`set_vertical_expand`, default false): latched at window open (`Cands::win_expand`).
     vertical_expand: bool,
+    /// Whether key scheme 1 has the two keys of the full-width state (`set_full_width_keys`, default true).
+    full_width_keys: bool,
     /// Punctuation layout (`set_punct_layout`): 0 Apple Zhuyin's (default), 1 McBopomofo's, 2 libchewing's (used only under key scheme 2),
     /// 3 Pinyin/Shuangpin's (used only under `Layout::Flypy` / `Layout::Pinyin` with `key_scheme != 1`; falls back on Zhuyin layouts to 0 under scheme 0 and 2 under scheme 2).
     punct_layout: u8,
@@ -2453,12 +2464,22 @@ pub struct Engine {
     shuangpin_scheme: Arc<crate::flypy::ShuangpinScheme>,
     /// Per-engine `FirstKeyBodies` table paired with `shuangpin_scheme.gen()` (built lazily on first lookup / scheme switch).
     shuangpin_fkb: Option<(u64, Arc<crate::flypy::FirstKeyBodies>)>,
-    /// Cached pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity.
-    pattern_index: Option<(Arc<Lexicon>, Arc<crate::pattern::PatternIndex>)>,
+    /// The cell of the pattern index for the lexicon this engine decodes with (`pattern_index`), keyed by `Arc<Lexicon>` pointer identity. Filled
+    /// by whoever comes first: the thread `set_layout` starts, or a lookup.
+    pattern_index: Option<(Arc<Lexicon>, layout_switch::PatternCell)>,
+    /// The thread building the table of the layout `set_layout` switched to: one per engine at a time, never waited for by name (a key that needs the
+    /// table waits on its cell).
+    table_thread: Option<std::thread::JoinHandle<()>>,
     /// State of the toneless continuous Hanyu Pinyin (`Layout::Pinyin`) frontend.
     pinyin: pinyin_mode::PinyinState,
     /// Composition-scoped lossless prefix DP caches for Zhuyin free stretches (cleared on `clear_all` / setting changes).
     zhuyin_caches: Vec<ZhuyinDecodeCache>,
+    /// The same for the lifted decode (`Sinit::Lift`) of a stretch with a learned sentence-start character. A second set, because the cache's tag holds
+    /// `Sinit`: one cache for both decodes would be dropped twice per key. Cleared and trimmed with `zhuyin_caches`.
+    lift_caches: Vec<ZhuyinDecodeCache>,
+    /// Test arm: the lifted decode without a cache.
+    #[cfg(test)]
+    lift_uncached: bool,
     /// Composition-scoped lossless prefix DP cache for Double Pinyin (`Layout::Flypy`).
     flypy_cache: TonelessDecodeCache,
     /// Monotonic counter incremented whenever `self.recur` is rebuilt or cleared.
@@ -3673,6 +3694,7 @@ impl Engine {
             space_english: false,
             key_scheme: 0,
             vertical_expand: false,
+            full_width_keys: true,
             punct_layout: 0,
             sym_menu: None,
             symbol_menu_override: None,
@@ -3797,8 +3819,12 @@ impl Engine {
             shuangpin_scheme: crate::flypy::ShuangpinScheme::builtin_microsoft(),
             shuangpin_fkb: None,
             pattern_index: None,
+            table_thread: None,
             pinyin: pinyin_mode::PinyinState::default(),
             zhuyin_caches: Vec::new(),
+            lift_caches: Vec::new(),
+            #[cfg(test)]
+            lift_uncached: false,
             flypy_cache: TonelessDecodeCache::default(),
             recur_gen: 0,
         }
@@ -4251,6 +4277,7 @@ impl Engine {
     fn clear_decode_caches(&mut self) {
         self.pinyin.clear_cache();
         self.zhuyin_caches.clear();
+        self.lift_caches.clear();
         self.flypy_cache.clear();
     }
 
@@ -4274,18 +4301,15 @@ impl Engine {
             // Replace decode caches with `Default::default()` so HashMap/Vec backing allocations are
             // actually returned to the allocator (`SEC-3A-03`).
             self.zhuyin_caches = Vec::new();
+            self.lift_caches = Vec::new();
             self.flypy_cache = TonelessDecodeCache::default();
         }
         if !open || self.layout != Layout::Pinyin {
             self.pinyin.trim_caches(self.layout != Layout::Pinyin);
         }
-        // Drop rebuildable lazy caches.
+        // Drop rebuildable lazy caches. The digit row's tables and the English follower table's words (`digit_cache`, `en_words`) stay: rebuilding
+        // them walks every index entry, which the first digit or, with such a table and the prediction row on, the first key at all would wait for.
         self.en_index = None;
-        self.digit_cache = None;
-        self.en_words = None;
-        if let Some(st) = &self.lm {
-            st.capped.core().clear_words_cache();
-        }
         if self.drun.is_none() {
             self.d_reuse = Default::default();
         }
@@ -4842,12 +4866,11 @@ impl Engine {
         self.en_cache();
         crate::lap!("en_cache");
         self.digit_env(); // built now, not at the first digit key (a table loaded and a model: the legal tails and the word readings)
-        match self.layout {
-            Layout::Flypy => {
-                let _ = self.lex.toneless();
-            }
-            Layout::Pinyin => self.warm_pinyin(),
-            Layout::Standard | Layout::Eten => {}
+        if let Some(build) = self.layout_table() {
+            build();
+        }
+        if self.layout == Layout::Pinyin {
+            self.warm_pinyin();
         }
         Ok(())
     }
@@ -5032,6 +5055,15 @@ impl Engine {
     pub fn set_vertical_expand(&mut self, on: bool) -> Result<Output, EngineError> {
         self.setting_changed();
         self.vertical_expand = on;
+        self.handled()
+    }
+
+    /// Whether, under `key_scheme == 1`, `Shift+Space` toggles the full-width state and `CapsLock+Shift+letter` types a lower-case letter into an open
+    /// composition (default true). Off, for a shell that cannot show that state: `Shift+Space` is a `Space` that never commits, and every
+    /// `CapsLock` key passes through (docs/spec/keys-and-composition.md §4.1.1). It does not change the state itself, nor what the state does once set.
+    pub fn set_full_width_keys(&mut self, on: bool) -> Result<Output, EngineError> {
+        self.setting_changed();
+        self.full_width_keys = on;
         self.handled()
     }
 
@@ -6533,15 +6565,8 @@ impl Engine {
     /// Pattern input (`crate::pattern`, docs/spec/pinyin.md §2): the `PatternIndex` of the lexicon this engine decodes with. Built on first use
     /// and kept; rebuilt when the engine's lexicon changed since (compare the `Arc` by pointer). `None` before a language model is loaded.
     pub fn pattern_index(&mut self) -> Option<Arc<crate::pattern::PatternIndex>> {
-        let base = self.lm.as_ref()?.capped.base();
-        if let Some((cached_lex, idx)) = &self.pattern_index {
-            if Arc::ptr_eq(cached_lex, base) {
-                return Some(idx.clone());
-            }
-        }
-        let idx = Arc::new(crate::pattern::PatternIndex::new(base));
-        self.pattern_index = Some((base.clone(), idx.clone()));
-        Some(idx)
+        let (lex, cell) = self.pattern_cell()?;
+        Some(cell.get_or_init(|| Arc::new(crate::pattern::PatternIndex::new(&lex))).clone())
     }
 
     /// Decodes pattern input in one pass (`lm::decode_segment_pattern_flagged`) with this engine's lexicon, model, profile scoring,
@@ -7158,6 +7183,8 @@ impl Engine {
         if let Some(c) = self.en_words.clone().filter(|c| c.key == key) {
             return Some(c);
         }
+        #[cfg(test)]
+        WORD_TABLES_BUILT.with(|c| c.set((c.get().0, c.get().1 + 1)));
         let c = Arc::new(EnWords { key, words: st.capped.predict_index(&st.lm).digit_words_shared(&table.all_words()) });
         self.en_words = Some(c.clone());
         Some(c)
@@ -8162,16 +8189,32 @@ impl Engine {
                 if let (Some(pool), Some(ln), false) = (pool.as_mut(), learn.as_ref(), sinit_chars.is_empty()) {
                     self.sinit.stretches += 1;
                     let lift = Learn { sinit: Sinit::Lift, ..*ln };
-                    let lifted = decode_segment_fuzzy(
-                        &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
-                        crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), tone3, mixed,
-                    )
+                    let cached = sidx < 16;
+                    #[cfg(test)]
+                    let cached = cached && !self.lift_uncached;
+                    let lifted = if cached {
+                        if self.lift_caches.len() <= sidx {
+                            self.lift_caches.resize_with(sidx + 1, Default::default);
+                        }
+                        decode_segment_fuzzy_cached(
+                            &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
+                            crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), self.recur_gen, tone3, mixed,
+                            &mut self.lift_caches[sidx],
+                        )
+                    } else {
+                        decode_segment_fuzzy(
+                            &st.capped, &self.syls[start..stop], &st.lm, cfg, prev, end, BEAM_S1, Some(&lift), self.demote, fuzzy,
+                            crate::fuzzy::DELTA_SOUND, self.recur_on.then_some(&self.recur), tone3, mixed,
+                        )
+                    }
                     .map_err(|_| EngineError::Internal)?;
                     match sinit_swap(&mut best, &lifted, pool, &sinit_chars) {
                         Swap::Missing => self.sinit.missing += 1,
                         Swap::In => self.sinit.swaps += 1,
                         Swap::Kept => {}
                     }
+                } else if let Some(c) = self.lift_caches.get_mut(sidx) {
+                    *c = Default::default(); // not lifted this time: its columns are not kept for a later key
                 }
                 let in_job = pool.is_some();
                 // docs/spec/english-mixed.md §4.4: the token before a path that takes the mixed word shows the table's writing of the English part (the same
@@ -8235,6 +8278,7 @@ impl Engine {
             }
         }
         self.zhuyin_caches.truncate(stretch_idx.min(16));
+        self.lift_caches.truncate(stretch_idx.min(16));
         self.display = out;
         self.path = path;
         self.mixed_sync();
@@ -8511,7 +8555,7 @@ impl Engine {
         self.setting_changed();
         self.clear_all();
         let new_fkb = if self.layout == Layout::Flypy || self.shuangpin_fkb.is_some() {
-            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &scheme))))
+            Some((scheme.gen(), Arc::new(crate::flypy::FirstKeyBodies::build(&self.lex.toneless(), &scheme))))
         } else {
             None
         };
@@ -8527,7 +8571,7 @@ impl Engine {
                 return Arc::clone(fkb);
             }
         }
-        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(self.lex.toneless(), &self.shuangpin_scheme));
+        let fkb = Arc::new(crate::flypy::FirstKeyBodies::build(&self.lex.toneless(), &self.shuangpin_scheme));
         self.shuangpin_fkb = Some((gen, Arc::clone(&fkb)));
         fkb
     }
@@ -10974,6 +11018,7 @@ impl Engine {
                 ) || ((is_char || is_keypad) && ('1'..='9').contains(&k.ch))))
         {
             let scheme1_caps_shift_letter = self.key_scheme == 1
+                && self.full_width_keys
                 && matches!(self.layout, Layout::Standard | Layout::Eten)
                 && !self.ascii
                 && is_char
@@ -11056,6 +11101,7 @@ impl Engine {
         // `CapsLock+Shift+letter` bypasses rule 1 so rule 2n / full-width Shift+letter emits lower-case, `run_key` pushes lower-case,
         // `drun_boundary` settles by screen, and `candidate_key_ms` eats it.
         let ms_caps_shift_letter = ms
+            && self.full_width_keys
             && !self.ascii
             && is_char
             && m == (MOD_SHIFT | MOD_CAPSLOCK)
@@ -11090,7 +11136,7 @@ impl Engine {
         // and no backtick leader, run, row or digit run open it toggles the full-width state, in the ASCII state too; with a window open
         // it is eaten. When a candidate window is open, scheme 1 respects the window's latched `c.ms` (docs/spec/keys-and-composition.md §4.1.1)
         // so a scheme-0 horizontal window still pages on Space even after `set_key_scheme(1)`.
-        if (ms || self.key_scheme == 2)
+        if ((ms && self.full_width_keys) || self.key_scheme == 2)
             && k.kind == KeyKind::Space
             && m == MOD_SHIFT
             && !self.backtick_leader
@@ -13593,6 +13639,160 @@ mod sinit_tests {
         assert_eq!(pool, (0..8).collect::<Vec<_>>());
         assert_eq!(best.len(), 10);
     }
+
+    /// The keys of a reading, syllables separated by spaces.
+    fn keys_of(reading: &str) -> Vec<Vec<Key>> {
+        let l = Layout::Standard;
+        let syllable = |s: &str| {
+            let mut v: Vec<Key> = s.chars().map(|c| Key::ch(l.key_of_tone(c).or_else(|| l.key_of_symbol(c)).unwrap(), 0)).collect();
+            if !s.chars().any(|c| l.key_of_tone(c).is_some()) {
+                v.push(Key::new(KeyKind::Space));
+            }
+            v
+        };
+        reading.split(' ').map(syllable).collect()
+    }
+
+    /// Everything the lifted decode can change, scores by their bits.
+    fn seen(e: &Engine) -> String {
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let path: Vec<_> = e.path.iter().map(|w| (&w.word, w.lp.to_bits(), w.delta.to_bits(), w.syllables, w.sinit, w.mixed)).collect();
+        let job: Vec<_> = e.rerank_job.iter().flat_map(|j| &j.stretches).map(|s| {
+            let paths: Vec<Vec<_>> = s.paths.iter().map(|p| p.iter().map(|w| (&w.0, w.1.to_bits(), w.2.to_bits(), w.3, w.4, w.5)).collect()).collect();
+            (s.at, paths, bits(&s.ng), bits(&s.bonus), &s.order, &s.masked, bits(&s.b), s.layer, &s.gap)
+        }).collect();
+        format!("{:?} {path:?} {job:?} {:?}", e.display, e.sinit)
+    }
+
+    /// The lifted decode with its own prefix caches gives what it gives with the caches emptied before every key and what the uncached decode gives,
+    /// through typing, deleting, edits in the middle, re-picks, learning, another learning file, the same model set again and other settings, one stretch and two.
+    #[test]
+    fn the_lifted_decode_with_its_caches_is_the_uncached_one() {
+        const DAY: i64 = 20_000;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let tmp = std::env::temp_dir().join(format!("shanjie-lift-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // Two learning files with another character for the same first syllable; the first has a record in each layer.
+        let file = |name: &str, records: &[(&str, &str)]| {
+            let mut learner = Learner::default();
+            let rows: Vec<_> = records.iter().flat_map(|(key, word)| learner.teach(key, &["ㄓㄠˋ".into()], word, "", DAY)).collect();
+            assert_eq!(rows.len(), records.len(), "premise: every record is taken");
+            let dir = tmp.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            LearnStore::open(&dir).unwrap().0.save(&rows).unwrap();
+            dir
+        };
+        let a = [("^>ㄐㄧㄢˋ", "罩"), ("^>ㄐㄧㄢˋ\u{1f}ㄧˋ", "兆"), ("^>ㄐㄧㄢˋ\u{1f}ㄧˋ\u{1f}ㄨㄛˇ", "照")];
+        let b = [("^>ㄐㄧㄢˋ", "召")];
+
+        let mut first = Engine::new(&root.join("data/lexicon"), Layout::Standard).unwrap();
+        first.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+        first.load_tinylm(&root.join("data/lm/tinylm.sjtl")).unwrap();
+        let shared = first.share().unwrap();
+        let mut arms: Vec<Engine> = (0..3).map(|_| Engine::new_shared(&shared, Layout::Standard, None).unwrap()).collect();
+        for (i, e) in arms.iter_mut().enumerate() {
+            e.set_rerank(true).unwrap();
+            e.set_prediction(false).unwrap();
+            e.set_today(Some(DAY));
+            e.set_learning(true);
+            e.learning_open(&file(&format!("a{i}"), &a)).unwrap();
+        }
+        arms[2].lift_uncached = true;
+        let (mut stretches, mut reused) = (0, 0);
+        let mut step = |label: &str, act: &mut dyn FnMut(usize, &mut Engine)| {
+            crate::lm::take_lift_cols_reused_for_test();
+            act(0, &mut arms[0]);
+            reused += crate::lm::take_lift_cols_reused_for_test();
+            stretches += arms[0].sinit.stretches;
+            arms[1].lift_caches.clear();
+            act(1, &mut arms[1]);
+            act(2, &mut arms[2]);
+            let want = seen(&arms[2]);
+            assert_eq!(seen(&arms[1]), want, "emptied before each key: {label}");
+            assert_eq!(seen(&arms[0]), want, "cached: {label}");
+            (arms[0].lift_caches.len(), arms[0].free.len())
+        };
+        let kind = |k: KeyKind| move |_: usize, e: &mut Engine| drop(e.key(Key::new(k)).unwrap());
+        const LONG: &str = "ㄓㄠˋ ㄐㄧㄢˋ ㄧˋ ㄨㄛˇ ㄇㄣ˙ ㄐㄧㄣ ㄊㄧㄢ ㄑㄩˋ";
+        macro_rules! type_in {
+            ($reading:expr) => {
+                for key in keys_of($reading).concat() {
+                    step($reading, &mut |_, e| drop(e.key(key).unwrap()));
+                }
+            };
+        }
+
+        // Another learning file while composing: the learner is replaced in place, so only the clearing keeps the old file's columns out.
+        type_in!(LONG);
+        step("another file", &mut |i, e| drop(e.learning_open(&file(&format!("b{i}"), &b)).unwrap()));
+        type_in!("ㄍㄨㄥ");
+        for _ in 0..5 {
+            step("Backspace", &mut kind(KeyKind::Backspace));
+        }
+        step("back to the first file", &mut |i, e| drop(e.learning_open(&tmp.join(format!("a{i}"))).unwrap()));
+        type_in!("ㄐㄧㄣ ㄊㄧㄢ");
+
+        // The same models set again, then other settings.
+        step("set_lm", &mut |_, e| {
+            let (lm, capped, tiny) = (e.lm.as_ref().unwrap().lm.clone(), e.lm.as_ref().unwrap().capped.clone(), e.tinylm.clone());
+            e.set_lm(lm, capped);
+            e.set_tinylm(tiny);
+            e.set_rerank(true).unwrap();
+        });
+        type_in!("ㄑㄩˋ");
+        step("formal", &mut |_, e| drop(e.set_profile(Profile::Formal).unwrap()));
+        type_in!("ㄍㄨㄥ");
+        step("chat", &mut |_, e| drop(e.set_profile(Profile::Chat).unwrap()));
+
+        // An edit in the middle, then a re-pick taken back, one kept, and learned at the commit.
+        for _ in 0..3 {
+            step("Left", &mut kind(KeyKind::Left));
+        }
+        step("Backspace in the middle", &mut kind(KeyKind::Backspace));
+        type_in!("ㄧㄝˇ");
+        step("End", &mut kind(KeyKind::End));
+        for pick in [false, true] {
+            for _ in 0..2 {
+                step("Left", &mut kind(KeyKind::Left));
+            }
+            step("open", &mut kind(KeyKind::Space));
+            step("Down", &mut kind(KeyKind::Down));
+            step("choose", &mut kind(if pick { KeyKind::Enter } else { KeyKind::Esc }));
+            step("End", &mut kind(KeyKind::End));
+        }
+        type_in!("ㄌㄜ˙");
+        step("commit", &mut kind(KeyKind::Enter));
+
+        // Two stretches, each with a learned first character, then one again.
+        type_in!("ㄓㄠˋ ㄐㄧㄢˋ ㄧˋ ㄨㄛˇ ㄇㄣ˙");
+        let comma = Key::ch(',', MOD_SHIFT);
+        step("comma", &mut |_, e| drop(e.key(comma).unwrap()));
+        type_in!(LONG);
+        let (caches, free) = step("End", &mut kind(KeyKind::End));
+        assert_eq!((caches, free), (2, 2), "premise: two stretches with a lifted decode each");
+        for _ in 0..9 {
+            let (caches, free) = step("Backspace", &mut kind(KeyKind::Backspace));
+            assert!(caches <= free, "a stretch that went away takes its cache with it: {caches} caches, {free} stretches");
+        }
+        type_in!("ㄐㄧㄣ ㄊㄧㄢ");
+        assert!(stretches > 40 && reused > 40, "premise: the lifted decode ran ({stretches}) and reused columns ({reused})");
+
+        assert!(!arms[0].lift_caches[0].is_empty(), "premise: a cache to give back");
+        arms[0].trim_memory();
+        assert!(arms[0].lift_caches.is_empty(), "trim_memory gives the caches back");
+        // A stretch that is no longer lifted keeps no columns: here the records are gone.
+        let first = &mut arms[0];
+        first.key(Key::new(KeyKind::Esc)).unwrap();
+        for key in keys_of(LONG).concat() {
+            first.key(key).unwrap();
+        }
+        assert!(!first.lift_caches[0].is_empty(), "premise: the stretch was lifted");
+        first.learner.clear();
+        first.key(Key::new(KeyKind::Backspace)).unwrap();
+        assert!(first.lift_caches.iter().all(|c| c.is_empty()), "not lifted any more: no columns kept");
+        drop(arms); // each engine holds its learning folder open; Windows does not delete an open one
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 }
 
 /// docs/spec/prediction.md §3.5: the English words the completions of an open run come from, sorted by the word, in one arena. A `String`
@@ -15157,6 +15357,25 @@ mod map_reads_tests {
         assert_ne!(tl.pred_epoch(), planned, "and its row jobs still out do not score");
     }
 
+    /// Contract sent-start-memo §3.1: loading a model builds the sentence start's totals, so no key does: in an engine built from the files, with and
+    /// without packs, and in one built from another engine's parts.
+    #[test]
+    fn loading_builds_the_sentence_start_totals() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let built = |e: &Engine| e.lm.as_ref().unwrap().capped.has_start_totals();
+        let packs = root.join("data/packs");
+        let load = |packs: Option<(&Path, u32)>| {
+            let mut e = Engine::new_with_packs(&root.join("data/lexicon"), Layout::Standard, packs).unwrap();
+            e.load_lm(&root.join("data/lm/bigram.sjlm")).unwrap();
+            e
+        };
+        let e = load(None);
+        assert!(built(&e), "load_lm");
+        assert!(built(&load(Some((&packs, 29)))), "load_lm with the default packs");
+        let shared = e.share().unwrap();
+        assert!(built(&Engine::new_shared(&shared, Layout::Standard, Some((&packs, 29))).unwrap()), "new_shared");
+    }
+
     #[test]
     fn words_cache_fifo_limit_and_trim_memory_releases_arc_safely() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -15189,36 +15408,41 @@ mod map_reads_tests {
         assert_eq!(keys.len(), crate::predict::MAX_DIGIT_WORDS_CACHE);
         assert_eq!(keys, [(3, 3, 3), (4, 4, 4), (5, 5, 5), (6, 6, 6)]);
 
-        // 3) `trim_memory()` drops `digit_cache` + `en_words` + `IndexCore.words` so `Weak::strong_count() == 0`.
+        // 3) `trim_memory()` keeps `digit_cache`, `en_words` and `IndexCore.words`; a new model drops all three, so `Weak::strong_count() == 0`.
         drop(base_words);
+        e1.set_english_next(Some(Arc::new(EnglishTable::parse("E\tapp\t1\nW\tapp\t一\t1\n").unwrap())));
         e1.digit_cache = None;
         let _ = e1.digit_env();
         let weak_words = Arc::downgrade(&e1.digit_cache.as_ref().unwrap().words.core_arc());
         assert!(weak_words.strong_count() >= 1);
+        let (digits, english, keys) = (e1.digit_cache.clone().unwrap(), e1.en_words.clone().unwrap(), idx_core.words_cache_keys());
         e1.trim_memory();
-        assert!(e1.digit_cache.is_none());
-        assert!(e1.en_words.is_none());
-        assert!(idx_core.words_cache_keys().is_empty());
-        assert_eq!(weak_words.strong_count(), 0, "CompactDigitWords must actually drop on trim_memory");
+        assert!(e1.digit_cache.as_ref().is_some_and(|c| Arc::ptr_eq(c, &digits)));
+        assert!(e1.en_words.as_ref().is_some_and(|c| Arc::ptr_eq(c, &english)));
+        assert_eq!(idx_core.words_cache_keys(), keys);
+        drop((digits, english, idx_core));
+        e1.load_lm(&lm_dir.join("bigram.sjlm")).unwrap();
+        assert_eq!(weak_words.strong_count(), 0, "CompactDigitWords must actually drop with the model it was built for");
 
-        // 4) Holding a cloned Arc (as a live PredJob does) across `trim_memory()` keeps it valid without panicking.
-        let _ = e1.digit_env();
+        // 4) Holding a cloned Arc (as a live PredJob does) across `trim_memory()` and across a new model keeps it valid without panicking.
         let held = e1.digit_cache.clone().unwrap();
         let weak_held = Arc::downgrade(&held.words.core_arc());
         e1.trim_memory();
+        assert!(held.words.wix("一").is_some());
+        e1.load_lm(&lm_dir.join("bigram.sjlm")).unwrap();
         assert_eq!(weak_held.strong_count(), 1);
         assert!(held.words.wix("一").is_some());
         drop(held);
         assert_eq!(weak_held.strong_count(), 0);
 
-        // 5) Shared second engine holding its own `digit_cache` stays intact when engine 1 calls `trim_memory()`.
+        // 5) Shared second engine holding its own `digit_cache` stays intact when engine 1 calls `trim_memory()`, and so does engine 1's.
         let shared = e1.share().unwrap();
         let mut e2 = Engine::new_shared(&shared, Layout::Standard, None).unwrap();
         let _ = e1.digit_env();
         let _ = e2.digit_env();
         let weak_e2 = Arc::downgrade(&e2.digit_cache.as_ref().unwrap().words.core_arc());
         e1.trim_memory();
-        assert!(e1.digit_cache.is_none());
+        assert!(e1.digit_cache.is_some());
         assert!(e2.digit_cache.is_some());
         assert!(weak_e2.strong_count() >= 1);
         assert!(e2.digit_cache.as_ref().unwrap().words.wix("一").is_some());

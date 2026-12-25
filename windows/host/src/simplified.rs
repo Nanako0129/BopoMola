@@ -6,6 +6,7 @@
 //! - F3: Strict parser rejecting UTF-8 BOM, control/line/BiDi characters, oversized scalars/entries.
 //! - F4 (R2): Neither `SimplifiedConverter` nor `LoadError` derives `Debug` or holds paths/filenames/text.
 
+use shanjie_win_proto::wipe::Zeroed;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -68,8 +69,23 @@ impl SimplifiedConverter {
         if text.is_empty() {
             return String::new();
         }
-        let scalars: Vec<char> = text.chars().collect();
-        let mut output = String::with_capacity(text.len());
+        // Counted first: a list that grows would leave its shorter copies behind.
+        let mut scalars = Zeroed::new(Vec::with_capacity(text.chars().count()));
+        scalars.extend(text.chars());
+        let mut output = String::with_capacity(self.converted_len(&scalars));
+        self.each_part(&scalars, |part| output.push_str(part));
+        output
+    }
+
+    /// The bytes `convert` writes.
+    fn converted_len(&self, scalars: &[char]) -> usize {
+        let mut n = 0;
+        self.each_part(scalars, |part| n += part.len());
+        n
+    }
+
+    /// The converted text, piece by piece.
+    fn each_part(&self, scalars: &[char], mut part: impl FnMut(&str)) {
         let mut pos = 0usize;
         while pos < scalars.len() {
             let scalar = scalars[pos];
@@ -79,7 +95,7 @@ impl SimplifiedConverter {
                 for &len in lengths {
                     if len <= avail {
                         if let Some(phrase) = self.phrases.get(&scalars[pos..pos + len]) {
-                            output.push_str(phrase);
+                            part(phrase);
                             pos += len;
                             matched = true;
                             break;
@@ -89,14 +105,13 @@ impl SimplifiedConverter {
             }
             if !matched {
                 if let Some(ch) = self.characters.get(&scalar) {
-                    output.push_str(ch);
+                    part(ch);
                 } else {
-                    output.push(scalar);
+                    part(scalar.encode_utf8(&mut [0; 4]));
                 }
                 pos += 1;
             }
         }
-        output
     }
 }
 

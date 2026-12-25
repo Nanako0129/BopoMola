@@ -8,6 +8,7 @@ input method client over D-Bus (org.fcitx.Fcitx.InputMethod1.CreateInputContext,
   - Password: every key passes through; Password mid-composition clears it without committing;
   - Sensitive: types and picks without touching learning.tsv;
   - the engine killed before a key: the key passes through, fcitx5 lives, typing comes back;
+  - the median time from a key to its candidate row is under 80 ms (the poll timer fires at 30 ms, not up to 250 ms later);
   - the engine stopped (SIGSTOP): every key returns within 500 ms (+ bus slack) and fcitx5 keeps answering; after SIGCONT
     typing comes back.
 Prints one PASS/FAIL/SKIP line per check, exits 1 on any failure. Signals go only to the engine PIDs this test reads from
@@ -526,8 +527,9 @@ def full_width_checks(panel, c):
     check("FullWidth: SetConfig KeyScheme=0 hides action",
           ok_disk0 and panel.wait_label(None),
           repr((ok_disk0, conf0, panel.props)))
-    # Allow engine's 2-poll x 1s watcher to apply KeyScheme=0.
-    pump(2.5)
+    # The engine applies KeyScheme=0 after up to two 1 s polls and a rebuild. Were it still to come when the next setting is written,
+    # the Shift+Space below would toggle under the old scheme and KeyScheme=0 would clear it again.
+    pump(5.0)
 
     set_fcitx_config(uri, {"KeyScheme": "Microsoft"})
     ok_disk1, conf1 = wait_conf(lambda d: d.get("KeyScheme") == "1")
@@ -961,6 +963,8 @@ def browser_first_syllable_checks(c):
         deadline = time.time() + wait_s
         while time.time() < deadline and not client.cands:
             pump(0.05)
+        # The row can come before the rerank that may still change the text: let that finish.
+        pump(0.4)
         pre = client.preedit
         cands = list(client.cands)
         client.press("Escape")
@@ -1260,6 +1264,37 @@ def symbol_menu_checks(c):
     c.cands.clear()
 
 
+def row_median(c):
+    """Median ms from a key to the candidate row it brings, of 20 keys. The time is taken in the signal's callback while the main loop
+    sleeps in poll(2)."""
+    shown = []
+    sub = BUS.signal_subscribe(None, IC_IFACE, "UpdateClientSideUI", c.path, None, Gio.DBusSignalFlags.NONE,
+                               lambda *_: shown.append(time.perf_counter()) if c.cands else None)
+    ctx = GLib.MainContext.default()
+    took = []
+    for k in "r u p Space w u 0 Space w u 0 Space f u 4 c p 3 c l".split():
+        code, sym = SPECIAL[k] if k in SPECIAL else KEYS[k][:2]
+        shown.clear()
+        c.cands = []
+        t0 = time.perf_counter()
+        for release in (False, True):
+            call(c.path, IC_IFACE, "ProcessKeyEvent", GLib.Variant("(uuubu)", (sym, code + 8, 0, release, 0)), "(b)")
+        late = []
+        timer = GLib.timeout_add(1000, lambda: (late.append(1), GLib.SOURCE_CONTINUE)[1])
+        while not shown and not late:
+            ctx.iteration(True)
+        GLib.source_remove(timer)
+        took.append((shown[0] - t0) * 1000 if shown else 1000.0)
+        pump(0.08)
+    BUS.signal_unsubscribe(sub)
+    c.press("Escape")
+    c.press("Escape")
+    c.commits.clear()
+    median = sorted(took)[len(took) // 2]
+    print(f"key to candidate row: median {median:.1f} ms of {len(took)} keys, slowest {max(took):.1f} ms", flush=True)
+    return median, took
+
+
 def main():
     if not wait_for_fcitx():
         print("FAIL fcitx5 never took its bus name")
@@ -1362,6 +1397,10 @@ def main():
     browser_first_syllable_checks(c)
     shift_enter_commit_only_checks(c)
     symbol_menu_checks(c)
+
+    # The 30 ms poll timer fires at about 30 ms, not up to 250 ms later (the event loop's default accuracy).
+    median, took = row_median(c)
+    check("the candidate row comes at the poll timer's 30 ms, not up to 250 ms later", median < 80, repr([round(t, 1) for t in took]))
 
     # The engine killed: the next key passes through and fcitx5 lives; then typing comes back.
     pids = engines()

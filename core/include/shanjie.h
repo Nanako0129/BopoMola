@@ -160,8 +160,8 @@ int32_t shanjie_engine_new(const char *data_dir, uint32_t layout, ShanjieEngine 
 //   in that order (ACG, quotes, IT, meme, beauty, medical, legal, astro, acgmeme), the bits combine; a pack's optional <pack>-protect.tsv is read with it, only when that pack's -add.tsv is there, docs/spec/lexicon-and-packs.md §2.12, and a broken one makes new_packs return 3);
 //   the rows are a layer over the always-on lexicon (docs/spec/lexicon-and-packs.md §1.5), made when the engine is created, so the set
 //   is fixed for the engine's life: the shell turns a pack on or off by creating another engine (shanjie_engine_new_shared below builds
-//   one from the first one's loaded parts and its always-on lexicon: only the layer is built), like a layout
-//   change. packs 0 ignores packs_dir (may be NULL)
+//   one from the first one's loaded parts and its always-on lexicon: only the layer is built). A layout change needs no other engine
+//   (shanjie_engine_set_layout below). packs 0 ignores packs_dir (may be NULL)
 //   and is exactly shanjie_engine_new; a missing pack file contributes nothing (same engine as without it).
 //   A pack may also have a word-boost table, packs_dir/<pack>-boost.tsv (docs/spec/decoder.md §4.8, docs/spec/lexicon-and-packs.md §4.4): read
 //   at engine creation only when the pack is loaded (its bit in the mask and its -add.tsv present), merged with data_dir/word-boost.tsv; a missing table contributes nothing, a table
@@ -340,6 +340,11 @@ int32_t shanjie_engine_set_key_scheme(ShanjieEngine *engine, uint32_t scheme, Sh
 //   value again clears nothing (the short-word mark stays). full_width writes 0 or 1 to *on, changes nothing (a 4 resets nothing); 1 when engine or on is NULL.
 int32_t shanjie_engine_set_full_width(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 int32_t shanjie_engine_full_width(ShanjieEngine *engine, uint32_t *on); // reads the state
+// full-width-keys (docs/spec/keys-and-composition.md §4.1.1): set_full_width_keys 0 or 1 (default; 2 otherwise, state unchanged; 1 when engine or out
+//   is NULL). 0 is for a shell that cannot show the full-width state: under key_scheme 1 Shift+Space is a Space that never commits the composition,
+//   and every CapsLock key passes through, CapsLock+Shift+letter in a composition included. It does not change the full-width state; with that state
+//   set on by the shell all the same, the idle ASCII state still sends full-width characters, CapsLock or not.
+int32_t shanjie_engine_set_full_width_keys(ShanjieEngine *engine, uint32_t on, ShanjieOutput **out); // 0 or 1; returns a snapshot
 // vertical-expand (docs/spec/keys-and-composition.md §4.1.1, §4.3): set_vertical_expand 0 (default) or 1 (2 otherwise, state
 //   unchanged; 1 when engine or out is NULL). Latched on window open: when 1 and the window opened under key_scheme 1 and
 //   candidate_vertical 1 with candidate_total > 9, Tab, Shift+Tab or Right expands into 3x9 columns (candidate_columns = 3,
@@ -963,10 +968,25 @@ int32_t shanjie_engine_set_shuangpin_scheme(ShanjieEngine *engine, uint32_t sche
 //   4 internal error (engine reset in discard mode, *out NULL).
 int32_t shanjie_engine_set_shuangpin_custom(ShanjieEngine *engine, const uint8_t *data, size_t len, ShanjieOutput **out);
 
+// engine_set_layout (docs/spec/c-abi.md §4.2): switches the keyboard layout (0..=3, the codes of engine_new) of an engine in place; no other engine
+//   is built and no file is read. The layout the engine has already: 0, nothing changes, and *out is the current snapshot, composition included.
+//   Another one: 0, the composition is dropped, not committed (call engine_reset first to send it), candidates and prediction row close, pending
+//   RerankJob/PredJob are void (their apply returns 5), and *out is the empty snapshot (handled 1, commit ""). Settings, ASCII and full-width state,
+//   the Double Pinyin scheme, models, packs and what was learned stay: nothing has to be sent again except the left context.
+//   Double Pinyin and Hanyu Pinyin need a table that is not kept for other layouts: the call starts a thread that builds it and returns at once, and
+//   a key that comes before the table is ready waits for it. The old layout's table is freed. The thread uses nothing of the engine: the engine
+//   may be used, switched again or freed meanwhile. It does hold the lexicon: with lexicon-core.sjlx in use, that file stays open until the
+//   build ends, which can be after shanjie_engine_free has returned.
+//   1 engine or out NULL (*out set to NULL first whenever out != NULL); 2 layout > 3 (state unchanged, *out NULL); 4 internal error (engine reset
+//   in discard mode, *out NULL, the layout unspecified: build another engine).
+int32_t shanjie_engine_set_layout(ShanjieEngine *engine, uint32_t layout, ShanjieOutput **out);
+
 // engine_trim_memory (docs/spec/c-abi.md §4.3, §5.4): releases cached working memory and rebuildable caches under memory pressure
-//   or idle timeout (drops TinyLM's reusable Scratch, pred_scratch, and WeightScratchSlot buffers, drops rebuildable lazy caches, and,
-//   when no composition is open, purges the process-wide 4 KiB BlockCache, drops the decode caches and shrinks the idle composition
-//   buffers; with a composition open its decode caches stay until it ends, and the BlockCache until the first call after that).
+//   or idle timeout (drops TinyLM's reusable Scratch, pred_scratch, and WeightScratchSlot buffers, drops the other rebuildable lazy
+//   caches, and, when no composition is open, purges the process-wide 4 KiB BlockCache, drops the decode caches and shrinks the idle
+//   composition buffers; with a composition open its decode caches stay until it ends, and the BlockCache until the first call after
+//   that). The tables of the digit row and the words of the English follower table (when there is one) stay: rebuilding them walks the
+//   whole prediction index, which the next key would have to wait for. Memory pressure and the idle timeout get the same.
 //   Must be called on the engine's owning thread; safe while background rerank or prediction jobs are in flight (TinyLM scratch and
 //   weight-scratch trimming uses non-blocking try_lock, while BlockCache shard purging may briefly wait on a shard mutex with all disk
 //   I/O kept outside the lock). Never disturbs an active composition, left context, candidate window, prediction row or learner. Rerank and

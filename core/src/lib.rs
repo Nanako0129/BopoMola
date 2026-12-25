@@ -51,9 +51,8 @@ pub mod tone3;
 mod trigram;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub const BEAM: usize = 32;
 pub const PER_KEY: usize = 12;
@@ -144,8 +143,25 @@ pub struct Lexicon {
     /// Fuzzy input tables (docs/spec/decoder.md §6.2), built once, at the first lookup that needs them (`tol`): a
     /// lexicon that is only ever read without fuzzy input never builds them.
     tol: OnceLock<fuzzy::Tolerance>,
-    /// Lazy scheme-independent toneless Bopomofo index for Double Pinyin (`flypy`), built once on first lookup.
-    toneless: OnceLock<flypy::TonelessIndex>,
+    /// Lazy scheme-independent toneless Bopomofo index for Double Pinyin (`flypy`), built once on first lookup, on whichever thread asks first.
+    /// In a cell of its own so that an engine leaving Double Pinyin can give it up (`drop_toneless`, docs/spec/c-abi.md §4.2).
+    toneless: Mutex<TonelessCell>,
+    /// How many lookup tables (toneless or pattern index) were built from this lexicon, for the tests of the layout switch.
+    #[cfg(test)]
+    pub(crate) table_builds: std::sync::atomic::AtomicUsize,
+}
+
+/// The cell of a lexicon's toneless index: empty until the first lookup, or the thread `Engine::set_layout` starts, builds it.
+pub(crate) type TonelessCell = Arc<OnceLock<flypy::TonelessIndex>>;
+
+/// A built toneless index (`Lexicon::toneless`). It keeps the index alive while it is used, whatever the lexicon's cell holds by then.
+pub struct TonelessRef(TonelessCell);
+
+impl std::ops::Deref for TonelessRef {
+    type Target = flypy::TonelessIndex;
+    fn deref(&self) -> &flypy::TonelessIndex {
+        self.0.get().expect("Lexicon::toneless built it")
+    }
 }
 
 /// A core's tables as the builder makes them (layout in docs/spec/lexicon-and-packs.md §1.3): syllables are interned ids; readings are sorted
@@ -2307,6 +2323,14 @@ impl<'a> LexStartupView<'a> {
     pub(crate) fn best_word_score(&self, word: &str) -> Option<f64> {
         self.winner(word).map(|p| self.ent(p).score)
     }
+    /// `Lexicon::has` for the rows a load checks (rerank-protect.tsv, demote.tsv).
+    pub(crate) fn has(&self, key: &[String], word: &str) -> bool {
+        self.find(&self.lex.ids(key)).is_some_and(|r| self.range(r).any(|p| self.word(p) == word))
+    }
+    /// `Lexicon::has_word`, for the same rows.
+    pub(crate) fn has_word(&self, word: &str) -> bool {
+        self.winner(word).is_some()
+    }
     pub(crate) fn single_readings(&self) -> Vec<(u32, std::ops::Range<usize>)> {
         let c = &self.lex.core;
         let mut out = Vec::new();
@@ -2354,7 +2378,9 @@ impl Lexicon {
             core,
             layer: None,
             tol: OnceLock::new(),
-            toneless: OnceLock::new(),
+            toneless: Mutex::default(),
+            #[cfg(test)]
+            table_builds: Default::default(),
         }
     }
 
@@ -2728,7 +2754,9 @@ impl<'a> LayerBuilder<'a> {
             layer: Some(l),
             manual: Arc::new(manual),
             tol: OnceLock::new(),
-            toneless: OnceLock::new(),
+            toneless: Mutex::default(),
+            #[cfg(test)]
+            table_builds: Default::default(),
         })
     }
 }
@@ -2761,6 +2789,7 @@ impl Lexicon {
     /// not three fields, not all Han characters, not one character per syllable, or whose (reading, word) is in no layer of this lexicon is
     /// an error naming the line: a mistyped protect word must not quietly protect nothing.
     pub fn with_protected(mut self, text: &str) -> Result<Lexicon, String> {
+        let lv = self.startup_view();
         let mut rows = Vec::new();
         for (i, l) in text.lines().enumerate() {
             if l.trim().is_empty() || l.starts_with('#') {
@@ -2776,11 +2805,12 @@ impl Lexicon {
             if w.chars().count() != syls.len() {
                 return Err(format!("line {n}: the word's length differs from its syllable count"));
             }
-            if !self.has(&syls, w) {
+            if !lv.has(&syls, w) {
                 return Err(format!("line {n}: the lexicon has no entry for this word under this reading"));
             }
             rows.push((w.to_string(), syls.join("-")));
         }
+        drop(lv);
         let manual = Arc::make_mut(&mut self.manual);
         rows.iter().for_each(|(w, r)| manual.push(w, r));
         Ok(self)
@@ -2931,9 +2961,21 @@ impl Lexicon {
         let i = search(c.n_colloq(), |i| c.key_of(&c.colloq_reading(i)).cmp_ids(&ids)).ok()?;
         Some(c.colloq_range_of(i))
     }
-    /// Lazy scheme-independent toneless index for Double Pinyin (`Layout::Flypy`), built once on first lookup.
-    pub fn toneless(&self) -> &flypy::TonelessIndex {
-        self.toneless.get_or_init(|| flypy::TonelessIndex::build(self))
+    /// Lazy scheme-independent toneless index for Double Pinyin (`Layout::Flypy`), built once on first lookup. A lookup while another thread
+    /// builds it waits for that one.
+    pub fn toneless(&self) -> TonelessRef {
+        let cell = self.toneless_cell();
+        cell.get_or_init(|| flypy::TonelessIndex::build(self));
+        TonelessRef(cell)
+    }
+    /// The cell itself, for building the index on another thread.
+    pub(crate) fn toneless_cell(&self) -> TonelessCell {
+        self.toneless.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+    /// Gives the toneless index up: it is freed once nobody reads it, and the next lookup builds it again (the same index, so an engine sharing
+    /// this lexicon only pays the time).
+    pub(crate) fn drop_toneless(&self) {
+        let _freed_after_the_lock = std::mem::take(&mut *self.toneless.lock().unwrap_or_else(PoisonError::into_inner));
     }
     pub(crate) fn reading_key_names(&self, r: usize) -> Vec<String> {
         let names = self.syl_names();
@@ -3920,12 +3962,12 @@ impl Lexicon {
             let mut trailing_items = Vec::new();
             if segs.is_empty() {
                 for &bid in fkb.get(key) {
-                    self.collect_toneless_bucket(tl, &[bid], 1, colloq, Some(PER_KEY), &mut trailing_items);
+                    self.collect_toneless_bucket(&tl, &[bid], 1, colloq, Some(PER_KEY), &mut trailing_items);
                 }
             } else {
                 if target_len <= tl.max_len(colloq) {
                     for combo in tl.span_trailing_exact_combos(segs, key, fkb) {
-                        self.collect_toneless_bucket(tl, &combo, target_len, colloq, Some(PER_KEY), &mut trailing_items);
+                        self.collect_toneless_bucket(&tl, &combo, target_len, colloq, Some(PER_KEY), &mut trailing_items);
                     }
                 }
                 for &(reading, word, wt) in new_words {
@@ -3957,7 +3999,7 @@ impl Lexicon {
             let span_segs = &segs[..l];
             let mut span_items: Vec<flypy::TonelessCand> = Vec::new();
             for combo in &tl.span_body_combos(span_segs) {
-                self.collect_toneless_bucket(tl, combo, l, colloq, None, &mut span_items);
+                self.collect_toneless_bucket(&tl, combo, l, colloq, None, &mut span_items);
             }
             for &(reading, word, wt) in new_words {
                 if flypy::reading_matches_segs(reading, span_segs) && !self.has_with(reading, word, colloq) {

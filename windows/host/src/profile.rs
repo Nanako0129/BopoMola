@@ -6,6 +6,7 @@
 //! no struct here derives `Debug` (R2).
 
 use shanjie_win_proto::settings::{sanitize_app_profile_name, APP_PROFILES_MAX};
+use shanjie_win_proto::wipe::{utf8_of, Zeroed};
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hasher};
@@ -69,17 +70,17 @@ pub struct AppIdentity {
 }
 
 impl AppIdentity {
-    /// Parses `Hello.app_id` UTF-16 into a hashed `AppIdentity` and immediately drops the plaintext string (F8).
+    /// Parses `Hello.app_id` UTF-16 into a hashed `AppIdentity` and immediately zeroes its own copy of the plaintext (F8).
     pub fn from_hello_app_id(raw_utf16: &[u16]) -> Self {
-        let Some(decoded) = String::from_utf16(raw_utf16).ok() else {
+        let Some(decoded) = utf8_of(raw_utf16) else {
             return Self::default();
         };
-        Self::from_name(&decoded)
+        std::str::from_utf8(&decoded).map_or_else(|_| Self::default(), Self::from_name)
     }
 
-    /// Parses a raw app basename string into a hashed `AppIdentity` (drops plaintext on return).
+    /// Parses a raw app basename string into a hashed `AppIdentity` (its own copy of the plaintext is zeroed).
     pub fn from_name(raw: &str) -> Self {
-        let Some(clean) = sanitize_app_profile_name(raw) else {
+        let Some(clean) = sanitize_app_profile_name(raw).map(Zeroed::new) else {
             return Self::default();
         };
         let is_builtin_chat = is_builtin_chat_app(&clean);

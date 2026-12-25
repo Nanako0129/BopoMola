@@ -14,8 +14,6 @@ final class SettingsLauncher {
     static let closeGrace: TimeInterval = 1
     /// Then SIGKILL.
     static let killGrace: TimeInterval = 2
-    /// `selectLayout` rebuilds the engine for about a second on the main thread: at most one every this many seconds, newest wins (§1.2).
-    static let layoutInterval: TimeInterval = 2
     /// `refreshExternal` reads secure input and the backup flag, `checkNow` goes to the network: repeats closer than this are dropped.
     static let debounce: TimeInterval = 1
     /// Commands that do synchronous work on the main thread (read and check a scheme file, export the diagnostics, open the update
@@ -41,14 +39,7 @@ final class SettingsLauncher {
     private var exitSource: DispatchSourceProcess?
     private var pendingPage: SettingsPage?
     private var importPanel: NSOpenPanel?
-    /// Throttle times are `systemUptime` (monotonic): setting the clock back must not stall commands or the layout change.
-    private var lastLayout = -TimeInterval.infinity
-    private var pendingLayout: InputMode?
-    /// Bumped by every layout apply: a timer armed before it finds a different value and does nothing.
-    private var layoutGen = 0
-    /// `Shell.layoutSelections` when `pendingLayout` was last set: a selection from the input menu after that is newer and wins.
-    private var pendingSelections = 0
-    private let shell: Shell
+    /// Throttle times are `systemUptime` (monotonic): setting the clock back must not stall commands.
     private var last: [String: TimeInterval] = [:]
     /// `close(then:)` continuations, run once the child is reaped or the grace ran out, whichever comes first.
     private var afterClose: [@MainActor () -> Void] = []
@@ -56,7 +47,6 @@ final class SettingsLauncher {
     private var previous: NSRunningApplication?
 
     init(shell: Shell) {
-        self.shell = shell
         host = SettingsHost(shell: shell)
         host.models = ModelList.load(from: Bundle.main.url(forResource: "models", withExtension: "tsv"))
         host.location = Bundle.main.bundleURL.deletingLastPathComponent().path == "/Library/Input Methods" ? .system : .user
@@ -211,8 +201,6 @@ final class SettingsLauncher {
         if pipe?.rejected == true { Self.log.error("the settings program sent a value that does not decode") }
         closeImportPanel()
         host.disconnected()
-        // The layout's 2 s spacing and a choice still waiting on it outlive the connection: the choice was accepted, and the
-        // rebuild it guards runs in this process whichever window asked for it.
         last = [:]
         // The pipe sent SIGTERM (or, after a mismatched hello, left the child its line): a child still here after the grace is
         // killed, so the one slot frees. The reap clears `child`, which ends this.
@@ -250,7 +238,6 @@ final class SettingsLauncher {
         for c in commands {
             guard pipe?.isOpen == true else { return }
             switch c {
-            case .set(.layout(let m)): applyLayout(m)
             case .refreshExternal, .checkNow:
                 if throttled(c, Self.debounce) { continue }
                 host.apply(c)
@@ -274,38 +261,6 @@ final class SettingsLauncher {
         if let t = last[key], now - t < interval { return true }
         last[key] = now
         return false
-    }
-
-    private func applyLayout(_ m: InputMode) {
-        let wait = Self.layoutInterval - (ProcessInfo.processInfo.systemUptime - lastLayout)
-        if wait <= 0 {
-            pendingLayout = nil  // an older choice still waiting on the timer must not land after this one
-            commitLayout(m)
-            return
-        }
-        let armed = pendingLayout != nil
-        pendingLayout = m
-        pendingSelections = shell.layoutSelections
-        guard !armed else { return }
-        let gen = layoutGen
-        // Runs whether or not a window is still connected: the choice was accepted (closing the window right after it must not
-        // lose it). An apply since then bumped `layoutGen`, and its timer is void.
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.layoutGen == gen else { return }
-                let waiting = self.pendingLayout
-                self.pendingLayout = nil
-                // The input menu chose a layout after this one was queued: the menu's is newer and stays.
-                guard let m = waiting, self.shell.layoutSelections == self.pendingSelections else { return }
-                self.commitLayout(m)
-            }
-        }
-    }
-
-    private func commitLayout(_ m: InputMode) {
-        layoutGen &+= 1
-        lastLayout = ProcessInfo.processInfo.systemUptime
-        host.apply(.set(.layout(m)))
     }
 
     // MARK: 匯入自訂方案…

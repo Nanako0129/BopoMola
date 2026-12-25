@@ -4354,12 +4354,17 @@ impl TinyLm {
         if char_lens[..n].iter().any(|&len| len > self.ctx - 1) {
             return false;
         }
-        let eff_tau = match colloquial {
-            Some((co, words)) if words[..n].iter().all(|w| co.col(w).is_finite()) => colloquial::cell(level).1,
-            Some(_) => self.params(Profile::Chat, level).1,
-            None => params.1,
-        };
-        b.iter().take(n).all(|&x| x == 0.0) && ng[0] - ng[1] >= eff_tau
+        if b.iter().take(n).any(|&x| x != 0.0) {
+            return false;
+        }
+        let gap = ng[0] - ng[1];
+        let Some((co, words)) = colloquial else { return gap >= params.1 };
+        // `col` (string lookups for every word) only says which of the two taus holds, so it is computed only when they answer differently.
+        let (cell, plain) = (gap >= colloquial::cell(level).1, gap >= self.params(Profile::Chat, level).1);
+        if cell == plain {
+            return cell;
+        }
+        if words[..n].iter().all(|w| co.col(w).is_finite()) { cell } else { plain }
     }
 
     /// LL of each (k, c): the sum over the characters of c of log10 P(c_i | [BOS] + k + c_<i), as `tinylm.ll_many`
@@ -6194,6 +6199,43 @@ mod tests {
         for bad in [(f64::NAN, 2.0, 0.0), (0.7, f64::NAN, 0.0), (0.7, 2.0, -0.25), (0.7, 2.0, MAX_DELTA + 1.0)] {
             assert!(!m.stretch_skips_confident(&[0.0, -10.0], &[], &lens, bad, None, RerankLevel::Standard), "{bad:?}");
         }
+    }
+
+    /// `stretch_skips_confident` answers as the direct reading of its rule (every col first, then the tau they choose), at every strength, for gaps one
+    /// step around each tau, equal to it, NaN and infinite, with either tau the larger one, NaN or infinite; and it calls `col` only when the two taus
+    /// answer differently.
+    #[test]
+    fn stretch_skips_confident_needs_col_only_between_the_two_taus() {
+        let co = tiny_colloquial("lazy-col");
+        let mut m = TinyLm::parse(&random_file(false)).unwrap();
+        let words = [[vec!["a"], vec!["b"], vec!["a"]], [vec!["a"], vec!["unk"], vec!["b"]]];
+        assert!(words[0].iter().all(|w| co.col(w).is_finite()) && !words[1].iter().all(|w| co.col(w).is_finite()), "premise: one set of each kind");
+        let (mut lazy, mut asked) = (0, 0);
+        for level in [RerankLevel::Conservative, RerankLevel::Standard, RerankLevel::Aggressive] {
+            let cell = colloquial::cell(level).1;
+            for plain in [cell, cell + 2.0, cell - 1.5, 0.0, f64::INFINITY, f64::NAN] {
+                m.chat[level as usize].1 = plain;
+                let around = |t: f64| [t, t.next_up(), t.next_down()];
+                let gaps = around(cell).into_iter().chain(around(plain)).chain([0.0, -1.0, 100.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY]);
+                for gap in gaps {
+                    for w in &words {
+                        for b in [&[][..], &[0.0, 0.0, 0.0], &[0.0, 0.0, 1.0], &[f64::NAN]] {
+                            let ng = [gap, 0.0, -1.0];
+                            let tau = if w.iter().all(|w| co.col(w).is_finite()) { cell } else { plain };
+                            let want = b.iter().all(|&x| x == 0.0) && ng[0] - ng[1] >= tau;
+                            colloquial::take_col_calls_for_test();
+                            let got = m.stretch_skips_confident(&ng, b, &[1, 1, 1], (1.0, 1.0, 0.0), Some((&co, w)), level);
+                            let calls = colloquial::take_col_calls_for_test();
+                            assert_eq!(got, want, "{level:?} plain {plain} gap {gap} b {b:?} words {w:?}");
+                            let differ = b.iter().all(|&x| x == 0.0) && (gap >= cell) != (gap >= plain);
+                            assert_eq!(calls > 0, differ, "{level:?} plain {plain} gap {gap} b {b:?}: {calls} calls");
+                            *(if differ { &mut asked } else { &mut lazy }) += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(lazy > 100 && asked > 20, "both ways are covered: {lazy} without col, {asked} with it");
     }
 
     // ---- item C (docs/spec/semantic-rerank.md §2.2-§2.4, §10): the mapped int8 weights, the portable tiles and the B1 slabs ----

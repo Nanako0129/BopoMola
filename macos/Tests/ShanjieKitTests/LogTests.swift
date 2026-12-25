@@ -70,11 +70,15 @@ final class LogTests: XCTestCase {
         defer { capture.stop() }
 
         // Start marker: the shell's own Logger and subsystem at debug, the lowest level there is
-        // (the shell uses debug and error). Nothing negative happens until it is seen.
+        // (the shell uses debug and error). Nothing negative happens until it is seen, unless
+        // `/usr/bin/log stream` explicitly exited non-zero because this runner is non-admin
+        // (`com.apple.logd.admin`), in which case stdout/stderr leak checks still run in full
+        // before throwing XCTSkip for the unified log assertions.
         let started = capture.wait(for: start, timeout: 10) {
             Log.shell.debug("\(start, privacy: .public)")
         }
-        guard started else {
+        let logStreamDeniedNonAdmin = !started && capture.isNonAdminDenied
+        guard started || logStreamDeniedNonAdmin else {
             return XCTFail("log stream never delivered the start marker within 10 s: the capture is not connected")
         }
 
@@ -140,7 +144,7 @@ final class LogTests: XCTestCase {
         c.session.activate()
         c.type("su3")
         runner.drain()
-        c.session.selectLayout(.eten) // mode switch commits and rebuilds
+        c.session.selectLayout(.eten) // commits and switches the engine
         for action: MenuEntry.Action in [.clear, .toggleBackup, .toggleBackup] {
             c.session.perform(action)                   // S4 menu: clear, backup exclusion
         }
@@ -255,6 +259,22 @@ final class LogTests: XCTestCase {
         XCTAssertTrue(stdText.contains(stdProbe), "the stdout/stderr capture is not connected")
         XCTAssertTrue(std.complete, "the stdout/stderr capture did not reach end-of-file: it may be incomplete")
 
+        let negatives = [
+            Row131.formal, Row131.chat, "你好", Row131.zhuyin, "ㄑㄧ", "ㄋㄧ",
+            Row131.standardKeys, String(Row131.standardKeys.prefix(6)), "su3cl3",
+            bundleMarker, pathMarker, Self.contextMarker, asciiMarker, Self.englishMarker, leftText,
+            recurAscii, Self.pairMarker, recurLeft,
+            RerankRow.ngram, RerankRow.reranked, RerankRow.zhuyin, RerankRow.standardKeys, "回復你", "回覆你",
+            schemeMarker, goodScheme, badScheme, missingScheme, "Xiaohe Double Pinyin", "小鹤双拼", DiskShuangpinFileStore.fileName,
+            pipeMarker,
+        ]
+        for marker in negatives {
+            XCTAssertFalse(stdText.contains(marker), "a negative marker reached stdout or stderr")
+        }
+        if logStreamDeniedNonAdmin {
+            throw XCTSkip("/usr/bin/log stream requires admin (com.apple.logd.admin); stdout/stderr leak checks passed, skipping unified log assertions on non-admin runner")
+        }
+
         // End marker: a different one, same Logger and level; the capture runs until it is seen.
         let ended = capture.wait(for: end, timeout: 10) {
             Log.shell.debug("\(end, privacy: .public)")
@@ -274,18 +294,8 @@ final class LogTests: XCTestCase {
         XCTAssertTrue(entries.contains { $0.subsystem == Log.subsystem && $0.text.contains("custom Double Pinyin scheme unavailable, using the default") },
                       "the scheme fallback did not log its fixed line")
 
-        let negatives = [
-            Row131.formal, Row131.chat, "你好", Row131.zhuyin, "ㄑㄧ", "ㄋㄧ",
-            Row131.standardKeys, String(Row131.standardKeys.prefix(6)), "su3cl3",
-            bundleMarker, pathMarker, Self.contextMarker, asciiMarker, Self.englishMarker, leftText,
-            recurAscii, Self.pairMarker, recurLeft,
-            RerankRow.ngram, RerankRow.reranked, RerankRow.zhuyin, RerankRow.standardKeys, "回復你", "回覆你",
-            schemeMarker, goodScheme, badScheme, missingScheme, "Xiaohe Double Pinyin", "小鹤双拼", DiskShuangpinFileStore.fileName,
-            pipeMarker,
-        ]
         for marker in negatives {
             XCTAssertFalse(everything.contains(marker), "a negative marker reached the log")
-            XCTAssertFalse(stdText.contains(marker), "a negative marker reached stdout or stderr")
         }
         let shellLines = entries.filter { $0.subsystem == Log.subsystem }
         XCTAssertFalse(shellLines.isEmpty)
@@ -294,6 +304,14 @@ final class LogTests: XCTestCase {
         for event in diagEvents {
             XCTAssertFalse(shellLines.contains { $0.text.contains(event) }, "a diagnostic log line reached the shell's log")
         }
+    }
+
+    func testNonAdminDenialDetectionOnlyMatchesExplicitMustBeAdmin() {
+        XCTAssertTrue(LogCapture.isNonAdminDenial(reason: .exit, exitStatus: 1, output: "log: Must be admin to run 'stream' command\n"))
+        XCTAssertFalse(LogCapture.isNonAdminDenial(reason: .uncaughtSignal, exitStatus: 9, output: "log: Must be admin to run 'stream' command\n"))
+        XCTAssertFalse(LogCapture.isNonAdminDenial(reason: .exit, exitStatus: 0, output: "log: Must be admin to run 'stream' command\n"))
+        XCTAssertFalse(LogCapture.isNonAdminDenial(reason: .exit, exitStatus: 1, output: ""))
+        XCTAssertFalse(LogCapture.isNonAdminDenial(reason: .exit, exitStatus: 1, output: "log: Stream failed: timeout\n"))
     }
 }
 
@@ -307,6 +325,7 @@ final class LogCapture: @unchecked Sendable {
 
     private let process = Process()
     private let lock = NSLock()
+    private let eof = DispatchGroup()
     private var buffer = Data()
 
     init(predicate: String) throws {
@@ -315,14 +334,27 @@ final class LogCapture: @unchecked Sendable {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
+        let eof = self.eof
+        eof.enter()
+        do {
+            try process.run()
+        } catch {
+            eof.leave()
+            throw error
+        }
+        try? pipe.fileHandleForWriting.close()
         pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
+            if d.isEmpty {
+                h.readabilityHandler = nil
+                eof.leave()
+                return
+            }
             guard let self else { return }
             self.lock.lock()
             self.buffer.append(d)
             self.lock.unlock()
         }
-        try process.run()
     }
 
     func stop() {
@@ -330,15 +362,36 @@ final class LogCapture: @unchecked Sendable {
             process.terminate()
             process.waitUntilExit()
         }
+        _ = eof.wait(timeout: .now() + 2)
     }
 
-    /// Calls `emit` every 200 ms until an entry contains `marker`; false after `timeout` seconds.
+    /// True only when `/usr/bin/log stream` exited normally with a non-zero status and macOS's
+    /// non-admin denial (`com.apple.logd.admin`). Never matches a timeout, signal termination,
+    /// zero exit, or any unrelated error.
+    static func isNonAdminDenial(reason: Process.TerminationReason, exitStatus: Int32, output: String) -> Bool {
+        reason == .exit && exitStatus != 0 && output.contains("Must be admin")
+    }
+
+    var isNonAdminDenied: Bool {
+        guard !process.isRunning else { return false }
+        _ = eof.wait(timeout: .now() + 2)
+        lock.lock()
+        let text = String(decoding: buffer, as: UTF8.self)
+        lock.unlock()
+        return Self.isNonAdminDenial(reason: process.terminationReason, exitStatus: process.terminationStatus, output: text)
+    }
+
+    /// Calls `emit` every 200 ms until an entry contains `marker`; false after `timeout` seconds or early exit.
     func wait(for marker: String, timeout: TimeInterval, emit: () -> Void) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             emit()
             Thread.sleep(forTimeInterval: 0.2)
             if entries().contains(where: { $0.text.contains(marker) }) { return true }
+            if !process.isRunning {
+                _ = eof.wait(timeout: .now() + 2)
+                return entries().contains(where: { $0.text.contains(marker) })
+            }
         }
         return false
     }

@@ -10,6 +10,9 @@ use crate::eval::sha256_hex;
 use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 
+#[cfg(test)]
+mod oracle;
+
 /// Weight of the reading term in the path score (R1 README, R1c: lambda 2.0 of the registered grid, arm B-f; R1d fixes it, no selection).
 pub const LAMBDA: f64 = 2.0;
 /// Clip of one single-character word's term: at least -CAP (R1 README: c 4, the clip of P5's cell `lex,1.0,4`).
@@ -44,9 +47,9 @@ fn is_floor(score: f64) -> bool {
 }
 
 /// The no-count score of a lexicon: the score most single-character (reading, char) pairs share (ties: the larger bit pattern, a fixed choice).
-fn no_count_score(by_char: &HashMap<char, Vec<(u32, f64)>>) -> Option<f64> {
+fn no_count_score(by_char: &ByChar) -> Option<f64> {
     let mut pairs: HashMap<u64, usize> = HashMap::new();
-    for &(_, s) in by_char.values().flatten() {
+    for &(_, _, s) in &by_char.list {
         *pairs.entry(s.to_bits()).or_default() += 1;
     }
     pairs.iter().max_by_key(|&(&bits, &n)| (n, bits)).map(|(&bits, _)| f64::from_bits(bits))
@@ -72,38 +75,25 @@ fn is_floor_pair(score: f64, best: f64, no_count: Option<f64>) -> bool {
 fn build_floor_mc(lex: &Lexicon, base: impl BufRead) -> std::io::Result<(HashMap<(u32, char), f64>, Option<f64>)> {
     // The single-character rows of one-syllable readings, per character (largest score over duplicate rows).
     let lv = lex.startup_view();
-    let mut by_char: HashMap<char, Vec<(u32, f64)>> = HashMap::new();
-    for (syl, range) in lv.single_readings() {
-        for p in range {
-            let (w, score) = lv.entry(p);
-            let mut cs = w.chars();
-            if let (Some(c), None) = (cs.next(), cs.next()) {
-                let v = by_char.entry(c).or_default();
-                match v.iter_mut().find(|(s, _)| *s == syl) {
-                    Some(e) => e.1 = e.1.max(score),
-                    None => v.push((syl, score)),
-                }
-            }
-        }
-    }
+    let mut by_char = ByChar::new(&lv);
     drop(lv);
     let no_count = no_count_score(&by_char);
     by_char.retain(|_, v| {
-        let best = v.iter().map(|&(_, s)| s).fold(f64::NEG_INFINITY, f64::max);
-        v.iter().any(|&(_, s)| is_floor_pair(s, best, no_count))
+        let best = v.iter().map(|x| x.2).fold(f64::NEG_INFINITY, f64::max);
+        v.iter().any(|x| is_floor_pair(x.2, best, no_count))
     });
-    if by_char.is_empty() {
+    if by_char.at.is_empty() {
         // Nothing to count, but the whole file is still read: text that is not UTF-8 is an error here as it is anywhere else.
         for_each_line(base, |_| {})?;
         return Ok((HashMap::new(), no_count));
     }
-    let rows = multi_rows_reader(base, |c| by_char.contains_key(&c))?;
+    let rows = MultiRows::read(base, |c| by_char.has(c), MultiRows::FLOOR_ROWS)?;
     // Per (syllable, character): the plain sum of 10^score in file order, and the same sum kept shifted by its largest score (largest, shifted).
     let none = (0.0, f64::NEG_INFINITY, 0.0);
     let mut extra: HashMap<(u32, char), (f64, f64, f64)> = HashMap::new();
-    for (reading, word, score) in rows {
+    for (reading, word, score) in rows.iter() {
         for (c, syl) in word.chars().zip(reading.split('-')) {
-            if let (true, Some(id)) = (by_char.contains_key(&c), lex.syl_id(syl)) {
+            if let (true, Some(id)) = (by_char.has(c), lex.syl_id(syl)) {
                 let (plain, top, shifted) = extra.entry((id, c)).or_insert(none);
                 *plain += 10f64.powf(score);
                 if score > *top {
@@ -126,14 +116,14 @@ fn build_floor_mc(lex: &Lexicon, base: impl BufRead) -> std::io::Result<(HashMap
         t + (shifted * 10f64.powf(top - t) + 10f64.powf(s - t)).log10()
     };
     let mut out = HashMap::new();
-    for (c, readings) in &by_char {
-        let best_lex = readings.iter().map(|&(_, s)| s).fold(f64::NEG_INFINITY, f64::max);
-        let m: Vec<f64> = readings.iter().map(|&(syl, s)| log_mass(s, extra.get(&(syl, *c)).copied().unwrap_or(none))).collect();
+    for (c, readings) in by_char.iter() {
+        let best_lex = readings.iter().map(|x| x.2).fold(f64::NEG_INFINITY, f64::max);
+        let m: Vec<f64> = readings.iter().map(|&(_, syl, s)| log_mass(s, extra.get(&(syl, c)).copied().unwrap_or(none))).collect();
         let best = m.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        for (&(syl, s), m) in readings.iter().zip(&m) {
+        for (&(_, syl, s), m) in readings.iter().zip(&m) {
             if is_floor_pair(s, best_lex, no_count) {
                 // Saturates only where two finite extremes (about ±1e308) overflow to -inf; every finite difference is kept as is.
-                out.insert((syl, *c), (m - best).max(f64::MIN));
+                out.insert((syl, c), (m - best).max(f64::MIN));
             }
         }
     }
@@ -158,52 +148,185 @@ pub(crate) fn for_each_line(mut r: impl BufRead, mut on_line: impl FnMut(&str)) 
     }
 }
 
-/// The multi-character rows of `base` (the text of `mcbpmf-data.txt`, read line by line) with at least one character `keep` accepts, one per
-/// (reading, word) at its largest score, in first-occurrence order (the rows `Lexicon::parse_with` reads). The callers sum only over the
-/// characters they keep, so a row without one adds nothing; leaving it out keeps the load's transient memory to the few rows that count.
-/// Sharding the lookup map (16 shards) and chunking the output rows (2048/chunk) keeps every transient allocation well below macOS's 2 MiB
-/// `Malloc Large` threshold while preserving exact first-occurrence order and `f64::max` semantics.
-fn multi_rows_reader(base: impl BufRead, keep: impl Fn(char) -> bool) -> std::io::Result<impl Iterator<Item = (Box<str>, Box<str>, f64)>> {
-    const SHARDS: usize = 16;
-    const CHUNK: usize = 2048;
-    let mut at: [HashMap<Box<str>, usize>; SHARDS] = std::array::from_fn(|_| HashMap::new());
-    let mut chunks: Vec<Vec<(Box<str>, Box<str>, f64)>> = Vec::new();
-    let mut count = 0usize;
-    let mut key_buf = String::new();
-    for_each_line(base, |l| {
-        if l.starts_with(['#', '_']) {
-            return;
+/// A list in a buffer of its own (`AnonBuf`), twice as big when it is full. On macOS, iOS and Linux that is a mapping, which goes back to the system when
+/// the list is dropped, whatever the allocator does with freed blocks.
+struct Flat<T: crate::mmap::Zeroable> {
+    buf: crate::mmap::AnonBuf<T>,
+    len: usize,
+}
+
+impl<T: crate::mmap::Zeroable> Flat<T> {
+    fn new(cap: usize) -> Flat<T> {
+        Flat { buf: crate::mmap::AnonBuf::try_new_zeroed(cap).expect("memory for the reading table"), len: 0 }
+    }
+
+    /// An empty list that holds at least `cap`, to replace one that is full.
+    fn bigger(cap: usize) -> Flat<T> {
+        #[cfg(test)]
+        GROWN.with(|g| g.set(g.get() + 1));
+        Flat::new(cap.next_power_of_two())
+    }
+
+    fn push_all(&mut self, more: &[T]) {
+        let end = self.len + more.len();
+        if end > self.buf.len() {
+            let mut big = Flat::bigger(end);
+            big.buf[..self.len].copy_from_slice(&self.buf[..self.len]);
+            self.buf = big.buf;
         }
-        let mut it = l.split_whitespace();
-        let (Some(reading), Some(word), Some(score), None) = (it.next(), it.next(), it.next(), it.next()) else { return };
-        let n = word.chars().count();
-        if n < 2 || n != reading.split('-').count() || !word.chars().any(&keep) {
-            return;
-        }
-        let Ok(score) = score.parse::<f64>() else { return };
-        // `reading` and `word` come from `split_whitespace`, so neither can contain `'\t'`.
-        key_buf.clear();
-        key_buf.push_str(reading);
-        key_buf.push('\t');
-        key_buf.push_str(word);
-        let h = key_buf.bytes().fold(0x811c_9dc5u32, |a, b| (a ^ b as u32).wrapping_mul(0x0100_0193));
-        let shard = &mut at[(h as usize) & (SHARDS - 1)];
-        match shard.get(key_buf.as_str()) {
-            Some(&idx) => {
-                let row = &mut chunks[idx / CHUNK][idx % CHUNK];
-                row.2 = row.2.max(score);
+        self.buf[self.len..end].copy_from_slice(more);
+        self.len = end;
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a list of this thread was full.
+    static GROWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The multi-character rows of `mcbpmf-data.txt` with at least one character `keep` accepts, one per (reading, word) at its largest score, in
+/// first-occurrence order (the rows `Lexicon::parse_with` reads). The callers sum only over the characters they keep, so a row without one adds nothing;
+/// leaving it out keeps the load's transient memory to the rows that count. Flat lists, not a box a reading, word and key: tens of thousands of small
+/// blocks that live together and die together leave their pages in the process after the load (contract load-heap-1).
+struct MultiRows {
+    /// Every row's reading and word, one after the other.
+    text: Flat<u8>,
+    /// Three numbers a row: where its text starts, the bytes of the reading, the bytes of the word.
+    at: Flat<u32>,
+    score: Flat<f64>,
+}
+
+impl MultiRows {
+    /// Rows `build_floor_mc` and `with_mass_from_reader` make room for: 61,226 and 5,622 of the shipped file count. Where a buffer is no mapping
+    /// (Windows) all of it is filled with zeros, so each asks for what it needs.
+    const FLOOR_ROWS: usize = 1 << 16;
+    const MASS_ROWS: usize = 1 << 13;
+
+    /// `rows` (a power of two): how many rows the lists hold before they grow, at 40 bytes a row (35 in the shipped file).
+    fn read(base: impl BufRead, keep: impl Fn(char) -> bool, rows: usize) -> std::io::Result<MultiRows> {
+        let mut me = MultiRows { text: Flat::new(40 * rows), at: Flat::new(3 * rows), score: Flat::new(rows) };
+        // Open addressing over the row numbers plus one (0: free), at most half full.
+        let mut slots: Flat<u32> = Flat::new(2 * rows);
+        for_each_line(base, |l| {
+            if l.starts_with(['#', '_']) {
+                return;
             }
-            None => {
-                if chunks.last().is_none_or(|c| c.len() == CHUNK) {
-                    chunks.push(Vec::with_capacity(CHUNK));
+            let mut it = l.split_whitespace();
+            let (Some(reading), Some(word), Some(score), None) = (it.next(), it.next(), it.next(), it.next()) else { return };
+            let n = word.chars().count();
+            if n < 2 || n != reading.split('-').count() || !word.chars().any(&keep) {
+                return;
+            }
+            let Ok(score) = score.parse::<f64>() else { return };
+            let (reading, word) = (reading.as_bytes(), word.as_bytes());
+            match me.slot(&slots.buf, reading, word) {
+                (_, Some(row)) => me.score.buf[row] = me.score.buf[row].max(score),
+                (free, None) => {
+                    let start = u32::try_from(me.text.len).expect("a word list below 4 GiB");
+                    me.at.push_all(&[start, reading.len() as u32, word.len() as u32]);
+                    me.text.push_all(reading);
+                    me.text.push_all(word);
+                    me.score.push_all(&[score]);
+                    slots.buf[free] = me.score.len as u32;
+                    if 2 * me.score.len >= slots.buf.len() {
+                        slots = Flat::bigger(2 * slots.buf.len());
+                        for row in 0..me.score.len {
+                            let (reading, word) = me.bytes(row);
+                            let (free, _) = me.slot(&slots.buf, reading, word);
+                            slots.buf[free] = row as u32 + 1;
+                        }
+                    }
                 }
-                chunks.last_mut().unwrap().push((Box::from(reading), Box::from(word), score));
-                shard.insert(Box::from(key_buf.as_str()), count);
-                count += 1;
+            }
+        })?;
+        Ok(me)
+    }
+
+    /// Where (reading, word) is in `slots`: its row, or the free slot it would take.
+    fn slot(&self, slots: &[u32], reading: &[u8], word: &[u8]) -> (usize, Option<usize>) {
+        // FNV-1a; the tab keeps the border between the two, which neither can hold.
+        let h = reading.iter().chain(b"\t").chain(word).fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        let mask = slots.len() - 1;
+        let mut i = (h ^ (h >> 32)) as usize & mask;
+        while slots[i] != 0 {
+            let row = slots[i] as usize - 1;
+            if self.bytes(row) == (reading, word) {
+                return (i, Some(row));
+            }
+            i = (i + 1) & mask;
+        }
+        (i, None)
+    }
+
+    fn bytes(&self, row: usize) -> (&[u8], &[u8]) {
+        let [start, reading, word] = [0, 1, 2].map(|k| self.at.buf[3 * row + k] as usize);
+        self.text.buf[start..start + reading + word].split_at(reading)
+    }
+
+    /// (reading, word, score), in the order the pairs first occur.
+    fn iter(&self) -> impl Iterator<Item = (&str, &str, f64)> {
+        let text = |b| std::str::from_utf8(b).expect("copied from a str");
+        (0..self.score.len).map(move |row| {
+            let (reading, word) = self.bytes(row);
+            (text(reading), text(word), self.score.buf[row])
+        })
+    }
+}
+
+/// The single-character entries of the one-syllable readings, by character, in one list.
+struct ByChar {
+    /// (character, syllable id, largest score over duplicate rows); a character's entries stand together, in the readings' order.
+    list: Vec<(char, u32, f64)>,
+    /// Where each character's entries are in `list`.
+    at: HashMap<char, std::ops::Range<usize>>,
+}
+
+impl ByChar {
+    fn new(lv: &crate::LexStartupView<'_>) -> ByChar {
+        let readings = lv.single_readings();
+        let mut list: Vec<(char, u32, f64)> = Vec::with_capacity(readings.iter().map(|r| r.1.len()).sum());
+        for (syl, range) in readings {
+            for p in range {
+                let (w, score) = lv.entry(p);
+                let mut cs = w.chars();
+                if let (Some(c), None) = (cs.next(), cs.next()) {
+                    list.push((c, syl, score));
+                }
             }
         }
-    })?;
-    Ok(chunks.into_iter().flatten())
+        list.sort_by_key(|e| e.0); // stable: the readings' order stays
+        // Moved down in place, a repeated (character, syllable) into its first entry.
+        let mut at: HashMap<char, std::ops::Range<usize>> = HashMap::new();
+        let mut n = 0;
+        for i in 0..list.len() {
+            let (c, syl, score) = list[i];
+            let r = at.entry(c).or_insert(n..n);
+            match list[r.clone()].iter_mut().find(|e| e.1 == syl) {
+                Some(e) => e.2 = e.2.max(score),
+                None => {
+                    list[n] = (c, syl, score);
+                    n += 1;
+                    r.end = n;
+                }
+            }
+        }
+        list.truncate(n);
+        ByChar { list, at }
+    }
+
+    fn has(&self, c: char) -> bool {
+        self.at.contains_key(&c)
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(char, &[(char, u32, f64)]) -> bool) {
+        let list = &self.list;
+        self.at.retain(|&c, r| keep(c, &list[r.clone()]));
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (char, &[(char, u32, f64)])> {
+        self.at.iter().map(|(&c, r)| (c, &self.list[r.clone()]))
+    }
 }
 
 /// The pairs of an exemption list (`ReadingDecode::with_exempt`); `Err` names the first bad line. `Engine::new_shared` calls it alone when it
@@ -327,51 +450,39 @@ impl ReadingDecode {
     pub fn with_mass_from_reader(mut self, lex: &Lexicon, base: impl BufRead) -> std::io::Result<ReadingDecode> {
         // The single-character readings per character (syllable ids, first occurrence first).
         let lv = lex.startup_view();
-        let mut by_char: HashMap<char, Vec<u32>> = HashMap::new();
-        for (syl, range) in lv.single_readings() {
-            for p in range {
-                let w = lv.entry(p).0;
-                let mut cs = w.chars();
-                if let (Some(c), None) = (cs.next(), cs.next()) {
-                    let v = by_char.entry(c).or_default();
-                    if !v.contains(&syl) {
-                        v.push(syl);
-                    }
-                }
-            }
-        }
+        let mut by_char = ByChar::new(&lv);
         let body = |syl: u32| lex.syl_names()[syl as usize].chars().filter(|c| !TONE_MARKS.contains(c)).collect::<String>();
         by_char.retain(|c, v| {
             let c = c.to_string();
             v.len() >= 2
-                && v.iter().all(|&s| self.logp_view(&lv, &lex.syl_names()[s as usize], &c) == Some(0.0))
-                && v.iter().map(|&s| body(s)).collect::<HashSet<_>>().len() >= 2
+                && v.iter().all(|x| self.logp_view(&lv, &lex.syl_names()[x.1 as usize], &c) == Some(0.0))
+                && v.iter().map(|x| body(x.1)).collect::<HashSet<_>>().len() >= 2
         });
         drop(lv);
         let mut m: HashMap<(u32, char), f64> = HashMap::new();
-        for (reading, word, score) in multi_rows_reader(base, |c| by_char.contains_key(&c))? {
+        for (reading, word, score) in MultiRows::read(base, |c| by_char.has(c), MultiRows::MASS_ROWS)?.iter() {
             for (c, syl) in word.chars().zip(reading.split('-')) {
-                if let (true, Some(id)) = (by_char.contains_key(&c), lex.syl_id(syl)) {
-                    if by_char[&c].contains(&id) {
+                if let (Some(r), Some(id)) = (by_char.at.get(&c), lex.syl_id(syl)) {
+                    if by_char.list[r.clone()].iter().any(|e| e.1 == id) {
                         *m.entry((id, c)).or_insert(0.0) += 10f64.powf(score);
                     }
                 }
             }
         }
-        for (c, readings) in &by_char {
-            let mx = readings.iter().map(|&s| m.get(&(s, *c)).copied().unwrap_or(0.0)).fold(0.0, f64::max);
+        for (c, readings) in by_char.iter() {
+            let mx = readings.iter().map(|x| m.get(&(x.1, c)).copied().unwrap_or(0.0)).fold(0.0, f64::max);
             if mx == 0.0 {
                 continue;
             }
-            for &s in readings {
+            for &(_, s, _) in readings {
                 // A mass that overflows to inf (a score above about 308): inf/inf is the largest mass itself, so t = 0 (not NaN); x/inf saturates
                 // like the other t sources instead of giving -inf.
-                let ratio = (m.get(&(s, *c)).copied().unwrap_or(0.0) + MASS_EPS) / (mx + MASS_EPS);
+                let ratio = (m.get(&(s, c)).copied().unwrap_or(0.0) + MASS_EPS) / (mx + MASS_EPS);
                 let t = if ratio.is_nan() { 0.0 } else { ratio.log10().max(f64::MIN) };
                 let syl = lex.syl_names()[s as usize].as_str();
-                let exempt = SANDHI.contains(&(syl, c.to_string().as_str())) || self.exempt.contains(&(syl.to_string(), *c));
+                let exempt = SANDHI.contains(&(syl, c.to_string().as_str())) || self.exempt.contains(&(syl.to_string(), c));
                 if mass_adopts(t) && !exempt {
-                    self.mass.insert((s, *c), t);
+                    self.mass.insert((s, c), t);
                 }
             }
         }
@@ -928,42 +1039,109 @@ mod tests {
         close(rd.logp(&lex, "a", "甲").unwrap(), 0.0);
     }
 
+    /// Rows in first-occurrence order at their largest score, from lists that grow several times and from lists that never do.
     #[test]
-    fn multi_rows_reader_sharded_chunked_preserves_order_and_max() {
+    fn multi_rows_keep_the_first_place_and_the_largest_score() {
         let mut text = String::new();
         let mut expected: Vec<(String, String, f64)> = Vec::new();
         let mut at: HashMap<(String, String), usize> = HashMap::new();
-        // > 2 * CHUNK (4096) rows crossing both chunk and shard boundaries, with duplicate updates.
-        for i in 0..5000usize {
-            let r = format!("s{i}-b");
-            let w = format!("甲{}", char::from_u32(0x4E00 + (i % 1000) as u32).unwrap());
-            let s = -((i % 97) as f64) * 0.1 - 1.0;
+        let mut add = |r: String, w: String, s: f64| {
             text.push_str(&format!("{r} {w} {s}\n"));
             match at.get(&(r.clone(), w.clone())) {
-                Some(&idx) => expected[idx].2 = expected[idx].2.max(s),
+                Some(&i) => expected[i].2 = expected[i].2.max(s),
                 None => {
                     at.insert((r.clone(), w.clone()), expected.len());
                     expected.push((r, w, s));
                 }
             }
+        };
+        let han = |i: usize| char::from_u32(0x4E00 + i as u32).unwrap();
+        for i in 0..5000usize {
+            add(format!("s{i}-b"), format!("甲{}", han(i % 1000)), -((i % 97) as f64) * 0.1 - 1.0);
+            // An earlier row again, now higher, now lower.
             if i % 17 == 0 {
-                let r_dup = format!("s{}-b", i / 2);
-                let w_dup = format!("甲{}", char::from_u32(0x4E00 + ((i / 2) % 1000) as u32).unwrap());
-                let s_dup = if i % 34 == 0 { -0.25 } else { -99.0 };
-                text.push_str(&format!("{r_dup} {w_dup} {s_dup}\n"));
-                let idx = at[&(r_dup, w_dup)];
-                expected[idx].2 = expected[idx].2.max(s_dup);
+                add(format!("s{}-b", i / 2), format!("甲{}", han(i / 2 % 1000)), if i % 34 == 0 { -0.25 } else { -99.0 });
+            }
+            // The same reading with another word, and the same word under another reading.
+            if i % 29 == 0 {
+                add(format!("s{i}-b"), format!("甲{}", han(i % 1000 + 1)), -3.0);
+                add(format!("s{i}-c"), format!("甲{}", han(i % 1000)), -4.0);
             }
         }
-        let got: Vec<(String, String, f64)> = multi_rows_reader(text.as_bytes(), |c| c == '甲')
-            .unwrap()
-            .map(|(r, w, s)| (r.into_string(), w.into_string(), s))
-            .collect();
-        assert_eq!(got.len(), expected.len());
-        for (a, b) in got.iter().zip(&expected) {
-            assert_eq!(a.0, b.0);
-            assert_eq!(a.1, b.1);
-            assert_eq!(a.2.to_bits(), b.2.to_bits());
+        text.push_str("s1-b 乙丙 -1\n# s2-b 甲丙 -1\n_ 甲丙 -1\ns3 甲丙 -1\ns4-b 甲丙 x\ns5-b 甲丙 -1 -1\ns6 甲 -1\n");
+        for rows in [4, 64, 1 << 14] {
+            GROWN.with(|g| g.set(0));
+            let got = MultiRows::read(text.as_bytes(), |c| c == '甲', rows).unwrap();
+            assert_eq!(got.iter().count(), expected.len(), "{rows}");
+            assert_eq!(GROWN.with(|g| g.get()) > 0, rows < expected.len(), "{rows}");
+            for (a, b) in got.iter().zip(&expected) {
+                assert_eq!((a.0, a.1, a.2.to_bits()), (b.0.as_str(), b.1.as_str(), b.2.to_bits()), "{rows}");
+            }
         }
+    }
+
+    /// Everything two tables hold, the values as bits.
+    fn parts(rd: &ReadingDecode) -> (Vec<((u32, char), u64)>, Vec<((u32, char), u64)>, Vec<(u32, u64)>, Option<u64>, String) {
+        let pairs = |m: &HashMap<(u32, char), f64>| {
+            let mut v: Vec<_> = m.iter().map(|(k, t)| (*k, t.to_bits())).collect();
+            v.sort_unstable();
+            v
+        };
+        let mut norm: Vec<_> = rd.norm.iter().map(|(k, t)| (*k, t.to_bits())).collect();
+        norm.sort_unstable();
+        (pairs(&rd.floor_mc), pairs(&rd.mass), norm, rd.no_count.map(f64::to_bits), rd.tag())
+    }
+
+    /// LOAD-HEAP-1: on the shipped data, without a pack, with the default packs, with all of them and with three other sets, the table is the one the build
+    /// before gave, value by value.
+    #[test]
+    fn the_flat_build_gives_the_table_of_the_build_before_on_the_shipped_data() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("data");
+        let (dir, packs) = (root.join("lexicon"), root.join("packs"));
+        let text = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        let (base, exempt) = (text("mcbpmf-data.txt"), text(crate::engine::READING_EXEMPT_FILE));
+        for mask in [0, 29, crate::engine::PACK_ALL, 0b10_0110, 0b1_0101_0010, 0b1000_1001] {
+            let lex = crate::engine::load_lexicon_packs(&dir, Some((&packs, mask))).unwrap().0;
+            GROWN.with(|g| g.set(0));
+            let (new, old) = (parts(&crate::engine::load_reading_decode(&lex, &dir).unwrap()), parts(&oracle::built(&lex, &base, &exempt)));
+            assert_eq!(GROWN.with(|g| g.get()), 0, "mask {mask}: the lists are made for the shipped file");
+            assert!(new.0.len() > 400 && new.1.len() > 100 && new.2.len() > 40, "mask {mask}: {} {} {}", new.0.len(), new.1.len(), new.2.len());
+            assert!(new == old, "mask {mask}");
+        }
+    }
+
+    /// The same on 200 random small lexicons: repeated rows, equal scores, scores at `LEX_FLOOR`, scores whose power of ten is 0 or infinite, characters
+    /// with several readings, an overlay, exempted pairs, both line ends.
+    #[test]
+    fn the_flat_build_gives_the_table_of_the_build_before_on_random_small_lexicons() {
+        const SYLS: [&str; 9] = ["ㄅㄚ", "ㄅㄚˇ", "ㄅㄚ˙", "ㄇㄚ", "ㄏㄤˊ", "ㄒㄧㄥˊ", "ㄒㄧㄥˋ", "ㄧˊ", "ㄧ"];
+        const CHARS: [&str; 7] = ["一", "行", "把", "巴", "吧", "馬", "長"];
+        const SCORES: [&str; 12] = ["-6.8", "-6.8", "-8.1", "-8.1", "-8.1", "-1.0", "-2.5", "-3.25", "-4.0", "-330", "-400.5", "309"];
+        let mut seed = 0x10ad_4ea9_u64;
+        let mut draw = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let (mut floor, mut mass, mut norm) = (0, 0, 0);
+        for round in 0..200 {
+            let end = ["\n", "\r\n"][round % 2];
+            let mut base = String::new();
+            for _ in 0..8 + draw(60) {
+                let n = [1, 1, 2, 2, 3][draw(5)];
+                let (r, w): (Vec<_>, Vec<_>) = (0..n).map(|_| (SYLS[draw(9)], CHARS[draw(7)])).unzip();
+                base.push_str(&format!("{} {} {}{end}", r.join("-"), w.concat(), SCORES[draw(12)]));
+            }
+            // An overlay row, unless the base has it (that is no lexicon).
+            let extra = SYLS[draw(9)];
+            let free = round % 3 == 0 && !base.lines().any(|l| l.starts_with(&format!("{extra} 長 ")));
+            let overlay = free.then(|| format!("{extra}\t長\t-6.8\tmanual\n"));
+            let exempt = format!("{}\t{}\n", SYLS[draw(9)], CHARS[draw(7)]);
+            let (lex, rd) = built(&base, overlay.as_deref(), &exempt);
+            let (new, old) = (parts(&rd), parts(&oracle::built(&lex, &base, &exempt)));
+            assert_eq!(new, old, "round {round}:\n{base}{overlay:?} {exempt}");
+            (floor, mass, norm) = (floor + new.0.len(), mass + new.1.len(), norm + new.2.len());
+        }
+        println!("{floor} floor values, {mass} mass values, {norm} syllables");
+        assert!(floor > 200 && mass > 20 && norm > 20, "{floor} {mass} {norm}: the draws reach every table");
     }
 }
