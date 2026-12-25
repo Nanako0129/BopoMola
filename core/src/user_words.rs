@@ -11,6 +11,7 @@
 use crate::flypy::{reading_matches_segs, strip_tone, FirstKeyBodies, FlySeg, TonelessIndex};
 use crate::learn::{is_han, newword_score, Learner, ACTIVE};
 use crate::pattern::toneless;
+use crate::Lexicon;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
@@ -399,6 +400,16 @@ impl UserWords {
     /// Whether the word is in the list and in use.
     pub fn is_used(&self, reading: &[String], word: &str) -> bool {
         self.entry(reading, word).is_some_and(|e| !self.suspended.contains(e))
+    }
+
+    /// Whether what was learned about `word` in Double Pinyin concerns a word in use: this one, or one it ends in, for a completion is learned
+    /// with the characters before the word. Something the lexicon has as it is stays a word of the lexicon, whatever it ends in.
+    pub fn concerns(&self, reading: &[String], word: &str, lex: &Lexicon, colloq: bool) -> bool {
+        let ends_in_one = || {
+            let starts = word.char_indices().enumerate().skip(1);
+            reading.len() == word.chars().count() && starts.into_iter().any(|(i, (at, _))| self.is_used(&reading[i..], &word[at..]))
+        };
+        self.is_used(reading, word) || (ends_in_one() && !lex.has_with(reading, word, colloq))
     }
 
     pub fn is_suspended(&self, reading: &[String], word: &str) -> bool {

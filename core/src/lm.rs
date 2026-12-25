@@ -8,7 +8,7 @@ use crate::block_cache::{
 use crate::learn::{context_key, fine_key, mid_key, is_single, newword_score, record_key, Learner, Level, NEWWORD_MAX, NEWWORD_MIN, NEXT_PREFIX};
 use crate::lmidx::{self, LmIdxError};
 use crate::engine::AssetMode;
-use crate::user_words::{Toneless, Typed, User};
+use crate::user_words::{same_sound, Toneless, Typed, User};
 use crate::trigram::{MapError, MappedBytes, StagedBytes, Tri, TriCtx, TriMemo};
 use crate::{Error, Lexicon, PER_KEY};
 use std::collections::{HashMap, HashSet};
@@ -7177,8 +7177,6 @@ fn decode_segment_toneless_impl<'a>(
                 continue;
             }
             let span_segs = &segs[i - l..i];
-            let mine = user.map_or_else(Vec::new, |u| u.tried(span_segs));
-            let user_here = user.filter(|_| !mine.is_empty());
             let items = toneless_span_items(
                 lex,
                 tl.span_body_combos(span_segs),
@@ -7186,7 +7184,7 @@ fn decode_segment_toneless_impl<'a>(
                 l,
                 learn.map(|ln| ln.learner),
                 &fresh_entries,
-                &mine,
+                &user.map_or_else(Vec::new, |u| u.tried(span_segs)),
                 fuzzy,
                 delta_sound,
                 colloq,
@@ -7287,7 +7285,7 @@ fn decode_segment_toneless_impl<'a>(
                             let (lv, ws) = ln.learner.lookup(&ctx_key, &item.r_span, ln.today);
                             let eps = if lv == Level::Global { ln.eps_global } else { LEARN_EPS };
                             let hit = ws.iter().find(|(w, _)| *w == item.word);
-                            match hit.filter(|_| !lex.gives_way(user_here, lv, &ctx_key, &item.r_span, &item.word, colloq)) {
+                            match hit.filter(|_| !lex.gives_way(user, lv, &ctx_key, &item.r_span, &item.word, colloq)) {
                                 Some(&(_, w)) if eps > 0.0 => {
                                     let boosted = item.best + eps * (w / (w + 1.0));
                                     if boosted > lp {
@@ -7587,26 +7585,29 @@ fn newword_toneless_item<'a>(r_span: &[String], word: &'a str, wt: f64) -> Tonel
 }
 
 impl CappedLexicon {
-    /// docs/spec/learning.md §6.1: whether what was learned about a word at level `lv` does not count in `ctx`, because a word that sounds the
-    /// same but for the tones was picked in just this context, and one of the two is the user's. Words with the same tones give way like this by
-    /// themselves, for one `lookup` answers for all of them.
+    /// docs/spec/learning.md §6.1: whether what was learned about a word at level `lv` does not count in `ctx`, because something that sounds the
+    /// same but for the tones was picked in just this context, and one of the two concerns a word of the user. Words with the same tones give way
+    /// like this by themselves, for one `lookup` answers for all of them.
     fn gives_way(&self, user: Option<Toneless<'_>>, lv: Level, ctx: &str, reading: &[String], word: &str, colloq: bool) -> bool {
         let Some(user) = user.filter(|_| lv == Level::LastChar) else { return false };
-        let (learner, words) = (user.learner, user.user.words);
-        let picked = |r: &[String], there: &dyn Fn(&str) -> bool| {
-            learner.has_reading(r) && matches!(learner.lookup(ctx, r, user.today), (Level::Exact, hits) if hits.iter().any(|(w, _)| there(w)))
-        };
-        if user.sounding_like(reading).any(|r| picked(r, &|w| words.is_used(r, w))) {
-            return true;
+        // Without a word of the user that sounds like either or like its end, neither concerns one; asked first, for it is quickly answered.
+        if !(0..reading.len()).any(|i| user.sounding_like(&reading[i..]).next().is_some()) {
+            return false;
         }
-        let tl = self.base.toneless();
-        words.is_used(reading, word)
-            && tl.reading_bodies(reading).is_some_and(|bodies| {
-                tl.find_exact(&bodies).iter().any(|s| {
-                    let r = if s.is_colloq() { self.base.colloq_entry(s.id()).0 } else { self.base.reading_key_names(s.id()) };
-                    picked(&r, &|w| self.best_lp_with(&r, w, colloq).is_some())
-                })
-            })
+        let words = user.user.words;
+        let concerns = |r: &[String], w: &str| words.concerns(r, w, &self.base, colloq);
+        let this = concerns(reading, word);
+        // A word that is gone (its pack is off) does not count. A completion is in no list as a whole; it has the same characters in front.
+        let there = |r: &[String], w: &str| {
+            words.is_used(r, w) || self.best_lp_with(r, w, colloq).is_some() || (r[0] == reading[0] && w.chars().next() == word.chars().next())
+        };
+        user.learner.context_records(ctx).any(|p| {
+            p.context == ctx
+                && same_sound(&p.reading, reading)
+                && crate::learn::decayed(p, user.today) >= crate::learn::ACTIVE
+                && (this || concerns(&p.reading, &p.word))
+                && there(&p.reading, &p.word)
+        })
     }
 
     /// LM-ranked candidate items for Double Pinyin prefix spans (`l = n..=1`), or single-key incomplete candidates.
@@ -10528,7 +10529,7 @@ pub(crate) mod tests {
     fn what_was_learned_elsewhere_gives_way_to_a_pick_here() {
         use crate::user_words::{User, UserWords, HEADER, SCORE};
         let lm = Lm::parse(&tiny()).unwrap();
-        let lex = Arc::new(Lexicon::parse("ㄩㄝˋ-ㄒㄧㄣ 月薪 -5.0\nㄩㄝ-ㄒㄧㄣˋ 約信 -5.0\nㄩㄝ-ㄓㄨㄥ 約中 -5.0\n").unwrap());
+        let lex = Arc::new(Lexicon::parse("ㄩㄝˋ-ㄒㄧㄣ 月薪 -5.0\nㄩㄝ-ㄒㄧㄣˋ 約信 -5.0\nㄩㄝ-ㄓㄨㄥ 約中 -5.0\nㄅㄨˋ-ㄩㄝˋ-ㄒㄧㄣ 不閱心 -5.0\n").unwrap());
         let capped = CappedLexicon::new(lex, "", &lm, None).unwrap();
         let words = UserWords::parse(format!("{HEADER}\nㄩㄝˋ ㄒㄧㄣ\t閱心\nㄩㄝˊ ㄒㄧㄣ\t玥心\nㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ\t閱心中\n").as_bytes()).ok().unwrap();
         let syls = |r: &str| r.split(' ').map(String::from).collect::<Vec<_>>();
@@ -10549,6 +10550,16 @@ pub(crate) mod tests {
             (Some(("ㄩㄝ ㄒㄧㄣˋ", "約心")), own, false),
             (Some(("ㄩㄝˊ ㄒㄧㄣ", "越心")), pact, false),
             (None, own, false),
+            // Completions, with a character before the word.
+            (Some(("ㄊㄚ ㄩㄝ ㄒㄧㄣˋ", "他約信")), ("ㄊㄚ ㄩㄝˋ ㄒㄧㄣ", "他閱心"), true),
+            (Some(("ㄊㄚ ㄩㄝˋ ㄒㄧㄣ", "他閱心")), ("ㄊㄚ ㄩㄝ ㄒㄧㄣˋ", "他約信"), true),
+            (Some(("ㄊㄚ ㄩㄝˊ ㄒㄧㄣ", "他玥心")), ("ㄊㄚ ㄩㄝˋ ㄒㄧㄣ", "他閱心"), true),
+            (Some(("ㄊㄚ ㄩㄝˋ ㄒㄧㄣ", "他月薪")), ("ㄊㄚ ㄩㄝ ㄒㄧㄣˋ", "他約信"), false),
+            // What is in the lexicon as it is does not concern the word it ends in.
+            (Some(("ㄅㄨˋ ㄩㄝ ㄒㄧㄣˋ", "不約信")), ("ㄅㄨˋ ㄩㄝˋ ㄒㄧㄣ", "不閱心"), false),
+            (Some(("ㄅㄨˋ ㄩㄝˊ ㄒㄧㄣ", "不玥心")), ("ㄅㄨˋ ㄩㄝˋ ㄒㄧㄣ", "不閱心"), true),
+            // Other characters in front, and in no list: nothing that can come up here.
+            (Some(("ㄊㄚ ㄩㄝ ㄒㄧㄣˋ", "她約信")), ("ㄊㄚ ㄩㄝˋ ㄒㄧㄣ", "他閱心"), false),
         ] {
             for (context, day, counts) in [("你們", 0, true), ("我們", 0, false), ("你們", 15, false)] {
                 let mut learner = crate::learn::Learner::default();

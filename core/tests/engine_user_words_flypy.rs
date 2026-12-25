@@ -298,10 +298,6 @@ fn a_pick_goes_above_a_word_with_other_tones() {
                 assert!(first_in(&mut e, way, "我們", word), "{way}: {word} after {other}, pick {n}");
             }
             // What was picked after a text counts after another one with the same last character, but not where the user picked something else.
-            // Not for a completion with characters before it: that is a text of its own.
-            if way == WAYS[3] {
-                continue;
-            }
             for (here, there) in [(W, other), (other, W)] {
                 let mut e = fresh();
                 // Picked twice, so that it is the stronger one.
@@ -371,6 +367,50 @@ fn words_of_the_lexicon_are_learned_apart() {
         assert_eq!(with, without, "{way}");
         assert_eq!((with[3].1, with[3].2), (Some(1.0), Some(1.0)), "{way}: neither takes anything from the other");
     }
+}
+
+/// So is a word of the lexicon that ends in one of the user's.
+#[test]
+fn words_of_the_lexicon_that_end_in_a_word_of_the_user_are_learned_apart() {
+    let lex = format!("{LEX}ㄨㄛˇ-ㄩㄝˋ-ㄒㄧㄣ 我月薪 -5.6\nㄨㄛˇ-ㄩㄝ-ㄒㄧㄣˋ 我約信 -5.8\n");
+    let whole = keys(&format!("ㄨㄛˇ {R}"));
+    for text in [&whole[..], &whole[..5]] {
+        let seen = [false, true].map(|own| {
+            let mut e = tiny(&lex, &dir());
+            if own {
+                e.user_word_add(R, "月薪").unwrap();
+            }
+            // Not what is shown first.
+            e.set_user_score(-20.0);
+            let mut seen = Vec::new();
+            for (before, word) in [("我們", "我約信"), ("我們", "我月薪"), ("你們", "我月薪"), ("你們", "我約信"), ("我們", "我約信")] {
+                teach(&mut e, before, text, word);
+                for before in ["我們", "你們", "他們"] {
+                    let o = shown(&mut e, before, text);
+                    seen.push((o.preedit, o.candidates, weight(&e, before, "我月薪"), weight(&e, before, "我約信")));
+                }
+            }
+            seen
+        });
+        assert!(seen[0] == seen[1], "{text}: {seen:?}");
+        assert_eq!((seen[0][3].2, seen[0][3].3), (Some(1.0), Some(1.0)), "{text}: neither takes anything from the other");
+    }
+}
+
+/// The word of the user was picked as a completion with a character before it, and then something else with all of the keys typed.
+#[test]
+fn a_pick_in_full_weakens_a_completion_with_characters_before_it() {
+    let mut e = tiny(&format!("{LEX}ㄨㄛˇ-ㄩㄝ-ㄒㄧㄣˋ 我約信 -8.0\n"), &dir());
+    e.user_word_add(R, W).unwrap();
+    let whole = keys(&format!("ㄨㄛˇ {R}"));
+    teach(&mut e, "我們", &whole[..5], "我約信");
+    teach(&mut e, "我們", &whole[..5], "我閱心");
+    let known = |e: &Engine| (weight(e, "我們", "我閱心"), weight(e, "我們", "我約信"));
+    assert_eq!(known(&e), (Some(1.0), Some(0.5)));
+    assert_eq!(shown(&mut e, "我們", &whole).preedit, "我閱心", "premise");
+    teach(&mut e, "我們", &whole, "我約信");
+    assert_eq!(known(&e), (Some(0.5), Some(1.5)));
+    assert_eq!(shown(&mut e, "我們", &whole[..5]).candidates[0], "我約信");
 }
 
 /// A pick weakens what stood in its place, also when that was the start of a longer word. One that is not learned in the end takes nothing away
@@ -1001,6 +1041,13 @@ fn reading_off_hides_user_words() {
     assert_eq!(shown(&mut e, "我們", R).preedit, "月薪");
     e.set_learning_read(true);
     assert_eq!(shown(&mut e, "我們", R).preedit, W);
+    // A pick does not ask for them either: 約信 is the lexicon's then, and takes nothing from a word with other tones.
+    let mut e = tiny(LEX, &dir());
+    e.user_word_add(OTHER, "約信").unwrap();
+    teach(&mut e, "我們", R, "月薪");
+    e.set_learning_read(false);
+    teach(&mut e, "我們", R, "約信");
+    assert_eq!((weight(&e, "我們", "月薪"), weight(&e, "我們", "約信")), (Some(1.0), Some(1.0)));
 }
 
 /// Every place a word can come from, for one that was removed and for one whose removal did not finish.

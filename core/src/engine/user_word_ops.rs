@@ -207,10 +207,9 @@ impl Engine {
         self.read_user().is_some_and(|u| u.words.is_used(reading, word))
     }
 
-    /// Whether it is a word the user added, or one with others before it: a completion.
-    fn ends_in_user_word(&self, reading: &[String], word: &str) -> bool {
-        let starts = word.char_indices().map(|(at, _)| at);
-        reading.len() == word.chars().count() && starts.enumerate().any(|(i, at)| self.is_user_word(&reading[i..], &word[at..]))
+    /// `UserWords::concerns`, for the words that are read now.
+    fn concerns_user_word(&self, reading: &[String], word: &str) -> bool {
+        self.read_user().is_some_and(|u| u.words.concerns(reading, word, &self.lex, self.colloq_on()))
     }
 
     /// What a pick of (reading, word) in Double Pinyin takes the place of: `shown`, the start of the decoded text.
@@ -223,7 +222,7 @@ impl Engine {
             own.extend_from_slice(&d.reading);
         }
         own.truncate(reading.len());
-        let counts = own.len() == reading.len() && (self.is_user_word(reading, word) || self.is_user_word(&own, &shown));
+        let counts = own.len() == reading.len() && (self.concerns_user_word(reading, word) || self.concerns_user_word(&own, &shown));
         Displaced { word: shown, reading: counts.then_some(own) }
     }
 
@@ -232,7 +231,7 @@ impl Engine {
     pub(super) fn flypy_displaced_completion(&self, index: usize, reading: &[String], word: &str) -> Displaced {
         let first = self.flypy.cand_meta[..index].iter().position(|m| m.is_completion && same_sound(&m.reading, reading));
         let first = first.and_then(|i| Some((&self.flypy.cand_meta[i].reading, &self.cands.as_ref()?.list.get(i)?.0)));
-        match first.filter(|(r, w)| self.ends_in_user_word(reading, word) || self.ends_in_user_word(r, w)) {
+        match first.filter(|(r, w)| self.concerns_user_word(reading, word) || self.concerns_user_word(r, w)) {
             Some((r, w)) => Displaced { word: w.clone(), reading: Some(r.clone()) },
             None => Displaced { word: String::new(), reading: None },
         }
