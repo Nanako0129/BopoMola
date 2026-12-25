@@ -400,8 +400,9 @@ pub(crate) fn reap_inflight<S, P: PendingKeySessionPort<S>>(port: &mut P, wait_u
         match apply_key_out_port(port, meta, &out, t_out, timing::doc_apply_site::PENDING_REAP) {
             Ok(applied) => {
                 port.record_timing(timing::EV_KEY, t_start_us, port.now_us());
-                // An empty queue is not the same as every key answered.
-                if !applied.released_host && port.keys_in_flight() < behind {
+                // An empty queue is not the same as every key answered: giving up always takes all of them. (Fewer, but some, is an answer that the
+                // timer took meanwhile, in an app that runs its message loop while it is written to.)
+                if !applied.released_host && behind > 0 && port.keys_in_flight() == 0 {
                     port.clear_pending_ctx();
                     return (ReapState::Voided, None);
                 }
@@ -8693,12 +8694,19 @@ mod tests {
         connection_fails: bool,
         has_pending_ctx: bool,
         refuses_text: bool,
+        /// The field stops taking text once this many answers were applied.
+        refuses_after: Option<usize>,
         private: bool,
+        learns: bool,
+        /// How many answers had been applied each time the field was sampled for a key to go behind.
+        sampled_after: Vec<usize>,
         /// What `pipeline_key` was given: the key and whether it may be learned from.
         pipelined: Vec<(Key, bool)>,
         pipeline_fails: bool,
         /// The app takes the focus away while the first answer is written.
         focus_leaves: bool,
+        /// The timer takes one more answer while the first is written.
+        timer_meanwhile: bool,
         now_ms: u64,
         applied: Vec<Vec<u16>>,
         has_comp: bool,
@@ -8736,10 +8744,14 @@ mod tests {
                 connection_fails: false,
                 has_pending_ctx: true,
                 refuses_text: false,
+                refuses_after: None,
                 private: false,
+                learns: true,
+                sampled_after: Vec::new(),
                 pipelined: Vec::new(),
                 pipeline_fails: false,
                 focus_leaves: false,
+                timer_meanwhile: false,
                 now_ms: 1_800,
                 applied: Vec::new(),
                 has_comp: true,
@@ -8792,7 +8804,7 @@ mod tests {
             self.has_pending_ctx = false;
         }
         fn field_refuses_text(&mut self) -> bool {
-            self.refuses_text
+            self.refuses_text || self.refuses_after.is_some_and(|n| self.applied.len() >= n)
         }
         fn has_comp(&self) -> bool {
             self.has_comp
@@ -8829,6 +8841,11 @@ mod tests {
             self.has_comp = !out.preedit.is_empty();
             self.preedit = out.preedit.clone();
             self.applied.push(out.preedit.clone());
+            if std::mem::take(&mut self.timer_meanwhile) {
+                self.in_flight.pop_front();
+                let (_, out) = self.answers.pop_front().unwrap();
+                self.applied.push(out.preedit);
+            }
             if self.focus_leaves {
                 PendingKeySessionPort::<TestShow>::release_host(self);
                 self.has_comp = false;
@@ -8918,7 +8935,8 @@ mod tests {
             self.send_reply.clone()
         }
         fn sample_pipeline(&mut self) -> (bool, bool) {
-            (self.private, true)
+            self.sampled_after.push(self.applied.len());
+            (self.private, self.learns)
         }
         fn pipeline_key(&mut self, k: Key, allow_learning: bool, meta: &PendingKeyMeta) -> Pipelined {
             if self.in_flight.len() == client::INFLIGHT_MAX {
@@ -9175,6 +9193,19 @@ mod tests {
     }
 
     #[test]
+    fn a_key_that_goes_behind_others_is_learned_from_as_its_field_says_now() {
+        for learns in [true, false] {
+            let mut port = letters_in_flight(3);
+            port.learns = learns;
+            port.answer(out_with("他", "", -1, 0, vec![]));
+            port.answer(out_with("他們", "", -1, 0, vec![]));
+            assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::Pipelined(Some(_))));
+            assert_eq!(port.pipelined[0].1, learns);
+            assert_eq!(port.sampled_after, [2], "sampled after the answers that came were applied");
+        }
+    }
+
+    #[test]
     fn a_full_queue_makes_the_next_key_wait_and_never_closes_anything() {
         let mut port = letters_in_flight(client::INFLIGHT_MAX as u32);
         let t0 = port.now_ms;
@@ -9278,6 +9309,13 @@ mod tests {
             assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Aborted { eaten: true }));
             assert_eq!((port.applied.len(), port.sent_keys.len(), port.pipelined.len()), (1, 0, 0));
         }
+        // Only one of them gone: the timer took its answer. The wait goes on for the rest.
+        let mut port = letters_in_flight(4);
+        port.timer_meanwhile = true;
+        port.answer(out_with("他", "", -1, 0, vec![]));
+        port.answer(out_with("他們", "", -1, 0, vec![]));
+        assert!(matches!(next_key(&mut port, 0x46), NextKeyOutcome::Pipelined(Some(_))));
+        assert!(port.in_flight.len() == 3 && port.has_pending_ctx);
     }
 
     #[test]
@@ -9303,6 +9341,14 @@ mod tests {
             assert!(matches!(next_key(&mut port, vk), NextKeyOutcome::Aborted { eaten: true }));
             check(&port, "key");
         }
+        // It is asked before every answer, not once: the field changes after the second.
+        let mut port = letters_in_flight(5);
+        port.refuses_after = Some(2);
+        for _ in 0..5 {
+            port.answer(out_with("密碼", "", -1, 0, vec![]));
+        }
+        assert!(matches!(process_pending_timer_reap(&mut port), TimerReapOutcome::Failed));
+        assert!(port.applied.len() == 2 && port.empty_escape_applied && port.in_flight.is_empty());
         // The two key entries find out by themselves, before any answer.
         let mut port = field(5);
         void_inflight(&mut port);
@@ -11473,6 +11519,8 @@ mod tests {
         struct MockContext {
             /// `GUID_COMPARTMENT_KEYBOARD_DISABLED` is set.
             disabled: Cell<bool>,
+            /// The `InputScope` cannot be read (`FAIL_CLOSED`).
+            scope_fails: Cell<bool>,
             /// `Some`: `InsertTextAtSelection` works, and this is what it was given.
             inserted: RefCell<Option<Vec<u16>>>,
             dim: ITfDocumentMgr,
@@ -11497,6 +11545,7 @@ mod tests {
             fn new(dim: ITfDocumentMgr) -> Self {
                 Self {
                     disabled: Cell::new(false),
+                    scope_fails: Cell::new(false),
                     inserted: RefCell::new(None),
                     dim,
                     sync_read_requests: Cell::new(0),
@@ -11685,6 +11734,9 @@ mod tests {
             fn GetAppProperty(&self, guidprop: *const GUID) -> Result<ITfReadOnlyProperty> {
                 // SAFETY: caller passes valid GUID pointer in test.
                 if !guidprop.is_null() && unsafe { *guidprop } == windows::Win32::UI::TextServices::GUID_PROP_INPUTSCOPE {
+                    if self.scope_fails.get() {
+                        return Err(Error::from(windows::Win32::Foundation::E_FAIL));
+                    }
                     if let Some(prop) = self.input_scope_prop.borrow().clone() {
                         return Ok(prop);
                     }
@@ -12633,7 +12685,7 @@ mod tests {
                     let view = |wnd: HWND| Some(ComObject::new(MockContextView::new(wnd, None)).to_interface());
                     match field {
                         Field::Usable => *ctx_obj.view.borrow_mut() = view(plain.0),
-                        Field::Unreadable => {}
+                        Field::Unreadable => ctx_obj.scope_fails.set(true),
                         Field::ServiceOff => svc.active.set(false),
                         Field::Disabled => ctx_obj.disabled.set(true),
                         Field::PasswordEdit => *ctx_obj.view.borrow_mut() = view(password.0),
@@ -12644,6 +12696,13 @@ mod tests {
                     }
                     WRITTEN.with_borrow_mut(Vec::clear);
                     take(&svc, &ctx);
+                    if matches!(field, Field::ServiceOff | Field::Disabled | Field::PasswordEdit) && by.starts_with("On") {
+                        assert_eq!(client::keys_in_flight(), 0, "{field:?}, {by}: the key entry gives them up itself");
+                    }
+                    if field == Field::Unreadable {
+                        // SAFETY: a mock context; the cookie is not looked at.
+                        assert!(unsafe { crate::privacy_gate::sample_context(1, &ctx, None) } == crate::privacy_gate::ScopeVerdict::FAIL_CLOSED);
+                    }
                     // What the taker left (a key entry that cannot see an `InputScope`, a window that is off with the service) the timer finds.
                     if client::keys_in_flight() > 0 {
                         timer(&svc, &ctx);
@@ -12656,6 +12715,28 @@ mod tests {
                 }
             }
             cand::destroy();
+        }
+
+        /// The timer finds the front key out of its time, or the pipe broken: nothing of the wait is left, whether or not the app grants a session.
+        #[test]
+        fn the_timer_gives_up_keys_that_failed_at_once() {
+            for broken in [true, false] {
+                for granted in [true, false] {
+                    let (svc, ctx_obj, _ctx, host) = waiting_service(5);
+                    ctx_obj.sync_write_invoke.set(granted.then_some(1));
+                    svc.poll_tick();
+                    assert_eq!(waits(&svc), (5, true, true), "nothing has come yet");
+                    if broken {
+                        drop(host);
+                    } else {
+                        client::test_expire_keys();
+                    }
+                    svc.poll_tick();
+                    assert_eq!(waits(&svc), (0, false, false), "broken {broken}, granted {granted}");
+                    assert!(svc.comp.borrow().is_none(), "broken {broken}, granted {granted}");
+                    svc.deactivate().unwrap();
+                }
+            }
         }
 
         /// A key that comes to another context finds the keys in flight of the one before, already in `OnTestKeyDown`.

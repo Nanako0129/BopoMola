@@ -11,6 +11,7 @@ use crate::keys::{self, Key, Mods};
 use crate::poll::RowAction;
 use crate::tip::{process_next_key_during_pending, process_pending_timer_reap, ApplyError, NextKeyOutcome, PendingKeySessionPort, TimerReapOutcome};
 use shanjie_core::engine::{load_lexicon, Engine, Key as CoreKey, KeyKind, Layout};
+use shanjie_core::lm::{CappedLexicon, Lm};
 use shanjie_core::Lexicon;
 use shanjie_win_proto::{self as proto, ClientConfig, ClientMsg, Out, ServerMsg};
 use std::collections::VecDeque;
@@ -33,6 +34,19 @@ impl Rng {
 fn lexicon() -> Arc<Lexicon> {
     static L: OnceLock<Arc<Lexicon>> = OnceLock::new();
     L.get_or_init(|| load_lexicon(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon")).unwrap()).clone()
+}
+
+/// The language model, where it has been fetched (it is not in the repository, and CI on Windows does without). Hanyu Pinyin shows its window only with it.
+fn model() -> Option<&'static (Arc<Lm>, Arc<CappedLexicon>)> {
+    static M: OnceLock<Option<(Arc<Lm>, Arc<CappedLexicon>)>> = OnceLock::new();
+    M.get_or_init(|| {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let lm = Lm::load(&data.join("lm/bigram.sjlm")).ok()?;
+        let overlay = std::fs::read_to_string(data.join("lexicon/overlay-add.tsv")).unwrap();
+        let capped = CappedLexicon::new(lexicon(), &overlay, &lm, None).unwrap();
+        Some((Arc::new(lm), Arc::new(capped)))
+    })
+    .as_ref()
 }
 
 /// The host: one core, one context, and a clock. It answers in order; `pauses` says how long each answer takes.
@@ -154,15 +168,22 @@ struct App {
     preedit: Vec<u16>,
     window: bool,
     page_keys: bool,
+    /// The window was open at some point of the key at hand.
+    window_seen: bool,
+    /// Answers with the window open.
+    windows: u32,
 }
 
 impl App {
     fn new(layout: Layout, switches: Vec<u32>, pauses: Option<Rng>) -> Self {
         let mut engine = Engine::with_lexicon(lexicon(), layout);
+        if let (Layout::Pinyin, Some((lm, capped))) = (layout, model()) {
+            engine.set_lm(lm.clone(), capped.clone());
+        }
         engine.set_today(Some(20_000));
         engine.set_english(true).unwrap();
         let host = Host { engine, now: 1_000, free_at: 0, pauses, answers: VecDeque::new(), keys_seen: 0, switches, english: true };
-        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false }
+        Self { host, link: ConnState::new(), sent: Vec::new(), preedit: Vec::new(), window: false, page_keys: false, window_seen: false, windows: 0 }
     }
 
     fn shown(&mut self, a: &crate::tip::KeyApplied<()>) {
@@ -172,6 +193,7 @@ impl App {
     /// One key; false: it was eaten without being sent. `behind`: how many keys went behind others.
     fn press(&mut self, vk: u32, mods: Mods, behind: &mut u32) -> bool {
         let t0 = self.host.now * 1000;
+        self.window_seen = self.window;
         match process_next_key_during_pending(self, vk, mods, false, t0) {
             NextKeyOutcome::Applied { applied, .. } => {
                 self.shown(&applied);
@@ -192,6 +214,9 @@ impl App {
                 if let Some(a) = a {
                     self.shown(&a);
                 }
+                // Typed again by the caller, so a key that should have gone behind the others must not hide here.
+                let letter = (0x41..=0x5A).contains(&vk);
+                assert!(self.link.inflight.is_full() || (!letter && self.window_seen), "vk {vk:#x} was eaten");
                 return false;
             }
             NextKeyOutcome::Aborted { .. } | NextKeyOutcome::Passthrough => panic!("vk {vk:#x} was given up"),
@@ -246,6 +271,10 @@ impl PendingKeySessionPort<()> for App {
             self.sent.push(out.commit.clone());
         }
         self.preedit = out.preedit.clone();
+        if out.candidate_selected >= 0 {
+            self.window_seen = true;
+            self.windows += 1;
+        }
         Ok(())
     }
     fn doc_apply_empty_escape(&mut self) -> bool {
@@ -307,6 +336,9 @@ impl PendingKeySessionPort<()> for App {
     }
 }
 
+/// Letters at random hardly ever make a syllable of Hanyu Pinyin; these do.
+const PINYIN: [&str; 16] = ["ni", "hao", "wo", "men", "shi", "zhong", "guo", "tian", "qi", "da", "jia", "xue", "sheng", "lai", "yi", "ge"];
+
 /// A key someone typing might press; Backspace only while something is composed (see the top).
 fn some_key(r: &mut Rng, composing: bool) -> (u32, Mods) {
     let shift = Mods { shift: true, ..Mods::default() };
@@ -323,14 +355,21 @@ fn some_key(r: &mut Rng, composing: bool) -> (u32, Mods) {
     }
 }
 
-/// A run of `n` keys on `layout`; how many of them went behind others.
-fn same_text(layout: Layout, seed: u64, n: u32) -> u32 {
+/// A run of `n` keys on `layout`; how many of them went behind others, and how many answers had the window open.
+fn same_text(layout: Layout, seed: u64, n: u32) -> (u32, u32) {
     let mut r = Rng(seed);
     let switches: Vec<u32> = (0..2).map(|_| 1 + r.below(u64::from(n)) as u32).collect();
     let mut plain = App::new(layout, switches.clone(), None);
     let mut typed = Vec::new();
+    let mut syllable = "".bytes();
     for _ in 0..n {
-        let (vk, mods) = some_key(&mut r, !plain.preedit.is_empty());
+        if layout == Layout::Pinyin && syllable.len() == 0 && r.below(3) != 0 {
+            syllable = PINYIN[r.below(PINYIN.len() as u64) as usize].bytes();
+        }
+        let (vk, mods) = match syllable.next() {
+            Some(c) => (u32::from(c.to_ascii_uppercase()), Mods::default()),
+            None => some_key(&mut r, !plain.preedit.is_empty()),
+        };
         typed.push((vk, mods));
         assert!(plain.press(vk, mods, &mut 0));
         assert!(plain.link.inflight.is_empty());
@@ -350,32 +389,40 @@ fn same_text(layout: Layout, seed: u64, n: u32) -> u32 {
     paused.settle();
     let text = |a: &App| (a.sent.iter().map(|t| String::from_utf16(t).unwrap()).collect::<Vec<_>>(), String::from_utf16(&a.preedit).unwrap());
     assert_eq!(text(&paused), text(&plain), "seed {seed}, keys {:x?}", typed.iter().map(|(vk, m)| (vk, m.shift)).collect::<Vec<_>>());
-    behind
+    (behind, paused.windows)
 }
 
-fn on(layout: Layout, first: u64) {
-    let runs = std::env::var("INFLIGHT_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
-    let behind: u32 = (first..first + runs).map(|seed| same_text(layout, seed, 60)).sum();
-    println!("{behind} keys went behind others in {runs} runs");
-    assert!(u64::from(behind) > runs * 5, "{behind} keys went behind others in {runs} runs");
+/// `runs`: how many, unless `INFLIGHT_RUNS` says otherwise. `windows`: at least so many answers a run have the window open, where the layout shows one while composing.
+fn on(layout: Layout, first: u64, runs: u64, windows: u64) {
+    let runs = std::env::var("INFLIGHT_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(runs);
+    let (mut behind, mut open) = (0u64, 0u64);
+    for seed in first..first + runs {
+        let (b, w) = same_text(layout, seed, 60);
+        behind += u64::from(b);
+        open += u64::from(w);
+    }
+    println!("{runs} runs: {behind} keys went behind others, {open} answers with the window open");
+    assert!(behind > runs * 5 && open >= runs * windows, "{runs} runs: {behind} keys went behind others, {open} answers with the window open");
 }
 
 #[test]
 fn a_pause_changes_no_text_on_the_standard_layout() {
-    on(Layout::Standard, 1_000);
+    on(Layout::Standard, 1_000, 150, 0);
 }
 
 #[test]
 fn a_pause_changes_no_text_on_the_eten_layout() {
-    on(Layout::Eten, 2_000);
+    on(Layout::Eten, 2_000, 150, 0);
 }
 
 #[test]
 fn a_pause_changes_no_text_in_double_pinyin() {
-    on(Layout::Flypy, 3_000);
+    on(Layout::Flypy, 3_000, 150, 20);
 }
 
 #[test]
 fn a_pause_changes_no_text_in_hanyu_pinyin() {
-    on(Layout::Pinyin, 4_000);
+    // With the model a run takes half a second.
+    let (runs, windows) = if model().is_some() { (15, 20) } else { (150, 0) };
+    on(Layout::Pinyin, 4_000, runs, windows);
 }

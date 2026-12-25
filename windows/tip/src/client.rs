@@ -2109,6 +2109,12 @@ pub(crate) fn test_link_with_keys(ctx: u64, n: u64) -> Pipe {
     server
 }
 
+/// The keys in flight on this thread's connection are out of time.
+#[cfg(all(windows, test))]
+pub(crate) fn test_expire_keys() {
+    LINK.with_borrow_mut(|l| l.as_mut().unwrap().core.inflight.keys.iter_mut().for_each(|k| k.deadline_ms = 0));
+}
+
 #[cfg(all(windows, test))]
 pub(crate) fn set_test_last_config(cfg: Option<ClientConfig>) {
     let _ = LAST_CONFIG.try_with(|c| {
@@ -4237,6 +4243,19 @@ mod pending_key_tests {
         p.now_ms = 10_000 + REPLY_MS + PENDING_KEY_TIMEOUT_MS;
         assert!(p.reap(&mut slot, None) == ReapResult::Failed { timed_out_5s: true });
         assert!(slot.is_none() && p.timeouts == 1 && !p.blocked());
+    }
+
+    #[test]
+    fn each_key_has_its_own_five_and_a_half_seconds() {
+        // The first went out at 10,000 and timed out at 10,500; the second went out at 10,510.
+        let (mut p, mut slot) = MockPipe::in_flight(2);
+        p.reads.push_back(MockRead::Frame(answer(1, 0, "a")));
+        assert!(matches!(p.reap(&mut slot, None), ReapResult::Out(..)));
+        p.now_ms = 16_009;
+        assert_eq!(p.peek(&slot), PeekPending::Waiting);
+        p.now_ms = 16_010;
+        assert_eq!(p.peek(&slot), PeekPending::Expired);
+        assert!(p.reap(&mut slot, None) == ReapResult::Failed { timed_out_5s: true } && p.timeouts == 1);
     }
 
     #[test]
