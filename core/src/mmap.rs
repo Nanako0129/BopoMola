@@ -271,9 +271,13 @@ impl TempMapped {
         if let Some(m) = bf.mapped_arc() {
             return Some(TempMapped { ptr: m.as_ptr() as *mut c_void, len: m.len(), keep: Some(m.clone()) });
         }
+        #[cfg(test)]
+        if test_util::views_refused() {
+            return None;
+        }
         // SAFETY: `bf` holds the exact validated regular immutable file opened at load time under
         // the caller's no-in-place-mutation contract; `TempMapped` is `!Send + !Sync` and drops
-        // before the enclosing startup/build function returns.
+        // with the load-time view that holds it, which borrows the owner of `bf`.
         unsafe { Self::from_open_file(bf.file_ref(), bf.len()) }.ok()
     }
 }
@@ -703,6 +707,26 @@ unsafe impl<T: Zeroable + Sync> Sync for AnonBuf<T> {}
 
 #[cfg(test)]
 pub(crate) mod test_util {
+    thread_local! {
+        static VIEWS_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    /// Whether `refuse_views` is in force on this thread.
+    pub(crate) fn views_refused() -> bool {
+        VIEWS_REFUSED.with(|c| c.get())
+    }
+    /// Runs `f` with every load-time view over a cached file refused its mapping on this thread, as when the system has no room for one: the views
+    /// then read through the block cache. The files' own checks at open map as always.
+    pub(crate) fn refuse_views<T>(f: impl FnOnce() -> T) -> T {
+        struct Back(bool);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                VIEWS_REFUSED.with(|c| c.set(self.0));
+            }
+        }
+        let _back = Back(VIEWS_REFUSED.with(|c| c.replace(true)));
+        f()
+    }
+
     /// Shared macOS `proc_pid_rusage(RUSAGE_INFO_V4)` helper (`docs/spec/privacy.md` §4).
     /// Strictly `target_os = "macos"` (not `target_vendor = "apple"`) so iOS `cargo check --lib --tests` stays clean.
     #[cfg(target_os = "macos")]
