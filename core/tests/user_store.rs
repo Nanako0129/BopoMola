@@ -307,8 +307,12 @@ fn a_directory_that_is_not_ours_is_refused() {
         fs::create_dir(p.join("real")).unwrap();
         symlink(p.join("real"), &dir).unwrap();
         assert_eq!(UserStore::open(&dir).unavailable(), Some(Why::Io));
-        // Owned by root.
-        assert_eq!(UserStore::open(Path::new("/usr")).unavailable(), Some(Why::Owner));
+        // Owned by root, so for root itself it is a directory of ours, which opening makes private.
+        if fs::metadata(&p).unwrap().uid() == 0 {
+            eprintln!("not checked as root: a directory of another account");
+        } else {
+            assert_eq!(UserStore::open(Path::new("/usr")).unavailable(), Some(Why::Owner));
+        }
     }
     let _ = dir;
 }
