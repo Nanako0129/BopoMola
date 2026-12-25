@@ -22,7 +22,8 @@ permissions:
 
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    # The first job of every run: everything else waits for it, so it does not wait for a GitHub-hosted runner either.
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-changes', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # actions: read lets the push case look up the previous main commit's run.
     permissions:
@@ -30,7 +31,9 @@ jobs:
       actions: read
     outputs:
       run: ${{ steps.diff.outputs.run }}
-      # Only a pull request reads the surface flags below: a push to main runs every job whenever run is true (the job conditions say so).
+      # Surface flags narrow every pull request, and on pushes to main also allow pure `python`/release-workflow
+      # commits (python=true, all other six flags false) to run only `changes` + `python` when the previous main push
+      # run succeeded; all other pushes to main force every surface flag to true.
       core: ${{ steps.diff.outputs.core }}
       mac_app: ${{ steps.diff.outputs.mac_app }}
       win: ${{ steps.diff.outputs.win }}
@@ -52,6 +55,10 @@ jobs:
       # tests release.yml's Sparkle embedded-notes filter against every docs/releases/v[0-9]*.md and hostile inputs.
       - name: Sparkle release notes filter
         run: scripts/test-sparkle-notes.sh
+      # docs/spec/release-and-ci.md §6: the version, the memory figures and the platforms are the same in the READMEs, on the website and in
+      # docs/. Here and not in a test job, because a PR that only changes documentation runs no other job.
+      - name: Facts repeated in the documentation
+        run: python3 tools/check_doc_facts.py
       - id: diff
         shell: bash
         env:
@@ -81,21 +88,49 @@ jobs:
             linux_fcitx5_old=$(sed -n 's/^linux_fcitx5_old=//p' <<< "$out")
             python=$(sed -n 's/^python=//p' <<< "$out")
           fi
-          # On main, a skip is only safe when the previous commit's run passed:
-          # otherwise a docs-only commit after a red, cancelled or unfinished
-          # run would conclude `success` and clear the release gate
-          # (scripts/check-ci-gate.sh) for code that last failed. The check sees
-          # the previous run as it is at decision time: a later re-run of that
-          # commit that turns red does not reach commits already skipped.
-          if [[ "$run" == false && "$GITHUB_EVENT_NAME" == push ]]; then
+          # On main, a docs-only skip (run=false) or python/release-workflow-only narrowing is only safe when the
+          # previous commit's run passed and no earlier attempt of this run left an unverified job outside the
+          # narrowed set: otherwise a commit that initially ran the full matrix and failed a platform job could
+          # pass on "Re-run all jobs" once the previous commit turns green, without re-verifying the failed job.
+          # The check sees the previous run as it is at decision time: a later re-run of that commit that turns
+          # red does not reach commits already skipped or narrowed.
+          python_only=false
+          if [[ "$run" == true && "$python" == true && "$core" == false && "$mac_app" == false && "$win" == false && "$win_msi" == false && "$linux" == false && "$linux_fcitx5_old" == false ]]; then
+            python_only=true
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push && ( "$run" == false || "$python_only" == true ) ]]; then
             prev=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BASE&event=push&branch=main&per_page=100" \
                      --jq '[.workflow_runs[]] | sort_by(.created_at) | last | .conclusion // "none"' 2>/dev/null || echo none)
             echo "previous main run for $BASE: $prev"
-            [[ "$prev" == success ]] || run=true
+            if [[ "$prev" != success ]]; then
+              run=true
+              python_only=false
+            elif [[ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]]; then
+              jq_filter='.jobs[] | select(.name != "changes" and .conclusion != "success" and .conclusion != "skipped") | .name'
+              if [[ "$python_only" == true ]]; then
+                jq_filter='.jobs[] | select(.name != "changes" and .name != "python" and .conclusion != "success" and .conclusion != "skipped") | .name'
+              fi
+              for ((attempt=1; attempt<GITHUB_RUN_ATTEMPT; attempt++)); do
+                if ! bad=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=100" \
+                             --jq "$jq_filter" 2>/dev/null); then
+                  echo "prior attempt $attempt lookup failed; preserving full matrix"
+                  run=true
+                  python_only=false
+                  break
+                fi
+                if [[ -n "$bad" ]]; then
+                  echo "prior attempt $attempt had unverified jobs outside narrowed set: $bad"
+                  run=true
+                  python_only=false
+                  break
+                fi
+              done
+            fi
           fi
-          # A value the script did not print counts as true (run more, never less). On a push all surface flags follow run: the job
-          # conditions ignore them on a push anyway, and the log should say what runs.
-          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$run" != false ]]; then
+          # A value the script did not print counts as true (run more, never less). On a push to main, every surface
+          # flag is forced to true unless the commit is docs-only (run=false) or python/release-workflow-only
+          # (python_only=true) on top of a green previous main push run.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$run" != false && "$python_only" != true ]]; then
             core=true mac_app=true win=true win_msi=true linux=true linux_fcitx5_old=true python=true
           fi
           for v in run core mac_app win win_msi linux linux_fcitx5_old python; do
@@ -190,13 +225,13 @@ jobs:
     needs: changes
     # Release test matrix on ubuntu-24.04 (5 shards): runs on both `main` pushes and PRs (`core=true`). Separates `pack_layer` + `engine_cap`
     # into `pack` and `engine_share` into `extra` so no portable-path shard drags on ubuntu-24.04, keeping macOS runner usage at 2 (`swift` + `shell`).
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.core == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.core == 'true'
     strategy:
       fail-fast: false
       matrix:
         # The names scripts/ci-shard.sh knows for `pr`; the first step fails when the two differ.
         shard: [cli, share, pack, extra, rest]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-core-pr-{3}', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.shard)) || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       SHANJIE_KEY_BUDGET_MS: "25"
@@ -256,12 +291,13 @@ jobs:
   # all of them run in the `core` jobs (or `swift` on PRs). On PRs, runs when core=true or win=true (each step gated by its own flag).
   debug:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.core == 'true' || needs.changes.outputs.win == 'true')
+    if: needs.changes.outputs.run == 'true' && (needs.changes.outputs.core == 'true' || needs.changes.outputs.win == 'true')
     # The image the Linux results were measured on, not ubuntu-latest: the goldens and libm-dependent tests are image facts.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-debug', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     # A hung child process should not hold the runner for the 6-hour default. With the core test files still in this job, the last 25 runs
     # that finished took 14-16 min and two were cut off at the old 20-min limit (2026-11-21).
-    timeout-minutes: 30
+    # Usually 19-27 minutes on a GitHub-hosted runner; the busy self-hosted one reached 30.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -280,50 +316,50 @@ jobs:
 
       # core/examples/pack_switch_bench.rs is built and never run, here in the dev profile (why its own build: the `core` job's comment).
       - name: Example builds (debug)
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         run: |
           cargo build --locked -p core --examples
           test -f target/debug/examples/pack_switch_bench
 
       # The core package's unit tests and doc tests; its test files are the `debug-tests` job.
       - name: Tests (debug, core unit tests)
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         run: cargo test --locked -p core --lib --bins
 
       - name: Tests (debug, core doc tests)
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         run: cargo test --locked -p core --doc
 
       - name: Tests (debug, cli unit tests)
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         run: cargo test --locked -p cli --lib --bins
 
       # docs/spec/windows-tip.md §5.10: the wire format of the Windows client and host is plain Rust; here in debug, in release below and in
       # the `windows-crates` job.
       - name: Tests (debug, Windows wire format)
-        if: github.event_name != 'pull_request' || needs.changes.outputs.win == 'true'
+        if: needs.changes.outputs.win == 'true'
         run: cargo test --locked -p shanjie-win-proto
 
       # docs/spec/windows-tip.md §5.10: the eight Windows crates are plain Rust outside cfg(windows). Their release tests ran in the macOS
       # `core (share)` job until 2026-12; they run here so a pull request that changes only the Windows folders needs no macOS runner. On
       # Windows they run in `windows` (wire format, client, host, settings, setup-ui, maintain, setup) and `windows-msi` (with the release identity).
       - name: Tests (release, Windows crates)
-        if: github.event_name != 'pull_request' || needs.changes.outputs.win == 'true'
+        if: needs.changes.outputs.win == 'true'
         run: cargo test --release --locked -p shanjie-win-proto -p shanjie-tip -p shanjie-host -p shanjie-settings -p shanjie-installer-ca -p shanjie-setup-ui -p shanjie-maintain -p shanjie-setup
 
       # docs/spec/windows-tip.md §2.9: the Linux side of the Windows comparison. The evaluation CLI in release, the six rowstats
       # (dev302, the typing test and the user-reported rows, chat and formal) with the shipping flags, and the files as an artifact for the
       # `rowstats` job to compare byte for byte with the `windows` job's (scripts/ci-rowstats.sh is the one copy of the six commands). Both sides run Rust 1.99.1.
       - name: Evaluation CLI (release)
-        if: github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true')
+        if: needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'
         run: cargo build --release --locked -p cli --bin shanjie-eval
 
       - name: Evaluation rowstats (the Linux side of the Windows comparison)
-        if: github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true')
+        if: needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'
         run: scripts/ci-rowstats.sh rowstats-linux
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true')
+        if: needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'
         with:
           name: rowstats-linux
           path: rowstats-linux
@@ -335,7 +371,7 @@ jobs:
   # and no learning folder. On PRs, runs when linux=true (scripts/ci-changes.sh).
   linux-engine:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.linux == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -423,7 +459,7 @@ jobs:
   # are the container image's, not anything on a maintainer's machine.
   linux-fcitx5-old:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.linux_fcitx5_old == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.linux_fcitx5_old == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -454,7 +490,7 @@ jobs:
   # linux-engine, and the containers run as root, where the settings writer refuses by design.
   linux-settings-old:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.linux == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.linux == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -486,14 +522,14 @@ jobs:
   # file runs where; an unlisted file runs in shard 2). On PRs, runs when core=true (scripts/ci-changes.sh).
   debug-tests:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.core == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.core == 'true'
     strategy:
       fail-fast: false
       matrix:
         # The names scripts/ci-shard.sh knows for `debug`; the first step fails when the two differ.
         shard: [1, 2]
     # The measured image, as in `debug`.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-debug-tests-{3}', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt, matrix.shard)) || 'ubuntu-24.04' }}
     # A hung child process should not hold the runner for the 6-hour default (the measured times: docs/spec/release-and-ci.md §4).
     timeout-minutes: 45  # shard 2 takes 15-18 min, once 21, since engine_mixed grew on 2026-11-23 (498 s on a good runner); twice it hit 25 min with engine_mixed past 19 min while the other files ran 1.16-1.56x slow: a slow runner by inference, a hang not ruled out
     steps:
@@ -533,7 +569,7 @@ jobs:
   # are gated by core=true). Every step runs in bash (Git Bash on the runner), not PowerShell. The core package's test files run in `windows-tests` beside it.
   windows:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.win == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.win == 'true'
     runs-on: windows-2025
     # Raised 45 -> 60 on 2026-12-14: full `core=true && win=true` runs took 28m53s-44m00s
     # across recent green runs (with Windows client/host/settings/setup tests ~22-23m + core
@@ -562,23 +598,23 @@ jobs:
 
       # The core package's unit tests and doc tests; its test files are the `windows-tests` job.
       - name: Tests (release, core unit tests)
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         run: cargo test -p core --release --locked --lib --bins
 
       - name: Tests (release, core doc tests)
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         run: cargo test -p core --release --locked --doc
 
       - name: Evaluation CLI (release)
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         run: cargo build --release --locked -p cli --bin shanjie-eval
 
       - name: Evaluation rowstats
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         run: scripts/ci-rowstats.sh rowstats-windows
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         with:
           name: rowstats-windows
           path: rowstats-windows
@@ -597,13 +633,14 @@ jobs:
             exit 1
           fi
 
-      # WIN-SIGN-NAME-1 (SEC-NAME-09): Pinned Temurin JDK 21.0.7 matching release.yml so the
+      # WIN-SIGN-NAME-1 (SEC-NAME-09): Pinned Microsoft JDK 21.0.7 matching release.yml so the
       # live JsignNameLauncher.java UTF-8/CP1252 probe always executes on Windows CI.
-      - name: Setup pinned Temurin JDK 21.0.7
+      - name: Setup pinned Microsoft JDK 21.0.7
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: '21.0.7'
+          verify-signature: true
 
       # WIN-CODESIGN-1 / WIN-SIGN-NAME-1: PowerShell 7 AST parse (sign-windows.ps1, test-sign-windows.ps1, release.yml pwsh steps)
       # and offline behavioral security tests (validation, masking, JDK @argfile, JsignNameLauncher live probe, ASN.1 DER opus check, owner ACL, junction wipe, signtool parsing).
@@ -839,7 +876,7 @@ jobs:
   # every key of 70-128 syllables). On PRs, runs when both core=true and win=true (scripts/ci-changes.sh).
   windows-tests:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'))
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -891,10 +928,10 @@ jobs:
 
   # docs/spec/windows-tip.md §5.10: the seven Windows crates' release tests (`shanjie-host` dominates at ~29 min while the
   # other six take ~7 s total), split out of `windows` so they run in parallel with `windows` core/rowstats and multi-arch builds.
-  # On PRs, runs when win=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
+  # On PRs, runs when win=true (scripts/ci-changes.sh); main pushes force all surface flags true except docs-only or green python-only commits.
   windows-crates:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.win == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.win == 'true'
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -921,10 +958,10 @@ jobs:
 
   # docs/spec/windows-tip.md §6.1, §6.8, §6.9: the release-identity unit/integration tests (x64 + i686 WOW64 TIP) and the
   # installer custom-action DLL tests, split out of `windows-msi (x64)` so they run in parallel with MSI/setup packaging.
-  # (arm64 executables cannot run on the x64 runner.) On PRs, runs when win_msi=true; a push to main runs whenever run=true.
+  # (arm64 executables cannot run on the x64 runner.) Runs when win_msi=true (main pushes force all surface flags true except docs-only or green python-only commits).
   windows-release-ids:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.win_msi == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.win_msi == 'true'
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -966,11 +1003,11 @@ jobs:
   # scripts/windows/check-msi.ps1 on the shipped one across [x64, arm64] (the release-identity tests run in parallel in `windows-release-ids`).
   # A ships; T (A plus a deferred action that fails on WIXFAILWHENDEFERRED=1)
   # and C (version N+1, binaries built again with another SHANJIE_BUILD_ID so their bytes differ) are for the VM acceptance runs only.
-  # The check must also fail on broken copies of A (plus wrong-arch) and on T, each at the place broken. On PRs, runs when win_msi=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
+  # The check must also fail on broken copies of A (plus wrong-arch) and on T, each at the place broken. Runs when win_msi=true (scripts/ci-changes.sh; main pushes force all surface flags true except docs-only or green python-only commits).
   # The two signing steps are empty: certificates live only in the release workflow's protected environment, never in pull_request CI.
   windows-msi:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.win_msi == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.win_msi == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1674,8 +1711,8 @@ jobs:
   # wait for `debug`. It runs whenever both succeed (the implicit success() of `if`); when either fails it is skipped and the run fails anyway.
   rowstats:
     needs: [changes, debug, windows]
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || (needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'))
-    runs-on: ubuntu-24.04
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.core == 'true' && needs.changes.outputs.win == 'true'
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-rowstats', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1706,10 +1743,11 @@ jobs:
   # would move its step back to a macOS job. On PRs, runs when python=true (scripts/ci-changes.sh).
   python:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.python == 'true')
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.python == 'true'
     # The measured image, as in `debug`.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.LINUX_TRUSTED_RUNNER && format('{0}-{1}-{2}-python', vars.LINUX_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'ubuntu-24.04' }}
+    # 7-10 minutes on a GitHub-hosted runner, up to 18 on the busy self-hosted one.
+    timeout-minutes: 30
     # docs/spec/models.md §9.8: the tw-clean table is not in the repo; the Python tests use their own tables or none.
     env:
       SHANJIE_TW_CLEAN: "off"
@@ -1897,29 +1935,58 @@ jobs:
       - name: Windows signing workflow security checks (Python)
         run: python3 -m unittest tools/test_sign_windows_workflow.py
 
+      # WIN-UPDFEED: check release.yml feed body and PROD_PUBKEY_B64 / Windows asset-filename parity
+      # against shanjie-settings so release.yml-only PRs and pushes still exercise every release.yml contract.
+      - name: Windows update feed parity against release.yml
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash windows/settings/check-feed-body.sh .github/workflows/release.yml
+          cargo test --locked -p shanjie-settings --lib updater::
+
+      # WIN-CODESIGN-1: PowerShell 7 AST parse of sign-windows.ps1, test-sign-windows.ps1, and all pwsh
+      # blocks in release.yml so release.yml-only PRs and pushes still catch PowerShell syntax errors.
+      - name: PowerShell 7 AST check against release.yml
+        run: pwsh -NoProfile -File scripts/windows/test-sign-windows.ps1 -AstOnly
+
       - name: Install sqv (Sequoia OpenPGP verifier)
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends sqv
+          if ! command -v sqv >/dev/null 2>&1; then
+            sudo apt-get update -q
+            sudo apt-get install -yq --no-install-recommends sqv
+          fi
           command -v sqv
 
       # LINUX-C9b: offline static/YAML security regression checks, build.sh host-env guards, GPG key policy, and R2 mock-S3 self-test.
       - name: Linux release repository security checks (Python)
         run: python3 -m unittest tools/test_linux_release_workflow.py
 
+      # docs/spec/release-and-ci.md §6: no step of any workflow puts the content of a file on a command line (Linux takes 128 KiB
+      # per argument), and the release steps that publish a file run with one over that size against a fake gh.
+      - name: Workflow argument size checks (Python)
+        run: python3 -m unittest tools/test_check_workflow_argv.py
+
+      # docs/spec/release-and-ci.md §6: a number changed in any one of the places that repeat it is found.
+      - name: Facts repeated in the documentation, the check itself (Python)
+        run: python3 -m unittest tools/test_check_doc_facts.py
+
       # docs/spec/lexicon-and-packs.md §13: the offline anime meme quotes pack builder (8-pack dedup, control/bidi hygiene,
       # type (c) lexicon rule, byte determinism, and shipped acgmeme-add.tsv/acgmeme.json integrity).
       - name: Anime meme quotes pack builder (Python)
         run: python3 -W ignore -m unittest tools/test_build_acgmeme_pack.py
+
+      # docs/spec/release-and-ci.md: verify ci.yml trusted macOS and Linux runner routing keeps fork PRs on GitHub-hosted runners.
+      - name: CI workflow trusted runner routing checks (Python)
+        run: python3 -m unittest tools/test_ci_workflow.py
 
   # docs/spec/release-and-ci.md: the Swift tests through the real core and model, on their own runner beside `shell`. They launch
   # no sandboxed build (the installer tests make their own throwaway bundles), so docs/spec/install-and-update.md §10.2's order does not bind
   # them, and they need only target/release/libcore.a (macos/Package.swift), the lexicon and the models: no `make bundle`.
   swift:
     needs: changes
-    # On PRs, runs only when mac_app=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_app == 'true')
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt) || 'macos-26' }}
+    # Runs when mac_app=true (scripts/ci-changes.sh; main pushes force all surface flags true except docs-only or green python-only commits).
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.mac_app == 'true'
+    runs-on: ${{ (((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'Nanako0129/BopoMola' && github.event.pull_request.head.repo.fork == false)) && github.repository == 'Nanako0129/BopoMola' && vars.MACOS_TRUSTED_RUNNER && format('{0}-{1}-{2}', vars.MACOS_TRUSTED_RUNNER, github.run_id, github.run_attempt)) || 'macos-26' }}
     timeout-minutes: 90  # the Swift tests took 394-479 s on runners up to twice as slow as each other; the timing-build run doubles it (first run 2026-11-23: 16 min untimed, still running at 12 min when the 30-minute limit hit). 45 min was then hit twice (2026-12-03: one main push and one PR run whose steps had all passed 2 s before the limit), with a 35-min green run in between. Raised 60 -> 90 on 2026-12-10: the last 17 green runs before that took 37m24s-57m21s (most 50-57 min), and three runs hit the 60-minute limit inside the timing-build Swift tests step (two PR runs and one main push)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -1951,7 +2018,7 @@ jobs:
       # Run every macOS-only core/cli check here on macos-26: Apple Accelerate TinyLm & ARMv8 SHA-2 unit tests, mmap RSS checks,
       # predidx macOS hash pin, macOS-libm f64 goldens, English completion timing, and cli colloquial/reading_decode macOS goldens.
       - name: macOS-only core checks
-        if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true'
+        if: needs.changes.outputs.core == 'true'
         run: |
           set -euo pipefail
           set -x
@@ -2021,8 +2088,8 @@ jobs:
   # the `swift` job (docs/spec/release-and-ci.md).
   shell:
     needs: changes
-    # On PRs, runs only when mac_app=true (scripts/ci-changes.sh); a push to main runs whenever run=true.
-    if: needs.changes.outputs.run == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_app == 'true')
+    # Runs when mac_app=true (scripts/ci-changes.sh; main pushes force all surface flags true except docs-only or green python-only commits).
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.mac_app == 'true'
     # Steps 3, 6, and 7 launch App-Sandboxed `shanjie --selftest`, which requires an Aqua GUI user session
     # for `libsystem_secinit`/`secinitd` (headless LaunchDaemon self-hosted runners trap with SIGTRAP / 133).
     # `swift` and `release.yml` `build` never launch sandboxed apps and keep using `vars.MACOS_TRUSTED_RUNNER`.
