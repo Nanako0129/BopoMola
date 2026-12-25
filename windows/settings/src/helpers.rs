@@ -1215,7 +1215,7 @@ mod tests {
     #[test]
     fn every_storable_value_loads_as_it_was_stored() {
         type Get = fn(&settings::Settings) -> u32;
-        let fields: [(&str, Get); 42] = [
+        let fields: [(&str, Get); 43] = [
             (VAL_KEY_SCHEME, |s| s.key_scheme.into()),
             (VAL_LAYOUT, |s| s.layout.into()),
             (VAL_PUNCT_LAYOUT, |s| s.punct_layout.into()),
@@ -1227,6 +1227,7 @@ mod tests {
             (VAL_HALF_PUNCT_MASK, |s| s.half_punct_mask),
             (VAL_PROFILE_MODE, |s| s.profile_mode.into()),
             (VAL_CANDIDATE_FORWARD, |s| s.candidate_forward.into()),
+            (VAL_SELECTION_KEYS, |s| s.selection_keys.into()),
             (VAL_PREDICTION, |s| s.prediction.into()),
             (VAL_BROWSER_FIRST_SYLLABLE, |s| s.browser_first_syllable.into()),
             (VAL_ABBREVIATION, |s| s.abbreviation.into()),

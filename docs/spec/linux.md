@@ -58,7 +58,7 @@
 
 ### 2.2 預測列與背景結果
 
-- 設定 `Prediction` 照設定檔，預設開（與 Windows 相同）。核心的 `Out` 帶被動預測列（`candidate_selected < 0` 且候選非空）時送 `UpdateLookupTable`：第一格的 label 是 Tab 鍵符號 `⇥`（U+21E5）、其他格的 label 是空字串、游標不可見，方向照 `candidate_vertical`（2 是直排預測列）。沒有顯示數字，因為預測列未進入時數字鍵還是注音鍵（`docs/spec/prediction.md` §8）。Tab 進入之後照一般候選窗：label 是選那一格的鍵、游標可見。`Out.candidate_keys` 是 0 時 label 是 1–9，是 1 時是 `A S D F G H J K L`（選字鍵，`docs/spec/keys-and-composition.md` §4.1.6）；引擎不看設定也不看排列。
+- 設定 `Prediction` 照設定檔，預設開（與 Windows 相同）。核心的 `Out` 帶被動預測列（`candidate_selected < 0` 且候選非空）時送 `UpdateLookupTable`：第一格的 label 是 Tab 鍵符號 `⇥`（U+21E5）、其他格的 label 是一個空白（不能是空字串：GNOME Shell 收到空字串會改畫自己的編號 1–9、0、a–f）、游標不可見，方向照 `candidate_vertical`（2 是直排預測列）。沒有顯示數字，因為預測列未進入時數字鍵還是注音鍵（`docs/spec/prediction.md` §8）。Tab 進入之後照一般候選窗：label 是選那一格的鍵、游標可見。`Out.candidate_keys` 是 0 時 label 是 1–9，是 1 時是 `A S D F G H J K L`（選字鍵，`docs/spec/keys-and-composition.md` §4.1.6）；引擎不看設定也不看排列。
 - 按鍵、`Pick` 或切換的回覆帶 `pending`（語意校正）或 `pred_pending`（預測）時，入口在引擎物件上起一條計時器執行緒（每次拿物件的鎖），呼叫共用 `engine.rs` 的 `poll`（只用 `try_lock`，不等鎖）：起來時問一次，之後**每有一件背景工作做完就立刻問**，最久隔 15 ms 也會問一次。做完的通知來自共用 `engine.rs` 的 `set_job_done_sink`（重排與預測的執行緒在結果留下來、放掉鎖之後呼叫，只帶種類與擁有者；Windows 不設），入口用 `done` 模組的計數接住：每次問之前先讀計數，所以問的途中做完的工作不會漏。15 ms 是後備，用在通知來時 `poll` 剛好拿不到鎖，以及被動列的保留到期；拿到快照就照一般的 `Out` 更新組字與候選（`PasswordOrPin` 下計時器不輪詢、不顯示，直接結束），所以語意校正的結果在打字中途就反映在組字上。回覆說沒有東西在算、而且沒有保留中的預測列時計時器自己結束；擁有者換了或組字結束時 `poll` 回固定的「不是你的」，計時器同樣結束。
 - 被動預測列的顯示照 `docs/spec/windows-tip.md` §3.15 的三路規則：有候選就顯示或換掉；沒有候選而 `pred_pending` 為真時保留畫面上的被動列，最多 100 ms（同一條執行緒數時間），到期仍沒有新結果才隱藏；沒有候選也不在 pending 時立即隱藏。保留的這段時間（到真的換掉或收起為止）不接受滑鼠點選（`docs/spec/prediction.md` §12.6）：核心那時已沒有畫面上的那一列。畫面上沒有表時不送 `HideLookupTable`，所以預測在算的期間不會收到隱藏。內容沒有變的組字不重送 `UpdatePreeditText`（預測列的快照不動組字）。
 - **計時檔**（量測用，預設關）：共用的 `windows/tip/src/timing.rs` 在 Linux 有自己的實作。`$HOME/.cache/bopomola/timing/` 這個資料夾在第一個事件來時已經存在才開檔（資料夾由量測驅動建，引擎不建），每個程序一個 `<comm>-<pid>.txt`（`comm` 取自 `/proc/self/comm`，引擎是 `bopomola-engine-<pid>.txt`；0600、只新建不覆寫），格式同 `docs/spec/windows-tip.md` §5.8：每行 `<事件>\t<開始>\t<結束>`，只有數字，時間是 `CLOCK_MONOTONIC` 的 µs（同一台機器每個程序同一個時鐘）。只有引擎寫檔，內容是共用模組記的事件（代碼與欄位照 `docs/spec/windows-tip.md` §5.8）：69／70 預熱（每次預熱），75 重排工作（重排執行緒，`shanjie_rerank_run` 前後），77 前文（每一鍵，在處理按鍵的執行緒），82 預測工作（預測執行緒，`shanjie_pred_run` 前後）。資料夾存在時，77 讓處理按鍵的執行緒每鍵多一次上鎖與一次 `write`。fcitx5 外掛雖然也編進這個模組，但它的計時掛鉤是空的，不寫檔。沒有那個資料夾時，第一個事件只多一次失敗的 `stat`、之後每個事件一次原子讀取，什麼都不寫，出貨行為不變。寫入失敗就停止計時。測試組建不開檔。工作程序的環境由監督程序過濾（§2.1），所以開關用資料夾、不用環境變數。
@@ -113,7 +113,7 @@
 
 - `commit` 非空 → `CommitText`。
 - 組字（`preedit`）→ `UpdatePreeditText`，整段底線、游標換算成字元數、模式 `PREEDIT_COMMIT`：失焦（`focus_out`／`disable`）時由 IBus 把畫面上的組字送出一次，引擎只清狀態（`release`）與隱藏候選窗，所以打到一半的注音不會無聲消失；`reset` 則釋放狀態、隱藏候選窗並立即送出空白不可見的 `UpdatePreeditText` 清除殘留組字。
-- 候選窗開著（`candidate_selected >= 0`）→ `UpdateLookupTable`：一次送可見的一頁；標籤是選那一格的鍵（`Out.candidate_keys` 是 0 時 1–9，是 1 時 `A S D F G H J K L`，`docs/spec/keys-and-composition.md` §4.1.6），只標在選取所在的那一排（一排 9 格；直排展開時是那一欄），因為這些鍵選的是那一排（同檔 §4.1、§4.3），其他格的標籤是空字串，沒有展開時就是整頁；游標在選取的那一項，直排或橫排照 `candidate_vertical`；被動預測列與背景結果見 §2.2；表不在畫面上時不送 `HideLookupTable`。
+- 候選窗開著（`candidate_selected >= 0`）→ `UpdateLookupTable`：一次送可見的一頁；標籤是選那一格的鍵（`Out.candidate_keys` 是 0 時 1–9，是 1 時 `A S D F G H J K L`，`docs/spec/keys-and-composition.md` §4.1.6），只標在選取所在的那一排（一排 9 格；直排展開時是那一欄），因為這些鍵選的是那一排（同檔 §4.1、§4.3），其他格的標籤是一個空白（§2.2），沒有展開時就是整頁；游標在選取的那一項，直排或橫排照 `candidate_vertical`；被動預測列與背景結果見 §2.2；表不在畫面上時不送 `HideLookupTable`。
 - 滑鼠點候選（`CandidateClicked`）→ 核心的 `pick`；候選窗開著時滑鼠捲動（`CursorUp`／`CursorDown`）→ 核心的方向鍵選取（直排送 ↑／↓，橫排送 ←／→）。兩者都照 §5.1 的閘門取學習權限；`PasswordOrPin` 下不呼叫核心。
 
 ### 4.1 設定檔
@@ -252,7 +252,7 @@
 - 家目錄在網路檔案系統上時，`flock` 可能只在本機有效，不另外偵測。
 - 沙盒 App（Flatpak、Snap）能不能讀學習檔取決於它的沙盒授權（例如 `--filesystem=home`），這裡不另加防護。
 - 作用中詞段的標示（`IBUS_ATTR_TYPE_HINT`）要 IBus 1.5.33 以上、而且 GNOME Shell 51 起才轉送：GNOME 46 與更早、以及 IBus 1.5.26 到 1.5.32 只看得到整段底線。
-- 沒有查過的行為：IBus 1.5.26 收到不認得的屬性類型會怎樣（所以不送）；GNOME Shell 候選窗對 `cursor_visible = false` 與空 label 的實際畫法（以實機為準）。
+- 沒有查過的行為：IBus 1.5.26 收到不認得的屬性類型會怎樣（所以不送）；GNOME Shell 候選窗對 `cursor_visible = false` 的實際畫法（以實機為準）。
 - 切換時核心忙碌（`Busy`）或模型還沒載入完成，入口的旗標仍然翻轉、核心的 ASCII 狀態沒有改；組字中發生這件事時，之後的英文字元會被核心當注音鍵處理〔推論，沒有量〕。
 - 單按 Shift 的「按著滑鼠鍵」只看 IBus `state` 裡的按鍵位元。
 - 工作程序當掉或被殺時由監督程序重啟，重啟後以 `SetGlobalEngine` 讓 daemon 重建引擎物件（§2.1）；使用者當掉前已切到別的輸入來源時不重新選取。重選最多重試 5 秒，5 秒後仍沒有重建就放棄，之後的按鍵照下面各桌面的行為。60 秒內第 5 次當掉後不再重啟；IBus 1.5.26–1.5.28 上重啟後不保證重建。引擎不在（重建之前、放棄重啟之後、或沒重建）時的按鍵依桌面而不同：GNOME 46 把鍵直接以英文字母送進 App（同 LINUX-C1），GNOME 51 吞掉按鍵、什麼都不送進 App，直到使用者重新選取輸入來源。組字區打到一半的注音由 IBus 原樣送進 App（`PREEDIT_COMMIT`）。

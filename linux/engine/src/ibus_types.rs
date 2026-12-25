@@ -29,6 +29,8 @@ pub const PROP_STATE_UNCHECKED: u32 = 0;
 pub const PROP_STATE_CHECKED: u32 = 1;
 /// The label of the first cell of the passive prediction row: the Tab key glyph (docs/spec/prediction.md §8).
 pub const PASSIVE_FIRST_LABEL: &str = "\u{21e5}";
+/// The label of a cell that no key picks. Not an empty text: GNOME Shell draws a label of its own for one (1-9, 0, a-f).
+pub const NO_LABEL: &str = " ";
 /// `IBusOrientation`.
 pub const ORIENTATION_HORIZONTAL: i32 = 0;
 pub const ORIENTATION_VERTICAL: i32 = 1;
@@ -160,15 +162,15 @@ pub fn preedit_text(units: &[u16], active: (u32, u32), type_hint: bool) -> Value
 /// prediction row): the cursor is shown on that item, and the row it is in has the keys that pick there as its labels, nine cells to a row
 /// (a column of an expanded vertical window; docs/spec/keys-and-composition.md §4.1, §4.3): 1-9 or the letters, as `Out.candidate_keys`
 /// says (§4.1.6). Without one it is the passive prediction row (docs/spec/prediction.md §8): the first label is the Tab glyph, the others
-/// are empty (the digits and the letters are still zhuyin keys then), and the cursor is not visible.
+/// are blank (the digits and the letters are still zhuyin keys then), and the cursor is not visible.
 pub fn lookup_table(candidates: &[String], cursor: Option<u32>, vertical: bool, keys: u8) -> Value<'static> {
     let cands: Vec<Value<'static>> = candidates.iter().map(|c| text(c, false)).collect();
     let row = if keys == 1 { "ASDFGHJKL" } else { "123456789" };
     let labels: Vec<Value<'static>> = (0..candidates.len())
         .map(|i| match (cursor, i) {
-            (Some(c), _) => text(i.checked_sub(c as usize / 9 * 9).and_then(|k| row.get(k..=k)).unwrap_or(""), false),
+            (Some(c), _) => text(i.checked_sub(c as usize / 9 * 9).and_then(|k| row.get(k..=k)).unwrap_or(NO_LABEL), false),
             (None, 0) => text(PASSIVE_FIRST_LABEL, false),
-            (None, _) => text("", false),
+            (None, _) => text(NO_LABEL, false),
         })
         .collect();
     let t = StructureBuilder::new()
@@ -606,7 +608,7 @@ mod tests {
             let c: Vec<String> = (0..n).map(|i| format!("字{i}")).collect();
             for (vertical, keys, row) in [(false, 0, "123456789"), (true, 0, "123456789"), (false, 1, "ASDFGHJKL"), (true, 1, "ASDFGHJKL")] {
                 let f = fields(&lookup_table(&c, Some(selected), vertical, keys)).to_vec();
-                let mut want = vec![String::new(); n];
+                let mut want = vec![NO_LABEL.to_string(); n];
                 for (cell, key) in want[first..].iter_mut().zip(row.chars()) {
                     *cell = key.to_string();
                 }
@@ -620,8 +622,8 @@ mod tests {
     fn a_window_picked_by_letters_has_the_letters_as_labels() {
         let c: Vec<String> = (0..11).map(|i| format!("字{i}")).collect();
         let [digits, letters] = [0, 1].map(|keys| fields(&lookup_table(&c, Some(2), true, keys)).to_vec());
-        assert_eq!(texts(&digits[8]), ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", ""]);
-        assert_eq!(texts(&letters[8]), ["A", "S", "D", "F", "G", "H", "J", "K", "L", "", ""]);
+        assert_eq!(texts(&digits[8]), ["1", "2", "3", "4", "5", "6", "7", "8", "9", NO_LABEL, NO_LABEL]);
+        assert_eq!(texts(&letters[8]), ["A", "S", "D", "F", "G", "H", "J", "K", "L", NO_LABEL, NO_LABEL]);
         assert_eq!(digits[..8], letters[..8]);
     }
 
@@ -662,17 +664,17 @@ mod tests {
         for (keys, labels) in [(0, "123"), (1, "ASD")] {
             for (vertical, orientation) in [(0, ORIENTATION_HORIZONTAL), (1, ORIENTATION_VERTICAL), (2, ORIENTATION_VERTICAL)] {
                 assert_eq!(table(2, vertical, keys), ("後候厚".into(), Some(2), orientation, labels.into()), "keys {keys} vertical {vertical}");
-                assert_eq!(table(-1, vertical, keys), ("後候厚".into(), None, orientation, PASSIVE_FIRST_LABEL.into()), "keys {keys} vertical {vertical}");
+                assert_eq!(table(-1, vertical, keys), ("後候厚".into(), None, orientation, "\u{21e5}  ".into()), "keys {keys} vertical {vertical}");
             }
         }
     }
 
     #[test]
-    fn the_passive_row_has_the_tab_glyph_then_empty_labels_and_no_cursor() {
+    fn the_passive_row_has_the_tab_glyph_then_blank_labels_and_no_cursor() {
         let c: Vec<String> = ["後", "候", "厚"].iter().map(|s| s.to_string()).collect();
         for keys in [0, 1] {
             let f = fields(&lookup_table(&c, None, false, keys)).to_vec();
-            assert_eq!(texts(&f[8]), ["\u{21e5}", "", ""]);
+            assert_eq!(texts(&f[8]), ["\u{21e5}", " ", " "]);
             assert_eq!(texts(&f[7]), ["後", "候", "厚"]);
             assert_eq!(f[4].downcast_ref::<bool>().ok(), Some(false), "cursor not visible");
             assert_eq!(f[6].downcast_ref::<i32>().ok(), Some(ORIENTATION_HORIZONTAL));

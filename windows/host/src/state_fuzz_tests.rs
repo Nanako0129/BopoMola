@@ -161,7 +161,7 @@ fn change(s: &Settings, r: &mut Rng, n: u32) -> Settings {
     let mut s = s.clone();
     for _ in 0..r.below(n + 1) {
         let on = r.coin();
-        match r.below(23) {
+        match r.below(24) {
             0 => s.key_scheme = r.below(3) as u8,
             1 => s.punct_layout = r.below(4) as u8,
             2 => s.ctrl_punct = on,
@@ -185,6 +185,7 @@ fn change(s: &Settings, r: &mut Rng, n: u32) -> Settings {
             19 => s.shift_punct = r.below(2) as u8,
             20 => s.shift_letter = r.below(3) as u8,
             21 => s.english_lower_first = on,
+            22 => s.selection_keys = on as u8,
             _ => s.shift_enter_commit_only = on,
         }
     }
@@ -221,6 +222,8 @@ impl Trail {
     fn takes(&self, ver: WireVer, o: &Out) {
         self.need(proto::out_ok(o), "the answer passes the client's checks", Some(o));
         self.need(to_wire(ver, 1, &ServerMsg::Out(o.clone())).is_some(), "the answer can be sent", Some(o));
+        let letters = o.candidate_selected >= 0 && self.settings.selection_keys == 1 && self.settings.layout < 2 && !ver.is_old();
+        self.need(o.candidate_keys == 0 || letters, "the letters are named only where they pick", Some(o));
         let between = |at: u32| o.preedit.get(at as usize).is_none_or(|u| !(0xDC00..0xE000).contains(u));
         let ends = [(o.cursor_utf16, 0), (o.english_run_utf16_start, o.english_run_utf16_len), (o.active_span_utf16_start, o.active_span_utf16_len), (o.unfinished_span_utf16_start, o.unfinished_span_utf16_len)];
         self.need(ends.iter().all(|(s, l)| between(*s) && between(s + l)), "no offset cuts a character", Some(o));

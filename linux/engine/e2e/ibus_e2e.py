@@ -15,7 +15,7 @@ Checks, in order:
   hot-reloaded within 4 s (candidate orientation, Shift+, output) and learning still writes the same learning.tsv after a
   rebuild (pack change); after kill -KILL of the worker a new one appears within 3 s and typing works again within 15 s; the
   5th kill within 60 s ends the supervisor.
-  C2: the passive prediction row (first label the Tab glyph, other labels empty, cursor not visible) appears without a further key
+  C2: the passive prediction row (first label the Tab glyph, other labels blank, cursor not visible) appears without a further key
   and is not hidden while it is pending; Tab enters it (labels 1-9, cursor visible) and a pick commits; a background rerank updates
   the preedit without Enter; InputMode (中) and FullWidth (半) are registered together in one PropList under KeyScheme=2 (and
   re-registered without FullWidth under KeyScheme=1) and follow PropertyActivate / Shift+Space; a lone right Shift (ShiftToggle=1,
@@ -420,8 +420,9 @@ def ibus_version():
 
 
 def is_passive(ev):
-    """A lookup-table event that is the passive prediction row: the Tab glyph first, empty labels after, no visible cursor."""
-    return ev is not None and ev[3][:1] == [TAB_GLYPH] and all(l == "" for l in ev[3][1:]) and not ev[4]
+    """A lookup-table event that is the passive prediction row: the Tab glyph first, blank labels after, no visible cursor. Blank is one
+    space: GNOME Shell draws a label of its own for an empty one."""
+    return ev is not None and ev[3][:1] == [TAB_GLYPH] and all(l == " " for l in ev[3][1:]) and not ev[4]
 
 
 def c2_steps(c, version):
@@ -470,7 +471,7 @@ def c2_steps(c, version):
     first = c.events[n0] if len(c.events) > n0 else None
     check("no HideLookupTable while the prediction is pending", first is not None and first[0] == "table" and first[1], repr(c.events[n0:n0 + 2]))
     if row:
-        check("passive row: first label is the Tab glyph, the others empty, cursor not visible", is_passive(row), repr(row[3:]))
+        check("passive row: first label is the Tab glyph, the others blank, cursor not visible", is_passive(row), repr(row[3:]))
         check("passive row: one label per item", len(row[2]) >= 1 and len(row[3]) == len(row[2]), repr(row[2:4]))
     first_item = row[2][0] if row else ""
     c.press("Tab")
@@ -956,7 +957,7 @@ def expanded_labels_steps(c, digits="123456789", key="2", settings=""):
     c.press("Down")
     row = c.visible_row()
     cands, labels = (row[2], row[3]) if row else ([], [])
-    check(f"expanded grid: the second row is labelled {digits}", len(cands) >= 18 and labels == [""] * 9 + list(digits) + [""] * (len(cands) - 18), repr(labels))
+    check(f"expanded grid: the second row is labelled {digits}", len(cands) >= 18 and labels == [" "] * 9 + list(digits) + [" "] * (len(cands) - 18), repr(labels))
     c.press(key)
     c.press("Return")
     check(f"expanded grid: {key} sends the candidate it labels", len(cands) >= 18 and c.commits == [cands[9 + 1]], repr((c.commits, cands[:18])))
@@ -1001,7 +1002,7 @@ def selection_keys_steps(c):
     labels, before, got = reload_until(1, "A")
     _, _, by_digit = probe("2")
     check("SelectionKeys=1 hot-reload: the window is labelled A S D F G H J K L",
-          labels == list("ASDFGHJKL")[:len(labels or [])] + [""] * (len(labels or []) - 9), repr(labels))
+          labels == list("ASDFGHJKL")[:len(labels or [])] + [" "] * (len(labels or []) - 9), repr(labels))
     check("SelectionKeys=1: s picks the second candidate, as 2 does", got not in ("", before) and got == by_digit, repr((before, got, by_digit)))
     expanded_labels_steps(c, "ASDFGHJKL", "s", "SelectionKeys=1\n")
     labels, before, got = reload_until(0, "1")
