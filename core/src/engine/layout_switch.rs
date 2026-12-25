@@ -36,7 +36,7 @@ macro_rules! engine_fields {
 
         /// The fields a switch has to reset, each with the way to keep its value from being reset (`tests`).
         #[cfg(test)]
-        const RESET_FIELDS: &[(&str, fn(&mut Engine, &mut Engine))] = &[
+        pub(super) const RESET_FIELDS: &[(&str, fn(&mut Engine, &mut Engine))] = &[
             $((stringify!($cleared), |a, b| std::mem::swap(&mut a.$cleared, &mut b.$cleared)),)*
             $((stringify!($switched), |a, b| std::mem::swap(&mut a.$switched, &mut b.$switched)),)*
         ];

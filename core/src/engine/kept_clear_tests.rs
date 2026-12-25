@@ -245,44 +245,104 @@ fn every_exit_takes_the_kept_rows_and_turns_a_waiting_job_away() {
     assert_eq!(families, [true; 3], "premise: an exit after a trim that left caches, in each layout");
 }
 
-/// However a composition ends, no field of the engine that can hold something of it still does, before any other key and without a trim. The fields are those a
-/// layout switch has to reset (`layout_switch`), a list the compiler keeps complete.
+/// The fields that can hold something of what was typed, each with whether it does. `every_field_is_looked_at` compares the names with the list of fields a
+/// layout switch resets, which the compiler keeps complete.
+fn held(e: &Engine) -> Vec<&'static str> {
+    // Those `layout_switch::tests::HOLDS` leaves out or looks at only by `is_empty`.
+    let more: [(&str, bool); 13] = [
+        ("path", !e.path.is_empty()),
+        ("syls", !e.syls.is_empty()),
+        ("pend", e.pend.iter().any(Option::is_some)),
+        ("fixed", !e.fixed.is_empty()),
+        ("display", !e.display.is_empty()),
+        ("pred", !e.pred.is_empty()),
+        ("pred_job", e.pred_job.is_some()),
+        ("left_full", !e.left_full.is_empty()),
+        ("recur", e.recur.len() > 0),
+        ("flypy", e.flypy.holds_text()),
+        ("pinyin", e.pinyin.holds_text()),
+        ("zhuyin_caches", e.zhuyin_caches.iter().any(|c| c.held() > 0)),
+        ("lift_caches", e.lift_caches.iter().any(|c| c.held() > 0)),
+    ];
+    let named = |f: &str| more.iter().any(|m| m.0 == f);
+    let rest = layout_switch::tests::HOLDS.iter().filter(|h| !NO_TEXT.contains(&h.0) && !named(h.0)).map(|&(f, holds)| (f, holds(e)));
+    more.into_iter().chain(rest).filter(|h| h.1).map(|h| h.0).collect()
+}
+
+/// The other fields a layout switch resets: the tables of the layout, positions, counts and versions, and marks without content.
+const NO_TEXT: &[&str] = &[
+    "layout", "shuangpin_fkb", "pattern_index", "cursor", "generation", "pred_gen", "pred_live", "pred_owed", "recur_gen", "guard_skips", "fuzzy_skips", "sinit",
+    "noop", "eaten", "depth", "d_shown", "d_emitted", "reverted", "split", "auto_point", "paused", "space_english", "space_hold", "pred_dirty", "left_fresh",
+];
+
 #[test]
-fn nothing_typed_is_left_when_a_composition_ends() {
-    let _one = alone();
-    fn chars(e: &mut Engine, s: &str) {
-        for c in s.chars() {
-            e.key(if c == ' ' { k(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap();
-        }
+fn every_field_is_looked_at() {
+    let e = app();
+    let more = ["path", "syls", "pend", "fixed", "display", "pred", "pred_job", "left_full", "recur", "lift_caches"];
+    let looked_at = |f: &str| more.contains(&f) || NO_TEXT.contains(&f) || layout_switch::tests::HOLDS.iter().any(|h| h.0 == f);
+    let missing: Vec<&str> = layout_switch::RESET_FIELDS.iter().map(|r| r.0).filter(|f| !looked_at(f)).collect();
+    assert!(missing.is_empty(), "say in `held` or `NO_TEXT` whether these hold something of what was typed: {missing:?}");
+    assert_eq!(held(&e), [""; 0], "premise: a new engine holds nothing");
+}
+
+fn chars(e: &mut Engine, s: &str) {
+    for c in s.chars() {
+        e.key(if c == ' ' { k(KeyKind::Space) } else { Key::ch(c, 0) }).unwrap();
     }
-    fn up(e: &mut Engine) {
-        e.set_key_scheme(1).unwrap();
-        typed(e, &["ㄐㄧㄣ", "ㄊㄧㄢ", "ㄊㄧㄢ", "ㄑㄧˋ"]);
-        e.key(k(KeyKind::Up)).unwrap();
-    }
-    fn long(e: &mut Engine) {
-        for s in long_text().iter().cycle().take(68) {
-            press(e, &keys_of(s));
-        }
-        e.pick(10_000).unwrap();
-    }
+}
+
+/// Ways to type, each with something the engine must hold then: a premise.
+fn typing() -> Vec<(&'static str, Layout, fn(&mut Engine), fn(&Engine) -> bool)> {
     fn after(e: &mut Engine, keys: &str) {
         typed(e, &["ㄨㄛˇ"]);
         chars(e, keys);
     }
-    type Holds = fn(&Engine) -> bool;
-    // What is typed, and what of it the engine must hold then: a premise.
-    let typing: [(&str, Layout, fn(&mut Engine), Holds); 9] = [
-        ("an Up press", Layout::Standard, up, |e| e.up_run.is_some()),
-        ("a pick that is not there, after 68 units", Layout::Standard, long, |e| e.syls.len() == 68),
+    fn long(e: &mut Engine, n: usize) {
+        for s in long_text().iter().cycle().take(n) {
+            press(e, &keys_of(s));
+        }
+    }
+    vec![
+        ("two units", Layout::Standard, |e| typed(e, &["ㄇㄧㄥˊ", "ㄊㄧㄢ"]), |e| e.path.len() + e.pred.len() > 0),
+        ("unfinished symbols", Layout::Standard, |e| after(e, "au"), |e| e.pend.iter().any(Option::is_some)),
+        ("a word picked from the window", Layout::Standard, |e| {
+            typed(e, &["ㄐㄧㄣ", "ㄊㄧㄢ"]);
+            e.key(k(KeyKind::Down)).unwrap();
+            e.pick(1).unwrap();
+        }, |e| !e.fixed.is_empty()),
+        ("an open window", Layout::Standard, |e| {
+            typed(e, &["ㄐㄧㄣ", "ㄊㄧㄢ"]);
+            e.key(k(KeyKind::Down)).unwrap();
+        }, |e| e.cands.is_some()),
+        ("an Up press", Layout::Standard, |e| {
+            e.set_key_scheme(1).unwrap();
+            typed(e, &["ㄐㄧㄣ", "ㄊㄧㄢ", "ㄊㄧㄢ", "ㄑㄧˋ"]);
+            e.key(k(KeyKind::Up)).unwrap();
+        }, |e| e.up_run.is_some()),
+        ("a pick that is not there, after 68 units", Layout::Standard, |e| {
+            long(e, 68);
+            e.pick(10_000).unwrap();
+        }, |e| e.syls.len() == 68),
+        ("an English run", Layout::Standard, |e| drop(press(e, &[Key::ch('H', MOD_SHIFT), Key::ch('i', 0)])), |e| !e.run.is_empty()),
         ("a short English word", Layout::Standard, |e| after(e, "ai "), |e| e.last_short.is_some()),
         ("an automatic English word", Layout::Standard, |e| after(e, "on "), |e| e.last_auto.is_some()),
-        ("a digit run", Layout::Standard, |e| after(e, "12"), |e| e.d_reuse.max_kept > 0),
+        ("a digit run", Layout::Standard, |e| after(e, "12"), |e| e.d_reuse.max_kept > 0 && e.drun.is_some()),
         ("digits that could be a syllable", Layout::Standard, |e| after(e, "503"), |e| !e.composition_empty()),
-        ("Double Pinyin", Layout::Flypy, |e| compose(e, 1), |e| e.decode_caches()[1] > 0),
+        ("a telephone number as the composition reaches its limit", Layout::Standard, |e| {
+            e.set_key_scheme(0).unwrap();
+            long(e, 118);
+            chars(e, "0912345678e");
+        }, |e| e.late.is_some() && e.syls.len() < 10),
+        ("Double Pinyin", Layout::Flypy, |e| compose(e, 1), |e| e.flypy.holds_text() && e.decode_caches()[1] > 0),
         ("Hanyu Pinyin", Layout::Pinyin, |e| compose(e, 2), |e| e.decode_caches()[2] > 0),
         ("Hanyu Pinyin that is no word", Layout::Pinyin, |e| chars(e, "xqzwkv"), |e| e.decode_caches()[2] > 0),
-    ];
+    ]
+}
+
+/// However a composition ends, nothing of it is left in the engine, before any other key and without a trim.
+#[test]
+fn nothing_typed_is_left_when_a_composition_ends() {
+    let _one = alone();
     let ends: [(&str, fn(&mut Engine)); 6] = [
         ("Enter", |e| while !e.composition_empty() { e.key(k(KeyKind::Enter)).unwrap(); }),
         ("Esc", |e| while !e.composition_empty() { e.key(k(KeyKind::Esc)).unwrap(); }),
@@ -291,10 +351,8 @@ fn nothing_typed_is_left_when_a_composition_ends() {
         ("reset, commit what is finished", |e| drop(e.reset(ResetMode::CommitFinished))),
         ("reset, discard", |e| drop(e.reset(ResetMode::Discard))),
     ];
-    // Not typed text: the tables of the layout, counts that only grow or that a tool reads after the key, and marks without content.
-    let other = ["shuangpin_fkb", "pattern_index", "recur_gen", "guard_skips", "fuzzy_skips", "noop", "eaten", "depth", "d_shown", "d_emitted", "reverted", "split", "auto_point", "paused", "space_english", "pred_dirty"];
     let mut found = Vec::new();
-    for (what, layout, setup, premise) in typing {
+    for (what, layout, setup, premise) in typing() {
         for (end, finish) in ends {
             let mut e = app_in(layout);
             e.set_left_context("昨天看到的反映");
@@ -302,13 +360,84 @@ fn nothing_typed_is_left_when_a_composition_ends() {
             assert!(premise(&e), "premise: {what}");
             finish(&mut e);
             assert!(e.composition_empty(), "premise: {what}, {end}: closed");
-            let left: Vec<&str> = layout_switch::tests::HOLDS.iter().filter(|(f, held)| !other.contains(f) && held(&e)).map(|h| h.0).collect();
-            if !left.is_empty() || e.decode_caches() != [0; 3] {
-                found.push(format!("{what}, {end}: {left:?}, decode caches {:?}", e.decode_caches()));
+            let left = held(&e);
+            if !left.is_empty() {
+                found.push(format!("{what}, {end}: {left:?}"));
             }
         }
     }
     assert!(found.is_empty(), "still held:\n{}", found.join("\n"));
+}
+
+/// For the fields that `typing` leaves empty when it stops, most of them because only the key at work fills them: a value, over a composition of one unit.
+fn put() -> Vec<(&'static str, fn(&mut Engine))> {
+    fn reread() -> digit_layer::Reread {
+        digit_layer::Reread { keys: vec!['5', '0', '3'], ctx: "我".into(), syl: "ㄓㄢˇ".into(), at: 0, fixed: Vec::new() }
+    }
+    vec![
+        ("unigram_spans", |e| e.unigram_spans = vec![(0, 1)]),
+        ("pend_tone", |e| e.pend_tone = Some(2)),
+        ("backtick_leader", |e| e.backtick_leader = true),
+        ("punct_popup", |e| e.punct_popup = Some(PunctPopup::Leader { ms: false })),
+        ("pend_prev", |e| e.pend_prev = vec![[Some('ㄇ'), None, None]]),
+        ("pred_sel", |e| e.pred_sel = Some(0)),
+        ("pred_chain", |e| e.pred_chain = true),
+        ("left_cut", |e| e.left_cut = true),
+        ("revert_point", |e| e.revert_point = Some((Default::default(), Default::default(), "ai".into()))),
+        ("pend_dup", |e| e.pend_dup = 1),
+        ("pend_rev", |e| e.pend_rev = true),
+        ("pend_plain", |e| e.pend_plain = true),
+        ("run_ascii", |e| e.run_ascii = true),
+        ("run_rev", |e| e.run_rev = true),
+        ("late_in", |e| e.late_in = Some(digit_layer::Late { keys: vec!['8'], before: "0912".chars().collect(), ctx: "我".into(), dup: false })),
+        ("reread", |e| e.reread = Some(reread())),
+        ("reread_in", |e| e.reread_in = Some(reread())),
+        ("lift_caches", |e| e.lift_caches = std::mem::take(&mut e.zhuyin_caches)),
+        ("flypy", |e| e.flypy.promoted_mixed = Some(("ai".into(), 1))),
+        ("pinyin", |e| e.pinyin.put_pick(true)),
+        ("pinyin", |e| e.pinyin.put_pick(false)),
+        ("ls_now", |e| e.ls_now = Some((0, "ai".into()))),
+        ("la_now", |e| e.la_now = Some((0, "on".into(), "ㄟㄙ".into()))),
+        ("ld_now", |e| e.ld_now = Some("503".into())),
+        ("forgot", |e| e.forgot = vec![(0, 1)]),
+    ]
+}
+
+/// The same field by field: whatever one of the ways to type puts into a field, a reset of another composition that holds it takes it away.
+#[test]
+fn a_reset_takes_every_field() {
+    let _one = alone();
+    let mut seen = HashSet::new();
+    for (what, layout, setup, _) in typing() {
+        let mut donor = app_in(layout);
+        donor.set_left_context("昨天看到的反映");
+        setup(&mut donor);
+        for f in held(&donor) {
+            let swap = layout_switch::RESET_FIELDS.iter().find(|r| r.0 == f).unwrap().1;
+            let mut e = app_in(layout);
+            typed(&mut e, if layout == Layout::Standard { &["ㄨㄛˇ"] } else { &[] });
+            swap(&mut e, &mut donor);
+            assert!(held(&e).contains(&f), "premise: {what}: {f} was put in");
+            drop(e.reset(ResetMode::Discard));
+            assert_eq!(held(&e), [""; 0], "{what}: {f}");
+            swap(&mut app_in(layout), &mut donor);
+            seen.insert(f);
+        }
+    }
+    for (f, put) in put() {
+        let mut e = app();
+        typed(&mut e, &["ㄨㄛˇ"]);
+        put(&mut e);
+        assert!(held(&e).contains(&f), "premise: {f} was put in");
+        drop(e.reset(ResetMode::Discard));
+        assert_eq!(held(&e), [""; 0], "{f}");
+        seen.insert(f);
+    }
+    // The commit a pick hands to its own caller, taken before the call returns.
+    seen.insert("commit_out");
+    let all: Vec<&str> = layout_switch::RESET_FIELDS.iter().map(|r| r.0).filter(|f| !NO_TEXT.contains(f)).collect();
+    let unseen: Vec<&str> = all.into_iter().filter(|f| !seen.contains(f)).collect();
+    assert_eq!(unseen, [""; 0], "no way to type puts something into these");
 }
 
 /// The three cache families: name and layout, a composition, and what is typed on after a trim.

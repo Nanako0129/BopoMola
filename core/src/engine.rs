@@ -2051,6 +2051,14 @@ impl FlypyState {
     fn is_empty(&self) -> bool {
         self.raw_buf.is_empty() && self.confirmed.is_empty() && self.en_run.is_empty()
     }
+    /// Whether any field holds something of a composition, also one `is_empty` does not look at.
+    #[cfg(test)]
+    fn holds_text(&self) -> bool {
+        let FlypyState { raw_buf, confirmed, decoded, promoted_mixed, trailing_raw, preedit_unconfirmed, cand_meta, rerank_readings, en_run, en_run_ascii: _ } = self;
+        !(raw_buf.is_empty() && confirmed.is_empty() && decoded.is_empty() && trailing_raw.is_empty() && preedit_unconfirmed.is_empty())
+            || !(cand_meta.is_empty() && rerank_readings.is_empty() && en_run.is_empty())
+            || promoted_mixed.is_some()
+    }
     fn clear(&mut self) {
         self.raw_buf.clear();
         self.confirmed.clear();
@@ -7745,13 +7753,14 @@ impl Engine {
     }
 
     /// What was typed also sits in fields that only an open composition or the key at work reads: the run of Up presses, what the key saw of the last
-    /// short word, automatic word and digits, the last automatic decision, the path before the key and the digit row's list. The next key resets
+    /// short word, automatic word, digits and late tokens (a key can send a full composition and then note some), the last automatic decision, the path before the key and the digit row's list. The next key resets
     /// them, but none may come, so they go when nothing is open any more (docs/spec/privacy.md §5.2).
     fn drop_leftovers(&mut self) {
         self.up_run = None;
         self.ls_now = None;
         self.la_now = None;
         self.ld_now = None;
+        self.late_in = None;
         self.auto_event = None;
         self.cap = None;
         self.forgot.clear();

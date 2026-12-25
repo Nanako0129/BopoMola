@@ -152,6 +152,30 @@ impl PinyinState {
         self.picked.is_empty() && self.letters.is_empty()
     }
 
+    /// Whether any field holds something of a composition or its left text, also one `is_empty` does not look at.
+    #[cfg(test)]
+    pub(super) fn holds_text(&self) -> bool {
+        let PinyinState {
+            picked, picked_word_starts, letters, rerank_pool, prefix_words, cands, base, base_full, pending, front, decode_cache, prefix_cache,
+            sel: _, cand_vertical: _, cand_ms: _,
+        } = self;
+        !(picked.is_empty() && picked_word_starts.is_empty() && letters.is_empty() && rerank_pool.is_empty() && prefix_words.is_empty() && cands.is_empty())
+            || !(base.is_empty() && base_full.is_empty() && pending.is_empty())
+            || front.as_ref().is_some_and(|(_, f)| f.pieces() > 0)
+            || decode_cache.held() > 0
+            || prefix_cache.is_some()
+    }
+
+    /// What a word picked other than the first leaves for the commit.
+    #[cfg(test)]
+    pub(super) fn put_pick(&mut self, starts: bool) {
+        if starts {
+            self.picked_word_starts.push(0);
+        } else {
+            self.pending.push(PendingStep { picked_end: 1, teaches: vec![("我".into(), vec!["ㄓㄢˋ".into()], "站".into())], halves: Vec::new() });
+        }
+    }
+
     pub(super) fn has_cands(&self) -> bool {
         !self.cands.is_empty()
     }
