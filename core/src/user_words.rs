@@ -212,6 +212,7 @@ impl<'a> Toneless<'a> {
         let words = self.user.words;
         let mut at: Vec<usize> = readings.iter().flat_map(|r| words.used(r).take(limit)).collect();
         at.sort_unstable_by(|a, b| b.cmp(a));
+        debug_assert!(at.windows(2).all(|w| w[0] != w[1]), "a pair of keys has no syllable twice");
         at.truncate(limit);
         let full = at.len() == limit;
         let entry = |i: usize| (words.list[i].0.as_slice(), words.list[i].1.as_str());
