@@ -8,6 +8,7 @@ use crate::block_cache::{
 use crate::learn::{context_key, fine_key, mid_key, is_single, newword_score, record_key, Learner, Level, NEWWORD_MAX, NEWWORD_MIN, NEXT_PREFIX};
 use crate::lmidx::{self, LmIdxError};
 use crate::engine::AssetMode;
+use crate::user_words::User;
 use crate::trigram::{MapError, MappedBytes, StagedBytes, Tri, TriCtx, TriMemo};
 use crate::{Error, Lexicon, PER_KEY};
 use std::collections::{HashMap, HashSet};
@@ -4739,6 +4740,8 @@ pub struct Learn<'a> {
     /// What a rule 10 record does (SINIT): `Sinit::Off` for every decode that builds a result (with a rerank job or without: the record has no effect
     /// without a job), `Sinit::Lift` for the second decode that finds the learned path.
     pub sinit: Sinit,
+    /// The words the user added by hand, `None` without one. Only the Zhuyin decoder reads them.
+    pub user: Option<User<'a>>,
 }
 
 /// lm.decode generalized to a segment: `start` is the word before the segment (`<s>` for a sentence),
@@ -5243,10 +5246,12 @@ struct ZhuyinCacheTag {
     learn_eps_bits: u64,
     learn_gen: u64,
     sinit: Sinit,
+    /// `UserWords::gen` and the score of a word; 0 without one.
+    user: (u64, u64),
 }
 
-/// Source reference for a cached Zhuyin DP word: either a lexicon entry position or a learned new word
-/// resolved back to `&'a str` from `learn.learner.new_words(&syls[start..start + l], learn.today)`.
+/// Source reference for a cached Zhuyin DP word: either a lexicon entry position or a word the lexicon lacks, resolved back to `&'a str`
+/// from `learn.learner.new_words(&syls[start..start + l], learn.today)` or from the words of the user.
 enum CachedWordRef {
     Lex(usize),
     Fresh { start: usize, word: String },
@@ -5845,6 +5850,8 @@ fn decode_segment_impl<'a>(
     // New words are 2..=NEWWORD_MAX syllables and their reading may be no lexicon reading at all.
     let fresh_on = learn.filter(|ln| ln.learner.has_new_words());
     let max_l = if fresh_on.is_some() { base.max_len.max(NEWWORD_MAX) } else { base.max_len };
+    let user = learn.and_then(|ln| Some((ln, ln.user?))).filter(|_| pattern.is_none());
+    let max_l = user.map_or(max_l, |(_, u)| max_l.max(u.words.max_len()));
     let cfg: Scoring = scoring.into();
     let lam = cfg.lam;
     let tri_on = lm.tri_table(cfg).is_some();
@@ -5903,6 +5910,7 @@ fn decode_segment_impl<'a>(
                 learn_eps_bits: learn.map_or(0, |l| l.eps_global.to_bits()),
                 learn_gen: learn.map_or(0, |l| l.learner.gen()),
                 sinit: learn.map_or(Sinit::Off, |l| l.sinit),
+                user: user.map_or((0, 0), |(_, u)| (u.words.gen(), u.score.to_bits())),
             };
             let cur_after = learn.and_then(|l| l.after);
             if cache.tag.as_ref() == Some(&tag) {
@@ -5964,7 +5972,8 @@ fn decode_segment_impl<'a>(
                                                 break 'restore;
                                             };
                                             let list = fresh_cache.entry((*start, *l)).or_insert_with(|| ln.learner.new_words(span, ln.today));
-                                            let Some(&(w, _)) = list.iter().find(|&&(w, _)| w == word.as_str()) else {
+                                            let new = list.iter().map(|&(w, _)| w).find(|w| w == word);
+                                            let Some(w) = new.or_else(|| ln.user?.words.words(span).find(|w| w == word)) else {
                                                 all_resolved = false;
                                                 break 'restore;
                                             };
@@ -6055,6 +6064,18 @@ fn decode_segment_impl<'a>(
                 continue;
             }
             let t3 = tone3.and_then(|(t, d)| Some((t.get(i - l..i)?, d)));
+            // The words of the user under the typed reading: those the lexicon has are lifted there (`lifted`, with whether that raises them), the
+            // others are tried after its entries (`added`, with the flag of `User::tried`).
+            let (mut lifted, mut added, mut user_best) = (Vec::new(), Vec::new(), None::<f64>);
+            for (w, lp, past) in user.map_or_else(Vec::new, |(ln, u)| u.tried(ln.learner, &syls[i - l..i], ln.today)) {
+                match lex.best_lp_with(&syls[i - l..i], w, tone3.is_some()) {
+                    // Past the limit the lexicon's own rule finds it where it was picked.
+                    Some(_) if past => continue,
+                    Some(own) => lifted.push((w, lp, lp > own)),
+                    None => added.push((w, lp, past)),
+                }
+                user_best = Some(user_best.map_or(lp, |b| b.max(lp)));
+            }
             let sources = {
                 crate::ph!(SOURCES);
                 match pattern {
@@ -6074,17 +6095,28 @@ fn decode_segment_impl<'a>(
                         .new_words(span, ln.today)
                         .into_iter()
                         .filter(|(w, _)| found.is_none() || !base.has(span, w))
+                        .filter(|(w, _)| !added.iter().any(|a| a.0 == *w))
                         .map(|(w, wt)| (w, newword_score(wt)))
                         .collect(),
                     _ => Vec::new(),
                 };
-                if found.is_none() && fresh.is_empty() {
+                let typed = src.names.is_none();
+                let added: &[(&'a str, f64, bool)] = if typed && !src.colloq { &added } else { &[] };
+                let lifted: &[(&'a str, f64, bool)] = if typed { &lifted } else { &[] };
+                if found.is_none() && fresh.is_empty() && added.is_empty() {
                     continue;
                 }
-                let learned = learn.filter(|ln| found.is_some() && ln.learner.has_reading(span));
+                let learned = learn.filter(|ln| (found.is_some() || !added.is_empty()) && ln.learner.has_reading(span));
                 let range = found.clone().unwrap_or(0..0);
                 let reading_best = if range.is_empty() { 0.0 } else { lex.cent(range.start).score };
                 let best = src.span_best.map_or(reading_best, |sb| sb.max(reading_best));
+                // A pick in some context goes above every word of the reading, so also above those of the user: else one of theirs could never be
+                // picked away from.
+                let best = match user_best.filter(|_| typed) {
+                    Some(u) if range.is_empty() => u,
+                    Some(u) => best.max(u),
+                    None => best,
+                };
                 let dl = if demote { lex.deltas_in(&range) } else { &[] };
                 // Entries to try: the top PER_KEY, plus learned words ranked below it (`extra`: only
                 // usable on a path whose context has a learned record for them). A tolerant source has its chosen words and no
@@ -6099,6 +6131,10 @@ fn decode_segment_impl<'a>(
                         .chain(src.extra_picked.iter().map(|&p| (p, true)))
                         .collect(),
                 };
+                if !lifted.is_empty() {
+                    let below = range.clone().skip(PER_KEY).filter(|&p| lifted.iter().any(|x| lex.word_of(&lex.cent(p)) == x.0));
+                    entries.extend(below.map(|p| (p, false)));
+                }
                 if let (Some(ln), None) = (learned, &src.names) {
                     let words = ln.learner.words_of(span);
                     let mut seen: HashSet<crate::WordBuf<'_>> = entries.iter().map(|&(p, _)| lex.word_of(&lex.cent(p))).collect();
@@ -6154,15 +6190,23 @@ fn decode_segment_impl<'a>(
                 } else {
                     hits_of = Vec::new();
                 }
-                // Lexicon entries (`Some(position)`), then the new words (`None`: no learned boost, no demotion).
-                let items = entries.into_iter().map(|(p, extra)| (p, extra, lex.cent(p))).map(|(p, extra, e)| (Some(p), extra, lex.word_of(&e), e.score));
-                for (p, extra, word, lp0) in items.chain(fresh.iter().map(|&(w, lp)| (None, false, crate::WordBuf::Borrowed(w), lp))) {
+                // Lexicon entries (`Some(position)`), then the words of the user it lacks, then the new words (`None`: no demotion; the new words
+                // have no learned boost either).
+                let items = entries.into_iter().map(|(p, extra)| (p, extra, lex.cent(p))).map(|(p, extra, e)| (Some(p), extra, lex.word_of(&e), e.score, false));
+                let added = added.iter().map(|&(w, lp, past)| (None, past, crate::WordBuf::Borrowed(w), lp, true));
+                let fresh = fresh.iter().map(|&(w, lp)| (None, false, crate::WordBuf::Borrowed(w), lp, false));
+                for (p, extra, word, lp0, own) in items.chain(added).chain(fresh) {
+                    // A row of a word of the user that the lexicon has: no demotion, and the score of the user's words when that is higher.
+                    let lift = if lifted.is_empty() || p.is_none() { None } else { lifted.iter().find(|x| word == x.0) };
+                    let raised = lift.is_some_and(|x| x.2);
+                    let lp0 = lift.filter(|x| x.2).map_or(lp0, |x| x.1);
                     let (wid, pb0) = (lex.model_id(lm, &word), pow10(lp0));
                     // Context recurrence (docs/spec/decoder.md §4.6): the pairs inside the word, once per word.
                     let (in_word, first) = recur.map_or((0, None), |r| (r.hits(&word), word.chars().next()));
                     // The tolerance penalty rides in the delta (subtracted from the word's term, kept in the path), so that
                     // `Engine::total_score` and the rerank job see the score the decoder used.
-                    let delta = p.and_then(|p| dl.iter().find(|&&(q, _)| q == p)).map_or(0.0, |x| x.1) + src.pen;
+                    let demoted = p.and_then(|p| dl.iter().find(|&&(q, _)| q == p)).map_or(0.0, |x| x.1);
+                    let delta = if lift.is_some() { demoted.min(0.0) } else { demoted } + src.pen;
                     // The word boost (docs/spec/decoder.md §4.8) rides in the delta as a negative part too, once per use of the entry: the entry is the one
                     // under its lexicon reading (`p`, the typed reading's or a tolerant source's), so a path that reaches a table row through a fuzzy,
                     // adjacent-key or sandhi reading gains it as well. A new word (`p` is `None`) and a colloquial row (another position) never do.
@@ -6178,8 +6222,9 @@ fn decode_segment_impl<'a>(
                         _ => 0.0,
                     };
                     for (hi, h) in hyps[i - l].iter().enumerate() {
-                        let (mut lp, mut pb, mut was_boosted, mut sinit_mark) = (lp0, pb0, false, None);
-                        if let Some(ln) = learned.filter(|_| p.is_some()) {
+                        // A raised row is scored as a learned one: `Engine::total_score` tells both by a score above the row's own.
+                        let (mut lp, mut pb, mut was_boosted, mut sinit_mark) = (lp0, pb0, raised, None);
+                        if let Some(ln) = learned.filter(|_| p.is_some() || own) {
                             let (lv, ws, sentence_start, fine) = &hits[hits_of[hi]];
                             // Rule 10 (SINIT): a single character under a sentence-start key, the coarse or the fine one.
                             let rule10 = *sentence_start && is_single(&word);
@@ -8603,7 +8648,7 @@ pub(crate) mod tests {
         let (before, today) = ("我們", 20_000);
         let mut learner = Learner::from_records(Vec::new());
         assert!(!learner.teach(&context_key(before), &reading, "乙", "甲", today).is_empty(), "premise: a context record for 乙");
-        let learn = Learn { learner: &learner, before, after: None, today, eps_global: LEARN_EPS_GLOBAL, sinit: Sinit::Off };
+        let learn = Learn { learner: &learner, before, after: None, today, eps_global: LEARN_EPS_GLOBAL, sinit: Sinit::Off, user: None };
         let (plain, on) = (build(None), build(Some(1.0)));
         let run = |c: &CappedLexicon| {
             let nb = decode_segment_learned(c, &reading, &lm, 0.5, "<s>", End::Eos, 64, Some(&learn), true).unwrap();
@@ -9772,6 +9817,7 @@ pub(crate) mod tests {
             today: 100,
             eps_global: crate::lm::LEARN_EPS_GLOBAL,
             sinit: Sinit::Off,
+            user: None,
         };
         let learned_paths = decode_segment_toneless(
             &capped,
@@ -10059,7 +10105,7 @@ pub(crate) mod tests {
         let capped_l = CappedLexicon::new(lex_l, "", &lm, None).unwrap();
         let mut learner = crate::learn::Learner::default();
         learner.teach("我的", &["ㄨㄟˊ".to_string()], "為", "", 20_000);
-        let learn = Learn { learner: &learner, before: "我的", after: None, today: 20_000, eps_global: 1.0, sinit: Sinit::Off };
+        let learn = Learn { learner: &learner, before: "我的", after: None, today: 20_000, eps_global: 1.0, sinit: Sinit::Off, user: None };
         let srcs = capped_l.pattern_sources(&idx_l, &[Unit::Full("ㄨㄟ".into())], Some(&learn), true);
         let readings: Vec<Vec<String>> = srcs.into_iter().filter_map(|s| s.names).collect();
         assert!(
@@ -10186,12 +10232,12 @@ pub(crate) mod tests {
         learner.teach(&format!("{NEXT_PREFIX}ㄏㄠˇ"), &["ㄋㄧˇ".into()], "擬", "你", today);
         for sinit in [Sinit::Off, Sinit::Lift] {
             for k in 1..=5 {
-                let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit };
+                let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit, user: None };
                 check(&mut cache, &seq[..k], "<s>", End::Eos, Some(&ln), true, 0, None, true, &format!("sstart-{sinit:?}-{k}"));
             }
-            let ln_a = Learn { learner: &learner, before: "", after: Some("ㄉㄜ˙"), today, eps_global: 1.0, sinit };
+            let ln_a = Learn { learner: &learner, before: "", after: Some("ㄉㄜ˙"), today, eps_global: 1.0, sinit, user: None };
             check(&mut cache, &seq[..3], "<s>", End::Eos, Some(&ln_a), true, 0, None, true, &format!("sstart-after1-{sinit:?}"));
-            let ln_b = Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit };
+            let ln_b = Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit, user: None };
             check(&mut cache, &seq[..3], "<s>", End::Eos, Some(&ln_b), true, 0, None, true, &format!("sstart-after2-{sinit:?}"));
         }
 
@@ -10201,7 +10247,7 @@ pub(crate) mod tests {
             if k == 2 {
                 continue;
             }
-            let ln = Learn { learner: &learner, before: "好", after: None, today, eps_global: 1.0, sinit: Sinit::Lift };
+            let ln = Learn { learner: &learner, before: "好", after: None, today, eps_global: 1.0, sinit: Sinit::Lift, user: None };
             check(&mut cache, &non_han_seq[..k], "好", End::Eos, Some(&ln), true, 0, None, false, &format!("non-han-{k}"));
         }
 
@@ -10209,12 +10255,12 @@ pub(crate) mod tests {
         learner.learn_new(&["ㄋㄧˇ".into(), "ㄇㄚ˙".into()], "你嗎", today);
         let nw_seq = ["ㄨㄛˇ", "ㄋㄧˇ", "ㄇㄚ˙", "ㄏㄠˇ"];
         for k in 1..=nw_seq.len() {
-            let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+            let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off, user: None };
             check(&mut cache, &nw_seq[..k], "<s>", End::Eos, Some(&ln), true, 0, None, false, &format!("newword-{k}"));
         }
         assert_eq!(cache.cols.len(), nw_seq.len(), "ZhuyinDecodeCache must keep caching columns that contain fresh new words");
         learner.forget(&["ㄋㄧˇ".into(), "ㄇㄚ˙".into()], "你嗎");
-        let ln_after_forget = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+        let ln_after_forget = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off, user: None };
         check(&mut cache, &nw_seq, "<s>", End::Eos, Some(&ln_after_forget), true, 0, None, false, "after-forget");
 
         // 3. RecurGrams with same len() but bumped recur_gen, plus demote & fuzzy toggles.
@@ -10225,6 +10271,36 @@ pub(crate) mod tests {
         check(&mut cache, &seq[..4], "<s>", End::Eos, None, true, 0, Some((&r2, 2)), true, "recur-2");
         check(&mut cache, &seq[..4], "<s>", End::Eos, None, false, 0, Some((&r2, 2)), true, "demote-off");
         check(&mut cache, &seq[..4], "<s>", End::Eos, None, true, 1, Some((&r2, 2)), true, "fuzzy-1");
+    }
+
+    /// What a decode kept is not used for other words of the user, or another score of theirs: a word added, taken away, put out of use.
+    #[test]
+    fn zhuyin_decode_cache_matches_uncached_as_the_words_of_the_user_change() {
+        use crate::user_words::{UserWords, HEADER, SCORE};
+        let lm = Lm::parse(&tiny()).unwrap();
+        let lex = Arc::new(Lexicon::parse("ㄋㄧˇ 你 -4.0\nㄏㄠˇ 好 -4.0\nㄇㄚ˙ 嗎 -1.0\nㄋㄧˇ-ㄏㄠˇ 你好 -3.0\n").unwrap());
+        let capped = CappedLexicon::new(lex, "", &lm, None).unwrap();
+        let learner = crate::learn::Learner::default();
+        let syls: Vec<String> = ["ㄋㄧˇ", "ㄏㄠˇ", "ㄇㄚ˙", "ㄋㄧˇ", "ㄏㄠˇ"].map(String::from).to_vec();
+        let list = |lines: &str| UserWords::parse(format!("{HEADER}\n{lines}").as_bytes()).ok().unwrap();
+        let (one, two) = (list("ㄋㄧˇ ㄏㄠˇ\t妳好\n"), list("ㄋㄧˇ ㄏㄠˇ\t妳好\nㄋㄧˇ ㄏㄠˇ\t妮好\n"));
+        let mut cache = ZhuyinDecodeCache::default();
+        let mut shown = Vec::new();
+        for (words, score) in [(None, 0.0), (Some(&one), SCORE), (Some(&two), SCORE), (Some(&one), SCORE), (Some(&one), -20.0), (None, 0.0)] {
+            let learn = Learn { learner: &learner, before: "", after: None, today: 0, eps_global: 0.0, sinit: Sinit::Off, user: words.map(|words| User { words, score }) };
+            for n in [4, 5] {
+                let cached = decode_segment_fuzzy_cached(
+                    &capped, &syls[..n], &lm, 0.5, "<s>", End::Eos, 12, Some(&learn), true, 0, crate::fuzzy::DELTA_SOUND, None, 0, None, None, &mut cache,
+                )
+                .unwrap();
+                let fresh = decode_segment_fuzzy(&capped, &syls[..n], &lm, 0.5, "<s>", End::Eos, 12, Some(&learn), true, 0, crate::fuzzy::DELTA_SOUND, None, None, None).unwrap();
+                assert!(cached == fresh, "{n} syllables");
+                if n == 5 {
+                    shown.push(cached[0].1[0].0.to_string());
+                }
+            }
+        }
+        assert_eq!(shown, ["你好", "妳好", "妮好", "妳好", "你好", "你好"], "premise: they change what is shown");
     }
 
     #[test]
@@ -10297,20 +10373,20 @@ pub(crate) mod tests {
         learner.teach(&format!("{NEXT_PREFIX}ㄏㄠˇ\u{1f}ㄨㄛˇ\u{1f}ㄒㄧㄤˇ"), &["ㄋㄧˇ".into()], "擬", "你", today);
         for sinit in [Sinit::Off, Sinit::Lift] {
             for k in 1..=segs.len() {
-                let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit };
+                let ln = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit, user: None };
                 check(&mut cache, &segs[..k], "<s>", End::Eos, Some(&ln), true, 0, None, false, &format!("flypy-sstart-{sinit:?}-{k}"));
             }
-            let ln_a = Learn { learner: &learner, before: "", after: Some("ㄨㄛˇ"), today, eps_global: 1.0, sinit };
+            let ln_a = Learn { learner: &learner, before: "", after: Some("ㄨㄛˇ"), today, eps_global: 1.0, sinit, user: None };
             check(&mut cache, &segs[..2], "<s>", End::Eos, Some(&ln_a), true, 0, None, false, &format!("flypy-after1-{sinit:?}"));
-            let ln_b = Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit };
+            let ln_b = Learn { learner: &learner, before: "", after: Some("ㄇㄚ˙"), today, eps_global: 1.0, sinit, user: None };
             check(&mut cache, &segs[..2], "<s>", End::Eos, Some(&ln_b), true, 0, None, false, &format!("flypy-after2-{sinit:?}"));
         }
 
         learner.learn_new(&["ㄋㄧˇ".into(), "ㄏㄠˋ".into()], "你號", today);
-        let ln_nw = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+        let ln_nw = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off, user: None };
         check(&mut cache, &segs[..4], "<s>", End::Eos, Some(&ln_nw), true, 0, None, false, "flypy-newword");
         learner.forget(&["ㄋㄧˇ".into(), "ㄏㄠˋ".into()], "你號");
-        let ln_fg = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off };
+        let ln_fg = Learn { learner: &learner, before: "", after: None, today, eps_global: 1.0, sinit: Sinit::Off, user: None };
         check(&mut cache, &segs[..4], "<s>", End::Eos, Some(&ln_fg), true, 0, None, false, "flypy-after-forget");
 
         // 4. Fuzzy sound, colloq, demote, RecurGrams with bumped recur_gen.

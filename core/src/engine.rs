@@ -24,7 +24,7 @@ mod pinyin_mode;
 mod space_behavior;
 use space_behavior::is_pref_space_unit;
 mod user_word_ops;
-use user_word_ops::{Forgotten, Lessons};
+use user_word_ops::{user_words_of, Forgotten, Lessons};
 pub use user_word_ops::{UserWordItem, UserWordsPage};
 pub use pinyin_mode::{PINYIN_K, PINYIN_MAX_LETTERS, PINYIN_SENTENCES, PINYIN_WORDS};
 #[cfg(feature = "pred-probe")]
@@ -1018,6 +1018,10 @@ pub const PREDICT_MAX: usize = PAGE_SIZE;
 pub const PREDICT_SCAN: usize = 27;
 /// Maximum unlearned next-word candidates passed to `TinyLm::ll_pred` in chain mode (`PRED-CHAIN-2`).
 const PREDICT_CHAIN_MODEL_K: usize = 16;
+/// How many learned words that must be decoded to tell (`Engine::pick_gives`) a chain row tries. Each is a decode on the key path of a few
+/// syllables, the rest of the composition being fixed. Nearly all of them can be had (128 of 131 in the measured rows), so three more than
+/// the row has places fill it; where most of them cannot, after a clear of the user's words, the limit is what holds the cost down.
+const PREDICT_CHAIN_TRIALS: usize = PREDICT_MAX + 3;
 /// Minimum slots reserved for next-word candidates before trailing long extensions (`PRED-CHAIN-2`).
 const PREDICT_CHAIN_NEXT_MIN: usize = 6;
 /// Maximum trailing slots reserved for long extensions from the previous word's start (`PRED-CHAIN-2`).
@@ -2249,6 +2253,8 @@ pub struct Engine {
     store: Option<LearnStore>,
     /// The words the user added by hand; `None` until `user_words_open`.
     user: Option<UserStore>,
+    /// `user_words::SCORE`; an evaluation hook sweeps it (`set_user_score`).
+    user_score: f64,
     /// Words of the user that went away while the composition was open: it must not teach them again (`Lessons`). They go with the composition.
     barred: Vec<Forgotten>,
     /// docs/spec/learning.md §10.4 bit0: the last full rewrite failed. Set by a failed full rewrite; cleared only by a
@@ -3682,6 +3688,7 @@ impl Engine {
             learner: Learner::default(),
             store: None,
             user: None,
+            user_score: crate::user_words::SCORE,
             barred: Vec::new(),
             write_failed: false,
             must_rewrite: false,
@@ -3979,7 +3986,7 @@ impl Engine {
 
     /// The longest word a candidate window can list (the bound `window_list` uses). Read-only; the replay tool stops its scan there.
     pub fn max_window_len(&self) -> usize {
-        self.lex.max_len.max(NEWWORD_MAX)
+        self.lex.max_len.max(NEWWORD_MAX).max(self.read_user().map_or(0, |u| u.words.max_len()))
     }
 
     /// The job of the last change, if it has one (none without a model, with rerank or demotion off, or with nothing to rerank).
@@ -4640,7 +4647,7 @@ impl Engine {
         flush(&mut run);
         // One commit learns a (reading, word) once, however many runs or sub-spans spell it (e.g. 板空板空 → 板空 twice).
         let mut seen = HashSet::new();
-        out.retain(|x| seen.insert(x.clone()));
+        out.retain(|x| !self.in_user_list(&x.0, &x.1) && seen.insert(x.clone()));
         out
     }
 
@@ -4669,7 +4676,7 @@ impl Engine {
                 continue;
             }
             let reading = &self.syls[s..s + n];
-            if self.learner.new_word_day(reading, w).is_some() && !self.in_lexicon(reading, w) {
+            if self.learner.new_word_day(reading, w).is_some() && !self.in_lexicon(reading, w) && !self.in_user_list(reading, w) {
                 out.push((s, s + n, reading.to_vec(), w.clone()));
             }
         }
@@ -6524,6 +6531,7 @@ impl Engine {
             today,
             eps_global: self.eps_global,
             sinit: Sinit::Off,
+            user: None,
         });
         let best = match cache {
             Some(c) => crate::lm::decode_segment_pattern_cached(&st.capped, &index, units, &st.lm, cfg, prev, crate::BEAM, learn.as_ref(), self.demote, c),
@@ -6746,6 +6754,7 @@ impl Engine {
         // An optional-pack word is unknown to the model here as in the decoder (docs/spec/decoder.md §2.5); `history()` itself is unchanged.
         let id = |s: &str| st.capped.model_id(&st.lm, s);
         let cut = self.run_cut().filter(|_| st.lm.uses_tri(cfg));
+        let today = if self.read_user().is_some() { self.today() } else { 0 };
         // docs/spec/decoder.md §4.3: the first sentence starts from the history word of the left context; `open` is whether
         // the current sentence has a word (the history word is not one, and its own eos is not scored).
         let mut prev = history(&self.left, &st.lm);
@@ -6780,7 +6789,9 @@ impl Engine {
             // docs/spec/decoder.md §3.3 (the learned-boost exception): a word the learner boosted (lp above its best capped lp under its reading, the test of
             // `boosted`) was scored by the decoder without the Kneser-Ney substitution; score it the same way here.
             // A word that matched a rule 10 record (`sinit`) is not one of those; its lp is its own entry's (docs/spec/learning.md §7.2, the pool is unlifted).
-            let learned = !sinit && self.syls.get(at..at + n).and_then(|s| st.capped.best_lp_with(s, w, self.tone3)).is_some_and(|best| *lp > best);
+            // A word of the user is one when its row in the lexicon was raised, or when it has none and was picked in this context.
+            let own = |s: &[String]| st.capped.best_lp_with(s, w, self.tone3).or_else(|| self.user_lp(s, w, today));
+            let learned = !sinit && self.syls.get(at..at + n).and_then(own).is_some_and(|best| *lp > best);
             // A learned word is scored by P2 alone (no Kneser-Ney substitution, no table), as in the decoder.
             // A fixed word is the right neighbour that closes the stretch before it (`End::Next`), so (b') applies to its term.
             let fixed_here = self.fixed.iter().any(|f| f.start == at);
@@ -7017,7 +7028,7 @@ impl Engine {
                 let Some(&(a, b, word)) = old.iter().find(|o| o.0 == next) else { break };
                 let put_back = snap.frozen.contains(&(a, b));
                 let fits = b <= to.min(lcp) && (put_back || b + CAP_EDGE <= lcp) && !self.forgot.iter().any(|&(x, y)| a < y && x < b);
-                if !fits || st.capped.best_lp_delta_with(&self.syls[a..b], word, self.tone3).is_none() {
+                if !fits || (st.capped.best_lp_delta_with(&self.syls[a..b], word, self.tone3).is_none() && !self.is_user_word(&self.syls[a..b], word)) {
                     break;
                 }
                 frozen.push(Fixed::frozen(a, b, word.clone()));
@@ -7142,10 +7153,12 @@ impl Engine {
 
     /// O(bucket) learned next-word weights under `key` via `Learner::context_records` (`PRED-CHAIN-2`).
     /// Preserves 2-char `Level::LastChar` matching, deduplicates by `word` keeping max weight, and caps at `PREDICT_MAX`.
-    fn chain_learned_weights(&self, key: &str, today: i64) -> Vec<(Vec<String>, String, f64)> {
+    /// A word that neither the lexicon nor the user's list has (one learned in Double Pinyin as the text before it and the word, or one of the user
+    /// that was cleared) is listed only when a pick gives it (`pick_gives`), at most `PREDICT_CHAIN_TRIALS` of them.
+    fn chain_learned_weights(&mut self, key: &str, today: i64) -> Vec<(Vec<String>, String, f64)> {
         let rk = record_key(key.to_string(), None);
         let mut seen_pairs: HashSet<(&[String], &str)> = HashSet::new();
-        let mut best_by_word: HashMap<&str, (&[String], f64)> = HashMap::new();
+        let mut all: Vec<(Vec<String>, String, f64)> = Vec::new();
         for r in self.learner.context_records(&rk) {
             if r.word.is_empty() || !r.word.chars().all(is_han) || r.reading.is_empty() {
                 continue;
@@ -7155,26 +7168,37 @@ impl Engine {
             }
             let w = self.learned_weight(key, None, &r.reading, &r.word, today);
             if w > 0.0 {
-                match best_by_word.entry(r.word.as_str()) {
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert((r.reading.as_slice(), w));
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut e) => {
-                        let cur = e.get_mut();
-                        if w > cur.1 || (w == cur.1 && r.reading.as_slice() < cur.0) {
-                            *cur = (r.reading.as_slice(), w);
-                        }
-                    }
-                }
+                all.push((r.reading.clone(), r.word.clone(), w));
             }
         }
-        let mut out: Vec<(Vec<String>, String, f64)> = best_by_word
-            .into_iter()
-            .map(|(word, (rd, w))| (rd.to_vec(), word.to_string(), w))
-            .collect();
-        out.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
-        out.truncate(PREDICT_MAX);
+        // A word learned under two readings goes by the heavier one; the other one is behind it in case that one cannot be had.
+        all.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)).then_with(|| a.0.cmp(&b.0)));
+        let mut out: Vec<(Vec<String>, String, f64)> = Vec::new();
+        let mut trials = 0;
+        for x in all {
+            if out.len() == PREDICT_MAX {
+                break;
+            }
+            if out.iter().any(|o| o.1 == x.1) {
+                continue;
+            }
+            if !self.in_lexicon(&x.0, &x.1) && !self.is_user_word(&x.0, &x.1) {
+                if trials == PREDICT_CHAIN_TRIALS {
+                    continue;
+                }
+                trials += 1;
+                if !self.pick_gives(&x.0, &x.1) {
+                    continue;
+                }
+            }
+            out.push(x);
+        }
         out
+    }
+
+    /// The left context the small model orders a row by.
+    fn model_left(&self) -> &str {
+        if self.tinylm.as_ref().is_some_and(|m| m.left_len().is_some()) { &self.left_full } else { &self.left }
     }
 
     /// docs/spec/prediction.md §12.1, the plan: everything `recompute_pred` does on the main thread, up to the `predict_*_capped` calls. Clears the row
@@ -7231,7 +7255,6 @@ impl Engine {
         let learned = self.learning_read && !self.learner.is_empty();
         let today = self.today();
         let need_weights = background && self.pred_async && self.pred_model && self.jobs_on();
-        let model_left = if self.tinylm.as_ref().is_some_and(|m| m.left_len().is_some()) { self.left_full.as_str() } else { self.left.as_str() };
         if self.pred_chain {
             let english_here = etable.as_deref().zip(ecache.as_deref()).filter(|_| dv.is_none()).is_some_and(|(t, _)| {
                 self.english_before(n).is_some_and(|w| t.get(&w).is_some())
@@ -7244,6 +7267,8 @@ impl Engine {
                 && !english_here
                 && self.path.last().is_some_and(|last| !last.is_punct && !last.word.is_empty() && last.word.chars().all(is_han));
             if valid_last {
+                let key = context_key(&format!("{}{}", self.left, self.display));
+                let next_weights_vec = if learned { self.chain_learned_weights(&key, today) } else { Vec::new() };
                 let last = self.path.last().unwrap();
                 let v = last.word.clone();
                 let u = self.path.len().checked_sub(2).and_then(|i| {
@@ -7254,9 +7279,7 @@ impl Engine {
 
                 #[cfg(feature = "pred-probe")]
                 self.pred_probe_query();
-                let key = context_key(&format!("{}{}", self.left, self.display));
-                let next_before = if need_weights { format!("{model_left}{}", self.display) } else { String::new() };
-                let next_weights_vec = if learned { self.chain_learned_weights(&key, today) } else { Vec::new() };
+                let next_before = if need_weights { format!("{}{}", self.model_left(), self.display) } else { String::new() };
                 let next_gate = !next_weights_vec.is_empty();
                 let next_limit = if need_weights { PREDICT_CHAIN_MODEL_K } else { PREDICT_MAX };
                 let mut qs = vec![PQuery {
@@ -7408,7 +7431,7 @@ impl Engine {
                 Some(word) => PCall::English(word, v),
                 None => PCall::General(v),
             };
-            let before = if need_weights { format!("{model_left}{before}") } else { String::new() };
+            let before = if need_weights { format!("{}{before}", self.model_left()) } else { String::new() };
             Some(PQuery { group, start: s, key, shown, before, gate, weights, call, units, mode, limit, max_chars })
         };
         // Path starts are strictly increasing (every token is at least one position wide), so no start repeats.
@@ -7439,7 +7462,7 @@ impl Engine {
                         // An abbreviation's cuts (up to `ABBR_MAX_CUTS`) never copy weights: the job scores their items as offered.
                         let (gate, weights) = self.pred_gate(learned, &key, &units, mode_c, today, false);
                         let limit = if gate { PREDICT_SCAN } else { PREDICT_MAX };
-                        let before = if need_weights { format!("{model_left}{before}") } else { String::new() };
+                        let before = if need_weights { format!("{}{before}", self.model_left()) } else { String::new() };
                         qs.push(PQuery { group: PGroup::Cut, start: n, key: key.clone(), shown: String::new(), before, gate, weights, call: PCall::General(v.clone()), units, mode: mode_c, limit, max_chars });
                     }
                 }
@@ -7579,18 +7602,8 @@ impl Engine {
         let pre = (self.learning && !suppress_multi).then(String::new);
         self.clear_pred();
         self.clear_pend();
-        let (m, end) = (reading.len(), self.cursor);
-        // docs/spec/keys-and-composition.md §6.3: a row pick keeps the words outside `[start, end)` as shown, as a window re-pick does.
-        // Rows exist only with the cursor at the end, so no index right of it moves.
-        let frozen = self.freeze_outside(start, end);
-        self.fixed.retain(|f| !(f.start < end && start < f.end));
-        self.fixed.extend(frozen);
-        self.syls.splice(start..end, reading);
         let key = pre.is_some().then_some(key);
-        self.fixed.push(Fixed { start, end: start + m, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false });
-        self.fixed.sort_by_key(|f| f.start);
-        self.cursor = start + m;
-        self.refresh()?;
+        self.place_pred(start, reading, word, pre, key)?;
         let commit = if self.key_scheme == 1 {
             if self.syls.len() > MS_MAX_SYLLABLES {
                 self.commit_leading()?
@@ -7614,6 +7627,47 @@ impl Engine {
             self.pred_dirty = true;
         }
         Ok(self.view(true, commit))
+    }
+
+    /// The part of a row pick that changes the composition: `reading` in the place of `[start, cursor)`, `word` fixed over it, decoded.
+    fn place_pred(&mut self, start: usize, reading: Vec<String>, word: String, pre: Option<String>, key: Option<String>) -> Result<(), EngineError> {
+        let (m, end) = (reading.len(), self.cursor);
+        // docs/spec/keys-and-composition.md §6.3: a row pick keeps the words outside `[start, end)` as shown, as a window re-pick does.
+        // Rows exist only with the cursor at the end, so no index right of it moves.
+        let frozen = self.freeze_outside(start, end);
+        self.fixed.retain(|f| !(f.start < end && start < f.end));
+        self.fixed.extend(frozen);
+        self.syls.splice(start..end, reading);
+        self.fixed.push(Fixed { start, end: start + m, word, pre, key, pick_keys: Vec::new(), zh: None, frozen: false, split_off: false, displaced_new: Vec::new(), mixed: MixedMark::default(), own: None, whole: None, from_half_punct: false });
+        self.fixed.sort_by_key(|f| f.start);
+        self.cursor = start + m;
+        self.refresh()
+    }
+
+    /// Whether picking `word` from the row behind the composition puts it there. Nothing holds a word that neither the lexicon nor the user's list
+    /// has (`refresh_lm` lets go of it), so that is up to the decoder. It is asked by making the pick, `cap_snapshot` to `cap_freeze` as in
+    /// `pick`, and putting back what that changed.
+    fn pick_gives(&mut self, reading: &[String], word: &str) -> bool {
+        // Microsoft's scheme: the pick sends the front and learns from it, then decodes the rest with that. That cannot be tried.
+        if self.key_scheme == 1 && self.cursor + reading.len() > MS_MAX_SYLLABLES {
+            return false;
+        }
+        let (syls, cursor, fixed) = (self.syls.clone(), self.cursor, self.fixed.clone());
+        let (display, path, free) = (self.display.clone(), self.path.clone(), self.free.clone());
+        let (caches, spans) = (std::mem::take(&mut self.zhuyin_caches), self.unigram_spans.clone());
+        let (generation, job) = (self.generation, self.rerank_job.take());
+        let counts = (self.guard_skips, self.fuzzy_skips, self.sinit);
+        let (cap, forgot) = (self.cap.take(), std::mem::take(&mut self.forgot));
+        self.cap_snapshot();
+        let done = self.place_pred(cursor, reading.to_vec(), word.to_string(), None, None).and_then(|()| self.cap_freeze());
+        let gives = done.is_ok() && self.display.ends_with(word);
+        (self.syls, self.cursor, self.fixed) = (syls, cursor, fixed);
+        (self.display, self.path, self.free) = (display, path, free);
+        (self.zhuyin_caches, self.unigram_spans) = (caches, spans);
+        (self.generation, self.rerank_job) = (generation, job);
+        (self.guard_skips, self.fuzzy_skips, self.sinit) = counts;
+        (self.cap, self.forgot) = (cap, forgot);
+        gives
     }
 
     /// Also renews the generation (docs/spec/semantic-rerank.md §6.2): a commit or a reset inside one call (the `MAX_SYLLABLES` auto-commit, a commit from
@@ -7978,6 +8032,7 @@ impl Engine {
         let fuzzy = self.effective_fuzzy();
         // The clock (a libc time conversion) is read only when a record could use it.
         let today = if self.learning_read && !self.learner.is_empty() { self.today() } else { 0 };
+        let user = user_words_of(&self.user, self.learning_read, self.user_score);
         // docs/spec/learning.md §8.4: a fixed word the lexicon lacks is a new word picked in the window; once its record is
         // gone (forgotten, cleared, or hidden by `set_learning_read(false)`) the span is unfixed and decoded again, never an error.
         if self.fixed.iter().any(|f| f.end - f.start >= NEWWORD_MIN) {
@@ -7987,6 +8042,7 @@ impl Engine {
                 syls[f.start].starts_with(PUNCT_PREFIX)
                     || learner.is_some_and(|l| l.new_word_day(r, &f.word).is_some())
                     || lex.has_with(r, &f.word, colloq)
+                    || user.is_some_and(|u| u.words.is_used(r, &f.word))
             });
         }
         let mut lp_fixed = Vec::with_capacity(self.fixed.len());
@@ -7998,6 +8054,8 @@ impl Engine {
                 (0.0, 0.0)
             } else if let Some(x) = st.capped.best_lp_delta_with(r, &f.word, self.tone3) {
                 x
+            } else if let Some(lp) = self.user_lp(r, &f.word, today) {
+                (lp, 0.0)
             } else {
                 // A fixed new word scores S(w) of its record, below ACTIVE too (docs/spec/learning.md §8.4).
                 let w = self.read_learner().and_then(|l| l.new_word_weight(r, &f.word, today)).ok_or(EngineError::Internal)?;
@@ -8059,8 +8117,8 @@ impl Engine {
                 // docs/spec/learning.md §7.2 and §7.3: with a job the pool, its n-gram scores, the anchor and the display before the rerank are the decode that
                 // ignores rule 10 records (`Sinit::Off`); the lift only finds the learned path below. Without a job a rule 10 record has no effect (docs/spec/learning.md §7.6):
                 // the decode is `Sinit::Off` too.
-                let learn = (self.learning_read && !self.learner.is_empty()).then(|| Learn {
-                    learner: &self.learner, before: &before, after, today, eps_global: self.eps_global, sinit: Sinit::Off,
+                let learn = ((self.learning_read && !self.learner.is_empty()) || user.is_some()).then(|| Learn {
+                    learner: &self.learner, before: &before, after, today, eps_global: self.eps_global, sinit: Sinit::Off, user,
                 });
                 let tone3 = t3_on.map(|_| (&t3[start..stop], crate::tone3::DELTA_TONE3));
                 // docs/spec/decoder.md §4.7: the mixed words that may start this stretch (none behind an open run: it is no token yet).
@@ -8248,7 +8306,7 @@ impl Engine {
     /// A word read through the sandhi source (docs/spec/decoder.md §6.6; `t3` is the composition's position table) is compared under the lexicon reading it was
     /// found under, so it is boosted only when learning lifted it there.
     fn boosted(&self, st: &LmState, from: usize, words: &[DecodedWord], t3: &[crate::tone3::Pos]) -> bool {
-        if !self.learning_read || self.learner.is_empty() {
+        if (!self.learning_read || self.learner.is_empty()) && self.read_user().is_none() {
             return false;
         }
         let mut at = from;
@@ -8271,7 +8329,11 @@ impl Engine {
             // `rerank_pool`.)
             // A word the capped lexicon lacks under its reading is a learned new word (docs/spec/learning.md §8.4): taught, so boosted.
             let sandhi = |s: &[String]| self.lex.tone3_reading(s, t3.get(at - n..at).unwrap_or(&[]), w.as_str());
+            // A word of the user as well, also one the lexicon scores high enough by itself.
             span.is_none_or(|s| {
+                if self.is_user_word(s, w.as_str()) {
+                    return true;
+                }
                 let s = sandhi(s).unwrap_or_else(|| s.to_vec());
                 !s.iter().any(|x| !self.lex.has_syllable(x)) && st.capped.best_lp_with(&s, w.as_str(), self.tone3).is_none_or(|best| lp > best)
             })
@@ -10266,6 +10328,7 @@ impl Engine {
                     today,
                     eps_global: self.eps_global,
                     sinit: Sinit::Off,
+                    user: None,
                 });
                 let mut decoded_n = decode_n;
                 let mut best_opt = None;
@@ -12677,9 +12740,16 @@ impl Engine {
         let max_cap = max_l_cap.unwrap_or(usize::MAX).min(avail);
         let learner = self.read_learner();
         let today = if learner.is_some_and(Learner::has_new_words) { self.today() } else { 0 };
-        for l in (1..=self.lex.max_len.max(NEWWORD_MAX).min(max_cap)).rev() {
+        let user = self.read_user().map(|u| u.words);
+        for l in (1..=self.max_window_len().min(max_cap)).rev() {
             let (from, to) = self.cand_span(anchor_start, l);
             let key = &self.syls[from..to];
+            // The words the user added come first among the same length, the newest one at the top.
+            for w in user.into_iter().flat_map(|u| u.words(key)) {
+                if seen.insert(w.to_string()) {
+                    list.push((w.to_string(), l));
+                }
+            }
             let lexicon = self.lex.entries_with(key, self.colloq_on());
             // docs/spec/learning.md §8.4: new words first among the same length, so ⌘⌫ reaches them (any weight: a record
             // under ACTIVE is still on disk); one the lexicon has is listed where the lexicon puts it.
@@ -12762,7 +12832,7 @@ impl Engine {
             };
             let find = |w: &str, list: &[(String, usize)], rows: &[Pred]| (0..list.len()).find(|&i| list[i].0 == w && reading_at(i, list, rows).is_some_and(|r| r == v.reading));
             let (Some(il), Some(im)) = (find(&v.less, list, rows), find(&v.more, list, rows)) else { continue };
-            if il < im && !rows.get(il).is_some_and(|p| p.weight > 0.0) {
+            if il < im && !rows.get(il).is_some_and(|p| p.weight > 0.0) && !self.is_user_word(&v.reading, &v.less) {
                 if il < rows.len() {
                     if im < rows.len() {
                         let p = rows.remove(il);
@@ -13085,7 +13155,7 @@ impl Engine {
         let shown_before: String = self.display.chars().take(off).collect();
         let key = context_key(&format!("{}{shown_before}", self.left));
         // Under the sentence-start key the record also holds the syllable after the word, as in the decoder.
-        let in_effect = self.learned_weight(&key, self.syls.get(end).map(String::as_str), &reading, &word, self.today()) > 0.0;
+        let in_effect = self.learned_weight(&key, self.syls.get(end).map(String::as_str), &reading, &word, self.today()) > 0.0 || self.is_user_word(&reading, &word);
         self.forgot.push((start, end));
         self.forget_entry(&reading, &word);
         if in_effect {
@@ -13184,7 +13254,7 @@ impl Engine {
                 // A word the typed reading does not have (one read through a tolerant syllable: fuzzy input, docs/spec/decoder.md §6.2) cannot be
                 // fixed: `refresh_lm` scores a fixed word under the reading it stands over. As `pieces` and `cap_refreeze` do, it is
                 // left to the decoder. (A punctuation token, a learned new word and every lexicon word pass, as ever.)
-                let held = || self.is_punct(p) || st.capped.best_lp_delta_with(&self.syls[p..q], word, self.tone3).is_some() || (self.learning_read && self.learner.new_word_day(&self.syls[p..q], word).is_some());
+                let held = || self.is_punct(p) || st.capped.best_lp_delta_with(&self.syls[p..q], word, self.tone3).is_some() || (self.learning_read && self.learner.new_word_day(&self.syls[p..q], word).is_some()) || self.is_user_word(&self.syls[p..q], word);
                 if !self.fixed.iter().any(|f| f.start == p && f.end == q) && held() {
                     out.push(Fixed::frozen(p, q, word.clone()));
                 }
@@ -13293,7 +13363,8 @@ impl Engine {
         };
         let frozen = self.freeze_outside(start, end);
         // docs/spec/learning.md §8.4: picking a new word is no S4 teach (it is counted as used at the commit, docs/spec/learning.md §8.5).
-        if !self.is_punct(start) && !self.in_lexicon(&self.syls[start..end], &word) {
+        // One of the user is: it has no other way back over a word picked in the same context. Not when it was removed with the window open.
+        if !self.is_punct(start) && !self.in_lexicon(&self.syls[start..end], &word) && !self.is_user_word(&self.syls[start..end], &word) {
             pre = None;
         }
         // docs/spec/learning.md §8.5: new words of the path this pick overlaps are halved at the commit. The earlier picks this one replaces
@@ -14659,6 +14730,58 @@ mod core_size {
         let idx = cands[0].iter().position(|w| w == "霓好嗎").expect("learned path swapped into pool");
         let weights = job.sinit_weights();
         assert!(weights[0][idx] > 0.0, "swapped candidate gets non-zero SINIT weight b");
+    }
+
+    /// Trying a pick puts back every field it changes, the generation included: else a correction in the shell's hands would be thrown away.
+    #[test]
+    fn pick_gives_puts_everything_back() {
+        let mut b = b"SJLM0001".to_vec();
+        b.extend(4u32.to_le_bytes());
+        b.extend(10u64.to_le_bytes());
+        b.extend(4u64.to_le_bytes());
+        b.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            b.extend((w.len() as u16).to_le_bytes());
+            b.extend(w.as_bytes());
+        }
+        [0u64, 0, 6, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(2u32.to_le_bytes());
+        [0u32, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [5u64, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [0u32, 2, 3].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(3u32.to_le_bytes());
+        [2u32, 3, 1, 3, 2, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        let lm = Arc::new(Lm::parse(&b).unwrap());
+        let lex = Arc::new(Lexicon::parse("ㄋㄧˇ 你 -2.5\nㄋㄧˇ 擬 -2.6\nㄏㄠˇ 好 -2.5\nㄏㄠˇ 郝 -2.6\nㄋㄧˇ-ㄏㄠˇ 你好 -3.0\nㄋㄧˇ-ㄏㄠˇ 擬好 -3.1\n").unwrap());
+        let capped = Arc::new(CappedLexicon::with_packs(lex.clone(), "", "", &lm, None).unwrap());
+        let toy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/golden/tinylm-tiny/tiny-int8.sjtl");
+        let mut e = Engine::with_lexicon(lex, Layout::Standard);
+        e.set_lm(lm, capped);
+        e.tinylm = Some(Arc::new(TinyLm::parse(&std::fs::read(toy).unwrap()).unwrap()));
+        e.set_rerank(true).unwrap();
+        e.set_demote(true).unwrap();
+        for n in [1, 40] {
+            e.reset(ResetMode::Discard);
+            "su3cl3".repeat(n).chars().for_each(|c| drop(e.key(Key::ch(c, 0)).unwrap()));
+            assert_eq!((e.rerank_job.is_some(), e.zhuyin_caches.is_empty()), (true, false), "premise: {n}");
+            // Not what a trial leaves there.
+            (e.guard_skips, e.fuzzy_skips, e.sinit.stretches, e.forgot) = (7, 8, 9, vec![(0, 1)]);
+            let state = |e: &Engine| {
+                let fixed: Vec<_> = e.fixed.iter().map(|f| (f.start, f.end, f.word.clone(), f.frozen)).collect();
+                let path: Vec<_> = e.path.iter().map(|p| (p.word.clone(), p.lp.to_bits(), p.syllables)).collect();
+                let job = e.rerank_job.as_ref().map(|j| (j.generation, j.candidates()));
+                // The kept decode itself, not one like it: the next key goes on from there.
+                (e.syls.clone(), e.cursor, fixed, path, (e.display.clone(), e.free.clone(), e.forgot.clone()), (e.generation, job, e.zhuyin_caches.as_ptr()), (e.guard_skips, e.fuzzy_skips, e.sinit))
+            };
+            let before = state(&e);
+            let reading = ["ㄋㄧˇ", "ㄏㄠˇ", "ㄋㄧˇ"].map(String::from);
+            for (word, gives) in [("你好你", true), ("擬好你", false)] {
+                let decodes = e.decodes;
+                assert_eq!(e.pick_gives(&reading, word), gives, "{word}");
+                assert!(e.decodes > decodes, "the trial is counted");
+                assert!(state(&e) == before, "{word} after {n}");
+            }
+        }
     }
 
     #[test]

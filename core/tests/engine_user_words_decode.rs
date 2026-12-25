@@ -1,0 +1,1261 @@
+//! The words the user added by hand, as they are decoded, listed and picked in the standard layout (core/src/user_words.rs `User`,
+//! core/src/lm.rs). What is added and removed, and what goes along, is in core/tests/engine_user_words.rs; that nothing changes without a
+//! word is in core/tests/engine_user_words_same.rs. Invented words. The tests with the real data need data/lm/bigram.sjlm.
+
+use core::engine::*;
+use core::learn::{Record, NEWWORD};
+use core::lm::{decode_segment_fuzzy, history, CappedLexicon, End, Learn, Lm, Profile, Sinit, LEARN_EPS_GLOBAL};
+use core::user_store::{Refused, UserStore, FILE, TMP};
+use core::user_words::{User, UserWords, DECODE_PER_READING, HEADER, SCORE};
+use core::{Lexicon, OverlayLayer, VariantOrder, BEAM_S1};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+const DAY: i64 = 20_000;
+const L: Layout = Layout::Standard;
+const R: &str = "ㄩㄝˋ ㄒㄧㄣ";
+const W: &str = "閱心";
+/// 月薪 is the word of the lexicon for `R`, stronger than the two characters.
+const LEX: &str = "ㄩㄝˋ 月 -4.0\nㄩㄝˋ 閱 -4.5\nㄒㄧㄣ 心 -4.0\nㄒㄧㄣ 薪 -4.5\nㄓㄨㄥ 中 -3.0\nㄨㄛˇ 我 -2.0\nㄩㄝˋ-ㄒㄧㄣ 月薪 -5.28\n";
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+/// A model that knows no word: the lexicon's scores decide.
+fn no_model() -> Arc<Lm> {
+    static M: OnceLock<Arc<Lm>> = OnceLock::new();
+    M.get_or_init(|| {
+        let mut b = b"SJLM0001".to_vec();
+        b.extend(4u32.to_le_bytes());
+        b.extend(10u64.to_le_bytes());
+        b.extend(4u64.to_le_bytes());
+        b.extend(0.75f64.to_le_bytes());
+        for w in ["<s>", "</s>", "a", "b"] {
+            b.extend((w.len() as u16).to_le_bytes());
+            b.extend(w.as_bytes());
+        }
+        [0u64, 0, 6, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(2u32.to_le_bytes());
+        [0u32, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [5u64, 4].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [0u32, 2, 3].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(3u32.to_le_bytes());
+        [2u32, 3, 1, 3, 2, 2].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        Arc::new(Lm::parse(&b).unwrap())
+    })
+    .clone()
+}
+
+/// The real lexicon and model, with its side file.
+struct Real {
+    lex: Arc<Lexicon>,
+    lm: Arc<Lm>,
+    capped: Arc<CappedLexicon>,
+}
+fn real() -> &'static Real {
+    static S: OnceLock<Real> = OnceLock::new();
+    S.get_or_init(|| {
+        let lex = load_lexicon(&root().join("data/lexicon")).unwrap();
+        let mut lm = Lm::load(&root().join("data/lm/bigram.sjlm")).expect("data/lm/bigram.sjlm and classes.sjc (see engine_lm.rs)");
+        lm.add_kn(&fs::read(root().join("data/lm/kn.sjkn")).unwrap()).unwrap();
+        let overlay = fs::read_to_string(root().join("data/lexicon/overlay-add.tsv")).unwrap();
+        let capped = Arc::new(CappedLexicon::new(lex.clone(), &overlay, &lm, None).unwrap());
+        Real { lex, lm: Arc::new(lm), capped }
+    })
+}
+
+fn dir() -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("shanjie-user-decode-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn open(mut e: Engine, d: &Path) -> Engine {
+    e.set_today(Some(DAY));
+    e.set_learning(true);
+    e.set_prediction(false).unwrap(); // the window lists the row's items before its own
+    e.learning_open(d).unwrap();
+    assert_eq!(e.user_words_open(d), None);
+    e
+}
+fn on(lex: Arc<Lexicon>, d: &Path) -> Engine {
+    let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &no_model(), None).unwrap());
+    let mut e = Engine::with_lexicon(lex, L);
+    e.set_lm(no_model(), capped);
+    open(e, d)
+}
+fn tiny(text: &str, d: &Path) -> Engine {
+    on(Arc::new(Lexicon::parse(text).unwrap()), d)
+}
+fn real_engine(d: &Path) -> Engine {
+    let r = real();
+    let mut e = Engine::with_lexicon(r.lex.clone(), L);
+    e.set_lm(r.lm.clone(), r.capped.clone());
+    open(e, d)
+}
+/// An engine with `W` added.
+fn with_word(d: &Path) -> Engine {
+    let mut e = tiny(LEX, d);
+    e.user_word_add(R, W).unwrap();
+    e
+}
+
+fn syls(reading: &str) -> Vec<String> {
+    reading.split(' ').map(String::from).collect()
+}
+fn k(kind: KeyKind) -> Key {
+    Key::new(kind)
+}
+const FORGET: Key = Key { kind: KeyKind::Backspace, ch: '\0', modifiers: MOD_COMMAND };
+
+fn keys_of(reading: &str) -> Vec<Key> {
+    let mut v = Vec::new();
+    for syl in reading.split(' ') {
+        let mut toned = false;
+        for c in syl.chars() {
+            let key = L.key_of_tone(c).inspect(|_| toned = true).or_else(|| L.key_of_symbol(c)).unwrap();
+            v.push(Key::ch(key, 0));
+        }
+        if !toned {
+            v.push(k(KeyKind::Space));
+        }
+    }
+    v
+}
+fn type_syls(e: &mut Engine, reading: &str) -> Output {
+    keys_of(reading).into_iter().map(|key| e.key(key).unwrap()).last().unwrap()
+}
+fn shown(e: &mut Engine, before: &str, reading: &str) -> String {
+    e.reset(ResetMode::Discard);
+    e.set_left_context(before);
+    type_syls(e, reading).preedit
+}
+/// The whole list of the window for the span ending at the cursor, which is closed again.
+fn listed(e: &mut Engine) -> Vec<String> {
+    let mut o = e.key(k(KeyKind::Space)).unwrap();
+    let total = o.total as usize;
+    let mut v: Vec<String> = Vec::new();
+    while v.len() < total {
+        let first = o.first as usize;
+        v.truncate(first);
+        v.extend(o.candidates.iter().cloned());
+        for _ in 0..o.candidates.len() - o.selected.unwrap() {
+            o = e.key(k(KeyKind::Right)).unwrap();
+        }
+    }
+    e.key(k(KeyKind::Esc)).unwrap();
+    v
+}
+fn pick(e: &mut Engine, word: &str) -> Output {
+    let mut o = e.key(k(KeyKind::Space)).unwrap();
+    for _ in 0..6000 {
+        if o.candidates[o.selected.unwrap()] == word {
+            e.key(k(KeyKind::Enter)).unwrap();
+            return e.key(k(KeyKind::End)).unwrap();
+        }
+        o = e.key(k(KeyKind::Right)).unwrap();
+    }
+    panic!("no such candidate");
+}
+/// `reading` after `before`, `word` picked over all of it, sent.
+fn teach(e: &mut Engine, before: &str, reading: &str, word: &str) {
+    shown(e, before, reading);
+    assert_eq!(pick(e, word).preedit, word);
+    assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, word);
+}
+fn block(d: &Path) -> PathBuf {
+    fs::create_dir(d.join(TMP)).unwrap();
+    d.join(TMP)
+}
+
+// ---- decoding ----
+
+#[test]
+fn a_word_under_a_strong_homophone_is_first() {
+    let d = dir();
+    let mut e = tiny(LEX, &d);
+    assert_eq!(shown(&mut e, "", R), "月薪", "the lexicon's word, before");
+    e.user_word_add(R, W).unwrap();
+    assert_eq!(shown(&mut e, "", R), W);
+    assert_eq!(shown(&mut e, "", "ㄨㄛˇ ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ"), "我閱心中");
+    // With the real words and the real model, alone and in a sentence.
+    let mut e = real_engine(&dir());
+    assert_eq!(shown(&mut e, "", R), "月薪");
+    e.user_word_add(R, W).unwrap();
+    assert_eq!(shown(&mut e, "", R), W);
+    let o = shown(&mut e, "", "ㄨㄛˇ ㄉㄜ˙ ㄩㄝˋ ㄒㄧㄣ");
+    assert!(o.ends_with(W), "{o}");
+}
+
+/// The other keyboard, and Microsoft's keys on the first one.
+#[test]
+fn the_other_zhuyin_layouts_have_them_too() {
+    for (layout, scheme) in [(Layout::Eten, 0), (L, 1)] {
+        let mut e = open(Engine::with_lexicon(Arc::new(Lexicon::parse(LEX).unwrap()), layout), &dir());
+        e.set_lm(no_model(), Arc::new(CappedLexicon::new(Arc::new(Lexicon::parse(LEX).unwrap()), "", &no_model(), None).unwrap()));
+        e.set_key_scheme(scheme).unwrap();
+        let mut typed = |add: bool| {
+            if add {
+                e.user_word_add(R, W).unwrap();
+            }
+            e.reset(ResetMode::Discard);
+            for c in "ㄩㄝˋㄒㄧㄣ".chars() {
+                e.key(Key::ch(layout.key_of_tone(c).or_else(|| layout.key_of_symbol(c)).unwrap(), 0)).unwrap();
+            }
+            let o = e.key(k(KeyKind::Space)).unwrap();
+            // Microsoft's window is for what starts at the cursor.
+            if scheme == 1 {
+                e.key(k(KeyKind::Home)).unwrap();
+            }
+            (o.preedit, e.key(k(KeyKind::Down)).unwrap().candidates)
+        };
+        assert_eq!(typed(false).0, "月薪");
+        let (text, list) = typed(true);
+        assert_eq!((text.as_str(), list.iter().position(|w| w == W)), (W, Some(0)), "scheme {scheme}: {list:?}");
+    }
+}
+
+/// Both ways, as often as the user changes their mind; elsewhere nothing changes.
+#[test]
+fn the_last_pick_in_a_context_wins() {
+    let d = dir();
+    let mut e = with_word(&d);
+    for _ in 0..3 {
+        teach(&mut e, "我們", R, "月薪");
+        assert_eq!(shown(&mut e, "我們", R), "月薪");
+        assert_eq!(shown(&mut e, "今天", R), W);
+        teach(&mut e, "我們", R, W);
+        assert_eq!(shown(&mut e, "我們", R), W);
+        assert_eq!(shown(&mut e, "今天", R), W);
+    }
+    // A word the lexicon has goes the same way.
+    e.user_word_remove(R, W).unwrap();
+    e.user_word_add(R, "月薪").unwrap();
+    teach(&mut e, "你們", "ㄩㄝˋ ㄒㄧㄣ", "月薪");
+    assert_eq!(shown(&mut e, "你們", R), "月薪");
+}
+
+/// Nothing learned, and learning turned off since.
+#[test]
+fn works_with_an_empty_learner() {
+    let mut e = with_word(&dir());
+    e.set_learning(false);
+    assert!(e.learner().is_empty());
+    assert_eq!(shown(&mut e, "我們", R), W);
+    assert_eq!(e.total_score().map(f64::to_bits), {
+        e.set_learning(true);
+        shown(&mut e, "我們", R);
+        e.total_score().map(f64::to_bits)
+    });
+}
+
+#[test]
+fn a_lexicon_word_below_the_top_twelve_is_raised() {
+    let mut text = LEX.to_string();
+    let words: Vec<String> = (0..14).map(|i| format!("{}心", char::from_u32(0x4E00 + i).unwrap())).collect();
+    for (i, w) in words.iter().enumerate() {
+        text += &format!("ㄩㄝˋ-ㄒㄧㄣ {w} {}\n", -5.3 - i as f64 / 10.0);
+    }
+    let last = &words[13];
+    let mut e = tiny(&text, &dir());
+    assert_eq!(shown(&mut e, "", R), "月薪");
+    e.user_word_add(R, last).unwrap();
+    assert_eq!(shown(&mut e, "", R), *last);
+    let list = listed(&mut e);
+    assert_eq!((&list[0], list.iter().filter(|w| *w == last).count()), (last, 1));
+}
+
+/// The table that holds a word of the lexicon down is not for one the user asked for.
+#[test]
+fn a_demoted_word_is_not_held_down() {
+    let lex = Arc::new(Lexicon::parse(LEX).unwrap());
+    let demote = core::lm::Demote::parse("ㄩㄝˋ-ㄒㄧㄣ\t月薪\t9\tx\tx\n").unwrap();
+    let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &no_model(), Some(&demote)).unwrap());
+    let mut e = Engine::with_lexicon(lex, L);
+    e.set_lm(no_model(), capped);
+    let mut e = open(e, &dir());
+    assert_eq!(shown(&mut e, "", R), "月心", "premise: held down");
+    e.user_word_add(R, "月薪").unwrap();
+    assert_eq!(shown(&mut e, "", R), "月薪");
+}
+
+/// ⌘⌫ shows its result at once, so what was decoded with the word must not be used again. A row of the lexicon is still found after that,
+/// with the score it had.
+#[test]
+fn command_backspace_decodes_without_the_word() {
+    let text = format!("{LEX}ㄩㄝˋ-ㄒㄧㄣ 閱薪 -7.0\n");
+    let mut e = tiny(&text, &dir());
+    e.user_word_add(R, "閱薪").unwrap();
+    assert_eq!(shown(&mut e, "", &format!("{R} ㄓㄨㄥ {R}")), "閱薪中閱薪");
+    e.key(k(KeyKind::Space)).unwrap();
+    assert_eq!(e.key(FORGET).unwrap().preedit, "月薪中月薪");
+    // Also where the word stands frozen by a pick somewhere else.
+    e.user_word_add(R, "閱薪").unwrap();
+    shown(&mut e, "", &format!("ㄓㄨㄥ {R}"));
+    e.key(k(KeyKind::Home)).unwrap();
+    e.key(k(KeyKind::Right)).unwrap();
+    assert_eq!(pick(&mut e, "中").preedit, "中閱薪");
+    e.key(k(KeyKind::Space)).unwrap();
+    assert_eq!(e.key(FORGET).unwrap().preedit, "中月薪");
+}
+
+/// The longest word of this lexicon has two syllables.
+#[test]
+fn five_to_eight_characters() {
+    let mut e = tiny(LEX, &dir());
+    for n in [5, 6, 7, 8] {
+        let reading = ["ㄩㄝˋ", "ㄒㄧㄣ", "ㄓㄨㄥ", "ㄨㄛˇ", "ㄩㄝˋ", "ㄒㄧㄣ", "ㄓㄨㄥ", "ㄨㄛˇ"][..n].join(" ");
+        let word: String = "閱心中我閱心中我".chars().take(n).collect();
+        e.user_word_add(&reading, &word).unwrap();
+        assert_eq!(shown(&mut e, "", &reading), word);
+        assert_eq!(listed(&mut e)[0], word);
+        assert_eq!(e.max_window_len(), n);
+        e.user_word_remove(&reading, &word).unwrap();
+        assert_ne!(shown(&mut e, "", &reading), word);
+    }
+}
+
+#[test]
+fn two_words_under_one_reading_newest_first() {
+    let mut e = with_word(&dir());
+    e.user_word_add(R, "閱薪").unwrap();
+    assert_eq!(shown(&mut e, "", R), "閱薪");
+    assert_eq!(listed(&mut e)[..3], ["閱薪", W, "月薪"]);
+}
+
+/// The two scores the engine has for a path must be one: it corrects by comparing them. `case` says what the word is to the lexicon.
+#[test]
+fn total_score_matches_the_decoder() {
+    let r = real();
+    // The colloquial rows: words the lexicon has under a reading only with the switch on.
+    let (colloq_reading, colloq) = r.lex.colloq_rows().into_iter().find(|(k, w)| k.len() == 3 && !r.lex.has(k, w)).expect("a colloquial row of three syllables");
+    let cases: [(&str, String, String, f64); 4] = [
+        ("the lexicon lacks it", R.into(), W.into(), SCORE),
+        ("the lexicon has it, below the score", R.into(), "月薪".into(), SCORE),
+        ("the lexicon has it, above the score", "ㄨㄛˇ ㄇㄣ˙".into(), "我們".into(), -9.0),
+        ("only a colloquial row", colloq_reading.join(" "), colloq, SCORE),
+    ];
+    for (case, reading, word, score) in &cases {
+        for picked in [false, true] {
+            let d = dir();
+            let mut e = real_engine(&d);
+            e.set_recur(false);
+            e.set_reading_decode(false);
+            e.set_user_score(*score);
+            e.user_word_add(reading, word).unwrap();
+            if picked {
+                // Another word first, so that this one is a pick.
+                shown(&mut e, "今天", reading);
+                let other = listed(&mut e).into_iter().find(|w| w != word && w.chars().count() == word.chars().count());
+                if let Some(other) = other {
+                    teach(&mut e, "今天", reading, &other);
+                }
+                teach(&mut e, "今天", reading, word);
+            }
+            for before in ["", "今天"] {
+                for sentence in [reading.clone(), format!("{reading} ㄏㄣˇ ㄏㄠˇ"), format!("ㄨㄛˇ {reading}")] {
+                    let text = shown(&mut e, before, &sentence);
+                    let at = syls(&sentence);
+                    let store = UserStore::open(&d);
+                    let learn = Learn {
+                        learner: e.learner(),
+                        before,
+                        after: None,
+                        today: DAY,
+                        eps_global: LEARN_EPS_GLOBAL,
+                        sinit: Sinit::Off,
+                        user: Some(User { words: store.words(), score: *score }),
+                    };
+                    let t3 = core::tone3::positions(&at, &r.lex, true);
+                    let cfg = r.lm.scoring(Profile::Chat);
+                    let nb = decode_segment_fuzzy(
+                        &r.capped, &at, &r.lm, cfg, history(before, &r.lm), End::Eos, BEAM_S1, Some(&learn), true, 0, core::fuzzy::DELTA_SOUND, None,
+                        Some((&t3, core::tone3::DELTA_TONE3)), None,
+                    )
+                    .unwrap();
+                    let best: String = nb[0].1.iter().map(|w| w.0.as_str()).collect();
+                    assert_eq!(text, best, "{case}, {picked}");
+                    if before.is_empty() || picked {
+                        assert!(text.contains(word.as_str()), "{case}, {picked}: {text}");
+                    }
+                    let total = e.total_score().unwrap();
+                    assert!((total - nb[0].0).abs() < 1e-9, "{case}, {picked}, {sentence}: {total} is not {}", nb[0].0);
+                }
+            }
+        }
+    }
+}
+
+/// What learning adds starts from the score of the user's word when that is the best of the reading, or the only one.
+#[test]
+fn one_pick_is_three_above_the_word() {
+    let capped = |text: &str| CappedLexicon::new(Arc::new(Lexicon::parse(text).unwrap()), "", &no_model(), None).unwrap();
+    let words = UserWords::parse(format!("{HEADER}\n{R}\t{W}\n").as_bytes()).ok().unwrap();
+    let mut learner = core::learn::Learner::default();
+    learner.teach("我們", &syls(R), W, "月薪", DAY);
+    for text in [LEX.to_string(), LEX.replace("ㄩㄝˋ-ㄒㄧㄣ 月薪 -5.28\n", "")] {
+        let capped = capped(&text);
+        for (before, want) in [("我們", SCORE + 3.0), ("今天", SCORE)] {
+            let learn = Learn { learner: &learner, before, after: None, today: DAY, eps_global: LEARN_EPS_GLOBAL, sinit: Sinit::Off, user: Some(User { words: &words, score: SCORE }) };
+            let nb = decode_segment_fuzzy(&capped, &syls(R), &no_model(), 0.5, "<s>", End::Eos, 64, Some(&learn), true, 0, 0.0, None, None, None).unwrap();
+            let own = nb[0].1.first().unwrap();
+            assert!(own.0.as_str() == W && (own.1 - want).abs() < 1e-12, "{before}: {}", own.1);
+        }
+    }
+}
+
+/// The engine may have learned the word by itself, before it was added.
+#[test]
+fn a_word_also_learned_takes_the_higher_score() {
+    let words = UserWords::parse(format!("{HEADER}\n{R}\t{W}\n").as_bytes()).ok().unwrap();
+    let user = User { words: &words, score: SCORE };
+    let at = |weight: f64| {
+        let learner = core::learn::Learner::from_records(vec![Record { context: NEWWORD.into(), reading: syls(R), word: W.into(), weight, day: DAY }]);
+        user.tried(&learner, &syls(R), DAY)[0].1
+    };
+    assert_eq!(at(0.6), SCORE, "a weak one does not take it down");
+    assert!((at(9.0) - -1.2).abs() < 1e-12);
+    // In the engine it is one entry, listed once, and it is not learned by itself any more.
+    let d = dir();
+    fs::write(d.join(core::learn_store::FILE), format!("{}\n#\tㄩㄝˋ-ㄒㄧㄣ\t{W}\t2\t{}\n", core::learn_store::HEADER, DAY - 1)).unwrap();
+    let mut e = with_word(&d);
+    assert_eq!(shown(&mut e, "", R), W);
+    assert_eq!(listed(&mut e).iter().filter(|w| *w == W).count(), 1);
+    e.key(k(KeyKind::Enter)).unwrap();
+    assert_eq!(e.learner().new_word_day(&syls(R), W), Some(DAY - 1), "not counted as a use");
+}
+
+/// Spelled out of single characters it would be learned as a new word; the user's list has it already.
+#[test]
+fn a_word_of_the_user_is_not_learned_as_a_new_one() {
+    for add in [false, true] {
+        // No word of two characters, so that the engine learns one.
+        let mut e = tiny(&LEX.replace("ㄩㄝˋ-ㄒㄧㄣ 月薪 -5.28\n", ""), &dir());
+        if add {
+            e.user_word_add(R, W).unwrap();
+            e.set_learning_read(false); // or it is simply there
+        }
+        shown(&mut e, "", R);
+        e.key(k(KeyKind::Left)).unwrap();
+        assert_eq!(pick(&mut e, "閱").preedit, W);
+        e.key(k(KeyKind::Enter)).unwrap();
+        assert_eq!(e.learner().new_word_day(&syls(R), W).is_some(), !add);
+    }
+}
+
+// ---- many words of one reading ----
+
+/// `n` words of two characters under `R`, the oldest first, then the engine on them.
+fn crowded(n: usize, d: &Path) -> (Vec<String>, Engine) {
+    let words: Vec<String> = (0..n).map(|i| format!("{}{}", char::from_u32(0x5000 + i as u32 / 100).unwrap(), char::from_u32(0x5100 + i as u32 % 100).unwrap())).collect();
+    let lines: String = words.iter().map(|w| format!("{R}\t{w}\n")).collect();
+    fs::write(d.join(FILE), format!("{HEADER}\n{lines}")).unwrap();
+    let e = tiny(LEX, d);
+    (words, e)
+}
+
+/// The decoder tries the newest ones; the window has them all, and what was picked comes back where it was picked, whatever its place.
+#[test]
+fn a_picked_word_is_not_lost_among_many() {
+    let (words, mut e) = crowded(DECODE_PER_READING + 20, &dir());
+    let oldest = &words[0];
+    assert_eq!(shown(&mut e, "我們", R), *words.last().unwrap());
+    let list = listed(&mut e);
+    assert!(words.iter().rev().eq(list[..words.len()].iter()), "all of them, the newest first");
+    teach(&mut e, "我們", R, oldest);
+    assert_eq!(shown(&mut e, "我們", R), *oldest);
+    assert_eq!(shown(&mut e, "今天", R), *words.last().unwrap(), "only there");
+    // One the engine also learned by itself is tried in any context, as without the file.
+    let learner = core::learn::Learner::from_records(vec![Record { context: NEWWORD.into(), reading: syls(R), word: oldest.clone(), weight: 9.0, day: DAY }]);
+    let text: String = words.iter().map(|w| format!("{R}\t{w}\n")).collect();
+    let list = UserWords::parse(format!("{HEADER}\n{text}").as_bytes()).ok().unwrap();
+    let tried = User { words: &list, score: SCORE }.tried(&learner, &syls(R), DAY);
+    assert_eq!(tried.len(), DECODE_PER_READING + 1);
+    assert!(tried[DECODE_PER_READING].0 == oldest && !tried[DECODE_PER_READING].2);
+}
+
+// ---- the prediction row after a pick ----
+
+const ROW: &str = "ㄨㄛˇ-ㄇㄣ˙ 我們 -1.0\nㄇㄣ˙ 們 -2.0\n";
+
+/// 我們 picked from its row, and the row after that, computed inside the call or elsewhere (`set_pred_async`).
+fn after_we(e: &mut Engine) -> Output {
+    let settled = |e: &mut Engine, o: Output| match e.take_pred_job() {
+        Some(job) => e.apply_pred_job(job.run()).unwrap().unwrap(),
+        None => o,
+    };
+    e.set_prediction(true).unwrap();
+    type_syls(e, "ㄨㄛˇ");
+    let o = e.key(Key::ch(L.key_of_symbol('ㄇ').unwrap(), 0)).unwrap();
+    let o = settled(e, o);
+    let i = o.candidates.iter().position(|w| w == "我們").expect("the row has it");
+    let o = e.pick(i).unwrap().unwrap();
+    settled(e, o)
+}
+fn row(e: &mut Engine) -> Vec<String> {
+    e.reset(ResetMode::Discard);
+    e.set_left_context("");
+    after_we(e).candidates
+}
+/// What is on the screen after picking each item of that row, without 我們.
+fn picked_from_row(e: &mut Engine) -> Vec<String> {
+    let mut got = Vec::new();
+    for i in 0..row(e).len() {
+        row(e);
+        got.push(e.pick(i).unwrap().unwrap().preedit.strip_prefix("我們").unwrap().to_string());
+    }
+    got
+}
+/// Learned after 我們, the heaviest first.
+fn write_learned(d: &Path, words: &[(&str, &str)]) {
+    write_learned_after(d, &words.iter().map(|&(r, w)| ("我們", r, w)).collect::<Vec<_>>());
+}
+fn write_learned_after(d: &Path, words: &[(&str, &str, &str)]) {
+    let lines: String = words.iter().enumerate().map(|(i, (before, r, w))| format!("{before}\t{}\t{w}\t{}\t{DAY}\n", r.replace(' ', "-"), 90 - i)).collect();
+    fs::write(d.join(core::learn_store::FILE), format!("{}\n{lines}", core::learn_store::HEADER)).unwrap();
+}
+
+/// Double Pinyin learns a completion with the characters before it as one word, which the lexicon does not have. In the row those are listed that a
+/// pick gives, and what is listed is what a pick gives. Both ways to compute the row.
+#[test]
+fn the_row_lists_only_words_that_can_be_had() {
+    let text = format!("{LEX}{ROW}");
+    let composed = [("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "閱心中"), ("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "月薪中"), ("ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ", "中月心"), ("ㄨㄛˇ ㄓㄨㄥ", "我中"), ("ㄓㄨㄥ", "中")];
+    for background in [false, true] {
+        let d = dir();
+        write_learned(&d, &composed);
+        let mut e = tiny(&text, &d);
+        e.set_pred_async(background);
+        assert_eq!(row(&mut e)[..3], ["月薪中", "我中", "中"], "{background}");
+        assert_eq!(picked_from_row(&mut e), row(&mut e), "{background}");
+        // A word of the user's changes what the decoder makes of it.
+        e.user_word_add(R, W).unwrap();
+        assert_eq!(row(&mut e)[..3], ["閱心中", "我中", "中"], "{background}");
+        assert_eq!(picked_from_row(&mut e), row(&mut e), "{background}");
+    }
+}
+
+/// The same as typed in Double Pinyin with the real words and model, for one that comes back and one that does not.
+#[test]
+fn what_double_pinyin_learned_is_listed_when_it_can_be_had() {
+    let d = dir();
+    let r = real();
+    let mut e = Engine::with_lexicon(r.lex.clone(), Layout::Flypy);
+    e.set_lm(r.lm.clone(), r.capped.clone());
+    e.set_today(Some(DAY));
+    e.set_learning(true);
+    e.learning_open(&d).unwrap();
+    let composed = ["他最近開始", "他的作什麼"];
+    for (keys, word) in ["tazvjn", "tadezo"].into_iter().zip(composed) {
+        e.reset(ResetMode::Discard);
+        e.set_left_context("我們");
+        let o = keys.chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).last().unwrap();
+        let i = (1..o.candidates.len()).max_by_key(|&i| o.candidates[i].chars().count()).unwrap();
+        assert_eq!(e.pick(i).unwrap().unwrap().commit, word);
+        assert!(e.learner().records().iter().any(|r| r.word == word), "premise: learned as one");
+    }
+    let mut e = real_engine(&d);
+    let listed = row(&mut e);
+    assert_eq!(composed.map(|w| listed.iter().any(|x| x == w)), [true, false], "{listed:?}");
+    let i = listed.iter().position(|w| w == composed[0]).unwrap();
+    assert_eq!(picked_from_row(&mut e)[i], composed[0]);
+}
+
+/// The words of the user are cleared and what was learned stays. One under a stronger homophone can no longer be had; one that is what the
+/// decoder makes of the reading anyway can. The same when the file cannot be read at all.
+#[test]
+fn a_cleared_word_is_in_the_row_while_it_can_be_had() {
+    let text = format!("{LEX}{ROW}");
+    let d = dir();
+    let mut e = tiny(&text, &d);
+    let other = "ㄓㄨㄥ ㄨㄛˇ";
+    e.user_word_add(R, W).unwrap();
+    e.user_word_add(other, "中我").unwrap();
+    teach(&mut e, "我們", R, "月薪");
+    teach(&mut e, "我們", R, W);
+    for _ in 0..2 {
+        write_learned(&d, &[(R, W), (other, "中我"), (R, "月薪")]);
+        e.learning_open(&d).unwrap();
+    }
+    assert_eq!(row(&mut e)[..3], [W, "中我", "月薪"]);
+    assert_eq!(picked_from_row(&mut e), row(&mut e));
+    e.user_words_clear().unwrap();
+    assert!(e.learner().records().iter().any(|r| r.word == W));
+    assert_eq!(row(&mut e)[..2], ["中我", "月薪"]);
+    assert_eq!(picked_from_row(&mut e), row(&mut e));
+    fs::write(d.join(FILE), "#shanjie-userwords v2\n").unwrap();
+    let mut e = tiny_without_check(&text, &d);
+    assert_eq!(row(&mut e)[..2], ["中我", "月薪"]);
+}
+
+/// Where the composition is long the pick freezes its front as well, and Microsoft's scheme sends it: the row still lists what a pick gives.
+#[test]
+fn the_row_after_a_long_text_lists_only_words_that_can_be_had() {
+    let text = format!("{LEX}{ROW}");
+    let composed = [("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "閱心中"), ("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "月薪中"), ("ㄨㄛˇ ㄓㄨㄥ", "我中"), (R, "月薪")];
+    let mut lists = Vec::new();
+    for scheme in [0, 1] {
+        for n in [3, 26, 27, 28, 29, 56, 57, 58, 59, 60, 70, 120] {
+            if scheme == 1 && n > 29 {
+                continue;
+            }
+            let d = dir();
+            write_learned(&d, &composed);
+            let mut e = tiny(&text, &d);
+            e.set_key_scheme(scheme).unwrap();
+            let start = |e: &mut Engine| {
+                e.reset(ResetMode::Discard);
+                e.set_left_context("");
+                (0..n).for_each(|i| drop(type_syls(e, ["ㄓㄨㄥ", "ㄨㄛˇ", "ㄩㄝˋ"][i % 3])));
+                after_we(e)
+            };
+            let shown = start(&mut e);
+            for (i, w) in shown.candidates.iter().enumerate() {
+                start(&mut e);
+                let o = e.pick(i).unwrap().unwrap();
+                assert_eq!(format!("{}{}", o.commit, o.preedit), format!("{}{w}", shown.preedit), "scheme {scheme}, {n} before");
+            }
+            lists.push((scheme, n, ["閱心中", "月薪中", "我中"].map(|w| shown.candidates.iter().any(|x| x == w))));
+        }
+    }
+    // Two syllables of 我們 and the item: past 31 in Microsoft's scheme the front is sent and cannot be tried.
+    for (scheme, n, has) in lists {
+        assert_eq!(has, [false, scheme == 0 || n + 2 + 3 <= 31, scheme == 0 || n + 2 + 2 <= 31], "scheme {scheme}, {n} before");
+    }
+}
+
+/// Without such a record not one more decode, with one one more for each tried, whichever way the row is computed; never more than the limit.
+#[test]
+fn only_a_word_that_must_be_tried_costs_a_decode() {
+    let text = format!("{LEX}{ROW}");
+    let cost = |e: &mut Engine, background: bool| {
+        e.set_pred_async(background);
+        e.reset(ResetMode::Discard);
+        e.set_left_context("");
+        let before = e.decodes();
+        after_we(e);
+        e.decodes() - before
+    };
+    let plain = |e: &mut Engine| {
+        e.set_learning_read(false);
+        let n = cost(e, false);
+        e.set_learning_read(true);
+        n
+    };
+    for background in [false, true] {
+        // Nothing learned; learned words of the lexicon; words of the user that are read.
+        let d = dir();
+        let mut e = tiny(&text, &d);
+        let want = plain(&mut e);
+        assert_eq!(cost(&mut e, background), want);
+        write_learned(&d, &[(R, "月薪"), (R, W), ("ㄓㄨㄥ", "中")]);
+        e.learning_open(&d).unwrap();
+        e.user_word_add(R, W).unwrap();
+        assert_eq!(cost(&mut e, background), want);
+        assert_eq!(row(&mut e)[..3], ["月薪", W, "中"]);
+        // One that is only learned, twice.
+        e.user_words_clear().unwrap();
+        assert_eq!(cost(&mut e, background), want + 1);
+        // Nine that can be had fill the row; the tenth is not tried.
+        let good: Vec<String> = (0..20).map(|i| ["中", "我"].iter().cycle().skip(i % 2).take(i / 2 + 2).copied().collect()).collect();
+        let reading = |w: &String| w.chars().map(|c| if c == '中' { "ㄓㄨㄥ" } else { "ㄨㄛˇ" }).collect::<Vec<_>>().join(" ");
+        let readings: Vec<String> = good.iter().map(reading).collect();
+        let learned: Vec<(&str, &str)> = readings.iter().map(String::as_str).zip(good.iter().map(String::as_str)).filter(|x| x.1.chars().count() <= 8).collect();
+        assert!(learned.len() > 12);
+        write_learned(&d, &learned);
+        e.learning_open(&d).unwrap();
+        assert_eq!(cost(&mut e, background), want + 9);
+        assert_eq!(row(&mut e), learned[..9].iter().map(|x| x.1).collect::<Vec<_>>());
+        // Forty that cannot: twelve are tried, and what is behind them and needs no try is still listed.
+        let bad: Vec<String> = (0..40).map(|i| format!("{}心", char::from_u32(0x5000 + i).unwrap())).collect();
+        let mut learned: Vec<(&str, &str)> = bad.iter().map(|w| (R, w.as_str())).collect();
+        learned.push((R, "月薪"));
+        write_learned(&d, &learned);
+        e.learning_open(&d).unwrap();
+        assert_eq!(cost(&mut e, background), want + 12);
+        assert_eq!(row(&mut e)[0], "月薪");
+    }
+}
+
+/// The trials leave nothing behind: with them and without, everything after is the same, but for the row itself. The word picked before is one that
+/// was decoded, not held, so that its correction, or that there is none, is at stake as well.
+#[test]
+fn a_trial_changes_nothing_else() {
+    const FIRST: (&str, &str, &str) = ("我們", "ㄊㄚ ㄗㄨㄟˋ ㄐㄧㄣˋ ㄎㄞ ㄕˇ", "他最近開始");
+    let r = real();
+    let run = |learned: &[(&str, &str, &str)], guarded: bool| {
+        let d = dir();
+        write_learned_after(&d, learned);
+        let mut e = Engine::with_lexicon(r.lex.clone(), L);
+        e.set_lm(r.lm.clone(), r.capped.clone());
+        e.load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
+        e.set_rerank(true).unwrap();
+        let mut e = open(e, &d);
+        let (mut seen, mut rows) = (Vec::new(), Vec::new());
+        for n in [0, 3, 30] {
+            e.reset(ResetMode::Discard);
+            e.set_left_context("");
+            (0..n).for_each(|_| drop(type_syls(&mut e, "ㄐㄧㄣ ㄊㄧㄢ")));
+            let o = after_we(&mut e);
+            let mut note = |e: &Engine, o: &Output| seen.push((format!("{}|{}", o.commit, o.preedit), o.cursor_utf16, e.total_score().map(f64::to_bits), e.guard_skips(), e.fuzzy_skips(), e.sinit_stats()));
+            let o = e.pick(o.candidates.iter().position(|w| w == FIRST.2).unwrap()).unwrap().unwrap();
+            note(&e, &o);
+            rows.push(o.candidates);
+            let job = e.take_rerank_job();
+            assert_eq!((job.is_some(), e.guard_skips()), (!guarded, usize::from(guarded)), "premise: {n}");
+            let o = job.and_then(|j| e.apply_rerank(j.run()).unwrap());
+            o.iter().for_each(|o| note(&e, o));
+            e.set_prediction(false).unwrap();
+            for syl in "ㄏㄣˇ ㄏㄠˇ ㄩㄝˋ ㄒㄧㄣ".split(' ') {
+                let o = type_syls(&mut e, syl);
+                note(&e, &o);
+            }
+            for key in [KeyKind::Backspace, KeyKind::Left, KeyKind::Enter] {
+                let o = e.key(k(key)).unwrap();
+                note(&e, &o);
+            }
+        }
+        (seen, rows)
+    };
+    for guarded in [false, true] {
+        // A learned character in what was picked keeps it from the correction.
+        let mut learned = vec![FIRST];
+        if guarded {
+            learned.push(("我們", "ㄊㄚ", "他"));
+        }
+        let base = run(&learned, guarded);
+        learned.extend([("開始", "ㄐㄧㄣ ㄊㄧㄢ", "今天"), ("開始", FIRST.1, FIRST.2), ("開始", "ㄊㄚ ㄉㄜ˙ ㄗㄨㄛˋ ㄕㄣˊ ㄇㄜ˙", "他的作什麼")]);
+        let tried = run(&learned, guarded);
+        assert!(base.1.iter().all(|r| !r.contains(&FIRST.2.to_string())) && tried.1.iter().all(|r| r.contains(&FIRST.2.to_string())), "premise: {:?}", tried.1);
+        assert!(base.0 == tried.0, "{guarded}");
+    }
+}
+fn tiny_without_check(text: &str, d: &Path) -> Engine {
+    let lex = Arc::new(Lexicon::parse(text).unwrap());
+    let capped = Arc::new(CappedLexicon::new(lex.clone(), "", &no_model(), None).unwrap());
+    let mut e = Engine::with_lexicon(lex, L);
+    e.set_lm(no_model(), capped);
+    e.set_today(Some(DAY));
+    e.learning_open(d).unwrap();
+    assert!(e.user_words_open(d).is_some());
+    e
+}
+
+// ---- what is kept from one key to the next ----
+
+fn state(e: &Engine, o: &Output) -> (String, Vec<String>, Option<u64>) {
+    (o.preedit.clone(), o.candidates.clone(), e.total_score().map(f64::to_bits))
+}
+
+/// Words come and go in the middle of a composition. From the next key on everything is as if it had been typed after that.
+#[test]
+fn cached_decode_equals_a_fresh_one() {
+    let sentence = "ㄨㄛˇ ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ ㄩㄝˋ ㄒㄧㄣ ㄨㄛˇ ㄓㄨㄥ";
+    let keys = keys_of(sentence);
+    type Change = fn(&mut Engine, &Path);
+    let changes: [(&str, Change); 5] = [
+        ("added", |e, _| assert!(e.user_word_add(R, W).is_ok())),
+        ("removed", |e, _| assert!(e.user_word_remove(R, W).is_ok())),
+        ("edited outside and read again", |e, d| {
+            fs::write(d.join(FILE), format!("{HEADER}\nㄓㄨㄥ ㄩㄝˋ\t中閱\n")).unwrap();
+            assert!(e.user_word_add(R, "閱薪").is_ok());
+        }),
+        ("removal failed", |e, d| {
+            let blocked = block(d);
+            assert_eq!(e.user_word_remove(R, "閱薪"), Err(Refused::Failed));
+            fs::remove_dir(blocked).unwrap();
+        }),
+        ("cleared", |e, _| assert!(e.user_words_clear().is_ok())),
+    ];
+    for at in [3, 8, 13, 20] {
+        let d = dir();
+        let mut e = tiny(LEX, &d);
+        for (what, change) in changes {
+            e.reset(ResetMode::Discard);
+            e.set_left_context("我們");
+            for &key in &keys[..at] {
+                e.key(key).unwrap();
+            }
+            change(&mut e, &d);
+            // Another engine, which typed nothing before. The mark of the failed removal is not in the file.
+            let mut fresh = tiny(LEX, &d);
+            if what == "removal failed" {
+                let blocked = block(&d);
+                assert!(fresh.user_word_remove(R, "閱薪").is_err());
+                fs::remove_dir(blocked).unwrap();
+            }
+            fresh.set_left_context("我們");
+            for &key in &keys[..at] {
+                fresh.key(key).unwrap();
+            }
+            for (i, &key) in keys.iter().enumerate().skip(at) {
+                let (a, b) = (e.key(key).unwrap(), fresh.key(key).unwrap());
+                if key.kind == KeyKind::Space || matches!(key.ch, '3' | '4') {
+                    assert!(state(&e, &a) == state(&fresh, &b), "{what}, changed at key {at}, key {i}: {} and {}", a.preedit, b.preedit);
+                }
+            }
+        }
+    }
+}
+
+// ---- fixed words ----
+
+#[test]
+fn a_fixed_user_word_stays_fixed() {
+    let mut e = with_word(&dir());
+    e.user_word_add(R, "閱薪").unwrap();
+    assert_eq!(shown(&mut e, "", R), "閱薪");
+    assert_eq!(pick(&mut e, W).preedit, W);
+    // Typing on, moving about and deleting behind it.
+    assert_eq!(type_syls(&mut e, "ㄓㄨㄥ ㄨㄛˇ").preedit, "閱心中我");
+    e.key(k(KeyKind::Backspace)).unwrap();
+    assert_eq!(e.key(k(KeyKind::End)).unwrap().preedit, "閱心中");
+    // Freezing the text outside a pick keeps it too.
+    assert_eq!(pick(&mut e, "中").preedit, "閱心中");
+    assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, "閱心中");
+}
+
+/// Also shown only, then frozen by a pick somewhere else.
+#[test]
+fn a_shown_user_word_is_frozen_by_a_pick_outside() {
+    let mut e = with_word(&dir());
+    let text = format!("{R} ㄓㄨㄥ");
+    assert_eq!(shown(&mut e, "", &text), "閱心中");
+    pick(&mut e, "中");
+    e.user_word_add(R, "閱薪").unwrap();
+    assert_eq!(type_syls(&mut e, "ㄨㄛˇ").preedit, "閱心中我", "not the newer word");
+}
+
+/// The word stands picked in the composition while the settings take it away, or try to.
+#[test]
+fn removing_a_fixed_word_is_no_internal_error() {
+    for how in ["removed", "cleared", "not finished"] {
+        let d = dir();
+        let mut e = with_word(&d);
+        teach(&mut e, "我們", R, "月薪");
+        shown(&mut e, "我們", R);
+        assert_eq!(pick(&mut e, W).preedit, W);
+        match how {
+            "removed" => e.user_word_remove(R, W).unwrap(),
+            "cleared" => e.user_words_clear().unwrap(),
+            _ => {
+                block(&d);
+                assert_eq!(e.user_word_remove(R, W), Err(Refused::Failed));
+            }
+        }
+        assert_eq!(type_syls(&mut e, "ㄓㄨㄥ").preedit, "月薪中", "{how}");
+        assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, "月薪中", "{how}");
+        assert!(e.learner().records().iter().all(|r| r.word != W), "{how}");
+    }
+}
+
+#[test]
+fn the_head_freeze_keeps_a_user_word() {
+    let r = real();
+    let d = dir();
+    let mut e = Engine::with_lexicon(r.lex.clone(), L);
+    e.set_lm(r.lm.clone(), r.capped.clone());
+    let mut e = open(e, &d);
+    e.user_word_add(R, W).unwrap();
+    // Past 61 characters the front stops being decoded; nothing there may change any more.
+    let mut o = type_syls(&mut e, &format!("ㄨㄛˇ ㄉㄜ˙ {R}"));
+    let head = o.preedit.clone();
+    assert!(head.ends_with(W), "{head}");
+    for _ in 0..11 {
+        o = type_syls(&mut e, "ㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ ㄏㄣˇ ㄏㄠˇ");
+        assert!(o.preedit.starts_with(&head), "{}", o.preedit);
+    }
+    // A newer word of the reading would show in a part that is still decoded.
+    e.user_word_add(R, "閱薪").unwrap();
+    let o = type_syls(&mut e, R);
+    assert!(o.preedit.starts_with(&head) && o.preedit.ends_with("閱薪"), "{}", o.preedit);
+    // Its place is frozen as a word: taking the word away frees it.
+    e.user_word_remove(R, W).unwrap();
+    assert!(!type_syls(&mut e, "ㄓㄨㄥ").preedit.contains(W));
+}
+
+// ---- the correction ----
+
+#[test]
+fn the_reranker_leaves_a_stretch_with_a_user_word_alone() {
+    let r = real();
+    let engine = |d: &Path| {
+        let mut e = Engine::with_lexicon(r.lex.clone(), L);
+        e.set_lm(r.lm.clone(), r.capped.clone());
+        e.load_tinylm(&root().join("data/lm/tinylm.sjtl")).unwrap();
+        e.set_rerank(true).unwrap();
+        open(e, d)
+    };
+    // One the lexicon lacks, one that is raised, and one the lexicon scores above them (none does with `SCORE`: the best is at -2.4).
+    for (reading, word, score) in [(R, W, SCORE), (R, "月薪", SCORE), ("ㄨㄛˇ ㄇㄣ˙", "我們", -9.0)] {
+        for learned in [false, true] {
+            let mut e = engine(&dir());
+            if learned {
+                teach(&mut e, "他", "ㄐㄧㄣ ㄊㄧㄢ", "今天");
+                e.key(k(KeyKind::Esc)).unwrap();
+            }
+            e.set_user_score(score);
+            let sentence = format!("{reading} ㄏㄣˇ ㄏㄠˇ");
+            assert!(shown(&mut e, "", &sentence).contains(if word == W { "月薪" } else { word }));
+            assert_eq!(e.guard_skips(), 0, "premise: not kept out without the user's word");
+            e.user_word_add(reading, word).unwrap();
+            assert!(shown(&mut e, "", &sentence).contains(word));
+            assert_eq!(e.guard_skips(), 1, "{word}, {learned}");
+            assert!(e.take_rerank_job().is_none());
+        }
+    }
+}
+
+// ---- hidden, removed, cleared ----
+
+#[test]
+fn reading_off_hides_user_words() {
+    let mut e = with_word(&dir());
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ ㄨㄛˇ ㄩㄝˋ", "閱心中我月").unwrap();
+    let before = tiny(LEX, &dir()).max_window_len();
+    shown(&mut e, "我們", R);
+    pick(&mut e, W);
+    e.set_learning_read(false);
+    assert_eq!(type_syls(&mut e, "ㄓㄨㄥ").preedit, "月薪中", "a fixed word goes too");
+    shown(&mut e, "我們", R);
+    assert!(!listed(&mut e).contains(&W.to_string()));
+    assert_eq!(e.max_window_len(), before);
+    e.set_learning_read(true);
+    assert_eq!(shown(&mut e, "我們", R), W);
+}
+
+/// Every place a word can come from, for one that was removed and for one whose removal did not finish.
+#[test]
+fn a_removed_word_is_nowhere() {
+    let text = format!("{LEX}ㄨㄛˇ-ㄇㄣ˙ 我們 -1.0\nㄇㄣ˙ 們 -2.0\n");
+    for finished in [true, false] {
+        let d = dir();
+        let mut e = tiny(&text, &d);
+        e.user_word_add(R, W).unwrap();
+        teach(&mut e, "我們", R, "月薪");
+        teach(&mut e, "我們", R, W);
+        teach(&mut e, "", R, W);
+        assert_eq!(shown(&mut e, "我們", R), W);
+        let blocked = (!finished).then(|| block(&d));
+        assert_eq!(e.user_word_remove(R, W), if finished { Ok(()) } else { Err(Refused::Failed) });
+        assert!(e.learner().records().iter().all(|r| r.word != W));
+        for before in ["", "我們", "今天"] {
+            assert_ne!(shown(&mut e, before, R), W, "decoded");
+            assert!(!listed(&mut e).contains(&W.to_string()), "listed");
+            assert!(!shown(&mut e, before, &format!("ㄨㄛˇ {R} ㄓㄨㄥ")).contains(W), "in a sentence");
+        }
+        e.reset(ResetMode::Discard);
+        e.set_prediction(true).unwrap();
+        e.set_left_context("");
+        type_syls(&mut e, "ㄨㄛˇ");
+        let o = e.key(Key::ch(L.key_of_symbol('ㄇ').unwrap(), 0)).unwrap();
+        let i = o.candidates.iter().position(|w| w == "我們").unwrap();
+        assert!(!e.pick(i).unwrap().unwrap().candidates.iter().any(|w| w == W), "in the row");
+        if let Some(b) = blocked {
+            // Taken back, it is all there again, except for what was learned.
+            fs::remove_dir(b).unwrap();
+            e.user_word_add(R, W).unwrap();
+            assert_eq!(shown(&mut e, "今天", R), W);
+        }
+    }
+}
+
+/// From the window: picked, then taken away in the settings, then sent.
+#[test]
+fn picking_then_removing_teaches_nothing() {
+    for clear in [false, true] {
+        let d = dir();
+        let mut e = with_word(&d);
+        e.user_word_add(R, "閱薪").unwrap();
+        shown(&mut e, "我們", R);
+        pick(&mut e, W);
+        if clear { e.user_words_clear().unwrap() } else { e.user_word_remove(R, W).unwrap() }
+        assert_eq!(e.key(k(KeyKind::Enter)).unwrap().commit, W, "what was on the screen");
+        assert!(e.learner().is_empty(), "{clear}");
+        assert!(!d.join(core::learn_store::FILE).exists() || !fs::read_to_string(d.join(core::learn_store::FILE)).unwrap().contains(W));
+    }
+}
+
+/// The window, or the row, was open and still shows the word after the settings removed it.
+#[test]
+fn a_window_from_before_brings_nothing_back() {
+    let d = dir();
+    let mut e = with_word(&d);
+    e.user_word_add(R, "閱薪").unwrap();
+    shown(&mut e, "我們", R);
+    let o = e.key(k(KeyKind::Space)).unwrap();
+    let i = o.candidates.iter().position(|w| w == W).unwrap();
+    e.user_word_remove(R, W).unwrap();
+    let o = e.pick(i).unwrap().unwrap();
+    assert_eq!(o.preedit, "閱薪", "it is not a word any more");
+    e.key(k(KeyKind::Enter)).unwrap();
+    assert!(e.learner().records().iter().all(|r| r.word != W));
+
+    let text = format!("{LEX}ㄨㄛˇ-ㄇㄣ˙ 我們 -1.0\nㄇㄣ˙ 們 -2.0\n");
+    let mut e = tiny(&text, &dir());
+    e.user_word_add(R, W).unwrap();
+    teach(&mut e, "我們", R, "月薪");
+    teach(&mut e, "我們", R, W);
+    e.set_prediction(true).unwrap();
+    e.set_left_context("");
+    type_syls(&mut e, "ㄨㄛˇ");
+    let o = e.key(Key::ch(L.key_of_symbol('ㄇ').unwrap(), 0)).unwrap();
+    let o = e.pick(o.candidates.iter().position(|w| w == "我們").unwrap()).unwrap().unwrap();
+    let i = o.candidates.iter().position(|w| w == W).unwrap();
+    e.user_word_remove(R, W).unwrap();
+    e.pick(i).unwrap();
+    e.key(k(KeyKind::Enter)).unwrap();
+    assert!(e.learner().records().iter().all(|r| r.word != W));
+}
+
+// ---- the window ----
+
+#[test]
+fn window_lists_user_words_first_and_once() {
+    let text = format!("{LEX}ㄒㄧㄣ-ㄓㄨㄥ 心中 -3.0\nㄒㄧㄣ-ㄓㄨㄥ 薪中 -6.0\n");
+    let mut e = tiny(&text, &dir());
+    e.user_word_add(R, W).unwrap();
+    e.user_word_add("ㄒㄧㄣ ㄓㄨㄥ", "薪中").unwrap();
+    e.user_word_add("ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ", "閱心中").unwrap();
+    shown(&mut e, "", "ㄩㄝˋ ㄒㄧㄣ ㄓㄨㄥ");
+    assert_eq!(listed(&mut e), ["閱心中", "薪中", "心中", "中"], "longest first, then the user's");
+    // ⌘⌫ reaches it there.
+    let o = e.key(k(KeyKind::Space)).unwrap();
+    assert_eq!(o.candidates[o.selected.unwrap()], "閱心中");
+    let o = e.key(FORGET).unwrap();
+    assert!(!o.candidates.contains(&"閱心中".to_string()));
+    assert_eq!(e.user_words_page(0, 9).total, 2);
+}
+
+/// A spelling the table moves behind another one stays in front when the user added it.
+#[test]
+fn the_variant_order_does_not_move_a_user_word() {
+    let v = VariantOrder::parse("ㄩㄝˋ-ㄒㄧㄣ\t閱心\t月薪\tx\n").unwrap();
+    let lex = Lexicon::parse_layers(&format!("{LEX}ㄩㄝˋ-ㄒㄧㄣ 閱心 -5.0\n"), &[("", OverlayLayer::Overlay)], Some(&v)).unwrap();
+    let mut e = on(Arc::new(lex), &dir());
+    shown(&mut e, "", R);
+    let list = listed(&mut e);
+    assert_eq!(list[..2], ["月薪", W], "premise: moved");
+    e.user_word_add(R, W).unwrap();
+    assert_eq!(shown(&mut e, "", R), W);
+    assert_eq!(listed(&mut e)[..2], [W, "月薪"]);
+}
+
+#[test]
+fn without_a_model_user_words_are_candidates() {
+    let d = dir();
+    let e = Engine::with_lexicon(Arc::new(Lexicon::parse(LEX).unwrap()), L);
+    let mut e = open(e, &d);
+    e.user_word_add(R, W).unwrap();
+    shown(&mut e, "", R);
+    assert_eq!(listed(&mut e)[0], W);
+    assert_eq!(pick(&mut e, W).preedit, W);
+    assert_eq!(type_syls(&mut e, "ㄓㄨㄥ").preedit, "閱心中");
+}
+
+/// Hanyu Pinyin does not read them, in this version.
+#[test]
+fn pinyin_is_unchanged() {
+    let run = |add: bool| {
+        let d = dir();
+        let mut e = open(Engine::with_lexicon(real().lex.clone(), Layout::Pinyin), &d);
+        e.set_lm(real().lm.clone(), real().capped.clone());
+        if add {
+            e.user_word_add(R, W).unwrap();
+        }
+        "woyuexinhenhao".chars().map(|c| e.key(Key::ch(c, 0)).unwrap()).collect::<Vec<_>>()
+    };
+    assert!(run(false) == run(true));
+}
+
+/// A new word the engine learned is hidden by the main rows of the lexicon only, with words of the user or without: a colloquial row of the same
+/// text changes nothing.
+#[test]
+fn a_learned_word_follows_the_colloquial_switch_as_before() {
+    let r = real();
+    let (reading, word) = r.lex.colloq_rows().into_iter().find(|(k, w)| k.len() == 3 && !r.lex.has(k, w)).unwrap();
+    let learner = core::learn::Learner::from_records(vec![Record { context: NEWWORD.into(), reading: reading.clone(), word: word.clone(), weight: 20.0, day: DAY }]);
+    let words = UserWords::parse(format!("{HEADER}\n{R}\t{W}\n").as_bytes()).ok().unwrap();
+    let t3 = core::tone3::positions(&reading, &r.lex, true);
+    let mut scores = Vec::new();
+    for user in [None, Some(User { words: &words, score: SCORE })] {
+        let learn = Learn { learner: &learner, before: "", after: None, today: DAY, eps_global: LEARN_EPS_GLOBAL, sinit: Sinit::Off, user };
+        let nb = decode_segment_fuzzy(
+            &r.capped, &reading, &r.lm, r.lm.scoring(Profile::Chat), "<s>", End::Eos, BEAM_S1, Some(&learn), true, 0, core::fuzzy::DELTA_SOUND, None,
+            Some((&t3, core::tone3::DELTA_TONE3)), None,
+        )
+        .unwrap();
+        let (score, own) = nb.iter().map(|(s, ws)| (s, &ws[0])).find(|(_, w)| w.0.as_str() == word).unwrap();
+        assert!(own.1 > -1.2, "the new word's score, not the row's");
+        scores.push(score.to_bits());
+    }
+    assert_eq!(scores[0], scores[1]);
+}
+
+// ---- the score, measured by hand ----
+
+/// `SHANJIE_ROWS`: only that many rows, to see that a measurement runs.
+fn row_limit() -> usize {
+    std::env::var("SHANJIE_ROWS").ok().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX)
+}
+
+/// Made-up names, shops, teams and forms of the kind a user adds.
+const ADDED: &str = "閱心 夢依 晴嵐 拾光屋 青禾堂 墨語齋 星野坊 霧島隊 沐風社 禾日食堂 雲間書房 小樹屋 阿福師 陳霖宇 林沐恩 黃芷瑄 吳承曄 許願池隊 藍莓組 跨域組 產測組 資安週 週會板 需求單 派工單 版更日 冒煙測 回歸測 竹北廠 南科廠 會簽單 請購單 入庫單 良率表 晨會稿 週報檔 值班表 交班本 大群組 晨跑團";
+/// Around them, with the reading of the frame.
+const FRAMES: [(&str, &str, &str, &str); 5] = [
+    ("", "", "", ""),
+    ("我覺得", "ㄨㄛˇ ㄐㄩㄝˊ ㄉㄜ˙", "很好", "ㄏㄣˇ ㄏㄠˇ"),
+    ("明天要去", "ㄇㄧㄥˊ ㄊㄧㄢ ㄧㄠˋ ㄑㄩˋ", "", ""),
+    ("", "", "的東西", "ㄉㄜ˙ ㄉㄨㄥ ㄒㄧ"),
+    ("先問一下", "ㄒㄧㄢ ㄨㄣˋ ㄧ ㄒㄧㄚˋ", "再說", "ㄗㄞˋ ㄕㄨㄛ"),
+];
+
+/// What `user_words::SCORE` costs and brings, on the public development rows, for three values. Numbers only.
+/// - shown: how often an added word is what comes up, alone and in a frame.
+/// - broken: rows that were right and are wrong with all of `ADDED` in the list (nobody typed one of them there).
+/// - intruding: for every two syllables of a row that lie across two words, a word added under just that reading, one at a time: how often it
+///   takes the place of the row's text. The rows hold no such word, so each of these is a mistake.
+#[test]
+#[ignore = "measurement: --release --nocapture"]
+fn measure_score() {
+    let r = real();
+    let rows: Vec<(String, String, Vec<String>)> = ["existing", "homophones", "user-typing", "user-reported"]
+        .iter()
+        .flat_map(|f| core::eval::parse_rows(&fs::read_to_string(root().join(format!("eval/dev/{f}.txt"))).unwrap()).unwrap())
+        .filter_map(|x| Some((x.ctx, x.sent, x.reading?)))
+        .filter(|(_, s, rd)| s.chars().count() == rd.len())
+        .take(row_limit())
+        .collect();
+    let added: Vec<(String, String)> = ADDED.split(' ').filter_map(|w| Some((r.lex.to_syllables(w)?.join(" "), w.to_string()))).filter(|(rd, w)| !r.lex.has(&syls(rd), w)).collect();
+    println!("{} rows, {} added words the lexicon lacks", rows.len(), added.len());
+    for profile in [Profile::Chat, Profile::Formal] {
+        let data = root().join("data");
+        let d = dir();
+        let mut e = Engine::new(&data.join("lexicon"), L).unwrap();
+        e.set_profile(profile).unwrap();
+        e.load_lm(&data.join("lm/bigram.sjlm")).unwrap();
+        e.load_tinylm(&data.join("lm/tinylm.sjtl")).unwrap();
+        e.load_colloquial(&data.join("lm/colloquial.sjlm")).unwrap();
+        e.set_prediction(false).unwrap();
+        e.set_learning(true);
+        assert_eq!(e.user_words_open(&d), None);
+        // As the App shows it once the correction came in.
+        let text = |e: &mut Engine, before: &str, reading: &str| {
+            let o = shown(e, before, reading);
+            match e.take_rerank_job() {
+                Some(job) => e.apply_rerank(job.run()).unwrap().map_or(o, |x| x.preedit),
+                None => o,
+            }
+        };
+        let plain: Vec<String> = rows.iter().map(|(c, _, rd)| text(&mut e, c, &rd.join(" "))).collect();
+        let right = rows.iter().zip(&plain).filter(|(x, p)| x.1 == **p).count();
+        for score in [-2.33, -2.0, -1.5] {
+            e.set_user_score(score);
+            for (rd, w) in &added {
+                e.user_word_add(rd, w).unwrap();
+            }
+            let mut hits = [0; FRAMES.len()];
+            for (rd, w) in &added {
+                for (hit, (a, ra, b, rb)) in hits.iter_mut().zip(FRAMES) {
+                    let reading = [ra, rd, rb].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ");
+                    *hit += usize::from(text(&mut e, "", &reading) == format!("{a}{w}{b}"));
+                }
+            }
+            let broken = rows.iter().zip(&plain).filter(|(x, p)| x.1 == **p).filter(|((c, s, rd), _)| text(&mut e, c, &rd.join(" ")) != *s).count();
+            e.reset(ResetMode::Discard);
+            e.user_words_clear().unwrap();
+            let (mut tried, mut taken) = (0, 0);
+            for ((c, s, rd), _) in rows.iter().zip(&plain).filter(|(x, p)| x.1 == **p) {
+                let Some(words) = r.lex.segment_words(s) else { continue };
+                let chars: Vec<char> = s.chars().collect();
+                let mut at = 0;
+                for (w, _) in &words[..words.len().saturating_sub(1)] {
+                    at += w.chars().count();
+                    // The most common other characters of the two syllables.
+                    let other = |i: usize| r.lex.entries(&rd[i..=i]).iter().map(|x| x.0.to_string()).find(|x| x.chars().next() != Some(chars[i]) && x.chars().count() == 1);
+                    let (Some(x), Some(y)) = (other(at - 1), other(at)) else { continue };
+                    let word = format!("{x}{y}");
+                    if e.user_word_add(&rd[at - 1..=at].join(" "), &word).is_err() {
+                        continue;
+                    }
+                    tried += 1;
+                    taken += usize::from(text(&mut e, c, &rd.join(" ")).contains(&word));
+                    e.reset(ResetMode::Discard);
+                    e.user_words_clear().unwrap();
+                }
+            }
+            println!("{} {score}: shown {hits:?} of {}, broken {broken} of {right}, intruding {taken} of {tried}", if profile == Profile::Chat { "chat" } else { "formal" }, added.len());
+        }
+    }
+}
+
+// ---- latency, run by hand ----
+
+fn p95(mut v: Vec<std::time::Duration>) -> std::time::Duration {
+    v.sort();
+    v[v.len() * 95 / 100]
+}
+
+/// Per-key time with 0 and with 5,000 words of the user, on the same keys in turns. The limits (2026-12-25): 0 words nothing, 5,000 words at
+/// most 1 ms more at p95.
+#[test]
+#[ignore = "latency: run on an idle machine, --release --nocapture"]
+fn perf_five_thousand_user_words_per_key() {
+    use core::user_words::MAX_WORDS;
+    let r = real();
+    let rows: Vec<(String, Vec<String>)> = ["existing", "homophones"]
+        .iter()
+        .flat_map(|f| core::eval::parse_rows(&fs::read_to_string(root().join(format!("eval/dev/{f}.txt"))).unwrap()).unwrap())
+        .filter_map(|x| Some((x.ctx, x.reading?)))
+        .take(row_limit())
+        .collect();
+    let han = |i: usize| char::from_u32(0x4E00 + i as u32).unwrap();
+    // Readings the rows type: pieces of 2 (or 8) syllables, each with as many made-up words as it takes.
+    let pieces = |n: usize| -> Vec<String> {
+        let mut v: Vec<String> = rows.iter().flat_map(|(_, s)| s.windows(n).map(|w| w.join(" ")).collect::<Vec<_>>()).filter(|p| !p.contains('_')).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let file = |readings: &[String], n: usize| -> String {
+        let lines: String = (0..MAX_WORDS).map(|i| format!("{}\t{}{}{}\n", readings[i % readings.len()], han(i / 1000), han(i % 1000), "中".repeat(n - 2))).collect();
+        format!("{HEADER}\n{lines}")
+    };
+    let cases = [("spread over the readings", file(&pieces(2), 2)), ("one reading", file(&["ㄨㄛˇ ㄇㄣ˙".to_string()], 2)), ("eight syllables", file(&pieces(8), 8)), ("no word, file not opened", String::new()), ("no word, file empty", format!("{HEADER}\n"))];
+    for (name, text) in cases {
+        let d = dir();
+        let mut e = [(); 2].map(|()| {
+            let mut e = Engine::with_lexicon(r.lex.clone(), L);
+            e.set_lm(r.lm.clone(), r.capped.clone());
+            e.set_today(Some(DAY));
+            e.set_learning(true);
+            e
+        });
+        if !text.is_empty() {
+            fs::write(d.join(FILE), &text).unwrap();
+            assert_eq!(e[1].user_words_open(&d), None);
+        }
+        let words = e[1].user_words_page(0, 1).total;
+        let mut t = [Vec::new(), Vec::new()];
+        for round in 0..3 {
+            for (ctx, s) in rows.iter().chain(std::iter::once(&(String::new(), syls("ㄨㄛˇ ㄇㄣ˙ ㄨㄛˇ ㄇㄣ˙ ㄨㄛˇ ㄇㄣ˙")))) {
+                for i in if round % 2 == 0 { [0, 1] } else { [1, 0] } {
+                    e[i].set_left_context(ctx);
+                    for key in s.iter().flat_map(|x| keys_of(x)) {
+                        let t0 = std::time::Instant::now();
+                        e[i].key(key).unwrap();
+                        t[i].push(t0.elapsed());
+                    }
+                    e[i].reset(ResetMode::Discard);
+                }
+            }
+        }
+        let [a, b] = t;
+        println!("{name}: {words} words, p95 {:?} against {:?} without, {} keys each", p95(b), p95(a.clone()), a.len());
+    }
+}

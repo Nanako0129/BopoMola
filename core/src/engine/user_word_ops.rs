@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::user_store::{Added, Refused, Why};
-use crate::user_words::{check, stored_form};
+use crate::user_words::{check, stored_form, User};
 
 /// One word of the list. R2: text of the user, no `Debug`.
 pub struct UserWordItem {
@@ -60,6 +60,12 @@ impl Forgotten {
         let mut parts = reading.windows(self.reading.len()).zip(chars.windows(self.reading.len()));
         parts.any(|(r, w)| r == self.reading && w.iter().copied().eq(self.word.chars()))
     }
+}
+
+/// The words of the user that are read now; `None` without one, so that everything is as if there were no such thing. From the fields, for
+/// where the engine is changed meanwhile.
+pub(super) fn user_words_of(user: &Option<UserStore>, read: bool, score: f64) -> Option<User<'_>> {
+    user.as_ref().map(UserStore::words).filter(|w| read && !w.is_empty()).map(|words| User { words, score })
 }
 
 /// What one composition teaches. The learner is changed here and nowhere else when a composition ends (`learn_commit`, `learn_flypy_commit`,
@@ -122,6 +128,34 @@ impl<'a> Lessons<'a> {
 }
 
 impl Engine {
+    /// The one way in for everything that reads the words. The switch that hides what was learned (`set_learning_read`) hides them too.
+    pub(super) fn read_user(&self) -> Option<User<'_>> {
+        user_words_of(&self.user, self.learning_read, self.user_score)
+    }
+
+    /// Whether the user added the word, and it is read now.
+    pub(super) fn is_user_word(&self, reading: &[String], word: &str) -> bool {
+        self.read_user().is_some_and(|u| u.words.is_used(reading, word))
+    }
+
+    /// Whether the word is in the list, read or not. The engine does not learn such a word by itself: that record would outlive a clear of the
+    /// list.
+    pub(super) fn in_user_list(&self, reading: &[String], word: &str) -> bool {
+        self.user.as_ref().is_some_and(|u| u.words().has(reading, word))
+    }
+
+    /// What a word of the user scores as (`User::score_of`).
+    pub(super) fn user_lp(&self, reading: &[String], word: &str, today: i64) -> Option<f64> {
+        self.read_user().filter(|u| u.words.is_used(reading, word)).map(|u| u.score_of(&self.learner, reading, word, today))
+    }
+
+    /// Evaluation hook: another `user_words::SCORE`.
+    #[doc(hidden)]
+    pub fn set_user_score(&mut self, score: f64) {
+        self.user_score = score;
+        self.user_words_change();
+    }
+
     /// Opens the file in `dir`, the directory of the learning file. The two do not depend on each other: whatever is wrong with one, the
     /// other works. `None`: words can be added.
     pub fn user_words_open(&mut self, dir: &Path) -> Option<Why> {

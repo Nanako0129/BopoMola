@@ -508,14 +508,14 @@ fn removing_in_a_composition_teaches_nothing() {
             let d = dir();
             let mut e = if flypy_layout { flypy(&d) } else { standard(&d) };
             if flypy_layout { spell_flypy(&mut e) } else { spell(&mut e) }
-            e.user_word_add(r, w).unwrap();
             if remove {
+                e.user_word_add(r, w).unwrap();
                 assert_eq!(e.user_word_remove(r, w), Ok(()));
             }
             // What was on the screen is what is sent.
             let o = e.key(k(if flypy_layout { KeyKind::Space } else { KeyKind::Enter })).unwrap();
             assert_eq!(o.commit, w);
-            assert_eq!(has_new_word(&e, w), !remove, "{w}: learned only when it was not removed");
+            assert_eq!(has_new_word(&e, w), !remove, "{w}: learned when it never was a word of the user");
             assert_eq!(files_with(&d, w).is_empty(), remove, "{w}");
         }
     }

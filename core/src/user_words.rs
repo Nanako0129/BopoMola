@@ -8,7 +8,7 @@
 //!
 //! R2: everything here is text of the user, so nothing derives `Debug`.
 
-use crate::learn::is_han;
+use crate::learn::{is_han, newword_score, Learner, ACTIVE};
 use crate::pattern::toneless;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +22,14 @@ const HEADER_PREFIX: &str = "#shanjie-userwords v";
 /// Every change writes the whole file while the caller may hold a lock that typing waits for, so the file stays small.
 pub const MAX_BYTES: u64 = 1 << 20;
 pub const MAX_WORDS: usize = 5_000;
+/// The score (log10, as in the lexicon) of a word wherever the decoder meets it, one of the lexicon that is below it included. It is what a
+/// word the engine learned by itself scores after its first use (`learn::newword_score`). Learning in a context still goes above it: it
+/// starts from the best score of the reading, the words of the user included. A first value; the evaluation decides.
+pub const SCORE: f64 = -2.0;
+/// How many words of one reading a decode tries, the newest ones; the candidate window lists them all. Each costs one entry for every path in
+/// the beam at every key, where the lexicon has at most `PER_KEY` (12) for a reading. A word that was picked in the context at hand is tried
+/// whatever its place.
+pub const DECODE_PER_READING: usize = 32;
 /// Length of a word, in characters.
 pub const WORD_MIN: usize = 2;
 pub const WORD_MAX: usize = 8;
@@ -85,6 +93,44 @@ pub fn check(reading: &str, word: &str, known: impl Fn(&str) -> bool) -> Option<
     }
     let word = word.chars().map(stored_form).collect::<Option<String>>()?;
     Some((reading.split(' ').map(String::from).collect(), word))
+}
+
+/// The words as a decode reads them.
+#[derive(Clone, Copy)]
+pub struct User<'a> {
+    pub words: &'a UserWords,
+    /// `SCORE`, except where an evaluation sweeps it (`Engine::set_user_score`).
+    pub score: f64,
+}
+
+impl<'a> User<'a> {
+    /// The score of a word in use. The engine can have learned the same word by itself; then the higher one holds.
+    pub fn score_of(&self, learner: &Learner, reading: &[String], word: &str, today: i64) -> f64 {
+        learner.new_word_weight(reading, word, today).map_or(self.score, |w| newword_score(w).max(self.score))
+    }
+
+    /// The words of `reading` a decode tries, with their scores. The flag: past `DECODE_PER_READING`, so only for a path whose context has a
+    /// record of the word.
+    pub fn tried(&self, learner: &Learner, reading: &[String], today: i64) -> Vec<(&'a str, f64, bool)> {
+        let mut out = Vec::new();
+        let mut learned: Option<Vec<&str>> = None;
+        for (i, word) in self.words.words(reading).enumerate() {
+            let past = i >= DECODE_PER_READING;
+            if past {
+                let learned = learned.get_or_insert_with(|| learner.words_of(reading));
+                if learned.is_empty() {
+                    break;
+                }
+                if learned.binary_search(&word).is_err() {
+                    continue;
+                }
+            }
+            // One the engine learned by itself as well is tried in any context, as it would be without its line in the file.
+            let active = past && learner.new_word_weight(reading, word, today).is_some_and(|w| w >= ACTIVE);
+            out.push((word, self.score_of(learner, reading, word, today), past && !active));
+        }
+        out
+    }
 }
 
 fn without_cr(line: &[u8]) -> &[u8] {
@@ -217,6 +263,11 @@ impl UserWords {
 
     pub fn has(&self, reading: &[String], word: &str) -> bool {
         self.entry(reading, word).is_some()
+    }
+
+    /// Whether the word is in the list and in use.
+    pub fn is_used(&self, reading: &[String], word: &str) -> bool {
+        self.entry(reading, word).is_some_and(|e| !self.suspended.contains(e))
     }
 
     pub fn is_suspended(&self, reading: &[String], word: &str) -> bool {
