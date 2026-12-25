@@ -1829,11 +1829,12 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Setup pinned Temurin JDK 21.0.7
+      - name: Setup pinned Microsoft JDK 21.0.7
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: '21.0.7'
+          verify-signature: true
 
       - name: Build and verify jsign.jar
         id: build
@@ -2338,11 +2339,12 @@ jobs:
           }
           "product-name=$wxsProduct" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: "Step P0d: Setup pinned Temurin JDK 21.0.7"
+      - name: "Step P0d: Setup pinned Microsoft JDK 21.0.7"
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: '21.0.7'
+          verify-signature: true
 
       - name: "Step P0e: Setup pinned Rust 1.99.1"
         uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master

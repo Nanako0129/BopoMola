@@ -627,13 +627,14 @@ jobs:
             exit 1
           fi
 
-      # WIN-SIGN-NAME-1 (SEC-NAME-09): Pinned Temurin JDK 21.0.7 matching release.yml so the
+      # WIN-SIGN-NAME-1 (SEC-NAME-09): Pinned Microsoft JDK 21.0.7 matching release.yml so the
       # live JsignNameLauncher.java UTF-8/CP1252 probe always executes on Windows CI.
-      - name: Setup pinned Temurin JDK 21.0.7
+      - name: Setup pinned Microsoft JDK 21.0.7
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: '21.0.7'
+          verify-signature: true
 
       # WIN-CODESIGN-1 / WIN-SIGN-NAME-1: PowerShell 7 AST parse (sign-windows.ps1, test-sign-windows.ps1, release.yml pwsh steps)
       # and offline behavioral security tests (validation, masking, JDK @argfile, JsignNameLauncher live probe, ASN.1 DER opus check, owner ACL, junction wipe, signtool parsing).
