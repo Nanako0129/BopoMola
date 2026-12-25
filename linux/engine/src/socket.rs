@@ -425,8 +425,8 @@ pub fn admitted(fd: RawFd) -> bool {
 const SO_PEERPIDFD: libc::c_int = 77;
 
 /// A pidfd of the peer: `SO_PEERPIDFD` names the very process that connected. Only on a kernel that does not know it (< 6.5) `pidfd_open(pid)`,
-/// which a pid reused in the meantime could fool (a window of microseconds between the connect and this call). Any other error is the
-/// answer for a peer that has ended: its pid may be another process by now, so it is not asked for.
+/// which a pid reused in the meantime could fool (a window of microseconds between the connect and this call). Any other error leaves the
+/// peer unknown. It may have ended (6.5 to 6.15 say so with an error), and its pid may be another process by now.
 #[cfg(target_os = "linux")]
 fn peer_pidfd(fd: RawFd, pid: i32) -> Option<OwnedFd> {
     let mut pfd: libc::c_int = -1;
@@ -711,6 +711,7 @@ mod tests {
     }
 
     /// The peer connected and ended, and its pid names a running process of this uid that would pass: only `SO_PEERPIDFD` can tell.
+    /// From about Linux 6.16 it succeeds for an ended peer too, and `alive` tells: there this test does not notice a fallback to the pid.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_peer_that_has_ended_is_not_the_process_that_has_its_pid_now() {
@@ -745,8 +746,9 @@ mod tests {
         let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
         let pid = child.id() as i32;
         child.wait().unwrap();
-        // The pair's own peer (this process) would answer No; a dead pid cannot.
-        assert_eq!(sandbox(-1, pid), Sandbox::Unknown);
+        // The pair's own peer (this process) answers No and stays alive; nothing can be read of a dead pid.
+        assert_eq!(sandbox(a.as_raw_fd(), pid), Sandbox::Unknown);
+        assert_eq!(sandbox(-1, std::process::id() as i32), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), 0), Sandbox::Unknown);
         assert_eq!(sandbox(a.as_raw_fd(), std::process::id() as i32), Sandbox::No);
         assert!(admitted(a.as_raw_fd()) && !admitted(-1));
