@@ -577,8 +577,6 @@ class LinuxTrustedRunnerRoutingTest(unittest.TestCase):
     def test_excluded_ubuntu_jobs_stay_unconditionally_on_github_hosted(self) -> None:
         expected_excluded = {
             "linux-engine": "ubuntu-24.04",
-            "linux-fcitx5-old": "ubuntu-24.04",
-            "linux-settings-old": "ubuntu-24.04",
         }
         for jid, want in expected_excluded.items():
             got = extract_job_runs_on(self.text, jid)
@@ -615,6 +613,8 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.text = LINUX_PACKAGES_YML.read_text(encoding="utf-8")
         cls.catalog = json.loads(LINUX_DOCKER_CATALOG.read_text(encoding="utf-8"))
+        cls.other_ids = {jid for ids in cls.catalog["other_workflows"].values() for jid in ids}
+        cls.package_jobs = [j for j in cls.catalog["jobs"] if j["github_job_id"] not in cls.other_ids]
         cls.distros = json.loads(DISTROS_JSON.read_text(encoding="utf-8"))
         cls.all_runs_on = extract_all_jobs_runs_on(cls.text)
 
@@ -666,7 +666,7 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
         self.assertEqual(cat["excluded_arches"], ["aarch64"])
         self.assertEqual(cat["pickup_seconds"], 180)
 
-        jobs = cat["jobs"]
+        jobs = self.package_jobs
         self.assertEqual(len(jobs), 21)
         job_names = [j["job_name"] for j in jobs]
         slugs = [j["label_slug"] for j in jobs]
@@ -726,7 +726,7 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
 
     def test_catalog_patterns_are_the_expressions_and_the_arches_are_two(self) -> None:
         about = self.catalog["trust_boundary_predicate"]
-        for jid in {j["github_job_id"] for j in self.catalog["jobs"]}:
+        for jid in {j["github_job_id"] for j in self.package_jobs}:
             if jid in ("engine", "install"):
                 want = about["matrix_runs_on_pattern"].replace("<kind>", jid)
                 # The label ends in a fixed x86_64: a third architecture would share it.
@@ -734,6 +734,52 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
             else:
                 want = about["single_leg_runs_on_pattern"].replace("<slug>", jid)
             self.assertEqual(extract_job_runs_on(self.text, jid), want, jid)
+
+    def test_the_old_distributions_of_ci_yml(self) -> None:
+        self.assertEqual(self.catalog["other_workflows"], {".github/workflows/ci.yml": ["linux-fcitx5-old", "linux-settings-old"]})
+        text = CI_YML.read_text(encoding="utf-8")
+        script = (CI_YML.parents[2] / "linux/ci/old-distro.sh").read_text(encoding="utf-8")
+        self.assertIn("\nset -euo pipefail\n", script)
+        self.assertIn('echo "$RUSTUP_SHA256  /tmp/rustup-init" | sha256sum -c -\n', script)
+        images = {d["distro"] for d in self.distros if d.get("image")}
+        pr_head = {"full_name": "Nanako0129/BopoMola", "fork": False}
+        pattern = self.catalog["trust_boundary_predicate"]["single_leg_runs_on_pattern"]
+        labels = [j["label_slug"] for j in self.catalog["jobs"]]
+        self.assertEqual(len(set(labels)), len(labels))
+        for jid in sorted(self.other_ids):
+            block, ro = extract_job_block(text, jid), extract_job_runs_on(text, jid)
+            want = pattern.replace("<slug>", jid + "-{3}").replace("github.run_attempt))", "github.run_attempt, matrix.distro))")
+            self.assertEqual(ro, want, jid)
+            self.assertNotIn("container:", block)
+            args = {"linux-fcitx5-old": (" ", "fcitx5"), "linux-settings-old": (" -e RUST_VERSION -e RUSTUP_VERSION -e RUSTUP_SHA256 ", "settings")}[jid]
+            self.assertIn(f"""image="$(jq -er --arg d "$DISTRO" '.[] | select(.distro == $d) | .image' packaging/linux/distros.json)"\n""", block)
+            self.assertIn(f"""docker run --rm -v "$PWD:/src:ro"{args[0]}"$image" bash /src/linux/ci/old-distro.sh {args[1]}\n""", block)
+            legs = [j for j in self.catalog["jobs"] if j["github_job_id"] == jid]
+            found = re.findall(r"^        distro: \[(.*)\]$", block, re.M)
+            self.assertEqual(found, [", ".join(j["matrix_shard"] for j in legs)], jid)
+            for leg in legs:
+                distro = leg["matrix_shard"]
+                self.assertIn(distro, images)
+                self.assertEqual((leg["job_name"], leg["label_slug"], leg["distro_template"]), (f"{jid} ({distro})", f"{jid}-{distro}", distro))
+                self.assertGreaterEqual(leg["timeout_s"], extract_job_timeout_minutes(text, jid) * 60 + self.catalog["pickup_seconds"])
+
+                def run(**about):
+                    ctx = self._ctx(**about)
+                    ctx["matrix"]["distro"] = distro
+                    return eval_gha_expr(ro, ctx)
+
+                self.assertEqual(run(event_name="pull_request", head_repo=pr_head), f"bopomola-gcp-dkr-51699999999-1-{leg['label_slug']}")
+                for about in (
+                    dict(event_name="push", ref="refs/heads/main"),
+                    dict(event_name="workflow_dispatch", ref="refs/heads/main"),
+                    dict(event_name="pull_request", head_repo=pr_head, trusted_runner=None),
+                    dict(event_name="pull_request", head_repo=pr_head, trusted_runner=""),
+                    dict(event_name="pull_request", head_repo={"full_name": "Nanako0129/BopoMola", "fork": True}),
+                    dict(event_name="pull_request", head_repo={"full_name": "attacker/BopoMola", "fork": False}),
+                    dict(event_name="pull_request", include_pr_head_null=True),
+                    dict(event_name="pull_request", repository="someone/BopoMola", head_repo=pr_head),
+                ):
+                    self.assertEqual(run(**about), "ubuntu-24.04", (leg["job_name"], about))
 
     def test_only_release_calls_it_and_never_for_a_pull_request(self) -> None:
         # A called workflow sees the event of its caller: called for a pull request, it would go to the self-hosted runner.
@@ -748,7 +794,7 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
     def test_all_21_routed_legs_and_16_aarch64_legs_on_same_repo_pr(self) -> None:
         routed_labels: list[str] = []
         pr_head = {"full_name": "Nanako0129/BopoMola", "fork": False}
-        for entry in self.catalog["jobs"]:
+        for entry in self.package_jobs:
             ro = extract_job_runs_on(self.text, entry["github_job_id"])
             want = f"bopomola-gcp-dkr-51699999999-1-{entry['label_slug']}"
             is_matrix = entry["github_job_id"] in ("engine", "install")
@@ -777,7 +823,7 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
 
     def test_all_21_legs_fail_closed_and_repo_smoke_unconditionally_github_hosted(self) -> None:
         pr_head = {"full_name": "Nanako0129/BopoMola", "fork": False}
-        for entry in self.catalog["jobs"]:
+        for entry in self.package_jobs:
             ro = extract_job_runs_on(self.text, entry["github_job_id"])
             is_matrix = entry["github_job_id"] in ("engine", "install")
             distro = entry["distro_template"] if is_matrix else None
