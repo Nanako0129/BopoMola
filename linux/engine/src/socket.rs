@@ -727,6 +727,10 @@ mod tests {
             return;
         }
         let path = std::env::temp_dir().join(format!("bpm-peer-ended-{own}.sock"));
+        if path.as_os_str().len() > SUN_PATH_MAX {
+            crate::say!("SKIP ended peer test: the temp folder path is too long for a socket");
+            return;
+        }
         let _ = std::fs::remove_file(&path);
         let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let (mut c, to) = (std::process::Command::new("/bin/true"), path.clone());
