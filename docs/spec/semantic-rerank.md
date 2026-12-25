@@ -376,6 +376,7 @@ Windows 版的殼分成兩半：引擎在常駐程序 `shanjie-host.exe`，每�
 
 ### 8.6 計時建置（macOS，只用來量測，不出貨）
 
+- 這個旗標另外帶進預測列的計時紀錄（`docs/spec/macos-shell.md` §14.4），它預設關、要用偏好鍵打開；本節以下只講語意校正的計時。語意校正的計時一啟動就記每個鍵的時刻，安全輸入期間也不停：計時建置只裝在量測用的機器上，不在那裡打密碼。
 - 編譯旗標 `SHANJIE_TIMING`：計時的程式碼全部在 `#if SHANJIE_TIMING … #endif` 裡（`Timing.swift` 與殼裡各個既有程式點旁邊的幾行），拿掉這些區塊後原始碼和沒有計時時逐字相同；不改任何分支、順序、佇列或優先順序。出貨的 App 不帶這個旗標：`scripts/build-app.sh` 只在 `SHANJIE_TIMING=1` 時加 `-Xswiftc -DSHANJIE_TIMING`，並拒絕和 `SHANJIE_RELEASE_BUILD` 同時設。測試是 `make test-swift-timing`（CI 的 `swift` job 多跑一次帶旗標的測試，testcase 數要比不帶旗標的多）。
 - 寫入：事件是幾個整數，存進預先配置的固定緩衝（65,536 筆）；主執行緒與重排佇列只用 `os_unfair_lock_trylock`，拿不到鎖或緩衝滿了就不寫、把略過計數加一（計數有自己的 `OSAllocatedUnfairLock`，只包一次加法）。另一條 `.background` 序列佇列每 2 秒取走緩衝（持鎖時只交換指標），每筆用 `Logger`（subsystem `com.nyanako.inputmethod.shanjie.timing`、category `t`）的 `.notice` 寫一行。不寫檔。
 - 每行只有數字與 tab：`<事件>\t<uptime 微秒>\t<欄位…>`，沒有任何文字、讀音、候選或前文。

@@ -14,7 +14,8 @@
 #                      root/non-Linux-packaging/CI changes, and every non-narrowed `main` push.
 #   linux=…            PR runs `linux-engine` (IBus, socket, and fcitx5 headless E2Es; `linux/settings` tests) and `linux-settings-old`.
 #   linux_fcitx5_old=… PR runs `linux-fcitx5-old` (C++ addon compile check on Ubuntu 22.04 and Debian 12; reads `linux/fcitx5/*` and
-#                      `linux/fcitx5-client/include/*`).
+#                      `linux/fcitx5-client/include/*`; its script is in `linux/ci/`, its images in
+#                      `packaging/linux/distros.json`).
 #   python=…           PR runs `python` (tools/data/eval tests, Linux/Windows release workflow tests, and Rust-vs-Python parity checks).
 # The seven surface flags narrow every pull request, and on a push to main also allow pure `python`/release-workflow commits
 # (run=true, python=true, all other six flags false) to run only `changes` + `python` when the previous main push run succeeded.
@@ -52,6 +53,7 @@ while IFS= read -r f || [ -n "$f" ]; do
     docs/* | docs/spec/* | site/* | site/data/* | scripts/deploy-site.sh | *.md | eval/bench/results/* | eval/bench/kpi/*) ;;
     macos/*) run=true; mac_app=true ;;
     linux/fcitx5/* | linux/fcitx5-client/include/*) run=true; linux=true; linux_fcitx5_old=true ;;
+    linux/ci/* | packaging/linux/distros.json) run=true; linux=true; linux_fcitx5_old=true; python=true ;;
     linux/*) run=true; linux=true ;;
     packaging/linux/*) run=true; linux=true; python=true ;;
     windows/proto/* | windows/host/* | windows/tip/*) run=true; win=true; win_msi=true; linux=true ;;

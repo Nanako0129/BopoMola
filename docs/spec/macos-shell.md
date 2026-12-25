@@ -640,8 +640,12 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 
 ### 14.4 計時紀錄的設定
 
-- 診斷偏好鍵 `predictionTimingLog`（Bool，沒有算關，出貨預設關）打開紀錄；`predictionTimingLogFile`（字串）是附加寫入的檔案路徑，沒有就只存在記憶體（`Shell.predLog.lines`，測試讀它）。兩個鍵都不在設定視窗，只用 `defaults write`；每次建引擎時重讀。
-- 只在開著時記時間；計數 `timeoutHides` 與 `flickers` 不論開關都累計（只有記憶體裡的數字）。
+- **出貨的 App 沒有這份紀錄**：寫紀錄、開檔與讀兩個偏好鍵的程式只在 `DEBUG`（測試）或 `SHANJIE_TIMING`（計時建置，`docs/spec/semantic-rerank.md` §8.6）時編進去（`PredTimingLog.compiledIn`）。`scripts/build-app.sh` 拒絕 `SHANJIE_TIMING` 與 `SHANJIE_RELEASE_BUILD` 並用，編完後再直接看執行檔：沒設 `SHANJIE_TIMING=1` 卻帶著紀錄的錯誤文字，或設了卻沒有，都停止打包。一般的本機組建也沒有，要量測就用 `SHANJIE_TIMING=1` 建。計時建置另外帶著語意校正的計時，它一啟動就記、安全輸入期間也不停，所以計時建置只裝在量測用的機器上，不在那裡打密碼。
+- 有紀錄的組建裡，診斷偏好鍵 `predictionTimingLog`（Bool，沒有算關）打開紀錄；`predictionTimingLogFile`（字串）是附加寫入的檔案路徑，沒有就只存在記憶體（`Shell.predLog.lines`，測試讀它）。兩個鍵都不在設定視窗，只用 `defaults write`；每次建引擎時重讀。只讀輸入法自己的網域，不看 `NSGlobalDomain`：任何程式都能在那裡寫一個所有 App 都讀得到的值。
+- **安全輸入期間一行都不寫**（`isSecureInput()` 在每一行寫入之前問）：按鍵的時刻就足以透露密碼的長短與節奏。之後的紀錄也看不出中間打了幾鍵：編號只算有記下的鍵，那段期間的鍵之後才到的事件不寫，補算次數扣掉那些鍵的部分。
+- 檔案以 `O_NOFOLLOW`、`O_APPEND` 開啟，新檔的權限是 0600，舊檔寬於 0600 就先收緊。最後一層是符號連結、不是一般檔案、不屬於這個使用者或有第二個硬連結，都不寫，記一行靜態錯誤，紀錄只留在記憶體，下次建引擎再試。
+- 上限：記憶體 20,000 行，滿了丟掉較舊的一半，`Shell.trimMemory()` 時全部清掉；檔案 16 MiB，到了就不再寫。
+- 計數 `timeoutHides` 與 `flickers` 不論開關、在任何組建都累計（只有記憶體裡的兩個數字）。
 
 ### 14.5 計時紀錄的格式與事件
 
@@ -650,13 +654,13 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 | 行 | 意義 |
 |---|---|
 | `mode background\|sync\|off` | 每建一個引擎記一行：背景、同步、預測列關 |
-| `key <n> <t>` | 第 n 個送進核心的鍵到達核心 |
+| `key <n> <t>` | 紀錄裡的第 n 個鍵到達核心（不算安全輸入期間與紀錄關著時的鍵） |
 | `marked <n> <t>` | 組字區畫上（鍵的輸出，或工作套用後的輸出） |
 | `row <n> <t> drawn\|hidden` | 第 n 鍵的預測列畫上，或收起 |
 | `delivered <n> <0\|1>` | 下一鍵到達時寫：第 n 鍵有沒有在它之前畫上自己的列 |
 | `timeout <n> <t>` | 逾時收起 |
 | `flicker <n> <t>` | 閃 |
-| `catchups <n> <c>` | 第 n 鍵處理完之後，核心累計的同步補算次數（`shanjie_engine_pred_catch_ups`） |
+| `catchups <n> <c>` | 第 n 鍵處理完之後，核心累計的同步補算次數（`shanjie_engine_pred_catch_ups`），扣掉沒記下的鍵的部分 |
 
 事件定義（對應 `docs/spec/prediction.md` §12 背景計算與本節 §14.3–§14.5）：
 - **逾時收起**：等待中 100 ms 到了，殼收起列。之後同一份工作套用回 0、列又畫上，也算在這一類，不算閃。
@@ -671,6 +675,9 @@ IMK 對每個 client 各建一個 controller，但引擎只有一個。殼用 `w
 - `testAnEatenKeyWhileWaitingDoesNotHideTheRow`：等待中核心吃掉的鍵、之後工作套用 → 面板沒有收起過、零逾時收起、零閃。
 - `testTheWaitEndsByARowByTheJobAndNotByACodeFive`、`testAnOutputWithNothingOwedEndsTheWaitAndHidesTheRow`、`testAStaleTimerDoesNothing`：結束等待的方式與過期的計時器。
 - `testTheTimingLogRecordsKeysRowsAndCatchUps`：紀錄的行、封閉的文法、補算次數、預設關。
+- `testTheTimingLogStopsForSecureInput`：安全輸入期間鍵照樣到核心、紀錄不變，`trimMemory()` 清掉紀錄。
+
+`PredTimingLogTests`：安全輸入期間與之後都看不出有幾鍵、安全輸入在寫一個鍵的途中打開也不跳號、關著不寫、檔案 0600 與附加、連結／管線／目錄不寫也不改、兩個上限、不看 `NSGlobalDomain`、打包檢查找的文字與程式裡的相同。
 
 實機（VM）：三種設定（背景、同步、預測列關）交錯的延遲與零閃驗收，讀 §14.5 的紀錄。
 
