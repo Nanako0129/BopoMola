@@ -510,6 +510,14 @@ class LinuxTrustedRunnerRoutingTest(unittest.TestCase):
             else:
                 self.assertEqual(cat_shards, ci_shards, jid)
 
+    def test_catalog_pattern_is_the_expression_of_every_routed_job(self) -> None:
+        pattern = self.catalog["trust_boundary_predicate"]["runs_on_expression_pattern"]
+        for entry in self.catalog["jobs"]:
+            jid, extra = entry["github_job_id"], ", matrix.shard" if entry["matrix_shard"] else ""
+            label = "{0}-{1}-{2}-" + (jid + "-{3}" if extra else entry["label_slug"])
+            want = pattern.replace("{label_format}", label).replace("{extra_args}", extra)
+            self.assertEqual(extract_job_runs_on(self.text, jid), want, entry["job_name"])
+
     def test_all_11_allowlisted_legs_route_uniquely_on_push_and_same_repo_pr(self) -> None:
         push_labels: list[str] = []
         pr_labels: list[str] = []
@@ -716,6 +724,27 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
             if entry["distro_template"] is not None:
                 self.assertIn(entry["distro_template"], valid_distros)
 
+    def test_catalog_patterns_are_the_expressions_and_the_arches_are_two(self) -> None:
+        about = self.catalog["trust_boundary_predicate"]
+        for jid in {j["github_job_id"] for j in self.catalog["jobs"]}:
+            if jid in ("engine", "install"):
+                want = about["matrix_runs_on_pattern"].replace("<kind>", jid)
+                # The label ends in a fixed x86_64: a third architecture would share it.
+                self.assertEqual(re.findall(r"^        arch: (.*)$", extract_job_block(self.text, jid), re.M), ["[x86_64, aarch64]"], jid)
+            else:
+                want = about["single_leg_runs_on_pattern"].replace("<slug>", jid)
+            self.assertEqual(extract_job_runs_on(self.text, jid), want, jid)
+
+    def test_only_release_calls_it_and_never_for_a_pull_request(self) -> None:
+        # A called workflow sees the event of its caller: called for a pull request, it would go to the self-hosted runner.
+        call = re.compile(r"^\s*uses:\s*\S*linux-packages\.ya?ml", re.M)
+        callers = [p.name for p in sorted(LINUX_PACKAGES_YML.parent.glob("*.y*ml")) if call.search(p.read_text(encoding="utf-8"))]
+        self.assertEqual(callers, ["release.yml"])
+        release = (LINUX_PACKAGES_YML.parent / "release.yml").read_text(encoding="utf-8")
+        on = re.search(r"^on:\n((?:(?: .*|#.*)?\n)+)", release, re.M)
+        self.assertIsNotNone(on)
+        self.assertEqual(sorted(re.findall(r"^  ([a-z_]+):", on.group(1), re.M)), ["push", "workflow_dispatch"])
+
     def test_all_21_routed_legs_and_16_aarch64_legs_on_same_repo_pr(self) -> None:
         routed_labels: list[str] = []
         pr_head = {"full_name": "Nanako0129/BopoMola", "fork": False}
@@ -759,7 +788,7 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
                 ("push refs/heads/main", self._ctx(event_name="push", ref="refs/heads/main", distro=distro, arch=arch)),
                 ("push refs/tags/v1.3.0", self._ctx(event_name="push", ref="refs/tags/v1.3.0", distro=distro, arch=arch)),
                 ("workflow_dispatch", self._ctx(event_name="workflow_dispatch", ref="refs/heads/main", distro=distro, arch=arch)),
-                ("workflow_call", self._ctx(event_name="workflow_call", ref="refs/tags/v1.3.0", distro=distro, arch=arch)),
+                ("called by release.yml, manual", self._ctx(event_name="workflow_dispatch", ref="refs/tags/v1.3.0", distro=distro, arch=arch)),
                 ("PR fork=true", self._ctx(event_name="pull_request", head_repo={"full_name": "Nanako0129/BopoMola", "fork": True}, distro=distro, arch=arch)),
                 ("PR foreign head repo", self._ctx(event_name="pull_request", head_repo={"full_name": "attacker/BopoMola", "fork": False}, distro=distro, arch=arch)),
                 ("PR deleted fork head.repo null", self._ctx(event_name="pull_request", include_pr_head_null=True, distro=distro, arch=arch)),
@@ -775,7 +804,7 @@ class LinuxDockerTrustedRunnerRoutingTest(unittest.TestCase):
         for kind in ("engine", "install"):
             ro = extract_job_runs_on(self.text, kind)
             for d in self.distros:
-                for ev in ("push", "workflow_dispatch", "workflow_call", "pull_request"):
+                for ev in ("push", "workflow_dispatch", "pull_request"):
                     ctx = self._ctx(event_name=ev, trusted_runner=None, distro=d["distro"], arch="aarch64")
                     self.assertEqual(eval_gha_expr(ro, ctx), "ubuntu-24.04-arm")
 
